@@ -7,6 +7,7 @@
 //   §CTRL-FLAT-GRACE      沒有多連線的 2D 場次：控制連線斷掉時先試著重連，不要立刻結束整場
 //   §RTT-LINK-MIN         2D 復原用的 RTT 取 ENet 與多連線 PONG 較小者
 //   §CTRL-RECONNECT-DROP  控制連線重連期間，送不出去的 IDR／RFI／LTR ACK 丟掉，不結束整場
+//   §CTRL-SENDFAIL-GRACE  兩條連線同時短暫不通（控制連線還沒逾時）時，一次送不出去也不結束整場
 //   §FIRST-FRAME-STALL    第一張完整畫面之前影像就停住：逾時結束
 //   §MOUSE-ABS-EDGE       LiSendMouseMoveAsMousePositionEvent 的存入與還原用同一個寬
 //   §FEC-STATUS-FAST      外地的 VR 場次：收不齊的幀，FEC 狀態不等 100 ms 的批次、馬上送（有限速）
@@ -225,11 +226,34 @@ static inline uint32_t sgRecoveryRttMin(uint32_t enetRttMs, int linkRttMs) {
 // quicFallback：QUIC 可當控制通道；linksAlive：sgLinksAlive；reconnecting：控制連線正在重連
 //（接收執行緒的重連迴圈在跑）。重連期間由重連迴圈決定要不要結束（別的傳輸連續 2 秒都不通才結束），
 // 這裡不可以因為一則訊息送不出去就先結束。
-static inline int sgCtrlSendFailAction(bool quicFallback, bool linksAlive, bool reconnecting) {
+//
+// §CTRL-SENDFAIL-GRACE（2026-12-13）：還有一種情況不可以結束——ENet 的 peer 還在（接收執行緒還沒判逾時、
+// 沒進重連），但底層已經送不出去（介面一瞬間沒有路由時 sendto／enet_host_service 直接失敗，不等 10 秒逾時）。
+// 頭盔的兩條連線同時停頓一兩秒（換頻道、熱點搶無線電）就會走到這裡，原本直接收掉還救得回來的場次。
+// quietMs：距離最近一次「還有路可通」多久（影像封包或多連線 PONG，取較近的那個；sgCtrlQuietMs 算，
+// UINT32_MAX＝這一場還沒有任何證據）。寬限 SG_CTRL_SENDFAIL_GRACE_MS，期滿才照原本規則結束；
+// 真的全斷時影像與控制都停在同一個時間點，約 10 秒後收場，和 §CTRL-FLAT-GRACE 一致。
+#define SG_CTRL_SENDFAIL_GRACE_MS 10000u
+
+// 影像年齡與多連線「最近一次 PONG 距今」（-1＝沒有連線收過 PONG）取較近的。兩者都沒有＝UINT32_MAX。
+static inline uint32_t sgCtrlQuietMs(uint32_t videoAgeMs, int linksQuietMs) {
+    if (linksQuietMs >= 0 && (uint32_t)linksQuietMs < videoAgeMs) {
+        return (uint32_t)linksQuietMs;
+    }
+    return videoAgeMs;
+}
+
+// 這一則送不出去時可不可以只丟掉、不結束場次（lossStats 的 FEC 狀態與定期 ping 也用同一條規則）
+static inline bool sgSendFailGrace(bool linksAlive, bool reconnecting, uint32_t quietMs) {
+    return linksAlive || reconnecting || quietMs < SG_CTRL_SENDFAIL_GRACE_MS;
+}
+
+static inline int sgCtrlSendFailAction(bool quicFallback, bool linksAlive, bool reconnecting,
+                                       uint32_t quietMs) {
     if (quicFallback) {
         return SG_SENDFAIL_QUIC;
     }
-    if (linksAlive || reconnecting) {
+    if (sgSendFailGrace(linksAlive, reconnecting, quietMs)) {
         return SG_SENDFAIL_DROP;
     }
     return SG_SENDFAIL_TERMINATE;

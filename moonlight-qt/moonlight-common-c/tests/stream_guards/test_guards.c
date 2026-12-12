@@ -4,6 +4,7 @@
 // StreamGuards.h 的真函式——
 //   (1) 多連線存活 vrLinksAlive()                      ＝ sgLinksAlive(PONG 1 秒內、影像 1 秒內；PONG 停 15 秒以上影像不算)
 //   (2) IDR 請求送不出去 ctrlSendFailAction()          ＝ sgCtrlSendFailAction
+//       （§CTRL-SENDFAIL-GRACE：ENet 還沒逾時、兩條連線只是同時停頓 1～2 秒時只丟掉這一則）
 //   (3) 重連迴圈的收尾（別的傳輸連續 2 秒不通就結束）  ＝ 這裡的 reconnLoopTick，照 controlReceiveThreadFunc 的寫法
 // 沒有 ENet、沒有真的 socket；端到端要用模擬頭盔＋host 的 vr_multilink_fault 驗。
 //
@@ -248,20 +249,40 @@ static void testRecoveryRttMin(void) {
     CHECK(sgRecoveryRttMin(0, 0) == 0);
 }
 
-// ── sgCtrlSendFailAction ──
+// ── sgCtrlQuietMs／sgCtrlSendFailAction ──
 static void testSendFail(void) {
+    // 最近一次「還有路可通」取自影像與 PONG 較近的那個；都沒有＝UINT32_MAX
+    CHECK(sgCtrlQuietMs(1500, 800) == 800);
+    CHECK(sgCtrlQuietMs(800, 1500) == 800);
+    CHECK(sgCtrlQuietMs(1500, -1) == 1500);            // 單一路徑：只看影像
+    CHECK(sgCtrlQuietMs(UINT32_MAX, 3000) == 3000);    // 還沒收過影像：看 PONG
+    CHECK(sgCtrlQuietMs(UINT32_MAX, -1) == UINT32_MAX); // 都沒有
+    CHECK(sgCtrlQuietMs(0, 0) == 0);
+
+    // 寬限的判斷：多連線活著、重連中、10 秒內還有東西到 → 只丟掉這一則
+    CHECK(sgSendFailGrace(true, false, UINT32_MAX));
+    CHECK(sgSendFailGrace(false, true, UINT32_MAX));
+    CHECK(sgSendFailGrace(false, false, 0));
+    CHECK(sgSendFailGrace(false, false, SG_CTRL_SENDFAIL_GRACE_MS - 1));
+    CHECK(!sgSendFailGrace(false, false, SG_CTRL_SENDFAIL_GRACE_MS));
+    CHECK(!sgSendFailGrace(false, false, UINT32_MAX));
+
     // QUIC 可用：一律改走 QUIC（原本的行為）
-    CHECK(sgCtrlSendFailAction(true, false, false) == SG_SENDFAIL_QUIC);
-    CHECK(sgCtrlSendFailAction(true, true, false) == SG_SENDFAIL_QUIC);
-    CHECK(sgCtrlSendFailAction(true, false, true) == SG_SENDFAIL_QUIC);
-    CHECK(sgCtrlSendFailAction(true, true, true) == SG_SENDFAIL_QUIC);
+    CHECK(sgCtrlSendFailAction(true, false, false, UINT32_MAX) == SG_SENDFAIL_QUIC);
+    CHECK(sgCtrlSendFailAction(true, true, false, 0) == SG_SENDFAIL_QUIC);
+    CHECK(sgCtrlSendFailAction(true, false, true, 60000) == SG_SENDFAIL_QUIC);
     // 沒有 QUIC、多連線活著：丟掉（原本的行為）
-    CHECK(sgCtrlSendFailAction(false, true, false) == SG_SENDFAIL_DROP);
-    CHECK(sgCtrlSendFailAction(false, true, true) == SG_SENDFAIL_DROP);
-    // 沒有 QUIC、連線看起來都不通，但控制連線正在重連：丟掉（新加的；原本是結束整場）
-    CHECK(sgCtrlSendFailAction(false, false, true) == SG_SENDFAIL_DROP);
-    // 都沒有、也不是重連中：結束（原本的行為；一般單一路徑場次走這條）
-    CHECK(sgCtrlSendFailAction(false, false, false) == SG_SENDFAIL_TERMINATE);
+    CHECK(sgCtrlSendFailAction(false, true, false, 60000) == SG_SENDFAIL_DROP);
+    // 沒有 QUIC、連線看起來都不通，但控制連線正在重連：丟掉（§CTRL-RECONNECT-DROP）
+    CHECK(sgCtrlSendFailAction(false, false, true, UINT32_MAX) == SG_SENDFAIL_DROP);
+    // §CTRL-SENDFAIL-GRACE：兩條同斷 1.5 秒、ENet 還沒逾時：丟掉，不可結束整場
+    CHECK(sgCtrlSendFailAction(false, false, false, 1500) == SG_SENDFAIL_DROP);
+    CHECK(sgCtrlSendFailAction(false, false, false, SG_CTRL_SENDFAIL_GRACE_MS - 1) == SG_SENDFAIL_DROP);
+    // 真的全斷超過寬限：結束（回到原本的收場）
+    CHECK(sgCtrlSendFailAction(false, false, false, SG_CTRL_SENDFAIL_GRACE_MS) == SG_SENDFAIL_TERMINATE);
+    CHECK(sgCtrlSendFailAction(false, false, false, 60000) == SG_SENDFAIL_TERMINATE);
+    // 這一場還沒收到任何東西：照原本規則（不能無限等）
+    CHECK(sgCtrlSendFailAction(false, false, false, UINT32_MAX) == SG_SENDFAIL_TERMINATE);
 }
 
 // ── sgFirstFrameTimedOut ──
@@ -272,6 +293,104 @@ static void testFirstFrame(void) {
     CHECK(sgFirstFrameTimedOut(true, false, 1000, 11000, 10000));    // 剛好 10 秒
     CHECK(sgFirstFrameTimedOut(true, false, 1000, 60000, 10000));
     CHECK(!sgFirstFrameTimedOut(true, false, 5000, 4000, 10000));    // 時鐘比起點早（不該發生）：不結束
+}
+
+// §FIRST-FRAME-STALL 的時間軸模型：第一個影像封包之後、第一張完整畫面之前。
+// packetsStopAtMs：封包停下來的時刻（-1＝一直有封包，但都是殘缺的幀）；oldRule＝只有「還有封包」那條路檢查。
+// 回傳結束場次的時刻；-1＝永遠等下去。
+static int firstFrameTimeline(int firstPacketAtMs, int packetsStopAtMs, int oldRule) {
+    const uint64_t base = 100000;
+    const uint64_t firstData = base + (uint64_t)firstPacketAtMs;
+    int t;
+    for (t = 0; t <= 30000; t++) {
+        const uint64_t nowMs = base + (uint64_t)t;
+        const int receiving = t >= firstPacketAtMs && (packetsStopAtMs < 0 || t < packetsStopAtMs);
+        if (receiving) {
+            // 有封包：每 8 ms 一個封包，走原本的 10 秒檢查
+            if (t % 8 == 0 && sgFirstFrameTimedOut(true, false, firstData, nowMs, 10000)) {
+                return t;
+            }
+        }
+        else if (t >= firstPacketAtMs && t % 100 == 0 && !oldRule) {
+            // 接收逾時（每 100 ms 一次）：影像停住也要檢查
+            if (sgFirstFrameTimedOut(true, false, firstData, nowMs, 10000)) {
+                return t;
+            }
+        }
+    }
+    return -1;
+}
+
+static void testFirstFrameTimeline(void) {
+    // A. 封包進來 0.5 秒後停住、沒有完整畫面：10 秒（從第一個封包算）結束
+    CHECK(firstFrameTimeline(1000, 1500, 0) == 11000);
+    // 改動前：沒有封包就不檢查，永遠等下去
+    CHECK(firstFrameTimeline(1000, 1500, 1) == -1);
+    // B. 封包一直進來但都是殘缺的幀：有封包那條路 10 秒結束（新舊規則相同）
+    CHECK(firstFrameTimeline(1000, -1, 0) == 11000);
+    CHECK(firstFrameTimeline(1000, -1, 1) == 11000);
+    // C. 完整畫面在期限前送到：不結束（receivedFullFrame=true）
+    {
+        const uint64_t base = 100000;
+        CHECK(!sgFirstFrameTimedOut(true, true, base + 1000, base + 20000, 10000));
+    }
+}
+
+// §CTRL-SENDFAIL-GRACE 的時間軸模型：控制連線的 peer 還在（ENet 還沒逾時、接收執行緒沒進重連），
+// 但兩個方向都送不出去（介面一瞬間沒有路由時 sendto／enet_host_service 直接失敗）。
+// 兩條資料連線在 [downFromMs, downToMs) 同時不通（downToMs=-1＝一直不通）；
+// 影像接收端在斷線期間每 0.5 秒要一次 IDR（掉幀後解碼器也會要），每一次都送不出去。
+// oldRule＝改動前的判斷（沒有安靜時間的寬限）。回傳結束場次的時刻；-1＝活著。
+static int sendFailGraceTimeline(int downFromMs, int downToMs, int oldRule) {
+    const uint64_t base = 100000;
+    uint32_t lastPongMs = 0, lastVideoMs = 0;
+    int t;
+    for (t = 0; t <= 20000; t++) {
+        const uint64_t nowMs = base + (uint64_t)t;
+        const int down = t >= downFromMs && (downToMs < 0 || t < downToMs);
+        bool anyConfirmed, videoRecent, alive;
+        int linksQuietMs;
+        uint32_t quietMs;
+
+        if (!down && t % 100 == 0) {
+            lastPongMs = sgStampMs(nowMs);
+        }
+        if (!down && t % 8 == 0) {
+            lastVideoMs = sgStampMs(nowMs);
+        }
+
+        anyConfirmed = sgVideoRecent(lastPongMs, (uint32_t)nowMs, 1000);
+        videoRecent = sgVideoRecent(lastVideoMs, (uint32_t)nowMs, SG_VIDEO_ALIVE_MS);
+        linksQuietMs = lastPongMs == 0 ? -1 : (int)((uint32_t)nowMs - lastPongMs);
+        alive = sgLinksAlive(true, 2, anyConfirmed, videoRecent, linksQuietMs);
+        quietMs = oldRule ? UINT32_MAX : sgCtrlQuietMs(sgAgeMs(lastVideoMs, (uint32_t)nowMs), linksQuietMs);
+
+        if (down && (t - downFromMs) % 500 == 0 && t > downFromMs) {
+            if (sgCtrlSendFailAction(false, alive, false, quietMs) == SG_SENDFAIL_TERMINATE) {
+                return t;
+            }
+        }
+    }
+    return -1;
+}
+
+static void testSendFailGraceTimeline(void) {
+    // A. 兩條同斷 1.5 秒、控制連線沒逾時：不可結束
+    CHECK(sendFailGraceTimeline(1000, 2500, 0) < 0);
+    // 改動前同一個情境：影像與 PONG 都超過 1 秒沒到之後，第一次 IDR 請求就結束整場
+    CHECK(sendFailGraceTimeline(1000, 2500, 1) == 2000);
+    // B. 真的全斷：斷線後約 10 秒結束（和 §CTRL-FLAT-GRACE 的期限一致）
+    {
+        const int end = sendFailGraceTimeline(1000, -1, 0);
+        CHECK(end == 11000);
+    }
+    // C. 斷 9 秒後恢復：還在寬限內，不結束
+    CHECK(sendFailGraceTimeline(1000, 10000, 0) < 0);
+    // D. 斷超過 10 秒：寬限用完就結束，不必等到永遠
+    CHECK(sendFailGraceTimeline(1000, 13000, 0) == 11000);
+    // 寬限的長度：要撐得住秒級停頓，也不能比真的全斷的收場拖更久
+    CHECK(SG_CTRL_SENDFAIL_GRACE_MS >= 10000u);
+    CHECK(SG_CTRL_SENDFAIL_GRACE_MS <= 15000u);
 }
 
 // ── §MOUSE-ABS-EDGE ──
@@ -429,7 +548,12 @@ static int runScenario(const SCEN* s, const char** why) {
 
         // (2) IDR 請求：控制連線沒連回來就送不出去
         if (reconnecting && t % 100 == 50) {
-            const int action = sgCtrlSendFailAction(false, alive, s->useNewRules ? reconnecting != 0 : false);
+            const uint32_t videoAgeMs = sgAgeMs(lastVideoMs, (uint32_t)nowMs);
+            const uint32_t quietMs = s->useNewRules
+                    ? sgCtrlQuietMs(videoAgeMs, lastPongMs == 0 ? -1 : (int)((uint32_t)nowMs - lastPongMs))
+                    : UINT32_MAX;
+            const int action = sgCtrlSendFailAction(false, alive, s->useNewRules ? reconnecting != 0 : false,
+                                                    quietMs);
             if (action == SG_SENDFAIL_TERMINATE) {
                 *why = "IDR request could not be sent";
                 return t;
@@ -765,6 +889,8 @@ int main(void) {
     testRecoveryRttMin();
     testSendFail();
     testFirstFrame();
+    testFirstFrameTimeline();
+    testSendFailGraceTimeline();
     testMouse();
     testFecFast();
     testFecFastTimeline();

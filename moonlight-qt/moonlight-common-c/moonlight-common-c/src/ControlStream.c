@@ -208,16 +208,29 @@ static bool vrLinksAlive(void) {
                         anyConfirmed ? 0 : vrmlLinksQuietMs());
 }
 
-// 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著，或單一路徑的 2D 寬限
-// §CTRL-FLAT-GRACE（2026-12-13）：最後一項是新的；前兩項的行為不變。
+// 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著，或單一路徑的 2D 寬限，
+// 或 10 秒內還有影像／PONG（§CTRL-SENDFAIL-GRACE：兩條連線只是同時停頓）。
+// §CTRL-FLAT-GRACE（2026-12-13）：第三項是新的；前兩項的行為不變。
 static bool flatCtrlGraceAvailable(void) {
     const bool vr = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
     const bool multilink = vr || StreamConfig.flatMultilink != 0;
     return sgFlatCtrlSession(vr, multilink, quicControlFallbackAvailable());
 }
 
+// §CTRL-SENDFAIL-GRACE：距離最近一次「還有路可通」多久（影像封包或多連線 PONG，取較近的；
+// UINT32_MAX＝這一場還沒收到任何東西）。送不出去的控制訊息用它決定是短暫停頓還是真的全斷。
+static uint32_t ctrlSendFailQuietMs(void) {
+    return sgCtrlQuietMs(sgAgeMs(videoStreamLastRxMs(), (uint32_t)PltGetMillis()), vrmlLinksQuietMs());
+}
+
 static bool controlGraceAvailable(void) {
-    return quicControlFallbackAvailable() || vrLinksAlive() || flatCtrlGraceAvailable();
+    if (quicControlFallbackAvailable() || vrLinksAlive() || flatCtrlGraceAvailable()) {
+        return true;
+    }
+    // §CTRL-SENDFAIL-GRACE（2026-12-13）：介面一瞬間消失時 ENet 的 socket 操作會直接失敗（不等 10 秒逾時），
+    // 兩條連線只是同時停頓一兩秒也會走到這裡。10 秒內還有影像或 PONG 就不在這裡收場，改走重連迴圈；
+    // 真的全斷時迴圈的「其他傳輸連續 2 秒不通」仍會照原本的時間收尾，不會多等這 10 秒。
+    return sgSendFailGrace(false, false, ctrlSendFailQuietMs());
 }
 
 // §Q-ENET-GRACE 的 log 用：這一次撐住場次的是哪一種傳輸。2.0.441 實測平面多連線場次（沒有 QUIC）也印成
@@ -229,7 +242,10 @@ static const char* controlGraceReason(void) {
     if (vrLinksAlive()) {
         return "multi-link alive (PONG or video in the last second)";
     }
-    return "single-path control reconnect grace (up to 10 s)";
+    if (flatCtrlGraceAvailable()) {
+        return "single-path control reconnect grace (up to 10 s)";
+    }
+    return "video or link traffic within the transient outage grace";
 }
 
 // ENet 以外還有傳輸活著（重連迴圈用它決定要不要繼續等）
@@ -265,22 +281,29 @@ static bool enetControlChannelDown(void) {
     return enetReconnectPending || enetReconnecting || peer == NULL;
 }
 
-// §CTRL-RECONNECT-DROP（2026-12-05）：IDR 請求、RFI、LTR ACK 從 ENet 送不出去之後怎麼辦（SG_SENDFAIL_*）。
-// 原本「沒有 QUIC、多連線又剛好都沒收到 PONG」就直接結束整場——兩條連線同時停頓一兩秒（換頻道、熱點搶無線電）
-// 而控制連線正在重連時，一則送不出去的 IDR 請求就把還救得回來的場次收掉。重連期間這一則丟掉：
-// 要不要結束由接收執行緒的重連迴圈決定（別的傳輸連續 2 秒不通才結束），影像那邊沒拿到關鍵幀會再要一次。
+// IDR 請求、RFI、LTR ACK 從 ENet 送不出去之後怎麼辦（SG_SENDFAIL_*）：見 StreamGuards.h 的
+// §CTRL-RECONNECT-DROP 與 §CTRL-SENDFAIL-GRACE。多連線活著或重連中只丟掉這一則；兩條連線剛停頓一兩秒
+// （ENet 還沒逾時）也一樣，影像／PONG 停了 SG_CTRL_SENDFAIL_GRACE_MS 才照原本結束整場。
 static int ctrlSendFailAction(const char* what) {
     const bool reconnecting = enetReconnectPending || enetReconnecting;
     const bool linksAlive = vrLinksAlive();
-    const int action = sgCtrlSendFailAction(quicControlFallbackAvailable(), linksAlive, reconnecting);
+    const uint32_t quietMs = ctrlSendFailQuietMs();
+    const int action = sgCtrlSendFailAction(quicControlFallbackAvailable(), linksAlive, reconnecting, quietMs);
     if (action == SG_SENDFAIL_DROP && !linksAlive) {
         // 只有新加的這條路印（每秒最多一行）：多連線活著時丟掉是原本就有的行為，沒有印
         static uint32_t lastLogMs;
         const uint32_t nowMs = sgStampMs(PltGetMillis());
         if (lastLogMs == 0 || nowMs - lastLogMs >= 1000) {
             lastLogMs = nowMs;
-            Limelog("[VIPLE-CTRL] %s dropped: control connection is reconnecting and no link answered in the last second "
-                    "(the reconnect loop decides whether the session ends)\n", what);
+            if (reconnecting) {
+                Limelog("[VIPLE-CTRL] %s dropped: control connection is reconnecting and no link answered in the last second "
+                        "(the reconnect loop decides whether the session ends)\n", what);
+            }
+            else {
+                Limelog("[VIPLE-CTRL] %s dropped: control send failed while the session had traffic %u ms ago "
+                        "(transient outage grace up to %u ms)\n", what, (unsigned int)quietMs,
+                        (unsigned int)SG_CTRL_SENDFAIL_GRACE_MS);
+            }
         }
     }
     return action;
@@ -300,6 +323,7 @@ bool isQuicControlFallbackAvailable(void) {
 // §CTRL-RECONNECT-DROP：控制連線正在重連時也一樣等（和 IDR 請求同一個道理：兩條連線剛好都停頓的那一兩秒，
 // 一筆輸入送不出去不該結束整場；真的全斷由重連迴圈在 2 秒後結束，輸入執行緒看到 initialized 清掉就離開）。
 bool isControlGraceAvailable(void) {
+    // §CTRL-SENDFAIL-GRACE：controlGraceAvailable() 現在也包含「10 秒內還有影像或 PONG」的短暫停頓寬限。
     return controlGraceAvailable() || enetReconnectPending || enetReconnecting;
 }
 
@@ -4168,9 +4192,11 @@ static void lossStatsThreadMain(void* context) {
                             free(queuedFrameStatus);
                             break;
                         }
-                        // §REVIEW-1118：failover 比多連線先 return，vrLinksAlive 永遠走不到，執行緒結束後沒有人重建，整場不再送 FEC。多連線還活著就留在迴圈，和下面 ping 分支一樣。
-                        if (vrLinksAlive()) {
-                            // §VR-LINK-GRACE：ENet 送不出去但多連線還活著 → 這一輪不送了，等接收執行緒判定斷線、重連
+                        // §VR-LINK-GRACE：ENet 送不出去但多連線還活著 → 這一輪不送了，等接收執行緒判定斷線、重連
+                        // §CTRL-SENDFAIL-GRACE：ENet 還沒進重連、兩條連線只是同時停頓一兩秒（10 秒內還有影像或 PONG）
+                        // 也一樣；真的全斷時 quietMs 會超過寬限，照原本結束。
+                        if (sgSendFailGrace(vrLinksAlive(), enetReconnectPending || enetReconnecting,
+                                            ctrlSendFailQuietMs())) {
                             free(queuedFrameStatus);
                             break;
                         }
@@ -4224,7 +4250,11 @@ static void lossStatsThreadMain(void* context) {
                     Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
 #ifdef VIPLE_MPQUIC
                     // §REVIEW-1119：重連期間不要因為 ping 送不出去就結束整場（接收執行緒有 2 秒收尾）。
-                    if (quicIsConnected() || vrLinksAlive() || enetReconnecting) {
+                    // §CTRL-SENDFAIL-GRACE：還沒進重連、只是兩條連線同時停頓 1～2 秒時也一樣，
+                    // 10 秒內還有影像或 PONG 就繼續下一輪（真的全斷時 quietMs 超過寬限，照原本結束）。
+                    if (quicIsConnected() ||
+                            sgSendFailGrace(vrLinksAlive(), enetReconnectPending || enetReconnecting,
+                                            ctrlSendFailQuietMs())) {
                         // QUIC still alive — continue loop, don't terminate（§VR-LINK-GRACE：多連線活著也一樣）
                     } else if (quicIsFailoverActive()) {
                         return;

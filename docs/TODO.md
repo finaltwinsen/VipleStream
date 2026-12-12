@@ -87,8 +87,6 @@
 
 ### client 共用網路程式（moonlight-common-c，Qt 與 Android 兩份要同步）
 
-- **兩條連線都暫時不通時，一次關鍵幀請求送不出去不可結束整場；第一張畫面前影像停住要逾時結束** — 現在前者直接斷場、後者永遠等。
-  驗：模擬頭盔兩條同斷 1.5 秒不結束、真的全斷約 10 秒結束。
 
 ### Qt client（Windows／Linux／頭盔）
 
@@ -115,8 +113,6 @@
 
 ### Android
 
-- **捷徑帶隨機碼** — 別的 App 可以叫我們的捷徑去開遊戲或喚醒主機；沒有碼的舊捷徑先跳確認再補發。
-  驗：`adb shell am start` 不帶碼會詢問、正常捷徑可用。
 - **「平衡」節拍＋補幀時不要被兩次 vsync 卡住；補幀說明加「會增加一點延遲」** — 兩個機制各等一次 vsync，延遲疊加。驗：模擬器 90 Hz 看出幀數。
 - **下一版 release notes 寫明：舊的 Debug 版 Android app 不會原地升級，要重裝重配對** — 套件名稱不同。
 
@@ -136,6 +132,12 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **兩條連線同時短暫不通時，一次送不出去不結束整場（§CTRL-SENDFAIL-GRACE）** — 關鍵幀／RFI／LTR 請求、FEC 狀態與定期 ping、
+  輸入送不出去時，影像或多連線 PONG 最近 10 秒內還有進來就只丟這一則；控制接收執行緒的 socket 錯誤在寬限內改走重連迴圈。
+  第一張畫面前影像停住的逾時（§FIRST-FRAME-STALL）2.0.428 就已實作，這次補了時間軸測試。common-c 測試過。
+  驗：模擬頭盔兩條同斷 1.5 秒不結束（log 有 `transient outage grace`）；封鎖 30 秒約 10～12 秒結束；啟動後封鎖影像 15 秒約 10 秒跳網路錯誤。
+- **Android 捷徑帶隨機碼（§SCUT-TOKEN，2.0.434 已實作，12-13 查證沒有缺口）** — 驗：`adb shell am start` 不帶 `ScutToken`
+  要先詢問；同意後同一捷徑可直接開；帶錯碼不可直接開。
 - **單一路徑 2D 場次的控制連線寬限與遲到 RTT 防護（§CTRL-FLAT-GRACE、§ABR-RTT-GUARD）** — host 用 client 的影像／音訊
   UDP PING（只走上行）判斷 client 還在，ENet 斷線時最多保留 10 秒等重連，同一 connect data 的重連直接接手；client 在沒有 VR、
   多連線、QUIC 的場次斷線時進重連迴圈，10 秒或影像 4 秒沒進來就結束。遲到 ACK 撐大的 RTT（≥4 倍基線且多 200 ms）不給 ABR
