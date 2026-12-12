@@ -14,6 +14,30 @@ enum class MpRingAction : uint8_t {
 inline constexpr uint32_t kMpRingStableFrames = 30u;
 inline constexpr uint32_t kMpRingImmediateRebuilds = 2u;
 inline constexpr uint64_t kMpRingRebuildCooldownNs = 10000000000ull;
+inline constexpr uint64_t kMpCapReconnectDelayNs = 500000000ull;
+
+enum class MpCapResetKind : uint8_t {
+  Disconnect = 0,
+  PlannedRebuild = 1,
+};
+
+struct MpCapResetPolicy {
+  uint64_t reconnect_delay_ns = 0;
+  bool count_disconnect = false;
+};
+
+/**
+ * @brief 決定重置雙卡擷取連線後的重連延遲與是否計入斷線次數。
+ *
+ * 計畫內重建擷取環時不沿用 0.5 秒延遲（下一幀立即重連），也不計入斷線；
+ * 實際斷線或停分眼退化則維持 0.5 秒重連延遲並計入斷線次數。
+ */
+inline constexpr MpCapResetPolicy mp_cap_reset_policy(MpCapResetKind kind) {
+  if (kind == MpCapResetKind::PlannedRebuild) {
+    return {0ull, false};
+  }
+  return {kMpCapReconnectDelayNs, true};
+}
 
 inline constexpr uint32_t kMpScaleLeaveFrames = 30u;
 inline constexpr uint64_t kMpScaleLogIntervalNs = 10000000000ull;

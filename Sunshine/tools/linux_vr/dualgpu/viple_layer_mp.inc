@@ -423,8 +423,8 @@ void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, V
   barrier(src, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 }
 
-// 連線斷了：等還在路上的拷貝做完，關掉 socket、放掉所有槽、換一個 epoch，之後定時重連
-void mp_cap_reset(std::unique_lock<DevMu> &lk) {
+// 連線斷了或計畫內重建：等還在路上的拷貝做完，關掉 socket、放掉所有槽、換一個 epoch，並依原因決定重連延遲
+void mp_cap_reset(std::unique_lock<DevMu> &lk, MpCapResetKind kind = MpCapResetKind::Disconnect) {
   s1b_cap_drain(&lk);
   if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
   if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
@@ -434,9 +434,16 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk) {
   for (auto &c : g.capq) c.live = false, c.skip = true;
   g.cap_epoch++;
   g_mp.cap_broken.store(false);
-  g_mp.disconnects++;
-  g_mp.reconnect_at = now_ns() + 500000000ull;
-  logfmt("多 pass：擷取連線中斷（第 %llu 次），之後每 0.5 秒重連一次；下一個 epoch=%u", (unsigned long long) g_mp.disconnects, g.cap_epoch);
+  const MpCapResetPolicy pol = mp_cap_reset_policy(kind);
+  const uint64_t now = now_ns();
+  if (pol.count_disconnect) {
+    g_mp.disconnects++;
+    g_mp.reconnect_at = now + pol.reconnect_delay_ns;
+    logfmt("多 pass：擷取連線中斷（第 %llu 次），之後每 0.5 秒重連一次；下一個 epoch=%u", (unsigned long long) g_mp.disconnects, g.cap_epoch);
+  } else {
+    g_mp.reconnect_at = pol.reconnect_delay_ns ? (now + pol.reconnect_delay_ns) : 0ull;
+    logfmt("多 pass：擷取環換尺寸，重新連線（epoch=%u）", g.cap_epoch);
+  }
   {
     std::lock_guard ck(g.s1b_cmu);
     if (g.s1b_cjobs[0].empty() && g.s1b_cjobs[1].empty() && !g.s1b_cbusy[0] && !g.s1b_cbusy[1]) {
@@ -459,14 +466,21 @@ int mp_connect_once() {
 }
 
 // XR swapchain 換了尺寸或格式（2026-12-08 All-In-One Sports VR：第一幀用 2160x2160，接著改開 2592x2592 的 swapchain 給投影層）：
-// 收掉兩條擷取連線（新 epoch）、等還在路上的拷貝做完、放掉兩眼的舊擷取環，讓 mp_ensure_ring 照新尺寸重建，0.5 秒後重連時
-// InitMsg 帶新尺寸（server 的編碼尺寸不變，擷取環和編碼尺寸不同時 server 會縮放）。以前這裡停止擷取，頭盔停在第一幀。
+// 收掉兩條擷取連線（新 epoch，計畫內重建不計入斷線也不等 0.5 秒）、等還在路上的拷貝做完、放掉兩眼的舊擷取環，
+// 讓 mp_ensure_ring 照新尺寸重建並立即重連（InitMsg 帶新尺寸；server 的編碼尺寸不變，擷取環和編碼尺寸不同時 server 會縮放）。
 // 拷貝沒做完（s1b_cap_drain 等到上限）就先不放，下一幀再試。回 true＝舊環已放掉
 bool mp_ring_drop(std::unique_lock<DevMu> &lk) {
-  mp_cap_reset(lk);
+  if (g.cap_sock >= 0 || g.cap_sock2 >= 0 || g.cap_ready) {
+    mp_cap_reset(lk, MpCapResetKind::PlannedRebuild);
+  } else {
+    s1b_cap_drain(&lk);
+    g_mp.reconnect_at = 0ull;
+  }
   {
     std::lock_guard ck(g.s1b_cmu);
-    if (!g.s1b_cjobs[0].empty() || !g.s1b_cjobs[1].empty() || g.s1b_cbusy[0] || g.s1b_cbusy[1]) {
+    if (g.s1b_cjobs[0].empty() && g.s1b_cjobs[1].empty() && !g.s1b_cbusy[0] && !g.s1b_cbusy[1]) {
+      drop_scale_tmp();
+    } else {
       logf("多 pass：擷取環換尺寸時還有拷貝沒做完，下一幀再放舊環");
       return false;
     }

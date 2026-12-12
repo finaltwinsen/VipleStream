@@ -2,6 +2,7 @@
  * @file tests/linux_vr/test_dualgpu.cpp
  * @brief §VR-DUALGPU：一卡一眼的雙卡條件與整體判斷（純函式）；NVML 探測只做煙霧測試（結果依機器而定）。
  */
+#include "src/platform/linux/vr_dual_mode.h"
 #include "src/platform/linux/vr_gpu_probe.h"
 #include "src/vr/vr_dualgpu_decision.h"
 #include "src/vr/vr_dualgpu_profiles.h"
@@ -545,4 +546,150 @@ TEST(DualGpu, MpScaleLog50CyclesIn10s) {
   EXPECT_EQ(summaries[0].leaves, 50u);
   EXPECT_EQ(summaries[0].min_w, 1900u);
   EXPECT_EQ(summaries[0].max_w, 2160u);
+}
+
+TEST(DualGpu, MpCapResetPolicy) {
+  const MpCapResetPolicy disc = mp_cap_reset_policy(MpCapResetKind::Disconnect);
+  EXPECT_EQ(disc.reconnect_delay_ns, kMpCapReconnectDelayNs);
+  EXPECT_EQ(disc.reconnect_delay_ns, 500000000ull);
+  EXPECT_TRUE(disc.count_disconnect);
+
+  const MpCapResetPolicy rebuild = mp_cap_reset_policy(MpCapResetKind::PlannedRebuild);
+  EXPECT_EQ(rebuild.reconnect_delay_ns, 0ull);
+  EXPECT_FALSE(rebuild.count_disconnect);
+}
+
+TEST(DualGpu, DualModeBothDisconnectHoldThenPattern) {
+  using namespace std::chrono_literals;
+  const auto t0 = std::chrono::steady_clock::time_point(10s);
+  auto check_from = [&](platf::linux_vr::DualMode start_mode) {
+    platf::linux_vr::DualModeTracker tr;
+    if (start_mode == platf::linux_vr::DualMode::Pair) {
+      ASSERT_EQ(tr.decide({-1, 0, 1, true, t0}).mode, platf::linux_vr::DualMode::Pair);
+    } else if (start_mode == platf::linux_vr::DualMode::Sbs) {
+      ASSERT_EQ(tr.decide({0, -1, -1, false, t0}).mode, platf::linux_vr::DualMode::Sbs);
+    } else if (start_mode == platf::linux_vr::DualMode::Mono) {
+      ASSERT_EQ(tr.decide({-1, 0, -1, false, t0}).mode, platf::linux_vr::DualMode::Pattern);
+      ASSERT_EQ(tr.decide({-1, 0, -1, false, t0 + 700ms}).mode, platf::linux_vr::DualMode::Mono);
+    } else if (start_mode == platf::linux_vr::DualMode::Hold) {
+      ASSERT_EQ(tr.decide({-1, 0, 1, true, t0}).mode, platf::linux_vr::DualMode::Pair);
+      ASSERT_EQ(tr.decide({-1, 0, -1, false, t0 + 10ms}).mode, platf::linux_vr::DualMode::Hold);
+    }
+
+    const auto d0 = tr.decide({-1, -1, -1, false, t0 + 1000ms});
+    EXPECT_EQ(d0.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_EQ(d0.src[0], -1);
+    EXPECT_EQ(d0.src[1], -1);
+    EXPECT_TRUE(d0.log_both_hold);
+    EXPECT_FALSE(d0.log_both_resumed);
+
+    const auto d1 = tr.decide({-1, -1, -1, false, t0 + 1699ms});
+    EXPECT_EQ(d1.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_FALSE(d1.log_both_hold);
+    EXPECT_FALSE(tr.deadline_reached(t0 + 1699ms));
+    EXPECT_TRUE(tr.deadline_reached(t0 + 1700ms));
+
+    const auto d2 = tr.decide({-1, -1, -1, false, t0 + 1700ms});
+    EXPECT_EQ(d2.mode, platf::linux_vr::DualMode::Pattern);
+    EXPECT_FALSE(d2.log_both_hold);
+
+    const auto d3 = tr.decide({-1, -1, -1, false, t0 + 1800ms});
+    EXPECT_EQ(d3.mode, platf::linux_vr::DualMode::Pattern);
+    EXPECT_FALSE(d3.log_both_hold);
+  };
+
+  check_from(platf::linux_vr::DualMode::Pair);
+  check_from(platf::linux_vr::DualMode::Sbs);
+  check_from(platf::linux_vr::DualMode::Mono);
+  check_from(platf::linux_vr::DualMode::Hold);
+}
+
+TEST(DualGpu, DualModeBothReconnectWithinGraceResumesPair) {
+  using namespace std::chrono_literals;
+  const auto t0 = std::chrono::steady_clock::time_point(10s);
+  {
+    platf::linux_vr::DualModeTracker tr;
+    ASSERT_EQ(tr.decide({-1, 0, 1, true, t0}).mode, platf::linux_vr::DualMode::Pair);
+
+    const auto d_drop = tr.decide({-1, -1, -1, false, t0 + 100ms});
+    EXPECT_EQ(d_drop.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_TRUE(d_drop.log_both_hold);
+
+    const auto d_back = tr.decide({-1, 2, 3, true, t0 + 142ms});
+    EXPECT_EQ(d_back.mode, platf::linux_vr::DualMode::Pair);
+    EXPECT_EQ(d_back.src[0], 2);
+    EXPECT_EQ(d_back.src[1], 3);
+    EXPECT_TRUE(d_back.log_both_resumed);
+    EXPECT_EQ(d_back.resumed_ms, 42);
+  }
+  {
+    // 實際 socket／pipe 分兩則斷線、再分兩則重連的順序
+    platf::linux_vr::DualModeTracker tr;
+    ASSERT_EQ(tr.decide({-1, 0, 1, true, t0}).mode, platf::linux_vr::DualMode::Pair);
+
+    const auto d1 = tr.decide({-1, -1, 1, false, t0 + 100ms});
+    EXPECT_EQ(d1.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_FALSE(d1.log_both_hold);
+
+    const auto d2 = tr.decide({-1, -1, -1, false, t0 + 101ms});
+    EXPECT_EQ(d2.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_TRUE(d2.log_both_hold);
+
+    const auto d3 = tr.decide({-1, 2, -1, false, t0 + 105ms});
+    EXPECT_EQ(d3.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_FALSE(d3.log_both_hold);
+    EXPECT_FALSE(d3.log_both_resumed);
+
+    const auto d4 = tr.decide({-1, 2, 3, true, t0 + 111ms});
+    EXPECT_EQ(d4.mode, platf::linux_vr::DualMode::Pair);
+    EXPECT_EQ(d4.src[0], 2);
+    EXPECT_EQ(d4.src[1], 3);
+    EXPECT_TRUE(d4.log_both_resumed);
+    EXPECT_EQ(d4.resumed_ms, 10);
+  }
+}
+
+TEST(DualGpu, DualModePatternStaysPatternWithoutHold) {
+  using namespace std::chrono_literals;
+  const auto t0 = std::chrono::steady_clock::time_point(10s);
+  platf::linux_vr::DualModeTracker tr;
+  for (const auto dt : {0ms, 100ms, 800ms}) {
+    const auto d = tr.decide({-1, -1, -1, false, t0 + dt});
+    EXPECT_EQ(d.mode, platf::linux_vr::DualMode::Pattern);
+    EXPECT_FALSE(d.log_both_hold);
+    EXPECT_FALSE(d.log_both_resumed);
+    EXPECT_FALSE(tr.deadline_reached(t0 + dt));
+  }
+}
+
+TEST(DualGpu, DualModeLoneEyeBehaviorUnchanged) {
+  using namespace std::chrono_literals;
+  const auto t0 = std::chrono::steady_clock::time_point(10s);
+  {
+    // 開場只有一隻眼：700 ms 內維持 Pattern，之後切 Mono
+    platf::linux_vr::DualModeTracker tr;
+    EXPECT_EQ(tr.decide({-1, 0, -1, false, t0}).mode, platf::linux_vr::DualMode::Pattern);
+    EXPECT_EQ(tr.decide({-1, 0, -1, false, t0 + 699ms}).mode, platf::linux_vr::DualMode::Pattern);
+    const auto d_mono = tr.decide({-1, 0, -1, false, t0 + 700ms});
+    EXPECT_EQ(d_mono.mode, platf::linux_vr::DualMode::Mono);
+    EXPECT_EQ(d_mono.src[0], 0);
+    EXPECT_EQ(d_mono.src[1], 0);
+  }
+  {
+    // 原本 Pair 剩一隻眼：先 Hold 最多 700 ms，超時變 Mono；沒超時回來恢復 Pair 且不印 both-eyes log
+    platf::linux_vr::DualModeTracker tr;
+    ASSERT_EQ(tr.decide({-1, 0, 1, true, t0}).mode, platf::linux_vr::DualMode::Pair);
+    const auto d_hold = tr.decide({-1, 0, -1, false, t0 + 50ms});
+    EXPECT_EQ(d_hold.mode, platf::linux_vr::DualMode::Hold);
+    EXPECT_FALSE(d_hold.log_both_hold);
+    EXPECT_EQ(tr.decide({-1, 0, -1, false, t0 + 749ms}).mode, platf::linux_vr::DualMode::Hold);
+    const auto d_pair = tr.decide({-1, 0, 1, true, t0 + 749ms});
+    EXPECT_EQ(d_pair.mode, platf::linux_vr::DualMode::Pair);
+    EXPECT_FALSE(d_pair.log_both_resumed);
+
+    ASSERT_EQ(tr.decide({-1, 0, -1, false, t0 + 800ms}).mode, platf::linux_vr::DualMode::Hold);
+    const auto d_mono = tr.decide({-1, 0, -1, false, t0 + 1500ms});
+    EXPECT_EQ(d_mono.mode, platf::linux_vr::DualMode::Mono);
+    EXPECT_EQ(d_mono.src[0], 0);
+  }
 }

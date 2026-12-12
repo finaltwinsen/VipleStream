@@ -18,6 +18,7 @@
 #include "src/nvenc/nvenc_dual_frame.h"
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
+#include "src/platform/linux/vr_dual_mode.h"
 #include "src/platform/linux/vr_linux_capture.h"
 #if !defined(_WIN32)
   #include "src/platform/linux/vr_linux_guard.h"
@@ -660,41 +661,16 @@ namespace platf::linux_vr {
 
     // ── §VR-DUAL-EYE：一張顯示卡畫一隻眼，兩張卡各編一段位元流，接在同一幀裡送 ─────────────────────────
     //
-    // 來源有四種，擷取執行緒決定、編碼執行緒照做（兩邊只靠 shared_dual() 交接）：
+    // 來源有五種，擷取執行緒決定、編碼執行緒照做（兩邊只靠 shared_dual() 交接）：
     //   Pattern  沒有可用的擷取環：兩個編碼器各送等待畫面（純黑）。
     //   Sbs      一條連線、一張並排影像（遊戲只用一張卡）：兩個編碼器都開在那張卡上，各取影像的一半。
     //   Mono     只有一隻眼的連線，而且等過 kLoneEyeGrace 另一隻眼還是沒來：兩個編碼器都開在那張卡上、編同一張圖
     //            （兩眼看到同一個畫面，沒有立體，但不黑、不停）。
     //   Pair     左右眼各一條連線、各在自己的卡上：依 tick 配對，每張卡就地轉換與編碼，像素不跨卡。
-    //   Hold     原本有畫面、現在只剩一隻眼而且還在等另一隻（kLoneEyeGrace 之內）：兩眼都停在最後一張。
+    //   Hold     原本有畫面、現在只剩一隻眼或兩眼同時暫時斷開且還在寬限時間（kLoneEyeGrace）之內：兩眼都停在最後一張。
     // 編碼器跟著來源所在的卡走：來源換卡時，那隻眼的 NvencCuda 在編碼執行緒就地關掉重開，兩眼一起從 IDR 開始。
     // 這裡不回 capture_e::reinit，所以換卡不會拆掉擷取 socket、遊戲那邊不用重連。
-    enum class DualMode {
-      Pattern,
-      Sbs,
-      Mono,
-      Pair,
-      Hold,
-    };
-
-    const char *dual_mode_name(DualMode mode) {
-      switch (mode) {
-        case DualMode::Sbs:
-          return "sbs";
-        case DualMode::Mono:
-          return "mono";
-        case DualMode::Pair:
-          return "pair";
-        case DualMode::Hold:
-          return "hold";
-        default:
-          return "pattern";
-      }
-    }
-
-    // 只有一隻眼連著時先等這麼久，另一隻眼還沒來才改成 Mono。兩條連線通常只差幾毫秒；
-    // 不等的話每次開始與結束都要白白把一個編碼器搬到另一張卡再搬回來。
-    constexpr auto kLoneEyeGrace = 700ms;
+    // DualMode、dual_mode_name 與 kLoneEyeGrace 定義在 vr_dual_mode.h，供單元測試共用。
     // 一隻眼的幀等另一隻眼最久多久。超過就退回那個 slot（不編），擷取端的三個 slot 不會被佔死。
     constexpr auto kPairMaxWait = 100ms;
 
@@ -2060,7 +2036,7 @@ namespace platf::linux_vr {
           republish = shared_dual().republish;
           shared_dual().republish = false;
         }
-        if (republish || (lone_waiting_ && now >= lone_deadline_)) {
+        if (republish || dual_tracker_.deadline_reached(now)) {
           dual_replan(republish);
         }
         if (now - pair_log_at_ >= 10s) {
@@ -2214,44 +2190,35 @@ namespace platf::linux_vr {
               break;
           }
         }
-        const bool lone = sbs < 0 && ((left >= 0) != (right >= 0));
-        if (!lone) {
-          lone_waiting_ = false;
-        } else if (!lone_waiting_) {
-          lone_waiting_ = true;
-          lone_deadline_ = now + kLoneEyeGrace;
-        }
-        DualMode mode = DualMode::Pattern;
-        int src[2] = {-1, -1};
+        DualModeInputs inputs;
+        inputs.sbs = sbs;
+        inputs.left = left;
+        inputs.right = right;
+        inputs.now = now;
         if (left >= 0 && right >= 0) {
           const InitMsg &l = dual_conn_[left].ring.msg;
           const InitMsg &r = dual_conn_[right].ring.msg;
           // 同一個程式、同樣大小的兩隻眼才配對。不是的話不知道 tick 對不對得上，只用左眼。
-          if (l.pid == r.pid && l.width == r.width && l.height == r.height) {
-            mode = DualMode::Pair;
-            src[0] = left;
-            src[1] = right;
-          } else {
-            if (!logged_mismatch_) {
-              logged_mismatch_ = true;
-              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] left and right captures do not belong together (pid " << l.pid << "/" << r.pid
-                                 << ", " << l.width << "x" << l.height << " vs " << r.width << "x" << r.height << "); showing the left eye to both";
-            }
-            mode = DualMode::Mono;
-            src[0] = src[1] = left;
-          }
-        } else if (sbs >= 0) {
-          mode = DualMode::Sbs;
-          src[0] = src[1] = sbs;
-        } else if (lone) {
-          if (now >= lone_deadline_) {
-            mode = DualMode::Mono;
-            src[0] = src[1] = left >= 0 ? left : right;
-          } else {
-            // 還在等另一隻眼：原本送等待畫面就繼續送；原本有畫面就停在最後一張（Hold）。這隻眼的幀先直接還。
-            mode = dual_mode_ == DualMode::Pattern ? DualMode::Pattern : DualMode::Hold;
-          }
+          inputs.pair_compatible = (l.pid == r.pid && l.width == r.width && l.height == r.height);
         }
+        const DualModeDecision decision = dual_tracker_.decide(inputs);
+        if (decision.mismatch && !logged_mismatch_) {
+          logged_mismatch_ = true;
+          const InitMsg &l = dual_conn_[left].ring.msg;
+          const InitMsg &r = dual_conn_[right].ring.msg;
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] left and right captures do not belong together (pid " << l.pid << "/" << r.pid
+                             << ", " << l.width << "x" << l.height << " vs " << r.width << "x" << r.height << "); showing the left eye to both";
+        }
+        if (decision.log_both_hold) {
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: holding last frame (up to "
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(kLoneEyeGrace).count() << " ms)";
+        }
+        if (decision.log_both_resumed) {
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: resumed after " << decision.resumed_ms << " ms";
+        }
+        const DualMode mode = decision.mode;
+        const int (&src)[2] = decision.src;
+        dual_mode_ = mode;
         char signature[160];
         std::snprintf(signature, sizeof(signature), "%s:%d/%u:%d/%u", dual_mode_name(mode), src[0], src[0] >= 0 ? dual_conn_[src[0]].ring.msg.epoch : 0u, src[1], src[1] >= 0 ? dual_conn_[src[1]].ring.msg.epoch : 0u);
         if (!force && dual_signature_ == signature) {
@@ -2264,7 +2231,6 @@ namespace platf::linux_vr {
           dual_release(drops);
         }
         dual_signature_ = signature;
-        dual_mode_ = mode;
         dual_src_[0] = src[0];
         dual_src_[1] = src[1];
 
@@ -2493,8 +2459,7 @@ namespace platf::linux_vr {
       uint64_t dual_plan_ = 0;
       std::string dual_signature_;
       EyePairer pairer_;
-      bool lone_waiting_ = false;
-      std::chrono::steady_clock::time_point lone_deadline_ {};
+      DualModeTracker dual_tracker_;
       bool logged_mismatch_ = false;
       uint64_t dual_stray_ = 0;
       bool dual_pushed_ = false;  ///< 剛處理的那個事件有沒有推出影像

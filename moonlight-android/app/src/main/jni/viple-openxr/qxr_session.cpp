@@ -779,6 +779,11 @@ bool QxrSession::Impl::createVulkan(std::string* error) {
     if (api > loaderApi) {
         api = loaderApi;
     }
+    // §QUEST-PORT P0：Frame 版（moonlight-qt）的 XR 要求 Vulkan ≥1.2，先記下 runtime 與 loader 的實際上限
+    QXR_LOGI("SESSION", "vulkan requirements min=%u.%u max=%u.%u loader=%u.%u chosen=%u.%u",
+             VK_API_VERSION_MAJOR(minApi), VK_API_VERSION_MINOR(minApi), VK_API_VERSION_MAJOR(maxApi),
+             VK_API_VERSION_MINOR(maxApi), VK_API_VERSION_MAJOR(loaderApi), VK_API_VERSION_MINOR(loaderApi),
+             VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api));
     if (api < VK_API_VERSION_1_1) {
         char buf[192];
         std::snprintf(buf, sizeof(buf), "Vulkan API below 1.1 (min=0x%x max=0x%x loader=0x%x)", minApi, maxApi, loaderApi);
