@@ -27,6 +27,7 @@
 
 // local includes
 #include "self_update.h"
+#include "self_update_policy.h"
 #include "config.h"
 #include "entry_handler.h"
 #include "logging.h"
@@ -786,7 +787,10 @@ param(
     [string]$Version = '',
     [string]$Sha256 = '',
     [string]$ProceedMarker = '',
-    [int]$CallerPid = 0
+    [int]$CallerPid = 0,
+    [string]$ScriptSha256 = '',
+    [string]$PhaseFile = '',
+    [string]$CancelFile = ''
 )
 # 不依賴 script module（Get-FileHash / Expand-Archive 在某些環境的 PSModulePath 下載不到）
 Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
@@ -806,6 +810,32 @@ function Log($m) {
 function Write-Result($text) {
     try { Set-Content -Path (Join-Path $InstallPath 'config\self_update.result') -Value $text -Encoding ASCII } catch {}
 }
+function Set-Phase($name) {
+    if (-not $PhaseFile) { return }
+    try { Set-Content -LiteralPath $PhaseFile -Value $name -Encoding ASCII } catch {}
+}
+function Test-Sha256File($path, $expected) {
+    if (-not $expected -or $expected -eq 'none' -or $expected -eq '-') { return $true }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Log ('ERROR: missing file for sha256 check: ' + $path)
+        return $false
+    }
+    $h = Get-Sha256Hex $path
+    if ($h -ne $expected.ToLowerInvariant()) {
+        Log ('ERROR: sha256 mismatch for ' + $path + ': got ' + $h + ' expected ' + $expected)
+        return $false
+    }
+    return $true
+}
+function Test-Cancelled {
+    if ($CancelFile -and (Test-Path -LiteralPath $CancelFile)) {
+        Log 'ERROR: update cancelled by the caller (timeout); aborting before replacing files'
+        Write-Result 'FAILED update cancelled (caller timed out)'
+        return $true
+    }
+    return $false
+}
+Set-Phase 'starting'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $serviceMode = $false
 try {
@@ -824,16 +854,69 @@ if (-not $needAdmin) {
     try { $probe = Join-Path $InstallPath ('.self_update_probe_' + [guid]::NewGuid().ToString('N')); [IO.File]::WriteAllText($probe, 'x'); Remove-Item $probe -Force } catch { $needAdmin = $true }
 }
 Log "self-update invoked: version=$Version admin=$isAdmin serviceMode=$serviceMode needAdmin=$needAdmin install=$InstallPath work=$WorkDir"
+# §SELF-UPDATE：提權前再核對一次下載後驗過的雜湊。提權後（child）會再驗一次，
+# 並在只有 Admin/SYSTEM 可寫的目錄裡用複本，避免提權前後被一般使用者換掉。
+if (-not (Test-Sha256File $PSCommandPath $ScriptSha256)) {
+    Write-Result 'FAILED updater script sha256 mismatch'
+    exit 6
+}
+if (-not (Test-Sha256File $ZipPath $Sha256)) {
+    Write-Result 'FAILED sha256 mismatch'
+    exit 4
+}
+Log 'pre-elevation sha256 verified'
 if ($needAdmin -and -not $isAdmin) {
     Log 'elevating via UAC'
     try {
-        $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $PSCommandPath + '"'),
-                     '-ZipPath',('"' + $ZipPath + '"'),'-InstallPath',('"' + $InstallPath + '"'),'-WorkDir',('"' + $WorkDir + '"'),
-                     '-ServiceName',$ServiceName,'-ParentPid',$ParentPid)
-        if ($Version) { $argList += @('-Version',('"' + $Version + '"')) }
-        $argList += @('-Sha256',$Sha256,'-ProceedMarker',('"' + $ProceedMarker + '"'),'-CallerPid',$CallerPid)
+        # §SELF-UPDATE：要提權時腳本在 %LOCALAPPDATA%（同一個使用者寫得到）。提權的子行程如果直接
+        # -File 執行這個檔，UAC 之前被換掉的腳本就會以管理員身分跑，它自己的雜湊檢查也是換過的。
+        # 改成：子行程跑一段寫在命令列裡的開機程式（按下 UAC 時就固定了），先把腳本複製到只有
+        # Admin/SYSTEM 可寫的 <install>\config\update\elevated-*，驗過 ScriptSha256 才執行那個複本。
+        if (-not $ScriptSha256) {
+            Write-Result 'FAILED updater script sha256 missing'
+            exit 6
+        }
+        function Format-PsLiteral([string]$s) { return "'" + $s.Replace("'", "''") + "'" }
+        $call = '& $dst -ZipPath ' + (Format-PsLiteral $ZipPath) + ' -InstallPath ' + (Format-PsLiteral $InstallPath) +
+                ' -WorkDir ' + (Format-PsLiteral $WorkDir) + ' -ServiceName ' + (Format-PsLiteral $ServiceName) +
+                ' -ParentPid ' + [int]$ParentPid + ' -Sha256 ' + (Format-PsLiteral $Sha256) +
+                ' -ProceedMarker ' + (Format-PsLiteral $ProceedMarker) + ' -CallerPid ' + [int]$CallerPid +
+                ' -ScriptSha256 ' + (Format-PsLiteral $ScriptSha256)
+        if ($Version) { $call += ' -Version ' + (Format-PsLiteral $Version) }
+        if ($PhaseFile) { $call += ' -PhaseFile ' + (Format-PsLiteral $PhaseFile) }
+        if ($CancelFile) { $call += ' -CancelFile ' + (Format-PsLiteral $CancelFile) }
+        $boot = @(
+            '$ErrorActionPreference = ''Stop'''
+            'try {'
+            ('  $root = Join-Path (Join-Path ' + (Format-PsLiteral $InstallPath) + ' ''config'') ''update''')
+            '  New-Item -ItemType Directory -Force -Path $root | Out-Null'
+            '  $dir = Join-Path $root (''elevated-'' + [guid]::NewGuid().ToString(''N''))'
+            '  New-Item -ItemType Directory -Force -Path $dir | Out-Null'
+            '  $dst = Join-Path $dir ''self_update.ps1'''
+            ('  Copy-Item -LiteralPath ' + (Format-PsLiteral $PSCommandPath) + ' -Destination $dst -Force')
+            '  $sha = [System.Security.Cryptography.SHA256]::Create()'
+            '  $fs = [IO.File]::OpenRead($dst)'
+            '  try { $bytes = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }'
+            '  $h = (($bytes | ForEach-Object { $_.ToString(''x2'') }) -join '''')'
+            ('  if ($h -ne ' + (Format-PsLiteral $ScriptSha256.ToLowerInvariant()) + ') {')
+            '    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue'
+            '    exit 6'
+            '  }'
+            '} catch {'
+            '  if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }'
+            '  exit 7'
+            '}'
+            $call
+            '$rc = $LASTEXITCODE'
+            'Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue'
+            'exit $rc'
+        ) -join "`n"
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($boot))
+        $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$enc)
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         Log ("elevated child exit=" + $p.ExitCode)
+        if ($p.ExitCode -eq 6) { Write-Result 'FAILED updater script sha256 mismatch after elevation' }
+        elseif ($p.ExitCode -eq 7) { Write-Result 'FAILED cannot stage update inputs' }
         exit $p.ExitCode
     }
     catch {
@@ -844,12 +927,37 @@ if ($needAdmin -and -not $isAdmin) {
 }
 $renamed = @()
 $stage = ''
+$secureStage = ''
 try {
-    if ($Sha256 -and $Sha256 -ne 'none' -and $Sha256 -ne '-') {
-        $h = Get-Sha256Hex $ZipPath
-        if ($h -ne $Sha256.ToLowerInvariant()) { Log "ERROR: sha256 mismatch ($h)"; Write-Result 'FAILED sha256 mismatch'; exit 4 }
-        Log 'sha256 verified'
+    # §SELF-UPDATE：zip 不在 <install>\config\update（只有 Admin/SYSTEM 可寫）底下時，例如提權的
+    # standalone 更新（zip 在 %LOCALAPPDATA%），先複製進受保護的目錄再對複本重算 sha256，之後只用複本，
+    # 驗完到解壓之間不會被一般使用者換掉。注意提權後試寫安裝目錄會成功，$needAdmin 在這裡是 false，
+    # 所以條件不能看 $needAdmin。
+    $secureRoot = Join-Path (Join-Path $InstallPath 'config') 'update'
+    $zipFull = [IO.Path]::GetFullPath($ZipPath)
+    $rootFull = [IO.Path]::GetFullPath($secureRoot).TrimEnd('\') + '\'
+    if ($isAdmin -and -not $zipFull.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+        try {
+            New-Item -ItemType Directory -Force -Path $secureRoot | Out-Null
+            $secureStage = Join-Path $secureRoot ('elevated-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $secureStage | Out-Null
+            $secureZip = Join-Path $secureStage (Split-Path -Leaf $ZipPath)
+            Copy-Item -LiteralPath $ZipPath -Destination $secureZip -Force
+            if (-not (Test-Sha256File $secureZip $Sha256)) {
+                Write-Result 'FAILED sha256 mismatch after elevation'
+                exit 4
+            }
+            Log ('staged the package in ' + $secureStage + ' and re-verified sha256')
+            $ZipPath = $secureZip
+        }
+        catch {
+            Log ('ERROR: cannot stage update inputs: ' + $_.Exception.Message)
+            Write-Result 'FAILED cannot stage update inputs'
+            exit 7
+        }
     }
+    if ($Sha256 -and $Sha256 -ne 'none' -and $Sha256 -ne '-') { Log 'sha256 verified' }
+    if (Test-Cancelled) { exit 8 }
     $stage = Join-Path $WorkDir ('stage-' + [guid]::NewGuid().ToString('N'))
     # PowerShell 5.1 在編譯整支腳本時就解析型別字面值，Add-Type 之後的 [ZipFile] 仍會
     # 「找不到類型」；改用 [Type]::GetType 在執行期取型別再呼叫靜態方法。
@@ -863,7 +971,9 @@ try {
         Set-Content -Path $ProceedMarker -Value 'go' -Encoding ASCII
         Log 'proceed marker written'
     }
+    if (Test-Cancelled) { exit 8 }
     if ($serviceMode) {
+        Set-Phase 'replacing'
         Log 'stopping service'
         Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
         $tries = 0
@@ -882,6 +992,8 @@ try {
         while ((Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) -and $tries -lt 60) { Start-Sleep -Seconds 1; $tries++ }
         if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) { Log 'parent still alive; killing'; Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue }
     }
+    if (-not $serviceMode -and (Test-Cancelled)) { exit 8 }
+    Set-Phase 'replacing'
     # 收掉 InstallPath 下其他 server 行程；發起更新的 CLI 行程（CallerPid）除外——它在等我們回報
     Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') -and $_.Id -ne $CallerPid } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
@@ -930,6 +1042,7 @@ try {
         }
     }
     Write-Result $Version
+    Set-Phase 'restarting'
     # Steam Controller 虛擬 HID：檔案蓋完、服務拉起之前。
     # 只有安裝目錄裡有腳本，而且這台本來就有裝置節點或驅動套件，才跑預設模式（不帶 -Reinstall）。
     # 失敗只記 log，不能丟出例外，否則外層 catch 會把已經蓋好的檔案回滾掉。
@@ -997,6 +1110,42 @@ try {
     }
     $ErrorActionPreference = 'Stop'
     if ($serviceMode) {
+        # §SELF-UPDATE：舊版手動註冊的服務 ImagePath 可能沒加引號；路徑含空白時 Windows 會
+        # 依序去試 C:\Program.exe 等路徑。這裡只在 ImagePath 指到我們自己的 svc 時補上引號，
+        # 指到別的地方就只記 log、不動它。
+        try {
+            $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $ServiceName
+            $svcExe = Join-Path (Join-Path $InstallPath 'tools') 'viplestream-svc.exe'
+            $cur = (Get-ItemProperty -LiteralPath $svcKey -ErrorAction Stop).ImagePath
+            if ($cur) {
+                $curExe = ''
+                $suffix = ''
+                if ($cur.StartsWith('"')) {
+                    $m = [regex]::Match($cur, '^"([^"]+)"')
+                    if ($m.Success) {
+                        $curExe = $m.Groups[1].Value
+                        $suffix = $cur.Substring($m.Length)
+                    }
+                }
+                elseif ($cur.StartsWith($svcExe, [StringComparison]::OrdinalIgnoreCase)) {
+                    $curExe = $svcExe
+                    $suffix = $cur.Substring($svcExe.Length)
+                }
+                if ($curExe -and ($curExe.TrimEnd([char]92) -ieq $svcExe.TrimEnd([char]92))) {
+                    $quoted = '"' + $svcExe + '"' + $suffix
+                    if ($cur -ne $quoted) {
+                        Set-ItemProperty -LiteralPath $svcKey -Name ImagePath -Value $quoted
+                        Log ('service ImagePath quoted: ' + $quoted)
+                    }
+                }
+                else {
+                    Log ('service ImagePath points elsewhere; left unchanged: ' + $cur)
+                }
+            }
+        }
+        catch {
+            Log ('WARN: service ImagePath check failed: ' + $_.Exception.Message)
+        }
         Log 'starting service'
         Start-Service -Name $ServiceName
         $tries = 0
@@ -1029,10 +1178,13 @@ try {
     if ($ZipPath.StartsWith($WorkDir.TrimEnd([char]92) + [string][char]92, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
     }
+    if ($secureStage) { Remove-Item -LiteralPath $secureStage -Recurse -Force -ErrorAction SilentlyContinue }
+    Set-Phase 'done'
     Log 'self-update done'
     exit 0
 }
 catch {
+    Set-Phase 'failed'
     Log ('ERROR: ' + $_.Exception.Message)
     Log ('rolling back ' + $renamed.Count + ' entries')
     for ($i = $renamed.Count - 1; $i -ge 0; $i--) {
@@ -1050,6 +1202,7 @@ catch {
         }
     } catch {}
     if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($secureStage) { Remove-Item -LiteralPath $secureStage -Recurse -Force -ErrorAction SilentlyContinue }
     exit 1
 }
 )PS1";
@@ -1063,26 +1216,80 @@ catch {
       DWORD pid = 0;
     };
 
-    bool launch_updater(const std::filesystem::path &script, const std::filesystem::path &package, const release_info &rel,
-                        const std::filesystem::path &work, const std::filesystem::path &marker, DWORD parent_pid,
-                        DWORD caller_pid, launched_t &out, std::string *error) {
+    // 腳本自己寫的進度。只有明確的 starting 才可以中止；讀不到或任何其他值都當成
+    // 已經動過服務／檔案（或狀態不明），寧可留著讓它完成或回滾。
+    void handle_updater_timeout(HANDLE process, const std::filesystem::path &phase_path,
+                                const std::filesystem::path &cancel_path, const char *what,
+                                std::string *error) {
+      std::string phase;
+      {
+        std::ifstream in(phase_path);
+        std::getline(in, phase);
+      }
+      while (!phase.empty() &&
+             (phase.back() == '\r' || phase.back() == '\n' || phase.back() == ' ' || phase.back() == '\t')) {
+        phase.pop_back();
+      }
+      const std::string shown = phase.empty() ? "<none>" : phase;
+      const bool left_running = self_update_policy::timeout_left_running(phase);
+      {
+        std::ofstream record(platf::appdata() / "self_update.timeout", std::ios::trunc);
+        record << "phase=" << shown << "\naction=" << (left_running ? "left-running" : "terminated") << "\n";
+      }
+      if (left_running) {
+        BOOST_LOG(warning) << "[VIPLE-UPDATE] updater " << what << " timed out with phase=" << shown
+                           << "; it had already started replacing files, so it is left running to finish or roll back";
+        if (error) {
+          *error = "updater timed out " + std::string(what) + " after it started replacing files (phase=" + shown +
+                   "); left running";
+        }
+        return;
+      }
+      BOOST_LOG(warning) << "[VIPLE-UPDATE] updater " << what << " timed out with phase=" << shown
+                         << "; terminating before it replaces files";
+      {
+        // 提升後的子行程不一定殺得掉；取消檔讓它在換檔前自己停手。
+        std::ofstream out(cancel_path, std::ios::trunc);
+        out << "cancel\n";
+      }
+      TerminateProcess(process, 1);
+      WaitForSingleObject(process, 3000);
+      if (error) *error = "updater timed out " + std::string(what) + " before replacing files; terminated";
+    }
+
+    bool launch_updater(const std::filesystem::path &script, const std::filesystem::path &package,
+                        const std::string &package_sha, const std::string &script_sha, const release_info &rel,
+                        const std::filesystem::path &work, const std::filesystem::path &marker,
+                        const std::filesystem::path &phase, const std::filesystem::path &cancel,
+                        DWORD parent_pid, DWORD caller_pid, launched_t &out, std::string *error) {
       wchar_t sysdir[MAX_PATH];
       std::wstring ps = L"powershell.exe";
       if (GetSystemDirectoryW(sysdir, MAX_PATH) > 0) {
         ps = std::wstring(sysdir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
       }
       const auto install = install_dir();
+      auto wide = [](const std::string &s) { return std::filesystem::path(s).wstring(); };
       // 空雜湊用 "none"：單獨一個 "-" 會被 PowerShell 當成空名稱的參數（PSArgumentException "name"）
-      const std::wstring sha = rel.asset_sha256.empty() ? L"none" : std::filesystem::path(rel.asset_sha256).wstring();
+      const std::wstring sha = package_sha.empty() ? L"none" : wide(package_sha);
+      const std::wstring script_sha_w = script_sha.empty() ? L"none" : wide(script_sha);
       // 空版號不傳 -Version，避免 PowerShell 把下一個 -Sha256 當成 $Version 的值
       const std::wstring ver_arg = rel.version.empty()
         ? L""
-        : L" -Version \"" + std::filesystem::path(rel.version).wstring() + L"\"";
-      std::wstring cmd = L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script.wstring() +
-                         L"\" -ZipPath \"" + package.wstring() + L"\" -InstallPath \"" + install.wstring() +
-                         L"\" -WorkDir \"" + work.wstring() + L"\" -ServiceName VipleStreamServer -ParentPid " +
-                         std::to_wstring(parent_pid) + ver_arg +
-                         L" -Sha256 " + sha + L" -ProceedMarker \"" + marker.wstring() + L"\" -CallerPid " + std::to_wstring(caller_pid);
+        : L" -Version " + self_update_policy::quote_windows_arg(wide(rel.version));
+      // 路徑一律走 quote_windows_arg：Program Files 含空白、結尾反斜線都不會被拆錯。
+      std::wstring cmd = self_update_policy::quote_windows_arg(ps) +
+                         L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+                         self_update_policy::quote_windows_arg(script.wstring()) +
+                         L" -ZipPath " + self_update_policy::quote_windows_arg(package.wstring()) +
+                         L" -InstallPath " + self_update_policy::quote_windows_arg(install.wstring()) +
+                         L" -WorkDir " + self_update_policy::quote_windows_arg(work.wstring()) +
+                         L" -ServiceName VipleStreamServer -ParentPid " + std::to_wstring(parent_pid) + ver_arg +
+                         L" -Sha256 " + self_update_policy::quote_windows_arg(sha) +
+                         L" -ProceedMarker " + self_update_policy::quote_windows_arg(marker.wstring()) +
+                         L" -CallerPid " + std::to_wstring(caller_pid) +
+                         L" -ScriptSha256 " + self_update_policy::quote_windows_arg(script_sha_w) +
+                         L" -PhaseFile " + self_update_policy::quote_windows_arg(phase.wstring()) +
+                         L" -CancelFile " + self_update_policy::quote_windows_arg(cancel.wstring());
       STARTUPINFOW si {};
       si.cb = sizeof(si);
       PROCESS_INFORMATION pi {};
@@ -1123,9 +1330,29 @@ catch {
         out << "\xEF\xBB\xBF";
         out << kWindowsScript;
       }
+      const std::string script_sha = sha256_file(script);
+      if (script_sha.size() != 64) {
+        if (error) *error = "cannot compute sha256 of " + script.string();
+        return false;
+      }
+      // §SELF-UPDATE：提權前後要拿同一個值重驗。CLI 指定本機套件時 asset_sha256 是空的，
+      // 這裡算出目前檔案的雜湊傳給腳本；提權後腳本對複本再算一次，換掉就會被擋下。
+      std::string package_sha = rel.asset_sha256;
+      if (package_sha.empty()) {
+        package_sha = sha256_file(package);
+        if (package_sha.size() != 64) {
+          if (error) *error = "cannot compute sha256 of " + package.string();
+          return false;
+        }
+        BOOST_LOG(info) << "[VIPLE-UPDATE] local package sha256 " << package_sha;
+      }
       const auto marker = work / ("proceed-" + std::to_string(GetCurrentProcessId()));
+      const auto phase = work / "self_update.phase";
+      const auto cancel = work / ("cancel-" + std::to_string(GetCurrentProcessId()));
       std::error_code ec;
       std::filesystem::remove(marker, ec);
+      std::filesystem::remove(phase, ec);
+      std::filesystem::remove(cancel, ec);
       const bool service = running_under_service();
 
       // ParentPid 只在「tray 觸發的 standalone server」才給：腳本會等它退出。CLI 行程
@@ -1135,7 +1362,8 @@ catch {
       // CLI 行程自己也是 InstallPath 下的 viplestream-server.exe，腳本收行程時要跳過它
       const DWORD caller_pid = tray_mode ? 0 : GetCurrentProcessId();
       launched_t child;
-      if (!launch_updater(script, package, rel, work, marker, parent_pid, caller_pid, child, error)) {
+      if (!launch_updater(script, package, package_sha, script_sha, rel, work, marker, phase, cancel,
+                          parent_pid, caller_pid, child, error)) {
         return false;
       }
       BOOST_LOG(info) << "[VIPLE-UPDATE] updater launched (pid " << child.pid << ") script=" << script.string()
@@ -1145,13 +1373,15 @@ catch {
       if (!tray_mode) {
         // CLI：等腳本結束（含 UAC 等待），回報 exit code 與 log 尾
         const DWORD w = WaitForSingleObject(child.process, 15 * 60 * 1000);
+        if (w != WAIT_OBJECT_0) {
+          handle_updater_timeout(child.process, phase, cancel, "after 15 minutes", error);
+          if (error) *error += "; see " + log_file.string();
+          CloseHandle(child.process);
+          return false;
+        }
         DWORD code = 0;
         GetExitCodeProcess(child.process, &code);
         CloseHandle(child.process);
-        if (w != WAIT_OBJECT_0) {
-          if (error) *error = "updater still running after 15 minutes; see " + log_file.string();
-          return false;
-        }
         if (code != 0) {
           if (error) *error = "updater exited with code " + std::to_string(code) + "\n" + log_tail(log_file, 6);
           return false;
@@ -1173,11 +1403,13 @@ catch {
             return false;
           }
         }
-        CloseHandle(child.process);
         if (g_cancel.load()) {
+          CloseHandle(child.process);
           return true;  // 服務正在被停下來（腳本做的）
         }
-        if (error) *error = "updater still running after 10 minutes; see " + log_file.string();
+        handle_updater_timeout(child.process, phase, cancel, "after 10 minutes", error);
+        if (error) *error += "; see " + log_file.string();
+        CloseHandle(child.process);
         return false;
       }
 
@@ -1201,10 +1433,10 @@ catch {
       }
       // §REVIEW-1111：放棄時把 updater 結束掉。原本只關 handle：UAC 對話框還開著，使用者過了這 240 秒才按「是」，
       // 提升後的腳本沒有人在等它，卻照樣強制結束 server、覆蓋檔案、重開。
-      TerminateProcess(child.process, 1);
-      WaitForSingleObject(child.process, 3000);
+      // 這裡還沒看到 proceed 標記，正常是 phase=starting；真的已經開始換檔就留著讓它完成（見 handle_updater_timeout）。
+      handle_updater_timeout(child.process, phase, cancel, "before it became ready (240 s)", error);
+      if (error) *error += "; see " + log_file.string();
       CloseHandle(child.process);
-      if (error) *error = "updater did not become ready (UAC pending or failed); see " + log_file.string();
       return false;
     }
 #else
@@ -1695,7 +1927,7 @@ catch {
       std::error_code reuse_ec;
       const auto reuse_st = std::filesystem::symlink_status(dest, reuse_ec);
       const bool reuse = !reuse_ec && std::filesystem::is_regular_file(reuse_st) && looks_like_package(dest) &&
-                         sha256_file(dest) == target.asset_sha256;
+                         self_update_policy::sha256_hex_matches(target.asset_sha256, sha256_file(dest));
       if (reuse) {
         BOOST_LOG(info) << "[VIPLE-UPDATE] reusing verified package " << dest.string();
       }
@@ -1707,7 +1939,7 @@ catch {
           return;
         }
         const auto sum = sha256_file(dest);
-        if (sum != target.asset_sha256) {
+        if (!self_update_policy::sha256_hex_matches(target.asset_sha256, sum)) {
           std::error_code ec;
           std::filesystem::remove(dest, ec);
           set_state(state_e::update_available, on_state);
@@ -2028,7 +2260,7 @@ catch {
       std::error_code reuse_ec;
       const auto reuse_st = std::filesystem::symlink_status(package, reuse_ec);
       const bool reuse = !reuse_ec && std::filesystem::is_regular_file(reuse_st) && looks_like_package(package) &&
-                         sha256_file(package) == target.asset_sha256;
+                         self_update_policy::sha256_hex_matches(target.asset_sha256, sha256_file(package));
       if (reuse) {
         std::cout << "reusing verified package " << package.string() << std::endl;
         BOOST_LOG(info) << "[VIPLE-UPDATE] reusing verified package " << package.string();
@@ -2040,7 +2272,7 @@ catch {
           return 1;
         }
         const auto sum = sha256_file(package);
-        if (sum != target.asset_sha256) {
+        if (!self_update_policy::sha256_hex_matches(target.asset_sha256, sum)) {
           std::cout << "sha256 mismatch: got " << sum << " expected " << target.asset_sha256 << std::endl;
           return 1;
         }

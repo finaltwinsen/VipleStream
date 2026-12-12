@@ -8,7 +8,9 @@
  *
  * 安裝前必做：GET /releases/tags/vX 一次取本平台 asset 的 sha256 digest 與大小，
  * 下載後比對；拿不到 digest（API 配額／缺欄位）一律拒絕安裝（fail closed）。
- * 雜湊也會交給平台腳本在解壓／安裝前再驗一次。
+ * 雜湊也會交給平台腳本在解壓／安裝前再驗一次。Windows 提權前後各再驗一次腳本與
+ * zip 的 sha256；提權後的腳本先把兩者複製到 <install>\config\update\elevated-*
+ * （只有 Admin/SYSTEM 可寫，一般使用者寫不到）再對複本驗，避免提權前後被換掉。
  *
  * 套用（apply）：
  *   Windows：內嵌 PowerShell 腳本寫到 <install>\config\update\（Program Files 只有
@@ -16,6 +18,11 @@
  *   service 模式：Stop-Service（逾時強殺、確認 Stopped 才動檔）→ 兩段式 rename .old
  *   再覆蓋、失敗回滾 → Start-Service（確認 Running）。standalone：腳本取得管理員權限並
  *   解壓成功後寫 proceed 標記，server 看到標記才退出，腳本再覆蓋、重新啟動。
+ *   腳本會寫 phase（starting → replacing → restarting → done）。C++ 逾時只有明確看到
+ *   starting 才結束腳本；已經 replacing 之後（或讀不到狀態）不中途殺掉，留下讓它完成或
+ *   回滾，並把 phase 與處置寫進 <appdata>\self_update.timeout。逾時終止時另寫 cancel 檔，
+ *   提升後的子行程即使沒被殺掉，也會在換檔前自己停手。服務 ImagePath 若指到自己的
+ *   tools\viplestream-svc.exe，更新後會補成加引號的形式（路徑含空白才正確）。
  *   §SELF-UPDATE：NSIS 真正啟動的是 tools\viplestream-svc.exe，zip 只在根目錄放一份。
  *   那個路徑已存在才用套件裡的同名檔換掉，並跟其他項目共用 .old 回滾；服務已停，檔案不會被鎖。
  *   服務確認 Running（或 standalone 已重開）之後，解除安裝機碼在且版號非空才寫 DisplayVersion，
