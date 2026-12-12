@@ -57,7 +57,7 @@ if [ "$UNINSTALL" = 1 ]; then
     rm -f "$HOME/.config/systemd/user/viplestream-hotspot.service" "$HOME/.config/systemd/user/viplestream-netmode.service" "$HOME/.config/systemd/user/viplestream-update.service" "$HOME/.config/systemd/user/viplestream-update.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     rm -rf "$DEST/update"
-    rm -f "$LAUNCHER" "$SHIM" "$DEST/update-hotspot.sh" "$DEST/netmode.sh" "$DEST/auto-update.sh" "$DEST/auto-update.log" "$DEST/installed-version" "$DEST/icon.png" "$DEST/no-steam" "$DESKTOP"
+    rm -f "$LAUNCHER" "$SHIM" "$DEST/update-hotspot.sh" "$DEST/netmode.sh" "$DEST/auto-update.sh" "$DEST/auto-update.log" "$DEST/installed-version" "$DEST/icon.png" "$DEST/no-steam" "$DEST/steam-shortcuts" "$DESKTOP"
     rmdir "$DEST" 2>/dev/null || true
     flatpak --user uninstall -y "$APP_ID//$BRANCH" 2>/dev/null || true
     say "removed. Delete the VipleStream shortcut from your Steam library by hand."
@@ -733,10 +733,21 @@ if [ "$pid1" = bwrap ] || [ -z "$pid1" ]; then
 fi
 say "launcher check OK (sandbox PID 1 = $pid1)"
 
-# 捷徑的 appid（Steam 寫在 shortcuts.vdf，binary VDF）：印出「<userdata 的 config 資料夾> <appid>」，每個找到的一行
-shortcut_ids() {
-    python3 - "$LAUNCHER" "$HOME"/.local/share/Steam/userdata/*/config/shortcuts.vdf <<'PY' 2>/dev/null
-import os, struct, sys
+# §SHORTCUT-OWN（2026-12-13）：只碰「這個安裝程式自己建立的那一個」Steam 捷徑。
+# 舊版用「exe 路徑含啟動器」比對：使用者自己建的 VipleStream 捷徑（指到同一個啟動器、
+# 名字不同）封面圖也會被蓋掉；而且只要有任何一筆含啟動器就跳過新增，該補的反而補不上。
+# 更新時 steamos-add-to-steam 由 Steam 依名稱去重，也可能把使用者另建的「VipleStream」
+# 捷徑改指向正式啟動器（12-12 開發用捷徑就是這樣被改掉）。現在第一次建立時把 appid
+# 記進 $DEST/steam-shortcuts，之後只動記錄裡還在、而且 exe 仍等於啟動器的那幾筆；
+# vdf 本身一律不寫。名稱已被不是我們的捷徑用走時不加、不改，只提示使用者。
+STEAM_STATE="$DEST/steam-shortcuts"
+
+SHORTCUT_PY="$(cat <<'PY'
+# >>> SHORTCUT_PY >>>
+import os
+import struct
+import sys
+
 
 def parse(d, i):
     obj = {}
@@ -757,16 +768,75 @@ def parse(d, i):
             raise ValueError(t)
         obj[key] = v
 
-launcher = sys.argv[1].encode()
-for path in sys.argv[2:]:
+
+def text(v):
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+
+
+def norm_exe(v):
+    p = text(v).strip()
+    if len(p) >= 2 and p[0] == '"' and p[-1] == '"':
+        p = p[1:-1]
+    return os.path.normpath(p)
+
+
+mode, launcher, state, *vdfs = sys.argv[1:]
+launcher = os.path.normpath(launcher)
+live = {}
+names = set()
+for path in vdfs:
     try:
         root, _ = parse(open(path, "rb").read(), 0)
     except Exception:
         continue
     for e in root.get("shortcuts", {}).values():
-        if isinstance(e, dict) and launcher in e.get("exe", b"") and "appid" in e:
-            print("%s\t%s" % (os.path.dirname(path), e["appid"] & 0xFFFFFFFF))
+        if not isinstance(e, dict) or not isinstance(e.get("appid"), int):
+            continue
+        key = (os.path.dirname(path), str(e["appid"] & 0xFFFFFFFF))
+        live.setdefault(key, []).append(e)
+        names.add(text(e.get("appname", b"")).strip())
+
+# 我們建立過的：記錄檔裡還在、而且 exe 仍指向我們啟動器的那些
+owned = []
+try:
+    with open(state, encoding="utf-8") as f:
+        for line in f:
+            cfg, _, appid = line.rstrip("\n").partition("\t")
+            key = (cfg, appid)
+            if key in live and norm_exe(live[key][0].get("exe", b"")) == launcher:
+                owned.append(key)
+except OSError:
+    pass
+
+# 舊版沒有記錄檔：只有名字與 exe 都剛好是我們的才收養（不修改 vdf）
+if not owned:
+    cands = [k for k, es in live.items() for e in es
+             if norm_exe(e.get("exe", b"")) == launcher
+             and text(e.get("appname", b"")).strip() == "VipleStream"]
+    if len(cands) == 1:
+        owned = cands
+
+if mode == "has":
+    sys.exit(0 if owned else 1)
+if mode == "name":
+    sys.exit(0 if "VipleStream" in names else 1)
+if mode == "list":
+    if owned:
+        os.makedirs(os.path.dirname(state), exist_ok=True)
+        with open(state, "w", encoding="utf-8") as f:
+            for cfg, appid in owned:
+                f.write("%s\t%s\n" % (cfg, appid))
+    for cfg, appid in owned:
+        print("%s\t%s" % (cfg, appid))
+sys.exit(0)
+# <<< SHORTCUT_PY <<<
 PY
+)"
+
+# 用法：shortcut_query has|list|name。has＝我們自己的捷徑還在；name＝有任一筆叫 VipleStream
+shortcut_query() {
+    python3 -c "$SHORTCUT_PY" "$1" "$LAUNCHER" "$STEAM_STATE" \
+        "$HOME"/.local/share/Steam/userdata/*/config/shortcuts.vdf 2>/dev/null
 }
 
 # 封面圖放進 Steam 的 grid 資料夾（<appid>.png 橫幅、p 直式、_hero、_logo）。Steam 開著時可能要重開才看得到
@@ -774,7 +844,7 @@ install_art() {
     [ -f "$ART/capsule.png" ] || return 0
     local ids="" i
     for i in $(seq 1 15); do  # steamos-add-to-steam 是請執行中的 Steam 加，寫進 shortcuts.vdf 要一點時間
-        ids="$(shortcut_ids)"
+        ids="$(shortcut_query list)"
         [ -n "$ids" ] && break
         sleep 1
     done
@@ -794,9 +864,12 @@ install_art() {
 }
 
 if [ "$ADD_STEAM" = 1 ]; then
-    if grep -qs -- "$LAUNCHER" "$HOME"/.local/share/Steam/userdata/*/config/shortcuts.vdf; then
-        say "Steam shortcut already present"
+    if shortcut_query has; then
+        say "Steam shortcut already present (ours; other VipleStream shortcuts are left alone)"
         install_art
+    elif shortcut_query name; then
+        say "a Steam shortcut named VipleStream already exists but this installer did not create it; leaving it alone"
+        say "remove or rename that shortcut, then run this script again if you want the installer to create its own"
     elif command -v steamos-add-to-steam >/dev/null && pgrep -x steam >/dev/null; then
         steamos-add-to-steam "$DESKTOP" && say "added VipleStream to your Steam library" && install_art
     else

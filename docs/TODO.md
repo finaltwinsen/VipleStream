@@ -20,7 +20,6 @@
   依 swapchain 的 LUID 選卡、1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、
   無頭 Monado 進到 FOCUSED。PCIe 門檻之後依一卡一眼實測的跨卡流量再調。
 - **拿掉 DirectML 補幀（使用者 12-12 決定）** — ONNX 模型的下載點 `assets-onnx-v2` 在 GitHub 上不存在（404），使用者決定不補傳，之後整個拿掉 DirectML 這個補幀方式（ModelFetcher、DirectML 後端、設定選項與翻譯、文件）。排在異色瞳與 Quest 之後。
-- **頭盔安裝程式更新時把其他 VipleStream 捷徑改指向正式啟動器** — 12-12 開發用捷徑被改掉（使用者的其他捷徑沒事）。查 install-steamframe.sh 的捷徑處理。
 - **The Forest 在 Linux 主機的 VR 畫面上下顛倒（12-10 遊戲庫全測發現，使用者決定 2.1.1 之後再處理）** — 自動（單卡）與啟用（雙卡）都一樣；可能是遊戲送的紋理方向（OpenGL 原點或 VRTextureBounds 的 vMin>vMax）在轉換層或我們的 runtime 沒有翻回來。驗：方向正確、其他 Unity OpenVR 遊戲（The Thrill of the Fight、Pixel Dungeon VR）不受影響。
 - **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
   真頭盔配戴桌球）。12-07 進 repo 的：layer 原始碼（`Sunshine/tools/linux_vr/dualgpu/`，開源前做過相似度比對）、server 握手時下發
@@ -84,17 +83,12 @@
 
 ### 主機（Sunshine）
 - **Linux 一卡一眼開擷取失敗時重試** — 現在開一次失敗就放棄。重試要用收場打得斷的等待，目前沒有可以等的收場事件。
-- **SC-HID 溫和模式的腳本把「被閘門停用」與 pnputil 回 259 當成失敗** — 兩者都是正常狀態。驗：對已停用的裝置跑一次，結果要是成功。
 - **遊戲離開 VR 後卡住時告訴頭盔（§VR-GAME-STUCK 只在 host 收場）** — 2.0.439 起 host 會在遊戲退出 VR、行程卡住 10～60 秒後收場並關遊戲，
   但頭盔只看到串流結束、沒有說明。沿用 §VR-GAME-CRASH 的 STATE code 管道加一個新 code，client 顯示「遊戲沒有正常關閉，已幫你關掉」。
   驗：假遊戲呼叫 VR_Shutdown 後不結束（CPU 0 與忙迴圈各一次），頭盔顯示訊息；桌球正常結束不受影響。
 
-- **場次啟動中收到結束不可卡住** — 啟動到一半按結束（`/cancel`、被接管）時，主機會去 join 還沒建立的執行緒，可能卡住或整個重啟。
-  `start()` 變成 RUNNING 後補查一次停止要求，還沒啟動的 slot 只標記。驗：啟動中送 `/cancel` 20 次，沒有 `Hang detected`、下一場連得上。
 - **client 回報的更新率和幀率差超過 1% 就不採用** — 已發佈的舊 Android client 開補幀時會讓主機只擷取 45 張。
   驗：純函式單元測試（含 59.94 對 60）。
-- **拿掉 `[VIPLE-VR-CLK]`「時鐘差超過 1 秒」的誤報；同時兩場以上時畫質訊號當成不知道** — 兩台開機時間本來就不同；
-  多場時不可拿別場的值來調碼率。驗：正常開關 20 次 log 沒有誤報。
 - **主機自我更新：提權前重新核對檔案、逾時要結束還沒開始換檔的腳本、服務路徑補引號** — 提權重跑的腳本與 zip 放在一般使用者可寫的目錄；逾時只關 handle、不結束腳本。
   驗：中途換檔要被擋；`update_e2e.sh pre` 通過。
 - **主機端動態向量（等一卡一眼）** — 向量壓縮移到影像送出之後（省 0.1～0.9 ms）、Linux 讀回改非同步、改幀率後通知估計器、
@@ -107,9 +101,6 @@
 
 - **兩條連線都暫時不通時，一次關鍵幀請求送不出去不可結束整場；第一張畫面前影像停住要逾時結束** — 現在前者直接斷場、後者永遠等。
   驗：模擬頭盔兩條同斷 1.5 秒不結束、真的全斷約 10 秒結束。
-- **空回應的重複釋放（`Misc.c` 的 `extendBuffer`）；結束串流瞬間的鎖（`enetMutex`、`vrRecMutex` 只建一次不刪）** — 都會當機。
-  驗：單元測試；連開關 20 場。
-- **遠端桌面滑鼠模式游標貼右緣／下緣離不開** — 還原與存入用了不同的寬。驗：單元測試。
 
 ### Qt client（Windows／Linux／頭盔）
 
@@ -143,7 +134,6 @@
 
 ### Linux 安裝與建置
 
-- **可攜安裝在 Ubuntu 26.04 被自己的檢查擋下** — 改成實測 `sha256sum -c --quiet`，不認 GNU 字樣。驗：26.04 容器裝得起來。
 - **root 不可對使用者換得掉的檔案設權限；關掉 DRM 的建置組合要連結 libcap** — 前者是靜態審查的安全強化項目，後者用到 libcap 卻沒連結。
   驗：sudo 安裝後檢查檔案擁有者；該組合建得過。
 
@@ -156,6 +146,15 @@
 ## C. 只差驗證（程式已在）
 
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
+
+### 12-13 待辦批次（程式已在，差實機）
+- **頭盔安裝程式只動自己建的那一個 Steam 捷徑（§SHORTCUT-OWN）** — 第一次建立時把 appid 記進 `steam-shortcuts`，之後只更新記錄裡那筆的封面，
+  vdf 不寫；離線測試 `test_shortcut_scope.py` 14 項過。驗：頭盔上有另一個指向同啟動器的捷徑時更新一次，那個捷徑不變。
+- **場次啟動中收到結束不可卡住** — `start()` 變成 RUNNING 後補查停止要求（stream.cpp）。驗：啟動中送 `/cancel` 20 次，沒有 `Hang detected`、下一場連得上
+  （12-13 開發機上的暫存 server 沒跑完）。
+- **`[VIPLE-VR-CLK]` 時鐘差誤報已拿掉、兩場以上畫質訊號當成不知道** — 單元測試已過。驗：正常開關 20 次 log 沒有誤報。
+- **常駐鎖（`enetMutex`、`vrRecMutex`、VrMultiLink 兩把）改用 `PltCreatePersistentMutex`** — 驗：Quest 建置連開關 20 場不中止後，
+  拿掉 `moonlight-qt/moonlight-common-c/moonlight-common-c.pro` 的 `android: DEFINES -= LC_DEBUG`。
 
 ### 頭盔（外地線路）
 - 補幀兩條 swapchain（§VR-SYNTH-RING，2.0.439）：12-06 晚區網配戴已確認（不再整幀跳動；reuse*／synthGuard 全 0、synth drawn 720）。

@@ -24,6 +24,11 @@
 #                 (§SC-HID Round 1, 2026-09-02): pnputil /add-driver silently keeps
 #                 the old package when DriverVer is unchanged and PnP never rebinds
 #                 a happy node, so a freshly copied DLL never took effect on host.
+#                 §SC-HID-GENTLE (2026-12-13): a node parked by the SC-HID gate
+#                 (problem 22 = CM_PROB_DISABLED) counts as normal, and pnputil
+#                 exit 259 (package already in the driver store) is not a failure.
+#   -SelfTest     run the gentle-mode decisions only: no device enumeration, no
+#                 pnputil, nothing on the system is touched (used by the build check).
 #   -Reinstall    remove existing Viple\VID_28DE&PID_1302 node(s) + old driver
 #                 packages first, then do a clean create+bind. Refused (exit 3)
 #                 unless the signing cert's thumbprint is verified to be present in
@@ -54,7 +59,8 @@ param(
     [string]$DriverDir = $PSScriptRoot,
     [switch]$Reinstall,
     [switch]$Diag,       # diagnose why the server's openHidByVidPid can't open the virtual device
-    [switch]$Uninstall   # remove devnodes, vipleschid packages, and the shipped cert if unused elsewhere
+    [switch]$Uninstall,  # remove devnodes, vipleschid packages, and the shipped cert if unused elsewhere
+    [switch]$SelfTest    # 只驗溫和模式的判定（不列舉裝置、不動 pnputil、不碰系統）
 )
 
 $ErrorActionPreference = "Stop"
@@ -108,6 +114,60 @@ function Get-InfDriverVer([string]$Path) {
     } catch { }
     return ""
 }
+
+# §SC-HID-GENTLE（2026-12-13）：pnputil /add-driver 在套件已經在 driver store 時回 259
+#（ERROR_NO_MORE_ITEMS）。溫和模式每次更新都會重跑，套件早就在店裡，這不是失敗。
+$script:PnputilAlreadyStaged = 259
+
+function Test-PnputilAddDriverOk([int]$Code) {
+    return ($Code -eq 0) -or ($Code -eq $script:PnputilAlreadyStaged)
+}
+
+# 溫和模式的判定（純函式，-SelfTest 直接測）：install / reinstall / skip。
+# 被 §SC-HID 閘門停用的節點（problem code 22 = CM_PROB_DISABLED）是正常狀態：
+# 伺服器在 Steam 控制器不需要時會用 CM_Disable_DevNode 停用它，驅動其實綁得好好的。
+# 原本只看 Status=OK，停用節點於是被當成「沒裝好」，pnputil 再回 259 就整個失敗。
+function Get-GentleDecision {
+    param([bool]$HasNode, [string]$Status, [string]$Service, [string]$ProblemCode,
+          [string]$BoundVer, [string]$InfVer)
+    if (-not $HasNode) { return 'install' }
+    if (-not ($Service -ieq 'MsHidUmdf')) { return 'install' }
+    $gateDisabled = ($ProblemCode -eq '22')
+    if (-not ($gateDisabled -or ($Status -eq 'OK'))) { return 'install' }
+    $canCompare = ($InfVer -ne '') -and ($BoundVer -ne '')
+    if ($canCompare -and ($BoundVer -ne $InfVer)) { return 'reinstall' }
+    return 'skip'
+}
+
+# -SelfTest：不碰系統（不列舉裝置、不動 pnputil），只驗上面兩個判定。
+function Invoke-SchidSelfTest {
+    $cases = @(
+        @{ name = 'pnputil 0';         got = (Test-PnputilAddDriverOk 0);   want = $true },
+        @{ name = 'pnputil 259';       got = (Test-PnputilAddDriverOk 259); want = $true },
+        @{ name = 'pnputil 1';         got = (Test-PnputilAddDriverOk 1);   want = $false },
+        @{ name = 'pnputil 5';         got = (Test-PnputilAddDriverOk 5);   want = $false },
+        @{ name = 'no node';           got = (Get-GentleDecision $false 'OK' 'MsHidUmdf' '0' '1.0.4.0' '1.0.4.0'); want = 'install' },
+        @{ name = 'healthy same';      got = (Get-GentleDecision $true 'OK' 'MsHidUmdf' '0' '1.0.4.0' '1.0.4.0'); want = 'skip' },
+        @{ name = 'healthy older';     got = (Get-GentleDecision $true 'OK' 'MsHidUmdf' '0' '1.0.3.0' '1.0.4.0'); want = 'reinstall' },
+        @{ name = 'no version';        got = (Get-GentleDecision $true 'OK' 'MsHidUmdf' '0' '' ''); want = 'skip' },
+        @{ name = 'gate disabled';     got = (Get-GentleDecision $true 'Error' 'MsHidUmdf' '22' '1.0.4.0' '1.0.4.0'); want = 'skip' },
+        @{ name = 'gate disabled old'; got = (Get-GentleDecision $true 'Error' 'MsHidUmdf' '22' '1.0.3.0' '1.0.4.0'); want = 'reinstall' },
+        @{ name = 'failed start';      got = (Get-GentleDecision $true 'Error' 'MsHidUmdf' '10' '1.0.4.0' '1.0.4.0'); want = 'install' },
+        @{ name = 'null driver';       got = (Get-GentleDecision $true 'OK' '' '0' '' '1.0.4.0'); want = 'install' }
+    )
+    $bad = @($cases | Where-Object { $_.got -ne $_.want })
+    foreach ($c in $cases) {
+        Write-Host ("[SC-HID] selftest {0}: {1} (want {2})" -f $c.name, $c.got, $c.want)
+    }
+    if ($bad.Count -eq 0) {
+        Write-Result @{ ok = $true; op = "selftest"; cases = $cases.Count }
+        exit 0
+    }
+    Write-Result @{ ok = $false; op = "selftest"; failed = @($bad | ForEach-Object { $_.name }) }
+    exit 1
+}
+
+if ($SelfTest) { Invoke-SchidSelfTest }
 
 # 找出帶我們 HWID 的 root devnode。用 HARDWARE ID 比對而不是 -Class HIDClass /
 # FriendlyName：NULL-driver 或未啟動的節點沒有 HIDClass 關聯，用 class 會漏掉失敗
@@ -654,34 +714,43 @@ $doReinstall   = [bool]$Reinstall
 $autoReinstall = $false
 
 if (-not $doReinstall -and $present -gt 0) {
-    # Gentle mode: a node already exists. Skip only if it is healthy (Status OK
-    # AND function driver really is MsHidUmdf -- a bare NULL-driver root node also
-    # reports Status=OK) AND already bound to this package's INF DriverVer.
-    # A healthy node on an older DriverVer means a newer driver was copied next
-    # to the exe but never bound: pnputil /add-driver keeps the old package
-    # silently when DriverVer is unchanged and PnP never rebinds a happy node
-    # (F7 in the §SC-HID Round 1 plan) -> escalate to -Reinstall automatically.
-    # A FAILED_START / NULL-driver node falls through to the install path.
+    # Gentle mode: a node already exists. Skip if the driver is really bound
+    # (function driver MsHidUmdf -- a bare NULL-driver root node also reports
+    # Status=OK) and the node is either running (Status OK) or parked by the
+    # §SC-HID gate (problem 22 = CM_PROB_DISABLED), and it already carries this
+    # package's INF DriverVer. A bound node on an older DriverVer means a newer
+    # driver was copied next to the exe but never bound: pnputil /add-driver
+    # keeps the old package silently when DriverVer is unchanged and PnP never
+    # rebinds a happy node (F7 in the §SC-HID Round 1 plan) -> escalate to
+    # -Reinstall automatically. A FAILED_START / NULL-driver node falls through
+    # to the install path.
     $dev = Find-VipleNode $hwid
-    $boundVer = ""; $svcNow = ""
+    $boundVer = ""; $svcNow = ""; $probNow = ""
     if ($dev) {
         $boundVer = Get-NodeProp $dev.InstanceId "DEVPKEY_Device_DriverVersion"
         $svcNow   = Get-NodeProp $dev.InstanceId "DEVPKEY_Device_Service"
+        $probNow  = Get-NodeProp $dev.InstanceId "DEVPKEY_Device_ProblemCode"
     }
-    $healthy = ($dev -and $dev.Status -eq "OK" -and ("$svcNow" -ieq "MsHidUmdf"))
-    $canCompare = ($infVer -ne "") -and ($boundVer -ne "")
-    if ($healthy -and ((-not $canCompare) -or ($boundVer -eq $infVer))) {
-        Write-Result @{ ok = $true; op = "install"; skipped = $true
-                        note = "healthy $hwid node already present at DriverVer '$boundVer'"
-                        status = "$($dev.Status)"; instanceId = "$($dev.InstanceId)"
+    $gateDisabled = ($probNow -eq "22")
+    $decision = Get-GentleDecision -HasNode ([bool]$dev) -Status "$($dev.Status)" -Service "$svcNow" `
+                                   -ProblemCode "$probNow" -BoundVer "$boundVer" -InfVer "$infVer"
+    if ($decision -eq 'skip') {
+        $note = $(if ($gateDisabled) {
+                     "node present but disabled by the SC-HID gate (problem 22); that is a normal state, leaving it as is"
+                 } else {
+                     "healthy $hwid node already present at DriverVer '$boundVer'"
+                 })
+        Write-Result @{ ok = $true; op = "install"; skipped = $true; disabled = $gateDisabled
+                        note = $note
+                        status = "$($dev.Status)"; problemCode = "$probNow"; instanceId = "$($dev.InstanceId)"
                         service = "$svcNow"; bound = $true
                         driverVersion = "$boundVer"; infVersion = "$infVer"
-                        versionMatch = $(if ($canCompare) { $true } else { "unknown" })
+                        versionMatch = $(if (($infVer -ne "") -and ($boundVer -ne "")) { $true } else { "unknown" })
                         autoReinstall = $false }
         exit 0
     }
-    if ($healthy) {
-        Write-Host "[SC-HID] node healthy but bound DriverVer '$boundVer' != INF DriverVer '$infVer' -> auto -Reinstall."
+    if ($decision -eq 'reinstall') {
+        Write-Host "[SC-HID] node bound DriverVer '$boundVer' != INF DriverVer '$infVer' -> auto -Reinstall."
         $doReinstall   = $true
         $autoReinstall = $true
     }
@@ -714,9 +783,13 @@ if ($doReinstall) {
 # ---- 1) Stage the driver package into the store --------------------------
 Write-Host "[SC-HID] pnputil /add-driver ..."
 & pnputil /add-driver $inf /install | Write-Host
-if ($LASTEXITCODE -ne 0) {
-    Write-Result @{ ok = $false; op = "add-driver"; reason = "pnputil /add-driver exit $LASTEXITCODE" }
+$pnputilRc = $LASTEXITCODE
+if (-not (Test-PnputilAddDriverOk $pnputilRc)) {
+    Write-Result @{ ok = $false; op = "add-driver"; reason = "pnputil /add-driver exit $pnputilRc" }
     exit 1
+}
+if ($pnputilRc -ne 0) {
+    Write-Host "[SC-HID] pnputil /add-driver exit $pnputilRc (package already in the driver store); continuing."
 }
 
 # ---- 2) Create the root devnode (if absent) and bind the driver ----------
