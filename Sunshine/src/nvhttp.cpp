@@ -950,11 +950,10 @@ namespace nvhttp {
     std::ostringstream data;
 
     pt::write_xml(data, tree);
-    response->write(data.str());
-
-    *response
-      << "HTTP/1.1 404 NOT FOUND\r\n"
-      << data.str();
+    // §LOGFIX-1212：原本先用 response->write() 送出一份 200 的完整回應，再往 stream 補一段
+    // 「HTTP/1.1 404 NOT FOUND」＋XML——連線上的位元組變成兩個回應疊在一起，HTTP 格式不合法。
+    // 改成單一 404 回應：狀態行、標頭、XML 本體各一次（SimpleWeb 會自己補 Content-Length 等標頭）。
+    response->write(SimpleWeb::StatusCode::client_error_not_found, data.str());
 
     response->close_connection_after_response = true;
   }
