@@ -1418,7 +1418,11 @@ bool buildReference(CompareState& cs, const QVector<BenchPacket>& pkts, int nf, 
 // --map-vulkan（PoC-4）：headless libplacebo，每幀 pl_map_avframe_ex 計時
 
 #ifdef HAVE_LIBPLACEBO_VULKAN
-#if LIBAVUTIL_VERSION_INT < AV_VERSION_INT(60, 26, 100)
+// Android（Quest）的 FFmpeg 沒有編 Vulkan hwcontext，libavutil 版號再新也沒有 av_vk_get_optional_device_extensions()
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 26, 100) && !defined(Q_OS_ANDROID)
+#define VIPLE_DB_HAVE_AV_VK_OPT_EXT 1
+#endif
+#ifndef VIPLE_DB_HAVE_AV_VK_OPT_EXT
 // 舊版 FFmpeg 沒有 av_vk_get_optional_device_extensions()：比照 plvk.cpp 的備援清單，
 // 只留匯入／匯出相關（這個 device 不做 video decode）
 const char* const k_OptionalDeviceExtensions[] = {
@@ -1505,14 +1509,14 @@ public:
         pl_vulkan_params vkParams = pl_vulkan_default_params;
         vkParams.instance = m_Inst->instance;
         vkParams.get_proc_addr = m_Inst->get_proc_addr;
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 26, 100)
+#ifdef VIPLE_DB_HAVE_AV_VK_OPT_EXT
         vkParams.opt_extensions = av_vk_get_optional_device_extensions(&vkParams.num_opt_extensions);
 #else
         vkParams.opt_extensions = k_OptionalDeviceExtensions;
         vkParams.num_opt_extensions = (int)SDL_arraysize(k_OptionalDeviceExtensions);
 #endif
         m_Vk = pl_vulkan_create(m_Log, &vkParams);
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 26, 100)
+#ifdef VIPLE_DB_HAVE_AV_VK_OPT_EXT
         av_free((void*)vkParams.opt_extensions);
 #endif
         if (m_Vk == nullptr) {

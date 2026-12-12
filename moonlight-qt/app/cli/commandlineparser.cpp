@@ -919,7 +919,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            "behind the one being repaired are reported together with it (off is for comparison only). Not saved",
                            {"on", "off"});
     parser.addValueOption("vr-eye", "per-eye <width>x<height> for PCVR (default 2160x2160)");
-    parser.addValueOption("vr-hz", "HMD refresh rate for PCVR (default 90)");
+    parser.addValueOption("vr-hz", "HMD refresh rate for PCVR (default: the highest rate the headset offers)");
     // §VR-EMU-FOV（dev）：模擬頭盔帶真頭盔的視野（不存設定）
     parser.addValueOption("vr-fov", "(dev) PCVR with --vr-emulate: per-eye field of view sent to the host, as eight tan x 10000 values "
                           "(left eye left,right,up,down then right eye) or 'frame' for the Steam Frame's measured view (default: 90 degrees). Not saved");

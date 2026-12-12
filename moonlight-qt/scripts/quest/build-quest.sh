@@ -11,7 +11,8 @@
 #   - OpenXR loader: 從本機 Gradle 快取取得 openxr_loader_for_android-1.1.36 prefab
 #
 # 用法：
-#   bash moonlight-qt/scripts/quest/build-quest.sh [--clean] [--openxr] [--vr-manifest|--2d-manifest]
+#   bash moonlight-qt/scripts/quest/build-quest.sh [--clean] [--no-openxr] [--vr-manifest|--2d-manifest]
+#   （OpenXR 預設開啟；換開關時要加 --clean，否則新舊目的檔混在一起會連結失敗）
 #
 # 輸出：
 #   - 建置目錄：temp/quest_port/p0_app/build/（不污染 moonlight-qt 原始碼目錄）
@@ -32,7 +33,7 @@ OUT_WIN="$(cygpath -m "$OUT_DIR")"
 LOG_FILE="$P0_DIR/build.log"
 
 CLEAN_BUILD=0
-ENABLE_OPENXR=0
+ENABLE_OPENXR=1  # Quest 版是 VR app，預設開；--no-openxr 只給偵錯平面主畫面用
 VR_MANIFEST=""
 for arg in "$@"; do
     case "$arg" in

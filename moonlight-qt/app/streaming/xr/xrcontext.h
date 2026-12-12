@@ -73,6 +73,8 @@ struct VrSyntheticHeadTrack;  // streaming/vr/vrsynthetic.h
 class XrContext
 {
 public:
+    // Options::preferredRefreshHz 的特殊值：要 runtime 列出的最高更新率
+    static constexpr float kPreferHighestRefresh = -1.0f;
     struct Options {
         const char* applicationName = "VipleStream";
         uint32_t quadWidth = 1280;   // loading quad 的 swapchain 尺寸（X2 會依串流解析度重建）
@@ -185,6 +187,7 @@ public:
         // M4a 收尾（Frame 實測）：>0＝bring-up 時經 XR_FB_display_refresh_rate 列出可用更新率，要求最接近
         // 這個值的那個（PCVR 用 90；runtime 不支援擴充就沿用目前的）。waitViews 會等 predictedDisplayPeriod
         // 穩定、與要求一致後才回報（不一致時以量到的週期為準）。
+        // kPreferHighestRefresh（<0）＝要列舉到的最高值，bring-up 時換成那個實際值；runtime 沒有擴充時維持 <0、不要求。
         float preferredRefreshHz = 0.0f;
         // §VR-PLAYER（2026-10-19）：頭盔影片模式。影像不是串流：暫停時同一張停很久是正常的，不顯示 stale／lost；
         // 螢幕一律用 quad（控制列與射線求交都照 quad 算）；畫面格式由 setPlayerLayout() 在執行期改

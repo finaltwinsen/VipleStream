@@ -1718,29 +1718,42 @@ bool XrContext::createSession(QString* error)
         auto pfnEnum = xrProc<PFN_xrEnumerateDisplayRefreshRatesFB>(m_Instance, "xrEnumerateDisplayRefreshRatesFB");
         auto pfnReq = xrProc<PFN_xrRequestDisplayRefreshRateFB>(m_Instance, "xrRequestDisplayRefreshRateFB");
         uint32_t n = 0;
-        if (m_Options.preferredRefreshHz > 0.0f && pfnEnum && pfnReq && XR_SUCCEEDED(pfnEnum(m_Session, 0, &n, nullptr)) &&
+        if (m_Options.preferredRefreshHz != 0.0f && pfnEnum && pfnReq && XR_SUCCEEDED(pfnEnum(m_Session, 0, &n, nullptr)) &&
             n > 0) {
             std::vector<float> rates(n, 0.0f);
             if (XR_SUCCEEDED(pfnEnum(m_Session, n, &n, rates.data())) && n > 0) {
                 rates.resize(n);
-                const float want = m_Options.preferredRefreshHz;
+                const bool wantHighest = m_Options.preferredRefreshHz < 0.0f;
                 float best = rates[0];
                 QStringList names;
                 for (float r : rates) {
                     names << QString::number(static_cast<double>(r), 'f', 1);
-                    const float dr = std::fabs(r - want), db = std::fabs(best - want);
-                    if (dr < db || (dr == db && r > best)) {
-                        best = r;
+                    if (wantHighest) {
+                        best = std::max(best, r);
+                    }
+                    else {
+                        const float want = m_Options.preferredRefreshHz;
+                        const float dr = std::fabs(r - want), db = std::fabs(best - want);
+                        if (dr < db || (dr == db && r > best)) {
+                            best = r;
+                        }
                     }
                 }
+                // 「最高」換成實際值：之後的週期把關、§XR-REFRESH-LATE 重新要求、更新率階梯都照這個數字走
+                if (wantHighest) {
+                    m_Options.preferredRefreshHz = best;
+                }
+                const float want = m_Options.preferredRefreshHz;
                 const XrResult rr = pfnReq(m_Session, best);
                 if (XR_SUCCEEDED(rr)) {
                     m_RequestedHz = best;
                 }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-XR] display refresh rates=[%s] current=%.1f Hz -> requested %.1f Hz (want %.1f): %s",
+                            "[VIPLE-XR] display refresh rates=[%s] current=%.1f Hz -> requested %.1f Hz (want %s): %s",
                             qUtf8Printable(names.join(QLatin1Char(','))), static_cast<double>(m_RefreshHz),
-                            static_cast<double>(best), static_cast<double>(want), qUtf8Printable(xrResultStr(m_Instance, rr)));
+                            static_cast<double>(best),
+                            wantHighest ? "highest" : qUtf8Printable(QString::number(static_cast<double>(want), 'f', 1)),
+                            qUtf8Printable(xrResultStr(m_Instance, rr)));
             }
         }
     }

@@ -522,7 +522,10 @@ public:
     // 吞吐量 120 fps 無誤，RTX 5060 Ti 編碼約 7 ms。--vr-eye 可改。
     int  vrEyeWidth = 1440;
     int  vrEyeHeight = 1440;
-    int  vrRefreshHz = 90;
+    // 0＝頭盔支援的最高更新率（使用者 2026-12-12 決定：各平台預設都用設備最高幀數）。XrContext 列舉到
+    // runtime 的更新率時換成實際最高值；--vr-hz 指定時改用最接近的值。Quest 3 列 72/80/90/120，12-12 實測
+    // ETT 120 Hz 每 10 秒 1200 幀、丟幀 0。沒有 runtime 的模擬頭盔（--vr-emulate）照舊用 90
+    int  vrRefreshHz = 0;
     // §H.4-AUTO：CLI 這次的解析度／更新率覆寫（不存設定，不會把 GUI 的「自動」改掉）。
     // -1＝CLI 沒指定、0＝指定明確值、1＝指定 auto。
     int cliAutoResolution = -1;

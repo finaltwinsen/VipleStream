@@ -1614,7 +1614,8 @@ void Session::decideVrRequest()
     m_VrLaunch = VrLaunchConfig();
     m_VrLaunch.eyeWidth = m_Preferences->vrEyeWidth;
     m_VrLaunch.eyeHeight = m_Preferences->vrEyeHeight;
-    m_VrLaunch.refreshHz = m_Preferences->vrRefreshHz;
+    // vrRefreshHz 0＝頭盔最高：XR 路徑在 setupXrPcvr() 換成量到的更新率；模擬頭盔沒有 runtime 可問，用 90
+    m_VrLaunch.refreshHz = m_Preferences->vrRefreshHz > 0 ? m_Preferences->vrRefreshHz : 90;
     m_VrLaunch.fovea = m_Preferences->vrFoveation;  // §VR-FOVEA
     m_VrLaunch.dualGpuMode = m_Preferences->vrDualGpuMode;  // §VR-DUALGPU
     // §VR-FOVEA-TILES：注視點開著時帶上設定頁選的大小（1 小、2 中、3 大）；dev 的 --vr-fovea-tiles 優先（0＝這一場不分塊）。
@@ -4456,8 +4457,10 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     Q_UNUSED(isRebuild)
     XrContext::Options xo;
     xo.pcvr = m_XrPcvr;  // M4a R1
-    // M4a 收尾：PCVR 明確要求更新率（偏好 vrRefreshHz，預設 90；取 runtime 可用值中最接近的）
-    xo.preferredRefreshHz = m_XrPcvr ? static_cast<float>(m_Preferences->vrRefreshHz) : 0.0f;
+    // M4a 收尾：PCVR 明確要求更新率（偏好 vrRefreshHz；0＝預設，取 runtime 列出的最高值，否則取最接近的）
+    xo.preferredRefreshHz = !m_XrPcvr                         ? 0.0f
+                            : m_Preferences->vrRefreshHz > 0 ? static_cast<float>(m_Preferences->vrRefreshHz)
+                                                             : XrContext::kPreferHighestRefresh;
     xo.testVrInput = m_Preferences->vrTestInput;  // M4a R2（dev）：--vr-test-input
     // §VR-SYNTH：只在半速串流時有意義。半速成不成立要等量到更新率（setupXrPcvr）才知道：第一次建立時先照設定開，
     // 不成立的話 setupXrPcvr 會關掉（setPcvrSynthEnabled）；重建時已經知道了（displayHz 只有真的減半才有值）
