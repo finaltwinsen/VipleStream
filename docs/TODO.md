@@ -15,6 +15,10 @@
   做好之前，閘門的 win-client 每跑一次都可能讓上一版再被判。
 - **Quest 版改成移植 Frame 版（12-11 決定）** — moonlight-qt 用 Qt for Android 建給 Quest，跟 Frame 一模一樣、列入正式發佈；影片模式只留播放器。
   P0 設計初稿在 temp/quest_port/P0_design.md：行程模型（PCVR 在子行程）、SDL、AHardwareBuffer 影像匯入、Vulkan 1.2 門檻、Android 上 Q_OS_LINUX 也成立。P1 做完是檢查點。
+- **異色瞳研究借鑒六項（12-12 起）** — 依序：弱卡編一隻眼（§VR-ENC-OFFLOAD，M1 量完、暫不做 M2：host 的 1660 Ti 鎖在 600 MHz，單眼 HEVC p95 約 9 ms，強卡自己編兩眼只要 3.1 ms；D3D12 跨卡搬 NV12 在這版驅動做不到，只能搬 BGRA，約 3 ms。量測程式在 `Sunshine/tools/enc_offload_probe/`，弱卡解除降頻或換卡後再重測）、
+  PCIe 鏈路檢查（§VR-PCIE-LINK，2.1.8 已做：門檻 3.0 GB/s，host 與 CachyOS 實機都合格；Windows 判斷不了晶片組）、
+  依 swapchain 的 LUID 選卡、1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、
+  無頭 Monado 進到 FOCUSED。PCIe 門檻之後依一卡一眼實測的跨卡流量再調。
 - **拿掉 DirectML 補幀（使用者 12-12 決定）** — ONNX 模型的下載點 `assets-onnx-v2` 在 GitHub 上不存在（404），使用者決定不補傳，之後整個拿掉 DirectML 這個補幀方式（ModelFetcher、DirectML 後端、設定選項與翻譯、文件）。排在異色瞳與 Quest 之後。
 - **頭盔安裝程式更新時把其他 VipleStream 捷徑改指向正式啟動器** — 12-12 開發用捷徑被改掉（使用者的其他捷徑沒事）。查 install-steamframe.sh 的捷徑處理。
 - **The Forest 在 Linux 主機的 VR 畫面上下顛倒（12-10 遊戲庫全測發現，使用者決定 2.1.1 之後再處理）** — 自動（單卡）與啟用（雙卡）都一樣；可能是遊戲送的紋理方向（OpenGL 原點或 VRTextureBounds 的 vMin>vMax）在轉換層或我們的 runtime 沒有翻回來。驗：方向正確、其他 Unity OpenVR 遊戲（The Thrill of the Fight、Pixel Dungeon VR）不受影響。
