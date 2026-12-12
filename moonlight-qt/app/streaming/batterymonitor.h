@@ -34,7 +34,7 @@ public:
             r.capacity = m_FakePct > 100 ? 100 : m_FakePct;
             return r;
         }
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         if (m_Path.isEmpty()) {
             if (m_Probed) {
                 return std::nullopt;
@@ -111,7 +111,7 @@ private:
 
     bool chargerOnline()
     {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         const QDir dir("/sys/class/power_supply");
         for (const QString& e : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             const QString p = dir.filePath(e);

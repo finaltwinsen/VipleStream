@@ -3,7 +3,7 @@
 #include <QtGlobal>
 #include <QByteArray>
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -18,7 +18,7 @@ const char* g_status = nullptr;
 
 void viplePinNvidiaIcd()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // Loader 1.3.259+ 看到這個才不會在 vkDestroyInstance 時 dlclose ICD。
     // 必須在 libvulkan 第一次初始化前放進環境。ICD 本體另外用 RTLD_NODELETE
     // 釘住，避免已經載入的 loader 仍把映射卸掉、旗標被清成 0。

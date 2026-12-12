@@ -230,6 +230,14 @@ void SystemProperties::startLightLoad()
 
 void SystemProperties::startAsyncLoad()
 {
+#ifdef Q_OS_ANDROID
+    // Android P0 尚未實作 SDL 視訊／解碼探索，直接填入預設顯示清單即可
+    if (!unmappedGamepadsChecked) {
+        unmappedGamepadsChecked = true;
+    }
+    refreshDisplays();
+    return;
+#endif
     if (systemPropertyQueryThread) {
         // Already started/completed
         return;
@@ -300,6 +308,19 @@ void SystemProperties::refreshDisplays()
 {
     // §PERF-1113 A21：記下「列舉過了」（失敗也算：下面的 getter 不要每次都重試一遍 SDL 初始化）
     displaysQueried = true;
+
+#ifdef Q_OS_ANDROID
+    // Android 無 SDL_INIT_VIDEO，提供預設平面顯示器資訊以免 QML 設定頁觸發 Q_ASSERT
+    monitorNativeResolutions.clear();
+    monitorSafeAreaResolutions.clear();
+    monitorRefreshRates.clear();
+    monitorSupportedRefreshRates.clear();
+    monitorNativeResolutions.append(QRect(0, 0, 1920, 1080));
+    monitorSafeAreaResolutions.append(QRect(0, 0, 1920, 1080));
+    monitorRefreshRates.append(72);
+    monitorSupportedRefreshRates.append({60, 72, 90, 120});
+    return;
+#endif
 
     // §REVIEW-1104：探測執行緒（Session::getDecoderInfo 用 testWindow）還在跑時，主執行緒不可同時操作 SDL 視訊
     // 子系統（設定頁一打開就呼叫這裡）。先等它結束；探測執行緒自己不會呼叫 refreshDisplays，不會自己等自己

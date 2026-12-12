@@ -112,7 +112,7 @@ inline Platform makePlatform(Os os, const QString& currentArch, const QString& b
 
 // §CLIENT-DEB：deb 的包裝把 AppImage 解到 /opt/viplestream，沒有 APPIMAGE。
 // 不讀 QCoreApplication，這支 header 在 QApplication 之前、以及離線測試裡也能用。
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 inline bool linuxExeUnderDebPrefix()
 {
     const auto under = [](const QString& path) {
@@ -128,13 +128,13 @@ inline Platform detectPlatform()
 {
 #if defined(Q_OS_WIN)
     const Os os = Os::Windows;
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     const Os os = Os::Linux;
 #else
     const Os os = Os::Other;
 #endif
     Packaging packaging = Packaging::Plain;
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // Flatpak 沙箱一定有 /.flatpak-info（flatpak 官方的判斷方式）。
     // deb 要排在 APPIMAGE 前面：/opt 裡的 AppRun 不會設那個環境變數。
     if (QFileInfo::exists(QStringLiteral("/.flatpak-info"))) {

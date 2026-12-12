@@ -34,7 +34,7 @@
 #include <cstdint>
 #include <vector>
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <dlfcn.h>
 #if __has_include(<vulkan/vulkan.h>)
 #include <vulkan/vulkan.h>
@@ -92,7 +92,7 @@ QJsonObject platformJson(const UpdateAssetRules::Platform& p)
     return o;
 }
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 
 // ── 原始環境變數（captureOriginalEnv） ──
 // main() 最前面寫入一次（單執行緒），之後只讀。
@@ -813,7 +813,7 @@ namespace SfEnv {
 
 bool isSteamFrame()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     const CheapInfo& c = cheapInfo();
     return c.os.value(QStringLiteral("ID")) == QStringLiteral("steamos") &&
            c.os.value(QStringLiteral("VARIANT_ID")) == QStringLiteral("vr");
@@ -824,7 +824,7 @@ bool isSteamFrame()
 
 void captureOriginalEnv()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     OriginalEnv& e = originalEnv();
     if (e.captured) {
         return;
@@ -841,7 +841,7 @@ void captureOriginalEnv()
 
 bool originalValue(const char* name, QByteArray* value)
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     const OriginalEnv& e = originalEnv();
     if (!e.captured) {
         return false;
@@ -867,7 +867,7 @@ bool originalValue(const char* name, QByteArray* value)
 
 void logOnce()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     static std::atomic<bool> s_Logged{false};
     if (s_Logged.exchange(true)) {
         return;
@@ -880,7 +880,7 @@ void logOnce()
 
 QString summaryLine()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     static const QString s_Static = buildSummaryStatic();
     // SDL 的部分每次現取（R3）：session 開場時 SDL video 已由 main.cpp 初始化，
     // 看得到實際採用的 driver 與 SDL3 的 app id（sdl2-compat 下 WMCLASS env 不一定生效）。
@@ -902,7 +902,7 @@ QJsonObject snapshot()
     const UpdateAssetRules::Platform platform = UpdateAssetRules::detectPlatform();
     o[QStringLiteral("platform")] = platformJson(platform);
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // 重新收集（不用 logOnce 的快取）：探測動作可能在啟動後才改了環境，這裡要看當下
     const CheapInfo c = collectCheap();
     o[QStringLiteral("flatpak")] = flatpakJson(c);

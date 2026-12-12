@@ -717,7 +717,7 @@ bool Updater::spawnHelperAndQuit()
     }
     return true;
 
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (m_Platform.packaging == UpdateAssetRules::Packaging::Deb) {
         // §CLIENT-DEB：下載檔在使用者可寫的暫存目錄。helper 會先複製再驗套件名與版號，
         // 所以不把 sha256 當參數傳進去（呼叫端可以連雜湊一起換掉）。

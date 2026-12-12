@@ -369,7 +369,7 @@ int StreamUtils::getDrmFdForWindow(SDL_Window* window, bool* mustClose)
 
 int StreamUtils::getDrmFd(bool preferRenderNode)
 {
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
     const char* userDevice = SDL_getenv("DRM_DEV");
     if (userDevice != nullptr) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

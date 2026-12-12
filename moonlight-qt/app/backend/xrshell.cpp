@@ -317,6 +317,9 @@ bool XrShell::start(QString* error)
     f->glBindTexture(GL_TEXTURE_2D, m_Tex);
     f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#ifndef GL_RGBA8
+#define GL_RGBA8 GL_RGBA
+#endif
     f->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     f->glBindTexture(GL_TEXTURE_2D, 0);
     f->glGenFramebuffers(1, &m_Fbo);

@@ -12,7 +12,20 @@
 
 namespace {
 QMutex s_Mu;
+#ifdef Q_OS_ANDROID
+// 延後至 QGuiApplication 建立後再建構含 QSslCertificate 的全域狀態，避免載入 .so 時過早觸發 TLS backend 初始化
+VrHostHold::Target& targetState()
+{
+    static VrHostHold::Target s_Target;
+    return s_Target;
+}
+#else
 VrHostHold::Target s_Target;
+VrHostHold::Target& targetState()
+{
+    return s_Target;
+}
+#endif
 std::atomic<bool> s_ChildMode{false};
 std::atomic<bool> s_ShellChild{false};
 }  // namespace
@@ -91,15 +104,16 @@ const char* stateName(State s)
 void setTarget(const NvAddress& address, quint16 httpsPort, const QSslCertificate& serverCert)
 {
     QMutexLocker lock(&s_Mu);
-    s_Target.address = address;
-    s_Target.httpsPort = httpsPort;
-    s_Target.serverCert = serverCert;
+    Target& state = targetState();
+    state.address = address;
+    state.httpsPort = httpsPort;
+    state.serverCert = serverCert;
 }
 
 Target target()
 {
     QMutexLocker lock(&s_Mu);
-    return s_Target;
+    return targetState();
 }
 
 void setChildMode(bool on)

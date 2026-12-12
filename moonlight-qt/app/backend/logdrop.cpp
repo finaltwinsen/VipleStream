@@ -162,6 +162,8 @@ QString platformSource()
 {
 #if defined(Q_OS_WIN)
     return QStringLiteral("qt-windows");
+#elif defined(Q_OS_ANDROID)
+    return QStringLiteral("qt-android");
 #elif defined(Q_OS_LINUX)
     // §LOGDROP：Frame 與一般 Linux 是同一份程式，用執行期的 os-release 分開，不要靠編譯巨集。
     if (SfEnv::isSteamFrame()) {

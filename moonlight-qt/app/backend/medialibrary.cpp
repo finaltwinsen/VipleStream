@@ -87,6 +87,7 @@ QVariantList MediaLibrary::roots() const
     };
     add(tr("Videos"), QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
     add(tr("Downloads"), QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
+#ifndef Q_OS_ANDROID
     // 外接儲存裝置（SteamOS 掛在 /run/media/<使用者>/<標籤>，有時直接在 /run/media/<標籤>）
     const QDir media(QStringLiteral("/run/media"));
     for (const QFileInfo& fi : media.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
@@ -99,6 +100,7 @@ QVariantList MediaLibrary::roots() const
             add(fi.fileName(), fi.absoluteFilePath());
         }
     }
+#endif
     add(tr("Home"), QDir::homePath());
     return out;
 }

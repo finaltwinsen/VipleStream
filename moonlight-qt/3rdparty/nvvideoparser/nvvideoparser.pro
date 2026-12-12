@@ -39,6 +39,10 @@ win32 {
         $$PWD/../../libs/windows/include \
         $$PWD/../../libs/windows/include/x64
 }
+android {
+    # Android NDK sysroot 未附帶 vk_video/*.h，沿用 pyrowave 內附的 Khronos Vulkan headers
+    INCLUDEPATH += $$PWD/../pyrowave/Granite/third_party/khronos/vulkan-headers/include
+}
 
 # §J.3.e.2.i.8 — Phase 1 (H.265) + Phase 2 (H.264) + Phase 3 (AV1).  VP9 still
 # stripped (source not imported).  H264 is now always compiled (Phase 2 import,

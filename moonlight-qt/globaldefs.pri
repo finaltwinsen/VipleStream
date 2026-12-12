@@ -1,6 +1,9 @@
 # Support debug and release builds from command line for CI
 CONFIG += debug_and_release
 
+# Quest (Android) 預設啟用 MP-QUIC（確保 moonlight-common-c 與 app 定義一致）
+android: DEFINES += VIPLE_MPQUIC
+
 # Ensure symbols are always generated
 CONFIG += force_debug_info
 

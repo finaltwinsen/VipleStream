@@ -20,6 +20,11 @@
 #include <QRegularExpression>
 #include <QTimer>
 
+#ifdef Q_OS_ANDROID
+#include <android/log.h>
+#include <QLoggingCategory>
+#endif
+
 #include <chrono>
 #include <string>
 #include <thread>
@@ -116,7 +121,7 @@
 
 // Log to file or console dynamically for Windows builds
 #define LOG_TO_FILE
-#elif !defined(QT_DEBUG) && (defined(Q_OS_DARWIN) || defined(Q_OS_LINUX))
+#elif !defined(QT_DEBUG) && (defined(Q_OS_DARWIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)))
 // Log to file for release Mac/Linux builds (v1.4.142 — Linux 之前漏掉,
 // AppImage 跑無 console 時整個沒 log → 此修法讓 release Linux build
 // 也寫 /tmp/VipleStream-<unix_ts>.log, 跟 Windows / macOS 一致.
@@ -141,7 +146,7 @@ static QTextStream s_LoggerStream(stderr);
 // 等 IRP 完成），mutex 就永遠不放 → 使用者照指示重啟卻被「already running」擋下、
 // Task Manager 也殺不掉。改成 app.exec() 返回後主動關閉（具名物件最後一個 handle 關閉即消失）。
 static HANDLE s_SingleInstanceMutex = nullptr;
-#elif defined(Q_OS_UNIX)
+#elif defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
 // §SINGLE-INST 的鎖檔 fd（O_CLOEXEC：任何子行程都不繼承）。§VR-LAUNCHER 的 VR 串流子行程是同一支程式，
 // GUI 開它之前先放鎖、它結束後再拿回（見 vrlauncher.h），否則子行程一定被自己的 GUI 擋下。
 static int s_SingleInstanceLockFd = -1;
@@ -149,7 +154,7 @@ static int s_SingleInstanceLockFd = -1;
 
 void singleInstanceReleaseForChild()
 {
-#if defined(Q_OS_UNIX)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
     if (s_SingleInstanceLockFd >= 0) {
         flock(s_SingleInstanceLockFd, LOCK_UN);
     }
@@ -158,7 +163,7 @@ void singleInstanceReleaseForChild()
 
 bool singleInstanceReacquire()
 {
-#if defined(Q_OS_UNIX)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
     if (s_SingleInstanceLockFd >= 0) {
         return flock(s_SingleInstanceLockFd, LOCK_EX | LOCK_NB) == 0;
     }
@@ -308,6 +313,17 @@ void logToLoggerStream(QString& message)
     else if (oldLogSize + static_cast<uint64_t>(message.size()) >= k_MaxLogSizeBytes) {  // §REVIEW-1111（第二輪）：原本的減法在訊息比上限大時會下溢
         // Write one final message
         message = "Log size limit reached!";
+    }
+#endif
+
+#if defined(Q_OS_ANDROID)
+    // Android logcat 輸出（tag 固定 VipleStream，Qt 與 SDL 日誌共用）
+    if (!message.isEmpty()) {
+        QString trimmed = message;
+        while (trimmed.endsWith(QLatin1Char('\n')) || trimmed.endsWith(QLatin1Char('\r'))) {
+            trimmed.chop(1);
+        }
+        __android_log_print(ANDROID_LOG_INFO, "VipleStream", "%s", trimmed.toUtf8().constData());
     }
 #endif
 
@@ -1023,7 +1039,7 @@ static void attachParentConsole(HANDLE oldConOut, HANDLE oldConErr)
 
 #endif
 
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
 
 static int signalFds[2];
 
@@ -1224,7 +1240,7 @@ int main(int argc, char *argv[])
             isPcvr = true;
         }
 
-#if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(STEAM_LINK)
         // §VR-HEADLESS（2026-10-04，Frame 第六輪 a）：PCVR 在 gamescope 裡（Steam Frame 從收藏庫啟動 Linux app 都經
         // gamescope）不開平面視窗。開了的話 Frame 把它當平面遊戲：進 XR 後 42～67 ms 又加回「手把模式＋雷射滑鼠」，
         // Frame 自己的介面疊在串流畫面上。在任何 X11／Wayland 探測之前清掉 DISPLAY／WAYLAND_DISPLAY，下面的
@@ -1250,7 +1266,7 @@ int main(int argc, char *argv[])
             s_GuiStart = !anyAction;
         }
 
-#if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(STEAM_LINK)
         // §CC1：NVIDIA 620 的 vk_icdNegotiateLoaderICDInterfaceVersion 一進初始化就把
         // 旗標設成 1，函式指標要等 XOpenDisplay 回來才寫。空窗裡另一條執行緒會 jmp 到
         // NULL（SIGSEGV, rip=0）。Qt 場景圖與 SDL 探測都會在啟動時碰 Vulkan，所以在
@@ -1263,7 +1279,7 @@ int main(int argc, char *argv[])
         }
 #endif
 
-#if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(STEAM_LINK)
         // §SF-PROBE（M2a R2）：--help／--version 仍走完整的 QGuiApplication 路徑（smoke test
         // 就是要抓早期 init 的崩潰），但經 SSH 執行（沒有 Wayland／X11）時，下面的 EGLFS
         // 預設會去做 KMS modeset——qemu 下必定失敗、Frame 上會和 gamescope 搶 DRM master。
@@ -1311,7 +1327,7 @@ int main(int argc, char *argv[])
             // 存起來在 app.exec() 返回後關閉（見 s_SingleInstanceMutex 註解）；
             // 執行期間仍持有，其他實例照樣被擋。
             s_SingleInstanceMutex = hMutex;
-#elif defined(Q_OS_UNIX)
+#elif defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
             // §REVIEW-1119：固定的 /tmp/viplestream-client.lock 在全域可寫目錄。其他帳號先建唯讀檔，
             // open 失敗就靜默跳過鎖；先建可寫檔並持有 flock 就能擋啟動；沒有 O_NOFOLLOW 會跟著符號連結。
             // 改放自己的 runtime／暫存目錄（必須是自己的，而且群組與其他人不可寫）。開不到或檔主不是自己就結束。
@@ -1600,7 +1616,17 @@ int main(int argc, char *argv[])
     SDL_LogSetOutputFunction(sdlLogToDiskHandler, nullptr);
 #endif
     qInstallMessageHandler(qtLogToDiskHandler);
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_ANDROID) && defined(QT_DEBUG)
+    if (!qEnvironmentVariableIsEmpty("VIPLE_QUEST_DIAG")) {
+        QLoggingCategory::setFilterRules(QStringLiteral(
+            "qt.tlsbackend.ossl=true\n"
+            "qt.network.ssl=true\n"
+            "qt.scenegraph.general=true\n"
+            "qt.rhi.*=true\n"
+            "qt.qpa.*=true"));
+    }
+#endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (const char* pinStatus = vipleNvidiaIcdPinStatus()) {
         qInfo("%s", pinStatus);
     }
@@ -1737,6 +1763,12 @@ int main(int argc, char *argv[])
     //
     // NB: We can't use QGuiApplication::platformName() here because it is only
     // set once the QGuiApplication is created, which is too late to enable High DPI :(
+#if defined(Q_OS_ANDROID)
+    // Android 使用 Qt 內建 android QPA，不覆寫 QT_QPA_PLATFORM（不可走 eglfs／X11）
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+#endif
+#else
     if (WMUtils::isRunningWindowManager()) {
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         // Enable High DPI support on Qt 5.x. It is always enabled on Qt 6.0
@@ -1825,6 +1857,7 @@ int main(int argc, char *argv[])
         qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
     }
 #endif
+#endif // !Q_OS_ANDROID
 
 #ifdef Q_OS_WIN32
     // Let us see the true VBlank rather than DWM's approximation. We do this here
@@ -2047,6 +2080,24 @@ int main(int argc, char *argv[])
     }
 #endif
 
+#ifdef Q_OS_ANDROID
+    {
+        const QList<QString> backends = QSslSocket::availableBackends();
+        bool chosen = false;
+        if (backends.contains(QStringLiteral("openssl"))) {
+            chosen = QSslSocket::setActiveBackend(QStringLiteral("openssl"));
+        }
+        qInfo("[VIPLE-TLS] backend=%s (available: %s, supportsSsl=%d, chosen=%d)",
+              qPrintable(QSslSocket::activeBackend()),
+              qPrintable(backends.join(QStringLiteral(","))),
+              QSslSocket::supportsSsl() ? 1 : 0,
+              chosen ? 1 : 0);
+        qInfo("[VIPLE-TLS] OpenSSL build=%s runtime=%s",
+              qPrintable(QSslSocket::sslLibraryBuildVersionString()),
+              qPrintable(QSslSocket::sslLibraryVersionString()));
+    }
+#endif
+
     // VipleStream editorial font stack — ship Space Grotesk / Inter /
     // IBM Plex Mono as qrc-embedded TTFs so QML can ask for the exact
     // family names without depending on whatever the host has
@@ -2072,7 +2123,7 @@ int main(int argc, char *argv[])
         }
     }
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // VipleStream §N.5.linux (v1.4.41) — AppImage doesn't carry the host
     // fontconfig database, so QML / overlay text rendering at zh_TW locale
     // falls back to whatever Qt's bundled fonts can do = boxes / garbled
@@ -2134,7 +2185,7 @@ int main(int argc, char *argv[])
     }
 #endif
 
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
     // Register signal handlers to arbitrate between SDL and Qt.
     // NB: This has to be done after the QGuiApplication is constructed to
     // ensure Qt has already installed its VT signals before we override

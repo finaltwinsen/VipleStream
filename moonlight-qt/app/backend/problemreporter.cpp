@@ -146,8 +146,12 @@ QString detectGpuString()
     factory->Release();
     return out.isEmpty() ? QStringLiteral("unknown") : out;
 #elif defined(Q_OS_LINUX)
-    // 與 sfenv.cpp 相同方式，執行期 dlopen libvulkan.so.1 讀取物理 GPU 名稱，不連 -lvulkan。
+    // 與 sfenv.cpp 相同方式，執行期 dlopen Vulkan 讀取物理 GPU 名稱，不連 -lvulkan。
+#if defined(Q_OS_ANDROID)
+    void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#else
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (lib != nullptr) {
         using VkInstance = struct VkInstance_T*;
         using VkPhysicalDevice = struct VkPhysicalDevice_T*;
@@ -595,6 +599,8 @@ QVariantMap ProblemReporter::collectDiagnostics(bool vrActive, const QString& se
     QString platform;
 #if defined(Q_OS_WIN32)
     platform = vrActive ? QStringLiteral("Windows (VR)") : QStringLiteral("Windows Desktop");
+#elif defined(Q_OS_ANDROID)
+    platform = QStringLiteral("Quest (Android)");
 #elif defined(Q_OS_LINUX)
     if (SfEnv::isSteamFrame() || vrActive) {
         platform = QStringLiteral("Steam Frame (VR)");

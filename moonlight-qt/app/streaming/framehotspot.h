@@ -48,7 +48,7 @@
 #include <string>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -81,7 +81,7 @@ public:
     // §FRAME-HOTSPOT-AUTO：不是經 VPN 的 VR 場次開始時呼叫。hostId＝這一場的 host（uuid）；ssid／key 會被清掉
     void openForLan(std::string& ssid, std::string& key, const std::string& hostId)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         std::string cmd;
         const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
                               ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
@@ -200,7 +200,7 @@ public:
     // 回傳 false＝沒有開始（條件不成立：已經開著、已經放棄、暫停中、不是 Frame、正在做）；ssid／key 一律清掉
     bool startReopen(std::string& ssid, std::string& key, const std::string& hostId)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         std::string cmd;
         const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
                               ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
@@ -271,7 +271,7 @@ public:
     // （呼叫端接著送熱點資訊）
     bool finishReopen()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (!m_ReopenRunning || m_ReopenResult.load(std::memory_order_acquire) == kReopenPending) {
             return false;
         }
@@ -284,7 +284,7 @@ public:
 
     bool reopenRunning() const
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         return m_ReopenRunning;
 #else
         return false;
@@ -300,7 +300,7 @@ public:
     // 時間：這裡的間隔一律用單調時鐘（m_OpenedAt、m_LinkReadSince）；牆上時鐘只用在 hotspot-nojoin 的存檔
     void tick(int hostLinkOnHotspot = -1, const std::vector<std::string>& hostAddrs = std::vector<std::string>())
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // §REVIEW-1120 第三輪 D12：QUERY 的逾時不在這裡判斷，改在這一輪讀過 host 的回報之後（expireQuery）
         m_LastLinkRead = hostLinkOnHotspot;
         if (!m_Opened) {
@@ -418,7 +418,7 @@ public:
     // VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS）。openForLan() 之前呼叫。不會回報時下面幾個函式都不做事，行為和以前一樣
     void setServerReports(bool yes)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         m_ServerReports = yes;
 #else
         (void) yes;
@@ -444,7 +444,7 @@ public:
     // 不印也不保存任何位址、SSID
     void onHostStatus(int state, int flags, int attempts, int restarts, int elapsedDs, unsigned reason, unsigned seq)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (!m_ServerReports || (m_StatusCount != 0 && seq == m_StatusSeq)) {
             return;
         }
@@ -588,7 +588,7 @@ public:
     // 送不出去時呼叫端用 stateSendFailed() 放回來，下一輪再送。server 不會回報（舊 server）時永遠是 -1
     int takeStateToSend()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (!m_ServerReports) {
             return -1;
         }
@@ -606,7 +606,7 @@ public:
 
     void stateSendFailed(int state)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (m_StateToSend < 0) {
             m_StateToSend = state;  // 這期間有新的就以新的為準
         }
@@ -620,7 +620,7 @@ public:
     // 「host 沒回答」、READY 本身被丟掉）
     void expireQuery()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (m_QueryPending &&
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_QueryAt).count() >= kStatusWaitS) {
             m_QueryPending = false;
@@ -640,7 +640,7 @@ public:
     // §HOTSPOT-ADAPT 第 3 步：QUERY 得到 READY：呼叫端重新讀熱點的 SSID 與金鑰、再呼叫 startReopen()
     bool takeReopen()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         const bool yes = m_Reopen;
         m_Reopen = false;
         return yes;
@@ -653,7 +653,7 @@ public:
     // 否定的回報才能在一秒內生效；其餘時間照舊每 5 秒
     bool waitingForHost() const
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         return m_QueryPending || m_ReopenRunning || (m_Opened && !m_Verified && !m_PeerSeen);
 #else
         return false;
@@ -665,7 +665,7 @@ public:
     // 沒回應、熱點正在變動）維持原本的行為：送
     bool advertiseToHost()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (m_ReopenRunning) {
             return false;  // §HOTSPOT-REOPEN-ASYNC：熱點還在背景開，開好了（finishReopen）才送
         }
@@ -684,7 +684,7 @@ public:
     // §HOTSPOT-ADAPT：tick() 這一輪用不用得到 hostAddrs（用不到時呼叫端不必去拿）
     bool wantsHostAddrs() const
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // §REVIEW-1120 第三輪 C39：使用者自己開的熱點還沒確認過這台時也要（清失敗紀錄用）
         return (m_Opened && !m_PeerSeen) || (m_UserHotspot && !m_Opened && !m_Verified);
 #else
@@ -699,7 +699,7 @@ public:
     // 會等 softapmanager 回覆（最久十幾秒），不要在介面執行緒呼叫。ssid／key 會被清掉
     static bool openAtAppStart(std::string& ssid, std::string& key)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         std::string cmd;
         const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
                               ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
@@ -752,7 +752,7 @@ public:
     // App 啟動先開正是它連得上的時機。只讀檔（很小），不要在介面執行緒呼叫
     static bool allHostsHeldOff(const std::vector<std::string>& hostIds)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (hostIds.empty()) {
             return false;
         }
@@ -791,7 +791,7 @@ public:
     };
     static AppWait appStartState()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         long pid = 0;
         std::string host;
         if (!readOpenedMarker(&pid, &host) || pid != static_cast<long>(getpid())) {
@@ -809,7 +809,7 @@ public:
     // §FRAME-HOTSPOT-EARLY：等不到裝置：關掉（關之前再確認一次還是「沒人連、沒有場次接手」）。會等 softapmanager 回覆
     static void closeAppStart()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // 審查 11-21：60 秒的等待在呼叫端的計時器，不在這把鎖裡。進來再查一次，
         // 子行程若已寫入 host 欄就不會拆掉它剛接手的熱點。
         const HotspotOpLock hotspotLock;
@@ -840,7 +840,7 @@ public:
     // §HOTSPOT-FLAT：熱點上現在有哪些裝置（IPv4 字串）。平面場次用它把 host 無線網卡的位址交給 MP-QUIC 當第二條路徑
     static std::vector<std::string> peerAddresses()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         return hotspotPeers();
 #else
         return {};
@@ -850,7 +850,7 @@ public:
     // §FRAME-HOTSPOT-AUTO：App 的行程定期呼叫（約每 15 秒）：熱點是這個行程名下的就更新標記檔的時間
     static void heartbeat()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         long pid = 0;
         std::string host;
         if (readOpenedMarker(&pid, &host) && pid == static_cast<long>(getpid())) {
@@ -862,7 +862,7 @@ public:
     // §FRAME-HOTSPOT-AUTO：App 正常結束時呼叫：熱點是這個行程名下的就關掉
     static void closeIfOwner()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // 審查 11-21：和子行程的接手、再開同一段臨界區。
         const HotspotOpLock hotspotLock;
         long pid = 0;
@@ -891,7 +891,7 @@ public:
     // 不是經 VPN 的場次只做一件事：把上一個沒有還原就結束的行程留下的暫停補回來
     void pauseIfUnused(bool viaVpn)
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (!viaVpn) {
             recoverStale();
             return;
@@ -948,7 +948,7 @@ public:
 #endif
     }
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     // 暫停運作中的熱點、記下還原用的指令（resume() 會送回去；沒還原就結束時 recoverStale() 補做）。
     // 呼叫端要持有 HotspotOpLock、確認過熱點在運作。回傳介面停下來花了幾毫秒；-1＝沒有暫停（原因已經印了）
     int teardownForSession()
@@ -1039,7 +1039,7 @@ public:
     // 串流結束時呼叫（解構時也會）。沒有暫停過就什麼都不做
     void resume()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // §HOTSPOT-REOPEN-ASYNC：背景的「再開一次」還在跑：等它做完、套用結果（開起來了就照下面「這一場開的」處理），
         // 不和下面的 teardown／還原同時碰 softapmanager。這裡是場次結束的清理執行緒或解構，主迴圈已經停了
         if (m_ReopenRunning) {
@@ -1090,7 +1090,7 @@ public:
     // 上一個行程暫停了熱點、沒有還原就結束：補做。那個行程還在跑（正在串流）就不動
     static void recoverStale()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         // 審查 11-21：補關與還原都呼叫 softapmanager，和另一個行程的開熱點互斥。
         const HotspotOpLock hotspotLock;
         recoverStaleOpened();
@@ -1131,7 +1131,7 @@ public:
     }
 
 private:
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     // 審查 11-21：App 與串流子行程（以及同一行程的背景再開）同時查狀態、改標記檔、呼叫 softapmanager。
     // 鎖檔放在標記檔同一個資料夾。tryLock 最多 2 秒；拿不到就照沒鎖的流程走，並只記一行。
     // QLockFile 不是遞迴鎖，同一執行緒重入（openForLan 再進 closeOpened）若再等，會白耗 2 秒，

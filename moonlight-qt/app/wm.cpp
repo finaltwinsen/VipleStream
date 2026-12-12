@@ -223,7 +223,7 @@ bool WMUtils::isGpuSlow()
 #elif !defined(Q_PROCESSOR_X86) && !defined(Q_OS_DARWIN) && !defined(Q_OS_WIN)
         // We currently assume GPUs on non-x86 hardware are slow by default
         ret = true;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         // §F6 — Adreno（kernel DRM driver = msm，Mesa 走 freedreno / Turnip）
         // 效能足以跑 PlVk / EGL 合成，不套用「非 x86 一律慢」的預設。
         // 這個判定會連帶改變 C19 的 7 個呼叫點（ffmpeg.cpp 的 glIsSlow /
@@ -242,7 +242,7 @@ bool WMUtils::isGpuSlow()
     return ret;
 }
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 // §F6 — sysfs 後備：/sys/class/drm/<node>/device/driver 是指向 driver 目錄的
 // symlink，取其目錄名稱。只看 renderD* 與 cardN（排除 cardN-<connector>）。
 static QStringList probeDrmDriverNamesFromSysfs()
@@ -327,7 +327,7 @@ static QStringList probeDrmDriverNames()
 
 QStringList WMUtils::getDrmDriverNames()
 {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // C++11 magic static：多執行緒下只會探測一次
     static const QStringList s_Names = probeDrmDriverNames();
     return s_Names;
@@ -338,7 +338,7 @@ QStringList WMUtils::getDrmDriverNames()
 
 bool WMUtils::isDrmDriverMsm()
 {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     for (const QString& name : getDrmDriverNames()) {
         // libdrm 回報的是 "msm"；sysfs 後備可能看到 platform driver 名稱
         // （msm_dpu / msm_mdss / msm-drm），無顯示輸出的 GPU-only 裝置則是 adreno

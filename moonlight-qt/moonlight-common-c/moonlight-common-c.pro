@@ -32,9 +32,14 @@ win32 {
 macx {
     INCLUDEPATH += $$PWD/../libs/mac/include
 }
-unix:!macx {
+unix:!macx:!android {
     CONFIG += link_pkgconfig
     PKGCONFIG += openssl
+    DEFINES += HAVE_CLOCK_GETTIME=1
+}
+android {
+    isEmpty(QUEST_DEPS_PREFIX): QUEST_DEPS_PREFIX = $$PWD/../../temp/quest_port/deps/install/arm64-v8a
+    INCLUDEPATH += $$QUEST_DEPS_PREFIX/include
     DEFINES += HAVE_CLOCK_GETTIME=1
 }
 
@@ -96,7 +101,7 @@ CONFIG(debug, debug|release) {
 }
 
 # Older GCC versions defaulted to GNU89
-*-g++ {
+*-g++|android {
     QMAKE_CFLAGS += -std=gnu99
 }
 

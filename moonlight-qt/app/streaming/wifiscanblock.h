@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <cerrno>
 #include <cstdio>
 #include <dirent.h>
@@ -36,7 +36,7 @@ public:
 
     void start()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (m_Fd >= 0) {
             return;
         }
@@ -83,7 +83,7 @@ public:
 
     void stop()
     {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
         if (m_Fd >= 0) {
             close(m_Fd);  // softapmanager 看到連線關閉就全部解除
             m_Fd = -1;
@@ -93,7 +93,7 @@ public:
     }
 
 private:
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     // 有 IP、是無線的網卡（/sys/class/net/<if>/wireless 存在且 operstate 是 up）
     static std::vector<std::string> wirelessInterfaces()
     {

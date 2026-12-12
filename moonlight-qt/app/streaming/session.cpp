@@ -1509,7 +1509,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
 
 bool Session::pcvrCannotFallBackToFlat() const
 {
-#if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(STEAM_LINK)
     return m_Preferences->displayTarget == StreamingPreferences::DT_PCVR && !m_Preferences->vrEmulate &&
            qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
 #else
@@ -2286,7 +2286,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     }
 #endif
 
-#if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     // §VR M3a X5（設計 §2.4 ②）：XR 模式且沒有 Wayland／X11 顯示（例如 Frame 上從 SSH 啟動，
     // 或 Steam 以 OpenXR app 直接啟動）時改用 SDL offscreen driver，影像全在 XR 裡。
     if ((m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP ||
@@ -2676,7 +2676,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
 #if defined(_WIN32)
         SecureZeroMemory(m_StreamConfig.remoteInputAesKey, sizeof(m_StreamConfig.remoteInputAesKey));
         SecureZeroMemory(m_StreamConfig.remoteInputAesIv, sizeof(m_StreamConfig.remoteInputAesIv));
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
         explicit_bzero(m_StreamConfig.remoteInputAesKey, sizeof(m_StreamConfig.remoteInputAesKey));
         explicit_bzero(m_StreamConfig.remoteInputAesIv, sizeof(m_StreamConfig.remoteInputAesIv));
 #else
@@ -3503,7 +3503,7 @@ static void wipeQByteArray(QByteArray& b)
     if (b.size() > 0) {
 #if defined(_WIN32)
         SecureZeroMemory(b.data(), static_cast<size_t>(b.size()));
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
         explicit_bzero(b.data(), static_cast<size_t>(b.size()));
 #else
         volatile char* p = b.data();
@@ -3522,7 +3522,7 @@ static void wipeStdString(std::string& s)
     if (!s.empty()) {
 #if defined(_WIN32)
         SecureZeroMemory(s.data(), s.size());
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
         explicit_bzero(s.data(), s.size());
 #else
         // macOS 沒有 explicit_bzero：透過 volatile 指標寫，編譯器不能省略
@@ -8303,8 +8303,13 @@ void Session::checkAndSendVrHotspotInfo()
                 // constData() 不會再配置；data() 在解構裡 detach 可能丟例外
 #if defined(_WIN32)
                 SecureZeroMemory(const_cast<char*>(b.constData()), static_cast<size_t>(b.size()));
-#else
+#elif defined(__linux__) && !defined(__ANDROID__)
                 explicit_bzero(const_cast<char*>(b.constData()), static_cast<size_t>(b.size()));
+#else
+                volatile char* wipe = const_cast<volatile char*>(b.constData());
+                for (int wi = 0; wi < b.size(); ++wi) {
+                    wipe[wi] = 0;
+                }
 #endif
             }
         }
@@ -8402,9 +8407,18 @@ void Session::checkAndSendVrHotspotInfo()
 #if defined(_WIN32)
         SecureZeroMemory(&info, sizeof(info));
         SecureZeroMemory(tlv, sizeof(tlv));
-#else
+#elif defined(__linux__) && !defined(__ANDROID__)
         explicit_bzero(&info, sizeof(info));
         explicit_bzero(tlv, sizeof(tlv));
+#else
+        volatile unsigned char* wipeInfo = reinterpret_cast<volatile unsigned char*>(&info);
+        for (size_t wi = 0; wi < sizeof(info); ++wi) {
+            wipeInfo[wi] = 0;
+        }
+        volatile unsigned char* wipeTlv = reinterpret_cast<volatile unsigned char*>(tlv);
+        for (size_t wi = 0; wi < sizeof(tlv); ++wi) {
+            wipeTlv[wi] = 0;
+        }
 #endif
         return;
     }
@@ -8424,8 +8438,17 @@ void Session::checkAndSendVrHotspotInfo()
 #if defined(_WIN32)
     SecureZeroMemory(&info, sizeof(info));
     SecureZeroMemory(tlv, sizeof(tlv));
-#else
+#elif defined(__linux__) && !defined(__ANDROID__)
     explicit_bzero(&info, sizeof(info));
     explicit_bzero(tlv, sizeof(tlv));
+#else
+    volatile unsigned char* wipeInfo = reinterpret_cast<volatile unsigned char*>(&info);
+    for (size_t wi = 0; wi < sizeof(info); ++wi) {
+        wipeInfo[wi] = 0;
+    }
+    volatile unsigned char* wipeTlv = reinterpret_cast<volatile unsigned char*>(tlv);
+    for (size_t wi = 0; wi < sizeof(tlv); ++wi) {
+        wipeTlv[wi] = 0;
+    }
 #endif
 }

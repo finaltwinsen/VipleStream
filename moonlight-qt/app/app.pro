@@ -144,7 +144,7 @@ macx:!disable-prebuilts {
     LIBS += -L$$PWD/../libs/mac/lib
 }
 
-unix:if(!macx|disable-prebuilts) {
+unix:if(!macx|disable-prebuilts):!android {
     CONFIG += link_pkgconfig
     PKGCONFIG += openssl sdl2 SDL2_ttf
 
@@ -254,6 +254,57 @@ unix:if(!macx|disable-prebuilts) {
             }
         }
     }
+}
+android {
+    # Quest P0 相依路徑預設指向 temp/quest_port/deps/install/arm64-v8a，可用 qmake 參數覆寫
+    isEmpty(QUEST_DEPS_PREFIX): QUEST_DEPS_PREFIX = $$PWD/../../temp/quest_port/deps/install/arm64-v8a
+    isEmpty(OPENXR_INC): OPENXR_INC = $$PWD/../../temp/quest_port/p0_app/build/openxr/include
+    isEmpty(OPENXR_LIB): OPENXR_LIB = $$PWD/../../temp/quest_port/p0_app/build/openxr/lib
+
+    isEmpty(PICOQUIC_BUILD): PICOQUIC_BUILD = $$QUEST_DEPS_PREFIX/lib
+    isEmpty(PICOTLS_LIBDIR): PICOTLS_LIBDIR = $$QUEST_DEPS_PREFIX/lib
+
+    INCLUDEPATH += $$QUEST_DEPS_PREFIX/include $$QUEST_DEPS_PREFIX/include/opus
+    include($$PWD/platform/android/sdllite/sdllite.pri)
+
+    CONFIG += ffmpeg
+
+    LIBS += -L$$QUEST_DEPS_PREFIX/lib \
+            -lopus \
+            -lavcodec \
+            -lavformat \
+            -lavutil \
+            -lswscale \
+            -lswresample \
+            -lplacebo \
+            -lglslang \
+            -lMachineIndependent \
+            -lGenericCodeGen \
+            -lOSDependent \
+            -lSPIRV \
+            -lglslang-default-resource-limits \
+            -lssl \
+            -lcrypto \
+            -lvulkan \
+            -landroid \
+            -lz
+
+    ANDROID_PACKAGE_SOURCE_DIR = $$PWD/android
+    ANDROID_ABIS = arm64-v8a
+    ANDROID_MIN_SDK_VERSION = 29
+    ANDROID_TARGET_SDK_VERSION = 34
+    ANDROID_VERSION_NAME = $$cat(version.txt)
+    isEmpty(ANDROID_VERSION_CODE): ANDROID_VERSION_CODE = 1
+
+    ANDROID_EXTRA_LIBS += \
+        $$OPENXR_LIB/libopenxr_loader.so \
+        $$QUEST_DEPS_PREFIX/lib/libavcodec.so \
+        $$QUEST_DEPS_PREFIX/lib/libavformat.so \
+        $$QUEST_DEPS_PREFIX/lib/libavutil.so \
+        $$QUEST_DEPS_PREFIX/lib/libswscale.so \
+        $$QUEST_DEPS_PREFIX/lib/libswresample.so \
+        $$QUEST_DEPS_PREFIX/lib/libssl_3.so \
+        $$QUEST_DEPS_PREFIX/lib/libcrypto_3.so
 }
 win32 {
     LIBS += -llibssl -llibcrypto -lSDL2 -lSDL2_ttf -lavcodec -lavutil -lswscale -lopus -ldxgi -ld3d11 -llibplacebo
@@ -388,7 +439,7 @@ HEADERS += \
 
 # 上面幾個檔在 Linux 會 dlopen（Vulkan loader、OpenXR runtime 的診斷）。glibc 2.34 起
 # dlopen 已併入 libc，-ldl 只是保險：舊 glibc 需要它，新 glibc 的 libdl 是空殼、無害。
-linux: LIBS += -ldl
+linux:!android: LIBS += -ldl
 
 HEADERS += \
     SDL_compat.h \
@@ -615,7 +666,7 @@ libplacebo {
     # gated by Q_OS_WIN32 in vkfruc.cpp::loadNvOfApi (line 1081); Linux
     # path returns false with "not yet wired" warning, env var defaults
     # off so users won't notice.  See memory `reference_linux_build_pipeline.md`.
-    unix:!macx: INCLUDEPATH += $$PWD/../libs/windows/nvofa/include
+    unix:!macx:!android: INCLUDEPATH += $$PWD/../libs/windows/nvofa/include
 
     # VipleStream §K.X — vkfruc.cpp #include "ncnn/stb_image_write.h" for the
     # §B-DUMP diagnostic frame writer.  Windows ships this via the ncnn
@@ -749,11 +800,20 @@ wayland {
 # 刻意 opt-in、不自動偵測：只有 build-steamframe.sh（Flatpak，兩種 arch）帶 CONFIG+=openxr。
 # x64 AppImage 不帶，即使 builder 裝了 libopenxr-dev 也不會意外連上 loader。
 # Windows（M3a，S2 用）：本機 build_moonlight.cmd --openxr，loader 走 vcpkg openxr-loader。
-unix:!macx:openxr {
+unix:!macx:!android:openxr {
     message(OpenXR loader enabled)
 
     PKGCONFIG += openxr
     DEFINES += HAVE_OPENXR
+    SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp streaming/xr/xrhotkeys.cpp
+    HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
+}
+android:openxr {
+    message(OpenXR loader enabled (Android/Quest))
+
+    INCLUDEPATH += $$OPENXR_INC
+    LIBS += -L$$OPENXR_LIB -lopenxr_loader
+    DEFINES += HAVE_OPENXR XR_USE_PLATFORM_ANDROID XR_USE_GRAPHICS_API_VULKAN VK_USE_PLATFORM_ANDROID_KHR
     SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp streaming/xr/xrhotkeys.cpp
     HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }
@@ -778,7 +838,7 @@ win32:openxr {
     HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }
 # §VR M3a X2：XR 影像路徑（libplacebo 共用 XrContext 的 VkDevice）。需要 openxr 與 libplacebo 都有。
-openxr:libplacebo:!macx {
+openxr:libplacebo:!macx:!android {
     message(XR video path enabled (XrVideo + XrRenderer))
 
     DEFINES += HAVE_XR_VIDEO
@@ -787,7 +847,7 @@ openxr:libplacebo:!macx {
 }
 # §VR-PLAYER（2026-10-19）：頭盔影片模式（viplestream play）。Linux＋XR 影像路徑，另外要 libavformat 與
 # libswresample（Flatpak 的 FFmpeg 有開容器格式、網路協定與音訊解碼）。Windows client 不做這個模式。
-unix:!macx:openxr:libplacebo {
+unix:!macx:!android:openxr:libplacebo {
     packagesExist(libavformat libswresample) {
         message(VR video player enabled)
 
@@ -848,6 +908,7 @@ QML_DESIGNER_IMPORT_PATH =
 
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../moonlight-common-c/release/ -lmoonlight-common-c
 else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../moonlight-common-c/debug/ -lmoonlight-common-c
+else:android: LIBS += -L$$OUT_PWD/../moonlight-common-c/ -lmoonlight-common-c_$$ANDROID_ABIS
 else:unix: LIBS += -L$$OUT_PWD/../moonlight-common-c/ -lmoonlight-common-c
 
 INCLUDEPATH += $$PWD/../moonlight-common-c/moonlight-common-c/src
@@ -873,7 +934,7 @@ contains(DEFINES, VIPLE_MPQUIC) {
         LIBS += -lpicotls-fusion
     }
     LIBS += -lpicotls-minicrypto
-    unix:!macx: LIBS += -lssl -lcrypto
+    unix:!macx:!android: LIBS += -lssl -lcrypto
     win32 {
         # §REVIEW-1119：為什麼先擋——同上，空的 VCPKG_ROOT 會去磁碟根目錄找 OpenSSL。
         VCPKG_ROOT_ENV = $$(VCPKG_ROOT)
@@ -889,6 +950,7 @@ contains(DEFINES, VIPLE_MPQUIC) {
 
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../qmdnsengine/release/ -lqmdnsengine
 else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../qmdnsengine/debug/ -lqmdnsengine
+else:android: LIBS += -L$$OUT_PWD/../qmdnsengine/ -lqmdnsengine_$$ANDROID_ABIS
 else:unix: LIBS += -L$$OUT_PWD/../qmdnsengine/ -lqmdnsengine
 
 INCLUDEPATH += $$PWD/../qmdnsengine/qmdnsengine/src/include $$PWD/../qmdnsengine
@@ -896,6 +958,7 @@ DEPENDPATH += $$PWD/../qmdnsengine/qmdnsengine/src/include $$PWD/../qmdnsengine
 
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../h264bitstream/release/ -lh264bitstream
 else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../h264bitstream/debug/ -lh264bitstream
+else:android: LIBS += -L$$OUT_PWD/../h264bitstream/ -lh264bitstream_$$ANDROID_ABIS
 else:unix: LIBS += -L$$OUT_PWD/../h264bitstream/ -lh264bitstream
 
 INCLUDEPATH += $$PWD/../h264bitstream/h264bitstream
@@ -904,6 +967,7 @@ DEPENDPATH += $$PWD/../h264bitstream/h264bitstream
 # §J.3.e.2.i.8 — H.265 native VK_KHR_video_decode parser (Apache 2.0)
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/release/ -lnvvideoparser
 else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/debug/ -lnvvideoparser
+else:android: LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/ -lnvvideoparser_$$ANDROID_ABIS
 else:unix: LIBS += -L$$OUT_PWD/../3rdparty/nvvideoparser/ -lnvvideoparser
 
 # 4 條 INCLUDEPATH match nvvideoparser.pro 的設定 — 上游 #include 用
@@ -919,6 +983,7 @@ DEPENDPATH += $$PWD/../3rdparty/nvvideoparser/include
 # PyroWave GPU wavelet codec (MIT)
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/pyrowave/release/ -lpyrowave
 else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../3rdparty/pyrowave/debug/ -lpyrowave
+else:android: LIBS += -L$$OUT_PWD/../3rdparty/pyrowave/ -lpyrowave_$$ANDROID_ABIS
 else:unix: LIBS += -L$$OUT_PWD/../3rdparty/pyrowave/ -lpyrowave
 
 INCLUDEPATH += \
@@ -934,7 +999,7 @@ DEPENDPATH += $$PWD/../3rdparty/pyrowave
     DEPENDPATH += $$PWD/../AntiHooking
 }
 
-unix:!macx: {
+unix:!macx:!android: {
     isEmpty(PREFIX) {
         PREFIX = /usr/local
     }

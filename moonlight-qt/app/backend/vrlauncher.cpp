@@ -28,7 +28,7 @@
 
 #include <cstdio>
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <csignal>
 #include <sys/prctl.h>
 #endif
@@ -37,7 +37,7 @@
 
 namespace {
 
-#if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
 // Flatpak 的 bwrap 預設會開新的 PID namespace（沙盒裡 PID 1 是 bwrap）。這時 OpenXR 回報給 Frame
 // SteamVR 的是沙盒內的 PID，SteamVR 對不上（2026-09-30 實測：VRInitError_Init_Internal、SteamVR 重啟）。
 // 開發環境以不開 PID namespace 的 bwrap 包裝繞過（Steam 捷徑的 wrapper 會設），那時 PID 1 是 systemd。
@@ -91,7 +91,7 @@ bool s_ShellFocused = true;        // §PERF-1113：見 VrLauncher::setShellFocu
 bool s_LanVrHostSeen = false;      // §FRAME-HOTSPOT-EARLY：VrLauncher 建立之前就看到區網上的 host 了
 bool s_NoxrShell = false;          // §VR-UNIFY：--vr-shell noxr。見 setNoxrShell()
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 // §HOTSPOT-ADAPT 3.5：這台裝置已知（配對過、存著 server 憑證）的每一台 host 的 uuid。直接讀 ComputerManager 存的清單
 // （QSettings 的 "hosts"；寫到一半時在 "hostsbackup"，兩邊都讀）——lanVrHostOnline() 的呼叫端不帶 uuid，
 // 這裡也拿不到 ComputerManager。清單裡沒有「會不會用熱點」的資訊，所以不會用熱點的 host 也算一台：
@@ -131,7 +131,7 @@ void VrLauncher::setChildHook(std::function<void(ChildEvent)> hook)
 // §FRAME-HOTSPOT-EARLY：見 framehotspot.h。開與關都要等 softapmanager 回覆，放到執行緒池；等裝置連上的輪詢在介面執行緒
 void VrLauncher::lanVrHostOnline()
 {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     // 這個行程只試一次（等不到就交給場次開始時的那條路徑）。「試過」＝背景工作已經排入；它查到每一台已知的 host
     // 都還在「連不上熱點」的紀錄期間（§HOTSPOT-ADAPT 3.5）時不算試過，把旗標放開，過 kRecheckMs 之後有 host 上線再查一次
     static std::atomic<bool> s_Tried{false};
@@ -372,7 +372,7 @@ VrLauncher::~VrLauncher()
 
 bool VrLauncher::vrShellByDefault()
 {
-#if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     return !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY") && !inPidNamespacedSandbox();
 #else
     return false;
@@ -390,7 +390,7 @@ bool VrLauncher::available() const
     if (s_NoxrShell) {
         return true;
     }
-#if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     // Frame 從收藏庫開的 app 都跑在 gamescope 裡；一般 Linux 桌面不進頭盔介面
     return !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY");
 #else
@@ -524,7 +524,7 @@ bool VrLauncher::playerAvailable() const
 
 QString VrLauncher::blockedReason() const
 {
-#if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     if (inPidNamespacedSandbox()) {
         // 正式的入口是 install-steamframe.sh 裝的啟動器（Steam 收藏庫的捷徑、選單裡的 VipleStream）；直接 flatpak run 才會走到這裡
         return tr("VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). "
@@ -789,7 +789,12 @@ bool VrLauncher::childGuardActive()
 
 bool VrLauncher::startChild(const QStringList& args, const QString& what)
 {
-
+#ifdef Q_OS_ANDROID
+    // Android App 為單一行程模型，不可透過 QProcess 重新啟動自己（同行程 VR 串流留待 P1）
+    Q_UNUSED(args);
+    Q_UNUSED(what);
+    return false;
+#else
     if (m_Proc == nullptr) {
         m_Proc = new QProcess(this);
         // stdout 直接轉給父行程（wrapper 會收）；stderr 自己讀：照樣轉寫到父行程的 stderr，同時抓錯誤行給 GUI 顯示
@@ -871,6 +876,7 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
     }
     emit runningChanged();
     return true;
+#endif // !Q_OS_ANDROID
 }
 
 QString VrLauncher::playerError(int exitCode, bool crashed) const

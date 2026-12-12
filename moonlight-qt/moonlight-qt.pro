@@ -23,5 +23,5 @@ CONFIG += debug_and_release
 
 # Run our compile tests
 load(configure)
-qtCompileTest(SL)
-qtCompileTest(EGL)
+!android:qtCompileTest(SL)
+!android:qtCompileTest(EGL)

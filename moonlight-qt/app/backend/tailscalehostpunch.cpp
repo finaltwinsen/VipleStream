@@ -25,7 +25,20 @@ struct Target {
 };
 
 QMutex s_Mu;
+#ifdef Q_OS_ANDROID
+// 延後至 QGuiApplication 建立後再建構含 QSslCertificate 的全域狀態，避免載入 .so 時過早觸發 TLS backend 初始化
+Target& targetState()
+{
+    static Target s_Target;
+    return s_Target;
+}
+#else
 Target s_Target;
+Target& targetState()
+{
+    return s_Target;
+}
+#endif
 std::atomic<bool> s_Busy{false};
 // 舊版主機沒有這個端點：記一次就好，同一個目標不再送
 std::atomic<bool> s_Unsupported{false};
@@ -59,12 +72,13 @@ void TailscaleHostPunch::setTarget(const NvAddress& address, quint16 httpsPort, 
 {
     installPreflightHooks();
     QMutexLocker lock(&s_Mu);
-    if (s_Target.address != address || s_Target.httpsPort != httpsPort) {
+    Target& state = targetState();
+    if (state.address != address || state.httpsPort != httpsPort) {
         s_Unsupported.store(false);
     }
-    s_Target.address = address;
-    s_Target.httpsPort = httpsPort;
-    s_Target.serverCert = serverCert;
+    state.address = address;
+    state.httpsPort = httpsPort;
+    state.serverCert = serverCert;
 }
 
 void TailscaleHostPunch::request(const QString& host)
@@ -72,7 +86,7 @@ void TailscaleHostPunch::request(const QString& host)
     Target target;
     {
         QMutexLocker lock(&s_Mu);
-        target = s_Target;
+        target = targetState();
     }
     if (target.address.isNull() || target.httpsPort == 0 || target.serverCert.isNull() ||
             target.address.address() != host || s_Unsupported.load()) {
