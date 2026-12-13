@@ -818,6 +818,8 @@ namespace platf::dxgi {
     }
   }
 
+  bool vr_pick_adapter_luid_cached(LUID &out, std::string &why);  // 下面定義（§LAUNCH-FAST：init 沒有 session config 時用）
+
   int display_vr_t::init(const ::video::config_t &config) {
     if (config.width <= 0 || config.height <= 0 || config.framerate <= 0) {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] init: invalid shape "sv << config.width << 'x' << config.height << '@' << config.framerate;
@@ -835,7 +837,17 @@ namespace platf::dxgi {
         why = "session config adapter LUID not found";
       }
     } else {
-      adapter = pick_vr_adapter(why);
+      // §LAUNCH-FAST（12-13）：還沒有 session config（服務啟動後的 /launch 探測、串流剛開始）時，探測一次要 init 好幾次，
+      // 每次完整重選都要對每張卡建一次 D3D11 device（host 兩張卡約 0.2～0.45 秒）。改用快取的選卡結果：同一套規則，
+      // 卡的列舉、驅動、輸出接在哪一張、adapter_name 任一變了就照舊完整重選（vr_pick_adapter_luid_cached）。
+      LUID picked {};
+      if (vr_pick_adapter_luid_cached(picked, why)) {
+        adapter = find_adapter_by_luid(picked);
+      }
+      if (!adapter) {
+        why.clear();
+        adapter = pick_vr_adapter(why);
+      }
     }
     if (!adapter) {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] VR_DISABLED: "sv << why;
@@ -1950,24 +1962,81 @@ namespace platf::dxgi {
     return true;
   }
 
+  namespace {
+    /// UMD 驅動版本（a.b.c.d）；問不到時空字串
+    std::string umd_version(IDXGIAdapter1 *a) {
+      LARGE_INTEGER v {};
+      if (FAILED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v))) {
+        return {};
+      }
+      return std::format("{}.{}.{}.{}", HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
+    }
+
+    /**
+     * @brief §LAUNCH-FAST：全部硬體顯示卡的指紋（廠商、型號、子系統、修訂版、驅動版本、有沒有接輸出）。只列舉、不建 D3D11 device，幾毫秒。
+     * @param with_luid 行程內比對用（LUID 開機後才固定，換兩張同型號卡的輸出也看得出來）；落地檔用的不含 LUID
+     * @param luid_low／luid_high 不是 nullptr 時，順便找這張卡的身分（含名稱）寫進 *identity
+     */
+    std::string adapter_topology(IDXGIFactory1 *f, bool with_luid, const LUID *want = nullptr, std::string *identity = nullptr) {
+      std::string out;
+      adapter_t::pointer p {};
+      for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &p)) && p; ++i) {
+        adapter_t a {p};
+        DXGI_ADAPTER_DESC1 d {};
+        if (FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414) {
+          continue;
+        }
+        IDXGIOutput *o = nullptr;
+        const bool has_output = SUCCEEDED(a->EnumOutputs(0, &o)) && o;
+        if (o) {
+          o->Release();
+        }
+        const auto base = std::format("{:04x}:{:04x}:{:08x}:{:x}:{}", d.VendorId, d.DeviceId, d.SubSysId, d.Revision, umd_version(a.get()));
+        if (!out.empty()) {
+          out += '|';
+        }
+        if (with_luid) {
+          out += std::format("{:08x}{:08x}:", (uint32_t) d.AdapterLuid.HighPart, d.AdapterLuid.LowPart);
+        }
+        out += base;
+        out += has_output ? ":o1" : ":o0";
+        if (want && identity && d.AdapterLuid.LowPart == want->LowPart && d.AdapterLuid.HighPart == want->HighPart) {
+          *identity = base + ':' + utf_utils::to_utf8(d.Description);
+        }
+      }
+      return out;
+    }
+  }  // namespace
+
   /**
    * @brief vr_pick_adapter_luid() 的快取版：上一次成功選到之後 DXGI 的 adapter 列舉沒變過（IDXGIFactory1::IsCurrent）、
-   *        `adapter_name` 也沒改，就直接回上一次的 LUID。只給編排器閒置時每 60 秒的例行探測用——完整重選要對每張
-   *        硬體顯示卡建一次 D3D11 device，host 開著就是一天 1,440 次。PRECHECK、selftest、display_vr_t::init 不走這裡，
-   *        照舊完整重選。只快取成功的結果：選不出來（沒有候選、候選不只一張）時每次重選。
+   *        `adapter_name` 也沒改，就直接回上一次的 LUID。原本只給編排器閒置時每 60 秒的例行探測用——完整重選要對每張
+   *        硬體顯示卡建一次 D3D11 device（host 兩張卡約 0.2～0.45 秒），host 開著就是一天 1,440 次。
+   *        §LAUNCH-FAST（12-13）：沒有 session config 時 VR 的編碼器探測（display_vr_t::init、探測快取的鍵）也走這裡，
+   *        所以另外比對「全部硬體卡＋哪幾張接著輸出」的指紋（只列舉、不建 device）：螢幕改接到另一張卡、驅動更新，
+   *        IsCurrent 不一定看得出來，指紋看得出來，不同就照舊完整重選。PRECHECK、selftest 不走這裡。
+   *        只快取成功的結果：選不出來（沒有候選、候選不只一張）時每次重選。
    */
   bool vr_pick_adapter_luid_cached(LUID &out, std::string &why) {
     struct cache_t {
       std::mutex mtx;  // 只保護這份快取，不和任何 display 物件共用
       factory1_t factory;  // 只拿來問 IsCurrent()：在選擇之前建立，選擇期間的變動下一次也看得到
       std::string adapter_name;  // 選的時候的 config::video.adapter_name
+      std::string topology;  // 選的時候的 adapter_topology(with_luid=true)
       LUID luid {};
       bool valid = false;
     };
     static cache_t cache;
 
     std::lock_guard lk {cache.mtx};
-    if (cache.valid && cache.factory && cache.factory->IsCurrent() && cache.adapter_name == config::video.adapter_name) {
+    std::string topology;
+    {
+      factory1_t f;
+      if (SUCCEEDED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &f))) {
+        topology = adapter_topology(f.get(), true);
+      }
+    }
+    if (cache.valid && cache.factory && cache.factory->IsCurrent() && cache.adapter_name == config::video.adapter_name && !topology.empty() && cache.topology == topology) {
       out = cache.luid;
       return true;
     }
@@ -1982,14 +2051,14 @@ namespace platf::dxgi {
       return false;
     }
     out = luid;
-    if (cache.factory) {
+    if (cache.factory && !topology.empty()) {
       cache.luid = luid;
       cache.adapter_name = config::video.adapter_name;
+      cache.topology = std::move(topology);
       cache.valid = true;
     }
     return true;
   }
-
 
   // ───────────────────────── §VR-NETBENCH：片段擷取 ─────────────────────────
 
@@ -2171,3 +2240,27 @@ namespace platf::dxgi {
   }
 
 }  // namespace platf::dxgi
+
+namespace platf {
+  bool vr_probe_pick_luid(uint32_t &low, int32_t &high) {
+    LUID l {};
+    std::string why;
+    if (!dxgi::vr_pick_adapter_luid_cached(l, why)) {
+      return false;
+    }
+    low = l.LowPart;
+    high = l.HighPart;
+    return true;
+  }
+
+  bool vr_probe_adapter_identity(uint32_t low, int32_t high, std::string &adapter, std::string &gpus) {
+    dxgi::factory1_t f;
+    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &f))) {
+      return false;
+    }
+    const LUID want {low, high};
+    adapter.clear();
+    gpus = dxgi::adapter_topology(f.get(), false, &want, &adapter);
+    return !adapter.empty() && !gpus.empty();
+  }
+}  // namespace platf

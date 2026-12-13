@@ -820,6 +820,27 @@ namespace platf {
   }
 #endif
 
+  /**
+   * @brief §LAUNCH-FAST：還沒有 session config 時 VR 編碼器探測用的那張卡（和 display_vr_t::init 同一套快取選卡規則）。
+   * @return 選不出來（或不是 Windows）時 false
+   *
+   * vr_probe_adapter_identity()：§VR-PROBE-STORE：落地快取鍵要用的卡身分（不含 LUID，重開機後仍相同）。
+   * adapter＝這張卡：vendor:device:subsys:rev:驅動版本:名稱
+   * gpus＝全部硬體卡的指紋（含驅動版本、有沒有接輸出）；找不到這張卡（或不是 Windows）時 false
+   */
+#ifdef _WIN32
+  bool vr_probe_pick_luid(uint32_t &low, int32_t &high);
+  bool vr_probe_adapter_identity(uint32_t low, int32_t high, std::string &adapter, std::string &gpus);
+#else
+  inline bool vr_probe_pick_luid(uint32_t &, int32_t &) {
+    return false;
+  }
+
+  inline bool vr_probe_adapter_identity(uint32_t, int32_t, std::string &, std::string &) {
+    return false;
+  }
+#endif
+
   boost::process::v1::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, boost::process::v1::group *group);
 
   enum class thread_priority_e : int {

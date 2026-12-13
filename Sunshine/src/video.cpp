@@ -7,7 +7,12 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <sstream>
 #include <list>
 #include <thread>
 #include <vector>
@@ -41,6 +46,7 @@ extern "C" {
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_game_mv_job.h"
+#include "vr/vr_probe_store.h"
 #include "vr/vr_session.h"
 #if defined(__linux__)
   #include "platform/linux/display_linux_vr.h"
@@ -1517,6 +1523,7 @@ namespace video {
     struct vr_probe_cache_entry_t {
       vr_probe_cache_key_t key;
       desktop_probe_snapshot_t state;  ///< 探測成功結束當下的那組全域
+      int full_ms = 0;  ///< §LAUNCH-FAST：存的那一次完整探測花了多久（log 估算省了多少）
     };
 
     constexpr size_t k_vr_probe_cache_max = 8;  // 形狀＝每眼尺寸×更新率×分塊，一台 host 實際只會有幾種
@@ -1528,9 +1535,17 @@ namespace video {
     std::optional<vr_probe_cache_key_t> vr_probe_cache_key(const vr_probe_shape_t &shape) {
 #if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
       // 還沒有 session config（服務啟動後的第一場）時 display_vr_t 是臨時挑一張卡，結果不綁在哪一張卡上，不快取
-      const auto luid = ::vr::bridge::session_config_luid();
+      // §LAUNCH-FAST（12-13）：session config 在 /launch 之後才由編排器設、session 結束就清掉，所以正常的 /launch 這裡
+      // 幾乎都沒有（12-13 的 Frame 量測四場全是「no session adapter yet」，快取從來沒用到）。這時 display_vr_t::init 用的是
+      // 快取選卡（vr_pick_adapter_luid_cached，同一套規則），鍵也用它選到的那張卡，兩邊一定是同一張。
+      auto luid = ::vr::bridge::session_config_luid();
       if (!luid || luid->is_zero()) {
-        return std::nullopt;
+        uint32_t low = 0;
+        int32_t high = 0;
+        if (!platf::vr_probe_pick_luid(low, high) || (low == 0 && high == 0)) {
+          return std::nullopt;
+        }
+        luid = ::vr::bridge::luid_t {low, high};
       }
       vr_probe_cache_key_t k;
       k.packed_w = shape.packed_w;
@@ -1550,6 +1565,158 @@ namespace video {
 #endif
     }
 
+    // ── §VR-PROBE-STORE（§LAUNCH-FAST 第 1 項）：同一份結果寫成檔案，服務重啟後第一場也能沿用 ──────────────
+    // 鍵、壞檔與過期的規則在 vr/vr_probe_store.h（純函式、有單元測試）。命中後照樣要用 VR 形狀真的開一次編碼器。
+    namespace ps = ::vr::probe_store;
+    constexpr int64_t k_vr_probe_store_max_age_s = 14 * 24 * 3600;  ///< 鍵已含驅動版本與 server 版號；再加一個上限，兩週一定重探一次
+    constexpr size_t k_vr_probe_store_max = 8;
+    // 以下都由 vr_probe_cache_mtx 保護
+    bool vr_probe_store_loaded = false;
+    std::vector<ps::entry_t> vr_probe_store;
+
+    std::filesystem::path vr_probe_store_path() {
+      return platf::appdata() / "vr_probe_cache.txt";
+    }
+
+    /// 設定檔的修改時間＋大小（任何設定改過，落地的結果都不用）
+    std::string vr_probe_config_stamp() {
+      std::error_code ec;
+      const std::filesystem::path f {config::sunshine.config_file};
+      const auto sz = std::filesystem::file_size(f, ec);
+      if (ec) {
+        return {};
+      }
+      const auto mt = std::filesystem::last_write_time(f, ec);
+      if (ec) {
+        return {};
+      }
+      return std::format("{}:{}", (long long) mt.time_since_epoch().count(), (unsigned long long) sz);
+    }
+
+    /// 落地用的鍵；回 nullopt＝這張卡問不到身分，不查也不存
+    std::optional<ps::key_t> vr_probe_store_key(const vr_probe_cache_key_t &k) {
+      ps::key_t s;
+      if (!platf::vr_probe_adapter_identity(k.luid_low, k.luid_high, s.adapter, s.gpus)) {
+        return std::nullopt;
+      }
+      s.adapter = ps::sanitize(s.adapter);
+      s.gpus = ps::sanitize(s.gpus);
+      s.packed_w = k.packed_w;
+      s.packed_h = k.packed_h;
+      s.hz = k.hz;
+      s.codec_mask = k.codec_mask;
+      s.ir_frames = k.ir_frames;
+      // 版號＋commit＋這個檔的編譯時間：同版號的開發建置（--no-bump）編碼器清單或旗標可能不同，一樣作廢
+      s.server = ps::sanitize(std::string {PROJECT_VERSION} + " " + PROJECT_VERSION_COMMIT + " " + __DATE__ + " " + __TIME__);
+      s.encoder = ps::sanitize(k.encoder);
+      s.hevc_mode = k.hevc_mode;
+      s.av1_mode = k.av1_mode;
+      s.adapter_name = ps::sanitize(config::video.adapter_name);
+      s.config = vr_probe_config_stamp();
+      return s;
+    }
+
+    ps::state_t vr_probe_state_to_store(const desktop_probe_snapshot_t &d) {
+      ps::state_t s;
+      s.chosen = d.chosen ? std::string {d.chosen->name} : std::string {};
+      s.hevc_mode = d.hevc_mode;
+      s.av1_mode = d.av1_mode;
+      s.ref_frames_invalidation = d.ref_frames_invalidation;
+      for (int i = 0; i < 3; ++i) {
+        s.yuv444[i] = d.yuv444[i];
+      }
+      s.vr_intra_refresh = d.vr_intra_refresh;
+      s.capture_source = d.capture_source;
+      for (const auto &c : d.caps) {
+        s.caps.push_back({std::string {c.enc->name}, c.h264.to_string(), c.hevc.to_string(), c.av1.to_string()});
+      }
+      return s;
+    }
+
+    /// 反向：名稱對回這一版的編碼器。編碼器清單和存的時候不一樣（多了、少了、改名）就不用
+    std::optional<desktop_probe_snapshot_t> vr_probe_state_from_store(const ps::state_t &s) {
+      desktop_probe_snapshot_t d;
+      if (s.caps.size() != encoders.size()) {
+        return std::nullopt;
+      }
+      for (auto *e : encoders) {
+        const ps::caps_t *found = nullptr;
+        for (const auto &c : s.caps) {
+          if (c.encoder == e->name) {
+            found = &c;
+            break;
+          }
+        }
+        if (!found || !ps::bits_ok(found->h264, encoder_t::MAX_FLAGS) || !ps::bits_ok(found->hevc, encoder_t::MAX_FLAGS) || !ps::bits_ok(found->av1, encoder_t::MAX_FLAGS)) {
+          return std::nullopt;
+        }
+        d.caps.push_back({e, std::bitset<encoder_t::MAX_FLAGS>(found->h264), std::bitset<encoder_t::MAX_FLAGS>(found->hevc), std::bitset<encoder_t::MAX_FLAGS>(found->av1)});
+        if (s.chosen == e->name) {
+          d.chosen = e;
+        }
+      }
+      if (!d.chosen) {
+        return std::nullopt;
+      }
+      d.hevc_mode = s.hevc_mode;
+      d.av1_mode = s.av1_mode;
+      d.ref_frames_invalidation = s.ref_frames_invalidation;
+      for (int i = 0; i < 3; ++i) {
+        d.yuv444[i] = s.yuv444[i];
+      }
+      d.vr_intra_refresh = s.vr_intra_refresh;
+      d.capture_source = s.capture_source;
+      return d;
+    }
+
+    /// 第一次用時讀檔（呼叫端持有 vr_probe_cache_mtx）。讀不到、格式不對就當作空的
+    void vr_probe_store_load_locked() {
+      if (vr_probe_store_loaded) {
+        return;
+      }
+      vr_probe_store_loaded = true;
+      std::ifstream in(vr_probe_store_path(), std::ios::binary);
+      if (!in) {
+        return;
+      }
+      std::stringstream ss;
+      ss << in.rdbuf();
+      auto parsed = ps::parse(ss.str(), encoder_t::MAX_FLAGS);
+      if (!parsed) {
+        BOOST_LOG(warning) << "[VIPLE-LAUNCH-FAST] vr probe store unreadable or from another format; ignoring it"sv;
+        return;
+      }
+      vr_probe_store = std::move(*parsed);
+      BOOST_LOG(info) << "[VIPLE-LAUNCH-FAST] vr probe store loaded entries="sv << vr_probe_store.size();
+    }
+
+    /// 寫回檔案（呼叫端持有 vr_probe_cache_mtx）：先寫暫存檔再換名，寫到一半斷電也不會留下半個檔
+    void vr_probe_store_save_locked() {
+      const auto path = vr_probe_store_path();
+      std::error_code ec;
+      if (vr_probe_store.empty()) {
+        std::filesystem::remove(path, ec);
+        return;
+      }
+      auto tmp = path;
+      tmp += ".tmp";
+      {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << ps::serialize(vr_probe_store);
+        if (!out) {
+          BOOST_LOG(warning) << "[VIPLE-LAUNCH-FAST] vr probe store: could not write "sv << tmp.string();
+          out.close();
+          std::filesystem::remove(tmp, ec);
+          return;
+        }
+      }
+      std::filesystem::rename(tmp, path, ec);
+      if (ec) {
+        BOOST_LOG(warning) << "[VIPLE-LAUNCH-FAST] vr probe store: could not replace "sv << path.string() << ": "sv << ec.message();
+        std::filesystem::remove(tmp, ec);
+      }
+    }
+
     /// 整個快取作廢（任何執行緒）
     void vr_probe_cache_invalidate(std::string_view why) {
       size_t dropped = 0;
@@ -1557,6 +1724,11 @@ namespace video {
         std::lock_guard lk {vr_probe_cache_mtx};
         dropped = vr_probe_cache.size();
         vr_probe_cache.clear();
+        // §VR-PROBE-STORE：串流時編碼器建不起來＝存的結果不可信，落地檔也一起清（下一場完整探測後重寫）
+        vr_probe_store_load_locked();
+        dropped += vr_probe_store.size();
+        vr_probe_store.clear();
+        vr_probe_store_save_locked();
       }
       if (dropped) {
         BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache cleared ("sv << why << ", entries="sv << dropped << ')';
@@ -4690,8 +4862,12 @@ namespace video {
 
       // 顯示卡／驅動的列舉變過就全部作廢。在鎖外問：它有自己的鎖
       const bool gpu_changed = platf::vr_probe_gpu_changed();
+      // §VR-PROBE-STORE：落地檔的鍵（卡的身分、設定檔時間戳）在鎖外算：要列舉 DXGI、讀檔案屬性
+      const auto store_key = vr_probe_store_key(key);
       std::optional<desktop_probe_snapshot_t> hit;
       auto why = "not cached"sv;
+      auto source = "memory"sv;
+      int full_ms = 0;
       {
         std::lock_guard lk {vr_probe_cache_mtx};
         if (gpu_changed) {
@@ -4703,8 +4879,25 @@ namespace video {
           for (const auto &e : vr_probe_cache) {
             if (e.key == key) {
               hit = e.state;
+              full_ms = e.full_ms;
               break;
             }
+          }
+        }
+        // 行程內沒有（服務剛重啟、或卡的列舉剛變過）：看落地檔。它的鍵含每張卡的驅動版本與輸出，卡真的變了就對不上
+        if (!hit && store_key) {
+          vr_probe_store_load_locked();
+          ps::miss_e miss {};
+          if (const auto *e = ps::find(vr_probe_store, *store_key, (int64_t) std::time(nullptr), k_vr_probe_store_max_age_s, &miss)) {
+            hit = vr_probe_state_from_store(e->state);
+            if (hit) {
+              source = "disk"sv;
+              full_ms = e->full_ms;
+            } else {
+              why = "stored entry does not match this build's encoders"sv;
+            }
+          } else if (miss == ps::miss_e::expired) {
+            why = "stored entry too old"sv;
           }
         }
       }
@@ -4723,9 +4916,9 @@ namespace video {
       reset_display(disp, encoder.platform_formats->dev_type, std::string {}, vr_cfg);
       const bool ok = disp && disp->is_codec_supported(encoder.codec_from_config(vr_cfg).name, vr_cfg) &&
                       validate_config(disp, encoder, vr_cfg) >= 0;
-      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+      const auto ms = (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
       if (!ok) {
-        // 存的結果現在行不通（編碼器被佔滿、驅動狀態變了）：丟掉這一筆，交給完整探測下結論。
+        // 存的結果現在行不通（編碼器被佔滿、驅動狀態變了）：丟掉這一筆（行程內與落地檔都丟），交給完整探測下結論。
         // 其餘套回去的全域完整探測一開始就會重設；chosen_encoder 還原成原本的，它拿來決定探測順序
         chosen_encoder = chosen_before;
         {
@@ -4733,8 +4926,11 @@ namespace video {
           std::erase_if(vr_probe_cache, [&](const auto &e) {
             return e.key == key;
           });
+          if (store_key && ps::erase(vr_probe_store, *store_key)) {
+            vr_probe_store_save_locked();
+          }
         }
-        BOOST_LOG(warning) << "[VIPLE-VR-ENC] probe cache hit but the VR shape no longer validates; running the full probe ms="sv << ms << ' ' << shape_str;
+        BOOST_LOG(warning) << "[VIPLE-VR-ENC] probe cache hit ("sv << source << ") but the VR shape no longer validates; running the full probe ms="sv << ms << ' ' << shape_str;
         return false;
       }
 
@@ -4744,13 +4940,28 @@ namespace video {
                       << " intraRefresh="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0)
                       << " hevc10bit="sv << (encoder.hevc[encoder_t::PASSED] && encoder.hevc[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
                       << " ms="sv << ms << ' ' << shape_str;
+      BOOST_LOG(info) << "[VIPLE-LAUNCH-FAST] vr encoder probe source="sv << source << " ms="sv << ms
+                      << " fullProbeMs="sv << full_ms << " savedMs="sv << ps::saved_ms(full_ms, ms);
+      if (source == "disk"sv) {
+        // 落地檔命中且驗過：放回行程內快取，下一場不必再讀檔、再算卡的身分
+        std::lock_guard lk {vr_probe_cache_mtx};
+        std::erase_if(vr_probe_cache, [&](const auto &e) {
+          return e.key == key;
+        });
+        if (vr_probe_cache.size() >= k_vr_probe_cache_max) {
+          vr_probe_cache.erase(vr_probe_cache.begin());
+        }
+        vr_probe_cache.push_back({key, *hit, full_ms});
+      }
       return true;
     }
 
-    /// §VR-PROBE-CACHE：把剛完成的 VR 探測結果存起來（同一個鍵只留一筆；滿了丟最舊的）
-    void vr_probe_cache_store(const vr_probe_cache_key_t &key) {
+    /// §VR-PROBE-CACHE：把剛完成的 VR 探測結果存起來（同一個鍵只留一筆；滿了丟最舊的）；§VR-PROBE-STORE：也寫進落地檔
+    void vr_probe_cache_store(const vr_probe_cache_key_t &key, int full_ms) {
       auto state = capture_probe_globals();
+      const auto store_key = vr_probe_store_key(key);  // 鎖外：要列舉 DXGI
       size_t entries = 0;
+      bool stored_on_disk = false;
       {
         std::lock_guard lk {vr_probe_cache_mtx};
         std::erase_if(vr_probe_cache, [&](const auto &e) {
@@ -4759,16 +4970,28 @@ namespace video {
         if (vr_probe_cache.size() >= k_vr_probe_cache_max) {
           vr_probe_cache.erase(vr_probe_cache.begin());
         }
-        vr_probe_cache.push_back({key, std::move(state)});
+        if (store_key) {
+          vr_probe_store_load_locked();
+          ps::entry_t e;
+          e.key = *store_key;
+          e.state = vr_probe_state_to_store(state);
+          e.stored_unix = (int64_t) std::time(nullptr);
+          e.full_ms = full_ms;
+          ps::upsert(vr_probe_store, std::move(e), k_vr_probe_store_max);
+          vr_probe_store_save_locked();
+          stored_on_disk = true;
+        }
+        vr_probe_cache.push_back({key, std::move(state), full_ms});
         entries = vr_probe_cache.size();
       }
       BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache stored shape="sv << key.packed_w << 'x' << key.packed_h << '@' << key.hz
-                      << " irFrames="sv << key.ir_frames << " entries="sv << entries;
+                      << " irFrames="sv << key.ir_frames << " entries="sv << entries << " disk="sv << (stored_on_disk ? 1 : 0);
     }
   }  // namespace
 
   int probe_encoders(int capture_source, const vr_probe_shape_t *shape, bool vr_cache) {
     const bool vr_probe = capture_source == 1;
+    const auto probe_t0 = std::chrono::steady_clock::now();  // §LAUNCH-FAST：完整探測花多久（存進快取，命中時估算省了多少）
     g_probe_failure.store(probe_failure_e::none, std::memory_order_relaxed);
     // M1b S1-09（§C.6 第 2 點）：VR 探測不碰 output（只在 adapter 上建 device），不受「沒有 active
     // 顯示器時探測會弄壞 DXGI」的閘門限制。UNVERIFIED：headless 且完全沒有 active 顯示器時
@@ -4798,7 +5021,7 @@ namespace video {
     if (vr_probe && vr_cache) {
       vr_cache_key = vr_probe_cache_key(*shape);
       if (!vr_cache_key) {
-        BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache not used (no session adapter yet)"sv;
+        BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache not used (no adapter picked)"sv;
       } else if (vr_probe_cache_try(*vr_cache_key, *shape)) {
         return 0;
       }
@@ -5012,8 +5235,12 @@ namespace video {
     }
 
     // §VR-PROBE-CACHE：只存「VR 形狀真的驗過」的成功結果；每次都要重探的編碼器（ALWAYS_REPROBE）不存
-    if (vr_cache_key && encoder_vr_shape_ok && !(encoder.flags & ALWAYS_REPROBE)) {
-      vr_probe_cache_store(*vr_cache_key);
+    if (vr_probe) {
+      const auto full_ms = (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - probe_t0).count();
+      BOOST_LOG(info) << "[VIPLE-LAUNCH-FAST] vr encoder probe source=full ms="sv << full_ms;
+      if (vr_cache_key && encoder_vr_shape_ok && !(encoder.flags & ALWAYS_REPROBE)) {
+        vr_probe_cache_store(*vr_cache_key, full_ms);
+      }
     }
 
     return 0;

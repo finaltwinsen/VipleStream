@@ -102,8 +102,16 @@
   都沒有處理。驗：只用包內 DLL 啟動 `--help` 兩次。
 - **發佈前自動比對介面原文與翻譯，有缺就擋；README 中英各加「被防毒移走時怎麼辦」** — 2.0.417 帶著 18 句沒翻的字發佈。
   驗：故意加一句未翻譯的字要被擋。
-- **頭盔開場快約 1.9 秒** — 每次建立 OpenXR 卡 2.1 秒（log `instance attempts: api 1.0 -> OK in 2124 ms`）；先用 `--dev-video appenv=strip`
+- **頭盔開場快約 1.9 秒** — 每次建立 OpenXR 卡 2.1 秒（log `instance attempts: api 1.0 -> OK in 2124 ms`；12-13 量六場都是 2.13 秒、
+  SteamVR 已在跑也一樣，Quest 只要 0.03～0.11 秒，是 Frame 比 Quest 慢的最大一段）；先用 `--dev-video appenv=strip`
   比一場，有效再改成預設。驗：前後各 3 場的毫秒數；FOCUSED、控制器綁定、快速選單正常。
+- **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
+  - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
+  - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
+    server 版本／編碼設定，命中仍同步複驗一次），服務重啟後第一場 `/launch`→接受 1605→約 500 ms。剩：Linux 沒建沒測、Frame 上沒量。
+  - client 解碼器探測快取：開發機本來就只要 74～90 ms；兩次探測都有用到（AV1 串流、HEVC 給 §VR-DUAL-OFFER），跨場快取又違反
+    §REVIEW-1204，要做只存硬解成功的結果、鍵含偏好，並在 Frame 上驗。serverinfo 與 XR 並行要改架構（Launcher 先建 XrContext）。
+  - 另案：上一場收掉約 40 秒後再開，host 送了 steam://launch 但 46 秒遊戲都沒起來（`result=aborted`、`streamed=0`）。
 - **自動半速時自動補幀（§VR-SYNTH-AUTO，等一卡一眼）** — 補幀現在開場就定死、只看手動半速；外地自動降半速時畫面變成 60／72 Hz 的感覺。
   拆成「備妥」與「正在用」，有遲滯；90 Hz 時不做。驗：無人桌球強制進出半速兩次，沒有黑畫面；全速對照組數字不變。
 - **挑影像的延後時間照更新率換算；VR 介面看不到時停止重畫（等一卡一眼）** — 固定值是在 120 Hz 定的，現在跑 144 Hz；介面被遮住還在耗電。
