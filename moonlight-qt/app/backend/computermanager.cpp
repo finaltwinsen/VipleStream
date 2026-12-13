@@ -1448,11 +1448,29 @@ private:
 
         try {
             int runningGame;
+            bool viaRelay;
+            QString hostUuid;
             {
                 QReadLocker lock(&m_Computer->lock);
                 runningGame = m_Computer->currentGameId;
+                viaRelay = m_Computer->onlineViaRelay;
+                hostUuid = m_Computer->uuid;
             }
-            if (runningGame != 0) {
+            // §REVIEW-1213 RELAY-QUIT：只能經 relay 連到 host 時改走 relay（直連 HTTPS 必定失敗，命令列 quit 停在錯誤對話框、app 也沒關；見 RelayLookup::quitApp）
+            StreamingPreferences* prefs = viaRelay ? StreamingPreferences::get(nullptr) : nullptr;
+            const bool useRelay = prefs && !prefs->relayUrl.isEmpty() && !hostUuid.isEmpty();
+            if (runningGame != 0 && useRelay) {
+                qInfo() << "[VIPLE-QUIT]" << m_Computer->name << "is only reachable through the relay - quitting via relay";
+                switch (RelayLookup::quitApp(prefs->relayUrl, prefs->relayPsk, hostUuid)) {
+                case RelayLookup::QuitResult::Quit:
+                    break;
+                case RelayLookup::QuitResult::StillRunning:
+                    throw GfeHttpResponseException(599, "");
+                case RelayLookup::QuitResult::ProxyFailed:
+                    throw GfeHttpResponseException(-1, "relay proxy request failed");
+                }
+            }
+            else if (runningGame != 0) {
                 // 成功回來＝host 已經回報沒有遊戲在跑（quitApp 內部查過 serverinfo，還在跑會丟 599）
                 http.quitApp();
             }

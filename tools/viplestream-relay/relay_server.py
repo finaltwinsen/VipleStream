@@ -1236,8 +1236,10 @@ def main():
                              "only HMAC-authenticated tunnel datagrams, so it may listen publicly while the WS port "
                              "stays on loopback behind a TLS proxy.")
     parser.add_argument("--udp-advertise-host", default="",
-                        help="Hostname/IP to advertise to peers for UDP tunnel "
-                             "(default: empty = peer uses the WS host)")
+                        help="Hostname/IP peers send UDP tunnel datagrams to. Empty (default) = the UDP plane is "
+                             "not advertised and both peers carry tunnel packets over the WebSocket instead "
+                             "(Qt client, Android and the host all fall back to WS when this is empty). "
+                             "Set it to the relay's public name/IP to get the UDP carrier.")
     parser.add_argument("--psk", default="", help="Pre-shared key for authentication (required unless --allow-open)")
     parser.add_argument("--tls", nargs=2, metavar=("CERT", "KEY"), help="TLS cert and key files")
     parser.add_argument("--allow-open", action="store_true",

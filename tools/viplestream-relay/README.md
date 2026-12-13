@@ -61,7 +61,9 @@ Ports:
 When fronted by Cloudflare Tunnel, `--udp-advertise-host` should point to the
 public hostname peers should try for direct UDP before falling back to WS —
 Cloudflare Tunnel does not proxy UDP, so in that deployment the UDP leg is
-typically unreachable and peers will auto-fall-back to WS.
+typically unreachable. Peers do not probe the UDP leg: when `--udp-advertise-host` is set they
+use it, so only set it when 9998/udp really reaches the relay. When it is empty both peers use the
+WS carrier and the client caps video at 1.5 Mbps; with UDP there is no fixed cap (§REVIEW-1213).
 
 ## Protocol
 

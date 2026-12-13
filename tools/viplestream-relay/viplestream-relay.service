@@ -8,6 +8,9 @@ Type=simple
 # Replace /opt/viplestream-relay with the actual checkout path on the host.
 WorkingDirectory=/opt/viplestream-relay
 # Read the PSK from /etc/viplestream-relay.env (a file containing RELAY_PSK=...).
+# §REVIEW-1213 RELAY-BIND: also put RELAY_UDP_HOST=<public name or IP of this relay> there when 9998/udp is
+# reachable from the internet. Left empty, the UDP plane is not advertised and every stream goes over the
+# WebSocket carrier (the client then caps video at 1.5 Mbps).
 # The relay refuses to start without a PSK, and without TLS on a public address.
 # This unit assumes TLS ends at a local proxy (cloudflared / nginx) that forwards
 # to 127.0.0.1:9999; to terminate TLS in the relay instead, use
@@ -18,6 +21,7 @@ ExecStart=/usr/bin/python3 relay_server.py \
     --port 9999 \
     --udp-host 0.0.0.0 \
     --udp-port 9998 \
+    --udp-advertise-host "${RELAY_UDP_HOST}" \
     --psk ${RELAY_PSK}
 Restart=on-failure
 RestartSec=5

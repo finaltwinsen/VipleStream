@@ -488,3 +488,28 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     }
     return (status == 200) ? body : QString();
 }
+
+// §REVIEW-1213 RELAY-QUIT：只能經 relay 連到 host 時的「結束 app」。命令列 quit 原本走 NvHTTP::quitApp()（直連 HTTPS），
+// 位址連不到，/cancel 一失敗就回報 quitAppFailed；命令列的 quit 畫面這時開錯誤對話框等人按掉，行程不會自己結束
+// （12-13 實測：只能經 relay 時 400 秒內沒有結束，host 上的 app 也沒關）。串流結束時的 /cancel（session.cpp）
+// 早就改走 relay，這裡用同一條路。
+RelayLookup::QuitResult RelayLookup::quitApp(const QString &relayUrl, const QString &relayPsk,
+                                             const QString &serverUuid, int timeoutMs) {
+    const QString cancelResp = httpProxy(relayUrl, relayPsk, serverUuid,
+                                         QStringLiteral("/cancel?uniqueid=0123456789ABCDEF"), timeoutMs);
+    if (cancelResp.isEmpty()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUIT] /cancel via relay got no response");
+        return QuitResult::ProxyFailed;
+    }
+    const QRegularExpressionMatch sm = QRegularExpression(QStringLiteral("status_code=\"(\\d+)\"")).match(cancelResp);
+    const QString status = sm.hasMatch() ? sm.captured(1) : QString();
+    // 同 NvHTTP::quitApp()：新版 host 不是開 app 的那台 client 也回成功，要再查一次 serverinfo 才知道結果
+    const QString info = httpProxy(relayUrl, relayPsk, serverUuid,
+                                   QStringLiteral("/serverinfo?uniqueid=0123456789ABCDEF"), timeoutMs);
+    const int current = info.isEmpty() ? 0 : NvHTTP::getCurrentGame(info);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-QUIT] /cancel via relay: status=%s, serverinfo %s, current game %d",
+                qPrintable(status.isEmpty() ? QStringLiteral("?") : status),
+                info.isEmpty() ? "unavailable" : "ok", current);
+    return current != 0 ? QuitResult::StillRunning : QuitResult::Quit;
+}

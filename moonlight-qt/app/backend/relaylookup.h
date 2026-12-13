@@ -40,4 +40,16 @@ public:
     static QString httpProxy(const QString &relayUrl, const QString &relayPsk,
                              const QString &serverUuid, const QString &path,
                              int timeoutMs = 8000);
+
+    /**
+     * §REVIEW-1213 RELAY-QUIT：經 relay 結束 host 上正在跑的 app（/cancel，再查一次 /serverinfo 確認）。
+     * 只能經 relay 連到 host 時，NvHTTP::quitApp() 的直連 HTTPS 只會等到逾時。
+     */
+    enum class QuitResult {
+        Quit,          // host 回報已經沒有 app 在跑（或 /cancel 成功、確認用的 serverinfo 拿不到）
+        StillRunning,  // /cancel 回了，但 app 還在跑（不是這台 client 開的）
+        ProxyFailed,   // relay 或 host 沒有回應
+    };
+    static QuitResult quitApp(const QString &relayUrl, const QString &relayPsk,
+                              const QString &serverUuid, int timeoutMs = 10000);
 };

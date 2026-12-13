@@ -8,6 +8,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
@@ -448,6 +449,7 @@ void RelayUdpTunnel::run() {
         }
     }
 
+    m_UdpCarrier.store(useUdpCarrier);  // §REVIEW-1213 RELAY-CAP：session.cpp 讀，要在 m_Ready 之前
     m_Ready.store(true);
 
     /* ---------- 5. Proxy loop ----------
@@ -548,12 +550,53 @@ void RelayUdpTunnel::run() {
         ws->flush();
     };
 
+    // §REVIEW-1213 RELAY-KEEPALIVE：UDP carrier 時這條 WS 原本註冊完就不再送任何訊框，relay 對每條 WS 有 120 秒的
+    // 閒置逾時，到時把這個 client 登出、連同它的 UDP flow 一起關掉——走 UDP 中繼的串流約 2 分鐘就斷。
+    // 每 20 秒送一次 ping，順便把 relay 回的 pong（與其他文字訊框）讀掉，免得堆在接收緩衝區。
+    QElapsedTimer wsKeepalive;
+    wsKeepalive.start();
+    qint64 wsLastDrainMs = 0;
+    qint64 wsLastPingMs = 0;
+    bool wsKeepaliveLost = false;
+
     // Single-threaded loop. We can't use a separate reader thread on
     // the WS socket because QAbstractSocket is thread-affined — the
     // write side on this thread would race with reads on another.
     // Instead, each iteration: poll proxies with select (short timeout)
     // and additionally drain any pending WS frames (only in WS mode).
     while (!m_Stop.load()) {
+        if (useUdpCarrier && !wsKeepaliveLost && wsKeepalive.elapsed() - wsLastDrainMs >= 1000) {
+            wsLastDrainMs = wsKeepalive.elapsed();
+            if (wsLastDrainMs - wsLastPingMs >= 20000) {
+                wsLastPingMs = wsLastDrainMs;
+                ws->write(wsFrame(QByteArrayLiteral("{\"type\":\"ping\"}")));
+            }
+            // 同下面 WS carrier 的做法：這個 QThread 沒有事件迴圈，wss（QSslSocket）的加解密要靠 processEvents／waitFor* 推進
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 0);
+            ws->flush();
+            if (ws->bytesToWrite() > 0) {
+                ws->waitForBytesWritten(0);
+            }
+            if (ws->bytesAvailable() == 0) {
+                ws->waitForReadyRead(0);
+            }
+            for (;;) {
+                QByteArray ignored;
+                const RelayWs::ReadResult rr = RelayWs::readFrame(ws, wsDec, 0, &ignored);
+                if (rr == RelayWs::ReadResult::Closed) {
+                    // relay 那邊斷了：flow 已經被 relay 收掉，影像也會停；只記一次，串流由上層的逾時處理
+                    wsKeepaliveLost = true;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-UDPTUN] relay WS closed while streaming over the UDP carrier (socket state %d)",
+                                (int)ws->state());
+                    break;
+                }
+                if (rr != RelayWs::ReadResult::Frame) {
+                    break;
+                }
+            }
+        }
+
         fd_set rset;
         FD_ZERO(&rset);
         SOCKET nfds = 0;

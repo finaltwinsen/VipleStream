@@ -15,6 +15,7 @@
 #include "backend/relaylookup.h"
 #include "backend/relaytcptunnel.h"
 #include "backend/relayudptunnel.h"
+#include "backend/relaystreamplan.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "streaming/transfer/filetransferclient.h"
@@ -6401,6 +6402,21 @@ bool Session::startConnectionAsync()
     // VipleStream: If using relay, set up RTSP TCP tunnel + UDP tunnel
     QByteArray hostnameStr;
     if (useRelayForStream) {
+        // §REVIEW-1213 RELAY-PORTS：RTSP 與三個 UDP 埠原本寫死 48010／47998／47999／48000。host 改過基底埠時，RTSP 隧道被
+        // host 拒絕（tcp_tunnel_open 只接受 host 自己的 RTSP 埠），UDP 也對不到。改用 host 在 /launch、/resume 回的
+        // sessionUrl0 宣告的 RTSP 埠（rtspSessionUrl 到下面建好 RTSP 隧道才換成本機位址，這裡還是 host 回的原值）。
+        const RelayStreamPlan::Ports relayPorts =
+            RelayStreamPlan::portsFromSessionUrl(rtspSessionUrl.toStdString());
+        if (relayPorts.fromHost) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-NAT] relay ports from the host's sessionUrl0: rtsp=%u video=%u control=%u audio=%u",
+                        relayPorts.rtsp, relayPorts.video, relayPorts.control, relayPorts.audio);
+        }
+        else {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-NAT] host sessionUrl0 has no usable port (\"%s\") - assuming the default ports (rtsp=%u)",
+                        qPrintable(rtspSessionUrl.left(80)), relayPorts.rtsp);
+        }
         // Bring up the UDP tunnel FIRST so its OS-assigned ephemeral
         // loopback ports are known before the RTSP tunnel starts —
         // the RTSP TCP tunnel needs that mapping to rewrite the
@@ -6408,7 +6424,7 @@ bool Session::startConnectionAsync()
         // moonlight-common-c targets our proxies (127.0.0.1:<eph>)
         // instead of the literal Sunshine ports (which Windows
         // Hyper-V / winnat often has reserved out from under us).
-        QVector<uint16_t> tunneledPorts{47998, 47999, 48000};
+        QVector<uint16_t> tunneledPorts{relayPorts.video, relayPorts.control, relayPorts.audio};
         m_UdpTunnel = new RelayUdpTunnel(m_Preferences->relayUrl,
                                          m_Preferences->relayPsk,
                                          m_Computer->uuid,
@@ -6427,15 +6443,25 @@ bool Session::startConnectionAsync()
             // visibly freezing the picture. 1.5 Mbps leaves enough
             // headroom for motion-induced bitrate bursts to stay
             // within the pipe's sustainable rate.
-            constexpr int TUNNEL_BITRATE_CAP_KBPS = 1500;
-            if (m_StreamConfig.bitrate > TUNNEL_BITRATE_CAP_KBPS) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-NAT] capping bitrate %d -> %d kbps for WS tunnel",
-                            m_StreamConfig.bitrate, TUNNEL_BITRATE_CAP_KBPS);
+            // §REVIEW-1213 RELAY-CAP：原本只要隧道建好就壓，client 走 UDP carrier 時也一樣（12-10 實測整場 1.5 Mbps、
+            // 30～45 fps）。只有 client 實際走 WebSocket 才壓；UDP 時交給一般的自適應碼率。
+            const bool udpCarrier = m_UdpTunnel->usesUdpCarrier();
+            const int tunnelCapKbps = RelayStreamPlan::tunnelBitrateCapKbps(udpCarrier);
+            if (tunnelCapKbps > 0) {
+                if (m_StreamConfig.bitrate > tunnelCapKbps) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-NAT] capping bitrate %d -> %d kbps for WS tunnel",
+                                m_StreamConfig.bitrate, tunnelCapKbps);
+                }
+                // §RES-BITRATE：上限記成成員，後面 4:4:4 回退重算時才不會把它蓋掉
+                m_BitrateCapKbps = tunnelCapKbps;
+                refreshSessionBitrate("WS tunnel");
             }
-            // §RES-BITRATE：上限記成成員，後面 4:4:4 回退重算時才不會把它蓋掉
-            m_BitrateCapKbps = TUNNEL_BITRATE_CAP_KBPS;
-            refreshSessionBitrate("WS tunnel");
+            else {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-NAT] UDP carrier to the relay - no tunnel bitrate cap (bitrate %d kbps)",
+                            m_StreamConfig.bitrate);
+            }
             // Tell moonlight-common-c to target our ephemeral loopback
             // ports instead of the parsed Sunshine ports. The RTSP
             // traffic is end-to-end encrypted (corever=1), so rewriting
@@ -6443,9 +6469,9 @@ bool Session::startConnectionAsync()
             // override runs AFTER common-c decrypts and parses.
             uint16_t vPort = 0, aPort = 0, cPort = 0;
             for (const auto &p : portMap) {
-                if (p.first == 47998) vPort = p.second;
-                else if (p.first == 47999) cPort = p.second;
-                else if (p.first == 48000) aPort = p.second;
+                if (p.first == relayPorts.video) vPort = p.second;
+                else if (p.first == relayPorts.control) cPort = p.second;
+                else if (p.first == relayPorts.audio) aPort = p.second;
             }
             LiOverrideUdpPorts(vPort, aPort, cPort);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -6472,7 +6498,7 @@ bool Session::startConnectionAsync()
         // Now start the RTSP TCP tunnel, with a rewriter wired up so
         // every chunk coming back from Sunshine has the server UDP
         // port strings substituted to our ephemeral local ones.
-        uint16_t rtspPort = 48010; // default RTSP port
+        uint16_t rtspPort = relayPorts.rtsp;  // §REVIEW-1213 RELAY-PORTS
         rtspTunnel = new RelayTcpTunnel(m_Preferences->relayUrl, m_Preferences->relayPsk,
                                          m_Computer->uuid, rtspPort);
         if (!portMap.isEmpty()) {

@@ -71,6 +71,12 @@ public:
     bool isReady() const { return m_Ready.load(); }
 
     /**
+     * §REVIEW-1213 RELAY-CAP：startAndWaitReady() 成功後，client 這一端是不是走 UDP 送到 relay（false＝WebSocket）。
+     * session.cpp 只有 WebSocket 時才把碼率壓到 1.5 Mbps。
+     */
+    bool usesUdpCarrier() const { return m_UdpCarrier.load(); }
+
+    /**
      * After startAndWaitReady(), returns the mapping between each
      * server-side logical port (e.g. 47998) and the local ephemeral
      * port on 127.0.0.2 that moonlight-common-c should target. The
@@ -95,6 +101,7 @@ private:
     std::atomic<bool> m_Stop{false};
     std::atomic<bool> m_Ready{false};
     std::atomic<bool> m_AllocFailed{false};
+    std::atomic<bool> m_UdpCarrier{false};
 
     // §REVIEW-1104：run() 公布 fd，stop() 關掉以打斷不看 m_Stop 的阻塞等待
     QMutex m_SockMutex;
