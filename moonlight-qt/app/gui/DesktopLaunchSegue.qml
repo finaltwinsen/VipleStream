@@ -300,6 +300,17 @@ Item {
         id: runningAppDialog
         closePolicy: Popup.CloseOnEscape
         title: qsTr("%1 is already running on %2").arg(runningName).arg(segue.hostName)
+        // §REVIEW-1213 M8：標題含主機給的 app 名稱與主機名稱。Dialog 預設的標題是 AutoText，改成自己的純文字標題
+        header: Label {
+            text: runningAppDialog.title
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            elide: Label.ElideRight
+            font.bold: true
+            font.pointSize: 14
+            padding: 24
+            bottomPadding: 0
+        }
 
         property int desktopIndex: -1
         property int runningIndex: -1

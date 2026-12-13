@@ -276,7 +276,7 @@ public:
     // §VIPLE-REPORT：回傳第一台線上 VipleStream 主機的伺服器版號（不含主機名稱／IP／UUID）；沒有則空字串
     Q_INVOKABLE QString firstOnlineVipleServerVersion();
 
-    // computer is deleted inside this call
+    // §REVIEW-1213 H8：呼叫後這台立刻從清單消失（GUI 執行緒同步），物件本身到 ~ComputerManager 才釋放
     void deleteHost(NvComputer* computer);
 
     void renameHost(NvComputer* computer, QString name);
@@ -317,12 +317,16 @@ private:
 
     void startPollingComputer(NvComputer* computer);
 
+    // §REVIEW-1213 H8：computer 還在 m_KnownHosts 裡嗎（只比指標，不解參考）
+    bool isKnownHost(const NvComputer* computer);
+
     StreamingPreferences* m_Prefs;
     std::atomic<bool> m_VrAppLists {false};             // §VR-LAUNCHER：GUI 執行緒寫、輪詢執行緒讀
     std::atomic<uint32_t> m_AppListGeneration {0};      // 每次切換模式 +1
     int m_PollingRef;
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
+    QVector<NvComputer*> m_DeletedHosts;  // §REVIEW-1213 H8：已刪除、等解構才釋放（m_Lock 保護）
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;

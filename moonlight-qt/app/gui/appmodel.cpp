@@ -648,6 +648,10 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // poll arrives after AppView's initial Component.onCompleted has
     // already given up.  Read under the same lock the rest of the
     // ASSIGN_IF_CHANGED path uses inside NvComputer::update.
+    // §REVIEW-1213 M19：原本在讀鎖內 emit。AppView 的 Connections 是直接連線，會同步跑 populate() →
+    // peerSupportsSteamProfiles()（再拿同一把讀鎖）→ refreshSteamProfiles()（同步 HTTPS，最多 5 秒）。
+    // 輪詢執行緒這時排隊等寫鎖，QReadWriteLock 會讓重入的讀鎖排到寫鎖後面＝GUI 永久死結。鎖內只複製，出鎖再 emit
+    bool peerFlipped = false;
     {
         QReadLocker lock(&m_Computer->lock);
         bool nowIsViple = m_Computer->isVipleStreamPeer;
@@ -655,8 +659,11 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
             m_LastKnownPeerIsViple = nowIsViple;
             qInfo() << "[H.4] isVipleStreamPeer changed for"
                     << m_Computer->name << "→" << nowIsViple;
-            emit peerIsVipleChanged();
+            peerFlipped = true;
         }
+    }
+    if (peerFlipped) {
+        emit peerIsVipleChanged();
     }
 
     // §REVIEW-1104：appList、currentGameId、state、pairState 會被輪詢改掉，先在鎖內複製再比，避免隱式共享交錯

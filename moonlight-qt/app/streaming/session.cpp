@@ -3105,6 +3105,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
                              (hevcDA != DecoderAvailability::None &&
                               m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE);
                 }
+#ifdef Q_OS_ANDROID
+                // §REVIEW-1213 H14：Quest（AhbImporter）只有一張 targetTex，一幀兩張影像時右眼會蓋掉左眼、兩眼都顯示右眼。
+                // 在 Android 補上第二張 target 之前不提一卡一眼（host 就不會回 dual=1）
+                hevcHw = false;
+#endif
                 m_VrLaunch.dualCodecs = VrCodecOffer::dualCodecsBesideAv1(m_StreamConfig.supportedVideoFormats, hevcFormat, hevcHw);
                 if (m_VrLaunch.dualCodecs != 0) {
                     m_VrDualHevcFormat = hevcFormat;
@@ -3138,6 +3143,10 @@ bool Session::initialize(QQuickWindow* qtWindow)
                                         e.width == m_StreamConfig.width && e.height == m_StreamConfig.height &&
                                         e.frameRate == m_StreamConfig.fps && e.result == DecoderAvailability::Hardware);
                 }
+#ifdef Q_OS_ANDROID
+                // §REVIEW-1213 H14：同上，Android 不提一卡一眼
+                hevcHw = false;
+#endif
                 m_VrLaunch.dual = hevcHw;
                 // 沒提的時候 host 不會回 dual=1，之後也就沒有任何 [VIPLE-VR-DUAL] 的行；留一行才看得出是這裡沒成立
                 // （例如強制 HEVC 加 10-bit 時這個尺寸沒有探測過）

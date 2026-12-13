@@ -304,12 +304,16 @@ private:
     // §REVIEW-1119：改成三個旗標的交接（見 ffmpeg.cpp 的 decEnterBlocking）。只看「放生了沒」不夠：旗標立起來的當下
     // 那條執行緒可能正在跑我們自己的程式（剛過檢查、正要送幀），reset() 接著刪 Pacer、清佇列就是釋放後使用。
     // inBlocking＝它正在 avcodec_send_packet／avcodec_receive_frame 裡；parked＝它已經看到放生、原地停住了。
-    // reset() 只在這兩者之一成立時才往下釋放。
+    // reset() 最多等 2 秒讓這兩者之一成立。
+    // §REVIEW-1213 H11：原註解寫「只在兩者之一成立才釋放」，實際是等不到也照樣往下做。inBlocking 也涵蓋 PyroWave 的
+    // submitDecodeUnit（放生時 bridge 一律留著不刪）；inPacer＝它正在 m_Pacer->submitFrame 裡。等不到（gate 失敗）時
+    // reset() 不刪 Pacer、不刪 PyroWave bridge、不清兩個佇列，寧可漏掉，也不讓那條執行緒回來碰已釋放的物件。
 public:
     struct DecThreadGate {
         std::atomic<bool> abandoned{false};
         std::atomic<bool> inBlocking{false};
         std::atomic<bool> parked{false};
+        std::atomic<bool> inPacer{false};  // §REVIEW-1213 H11
     };
 private:
     std::shared_ptr<DecThreadGate> m_AbandonFlag = std::make_shared<DecThreadGate>();

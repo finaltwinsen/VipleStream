@@ -963,8 +963,17 @@ bool Updater::spawnHelperAndQuit()
         "  echo \"VipleStream updater: the app did not exit in time; update not installed\" >&2\n"
         "  exit 2\n"
         "fi\n"
-        "chmod +x \"$NEW_APPIMAGE\" || exit 1\n"
-        "mv -f \"$NEW_APPIMAGE\" \"$CURRENT_APPIMAGE\" || exit 1\n"
+        // §REVIEW-1213 M25：NEW_APPIMAGE 在暫存目錄（多半是 tmpfs），跟 CURRENT_APPIMAGE 不同檔案系統時 mv 會退化成
+        // 「截斷目的地再複製」，複製到一半失敗（磁碟滿、I/O 錯誤）就留下截斷的執行檔，舊版也沒了、更新器自己也開不起來。
+        // 改成先複製到同一目錄的暫存檔、sync，再 mv（同檔案系統＝rename，不是成功就是原檔不動）；失敗就刪暫存檔、重開舊版
+        "TMP_APPIMAGE=\"$CURRENT_APPIMAGE.new.$$\"\n"
+        "fail() { rm -f \"$TMP_APPIMAGE\"; echo \"VipleStream updater: $1; keeping the current version\" >&2;"
+        " nohup \"$CURRENT_APPIMAGE\" >/dev/null 2>&1 & disown; exit 1; }\n"
+        "cp -f \"$NEW_APPIMAGE\" \"$TMP_APPIMAGE\" || fail \"copy failed\"\n"
+        "chmod +x \"$TMP_APPIMAGE\" || fail \"chmod failed\"\n"
+        "sync \"$TMP_APPIMAGE\" 2>/dev/null || sync\n"
+        "mv -f \"$TMP_APPIMAGE\" \"$CURRENT_APPIMAGE\" || fail \"rename failed\"\n"
+        "rm -f \"$NEW_APPIMAGE\"\n"
         "rm -f \"$0\"; rmdir \"$(dirname \"$0\")\" 2>/dev/null\n"
         "nohup \"$CURRENT_APPIMAGE\" >/dev/null 2>&1 &\n"
         "disown\n"

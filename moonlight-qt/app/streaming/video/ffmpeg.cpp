@@ -179,6 +179,26 @@ inline void decLeaveBlocking()
         parkIfAbandoned();
     }
 }
+// §REVIEW-1213 H11：送幀給 Pacer 的前後。Pacer 不是「可以放著不管的 FFmpeg 呼叫」，所以不算 inBlocking：
+// 進去前已被放生就直接停住；出來後馬上檢查一次，被放生就停住，不再往下碰成員。
+// reset() 等不到 gate 時看 inPacer 判斷是不是卡在 Pacer 裡（是的話不刪 Pacer）
+inline void decEnterPacer()
+{
+    if (t_DecAbandoned) {
+        t_DecAbandoned->inPacer.store(true);
+        if (t_DecAbandoned->abandoned.load()) {
+            t_DecAbandoned->inPacer.store(false);
+            parkIfAbandoned();
+        }
+    }
+}
+inline void decLeavePacer()
+{
+    if (t_DecAbandoned) {
+        t_DecAbandoned->inPacer.store(false);
+        parkIfAbandoned();
+    }
+}
 // dev：--vr-inject-dec-stuck 已經觸發過（整個行程只卡一次，重建後的解碼器照常運作）
 std::atomic<bool> s_InjectStuckDone {false};
 
@@ -1021,6 +1041,8 @@ bool FFmpegVideoDecoder::reset()
     // avcodec_receive_frame 裡的 v4l2 poll（FFmpeg 的 v4l2m2m 用無限等待），SDL_WaitThread 永遠不回來，串流結束不了、
     // 程式也關不掉。等不到就放生這條執行緒，並且留著它可能還會碰到的東西（解碼器 context、Pacer、renderer）不釋放
     bool abandoned = false;
+    bool gateMissed = false;  // §REVIEW-1213 H11：放生了，但等不到那條執行緒停在安全的位置
+    bool stuckInPacer = false;
     if (m_DecoderThread != nullptr) {
         SDL_AtomicSet(&m_DecoderThreadShouldQuit, 1);
         LiWakeWaitForVideoFrame();
@@ -1054,9 +1076,12 @@ bool FFmpegVideoDecoder::reset()
             }
             else {
                 if (!m_AbandonFlag->inBlocking.load() && !m_AbandonFlag->parked.load()) {
+                    gateMissed = true;
+                    stuckInPacer = m_AbandonFlag->inPacer.load();
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-DEC] abandoned decoder thread is neither inside FFmpeg nor parked after %d ms",
-                                gateWaitMs);
+                                "[VIPLE-DEC] abandoned decoder thread is neither inside FFmpeg nor parked after %d ms%s - "
+                                "keeping the pacer, PyroWave bridge and frame queues alive",
+                                gateWaitMs, stuckInPacer ? " (it is inside Pacer::submitFrame)" : "");
                 }
                 SDL_DetachThread(m_DecoderThread);
             }
@@ -1081,7 +1106,10 @@ bool FFmpegVideoDecoder::reset()
     }
 
     m_FramesIn = m_FramesOut = 0;
-    m_FrameInfoQueue.clear();
+    // §REVIEW-1213 H11：gate 失敗時那條執行緒可能正在讀寫佇列，不清（漏掉，物件解構時一起放）
+    if (!gateMissed) {
+        m_FrameInfoQueue.clear();
+    }
     // §PERF-1113：正常情況 submitDecodeUnit 送完就放掉了；只有解碼執行緒卡在 avcodec_send_packet 裡被放生時這裡還留著
     // 一份參照（FFmpeg 進函式時已經自己加了參照，這裡放掉不影響它）。清掉，免得重用這個物件時測試幀帶著舊的 buf
     // §REVIEW-1119：放生時那條執行緒可能還在 avcodec_send_packet 裡。契約是返回前這顆 AVPacket 都要留著，
@@ -1095,11 +1123,19 @@ bool FFmpegVideoDecoder::reset()
         m_Pkt->data = nullptr;
         m_Pkt->size = 0;
     }
-    while (!m_PyroWaveFrameQueue.isEmpty()) {
-        AVFrame* pwFrame = m_PyroWaveFrameQueue.dequeue();
-        av_frame_free(&pwFrame);
+    if (!gateMissed) {
+        while (!m_PyroWaveFrameQueue.isEmpty()) {
+            AVFrame* pwFrame = m_PyroWaveFrameQueue.dequeue();
+            av_frame_free(&pwFrame);
+        }
     }
-    m_PyroWaveBridge.reset();
+    if (abandoned) {
+        // §REVIEW-1213 H11：放生的執行緒可能卡在 submitDecodeUnit 裡（inBlocking），bridge 留給它、刻意漏掉
+        (void)m_PyroWaveBridge.release();
+    }
+    else {
+        m_PyroWaveBridge.reset();
+    }
 
     // §VR-DUAL-EYE：右眼跟著左眼一起拆。配到一半的影像現在放掉；解碼器本身在下面和左眼的一起釋放（Pacer 還可能拿著它的影像）
     m_DualQueue.clear();
@@ -1115,7 +1151,15 @@ bool FFmpegVideoDecoder::reset()
     // §DEC-ABANDON：Pacer 只有我們自己的程式會用（submitFrame），放生的執行緒醒來就停住、不會再送幀，所以照常刪掉。
     // 原本放生時留著不刪，它的繪製執行緒還在跑、還會寫這個物件的統計並呼叫 onRendered（捕捉了 this）——物件隨後就被釋放。
     // 解碼器 context 與 renderer 仍然留著：卡在 FFmpeg 裡的那條執行緒返回前還會用到它們。
-    delete m_Pacer;
+    // §REVIEW-1213 H11：gate 失敗而且它卡在 Pacer::submitFrame 裡（通常是繪製執行緒握著佇列鎖卡在 GPU）時不刪：
+    // 刪了它回來就碰已釋放的 Pacer，而解構子也會等那條卡住的繪製執行緒。漏掉這個 Pacer
+    if (stuckInPacer) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-DEC] leaking the pacer: the abandoned decoder thread is still inside it");
+    }
+    else {
+        delete m_Pacer;
+    }
     m_Pacer = nullptr;
 
     {
@@ -4911,7 +4955,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                     // Queue the frame for rendering (or render now if pacer is disabled)
                     setDecPhase(DP_TO_PACER);
+                    decEnterPacer();  // §REVIEW-1213 H11
                     m_Pacer->submitFrame(frame);
+                    decLeavePacer();
                     if (decDepthLog != 0) {
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-DEC-DEPTH] queueDepth=%d "
@@ -6057,7 +6103,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         if (!decodedFrame) {
             return DR_OK;
         }
+        // §REVIEW-1213 H11：PyroWave 的 Vulkan submit 可能卡在 GPU 上，跟 avcodec_send_packet 一樣納入放生協定
+        // （放生時 reset() 一律留著 bridge 不刪）
+        decEnterBlocking();
         int status = m_PyroWaveBridge->submitDecodeUnit(du, decodedFrame);
+        decLeaveBlocking();
         if (status != DR_OK || decodedFrame->data[0] == nullptr) {
             av_frame_free(&decodedFrame);
             return status;
@@ -6274,7 +6324,9 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 synth->height = m_VideoDecoderCtx ? m_VideoDecoderCtx->height : 1080;
                 synth->format = AV_PIX_FMT_NV12;
                 synth->pts    = (int64_t)du->enqueueTimeUs;
+                decEnterPacer();  // §REVIEW-1213 H11
                 m_Pacer->submitFrame(synth);
+                decLeavePacer();
             }
             // §PERF-1113：這條路不送 avcodec，自己的參照在這裡放掉
             av_buffer_unref(&m_Pkt->buf);

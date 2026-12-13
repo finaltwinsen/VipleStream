@@ -5,6 +5,7 @@
 
 #include "relaylookup.h"
 #include "relaytls.h"
+#include "relaywsio.h"  // §REVIEW-1213 H22／M7
 
 #include <QTcpSocket>
 #include <QSslSocket>
@@ -27,57 +28,29 @@
 
 // Minimal WebSocket frame helpers
 static QByteArray wsFrame(const QByteArray &payload) {
-    QByteArray frame;
-    frame.append((char)0x81); // FIN + text
-    int len = payload.size();
-
-    // Masked (client→server must be masked per RFC 6455)
-    if (len < 126) {
-        frame.append((char)(0x80 | len));
-    } else {
-        frame.append((char)(0x80 | 126));
-        frame.append((char)(len >> 8));
-        frame.append((char)(len & 0xFF));
-    }
-
-    // Random mask
-    quint32 maskVal = QRandomGenerator::global()->generate();
-    QByteArray mask((const char *)&maskVal, 4);
-    frame.append(mask);
-
-    // Masked payload
-    for (int i = 0; i < len; i++) {
-        frame.append(payload[i] ^ mask[i % 4]);
-    }
-    return frame;
+    // §REVIEW-1213 M6：改用共用的編碼（長度 ≥ 65536 時原本的 int 右移 32～56 位元是未定義行為／被截斷成 16 位元）
+    return RelayWs::clientFrame(payload);
 }
 
-// Read exactly N bytes from socket, blocking
-static QByteArray readExact(QAbstractSocket *sock, int n, int timeoutMs) {
-    QByteArray buf;
-    while (buf.size() < n) {
-        if (sock->bytesAvailable() == 0 && !sock->waitForReadyRead(timeoutMs))
-            break;
-        buf.append(sock->read(n - buf.size()));
+// §REVIEW-1213 H22／M6：改用共用的 decoder（跨呼叫保留半個訊框、len＝127 檢查短讀；原本不支援 64 位元長度、
+// 超過 64 KiB 的回應一律當成讀不到）。每條連線一個 decoder
+static QByteArray wsRead(QAbstractSocket *sock, RelayWs::FrameDecoder &dec, int timeoutMs) {
+    QByteArray data;
+    if (RelayWs::readFrame(sock, dec, timeoutMs, &data) != RelayWs::ReadResult::Frame) {
+        return QByteArray();
     }
-    return buf;
-}
-
-static QByteArray wsRead(QAbstractSocket *sock, int timeoutMs) {
-    QByteArray hdr = readExact(sock, 2, timeoutMs);
-    if (hdr.size() < 2) return QByteArray();
-
-    int len = (quint8)hdr[1] & 0x7F;
-    if (len == 126) {
-        QByteArray ext = readExact(sock, 2, timeoutMs);
-        if (ext.size() < 2) return QByteArray();
-        len = ((quint8)ext[0] << 8) | (quint8)ext[1];
-    }
-
-    if (len == 0 || len > 65536) return QByteArray();
-
-    QByteArray data = readExact(sock, len, timeoutMs);
     return data;
+}
+
+// §REVIEW-1213 M7：明文 ws:// 只給本機、私有網段與 Tailscale 位址（見 relaywsframe.h 的 plainWsAllowed）
+static bool relayTransportAllowed(bool useTls, const QString &host, const char *tag) {
+    if (useTls || RelayWs::plainWsAllowed(host.toStdString())) {
+        return true;
+    }
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[%s] refusing plain ws:// to a public address - the launch key would cross the network in clear text; use wss://",
+                tag);
+    return false;
 }
 
 RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &relayPsk,
@@ -111,6 +84,12 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
                 "[VIPLE-RELAY] Looking up server %s via %s://%s:%d",
                 qPrintable(serverUuid.left(8) + ".."),
                 useTls ? "wss" : "ws", qPrintable(host), port);
+
+    // §REVIEW-1213 M7
+    if (!relayTransportAllowed(useTls, host, "VIPLE-RELAY")) {
+        return result;
+    }
+    RelayWs::FrameDecoder wsDec;  // §REVIEW-1213 H22
 
     // Connect
     QAbstractSocket *sock;
@@ -210,7 +189,7 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
     sock->waitForBytesWritten(timeoutMs);
 
     // Read register response
-    QByteArray regResp = wsRead(sock, timeoutMs);
+    QByteArray regResp = wsRead(sock, wsDec, timeoutMs);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY] Register response (%d bytes): %s",
                 regResp.size(), regResp.left(200).constData());
     if (regResp.isEmpty() || !regResp.contains("registered")) {
@@ -231,7 +210,7 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
     // Read lookup response (skip non-lookup messages that may arrive in between)
     QJsonObject obj;
     for (int attempt = 0; attempt < 5; attempt++) {
-        QByteArray lookupResp = wsRead(sock, timeoutMs);
+        QByteArray lookupResp = wsRead(sock, wsDec, timeoutMs);
         if (lookupResp.isEmpty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY] Lookup timeout");
             delete sock;
@@ -363,6 +342,12 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
         else host = raw;
     }
 
+    // §REVIEW-1213 M7
+    if (!relayTransportAllowed(useTls, host, "VIPLE-RELAY")) {
+        return QString();
+    }
+    RelayWs::FrameDecoder wsDec;  // §REVIEW-1213 H22
+
     // Connect
     QAbstractSocket *sock;
     if (useTls) {
@@ -420,7 +405,7 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     sock->write(wsFrame(QJsonDocument(regMsg).toJson(QJsonDocument::Compact)));
     sock->waitForBytesWritten(timeoutMs);
 
-    QByteArray regResp = wsRead(sock, timeoutMs);
+    QByteArray regResp = wsRead(sock, wsDec, timeoutMs);
     if (!regResp.contains("registered")) { delete sock; return QString(); }
 
     // §RELAY-AUTH：同一條 relay 連線上依序送請求，等回應時比對 request_id
@@ -441,7 +426,7 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
                     qPrintable(serverUuid.left(8)), qPrintable(reqPath.section('?', 0, 0)));
 
         for (int attempt = 0; attempt < 10; attempt++) {
-            QByteArray proxyResp = wsRead(sock, waitMs);
+            QByteArray proxyResp = wsRead(sock, wsDec, waitMs);
             if (proxyResp.isEmpty()) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Timeout waiting for response");
                 return QString();

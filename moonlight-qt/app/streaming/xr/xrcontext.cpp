@@ -6,6 +6,7 @@
 #include "backend/sfenv.h"  // §XR-HMD-WAIT：isSteamFrame()
 #include "xrdesktopscreen.h"
 #include "xrphase.h"  // §VR-XRLOOP：相位換算、延遲鏈（header-only）
+#include "xrposeguard.h"  // §REVIEW-1213 H26：頭部姿態有效性（header-only）
 #include "xrdevknobs.h"  // §VR-FOVEA-REPROJ：圖層的做法（header-only，不依賴 OpenXR）
 #include "xrsynthguard.h"  // §VR-SYNTH-RACE：補幀時送出前又多一次 release 的補救規則（header-only）
 #include <Limelight.h>  // M4a R2：VIPLE_VR_TRACKING（sampleControllers）
@@ -6869,22 +6870,19 @@ void XrContext::pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodN
     m_LastSpaceFlags.store(viewLoc == XR_SUCCESS ? static_cast<uint64_t>(loc.locationFlags) : ~0ull,
                            std::memory_order_relaxed);
 #endif
-    if (XR_FAILED(viewLoc) ||
-        !(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+    if (XR_FAILED(viewLoc)) {
         return;
     }
-#ifdef Q_OS_ANDROID
     {
-        // §VIPLE-QUEST-P3：位置無效或全零（頭盔拿下）時不更新，維持最後一筆有效姿態
-        const XrPosef& q = loc.pose;
-        const bool allZero = q.position.x == 0.0f && q.position.y == 0.0f && q.position.z == 0.0f &&
-                             q.orientation.x == 0.0f && q.orientation.y == 0.0f && q.orientation.z == 0.0f &&
-                             q.orientation.w == 0.0f;
-        if (!(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || allZero) {
+        // §VIPLE-QUEST-P3：位置無效或全零（頭盔拿下）時不更新，維持最後一筆有效姿態。
+        // §REVIEW-1213 H26：原本只有 Android 擋；Frame／SteamVR 也一樣要求 POSITION_VALID，並拒絕 NaN／Inf
+        const float p[3] = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+        const float r[4] = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
+        if (!XrPoseGuard::hmdPoseUsable((loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0,
+                                        (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0, p, r)) {
             return;
         }
     }
-#endif
     HmdSample s;
     s.valid = true;
     s.pos[0] = loc.pose.position.x;
@@ -6967,21 +6965,37 @@ bool XrContext::sampleHmd(float pos[3], float rot[4], float linVel[3], float ang
         XrSpaceVelocity vel = xrStruct<XrSpaceVelocity>(XR_TYPE_SPACE_VELOCITY);
         XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
         loc.next = &vel;
-        if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_TrackSpace, xrNow + ahead, &loc)) &&
-            (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+        const XrResult hmdLoc = xrLocateSpace(m_ViewSpace, m_TrackSpace, xrNow + ahead, &loc);
+        const float qp[3] = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+        const float qr[4] = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
+        // §REVIEW-1213 H26：所有平台都要求 POSITION_VALID＋ORIENTATION_VALID、拒絕全零與 NaN／Inf
+        const bool usable = XR_SUCCEEDED(hmdLoc) &&
+                            XrPoseGuard::hmdPoseUsable((loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0,
+                                                       (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0, qp, qr);
 #ifdef Q_OS_ANDROID
-            // §VIPLE-QUEST-P3：頭盔拿下（沒有人戴）時 runtime 可能只給方向、位置無效，或回全零的姿態。
-            // 這種姿態送給 host 會讓遊戲鏡頭跳到地板或原點：擋下來回 false，由呼叫端維持最後一筆並清掉 PRESENCE。
-            const XrPosef& q = loc.pose;
-            const bool allZero = q.position.x == 0.0f && q.position.y == 0.0f && q.position.z == 0.0f &&
-                                 q.orientation.x == 0.0f && q.orientation.y == 0.0f && q.orientation.z == 0.0f &&
-                                 q.orientation.w == 0.0f;
-            if (!(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || allZero) {
+        // §VIPLE-QUEST-P3：頭盔拿下（沒有人戴）時 runtime 可能只給方向、位置無效，或回全零的姿態。
+        // 這種姿態送給 host 會讓遊戲鏡頭跳到地板或原點：擋下來回 false，由呼叫端維持最後一筆並清掉 PRESENCE。
+        if (XR_SUCCEEDED(hmdLoc) && (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+            if (!usable) {
                 m_QuestPoseRejected.fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
             m_QuestPoseAccepted.fetch_add(1, std::memory_order_relaxed);
+        }
+#else
+        // §REVIEW-1213 H26：其他平台不合格時往下走，回 frame loop 記的最後一筆有效姿態（m_Hmd），
+        // 不把位置無效的樣本送給 host
+        if (!usable) {
+            static std::atomic<uint32_t> s_RejectedHmd{0};
+            const uint32_t n = s_RejectedHmd.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n == 1 || (n % 1000) == 0) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-POSE] HMD pose without a valid position ignored (%u so far, flags=0x%llx) - keeping the last valid one",
+                            n, static_cast<unsigned long long>(loc.locationFlags));
+            }
+        }
 #endif
+        if (usable) {
             pos[0] = loc.pose.position.x;
             pos[1] = loc.pose.position.y;
             pos[2] = loc.pose.position.z;

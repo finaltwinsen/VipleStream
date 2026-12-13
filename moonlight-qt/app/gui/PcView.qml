@@ -695,6 +695,7 @@ CenteredGridView {
             id: pcServerVersionText
             visible: model.isVipleStreamPeer && model.serverVersion !== ""
             text: visible ? ("v" + model.serverVersion) : ""
+            textFormat: Text.PlainText  // §REVIEW-1213 M8：版號是主機（未配對也會顯示）給的字串，AutoText 會當 HTML（<img> 對外載入）
 
             anchors.left: parent.left
             anchors.right: parent.right

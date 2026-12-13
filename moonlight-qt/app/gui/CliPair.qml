@@ -59,6 +59,7 @@ Item {
         Label {
             id: stageLabel
             height: stageSpinner.height
+            textFormat: Text.PlainText  // §REVIEW-1213 M8：含主機名稱
             font.pointSize: 20
             verticalAlignment: Text.AlignVCenter
 

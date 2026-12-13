@@ -488,10 +488,39 @@ private:
                                     cachedAppList = m_Computer->appList;
                                     cachedServerCert = m_Computer->serverCert;
                                     if (m_Computer->uuid == newState.uuid) {
+                                        // §REVIEW-1213 M4：relay 轉來的 serverinfo 沒有經過配對憑證驗證（relay 或路徑上的人可以改）。
+                                        // 只採用狀態類欄位（上線、執行中的遊戲、能力）；位址、MAC、STUN、連接埠、名稱這些會被存檔、
+                                        // 之後直接拿去連線的欄位一律沿用原本的值（同 §REVIEW-1119：明文結果不能蓋掉已配對主機）
+                                        const QString keepName = m_Computer->name;
+                                        const QByteArray keepMac = m_Computer->macAddress;
+                                        const NvAddress keepLocal = m_Computer->localAddress;
+                                        const NvAddress keepRemote = m_Computer->remoteAddress;
+                                        const NvAddress keepIpv6 = m_Computer->ipv6Address;
+                                        const NvAddress keepManual = m_Computer->manualAddress;
+                                        const NvAddress keepVpn = m_Computer->vpnAddress;
+                                        const auto keepLan = m_Computer->lanAddresses;
+                                        const NvAddress keepStun = m_Computer->stunAddress;
+                                        const auto keepStunNat = m_Computer->stunNatType;
+                                        const auto keepPunch = m_Computer->stunPunchPort;
+                                        const auto keepHttps = m_Computer->activeHttpsPort;
+                                        const auto keepExternal = m_Computer->externalPort;
                                         {
                                             QReadLocker newStateLock(&newState.lock);
                                             stateChanged = m_Computer->updateUnlocked(newState);
                                         }
+                                        m_Computer->name = keepName;
+                                        m_Computer->macAddress = keepMac;
+                                        m_Computer->localAddress = keepLocal;
+                                        m_Computer->remoteAddress = keepRemote;
+                                        m_Computer->ipv6Address = keepIpv6;
+                                        m_Computer->manualAddress = keepManual;
+                                        m_Computer->vpnAddress = keepVpn;
+                                        m_Computer->lanAddresses = keepLan;
+                                        m_Computer->stunAddress = keepStun;
+                                        m_Computer->stunNatType = keepStunNat;
+                                        m_Computer->stunPunchPort = keepPunch;
+                                        m_Computer->activeHttpsPort = keepHttps;
+                                        m_Computer->externalPort = keepExternal;
 
                                         // Restore cached pair state, cert, and app list
                                         // Relay proxy can't verify pairing (no client TLS cert),
@@ -754,6 +783,12 @@ ComputerManager::~ComputerManager()
     for (NvComputer* computer : std::as_const(m_KnownHosts)) {
         delete computer;
     }
+
+    // §REVIEW-1213 H8：使用者刪掉的主機延到這裡才釋放
+    for (NvComputer* computer : std::as_const(m_DeletedHosts)) {
+        delete computer;
+    }
+    m_DeletedHosts.clear();
 }
 
 void DelayedFlushThread::run() {
@@ -1075,6 +1110,12 @@ void ComputerManager::saveHost(NvComputer *computer)
 
 void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 {
+    // §REVIEW-1213 H8：已刪除主機的事件（輪詢執行緒、PendingAddTask／PendingQuitTask 早就排進佇列的）到這裡就丟掉，
+    // 不再往 ComputerModel／AppModel 送，也不再 saveHost
+    if (computer == nullptr || !isKnownHost(computer)) {
+        return;
+    }
+
     emit computerStateChanged(computer);
 
     if (computer->pendingQuit && computer->currentGameId == 0) {
@@ -1184,48 +1225,77 @@ QString ComputerManager::firstOnlineVipleServerVersion()
 class DeferredHostDeletionTask : public QRunnable
 {
 public:
-    DeferredHostDeletionTask(ComputerManager* cm, NvComputer* computer)
+    DeferredHostDeletionTask(ComputerManager* cm, NvComputer* computer, ComputerPollingEntry* pollingEntry)
         : m_Computer(computer),
-          m_ComputerManager(cm) {}
+          m_ComputerManager(cm),
+          m_PollingEntry(pollingEntry) {}
 
     void run()
     {
-        ComputerPollingEntry* pollingEntry;
-
-        // Only do the minimum amount of work while holding the writer lock.
-        // We must release it before calling saveHosts().
-        {
-            QWriteLocker lock(&m_ComputerManager->m_Lock);
-
-            pollingEntry = m_ComputerManager->m_PollEntries.take(m_Computer->uuid);
-
-            m_ComputerManager->m_KnownHosts.remove(m_Computer->uuid);
-        }
+        // §REVIEW-1213 H8：m_KnownHosts 與 m_PollEntries 已經在 deleteHost()（GUI 執行緒）同步摘掉了，
+        // 這裡只做會阻塞的部分：存檔、停輪詢執行緒、刪封面快取
 
         // Persist the new host list with this computer deleted
         m_ComputerManager->saveHosts();
 
         // Delete the polling entry first. This will stop all polling threads too.
-        delete pollingEntry;
+        delete m_PollingEntry;
 
         // Delete cached box art
         BoxArtManager::deleteBoxArt(m_Computer);
 
-        // Finally, delete the computer itself. This must be done
-        // last because the polling thread might be using it.
-        delete m_Computer;
+        // §REVIEW-1213 H8：NvComputer 本身不在這裡 delete。輪詢執行緒已排進 GUI 佇列的 computerStateChanged、
+        // 抓封面（NetworkBoxArtLoadTask）、配對／結束遊戲任務、AppModel 都還握著同一個裸指標；
+        // 物件留在 m_DeletedHosts，到 ~ComputerManager 才釋放（每刪一台多留一個小物件）
     }
 
 private:
     NvComputer* m_Computer;
     ComputerManager* m_ComputerManager;
+    ComputerPollingEntry* m_PollingEntry;
 };
 
 void ComputerManager::deleteHost(NvComputer* computer)
 {
+    if (computer == nullptr) {
+        return;
+    }
+
+    ComputerPollingEntry* pollingEntry = nullptr;
+    {
+        // §REVIEW-1213 H8：原本整段丟給 worker，worker 跑到之前這台還在 m_KnownHosts：輪詢事件會讓 ComputerModel
+        // 把剛刪掉的列加回去，worker 之後 delete 物件，模型就留著懸空指標。改成在這裡（GUI 執行緒）同步摘掉，
+        // m_PollEntries 也一起摘：刪掉後馬上重加同一個 uuid 時，新主機才會開自己的輪詢執行緒，不會沿用即將被刪的 entry
+        QWriteLocker lock(&m_Lock);
+        const QString uuid = computer->uuid;
+        if (m_KnownHosts.value(uuid) != computer) {
+            // 已經刪過（雙擊刪除、或同一 uuid 已換成新物件）
+            return;
+        }
+        m_KnownHosts.remove(uuid);
+        pollingEntry = m_PollEntries.take(uuid);
+        if (pollingEntry != nullptr) {
+            // 先叫輪詢執行緒停手，worker 再等它結束
+            pollingEntry->interrupt();
+        }
+        m_DeletedHosts.append(computer);
+    }
+
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for the polling thread to die
-    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer, pollingEntry));
+}
+
+bool ComputerManager::isKnownHost(const NvComputer* computer)
+{
+    // §REVIEW-1213 H8：只比指標值、不解參考。被刪的物件到解構才釋放，所以指標值不會被新主機重用
+    QReadLocker lock(&m_Lock);
+    for (const NvComputer* known : std::as_const(m_KnownHosts)) {
+        if (known == computer) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void ComputerManager::renameHost(NvComputer* computer, QString name)

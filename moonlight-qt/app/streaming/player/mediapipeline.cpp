@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 extern "C" {
@@ -353,6 +354,9 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     }
 
     // ── 資訊 ──
+    // §REVIEW-1213 H24：重開到沒有音軌的來源時不能留著上一場的 hasAudio＝true（純影像時鐘就不會啟動）
+    m_Info.hasAudio = false;
+    m_Info.audioCodec.clear();
     AVStream* vs = fmt0->streams[m_VideoStream];
     const AVCodecParameters* vp = vs->codecpar;
     m_Info.hasVideo = true;
@@ -538,9 +542,20 @@ bool MediaPipeline::openAudioDecoder(std::string* error)
 
 bool MediaPipeline::openAudioDevice(std::string* error)
 {
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        *error = std::string("SDL audio: ") + SDL_GetError();
-        return false;
+    // §REVIEW-1213 H12：播放器整個行程只拿一次 SDL_INIT_AUDIO 參照、永不 Quit（交給行程結束的 SDL_Quit）。
+    // 原本每場 close() 都 SDL_CloseAudioDevice → SDL_QuitSubSystem(AUDIO)，沒有別人握著參照時子系統真的被拆掉，
+    // 正是 sdlaud.cpp 解構子記錄過的 SDL3 當機序列（SDL 內部還留著已關閉裝置的參照，worker 之後在已釋放的裝置上鎖）
+    {
+        static std::mutex s_AudioInitLock;
+        static bool s_AudioInited = false;
+        std::lock_guard<std::mutex> lk(s_AudioInitLock);
+        if (!s_AudioInited) {
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+                *error = std::string("SDL audio: ") + SDL_GetError();
+                return false;
+            }
+            s_AudioInited = true;
+        }
     }
     SDL_AudioSpec want = {}, have = {};
     want.freq = kOutRate;
@@ -552,8 +567,7 @@ bool MediaPipeline::openAudioDevice(std::string* error)
     m_AudioDev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (m_AudioDev == 0) {
         *error = std::string("SDL_OpenAudioDevice: ") + SDL_GetError();
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        return false;
+        return false;  // §REVIEW-1213 H12：不 Quit（見上）
     }
     m_DevBufferFrames = have.samples > 0 ? have.samples : 1024;
     m_Ring.assign(kRingFrames * 2, 0.0f);
@@ -601,7 +615,7 @@ void MediaPipeline::close()
     if (m_AudioDev != 0) {
         SDL_CloseAudioDevice(m_AudioDev);
         m_AudioDev = 0;
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        // §REVIEW-1213 H12：只關裝置，不 SDL_QuitSubSystem(SDL_INIT_AUDIO)（見 openAudioDevice）
     }
     {
         std::lock_guard<std::mutex> lk(m_PktMutex);
@@ -632,6 +646,43 @@ void MediaPipeline::close()
     }
     m_Inputs.clear();
     m_Opened = false;
+    // §REVIEW-1213 H24：每一場播放的狀態全部歸零。原本 m_Serial 只在 seek() 遞增、從不歸零，重開後 demuxThread 從
+    // serial＝0 送封包，解碼端拿 m_Serial（上一場 seek 過的 N）比對就全部丟掉：seek 過再換畫質，畫面停住、沒有聲音。
+    // 三條執行緒都已經 join，這裡沒有人在讀
+    m_Serial.store(0);
+    m_VideoInput = m_VideoStream = -1;
+    m_AudioInput = m_AudioStream = -1;
+    {
+        std::lock_guard<std::mutex> lk(m_PktMutex);
+        m_SeekReq = false;
+        m_SeekTarget = 0.0;
+        m_SeekSerial = 0;
+        m_DemuxEof = false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_FrameMutex);
+        m_VideoEof = false;
+        m_DropBefore = -1.0;
+        m_DropSerial = -1;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_AudioMutex);
+        m_RingRead = m_RingFill = 0;
+        m_RingReadPts = 0.0;
+        m_RingSerial = -1;
+        m_AudioEof = false;
+        m_AudioDropBefore = -1.0;
+        m_AudioDropSerial = -1;
+        m_StartGate = false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_ClockMutex);
+        m_ClockRunning = false;
+        m_AnchorSteadyNs = 0;
+        m_AnchorMedia = 0.0;
+        m_ClockSerial = -1;
+        m_PausedAt = 0.0;
+    }
     // 關完可以再 open 一次（例：網站給的影像網址被拒，重新解析後再開）
     m_Abort.store(false, std::memory_order_release);
 }

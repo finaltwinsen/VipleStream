@@ -290,6 +290,7 @@ Item {
             id: stageLabel
             height: stageSpinner.height
             text: stageText
+            textFormat: Text.PlainText  // §REVIEW-1213 M8：含主機給的 app 名稱
             font.pointSize: 20
             verticalAlignment: Text.AlignVCenter
 

@@ -76,7 +76,10 @@ int matchIpv4(const QString& text, int start, bool checkBefore)
     }
     if (i < n) {
         const QChar next = text.at(i);
-        if (isDigit(next) || next == QLatin1Char('.')) {
+        // §REVIEW-1213 M10：句尾的句點（「connected to 203.0.113.5.」）原本讓整個位址不被遮。
+        // 只有「句點後面接數字」（1.2.3.4.5 這種版號）才不算位址
+        if (isDigit(next) ||
+                (next == QLatin1Char('.') && i + 1 < n && isDigit(text.at(i + 1)))) {
             return -1;
         }
     }

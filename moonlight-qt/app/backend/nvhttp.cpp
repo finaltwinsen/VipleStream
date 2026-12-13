@@ -622,6 +622,27 @@ NvHTTP::openConnection(QUrl baseUrl,
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
     QNetworkReply* reply = m_Nam->get(request);
 
+    // §REVIEW-1213 M5：回應大小上限。原本整包讀完才檢查（封面 16 MiB 的檢查也在讀完之後），未配對的 HTTP serverinfo
+    // （含 mDNS 自動找到的對端）或 120 秒逾時的 launch 都可以被灌任意大的資料吃光記憶體。收到的量（或宣告的
+    // Content-Length）一超過就中止；最大的正常回應是封面與縮圖（已各自限 16 MiB）
+    static constexpr qint64 kMaxResponseBytes = 16ll * 1024 * 1024;
+    bool tooLarge = false;
+    auto abortIfTooLarge = [reply, &tooLarge](qint64 received) {
+        if (!tooLarge && received > kMaxResponseBytes) {
+            tooLarge = true;
+            reply->abort();
+        }
+    };
+    const auto sizeConn1 = connect(reply, &QNetworkReply::metaDataChanged, reply, [reply, abortIfTooLarge]() {
+        const QVariant len = reply->header(QNetworkRequest::ContentLengthHeader);
+        if (len.isValid()) {
+            abortIfTooLarge(len.toLongLong());
+        }
+    });
+    const auto sizeConn2 = connect(reply, &QNetworkReply::downloadProgress, reply, [abortIfTooLarge](qint64 received, qint64) {
+        abortIfTooLarge(received);
+    });
+
     // Run the request with a timeout if requested
     QEventLoop loop;
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -649,6 +670,19 @@ NvHTTP::openConnection(QUrl baseUrl,
     m_Nam->clearAccessCache();
 #endif
     disconnect(sslErrorsConnection);
+    // 兩個 lambda 捕捉了區域變數 tooLarge 的參照，回傳 reply 之前先斷開
+    disconnect(sizeConn1);
+    disconnect(sizeConn2);
+
+    if (tooLarge) {
+        // §REVIEW-1213 M5：不要當成逾時回報
+        if (logLevel >= NvLogLevel::NVLL_ERROR) {
+            qWarning() << "[VIPLE-HTTP]" << command << "response larger than" << kMaxResponseBytes << "bytes - aborted";
+        }
+        QtNetworkReplyException exception(QNetworkReply::UnknownContentError, "Response too large");
+        delete reply;
+        throw exception;
+    }
 
     // Handle error
     if (reply->error() != QNetworkReply::NoError)

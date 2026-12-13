@@ -361,6 +361,7 @@ CenteredGridView {
                     // surface it in the subtitle like the §03 mock.
                     text: (appGrid.objectName || qsTr("HOST")).toUpperCase() +
                           "  ·  " + appGrid.count + " " + qsTr("TITLES")
+                    textFormat: Text.PlainText  // §REVIEW-1213 M8：主機名稱
                     font.family: "IBM Plex Mono"
                     font.pointSize: 10
                     font.letterSpacing: 1.8
@@ -1519,6 +1520,7 @@ CenteredGridView {
                 text: switchBusyOverlay.progressMessage.length > 0
                       ? switchBusyOverlay.progressMessage
                       : qsTr("Steam will close and re-login on the host.\nThis can take 60–90 seconds on a typical box.\nIf it stalls longer, check the host — Steam Guard 2FA may be prompting.")
+                textFormat: Text.PlainText  // §REVIEW-1213 M8：主機送來的進度訊息
                 font.family: "Inter"
                 font.pointSize: 11
                 color: "#8B8E7E"
@@ -1528,6 +1530,7 @@ CenteredGridView {
             Text {
                 visible: switchBusyOverlay.progressState.length > 0
                 text: "[" + switchBusyOverlay.progressState + "]"
+                textFormat: Text.PlainText  // §REVIEW-1213 M8
                 font.family: "IBM Plex Mono"
                 font.pointSize: 9
                 font.letterSpacing: 1.2

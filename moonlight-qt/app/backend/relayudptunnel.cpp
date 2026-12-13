@@ -4,6 +4,7 @@
  */
 #include "relayudptunnel.h"
 #include "relaytls.h"
+#include "relaywsio.h"  // §REVIEW-1213 H22
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -44,55 +45,11 @@ extern "C" {
  * -------------------------------------------------------------- */
 
 static QByteArray wsFrame(const QByteArray &payload) {
-    QByteArray frame;
-    frame.append((char)0x81);  // FIN + text
-    int len = payload.size();
-    if (len < 126) {
-        frame.append((char)(0x80 | len));
-    } else if (len < 65536) {
-        frame.append((char)(0x80 | 126));
-        frame.append((char)(len >> 8));
-        frame.append((char)(len & 0xFF));
-    } else {
-        frame.append((char)(0x80 | 127));
-        for (int i = 7; i >= 0; i--) {
-            frame.append((char)((len >> (i * 8)) & 0xFF));
-        }
-    }
-    quint32 maskVal = QRandomGenerator::global()->generate();
-    QByteArray mask((const char *)&maskVal, 4);
-    frame.append(mask);
-    for (int i = 0; i < len; i++) {
-        frame.append(payload[i] ^ mask[i % 4]);
-    }
-    return frame;
+    // §REVIEW-1213 M6：改用共用的編碼（長度 ≥ 65536 時原本的 int 右移 32～56 位元是未定義行為／被截斷成 16 位元）
+    return RelayWs::clientFrame(payload);
 }
 
-static QByteArray wsReadExact(QAbstractSocket *sock, int n, int timeoutMs) {
-    QByteArray buf;
-    while (buf.size() < n) {
-        if (sock->bytesAvailable() == 0 && !sock->waitForReadyRead(timeoutMs)) break;
-        buf.append(sock->read(n - buf.size()));
-    }
-    return buf;
-}
-
-static QByteArray wsReadFrame(QAbstractSocket *sock, int timeoutMs) {
-    QByteArray hdr = wsReadExact(sock, 2, timeoutMs);
-    if (hdr.size() < 2) return QByteArray();
-    int len = (quint8)hdr[1] & 0x7F;
-    if (len == 126) {
-        QByteArray ext = wsReadExact(sock, 2, timeoutMs);
-        if (ext.size() < 2) return QByteArray();
-        len = ((quint8)ext[0] << 8) | (quint8)ext[1];
-    } else if (len == 127) {
-        QByteArray ext = wsReadExact(sock, 8, timeoutMs);
-        len = 0;
-        for (int i = 0; i < 8; i++) len = (len << 8) | (quint8)ext[i];
-    }
-    if (len <= 0 || len > 1048576) return QByteArray();
-    return wsReadExact(sock, len, timeoutMs);
-}
+// §REVIEW-1213 H22／M6：WS 訊框改由 relaywsio.h 的 RelayWs::readFrame 讀（跨呼叫保留半個訊框；len＝127 檢查短讀）
 
 /* --------------------------------------------------------------
  * Lifecycle glue
@@ -242,6 +199,14 @@ void RelayUdpTunnel::run() {
         else host = raw;
     }
 
+    // §REVIEW-1213 M7：明文 ws:// 只給本機、私有網段與 Tailscale 位址
+    if (!useTls && !RelayWs::plainWsAllowed(host.toStdString())) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UDPTUN] refusing plain ws:// to a public address; use wss://");
+        m_AllocFailed = true;
+        return;
+    }
+
     QAbstractSocket *ws = nullptr;
     if (useTls) {
         auto ssl = new QSslSocket();
@@ -312,6 +277,9 @@ void RelayUdpTunnel::run() {
         releaseWs(ws); m_AllocFailed = true; return;
     }
 
+    // §REVIEW-1213 H22：這條 WS 連線從頭到尾共用一個 decoder（握手只讀到 \r\n\r\n，後面的位元組留在 socket 裡）
+    RelayWs::FrameDecoder wsDec;
+
     // Register as client
     QString clientUuid = "udptun-" + m_ServerUuid.left(8) + "-" +
                          QString::number(QRandomGenerator::global()->generate(), 16).left(6);
@@ -330,7 +298,8 @@ void RelayUdpTunnel::run() {
         reg["psk_hash"] = pskHash;
         ws->write(wsFrame(QJsonDocument(reg).toJson(QJsonDocument::Compact)));
         ws->waitForBytesWritten(5000);
-        wsReadFrame(ws, 5000);  // consume registered
+        QByteArray registered;
+        RelayWs::readFrame(ws, wsDec, 5000, &registered);  // consume registered
     }
 
     /* ---------- 2. Request a tunnel flow ---------- */
@@ -349,8 +318,8 @@ void RelayUdpTunnel::run() {
     QString relayUdpHost;
     uint16_t relayUdpPort = 0;
     {
-        QByteArray reply = wsReadFrame(ws, 7000);
-        if (reply.isEmpty()) {
+        QByteArray reply;
+        if (RelayWs::readFrame(ws, wsDec, 7000, &reply) != RelayWs::ReadResult::Frame || reply.isEmpty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-UDPTUN] allocate timeout");
             releaseWs(ws); m_AllocFailed = true; return;
@@ -676,9 +645,22 @@ void RelayUdpTunnel::run() {
             if (ws->bytesAvailable() == 0) {
                 ws->waitForReadyRead(0);
             }
-            while (ws->bytesAvailable() > 0 && !m_Stop.load()) {
-                QByteArray frame = wsReadFrame(ws, 200);
-                if (frame.isEmpty()) break;
+            // §REVIEW-1213 H22：原本 wsReadFrame(ws, 200) 讀到一半逾時就丟掉已讀的部分，之後每個訊框都錯位、整場凍結。
+            // 改成 decoder 跨輪保留半個訊框，這一輪只處理已經湊滿的（timeout 0＝不等）
+            bool wsClosed = false;
+            while (!m_Stop.load()) {
+                QByteArray frame;
+                const RelayWs::ReadResult rr = RelayWs::readFrame(ws, wsDec, 0, &frame);
+                if (rr == RelayWs::ReadResult::Closed) {
+                    wsClosed = true;
+                    break;
+                }
+                if (rr != RelayWs::ReadResult::Frame) {
+                    break;
+                }
+                if (frame.isEmpty()) {
+                    continue;
+                }
                 uint16_t srcPort = 0, dstPort = 0;
                 const uint8_t *payload = nullptr;
                 size_t payloadLen = 0;
@@ -692,6 +674,13 @@ void RelayUdpTunnel::run() {
                     continue;
                 }
                 deliver_to_proxy(srcPort, payload, payloadLen);
+            }
+            if (wsClosed) {
+                // 對端關了或位元組已經無法對齊：繼續跑只會讓畫面永久凍結。結束這條隧道
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-UDPTUN] WS carrier closed or out of sync (socket state %d, %u bytes buffered) - closing the tunnel",
+                            (int)ws->state(), (unsigned)wsDec.buffered());
+                break;
             }
         }
     }

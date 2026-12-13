@@ -11,6 +11,7 @@
 #include <QTcpSocket>
 #include <QSslSocket>
 #include <QString>
+#include <QMutex>
 #include <atomic>
 #include <functional>
 
@@ -51,10 +52,14 @@ public:
 
 private:
     void run() override;
+    void publishRelaySocket(qintptr fd);  // §REVIEW-1213 M18
 
     QString m_RelayUrl, m_RelayPsk, m_ServerUuid;
     uint16_t m_TargetPort;
     std::atomic<uint16_t> m_LocalPort{0};
     std::atomic<bool> m_Stop{false};
     std::function<QByteArray(const QByteArray &)> m_Rewriter;
+    // §REVIEW-1213 M18：stop() 用來 shutdown relay socket（同 RelayUdpTunnel）
+    QMutex m_SockMutex;
+    qintptr m_RelayFd = -1;
 };

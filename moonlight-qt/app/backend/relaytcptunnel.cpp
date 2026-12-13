@@ -21,6 +21,8 @@
 #include "relaytcptunnel.h"
 #include "relaylookup.h"
 #include "relaytls.h"
+#include "relaywsio.h"  // §REVIEW-1213 H22
+#include <QMutexLocker>
 
 #include <QUrl>
 #include <QJsonDocument>
@@ -41,53 +43,12 @@
 
 // Reuse WS frame helpers (client→server must be masked per RFC 6455)
 static QByteArray tunWsFrame(const QByteArray &payload) {
-    QByteArray frame;
-    frame.append((char)0x81);
-    int len = payload.size();
-    if (len < 126) {
-        frame.append((char)(0x80 | len));
-    } else if (len < 65536) {
-        frame.append((char)(0x80 | 126));
-        frame.append((char)(len >> 8));
-        frame.append((char)(len & 0xFF));
-    } else {
-        frame.append((char)(0x80 | 127));
-        for (int i = 7; i >= 0; i--) frame.append((char)((len >> (i * 8)) & 0xFF));
-    }
-    quint32 maskVal = QRandomGenerator::global()->generate();
-    QByteArray mask((const char *)&maskVal, 4);
-    frame.append(mask);
-    for (int i = 0; i < len; i++) {
-        frame.append(payload[i] ^ mask[i % 4]);
-    }
-    return frame;
+    // §REVIEW-1213 M6：改用共用的編碼（長度 ≥ 65536 時原本的 int 右移 32～56 位元是未定義行為／被截斷成 16 位元）
+    return RelayWs::clientFrame(payload);
 }
 
-static QByteArray tunReadExact(QAbstractSocket *sock, int n, int timeoutMs) {
-    QByteArray buf;
-    while (buf.size() < n) {
-        if (sock->bytesAvailable() == 0 && !sock->waitForReadyRead(timeoutMs)) break;
-        buf.append(sock->read(n - buf.size()));
-    }
-    return buf;
-}
-
-static QByteArray tunWsRead(QAbstractSocket *sock, int timeoutMs) {
-    QByteArray hdr = tunReadExact(sock, 2, timeoutMs);
-    if (hdr.size() < 2) return QByteArray();
-    int len = (quint8)hdr[1] & 0x7F;
-    if (len == 126) {
-        QByteArray ext = tunReadExact(sock, 2, timeoutMs);
-        if (ext.size() < 2) return QByteArray();
-        len = ((quint8)ext[0] << 8) | (quint8)ext[1];
-    } else if (len == 127) {
-        QByteArray ext = tunReadExact(sock, 8, timeoutMs);
-        len = 0;
-        for (int i = 0; i < 8; i++) len = (len << 8) | (quint8)ext[i];
-    }
-    if (len == 0 || len > 1048576) return QByteArray();
-    return tunReadExact(sock, len, timeoutMs);
-}
+// §REVIEW-1213 H22／M6：WS 訊框改由 relaywsio.h 的 RelayWs::readFrame 讀。原本 tunWsRead 用 50／100 ms 的逾時讀訊框，
+// 讀到一半就把已讀的部分丟掉、之後整條隧道錯位（RTSP 交握卡住）；len＝127 也沒檢查短讀
 
 RelayTcpTunnel::RelayTcpTunnel(const QString &relayUrl, const QString &relayPsk,
                                  const QString &serverUuid, uint16_t targetPort)
@@ -96,7 +57,13 @@ RelayTcpTunnel::RelayTcpTunnel(const QString &relayUrl, const QString &relayPsk,
 
 RelayTcpTunnel::~RelayTcpTunnel() {
     stop();
-    wait(10000);
+    // §REVIEW-1213 M18：原本 wait(10000) 逾時後照樣解構還在跑的 QThread＝qFatal（行程直接結束）。
+    // stop() 現在會 shutdown relay socket，阻塞中的 waitFor* 立刻返回，一般在幾百毫秒內結束；
+    // 真的等不到就繼續等（卡住比整個行程被 qFatal 掉好，而且 log 留得下來）
+    if (!wait(10000)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] worker did not stop within 10 s - still waiting");
+        wait();
+    }
 }
 
 uint16_t RelayTcpTunnel::startAndGetPort() {
@@ -110,6 +77,28 @@ uint16_t RelayTcpTunnel::startAndGetPort() {
 
 void RelayTcpTunnel::stop() {
     m_Stop = true;
+    // §REVIEW-1213 M18：只設旗標打斷不了 waitForEncrypted／waitForReadyRead／waitForBytesWritten（最長 10 秒）。
+    // 照 RelayUdpTunnel 的做法 shutdown relay socket，阻塞呼叫才會馬上返回
+    QMutexLocker lk(&m_SockMutex);
+    if (m_RelayFd != -1) {
+#ifdef _WIN32
+        ::shutdown((SOCKET)m_RelayFd, SD_BOTH);
+#else
+        ::shutdown((int)m_RelayFd, SHUT_RDWR);
+#endif
+    }
+}
+
+void RelayTcpTunnel::publishRelaySocket(qintptr fd) {
+    QMutexLocker lk(&m_SockMutex);
+    m_RelayFd = fd;
+    if (fd != -1 && m_Stop.load()) {
+#ifdef _WIN32
+        ::shutdown((SOCKET)fd, SD_BOTH);
+#else
+        ::shutdown((int)fd, SHUT_RDWR);
+#endif
+    }
 }
 
 void RelayTcpTunnel::run() {
@@ -136,25 +125,43 @@ void RelayTcpTunnel::run() {
         else host = raw;
     }
 
+    // §REVIEW-1213 M7：明文 ws:// 只給本機、私有網段與 Tailscale 位址（RTSP 交握帶著 launch 之後的場次資訊）
+    if (!useTls && !RelayWs::plainWsAllowed(host.toStdString())) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-TUNNEL] refusing plain ws:// to a public address; use wss://");
+        return;
+    }
+
     QAbstractSocket *relaySock;
     if (useTls) {
         QSslSocket *ssl = new QSslSocket();
         RelayTls::install(ssl, host, port);  // §RELAY-TLS：系統信任＋主機名稱；自簽釘選指紋
         ssl->connectToHostEncrypted(host, port);
+        publishRelaySocket(ssl->socketDescriptor());  // §REVIEW-1213 M18
         if (!ssl->waitForEncrypted(10000)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] TLS connect failed: %s",
                         qPrintable(ssl->errorString()));
+            publishRelaySocket(-1);
             delete ssl; return;
         }
         relaySock = ssl;
     } else {
         QTcpSocket *tcp = new QTcpSocket();
         tcp->connectToHost(host, port);
+        publishRelaySocket(tcp->socketDescriptor());
         if (!tcp->waitForConnected(10000)) {
+            publishRelaySocket(-1);
             delete tcp; return;
         }
         relaySock = tcp;
     }
+    // §REVIEW-1213 M18：連上之後 fd 才穩定；stop() 若在這之前跑過，這裡會補 shutdown
+    publishRelaySocket(relaySock->socketDescriptor());
+    // §REVIEW-1213：之後所有提前 return 都要先撤掉公布的 fd 再 delete（stop() 不能 shutdown 已經被重用的 fd）
+    auto releaseRelay = [this](QAbstractSocket *sock) {
+        publishRelaySocket(-1);
+        delete sock;
+    };
 
     // WS handshake
     QByteArray wsKey = QByteArray(16, 0);
@@ -165,7 +172,8 @@ void RelayTcpTunnel::run() {
     relaySock->waitForBytesWritten(5000);
 
     QByteArray hsResp;
-    while (hsResp.size() < 8192) {
+    // §REVIEW-1213 M18：對端慢慢送、始終沒有結尾時也要看 m_Stop
+    while (hsResp.size() < 8192 && !m_Stop) {
         if (relaySock->bytesAvailable() == 0 && !relaySock->waitForReadyRead(5000)) break;
         QByteArray chunk = relaySock->peek(relaySock->bytesAvailable());
         int endIdx = chunk.indexOf("\r\n\r\n");
@@ -174,8 +182,12 @@ void RelayTcpTunnel::run() {
     }
     if (!hsResp.contains("101")) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] WS handshake failed");
-        delete relaySock; return;
+        releaseRelay(relaySock); return;
     }
+
+    // §REVIEW-1213 H22：整條 WS 連線共用一個 decoder，逾時時半個訊框留著下次接著湊
+    RelayWs::FrameDecoder wsDec;
+    bool relayClosed = false;
 
     // Register with relay
     QString tunnelUuid = "tunnel-" + m_ServerUuid.left(8) + "-" +
@@ -194,7 +206,10 @@ void RelayTcpTunnel::run() {
     regMsg["psk_hash"] = pskHash;
     relaySock->write(tunWsFrame(QJsonDocument(regMsg).toJson(QJsonDocument::Compact)));
     relaySock->waitForBytesWritten(5000);
-    tunWsRead(relaySock, 5000); // consume register response
+    {
+        QByteArray registered;
+        RelayWs::readFrame(relaySock, wsDec, 5000, &registered); // consume register response
+    }
 
     // Request TCP tunnel to server (once, for the whole session)
     QJsonObject tunnelReq;
@@ -214,12 +229,17 @@ void RelayTcpTunnel::run() {
     // Each RTSP request is a new TCP connection (connect → send → recv → close)
     // ===================================================================
     int connectionCount = 0;
-    while (!m_Stop) {
+    while (!m_Stop && !relayClosed) {
         // Wait for an incoming connection (short timeout so we can check m_Stop)
         if (!server.waitForNewConnection(1000)) {
             // Drain any WS messages while waiting (keep-alive, endpoint updates, etc.)
-            QByteArray wsData = tunWsRead(relaySock, 50);
-            if (!wsData.isEmpty()) {
+            QByteArray wsData;
+            const RelayWs::ReadResult rr = RelayWs::readFrame(relaySock, wsDec, 50, &wsData);
+            if (rr == RelayWs::ReadResult::Closed) {
+                relayClosed = true;
+                continue;
+            }
+            if (rr == RelayWs::ReadResult::Frame && !wsData.isEmpty()) {
                 QJsonDocument doc = QJsonDocument::fromJson(wsData);
                 QString msgType = doc.object()["type"].toString();
                 if (msgType == "ping") {
@@ -256,7 +276,7 @@ void RelayTcpTunnel::run() {
         // Use native socket descriptor for reliable I/O in non-event-loop thread
         qintptr localFd = localClient->socketDescriptor();
         bool tunnelClosed = false;
-        while (!m_Stop && !tunnelClosed && localFd != -1 &&
+        while (!m_Stop && !tunnelClosed && !relayClosed && localFd != -1 &&
                localClient->state() == QAbstractSocket::ConnectedState) {
             bool activity = false;
 
@@ -302,8 +322,12 @@ void RelayTcpTunnel::run() {
 
             // Relay → Local: read WS frames, write to local client
             {
-                QByteArray wsData = tunWsRead(relaySock, 100);
-                if (!wsData.isEmpty()) {
+                QByteArray wsData;
+                const RelayWs::ReadResult rr = RelayWs::readFrame(relaySock, wsDec, 100, &wsData);
+                if (rr == RelayWs::ReadResult::Closed) {
+                    relayClosed = true;
+                }
+                else if (rr == RelayWs::ReadResult::Frame && !wsData.isEmpty()) {
                     QJsonDocument doc = QJsonDocument::fromJson(wsData);
                     QJsonObject obj = doc.object();
                     QString msgType = obj["type"].toString();
@@ -367,7 +391,11 @@ void RelayTcpTunnel::run() {
                     "[VIPLE-TUNNEL] Connection #%d completed", connectionCount);
     }
 
+    if (relayClosed) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-TUNNEL] relay WS closed or out of sync (%u bytes buffered)", (unsigned)wsDec.buffered());
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-TUNNEL] Tunnel closed after %d connections", connectionCount);
-    delete relaySock;
+    releaseRelay(relaySock);
 }

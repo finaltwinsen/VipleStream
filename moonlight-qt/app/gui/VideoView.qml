@@ -133,6 +133,7 @@ Item {
         }
         Label {
             text: parent.title
+            textFormat: Text.PlainText  // §REVIEW-1213 M8：檔名、影片標題（YouTube 搜尋結果）
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             maximumLineCount: 2
@@ -142,6 +143,7 @@ Item {
         }
         Label {
             text: parent.subtitle
+            textFormat: Text.PlainText  // §REVIEW-1213 M8
             visible: text !== ""
             Layout.fillWidth: true
             elide: Text.ElideRight
@@ -1240,8 +1242,9 @@ Item {
                                         anchors.fill: parent
                                         visible: !videoView.gridMode
                                         spacing: 2
-                                        Label { text: model.title; font.pointSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Label { text: model.channel + (model.duration !== "" ? "   ·   " + model.duration : ""); opacity: 0.7 }
+                                        // §REVIEW-1213 M8：yt-dlp 給的標題與頻道名稱沒有跳脫
+                                        Label { text: model.title; textFormat: Text.PlainText; font.pointSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Label { text: model.channel + (model.duration !== "" ? "   ·   " + model.duration : ""); textFormat: Text.PlainText; opacity: 0.7 }
                                     }
                                     ThumbCard {
                                         anchors.fill: parent
@@ -1382,6 +1385,7 @@ Item {
             }
             Label {
                 id: errorLabel
+                textFormat: Text.PlainText  // §REVIEW-1213 M8：錯誤訊息可能帶網址或主機回的字
                 color: "#ff8080"
                 Layout.fillWidth: true
                 // 失敗原因接在通用句子後面，一行省略會把原因切掉。

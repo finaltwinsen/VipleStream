@@ -252,6 +252,9 @@ struct XrVideo::AhbImporter {
     uint32_t targetW = 0;
     uint32_t targetH = 0;
     bool targetHeld = false;
+    // §REVIEW-1213 M20：上一次 map 等 fence 逾時，GPU 可能還在跑那張 command buffer（還在寫 targetTex、讀 descriptor set）。
+    // 這時不能 reset fence／command buffer，也不能改寫 descriptor；下一次 map 先確認 fence 已經 signal 才繼續
+    bool fencePending = false;
     VkSemaphore holdSem = VK_NULL_HANDLE;
     uint64_t holdSemVal = 0;
 
@@ -1101,6 +1104,15 @@ struct XrVideo::AhbImporter {
                         useYcbcr ? 1 : 0, static_cast<int>(fmtProps.suggestedYcbcrModel), static_cast<int>(fmtProps.suggestedYcbcrRange));
         }
 
+        // §REVIEW-1213 M20：上一張還沒做完就不要碰 target／command buffer／descriptor（timeout 0＝只查狀態）
+        if (fencePending) {
+            if (pfnWaitForFences(dev, 1, &fence, VK_TRUE, 0) != VK_SUCCESS) {
+                return false;
+            }
+            pfnResetFences(dev, 1, &fence);
+            fencePending = false;
+        }
+
         if (!ensureTarget(gpu, outW, outH)) {
             return false;
         }
@@ -1192,10 +1204,16 @@ struct XrVideo::AhbImporter {
             return false;
         }
         const VkResult waitRes = pfnWaitForFences(dev, 1, &fence, VK_TRUE, 1000000000ull);
-        pfnResetFences(dev, 1, &fence);
         if (waitRes != VK_SUCCESS) {
+            // §REVIEW-1213 M20：原本逾時也照樣 reset 還在執行的 fence，下一張就重設 pending 的 command buffer、
+            // 改寫使用中的 descriptor set。改成留著 fence，下一次 map 先查它
+            fencePending = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-QUEST-XR] AHB conversion fence did not signal within 1 s (VkResult=%d) - keeping it pending",
+                        static_cast<int>(waitRes));
             return false;
         }
+        pfnResetFences(dev, 1, &fence);
 
         pl_vulkan_release_params rp = {};
         rp.tex = targetTex;

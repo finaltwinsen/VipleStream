@@ -133,6 +133,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 審查修正批次 D（§REVIEW-1213：Qt client 與 XR）** — 刪除主機 UAF（假主機刪除重加 14 次不當機）、放生解碼執行緒後不刪 Pacer／PyroWave、
+  播放器不再 Quit 音訊子系統、換畫質狀態歸零、Android 不提 dual、relay WS 訊框跨呼叫緩衝（relaywsframe.h／relaywsio.h）、明文 ws:// 只准私網字面位址、
+  ~RelayTcpTunnel 不 qFatal、HMD 姿態要 valid 才送（xrposeguard.h）、relay proxy 不覆寫位址、HTTP 回應 16 MiB 上限、log 句點遮罩、重建憑證清 TLS 快取、
+  鎖外 emit、AppImage 更新先複製再 rename、7 個 QML 改純文字。REMNANT 2D 正常。**沒編譯過**：xrcontext.cpp、xrvideo.cpp、mediapipeline.cpp（不在 Windows 建置）；
+  Quest 的 testMap 共用 targetTex 沒修；SettingsView 的 ws:// 範例字串要走翻譯流程。
 - **12-13 審查修正批次 A（§REVIEW-1213：host 網路與 relay）** — relay 同 UUID 在線拒絕（resume_token 接手）、預設要 PSK＋TLS 才啟動
   （`--allow-open`／`--allow-plaintext`，**行為改變**）、log 不記 rikey／psk_hash／隧道資料、UDP 隧道換邊、proxy 回應比對請求、flow 上限；
   host 端 WS 半框續讀（relay_ws_frame.h）、tcp_tunnel_open 要 60 秒內有簽章的 /launch、RTSP 重用限制、CSRF 同源（csrf_origin.h）、

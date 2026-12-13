@@ -88,6 +88,17 @@ void IdentityManager::createCredentials(QSettings& settings)
     BIO_get_mem_ptr(biocert, &mem);
     m_CachedPemCert = QByteArray(mem->data, (int)mem->length);
 
+    // §REVIEW-1213 M12：解析過的快取一併作廢。原本「憑證讀得到、私鑰讀不到」時，建構子先 getSslCertificate() 把舊憑證
+    // 存進 m_CachedSslCert，重建金鑰後 getSslCertificate() 仍回舊憑證，與新私鑰不成對，所有 TLS 與配對失敗到重啟為止。
+    // §TLS-IDENTITY-LOCK 的 m_CachedSslConfig 也要重組（目前只在建構子裡呼叫，那時還沒組過，保守起見一併清）
+    m_CachedSslCert = QSslCertificate();
+    m_CachedSslKey = QSslKey();
+    {
+        QMutexLocker lock(&m_SslMutex);
+        m_CachedSslConfig = QSslConfiguration();
+        m_SslConfigReady = false;
+    }
+
     X509_free(cert);
     EVP_PKEY_free(pk);
     BIO_free(biokey);
