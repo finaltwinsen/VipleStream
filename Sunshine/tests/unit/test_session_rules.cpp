@@ -120,3 +120,39 @@ TEST(AbrSignalsRead, Av1RawIsReportedForSingleSession) {
   EXPECT_EQ(two.avg_qp_x100, -1);
   abr_signals::reset(-1);
 }
+
+// §FPS-CHANGE（2026-12-14）：0x5504 改幀率後 X100 的去留，與 Windows 擷取節拍要不要換
+TEST(SessionRulesFpsChange, IntegerX100IsDroppedWhenRateChanges) {
+  // Android 開補幀：30 fps 配 X100=3000，之後要 60 → 清成 0（照整數 60 擷取）
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 3000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 6000), 0);
+  // 同一個幀率（重送）保留
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 3000), 3000);
+  // 沒送 X100 的（Qt client）維持 0
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 0), 0);
+}
+
+TEST(SessionRulesFpsChange, NtscX100IsKeptForTheMatchingIntegerRate) {
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 5994), 5994);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 5994), 0);  // 減半：改照整數 30
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 11988), 11988);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 2997), 2997);
+  // 1% 內但四捨五入不是新幀率：不留（否則擷取 120、編碼器 121）
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(121, 12000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(0, 6000), 0);
+}
+
+TEST(SessionRulesFpsChange, CaptureRateUpdateOnlyWhenEffectiveRateDiffers) {
+  // 沒改過
+  EXPECT_FALSE(sr::capture_rate_needs_update(30, 1, 30, 0));
+  EXPECT_FALSE(sr::capture_rate_needs_update(0, 0, 30, 0));
+  // strict 30/1 → 要 60：換（這次的 bug：原本 strict 有值就一律不換）
+  EXPECT_TRUE(sr::capture_rate_needs_update(30, 1, 30, 60));
+  // strict 30/1 → 要 30：同一個節拍，不換
+  EXPECT_FALSE(sr::capture_rate_needs_update(30, 1, 30, 30));
+  // NTSC strict 60000/1001 → 要整數 30：換
+  EXPECT_TRUE(sr::capture_rate_needs_update(60000, 1001, 60, 30));
+  // 整數節拍
+  EXPECT_TRUE(sr::capture_rate_needs_update(0, 0, 30, 60));
+  EXPECT_FALSE(sr::capture_rate_needs_update(0, 0, 60, 60));
+}

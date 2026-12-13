@@ -40,6 +40,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/linux/display_linux_vr.h"  // §VR-WIN-RUNTIME：跟 Linux 共用的 runtime 擷取＋CUDA 編碼 display
+#include "src/session_rules.h"  // §FPS-CHANGE：capture_rate_needs_update
 #include "src/video.h"
 
 namespace platf {
@@ -208,9 +209,12 @@ namespace platf::dxgi {
   }
 
   void display_base_t::set_client_frame_rate(int fps) {
-    // §REVIEW-1118B：framerateX100 的節拍用 client_frame_rate_strict 的分子／分母，整數 fps 不能蓋。
-    // init 在 display 交出去之前就寫好 strict，之後不再寫；這裡只讀。只寫 atomic，不碰節拍群組。
-    if (fps <= 0 || client_frame_rate_strict.Numerator > 0) {
+    // §REVIEW-1118B：只寫 atomic，不碰節拍群組。
+    // §FPS-CHANGE（2026-12-14）：原本 strict（framerateX100）有值就直接返回，Android 一律送 X100（30 fps 送 3000），
+    // 開補幀失敗改要 60 時擷取永遠停在 30/1，編碼端一半是重複幀（[VIPLE-CAP] copied=300 dup=300）。
+    // 編碼執行緒只在 0x5504 明確要求一個跟 X100 對不上的整數幀率時才呼叫這裡（見 video.cpp 的 §FPS-CHANGE），
+    // 要不要蓋掉 strict 由擷取執行緒自己判斷（strict 只有擷取執行緒會寫，這裡不再讀它，避免跨執行緒讀寫）。
+    if (fps <= 0) {
       return;
     }
     client_frame_rate_live.store(fps, std::memory_order_relaxed);
@@ -284,16 +288,23 @@ namespace platf::dxgi {
       // §REVIEW-1118B：編碼執行緒把新的整數幀率寫進 client_frame_rate_live。沒變就只比較這一次，
       // 不重算、不作廢節拍群組，桌面擷取的時序與現在相同。變了才重算（含對顯示器更新率的微調）
       // 並作廢這一組的起點，否則舊錨點配新間隔會把節拍拉歪。
-      // framerateX100 的分子／分母不該被整數 fps 蓋掉，strict 有值就不動。
+      // §FPS-CHANGE（2026-12-14）：目前生效的節拍（strict 有值用 strict）跟新的整數幀率不同就換，strict 一併清掉；
+      // 編碼執行緒只有在 X100 跟新幀率對不上時才會寫 live（59.94 配 60 這種保留 X100 的情況不會走到這裡）。
+      // 原本 strict 有值就不動，Android（一律送 X100）改幀率後擷取永遠停在舊的節拍。
       {
         const int live_fps = client_frame_rate_live.load(std::memory_order_relaxed);
         if (live_fps != pacing_fps_applied) {
-          if (live_fps > 0 && client_frame_rate_strict.Numerator == 0 && live_fps != client_frame_rate) {
+          if (session_rules::capture_rate_needs_update(client_frame_rate_strict.Numerator, client_frame_rate_strict.Denominator, client_frame_rate, live_fps)) {
+            const auto old_num = client_frame_rate_adjusted.Numerator;
+            const auto old_den = client_frame_rate_adjusted.Denominator;
             client_frame_rate = live_fps;
+            client_frame_rate_strict = {0, 0};
             client_frame_rate_adjusted = adjust_client_frame_rate();
             frame_pacing_group_start = std::nullopt;
             frame_pacing_group_frames = 0;
-            BOOST_LOG(info) << "[VIPLE-FPS] Capture frame pacing updated to " << live_fps << " fps";
+            BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] capture pacing " << old_num << '/' << old_den << " -> "
+                            << client_frame_rate_adjusted.Numerator << '/' << client_frame_rate_adjusted.Denominator
+                            << " (requested " << live_fps << " fps)";
           }
           pacing_fps_applied = live_fps;
         }

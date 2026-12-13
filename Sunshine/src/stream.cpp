@@ -666,6 +666,9 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
+      // §FPS-CHANGE（2026-12-14）：場次一建立就持有 mail::fps_change。mail 只用 weak_ptr 記 event，
+      // 沒人持有時 raise 完就消失：0x5504 比編碼執行緒早到（Android 補幀失敗退回第 2 層常常就是這樣），要求整個不見。
+      safe::mail_raw_t::event_t<int> fps_events;
 
       std::unique_ptr<platf::deinit_t> qos;
 
@@ -5961,8 +5964,8 @@ namespace stream {
         return;
       }
 
-      auto fpsEvents = session->mail->event<int>(mail::fps_change);
-      fpsEvents->raise(static_cast<int>(newFps));
+      // §FPS-CHANGE：用場次持有的 event，編碼執行緒還沒起來也留得住（最後一個值為準）
+      session->video.fps_events->raise(static_cast<int>(newFps));
 
       // Request IDR frame for clean transition at new framerate
       session->video.idr_events->raise(true);
@@ -9600,6 +9603,7 @@ namespace stream {
       };
 
       session->video.idr_events = mail->event<bool>(mail::idr);
+      session->video.fps_events = mail->event<int>(mail::fps_change);  // §FPS-CHANGE
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;

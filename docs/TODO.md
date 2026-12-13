@@ -123,8 +123,8 @@
   驗：設定頁實際開來看（下拉、品質選單顯示、中文 tooltip、QML 錯誤）；遷移的 Vulkan 分支實機；Linux 建置。主機協力那場 24 秒 client_render_slow
   退回 Generic，是否既有沒對照。
 - **12-14 §FRUC-FULLFPS-ANDROID** — Android 補幀確定起不來（GLES<3.1 或之前在 /launch 後失敗過，3 天內）就向 host 要全幀；/launch 後才失敗的
-  當場送 0x5504 改全幀並記 FrucFailureMemo。模擬器三種情況驗過。**host 跟進**：非 avcodec 編碼器收到改幀率時擷取仍停在原幀率（copied=300 dup=300，
-  推測 video.cpp framerateX100>0 跳過 reconfigure_framerate），真手機（GLES 3.2）只會走這條。驗：Pixel 5；眼鏡／QXR／PyroWave 的補救。
+  當場送 0x5504 改全幀並記 FrucFailureMemo。模擬器三種情況驗過。host 跟進已做（§FPS-CHANGE，12-14：模擬器
+  第 2 層 CAP 600 dup=0）；剩 Linux 沒建、VR 半速沒跑、Qt 被動補幀改幀率現在會重建編碼器（v4l2m2m 換參數集風險）。驗：Pixel 5；眼鏡／QXR／PyroWave 的補救。
 - **12-14 12-04 靜態審查第三輪修正（§REVIEW-1213 Uxxx，查證在 temp/rg1204/TRIAGE_1213.md）** — 托盤死結改成排隊給專用執行緒（tray_apply_queue.h）、
   中文電腦名稱 mDNS 保留 UTF-8＋雜湊後綴（mdns_name.h）、vr_fruc_mv_vk 每步檢查、xr_capture 逾時不釋出 slot、網頁認證／asset 路徑例外、/pair 參數進 log、
   rtsp isdigit 等約 25 項。host REMNANT 與重啟正常。驗：串流開始／結束瞬間點托盤（SSH 點不到）、Linux 托盤、test_network.cpp 期望值沒編譯。

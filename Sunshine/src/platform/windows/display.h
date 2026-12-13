@@ -191,6 +191,7 @@ namespace platf::dxgi {
     int height_before_rotation {};
 
     int client_frame_rate {};
+    // §FPS-CHANGE：init 之後只有擷取執行緒會寫（0x5504 要求跟 X100 對不上的整數幀率時清成 {0,0}），別的執行緒不要讀
     DXGI_RATIONAL client_frame_rate_strict {};
 
     // §REVIEW-1118B：編碼執行緒經 set_client_frame_rate 寫入的目標整數幀率。

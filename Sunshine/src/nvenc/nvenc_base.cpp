@@ -1369,13 +1369,9 @@ namespace nvenc {
     if (framerate <= 0) {
       return false;
     }
-    // framerateX100 建立時分母不是 1。這個封包只有整數 fps，改掉會把 59.94 收成整數。呼叫端也會擋。
-    if (stored_init_params.frameRateDen != 1) {
-      BOOST_LOG(info) << "[VIPLE-FPS] NvEnc: keeping fractional frame rate "
-                      << stored_init_params.frameRateNum << "/" << stored_init_params.frameRateDen;
-      return false;
-    }
-    if (stored_init_params.frameRateNum == static_cast<uint32_t>(framerate)) {
+    // §FPS-CHANGE（2026-12-14）：原本建立時分母不是 1（59.94 這類 X100）就拒絕。呼叫端現在只在 client 明確要求
+    // 另一個整數幀率時才呼叫（X100 四捨五入就是新幀率時視為沒變、不會進來），所以分數幀率一律換成新的整數幀率。
+    if (stored_init_params.frameRateDen == 1 && stored_init_params.frameRateNum == static_cast<uint32_t>(framerate)) {
       return true;
     }
 
@@ -1401,7 +1397,8 @@ namespace nvenc {
     // 不在這裡 unpin level 再重試。bitrate 那條失敗會把釘住的 level 拆掉再送一次；
     // 幀率若是因為別的原因被拒，拆掉 level 會讓下一筆 ABR 重設改到參數集。失敗就整筆放回去。
     if (!send_reconfigure(false, false)) {
-      BOOST_LOG(error) << "[VIPLE-FPS] NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
+      // §FPS-CHANGE：呼叫端會改用新幀率重建編碼器（例如 H.264 釘住的 level 不夠新幀率），是預期路徑，不算錯誤
+      BOOST_LOG(warning) << "[VIPLE-FPS] NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
       stored_init_params.frameRateNum = old_num;
       stored_init_params.frameRateDen = old_den;
       stored_enc_config.rcParams.vbvBufferSize = old_vbv;

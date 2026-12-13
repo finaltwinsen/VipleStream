@@ -26,6 +26,33 @@ namespace session_rules {
     return refresh_rate_x100_usable(max_fps, refresh_x100) ? refresh_x100 : 0;
   }
 
+  /**
+   * @brief §FPS-CHANGE（2026-12-14）：串流中途收到 0x5504（client 要求改幀率）之後，這一場的 clientRefreshRateX100 還留不留。
+   *
+   * 0x5504 只帶整數幀率。原本的 X100 四捨五入後就是新幀率（59.94 配 60、29.97 配 30）才保留，其餘清成 0、改照整數擷取。
+   * 不用 1% 的採用規則：120 配 121 也在 1% 內，留下 12000 會讓擷取照 120、編碼器照 121。
+   * 原本不清：Android 一律送 X100（30 fps 就送 3000），改成 60 之後擷取仍照 30/1 的精確節拍，編碼端每兩張就有一張是重複的。
+   */
+  constexpr int refresh_x100_after_fps_change(int new_fps, int old_x100) {
+    return (new_fps > 0 && old_x100 > 0 && (old_x100 + 50) / 100 == new_fps) ? old_x100 : 0;
+  }
+
+  /**
+   * @brief §FPS-CHANGE：Windows 桌面擷取看到編碼執行緒寫入的新幀率（live_fps）時，要不要換節拍。
+   *
+   * 目前生效的節拍：strict（X100 換算的分子／分母）有值就是它，否則是整數 current_fps。
+   * 跟 live_fps/1 相同就不動（不作廢節拍群組）；live_fps <= 0（沒有改過）也不動。
+   */
+  constexpr bool capture_rate_needs_update(unsigned strict_num, unsigned strict_den, int current_fps, int live_fps) {
+    if (live_fps <= 0) {
+      return false;
+    }
+    if (strict_num > 0) {
+      return !(strict_den == 1 && strict_num == (unsigned) live_fps);
+    }
+    return live_fps != current_fps;
+  }
+
   /// 清理場次清單時對一個 slot 要做的事
   enum class clear_action_e {
     keep,  ///< 不動

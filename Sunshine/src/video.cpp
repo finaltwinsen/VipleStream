@@ -36,6 +36,7 @@ extern "C" {
 #include "display_device.h"
 #include "flat_fruc_gpu_policy.h"
 #include "globals.h"
+#include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "input.h"
 #include "logging.h"
 #include "nvenc/nvenc_base.h"
@@ -3053,6 +3054,17 @@ namespace video {
     std::thread th_;
   };
 
+  /**
+   * §FPS-CHANGE（2026-12-14）：0x5504 改過的幀率要跨編碼器重建保留（同 applied_kbps）。
+   * encode_run 每次重進都拿 capture_async 的原始 config（Android 補幀場次是 30），顯示器 reinit 也會換一個節拍回到原值的新物件；
+   * 沒保留的話任何一次重建就默默退回原本的幀率。fps＝0 表示這一場沒改過。
+   */
+  struct fps_change_state_t {
+    int fps = 0;  ///< 最後一次套用的整數幀率
+    int x100 = 0;  ///< 同時的 clientRefreshRateX100（59.94 配 60 這種才會留，其餘是 0）
+    bool rebuild = false;  ///< encode_run 為了改幀率而返回（外層迴圈不算快速失敗）
+  };
+
   void encode_run(
     int &frame_nr,  // Store progress of the frame number
     safe::mail_t mail,
@@ -3064,11 +3076,41 @@ namespace video {
     const encoder_t &encoder,
     void *channel_data,
     int *qsv_rebuild_kbps = nullptr,
-    int *applied_kbps = nullptr
+    int *applied_kbps = nullptr,
+    fps_change_state_t *fps_state = nullptr
   ) {
     // §QSV-ABR：上一輪因為碼率改變而重建時，用那個碼率建立，不要回到 session 起始碼率又被調降一次。
     if (qsv_rebuild_kbps && *qsv_rebuild_kbps > 0) {
       config.bitrate = *qsv_rebuild_kbps;
+    }
+    // §FPS-CHANGE：之前套用過 0x5504 的幀率，這個編碼器直接用它建立（level、VBV、time_base 都照新幀率選）。
+    // 事件驅動（VR）不會記錄（見下面的 fps_events 處理），這裡也就不會動到 VR 場次。
+    const bool fps_rebuilt = fps_state && fps_state->rebuild;
+    // §FPS-CHANGE：0x5504 比編碼器早到（Android 補幀起不來、連線一建立就要全速）時，在建立編碼器之前就吃掉，
+    // 直接用新幀率建立：不必先建舊幀率、就地改被拒（H.264 釘住的 level 不夠）再重建一次，client 也不會看到參數集換掉。
+    // 只限桌面擷取（VR 的 captureSource 1／2 與事件驅動的擷取維持原本的處理）。
+    if (fps_state && !disp->is_event_driven() && config.captureSource != 1 && config.captureSource != 2) {
+      auto early_fps = mail->event<int>(mail::fps_change);
+      if (early_fps->peek()) {
+        if (auto v = early_fps->pop(0ms); v && *v > 0) {
+          const int base_fps = fps_state->fps > 0 ? fps_state->fps : config.framerate;
+          const int base_x100 = fps_state->fps > 0 ? fps_state->x100 : config.framerateX100;
+          const int new_x100 = session_rules::refresh_x100_after_fps_change(*v, base_x100);
+          if (*v != base_fps || new_x100 != base_x100) {
+            fps_state->fps = *v;
+            fps_state->x100 = new_x100;
+            BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << base_fps << " -> " << *v << " fps (x100 " << base_x100 << " -> " << new_x100
+                            << "): requested before the encoder was created, creating it at the new rate";
+          }
+        }
+      }
+    }
+    if (fps_state) {
+      fps_state->rebuild = false;
+      if (fps_state->fps > 0 && !disp->is_event_driven()) {
+        config.framerate = fps_state->fps;
+        config.framerateX100 = fps_state->x100;
+      }
     }
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
     if (!session) {
@@ -3098,6 +3140,14 @@ namespace video {
         encoder_teardown_thread.detach();
       }
     });
+
+    // §FPS-CHANGE：改過幀率的場次，新的編碼器（重建或顯示器 reinit 之後）把擷取節拍也帶到同一個幀率。
+    // X100 保留的情況（59.94 配 60）顯示器 init 本來就用同一個 X100，不必呼叫。
+    if (fps_state && fps_state->fps > 0 && fps_state->x100 == 0 && !disp->is_event_driven()) {
+      disp->set_client_frame_rate(fps_state->fps);
+      BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] encoder " << (fps_rebuilt ? "rebuilt" : "recreated") << " at " << fps_state->fps
+                      << " fps; capture pacing follows";
+    }
 
     // set max frame time based on client-requested target framerate (or 0.5fps/2000ms for event-driven capture)
     // M1b S1-08（§C.4）：VR（display_vr_t）沒有新幀 100 ms 就重編上一張並標 REPEATED（除非設了 minimum_fps_target）
@@ -3160,6 +3210,84 @@ namespace video {
         return;
       }
     }
+
+    // §FPS-CHANGE（2026-12-14）：桌面串流中途收到 0x5504。原本 framerateX100 > 0（Android 一律送）時只改了 config.framerate 與
+    // max_frametime，NVENC 與擷取節拍都沒動：擷取停在 30、編碼端每 16.7 ms 逾時重編上一張（[VIPLE-CAP] copied=300 dup=300）。
+    // 現在：X100 跟新幀率對不上就清掉改用整數；NVENC 就地改 frameRateNum（不 reset，封包處理端已要求 IDR），PyroWave 就地改，
+    // 其他編碼器（AVCodec：AMF／QuickSync／軟體）在 Windows 用新幀率重建（建立後 time_base／VBV 改了編碼器也不會照新的算），
+    // NVENC 就地改被拒時也重建。擷取節拍一律跟著（display_base 的 set_client_frame_rate）。
+    // 成功（含不必改）回 true；要重建回 false（fps_state 已寫好，呼叫端 return）。
+    auto apply_desktop_fps_change = [&](int new_fps) -> bool {
+      const int old_fps = config.framerate;
+      const int old_x100 = config.framerateX100;
+      const int new_x100 = session_rules::refresh_x100_after_fps_change(new_fps, old_x100);
+      if (new_fps == old_fps && new_x100 == old_x100) {
+        BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << new_fps << " fps requested, already streaming at that rate (x100=" << old_x100 << ')';
+        return true;
+      }
+      auto commit = [&]() {
+        config.framerate = new_fps;
+        config.framerateX100 = new_x100;
+        const double min_fps = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (double) new_fps;
+        max_frametime = std::chrono::duration<double, std::milli> {1000.0 / min_fps};
+        if (fps_state) {
+          fps_state->fps = new_fps;
+          fps_state->x100 = new_x100;
+        }
+      };
+      auto rebuild = [&](const char *why) {
+        if (!fps_state) {
+          // 沒有外層狀態可以帶（同步編碼路徑不會走到這裡）：退回原本的行為，只改擷取逾時
+          commit();
+          BOOST_LOG(warning) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: " << why
+                             << "; no rebuild state, encoder keeps the old rate";
+          return true;
+        }
+        commit();
+        fps_state->rebuild = true;
+        BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps (x100 " << old_x100 << " -> " << new_x100
+                        << "): " << why << "; rebuilding the encoder";
+        return false;
+      };
+
+      if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get())) {
+        if (!nvenc_session->reconfigure_framerate(new_fps)) {
+          return rebuild("NVENC in-place reconfigure failed");
+        }
+        commit();
+        if (new_x100 == 0) {
+          disp->set_client_frame_rate(new_fps);
+        }
+        BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps (x100 " << old_x100 << " -> " << new_x100
+                        << "): NVENC reconfigured in place, capture pacing follows";
+        return true;
+      }
+      if (auto pyro_session = dynamic_cast<pyrowave::pyrowave_encode_session_t *>(session.get())) {
+        pyro_session->reconfigure_fps(new_fps);
+        commit();
+        if (new_x100 == 0) {
+          disp->set_client_frame_rate(new_fps);
+        }
+        BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: PyroWave reconfigured, capture pacing follows";
+        return true;
+      }
+#ifdef _WIN32
+      return rebuild("encoder cannot change its frame rate in place");
+#else
+      // Linux／macOS 的擷取不跟 set_client_frame_rate，維持原本的行為：AVCodec 改 time_base／VBV，其他只改擷取逾時
+      if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx) {
+        auto &ctx = avcodec_session->avcodec_ctx;
+        ctx->time_base = AVRational {1, new_fps};
+        ctx->framerate = AVRational {new_fps, 1};
+        if (!(encoder.flags & NO_RC_BUF_LIMIT)) {
+          ctx->rc_buffer_size = ctx->bit_rate / std::max(1, new_fps);
+        }
+      }
+      commit();
+      BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: encoder timing updated in place";
+      return true;
+#endif
+    };
 
     // VipleStream: §S.19 IDR cooldown. Under heavy packet loss the client + ABR
     // both raise idr_events at kHz rates, and IDR frames are 5-15× the size of
@@ -3653,7 +3781,14 @@ namespace video {
       }
 
       // VipleStream: Dynamic FPS change — apply new framerate from client (FRUC toggle)
-      if (fps_events->peek()) {
+      // §FPS-CHANGE（2026-12-14）：桌面（非事件驅動）擷取另走下面的 apply_desktop_fps_change，事件驅動（VR）維持原本的路徑。
+      if (fps_events->peek() && !disp->is_event_driven() && !vr_state) {
+        if (auto newFps = fps_events->pop(0ms); newFps && *newFps > 0) {
+          if (!apply_desktop_fps_change(*newFps)) {
+            return;  // 這個編碼器不能就地改：用新幀率重建（外層迴圈照 fps_state 建）
+          }
+        }
+      } else if (fps_events->peek()) {
         if (auto newFps = fps_events->pop(0ms)) {
           if (*newFps > 0) {
             int oldFps = config.framerate;
@@ -4460,6 +4595,7 @@ namespace video {
     int fast_failures = 0;
     int qsv_rebuild_kbps = 0;  // §QSV-ABR：QuickSync 因碼率改變而重建時，下一個編碼器用的碼率
     int applied_kbps = 0;  // §REVIEW-1204：最後一次真的套用的碼率（0＝還沒改過），編碼器重建時沿用
+    fps_change_state_t fps_state;  // §FPS-CHANGE：0x5504 改過的幀率，編碼器重建／顯示器 reinit 時沿用
 
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
@@ -4514,12 +4650,15 @@ namespace video {
         *ref->encoder_p,
         channel_data,
         &qsv_rebuild_kbps,
-        &applied_kbps
+        &applied_kbps,
+        &fps_state
       );
       if (shutdown_event->peek() || !images->running()) {
         break;
       }
-      if (std::chrono::steady_clock::now() - run_started < 1s && !ref->reinit_event.peek()) {
+      if (fps_state.rebuild) {
+        fast_failures = 0;  // §FPS-CHANGE：為了改幀率主動重建，不是編碼器壞掉，馬上用新幀率再建
+      } else if (std::chrono::steady_clock::now() - run_started < 1s && !ref->reinit_event.peek()) {
         if (++fast_failures >= 30) {
           BOOST_LOG(error) << "Encoder failed "sv << fast_failures << " times in a row right after being created; ending the stream"sv;
           return;
