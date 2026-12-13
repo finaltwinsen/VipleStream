@@ -433,6 +433,14 @@ namespace vrdrv {
       if (dm_) {
         dm_->release_all();
       }
+      if (!(ipc_stopped && trk_stopped)) {
+        // §REVIEW-1213 M14：執行緒沒在時限內結束時，物件刻意不釋放，但執行緒本身還在跑；Cleanup 一回去 vrserver 就會
+        // FreeLibrary 這個 DLL，執行緒下一次執行到 DLL 內的程式碼就是執行已卸載的頁面。把模組釘住（PIN：之後的
+        // FreeLibrary 都不會真的卸載），讓放生的執行緒最後能在有效的程式碼上結束。代價只是 vrserver 結束前 DLL 留在記憶體裡。
+        HMODULE self = nullptr;
+        const BOOL pinned = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR) &degraded, &self);
+        VRDRV_LOG_ERROR("cleanup: worker thread still running (tracking=%d ipc=%d); module pinned=%d", trk_stopped ? 0 : 1, ipc_stopped ? 0 : 1, pinned ? 1 : 0);
+      }
       VRDRV_LOG_INFO("cleanup ipcStopped=%d", ipc_stopped ? 1 : 0);
       log::set_forward(nullptr, nullptr);
       log::set_sink(nullptr, nullptr);

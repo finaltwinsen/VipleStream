@@ -430,3 +430,41 @@ TEST(VrGuard, ManifestWithoutAppid) {
   EXPECT_FALSE(lm["layer"].contains("enable_environment"));
   EXPECT_EQ(lm["layer"]["library_path"], "/x/libVkLayer_viple_dualgpu.so");
 }
+
+// §REVIEW-1213 M23：原檔讀不到（例：root:root 0600）時不切換、不寫標記檔、不改檔
+TEST(VrGuard, UnreadableOriginalIsNotSwitched) {
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root can read mode 000 files";
+  }
+  TempHome h;
+  const std::string mine = "{\"file_format_version\":\"1.0.0\",\"runtime\":{\"library_path\":\"/usr/lib/libopenxr_monado.so\"}}\n";
+  put(guard_openxr_path(h.paths), mine);
+  fs::permissions(guard_openxr_path(h.paths), fs::perms::none);
+  const guard_result_t s = guard_switch(h.paths, targets());
+  EXPECT_FALSE(s.ok);
+  EXPECT_FALSE(guard_pending(h.paths));
+  fs::permissions(guard_openxr_path(h.paths), fs::perms::owner_read | fs::perms::owner_write);
+  EXPECT_EQ(slurp(guard_openxr_path(h.paths)), mine);
+  EXPECT_FALSE(fs::exists(guard_openvr_path(h.paths)));
+}
+
+// §REVIEW-1213 M23：使用者自己建的同名 runtime（檔案在、不在我們的部署目錄）不是殘留，收場時原樣還原
+TEST(VrGuard, SameFilenameUserRuntimeIsKept) {
+  TempHome h;
+  const fs::path own = h.root / "src" / "build" / kVrRuntimeFile;
+  put(own, "elf");
+  const std::string mine = guard_openxr_json(own);
+  put(guard_openxr_path(h.paths), mine);
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_EQ(slurp(guard_openxr_path(h.paths)), mine);
+}
+
+// 指到已經不在的同名檔（舊版、AppImage 的暫時掛載點）仍當成殘留
+TEST(VrGuard, SameFilenameMissingTargetIsLeftover) {
+  TempHome h;
+  put(guard_openxr_path(h.paths), guard_openxr_json(h.root / "gone" / ".mount_x" / kVrRuntimeFile));
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_openxr_path(h.paths)));
+}

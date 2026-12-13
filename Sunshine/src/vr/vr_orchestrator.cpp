@@ -2313,6 +2313,7 @@ namespace vr::orchestrator {
       // 1 PRECHECK（只有要開遊戲時才有東西要查）
       std::filesystem::path steam_exe;
       bool pre_running = false;
+      std::vector<lvr::game_proc_t> pre_running_procs;  // §REVIEW-1213 M24：開場前就在跑的（收場不替使用者關）
       if (launch) {
         const char *wl = std::getenv("WAYLAND_DISPLAY");
         const char *dpy = std::getenv("DISPLAY");
@@ -2328,6 +2329,7 @@ namespace vr::orchestrator {
         }
         const auto already = lvr::find_game_processes(appid);
         pre_running = !already.empty();
+        pre_running_procs = already;
         step("precheck", true,
              std::format("steam={} session={} game_running={}", steam_exe.string(), (wl && *wl) ? "wayland" : "x11",
                          pre_running ? lvr::describe_procs(already) : std::string("no")),
@@ -2415,14 +2417,27 @@ namespace vr::orchestrator {
             }
           }
           const auto st0 = steady::now();
-          const auto r = lvr::terminate_game(appid);
-          if (r.found == 0) {
-            step("stop-game", true, std::format("{}: no processes of appid={} left", why, appid), st0);
-          } else {
-            step("stop-game", r.remaining.empty(),
-                 std::format("{}: found={} sigterm={} sigkill={} remaining={}{}", why, r.found, r.termed, r.killed, r.remaining.size(),
-                             r.remaining.empty() ? std::string() : " (" + lvr::describe_procs(r.remaining) + ")"),
-                 st0);
+          // §REVIEW-1213 M24：原本不分誰開的一律結束。使用者先在桌面開著同一款遊戲、再從頭盔要求 VR 時，那一份不會載入我們的
+          // runtime，等 90 秒失敗之後順便把使用者正在玩的遊戲關掉（可能丟進度）。開場前就在跑的行程還在的話就不結束。
+          bool leave_game = false;
+          if (pre_running) {
+            const auto now_procs = lvr::find_game_processes(appid);
+            if (!lvr::should_stop_game_at_end(pre_running_procs, now_procs)) {
+              leave_game = true;
+              step("stop-game", true,
+                   std::format("{}: appid={} was already running before this session ({}); leaving it", why, appid, lvr::describe_procs(now_procs)), st0);
+            }
+          }
+          if (!leave_game) {
+            const auto r = lvr::terminate_game(appid);
+            if (r.found == 0) {
+              step("stop-game", true, std::format("{}: no processes of appid={} left", why, appid), st0);
+            } else {
+              step("stop-game", r.remaining.empty(),
+                   std::format("{}: found={} sigterm={} sigkill={} remaining={}{}", why, r.found, r.termed, r.killed, r.remaining.size(),
+                               r.remaining.empty() ? std::string() : " (" + lvr::describe_procs(r.remaining) + ")"),
+                   st0);
+            }
           }
         }
         lvr::set_tracking_open(false);
@@ -3363,6 +3378,7 @@ namespace vr::orchestrator {
       int launch_hook_delay_s = 0;
       bool launch_hook_ran = false;
       uint32_t hooked_scene_pid = 0;  // 注入之後 driver 回報的場景程式（＝那款遊戲）
+      uint64_t hooked_scene_start = 0;  // §REVIEW-1213 M24：記下 PID 當下那個程序的建立時刻
       set_state(state_e::launch_app);
       t0 = steady::now();
       if (stop_requested()) {
@@ -3549,8 +3565,9 @@ namespace vr::orchestrator {
             }
           }
         }
-        if (launch_hook_ran && s.scene_pid != 0) {
+        if (launch_hook_ran && s.scene_pid != 0 && s.scene_pid != hooked_scene_pid) {
           hooked_scene_pid = s.scene_pid;
+          hooked_scene_start = platform::process_start_id(s.scene_pid);  // §REVIEW-1213 M24
         }
         if (watch.on || holding) {
           // 遊戲接上 SteamVR＝SteamVR 的場景程式是這款遊戲（和 Steam 看門狗的 §VR-EXIT-FAST 同一個判斷）
@@ -3622,7 +3639,9 @@ namespace vr::orchestrator {
       // （2026-11-28 實測：場次結束 1 秒內 access violation），Unreal 的當機回報視窗留在主機桌面上，Steam 以為遊戲還在跑、
       // 下一次啟動開不起來。收場前先把它結束（原生 VR 遊戲不動，照舊留著給斷線後接回）。
       if (hooked_scene_pid != 0 && !hold_ready_exit) {  // §VR-HOST-ACTION：ready 的遊戲留給頭盔回來接
-        const bool killed = platform::terminate_pid(hooked_scene_pid);
+        // §REVIEW-1213 M24：原本只拿記下的 PID 去 OpenProcess＋TerminateProcess。遊戲中途結束、PID 被別的程序重用時會殺錯；
+        // 改成核對建立時刻（同 run_direct_session 握 handle 的做法），不是當初那個程序就不動
+        const bool killed = platform::terminate_pid_if_same(hooked_scene_pid, hooked_scene_start);
         BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
       }
 #endif

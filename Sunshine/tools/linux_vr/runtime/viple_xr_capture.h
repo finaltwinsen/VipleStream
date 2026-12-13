@@ -314,7 +314,11 @@ namespace viple_xr {
       VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
       bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
       vkBeginCommandBuffer(cb, &bi);
-      const bool one_src = eyes[0].image == eyes[1].image;
+      // §REVIEW-1213 H16：barrier() 只轉一層。兩眼共用同一張影像但在不同層（xrizer 的 OpenVR 路徑：一個兩層 swapchain，
+      // 第 0 層左眼、第 1 層右眼）時，原本只轉第 0 層，右眼那層留在 COLOR_ATTACHMENT_OPTIMAL 就被 vkCmdCopyImage 讀
+      // （VUID-vkCmdCopyImage-srcImageLayout-00128；tile-based GPU 可能黑畫面或 device lost）。只有「同一張影像、同一層」
+      // （左右並排在一層裡）才只轉一次。
+      const bool one_src = eyes[0].image == eyes[1].image && eyes[0].array_index == eyes[1].array_index;
       // 來源：遊戲（DXVK）交回來時是 COLOR_ATTACHMENT_OPTIMAL（D3D11 binding 由呼叫端查到實際的 layout），用完還原
       barrier(cb, eyes[0].image, eyes[0].array_index, eyes[0].layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, eyes[1].layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

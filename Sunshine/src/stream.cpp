@@ -47,6 +47,7 @@ extern "C" {
 #include "abr_local.h"
 #include "abr_signals.h"
 #include "bcast_guard.h"
+#include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "send_deadline.h"
 #include "relay.h"
@@ -423,7 +424,10 @@ namespace stream {
           ENetBuffer buf;
           buf.data = host->receivedData;
           buf.dataLength = 38;
-          enet_socket_send(host->socket, &host->address, &host->receivedPeerAddress, &buf, 1);
+          // §REVIEW-1213 H27：enet_socket_send 的參數是（socket, 目的位址, 來源位址）。原本把 host 的 bind 位址當目的、
+          // client 位址當來源，ACK 永遠回不到 client（Linux 的 IP_PKTINFO 還可能直接失敗），NAT 打洞實質失效。
+          // 目的用收到 SYN 的對方位址；來源照 protocol.c 的寫法：wildcard bind 時用這包進來的本機位址，否則交給系統。
+          enet_socket_send(host->socket, &host->receivedPeerAddress, host->wildcardBind ? &host->receivedLocalAddress : nullptr, &buf, 1);
 
           if (logsInWindow++ < 5) {
             auto addr_str = platf::from_sockaddr((sockaddr *)&host->receivedPeerAddress.address);
@@ -7015,7 +7019,27 @@ namespace stream {
   }
 
   /**
+   * @brief §F3 登記：session::start 在標成 RUNNING「之前」呼叫，只把閘門放進 registry。
+   *
+   * §REVIEW-1213 H10：原本登記與安裝都在 RUNNING 之後。標成 RUNNING 的那一刻清理端就可以 stop＋join，
+   * join 的 quic_f3_on_session_end 找不到閘門（還沒登記）、把 gate->session 清成 nullptr；之後 start 才登記，
+   * quic_f3_install_locked 對 nullptr 解參考，registry 也留下一個指向已釋放場次的閘門。
+   * 先登記：清理端在 STOPPED 期間只會標記、不會 join（rtsp.cpp 的 clear_action），所以 join 一定看得到閘門。
+   */
+  static void quic_f3_register_gate(session_t &session) {
+    auto &gate = session.quicRecvGate;
+    if (!gate || !config::stream.mpquic_enabled || !quic_server::g_listener) {
+      return;  // 沒開 mpquic：不登記、不註冊，行為與舊版相同
+    }
+    std::lock_guard<std::mutex> lk(quic_f3_mutex);
+    quic_f3_gates.push_back(gate);
+  }
+
+  /**
    * @brief §F3 註冊點 A：session::start 結尾呼叫（session 已 RUNNING）。
+   *
+   * 這時可能已經被 join 收掉：quic_f3_install_locked 先確認閘門還在 registry（join 已撤除就直接返回），
+   * 不會碰到已清空的 gate->session。
    */
   static void quic_f3_on_session_start(session_t &session) {
     auto &gate = session.quicRecvGate;
@@ -7023,7 +7047,6 @@ namespace stream {
       return;  // 沒開 mpquic：不登記、不註冊，行為與舊版相同
     }
     std::lock_guard<std::mutex> lk(quic_f3_mutex);
-    quic_f3_gates.push_back(gate);
     auto qs = quic_server::g_listener->getSession(gate->addr);
     if (qs && quic_f3_install_locked(gate, qs)) {
       quic_f3_log_registered_locked(*gate, "session-start");
@@ -7264,6 +7287,9 @@ namespace stream {
     return hub->send_mv(frame, step, gain, std::string_view {reinterpret_cast<const char *>(data), len});
   }
 
+  // §REVIEW-1213 H9：廣播執行緒與 session::join 之間的閘門（說明在 bcast_session_gate.h）
+  static bcast_gate::registry_t g_bcastGates;
+
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
@@ -7342,6 +7368,11 @@ namespace stream {
       frame_network_latency_logger.first_point_now();
 
       auto session = (session_t *) packet->channel_data;
+      // §REVIEW-1213 H9：第一次碰 session 之前確認這一場還沒被 join；持有到這一包處理完（迴圈本體結束）
+      const auto bcastHold = g_bcastGates.enter(session);
+      if (!bcastHold) {
+        continue;
+      }
 
       // §BCAST-GUARD（2026-12-06）：2D 場次。VR 有自己的刷新波與補包，不動
       if (!session->vr) {
@@ -8332,6 +8363,11 @@ namespace stream {
 
       TUPLE_2D_REF(channel_data, packet_data, *packet);
       auto session = (session_t *) channel_data;
+      // §REVIEW-1213 H9：同影像（第一次碰 session 之前確認這一場還沒被 join）
+      const auto bcastHold = g_bcastGates.enter(session);
+      if (!bcastHold) {
+        continue;
+      }
 
       auto sequenceNumber = session->audio.sequenceNumber;
       auto timestamp = session->audio.timestamp;
@@ -9013,6 +9049,11 @@ namespace stream {
       session.videoThread.join();
       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
       session.audioThread.join();
+      // §REVIEW-1213 H9：影像／音訊執行緒都結束，不會再有這一場的新封包；撤除廣播閘門並等廣播執行緒手上那一包做完。
+      // 之後佇列裡剩下的這一場封包都會被丟掉，不再碰 session_t。等待有上限（整個 join 有 10 秒看門狗）。
+      if (!g_bcastGates.close(&session, 3s)) {
+        BOOST_LOG(warning) << "[VIPLE-BCAST-GATE] a broadcast thread was still sending a packet of this session after 3 s; continuing"sv;
+      }
       // §VR-MULTILINK：影像與音訊執行緒（唯一的送出來源）都結束之後，才停掉各連線的執行緒
       if (session.vrLinks) {
         session.vrLinks->stop();
@@ -9439,6 +9480,8 @@ namespace stream {
 
       // 外地場次的聲音碼率（audio::remote_bitrate）：只看對方位址，編碼器建立之後整場不變
       session.config.audio.flags[audio::config_t::REMOTE_LINK] = peer_address_is_far(session.control.expected_peer_address);
+      // §REVIEW-1213 H9：影像／音訊執行緒（封包來源）建立之前登記廣播閘門
+      g_bcastGates.open(&session);
       session.audioThread = std::thread {audioThread, &session};
       session.videoThread = std::thread {videoThread, &session};
 
@@ -9453,6 +9496,26 @@ namespace stream {
         session.tsRelayRate.begin(tsRelayEntries, session.tsPathUpgradesSeen);
         ts_relay_rate_locked(&session, true);
       }
+      // §REVIEW-1213 H10：標成 RUNNING 之後清理端就能 stop＋join（rtsp.cpp 只在 STOPPED 時「只標記不收」）。
+      // 原本 QUIC 閘門登記與 running_sessions／平台回呼都在 RUNNING 之後：空檔裡被 join 的話，閘門在 join 撤除之後才登記
+      // （install 對已清空的 gate->session 解參考），計數也變成先減後加（另一場還在跑時 streaming_will_stop 被誤呼叫）。
+      // 改成這兩件事都在 RUNNING 之前做完；只有「安裝 QUIC handler」要等 RUNNING（quic_f3_install_locked 的條件），留在後面。
+      // 代價：streaming_will_start（可到幾百毫秒）期間仍是 STOPPED，這段時間的 /cancel、接管只標記，由下面的 superseded／
+      // stopRequested 檢查補停；控制執行緒裡看 RUNNING 的地方（接管、每 60 秒的 alive 行）晚一點生效，沒有安全上的影響。
+#ifdef VIPLE_MPQUIC
+      quic_f3_register_gate(session);
+#endif
+      {
+        // If this is the first session, invoke the platform callbacks
+        std::lock_guard running_lk {running_sessions_mtx};
+        if (++running_sessions == 1) {
+          platf::streaming_will_start();
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+          system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
+#endif
+        }
+      }
+
       // seq_cst：和結尾讀 superseded／stopRequested 配成一組（見 state() 的說明）
       session.state.store(state_e::RUNNING);
       // §STREAM-ID：連線已經在跑才印。broadcast_ref 失敗提前返回的場次不會到這裡，也不會印 end。
@@ -9467,15 +9530,6 @@ namespace stream {
       // recv handler；QUIC 之後才連上的由註冊點 B（quic_f3_on_quic_ready）接手。
       quic_f3_on_session_start(session);
 #endif
-
-      // If this is the first session, invoke the platform callbacks
-      std::lock_guard running_lk {running_sessions_mtx};
-      if (++running_sessions == 1) {
-        platf::streaming_will_start();
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-        system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
-#endif
-      }
 
       // §REVIEW-1111：這條 session 還在 start() 裡的時候，同一個 client 已經又送了 /launch——清理那邊看到「還沒開始」
       // 只能標記、不能停。原本 start() 不看這個標記，照樣跑起來，新的 VR /launch 就一直被「還有 session」擋成 503，

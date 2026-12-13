@@ -144,11 +144,23 @@ namespace viple_xr {
       const char *xdg = getenv("XDG_RUNTIME_DIR");
       sockaddr_un addr {};
       addr.sun_family = AF_UNIX;
-      snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s/%s", xdg ? xdg : "/tmp", kSocketDir, kSocketName);
+      if (xdg && xdg[0]) {
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s/%s", xdg, kSocketDir, kSocketName);
+      } else {
+        // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR 時不用大家共用的 /tmp/viple-vr（別的帳號可以先佔住），改成每個 uid 一個目錄；
+        // server 的 default_capture_socket_path() 是同樣的規則
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "/tmp/%s-%lu/%s", kSocketDir, (unsigned long) getuid(), kSocketName);
+      }
       const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
       if (fd < 0) return l;
       if (connect(fd, (sockaddr *) &addr, sizeof(addr)) != 0) {
         ::close(fd);
+        return l;
+      }
+      // §REVIEW-1213 M9：連上之後核對對方是同一個 uid（同 abstract 那條的 connect_abstract），不是就不送記憶體 fd
+      if (viple_vr_ipc::peer_uid(fd) != getuid()) {
+        ::close(fd);
+        log_line("[VIPLE-XR-CAP] capture.sock 的對方不是同一個帳號，不連");
         return l;
       }
       l.fd = fd;

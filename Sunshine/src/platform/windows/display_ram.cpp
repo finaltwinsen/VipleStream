@@ -7,6 +7,7 @@
 
 // local includes
 #include "display.h"
+#include "display_ram_rotate.h"
 #include "misc.h"
 #include "src/logging.h"
 
@@ -260,8 +261,9 @@ namespace platf::dxgi {
           BOOST_LOG(info) << "Capture format ["sv << dxgi_format_to_string(capture_format) << ']';
 
           D3D11_TEXTURE2D_DESC t {};
-          t.Width = width;
-          t.Height = height;
+          // §REVIEW-1213 H28：DDA 的貼圖是旋轉前的尺寸（同 VRAM 路徑），旋轉在複製進 img 時做
+          t.Width = width_before_rotation;
+          t.Height = height_before_rotation;
           t.MipLevels = 1;
           t.ArraySize = 1;
           t.SampleDesc.Count = 1;
@@ -279,8 +281,9 @@ namespace platf::dxgi {
 
         // It's possible for our display enumeration to race with mode changes and result in
         // mismatched image pool and desktop texture sizes. If this happens, just reinit again.
-        if (desc.Width != width || desc.Height != height) {
-          BOOST_LOG(info) << "Capture size changed ["sv << width << 'x' << height << " -> "sv << desc.Width << 'x' << desc.Height << ']';
+        // §REVIEW-1213 H28：比旋轉前的尺寸。原本比旋轉後的 width/height，直式（90／270 度）螢幕每一幀都對不上 → 永遠 reinit、沒有畫面
+        if (desc.Width != (UINT) width_before_rotation || desc.Height != (UINT) height_before_rotation) {
+          BOOST_LOG(info) << "Capture size changed ["sv << width_before_rotation << 'x' << height_before_rotation << " -> "sv << desc.Width << 'x' << desc.Height << ']';
           return capture_e::reinit;
         }
 
@@ -330,7 +333,13 @@ namespace platf::dxgi {
         return capture_e::error;
       }
 
-      std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
+      if (ram_rotate::needs_rotation(display_rotation)) {
+        // §REVIEW-1213 H28：轉成桌面方向（img 是桌面的 width × height，列寬見 complete_img）；游標座標本來就是桌面座標，
+        // 下面的 blend_cursor 照舊畫在轉好的影像上
+        ram_rotate::copy_rotated_32bpp((const std::uint8_t *) img_info.pData, img_info.RowPitch, width_before_rotation, height_before_rotation, (std::uint8_t *) img->data, (std::size_t) img->row_pitch, display_rotation);
+      } else {
+        std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
+      }
 
       // Unmap the staging texture to allow GPU access again
       device_ctx->Unmap(texture.get(), 0);
@@ -377,8 +386,11 @@ namespace platf::dxgi {
     }
 
     // Reallocate the image buffer if the pitch changes
-    if (!dummy && img->row_pitch != img_info.RowPitch) {
-      img->row_pitch = img_info.RowPitch;
+    // §REVIEW-1213 H28：DDA 旋轉時 img 是旋轉後（桌面）的尺寸，列寬不能沿用擷取貼圖的 RowPitch（那是旋轉前的寬度），
+    // 改成緊密排列的桌面寬度。WGC 的 RAM 路徑不設 ram_rotate_，行為不變。
+    const auto want_pitch = (!dummy && ram_rotate_) ? (UINT) (img->pixel_pitch * width) : img_info.RowPitch;
+    if (!dummy && img->row_pitch != want_pitch) {
+      img->row_pitch = want_pitch;
       delete[] img->data;
       img->data = nullptr;
     }
@@ -409,6 +421,12 @@ namespace platf::dxgi {
   int display_ddup_ram_t::init(const ::video::config_t &config, const std::string &display_name) {
     if (display_base_t::init(config, display_name) || dup.init(this, config)) {
       return -1;
+    }
+    // §REVIEW-1213 H28：旋轉的螢幕在 snapshot 裡轉成桌面方向
+    ram_rotate_ = ram_rotate::needs_rotation(display_rotation);
+    if (ram_rotate_) {
+      BOOST_LOG(info) << "[VIPLE-RAM-ROTATE] display rotation="sv << (int) display_rotation << "; capture "sv << width_before_rotation << 'x' << height_before_rotation
+                      << " -> desktop "sv << width << 'x' << height;
     }
 
     return 0;

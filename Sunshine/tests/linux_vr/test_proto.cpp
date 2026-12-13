@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>  // §REVIEW-1213 M9：getuid
+
 using namespace platf::linux_vr;
 
 static_assert(sizeof(InitMsg) == sizeof(viple_xr::InitMsg), "InitMsg 大小必須跟 runtime 一致");
@@ -169,7 +171,8 @@ TEST(Proto, DefaultSocketFollowsXdg) {
   ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", xdg.c_str(), 1), 0);
   EXPECT_EQ(default_capture_socket_path(), xdg + "/viple-vr/capture.sock");
   ASSERT_EQ(::unsetenv("XDG_RUNTIME_DIR"), 0);
-  EXPECT_EQ(default_capture_socket_path(), "/tmp/viple-vr/capture.sock");
+  // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR 時是每個 uid 一個目錄
+  EXPECT_EQ(default_capture_socket_path(), "/tmp/viple-vr-" + std::to_string((unsigned long) ::getuid()) + "/capture.sock");
   if (had) {
     ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", saved.c_str(), 1), 0);
   }

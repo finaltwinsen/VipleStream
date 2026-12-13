@@ -47,10 +47,24 @@ namespace platf::linux_vr {
       if (path.empty() || path == "/") {
         return true;
       }
-      if (::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST) {
+      if (::mkdir(path.c_str(), 0700) == 0) {
         return true;
       }
-      return false;
+      if (errno != EEXIST) {
+        return false;
+      }
+      // §REVIEW-1213 M9：已存在的目錄原本直接接受。目錄若是別的帳號建的（或別人可寫），對方可以把裡面的 socket 換掉，
+      // 讓 runtime 連到他的 socket、把每幀的記憶體 fd 交出去。只收：真的目錄（不是 symlink）、屬於自己或 root、
+      // 群組與其他人都不能寫。
+      struct stat st {};
+      if (::lstat(path.c_str(), &st) != 0) {
+        return false;
+      }
+      if (!S_ISDIR(st.st_mode) || (st.st_uid != ::geteuid() && st.st_uid != 0) || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        errno = EPERM;
+        return false;
+      }
+      return true;
     }
   }  // namespace
 #endif
@@ -134,8 +148,16 @@ namespace platf::linux_vr {
 
   std::string default_capture_socket_path() {
     const char *xdg = std::getenv("XDG_RUNTIME_DIR");
-    std::string base = (xdg != nullptr && xdg[0] != '\0') ? xdg : "/tmp";
-    return base + "/" + kSocketDir + "/" + kSocketName;
+    if (xdg != nullptr && xdg[0] != '\0') {
+      return std::string(xdg) + "/" + kSocketDir + "/" + kSocketName;
+    }
+#if !defined(_WIN32)
+    // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR（KMS 用的系統服務）時原本是大家共用的 /tmp/viple-vr，別的帳號可以先佔住。
+    // 改成每個 uid 一個目錄（runtime 的 viple_xr_capture_link.h 用同樣的規則），start() 的 mkdir_one 再核對擁有者與權限。
+    return std::string("/tmp/") + kSocketDir + "-" + std::to_string((unsigned long) ::getuid()) + "/" + kSocketName;
+#else
+    return std::string("/tmp/") + kSocketDir + "/" + kSocketName;
+#endif
   }
 
   void SlotBook::reset(uint32_t epoch) {
@@ -610,7 +632,8 @@ namespace platf::linux_vr {
               }
               return;
             }
-            if (from_abstract) {
+            // §REVIEW-1213 M9：路徑式也核對（原本只有 abstract 才核對，路徑式只靠 socket 檔的 0600）
+            {
               // abstract socket 沒有檔案權限：別的帳號也連得到，只收同一個 uid
               pid_t peer_pid = 0;
               const uid_t peer = viple_vr_ipc::peer_uid(client, &peer_pid);

@@ -331,6 +331,24 @@ namespace proc {
     // §REVIEW-1103：running() 每輪都會被串流控制執行緒呼叫，不能被 terminate()（undo 指令、等程式結束）
     // 或 execute()（prep 指令）持鎖擋住好幾秒；拿不到鎖時回傳上一次的結果。
     static std::atomic<int> _running_cache;
+    // §REVIEW-1213 M15：HTTP、tray、串流選單（detached 執行緒）讀「目前的 app」時原本直接讀 _app／_app_id，沒有拿
+    // _state_mutex，與 execute()／terminate()／adopt_app_list() 的寫入競爭（std::string 被同時改寫＝讀到已釋放的緩衝）。
+    // 這些讀取端不能等 _state_mutex（execute／terminate 會持有好幾秒；串流的 join／start 握著 running_sessions_mtx 時
+    // 也會呼叫 get_last_run_app_name，等 _state_mutex 會跟「持 _state_mutex 去收串流」的路徑互鎖）。
+    // 改成寫入端（都持有 _state_mutex）每次改完就複製一份快照，讀取端只拿這把葉子鎖取副本。
+    // 持有 _app_snap_mutex 時不可以再拿任何鎖。static 的理由同 _state_mutex。
+    struct app_snap_t {
+      int app_id = 0;
+      std::string name;
+      std::string source;
+      std::string steam_install_dir;
+      std::string steam_app_id;
+      std::chrono::system_clock::time_point launch_wall {};
+    };
+    static std::mutex _app_snap_mutex;
+    app_snap_t _app_snap;
+    void publish_app_snap_();
+    app_snap_t app_snap_() const;
     int running_locked_();
     std::chrono::steady_clock::time_point _last_activity {};
     static std::atomic<uint64_t> _idle_watchdog_gen;

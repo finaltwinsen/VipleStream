@@ -447,7 +447,9 @@ namespace logging {
       // rotated＝執行中輪替（要在新檔開頭補兩行）；kept＝上一輪的檔留在哪裡
       void open_fresh(bool rotated, kept_e kept = kept_e::none) {
         prepare();
-        file_.open(path_, std::ios::out | std::ios::trunc);
+        // §REVIEW-1213 M25：拿不到寫入鎖（另一個 server 行程正在寫同一個檔）時原本也用 trunc 開檔，把對方這一輪的 log
+        // 清掉（對方的寫入位移不變，檔案前段變成一片 NUL）。這種情況改成接在後面寫，不動對方的內容。
+        file_.open(path_, other_writer_ ? (std::ios::out | std::ios::app) : (std::ios::out | std::ios::trunc));
         written_ = 0;
         // 別的行程也在寫這個檔時不輪替（和原本一樣沒有上限）
         rotate_at_ = other_writer_ ? std::numeric_limits<std::uintmax_t>::max() : options_.max_bytes;

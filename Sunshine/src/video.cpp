@@ -2078,7 +2078,13 @@ namespace video {
         }
 
         while (capture_ctx_queue->peek()) {
-          capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
+          // §REVIEW-1213 M16：peek 與 pop 之間別的執行緒可以 stop() 佇列（end_capture_async），pop 會回空的 optional；
+          // 原本直接解參考＝讀未初始化的 capture_ctx_t。佇列停了就是整條擷取要結束，照上面 running() 的處理收掉。
+          auto next_ctx = capture_ctx_queue->pop();
+          if (!next_ctx) {
+            return false;
+          }
+          capture_ctxs.emplace_back(std::move(*next_ctx));
           // M1b S1-08（§C.5）：新 ctx 的來源與目前 display 不同 → 重建 display（桌面↔VR）
           if (capture_ctxs.back().config.captureSource != disp_source) {
             artificial_reinit = true;
@@ -2188,7 +2194,12 @@ namespace video {
               // client 離開時 capture_ctxs 會是空的，display_config_for 對空 vector 取 front() 是 UB。
               // 先收佇列裡新來的 ctx；還是空的就等下一個 client（佇列停止＝整條擷取結束）。
               while (capture_ctx_queue->peek()) {
-                capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
+                // §REVIEW-1213 M16：同上，peek 之後佇列可能被停掉，pop 回空就結束整條擷取
+                auto queued_ctx = capture_ctx_queue->pop();
+                if (!queued_ctx) {
+                  return;
+                }
+                capture_ctxs.emplace_back(std::move(*queued_ctx));
               }
               if (capture_ctxs.empty()) {
                 auto next_ctx = capture_ctx_queue->pop();

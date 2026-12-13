@@ -161,6 +161,13 @@ namespace vr {
     /// §VR-LAUNCH-HOOK：結束一個程序（場次收場時關掉被注入的遊戲）。pid 0、開不了或結束失敗回 false。Linux／macOS 恆回 false。
     bool terminate_pid(uint32_t pid);
 
+    /// §REVIEW-1213 M24：程序的建立時刻（不透明的值，只拿來比對是不是同一個程序）。pid 0、開不了回 0。Linux／macOS 恆回 0。
+    uint64_t process_start_id(uint32_t pid);
+
+    /// §REVIEW-1213 M24：只在 pid 的建立時刻仍是 start_id（記下 PID 時的那個程序）時才結束；PID 已被別的程序重用、
+    /// 或 start_id 是 0（當初就沒拿到）都不動。Linux／macOS 恆回 false。
+    bool terminate_pid_if_same(uint32_t pid, uint64_t start_id);
+
     /// §VR-LAUNCH-HOOK：主控台使用者的工作階段裡有沒有這個檔名的程序（不分大小寫）。Linux／macOS 恆回 false。
     bool process_running(const std::string &exe_name);
 

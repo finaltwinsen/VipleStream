@@ -330,6 +330,7 @@ namespace platf::dxgi {
 
     D3D11_MAPPED_SUBRESOURCE img_info;
     texture2d_t texture;
+    bool ram_rotate_ = false;  ///< §REVIEW-1213 H28：DDA 的 RAM 路徑要把擷取貼圖轉成桌面方向（WGC 不設）
   };
 
   /**

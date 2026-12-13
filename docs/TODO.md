@@ -133,6 +133,12 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 審查修正批次 B（§REVIEW-1213：host 場次與平台）** — 收場後廣播執行緒仍用場次（閘門＋等放手 3 秒）、start() 先 RUNNING 才登記
+  QUIC 閘門與計數、SYSTEM 對使用者路徑的存在檢查改在 as_user 內並拒 reparse point、Linux 虛擬手把 -1 索引、雙卡 layer 舊路徑 VK_TIMEOUT、
+  同影像兩層 layout、PyroWave 快取 incarnation、hole punch ACK 位址、RAM 擷取旋轉、擷取 socket 權限、driver 卸載 UAF、proc_t 鎖、
+  guard 讀不到原檔不切換、收場不殺開場前就在跑的遊戲、logging 不清掉別人的 log。host 5 場開場即結束＋179 秒長場次正常。
+  沒驗：Linux 實機串流（M9／M23／M24／H13／H15／H16 只有容器建置與 195 項單元測試）、旋轉螢幕、GPU B 逾時、driver 卸載。
+  H15 只修 OUT=local 以外的舊路徑；廣播閘門用位址識別有理論上的 ABA。
 - **12-13 審查修正批次 E（§REVIEW-1213：renderer 與腳本）** — plvk 在 swapchain 鎖內 colorspace_hint（Linux 推測每場第一幀自鎖，
   依 libplacebo 原始碼，出貨版本未查證）；DirectML 首幀 Reset 前等 fence；vkfruc 雙張 acquire 失敗改重建 renderer；RIFE triple 兩張都用
   2/3 的 timestep；DRM 不每幀帶 ALLOW_MODESET；AV1 重建 session params 前等 fence；DRM overlay 重複釋放；macOS HDR／麥克風（未編譯）；

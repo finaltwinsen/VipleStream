@@ -167,6 +167,14 @@ namespace vr::platform {
     return false;
   }
 
+  uint64_t process_start_id(uint32_t) {
+    return 0;
+  }
+
+  bool terminate_pid_if_same(uint32_t, uint64_t) {
+    return false;
+  }
+
   bool process_running(const std::string &) {
     return false;
   }

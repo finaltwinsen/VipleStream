@@ -91,6 +91,25 @@ namespace proc {
   std::recursive_mutex proc_t::_state_mutex;  // §REVIEW-1103
   std::mutex proc_t::_apps_mutex;  // §APPS-LOCK
   std::atomic<int> proc_t::_running_cache {0};  // §REVIEW-1103
+  std::mutex proc_t::_app_snap_mutex;  // §REVIEW-1213 M15
+
+  // §REVIEW-1213 M15：呼叫端持有 _state_mutex（或在建構、整個換掉之後）。只複製，持有快照鎖時不拿別的鎖。
+  void proc_t::publish_app_snap_() {
+    app_snap_t s;
+    s.app_id = _app_id;
+    s.name = _app.name;
+    s.source = _app.source;
+    s.steam_install_dir = _app.steam_install_dir;
+    s.steam_app_id = _app.steam_app_id;
+    s.launch_wall = _app_launch_wall;
+    std::lock_guard lk(_app_snap_mutex);
+    _app_snap = std::move(s);
+  }
+
+  proc_t::app_snap_t proc_t::app_snap_() const {
+    std::lock_guard lk(_app_snap_mutex);
+    return _app_snap;
+  }
   std::atomic<uint64_t> proc_t::_idle_watchdog_gen {0};
 
   class deinit_t: public platf::deinit_t {
@@ -686,6 +705,7 @@ namespace proc {
 
     _app_id = app_id;
     _app = selected_app;
+    publish_app_snap_();  // §REVIEW-1213 M15
     // VipleStream 2.0 §VR M1b V5（§D.12）：pcvr 不跑 cmd、prep_cmd（含全域，避免切顯示器解析度）、detached，
     // 也不啟 Steam 遊戲 watchdog；SteamVR 與 VR 遊戲由 nvhttp 在 execute 成功後交給 vr_orchestrator 啟動
     _vr_pcvr = launch_session && launch_session->vr && launch_session->vr->pcvr;
@@ -892,6 +912,7 @@ namespace proc {
 
     _app_launch_time = std::chrono::steady_clock::now();
     _app_launch_wall = std::chrono::system_clock::now();
+    publish_app_snap_();  // §REVIEW-1213 M15
 
 #ifdef _WIN32
     // VipleStream H Phase 2.4: kick off the Steam game-exit watchdog
@@ -1043,6 +1064,7 @@ namespace proc {
     }
 
     _app_id = -1;
+    publish_app_snap_();  // §REVIEW-1213 M15（_app 留著：tray 的「暫停」仍顯示上一個 app 名稱）
     // VipleStream §M.1 — clear ownership so /launch /resume /cancel see
     // no current owner.  §M.1.f.2: stop the idle watchdog too.
     {
@@ -1094,10 +1116,11 @@ namespace proc {
 
   std::function<std::vector<uint32_t>()> proc_t::steam_game_pid_lister() {
 #ifdef _WIN32
-    if (_app_id <= 0 || _app.source != "steam" || _app.steam_install_dir.empty()) {
+    const auto snap = app_snap_();  // §REVIEW-1213 M15：取副本，不直接讀 _app
+    if (snap.app_id <= 0 || snap.source != "steam" || snap.steam_install_dir.empty()) {
       return {};
     }
-    const std::wstring dir = utf_utils::from_utf8(_app.steam_install_dir);
+    const std::wstring dir = utf_utils::from_utf8(snap.steam_install_dir);
     // 和 quit_steam_game 同樣的防呆：只認 ...\steamapps\common\<遊戲>，不碰 Steam 本體與 SteamVR
     std::wstring lower = dir;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
@@ -1123,10 +1146,11 @@ namespace proc {
 
   void proc_t::quit_steam_game() {
 #ifdef _WIN32
-    if (_app_id <= 0 || _app.source != "steam" || _app.steam_install_dir.empty()) {
+    const auto snap = app_snap_();  // §REVIEW-1213 M15：取副本，不直接讀 _app（串流選單在 detached 執行緒呼叫）
+    if (snap.app_id <= 0 || snap.source != "steam" || snap.steam_install_dir.empty()) {
       return;
     }
-    const std::wstring dir = utf_utils::from_utf8(_app.steam_install_dir);
+    const std::wstring dir = utf_utils::from_utf8(snap.steam_install_dir);
     // 防呆：只動 ...\steamapps\common\<遊戲> 底下（絕不碰 Steam 本體或 SteamVR）
     std::wstring lower = dir;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
@@ -1139,12 +1163,12 @@ namespace proc {
     }
     if (game_part.empty() ||
         lower.find(L"\\steamapps\\common\\steamvr") != std::wstring::npos) {
-      BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] refusing unexpected install dir: "sv << _app.steam_install_dir;
+      BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] refusing unexpected install dir: "sv << snap.steam_install_dir;
       return;
     }
-    const std::string name = _app.name;
+    const std::string name = snap.name;
     const auto env = _env;
-    const uint32_t steam_id = parse_steam_app_id(_app.steam_app_id);
+    const uint32_t steam_id = parse_steam_app_id(snap.steam_app_id);
     const auto quit_at = std::chrono::steady_clock::now();
     // §STEAM-QUIT-EARLY：啟動要求剛送出、遊戲的行程還沒出現時（Steam 要先檢查更新、同步存檔，幾秒後才有行程），
     // 下面找不到行程不代表已經關了——不處理的話遊戲幾秒後照樣開起來、留在主機上，「正在關閉」的紀錄也已經結清。
@@ -1312,13 +1336,14 @@ namespace proc {
     // Steam-source apps are auto-imported from the Steam library and run via
     // the steam://rungameid/<id> URL handler.  See process.cpp ~line 1041 in
     // refresh() where ctx.source is tagged.
-    return _app.source == "steam";
+    return app_snap_().source == "steam";  // §REVIEW-1213 M15
   }
 
   int64_t proc_t::running_started_unix_s() const {
-    if (_app_id <= 0) return 0;
+    const auto snap = app_snap_();  // §REVIEW-1213 M15
+    if (snap.app_id <= 0) return 0;
     using namespace std::chrono;
-    return duration_cast<seconds>(_app_launch_wall.time_since_epoch()).count();
+    return duration_cast<seconds>(snap.launch_wall.time_since_epoch()).count();
   }
 
   void proc_t::detach() {
@@ -1361,6 +1386,7 @@ namespace proc {
 
     _app_id = -1;
     _app = {};
+    publish_app_snap_();  // §REVIEW-1213 M15
     // Re-seat the iterators on the empty _app to avoid leaving a dangling
     // _app_prep_begin pointing into the previous _app.prep_cmds storage.
     _app_prep_begin = std::begin(_app.prep_cmds);
@@ -1582,6 +1608,7 @@ namespace proc {
     }
     std::lock_guard<std::mutex> apps_lk(_apps_mutex);  // §APPS-LOCK：整個換掉時 _apps 也跟著換
     *this = std::move(fresh);
+    publish_app_snap_();  // §REVIEW-1213 M15：快照跟著換（_app_snap_mutex 是葉子鎖，持有 _apps_mutex 時拿也不會反向）
   }
 
   std::vector<ctx_t> proc_t::get_apps() const {
@@ -1611,7 +1638,7 @@ namespace proc {
   }
 
   std::string proc_t::get_last_run_app_name() {
-    return _app.name;
+    return app_snap_().name;  // §REVIEW-1213 M15
   }
 
   proc_t::~proc_t() {

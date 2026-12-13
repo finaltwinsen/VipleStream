@@ -49,10 +49,21 @@ namespace platf::linux_vr {
         o.link = fs::read_symlink(p, ec).string();
         return o;
       }
-      o.kind = "file";
+      // §REVIEW-1213 M23：原本不看開檔成功與否。檔案在但讀不到（例：以前用 sudo 跑過、留下 root:root 0600）時內容是空字串、
+      // kind 仍是 file：標記檔記成「原本是空檔」，收場還原時把使用者的設定截成 0 位元組（還回報 restored）；
+      // 下一場又因為 0 位元組被當成殘留刪掉。讀不到就標成 unreadable，guard_switch 直接失敗、什麼都不改。
       std::ifstream in(p, std::ios::binary);
+      if (!in) {
+        o.kind = "unreadable";
+        return o;
+      }
       std::ostringstream ss;
       ss << in.rdbuf();
+      if (in.bad()) {
+        o.kind = "unreadable";
+        return o;
+      }
+      o.kind = "file";
       o.content = ss.str();
       return o;
     }
@@ -201,7 +212,24 @@ namespace platf::linux_vr {
         return true;
       }
       if (exact_filename && p.filename() == exact_filename) {
-        return true;
+        // §REVIEW-1213 M23：原本只要檔名相同（任何目錄下的 libviple_openxr.so）就算殘留，使用者自己建的同名 runtime 會被
+        // 當成殘留、收場時整個 json 被刪掉。只認兩種：我們的部署目錄形狀（…/viplestream/vr/…，data_home 換過的舊部署），
+        // 或指到的檔已經不在（舊版、AppImage 的暫時掛載點）。
+        bool deploy_layout = false;
+        std::string prev;
+        for (const auto &part : p.parent_path()) {
+          if (prev == "viplestream" && part == "vr") {
+            deploy_layout = true;
+            break;
+          }
+          prev = part.string();
+        }
+        if (deploy_layout) {
+          return true;
+        }
+        std::error_code ec;
+        const bool present = fs::exists(p, ec);
+        return !ec && !present;
       }
       return false;
     }
@@ -305,10 +333,14 @@ namespace platf::linux_vr {
         }
         r.action = ec ? "failed" : "relinked";
         r.detail = ec ? ec.message() : e.value("link", std::string());
-      } else {
-        const bool ok = write_atomic(r.path, e.value("content", std::string()), &err);
+      } else if (kind == "file" && e.contains("content") && e["content"].is_string()) {
+        const bool ok = write_atomic(r.path, e["content"].get<std::string>(), &err);
         r.action = ok ? "restored" : "failed";
         r.detail = err;
+      } else {
+        // §REVIEW-1213 M23：標記檔裡沒有原內容（或種類不認得）時不要寫空字串蓋掉，留著並記下來
+        r.action = "failed";
+        r.detail = "marker entry has no original content (orig=" + kind + "); leaving the file";
       }
       return r;
     }
@@ -483,8 +515,12 @@ namespace platf::linux_vr {
     const fs::path vr = guard_openvr_path(paths);
     plan_t vp {vr, snapshot(vr), {}};
     std::string base;
-    if (vp.orig.kind != "absent") {
-      read_all(vr, &base);  // 符號連結就讀它指的檔（Steam 的安裝有時把整個 openvr 目錄連到別處）
+    // 符號連結就讀它指的檔（Steam 的安裝有時把整個 openvr 目錄連到別處）
+    // §REVIEW-1213 M23：一般檔讀不到就不切換（原本忽略回傳值，用空內容重建 openvrpaths.vrpath）。
+    // 符號連結指到不存在的檔照舊（當成空的重建，收場時重新連回去）。
+    if (vp.orig.kind != "absent" && !read_all(vr, &base) && vp.orig.kind == "file") {
+      res.error = "cannot read " + vr.string() + "; not switching";
+      return res;
     }
     if (vp.orig.kind == "file") {
       json vj = json::parse(vp.orig.content, nullptr, false);
@@ -570,6 +606,15 @@ namespace platf::linux_vr {
         } else {
           plans.push_back({ls, std::move(lo), desired});
         }
+      }
+    }
+
+    // §REVIEW-1213 M23：任何一個原檔讀不到就整個不切換（不寫標記檔、不改任何檔）
+    for (const plan_t &p : plans) {
+      if (p.orig.kind == "unreadable") {
+        res.error = "cannot read " + p.path.string() + "; not switching";
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << res.error;
+        return res;
       }
     }
 

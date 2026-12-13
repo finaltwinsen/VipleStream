@@ -223,6 +223,22 @@ namespace platf::gamepad {
     }
   }
 
+  namespace {
+    /// §REVIEW-1213 H13：update／touch／motion／battery 原本直接 raw->gamepads[nr]，沒有範圍檢查（free() 有、Windows 後端也有）。
+    /// input.cpp 的延遲 Back 鍵任務在手把離線後會用 id=-1 呼叫 update → 讀 vector 之前的記憶體、解參考垃圾指標，server 當機。
+    /// 範圍外或已釋放一律回空。
+    std::shared_ptr<joypad_state> pad_at(input_raw_t *raw, int nr) {
+      if (!raw || nr < 0 || static_cast<std::size_t>(nr) >= raw->gamepads.size()) {
+        return nullptr;
+      }
+      auto pad = raw->gamepads[nr];
+      if (!pad || !pad->joypad) {
+        return nullptr;
+      }
+      return pad;
+    }
+  }  // namespace
+
   void free(input_raw_t *raw, int nr) {
     // 先歸零再拆。解構只會停 rumble／LED 執行緒並關掉 uinput／uhid，不會補送放開。
     // §REVIEW-1207：範圍或空位檢查不過就整個不做（原本只跳過 release_state，下面照樣對空指標解參考）
@@ -235,7 +251,7 @@ namespace platf::gamepad {
   }
 
   void update(input_raw_t *raw, int nr, const gamepad_state_t &gamepad_state) {
-    auto gamepad = raw->gamepads[nr];
+    auto gamepad = pad_at(raw, nr);  // §REVIEW-1213 H13
     if (!gamepad) {
       return;
     }
@@ -250,7 +266,7 @@ namespace platf::gamepad {
   }
 
   void touch(input_raw_t *raw, const gamepad_touch_t &touch) {
-    auto gamepad = raw->gamepads[touch.id.globalIndex];
+    auto gamepad = pad_at(raw, touch.id.globalIndex);  // §REVIEW-1213 H13
     if (!gamepad) {
       return;
     }
@@ -283,7 +299,7 @@ namespace platf::gamepad {
   }
 
   void motion(input_raw_t *raw, const gamepad_motion_t &motion) {
-    auto gamepad = raw->gamepads[motion.id.globalIndex];
+    auto gamepad = pad_at(raw, motion.id.globalIndex);  // §REVIEW-1213 H13
     if (!gamepad) {
       return;
     }
@@ -301,7 +317,7 @@ namespace platf::gamepad {
   }
 
   void battery(input_raw_t *raw, const gamepad_battery_t &battery) {
-    auto gamepad = raw->gamepads[battery.id.globalIndex];
+    auto gamepad = pad_at(raw, battery.id.globalIndex);  // §REVIEW-1213 H13
     if (!gamepad) {
       return;
     }

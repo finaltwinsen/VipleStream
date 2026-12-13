@@ -546,7 +546,8 @@ int main(int argc, char **argv) {
   nvenc_load();
 
   const char *xdg = getenv("XDG_RUNTIME_DIR");
-  std::string dir = std::string(xdg ? xdg : "/tmp") + "/" + kSocketDir;
+  // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR 時用每個 uid 一個目錄（與 server、runtime 相同的規則）
+  std::string dir = (xdg && xdg[0]) ? std::string(xdg) + "/" + kSocketDir : std::string("/tmp/") + kSocketDir + "-" + std::to_string((unsigned long) getuid());
   mkdir(dir.c_str(), 0700);
   sockaddr_un addr {};
   addr.sun_family = AF_UNIX;

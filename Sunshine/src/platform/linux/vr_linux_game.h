@@ -50,6 +50,19 @@ namespace platf::linux_vr {
   /// 給 log：「comm(pid) comm(pid) …」，最多 max 筆
   std::string describe_procs(const std::vector<game_proc_t> &procs, size_t max = 8);
 
+  /// §REVIEW-1213 M24：收場要不要結束這款遊戲。開場前就在跑的行程（before，PRECHECK 掃到的）還有任何一個活著＝那是使用者
+  /// 自己開的那一份（guard 切換之前就啟動、不會載入我們的 runtime），不替使用者關掉；開場前沒有、或它們都已經不在了才結束。
+  inline bool should_stop_game_at_end(const std::vector<game_proc_t> &before, const std::vector<game_proc_t> &now) {
+    for (const auto &b : before) {
+      for (const auto &n : now) {
+        if (n.pid == b.pid) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   /// 第一輪送 SIGTERM 的對象：非外殼的行程；全部都是外殼時（遊戲本體已經沒了）就是全部
   std::vector<pid_t> first_round_targets(const std::vector<game_proc_t> &procs);
 

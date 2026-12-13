@@ -78,6 +78,7 @@ namespace pyrowave {
       VkFormat vk_format = VK_FORMAT_UNDEFINED;
       uint32_t width = 0;
       uint32_t height = 0;
+      uint64_t incarnation = 0;  ///< §REVIEW-1213 H21：匯入時那張 img 的 incarnation（§ENC-FENCE-ABA）
       std::weak_ptr<const platf::img_t> img_weak;
 
       void reset() {
@@ -95,6 +96,7 @@ namespace pyrowave {
         vk_format = VK_FORMAT_UNDEFINED;
         width = 0;
         height = 0;
+        incarnation = 0;
         img_weak.reset();
       }
 
@@ -259,10 +261,23 @@ namespace pyrowave {
       }
 
       auto &entry = d3d_cache[d3d_img.id];
+      // §REVIEW-1213 H21：只比貼圖位址與兩個 handle 不夠。complete_img() 重建時先關舊 handle 再建新的，D3D11 常把同一個
+      // 位址、Windows 也常把同一個 handle 槽配回來（§ENC-FENCE-ABA，NVENC 那份快取 11-30 修過）：三個值都沒變，這裡就沿用
+      // 舊貼圖的 import 與舊 fence 的 semaphore，fence_value 又從 0 重數 → 先看到舊畫面、之後 GPU 佇列等不到值整場凍結。
+      // 一併比 incarnation（重建就加 1）、尺寸與格式。
+      const uint64_t incarnation = d3d_img.incarnation.load(std::memory_order_acquire);
       if (!entry.image ||
           entry.capture_texture_p != d3d_img.capture_texture.get() ||
           entry.orig_tex_handle != d3d_img.encoder_texture_handle ||
-          entry.orig_fence_handle != d3d_img.fence_shared_handle) {
+          entry.orig_fence_handle != d3d_img.fence_shared_handle ||
+          entry.incarnation != incarnation ||
+          entry.vk_format != vk_fmt ||
+          entry.width != (uint32_t) d3d_img.width ||
+          entry.height != (uint32_t) d3d_img.height) {
+        if (entry.image && entry.incarnation != incarnation) {
+          BOOST_LOG(info) << "[VIPLE-PYROWAVE] img=" << d3d_img.id << " rebuilt (incarnation " << entry.incarnation << " -> " << incarnation
+                          << "); re-importing texture and fence";
+        }
         entry.reset();
 
         HANDLE dup_tex = nullptr;
@@ -339,6 +354,7 @@ namespace pyrowave {
         entry.vk_format = vk_fmt;
         entry.width = (uint32_t) d3d_img.width;
         entry.height = (uint32_t) d3d_img.height;
+        entry.incarnation = incarnation;
         entry.img_weak = d3d_img.weak_from_this();
       }
 

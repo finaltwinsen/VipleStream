@@ -489,6 +489,47 @@ namespace vr {
         return GetDriveTypeW(root) != DRIVE_REMOTE;
       }
 
+      /// §REVIEW-1213 H5：使用者可控路徑上的「這個檔案在不在」。原本直接以 SYSTEM 做 fs::is_regular_file／fs::exists，
+      /// is_local_drive_path 只看字串：一般使用者在自己的目錄放一個 junction／symlink 指向 \\host\share，字串仍是 `C:\...`，
+      /// 核心解析之後就由 SYSTEM 對外發 SMB 驗證（機器帳號 NetNTLM 外洩、可被 relay）。
+      /// 改成：字串先過本機磁碟白名單；以主控台使用者身分開 handle（沒有使用者就當不存在，不以 SYSTEM 碰）；
+      /// 最後一段是 reparse point、或最終路徑和要求的不同（中間某一層是 junction／symlink）都拒絕；目錄不算。
+      bool user_regular_file(const fs::path &p) {
+        const auto s = p.wstring();
+        if (!is_local_drive_path(s) || s.find(L"..") != std::wstring::npos) {
+          return false;
+        }
+        bool ok = false;
+        const char *why = nullptr;
+        as_user([&]() {
+          handle_t h {CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+          if (!h) {
+            return;
+          }
+          if (is_reparse(h.h)) {
+            why = "reparse point";
+            return;
+          }
+          if (!same_path(final_path(h.h), p)) {
+            why = "path resolves elsewhere";
+            return;
+          }
+          FILE_BASIC_INFO bi {};
+          if (!GetFileInformationByHandleEx(h.h, FileBasicInfo, &bi, sizeof(bi)) || (bi.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            return;
+          }
+          ok = true;
+        },
+                false);
+        if (why) {
+          static std::atomic<int> logged {0};
+          if (logged.fetch_add(1) < 3) {
+            BOOST_LOG(warning) << "[VIPLE-VR-ORCH] ignoring " << tail(p) << ": " << why;
+          }
+        }
+        return ok;
+      }
+
       std::optional<openvrpaths_t> read_openvrpaths() {
         const auto base = user_local_appdata();
         if (!base) {
@@ -699,7 +740,10 @@ namespace vr {
               for (const auto &[k, v] : lf->as_map()) {
                 if (v.is_map()) {
                   const auto path = v.leaf_or("path");
-                  if (!path.empty()) {
+                  // §REVIEW-1213 H5：libraryfolders.vdf 是使用者可寫的，裡面的路徑同樣只收本機磁碟、不含 ..
+                  // （沒有主控台使用者時 read_user_file 會以 SYSTEM 讀，UNC 路徑就是 SYSTEM 對外連 SMB）
+                  const fs::path lp_check {utf_utils::from_utf8(path)};
+                  if (!path.empty() && is_local_drive_path(lp_check.wstring()) && lp_check.wstring().find(L"..") == std::wstring::npos) {
                     const fs::path lp {utf_utils::from_utf8(path)};
                     if (std::none_of(libs.begin(), libs.end(), [&](const fs::path &x) {
                           return same_path(x, lp);
@@ -728,8 +772,7 @@ namespace vr {
           }
           f.runtime = lib / L"steamapps" / L"common" / utf_utils::from_utf8(installdir);
           f.buildid = st->leaf_or("buildid");
-          std::error_code ec;
-          f.installed = (flags & 4u) && fs::is_regular_file(f.runtime / L"bin" / L"win64" / L"vrserver.exe", ec);
+          f.installed = (flags & 4u) && user_regular_file(f.runtime / L"bin" / L"win64" / L"vrserver.exe");  // §REVIEW-1213 H5
           break;
         }
         // openvrpaths runtime[0] 交叉比對：不一致時以 openvrpaths 為準（兩個都記 log）
@@ -741,8 +784,8 @@ namespace vr {
           // openvrpaths 又在使用者可寫的 %LocalAppData% → SYSTEM 身分會對外發 SMB 驗證。改成白名單：只收「磁碟代號:\」
           // 開頭的本機路徑（`\\?\`、`\\.\` 裝置路徑也一併排除），而且該磁碟不能是網路磁碟。
           if (is_local_drive_path(rts) && rt.is_absolute() && rts.find(L"..") == std::wstring::npos) {
-            std::error_code ec;
-            if (fs::is_regular_file(rt / L"bin" / L"win64" / L"vrserver.exe", ec) && !same_path(rt, f.runtime)) {
+            // §REVIEW-1213 H5：以使用者身分、拒絕 reparse point 檢查（字串白名單擋不住 junction）
+            if (user_regular_file(rt / L"bin" / L"win64" / L"vrserver.exe") && !same_path(rt, f.runtime)) {
               BOOST_LOG(info) << "[VIPLE-VR-ORCH] steamvr runtime differs: appmanifest=" << tail(f.runtime) << " openvrpaths=" << tail(rt) << " (using openvrpaths)";
               f.runtime = rt;
               f.installed = true;
@@ -1206,8 +1249,8 @@ namespace vr {
       if (!e.steamvr_runtime.empty()) {
         const fs::path bin = fs::path {utf_utils::from_utf8(e.steamvr_runtime)} / L"bin" / L"win64";
         const fs::path exe = bin / L"vrstartup.exe";
-        std::error_code fec;
-        if (fs::exists(exe, fec)) {
+        // §REVIEW-1213 H5：runtime 路徑可能來自 openvrpaths（使用者可寫），不以 SYSTEM 直接 stat
+        if (user_regular_file(exe)) {
           const std::string cmd = std::format("\"{}\"", utf_utils::to_utf8(exe.wstring()));
           boost::filesystem::path wd {bin.wstring()};
           std::error_code ec;
@@ -1299,6 +1342,45 @@ namespace vr {
         WaitForSingleObject(h, 3000);
       }
       CloseHandle(h);
+      return ok;
+    }
+
+    uint64_t process_start_id(uint32_t pid) {
+      if (pid == 0) {
+        return 0;
+      }
+      handle_t h {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+      if (!h) {
+        return 0;
+      }
+      FILETIME created {}, exited {}, kernel {}, user {};
+      if (!GetProcessTimes(h.h, &created, &exited, &kernel, &user)) {
+        return 0;
+      }
+      return (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    }
+
+    bool terminate_pid_if_same(uint32_t pid, uint64_t start_id) {
+      if (pid == 0 || start_id == 0) {
+        return false;
+      }
+      // 先握住 handle 再核對建立時刻：核對之後 PID 不會再被重用（handle 讓程序物件留著）
+      handle_t h {OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+      if (!h) {
+        return false;
+      }
+      FILETIME created {}, exited {}, kernel {}, user {};
+      if (!GetProcessTimes(h.h, &created, &exited, &kernel, &user) || ((uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime) != start_id) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] pid=" << pid << " is no longer the process we recorded; not terminating it";
+        return false;
+      }
+      if (WaitForSingleObject(h.h, 0) == WAIT_OBJECT_0) {
+        return false;  // 已經結束
+      }
+      const bool ok = TerminateProcess(h.h, 0) != 0;
+      if (ok) {
+        WaitForSingleObject(h.h, 3000);
+      }
       return ok;
     }
 

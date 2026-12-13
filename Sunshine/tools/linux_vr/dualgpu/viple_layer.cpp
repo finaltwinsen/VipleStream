@@ -5444,10 +5444,34 @@ namespace {
     auto *fit = fence ? &g.fences[K(fence)] : nullptr;
     add_cpu(now_ns() - t0);
 
+    // §REVIEW-1213 H15：GPU B 等不到（逾時、lost）或送不出去時，原本把 VK_TIMEOUT／錯誤碼直接回給應用程式：
+    // VK_TIMEOUT 不是 vkQueueSubmit 可以回的值，而且這一筆沒送給 A、應用程式的 fence 永遠不響（等它的執行緒卡死）。
+    // 改成：記一筆、這個裝置停用分眼（之後全部只走 A），這一批改送 A（A 上有完整的應用程式 CB）。
+    // 還在 B 上跑的那一批（fly）不碰：它的 fence、影子槽、host 鏡像都留著，之後的等待照舊處理。
+    auto b_fail_to_a = [&](const char *where, VkResult why) {
+      static int n_log = 0;
+      if (n_log++ < 8) logfmt("[VIPLE-DUAL-BFAIL] %s：GPU B 回 %d，這批改送 GPU A、停用分眼", where, (int) why);
+      g.split_off = true;
+      if (route == 1 && shadow_cb && shadow) {
+        // 這批的影子 CB 沒送出去：槽放回可重用（只動錄製中／已封存的，3／4 是別批的）
+        for (int i = 0; i < shadow_cb->ring_n; i++)
+          if (shadow_cb->ring[i] == shadow && (shadow_cb->ring_st[i] == 1 || shadow_cb->ring_st[i] == 2)) shadow_cb->ring_st[i] = 0;
+        if (shadow_cb->b == shadow) {
+          shadow_cb->b = VK_NULL_HANDLE;
+          shadow_cb->cur = -1;
+        }
+        if (tick) note_cap_drop(tick);
+      }
+      route = 0;
+      defer = false;
+    };
+
     if (route == 1) {
       // 先等上一批右眼結束，再把這批的 host 鏡像寫進 B。CB 要到下一幀左眼才執行，讀到的是這份快照。
       VkResult wr = wait_fly_unlocked(lk, &g.copy_wait_ms);
-      if (wr != VK_SUCCESS) return wr;
+      if (wr != VK_SUCCESS) b_fail_to_a("右眼等上一批", wr);
+    }
+    if (route == 1) {
       uint64_t tc = now_ns();
       copy_all_host();
       add_cpu(now_ns() - tc);
@@ -5470,9 +5494,11 @@ namespace {
         if (g.park.valid) {
           // 不該發生：上一批右眼還沒被左眼帶走。先送出去，避免覆蓋。
           VkResult lr = launch_parked_unlocked(lk, nullptr);
-          if (lr != VK_SUCCESS) return lr;
-          wr = wait_fly_unlocked(lk, &g.copy_wait_ms);
-          if (wr != VK_SUCCESS) return wr;
+          VkResult wr = lr == VK_SUCCESS ? wait_fly_unlocked(lk, &g.copy_wait_ms) : lr;
+          if (wr != VK_SUCCESS) {
+            b_fail_to_a(lr != VK_SUCCESS ? "送出停著的右眼" : "等停著的右眼", wr);  // §REVIEW-1213 H15
+            goto submit_a;
+          }
           copy_all_host();
         }
         g.park.valid = true;
@@ -5518,7 +5544,10 @@ namespace {
             if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
         if (slot >= 0) shadow_cb->ring_st[slot] = 3;
         VkResult lr = launch_parked_unlocked(lk, nullptr);
-        if (lr != VK_SUCCESS) return lr;
+        if (lr != VK_SUCCESS) {
+          b_fail_to_a("右眼立刻送 B", lr);  // §REVIEW-1213 H15（launch_parked 失敗時已把槽放回 0）
+          goto submit_a;
+        }
         g.pair_open = false;  // 沒有跟左眼重疊，不把這段算進關鍵路徑
       }
       if (fit) {
@@ -5533,19 +5562,24 @@ namespace {
       return VK_SUCCESS;
     }
 
+  submit_a:
     // 左眼或兩邊：若有停著的右眼，跟這次左眼接連送出。
     uint64_t t_b = 0;
     bool launched = false;
     if (g.park.valid && (route == 0 || route == 2)) {
       if (!g.fly.valid) {
         VkResult lr = launch_parked_unlocked(lk, &t_b);
-        if (lr != VK_SUCCESS) return lr;
+        // §REVIEW-1213 H15：停著的右眼送不出去（launch_parked 已經把它清掉）不影響這一筆左眼，照常送 A
+        if (lr != VK_SUCCESS) b_fail_to_a("左眼帶停著的右眼", lr);
         launched = g.fly.valid;
       }
     }
     if (route == 2) {
       VkResult wr = wait_fly_unlocked(lk, nullptr);
-      if (wr != VK_SUCCESS) return wr;
+      // §REVIEW-1213 H15：B 還沒做完就不寫鏡像、不送 B 的影子，只送 A
+      if (wr != VK_SUCCESS) b_fail_to_a("兩眼等上一批", wr);
+    }
+    if (route == 2) {
       copy_all_host();
       if (shadow && qb && shadow_cb) {
         int slot = -1;
@@ -5568,8 +5602,8 @@ namespace {
               if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
           if (slot >= 0) shadow_cb->ring_st[slot] = 3;
           VkResult lr = launch_parked_unlocked(lk, nullptr);
-          if (lr != VK_SUCCESS) return lr;
-          g.pair_open = false;
+          if (lr != VK_SUCCESS) b_fail_to_a("兩眼送 B 的影子", lr);  // §REVIEW-1213 H15：A 照送
+          else g.pair_open = false;
         }
       }
     }
@@ -5678,6 +5712,19 @@ namespace {
     {
       std::unique_lock lk(g.mu);
       VkResult wr = wait_fly_unlocked(lk, &g.join_ms);
+      // §REVIEW-1213 H15：要等的正好是還停著（還沒送上 B）的那一批右眼時，原本只等上一批就送空提交讓應用程式的 fence 響，
+      // 右眼命令到下一次左眼提交才真的跑；應用程式看到 fence 響就改寫／釋放這一幀的資源，右眼讀到改過或已釋放的東西。
+      // 先把它送出去、等它做完，才讓 fence 響（CB 早就封存，送出不會死結）。
+      if (wr == VK_SUCCESS && g.park.valid) {
+        bool mine = false;
+        for (const auto &j : joins)
+          if (j.tick && j.tick == g.park.tick) mine = true;
+        if (mine) {
+          wr = launch_parked_unlocked(lk, nullptr);
+          g.pair_open = false;
+          if (wr == VK_SUCCESS) wr = wait_fly_unlocked(lk, &g.join_ms);
+        }
+      }
       if (wr != VK_SUCCESS) {
         // 舊鏡像模式的致命點：B 的 fence 一超時就在這裡返回，下面的空提交不會送，
         // 應用程式等的那個 semaphore 永遠不響，RenderThread 就卡到引擎的 120 秒上限。
@@ -5791,7 +5838,17 @@ namespace {
       s1b_queue_done(queue, upto);
       return r;
     }
-    std::lock_guard lk(g.mu);
+    std::unique_lock lk(g.mu);
+    // §REVIEW-1213 H15：照 DevWait 先把停著的右眼送出去。原本 vkQueueWaitIdle 不看 park：右眼命令還沒送就返回，
+    // 應用程式接著銷毀的物件會被之後才送的影子 CB 讀到。
+    if (g.park.valid) {
+      if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
+      if (!g.fly.valid) {
+        launch_parked_unlocked(lk, nullptr);
+        g.pair_open = false;
+      }
+    }
+    if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
     VkResult r = g.A.queue_wait ? g.A.queue_wait(queue) : VK_SUCCESS;
     if (g.B.queue_wait && g.queue_b) g.B.queue_wait(g.queue_b);
     return r;

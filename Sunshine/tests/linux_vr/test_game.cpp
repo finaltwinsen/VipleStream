@@ -195,3 +195,17 @@ TEST(LinuxGame, FindInPath) {
   EXPECT_TRUE(find_in_path("steam", "").empty());
   EXPECT_TRUE(find_in_path("../steam", path.c_str()).empty());  // 名字裡有斜線不查
 }
+
+// §REVIEW-1213 M24：開場前就在跑的那一份還活著就不結束（使用者自己開的）；都不在了（或開場前沒有）才結束
+TEST(LinuxGame, StopGameOnlyWhenPreexistingIsGone) {
+  auto p = [](pid_t pid) {
+    game_proc_t g;
+    g.pid = pid;
+    return g;
+  };
+  EXPECT_TRUE(should_stop_game_at_end({}, {p(200)}));
+  EXPECT_TRUE(should_stop_game_at_end({}, {}));
+  EXPECT_FALSE(should_stop_game_at_end({p(100), p(101)}, {p(101), p(300)}));
+  EXPECT_TRUE(should_stop_game_at_end({p(100)}, {p(300)}));
+  EXPECT_TRUE(should_stop_game_at_end({p(100)}, {}));
+}
