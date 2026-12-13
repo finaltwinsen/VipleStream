@@ -472,7 +472,7 @@ namespace nvhttp {
         } else {
           BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " is damaged and has no usable backup: no device is paired until you pair again"sv;
         }
-        http::unique_id = uuid_util::uuid_t::generate().string();
+        http::set_unique_id(uuid_util::uuid_t::generate().string());  // §REVIEW-1213 U092#4：寫入一律經 set_unique_id（relay 執行緒讀的是它發布的複本）
         return;
       }
       std::istringstream in(loaded.text);
@@ -494,10 +494,10 @@ namespace nvhttp {
     auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");
     if (!unique_id_p) {
       // This file doesn't contain moonlight credentials
-      http::unique_id = uuid_util::uuid_t::generate().string();
+      http::set_unique_id(uuid_util::uuid_t::generate().string());
       return;
     }
-    http::unique_id = std::move(*unique_id_p);
+    http::set_unique_id(std::move(*unique_id_p));
 
     auto root = tree.get_child("root");
     client_t client;

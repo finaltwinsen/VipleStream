@@ -1968,6 +1968,13 @@ namespace portal {
 
     int get_dmabuf_modifiers() {
       clear_dmabuf_modifiers();
+#ifndef SUNSHINE_BUILD_WAYLAND
+      // §REVIEW-1213 PORTAL-NOWL：SUNSHINE_ENABLE_WAYLAND=OFF、PORTAL=ON 的建置沒有 wl::display_t，
+      // 以前這裡直接編不過。沒有 Wayland 連線就問不到 EGL 的 dmabuf 格式／modifier：不列任何 dmabuf 格式，
+      // ensure_stream() 的 use_dmabuf 會是 false，PipeWire 改協商記憶體緩衝（SHM），portal 擷取仍可用，只是多一次複製。
+      BOOST_LOG(info) << "[VIPLE-PORTAL] built without Wayland support: portal capture uses memory buffers (no DMA-BUF)"sv;
+      return 0;
+#else
       if (wl_display.init() < 0) {
         return -1;
       }
@@ -2013,6 +2020,7 @@ namespace portal {
       }
 
       return 0;
+#endif
     }
 
   public:
@@ -2030,7 +2038,9 @@ namespace portal {
   private:
 
     platf::mem_type_e mem_type;
+#ifdef SUNSHINE_BUILD_WAYLAND
     wl::display_t wl_display;
+#endif
     pipewire_t pipewire;
     std::unordered_map<const platf::img_t *, std::vector<std::uint8_t>> dummy_storage;  // §REVIEW-1103
     std::array<struct dmabuf_format_info_t, MAX_DMABUF_FORMATS> dmabuf_infos;

@@ -805,12 +805,15 @@ namespace relay {
                     << " (TLS=" << (useTls ? "yes" : "no") << ")";
 
     // Wait for http::unique_id to be initialized (race condition with nvhttp startup)
-    while (http::unique_id.empty() && !shutdown_event->peek()) {
+    // §REVIEW-1213 U092#4：nvhttp 執行緒的 load_state() 與這裡並行，不能直接讀 http::unique_id（無同步的
+    // std::string，可能讀到正在被換掉的 buffer）。改讀 set_unique_id() 發布、鎖內複製的那一份。
+    std::string server_uuid = http::published_unique_id();
+    while (server_uuid.empty() && !shutdown_event->peek()) {
       BOOST_LOG(info) << "[RELAY] Waiting for server UUID to be initialized...";
       if (shutdown_event->view(std::chrono::seconds(2))) return;
+      server_uuid = http::published_unique_id();
     }
-
-    std::string server_uuid = http::unique_id;
+    if (server_uuid.empty()) return;
     std::string psk_hash = compute_psk_hash(relay_psk, server_uuid);
     std::string resume_token;  // §REVIEW-1213 H2：relay 在註冊成功時給的接手憑證（只在這個行程的記憶體裡）
     // §REVIEW-1213 M2：最近一次經 relay、由已配對裝置簽章的 /launch 或 /resume 成功的時間。tcp_tunnel_open 只在這之後短時間內接受

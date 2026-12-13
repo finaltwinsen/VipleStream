@@ -58,7 +58,15 @@ namespace http {
   /// §HTTP-LIMIT：連線因為超過上限被關掉時記一行 log（每個伺服器最多每 10 秒一行，附上這段期間被關掉的數量）。
   void log_connection_limit(const char *server, const std::string &address, bool per_address);
 
+  /// 只給 nvhttp 執行緒（與它之後才建立的 HTTP 執行緒）直接讀；寫入一律走 set_unique_id()。
   extern std::string unique_id;
+
+  /// §REVIEW-1213 U092#4：寫 unique_id 並同時發布一份帶鎖的複本，給與 nvhttp 啟動並行的執行緒（relay）讀。
+  void set_unique_id(std::string id);
+
+  /// §REVIEW-1213 U092#4：別的執行緒讀 unique_id 用這個（鎖內複製）；還沒載入時回空字串。
+  std::string published_unique_id();
+
   extern net::net_e origin_web_ui_allowed;
 
 }  // namespace http

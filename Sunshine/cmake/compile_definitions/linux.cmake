@@ -98,8 +98,8 @@ endif()
 # §REVIEW-1213 L-BUILD：Vulkan 編碼（vulkan_encode.cpp、flat_fruc_mv_vk.cpp 的 <drm_fourcc.h>）與 portal 擷取
 # （portalgrab.cpp）也要 libdrm 的標頭。以前只在 DRM 或 Wayland 開啟時才找，DRM 與 Wayland 都關掉的組合
 # 會因為少了 -I/usr/include/libdrm 編譯失敗（容器實測：vulkan_encode.cpp: drm_fourcc.h: No such file）。
-# 注意：DRM、Wayland 都關而 portal 開著時，portalgrab.cpp 還用到 wl::display_t，仍然建不過（原始碼問題，不在這裡）；
-# DRM、Wayland、portal 都關的組合已實測建得過。
+# Wayland 關、portal 開時 portalgrab.cpp 以前用到 wl::display_t 建不過；§REVIEW-1213 PORTAL-NOWL 已在原始碼改成
+# 沒有 Wayland 就走記憶體緩衝（容器實測 DRM 開、Wayland 關、portal 開建得過）。DRM、Wayland、portal 都關的組合也已實測建得過。
 if(${SUNSHINE_ENABLE_DRM} OR ${SUNSHINE_ENABLE_WAYLAND} OR ${SUNSHINE_ENABLE_VULKAN} OR ${SUNSHINE_ENABLE_PORTAL})
     find_package(LIBDRM REQUIRED)
 else()

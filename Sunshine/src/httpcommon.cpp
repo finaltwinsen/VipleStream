@@ -38,6 +38,7 @@
   #include "src/platform/linux/portable.h"
 #endif
 #include "process.h"
+#include "published_value.h"
 #include "rtsp.h"
 #include "state_file.h"
 #include "utility.h"
@@ -51,12 +52,26 @@ namespace http {
   std::string unique_id;
   net::net_e origin_web_ui_allowed;
 
+  namespace {
+    // §REVIEW-1213 U092#4：relay 執行緒與 nvhttp 的 load_state() 並行，不能直接讀 unique_id。
+    util::published_value_t<std::string> s_published_unique_id;
+  }  // namespace
+
+  void set_unique_id(std::string id) {
+    unique_id = id;
+    s_published_unique_id.set(std::move(id));
+  }
+
+  std::string published_unique_id() {
+    return s_published_unique_id.get();
+  }
+
   int init() {
     bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
     origin_web_ui_allowed = net::from_enum_string(config::nvhttp.origin_web_ui_allowed);
 
     if (clean_slate) {
-      unique_id = uuid_util::uuid_t::generate().string();
+      set_unique_id(uuid_util::uuid_t::generate().string());
       auto dir = std::filesystem::temp_directory_path() / "Sunshine"sv;
       config::nvhttp.cert = (dir / ("cert-"s + unique_id)).string();
       config::nvhttp.pkey = (dir / ("pkey-"s + unique_id)).string();
