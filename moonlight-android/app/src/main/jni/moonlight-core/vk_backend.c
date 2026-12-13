@@ -205,6 +205,10 @@ typedef struct vk_backend_s {
     VkImageView*         swapchainViews;     // size = swapchainImageCount
     VkFramebuffer*       framebuffers;       // size = swapchainImageCount
     int                  graphicsInitialized;
+    // §REVIEW-1213 H17：lazy init 失敗過就不再重試。原本 graphicsInitialized 只在
+    // 成功時設 1，失敗後每一幀重跑 init，把新建的 renderPass／view／framebuffer／
+    // pipeline 蓋在舊指標上，60 fps 下每秒漏 60 組，幾分鐘就吃光 GPU handle。
+    int                  graphicsInitFailed;
 
     // Descriptor pool / set for the video sampler (B.2c.3c.3). The
     // descriptor set's image binding is updated per frame to point at
@@ -2235,7 +2239,9 @@ static int init_graphics_pipeline(vk_backend_t* be)
 
 static void destroy_graphics_pipeline(vk_backend_t* be)
 {
-    if (!be->graphicsInitialized) return;
+    // §REVIEW-1213 H17：不再用 graphicsInitialized 提早返回。init 半途失敗時旗標是 0，
+    // 原本半成品（renderPass、陣列、shader、layout）永遠不會被釋放。下面每一項都
+    // 個別檢查 handle，所以任何時候呼叫都安全。
     if (be->descPool)         be->vkDestroyDescriptorPool(be->device, be->descPool, NULL);
     be->descPool = VK_NULL_HANDLE;
     be->descSet  = VK_NULL_HANDLE;
@@ -3453,10 +3459,14 @@ static int render_clear_frame(vk_backend_t* be)
     if (be->vkBeginCommandBuffer(be->cmdBuffer, &bbi) != VK_SUCCESS) return -1;
 
     if (be->graphicsInitialized) {
-        // §I.B.2c.3c.2 path: render pass + fullscreen triangle test pattern.
-        // Render pass loadOp=CLEAR with the cycling color, then frag shader
-        // overwrites with the UV gradient. Final layout PRESENT_SRC_KHR
-        // is set by the render pass itself.
+        // §I.B.2c.3c.2 path: render pass loadOp=CLEAR with the cycling color.
+        // Final layout PRESENT_SRC_KHR is set by the render pass itself.
+        //
+        // §REVIEW-1213 H17：不再 bind graphicsPipeline + draw。ycbcr 就緒後那條
+        // pipeline 的 frag 是 video_sample，要 set 0 binding 0 的影像，但這裡沒有綁
+        // descriptor set，be->descSet 裡記的多半是已被 vkDestroyImageView 的 AHB view
+        // （slot 重用時銷毀），uvScale／hdrActive push constant 也沒給 → GPU fault／
+        // device lost。清畫面只需要 render pass 的 CLEAR，不必畫三角形。
         VkClearValue cv = { .color = clearColor };
         VkRenderPassBeginInfo rpbi = {
             .sType        = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -3467,9 +3477,6 @@ static int render_clear_frame(vk_backend_t* be)
             .pClearValues = &cv,
         };
         be->vkCmdBeginRenderPass(be->cmdBuffer, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        be->vkCmdBindPipeline(be->cmdBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              be->graphicsPipeline);
-        be->vkCmdDraw(be->cmdBuffer, 3, 1, 0, 0);   // fullscreen triangle
         be->vkCmdEndRenderPass(be->cmdBuffer);
     } else {
         // Fallback: B.2c.3a clear-only path. Used if pipeline init failed.
@@ -3559,12 +3566,135 @@ Java_com_limelight_binding_video_VkBackend_nativeRenderClearFrame(JNIEnv* env, j
     return (jint)render_clear_frame(be);
 }
 
+// §REVIEW-1213 H17：環狀路徑在 vkAcquireNextImageKHR 成功之後才失敗（PASS 2 acquire、
+// begin／end command buffer、compute 或 gfx submit 失敗）時，原本只釋放 AHB 就返回：
+//   - 已取得的 swapchain 影像永遠沒有 present，回不到 swapchain；
+//   - fSlotAcquireSem 已被 signal 卻沒人 wait，下次輪到這個 slot 再拿來 acquire 是
+//     未定義行為（VUID-vkAcquireNextImageKHR-semaphore-01286）。
+// 結果通常是之後每幀 acquire 逾時、畫面停住只能重開串流。
+// 這裡把已取得的影像清成黑色、wait 掉 acquire semaphore、present 回去。
+// 單張 present 的退路（!fInitialized，用 be->acquireSem／renderDoneSem）也有同樣的問題，共用這支。
+// fence 非 NULL：該 fence 已 reset 但沒有任何成功的送出會 signal 它，
+// 借這次送出 signal 回來，否則下次 WaitForFences(UINT64_MAX) 會卡死。
+static void release_acquired_images(vk_backend_t* be, uint32_t count, const uint32_t* imgIdx,
+                                    const VkSemaphore* acquireSems, const VkSemaphore* renderDoneSems,
+                                    VkFence fence)
+{
+    if (count > 2) count = 2;
+    if (count == 0 && fence == VK_NULL_HANDLE) return;
+
+    // 失敗可能發生在 compute 已送出之後；也確保 legacy cmdBuffer 沒有在 GPU 上。
+    be->vkQueueWaitIdle(be->graphicsQueue);
+    if (be->computeQueue && be->computeQueue != be->graphicsQueue)
+        be->vkQueueWaitIdle(be->computeQueue);
+
+    VkCommandBuffer cb = be->cmdBuffer;
+    int recorded = 0;
+    if (count > 0 && cb && be->vkResetCommandBuffer(cb, 0) == VK_SUCCESS) {
+        VkCommandBufferBeginInfo bbi = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        if (be->vkBeginCommandBuffer(cb, &bbi) == VK_SUCCESS) {
+            VkImageSubresourceRange range = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0, .levelCount = 1,
+                .baseArrayLayer = 0, .layerCount = 1,
+            };
+            VkClearColorValue black = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } };
+            for (uint32_t k = 0; k < count; k++) {
+                VkImage img = be->swapchainImages[imgIdx[k]];
+                VkImageMemoryBarrier toDst = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = 0,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = img,
+                    .subresourceRange = range,
+                };
+                // srcStage 用 TRANSFER：跟送出時 acquire semaphore 的等待階段相同，
+                // layout 轉換才會排在 semaphore 等待之後。
+                be->vkCmdPipelineBarrier(cb,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, NULL, 0, NULL, 1, &toDst);
+                be->vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                         &black, 1, &range);
+                VkImageMemoryBarrier toPresent = toDst;
+                toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                toPresent.dstAccessMask = 0;
+                toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                be->vkCmdPipelineBarrier(cb,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    0, 0, NULL, 0, NULL, 1, &toPresent);
+            }
+            recorded = (be->vkEndCommandBuffer(cb) == VK_SUCCESS);
+        }
+    }
+
+    VkSemaphore waitSems[2];
+    VkSemaphore signalSems[2];
+    VkPipelineStageFlags waitStages[2];
+    for (uint32_t k = 0; k < count; k++) {
+        waitSems[k]   = acquireSems[k];
+        signalSems[k] = renderDoneSems[k];
+        waitStages[k] = recorded ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                                 : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
+    VkSubmitInfo si = {
+        .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount   = count,
+        .pWaitSemaphores      = waitSems,
+        .pWaitDstStageMask    = waitStages,
+        .commandBufferCount   = recorded ? 1u : 0u,
+        .pCommandBuffers      = &cb,
+        .signalSemaphoreCount = count,
+        .pSignalSemaphores    = signalSems,
+    };
+    if (be->vkQueueSubmit(be->graphicsQueue, 1, &si, fence) != VK_SUCCESS) {
+        LOGW("[VKBE-RING] recovery submit failed (acquired=%u)", count);
+        return;
+    }
+    // 錄製失敗時影像仍是 UNDEFINED layout；照樣 present 把它還給 swapchain（比永遠卡住好）。
+    for (uint32_t k = 0; k < count; k++) {
+        VkPresentInfoKHR pi = {
+            .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            .waitSemaphoreCount = 1,
+            .pWaitSemaphores = &renderDoneSems[k],
+            .swapchainCount = 1,
+            .pSwapchains = &be->swapchain,
+            .pImageIndices = &imgIdx[k],
+        };
+        VkResult rp = be->vkQueuePresentKHR(be->graphicsQueue, &pi);
+        if (rp != VK_SUCCESS && rp != VK_SUBOPTIMAL_KHR)
+            LOGW("[VKBE-RING] recovery present failed: %d", rp);
+    }
+    be->vkQueueWaitIdle(be->graphicsQueue);
+    LOGW("[VKBE-RING] recovered after mid-frame failure (acquired=%u, cmd=%s)",
+         count, recorded ? "clear" : "none");
+}
+
+static void ring_release_acquired(vk_backend_t* be, uint32_t slot, uint32_t count,
+                                  const uint32_t* imgIdx, int fenceUnsignaled)
+{
+    release_acquired_images(be, count, imgIdx, be->fSlotAcquireSem[slot], be->fSlotRenderDoneSem[slot],
+                            fenceUnsignaled ? be->fSlotInFlightFence[slot] : VK_NULL_HANDLE);
+}
+
 // Per-frame video render: import AHB → bind → draw → present → cleanup.
 static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
 {
     // First-frame lazy init of pipeline once we know the externalFormat
     // from the AHB. ensure_ycbcr_sampler runs first (called by import).
     if (!be->graphicsInitialized) {
+        // §REVIEW-1213 H17：失敗過就固定走只清畫面，不每幀重試（見 graphicsInitFailed）。
+        // AHB entry point 沒載到（load_ahb_procs 失敗只印警告）也不能呼叫 NULL 函式指標。
+        if (be->graphicsInitFailed || !be->vkGetAndroidHardwareBufferPropertiesANDROID) {
+            return render_clear_frame(be);
+        }
         VkAndroidHardwareBufferFormatPropertiesANDROID fmt = {
             .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
         };
@@ -3577,6 +3707,11 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
             ensure_ycbcr_sampler(be, &fmt);
             if (init_graphics_pipeline(be) != 0) {
                 LOGW("lazy graphics pipeline init failed; staying on clear-only path");
+                // §REVIEW-1213 H17：回收半成品並鎖成只清畫面。render_clear_frame 在
+                // graphicsInitialized == 0 時走 barrier＋vkCmdClearColorImage，不依賴這裡
+                // 沒建成的任何資源。
+                destroy_graphics_pipeline(be);
+                be->graphicsInitFailed = 1;
                 return render_clear_frame(be);
             }
             // §I.C.3.a: bring up FRUC compute resources alongside graphics.
@@ -3622,12 +3757,16 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
     // ============================================================
     if (!be->fInitialized) {
         uint32_t imgIdx = 0;
+        // §REVIEW-1213 H17：acquire 成功、送出前失敗時要把影像與 acquireSem 還回去
+        // （跟環狀路徑同一個問題，見 release_acquired_images）。
+        int singleAcquired = 0;
         VkResult r = be->vkAcquireNextImageKHR(be->device, be->swapchain, 100000000ULL,
                                                be->acquireSem, VK_NULL_HANDLE, &imgIdx);
         if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
             LOGW("acquire failed: %d", r);
             goto fail_cleanup_single;
         }
+        singleAcquired = 1;
 
         be->vkResetCommandBuffer(be->cmdBuffer, 0);
         VkCommandBufferBeginInfo bbi = {
@@ -3697,6 +3836,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         };
         if (be->vkQueueSubmit(be->graphicsQueue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
             goto fail_cleanup_single;
+        singleAcquired = 0;  // §REVIEW-1213 H17：送出成功，下面的 present 會把影像還回去
 
         VkPresentInfoKHR pi = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -3717,6 +3857,11 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         }
 
     fail_cleanup_single:
+        if (singleAcquired) {
+            // §REVIEW-1213 H17：先還影像（會等 queue 閒置），再釋放 AHB
+            release_acquired_images(be, 1, &imgIdx, &be->acquireSem, &be->renderDoneSem,
+                                    VK_NULL_HANDLE);
+        }
         if (viewIn) be->vkDestroyImageView(be->device, viewIn, NULL);
         if (imgIn)  be->vkDestroyImage(be->device, imgIn, NULL);
         if (memIn)  be->vkFreeMemory(be->device, memIn, NULL);
@@ -3866,6 +4011,11 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
     // singleMode uses slot.acquireSem[0] / renderDoneSem[0] for the only
     // pass; dual mode uses both [0]/[1].
     uint32_t imgIdxPass1 = 0, imgIdxPass2 = 0;
+    // §REVIEW-1213 H17：記下已取得幾張影像、slot fence 是否 reset 後還沒被成功送出
+    // signal，失敗時交給 ring_release_acquired 收拾。
+    uint32_t ringAcquired = 0;
+    uint32_t ringAcquiredIdx[2] = { 0, 0 };
+    int ringFenceUnsignaled = 0;
     VkResult rA1 = be->vkAcquireNextImageKHR(be->device, be->swapchain, 100000000ULL,
                                               be->fSlotAcquireSem[slot][0], VK_NULL_HANDLE,
                                               &imgIdxPass1);
@@ -3873,6 +4023,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         LOGW("[VKBE-RING] PASS 1 acquire failed: %d", rA1);
         goto ring_fail_drop_imported;
     }
+    ringAcquiredIdx[ringAcquired++] = imgIdxPass1;
     if (!singleMode) {
         VkResult rA2 = be->vkAcquireNextImageKHR(be->device, be->swapchain, 100000000ULL,
                                                   be->fSlotAcquireSem[slot][1], VK_NULL_HANDLE,
@@ -3881,6 +4032,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
             LOGW("[VKBE-RING] PASS 2 acquire failed: %d", rA2);
             goto ring_fail_drop_imported;
         }
+        ringAcquiredIdx[ringAcquired++] = imgIdxPass2;
     }
 
     // === Phase D.2.2/D.2.3 — record into TWO cmd buffers ========================
@@ -4086,6 +4238,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         .pSignalSemaphores    = signalSems,
     };
     be->vkResetFences(be->device, 1, &be->fSlotInFlightFence[slot]);  // §REVIEW-1104：見上
+    ringFenceUnsignaled = 1;  // §REVIEW-1213 H17
     if (be->vkQueueSubmit(be->graphicsQueue, 1, &si,
                            be->fSlotInFlightFence[slot]) != VK_SUCCESS) {
         LOGW("[VKBE-RING] gfx vkQueueSubmit failed");
@@ -4106,6 +4259,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         if (be->vkQueueSubmit(be->graphicsQueue, 1, &si_drain,
                                be->fSlotInFlightFence[slot]) == VK_SUCCESS) {
             be->vkQueueWaitIdle(be->graphicsQueue);
+            ringFenceUnsignaled = 0;  // §REVIEW-1213 H17：drain 已 signal fence
         }
         goto ring_fail_drop_imported;
     }
@@ -4286,6 +4440,9 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
     return 0;
 
 ring_fail_drop_imported:
+    // §REVIEW-1213 H17：已取得的影像與 acquire semaphore 要還回去（見 ring_release_acquired）。
+    // 先做這步：它會等 queue 閒置，之後才能安全釋放 compute 可能還在讀的 imgIn。
+    ring_release_acquired(be, slot, ringAcquired, ringAcquiredIdx, ringFenceUnsignaled);
     if (viewIn) be->vkDestroyImageView(be->device, viewIn, NULL);
     if (imgIn)  be->vkDestroyImage(be->device, imgIn, NULL);
     if (memIn)  be->vkFreeMemory(be->device, memIn, NULL);

@@ -309,7 +309,12 @@ public final class LogRedactor {
         }
         if (i < n) {
             char next = text.charAt(i);
-            if (isDigit(next) || next == '.') {
+            if (isDigit(next)) {
+                return -1;
+            }
+            // §REVIEW-1213 M10：句尾的句點（「連 192.168.1.5. 失敗」）原本讓整段不遮。
+            // 只有「點後面接數字」（像第五組數字、版本號）才不算 IPv4。
+            if (next == '.' && i + 1 < n && isDigit(text.charAt(i + 1))) {
                 return -1;
             }
         }

@@ -133,6 +133,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 審查修正批次 C（§REVIEW-1213：common-c、Android、sdl-lite）** — FEC 解碼越界寫入（nanors，critical）修好並有 7944 組
+  測試＋ASan；MP-QUIC 第二次 failover 把 slot 0 降回 backup；Android Vulkan 補幀三個失敗路徑；Android 解析 /serverinfo 的例外；relay
+  網址集中解析、明文 ws:// 只准私網（行為改變）；log 備註遮罩；Quest 音訊層六項（3～5 聲道改成直接失敗）。開發機 MP-QUIC 一場正常。
+  沒驗：Pixel 5、Quest 不在線；失敗路徑無法注入。**H4（QUIC 沒驗 server 憑證）沒做**：host 的 QUIC 用另一張 ECDSA 憑證，要 server 經
+  /launch 回傳指紋、client 填 peerCertFingerprint；舊 server 沒這欄位時放行或拒絕待使用者決定。
 - **12-13 log 分析第三批（§SRV-CAP、§STARTUP-SUM、§TLS-IDENTITY-LOCK、VR 遊戲 400、補幀 fps 下限）** — host 每 10 秒送供幀判定
   （0x5511：ok／ok_dup／content_slow／encode_slow／host_stall），client 記 `[VIPLE-SRV-CAP]`、摘要加 srvCap；收場印 `[VIPLE-STARTUP-SUM]`
   （各階段毫秒＋IDR 請求／收到）；IdentityManager 金鑰與 SSL 設定加鎖；平面開純 VR 遊戲改成清楚說明並在清單標 VR；補幀砍半會低於

@@ -102,31 +102,21 @@ public class RelayTcpTunnel extends Thread {
                     + " port " + mTargetPort);
 
             // --- Connect to relay via WebSocket (persistent for entire tunnel lifetime) ---
-            boolean useTls;
-            String host;
-            int port;
-            String raw = mRelayUrl;
-            if (raw.startsWith("wss://")) {
-                useTls = true;
-                raw = raw.substring(6);
-            } else if (raw.startsWith("ws://")) {
-                useTls = false;
-                raw = raw.substring(5);
-            } else {
-                useTls = false;
+            // §REVIEW-1213 M7：解析集中到 RelayUrl（也修掉結尾斜線／路徑被當成主機名稱）；
+            // 明文 ws:// 只准連本機／私有網段／CGNAT，公網一律要 wss://——/launch 的
+            // rikey 在 query string、註冊帶 psk_hash，明文會被路徑上的人拿到。
+            RelayUrl parsed = RelayUrl.parse(mRelayUrl);
+            if (parsed == null) {
+                Log.w(TAG, "Invalid relay URL");
+                throw new IOException("relay URL rejected");
             }
-            int colonIdx = raw.lastIndexOf(':');
-            if (colonIdx > 0) {
-                host = raw.substring(0, colonIdx);
-                try {
-                    port = Integer.parseInt(raw.substring(colonIdx + 1));
-                } catch (NumberFormatException e) {
-                    port = useTls ? 443 : 9999;
-                }
-            } else {
-                host = raw;
-                port = useTls ? 443 : 9999;
+            if (!parsed.plaintextAllowed()) {
+                Log.w(TAG, "Refusing plaintext ws:// relay on a public address; use wss://");
+                throw new IOException("relay URL rejected");
             }
+            boolean useTls = parsed.useTls;
+            String host = parsed.host;
+            int port = parsed.port;
 
             if (useTls) {
                 // §REVIEW-1103：系統信任庫＋主機名稱驗證，自簽 relay 改用釘選（RelayTls），不再全部信任。
@@ -389,7 +379,8 @@ public class RelayTcpTunnel extends Thread {
             frame[0] = (byte) 0x81;
             frame[1] = (byte) (0x80 | 127);
             for (int i = 7; i >= 0; i--) {
-                frame[2 + (7 - i)] = (byte) ((len >> (i * 8)) & 0xFF);
+                // §REVIEW-1213（R041）：int 位移距離只取低 5 位，i>=4 會重複寫高位；改用 long。
+                frame[2 + (7 - i)] = (byte) (((long) len >>> (i * 8)) & 0xFF);
             }
         }
 

@@ -1250,8 +1250,9 @@ public final class LogDrop {
             meta.device = deviceLabel();
             meta.installId = installId(ctx);
             meta.source = source == null ? "" : source;
-            // note 維持只裁不遮，跟這次送出的欄位同一份。
-            meta.note = clip(note, NOTE_LIMIT);
+            // §REVIEW-1213 M10：note 是使用者自由輸入的欄位，上傳說明承諾「IP 等資料會先隱藏」，
+            // 原本只裁長度、原樣送出。跟本文用同一套遮罩（IP、MAC、email、電腦名稱），先遮再裁。
+            meta.note = clip(note == null ? null : LogRedactor.redact(note, computerNames(ctx)), NOTE_LIMIT);
             meta.encoding = "gzip-base64";
             // 先壓再存。補送時解開插一行，不再讀 logcat，也不再遮一次。
             meta.payload = gzipBase64(redacted);

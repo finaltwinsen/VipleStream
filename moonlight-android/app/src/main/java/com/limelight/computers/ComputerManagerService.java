@@ -760,6 +760,12 @@ public class ComputerManagerService extends Service {
             return null;
         } catch (IOException e) {
             return null;
+        } catch (RuntimeException e) {
+            // §REVIEW-1213 M1：/serverinfo 是 LAN 上任何裝置都能回的資料。解析時的
+            // unchecked 例外（數字格式、埠範圍等）若穿出去，parallelPollPc() 的
+            // localInfo.wait() 沒有逾時，這台電腦的輪詢執行緒就永久卡住。當成這次沒回應。
+            LimeLog.warning("Polling got malformed serverinfo: " + e);
+            return null;
         }
     }
 

@@ -128,7 +128,8 @@ contains(DEFINES, VIPLE_MPQUIC) {
         $$COMMON_C_DIR/src/QuicTransport.c
     HEADERS += \
         $$COMMON_C_DIR/src/PlatformNetIf.h \
-        $$COMMON_C_DIR/src/QuicTransport.h
+        $$COMMON_C_DIR/src/QuicTransport.h \
+        $$COMMON_C_DIR/src/QuicFailoverPolicy.h
     INCLUDEPATH += $$PICOQUIC_DIR
     win32 {
         DEFINES += _WINDOWS

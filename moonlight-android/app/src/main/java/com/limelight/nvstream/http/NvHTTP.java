@@ -536,7 +536,17 @@ public class NvHTTP {
             return null;
         }
 
-        return new ComputerDetails.AddressTuple(address, port);
+        // §REVIEW-1213 M1：host 回 0 或超出範圍的埠時，AddressTuple 會丟
+        // IllegalArgumentException 一路衝出輪詢／連線執行緒。這只是顯示與
+        // 候選位址用的資料，當成沒有這個位址就好。
+        if (port <= 0 || port > 65535) {
+            return null;
+        }
+        try {
+            return new ComputerDetails.AddressTuple(address, port);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     public ComputerDetails getComputerDetails(String serverInfo) throws IOException, XmlPullParserException {
@@ -814,7 +824,9 @@ public class NvHTTP {
         // has the semantics that its name would indicate. To contain the effects of this change as much
         // as possible, we'll force the current game to zero if the server isn't in a streaming session.
         if (getXmlString(serverInfo, "state", true).endsWith("_SERVER_BUSY")) {
-            return Integer.parseInt(getXmlString(serverInfo, "currentgame", true));
+            // §REVIEW-1213 M1：currentgame 不是數字時原本丟 NumberFormatException
+            // （unchecked），輪詢執行緒會死掉、連線停在轉圈。當成沒有執行中的遊戲。
+            return parseDecimalOrZero(getXmlString(serverInfo, "currentgame", true));
         }
         else {
             return 0;
@@ -843,7 +855,13 @@ public class NvHTTP {
         // This is an extension which is not present in GFE. It is present for Sunshine to be able
         // to support dynamic HTTP WAN ports without requiring the user to manually enter the port.
         try {
-            return Integer.parseInt(getXmlString(serverInfo, "ExternalPort", true));
+            // §REVIEW-1213 M1：非數字或超出範圍時原本丟 NumberFormatException（unchecked），
+            // 讓輪詢／連線執行緒直接結束；一律退回目前的 HTTP 埠。
+            String v = getXmlString(serverInfo, "ExternalPort", true);
+            int port = Integer.parseInt(v.trim());
+            return (port > 0 && port <= 65535) ? port : baseUrlHttp.port();
+        } catch (NumberFormatException | NullPointerException e) {
+            return baseUrlHttp.port();
         } catch (XmlPullParserException e) {
             // Expected on non-Sunshine servers
             return baseUrlHttp.port();

@@ -57,7 +57,12 @@ static int invert_mat(u8 *src, u8 *wrk, u8 **dst, int V0, int K, int T, u8 *c, u
     }
     for (int x = 0; x < W; x++) {
         u = GF2_8_INV[wrk[x * W + x]];
-        scal(wrk + x * W + x, u, W);
+        // §REVIEW-1213 H1：第 x 列從第 x 欄開始只剩 W - x 個元素。
+        // 原本乘 W 個，x = W - 1 時會多寫 W - 1 個 byte；當 ds == ps 且
+        // data 全遺失（W == ps == ds）時，W*W 工作區的尾端就是
+        // reed_solomon_bufsize() 配置的尾端，等於 heap 越界寫入。
+        // （上游 nanors 也是 W - x）
+        scal(wrk + x * W + x, u, W - x);
         scal(dst[c[V0b + x]], u, T);
         for (int row = x + 1; row < W; row++) {
             u = wrk[row * W + x];
@@ -142,9 +147,20 @@ int reed_solomon_decode(reed_solomon *rs, u8 **data, u8 *marks, int nr_shards, i
     u8 *wrk = rs->p + 1 * rs->ps * rs->ds;
     u8 gaps = 0;
 
+    // §REVIEW-1213 H1：只看前 ts 個 shard。呼叫端給的 nr_shards 比 ts
+    // 大時，多出來的 shard 不是本組 parity，拿來用會讓 rowperm 超出
+    // ps（讀到矩陣外），下方 while (marks[j]) 也會讀出 marks 陣列。
+    if (nr_shards > rs->ts)
+        nr_shards = rs->ts;
+
     for (int i = 0; i < rs->ds; i++)
         if (marks[i])
             erasures[gaps++] = i;
+
+    // §REVIEW-1213 H1：遺失的 data shard 多於 parity 就不可能還原；
+    // 明確擋下，不要讓 invert_mat 用超過 ps 列的工作區。
+    if (gaps > rs->ps)
+        return -1;
     for (int i = 0, j = 0; i < rs->ds - gaps; i++, j++) {
         while (marks[j])
             j++;
@@ -155,7 +171,9 @@ int reed_solomon_decode(reed_solomon *rs, u8 **data, u8 *marks, int nr_shards, i
 
     int i = 0;
     for (int j = rs->ds; i < gaps; i++, j++) {
-        while (marks[j])
+        // §REVIEW-1213 H1：先檢查邊界再讀 marks[j]，parity 不足時
+        // 原本會讀到 marks[nr_shards]。
+        while (j < nr_shards && marks[j])
             j++;
         if (j >= nr_shards)
             break;

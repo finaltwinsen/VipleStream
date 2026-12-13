@@ -51,31 +51,21 @@ public class RelayClient {
         Socket sock = null;
         try {
             // Parse URL
-            boolean useTls;
-            String host;
-            int port;
-            String raw = relayUrl;
-            if (raw.startsWith("wss://")) {
-                useTls = true;
-                raw = raw.substring(6);
-            } else if (raw.startsWith("ws://")) {
-                useTls = false;
-                raw = raw.substring(5);
-            } else {
-                useTls = false;
+            // §REVIEW-1213 M7：解析集中到 RelayUrl（也修掉結尾斜線／路徑被當成主機名稱）；
+            // 明文 ws:// 只准連本機／私有網段／CGNAT，公網一律要 wss://——/launch 的
+            // rikey 在 query string、註冊帶 psk_hash，明文會被路徑上的人拿到。
+            RelayUrl parsed = RelayUrl.parse(relayUrl);
+            if (parsed == null) {
+                Log.w(TAG, "Invalid relay URL");
+                return result;
             }
-            int colonIdx = raw.lastIndexOf(':');
-            if (colonIdx > 0) {
-                host = raw.substring(0, colonIdx);
-                try {
-                    port = Integer.parseInt(raw.substring(colonIdx + 1));
-                } catch (NumberFormatException e) {
-                    port = useTls ? 443 : 9999;
-                }
-            } else {
-                host = raw;
-                port = useTls ? 443 : 9999;
+            if (!parsed.plaintextAllowed()) {
+                Log.w(TAG, "Refusing plaintext ws:// relay on a public address; use wss://");
+                return result;
             }
+            boolean useTls = parsed.useTls;
+            String host = parsed.host;
+            int port = parsed.port;
 
             Log.i(TAG, "Looking up server " + serverUuid.substring(0, Math.min(8, serverUuid.length()))
                     + ".. via " + (useTls ? "wss" : "ws") + "://" + host + ":" + port);
@@ -204,31 +194,21 @@ public class RelayClient {
         Socket sock = null;
         try {
             // Parse URL
-            boolean useTls;
-            String host;
-            int port;
-            String raw = relayUrl;
-            if (raw.startsWith("wss://")) {
-                useTls = true;
-                raw = raw.substring(6);
-            } else if (raw.startsWith("ws://")) {
-                useTls = false;
-                raw = raw.substring(5);
-            } else {
-                useTls = false;
+            // §REVIEW-1213 M7：解析集中到 RelayUrl（也修掉結尾斜線／路徑被當成主機名稱）；
+            // 明文 ws:// 只准連本機／私有網段／CGNAT，公網一律要 wss://——/launch 的
+            // rikey 在 query string、註冊帶 psk_hash，明文會被路徑上的人拿到。
+            RelayUrl parsed = RelayUrl.parse(relayUrl);
+            if (parsed == null) {
+                Log.w(TAG, "Invalid relay URL");
+                return null;
             }
-            int colonIdx = raw.lastIndexOf(':');
-            if (colonIdx > 0) {
-                host = raw.substring(0, colonIdx);
-                try {
-                    port = Integer.parseInt(raw.substring(colonIdx + 1));
-                } catch (NumberFormatException e) {
-                    port = useTls ? 443 : 9999;
-                }
-            } else {
-                host = raw;
-                port = useTls ? 443 : 9999;
+            if (!parsed.plaintextAllowed()) {
+                Log.w(TAG, "Refusing plaintext ws:// relay on a public address; use wss://");
+                return null;
             }
+            boolean useTls = parsed.useTls;
+            String host = parsed.host;
+            int port = parsed.port;
 
             // Connect
             if (useTls) {
@@ -358,7 +338,8 @@ public class RelayClient {
             frame[0] = (byte) 0x81;
             frame[1] = (byte) (0x80 | 127);
             for (int i = 7; i >= 0; i--) {
-                frame[2 + (7 - i)] = (byte) ((len >> (i * 8)) & 0xFF);
+                // §REVIEW-1213（R041）：int 位移距離只取低 5 位，i>=4 會重複寫高位；改用 long。
+                frame[2 + (7 - i)] = (byte) (((long) len >>> (i * 8)) & 0xFF);
             }
         }
 

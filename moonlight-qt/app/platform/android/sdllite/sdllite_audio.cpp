@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "sdllite_audio_util.h"
+
 namespace {
 
 constexpr const char* kAudioDriverName = "AAudio";
@@ -131,7 +133,9 @@ struct AudioDevice {
     uint64_t prevCallbacks = 0;
     uint64_t prevUnderruns = 0;
     uint64_t prevSilentFrames = 0;
-    int32_t prevXruns = 0;
+    // §REVIEW-1213（第四節）：佇列執行緒（maybeLogAudioStats）與斷線重開執行緒
+    // （reopenThreadLoop 歸零）都會寫，原本是一般 int，跨執行緒讀寫沒有同步。
+    std::atomic<int32_t> prevXruns{0};
 };
 
 aaudio_data_callback_result_t audioDataCallback(AAudioStream* /*stream*/,
@@ -190,8 +194,18 @@ aaudio_data_callback_result_t audioDataCallback(AAudioStream* /*stream*/,
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
+std::shared_ptr<AudioDevice> findDevice(SDL_AudioDeviceID devId);
+
+// §REVIEW-1213（第四節）：錯誤回呼的 userData 改成裝置 ID，不再是 AudioDevice 裸指標。
+// AAudio 的錯誤回呼在另一條執行緒上跑，AAudioStream_close() 不保證它已經結束；
+// closeDeviceById() 關完 stream 後最後一個 shared_ptr 一放掉，AudioDevice 就被釋放，
+// 原本回呼讀 dev->closing 就是 use-after-free。改成用 ID 查表拿 shared_ptr：
+// 已關閉（已從表中移除）的裝置查不到就直接返回，查得到的在回呼期間不會被釋放。
+// （資料回呼仍用裸指標：AAudio 保證 close 返回後不再呼叫資料回呼，而且那條路徑不能拿鎖。）
 void audioErrorCallback(AAudioStream* /*stream*/, void* userData, aaudio_result_t error) {
-    auto* dev = static_cast<AudioDevice*>(userData);
+    const auto devId = static_cast<SDL_AudioDeviceID>(reinterpret_cast<uintptr_t>(userData));
+    std::shared_ptr<AudioDevice> devRef = findDevice(devId);
+    AudioDevice* dev = devRef.get();
     if (!dev || dev->closing.load(std::memory_order_acquire)) {
         return;
     }
@@ -229,7 +243,9 @@ aaudio_result_t openAAudioStreamOnce(AudioDevice* dev,
     AAudioStreamBuilder_setChannelCount(builder, reqChannels);
     AAudioStreamBuilder_setFormat(builder, reqFmt);
     AAudioStreamBuilder_setDataCallback(builder, audioDataCallback, dev);
-    AAudioStreamBuilder_setErrorCallback(builder, audioErrorCallback, dev);
+    // §REVIEW-1213（第四節）：錯誤回呼只帶裝置 ID，見 audioErrorCallback。
+    AAudioStreamBuilder_setErrorCallback(builder, audioErrorCallback,
+                                         reinterpret_cast<void*>(static_cast<uintptr_t>(dev->id)));
 
     AAudioStream* stream = nullptr;
     rc = AAudioStreamBuilder_openStream(builder, &stream);
@@ -303,7 +319,7 @@ void reopenThreadLoop(AudioDevice* dev) {
                 dev->burstFrames = std::max<int32_t>(1, AAudioStream_getFramesPerBurst(newStream));
                 dev->bufFrames = AAudioStream_getBufferSizeInFrames(newStream);
                 dev->capFrames = AAudioStream_getBufferCapacityInFrames(newStream);
-                dev->prevXruns = 0;
+                dev->prevXruns.store(0, std::memory_order_relaxed);
                 if (!dev->paused) {
                     const aaudio_result_t startRc = AAudioStream_requestStart(newStream);
                     if (startRc == AAUDIO_OK) {
@@ -334,38 +350,11 @@ void reopenThreadLoop(AudioDevice* dev) {
     }
 }
 
-void convertS16ToF32(const int16_t* src, float* dst, size_t samples) {
-    constexpr float kScale = 1.0f / 32768.0f;
-    for (size_t i = 0; i < samples; ++i) {
-        dst[i] = static_cast<float>(src[i]) * kScale;
-    }
-}
-
-void convertF32ToS16(const float* src, int16_t* dst, size_t samples) {
-    for (size_t i = 0; i < samples; ++i) {
-        const float v = std::max(-1.0f, std::min(1.0f, src[i]));
-        dst[i] = static_cast<int16_t>(v * 32767.0f);
-    }
-}
-
-// 5.1（FL FR FC LFE BL BR）與 7.1（再加 SL SR）下混成 2.0。
-// Quest／Horizon 的共享混音器只收 2ch（logcat 的 HAS_HasMixer 會印
-// "Cannot adapt source (6 ch) to mixer (2 ch)" 並把音軌踢掉），所以聲道數大於 2 時
-// 直接以 2ch 開 AAudio 串流、在這一層下混；SDL 的 obtained 仍照呼叫端要求的聲道數回報。
-void mixToStereoF32(const float* src, float* dst, size_t frames, int channels) {
-    for (size_t f = 0; f < frames; ++f) {
-        const float* s = src + f * static_cast<size_t>(channels);
-        float l = s[0] + 0.7071f * s[2] + 0.7071f * s[4] + 0.5f * s[3];
-        float r = s[1] + 0.7071f * s[2] + 0.7071f * s[5] + 0.5f * s[3];
-        if (channels >= 8) {
-            l += 0.7071f * s[6];
-            r += 0.7071f * s[7];
-        }
-        // 0.5 保留餘裕，避免同時出現多聲道的內容削波
-        dst[f * 2] = std::max(-1.0f, std::min(1.0f, l * 0.5f));
-        dst[f * 2 + 1] = std::max(-1.0f, std::min(1.0f, r * 0.5f));
-    }
-}
+// §REVIEW-1213（第四節）：convertS16ToF32／convertF32ToS16／mixToStereoF32 移到
+// sdllite_audio_util.h（主機端單元測試要用）。
+using sdllite_audio::convertF32ToS16;
+using sdllite_audio::convertS16ToF32;
+using sdllite_audio::mixToStereoF32;
 
 std::mutex g_AudioTableMutex;
 std::unordered_map<SDL_AudioDeviceID, std::shared_ptr<AudioDevice>> g_AudioDevices;
@@ -427,7 +416,8 @@ void maybeLogAudioStats(AudioDevice* dev) {
     const uint64_t bytesPerMs = static_cast<uint64_t>(dev->hwFreq) * static_cast<uint64_t>(dev->hwFrameBytes) / 1000ULL;
     const uint32_t queuedMs = bytesPerMs > 0 ? static_cast<uint32_t>(hwQueuedBytes / bytesPerMs) : 0;
 
-    int32_t xruns = dev->prevXruns;
+    const int32_t prevXruns = dev->prevXruns.load(std::memory_order_relaxed);
+    int32_t xruns = prevXruns;
     std::string streamState;
     {
         std::unique_lock<std::mutex> slk(dev->streamMutex, std::try_to_lock);
@@ -436,8 +426,8 @@ void maybeLogAudioStats(AudioDevice* dev) {
             streamState = AAudio_convertStreamStateToText(AAudioStream_getState(dev->stream));
         }
     }
-    const int32_t deltaXruns = xruns - dev->prevXruns;
-    dev->prevXruns = xruns;
+    const int32_t deltaXruns = xruns - prevXruns;
+    dev->prevXruns.store(xruns, std::memory_order_relaxed);
 
     const uint64_t cbTotal = dev->callbackCount.load(std::memory_order_relaxed);
     const uint64_t cbDelta = cbTotal - dev->prevCallbacks;
@@ -492,6 +482,22 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
     }
 
     auto dev = std::make_shared<AudioDevice>();
+    // §REVIEW-1213（第四節）：裝置 ID 要在開 stream 之前決定，錯誤回呼的 userData 就是它
+    // （見 audioErrorCallback）。開好之後才登記進表；這中間發生的錯誤回呼查不到裝置會被忽略。
+    {
+        SDL_AudioDeviceID devId = fixedId;
+        std::lock_guard<std::mutex> lk(g_AudioTableMutex);
+        if (devId == 0) {
+            while (g_AudioDevices.count(g_NextDeviceId) != 0 || g_NextDeviceId < 2) {
+                g_NextDeviceId = (g_NextDeviceId >= 0x7FFFFFFFu) ? 2u : (g_NextDeviceId + 1u);
+            }
+            devId = g_NextDeviceId++;
+        } else if (g_AudioDevices.count(devId) != 0) {
+            SDL_SetError("Audio device already open");
+            return 0;
+        }
+        dev->id = devId;
+    }
     dev->callerFreq = reqFreq;
     dev->callerChannels = reqChannels;
     dev->callerFormat = desired->format;
@@ -513,7 +519,13 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
             SDL_SetError("AAudio on Quest only supports 2 channels for callback mode (requested %d)", reqChannels);
             return 0;
         }
-        // 下混目前只做 F32→F32（串流音訊就是 F32）；其他格式直接回報不支援，
+        // §REVIEW-1213（第四節）：只有 5.1／7.1 有下混矩陣；3～5 聲道原本也走下混，
+        // mixToStereoF32 會讀超過每個 frame 的範圍。
+        if (!sdllite_audio::downmixSupported(reqChannels)) {
+            SDL_SetError("AAudio on Quest only supports 2, 6 or 8 channels here (requested %d)", reqChannels);
+            return 0;
+        }
+        // 下混的輸入只收 F32（串流音訊就是 F32）；其他格式直接回報不支援，
         // 不要開一條 HAL 會踢掉的 6ch 串流（開得起來但沒有回呼、也沒有聲音）
         if (desired->format == AUDIO_F32LSB && reqAaudioFmt == AAUDIO_FORMAT_PCM_FLOAT) {
             openChannels = 2;
@@ -525,18 +537,12 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
         }
     }
 
+    // §REVIEW-1213（第四節）：原本這裡有兩段「openChannels > 2 時退回 2ch」的重試，
+    // 但 openChannels 在聲道數 > 2 時一定已經是 2（要嘛下混、要嘛上面就回錯），是死碼，移除。
     AAudioStream* stream = nullptr;
     aaudio_result_t rc = openAAudioStreamOnce(dev.get(), reqFreq, openChannels, reqAaudioFmt, &stream);
-    if (rc != AAUDIO_OK && openChannels > 2 && (allowed_changes & SDL_AUDIO_ALLOW_CHANNELS_CHANGE) != 0) {
-        rc = openAAudioStreamOnce(dev.get(), reqFreq, 2, reqAaudioFmt, &stream);
-        downmix = false;
-    }
     if (rc != AAUDIO_OK && reqAaudioFmt == AAUDIO_FORMAT_PCM_FLOAT) {
         rc = openAAudioStreamOnce(dev.get(), reqFreq, openChannels, AAUDIO_FORMAT_PCM_I16, &stream);
-        if (rc != AAUDIO_OK && openChannels > 2 && (allowed_changes & SDL_AUDIO_ALLOW_CHANNELS_CHANGE) != 0) {
-            rc = openAAudioStreamOnce(dev.get(), reqFreq, 2, AAUDIO_FORMAT_PCM_I16, &stream);
-            downmix = false;
-        }
     }
     if (rc != AAUDIO_OK || stream == nullptr) {
         SDL_SetError("AAudioStreamBuilder_openStream failed: %s (%d)",
@@ -559,10 +565,15 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
         SDL_SetError("AAudio returned unsupported format: %d", static_cast<int>(actualAaudioFmt));
         return 0;
     }
-    if (downmix && (actualSdlFmt != AUDIO_F32LSB || desired->format != AUDIO_F32LSB)) {
+    // §REVIEW-1213（第四節）：原本要求裝置端也是 F32，F32 開不起來退回 I16 時一律拒絕，
+    // 那段退路形同虛設。現在 SDL_QueueAudio 先下混成 F32 再轉 S16，裝置端 S16 也能用；
+    // 呼叫端仍必須給 F32（下混矩陣以 float 計算）。
+    if (downmix && (desired->format != AUDIO_F32LSB ||
+                    (actualSdlFmt != AUDIO_F32LSB && actualSdlFmt != AUDIO_S16LSB) ||
+                    actualCh != 2)) {
         AAudioStream_close(stream);
-        SDL_SetError("AAudio channel downmix needs F32 on both sides (requested 0x%x, got 0x%x)",
-                     desired->format, actualSdlFmt);
+        SDL_SetError("AAudio channel downmix needs F32 input and a 2ch F32/S16 device (requested 0x%x, got 0x%x/%dch)",
+                     desired->format, actualSdlFmt, actualCh);
         return 0;
     }
 
@@ -593,7 +604,11 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
     }
 
     const bool fmtDiff = (actualSdlFmt != desired->format);
-    if (fmtDiff && (allowed_changes & SDL_AUDIO_ALLOW_FORMAT_CHANGE) == 0) {
+    if (fmtDiff && downmix) {
+        // §REVIEW-1213（第四節）：下混時呼叫端一定送 F32（obtained 也回報 F32），
+        // 不管 allowed_changes 怎麼設，裝置端 S16 都由這一層轉。
+        dev->needFmtConvert = true;
+    } else if (fmtDiff && (allowed_changes & SDL_AUDIO_ALLOW_FORMAT_CHANGE) == 0) {
         // callback 模式不支援自動轉格式；佇列模式可於 SDL_QueueAudio 轉 S16 <-> F32
         const bool canConvert = (desired->callback == nullptr) &&
                                 ((desired->format == AUDIO_F32LSB && actualSdlFmt == AUDIO_S16LSB) ||
@@ -644,20 +659,14 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
     dev->status.store(SDL_AUDIO_PAUSED, std::memory_order_release);
     dev->lastStatMs = steadyMs();
 
-    SDL_AudioDeviceID devId = fixedId;
+    const SDL_AudioDeviceID devId = dev->id;
     {
         std::lock_guard<std::mutex> lk(g_AudioTableMutex);
-        if (devId == 0) {
-            while (g_AudioDevices.count(g_NextDeviceId) != 0 || g_NextDeviceId < 2) {
-                g_NextDeviceId = (g_NextDeviceId >= 0x7FFFFFFFu) ? 2u : (g_NextDeviceId + 1u);
-            }
-            devId = g_NextDeviceId++;
-        } else if (g_AudioDevices.count(devId) != 0) {
+        if (g_AudioDevices.count(devId) != 0) {
             AAudioStream_close(stream);
             SDL_SetError("Audio device already open");
             return 0;
         }
-        dev->id = devId;
         dev->reopenThread = std::thread(reopenThreadLoop, dev.get());
         g_AudioDevices[devId] = dev;
     }
@@ -888,25 +897,46 @@ int SDLCALL SDL_QueueAudio(SDL_AudioDeviceID devId, const void* data, Uint32 len
 
     std::lock_guard<std::mutex> wlk(dev->writeMutex);
     const uint8_t* srcPtr = static_cast<const uint8_t*>(data);
-    size_t hwBytes = len;
+    // §REVIEW-1213（第四節）：只收整數個 frame。不轉格式的路徑原本把 len 原樣寫入，
+    // 不是 frame 整數倍時之後所有資料的聲道都錯位。
+    // 不下混、不轉格式時呼叫端送的就是 obtained（＝硬體）格式，frame 大小看 hwFrameBytes；
+    // 下混或轉格式時呼叫端送的是自己要求的格式，看 callerFrameBytes。
+    const bool callerSideFormat = dev->downmixStereo || dev->needFmtConvert;
+    const int inFrameBytes = callerSideFormat ? dev->callerFrameBytes : dev->hwFrameBytes;
+    if (inFrameBytes <= 0) {
+        return SDL_SetError("Audio device has an invalid frame size");
+    }
+    const size_t callerBytes = sdllite_audio::wholeFrameBytes(len, inFrameBytes);
+    if (callerBytes == 0) {
+        // 不足一個 frame，直接丟掉（SDL 的佇列模式也是以 frame 為單位）
+        return 0;
+    }
+    size_t hwBytes = callerBytes;
 
     if (dev->downmixStereo || dev->needFmtConvert) {
-        const size_t callerFrame = static_cast<size_t>(dev->callerFrameBytes > 0 ? dev->callerFrameBytes : 1);
-        const size_t frames = static_cast<size_t>(len) / callerFrame;
-        if (frames == 0) {
-            // 不足一個 frame，直接丟掉（SDL 的佇列模式也是以 frame 為單位）
-            return 0;
-        }
+        const size_t callerFrame = static_cast<size_t>(dev->callerFrameBytes);
+        const size_t frames = callerBytes / callerFrame;
         if (dev->downmixStereo) {
+            const size_t mixedSamples = frames * 2;
             hwBytes = frames * static_cast<size_t>(dev->hwFrameBytes);
-            dev->convertScratch.resize(hwBytes);
-            mixToStereoF32(static_cast<const float*>(data),
-                           reinterpret_cast<float*>(dev->convertScratch.data()),
-                           frames, dev->callerChannels);
-            srcPtr = dev->convertScratch.data();
+            if (dev->hwFormat == AUDIO_S16LSB) {
+                // §REVIEW-1213（第四節）：裝置端是 S16 時，先下混成 F32 再轉 S16
+                dev->convertScratch.resize(mixedSamples * sizeof(float) + hwBytes);
+                float* mixed = reinterpret_cast<float*>(dev->convertScratch.data());
+                int16_t* out = reinterpret_cast<int16_t*>(dev->convertScratch.data() + mixedSamples * sizeof(float));
+                mixToStereoF32(static_cast<const float*>(data), mixed, frames, dev->callerChannels);
+                convertF32ToS16(mixed, out, mixedSamples);
+                srcPtr = reinterpret_cast<const uint8_t*>(out);
+            } else {
+                dev->convertScratch.resize(hwBytes);
+                mixToStereoF32(static_cast<const float*>(data),
+                               reinterpret_cast<float*>(dev->convertScratch.data()),
+                               frames, dev->callerChannels);
+                srcPtr = dev->convertScratch.data();
+            }
         }
         else if (dev->callerFormat == AUDIO_F32LSB && dev->hwFormat == AUDIO_S16LSB) {
-            const size_t samples = static_cast<size_t>(len) / sizeof(float);
+            const size_t samples = callerBytes / sizeof(float);
             hwBytes = samples * sizeof(int16_t);
             dev->convertScratch.resize(hwBytes);
             convertF32ToS16(static_cast<const float*>(data),
@@ -914,7 +944,7 @@ int SDLCALL SDL_QueueAudio(SDL_AudioDeviceID devId, const void* data, Uint32 len
                             samples);
             srcPtr = dev->convertScratch.data();
         } else if (dev->callerFormat == AUDIO_S16LSB && dev->hwFormat == AUDIO_F32LSB) {
-            const size_t samples = static_cast<size_t>(len) / sizeof(int16_t);
+            const size_t samples = callerBytes / sizeof(int16_t);
             hwBytes = samples * sizeof(float);
             dev->convertScratch.resize(hwBytes);
             convertS16ToF32(static_cast<const int16_t*>(data),
@@ -925,14 +955,18 @@ int SDLCALL SDL_QueueAudio(SDL_AudioDeviceID devId, const void* data, Uint32 len
     }
 
     const uint64_t w = dev->writePos.load(std::memory_order_relaxed);
-    uint64_t r = dev->readPos.load(std::memory_order_acquire);
-    // SDL_ClearQueuedAudio 之後 readPos 不一定追得上：實際可用的起點要看 dropUntilPos
-    const uint64_t dropUntil = dev->dropUntilPos.load(std::memory_order_acquire);
-    if (dropUntil > r) {
-        r = std::min(dropUntil, w);
+    const uint64_t r = dev->readPos.load(std::memory_order_acquire);
+    // §REVIEW-1213（第四節）：可寫空間改用資料回呼真正讀到的 readPos。原本用
+    // SDL_ClearQueuedAudio 設的 dropUntilPos 當讀取起點，回呼若在 clear 之前取了舊位置、
+    // 正在複製那一段，這裡就把那段覆寫掉，回呼讀到新舊混雜的資料（瞬間雜音）。
+    // clear 釋放的空間等回呼下一次（幾毫秒內）跳過丟棄區段才回來。
+    uint64_t freeSpace = sdllite_audio::ringFreeSpace(w, r, dev->ringCap);
+    if (hwBytes > freeSpace &&
+        dev->status.load(std::memory_order_acquire) != SDL_AUDIO_PLAYING) {
+        // 裝置沒在播放（暫停／停止）時回呼不會推進 readPos，退回舊規則，免得 clear 之後永遠滿
+        const uint64_t dropUntil = dev->dropUntilPos.load(std::memory_order_acquire);
+        freeSpace = sdllite_audio::ringFreeSpace(w, std::max(r, std::min(dropUntil, w)), dev->ringCap);
     }
-    const uint64_t used = (w > r) ? (w - r) : 0;
-    const uint64_t freeSpace = (used < dev->ringCap) ? (dev->ringCap - used) : 0;
     if (hwBytes > freeSpace) {
         return SDL_SetError("Audio queue buffer full");
     }

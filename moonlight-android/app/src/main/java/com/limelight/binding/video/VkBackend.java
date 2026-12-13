@@ -98,8 +98,12 @@ public final class VkBackend implements IFrucBackend {
     // per render_ahb_frame whenever the FRUC compute pipeline is up
     // (pass 1 = synthesized interp, pass 2 = real). When init is partial
     // and we fall back to single-present AHB, the counter stays at 0.
+    // §REVIEW-1213 M21：原本在 renderLock 外直接讀 nativeHandle 呼叫 native；destroy() 在鎖內
+    // nativeDestroy（free(be)）之後，送幀執行緒的效能浮層每秒一次的讀取就是 use-after-free。
+    // 改成渲染執行緒在鎖內更新快取，這裡只讀快取，不碰 native，也不會被 nativeRenderFrame 擋住。
+    private volatile int cachedInterpolatedCount;
     @Override public int getInterpolatedCount() {
-        return nativeHandle != 0 ? nativeGetInterpolatedCount(nativeHandle) : 0;
+        return cachedInterpolatedCount;
     }
     @Override public float getOutputFps() { return currentOutputFps; }
     @Override public void setConnectionPoor(boolean poor) {}
@@ -109,8 +113,11 @@ public final class VkBackend implements IFrucBackend {
         // matching the user's preset. nativeHandle 0 == backend not init'd
         // yet — ignore; init_compute_pipelines defaults to Q1, the new value
         // takes effect on the next setQualityLevel call after init.
-        if (nativeHandle != 0) {
-            nativeSetQualityLevel(nativeHandle, this.qualityLevel);
+        // §REVIEW-1213 M21：跟 destroy() 同一把鎖，避免 handle 已釋放仍呼叫 native。
+        synchronized (renderLock) {
+            if (nativeHandle != 0) {
+                nativeSetQualityLevel(nativeHandle, this.qualityLevel);
+            }
         }
     }
 
@@ -308,6 +315,8 @@ public final class VkBackend implements IFrucBackend {
                                 HardwareBuffer hb = img.getHardwareBuffer();
                                 hasHb = (hb != null);
                                 int rc = nativeRenderFrame(nativeHandle, hb);
+                                // §REVIEW-1213 M21：在鎖內更新補幀計數快取（見 getInterpolatedCount）。
+                                cachedInterpolatedCount = nativeGetInterpolatedCount(nativeHandle);
                                 if (rc != 0 && imageReaderFramesSeen <= 5) {
                                     Log.w(TAG, "nativeRenderFrame returned " + rc
                                                + " on frame " + imageReaderFramesSeen);
@@ -435,6 +444,7 @@ public final class VkBackend implements IFrucBackend {
                 }
                 nativeHandle = 0;
             }
+            cachedInterpolatedCount = 0;
         }
         initialized = false;
     }
@@ -466,8 +476,11 @@ public final class VkBackend implements IFrucBackend {
      */
     public void setHdrEnabled(boolean enabled) {
         this.userEnableHdr = enabled;
-        if (nativeHandle != 0) {
-            nativeSetHdrEnabled(nativeHandle, enabled);
+        // §REVIEW-1213 M21：跟 destroy() 同一把鎖。
+        synchronized (renderLock) {
+            if (nativeHandle != 0) {
+                nativeSetHdrEnabled(nativeHandle, enabled);
+            }
         }
     }
 

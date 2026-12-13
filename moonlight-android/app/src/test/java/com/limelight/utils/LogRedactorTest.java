@@ -126,4 +126,12 @@ public class LogRedactorTest {
         String expected = "mail <email> mac aa:bb:cc:xx:xx:xx ip <ip> lan 10.1.x.x v6 <ipv6> host <redacted>";
         Assert.assertEquals(expected, LogRedactor.redact(input, Collections.singletonList("Office")));
     }
+
+    // §REVIEW-1213 M10：句尾句點不可讓 IPv4 漏遮；點後接數字（第五組、版本號）仍不算 IPv4。
+    @Test
+    public void ipv4FollowedBySentencePeriodIsMasked() {
+        Assert.assertEquals("connect 192.168.x.x. failed", LogRedactor.redact("connect 192.168.1.5. failed", null));
+        Assert.assertEquals("to <ip>.", LogRedactor.redact("to 8.8.8.8.", null));
+        Assert.assertEquals("8.8.8.8.1", LogRedactor.redact("8.8.8.8.1", null));
+    }
 }

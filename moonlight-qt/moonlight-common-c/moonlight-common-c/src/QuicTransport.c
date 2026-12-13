@@ -3,6 +3,7 @@
 #ifdef VIPLE_MPQUIC
 
 #include "QuicTransport.h"
+#include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
 
 #include <string.h>
 #include <stdlib.h>
@@ -2587,7 +2588,10 @@ static void quicCheckPathHealth(void) {
 
                     quicSetPathStatusTracked(candidate,
                                              picoquic_path_status_available);
-                    g_ctx.failoverPromotedSlot = bestJ;
+                    // §REVIEW-1213 H25：促升的是 slot 0（primary 回歸）就清成
+                    // -1，不記成 failover，見 QuicFailoverPolicy.h。
+                    g_ctx.failoverPromotedSlot =
+                        quicFailoverSlotAfterPromote(bestJ);
                     Limelog("[VIPLE-MPQUIC] §Q-MP-FAILOVER: promoted "
                             "standby subflow %d (if %d, slot %d, %s, "
                             "RTT=%.1fms) to available (primary if %d "
@@ -2653,7 +2657,9 @@ static void quicCheckPathHealth(void) {
                             quicResetSubflowHealthOnPromote(cand, now);
                             quicSetPathStatusTracked(cand,
                                 picoquic_path_status_available);
-                            g_ctx.failoverPromotedSlot = secBestJ;
+                            // §REVIEW-1213 H25：slot 0 回歸不算 failover。
+                            g_ctx.failoverPromotedSlot =
+                                quicFailoverSlotAfterPromote(secBestJ);
                             Limelog("[VIPLE-MPQUIC] §Q-MP-SECONDARY-"
                                     "FAILOVER: all available paths dead"
                                     " — promoting standby subflow %d "
@@ -2864,8 +2870,12 @@ static void quicCheckPathHealth(void) {
             sf->lastRecvTime > 0 &&
             (now - sf->lastRecvTime) < stallThreshold) {
             int fslot = g_ctx.failoverPromotedSlot;
-            QUIC_SUBFLOW* promoted = &g_ctx.subflows[fslot];
-            if (!promoted->picoquicDeleted) {
+            // §REVIEW-1213 H25：fslot == 0 時 promoted 就是 slot 0 自己，
+            // 原本會把剛促升的 primary 降回 backup。只清 failover 狀態。
+            QUIC_SUBFLOW* promoted =
+                quicFalsePositiveShouldDemote(fslot, g_ctx.subflowCount)
+                    ? &g_ctx.subflows[fslot] : NULL;
+            if (promoted != NULL && !promoted->picoquicDeleted) {
                 promoted->keepAsStandby = true;
                 quicSetPathStatusTracked(promoted, picoquic_path_status_backup);
                 Limelog("[VIPLE-MPQUIC] §Q-FALSE-POSITIVE-FAILBACK: primary "
@@ -4250,7 +4260,9 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
                                                     picoquic_current_time());
                     quicSetPathStatusTracked(candidate,
                                              picoquic_path_status_available);
-                    ctx->failoverPromotedSlot = j;
+                    // §REVIEW-1213 H25：slot 0 回歸不算 failover。
+                    ctx->failoverPromotedSlot =
+                        quicFailoverSlotAfterPromote(j);
                     Limelog("[VIPLE-MPQUIC] §Q-MP-EMERGENCY-PROMOTE: "
                             "primary if %d killed by picoquic, no other "
                             "active non-standby paths — promoting "
