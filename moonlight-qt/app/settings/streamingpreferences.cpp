@@ -834,16 +834,25 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
         bool passivePref = false;
         bool triplePref = false;
         StreamingPreferences* prefs = s_GlobalPrefs;
+        FrucBackend backend = FB_SERVER_ASSIST;
         if (prefs != nullptr) {
             vulkan = prefs->rendererSelection == RS_VULKAN;
             passivePref = prefs->vkfrucPassiveMode;
             triplePref = prefs->vkfrucEnableTriple;
+            backend = prefs->frucBackend;
         }
         else {
             QSettings settings;
             vulkan = static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()) == RS_VULKAN;
             passivePref = settings.value(SER_VKFRUCPASSIVE, false).toBool();
             triplePref = settings.value(SER_VKFRUCTRIPLE, false).toBool();
+            backend = static_cast<FrucBackend>(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt());
+        }
+        // §REVIEW-1213（批次 E 實機驗證時發現）：session.cpp 選「server 協力」時固定走 2x 主動、不吃 Vulkan 被動／3x 設定
+        // （isVulkan 排除 isSrvAssist）；這裡原本沒排除，Vulkan＋3x＋協力時 host 送 fps/2、預設碼率卻照 fps/3 算（偏低），
+        // 被動偏好則照全幀算（偏高）。對齊 session.cpp。
+        if (backend == FB_SERVER_ASSIST || backend == FB_SERVER_ASSIST_LL) {
+            vulkan = false;
         }
         const bool triplePresent = vulkan && (triplePref || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0);
         if (vulkan && passivePref) {

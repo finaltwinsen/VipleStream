@@ -160,8 +160,7 @@
   依 libplacebo 原始碼，出貨版本未查證）；DirectML 首幀 Reset 前等 fence；vkfruc 雙張 acquire 失敗改重建 renderer；RIFE triple 兩張都用
   2/3 的 timestep；DRM 不每幀帶 ALLOW_MODESET；AV1 重建 session params 前等 fence；DRM overlay 重複釋放；macOS HDR／麥克風（未編譯）；
   install-steamframe.sh 熱點檔防符號連結。12-13 晚 Windows 實機補驗：vkfruc（frucBackend=0）、H20 注入第二張 acquire 失敗 1 秒內重建、RIFE triple timestep 0.333／0.667（`[VIPLE-RIFE-TS]`）、
-  DirectML skip 分支都正常；RIFE triple 預設 180／60 撐不住、要 90／30。剩：Linux plvk 場次、DRM 直出、VAAPI／SW 的 H20。
-  疑似 bug：streamingpreferences.cpp getDefaultBitrate 沒排除主機協力（Vulkan＋triple＋backend 4 時預設碼率偏低）。另：Windows 補幀後端設 server 協力時選 Vulkan renderer 會落到 D3D11（既有行為）。
+  DirectML skip 分支都正常；RIFE triple 預設 180／60 撐不住、要 90／30。剩：Linux plvk 場次、DRM 直出、VAAPI／SW 的 H20。預設碼率已排除主機協力（12-13 修，沒實機比對碼率數字）。另：Windows 補幀後端設 server 協力時選 Vulkan renderer 會落到 D3D11（既有行為）。
 - **12-13 審查修正批次 C（§REVIEW-1213：common-c、Android、sdl-lite）** — FEC 解碼越界寫入（nanors，critical）修好並有 7944 組
   測試＋ASan；MP-QUIC 第二次 failover 把 slot 0 降回 backup；Android Vulkan 補幀三個失敗路徑；Android 解析 /serverinfo 的例外；relay
   網址集中解析、明文 ws:// 只准私網（行為改變）；log 備註遮罩；Quest 音訊層六項（3～5 聲道改成直接失敗）。開發機 MP-QUIC 一場正常。
