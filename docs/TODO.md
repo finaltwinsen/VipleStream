@@ -14,7 +14,7 @@
   推測是沒簽章的程式下載 zip、用編碼過的 PowerShell 覆蓋自己再重開。client 的更新 2.0.428 起已不用 PowerShell（§UPDATE-SELF），2.1.1 就是這版；server 的 self_update.ps1（腳本檔、不是編碼指令）四個版本從沒被判，host 也連續自我更新多次沒事，改寫風險大於效益，暫不改，有被判再處理。12-12 已用未發佈的 2.0.571 端到端驗過新流程（2.0.571 → 2.1.1 PASS）。程式碼簽章使用者 12-12 決定先觀察：2.1.1 更新到下一版後用 av_probe 看會不會被判。
   做好之前，閘門的 win-client 每跑一次都可能讓上一版再被判。
 - **Quest 版改成移植 Frame 版（12-11 決定）** — moonlight-qt 用 Qt for Android 建給 Quest，跟 Frame 一模一樣、列入正式發佈；影片模式只留播放器。
-  P0 設計初稿在 temp/quest_port/P0_design.md：行程模型（PCVR 在子行程）、SDL、AHardwareBuffer 影像匯入、Vulkan 1.2 門檻、Android 上 Q_OS_LINUX 也成立。P1 做完是檢查點。
+  P0 設計初稿（本機）：行程模型（PCVR 在子行程）、SDL、AHardwareBuffer 影像匯入、Vulkan 1.2 門檻、Android 上 Q_OS_LINUX 也成立。P1 做完是檢查點。
   P6（12-13）：影片模式只留播放器（MediaStore 本機影片庫＋READ_MEDIA_VIDEO、MediaCodec 硬解）、Quest 3 沒有眼動仍固定送正前方的注視點分塊、
   更新下載檔清理都做完並在 Quest 實機驗過；自動半速門檻 Quest 不依更新率縮放（縮小會更容易誤判降速，見 xrcontext.cpp）。
   剩：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫實測；AHB 零拷貝；VideoView 兩句權限提示沒進 .ts。
@@ -85,7 +85,7 @@
   驗：經中繼跑 REMNANT 60 秒，fps 與丟幀接近直連。
 - **Windows 更新不再經過 PowerShell** — 未簽章的程式用 PowerShell 編碼指令覆蓋自己，疑似是被 Defender 判成木馬的原因（11-29、12-04）。
   改成執行中的 exe 先改名，由程式自己解壓、核對 sha256、覆蓋、失敗還原。驗：`update_e2e.sh pre`；誤判有沒有消失要觀察幾版。
-- **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
+- **VR 啟動的其他幾段（12-13 量測）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：§XR-APPKEY 之後只剩約 1.0～1.1 秒可省（保留 instance 約 0.25 秒，其餘是子行程 0.35 秒＋SteamVR 換 app 轉場 0.52 秒，要 Frame 改同一行程才拿得到；12-14 評估）。
     要整個改掉子行程模型（單一實例鎖、熱點還原、當掉隔離、action set 只能綁一次、READY→FOCUSED 判斷、跨場解碼緩衝洩漏靠行程結束清），風險高，降優先。點遊戲到能玩約 10 秒，主要卡 host 起遊戲 6.4～7 秒。
   - host 起遊戲分段（12-14，冷啟動 3 場，`[VIPLE-VR-LAUNCHT]` 一行列出）：接受→遊戲成為 active 7.9 秒，其中 steam:// 之後 Steam 啟動步驟 1.4～1.7 秒＋遊戲自己 4.1～4.3 秒改不了；
@@ -132,7 +132,7 @@
 - **12-14 §FRUC-FULLFPS-ANDROID** — Android 補幀確定起不來（GLES<3.1 或之前在 /launch 後失敗過，3 天內）就向 host 要全幀；/launch 後才失敗的
   當場送 0x5504 改全幀並記 FrucFailureMemo。模擬器三種情況驗過。host 跟進已做（§FPS-CHANGE，12-14：模擬器
   第 2 層 CAP 600 dup=0）；剩 Linux 沒建、VR 半速沒跑、Qt 被動補幀改幀率現在會重建編碼器（v4l2m2m 換參數集風險）。驗：Pixel 5；眼鏡／QXR／PyroWave 的補救。
-- **12-14 12-04 靜態審查第三輪修正（§REVIEW-1213 Uxxx，查證在 temp/rg1204/TRIAGE_1213.md）** — 托盤死結改成排隊給專用執行緒（tray_apply_queue.h）、
+- **12-14 12-04 靜態審查第三輪修正（§REVIEW-1213 Uxxx）** — 托盤死結改成排隊給專用執行緒（tray_apply_queue.h）、
   中文電腦名稱 mDNS 保留 UTF-8＋雜湊後綴（mdns_name.h）、vr_fruc_mv_vk 每步檢查、xr_capture 逾時不釋出 slot、網頁認證／asset 路徑例外、/pair 參數進 log、
   rtsp isdigit 等約 25 項。host REMNANT 與重啟正常。驗：串流開始／結束瞬間點托盤（SSH 點不到）、Linux 托盤、test_network.cpp 期望值沒編譯。
   12-14 補完 xr_capture 重新連上的 COPYING slot（連線世代）與 NVENC 裝置遺失偵測（U047#4，等待有上限約 17 秒），都沒實機觸發。12-14 修了 relay unique_id 競態（U092#4，published_value.h）與 portal 開／Wayland 關的建置（容器建過，沒跑真 portal；部署到設了 relay_url 的 host 時看 `[RELAY] Server UUID`）。剩：U405 路徑 Button 的 PlainText（Material Button 沒 textFormat，要自訂 contentItem Label）、U405#4 webSearchButton.enabled 綁定被拆；`rand_alphabet` 失敗改丟例外（行為改變）。
