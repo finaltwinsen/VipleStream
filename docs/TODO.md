@@ -141,8 +141,10 @@
   （設定 `vr_hotspot_borrow_wifi`，預設開；client 路徑在那張卡上就不借），借用期間暫停它的 autoconnect、省電關、鎖 BSSID，
   結束時明確接回原連線（server 被 kill 由下次啟動接回）。polkit 規則隨 .deb 裝到 /etc/polkit-1/rules.d/（只給 server 的 system unit）。
   12-13 CachyOS（AX210）實測：polkit（改讀 cgroup 後）放行，借用、收場接回（0.5～2 秒）、kill 後下次啟動接回都正常；但 3 場都
-  加不進熱點——AX210 的掃描從沒看到 6135 MHz（看得到家用路由器 5975 MHz），每 25 秒 association took too long。待查：root 的
-  `iw scan freq 6135` 有沒有隱藏 BSS、6 GHz 全標 no IR 是否擋主動探測；可能解法是頭盔熱點改不隱藏 SSID（client 的 create 參數）。
+  加不進熱點——AX210 的掃描從沒看到 6135 MHz（看得到家用路由器 5975 MHz），每 25 秒 association took too long。12-13 晚 sudo iw
+  診斷：6135 單頻被動／萬用／帶 SSID 各 25 次全 0（同時 host 的 Valve 適配器連在 ch37、RSSI −62），所以不是隱藏 SSID 的問題，
+  是 AX210 根本收不到 beacon。可能：距離／隔間（6 GHz 衰減大）、頭盔無線電和家用 Wi-Fi（5745）分時、iwlwifi 在沒有 RNR 的 PSC
+  頻道停留太短。使用者說 CachyOS 跟頭盔在不同房間，最可能是穿牆衰減。驗：頭盔拿到 CachyOS 同房間時重掃並開一場 VR。
 - **VR 連線上限改看實測品質（§VR-LINKCAP，使用者 12-13 決定）** — 原本只數連線條數：有線單連線被誤壓在 75 Mbps、「有線＋很差的
   Wi-Fi」反而放寬到 179。現在：兩條都好開場就不設上限（約 2.5 秒），量到變差（送達率 <90%、RTT 多 30 ms）才不算數；單連線 75→100→135→
   不設上限逐級放寬（有負載且乾淨，壓回後時間加倍）；頭盔轉接器熱點保留例外；差的那條（送達率 <80% 或 RTT 多 100 ms、另一條好，滿 10 秒）
