@@ -123,6 +123,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §VR-AV1-IDR-FAST 單卡 AV1 定格** — 丟包落在上一張 IDR 的 300 ms 冷卻內會延後補 IDR，造成 215～318 ms 定格；改成最小間隔 50 ms、1 秒內第 3 張起退回 300 ms。
+  驗：使用者戴頭盔單卡 AV1 桌球，client `hold end … after N ms` 最長應 <80 ms；host `refresh-fallback` 行的 gap=50、只有持續丟包才 burst。開發機無法注入丟包，沒有前後量測。
+  另待使用者決定：單卡改 HEVC、共用無線電時碼率上限（目前卡 75 Mbps）、遊戲算圖＝傳輸解析度時關注視點編碼。
 - **12-14 §DUAL-CTRL-LAG-1214 雙卡（runtime 路徑）手把浮、球拍錯位** — 我們的 runtime predictedDisplayTime 只往前約 7 ms，畫面約 50 ms 後才顯示，
   頭有重投影、手沒有，手落後約 48 ms（頭盔 POSEERR lag p50 47～52 ms，host 與 CachyOS 都一樣）。server 端閉迴路 lead（vr_runtime_lead.h）把姿態時間標籤往前挪。
   驗：使用者戴頭盔玩雙卡桌球（試拋球）；看頭盔 POSEERR lag p50 降到 0 附近、host `[VIPLE-VR-PREDICT] runtime 10s` lead 45～55 ms、`[VIPLE-VR-RT-LEAD]`；CachyOS 常駐 server 換版前仍是舊行為；90 Hz／半速沒驗。

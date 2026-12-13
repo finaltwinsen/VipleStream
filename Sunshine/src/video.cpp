@@ -47,6 +47,7 @@ extern "C" {
 #include "video_probe_cache_2d.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_av1_policy.h"
+#include "vr/vr_loss_idr_gate.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_probe_store.h"
@@ -3253,6 +3254,12 @@ namespace video {
     safe::mail_raw_t::event_t<int> vr_refresh_events;
     vr_wave_state_t vr_wave;
     bool vr_idr_retry_pending = false;  // encoder 沒有 IR、IDR 又在 VR cooldown 內：cooldown 一到就補送
+    // §VR-AV1-IDR-FAST（2026-12-14）：LOSS 只能用 IDR 恢復時（AV1 lossHold、作廢參考做不到、encoder 沒有 IR）的間隔，
+    // 平常 50 ms、連發退回 300 ms（規則與理由在 vr/vr_loss_idr_gate.h）。上面的 vr_idr_retry_pending 補送也照這個間隔
+    ::vr::loss_idr::pacer_t vr_loss_idr;
+    const auto vr_ms = [](std::chrono::steady_clock::time_point t) {
+      return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
+    };
     std::chrono::steady_clock::time_point vr_wave_log_last {};
     uint32_t vr_wave_log_suppressed = 0;
     std::chrono::steady_clock::time_point vr_rfi_log_last {};  // §VR-RFI：每秒最多一行
@@ -3805,33 +3812,43 @@ namespace video {
             vr_wave.start(frames, VIPLE_VR_REFRESH_LOSS);
           } else {
             auto now = std::chrono::steady_clock::now();
-            if (now >= last_idr_emit + idr_cooldown) {
+            // §VR-AV1-IDR-FAST：原本一律等 300 ms 冷卻；AV1 lossHold 的 client 在這段時間整個定格（頭盔實測 271～318 ms）
+            const int gap_ms = vr_loss_idr.gap_ms(vr_ms(now), (int) idr_cooldown.count());
+            const auto since_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - last_idr_emit).count();
+            if (::vr::loss_idr::may_emit(since_ms, gap_ms)) {
               session->request_idr_frame();
               requested_idr_frame = true;
               last_idr_emit = now;
               idr_emitted_once = true;  // 審查 11-21：非開場 IDR 已送出
+              vr_loss_idr.note(vr_ms(now));
               vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
               BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback f=" << frame_nr
-                              << (rfi ? " (reference invalidation not possible)"sv : wave_needs_idr ? " (AV1 recovers with an IDR)"sv : " (encoder has no intra refresh)"sv);
+                              << (rfi ? " (reference invalidation not possible)"sv : wave_needs_idr ? " (AV1 recovers with an IDR)"sv : " (encoder has no intra refresh)"sv)
+                              << " gap=" << gap_ms << "ms since=" << since_ms << "ms";
             } else {
-              // LOSS handler 已經回過 REFRESH_START，放棄會讓 client 空等 1 秒：cooldown 一到就補送
+              // LOSS handler 已經回過 REFRESH_START，放棄會讓 client 空等 1 秒：間隔一到就補送
               // IDR（wave 維持 pending，期間的 LOSS 一律吸收）
               vr_idr_retry_pending = true;
-              BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback deferred f=" << frame_nr << " (VR cooldown active)";
+              BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback deferred f=" << frame_nr << " (VR cooldown active: gap=" << gap_ms
+                              << "ms since=" << since_ms << "ms" << (gap_ms < (int) idr_cooldown.count() ? ""sv : ", burst"sv) << ')';
             }
           }
         }
       }
       if (vr_state && vr_idr_retry_pending && !requested_idr_frame) {
         auto now = std::chrono::steady_clock::now();
-        if (now >= last_idr_emit + idr_cooldown) {
+        // §VR-AV1-IDR-FAST：補送與立即判斷用同一個間隔（每一輪重算：等待期間變成連發就改等 300 ms）
+        const int gap_ms = vr_loss_idr.gap_ms(vr_ms(now), (int) idr_cooldown.count());
+        const auto since_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - last_idr_emit).count();
+        if (::vr::loss_idr::may_emit(since_ms, gap_ms)) {
           session->request_idr_frame();
           requested_idr_frame = true;
           last_idr_emit = now;
           idr_emitted_once = true;  // 審查 11-21：非開場 IDR 已送出
           vr_idr_retry_pending = false;
+          vr_loss_idr.note(vr_ms(now));
           vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
-          BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback-retry f=" << frame_nr;
+          BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback-retry f=" << frame_nr << " gap=" << gap_ms << "ms since=" << since_ms << "ms";
         }
       }
       // 這一輪的 wave 決定已定案：之後才到的 LOSS 最早從下一幀開始。LOSS handler 用它當
