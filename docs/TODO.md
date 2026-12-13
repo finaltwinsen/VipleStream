@@ -125,8 +125,7 @@
 ### 12-13 待辦批次（程式已在，差實機）
 - **12-14 今晚提交的獨立審查修正（§REVIEW-1214）** — 改幀率建不起編碼器退回上一個幀率（FPS-FALLBACK）、VR 擋法統一 vrProfile、
   中繼重連統計、TCP 半開（abort＝shutdown＋CancelIoEx，送出鎖改 timed 25 秒，allocate／close_flow 只等 2 秒）、探測降級不存（同鍵最佳結果）、probe_encoders 加鎖。
-  驗：改幀率退回路徑、非 pcvr VR 場次、relay 執行緒自己卡 send、TLS 半開、Linux 建置都沒跑。另：Android 模擬器開補幀時約 40 次卡在 RTSP SETUP
-  「Rejecting partial encrypted」（不開補幀正常），原因未查。
+  驗：改幀率退回路徑、非 pcvr VR 場次、relay 執行緒自己卡 send、TLS 半開、Linux 建置都沒跑。（Android 模擬器 RTSP 截斷已查明是模擬器虛擬 Wi-Fi 丟資料，改走 eth0 後 5/5 成功，不是回歸。）
 - **12-14 翻譯補齊** — Qt 30 語系 `qstr_gap.py --gate` PASS（ja／ko／de／nl 的 VR 卡住句改寫）；Android 26 語系補 `vr_launch_*` 10 句與 summary_enable_fruc。
   驗：非中英語系與 Android 新字串沒在介面上看過；`script_check.py` 在這種用法下沒輸出（工具問題）。
 - **12-14 §NO-DML 拿掉 DirectML 補幀** — 後端、shader、onnxruntime（release zip 48.8→42.7 MB）、命令列 `--fruc-backend directml` 都拿掉；
