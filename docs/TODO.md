@@ -105,7 +105,9 @@
 
 ### Android
 
-- **「平衡」節拍＋補幀時不要被兩次 vsync 卡住；補幀說明加「會增加一點延遲」** — 兩個機制各等一次 vsync，延遲疊加。驗：模擬器 90 Hz 看出幀數。
+- **補幀初始化失敗時 Game.java 仍向 host 只要一半幀率** — 12-13 模擬器實測：補幀起不來、畫面只剩 45 fps。改成初始化失敗就要全幀（同 Qt 的 §FRUC-444-FULLFPS 做法）。
+  驗：模擬器用 `-gpu swiftshader_indirect`（GLES 3.0、補幀必失敗）開補幀，host 收到全幀。
+
 - **下一版 release notes 寫明：舊的 Debug 版 Android app 不會原地升級，要重裝重配對** — 套件名稱不同。
 
 ### Linux 安裝與建置
