@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <cmath>
+#include <format>
 #include <thread>
 
 // platform includes
@@ -967,6 +968,22 @@ namespace platf::dxgi {
     }
 
     return 0;
+  }
+
+  std::string display_base_t::probe_adapter_identity() {
+    if (!adapter) {
+      return {};
+    }
+    DXGI_ADAPTER_DESC1 d {};
+    if (FAILED(adapter->GetDesc1(&d))) {
+      return {};
+    }
+    LARGE_INTEGER umd {};
+    if (FAILED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
+      return {};  // 問不到驅動版本就不快取：驅動更新後必須重探
+    }
+    // LUID 開機後才固定（重開機就不同，這份快取只在行程內用）；兩張同型號卡也分得出來
+    return std::format("{:08x}{:08x}:{:04x}:{:04x}:{:08x}:{:x}:{}.{}.{}.{}", (uint32_t) d.AdapterLuid.HighPart, d.AdapterLuid.LowPart, d.VendorId, d.DeviceId, d.SubSysId, d.Revision, HIWORD(umd.HighPart), LOWORD(umd.HighPart), HIWORD(umd.LowPart), LOWORD(umd.LowPart));
   }
 
   bool display_base_t::is_integrated_gpu() {

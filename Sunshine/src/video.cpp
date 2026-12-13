@@ -44,6 +44,7 @@ extern "C" {
 #include "sync.h"
 #include "thread_scratch.h"
 #include "video.h"
+#include "video_probe_cache_2d.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_bridge.h"
@@ -1405,6 +1406,13 @@ namespace video {
   static int last_probe_capture_source = -1;
   // validate_encoder 的 VR 形狀驗證結果（只在 capture_source == 1 時有意義；validate_encoder 每次重設）
   static bool encoder_vr_shape_ok = false;
+  // §PROBE-CACHE-2D：validate_encoder（桌面）最後一次驗的是哪個編碼器、它用的 display 在哪張卡、輸出是不是 HDR。
+  // probe_encoders 選中的一定是最後一個驗過的編碼器，比對 encoder_probe_for 再取用（防呆）。
+  static const void *encoder_probe_for = nullptr;
+  static std::string encoder_probe_adapter;
+  static bool encoder_probe_hdr = false;
+  // §PROBE-CACHE-2D：行程裡第一次 probe_encoders 是 main.cpp 的啟動探測
+  static bool probe_encoders_called = false;
 
   namespace {
     /// §C.6 第 6 點：桌面探測狀態快照（VR 探測前存、VR 探測結束或 VR session 結束時還原）
@@ -1735,6 +1743,46 @@ namespace video {
       if (dropped) {
         BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache cleared ("sv << why << ", entries="sv << dropped << ')';
       }
+    }
+
+    // ── §PROBE-CACHE-2D：2D（桌面）探測結果的行程內快取（規則與理由見 video_probe_cache_2d.h）──────────────
+    // 只留一筆（最後一次成功的完整探測）。HTTP 執行緒（探測）與編碼執行緒（編碼器建不起來時作廢）都會碰。
+    namespace pc2d = ::video::probe_cache_2d;
+    struct desktop_probe_cache_entry_t {
+      pc2d::key_t key;
+      desktop_probe_snapshot_t state;  ///< 完整探測成功結束當下的那組全域（capture_source=0）
+      int full_ms = 0;  ///< 那一次完整探測花了多久（log 估算省了多少）
+    };
+    std::mutex desktop_probe_cache_mtx;
+    std::optional<desktop_probe_cache_entry_t> desktop_probe_cache;
+
+    /// 作廢（任何執行緒）
+    void desktop_probe_cache_invalidate(std::string_view why) {
+      bool dropped = false;
+      {
+        std::lock_guard lk {desktop_probe_cache_mtx};
+        dropped = desktop_probe_cache.has_value();
+        desktop_probe_cache.reset();
+      }
+      if (dropped) {
+        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] cleared ("sv << why << ')';
+      }
+    }
+
+    /// 目前的編碼相關設定（adapter／hdr 由 display 填）
+    pc2d::key_t desktop_probe_config_key() {
+      pc2d::key_t k;
+      k.encoder = config::video.encoder;
+      k.hevc_mode = config::video.hevc_mode;
+      k.av1_mode = config::video.av1_mode;
+      k.adapter_name = config::video.adapter_name;
+      k.output_name = config::video.output_name;
+      return k;
+    }
+
+    /// 系統開機多久（秒）。steady_clock 在 Windows（QPC）與 Linux（CLOCK_MONOTONIC）都是從開機起算
+    int64_t system_uptime_s() {
+      return (int64_t) std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
   }  // namespace
 
@@ -3117,6 +3165,8 @@ namespace video {
       // §VR-PROBE-CACHE：探測說可以、真的要用時卻建不起來——快取的結果不可信了，下一次 /launch 重新完整探測
       if (config.captureSource == 1) {
         vr_probe_cache_invalidate("the stream could not create its encoder"sv);
+      } else {
+        desktop_probe_cache_invalidate("the stream could not create its encoder"sv);  // §PROBE-CACHE-2D：同上
       }
       return;
     }
@@ -4620,6 +4670,8 @@ namespace video {
       if (!encode_device) {
         if (config.captureSource == 1) {
           vr_probe_cache_invalidate("the stream could not create its encode device"sv);  // §VR-PROBE-CACHE（同 encode_run）
+        } else {
+          desktop_probe_cache_invalidate("the stream could not create its encode device"sv);  // §PROBE-CACHE-2D
         }
         return;
       }
@@ -4834,6 +4886,12 @@ namespace video {
     reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
     if (!disp) {
       return false;
+    }
+    // §PROBE-CACHE-2D：記下這個編碼器是在哪張卡的哪種輸出上驗的（完整探測成功後當快取鍵）
+    if (!vr_probe) {
+      encoder_probe_for = &encoder;
+      encoder_probe_adapter = disp->probe_adapter_identity();
+      encoder_probe_hdr = disp->is_hdr();
     }
     if (!disp->is_codec_supported(encoder.h264.name, config_autoselect)) {
       fg.disable();
@@ -5167,6 +5225,106 @@ namespace video {
     }
   }  // namespace
 
+  namespace {
+    /**
+     * @brief §PROBE-CACHE-2D：桌面探測查快取。命中就把存下來的結果套回全域，在目前的輸出上建 display，
+     *        確認卡的身分與 HDR 狀態沒變，再用宣稱的最高規格真的編一張。
+     * @return true＝這次探測可以直接結束（全域已經是完整探測會留下的狀態）；false＝照舊完整探測。
+     */
+    bool desktop_probe_cache_try() {
+      const auto t0 = std::chrono::steady_clock::now();
+      const auto now = desktop_probe_config_key();
+      std::optional<pc2d::key_t> stored;
+      std::optional<desktop_probe_snapshot_t> state;
+      int full_ms = 0;
+      {
+        std::lock_guard lk {desktop_probe_cache_mtx};
+        if (desktop_probe_cache) {
+          stored = desktop_probe_cache->key;
+          state = desktop_probe_cache->state;
+          full_ms = desktop_probe_cache->full_ms;
+        }
+      }
+      auto verdict = pc2d::check_config(stored, now);
+      if (verdict != pc2d::verdict_e::hit || !state || !state->chosen) {
+        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << pc2d::verdict_name(verdict) << ')';
+        if (verdict != pc2d::verdict_e::no_entry) {
+          desktop_probe_cache_invalidate(pc2d::verdict_name(verdict));
+        }
+        return false;
+      }
+
+      // 先套回、再驗：驗的時候各編碼器的能力旗標和串流真正建編碼器時一樣
+      auto *const chosen_before = chosen_encoder;
+      apply_probe_globals(*state);
+      auto &encoder = *chosen_encoder;
+      const auto pick = pc2d::revalidate_pick(encoder.hevc[encoder_t::PASSED], encoder.hevc[encoder_t::DYNAMIC_RANGE], encoder.av1[encoder_t::PASSED], encoder.av1[encoder_t::DYNAMIC_RANGE]);
+      // 和完整探測同一組設定：SDR 用 config_autoselect、10-bit 用 generic_hdr_config（validate_encoder）
+      config_t cfg = pick.dynamic_range ? config_t {1920, 1080, 60, 6000, 1000, 1, 0, 3, pick.video_format, 1, 0} :
+                                          config_t {1920, 1080, 60, 6000, 1000, 1, 0, 1, pick.video_format, 0, 0};
+      cfg.captureSource = 0;
+      config_t cfg_h264 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0};
+      cfg_h264.captureSource = 0;
+      const auto output_name {display_device::map_output_name(config::video.output_name)};
+      std::shared_ptr<platf::display_t> disp;
+      reset_display(disp, encoder.platform_formats->dev_type, output_name, cfg);
+      std::string adapter_now;
+      bool ok = false;
+      if (disp) {
+        adapter_now = disp->probe_adapter_identity();
+        verdict = pc2d::check_display(*stored, adapter_now, disp->is_hdr());
+        ok = verdict == pc2d::verdict_e::hit && disp->is_codec_supported(encoder.h264.name, cfg_h264) &&
+             disp->is_codec_supported(encoder.codec_from_config(cfg).name, cfg) && validate_config(disp, encoder, cfg) >= 0;
+      }
+      disp.reset();
+      const auto ms = (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+      const auto codec_str = std::format("{}{}", pick.video_format == 2 ? "av1" : pick.video_format == 1 ? "hevc" : "h264", pick.dynamic_range ? "-10bit" : "");
+      if (!ok) {
+        // 卡換了、HDR 狀態變了、或存的結果現在編不出來：丟掉，交給完整探測下結論。
+        // 套回去的全域完整探測一開始就會重設；chosen_encoder 還原成原本的，它拿來決定探測順序
+        chosen_encoder = chosen_before;
+        const auto why = !disp && adapter_now.empty() && verdict == pc2d::verdict_e::hit ? std::string_view {"could not open the display"} :
+                         verdict != pc2d::verdict_e::hit                                 ? pc2d::verdict_name(verdict) :
+                                                                                           std::string_view {"revalidation encode failed"};
+        desktop_probe_cache_invalidate(why);
+        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << why << ") revalidate="sv << codec_str << " ms="sv << ms;
+        return false;
+      }
+
+      BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] hit encoder="sv << encoder.name << " revalidate="sv << codec_str
+                      << " hevc="sv << (encoder.hevc[encoder_t::PASSED] ? 1 : 0) << " hevc10bit="sv << (encoder.hevc[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
+                      << " av1="sv << (encoder.av1[encoder_t::PASSED] ? 1 : 0) << " av110bit="sv << (encoder.av1[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
+                      << " activeHevcMode="sv << active_hevc_mode << " activeAv1Mode="sv << active_av1_mode
+                      << " hdr="sv << (stored->hdr ? 1 : 0) << " ms="sv << ms << " fullProbeMs="sv << full_ms
+                      << " savedMs="sv << std::max(0, full_ms - ms);
+      return true;
+    }
+
+    /// §PROBE-CACHE-2D：把剛完成的桌面完整探測結果存起來（只留一筆）。存不了的原因寫進 log。
+    void desktop_probe_cache_store(const encoder_t &encoder, bool startup, int full_ms) {
+      const std::string adapter = encoder_probe_for == &encoder ? encoder_probe_adapter : std::string {};
+      const auto uptime = system_uptime_s();
+      if (!pc2d::may_store(adapter, (encoder.flags & ALWAYS_REPROBE) != 0, startup, uptime)) {
+        desktop_probe_cache_invalidate("this probe result is not cacheable"sv);
+        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] full probe ms="sv << full_ms << " stored=0 ("sv
+                        << (adapter.empty()                 ? "display did not report its adapter"sv :
+                            (encoder.flags & ALWAYS_REPROBE) ? "encoder always reprobes"sv :
+                                                               "startup probe too soon after boot"sv)
+                        << " uptime="sv << uptime << "s)"sv;
+        return;
+      }
+      auto k = desktop_probe_config_key();
+      k.adapter = adapter;
+      k.hdr = encoder_probe_hdr;
+      {
+        std::lock_guard lk {desktop_probe_cache_mtx};
+        desktop_probe_cache = desktop_probe_cache_entry_t {k, capture_probe_globals(), full_ms};
+      }
+      BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] full probe ms="sv << full_ms << " stored=1 startup="sv << (startup ? 1 : 0)
+                      << " adapter="sv << adapter << " hdr="sv << (k.hdr ? 1 : 0);
+    }
+  }  // namespace
+
   int probe_encoders(int capture_source, const vr_probe_shape_t *shape, bool vr_cache) {
     const bool vr_probe = capture_source == 1;
     const auto probe_t0 = std::chrono::steady_clock::now();  // §LAUNCH-FAST：完整探測花多久（存進快取，命中時估算省了多少）
@@ -5190,7 +5348,15 @@ namespace video {
     // 短路順序與舊版相同（needs_encoder_reenumeration() 的副作用時機不變）。
     // VR 探測不走這條省略（形狀每個 session 可能不同，也不可以問 needs_encoder_reenumeration()：會吃掉桌面的變動訊號）；
     // 同形狀的沿用由下面的 §VR-PROBE-CACHE 負責。
+    // §PROBE-CACHE-2D：這次是不是 main.cpp 的啟動探測（行程裡第一次呼叫）
+    const bool startup_probe = !std::exchange(probe_encoders_called, true);
     if (!vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+      return 0;
+    }
+
+    // §PROBE-CACHE-2D：DXGI 說要重新列舉（改了解析度／更新率、服務啟動後第一場、VR 之後），先看同一張卡、
+    // 同一版驅動、同樣設定的完整探測結果能不能沿用（只複驗一次）。卡或驅動變了、複驗失敗才完整探測。
+    if (!vr_probe && desktop_probe_cache_try()) {
       return 0;
     }
 
@@ -5419,6 +5585,9 @@ namespace video {
       if (vr_cache_key && encoder_vr_shape_ok && !(encoder.flags & ALWAYS_REPROBE)) {
         vr_probe_cache_store(*vr_cache_key, full_ms);
       }
+    } else {
+      // §PROBE-CACHE-2D：桌面完整探測成功，存起來給下一次 DXGI 要求重新列舉時複驗沿用
+      desktop_probe_cache_store(encoder, startup_probe, (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - probe_t0).count());
     }
 
     return 0;

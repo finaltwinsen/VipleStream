@@ -90,7 +90,8 @@
     要整個改掉子行程模型（單一實例鎖、熱點還原、當掉隔離、action set 只能綁一次、READY→FOCUSED 判斷、跨場解碼緩衝洩漏靠行程結束清），風險高，降優先。點遊戲到能玩約 10 秒，主要卡 host 起遊戲 6.4～7 秒。
   - host 起遊戲分段（12-14，冷啟動 3 場，`[VIPLE-VR-LAUNCHT]` 一行列出）：接受→遊戲成為 active 7.9 秒，其中 steam:// 之後 Steam 啟動步驟 1.4～1.7 秒＋遊戲自己 4.1～4.3 秒改不了；
     WAIT_HMD 前先送 steam:// 試過只省 0.1 秒（Steam 等 SteamVR 介面），已拿掉。/launch 先回應改背景探測評估後不做（VR 回應的 codec／recovery／irFrames 要探測結果、2D 的 RTSP DESCRIBE 也讀它，能平行的只有 0.07 秒）。
-    可做：2D 每場都完整探測 1.0～1.6 秒（configure_display 改更新率讓快取失效），仿 VR 探測快取只做複驗。
+    12-14 §PROBE-CACHE-2D：2D 改沿用探測快取＋一次複驗，host 探測 0.96～1.65→0.23～0.55 秒、ServerCodecModeSupport 與改前相同。
+    沒驗：複驗失敗退回完整探測的實機路徑、開機 300 秒閘門、Linux 建置（Linux 永遠不快取，行為照舊）。
     **待使用者決定**：SteamVR 閒置 30 秒就關，拉長可讓連續開遊戲省 2～3 秒，代價是閒置 VRAM／功耗、可能和 Steam Link 衝突。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
     server 版本／編碼設定，命中仍同步複驗一次），服務重啟後第一場 `/launch`→接受 1605→約 500 ms。剩：Linux 沒建沒測、Frame 上沒量。

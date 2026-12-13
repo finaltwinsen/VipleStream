@@ -257,6 +257,8 @@ namespace platf::dxgi {
     virtual bool get_hdr_metadata(SS_HDR_METADATA &metadata) override;
     // §FLAT-FRUC-SRV-IGPU：用這個擷取 adapter 的 DXGI VendorId／DedicatedVideoMemory 判斷內顯
     virtual bool is_integrated_gpu() override;
+    // §PROBE-CACHE-2D：擷取 adapter 的身分（說明見 common.h）
+    virtual std::string probe_adapter_identity() override;
 
     const char *dxgi_format_to_string(DXGI_FORMAT format);
     const char *colorspace_to_string(DXGI_COLOR_SPACE_TYPE type);

@@ -638,6 +638,12 @@ namespace platf {
       return false;
     }
 
+    // §PROBE-CACHE-2D：這個 display 建在哪一張卡（LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。
+    // 2D 編碼器探測的快取用它確認「這次擷取的輸出和探測時是同一張卡、同一版驅動」。空字串＝說不出來（不快取）。
+    virtual std::string probe_adapter_identity() {
+      return {};
+    }
+
     // §REVIEW-1118B：桌面 IDX_FPS_CHANGE 通知擷取端改節拍。預設什麼都不做，
     // Linux／macOS 的擷取、以及不覆寫的來源維持現況。編碼執行緒呼叫，不可在這裡阻塞。
     virtual void set_client_frame_rate(int /*fps*/) {}
