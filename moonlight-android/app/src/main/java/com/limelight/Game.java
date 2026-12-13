@@ -15,9 +15,12 @@ import com.limelight.binding.input.evdev.EvdevListener;
 import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
+import com.limelight.binding.video.FrucFailureMemo;
+import com.limelight.binding.video.FrucStartupPolicy;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
+import com.limelight.binding.video.VkBackend;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -909,6 +912,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // strategy (a/b/c) from docs/TODO.md §F? — see logged effective per-frame bitrate.
         // §FRUC-RATE：螢幕把目標壓到 50 以下時改成不補幀。/launch 的幀率要跟著實際要的幀率（見 setLaunchRefreshRate）。
         boolean frucDirectFallback = false;
+        // §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀確定起不來（GLES 不到 3.1、又不會先試 Vulkan）就不砍半。
+        // 補幀是在 /launch 之後設定解碼器時才建立，原本失敗時主機已經只送一半（12-13 模擬器實測 90 Hz 只剩 45 fps）。
+        // 這裡當成這一場沒開補幀（prefConfig 是這個 Activity 的副本，不寫回設定）；/launch 之後才失敗的由解碼器補救。
+        if (prefConfig.enableFruc) {
+            String frucBlocker = frucPreLaunchBlocker();
+            if (frucBlocker != null) {
+                prefConfig.enableFruc = false;
+                LimeLog.warning("[VIPLE-FRUC] interpolation cannot start on this device (" + frucBlocker
+                        + "): interpolation off for this session, requesting the full " + prefConfig.fps
+                        + " fps from host instead of half");
+            }
+        }
         if (prefConfig.enableFruc) {
             // Auto-cap to display refresh rate (FRUC will double it locally)
             int frucTargetFps = Math.min(prefConfig.fps, roundedRefreshRate);
@@ -926,6 +941,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // Server gets half — FRUC doubles it back
                 chosenFrameRate = frucTargetFps / 2;
                 frucOutputFps = frucTargetFps;
+                // §FRUC-FULLFPS-ANDROID：補幀在 /launch 之後才失敗時，解碼器用這個值請主機改送全幀
+                decoderRenderer.setFrucFullFps(frucTargetFps);
                 int perFrameKbits = chosenFrameRate > 0 ? prefConfig.bitrate / chosenFrameRate : 0;
                 int vanillaPerFrameKbits = frucTargetFps > 0 ? prefConfig.bitrate / frucTargetFps : 0;
                 LimeLog.info("[FRUC] Display=" + roundedRefreshRate + "Hz, target=" + frucTargetFps
@@ -4726,6 +4743,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (streamLiveElapsed == 0L) {
             streamLiveElapsed = SystemClock.elapsedRealtime();
         }
+        // §FRUC-FULLFPS-ANDROID：補幀在設定解碼器時（/launch 之後）失敗的話，現在控制連線已經起來，請主機改送全幀
+        if (decoderRenderer != null) {
+            decoderRenderer.notifyConnectionStarted();
+        }
         // §STREAM-ID：連線起來才記。旗標寫在起點之後，主執行緒的心跳才看得到。
         if (!vipleStreamIdLogged) {
             LimeLog.info("[VIPLE-STREAM-ID] start id=" + vipleStreamIdForLog() + " role=client");
@@ -7196,6 +7217,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             QxrNative.nativeEmuStop(vrEmuHandle);
             QxrNative.nativeEmuDestroy(vrEmuHandle);
             vrEmuHandle = 0;
+        }
+    }
+
+    // §FRUC-FULLFPS-ANDROID：送 /launch 前判斷補幀確定起不來的原因；可以試時回 null。純判斷在 FrucStartupPolicy。
+    private String frucPreLaunchBlocker() {
+        int glEsVersion = FrucFailureMemo.deviceGlEsVersion(this);
+        // 解碼器會先試 Vulkan 的條件（設定或 vkprobe 覆寫，且沒有上次 SIGSEGV 的 canary）；這時交給 /launch 之後那一層
+        boolean vulkanFirst = (prefConfig.frucBackendVulkan || VkBackend.isOptedIn())
+                && !VkBackend.isCanaryActive(this);
+        // 偵錯用：adb shell setprop debug.viplestream.fruc_noprobe 1 跳過這一層，在 GLES 3.0 的模擬器上驗 /launch 之後那一層
+        boolean probeSkipped = "1".equals(readSystemProperty("debug.viplestream.fruc_noprobe"));
+        // 之前的場次（同 app 版本、同 GLES 版本）在 /launch 之後才失敗過：中途改幀率救不完整，這一場直接要全幀
+        boolean failedEarlier = FrucFailureMemo.failedEarlier(this, glEsVersion);
+        String blocker = FrucStartupPolicy.preLaunchBlocker(glEsVersion, vulkanFirst, probeSkipped, failedEarlier);
+        LimeLog.info("[VIPLE-FRUC] pre-launch check: GLES=0x" + Integer.toHexString(glEsVersion)
+                + " vulkanFirst=" + vulkanFirst + " probeSkipped=" + probeSkipped + " failedEarlier=" + failedEarlier
+                + " -> " + (blocker == null ? "try interpolation" : "cannot interpolate"));
+        return blocker;
+    }
+
+    private static String readSystemProperty(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = sp.getMethod("get", String.class, String.class);
+            return (String) get.invoke(null, key, "");
+        } catch (Throwable t) {
+            return "";
         }
     }
 

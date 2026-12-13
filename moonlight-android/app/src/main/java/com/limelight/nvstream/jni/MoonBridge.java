@@ -475,6 +475,10 @@ public class MoonBridge {
     // §EXT-DISPLAY：要求 host 送一張 IDR。只在串流中呼叫。
     public static native void requestIdrFrame();
 
+    // §FRUC-FULLFPS-ANDROID：請 host 改送這個幀率（0x5504 FPS change，host 接受 10～360）。只在串流中呼叫，
+    // 補幀在 /launch 之後才建立失敗時用來改回全幀。
+    public static native void requestFpsChange(int fps);
+
     // VipleStream: client-side NAT hole punch. Must be called BEFORE startConnection()
     // so LocalControlPort is set when ENet binds. Returns 0 on success, negative on failure.
     public static native int holePunch(String serverAddr, int serverPort,

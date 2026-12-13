@@ -102,8 +102,6 @@
 
 ### Android
 
-- **補幀初始化失敗時 Game.java 仍向 host 只要一半幀率** — 12-13 模擬器實測：補幀起不來、畫面只剩 45 fps。改成初始化失敗就要全幀（同 Qt 的 §FRUC-444-FULLFPS 做法）。
-  驗：模擬器用 `-gpu swiftshader_indirect`（GLES 3.0、補幀必失敗）開補幀，host 收到全幀。
 
 - **下一版 release notes 寫明：舊的 Debug 版 Android app 不會原地升級，要重裝重配對** — 套件名稱不同。
 
@@ -121,6 +119,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §FRUC-FULLFPS-ANDROID** — Android 補幀確定起不來（GLES<3.1 或之前在 /launch 後失敗過，3 天內）就向 host 要全幀；/launch 後才失敗的
+  當場送 0x5504 改全幀並記 FrucFailureMemo。模擬器三種情況驗過。**host 跟進**：非 avcodec 編碼器收到改幀率時擷取仍停在原幀率（copied=300 dup=300，
+  推測 video.cpp framerateX100>0 跳過 reconfigure_framerate），真手機（GLES 3.2）只會走這條。驗：Pixel 5；眼鏡／QXR／PyroWave 的補救。
 - **12-14 12-04 靜態審查第三輪修正（§REVIEW-1213 Uxxx，查證在 temp/rg1204/TRIAGE_1213.md）** — 托盤死結改成排隊給專用執行緒（tray_apply_queue.h）、
   中文電腦名稱 mDNS 保留 UTF-8＋雜湊後綴（mdns_name.h）、vr_fruc_mv_vk 每步檢查、xr_capture 逾時不釋出 slot、網頁認證／asset 路徑例外、/pair 參數進 log、
   rtsp isdigit 等約 25 項。host REMNANT 與重啟正常。驗：串流開始／結束瞬間點托盤（SSH 點不到）、Linux 托盤、test_network.cpp 期望值沒編譯。

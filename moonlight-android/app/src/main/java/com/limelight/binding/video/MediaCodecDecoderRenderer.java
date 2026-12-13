@@ -100,6 +100,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // §REVIEW-1104：保存 FRUC backend 回傳的 input Surface 供解碼器重啟時沿用
     private Surface frucInputSurface;
     private boolean frucEnabled = false;
+    // §FRUC-FULLFPS-ANDROID：補幀在 /launch 之後才建立失敗時改請主機送全幀。frucFullFps 是不補幀時該要的幀率
+    // （Game 在送 /launch 前交進來；0＝這一場沒砍半）。失敗一次就整場不再試，解碼器重設也一樣，
+    // 否則主機已經改送全幀又被補成兩倍。pending 等串流起來（control stream 已連上）才送。
+    private int frucFullFps;
+    private boolean frucInitFailed;
+    private boolean frucConnectionLive;
+    private int frucPendingFullFps;
+    // 這一場補幀曾經建立成功過（之後解碼器重設才失敗的不記到 FrucFailureMemo）
+    private boolean frucEverStarted;
     // §FRUC-PACE：這一場是不是由 Choreographer 回呼送出影像。start() 設定，之後兩條執行緒只讀。
     private volatile boolean choreographerPacing;
     private boolean pyroWaveActive = false;
@@ -170,7 +179,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private long lastTimestampUs;
     private int lastFrameNumber;
-    private int refreshRate;
+    // §FRUC-FULLFPS-ANDROID：補幀失敗改要全幀時會在串流中被改寫，Choreographer 與渲染執行緒每張都讀
+    private volatile int refreshRate;
     private PreferenceConfiguration prefs;
 
     private LinkedBlockingQueue<Integer> outputBufferQueue = new LinkedBlockingQueue<>();
@@ -1208,7 +1218,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 : renderTarget.getSurface();
         // §EXT-DISPLAY：已經熱切換過才會進這裡。沒切過時 swappedOutputSurface 是 null，補幀條件與改之前相同。
         // 重設時若又去建補幀，會抓到寬限期裡已經拆掉的 holder。
-        if (directOutputSurface == null && swappedOutputSurface == null && context != null && prefs.enableFruc) {
+        // §FRUC-FULLFPS-ANDROID：這一場補幀已經失敗過就不再試（見 frucInitFailed）
+        if (directOutputSurface == null && swappedOutputSurface == null && context != null && prefs.enableFruc
+                && !frucInitFailed) {
             // §REVIEW-1104：MediaFormat.getInteger(String, int) 為 API 29+，改用相容 API 16 的 getInteger(String) 避免 NoSuchMethodError
             int w = format.containsKey(MediaFormat.KEY_WIDTH) ? format.getInteger(MediaFormat.KEY_WIDTH) : 1920;
             int h = format.containsKey(MediaFormat.KEY_HEIGHT) ? format.getInteger(MediaFormat.KEY_HEIGHT) : 1080;
@@ -1275,6 +1287,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         frucInputSurface = vkInput;
                         decoderOutputSurface = vkInput;
                         frucEnabled = true;
+                        frucEverStarted = true;
                         LimeLog.info("FRUC enabled (Vulkan, opt-in)");
                     }
                     else {
@@ -1300,6 +1313,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         frucInputSurface = frucInput;
                         decoderOutputSurface = frucInput;
                         frucEnabled = true;
+                        frucEverStarted = true;
                         LimeLog.info("FRUC enabled (Generic Compute, GLES)");
                     }
                     else {
@@ -1311,6 +1325,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     this.frucRenderer = null;
                 }
             }
+
+            if (frucRenderer == null) {
+                onFrucInitFailed(true, "backend init failed");
+            }
+        }
+        else if (directOutputSurface != null && prefs.enableFruc && !frucInitFailed && frucRenderer == null) {
+            // §FRUC-FULLFPS-ANDROID：解碼器直接輸出到別的 Surface（眼鏡 timewarp、QXR 測試）時不會建補幀，
+            // Game 卻已經砍半，一樣改要全幀。這不是裝置的問題，不記到 FrucFailureMemo。
+            onFrucInitFailed(false, "decoder output goes to a direct surface");
         }
 
         // §EXT-DISPLAY：跟 setOutputSurface 同一個計數。重設進行到一半不能讓另一條執行緒把輸出換走，
@@ -1467,6 +1490,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
             pyroWaveActive = true;
             LimeLog.info("Initialized PyroWave (Vulkan GPU) decoder for " + initialWidth + "x" + initialHeight);
+            if (prefs.enableFruc && !frucInitFailed) {
+                // §FRUC-FULLFPS-ANDROID：PyroWave 直接由 Vulkan 顯示、沒有補幀，Game 已經砍半就改要全幀（不記 memo）
+                onFrucInitFailed(false, "PyroWave renders without interpolation");
+            }
             return 0;
         }
         else {
@@ -1518,6 +1545,69 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return 0;
+    }
+
+    // §FRUC-FULLFPS-ANDROID：Game 在送 /launch 前交進來。fullFps＝補幀的輸出幀率（不補幀時該向主機要的值）。
+    public void setFrucFullFps(int fullFps) {
+        synchronized (frucFallbackLock) {
+            frucFullFps = fullFps;
+        }
+    }
+
+    // §FRUC-FULLFPS-ANDROID：串流起來（connectionStarted）時呼叫。補幀在那之前已經失敗的話現在才送全幀要求：
+    // 解碼器設定時還在 LiStartConnection 裡，送出的時機交給連線完成之後比較確定。
+    public void notifyConnectionStarted() {
+        synchronized (frucFallbackLock) {
+            frucConnectionLive = true;
+        }
+        sendPendingFrucFallback();
+    }
+
+    private final Object frucFallbackLock = new Object();
+
+    // deviceFailure：補幀後端真的建立失敗（記到 FrucFailureMemo）；false＝這一場的路徑本來就不補幀
+    private void onFrucInitFailed(boolean deviceFailure, String why) {
+        int fps;
+        synchronized (frucFallbackLock) {
+            frucInitFailed = true;
+            frucEnabled = false;
+            fps = FrucStartupPolicy.runtimeFullFps(true, false, refreshRate, frucFullFps);
+            if (fps > 0) {
+                frucPendingFullFps = fps;
+            }
+        }
+        if (fps > 0) {
+            LimeLog.warning("[VIPLE-FRUC] interpolation failed to start after /launch (" + why + "): host was asked for "
+                    + refreshRate + " fps, switching this session to the full " + fps
+                    + " fps (interpolation stays off for this session)");
+            // 中途改幀率時 host 的擷取節拍仍停在半幀（一半是重複幀），下一場在送 /launch 前就要全幀
+            if (deviceFailure && !frucEverStarted && context != null) {
+                int glEs = FrucFailureMemo.deviceGlEsVersion(context);
+                FrucFailureMemo.record(context, glEs);
+                LimeLog.info("[VIPLE-FRUC] remembered the failure (GLES=0x" + Integer.toHexString(glEs)
+                        + "): the next session asks the host for full fps before /launch");
+            }
+            sendPendingFrucFallback();
+        }
+        else {
+            LimeLog.warning("[VIPLE-FRUC] interpolation failed to start (" + why + "); host fps " + refreshRate
+                    + " left unchanged (full fps " + frucFullFps + ")");
+        }
+    }
+
+    private void sendPendingFrucFallback() {
+        int fps;
+        synchronized (frucFallbackLock) {
+            if (!frucConnectionLive || frucPendingFullFps <= 0) {
+                return;
+            }
+            fps = frucPendingFullFps;
+            frucPendingFullFps = 0;
+        }
+        // 主機改送全幀之後，節拍（每張 80% 週期才放行）與 overlay 的 FPS target 都跟著改
+        refreshRate = fps;
+        MoonBridge.requestFpsChange(fps);
+        LimeLog.info("[VIPLE-FRUC] requested full frame rate from host: " + fps + " fps (interpolation unavailable)");
     }
 
     @Override

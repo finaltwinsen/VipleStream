@@ -725,6 +725,14 @@ Java_com_limelight_nvstream_jni_MoonBridge_requestIdrFrame(JNIEnv *env, jclass c
     LiRequestIdrFrame();
 }
 
+// §FRUC-FULLFPS-ANDROID：補幀起不來時改請 host 送全幀。common-c 在控制連線還沒起來或 host 不支援時會自己略過。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_requestFpsChange(JNIEnv *env, jclass clazz, jint fps) {
+    (void)env;
+    (void)clazz;
+    LiRequestFpsChange((int)fps);
+}
+
 // VipleStream: JNI bridge to LiHolePunch (client-side NAT punch)
 JNIEXPORT jint JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_holePunch(JNIEnv *env, jclass clazz,
