@@ -14,18 +14,18 @@
         <translation>VipleStreamile on saadaval uuendus: versioon %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="492"/>
+        <location filename="../gui/AppContent.qml" line="493"/>
         <source>Help</source>
         <translation>Abi</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="535"/>
+        <location filename="../gui/AppContent.qml" line="536"/>
         <source>Gamepad Mapper</source>
         <translation>Mängupuldi kaardistaja</translation>
     </message>
     <message>
         <location filename="../gui/AppContent.qml" line="266"/>
-        <location filename="../gui/AppContent.qml" line="566"/>
+        <location filename="../gui/AppContent.qml" line="567"/>
         <source>Settings</source>
         <translation>Seaded</translation>
     </message>
@@ -60,420 +60,420 @@
         <translation>Video</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="519"/>
+        <location filename="../gui/AppContent.qml" line="520"/>
         <source>Report a problem</source>
         <translation>Teata probleemist</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="573"/>
+        <location filename="../gui/AppContent.qml" line="574"/>
         <source>No functioning hardware accelerated video decoder was detected by VipleStream. Your streaming performance may be severely degraded in this configuration.</source>
         <translation>VipleStream ei tuvastanud ühtegi töötavat riistvarakiirendusega videodekoodrit. Selle konfiguratsiooniga võib voogesituse jõudlus oluliselt halveneda.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="575"/>
+        <location filename="../gui/AppContent.qml" line="576"/>
         <source>Click the Help button for more information on solving this problem.</source>
         <translation>Selle probleemi lahendamise kohta lisateabe saamiseks klõpsake nuppu Abi.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="581"/>
+        <location filename="../gui/AppContent.qml" line="582"/>
         <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
         <translation>Riistvarakiirendus ei tööta XWaylandis. XWaylandis jätkamine võib põhjustada kehva voogesituse jõudlust. Proovige käivitada QT_QPA_PLATFORM=wayland abil või lülituge X11-le.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="583"/>
+        <location filename="../gui/AppContent.qml" line="584"/>
         <source>Click the Help button for more information.</source>
         <translation>Lisateabe saamiseks klõpsake nuppu Abi.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="590"/>
+        <location filename="../gui/AppContent.qml" line="591"/>
         <source>This version of VipleStream isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of VipleStream for the best streaming performance.</source>
         <translation>See VipleStreami versioon pole teie PC jaoks optimeeritud. Parima voogesituse jõudluse jaoks laadige alla VipleStreami versioon &apos;%1&apos;.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="608"/>
+        <location filename="../gui/AppContent.qml" line="609"/>
         <source>VipleStream detected gamepads without a mapping:</source>
         <translation>VipleStream tuvastas kaardistuseta mängupuldid:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="610"/>
+        <location filename="../gui/AppContent.qml" line="611"/>
         <source>Click the Help button for information on how to map your gamepads.</source>
         <translation>Mängupultide kaardistamise juhiste saamiseks klõpsake nuppu Abi.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="620"/>
+        <location filename="../gui/AppContent.qml" line="621"/>
         <source>VipleStream found a HID device that is not responding:</source>
         <translation>VipleStream leidis HID-seadme, mis ei vasta:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="621"/>
+        <location filename="../gui/AppContent.qml" line="622"/>
         <source>Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.</source>
         <translation>Mängupultide tuvastamine ja Steam Controlleri edastus on keelatud, kuni seade uuesti vastab. Ühendage seade lahti ja uuesti; kui VipleStream seda ikka ei näe, taaskäivitage VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="628"/>
+        <location filename="../gui/AppContent.qml" line="629"/>
         <source>Are you sure you want to quit?</source>
         <translation>Kas soovite kindlasti väljuda?</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="672"/>
+        <location filename="../gui/AppContent.qml" line="673"/>
         <source>VR controllers - flat-screen and VR streams</source>
         <translation>VR-kontrollerid – tavalise ekraani ja VR-voogesitused</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
         <source>A + X + trigger + grip</source>
         <translation>A + X + päästik + haare</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
-        <location filename="../gui/AppContent.qml" line="693"/>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>End the stream</source>
         <translation>Lõpeta voogesitus</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Both menu buttons, 2 seconds</source>
         <translation>Mõlemad menüünupud, 2 sekundit</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Switch Xbox controller mode</source>
         <translation>Lülita Xboxi kontrolleri režiimi</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Both thumbsticks pressed, 1.5 seconds</source>
         <translation>Mõlemad pöidlakangid all, 1,5 sekundit</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Lülita roolirežiimi (Xboxi kontrolleri režiimis)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="676"/>
+        <location filename="../gui/AppContent.qml" line="677"/>
         <source>VR controllers - flat-screen stream only</source>
         <translation>VR-kontrollerid – ainult tavalise ekraani voogesitus</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Trigger / grip</source>
         <translation>Päästik / haare</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Left click / right click</source>
         <translation>Vasak klõps / parem klõps</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Thumbstick up / down</source>
         <translation>Pöidlakang üles / alla</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Scroll</source>
         <translation>Kerimine</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
         <source>Left menu button</source>
         <translation>Vasak menüünupp</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Open or close the virtual keyboard</source>
         <translation>Ava või sulge virtuaalne klaviatuur</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Left menu button, 1 second</source>
         <translation>Vasak menüünupp, 1 sekund</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Bring the screen back in front of you</source>
         <translation>Too ekraan tagasi enda ette</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="681"/>
+        <location filename="../gui/AppContent.qml" line="682"/>
         <source>VR controllers - VR stream only</source>
         <translation>VR-kontrollerid – ainult VR-voogesitus</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Menu + trigger on one hand, 1 second</source>
         <translation>Menüü + päästik ühel käel, 1 sekund</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Open the SteamVR dashboard on the PC</source>
         <translation>Ava PC-s SteamVR-i armatuurlaud</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Menu + grip on one hand, 1 second</source>
         <translation>Menüü + haare ühel käel, 1 sekund</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Trigger on the white bar under the keyboard</source>
         <translation>Päästik klaviatuuri all oleval valgel ribal</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Drag the virtual keyboard</source>
         <translation>Lohista virtuaalset klaviatuuri</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="685"/>
+        <location filename="../gui/AppContent.qml" line="686"/>
         <source>Xbox controller mode</source>
         <translation>Xboxi kontrolleri režiim</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>Right A / B / X / Y</source>
         <translation>Parem A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>A / B / X / Y</source>
         <translation>A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>Left D-pad buttons</source>
         <translation>Vasakud ristnupu nupud</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>D-pad</source>
         <translation>Ristnupp</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Thumbsticks, triggers, shoulder buttons</source>
         <translation>Pöidlakangid, päästikud, õlanupud</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Sticks, LT / RT, LB / RB</source>
         <translation>Kangid, LT / RT, LB / RB</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Right menu / left menu</source>
         <translation>Parem menüü / vasak menüü</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Start / Back</source>
         <translation>Start / Back</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="692"/>
+        <location filename="../gui/AppContent.qml" line="693"/>
         <source>Keyboard</source>
         <translation>Klaviatuur</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="693"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>Ctrl+Alt+Shift+E</source>
         <translation>Ctrl+Alt+Shift+E</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>End the stream and close VipleStream</source>
         <translation>Lõpeta voogesitus ja sulge VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Show or hide the performance overlay</source>
         <translation>Kuva või peida jõudluse ülekanne</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Switch between windowed and full-screen</source>
         <translation>Lülita aknarežiimi ja täisekraani vahel</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Release or capture the mouse and keyboard</source>
         <translation>Vabasta või haara hiir ja klaviatuur</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Switch the mouse between game mode and remote desktop mode</source>
         <translation>Lülita hiirt mängurežiimi ja kaugtöölaua režiimi vahel</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Ctrl+Alt+Shift+C</source>
         <translation>Ctrl+Alt+Shift+C</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Show or hide the local mouse cursor</source>
         <translation>Kuva või peida kohalik hiirekursor</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Type the clipboard text on the host</source>
         <translation>Sisesta lõikelaual olev tekst hostis</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Ctrl+Alt+Shift+D</source>
         <translation>Ctrl+Alt+Shift+D</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Minimize the stream window</source>
         <translation>Minimeeri voogesituse aken</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="702"/>
+        <location filename="../gui/AppContent.qml" line="703"/>
         <source>Gamepad</source>
         <translation>Mängupult</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Hold Start</source>
         <translation>Hoia all Start</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Use the gamepad as a mouse</source>
         <translation>Kasuta mängupulti hiirena</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="712"/>
+        <location filename="../gui/AppContent.qml" line="713"/>
         <source>Shortcuts while streaming</source>
         <translation>Kiirklahvid voogesituse ajal</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="727"/>
+        <location filename="../gui/AppContent.qml" line="728"/>
         <source>Enter the IP address of your host PC:</source>
         <translation>Sisestage oma host-PC IP-aadress:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="772"/>
+        <location filename="../gui/AppContent.qml" line="773"/>
         <source>Help improve VipleStream</source>
         <translation>Aidake VipleStreami täiustada</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="788"/>
+        <location filename="../gui/AppContent.qml" line="789"/>
         <source>When a stream ends, or this program exits unexpectedly, anonymous logs are sent automatically. The content is the program&apos;s runtime log, the version, and the operating system. IP addresses, computer names, and the user name are hidden first. It does not include an account or personal data. Logs are stored in the developer&apos;s Google Drive. You can change this anytime on the Settings page.</source>
         <translation>Kui voogesitus lõpeb või see programm sulgub ootamatult, saadetakse anonüümsed logid automaatselt. Sisuks on programmi töölogi, versioon ja operatsioonisüsteem. IP-aadressid, arvutinimed ja kasutajanimi peidetakse esmalt. See ei sisalda kontot ega isikuandmeid. Logid salvestatakse arendaja Google Drive&apos;i. Seda saate igal ajal muuta seadete lehel.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="796"/>
+        <location filename="../gui/AppContent.qml" line="797"/>
         <source>Don&apos;t allow</source>
         <translation>Ära luba</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="806"/>
+        <location filename="../gui/AppContent.qml" line="807"/>
         <source>Allow</source>
         <translation>Luba</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="872"/>
+        <location filename="../gui/AppContent.qml" line="873"/>
         <source>Starting %1...</source>
         <translation>Käivitatakse %1...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="873"/>
+        <location filename="../gui/AppContent.qml" line="874"/>
         <source>Starting the stream...</source>
         <translation>Voogesituse käivitamine...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="881"/>
+        <location filename="../gui/AppContent.qml" line="882"/>
         <source>The headset switches to the stream when it is ready. This can take a few seconds.</source>
         <translation>Peakomplekt lülitub voogesitusele, kui see on valmis. See võib võtta mõne sekundi.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>Tip:</source>
         <translation>Vihje:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>To end the stream, hold A+X+trigger+grip on the VR controller</source>
         <translation>Voogesituse lõpetamiseks hoidke VR-kontrolleril all A+X+päästik+haare</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="921"/>
+        <location filename="../gui/AppContent.qml" line="922"/>
         <source>Steam on the host is waiting for you: %1 (%2)</source>
         <translation>Hosti Steam ootab sinu vastust: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="931"/>
+        <location filename="../gui/AppContent.qml" line="932"/>
         <source>Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.</source>
         <translation>Steam ootab endiselt. Ava hosti töölaud uuesti, et laserkursoriga vastata, või tühista.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="932"/>
+        <location filename="../gui/AppContent.qml" line="933"/>
         <source>Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.</source>
         <translation>Hosti töölaud avaneb %1 s pärast, et saaksid laserkursoriga vastata. Kui oled valmis, naased automaatselt VR-i.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open the host desktop</source>
         <translation>Ava hosti töölaud</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open now</source>
         <translation>Ava kohe</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="944"/>
+        <location filename="../gui/AppContent.qml" line="945"/>
         <source>Cancel</source>
         <translation>Loobu</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1000"/>
+        <location filename="../gui/AppContent.qml" line="1001"/>
         <source>Opening the video...</source>
         <translation>Video avamine...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1008"/>
+        <location filename="../gui/AppContent.qml" line="1009"/>
         <source>Press B to cancel.</source>
         <translation>Tühistamiseks vajutage B.</translation>
     </message>
@@ -530,7 +530,7 @@
     <message>
         <location filename="../gui/AppView.qml" line="352"/>
         <location filename="../gui/AppView.qml" line="688"/>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>LIBRARY</source>
         <translation>TEEK</translation>
     </message>
@@ -582,124 +582,131 @@
     <message>
         <location filename="../gui/AppView.qml" line="582"/>
         <location filename="../gui/AppView.qml" line="700"/>
-        <location filename="../gui/AppView.qml" line="768"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>Video</source>
         <translation>Video</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="622"/>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Resume Game</source>
         <translation>Jätka Mängu</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="651"/>
-        <location filename="../gui/AppView.qml" line="1052"/>
+        <location filename="../gui/AppView.qml" line="1064"/>
         <source>Quit Game</source>
         <translation>Välju Mängust</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="731"/>
+        <location filename="../gui/AppView.qml" line="733"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="796"/>
+        <location filename="../gui/AppView.qml" line="798"/>
         <source>PLAYING</source>
         <translation>MÄNGIB</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="835"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Launch Game</source>
         <translation>Ava Mäng</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1059"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Direct Launch</source>
         <translation>Otsene käivitus</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1063"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Käivitage see äpp kohe, kui host on valitud, äppide valiku akent vältides.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1071"/>
+        <location filename="../gui/AppView.qml" line="1083"/>
         <source>Hide Game</source>
         <translation>Peida Mäng</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Peida see mäng äppide aknast. Peidetud mängudele juurdepääsuks vajutage parema hiirenupuga host&apos;ile ja valige %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>View All Apps</source>
         <translation>Näita Kõik Äpid</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>EMPTY</source>
         <translation>TÜHI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1101"/>
+        <location filename="../gui/AppView.qml" line="1113"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Sellel arvutil ei paista olevat ühtegi äppi või on mõned äpid peidetud</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1119"/>
+        <location filename="../gui/AppView.qml" line="1131"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Kindlasti soovite katkestada %1? Salvestamata muudatused kustutatakse.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1159"/>
+        <location filename="../gui/AppView.qml" line="1171"/>
         <source>How do you want to play?</source>
         <translation>Kuidas soovite mängida?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1219"/>
+        <location filename="../gui/AppView.qml" line="1231"/>
         <source>Play in VR</source>
         <translation>Esita VR-is</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1230"/>
+        <location filename="../gui/AppView.qml" line="1242"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Voogesita see mäng peakomplekti VR-rakendusena</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1240"/>
+        <location filename="../gui/AppView.qml" line="1252"/>
         <source>Play on virtual screen</source>
         <translation>Mängi virtuaalsel ekraanil</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1251"/>
+        <location filename="../gui/AppView.qml" line="1263"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Kuva mäng peakomplekti virtuaalsel ekraanil</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1266"/>
+        <location filename="../gui/AppView.qml" line="1278"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 kasutab praegu seda hosti. Kas soovite seansi üle võtta? Tema seanss katkestatakse.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1332"/>
+        <location filename="../gui/AppView.qml" line="1344"/>
         <source>STEAM PROFILE</source>
         <translation>STEAMI KONTO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1357"/>
+        <location filename="../gui/AppView.qml" line="1369"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Sellel Steami kontol pole hostis salvestatud parooli. Logige hostis enne sellele vahetamist korra sisse.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1496"/>
+        <location filename="../gui/AppView.qml" line="1508"/>
         <source>Switching Steam account…</source>
         <translation>Steami konto vahetamine…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1521"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -917,77 +924,77 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Failiedastus: pole midagi tühistada</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
         <source>File transfer cancelled</source>
         <translation>Failiedastus tühistatud</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Faili vastuvõtmine: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Faili vastuvõtmine: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
         <source>Received: %1 → Downloads</source>
         <translation>Vastu võetud: %1 → Allalaadimised</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>Valige sellel seadmel fail, mille hostile saata…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Valige fail, mille hostile saata</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>Saatmiseks faili valimine pole VR-is saadaval</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>Sellel seadmel pole failivalijat saadaval (installige zenity või kdialog)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
         <source>File picker failed (%1)</source>
         <translation>Failivalija nurjus (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
         <source>Sending: %1 (0%)</source>
         <translation>Saatmine: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Saatmine: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
         <source>Sent: %1</source>
         <translation>Saadetud: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Saatmine ebaõnnestus: %1 (%2)</translation>
     </message>
@@ -1016,37 +1023,39 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="88"/>
+        <location filename="../backend/medialibrary.cpp" line="109"/>
+        <location filename="../backend/medialibrary.cpp" line="128"/>
         <source>Videos</source>
         <translation>Videod</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="89"/>
+        <location filename="../backend/medialibrary.cpp" line="115"/>
+        <location filename="../backend/medialibrary.cpp" line="129"/>
         <source>Downloads</source>
         <translation>Allalaadimised</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="102"/>
+        <location filename="../backend/medialibrary.cpp" line="142"/>
         <source>Home</source>
         <translation>Kodu</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="256"/>
+        <location filename="../backend/medialibrary.cpp" line="376"/>
         <source>The PC is not online.</source>
         <translation>PC ei ole võrgus.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="297"/>
+        <location filename="../backend/medialibrary.cpp" line="417"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>See PC ei jaga oma videoid. Uuendage selles PC-s VipleStream Serverit ja kontrollige, et media_share poleks selle konfiguratsioonis keelatud.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="344"/>
+        <location filename="../backend/medialibrary.cpp" line="464"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>PC-ga ei õnnestunud ühendust saada. Veenduge, et VipleStream Server töötab.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="345"/>
+        <location filename="../backend/medialibrary.cpp" line="465"/>
         <source>Could not read this folder from the PC.</source>
         <translation>Seda kausta ei õnnestunud PC-st lugeda.</translation>
     </message>
@@ -1410,27 +1419,27 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2183"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>&amp;Yes</source>
         <translation>&amp;Jah</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2184"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>&amp;No</source>
         <translation>&amp;Ei</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2185"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2186"/>
+        <location filename="../main.cpp" line="2294"/>
         <source>Help</source>
         <translation>Abi</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2187"/>
+        <location filename="../main.cpp" line="2295"/>
         <source>Cancel</source>
         <translation>Loobu</translation>
     </message>
@@ -1544,586 +1553,593 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="837"/>
+        <location filename="../streaming/session.cpp" line="875"/>
         <source>No video received from host.</source>
         <translation>Hostilt ei saadud videot.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="876"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Kontrollige tulemüüri ja pordi edastamise reegleid järgmiste portide jaoks: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="843"/>
+        <location filename="../streaming/session.cpp" line="881"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Teie võrguühendus ei tööta hästi. Vähendage video bitikiiruse seadet või kasutage kiiremat ühendust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="849"/>
+        <location filename="../streaming/session.cpp" line="887"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Voogesituse käivitamisel läks teie host-PC-s midagi valesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="888"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Veenduge, et teie host-PC-s poleks avatud DRM-kaitsega sisu. Võite proovida ka host-PC taaskäivitada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="855"/>
+        <location filename="../streaming/session.cpp" line="893"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Host-PC teatas saatuslikust video kodeerimise veast.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="856"/>
+        <location filename="../streaming/session.cpp" line="894"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Proovige keelata HDR-režiim, muuta voogesituse eraldusvõimet või muuta host-PC ekraani eraldusvõimet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="863"/>
+        <location filename="../streaming/session.cpp" line="901"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Juhtühendus serveriga katkes — võimalik, et tegu on lühiajalise võrgukatkestusega või server on võrgust väljas. Võite hiljem proovida voogesitust jätkata (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="872"/>
+        <location filename="../streaming/session.cpp" line="910"/>
         <source>Connection terminated</source>
         <translation>Ühendus katkestati</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="873"/>
+        <location filename="../streaming/session.cpp" line="911"/>
         <source>Error code: %1</source>
         <translation>Veakood: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3136"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>GeForce Experience&apos;i versioon hostis %1 ei ole selle Moonlighti versiooniga toetatud. Hostist %1 voogesitamiseks peate Moonlighti uuendama.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3142"/>
+        <location filename="../streaming/session.cpp" line="3211"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Teie valik lubada kaugtöölaua hiirerežiim võib mängudes probleeme tekitada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3146"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Teie valik sundida tarkvaralist dekodeerimist võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3311"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Teie host-PC ei toeta HEVC kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HEVC sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3187"/>
+        <location filename="../streaming/session.cpp" line="3256"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta AV1 kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3274"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite AV1 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3307"/>
+        <location filename="../streaming/session.cpp" line="3376"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Teie host-PC ei toeta HDR-voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3299"/>
+        <location filename="../streaming/session.cpp" line="3368"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR-i ei toetata H.264 koodekiga.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3334"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks AV1 Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3303"/>
+        <location filename="../streaming/session.cpp" line="3372"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks 10-bitist HEVC ega AV1 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3367"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu HDR-videokoodekeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3471"/>
+        <location filename="../streaming/session.cpp" line="3540"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 koodek ei toeta üle 4K videoeraldusvõimeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5913"/>
+        <location filename="../streaming/session.cpp" line="6369"/>
         <source>Host returned error: %1</source>
         <translation>Host tagastas vea: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3279"/>
+        <location filename="../streaming/session.cpp" line="3348"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite H.264 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1178"/>
+        <location filename="../streaming/session.cpp" line="1216"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>See mäng ei kasuta VR-kontrollereid – lülitati Xboxi kontrolleri režiimi</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1182"/>
+        <location filename="../streaming/session.cpp" line="1220"/>
         <source>Xbox controller mode: on</source>
         <translation>Xboxi kontrolleri režiim: sees</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1186"/>
+        <location filename="../streaming/session.cpp" line="1224"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xboxi kontrolleri režiim: väljas (VR-kontrollerid)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1190"/>
+        <location filename="../streaming/session.cpp" line="1228"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xboxi kontrolleri režiim pole saadaval: installige hostile ViGEmBus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1193"/>
+        <location filename="../streaming/session.cpp" line="1231"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofon pole hostis saadaval: Steami seadet „Steam Streaming Microphone“ ei leitud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1533"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Teine peakomplekt kasutab hostis %1 SteamVR-i (näiteks Steam Link). Katkestage selle ühendus ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1578"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Hostis %1 töötab juba VR-mäng ilma VipleStreamita. Sulgege see ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1537"/>
+        <location filename="../streaming/session.cpp" line="1580"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR peab hostis %1 taaskäivituma, kuid seal töötab veel VR-mäng. Sulgege kõigepealt mäng (äppide loendis Välju Mängust) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR käivitus hostis %1 turvarežiimis ja blokeeris VipleStreami draiveri. Taaskäivitage SteamVR hostis ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1585"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR pole hostis %1 installitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1544"/>
+        <location filename="../streaming/session.cpp" line="1587"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam pole hostis %1 sisse logitud. Logige hostis Steami sisse (näiteks töölauarežiimis) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1546"/>
+        <location filename="../streaming/session.cpp" line="1589"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Hostis %1 pole keegi Windowsi sisse logitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1548"/>
+        <location filename="../streaming/session.cpp" line="1591"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 on Windowsi sisselogimis- või lukustuskuval. Logige hostis sisse ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1594"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR ei käivitunud hostis %1 õigel ajal. Proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1569"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 ei saanud VR-i käivitada (viga %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1596"/>
+        <location filename="../streaming/session.cpp" line="1639"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ei paku VR-voogesitust. Selleks on vaja VipleStream Server 2.0 või uuemat, kus PCVR on lubatud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="5502"/>
+        <location filename="../streaming/session.cpp" line="1649"/>
+        <location filename="../streaming/session.cpp" line="5942"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 on kättesaadav ainult relee kaudu. VR-voogesitus vajab otseühendust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2309"/>
+        <location filename="../streaming/session.cpp" line="2359"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Videoalamsüsteemi lähtestamine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2430"/>
+        <location filename="../streaming/session.cpp" line="2480"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Riistvaralise dekodeerimise testi akna loomine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2598"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Vale voogesituse kaadrisagedus (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3094"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Videodekooderi lähtestamine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2696"/>
+        <location filename="../streaming/session.cpp" line="2765"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Sisendi krüpteerimisvõtme loomine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>kaks graafikakaarti kasutavad erinevaid mäluaadresse</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1242"/>
         <source>test injection</source>
         <translation>testsüst</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1208"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>see ei töötanud selle mänguga; mängu taaskäivitamine ühel graafikakaardil</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1211"/>
+        <location filename="../streaming/session.cpp" line="1249"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>mäng kasutas funktsiooni, mida teine graafikakaart ei suuda peegeldada</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1214"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Kahe GPU-ga VR-kiirendus: välja lülitatud (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1238"/>
+        <location filename="../streaming/session.cpp" line="1276"/>
         <source>it is disabled on the host</source>
         <translation>see on hostis keelatud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1279"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>hostil puudub teine kasutatav NVIDIA GPU</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1282"/>
         <source>this game is not supported</source>
         <translation>see mäng pole toetatud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1247"/>
+        <location filename="../streaming/session.cpp" line="1285"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>see mäng ebaõnnestus varem (lähtestage hosti VR-vahekaardil)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1288"/>
         <source>host requirements are not met this session</source>
         <translation>hosti nõuded pole selles seansis täidetud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1291"/>
         <source>unavailable on the host</source>
         <translation>hostis pole saadaval</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1256"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Kahe GPU VR-kiirendus on sees, kuid see seanss kasutab ühte GPU-d: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1351"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Mäng jooksis hostis %1 kokku, seega voogesitus lõppes. Põhjus oli mängus endas, mitte ühenduses.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1369"/>
+        <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: jäeti eelmisest seansist</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1371"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: host mõõtis kadunud kaadreid</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1373"/>
+        <location filename="../streaming/session.cpp" line="1411"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: hostil on jälle varu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1375"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>auto: already at the minimum</source>
         <translation>auto: on juba miinimumil</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1377"/>
+        <location filename="../streaming/session.cpp" line="1415"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: piirab seadistatud maksimum</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1379"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: kõrgem skaala ei püsinud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1381"/>
+        <location filename="../streaming/session.cpp" line="1419"/>
         <source>fixed by the host setting</source>
         <translation>määratud hosti seadistusega</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1390"/>
+        <location filename="../streaming/session.cpp" line="1428"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Renderdusskaala: praegu %1%, järgmisel korral %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1392"/>
+        <location filename="../streaming/session.cpp" line="1430"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Renderdusskaala: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1554"/>
+        <location filename="../streaming/session.cpp" line="1597"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam hostis %1 ootab, et vastaksid hosti dialoogile (näiteks litsentsileping). Vasta hostis ja proovi uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1558"/>
+        <location filename="../streaming/session.cpp" line="1601"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Kahe GPU-ga VR-kiirendus ebaõnnestus seadmes %1 teisel graafikakaardil, mistõttu see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1562"/>
+        <location filename="../streaming/session.cpp" line="1605"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>See mäng ei käivitunud õigesti VipleStreami VR-runtime&apos;iga hostis %1. Host jättis selle meelde ja kasutab järgmisel korral ühilduvamat režiimi. Käivitage mäng uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1609"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>See mäng kasutab OpenVR-i funktsioone, mida VipleStreami VR-runtime hostis %1 veel ei toeta. Üksikasjad on hosti veebiliideses, VR-vahekaardil.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2995"/>
+        <location filename="../streaming/session.cpp" line="3064"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Sellel seadmel pole VR-voogesituseks 8-bitist AV1, HEVC ega H.264 videodekoodrit.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3152"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta PyroWave kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3232"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Sinu kliendi GPU ei toeta PyroWave&apos;i dekodeerimist Vulkan 1.3 abil. Kasutatakse HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3177"/>
+        <location filename="../streaming/session.cpp" line="3246"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave vajab teistest koodekitest palju suuremat bitikiirust ja on mõeldud juhtmega kohtvõrgu jaoks. Kiirusel %1 Mbps jääb pilt häguseks: tõstke bitikiirus vähemalt %2 Mbps-ni või seadke videokoodek väärtusele Automaatne.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3289"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu videokoodekeid. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3292"/>
+        <location filename="../streaming/session.cpp" line="3361"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Teie kliendi GPU ei toeta H.264 dekodeerimist. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3322"/>
+        <location filename="../streaming/session.cpp" line="3391"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks PyroWave Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3340"/>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3409"/>
+        <location filename="../streaming/session.cpp" line="3427"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HDR-i sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3352"/>
+        <location filename="../streaming/session.cpp" line="3421"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks HEVC Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3374"/>
+        <location filename="../streaming/session.cpp" line="3443"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Teie host-PC ei toeta YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3451"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Teie host-PC ei toeta valitud videokoodekiga YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3397"/>
+        <location filename="../streaming/session.cpp" line="3466"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite YUV 4:4:4 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3472"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Selle PC GPU ei toeta valitud videokoodekiga YUV 4:4:4 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3412"/>
+        <location filename="../streaming/session.cpp" line="3481"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K-voogesituseks on vaja GeForce Experience 3.0 või uuemat.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3430"/>
+        <location filename="../streaming/session.cpp" line="3499"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Praegune heliseade ei toeta valitud ruumilise heli seadet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3505"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Heliseadme avamine ebaõnnestus. Heli pole selle seansi ajal saadaval.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3445"/>
+        <location filename="../streaming/session.cpp" line="3514"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID-seade ei vasta (%1). Mängupuldi sisend ja Steam Controlleri edastus on selle seansi jaoks keelatud. Ühendage seade lahti ja uuesti ning käivitage voogesitus uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3449"/>
+        <location filename="../streaming/session.cpp" line="3518"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Ühendatud mängupuldil pole kaardistust ja seda ei saa kasutada. Selle lahendamiseks vaadake Moonlighti abi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3467"/>
+        <location filename="../streaming/session.cpp" line="3536"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Teie host-PC GPU ei toeta üle 4K videoeraldusvõimega voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3485"/>
+        <location filename="../streaming/session.cpp" line="3554"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Teie valikut sundida riistvaralist dekodeerimist ei saa täita, sest selle PC GPU-l puudub riistvaralise dekodeerimise tugi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3488"/>
+        <location filename="../streaming/session.cpp" line="3557"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Teie koodekivalik ja riistvaralise dekodeerimise sundimise seade ei ühildu. Selle PC GPU ei toeta valitud koodeki dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4746"/>
+        <location filename="../streaming/session.cpp" line="5179"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR-käituskeskkond %1 pärast VR-seansi algust, seega voogesitus lõpetati.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>exited</source>
         <translation>sulgus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>stopped responding or was lost</source>
         <translation>lakkas vastamast või kadus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4990"/>
+        <location filename="../streaming/session.cpp" line="5423"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekraani suurus: %1% (suurim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4991"/>
+        <location filename="../streaming/session.cpp" line="5424"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekraani suurus: %1% (väikseim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4992"/>
+        <location filename="../streaming/session.cpp" line="5425"/>
         <source>Screen size: %1%</source>
         <translation>Ekraani suurus: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5213"/>
+        <location filename="../streaming/session.cpp" line="5646"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>VR-i ei saanud selles peakomplektis käivitada (%1). Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5222"/>
+        <location filename="../streaming/session.cpp" line="5655"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Peakomplekti VR-käituskeskkond ei vastanud õigel ajal. Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5507"/>
+        <location filename="../streaming/session.cpp" line="5947"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Käivitamine relee puhverserveri kaudu ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5882"/>
+        <location filename="../streaming/session.cpp" line="6324"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ei alustanud VR-seanssi. Veenduge, et hostis on PCVR lubatud, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5894"/>
-        <location filename="../streaming/session.cpp" line="5901"/>
+        <location filename="../streaming/session.cpp" line="6336"/>
+        <location filename="../streaming/session.cpp" line="6343"/>
         <source>Connection to host failed</source>
         <translation>Ühendus hostiga ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7307"/>
+        <location filename="../streaming/session.cpp" line="6362"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7841"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>Kahe GPU VR-kiirendus on sees, kuid see seade ei suuda korraga kahte voogu dekodeerida</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7454"/>
+        <location filename="../streaming/session.cpp" line="7990"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Kahe GPU VR-kiirendus on sees, kuid host ei andnud põhjust (host võib olla liiga vana)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7548"/>
+        <location filename="../streaming/session.cpp" line="8084"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Kui oled Steami dialoogile vastanud, naased automaatselt VR-i. Tühistamiseks lõpeta see voog.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7720"/>
+        <location filename="../streaming/session.cpp" line="8263"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Rool: väljas (vasak kang juhib)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7721"/>
+        <location filename="../streaming/session.cpp" line="8264"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Rool: sees - pöörake mõlemat kontrollerit nagu rooli</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7722"/>
+        <location filename="../streaming/session.cpp" line="8265"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Rool: sees (töötab režiimis: Xboxi kontrolleri režiim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7742"/>
+        <location filename="../streaming/session.cpp" line="8285"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xboxi kontrolleri režiim: sees (tagasi lülitamiseks hoidke all mõlemat menüünuppu)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7743"/>
+        <location filename="../streaming/session.cpp" line="8286"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xboxi kontrolleri režiim: väljas (laserosuti)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7997"/>
+        <location filename="../streaming/session.cpp" line="8552"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Videodekoodrit ei õnnestunud lähtestada. Kontrollige voogesituse seadeid ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7896"/>
-        <location filename="../streaming/session.cpp" line="7992"/>
+        <location filename="../streaming/session.cpp" line="8449"/>
+        <location filename="../streaming/session.cpp" line="8547"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Riistvaraline videodekooder ei saanud mälu eraldada. Taaskäivitage see seade ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2477"/>
         <source>Waiting for video from the host</source>
         <translation>Oodatakse videot hostilt</translation>
     </message>
@@ -3605,77 +3621,87 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="79"/>
+        <location filename="../gui/UpdateDialog.qml" line="83"/>
         <source>Download and install VipleStream %1?</source>
         <translation>Kas laadida alla ja installida VipleStream %1?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="82"/>
+        <location filename="../gui/UpdateDialog.qml" line="86"/>
         <source>Working…</source>
         <translation>Töötan…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="85"/>
+        <location filename="../gui/UpdateDialog.qml" line="89"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 on saadaval.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="87"/>
+        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Update failed</source>
         <translation>Uuendamine ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="99"/>
+        <location filename="../gui/UpdateDialog.qml" line="106"/>
         <source>Loading release notes…</source>
         <translation>Väljalaskemärkmete laadimine…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="100"/>
+        <location filename="../gui/UpdateDialog.qml" line="107"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>Väljalaskemärkmeid ei õnnestunud laadida.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="137"/>
+        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="146"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>VipleStream suletakse ja käivitatakse pärast uuenduse rakendamist automaatselt uuesti. Windowsis võib UAC küsida kinnitust, kui programm on installitud kausta Program Files.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="173"/>
+        <location filename="../gui/UpdateDialog.qml" line="182"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="175"/>
+        <location filename="../gui/UpdateDialog.qml" line="184"/>
         <source>Connecting…</source>
         <translation>Ühendamine…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="198"/>
+        <location filename="../gui/UpdateDialog.qml" line="207"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>Käsitsi allalaadimiseks klõpsake &apos;Ava väljalaske leht&apos;.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="218"/>
+        <location filename="../gui/UpdateDialog.qml" line="227"/>
         <source>Yes</source>
         <translation>Jah</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="233"/>
+        <location filename="../gui/UpdateDialog.qml" line="242"/>
         <source>No</source>
         <translation>Ei</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="245"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>Cancel</source>
         <translation>Loobu</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="258"/>
+        <location filename="../gui/UpdateDialog.qml" line="267"/>
         <source>Open release page</source>
         <translation>Ava väljalaske leht</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="296"/>
+        <location filename="../gui/UpdateDialog.qml" line="305"/>
         <source>Close</source>
         <translation>Sulge</translation>
     </message>
@@ -3683,165 +3709,176 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="82"/>
+        <location filename="../backend/updater.cpp" line="139"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>Steam Frame&apos;is uuendab VipleStream end taustal, kui see on suletud (kui see on paigaldatud paigaldusskriptiga). Kohe uuendamiseks sulgege VipleStream ja käivitage väljalaske lehelt uus paigaldusskript.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="86"/>
+        <location filename="../backend/updater.cpp" line="143"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>See VipleStreami koopia on installitud Flatpakina. Laadige väljalaske lehelt alla uus .flatpak ja installige see käsuga &quot;flatpak install --bundle &lt;file&gt;&quot;. Kui installisite selle Flatpaki hoidlast, käivitage hoopis &quot;flatpak update&quot;.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="92"/>
+        <location filename="../backend/updater.cpp" line="149"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream ei tööta AppImage&apos;ist, seega ei saa see ennast asendada. Laadige uus versioon alla väljalaske lehelt.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="95"/>
+        <location filename="../backend/updater.cpp" line="152"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>Automaatne installimine pole Linux arm64 jaoks veel saadaval. Laadige uus versioon alla väljalaske lehelt.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="99"/>
+        <location filename="../backend/updater.cpp" line="156"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>Automaatne installimine pole sellel platvormil (%1) saadaval. Laadige uus versioon alla väljalaske lehelt.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="198"/>
+        <location filename="../backend/updater.cpp" line="255"/>
         <source>Querying release assets…</source>
         <translation>Väljalaske failide päring…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="363"/>
-        <location filename="../backend/updater.cpp" line="584"/>
+        <location filename="../backend/updater.cpp" line="420"/>
+        <location filename="../backend/updater.cpp" line="648"/>
         <source>Update cancelled.</source>
         <translation>Uuendamine tühistati.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="372"/>
+        <location filename="../backend/updater.cpp" line="425"/>
+        <location filename="../backend/updater.cpp" line="429"/>
         <source>Failed to query release info: %1</source>
         <translation>Väljalaske teabe päring ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="378"/>
-        <location filename="../backend/updater.cpp" line="384"/>
+        <location filename="../backend/updater.cpp" line="435"/>
+        <location filename="../backend/updater.cpp" line="441"/>
         <source>Release JSON malformed: %1</source>
         <translation>Väljalaske JSON on vigane: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="409"/>
+        <location filename="../backend/updater.cpp" line="466"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>GitHubi väljalaske teabel puudub silt.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="469"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>Viimane väljalaske silt &quot;%1&quot; pole versiooninumber.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="417"/>
+        <location filename="../backend/updater.cpp" line="474"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>GitHubi väljalaske teave pole veel ajakohane: see teatab endiselt versiooni %1, mis pole sellest versioonist (%2) uuem. Proovige mõne minuti pärast uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="422"/>
+        <location filename="../backend/updater.cpp" line="479"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>Väljalaskele %1 pole veel faile lisatud. Proovige mõne minuti pärast uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="486"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>Väljalaskel %1 pole selle platvormi (%2) jaoks installitavat paketti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="439"/>
+        <location filename="../backend/updater.cpp" line="496"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1 on saadaval kujul %2, kuid see tuleb installida käsitsi. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="495"/>
-        <location filename="../backend/updater.cpp" line="504"/>
+        <location filename="../backend/updater.cpp" line="559"/>
+        <location filename="../backend/updater.cpp" line="568"/>
         <source>Cannot open download file: %1</source>
         <translation>Allalaaditavat faili ei saa avada: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="508"/>
+        <location filename="../backend/updater.cpp" line="572"/>
         <source>Downloading %1…</source>
         <translation>%1 allalaadimine…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="477"/>
-        <location filename="../backend/updater.cpp" line="482"/>
-        <location filename="../backend/updater.cpp" line="604"/>
-        <location filename="../backend/updater.cpp" line="612"/>
-        <location filename="../backend/updater.cpp" line="624"/>
+        <location filename="../backend/updater.cpp" line="534"/>
+        <location filename="../backend/updater.cpp" line="539"/>
+        <location filename="../backend/updater.cpp" line="668"/>
+        <location filename="../backend/updater.cpp" line="676"/>
+        <location filename="../backend/updater.cpp" line="688"/>
         <source>Download failed: %1</source>
         <translation>Allalaadimine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="593"/>
+        <location filename="../backend/updater.cpp" line="657"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>Allalaaditud uuendust ei õnnestunud salvestada. Ketas võib olla täis.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="635"/>
+        <location filename="../backend/updater.cpp" line="699"/>
         <source>Preparing installer…</source>
         <translation>Installija ettevalmistamine…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="641"/>
+        <location filename="../backend/updater.cpp" line="707"/>
+        <source>Opening the Android installer…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="710"/>
         <source>Restarting to apply update…</source>
         <translation>Taaskäivitamine uuenduse rakendamiseks…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="703"/>
+        <location filename="../backend/updater.cpp" line="760"/>
+        <location filename="../backend/updater.cpp" line="770"/>
+        <source>Failed to open the Android installer.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="794"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>Uuendust ei installitud, sest VipleStream ei sulgunud õigel ajal. Sulgege VipleStream ja proovige uuesti uuendada.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="731"/>
+        <location filename="../backend/updater.cpp" line="822"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>See paigaldus ei saa end veel ise uuendada. Paigaldage uus .deb väljalaskelehelt üks kord ja proovige siis uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="736"/>
+        <location filename="../backend/updater.cpp" line="827"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec pole paigaldatud, seega ei saa uuendust automaatselt rakendada.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="811"/>
-        <location filename="../backend/updater.cpp" line="819"/>
-        <location filename="../backend/updater.cpp" line="884"/>
-        <location filename="../backend/updater.cpp" line="893"/>
+        <location filename="../backend/updater.cpp" line="902"/>
+        <location filename="../backend/updater.cpp" line="910"/>
+        <location filename="../backend/updater.cpp" line="975"/>
+        <location filename="../backend/updater.cpp" line="984"/>
         <source>Cannot write helper script: %1</source>
         <translation>Abiskripti ei saa kirjutada: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="707"/>
-        <location filename="../backend/updater.cpp" line="715"/>
+        <location filename="../backend/updater.cpp" line="798"/>
+        <location filename="../backend/updater.cpp" line="806"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Uuendaja käivitamine ebaõnnestus (UAC keelati või PowerShell puudub).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="841"/>
+        <location filename="../backend/updater.cpp" line="932"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>Ei tööta AppImage&apos;ist — APPIMAGE keskkonnamuutuja pole määratud. Installige käsitsi uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="851"/>
+        <location filename="../backend/updater.cpp" line="942"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>AppImage&apos;i kaust pole kirjutatav: %1. Teisaldage VipleStream kasutajale kirjutatavasse asukohta (nt ~/Applications/) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="830"/>
-        <location filename="../backend/updater.cpp" line="905"/>
+        <location filename="../backend/updater.cpp" line="921"/>
+        <location filename="../backend/updater.cpp" line="996"/>
         <source>Failed to launch updater helper script.</source>
         <translation>Uuendaja abiskripti käivitamine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="911"/>
+        <location filename="../backend/updater.cpp" line="1002"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>Automaatset uuendamist sellel platvormil ei toetata.</translation>
     </message>
@@ -3902,349 +3939,359 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
         <translation>Videod</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="208"/>
+        <location filename="../gui/VideoView.qml" line="211"/>
         <source>Selected to move: %1</source>
         <translation>Valitud teisaldamiseks: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="210"/>
+        <location filename="../gui/VideoView.qml" line="213"/>
         <source>Copied: %1</source>
         <translation>Kopeeritud: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="325"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>This folder is read-only.</source>
         <translation>See kaust on kirjutuskaitstud.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="326"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>That item was not found.</source>
         <translation>Üksust ei leitud.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="327"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>That name cannot be used.</source>
         <translation>Seda nime ei saa kasutada.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="328"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>That file operation is not valid.</source>
         <translation>See failitoiming ei ole kehtiv.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="329"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>An item with that name already exists.</source>
         <translation>Selle nimega üksus on juba olemas.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Kausta ei saa kopeerida ega teisaldada iseendasse.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>A file operation is already in progress.</source>
         <translation>Failitoiming on juba pooleli.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>Not enough free space.</source>
         <translation>Vaba ruumi pole piisavalt.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>Cancelled.</source>
         <translation>Tühistatud.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
-        <location filename="../gui/VideoView.qml" line="337"/>
         <location filename="../gui/VideoView.qml" line="339"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
+        <location filename="../gui/VideoView.qml" line="342"/>
         <source>The file operation failed.</source>
         <translation>Failitoiming nurjus.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="348"/>
+        <location filename="../gui/VideoView.qml" line="351"/>
         <source>Could not start the video player.</source>
         <translation>Videopleierit ei õnnestunud käivitada.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="626"/>
         <source>Nothing found.</source>
         <translation>Midagi ei leitud.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Drive</source>
         <translation>Ketas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Shared folder</source>
         <translation>Jagatud kaust</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="647"/>
+        <location filename="../gui/VideoView.qml" line="656"/>
         <source>This folder has no videos.</source>
         <translation>Selles kaustas pole videoid.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>Helper: %1</source>
         <translation>Abiprogramm: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>not installed</source>
         <translation>pole installitud</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="680"/>
+        <location filename="../gui/VideoView.qml" line="689"/>
         <source>This headset</source>
         <translation>See peakomplekt</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="681"/>
+        <location filename="../gui/VideoView.qml" line="690"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="683"/>
+        <location filename="../gui/VideoView.qml" line="698"/>
         <source>Link</source>
         <translation>Link</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="720"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <source>VipleStream needs permission to read videos in Movies and Download.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="746"/>
+        <source>Allow access to videos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="769"/>
         <source>Up</source>
         <translation>Üles</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="736"/>
+        <location filename="../gui/VideoView.qml" line="785"/>
         <source>Choose a folder</source>
         <translation>Valige kaust</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="743"/>
-        <location filename="../gui/VideoView.qml" line="945"/>
-        <location filename="../gui/VideoView.qml" line="1409"/>
+        <location filename="../gui/VideoView.qml" line="792"/>
+        <location filename="../gui/VideoView.qml" line="994"/>
+        <location filename="../gui/VideoView.qml" line="1458"/>
         <source>New folder</source>
         <translation>Uus kaust</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="753"/>
-        <location filename="../gui/VideoView.qml" line="955"/>
+        <location filename="../gui/VideoView.qml" line="802"/>
+        <location filename="../gui/VideoView.qml" line="1004"/>
         <source>Paste</source>
         <translation>Kleebi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="769"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="818"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
         <source>Clear</source>
         <translation>Tühjenda</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="911"/>
         <source>No videos here.</source>
         <translation>Siin pole videoid.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="877"/>
+        <location filename="../gui/VideoView.qml" line="926"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Valige PC, et sirvida selle jagatud videokaustu</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Online</source>
         <translation>Ühendatud</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Offline</source>
         <translation>Ühendamata</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="913"/>
+        <location filename="../gui/VideoView.qml" line="962"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Seotud PC-sid pole. Siduge PC esmalt töölaua- või VR-režiimis.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="929"/>
+        <location filename="../gui/VideoView.qml" line="978"/>
         <source>All PCs</source>
         <translation>Kõik PC-d</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="934"/>
+        <location filename="../gui/VideoView.qml" line="983"/>
         <source>Up one level</source>
         <translation>Taseme võrra üles</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="939"/>
+        <location filename="../gui/VideoView.qml" line="988"/>
         <source>Refresh</source>
         <translation>Värskenda</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
         <source>DISK</source>
         <translation>KETAS</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1309"/>
+        <location filename="../gui/VideoView.qml" line="1358"/>
         <source>Cancel</source>
         <translation>Loobu</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° kalasilm 3D (kõrvuti)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 2D</source>
         <translation>180° kalasilm 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1329"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>Detect from the picture</source>
         <translation>Tuvasta pildi järgi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>List view</source>
         <translation>Loendivaade</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>Grid view</source>
         <translation>Ruudustikuvaade</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1362"/>
+        <location filename="../gui/VideoView.qml" line="1411"/>
         <source>Copy</source>
         <translation>Kopeeri</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1420"/>
         <source>Move</source>
         <translation>Teisalda</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380"/>
+        <location filename="../gui/VideoView.qml" line="1429"/>
         <source>Delete</source>
         <translation>Kustuta</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1395"/>
+        <location filename="../gui/VideoView.qml" line="1444"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>Kas kustutada &quot;%1&quot; jäädavalt?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1397"/>
+        <location filename="../gui/VideoView.qml" line="1446"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>See kaust ja kõik selles, sealhulgas failid, mis ei ole videod, kustutatakse jäädavalt.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1419"/>
+        <location filename="../gui/VideoView.qml" line="1468"/>
         <source>Folder name</source>
         <translation>Kausta nimi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="815"/>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
-        <location filename="../gui/VideoView.qml" line="1203"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
+        <location filename="../gui/VideoView.qml" line="1252"/>
         <source>VID</source>
         <translation>VIDEO</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1159"/>
+        <location filename="../gui/VideoView.qml" line="1208"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>Otsi YouTube&apos;ist (proovige &quot;360 video&quot; või &quot;VR180&quot;)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1165"/>
+        <location filename="../gui/VideoView.qml" line="1214"/>
         <source>Search</source>
         <translation>Otsi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1218"/>
         <source>Searching…</source>
         <translation>Otsimine…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1230"/>
+        <location filename="../gui/VideoView.qml" line="1279"/>
         <source>Update</source>
         <translation>Uuenda</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1282"/>
         <source>Updating the YouTube helper…</source>
         <translation>YouTube&apos;i abiprogrammi uuendamine…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1245"/>
+        <location filename="../gui/VideoView.qml" line="1294"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Kleepige link: videoleht (YouTube ja paljud muud saidid) või videofail või -voog (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1259"/>
+        <location filename="../gui/VideoView.qml" line="1308"/>
         <source>Play</source>
         <translation>Esita</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1318"/>
+        <location filename="../gui/VideoView.qml" line="1367"/>
         <source>Picture format</source>
         <translation>Pildivorming</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Auto</source>
         <translation>Automaatne</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D side-by-side</source>
         <translation>3D kõrvuti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D top-bottom</source>
         <translation>3D üleval-all</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (kõrvuti)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (üleval-all)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (kõrvuti)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° kuupkaart (YouTube EAC)</translation>
     </message>
@@ -4252,12 +4299,12 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="530"/>
+        <location filename="../backend/vrlauncher.cpp" line="570"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VR- ja videorežiim pole saadaval, kui VipleStream käivitatakse sel viisil (Flatpaki PID-liivakast). Käivitage see Steami teegis olevast VipleStreami otseteest, mille lisab Steam Frame&apos;i installija (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="536"/>
+        <location filename="../backend/vrlauncher.cpp" line="576"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>VR-režiimi sellel platvormil ei toetata.</translation>
     </message>
@@ -4267,22 +4314,22 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
         <translation>VR-voogesitust ei õnnestunud käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="880"/>
+        <location filename="../backend/vrlauncher.cpp" line="975"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Videopleier peatus ootamatult.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="883"/>
+        <location filename="../backend/vrlauncher.cpp" line="978"/>
         <source>Could not start VR for the video player.</source>
         <translation>Videopleieri jaoks ei õnnestunud VR-i käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="886"/>
+        <location filename="../backend/vrlauncher.cpp" line="981"/>
         <source>Could not play this video.</source>
         <translation>Seda videot ei õnnestunud esitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="889"/>
+        <location filename="../backend/vrlauncher.cpp" line="984"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Videopleier lõpetas veaga (kood %1).</translation>
     </message>
@@ -4881,6 +4928,19 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
         <translation>Kiirklahvid: klaviatuur</translation>
+    </message>
+</context>
+<context>
+    <name>XrShell</name>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <source>Could not start the stream.</source>
+        <translation type="unfinished">Voogesitust ei õnnestunud käivitada.</translation>
+    </message>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <source>Another app (&apos;%1&apos;) is running on the host.</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>

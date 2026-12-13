@@ -715,7 +715,9 @@ CenteredGridView {
         // §VR-UNIFY：會進 VR 的磚。顏色對 Theme.lime／Theme.limeInk。不要綁 window.theme——QML 測試沒有 theme
         Rectangle {
             id: vrKindBadge
-            visible: appGrid.unifiedList && (model.vrKind === "only" || model.vrKind === "optional")
+            // §VR-NEEDS-VR-MSG：平面清單（非頭盔、非 VR 模式）也標出純 VR 的遊戲，點下去只會看到說明
+            visible: (appGrid.unifiedList && (model.vrKind === "only" || model.vrKind === "optional")) ||
+                     (!appGrid.unifiedList && !VrLauncher.vrMode && model.vrKind === "only")
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.margins: 10
@@ -826,6 +828,16 @@ CenteredGridView {
                     }
                 }
                 wantVr = VrLauncher.vrMode
+                // §VR-NEEDS-VR-MSG（2026-12-13）：平面方式開純 VR 遊戲，host 一定回 400 VR_NEEDS_VR_CLIENT。
+                // 先在這裡說明要從頭盔用 VR 開，不送出注定失敗的 /launch（使用者曾 10 分鐘內重試 4 次）
+                if (!wantVr && model.vrKind === "only") {
+                    console.warn("[VIPLE-VR-LIST] flat launch of a VR-only app blocked in the client app=" + model.name)
+                    vrInfoDialog.text = qsTr("\"%1\" is a VR game and can't be streamed to a flat screen.\n\n" +
+                                             "Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.")
+                                        .arg(model.name)
+                    vrInfoDialog.open()
+                    return
+                }
             }
             else {
                 var kind = model.vrKind

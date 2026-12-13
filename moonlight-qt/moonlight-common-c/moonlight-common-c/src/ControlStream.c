@@ -154,6 +154,11 @@ static bool hdrEnabled;
 #define VIPLE_AUDIO_STATUS_PTYPE 0x5510
 static volatile int serverAudioStatus = -1;
 static volatile uint32_t serverAudioStatusSeq;
+// §SRV-LIMIT（2026-12-13）：server 回報的 2D 擷取／編碼判定（0x5511，每 10 秒一則）。判定變了才記一行
+// [VIPLE-SRV-CAP]，app 的 log 摘要讀這一行，把 SERVER_LIMITED 分成「新畫面不足」與「主機擷取／編碼慢」。
+#define VIPLE_CAPTURE_STATUS_PTYPE 0x5511
+static int serverCaptureVerdictLogged = -1;
+static int serverCaptureRepeatCount;  // 同一個非正常判定連續收到幾則（每 6 則＝約 60 秒重印一次，長場次被截斷的 log 才留得住）
 // §HOTSPOT-ADAPT：server 最新一則 HOTSPOT_STATUS（控制接收執行緒寫、app 輪詢）。seq 是奇數＝正在寫
 static volatile uint32_t hotspotStatusSeq;
 static volatile uint32_t hotspotStatusWords[3];
@@ -352,6 +357,9 @@ static PLT_EVENT idrFrameRequiredEvent;
 //（§REVIEW-1120：只靠 volatile 在 arm64 擋不住 CPU 重排）。兩個請求同時寫時留下哪一個都可以（差不到 1 ms）。
 static volatile uint32_t idrLastRequestMs;
 static volatile int idrLastRequestValid;
+// §STARTUP-SUM（2026-12-13）：這一場進了幾次 requestIdrFrame（含改走 QUIC 的），收場摘要用。
+// 兩條控制執行緒都會呼叫，用原子遞增；主執行緒只讀。
+static volatile long vipleIdrRequestCount;
 
 static PPLT_CRYPTO_CONTEXT encryptionCtx;
 static PPLT_CRYPTO_CONTEXT decryptionCtx;
@@ -576,6 +584,7 @@ int initializeControlStream(void) {
     stopping = false;
     idrLastRequestValid = 0;  // §IDR-RETRY：上一場的請求時刻不可沿用
     idrLastRequestMs = 0;     // 時刻也一起清（這時還沒有其他執行緒在要 IDR）
+    vipleIdrRequestCount = 0; // §STARTUP-SUM：每場重算
     PltCreateEvent(&idrFrameRequiredEvent);
     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
@@ -643,6 +652,8 @@ int initializeControlStream(void) {
     encryptionCtx = PltCreateCryptoContext();
     decryptionCtx = PltCreateCryptoContext();
     hdrEnabled = false;
+    serverCaptureVerdictLogged = -1;
+    serverCaptureRepeatCount = 0;
     memset(&hdrMetadata, 0, sizeof(hdrMetadata));
     serverAudioStatus = -1;
     serverAudioStatusSeq = 0;
@@ -3414,6 +3425,28 @@ enet_main_loop:
                 Limelog("[VIPLE-AUD-MON] server audio status %u (v%u)\n", (unsigned)p[1], (unsigned)p[0]);
             }
 
+            // §SRV-LIMIT：p[0]＝版本、p[1]＝判定、p[2]＝旗標（bit0 事件驅動）、p[3] 保留，之後四個 u16（little-endian）：
+            // 目標 fps、新畫面 fps×10、送出 fps×10、convert＋encode p95 毫秒×10。只記 log，不影響串流
+            if (IS_SUNSHINE() && ctlHdr->type == VIPLE_CAPTURE_STATUS_PTYPE && packetLength >= (int)sizeof(*ctlHdr) + 12) {
+                static const char* const capVerdictNames[] = { "unknown", "ok", "ok_dup", "content_slow", "encode_slow", "host_stall" };
+                const uint8_t* p = (const uint8_t*)(ctlHdr + 1);
+                const bool capChanged = (int)p[1] != serverCaptureVerdictLogged;
+                // 判定不變時：非正常（content_slow 以上）每 6 則重印一次；ok／ok_dup 不重印
+                const bool capRepeat = !capChanged && p[1] >= 3 && ++serverCaptureRepeatCount >= 6;
+                if (capChanged || capRepeat) {
+                    serverCaptureRepeatCount = 0;
+                    const unsigned target = (unsigned)p[4] | ((unsigned)p[5] << 8);
+                    const unsigned newX10 = (unsigned)p[6] | ((unsigned)p[7] << 8);
+                    const unsigned sentX10 = (unsigned)p[8] | ((unsigned)p[9] << 8);
+                    const unsigned busyX10 = (unsigned)p[10] | ((unsigned)p[11] << 8);
+                    serverCaptureVerdictLogged = p[1];
+                    Limelog("[VIPLE-SRV-CAP] verdict=%s newFps=%u.%u sentFps=%u.%u target=%u busyP95Ms=%u.%u eventDriven=%u\n",
+                            p[1] < sizeof(capVerdictNames) / sizeof(capVerdictNames[0]) ? capVerdictNames[p[1]] : "unknown",
+                            newX10 / 10, newX10 % 10, sentX10 / 10, sentX10 % 10, target, busyX10 / 10, busyX10 % 10,
+                            (unsigned)(p[2] & 1));
+                }
+            }
+
             // §HOTSPOT-ADAPT：HOTSPOT_STATUS 由 common-c 自己認（VR 與平面場次都認），只記下最新一則，
             // app 自己輪詢（LiGetVrHotspotStatus）。VR 場次整則訊息之後仍照常轉給 app
             if (IS_SUNSHINE() && ctlHdr->type == (unsigned short)VIPLE_VR_PTYPE_S2C) {
@@ -4377,7 +4410,18 @@ void quicSendIdrMarkerRateLimited(const char* tag, const char* what) {
 }
 #endif
 
+// §STARTUP-SUM：這一場要過幾次 IDR（requestIdrFrame 的進入次數）
+int LiGetIdrRequestCount(void) {
+    VIPLE_ACQUIRE_FENCE();
+    return (int)vipleIdrRequestCount;
+}
+
 static void requestIdrFrame(void) {
+#if defined(_WIN32)
+    InterlockedIncrement(&vipleIdrRequestCount);
+#else
+    __atomic_fetch_add(&vipleIdrRequestCount, 1, __ATOMIC_RELAXED);
+#endif
 #ifdef VIPLE_MPQUIC
     // §Q-IDR-QUIC-FIRST v1.5.197 Fix P.1：在 QUIC failover 期間，
     // 直接走 QUIC stream #0 送 IDR request，跳過整條 ENet 路徑。

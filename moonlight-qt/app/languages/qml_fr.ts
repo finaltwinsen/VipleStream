@@ -14,18 +14,18 @@
         <translation>Mise à jour disponible pour VipleStream : version %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="492"/>
+        <location filename="../gui/AppContent.qml" line="493"/>
         <source>Help</source>
         <translation>Aide</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="535"/>
+        <location filename="../gui/AppContent.qml" line="536"/>
         <source>Gamepad Mapper</source>
         <translation>Mappeur de manette</translation>
     </message>
     <message>
         <location filename="../gui/AppContent.qml" line="266"/>
-        <location filename="../gui/AppContent.qml" line="566"/>
+        <location filename="../gui/AppContent.qml" line="567"/>
         <source>Settings</source>
         <translation>Paramètres</translation>
     </message>
@@ -60,420 +60,420 @@
         <translation>Vidéo</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="519"/>
+        <location filename="../gui/AppContent.qml" line="520"/>
         <source>Report a problem</source>
         <translation>Signaler un problème</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="573"/>
+        <location filename="../gui/AppContent.qml" line="574"/>
         <source>No functioning hardware accelerated video decoder was detected by VipleStream. Your streaming performance may be severely degraded in this configuration.</source>
         <translation>VipleStream n&apos;a détecté aucun décodeur vidéo matériel fonctionnel. Les performances du streaming risquent d&apos;être fortement dégradées dans cette configuration.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="575"/>
+        <location filename="../gui/AppContent.qml" line="576"/>
         <source>Click the Help button for more information on solving this problem.</source>
         <translation>Cliquez sur le bouton Aide pour obtenir plus d&apos;informations sur la résolution de ce problème.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="581"/>
+        <location filename="../gui/AppContent.qml" line="582"/>
         <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
         <translation>L&apos;accélération matérielle ne fonctionne pas sur XWayland. Continuer sur XWayland peut entraîner de mauvaises performances de streaming. Essayez de lancer Moonlight avec QT_QPA_PLATFORM=wayland ou passez à X11.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="583"/>
+        <location filename="../gui/AppContent.qml" line="584"/>
         <source>Click the Help button for more information.</source>
         <translation>Cliquez sur le bouton Aide pour plus d&apos;informations.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="590"/>
+        <location filename="../gui/AppContent.qml" line="591"/>
         <source>This version of VipleStream isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of VipleStream for the best streaming performance.</source>
         <translation>Cette version de VipleStream n&apos;est pas optimisée pour votre PC. Téléchargez la version « %1 » de VipleStream pour obtenir les meilleures performances de streaming.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="608"/>
+        <location filename="../gui/AppContent.qml" line="609"/>
         <source>VipleStream detected gamepads without a mapping:</source>
         <translation>VipleStream a détecté des manettes sans mappage :</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="610"/>
+        <location filename="../gui/AppContent.qml" line="611"/>
         <source>Click the Help button for information on how to map your gamepads.</source>
         <translation>Cliquez sur le bouton Aide pour obtenir des informations sur le mappage des manettes.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="620"/>
+        <location filename="../gui/AppContent.qml" line="621"/>
         <source>VipleStream found a HID device that is not responding:</source>
         <translation>VipleStream a trouvé un périphérique HID qui ne répond pas :</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="621"/>
+        <location filename="../gui/AppContent.qml" line="622"/>
         <source>Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.</source>
         <translation>La détection des manettes et le relais direct du Steam Controller sont désactivés jusqu&apos;à ce qu&apos;il réponde à nouveau. Débranchez puis rebranchez le périphérique ; si VipleStream ne le voit toujours pas, redémarrez VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="628"/>
+        <location filename="../gui/AppContent.qml" line="629"/>
         <source>Are you sure you want to quit?</source>
         <translation>Êtes-vous sûr de vouloir quitter&#x202f;?</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="672"/>
+        <location filename="../gui/AppContent.qml" line="673"/>
         <source>VR controllers - flat-screen and VR streams</source>
         <translation>Manettes VR - streaming sur écran plat et streaming VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
         <source>A + X + trigger + grip</source>
         <translation>A + X + gâchette + poignée</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
-        <location filename="../gui/AppContent.qml" line="693"/>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>End the stream</source>
         <translation>Arrêter le streaming</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Both menu buttons, 2 seconds</source>
         <translation>Les deux boutons menu, 2 secondes</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Switch Xbox controller mode</source>
         <translation>Basculer en mode manette Xbox</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Both thumbsticks pressed, 1.5 seconds</source>
         <translation>Les deux sticks enfoncés, 1,5 seconde</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Basculer en mode volant (en mode manette Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="676"/>
+        <location filename="../gui/AppContent.qml" line="677"/>
         <source>VR controllers - flat-screen stream only</source>
         <translation>Manettes VR - streaming sur écran plat uniquement</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Trigger / grip</source>
         <translation>Gâchette / poignée</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Left click / right click</source>
         <translation>Clic gauche / clic droit</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Thumbstick up / down</source>
         <translation>Stick vers le haut / le bas</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Scroll</source>
         <translation>Défilement</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
         <source>Left menu button</source>
         <translation>Bouton menu gauche</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Open or close the virtual keyboard</source>
         <translation>Ouvrir ou fermer le clavier virtuel</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Left menu button, 1 second</source>
         <translation>Bouton menu gauche, 1 seconde</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Bring the screen back in front of you</source>
         <translation>Ramener l&apos;écran devant vous</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="681"/>
+        <location filename="../gui/AppContent.qml" line="682"/>
         <source>VR controllers - VR stream only</source>
         <translation>Manettes VR - streaming VR uniquement</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Menu + trigger on one hand, 1 second</source>
         <translation>Menu + gâchette sur une main, 1 seconde</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Open the SteamVR dashboard on the PC</source>
         <translation>Ouvrir le tableau de bord SteamVR sur le PC</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Menu + grip on one hand, 1 second</source>
         <translation>Menu + poignée sur une main, 1 seconde</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Trigger on the white bar under the keyboard</source>
         <translation>Gâchette sur la barre blanche sous le clavier</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Drag the virtual keyboard</source>
         <translation>Déplacer le clavier virtuel</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="685"/>
+        <location filename="../gui/AppContent.qml" line="686"/>
         <source>Xbox controller mode</source>
         <translation>Mode manette Xbox</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>Right A / B / X / Y</source>
         <translation>A / B / X / Y à droite</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>A / B / X / Y</source>
         <translation>A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>Left D-pad buttons</source>
         <translation>Boutons de la croix directionnelle à gauche</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>D-pad</source>
         <translation>Croix directionnelle</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Thumbsticks, triggers, shoulder buttons</source>
         <translation>Sticks, gâchettes, boutons de tranche</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Sticks, LT / RT, LB / RB</source>
         <translation>Sticks, LT / RT, LB / RB</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Right menu / left menu</source>
         <translation>Menu droit / menu gauche</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Start / Back</source>
         <translation>Start / Back</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="692"/>
+        <location filename="../gui/AppContent.qml" line="693"/>
         <source>Keyboard</source>
         <translation>Clavier</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="693"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl + Alt + Maj + Q</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>Ctrl+Alt+Shift+E</source>
         <translation>Ctrl + Alt + Maj + E</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>End the stream and close VipleStream</source>
         <translation>Arrêter le streaming et fermer VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl + Alt + Maj + S</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Show or hide the performance overlay</source>
         <translation>Afficher ou masquer l&apos;overlay des performances</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl + Alt + Maj + X</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Switch between windowed and full-screen</source>
         <translation>Basculer entre fenêtré et plein écran</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl + Alt + Maj + Z</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Release or capture the mouse and keyboard</source>
         <translation>Libérer ou capturer la souris et le clavier</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl + Alt + Maj + M</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Switch the mouse between game mode and remote desktop mode</source>
         <translation>Basculer la souris entre le mode jeu et le mode bureau à distance</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Ctrl+Alt+Shift+C</source>
         <translation>Ctrl + Alt + Maj + C</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Show or hide the local mouse cursor</source>
         <translation>Afficher ou masquer le curseur de souris local</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl + Alt + Maj + V</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Type the clipboard text on the host</source>
         <translation>Saisir le texte du presse-papiers sur l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Ctrl+Alt+Shift+D</source>
         <translation>Ctrl + Alt + Maj + D</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Minimize the stream window</source>
         <translation>Réduire la fenêtre de streaming</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="702"/>
+        <location filename="../gui/AppContent.qml" line="703"/>
         <source>Gamepad</source>
         <translation>Manette</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start + Select + L1 + R1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Hold Start</source>
         <translation>Maintenir Start</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Use the gamepad as a mouse</source>
         <translation>Utiliser la manette comme une souris</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="712"/>
+        <location filename="../gui/AppContent.qml" line="713"/>
         <source>Shortcuts while streaming</source>
         <translation>Raccourcis pendant le streaming</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="727"/>
+        <location filename="../gui/AppContent.qml" line="728"/>
         <source>Enter the IP address of your host PC:</source>
         <translation>Saisissez l&apos;adresse IP de votre PC hôte :</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="772"/>
+        <location filename="../gui/AppContent.qml" line="773"/>
         <source>Help improve VipleStream</source>
         <translation>Aidez à améliorer VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="788"/>
+        <location filename="../gui/AppContent.qml" line="789"/>
         <source>When a stream ends, or this program exits unexpectedly, anonymous logs are sent automatically. The content is the program&apos;s runtime log, the version, and the operating system. IP addresses, computer names, and the user name are hidden first. It does not include an account or personal data. Logs are stored in the developer&apos;s Google Drive. You can change this anytime on the Settings page.</source>
         <translation>Lorsqu&apos;un streaming se termine, ou que ce programme se ferme de façon inattendue, des journaux anonymes sont envoyés automatiquement. Le contenu comprend le journal d&apos;exécution du programme, la version et le système d&apos;exploitation. Les adresses IP, les noms d&apos;ordinateur et le nom d&apos;utilisateur sont d&apos;abord masqués. Aucun compte ni donnée personnelle n&apos;est inclus. Les journaux sont stockés dans le Google Drive du développeur. Vous pouvez modifier ce réglage à tout moment dans la page Paramètres.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="796"/>
+        <location filename="../gui/AppContent.qml" line="797"/>
         <source>Don&apos;t allow</source>
         <translation>Ne pas autoriser</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="806"/>
+        <location filename="../gui/AppContent.qml" line="807"/>
         <source>Allow</source>
         <translation>Autoriser</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="872"/>
+        <location filename="../gui/AppContent.qml" line="873"/>
         <source>Starting %1...</source>
         <translation>Démarrage de %1...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="873"/>
+        <location filename="../gui/AppContent.qml" line="874"/>
         <source>Starting the stream...</source>
         <translation>Démarrage du streaming...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="881"/>
+        <location filename="../gui/AppContent.qml" line="882"/>
         <source>The headset switches to the stream when it is ready. This can take a few seconds.</source>
         <translation>Le casque bascule sur le streaming dès qu&apos;il est prêt. Cela peut prendre quelques secondes.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>Tip:</source>
         <translation>Astuce :</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>To end the stream, hold A+X+trigger+grip on the VR controller</source>
         <translation>Pour arrêter le streaming, maintenez A+X+gâchette+poignée sur la manette VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="921"/>
+        <location filename="../gui/AppContent.qml" line="922"/>
         <source>Steam on the host is waiting for you: %1 (%2)</source>
         <translation>Steam attend une action de votre part sur l&apos;hôte : %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="931"/>
+        <location filename="../gui/AppContent.qml" line="932"/>
         <source>Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.</source>
         <translation>Steam attend toujours. Rouvrez le bureau de l&apos;hôte pour répondre avec le pointeur laser, ou annulez.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="932"/>
+        <location filename="../gui/AppContent.qml" line="933"/>
         <source>Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.</source>
         <translation>Ouverture du bureau de l&apos;hôte dans %1 s pour que vous puissiez répondre avec le pointeur laser. La VR reprend automatiquement ensuite.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open the host desktop</source>
         <translation>Ouvrir le bureau de l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open now</source>
         <translation>Ouvrir maintenant</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="944"/>
+        <location filename="../gui/AppContent.qml" line="945"/>
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1000"/>
+        <location filename="../gui/AppContent.qml" line="1001"/>
         <source>Opening the video...</source>
         <translation>Ouverture de la vidéo...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1008"/>
+        <location filename="../gui/AppContent.qml" line="1009"/>
         <source>Press B to cancel.</source>
         <translation>Appuyez sur B pour annuler.</translation>
     </message>
@@ -530,7 +530,7 @@
     <message>
         <location filename="../gui/AppView.qml" line="352"/>
         <location filename="../gui/AppView.qml" line="688"/>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>LIBRARY</source>
         <translation>BIBLIOTHÈQUE</translation>
     </message>
@@ -582,124 +582,131 @@
     <message>
         <location filename="../gui/AppView.qml" line="582"/>
         <location filename="../gui/AppView.qml" line="700"/>
-        <location filename="../gui/AppView.qml" line="768"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>Video</source>
         <translation>Vidéo</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="622"/>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Resume Game</source>
         <translation>Reprendre le jeu</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="651"/>
-        <location filename="../gui/AppView.qml" line="1052"/>
+        <location filename="../gui/AppView.qml" line="1064"/>
         <source>Quit Game</source>
         <translation>Quitter le jeu</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="731"/>
+        <location filename="../gui/AppView.qml" line="733"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="796"/>
+        <location filename="../gui/AppView.qml" line="798"/>
         <source>PLAYING</source>
         <translation>EN JEU</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="835"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Launch Game</source>
         <translation>Lancer le jeu</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1059"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Direct Launch</source>
         <translation>Lancement direct</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1063"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Lancer cette application immédiatement lorsque l&apos;hôte est sélectionné, sans passer par la grille d&apos;applications.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1071"/>
+        <location filename="../gui/AppView.qml" line="1083"/>
         <source>Hide Game</source>
         <translation>Cacher le jeu</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Cacher ce jeu de la grille d&apos;applications. Pour le retrouver plus tard, faites un clic droit sur l&apos;ordinateur et choisissez « %1 ».</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>View All Apps</source>
         <translation>Afficher toutes les applis</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>EMPTY</source>
         <translation>VIDE</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1101"/>
+        <location filename="../gui/AppView.qml" line="1113"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Cet ordinateur ne semble pas avoir d&apos;applications ou certaines applications sont masquées</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1119"/>
+        <location filename="../gui/AppView.qml" line="1131"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Êtes-vous sûr de vouloir arrêter %1&#x202f;? Tout progrès non enregistré sera perdu.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1159"/>
+        <location filename="../gui/AppView.qml" line="1171"/>
         <source>How do you want to play?</source>
         <translation>Comment voulez-vous jouer ?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1219"/>
+        <location filename="../gui/AppView.qml" line="1231"/>
         <source>Play in VR</source>
         <translation>Lire en VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1230"/>
+        <location filename="../gui/AppView.qml" line="1242"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Diffuser ce jeu vers le casque en tant qu&apos;application VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1240"/>
+        <location filename="../gui/AppView.qml" line="1252"/>
         <source>Play on virtual screen</source>
         <translation>Jouer sur l&apos;écran virtuel</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1251"/>
+        <location filename="../gui/AppView.qml" line="1263"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Afficher le jeu sur l&apos;écran virtuel du casque</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1266"/>
+        <location filename="../gui/AppView.qml" line="1278"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 utilise actuellement cet hôte. Voulez-vous prendre le contrôle de la session ? Sa session sera déconnectée.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1332"/>
+        <location filename="../gui/AppView.qml" line="1344"/>
         <source>STEAM PROFILE</source>
         <translation>COMPTE STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1357"/>
+        <location filename="../gui/AppView.qml" line="1369"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Ce compte Steam n&apos;a pas de mot de passe enregistré sur l&apos;hôte. Connectez-vous une fois sur l&apos;hôte avant de basculer vers ce compte.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1496"/>
+        <location filename="../gui/AppView.qml" line="1508"/>
         <source>Switching Steam account…</source>
         <translation>Changement de compte Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1521"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -917,77 +924,77 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Transfert de fichiers : rien à annuler</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
         <source>File transfer cancelled</source>
         <translation>Transfert de fichiers annulé</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Réception du fichier : %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Réception du fichier : %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
         <source>Received: %1 → Downloads</source>
         <translation>Reçu : %1 → Téléchargements</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>Choisissez un fichier sur cet appareil à envoyer à l&apos;hôte…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Choisir un fichier à envoyer à l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>La sélection d&apos;un fichier à envoyer n&apos;est pas disponible en VR</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>Aucun sélecteur de fichiers disponible sur cet appareil (installez zenity ou kdialog)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
         <source>File picker failed (%1)</source>
         <translation>Le sélecteur de fichiers a échoué (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
         <source>Sending: %1 (0%)</source>
         <translation>Envoi : %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Envoi : %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
         <source>Sent: %1</source>
         <translation>Envoyé : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Échec de l&apos;envoi : %1 (%2)</translation>
     </message>
@@ -1016,37 +1023,39 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="88"/>
+        <location filename="../backend/medialibrary.cpp" line="109"/>
+        <location filename="../backend/medialibrary.cpp" line="128"/>
         <source>Videos</source>
         <translation>Vidéos</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="89"/>
+        <location filename="../backend/medialibrary.cpp" line="115"/>
+        <location filename="../backend/medialibrary.cpp" line="129"/>
         <source>Downloads</source>
         <translation>Téléchargements</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="102"/>
+        <location filename="../backend/medialibrary.cpp" line="142"/>
         <source>Home</source>
         <translation>Dossier personnel</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="256"/>
+        <location filename="../backend/medialibrary.cpp" line="376"/>
         <source>The PC is not online.</source>
         <translation>Le PC n&apos;est pas en ligne.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="297"/>
+        <location filename="../backend/medialibrary.cpp" line="417"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>Ce PC ne partage pas ses vidéos. Mettez à jour VipleStream Server sur ce PC et vérifiez que media_share n&apos;est pas désactivé dans sa configuration.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="344"/>
+        <location filename="../backend/medialibrary.cpp" line="464"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>Impossible de joindre le PC. Vérifiez que VipleStream Server est en cours d&apos;exécution.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="345"/>
+        <location filename="../backend/medialibrary.cpp" line="465"/>
         <source>Could not read this folder from the PC.</source>
         <translation>Impossible de lire ce dossier depuis le PC.</translation>
     </message>
@@ -1410,27 +1419,27 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2183"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>&amp;Yes</source>
         <translation>&amp;Oui</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2184"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>&amp;No</source>
         <translation>&amp;Non</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2185"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2186"/>
+        <location filename="../main.cpp" line="2294"/>
         <source>Help</source>
         <translation>Aide</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2187"/>
+        <location filename="../main.cpp" line="2295"/>
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
@@ -1544,586 +1553,593 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="837"/>
+        <location filename="../streaming/session.cpp" line="875"/>
         <source>No video received from host.</source>
         <translation>Aucune vidéo reçue de l&apos;hôte.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="876"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Vérifiez votre pare-feu et vos règles de redirection de port pour le(s) port(s) : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="843"/>
+        <location filename="../streaming/session.cpp" line="881"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Votre connexion réseau ne fonctionne pas très bien. Réduisez votre débit vidéo ou essayez une connexion plus rapide.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="849"/>
+        <location filename="../streaming/session.cpp" line="887"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Quelque chose s&apos;est mal passé sur votre PC hôte lors du lancement du streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="888"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Vérifiez que vous n&apos;avez pas de contenu protégé par DRM ouvert sur votre PC hôte. Vous pouvez également essayer de redémarrer le PC hôte.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="855"/>
+        <location filename="../streaming/session.cpp" line="893"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Le PC hôte a signalé une erreur fatale de l&apos;encodage vidéo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="856"/>
+        <location filename="../streaming/session.cpp" line="894"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Essayez de désactiver le mode HDR, de modifier la résolution du stream, ou de modifier la résolution d&apos;affichage de votre PC hôte.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="863"/>
+        <location filename="../streaming/session.cpp" line="901"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>La connexion de contrôle avec le serveur a été interrompue (coupure réseau passagère ou serveur hors ligne). Vous pouvez essayer de reprendre le streaming plus tard (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="872"/>
+        <location filename="../streaming/session.cpp" line="910"/>
         <source>Connection terminated</source>
         <translation>Connexion interrompue</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="873"/>
+        <location filename="../streaming/session.cpp" line="911"/>
         <source>Error code: %1</source>
         <translation>Code d&apos;erreur&#x202f;: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3136"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>La version de GeForce Experience sur %1 n&apos;est pas supportée par cette version de Moonlight. Vous devez mettre à jour Moonlight pour streamer depuis %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3142"/>
+        <location filename="../streaming/session.cpp" line="3211"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Le mode souris pour bureau à distance que vous avez activé peut causer des problèmes dans les jeux.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3146"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Vos réglages pour forcer le décodage logiciel peuvent causer de mauvaises performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3311"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Votre PC hôte ne prend pas en charge l&apos;encodage HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Utilisation du décodage logiciel dû à votre sélection pour forcer le codec HEVC sans support GPU. Ceci peut causer des problèmes de performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3187"/>
+        <location filename="../streaming/session.cpp" line="3256"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Votre logiciel hôte ou GPU ne prend pas en charge l&apos;encodage du AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3274"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Utilisation du décodage logiciel en raison de votre sélection de forcer l&apos;utilisation du codec AV1 sans prise en charge GPU. Ceci peut causer des problèmes de performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3307"/>
+        <location filename="../streaming/session.cpp" line="3376"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Votre PC hôte ne prend pas en charge le streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3299"/>
+        <location filename="../streaming/session.cpp" line="3368"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR n&apos;est pas pris en charge avec le codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3334"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Le GPU de ce PC ne prend pas en charge le décodage AV1 Main 10 pour le streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3303"/>
+        <location filename="../streaming/session.cpp" line="3372"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Le GPU de ce PC ne prend pas en charge le décodage HEVC ou AV1 10 bits pour le streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3367"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Votre PC hôte et votre PC client ne prennent pas en charge les mêmes codecs vidéo HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3471"/>
+        <location filename="../streaming/session.cpp" line="3540"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Les résolutions vidéo supérieures à la 4K ne sont pas prises en charge par le codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5913"/>
+        <location filename="../streaming/session.cpp" line="6369"/>
         <source>Host returned error: %1</source>
         <translation>L&apos;hôte a renvoyé une erreur : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3279"/>
+        <location filename="../streaming/session.cpp" line="3348"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Le décodage logiciel est utilisé car vous voulez forcer l&apos;utilisation du H.264 sans support matériel du GPU. Ceci peut causer des problèmes de performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1178"/>
+        <location filename="../streaming/session.cpp" line="1216"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Ce jeu n&apos;utilise pas de manettes VR - passage au mode manette Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1182"/>
+        <location filename="../streaming/session.cpp" line="1220"/>
         <source>Xbox controller mode: on</source>
         <translation>Mode manette Xbox : activé</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1186"/>
+        <location filename="../streaming/session.cpp" line="1224"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Mode manette Xbox : désactivé (manettes VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1190"/>
+        <location filename="../streaming/session.cpp" line="1228"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Mode manette Xbox indisponible : installez ViGEmBus sur l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1193"/>
+        <location filename="../streaming/session.cpp" line="1231"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Microphone indisponible sur l&apos;hôte : le périphérique « Steam Streaming Microphone » de Steam est introuvable</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1533"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Un autre casque utilise SteamVR sur %1 (par exemple Steam Link). Déconnectez-le, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1578"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Un jeu VR est déjà en cours d&apos;exécution sur %1 sans VipleStream. Quittez-le, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1537"/>
+        <location filename="../streaming/session.cpp" line="1580"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR sur %1 doit redémarrer, mais un jeu VR y est encore en cours d&apos;exécution. Quittez d&apos;abord le jeu (Quitter le jeu dans la liste des applications), puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR sur %1 a démarré en mode sans échec et a bloqué le pilote VipleStream. Redémarrez SteamVR sur l&apos;hôte, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1585"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR n&apos;est pas installé sur %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1544"/>
+        <location filename="../streaming/session.cpp" line="1587"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam n&apos;est pas connecté sur %1. Connectez-vous à Steam sur l&apos;hôte (par exemple en mode bureau), puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1546"/>
+        <location filename="../streaming/session.cpp" line="1589"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Personne n&apos;est connecté à Windows sur %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1548"/>
+        <location filename="../streaming/session.cpp" line="1591"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 est sur l&apos;écran de connexion ou de verrouillage de Windows. Connectez-vous sur l&apos;hôte, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1594"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR sur %1 n&apos;a pas démarré à temps. Réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1569"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 n&apos;a pas pu démarrer la VR (erreur %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1596"/>
+        <location filename="../streaming/session.cpp" line="1639"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ne propose pas le streaming VR. VipleStream Server 2.0 ou ultérieur avec PCVR activé est nécessaire.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="5502"/>
+        <location filename="../streaming/session.cpp" line="1649"/>
+        <location filename="../streaming/session.cpp" line="5942"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 n&apos;est joignable que via le relais. Le streaming VR nécessite une connexion directe.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2309"/>
+        <location filename="../streaming/session.cpp" line="2359"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Échec de l&apos;initialisation du sous-système vidéo : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2430"/>
+        <location filename="../streaming/session.cpp" line="2480"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Échec de la création de la fenêtre pour le test de décodage matériel : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2598"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Fréquence d&apos;images du streaming non valide (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3094"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Échec de l&apos;initialisation du décodeur vidéo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2696"/>
+        <location filename="../streaming/session.cpp" line="2765"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Échec de la génération de la clé de chiffrement des entrées.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>les deux cartes graphiques utilisent des adresses mémoire différentes</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1242"/>
         <source>test injection</source>
         <translation>injection de test</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1208"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>cela n&apos;a pas fonctionné avec ce jeu ; redémarrage du jeu sur une seule carte graphique</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1211"/>
+        <location filename="../streaming/session.cpp" line="1249"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>le jeu a utilisé une fonction que la seconde carte graphique ne peut pas reproduire</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1214"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Accélération VR bi-GPU : désactivée (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1238"/>
+        <location filename="../streaming/session.cpp" line="1276"/>
         <source>it is disabled on the host</source>
         <translation>c&apos;est désactivé sur l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1279"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>l&apos;hôte ne dispose pas d&apos;un second GPU NVIDIA utilisable</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1282"/>
         <source>this game is not supported</source>
         <translation>ce jeu n&apos;est pas pris en charge</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1247"/>
+        <location filename="../streaming/session.cpp" line="1285"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>ce jeu a déjà échoué (effacez-le dans l&apos;onglet VR de l&apos;hôte)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1288"/>
         <source>host requirements are not met this session</source>
         <translation>les prérequis de l&apos;hôte ne sont pas réunis pour cette session</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1291"/>
         <source>unavailable on the host</source>
         <translation>indisponible sur l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1256"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>L&apos;accélération VR double GPU est activée, mais cette session n&apos;utilise qu&apos;un seul GPU : %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1351"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Le jeu a planté sur %1, le streaming s&apos;est donc arrêté. Le problème vient du jeu lui-même, pas de la connexion.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1369"/>
+        <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto : conservé depuis la session précédente</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1371"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto : l&apos;hôte a mesuré des images perdues</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1373"/>
+        <location filename="../streaming/session.cpp" line="1411"/>
         <source>auto: the host had headroom again</source>
         <translation>auto : l&apos;hôte a de nouveau de la marge</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1375"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>auto: already at the minimum</source>
         <translation>auto : déjà au minimum</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1377"/>
+        <location filename="../streaming/session.cpp" line="1415"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto : limité par le maximum configuré</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1379"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto : l&apos;échelle supérieure n&apos;a pas tenu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1381"/>
+        <location filename="../streaming/session.cpp" line="1419"/>
         <source>fixed by the host setting</source>
         <translation>défini par le paramètre de l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1390"/>
+        <location filename="../streaming/session.cpp" line="1428"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Échelle de rendu : %1% maintenant, %2% la prochaine fois (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1392"/>
+        <location filename="../streaming/session.cpp" line="1430"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Échelle de rendu : %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1554"/>
+        <location filename="../streaming/session.cpp" line="1597"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam sur %1 attend que vous répondiez à une boîte de dialogue sur l&apos;hôte (par exemple un contrat de licence). Répondez-y sur l&apos;hôte, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1558"/>
+        <location filename="../streaming/session.cpp" line="1601"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>L&apos;accélération VR bi-GPU a échoué sur la deuxième carte graphique sur %1, cette session a donc pris fin. La prochaine fois, ce jeu utilisera une seule carte graphique.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1562"/>
+        <location filename="../streaming/session.cpp" line="1605"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Ce jeu n&apos;a pas démarré correctement avec le runtime VR de VipleStream sur %1. L&apos;hôte l&apos;a mémorisé et utilisera un mode plus compatible la prochaine fois. Relancez le jeu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1609"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Ce jeu utilise des fonctionnalités OpenVR que le runtime VR de VipleStream sur %1 ne prend pas encore en charge. Les détails se trouvent dans l&apos;interface web de l&apos;hôte, onglet VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2995"/>
+        <location filename="../streaming/session.cpp" line="3064"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Cet appareil ne dispose pas de décodeur vidéo 8 bits pour AV1, HEVC ou H.264 pour le streaming VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3152"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Votre logiciel hôte ou GPU ne prend pas en charge l&apos;encodage du PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3232"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Le GPU de votre client ne prend pas en charge le décodage PyroWave avec Vulkan 1.3. Repli sur HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3177"/>
+        <location filename="../streaming/session.cpp" line="3246"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave nécessite un débit bien plus élevé que les autres codecs et est destiné à un réseau local filaire. À %1 Mbps, l&apos;image sera floue : augmentez le débit à au moins %2 Mbps, ou réglez le codec vidéo sur Automatique.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3289"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Votre PC hôte et PC client ne supportent pas les mêmes codecs vidéo. Ceci peut causer des problèmes de performance.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3292"/>
+        <location filename="../streaming/session.cpp" line="3361"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Le GPU de votre client ne supporte pas le décodage matériel du H.264. Ceci peut causer des problèmes de performance.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3322"/>
+        <location filename="../streaming/session.cpp" line="3391"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Le GPU de ce PC ne prend pas en charge le décodage PyroWave Main 10 pour le streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3340"/>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3409"/>
+        <location filename="../streaming/session.cpp" line="3427"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Utilisation du décodage logiciel dû à votre sélection de forcer le HDR sans support GPU. Ceci peut causer des problèmes de performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3352"/>
+        <location filename="../streaming/session.cpp" line="3421"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Le GPU de ce PC ne prend pas en charge le décodage du HEVC Main10 pour le streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3374"/>
+        <location filename="../streaming/session.cpp" line="3443"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Votre PC hôte ne supporte pas le streaming en YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3451"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Votre PC hôte ne supporte pas le streaming en YUV 4:4:4 pour le codec sélectionné.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3397"/>
+        <location filename="../streaming/session.cpp" line="3466"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Utilisation du décodage logiciel dû à votre sélection pour forcer le YUV 4:4:4 sans support GPU. Ceci peut causer des problèmes de performances.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3472"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Le GPU de ce PC ne supporte pas le décodage YUV 4:4:4 pour le codec sélectionné.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3412"/>
+        <location filename="../streaming/session.cpp" line="3481"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>GeForce Experience 3.0 ou ultérieur est requis pour le streaming 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3430"/>
+        <location filename="../streaming/session.cpp" line="3499"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Le réglage du son surround que vous avez sélectionné n&apos;est pas pris en charge par le périphérique audio actuel.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3505"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>L&apos;ouverture de l&apos;appareil audio à échoué. L&apos;audio ne sera pas disponible pendant cette session.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3445"/>
+        <location filename="../streaming/session.cpp" line="3514"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Un périphérique HID ne répond pas (%1). Les entrées manette et le relais direct du Steam Controller sont désactivés pour cette session. Débranchez puis rebranchez le périphérique, puis relancez le streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3449"/>
+        <location filename="../streaming/session.cpp" line="3518"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Une manette de jeu attachée n&apos;a pas été configurée et ne sera pas utilisable. Visitez l&apos;aide Moonlight pour résoudre ce problème.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3467"/>
+        <location filename="../streaming/session.cpp" line="3536"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Le GPU de votre PC hôte ne prend pas en charge le streaming dans des résolutions supérieures à la 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3485"/>
+        <location filename="../streaming/session.cpp" line="3554"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Impossible de forcer l&apos;utilisation du décodage matériel car le GPU de cet ordinateur ne supporte pas le décodage matériel.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3488"/>
+        <location filename="../streaming/session.cpp" line="3557"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Votre sélection de codecs et le réglage du décodage matériel ne sont pas compatibles. Le GPU de ce PC ne prend pas en charge le décodage du codec que vous avez choisi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4746"/>
+        <location filename="../streaming/session.cpp" line="5179"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Le runtime XR %1 après le démarrage de la session VR ; le streaming a donc été arrêté.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>exited</source>
         <translation>s&apos;est fermé</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>stopped responding or was lost</source>
         <translation>a cessé de répondre ou a été perdu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4990"/>
+        <location filename="../streaming/session.cpp" line="5423"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Taille de l&apos;écran : %1% (maximale)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4991"/>
+        <location filename="../streaming/session.cpp" line="5424"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Taille de l&apos;écran : %1% (minimale)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4992"/>
+        <location filename="../streaming/session.cpp" line="5425"/>
         <source>Screen size: %1%</source>
         <translation>Taille de l&apos;écran : %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5213"/>
+        <location filename="../streaming/session.cpp" line="5646"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Impossible de démarrer la VR sur ce casque (%1). Vérifiez que SteamVR est lancé, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5222"/>
+        <location filename="../streaming/session.cpp" line="5655"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Le runtime VR du casque n&apos;a pas répondu à temps. Vérifiez que SteamVR est lancé, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5507"/>
+        <location filename="../streaming/session.cpp" line="5947"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Échec du lancement via le proxy de relais</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5882"/>
+        <location filename="../streaming/session.cpp" line="6324"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 n&apos;a pas démarré de session VR. Vérifiez que PCVR est activé sur l&apos;hôte, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5894"/>
-        <location filename="../streaming/session.cpp" line="5901"/>
+        <location filename="../streaming/session.cpp" line="6336"/>
+        <location filename="../streaming/session.cpp" line="6343"/>
         <source>Connection to host failed</source>
         <translation>Échec de la connexion à l&apos;hôte</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7307"/>
+        <location filename="../streaming/session.cpp" line="6362"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7841"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>L&apos;accélération VR double GPU est activée, mais cet appareil ne peut pas décoder deux flux à la fois</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7454"/>
+        <location filename="../streaming/session.cpp" line="7990"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>L&apos;accélération VR double GPU est activée, mais l&apos;hôte n&apos;a pas indiqué de raison (l&apos;hôte est peut-être trop ancien)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7548"/>
+        <location filename="../streaming/session.cpp" line="8084"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Une fois la boîte de dialogue Steam traitée, la VR reprend automatiquement. Pour annuler, mettez fin à ce stream.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7720"/>
+        <location filename="../streaming/session.cpp" line="8263"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Volant : désactivé (le stick gauche dirige)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7721"/>
+        <location filename="../streaming/session.cpp" line="8264"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Volant : activé - tournez les deux manettes comme un volant</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7722"/>
+        <location filename="../streaming/session.cpp" line="8265"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Volant : activé (fonctionne en Mode manette Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7742"/>
+        <location filename="../streaming/session.cpp" line="8285"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Mode manette Xbox : activé (maintenez les deux boutons menu pour revenir)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7743"/>
+        <location filename="../streaming/session.cpp" line="8286"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Mode manette Xbox : désactivé (pointeur laser)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7997"/>
+        <location filename="../streaming/session.cpp" line="8552"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Impossible d&apos;initialiser le décodeur vidéo. Veuillez vérifier vos paramètres de streaming et réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7896"/>
-        <location filename="../streaming/session.cpp" line="7992"/>
+        <location filename="../streaming/session.cpp" line="8449"/>
+        <location filename="../streaming/session.cpp" line="8547"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Le décodeur vidéo matériel n&apos;a pas pu allouer de mémoire. Redémarrez cet appareil, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2477"/>
         <source>Waiting for video from the host</source>
         <translation>En attente de la vidéo de l&apos;hôte</translation>
     </message>
@@ -3605,77 +3621,87 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="79"/>
+        <location filename="../gui/UpdateDialog.qml" line="83"/>
         <source>Download and install VipleStream %1?</source>
         <translation>Télécharger et installer VipleStream %1 ?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="82"/>
+        <location filename="../gui/UpdateDialog.qml" line="86"/>
         <source>Working…</source>
         <translation>Traitement…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="85"/>
+        <location filename="../gui/UpdateDialog.qml" line="89"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 est disponible.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="87"/>
+        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Update failed</source>
         <translation>Échec de la mise à jour</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="99"/>
+        <location filename="../gui/UpdateDialog.qml" line="106"/>
         <source>Loading release notes…</source>
         <translation>Chargement des notes de version…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="100"/>
+        <location filename="../gui/UpdateDialog.qml" line="107"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>Impossible de charger les notes de version.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="137"/>
+        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="146"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>VipleStream se fermera et se relancera automatiquement une fois la mise à jour appliquée. Sous Windows, l&apos;UAC peut vous demander une confirmation s&apos;il est installé dans Program Files.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="173"/>
+        <location filename="../gui/UpdateDialog.qml" line="182"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 Mo</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="175"/>
+        <location filename="../gui/UpdateDialog.qml" line="184"/>
         <source>Connecting…</source>
         <translation>Connexion…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="198"/>
+        <location filename="../gui/UpdateDialog.qml" line="207"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>Cliquez sur « Ouvrir la page de la version » pour télécharger manuellement.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="218"/>
+        <location filename="../gui/UpdateDialog.qml" line="227"/>
         <source>Yes</source>
         <translation>Oui</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="233"/>
+        <location filename="../gui/UpdateDialog.qml" line="242"/>
         <source>No</source>
         <translation>Non</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="245"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="258"/>
+        <location filename="../gui/UpdateDialog.qml" line="267"/>
         <source>Open release page</source>
         <translation>Ouvrir la page de la version</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="296"/>
+        <location filename="../gui/UpdateDialog.qml" line="305"/>
         <source>Close</source>
         <translation>Fermer</translation>
     </message>
@@ -3683,165 +3709,176 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="82"/>
+        <location filename="../backend/updater.cpp" line="139"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>Sur le Steam Frame, VipleStream se met à jour en arrière-plan lorsqu&apos;il est fermé (s&apos;il a été installé avec le script d&apos;installation). Pour mettre à jour immédiatement, fermez VipleStream et lancez le nouveau script d&apos;installation depuis la page de la version.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="86"/>
+        <location filename="../backend/updater.cpp" line="143"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>Cette copie de VipleStream est installée en tant que Flatpak. Téléchargez le nouveau .flatpak depuis la page de la version et installez-le avec « flatpak install --bundle &lt;file&gt; ». Si vous l&apos;avez installé depuis un dépôt Flatpak, exécutez plutôt « flatpak update ».</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="92"/>
+        <location filename="../backend/updater.cpp" line="149"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream ne s&apos;exécute pas depuis une AppImage et ne peut donc pas se remplacer lui-même. Téléchargez la nouvelle version depuis la page de la version.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="95"/>
+        <location filename="../backend/updater.cpp" line="152"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>L&apos;installation automatique n&apos;est pas encore disponible pour Linux arm64. Téléchargez la nouvelle version depuis la page de la version.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="99"/>
+        <location filename="../backend/updater.cpp" line="156"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>L&apos;installation automatique n&apos;est pas disponible sur cette plateforme (%1). Téléchargez la nouvelle version depuis la page de la version.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="198"/>
+        <location filename="../backend/updater.cpp" line="255"/>
         <source>Querying release assets…</source>
         <translation>Récupération des fichiers de la version…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="363"/>
-        <location filename="../backend/updater.cpp" line="584"/>
+        <location filename="../backend/updater.cpp" line="420"/>
+        <location filename="../backend/updater.cpp" line="648"/>
         <source>Update cancelled.</source>
         <translation>Mise à jour annulée.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="372"/>
+        <location filename="../backend/updater.cpp" line="425"/>
+        <location filename="../backend/updater.cpp" line="429"/>
         <source>Failed to query release info: %1</source>
         <translation>Impossible de récupérer les informations de version : %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="378"/>
-        <location filename="../backend/updater.cpp" line="384"/>
+        <location filename="../backend/updater.cpp" line="435"/>
+        <location filename="../backend/updater.cpp" line="441"/>
         <source>Release JSON malformed: %1</source>
         <translation>JSON de version mal formé : %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="409"/>
+        <location filename="../backend/updater.cpp" line="466"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>Les informations de version de GitHub n&apos;ont pas de tag.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="469"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>Le tag de la dernière version « %1 » n&apos;est pas un numéro de version.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="417"/>
+        <location filename="../backend/updater.cpp" line="474"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>Les informations de version de GitHub ne sont pas encore à jour : elles indiquent toujours %1, qui n&apos;est pas plus récente que cette version (%2). Réessayez dans quelques minutes.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="422"/>
+        <location filename="../backend/updater.cpp" line="479"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>La version %1 n&apos;a encore aucun fichier joint. Réessayez dans quelques minutes.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="486"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>La version %1 ne contient aucun paquet installable pour cette plateforme (%2).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="439"/>
+        <location filename="../backend/updater.cpp" line="496"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1 est disponible sous forme de %2, mais doit être installé manuellement. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="495"/>
-        <location filename="../backend/updater.cpp" line="504"/>
+        <location filename="../backend/updater.cpp" line="559"/>
+        <location filename="../backend/updater.cpp" line="568"/>
         <source>Cannot open download file: %1</source>
         <translation>Impossible d&apos;ouvrir le fichier de téléchargement : %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="508"/>
+        <location filename="../backend/updater.cpp" line="572"/>
         <source>Downloading %1…</source>
         <translation>Téléchargement de %1…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="477"/>
-        <location filename="../backend/updater.cpp" line="482"/>
-        <location filename="../backend/updater.cpp" line="604"/>
-        <location filename="../backend/updater.cpp" line="612"/>
-        <location filename="../backend/updater.cpp" line="624"/>
+        <location filename="../backend/updater.cpp" line="534"/>
+        <location filename="../backend/updater.cpp" line="539"/>
+        <location filename="../backend/updater.cpp" line="668"/>
+        <location filename="../backend/updater.cpp" line="676"/>
+        <location filename="../backend/updater.cpp" line="688"/>
         <source>Download failed: %1</source>
         <translation>Échec du téléchargement : %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="593"/>
+        <location filename="../backend/updater.cpp" line="657"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>Impossible d&apos;enregistrer la mise à jour téléchargée. Le disque est peut-être plein.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="635"/>
+        <location filename="../backend/updater.cpp" line="699"/>
         <source>Preparing installer…</source>
         <translation>Préparation du programme d&apos;installation…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="641"/>
+        <location filename="../backend/updater.cpp" line="707"/>
+        <source>Opening the Android installer…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="710"/>
         <source>Restarting to apply update…</source>
         <translation>Redémarrage pour appliquer la mise à jour…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="703"/>
+        <location filename="../backend/updater.cpp" line="760"/>
+        <location filename="../backend/updater.cpp" line="770"/>
+        <source>Failed to open the Android installer.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="794"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>La mise à jour n&apos;a pas été installée car VipleStream ne s&apos;est pas fermé à temps. Fermez VipleStream et réessayez la mise à jour.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="731"/>
+        <location filename="../backend/updater.cpp" line="822"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>Cette installation ne peut pas encore se mettre à jour elle-même. Installez une fois le nouveau .deb depuis la page des versions, puis réessayez.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="736"/>
+        <location filename="../backend/updater.cpp" line="827"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec n&apos;est pas installé : la mise à jour ne peut pas être appliquée automatiquement.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="811"/>
-        <location filename="../backend/updater.cpp" line="819"/>
-        <location filename="../backend/updater.cpp" line="884"/>
-        <location filename="../backend/updater.cpp" line="893"/>
+        <location filename="../backend/updater.cpp" line="902"/>
+        <location filename="../backend/updater.cpp" line="910"/>
+        <location filename="../backend/updater.cpp" line="975"/>
+        <location filename="../backend/updater.cpp" line="984"/>
         <source>Cannot write helper script: %1</source>
         <translation>Impossible d&apos;écrire le script auxiliaire : %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="707"/>
-        <location filename="../backend/updater.cpp" line="715"/>
+        <location filename="../backend/updater.cpp" line="798"/>
+        <location filename="../backend/updater.cpp" line="806"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Impossible de lancer le programme de mise à jour (UAC refusé ou PowerShell absent).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="841"/>
+        <location filename="../backend/updater.cpp" line="932"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>Pas d&apos;exécution depuis une AppImage — la variable d&apos;environnement APPIMAGE n&apos;est pas définie. Veuillez réinstaller manuellement.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="851"/>
+        <location filename="../backend/updater.cpp" line="942"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>Le dossier de l&apos;AppImage n&apos;est pas accessible en écriture : %1. Déplacez VipleStream vers un emplacement accessible en écriture (par ex. ~/Applications/) et réessayez.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="830"/>
-        <location filename="../backend/updater.cpp" line="905"/>
+        <location filename="../backend/updater.cpp" line="921"/>
+        <location filename="../backend/updater.cpp" line="996"/>
         <source>Failed to launch updater helper script.</source>
         <translation>Impossible de lancer le script auxiliaire de mise à jour.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="911"/>
+        <location filename="../backend/updater.cpp" line="1002"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>La mise à jour automatique n&apos;est pas prise en charge sur cette plateforme.</translation>
     </message>
@@ -3902,349 +3939,359 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
         <translation>Vidéos</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="208"/>
+        <location filename="../gui/VideoView.qml" line="211"/>
         <source>Selected to move: %1</source>
         <translation>Sélectionné pour déplacement : %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="210"/>
+        <location filename="../gui/VideoView.qml" line="213"/>
         <source>Copied: %1</source>
         <translation>Copié : %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="325"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>This folder is read-only.</source>
         <translation>Ce dossier est en lecture seule.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="326"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>That item was not found.</source>
         <translation>Cet élément est introuvable.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="327"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>That name cannot be used.</source>
         <translation>Ce nom ne peut pas être utilisé.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="328"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>That file operation is not valid.</source>
         <translation>Cette opération de fichier n&apos;est pas valide.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="329"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>An item with that name already exists.</source>
         <translation>Un élément portant ce nom existe déjà.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Un dossier ne peut pas être copié ou déplacé dans lui-même.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>A file operation is already in progress.</source>
         <translation>Une opération de fichier est déjà en cours.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>Not enough free space.</source>
         <translation>Espace libre insuffisant.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>Cancelled.</source>
         <translation>Annulé.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
-        <location filename="../gui/VideoView.qml" line="337"/>
         <location filename="../gui/VideoView.qml" line="339"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
+        <location filename="../gui/VideoView.qml" line="342"/>
         <source>The file operation failed.</source>
         <translation>L&apos;opération de fichier a échoué.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="348"/>
+        <location filename="../gui/VideoView.qml" line="351"/>
         <source>Could not start the video player.</source>
         <translation>Impossible de démarrer le lecteur vidéo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="626"/>
         <source>Nothing found.</source>
         <translation>Aucun résultat.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Drive</source>
         <translation>Disque</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Shared folder</source>
         <translation>Dossier partagé</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="647"/>
+        <location filename="../gui/VideoView.qml" line="656"/>
         <source>This folder has no videos.</source>
         <translation>Ce dossier ne contient aucune vidéo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>Helper: %1</source>
         <translation>Assistant : %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>not installed</source>
         <translation>non installé</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="680"/>
+        <location filename="../gui/VideoView.qml" line="689"/>
         <source>This headset</source>
         <translation>Ce casque</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="681"/>
+        <location filename="../gui/VideoView.qml" line="690"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="683"/>
+        <location filename="../gui/VideoView.qml" line="698"/>
         <source>Link</source>
         <translation>Lien</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="720"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <source>VipleStream needs permission to read videos in Movies and Download.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="746"/>
+        <source>Allow access to videos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="769"/>
         <source>Up</source>
         <translation>Haut</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="736"/>
+        <location filename="../gui/VideoView.qml" line="785"/>
         <source>Choose a folder</source>
         <translation>Choisissez un dossier</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="743"/>
-        <location filename="../gui/VideoView.qml" line="945"/>
-        <location filename="../gui/VideoView.qml" line="1409"/>
+        <location filename="../gui/VideoView.qml" line="792"/>
+        <location filename="../gui/VideoView.qml" line="994"/>
+        <location filename="../gui/VideoView.qml" line="1458"/>
         <source>New folder</source>
         <translation>Nouveau dossier</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="753"/>
-        <location filename="../gui/VideoView.qml" line="955"/>
+        <location filename="../gui/VideoView.qml" line="802"/>
+        <location filename="../gui/VideoView.qml" line="1004"/>
         <source>Paste</source>
         <translation>Coller</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="769"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="818"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
         <source>Clear</source>
         <translation>Effacer</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="911"/>
         <source>No videos here.</source>
         <translation>Aucune vidéo ici.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="877"/>
+        <location filename="../gui/VideoView.qml" line="926"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Choisissez un PC pour parcourir ses dossiers vidéo partagés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Online</source>
         <translation>En ligne</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Offline</source>
         <translation>Hors ligne</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="913"/>
+        <location filename="../gui/VideoView.qml" line="962"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Aucun PC apparié. Appairez d&apos;abord un PC en mode bureau ou VR.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="929"/>
+        <location filename="../gui/VideoView.qml" line="978"/>
         <source>All PCs</source>
         <translation>Tous les PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="934"/>
+        <location filename="../gui/VideoView.qml" line="983"/>
         <source>Up one level</source>
         <translation>Dossier parent</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="939"/>
+        <location filename="../gui/VideoView.qml" line="988"/>
         <source>Refresh</source>
         <translation>Rafraîchir</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
         <source>DISK</source>
         <translation>DISQUE</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1309"/>
+        <location filename="../gui/VideoView.qml" line="1358"/>
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>Œil-de-poisson 180° 3D (côte à côte)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 2D</source>
         <translation>Œil-de-poisson 180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1329"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>Detect from the picture</source>
         <translation>Détecter depuis l&apos;image</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>List view</source>
         <translation>Vue liste</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>Grid view</source>
         <translation>Vue grille</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1362"/>
+        <location filename="../gui/VideoView.qml" line="1411"/>
         <source>Copy</source>
         <translation>Copier</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1420"/>
         <source>Move</source>
         <translation>Déplacer</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380"/>
+        <location filename="../gui/VideoView.qml" line="1429"/>
         <source>Delete</source>
         <translation>Supprimer</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1395"/>
+        <location filename="../gui/VideoView.qml" line="1444"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>Supprimer &quot;%1&quot; définitivement ?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1397"/>
+        <location filename="../gui/VideoView.qml" line="1446"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Ce dossier et tout son contenu, y compris les fichiers qui ne sont pas des vidéos, seront définitivement supprimés.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1419"/>
+        <location filename="../gui/VideoView.qml" line="1468"/>
         <source>Folder name</source>
         <translation>Nom du dossier</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="815"/>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
-        <location filename="../gui/VideoView.qml" line="1203"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
+        <location filename="../gui/VideoView.qml" line="1252"/>
         <source>VID</source>
         <translation>VIDÉO</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1159"/>
+        <location filename="../gui/VideoView.qml" line="1208"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>Rechercher sur YouTube (essayez « 360 video » ou « VR180 »)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1165"/>
+        <location filename="../gui/VideoView.qml" line="1214"/>
         <source>Search</source>
         <translation>Rechercher</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1218"/>
         <source>Searching…</source>
         <translation>Recherche…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1230"/>
+        <location filename="../gui/VideoView.qml" line="1279"/>
         <source>Update</source>
         <translation>Mettre à jour</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1282"/>
         <source>Updating the YouTube helper…</source>
         <translation>Mise à jour de l&apos;assistant YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1245"/>
+        <location filename="../gui/VideoView.qml" line="1294"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Collez un lien : une page vidéo (YouTube et de nombreux autres sites) ou un fichier ou flux vidéo (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1259"/>
+        <location filename="../gui/VideoView.qml" line="1308"/>
         <source>Play</source>
         <translation>Lire</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1318"/>
+        <location filename="../gui/VideoView.qml" line="1367"/>
         <source>Picture format</source>
         <translation>Format d&apos;image</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Auto</source>
         <translation>Auto</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D side-by-side</source>
         <translation>3D côte à côte</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D top-bottom</source>
         <translation>3D haut-bas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (côte à côte)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (haut-bas)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (côte à côte)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° cubemap (EAC YouTube)</translation>
     </message>
@@ -4252,12 +4299,12 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="530"/>
+        <location filename="../backend/vrlauncher.cpp" line="570"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>Les modes VR et vidéo ne sont pas disponibles lorsque VipleStream est lancé de cette façon (sandbox PID Flatpak). Lancez-le depuis le raccourci VipleStream de votre bibliothèque Steam, ajouté par le programme d&apos;installation Steam Frame (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="536"/>
+        <location filename="../backend/vrlauncher.cpp" line="576"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>Le mode VR n&apos;est pas pris en charge sur cette plateforme.</translation>
     </message>
@@ -4267,22 +4314,22 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
         <translation>Impossible de démarrer le streaming VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="880"/>
+        <location filename="../backend/vrlauncher.cpp" line="975"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Le lecteur vidéo s&apos;est arrêté de manière inattendue.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="883"/>
+        <location filename="../backend/vrlauncher.cpp" line="978"/>
         <source>Could not start VR for the video player.</source>
         <translation>Impossible de démarrer la VR pour le lecteur vidéo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="886"/>
+        <location filename="../backend/vrlauncher.cpp" line="981"/>
         <source>Could not play this video.</source>
         <translation>Impossible de lire cette vidéo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="889"/>
+        <location filename="../backend/vrlauncher.cpp" line="984"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Le lecteur vidéo s&apos;est terminé avec une erreur (code %1).</translation>
     </message>
@@ -4881,6 +4928,19 @@ Performance : recherche 4 voisins + traitement minimal (~6 ms sur iGPU)</transla
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
         <translation>Raccourcis : clavier</translation>
+    </message>
+</context>
+<context>
+    <name>XrShell</name>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <source>Could not start the stream.</source>
+        <translation type="unfinished">Impossible de démarrer le streaming.</translation>
+    </message>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <source>Another app (&apos;%1&apos;) is running on the host.</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>

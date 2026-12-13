@@ -1,4 +1,7 @@
 #include "session.h"
+#include "startupsummary.h"
+#include "launcherrorpolicy.h"
+#include "frucfpspolicy.h"
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
@@ -819,7 +822,9 @@ QSemaphore Session::s_ActiveSessionSemaphore(1);
 void Session::clStageStarting(int stage)
 {
     // [VIPLE-STARTUP]：連線各階段開始的時刻（下一個階段開始＝這一個結束；最後一個結束看「LiStartConnection returned」）
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld stage %s", startupNowMs(), LiGetStageName(stage));
+    const long long stageMs = startupNowMs();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld stage %s", stageMs, LiGetStageName(stage));
+    StartupSummary::current().mark(StartupSummary::FirstStage, stageMs);  // §STARTUP-SUM：只記第一個階段
 
     // We know this is called on the same thread as LiStartConnection()
     // which happens to be the main thread, so it's cool to interact
@@ -2271,9 +2276,15 @@ bool Session::initialize(QQuickWindow* qtWindow)
             const long long nowMs = startupNowMs();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld initialize done ok=%d took=%lld ms",
                         nowMs, ok ? 1 : 0, nowMs - t0Ms);
+            if (ok) {
+                StartupSummary::current().mark(StartupSummary::InitDone, nowMs);  // §STARTUP-SUM
+            }
         }
     } startupTimer{startupNowMs(), false};
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld initialize begin", startupTimer.t0Ms);
+    // §STARTUP-SUM：新的一場從這裡起算（上一場的時間點與 IDR 計數清掉）
+    StartupSummary::current().reset();
+    StartupSummary::current().mark(StartupSummary::InitBegin, startupTimer.t0Ms);
 
     // §PERF-1113 A5：探測到的解碼器屬性只在這一次 initialize() 裡有效
     m_ProbedDecoderProps.clear();
@@ -2624,18 +2635,19 @@ bool Session::initialize(QQuickWindow* qtWindow)
             if (SDL_GetCurrentDisplayMode(0, &dispMode) == 0 && dispMode.refresh_rate > 0) {
                 displayHz = dispMode.refresh_rate;
             }
-            int frucRatio = 2;
-            const char* reason = "default dual";
-            if (tripleEnv) {
-                frucRatio = 3;
-                reason = "user override (env/pref)";
+            // §FRUC-FPS-FLOOR（2026-12-13）：3 倍與 2 倍的下限都在 frucfpspolicy.h。2 倍會讓 host 低於 30 fps、
+            // 螢幕又跟得上時，改請 host 送完整畫面 fps（補幀照樣每張真實畫面配一張內插，顯示加倍），
+            // 不再要 15 fps（12-12 匿名 log 推論：設定 30 fps 加補幀時向 host 要的是 15 fps；未經原始 log 證實）
+            // XR 虛擬螢幕的顯示率是 runtime 的、之後 applyXrDesktopAutoFps 還會改 fps：那裡不套下限（刷新率當成不知道）
+            const bool xrDesktopTarget = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
+            const FrucFpsPolicy::Plan frucPlan = FrucFpsPolicy::activePlan(m_OriginalFps, xrDesktopTarget ? 0 : displayHz, tripleEnv);
+            const int frucRatio = frucPlan.ratio;
+            const char* reason = FrucFpsPolicy::reasonText(frucPlan.reason);
+            m_StreamConfig.fps = frucPlan.serverFps;
+            if (frucPlan.reason == FrucFpsPolicy::Reason::DualFloorFullRate) {
+                // host 送全幀：預設碼率不砍半（同 §FRUC-444-FULLFPS 的做法）
+                m_BitrateFruc = false;
             }
-            // Floor: server fps < 30 不允許, 改回 dual.
-            if (m_OriginalFps / frucRatio < 30 && frucRatio == 3) {
-                frucRatio = 2;
-                reason = "ratio floor (server fps < 30)";
-            }
-            m_StreamConfig.fps = m_OriginalFps / frucRatio;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC] mode=ACTIVE — server fps = %d "
                         "(UI %d fps target ÷ %dx FRUC, display=%dHz, reason: %s)",
@@ -3812,6 +3824,13 @@ private:
             m_Session->m_VipleStreamStarted = false;
             const quint32 sec = (SDL_GetTicks() - m_Session->m_VipleStreamStartTicks) / 1000;
             const QByteArray streamIdLog = vipleStreamIdForLog(m_Session->m_VipleStreamId);
+            // §STARTUP-SUM：開場各階段毫秒與整場 IDR 次數。LiStopConnection 之後計數仍在（下一場開始才歸零）。
+            // 排在 end 前面：logdrop 以 end 行切場次的範圍
+            const std::string startupSum = StartupSummary::format(StartupSummary::current(), LiGetIdrRequestCount());
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-STARTUP-SUM] id=%s %s",
+                        streamIdLog.constData(),
+                        startupSum.c_str());
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-STREAM-ID] end id=%s dur=%u",
                         streamIdLog.constData(),
@@ -6104,6 +6123,7 @@ bool Session::startConnectionAsync()
             const char* const launchVerb = m_Computer->currentGameId != 0 ? "resume" : "launch";
             const long long launchT0Ms = startupNowMs();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s request", launchT0Ms, launchVerb);
+            StartupSummary::current().mark(StartupSummary::LaunchRequest, launchT0Ms);  // §STARTUP-SUM
             http.startApp(launchVerb,
                           m_Computer->isNvidiaServerSoftware,
                           m_App.id, &m_StreamConfig,
@@ -6157,6 +6177,7 @@ bool Session::startConnectionAsync()
                 const long long nowMs = startupNowMs();
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s reply took=%lld ms",
                             nowMs, launchVerb, nowMs - launchT0Ms);
+                StartupSummary::current().mark(StartupSummary::LaunchReply, nowMs);  // §STARTUP-SUM
             }
 
             // §VR：不變式 1——client 送了 vr=1 **而且** server 回了
@@ -6331,6 +6352,20 @@ bool Session::startConnectionAsync()
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SESSION] host busy with Steam's own VR streaming; retrying /launch with vrForce=1");
                 m_VrLaunch.force = true;
                 goto retryVrLaunch;
+            }
+            // §VR-NEEDS-VR-MSG（2026-12-13）：純 VR 遊戲用平面方式開，host 回 400 VR_NEEDS_VR_CLIENT。
+            // 原本只顯示錯誤碼原文，使用者 10 分鐘內重試 4 次；改成說明要從頭盔用 VR 開、清單可能過期。
+            if (LaunchErrorPolicy::classify(e.getStatusCode(), e.getStatusMessage()) ==
+                    LaunchErrorPolicy::Kind::NeedsVrClient) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-LIST] host refused a flat launch of a VR-only app (status %d VR_NEEDS_VR_CLIENT, vrRequested=%d)",
+                            e.getStatusCode(), m_VrRequested ? 1 : 0);
+                emit displayLaunchError(tr("\"%1\" is a VR game and can't be streamed to a flat screen.\n\n"
+                                           "Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. "
+                                           "If you are on a headset, open the host's app list again (it may be out of date) "
+                                           "and choose Play in VR.")
+                                            .arg(m_App.name));
+                return false;
             }
             emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
             return false;
@@ -6927,7 +6962,11 @@ bool Session::startConnectionAsync()
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
     // [VIPLE-STARTUP]：最後一個連線階段結束的時刻（各階段的起點在 clStageStarting 印）
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld LiStartConnection returned %d", startupNowMs(), err);
+    {
+        const long long liMs = startupNowMs();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld LiStartConnection returned %d", liMs, err);
+        StartupSummary::current().mark(StartupSummary::ConnReturned, liMs);  // §STARTUP-SUM
+    }
     if (wantGameMv) {
         // §VR-GAME-MV：連線層協商（LINK_READY 的 hubCaps）在 LiStartConnection 內完成
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host agreed to send game motion vectors: %s",
@@ -7537,7 +7576,11 @@ void Session::exec()
     }
 
     // [VIPLE-STARTUP]：連線執行緒結束、回到主執行緒的時刻（之後建視窗，SHOWN 才建解碼器）
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld exec begin", startupNowMs());
+    {
+        const long long execMs = startupNowMs();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld exec begin", execMs);
+        StartupSummary::current().mark(StartupSummary::ExecBegin, execMs);  // §STARTUP-SUM
+    }
 
     // Pump the Qt event loop one last time before we create our SDL window
     // This is sometimes necessary for the QML code to process any signals
@@ -8534,7 +8577,11 @@ void Session::exec()
             SDL_UnlockMutex(m_DecoderLock);
             // [VIPLE-STARTUP]：解碼器建好、要了 IDR（真正送出是 common-c 的「IDR frame request sent」，那一行沒有毫秒）。
             // 放掉 m_DecoderLock 之後才印
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld IDR requested (decoder ready)", startupNowMs());
+            {
+                const long long readyMs = startupNowMs();
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld IDR requested (decoder ready)", readyMs);
+                StartupSummary::current().mark(StartupSummary::DecoderReady, readyMs);  // §STARTUP-SUM：只記第一次
+            }
             break;
 
         case SDL_KEYUP:

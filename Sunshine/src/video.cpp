@@ -30,6 +30,7 @@ extern "C" {
 // local includes
 #include "abr_congestion.h"
 #include "abr_signals.h"
+#include "cap_verdict.h"
 #include "cbs.h"
 #include "config.h"
 #include "display_device.h"
@@ -3105,6 +3106,7 @@ namespace video {
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
     auto bitrate_events = mail->event<int>(mail::bitrate_change);
     auto fps_events = mail->event<int>(mail::fps_change);
+    auto cap_status_events = mail->event<cap_verdict::status_t>(mail::capture_status);  // §SRV-LIMIT
 
     // VipleStream 2.0 §VR：VR session 的 encode 端狀態。一般 session 的 vr_state 永遠是
     // nullptr，下面所有 VR 分支都不會進去（不變式 5）。
@@ -3936,12 +3938,38 @@ namespace video {
         const auto cap_window = cap_now - cap_log_at;
         if (cap_window >= 10s) {
           const double secs = std::max(0.001, std::chrono::duration<double>(cap_window).count());
+          // §SRV-LIMIT（2026-12-13）：把這個視窗判成「新畫面不足／編碼跟不上／編碼迴圈卡住／正常」，經 0x5511 告訴 client。
+          // 匿名 log 的 SERVER_LIMITED 全來自事件驅動擷取的 Linux host（不補重複幀），client 自己分不出是內容慢還是主機慢。
+          // 分位數要在下面的 log 之前算（cap_pct 會排序，結果相同）。
+          const double cap_busy_p95 = cap_pct(cap_convert_ms, 0.95) + cap_pct(cap_encode_ms, 0.95);
+          const bool cap_event_driven = disp->is_event_driven();
+          cap_verdict::input_t cap_in;
+          cap_in.window_s = secs;
+          cap_in.target_fps = config.framerate;
+          cap_in.copied = cap_copied;
+          cap_in.dup = cap_dup;
+          cap_in.encoded = cap_encoded;
+          cap_in.busy_p95_ms = cap_busy_p95;
+          cap_in.event_driven = cap_event_driven;
+          const auto cap_v = cap_verdict::classify(cap_in);
+          {
+            cap_verdict::status_t st;
+            st.verdict = static_cast<std::uint8_t>(cap_v);
+            st.flags = cap_event_driven ? cap_verdict::flag_event_driven : 0;
+            st.target_fps = static_cast<std::uint16_t>(std::clamp(config.framerate, 0, 65535));
+            st.new_fps_x10 = cap_verdict::fps_x10(cap_copied, secs);
+            st.sent_fps_x10 = cap_verdict::fps_x10(cap_encoded, secs);
+            st.busy_p95_x10 = cap_verdict::ms_x10(cap_busy_p95);
+            cap_status_events->raise(st);
+          }
           BOOST_LOG(info) << "[VIPLE-CAP] 10s: copied=" << cap_copied
                           << " dup=" << cap_dup
                           << " popTimeout=" << cap_pop_timeout
                           << " convertMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_convert_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_convert_ms, 0.95))
                           << " encodeMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_encode_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_encode_ms, 0.95))
-                          << " fps=" << std::format("{:.1f}", cap_encoded / secs);
+                          << " fps=" << std::format("{:.1f}", cap_encoded / secs)
+                          << " target=" << config.framerate << " eventDriven=" << (cap_event_driven ? 1 : 0)
+                          << " verdict=" << cap_verdict::name(cap_v);
           cap_copied = cap_dup = cap_pop_timeout = cap_encoded = 0;
           cap_convert_ms.clear();
           cap_encode_ms.clear();

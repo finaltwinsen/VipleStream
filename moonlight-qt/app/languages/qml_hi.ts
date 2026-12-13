@@ -14,18 +14,18 @@
         <translation>VipleStream के लिए अपडेट उपलब्ध है: संस्करण %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="492"/>
+        <location filename="../gui/AppContent.qml" line="493"/>
         <source>Help</source>
         <translation>सहायता</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="535"/>
+        <location filename="../gui/AppContent.qml" line="536"/>
         <source>Gamepad Mapper</source>
         <translation>गेमपैड मैपर</translation>
     </message>
     <message>
         <location filename="../gui/AppContent.qml" line="266"/>
-        <location filename="../gui/AppContent.qml" line="566"/>
+        <location filename="../gui/AppContent.qml" line="567"/>
         <source>Settings</source>
         <translation>सेटिंग्स</translation>
     </message>
@@ -60,420 +60,420 @@
         <translation>वीडियो</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="519"/>
+        <location filename="../gui/AppContent.qml" line="520"/>
         <source>Report a problem</source>
         <translation>समस्या की रिपोर्ट करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="573"/>
+        <location filename="../gui/AppContent.qml" line="574"/>
         <source>No functioning hardware accelerated video decoder was detected by VipleStream. Your streaming performance may be severely degraded in this configuration.</source>
         <translation>VipleStream को कोई कार्यशील हार्डवेयर-त्वरित वीडियो डिकोडर नहीं मिला। इस कॉन्फ़िगरेशन में आपकी स्ट्रीमिंग परफ़ॉर्मेंस बहुत ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="575"/>
+        <location filename="../gui/AppContent.qml" line="576"/>
         <source>Click the Help button for more information on solving this problem.</source>
         <translation>इस समस्या को हल करने के बारे में अधिक जानकारी के लिए सहायता बटन पर क्लिक करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="581"/>
+        <location filename="../gui/AppContent.qml" line="582"/>
         <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
         <translation>XWayland पर हार्डवेयर एक्सेलेरेशन काम नहीं करता। XWayland पर जारी रखने से स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है। QT_QPA_PLATFORM=wayland के साथ चलाकर देखें या X11 पर स्विच करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="583"/>
+        <location filename="../gui/AppContent.qml" line="584"/>
         <source>Click the Help button for more information.</source>
         <translation>अधिक जानकारी के लिए सहायता बटन पर क्लिक करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="590"/>
+        <location filename="../gui/AppContent.qml" line="591"/>
         <source>This version of VipleStream isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of VipleStream for the best streaming performance.</source>
         <translation>VipleStream का यह संस्करण आपके PC के लिए ऑप्टिमाइज़ नहीं है। सर्वश्रेष्ठ स्ट्रीमिंग परफ़ॉर्मेंस के लिए कृपया VipleStream का &apos;%1&apos; संस्करण डाउनलोड करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="608"/>
+        <location filename="../gui/AppContent.qml" line="609"/>
         <source>VipleStream detected gamepads without a mapping:</source>
         <translation>VipleStream को बिना मैपिंग वाले गेमपैड मिले:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="610"/>
+        <location filename="../gui/AppContent.qml" line="611"/>
         <source>Click the Help button for information on how to map your gamepads.</source>
         <translation>अपने गेमपैड मैप करने की जानकारी के लिए सहायता बटन पर क्लिक करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="620"/>
+        <location filename="../gui/AppContent.qml" line="621"/>
         <source>VipleStream found a HID device that is not responding:</source>
         <translation>VipleStream को एक HID डिवाइस मिला जो प्रतिक्रिया नहीं दे रहा है:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="621"/>
+        <location filename="../gui/AppContent.qml" line="622"/>
         <source>Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.</source>
         <translation>जब तक यह फिर से प्रतिक्रिया नहीं देता, गेमपैड पहचान और Steam Controller पासथ्रू बंद रहेंगे। डिवाइस को निकालकर फिर से लगाएँ; अगर VipleStream को तब भी यह नहीं दिखता, तो VipleStream को रीस्टार्ट करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="628"/>
+        <location filename="../gui/AppContent.qml" line="629"/>
         <source>Are you sure you want to quit?</source>
         <translation>क्या आप वाकई बाहर निकलना चाहते हैं?</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="672"/>
+        <location filename="../gui/AppContent.qml" line="673"/>
         <source>VR controllers - flat-screen and VR streams</source>
         <translation>VR कंट्रोलर - फ़्लैट-स्क्रीन और VR स्ट्रीम</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
         <source>A + X + trigger + grip</source>
         <translation>A + X + ट्रिगर + ग्रिप</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
-        <location filename="../gui/AppContent.qml" line="693"/>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>End the stream</source>
         <translation>स्ट्रीम समाप्त करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Both menu buttons, 2 seconds</source>
         <translation>दोनों मेन्यू बटन, 2 सेकंड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Switch Xbox controller mode</source>
         <translation>Xbox कंट्रोलर मोड बदलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Both thumbsticks pressed, 1.5 seconds</source>
         <translation>दोनों थंबस्टिक दबाए रखें, 1.5 सेकंड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Switch steering wheel mode (in Xbox controller mode)</source>
         <translation>स्टीयरिंग व्हील मोड बदलें (Xbox कंट्रोलर मोड में)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="676"/>
+        <location filename="../gui/AppContent.qml" line="677"/>
         <source>VR controllers - flat-screen stream only</source>
         <translation>VR कंट्रोलर - केवल फ़्लैट-स्क्रीन स्ट्रीम</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Trigger / grip</source>
         <translation>ट्रिगर / ग्रिप</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Left click / right click</source>
         <translation>बायाँ क्लिक / दायाँ क्लिक</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Thumbstick up / down</source>
         <translation>थंबस्टिक ऊपर / नीचे</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Scroll</source>
         <translation>स्क्रॉल</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
         <source>Left menu button</source>
         <translation>बायाँ मेन्यू बटन</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Open or close the virtual keyboard</source>
         <translation>वर्चुअल कीबोर्ड खोलें या बंद करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Left menu button, 1 second</source>
         <translation>बायाँ मेन्यू बटन, 1 सेकंड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Bring the screen back in front of you</source>
         <translation>स्क्रीन को फिर से अपने सामने लाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="681"/>
+        <location filename="../gui/AppContent.qml" line="682"/>
         <source>VR controllers - VR stream only</source>
         <translation>VR कंट्रोलर - केवल VR स्ट्रीम</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Menu + trigger on one hand, 1 second</source>
         <translation>एक हाथ पर मेन्यू + ट्रिगर, 1 सेकंड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Open the SteamVR dashboard on the PC</source>
         <translation>PC पर SteamVR डैशबोर्ड खोलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Menu + grip on one hand, 1 second</source>
         <translation>एक हाथ पर मेन्यू + ग्रिप, 1 सेकंड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Trigger on the white bar under the keyboard</source>
         <translation>कीबोर्ड के नीचे सफ़ेद पट्टी पर ट्रिगर</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Drag the virtual keyboard</source>
         <translation>वर्चुअल कीबोर्ड खींचें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="685"/>
+        <location filename="../gui/AppContent.qml" line="686"/>
         <source>Xbox controller mode</source>
         <translation>Xbox कंट्रोलर मोड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>Right A / B / X / Y</source>
         <translation>दाएँ A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>A / B / X / Y</source>
         <translation>A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>Left D-pad buttons</source>
         <translation>बाएँ D-pad बटन</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>D-pad</source>
         <translation>D-pad</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Thumbsticks, triggers, shoulder buttons</source>
         <translation>थंबस्टिक, ट्रिगर, शोल्डर बटन</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Sticks, LT / RT, LB / RB</source>
         <translation>स्टिक, LT / RT, LB / RB</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Right menu / left menu</source>
         <translation>दायाँ मेन्यू / बायाँ मेन्यू</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Start / Back</source>
         <translation>Start / Back</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="692"/>
+        <location filename="../gui/AppContent.qml" line="693"/>
         <source>Keyboard</source>
         <translation>कीबोर्ड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="693"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>Ctrl+Alt+Shift+E</source>
         <translation>Ctrl+Alt+Shift+E</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>End the stream and close VipleStream</source>
         <translation>स्ट्रीम समाप्त करें और VipleStream बंद करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Show or hide the performance overlay</source>
         <translation>परफ़ॉर्मेंस ओवरले दिखाएँ या छिपाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Switch between windowed and full-screen</source>
         <translation>विंडो और फ़ुलस्क्रीन के बीच स्विच करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Release or capture the mouse and keyboard</source>
         <translation>माउस और कीबोर्ड छोड़ें या कैप्चर करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Switch the mouse between game mode and remote desktop mode</source>
         <translation>माउस को गेम मोड और रिमोट डेस्कटॉप मोड के बीच बदलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Ctrl+Alt+Shift+C</source>
         <translation>Ctrl+Alt+Shift+C</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Show or hide the local mouse cursor</source>
         <translation>लोकल माउस कर्सर दिखाएँ या छिपाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Type the clipboard text on the host</source>
         <translation>होस्ट पर क्लिपबोर्ड का टेक्स्ट टाइप करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Ctrl+Alt+Shift+D</source>
         <translation>Ctrl+Alt+Shift+D</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Minimize the stream window</source>
         <translation>स्ट्रीम विंडो को मिनिमाइज़ करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="702"/>
+        <location filename="../gui/AppContent.qml" line="703"/>
         <source>Gamepad</source>
         <translation>गेमपैड</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Hold Start</source>
         <translation>Start दबाए रखें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Use the gamepad as a mouse</source>
         <translation>गेमपैड को माउस की तरह उपयोग करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="712"/>
+        <location filename="../gui/AppContent.qml" line="713"/>
         <source>Shortcuts while streaming</source>
         <translation>स्ट्रीमिंग के दौरान शॉर्टकट</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="727"/>
+        <location filename="../gui/AppContent.qml" line="728"/>
         <source>Enter the IP address of your host PC:</source>
         <translation>अपने होस्ट PC का IP पता दर्ज करें:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="772"/>
+        <location filename="../gui/AppContent.qml" line="773"/>
         <source>Help improve VipleStream</source>
         <translation>VipleStream को बेहतर बनाने में मदद करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="788"/>
+        <location filename="../gui/AppContent.qml" line="789"/>
         <source>When a stream ends, or this program exits unexpectedly, anonymous logs are sent automatically. The content is the program&apos;s runtime log, the version, and the operating system. IP addresses, computer names, and the user name are hidden first. It does not include an account or personal data. Logs are stored in the developer&apos;s Google Drive. You can change this anytime on the Settings page.</source>
         <translation>स्ट्रीम खत्म होने पर, या यह प्रोग्राम अचानक बंद होने पर, अनाम लॉग स्वचालित रूप से भेजे जाते हैं। सामग्री में प्रोग्राम का रनटाइम लॉग, वर्ज़न और ऑपरेटिंग सिस्टम होते हैं। IP पते, कंप्यूटर के नाम और उपयोगकर्ता नाम पहले छिपा दिए जाते हैं। इसमें कोई खाता या व्यक्तिगत डेटा शामिल नहीं होता। लॉग डेवलपर के Google Drive में संग्रहीत होते हैं। आप इसे कभी भी सेटिंग्स पेज पर बदल सकते हैं।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="796"/>
+        <location filename="../gui/AppContent.qml" line="797"/>
         <source>Don&apos;t allow</source>
         <translation>अनुमति न दें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="806"/>
+        <location filename="../gui/AppContent.qml" line="807"/>
         <source>Allow</source>
         <translation>अनुमति दें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="872"/>
+        <location filename="../gui/AppContent.qml" line="873"/>
         <source>Starting %1...</source>
         <translation>%1 शुरू हो रहा है...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="873"/>
+        <location filename="../gui/AppContent.qml" line="874"/>
         <source>Starting the stream...</source>
         <translation>स्ट्रीम शुरू हो रही है...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="881"/>
+        <location filename="../gui/AppContent.qml" line="882"/>
         <source>The headset switches to the stream when it is ready. This can take a few seconds.</source>
         <translation>स्ट्रीम तैयार होने पर हेडसेट उस पर स्विच हो जाएगा। इसमें कुछ सेकंड लग सकते हैं।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>Tip:</source>
         <translation>सुझाव:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>To end the stream, hold A+X+trigger+grip on the VR controller</source>
         <translation>स्ट्रीम समाप्त करने के लिए VR कंट्रोलर पर A+X+ट्रिगर+ग्रिप दबाए रखें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="921"/>
+        <location filename="../gui/AppContent.qml" line="922"/>
         <source>Steam on the host is waiting for you: %1 (%2)</source>
         <translation>होस्ट पर Steam आपका इंतज़ार कर रहा है: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="931"/>
+        <location filename="../gui/AppContent.qml" line="932"/>
         <source>Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.</source>
         <translation>Steam अभी भी इंतज़ार कर रहा है। लेज़र पॉइंटर से जवाब देने के लिए होस्ट डेस्कटॉप फिर से खोलें, या रद्द करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="932"/>
+        <location filename="../gui/AppContent.qml" line="933"/>
         <source>Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.</source>
         <translation>होस्ट डेस्कटॉप %1 सेकंड में खुलेगा ताकि आप लेज़र पॉइंटर से जवाब दे सकें। पूरा होने पर VR अपने आप वापस आ जाएगा।</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open the host desktop</source>
         <translation>होस्ट डेस्कटॉप खोलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open now</source>
         <translation>अभी खोलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="944"/>
+        <location filename="../gui/AppContent.qml" line="945"/>
         <source>Cancel</source>
         <translation>रद्द करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1000"/>
+        <location filename="../gui/AppContent.qml" line="1001"/>
         <source>Opening the video...</source>
         <translation>वीडियो खोला जा रहा है...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1008"/>
+        <location filename="../gui/AppContent.qml" line="1009"/>
         <source>Press B to cancel.</source>
         <translation>रद्द करने के लिए B दबाएँ।</translation>
     </message>
@@ -530,7 +530,7 @@
     <message>
         <location filename="../gui/AppView.qml" line="352"/>
         <location filename="../gui/AppView.qml" line="688"/>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>LIBRARY</source>
         <translation>लाइब्रेरी</translation>
     </message>
@@ -582,124 +582,131 @@
     <message>
         <location filename="../gui/AppView.qml" line="582"/>
         <location filename="../gui/AppView.qml" line="700"/>
-        <location filename="../gui/AppView.qml" line="768"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>Video</source>
         <translation>वीडियो</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="622"/>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Resume Game</source>
         <translation>खेल फिर से शुरू करें</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="651"/>
-        <location filename="../gui/AppView.qml" line="1052"/>
+        <location filename="../gui/AppView.qml" line="1064"/>
         <source>Quit Game</source>
         <translation>खेल बंद करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="731"/>
+        <location filename="../gui/AppView.qml" line="733"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="796"/>
+        <location filename="../gui/AppView.qml" line="798"/>
         <source>PLAYING</source>
         <translation>चल रहा है</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="835"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Launch Game</source>
         <translation>खेल शुरू करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1059"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Direct Launch</source>
         <translation>डायरेक्ट लॉन्च</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1063"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>होस्ट चुने जाने पर ऐप चयन ग्रिड को छोड़कर इस ऐप को तुरंत लॉन्च करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1071"/>
+        <location filename="../gui/AppView.qml" line="1083"/>
         <source>Hide Game</source>
         <translation>खेल छुपाएं</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>इस गेम को ऐप ग्रिड से छिपाएं। छिपे हुए खेलों तक पहुँचने के लिए, होस्ट पर राइट-क्लिक करें और%1 चुनें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>View All Apps</source>
         <translation>सभी ऐप्स देखें</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>EMPTY</source>
         <translation>खाली</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1101"/>
+        <location filename="../gui/AppView.qml" line="1113"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>ऐसा लगता है कि इस कंप्यूटर पर कोई ऐप्लिकेशन नहीं है या कुछ ऐप्लिकेशन छिपे हुए हैं</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1119"/>
+        <location filename="../gui/AppView.qml" line="1131"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>क्या आप वाकई%1 छोड़ना चाहते हैं? कोई भी सहेजी नहीं गई प्रगति खो जाएगी।</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1159"/>
+        <location filename="../gui/AppView.qml" line="1171"/>
         <source>How do you want to play?</source>
         <translation>आप कैसे खेलना चाहते हैं?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1219"/>
+        <location filename="../gui/AppView.qml" line="1231"/>
         <source>Play in VR</source>
         <translation>VR में चलाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1230"/>
+        <location filename="../gui/AppView.qml" line="1242"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>इस गेम को VR ऐप के रूप में हेडसेट पर स्ट्रीम करें</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1240"/>
+        <location filename="../gui/AppView.qml" line="1252"/>
         <source>Play on virtual screen</source>
         <translation>वर्चुअल स्क्रीन पर खेलें</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1251"/>
+        <location filename="../gui/AppView.qml" line="1263"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>हेडसेट की वर्चुअल स्क्रीन पर गेम दिखाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1266"/>
+        <location filename="../gui/AppView.qml" line="1278"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 अभी इस होस्ट का उपयोग कर रहे हैं। क्या आप सत्र अपने हाथ में लेना चाहते हैं? उनका सत्र डिस्कनेक्ट हो जाएगा।</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1332"/>
+        <location filename="../gui/AppView.qml" line="1344"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM खाता</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1357"/>
+        <location filename="../gui/AppView.qml" line="1369"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>इस Steam खाते का पासवर्ड होस्ट पर सहेजा हुआ नहीं है। इस पर स्विच करने से पहले एक बार होस्ट पर साइन इन करें।</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1496"/>
+        <location filename="../gui/AppView.qml" line="1508"/>
         <source>Switching Steam account…</source>
         <translation>Steam खाता बदला जा रहा है…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1521"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -917,77 +924,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
         <source>File transfer: nothing to cancel</source>
         <translation>फ़ाइल ट्रांसफ़र: रद्द करने के लिए कुछ नहीं</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
         <source>File transfer cancelled</source>
         <translation>फ़ाइल ट्रांसफ़र रद्द किया गया</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>फ़ाइल प्राप्त हो रही है: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>फ़ाइल प्राप्त हो रही है: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
         <source>Received: %1 → Downloads</source>
         <translation>प्राप्त: %1 → डाउनलोड</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>होस्ट को भेजने के लिए इस डिवाइस पर एक फ़ाइल चुनें…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — होस्ट को भेजने के लिए फ़ाइल चुनें</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>VR में भेजने के लिए फ़ाइल चुनना उपलब्ध नहीं है</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>इस डिवाइस पर कोई फ़ाइल चयनकर्ता उपलब्ध नहीं है (zenity या kdialog इंस्टॉल करें)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
         <source>File picker failed (%1)</source>
         <translation>फ़ाइल चयनकर्ता विफल रहा (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
         <source>Sending: %1 (0%)</source>
         <translation>भेजा जा रहा है: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
         <source>Sending: %1 (%2%)</source>
         <translation>भेजा जा रहा है: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
         <source>Sent: %1</source>
         <translation>भेजा गया: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
         <source>Send failed: %1 (%2)</source>
         <translation>भेजना विफल: %1 (%2)</translation>
     </message>
@@ -1016,37 +1023,39 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="88"/>
+        <location filename="../backend/medialibrary.cpp" line="109"/>
+        <location filename="../backend/medialibrary.cpp" line="128"/>
         <source>Videos</source>
         <translation>वीडियो</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="89"/>
+        <location filename="../backend/medialibrary.cpp" line="115"/>
+        <location filename="../backend/medialibrary.cpp" line="129"/>
         <source>Downloads</source>
         <translation>डाउनलोड</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="102"/>
+        <location filename="../backend/medialibrary.cpp" line="142"/>
         <source>Home</source>
         <translation>होम</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="256"/>
+        <location filename="../backend/medialibrary.cpp" line="376"/>
         <source>The PC is not online.</source>
         <translation>PC ऑनलाइन नहीं है।</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="297"/>
+        <location filename="../backend/medialibrary.cpp" line="417"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>यह PC अपने वीडियो साझा नहीं करता। उस PC पर VipleStream Server अपडेट करें, और जाँचें कि उसकी कॉन्फ़िगरेशन में media_share अक्षम न हो।</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="344"/>
+        <location filename="../backend/medialibrary.cpp" line="464"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>PC तक नहीं पहुँचा जा सका। सुनिश्चित करें कि VipleStream Server चल रहा है।</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="345"/>
+        <location filename="../backend/medialibrary.cpp" line="465"/>
         <source>Could not read this folder from the PC.</source>
         <translation>PC से यह फ़ोल्डर नहीं पढ़ा जा सका।</translation>
     </message>
@@ -1410,27 +1419,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2183"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>&amp;Yes</source>
         <translation>&amp;हाँ</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2184"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>&amp;No</source>
         <translation>&amp;नहीं</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2185"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>OK</source>
         <translation>ठीक है</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2186"/>
+        <location filename="../main.cpp" line="2294"/>
         <source>Help</source>
         <translation>सहायता</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2187"/>
+        <location filename="../main.cpp" line="2295"/>
         <source>Cancel</source>
         <translation>रद्द करें</translation>
     </message>
@@ -1544,586 +1553,593 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="837"/>
+        <location filename="../streaming/session.cpp" line="875"/>
         <source>No video received from host.</source>
         <translation>होस्ट से कोई वीडियो प्राप्त नहीं हुआ।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="876"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>इन पोर्ट के लिए अपनी फ़ायरवॉल और पोर्ट फ़ॉरवर्डिंग नियम जाँचें: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="843"/>
+        <location filename="../streaming/session.cpp" line="881"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>आपका नेटवर्क कनेक्शन ठीक से काम नहीं कर रहा है। अपनी वीडियो बिटरेट सेटिंग कम करें या तेज़ कनेक्शन आज़माएँ।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="849"/>
+        <location filename="../streaming/session.cpp" line="887"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>स्ट्रीम शुरू करते समय आपके होस्ट PC पर कुछ गड़बड़ हो गई।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="888"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>सुनिश्चित करें कि आपके होस्ट PC पर कोई DRM-संरक्षित सामग्री खुली न हो। आप अपने होस्ट PC को रीस्टार्ट करके भी देख सकते हैं।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="855"/>
+        <location filename="../streaming/session.cpp" line="893"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>होस्ट PC ने एक गंभीर वीडियो एन्कोडिंग त्रुटि की सूचना दी।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="856"/>
+        <location filename="../streaming/session.cpp" line="894"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>HDR मोड बंद करके, स्ट्रीमिंग रिज़ॉल्यूशन बदलकर, या अपने होस्ट PC का डिस्प्ले रिज़ॉल्यूशन बदलकर देखें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="863"/>
+        <location filename="../streaming/session.cpp" line="901"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>सर्वर के साथ कंट्रोल कनेक्शन टूट गया — शायद नेटवर्क कुछ पल के लिए बाधित हुआ या सर्वर ऑफ़लाइन है। आप बाद में स्ट्रीम जारी रखने (resume) का प्रयास कर सकते हैं।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="872"/>
+        <location filename="../streaming/session.cpp" line="910"/>
         <source>Connection terminated</source>
         <translation>कनेक्शन समाप्त हो गया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="873"/>
+        <location filename="../streaming/session.cpp" line="911"/>
         <source>Error code: %1</source>
         <translation>त्रुटि कोड: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3136"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1 पर GeForce Experience का संस्करण Moonlight के इस बिल्ड द्वारा समर्थित नहीं है। %1 से स्ट्रीम करने के लिए आपको Moonlight अपडेट करना होगा।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3142"/>
+        <location filename="../streaming/session.cpp" line="3211"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>रिमोट डेस्कटॉप माउस मोड सक्षम करने का आपका चयन गेम में समस्याएँ पैदा कर सकता है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3146"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>सॉफ़्टवेयर डिकोडिंग को बाध्य करने का आपका सेटिंग चयन स्ट्रीमिंग परफ़ॉर्मेंस ख़राब कर सकता है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3311"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>आपका होस्ट PC HEVC एन्कोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU समर्थन के बिना HEVC को बाध्य करने के आपके चयन के कारण सॉफ़्टवेयर डिकोडिंग का उपयोग हो रहा है। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3187"/>
+        <location filename="../streaming/session.cpp" line="3256"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>आपका होस्ट सॉफ़्टवेयर या GPU AV1 एन्कोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3274"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU समर्थन के बिना AV1 को बाध्य करने के आपके चयन के कारण सॉफ़्टवेयर डिकोडिंग का उपयोग हो रहा है। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3307"/>
+        <location filename="../streaming/session.cpp" line="3376"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>आपका होस्ट PC HDR स्ट्रीमिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3299"/>
+        <location filename="../streaming/session.cpp" line="3368"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>H.264 कोडेक के साथ HDR समर्थित नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3334"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>इस PC का GPU HDR स्ट्रीमिंग के लिए AV1 Main10 डिकोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3303"/>
+        <location filename="../streaming/session.cpp" line="3372"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>इस PC का GPU HDR स्ट्रीमिंग के लिए 10-बिट HEVC या AV1 डिकोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3367"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>आपका होस्ट PC और क्लाइंट PC एक जैसे HDR वीडियो कोडेक का समर्थन नहीं करते।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3471"/>
+        <location filename="../streaming/session.cpp" line="3540"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 कोडेक 4K से अधिक वीडियो रिज़ॉल्यूशन का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5913"/>
+        <location filename="../streaming/session.cpp" line="6369"/>
         <source>Host returned error: %1</source>
         <translation>होस्ट ने त्रुटि लौटाई: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3279"/>
+        <location filename="../streaming/session.cpp" line="3348"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU समर्थन के बिना H.264 को बाध्य करने के आपके चयन के कारण सॉफ़्टवेयर डिकोडिंग का उपयोग हो रहा है। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1178"/>
+        <location filename="../streaming/session.cpp" line="1216"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>यह गेम VR कंट्रोलर का उपयोग नहीं करता - Xbox कंट्रोलर मोड पर स्विच किया गया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1182"/>
+        <location filename="../streaming/session.cpp" line="1220"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox कंट्रोलर मोड: चालू</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1186"/>
+        <location filename="../streaming/session.cpp" line="1224"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox कंट्रोलर मोड: बंद (VR कंट्रोलर)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1190"/>
+        <location filename="../streaming/session.cpp" line="1228"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox कंट्रोलर मोड उपलब्ध नहीं: होस्ट पर ViGEmBus इंस्टॉल करें</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1193"/>
+        <location filename="../streaming/session.cpp" line="1231"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>होस्ट पर माइक्रोफ़ोन उपलब्ध नहीं है: Steam का &quot;Steam Streaming Microphone&quot; डिवाइस नहीं मिला</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1533"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1 पर कोई दूसरा हेडसेट SteamVR का उपयोग कर रहा है (उदाहरण के लिए Steam Link)। उसे डिस्कनेक्ट करें, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1578"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1 पर VipleStream के बिना पहले से एक VR गेम चल रहा है। उसे बंद करें, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1537"/>
+        <location filename="../streaming/session.cpp" line="1580"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1 पर SteamVR को रीस्टार्ट होना है, लेकिन वहाँ अभी भी एक VR गेम चल रहा है। पहले गेम बंद करें (ऐप सूची में &quot;खेल बंद करें&quot;), फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1 पर SteamVR सेफ़ मोड में शुरू हुआ और उसने VipleStream ड्राइवर को ब्लॉक कर दिया। होस्ट पर SteamVR रीस्टार्ट करें, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1585"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1 पर SteamVR इंस्टॉल नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1544"/>
+        <location filename="../streaming/session.cpp" line="1587"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1 पर Steam में साइन इन नहीं है। होस्ट पर Steam में साइन इन करें (उदाहरण के लिए डेस्कटॉप मोड में), फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1546"/>
+        <location filename="../streaming/session.cpp" line="1589"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1 पर कोई भी Windows में साइन इन नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1548"/>
+        <location filename="../streaming/session.cpp" line="1591"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 Windows साइन-इन या लॉक स्क्रीन पर है। होस्ट पर साइन इन करें, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1594"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1 पर SteamVR समय पर शुरू नहीं हुआ। फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1569"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 VR शुरू नहीं कर सका (त्रुटि %2)।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1596"/>
+        <location filename="../streaming/session.cpp" line="1639"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 VR स्ट्रीमिंग प्रदान नहीं करता। इसके लिए PCVR सक्षम के साथ VipleStream Server 2.0 या बाद का संस्करण चाहिए।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="5502"/>
+        <location filename="../streaming/session.cpp" line="1649"/>
+        <location filename="../streaming/session.cpp" line="5942"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 केवल रिले के माध्यम से पहुँच योग्य है। VR स्ट्रीमिंग के लिए सीधा कनेक्शन चाहिए।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2309"/>
+        <location filename="../streaming/session.cpp" line="2359"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>वीडियो सबसिस्टम प्रारंभ करने में विफल: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2430"/>
+        <location filename="../streaming/session.cpp" line="2480"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>हार्डवेयर डिकोड परीक्षण के लिए विंडो बनाने में विफल: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2598"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>अमान्य स्ट्रीम फ़्रेम दर (%1 FPS)।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3094"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Failed to initialize video decoder.</source>
         <translation>वीडियो डिकोडर प्रारंभ करने में विफल।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2696"/>
+        <location filename="../streaming/session.cpp" line="2765"/>
         <source>Failed to generate input encryption key.</source>
         <translation>इनपुट एन्क्रिप्शन कुंजी बनाने में विफल।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>दोनों ग्राफ़िक्स कार्ड अलग-अलग मेमोरी पते इस्तेमाल करते हैं</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1242"/>
         <source>test injection</source>
         <translation>परीक्षण इंजेक्शन</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1208"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>यह इस गेम के साथ काम नहीं आया; गेम को एक ग्राफ़िक्स कार्ड पर फिर से शुरू किया जा रहा है</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1211"/>
+        <location filename="../streaming/session.cpp" line="1249"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>गेम ने ऐसी सुविधा इस्तेमाल की जिसे दूसरा ग्राफ़िक्स कार्ड दोहरा नहीं सकता</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1214"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>डुअल-GPU VR त्वरण: बंद (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1238"/>
+        <location filename="../streaming/session.cpp" line="1276"/>
         <source>it is disabled on the host</source>
         <translation>यह होस्ट पर अक्षम है</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1279"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>होस्ट के पास दूसरा उपयोग करने योग्य NVIDIA GPU नहीं है</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1282"/>
         <source>this game is not supported</source>
         <translation>यह गेम समर्थित नहीं है</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1247"/>
+        <location filename="../streaming/session.cpp" line="1285"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>यह गेम पहले विफल हो चुका है (होस्ट के VR टैब में साफ़ करें)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1288"/>
         <source>host requirements are not met this session</source>
         <translation>इस सत्र में होस्ट की आवश्यकताएँ पूरी नहीं होतीं</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1291"/>
         <source>unavailable on the host</source>
         <translation>होस्ट पर उपलब्ध नहीं</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1256"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>डुअल-GPU VR त्वरण चालू है, लेकिन यह सत्र एक GPU का उपयोग करता है: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1351"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>%1 पर गेम क्रैश हो गया, इसलिए स्ट्रीम समाप्त हो गई। यह समस्या गेम की अपनी थी, कनेक्शन की नहीं।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1369"/>
+        <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: पिछले सेशन से बनाए रखा गया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1371"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: होस्ट ने छूटे हुए फ़्रेम मापे</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1373"/>
+        <location filename="../streaming/session.cpp" line="1411"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: होस्ट के पास फिर से अतिरिक्त क्षमता है</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1375"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>auto: already at the minimum</source>
         <translation>auto: पहले से न्यूनतम पर</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1377"/>
+        <location filename="../streaming/session.cpp" line="1415"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: कॉन्फ़िगर किए गए अधिकतम मान से सीमित</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1379"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: उच्च स्केल टिक नहीं पाया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1381"/>
+        <location filename="../streaming/session.cpp" line="1419"/>
         <source>fixed by the host setting</source>
         <translation>होस्ट सेटिंग द्वारा तय</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1390"/>
+        <location filename="../streaming/session.cpp" line="1428"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>रेंडर स्केल: अभी %1%, अगली बार %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1392"/>
+        <location filename="../streaming/session.cpp" line="1430"/>
         <source>Render scale: %1% (%2)</source>
         <translation>रेंडर स्केल: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1554"/>
+        <location filename="../streaming/session.cpp" line="1597"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 पर Steam होस्ट पर एक डायलॉग (जैसे लाइसेंस अनुबंध) के जवाब का इंतज़ार कर रहा है। होस्ट पर जवाब दें, फिर दोबारा कोशिश करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1558"/>
+        <location filename="../streaming/session.cpp" line="1601"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>%1 पर दूसरे ग्राफ़िक्स कार्ड पर डुअल-GPU VR त्वरण विफल रहा, इसलिए यह सत्र समाप्त हो गया। अगली बार यह गेम एक ही ग्राफ़िक्स कार्ड का उपयोग करेगा।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1562"/>
+        <location filename="../streaming/session.cpp" line="1605"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>यह गेम %1 पर VipleStream VR रनटाइम के साथ ठीक से शुरू नहीं हुआ। होस्ट ने इसे याद रखा है और अगली बार अधिक संगत मोड का उपयोग करेगा। गेम फिर से शुरू करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1609"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>यह गेम ऐसी OpenVR सुविधाओं का उपयोग करता है जिनका समर्थन %1 पर VipleStream VR रनटाइम अभी नहीं करता। विवरण होस्ट के वेब UI के VR टैब पर हैं।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2995"/>
+        <location filename="../streaming/session.cpp" line="3064"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>इस डिवाइस में VR स्ट्रीमिंग के लिए 8-बिट AV1, HEVC या H.264 वीडियो डिकोडर नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3152"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>आपका होस्ट सॉफ़्टवेयर या GPU PyroWave एन्कोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3232"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>आपके क्लाइंट का GPU Vulkan 1.3 के साथ PyroWave डिकोडिंग का समर्थन नहीं करता। HEVC/H.264 पर लौटा जा रहा है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3177"/>
+        <location filename="../streaming/session.cpp" line="3246"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave को अन्य कोडेकों की तुलना में बहुत अधिक बिटरेट की आवश्यकता है और यह तारयुक्त LAN के लिए बनाया गया है। %1 Mbps पर चित्र धुंधला रहेगा: बिटरेट को कम से कम %2 Mbps तक बढ़ाएँ, या वीडियो कोडेक को स्वचालित पर सेट करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3289"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>आपका होस्ट PC और क्लाइंट PC एक जैसे वीडियो कोडेक का समर्थन नहीं करते। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3292"/>
+        <location filename="../streaming/session.cpp" line="3361"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>आपके क्लाइंट का GPU H.264 डिकोडिंग का समर्थन नहीं करता। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3322"/>
+        <location filename="../streaming/session.cpp" line="3391"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>इस PC का GPU HDR स्ट्रीमिंग के लिए PyroWave Main10 डिकोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3340"/>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3409"/>
+        <location filename="../streaming/session.cpp" line="3427"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU समर्थन के बिना HDR को बाध्य करने के आपके चयन के कारण सॉफ़्टवेयर डिकोडिंग का उपयोग हो रहा है। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3352"/>
+        <location filename="../streaming/session.cpp" line="3421"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>इस PC का GPU HDR स्ट्रीमिंग के लिए HEVC Main10 डिकोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3374"/>
+        <location filename="../streaming/session.cpp" line="3443"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>आपका होस्ट PC YUV 4:4:4 स्ट्रीमिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3451"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>आपका होस्ट PC चयनित वीडियो कोडेक के लिए YUV 4:4:4 स्ट्रीमिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3397"/>
+        <location filename="../streaming/session.cpp" line="3466"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU समर्थन के बिना YUV 4:4:4 को बाध्य करने के आपके चयन के कारण सॉफ़्टवेयर डिकोडिंग का उपयोग हो रहा है। इससे स्ट्रीमिंग परफ़ॉर्मेंस ख़राब हो सकती है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3472"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>इस PC का GPU चयनित वीडियो कोडेक के लिए YUV 4:4:4 डिकोडिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3412"/>
+        <location filename="../streaming/session.cpp" line="3481"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K स्ट्रीमिंग के लिए GeForce Experience 3.0 या उच्चतर आवश्यक है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3430"/>
+        <location filename="../streaming/session.cpp" line="3499"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>आपकी चुनी गई सराउंड साउंड सेटिंग वर्तमान ऑडियो डिवाइस द्वारा समर्थित नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3505"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>ऑडियो डिवाइस खोलने में विफल। इस सत्र के दौरान ऑडियो उपलब्ध नहीं रहेगा।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3445"/>
+        <location filename="../streaming/session.cpp" line="3514"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>एक HID डिवाइस प्रतिक्रिया नहीं दे रहा है (%1)। इस सत्र के लिए गेमपैड इनपुट और Steam Controller पासथ्रू बंद हैं। डिवाइस को निकालकर फिर से लगाएँ, फिर स्ट्रीम दोबारा शुरू करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3449"/>
+        <location filename="../streaming/session.cpp" line="3518"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>एक जुड़े हुए गेमपैड की कोई मैपिंग नहीं है और वह उपयोग योग्य नहीं होगा। इसे हल करने के लिए Moonlight सहायता देखें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3467"/>
+        <location filename="../streaming/session.cpp" line="3536"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>आपके होस्ट PC का GPU 4K से अधिक वीडियो रिज़ॉल्यूशन की स्ट्रीमिंग का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3485"/>
+        <location filename="../streaming/session.cpp" line="3554"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>हार्डवेयर डिकोडिंग को बाध्य करने का आपका चयन पूरा नहीं किया जा सकता क्योंकि इस PC के GPU में हार्डवेयर डिकोडिंग समर्थन नहीं है।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3488"/>
+        <location filename="../streaming/session.cpp" line="3557"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>आपका कोडेक चयन और हार्डवेयर डिकोडिंग बाध्य करने की सेटिंग संगत नहीं हैं। इस PC का GPU आपके चुने गए कोडेक को डिकोड करने का समर्थन नहीं करता।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4746"/>
+        <location filename="../streaming/session.cpp" line="5179"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VR सत्र शुरू होने के बाद XR रनटाइम %1, इसलिए स्ट्रीम समाप्त कर दी गई।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>exited</source>
         <translation>बंद हो गया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>stopped responding or was lost</source>
         <translation>अनुत्तरदायी हो गया या खो गया</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4990"/>
+        <location filename="../streaming/session.cpp" line="5423"/>
         <source>Screen size: %1% (largest)</source>
         <translation>स्क्रीन का आकार: %1% (सबसे बड़ा)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4991"/>
+        <location filename="../streaming/session.cpp" line="5424"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>स्क्रीन का आकार: %1% (सबसे छोटा)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4992"/>
+        <location filename="../streaming/session.cpp" line="5425"/>
         <source>Screen size: %1%</source>
         <translation>स्क्रीन का आकार: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5213"/>
+        <location filename="../streaming/session.cpp" line="5646"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>इस हेडसेट पर VR शुरू नहीं हो सका (%1)। सुनिश्चित करें कि SteamVR चल रहा है, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5222"/>
+        <location filename="../streaming/session.cpp" line="5655"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>हेडसेट के VR रनटाइम ने समय पर प्रतिक्रिया नहीं दी। सुनिश्चित करें कि SteamVR चल रहा है, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5507"/>
+        <location filename="../streaming/session.cpp" line="5947"/>
         <source>Failed to launch via relay proxy</source>
         <translation>रिले प्रॉक्सी के माध्यम से लॉन्च करने में विफल</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5882"/>
+        <location filename="../streaming/session.cpp" line="6324"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ने VR सत्र शुरू नहीं किया। सुनिश्चित करें कि होस्ट पर PCVR सक्षम है, फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5894"/>
-        <location filename="../streaming/session.cpp" line="5901"/>
+        <location filename="../streaming/session.cpp" line="6336"/>
+        <location filename="../streaming/session.cpp" line="6343"/>
         <source>Connection to host failed</source>
         <translation>होस्ट से कनेक्शन विफल</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7307"/>
+        <location filename="../streaming/session.cpp" line="6362"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7841"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>डुअल-GPU VR त्वरण चालू है, लेकिन यह डिवाइस एक साथ दो स्ट्रीम डिकोड नहीं कर सकता</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7454"/>
+        <location filename="../streaming/session.cpp" line="7990"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>डुअल-GPU VR त्वरण चालू है, लेकिन होस्ट ने कोई कारण नहीं बताया (होस्ट बहुत पुराना हो सकता है)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7548"/>
+        <location filename="../streaming/session.cpp" line="8084"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Steam के डायलॉग का जवाब देने के बाद VR अपने आप वापस आ जाएगा। रद्द करने के लिए यह स्ट्रीम बंद करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7720"/>
+        <location filename="../streaming/session.cpp" line="8263"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>स्टीयरिंग व्हील: बंद (बायाँ स्टिक स्टीयर करता है)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7721"/>
+        <location filename="../streaming/session.cpp" line="8264"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>स्टीयरिंग व्हील: चालू - दोनों कंट्रोलर को व्हील की तरह घुमाएँ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7722"/>
+        <location filename="../streaming/session.cpp" line="8265"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>स्टीयरिंग व्हील: चालू (Xbox कंट्रोलर मोड में काम करता है)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7742"/>
+        <location filename="../streaming/session.cpp" line="8285"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox कंट्रोलर मोड: चालू (वापस बदलने के लिए दोनों मेन्यू बटन दबाए रखें)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7743"/>
+        <location filename="../streaming/session.cpp" line="8286"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox कंट्रोलर मोड: बंद (लेज़र पॉइंटर)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7997"/>
+        <location filename="../streaming/session.cpp" line="8552"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>वीडियो डिकोडर प्रारंभ नहीं किया जा सका। कृपया अपनी स्ट्रीमिंग सेटिंग्स जाँचें और फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7896"/>
-        <location filename="../streaming/session.cpp" line="7992"/>
+        <location filename="../streaming/session.cpp" line="8449"/>
+        <location filename="../streaming/session.cpp" line="8547"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>हार्डवेयर वीडियो डिकोडर मेमोरी आवंटित नहीं कर सका। इस डिवाइस को पुनः प्रारंभ करें और फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2477"/>
         <source>Waiting for video from the host</source>
         <translation>होस्ट से वीडियो की प्रतीक्षा</translation>
     </message>
@@ -3605,77 +3621,87 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="79"/>
+        <location filename="../gui/UpdateDialog.qml" line="83"/>
         <source>Download and install VipleStream %1?</source>
         <translation>VipleStream %1 डाउनलोड और इंस्टॉल करें?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="82"/>
+        <location filename="../gui/UpdateDialog.qml" line="86"/>
         <source>Working…</source>
         <translation>काम चल रहा है…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="85"/>
+        <location filename="../gui/UpdateDialog.qml" line="89"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 उपलब्ध है।</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="87"/>
+        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Update failed</source>
         <translation>अपडेट विफल</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="99"/>
+        <location filename="../gui/UpdateDialog.qml" line="106"/>
         <source>Loading release notes…</source>
         <translation>रिलीज़ नोट्स लोड हो रहे हैं…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="100"/>
+        <location filename="../gui/UpdateDialog.qml" line="107"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>रिलीज़ नोट्स लोड नहीं हो सके।</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="137"/>
+        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="146"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>अपडेट लागू होने के बाद VipleStream बंद होकर अपने-आप फिर से शुरू होगा। Windows पर, Program Files में इंस्टॉल होने पर UAC पुष्टि माँग सकता है।</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="173"/>
+        <location filename="../gui/UpdateDialog.qml" line="182"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="175"/>
+        <location filename="../gui/UpdateDialog.qml" line="184"/>
         <source>Connecting…</source>
         <translation>कनेक्ट हो रहा है…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="198"/>
+        <location filename="../gui/UpdateDialog.qml" line="207"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>मैन्युअल रूप से डाउनलोड करने के लिए &apos;रिलीज़ पेज खोलें&apos; पर क्लिक करें।</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="218"/>
+        <location filename="../gui/UpdateDialog.qml" line="227"/>
         <source>Yes</source>
         <translation>हाँ</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="233"/>
+        <location filename="../gui/UpdateDialog.qml" line="242"/>
         <source>No</source>
         <translation>नहीं</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="245"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>Cancel</source>
         <translation>रद्द करें</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="258"/>
+        <location filename="../gui/UpdateDialog.qml" line="267"/>
         <source>Open release page</source>
         <translation>रिलीज़ पेज खोलें</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="296"/>
+        <location filename="../gui/UpdateDialog.qml" line="305"/>
         <source>Close</source>
         <translation>बंद करें</translation>
     </message>
@@ -3683,165 +3709,176 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="82"/>
+        <location filename="../backend/updater.cpp" line="139"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>Steam Frame पर, VipleStream बंद रहने के दौरान पृष्ठभूमि में खुद को अपडेट करता है (जब इंस्टॉलर स्क्रिप्ट से इंस्टॉल किया गया हो)। तुरंत अपडेट करने के लिए, VipleStream बंद करें और रिलीज़ पेज से नई इंस्टॉलर स्क्रिप्ट चलाएँ।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="86"/>
+        <location filename="../backend/updater.cpp" line="143"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>VipleStream की यह कॉपी Flatpak के रूप में इंस्टॉल है। रिलीज़ पेज से नया .flatpak डाउनलोड करें और उसे &quot;flatpak install --bundle &lt;file&gt;&quot; से इंस्टॉल करें। अगर आपने इसे किसी Flatpak रिपॉज़िटरी से इंस्टॉल किया है, तो इसके बजाय &quot;flatpak update&quot; चलाएँ।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="92"/>
+        <location filename="../backend/updater.cpp" line="149"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream किसी AppImage से नहीं चल रहा है, इसलिए यह स्वयं को बदल नहीं सकता। रिलीज़ पेज से नया संस्करण डाउनलोड करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="95"/>
+        <location filename="../backend/updater.cpp" line="152"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>Linux arm64 के लिए स्वचालित इंस्टॉल अभी उपलब्ध नहीं है। रिलीज़ पेज से नया संस्करण डाउनलोड करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="99"/>
+        <location filename="../backend/updater.cpp" line="156"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>इस प्लेटफ़ॉर्म (%1) पर स्वचालित इंस्टॉल उपलब्ध नहीं है। रिलीज़ पेज से नया संस्करण डाउनलोड करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="198"/>
+        <location filename="../backend/updater.cpp" line="255"/>
         <source>Querying release assets…</source>
         <translation>रिलीज़ फ़ाइलों की जानकारी ली जा रही है…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="363"/>
-        <location filename="../backend/updater.cpp" line="584"/>
+        <location filename="../backend/updater.cpp" line="420"/>
+        <location filename="../backend/updater.cpp" line="648"/>
         <source>Update cancelled.</source>
         <translation>अपडेट रद्द किया गया।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="372"/>
+        <location filename="../backend/updater.cpp" line="425"/>
+        <location filename="../backend/updater.cpp" line="429"/>
         <source>Failed to query release info: %1</source>
         <translation>रिलीज़ जानकारी प्राप्त करने में विफल: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="378"/>
-        <location filename="../backend/updater.cpp" line="384"/>
+        <location filename="../backend/updater.cpp" line="435"/>
+        <location filename="../backend/updater.cpp" line="441"/>
         <source>Release JSON malformed: %1</source>
         <translation>रिलीज़ JSON ख़राब है: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="409"/>
+        <location filename="../backend/updater.cpp" line="466"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>GitHub की रिलीज़ जानकारी में कोई टैग नहीं है।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="469"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>नवीनतम रिलीज़ टैग &quot;%1&quot; संस्करण संख्या नहीं है।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="417"/>
+        <location filename="../backend/updater.cpp" line="474"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>GitHub की रिलीज़ जानकारी अभी अद्यतन नहीं है: यह अब भी %1 बता रही है, जो इस संस्करण (%2) से नया नहीं है। कृपया कुछ मिनट बाद फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="422"/>
+        <location filename="../backend/updater.cpp" line="479"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>रिलीज़ %1 में अभी कोई फ़ाइल संलग्न नहीं है। कृपया कुछ मिनट बाद फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="486"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>रिलीज़ %1 में इस प्लेटफ़ॉर्म (%2) के लिए कोई इंस्टॉल करने योग्य पैकेज नहीं है।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="439"/>
+        <location filename="../backend/updater.cpp" line="496"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1, %2 के रूप में उपलब्ध है, लेकिन इसे मैन्युअल रूप से इंस्टॉल करना होगा। %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="495"/>
-        <location filename="../backend/updater.cpp" line="504"/>
+        <location filename="../backend/updater.cpp" line="559"/>
+        <location filename="../backend/updater.cpp" line="568"/>
         <source>Cannot open download file: %1</source>
         <translation>डाउनलोड फ़ाइल नहीं खोली जा सकी: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="508"/>
+        <location filename="../backend/updater.cpp" line="572"/>
         <source>Downloading %1…</source>
         <translation>%1 डाउनलोड हो रहा है…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="477"/>
-        <location filename="../backend/updater.cpp" line="482"/>
-        <location filename="../backend/updater.cpp" line="604"/>
-        <location filename="../backend/updater.cpp" line="612"/>
-        <location filename="../backend/updater.cpp" line="624"/>
+        <location filename="../backend/updater.cpp" line="534"/>
+        <location filename="../backend/updater.cpp" line="539"/>
+        <location filename="../backend/updater.cpp" line="668"/>
+        <location filename="../backend/updater.cpp" line="676"/>
+        <location filename="../backend/updater.cpp" line="688"/>
         <source>Download failed: %1</source>
         <translation>डाउनलोड विफल: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="593"/>
+        <location filename="../backend/updater.cpp" line="657"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>डाउनलोड किया गया अपडेट सहेजा नहीं जा सका। हो सकता है डिस्क भरी हो।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="635"/>
+        <location filename="../backend/updater.cpp" line="699"/>
         <source>Preparing installer…</source>
         <translation>इंस्टॉलर तैयार किया जा रहा है…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="641"/>
+        <location filename="../backend/updater.cpp" line="707"/>
+        <source>Opening the Android installer…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="710"/>
         <source>Restarting to apply update…</source>
         <translation>अपडेट लागू करने के लिए रीस्टार्ट हो रहा है…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="703"/>
+        <location filename="../backend/updater.cpp" line="760"/>
+        <location filename="../backend/updater.cpp" line="770"/>
+        <source>Failed to open the Android installer.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="794"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>अपडेट इंस्टॉल नहीं हुआ क्योंकि VipleStream समय पर बंद नहीं हुआ। कृपया VipleStream बंद करें और फिर से अपडेट करने का प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="731"/>
+        <location filename="../backend/updater.cpp" line="822"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>यह इंस्टॉल अभी खुद को अपडेट नहीं कर सकता। रिलीज़ पेज से नया .deb एक बार इंस्टॉल करें, फिर दोबारा कोशिश करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="736"/>
+        <location filename="../backend/updater.cpp" line="827"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec इंस्टॉल नहीं है, इसलिए अपडेट स्वचालित रूप से लागू नहीं किया जा सकता।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="811"/>
-        <location filename="../backend/updater.cpp" line="819"/>
-        <location filename="../backend/updater.cpp" line="884"/>
-        <location filename="../backend/updater.cpp" line="893"/>
+        <location filename="../backend/updater.cpp" line="902"/>
+        <location filename="../backend/updater.cpp" line="910"/>
+        <location filename="../backend/updater.cpp" line="975"/>
+        <location filename="../backend/updater.cpp" line="984"/>
         <source>Cannot write helper script: %1</source>
         <translation>helper स्क्रिप्ट नहीं लिखी जा सकी: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="707"/>
-        <location filename="../backend/updater.cpp" line="715"/>
+        <location filename="../backend/updater.cpp" line="798"/>
+        <location filename="../backend/updater.cpp" line="806"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>अपडेटर लॉन्च करने में विफल (UAC अस्वीकृत या PowerShell मौजूद नहीं)।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="841"/>
+        <location filename="../backend/updater.cpp" line="932"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>AppImage से नहीं चल रहा — APPIMAGE env सेट नहीं है। कृपया मैन्युअल रूप से फिर से इंस्टॉल करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="851"/>
+        <location filename="../backend/updater.cpp" line="942"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>AppImage डायरेक्टरी में लिखा नहीं जा सकता: %1। VipleStream को ऐसी जगह ले जाएँ जहाँ उपयोगकर्ता लिख सके (उदा. ~/Applications/) और फिर से प्रयास करें।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="830"/>
-        <location filename="../backend/updater.cpp" line="905"/>
+        <location filename="../backend/updater.cpp" line="921"/>
+        <location filename="../backend/updater.cpp" line="996"/>
         <source>Failed to launch updater helper script.</source>
         <translation>अपडेटर helper स्क्रिप्ट लॉन्च करने में विफल।</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="911"/>
+        <location filename="../backend/updater.cpp" line="1002"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>इस प्लेटफ़ॉर्म पर स्वचालित अपडेट समर्थित नहीं है।</translation>
     </message>
@@ -3902,349 +3939,359 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>वीडियो</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="208"/>
+        <location filename="../gui/VideoView.qml" line="211"/>
         <source>Selected to move: %1</source>
         <translation>स्थानांतरित करने के लिए चुना गया: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="210"/>
+        <location filename="../gui/VideoView.qml" line="213"/>
         <source>Copied: %1</source>
         <translation>प्रतिलिपि बनाई गई: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="325"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>This folder is read-only.</source>
         <translation>यह फ़ोल्डर केवल पढ़ने के लिए है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="326"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>That item was not found.</source>
         <translation>वह आइटम नहीं मिला।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="327"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>That name cannot be used.</source>
         <translation>उस नाम का उपयोग नहीं किया जा सकता।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="328"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>That file operation is not valid.</source>
         <translation>वह फ़ाइल कार्रवाई मान्य नहीं है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="329"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>An item with that name already exists.</source>
         <translation>उस नाम का आइटम पहले से मौजूद है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>फ़ोल्डर को स्वयं के अंदर कॉपी या स्थानांतरित नहीं किया जा सकता।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>A file operation is already in progress.</source>
         <translation>एक फ़ाइल कार्रवाई पहले से चल रही है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>Not enough free space.</source>
         <translation>पर्याप्त खाली स्थान नहीं है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>Cancelled.</source>
         <translation>रद्द किया गया।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
-        <location filename="../gui/VideoView.qml" line="337"/>
         <location filename="../gui/VideoView.qml" line="339"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
+        <location filename="../gui/VideoView.qml" line="342"/>
         <source>The file operation failed.</source>
         <translation>फ़ाइल कार्रवाई विफल हुई।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="348"/>
+        <location filename="../gui/VideoView.qml" line="351"/>
         <source>Could not start the video player.</source>
         <translation>वीडियो प्लेयर शुरू नहीं हो सका।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="626"/>
         <source>Nothing found.</source>
         <translation>कुछ नहीं मिला।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Drive</source>
         <translation>ड्राइव</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Shared folder</source>
         <translation>साझा फ़ोल्डर</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="647"/>
+        <location filename="../gui/VideoView.qml" line="656"/>
         <source>This folder has no videos.</source>
         <translation>इस फ़ोल्डर में कोई वीडियो नहीं है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>Helper: %1</source>
         <translation>हेल्पर: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>not installed</source>
         <translation>इंस्टॉल नहीं है</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="680"/>
+        <location filename="../gui/VideoView.qml" line="689"/>
         <source>This headset</source>
         <translation>यह हेडसेट</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="681"/>
+        <location filename="../gui/VideoView.qml" line="690"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="683"/>
+        <location filename="../gui/VideoView.qml" line="698"/>
         <source>Link</source>
         <translation>लिंक</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="720"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <source>VipleStream needs permission to read videos in Movies and Download.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="746"/>
+        <source>Allow access to videos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="769"/>
         <source>Up</source>
         <translation>ऊपर</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="736"/>
+        <location filename="../gui/VideoView.qml" line="785"/>
         <source>Choose a folder</source>
         <translation>फ़ोल्डर चुनें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="743"/>
-        <location filename="../gui/VideoView.qml" line="945"/>
-        <location filename="../gui/VideoView.qml" line="1409"/>
+        <location filename="../gui/VideoView.qml" line="792"/>
+        <location filename="../gui/VideoView.qml" line="994"/>
+        <location filename="../gui/VideoView.qml" line="1458"/>
         <source>New folder</source>
         <translation>नया फ़ोल्डर</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="753"/>
-        <location filename="../gui/VideoView.qml" line="955"/>
+        <location filename="../gui/VideoView.qml" line="802"/>
+        <location filename="../gui/VideoView.qml" line="1004"/>
         <source>Paste</source>
         <translation>चिपकाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="769"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="818"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
         <source>Clear</source>
         <translation>साफ़ करें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="911"/>
         <source>No videos here.</source>
         <translation>यहाँ कोई वीडियो नहीं है।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="877"/>
+        <location filename="../gui/VideoView.qml" line="926"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>साझा वीडियो फ़ोल्डर ब्राउज़ करने के लिए कोई PC चुनें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Online</source>
         <translation>ऑनलाइन</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Offline</source>
         <translation>ऑफ़लाइन</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="913"/>
+        <location filename="../gui/VideoView.qml" line="962"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>कोई पेयर किया हुआ PC नहीं। पहले डेस्कटॉप या VR मोड में कोई PC पेयर करें।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="929"/>
+        <location filename="../gui/VideoView.qml" line="978"/>
         <source>All PCs</source>
         <translation>सभी PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="934"/>
+        <location filename="../gui/VideoView.qml" line="983"/>
         <source>Up one level</source>
         <translation>एक स्तर ऊपर</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="939"/>
+        <location filename="../gui/VideoView.qml" line="988"/>
         <source>Refresh</source>
         <translation>रीफ़्रेश करें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
         <source>DISK</source>
         <translation>ड्राइव</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1309"/>
+        <location filename="../gui/VideoView.qml" line="1358"/>
         <source>Cancel</source>
         <translation>रद्द करें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° फ़िशआई 3D (साथ-साथ)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 2D</source>
         <translation>180° फ़िशआई 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1329"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>Detect from the picture</source>
         <translation>तस्वीर से पहचानें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>List view</source>
         <translation>सूची दृश्य</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>Grid view</source>
         <translation>ग्रिड दृश्य</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1362"/>
+        <location filename="../gui/VideoView.qml" line="1411"/>
         <source>Copy</source>
         <translation>प्रतिलिपि बनाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1420"/>
         <source>Move</source>
         <translation>स्थानांतरित करें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380"/>
+        <location filename="../gui/VideoView.qml" line="1429"/>
         <source>Delete</source>
         <translation>हटाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1395"/>
+        <location filename="../gui/VideoView.qml" line="1444"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>&quot;%1&quot; को स्थायी रूप से हटाएँ?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1397"/>
+        <location filename="../gui/VideoView.qml" line="1446"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>यह फ़ोल्डर और उसके अंदर की सभी वस्तुएँ, वीडियो न होने वाली फ़ाइलें भी, स्थायी रूप से हटा दी जाएँगी।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1419"/>
+        <location filename="../gui/VideoView.qml" line="1468"/>
         <source>Folder name</source>
         <translation>फ़ोल्डर का नाम</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="815"/>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
-        <location filename="../gui/VideoView.qml" line="1203"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
+        <location filename="../gui/VideoView.qml" line="1252"/>
         <source>VID</source>
         <translation>वीडियो</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1159"/>
+        <location filename="../gui/VideoView.qml" line="1208"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>YouTube पर खोजें (&quot;360 video&quot; या &quot;VR180&quot; आज़माएँ)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1165"/>
+        <location filename="../gui/VideoView.qml" line="1214"/>
         <source>Search</source>
         <translation>खोजें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1218"/>
         <source>Searching…</source>
         <translation>खोजा जा रहा है…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1230"/>
+        <location filename="../gui/VideoView.qml" line="1279"/>
         <source>Update</source>
         <translation>अपडेट करें</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1282"/>
         <source>Updating the YouTube helper…</source>
         <translation>YouTube हेल्पर अपडेट हो रहा है…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1245"/>
+        <location filename="../gui/VideoView.qml" line="1294"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>लिंक पेस्ट करें: कोई वीडियो पेज (YouTube और कई अन्य साइटें) या वीडियो फ़ाइल या स्ट्रीम (MP4, MKV, WebM, HLS .m3u8)।</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1259"/>
+        <location filename="../gui/VideoView.qml" line="1308"/>
         <source>Play</source>
         <translation>चलाएँ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1318"/>
+        <location filename="../gui/VideoView.qml" line="1367"/>
         <source>Picture format</source>
         <translation>चित्र फ़ॉर्मेट</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Auto</source>
         <translation>स्वचालित</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D side-by-side</source>
         <translation>3D साइड-बाय-साइड</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D top-bottom</source>
         <translation>3D टॉप-बॉटम</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (साइड-बाय-साइड)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (टॉप-बॉटम)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (साइड-बाय-साइड)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° क्यूबमैप (YouTube EAC)</translation>
     </message>
@@ -4252,12 +4299,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="530"/>
+        <location filename="../backend/vrlauncher.cpp" line="570"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VipleStream को इस तरह शुरू करने पर VR और वीडियो मोड उपलब्ध नहीं हैं (Flatpak PID सैंडबॉक्स)। इसे अपनी Steam लाइब्रेरी में मौजूद VipleStream शॉर्टकट से शुरू करें, जिसे Steam Frame इंस्टॉलर (install-steamframe.sh) जोड़ता है।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="536"/>
+        <location filename="../backend/vrlauncher.cpp" line="576"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>इस प्लेटफ़ॉर्म पर VR मोड समर्थित नहीं है।</translation>
     </message>
@@ -4267,22 +4314,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>VR स्ट्रीम शुरू नहीं हो सकी।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="880"/>
+        <location filename="../backend/vrlauncher.cpp" line="975"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>वीडियो प्लेयर अचानक रुक गया।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="883"/>
+        <location filename="../backend/vrlauncher.cpp" line="978"/>
         <source>Could not start VR for the video player.</source>
         <translation>वीडियो प्लेयर के लिए VR शुरू नहीं हो सका।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="886"/>
+        <location filename="../backend/vrlauncher.cpp" line="981"/>
         <source>Could not play this video.</source>
         <translation>यह वीडियो नहीं चलाया जा सका।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="889"/>
+        <location filename="../backend/vrlauncher.cpp" line="984"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>वीडियो प्लेयर एक त्रुटि के साथ समाप्त हुआ (कोड %1)।</translation>
     </message>
@@ -4881,6 +4928,19 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
         <translation>शॉर्टकट: कीबोर्ड</translation>
+    </message>
+</context>
+<context>
+    <name>XrShell</name>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <source>Could not start the stream.</source>
+        <translation type="unfinished">स्ट्रीम शुरू नहीं हो सकी।</translation>
+    </message>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <source>Another app (&apos;%1&apos;) is running on the host.</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>

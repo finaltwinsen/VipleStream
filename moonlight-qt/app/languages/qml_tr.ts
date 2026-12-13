@@ -14,18 +14,18 @@
         <translation>VipleStream için güncelleme mevcut: Sürüm %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="492"/>
+        <location filename="../gui/AppContent.qml" line="493"/>
         <source>Help</source>
         <translation>Yardım</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="535"/>
+        <location filename="../gui/AppContent.qml" line="536"/>
         <source>Gamepad Mapper</source>
         <translation>Oyun Kumandası Eşleştirici</translation>
     </message>
     <message>
         <location filename="../gui/AppContent.qml" line="266"/>
-        <location filename="../gui/AppContent.qml" line="566"/>
+        <location filename="../gui/AppContent.qml" line="567"/>
         <source>Settings</source>
         <translation>Ayarlar</translation>
     </message>
@@ -60,420 +60,420 @@
         <translation>Video</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="519"/>
+        <location filename="../gui/AppContent.qml" line="520"/>
         <source>Report a problem</source>
         <translation>Sorun bildir</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="573"/>
+        <location filename="../gui/AppContent.qml" line="574"/>
         <source>No functioning hardware accelerated video decoder was detected by VipleStream. Your streaming performance may be severely degraded in this configuration.</source>
         <translation>VipleStream çalışan bir donanım hızlandırmalı video kod çözücü algılamadı. Bu yapılandırmada yayın performansınız ciddi şekilde düşebilir.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="575"/>
+        <location filename="../gui/AppContent.qml" line="576"/>
         <source>Click the Help button for more information on solving this problem.</source>
         <translation>Bu sorunu çözme hakkında daha fazla bilgi için Yardım düğmesine tıklayın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="581"/>
+        <location filename="../gui/AppContent.qml" line="582"/>
         <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
         <translation>Donanım hızlandırma XWayland üzerinde çalışmıyor. XWayland&apos;da devam etmek düşük akış performansına neden olabilir. QT_QPA_PLATFORM=wayland ile çalıştırmayı deneyin veya X11&apos;e geçin.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="583"/>
+        <location filename="../gui/AppContent.qml" line="584"/>
         <source>Click the Help button for more information.</source>
         <translation>Daha fazla bilgi için Yardım düğmesine tıklayın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="590"/>
+        <location filename="../gui/AppContent.qml" line="591"/>
         <source>This version of VipleStream isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of VipleStream for the best streaming performance.</source>
         <translation>VipleStream&apos;in bu sürümü bilgisayarınız için optimize edilmemiş. En iyi yayın performansı için lütfen VipleStream&apos;in &apos;%1&apos; sürümünü indirin.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="608"/>
+        <location filename="../gui/AppContent.qml" line="609"/>
         <source>VipleStream detected gamepads without a mapping:</source>
         <translation>VipleStream eşlemesi olmayan oyun kumandaları algıladı:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="610"/>
+        <location filename="../gui/AppContent.qml" line="611"/>
         <source>Click the Help button for information on how to map your gamepads.</source>
         <translation>Oyun kumandalarınızı nasıl eşleyeceğiniz hakkında bilgi için Yardım düğmesine tıklayın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="620"/>
+        <location filename="../gui/AppContent.qml" line="621"/>
         <source>VipleStream found a HID device that is not responding:</source>
         <translation>VipleStream yanıt vermeyen bir HID cihazı buldu:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="621"/>
+        <location filename="../gui/AppContent.qml" line="622"/>
         <source>Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.</source>
         <translation>Cihaz yeniden yanıt verene kadar oyun kumandası algılama ve Steam Controller aktarımı devre dışıdır. Cihazı çıkarıp yeniden takın; VipleStream hâlâ görmüyorsa VipleStream&apos;i yeniden başlatın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="628"/>
+        <location filename="../gui/AppContent.qml" line="629"/>
         <source>Are you sure you want to quit?</source>
         <translation>Çıkmak istediğine emin misin?</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="672"/>
+        <location filename="../gui/AppContent.qml" line="673"/>
         <source>VR controllers - flat-screen and VR streams</source>
         <translation>VR kumandaları - normal ekran ve VR yayınları</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
         <source>A + X + trigger + grip</source>
         <translation>A + X + tetik + kavrama</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
-        <location filename="../gui/AppContent.qml" line="693"/>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>End the stream</source>
         <translation>Yayını bitir</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Both menu buttons, 2 seconds</source>
         <translation>Her iki menü düğmesi, 2 saniye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Switch Xbox controller mode</source>
         <translation>Xbox kumanda modunu değiştir</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Both thumbsticks pressed, 1.5 seconds</source>
         <translation>Her iki analog çubuk basılı, 1,5 saniye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Direksiyon modunu değiştir (Xbox kumanda modunda)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="676"/>
+        <location filename="../gui/AppContent.qml" line="677"/>
         <source>VR controllers - flat-screen stream only</source>
         <translation>VR kumandaları - yalnızca normal ekran yayını</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Trigger / grip</source>
         <translation>Tetik / kavrama</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Left click / right click</source>
         <translation>Sol tık / sağ tık</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Thumbstick up / down</source>
         <translation>Analog çubuk yukarı / aşağı</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Scroll</source>
         <translation>Kaydır</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
         <source>Left menu button</source>
         <translation>Sol menü düğmesi</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Open or close the virtual keyboard</source>
         <translation>Sanal klavyeyi aç veya kapat</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Left menu button, 1 second</source>
         <translation>Sol menü düğmesi, 1 saniye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Bring the screen back in front of you</source>
         <translation>Ekranı tekrar önünüze getir</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="681"/>
+        <location filename="../gui/AppContent.qml" line="682"/>
         <source>VR controllers - VR stream only</source>
         <translation>VR kumandaları - yalnızca VR yayını</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Menu + trigger on one hand, 1 second</source>
         <translation>Tek elde menü + tetik, 1 saniye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Open the SteamVR dashboard on the PC</source>
         <translation>Bilgisayarda SteamVR panosunu aç</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Menu + grip on one hand, 1 second</source>
         <translation>Tek elde menü + kavrama, 1 saniye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Trigger on the white bar under the keyboard</source>
         <translation>Klavyenin altındaki beyaz çubuğa tetik</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Drag the virtual keyboard</source>
         <translation>Sanal klavyeyi sürükle</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="685"/>
+        <location filename="../gui/AppContent.qml" line="686"/>
         <source>Xbox controller mode</source>
         <translation>Xbox kumanda modu</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>Right A / B / X / Y</source>
         <translation>Sağ A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>A / B / X / Y</source>
         <translation>A / B / X / Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>Left D-pad buttons</source>
         <translation>Sol yön tuşları</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>D-pad</source>
         <translation>Yön tuşları</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Thumbsticks, triggers, shoulder buttons</source>
         <translation>Analog çubuklar, tetikler, omuz düğmeleri</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Sticks, LT / RT, LB / RB</source>
         <translation>Çubuklar, LT / RT, LB / RB</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Right menu / left menu</source>
         <translation>Sağ menü / sol menü</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Start / Back</source>
         <translation>Start / Back</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="692"/>
+        <location filename="../gui/AppContent.qml" line="693"/>
         <source>Keyboard</source>
         <translation>Klavye</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="693"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>Ctrl+Alt+Shift+E</source>
         <translation>Ctrl+Alt+Shift+E</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>End the stream and close VipleStream</source>
         <translation>Yayını bitir ve VipleStream&apos;i kapat</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Show or hide the performance overlay</source>
         <translation>Performans katmanını göster veya gizle</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Switch between windowed and full-screen</source>
         <translation>Pencere ve tam ekran arasında geçiş yap</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Release or capture the mouse and keyboard</source>
         <translation>Fareyi ve klavyeyi serbest bırak veya yakala</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Switch the mouse between game mode and remote desktop mode</source>
         <translation>Fareyi oyun modu ile uzak masaüstü modu arasında değiştir</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Ctrl+Alt+Shift+C</source>
         <translation>Ctrl+Alt+Shift+C</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Show or hide the local mouse cursor</source>
         <translation>Yerel fare imlecini göster veya gizle</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Type the clipboard text on the host</source>
         <translation>Pano metnini ana bilgisayarda yaz</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Ctrl+Alt+Shift+D</source>
         <translation>Ctrl+Alt+Shift+D</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Minimize the stream window</source>
         <translation>Yayın penceresini simge durumuna küçült</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="702"/>
+        <location filename="../gui/AppContent.qml" line="703"/>
         <source>Gamepad</source>
         <translation>Oyun kumandası</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Hold Start</source>
         <translation>Start&apos;ı basılı tut</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Use the gamepad as a mouse</source>
         <translation>Oyun kumandasını fare olarak kullan</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="712"/>
+        <location filename="../gui/AppContent.qml" line="713"/>
         <source>Shortcuts while streaming</source>
         <translation>Yayın sırasındaki kısayollar</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="727"/>
+        <location filename="../gui/AppContent.qml" line="728"/>
         <source>Enter the IP address of your host PC:</source>
         <translation>Ana bilgisayarınızın IP adresini girin:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="772"/>
+        <location filename="../gui/AppContent.qml" line="773"/>
         <source>Help improve VipleStream</source>
         <translation>VipleStream&apos;i geliştirmeye yardımcı olun</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="788"/>
+        <location filename="../gui/AppContent.qml" line="789"/>
         <source>When a stream ends, or this program exits unexpectedly, anonymous logs are sent automatically. The content is the program&apos;s runtime log, the version, and the operating system. IP addresses, computer names, and the user name are hidden first. It does not include an account or personal data. Logs are stored in the developer&apos;s Google Drive. You can change this anytime on the Settings page.</source>
         <translation>Bir yayın sona erdiğinde veya bu program beklenmedik şekilde kapandığında anonim günlükler otomatik olarak gönderilir. İçerik; programın çalışma günlüğü, sürüm ve işletim sistemidir. IP adresleri, bilgisayar adları ve kullanıcı adı önceden gizlenir. Hesap veya kişisel veri içermez. Günlükler geliştiricinin Google Drive&apos;ında saklanır. Bunu istediğiniz zaman Ayarlar sayfasından değiştirebilirsiniz.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="796"/>
+        <location filename="../gui/AppContent.qml" line="797"/>
         <source>Don&apos;t allow</source>
         <translation>İzin verme</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="806"/>
+        <location filename="../gui/AppContent.qml" line="807"/>
         <source>Allow</source>
         <translation>İzin ver</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="872"/>
+        <location filename="../gui/AppContent.qml" line="873"/>
         <source>Starting %1...</source>
         <translation>%1 başlatılıyor...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="873"/>
+        <location filename="../gui/AppContent.qml" line="874"/>
         <source>Starting the stream...</source>
         <translation>Yayın başlatılıyor...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="881"/>
+        <location filename="../gui/AppContent.qml" line="882"/>
         <source>The headset switches to the stream when it is ready. This can take a few seconds.</source>
         <translation>Yayın hazır olduğunda başlık yayına geçer. Bu birkaç saniye sürebilir.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>Tip:</source>
         <translation>Tavsiye:</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>To end the stream, hold A+X+trigger+grip on the VR controller</source>
         <translation>Yayını bitirmek için VR kumandasında A+X+tetik+kavrama tuşlarını basılı tutun</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="921"/>
+        <location filename="../gui/AppContent.qml" line="922"/>
         <source>Steam on the host is waiting for you: %1 (%2)</source>
         <translation>Ana bilgisayardaki Steam sizi bekliyor: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="931"/>
+        <location filename="../gui/AppContent.qml" line="932"/>
         <source>Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.</source>
         <translation>Steam hâlâ bekliyor. Lazer işaretçiyle yanıtlamak için ana bilgisayar masaüstünü yeniden açın veya iptal edin.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="932"/>
+        <location filename="../gui/AppContent.qml" line="933"/>
         <source>Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.</source>
         <translation>Lazer işaretçiyle yanıtlayabilmeniz için ana bilgisayar masaüstü %1 sn içinde açılacak. İşiniz bitince otomatik olarak VR&apos;a dönülür.</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open the host desktop</source>
         <translation>Ana bilgisayar masaüstünü aç</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open now</source>
         <translation>Şimdi aç</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="944"/>
+        <location filename="../gui/AppContent.qml" line="945"/>
         <source>Cancel</source>
         <translation>İptal</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1000"/>
+        <location filename="../gui/AppContent.qml" line="1001"/>
         <source>Opening the video...</source>
         <translation>Video açılıyor...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1008"/>
+        <location filename="../gui/AppContent.qml" line="1009"/>
         <source>Press B to cancel.</source>
         <translation>İptal etmek için B&apos;ye basın.</translation>
     </message>
@@ -530,7 +530,7 @@
     <message>
         <location filename="../gui/AppView.qml" line="352"/>
         <location filename="../gui/AppView.qml" line="688"/>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>LIBRARY</source>
         <translation>KİTAPLIK</translation>
     </message>
@@ -582,124 +582,131 @@
     <message>
         <location filename="../gui/AppView.qml" line="582"/>
         <location filename="../gui/AppView.qml" line="700"/>
-        <location filename="../gui/AppView.qml" line="768"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>Video</source>
         <translation>Video</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="622"/>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Resume Game</source>
         <translation>Oyuna devam et</translation>
     </message>
     <message>
         <location filename="../gui/AppView.qml" line="651"/>
-        <location filename="../gui/AppView.qml" line="1052"/>
+        <location filename="../gui/AppView.qml" line="1064"/>
         <source>Quit Game</source>
         <translation>Oyundan çık</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="731"/>
+        <location filename="../gui/AppView.qml" line="733"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="796"/>
+        <location filename="../gui/AppView.qml" line="798"/>
         <source>PLAYING</source>
         <translation>OYNANIYOR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1048"/>
+        <location filename="../gui/AppView.qml" line="835"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="1060"/>
         <source>Launch Game</source>
         <translation>Oyunu başlat</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1059"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Direct Launch</source>
         <translation>Direkt çalıştır</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1063"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Ana bilgisayar seçildiğinde, uygulama seçim kılavuzunu atlayarak bu uygulamayı hemen başlatın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1071"/>
+        <location filename="../gui/AppView.qml" line="1083"/>
         <source>Hide Game</source>
         <translation>Oyunu gizle</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Bu oyunu uygulama kılavuzundan gizleyin. Gizli oyunlara erişmek için sunucuya sağ tıklayın ve %1&apos;i seçin.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1087"/>
         <source>View All Apps</source>
         <translation>Tüm uygulamaları görüntüle</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1091"/>
+        <location filename="../gui/AppView.qml" line="1103"/>
         <source>EMPTY</source>
         <translation>BOŞ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1101"/>
+        <location filename="../gui/AppView.qml" line="1113"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Bu bilgisayarda hiç uygulama yok gibi görünüyor ya da bazı uygulamalar gizlenmiş</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1119"/>
+        <location filename="../gui/AppView.qml" line="1131"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>%1 den çıkmak istediğinize emin misiniz? Tüm kaydedilmemiş ilerlemeniz silinecektir.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1159"/>
+        <location filename="../gui/AppView.qml" line="1171"/>
         <source>How do you want to play?</source>
         <translation>Nasıl oynamak istersiniz?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1219"/>
+        <location filename="../gui/AppView.qml" line="1231"/>
         <source>Play in VR</source>
         <translation>VR&apos;da oynat</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1230"/>
+        <location filename="../gui/AppView.qml" line="1242"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Bu oyunu başlığa bir VR uygulaması olarak aktarın</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1240"/>
+        <location filename="../gui/AppView.qml" line="1252"/>
         <source>Play on virtual screen</source>
         <translation>Sanal ekranda oyna</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1251"/>
+        <location filename="../gui/AppView.qml" line="1263"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Oyunu başlığın sanal ekranında gösterin</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1266"/>
+        <location filename="../gui/AppView.qml" line="1278"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 şu anda bu ana bilgisayarı kullanıyor. Oturumu devralmak istiyor musunuz? Onun oturumunun bağlantısı kesilecek.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1332"/>
+        <location filename="../gui/AppView.qml" line="1344"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM HESABI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1357"/>
+        <location filename="../gui/AppView.qml" line="1369"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Bu Steam hesabının ana bilgisayarda kayıtlı parolası yok. Bu hesaba geçmeden önce ana bilgisayarda bir kez oturum açın.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1496"/>
+        <location filename="../gui/AppView.qml" line="1508"/>
         <source>Switching Steam account…</source>
         <translation>Steam hesabı değiştiriliyor…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1521"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -917,77 +924,77 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Dosya aktarımı: iptal edilecek bir şey yok</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
         <source>File transfer cancelled</source>
         <translation>Dosya aktarımı iptal edildi</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Dosya alınıyor: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Dosya alınıyor: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
         <source>Received: %1 → Downloads</source>
         <translation>Alındı: %1 → İndirilenler</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>Ana bilgisayara göndermek için bu cihazdan bir dosya seçin…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Ana bilgisayara göndermek için dosya seçin</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>VR&apos;da göndermek için dosya seçme kullanılamıyor</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>Bu cihazda kullanılabilir dosya seçici yok (zenity veya kdialog yükleyin)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
         <source>File picker failed (%1)</source>
         <translation>Dosya seçici başarısız oldu (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
         <source>Sending: %1 (0%)</source>
         <translation>Gönderiliyor: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Gönderiliyor: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
         <source>Sent: %1</source>
         <translation>Gönderildi: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Gönderme başarısız: %1 (%2)</translation>
     </message>
@@ -1016,37 +1023,39 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="88"/>
+        <location filename="../backend/medialibrary.cpp" line="109"/>
+        <location filename="../backend/medialibrary.cpp" line="128"/>
         <source>Videos</source>
         <translation>Videolar</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="89"/>
+        <location filename="../backend/medialibrary.cpp" line="115"/>
+        <location filename="../backend/medialibrary.cpp" line="129"/>
         <source>Downloads</source>
         <translation>İndirilenler</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="102"/>
+        <location filename="../backend/medialibrary.cpp" line="142"/>
         <source>Home</source>
         <translation>Ana klasör</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="256"/>
+        <location filename="../backend/medialibrary.cpp" line="376"/>
         <source>The PC is not online.</source>
         <translation>Bilgisayar çevrimiçi değil.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="297"/>
+        <location filename="../backend/medialibrary.cpp" line="417"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>Bu bilgisayar videolarını paylaşmıyor. O bilgisayardaki VipleStream Server&apos;ı güncelleyin ve yapılandırmasında media_share&apos;in devre dışı olmadığını kontrol edin.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="344"/>
+        <location filename="../backend/medialibrary.cpp" line="464"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>Bilgisayara ulaşılamadı. VipleStream Server&apos;ın çalıştığından emin olun.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="345"/>
+        <location filename="../backend/medialibrary.cpp" line="465"/>
         <source>Could not read this folder from the PC.</source>
         <translation>Bu klasör bilgisayardan okunamadı.</translation>
     </message>
@@ -1410,27 +1419,27 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2183"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>&amp;Yes</source>
         <translation>&amp;Evet</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2184"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>&amp;No</source>
         <translation>&amp;Hayır</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2185"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>OK</source>
         <translation>Tamam</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2186"/>
+        <location filename="../main.cpp" line="2294"/>
         <source>Help</source>
         <translation>Yardım</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2187"/>
+        <location filename="../main.cpp" line="2295"/>
         <source>Cancel</source>
         <translation>İptal</translation>
     </message>
@@ -1544,586 +1553,593 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="837"/>
+        <location filename="../streaming/session.cpp" line="875"/>
         <source>No video received from host.</source>
         <translation>Ana bilgisayardan görüntü alınmadı.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="876"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Bağlantı noktaları için güvenlik duvarınızı ve bağlantı noktası iletme kurallarınızı kontrol edin: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="843"/>
+        <location filename="../streaming/session.cpp" line="881"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Ağ bağlantınız iyi performans göstermiyor. Video bit hızı ayarınızı azaltın veya daha hızlı bir bağlantı deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="849"/>
+        <location filename="../streaming/session.cpp" line="887"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Akışı başlatırken ana bilgisayarınızda bir şeyler ters gitti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="888"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Ana bilgisayarınızda DRM korumalı içeriğin açık olmadığından emin olun. Ana bilgisayarınızı yeniden başlatmayı da deneyebilirsiniz.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="863"/>
+        <location filename="../streaming/session.cpp" line="901"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Sunucuyla kontrol bağlantısı kesildi — anlık bir ağ kesintisi olabilir veya sunucu çevrimdışı olmuş olabilir. Daha sonra yayına devam etmeyi (resume) deneyebilirsiniz.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="872"/>
+        <location filename="../streaming/session.cpp" line="910"/>
         <source>Connection terminated</source>
         <translation>Bağlantı sonlandırıldı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3136"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1 üzerindeki GeForce Experience sürümü, bu Moonlight yapısı tarafından desteklenmiyor. %1 kaynağından akış yapmak için Moonlight&apos;ı güncellemelisiniz.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3142"/>
+        <location filename="../streaming/session.cpp" line="3211"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Uzak masaüstü fare modu oyunlarda sorunlara neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3146"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Yazılım kod çözme için yaptığınız ayar seçimi, yayın performansında sorunlara neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3311"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Ana bilgisayarınız HEVC kodlamayı desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU desteği olmadan HEVC&apos;yi zorlamak için yaptığınız seçim nedeniyle yazılım kod çözme kullanılıyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3187"/>
+        <location filename="../streaming/session.cpp" line="3256"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Ana bilgisayar yazılımınız veya ekran kartınız AV1 kodlamayı desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3274"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Ekran kartı desteği olmadan AV1&apos;i zorlamak için yaptığınız seçim nedeniyle yazılım kod çözme kullanılıyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3307"/>
+        <location filename="../streaming/session.cpp" line="3376"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Ana bilgisayarınız HDR akışını desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3299"/>
+        <location filename="../streaming/session.cpp" line="3368"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR, H.264 codec bileşeni tarafından desteklenmiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3334"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Bu bilgisayarın ekran kartı, HDR akış için AV1 Main10 kod çözmeyi desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3303"/>
+        <location filename="../streaming/session.cpp" line="3372"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Bu bilgisayarın ekran artı HDR yayını için 10-bit HEVC veya AV1 kod çözmesini desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3367"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Ana bilgisayarınız ve istemci bilgisayarınız aynı HDR video codeclerini desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3471"/>
+        <location filename="../streaming/session.cpp" line="3540"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>4K&apos;nın üzerindeki video çözünürlükleri H.264 codec bileşeni tarafından desteklenmiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5913"/>
+        <location filename="../streaming/session.cpp" line="6369"/>
         <source>Host returned error: %1</source>
         <translation>Ana bilgisayar hata verdi: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="855"/>
+        <location filename="../streaming/session.cpp" line="893"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Ana bilgisayar ölümcül bir video kodlama hatası bildirdi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="856"/>
+        <location filename="../streaming/session.cpp" line="894"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>HDR modunu devre dışı bırakmayı, akış çözünürlüğünü değiştirmeyi veya ana bilgisayarınızın ekran çözünürlüğünü değiştirmeyi deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="873"/>
+        <location filename="../streaming/session.cpp" line="911"/>
         <source>Error code: %1</source>
         <translation>Hata kodu: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1178"/>
+        <location filename="../streaming/session.cpp" line="1216"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Bu oyun VR kumandalarını kullanmıyor - Xbox kumanda moduna geçildi</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1182"/>
+        <location filename="../streaming/session.cpp" line="1220"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox kumanda modu: açık</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1186"/>
+        <location filename="../streaming/session.cpp" line="1224"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox kumanda modu: kapalı (VR kumandaları)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1190"/>
+        <location filename="../streaming/session.cpp" line="1228"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox kumanda modu kullanılamıyor: ana bilgisayara ViGEmBus yükleyin</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1193"/>
+        <location filename="../streaming/session.cpp" line="1231"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Ana bilgisayarda mikrofon kullanılamıyor: Steam&apos;in &quot;Steam Streaming Microphone&quot; aygıtı bulunamadı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1533"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1 üzerinde başka bir başlık SteamVR kullanıyor (örneğin Steam Link). Bağlantısını kesin ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1578"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1 üzerinde VipleStream olmadan çalışan bir VR oyunu var. Oyunu kapatın ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1537"/>
+        <location filename="../streaming/session.cpp" line="1580"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1 üzerindeki SteamVR&apos;ın yeniden başlatılması gerekiyor, ancak orada hâlâ bir VR oyunu çalışıyor. Önce oyundan çıkın (uygulama listesinde Oyundan çık), ardından tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1 üzerindeki SteamVR güvenli modda başladı ve VipleStream sürücüsünü engelledi. Ana bilgisayarda SteamVR&apos;ı yeniden başlatın ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1585"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1 üzerinde SteamVR yüklü değil.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1544"/>
+        <location filename="../streaming/session.cpp" line="1587"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1 üzerinde Steam&apos;de oturum açılmamış. Ana bilgisayarda Steam&apos;de oturum açın (örneğin masaüstü modunda) ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1546"/>
+        <location filename="../streaming/session.cpp" line="1589"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1 üzerinde kimse Windows&apos;ta oturum açmamış.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1548"/>
+        <location filename="../streaming/session.cpp" line="1591"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1, Windows oturum açma veya kilit ekranında. Ana bilgisayarda oturum açın ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1594"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1 üzerindeki SteamVR zamanında başlamadı. Tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1569"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 VR&apos;ı başlatamadı (hata %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1596"/>
+        <location filename="../streaming/session.cpp" line="1639"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 VR yayını sunmuyor. PCVR etkin VipleStream Server 2.0 veya üstü gereklidir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="5502"/>
+        <location filename="../streaming/session.cpp" line="1649"/>
+        <location filename="../streaming/session.cpp" line="5942"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 yalnızca röle üzerinden erişilebilir. VR yayını doğrudan bağlantı gerektirir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2309"/>
+        <location filename="../streaming/session.cpp" line="2359"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Video alt sistemi başlatılamadı: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2430"/>
+        <location filename="../streaming/session.cpp" line="2480"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Donanım kod çözme testi için pencere oluşturulamadı: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2598"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Geçersiz yayın kare hızı (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3094"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Video kod çözücü başlatılamadı.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2696"/>
+        <location filename="../streaming/session.cpp" line="2765"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Giriş şifreleme anahtarı oluşturulamadı.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>iki ekran kartı farklı bellek adresleri kullanıyor</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1242"/>
         <source>test injection</source>
         <translation>test enjeksiyonu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1208"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>bu oyunla çalışmadı; oyun tek ekran kartında yeniden başlatılıyor</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1211"/>
+        <location filename="../streaming/session.cpp" line="1249"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>oyun, ikinci ekran kartının yansıtamadığı bir özellik kullandı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1214"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Çift GPU VR hızlandırma: kapalı (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1238"/>
+        <location filename="../streaming/session.cpp" line="1276"/>
         <source>it is disabled on the host</source>
         <translation>ana bilgisayarda devre dışı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1279"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>ana bilgisayarda kullanılabilir ikinci bir NVIDIA GPU yok</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1282"/>
         <source>this game is not supported</source>
         <translation>bu oyun desteklenmiyor</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1247"/>
+        <location filename="../streaming/session.cpp" line="1285"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>bu oyun daha önce başarısız oldu (ana bilgisayarın VR sekmesinden temizleyin)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1288"/>
         <source>host requirements are not met this session</source>
         <translation>bu oturumda ana bilgisayar gereksinimleri karşılanmadı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1291"/>
         <source>unavailable on the host</source>
         <translation>ana bilgisayarda kullanılamıyor</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1256"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Çift GPU VR hızlandırma açık, ancak bu oturum tek GPU kullanıyor: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1351"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Oyun %1 üzerinde çöktü, bu nedenle yayın sona erdi. Sorun bağlantıdan değil, oyunun kendisinden kaynaklandı.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1369"/>
+        <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: önceki oturumdan korundu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1371"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: ana bilgisayar düşen kareleri ölçtü</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1373"/>
+        <location filename="../streaming/session.cpp" line="1411"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: ana bilgisayarın yeniden boşluğu oldu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1375"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>auto: already at the minimum</source>
         <translation>auto: zaten en düşük değerde</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1377"/>
+        <location filename="../streaming/session.cpp" line="1415"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: yapılandırılmış en yüksek değerle sınırlı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1379"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: daha yüksek ölçek tutmadı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1381"/>
+        <location filename="../streaming/session.cpp" line="1419"/>
         <source>fixed by the host setting</source>
         <translation>ana bilgisayar ayarıyla sabitlendi</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1390"/>
+        <location filename="../streaming/session.cpp" line="1428"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Render ölçeği: şu an %1%, bir sonraki sefer %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1392"/>
+        <location filename="../streaming/session.cpp" line="1430"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Render ölçeği: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1554"/>
+        <location filename="../streaming/session.cpp" line="1597"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 üzerindeki Steam, ana bilgisayardaki bir iletişim kutusunu (örneğin lisans sözleşmesi) yanıtlamanızı bekliyor. Ana bilgisayarda yanıtlayıp yeniden deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1558"/>
+        <location filename="../streaming/session.cpp" line="1601"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Çift GPU VR hızlandırma, %1 üzerindeki ikinci ekran kartında başarısız oldu; bu yüzden bu oturum sona erdi. Bu oyun bir dahaki sefere tek ekran kartı kullanacak.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1562"/>
+        <location filename="../streaming/session.cpp" line="1605"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Bu oyun %1 üzerinde VipleStream VR runtime&apos;ı ile doğru şekilde başlamadı. Ana bilgisayar bunu hatırladı ve bir dahaki sefere daha uyumlu bir mod kullanacak. Oyunu yeniden başlatın.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1609"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Bu oyun, %1 üzerindeki VipleStream VR runtime&apos;ının henüz desteklemediği OpenVR özelliklerini kullanıyor. Ayrıntılar ana bilgisayarın web arayüzündeki VR sekmesinde.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2995"/>
+        <location filename="../streaming/session.cpp" line="3064"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Bu cihazda VR akışı için 8 bit AV1, HEVC veya H.264 video kod çözücü yok.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3152"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Ana bilgisayar yazılımınız veya ekran kartınız PyroWave kodlamayı desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3232"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>İstemcinizin GPU&apos;su Vulkan 1.3 ile PyroWave kod çözmeyi desteklemiyor. HEVC/H.264&apos;e geri dönülüyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3177"/>
+        <location filename="../streaming/session.cpp" line="3246"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave, diğer kodeklerden çok daha yüksek bir bit hızı gerektirir ve kablolu LAN için tasarlanmıştır. %1 Mbps hızında görüntü bulanık olur: bit hızını en az %2 Mbps düzeyine yükseltin veya video kodeğini Otomatik seçeneğine ayarlayın.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3279"/>
+        <location filename="../streaming/session.cpp" line="3348"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Ekran kartı desteği olmadan H.264&apos;ü zorlamaya çalıştığınız için yazılım kod çözme kullanılıyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3289"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Ana bilgisayarınız ve istemci bilgisayarınız aynı video codeclerini desteklemiyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3292"/>
+        <location filename="../streaming/session.cpp" line="3361"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>İstemci ekran kartınız H.264 kod çözmeyi desteklemiyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3322"/>
+        <location filename="../streaming/session.cpp" line="3391"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Bu bilgisayarın ekran kartı, HDR akış için PyroWave Main10 kod çözmeyi desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3340"/>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3409"/>
+        <location filename="../streaming/session.cpp" line="3427"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Ekran kartı desteği olmadan HDR&apos;yi zorlamak için yaptığınız seçim nedeniyle yazılım kod çözme kullanılıyor. Bu, düşük yayın performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3352"/>
+        <location filename="../streaming/session.cpp" line="3421"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Bu bilgisayarın ekran kartı HDR yayını için HEVC Main10 kod çözmesini desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3374"/>
+        <location filename="../streaming/session.cpp" line="3443"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Ana bilgisayarınız YUV 4:4:4 akışını desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3451"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Ana bilgisayarınız seçilen video codec&apos;i için YUV 4:4:4 akışını desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3397"/>
+        <location filename="../streaming/session.cpp" line="3466"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU desteği olmadan YUV 4:4:4&apos;ü zorlamak için yaptığınız seçim nedeniyle yazılım kod çözme kullanılıyor. Bu düşük akış performansına neden olabilir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3472"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Bu bilgisayarın ekran kartı seçilen video codec&apos;i için YUV 4:4:4 kod çözmeyi desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3412"/>
+        <location filename="../streaming/session.cpp" line="3481"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K yayın için GeForce Experience 3.0 veya üstü gereklidir.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3430"/>
+        <location filename="../streaming/session.cpp" line="3499"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Seçtiğiniz surround ses ayarı mevcut ses cihazı tarafından desteklenmiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3505"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Ses cihazı açılamadı. Bu oturum sırasında ses kullanılamayacaktır.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3445"/>
+        <location filename="../streaming/session.cpp" line="3514"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Bir HID cihazı yanıt vermiyor (%1). Bu oturum için oyun kumandası girişi ve Steam Controller aktarımı devre dışı. Cihazı çıkarıp yeniden takın, ardından yayını yeniden başlatın.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3449"/>
+        <location filename="../streaming/session.cpp" line="3518"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Takılı bir gamepad&apos;in haritalaması yoktur ve kullanılamayacaktır. Bunu çözmek için Moonlight yardımını ziyaret edin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3467"/>
+        <location filename="../streaming/session.cpp" line="3536"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Ana bilgisayarınızın ekran kartı 4K&apos;nın üzerindeki video çözünürlüklerini desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3485"/>
+        <location filename="../streaming/session.cpp" line="3554"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Donanım kod çözmeyi zorlama seçiminiz, bu bilgisayarın ekran kartındaki eksik donanım kod çözme desteği nedeniyle yerine getirilemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3488"/>
+        <location filename="../streaming/session.cpp" line="3557"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Codec seçiminiz ve donanım kod çözüm zorlama ayarları uyumlu değil. Bu bilgisayarın ekran kartı, seçtiğiniz codec&apos;in kod çözümünü desteklemiyor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4746"/>
+        <location filename="../streaming/session.cpp" line="5179"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR çalışma zamanı, VR oturumu başladıktan sonra %1; bu nedenle yayın sonlandırıldı.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>exited</source>
         <translation>kapandı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="5180"/>
         <source>stopped responding or was lost</source>
         <translation>yanıt vermeyi durdurdu veya bağlantısı koptu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4990"/>
+        <location filename="../streaming/session.cpp" line="5423"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekran boyutu: %1% (en büyük)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4991"/>
+        <location filename="../streaming/session.cpp" line="5424"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekran boyutu: %1% (en küçük)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4992"/>
+        <location filename="../streaming/session.cpp" line="5425"/>
         <source>Screen size: %1%</source>
         <translation>Ekran boyutu: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5213"/>
+        <location filename="../streaming/session.cpp" line="5646"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Bu başlıkta VR başlatılamadı (%1). SteamVR&apos;ın çalıştığından emin olun ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5222"/>
+        <location filename="../streaming/session.cpp" line="5655"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Başlığın VR çalışma zamanı zamanında yanıt vermedi. SteamVR&apos;ın çalıştığından emin olun ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5507"/>
+        <location filename="../streaming/session.cpp" line="5947"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Röle proxy&apos;si üzerinden başlatılamadı</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5882"/>
+        <location filename="../streaming/session.cpp" line="6324"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 bir VR oturumu başlatmadı. Ana bilgisayarda PCVR&apos;ın etkin olduğundan emin olun ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5894"/>
-        <location filename="../streaming/session.cpp" line="5901"/>
+        <location filename="../streaming/session.cpp" line="6336"/>
+        <location filename="../streaming/session.cpp" line="6343"/>
         <source>Connection to host failed</source>
         <translation>Ana bilgisayara bağlantı başarısız</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7307"/>
+        <location filename="../streaming/session.cpp" line="6362"/>
+        <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
+
+Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7841"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>Çift GPU VR hızlandırma açık, ancak bu cihaz aynı anda iki akışı çözemiyor</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7454"/>
+        <location filename="../streaming/session.cpp" line="7990"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Çift GPU VR hızlandırma açık, ancak ana bilgisayar bir neden belirtmedi (ana bilgisayar çok eski olabilir)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7548"/>
+        <location filename="../streaming/session.cpp" line="8084"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Steam iletişim kutusunu yanıtladığınızda otomatik olarak VR&apos;a dönülür. İptal etmek için bu yayını sonlandırın.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7720"/>
+        <location filename="../streaming/session.cpp" line="8263"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Direksiyon: kapalı (sol çubuk yönlendirir)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7721"/>
+        <location filename="../streaming/session.cpp" line="8264"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Direksiyon: açık - her iki kumandayı direksiyon gibi çevirin</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7722"/>
+        <location filename="../streaming/session.cpp" line="8265"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Direksiyon: açık (Xbox kumanda modu ile çalışır)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7742"/>
+        <location filename="../streaming/session.cpp" line="8285"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox kumanda modu: açık (geri dönmek için her iki menü düğmesini basılı tutun)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7743"/>
+        <location filename="../streaming/session.cpp" line="8286"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox kumanda modu: kapalı (lazer işaretçi)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7997"/>
+        <location filename="../streaming/session.cpp" line="8552"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Video kod çözücü başlatılamıyor. Lütfen yayın ayarlarınızı kontrol edin ve tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7896"/>
-        <location filename="../streaming/session.cpp" line="7992"/>
+        <location filename="../streaming/session.cpp" line="8449"/>
+        <location filename="../streaming/session.cpp" line="8547"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Donanım video kod çözücüsü bellek ayıramadı. Bu cihazı yeniden başlatıp tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2477"/>
         <source>Waiting for video from the host</source>
         <translation>Ana bilgisayardan görüntü bekleniyor</translation>
     </message>
@@ -3605,77 +3621,87 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="79"/>
+        <location filename="../gui/UpdateDialog.qml" line="83"/>
         <source>Download and install VipleStream %1?</source>
         <translation>VipleStream %1 indirilip kurulsun mu?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="82"/>
+        <location filename="../gui/UpdateDialog.qml" line="86"/>
         <source>Working…</source>
         <translation>İşleniyor…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="85"/>
+        <location filename="../gui/UpdateDialog.qml" line="89"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 mevcut.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="87"/>
+        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Update failed</source>
         <translation>Güncelleme başarısız</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="99"/>
+        <location filename="../gui/UpdateDialog.qml" line="106"/>
         <source>Loading release notes…</source>
         <translation>Sürüm notları yükleniyor…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="100"/>
+        <location filename="../gui/UpdateDialog.qml" line="107"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>Sürüm notları yüklenemedi.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="137"/>
+        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="146"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>Güncelleme uygulandıktan sonra VipleStream kapanıp otomatik olarak yeniden başlayacak. Program Files&apos;a kurulduysa Windows&apos;ta UAC onayı istenebilir.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="173"/>
+        <location filename="../gui/UpdateDialog.qml" line="182"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="175"/>
+        <location filename="../gui/UpdateDialog.qml" line="184"/>
         <source>Connecting…</source>
         <translation>Bağlanıyor…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="198"/>
+        <location filename="../gui/UpdateDialog.qml" line="207"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>Elle indirmek için &apos;Sürüm sayfasını aç&apos;a tıklayın.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="218"/>
+        <location filename="../gui/UpdateDialog.qml" line="227"/>
         <source>Yes</source>
         <translation>Evet</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="233"/>
+        <location filename="../gui/UpdateDialog.qml" line="242"/>
         <source>No</source>
         <translation>Hayır</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="245"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>Cancel</source>
         <translation>İptal</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="258"/>
+        <location filename="../gui/UpdateDialog.qml" line="267"/>
         <source>Open release page</source>
         <translation>Sürüm sayfasını aç</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="296"/>
+        <location filename="../gui/UpdateDialog.qml" line="305"/>
         <source>Close</source>
         <translation>Kapat</translation>
     </message>
@@ -3683,165 +3709,176 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="82"/>
+        <location filename="../backend/updater.cpp" line="139"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>Steam Frame&apos;de VipleStream kapalıyken arka planda kendini günceller (yükleyici betiği ile kurulduğunda). Hemen güncellemek için VipleStream&apos;i kapatın ve sürüm sayfasındaki yeni yükleyici betiğini çalıştırın.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="86"/>
+        <location filename="../backend/updater.cpp" line="143"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>Bu VipleStream kopyası Flatpak olarak kurulmuş. Sürüm sayfasından yeni .flatpak dosyasını indirip &quot;flatpak install --bundle &lt;file&gt;&quot; ile kurun. Bir Flatpak deposundan kurduysanız bunun yerine &quot;flatpak update&quot; çalıştırın.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="92"/>
+        <location filename="../backend/updater.cpp" line="149"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream bir AppImage&apos;den çalışmadığı için kendini değiştiremez. Yeni sürümü sürüm sayfasından indirin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="95"/>
+        <location filename="../backend/updater.cpp" line="152"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>Linux arm64 için otomatik kurulum henüz mevcut değil. Yeni sürümü sürüm sayfasından indirin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="99"/>
+        <location filename="../backend/updater.cpp" line="156"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>Bu platformda (%1) otomatik kurulum mevcut değil. Yeni sürümü sürüm sayfasından indirin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="198"/>
+        <location filename="../backend/updater.cpp" line="255"/>
         <source>Querying release assets…</source>
         <translation>Sürüm dosyaları sorgulanıyor…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="363"/>
-        <location filename="../backend/updater.cpp" line="584"/>
+        <location filename="../backend/updater.cpp" line="420"/>
+        <location filename="../backend/updater.cpp" line="648"/>
         <source>Update cancelled.</source>
         <translation>Güncelleme iptal edildi.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="372"/>
+        <location filename="../backend/updater.cpp" line="425"/>
+        <location filename="../backend/updater.cpp" line="429"/>
         <source>Failed to query release info: %1</source>
         <translation>Sürüm bilgisi sorgulanamadı: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="378"/>
-        <location filename="../backend/updater.cpp" line="384"/>
+        <location filename="../backend/updater.cpp" line="435"/>
+        <location filename="../backend/updater.cpp" line="441"/>
         <source>Release JSON malformed: %1</source>
         <translation>Sürüm JSON&apos;u hatalı: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="409"/>
+        <location filename="../backend/updater.cpp" line="466"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>GitHub&apos;dan gelen sürüm bilgisinde etiket yok.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="469"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>En son sürüm etiketi &quot;%1&quot; bir sürüm numarası değil.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="417"/>
+        <location filename="../backend/updater.cpp" line="474"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>GitHub&apos;ın sürüm bilgisi henüz güncel değil: hâlâ bu sürümden (%2) yeni olmayan %1 bildiriyor. Lütfen birkaç dakika sonra tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="422"/>
+        <location filename="../backend/updater.cpp" line="479"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>%1 sürümüne henüz dosya eklenmemiş. Lütfen birkaç dakika sonra tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="486"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>%1 sürümünde bu platform (%2) için kurulabilir paket yok.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="439"/>
+        <location filename="../backend/updater.cpp" line="496"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1, %2 olarak mevcut, ancak elle kurulması gerekiyor. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="495"/>
-        <location filename="../backend/updater.cpp" line="504"/>
+        <location filename="../backend/updater.cpp" line="559"/>
+        <location filename="../backend/updater.cpp" line="568"/>
         <source>Cannot open download file: %1</source>
         <translation>İndirme dosyası açılamıyor: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="508"/>
+        <location filename="../backend/updater.cpp" line="572"/>
         <source>Downloading %1…</source>
         <translation>%1 indiriliyor…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="477"/>
-        <location filename="../backend/updater.cpp" line="482"/>
-        <location filename="../backend/updater.cpp" line="604"/>
-        <location filename="../backend/updater.cpp" line="612"/>
-        <location filename="../backend/updater.cpp" line="624"/>
+        <location filename="../backend/updater.cpp" line="534"/>
+        <location filename="../backend/updater.cpp" line="539"/>
+        <location filename="../backend/updater.cpp" line="668"/>
+        <location filename="../backend/updater.cpp" line="676"/>
+        <location filename="../backend/updater.cpp" line="688"/>
         <source>Download failed: %1</source>
         <translation>İndirme başarısız: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="593"/>
+        <location filename="../backend/updater.cpp" line="657"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>İndirilen güncelleme kaydedilemedi. Disk dolu olabilir.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="635"/>
+        <location filename="../backend/updater.cpp" line="699"/>
         <source>Preparing installer…</source>
         <translation>Yükleyici hazırlanıyor…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="641"/>
+        <location filename="../backend/updater.cpp" line="707"/>
+        <source>Opening the Android installer…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="710"/>
         <source>Restarting to apply update…</source>
         <translation>Güncellemeyi uygulamak için yeniden başlatılıyor…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="703"/>
+        <location filename="../backend/updater.cpp" line="760"/>
+        <location filename="../backend/updater.cpp" line="770"/>
+        <source>Failed to open the Android installer.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="794"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>VipleStream zamanında kapanmadığı için güncelleme yüklenmedi. Lütfen VipleStream&apos;i kapatıp güncellemeyi tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="731"/>
+        <location filename="../backend/updater.cpp" line="822"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>Bu kurulum henüz kendini güncelleyemiyor. Yeni .deb dosyasını sürüm sayfasından bir kez kurun, ardından tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="736"/>
+        <location filename="../backend/updater.cpp" line="827"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec kurulu olmadığından güncelleme otomatik olarak uygulanamıyor.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="811"/>
-        <location filename="../backend/updater.cpp" line="819"/>
-        <location filename="../backend/updater.cpp" line="884"/>
-        <location filename="../backend/updater.cpp" line="893"/>
+        <location filename="../backend/updater.cpp" line="902"/>
+        <location filename="../backend/updater.cpp" line="910"/>
+        <location filename="../backend/updater.cpp" line="975"/>
+        <location filename="../backend/updater.cpp" line="984"/>
         <source>Cannot write helper script: %1</source>
         <translation>Yardımcı betik yazılamıyor: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="707"/>
-        <location filename="../backend/updater.cpp" line="715"/>
+        <location filename="../backend/updater.cpp" line="798"/>
+        <location filename="../backend/updater.cpp" line="806"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Güncelleyici başlatılamadı (UAC reddedildi veya PowerShell yok).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="841"/>
+        <location filename="../backend/updater.cpp" line="932"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>AppImage&apos;den çalışmıyor — APPIMAGE ortam değişkeni ayarlı değil. Lütfen elle yeniden kurun.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="851"/>
+        <location filename="../backend/updater.cpp" line="942"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>AppImage dizini yazılabilir değil: %1. VipleStream&apos;i kullanıcının yazabileceği bir konuma (örn. ~/Applications/) taşıyıp tekrar deneyin.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="830"/>
-        <location filename="../backend/updater.cpp" line="905"/>
+        <location filename="../backend/updater.cpp" line="921"/>
+        <location filename="../backend/updater.cpp" line="996"/>
         <source>Failed to launch updater helper script.</source>
         <translation>Güncelleyici yardımcı betiği başlatılamadı.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="911"/>
+        <location filename="../backend/updater.cpp" line="1002"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>Bu platformda otomatik güncelleme desteklenmiyor.</translation>
     </message>
@@ -3902,349 +3939,359 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
         <translation>Videolar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="208"/>
+        <location filename="../gui/VideoView.qml" line="211"/>
         <source>Selected to move: %1</source>
         <translation>Taşınmak üzere seçildi: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="210"/>
+        <location filename="../gui/VideoView.qml" line="213"/>
         <source>Copied: %1</source>
         <translation>Kopyalandı: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="325"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>This folder is read-only.</source>
         <translation>Bu klasör salt okunur.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="326"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>That item was not found.</source>
         <translation>Öğe bulunamadı.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="327"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>That name cannot be used.</source>
         <translation>Bu ad kullanılamaz.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="328"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>That file operation is not valid.</source>
         <translation>Bu dosya işlemi geçerli değil.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="329"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>An item with that name already exists.</source>
         <translation>Bu ada sahip bir öğe zaten var.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Bir klasör kendi içine kopyalanamaz veya taşınamaz.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>A file operation is already in progress.</source>
         <translation>Bir dosya işlemi zaten sürüyor.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>Not enough free space.</source>
         <translation>Yeterli boş alan yok.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>Cancelled.</source>
         <translation>İptal edildi.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
-        <location filename="../gui/VideoView.qml" line="337"/>
         <location filename="../gui/VideoView.qml" line="339"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
+        <location filename="../gui/VideoView.qml" line="342"/>
         <source>The file operation failed.</source>
         <translation>Dosya işlemi başarısız oldu.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="348"/>
+        <location filename="../gui/VideoView.qml" line="351"/>
         <source>Could not start the video player.</source>
         <translation>Video oynatıcı başlatılamadı.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="626"/>
         <source>Nothing found.</source>
         <translation>Hiçbir şey bulunamadı.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Drive</source>
         <translation>Sürücü</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="631"/>
+        <location filename="../gui/VideoView.qml" line="640"/>
         <source>Shared folder</source>
         <translation>Paylaşılan klasör</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="647"/>
+        <location filename="../gui/VideoView.qml" line="656"/>
         <source>This folder has no videos.</source>
         <translation>Bu klasörde video yok.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>Helper: %1</source>
         <translation>Yardımcı: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="660"/>
-        <location filename="../gui/VideoView.qml" line="1151"/>
+        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="1200"/>
         <source>not installed</source>
         <translation>yüklü değil</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="680"/>
+        <location filename="../gui/VideoView.qml" line="689"/>
         <source>This headset</source>
         <translation>Bu başlık</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="681"/>
+        <location filename="../gui/VideoView.qml" line="690"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="683"/>
+        <location filename="../gui/VideoView.qml" line="698"/>
         <source>Link</source>
         <translation>Bağlantı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="720"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <source>VipleStream needs permission to read videos in Movies and Download.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="746"/>
+        <source>Allow access to videos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="769"/>
         <source>Up</source>
         <translation>Yukarı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="736"/>
+        <location filename="../gui/VideoView.qml" line="785"/>
         <source>Choose a folder</source>
         <translation>Bir klasör seçin</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="743"/>
-        <location filename="../gui/VideoView.qml" line="945"/>
-        <location filename="../gui/VideoView.qml" line="1409"/>
+        <location filename="../gui/VideoView.qml" line="792"/>
+        <location filename="../gui/VideoView.qml" line="994"/>
+        <location filename="../gui/VideoView.qml" line="1458"/>
         <source>New folder</source>
         <translation>Yeni klasör</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="753"/>
-        <location filename="../gui/VideoView.qml" line="955"/>
+        <location filename="../gui/VideoView.qml" line="802"/>
+        <location filename="../gui/VideoView.qml" line="1004"/>
         <source>Paste</source>
         <translation>Yapıştır</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="769"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="818"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
         <source>Clear</source>
         <translation>Temizle</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="911"/>
         <source>No videos here.</source>
         <translation>Burada video yok.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="877"/>
+        <location filename="../gui/VideoView.qml" line="926"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Paylaşılan video klasörlerine göz atmak için bir bilgisayar seçin</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Online</source>
         <translation>Çevrimiçi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="901"/>
+        <location filename="../gui/VideoView.qml" line="950"/>
         <source>Offline</source>
         <translation>Çevrimdışı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="913"/>
+        <location filename="../gui/VideoView.qml" line="962"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Eşleştirilmiş bilgisayar yok. Önce Masaüstü veya VR modunda bir bilgisayar eşleştirin.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="929"/>
+        <location filename="../gui/VideoView.qml" line="978"/>
         <source>All PCs</source>
         <translation>Tüm bilgisayarlar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="934"/>
+        <location filename="../gui/VideoView.qml" line="983"/>
         <source>Up one level</source>
         <translation>Bir üst düzey</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="939"/>
+        <location filename="../gui/VideoView.qml" line="988"/>
         <source>Refresh</source>
         <translation>Yenile</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
         <source>DISK</source>
         <translation>SÜRÜCÜ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1309"/>
+        <location filename="../gui/VideoView.qml" line="1358"/>
         <source>Cancel</source>
         <translation>İptal</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° balık gözü 3D (yan yana)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>180° fisheye 2D</source>
         <translation>180° balık gözü 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1329"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>Detect from the picture</source>
         <translation>Görüntüden algıla</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>List view</source>
         <translation>Liste görünümü</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1344"/>
+        <location filename="../gui/VideoView.qml" line="1393"/>
         <source>Grid view</source>
         <translation>Izgara görünümü</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1362"/>
+        <location filename="../gui/VideoView.qml" line="1411"/>
         <source>Copy</source>
         <translation>Kopyala</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1420"/>
         <source>Move</source>
         <translation>Taşı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380"/>
+        <location filename="../gui/VideoView.qml" line="1429"/>
         <source>Delete</source>
         <translation>Sil</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1395"/>
+        <location filename="../gui/VideoView.qml" line="1444"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>&quot;%1&quot; kalıcı olarak silinsin mi?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1397"/>
+        <location filename="../gui/VideoView.qml" line="1446"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Bu klasör ve içindeki her şey, video olmayan dosyalar dahil, kalıcı olarak silinecek.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1419"/>
+        <location filename="../gui/VideoView.qml" line="1468"/>
         <source>Folder name</source>
         <translation>Klasör adı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="815"/>
-        <location filename="../gui/VideoView.qml" line="1037"/>
-        <location filename="../gui/VideoView.qml" line="1050"/>
-        <location filename="../gui/VideoView.qml" line="1203"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1086"/>
+        <location filename="../gui/VideoView.qml" line="1099"/>
+        <location filename="../gui/VideoView.qml" line="1252"/>
         <source>VID</source>
         <translation>VİDEO</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1159"/>
+        <location filename="../gui/VideoView.qml" line="1208"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>YouTube&apos;da ara (&quot;360 video&quot; veya &quot;VR180&quot; deneyin)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1165"/>
+        <location filename="../gui/VideoView.qml" line="1214"/>
         <source>Search</source>
         <translation>Ara</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1218"/>
         <source>Searching…</source>
         <translation>Aranıyor…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1230"/>
+        <location filename="../gui/VideoView.qml" line="1279"/>
         <source>Update</source>
         <translation>Güncelle</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1282"/>
         <source>Updating the YouTube helper…</source>
         <translation>YouTube yardımcısı güncelleniyor…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1245"/>
+        <location filename="../gui/VideoView.qml" line="1294"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Bir bağlantı yapıştırın: bir video sayfası (YouTube ve birçok başka site) ya da bir video dosyası veya akışı (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1259"/>
+        <location filename="../gui/VideoView.qml" line="1308"/>
         <source>Play</source>
         <translation>Oynat</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1318"/>
+        <location filename="../gui/VideoView.qml" line="1367"/>
         <source>Picture format</source>
         <translation>Görüntü formatı</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Auto</source>
         <translation>Otomatik</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D side-by-side</source>
         <translation>3D yan yana</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>3D top-bottom</source>
         <translation>3D üst-alt</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1322"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (yan yana)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (üst-alt)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1323"/>
+        <location filename="../gui/VideoView.qml" line="1372"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (yan yana)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1324"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° küp haritası (YouTube EAC)</translation>
     </message>
@@ -4252,12 +4299,12 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="530"/>
+        <location filename="../backend/vrlauncher.cpp" line="570"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VipleStream bu şekilde başlatıldığında VR ve video modu kullanılamaz (Flatpak PID korumalı alanı). Steam Frame yükleyicisinin (install-steamframe.sh) Steam kitaplığınıza eklediği VipleStream kısayolundan başlatın.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="536"/>
+        <location filename="../backend/vrlauncher.cpp" line="576"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>VR modu bu platformda desteklenmiyor.</translation>
     </message>
@@ -4267,22 +4314,22 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
         <translation>VR yayını başlatılamadı.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="880"/>
+        <location filename="../backend/vrlauncher.cpp" line="975"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Video oynatıcı beklenmedik şekilde durdu.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="883"/>
+        <location filename="../backend/vrlauncher.cpp" line="978"/>
         <source>Could not start VR for the video player.</source>
         <translation>Video oynatıcı için VR başlatılamadı.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="886"/>
+        <location filename="../backend/vrlauncher.cpp" line="981"/>
         <source>Could not play this video.</source>
         <translation>Bu video oynatılamadı.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="889"/>
+        <location filename="../backend/vrlauncher.cpp" line="984"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Video oynatıcı bir hatayla sonlandı (kod %1).</translation>
     </message>
@@ -4881,6 +4928,19 @@ Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
         <translation>Kısayollar: klavye</translation>
+    </message>
+</context>
+<context>
+    <name>XrShell</name>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <source>Could not start the stream.</source>
+        <translation type="unfinished">Yayın başlatılamadı.</translation>
+    </message>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <source>Another app (&apos;%1&apos;) is running on the host.</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>

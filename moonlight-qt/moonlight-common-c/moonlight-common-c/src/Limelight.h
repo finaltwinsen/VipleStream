@@ -994,6 +994,9 @@ int LiGetPendingAudioFrames(void);
 // negotiated audio frame duration.
 int LiGetPendingAudioDuration(void);
 
+// VipleStream §STARTUP-SUM：這一場送過幾次 IDR 請求（含丟包復原、解碼器要求；每場 LiStartConnection 歸零）
+int LiGetIdrRequestCount(void);
+
 // Returns a pointer to a struct containing various statistics about the RTP audio stream.
 // The data should be considered read-only and must not be modified.
 typedef struct _RTP_AUDIO_STATS {

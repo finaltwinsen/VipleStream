@@ -47,6 +47,7 @@ extern "C" {
 #include "abr_local.h"
 #include "abr_signals.h"
 #include "bcast_guard.h"
+#include "cap_verdict.h"
 #include "send_deadline.h"
 #include "relay.h"
 #include "rtsp.h"
@@ -278,6 +279,22 @@ namespace stream {
     std::uint8_t version;  // 1
     std::uint8_t state;  // audio::status_e
     std::uint16_t reserved;
+  };
+
+  // §SRV-LIMIT（2026-12-13）：2D 擷取／編碼 10 秒判定（server→client，0x5511）。舊 client 不認得這個 type，直接略過。
+  // client 用它把 SERVER_LIMITED 分成「主機上的新畫面不足」與「主機擷取／編碼跟不上」。
+  constexpr std::uint16_t VIPLE_CAPTURE_STATUS_PTYPE = 0x5511;
+
+  struct control_capture_status_t {
+    control_header_v2 header;
+    std::uint8_t version;  // 1
+    std::uint8_t verdict;  // cap_verdict::verdict_e
+    std::uint8_t flags;  // bit0＝事件驅動的擷取（畫面不動就不送、不補重複幀）
+    std::uint8_t reserved;
+    std::uint16_t target_fps;
+    std::uint16_t new_fps_x10;  // 新畫面每秒張數 ×10
+    std::uint16_t sent_fps_x10;  // 實際編出去的每秒張數 ×10
+    std::uint16_t busy_p95_x10;  // convert＋encode p95，毫秒 ×10
   };
 
   // §SC-HID Phase 2C：透明 feature proxy 請求（server→client，0x5505）。
@@ -895,6 +912,8 @@ namespace stream {
       platf::feedback_queue_t feedback_queue;
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;
       safe::mail_raw_t::queue_t<int> audio_status_queue;  // §AUD-MON（audio::status_e）
+      safe::mail_raw_t::event_t<cap_verdict::status_t> capture_status_event;  // §SRV-LIMIT（只留最新一筆）
+      int capture_status_logged = -1;  // §SRV-LIMIT：上一次印 log 的判定（control 執行緒專用）
 
       // §S11-DECRYPT-LOCK-FIX (review batch 2)：control 解密狀態鎖。
       // cipher（EVP ctx）與 incoming_iv 由 controlBroadcastThread（ENet）
@@ -1956,6 +1975,43 @@ namespace stream {
     }
 
     BOOST_LOG(info) << "[VIPLE-AUD-MON] sent audio status "sv << state << " to client"sv;
+    return 0;
+  }
+
+  /**
+   * @brief §SRV-LIMIT：把一個視窗的擷取／編碼判定送給 client（control 執行緒）。判定變了才印 log。
+   */
+  static int send_capture_status(session_t *session, const cap_verdict::status_t &st) {
+    if (!session || !session->broadcast_ref || !session->control.peer) {
+      return -1;
+    }
+
+    control_capture_status_t plaintext {};
+    plaintext.header.type = VIPLE_CAPTURE_STATUS_PTYPE;
+    plaintext.header.payloadLength = sizeof(control_capture_status_t) - sizeof(control_header_v2);
+    plaintext.version = 1;
+    plaintext.verdict = st.verdict;
+    plaintext.flags = st.flags;
+    plaintext.target_fps = util::endian::little(st.target_fps);
+    plaintext.new_fps_x10 = util::endian::little(st.new_fps_x10);
+    plaintext.sent_fps_x10 = util::endian::little(st.sent_fps_x10);
+    plaintext.busy_p95_x10 = util::endian::little(st.busy_p95_x10);
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
+      BOOST_LOG(warning) << "[VIPLE-SRV-LIMIT] couldn't send capture status to client"sv;
+      return -1;
+    }
+
+    if (session->control.capture_status_logged != st.verdict) {
+      session->control.capture_status_logged = st.verdict;
+      BOOST_LOG(info) << "[VIPLE-SRV-LIMIT] sent capture status verdict="sv << cap_verdict::name(static_cast<cap_verdict::verdict_e>(st.verdict))
+                      << " newFps="sv << st.new_fps_x10 / 10.0 << " sentFps="sv << st.sent_fps_x10 / 10.0 << " target="sv << st.target_fps
+                      << " busyP95Ms="sv << st.busy_p95_x10 / 10.0 << " eventDriven="sv << ((st.flags & cap_verdict::flag_event_driven) ? 1 : 0);
+    }
     return 0;
   }
 
@@ -6527,6 +6583,14 @@ namespace stream {
               send_audio_status(session, *audio_status);
             }
 
+            // §SRV-LIMIT：平面場次才有（VR 走自己的統計）；event 只留最新一筆，送完就清
+            auto &capture_status_event = session->control.capture_status_event;
+            if (session->control.peer && capture_status_event->peek()) {
+              if (auto cap_status = capture_status_event->pop()) {
+                send_capture_status(session, *cap_status);
+              }
+            }
+
             // VipleStream 2.0 §VR：S→C 只能在這條執行緒送（STATE／STATS／REFRESH_START 等）
             if (session->vr && session->control.peer) {
               vr_control_tick(session, now);
@@ -9445,6 +9509,7 @@ namespace stream {
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
       session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
       session->control.audio_status_queue = mail->queue<int>(mail::audio_status);
+      session->control.capture_status_event = mail->event<cap_verdict::status_t>(mail::capture_status);
       session->control.legacy_input_enc_iv = launch_session.iv;
       session->control.cipher = crypto::cipher::gcm_t {
         launch_session.gcm_key,

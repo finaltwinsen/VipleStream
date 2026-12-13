@@ -187,7 +187,9 @@ IdentityManager::getSslKey()
 
         BUF_MEM* mem;
         BIO_get_mem_ptr(bio, &mem);
-        m_CachedSslKey = QSslKey(QByteArray::fromRawData(mem->data, (int)mem->length), QSsl::Rsa);
+        // §TLS-IDENTITY-LOCK：保守起見深複製。fromRawData 只借用 BIO 的緩衝區，下一行 BIO_free 就把它釋放了；
+        // QSslKey 建構時已經解析完，目前的後端不會再讀它，但不要依賴這一點
+        m_CachedSslKey = QSslKey(QByteArray(mem->data, (int)mem->length), QSsl::Rsa);
 
         BIO_free(bio);
         EVP_PKEY_free(pk);
@@ -198,10 +200,16 @@ IdentityManager::getSslKey()
 QSslConfiguration
 IdentityManager::getSslConfig()
 {
-    QSslConfiguration sslConfig(QSslConfiguration::defaultConfiguration());
-    sslConfig.setLocalCertificate(getSslCertificate());
-    sslConfig.setPrivateKey(getSslKey());
-    return sslConfig;
+    // §TLS-IDENTITY-LOCK：任何執行緒都會呼叫。第一次在鎖內組好，之後回傳複本（隱式共享，複製本身是執行緒安全的）
+    QMutexLocker lock(&m_SslMutex);
+    if (!m_SslConfigReady) {
+        QSslConfiguration sslConfig(QSslConfiguration::defaultConfiguration());
+        sslConfig.setLocalCertificate(getSslCertificate());
+        sslConfig.setPrivateKey(getSslKey());
+        m_CachedSslConfig = sslConfig;
+        m_SslConfigReady = true;
+    }
+    return m_CachedSslConfig;
 }
 
 QString

@@ -506,6 +506,9 @@ HEADERS += \
     streaming/transfer/filetransferclient.h \
     streaming/transfer/pollretrypolicy.h \
     streaming/displaymodepolicy.h \
+    streaming/startupsummary.h \
+    streaming/launcherrorpolicy.h \
+    streaming/frucfpspolicy.h \
     streaming/vr/vrlaunchparams.h \
     streaming/vr/vrsynthetic.h \
     streaming/vr/vrtracking.h \

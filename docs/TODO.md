@@ -133,6 +133,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 log 分析第三批（§SRV-CAP、§STARTUP-SUM、§TLS-IDENTITY-LOCK、VR 遊戲 400、補幀 fps 下限）** — host 每 10 秒送供幀判定
+  （0x5511：ok／ok_dup／content_slow／encode_slow／host_stall），client 記 `[VIPLE-SRV-CAP]`、摘要加 srvCap；收場印 `[VIPLE-STARTUP-SUM]`
+  （各階段毫秒＋IDR 請求／收到）；IdentityManager 金鑰與 SSL 設定加鎖；平面開純 VR 遊戲改成清楚說明並在清單標 VR；補幀砍半會低於
+  30 fps 且螢幕夠快時改要完整 fps。開發機對 host 三場已驗新 log 與識別碼。剩：Android 沒建（common-c 兩份都改了）；外部那台 Linux
+  host 的 SERVER_LIMITED 根因要在 portalgrab 數 PipeWire 交付／實取張數（推測是事件驅動擷取不補重複幀）；頭盔子行程的錯誤訊息沒驗。
 - **Frame 開場省 2.1 秒（§XR-APPKEY）** — SteamVR 看到 `SteamAppId` 就在 xrCreateInstance 裡等 app key 逾時；client 改設
   `STEAMVR_APPKEY=steam.app.<id>`、拿掉 `SteamAppId`（命令列、VR 介面與它開的子行程都套用；`--no-xr-appkey` 關閉）。12-13 頭盔
   測試版 7 場：instance 2120→15～23 ms、144 Hz、per-app 設定照套。風險：未公開變數，instance 超過 1500 ms 會記 warning。

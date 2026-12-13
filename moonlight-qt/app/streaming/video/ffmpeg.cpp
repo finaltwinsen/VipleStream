@@ -7,6 +7,7 @@
 #include <thread>  // §VR-DECPOLL2
 #include <vector>
 #include "ffmpeg.h"
+#include "streaming/startupsummary.h"
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
 #include "streaming/vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL
@@ -5455,6 +5456,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     int err;
 
     SDL_assert(m_CurrentTestMode != TestMode::TestFrameOnly);
+
+    // §STARTUP-SUM：這一場收到幾個 IDR、第一個是什麼時候（PyroWave 每幀都標 IDR，不算）
+    if (du->frameType == FRAME_TYPE_IDR && !m_PyroWaveBridge) {
+        StartupSummary::current().countIdrFrame(static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
+    }
 
     // If this is the first frame, reject anything that's not an IDR frame
     if (m_FramesIn == 0 && du->frameType != FRAME_TYPE_IDR && !m_PyroWaveBridge) {

@@ -528,7 +528,7 @@ QString clippedToken(const QString& value, const QString& allowed, int max)
 // 兩段重疊時才不會把同一個樣本算兩次。
 static void scanSummary(const QString& text, bool countSamples,
                         QString& res, QString& requestedFps, QString& codec, QString& audio, qint64& netReceived, qint64& netDropped,
-                        double& fpsSum, int& fpsCount)
+                        double& fpsSum, int& fpsCount, QString& srvCap)
 {
     const QStringList lines = text.split(QLatin1Char('\n'));
     for (const QString& line : lines) {
@@ -623,6 +623,25 @@ static void scanSummary(const QString& text, bool countSamples,
                 }
             }
         }
+        // §SRV-LIMIT（2026-12-13）：server 的擷取／編碼判定（common-c 收到 0x5511、判定變了才記的那一行）。
+        // 有過非正常的判定就留最後一個非正常的（content_slow＝主機上的新畫面不足、encode_slow／host_stall＝主機慢），
+        // 整場都正常才是 ok／ok_dup。匿名 log 的 SERVER_LIMITED 靠這個分開「遊戲本身慢」與「主機跟不上」。
+        const QString srvCapMarker = QStringLiteral("[VIPLE-SRV-CAP] verdict=");
+        p = line.indexOf(srvCapMarker);
+        if (p >= 0) {
+            int e = p + srvCapMarker.size();
+            while (e < line.size() && (line.at(e).isLower() || line.at(e) == QLatin1Char('_'))) {
+                ++e;
+            }
+            const QString verdict = clippedToken(line.mid(p + srvCapMarker.size(), e - p - srvCapMarker.size()),
+                                                 QStringLiteral("abcdefghijklmnopqrstuvwxyz_"), 16);
+            const auto isOk = [](const QString& v) {
+                return v == QLatin1String("ok") || v == QLatin1String("ok_dup") || v == QLatin1String("unknown");
+            };
+            if (!verdict.isEmpty() && (!isOk(verdict) || srvCap.isEmpty() || isOk(srvCap))) {
+                srvCap = verdict;
+            }
+        }
         // 丟包率（2026-11-28 更正）：原本取 log 裡最後一個 `loss=N%`，那其實是 [VIPLE-MPQUIC] 路徑行的上行（client→host）
         // 短視窗丟失比例（例：7 個裡掉 3 個＝42.9%），外部報告因此出現 loss=45.5% 但影像一格都沒掉。
         // 改成影像的實際丟幀：[VIPLE-NET10] 每 10 秒的 received／networkDropped 累加。
@@ -660,8 +679,9 @@ QString summarizeLog(const QString& head, const QString& body, bool sessionEnd)
     qint64 netDropped = 0;
     double fpsSum = 0.0;
     int fpsCount = 0;
-    scanSummary(head, false, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount);
-    scanSummary(body, true, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount);
+    QString srvCap;
+    scanSummary(head, false, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount, srvCap);
+    scanSummary(body, true, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount, srvCap);
 
     QStringList parts;
     if (sessionEnd) {
@@ -688,6 +708,9 @@ QString summarizeLog(const QString& head, const QString& body, bool sessionEnd)
     }
     if (!audio.isEmpty()) {
         parts.append(QStringLiteral("audio=") + audio);
+    }
+    if (!srvCap.isEmpty()) {
+        parts.append(QStringLiteral("srvCap=") + srvCap);
     }
     return parts.join(QLatin1Char(' '));
 }
