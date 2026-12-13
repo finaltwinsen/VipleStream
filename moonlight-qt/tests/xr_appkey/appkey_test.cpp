@@ -1,5 +1,5 @@
 // §XR-APPKEY（2026-12-13）單元測試：給定環境變數 → 要不要設 STEAMVR_APPKEY、拿掉 SteamAppId（app/backend/xrappkeyenv.h）。
-// 不連 Qt、OpenXR。向量取自頭盔實測（temp/frame_launch/xrinst/env_a1.txt：非 Steam 捷徑「VipleStream」）。
+// 不連 Qt、OpenXR。向量取自頭盔實測（2026-12-13 頭盔環境：非 Steam 捷徑「VipleStream」）。
 #include "backend/xrappkeyenv.h"
 
 #include <cstdio>

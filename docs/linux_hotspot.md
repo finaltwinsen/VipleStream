@@ -75,22 +75,20 @@ postinst 複製到 `/etc/polkit-1/rules.d/50-viplestream-server-hotspot.rules`�
 能建立、啟動這兩個名稱的 system unit 的只有管理員。不直接把檔案裝進 `/etc`：dpkg 會把它當成 conffile，`remove` 時不會刪。
 借用時暫停／恢復網卡的 autoconnect 也在 `network-control` 底下，不需要別的動作。
 
-不是用 .deb 裝的 server（AppImage、可攜版、自己建的，例如 CachyOS 上的常駐 server）要自己裝規則。
-最小規則（`/etc/polkit-1/rules.d/50-viplestream-hotspot.rules`，把 `USERNAME` 換成 unit 的 `User=`）：
+不是用 .deb 裝的 server（AppImage、可攜版、自己建的，例如 CachyOS 上的常駐 server）要自己裝規則：把
+`Sunshine/src_assets/linux/misc/50-viplestream-server-hotspot.rules` 原樣複製到 `/etc/polkit-1/rules.d/`（權限 0644）。
 
-```js
-// VipleStream：只允許 viplestream-server-kms.service（以 USERNAME 身分）加入／離開頭盔熱點用的暫時連線
-polkit.addRule(function(action, subject) {
-    if ((action.id == "org.freedesktop.NetworkManager.network-control" ||
-         action.id == "org.freedesktop.NetworkManager.settings.modify.own") &&
-        subject.user == "USERNAME" &&
-        subject.system_unit == "viplestream-server-kms.service") {
-        return polkit.Result.YES;
-    }
-});
-```
+**為什麼規則不能只寫 `subject.system_unit`（12-13 實機發現）**：polkit 只在拿得到行程的 pidfd 時才填 `system_unit`
+（polkit 128 的 `polkit_backend_common_pidfd_to_systemd_unit()`，避免 pid 重用），但 NetworkManager 送給 polkit 的 subject
+是 `unix-process` 的 pid＋start-time＋uid、沒有 pidfd（NetworkManager 1.58 的 `nm_auth_subject_unix_to_polkit_gvariant()`），
+所以對 NetworkManager 的動作 `system_unit` 永遠是空的，只看它的規則不會命中（CachyOS 實測：規則裝了，server 仍回 `0x4E4D0002`）。
+現在的規則保留 `system_unit` 判斷（之後的 NetworkManager 若帶 pidfd 就直接命中），另外用 `polkit.spawn(["/bin/cat", "/proc/<pid>/cgroup"])`
+確認行程的 cgroup v2 路徑是 `/system.slice/viplestream-server(-kms).service`：
 
-- `subject.system_unit` 只在行程屬於那個 system unit 時有值，所以同一位使用者在別處跑的程式不會因此得到權限。
+- 能在 `system.slice` 底下建立、啟動這兩個名稱的 unit 的只有管理員，同一位使用者在桌面、SSH 或 user unit 裡跑的程式不會命中。
+- 已知限制：NetworkManager 查詢與 polkit 讀 `/proc` 之間 pid 被重用才會誤判，機率極低但不是零；`spawn` 會讓那次判斷多一次 fork。
+- 其他寫法的取捨：`subject.user == "USERNAME"` 會放行那位使用者的所有行程（含 SSH）；`subject.isInGroup()` 查的是使用者資料庫的群組，
+  不是行程的 `SupplementaryGroups=`，範圍一樣是整個使用者。兩者都比 cgroup 判斷寬。
 - `network-control` 的範圍是「啟用或斷開任何連線」，NetworkManager 沒有更細的動作可以只允許某一張網卡；server 只會動它挑中的那張網卡
   （閒著的，或第 2 節條件下借來的）、自己建的那筆設定、以及結束時接回那張卡原本的連線（程式碼在 `Sunshine/src/platform/linux/vr_linux_hotspot.cpp`）。
 - 檢查：`busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager GetPermissions`
@@ -113,9 +111,16 @@ polkit.addRule(function(action, subject) {
 
 ## 5. 實機驗證紀錄
 
-- 2026-12-13（CachyOS、Intel AX210 `wlan0` 連家用 Wi-Fi、client 走有線 `eno1`，server 2.1.14 測試版）：頭盔送了熱點資訊
-  （6 GHz），server 回 `UNSUPPORTED`（`0x4E4D0002`）——常駐的 system unit **沒有得到 polkit 授權**（`/etc/polkit-1/rules.d` 一般使用者讀不到，
-  規則檔在不在、內容對不對看不到；請用 `sudo ls -l /etc/polkit-1/rules.d/` 與 `sudo grep -n "USERNAME\|system_unit" <規則檔>` 確認）。所以借用、加入、還原、BSSID 鎖定都**還沒在實機跑過**；
-  路徑判斷（本機位址與路由出口都是 `eno1`）用同樣的系統呼叫在 CachyOS 上驗過。AX210 的 6 GHz 頻道在 `iw list` 全標 `no IR`
-  （Intel 由韌體處理被動掃描；ch37 是 PSC 頻道），能不能掃到頭盔的隱藏熱點要裝好規則後再測。
-
+- 2026-12-13（CachyOS、Intel AX210 `wlan0` 連家用 Wi-Fi、client 走有線 `eno1`，server 2.1.14 測試版，NetworkManager 1.58.1、polkit 128）：
+  - 第一場：還沒裝規則，server 回 `UNSUPPORTED`（`0x4E4D0002`），wlan0 沒被動到。
+  - 裝了只看 `subject.system_unit` 的規則後再測一場：**結果一樣**。原因見第 3 節（NetworkManager 的 subject 沒有 pidfd，`system_unit` 永遠是空的）。
+  - 改裝讀 cgroup 的規則後（16:34 起）：polkit **放行**。三場都借到 wlan0（`borrowing wlan0 ... the client streams over eno1`），
+    但都**加入失敗**：NetworkManager 每 25 秒報 `association took too long` 後重試，約 50 秒後回 `state=8`，串流照常單路；
+    收場時 0.5～2 秒接回原本的 Wi-Fi、網卡 autoconnect 恢復；借用期間 eno1 的預設路由沒變。
+  - 卡在掃描：借用期間 NetworkManager 約每 7 秒掃一次，AX210 看得到家用路由器在 5975 MHz 的 6 GHz BSS，**從來沒看到 6135 MHz（頭盔熱點）**；
+    同時頭盔的熱點確實在 ch37／160 MHz、已有一個 station 連著。推測是 AX210 對 6 GHz 主要靠 2.4／5 GHz AP 的 RNR 找 BSS，
+    頭盔沒有同機的 2.4／5 GHz AP 可以通報、熱點又是隱藏 SSID 且和頭盔的家用 Wi-Fi 分時，PSC 被動掃描抓不到（未證實；要確認需 root 跑 `iw scan`）。
+  - 串流中 `kill -KILL` server：NetworkManager 隨即移除綁在行程上的暫時連線（wlan0 斷線、autoconnect 仍暫停），
+    systemd 約 7 秒後重啟 server，開機時讀標記檔接回原本的 Wi-Fi，autoconnect 恢復。
+  - 前兩場（被拒）的 client 都在約 13 秒後關掉熱點，串流照常單路；路徑判斷（本機位址與路由出口都是 `eno1`）用同樣的系統呼叫在 CachyOS 上驗過。
+  - AX210 的 6 GHz 頻道在 `iw list` 全標 `no IR`（Intel 由韌體處理被動掃描；ch37 是 PSC 頻道），能不能掃到頭盔的隱藏熱點要等規則生效後再測。

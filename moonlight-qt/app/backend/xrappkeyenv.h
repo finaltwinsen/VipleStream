@@ -1,6 +1,6 @@
 // VipleStream §XR-APPKEY（2026-12-13）：Steam Frame 上建立 OpenXR instance 前，把 Steam 給的 app 識別換成 SteamVR 自己的寫法。
 //
-// 量到的事實（temp/frame_launch/xrinst、xrinst2，docs/TODO.md B 段「頭盔開場快約 2 秒」）：
+// 量到的事實（2026-12-13 Steam Frame 兩輪實驗）：
 //   • 環境裡只要有 SteamAppId，SteamVR 的 vrclient 在 xrCreateInstance 裡就會等 app key 等到逾時，每次固定約 2.1 秒。
 //   • 拿掉 SteamAppId、改設 STEAMVR_APPKEY=steam.app.<id>（vrserver 自己啟動子行程時傳的就是這個）：xrCreateInstance
 //     0.2～0.3 秒，面板仍是 144 Hz，使用者在 SteamVR 裡對這個程式的設定照樣套用（合成器 log 有

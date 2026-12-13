@@ -140,8 +140,9 @@
 - **Linux 主機借用無線網卡加入頭盔熱點（§HOTSPOT-BORROW，使用者 12-13 決定）** — 沒有閒著的無線網卡時，借已連線的那張
   （設定 `vr_hotspot_borrow_wifi`，預設開；client 路徑在那張卡上就不借），借用期間暫停它的 autoconnect、省電關、鎖 BSSID，
   結束時明確接回原連線（server 被 kill 由下次啟動接回）。polkit 規則隨 .deb 裝到 /etc/polkit-1/rules.d/（只給 server 的 system unit）。
-  12-13 CachyOS（AX210）實測卡在 polkit：常駐 system unit 回 UNSUPPORTED，規則要使用者手動裝。下一個風險：AX210 的 6 GHz 全標
-  no IR、NM 掃描清單沒有 6 GHz 項目，隱藏熱點可能掃不到。驗：裝規則後頭盔對 CachyOS 開 VR，看加入秒數、兩條連線、收場接回 Wi-Fi。
+  12-13 CachyOS（AX210）實測：polkit（改讀 cgroup 後）放行，借用、收場接回（0.5～2 秒）、kill 後下次啟動接回都正常；但 3 場都
+  加不進熱點——AX210 的掃描從沒看到 6135 MHz（看得到家用路由器 5975 MHz），每 25 秒 association took too long。待查：root 的
+  `iw scan freq 6135` 有沒有隱藏 BSS、6 GHz 全標 no IR 是否擋主動探測；可能解法是頭盔熱點改不隱藏 SSID（client 的 create 參數）。
 - **VR 連線上限改看實測品質（§VR-LINKCAP，使用者 12-13 決定）** — 原本只數連線條數：有線單連線被誤壓在 75 Mbps、「有線＋很差的
   Wi-Fi」反而放寬到 179。現在：兩條都好開場就不設上限（約 2.5 秒），量到變差（送達率 <90%、RTT 多 30 ms）才不算數；單連線 75→100→135→
   不設上限逐級放寬（有負載且乾淨，壓回後時間加倍）；頭盔轉接器熱點保留例外；差的那條（送達率 <80% 或 RTT 多 100 ms、另一條好，滿 10 秒）

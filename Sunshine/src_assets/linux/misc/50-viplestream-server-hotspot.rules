@@ -3,13 +3,34 @@
 // 加入／離開 Steam Frame 頭盔熱點用的暫時連線，只有 NetworkManager 的兩個動作：
 //   network-control（啟用／斷開連線、借用時暫停並恢復那張網卡的 autoconnect）
 //   settings.modify.own（建立只屬於自己、只在記憶體裡的連線設定）
-// subject.system_unit 只在行程屬於那個 system unit 時有值，同一位使用者在別處跑的程式不會因此得到權限。
 // 使用者的 systemd user unit 在桌面工作階段裡，NetworkManager 預設就允許，不需要這條規則。
+//
+// 為什麼不能只看 subject.system_unit：polkit 只在拿得到 pidfd 時才填 system_unit（避免 pid 重用），
+// 但 NetworkManager（1.58 實測）送給 polkit 的 subject 是 unix-process 的 pid＋start-time＋uid，沒有 pidfd，
+// 所以 NetworkManager 的動作永遠看不到 system_unit。保留那個判斷給之後會帶 pidfd 的版本，
+// 另外讀 /proc/<pid>/cgroup 確認行程在 server 的 system unit 裡（cgroup v2 的 0:: 那一行；
+// 建立 system.slice 底下的 unit 要 root，同一位使用者在別處跑的程式不會在這裡）。
+// 已知限制：pid 在 NetworkManager 查詢與這裡讀 /proc 之間被重用才會誤判，機率極低，但不是零。
 polkit.addRule(function(action, subject) {
-    if ((action.id == "org.freedesktop.NetworkManager.network-control" ||
-         action.id == "org.freedesktop.NetworkManager.settings.modify.own") &&
-        (subject.system_unit == "viplestream-server-kms.service" ||
-         subject.system_unit == "viplestream-server.service")) {
+    if (action.id != "org.freedesktop.NetworkManager.network-control" &&
+        action.id != "org.freedesktop.NetworkManager.settings.modify.own") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (subject.system_unit == "viplestream-server-kms.service" ||
+        subject.system_unit == "viplestream-server.service") {
         return polkit.Result.YES;
     }
+    if (!(subject.pid > 1)) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var cg = "";
+    try {
+        cg = polkit.spawn(["/bin/cat", "/proc/" + subject.pid + "/cgroup"]);
+    } catch (e) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (/^0::\/system\.slice\/viplestream-server(-kms)?\.service$/m.test(cg)) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
 });
