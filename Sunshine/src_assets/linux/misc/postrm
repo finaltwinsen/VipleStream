@@ -8,20 +8,46 @@
 # Action runs on remove + purge (postrm $1 in {remove, purge, ...}).
 set -e
 
+# §REVIEW-1213 L-ROOT：PATH 固定成系統目錄（以 root 執行，不沿用呼叫端的 PATH）。
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+# §REVIEW-1213 L-ROOT：在使用者家目錄裡刪檔一律降成該使用者執行。以前由 root 直接 rm，
+# ~/.config 或 ~/.config/systemd/user 換成符號連結時，root 會到連結指向的系統目錄裡刪同名的連結。
+# 找不到降權工具就不刪（留下的只是失效的連結）。
+as_user() {
+    au_user=$1
+    shift
+    if command -v runuser >/dev/null 2>&1; then
+        (cd / && runuser -u "$au_user" -- "$@")
+        return $?
+    fi
+    if command -v setpriv >/dev/null 2>&1; then
+        au_uid=$(id -u "$au_user" 2>/dev/null) || return 1
+        au_gid=$(id -g "$au_user" 2>/dev/null) || return 1
+        (cd / && setpriv --reuid="$au_uid" --regid="$au_gid" --init-groups -- "$@")
+        return $?
+    fi
+    return 127
+}
+
 case "$1" in
     remove|purge|abort-install|abort-upgrade|disappear)
         unit="app-app.viplestream.server.service"
+        unit_file="/usr/lib/systemd/user/$unit"
         # Walk all human users (UID >= 1000, has /home/ home dir).
         getent passwd | awk -F: '$3 >= 1000 && $6 ~ /^\/home\// { print $1 ":" $6 }' | \
         while IFS=: read -r user home; do
-            f1="$home/.config/systemd/user/sunshine.service"
-            f2="$home/.config/systemd/user/graphical-session.target.wants/$unit"
-            for f in "$f1" "$f2"; do
-                if [ -L "$f" ]; then
-                    rm -f "$f"
-                    echo "  removed dangling symlink: $f"
-                fi
-            done
+            # 只刪 postinst 建的那種連結（指向我們的 unit 檔），不碰使用者自己放的同名檔。
+            # shellcheck disable=SC2016  # $1..$3 由降權後的 sh 展開
+            as_user "$user" sh -c '
+                for f in "$1/.config/systemd/user/sunshine.service" \
+                         "$1/.config/systemd/user/graphical-session.target.wants/$2"; do
+                    if [ -L "$f" ] && [ "$(readlink -- "$f")" = "$3" ]; then
+                        rm -f -- "$f" && echo "  removed dangling symlink: $f"
+                    fi
+                done
+                exit 0' sh "$home" "$unit" "$unit_file" || true
         done
         ;;
     *)

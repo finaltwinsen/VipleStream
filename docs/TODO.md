@@ -114,8 +114,6 @@
 
 ### Linux 安裝與建置
 
-- **root 不可對使用者換得掉的檔案設權限；關掉 DRM 的建置組合要連結 libcap** — 前者是靜態審查的安全強化項目，後者用到 libcap 卻沒連結。
-  驗：sudo 安裝後檢查檔案擁有者；該組合建得過。
 
 ### 測試工具
 
@@ -129,6 +127,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 §REVIEW-1213 L-ROOT／L-BUILD（Linux 套件）** — postinst／postrm 對使用者家目錄的動作改成降權執行（runuser／setpriv）、
+  setcap 只對 /usr/bin 的套件執行檔且整條路徑 root 擁有；關 DRM＋Wayland 的組合補找 libdrm。容器內舊腳本 5 種符號連結攻擊全中、新腳本 19 項全過。
+  沒驗：真機 sudo／pkexec 自我更新、RPM。剩：關 Wayland 但開 portal 的組合 portalgrab.cpp 用到 wl::display_t 編不過；舊版留下的 root 擁有 ~/.config 沒修復。
 - **發佈前要補翻譯（12-13 用翻譯閘門實跑：RESULT=FAIL）** — zh_TW 缺 2 句（VideoView.qml 影片權限提示），其他 29 語系各缺 10 句
   （Android 安裝程式、session.cpp 的 VR 遊戲提示、xrshell.cpp 等）；今晚各批若再加字串也要一起補。補完跑 lrelease 與 `qstr_gap.py --gate`。
   閘門現在任何語系有缺都擋，要不要改成只擋 zh_TW 待使用者決定。

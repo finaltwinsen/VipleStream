@@ -71,7 +71,8 @@ function remove() {
   sudo rm -f /etc/modules-load.d/60-sunshine.conf
 
   # remove service
-  sudo rm -f ~/.config/systemd/user/app-dev.lizardbyte.app.Sunshine.service
+  # §REVIEW-1213 L-ROOT：家目錄裡的檔由使用者自己刪，不用 root（路徑可被換成符號連結）。
+  rm -f ~/.config/systemd/user/app-dev.lizardbyte.app.Sunshine.service
 }
 
 # process arguments

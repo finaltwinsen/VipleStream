@@ -1,5 +1,54 @@
 #!/bin/sh
 
+# §REVIEW-1213 L-ROOT：這支腳本以 root 執行。PATH 固定成系統目錄，不沿用呼叫端（sudo -E、root shell 改過的 PATH）
+# 的值：底下的 setcap 目標以前是 `which viplestream-server`，PATH 前面若有使用者可寫的目錄，root 會把
+# CAP_SYS_ADMIN 設到使用者放的程式上。
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+# §REVIEW-1213 L-ROOT：從檔案一路到 / 的每一層都要是 root 擁有、群組與其他人不可寫、不是符號連結。
+# 任何一層不符合，那一層的擁有者就能在檢查之後把檔案換掉（與 packaging/linux/portable/layout-common.sh 的
+# viple_root_owned_chain 同一套規則；postinst 不 source 那份檔，因為 RPM 與沒有 self-update helper 的建置不帶它）。
+root_owned_chain() {
+  roc_path=$1
+  case "$roc_path" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    [ -L "$roc_path" ] && return 1
+    roc_st=$(stat -c '%u %a' -- "$roc_path" 2>/dev/null) || return 1
+    [ "${roc_st%% *}" = 0 ] || return 1
+    roc_mode=${roc_st#* }
+    roc_other=${roc_mode#"${roc_mode%?}"}
+    roc_rest=${roc_mode%?}
+    roc_group=${roc_rest#"${roc_rest%?}"}
+    case "$roc_other" in 2|3|6|7) return 1 ;; esac
+    case "$roc_group" in 2|3|6|7) return 1 ;; esac
+    [ "$roc_path" = / ] && return 0
+    roc_path=$(dirname -- "$roc_path")
+  done
+}
+
+# §REVIEW-1213 L-ROOT：在使用者家目錄裡的動作一律降成該使用者執行，不由 root 做。root 在別人可寫的路徑上
+# mkdir／ln／chown 時，路徑中任何一層（例如 ~/.config）都可以先換成指向系統目錄的符號連結，root 就會在那裡建檔，
+# 或用 chown -R 把整棵系統目錄交給那個使用者。找不到降權工具就不做（印出手動指令），不退回用 root 做。
+as_user() {
+  au_user=$1
+  shift
+  if command -v runuser >/dev/null 2>&1; then
+    (cd / && runuser -u "$au_user" -- "$@")
+    return $?
+  fi
+  if command -v setpriv >/dev/null 2>&1; then
+    au_uid=$(id -u "$au_user" 2>/dev/null) || return 1
+    au_gid=$(id -g "$au_user" 2>/dev/null) || return 1
+    (cd / && setpriv --reuid="$au_uid" --regid="$au_gid" --init-groups -- "$@")
+    return $?
+  fi
+  return 127
+}
+
 # Load uhid (DS5 emulation)
 echo "Loading uhid kernel module for DS5 emulation."
 modprobe uhid
@@ -30,14 +79,30 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
   # Upstream Sunshine looks up "sunshine" binary, but post-rebrand the
   # binary is "viplestream-server" — fall back to that if "sunshine" is
   # absent so caps land on the right file.
-  path_to_setcap=$(which setcap)
-  path_to_bin=$(readlink -f "$(which viplestream-server 2>/dev/null || which sunshine 2>/dev/null)")
-  if [ -x "$path_to_setcap" ] && [ -n "$path_to_bin" ] ; then
-    echo "Setting CAP_SYS_ADMIN, CAP_SYS_NICE capabilities on $path_to_bin."
-    $path_to_setcap cap_sys_admin,cap_sys_nice+p "$path_to_bin"
-    echo "CAP_SYS_ADMIN, CAP_SYS_NICE capabilities set."
+  # §REVIEW-1213 L-ROOT：目標只取套件自己裝的固定路徑（不查 PATH），而且解析後的實體檔整條路徑都要是
+  # root 擁有、別人不可寫，才給 capability。不符合就不設，KMS 擷取不能用、其他擷取方式照常。
+  path_to_setcap=$(command -v setcap 2>/dev/null || true)
+  path_to_bin=
+  for cand in /usr/bin/viplestream-server /usr/bin/sunshine; do
+    if [ -e "$cand" ]; then
+      path_to_bin=$(readlink -f -- "$cand" 2>/dev/null || true)
+      break
+    fi
+  done
+  if [ -z "$path_to_setcap" ] || [ ! -x "$path_to_setcap" ]; then
+    echo "error: setcap not found; KMS capture will be unavailable."
+  elif [ -z "$path_to_bin" ] || [ ! -f "$path_to_bin" ]; then
+    echo "error: no viplestream-server / sunshine binary under /usr/bin; KMS capture will be unavailable."
+  elif ! root_owned_chain "$path_to_bin"; then
+    echo "warn: not setting capabilities on $path_to_bin: it (or a directory above it) is not root-owned, or others can write to it."
   else
-    echo "error: setcap not found, or no viplestream-server / sunshine binary in PATH."
+    echo "Setting CAP_SYS_ADMIN, CAP_SYS_NICE capabilities on $path_to_bin."
+    # libcap 的 setcap 不認 `--`（會被當成檔名）
+    if "$path_to_setcap" cap_sys_admin,cap_sys_nice+p "$path_to_bin"; then
+      echo "CAP_SYS_ADMIN, CAP_SYS_NICE capabilities set."
+    else
+      echo "warn: setcap failed; KMS capture will be unavailable."
+    fi
   fi
 
   # Trigger udev rule reload for /dev/uinput and /dev/uhid
@@ -68,14 +133,23 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     user_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
     if [ -d "$user_home" ]; then
       echo "Enabling user service for $SUDO_USER (auto-start on graphical session)."
-      # Do the enable ourselves as root by creating the same symlinks
-      # `systemctl --user enable` would create.  Avoids needing a running
+      # Create the same symlinks `systemctl --user enable` would create, without needing a running
       # user-level systemd dbus connection from this postinst context.
-      mkdir -p "$user_home/.config/systemd/user/graphical-session.target.wants"
-      ln -sf "$unit_file" "$user_home/.config/systemd/user/sunshine.service"
-      ln -sf "$unit_file" "$user_home/.config/systemd/user/graphical-session.target.wants/$unit"
-      chown -R "$SUDO_USER:$(id -gn $SUDO_USER)" "$user_home/.config/systemd/user"
-      echo "  symlinks placed under $user_home/.config/systemd/user/"
+      # §REVIEW-1213 L-ROOT：以前由 root 在他的家目錄 mkdir／ln，再 chown -R 整個 ~/.config/systemd/user。
+      # ~/.config 換成指向 /etc 之類的符號連結時，root 會在系統目錄建檔，chown -R 還會把那棵系統目錄交給他。
+      # 改成以他自己的身分建，不再 chown。ln -n：連結名稱已是指向目錄的連結時，換掉連結本身、不在那個目錄裡建檔。
+      # shellcheck disable=SC2016  # $1..$3 由降權後的 sh 展開
+      if as_user "$SUDO_USER" sh -c '
+          d="$1/.config/systemd/user"
+          mkdir -p "$d/graphical-session.target.wants" &&
+          ln -sfn "$2" "$d/sunshine.service" &&
+          ln -sfn "$2" "$d/graphical-session.target.wants/$3"' \
+          sh "$user_home" "$unit_file" "$unit"; then
+        echo "  symlinks placed under $user_home/.config/systemd/user/"
+      else
+        echo "  warn: could not create the user service symlinks as $SUDO_USER (runuser/setpriv missing or failed)."
+        echo "        Run as $SUDO_USER: systemctl --user enable $unit"
+      fi
 
       echo "Enabling user lingering so user systemd starts at boot."
       loginctl enable-linger "$SUDO_USER" 2>/dev/null && \
