@@ -8,6 +8,7 @@
 
 #include "relay.h"
 #include "relay_tls.h"
+#include "relay_ws_frame.h"  // §REVIEW-1213 H22
 #include "config.h"
 #include "globals.h"
 #include "httpcommon.h"
@@ -337,57 +338,30 @@ namespace relay {
   //   0xFE — recv timed out (no data yet, carrier still alive)
   //   0xFF — connection closed or fatal read error
   // Real WebSocket opcodes are 0x0–0xA so these values can never collide.
-  static bool recv_exact(Transport &tr, void *buf, size_t len) {
-    uint8_t *p = static_cast<uint8_t *>(buf);
-    size_t done = 0;
-    while (done < len) {
-      int n = tr.recv(p + done, static_cast<int>(len - done));
-      if (n <= 0) return false;
-      done += static_cast<size_t>(n);
-    }
-    return true;
-  }
-
-  struct WsFrame {
-    uint8_t opcode = 0xFF;
-    std::vector<uint8_t> payload;
-  };
+  //
+  // §REVIEW-1213 H22：讀取改由 relay_ws_frame.h 做。原本第一個位元組之後的 recv 一逾時就回失敗、已讀的標頭丟掉，
+  // 下一次從訊框中段解析，整條 WS 永久錯位（tcp_tunnel 迴圈把逾時設成 100 ms，WAN 上一個訊框分兩段到就會中）。
+  // 現在一個訊框要嘛整筆讀完、要嘛一個位元組都不讀（0xFE）、要嘛連線當成已斷（0xFF，主迴圈會重連）。
+  static constexpr auto kMidFrameDeadline = std::chrono::seconds(5);
+  using WsFrame = relay_ws::frame_t;
 
   static WsFrame ws_recv_frame(Transport &tr) {
-    WsFrame f;
-    uint8_t hdr[2];
-    int n = tr.recv(hdr, 1);
-    if (n == 0) { f.opcode = 0xFF; return f; }
-    if (n < 0)  { f.opcode = tr.recvTimedOut(n) ? 0xFE : 0xFF; return f; }  // §REVIEW-1103
-    if (!recv_exact(tr, hdr + 1, 1)) { f.opcode = 0xFF; return f; }
-
-
-
-    uint8_t opcode = hdr[0] & 0x0F;
-    uint64_t len = hdr[1] & 0x7F;
-    if (len == 126) {
-      uint8_t ext[2];
-      if (!recv_exact(tr, ext, 2)) return f;
-      len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
-    } else if (len == 127) {
-      uint8_t ext[8];
-      if (!recv_exact(tr, ext, 8)) return f;
-      len = 0;
-      for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
-    }
     // VipleStream: §S.17 lowered from 10 MiB → 1 MiB. WebSocket control
     // signals are well under 64 KiB and binary tunnel datagrams (RTP) are
-    // MTU-bounded (<1500 B). 1 MiB still gives plenty of slack for batched
-    // frames while making it harder for a 2-byte spoofed header to trigger a
-    // 10 MB heap allocation per connection.
-    if (len > 1024 * 1024) return f;
-
-    if (opcode == 0x8) { f.opcode = 0xFF; return f; }  // close
-
-    f.payload.resize(static_cast<size_t>(len));
-    if (!recv_exact(tr, f.payload.data(), static_cast<size_t>(len))) { f.opcode = 0xFF; return f; }
-    f.opcode = opcode;
-    return f;
+    // MTU-bounded (<1500 B).
+    return relay_ws::read_frame(
+      [&tr](void *buf, int len) {
+        return tr.recv(buf, len);
+      },
+      [&tr](int n) {
+        return tr.recvTimedOut(n);  // §REVIEW-1103
+      },
+      [] {
+        return std::chrono::steady_clock::now();
+      },
+      1024 * 1024,
+      kMidFrameDeadline
+    );
   }
 
   // Kept for the tcp_tunnel / http_proxy paths: returns text-frame payload
@@ -489,6 +463,20 @@ namespace relay {
       } catch (...) {
         return false;
       }
+    }
+
+    // §REVIEW-1213：relay 訊息裡的 tunnel_id／from_uuid 會被拼回送出的 JSON；只留 id 會用到的字元、限制長度
+    std::string sanitize_relay_id(const std::string &in) {
+      std::string out;
+      for (char c : in) {
+        if (out.size() >= 96) {
+          break;
+        }
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.') {
+          out += c;
+        }
+      }
+      return out;
     }
   }  // namespace
 
@@ -703,6 +691,9 @@ namespace relay {
 
     std::string server_uuid = http::unique_id;
     std::string psk_hash = compute_psk_hash(relay_psk, server_uuid);
+    std::string resume_token;  // §REVIEW-1213 H2：relay 在註冊成功時給的接手憑證（只在這個行程的記憶體裡）
+    // §REVIEW-1213 M2：最近一次經 relay、由已配對裝置簽章的 /launch 或 /resume 成功的時間。tcp_tunnel_open 只在這之後短時間內接受
+    std::chrono::steady_clock::time_point lastSignedLaunchOk {};
     BOOST_LOG(info) << "[RELAY] Server UUID: " << server_uuid.substr(0, 8) << "..";
 
     while (!shutdown_event->peek()) {
@@ -811,8 +802,15 @@ namespace relay {
       BOOST_LOG(info) << "[RELAY] WebSocket handshake OK";
 
       // Register
+      // §REVIEW-1213 H2：relay 改成「同一個 UUID 已經在線就拒絕新的註冊」（防止別人用 host 的 UUID 把 host 踢掉、接收
+      // /launch）。host 自己斷線重連時舊連線在 relay 上可能還沒逾時：帶上一次註冊拿到的 resume_token，relay 就讓這條接手。
+      // 舊版 relay 不認這個欄位，照舊處理。
       std::string regMsg = "{\"type\":\"register\",\"uuid\":\"" + server_uuid +
-                           "\",\"role\":\"server\",\"psk_hash\":\"" + psk_hash + "\"}";
+                           "\",\"role\":\"server\",\"psk_hash\":\"" + psk_hash + "\"";
+      if (!resume_token.empty()) {
+        regMsg += ",\"resume_token\":\"" + resume_token + "\"";
+      }
+      regMsg += "}";
       BOOST_LOG(info) << "[RELAY] Sending register: uuid=" << server_uuid.substr(0, 8) << "..";
       if (!ws_send(*transport, regMsg)) {
         BOOST_LOG(warning) << "[RELAY] Send register failed";
@@ -822,11 +820,17 @@ namespace relay {
       }
 
       std::string resp = ws_recv(*transport);
-      BOOST_LOG(info) << "[RELAY] Register response (" << resp.size() << " bytes): " << resp.substr(0, 200);
-      if (resp.find("registered") != std::string::npos) {
+      BOOST_LOG(info) << "[RELAY] Register response (" << resp.size() << " bytes)";
+      // §REVIEW-1213 H2（R020 low）：原本子字串找 "registered"，"not registered"／"already registered" 也會被當成功
+      if (json_str(resp, "type") == "registered") {
         BOOST_LOG(info) << "[RELAY] Registered with relay as server (TLS=" << (useTls ? "yes" : "no") << ")";
+        if (auto tok = json_str(resp, "resume_token"); !tok.empty() && tok.size() <= 128 &&
+                                                       tok.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+          resume_token = std::move(tok);
+        }
       } else {
-        BOOST_LOG(warning) << "[RELAY] Registration failed: " << resp;
+        BOOST_LOG(warning) << "[RELAY] Registration failed: " << resp.substr(0, 200)
+                           << (resp.find("uuid_in_use") != std::string::npos ? " (this host UUID is already online on the relay; retrying)" : "");
         transport->close();
         if (shutdown_event->view(std::chrono::seconds(RECONNECT_INTERVAL_SEC))) break;
         continue;
@@ -839,6 +843,191 @@ namespace relay {
         std::lock_guard<std::mutex> l(g_send_mtx);
         g_current_transport = transport.get();
       }
+
+      // §REVIEW-1213 M2：http_proxy_request 的處理抽成 lambda，主迴圈與 tcp_tunnel 的巢狀迴圈都呼叫它。
+      // 原本巢狀迴圈（RTSP 握手後最長 30 秒）收到 http_proxy_request 只記一行 RELAY-DISPATCH-WARN 就丟掉，
+      // 這段時間別台 client 經 relay 的 /serverinfo、/cancel 全部沒有回應。
+      auto handleHttpProxy = [&](const std::string &msg) {
+          auto extractField = [&msg](const std::string &key) -> std::string {
+            auto pos = msg.find("\"" + key + "\"");
+            if (pos == std::string::npos) return "";
+            pos = msg.find("\"", pos + key.size() + 3);
+            if (pos == std::string::npos) return "";
+            auto end = msg.find("\"", pos + 1);
+            return (end != std::string::npos) ? msg.substr(pos + 1, end - pos - 1) : "";
+          };
+          std::string requestId = extractField("request_id");
+          std::string fromUuid = extractField("from_uuid");
+          std::string path = extractField("path");
+          if (path.empty() || path[0] != '/' || path.find_first_of("\r\n") != std::string::npos) {
+            BOOST_LOG(warning) << "[RELAY-PROXY] Malformed or unsafe path rejected: " << path.substr(0, path.find('?'));
+            return;
+          }
+
+          // §RELAY-AUTH：路徑尾端有簽章參數時先驗證（nonce＋已配對 client 的簽章），通過就去掉參數、記下配對裝置的 uuid，
+          // 轉給 nvhttp 時以 X-Viple-Relay-Client 帶過去。/applist、/launch、/resume、/cancel 與完整 /serverinfo 都要這個身分。
+          std::string relayClientUuid;
+          const char *relayAuthDeny = nullptr;
+          {
+            auto signedPath = relay_auth::split_signed_path(path);
+            if (signedPath.present) {
+              const auto now = std::chrono::steady_clock::now();
+              const char *reason = nullptr;
+              if (!signedPath.well_formed) {
+                relayAuthDeny = "malformed";
+              } else if (const auto nc = relay_auth::book().check(signedPath.nonce, now); nc != relay_auth::nonce_check_e::ok) {
+                relayAuthDeny = relay_auth::to_string(nc);
+              } else if (auto uuid = nvhttp::relay_signature_uuid(signedPath.cert_fingerprint,
+                                                                  relay_auth::message(server_uuid, signedPath.nonce, signedPath.target),
+                                                                  signedPath.signature, &reason);
+                         uuid.empty()) {
+                relayAuthDeny = reason ? reason : "denied";
+              } else if (const auto used = relay_auth::book().consume(signedPath.nonce, now); used != relay_auth::nonce_check_e::ok) {
+                relayAuthDeny = relay_auth::to_string(used);
+              } else {
+                relayClientUuid = std::move(uuid);
+                path = std::move(signedPath.target);
+              }
+              if (relayAuthDeny) {
+                BOOST_LOG(warning) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signature rejected: " << relayAuthDeny
+                                   << " (from=" << fromUuid.substr(0, 12) << ")";
+              } else {
+                BOOST_LOG(info) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signed by paired client uuid="
+                                << relayClientUuid.substr(0, 8) << "..";
+              }
+            }
+          }
+          // §REVIEW-1103：proxy 是從 127.0.0.1 打本機 HTTP，等於幫 relay 對端繞過 nvhttp 的
+          // localhost 檢查 → 只放行 client 經 relay 會用到的端點（Qt／Android 的 relay 路徑只用這幾個）。
+          // §REVIEW-1127 server_net #1：host 沒設 relay_psk 時，relay 上任何知道 host UUID 的人都能送 proxy 請求，
+          // 而 /launch 的 rikey 由呼叫端提供＝拿到整場串流。沒有 PSK 就不轉發會產生副作用的三個端點。
+          bool proxyDeniedNoPsk = false;
+          {
+            const auto endpoint = path.substr(0, path.find('?'));
+            static const char *const kAllowed[] = {"/serverinfo", "/applist", "/launch", "/resume", "/cancel"};
+            bool allowed = false;
+            for (const char *a : kAllowed) {
+              if (endpoint == a) {
+                allowed = true;
+                break;
+              }
+            }
+            if (!allowed) {
+              BOOST_LOG(warning) << "[RELAY-PROXY] Path not allowed via relay: " << endpoint;
+              return;
+            }
+            if (relay_psk.empty() && (endpoint == "/launch" || endpoint == "/resume" || endpoint == "/cancel")) {
+              proxyDeniedNoPsk = true;
+            }
+          }
+
+          // §REVIEW-1127 web_sec #7：query string 裡有 rikey，log 只記端點
+          BOOST_LOG(info) << "[RELAY-PROXY] Request: " << path.substr(0, path.find('?')) << " (from=" << fromUuid.substr(0, 12) << ")";
+
+          // Make local HTTPS request to Sunshine (localhost)
+          std::string responseBody;
+          int httpStatus = 500;
+
+          if (relayAuthDeny) {
+            httpStatus = 401;
+            responseBody = "relay request signature rejected";
+          } else if (proxyDeniedNoPsk) {
+            BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?'))
+                               << " refused: relay_psk is not set on this host (set relay_psk to allow launch/resume/cancel via relay)";
+            httpStatus = 403;
+            responseBody = "relay_psk not configured on host";
+          } else {
+          // All routes go to HTTP (47989) now — /launch and /resume are registered on HTTP with localhost guard
+          uint16_t localPort = net::map_port(0);
+          // /launch needs longer timeout (encoder probe + display config can take 10+ seconds)
+          bool isLaunch = (path.find("/launch") != std::string::npos ||
+                           path.find("/resume") != std::string::npos);
+          {
+            SOCKET localSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (localSock != INVALID_SOCKET) {
+              struct sockaddr_in localAddr = {};
+              localAddr.sin_family = AF_INET;
+              localAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+              localAddr.sin_port = htons(localPort);
+
+              int timeoutMs = isLaunch ? 30000 : 5000; // /launch needs 30s (encoder probe)
+#ifdef _WIN32
+              DWORD tv2 = timeoutMs;
+              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv2, sizeof(tv2));
+#else
+              struct timeval tv2 = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
+              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2));
+#endif
+
+              if (::connect(localSock, (struct sockaddr *)&localAddr, sizeof(localAddr)) == 0) {
+                // §REVIEW-1127 web_sec #7：帶行程內的隨機 token。nvhttp 的 HTTP 本機端點（/applist、/launch、/resume、/cancel）
+                // 只認這個 token，主機上的網頁（no-cors <img>／fetch 帶不了自訂標頭）與其他程式就打不進來。
+                std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() + "\r\n";
+                if (!relayClientUuid.empty()) {
+                  // §RELAY-AUTH：上面驗過簽章的配對裝置（uuid 來自配對清單，不是 client 送來的字串）
+                  httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
+                }
+                httpReq += "Connection: close\r\n\r\n";
+                ::send(localSock, httpReq.c_str(), (int)httpReq.size(), 0);
+                char buf[65536];
+                std::string rawResp;
+                int n;
+                while ((n = ::recv(localSock, buf, sizeof(buf) - 1, 0)) > 0)
+                  rawResp.append(buf, n);
+
+                auto headerEnd = rawResp.find("\r\n\r\n");
+                if (headerEnd != std::string::npos) {
+                  auto statusPos = rawResp.find(" ");
+                  if (statusPos != std::string::npos)
+                    try { httpStatus = std::stoi(rawResp.substr(statusPos + 1, 3)); } catch (...) { httpStatus = 500; }
+                  responseBody = rawResp.substr(headerEnd + 4);
+                }
+              } else {
+                responseBody = "connection to local sunshine failed";
+                httpStatus = 502;
+              }
+              closesocket(localSock);
+            }
+          }
+          }  // §REVIEW-1127 server_net #1：proxyDeniedNoPsk 的 else
+
+          BOOST_LOG(info) << "[RELAY-PROXY] Response: " << httpStatus << " (" << responseBody.size() << " bytes)";
+          {
+            const auto endpoint = path.substr(0, path.find('?'));
+            if (httpStatus == 200 && !relayClientUuid.empty() && (endpoint == "/launch" || endpoint == "/resume")) {
+              lastSignedLaunchOk = std::chrono::steady_clock::now();  // §REVIEW-1213 M2
+            }
+          }
+
+          // Escape JSON special chars in response body
+          std::string escapedBody;
+          for (char c : responseBody) {
+            if (c == '"') escapedBody += "\\\"";
+            else if (c == '\\') escapedBody += "\\\\";
+            else if (c == '\n') escapedBody += "\\n";
+            else if (c == '\r') escapedBody += "\\r";
+            else if (c == '\t') escapedBody += "\\t";
+            else escapedBody += c;
+          }
+
+          // §REVIEW-1213（R020 low）：request_id／from_uuid 也來自 relay 訊息，同樣跳脫
+          auto escapeJson = [](const std::string &in) {
+            std::string out;
+            for (char c : in) {
+              if (c == '"') out += "\\\"";
+              else if (c == '\\') out += "\\\\";
+              else if (static_cast<unsigned char>(c) < 0x20) out += ' ';
+              else out += c;
+            }
+            return out;
+          };
+          std::string proxyResp = "{\"type\":\"http_proxy_response\",\"request_id\":\"" + escapeJson(requestId) +
+                                  "\",\"from_uuid\":\"" + escapeJson(fromUuid) +
+                                  "\",\"status\":" + std::to_string(httpStatus) +
+                                  ",\"body\":\"" + escapedBody + "\"}";
+          std::lock_guard<std::mutex> l(g_send_mtx);
+          ws_send(*transport, proxyResp);
+      };
 
       // Main loop: publish STUN endpoint + handle incoming proxy requests
       auto lastEndpointPublish = std::chrono::steady_clock::now();
@@ -957,160 +1146,8 @@ namespace relay {
 
         // Handle http_proxy_request
         if (msg.find("http_proxy_request") != std::string::npos) {
-          std::string requestId = extractField("request_id");
-          std::string fromUuid = extractField("from_uuid");
-          std::string path = extractField("path");
-          if (path.empty() || path[0] != '/' || path.find_first_of("\r\n") != std::string::npos) {
-            BOOST_LOG(warning) << "[RELAY-PROXY] Malformed or unsafe path rejected: " << path.substr(0, path.find('?'));
-            continue;
-          }
-
-          // §RELAY-AUTH：路徑尾端有簽章參數時先驗證（nonce＋已配對 client 的簽章），通過就去掉參數、記下配對裝置的 uuid，
-          // 轉給 nvhttp 時以 X-Viple-Relay-Client 帶過去。/applist、/launch、/resume、/cancel 與完整 /serverinfo 都要這個身分。
-          std::string relayClientUuid;
-          const char *relayAuthDeny = nullptr;
-          {
-            auto signedPath = relay_auth::split_signed_path(path);
-            if (signedPath.present) {
-              const auto now = std::chrono::steady_clock::now();
-              const char *reason = nullptr;
-              if (!signedPath.well_formed) {
-                relayAuthDeny = "malformed";
-              } else if (const auto nc = relay_auth::book().check(signedPath.nonce, now); nc != relay_auth::nonce_check_e::ok) {
-                relayAuthDeny = relay_auth::to_string(nc);
-              } else if (auto uuid = nvhttp::relay_signature_uuid(signedPath.cert_fingerprint,
-                                                                  relay_auth::message(server_uuid, signedPath.nonce, signedPath.target),
-                                                                  signedPath.signature, &reason);
-                         uuid.empty()) {
-                relayAuthDeny = reason ? reason : "denied";
-              } else if (const auto used = relay_auth::book().consume(signedPath.nonce, now); used != relay_auth::nonce_check_e::ok) {
-                relayAuthDeny = relay_auth::to_string(used);
-              } else {
-                relayClientUuid = std::move(uuid);
-                path = std::move(signedPath.target);
-              }
-              if (relayAuthDeny) {
-                BOOST_LOG(warning) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signature rejected: " << relayAuthDeny
-                                   << " (from=" << fromUuid.substr(0, 12) << ")";
-              } else {
-                BOOST_LOG(info) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signed by paired client uuid="
-                                << relayClientUuid.substr(0, 8) << "..";
-              }
-            }
-          }
-          // §REVIEW-1103：proxy 是從 127.0.0.1 打本機 HTTP，等於幫 relay 對端繞過 nvhttp 的
-          // localhost 檢查 → 只放行 client 經 relay 會用到的端點（Qt／Android 的 relay 路徑只用這幾個）。
-          // §REVIEW-1127 server_net #1：host 沒設 relay_psk 時，relay 上任何知道 host UUID 的人都能送 proxy 請求，
-          // 而 /launch 的 rikey 由呼叫端提供＝拿到整場串流。沒有 PSK 就不轉發會產生副作用的三個端點。
-          bool proxyDeniedNoPsk = false;
-          {
-            const auto endpoint = path.substr(0, path.find('?'));
-            static const char *const kAllowed[] = {"/serverinfo", "/applist", "/launch", "/resume", "/cancel"};
-            bool allowed = false;
-            for (const char *a : kAllowed) {
-              if (endpoint == a) {
-                allowed = true;
-                break;
-              }
-            }
-            if (!allowed) {
-              BOOST_LOG(warning) << "[RELAY-PROXY] Path not allowed via relay: " << endpoint;
-              continue;
-            }
-            if (relay_psk.empty() && (endpoint == "/launch" || endpoint == "/resume" || endpoint == "/cancel")) {
-              proxyDeniedNoPsk = true;
-            }
-          }
-
-          // §REVIEW-1127 web_sec #7：query string 裡有 rikey，log 只記端點
-          BOOST_LOG(info) << "[RELAY-PROXY] Request: " << path.substr(0, path.find('?')) << " (from=" << fromUuid.substr(0, 12) << ")";
-
-          // Make local HTTPS request to Sunshine (localhost)
-          std::string responseBody;
-          int httpStatus = 500;
-
-          if (relayAuthDeny) {
-            httpStatus = 401;
-            responseBody = "relay request signature rejected";
-          } else if (proxyDeniedNoPsk) {
-            BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?'))
-                               << " refused: relay_psk is not set on this host (set relay_psk to allow launch/resume/cancel via relay)";
-            httpStatus = 403;
-            responseBody = "relay_psk not configured on host";
-          } else {
-          // All routes go to HTTP (47989) now — /launch and /resume are registered on HTTP with localhost guard
-          uint16_t localPort = net::map_port(0);
-          // /launch needs longer timeout (encoder probe + display config can take 10+ seconds)
-          bool isLaunch = (path.find("/launch") != std::string::npos ||
-                           path.find("/resume") != std::string::npos);
-          {
-            SOCKET localSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (localSock != INVALID_SOCKET) {
-              struct sockaddr_in localAddr = {};
-              localAddr.sin_family = AF_INET;
-              localAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-              localAddr.sin_port = htons(localPort);
-
-              int timeoutMs = isLaunch ? 30000 : 5000; // /launch needs 30s (encoder probe)
-#ifdef _WIN32
-              DWORD tv2 = timeoutMs;
-              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv2, sizeof(tv2));
-#else
-              struct timeval tv2 = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2));
-#endif
-
-              if (::connect(localSock, (struct sockaddr *)&localAddr, sizeof(localAddr)) == 0) {
-                // §REVIEW-1127 web_sec #7：帶行程內的隨機 token。nvhttp 的 HTTP 本機端點（/applist、/launch、/resume、/cancel）
-                // 只認這個 token，主機上的網頁（no-cors <img>／fetch 帶不了自訂標頭）與其他程式就打不進來。
-                std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() + "\r\n";
-                if (!relayClientUuid.empty()) {
-                  // §RELAY-AUTH：上面驗過簽章的配對裝置（uuid 來自配對清單，不是 client 送來的字串）
-                  httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
-                }
-                httpReq += "Connection: close\r\n\r\n";
-                ::send(localSock, httpReq.c_str(), (int)httpReq.size(), 0);
-                char buf[65536];
-                std::string rawResp;
-                int n;
-                while ((n = ::recv(localSock, buf, sizeof(buf) - 1, 0)) > 0)
-                  rawResp.append(buf, n);
-
-                auto headerEnd = rawResp.find("\r\n\r\n");
-                if (headerEnd != std::string::npos) {
-                  auto statusPos = rawResp.find(" ");
-                  if (statusPos != std::string::npos)
-                    try { httpStatus = std::stoi(rawResp.substr(statusPos + 1, 3)); } catch (...) { httpStatus = 500; }
-                  responseBody = rawResp.substr(headerEnd + 4);
-                }
-              } else {
-                responseBody = "connection to local sunshine failed";
-                httpStatus = 502;
-              }
-              closesocket(localSock);
-            }
-          }
-          }  // §REVIEW-1127 server_net #1：proxyDeniedNoPsk 的 else
-
-          BOOST_LOG(info) << "[RELAY-PROXY] Response: " << httpStatus << " (" << responseBody.size() << " bytes)";
-
-          // Escape JSON special chars in response body
-          std::string escapedBody;
-          for (char c : responseBody) {
-            if (c == '"') escapedBody += "\\\"";
-            else if (c == '\\') escapedBody += "\\\\";
-            else if (c == '\n') escapedBody += "\\n";
-            else if (c == '\r') escapedBody += "\\r";
-            else if (c == '\t') escapedBody += "\\t";
-            else escapedBody += c;
-          }
-
-          std::string proxyResp = "{\"type\":\"http_proxy_response\",\"request_id\":\"" + requestId +
-                                  "\",\"from_uuid\":\"" + fromUuid +
-                                  "\",\"status\":" + std::to_string(httpStatus) +
-                                  ",\"body\":\"" + escapedBody + "\"}";
-          std::lock_guard<std::mutex> l(g_send_mtx);
-          ws_send(*transport, proxyResp);
+          handleHttpProxy(msg);
+          continue;
         }
 
         // Handle TCP tunnel: connect to local port and relay data
@@ -1118,8 +1155,9 @@ namespace relay {
         //   connect → send request → recv response → server closes → done
         // So we must handle multiple sequential TCP connections over the same WS tunnel.
         if (msg.find("tcp_tunnel_open") != std::string::npos) {
-          std::string tunnelId = extractField("tunnel_id");
-          std::string fromUuid = extractField("from_uuid");
+          // §REVIEW-1213：兩個 id 會被原樣拼回 JSON，只留 id 會用到的字元
+          std::string tunnelId = sanitize_relay_id(extractField("tunnel_id"));
+          std::string fromUuid = sanitize_relay_id(extractField("from_uuid"));
           int targetPort = 0;
           auto portPos = msg.find("\"target_port\"");
           if (portPos != std::string::npos) {
@@ -1141,6 +1179,24 @@ namespace relay {
             ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
                                 "\",\"from_uuid\":\"" + fromUuid + "\"}");
             continue;
+          }
+
+          // §REVIEW-1213 M2：原本 tcp_tunnel_open 不看任何身分，relay 上任何人都能把 host 的 RTSP 埠接出去，
+          // 而且這個巢狀迴圈會把 relay 執行緒佔住到 30 秒閒置。client 只會在「經 relay 的 /launch 或 /resume 成功」之後
+          // 開隧道（Qt 的 session.cpp、Android 的 NvConnection 都是），那一步要求已配對裝置的簽章與 relay_psk。
+          // 所以只在沒設 relay_psk 時拒絕，並要求最近 kTunnelAfterLaunch 內有過簽章通過的 /launch 或 /resume。
+          {
+            constexpr auto kTunnelAfterLaunch = std::chrono::seconds(60);
+            const auto sinceLaunch = std::chrono::steady_clock::now() - lastSignedLaunchOk;
+            const bool recentLaunch = lastSignedLaunchOk != std::chrono::steady_clock::time_point {} && sinceLaunch < kTunnelAfterLaunch;
+            if (relay_psk.empty() || !recentLaunch) {
+              BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel (from=" << fromUuid.substr(0, 12) << "): "
+                                 << (relay_psk.empty() ? "relay_psk is not set on this host" : "no signed /launch or /resume via relay in the last 60 s");
+              std::lock_guard<std::mutex> l(g_send_mtx);
+              ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                  "\",\"from_uuid\":\"" + fromUuid + "\"}");
+              continue;
+            }
           }
 
           // Switch WS transport to short timeout for tunnel polling
@@ -1181,6 +1237,7 @@ namespace relay {
           // Outer loop runs until tunnel is explicitly closed, timeout, or shutdown.
           // Timeout after 30s of inactivity to avoid blocking the relay thread forever.
           bool tunnelDone = false;
+          bool wsDead = false;  // §REVIEW-1213 H22：隧道期間 WS 斷了 → 收掉隧道並重連（原本 0xFF 被當成沒資料，等滿 30 秒）
           auto lastActivity = std::chrono::steady_clock::now();
           constexpr int TUNNEL_IDLE_TIMEOUT_SEC = 30;
           while (!shutdown_event->peek() && !tunnelDone) {
@@ -1197,9 +1254,45 @@ namespace relay {
             }
 
             // Check for data from relay WS (client → server)
-            std::string tunnelMsg = ws_recv(*transport); // 100ms timeout
+            // §REVIEW-1213 H22：直接看訊框的 opcode，分得出「沒資料（0xFE）」與「連線斷了（0xFF）」
+            std::string tunnelMsg;
+            {
+              auto tf = ws_recv_frame(*transport);  // 100ms timeout
+              if (tf.opcode == relay_ws::k_closed) {
+                BOOST_LOG(warning) << "[RELAY-TUNNEL] relay connection closed during the tunnel";
+                wsDead = true;
+                tunnelDone = true;
+                break;
+              }
+              if (tf.opcode == 0x2) {
+                deliver_tunnel_binary(tf.payload.data(), tf.payload.size());
+              } else if (tf.opcode == 0x1) {
+                tunnelMsg.assign(tf.payload.begin(), tf.payload.end());
+              }
+            }
+            // §REVIEW-1213 M2：別的隧道（另一台 client）的資料不可以寫進這條 TCP；只認同一個 tunnel_id
+            auto otherTunnel = [&](const std::string &m) {
+              const auto tid = json_str(m, "tunnel_id");
+              return !tid.empty() && sanitize_relay_id(tid) != tunnelId;
+            };
             if (!tunnelMsg.empty()) {
-              if (tunnelMsg.find("tcp_tunnel_data") != std::string::npos) {
+              if (tunnelMsg.find("http_proxy_request") != std::string::npos) {
+                // §REVIEW-1213 M2：原本在這裡被丟掉（RELAY-DISPATCH-WARN）
+                handleHttpProxy(tunnelMsg);
+              } else if (tunnelMsg.find("tcp_tunnel_open") != std::string::npos) {
+                // 同時只處理一條隧道：另一條直接回關閉，讓那邊馬上失敗重試，而不是等到逾時
+                const auto otherId = sanitize_relay_id(json_str(tunnelMsg, "tunnel_id"));
+                const auto otherFrom = sanitize_relay_id(json_str(tunnelMsg, "from_uuid"));
+                BOOST_LOG(warning) << "[RELAY-TUNNEL] second tcp_tunnel_open while a tunnel is active (from=" << otherFrom.substr(0, 12) << "), refusing";
+                std::lock_guard<std::mutex> l(g_send_mtx);
+                ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + otherId +
+                                    "\",\"from_uuid\":\"" + otherFrom + "\"}");
+              } else if ((tunnelMsg.find("tcp_tunnel_data") != std::string::npos ||
+                          tunnelMsg.find("tcp_tunnel_reconnect") != std::string::npos ||
+                          tunnelMsg.find("tcp_tunnel_close_all") != std::string::npos) &&
+                         otherTunnel(tunnelMsg)) {
+                BOOST_LOG(warning) << "[RELAY-TUNNEL] message for another tunnel ignored";
+              } else if (tunnelMsg.find("tcp_tunnel_data") != std::string::npos) {
                 // If TCP socket is not connected, reconnect (shouldn't happen normally)
                 if (tunnelSock == INVALID_SOCKET) {
                   tunnelSock = connectLocal();
@@ -1319,6 +1412,9 @@ namespace relay {
           transport->setRecvTimeout(RECV_TIMEOUT_MS);
           BOOST_LOG(info) << "[RELAY-TUNNEL] Tunnel ended after " << connectionCount
                           << " connections, restored normal timeout";
+          if (wsDead) {
+            break;  // §REVIEW-1213 H22：主迴圈跟著結束、走重連
+          }
         }
       }
 

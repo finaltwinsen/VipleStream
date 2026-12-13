@@ -937,11 +937,55 @@ namespace media_share {
     return {};
   }
 
+  // §REVIEW-1213 H6：遞迴刪除／複製原本每一層都拿完整路徑重新開檔，只在展開目錄時檢查「現在還不是連結」。
+  // 檢查之後、真的刪或複製子項之前，對分享資料夾有寫入權的本機使用者可以把子資料夾換成 junction／符號連結，
+  // 服務（SYSTEM）就沿著它刪掉或讀出分享根以外的檔案、或把複製的檔案寫到任意位置。
+  // Windows：展開目錄時開一個目錄 handle，用同一個 handle 驗證不是 reparse point，並在處理完這個目錄的所有子項之前一直拿著。
+  // handle 不給 FILE_SHARE_DELETE／FILE_SHARE_WRITE：別人不能把這個目錄改名移走、再放一個同名 junction（2026-12-13 實測擋得住）。
+  // 擋不住的（實測）：只要 FILE_WRITE_ATTRIBUTES 就能開同一個目錄送 FSCTL_SET_REPARSE_POINT，把「空的」目錄原地變成 junction，
+  // share mode 管不到這個權限。刪除時影響不大（目錄清空後 RemoveDirectoryW 只刪 junction 本身），但複製時剛建好的空目的目錄
+  // 可以被這樣換掉。所以這裡只是縮小時間窗；完整修法是子項一律用持有的目錄 handle 做相對開檔（NtCreateFile 的 RootDirectory）。
+  // POSIX 這一側還是路徑檢查（要改成 openat／unlinkat 逐層），見審查報告。
+#ifdef _WIN32
+  struct dir_hold_t {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    dir_hold_t() = default;
+    dir_hold_t(const dir_hold_t &) = delete;
+    dir_hold_t &operator=(const dir_hold_t &) = delete;
+    ~dir_hold_t() {
+      if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+      }
+    }
+  };
+
+  std::shared_ptr<dir_hold_t> hold_dir(const fs::path &p, const char *changed_msg, std::string *err) {
+    auto hold = std::make_shared<dir_hold_t>();
+    hold->h = CreateFileW(p.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (hold->h == INVALID_HANDLE_VALUE) {
+      const DWORD e = GetLastError();
+      *err = e == ERROR_SHARING_VIOLATION ? std::string("failed: folder is in use") : win_failed(e);
+      return nullptr;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag {};
+    if (!GetFileInformationByHandleEx(hold->h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      *err = changed_msg;
+      return nullptr;
+    }
+    return hold;
+  }
+#endif
+
   // honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
   std::string erase_tree(const fs::path &root, std::uint64_t id, bool honor_cancel, bool count_progress) {
     struct frame_t {
       fs::path path;
       bool expanded;
+#ifdef _WIN32
+      std::shared_ptr<dir_hold_t> hold;  // §REVIEW-1213 H6：處理完子項之前釘住這個目錄
+#endif
     };
 #ifndef _WIN32
     walk_dev_t walk;
@@ -986,6 +1030,16 @@ namespace media_share {
           if (is_reparse_path(path)) {
             return "failed: path changed during delete";
           }
+#ifdef _WIN32
+          {
+            std::string herr;
+            auto hold = hold_dir(path, "failed: path changed during delete", &herr);
+            if (!hold) {
+              return herr;
+            }
+            stack.back().hold = std::move(hold);
+          }
+#endif
           std::vector<fs::path> kids;
           const auto err = list_children(path, &kids);
           if (!err.empty()) {
@@ -1019,6 +1073,10 @@ namespace media_share {
         continue;
       }
       const fs::path path = stack.back().path;
+#ifdef _WIN32
+      // 自己的 handle 不給 FILE_SHARE_DELETE，刪目錄前先放掉。這之後這一層若被換成 junction，RemoveDirectoryW 也只刪 junction 本身。
+      stack.back().hold.reset();
+#endif
       const auto err = remove_leaf(path);
       if (!err.empty()) {
         return err;
@@ -1221,6 +1279,11 @@ namespace media_share {
       fs::path src;
       fs::path dst;
       bool expanded;
+#ifdef _WIN32
+      // §REVIEW-1213 H6：來源與目的目錄都要釘住——目的目錄被換成 junction 時，SYSTEM 會把檔案建到任意位置
+      std::shared_ptr<dir_hold_t> hold_src;
+      std::shared_ptr<dir_hold_t> hold_dst;
+#endif
     };
     std::vector<frame_t> stack;
     stack.push_back(frame_t {src_root, dst_root, false});
@@ -1271,6 +1334,21 @@ namespace media_share {
           if (is_reparse_path(src)) {
             return "failed: path changed during copy";
           }
+#ifdef _WIN32
+          {
+            std::string herr;
+            auto hs = hold_dir(src, "failed: path changed during copy", &herr);
+            if (!hs) {
+              return herr;
+            }
+            auto hd = hold_dir(dst, "failed: path changed during copy", &herr);
+            if (!hd) {
+              return herr;
+            }
+            stack.back().hold_src = std::move(hs);
+            stack.back().hold_dst = std::move(hd);
+          }
+#endif
           std::vector<fs::path> kids;
           err = list_children(src, &kids);
           if (!err.empty()) {

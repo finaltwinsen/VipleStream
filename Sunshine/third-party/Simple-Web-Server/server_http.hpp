@@ -231,6 +231,7 @@ namespace SimpleWeb {
       std::unique_ptr<asio::streambuf> streambuf;
       asio::streambuf content_streambuf;
       std::weak_ptr<Connection> connection;
+      std::function<bool(const char *, std::size_t)> body_sink_fn;  // VipleStream §REVIEW-1213 H7
       std::string optimization = std::to_string(0); // TODO: figure out what goes wrong in gcc optimization without this line
 
       Request(std::size_t max_request_streambuf_size, const std::shared_ptr<Connection> &connection_) noexcept
@@ -251,6 +252,14 @@ namespace SimpleWeb {
 
       /// The time point when the request header was fully read.
       std::chrono::system_clock::time_point header_read_time;
+
+      /// VipleStream §REVIEW-1213 H7: set when the body was handed to body_sink instead of being buffered in content.
+      bool content_streamed = false;
+      /// VipleStream §REVIEW-1213 H7: the sink refused a chunk; the rest of the body was not read (the connection is
+      /// closed after the response).
+      bool content_aborted = false;
+      /// VipleStream §REVIEW-1213 H7: per-request state for the body_sink user (destroyed with the request).
+      std::shared_ptr<void> user_data;
 
       asio::ip::tcp::endpoint remote_endpoint() const noexcept {
         try {
@@ -452,6 +461,15 @@ namespace SimpleWeb {
     /// request has a body (Content-Length > 0, or chunked: content_length is then the maximum value). Return
     /// StatusCode::unknown to read the body, or another status code to answer it and close the connection.
     std::function<StatusCode(const std::shared_ptr<typename ServerBase<socket_type>::Request> &, unsigned long long /*content_length*/)> check_content;
+
+    /// VipleStream §REVIEW-1213 H7: optional streaming body. Called after check_content accepted a body. Return a sink to
+    /// have the body handed over in pieces (at most k_body_piece bytes) instead of being buffered in request->content
+    /// (which holds the whole body in memory: an unbounded upload filled the host's RAM). The sink returns false to stop
+    /// reading; the handler then runs with request->content_aborted set and the connection is closed after the
+    /// response. Each piece restarts the body timeout, so a long upload is limited by idle time, not total time.
+    std::function<std::function<bool(const char *, std::size_t)>(const std::shared_ptr<typename ServerBase<socket_type>::Request> &)> body_sink;
+    static constexpr std::size_t k_body_piece = 64 * 1024;
+    static constexpr std::size_t k_max_streamed_chunk = 16 * 1024 * 1024;
 
     /// VipleStream §HTTP-LIMIT: called when a new connection is closed because of max_connections(_per_address).
     std::function<void(const std::string & /*address*/, bool /*per_address*/)> on_connection_limit;
@@ -727,6 +745,28 @@ namespace SimpleWeb {
             if(content_length > 0 && !this->content_allowed(session, content_length))
               return;
 
+            // VipleStream §REVIEW-1213 H7: hand the body to the sink piece by piece
+            if(content_length > 0 && this->body_sink) {
+              if(auto sink = this->body_sink(session->request)) {
+                session->request->content_streamed = true;
+                auto &source = *session->request->streambuf;
+                const auto first = std::min<std::size_t>(content_length, (unsigned long long)num_additional_bytes);
+                // an empty piece first: a sink that already knows it will refuse answers now instead of after the first piece
+                bool ok = sink(nullptr, 0);
+                if(ok && first > 0) {
+                  ok = this->feed_sink(sink, source.data(), first);
+                  source.consume(first);
+                }
+                if(!ok || content_length == first) {
+                  session->request->content_aborted = !ok;
+                  this->find_resource(session);
+                }
+                else
+                  this->read_streamed_body(session, std::move(sink), content_length - first);
+                return;
+              }
+            }
+
             if(num_additional_bytes > 0) {
               auto content_bytes = std::min<std::size_t>(content_length, (unsigned long long)num_additional_bytes);
               auto &source = *session->request->streambuf;
@@ -754,6 +794,18 @@ namespace SimpleWeb {
           else if((header_it = session->request->header.find("Transfer-Encoding")) != session->request->header.end() && header_it->second == "chunked") {
             if(!this->content_allowed(session, (std::numeric_limits<unsigned long long>::max)()))
               return;
+            // VipleStream §REVIEW-1213 H7: chunked bodies go to the sink after each chunk (see flush_chunked_to_sink)
+            if(this->body_sink) {
+              if(auto sink = this->body_sink(session->request)) {
+                session->request->content_streamed = true;
+                if(!sink(nullptr, 0)) {  // refused before any chunk: answer now
+                  session->request->content_aborted = true;
+                  this->find_resource(session);
+                  return;
+                }
+                session->request->body_sink_fn = std::move(sink);
+              }
+            }
             // Expect hex number to not exceed 16 bytes (64-bit number), but take into account previous additional read bytes
             auto chunk_size_streambuf = std::make_shared<asio::streambuf>(std::max<std::size_t>(16 + 2, session->request->streambuf->size()));
 
@@ -794,7 +846,9 @@ namespace SimpleWeb {
             return;
           }
 
-          if(chunk_size + session->request->content_streambuf.size() > session->request->content_streambuf.max_size()) {
+          // VipleStream §REVIEW-1213 H7: a streamed body still reads one whole chunk into memory before handing it over
+          if(chunk_size + session->request->content_streambuf.size() > session->request->content_streambuf.max_size() ||
+             (session->request->body_sink_fn && chunk_size > k_max_streamed_chunk)) {
             auto response = std::shared_ptr<Response>(new Response(session, this->config.timeout_content));
             response->write(StatusCode::client_error_payload_too_large);
             if(this->on_error)
@@ -803,6 +857,12 @@ namespace SimpleWeb {
           }
 
           auto read_next = [this, chunk_size](const std::shared_ptr<Session> &session, const std::shared_ptr<asio::streambuf> &chunk_size_streambuf) {
+            // VipleStream §REVIEW-1213 H7: hand this chunk to the sink; a refusal ends the body here
+            if(!this->flush_chunked_to_sink(session)) {
+              session->request->content_aborted = true;
+              this->find_resource(session);
+              return;
+            }
             if(chunk_size == 0) {
               if(chunk_size_streambuf->size() > 0) {
                 // Remaining bytes are the beginning of the next request
@@ -879,6 +939,59 @@ namespace SimpleWeb {
       });
     }
 
+    /// VipleStream §REVIEW-1213 H7: feeds the readable bytes of a const buffer sequence to the sink.
+    template <class Buffers>
+    bool feed_sink(const std::function<bool(const char *, std::size_t)> &sink, const Buffers &buffers, std::size_t limit) {
+      for(auto it = asio::buffer_sequence_begin(buffers); it != asio::buffer_sequence_end(buffers) && limit > 0; ++it) {
+        const asio::const_buffer b = *it;
+        const auto n = std::min<std::size_t>(b.size(), limit);
+        if(n > 0 && !sink(static_cast<const char *>(b.data()), n))
+          return false;
+        limit -= n;
+      }
+      return true;
+    }
+
+    /// VipleStream §REVIEW-1213 H7: reads the rest of a Content-Length body in pieces and hands each to the sink.
+    void read_streamed_body(const std::shared_ptr<Session> &session, std::function<bool(const char *, std::size_t)> sink, unsigned long long remaining) {
+      auto buffer = std::make_shared<std::vector<char>>(std::min<unsigned long long>(remaining, k_body_piece));
+      auto sink_ptr = std::make_shared<std::function<bool(const char *, std::size_t)>>(std::move(sink));
+      asio::async_read(*session->connection->socket, asio::buffer(*buffer), asio::transfer_exactly(buffer->size()), [this, session, buffer, sink_ptr, remaining](const error_code &ec, std::size_t bytes_transferred) {
+        auto lock = session->connection->handler_runner->continue_lock();
+        if(!lock)
+          return;
+        if(ec) {
+          if(this->on_error)
+            this->on_error(session->request, ec);
+          return;
+        }
+        // progress restarts the body timeout: a long upload is bounded by idle time, not total time
+        session->connection->set_timeout(this->config.timeout_body != 0 ? this->config.timeout_body : this->config.timeout_content);
+        const bool ok = (*sink_ptr)(buffer->data(), bytes_transferred);
+        const auto left = remaining - bytes_transferred;
+        if(!ok || left == 0) {
+          session->request->content_aborted = !ok;
+          this->find_resource(session);
+          return;
+        }
+        this->read_streamed_body(session, std::move(*sink_ptr), left);
+      });
+    }
+
+    /// VipleStream §REVIEW-1213 H7: moves what the chunked reader collected in content_streambuf to the sink.
+    bool flush_chunked_to_sink(const std::shared_ptr<Session> &session) {
+      auto &req = *session->request;
+      if(!req.body_sink_fn)
+        return true;
+      auto &buf = req.content_streambuf;
+      const auto n = buf.size();
+      const bool ok = n == 0 || this->feed_sink(req.body_sink_fn, buf.data(), n);
+      buf.consume(n);
+      if(ok)
+        session->connection->set_timeout(this->config.timeout_body != 0 ? this->config.timeout_body : this->config.timeout_content);
+      return ok;
+    }
+
     /// VipleStream §HTTP-LIMIT: asks check_content (if set) whether to read this body. When refused, answers with the
     /// returned status and closes the connection after the response (the unread body must not be parsed as a request).
     bool content_allowed(const std::shared_ptr<Session> &session, unsigned long long content_length) {
@@ -945,7 +1058,8 @@ namespace SimpleWeb {
         response->send_on_delete([this, response](const error_code &ec) {
           response->session->connection->cancel_timeout();
           if(!ec) {
-            if(response->close_connection_after_response)
+            // VipleStream §REVIEW-1213 H7: the unread rest of an aborted body must not be parsed as the next request
+            if(response->close_connection_after_response || response->session->request->content_aborted)
               return;
 
             auto range = response->session->request->header.equal_range("Connection");

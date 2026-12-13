@@ -133,6 +133,13 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 審查修正批次 A（§REVIEW-1213：host 網路與 relay）** — relay 同 UUID 在線拒絕（resume_token 接手）、預設要 PSK＋TLS 才啟動
+  （`--allow-open`／`--allow-plaintext`，**行為改變**）、log 不記 rikey／psk_hash／隧道資料、UDP 隧道換邊、proxy 回應比對請求、flow 上限；
+  host 端 WS 半框續讀（relay_ws_frame.h）、tcp_tunnel_open 要 60 秒內有簽章的 /launch、RTSP 重用限制、CSRF 同源（csrf_origin.h）、
+  被拒的 /launch 不再先拉回主控台、session_clear 不阻塞、/transfer/blob 邊收邊寫（中途拒絕會斷線，client 要把 reset 當失敗）。
+  本機第二個 server＋relay 全項實測、host REMNANT 75 秒正常。**待做**：Linux 容器建置（media_share 有一處 Linux 修正沒驗）；
+  H6 只做 Windows 且擋不住「空目錄原地變 junction」（要改成 handle 相對開檔）；M17 真正的回滾在 stream.cpp；relay 每 peer 憑證
+  challenge 與 UDP side token（要改協定，設計在報告）；`docs/usage*.md` 補 relay PSK＋TLS 與新旗標；relay 代理 /cancel 5 秒逾時回 500（既有）。
 - **12-13 審查修正批次 B（§REVIEW-1213：host 場次與平台）** — 收場後廣播執行緒仍用場次（閘門＋等放手 3 秒）、start() 先 RUNNING 才登記
   QUIC 閘門與計數、SYSTEM 對使用者路徑的存在檢查改在 as_user 內並拒 reparse point、Linux 虛擬手把 -1 索引、雙卡 layer 舊路徑 VK_TIMEOUT、
   同影像兩層 layout、PyroWave 快取 incarnation、hole punch ACK 位址、RAM 擷取旋轉、擷取 socket 權限、driver 卸載 UAF、proc_t 鎖、

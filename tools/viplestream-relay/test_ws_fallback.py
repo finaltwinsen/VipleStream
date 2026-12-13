@@ -20,7 +20,9 @@ from typing import Optional, Tuple
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-import relay_server as rs
+# §REVIEW-1213：用 `python -I`（隔離模式）跑時 sys.path 不含腳本目錄，自己加
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relay_server as rs  # noqa: E402
 
 WS_PORT = 29999
 UDP_PORT = 29998
@@ -122,13 +124,15 @@ async def ws_recv_until_text(r) -> str:
 
 
 async def ws_recv_until_bin(r, timeout: float = 2.0) -> bytes:
-    async with asyncio.timeout(timeout):
+    # §REVIEW-1213：原本用 asyncio.timeout（3.11 才有），relay 宣稱支援 3.7+
+    async def _inner():
         while True:
             f = await ws_recv_any(r)
             if f is None:
                 raise EOFError
             if f[0] == 0x2:
                 return f[1]
+    return await asyncio.wait_for(_inner(), timeout)
 
 
 def psk_hash(psk, uid):
@@ -149,12 +153,6 @@ class UdpCollector(asyncio.DatagramProtocol):
         parsed = parse_datagram(self.token, data)
         if parsed is not None:
             self.q.put_nowait(parsed)
-
-
-async def allocate(aw, br, target_uuid):
-    await ws_send_text(aw, json.dumps({
-        "type": "udp_tunnel_allocate", "target_uuid": target_uuid}))
-    alloc_a = json.loads(await ws_recv_until_text(aw._reader) if hasattr(aw, "_reader") else "")  # not used — see below
 
 
 async def register(r, w, uid, role):
@@ -319,20 +317,21 @@ async def run_test() -> int:
         # Scenario 1: WS on both sides (the primary "no UDP reachable" fallback)
         await scenario_ws_ws(ar, aw, a_uuid, br, bw, b_uuid)
 
-        # Scenario 2 (cross-mode A=UDP, B=WS) is implemented in relay_server but
-        # this unit test's probe-drain timing is racy on some setups. Cross-mode
-        # forwarding is covered in integration tests when real Sunshine/Moonlight
-        # clients connect through the deployed relay.
-        # relay_udp_addr = (HOST, UDP_PORT)
-        # await scenario_cross(ar, aw, a_uuid, br, bw, b_uuid, relay_udp_addr)
+        # Scenario 2: cross-mode A=UDP, B=WS（§REVIEW-1213：原本註解掉卻照樣印 all pass）
+        relay_udp_addr = (HOST, UDP_PORT)
+        await scenario_cross(ar, aw, a_uuid, br, bw, b_uuid, relay_udp_addr)
 
         print("[DONE] WS fallback + cross-mode + stats all pass")
         return 0
     finally:
+        # §REVIEW-1213：Python 3.12 的 Server.wait_closed() 會等所有連線關掉，先關 client 端，否則結束時卡住
+        for w in [x for x in (locals().get("aw"), locals().get("bw")) if x is not None]:
+            w.close()
+        await asyncio.sleep(0.1)
         server_task.cancel()
         try:
             await server_task
-        except Exception:
+        except (asyncio.CancelledError, Exception):  # 3.8 起 CancelledError 不是 Exception
             pass
 
 

@@ -531,20 +531,40 @@ namespace rtsp_stream {
         return;
       }
 
+      // §REVIEW-1213 M2：重用快取的 launch 原本沒有任何限制（任何來源、次數、時間都行）。這條路只給 relay 隧道用
+      // （隧道的 RTSP 連線一律從本機 loopback 進來；host 的 sunshine.log 歷來沒有出現過區網直連走到重用），
+      // 所以限定：快取那一筆當初是配給 loopback 連線、這一條也是 loopback、在 ping_timeout 內、最多 kMaxTunnelReuse 次。
+      boost::system::error_code addr_ec;
+      const auto remote = socket->sock.remote_endpoint(addr_ec);
+      const bool from_loopback = !addr_ec && remote.address().is_loopback();
+
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
         BOOST_LOG(info) << "RTSP session assigned to incoming connection";
         socket->session = launch_session;
-        last_session = launch_session;  // Cache for tunnel reconnects
+        if (last_session.lock() != launch_session) {
+          last_session = launch_session;  // Cache for tunnel reconnects
+          last_session_loopback = from_loopback;
+          last_session_assigned_at = std::chrono::steady_clock::now();
+          last_session_reuses = 0;
+        }
         socket->read();
-      } else if (auto cached = last_session.lock()) {  // §S.5a weak_ptr::lock()
+      } else if (auto cached = last_session.lock();
+                 cached && from_loopback && last_session_loopback &&
+                 std::chrono::steady_clock::now() - last_session_assigned_at < std::max<std::chrono::milliseconds>(config::stream.ping_timeout, 10s) &&
+                 last_session_reuses < kMaxTunnelReuse) {  // §S.5a weak_ptr::lock()
         // VipleStream: Relay tunnel splits RTSP into multiple TCP connections.
         // After the first /launch session is consumed, subsequent SETUP requests
         // arrive as new TCP accepts. Reuse the cached session for these.
-        BOOST_LOG(info) << "RTSP session reused from tunnel (no new launch event)";
+        ++last_session_reuses;
+        BOOST_LOG(info) << "RTSP session reused from tunnel (no new launch event, reuse #" << last_session_reuses << ')';
         socket->session = cached;
         socket->read();
       } else {
+        if (last_session.lock()) {
+          BOOST_LOG(warning) << "[VIPLE-RTSP-REUSE] refused to reuse the cached launch (loopback=" << from_loopback
+                             << " cached_loopback=" << last_session_loopback << " reuses=" << last_session_reuses << ')';
+        }
         BOOST_LOG(info) << "No pending session for incoming RTSP connection (closed)";
 
         // If there is no session pending, close the connection immediately
@@ -593,12 +613,17 @@ namespace rtsp_stream {
       // （§M01-D：raise 直接覆寫 pending，等同 pop 舊的再 raise 新的，
       // 但中間不留 handle_accept 看得到「沒有 pending」的空窗。下面的
       // expires_after 會取消舊 launch 的逾時 wait，重新計時。）
+      const std::uint32_t raised_id = launch_session ? launch_session->id : 0u;  // §REVIEW-1213 M16
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
       raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
+      // §REVIEW-1213 M16（同類）：已到期、排在佇列裡的舊逾時不會被 expires_after 取消；只作廢自己那一筆（比對 id）
+      raised_timer.async_wait([this, raised_id](const boost::system::error_code &ec) {
         if (!ec) {
+          if (auto cur = launch_event.view(0s); !cur || cur->id != raised_id) {
+            return;
+          }
           auto discarded = launch_event.pop(0s);
           if (discarded) {
             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
@@ -638,7 +663,13 @@ namespace rtsp_stream {
           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
         } else {
           raised_timer.cancel();
-          launch_event.pop();
+          // §REVIEW-1213 M16：原本用沒有逾時的 pop()。view 之後同一筆可能已被逾時處理常式或 drop_pending_launch() 取走，
+          // 這時 pop() 會在共用的控制執行緒上永久等下去（所有場次的控制輸入停住，下一個 /launch 還會被它吃掉）。
+          // 改成不等；取到的不是這一筆（剛好換成新的 launch）就放回去。
+          if (auto popped = launch_event.pop(0s); popped && popped->id != launch_session_id) {
+            BOOST_LOG(warning) << "[VIPLE-RTSP] session_clear raced with a new launch (id="sv << popped->id << "), putting it back"sv;
+            launch_event.raise(std::move(popped));
+          }
         }
       }
       last_session.reset();  // VipleStream: clear cached tunnel session
@@ -655,6 +686,11 @@ namespace rtsp_stream {
 
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;
     std::weak_ptr<launch_session_t> last_session;  // §S.5a VipleStream: weak ref — session lifetime tied to connection
+    // §REVIEW-1213 M2：重用快取 launch 的限制（只在 RTSP 的 io_context 執行緒上讀寫）
+    static constexpr int kMaxTunnelReuse = 16;
+    bool last_session_loopback = false;
+    std::chrono::steady_clock::time_point last_session_assigned_at {};
+    int last_session_reuses = 0;
 
     // 「全部結束」（terminate_sessions）每次加一。cmd_announce 處理到一半（launch 已被 RTSP 連線取走、場次還沒放進
     // 清單）時 clear(true) 與 drop_pending_launch 都看不到它；cmd_announce 進來時記下這個值，放進清單後再比一次。
@@ -1559,10 +1595,30 @@ namespace rtsp_stream {
     if (cancelled) {
       BOOST_LOG(info) << "[VIPLE-SESSION-STOP] sessions were terminated while this ANNOUNCE was being handled; not starting it"sv;
     } else {
+      // remote_endpoint() 丟例外時 start() 還沒碰到場次，可以照一般的啟動失敗收掉
+      std::string peer_addr;
       try {
-        start_failed = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+        peer_addr = sock.remote_endpoint().address().to_string();
       } catch (const std::exception &e) {
-        BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what();
+        BOOST_LOG(error) << "[VIPLE-RTSP] client went away before the session started: "sv << e.what();
+      }
+      if (!peer_addr.empty()) {
+        try {
+          start_failed = stream::session::start(*stream_session, peer_addr);
+        } catch (const std::exception &e) {
+          // §REVIEW-1213 M17：start() 中途丟例外時，場次可能已經放進控制迴圈的清單、執行緒也可能已經建立，
+          // 狀態卻停在 STARTING（stop() 會一直等它離開 STARTING）。這時從清單 remove 讓 session_t 解構，
+          // 不是 joinable 的 std::thread 直接 terminate，就是控制迴圈拿著懸空指標。回滾要在 stream.cpp 的 start() 裡做
+          // （另一批處理）；這一側先把場次留著不釋放（標記停止、移出清單），寧可洩漏一個場次物件也不要 UAF／terminate。
+          BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what() << " (session object kept alive)"sv;
+          stream::session::request_stop(*stream_session);
+          static std::mutex quarantine_mtx;
+          static std::vector<std::shared_ptr<stream::session_t>> quarantine;
+          {
+            std::lock_guard lk(quarantine_mtx);
+            quarantine.push_back(stream_session);
+          }
+        }
       }
     }
     if (start_failed) {

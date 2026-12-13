@@ -42,6 +42,7 @@
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
+#include "csrf_origin.h"  // §REVIEW-1213 H28
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -575,8 +576,17 @@ namespace confighttp {
     }
 
     // A browser-like request arrived with an Origin/Referer that doesn't match an allowed origin.
-    // Require a CSRF token.
     const std::string_view blocked_origin = (origin_it != request->header.end()) ? origin_it->second : referer_it->second;
+
+    // §REVIEW-1213 H28：前端沒有帶 CSRF token（getCSRFToken 沒有人用），allowlist 預設只有 localhost，用區網位址開 Web UI 的
+    // 寫入請求全部 400。來源跟這個請求的 Host 完全相同（https、主機、埠）就是 Web UI 自己的頁面，放行。
+    // 有 Origin 時只看 Origin（瀏覽器一定送、網頁改不了）；沒有才看 Referer。
+    if (const auto host_it = request->header.find("Host"); host_it != request->header.end() &&
+                                                           csrf_origin::same_origin_as_host(blocked_origin, host_it->second)) {
+      return true;
+    }
+
+    // Require a CSRF token.
     // Extract token from X-CSRF-Token header
     const auto header_it = request->header.find("X-CSRF-Token");
     if (header_it == request->header.end()) {

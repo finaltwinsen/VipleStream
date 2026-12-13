@@ -8,9 +8,13 @@ Clients (Sunshine/Moonlight) register with their UUID and exchange STUN endpoint
 NO streaming data passes through this server — only signaling messages (< 1KB each).
 
 Usage:
-    python relay_server.py                          # Default port 9999, no auth
-    python relay_server.py --port 9999 --psk mykey  # With PSK authentication
-    python relay_server.py --tls cert.pem key.pem   # With TLS
+    python relay_server.py --psk mykey --tls cert.pem key.pem       # public relay (PSK + TLS)
+    python relay_server.py --host 127.0.0.1 --psk mykey             # behind Cloudflare Tunnel / nginx (TLS upstream)
+    python relay_server.py --host 127.0.0.1 --allow-open            # local testing only
+
+§REVIEW-1213 H2：a relay reachable from other machines must run with --psk and with TLS (--tls, or bind to
+loopback behind a TLS-terminating proxy). Without them anyone who knows a host's UUID can talk to the host.
+--allow-open / --allow-plaintext turn the checks off explicitly.
 
 Protocol:
     1. Client connects via WebSocket to ws://relay:9999/
@@ -25,9 +29,13 @@ Falls back to built-in asyncio if websockets not available.
 """
 
 import asyncio
-import json
+import base64
 import hashlib
 import hmac
+import ipaddress
+import json
+import os
+import struct
 import time
 import argparse
 import logging
@@ -38,15 +46,24 @@ from typing import Dict, Optional, Set
 
 logger = logging.getLogger("relay")
 
+# §REVIEW-1213 H2：同一個 UUID 的舊連線超過這麼久沒有任何訊框，就讓新的註冊接手（host 每 25 秒送 ping）
+STALE_TAKEOVER_S = 60.0
+# §REVIEW-1213 M3：資源上限
+MAX_FLOWS_PER_PEER = 8            # 每個 peer（以請求者計）同時存在的 UDP flow
+MAX_PENDING_PROXY_PER_PEER = 32   # 每個請求者還沒收到回應的 http_proxy
+PROXY_PENDING_TTL_S = 120.0       # 沒回應的 http_proxy 記錄保留多久
+SEND_TIMEOUT_S = 5.0              # 轉送給別的 peer 時等它的 TCP 緩衝消化的上限
+MAX_ID_LEN = 128                  # uuid／request_id 等字串欄位的長度上限
+
 # ============================================================
 # Registry: tracks connected peers and their endpoints
 # ============================================================
 
 class Peer:
     __slots__ = ("uuid", "role", "stun_ip", "stun_port", "nat_type",
-                 "writer", "last_seen", "extra", "udp_flows")
+                 "writer", "last_seen", "extra", "udp_flows", "resume_token", "real_ip")
 
-    def __init__(self, uuid: str, role: str, writer):
+    def __init__(self, uuid: str, role: str, writer, real_ip: str = ""):
         self.uuid = uuid
         self.role = role  # "server" or "client"
         self.stun_ip = ""
@@ -56,6 +73,11 @@ class Peer:
         self.last_seen = time.time()
         self.extra = {}
         self.udp_flows: Set[int] = set()  # flow_ids owned by this peer (for cleanup)
+        # §REVIEW-1213 H2：註冊成功時發給這條連線的接手憑證。同一個 UUID 在線時，只有拿得出它的新連線
+        # （同一個 host 斷線重連）才能接手；別人用同一個 UUID 註冊會被拒絕。
+        self.resume_token = os.urandom(16).hex()
+        # 對方的真實 IP（在 loopback 反向代理後面時取 CF-Connecting-IP／X-Forwarded-For）。UDP 隧道用來辨認是哪一端。
+        self.real_ip = real_ip
 
 
 class UdpFlow:
@@ -73,7 +95,7 @@ class UdpFlow:
     Stats track mode combination and byte counters for diagnostic UI.
     """
     __slots__ = ("flow_id", "peer_a_uuid", "peer_b_uuid",
-                 "endpoint_a", "endpoint_b", "token",
+                 "endpoint_a", "endpoint_b", "token", "auto_a", "auto_b",
                  "bin_sent", "bin_dropped",
                  "created_at", "last_active",
                  "bytes_a_to_b", "bytes_b_to_a",
@@ -85,6 +107,10 @@ class UdpFlow:
         self.peer_b_uuid = peer_b_uuid
         self.endpoint_a = None  # ("udp", addr) or ("ws", writer)
         self.endpoint_b = None
+        # §REVIEW-1213 H23：endpoint 是 relay 自己推定的（對面還沒送過任何封包、先綁到它的 WS）。
+        # 之後那一端真的從 UDP 送來、HMAC 正確時可以改綁。
+        self.auto_a = False
+        self.auto_b = False
         self.token = token  # 16-byte random, shared by both peers
         self.created_at = time.time()
         self.last_active = self.created_at
@@ -130,11 +156,55 @@ class Registry:
         self.connections: Set = set()      # active writer set
         self.flows: Dict[int, UdpFlow] = {}  # flow_id -> UdpFlow
         self._next_flow_id = 1  # 0 reserved
+        # §REVIEW-1213 M3：http_proxy 的回應只能由當初被請求的目標送回給請求者。
+        # (requester_uuid, request_id) -> (target_uuid, 建立時間)
+        self.pending_proxy: Dict[tuple, tuple] = {}
+        # §REVIEW-1213 M3：tcp_tunnel 的 server→client 方向只能送給「先對它開過隧道」的 client。
+        # (server_uuid, client_uuid) -> 最後使用時間
+        self.tunnel_pairs: Dict[tuple, float] = {}
 
-    def register(self, peer: Peer):
+    def _drop_pairs(self, uuid: str):
+        for key in [k for k in self.pending_proxy if k[0] == uuid or self.pending_proxy[k][0] == uuid]:
+            del self.pending_proxy[key]
+        for key in [k for k in self.tunnel_pairs if uuid in k]:
+            del self.tunnel_pairs[key]
+
+    def add_pending_proxy(self, requester: str, request_id: str, target: str) -> bool:
+        now = time.time()
+        for key in [k for k, v in self.pending_proxy.items() if now - v[1] > PROXY_PENDING_TTL_S]:
+            del self.pending_proxy[key]
+        if sum(1 for k in self.pending_proxy if k[0] == requester) >= MAX_PENDING_PROXY_PER_PEER:
+            return False
+        self.pending_proxy[(requester, request_id)] = (target, now)
+        return True
+
+    def take_pending_proxy(self, responder: str, requester: str, request_id: str) -> bool:
+        entry = self.pending_proxy.get((requester, request_id))
+        if not entry or entry[0] != responder:
+            return False
+        del self.pending_proxy[(requester, request_id)]
+        return True
+
+    def register(self, peer: Peer, resume_token: str = "") -> bool:
+        """§REVIEW-1213 H2：同一個 UUID 已經在線就拒絕（原本直接關掉舊連線換新的：host 的 UUID 在精簡 /serverinfo 裡公開，
+        任何人都能把 host 踢掉、改收它的 /launch）。例外：
+          - 新連線帶了舊連線拿到的 resume_token（同一個 host 斷線重連，舊連線在 relay 上還沒逾時）；
+          - 舊連線已經 STALE_TAKEOVER_S 秒沒有任何訊框（半開的 TCP；host 每 25 秒送一次 ping）。
+        回傳 False＝拒絕。"""
         old = self.peers.get(peer.uuid)
         if old and old.writer != peer.writer:
-            # Close old connection if UUID re-registers
+            token_ok = bool(resume_token) and isinstance(resume_token, str) and \
+                hmac.compare_digest(resume_token.encode(), old.resume_token.encode())
+            stale = time.time() - old.last_seen > STALE_TAKEOVER_S
+            if not token_ok and not stale:
+                logger.warning(f"[REG] {peer.uuid[:8]}.. already online - new registration refused")
+                return False
+            logger.info(f"[REG] {peer.uuid[:8]}.. taken over by a new connection "
+                        f"({'resume token' if token_ok else 'old connection stale'})")
+            # 舊連線的 flow 屬於舊的 writer，一起收掉；舊連線的 finally 只會清 writer 對得上的項目
+            for flow_id in list(old.udp_flows):
+                self._close_flow(flow_id)
+            self._drop_pairs(peer.uuid)
             try:
                 old.writer.close()
             except Exception:
@@ -142,6 +212,7 @@ class Registry:
         self.peers[peer.uuid] = peer
         self.connections.add(peer.writer)
         logger.info(f"[REG] {peer.role} {peer.uuid[:8]}.. registered")
+        return True
 
     def unregister(self, writer):
         self.connections.discard(writer)
@@ -151,11 +222,15 @@ class Registry:
             peer = self.peers[uuid]
             for flow_id in list(peer.udp_flows):
                 self._close_flow(flow_id)
+            self._drop_pairs(uuid)
             del self.peers[uuid]
             logger.info(f"[UNREG] {uuid[:8]}.. disconnected")
 
     def allocate_flow(self, peer_a_uuid: str, peer_b_uuid: str) -> UdpFlow:
         """Allocate a new UDP tunnel flow between two peers. Returns the flow."""
+        # §REVIEW-1213 M3：已註冊的 peer 原本可以無限配置 flow，把 65535 個 flow_id 用完
+        if sum(1 for f in self.flows.values() if f.peer_a_uuid == peer_a_uuid) >= MAX_FLOWS_PER_PEER:
+            raise RuntimeError(f"too many UDP flows for this peer (max {MAX_FLOWS_PER_PEER})")
         # Find a free flow_id (wrap around, skip 0)
         for _ in range(65535):
             fid = self._next_flow_id
@@ -229,29 +304,44 @@ def verify_psk(psk: str, uuid: str, provided_hash: str) -> bool:
 # Minimal WebSocket implementation (no external dependencies)
 # Supports: text frames, ping/pong, close
 
-import struct
-import base64
-import os
-
 WS_MAGIC = b"258EAFA5-E914-47DA-95CA-5AB5AA86BE98"
 
 def ws_accept_key(key: str) -> str:
     h = hashlib.sha1(key.encode() + WS_MAGIC).digest()
     return base64.b64encode(h).decode()
 
-async def ws_handshake(reader, writer) -> bool:
-    """Perform WebSocket upgrade handshake."""
+def _real_ip(peername, headers: dict) -> str:
+    """§REVIEW-1213 H23：對方的真實 IP。只有連線本身來自 loopback（本機的 TLS 反向代理，例如 cloudflared、nginx）時
+    才信代理加的標頭。"""
+    ip = peername[0] if isinstance(peername, tuple) and peername else ""
+    try:
+        is_loop = ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        is_loop = False
+    if is_loop:
+        fwd = headers.get("cf-connecting-ip") or headers.get("x-forwarded-for", "").split(",")[0]
+        fwd = fwd.strip()
+        try:
+            ipaddress.ip_address(fwd)
+            return fwd
+        except ValueError:
+            pass
+    return ip
+
+
+async def ws_handshake(reader, writer) -> Optional[dict]:
+    """Perform WebSocket upgrade handshake. Returns the request headers, or None on failure."""
     data = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
     headers = {}
-    for line in data.decode().split("\r\n"):
+    # §REVIEW-1213 M3：原本 data.decode() 遇到非 UTF-8 的位元組會丟例外，這個例外在 handle_client 的 try/finally 之外
+    for line in data.decode("latin-1").split("\r\n"):
         if ":" in line:
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
 
     ws_key = headers.get("sec-websocket-key", "")
     if not ws_key:
-        writer.close()
-        return False
+        return None
 
     accept = ws_accept_key(ws_key)
     response = (
@@ -263,9 +353,18 @@ async def ws_handshake(reader, writer) -> bool:
     )
     writer.write(response.encode())
     await writer.drain()
-    return True
+    return headers
 
 MAX_FRAME_BYTES = 1024 * 1024
+
+
+def _unmask(payload: bytes, mask: bytes) -> bytes:
+    """§REVIEW-1213：原本逐位元組在 Python 裡 XOR（隧道熱路徑，20 Mbps 約每秒 250 萬次迴圈），改成整段大整數 XOR。"""
+    n = len(payload)
+    if n == 0:
+        return payload
+    key = (mask * ((n + 3) // 4))[:n]
+    return (int.from_bytes(payload, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
 
 
 async def ws_recv_frame(reader) -> Optional[tuple]:
@@ -306,7 +405,7 @@ async def ws_recv_frame(reader) -> Optional[tuple]:
     payload = await reader.readexactly(length)
 
     if masked and mask:
-        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        payload = _unmask(payload, mask)
 
     if opcode == 0x8:  # Close
         return None
@@ -349,7 +448,17 @@ def ws_pong() -> bytes:
 
 async def ws_send(writer, data: str):
     writer.write(ws_frame(data))
-    await writer.drain()
+    # §REVIEW-1213（R085 medium）：轉送給別的 peer 時，對方不讀就會一直卡在 drain()，送件者整個迴圈跟著停。
+    # 等太久就把那條連線關掉（它的 handler 會收尾）。
+    try:
+        await asyncio.wait_for(writer.drain(), timeout=SEND_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.warning("[SEND] peer not reading - closing its connection")
+        try:
+            writer.close()
+        except Exception:
+            pass
+        raise ConnectionError("peer send timeout")
 
 
 def ws_frame_binary(data: bytes) -> bytes:
@@ -378,33 +487,73 @@ async def ws_send_binary(writer, data: bytes):
 # Client handler
 # ============================================================
 
+def _short(uuid) -> str:
+    """log 只記 UUID 前 8 碼。"""
+    return (uuid[:8] + "..") if isinstance(uuid, str) and uuid else "?"
+
+
+def _path_only(path) -> str:
+    """§REVIEW-1213 H3：/launch 的 query 帶 rikey（串流金鑰），log 只記 ? 之前。"""
+    if not isinstance(path, str):
+        return "?"
+    return path.split("?", 1)[0][:64]
+
+
+def _str_field(data: dict, key: str, default: str = "") -> str:
+    """§REVIEW-1213（R085 low）：欄位型別不對（數字、清單…）原本會丟例外把整條連線斷掉；一律當成沒給。"""
+    v = data.get(key, default)
+    if not isinstance(v, str) or len(v) > MAX_ID_LEN:
+        return default
+    return v
+
+
+async def _forward(writer, text: str) -> bool:
+    """轉送給別的 peer。對方的連線有問題只影響它自己，不能讓送件者這條連線跟著斷。"""
+    try:
+        await ws_send(writer, text)
+        return True
+    except Exception as e:
+        logger.warning(f"[FWD] forward failed: {type(e).__name__}")
+        return False
+
+
 async def handle_client(reader, writer, psk: str):
     addr = writer.get_extra_info("peername")
     logger.info(f"[CONN] New connection from {addr}")
 
-    # Disable Nagle. The tunneled WS carrier ships per-packet RTP
-    # through this connection; batching inflates latency by hundreds
-    # of ms. Has to happen before the handshake so the first binary
-    # frames aren't stuck.
-    sock = writer.get_extra_info("socket")
-    if sock is not None:
-        try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError as e:
-            logger.debug(f"[CONN] {addr} TCP_NODELAY set failed: {e}")
-
-    if not await ws_handshake(reader, writer):
-        logger.warning(f"[CONN] {addr} WebSocket handshake failed")
-        return
-    logger.info(f"[CONN] {addr} WebSocket handshake OK")
-
     peer_uuid = None
     try:
+        # Disable Nagle. The tunneled WS carrier ships per-packet RTP
+        # through this connection; batching inflates latency by hundreds
+        # of ms. Has to happen before the handshake so the first binary
+        # frames aren't stuck.
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError as e:
+                logger.debug(f"[CONN] {addr} TCP_NODELAY set failed: {e}")
+
+        # §REVIEW-1213 M3：握手放進 try/finally。原本握手失敗或逾時（例外在 try 之外）連線不會被關，
+        # 未驗證的連線可以一直累積 socket。
+        headers = await ws_handshake(reader, writer)
+        if headers is None:
+            logger.warning(f"[CONN] {addr} WebSocket handshake failed")
+            return
+        real_ip = _real_ip(addr, headers)
+        logger.info(f"[CONN] {addr} WebSocket handshake OK")
+
         while True:
             frame = await asyncio.wait_for(ws_recv_frame(reader), timeout=120)
             if frame is None:
                 break
             opcode, payload = frame
+
+            # §REVIEW-1213 H2：任何訊框都算存活（原本只有文字 ping 才更新），接手判斷才看得出舊連線是不是半開
+            if peer_uuid:
+                me = registry.peers.get(peer_uuid)
+                if me is not None and me.writer is writer:
+                    me.last_seen = time.time()
 
             if opcode == 0x9:  # Ping
                 writer.write(ws_pong())
@@ -433,72 +582,102 @@ async def handle_client(reader, writer, psk: str):
             try:
                 data = json.loads(msg)
             except json.JSONDecodeError:
-                logger.warning(f"[RECV] {addr} invalid JSON: {msg[:100]}")
+                logger.warning(f"[RECV] {addr} invalid JSON ({len(msg)} bytes)")
+                continue
+            if not isinstance(data, dict):
                 continue
 
-            msg_type = data.get("type", "")
-            logger.info(f"[RECV] {addr} type={msg_type} {json.dumps(data, ensure_ascii=False)}")
+            msg_type = _str_field(data, "type")
+            # §REVIEW-1213 H3：原本用 INFO 把整則訊息記下來：/launch 的 rikey、可重放的 psk_hash、隧道資料全進 log。
+            # 只記類型與自己的 UUID 前 8 碼；隧道資料不逐則記。
+            if msg_type != "tcp_tunnel_data":
+                logger.info(f"[RECV] {addr} type={msg_type} from={_short(peer_uuid)}")
 
             # §REVIEW-1127 server_net #1：PSK 只在 register 驗證；原本 http_proxy 不看這條連線有沒有 register，
             # 任何連得上 relay、又知道 host UUID 的人都能送 proxy 請求（from_uuid 是空字串）。
             # 代理與 TCP 通道都要求先 register 成功；Qt／Android client 與 host 本來就會先 register，相容。
-            if not peer_uuid and msg_type in ("http_proxy", "http_proxy_response",
+            # §REVIEW-1213 M3：lookup 也一樣（原本不用註冊就能查任何 UUID 的公網位址與在線狀態，繞過 PSK）。
+            if not peer_uuid and msg_type in ("http_proxy", "http_proxy_response", "lookup",
                                               "tcp_tunnel_open", "tcp_tunnel_data", "tcp_tunnel_closed",
                                               "tcp_tunnel_reconnect", "tcp_tunnel_close_all"):
                 logger.warning(f"[AUTH] {addr} sent {msg_type} before register - rejected")
                 if msg_type == "http_proxy":
                     await ws_send(writer, json.dumps({
                         "type": "http_proxy_response",
-                        "request_id": data.get("request_id", ""),
+                        "request_id": _str_field(data, "request_id"),
                         "status": 403,
                         "body": "register first"
+                    }))
+                elif msg_type == "lookup":
+                    await ws_send(writer, json.dumps({
+                        "type": "lookup_result",
+                        "target_uuid": _str_field(data, "target_uuid"),
+                        "stun_ip": "",
+                        "stun_port": 0,
+                        "error": "register first"
                     }))
                 else:
                     await ws_send(writer, json.dumps({"type": "error", "msg": "register first"}))
                 continue
 
             if msg_type == "register":
-                uuid = data.get("uuid", "")
-                role = data.get("role", "client")
-                psk_hash = data.get("psk_hash", "")
+                uuid = _str_field(data, "uuid")
+                role = _str_field(data, "role", "client")
+                psk_hash = _str_field(data, "psk_hash")
 
                 if not uuid:
                     await ws_send(writer, json.dumps({"type": "error", "msg": "missing uuid"}))
                     continue
+                if peer_uuid and uuid != peer_uuid:
+                    # 一條連線只能代表一個 UUID
+                    await ws_send(writer, json.dumps({"type": "error", "msg": "connection bound to another uuid"}))
+                    continue
+                if peer_uuid == uuid and registry.peers.get(uuid) is not None and registry.peers[uuid].writer is writer:
+                    # 同一條連線重送 register：沿用原本的登記（不要換掉 Peer、弄丟它的 flow）
+                    await ws_send(writer, json.dumps({"type": "registered", "uuid": uuid, "stats": registry.stats,
+                                                      "resume_token": registry.peers[uuid].resume_token}))
+                    continue
 
                 if not verify_psk(psk, uuid, psk_hash):
                     await ws_send(writer, json.dumps({"type": "error", "msg": "auth failed"}))
-                    logger.warning(f"[AUTH] Failed for {uuid[:8]}.. from {addr}")
+                    logger.warning(f"[AUTH] Failed for {_short(uuid)} from {addr}")
                     break
 
-                peer = Peer(uuid, role, writer)
-                registry.register(peer)
+                peer = Peer(uuid, role, writer, real_ip)
+                if not registry.register(peer, _str_field(data, "resume_token")):
+                    # 注意：錯誤訊息不可以含 "registered" 這個子字串——舊版 host（relay.cpp）與 Qt client
+                    # （relaylookup.cpp）用子字串判斷註冊成功
+                    await ws_send(writer, json.dumps({"type": "error", "msg": "uuid_in_use"}))
+                    continue
                 peer_uuid = uuid
 
-                resp = {"type": "registered", "uuid": uuid, "stats": registry.stats}
+                resp = {"type": "registered", "uuid": uuid, "stats": registry.stats,
+                        "resume_token": peer.resume_token}
                 await ws_send(writer, json.dumps(resp))
-                logger.info(f"[SEND] {addr} -> {json.dumps(resp)}")
+                logger.info(f"[SEND] {addr} -> registered {_short(uuid)}")
 
             elif msg_type == "endpoint":
                 # §REVIEW-1207：只能更新自己（已 register、PSK 驗過）的端點。原本沒 register 也能
                 # 帶任意 uuid 覆寫別人的 stun_ip／port，讓 lookup 的人連到攻擊者那裡。
-                uuid = data.get("uuid", peer_uuid or "")
+                uuid = _str_field(data, "uuid", peer_uuid or "")
                 if not peer_uuid or uuid != peer_uuid:
-                    logger.warning(f"[ENDPOINT] rejected from {addr}: not registered as {str(uuid)[:8]}..")
+                    logger.warning(f"[ENDPOINT] rejected from {addr}: not registered as {_short(uuid)}")
                     continue
-                stun_ip = data.get("stun_ip", "")
+                stun_ip = _str_field(data, "stun_ip")
                 stun_port = data.get("stun_port", 0)
-                nat_type = data.get("nat_type", "")
+                if not isinstance(stun_port, int) or not 0 <= stun_port <= 65535:
+                    stun_port = 0
+                nat_type = _str_field(data, "nat_type")
 
                 if uuid:
                     registry.update_endpoint(uuid, stun_ip, stun_port, nat_type)
-                    logger.info(f"[ENDPOINT] {uuid[:8]}.. = {stun_ip}:{stun_port} ({nat_type})")
+                    logger.info(f"[ENDPOINT] {_short(uuid)} updated ({nat_type})")
 
             elif msg_type == "lookup":
-                target_uuid = data.get("target_uuid", "")
+                target_uuid = _str_field(data, "target_uuid")
                 target = registry.lookup(target_uuid)
-                logger.info(f"[LOOKUP] {addr} looking for {target_uuid[:8]}.. -> "
-                            f"{'FOUND (stun=' + target.stun_ip + ')' if target and target.stun_ip else 'FOUND (no stun)' if target else 'NOT FOUND'}")
+                logger.info(f"[LOOKUP] {addr} looking for {_short(target_uuid)} -> "
+                            f"{'FOUND' if target else 'NOT FOUND'}")
 
                 if target:
                     # Return result even without STUN endpoint — the client
@@ -514,7 +693,6 @@ async def handle_client(reader, writer, psk: str):
                         "online": True
                     }
                     await ws_send(writer, json.dumps(resp))
-                    logger.info(f"[SEND] {addr} -> {target.stun_ip or '(no stun)'}:{target.stun_port} ({target.nat_type})")
                 else:
                     resp = {
                         "type": "lookup_result",
@@ -524,23 +702,31 @@ async def handle_client(reader, writer, psk: str):
                         "error": "not_found"
                     }
                     await ws_send(writer, json.dumps(resp))
-                    logger.info(f"[SEND] {addr} -> not_found (registered: {list(registry.peers.keys())})")
+                    # §REVIEW-1213 H3：原本這裡把所有在線的 UUID 列進 log
 
             elif msg_type == "http_proxy":
                 # Client wants to send an HTTP request to a server via relay
-                target_uuid = data.get("target_uuid", "")
-                request_id = data.get("request_id", "")
+                target_uuid = _str_field(data, "target_uuid")
+                request_id = _str_field(data, "request_id")
                 target = registry.lookup(target_uuid)
 
                 if target and target.writer:
-                    logger.info(f"[PROXY] {addr} -> {target_uuid[:8]}.. {data.get('method','GET')} {data.get('path','/')}")
+                    logger.info(f"[PROXY] {addr} -> {_short(target_uuid)} {_str_field(data, 'method', 'GET')} "
+                                f"{_path_only(data.get('path', '/'))}")
+                    # §REVIEW-1213 M3：記下這筆請求，回應只接受由這個目標送回給這個請求者
+                    if not registry.add_pending_proxy(peer_uuid, request_id, target_uuid):
+                        await ws_send(writer, json.dumps({
+                            "type": "http_proxy_response",
+                            "request_id": request_id,
+                            "status": 429,
+                            "body": "too many pending relay requests"
+                        }))
+                        continue
                     # Forward the proxy request to the target server
                     data["type"] = "http_proxy_request"  # rename for server side
                     data["from_uuid"] = peer_uuid or ""
-                    try:
-                        await ws_send(target.writer, json.dumps(data))
-                    except Exception as e:
-                        logger.warning(f"[PROXY] Forward failed: {e}")
+                    if not await _forward(target.writer, json.dumps(data)):
+                        registry.take_pending_proxy(target_uuid, peer_uuid, request_id)
                         await ws_send(writer, json.dumps({
                             "type": "http_proxy_response",
                             "request_id": request_id,
@@ -548,7 +734,7 @@ async def handle_client(reader, writer, psk: str):
                             "body": "relay forward failed"
                         }))
                 else:
-                    logger.warning(f"[PROXY] Target {target_uuid[:8]}.. not connected")
+                    logger.warning(f"[PROXY] Target {_short(target_uuid)} not connected")
                     await ws_send(writer, json.dumps({
                         "type": "http_proxy_response",
                         "request_id": request_id,
@@ -558,60 +744,64 @@ async def handle_client(reader, writer, psk: str):
 
             elif msg_type == "http_proxy_response":
                 # Server responding to a proxy request — route back to the requesting client
-                from_uuid = data.get("from_uuid", "")
-                request_id = data.get("request_id", "")
+                # §REVIEW-1213 M3：原本完全相信 from_uuid，任何已註冊的 peer 都能偽造 host 的回應。
+                # 現在只接受「被請求的目標」對「還沒回應過的那一筆請求」的回應。
+                from_uuid = _str_field(data, "from_uuid")
+                request_id = _str_field(data, "request_id")
+                if not registry.take_pending_proxy(peer_uuid, from_uuid, request_id):
+                    logger.warning(f"[PROXY] {addr} unsolicited response for {_short(from_uuid)} dropped")
+                    continue
                 requester = registry.lookup(from_uuid)
                 if requester and requester.writer:
-                    logger.info(f"[PROXY] {addr} -> {from_uuid[:8]}.. response ({data.get('status', '?')})")
-                    await ws_send(requester.writer, json.dumps(data))
+                    logger.info(f"[PROXY] {addr} -> {_short(from_uuid)} response ({data.get('status', '?')})")
+                    await _forward(requester.writer, json.dumps(data))
                 else:
-                    logger.warning(f"[PROXY] Can't route response to {from_uuid[:8]}.. (not connected)")
+                    logger.warning(f"[PROXY] Can't route response to {_short(from_uuid)} (not connected)")
 
             elif msg_type in ("tcp_tunnel_open", "tcp_tunnel_data", "tcp_tunnel_closed",
                               "tcp_tunnel_reconnect", "tcp_tunnel_close_all"):
                 # TCP tunnel: bidirectional forwarding between client and server
-                target_uuid = data.get("target_uuid", "")
-                from_uuid = data.get("from_uuid", "")
+                target_uuid = _str_field(data, "target_uuid")
+                from_uuid = _str_field(data, "from_uuid")
 
                 if target_uuid:
                     # Has target: Client → Server (or explicit routing)
                     target = registry.lookup(target_uuid)
                     if target and target.writer:
+                        # §REVIEW-1213 M3：記下 (server, client) 配對，反方向只送給開過隧道的 client
+                        registry.tunnel_pairs[(target_uuid, peer_uuid)] = time.time()
                         data["from_uuid"] = peer_uuid or ""
-                        try:
-                            await ws_send(target.writer, json.dumps(data))
+                        if await _forward(target.writer, json.dumps(data)):
                             if msg_type == "tcp_tunnel_open":
-                                logger.info(f"[TUNNEL] {addr} -> {target_uuid[:8]}.. open port {data.get('target_port')}")
+                                logger.info(f"[TUNNEL] {addr} -> {_short(target_uuid)} open port {data.get('target_port')}")
                             elif msg_type == "tcp_tunnel_reconnect":
-                                logger.info(f"[TUNNEL] {addr} -> {target_uuid[:8]}.. reconnect port {data.get('target_port')}")
-                        except Exception as e:
-                            logger.warning(f"[TUNNEL] Forward failed: {e}")
+                                logger.info(f"[TUNNEL] {addr} -> {_short(target_uuid)} reconnect port {data.get('target_port')}")
                 elif from_uuid:
                     # No target but has from_uuid: Server → Client (response)
+                    # §REVIEW-1213 M3：原本任何已註冊的 peer 都能指定 from_uuid 把資料塞給任何 client
+                    if (peer_uuid, from_uuid) not in registry.tunnel_pairs:
+                        logger.warning(f"[TUNNEL] {addr} -> {_short(from_uuid)} refused (no tunnel from that client)")
+                        continue
+                    registry.tunnel_pairs[(peer_uuid, from_uuid)] = time.time()
                     dest = registry.lookup(from_uuid)
                     if dest and dest.writer:
-                        try:
-                            await ws_send(dest.writer, json.dumps(data))
-                            if msg_type == "tcp_tunnel_data":
-                                logger.debug(f"[TUNNEL] {addr} -> {from_uuid[:8]}.. data response")
-                        except Exception as e:
-                            logger.warning(f"[TUNNEL] Response forward failed: {e}")
+                        await _forward(dest.writer, json.dumps(data))
                     else:
-                        logger.warning(f"[TUNNEL] Can't route to {from_uuid[:8]}.. (not found)")
+                        logger.warning(f"[TUNNEL] Can't route to {_short(from_uuid)} (not found)")
 
             elif msg_type == "udp_tunnel_allocate":
                 # Requester asks the relay to mint a UDP tunnel flow between
                 # itself and target_uuid. Both peers receive `udp_tunnel_allocated`
                 # with the same flow_id/token but a "role" marker ("a" or "b").
-                target_uuid = data.get("target_uuid", "")
-                request_id = data.get("request_id", "")
+                target_uuid = _str_field(data, "target_uuid")
+                request_id = _str_field(data, "request_id")
                 if not peer_uuid:
                     await ws_send(writer, json.dumps({
                         "type": "udp_tunnel_error",
-                        "msg": "not registered"}))
+                        "msg": "register first"}))
                     continue
                 target = registry.lookup(target_uuid)
-                if not target:
+                if not target or target_uuid == peer_uuid:
                     await ws_send(writer, json.dumps({
                         "type": "udp_tunnel_error",
                         "target_uuid": target_uuid,
@@ -639,19 +829,19 @@ async def handle_client(reader, writer, psk: str):
                                      request_id=request_id)
                 target_msg    = dict(base, role="b", remote_uuid=peer_uuid)
                 await ws_send(writer, json.dumps(requester_msg))
-                try:
-                    await ws_send(target.writer, json.dumps(target_msg))
-                except Exception as e:
-                    logger.warning(f"[UDP-TUN] Notify target failed: {e}")
+                if not await _forward(target.writer, json.dumps(target_msg)):
+                    logger.warning(f"[UDP-TUN] Notify target failed")
                     registry.close_flow(flow.flow_id)
                     continue
                 logger.info(f"[UDP-TUN] allocated flow={flow.flow_id} "
-                            f"{peer_uuid[:8]}..(a)<->{target_uuid[:8]}..(b)")
+                            f"{_short(peer_uuid)}(a)<->{_short(target_uuid)}(b)")
 
             elif msg_type == "udp_tunnel_stats":
                 # Query: return stats for flows this peer is part of, or all
                 # if no flow_ids filter. Useful for UI connection-type display.
                 wanted = data.get("flow_ids")  # optional list[int]
+                if not isinstance(wanted, list):
+                    wanted = None
                 if peer_uuid is None:
                     await ws_send(writer, json.dumps({
                         "type": "udp_tunnel_stats_result",
@@ -673,7 +863,10 @@ async def handle_client(reader, writer, psk: str):
                     "flows": flows}))
 
             elif msg_type == "udp_tunnel_close":
-                flow_id = int(data.get("flow_id", 0))
+                try:
+                    flow_id = int(data.get("flow_id", 0))
+                except (TypeError, ValueError):
+                    continue
                 flow = registry.flows.get(flow_id)
                 if flow and peer_uuid in (flow.peer_a_uuid, flow.peer_b_uuid):
                     registry.close_flow(flow_id)
@@ -681,28 +874,21 @@ async def handle_client(reader, writer, psk: str):
                     other_uuid = flow.peer_b_uuid if peer_uuid == flow.peer_a_uuid else flow.peer_a_uuid
                     other = registry.lookup(other_uuid)
                     if other:
-                        try:
-                            await ws_send(other.writer, json.dumps({
-                                "type": "udp_tunnel_closed",
-                                "flow_id": flow_id,
-                                "reason": "peer_closed"}))
-                        except Exception:
-                            pass
+                        await _forward(other.writer, json.dumps({
+                            "type": "udp_tunnel_closed",
+                            "flow_id": flow_id,
+                            "reason": "peer_closed"}))
 
             elif msg_type == "ping":
-                if peer_uuid:
-                    peer = registry.lookup(peer_uuid)
-                    if peer:
-                        peer.last_seen = time.time()
                 await ws_send(writer, json.dumps({"type": "pong"}))
-                logger.debug(f"[PING] {addr} ({peer_uuid[:8] if peer_uuid else '?'}..)")
+                logger.debug(f"[PING] {addr} ({_short(peer_uuid)})")
 
     except asyncio.TimeoutError:
-        logger.info(f"[TIMEOUT] {addr} (idle 120s)")
-    except (ConnectionError, OSError) as e:
-        logger.info(f"[ERROR] {addr} {type(e).__name__}: {e}")
+        logger.info(f"[TIMEOUT] {addr} (idle 120s or handshake timeout)")
+    except (ConnectionError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
+        logger.info(f"[ERROR] {addr} {type(e).__name__}")
     finally:
-        uuid_str = peer_uuid[:8] + ".." if peer_uuid else "unknown"
+        uuid_str = _short(peer_uuid) if peer_uuid else "unknown"
         registry.unregister(writer)
         try:
             writer.close()
@@ -794,37 +980,55 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
             return False
         return ep[0] == sender[0] and ep[1] == sender[1]
 
+    def _pin(which: str, ep: tuple, auto: bool, why: str):
+        if which == "a":
+            flow.endpoint_a, flow.auto_a = ep, auto
+        else:
+            flow.endpoint_b, flow.auto_b = ep, auto
+        label = ep[1] if ep[0] == "udp" else "ws"
+        logger.info(f"[TUN] flow={flow.flow_id} pinned {which}={ep[0]}({label}){' auto' if auto else ''} ({why})")
+
     side = None
-    if flow.endpoint_a is not None and _matches(flow.endpoint_a, sender_endpoint):
+    if sender_uuid is not None:
+        # WS mode — uuid tells us unambiguously which side（永遠以 uuid 為準）
+        if sender_uuid == flow.peer_a_uuid:
+            side = "a"
+        elif sender_uuid == flow.peer_b_uuid:
+            side = "b"
+        else:
+            return  # not a peer of this flow
+        cur = flow.endpoint_a if side == "a" else flow.endpoint_b
+        cur_auto = flow.auto_a if side == "a" else flow.auto_b
+        if not _matches(cur, sender_endpoint) or cur_auto:
+            _pin(side, sender_endpoint, False, "ws uuid")
+    elif flow.endpoint_a is not None and not flow.auto_a and _matches(flow.endpoint_a, sender_endpoint):
         side = "a"
-    elif flow.endpoint_b is not None and _matches(flow.endpoint_b, sender_endpoint):
+    elif flow.endpoint_b is not None and not flow.auto_b and _matches(flow.endpoint_b, sender_endpoint):
         side = "b"
     else:
-        # Not pinned yet. Decide which side this sender belongs to using uuid
-        # (for WS mode) or first-free-slot (for UDP — addr pinning is TOFU).
-        if sender_uuid is not None:
-            # WS mode — uuid tells us unambiguously which side.
-            if sender_uuid == flow.peer_a_uuid:
-                side = "a"
-            elif sender_uuid == flow.peer_b_uuid:
-                side = "b"
-            else:
-                return  # not a peer of this flow
+        # UDP mode, sender not pinned yet.
+        # §REVIEW-1213 H23：原本「第一個空位」TOFU，加上下面的自動綁 WS：A 先送 → a=A、b 自動綁成 B 的 WS；
+        # 之後 B 從 UDP 送來，兩邊都綁了、對不上 → 全丟（UDP↔UDP 只剩單向）。B 先送時更糟：B 被當成 a，
+        # 自己的封包經 WS 繞回給自己。改成：
+        #   (1) 來源 IP 只對得上其中一端註冊時的 IP → 就是那一端（可改綁，涵蓋 NAT 換埠）；
+        #   (2) 否則有空位就 TOFU；
+        #   (3) 否則改綁「relay 自己推定的（auto）」那一端——對面已經真的送過了，剩下的就是這一個。
+        src_ip = sender_endpoint[1][0] if isinstance(sender_endpoint[1], tuple) else ""
+        pa = registry.peers.get(flow.peer_a_uuid)
+        pb = registry.peers.get(flow.peer_b_uuid)
+        ip_a = bool(pa and pa.real_ip and pa.real_ip == src_ip)
+        ip_b = bool(pb and pb.real_ip and pb.real_ip == src_ip)
+        if ip_a != ip_b:
+            side = "a" if ip_a else "b"
+            _pin(side, sender_endpoint, False, "source ip")
+        elif flow.endpoint_a is None or flow.auto_a and flow.endpoint_b is not None and not flow.auto_b:
+            side = "a"
+            _pin(side, sender_endpoint, False, "tofu" if flow.endpoint_a is None else "replaces auto")
+        elif flow.endpoint_b is None or flow.auto_b:
+            side = "b"
+            _pin(side, sender_endpoint, False, "tofu" if flow.endpoint_b is None else "replaces auto")
         else:
-            # UDP mode — TOFU pin into first free slot.
-            if flow.endpoint_a is None:
-                side = "a"
-            elif flow.endpoint_b is None:
-                side = "b"
-            else:
-                return  # both sides pinned and sender unknown
-
-        if side == "a":
-            flow.endpoint_a = sender_endpoint
-            logger.info(f"[TUN] flow={flow.flow_id} pinned a={sender_endpoint[0]}({sender_endpoint[1] if sender_endpoint[0]=='udp' else 'ws'})")
-        else:
-            flow.endpoint_b = sender_endpoint
-            logger.info(f"[TUN] flow={flow.flow_id} pinned b={sender_endpoint[0]}({sender_endpoint[1] if sender_endpoint[0]=='udp' else 'ws'})")
+            return  # both sides pinned by real traffic and sender unknown
 
     flow.last_active = time.time()
 
@@ -838,16 +1042,12 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
         # deadlock waiting for a packet that can only arrive AFTER this
         # one is delivered. UDP-pin still requires TOFU from an actual
         # datagram since we don't know the source addr in advance.
+        # §REVIEW-1213 H23：標成 auto，對面之後真的從 UDP 送來時可以改綁。
         other_uuid = flow.peer_b_uuid if side == "a" else flow.peer_a_uuid
         other_peer = registry.lookup(other_uuid) if other_uuid else None
         if other_peer is not None and other_peer.writer is not None:
             pinned = ("ws", other_peer.writer)
-            if side == "a":
-                flow.endpoint_b = pinned
-            else:
-                flow.endpoint_a = pinned
-            logger.info(f"[TUN] flow={flow.flow_id} auto-pinned "
-                        f"{'b' if side == 'a' else 'a'}=ws (via registry)")
+            _pin("b" if side == "a" else "a", pinned, True, "via registry")
             other = pinned
         else:
             return
@@ -958,7 +1158,7 @@ async def _flow_stats_reporter(interval: float = 10.0):
 
 async def run_server(host: str, port: int, psk: str,
                      certfile: str = "", keyfile: str = "",
-                     udp_port: int = 9998):
+                     udp_port: int = 9998, udp_host: Optional[str] = None):
     ssl_ctx = None
     if certfile and keyfile:
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -978,7 +1178,7 @@ async def run_server(host: str, port: int, psk: str,
     loop = asyncio.get_running_loop()
     udp_transport, _ = await loop.create_datagram_endpoint(
         lambda: UdpRelayProtocol(),
-        local_addr=(host, udp_port),
+        local_addr=(udp_host if udp_host else host, udp_port),
     )
     udp_sockname = udp_transport.get_extra_info("sockname")
 
@@ -1002,6 +1202,23 @@ async def run_server(host: str, port: int, psk: str,
         reaper_task.cancel()
         udp_transport.close()
 
+def check_exposure(host: str, psk: str, tls: bool, allow_open: bool, allow_plaintext: bool) -> list:
+    """§REVIEW-1213 H2：啟動前的安全檢查，回傳問題清單（空＝可以啟動）。只綁 loopback 時視為在本機 TLS 反向代理
+    （cloudflared、nginx）後面，不要求 --tls。"""
+    problems = []
+    try:
+        loopback_only = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback_only = host == "localhost"
+    if not psk and not allow_open:
+        problems.append("no --psk given. Without a PSK anyone who knows a host's UUID can register as it or talk to it. "
+                        "Pass --psk (and set the same relay_psk on hosts and clients), or --allow-open for testing.")
+    if not tls and not loopback_only and not allow_plaintext:
+        problems.append(f"listening on {host} without TLS. Use --tls CERT KEY, or bind --host 127.0.0.1 behind a "
+                        "TLS-terminating proxy (Cloudflare Tunnel, nginx), or pass --allow-plaintext.")
+    return problems
+
+
 def main():
     # Windows asyncio's default ProactorEventLoop has known limitations with
     # datagram_received for UDP sockets. Force the selector loop so UDP
@@ -1014,13 +1231,29 @@ def main():
     parser.add_argument("--port", type=int, default=9999, help="WS listen port (default: 9999)")
     parser.add_argument("--udp-port", type=int, default=9998,
                         help="UDP tunnel listen port (default: 9998)")
+    parser.add_argument("--udp-host", default="",
+                        help="Bind address for the UDP tunnel plane (default: same as --host). The UDP plane carries "
+                             "only HMAC-authenticated tunnel datagrams, so it may listen publicly while the WS port "
+                             "stays on loopback behind a TLS proxy.")
     parser.add_argument("--udp-advertise-host", default="",
                         help="Hostname/IP to advertise to peers for UDP tunnel "
                              "(default: empty = peer uses the WS host)")
-    parser.add_argument("--psk", default="", help="Pre-shared key for authentication (empty=open)")
+    parser.add_argument("--psk", default="", help="Pre-shared key for authentication (required unless --allow-open)")
     parser.add_argument("--tls", nargs=2, metavar=("CERT", "KEY"), help="TLS cert and key files")
+    parser.add_argument("--allow-open", action="store_true",
+                        help="Run without a PSK (anyone who knows a host UUID can reach it). Testing only.")
+    parser.add_argument("--allow-plaintext", action="store_true",
+                        help="Accept plain ws:// on a non-loopback address (TLS terminated elsewhere on another machine)")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
+
+    # §REVIEW-1213 H2：對外的 relay 預設要求 PSK 與 TLS。原本預設完全開放：任何人都能用公開的 host UUID 註冊、查詢、
+    # 送代理請求；明文 ws:// 時 /launch 的 rikey 也在路上看得到。要關掉檢查得明確帶旗標。
+    problems = check_exposure(args.host, args.psk, bool(args.tls), args.allow_open, args.allow_plaintext)
+    if problems:
+        for p in problems:
+            print(f"relay_server: {p}", file=sys.stderr)
+        sys.exit(2)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -1037,7 +1270,7 @@ def main():
 
     try:
         asyncio.run(run_server(args.host, args.port, args.psk, certfile, keyfile,
-                               udp_port=args.udp_port))
+                               udp_port=args.udp_port, udp_host=args.udp_host or None))
     except KeyboardInterrupt:
         logger.info("Relay server stopped.")
 

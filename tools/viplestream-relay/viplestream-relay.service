@@ -8,11 +8,15 @@ Type=simple
 # Replace /opt/viplestream-relay with the actual checkout path on the host.
 WorkingDirectory=/opt/viplestream-relay
 # Read the PSK from /etc/viplestream-relay.env (a file containing RELAY_PSK=...).
-# If you don't need auth, drop the EnvironmentFile line and the --psk flag.
-EnvironmentFile=-/etc/viplestream-relay.env
+# The relay refuses to start without a PSK, and without TLS on a public address.
+# This unit assumes TLS ends at a local proxy (cloudflared / nginx) that forwards
+# to 127.0.0.1:9999; to terminate TLS in the relay instead, use
+# --host 0.0.0.0 --tls /path/cert.pem /path/key.pem.
+EnvironmentFile=/etc/viplestream-relay.env
 ExecStart=/usr/bin/python3 relay_server.py \
-    --host 0.0.0.0 \
+    --host 127.0.0.1 \
     --port 9999 \
+    --udp-host 0.0.0.0 \
     --udp-port 9998 \
     --psk ${RELAY_PSK}
 Restart=on-failure

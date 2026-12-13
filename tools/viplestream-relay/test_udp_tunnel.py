@@ -29,7 +29,9 @@ from typing import Optional, Tuple
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-import relay_server as rs
+# §REVIEW-1213：用 `python -I`（隔離模式）跑時 sys.path 不含腳本目錄，自己加
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relay_server as rs  # noqa: E402
 
 WS_PORT = 19999
 UDP_PORT = 19998
@@ -247,7 +249,12 @@ async def run_test() -> int:
     # ------ Close flow ------
     await ws_send(aw, json.dumps({"type": "udp_tunnel_close", "flow_id": flow_id}))
     # B should receive udp_tunnel_closed
-    closed_notice = json.loads(await ws_recv_text(br))
+    # A 的第一個探測封包在 B 的 UDP 位址綁定之前，經 B 的 WS 送到（binary 訊框）；略過非文字訊框
+    while True:
+        txt = await asyncio.wait_for(ws_recv_text(br), timeout=2.0)
+        if txt is not None:
+            break
+    closed_notice = json.loads(txt)
     assert closed_notice["type"] == "udp_tunnel_closed", closed_notice
     assert closed_notice["flow_id"] == flow_id
     print("[TEST] [OK] Close flow: B received udp_tunnel_closed notice")
