@@ -24,6 +24,7 @@
 
 #include "../common/viple_vr_ipc.h"
 #include "viple_xr_capture_link.h"
+#include "viple_xr_capture_slots.h"
 #include "viple_xr_log.h"
 #include "viple_xr_platform.h"
 #include "viple_xr_proto.h"
@@ -190,7 +191,11 @@ namespace viple_xr {
         if (!nl.valid()) return;
         link_ = nl;
         ring_sent_ = false;
-        for (auto &s : state_) s = FREE;
+        // §REVIEW-1214 U065#2b：以前這裡把每個 slot 都清成 FREE，連還在 GPU 上寫的 COPYING 也是，下一幀就可能
+        // reset 還 pending 的 command buffer、跟還沒寫完的複製搶同一張環影像。現在只收 SENT；COPYING 等背景執行緒
+        // 確認 fence 完成才放（連線世代不同，那一幀不會送給新的接收端）。
+        slots_on_reconnect(state_, kSlots);
+        conn_gen_++;
         note("[VIPLE-XR-CAP] 已連上接收端");
       }
       if (ew * 2 != width_ || eh != height_ || dst_fmt != format_) {
@@ -433,7 +438,7 @@ namespace viple_xr {
         note("[VIPLE-XR-CAP] vkQueueSubmit 失敗");
         return;
       }
-      pending_.push_back({tick_, (uint32_t) slot, epoch_, t_submit, display_time_ns});
+      pending_.push_back({tick_, (uint32_t) slot, epoch_, conn_gen_, t_submit, display_time_ns});
       lk.unlock();
       cv_.notify_all();
     }
@@ -447,10 +452,10 @@ namespace viple_xr {
     }
 
   private:
-    enum SlotState { FREE, COPYING, SENT };
     struct Pending {
       uint64_t tick;
       uint32_t slot, epoch;
+      uint32_t conn;  ///< §REVIEW-1214 U065#2b：提交時的連線世代
       int64_t t_submit, display_time;
     };
 
@@ -921,7 +926,9 @@ namespace viple_xr {
         // 這時 command buffer 仍是 pending、fence 還沒 signal，若把 slot 改 FREE，下一個 xrEndFrame 會
         // vkResetCommandBuffer／vkResetFences（規範禁止），並和還在跑的複製寫同一張環影像。
         // 改成放回佇列前端、slot 維持 COPYING，下一圈再等；要停止時直接離開，shutdown 會先 wait_idle 再銷毀。
-        if (r == VK_TIMEOUT) {
+        const CopyDone act = copy_done_action(r == VK_TIMEOUT ? FenceWait::Timeout : (r == VK_SUCCESS ? FenceWait::Signaled : FenceWait::Error),
+          link_.valid(), ring_sent_, p.epoch == epoch_, p.conn == conn_gen_);
+        if (act == CopyDone::Retry) {
           pending_.push_front(p);
           if (!timeout_noted_) {
             timeout_noted_ = true;
@@ -929,14 +936,14 @@ namespace viple_xr {
           }
           continue;
         }
-        if (r != VK_SUCCESS) {
+        if (act == CopyDone::Disable) {
           // 裝置遺失等錯誤：不可 reset 這份 command buffer，slot 維持 COPYING 不再使用（之後的幀照 dropped 計）。
           char buf[128];
           snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 等複製完成失敗（VkResult=%d），停用 slot %u", (int) r, (unsigned) p.slot);
           note(buf);
           continue;
         }
-        if (!link_.valid() || p.epoch != epoch_) {
+        if (act == CopyDone::Release) {
           state_[p.slot] = FREE;
           continue;
         }
@@ -1032,6 +1039,7 @@ namespace viple_xr {
     int64_t ring_first_fail_ns_ = 0;
     int64_t ring_next_retry_ns_ = 0;
     uint32_t epoch_ = 0, next_slot_ = 0;
+    uint32_t conn_gen_ = 0;  ///< §REVIEW-1214 U065#2b：每次重新連上接收端加一
     SlotState state_[kSlots] {FREE, FREE, FREE};
     std::deque<Pending> pending_;
     uint64_t tick_ = 0, sent_ = 0, acked_ = 0, dropped_ = 0;

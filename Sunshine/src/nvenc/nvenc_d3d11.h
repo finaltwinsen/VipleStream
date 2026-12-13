@@ -40,8 +40,16 @@ namespace nvenc {
     uint32_t driver_max_api_version() override;
     bool recreate_function_list() override;
 
+    /**
+     * @brief §REVIEW-1214 U047#4：`device` 是否已被移除（GetDeviceRemovedReason != S_OK）。第一次看到時記一行 log。
+     *        給子類別的 `device_lost()` 用；這裡不覆寫 `device_lost()`——~nvenc_d3d11 也會呼叫 destroy_encoder，
+     *        那時子類別已解構，不可經由虛擬函式回頭拿子類別的裝置。
+     */
+    bool d3d_device_removed(ID3D11Device *device);
+
   private:
     HMODULE dll = nullptr;
+    bool removed_logged = false;
   };
 
 }  // namespace nvenc

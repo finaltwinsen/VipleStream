@@ -34,6 +34,9 @@ namespace nvenc {
     bool init_library() override;
 
     bool create_and_register_input_buffer() override;
+    bool device_lost() override {  // §REVIEW-1214 U047#4：輸入紋理所在的 D3D11 裝置（CUDA 端遺失時這裡通常也會報）
+      return d3d_device_removed(d3d_device);
+    }
 
     bool synchronize_input_buffer() override;
 

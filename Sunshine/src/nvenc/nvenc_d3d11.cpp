@@ -5,6 +5,8 @@
 // local includes
 #include "src/logging.h"
 
+#include <format>
+
 #ifdef _WIN32
   #include "nvenc_d3d11.h"
 
@@ -71,6 +73,21 @@ namespace nvenc {
 
   bool nvenc_d3d11::wait_for_async_event(uint32_t timeout_ms) {
     return WaitForSingleObject(async_event_handle, timeout_ms) == WAIT_OBJECT_0;
+  }
+
+  bool nvenc_d3d11::d3d_device_removed(ID3D11Device *device) {
+    if (!device) {
+      return false;
+    }
+    const HRESULT reason = device->GetDeviceRemovedReason();
+    if (reason == S_OK) {
+      return false;
+    }
+    if (!removed_logged) {
+      removed_logged = true;
+      BOOST_LOG(error) << "NvEnc: D3D11 device removed (reason 0x" << std::format("{:08X}", static_cast<uint32_t>(reason)) << ")";
+    }
+    return true;
   }
 
   // §NVENC-SPLIT：在 13.0 與 11/12 之間切換時由 create_encoder 呼叫（預設路徑不會呼叫）

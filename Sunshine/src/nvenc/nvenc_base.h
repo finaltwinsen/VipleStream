@@ -175,6 +175,14 @@ namespace nvenc {
     }
 
     /**
+     * @brief Optional. §REVIEW-1214 U047#4：編碼用的裝置是否已遺失（TDR、驅動重設、拔卡）。
+     *        等一張還在飛的圖時用來提早結束等待；查不到就回 false（照有上限的等待）。
+     */
+    virtual bool device_lost() {
+      return false;
+    }
+
+    /**
      * @brief Optional. §NVENC-SPLIT：驅動支援的最高 NvEncode API 版本（NvEncodeAPIGetMaxSupportedVersion，
      *        格式 `(major << 4) | minor`）。查不到回 0（split-frame 就不會啟用）。
      *        只在 `init_library()` 成功之後呼叫。
@@ -239,8 +247,9 @@ namespace nvenc {
     NV_ENC_REGISTERED_PTR registered_input_buffer = nullptr;  ///< Platform-specific input surface registered with `NvEncRegisterResource()`.
                                                               ///< Should be set in `create_and_register_input_buffer()`.
     void *async_event_handle = nullptr;  ///< (optional) Platform-specific handle of event object event.
-    bool async_encode_inflight = false;  ///< §REVIEW-1213 U047#4：放棄等待的那張圖可能還在編，destroy_encoder 先等它
                                          ///< Can be set in constructor or `init_library()`, must override `wait_for_async_event()`.
+    bool async_encode_inflight = false;  ///< §REVIEW-1213 U047#4：放棄等待的那張圖可能還在編，destroy_encoder 先等它
+    NV_ENC_INPUT_PTR inflight_mapped_input = nullptr;  ///< §REVIEW-1214 U047#4：那張圖還對應著的輸入，確認完成或裝置遺失後才解除
 
   private:
     /// create_encoder() 的本體。allow_split=false 時一定走 11.0／12.0 結構（與不開 split 完全相同）。

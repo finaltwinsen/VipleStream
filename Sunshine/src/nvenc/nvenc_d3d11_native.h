@@ -28,6 +28,9 @@ namespace nvenc {
 
   private:
     bool create_and_register_input_buffer() override;
+    bool device_lost() override {  // §REVIEW-1214 U047#4
+      return d3d_device_removed(d3d_device);
+    }
 
     const ID3D11DevicePtr d3d_device;
     ID3D11Texture2DPtr d3d_input_texture;

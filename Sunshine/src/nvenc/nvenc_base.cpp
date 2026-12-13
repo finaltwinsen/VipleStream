@@ -16,6 +16,7 @@
 
 // local includes
 #include "av1_seq_header.h"
+#include "nvenc_inflight_wait.h"
 #include "src/abr_signals.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -892,12 +893,28 @@ namespace nvenc {
 
   void nvenc_base::destroy_encoder() {
     // §REVIEW-1213 U047#4：encode_frame 放棄等待的那張圖可能還在硬體上編，先再等它一次再拆 bitstream 與 session
+    // §REVIEW-1214 U047#4：改成每秒先看裝置是否遺失（遺失就不必再等），最多 10 秒；確認完成或遺失才解除那張圖的輸入對應。
     if (async_encode_inflight && async_event_handle) {
-      if (!wait_for_async_event(5000)) {
-        BOOST_LOG(error) << "NvEnc: in-flight frame still not complete before destroy";
+      const auto r = wait_inflight(
+        [this](uint32_t ms) { return wait_for_async_event(ms); },
+        [this] { return device_lost(); },
+        [](uint32_t) {},
+        1000,
+        10
+      );
+      if (r == inflight_wait_result::timeout) {
+        BOOST_LOG(error) << "NvEnc: in-flight frame still not complete before destroy (device not lost); leaving input mapped";
+      } else {
+        if (r == inflight_wait_result::device_lost) {
+          BOOST_LOG(warning) << "NvEnc: device lost while a frame was in flight; tearing down encoder";
+        }
+        if (encoder && inflight_mapped_input && nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, inflight_mapped_input))) {
+          BOOST_LOG(error) << "NvEnc: NvEncUnmapInputResource() failed: " << last_nvenc_error_string;
+        }
       }
     }
     async_encode_inflight = false;
+    inflight_mapped_input = nullptr;
     if (output_bitstream) {
       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
@@ -945,6 +962,12 @@ namespace nvenc {
     const std::function<void()> &on_submitted
   ) {
     if (!encoder) {
+      return {};
+    }
+    // §REVIEW-1214 U047#4：上一張放棄等待的圖可能還在硬體上編、輸入還對應著：不可再送新的一張（同一個輸入與 bitstream）。
+    // 呼叫端拿到空結果會結束這場，由 destroy_encoder 收尾。
+    if (async_encode_inflight) {
+      BOOST_LOG(error) << "NvEnc: previous frame still in flight; refusing to encode frame " << frame_index;
       return {};
     }
 
@@ -1033,15 +1056,26 @@ namespace nvenc {
         // 以前逾時就 return，unmap_guard 立刻解除對應，接著呼叫端結束這場、destroy_encoder——兩者都發生在
         // 這張圖還沒完成時。現在再給它最多 5 秒（每秒看一次）；真的等不到才放棄，而且不解除對應
         // （輸入可能仍在被讀；整個 encoder session 隨後由 destroy_encoder 一併回收）。
-        bool done = false;
-        for (int extra = 0; extra < 5 && !done; ++extra) {
-          BOOST_LOG(warning) << "NvEnc: frame " << frame_index << " still not encoded after " << (2100 + extra * 1000) << " ms";
-          done = wait_for_async_event(1000);
+        // §REVIEW-1214 U047#4：每一步先看裝置是否已遺失——遺失就不必再等（硬體不會再寫這張圖），照常解除對應後放棄；
+        // 沒遺失才保留對應、記下 mappedResource 交給 destroy_encoder（它再等一輪，確認完成或遺失才解除）。
+        const auto wr = wait_inflight(
+          [this](uint32_t ms) { return wait_for_async_event(ms); },
+          [this] { return device_lost(); },
+          [&](uint32_t step) {
+            BOOST_LOG(warning) << "NvEnc: frame " << frame_index << " still not encoded after " << (2100 + step * 1000) << " ms";
+          },
+          1000,
+          5
+        );
+        if (wr == inflight_wait_result::device_lost) {
+          BOOST_LOG(error) << "NvEnc: frame " << frame_index << " abandoned: encode device lost";
+          return {};
         }
-        if (!done) {
+        if (wr == inflight_wait_result::timeout) {
           BOOST_LOG(error) << "NvEnc: frame " << frame_index << " encode wait timeout; leaving input mapped for encoder teardown";
           unmap_guard.disable();
           async_encode_inflight = true;
+          inflight_mapped_input = mapped_input_buffer.mappedResource;
           return {};
         }
       }
