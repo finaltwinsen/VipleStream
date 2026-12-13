@@ -131,6 +131,11 @@ contains(DEFINES, VIPLE_MPQUIC) {
         $$COMMON_C_DIR/src/QuicTransport.h \
         $$COMMON_C_DIR/src/QuicFailoverPolicy.h
     INCLUDEPATH += $$PICOQUIC_DIR
+    # §REVIEW-1213 H4：QuicTransport.c 的 QUIC 憑證指紋驗證要 picotls 標頭（picotls.h、picotls/openssl.h）。
+    # 預設是 picoquic 的 CMake FetchContent 抓下來的原始碼（Windows 的 build_picoquic_client.cmd、AppImage 容器都在這裡）；
+    # Flatpak 由 build-viplestream.sh 傳 PICOTLS_INCDIR；Quest（android）的 QUEST_DEPS_PREFIX/include 本來就有。
+    isEmpty(PICOTLS_INCDIR): PICOTLS_INCDIR = $$PICOQUIC_DIR/../build/_deps/picotls-src/include
+    !android: INCLUDEPATH += $$PICOTLS_INCDIR
     win32 {
         DEFINES += _WINDOWS
         SOURCES += $$PICOQUIC_DIR/wintimeofday.c

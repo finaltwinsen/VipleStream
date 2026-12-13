@@ -67,6 +67,7 @@
 #include "uuid.h"
 #include "video.h"
 #include "pyrowave_encode.h"
+#include "quic_cert_pin.h"  // §REVIEW-1213 H4
 #include "relay_auth.h"  // §RELAY-AUTH
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
@@ -2794,6 +2795,28 @@ namespace nvhttp {
   }
 #endif
 
+  /**
+   * §REVIEW-1213 H4：已配對的 /launch、/resume 回應帶 QUIC 憑證指紋，client 在 QUIC 握手時比對（原本 client 用
+   * null verifier，路徑上的人可以冒充 server）。只給驗過身分的呼叫者：HTTPS 是雙向 TLS 的配對裝置，HTTP 只有 relay
+   * 代理驗過簽章的請求（caller_uuid 非空）；未簽章與 relay_unsigned 一律不給。沒開 MP-QUIC 也不給。
+   */
+  void put_quic_cert_pin(pt::ptree &tree, const std::string &caller_uuid) {
+#ifdef VIPLE_MPQUIC
+    if (!config::stream.mpquic_enabled || caller_uuid.empty()) {
+      return;
+    }
+    const auto fp = quic_server::quic_cert_sha256_hex(config::nvhttp.cert);
+    if (fp.size() == 64) {
+      tree.put("root.VipleStreamQuicCertSha256", fp);
+    } else {
+      BOOST_LOG(warning) << "[VIPLE-QUIC-PIN] no QUIC certificate fingerprint available - the client will not verify the QUIC server"sv;
+    }
+#else
+    (void) tree;
+    (void) caller_uuid;
+#endif
+  }
+
   template <class T>
   void launch(bool &host_audio,
               std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response,
@@ -3144,6 +3167,7 @@ namespace nvhttp {
       )
     );
     tree.put("root.gamesession", 1);
+    put_quic_cert_pin(tree, caller_uuid);  // §REVIEW-1213 H4
 
     // VipleStream 2.0 §VR 步驟 8：只有真的接受了 VR 才回 <VipleStreamVRSession>（client 只在
     // 收到這個元素時才設 vrFlags，不變式 1）。並預約到 RTSP 建立 session 為止。
@@ -3471,6 +3495,7 @@ namespace nvhttp {
       )
     );
     tree.put("root.resume", 1);
+    put_quic_cert_pin(tree, caller_uuid);  // §REVIEW-1213 H4
     if (vr_scope) {
       vr_scope->handoff_to_session();
     }

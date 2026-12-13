@@ -52,4 +52,8 @@ public class ConnectionContext {
 
     // §STREAM-ID：這一次連線的編號。/launch、/resume、vrForce 與 relay 沿用同一筆。不落地。
     public String vipleStreamId;
+
+    // §REVIEW-1213 H4：這次 /launch 或 /resume 回應的 <VipleStreamQuicCertSha256>（host 的 QUIC 憑證指紋，
+    // 64 個十六進位字元）。舊 host 沒回就是 null＝不驗證；有回就交給 common-c，QUIC 握手時一定要對上。
+    public String quicCertSha256;
 }

@@ -133,6 +133,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 §QUIC-PIN（審查 H4）＋M20 補完** — host 在已驗身分的 /launch、/resume 回 `VipleStreamQuicCertSha256`；client（Qt、Android、common-c 兩份）
+  有指紋就比對葉憑證、不符回 -105 不退 UDP，沒指紋放行並記 `[VIPLE-QUIC-PIN] no fingerprint`（使用者 12-13 決定）；有指紋的場次不用 0-RTT ticket。
+  Windows 實測：舊 host not verified、新 host verified 兩場、假指紋 mismatch。Quest testMap 改用一次性 AhbImporter。批次 D 的 XR／播放器檔已在 Frame
+  Flatpak 與 Quest debug 編過。**沒驗**：Android 手機（logcat 沒看到 `verified` 就是預建 picotls 不吃 override）、Quest（指定 HEVC 才走得到 M20）、
+  relay 啟動路徑不讀指紋。
 - **12-13 審查修正批次 D（§REVIEW-1213：Qt client 與 XR）** — 刪除主機 UAF（假主機刪除重加 14 次不當機）、放生解碼執行緒後不刪 Pacer／PyroWave、
   播放器不再 Quit 音訊子系統、換畫質狀態歸零、Android 不提 dual、relay WS 訊框跨呼叫緩衝（relaywsframe.h／relaywsio.h）、明文 ws:// 只准私網字面位址、
   ~RelayTcpTunnel 不 qFatal、HMD 姿態要 valid 才送（xrposeguard.h）、relay proxy 不覆寫位址、HTTP 回應 16 MiB 上限、log 句點遮罩、重建憑證清 TLS 快取、
@@ -159,7 +164,7 @@
 - **12-13 審查修正批次 C（§REVIEW-1213：common-c、Android、sdl-lite）** — FEC 解碼越界寫入（nanors，critical）修好並有 7944 組
   測試＋ASan；MP-QUIC 第二次 failover 把 slot 0 降回 backup；Android Vulkan 補幀三個失敗路徑；Android 解析 /serverinfo 的例外；relay
   網址集中解析、明文 ws:// 只准私網（行為改變）；log 備註遮罩；Quest 音訊層六項（3～5 聲道改成直接失敗）。開發機 MP-QUIC 一場正常。
-  沒驗：Pixel 5、Quest 不在線；失敗路徑無法注入。**H4（QUIC 沒驗 server 憑證）沒做**：host 的 QUIC 用另一張 ECDSA 憑證，要 server 經
+  沒驗：Pixel 5、Quest 不在線；失敗路徑無法注入。H4 已另做（見 §QUIC-PIN）：host 的 QUIC 用另一張 ECDSA 憑證，要 server 經
   /launch 回傳指紋、client 填 peerCertFingerprint；**使用者 12-13 決定：舊 host 沒回指紋就放行並記 log，有回就一定要對上**（之後多數升級再改強制）。
 - **12-13 log 分析第三批（§SRV-CAP、§STARTUP-SUM、§TLS-IDENTITY-LOCK、VR 遊戲 400、補幀 fps 下限）** — host 每 10 秒送供幀判定
   （0x5511：ok／ok_dup／content_slow／encode_slow／host_stall），client 記 `[VIPLE-SRV-CAP]`、摘要加 srvCap；收場印 `[VIPLE-STARTUP-SUM]`

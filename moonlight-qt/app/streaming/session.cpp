@@ -6182,6 +6182,23 @@ bool Session::startConnectionAsync()
                             "[VIPLE-VR-LINK] flat (2D) session: the server accepted multi-link - video and audio go over every "
                             "usable network interface (MP-QUIC stays off for this session)");
             }
+#ifdef VIPLE_MPQUIC
+            // §REVIEW-1213 H4：host（2.1.14 起）在已配對的 /launch、/resume 回應帶 QUIC 憑證的 SHA-256 指紋，交給
+            // common-c 在 QUIC 握手時比對。沒有這個元素（舊 host）就留空字串＝不驗證、照舊連；有就一定要對上。
+            // 長度不對時不可截斷成 64 字元（可能剛好變成合法格式），改填一個不合法的值，common-c 一律當成對不上。
+            {
+                memset(m_StreamConfig.quicPeerCertSha256, 0, sizeof(m_StreamConfig.quicPeerCertSha256));
+                const QByteArray pin = NvHTTP::getXmlString(launchResponse, "VipleStreamQuicCertSha256").trimmed().toLatin1();
+                if (!pin.isEmpty()) {
+                    if (pin.size() < static_cast<qsizetype>(sizeof(m_StreamConfig.quicPeerCertSha256))) {
+                        memcpy(m_StreamConfig.quicPeerCertSha256, pin.constData(), static_cast<size_t>(pin.size()));
+                    }
+                    else {
+                        m_StreamConfig.quicPeerCertSha256[0] = '!';
+                    }
+                }
+            }
+#endif
             {
                 const long long nowMs = startupNowMs();
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s reply took=%lld ms",

@@ -1116,6 +1116,9 @@ public class NvConnection {
                     // 影像方向塞車時游標不會跟著卡。common-c 的開關是行程內的靜態值，每一場都要明確設一次。
                     boolean relMouseCumulative = RelativeMousePolicy.useCumulativePackets(context.serverVipleStreamInput);
                     MoonBridge.setRelativeMouseCumulative(relMouseCumulative);
+
+                    // §REVIEW-1213 H4：host 的 QUIC 憑證指紋（舊 host 沒有＝null，不驗證）。每一場都要設一次
+                    MoonBridge.setQuicPeerCertSha256(context.quicCertSha256);
                     LimeLog.info("[VIPLE-INPUT] relative mouse: " + (relMouseCumulative ? "cumulative packets" : "legacy reliable packets")
                             + " (host VipleStreamInput=" + context.serverVipleStreamInput + ")");
 

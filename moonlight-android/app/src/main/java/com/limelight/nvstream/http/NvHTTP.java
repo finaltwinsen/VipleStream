@@ -1196,10 +1196,14 @@ public class NvHTTP {
                     + " caps=0x" + Integer.toHexString(context.serverVipleStreamVr)
                     + (reason == null || reason.isEmpty() ? "" : " reason=" + reason));
         }
+        // §REVIEW-1213 H4：每次都先清掉，不沿用上一台 host 的指紋
+        context.quicCertSha256 = null;
         if ((verb.equals("launch") && !getXmlString(xmlStr, "gamesession", true).equals("0") ||
                 (verb.equals("resume") && !getXmlString(xmlStr, "resume", true).equals("0")))) {
             // sessionUrl0 will be missing for older GFE versions
             context.rtspSessionUrl = getXmlString(xmlStr, "sessionUrl0", false);
+            // §REVIEW-1213 H4：host（2.1.14 起）在已配對的回應帶 QUIC 憑證指紋；舊 host 沒有這個元素
+            context.quicCertSha256 = getXmlString(xmlStr, "VipleStreamQuicCertSha256", false);
             // §QUEST-VR：沒要求 VR 就不讀這個元素，避免多一次解析改到一般 session 的失敗路徑。
             if (vrLaunch != null) {
                 context.vrSession = VrSessionInfo.parse(getXmlString(xmlStr, "VipleStreamVRSession", false));

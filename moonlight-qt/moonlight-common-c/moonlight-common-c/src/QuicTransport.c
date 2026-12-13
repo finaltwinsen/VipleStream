@@ -19,6 +19,14 @@
 #include <picoquic_bbr.h>
 #include <picoquic_cubic.h>
 #include <picoquic_newreno.h>
+// §REVIEW-1213 H4：server 憑證指紋比對。用 picotls-openssl 的憑證驗證器＋override：指紋由我們判斷，
+// CertificateVerify 的簽章仍由 picotls 用憑證公鑰驗（只比雜湊不驗簽章的話，拿公開憑證就能冒充）。
+// 放在 picoquic 標頭之後：Windows 上 picotls.h 會 include "wincompat.h"，由 INCLUDEPATH 的 picoquic 那份提供。
+#include "QuicCertPin.h"
+#include <picotls.h>
+#include <picotls/openssl.h>
+#include <openssl/evp.h>
+#include <openssl/x509.h>
 
 #ifdef LC_WINDOWS
 #include <icmpapi.h>
@@ -547,9 +555,100 @@ static void quicResetSubflowHealthOnPromote(QUIC_SUBFLOW* sf, uint64_t now) {
 // quicSetTicketStorePath() before the first quicConnect(); empty = off.
 static char s_ticketStorePath[512] = {0};
 
+// ── §REVIEW-1213 H4：QUIC server 憑證指紋 ───────────────────
+// 每次 quicConnect 重設。驗證器在 QuicIO 執行緒（TLS 握手）裡寫，呼叫端在 quicWaitReady／quicPeerCertRejected 讀。
+static QUIC_PIN_STATE s_pinState = QUIC_PIN_NONE;
+static unsigned char s_pinExpected[QUIC_PIN_SHA256_LEN];
+static volatile int s_pinVerified = 0;
+static volatile int s_pinRejected = 0;
+
+typedef struct {
+    ptls_openssl_verify_certificate_t base;  // 必須在最前面：picoquic 拿到的是 &base.super，釋放時轉回來
+    ptls_openssl_override_verify_certificate_t override;
+} VIPLE_QUIC_PIN_VERIFIER;
+
+static void quicPinLogHexPrefix(const char* what, const unsigned char* d)
+{
+    Limelog("[VIPLE-QUIC-PIN]   %s sha256=%02x%02x%02x%02x%02x%02x%02x%02x...\n", what,
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+}
+
+static int quicPinOverrideCb(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret, int ossl_ret,
+                             X509* cert, STACK_OF(X509)* chain)
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digestLen = 0;
+    int haveDigest;
+    QUIC_PIN_RESULT r;
+
+    (void)self;
+    (void)tls;
+    (void)ret;       // host 的 QUIC 憑證是自簽的，鏈驗證一定失敗，不採用；只看葉憑證的指紋
+    (void)ossl_ret;
+    (void)chain;
+    haveDigest = cert != NULL && X509_digest(cert, EVP_sha256(), digest, &digestLen) == 1 &&
+                 digestLen == QUIC_PIN_SHA256_LEN;
+    r = quicPinCheck(s_pinState, s_pinExpected, haveDigest ? digest : NULL);
+    if (r == QUIC_PIN_MATCH) {
+        s_pinVerified = 1;
+        Limelog("[VIPLE-QUIC-PIN] verified: the server certificate matches the fingerprint from the host\n");
+        return 0;  // picotls 接著用這張憑證的公鑰驗 CertificateVerify 簽章
+    }
+    s_pinRejected = 1;
+    Limelog("[VIPLE-QUIC-PIN] mismatch: the server certificate %s the fingerprint from the host - refusing the QUIC connection\n",
+            haveDigest ? "does not match" : "is missing, cannot check");
+    quicPinLogHexPrefix("expected", s_pinExpected);
+    if (haveDigest) {
+        quicPinLogHexPrefix("received", digest);
+    }
+    return PTLS_ALERT_BAD_CERTIFICATE;
+}
+
+static void quicPinFreeVerifier(ptls_verify_certificate_t* v)
+{
+    VIPLE_QUIC_PIN_VERIFIER* pv = (VIPLE_QUIC_PIN_VERIFIER*)v;
+    if (pv != NULL) {
+        ptls_openssl_dispose_verify_certificate(&pv->base);
+        free(pv);
+    }
+}
+
+// 要在 picoquic_create_cnx 之前呼叫：create_cnx 看到沒有設驗證器會自己換成 null verifier
+static int quicPinInstallVerifier(picoquic_quic_t* quic)
+{
+    VIPLE_QUIC_PIN_VERIFIER* v = (VIPLE_QUIC_PIN_VERIFIER*)calloc(1, sizeof(*v));
+    X509_STORE* store;
+
+    if (v == NULL) {
+        return -1;
+    }
+    // 空的憑證庫：不信任任何 CA，也不載入系統憑證庫（傳 NULL 會載），結果全交給 override 判斷
+    store = X509_STORE_new();
+    if (store == NULL || ptls_openssl_init_verify_certificate(&v->base, store) != 0) {
+        if (store != NULL) {
+            X509_STORE_free(store);
+        }
+        free(v);
+        return -1;
+    }
+    X509_STORE_free(store);  // init 已經 up_ref 一份
+    v->override.cb = quicPinOverrideCb;
+    v->base.override_callback = &v->override;
+    picoquic_set_verify_certificate_callback(quic, &v->base.super, quicPinFreeVerifier);
+    return 0;
+}
+
+bool quicPeerCertRejected(void)
+{
+    return s_pinRejected != 0;
+}
+
 // ── Lifecycle ───────────────────────────────────────────────
 
 int quicTransportInit(void) {
+    // §REVIEW-1213 H4：新的一場不可沿用上一場的「憑證被拒」（init 失敗時 quicConnect 不會被叫到、不會重設）
+    s_pinRejected = 0;
+    s_pinVerified = 0;
     if (g_initialized)
         return 0;
 
@@ -645,6 +744,12 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     struct sockaddr_storage serverAddr;
     uint64_t currentTime;
     int ret;
+    const char* ticketFile;
+
+    // §REVIEW-1213 H4：每次都先清掉上一場的結果（下面提早 return 時也不可殘留「拒絕」）
+    s_pinVerified = 0;
+    s_pinRejected = 0;
+    s_pinState = QUIC_PIN_NONE;
 
     if (!g_initialized)
         return -1;
@@ -652,6 +757,11 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
         return -1;
 
     currentTime = picoquic_current_time();
+
+    // §REVIEW-1213 H4：先決定這次要不要比對指紋。有指紋時不用 0-RTT ticket：PSK 續連時 server 不送憑證，
+    // 驗證器根本不會被叫到；升級前在 null verifier 下拿到的 ticket（可能是冒充者發的）會直接通過
+    s_pinState = quicPinParseHex(params->peerCertSha256Hex, s_pinExpected);
+    ticketFile = (s_pinState == QUIC_PIN_NONE && s_ticketStorePath[0]) ? s_ticketStorePath : NULL;
 
     // picoquic_create takes 15 args. 0-RTT support: pass a ticket_file_name
     // for picoquic to auto-load/save session tickets across runs. The actual
@@ -665,7 +775,7 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
         NULL, NULL, NULL,                           // cnx_id_cb, reset_seed (NULL → random)
         currentTime,
         NULL,                                       // simulated_time
-        s_ticketStorePath[0] ? s_ticketStorePath : NULL,  // ticket_file_name (0-RTT, §5f)
+        ticketFile,                                 // ticket_file_name (0-RTT, §5f；有指紋時不用)
         NULL, 0                                     // ticket_encryption_key (server side only)
     );
 
@@ -689,14 +799,29 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     picoquic_enable_path_callbacks_default(g_ctx.quic, 1);
     quicApplyCongestionAlgo(g_ctx.quic);
 
-    // §Q-REVIEW-P4 (dev/cli-quic-linux): VipleStream-Server uses the same
-    // self-signed Sunshine cert (config::nvhttp.cert) for its QUIC listener.
-    // Without disabling cert verification, picotls rejects the server hello
-    // and the connection silently stalls in client_init_sent.  The legacy
-    // Moonlight HTTPS path already cert-pins via NvHTTP::serverCert at the
-    // application layer, so trusting *any* peer cert on the QUIC layer is
-    // safe here — peer auth still depends on the pinned cert in NvComputer.
-    picoquic_set_null_verifier(g_ctx.quic);
+    // §REVIEW-1213 H4：原本一律 null verifier（§Q-REVIEW-P4 的理由是 HTTPS 已經 pin 了配對憑證，但 QUIC 用的是
+    // 另一張 ECDSA 憑證，HTTPS 的 pin 管不到這條連線，路徑上的人可以冒充 server）。改成：
+    //   - host 沒給指紋（舊 host）：照舊 null verifier，放行並記 log；
+    //   - host 給了指紋：裝驗證器，葉憑證 SHA-256 要對上，否則握手失敗、整個連線失敗（Connection.c）。
+    if (s_pinState == QUIC_PIN_NONE) {
+        Limelog("[VIPLE-QUIC-PIN] no fingerprint from host, not verified\n");
+        picoquic_set_null_verifier(g_ctx.quic);
+    } else {
+        const char* why = NULL;
+        if (s_pinState != QUIC_PIN_PARSED) {
+            why = "the host sent a malformed fingerprint";
+        } else if (quicPinInstallVerifier(g_ctx.quic) != 0) {
+            why = "the certificate verifier could not be set up";
+        }
+        if (why != NULL) {
+            s_pinRejected = 1;
+            Limelog("[VIPLE-QUIC-PIN] mismatch: %s - refusing the QUIC connection\n", why);
+            picoquic_free(g_ctx.quic);
+            g_ctx.quic = NULL;
+            return -1;
+        }
+        Limelog("[VIPLE-QUIC-PIN] checking the server certificate against the fingerprint from the host (0-RTT tickets not used)\n");
+    }
 
     // Copy server address with negotiated QUIC port
     memcpy(&serverAddr, &params->remoteAddr, params->remoteAddrLen);
@@ -907,6 +1032,13 @@ int quicWaitReady(unsigned int timeoutMs) {
             lastSt = st;
         }
         if (st == picoquic_state_ready) {
+            // §REVIEW-1213 H4：有指紋卻沒有比對過（例如續連沒送憑證）不算通過
+            if (!quicPinHandshakeAcceptable(s_pinState, s_pinVerified)) {
+                s_pinRejected = 1;
+                Limelog("[VIPLE-QUIC-PIN] mismatch: the handshake finished without checking the server certificate - "
+                        "refusing the QUIC connection\n");
+                return -1;
+            }
             return 0;
         }
         if (st == picoquic_state_disconnected) {

@@ -2015,6 +2015,39 @@ bool XrVideo::testMap(const AVFrame* frame)
     // §REVIEW-1119：解碼器重建時這條執行緒和影像／全景送出同時用同一顆 pl_gpu。
     // 只拿 m_TestMutex 擋不住 tu_autotune::on_submit 崩潰。解碼器初始化才走這裡，不是每幀。
     std::lock_guard<std::mutex> submitLk(m_PlSubmitMutex);
+#ifdef Q_OS_ANDROID
+    // §REVIEW-1213 M20：MediaCodec 的 AHB 原本走 mapFrame → m_Ahb->map，跟 render thread 共用 AhbImporter 唯一的
+    // targetTex。render thread 在 finishGpu 等 GPU 時會放掉 m_PlSubmitMutex，而手上的 pl_frame 還指著 targetTex
+    // （補幀 renderSynth 回來還要再讀）；這時解碼器重建跑 testMap，同尺寸會把 target 改寫成測試幀，尺寸不同更會
+    // destroyTarget → pl_tex_destroy（UAF）。改用一次性的 importer：自己的 target、command buffer、fence、匯入快取，
+    // 測完就銷毀，完全不碰 render thread 那一組。解碼器初始化才走這裡，多建一組 pipeline 的成本可以接受。
+    if (frame->format == AV_PIX_FMT_MEDIACODEC && m_Ahb != nullptr && frame->data[0] != nullptr) {
+        AhbImporter probe{};  // 值初始化：和 make_unique 一樣，成員不留垃圾值
+        QString err;
+        if (!probe.init(m_Ctx, m_Vulkan->gpu, &err)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] video test map: probe importer init failed: %s",
+                        qUtf8Printable(err));
+            probe.destroy(m_Vulkan->gpu);
+            return false;
+        }
+        pl_frame mapped;
+        std::memset(&mapped, 0, sizeof(mapped));
+        const bool ok = probe.map(m_Vulkan->gpu, m_Ctx, frame, &mapped);
+        if (probe.fencePending) {
+            // 轉換逾時：GPU 可能還在跑那張 command buffer，銷毀它用到的物件不安全，只放掉 AHB 參照（少量洩漏）
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-QUEST-XR] video test map: conversion did not finish - abandoning the probe importer");
+            probe.abandon();
+            return false;
+        }
+        pl_gpu_finish(m_Vulkan->gpu);  // libplacebo 端對 probe target 的 hold／release 做完才銷毀
+        probe.destroy(m_Vulkan->gpu);
+        if (!ok) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] video test map failed (format=mediacodec)");
+        }
+        return ok;
+    }
+#endif
     pl_frame mapped;
     std::memset(&mapped, 0, sizeof(mapped));
     if (!mapFrame(frame, &mapped, m_TestTex, false)) {

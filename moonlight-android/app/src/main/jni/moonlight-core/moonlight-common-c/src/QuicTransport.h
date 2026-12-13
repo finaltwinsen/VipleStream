@@ -64,8 +64,9 @@ typedef struct _QUIC_CONNECT_PARAMS {
     const char* certPath;
     const char* keyPath;
 
-    // Peer certificate fingerprint for pinning (SHA-256, 32 bytes, NULL to skip)
-    const unsigned char* peerCertFingerprint;
+    // §REVIEW-1213 H4：host 在已配對的 /launch、/resume 回應裡給的 QUIC 憑證指紋（葉憑證 DER 的 SHA-256，
+    // 64 個十六進位字元）。NULL 或空字串＝host 沒給（舊 host），放行並記 log；有給就一定要對上，見 QuicCertPin.h
+    const char* peerCertSha256Hex;
 } QUIC_CONNECT_PARAMS, *PQUIC_CONNECT_PARAMS;
 
 // ── Datagram frame header ────────────────────────────────────
@@ -130,6 +131,11 @@ bool quicIsConnected(void);
 // protect the probe.  Gating quicAddSubflow on this readiness
 // check eliminates the segfault.
 int quicWaitReady(unsigned int timeoutMs);
+
+// §REVIEW-1213 H4：這次 quicConnect 是不是因為 server 憑證指紋對不上（或有指紋卻沒有驗到）而失敗。
+// 是的話呼叫端不可退回 UDP，整個連線要失敗（使用者 12-13 決定：有指紋就一定要對上）。
+// 下一次 quicTransportInit() 清掉。
+bool quicPeerCertRejected(void);
 
 // ── Server listener ──────────────────────────────────────────
 // (Used by Sunshine server — not called from moonlight-common-c

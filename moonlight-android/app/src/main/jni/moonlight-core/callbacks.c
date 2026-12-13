@@ -11,6 +11,12 @@ extern void PyroWaveAndroid_SetCurrentDecodeUnit(PDECODE_UNIT du);
 #include "PlatformNetIf.h"
 // §Q Phase 5 (5f) — forward decl, avoids pulling picoquic headers here.
 extern void quicSetTicketStorePath(const char* path);
+
+#ifdef VIPLE_MPQUIC
+// §REVIEW-1213 H4：Java 在 startConnection 之前設的 host QUIC 憑證指紋；startConnection 複製進 STREAM_CONFIGURATION 後清掉，
+// 不會留到下一場。同一條執行緒（NvConnection 的連線執行緒）先後呼叫，不必上鎖。
+static char s_quicPeerCertSha256[sizeof(((STREAM_CONFIGURATION*)0)->quicPeerCertSha256)];
+#endif
 #endif
 
 #include <opus_multistream.h>
@@ -616,6 +622,12 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .quicCongestion = 1, // BBR default, optimal for streaming
 #endif
     };
+#ifdef VIPLE_MPQUIC
+    // §REVIEW-1213 H4：setQuicPeerCertSha256 設的指紋（空字串＝host 沒給）；用完清掉
+    memcpy(streamConfig.quicPeerCertSha256, s_quicPeerCertSha256, sizeof(streamConfig.quicPeerCertSha256));
+    streamConfig.quicPeerCertSha256[sizeof(streamConfig.quicPeerCertSha256) - 1] = '\0';
+    memset(s_quicPeerCertSha256, 0, sizeof(s_quicPeerCertSha256));
+#endif
 
     // §QUEST-VR：一般場次傳 0，與指定初始化器清掉的值相同，線上封包不變。
     streamConfig.vrFlags = vrFlags;
@@ -889,6 +901,30 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicTicketStorePath(JNIEnv *env, j
     (*env)->ReleaseStringUTFChars(env, path, cpath);
 #else
     (void)env; (void)clazz; (void)path;
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setQuicPeerCertSha256(JNIEnv *env, jclass clazz, jstring hex) {
+#ifdef VIPLE_MPQUIC
+    (void)clazz;
+    memset(s_quicPeerCertSha256, 0, sizeof(s_quicPeerCertSha256));
+    if (hex == NULL) {
+        return;
+    }
+    const char* chex = (*env)->GetStringUTFChars(env, hex, NULL);
+    if (chex != NULL) {
+        const size_t len = strlen(chex);
+        if (len < sizeof(s_quicPeerCertSha256)) {
+            memcpy(s_quicPeerCertSha256, chex, len);
+        } else {
+            // 太長不可截斷（可能剛好截成合法格式）：填不合法的值，common-c 一律當成對不上
+            s_quicPeerCertSha256[0] = '!';
+        }
+        (*env)->ReleaseStringUTFChars(env, hex, chex);
+    }
+#else
+    (void)env; (void)clazz; (void)hex;
 #endif
 }
 

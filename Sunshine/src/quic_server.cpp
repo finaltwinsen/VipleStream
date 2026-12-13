@@ -5,6 +5,7 @@
 #ifdef VIPLE_MPQUIC
 
 #include "quic_server.h"
+#include "quic_cert_pin.h"  // §REVIEW-1213 H4
 #include "config.h"
 #include "logging.h"
 
@@ -1865,30 +1866,21 @@ namespace quic_server {
     return _statsCache;
   }
 
-  // ── QuicListener ─────────────────────────────────────────
+  // ── §REVIEW-1213 H4：QUIC 憑證（產生＋指紋） ──────────────
 
-  QuicListener::QuicListener() = default;
-
-  QuicListener::~QuicListener() {
-    stop();
+  namespace {
+    std::mutex g_ec_cert_mutex;  // QuicListener::start（串流執行緒）與 nvhttp（HTTP 執行緒）可能同時第一次產生
   }
 
-  bool QuicListener::start(uint16_t port,
-                           const std::string &certPath,
-                           const std::string &keyPath) {
-    if (_running.load())
-      return false;
-
-    // picotls-openssl under MinGW/UCRT64 + OpenSSL 3.x silently fails
-    // to sign CertificateVerify with Sunshine's RSA 2048 cert — the
-    // server sends ACK-only Initial packets and the handshake stalls.
-    // Work around: generate a dedicated ECDSA P-256 cert/key for QUIC.
-    // This is only used for the QUIC transport layer; the HTTPS/RTSP
-    // pairing system still uses the original RSA cert.
+  /**
+   * 確保 QUIC 用的 ECDSA P-256 憑證與私鑰存在（不存在就產生），回傳兩個檔案的路徑。
+   * 原本寫在 QuicListener::start() 裡；搬出來給 quic_cert_sha256_hex() 共用。
+   */
+  static bool ensure_ec_cert(const std::filesystem::path &configDir, std::string &ecCert, std::string &ecKey) {
     namespace fs = std::filesystem;
-    auto configDir = fs::path(certPath).parent_path();
-    std::string ecCert = (configDir / "quic_cert_ec.pem").string();
-    std::string ecKey  = (configDir / "quic_key_ec.pem").string();
+    std::lock_guard<std::mutex> lk(g_ec_cert_mutex);
+    ecCert = (configDir / "quic_cert_ec.pem").string();
+    ecKey = (configDir / "quic_key_ec.pem").string();
 
     if (!fs::exists(ecCert) || !fs::exists(ecKey)) {
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Generating ECDSA P-256 cert for QUIC...";
@@ -1929,6 +1921,74 @@ namespace quic_server {
       X509_free(x);
       EVP_PKEY_free(pkey);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] ECDSA cert generated: " << ecCert;
+    }
+
+    return true;
+  }
+
+  std::string quic_cert_sha256_hex(const std::string &nvhttp_cert_path) {
+    namespace fs = std::filesystem;
+    std::string ecCert;
+    std::string ecKey;
+    if (!ensure_ec_cert(fs::path(nvhttp_cert_path).parent_path(), ecCert, ecKey)) {
+      return {};
+    }
+    // listener 用 ptls_load_certificates 讀同一個檔，送出的葉憑證就是檔案裡的第一張
+    FILE *fc = fopen(ecCert.c_str(), "rb");
+    if (!fc) {
+      return {};
+    }
+    X509 *x = PEM_read_X509(fc, nullptr, nullptr, nullptr);
+    fclose(fc);
+    if (!x) {
+      BOOST_LOG(warning) << "[VIPLE-QUIC-PIN] cannot read " << ecCert << " - not sending a QUIC certificate fingerprint";
+      return {};
+    }
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int mdLen = 0;
+    const bool ok = X509_digest(x, EVP_sha256(), md, &mdLen) == 1 && mdLen == 32;
+    X509_free(x);
+    if (!ok) {
+      return {};
+    }
+    static const char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (unsigned int i = 0; i < mdLen; ++i) {
+      out.push_back(kHex[md[i] >> 4]);
+      out.push_back(kHex[md[i] & 0x0f]);
+    }
+    return out;
+  }
+
+  // ── QuicListener ─────────────────────────────────────────
+
+  QuicListener::QuicListener() = default;
+
+  QuicListener::~QuicListener() {
+    stop();
+  }
+
+  bool QuicListener::start(uint16_t port,
+                           const std::string &certPath,
+                           const std::string &keyPath) {
+    if (_running.load())
+      return false;
+
+    // picotls-openssl under MinGW/UCRT64 + OpenSSL 3.x silently fails
+    // to sign CertificateVerify with Sunshine's RSA 2048 cert — the
+    // server sends ACK-only Initial packets and the handshake stalls.
+    // Work around: generate a dedicated ECDSA P-256 cert/key for QUIC.
+    // This is only used for the QUIC transport layer; the HTTPS/RTSP
+    // pairing system still uses the original RSA cert.
+    // §REVIEW-1213 H4：產生憑證的部分抽成 ensure_ec_cert()，nvhttp 回 /launch 時也要算這張憑證的指紋
+    // （listener 在第一場串流開始時才建，全新安裝的第一次 /launch 憑證檔還不存在）。
+    namespace fs = std::filesystem;
+    auto configDir = fs::path(certPath).parent_path();
+    std::string ecCert;
+    std::string ecKey;
+    if (!ensure_ec_cert(configDir, ecCert, ecKey)) {
+      return false;
     }
 
     BOOST_LOG(info) << "[VIPLE-MPQUIC] Using ECDSA cert=" << ecCert

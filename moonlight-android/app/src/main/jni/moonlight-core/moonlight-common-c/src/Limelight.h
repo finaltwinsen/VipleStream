@@ -141,6 +141,12 @@ typedef struct _STREAM_CONFIGURATION {
     #define QUIC_ALT_PEER_LEN  64
     char quicAltPeers[QUIC_MAX_ALT_PEERS][QUIC_ALT_PEER_LEN];
     int quicAltPeerCount;
+
+    // §REVIEW-1213 H4：host 在已配對的 /launch、/resume 回應裡給的 QUIC 憑證指紋（<VipleStreamQuicCertSha256>，
+    // 葉憑證 DER 的 SHA-256，64 個十六進位字元，NUL 結尾）。空字串＝host 沒給（舊 host），不驗證、照舊連；
+    // 有給就一定要對上，對不上 LiStartConnection 失敗（ML_ERROR_QUIC_CERT_MISMATCH），不退回 UDP。
+    // 格式不對（長度不是 64、含非十六進位字元）一律當成對不上。
+    char quicPeerCertSha256[65];
 #endif
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
@@ -499,6 +505,10 @@ typedef void(*ConnListenerConnectionTerminated)(int errorCode);
 // desktop resolution and streaming resolution with HDR enabled. This value is
 // supported on GFE 3.22+.
 #define ML_ERROR_FRAME_CONVERSION -104
+
+// VipleStream §REVIEW-1213 H4：host 給了 QUIC 憑證指紋，但 QUIC 握手收到的憑證對不上（或沒有比對到）。
+// 可能有人在路徑上冒充 host，所以不退回 UDP，LiStartConnection 直接失敗。
+#define ML_ERROR_QUIC_CERT_MISMATCH -105
 
 // ENet 控制連線非預期斷線（unexpected disconnect / service timeout）。
 // 值固定 -1：歷史上以魔術數字 -1 傳給 connectionTerminated()，client 端

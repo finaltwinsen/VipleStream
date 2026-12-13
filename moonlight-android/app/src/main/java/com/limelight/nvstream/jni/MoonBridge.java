@@ -446,6 +446,11 @@ public class MoonBridge {
     // Pass null or empty to disable 0-RTT. Must be called BEFORE startConnection.
     public static native void setQuicTicketStorePath(String path);
 
+    // §REVIEW-1213 H4：host 的 QUIC 憑證指紋（/launch、/resume 回應的 <VipleStreamQuicCertSha256>）。
+    // null 或空字串＝host 沒給（舊 host），不驗證；有給就一定要對上，對不上 startConnection 失敗、不退回 UDP。
+    // 每一場在 startConnection 之前都要呼叫（startConnection 用完就清掉）。
+    public static native void setQuicPeerCertSha256(String hex);
+
     // §LAT-2D：相對滑鼠改送累計位移封包（SS_MOUSE_MOVE_REL_CUM_MAGIC）。只有 host 的 <VipleStreamInput> bit 0
     // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。
     public static native void setRelativeMouseCumulative(boolean cumulative);

@@ -612,6 +612,9 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
             qparams.remoteAddrLen = AddrLen;
             qparams.sni = RemoteAddrString;
             qparams.quicPort = (unsigned short)StreamConfig.quicPort;
+            // §REVIEW-1213 H4：host 給的 QUIC 憑證指紋（空字串＝舊 host 沒給）
+            StreamConfig.quicPeerCertSha256[sizeof(StreamConfig.quicPeerCertSha256) - 1] = '\0';
+            qparams.peerCertSha256Hex = StreamConfig.quicPeerCertSha256;
 
             if (quicConnect(&qparams) == 0) {
                 // §Q-REVIEW-P2 fix (dev/cli-quic-linux): split subflow
@@ -899,6 +902,16 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
         } else {
             Limelog("[VIPLE-MPQUIC] QUIC init failed, falling back to UDP\n");
             StreamConfig.useQuicTransport = 0;
+        }
+
+        // §REVIEW-1213 H4：上面的失敗分支都會退回 UDP；但如果是 server 憑證對不上 host 給的指紋，可能有人在路徑上
+        // 冒充 host，不可以靜默改走 UDP，整個連線失敗（使用者 12-13 決定）
+        if (quicPeerCertRejected()) {
+            Limelog("[VIPLE-QUIC-PIN] the QUIC server certificate did not match - not falling back to UDP, stopping\n");
+            ListenerCallbacks.stageStarting(STAGE_CONTROL_STREAM_INIT);
+            err = ML_ERROR_QUIC_CERT_MISMATCH;
+            ListenerCallbacks.stageFailed(STAGE_CONTROL_STREAM_INIT, err);
+            goto Cleanup;
         }
     }
 #endif
