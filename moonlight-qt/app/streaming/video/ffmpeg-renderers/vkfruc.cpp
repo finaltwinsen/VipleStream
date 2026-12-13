@@ -3615,6 +3615,22 @@ bool VkFrucRenderer::createSwapchain()
     return true;
 }
 
+// §REVIEW-1213 H20：雙張／三張 acquire 的後一張失敗時，前面已取得的 image 沒畫過（layout 不對）不能直接 present，
+// acquire semaphore 也已 signaled。這支 renderer 沒有就地重建 swapchain 的路徑，所以標記放棄、只推一次
+// SDL_RENDER_DEVICE_RESET 讓 session 整個重建 decoder／renderer（銷毀 swapchain 時已取得的 image 一併歸還）。
+void VkFrucRenderer::abandonSwapchainAfterPartialAcquire(const char* where, int vr)
+{
+    if (m_SwapchainAbandoned) return;
+    m_SwapchainAbandoned = true;
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "[VIPLE-VKFRUC] %s acquire failed (%d) after an earlier image was acquired - "
+                 "recreating the renderer",
+                 where, vr);
+    SDL_Event event = {};
+    event.type = SDL_RENDER_DEVICE_RESET;
+    SDL_PushEvent(&event);
+}
+
 void VkFrucRenderer::destroySwapchain()
 {
     if (m_Device == VK_NULL_HANDLE) return;
@@ -8317,6 +8333,11 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
 
     // §K.3 — 取得 swapchain image（dual: 兩張；single: 一張）。
     uint32_t imgIdxA = 0, imgIdxB = 0, imgIdx = 0;
+    // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
+    if (m_SwapchainAbandoned) {
+        m_RtPfn.EndCommandBuffer(cmd);
+        return;
+    }
     if (dualPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
@@ -8334,6 +8355,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
             m_RtPfn.EndCommandBuffer(cmd);
             if (log) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                   "[VIPLE-VAAPI-VK] K.3 AcquireNextImage(B) failed %d", (int)vrB);
+            abandonSwapchainAfterPartialAcquire("VAAPI dual imgB", (int)vrB);  // §REVIEW-1213 H20：imgA 已取得
             return;
         }
         imgIdx = imgIdxB;
@@ -13430,6 +13452,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
 
         uint32_t imgIdx = 0;
+        if (m_SwapchainAbandoned) return;  // §REVIEW-1213 H20：等 SDL_RENDER_DEVICE_RESET 重建，不再碰 acquire semaphore
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdx);
@@ -13740,6 +13763,11 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     uint32_t imgIdxB = 0;
     uint32_t imgIdxC = 0;
     VkResult vr;
+    // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
+    if (m_SwapchainAbandoned) {
+        m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
+        return;
+    }
     if (dualPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
@@ -13757,6 +13785,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] dual: acquire real imgB failed (%d)", (int)vrB);
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
+            abandonSwapchainAfterPartialAcquire("HW dual imgB", (int)vrB);  // §REVIEW-1213 H20：imgA 已取得
             return;
         }
         if (triplePresentThisFrame) {
@@ -13767,6 +13796,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "[VIPLE-VKFRUC] triple: acquire interp2 imgC failed (%d)", (int)vrC);
                 m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
+                abandonSwapchainAfterPartialAcquire("HW triple imgC", (int)vrC);  // §REVIEW-1213 H20：imgA／imgB 已取得
                 return;
             }
         }
@@ -16728,6 +16758,10 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // Acquire 1 (real) image for single mode, or 2 (interp + real) for dual.
     uint32_t imgIdxA = 0;  // interp slot (only used in dual mode)
     uint32_t imgIdxB = 0;  // real frame slot (always)
+    // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
+    if (m_SwapchainAbandoned) {
+        return;
+    }
     if (dualPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
@@ -16743,6 +16777,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         if (vrB != VK_SUCCESS && vrB != VK_SUBOPTIMAL_KHR) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC-SW] dual: acquire real imgB failed (%d)", (int)vrB);
+            abandonSwapchainAfterPartialAcquire("SW dual imgB", (int)vrB);  // §REVIEW-1213 H20：imgA 已取得
             return;
         }
     } else {

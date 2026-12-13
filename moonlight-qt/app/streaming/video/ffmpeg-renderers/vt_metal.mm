@@ -223,9 +223,18 @@ public:
 
     bool updateColorSpaceForFrame(AVFrame* frame)
     {
-        if (!hasFrameFormatChanged(frame) && !m_HdrMetadataChanged) {
+        // §REVIEW-1213 H28：旗標改 atomic，用 exchange 取走；原本最後才設 false，中間控制執行緒新設的變更會被吃掉。
+        // 中途失敗 return false 時把旗標設回去，維持原本「失敗就下一幀重試」的行為。
+        const bool formatChanged = hasFrameFormatChanged(frame);
+        const bool hdrChanged = m_HdrMetadataChanged.exchange(false);
+        if (!formatChanged && !hdrChanged) {
             return true;
         }
+        struct HdrFlagRestore {
+            std::atomic<bool>& flag;
+            bool armed;
+            ~HdrFlagRestore() { if (armed) flag = true; }
+        } hdrFlagRestore { m_HdrMetadataChanged, hdrChanged };
 
         int colorspace = getFrameColorspace(frame);
         CGColorSpaceRef newColorSpace;
@@ -272,13 +281,23 @@ public:
                                                    chromaOffset[1]);
 
         // Set the EDR metadata for HDR10 to enable OS tonemapping
-        if (frame->color_trc == AVCOL_TRC_SMPTE2084 && m_MasteringDisplayColorVolume != nullptr) {
-            m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)m_MasteringDisplayColorVolume
-                                                                       contentInfo:(__bridge NSData*)m_ContentLightLevelInfo
+        // §REVIEW-1213 H28：在鎖內拿 +1 參照再用，控制執行緒同時 setHdrMode() 也不會把它釋放掉
+        CFDataRef mdcv = nullptr;
+        CFDataRef cll = nullptr;
+        copyHdrMetadata(&mdcv, &cll);
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084 && mdcv != nullptr) {
+            m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)mdcv
+                                                                       contentInfo:(__bridge NSData*)cll
                                                                 opticalOutputScale:203.0];
         }
         else {
             m_MetalLayer.EDRMetadata = nullptr;
+        }
+        if (mdcv != nullptr) {
+            CFRelease(mdcv);
+        }
+        if (cll != nullptr) {
+            CFRelease(cll);
         }
 
         paramBuffer.bitnessScaleFactor = getBitnessScaleFactor(frame);
@@ -324,13 +343,14 @@ public:
         pipelineDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         [m_OverlayPipelineState release];
         m_OverlayPipelineState = [m_MetalLayer.device newRenderPipelineStateWithDescriptor:pipelineDesc error:nullptr];
-        if (!m_VideoPipelineState) {
+        // §REVIEW-1213：原本檢查成 m_VideoPipelineState（上面剛建好、必定非 null），overlay pipeline 建失敗會被當成功
+        if (!m_OverlayPipelineState) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "Failed to create overlay pipeline state");
             return false;
         }
 
-        m_HdrMetadataChanged = false;
+        hdrFlagRestore.armed = false;  // §REVIEW-1213 H28：成功套用，不必設回（旗標已在開頭 exchange 清掉）
         return true;
     }
 

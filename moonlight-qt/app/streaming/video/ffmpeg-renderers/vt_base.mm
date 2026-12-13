@@ -115,16 +115,19 @@ bool VTBaseRenderer::checkDecoderCapabilities(id<MTLDevice> device, PDECODER_PAR
     return true;
 }
 
+void VTBaseRenderer::copyHdrMetadata(CFDataRef* masteringDisplayColorVolume, CFDataRef* contentLightLevelInfo) {
+    std::lock_guard<std::mutex> lg(m_HdrMetadataLock);
+    *masteringDisplayColorVolume = m_MasteringDisplayColorVolume != nullptr
+            ? (CFDataRef)CFRetain(m_MasteringDisplayColorVolume) : nullptr;
+    *contentLightLevelInfo = m_ContentLightLevelInfo != nullptr
+            ? (CFDataRef)CFRetain(m_ContentLightLevelInfo) : nullptr;
+}
+
 void VTBaseRenderer::setHdrMode(bool enabled) {
-    // Free existing HDR metadata
-    if (m_MasteringDisplayColorVolume != nullptr) {
-        CFRelease(m_MasteringDisplayColorVolume);
-        m_MasteringDisplayColorVolume = nullptr;
-    }
-    if (m_ContentLightLevelInfo != nullptr) {
-        CFRelease(m_ContentLightLevelInfo);
-        m_ContentLightLevelInfo = nullptr;
-    }
+    // §REVIEW-1213 H28：新的 metadata 先建在區域變數，鎖內才換掉成員；舊物件在鎖外 CFRelease。
+    // render thread 只經 copyHdrMetadata() 在鎖內 CFRetain，所以不會拿到已釋放的物件。
+    CFDataRef newMasteringDisplayColorVolume = nullptr;
+    CFDataRef newContentLightLevelInfo = nullptr;
 
     // Store new HDR metadata if available
     SS_HDR_METADATA hdrMetadata;
@@ -153,7 +156,7 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             mdcv.luminance_max = __builtin_bswap32((uint32_t)hdrMetadata.maxDisplayLuminance * 10000);
             mdcv.luminance_min = __builtin_bswap32(hdrMetadata.minDisplayLuminance);
 
-            m_MasteringDisplayColorVolume = CFDataCreate(nullptr, (const UInt8*)&mdcv, sizeof(mdcv));
+            newMasteringDisplayColorVolume = CFDataCreate(nullptr, (const UInt8*)&mdcv, sizeof(mdcv));
         }
 
         if (hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
@@ -166,9 +169,26 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             cll.max_content_light_level = __builtin_bswap16(hdrMetadata.maxContentLightLevel);
             cll.max_frame_average_light_level = __builtin_bswap16(hdrMetadata.maxFrameAverageLightLevel);
 
-            m_ContentLightLevelInfo = CFDataCreate(nullptr, (const UInt8*)&cll, sizeof(cll));
+            newContentLightLevelInfo = CFDataCreate(nullptr, (const UInt8*)&cll, sizeof(cll));
         }
     }
 
-    m_HdrMetadataChanged = true;
+    CFDataRef oldMasteringDisplayColorVolume;
+    CFDataRef oldContentLightLevelInfo;
+    {
+        std::lock_guard<std::mutex> lg(m_HdrMetadataLock);
+        oldMasteringDisplayColorVolume = m_MasteringDisplayColorVolume;
+        oldContentLightLevelInfo = m_ContentLightLevelInfo;
+        m_MasteringDisplayColorVolume = newMasteringDisplayColorVolume;
+        m_ContentLightLevelInfo = newContentLightLevelInfo;
+        m_HdrMetadataChanged = true;
+    }
+
+    // Free the previous HDR metadata
+    if (oldMasteringDisplayColorVolume != nullptr) {
+        CFRelease(oldMasteringDisplayColorVolume);
+    }
+    if (oldContentLightLevelInfo != nullptr) {
+        CFRelease(oldContentLightLevelInfo);
+    }
 }

@@ -322,19 +322,31 @@ namespace platf {
   didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
          fromConnection:(AVCaptureConnection *)connection {
   if (connection == self.audioConnection) {
-    AudioBufferList audioBufferList;
-    CMBlockBufferRef blockBuffer;
+    // §REVIEW-1213 H28：原本不看回傳值（失敗時 audioBufferList 是堆疊殘值，會拿亂指標／長度寫進環形緩衝區），
+    // 而且成功時 retained 的 CMBlockBuffer 從沒 CFRelease（每個音訊 buffer 漏一個，長時間串流記憶體一直漲）。
+    AudioBufferList audioBufferList = {};
+    CMBlockBufferRef blockBuffer = NULL;
 
-    CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, NULL, &audioBufferList, sizeof(audioBufferList), NULL, NULL, 0, &blockBuffer);
-
-    // NSAssert(audioBufferList.mNumberBuffers == 1, @"Expected interleaved PCM format but buffer contained %u streams", audioBufferList.mNumberBuffers);
+    OSStatus status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, NULL, &audioBufferList, sizeof(audioBufferList), NULL, NULL, 0, &blockBuffer);
+    if (status != noErr) {
+      if (blockBuffer != NULL) {
+        CFRelease(blockBuffer);
+      }
+      return;
+    }
 
     // this is safe, because an interleaved PCM stream has exactly one buffer,
     // and we don't want to do sanity checks in a performance critical exec path
-    AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
+    if (audioBufferList.mNumberBuffers >= 1 && audioBufferList.mBuffers[0].mData != NULL) {
+      AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
+      TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
+      dispatch_semaphore_signal(self->audioSemaphore);
+    }
 
-    TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
-    dispatch_semaphore_signal(self->audioSemaphore);
+    // audioBufferList 的 mData 指進 blockBuffer，用完才釋放
+    if (blockBuffer != NULL) {
+      CFRelease(blockBuffer);
+    }
   }
 }
 

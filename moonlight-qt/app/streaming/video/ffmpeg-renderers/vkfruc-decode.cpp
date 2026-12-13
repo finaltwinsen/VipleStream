@@ -817,6 +817,16 @@ bool VkFrucRenderer::onAv1SequenceHeaderFromParser(const StdVideoPictureParamete
     // submitDecodeFrame drains via m_DecodeFence wait before recording.
     VkVideoSessionParametersKHR oldParams = m_VideoSessionParams;
     m_VideoSessionParams = newParams;
+    // §REVIEW-1213 M22：上面「submitDecodeFrame 會先 drain」與實際順序相反——這裡由 DecodePicture() 在
+    // submitDecodeFrame() 之前呼叫，上一筆 vkCmdDecodeVideoKHR 可能還在 GPU 上用 oldParams
+    // （VUID-vkDestroyVideoSessionParametersKHR-videoSessionParameters-07212）。銷毀前先等上一筆 decode
+    // 的 fence；不在這裡 ResetFences（submitDecodeFrame* 自己會 reset）。第一次換掉 placeholder 時
+    // 還沒送過 decode（decodeFenceInFlight=false、執行期 PFN 可能還沒載入），不用等。
+    if (oldParams != VK_NULL_HANDLE && m_NvParser && m_NvParser->decodeFenceInFlight
+        && m_DecodeRtPfnReady && m_DecodeFence != VK_NULL_HANDLE) {
+        m_DecodeRtPfn.WaitForFences(m_Device, 1, &m_DecodeFence, VK_TRUE, UINT64_MAX);
+        m_NvParser->decodeFenceInFlight = false;
+    }
     if (oldParams != VK_NULL_HANDLE) {
         m_pfnDestroyVideoSessionParams(m_Device, oldParams, nullptr);
     }

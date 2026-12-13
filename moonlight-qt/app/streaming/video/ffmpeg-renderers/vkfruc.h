@@ -1095,6 +1095,12 @@ private:
     // §B2 2026-05-06 — TRIPLE 60→180 needs 3 acquire sems per slot (interp 1/3 +
     // interp 2/3 + real). Slot [0]/[1] used in DUAL; [2] only used when TRIPLE.
     VkSemaphore     m_SlotAcquireSem[kFrucFramesInFlight][3]     = {};
+    // §REVIEW-1213 H20：雙張／三張 acquire 時前面成功、後面失敗，已取得的 image 永遠不會 present
+    // （swapchain 少一張），對應的 acquire semaphore 也停在 signaled，同 slot 下一次 acquire 違反
+    // VUID-vkAcquireNextImageKHR-semaphore-01286。這支 renderer 沒有重建 swapchain 的路徑，改成
+    // 推一次 SDL_RENDER_DEVICE_RESET 整個重建；在那之前所有 acquire 都跳過，不再碰這組 semaphore。
+    bool            m_SwapchainAbandoned = false;
+    void abandonSwapchainAfterPartialAcquire(const char* where, int vr);
     VkSemaphore     m_SlotRenderDoneSem[kFrucFramesInFlight][2]  = {};
     VkFence         m_SlotInFlightFence[kFrucFramesInFlight]     = {};
     // §K.3 — per-slot VAAPI import cache，在下次同 slot fence wait 後釋放。

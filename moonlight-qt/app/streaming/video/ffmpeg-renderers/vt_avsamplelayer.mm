@@ -254,11 +254,17 @@ public:
         }
 
         // Attach HDR metadata if it has been provided by the host
-        if (m_MasteringDisplayColorVolume != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, m_MasteringDisplayColorVolume, kCVAttachmentMode_ShouldPropagate);
+        // §REVIEW-1213 H28：在鎖內拿 +1 參照再用，控制執行緒同時 setHdrMode() 也不會把它釋放掉
+        CFDataRef mdcv = nullptr;
+        CFDataRef cll = nullptr;
+        copyHdrMetadata(&mdcv, &cll);
+        if (mdcv != nullptr) {
+            CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, mdcv, kCVAttachmentMode_ShouldPropagate);
+            CFRelease(mdcv);
         }
-        if (m_ContentLightLevelInfo != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, m_ContentLightLevelInfo, kCVAttachmentMode_ShouldPropagate);
+        if (cll != nullptr) {
+            CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, cll, kCVAttachmentMode_ShouldPropagate);
+            CFRelease(cll);
         }
 
         // If the format has changed or doesn't exist yet, construct it with the

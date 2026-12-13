@@ -133,11 +133,16 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 審查修正批次 E（§REVIEW-1213：renderer 與腳本）** — plvk 在 swapchain 鎖內 colorspace_hint（Linux 推測每場第一幀自鎖，
+  依 libplacebo 原始碼，出貨版本未查證）；DirectML 首幀 Reset 前等 fence；vkfruc 雙張 acquire 失敗改重建 renderer；RIFE triple 兩張都用
+  2/3 的 timestep；DRM 不每幀帶 ALLOW_MODESET；AV1 重建 session params 前等 fence；DRM overlay 重複釋放；macOS HDR／麥克風（未編譯）；
+  install-steamframe.sh 熱點檔防符號連結。只有 DirectML 實跑過（開發機對 host 70 秒正常）。驗：Linux plvk 場次、Vulkan FRUC（frucBackend=0）、
+  RIFE triple、DRM 直出。另：Windows 補幀後端設 server 協力時選 Vulkan renderer 會落到 D3D11（既有行為）。
 - **12-13 審查修正批次 C（§REVIEW-1213：common-c、Android、sdl-lite）** — FEC 解碼越界寫入（nanors，critical）修好並有 7944 組
   測試＋ASan；MP-QUIC 第二次 failover 把 slot 0 降回 backup；Android Vulkan 補幀三個失敗路徑；Android 解析 /serverinfo 的例外；relay
   網址集中解析、明文 ws:// 只准私網（行為改變）；log 備註遮罩；Quest 音訊層六項（3～5 聲道改成直接失敗）。開發機 MP-QUIC 一場正常。
   沒驗：Pixel 5、Quest 不在線；失敗路徑無法注入。**H4（QUIC 沒驗 server 憑證）沒做**：host 的 QUIC 用另一張 ECDSA 憑證，要 server 經
-  /launch 回傳指紋、client 填 peerCertFingerprint；舊 server 沒這欄位時放行或拒絕待使用者決定。
+  /launch 回傳指紋、client 填 peerCertFingerprint；**使用者 12-13 決定：舊 host 沒回指紋就放行並記 log，有回就一定要對上**（之後多數升級再改強制）。
 - **12-13 log 分析第三批（§SRV-CAP、§STARTUP-SUM、§TLS-IDENTITY-LOCK、VR 遊戲 400、補幀 fps 下限）** — host 每 10 秒送供幀判定
   （0x5511：ok／ok_dup／content_slow／encode_slow／host_stall），client 記 `[VIPLE-SRV-CAP]`、摘要加 srvCap；收場印 `[VIPLE-STARTUP-SUM]`
   （各階段毫秒＋IDR 請求／收到）；IdentityManager 金鑰與 SSL 設定加鎖；平面開純 VR 遊戲改成清楚說明並在清單標 VR；補幀砍半會低於

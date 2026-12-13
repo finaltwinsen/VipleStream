@@ -6519,6 +6519,18 @@ void PlVkRenderer::waitToRender()
         return;
     }
 
+    // §REVIEW-1213 H18：上一幀 renderFrame 映射失敗時沒有 submit，swapchain image 與鎖都還在。
+    // 直接沿用這張，下面的 swap_buffers／resize／start_frame 都會再鎖同一把鎖（POSIX 死結）。
+    if (m_HasPendingSwapchainFrame) {
+        return;
+    }
+
+    // §REVIEW-1213 H18：renderFrame 記下的 colorspace 變更在這裡套用——此時沒有 frame 待送、鎖沒被持有。
+    if (m_HasPendingColorspaceHint) {
+        m_HasPendingColorspaceHint = false;
+        pl_swapchain_colorspace_hint(m_Swapchain, &m_PendingColorspace);
+    }
+
 #ifndef Q_OS_WIN32
     // With libplacebo's Vulkan backend, all swap_buffers does is wait for queued
     // presents to finish. This happens to be exactly what we want to do here, since
@@ -6717,6 +6729,9 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
 
     if (!mapAvFrameToPlacebo(frame, &mappedFrame)) {
         // This function logs internally
+        // §REVIEW-1213 H18：start_frame 拿到的 image 還沒畫、鎖也還在。不在這裡 submit（沒畫過的 image
+        // 內容未定義，會閃垃圾）；保留 m_HasPendingSwapchainFrame，下一次 waitToRender() 看到就直接沿用
+        // 這張 image，不再 swap_buffers／resize／start_frame（那幾個都會再鎖同一把 swapchain 鎖）。
         return;
     }
 
@@ -6724,7 +6739,11 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
         m_LastColorspace = mappedFrame.color;
         SDL_assert(pl_color_space_equal(&mappedFrame.color, &m_LastColorspace));
-        pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
+        // §REVIEW-1213 H18：這裡還在 start_frame 持有的 swapchain 鎖裡，不能呼叫 colorspace_hint
+        // （POSIX 上會自我死結）。先記下來，下一次 waitToRender() 在 start_frame 前套用；
+        // hint 本來就只在下一次 start_frame 重建 swapchain 時生效，時序與原本相同。
+        m_PendingColorspace = mappedFrame.color;
+        m_HasPendingColorspaceHint = true;
     }
 
     // Reserve enough space to avoid allocating under the overlay lock

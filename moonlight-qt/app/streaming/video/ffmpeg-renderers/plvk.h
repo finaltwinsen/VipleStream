@@ -184,6 +184,11 @@ private:
     pl_renderer m_Renderer = nullptr;
     pl_tex m_Textures[PL_MAX_PLANES] = {};
     pl_color_space m_LastColorspace = {};
+    // §REVIEW-1213 H18：pl_swapchain_start_frame() 成功後一直持有 swapchain 鎖到 submit；
+    // colorspace_hint 會再鎖同一把（POSIX 不可重入＝死結），還可能在有 frame 待送時重建 swapchain。
+    // renderFrame 只記下來，等下一次 waitToRender() 在 start_frame 之前才套用。
+    pl_color_space m_PendingColorspace = {};
+    bool m_HasPendingColorspaceHint = false;
 
     // §UPSCALE-2D／§UPSCALE-AUTO（2026-12-02）：串流解析度 < 顯示解析度時的
     // 空間放大。每個檔位一份 pl_render_params；要不要用、用哪一檔由

@@ -1581,6 +1581,18 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                     struct drm_mode_destroy_dumb destroyBuf = {};
                     destroyBuf.handle = dumbBuffer;
                     drmIoctl(m_DrmFd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroyBuf);
+
+                    // §REVIEW-1213 M22：enterOverlayCompositionMode() 在 CREATE_DUMB／map／建 FB 失敗時會直接
+                    // return，m_OverlayCompositionSurface 仍是 null。原本接著走下面的 else，把剛釋放的 fbId／
+                    // dumbBuffer 交給 flipPlane()（flipPlane 失敗時還會再釋放一次＝重複釋放，ID 可能已被重用）。
+                    // 而且 plane 仍是舊設定（test commit 才剛失敗），硬 flip 可能讓整筆 atomic commit 連影片一起失敗。
+                    // 這次就放棄這個 overlay，不更新 m_OverlayRects，下次更新時會再試。
+                    if (!m_OverlayCompositionSurface) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                     "Overlay composition mode unavailable; dropping this overlay update");
+                        SDL_FreeSurface(newSurface);
+                        return;
+                    }
                 }
             }
         }

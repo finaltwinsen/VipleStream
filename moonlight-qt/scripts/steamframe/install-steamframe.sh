@@ -139,6 +139,49 @@ set +x
 
 TARGET_DIR="$HOME/.var/app/io.github.finaltwinsen.VipleStream/data/viplestream"
 TARGET_FILE="$TARGET_DIR/hotspot.json"
+APP_HOME="$HOME/.var/app/io.github.finaltwinsen.VipleStream"
+
+# §REVIEW-1213 M11：$TARGET_DIR 底下沙盒內的 app 寫得到，這支服務卻在沙盒外執行。原本用可預測的暫存檔名
+# （hotspot.json.tmp.$$）＋shell 重導向／chmod／mv，fallback 的 python 也沒有 O_NOFOLLOW：app 先放好符號連結，
+# 這裡就會把含 Wi-Fi 金鑰的 JSON 寫到連結指的地方。改成：從 app 目錄（沙盒內是掛載點，換不掉）逐層用
+# O_DIRECTORY|O_NOFOLLOW 開目錄 fd，暫存檔以 O_CREAT|O_EXCL|O_NOFOLLOW＋dir_fd 建立（名字含亂數），寫完用 dir_fd
+# 做 os.replace（rename 換掉的是目錄項本身，不跟連結）。JSON 本體從 stdin 讀，金鑰不經過 shell 變數或命令列；
+# stdin 是空的就不寫。暫存檔名保留 hotspot.json.tmp. 前綴，parse_and_update 開頭的清理靠它。
+write_hotspot_json() {
+    # 全新安裝時 Flatpak 可能還沒建 app 目錄（服務在安裝當下就啟動）。這一層在 ~/.var/app 底下，沙盒內的 app 換不掉。
+    mkdir -p -m 0700 "$APP_HOME" || return 1
+    HS_APP_HOME="$APP_HOME" python3 -c "$(cat <<'PYEOF'
+import os, secrets, sys
+body = sys.stdin.buffer.read()
+if not body:
+    raise SystemExit(0)
+fd = os.open(os.environ["HS_APP_HOME"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    for part in ("data", "viplestream"):
+        try:
+            os.mkdir(part, 0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd)
+        fd = nfd
+    tmp = "hotspot.json.tmp.%d.%s" % (os.getpid(), secrets.token_hex(8))
+    tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(tfd, "wb") as f:
+            f.write(body)
+        os.replace(tmp, "hotspot.json", src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError:
+            pass
+        raise
+finally:
+    os.close(fd)
+PYEOF
+)"
+}
 
 parse_and_update() {
     local line rest ssid key band_tok _unused hidden=false
@@ -149,9 +192,9 @@ parse_and_update() {
         # client 就沒有資料可以在 host 就在旁邊時自動把熱點開起來。改成從 Steam 的設定讀配對時定下的那一組
         # （config.vdf 的 WifiAPPairedSSID／WifiAPPairedPassword，Steam 開機時送 create 用的就是它）；讀不到就留著舊檔。
         # 整段在 python 裡做：金鑰不經過 shell 變數、不輸出。
-        mkdir -p -m 0700 "$TARGET_DIR"
-        HS_TARGET="$TARGET_FILE" python3 - <<'PYEOF' || true
-import json, os, re
+        # §REVIEW-1213 M11：這段 python 只產生 JSON（stdout）與 log（stderr），寫檔交給 write_hotspot_json
+        { HS_TARGET="$TARGET_FILE" python3 - <<'PYEOF' | write_hotspot_json || echo "[VIPLE-VR-HOTSPOT] failed to write hotspot.json" >&2; } || true
+import json, os, re, sys
 target = os.environ["HS_TARGET"]
 try:
     text = open(os.path.expanduser("~/.local/share/Steam/config/config.vdf"), encoding="utf-8", errors="replace").read()
@@ -166,16 +209,15 @@ if not (1 <= len(ssid.encode()) <= 32 and 8 <= len(key) <= 64):
 body = json.dumps({"version": 1, "ssid": ssid, "key": key, "band": "6GHz", "channel": 0, "auth_type": 2,
                    "hidden": True, "source": "steam-config"}, indent=2)
 try:
-    if open(target, encoding="utf-8").read().strip() == body:
-        raise SystemExit(0)
+    # §REVIEW-1213 M11：讀舊檔也不跟符號連結
+    with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as f:
+        if f.read().strip() == body:
+            raise SystemExit(0)
 except OSError:
     pass
-tmp = "%s.tmp.%d" % (target, os.getpid())
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    f.write(body + "\n")
-os.replace(tmp, target)
-print("[VIPLE-VR-HOTSPOT] hotspot is off - kept the paired credentials from the Steam settings (ssid=%s*** keylen=%d)" % (ssid[:3], len(key)))
+sys.stdout.write(body + "\n")
+sys.stdout.flush()
+print("[VIPLE-VR-HOTSPOT] hotspot is off - kept the paired credentials from the Steam settings (ssid=%s*** keylen=%d)" % (ssid[:3], len(key)), file=sys.stderr)
 PYEOF
         return 0
     fi
@@ -202,18 +244,15 @@ PYEOF
         auth_type=2  # 6 GHz 只能 WPA3-SAE
     fi
 
-    mkdir -p -m 0700 "$TARGET_DIR"
-    local tmp_file="$TARGET_DIR/hotspot.json.tmp.$$"
-    (
-        umask 0177
-        HS_SSID="$ssid" HS_KEY="$key" HS_BAND="$band" HS_CH="$channel" HS_AUTH="$auth_type" HS_HIDDEN="$hidden" python3 -c '
+    # §REVIEW-1213 M11：不再自己組暫存檔路徑再重導向／chmod／mv（會跟符號連結），改交給 write_hotspot_json
+    HS_SSID="$ssid" HS_KEY="$key" HS_BAND="$band" HS_CH="$channel" HS_AUTH="$auth_type" HS_HIDDEN="$hidden" python3 -c '
 import json, os
 print(json.dumps({"version": 1, "ssid": os.environ["HS_SSID"], "key": os.environ["HS_KEY"], "band": os.environ["HS_BAND"],
                   "channel": int(os.environ["HS_CH"]), "auth_type": int(os.environ["HS_AUTH"]),
-                  "hidden": os.environ["HS_HIDDEN"] == "true"}, indent=2))' > "$tmp_file"
-        chmod 0600 "$tmp_file"
-        mv -f "$tmp_file" "$TARGET_FILE"
-    )
+                  "hidden": os.environ["HS_HIDDEN"] == "true"}, indent=2))' | write_hotspot_json || {
+        echo "[VIPLE-VR-HOTSPOT] failed to write hotspot.json" >&2
+        return 1
+    }
     echo "[VIPLE-VR-HOTSPOT] updated ssid=${ssid:0:3}*** keylen=${#key} band=$band hidden=$hidden"
 }
 

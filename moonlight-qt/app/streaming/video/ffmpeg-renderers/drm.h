@@ -580,19 +580,23 @@ class DrmRenderer : public IFFmpegRenderer {
             }
 
             // Try an async flip if requested
-            int err = drmModeAtomicCommit(m_Fd, req,
-                                          m_AsyncFlip ? DRM_MODE_PAGE_FLIP_ASYNC : DRM_MODE_ATOMIC_ALLOW_MODESET,
-                                          nullptr);
-
+            int err = -1;
             if (m_AsyncFlip) {
+                err = drmModeAtomicCommit(m_Fd, req, DRM_MODE_PAGE_FLIP_ASYNC, nullptr);
                 if (err == 0) {
                     m_AsyncCommits++;
                 }
-                else {
-                    // The driver may not support async flips (especially if we changed a non-FB_ID property),
-                    // so try again with a regular flip if we get an error from the async flip attempt.
-                    //
-                    // We pass DRM_MODE_ATOMIC_ALLOW_MODESET because changing HDR state may require a modeset.
+                // The driver may not support async flips (especially if we changed a non-FB_ID property),
+                // so try again with a regular flip below if we get an error from the async flip attempt.
+            }
+
+            if (!m_AsyncFlip || err != 0) {
+                // §REVIEW-1213 H28：原本每個一般 commit 都帶 DRM_MODE_ATOMIC_ALLOW_MODESET。這只是「允許」
+                // modeset，但 amdgpu 在 DCN < 3.2 上對帶這個旗標的 commit 一律走 full update，V-Sync 開著
+                // （預設）時每幀都走，120 Hz 實測幀率砍半。先不帶旗標送；失敗（例如切 HDR 真的需要 modeset）
+                // 才帶 ALLOW_MODESET 重試。
+                err = drmModeAtomicCommit(m_Fd, req, 0, nullptr);
+                if (err != 0) {
                     err = drmModeAtomicCommit(m_Fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
                 }
             }

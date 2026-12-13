@@ -2264,8 +2264,12 @@ bool DirectMLFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
 
     // First frame: pack slot 0 only; no interpolation output yet.
     if (m_FrameCount == 0) {
-        // Use ring slot 0 (never used, fence_val==0 → no wait).
+        // §REVIEW-1213 H19：原本假設「slot 從未用過、fence_val==0 不用等」，但 skipFrame() 會在串流中途
+        // 把 m_FrameCount 歸零，下一幀再進這裡時拿到的是 1～3 次提交前才用過、GPU 可能還在跑的 allocator；
+        // Reset 執行中的 allocator 是 UB（除錯層 E_INVALIDARG，之後錄的 pack 全部作廢）。
+        // 跟正常路徑一樣先等該 slot 的 fence（值為 0 時立即返回，首幀成本不變）。
         auto& firstAlloc = m_CmdAllocRing[m_CmdAllocIdx];
+        waitFenceBeforeAllocReset(m_Fence12.Get(), m_CmdAllocFenceVal[m_CmdAllocIdx]);
         firstAlloc->Reset();
         m_CmdList12->Reset(firstAlloc.Get(), nullptr);
         ID3D12DescriptorHeap* heaps[] = { m_CsDescHeap.Get() };

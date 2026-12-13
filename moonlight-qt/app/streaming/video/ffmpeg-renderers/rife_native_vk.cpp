@@ -3575,6 +3575,9 @@ bool buildBufferPool(const VulkanCtx& ctx,
         const BlobShape& s = kv.second;
         size_t bytes = (size_t)s.c * s.h * s.w * blobElemBytes;
         if (bytes == 0) bytes = blobElemBytes;
+        // §REVIEW-1213 H28：in2（timestep）改用 vkCmdUpdateBuffer 寫，dataSize 必須是 4 的倍數；
+        // fp16 blob 時 in2 只有 2 bytes，補到 4。
+        if (name == QLatin1String("in2") && bytes < 4) bytes = 4;
         GpuBuffer buf{};
         if (!createHostBuffer(device, memProps,
                               pfnCreateBuffer, pfnGetBufferMemoryRequirements,
@@ -3807,6 +3810,7 @@ struct ExecState {
     PFN_vkCmdPushConstants          pfnPushPC   = nullptr;
     PFN_vkCmdDispatch               pfnDispatch = nullptr;
     PFN_vkCmdCopyBuffer             pfnCopyBuf  = nullptr;
+    PFN_vkCmdUpdateBuffer           pfnUpdateBuf = nullptr;  // §REVIEW-1213 H28：in2 timestep 改由 cmd buffer 寫入
     PFN_vkCmdPipelineBarrier        pfnBarrier  = nullptr;
     PFN_vkDestroyDescriptorPool     pfnDestroyDP = nullptr;
     PFN_vkDestroyCommandPool        pfnDestroyCP = nullptr;
@@ -3853,6 +3857,7 @@ bool buildExecState(const VulkanCtx& ctx, const Model& m,
     LOAD(CmdBindPipeline)           LOAD(CmdBindDescriptorSets)
     LOAD(CmdPushConstants)          LOAD(CmdDispatch)
     LOAD(CmdCopyBuffer)             LOAD(CmdPipelineBarrier)
+    LOAD(CmdUpdateBuffer)
 #undef LOAD
 
     // 1000 sets total, each with up to 4 storage buffer descriptors.
@@ -3898,6 +3903,7 @@ bool buildExecState(const VulkanCtx& ctx, const Model& m,
     out.pfnPushPC     = pfnCmdPushConstants;
     out.pfnDispatch   = pfnCmdDispatch;
     out.pfnCopyBuf    = pfnCmdCopyBuffer;
+    out.pfnUpdateBuf  = pfnCmdUpdateBuffer;
     out.pfnBarrier    = pfnCmdPipelineBarrier;
     out.pfnDestroyDP  = pfnDestroyDescriptorPool;
     out.pfnDestroyCP  = pfnDestroyCommandPool;
@@ -8048,6 +8054,45 @@ bool RifeNativeExecutor::runInference(const float* in0Data,
     return true;
 }
 
+// §REVIEW-1213 H28：in2（timestep）原本在「錄製時」用 host 指標 memcpy 寫進 mapped 記憶體。TRIPLE 在同一個
+// cmd buffer 錄兩次推論（t=1/3、t=2/3），第二次 memcpy 在送出前就蓋掉第一次，兩張補幀都用 2/3；
+// 上一幀還在 GPU 上讀 in2 時被 host 改也沒有同步。改用 vkCmdUpdateBuffer 錄進 cmd buffer，寫入與讀取
+// 都照命令順序。呼叫端隨後的 barrier 要把 in2 的來源設成 TRANSFER_WRITE／TRANSFER stage（回傳 true 時）。
+static bool recordIn2Timestep(ExecState& st, VkCommandBuffer cmd, const GpuBuffer& in2,
+                              float timestep, bool fp16Mode)
+{
+    uint32_t word = 0;
+    if (fp16Mode) {
+        // 模型只用 in2[0]；補到 4 bytes（vkCmdUpdateBuffer 的 dataSize 要 4 的倍數），兩半都填同一個值
+        const uint16_t ts16 = fp32ToFp16(timestep);
+        word = (uint32_t)ts16 | ((uint32_t)ts16 << 16);
+    } else {
+        std::memcpy(&word, &timestep, sizeof(word));
+    }
+    if (st.pfnUpdateBuf && in2.buf != VK_NULL_HANDLE && in2.size >= sizeof(word)) {
+        // 先前（同一 cmd buffer 的上一次推論、或之前的提交）還在讀 in2 的 compute shader 必須先跑完
+        // 再覆寫（WAR，只需要執行相依）。
+        st.pfnBarrier(cmd,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, nullptr, 0, nullptr, 0, nullptr);
+        st.pfnUpdateBuf(cmd, in2.buf, 0, sizeof(word), &word);
+        return true;
+    }
+    // 退路（理論上走不到）：維持舊的 host 寫入
+    if (in2.mapped) {
+        if (fp16Mode) {
+            const uint16_t ts16 = (uint16_t)(word & 0xFFFFu);
+            std::memcpy(in2.mapped, &ts16, sizeof(ts16));
+        } else {
+            std::memcpy(in2.mapped, &timestep, sizeof(float));
+        }
+    } else {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+            "[VIPLE-RIFE-VK] in2 blob not writable — timestep update skipped (stale t)");
+    }
+    return false;
+}
+
 // §J.3.e.X Path β.2 — GPU-resident inference: record dispatches into
 // caller's cmd buffer instead of running our own submit/fence-wait cycle.
 // Used by VkFrucRenderer::runRifeNativeStage to fold RIFE inference into
@@ -8130,15 +8175,8 @@ bool RifeNativeExecutor::runInferenceGpu(void* cmdRaw,
     // BAR-resident host pointer is the executor's standard config).  HOST
     // write needs a HOST→COMPUTE_SHADER barrier visible to in2's storage
     // buffer load.
-    if (in2It->second.mapped) {
-        std::memcpy(in2It->second.mapped, &timestep, sizeof(float));
-    } else {
-        // Fallback: blob not mapped (atypical path).  Skip — first frame
-        // will see stale t but executor still produces a valid frame.
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-RIFE-VK] runInferenceGpu: in2 blob not host-mapped — "
-            "timestep update skipped (first frame may use stale t)");
-    }
+    // §REVIEW-1213 H28：改由 cmd buffer 寫入（見 recordIn2Timestep）
+    const bool in2ViaTransfer = recordIn2Timestep(st, cmd, in2It->second, timestep, /*fp16Mode*/false);
 
     // Barrier to make TRANSFER_WRITE on in0/in1 + HOST_WRITE on in2 visible
     // to first compute dispatch.
@@ -8156,7 +8194,7 @@ bool RifeNativeExecutor::runInferenceGpu(void* cmdRaw,
         bmb[1].buffer        = in1It->second.buf;
         bmb[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bmb[2].buffer        = in2It->second.buf;
-        bmb[2].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+        bmb[2].srcAccessMask = in2ViaTransfer ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_HOST_WRITE_BIT;
         st.pfnBarrier(cmd,
             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -8304,14 +8342,8 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
     }
     // in2 timestep via mapped HOST_COHERENT pointer.  fp16 mode: write 2 B
     // fp16 (only first element matters — model uses in2[0] as scalar broadcast).
-    if (in2It->second.mapped) {
-        if (fp16Mode) {
-            uint16_t ts16 = fp32ToFp16(timestep);
-            std::memcpy(in2It->second.mapped, &ts16, sizeof(uint16_t));
-        } else {
-            std::memcpy(in2It->second.mapped, &timestep, sizeof(float));
-        }
-    }
+    // §REVIEW-1213 H28：改由 cmd buffer 寫入（TRIPLE 同一 cmd 錄兩次推論，host 寫入會被第二次蓋掉）
+    const bool in2ViaTransfer = recordIn2Timestep(st, cmd, in2It->second, timestep, fp16Mode);
     // Writes → COMPUTE_SHADER reads barrier.  fp16 mode src stage =
     // COMPUTE_SHADER (Fp32ToFp16Copy dispatch wrote in0/in1) + HOST (in2);
     // fp32 mode src stage = TRANSFER (vkCmdCopyBuffer) + HOST.
@@ -8333,9 +8365,9 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
         bmb[1].buffer        = in1It->second.buf;
         bmb[1].srcAccessMask = inSrcMask;
         bmb[2].buffer        = in2It->second.buf;
-        bmb[2].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+        bmb[2].srcAccessMask = in2ViaTransfer ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_HOST_WRITE_BIT;
         st.pfnBarrier(cmd,
-            inSrcStage | VK_PIPELINE_STAGE_HOST_BIT,
+            inSrcStage | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 0, nullptr, 3, bmb, 0, nullptr);
     }
