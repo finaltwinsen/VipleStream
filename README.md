@@ -21,6 +21,10 @@ A self-hosted game-streaming stack for Windows, Linux, Android and the **Steam F
 2. **Pair** once with the 4-digit PIN the client shows, then pick an app: [Using it](docs/usage.md).
 3. **On the Steam Frame**, VipleStream opens in its own VR interface: [Steam Frame user guide](docs/steam_frame_usage.md).
 
+## If antivirus removes VipleStream
+
+The Windows builds are not code-signed yet, and Microsoft Defender has a few times wrongly flagged `VipleStream.exe` some time after a self-update; VipleStream then stops starting or its shortcut points to a missing file. Install the latest release again first; only restore the file from quarantine after its SHA-256 matches the release page, and do not turn antivirus off. Step by step: [If antivirus removes VipleStream on Windows](docs/install.md#antivirus-en).
+
 ## Documentation
 
 | Document | What is in it |

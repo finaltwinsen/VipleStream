@@ -93,10 +93,6 @@
   驗：經中繼跑 REMNANT 60 秒，fps 與丟幀接近直連。
 - **Windows 更新不再經過 PowerShell** — 未簽章的程式用 PowerShell 編碼指令覆蓋自己，疑似是被 Defender 判成木馬的原因（11-29、12-04）。
   改成執行中的 exe 先改名，由程式自己解壓、核對 sha256、覆蓋、失敗還原。驗：`update_e2e.sh pre`；誤判有沒有消失要觀察幾版。
-- **Windows client 帶上 VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`）** — 沒裝過執行元件的 Windows 開不起來，README 與安裝包
-  都沒有處理。驗：只用包內 DLL 啟動 `--help` 兩次。
-- **發佈前自動比對介面原文與翻譯，有缺就擋；README 中英各加「被防毒移走時怎麼辦」** — 2.0.417 帶著 18 句沒翻的字發佈。
-  驗：故意加一句未翻譯的字要被擋。
 - **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
@@ -133,6 +129,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **發佈前要補翻譯（12-13 用翻譯閘門實跑：RESULT=FAIL）** — zh_TW 缺 2 句（VideoView.qml 影片權限提示），其他 29 語系各缺 10 句
+  （Android 安裝程式、session.cpp 的 VR 遊戲提示、xrshell.cpp 等）；今晚各批若再加字串也要一起補。補完跑 lrelease 與 `qstr_gap.py --gate`。
+  閘門現在任何語系有缺都擋，要不要改成只擋 zh_TW 待使用者決定。
 - **12-13 §PW-FD-INIT** — Linux server 走 KWin 虛擬螢幕擷取時，編碼器探測丟掉的 display 會 close(0)，每次 /launch 後 fd 0 上的 HTTPS 連線
   被關（client 看到「Server certificate mismatch (401)」、只有重啟後第一場連得上）；2.0.464 起就有。CachyOS 測試實例修正前後對照 10／10 正常。
   沒驗：Linux --quic、真正的 resume；外部 KDE host 的實際回報。

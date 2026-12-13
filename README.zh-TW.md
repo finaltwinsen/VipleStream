@@ -21,6 +21,10 @@
 2. **配對**：用戶端會顯示 4 位數 PIN，配對一次之後選程式就能玩：[使用](docs/usage.zh-TW.md)。
 3. **在 Steam Frame 上**，VipleStream 會開在自己的 VR 介面裡：[Steam Frame 使用說明](docs/steam_frame_usage.zh-TW.md)。
 
+## 被防毒軟體移走時
+
+Windows 版目前還沒有程式碼簽章，Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 誤判成惡意程式；這時 VipleStream 會開不起來，或捷徑指到的檔案不見了。先重新安裝最新版；要從隔離區還原，一定先確認檔案的 SHA-256 跟發佈頁相符，也不要關閉防毒軟體。完整步驟：[Windows 上被防毒軟體移走時](docs/install.zh-TW.md#antivirus-zh)。
+
 ## 文件
 
 | 文件 | 內容 |
