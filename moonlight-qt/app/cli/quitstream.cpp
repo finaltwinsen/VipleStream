@@ -76,8 +76,7 @@ public:
         // Occurs when computer search timed out
         case Event::ComputerSeekTimedout:
             if (m_State == StateSeekComputer) {
-                m_State = StateFailure;
-                emit q->failed(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
+                fail(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
             }
             // §REVIEW-1104：Quit 階段若一直等不到 quitAppCompleted，以非 0 結束，避免停在 Quitting app
             else if (m_State == StateQuitApp) {
@@ -98,11 +97,9 @@ public:
                     // §REVIEW-1104：Quit 階段原本只有建立 timer、從未 start，輪詢沒送結果時行程會一直等
                     m_TimeoutTimer->start(QUIT_APP_TIMEOUT);
                 } else {
-                    m_State = StateFailure;
-                    QString msg = QObject::tr("Computer %1 has not been paired. "
-                                              "Please open Moonlight to pair before streaming.")
-                            .arg(event.computer->name);
-                    emit q->failed(msg);
+                    fail(QObject::tr("Computer %1 has not been paired. "
+                                     "Please open Moonlight to pair before streaming.")
+                                 .arg(event.computer->name));
                 }
             }
             break;
@@ -114,11 +111,27 @@ public:
                 if (event.errorMessage.isEmpty()) {
                     QCoreApplication::exit(0);
                 } else {
-                    m_State = StateFailure;
-                    emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                    fail(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
                 }
             }
             break;
+        }
+    }
+
+    // §REVIEW-1214 U410#1／U414#1：三條失敗路徑原本只 emit failed、沒有結束行程。main.cpp 在 execute() 之前接上 failed
+    // （印 stderr、以 1 結束）；萬一沒有任何接收者（例如別的進入點建了 Launcher），這裡自己印出原因並以 1 結束，
+    // 不可停在轉圈，也不可讓失敗變成結束碼 0。
+    void fail(const QString &msg)
+    {
+        Q_Q(Launcher);
+        m_State = StateFailure;
+        m_TimeoutTimer->stop();
+        if (q->receivers(SIGNAL(failed(QString))) > 0) {
+            emit q->failed(msg);
+        }
+        else {
+            fprintf(stderr, "Quit failed: %s\n", qPrintable(msg));
+            QCoreApplication::exit(1);
         }
     }
 

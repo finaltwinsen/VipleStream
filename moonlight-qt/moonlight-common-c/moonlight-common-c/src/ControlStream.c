@@ -8,6 +8,7 @@ void LiSetVrFeedbackClockOffsetUs(int64_t offsetUs) {
 #include "VrMultiLink.h"
 #include "HolePunch.h"  // VipleStream: for LocalControlPort (NAT-pinhole preservation)
 #include "StreamGuards.h"
+#include "ControlReplayWindow.h"  // §REVIEW-1214 U007#3'
 
 // §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（VideoStream.c；0＝這一場還沒收過）
 uint32_t videoStreamLastRxMs(void);
@@ -170,6 +171,11 @@ static uint64_t intervalStartTimeMs;
 static int lastIntervalLossPercentage;
 static int lastConnectionStatusUpdate;
 static uint32_t currentEnetSequenceNumber;
+// §REVIEW-1214 U007#3'：host→client 加密控制封包的防重放視窗（只在控制接收執行緒讀寫；每場在 initializeControlStream
+// 重設，ENet 重連不重設——host 的 seq 整場不歸零）。規則與原因見 ControlReplayWindow.h
+static CTL_REPLAY_WINDOW controlReplayWindow;
+static uint32_t controlReplayDrops;
+static uint64_t controlReplayLogMs;
 static uint64_t firstFrameTimeMs;
 #ifdef VIPLE_MPQUIC
 static volatile int enetReconnectPending;
@@ -641,6 +647,9 @@ int initializeControlStream(void) {
     lastConnectionStatusUpdate = CONN_STATUS_OKAY;
     firstFrameTimeMs = 0;
     currentEnetSequenceNumber = 0;
+    ctlReplayReset(&controlReplayWindow);  // §REVIEW-1214 U007#3'
+    controlReplayDrops = 0;
+    controlReplayLogMs = 0;
 #ifdef VIPLE_MPQUIC
     enetReconnectPending = 0;
     enetReconnecting = 0; // §Q-REMOTE Fix R.3
@@ -2122,6 +2131,12 @@ static bool decryptControlMessageToV1(PNVCTL_ENCRYPTED_PACKET_HEADER encPacket, 
         return false;
     }
 
+    // §REVIEW-1214 U007#3'（待確認項）：下面的 memmove 用 plaintextLength - 4；解密若回報的長度小於 4 會變成巨大的 size_t
+    if (plaintextLength < 4) {
+        free(*packet);
+        return false;
+    }
+
     // Now we do an in-place V2 to V1 header conversion, so our existing parsing code doesn't have to change.
     // All we need to do is eliminate the new length field in V2 by shifting everything by 2 bytes.
     memmove(((unsigned char*)*packet) + 2, ((unsigned char*)*packet) + 4, plaintextLength - 4);
@@ -3330,12 +3345,30 @@ enet_main_loop:
                     encHdr->length = LE16(encHdr->length);
                     encHdr->seq = LE32(encHdr->seq);
 
+                    // §REVIEW-1214 U007#3'：同一段密文原樣重放（換新的 ENet 序號）GCM 照樣會過，所以記下解密成功過的 seq，
+                    // 看過的或比視窗還舊的丟掉。只對 Sunshine 的 V2 加密做（seq 整場遞增、不歸零）；GFE 的舊式加密不保證。
+                    const bool replayGuard = (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+                    if (replayGuard && !ctlReplayCheck(&controlReplayWindow, encHdr->seq)) {
+                        controlReplayDrops++;
+                        uint64_t nowMs = PltGetMillis();
+                        if (controlReplayLogMs == 0 || nowMs - controlReplayLogMs >= 1000) {
+                            controlReplayLogMs = nowMs;
+                            Limelog("[VIPLE-CTRL] dropped replayed or stale control packet (seq=%u, newest=%u, drops=%u)\n",
+                                    encHdr->seq, controlReplayWindow.top, controlReplayDrops);
+                        }
+                        enet_packet_destroy(event.packet);
+                        continue;
+                    }
+
                     ctlHdr = NULL;
                     packetLength = (int)event.packet->dataLength;
                     if (!decryptControlMessageToV1(encHdr, packetLength, &ctlHdr, &packetLength)) {
                         Limelog("Failed to decrypt control packet of size %d\n", event.packet->dataLength);
                         enet_packet_destroy(event.packet);
                         continue;
+                    }
+                    if (replayGuard) {
+                        ctlReplayMark(&controlReplayWindow, encHdr->seq);  // 解密（GCM 驗證）成功之後才記
                     }
 
                     // We need to byteswap the unsealed header too

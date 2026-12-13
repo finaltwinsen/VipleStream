@@ -127,8 +127,8 @@
 ### 12-13 待辦批次（程式已在，差實機）
 - **12-13 經中繼串流三項（§RELAY-PLAN）** — RTSP／影音埠改從 /launch 的 sessionUrl0 推、只能經中繼時 quit 改走中繼送 /cancel（3.9 秒）、
   碼率只在 client 走 WebSocket 時壓 1.5 Mbps、走 UDP 時每 20 秒 ping 免 relay 閒置登出。開發機第二個 server＋本機 relay 150 秒 60 fps 0 丟幀。
-  剩：server 端走 WebSocket（udp_tunnel_mode=ws 或 UDP 失敗退回）時 server 自己不壓碼率（tunnel_session.cpp／stream.cpp）；經中繼 quit 失敗仍停在
-  錯誤對話框（cli/quitstream.cpp）；Android NvConnection.java:686 也寫死 48010；沒對 host 或 REMNANT 高碼率畫面驗。
+  12-14：server 走 WebSocket 也壓 1.5 Mbps、CLI quit 失敗印 stderr 以 1 結束不開對話框、Android 埠從 sessionUrl0 推。剩：server 的 WebSocket
+  路徑在 1.5 Mbps、本機迴路仍大量丟包（11～22 fps；疑 send_tunnel_binary try_lock 丟包，未證實）；relay.cpp unique_id 競態（U092#4，要 httpcommon 加鎖）；沒對 host 驗。
 - **12-13 §REVIEW-1213 L-ROOT／L-BUILD（Linux 套件）** — postinst／postrm 對使用者家目錄的動作改成降權執行（runuser／setpriv）、
   setcap 只對 /usr/bin 的套件執行檔且整條路徑 root 擁有；關 DRM＋Wayland 的組合補找 libdrm。容器內舊腳本 5 種符號連結攻擊全中、新腳本 19 項全過。
   沒驗：真機 sudo／pkexec 自我更新、RPM。剩：關 Wayland 但開 portal 的組合 portalgrab.cpp 用到 wl::display_t 編不過；舊版留下的 root 擁有 ~/.config 沒修復。

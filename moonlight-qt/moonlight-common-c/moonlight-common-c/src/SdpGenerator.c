@@ -259,6 +259,7 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
     int audioChannelMask;
     int err;
     int adjustedBitrate;
+    int videoPacketSize;
 
     // This must have been resolved to either local or remote by now
     LC_ASSERT(StreamConfig.streamingRemotely != STREAM_CFG_AUTO);
@@ -320,12 +321,21 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
     err |= addAttributeString(&optionHead, "x-nv-video[0].maxFPS", payloadStr);
 
     // Adjust the video packet size to account for encryption overhead
+    // §REVIEW-1214 U097#1'：packetSize 是 16 或 32 時減掉加密標頭（32 byte）會變成 0 或負數（−16 取 16 的餘數
+    // 仍是 0，下面的 LC_ASSERT 擋不住），寫進 SDP 與全域後視訊接收拿它當長度。改成先算在區域變數：太小（連
+    // 視訊封包標頭都放不下）就讓這次 ANNOUNCE 失敗；全域只在整份屬性清單建成功時才寫回，失敗時不會留下扣過的值。
+    videoPacketSize = StreamConfig.packetSize;
     if (EncryptionFeaturesEnabled & SS_ENC_VIDEO) {
-        LC_ASSERT(StreamConfig.packetSize % 16 == 0);
-        StreamConfig.packetSize -= sizeof(ENC_VIDEO_HEADER);
-        LC_ASSERT(StreamConfig.packetSize % 16 == 0);
+        LC_ASSERT(videoPacketSize % 16 == 0);
+        videoPacketSize -= (int)sizeof(ENC_VIDEO_HEADER);
+        LC_ASSERT(videoPacketSize % 16 == 0);
+        if (videoPacketSize <= (int)sizeof(NV_VIDEO_PACKET)) {
+            Limelog("Packet size %d is too small for encrypted video\n", StreamConfig.packetSize);
+            freeAttributeList(optionHead);
+            return NULL;
+        }
     }
-    snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.packetSize);
+    snprintf(payloadStr, sizeof(payloadStr), "%d", videoPacketSize);
     err |= addAttributeString(&optionHead, "x-nv-video[0].packetSize", payloadStr);
 
     err |= addAttributeString(&optionHead, "x-nv-video[0].rateControlMode", "4");
@@ -552,6 +562,7 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
 #endif
 
     if (err == 0) {
+        StreamConfig.packetSize = videoPacketSize;  // §REVIEW-1214 U097#1'：只在成功時寫回
         return optionHead;
     }
 

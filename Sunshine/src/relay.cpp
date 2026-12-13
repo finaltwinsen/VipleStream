@@ -16,6 +16,7 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "relay_auth.h"  // §RELAY-AUTH
+#include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
 #include "rtsp.h"
 #include "stun.h"
 #include "thread_scratch.h"
@@ -113,7 +114,8 @@ namespace relay {
     // this buffer that notification is silently dropped and the session
     // deadlocks at control-stream establishment. When the listener
     // registers we drain this buffer into it.
-    std::vector<udp_tunnel::Flow> g_pending_notifications;
+    // §REVIEW-1214 U092#3／#7：改成有上限、會逾時、relay 關掉 flow 時會刪的暫存（規則見 relay_pending_flows.h）
+    relay_pending::pending_flows_t<udp_tunnel::Flow> g_pending_notifications;
   }  // namespace
 
   // §REVIEW-1103：剛失敗的 socket 呼叫是不是只是逾時（SO_RCVTIMEO）／被中斷
@@ -542,7 +544,7 @@ namespace relay {
       std::lock_guard<std::mutex> l(g_state_mtx);
       g_allocated_notify_handler = cb;
       if (cb) {
-        drain.swap(g_pending_notifications);
+        drain = g_pending_notifications.take(std::chrono::steady_clock::now());
       } else {
         g_pending_notifications.clear();
       }
@@ -622,10 +624,15 @@ namespace relay {
       std::lock_guard<std::mutex> l(g_state_mtx);
       notify = g_allocated_notify_handler;
       if (!notify && flow.valid()) {
-        g_pending_notifications.push_back(flow);
+        const auto dropped = g_pending_notifications.push(flow, std::chrono::steady_clock::now());
         BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
                         << " buffered — no listener yet (peer="
-                        << flow.remote_uuid.substr(0, 12) << ")";
+                        << flow.remote_uuid.substr(0, 12) << ", buffered="
+                        << g_pending_notifications.size() << ")";
+        if (dropped > 0) {
+          BOOST_LOG(warning) << "[RELAY-TUNNEL] pending flow buffer full (" << relay_pending::k_max
+                             << "): dropped " << dropped << " oldest notification(s)";
+        }
       }
     }
     if (notify && flow.valid()) {
@@ -635,6 +642,25 @@ namespace relay {
                       << ", role=" << (flow.is_side_a ? "a" : "b") << ")";
       notify(flow);
     }
+  }
+
+  // §REVIEW-1214 U092#3：relay 關掉一條 flow（udp_tunnel_closed）。原本兩處都只寫 log，暫存裡已死的 flow 之後仍會被
+  // 拿去建隧道，同一場後面有效的 allocation 全被忽略。這裡依 flow_id 從暫存刪掉。
+  // 已經建好隧道的 flow 被關掉時，換一條新隧道要連 recv_ping 的處理函式與 ENet 橋接一起重掛，現在的 TunnelSession／
+  // stream.cpp 做不到乾淨替換，這裡只記 log（設計見報告）。我們自己 close_flow 的回音也會走到這裡：只比對 flow_id，
+  // 不會誤刪別的 flow。
+  static void handle_closed(const std::string &msg) {
+    int64_t fid = 0;
+    if (!json_int(msg, "flow_id", fid) || fid <= 0 || fid > 0xFFFF) {
+      return;
+    }
+    bool was_pending = false;
+    {
+      std::lock_guard<std::mutex> l(g_state_mtx);
+      was_pending = g_pending_notifications.erase(static_cast<uint16_t>(fid));
+    }
+    BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << fid << " closed by relay"
+                    << (was_pending ? " (dropped from the pending buffer)" : "");
   }
 
   // ============================================================
@@ -1127,10 +1153,7 @@ namespace relay {
           continue;
         }
         if (msg.find("udp_tunnel_closed") != std::string::npos) {
-          int64_t fid = 0;
-          if (json_int(msg, "flow_id", fid)) {
-            BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << fid << " closed by relay";
-          }
+          handle_closed(msg);  // §REVIEW-1214 U092#3
           continue;
         }
 
@@ -1353,10 +1376,7 @@ namespace relay {
               } else if (tunnelMsg.find("udp_tunnel_allocated") != std::string::npos) {
                 handle_allocated(tunnelMsg);
               } else if (tunnelMsg.find("udp_tunnel_closed") != std::string::npos) {
-                int64_t fid = 0;
-                if (json_int(tunnelMsg, "flow_id", fid)) {
-                  BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << fid << " closed by relay";
-                }
+                handle_closed(tunnelMsg);  // §REVIEW-1214 U092#3
               } else if (!tunnelMsg.empty()) {
                 // §RELAY-OBS: 非本 tunnel 的 control 訊息在 polling loop 內被讀到且無法
                 // route 給正確 handler（e.g. udp_tunnel_allocated 會讓 allocate_flow 死鎖）。

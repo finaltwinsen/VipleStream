@@ -57,6 +57,7 @@ extern "C" {
 #include "system_tray.h"
 #include "tailscale_path.h"
 #include "tailscale_relay_rate.h"
+#include "relay_tunnel_rate.h"  // §REVIEW-1214 RELAY-WS-RATE
 #include "thread_safe.h"
 #include "tunnel_session.h"
 #include "udp_tunnel.h"
@@ -4549,12 +4550,40 @@ namespace stream {
     }
   }
 
+  // §REVIEW-1214 RELAY-WS-RATE：host 自己經 relay 的 WebSocket 送（udp_tunnel_mode=ws，或 UDP 送失敗退回）時把碼率壓到
+  // WebSocket 撐得住的上限（規則與原因見 relay_tunnel_rate.h）。每一輪都檢查：隧道是場次開始後才非同步建好、也可能中途
+  // 退回 WebSocket。沒開自動碼率的場次也壓。呼叫端持有 video.abrMutex（tunnel_mtx 只在 get_tunnel 裡短暫持有）。
+  static bool relay_ws_carrier(session_t *session) {
+    const auto tun = session->get_tunnel();
+    return tun && tun->carrier() == udp_tunnel::Carrier::WS_RELAY;
+  }
+
+  static void relay_ws_rate_locked(session_t *session, bool ws) {
+    const int cfg = session->video.configuredBitrateKbps;
+    const int applied = session->video.adaptiveBitrateKbps.load();
+    const int to = relay_tunnel_rate::lower_to_kbps(ws, applied, cfg);
+    if (to <= 0) {
+      return;
+    }
+    session->video.targetBitrateKbps.store(to);
+    session->video.adaptiveBitrateKbps.store(to);
+    session->mail->event<int>(mail::bitrate_change)->raise(to);
+    if (session->video.vrAbrFast) {
+      session->video.vrAbrFast->set_applied_kbps(to, std::chrono::steady_clock::now());
+    }
+    BOOST_LOG(info) << "[VIPLE-NAT] host sends over the relay WebSocket: bitrate " << (applied > 0 ? applied : cfg) << " -> " << to
+                    << " kbps (capped while the tunnel carrier is WS)";
+  }
+
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src) {
     ts_relay_rate_locked(session, false);  // §TS-RELAY-RATE
+    const bool relayWs = relay_ws_carrier(session);  // §REVIEW-1214 RELAY-WS-RATE
+    relay_ws_rate_locked(session, relayWs);
     int maxBr = session->video.configuredBitrateKbps;
     if (maxBr <= 0 || !session->video.autoAdjustBitrate) {
       return;
     }
+    maxBr = relay_tunnel_rate::cap_kbps(relayWs, maxBr);  // §REVIEW-1214 RELAY-WS-RATE
     // §TS-RELAY-RATE：VR 在中繼期間的上限（平面與不在中繼上時原樣傳回）
     maxBr = ts_relay_rate::cap_kbps((bool) session->vr, tailscale_path::on_relay(session->tsPathGen), maxBr,
                                     session->video.vrAbrFast ? session->video.vrAbrFast->floor_kbps() : abr_floor_kbps_for(maxBr));

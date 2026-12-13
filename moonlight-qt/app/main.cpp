@@ -2655,13 +2655,27 @@ int main(int argc, char *argv[])
             quitParser.parse(app.arguments());
             auto launcher = new CliQuitStream::Launcher(quitParser.getHost(), &app);
             engine.rootContext()->setContextProperty("launcher", launcher);
+            // §REVIEW-1214 U410#1／U414#1：失敗（找不到主機、未配對、host 或 relay 回錯誤，例如經中繼時 relay 斷線、599）
+            // 原本只 emit failed，靠 QML 在 StackView.onActivated 裡接上並開錯誤對話框；main 的 singleShot 先 execute() 時
+            // QML 不會再接（isExecuted() 已為真），沒人接就一直掛著；有接時關掉對話框是 Qt.quit()＝結束碼 0。
+            // 改成照 CLI stream／pair：在 execute() 之前由 C++ 接上，印到 stderr 並以 1 結束，不開等待點擊的對話框。
+            QObject::connect(launcher, &CliQuitStream::Launcher::failed,
+                             &app, [&app](QString text) {
+                                 fprintf(stderr, "Quit failed: %s\n", qPrintable(text));
+                                 app.exit(1);
+                             });
             // §REVIEW-1104：事件迴圈啟動後以 QML 的 ComputerManager 單例呼叫 execute()，避免只依賴 StackView.onActivated
-            QTimer::singleShot(0, &app, [&engine, launcher]() {
+            QTimer::singleShot(0, &app, [&engine, &app, launcher]() {
                 if (!launcher->isExecuted()) {
                     auto computerManager = engine.singletonInstance<ComputerManager*>(
                         qmlTypeId("ComputerManager", 1, 0, "ComputerManager"));
                     if (computerManager != nullptr) {
                         launcher->execute(computerManager);
+                    }
+                    else {
+                        // §REVIEW-1214 U414#1：拿不到 ComputerManager 原本什麼都不做，行程停在轉圈
+                        fprintf(stderr, "Quit failed: internal error (no ComputerManager)\n");
+                        app.exit(1);
                     }
                 }
             });

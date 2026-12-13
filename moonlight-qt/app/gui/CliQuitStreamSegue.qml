@@ -16,17 +16,24 @@ Item {
         stageLabel.text = qsTr("Quitting app...")
     }
 
+    // §REVIEW-1214 U410#1／U414#1：失敗時不再開等待點擊的錯誤對話框（關掉時的 Qt.quit() 會把失敗變成結束碼 0）。
+    // main.cpp 在 execute() 之前已接上 failed：印到 stderr 並以 1 結束；這裡只把原因顯示在畫面上。
     function onFailure(message) {
-        errorDialog.text = message
-        errorDialog.open()
+        stageSpinner.visible = false
+        stageLabel.text = message
+    }
+
+    // §REVIEW-1214：訊號在頁面建好時就接，不包在 isExecuted() 裡——main 的 singleShot 可能先 execute()，
+    // 之後 onActivated 整段跳過，階段文字就永遠不會更新
+    Component.onCompleted: {
+        launcher.searchingComputer.connect(onSearchingComputer)
+        launcher.quittingApp.connect(onQuittingApp)
+        launcher.failed.connect(onFailure)
     }
 
     StackView.onActivated: {
+        toolBar.visible = false
         if (!launcher.isExecuted()) {
-            toolBar.visible = false
-            launcher.searchingComputer.connect(onSearchingComputer)
-            launcher.quittingApp.connect(onQuittingApp)
-            launcher.failed.connect(onFailure)
             launcher.execute(ComputerManager)
         }
     }
@@ -48,14 +55,6 @@ Item {
             verticalAlignment: Text.AlignVCenter
 
             wrapMode: Text.Wrap
-        }
-    }
-
-    ErrorMessageDialog {
-        id: errorDialog
-
-        onClosed: {
-            Qt.quit()
         }
     }
 }

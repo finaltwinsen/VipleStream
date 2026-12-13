@@ -410,7 +410,12 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
                     // Sunshine 的 sessionUrl0 用的是 host 自己看到的本機位址
                     //（IPv6 還帶中括號）——經 NAT／轉埠或 IPv6 連線時跟撥出的位址
                     // 不同，照覆寫的話 RTSP 會連到解析不了或到不了的位址。
-                    bool loopback = strncmp(hostBuf, "127.", 4) == 0 ||
+                    // §REVIEW-1214 U085#2'：原本只要以 "127." 開頭就當 loopback，"127.evil.com"、
+                    // "127.0.0.1.attacker.example" 也會過，RTSP 就被 sessionUrl0 指到別的主機。
+                    // IPv4 改用 inet_pton 解析成功且落在 127.0.0.0/8 才算；其餘維持整字比對。
+                    struct in_addr loopback4;
+                    bool loopback = (inet_pton(AF_INET, hostBuf, &loopback4) == 1 &&
+                                     (((const unsigned char*)&loopback4)[0] == 127)) ||
                                     strcmp(hostBuf, "localhost") == 0 ||
                                     strcmp(hostBuf, "[::1]") == 0 ||
                                     strcmp(hostBuf, "::1") == 0;

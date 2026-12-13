@@ -42,6 +42,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrSessionInfo;
 import com.limelight.relay.RelayClient;
+import com.limelight.relay.RelaySessionPorts;
 import com.limelight.relay.RelayTcpTunnel;
 
 public class NvConnection {
@@ -681,9 +682,19 @@ public class NvConnection {
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 
+                // §REVIEW-1214 RELAY-PORTS：RTSP 埠原本寫死 48010，host 改過基底埠時隧道會被 host 拒絕
+                // （tcp_tunnel_open 只接受 host 自己的 RTSP 埠）。改用 host 在 sessionUrl0 宣告的埠，
+                // 必須在下面把 rtspSessionUrl 改寫成 127.0.0.1 之前解析；取不到才退回預設。
+                RelaySessionPorts relayPorts = RelaySessionPorts.fromSessionUrl(ctx.rtspSessionUrl);
+                if (relayPorts.fromHost) {
+                    LimeLog.info("[VIPLE-NAT] relay ports from the host's sessionUrl0: rtsp=" + relayPorts.rtsp);
+                } else {
+                    LimeLog.warning("[VIPLE-NAT] host sessionUrl0 has no usable port - assuming the default rtsp=" + relayPorts.rtsp);
+                }
+
                 // Start RTSP tunnel
                 relayTunnel = new RelayTcpTunnel(ctx.relayUrl, ctx.relayPsk,
-                        ctx.serverUuid, 48010);
+                        ctx.serverUuid, relayPorts.rtsp);
                 int localPort = relayTunnel.startAndGetPort();
                 if (localPort == 0) {
                     // §REVIEW-1103：tunnel 沒起來就別拿 port 0 去連 RTSP

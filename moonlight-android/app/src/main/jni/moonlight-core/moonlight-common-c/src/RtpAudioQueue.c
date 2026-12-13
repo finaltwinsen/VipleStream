@@ -634,6 +634,24 @@ static bool queueHasPacketReady(PRTP_AUDIO_QUEUE queue) {
             || queue->blockHead->allowDiscontinuity);
 }
 
+// §REVIEW-1214 U094#5：活的 FEC block 鏈原本沒有上限（RTPA_CACHED_FEC_BLOCK_LIMIT 只限 free list）。已看過亂序
+// （receivedOosData）時，head 缺 shard 的 block 要等約 30 ms 才放棄；這段期間對端（RTP 標頭沒認證，猜到音訊埠就能送）
+// 灌進大量不同 base 的封包，每包都配一個 block，16-bit 序號空間最多約 8192 個、約 70 MB，留到串流結束。
+// 正常的音訊節奏在這段等待裡只會有 1～2 個 block，斷訊後的大跳號由上面的快轉處理，所以超過上限就提早放棄 head
+// （走原本逾時放棄的同一條路），讓呼叫端把它抽乾；鏈長維持在上限附近。上限留很大的餘裕（16 個 block 約 320 ms 的音訊）。
+// 計數不放進 RtpAudioQueue.h 的結構：那個標頭要和 Sunshine 的副本保持一致（check_commonc_sync 的 (2)）。
+#define RTPA_MAX_LIVE_FEC_BLOCKS 16
+
+static bool rtpaLiveBlocksOverLimit(PRTP_AUDIO_QUEUE queue) {
+    int count = 0;
+    for (PRTPA_FEC_BLOCK b = queue->blockHead; b != NULL; b = b->next) {
+        if (++count > RTPA_MAX_LIVE_FEC_BLOCKS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // Nothing to do for an empty queue
     if (queue->blockHead == NULL) {
@@ -685,7 +703,15 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // At this point, we know we've got a second FEC block queued up waiting on the first one to complete.
     // If we've never seen OOS data from this host, we'll assume the first one is lost and skip forward.
     // If we have seen OOS data, we'll wait for a little while longer to see if OOS packets arrive before giving up.
-    if (!queue->receivedOosData || PltGetMicroseconds() - queue->blockHead->queueTimeUs > (uint64_t)(AudioPacketDuration * RTPA_DATA_SHARDS) + (RTPQ_OOS_WAIT_TIME_MS * 1000)) {
+    bool overLimit = queue->receivedOosData && rtpaLiveBlocksOverLimit(queue);  // §REVIEW-1214 U094#5
+    if (overLimit) {
+        static uint64_t lastOverLimitLogMs;
+        if (rtpaViolationLogAllowed(&lastOverLimitLogMs)) {
+            Limelog("[VIPLE-AUDIO] more than %d audio FEC blocks pending - giving up on block %u early\n",
+                    RTPA_MAX_LIVE_FEC_BLOCKS, queue->blockHead->fecHeader.baseSequenceNumber);
+        }
+    }
+    if (!queue->receivedOosData || overLimit || PltGetMicroseconds() - queue->blockHead->queueTimeUs > (uint64_t)(AudioPacketDuration * RTPA_DATA_SHARDS) + (RTPQ_OOS_WAIT_TIME_MS * 1000)) {
         LC_ASSERT(!isBefore16(queue->nextRtpSequenceNumber, queue->blockHead->fecHeader.baseSequenceNumber));
 
         queue->stats.packetCountFecFailed++;
