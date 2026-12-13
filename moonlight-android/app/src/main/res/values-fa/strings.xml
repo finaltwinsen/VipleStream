@@ -361,6 +361,7 @@
     <string name="vr_pcvr_bad_view">هدست نمای VR غیرقابل‌استفاده‌ای گزارش داد.</string>
     <string name="vr_openxr_runtime_other">محیط اجرای OpenXR روی میزبان SteamVR نیست. ممکن است برخی بازی‌های VR اجرا نشوند.</string>
     <string name="vr_game_crashed">بازی VR روی میزبان به‌طور غیرمنتظره بسته شد.</string>
+    <string name="vr_game_stuck_closed">بازی VR روی میزبان درست بسته نشد، بنابراین برای شما بسته شد.</string>
     <string name="vr_host_action_required">بازی منتظر یک پنجره گفت‌وگو روی میزبان است (مثلاً توافق‌نامه مجوز). آن را روی دسکتاپ میزبان بپذیرید، سپس بازی را دوباره اجرا کنید.</string>
     <string name="vr_dual_gpu_failed">کارت گرافیک دوم روی میزبان پاسخ‌دهی را متوقف کرد، بنابراین جلسه پایان یافت. جلسه بعدی این بازی با یک کارت گرافیک اجرا می‌شود.</string>
     <string name="title_checkbox_external_display">نمایش پخش روی یک نمایشگر خارجی</string>

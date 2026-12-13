@@ -377,6 +377,7 @@
     <string name="vr_pcvr_bad_view">Kulaklık kullanılamaz bir VR görünümü bildirdi.</string>
     <string name="vr_openxr_runtime_other">Ana bilgisayardaki OpenXR çalışma zamanı SteamVR değil. Bazı VR oyunları başlamayabilir.</string>
     <string name="vr_game_crashed">Ana bilgisayardaki VR oyunu beklenmedik şekilde kapandı.</string>
+    <string name="vr_game_stuck_closed">Ana bilgisayardaki VR oyunu düzgün kapanmadı, bu yüzden sizin için kapatıldı.</string>
     <string name="vr_host_action_required">Oyun, ana bilgisayarda bir iletişim kutusu bekliyor (örneğin bir lisans sözleşmesi). Ana bilgisayarın masaüstünde onaylayın, ardından oyunu yeniden başlatın.</string>
     <string name="vr_dual_gpu_failed">Ana bilgisayardaki ikinci ekran kartı yanıt vermeyi durdurdu, bu yüzden oturum sona erdi. Bu oyunun bir sonraki oturumu tek ekran kartı kullanır.</string>
     <string name="title_checkbox_external_display">Akışı harici bir ekranda göster</string>

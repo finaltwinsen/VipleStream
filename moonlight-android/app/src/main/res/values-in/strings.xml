@@ -379,6 +379,7 @@
     <string name="vr_pcvr_bad_view">Headset melaporkan tampilan VR yang tidak dapat digunakan.</string>
     <string name="vr_openxr_runtime_other">Runtime OpenXR di host bukan SteamVR. Beberapa game VR mungkin tidak dapat dimulai.</string>
     <string name="vr_game_crashed">Game VR di host tertutup secara tak terduga.</string>
+    <string name="vr_game_stuck_closed">Game VR di host tidak tertutup dengan benar, jadi game tersebut ditutup untuk Anda.</string>
     <string name="vr_host_action_required">Game sedang menunggu dialog di host (misalnya perjanjian lisensi). Setujui di desktop host, lalu mulai game lagi.</string>
     <string name="vr_dual_gpu_failed">Kartu grafis kedua di host berhenti merespons, jadi sesi berakhir. Sesi berikutnya game ini akan menggunakan satu kartu grafis.</string>
     <string name="title_checkbox_external_display">Tampilkan streaming di layar eksternal</string>

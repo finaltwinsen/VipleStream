@@ -393,6 +393,7 @@
     <string name="vr_pcvr_bad_view">Das Headset hat eine unbrauchbare VR-Ansicht gemeldet.</string>
     <string name="vr_openxr_runtime_other">Die OpenXR-Laufzeit auf dem Host ist nicht SteamVR. Einige VR-Spiele starten möglicherweise nicht.</string>
     <string name="vr_game_crashed">Das VR-Spiel auf dem Host wurde unerwartet beendet.</string>
+    <string name="vr_game_stuck_closed">Das VR-Spiel auf dem Host wurde nicht richtig beendet, daher wurde es für dich geschlossen.</string>
     <string name="vr_host_action_required">Das Spiel wartet auf einen Dialog auf dem Host (zum Beispiel eine Lizenzvereinbarung). Bestätige ihn auf dem Desktop des Hosts und starte das Spiel dann erneut.</string>
     <string name="vr_dual_gpu_failed">Die zweite Grafikkarte auf dem Host reagiert nicht mehr, deshalb wurde die Sitzung beendet. Die nächste Sitzung dieses Spiels verwendet nur eine Grafikkarte.</string>
     <string name="title_checkbox_external_display">Stream auf einem externen Bildschirm anzeigen</string>

@@ -378,6 +378,7 @@
     <string name="vr_pcvr_bad_view">Headsetet rapporterade en oanvändbar VR-vy.</string>
     <string name="vr_openxr_runtime_other">OpenXR-körtiden på värden är inte SteamVR. Vissa VR-spel kanske inte startar.</string>
     <string name="vr_game_crashed">VR-spelet på värden stängdes oväntat.</string>
+    <string name="vr_game_stuck_closed">VR-spelet på värden stängdes inte korrekt, så det stängdes åt dig.</string>
     <string name="vr_host_action_required">Spelet väntar på en dialogruta på värden (till exempel ett licensavtal). Godkänn den på värdens skrivbord och starta sedan spelet igen.</string>
     <string name="vr_dual_gpu_failed">Det andra grafikkortet på värden slutade svara, så sessionen avslutades. Nästa session med det här spelet använder bara ett grafikkort.</string>
     <string name="title_checkbox_external_display">Visa strömningen på en extern skärm</string>

@@ -377,6 +377,7 @@
     <string name="vr_pcvr_bad_view">Headsettet rapporterte et VR-bilde som ikke kan brukes.</string>
     <string name="vr_openxr_runtime_other">OpenXR-kjøretiden på verten er ikke SteamVR. Enkelte VR-spill kan kanskje ikke starte.</string>
     <string name="vr_game_crashed">VR-spillet på verten ble uventet lukket.</string>
+    <string name="vr_game_stuck_closed">VR-spillet på verten ble ikke avsluttet riktig, så det ble lukket for deg.</string>
     <string name="vr_host_action_required">Spillet venter på en dialogboks på verten (for eksempel en lisensavtale). Godta den på vertens skrivebord, og start spillet på nytt.</string>
     <string name="vr_dual_gpu_failed">Det andre skjermkortet på verten sluttet å svare, så økten ble avsluttet. Neste økt med dette spillet bruker ett skjermkort.</string>
     <string name="title_checkbox_external_display">Vis strømmen på en ekstern skjerm</string>

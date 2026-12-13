@@ -20,6 +20,19 @@ constexpr uint64_t kSummaryPeriodNs = 10000000000ull;
 // stop() 要 join 這條執行緒。一次睡滿 1 秒會把結束路徑卡住，所以用短的絕對時間切片去追同一個截止點。
 constexpr uint64_t kWakeSliceNs = 50000000ull;
 
+// §VR-GAME-STUCK-NOTIFY：遊戲離開 VR 後卡住、host 關掉它並收場（隨 IDLE 送）。還沒進 VipleVr.h（common-c 由別的批次管），
+// 先在這裡墊著；補上 VIPLE_VR_STATE_CODE_GAME_STUCK 之後下面的 static_assert 會核對兩邊一致
+constexpr uint16_t kStateCodeGameStuck = 28;
+#ifdef VIPLE_VR_STATE_CODE_GAME_STUCK
+static_assert(VIPLE_VR_STATE_CODE_GAME_STUCK == kStateCodeGameStuck, "GAME_STUCK code mismatch");
+#endif
+
+// IDLE 帶的 code 是不是「這一場為什麼結束」的說明（只有這兩個；其他 IDLE 的 code 照舊不理）
+bool isIdleEndReason(uint16_t code)
+{
+    return code == VIPLE_VR_STATE_CODE_GAME_CRASHED || code == kStateCodeGameStuck;
+}
+
 uint64_t monoNs(const timespec& ts)
 {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
@@ -365,6 +378,7 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     HapticFn callback;
     ServerErrorFn errorFn;
     bool reportError = false;
+    bool reportEnd = false;  // §VR-GAME-STUCK-NOTIFY：是 IDLE 帶的結束原因，不是啟動失敗
     uint16_t reportCode = 0;
     int expiredNow = 0;
     {
@@ -442,6 +456,16 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
                     reportCode = st.code;
                     handledState = true;
                 }
+                // §VR-GAME-STUCK-NOTIFY（2026-12-13）：host 收場時用 IDLE 帶結束原因（23＝遊戲當掉、28＝遊戲離開 VR 後卡住、
+                // host 幫忙關掉）。只認這兩個，其他 IDLE 的 code 照舊不理——Java 的 hostVrError 對不認得的 code 會說
+                // 「host could not start VR」，不能讓它冒出來。回呼一樣走 onVrServerError（Toast＋finish，串流本來就在結束）
+                else if (st.state == VIPLE_VR_STATE_IDLE && isIdleEndReason(st.code) && !serverErrorReported) {
+                    serverErrorReported = true;
+                    reportError = true;
+                    reportEnd = true;
+                    reportCode = st.code;
+                    handledState = true;
+                }
             }
             bool handledRate = false;
             if (type == VIPLE_VR_S2C_RATE && len >= sizeof(VIPLE_VR_TLV_RATE_APPLIED) && rateFn) {
@@ -464,9 +488,17 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     }
 
     if (reportError) {
-        __android_log_print(ANDROID_LOG_ERROR, "viple-openxr",
-                            "[VIPLE-VR-MSG] server could not start VR (code=%u) - ending the stream",
-                            static_cast<unsigned>(reportCode));
+        if (reportEnd) {
+            __android_log_print(ANDROID_LOG_WARN, "viple-openxr",
+                                "[VIPLE-VR-MSG] server ended the session with reason code=%u (%s)",
+                                static_cast<unsigned>(reportCode),
+                                reportCode == kStateCodeGameStuck ? "game did not close, host closed it" : "game crashed");
+        }
+        else {
+            __android_log_print(ANDROID_LOG_ERROR, "viple-openxr",
+                                "[VIPLE-VR-MSG] server could not start VR (code=%u) - ending the stream",
+                                static_cast<unsigned>(reportCode));
+        }
         // 回呼返回後這個 sink 才放掉讀鎖。裡面若同步 nativeStop，bridge 的寫鎖會互等。
         if (errorFn) {
             errorFn(reportCode);

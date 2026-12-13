@@ -373,6 +373,7 @@
     <string name="vr_pcvr_bad_view">Casca a raportat o perspectivă VR inutilizabilă.</string>
     <string name="vr_openxr_runtime_other">Runtime-ul OpenXR de pe gazdă nu este SteamVR. Unele jocuri VR pot să nu pornească.</string>
     <string name="vr_game_crashed">Jocul VR de pe gazdă s-a închis neașteptat.</string>
+    <string name="vr_game_stuck_closed">Jocul VR de pe gazdă nu s-a închis corect, așa că a fost închis pentru tine.</string>
     <string name="vr_host_action_required">Jocul așteaptă un dialog pe gazdă (de exemplu, un acord de licență). Acceptă-l pe desktopul gazdei, apoi pornește jocul din nou.</string>
     <string name="vr_dual_gpu_failed">A doua placă grafică de pe gazdă nu mai răspunde, așa că sesiunea s-a încheiat. Următoarea sesiune a acestui joc va folosi o singură placă grafică.</string>
     <string name="title_checkbox_external_display">Afișează fluxul pe un ecran extern</string>

@@ -356,6 +356,7 @@
     <string name="vr_pcvr_bad_view">هێدسێتەکە بینینێکی VRی ڕاپۆرت کرد کە بەکارنەهێنرێت.</string>
     <string name="vr_openxr_runtime_other">ڕانتایمی OpenXR لەسەر هۆست SteamVR نییە. لەوانەیە هەندێک یاری VR دەستپێنەکەن.</string>
     <string name="vr_game_crashed">یاری VR لەسەر هۆست بە شێوەیەکی چاوەڕواننەکراو داخرا.</string>
+    <string name="vr_game_stuck_closed">یاری VR لەسەر هۆست بە دروستی دانەخرا، بۆیە بۆت داخرا.</string>
     <string name="vr_host_action_required">یارییەکە چاوەڕوانی دیالۆگێکە لەسەر هۆست (بۆ نموونە ڕێککەوتنی مۆڵەت). لەسەر ڕوومێزی هۆست قبووڵی بکە، پاشان یارییەکە دووبارە دەستپێبکەرەوە.</string>
     <string name="vr_dual_gpu_failed">دووەم کارتی گرافیک لەسەر هۆست وەڵامدانەوەی وەستاند، بۆیە دانیشتنەکە کۆتایی هات. دانیشتنی داهاتووی ئەم یارییە بە یەک کارتی گرافیک ئەنجام دەدرێت.</string>
     <string name="title_checkbox_external_display">پیشاندانی پەخش لەسەر پیشاندەرێکی دەرەکی</string>

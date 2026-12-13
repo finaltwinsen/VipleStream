@@ -471,6 +471,8 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-COMPAT：ERROR。這款遊戲要的 OpenVR 介面，host 隨附的轉換層（Linux 的 xrizer）沒有，也沒有別的方式可退。
 // 不認得的 client 顯示成一般錯誤
 #define VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED     27
+// §VR-GAME-STUCK-NOTIFY：隨 IDLE 送，不是 ERROR——遊戲離開 VR 後卡住，host 關掉它並收場。不認得的 client 只記 log
+#define VIPLE_VR_STATE_CODE_GAME_STUCK             28
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）

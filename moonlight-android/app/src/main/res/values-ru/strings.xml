@@ -386,6 +386,7 @@
     <string name="vr_pcvr_bad_view">Шлем сообщил о непригодном VR-изображении.</string>
     <string name="vr_openxr_runtime_other">Среда выполнения OpenXR на хосте — не SteamVR. Некоторые VR-игры могут не запускаться.</string>
     <string name="vr_game_crashed">VR-игра на хосте неожиданно закрылась.</string>
+    <string name="vr_game_stuck_closed">VR-игра на хосте не закрылась как положено, поэтому она была закрыта за вас.</string>
     <string name="vr_host_action_required">Игра ожидает диалоговое окно на хосте (например, лицензионное соглашение). Подтвердите его на рабочем столе хоста и запустите игру снова.</string>
     <string name="vr_dual_gpu_failed">Вторая видеокарта на хосте перестала отвечать, поэтому сеанс завершился. Следующий сеанс этой игры будет использовать одну видеокарту.</string>
     <string name="title_checkbox_external_display">Показывать трансляцию на внешнем дисплее</string>

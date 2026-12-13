@@ -364,6 +364,7 @@
     <string name="vr_pcvr_bad_view">Шлемът съобщи неизползваем VR изглед.</string>
     <string name="vr_openxr_runtime_other">OpenXR средата за изпълнение на хоста не е SteamVR. Някои VR игри може да не се стартират.</string>
     <string name="vr_game_crashed">VR играта на хоста се затвори неочаквано.</string>
+    <string name="vr_game_stuck_closed">VR играта на хоста не се затвори правилно, затова беше затворена вместо вас.</string>
     <string name="vr_host_action_required">Играта чака диалогов прозорец на хоста (например лицензионно споразумение). Приемете го на работния плот на хоста и след това стартирайте играта отново.</string>
     <string name="vr_dual_gpu_failed">Втората графична карта на хоста спря да отговаря, затова сесията приключи. Следващата сесия на тази игра ще използва само една графична карта.</string>
     <string name="title_checkbox_external_display">Показване на стрийма на външен дисплей</string>

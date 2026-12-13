@@ -593,6 +593,8 @@ namespace proc {
                                    << " is still running (CPU in the last "sv << ::vr::game_exit::k_stuck_cpu_window_s << " s: "sv
                                    << (vr_recent_cpu_ms < 0 ? std::string("unknown") : std::format("{:.0f} ms", vr_recent_cpu_ms))
                                    << "); ending stream and closing the game"sv;
+                // §VR-GAME-STUCK-NOTIFY：收串流前先讓 client 知道原因（頭盔原本只看到串流結束）
+                ::vr::orchestrator::note_game_stuck();
                 quit_game_too = true;
                 break;
               }

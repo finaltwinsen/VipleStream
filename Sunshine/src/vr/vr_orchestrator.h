@@ -103,6 +103,14 @@ namespace vr::orchestrator {
    */
   void note_game_crashed(uint32_t exit_code);
 
+  /**
+   * @brief §VR-GAME-STUCK-NOTIFY：這一場的遊戲離開 VR 後行程卡住，host 要收場並把它關掉（steam-watchdog 判斷，見
+   *        vr_game_exit.h 的 stuck_after_leaving_vr）。在收串流之前呼叫（任何執行緒）。之後這一場送給 client 的 IDLE
+   *        帶 `vr::game_exit::k_state_code_stuck`，client 顯示「遊戲沒有正常關閉，已幫你關掉」；下一次 start() 清掉。
+   *        沒有編排在進行時不做事。
+   */
+  void note_game_stuck();
+
   /// §VR-DUALGPU B5：這一場的一卡一眼中途停了（layer 改第一張卡畫兩眼）。seq 每次加一（0＝這個 server 還沒發生過），
   /// reason 是 viple_vr_ipc::DegradeReason。stream.cpp 看到 seq 變了就送 NOTICE 給頭盔
   struct dual_notice_t {

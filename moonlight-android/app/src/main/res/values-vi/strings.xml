@@ -379,6 +379,7 @@
     <string name="vr_pcvr_bad_view">Kính VR báo cáo một góc nhìn VR không dùng được.</string>
     <string name="vr_openxr_runtime_other">OpenXR runtime trên máy chủ không phải SteamVR. Một số trò chơi VR có thể không khởi động được.</string>
     <string name="vr_game_crashed">Trò chơi VR trên máy chủ đã đóng đột ngột.</string>
+    <string name="vr_game_stuck_closed">Trò chơi VR trên máy chủ không đóng đúng cách nên đã được đóng giúp bạn.</string>
     <string name="vr_host_action_required">Trò chơi đang chờ một hộp thoại trên máy chủ (ví dụ thỏa thuận cấp phép). Hãy chấp nhận nó trên màn hình máy chủ, rồi khởi động lại trò chơi.</string>
     <string name="vr_dual_gpu_failed">Card đồ họa thứ hai trên máy chủ không còn phản hồi nên phiên đã kết thúc. Phiên tiếp theo của trò chơi này sẽ chỉ dùng một card đồ họa.</string>
     <string name="title_checkbox_external_display">Hiển thị stream trên màn hình ngoài</string>

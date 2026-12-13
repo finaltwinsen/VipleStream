@@ -293,7 +293,7 @@
     <string name="analogscroll_none">默认 (两个摇杆都控制鼠标)</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">补帧（FRUC 2×）</string>
-    <string name="summary_enable_fruc">在设备端补出中间帧，把显示帧率翻倍。同样的流畅度只需一半的网络带宽。\n\n建议：把 host 的 FPS 设为屏幕刷新率的一半（例如 90 Hz 屏幕设 45 FPS、120 Hz 屏幕设 60 FPS）。</string>
+    <string name="summary_enable_fruc">在设备端补出中间帧，把显示帧率翻倍。同样的流畅度只需一半的网络带宽。会增加一点延迟。\n\n建议：把 host 的 FPS 设为屏幕刷新率的一半（例如 90 Hz 屏幕设 45 FPS、120 Hz 屏幕设 60 FPS）。</string>
     <string name="title_fruc_quality">补帧质量</string>
     <string name="summary_fruc_quality">在 motion 追踪准确度与 GPU 负担之间取得平衡。默认：标准。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 补帧后端（实验性）</string>
@@ -390,6 +390,7 @@
     <string name="vr_pcvr_bad_view">头显上报的 VR 视角无法使用。</string>
     <string name="vr_openxr_runtime_other">电脑上的 OpenXR 运行时不是 SteamVR，部分 VR 游戏可能无法启动。</string>
     <string name="vr_game_crashed">电脑上的 VR 游戏意外关闭了。</string>
+    <string name="vr_game_stuck_closed">电脑上的 VR 游戏没有正常关闭，已帮你关掉。</string>
     <string name="vr_host_action_required">游戏正在等待电脑上的对话框（例如许可协议）。请在电脑桌面上确认后，再重新启动游戏。</string>
     <string name="vr_dual_gpu_failed">电脑上的第二块显卡停止响应，因此本次会话已结束。下次启动这款游戏时将只使用一块显卡。</string>
     <string name="title_checkbox_external_display">在外接显示器上显示串流画面</string>

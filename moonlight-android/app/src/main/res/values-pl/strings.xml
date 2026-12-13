@@ -378,6 +378,7 @@
     <string name="vr_pcvr_bad_view">Zestaw VR zgłosił nieużywalny widok VR.</string>
     <string name="vr_openxr_runtime_other">Środowisko uruchomieniowe OpenXR na hoście to nie SteamVR. Niektóre gry VR mogą się nie uruchomić.</string>
     <string name="vr_game_crashed">Gra VR na hoście została nieoczekiwanie zamknięta.</string>
+    <string name="vr_game_stuck_closed">Gra VR na hoście nie zamknęła się prawidłowo, więc została zamknięta za Ciebie.</string>
     <string name="vr_host_action_required">Gra czeka na okno dialogowe na hoście (na przykład umowę licencyjną). Zaakceptuj je na pulpicie hosta, a następnie uruchom grę ponownie.</string>
     <string name="vr_dual_gpu_failed">Druga karta graficzna na hoście przestała odpowiadać, więc sesja została zakończona. Następna sesja tej gry będzie korzystać z jednej karty graficznej.</string>
     <string name="title_checkbox_external_display">Pokazuj strumień na zewnętrznym wyświetlaczu</string>

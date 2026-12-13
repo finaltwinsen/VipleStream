@@ -28,6 +28,7 @@
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
 #include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
+#include "vr_game_exit.h"  // §VR-GAME-STUCK-NOTIFY：k_state_code_stuck
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orch_gate.h"  // §VR-RELAUNCH
 #include "vr_orchestrator.h"
@@ -37,6 +38,12 @@
 #include "vr_render_scale.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
+
+// §VR-GAME-STUCK-NOTIFY：VipleVr.h 補上正式編號之後，兩邊必須一致（撞號的話舊 client 會顯示錯的原因）
+#ifdef VIPLE_VR_STATE_CODE_GAME_STUCK
+static_assert(VIPLE_VR_STATE_CODE_GAME_STUCK == ::vr::game_exit::k_state_code_stuck);
+#endif
+static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED, "§VR-GAME-STUCK-NOTIFY: code 28 collides with an existing VIPLE_VR_STATE_CODE_*");
 #if defined(__linux__)
   #include <cstdlib>
   #include <filesystem>
@@ -4521,6 +4528,17 @@ namespace vr::orchestrator {
                        << ") - telling the client why the stream is ending";
     // 現在就送一次：收串流的那一刻（stop() → STOPPING）內容相同、不會重送，client 多一個控制迴圈的時間先收到
     publish(VIPLE_VR_STATE_IDLE, 0, VIPLE_VR_STATE_CODE_GAME_CRASHED);
+  }
+
+  void note_game_stuck() {
+    if (!active()) {
+      return;
+    }
+    // §VR-GAME-STUCK-NOTIFY：和 §VR-GAME-CRASH 同一條路——只隨 IDLE 送，絕不走 ERROR。舊 client 只把 IDLE 的 code 記進 log
+    g_end_code.store(::vr::game_exit::k_state_code_stuck);
+    BOOST_LOG(warning) << "[VIPLE-VR-GAME-STUCK] the game did not close after leaving VR - telling the client it was closed for them (code "
+                       << ::vr::game_exit::k_state_code_stuck << ')';
+    publish(VIPLE_VR_STATE_IDLE, 0, ::vr::game_exit::k_state_code_stuck);
   }
 
   dual_notice_t dual_notice() {

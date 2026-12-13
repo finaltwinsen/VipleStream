@@ -379,6 +379,7 @@
     <string name="vr_pcvr_bad_view">O headset comunicou uma vista VR inutilizável.</string>
     <string name="vr_openxr_runtime_other">O runtime OpenXR no anfitrião não é o SteamVR. Alguns jogos de VR podem não arrancar.</string>
     <string name="vr_game_crashed">O jogo de VR no anfitrião fechou inesperadamente.</string>
+    <string name="vr_game_stuck_closed">O jogo de VR no anfitrião não fechou corretamente, pelo que foi fechado por si.</string>
     <string name="vr_host_action_required">O jogo está à espera de uma caixa de diálogo no anfitrião (por exemplo, um contrato de licença). Aceite-a no ambiente de trabalho do anfitrião e inicie o jogo novamente.</string>
     <string name="vr_dual_gpu_failed">A segunda placa gráfica no anfitrião deixou de responder, pelo que a sessão terminou. A próxima sessão deste jogo utiliza apenas uma placa gráfica.</string>
     <string name="title_checkbox_external_display">Mostrar a transmissão num ecrã externo</string>

@@ -73,9 +73,6 @@
 依優先順序。標「等一卡一眼」的會動到同一批檔案（`session.cpp`、`streaming/xr/`、`video.cpp`），要等那一段提交後再開始。
 
 ### 主機（Sunshine）
-- **遊戲離開 VR 後卡住時告訴頭盔（§VR-GAME-STUCK 只在 host 收場）** — 2.0.439 起 host 會在遊戲退出 VR、行程卡住 10～60 秒後收場並關遊戲，
-  但頭盔只看到串流結束、沒有說明。沿用 §VR-GAME-CRASH 的 STATE code 管道加一個新 code，client 顯示「遊戲沒有正常關閉，已幫你關掉」。
-  驗：假遊戲呼叫 VR_Shutdown 後不結束（CPU 0 與忙迴圈各一次），頭盔顯示訊息；桌球正常結束不受影響。
 
 - **主機端動態向量（等一卡一眼）** — 向量壓縮移到影像送出之後（省 0.1～0.9 ms）、Linux 讀回改非同步、改幀率後通知估計器、
   「成本超標」與「來源比目標慢」分開記、Linux 連續停用的等待不要歸零。驗：比送出延遲；停用兩次等待 60→180 秒。
@@ -125,6 +122,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §VR-GAME-STUCK-NOTIFY** — host 判定遊戲離開 VR 後卡住、收場前隨 IDLE 送 code 28；Qt（xrendnotice.h）、Quest／Android 顯示
+  「遊戲沒有正常關閉，已幫你關掉」，Quest 上 IDLE＋23（遊戲當掉）也改成會顯示並結束（行為改變）。host 模擬頭盔假遊戲 CPU 0（10 秒）與忙迴圈
+  （60 秒）都送出 28、舊 client 只記 log。驗：Frame、Quest 上實際顯示；桌球從選單正常離開不觸發（這次只驗了強制結束）；非 zh 語系譯文沒人審。
 - **12-13 經中繼串流三項（§RELAY-PLAN）** — RTSP／影音埠改從 /launch 的 sessionUrl0 推、只能經中繼時 quit 改走中繼送 /cancel（3.9 秒）、
   碼率只在 client 走 WebSocket 時壓 1.5 Mbps、走 UDP 時每 20 秒 ping 免 relay 閒置登出。開發機第二個 server＋本機 relay 150 秒 60 fps 0 丟幀。
   12-14：server 走 WebSocket 也壓 1.5 Mbps、CLI quit 失敗印 stderr 以 1 結束不開對話框、Android 埠從 sessionUrl0 推。剩：server 的 WebSocket

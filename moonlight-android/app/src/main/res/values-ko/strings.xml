@@ -393,6 +393,7 @@
     <string name="vr_pcvr_bad_view">헤드셋이 사용할 수 없는 VR 뷰를 보고했습니다.</string>
     <string name="vr_openxr_runtime_other">호스트의 OpenXR 런타임이 SteamVR이 아닙니다. 일부 VR 게임이 시작되지 않을 수 있습니다.</string>
     <string name="vr_game_crashed">호스트의 VR 게임이 예기치 않게 종료되었습니다.</string>
+    <string name="vr_game_stuck_closed">호스트의 VR 게임이 제대로 종료되지 않아 대신 종료했습니다.</string>
     <string name="vr_host_action_required">게임이 호스트의 대화 상자를 기다리고 있습니다(예: 라이선스 동의). 호스트 데스크톱에서 이를 수락한 뒤 게임을 다시 시작하세요.</string>
     <string name="vr_dual_gpu_failed">호스트의 두 번째 그래픽 카드가 응답하지 않아 세션이 종료되었습니다. 이 게임의 다음 세션은 그래픽 카드 하나만 사용합니다.</string>
     <string name="title_checkbox_external_display">외부 디스플레이에 스트림 표시</string>

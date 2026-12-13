@@ -44,6 +44,7 @@
 #include "SDL_compat.h"
 #include "utils.h"
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
+#include "streaming/xr/xrendnotice.h"  // §VR-GAME-STUCK-NOTIFY：IDLE 帶的結束原因（23／28）
 
 #include <map>
 #include <memory>
@@ -1344,13 +1345,12 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 }
                 // §VR-GAME-CRASH：遊戲在 host 上自己當掉，server 正常收串流、並用 IDLE 帶這個 code 說明。不顯示的話
                 // 使用者只看到串流自己退出（2026-12-05 配戴）。這裡只留訊息；結束由 server 接著送的結束通知處理
-                else if (st.state == VIPLE_VR_STATE_IDLE && st.code == VIPLE_VR_STATE_CODE_GAME_CRASHED &&
-                         !m_VrServerErrorHandled) {
+                // §VR-GAME-STUCK-NOTIFY（2026-12-13）：遊戲離開 VR 後卡住、host 把它關掉並收場（code 28）走同一條路。
+                // 認得哪些 code、訊息與翻譯都在 xrendnotice.h；不認得的 IDLE code 照舊只記上面那行 log
+                else if (st.state == VIPLE_VR_STATE_IDLE && xrendnotice::isEndReason(st.code) && !m_VrServerErrorHandled) {
                     m_VrServerErrorHandled = true;
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VR-GAME-CRASH] the game crashed on the host - the stream is ending");
-                    emit displayLaunchError(tr("The game crashed on %1, so the stream ended. "
-                                               "This came from the game itself, not from the connection.").arg(m_Computer->name));
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", xrendnotice::logLine(st.code));
+                    emit displayLaunchError(xrendnotice::text(st.code, m_Computer->name));
                 }
             }
             break;

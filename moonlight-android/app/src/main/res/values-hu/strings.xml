@@ -377,6 +377,7 @@
     <string name="vr_pcvr_bad_view">A headset használhatatlan VR-nézetet jelentett.</string>
     <string name="vr_openxr_runtime_other">A gazdagép OpenXR-futtatókörnyezete nem SteamVR. Egyes VR-játékok nem indulnak el.</string>
     <string name="vr_game_crashed">A gazdagépen futó VR-játék váratlanul bezárult.</string>
+    <string name="vr_game_stuck_closed">A gazdagépen futó VR-játék nem záródott be megfelelően, ezért bezártuk helyetted.</string>
     <string name="vr_host_action_required">A játék a gazdagépen egy párbeszédablakra vár (például egy licencszerződésre). Fogadd el a gazdagép asztalán, majd indítsd újra a játékot.</string>
     <string name="vr_dual_gpu_failed">A gazdagép második grafikus kártyája nem válaszolt, ezért a munkamenet véget ért. A játék következő munkamenete már csak egy grafikus kártyát használ.</string>
     <string name="title_checkbox_external_display">A stream megjelenítése külső kijelzőn</string>

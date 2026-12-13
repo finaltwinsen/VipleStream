@@ -389,6 +389,7 @@
     <string name="vr_pcvr_bad_view">Гарнітура повідомила про непридатний VR-вид.</string>
     <string name="vr_openxr_runtime_other">Середовище виконання OpenXR на хості — не SteamVR. Деякі VR-ігри можуть не запускатися.</string>
     <string name="vr_game_crashed">VR-гра на хості несподівано закрилася.</string>
+    <string name="vr_game_stuck_closed">VR-гра на хості не закрилася належним чином, тому її закрито за вас.</string>
     <string name="vr_host_action_required">Гра очікує на діалогове вікно на хості (наприклад, ліцензійну угоду). Підтвердьте його на робочому столі хоста, а потім запустіть гру знову.</string>
     <string name="vr_dual_gpu_failed">Друга відеокарта на хості перестала відповідати, тому сесію завершено. Наступна сесія цієї гри використовуватиме одну відеокарту.</string>
     <string name="title_checkbox_external_display">Показувати трансляцію на зовнішньому дисплеї</string>

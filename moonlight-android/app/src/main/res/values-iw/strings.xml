@@ -377,6 +377,7 @@
     <string name="vr_pcvr_bad_view">הקסדה דיווחה על תצוגת VR שאינה שמישה.</string>
     <string name="vr_openxr_runtime_other">סביבת ההרצה OpenXR במארח אינה SteamVR. ייתכן שחלק ממשחקי ה-VR לא יופעלו.</string>
     <string name="vr_game_crashed">משחק ה-VR במארח נסגר באופן בלתי צפוי.</string>
+    <string name="vr_game_stuck_closed">משחק ה-VR במארח לא נסגר כראוי, ולכן הוא נסגר עבורך.</string>
     <string name="vr_host_action_required">המשחק ממתין לחלון דו-שיח במארח (למשל הסכם רישיון). אשר אותו על שולחן העבודה של המארח, ואז הפעל את המשחק שוב.</string>
     <string name="vr_dual_gpu_failed">כרטיס הגרפיקה השני במארח הפסיק להגיב, ולכן ההפעלה הסתיימה. בהפעלה הבאה של המשחק הזה ישתמשו בכרטיס גרפיקה אחד.</string>
     <string name="title_checkbox_external_display">הצגת השידור על צג חיצוני</string>

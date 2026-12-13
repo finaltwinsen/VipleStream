@@ -80,3 +80,18 @@ TEST(VrGameExit, UnknownCpuWaitsForTheLongLimit) {
   EXPECT_FALSE(stuck_after_leaving_vr(30.0, -1.0));
   EXPECT_TRUE(stuck_after_leaving_vr(60.0, -1.0));
 }
+
+// §VR-GAME-STUCK-NOTIFY：卡住收場時隨 IDLE 送的 code 不可以和既有的 VIPLE_VR_STATE_CODE_* 撞號
+//（撞到 ERROR 用的編號，舊 client 會顯示錯的原因）
+#include <moonlight-common-c/src/VipleVr.h>
+
+TEST(VrGameExit, StuckCodeDoesNotCollide) {
+  constexpr uint16_t k = vr::game_exit::k_state_code_stuck;
+  EXPECT_EQ(k, 28);
+  EXPECT_NE(k, VIPLE_VR_STATE_CODE_NONE);
+  EXPECT_NE(k, VIPLE_VR_STATE_CODE_GAME_CRASHED);
+  EXPECT_GT(k, VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED);  // 目前最大的既有編號
+#ifdef VIPLE_VR_STATE_CODE_GAME_STUCK
+  EXPECT_EQ(k, VIPLE_VR_STATE_CODE_GAME_STUCK);
+#endif
+}

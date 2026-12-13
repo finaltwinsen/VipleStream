@@ -1358,7 +1358,12 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
             showOpenxrRuntimeOtherOnce();
             return;
         }
-        LimeLog.severe("[VIPLE-QXR-ACT] host could not start VR code=" + code);
+        if (code == 23 || code == 28) {
+            // §VR-GAME-STUCK-NOTIFY：隨 IDLE 送來的結束原因（23＝遊戲當掉、28＝遊戲沒有正常關閉，host 幫忙關掉），不是啟動失敗
+            LimeLog.warning("[VIPLE-QXR-ACT] host ended the session code=" + code);
+        } else {
+            LimeLog.severe("[VIPLE-QXR-ACT] host could not start VR code=" + code);
+        }
         // 這個回呼在 VR message sink 執行緒，bridge 還握著讀鎖。這裡不能呼叫 nativeStop，
         // 否則跟 stop 的寫鎖互等。先回主執行緒再 finish，releaseSession 才拆 session。
         final String text = hostVrError(code);
@@ -1423,6 +1428,9 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 return getString(R.string.vr_host_action_required);
             case 25:
                 return getString(R.string.vr_dual_gpu_failed);
+            case 28:
+                // §VR-GAME-STUCK-NOTIFY：遊戲離開 VR 後卡住，host 把它關掉並收場（只隨 IDLE 送）
+                return getString(R.string.vr_game_stuck_closed);
             default:
                 return "The host could not start VR (error " + code + ").";
         }

@@ -372,6 +372,7 @@
     <string name="vr_pcvr_bad_view">ヘッドセットが使用できないVRビューを報告しました。</string>
     <string name="vr_openxr_runtime_other">ホストのOpenXRランタイムがSteamVRではありません。一部のVRゲームが起動しない場合があります。</string>
     <string name="vr_game_crashed">ホスト上のVRゲームが予期せず終了しました。</string>
+    <string name="vr_game_stuck_closed">ホスト上のVRゲームが正しく終了しなかったため、代わりに終了しました。</string>
     <string name="vr_host_action_required">ゲームがホスト上のダイアログ（ライセンス契約など）の応答を待っています。ホストのデスクトップで承認してから、もう一度ゲームを起動してください。</string>
     <string name="vr_dual_gpu_failed">ホストの2枚目のグラフィックスカードが応答しなくなったため、セッションを終了しました。このゲームの次回のセッションでは、グラフィックスカードを1枚だけ使用します。</string>
     <string name="title_checkbox_external_display">外付けディスプレイにストリームを表示する</string>

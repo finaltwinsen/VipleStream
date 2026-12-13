@@ -392,6 +392,7 @@
     <string name="vr_pcvr_bad_view">De headset meldde een onbruikbaar VR-beeld.</string>
     <string name="vr_openxr_runtime_other">De OpenXR-runtime op de host is niet SteamVR. Sommige VR-games starten mogelijk niet.</string>
     <string name="vr_game_crashed">De VR-game op de host is onverwacht gesloten.</string>
+    <string name="vr_game_stuck_closed">De VR-game op de host is niet goed afgesloten, dus hij is voor je gesloten.</string>
     <string name="vr_host_action_required">De game wacht op een dialoogvenster op de host (bijvoorbeeld een licentieovereenkomst). Bevestig het op het bureaublad van de host en start de game opnieuw.</string>
     <string name="vr_dual_gpu_failed">De tweede grafische kaart op de host reageerde niet meer, dus de sessie is beëindigd. De volgende sessie van deze game gebruikt één grafische kaart.</string>
     <string name="title_checkbox_external_display">Stream op een extern beeldscherm tonen</string>

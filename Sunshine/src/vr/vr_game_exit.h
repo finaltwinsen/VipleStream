@@ -51,6 +51,15 @@ namespace vr::game_exit {
   inline constexpr double k_stuck_cpu_window_s = 5.0;
   inline constexpr double k_stuck_idle_cpu_ms = 250.0;  // 5 秒內不到一顆核心的 5%
 
+  /**
+   * @brief §VR-GAME-STUCK-NOTIFY（2026-12-13）：上面判定卡住、host 收場並關遊戲時，隨 IDLE 送給 client 的 STATE code。
+   *
+   * 原本頭盔只看到串流結束、沒有說明。和 §VR-GAME-CRASH（23）同一條管道：只隨 IDLE 送、不是 ERROR；
+   * 不認得的 client 只把 IDLE 的 code 記進 log（Qt client 的 session.cpp、Android 的 qxr_vrmsg.cpp 都只對 ERROR 有反應），行為和以前一樣。
+   * 正式編號應該加進三份 VipleVr.h（`VIPLE_VR_STATE_CODE_GAME_STUCK 28`）；加了之後 vr_orchestrator.cpp 的 static_assert 會核對兩邊一致。
+   */
+  inline constexpr uint16_t k_state_code_stuck = 28;
+
   constexpr bool stuck_after_leaving_vr(double secs_since_left, double recent_cpu_ms) {
     if (secs_since_left >= k_stuck_busy_s) {
       return true;
