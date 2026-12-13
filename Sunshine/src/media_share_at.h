@@ -1,0 +1,1117 @@
+/**
+ * @file src/media_share_at.h
+ * @brief §REVIEW-1213 H6：分享資料夾的遞迴刪除／複製，一律「以持有的目錄 handle 相對開檔」。
+ *
+ * 原本的 erase_tree／copy_tree 每一層都拿完整路徑重新開檔，只在展開目錄時檢查「現在還不是連結」。檢查之後、真的刪或
+ * 複製子項之前，對分享資料夾有寫入權的本機使用者可以把子資料夾換成 junction／符號連結，服務（Windows 是 SYSTEM）就沿著
+ * 它刪掉或讀出分享根以外的檔案、或把複製的檔案寫到任意位置。
+ *
+ * 這裡的做法：
+ * - 從分享根（設定檔裡的資料夾，信任）開一個目錄 handle，之後每一層都用上一層的 handle 相對開檔，而且不跟隨連結：
+ *   Windows 用 NtCreateFile 的 OBJECT_ATTRIBUTES.RootDirectory＋FILE_OPEN_REPARSE_POINT，開到之後用同一個 handle 讀屬性，
+ *   是 reparse point 就當成連結（刪除只刪連結本身、複製略過）；POSIX 用 openat／fstatat／unlinkat／mkdirat 加
+ *   O_NOFOLLOW／AT_SYMLINK_NOFOLLOW。
+ * - 列目錄用持有的 handle（Windows 的 FileFullDirectoryInfo、POSIX 的 fdopendir），不再用路徑重開。
+ * - Windows 刪除用開檔時拿到的同一個 handle 設 disposition，不再「放掉 handle 再用路徑 RemoveDirectoryW」。
+ * - 複製的目的目錄用建立時拿到的 handle 一路用到底（FILE_CREATE｜FILE_DIRECTORY_FILE）。2026-12-13 實測：持有的空目錄被
+ *   別人用 FSCTL_SET_REPARSE_POINT 原地變成 junction 之後，相對它建立子項會回 STATUS_REPARSE_POINT_NOT_RESOLVED，
+ *   不會跟著 junction 跑出去；目錄被改名移走、原地放一個同名 junction 時，相對開檔仍落在原本那個目錄裡。
+ * - 每層持有兩個 handle，樹太深會吃光行程的 handle／fd 上限（連 socket 都開不了），所以限制深度。
+ *
+ * 這個標頭不依賴 config／logging，取消、進度、系統錯誤字串都由呼叫端傳進來，單元測試可以單獨編。
+ * 仍是路徑式、沒有在這裡處理的：同磁碟區移動的改名（rename_in_place）、count_items／count_bytes、resolve() 與
+ * /viple/media/file 的讀檔、mkdir 端點（見審查報告）。
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#else
+  #include <cerrno>
+  #include <dirent.h>
+  #include <fcntl.h>
+  #include <sys/stat.h>
+  #include <sys/time.h>
+  #include <unistd.h>
+#endif
+
+namespace media_share::at {
+
+  namespace fs = std::filesystem;
+
+  // 刪除／複製可以展開的最深層數（目錄層數，不是待處理項目數）。刪除每層持有 2 個 handle（項目本身＋列目錄用），
+  // 複製每層 2 個（來源＋目的），128 層＝最多約 256 個，遠低於 Linux 預設的 1024。
+  constexpr std::size_t k_max_depth = 128;
+
+  struct env_t {
+    // 系統錯誤轉成給 client 的字串。Windows 傳 Win32 錯誤碼，POSIX 傳 errno。沒給時用 "failed: error N"。
+    std::function<std::string(unsigned long)> sys_error;
+    // 沒給＝不可取消
+    std::function<bool()> cancelled;
+    // 刪除：每刪掉（或發現已經不在）一個項目加 1；複製：寫出的位元組數
+    std::function<void(std::uint64_t)> add_done;
+    // 只給單元測試用：在競爭的時間窗呼叫，測試在裡面換 junction／symlink 或改名掉包。
+    //   "erase:listed"      刪除時，一個目錄已經持有 handle 並列完子項、還沒處理任何子項
+    //   "copy:dst_created"  複製時，目的目錄剛建好並持有 handle、還沒列來源
+    //   "copy:listed"       複製時，來源目錄已經列完子項、還沒處理任何子項
+    // 第二個參數是這個目錄相對於操作起點的路徑（起點本身是空的）。
+    std::function<void(const char *, const fs::path &)> stage;
+  };
+
+  inline std::string sys_err(const env_t &env, unsigned long code) {
+    if (env.sys_error) {
+      return env.sys_error(code);
+    }
+    return "failed: error " + std::to_string(code);
+  }
+
+  inline bool is_cancelled(const env_t &env) {
+    return env.cancelled && env.cancelled();
+  }
+
+  inline void add_done(const env_t &env, std::uint64_t n) {
+    if (env.add_done) {
+      env.add_done(n);
+    }
+  }
+
+  inline void stage(const env_t &env, const char *name, const fs::path &rel) {
+    if (env.stage) {
+      env.stage(name, rel);
+    }
+  }
+
+  enum class kind_e {
+    missing,
+    link,  // 符號連結、junction、其他 reparse point（含 Windows 的掛載點）
+    dir,
+    file,
+    other,  // FIFO、裝置等（只有 POSIX 會出現）
+  };
+
+#ifdef _WIN32
+  using name_t = std::wstring;
+
+  struct handle_t {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    handle_t() = default;
+    explicit handle_t(HANDLE x):
+        h(x) {}
+    ~handle_t() {
+      reset();
+    }
+    handle_t(const handle_t &) = delete;
+    handle_t &operator=(const handle_t &) = delete;
+    handle_t(handle_t &&o) noexcept:
+        h(o.h) {
+      o.h = INVALID_HANDLE_VALUE;
+    }
+    handle_t &operator=(handle_t &&o) noexcept {
+      if (this != &o) {
+        reset();
+        h = o.h;
+        o.h = INVALID_HANDLE_VALUE;
+      }
+      return *this;
+    }
+    void reset() {
+      if (h != INVALID_HANDLE_VALUE && h != nullptr) {
+        CloseHandle(h);
+      }
+      h = INVALID_HANDLE_VALUE;
+    }
+    bool valid() const {
+      return h != INVALID_HANDLE_VALUE && h != nullptr;
+    }
+  };
+
+  namespace nt {
+    // 自己宣告 ntdll 的型別與常數：MinGW 與 MSVC 的 winternl.h 內容不一樣，不依賴它。
+    struct unicode_string_t {
+      USHORT Length;
+      USHORT MaximumLength;
+      PWSTR Buffer;
+    };
+
+    struct object_attributes_t {
+      ULONG Length;
+      HANDLE RootDirectory;
+      unicode_string_t *ObjectName;
+      ULONG Attributes;
+      PVOID SecurityDescriptor;
+      PVOID SecurityQualityOfService;
+    };
+
+    struct io_status_block_t {
+      union {
+        LONG Status;
+        PVOID Pointer;
+      };
+
+      ULONG_PTR Information;
+    };
+
+    using nt_create_file_t = LONG(NTAPI *)(PHANDLE, ACCESS_MASK, object_attributes_t *, io_status_block_t *, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+    using rtl_nt_status_to_dos_error_t = ULONG(NTAPI *)(LONG);
+
+    constexpr ULONG k_obj_case_insensitive = 0x00000040;
+    constexpr ULONG k_file_open = 0x00000001;
+    constexpr ULONG k_file_create = 0x00000002;
+    constexpr ULONG k_file_directory_file = 0x00000001;
+    constexpr ULONG k_file_sequential_only = 0x00000004;
+    constexpr ULONG k_file_synchronous_io_nonalert = 0x00000020;
+    constexpr ULONG k_file_non_directory_file = 0x00000040;
+    constexpr ULONG k_file_open_reparse_point = 0x00200000;
+
+    constexpr LONG k_status_object_name_collision = static_cast<LONG>(0xC0000035);
+    constexpr LONG k_status_object_name_not_found = static_cast<LONG>(0xC0000034);
+    constexpr LONG k_status_object_path_not_found = static_cast<LONG>(0xC000003A);
+    constexpr LONG k_status_delete_pending = static_cast<LONG>(0xC0000056);
+
+    inline nt_create_file_t create_file_fn() {
+      static const auto fn = reinterpret_cast<nt_create_file_t>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile")));
+      return fn;
+    }
+
+    inline ULONG to_dos(LONG status) {
+      static const auto fn = reinterpret_cast<rtl_nt_status_to_dos_error_t>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError")));
+      return fn ? fn(status) : ERROR_GEN_FAILURE;
+    }
+
+    // FileDispositionInfoEx（Windows 10 1809 起；MinGW 的標頭可能沒有）
+    constexpr int k_file_disposition_info_ex = 21;
+    constexpr int k_file_full_directory_info = 14;
+    constexpr int k_file_full_directory_restart_info = 15;
+    constexpr DWORD k_disp_delete = 0x00000001;
+    constexpr DWORD k_disp_posix_semantics = 0x00000002;
+    constexpr DWORD k_disp_ignore_readonly = 0x00000010;
+
+    struct disposition_ex_t {
+      DWORD Flags;
+    };
+
+    struct full_dir_info_t {
+      ULONG NextEntryOffset;
+      ULONG FileIndex;
+      LARGE_INTEGER CreationTime;
+      LARGE_INTEGER LastAccessTime;
+      LARGE_INTEGER LastWriteTime;
+      LARGE_INTEGER ChangeTime;
+      LARGE_INTEGER EndOfFile;
+      LARGE_INTEGER AllocationSize;
+      ULONG FileAttributes;
+      ULONG FileNameLength;
+      ULONG EaSize;
+      WCHAR FileName[1];
+    };
+  }  // namespace nt
+
+  enum class reason_e {
+    ok,
+    missing,
+    exists,
+    changed,  // 中途碰到 reparse point、或型別跟預期不符
+    error,
+  };
+
+  // 相對 root 開 name（name 空＝重開 root 自己）。不跟隨 reparse point。
+  inline reason_e nt_open(HANDLE root, const name_t &name, ACCESS_MASK access, ULONG share, ULONG disposition, ULONG options, ULONG attrs, handle_t *out, unsigned long *code) {
+    *code = 0;
+    const auto fn = nt::create_file_fn();
+    if (!fn) {
+      *code = ERROR_PROC_NOT_FOUND;
+      return reason_e::error;
+    }
+    if (name.size() * sizeof(wchar_t) > 0xFFF0) {
+      *code = ERROR_FILENAME_EXCED_RANGE;
+      return reason_e::error;
+    }
+    nt::unicode_string_t us {};
+    us.Buffer = const_cast<PWSTR>(name.c_str());
+    us.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    us.MaximumLength = us.Length;
+    nt::object_attributes_t oa {};
+    oa.Length = sizeof(oa);
+    oa.RootDirectory = root;
+    oa.ObjectName = &us;
+    oa.Attributes = nt::k_obj_case_insensitive;
+    nt::io_status_block_t io {};
+    HANDLE h = nullptr;
+    const LONG st = fn(&h, access | SYNCHRONIZE, &oa, &io, nullptr, attrs, share, disposition, options | nt::k_file_synchronous_io_nonalert | nt::k_file_open_reparse_point, nullptr, 0);
+    if (st >= 0) {
+      *out = handle_t(h);
+      return reason_e::ok;
+    }
+    if (st == nt::k_status_object_name_not_found || st == nt::k_status_object_path_not_found || st == nt::k_status_delete_pending) {
+      return reason_e::missing;
+    }
+    if (st == nt::k_status_object_name_collision) {
+      return reason_e::exists;
+    }
+    *code = nt::to_dos(st);
+    switch (*code) {
+      case ERROR_FILE_NOT_FOUND:
+      case ERROR_PATH_NOT_FOUND:
+        return reason_e::missing;
+      case ERROR_ALREADY_EXISTS:
+      case ERROR_FILE_EXISTS:
+        return reason_e::exists;
+      // 父目錄（我們持有的 handle）被原地換成 reparse point、或路徑中碰到連結：一律當成「中途被換掉」，不依賴特定 NTSTATUS
+      case ERROR_CANT_RESOLVE_FILENAME:
+      case ERROR_CANT_ACCESS_FILE:
+      case ERROR_STOPPED_ON_SYMLINK:
+      case ERROR_REPARSE_TAG_INVALID:
+      case ERROR_REPARSE_TAG_MISMATCH:
+      case ERROR_NOT_A_REPARSE_POINT:
+      case ERROR_DIRECTORY:  // STATUS_NOT_A_DIRECTORY／STATUS_FILE_IS_A_DIRECTORY
+        return reason_e::changed;
+      default:
+        break;
+    }
+    if (st == static_cast<LONG>(0xC0000280) /* REPARSE_POINT_NOT_RESOLVED */ || st == static_cast<LONG>(0x8000002D) /* STOPPED_ON_SYMLINK */ ||
+        st == static_cast<LONG>(0xC000050B) /* REPARSE_POINT_ENCOUNTERED */ || st == static_cast<LONG>(0xC0000103) /* NOT_A_DIRECTORY */ ||
+        st == static_cast<LONG>(0xC00000BA) /* FILE_IS_A_DIRECTORY */) {
+      return reason_e::changed;
+    }
+    return reason_e::error;
+  }
+
+  inline bool handle_attrs(HANDLE h, DWORD *attrs) {
+    FILE_ATTRIBUTE_TAG_INFO tag {};
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag))) {
+      return false;
+    }
+    *attrs = tag.FileAttributes;
+    return true;
+  }
+
+  constexpr ULONG k_share_all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  constexpr ACCESS_MASK k_dir_access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES;
+#else
+  using name_t = std::string;
+
+  struct handle_t {
+    int fd = -1;
+    handle_t() = default;
+    explicit handle_t(int x):
+        fd(x) {}
+    ~handle_t() {
+      reset();
+    }
+    handle_t(const handle_t &) = delete;
+    handle_t &operator=(const handle_t &) = delete;
+    handle_t(handle_t &&o) noexcept:
+        fd(o.fd) {
+      o.fd = -1;
+    }
+    handle_t &operator=(handle_t &&o) noexcept {
+      if (this != &o) {
+        reset();
+        fd = o.fd;
+        o.fd = -1;
+      }
+      return *this;
+    }
+    void reset() {
+      if (fd >= 0) {
+        ::close(fd);
+      }
+      fd = -1;
+    }
+    bool valid() const {
+      return fd >= 0;
+    }
+  };
+#endif
+
+  using dir_ptr = std::shared_ptr<handle_t>;
+
+  // 一個子項：開檔時就判定型別，之後的動作都用這個 handle（POSIX 的連結與要刪的檔案沒有 fd，用父目錄＋名稱）。
+  struct item_t {
+    kind_e kind = kind_e::missing;
+    handle_t h;
+    std::uint64_t size = 0;
+#ifdef _WIN32
+    DWORD attrs = 0;
+#else
+    dev_t dev = 0;
+    bool foreign = false;  // 跟走訪起點不同的 st_dev（掛載點）
+#endif
+  };
+
+  enum class mode_e {
+    erase,  // 要刪：Windows 帶 DELETE
+    read,  // 要複製：檔案要讀內容、目錄要列
+  };
+
+  // 開分享根。根是設定檔裡的資料夾（已經 canonical），這一層照常跟隨。
+  inline std::string open_base(const fs::path &base, handle_t *out, const env_t &env) {
+#ifdef _WIN32
+    HANDLE h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+      // 寫不進去的根（唯讀媒體）仍要能當複製來源
+      h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+      const DWORD e = GetLastError();
+      return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? std::string("not found") : sys_err(env, e);
+    }
+    *out = handle_t(h);
+    DWORD attrs = 0;
+    if (!handle_attrs(out->h, &attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+      return "not found";
+    }
+    return {};
+#else
+    const int fd = ::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+      return errno == ENOENT || errno == ENOTDIR ? std::string("not found") : sys_err(env, static_cast<unsigned long>(errno));
+    }
+    *out = handle_t(fd);
+    return {};
+#endif
+  }
+
+  // 從 dir 往下開一層目錄，不跟隨連結；碰到連結或不是目錄就回 changed。
+  inline std::string open_subdir(const handle_t &dir, const name_t &name, handle_t *out, const char *changed, const env_t &env) {
+#ifdef _WIN32
+    unsigned long code = 0;
+    auto r = nt_open(dir.h, name, k_dir_access, k_share_all, nt::k_file_open, 0, 0, out, &code);
+    if (r == reason_e::error && code == ERROR_ACCESS_DENIED) {
+      // 唯讀媒體、或 ACL 不給新增權限的目錄：只當來源用時列得出來就夠
+      r = nt_open(dir.h, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, 0, 0, out, &code);
+    }
+    if (r == reason_e::error) {
+      return sys_err(env, code);
+    }
+    if (r == reason_e::missing) {
+      return "not found";
+    }
+    if (r != reason_e::ok) {
+      return changed;
+    }
+    DWORD attrs = 0;
+    if (!handle_attrs(out->h, &attrs)) {
+      return sys_err(env, GetLastError());
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+      out->reset();
+      return changed;
+    }
+    return {};
+#else
+    const int fd = ::openat(dir.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+      if (errno == ENOENT) {
+        return "not found";
+      }
+      if (errno == ELOOP || errno == ENOTDIR) {
+        return changed;
+      }
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    *out = handle_t(fd);
+    return {};
+#endif
+  }
+
+  // 把 target 拆成 base 底下的各層名稱。target 必須在 base 裡（呼叫端已經檢查過）。
+  inline bool split_under(const fs::path &base, const fs::path &target, std::vector<name_t> *parts) {
+    parts->clear();
+    const auto rel = target.lexically_relative(base);
+    if (rel.empty()) {
+      return false;
+    }
+    for (const auto &c : rel) {
+      const auto n = c.native();
+      if (n.empty()) {
+        continue;
+      }
+#ifdef _WIN32
+      if (n == L".") {
+        continue;
+      }
+      if (n == L".." || n.find_first_of(L"\\/:") != name_t::npos) {
+        return false;
+      }
+#else
+      if (n == ".") {
+        continue;
+      }
+      if (n == ".." || n.find('/') != name_t::npos) {
+        return false;
+      }
+#endif
+      parts->push_back(n);
+    }
+    return true;
+  }
+
+  // 從 base 開到 parts 的前 count 層（每一層都不跟隨連結）。
+  inline std::string open_chain(const fs::path &base, const std::vector<name_t> &parts, std::size_t count, dir_ptr *out, const char *changed, const env_t &env) {
+    auto cur = std::make_shared<handle_t>();
+    if (auto err = open_base(base, cur.get(), env); !err.empty()) {
+      return err;
+    }
+    for (std::size_t i = 0; i < count; i++) {
+      auto next = std::make_shared<handle_t>();
+      if (auto err = open_subdir(*cur, parts[i], next.get(), changed, env); !err.empty()) {
+        return err;
+      }
+      cur = std::move(next);
+    }
+    *out = std::move(cur);
+    return {};
+  }
+
+  // 開 dir 裡的 name、判定型別。不跟隨連結。
+  inline std::string probe(const handle_t &dir, const name_t &name, mode_e mode, item_t *out, const char *changed, const env_t &env) {
+    *out = item_t {};
+#ifdef _WIN32
+    // 刪除：DELETE＋寫屬性（清唯讀）；複製：讀內容（目錄＝列子項，同一個權限位元）
+    const ACCESS_MASK access = mode == mode_e::erase ? (DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES) : (FILE_READ_DATA | FILE_READ_ATTRIBUTES);
+    unsigned long code = 0;
+    auto r = nt_open(dir.h, name, access, k_share_all, nt::k_file_open, 0, 0, &out->h, &code);
+    if (r == reason_e::error && mode == mode_e::erase && code == ERROR_ACCESS_DENIED) {
+      // 寫屬性被 ACL 擋下時仍可能刪得掉（不是唯讀檔就不需要）
+      r = nt_open(dir.h, name, DELETE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, 0, 0, &out->h, &code);
+    }
+    if (r == reason_e::missing) {
+      out->kind = kind_e::missing;
+      return {};
+    }
+    if (r == reason_e::changed) {
+      return changed;
+    }
+    if (r != reason_e::ok) {
+      return sys_err(env, code ? code : ERROR_GEN_FAILURE);
+    }
+    if (!handle_attrs(out->h.h, &out->attrs)) {
+      return sys_err(env, GetLastError());
+    }
+    if (out->attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+      out->kind = kind_e::link;
+      return {};
+    }
+    if (out->attrs & FILE_ATTRIBUTE_DIRECTORY) {
+      out->kind = kind_e::dir;
+      return {};
+    }
+    if (GetFileType(out->h.h) != FILE_TYPE_DISK) {
+      return changed;
+    }
+    LARGE_INTEGER sz {};
+    if (!GetFileSizeEx(out->h.h, &sz)) {
+      return sys_err(env, GetLastError());
+    }
+    out->kind = kind_e::file;
+    out->size = static_cast<std::uint64_t>(sz.QuadPart);
+    return {};
+#else
+    struct stat st {};
+    if (::fstatat(dir.fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      if (errno == ENOENT) {
+        out->kind = kind_e::missing;
+        return {};
+      }
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    out->dev = st.st_dev;
+    if (S_ISLNK(st.st_mode)) {
+      out->kind = kind_e::link;
+      return {};
+    }
+    if (S_ISDIR(st.st_mode)) {
+      const int fd = ::openat(dir.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (fd < 0) {
+        if (errno == ENOENT) {
+          out->kind = kind_e::missing;
+          return {};
+        }
+        if (errno == ELOOP || errno == ENOTDIR) {
+          return changed;
+        }
+        return sys_err(env, static_cast<unsigned long>(errno));
+      }
+      out->h = handle_t(fd);
+      struct stat st2 {};
+      if (::fstat(fd, &st2) != 0) {
+        return sys_err(env, static_cast<unsigned long>(errno));
+      }
+      // fstatat 與 openat 之間被換成別的目錄
+      if (st2.st_dev != st.st_dev || st2.st_ino != st.st_ino) {
+        return changed;
+      }
+      out->kind = kind_e::dir;
+      return {};
+    }
+    if (S_ISREG(st.st_mode)) {
+      out->kind = kind_e::file;
+      if (st.st_size < 0) {
+        return "failed: bad file size";
+      }
+      out->size = static_cast<std::uint64_t>(st.st_size);
+      if (mode == mode_e::read) {
+        const int fd = ::openat(dir.fd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+          if (errno == ELOOP) {
+            return changed;
+          }
+          return sys_err(env, static_cast<unsigned long>(errno));
+        }
+        out->h = handle_t(fd);
+        struct stat st2 {};
+        if (::fstat(fd, &st2) != 0) {
+          return sys_err(env, static_cast<unsigned long>(errno));
+        }
+        if (!S_ISREG(st2.st_mode) || st2.st_dev != st.st_dev || st2.st_ino != st.st_ino) {
+          return changed;
+        }
+        out->size = static_cast<std::uint64_t>(st2.st_size < 0 ? 0 : st2.st_size);
+      }
+      return {};
+    }
+    out->kind = kind_e::other;
+    return {};
+#endif
+  }
+
+  // 用持有的目錄 handle 列子項（不含 . 與 ..）。
+  inline std::string list(const handle_t &dir, std::vector<name_t> *out, const env_t &env) {
+    out->clear();
+#ifdef _WIN32
+    // 列目錄要 FILE_LIST_DIRECTORY：刪除時開的 handle 沒有這個權限，重開同一個物件（名稱空＝root 自己，不經過路徑）
+    handle_t lh;
+    unsigned long code = 0;
+    const auto r = nt_open(dir.h, name_t {}, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, nt::k_file_directory_file, 0, &lh, &code);
+    if (r != reason_e::ok) {
+      return r == reason_e::error ? sys_err(env, code) : std::string("failed: path changed");
+    }
+    std::vector<unsigned char> buf(64 * 1024);
+    bool first = true;
+    for (;;) {
+      const auto cls = static_cast<FILE_INFO_BY_HANDLE_CLASS>(first ? nt::k_file_full_directory_restart_info : nt::k_file_full_directory_info);
+      first = false;
+      if (!GetFileInformationByHandleEx(lh.h, cls, buf.data(), static_cast<DWORD>(buf.size()))) {
+        const DWORD e = GetLastError();
+        if (e == ERROR_NO_MORE_FILES) {
+          break;
+        }
+        return sys_err(env, e);
+      }
+      std::size_t off = 0;
+      for (;;) {
+        if (off + offsetof(nt::full_dir_info_t, FileName) > buf.size()) {
+          return "failed: bad directory listing";
+        }
+        const auto *info = reinterpret_cast<const nt::full_dir_info_t *>(buf.data() + off);
+        if (off + offsetof(nt::full_dir_info_t, FileName) + info->FileNameLength > buf.size()) {
+          return "failed: bad directory listing";
+        }
+        name_t n(info->FileName, info->FileNameLength / sizeof(wchar_t));
+        if (n != L"." && n != L"..") {
+          if (n.empty() || n.find_first_of(L"\\/") != name_t::npos) {
+            return "failed: bad child name";
+          }
+          out->push_back(std::move(n));
+        }
+        if (info->NextEntryOffset == 0) {
+          break;
+        }
+        off += info->NextEntryOffset;
+      }
+    }
+    return {};
+#else
+    const int fd2 = ::openat(dir.fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd2 < 0) {
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    DIR *d = ::fdopendir(fd2);
+    if (d == nullptr) {
+      const int e = errno;
+      ::close(fd2);
+      return sys_err(env, static_cast<unsigned long>(e));
+    }
+    std::string err;
+    for (;;) {
+      errno = 0;
+      const dirent *de = ::readdir(d);
+      if (de == nullptr) {
+        if (errno != 0) {
+          err = sys_err(env, static_cast<unsigned long>(errno));
+        }
+        break;
+      }
+      const name_t n(de->d_name);
+      if (n == "." || n == "..") {
+        continue;
+      }
+      if (n.empty() || n.find('/') != name_t::npos) {
+        err = "failed: bad child name";
+        break;
+      }
+      out->push_back(n);
+    }
+    ::closedir(d);
+    return err;
+#endif
+  }
+
+  // 刪掉 parent 裡的 name。Windows 用 probe 時拿到的 handle（item.h）設 disposition，刪的一定是 probe 看過的那個物件；
+  // POSIX 用 unlinkat（不跟隨最後一層，作用範圍限於持有的 parent）。已經不在＝成功。
+  inline std::string remove_item(const handle_t &parent, const name_t &name, item_t &item, const char *changed, const env_t &env) {
+#ifdef _WIN32
+    (void) parent;
+    (void) name;
+    (void) changed;
+    nt::disposition_ex_t ex {nt::k_disp_delete | nt::k_disp_posix_semantics | nt::k_disp_ignore_readonly};
+    if (SetFileInformationByHandle(item.h.h, static_cast<FILE_INFO_BY_HANDLE_CLASS>(nt::k_file_disposition_info_ex), &ex, sizeof(ex))) {
+      item.h.reset();
+      return {};
+    }
+    DWORD e = GetLastError();
+    if (e == ERROR_DIR_NOT_EMPTY) {
+      return sys_err(env, e);
+    }
+    // FAT／exFAT、舊版 Windows 不支援 Ex：自己清唯讀再用舊的 disposition（刪除在關閉 handle 時生效）
+    if (item.attrs & FILE_ATTRIBUTE_READONLY) {
+      FILE_BASIC_INFO bi {};
+      if (GetFileInformationByHandleEx(item.h.h, FileBasicInfo, &bi, sizeof(bi))) {
+        bi.FileAttributes &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+        if (bi.FileAttributes == 0) {
+          bi.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        }
+        if (!SetFileInformationByHandle(item.h.h, FileBasicInfo, &bi, sizeof(bi))) {
+          return sys_err(env, GetLastError());
+        }
+      }
+    }
+    FILE_DISPOSITION_INFO di {};
+    di.DeleteFile = TRUE;
+    if (!SetFileInformationByHandle(item.h.h, FileDispositionInfo, &di, sizeof(di))) {
+      e = GetLastError();
+      if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
+        return {};
+      }
+      return sys_err(env, e);
+    }
+    item.h.reset();
+    return {};
+#else
+    const bool is_dir = item.kind == kind_e::dir;
+    item.h.reset();
+    if (::unlinkat(parent.fd, name.c_str(), is_dir ? AT_REMOVEDIR : 0) != 0) {
+      if (errno == ENOENT) {
+        return {};
+      }
+      // 刪檔時那個名稱被換成目錄（EISDIR／EPERM），或刪目錄時被換成連結／檔案（ENOTDIR）
+      if (errno == EISDIR || errno == ENOTDIR || (!is_dir && errno == EPERM)) {
+        return changed;
+      }
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    return {};
+#endif
+  }
+
+  // 在 parent 裡建新目錄並持有它。已存在回 "exists"。
+  inline std::string make_dir(const handle_t &parent, const name_t &name, handle_t *out, const char *changed, const env_t &env) {
+#ifdef _WIN32
+    unsigned long code = 0;
+    const auto r = nt_open(parent.h, name, k_dir_access, k_share_all, nt::k_file_create, nt::k_file_directory_file, FILE_ATTRIBUTE_NORMAL, out, &code);
+    if (r == reason_e::exists) {
+      return "exists";
+    }
+    if (r == reason_e::changed || r == reason_e::missing) {
+      return changed;
+    }
+    if (r != reason_e::ok) {
+      return sys_err(env, code);
+    }
+    return {};
+#else
+    if (::mkdirat(parent.fd, name.c_str(), 0777) != 0) {
+      if (errno == EEXIST) {
+        return "exists";
+      }
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    // mkdirat 與 openat 之間被換成連結：O_NOFOLLOW 擋下。被換成別的真目錄時仍在持有的 parent 裡，跑不出分享範圍。
+    const int fd = ::openat(parent.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+      return errno == ELOOP || errno == ENOTDIR || errno == ENOENT ? std::string(changed) : sys_err(env, static_cast<unsigned long>(errno));
+    }
+    *out = handle_t(fd);
+    return {};
+#endif
+  }
+
+  // 在 parent 裡建新檔（已存在就失敗，不蓋掉別人的檔）。
+  inline std::string make_file(const handle_t &parent, const name_t &name, handle_t *out, const char *changed, const env_t &env) {
+#ifdef _WIN32
+    unsigned long code = 0;
+    const auto r = nt_open(parent.h, name, FILE_GENERIC_WRITE, 0, nt::k_file_create, nt::k_file_non_directory_file | nt::k_file_sequential_only, FILE_ATTRIBUTE_NORMAL, out, &code);
+    if (r == reason_e::exists) {
+      return "exists";
+    }
+    if (r == reason_e::changed || r == reason_e::missing) {
+      return changed;
+    }
+    if (r != reason_e::ok) {
+      return sys_err(env, code);
+    }
+    return {};
+#else
+    (void) changed;
+    const int fd = ::openat(parent.fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) {
+      // O_NOFOLLOW 碰到連結回的是 ELOOP，不是 EEXIST，一樣不能蓋
+      if (errno == EEXIST || errno == ELOOP) {
+        return "exists";
+      }
+      return sys_err(env, static_cast<unsigned long>(errno));
+    }
+    *out = handle_t(fd);
+    return {};
+#endif
+  }
+
+  inline std::string copy_bytes(item_t &in, handle_t &out, const env_t &env) {
+    constexpr std::size_t k_chunk = 4u * 1024u * 1024u;
+    std::vector<char> buf(k_chunk);
+#ifdef _WIN32
+    for (;;) {
+      if (is_cancelled(env)) {
+        return "cancelled";
+      }
+      DWORD n = 0;
+      if (!ReadFile(in.h.h, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) {
+        return sys_err(env, GetLastError());
+      }
+      if (n == 0) {
+        break;
+      }
+      DWORD off = 0;
+      while (off < n) {
+        DWORD w = 0;
+        if (!WriteFile(out.h, buf.data() + off, n - off, &w, nullptr) || w == 0) {
+          return sys_err(env, GetLastError());
+        }
+        off += w;
+      }
+      add_done(env, n);
+    }
+    // 修改時間跟著檔案走（清單依時間排序）。設不上不算失敗：內容已經完整。
+    FILETIME written {};
+    if (GetFileTime(in.h.h, nullptr, nullptr, &written)) {
+      SetFileTime(out.h, nullptr, nullptr, &written);
+    }
+    return {};
+#else
+    for (;;) {
+      if (is_cancelled(env)) {
+        return "cancelled";
+      }
+      const ssize_t n = ::read(in.h.fd, buf.data(), buf.size());
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return sys_err(env, static_cast<unsigned long>(errno));
+      }
+      if (n == 0) {
+        break;
+      }
+      std::size_t off = 0;
+      while (off < static_cast<std::size_t>(n)) {
+        const ssize_t w = ::write(out.fd, buf.data() + off, static_cast<std::size_t>(n) - off);
+        if (w < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          return sys_err(env, static_cast<unsigned long>(errno));
+        }
+        if (w == 0) {
+          return "failed: short write";
+        }
+        off += static_cast<std::size_t>(w);
+      }
+      add_done(env, static_cast<std::uint64_t>(n));
+    }
+    return {};
+#endif
+  }
+
+  /**
+   * 刪掉 target（檔案、連結或整棵目錄）。target 必須在 base 底下、不是 base 本身。
+   * 連結只刪連結本身；POSIX 的掛載點只刪掛載點本身（多半會因為忙碌而失敗），不走進去。
+   * honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
+   */
+  inline std::string erase_tree(const fs::path &base, const fs::path &target, bool honor_cancel, const env_t &env) {
+    const char *const changed = "failed: path changed during delete";
+    std::vector<name_t> parts;
+    if (!split_under(base, target, &parts) || parts.empty()) {
+      return "failed: bad path";
+    }
+    dir_ptr top_parent;
+    if (auto err = open_chain(base, parts, parts.size() - 1, &top_parent, changed, env); !err.empty()) {
+      // 上層已經不在＝要刪的東西也不在了
+      return err == "not found" ? std::string {} : err;
+    }
+    struct frame_t {
+      dir_ptr parent;
+      name_t name;
+      fs::path rel;
+      item_t item;
+      dir_ptr self;  // 展開後的目錄 handle（子項的 parent）
+      bool expanded = false;
+      std::size_t depth = 0;  // 頂層 0。不可用 stack.size()：stack 裡還有每一層沒處理的兄弟項
+    };
+
+    std::vector<frame_t> stack;
+    stack.push_back(frame_t {top_parent, parts.back(), fs::path {}, item_t {}, nullptr, false});
+#ifndef _WIN32
+    bool have_dev = false;
+    dev_t walk_dev = 0;
+#endif
+    while (!stack.empty()) {
+      if (honor_cancel && is_cancelled(env)) {
+        return "cancelled";
+      }
+      const std::size_t idx = stack.size() - 1;
+      if (!stack[idx].expanded) {
+        stack[idx].expanded = true;
+        if (auto err = probe(*stack[idx].parent, stack[idx].name, mode_e::erase, &stack[idx].item, changed, env); !err.empty()) {
+          return err;
+        }
+        auto &item = stack[idx].item;
+        if (item.kind == kind_e::missing) {
+          add_done(env, 1);
+          stack.pop_back();
+          continue;
+        }
+        bool descend = item.kind == kind_e::dir;
+#ifndef _WIN32
+        if (!have_dev) {
+          have_dev = true;
+          walk_dev = item.dev;
+        }
+        if (descend && item.dev != walk_dev) {
+          descend = false;  // 掛載點只刪掛載點本身，不刪裡面
+        }
+#endif
+        if (descend) {
+          if (stack[idx].depth >= k_max_depth) {
+            return "failed: folder too deep";
+          }
+          std::vector<name_t> kids;
+          if (auto err = list(item.h, &kids, env); !err.empty()) {
+            return err;
+          }
+#ifdef _WIN32
+          // 子項相對這個目錄開：要能列（重開）且能當 RootDirectory，刪除用的 handle 就夠；另外重開一個有列目錄權限的
+          auto self = std::make_shared<handle_t>();
+          unsigned long code = 0;
+          const auto r = nt_open(item.h.h, name_t {}, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, nt::k_file_directory_file, 0, self.get(), &code);
+          if (r != reason_e::ok) {
+            return r == reason_e::error ? sys_err(env, code) : std::string(changed);
+          }
+#else
+          auto self = std::make_shared<handle_t>(::dup(item.h.fd));
+          if (!self->valid()) {
+            return sys_err(env, static_cast<unsigned long>(errno));
+          }
+#endif
+          stack[idx].self = self;
+          stage(env, "erase:listed", stack[idx].rel);
+          const fs::path rel = stack[idx].rel;
+          const std::size_t depth = stack[idx].depth + 1;
+          for (auto &k : kids) {
+            stack.push_back(frame_t {self, k, rel / fs::path(k), item_t {}, nullptr, false, depth});
+          }
+          continue;
+        }
+        if (auto err = remove_item(*stack[idx].parent, stack[idx].name, item, changed, env); !err.empty()) {
+          return err;
+        }
+        add_done(env, 1);
+        stack.pop_back();
+        continue;
+      }
+      // 子項都處理完了：刪這個目錄本身（Windows 用 probe 時拿到的同一個 handle）
+      stack[idx].self.reset();
+      if (auto err = remove_item(*stack[idx].parent, stack[idx].name, stack[idx].item, changed, env); !err.empty()) {
+        return err;
+      }
+      add_done(env, 1);
+      stack.pop_back();
+    }
+    return {};
+  }
+
+  /**
+   * 把 src 複製成 dst（dst 不可已存在）。src 可以是 sbase 本身；dst 必須在 dbase 底下、不是 dbase 本身。
+   * 連結略過（不建目的）；POSIX 的掛載點略過。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
+   */
+  inline std::string copy_tree(const fs::path &sbase, const fs::path &src, const fs::path &dbase, const fs::path &dst, bool *created, const env_t &env) {
+    const char *const changed = "failed: path changed during copy";
+    *created = false;
+    std::vector<name_t> sparts;
+    std::vector<name_t> dparts;
+    const bool src_is_base = src.lexically_relative(sbase) == fs::path(".");
+    if ((!src_is_base && (!split_under(sbase, src, &sparts) || sparts.empty())) || !split_under(dbase, dst, &dparts) || dparts.empty()) {
+      return "failed: bad path";
+    }
+    dir_ptr dparent;
+    if (auto err = open_chain(dbase, dparts, dparts.size() - 1, &dparent, changed, env); !err.empty()) {
+      return err;
+    }
+    item_t top;
+    if (src_is_base) {
+      if (auto err = open_base(sbase, &top.h, env); !err.empty()) {
+        return err;
+      }
+      top.kind = kind_e::dir;
+#ifndef _WIN32
+      struct stat st {};
+      if (::fstat(top.h.fd, &st) != 0) {
+        return sys_err(env, static_cast<unsigned long>(errno));
+      }
+      top.dev = st.st_dev;
+#endif
+    } else {
+      dir_ptr sparent;
+      if (auto err = open_chain(sbase, sparts, sparts.size() - 1, &sparent, changed, env); !err.empty()) {
+        return err;
+      }
+      if (auto err = probe(*sparent, sparts.back(), mode_e::read, &top, changed, env); !err.empty()) {
+        return err;
+      }
+      if (top.kind == kind_e::missing) {
+        return "not found";
+      }
+    }
+#ifndef _WIN32
+    const dev_t walk_dev = top.dev;
+#endif
+
+    struct frame_t {
+      std::shared_ptr<item_t> src;  // 來源（目錄時是子項的 parent）
+      dir_ptr sparent;  // 來源的上層（頂層以外才有；子項要 probe 時用）
+      name_t sname;
+      dir_ptr dparent;
+      name_t dname;
+      fs::path rel;
+      dir_ptr dself;  // 建好的目的目錄
+      bool expanded = false;
+      bool top = false;
+      std::size_t depth = 0;  // 頂層 0（理由同 erase_tree）
+    };
+
+    std::vector<frame_t> stack;
+    {
+      frame_t f;
+      f.src = std::make_shared<item_t>(std::move(top));
+      f.dparent = dparent;
+      f.dname = dparts.back();
+      f.top = true;
+      stack.push_back(std::move(f));
+    }
+    while (!stack.empty()) {
+      if (is_cancelled(env)) {
+        return "cancelled";
+      }
+      const std::size_t idx = stack.size() - 1;
+      if (stack[idx].expanded) {
+        stack.pop_back();
+        continue;
+      }
+      stack[idx].expanded = true;
+      if (!stack[idx].src) {
+        auto it = std::make_shared<item_t>();
+        if (auto err = probe(*stack[idx].sparent, stack[idx].sname, mode_e::read, it.get(), changed, env); !err.empty()) {
+          return err;
+        }
+        if (it->kind == kind_e::missing) {
+          return "not found";
+        }
+        stack[idx].src = std::move(it);
+      }
+      auto &s = *stack[idx].src;
+      if (s.kind == kind_e::link) {
+        stack.pop_back();  // 複製略過連結本身
+        continue;
+      }
+      if (s.kind == kind_e::other) {
+        return "failed: unsupported file type";
+      }
+      if (s.kind == kind_e::dir) {
+#ifndef _WIN32
+        if (s.dev != walk_dev) {
+          stack.pop_back();  // 掛載點略過：不建立目的、也不複製裡面
+          continue;
+        }
+#endif
+        if (stack[idx].depth >= k_max_depth) {
+          return "failed: folder too deep";
+        }
+        auto dself = std::make_shared<handle_t>();
+        if (auto err = make_dir(*stack[idx].dparent, stack[idx].dname, dself.get(), changed, env); !err.empty()) {
+          return err;
+        }
+        if (stack[idx].top) {
+          *created = true;
+        }
+        stack[idx].dself = dself;
+        stage(env, "copy:dst_created", stack[idx].rel);
+        std::vector<name_t> kids;
+        if (auto err = list(s.h, &kids, env); !err.empty()) {
+          return err;
+        }
+        stage(env, "copy:listed", stack[idx].rel);
+        // 子項的 parent＝這個來源目錄的 handle（共用，跟著 frame 活到子項處理完）
+        auto shandle = std::shared_ptr<handle_t>(stack[idx].src, &stack[idx].src->h);
+        const fs::path rel = stack[idx].rel;
+        for (auto &k : kids) {
+          frame_t f;
+          f.sparent = shandle;
+          f.sname = k;
+          f.dparent = dself;
+          f.dname = k;
+          f.rel = rel / fs::path(k);
+          f.depth = stack[idx].depth + 1;
+          stack.push_back(std::move(f));
+        }
+        continue;
+      }
+      // 一般檔案
+      handle_t out;
+      if (auto err = make_file(*stack[idx].dparent, stack[idx].dname, &out, changed, env); !err.empty()) {
+        return err;
+      }
+      if (stack[idx].top) {
+        *created = true;
+      }
+      if (auto err = copy_bytes(s, out, env); !err.empty()) {
+        return err;
+      }
+      stack.pop_back();
+    }
+    return {};
+  }
+
+}  // namespace media_share::at

@@ -20,6 +20,7 @@
 
 #include "config.h"
 #include "logging.h"
+#include "media_share_at.h"
 
 #ifdef _WIN32
   #include <windows.h>
@@ -937,156 +938,36 @@ namespace media_share {
     return {};
   }
 
-  // §REVIEW-1213 H6：遞迴刪除／複製原本每一層都拿完整路徑重新開檔，只在展開目錄時檢查「現在還不是連結」。
-  // 檢查之後、真的刪或複製子項之前，對分享資料夾有寫入權的本機使用者可以把子資料夾換成 junction／符號連結，
-  // 服務（SYSTEM）就沿著它刪掉或讀出分享根以外的檔案、或把複製的檔案寫到任意位置。
-  // Windows：展開目錄時開一個目錄 handle，用同一個 handle 驗證不是 reparse point，並在處理完這個目錄的所有子項之前一直拿著。
-  // handle 不給 FILE_SHARE_DELETE／FILE_SHARE_WRITE：別人不能把這個目錄改名移走、再放一個同名 junction（2026-12-13 實測擋得住）。
-  // 擋不住的（實測）：只要 FILE_WRITE_ATTRIBUTES 就能開同一個目錄送 FSCTL_SET_REPARSE_POINT，把「空的」目錄原地變成 junction，
-  // share mode 管不到這個權限。刪除時影響不大（目錄清空後 RemoveDirectoryW 只刪 junction 本身），但複製時剛建好的空目的目錄
-  // 可以被這樣換掉。所以這裡只是縮小時間窗；完整修法是子項一律用持有的目錄 handle 做相對開檔（NtCreateFile 的 RootDirectory）。
-  // POSIX 這一側還是路徑檢查（要改成 openat／unlinkat 逐層），見審查報告。
+  // §REVIEW-1213 H6：遞迴刪除／複製改成以持有的目錄 handle 相對開檔（實作與理由在 media_share_at.h）。
+  // 批次 A 的 dir_hold_t 只是釘住目錄、子項仍用路徑開，擋不住「空目錄原地變成 junction」；這裡整個換掉。
+  // base＝分享根（設定裡的資料夾），從它逐層不跟隨連結開到要操作的項目，中間元件被換成連結也穿不出去。
+  at::env_t job_env(std::uint64_t id, bool honor_cancel, bool count_progress) {
+    at::env_t env;
 #ifdef _WIN32
-  struct dir_hold_t {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    dir_hold_t() = default;
-    dir_hold_t(const dir_hold_t &) = delete;
-    dir_hold_t &operator=(const dir_hold_t &) = delete;
-    ~dir_hold_t() {
-      if (h != INVALID_HANDLE_VALUE) {
-        CloseHandle(h);
-      }
-    }
-  };
-
-  std::shared_ptr<dir_hold_t> hold_dir(const fs::path &p, const char *changed_msg, std::string *err) {
-    auto hold = std::make_shared<dir_hold_t>();
-    hold->h = CreateFileW(p.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (hold->h == INVALID_HANDLE_VALUE) {
-      const DWORD e = GetLastError();
-      *err = e == ERROR_SHARING_VIOLATION ? std::string("failed: folder is in use") : win_failed(e);
-      return nullptr;
-    }
-    FILE_ATTRIBUTE_TAG_INFO tag {};
-    if (!GetFileInformationByHandleEx(hold->h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
-        (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-      *err = changed_msg;
-      return nullptr;
-    }
-    return hold;
-  }
+    env.sys_error = [](unsigned long code) {
+      return win_failed(static_cast<DWORD>(code));
+    };
+#else
+    env.sys_error = [](unsigned long code) {
+      return failed_errno(static_cast<int>(code));
+    };
 #endif
+    if (honor_cancel) {
+      env.cancelled = [id] {
+        return job_cancelled(id);
+      };
+    }
+    if (count_progress) {
+      env.add_done = [id](std::uint64_t n) {
+        job_add_done(id, n);
+      };
+    }
+    return env;
+  }
 
   // honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
-  std::string erase_tree(const fs::path &root, std::uint64_t id, bool honor_cancel, bool count_progress) {
-    struct frame_t {
-      fs::path path;
-      bool expanded;
-#ifdef _WIN32
-      std::shared_ptr<dir_hold_t> hold;  // §REVIEW-1213 H6：處理完子項之前釘住這個目錄
-#endif
-    };
-#ifndef _WIN32
-    walk_dev_t walk;
-    if (const auto derr = load_walk_dev(root, &walk); !derr.empty()) {
-      return derr;
-    }
-#endif
-    std::vector<frame_t> stack;
-    stack.push_back(frame_t {root, false});
-    while (!stack.empty()) {
-      if (honor_cancel && job_cancelled(id)) {
-        return "cancelled";
-      }
-      if (!stack.back().expanded) {
-        stack.back().expanded = true;
-        const fs::path path = stack.back().path;
-        const auto k = classify(path);
-        if (k.type == kind_e::error) {
-          return k.error.empty() ? "failed: unknown error" : k.error;
-        }
-        if (k.type == kind_e::missing) {
-          if (count_progress) {
-            job_add_done(id, 1);
-          }
-          stack.pop_back();
-          continue;
-        }
-        bool descend = k.type == kind_e::dir;
-#ifndef _WIN32
-        if (descend) {
-          std::string merr;
-          const int mk = mount_kind(path, walk, &merr);
-          if (mk < 0) {
-            return merr;
-          }
-          if (mk > 0) {
-            descend = false;  // 掛載點只刪掛載點本身，不刪裡面（多半會因為忙碌而失敗）
-          }
-        }
-#endif
-        if (descend) {
-          if (is_reparse_path(path)) {
-            return "failed: path changed during delete";
-          }
-#ifdef _WIN32
-          {
-            std::string herr;
-            auto hold = hold_dir(path, "failed: path changed during delete", &herr);
-            if (!hold) {
-              return herr;
-            }
-            stack.back().hold = std::move(hold);
-          }
-#endif
-          std::vector<fs::path> kids;
-          const auto err = list_children(path, &kids);
-          if (!err.empty()) {
-            return err;
-          }
-          if (is_reparse_path(path)) {
-            return "failed: path changed during delete";
-          }
-#ifndef _WIN32
-          {
-            std::string merr;
-            const int mk = mount_kind(path, walk, &merr);
-            if (mk != 0) {
-              return mk < 0 ? merr : std::string("failed: path changed during delete");
-            }
-          }
-#endif
-          for (auto &c : kids) {
-            stack.push_back(frame_t {std::move(c), false});
-          }
-          continue;
-        }
-        const auto err = remove_leaf(path);
-        if (!err.empty()) {
-          return err;
-        }
-        if (count_progress) {
-          job_add_done(id, 1);
-        }
-        stack.pop_back();
-        continue;
-      }
-      const fs::path path = stack.back().path;
-#ifdef _WIN32
-      // 自己的 handle 不給 FILE_SHARE_DELETE，刪目錄前先放掉。這之後這一層若被換成 junction，RemoveDirectoryW 也只刪 junction 本身。
-      stack.back().hold.reset();
-#endif
-      const auto err = remove_leaf(path);
-      if (!err.empty()) {
-        return err;
-      }
-      if (count_progress) {
-        job_add_done(id, 1);
-      }
-      stack.pop_back();
-    }
-    return {};
+  std::string erase_tree(const fs::path &base, const fs::path &root, std::uint64_t id, bool honor_cancel, bool count_progress) {
+    return at::erase_tree(base, root, honor_cancel, job_env(id, honor_cancel, count_progress));
   }
 
   std::string make_dir_new(const fs::path &p) {
@@ -1113,278 +994,9 @@ namespace media_share {
     return {};
   }
 
-#ifdef _WIN32
-  struct handle_t {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    explicit handle_t(HANDLE x):
-        h(x) {}
-    ~handle_t() {
-      if (h != INVALID_HANDLE_VALUE) {
-        CloseHandle(h);
-      }
-    }
-    handle_t(const handle_t &) = delete;
-    handle_t &operator=(const handle_t &) = delete;
-    explicit operator bool() const {
-      return h != INVALID_HANDLE_VALUE;
-    }
-  };
-
-  bool handle_is_reparse(HANDLE h) {
-    FILE_ATTRIBUTE_TAG_INFO tag {};
-    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag))) {
-      return true;  // 查不到就當成不安全，呼叫端會放棄
-    }
-    return (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-  }
-#else
-  struct fd_t {
-    int fd = -1;
-    explicit fd_t(int x):
-        fd(x) {}
-    ~fd_t() {
-      if (fd >= 0) {
-        ::close(fd);
-      }
-    }
-    fd_t(const fd_t &) = delete;
-    fd_t &operator=(const fd_t &) = delete;
-  };
-#endif
-
-  // 開檔不跟隨連結。建立目的檔用「已存在就失敗」，避免蓋掉別人的檔。*created 在目的檔真的建出來之後才是 true。
-  std::string copy_file(const fs::path &src, const fs::path &dst, std::uint64_t id, bool *created) {
-    *created = false;
-    // 不能用 DWORD：這個變數在 Windows／Linux 兩邊都要編，DWORD 只有 Windows 有
-    constexpr std::size_t k_chunk = 4u * 1024u * 1024u;
-    std::vector<char> buf(k_chunk);
-#ifdef _WIN32
-    handle_t in(CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    if (!in) {
-      return win_failed(GetLastError());
-    }
-    if (handle_is_reparse(in.h) || GetFileType(in.h) != FILE_TYPE_DISK) {
-      return "failed: path changed during copy";
-    }
-    handle_t out(CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (!out) {
-      const DWORD e = GetLastError();
-      if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) {
-        return "exists";
-      }
-      return win_failed(e);
-    }
-    *created = true;
-    if (handle_is_reparse(out.h) || GetFileType(out.h) != FILE_TYPE_DISK) {
-      return "failed: path changed during copy";
-    }
-    for (;;) {
-      if (job_cancelled(id)) {
-        return "cancelled";
-      }
-      DWORD n = 0;
-      if (!ReadFile(in.h, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) {
-        return win_failed(GetLastError());
-      }
-      if (n == 0) {
-        break;
-      }
-      DWORD off = 0;
-      while (off < n) {
-        DWORD w = 0;
-        if (!WriteFile(out.h, buf.data() + off, n - off, &w, nullptr) || w == 0) {
-          return win_failed(GetLastError());
-        }
-        off += w;
-      }
-      job_add_done(id, n);
-    }
-    // 修改時間跟著檔案走（清單依時間排序）。以前跨磁碟區移動檔案是系統自己搬，時間本來就會留著。
-    // 設不上不算失敗：內容已經完整。
-    FILETIME written {};
-    if (GetFileTime(in.h, nullptr, nullptr, &written)) {
-      SetFileTime(out.h, nullptr, nullptr, &written);
-    }
-    return {};
-#else
-    const int raw_in = ::open(src.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (raw_in < 0) {
-      if (errno == ELOOP) {
-        return "failed: path changed during copy";
-      }
-      return failed_errno(errno);
-    }
-    fd_t in(raw_in);
-    struct stat st {};
-    if (::fstat(in.fd, &st) != 0) {
-      return failed_errno(errno);
-    }
-    if (!S_ISREG(st.st_mode)) {
-      return "failed: path changed during copy";
-    }
-    const int raw_out = ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (raw_out < 0) {
-      // 目的名稱已經在了。O_NOFOLLOW 碰到連結回的是 ELOOP，不是 EEXIST，一樣不能蓋
-      if (errno == EEXIST || errno == ELOOP) {
-        return "exists";
-      }
-      return failed_errno(errno);
-    }
-    fd_t out(raw_out);
-    *created = true;
-    for (;;) {
-      if (job_cancelled(id)) {
-        return "cancelled";
-      }
-      const ssize_t n = ::read(in.fd, buf.data(), buf.size());
-      if (n < 0) {
-        if (errno == EINTR) {
-          continue;
-        }
-        return failed_errno(errno);
-      }
-      if (n == 0) {
-        break;
-      }
-      std::size_t off = 0;
-      while (off < static_cast<std::size_t>(n)) {
-        const ssize_t w = ::write(out.fd, buf.data() + off, static_cast<std::size_t>(n) - off);
-        if (w < 0) {
-          if (errno == EINTR) {
-            continue;
-          }
-          return failed_errno(errno);
-        }
-        if (w == 0) {
-          return "failed: short write";
-        }
-        off += static_cast<std::size_t>(w);
-      }
-      job_add_done(id, static_cast<std::uint64_t>(n));
-    }
-    return {};
-#endif
-  }
-
-  std::string copy_tree(const fs::path &src_root, const fs::path &dst_root, std::uint64_t id, bool *created) {
-    *created = false;
-#ifndef _WIN32
-    walk_dev_t walk;
-    if (const auto derr = load_walk_dev(src_root, &walk); !derr.empty()) {
-      return derr;
-    }
-#endif
-    struct frame_t {
-      fs::path src;
-      fs::path dst;
-      bool expanded;
-#ifdef _WIN32
-      // §REVIEW-1213 H6：來源與目的目錄都要釘住——目的目錄被換成 junction 時，SYSTEM 會把檔案建到任意位置
-      std::shared_ptr<dir_hold_t> hold_src;
-      std::shared_ptr<dir_hold_t> hold_dst;
-#endif
-    };
-    std::vector<frame_t> stack;
-    stack.push_back(frame_t {src_root, dst_root, false});
-    bool top = true;
-    while (!stack.empty()) {
-      if (job_cancelled(id)) {
-        return "cancelled";
-      }
-      if (!stack.back().expanded) {
-        stack.back().expanded = true;
-        const bool is_top = top;
-        top = false;
-        const fs::path src = stack.back().src;
-        const fs::path dst = stack.back().dst;
-        const auto k = classify(src);
-        std::string err;
-        if (path_missing_or_error(k, &err, true)) {
-          return err;
-        }
-        if (k.type == kind_e::reparse) {
-          stack.pop_back();  // 複製略過連結本身
-          continue;
-        }
-        if (k.type == kind_e::other) {
-          return "failed: unsupported file type";
-        }
-        if (k.type == kind_e::dir) {
-#ifndef _WIN32
-          {
-            std::string merr;
-            const int mk = mount_kind(src, walk, &merr);
-            if (mk < 0) {
-              return merr;
-            }
-            if (mk > 0) {
-              stack.pop_back();  // 掛載點略過：不建立目的、也不複製裡面
-              continue;
-            }
-          }
-#endif
-          err = make_dir_new(dst);
-          if (!err.empty()) {
-            return err;
-          }
-          if (is_top) {
-            *created = true;
-          }
-          if (is_reparse_path(src)) {
-            return "failed: path changed during copy";
-          }
-#ifdef _WIN32
-          {
-            std::string herr;
-            auto hs = hold_dir(src, "failed: path changed during copy", &herr);
-            if (!hs) {
-              return herr;
-            }
-            auto hd = hold_dir(dst, "failed: path changed during copy", &herr);
-            if (!hd) {
-              return herr;
-            }
-            stack.back().hold_src = std::move(hs);
-            stack.back().hold_dst = std::move(hd);
-          }
-#endif
-          std::vector<fs::path> kids;
-          err = list_children(src, &kids);
-          if (!err.empty()) {
-            return err;
-          }
-          if (is_reparse_path(src)) {
-            return "failed: path changed during copy";
-          }
-#ifndef _WIN32
-          {
-            std::string merr;
-            const int mk = mount_kind(src, walk, &merr);
-            if (mk != 0) {
-              return mk < 0 ? merr : std::string("failed: path changed during copy");
-            }
-          }
-#endif
-          for (auto &c : kids) {
-            stack.push_back(frame_t {c, dst / c.filename(), false});
-          }
-          continue;
-        }
-        bool file_created = false;
-        err = copy_file(src, dst, id, &file_created);
-        if (is_top && file_created) {
-          *created = true;
-        }
-        if (!err.empty()) {
-          return err;
-        }
-        stack.pop_back();
-        continue;
-      }
-      stack.pop_back();
-    }
-    return {};
+  // 複製一律可取消、進度算位元組。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
+  std::string copy_tree(const fs::path &src_base, const fs::path &src_root, const fs::path &dst_base, const fs::path &dst_root, std::uint64_t id, bool *created) {
+    return at::copy_tree(src_base, src_root, dst_base, dst_root, created, job_env(id, true, true));
   }
 
   bool cross_device(const std::error_code &ec) {
@@ -1430,7 +1042,7 @@ namespace media_share {
     return {};
   }
 
-  std::string run_op(std::uint64_t id, const std::string &op, const fs::path &src, const fs::path &dst, bool src_is_link, bool *need_cleanup, fs::path *cleanup) {
+  std::string run_op(std::uint64_t id, const std::string &op, const fs::path &src_base, const fs::path &src, const fs::path &dst_base, const fs::path &dst, bool src_is_link, bool *need_cleanup, fs::path *cleanup) {
     *need_cleanup = false;
     if (op == "delete") {
       std::uint64_t n = 0;
@@ -1439,7 +1051,7 @@ namespace media_share {
         return err;
       }
       job_set_total(id, n);
-      return erase_tree(src, id, true, true);
+      return erase_tree(src_base, src, id, true, true);
     }
     std::uint64_t n = 0;
     std::uint64_t links = 0;
@@ -1484,7 +1096,7 @@ namespace media_share {
     }
     bool created = false;
     try {
-      err = copy_tree(src, dst, id, &created);
+      err = copy_tree(src_base, src, dst_base, dst, id, &created);
     } catch (...) {
       // 例外發生時目的資料夾可能已經建出來；旗標寫進呼叫端，外層才清得掉
       if (created) {
@@ -1502,7 +1114,7 @@ namespace media_share {
     }
     if (op == "move") {
       // 複製已經完成，這裡不再看取消：停在半路會同時留下目的與刪到一半的來源
-      return erase_tree(src, id, false, false);
+      return erase_tree(src_base, src, id, false, false);
     }
     return {};
   }
@@ -1530,12 +1142,12 @@ namespace media_share {
     log_op(op, root, has_dest, droot, result.empty() ? "ok" : result);
   }
 
-  void perform_job(std::uint64_t id, std::string op, int root_index, int droot, bool has_dest, fs::path src, fs::path dst, bool src_is_link) {
+  void perform_job(std::uint64_t id, std::string op, int root_index, int droot, bool has_dest, fs::path src_base, fs::path src, fs::path dst_base, fs::path dst, bool src_is_link) {
     bool need_cleanup = false;
     fs::path cleanup;
     std::string result;
     try {
-      result = run_op(id, op, src, dst, src_is_link, &need_cleanup, &cleanup);
+      result = run_op(id, op, src_base, src, dst_base, dst, src_is_link, &need_cleanup, &cleanup);
     } catch (const std::exception &ex) {
       result = failed_text(ex.what());
     } catch (...) {
@@ -1543,7 +1155,7 @@ namespace media_share {
     }
     if (need_cleanup && !result.empty()) {
       try {
-        const auto left = erase_tree(cleanup, id, false, false);
+        const auto left = erase_tree(dst_base, cleanup, id, false, false);
         if (!left.empty()) {
           BOOST_LOG(warning) << "[VIPLE-MEDIA] op="sv << op << " root="sv << root_index << " cleanup failed"sv;
         }
@@ -1832,8 +1444,8 @@ op_result_t start_background(const std::string &op, int root, const std::string 
     return logged(op, root, has_dest, droot, claim_err);
   }
   try {
-    std::thread th([id, op, root, droot, has_dest, src = located.node, dest_final, link = located.is_link]() {
-      perform_job(id, op, root, droot, has_dest, src, dest_final, link);
+    std::thread th([id, op, root, droot, has_dest, src_base = src_root.path, src = located.node, dst_base = has_dest ? dst_root.path : fs::path {}, dest_final, link = located.is_link]() {
+      perform_job(id, op, root, droot, has_dest, src_base, src, dst_base, dest_final, link);
     });
     auto &run = runner();
     std::lock_guard<std::mutex> lk(run.mu);
@@ -1981,6 +1593,13 @@ int self_test() {
                                    !cross_device(std::error_code(17, std::generic_category())));
 #endif
       check("cross-device-errc", cross_device(std::make_error_code(std::errc::cross_device_link)));
+      // §REVIEW-1213 H6：背景工作走的包裝（分享根＋目標路徑）。競爭情境在 tests/unit/test_media_share_at.cpp。
+      {
+        bool created = false;
+        check("tree-copy", copy_tree(dir, dir / "d2", dir, dir / "d3", 0, &created).empty() && created && get(dir / "d3" / "sub" / "f") == "F");
+        check("tree-erase", erase_tree(dir, dir / "d3", 0, false, false).empty() && !fs::exists(dir / "d3") && get(dir / "d2" / "sub" / "f") == "F");
+        check("tree-erase-root", !erase_tree(dir, dir, 0, false, false).empty() && fs::exists(dir / "d2"));
+      }
       fs::remove_all(dir, ec);
     }
     return failures;
