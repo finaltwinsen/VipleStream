@@ -28,4 +28,18 @@ case "$1" in
         ;;
 esac
 
+# VipleStream §HOTSPOT-BORROW: remove the polkit rule postinst copied to /etc (only on real removal,
+# not on upgrade / abort-upgrade; RPM passes 0 on erase). Only our own file (carries the marker).
+case "$1" in
+    remove|purge|0)
+        rules="/etc/polkit-1/rules.d/50-viplestream-server-hotspot.rules"
+        if [ -f "$rules" ] && grep -q "VIPLESTREAM-PKG-HOTSPOT" "$rules"; then
+            rm -f "$rules"
+            echo "  removed polkit rule: $rules"
+        fi
+        ;;
+    *)
+        ;;
+esac
+
 exit 0

@@ -385,6 +385,11 @@ namespace config {
     /// 自動以 Windows Native Wifi API 挑選可見該 SSID 且未連線的無線網卡設定 all-user profile 並連線。
     bool hotspot_autoconnect = true;
 
+    /// §HOTSPOT-BORROW（2026-12-13）：vr_hotspot_borrow_wifi（只有 Linux 用）。enabled（預設）＝沒有閒著的無線網卡時，
+    /// 借用已經連著別的網路的那張去加入頭盔熱點——前提是這一場 client 的路徑不在那張卡上、而且那條路徑活著（例如 client 走有線）。
+    /// 串流結束把那張卡接回原本的連線。disabled＝只用閒著的無線網卡（2.0.466 起的舊行為）。
+    bool hotspot_borrow_wifi = true;
+
     /// §VR-HOTSPOT-WATCHDOG（2026-10-31）：vr_hotspot_restart_max。VR 串流中，連頭盔熱點的那張網卡斷線連續
     /// 30 s 就重啟網卡（停用再啟用驅動），每場最多這麼多次、兩次間隔至少 2 min；0＝不重啟。
     /// 上限要小：USB 裝置連續軟體重置可能卡成 Port Reset Failed，只剩實體重插救得回來。

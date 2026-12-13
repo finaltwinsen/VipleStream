@@ -3085,6 +3085,12 @@ namespace nvhttp {
       vr_scope->handoff_to_session();
     }
 
+#if defined(__linux__)
+    // §HOTSPOT-BORROW（2026-12-13）：記下這一場 client 連進來的本機位址與 client 位址。借用已連線的無線網卡加入頭盔熱點之前，
+    // 用它們判斷 client 的路徑在哪張卡上（那張絕對不借）
+    platf::linux_hotspot::note_client(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                      net::addr_to_normalized_string(request->remote_endpoint().address()));
+#endif
     tree.put("root.<xmlattr>.status_code", 200);
     tree.put(
       "root.sessionUrl0",
@@ -3404,6 +3410,12 @@ namespace nvhttp {
       return;
     }
 
+#if defined(__linux__)
+    // §HOTSPOT-BORROW（2026-12-13）：記下這一場 client 連進來的本機位址與 client 位址。借用已連線的無線網卡加入頭盔熱點之前，
+    // 用它們判斷 client 的路徑在哪張卡上（那張絕對不借）
+    platf::linux_hotspot::note_client(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                      net::addr_to_normalized_string(request->remote_endpoint().address()));
+#endif
     tree.put("root.<xmlattr>.status_code", 200);
     tree.put(
       "root.sessionUrl0",

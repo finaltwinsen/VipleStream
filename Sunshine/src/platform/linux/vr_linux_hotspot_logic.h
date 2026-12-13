@@ -72,12 +72,65 @@ namespace platf::linux_hotspot {
     bool on_target = false;  ///< 這張網卡目前連著（或正在連）頭盔熱點的 SSID（不管是誰建的設定）
   };
 
+  /// §HOTSPOT-BORROW（2026-12-13）：借用「連著別的網路」的無線網卡的條件。
+  /// 使用者決定：VR 串流時不管網卡原本連著什麼都借用，前提是這一場 client 的路徑不在這張卡上、而且那條路徑活著
+  /// （例如 client 經有線 eno1 連進來，wlan0 原本連家用 Wi-Fi）。結束時把原本那筆連線接回去。
+  struct borrow_ctx_t {
+    bool allowed = false;  ///< vr_hotspot_borrow_wifi（預設開）
+    /// 這一場 client 的路徑所在的網卡：client 連進來的本機位址所屬網卡＋路由到 client 位址的出口網卡。空＝不知道（不借）
+    std::vector<std::string> client_ifaces;
+    bool client_path_alive = false;  ///< 上面每一張都 up／running、有位址
+  };
+
+  enum class borrow_e : std::uint8_t {
+    ok,
+    disabled,  ///< 設定關閉
+    client_unknown,  ///< 不知道 client 走哪張卡（沒記到 launch 的位址、或對不到網卡）
+    client_on_this,  ///< client 的路徑就在這張卡上：絕對不借
+    no_other_path,  ///< client 的那條路徑沒有活著（借走這張就可能斷線）
+  };
+
+  inline const char *borrow_name(borrow_e b) {
+    switch (b) {
+      case borrow_e::ok:
+        return "ok";
+      case borrow_e::disabled:
+        return "disabled in the settings";
+      case borrow_e::client_unknown:
+        return "the client's path is unknown";
+      case borrow_e::client_on_this:
+        return "the client streams over this interface";
+      case borrow_e::no_other_path:
+        return "the client's path is not up";
+    }
+    return "?";
+  }
+
+  /// 這張（已連著別的網路的）無線網卡可不可以借
+  inline borrow_e can_borrow(const std::string &iface, const borrow_ctx_t &c) {
+    if (!c.allowed) {
+      return borrow_e::disabled;
+    }
+    if (c.client_ifaces.empty()) {
+      return borrow_e::client_unknown;
+    }
+    if (std::find(c.client_ifaces.begin(), c.client_ifaces.end(), iface) != c.client_ifaces.end()) {
+      return borrow_e::client_on_this;
+    }
+    if (!c.client_path_alive) {
+      return borrow_e::no_other_path;
+    }
+    return borrow_e::ok;
+  }
+
   struct pick_t {
     int index = -1;  ///< 挑到的裝置；-1＝沒有
     bool already = false;  ///< 這張已經連著（或正在連）頭盔熱點，不必再加入
-    int busy = 0;  ///< 連著別的網路的無線網卡數（不動；使用者可能正用它上網）
+    bool borrowed = false;  ///< §HOTSPOT-BORROW：挑到的這張原本連著別的網路（要記下原連線、結束時接回去）
+    int busy = 0;  ///< 連著別的網路、而且不借的無線網卡數
     int unavailable = 0;  ///< 關著、rfkill、沒受管理的無線網卡數
     int band_mismatch = 0;  ///< 不支援熱點頻段的無線網卡數
+    borrow_e borrow_block = borrow_e::ok;  ///< 最後一張不借的原因（log 用）
   };
 
   /// 熱點頻段要不要 5 GHz 以上的能力。band：VIPLE_VR_HOTSPOT_BAND_*（0＝不知道，照 Windows 當成 6 GHz）
@@ -90,14 +143,17 @@ namespace platf::linux_hotspot {
    * @details 規則：
    *   1. 只看無線網卡（NM 的 DeviceType 2）。
    *   2. 已經連著（或正在連）頭盔熱點的那張直接用（already）。
-   *   3. 其他「連著或正在連別的網路」的網卡一律不動——那多半是使用者正在上網的那張（例如家用 Wi-Fi）。
-   *   4. 關著、rfkill、沒受管理（state < DISCONNECTED）的不用。
-   *   5. 熱點在 5／6 GHz 時，NM 回報的能力明確沒有 5 GHz 的不用（NM 沒有 6 GHz 的能力位元，6 GHz 只能實際連連看）。
-   *   6. 剩下閒著的（DISCONNECTED）裡，Valve 適配器優先，其次介面名稱排序（結果固定）。
+   *   3. 關著、rfkill、沒受管理（state < DISCONNECTED）的不用。
+   *   4. 熱點在 5／6 GHz 時，NM 回報的能力明確沒有 5 GHz 的不用（NM 沒有 6 GHz 的能力位元，6 GHz 只能實際連連看）。
+   *   5. 閒著的（DISCONNECTED／FAILED）優先。
+   *   6. §HOTSPOT-BORROW：沒有閒著的時候，已連上別的網路（ACTIVATED）而且 can_borrow 為 ok 的可以借；
+   *      正在連、正在斷（過渡狀態）的一律不動。ctx 預設不允許借用（舊行為）。
+   *   7. 同一級裡 Valve 適配器優先，其次介面名稱排序（結果固定）。
    */
-  inline pick_t pick_device(const std::vector<nm_device_t> &devs, std::uint8_t band) {
+  inline pick_t pick_device(const std::vector<nm_device_t> &devs, std::uint8_t band, const borrow_ctx_t &ctx = {}) {
     pick_t out;
     int best = -1;
+    bool best_borrow = false;
     for (int i = 0; i < (int) devs.size(); ++i) {
       const auto &d = devs[i];
       if (d.type != kNmDeviceTypeWifi) {
@@ -107,23 +163,41 @@ namespace platf::linux_hotspot {
       if (engaged && (d.ours || d.on_target)) {
         out.index = i;
         out.already = true;
+        out.borrowed = false;
         return out;
       }
+      bool borrow = false;
       if (engaged || d.state == kNmDevStateDeactivating) {
-        ++out.busy;
-        continue;
-      }
-      if (d.state < kNmDevStateDisconnected) {
+        if (d.state != kNmDevStateActivated) {
+          ++out.busy;  // 正在連或正在斷：不搶
+          continue;
+        }
+        const auto b = can_borrow(d.iface, ctx);
+        if (b != borrow_e::ok) {
+          out.borrow_block = b;
+          ++out.busy;
+          continue;
+        }
+        borrow = true;
+      } else if (d.state < kNmDevStateDisconnected) {
         ++out.unavailable;
         continue;
       }
-      // DISCONNECTED 或 FAILED（FAILED 很快會回到 DISCONNECTED，可以拿來用）
+      // DISCONNECTED 或 FAILED（FAILED 很快會回到 DISCONNECTED，可以拿來用），或可以借的 ACTIVATED
       if (band_needs_5ghz(band) && (d.caps & kNmWifiCapFreqValid) && !(d.caps & kNmWifiCap5GHz)) {
         ++out.band_mismatch;
         continue;
       }
       if (best < 0) {
         best = i;
+        best_borrow = borrow;
+        continue;
+      }
+      if (best_borrow != borrow) {
+        if (!borrow) {  // 閒著的勝過借來的
+          best = i;
+          best_borrow = false;
+        }
         continue;
       }
       const auto &b = devs[best];
@@ -138,7 +212,132 @@ namespace platf::linux_hotspot {
       }
     }
     out.index = best;
+    out.borrowed = best >= 0 && best_borrow;
     return out;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // §HOTSPOT-BORROW：借用紀錄與還原
+  // ---------------------------------------------------------------------------------------------
+
+  /// 借用前這張卡上的那筆連線（只記 UUID 與網卡名稱；連線名稱通常就是 SSID，不記）
+  struct borrow_rec_t {
+    std::string dev_path;
+    std::string iface;
+    std::string orig_uuid;  ///< 借用前的連線設定 UUID
+    bool dev_autoconnect_was = true;  ///< 借用前 Device.Autoconnect 的值
+    bool dev_autoconnect_set = false;  ///< 我們把 Device.Autoconnect 關掉了（結束時要改回去）
+  };
+
+  enum class restore_e : std::uint8_t {
+    none,  ///< 不動：沒有原連線，或使用者／NM 已經在這張卡上連了別的
+    already,  ///< 原連線已經接回去了
+    activate,  ///< 啟用原連線
+  };
+
+  /**
+   * @brief 結束時要不要把原連線接回去。
+   * @param active_uuid_now 這張卡現在的連線（空＝沒有）
+   * @param engaged 這張卡現在是不是正在連或已連上（PREPARE～ACTIVATED）
+   * @param activated 這張卡現在是 ACTIVATED（「已經接回」只認連好的；正在連的照樣明確啟用一次並等它連上）
+   * @param our_uuid 我們的暫時連線
+   */
+  inline restore_e restore_plan(const std::string &orig_uuid, const std::string &active_uuid_now, bool engaged, bool activated, const std::string &our_uuid) {
+    if (orig_uuid.empty()) {
+      return restore_e::none;
+    }
+    if (!active_uuid_now.empty() && active_uuid_now == orig_uuid) {
+      return activated ? restore_e::already : restore_e::activate;
+    }
+    if (engaged && !active_uuid_now.empty() && active_uuid_now != our_uuid) {
+      return restore_e::none;  // 中途有人（使用者或 NM）在這張卡上接了別的：尊重現況
+    }
+    return restore_e::activate;
+  }
+
+  /// 標記檔內容：第一行我們的暫時連線 UUID（可以是空行），第二行（借用時才有）"borrow <iface> <原連線 UUID> <autoconnect 0/1>"
+  struct marker_t {
+    std::string our_uuid;
+    bool has_borrow = false;
+    std::string iface;
+    std::string orig_uuid;
+    bool dev_autoconnect_was = true;
+  };
+
+  inline std::string marker_format(const marker_t &m) {
+    std::string s = m.our_uuid + "\n";
+    if (m.has_borrow) {
+      s += "borrow " + m.iface + " " + m.orig_uuid + " " + (m.dev_autoconnect_was ? "1" : "0") + "\n";
+    }
+    return s;
+  }
+
+  inline bool uuid_like(const std::string &u) {
+    if (u.size() != 36) {
+      return false;
+    }
+    for (std::size_t i = 0; i < u.size(); ++i) {
+      const char c = u[i];
+      if (i == 8 || i == 13 || i == 18 || i == 23) {
+        if (c != '-') {
+          return false;
+        }
+      } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  inline bool iface_like(const std::string &s) {
+    if (s.empty() || s.size() > 15) {  // IFNAMSIZ - 1
+      return false;
+    }
+    for (char c : s) {
+      if (c == ' ' || c == '/' || c == '\n' || c == '\r' || c == '\t' || c == '\0') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 讀標記檔。格式不對的部分當成沒有（不會拿來動任何連線）
+  inline marker_t marker_parse(const std::string &text) {
+    marker_t m;
+    std::size_t pos = 0;
+    int line_no = 0;
+    while (pos < text.size()) {
+      auto nl = text.find('\n', pos);
+      if (nl == std::string::npos) {
+        nl = text.size();
+      }
+      std::string line = text.substr(pos, nl - pos);
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+        line.pop_back();
+      }
+      if (line_no == 0) {
+        if (uuid_like(line)) {
+          m.our_uuid = line;
+        }
+      } else if (line.rfind("borrow ", 0) == 0) {
+        const auto a = line.find(' ', 7);
+        const auto b = a == std::string::npos ? a : line.find(' ', a + 1);
+        if (a != std::string::npos && b != std::string::npos) {
+          const auto iface = line.substr(7, a - 7);
+          const auto uuid = line.substr(a + 1, b - a - 1);
+          const auto ac = line.substr(b + 1);
+          if (iface_like(iface) && uuid_like(uuid) && (ac == "0" || ac == "1")) {
+            m.has_borrow = true;
+            m.iface = iface;
+            m.orig_uuid = uuid;
+            m.dev_autoconnect_was = ac == "1";
+          }
+        }
+      }
+      ++line_no;
+      pos = nl + 1;
+    }
+    return m;
   }
 
   /// 失敗原因是不是「已經看到熱點、走到認證或拿位址才失敗」（Windows 的 F_SEEN）

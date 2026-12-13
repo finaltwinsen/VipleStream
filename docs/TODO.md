@@ -101,7 +101,9 @@
   逾時（每 100 ms 一次、21 次，log `Timed out waiting for a good app key`），等完 key 還是 `steam.app.<id>`。拿掉 `SteamAppId` 只要 16 ms，
   但 key 變成 system.generated，使用者在頭盔上為這個 app 設的 144 Hz／motionSmoothing／解析度不套用，掉成 72 Hz。只拿掉 SteamGameId／
   SteamOverlayGameId 沒用。命令列 `stream` 不經過 `--dev-video appenv=strip`（只在 VrLauncher 開子行程時套用）。
-  方向：拿掉 SteamAppId＋FOCUSED 後再要回 144 Hz（未驗）；或把 instance 建立移到背景、跟 serverinfo／解碼器探測並行（約省 1～1.2 秒，推估）。
+  12-13 第二輪找到解法：拿掉 `SteamAppId`、改設 `STEAMVR_APPKEY=steam.app.<捷徑 ID>`（vrserver 啟動子行程時就是傳這個）→ 開場 214～304 ms、
+  144 Hz、per-app 設定照套（8 場；flatpak `--env` 驗的）。FB 更新率擴充要不回 144（runtime 只列 72）。實作中（client 載入 runtime 前設）。
+  風險：未公開變數，要記 log、開場 >1.5 秒當失效訊號。c1 收場時合成器卡在 InitCVPOpticalFlow 被看門狗重啟一次（1/8，未歸因）。
   證據 temp/frame_launch/xrinst/（strace_with_appid.txt）。
 - **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
@@ -139,6 +141,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **Linux 主機借用無線網卡加入頭盔熱點（§HOTSPOT-BORROW，使用者 12-13 決定）** — 沒有閒著的無線網卡時，借已連線的那張
+  （設定 `vr_hotspot_borrow_wifi`，預設開；client 路徑在那張卡上就不借），借用期間暫停它的 autoconnect、省電關、鎖 BSSID，
+  結束時明確接回原連線（server 被 kill 由下次啟動接回）。polkit 規則隨 .deb 裝到 /etc/polkit-1/rules.d/（只給 server 的 system unit）。
+  12-13 CachyOS（AX210）實測卡在 polkit：常駐 system unit 回 UNSUPPORTED，規則要使用者手動裝。下一個風險：AX210 的 6 GHz 全標
+  no IR、NM 掃描清單沒有 6 GHz 項目，隱藏熱點可能掃不到。驗：裝規則後頭盔對 CachyOS 開 VR，看加入秒數、兩條連線、收場接回 Wi-Fi。
 - **VR 連線上限改看實測品質（§VR-LINKCAP，使用者 12-13 決定）** — 原本只數連線條數：有線單連線被誤壓在 75 Mbps、「有線＋很差的
   Wi-Fi」反而放寬到 179。現在：兩條都好開場就不設上限（約 2.5 秒），量到變差（送達率 <90%、RTT 多 30 ms）才不算數；單連線 75→100→135→
   不設上限逐級放寬（有負載且乾淨，壓回後時間加倍）；頭盔轉接器熱點保留例外；差的那條（送達率 <80% 或 RTT 多 100 ms、另一條好，滿 10 秒）
@@ -276,7 +283,7 @@
 - **Linux 主機的多連線：實機驗證與 client 端開關** — server 端已做（§ML-LINUX，未建置）：Linux 也宣告平面多連線、非主連線同網段時綁網卡、
   設定頁「網路」分頁有「多連線：自動／關閉」與網卡清單。剩：CachyOS 常駐 server 換新版後，開發機當 client 跑平面與 VR 各一場
   （兩條連線都 confirmed、`vr_multilink_fault` 斷一條不中斷、單網卡 client 回歸）；client（Qt、頭盔、Android）的「多連線」開關；
-  （可選）Linux 主機用 NetworkManager 加入頭盔熱點（AX200 沒有 6 GHz）。注意：同網段的雙網卡 client 兩條都配到 server 的 session 位址，
+  注意：同網段的雙網卡 client 兩條都配到 server 的 session 位址，
   server 的第二張卡不會被用到——綁網卡只在 client 配到第二張卡的位址時才有作用。
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **封包 1024 的場次也送向量** — 非 Tailscale 的 VPN 與公網場次現在沒有主機協力補幀。

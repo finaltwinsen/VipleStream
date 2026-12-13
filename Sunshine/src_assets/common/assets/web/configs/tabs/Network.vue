@@ -270,6 +270,16 @@ fetch('./api/net-interfaces')
       </div>
     </div>
 
+    <!-- §HOTSPOT-BORROW：Linux 借用已連線的無線網卡加入頭盔熱點（docs/linux_hotspot.md） -->
+    <div class="mb-3" v-if="platform === 'linux'">
+      <label for="vr_hotspot_borrow_wifi" class="form-label">{{ $t('config.vr_hotspot_borrow_wifi') }}</label>
+      <select id="vr_hotspot_borrow_wifi" class="form-select" v-model="config.vr_hotspot_borrow_wifi">
+        <option value="enabled">{{ $t('config.vr_hotspot_borrow_wifi_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_hotspot_borrow_wifi_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_hotspot_borrow_wifi_desc') }}</div>
+    </div>
+
     <!-- VipleStream §F7: Smooth pacing (bitrate-shaped video send pacing) -->
     <Checkbox class="mb-3"
               id="smooth_pacing"

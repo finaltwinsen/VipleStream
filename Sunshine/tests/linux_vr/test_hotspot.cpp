@@ -94,6 +94,160 @@ TEST(Hotspot, PickSkipsUnavailableAndBandMismatch) {
   EXPECT_EQ(pick_device(devs, 6).index, 2);
 }
 
+namespace {
+  // §HOTSPOT-BORROW：client 經有線 eno1 連進來、那條路活著
+  borrow_ctx_t wired_client(bool allowed = true) {
+    borrow_ctx_t c;
+    c.allowed = allowed;
+    c.client_ifaces = {"eno1"};
+    c.client_path_alive = true;
+    return c;
+  }
+}  // namespace
+
+TEST(HotspotBorrow, IdleInterfaceStillWinsOverBorrowing) {
+  // 閒著的卡照舊優先：有閒著的就不借連著家用 Wi-Fi 的那張（即使那張是 Valve 適配器）
+  std::vector<nm_device_t> devs {
+    ethernet("eno1"),
+    wifi("wlan0", kNmDevStateActivated, kValveVid, kValvePid),
+    wifi("wlan1", kNmDevStateDisconnected),
+  };
+  const auto p = pick_device(devs, 6, wired_client());
+  EXPECT_EQ(p.index, 2);
+  EXPECT_FALSE(p.borrowed);
+  EXPECT_FALSE(p.already);
+}
+
+TEST(HotspotBorrow, BorrowsTheConnectedCardWhenAnotherPathCarriesTheClient) {
+  // 只有一張已連線的無線網卡＋client 走有線：借用
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};
+  const auto p = pick_device(devs, 6, wired_client());
+  EXPECT_EQ(p.index, 1);
+  EXPECT_TRUE(p.borrowed);
+  EXPECT_EQ(p.busy, 0);
+}
+
+TEST(HotspotBorrow, NeverBorrowsTheCardTheClientStreamsOver) {
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};
+  // client 連的是 wlan0 的位址（或路由出口在 wlan0）
+  borrow_ctx_t c;
+  c.allowed = true;
+  c.client_ifaces = {"wlan0"};
+  c.client_path_alive = true;
+  auto p = pick_device(devs, 6, c);
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.busy, 1);
+  EXPECT_EQ(p.borrow_block, borrow_e::client_on_this);
+  // 本機位址在 eno1、出口卻在 wlan0：一樣不借
+  c.client_ifaces = {"eno1", "wlan0"};
+  p = pick_device(devs, 6, c);
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.borrow_block, borrow_e::client_on_this);
+}
+
+TEST(HotspotBorrow, NeedsAKnownAndLivePath) {
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};
+  borrow_ctx_t c;
+  c.allowed = true;  // 不知道 client 走哪張卡
+  auto p = pick_device(devs, 6, c);
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.borrow_block, borrow_e::client_unknown);
+  c = wired_client();
+  c.client_path_alive = false;  // 有線那條沒在跑
+  p = pick_device(devs, 6, c);
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.borrow_block, borrow_e::no_other_path);
+}
+
+TEST(HotspotBorrow, DisabledSettingKeepsTheOldBehaviour) {
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};
+  const auto p = pick_device(devs, 6, wired_client(false));
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.busy, 1);
+  EXPECT_EQ(p.borrow_block, borrow_e::disabled);
+  EXPECT_EQ(can_borrow("wlan0", wired_client(false)), borrow_e::disabled);
+  EXPECT_EQ(can_borrow("wlan0", wired_client()), borrow_e::ok);
+}
+
+TEST(HotspotBorrow, TransitionalStatesAndBandAreRespected) {
+  // 正在連、正在斷的不搶；只有 2.4 GHz 的卡就算可以借也不挑
+  std::vector<nm_device_t> devs {
+    ethernet("eno1"),
+    wifi("wlan0", kNmDevStatePrepare),
+    wifi("wlan1", kNmDevStateDeactivating),
+    wifi("wlan2", kNmDevStateActivated, 0, 0, kNmWifiCapFreqValid | 0x200),
+  };
+  const auto p = pick_device(devs, 6, wired_client());
+  EXPECT_EQ(p.index, -1);
+  EXPECT_EQ(p.busy, 2);
+  EXPECT_EQ(p.band_mismatch, 1);
+}
+
+TEST(HotspotBorrow, OursOnTheBorrowedCardIsReused) {
+  // 借來的卡已經連著我們的暫時連線：直接沿用，不算借用（借用紀錄由上一次留著）
+  auto w = wifi("wlan0", kNmDevStateActivated);
+  w.ours = true;
+  std::vector<nm_device_t> devs {ethernet("eno1"), w};
+  const auto p = pick_device(devs, 6, wired_client());
+  EXPECT_EQ(p.index, 1);
+  EXPECT_TRUE(p.already);
+  EXPECT_FALSE(p.borrowed);
+}
+
+TEST(HotspotBorrow, RestorePlan) {
+  const std::string orig = "11111111-2222-3333-4444-555555555555";
+  const std::string ours = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const std::string other = "99999999-8888-7777-6666-555555555555";
+  // 原本閒著：不動（維持閒著）
+  EXPECT_EQ(restore_plan("", "", false, false, ours), restore_e::none);
+  // 我們已經離開、卡閒著：接回原連線
+  EXPECT_EQ(restore_plan(orig, "", false, false, ours), restore_e::activate);
+  // 我們的連線還在（正在斷）：一樣接回原連線（啟用時 NM 會把我們的換掉）
+  EXPECT_EQ(restore_plan(orig, ours, true, false, ours), restore_e::activate);
+  // NM 已經自己接回原連線、而且連好了
+  EXPECT_EQ(restore_plan(orig, orig, true, true, ours), restore_e::already);
+  // 原連線只是「正在連」：不賭 autoconnect，照樣明確啟用並等它連上
+  EXPECT_EQ(restore_plan(orig, orig, true, false, ours), restore_e::activate);
+  // 中途使用者在這張卡上接了別的：尊重現況
+  EXPECT_EQ(restore_plan(orig, other, true, true, ours), restore_e::none);
+  // 別的連線殘留但已經斷了：接回原連線
+  EXPECT_EQ(restore_plan(orig, other, false, false, ours), restore_e::activate);
+}
+
+TEST(HotspotBorrow, MarkerRoundTrip) {
+  marker_t m;
+  m.our_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  m.has_borrow = true;
+  m.iface = "wlan0";
+  m.orig_uuid = "11111111-2222-3333-4444-555555555555";
+  m.dev_autoconnect_was = true;
+  const auto r = marker_parse(marker_format(m));
+  EXPECT_EQ(r.our_uuid, m.our_uuid);
+  ASSERT_TRUE(r.has_borrow);
+  EXPECT_EQ(r.iface, "wlan0");
+  EXPECT_EQ(r.orig_uuid, m.orig_uuid);
+  EXPECT_TRUE(r.dev_autoconnect_was);
+
+  // 只有借用紀錄（我們的連線已經收掉、還沒接回原連線）
+  m.our_uuid.clear();
+  m.dev_autoconnect_was = false;
+  const auto r2 = marker_parse(marker_format(m));
+  EXPECT_TRUE(r2.our_uuid.empty());
+  ASSERT_TRUE(r2.has_borrow);
+  EXPECT_FALSE(r2.dev_autoconnect_was);
+
+  // 舊版標記檔（只有 UUID）
+  const auto r3 = marker_parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n");
+  EXPECT_EQ(r3.our_uuid, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  EXPECT_FALSE(r3.has_borrow);
+
+  // 壞掉的內容不拿來動任何連線
+  EXPECT_FALSE(marker_parse("x\nborrow wlan0 not-a-uuid 1\n").has_borrow);
+  EXPECT_FALSE(marker_parse("\nborrow wl/an0 11111111-2222-3333-4444-555555555555 1\n").has_borrow);
+  EXPECT_FALSE(marker_parse("\nborrow wlan0 11111111-2222-3333-4444-555555555555 2\n").has_borrow);
+  EXPECT_TRUE(marker_parse("").our_uuid.empty());
+}
+
 TEST(Hotspot, ParseHex16) {
   EXPECT_EQ(parse_hex16("28de\n"), 0x28DE);
   EXPECT_EQ(parse_hex16("2432"), 0x2432);

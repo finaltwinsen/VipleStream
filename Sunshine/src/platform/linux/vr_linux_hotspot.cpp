@@ -3,8 +3,11 @@
  * @brief §HOTSPOT-LINUX（2026-12-07）：Linux 主機在 VR／平面場次自動讓無線網卡加入頭盔熱點（多連線的第二條專線）。
  *
  * 做法：NetworkManager 的 D-Bus（GIO；server 本來就連結 gio-2.0，不起 nmcli 子行程）。
- *   - 挑網卡：只用「閒著」（DISCONNECTED）的無線網卡，Valve 適配器（USB 28DE:2432）優先；連著別的網路的網卡一律不動
- *     （那多半是使用者上網用的那張）。規則在 vr_linux_hotspot_logic.h 的 pick_device。
+ *   - 挑網卡：「閒著」（DISCONNECTED）的無線網卡優先，Valve 適配器（USB 28DE:2432）優先。規則在 vr_linux_hotspot_logic.h 的 pick_device。
+ *   - §HOTSPOT-BORROW（2026-12-13，使用者決定）：沒有閒著的時候借用連著別的網路的那張（vr_hotspot_borrow_wifi，預設開），
+ *     前提是這一場 client 的路徑不在那張卡上、而且活著（nvhttp 的 /launch、/resume 記下位址，borrow_ctx 對回網卡）。
+ *     借用前記下原連線 UUID 與 Device.Autoconnect（標記檔也寫一份），借用期間暫停那張卡的 autoconnect；結束時明確啟用原連線，
+ *     被 kill／當掉則由下一次啟動的 startup_recover 接回。
  *   - 暫時連線設定：AddAndActivateConnection2，persist=volatile（只在記憶體、斷線就自動刪）、
  *     bind-activation=dbus-client（server 的 D-Bus 連線一斷——包括被 kill、當掉——NetworkManager 就把它斷開並刪掉）。
  *     不自動連線、不設預設路由、不收 DNS。connection.permissions 只給 server 這個使用者。
@@ -35,10 +38,14 @@
 
 // platform includes
 #include <arpa/inet.h>
+#include <cstdio>
+#include <cstring>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netinet/in.h>
 #include <pwd.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 // lib includes
@@ -302,6 +309,212 @@ namespace platf {
       return found;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // §HOTSPOT-BORROW：client 的路徑在哪張卡上
+    // ---------------------------------------------------------------------------------------------
+
+    struct client_note_t {
+      std::mutex m;
+      std::string local_addr;  ///< client 連進來的本機位址（/launch、/resume 的 local_endpoint）
+      std::string peer_addr;  ///< client 的位址
+    };
+
+    client_note_t &client_note() {
+      static client_note_t *const n = new client_note_t;
+      return *n;
+    }
+
+    /// 把數字位址轉成 sockaddr；失敗回 false
+    bool to_sockaddr(const std::string &addr, sockaddr_storage &ss, socklen_t &len) {
+      std::memset(&ss, 0, sizeof(ss));
+      auto *v4 = reinterpret_cast<sockaddr_in *>(&ss);
+      if (inet_pton(AF_INET, addr.c_str(), &v4->sin_addr) == 1) {
+        v4->sin_family = AF_INET;
+        len = sizeof(sockaddr_in);
+        return true;
+      }
+      std::string a = addr;
+      std::string scope;
+      if (const auto pct = a.find('%'); pct != std::string::npos) {
+        scope = a.substr(pct + 1);
+        a.resize(pct);
+      }
+      auto *v6 = reinterpret_cast<sockaddr_in6 *>(&ss);
+      if (inet_pton(AF_INET6, a.c_str(), &v6->sin6_addr) == 1) {
+        v6->sin6_family = AF_INET6;
+        if (!scope.empty()) {
+          v6->sin6_scope_id = if_nametoindex(scope.c_str());
+        }
+        len = sizeof(sockaddr_in6);
+        return true;
+      }
+      return false;
+    }
+
+    bool same_addr(const sockaddr *a, const sockaddr_storage &b) {
+      if (!a || a->sa_family != b.ss_family) {
+        return false;
+      }
+      if (a->sa_family == AF_INET) {
+        return reinterpret_cast<const sockaddr_in *>(a)->sin_addr.s_addr == reinterpret_cast<const sockaddr_in *>(&b)->sin_addr.s_addr;
+      }
+      if (a->sa_family == AF_INET6) {
+        return std::memcmp(&reinterpret_cast<const sockaddr_in6 *>(a)->sin6_addr, &reinterpret_cast<const sockaddr_in6 *>(&b)->sin6_addr, sizeof(in6_addr)) == 0;
+      }
+      return false;
+    }
+
+    /// 這個本機位址在哪張網卡上（up／running 一併回傳）。找不到回空字串
+    std::string iface_of_local(const sockaddr_storage &addr, bool *running) {
+      ifaddrs *ifa = nullptr;
+      if (getifaddrs(&ifa) != 0) {
+        return {};
+      }
+      std::string out;
+      for (auto *p = ifa; p; p = p->ifa_next) {
+        if (p->ifa_name && same_addr(p->ifa_addr, addr)) {
+          out = p->ifa_name;
+          if (running) {
+            *running = (p->ifa_flags & IFF_UP) && (p->ifa_flags & IFF_RUNNING);
+          }
+          break;
+        }
+      }
+      freeifaddrs(ifa);
+      return out;
+    }
+
+    /// 核心選路到 client 位址時用的來源位址（UDP connect 不送封包）。失敗回 false
+    bool route_source(const sockaddr_storage &peer, socklen_t len, sockaddr_storage &src) {
+      const int fd = socket(peer.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+      if (fd < 0) {
+        return false;
+      }
+      sockaddr_storage dst = peer;
+      if (dst.ss_family == AF_INET) {
+        reinterpret_cast<sockaddr_in *>(&dst)->sin_port = htons(9);
+      } else {
+        reinterpret_cast<sockaddr_in6 *>(&dst)->sin6_port = htons(9);
+      }
+      bool ok = connect(fd, reinterpret_cast<sockaddr *>(&dst), len) == 0;
+      socklen_t sl = sizeof(src);
+      ok = ok && getsockname(fd, reinterpret_cast<sockaddr *>(&src), &sl) == 0;
+      close(fd);
+      return ok;
+    }
+
+    /// 借用條件：client 連進來的本機位址所在網卡＋路由到 client 的出口網卡，兩張都要 up／running
+    lh::borrow_ctx_t borrow_ctx() {
+      lh::borrow_ctx_t c;
+      c.allowed = config::vr.hotspot_borrow_wifi;
+      std::string local, peer;
+      {
+        auto &n = client_note();
+        std::lock_guard lk(n.m);
+        local = n.local_addr;
+        peer = n.peer_addr;
+      }
+      if (local.empty() || peer.empty()) {
+        return c;
+      }
+      sockaddr_storage la {}, pa {}, src {};
+      socklen_t ll = 0, pl = 0;
+      if (!to_sockaddr(local, la, ll) || !to_sockaddr(peer, pa, pl)) {
+        return c;
+      }
+      bool alive_local = false;
+      bool alive_route = false;
+      const auto li = iface_of_local(la, &alive_local);
+      std::string ri;
+      if (route_source(pa, pl, src)) {
+        ri = iface_of_local(src, &alive_route);
+      }
+      if (li.empty() || ri.empty()) {
+        return c;  // 對不到網卡：不借
+      }
+      c.client_ifaces.push_back(li);
+      if (ri != li) {
+        c.client_ifaces.push_back(ri);
+      }
+      c.client_path_alive = alive_local && alive_route;
+      return c;
+    }
+
+    std::string join_ifaces(const std::vector<std::string> &v) {
+      std::string s;
+      for (const auto &i : v) {
+        s += (s.empty() ? "" : "+") + i;
+      }
+      return s.empty() ? "?" : s;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // §HOTSPOT-BORROW：Device.Autoconnect（執行期的值，NetworkManager 不寫進設定檔）
+    // ---------------------------------------------------------------------------------------------
+
+    std::optional<bool> dev_autoconnect(const std::string &dev_path) {
+      GVariant *v = prop(dev_path, kIfDevice, "Autoconnect");
+      if (!v) {
+        return std::nullopt;
+      }
+      std::optional<bool> out;
+      if (g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN)) {
+        out = g_variant_get_boolean(v) != FALSE;
+      }
+      g_variant_unref(v);
+      return out;
+    }
+
+    bool set_dev_autoconnect(const std::string &dev_path, bool on, call_err_t *err = nullptr) {
+      GVariant *r = call(dev_path.c_str(), "org.freedesktop.DBus.Properties", "Set", g_variant_new("(ssv)", kIfDevice, "Autoconnect", g_variant_new_boolean(on ? TRUE : FALSE)), nullptr, err);
+      if (!r) {
+        return false;
+      }
+      g_variant_unref(r);
+      return true;
+    }
+
+    /// 網卡目前的連線 UUID（沒有回空字串）
+    std::string dev_active_uuid(const std::string &dev_path) {
+      const auto ac = prop_s(dev_path, kIfDevice, "ActiveConnection");
+      if (ac.empty() || ac == "/") {
+        return {};
+      }
+      return prop_s(ac, kIfActive, "Uuid");
+    }
+
+    std::string dev_path_of_iface(const std::string &iface) {
+      if (iface.empty()) {
+        return {};
+      }
+      GVariant *r = call(kNmPath, kNm, "GetDeviceByIpIface", g_variant_new("(s)", iface.c_str()), G_VARIANT_TYPE("(o)"));
+      if (!r) {
+        return {};
+      }
+      const gchar *p = nullptr;
+      g_variant_get(r, "(&o)", &p);
+      std::string out = p ? p : "";
+      g_variant_unref(r);
+      return out;
+    }
+
+    /// 熱點 AP 的 BSSID（6 bytes）。讀不到回空
+    std::string active_bssid(const std::string &dev_path) {
+      const auto ap = prop_s(dev_path, kIfWireless, "ActiveAccessPoint");
+      if (ap.empty() || ap == "/") {
+        return {};
+      }
+      const auto hw = prop_s(ap, kIfAp, "HwAddress");
+      std::string out;
+      unsigned v[6];
+      if (std::sscanf(hw.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+        for (unsigned x : v) {
+          out.push_back(static_cast<char>(x));
+        }
+      }
+      return out;
+    }
+
     std::string new_uuid() {
       auto s = read_line("/proc/sys/kernel/random/uuid");
       return s.size() == 36 ? s : std::string {};
@@ -311,15 +524,25 @@ namespace platf {
       return platf::appdata() / "vr_hotspot.marker";
     }
 
-    void marker_write(const std::string &uuid) {
+    /// 標記檔：我們的暫時連線 UUID＋（借用時）網卡名稱、原連線 UUID、原本的 Device.Autoconnect。不含 SSID、金鑰
+    void marker_write(const lh::marker_t &m) {
       std::error_code ec;
       const auto p = marker_path();
       const auto tmp = p.string() + ".tmp";
       {
         std::ofstream out(tmp, std::ios::trunc);
-        out << uuid << '\n';
+        out << lh::marker_format(m);
       }
       std::filesystem::rename(tmp, p, ec);
+    }
+
+    std::string read_all(const std::filesystem::path &p) {
+      std::ifstream in(p);
+      std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      if (s.size() > 4096) {
+        s.resize(4096);
+      }
+      return s;
     }
 
     void marker_remove() {
@@ -338,7 +561,7 @@ namespace platf {
     }
 
     /// 暫時連線設定（浮動參照）。金鑰會被 GVariant 複製一份，那份由 GLib 釋放（清不到）
-    GVariant *build_settings(const std::string &ssid, const std::string &key, std::uint8_t auth, const std::string &iface, const std::string &uuid) {
+    GVariant *build_settings(const std::string &ssid, const std::string &key, std::uint8_t auth, const std::string &iface, const std::string &uuid, const std::string &bssid) {
       GVariantBuilder con;
       g_variant_builder_init(&con, G_VARIANT_TYPE("a{sv}"));
       g_variant_builder_add(&con, "{sv}", "id", g_variant_new_string(lh::kConnId));
@@ -358,6 +581,12 @@ namespace platf {
       g_variant_builder_add(&wifi, "{sv}", "mode", g_variant_new_string("infrastructure"));
       g_variant_builder_add(&wifi, "{sv}", "hidden", g_variant_new_boolean(TRUE));  // 頭盔熱點是隱藏的（softapmanager --hidden）
       g_variant_builder_add(&wifi, "{sv}", "powersave", g_variant_new_uint32(2));  // 關掉省電：串流延遲優先
+      // §HOTSPOT-BORROW 調校（比照 Steam 適配器的 VR 模式）：同一個熱點上次連上時記下的 BSSID。目的是讓 NetworkManager
+      // 不替這筆連線設 wpa_supplicant 的 bgscan、不漫遊（依 NM 原始碼的行為推定，2026-12-13 還沒實機驗過）。第一次連線還不知道 BSSID，
+      // 不能先掃描（那要 wifi.scan 權限）；鎖了連不上時看門狗下一次會拿掉。頻寬（160 MHz）由 AP 決定，用戶端沒有可設的項目。
+      if (bssid.size() == 6) {
+        g_variant_builder_add(&wifi, "{sv}", "bssid", g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, bssid.data(), 6, 1));
+      }
 
       const bool sae = auth == VIPLE_VR_HOTSPOT_AUTH_WPA3_SAE;
       GVariantBuilder sec;
@@ -509,6 +738,7 @@ namespace platf {
       std::string dev_path;
       std::string iface;
       bool foreign = false;  ///< 網卡本來就連著熱點、設定不是我們建的：不斷開、不刪
+      bool used_bssid = false;  ///< 這一次的連線鎖了上次記下的 BSSID（連不上時下一次拿掉）
     };
 
     struct state_t {
@@ -517,6 +747,11 @@ namespace platf {
       lh::round_book_t book;
       lh::join_tracker_t tracker;
       std::optional<round_t> cur;
+      /// §HOTSPOT-BORROW：借來的網卡與它原本的連線。跟著「借用」這件事走、不跟著某一次 attempt 或某一輪：
+      /// 看門狗重試時那張卡已經是 DISCONNECTED（看起來像原本就閒著），換輪、跨場延續時也不可以丟掉這筆紀錄。
+      std::optional<lh::borrow_rec_t> borrow;
+      std::string learned_ssid;  ///< 下面這個 BSSID 是哪一個熱點的（只在記憶體）
+      std::string learned_bssid;  ///< 上次連上熱點時的 BSSID（6 bytes；不進 log、不寫檔）
       std::thread wd;
       bool wd_running = false;
       bool wd_stop = false;
@@ -551,12 +786,31 @@ namespace platf {
       std::uint32_t reason = 0;
       std::string uuid, conn_path, ac_path, dev_path, iface;
       lh::pick_t pick;
+      std::vector<std::string> client_ifaces;  ///< log 用
+      std::optional<lh::borrow_rec_t> borrow;  ///< 這一次新借的網卡（呼叫端存進 S().borrow）
+      bool used_bssid = false;
     };
 
-    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, const std::string &our_uuid) {
+    lh::marker_t marker_of(const std::string &our_uuid, const std::optional<lh::borrow_rec_t> &b) {
+      lh::marker_t m;
+      m.our_uuid = our_uuid;
+      if (b) {
+        m.has_borrow = true;
+        m.iface = b->iface;
+        m.orig_uuid = b->orig_uuid;
+        m.dev_autoconnect_was = b->dev_autoconnect_was;
+      }
+      return m;
+    }
+
+    /// existing：已經借著的那張（看門狗重試、跨場延續時）；bssid：要鎖的 BSSID（空＝不鎖）
+    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, const std::string &our_uuid,
+                           const std::optional<lh::borrow_rec_t> &existing, const std::string &bssid) {
       attempt_t a;
       const auto devs = list_devices(ssid, our_uuid);
-      a.pick = lh::pick_device(devs, band);
+      const auto ctx = borrow_ctx();
+      a.client_ifaces = ctx.client_ifaces;
+      a.pick = lh::pick_device(devs, band, ctx);
       if (a.pick.index < 0) {
         a.state = lh::HS_NO_ADAPTER;
         return a;
@@ -575,20 +829,52 @@ namespace platf {
         }
         return a;
       }
+      if (a.pick.borrowed && !(existing && existing->dev_path == d.path)) {
+        // §HOTSPOT-BORROW：記下這張卡原本的連線（UUID）與 Device.Autoconnect，結束時接回去
+        lh::borrow_rec_t b;
+        b.dev_path = d.path;
+        b.iface = d.iface;
+        b.orig_uuid = dev_active_uuid(d.path);
+        b.dev_autoconnect_was = dev_autoconnect(d.path).value_or(true);
+        if (!lh::uuid_like(b.orig_uuid) || !lh::iface_like(b.iface)) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << d.iface << ": could not read its current connection - not borrowing it";
+          a.state = lh::HS_NO_ADAPTER;
+          return a;
+        }
+        a.borrow = b;
+      }
+      const auto &rec = a.borrow ? a.borrow : existing;
       a.uuid = new_uuid();
       if (a.uuid.empty()) {
         a.state = lh::HS_FAILED;
         a.reason = lh::kReasonAddFailed;
         return a;
       }
-      marker_write(a.uuid);  // 先寫：建立途中被 kill 也有紀錄
-      auto res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid));
+      marker_write(marker_of(a.uuid, rec));  // 先寫：建立途中被 kill 也有紀錄（含借用前的連線）
+      a.used_bssid = bssid.size() == 6;
+      auto res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid));
       if (!res.ok) {
-        marker_remove();
+        if (existing) {
+          marker_write(marker_of({}, existing));
+        } else {
+          marker_remove();
+        }
+        a.borrow.reset();  // 沒換掉原連線：不算借用
         a.state = res.permission ? lh::HS_UNSUPPORTED : lh::HS_FAILED;
         a.reason = res.permission ? lh::kReasonPermission : lh::kReasonAddFailed;
         BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] NetworkManager refused the temporary connection on " << d.iface << ": " << res.error;
         return a;
+      }
+      if (a.borrow) {
+        // 借用期間不讓 NetworkManager 在這張卡上自己接回原連線（不然熱點連不上的空檔會跟我們搶，來回切）
+        call_err_t e;
+        if (set_dev_autoconnect(d.path, false, &e)) {
+          a.borrow->dev_autoconnect_set = true;
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << d.iface << ": could not pause autoconnect while borrowed: " << e.message;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] borrowing " << d.iface << " (it was connected to another network; the client streams over "
+                        << join_ifaces(a.client_ifaces) << ") - its original connection will be reconnected when the stream ends";
       }
       a.ok = true;
       a.conn_path = res.conn_path;
@@ -596,14 +882,171 @@ namespace platf {
       return a;
     }
 
-    void leave_round(round_t &r) {
-      if (!r.foreign) {
-        nm_leave(r.ac_path, r.conn_path);
-        if (!r.uuid.empty()) {
-          marker_remove();
+    /**
+     * @brief §HOTSPOT-BORROW：把借來的網卡接回原本的連線。
+     * @param wait 等原連線連上（最多 20 秒，看門狗執行緒用）；false＝發出啟用就回（atexit、啟動時）
+     * @return true＝已接回、正在接（wait=false）、或不必接；false＝失敗（標記檔留著，下次啟動再試）
+     */
+    bool restore_borrow(const lh::borrow_rec_t &b, const std::string &our_uuid, bool wait, bool log) {
+      auto dev = dev_path_of_iface(b.iface);
+      if (dev.empty()) {
+        dev = b.dev_path;
+      }
+      if (dev.empty()) {
+        if (log) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << " is gone - cannot reconnect its original connection";
+        }
+        return true;  // 網卡拔掉了：沒有東西可以接回
+      }
+      // Device.Autoconnect 最後才恢復：先恢復的話 NetworkManager 可能自己開始連，就變成賭 autoconnect、量不到秒數
+      struct ac_restore_t {
+        const std::string &dev;
+        const lh::borrow_rec_t &b;
+        bool log;
+        ~ac_restore_t() {
+          if (const auto cur = dev_autoconnect(dev); !cur || *cur != b.dev_autoconnect_was) {
+            call_err_t e;
+            if (!set_dev_autoconnect(dev, b.dev_autoconnect_was, &e) && log) {
+              BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": could not restore autoconnect: " << e.message;
+            }
+          }
+        }
+      } ac_restore {dev, b, log};
+      const auto st = prop_u(dev, kIfDevice, "State").value_or(0);
+      const bool engaged = st >= lh::kNmDevStatePrepare && st <= lh::kNmDevStateActivated;
+      const auto plan = lh::restore_plan(b.orig_uuid, dev_active_uuid(dev), engaged, st == lh::kNmDevStateActivated, our_uuid);
+      if (plan == lh::restore_e::none) {
+        if (log) {
+          BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << b.iface << " is already on another connection - leaving it as it is"sv;
+        }
+        return true;
+      }
+      if (plan == lh::restore_e::already) {
+        if (log) {
+          BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << b.iface << " is back on its original connection"sv;
+        }
+        return true;
+      }
+      call_err_t e;
+      std::string conn;
+      if (GVariant *r = call(kNmSettingsPath, kIfSettings, "GetConnectionByUuid", g_variant_new("(s)", b.orig_uuid.c_str()), G_VARIANT_TYPE("(o)"), &e)) {
+        const gchar *p = nullptr;
+        g_variant_get(r, "(&o)", &p);
+        conn = p ? p : "";
+        g_variant_unref(r);
+      }
+      if (conn.empty()) {
+        if (log) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": its original connection no longer exists (" << e.message << ") - left disconnected";
+        }
+        return true;  // 使用者刪掉了那筆設定：沒有東西可以接回
+      }
+      const auto t0 = lh::clock::now();
+      std::string ac;
+      if (GVariant *r = call(kNmPath, kNm, "ActivateConnection", g_variant_new("(ooo)", conn.c_str(), dev.c_str(), "/"), G_VARIANT_TYPE("(o)"), &e)) {
+        const gchar *p = nullptr;
+        g_variant_get(r, "(&o)", &p);
+        ac = p ? p : "";
+        g_variant_unref(r);
+      }
+      if (ac.empty()) {
+        if (log) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": could not reconnect its original connection: " << e.message;
+        }
+        return false;
+      }
+      if (!wait) {
+        if (log) {
+          BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": reconnecting its original connection"sv;
+        }
+        return true;
+      }
+      for (int i = 0; i < 40; ++i) {
+        std::this_thread::sleep_for(500ms);
+        const auto s = prop_u(ac, kIfActive, "State");  // 1 activating、2 activated、3 deactivating、4 deactivated
+        if (s && *s == 2) {
+          const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(lh::clock::now() - t0).count() / 1000.0;
+          if (log) {
+            BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": reconnected its original connection after " << secs << " s";
+          }
+          return true;
+        }
+        if (!s || *s >= 3) {
+          break;
         }
       }
+      if (log) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": the original connection did not come back within 20 s "
+                           << "(autoconnect is restored; NetworkManager may still bring it back)";
+      }
+      return false;
+    }
+
+    /// 借用結束：把 S().borrow 拿出來接回原連線。標記檔在接回之前只留借用紀錄、接回之後刪掉
+    void finish_borrow(const std::string &our_uuid, bool wait, bool log) {
+      std::optional<lh::borrow_rec_t> b;
+      {
+        std::lock_guard lk(S().mtx);
+        b.swap(S().borrow);
+      }
+      if (!b) {
+        return;
+      }
+      marker_write(marker_of({}, b));
+      if (restore_borrow(*b, our_uuid, wait, log)) {
+        marker_remove();
+      }
+    }
+
+    /// 這一輪失敗或作廢、沒有任何一輪在用借來的網卡時，接回原連線
+    void restore_if_unused(bool wait) {
+      bool unused;
+      {
+        std::lock_guard lk(S().mtx);
+        unused = !S().cur && S().borrow;
+      }
+      if (unused) {
+        finish_borrow({}, wait, true);
+      }
+    }
+
+    enum class restore_mode_e {
+      wait,  ///< 接回原連線、等它連上（看門狗）
+      nowait,  ///< 接回原連線、不等（atexit）
+      keep,  ///< 不接回：馬上會有下一輪用同一張卡（換熱點、同 SSID 換成新的一條）
+    };
+
+    void leave_round(round_t &r, restore_mode_e mode, bool log = true) {
+      if (!r.foreign) {
+        nm_leave(r.ac_path, r.conn_path);
+      }
       wipe(r.key);
+      if (mode == restore_mode_e::keep) {
+        // uuid 是空的＝標記檔已經是下一條的內容，不動
+        if (!r.foreign && !r.uuid.empty()) {
+          std::optional<lh::borrow_rec_t> b;
+          {
+            std::lock_guard lk(S().mtx);
+            b = S().borrow;
+          }
+          if (b) {
+            marker_write(marker_of({}, b));
+          } else {
+            marker_remove();
+          }
+        }
+        return;
+      }
+      bool has_borrow;
+      {
+        std::lock_guard lk(S().mtx);
+        has_borrow = S().borrow.has_value();
+      }
+      if (has_borrow) {
+        finish_borrow(r.uuid, mode == restore_mode_e::wait, log);
+      } else if (!r.foreign && !r.uuid.empty()) {
+        marker_remove();
+      }
     }
 
     void wd_main();
@@ -633,7 +1076,9 @@ namespace platf {
             r.swap(s.cur);
           }
           if (r) {
-            leave_round(*r);
+            leave_round(*r, restore_mode_e::nowait, false);
+          } else {
+            finish_borrow({}, false, false);
           }
         });
       });
@@ -663,13 +1108,15 @@ namespace platf {
           snap.dev_path = s.cur->dev_path;
           snap.iface = s.cur->iface;
           snap.foreign = s.cur->foreign;
+          snap.used_bssid = s.cur->used_bssid;
         }
         const auto o = observe(snap.ac_path, snap.dev_path, snap.iface);
         const auto now = lh::clock::now();
         lh::step_t st;
         std::uint8_t attempts = 0;
         std::optional<round_t> to_leave;
-        std::string ssid, key, uuid, iface;
+        std::optional<lh::borrow_rec_t> borrow;
+        std::string ssid, key, uuid, iface, bssid;
         std::uint8_t auth = 0, band = 0;
         {
           std::lock_guard lk(s.mtx);
@@ -696,6 +1143,14 @@ namespace platf {
             band = s.cur->band;
             uuid = s.cur->uuid;
             iface = s.cur->iface;
+            if (snap.used_bssid) {
+              s.learned_bssid.clear();  // 鎖了 BSSID 卻斷掉或連不上：下一次不鎖
+              s.learned_ssid.clear();
+            }
+            if (s.learned_ssid == ssid) {
+              bssid = s.learned_bssid;
+            }
+            borrow = s.borrow;
             s.tracker.note_attempt(now);
           }
         }
@@ -703,14 +1158,24 @@ namespace platf {
           const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - s.tracker.armed_at()).count() / 1000.0;
           BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << snap.iface << ": state=" << (int) st.state << " flags=0x" << std::hex << (int) st.flags << std::dec
                           << " nm_reason=" << st.reason << " attempts=" << (int) attempts << " after " << secs << " s"
-                          << (st.state == lh::HS_JOINED ? " - joined the headset hotspot" : "");
+                          << (st.state == lh::HS_JOINED ? " - joined the headset hotspot" : "")
+                          << (st.state == lh::HS_JOINED && snap.used_bssid ? " (BSSID locked)" : "");
+          if (st.state == lh::HS_JOINED) {
+            // 記下這個熱點的 BSSID：之後的重連與下一輪鎖定它（不印、不寫檔）
+            auto b = active_bssid(snap.dev_path);
+            std::lock_guard lk(s.mtx);
+            if (s.cur && s.cur->gen == snap.gen && b.size() == 6) {
+              s.learned_ssid = s.cur->ssid;
+              s.learned_bssid = std::move(b);
+            }
+          }
         }
         if (to_leave) {
           const bool foreign = to_leave->foreign;
           const auto lif = to_leave->iface;
-          leave_round(*to_leave);
           BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << lif << ": stream ended or the headset closed its hotspot - "
                           << (foreign ? "left the connection as it was (not ours)" : "left the hotspot and removed the temporary connection");
+          leave_round(*to_leave, restore_mode_e::wait);
           continue;  // 下一圈看到 cur 空了就收工
         }
         if (st.act == lh::act_e::activate) {
@@ -718,13 +1183,25 @@ namespace platf {
           if (!snap.foreign) {
             nm_leave(snap.ac_path, {});
           }
-          auto a = attempt_join(ssid, key, auth, band, uuid);
+          auto a = attempt_join(ssid, key, auth, band, uuid, borrow, bssid);
           wipe(key);
-          std::lock_guard lk(s.mtx);
-          if (!s.cur || s.cur->gen != snap.gen) {
+          bool stale = false;
+          {
+            std::lock_guard lk(s.mtx);
+            if (a.ok && a.borrow && !s.borrow) {
+              s.borrow = a.borrow;  // 先記下：就算這一輪剛好換掉，也要由 restore_if_unused 接回
+            }
+            stale = !s.cur || s.cur->gen != snap.gen;
+          }
+          if (stale) {
             if (a.ok && !a.adopted) {
               nm_leave(a.ac_path, a.conn_path);
             }
+            restore_if_unused(false);
+            continue;
+          }
+          std::lock_guard lk(s.mtx);
+          if (!s.cur || s.cur->gen != snap.gen) {
             continue;
           }
           if (a.ok) {
@@ -734,9 +1211,11 @@ namespace platf {
             s.cur->dev_path = a.dev_path;
             s.cur->iface = a.iface;
             s.cur->foreign = a.foreign;
+            s.cur->used_bssid = a.used_bssid;
           } else {
             s.cur->ac_path.clear();
             s.cur->conn_path.clear();
+            s.cur->used_bssid = false;
           }
         }
       }
@@ -749,7 +1228,8 @@ namespace platf {
       if (!std::filesystem::exists(marker_path(), ec)) {
         return;
       }
-      const auto uuid = read_line(marker_path());
+      const auto m = lh::marker_parse(read_all(marker_path()));
+      const auto &uuid = m.our_uuid;
       if (!nm_running()) {
         BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] leftover marker found but NetworkManager is not running - keeping the marker"sv;
         return;
@@ -785,9 +1265,31 @@ namespace platf {
           }
         }
       }
-      marker_remove();
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] leftover marker from the previous run: "
-                      << (removed ? "removed the temporary connection" : "the temporary connection was already gone");
+                      << (uuid.empty() ? "no temporary connection recorded" : removed ? "removed the temporary connection" : "the temporary connection was already gone");
+      if (!m.has_borrow) {
+        marker_remove();
+        return;
+      }
+      // §HOTSPOT-BORROW：上一次（被 kill、當掉）借著網卡沒還：把它接回原本的連線（使用者中途在那張卡上接了別的就不動）
+      lh::borrow_rec_t b;
+      b.iface = m.iface;
+      b.orig_uuid = m.orig_uuid;
+      b.dev_autoconnect_was = m.dev_autoconnect_was;
+      b.dev_autoconnect_set = true;
+      BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] the previous run had borrowed " << b.iface << " - giving it back to its original connection";
+      if (restore_borrow(b, uuid, false, true)) {
+        marker_remove();
+      } else {
+        marker_write(marker_of({}, std::optional<lh::borrow_rec_t> {b}));
+      }
+    }
+
+    void note_client(const std::string &local_addr, const std::string &peer_addr) {
+      auto &n = client_note();
+      std::lock_guard lk(n.m);
+      n.local_addr = local_addr;
+      n.peer_addr = peer_addr;
     }
 
     bool available() {
@@ -881,20 +1383,39 @@ namespace platf {
       }
     }
     if (old) {
-      leave_round(*old);
+      leave_round(*old, restore_mode_e::keep);  // 借來的網卡先不還：下面馬上要用它連新的熱點
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] a different hotspot arrived - left the previous one"sv;
     }
 
-    auto a = attempt_join(ssid, key, auth_type, band, prev_uuid);
+    std::optional<lh::borrow_rec_t> existing;
+    std::string bssid;
+    {
+      std::lock_guard lk(s.mtx);
+      existing = s.borrow;
+      if (s.learned_ssid == ssid) {
+        bssid = s.learned_bssid;
+      }
+    }
+    auto a = attempt_join(ssid, key, auth_type, band, prev_uuid, existing, bssid);
     if (!a.ok) {
       if (a.state == lh::HS_NO_ADAPTER) {
-        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] no free wireless interface (busy=" << a.pick.busy << " unavailable=" << a.pick.unavailable
-                           << " band_mismatch=" << a.pick.band_mismatch << ") - interfaces already connected to another network are left alone";
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] no usable wireless interface (busy=" << a.pick.busy << " unavailable=" << a.pick.unavailable
+                           << " band_mismatch=" << a.pick.band_mismatch << ")"
+                           << (a.pick.busy > 0 ? std::string(" - not borrowing a connected one: ") + lh::borrow_name(a.pick.borrow_block) +
+                                                   " (client path " + join_ifaces(a.client_ifaces) + ")" :
+                                                 std::string {});
       } else if (a.state == lh::HS_UNSUPPORTED) {
         log_permission_once();
       }
       finish(a.state, a.reason);
+      restore_if_unused(false);
       return;
+    }
+    if (a.borrow) {
+      std::lock_guard lk(s.mtx);
+      if (!s.borrow) {
+        s.borrow = a.borrow;
+      }
     }
 
     const auto now = lh::clock::now();
@@ -923,6 +1444,7 @@ namespace platf {
         r.dev_path = a.dev_path;
         r.iface = a.iface;
         r.foreign = a.foreign;
+        r.used_bssid = a.used_bssid;
         s.cur = std::move(r);
         s.tracker.arm(now);
         s.book.watch_publish(gen, lh::HS_TRYING, 0, 0, 1, now);
@@ -932,7 +1454,7 @@ namespace platf {
     if (replaced) {
       if (replaced->ac_path != a.ac_path) {
         replaced->uuid.clear();  // 標記檔已經是這一次的 UUID
-        leave_round(*replaced);
+        leave_round(*replaced, restore_mode_e::keep);
       } else {
         wipe(replaced->key);
       }
@@ -941,13 +1463,24 @@ namespace platf {
       // 建好之後才發現過期（更新的 INFO／QUERY／CLOSED 到了）：自己建的收掉
       if (!a.adopted) {
         nm_leave(a.ac_path, a.conn_path);
-        marker_remove();
+        std::optional<lh::borrow_rec_t> b;
+        {
+          std::lock_guard lk(s.mtx);
+          b = s.borrow;
+        }
+        if (b) {
+          marker_write(marker_of({}, b));
+        } else {
+          marker_remove();
+        }
       }
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] a newer hotspot request arrived while connecting - undone"sv;
+      restore_if_unused(false);
       return;
     }
     BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << (a.adopted ? "already connected on " : "joining the headset hotspot on ") << a.iface
-                    << (a.pick.already ? "" : " (temporary in-memory connection, no default route)")
+                    << (a.pick.already ? "" : " (temporary in-memory connection, no default route, power save off)")
+                    << (a.used_bssid ? " with the BSSID from the last join" : "")
                     << (a.foreign ? " - the connection is not ours, it will be left as it is" : "");
   }
 
@@ -1029,7 +1562,7 @@ namespace platf {
       state = lh::HS_UNSUPPORTED;
       reason = lh::kReasonPermission;
     } else {
-      const auto pick = lh::pick_device(list_devices({}, {}), 0);
+      const auto pick = lh::pick_device(list_devices({}, {}), 0, borrow_ctx());  // §HOTSPOT-BORROW：查詢也照借用規則回答
       state = pick.index >= 0 ? lh::HS_READY : lh::HS_NO_ADAPTER;
     }
     bool published;

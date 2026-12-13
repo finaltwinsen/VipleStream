@@ -4,6 +4,24 @@
 echo "Loading uhid kernel module for DS5 emulation."
 modprobe uhid
 
+# VipleStream §HOTSPOT-BORROW: polkit rule that lets the server's systemd *system* unit join the
+# Steam Frame headset hotspot through NetworkManager (network-control + settings.modify.own only).
+# A user unit inside the desktop session does not need it. postrm removes it on package removal.
+# (.deb puts assets under /usr/share/sunshine; the portable layout uses share/viplestream-server)
+hotspot_rules_src=
+for d in /usr/share/sunshine /usr/share/viplestream-server; do
+  [ -f "$d/polkit/50-viplestream-server-hotspot.rules" ] && { hotspot_rules_src="$d/polkit/50-viplestream-server-hotspot.rules"; break; }
+done
+hotspot_rules_dst=/etc/polkit-1/rules.d/50-viplestream-server-hotspot.rules
+if [ -n "$hotspot_rules_src" ] && [ -d /etc/polkit-1 ]; then
+  [ -d /etc/polkit-1/rules.d ] || install -d -m 0755 /etc/polkit-1/rules.d
+  if install -m 0644 "$hotspot_rules_src" "$hotspot_rules_dst"; then
+    echo "Installed polkit rule $hotspot_rules_dst (headset hotspot for the server's system unit)."
+  else
+    echo "warn: could not install $hotspot_rules_dst"
+  fi
+fi
+
 # Check if we're in an rpm-ostree environment
 if [ ! -x "$(command -v rpm-ostree)" ]; then
   echo "Not in an rpm-ostree environment, proceeding with post install steps."

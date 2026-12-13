@@ -1,0 +1,15 @@
+// VIPLESTREAM-PKG-HOTSPOT：由 VipleStream server 套件（.deb）的 postinst 安裝，移除套件時由 postrm 刪掉。
+// §HOTSPOT-LINUX／§HOTSPOT-BORROW（docs/linux_hotspot.md）：只允許 VipleStream server 的 systemd system unit
+// 加入／離開 Steam Frame 頭盔熱點用的暫時連線，只有 NetworkManager 的兩個動作：
+//   network-control（啟用／斷開連線、借用時暫停並恢復那張網卡的 autoconnect）
+//   settings.modify.own（建立只屬於自己、只在記憶體裡的連線設定）
+// subject.system_unit 只在行程屬於那個 system unit 時有值，同一位使用者在別處跑的程式不會因此得到權限。
+// 使用者的 systemd user unit 在桌面工作階段裡，NetworkManager 預設就允許，不需要這條規則。
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.settings.modify.own") &&
+        (subject.system_unit == "viplestream-server-kms.service" ||
+         subject.system_unit == "viplestream-server.service")) {
+        return polkit.Result.YES;
+    }
+});

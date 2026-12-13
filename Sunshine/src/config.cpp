@@ -1825,6 +1825,7 @@ namespace config {
     vr_opt::bool_strict_f(vars, "vr_abr_fast", vr.abr_fast);
     vr_opt::int_strict_f(vars, "vr_abr_ceiling_kbps", vr.abr_ceiling_kbps, 10000, 400000, true);
     vr_opt::bool_strict_f(vars, "vr_hotspot_autoconnect", vr.hotspot_autoconnect);
+    vr_opt::bool_strict_f(vars, "vr_hotspot_borrow_wifi", vr.hotspot_borrow_wifi);  // §HOTSPOT-BORROW
     vr_opt::int_strict_f(vars, "vr_hotspot_restart_max", vr.hotspot_restart_max, 1, 5, true);
     generic_f(vars, "vr_stale_policy", vr.stale_policy, vr_opt::stale_from_view);
     // §VR-CTRL-EXTRAP：auto（不限制）或 0～50（SteamVR 對控制器最多外插幾毫秒）

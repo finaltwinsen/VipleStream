@@ -504,6 +504,10 @@
     "vr_multilink_no_flat": "此平台的普通（2D）会话不使用多连接。",
     "vr_multilink_ifaces": "这台主机检测到的网卡：",
     "vr_multilink_ifaces_none": "无",
+    "vr_hotspot_borrow_wifi": "借用已连接的 Wi-Fi 网卡加入头显热点",
+    "vr_hotspot_borrow_wifi_enabled": "开启（推荐）",
+    "vr_hotspot_borrow_wifi_disabled": "关闭",
+    "vr_hotspot_borrow_wifi_desc": "仅 Linux 使用。Steam Frame 在 VR 会话中开启热点、而本主机没有空闲的 Wi-Fi 网卡时，借用连接着其他网络的那张网卡作为专用的第二条连接；前提是客户端通过另一条连接（例如有线）连到本主机。串流结束后网卡会重新连回原来的网络。关闭时只使用空闲的网卡。",
     "vr_shortcuts": "VR 快捷方式",
     "vr_shortcuts_desc": "即使不在 Steam 的 VR 列表中，也按 VR 游戏处理的 Steam 游戏。各项之间用分号分隔：<app id>[,auto|vr|xbox|touch] [参数]。auto（默认）沿用现有的控制器判断；vr 始终使用 VR 控制器；xbox 始终使用虚拟 Xbox 手柄；touch 将 VR 控制器以 Oculus Touch 的类型呈现给游戏（适用于没有 Steam Frame 手柄绑定的注入器，例如 UEVR）。示例：593600,vr -pixarkvr。参数仅在 VR 会话通过 Steam（steam.exe -applaunch）启动游戏时传递。该游戏正常的 2D 启动不受影响。"
   },

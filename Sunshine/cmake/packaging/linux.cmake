@@ -36,6 +36,11 @@ else()
         install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
                 DESTINATION "${UDEV_RULES_INSTALL_DIR}")
     endif()
+    # §HOTSPOT-BORROW（2026-12-13）：頭盔熱點用的 polkit 規則。套件把它放在資源目錄，由 postinst 複製到
+    # /etc/polkit-1/rules.d/（使用者決定由套件自動裝；範圍只限 server 的 system unit 與 NetworkManager 的兩個動作），
+    # postrm 在移除套件時刪掉。不直接裝進 /etc：dpkg 會把它當成 conffile，remove 時不會刪。
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/50-viplestream-server-hotspot.rules"
+            DESTINATION "${SUNSHINE_ASSETS_DIR}/polkit")
     if(SYSTEMD_FOUND)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/app-${PROJECT_FQDN}.service"
                 DESTINATION "${SYSTEMD_USER_UNIT_INSTALL_DIR}")
