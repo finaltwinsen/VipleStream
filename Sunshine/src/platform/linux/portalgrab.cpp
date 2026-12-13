@@ -5,6 +5,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <fcntl.h>
 #include <format>
@@ -220,6 +221,14 @@ namespace portal {
     std::optional<uint64_t> mem_pts;
     std::optional<uint32_t> mem_flags;
     std::optional<bool> mem_damage;
+    // §SRV-CAP-PORTAL（2026-12-13）：PipeWire 執行緒這一側的計數（capture() 每 10 秒取走歸零，印 [VIPLE-PORTAL-CAP]）。
+    // 用來分開「合成器送來的新畫面就這麼多」與「送來了但擷取端沒拿到」：
+    // pw_buffers＝dequeue 到的張數、pw_drained＝同一次 on_process 裡被更新的一張取代而直接還回去的、
+    // pw_unconsumed＝上一張還沒被 capture 拿走就被新的一張蓋掉的（這兩種都是擷取端沒看到的畫面）。
+    std::atomic<std::uint32_t> st_process {0};
+    std::atomic<std::uint32_t> st_buffers {0};
+    std::atomic<std::uint32_t> st_drained {0};
+    std::atomic<std::uint32_t> st_unconsumed {0};
 
     stream_data_t():
         front_buffer(&buffer_a),
@@ -910,6 +919,11 @@ namespace portal {
       stream_data.frame_ready = ready;
     }
 
+    /// §SRV-CAP-PORTAL：取走 PipeWire 執行緒的計數並歸零（process, buffers, drained, unconsumed）
+    std::array<std::uint32_t, 4> take_pw_stats() {
+      return {stream_data.st_process.exchange(0, std::memory_order_relaxed), stream_data.st_buffers.exchange(0, std::memory_order_relaxed), stream_data.st_drained.exchange(0, std::memory_order_relaxed), stream_data.st_unconsumed.exchange(0, std::memory_order_relaxed)};
+    }
+
     /// §LINUX-VDISP：KWin 虛擬螢幕的串流不送 maxFramerate（KWin 給的是虛擬螢幕的更新率範圍，和 0/1 的範圍交集是空的，
     /// 第一次協商一定失敗）；更新率由虛擬螢幕的模式決定
     bool omit_max_framerate = false;
@@ -1256,10 +1270,14 @@ namespace portal {
       const auto d = static_cast<struct stream_data_t *>(user_data);
       struct pw_buffer *b = nullptr;
 
+      d->st_process.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
+
       // 1. Drain the queue: Always grab the most recent buffer
       while (struct pw_buffer *aux = pw_stream_dequeue_buffer(d->stream)) {
+        d->st_buffers.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
         if (b) {
           pw_stream_queue_buffer(d->stream, b);  // Return the older, unused buffer
+          d->st_drained.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL
         }
         b = aux;
       }
@@ -1276,6 +1294,9 @@ namespace portal {
         }
         d->current_buffer = b;
         d->mem_frame = false;  // §REVIEW-1103
+        if (d->frame_ready) {
+          d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
+        }
         d->frame_ready = true;
       }
       // 3. Optimized Path: Software/MemPtr
@@ -1294,6 +1315,9 @@ namespace portal {
           std::swap(d->front_buffer, d->back_buffer);
 
           d->local_stride = b->buffer->datas[0].chunk->stride;
+          if (d->frame_ready) {
+            d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
+          }
           d->frame_ready = true;
           // §REVIEW-1103：這個 buffer 下面就還給 PipeWire 了，不可再留指標；需要的欄位先存起來
           d->current_buffer = nullptr;
@@ -1593,6 +1617,7 @@ namespace portal {
 
         // No valid frame yet, or it was a duplicate
         retries++;
+        ++st_redundant;  // §SRV-CAP-PORTAL
       }
       return platf::capture_e::timeout;
     }
@@ -1625,6 +1650,7 @@ namespace portal {
 
       pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
       sleep_overshoot_logger.reset();
+      reset_portal_stats();  // §SRV-CAP-PORTAL
       capture_running.store(true);
 
       while (true) {
@@ -1657,8 +1683,18 @@ namespace portal {
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
+        log_portal_stats();  // §SRV-CAP-PORTAL
+
         std::shared_ptr<platf::img_t> img_out;
-        switch (const auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor)) {
+        const auto snap_t0 = std::chrono::steady_clock::now();
+        const auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        st_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - snap_t0).count();
+        if (status == platf::capture_e::ok) {
+          ++st_captured;
+        } else if (status == platf::capture_e::timeout) {
+          ++st_timeouts;
+        }
+        switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
           case platf::capture_e::interrupted:
@@ -1809,6 +1845,36 @@ namespace portal {
       return platf::capture_e::ok;
     }
 #endif
+
+    /// §SRV-CAP-PORTAL：開始擷取時歸零（PipeWire 那側的計數一併清掉）
+    void reset_portal_stats() {
+      pipewire.take_pw_stats();
+      st_captured = st_redundant = st_timeouts = 0;
+      st_wait_ms = 0;
+      st_at = std::chrono::steady_clock::now();
+    }
+
+    /// §SRV-CAP-PORTAL（2026-12-13）：每 10 秒一行，和 video.cpp 的 [VIPLE-CAP] 對得起來。
+    /// pwBuffers 是合成器實際送來的張數；captured 是交給編碼器的新畫面（＝[VIPLE-CAP] 的 copied）。
+    /// pwBuffers≈captured 而低於目標＝新畫面就這麼多（內容或合成器的節拍）；pwBuffers 高、captured 低＝擷取端漏接。
+    void log_portal_stats() {
+      const auto now = std::chrono::steady_clock::now();
+      const auto win = now - st_at;
+      if (win < 10s) {
+        return;
+      }
+      const double secs = std::chrono::duration<double>(win).count();
+      const auto pw = pipewire.take_pw_stats();
+      const std::uint32_t polls = st_captured + st_timeouts;
+      BOOST_LOG(info) << "[VIPLE-PORTAL-CAP] "sv << std::format("{:.1f}", secs) << "s: pwProcess="sv << pw[0] << " pwBuffers="sv << pw[1]
+                      << " pwDrained="sv << pw[2] << " pwUnconsumed="sv << pw[3] << " captured="sv << st_captured << " redundant="sv << st_redundant
+                      << " timeouts="sv << st_timeouts << " waitMsAvg="sv << std::format("{:.2f}", polls ? st_wait_ms / polls : 0.0)
+                      << " pwFps="sv << std::format("{:.1f}", pw[1] / secs) << " capFps="sv << std::format("{:.1f}", st_captured / secs)
+                      << " target="sv << framerate;
+      st_captured = st_redundant = st_timeouts = 0;
+      st_wait_ms = 0;
+      st_at = now;
+    }
 
     bool is_buffer_redundant(const egl::img_descriptor_t *img) {
       // Check for corrupted frame
@@ -1983,6 +2049,12 @@ namespace portal {
     std::shared_ptr<kwin_vdisplay::pending_t> vpending;  ///< §LINUX-VDISP-ASYNC：背景建立中（解構時 cancel）
 #endif
     std::chrono::nanoseconds delay;
+    // §SRV-CAP-PORTAL：擷取執行緒這一側的計數（只有 capture() 的執行緒讀寫）
+    std::uint32_t st_captured = 0;
+    std::uint32_t st_redundant = 0;
+    std::uint32_t st_timeouts = 0;
+    double st_wait_ms = 0;
+    std::chrono::steady_clock::time_point st_at {};
     std::optional<std::uint64_t> last_pts {};
     std::optional<std::uint64_t> last_seq {};
     std::uint64_t sequence {};

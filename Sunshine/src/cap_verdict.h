@@ -14,7 +14,11 @@
  *
  *          判定順序（送出跟得上就不算主機的問題，再看是不是編碼執行緒本身滿了）：
  *          1. 送出 ≥ 目標 90％：新畫面也夠 → ok；新畫面不夠、靠重複幀補滿 → ok_dup（client 照樣收滿，不會低收）
- *          2. 單張 convert＋encode p95 ≥ 幀間隔 90％ → encode_slow（主機編碼跟不上）
+ *          2. 單張 convert＋encode p95 ≥ 幀間隔 90％，而且編碼執行緒在這個視窗裡真的忙滿（張數×p95 ≥ 視窗 50％）
+ *             → encode_slow（主機編碼跟不上）
+ *             §SRV-CAP-PORTAL（2026-12-13）：後一個條件是 CachyOS 實測補上的。事件驅動的擷取在畫面靜止後恢復時，
+ *             頭幾張的 convert 要 12–15 ms（重新匯入緩衝區），一個視窗只有十幾張時 p95 就是那幾張，
+ *             整場第一個視窗與每次「靜止→有動畫」都被判成 encode_slow（主機的錯），其實編碼執行緒 10 秒只忙了 0.4 秒。
  *          3. （以下都是送出不足）非事件驅動、又沒有重複幀 → host_stall（編碼迴圈被別的東西卡住：擷取執行緒、IDR 等待等）
  *          4. 其餘 → content_slow（新畫面不足：遊戲或桌面本身更新慢，或合成器沒交出新畫面；編碼有餘裕）
  */
@@ -57,6 +61,7 @@ namespace cap_verdict {
 
   constexpr double keep_up_ratio = 0.9;  ///< 「跟得上」的門檻：目標幀率的 90％
   constexpr double min_window_s = 2.0;  ///< 視窗短於這個不判定
+  constexpr double busy_saturated_ratio = 0.5;  ///< §SRV-CAP-PORTAL：張數×單張 p95 至少占視窗這麼多，才算編碼執行緒忙滿
 
   constexpr verdict_e classify(const input_t &in) {
     if (in.target_fps <= 0 || in.window_s < min_window_s) {
@@ -69,7 +74,9 @@ namespace cap_verdict {
     if (sent_ok) {
       return new_ok ? verdict_e::ok : verdict_e::ok_dup;
     }
-    if (in.busy_p95_ms >= keep_up_ratio * period_ms) {
+    // §SRV-CAP-PORTAL：張數很少時 p95 只反映零星幾張慢的（靜止後第一張），編碼執行緒其實大多閒著，不能算主機編碼慢
+    const bool busy_saturated = static_cast<double>(in.encoded) * in.busy_p95_ms >= busy_saturated_ratio * in.window_s * 1000.0;
+    if (in.busy_p95_ms >= keep_up_ratio * period_ms && busy_saturated) {
       return verdict_e::encode_slow;
     }
     if (!in.event_driven && in.dup == 0) {

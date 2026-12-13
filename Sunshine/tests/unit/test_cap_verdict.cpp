@@ -46,6 +46,27 @@ TEST(CapVerdict, SlowEncodeIsEncodeSlow) {
   EXPECT_EQ(classify(win(60, 430, 0, 430, 14.9, true)), verdict_e::content_slow);
 }
 
+// §SRV-CAP-PORTAL（CachyOS 實測，KWin 虛擬螢幕＋PipeWire、事件驅動）：場次第一個視窗與「靜止→有動畫」的視窗，
+// 只有十幾張新畫面，其中幾張 convert 12–15 ms，p95 就超過幀間隔 90％；編碼執行緒 10 秒只忙約 0.4 秒，不是編碼慢
+TEST(CapVerdict, SparseSlowFramesAreNotEncodeSlow) {
+  // copied=17 dup=8 convert p95=12.48 encode p95=3.08 fps=2.6
+  EXPECT_EQ(classify(win(60, 17, 8, 25, 15.56, true)), verdict_e::content_slow);
+  // copied=14 dup=9 convert p95=14.19 encode p95=2.03 fps=2.0（靜止 30 秒後恢復動畫）
+  EXPECT_EQ(classify(win(60, 14, 9, 23, 16.22, true)), verdict_e::content_slow);
+  // 非事件驅動也一樣：張數少、有重複幀＝新畫面不足
+  EXPECT_EQ(classify(win(60, 20, 30, 50, 16.0, false)), verdict_e::content_slow);
+  // 忙滿的門檻：60 fps、10 秒視窗要 張數×p95 ≥ 5000 ms
+  EXPECT_EQ(classify(win(60, 313, 0, 313, 16.0, true)), verdict_e::encode_slow);
+  EXPECT_EQ(classify(win(60, 312, 0, 312, 16.0, true)), verdict_e::content_slow);
+}
+
+// §SRV-CAP-PORTAL：畫面靜止時事件驅動的擷取一張新畫面都沒有，server 每秒重送一張（最低 1 fps）。
+// 實測 copied=0 dup=10 fps=1.0：新畫面不足、不是主機的錯（content_slow），也不是 host_stall
+TEST(CapVerdict, EventDrivenStaticScreenIsContentSlow) {
+  EXPECT_EQ(classify(win(60, 0, 10, 10, 1.9, true)), verdict_e::content_slow);
+  EXPECT_EQ(classify(win(30, 0, 10, 10, 1.9, true)), verdict_e::content_slow);
+}
+
 // 非事件驅動、編碼很快、又沒有重複幀，送出卻不足：編碼迴圈被卡住
 TEST(CapVerdict, NonEventDrivenNoDupShortfallIsHostStall) {
   EXPECT_EQ(classify(win(60, 420, 0, 420, 2.5, false)), verdict_e::host_stall);
