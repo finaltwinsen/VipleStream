@@ -1216,6 +1216,10 @@ namespace vr::abr {
       return static_cast<double>(send_kbps_) >= static_cast<double>(recv_kbps_) * k_fast_rates_saturated_ratio;
     }
     int send_kbps() const { return send_kbps_; }
+    /// §VR-LINKCAP：最近 1 秒內量到的送出速率（不新鮮時 0）
+    int send_kbps_fresh(steady::time_point now) const {
+      return last_rates_time_ != steady::time_point {} && now >= last_rates_time_ && now - last_rates_time_ <= k_fast_rates_fresh_window ? send_kbps_ : 0;
+    }
 
     /// 回傳目前是否處於網路壅塞（或剛脫離過載 1.5 秒內），與內部 is_congested(now) 相同
     bool congested(steady::time_point now) const {

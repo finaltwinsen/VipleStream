@@ -227,6 +227,33 @@ namespace vr::multilink {
     };
 
     video_tx_counters_t video_tx_counters() const;
+
+    /// §VR-LINKCAP（2026-12-13）：一條連線此刻的實測品質（唯讀快照；給單連線碼率上限的判斷）
+    struct link_quality_t {
+      int id = 0;
+      bool alive = false;
+      bool sending = false;  ///< 定義同 video_tx_link_t::sending
+      bool dedicated = false;
+      int deliv_pct = -1;  ///< 最近約 1 秒的實際送達率（−1＝不知道）
+      int rtt_ms10 = -1;  ///< client 量的往返時間（0.1 ms；−1＝不知道）
+      bool held = false;  ///< §VR-LINKCAP-HOLD：政策停送中
+      uint64_t tx_pkts = 0;  ///< 累計送出的影像封包（含探測、補包）
+      uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）
+    };
+
+    struct link_quality_set_t {
+      int count = 0;
+      std::array<link_quality_t, kMaxLinks> links {};
+    };
+
+    /// §VR-LINKCAP：各 slot 的品質快照。count 之後的元素不要看。任何執行緒；只讀 atomic，不拿鎖
+    link_quality_set_t link_quality() const;
+    /// §VR-LINKCAP-HOLD（2026-12-13）：現在可以停送品質差的連線（vr_multilink = auto、而且不是同一顆無線電只走一條）。任何執行緒
+    bool quality_hold_allowed() const;
+    /// §VR-LINKCAP-HOLD：停送／恢復一條連線（slot 順序）。停送＝退回探測、hub 自己的放行都擋住；恢復時 immediate＝立刻送影像
+    /// （另一條出事），否則留在探測由既有閘門決定。只寫 atomic，任何執行緒（stream.cpp 在 abrMutex 底下呼叫）
+    /// @return false＝slot 不存在或現在不允許停送
+    bool set_quality_hold(int slot, bool hold, bool immediate);
     /// §VR-LINK-DEDICATED（11-08）：活著的連線裡走頭盔轉接器熱點（專用 6 GHz）的有幾條。任何執行緒
     int alive_dedicated_count() const;
 

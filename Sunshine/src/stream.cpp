@@ -69,6 +69,7 @@ extern "C" {
 #include "vr/vr_scene_focus.h"
 #include "vr/vr_abr_outage.h"
 #include "vr/vr_abr_fast.h"
+#include "vr/vr_link_cap_policy.h"
 #include "vr/vr_fec_spread.h"
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_mv_codec.h"
@@ -822,6 +823,10 @@ namespace stream {
       vr::abr::outage_state_t vrOutage;
       // §VR-ABR-FAST（2026-10-30）：VR 反應式快速降碼率控制器。abrMutex 保護。
       std::unique_ptr<vr::abr::fast_controller_t> vrAbrFast;
+      // §VR-LINKCAP（2026-12-13）：單連線碼率上限（只看實測品質）。vrLinkCapCuts＝上一次判斷時控制器的降碼次數。abrMutex 保護
+      ::vr::linkcap::policy_t vrLinkCap;
+      int vrLinkCapCuts{0};
+      int vrLinkCapRandom{0};  // 上一次判斷時控制器的 random loss 計數
       vr::abr::wan_fec_t vrWanFec;  // §VR-FEC-WAN：外地線路的 FEC 回降（握 abrMutex）
       // §VIPLE-VR-LAT10：PCVR 每幀延遲分解統計向量（握 abrMutex 保護）
       std::vector<double> latPresentToEnc;
@@ -4127,6 +4132,9 @@ namespace stream {
                         << " trims=" << f.trims()
                         << " target=" << session->video.targetBitrateKbps.load()
                         << " cap=" << f.effective_cap_kbps(now)
+                        // §VR-LINKCAP：單連線上限的級數（multi＝兩條好連線、不另設）／算數的連線／有負載而且乾淨的秒數／放寬一級要幾秒
+                        << " linkcap=" << (session->video.vrLinkCap.multi() ? std::string("multi") : std::format("L{}", session->video.vrLinkCap.level()))
+                        << '/' << session->video.vrLinkCap.counted() << '/' << session->video.vrLinkCap.clean_s() << '/' << session->video.vrLinkCap.need_s() << 's'
                         << " floor=" << f.floor_kbps()
                         << " state=" << f.state_str()
                         // block=：擋著回升的原因；沒有被擋但被放慢時是 slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）／slow-over（§VR-ABR-WAN-CEIL2）
@@ -4647,12 +4655,83 @@ namespace stream {
         }
       }
       // 只剩一條連線（沒有適配器直連，只走家用 Wi-Fi）時先把上限壓在 75 Mbps：10-30 實測 149 Mbps（含 FEC 約 195 Mbps）
-      // 塞家用 Wi-Fi，人一走動每 10 s 就有幾十張救不回。之後依兩端訊號強弱細分（設計稿第 3 節，§VR-LINK-SIGNAL）
-      constexpr int kVrSingleLinkCapKbps = 75000;
+      // 塞家用 Wi-Fi，人一走動每 10 s 就有幾十張救不回。
       // §VR-LINK-DEDICATED（11-08 傍晚）：活著的只剩頭盔自己的轉接器熱點（專用 6 GHz）時不壓：實測「只用轉接器」被壓在 75 Mbps，
-      // 同一場兩條都活著時跑到 95 Mbps 都沒事。家用 Wi-Fi 上的 Tailscale 隧道在有區網直連時由 client 設成待命（不算活著）
-      const bool singleLink = !session->vrLinks ||
-                              (session->vrLinks->alive_count() <= 1 && session->vrLinks->alive_dedicated_count() == 0);
+      // 同一場兩條都活著時跑到 95 Mbps 都沒事。
+      // §VR-LINKCAP（2026-12-13）：原本只數「活著的條數」——有線單連線被誤壓在 75、有線＋很差的 Wi-Fi 被算成兩條而放到 179。
+      // 改成只看實測品質（送達率、往返時間、缺包、補包、控制器降碼）：品質差的連線不算數；單連線要有負載而且乾淨一段時間才
+      // 一級一級放寬，一出事立刻壓回 75。規則與門檻的理由在 vr/vr_link_cap_policy.h
+      int linkCapKbps = maxBr;
+      {
+        auto &f = *session->video.vrAbrFast;
+        ::vr::linkcap::session_in_t lin;
+        lin.max_kbps = maxBr;
+        lin.loss_pct = vr_abr_loss_pct(session, lossCount, elapsedMs);
+        lin.repair_hold = repairHold;
+        lin.controller_cut = f.cuts() != session->video.vrLinkCapCuts;
+        session->video.vrLinkCapCuts = f.cuts();
+        lin.frame_lost = f.random_losses() != session->video.vrLinkCapRandom;
+        session->video.vrLinkCapRandom = f.random_losses();
+        if (session->video.abrRttSampled) {
+          lin.rtt_ms = (double) session->video.abrRttLastMs;
+          lin.rtt_base_ms = (double) abr_rtt_baseline(session);
+        }
+        lin.send_kbps = f.send_kbps_fresh(abrNow);
+        lin.has_links = (bool) session->vrLinks;
+        lin.hold_allowed = session->vrLinks && session->vrLinks->quality_hold_allowed();  // §VR-LINKCAP-HOLD
+        std::array<::vr::linkcap::link_in_t, ::vr::multilink::kMaxLinks> lq {};
+        size_t nlq = 0;
+        if (session->vrLinks) {
+          const auto q = session->vrLinks->link_quality();
+          for (int i = 0; i < q.count && nlq < lq.size(); ++i) {
+            const auto &src_q = q.links[(size_t) i];
+            auto &d = lq[nlq++];
+            d.slot = i;
+            d.id = src_q.id;
+            d.alive = src_q.alive;
+            d.sending = src_q.sending;
+            d.dedicated = src_q.dedicated;
+            d.deliv_pct = src_q.deliv_pct;
+            d.rtt_ms10 = src_q.rtt_ms10;
+            d.held = src_q.held;
+            d.tx_pkts = src_q.tx_pkts;
+            d.rx_pkts = src_q.rx_pkts;
+          }
+        }
+        auto res = session->video.vrLinkCap.update(abrNow, lin, std::span<const ::vr::linkcap::link_in_t>(lq.data(), nlq));
+        linkCapKbps = res.cap_kbps > 0 ? res.cap_kbps : maxBr;
+        // §VR-LINKCAP-HOLD：照政策停送／恢復。政策的狀態和 hub 不一致（例如同 id 重綁時 hub 清掉了、或上一次被拒）時
+        // 每拍補做一次（恢復一律走 immediate=false：回探測、由閘門決定）
+        if (session->vrLinks) {
+          for (const auto &c : res.holds) {
+            if (!session->vrLinks->set_quality_hold(c.slot, c.hold, c.immediate)) {
+              BOOST_LOG(warning) << "[VIPLE-VR-LINKCAP] " << (c.hold ? "mute" : "unmute") << " L" << c.id << " refused by the link hub (slot " << c.slot << ')';
+            }
+          }
+          for (size_t i = 0; i < nlq; ++i) {
+            const bool want = session->video.vrLinkCap.held(lq[i].slot);
+            bool changed = false;
+            for (const auto &c : res.holds) {
+              changed = changed || c.slot == lq[i].slot;
+            }
+            if (!changed && want != lq[i].held) {
+              session->vrLinks->set_quality_hold(lq[i].slot, want, false);
+            }
+          }
+        }
+        for (const auto &ev : res.events) {
+          std::string links;
+          for (size_t i = 0; i < nlq; ++i) {
+            const auto &l = lq[i];
+            links += std::format(" | L{}{}{}{} deliv={} rtt={}", l.id, l.alive ? "" : " dead", l.sending ? "" : " standby", l.held ? " held" : "",
+                                 l.deliv_pct < 0 ? std::string("-") : std::format("{}%", l.deliv_pct),
+                                 l.rtt_ms10 < 0 ? std::string("?") : std::format("{:.1f}ms", l.rtt_ms10 / 10.0));
+          }
+          BOOST_LOG(info) << "[VIPLE-VR-LINKCAP] " << ev << " -> cap " << linkCapKbps << " kbps (level " << session->video.vrLinkCap.level()
+                          << ", counted " << session->video.vrLinkCap.counted() << ", applied " << applied << " kbps, send "
+                          << lin.send_kbps << " kbps, src=" << src << ')' << links;
+        }
+      }
       // §VR-RATE-ENC（第二輪審查 C11）：半速時編碼器每秒最多只送得出「建立時的碼率 ÷ 分頻」（video.cpp apply_encoder_bitrate），
       // 控制器的上限跟著夾住，applied 就等於實際送出量：半速期間每一刀都真的降、塞車點記的是真的值；升回全速時 applied 就是
       // 半速時實際送出的量，線上流量不會一下翻倍，之後照 RAMP 往上爬。rate_div() 是編碼端已套用的分頻
@@ -4666,7 +4745,7 @@ namespace stream {
         const int before = f.applied_kbps();
         // §VR-ABR-WAN-CEIL：每秒實際送出幾幀（更新率 ÷ 分頻）。放慢回升的門檻依它換算
         f.set_stream_fps(session->vr->live_hz() > 0 ? session->vr->live_hz() / div : 0);
-        f.set_cap_kbps(singleLink ? std::min(maxBr, kVrSingleLinkCapKbps) : maxBr);
+        f.set_cap_kbps(std::min(maxBr, linkCapKbps));
         if (f.set_rate_div(div)) {
           BOOST_LOG(info) << "[VIPLE-VR-RATE] bitrate controller cap " << f.cap_kbps() << " kbps for 1/" << div << " rate"
                           << (div > 1 ? std::format(" (what the encoder can send: {} / {}), applied {} kbps", session->video.configuredBitrateKbps, div, before) :

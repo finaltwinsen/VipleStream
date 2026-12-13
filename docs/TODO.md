@@ -51,11 +51,6 @@
     - Tilt Brush 只看到黑底和控制器（使用者 12-11：先不處理）；
     - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。2.0.571 起提示框會自動縮字（原本英文多數要三行、
       超出框被切掉），用 `xr-toast-preview` 把 30 個語系都畫過、全部放得下；實際頭盔畫面等使用者戴上看。
-  - CachyOS 模擬頭盔的 VR 場次「ABR 停在 75 Mbps」12-13 查明：是單連線上限 `kVrSingleLinkCapKbps`（10-30 為家用 Wi-Fi 加的），
-    開發機 Wi-Fi 有連上（兩條連線）的場次才會放寬到約 179 Mbps；ABR 本身沒卡。**跨場比碼率要註明連線數**。
-    衍生問題：上限只數連線條數、不看品質——有線單連線被誤壓在 75；「有線＋很差的 Wi-Fi」（送達率 53～91%、RTT 300～1000 ms）
-    反而放寬，那條差的 Wi-Fi 還照送完整碼率。12-13 使用者決定**只看實測品質**：品質差的第二條連線不算數；
-    單連線要持續乾淨一段時間才放寬，一掉包就壓回 75。要配戴走動驗。
   - 「自動」之後要對所有遊戲走相容階梯（12-10 使用者決定；2.1.1 先只對清單上的遊戲開雙卡）。兩眼一致性檢查（§VR-DUAL-CONSIST）
     與匿名 log 的相容結果（`vrCompat=…:<consist>`）12-13 已做，目前**只記錄、不退回單卡**；CachyOS 兩款遊戲各約 90 秒、0 誤判。
     剩：累積各款遊戲的 `consist` 結果後決定 `bad` 要不要觸發退回，再對清單外的遊戲開放。
@@ -102,9 +97,12 @@
   都沒有處理。驗：只用包內 DLL 啟動 `--help` 兩次。
 - **發佈前自動比對介面原文與翻譯，有缺就擋；README 中英各加「被防毒移走時怎麼辦」** — 2.0.417 帶著 18 句沒翻的字發佈。
   驗：故意加一句未翻譯的字要被擋。
-- **頭盔開場快約 1.9 秒** — 每次建立 OpenXR 卡 2.1 秒（log `instance attempts: api 1.0 -> OK in 2124 ms`；12-13 量六場都是 2.13 秒、
-  SteamVR 已在跑也一樣，Quest 只要 0.03～0.11 秒，是 Frame 比 Quest 慢的最大一段）；先用 `--dev-video appenv=strip`
-  比一場，有效再改成預設。驗：前後各 3 場的毫秒數；FOCUSED、控制器綁定、快速選單正常。
+- **頭盔開場快約 2 秒（Frame 的 xrCreateInstance 固定 2.13 秒，12-13 查明）** — SteamVR 的 vrclient 看到 `SteamAppId` 就等 app key
+  逾時（每 100 ms 一次、21 次，log `Timed out waiting for a good app key`），等完 key 還是 `steam.app.<id>`。拿掉 `SteamAppId` 只要 16 ms，
+  但 key 變成 system.generated，使用者在頭盔上為這個 app 設的 144 Hz／motionSmoothing／解析度不套用，掉成 72 Hz。只拿掉 SteamGameId／
+  SteamOverlayGameId 沒用。命令列 `stream` 不經過 `--dev-video appenv=strip`（只在 VrLauncher 開子行程時套用）。
+  方向：拿掉 SteamAppId＋FOCUSED 後再要回 144 Hz（未驗）；或把 instance 建立移到背景、跟 serverinfo／解碼器探測並行（約省 1～1.2 秒，推估）。
+  證據 temp/frame_launch/xrinst/（strace_with_appid.txt）。
 - **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
@@ -141,6 +139,12 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **VR 連線上限改看實測品質（§VR-LINKCAP，使用者 12-13 決定）** — 原本只數連線條數：有線單連線被誤壓在 75 Mbps、「有線＋很差的
+  Wi-Fi」反而放寬到 179。現在：兩條都好開場就不設上限（約 2.5 秒），量到變差（送達率 <90%、RTT 多 30 ms）才不算數；單連線 75→100→135→
+  不設上限逐級放寬（有負載且乾淨，壓回後時間加倍）；頭盔轉接器熱點保留例外；差的那條（送達率 <80% 或 RTT 多 100 ms、另一條好，滿 10 秒）
+  停送、留探測，另一條一出事立刻恢復雙送。單元測試 30 項；CachyOS 驗了開場規則與停送／緊急恢復（同一張網卡模擬）。
+  驗（要配戴）：有線單連線有負載時逐級放寬到不設上限；真的差 Wi-Fi 停送與乾淨恢復；熱點例外。已知：開場兩條都算數，有線＋很差的
+  Wi-Fi 會先衝高約 10 秒才壓回。跨場比 VR 碼率要註明連線數。
 - **匿名 log 兩批的 client／server 修正（12-12～13）** — 連線檢查與檔案傳輸輪詢的重試、音訊裝置重開退避、Android 解碼統計與縮圖快取、
   主機補幀在內顯（UMA）上的 GPU 選擇、server 版本回報。開發機 REMNANT 串流正常（122 fps、無 qml 錯誤）。驗：log 上傳關著，
   逐項的觸發條件要另外製造（拔音訊裝置、內顯主機開補幀）。

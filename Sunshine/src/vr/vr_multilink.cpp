@@ -179,6 +179,10 @@ namespace vr::multilink {
     std::atomic<int64_t> muted_until_ns {0};
     // automatic：探測中的連線不送影像，每秒一批當探測；量到夠快才轉成送影像
     std::atomic<bool> probing {false};
+    /// §VR-LINKCAP-HOLD（2026-12-13）：碼率政策判定這條品質差而停送（stream.cpp 設、任何執行緒讀）。停送＝退回探測（probing），
+    /// 設著的期間 hub 自己的放行（探測閘門、批次太小直接送、同一顆無線電選路）都不會讓它回來送影像；
+    /// 只有「除了它以外沒有送達率夠好的連線在送」時該批照送（保底），或政策解除
+    std::atomic<bool> qhold {false};
     std::atomic<bool> gate_reset {false};  // 送出執行緒要求接收執行緒把恢復閘門歸零
     std::atomic<bool> sat_reset {false};  // 接收／影像執行緒要求送出執行緒重新開始飽和統計（剛從探測轉為送影像）
     std::atomic<int64_t> last_probe_ns {0};
@@ -471,6 +475,8 @@ namespace vr::multilink {
         auto &L = *links[i];
         if (L.id == res.pick && L.probing.load(std::memory_order_relaxed)) {
           // 自動模式下這條原本在探測：直接轉成送影像（同一顆無線電只會有它在送）
+          // §VR-LINKCAP-HOLD：同一顆無線電時政策不停送（只有一條在送）；選路選到它就解除，免得兩邊對不上
+          L.qhold.store(false, std::memory_order_relaxed);
           L.probing.store(false, std::memory_order_relaxed);
           L.sat_reset.store(true, std::memory_order_relaxed);
           L.gate.reset();
@@ -746,6 +752,7 @@ namespace vr::multilink {
       L.last_confirmed_ns.store(0, std::memory_order_relaxed);
       L.last_ping_ns.store(0, std::memory_order_relaxed);
       L.muted_until_ns.store(0, std::memory_order_relaxed);
+      L.qhold.store(false, std::memory_order_relaxed);  // §VR-LINKCAP-HOLD：新的路徑重新判斷
       L.probing.store(opt.video == options_t::video_e::automatic && !L.primary, std::memory_order_relaxed);
       L.gate_reset.store(true, std::memory_order_relaxed);
       L.sat_reset.store(true, std::memory_order_relaxed);
@@ -894,7 +901,9 @@ namespace vr::multilink {
             const int need_good = probe_need_good(L.strikes.load(std::memory_order_relaxed));
             // 量到夠快之後，還要過了最短探測時間才回來——除非現在沒有任何一條送達率夠好的連線在送，那就不等了。
             // burstMbps 65535＝整個探測幀同一瞬間到（一個聚合框就送完），頭盔量不出數字但確定夠快，照樣算一次合格的量測
+            // §VR-LINKCAP-HOLD：政策停送中不放行（閘門照樣量；G6 的差 Wi-Fi 往返 600 ms 時也回報過 65535）
             if (L.gate.on_report(ping.burstSeq, ping.burstMbps, need, L.probes.load(std::memory_order_relaxed), need_good, tx_now, ping.rxPkts) &&
+                !L.qhold.load(std::memory_order_relaxed) &&
                 (now_ns >= L.muted_until_ns.load(std::memory_order_relaxed) || !good_carrier_besides(L, now_ns))) {
               L.promoted_ns.store(now_ns, std::memory_order_relaxed);
               L.muted_until_ns.store(0, std::memory_order_relaxed);
@@ -2063,6 +2072,10 @@ namespace vr::multilink {
       } else if (primary_alive && !m.chosen(L)) {
         L.drop_policy.fetch_add(count, std::memory_order_relaxed);
         continue;
+      } else if (L.qhold.load(std::memory_order_relaxed) && !m.good_carrier_besides(L, now_ns)) {
+        // §VR-LINKCAP-HOLD 的保底：政策停送中，但除了它以外已經沒有送達率夠好（≥ 80% 或還不知道）、現在還通的連線在送 ->
+        // 這一批照送，不等政策下一拍（約 0.5 s）正式恢復。正式恢復由政策做（印 unmute 的 log）
+        L.forced.fetch_add(count, std::memory_order_relaxed);
       } else if (L.probing.load(std::memory_order_relaxed)) {
         // 探測中：每秒只送一批（夠大的批次才量得準），其餘不送
         const int64_t interval = L.fast_probes.load(std::memory_order_relaxed) > 0 ? kProbeFastIntervalNs : kProbeIntervalNs;
@@ -2081,7 +2094,7 @@ namespace vr::multilink {
           // 等了 kProbeNoBatchNs 還是沒有就直接開始送；真的送不動，飽和偵測會再把它退回來。
           bool start_now = false;
           if (count < kProbeMinPkts && now_ns - L.last_probe_ns.load(std::memory_order_relaxed) >= interval &&
-              now_ns >= L.muted_until_ns.load(std::memory_order_relaxed)) {
+              now_ns >= L.muted_until_ns.load(std::memory_order_relaxed) && !L.qhold.load(std::memory_order_relaxed)) {
             const int64_t since = L.small_since_ns.load(std::memory_order_relaxed);
             if (since == 0) {
               L.small_since_ns.store(now_ns, std::memory_order_relaxed);
@@ -2551,6 +2564,76 @@ namespace vr::multilink {
     return out;
   }
 
+  // §VR-LINKCAP：和 video_tx_counters 同一種發布規則與「正在送」的定義，只讀 atomic
+  hub_t::link_quality_set_t hub_t::link_quality() const {
+    link_quality_set_t out;
+    if (!impl_) {
+      return out;
+    }
+    const int64_t now_ns = to_ns(clock::now());
+    const int n = std::min(impl_->count.load(std::memory_order_acquire), kMaxLinks);
+    out.count = n;
+    const bool primary_ok = impl_->primary_usable(now_ns);
+    bool any_carrier = false;
+    for (int i = 0; i < n && !any_carrier; ++i) {
+      any_carrier = impl_->video_carrier(*impl_->links[i], now_ns, primary_ok);
+    }
+    for (int i = 0; i < n; ++i) {
+      const auto &L = *impl_->links[i];
+      auto &q = out.links[(size_t) i];
+      q.id = (int) L.id;
+      q.alive = impl_->alive(L, now_ns);
+      q.sending = any_carrier ? impl_->video_carrier(L, now_ns, primary_ok) : q.alive;
+      q.dedicated = L.dedicated.load(std::memory_order_relaxed);
+      q.deliv_pct = L.deliv_pct.load(std::memory_order_relaxed);
+      q.held = L.qhold.load(std::memory_order_relaxed);
+      q.tx_pkts = L.tx_pkts.load(std::memory_order_relaxed);
+      q.rx_pkts = L.cl_rx_pkts.load(std::memory_order_relaxed);
+      const uint16_t rtt = L.cl_rtt_ms10.load(std::memory_order_relaxed);
+      q.rtt_ms10 = rtt == VIPLE_VR_LINK_RTT_UNKNOWN ? -1 : (int) rtt;
+    }
+    return out;
+  }
+
+  bool hub_t::quality_hold_allowed() const {
+    return impl_ && impl_->opt.video == options_t::video_e::automatic && !impl_->radio_mode();
+  }
+
+  bool hub_t::set_quality_hold(int slot, bool hold, bool immediate) {
+    if (!impl_ || slot < 0) {
+      return false;
+    }
+    auto &m = *impl_;
+    if (slot >= std::min(m.count.load(std::memory_order_acquire), kMaxLinks)) {
+      return false;
+    }
+    auto &L = *m.links[(size_t) slot];
+    if (hold) {
+      if (!quality_hold_allowed()) {
+        return false;
+      }
+      // 停送＝退回 auto 原本的探測（同飽和偵測退回探測的那幾步；gate 本體只能在 io 執行緒碰，用 gate_reset 交給它）
+      L.qhold.store(true, std::memory_order_relaxed);
+      L.gate_reset.store(true, std::memory_order_relaxed);
+      L.fast_probes.store((int) kProbeFastCount, std::memory_order_relaxed);
+      L.probing.store(true, std::memory_order_relaxed);
+      L.mutes.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
+    L.qhold.store(false, std::memory_order_relaxed);
+    if (immediate && L.probing.load(std::memory_order_relaxed)) {
+      // 另一條出事：立刻轉回送影像，不等探測閘門
+      L.muted_until_ns.store(0, std::memory_order_relaxed);
+      L.sat_reset.store(true, std::memory_order_relaxed);
+      L.gate_reset.store(true, std::memory_order_relaxed);
+      L.promoted_ns.store(to_ns(clock::now()), std::memory_order_relaxed);
+      L.probing.store(false, std::memory_order_relaxed);
+      L.promotions.fetch_add(1, std::memory_order_relaxed);
+    }
+    // 乾淨恢復：留在探測，由既有的閘門量到夠快才送影像
+    return true;
+  }
+
   int hub_t::alive_dedicated_count() const {
     if (!impl_) {
       return 0;
@@ -2617,7 +2700,7 @@ namespace vr::multilink {
         " probes={} starts={} forced={} deliv={} rx ping={} trk={} dup={} bad={} trkFirst={} ctl={} s2c={}/{} client rx={} used={} rttMs={} gapMaxMs={} burstMbps={} epoch={} rebinds={} paceGapUs={} paceLate={} paceFrames={}",
         (int) L.id,
         m.alive(L, now_ns) ? "up" : "down",
-        L.probing.load() ? "(probing)" : "",
+        L.probing.load() ? (L.qhold.load() ? "(held)" : "(probing)") : "",
         muted_ns > 0 ? std::format("(paused {:.0f}s)", muted_ns / 1e9) : "",
         L.dedicated.load() ? "(adapter)" : "",
         c.tx_pkts - p.tx_pkts,
