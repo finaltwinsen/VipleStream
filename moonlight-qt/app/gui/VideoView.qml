@@ -785,6 +785,7 @@ Item {
                         }
                         Label {
                             text: videoView.currentDir === "" ? qsTr("Choose a folder") : videoView.currentDir
+                            textFormat: Text.PlainText  // §REVIEW-1213 U405#1：資料夾名稱來自 host
                             elide: Text.ElideLeft
                             Layout.fillWidth: true
                             opacity: 0.8
@@ -812,6 +813,7 @@ Item {
                         visible: videoView.fileClip && videoView.fileClip.side === "local"
                         Label {
                             text: videoView.clipHint()
+                            textFormat: Text.PlainText  // §REVIEW-1213 U405#1：剪貼簿提示含檔名
                             elide: Text.ElideMiddle
                             Layout.fillWidth: true
                             opacity: 0.8
@@ -1051,6 +1053,7 @@ Item {
                             visible: videoView.fileClip && videoView.fileClip.side === "host"
                             Label {
                                 text: videoView.clipHint()
+                                textFormat: Text.PlainText  // §REVIEW-1213 U405#1：剪貼簿提示含檔名
                                 elide: Text.ElideMiddle
                                 Layout.fillWidth: true
                                 opacity: 0.8

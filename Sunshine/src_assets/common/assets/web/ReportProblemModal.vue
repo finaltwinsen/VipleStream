@@ -96,7 +96,20 @@ export function sanitizeReportText(input) {
   let s = String(input)
   // 遮罩 IPv4（保留 127.x / 0.0.0.0）、MAC、IPv6、Email、含帳號路徑、UUID 與敏感欄位
   s = s.replace(/\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g, '<mac>')
-  s = s.replace(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g, (m, a, b, c, d) => {
+  // §REVIEW-1213 U059#2：IPv6 要涵蓋 ::（fe80::1、::1、2001:db8::）、尾端 IPv4（::ffff:10.1.2.3）與 %zone。
+  // 沒有 :: 的完整寫法必須 8 段，避免吃到 12:34:56 這類時間。fe80:: 後面常是由 MAC 推出的介面識別元。
+  s = s.replace(/(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4})(?:%[\w.-]+)?(?![\w:])/g, (m) => {
+    const core = m.split('%')[0]
+    const hasIpv4 = /\d\.\d/.test(core)
+    const groups = core.split(':')
+    if (core.includes('::')) {
+      if (core.indexOf('::') !== core.lastIndexOf('::')) return m
+      return /[0-9A-Fa-f]/.test(core) || core === '::' ? '<ipv6>' : m
+    }
+    return groups.length === (hasIpv4 ? 7 : 8) && groups.every((g, i) => g.length > 0 || (hasIpv4 && i === groups.length - 1)) ? '<ipv6>' : m
+  })
+  // §REVIEW-1213 U059#2：前後還接著「.數字」的是五段以上的版本號，不當 IP
+  s = s.replace(/(?<!\d)(?<!\d\.)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d)(?!\.\d)/g, (m, a, b, c, d) => {
     const o = [Number(a), Number(b), Number(c), Number(d)]
     if (o.some((x) => x > 255)) return m
     if (o[0] === 127 || (o[0] === 0 && o[1] === 0 && o[2] === 0 && o[3] === 0)) return m
@@ -105,10 +118,11 @@ export function sanitizeReportText(input) {
     }
     return '<ip>'
   })
-  s = s.replace(/\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b/g, '<ipv6>')
   s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, '<email>')
-  s = s.replace(/[A-Za-z]:\\Users\\[^\\\s]+(?:\\[^\s]*)?/gi, '<path>')
-  s = s.replace(/(^|\s)(?:\/home\/|\/Users\/)[^/\s]+(?:\/[^\s]*)?/g, '$1<path>')
+  // §REVIEW-1213 U059#2：路徑可以有空白（C:\Users\John Doe\...），Windows 也認 /；結束在引號、<>|、括號或換行。
+  // Unix 的前綴不只認行首／空白，也認 = : ( , 與引號之後（path=/home/alice、(/home/alice)）。
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\r\n"'<>|()]*/gi, '<path>')
+  s = s.replace(/(^|[\s=:(,"'])(?:\/home\/|\/Users\/)[^\r\n"'<>|()]*/g, '$1<path>')
   s = s.replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, '<uuid>')
   s = s.replace(/\b(?:uniqueid|cert|steam_?id|serial)\s*[:=]\s*\S+/gi, '<redacted>')
   s = s.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}\b/g, '<token>')

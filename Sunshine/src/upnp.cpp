@@ -442,7 +442,11 @@ namespace upnp {
       platf::set_thread_name("upnp");
       auto shutdown_event = mail::man->event<bool>(mail::shutdown);
       bool mapped = false;
-      IGDdatas data;
+      // §REVIEW-1213 U093#2：以前 mapped 同時代表「已印過成功 log」和「路由器上還有我們的映射」，任一輪 discover／
+      // GetValidIGD 失敗就清掉，之後關機不再刪映射（一般映射再留最多 1 小時；靜態租約 "0" 則永遠留著）；
+      // data 也在判斷狀態前就被下一輪覆寫。現在另存最後一次成功的 urls／data，只有它決定關機時要不要刪。
+      bool have_mappings = false;
+      IGDdatas mapped_data {};
       urls_t mapped_urls;
       auto address_family = net::af_from_enum_string(config::sunshine.address_family);
 
@@ -484,6 +488,7 @@ namespace upnp {
         std::array<char, INET6_ADDRESS_STRLEN> lan_addr;
 
         urls_t urls;
+        IGDdatas data {};
         auto status = upnp::UPNP_GetValidIGDStatus(device, &urls, &data, lan_addr);
         if (status != 1 && status != 2) {
           // VipleStream §UPNP-DIAG: 印出操作、數值碼、文字與回應者；重複失敗由 report_cycle_failure() 去重／降級
@@ -545,13 +550,15 @@ namespace upnp {
         }
 
         mapped = true;
+        have_mappings = true;
+        mapped_data = data;
         mapped_urls = std::move(urls);
       } while (!shutdown_event->view(REFRESH_INTERVAL));
 
-      if (mapped) {
-        // Unmap ports upon termination
+      if (have_mappings) {
+        // Unmap ports upon termination（路由器已經不在時刪除會失敗，unmap_all_upnp_ports 只記 log）
         BOOST_LOG(info) << "Unmapping UPNP ports..."sv;
-        unmap_all_upnp_ports(mapped_urls, data);
+        unmap_all_upnp_ports(mapped_urls, mapped_data);
       }
     }
 

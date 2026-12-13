@@ -458,16 +458,22 @@ void ComputerModel::testConnectionForComputer(int)
     QThreadPool::globalInstance()->start(testConnectionTask);
 }
 
-void ComputerModel::pairComputer(int computerIndex, QString pin)
+int ComputerModel::pairComputer(int computerIndex, QString pin)
 {
     Q_ASSERT(computerIndex < m_Computers.count());
 
-    m_ComputerManager->pairHost(m_Computers[computerIndex], pin);
+    // §REVIEW-1213 U401#1：每次配對一個新序號（0 保留給 CLI 等不帶序號的呼叫）
+    static int s_PairToken = 0;
+    if (++s_PairToken <= 0) {
+        s_PairToken = 1;
+    }
+    m_ComputerManager->pairHost(m_Computers[computerIndex], pin, s_PairToken);
+    return s_PairToken;
 }
 
-void ComputerModel::handlePairingCompleted(NvComputer*, QString error)
+void ComputerModel::handlePairingCompleted(NvComputer*, QString error, int token)
 {
-    emit pairingCompleted(error.isEmpty() ? QVariant() : error);
+    emit pairingCompleted(error.isEmpty() ? QVariant() : error, token);
 }
 
 void ComputerModel::handleComputerStateChanged(NvComputer* computer)

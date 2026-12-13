@@ -440,6 +440,7 @@ namespace platf::vr_mv_vk {
       VkCommandBuffer cmd_rest = VK_NULL_HANDLE;
       VkFence fence_pass1 = VK_NULL_HANDLE;
       VkFence fence_rest = VK_NULL_HANDLE;
+      uint32_t transition_fail_n = 0;  // §REVIEW-1213 U050#1：layout 轉換失敗次數（log 節流用）
       VkQueryPool queries = VK_NULL_HANDLE;
       VkSampler samp = VK_NULL_HANDLE;
       VkDescriptorPool desc_pool = VK_NULL_HANDLE;
@@ -899,27 +900,55 @@ namespace platf::vr_mv_vk {
         cur_roi_h = roi_h;
         have_prev = false;
         targets = true;
-        transition_targets();
+        // §REVIEW-1213 U050#1：layout 轉換失敗不可當成功。以前照樣回 true，影像停在 UNDEFINED，
+        // 同一幀 dispatch_rest 又去 reset 可能還在佇列上的 cmd_rest（Vulkan 未定義行為，常見是 device lost）。
+        if (!transition_targets()) {
+          ++transition_fail_n;
+          if ((transition_fail_n & (transition_fail_n - 1)) == 0) {  // 1、2、4、8… 次才記，避免每幀洗版
+            BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] target layout transition failed (n=" << transition_fail_n << "); no vectors this frame";
+          }
+          destroy_targets();
+          targets = false;
+          return false;
+        }
         BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] grid configured: " << out_w << "x" << out_h << (use_l3 ? " (1/8)" : " (1/16 fallback)");
         return true;
       }
 
-      void transition_targets() {
-        vkResetCommandBuffer(cmd_rest, 0);
+      // §REVIEW-1213 U050#1：回傳是否真的完成。submit 成功但 1 秒內等不到時，先 vkDeviceWaitIdle
+      // 確定這份工作結束（與 finish_rest 的逾時處理相同），之後才允許任何人 reset cmd_rest。
+      bool transition_targets() {
+        if (vkResetCommandBuffer(cmd_rest, 0) != VK_SUCCESS) {
+          return false;
+        }
         VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd_rest, &bi);
+        if (vkBeginCommandBuffer(cmd_rest, &bi) != VK_SUCCESS) {
+          return false;
+        }
         img_res_t *imgs[] = {&l2, &l3[0], &l3[1], &l4[0], &l4[1], &flow_l4, &flow_l3};
         for (auto *img : imgs) {
           img_barrier(cmd_rest, img->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
         }
-        vkEndCommandBuffer(cmd_rest);
+        if (vkEndCommandBuffer(cmd_rest) != VK_SUCCESS) {
+          return false;
+        }
         VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_rest;
-        vkResetFences(gpu.dev, 1, &fence_rest);
-        vkQueueSubmit(gpu.queue, 1, &si, fence_rest);
-        vkWaitForFences(gpu.dev, 1, &fence_rest, VK_TRUE, 1'000'000'000ull);
+        if (vkResetFences(gpu.dev, 1, &fence_rest) != VK_SUCCESS) {
+          return false;
+        }
+        if (vkQueueSubmit(gpu.queue, 1, &si, fence_rest) != VK_SUCCESS) {
+          return false;
+        }
+        const VkResult waited = vkWaitForFences(gpu.dev, 1, &fence_rest, VK_TRUE, 1'000'000'000ull);
+        if (waited == VK_SUCCESS) {
+          return true;
+        }
+        // 逾時（或裝置遺失）：等到佇列真的空了才返回，cmd_rest 不再 pending；即使這樣也回失敗。
+        vkDeviceWaitIdle(gpu.dev);
+        return false;
       }
 
       void log_stats(std::chrono::steady_clock::time_point now) {

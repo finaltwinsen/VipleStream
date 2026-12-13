@@ -891,6 +891,13 @@ namespace nvenc {
   }
 
   void nvenc_base::destroy_encoder() {
+    // §REVIEW-1213 U047#4：encode_frame 放棄等待的那張圖可能還在硬體上編，先再等它一次再拆 bitstream 與 session
+    if (async_encode_inflight && async_event_handle) {
+      if (!wait_for_async_event(5000)) {
+        BOOST_LOG(error) << "NvEnc: in-flight frame still not complete before destroy";
+      }
+    }
+    async_encode_inflight = false;
     if (output_bitstream) {
       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
@@ -1022,8 +1029,21 @@ namespace nvenc {
       // 串流繼續；真的等不到（驅動掛了）才照舊放棄。
       BOOST_LOG(warning) << "NvEnc: frame " << frame_index << " not encoded after 100 ms, still waiting";
       if (!wait_for_async_event(2000)) {
-        BOOST_LOG(error) << "NvEnc: frame " << frame_index << " encode wait timeout";
-        return {};
+        // §REVIEW-1213 U047#4：這張圖在 nvEncEncodePicture 成功後已在硬體上編，輸入是 mappedResource。
+        // 以前逾時就 return，unmap_guard 立刻解除對應，接著呼叫端結束這場、destroy_encoder——兩者都發生在
+        // 這張圖還沒完成時。現在再給它最多 5 秒（每秒看一次）；真的等不到才放棄，而且不解除對應
+        // （輸入可能仍在被讀；整個 encoder session 隨後由 destroy_encoder 一併回收）。
+        bool done = false;
+        for (int extra = 0; extra < 5 && !done; ++extra) {
+          BOOST_LOG(warning) << "NvEnc: frame " << frame_index << " still not encoded after " << (2100 + extra * 1000) << " ms";
+          done = wait_for_async_event(1000);
+        }
+        if (!done) {
+          BOOST_LOG(error) << "NvEnc: frame " << frame_index << " encode wait timeout; leaving input mapped for encoder teardown";
+          unmap_guard.disable();
+          async_encode_inflight = true;
+          return {};
+        }
       }
     }
     auto _profAfterWait = std::chrono::steady_clock::now();

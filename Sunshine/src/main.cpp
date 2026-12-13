@@ -13,6 +13,15 @@
 #ifdef __APPLE__
   #include <mach-o/dyld.h>
 #endif
+#ifndef _WIN32
+  // §REVIEW-1213 U076#1：訊號轉送用的 self-pipe
+  #include <atomic>
+  #include <cerrno>
+  #include <fcntl.h>
+  #include <mutex>
+  #include <thread>
+  #include <unistd.h>
+#endif
 #ifdef __linux__
   #include <cerrno>
   #include <cstring>
@@ -61,14 +70,83 @@ using namespace std::literals;
 
 std::map<int, std::function<void()>> signal_handlers;
 
+#ifndef _WIN32
+// §REVIEW-1213 U076#1：POSIX 的訊號處理常式只能做 async-signal-safe 的事。以前直接在處理常式裡跑整段關機 lambda
+// （logdrop::note_stopping 的字串配置與 ofstream 截斷標記檔、BOOST_LOG、task_pool、end_tray…），任一執行緒正拿著
+// heap 鎖時收到 SIGTERM（systemd 停服務）就死結在處理常式裡，後面的關機事件與 10 秒強制結束都還沒排上，
+// 行程一直停到 SIGKILL，標記檔還可能被截成空的。現在處理常式只設旗標並寫一個位元組到 self-pipe
+// （write 是 async-signal-safe），由一條一般執行緒讀到之後呼叫原本的 lambda。
+// Windows 不走這條：CRT 的 SIGINT 本來就在另一條執行緒，exit_sunshine 的 raise 也是一般呼叫。
+namespace {
+  constexpr int k_max_sig = 65;
+  std::atomic<bool> g_sig_pending[k_max_sig] {};
+  int g_sig_pipe[2] {-1, -1};
+  std::once_flag g_sig_once;
+
+  void signal_dispatch_loop() {
+    for (;;) {
+      char b;
+      const auto n = ::read(g_sig_pipe[0], &b, 1);
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      if (n <= 0) {
+        return;
+      }
+      for (int sig = 1; sig < k_max_sig; ++sig) {
+        if (g_sig_pending[sig].exchange(false)) {
+          if (auto it = signal_handlers.find(sig); it != signal_handlers.end()) {
+            it->second();
+          }
+        }
+      }
+    }
+  }
+
+  void start_signal_dispatch() {
+    std::call_once(g_sig_once, []() {
+      if (::pipe(g_sig_pipe) != 0) {
+        g_sig_pipe[0] = g_sig_pipe[1] = -1;
+        return;
+      }
+      ::fcntl(g_sig_pipe[0], F_SETFD, FD_CLOEXEC);
+      ::fcntl(g_sig_pipe[1], F_SETFD, FD_CLOEXEC);
+      // 寫端不阻塞：管線滿了表示已經有一大堆待處理的喚醒，丟掉這一個也沒關係
+      ::fcntl(g_sig_pipe[1], F_SETFL, ::fcntl(g_sig_pipe[1], F_GETFL) | O_NONBLOCK);
+      std::thread(signal_dispatch_loop).detach();
+    });
+  }
+}  // namespace
+
+void on_signal_forwarder(int sig) {
+  const int saved_errno = errno;
+  if (sig > 0 && sig < k_max_sig && g_sig_pipe[1] >= 0) {
+    g_sig_pending[sig].store(true);
+    const char b = 1;
+    (void) !::write(g_sig_pipe[1], &b, 1);
+  }
+  errno = saved_errno;
+}
+#else
 void on_signal_forwarder(int sig) {
   signal_handlers.at(sig)();
 }
+#endif
 
 template<class FN>
 void on_signal(int sig, FN &&fn) {
   signal_handlers.emplace(sig, std::forward<FN>(fn));
 
+#ifndef _WIN32
+  start_signal_dispatch();
+  if (g_sig_pipe[1] < 0) {
+    // 開不了 self-pipe（極少見）：退回原本的做法，至少還能關機
+    std::signal(sig, [](int s) {
+      signal_handlers.at(s)();
+    });
+    return;
+  }
+#endif
   std::signal(sig, on_signal_forwarder);
 }
 

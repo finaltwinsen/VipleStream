@@ -1102,7 +1102,9 @@ namespace config {
 
       pos = endl;
       if (pos != end) {
-        pos += (*pos == '\r') ? 2 : 1;
+        // §REVIEW-1213 U010#5：只有 \r\n 才跳兩格。檔尾單獨一個 \r 時跳兩格會越過 end（未定義行為），
+        // 檔案中間單獨的 \r（舊 Mac 換行）則會吃掉下一行的第一個字元、那個鍵對不到而靜默用預設值。
+        pos += (*pos == '\r' && pos + 1 != end && *(pos + 1) == '\n') ? 2 : 1;
       }
 
       if (!var) {
@@ -1546,8 +1548,9 @@ namespace config {
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
     bool_f(vars, "abr_cut_idr", video.abr_cut_idr);  // §LAT-2D
     bool_f(vars, "flat_fruc_srv", video.flat_fruc_srv);  // §FLAT-FRUC-SRV
-    int_f(vars, "flat_fruc_srv_test_delay_ms", video.flat_fruc_srv_test_delay_ms);   // §FLAT-FRUC-SRV-AUTO（診斷）
-    int_f(vars, "flat_fruc_srv_test_delay_secs", video.flat_fruc_srv_test_delay_secs);  // §FLAT-FRUC-SRV-AUTO（診斷）
+    // §REVIEW-1213 U045#6：診斷延遲會讓編碼／擷取執行緒每幀照數字睡，夾上限（與 VR 的 vr_fruc_srv_test_delay_* 相同：0–500 ms、0–600 s）
+    int_between_f(vars, "flat_fruc_srv_test_delay_ms", video.flat_fruc_srv_test_delay_ms, {0, 500});   // §FLAT-FRUC-SRV-AUTO（診斷）
+    int_between_f(vars, "flat_fruc_srv_test_delay_secs", video.flat_fruc_srv_test_delay_secs, {0, 600});  // §FLAT-FRUC-SRV-AUTO（診斷）
     bool_f(vars, "flat_fruc_srv_test_suppress", video.flat_fruc_srv_test_suppress);  // §FLAT-FRUC-SRV Linux 診斷：不送向量
     bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);

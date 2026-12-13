@@ -12,6 +12,11 @@
 
 // local includes
 #include "crypto.h"
+#include "logging.h"  // §REVIEW-1213 U086#5
+
+#include <stdexcept>
+
+using namespace std::literals;
 
 namespace crypto {
   using asn1_string_t = util::safe_ptr<ASN1_STRING, ASN1_STRING_free>;
@@ -145,6 +150,10 @@ namespace crypto {
 
     static int init_encrypt_gcm(cipher_ctx_t &ctx, aes_t *key, aes_t *iv, bool padding) {
       ctx.reset(EVP_CIPHER_CTX_new());
+      // §REVIEW-1213 U086#5：比照 init_decrypt_gcm，配置失敗不可拿空指標去初始化
+      if (!ctx) {
+        return -1;
+      }
 
       // Gen 7 servers use 128-bit AES ECB
       if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_gcm(), nullptr, nullptr, nullptr) != 1) {
@@ -165,6 +174,10 @@ namespace crypto {
 
     static int init_encrypt_cbc(cipher_ctx_t &ctx, aes_t *key, aes_t *iv, bool padding) {
       ctx.reset(EVP_CIPHER_CTX_new());
+      // §REVIEW-1213 U086#5
+      if (!ctx) {
+        return -1;
+      }
 
       // Gen 7 servers use 128-bit AES ECB
       if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, key->data(), iv->data()) != 1) {
@@ -386,8 +399,13 @@ namespace crypto {
   }
 
   sha256_t hash(const std::string_view &plaintext) {
-    sha256_t hsh;
-    EVP_Digest(plaintext.data(), plaintext.size(), hsh.data(), nullptr, EVP_sha256(), nullptr);
+    // §REVIEW-1213 U086#5：以前沒初始化、也不看回傳值，EVP_Digest 失敗時回傳未初始化的堆疊（配對回應會把它送出去）。
+    // 現在先清零；失敗時記錯誤並回傳全零（配對的雜湊比對與 Web UI 密碼比對都會因此失敗，不會誤過）。
+    sha256_t hsh {};
+    if (EVP_Digest(plaintext.data(), plaintext.size(), hsh.data(), nullptr, EVP_sha256(), nullptr) != 1) {
+      hsh.fill(0);
+      BOOST_LOG(error) << "crypto::hash: EVP_Digest failed"sv;
+    }
     return hsh;
   }
 
@@ -449,7 +467,13 @@ namespace crypto {
     std::string r;
     r.resize(bytes);
 
-    RAND_bytes((uint8_t *) r.data(), (int) r.size());
+    // §REVIEW-1213 U086#5：失敗時以前回傳全零（呼叫端分不出來，配對的 secret／challenge 變成可預測）。
+    // 現在清掉並回傳空字串，讓呼叫端看得到失敗。
+    if (RAND_bytes((uint8_t *) r.data(), (int) r.size()) != 1) {
+      OPENSSL_cleanse(r.data(), r.size());
+      BOOST_LOG(error) << "crypto::rand: RAND_bytes failed"sv;
+      return {};
+    }
 
     return r;
   }
@@ -565,8 +589,16 @@ namespace crypto {
     r.reserve(bytes);
     const std::size_t alpha_len = alphabet.length();
     const unsigned int limit = 256u - (256u % static_cast<unsigned int>(alpha_len));
+    int empty_rounds = 0;
     while (r.size() < bytes) {
       auto tmp = rand(bytes - r.size());
+      // §REVIEW-1213 U086#5：rand 失敗回空字串。權杖／salt 不可退回可預測的值，連續失敗就丟例外（fail closed）
+      if (tmp.empty()) {
+        if (++empty_rounds >= 8) {
+          throw std::runtime_error("crypto::rand_alphabet: RAND_bytes failed");
+        }
+        continue;
+      }
       for (char c : tmp) {
         auto v = static_cast<unsigned char>(c);
         if (v < limit) {

@@ -252,7 +252,8 @@ public:
 
     QString generatePinString();
 
-    void pairHost(NvComputer* computer, QString pin);
+    // §REVIEW-1213 U401#1：token 原樣帶回 pairingCompleted，讓 GUI 分得出是哪一次配對的結果
+    void pairHost(NvComputer* computer, QString pin, int token = 0);
 
     void quitRunningApp(NvComputer* computer);
 
@@ -295,7 +296,7 @@ public:
 signals:
     void computerStateChanged(NvComputer* computer);
 
-    void pairingCompleted(NvComputer* computer, QString error);
+    void pairingCompleted(NvComputer* computer, QString error, int token);
 
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
 

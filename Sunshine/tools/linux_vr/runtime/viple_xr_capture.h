@@ -917,7 +917,26 @@ namespace viple_xr {
         const VkResult r = vkWaitForFences(dev_, 1, &fence_[p.slot], VK_TRUE, 2000000000ull);
         const int64_t t_ready = mono();
         lk.lock();
-        if (r != VK_SUCCESS || !link_.valid() || p.epoch != epoch_) {
+        // §REVIEW-1213 U065#2：逾時不是失敗。複製排在遊戲的佇列上，DXVK／驅動編 pipeline 時可以超過 2 秒；
+        // 這時 command buffer 仍是 pending、fence 還沒 signal，若把 slot 改 FREE，下一個 xrEndFrame 會
+        // vkResetCommandBuffer／vkResetFences（規範禁止），並和還在跑的複製寫同一張環影像。
+        // 改成放回佇列前端、slot 維持 COPYING，下一圈再等；要停止時直接離開，shutdown 會先 wait_idle 再銷毀。
+        if (r == VK_TIMEOUT) {
+          pending_.push_front(p);
+          if (!timeout_noted_) {
+            timeout_noted_ = true;
+            note("[VIPLE-XR-CAP] 複製超過 2 秒還沒完成，繼續等（不重用這個 slot）");
+          }
+          continue;
+        }
+        if (r != VK_SUCCESS) {
+          // 裝置遺失等錯誤：不可 reset 這份 command buffer，slot 維持 COPYING 不再使用（之後的幀照 dropped 計）。
+          char buf[128];
+          snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 等複製完成失敗（VkResult=%d），停用 slot %u", (int) r, (unsigned) p.slot);
+          note(buf);
+          continue;
+        }
+        if (!link_.valid() || p.epoch != epoch_) {
           state_[p.slot] = FREE;
           continue;
         }
@@ -1005,6 +1024,7 @@ namespace viple_xr {
     std::condition_variable cv_;
     std::thread worker_;
     bool stop_ = false;
+    bool timeout_noted_ = false;  ///< §REVIEW-1213 U065#2：複製逾時的提示只記一次
     CaptureLink link_ {};
     bool ring_sent_ = false;
     int64_t last_connect_ns_ = 0;

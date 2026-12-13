@@ -428,3 +428,14 @@ TEST(PalvrHandsView, HeadTurnIsRelative) {
   std::memcpy(s.pose[VIPLE_VR_POSE_HMD].rot, hq, sizeof hq);
   EXPECT_EQ(make_snapshot(s).xbox.rx, 0);
 }
+
+// §REVIEW-1213 U024#1：極大但有限的座標不可讓 lround 溢位（未定義行為），一律印 na
+TEST(PalvrHandsLine, HugeFinitePositionPrintsNa) {
+  using vr::palvr_hands::format_milli;
+  EXPECT_EQ(format_milli(1.2344f), "1.234");
+  EXPECT_EQ(format_milli(-0.5f), "-0.500");
+  EXPECT_EQ(format_milli(3.0e6f), "na");
+  EXPECT_EQ(format_milli(-1.0e30f), "na");
+  EXPECT_EQ(format_milli(3.4e38f), "na");
+  EXPECT_EQ(format_milli(999999.0f), "999999.000");
+}

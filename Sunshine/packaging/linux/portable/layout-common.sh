@@ -194,8 +194,9 @@ viple_member_name_ok() {
   rest=$name
   while [ -n "$rest" ]; do
     comp=${rest%%/*}
+    # §REVIEW-1213 U072#3：以 - 開頭的路徑分量會被 mv／find 之類的工具當成選項
     case "$comp" in
-      ""|.|..) return 1 ;;
+      ""|.|..|-*) return 1 ;;
     esac
     if [ "$rest" = "$comp" ]; then
       break
@@ -493,9 +494,10 @@ viple_hoist_wrapper() {
   fi
   hoist=$dir/.hoist.$$
   mkdir -- "$hoist" || return 1
-  find "$wrap" -mindepth 1 -maxdepth 1 -exec mv {} "$hoist/" \; || return 1
+  # §REVIEW-1213 U072#3：沒有 -- 時，名為 -t. 的成員會被 mv 當成選項，把 hoist 整包搬到工作目錄
+  find "$wrap" -mindepth 1 -maxdepth 1 -exec mv -- {} "$hoist/" \; || return 1
   rmdir -- "$wrap" || return 1
-  find "$hoist" -mindepth 1 -maxdepth 1 -exec mv {} "$dir/" \; || return 1
+  find "$hoist" -mindepth 1 -maxdepth 1 -exec mv -- {} "$dir/" \; || return 1
   rmdir -- "$hoist" || return 1
   return 0
 }
@@ -517,13 +519,44 @@ viple_probe_binary() {
       return 1
       ;;
   esac
-  mkdir -p -- "$vp_work/probe-config" || return 1
-  # --version 會建立設定目錄。指到工作目錄，避免寫到真正的 ~/.config/sunshine。
-  if command -v timeout >/dev/null 2>&1; then
-    CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$vp_work/probe-config timeout 20 "$real_bin" --version
+  # §REVIEW-1213 U072#1：系統安裝（/opt、/var/opt）時這支 helper 經 pkexec 以 root 執行，以前直接以 root 跑套件裡的
+  # 二進位（雜湊由呼叫端提供，本機 --self-update 的雜湊是現算的，證明不了發行者）。現在 root 時改用 setpriv 降成
+  # nobody＋no_new_privs（setcap 給的檔案權能也不會生效）再跑；沒有 setpriv 就不執行，只做 ELF 檔頭的靜態檢查。
+  # 設定目錄指到一次性的暫存目錄，避免寫到真正的 ~/.config/sunshine；逾時先 TERM、5 秒後 KILL。
+  probe_home=$(mktemp -d) || return 1
+  if [ "$(id -u)" = 0 ]; then
+    if ! command -v setpriv >/dev/null 2>&1; then
+      rm -rf -- "$probe_home"
+      magic=$(od -An -tx1 -N4 -- "$real_bin" 2>/dev/null | tr -d ' \n')
+      if [ "$magic" = "7f454c46" ]; then
+        echo "setpriv not found; skipped running the new binary as root (ELF header ok)"
+        return 0
+      fi
+      echo "server binary is not an ELF executable" >&2
+      return 1
+    fi
+    chown 65534:65534 -- "$probe_home" || {
+      rm -rf -- "$probe_home"
+      return 1
+    }
+    if command -v timeout >/dev/null 2>&1; then
+      HOME=$probe_home CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$probe_home timeout -k 5 20 \
+        setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- "$real_bin" --version
+    else
+      HOME=$probe_home CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$probe_home \
+        setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- "$real_bin" --version
+    fi
+    probe_rc=$?
   else
-    CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$vp_work/probe-config "$real_bin" --version
+    if command -v timeout >/dev/null 2>&1; then
+      CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$probe_home timeout -k 5 20 "$real_bin" --version
+    else
+      CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$probe_home "$real_bin" --version
+    fi
+    probe_rc=$?
   fi
+  rm -rf -- "$probe_home"
+  return $probe_rc
 }
 
 viple_maybe_restart() {

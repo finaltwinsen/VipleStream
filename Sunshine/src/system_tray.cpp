@@ -52,6 +52,7 @@
   #include "process.h"
   #include "self_update.h"
   #include "src/entry_handler.h"
+  #include "tray_apply_queue.h"
 
 using namespace std::literals;
 
@@ -96,8 +97,7 @@ namespace system_tray {
    * VipleStream §N — forward declared 給 tray xfer callbacks 用。實作在
    * `tray` 變數宣告之後（line ~212）才合法 reference `tray`。
    */
-  static void show_tray_balloon(const char *title, const char *text);
-  // §REVIEW-1103：檔案傳輸選單的通知改走持 s_tray_mtx 的版本，避免跟串流開始／停止時
+  // §REVIEW-1103：檔案傳輸選單的通知改走排隊的版本，避免跟串流開始／停止時
   // 背景執行緒的 update_tray_* 同時改 tray 結構並呼叫 tray_update。
   static void show_tray_balloon_owned(const std::string &title, const std::string &text);
 
@@ -242,36 +242,97 @@ namespace system_tray {
     .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
   };
 
-  // VipleStream §N — show_tray_balloon 實作，forward declared 在 line ~106。
-  static void show_tray_balloon(const char *title, const char *text) {
-    if (!tray_initialized) return;
-    tray.notification_title = title;
-    tray.notification_text = text;
-    tray.notification_icon = TRAY_ICON;
-    tray.notification_cb = nullptr;
+  // §REVIEW-1213 U057#2：常駐圖示的狀態模型與套用佇列。
+  // 以前每個 update_tray_*／show_tray_balloon_owned／set_update_menu_state 都持 s_tray_mtx
+  // 呼叫 tray_update，而 tray_update 會同步等托盤執行緒（Linux：g_main_context_invoke＋條件變數；
+  // Windows：SendMessage）；托盤執行緒若正在選單回呼（檔案傳輸、檢查更新）又要拿 s_tray_mtx，
+  // 兩邊互等就死結，連關機的 tray_exit 也一起卡住。
+  // 現在：s_tray_mtx 只保護 s_model 與排隊（持鎖期間不呼叫 tray_update）；每次變更複製成一份
+  // 自帶字串的快照放進佇列，由專用的套用執行緒在不持任何鎖的情況下逐筆 tray_update。
+  // 呼叫者（包含托盤執行緒自己的選單回呼，以及持 running_sessions_mtx 的 stream.cpp）排隊後
+  // 立刻返回，誰都不再同步等托盤執行緒。
+  struct tray_model_t {
+    const char *icon = TRAY_ICON;
+    std::string tooltip = PROJECT_NAME;
+    bool xfer_disabled = true;
+    bool update_busy = false;
+    std::string update_label = "Check for updates...";
+  };
+
+  struct tray_op_t {
+    tray_model_t model;
+    std::string notif_title;
+    std::string notif_text;
+    const char *notif_icon = nullptr;
+    void (*notif_cb)() = nullptr;
+  };
+
+  static tray_model_t s_model;
+
+  // 只由套用執行緒呼叫，不持任何鎖；tray 與 tray_menu_items 在 init 之後只在這裡改。
+  static void apply_tray_op(tray_op_t &op) {
+    if (!tray_initialized) {
+      return;
+    }
+    // 套用用的字串要活過 tray_update（Windows 同步複製、Linux 等到托盤執行緒做完才返回），
+    // 也要活到下一次套用前（選單文字指標留在 tray_menu_items）。只有套用者會寫。
+    static tray_op_t s_applied;
+    s_applied = std::move(op);
+    tray_menu_items[k_xfer_send_idx].disabled = s_applied.model.xfer_disabled ? 1 : 0;
+    tray_menu_items[k_xfer_recv_idx].disabled = s_applied.model.xfer_disabled ? 1 : 0;
+    tray_menu_items[k_update_idx].disabled = s_applied.model.update_busy ? 1 : 0;
+    tray_menu_items[k_update_idx].text = s_applied.model.update_label.c_str();
+    tray.icon = s_applied.model.icon;
+    tray.tooltip = s_applied.model.tooltip.c_str();
+    tray.notification_title = s_applied.notif_title.empty() ? nullptr : s_applied.notif_title.c_str();
+    tray.notification_text = s_applied.notif_text.empty() ? nullptr : s_applied.notif_text.c_str();
+    tray.notification_icon = s_applied.notif_icon;
+    tray.notification_cb = s_applied.notif_cb;
     tray_update(&tray);
   }
 
-  // VipleStream §SELF-UPDATE — 擁有字串的 balloon（背景執行緒可用；持 s_tray_mtx）
-  static void show_tray_balloon_owned(const std::string &title, const std::string &text) {
-    static std::string s_title, s_text;
+  // 刻意不解構（new 出來不 delete）：行程結束時套用執行緒可能卡在已停止的托盤 loop 上，
+  // 靜態解構去 join 會讓結束卡住；end_tray 會改呼叫 detach_on_exit。
+  static apply_worker_t<tray_op_t> &tray_worker() {
+    static auto *w = new apply_worker_t<tray_op_t>(apply_tray_op);
+    return *w;
+  }
+
+  // 在 s_tray_mtx 內由 mutate 改模型並排隊（可排多筆）；post 只拿佇列的鎖，不會等托盤執行緒。
+  template<class F>
+  static void change_tray(F &&mutate) {
+    if (!tray_initialized) {
+      return;
+    }
     std::lock_guard<std::mutex> lg(s_tray_mtx);
-    s_title = title;
-    s_text = text;
-    show_tray_balloon(s_title.c_str(), s_text.c_str());
+    mutate([&](tray_op_t op) {
+      tray_worker().post(std::move(op));
+    });
+  }
+
+  static tray_op_t make_op(const std::string &title = {}, const std::string &text = {}, const char *icon = nullptr, void (*cb)() = nullptr) {
+    tray_op_t op;
+    op.model = s_model;
+    op.notif_title = title;
+    op.notif_text = text;
+    op.notif_icon = icon;
+    op.notif_cb = cb;
+    return op;
+  }
+
+  // VipleStream §SELF-UPDATE — 擁有字串的 balloon（背景執行緒、托盤執行緒都可用）
+  static void show_tray_balloon_owned(const std::string &title, const std::string &text) {
+    change_tray([&](auto &&push) {
+      push(make_op(title, text, TRAY_ICON));
+    });
   }
 
   static void set_update_menu_state(bool busy, const std::string &label) {
-    static std::string s_label;
-    std::lock_guard<std::mutex> lg(s_tray_mtx);
-    if (!tray_initialized) return;
-    s_label = label;
-    tray_menu_items[k_update_idx].disabled = busy ? 1 : 0;
-    tray_menu_items[k_update_idx].text = s_label.c_str();
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray_update(&tray);
+    change_tray([&](auto &&push) {
+      s_model.update_busy = busy;
+      s_model.update_label = label;
+      push(make_op());
+    });
   }
 
   const char *GetResourcePath(const char *relativePath) {
@@ -445,110 +506,71 @@ namespace system_tray {
   int end_tray() {
     if (tray_initialized) {
       tray_initialized = false;
+      // §REVIEW-1213 U057#2：不再接新的常駐圖示更新，也不等套用執行緒。
+      tray_worker().detach_on_exit();
       tray_exit();
     }
     return 0;
   }
 
+  // §REVIEW-1213 U057#2：以下四個都只在 s_tray_mtx 內改模型、排隊，放鎖之後才 tray_update。
+  // 每個仍排兩筆：先換圖示不帶通知，再帶通知（與原本兩次 tray_update 的順序相同）。
   void update_tray_playing(std::string app_name) {
     if (!tray_initialized) {
       return;
     }
-    std::lock_guard<std::mutex> tray_lock(s_tray_mtx);
-
-    // VipleStream §N — stream 開始時啟用檔案傳輸 menu items
-    tray_menu_items[k_xfer_send_idx].disabled = 0;
-    tray_menu_items[k_xfer_recv_idx].disabled = 0;
-
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = TRAY_ICON_PLAYING;
-    tray_update(&tray);
-    tray.icon = TRAY_ICON_PLAYING;
-    tray.notification_title = "Stream Started";
-
-    static std::string msg;
-    msg = std::format("Streaming started for {}", app_name);
-    tray.notification_text = msg.c_str();
-    tray.tooltip = msg.c_str();
-    tray.notification_icon = TRAY_ICON_PLAYING;
-    tray_update(&tray);
+    change_tray([&](auto &&push) {
+      // VipleStream §N — stream 開始時啟用檔案傳輸 menu items
+      s_model.xfer_disabled = false;
+      s_model.icon = TRAY_ICON_PLAYING;
+      push(make_op());
+      const auto msg = std::format("Streaming started for {}", app_name);
+      s_model.tooltip = msg;
+      push(make_op("Stream Started", msg, TRAY_ICON_PLAYING));
+    });
   }
 
   void update_tray_pausing(std::string app_name) {
     if (!tray_initialized) {
       return;
     }
-    std::lock_guard<std::mutex> tray_lock(s_tray_mtx);
-
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = TRAY_ICON_PAUSING;
-    tray_update(&tray);
-
-    static std::string msg;
-    msg = std::format("Streaming paused for {}", app_name);
-    tray.icon = TRAY_ICON_PAUSING;
-    tray.notification_title = "Stream Paused";
-    tray.notification_text = msg.c_str();
-    tray.tooltip = msg.c_str();
-    tray.notification_icon = TRAY_ICON_PAUSING;
-    tray_update(&tray);
+    change_tray([&](auto &&push) {
+      s_model.icon = TRAY_ICON_PAUSING;
+      push(make_op());
+      const auto msg = std::format("Streaming paused for {}", app_name);
+      s_model.tooltip = msg;
+      push(make_op("Stream Paused", msg, TRAY_ICON_PAUSING));
+    });
   }
 
   void update_tray_stopped(std::string app_name) {
     if (!tray_initialized) {
       return;
     }
-    std::lock_guard<std::mutex> tray_lock(s_tray_mtx);
-
-    // VipleStream §N — stream 結束時 disable 檔案傳輸 menu items + 中止 in-flight
-    tray_menu_items[k_xfer_send_idx].disabled = 1;
-    tray_menu_items[k_xfer_recv_idx].disabled = 1;
+    // VipleStream §N — stream 結束時中止 in-flight 傳輸。放在托盤鎖外面：它不需要托盤狀態。
     file_transfer::manager::instance().abort_all("stream_stopped");
-
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = TRAY_ICON;
-    tray_update(&tray);
-
-    static std::string msg;
-    msg = std::format("Application {} successfully stopped", app_name);
-    tray.icon = TRAY_ICON;
-    tray.notification_icon = TRAY_ICON;
-    tray.notification_title = "Application Stopped";
-    tray.notification_text = msg.c_str();
-    tray.tooltip = PROJECT_NAME;
-    tray_update(&tray);
+    change_tray([&](auto &&push) {
+      // VipleStream §N — stream 結束時 disable 檔案傳輸 menu items
+      s_model.xfer_disabled = true;
+      s_model.icon = TRAY_ICON;
+      push(make_op());
+      s_model.tooltip = PROJECT_NAME;
+      push(make_op("Application Stopped", std::format("Application {} successfully stopped", app_name), TRAY_ICON));
+    });
   }
 
   void update_tray_require_pin() {
     if (!tray_initialized) {
       return;
     }
-    std::lock_guard<std::mutex> tray_lock(s_tray_mtx);
-
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = TRAY_ICON;
-    tray_update(&tray);
-    tray.icon = TRAY_ICON;
-    tray.notification_title = "Incoming Pairing Request";
-    tray.notification_text = "Click here to complete the pairing process";
-    tray.notification_icon = TRAY_ICON_LOCKED;
-    tray.tooltip = PROJECT_NAME;
-    tray.notification_cb = []() {
-      launch_ui("/pin");
-    };
-    tray_update(&tray);
+    change_tray([&](auto &&push) {
+      s_model.icon = TRAY_ICON;
+      push(make_op());
+      s_model.tooltip = PROJECT_NAME;
+      push(make_op("Incoming Pairing Request", "Click here to complete the pairing process", TRAY_ICON_LOCKED, []() {
+        launch_ui("/pin");
+      }));
+    });
   }
 
   // Threading functions available on all platforms

@@ -28,6 +28,7 @@
 static unsigned long tray_appindicator_seq = 0;
 
 static bool async_update_pending = false;
+static bool async_update_exited = false;  // VipleStream §REVIEW-1213 U057#2：tray_exit 之後的 tray_update 直接返回
 static pthread_cond_t async_update_cv = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t async_update_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -105,6 +106,12 @@ int tray_loop(int blocking) {
   return loop_result;
 }
 
+// VipleStream §REVIEW-1213 U057#1：舊選單延到 idle 才放掉。
+static gboolean _tray_unref_idle(gpointer obj) {
+  g_object_unref(obj);
+  return G_SOURCE_REMOVE;
+}
+
 static gboolean tray_update_internal(gpointer user_data) {
   struct tray *tray = user_data;
 
@@ -113,9 +120,18 @@ static gboolean tray_update_internal(gpointer user_data) {
     // GTK is all about reference counting, so previous menu should be destroyed
     // here
     GtkMenu *menu = GTK_MENU(_tray_menu(tray->menu));
+    // VipleStream §REVIEW-1213 U057#1：選單 activate 回呼裡也會直接走到這裡（owner 路徑）。
+    // 先多留一份舊選單的參照，到 idle（activate 已返回）才放掉，避免 GtkMenu 在發射訊號中被終結。
+    GtkMenu *old_menu = current_menu;
+    if (old_menu != NULL) {
+      g_object_ref(old_menu);
+    }
     app_indicator_set_menu(indicator, menu);
     if (current_menu != NULL) {
       g_object_unref(current_menu);
+    }
+    if (old_menu != NULL) {
+      g_idle_add(_tray_unref_idle, old_menu);
     }
     current_menu = menu;
     g_object_ref(current_menu);  // Keep a reference for showing
@@ -155,8 +171,13 @@ void tray_update(struct tray *tray) {
     // If there's already an update pending, wait for it to complete
     // and claim the next pending update slot.
     pthread_mutex_lock(&async_update_mutex);
-    while (async_update_pending) {
+    while (async_update_pending && !async_update_exited) {
       pthread_cond_wait(&async_update_cv, &async_update_mutex);
+    }
+    if (async_update_exited) {
+      // VipleStream §REVIEW-1213 U057#2：托盤 loop 已停，排進去的 idle 不會再跑，不要再等
+      pthread_mutex_unlock(&async_update_mutex);
+      return;
     }
     async_update_pending = true;
     pthread_mutex_unlock(&async_update_mutex);
@@ -262,11 +283,24 @@ static gboolean tray_exit_internal(gpointer user_data) {
 }
 
 void tray_exit(void) {
+  // VipleStream §REVIEW-1213 U057#2：托盤執行緒自己呼叫時（Quit 選單 → raise(SIGINT) → end_tray）
+  // 不能等 async_update_pending（要回到 main loop 才會清），直接收尾並叫醒等更新的背景執行緒。
+  if (g_main_context_is_owner(g_main_context_default())) {
+    loop_result = -1;
+    tray_exit_internal(NULL);
+    pthread_mutex_lock(&async_update_mutex);
+    async_update_exited = true;
+    async_update_pending = false;
+    pthread_cond_broadcast(&async_update_cv);
+    pthread_mutex_unlock(&async_update_mutex);
+    return;
+  }
   // Wait for any pending callbacks to complete
   pthread_mutex_lock(&async_update_mutex);
   while (async_update_pending) {
     pthread_cond_wait(&async_update_cv, &async_update_mutex);
   }
+  async_update_exited = true;  // VipleStream §REVIEW-1213 U057#2
   pthread_mutex_unlock(&async_update_mutex);
 
   // Perform cleanup on the main thread

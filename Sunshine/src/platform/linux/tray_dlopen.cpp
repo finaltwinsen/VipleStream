@@ -72,6 +72,7 @@ namespace {
   using GMainIsOwnerFn = int (*)(void *);
   using GMainDefaultFn = void *(*)();
   using GMainInvokeFn = unsigned (*)(void *, int (*)(void *), void *);
+  using GIdleAddFn = unsigned (*)(int (*)(void *), void *);
   using GTypeCheckFn = int (*)(void *, unsigned long);
 
   struct TrayApi {
@@ -131,6 +132,7 @@ namespace {
     GMainIsOwnerFn g_main_context_is_owner = nullptr;
     GMainDefaultFn g_main_context_default = nullptr;
     GMainInvokeFn g_main_context_invoke = nullptr;
+    GIdleAddFn g_idle_add = nullptr;
     GTypeCheckFn g_type_check_instance_is_a = nullptr;
 
     bool ready = false;
@@ -139,6 +141,7 @@ namespace {
   TrayApi g_api;
   unsigned long g_seq = 0;
   bool g_async_pending = false;
+  bool g_async_exited = false;  // §REVIEW-1213 U057#2：tray_exit 之後的 tray_update 直接返回（受 g_async_mu 保護）
   pthread_cond_t g_async_cv = PTHREAD_COND_INITIALIZER;
   pthread_mutex_t g_async_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -273,6 +276,7 @@ namespace {
     load_sym(glib, "g_main_context_is_owner", g_api.g_main_context_is_owner, missing);
     load_sym(glib, "g_main_context_default", g_api.g_main_context_default, missing);
     load_sym(glib, "g_main_context_invoke", g_api.g_main_context_invoke, missing);
+    load_sym(glib, "g_idle_add", g_api.g_idle_add, missing);
     load_sym(glib, "g_type_check_instance_is_a", g_api.g_type_check_instance_is_a, missing);
 
     if (missing != nullptr) {
@@ -323,14 +327,31 @@ namespace {
     return menu;
   }
 
+  // §REVIEW-1213 U057#1：舊選單延到 idle 才放掉。
+  int unref_idle(void *obj) {
+    g_api.g_object_unref(obj);
+    return kGSourceRemove;
+  }
+
   int tray_update_internal(void *user_data) {
     auto *tray = static_cast<struct tray *>(user_data);
     if (g_indicator != nullptr && is_indicator(g_indicator)) {
       g_api.app_indicator_set_icon_full(g_indicator, tray->icon, tray->icon);
       void *menu = build_menu(tray->menu);
+      // §REVIEW-1213 U057#1：選單 activate 回呼裡也會走到這裡（托盤執行緒是 main context 的 owner，
+      // 直接套用不排隊）。app_indicator_set_menu 會放掉 indicator 持有的舊選單參照，這裡再 unref
+      // 一次，舊 GtkMenu 就在自己的 menu item 還沒從 activate 返回時被終結。先多留一份參照，
+      // 到 idle（回到 main loop、activate 已返回）才放掉。
+      void *old_menu = g_menu;
+      if (old_menu != nullptr) {
+        g_api.g_object_ref(old_menu);
+      }
       g_api.app_indicator_set_menu(g_indicator, menu);
       if (g_menu != nullptr) {
         g_api.g_object_unref(g_menu);
+      }
+      if (old_menu != nullptr) {
+        g_api.g_idle_add(unref_idle, old_menu);
       }
       g_menu = menu;
       g_api.g_object_ref(g_menu);
@@ -495,8 +516,13 @@ void tray_update(struct tray *tray) {
     return;
   }
   pthread_mutex_lock(&g_async_mu);
-  while (g_async_pending) {
+  while (g_async_pending && !g_async_exited) {
     pthread_cond_wait(&g_async_cv, &g_async_mu);
+  }
+  if (g_async_exited) {
+    // §REVIEW-1213 U057#2：托盤 loop 已停，排進去的 idle 不會再跑，不要再等
+    pthread_mutex_unlock(&g_async_mu);
+    return;
   }
   g_async_pending = true;
   pthread_mutex_unlock(&g_async_mu);
@@ -521,10 +547,25 @@ void tray_exit(void) {
   if (!g_api.ready) {
     return;
   }
+  // §REVIEW-1213 U057#2：托盤執行緒自己呼叫時（「Quit」選單 → raise(SIGINT) → 訊號處理常式
+  // → end_tray 就在這條執行緒上）不能等 g_async_pending：那個旗標要托盤執行緒回到 main loop
+  // 跑 idle 才會清，等下去就自己卡死自己。改成直接收尾，並叫醒還在等更新的背景執行緒
+  // （tray 結構是靜態的，排著的 idle 之後就算跑到，tray_update_internal 也會因 indicator 已清掉而跳過）。
+  if (g_api.g_main_context_is_owner(g_api.g_main_context_default())) {
+    g_loop_result = -1;
+    tray_exit_internal(nullptr);
+    pthread_mutex_lock(&g_async_mu);
+    g_async_exited = true;
+    g_async_pending = false;
+    pthread_cond_broadcast(&g_async_cv);
+    pthread_mutex_unlock(&g_async_mu);
+    return;
+  }
   pthread_mutex_lock(&g_async_mu);
   while (g_async_pending) {
     pthread_cond_wait(&g_async_cv, &g_async_mu);
   }
+  g_async_exited = true;  // §REVIEW-1213 U057#2
   pthread_mutex_unlock(&g_async_mu);
 
   g_loop_result = -1;

@@ -325,7 +325,13 @@ namespace vr::palvr_hands {
   }
 
   inline std::string format_milli(float v) {
-    long m = std::lround(static_cast<double>(v) * 1000.0);
+    // §REVIEW-1213 U024#1：make_hand 只擋 NaN／Inf，修改過的 client 可送有限但極大的座標。以前直接
+    // std::lround（回傳 long，Windows 是 32 位元），|v| ≥ 約 214 萬公尺就溢位（未定義行為），LONG_MIN 再取負
+    // 又是一次。超過 1e6 公尺（遠大於任何遊玩區）一律印 "na"，其餘用 64 位元的 llround。
+    if (!std::isfinite(v) || std::fabs(static_cast<double>(v)) > 1e6) {
+      return "na";
+    }
+    long long m = std::llround(static_cast<double>(v) * 1000.0);
     const bool neg = m < 0;
     if (neg) {
       m = -m;

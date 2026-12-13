@@ -9,6 +9,7 @@
 // local includes
 #include "config.h"
 #include "logging.h"
+#include "mdns_name.h"
 #include "network.h"
 #include "utility.h"
 
@@ -217,25 +218,8 @@ namespace net {
    * @return Hostname-based instance name or "VipleStream" if hostname is invalid.
    */
   std::string mdns_instance_name(const std::string_view &hostname) {
-    // Start with the unmodified hostname
-    std::string instancename {hostname.data(), hostname.size()};
-
-    // Truncate to 63 characters per RFC 6763 section 7.2.
-    if (instancename.size() > 63) {
-      instancename.resize(63);
-    }
-
-    for (auto i = 0; i < instancename.size(); i++) {
-      // Replace any spaces with dashes
-      if (instancename[i] == ' ') {
-        instancename[i] = '-';
-      } else if (!std::isalnum(instancename[i]) && instancename[i] != '-') {
-        // Stop at the first invalid character
-        instancename.resize(i);
-        break;
-      }
-    }
-
-    return !instancename.empty() ? instancename : "VipleStream";
+    // §REVIEW-1213 U091#3：改用 mdns_name.h。不再把 char 直接丟進 std::isalnum（非 ASCII 是未定義行為），
+    // 中文等 UTF-8 名稱照 RFC 6763 保留、截 63 位元組不切在碼點中間；整理不出名稱時加原始名稱的雜湊後綴。
+    return mdns_name::instance_name(hostname);
   }
 }  // namespace net

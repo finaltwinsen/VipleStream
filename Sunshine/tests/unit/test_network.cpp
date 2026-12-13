@@ -20,9 +20,10 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple("shortname-123", "shortname-123"),
     std::make_tuple("space 123", "space-123"),
     std::make_tuple("hostname.domain.test", "hostname"),
-    std::make_tuple("&", "Sunshine"),
-    std::make_tuple("", "Sunshine"),
-    std::make_tuple("😁", "Sunshine"),
+    // §REVIEW-1213 U091#3：fallback 是 VipleStream（整理不出名稱時加雜湊後綴），UTF-8 名稱照 RFC 6763 保留
+    std::make_tuple("", "VipleStream"),
+    std::make_tuple("😁", "😁"),
+    std::make_tuple("遊戲電腦", "遊戲電腦"),
     std::make_tuple(std::string(128, 'a'), std::string(63, 'a'))
   )
 );

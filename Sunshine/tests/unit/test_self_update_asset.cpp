@@ -224,6 +224,10 @@ TEST(PortableArchiveMember, AcceptsTreeAndRejectsEscapes) {
   EXPECT_FALSE(self_update::portable_archive_member_ok("ok/file", "/etc/passwd"));
   EXPECT_FALSE(self_update::portable_archive_member_ok("ok/file", "inside", true));
   EXPECT_FALSE(self_update::portable_archive_member_ok("has\nnewline", ""));
+  // §REVIEW-1213 U072#3：- 開頭的分量會被 mv 當成選項
+  EXPECT_FALSE(self_update::portable_archive_member_ok("viplestream-server/-t.", ""));
+  EXPECT_FALSE(self_update::portable_archive_member_ok("viplestream-server/--target-directory=.", ""));
+  EXPECT_TRUE(self_update::portable_archive_member_ok("viplestream-server/a-b", ""));
 }
 
 TEST(LocalPackageVersion, ParsesKnownFormatsAndRejectsInvalid) {

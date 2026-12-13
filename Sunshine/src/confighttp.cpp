@@ -361,7 +361,21 @@ namespace confighttp {
     }
 
     const auto &rawAuth = auth->second;
-    auto authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr("Basic "sv.length()));
+    // §REVIEW-1213 U081#4：以前不看前綴就 substr(6)，短於 6 個字元時丟 std::out_of_range
+    // （fail_guard 在解構時寫 401、例外再穿出 handler），而且不計入失敗次數、可一直重送。
+    // 現在先不分大小寫確認是 "Basic " 開頭；不是、或解碼丟例外，都記一次失敗再走正常的 401。
+    constexpr auto basic_prefix = "Basic "sv;
+    if (rawAuth.size() <= basic_prefix.size() || !boost::iequals(std::string_view(rawAuth).substr(0, basic_prefix.size()), basic_prefix)) {
+      auth_record_failure(address, rawAuth);
+      return false;
+    }
+    std::string authData;
+    try {
+      authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr(basic_prefix.size()));
+    } catch (const std::exception &) {
+      auth_record_failure(address, rawAuth);
+      return false;
+    }
 
     const auto index = static_cast<int>(authData.find(':'));
     if (index >= authData.size() - 1) {
@@ -733,6 +747,10 @@ namespace confighttp {
    */
   bool isChildPath(fs::path const &base, fs::path const &query) {
     auto relPath = fs::relative(base, query);
+    // §REVIEW-1213 U081#6：relative 失敗回空路徑時不可對 begin() 解參考；"." 是目錄自己，也不算子路徑
+    if (relPath.empty() || relPath == fs::path(".")) {
+      return false;
+    }
     return *(relPath.begin()) != fs::path("..");
   }
 
@@ -750,24 +768,39 @@ namespace confighttp {
 #endif
     fs::path nodeModulesPath(webDirPath / "assets");
 
-    // .relative_path is needed to shed any leading slash that might exist in the request path
-    auto filePath = fs::weakly_canonical(webDirPath / fs::path(request->path).relative_path());
+    // §REVIEW-1213 U081#6：未登入即可打的路由。/assets/x/.. 會回到 assets 目錄自己（以前過 child 檢查，
+    // 取副檔名時 substr(1) 丟 out_of_range）；路徑中間先碰到既有檔案時 weakly_canonical／relative 會丟
+    // filesystem_error。兩者都沒人接，例外穿出 handler。現在檔案系統段落整段 try、只接受一般檔案、
+    // 副檔名至少要有一個字元。
+    fs::path filePath;
+    std::string ext;
+    try {
+      // .relative_path is needed to shed any leading slash that might exist in the request path
+      filePath = fs::weakly_canonical(webDirPath / fs::path(request->path).relative_path());
 
-    // Don't do anything if the file does not exist or is outside the assets directory
-    if (!isChildPath(filePath, nodeModulesPath)) {
-      BOOST_LOG(warning) << "Someone requested a path " << filePath << " that is outside the assets folder";
+      // Don't do anything if the file does not exist or is outside the assets directory
+      if (!isChildPath(filePath, nodeModulesPath)) {
+        BOOST_LOG(warning) << "Someone requested a path " << filePath << " that is outside the assets folder";
+        bad_request(response, request);
+        return;
+      }
+      if (!fs::exists(filePath) || !fs::is_regular_file(filePath)) {
+        not_found(response, request);
+        return;
+      }
+      ext = filePath.extension().string();
+    } catch (const std::exception &) {
       bad_request(response, request);
       return;
     }
-    if (!fs::exists(filePath)) {
-      not_found(response, request);
+    if (ext.size() < 2) {
+      bad_request(response, request);
       return;
     }
 
-    auto relPath = fs::relative(filePath, webDirPath);
     // get the mime type from the file extension mime_types map
     // remove the leading period from the extension
-    auto mimeType = mime_types.find(relPath.extension().string().substr(1));
+    auto mimeType = mime_types.find(ext.substr(1));
     // check if the extension is in the map at the x position
     if (mimeType == mime_types.end()) {
       bad_request(response, request);
@@ -1532,6 +1565,7 @@ namespace confighttp {
 
   constexpr std::uint64_t LOG_TAIL_MIN_BYTES = 64ULL * 1024;  ///< `/api/logs?tail=` 的下限（位元組），低於就夾上來
   constexpr std::uint64_t LOG_TAIL_MAX_BYTES = 16ULL * 1024 * 1024;  ///< `/api/logs?tail=` 的上限（位元組），超過就夾下來
+  constexpr std::uint64_t LOG_FULL_MAX_BYTES = 48ULL * 1024 * 1024;  ///< §REVIEW-1213 U082#6：不帶 tail 時最多回這麼多（log 32 MB 換檔，正常整檔都在內）
 
   /**
    * @brief 把 CRLF 就地併成 LF（單獨的 CR 保留）。
@@ -1617,7 +1651,18 @@ namespace confighttp {
         if (tail_requested && file_size > tail_bytes) {
           start = file_size - tail_bytes;
         }
-        content.resize(static_cast<std::size_t>(file_size - start));
+        // §REVIEW-1213 U082#6：沒帶 tail 時以前整檔一次配置（log 正常 32 MB 就換檔，但檔案本身沒有上限），
+        // resize 失敗丟 bad_alloc 會穿出 handler。現在不帶 tail 也夾上限（只回檔尾，X-Log-Start 照實標），
+        // 配置失敗回 503。
+        if (!tail_requested && file_size > LOG_FULL_MAX_BYTES) {
+          start = file_size - LOG_FULL_MAX_BYTES;
+        }
+        try {
+          content.resize(static_cast<std::size_t>(file_size - start));
+        } catch (const std::bad_alloc &) {
+          response->write(SimpleWeb::StatusCode::server_error_service_unavailable, "Log too large to load right now");
+          return;
+        }
         in.seekg(static_cast<std::streamoff>(start), std::ios::beg);
         in.read(content.data(), static_cast<std::streamsize>(content.size()));
         content.resize(static_cast<std::size_t>(in.gcount()));

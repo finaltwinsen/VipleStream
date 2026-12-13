@@ -1169,7 +1169,13 @@ namespace proc {
       return;
     }
     const std::string name = snap.name;
-    const auto env = _env;
+    // §REVIEW-1213 U080#5：_env 由 execute()／terminate() 在 _state_mutex 下改寫；主控台「結束 App」走
+    // stream_menu 的 detached 執行緒進來時沒拿這把鎖，複製到一半的環境變數會崩潰。這裡自己拿（遞迴鎖，
+    // /cancel 已持有也不會卡），複製完就放。
+    const auto env = [this] {
+      std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+      return _env;
+    }();
     const uint32_t steam_id = parse_steam_app_id(snap.steam_app_id);
     const auto quit_at = std::chrono::steady_clock::now();
     // §STEAM-QUIT-EARLY：啟動要求剛送出、遊戲的行程還沒出現時（Steam 要先檢查更新、同步存檔，幾秒後才有行程），

@@ -228,11 +228,20 @@ namespace service_ctrl {
       return false;
     }
 
-    SERVICE_STATUS status;
+    // §REVIEW-1213 U086#2：查詢失敗時 status 不會被寫入，以前迴圈結束後照讀未初始化的值（垃圾值剛好是
+    // SERVICE_RUNNING 就誤判成功）。現在先清零，查詢失敗直接回失敗。
+    SERVICE_STATUS status {};
+    bool queried = false;
     do {
       Sleep(1000);
       std::cout << '.';
-    } while (sc.query_service_status(status) && status.dwCurrentState == SERVICE_START_PENDING);
+      queried = sc.query_service_status(status);
+    } while (queried && status.dwCurrentState == SERVICE_START_PENDING);
+
+    if (!queried) {
+      BOOST_LOG(error) << std::format("{} status query failed while starting"sv, platf::SERVICE_NAME);
+      return false;
+    }
 
     if (status.dwCurrentState != SERVICE_RUNNING) {
       BOOST_LOG(error) << std::format("{} failed to start: {}"sv, platf::SERVICE_NAME, status.dwWin32ExitCode);

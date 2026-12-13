@@ -24,6 +24,7 @@
 #include <thread>
 
 #if !defined(_WIN32)
+  #include <cerrno>
   #include <fcntl.h>
   #include <sys/mman.h>
   #include <sys/stat.h>
@@ -87,6 +88,34 @@ namespace platf::linux_vr {
       return dir + "/" + name;
     }
 
+#if !defined(_WIN32)
+    // §REVIEW-1213 U058#1：/dev/shm 是全員可建檔的 sticky 目錄。以前 open(O_RDWR|O_CREAT, 0600) 會沿用別人先放好的
+    // 檔案或符號連結（0600 只在真的新建時生效），接著無條件 ftruncate＋mmap 寫入：連結指到的檔會被截斷覆寫，
+    // 別人先建的 0666 檔則讓其他使用者能改／讀頭部姿態。現在：先 O_EXCL 新建；已存在就 O_NOFOLLOW 重開，
+    // 必須是自己擁有的一般檔案才用，並把權限收回 0600。對端（遊戲／runtime，同一個使用者）先建檔的情況照常可用。
+    // 回傳 fd（失敗 -1）；size_out 是目前檔案大小。
+    int open_owned_shm(const char *path, off_t &size_out) {
+      int fd = ::open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (fd < 0 && errno == EEXIST) {
+        fd = ::open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+      }
+      if (fd < 0) {
+        return -1;
+      }
+      struct stat st {};
+      if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+        BOOST_LOG(error) << "[VIPLE-VR-LINUX] refusing shm file not owned by us (or not a regular file): " << path;
+        ::close(fd);
+        return -1;
+      }
+      if ((st.st_mode & 0777) != 0600) {
+        (void) ::fchmod(fd, 0600);
+      }
+      size_out = st.st_size;
+      return fd;
+    }
+#endif
+
     template <typename T>
     T *map_file(const char *path, T *&slot, bool &failed) {
       if (slot != nullptr) {
@@ -100,12 +129,14 @@ namespace platf::linux_vr {
       failed = true;  // Windows 沒有路徑式的共享檔（見檔頭）
       return nullptr;
 #else
-      int fd = ::open(path, O_RDWR | O_CREAT, 0600);
+      off_t cur_size = 0;
+      int fd = open_owned_shm(path, cur_size);  // §REVIEW-1213 U058#1
       if (fd < 0) {
         failed = true;
         return nullptr;
       }
-      if (::ftruncate(fd, static_cast<off_t>(kMapBytes)) != 0) {
+      // 只在不夠大時才放大（以前無條件截成 4096，讀取路徑的 read_stamped_pose 也會截斷）
+      if (cur_size < static_cast<off_t>(kMapBytes) && ::ftruncate(fd, static_cast<off_t>(kMapBytes)) != 0) {
         ::close(fd);
         failed = true;
         return nullptr;
@@ -190,20 +221,14 @@ namespace platf::linux_vr {
       g_open_failed = true;  // 帕魯的 /dev/shm 只在 Linux（Windows 的帕魯走 palvr_bridge_win）
       return false;
 #else
-      int fd = ::open(kPosePath, O_RDWR | O_CREAT, 0600);
+      off_t cur_size = 0;
+      int fd = open_owned_shm(kPosePath, cur_size);  // §REVIEW-1213 U058#1
       if (fd < 0) {
         g_open_failed = true;
         BOOST_LOG(error) << "[VIPLE-VR-LINUX] pose shm open failed";
         return false;
       }
-      struct stat st {};
-      if (::fstat(fd, &st) != 0) {
-        ::close(fd);
-        g_open_failed = true;
-        BOOST_LOG(error) << "[VIPLE-VR-LINUX] pose shm stat failed";
-        return false;
-      }
-      if (static_cast<size_t>(st.st_size) < kMapBytes) {
+      if (static_cast<size_t>(cur_size) < kMapBytes) {
         if (::ftruncate(fd, static_cast<off_t>(kMapBytes)) != 0) {
           ::close(fd);
           g_open_failed = true;

@@ -325,8 +325,9 @@ namespace rtsp_stream {
           // If content_length > bytes read, then we need to store current data read,
           // to be appended by the next read.
           std::string_view content {option->content ? option->content : ""};
-          auto begin_it = std::find_if(content.begin(), content.end(), [](auto ch) {
-            return (bool) std::isdigit(ch);
+          // §REVIEW-1213 U083#8：char 是有號的，≥0x80 的位元組直接丟進 std::isdigit 是未定義行為（CRT 用負值查表）
+          auto begin_it = std::find_if(content.begin(), content.end(), [](char ch) {
+            return ch >= '0' && ch <= '9';
           });
           auto begin_ptr = content.data() + std::distance(content.begin(), begin_it);
 

@@ -219,6 +219,7 @@ namespace self_update {
       const auto slash = name.find('/', i);
       const auto comp = name.substr(i, slash == std::string::npos ? std::string::npos : slash - i);
       if (comp.empty() || comp == "." || comp == "..") return false;
+      if (comp.front() == '-') return false;  // §REVIEW-1213 U072#3：與 viple_member_name_ok 同步（- 開頭會被工具當選項）
       if (slash == std::string::npos) break;
       i = slash + 1;
       if (i == name.size()) break;

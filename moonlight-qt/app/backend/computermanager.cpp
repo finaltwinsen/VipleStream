@@ -1334,13 +1334,16 @@ class PendingPairingTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin)
+    PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin, int token)
         : m_ComputerManager(computerManager),
           m_Computer(computer),
           m_Pin(pin)
     {
+        // §REVIEW-1213 U401#1：把這一次配對的 token 接在結果後面送出去
         connect(this, &PendingPairingTask::pairingCompleted,
-                computerManager, &ComputerManager::pairingCompleted);
+                computerManager, [computerManager, token](NvComputer* computer, QString error) {
+                    emit computerManager->pairingCompleted(computer, error, token);
+                });
     }
 
 signals:
@@ -1415,11 +1418,11 @@ private:
     QString m_Pin;
 };
 
-void ComputerManager::pairHost(NvComputer* computer, QString pin)
+void ComputerManager::pairHost(NvComputer* computer, QString pin, int token)
 {
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for pairing to complete
-    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin);
+    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin, token);
     QThreadPool::globalInstance()->start(pairing);
 }
 

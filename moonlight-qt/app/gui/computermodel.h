@@ -53,7 +53,8 @@ public:
 
     Q_INVOKABLE QString generatePinString();
 
-    Q_INVOKABLE void pairComputer(int computerIndex, QString pin);
+    // §REVIEW-1213 U401#1：回傳這一次配對的序號，pairingCompleted 會帶同一個序號
+    Q_INVOKABLE int pairComputer(int computerIndex, QString pin);
 
     Q_INVOKABLE void testConnectionForComputer(int computerIndex);
 
@@ -92,13 +93,13 @@ public:
     Q_INVOKABLE QString nameAt(int index) const;
 
 signals:
-    void pairingCompleted(QVariant error);
+    void pairingCompleted(QVariant error, int token);
     void connectionTestCompleted(int result, QString blockedPorts);
 
 private slots:
     void handleComputerStateChanged(NvComputer* computer);
 
-    void handlePairingCompleted(NvComputer* computer, QString error);
+    void handlePairingCompleted(NvComputer* computer, QString error, int token);
 
 private:
     // §UI-HIDE-SELF：主機頁不列這台電腦自己的 server

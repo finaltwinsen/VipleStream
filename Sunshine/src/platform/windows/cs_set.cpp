@@ -37,12 +37,28 @@ namespace platf::dxgi {
     if (!state_.compare_exchange_strong(expected, compiling, std::memory_order_acq_rel)) {
       return;
     }
+    // §REVIEW-1213 U048#1：契約是「編譯失敗也算完成、場次照常、只是不附向量」。以前任何例外（bytecode 複製、
+    // map 插入、BOOST_LOG 的配置失敗）都會跳過下面把 state_ 設成 finished 的那行，狀態永遠停在 compiling，
+    // 這一輪行程的協力補幀就關掉了；在 std::thread 裡沒接住還會 std::terminate 整個 host。
+    // 現在每個 blob 用 RAII 釋放、整段包 try，無論如何都走到 finished。
+    auto mark_finished = util::fail_guard([this]() {
+      state_.store(finished, std::memory_order_release);
+    });
     const auto t0 = std::chrono::steady_clock::now();
-    const auto path = utf_utils::from_utf8(file_);
     std::size_t failed = 0;
+    try {
+    const auto path = utf_utils::from_utf8(file_);
     for (const auto &entry : entries_) {
       ID3DBlob *code = nullptr;
       ID3DBlob *msg = nullptr;
+      auto release_blobs = util::fail_guard([&code, &msg]() {
+        if (msg) {
+          msg->Release();
+        }
+        if (code) {
+          code->Release();
+        }
+      });
       const DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
       const HRESULT hr = D3DCompileFromFile(path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry.c_str(), "cs_5_0", flags, 0, &code, &msg);
       if (msg) {
@@ -56,7 +72,6 @@ namespace platf::dxgi {
         } else {
           BOOST_LOG(debug) << tag_ << " shader "sv << entry << ": "sv << text;
         }
-        msg->Release();
       }
       if (FAILED(hr) || !code) {
         BOOST_LOG(error) << tag_ << " compile "sv << entry << " failed: 0x"sv << util::hex(hr).to_string_view();
@@ -65,10 +80,19 @@ namespace platf::dxgi {
         const auto *bytes = static_cast<const std::uint8_t *>(code->GetBufferPointer());
         code_[entry].assign(bytes, bytes + code->GetBufferSize());
       }
-      if (code) {
-        code->Release();
-      }
     }
+    } catch (const std::exception &e) {
+      failed = entries_.size();
+      try {
+        BOOST_LOG(error) << tag_ << " shader compile aborted: "sv << e.what();
+      } catch (...) {
+      }
+      return;  // mark_finished 仍會把狀態設成 finished
+    } catch (...) {
+      failed = entries_.size();
+      return;
+    }
+    mark_finished.disable();
     state_.store(finished, std::memory_order_release);
     BOOST_LOG(info) << tag_ << " motion shaders compiled in the background: "sv << (entries_.size() - failed) << '/' << entries_.size() << " in "sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
@@ -79,10 +103,16 @@ namespace platf::dxgi {
     if (state == idle) {
       try {
         std::thread([this]() {
-          compile();
+          try {
+            compile();
+          } catch (...) {
+            // §REVIEW-1213 U048#1：compile() 已自己接住；這層防止 std::thread 本體丟例外直接 terminate
+          }
         }).detach();
-      } catch (const std::system_error &e) {
-        // 開不了執行緒：下一張畫面再試，場次照常
+      } catch (const std::exception &e) {
+        // 開不了執行緒：下一張畫面再試，場次照常。
+        // §REVIEW-1213 U048#1：MSVC 的 std::thread 先配置 callable，失敗丟的是 bad_alloc 而不是 system_error，
+        // 以前只接 system_error，bad_alloc 會從影像轉換執行緒穿出去。
         BOOST_LOG(warning) << tag_ << " could not start compiling shaders: "sv << e.what();
       }
     }
@@ -133,15 +163,19 @@ namespace platf::dxgi {
     }
     try {
       std::thread([flat, vr]() {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        if (flat) {
-          flat_mv_shaders().compile();
-        }
-        if (vr) {
-          vr_mv_shaders().compile();
+        try {
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+          if (flat) {
+            flat_mv_shaders().compile();
+          }
+          if (vr) {
+            vr_mv_shaders().compile();
+          }
+        } catch (...) {
+          // §REVIEW-1213 U048#1：執行緒本體不可讓例外跑出去（std::terminate）
         }
       }).detach();
-    } catch (const std::system_error &e) {
+    } catch (const std::exception &e) {  // §REVIEW-1213 U048#1：含 bad_alloc
       BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] could not start compiling shaders: "sv << e.what();
     }
   }

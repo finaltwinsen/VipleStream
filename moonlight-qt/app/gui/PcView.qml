@@ -176,18 +176,23 @@ CenteredGridView {
             var pin = computerModel.generatePinString()
 
             // Kick off pairing in the background
-            computerModel.pairComputer(st.index, pin)
+            // §REVIEW-1213 U401#1：記下這一次的序號；取消後立刻重配時，上一次晚到的結果帶的是舊序號，不會關掉新的 PIN
+            pairDialog.pairToken = computerModel.pairComputer(st.index, pin)
 
             // Display the pairing dialog
-            // §REVIEW-1104：新的一次配對清掉上次的取消旗標，避免晚到的結果被吃掉
+            // §REVIEW-1104：新的一次配對清掉上次的取消旗標（舊結果已由序號擋掉，不會吃到這個旗標）
             pairDialog.pairingCancelled = false
             pairDialog.pin = pin
             pairDialog.open()
         }
     }
 
-    function pairingComplete(error)
+    function pairingComplete(error, token)
     {
+        // §REVIEW-1213 U401#1：不是目前這一次的結果（取消後又重配，上一次的才回來）一律不理
+        if (token !== pairDialog.pairToken) {
+            return
+        }
         // §REVIEW-1104：使用者已取消配對時，晚到的結果不要再改畫面或跳出錯誤
         if (pairDialog.pairingCancelled) {
             pairDialog.pairingCancelled = false
@@ -1029,6 +1034,7 @@ CenteredGridView {
         property string pin : "0000"
         property bool pairingCancelled : false
         property bool closingAfterComplete : false
+        property int pairToken : 0  // §REVIEW-1213 U401#1
         standardButtons: Dialog.Cancel
 
         onRejected: {

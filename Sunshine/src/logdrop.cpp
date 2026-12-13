@@ -2513,7 +2513,10 @@ namespace logdrop {
       }
     }
 
-    spool_record make_record(const std::string &note, const std::string &trigger, bool prefer_previous) {
+    // §REVIEW-1213 U076#2：以前在這裡（spool 與上傳都還沒成功）就 remember_crash_hash；之後 spool 被保留上限丟掉、
+    // 寫入失敗、POST 也失敗時，這份報告消失而且下次啟動被當成已送過（只記最近 8 個雜湊，不會過一陣子再試）。
+    // 現在只把雜湊交給呼叫端，等 spool 真的留下（kept）或 POST 成功才記。
+    spool_record make_record(const std::string &note, const std::string &trigger, bool prefer_previous, std::string *crash_hash_out = nullptr) {
       const auto secrets = collect_secrets();
       spool_record rec;
       rec.trigger = trigger;
@@ -2530,17 +2533,23 @@ namespace logdrop {
       // payload 在寫進 spool 之前就遮完。server 的協定是 encoding=text，spool 存的就是這份遮過的本文，不再讀 log。
       std::string crash_hash;
       rec.payload = build_payload(config::sunshine.log_file, secrets, prefer_previous, trigger, &crash_hash);
-      if (prefer_previous && !rec.payload.empty() && !crash_hash.empty()) {
-        // LD-005：決定送（或進 spool）就記下來。同一份內容下次啟動不再送。
-        remember_crash_hash(crash_hash);
+      if (crash_hash_out != nullptr) {
+        // LD-005：同一份內容下次啟動不再送——但要等真的留下或送出才記（見上）
+        *crash_hash_out = (prefer_previous && !rec.payload.empty()) ? crash_hash : std::string {};
       }
       return rec;
     }
 
-    result_t deliver(spool_record rec, bool manual) {
+    result_t deliver(spool_record rec, bool manual, const std::string &crash_hash = {}) {
       auto stored = write_record(rec, true);
       if (!stored) {
         BOOST_LOG(warning) << "[VIPLE-LOGDROP] spool dropped reason=write";
+      }
+      bool hash_remembered = false;
+      if (!crash_hash.empty() && stored && stored->kept) {
+        // §REVIEW-1213 U076#2：已在 spool 裡、之後會補送，可以記了
+        remember_crash_hash(crash_hash);
+        hash_remembered = true;
       }
       std::unique_lock<std::mutex> lock(g_upload_mutex, std::defer_lock);
       if (manual) {
@@ -2573,12 +2582,15 @@ namespace logdrop {
       lock.unlock();
       if (result.ok && !result.code.empty()) {
         remember_success(result.code);
+        if (!crash_hash.empty() && !hash_remembered) {
+          remember_crash_hash(crash_hash);  // §REVIEW-1213 U076#2：送出成功才記
+        }
       }
       finish_delivery(stored ? &*stored : nullptr, std::move(rec), result);
       return result;
     }
 
-    void spool_only(spool_record rec, const char *reason) {
+    void spool_only(spool_record rec, const char *reason, const std::string &crash_hash = {}) {
       const std::string trigger = rec.trigger;
       rec.attempts = 0;
       rec.next_ms = wall_now_ms();
@@ -2588,7 +2600,10 @@ namespace logdrop {
         return;
       }
       if (!stored->kept) {
-        return;
+        return;  // §REVIEW-1213 U076#2：沒留下就不記雜湊，下次啟動還能再試
+      }
+      if (!crash_hash.empty()) {
+        remember_crash_hash(crash_hash);
       }
       BOOST_LOG(info) << "[VIPLE-LOGDROP] spooled code=- trigger=" << log_trigger(trigger) << " bytes=" << stored->bytes << " reason=" << reason;
     }
@@ -2909,7 +2924,9 @@ namespace logdrop {
     }
     try {
       // 手動：先把遮完的本文寫進 spool 再送。另一條上傳佔著鎖時回 busy，檔留著給補送。
-      return deliver(make_record(note, trigger, prefer_previous), true);
+      std::string crash_hash;
+      auto rec = make_record(note, trigger, prefer_previous, &crash_hash);
+      return deliver(std::move(rec), true, crash_hash);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] upload failed: internal (" << clip_log_text(e.what()) << ")";
       return {false, {}, "internal"};
@@ -2996,7 +3013,8 @@ namespace logdrop {
             BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: disabled trigger=" << trigger;
             return;
           }
-          auto rec = make_record("", trigger, prefer_previous);
+          std::string crash_hash;
+          auto rec = make_record("", trigger, prefer_previous, &crash_hash);
           if (prefer_previous && rec.payload.empty()) {
             // LD-005：找不到可以確認是上一輪的 log（原因已在 build_payload 記下）。不送空白或錯的那份。
             BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: no previous log trigger=" << trigger;
@@ -3004,12 +3022,12 @@ namespace logdrop {
           }
           if (defer) {
             // 只進佇列。不要在這條路徑 POST，也不要立刻補送，否則當機迴圈的保險沒有用。
-            spool_only(std::move(rec), "crash_burst");
+            spool_only(std::move(rec), "crash_burst", crash_hash);
             return;
           }
           // 自動上傳要等鎖，不能走手動的 try_lock；否則撞上補送會被當成 busy 而沒有即時送出。
           // deliver 成功時已經 remember_success。
-          deliver(std::move(rec), false);
+          deliver(std::move(rec), false, crash_hash);
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
         } catch (...) {

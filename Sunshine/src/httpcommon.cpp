@@ -286,10 +286,19 @@ namespace http {
   }
 
   std::string url_get_host(const std::string &url) {
+    // §REVIEW-1213 U029#1：curl_url_set 的第四個參數是 CURLU_* 旗標，以前誤傳 URL 長度，長度的位元
+    // 會打開 CURLU_DISALLOW_USER、CURLU_URLDECODE 等選項，使這裡切出的主機和 download_file 實際連線的
+    // 不是同一套規則（封面網址的主機允許清單靠這支）。改傳 0（預設解析），並檢查每一步的失敗。
     CURLU *curlu = curl_url();
-    curl_url_set(curlu, CURLUPART_URL, url.c_str(), static_cast<unsigned int>(url.length()));
-    char *host;
-    if (curl_url_get(curlu, CURLUPART_HOST, &host, 0) != CURLUE_OK) {
+    if (curlu == nullptr) {
+      return "";
+    }
+    if (curl_url_set(curlu, CURLUPART_URL, url.c_str(), 0) != CURLUE_OK) {
+      curl_url_cleanup(curlu);
+      return "";
+    }
+    char *host = nullptr;
+    if (curl_url_get(curlu, CURLUPART_HOST, &host, 0) != CURLUE_OK || host == nullptr) {
       curl_url_cleanup(curlu);
       return "";
     }

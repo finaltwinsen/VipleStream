@@ -239,6 +239,7 @@ namespace nvenc {
     NV_ENC_REGISTERED_PTR registered_input_buffer = nullptr;  ///< Platform-specific input surface registered with `NvEncRegisterResource()`.
                                                               ///< Should be set in `create_and_register_input_buffer()`.
     void *async_event_handle = nullptr;  ///< (optional) Platform-specific handle of event object event.
+    bool async_encode_inflight = false;  ///< §REVIEW-1213 U047#4：放棄等待的那張圖可能還在編，destroy_encoder 先等它
                                          ///< Can be set in constructor or `init_library()`, must override `wait_for_async_event()`.
 
   private:

@@ -2,6 +2,7 @@
 
 #include "cli/commandlineparser.h"
 #include "logredactor.h"
+#include "nvicd_pin.h"
 #include "sfenv.h"
 #include "settings/streamingpreferences.h"
 #include "version_string.h"
@@ -109,6 +110,57 @@ QString detectOsString()
     return out;
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+// §REVIEW-1213 U046#2：開問題回報對話框會為了讀 GPU 名稱而 vkCreateInstance／vkDestroyInstance。gamescope 的 PCVR／
+// handback 路徑沒有 DISPLAY、跳過了 §CC1 的 NVIDIA ICD 釘住，這裡就會是第一次碰 NVIDIA ICD，重演 CC1（另一條執行緒在
+// negotiate 空窗跳到 NULL，或 destroy 把 ICD dlclose 掉）。現在只有釘住做過（成功，或本機沒有 NVIDIA ICD）才走 Vulkan，
+// 否則改讀 sysfs 的 PCI 廠商／裝置碼；Vulkan 路徑的每個 return 都 dlclose。
+static bool vulkanGpuProbeSafe()
+{
+    const char* pin = vipleNvidiaIcdPinStatus();
+    if (pin == nullptr) {
+        return false;  // 沒做過釘住（例如沒有 DISPLAY 的 gamescope 路徑）
+    }
+    const QByteArray s(pin);
+    return s.contains("not present") || s.contains("negotiate rc=0 ");
+}
+
+static QString sysfsGpuString()
+{
+    QString best;
+    for (int i = 0; i < 8; ++i) {
+        const QString base = QStringLiteral("/sys/class/drm/card%1/device/").arg(i);
+        QFile vf(base + QStringLiteral("vendor"));
+        QFile df(base + QStringLiteral("device"));
+        if (!vf.open(QIODevice::ReadOnly) || !df.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        bool okV = false, okD = false;
+        const uint vendor = QString::fromLatin1(vf.read(16)).trimmed().toUInt(&okV, 16);
+        const uint device = QString::fromLatin1(df.read(16)).trimmed().toUInt(&okD, 16);
+        if (!okV || !okD) {
+            continue;
+        }
+        QString name;
+        switch (vendor) {
+        case 0x10de: name = QStringLiteral("NVIDIA"); break;
+        case 0x1002: name = QStringLiteral("AMD"); break;
+        case 0x8086: name = QStringLiteral("Intel"); break;
+        default: name = QStringLiteral("PCI %1").arg(vendor, 4, 16, QLatin1Char('0')); break;
+        }
+        name += QStringLiteral(" [%1:%2]").arg(vendor, 4, 16, QLatin1Char('0')).arg(device, 4, 16, QLatin1Char('0'));
+        // 有獨顯（非 Intel）就優先
+        if (best.isEmpty() || vendor != 0x8086) {
+            best = name;
+            if (vendor != 0x8086) {
+                break;
+            }
+        }
+    }
+    return best.isEmpty() ? QStringLiteral("unknown") : best;
+}
+#endif
+
 QString detectGpuString()
 {
 #if defined(Q_OS_WIN32)
@@ -150,9 +202,17 @@ QString detectGpuString()
 #if defined(Q_OS_ANDROID)
     void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
 #else
+    if (!vulkanGpuProbeSafe()) {
+        return sysfsGpuString();  // §REVIEW-1213 U046#2
+    }
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 #endif
     if (lib != nullptr) {
+        // §REVIEW-1213 U046#2：每條 return 都放掉這次 dlopen 的參照（以前每開一次對話框就多一份、不會還）
+        struct LibCloser {
+            void* h;
+            ~LibCloser() { dlclose(h); }
+        } libCloser {lib};
         using VkInstance = struct VkInstance_T*;
         using VkPhysicalDevice = struct VkPhysicalDevice_T*;
         enum VkResult { VK_SUCCESS = 0 };
@@ -246,7 +306,11 @@ QString detectGpuString()
             }
         }
     }
+#if !defined(Q_OS_ANDROID)
+    return sysfsGpuString();
+#else
     return QStringLiteral("unknown");
+#endif
 #else
     return QStringLiteral("unknown");
 #endif
@@ -276,7 +340,6 @@ QString frucSummary(const StreamingPreferences* prefs)
     switch (prefs->frucBackend) {
     case StreamingPreferences::FB_GENERIC: return QStringLiteral("On (Generic)");
     case StreamingPreferences::FB_NVIDIA_OF: return QStringLiteral("On (NVOF)");
-    case StreamingPreferences::FB_DIRECTML: return QStringLiteral("On (DirectML)");
     case StreamingPreferences::FB_NCNN: return QStringLiteral("On (NCNN)");
     case StreamingPreferences::FB_SERVER_ASSIST: return QStringLiteral("On (Server-Assist)");
     case StreamingPreferences::FB_SERVER_ASSIST_LL: return QStringLiteral("On (Server-Assist-LL)");

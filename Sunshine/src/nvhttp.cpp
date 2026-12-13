@@ -781,12 +781,17 @@ namespace nvhttp {
     auto x509 = crypto::x509(conf_intern.servercert);
     auto sign = crypto::signature(x509);
     auto serversecret = crypto::rand(16);
+    auto serverchallenge = crypto::rand(16);
+    // §REVIEW-1213 U086#5：亂數失敗時 crypto::rand 回空字串，這次配對直接中止（不可拿可預測的值繼續）
+    if (serversecret.size() != 16 || serverchallenge.size() != 16) {
+      fail_pair(sess, tree, "Random number generation failed");
+      return;
+    }
 
     decrypted.insert(std::end(decrypted), std::begin(sign), std::end(sign));
     decrypted.insert(std::end(decrypted), std::begin(serversecret), std::end(serversecret));
 
     auto hash = crypto::hash({(char *) decrypted.data(), decrypted.size()});
-    auto serverchallenge = crypto::rand(16);
 
     std::string plaintext;
     plaintext.reserve(hash.size() + serverchallenge.size());
@@ -912,10 +917,29 @@ namespace nvhttp {
 
   template<class T>
   void print_req(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
+    // §REVIEW-1213 U003#4：/pair 一進來就呼叫這裡，比 uniqueid 的控制字元檢查早；未認證 client 的 query
+    // （%0A 會解成換行）原樣寫進 debug log 就能切出偽造的 log 行。所有值先把控制字元換成 \xNN 再寫。
+    const auto safe = [](std::string_view v) {
+      std::string out;
+      out.reserve(v.size());
+      for (const char c : v) {
+        const auto u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f) {
+          static constexpr char hex[] = "0123456789abcdef";
+          out += "\\x";
+          out += hex[u >> 4];
+          out += hex[u & 0xf];
+        } else {
+          out += c;
+        }
+      }
+      return out;
+    };
+
     BOOST_LOG(debug) << "TUNNEL :: "sv << tunnel<T>::to_string;
 
-    BOOST_LOG(debug) << "METHOD :: "sv << request->method;
-    BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
+    BOOST_LOG(debug) << "METHOD :: "sv << safe(request->method);
+    BOOST_LOG(debug) << "DESTINATION :: "sv << safe(request->path);
 
     for (auto &[name, val] : request->header) {
       // §REVIEW-1127 web_sec #17：跟 confighttp 共用遮罩清單（Authorization、Cookie、relay token…）
@@ -923,7 +947,7 @@ namespace nvhttp {
         BOOST_LOG(debug) << name << " -- CREDENTIALS REDACTED"sv;
         continue;
       }
-      BOOST_LOG(debug) << name << " -- " << val;
+      BOOST_LOG(debug) << safe(name) << " -- " << safe(val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
@@ -935,7 +959,7 @@ namespace nvhttp {
         BOOST_LOG(debug) << name << " -- <"sv << val.size() << " chars>"sv;
         continue;
       }
-      BOOST_LOG(debug) << name << " -- " << val;
+      BOOST_LOG(debug) << safe(name) << " -- " << safe(val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
@@ -1006,7 +1030,8 @@ namespace nvhttp {
         sess.client.uniqueID = std::move(uniqID);
         sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
 
-        BOOST_LOG(debug) << sess.client.cert;
+        // §REVIEW-1213 U003#4：解出來的憑證是未認證的任意內容（PEM 本身就有換行），只記長度
+        BOOST_LOG(debug) << "[PAIR-PHASE] getservercert clientcert bytes="sv << sess.client.cert.size();
         // §REVIEW-1111：先把參數都取完再放進 map（原本 salt 缺了會在 emplace 之後丟例外，留下半筆）
         auto salt = get_arg(args, "salt");
         // 過期的清掉（等 PIN 等了三分鐘以上：使用者早就放棄了；連線跟著關閉）
