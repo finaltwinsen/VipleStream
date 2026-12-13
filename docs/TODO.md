@@ -133,6 +133,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-13 §PW-FD-INIT** — Linux server 走 KWin 虛擬螢幕擷取時，編碼器探測丟掉的 display 會 close(0)，每次 /launch 後 fd 0 上的 HTTPS 連線
+  被關（client 看到「Server certificate mismatch (401)」、只有重啟後第一場連得上）；2.0.464 起就有。CachyOS 測試實例修正前後對照 10／10 正常。
+  沒驗：Linux --quic、真正的 resume；外部 KDE host 的實際回報。
 - **12-13 §QUIC-PIN（審查 H4）＋M20 補完** — host 在已驗身分的 /launch、/resume 回 `VipleStreamQuicCertSha256`；client（Qt、Android、common-c 兩份）
   有指紋就比對葉憑證、不符回 -105 不退 UDP，沒指紋放行並記 `[VIPLE-QUIC-PIN] no fingerprint`（使用者 12-13 決定）；有指紋的場次不用 0-RTT ticket。
   Windows 實測：舊 host not verified、新 host verified 兩場、假指紋 mismatch。Quest testMap 改用一次性 AhbImporter。批次 D 的 XR／播放器檔已在 Frame

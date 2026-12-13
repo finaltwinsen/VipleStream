@@ -1174,8 +1174,12 @@ namespace portal {
     struct stream_data_t stream_data;
     // §REVIEW-1103：每張 img 自己的 MemPtr 畫面緩衝（img 來自固定的池，數量有限）
     std::unordered_map<const platf::img_t *, std::vector<uint8_t>> img_storage;
-    int fd;
-    int node;
+    // §PW-FD-INIT（2026-12-13）：原本沒有初始值。KWin 虛擬螢幕還在背景建立時（vpending）display 初始化提早 return，
+    // init() 沒跑過，fd 是 0（make_shared 拿到的新記憶體），解構子的 close(fd) 就關掉 fd 0——不管那時 fd 0 是誰的。
+    // 每次 /launch 的編碼器探測都會建一個這樣的 display 再丟掉：server 啟動時先關掉 stdin，之後拿到 fd 0 的
+    // HTTPS 連線、PipeWire 的 epoll 等都會被關掉（client 看到 /launch 握手失敗＝「Server certificate mismatch (401)」）
+    int fd = -1;
+    int node = 0;
 
     static struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, uint32_t refresh_rate, int32_t format, uint64_t *modifiers, int n_modifiers, bool with_max_framerate) {
       struct spa_pod_frame object_frame;
