@@ -70,19 +70,18 @@ DRM／KMS 路徑與上述 Wayland 專屬路徑，只適用於從原始碼或 dis
 |---|---|---|---|
 | `FB_GENERIC` | ✓ **default**（`streamingpreferences.cpp` 的 `SER_FRUCBACKEND` 預設值）`genericfruc.cpp` D3D11 compute（ME → median → warp） | — | ✓ `FrucRenderer.java` GLES 等價 |
 | `FB_NVIDIA_OF` | ✓ `nvofruc.cpp` NVOFA 硬體光流（Pascal+） | — | — |
-| `FB_DIRECTML` | ✓ `directmlfruc.cpp` ONNX RIFE × DirectML（D3D12） | — | — |
+| （2＝已移除的 `FB_DIRECTML`） | 2026-12-14 拿掉；舊設定讀到 2 轉成主機協力（Vulkan 渲染器轉 Generic），log `[VIPLE-FRUC-MIGRATE]` | — | — |
 | `FB_NCNN` | ✓ `ncnnfruc.cpp` NCNN-Vulkan RIFE custom layer | — | — |
 
-ONNX models（`fruc.onnx` 22 MB + `fruc_fp16.onnx` 11 MB + `fruc_ifrnet_s.onnx`
-5.5 MB）固定 pin 在 `assets-onnx-v1` GitHub release tag，runtime ModelFetcher
-依需下載到 `%LOCALAPPDATA%\VipleStream\fruc_models\`。
+ModelFetcher 現在只下載 RIFE 4.25-lite 的 `flownet.bin`（NCNN 與 Vulkan Native-RIFE 共用；來源是 repo 的 raw 網址、驗 sha256），
+放在 `%LOCALAPPDATA%\VipleStream\fruc_models\`。DirectML 用的三個 ONNX model（`assets-onnx-v*` tag）隨 DirectML 後端在 2026-12-14 移除。
 
 ### 3.b PlVkRenderer 內建 FRUC override（不走 `IFrucBackend`）
 
 PlVkRenderer 自己有一條 §J.3.e.2.e1b override path，跑 NV12 → RGB → VkImage
 compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward：
 
-- **Windows：** 完整可用，`libs/windows/ncnn/` prebuilt + DML cascade fallback
+- **Windows：** 完整可用，`libs/windows/ncnn/` prebuilt
 - **Linux：** ncnn 經 `wsl_build_moonlight.sh` source build 進 `/usr/local/`
   （+9 MB AppImage，`NCNN_SIMPLEVK=OFF` 避免跟系統 vulkan SDK 撞 type）；技術上
   RIFE Phase B 可跑，但 stream pipeline 預設仍走 VkFrucRenderer
@@ -175,7 +174,6 @@ compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward
 | dav1d | `libdav1d-7.dll` | `libdav1d.so.7` |
 | SDL | `SDL2.dll` + `SDL3.dll`（`build_moonlight_package.cmd` 的 `[pkg 1/5]` 清單） | `libSDL2-2.0.so.0`：x64 AppImage 連結真正的 SDL2（不是 sdl2-compat），見 `build-appimage-native.sh` 檔頭 |
 | ncnn (Vulkan EP) | `ncnn.dll`（libs/windows/ncnn prebuilt） | `libncnn.so.1` source build with `NCNN_SIMPLEVK=OFF`（+9 MB） |
-| DirectML / ONNX Runtime | `DirectML.dll` + `onnxruntime.dll` | — Windows-only |
 | Aftermath SDK | `GFSDK_Aftermath_Lib.x64.dll` | — Windows-only |
 | nvvideoparser | （static linked，MSVC `/arch:AVX2`）| （static linked，gcc `-mavx2 -mfma -mavx512*`） |
 | Sunshine NVENC | `viplestream-server.exe` 內 | `libnvidia-encode.so`（system runtime） |

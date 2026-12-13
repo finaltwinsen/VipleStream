@@ -483,7 +483,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 |---|---|
 | 新的 `.fxc` shader | `build-tools\build_moonlight_package.cmd`：`[pkg 2/5]` 區段的 `for %%F in (d3d11_vertex.fxc …)`。`.hlsl` → `.fxc` 由同一段呼叫的 `compile_d3d11_shaders.ps1` 自動重編 |
 | 新的 DLL（放在 `moonlight-qt\libs\windows\lib\x64\`） | 同檔 `[pkg 1/5]` 區段的 `for %%F in (SDL2.dll …)` |
-| 新的 DLL（其他來源，例如 onnxruntime、NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
+| 新的 DLL（其他來源，例如 NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |

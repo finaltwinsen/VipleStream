@@ -1,18 +1,53 @@
 # VipleStream Moonlight — FRUC backend 備註
 
 FRUC = Frame Rate Up-Conversion，client 端對收到的 decoded 畫面做補幀，
-視覺 fps 是 server 實際輸出的 2 倍。有三個實作路徑，Moonlight UI 可切：
+視覺 fps 是 server 實際輸出的 2 倍。這裡記 D3D11 上 client 自己算的兩個路徑（另有主機協力、NCNN RIFE、Vulkan 內建補幀，見 `rendering_paths.md`）：
 
 | Backend | 實作 | 補幀品質 | 效能成本 |
 |---|---|---|---|
 | **Generic compute shader** | D3D11 compute shader（block-match ME + bilinear warp） | 輕量 motion-compensated | GPU 最輕，~0.5 ms/frame @ 1080p |
 | **NVIDIA Optical Flow (NvOF)** | NvOFFRUC SDK + CUDA（硬體 optical flow unit） | 高品質 motion | 吃 NVOFA 硬體時間，A1000 @ 1080p ~15-35 ms/frame |
-| **DirectML** | DML graph / ONNX model | 真 ML 補幀（跑 ONNX model 時） / 單純 crossfade（fallback inline graph） | DML kernel-launch 密集，A1000 跑 RIFE lite v2 ~20-25 ms/frame |
 
 ## 三條路上的共通改動
 
 - **180fps runtime cap 已拿掉**（session.cpp + d3d11va.cpp）— 使用者設 > 180 fps
   時 FRUC 不再被靜默停用
+- `SetMaximumFrameLatency(3)` 搭配 two-Present per real frame，vsync
+  pacing；移掉了 interp → real Present 之間的 `WaitForSingleObjectEx`
+  stall（那個 stall 在 244Hz display 上每幀吃 ~4 ms，會把 real fps 砍半）
+
+## 各 backend 專屬細節
+
+### Generic compute shader
+- shader 檔案：`moonlight-qt/app/d3d11_motionest_compute.hlsl` /
+  `d3d11_warp_compute.hlsl`，編譯出三套（Quality / Balanced / Performance）
+- Quality = 無 MV median filter，Balanced = 3×3 median，Performance =
+  5×5 median + 大 block size
+- iGPU（Intel UHD / Microsoft Basic Render）自動 cap 到 1080p，
+  否則 4K TDR
+
+### NVIDIA Optical Flow (NvOF)
+- **需要 bundle**：`NvOFFRUC.dll` + `cudart64_110.dll` 跟 Moonlight.exe 同
+  目錄（build script 已設好）
+- `NvOFFRUC.dll` 來自 NVIDIA Optical Flow SDK，import `cudart64_110.dll`
+  (CUDA 11.0 runtime) + `nvcuda.dll` + `nvofapi64.dll`；driver 帶 nvcuda
+  + nvofapi，cudart 要另外附（NVIDIA CUDA Toolkit 11.8 redistributable
+  取得，EULA 允許 redistribute）
+- timestamp 單位是 **秒**（不是毫秒）— v1.2.56 把 `SDL_GetTicks()/1000.0`
+  改過去；之前傳 ms 造成 NvOFFRUC 把每兩幀間距看成 17 秒，
+  觸發 `bRepeat=true` 放棄補幀
+- `processUs` 每幀真實耗時 log 每 60 幀印一次（`[VIPLE-FRUC-NvOF]`）
+- debug 環境變數：`VIPLE_NVOF_FORCE_USE=1` 強制吃 output 即便
+  `bRepeat=true`
+- A1000 實測：1080p @ 122fps 目標下 processUs 15-35 ms，吃不到 target
+
+### DirectML（2026-12-14 已移除）
+- DirectML（ONNX RIFE）後端、ModelFetcher 的三個 `.onnx`、`onnxruntime.dll` 與 DML 專用 shader 都拿掉了：
+  模型下載點 `assets-onnx-v2` 在 GitHub 不存在（404），使用者 12-12 決定不補傳、整個移除。
+- 設定裡舊的 DirectML（`frucBackend=2`）在讀設定時轉成主機協力（Vulkan 渲染器轉 Generic），log 是 `[VIPLE-FRUC-MIGRATE]`；
+  2 保留空號不再使用。命令列 `--fruc-backend directml` 也拿掉了。
+- 想要 ML 補幀的話用 NCNN RIFE（D3D11）或 Vulkan 渲染器的 RIFE；兩者共用 `flownet.bin`（ModelFetcher 從 repo 下載並驗 sha256）。
+
 - `SetMaximumFrameLatency(3)` 搭配 two-Present per real frame，vsync
   pacing；移掉了 interp → real Present 之間的 `WaitForSingleObjectEx`
   stall（那個 stall 在 244Hz display 上每幀吃 ~4 ms，會把 real fps 砍半）

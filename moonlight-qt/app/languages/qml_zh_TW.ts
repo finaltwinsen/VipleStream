@@ -1695,6 +1695,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 上的遊戲當掉了，所以串流已結束。這是遊戲本身的問題，不是連線造成的。</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>%1 上的遊戲沒有正常關閉，已幫你關掉並結束串流。</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>自動：沿用上一場的值</translation>
@@ -2373,8 +2378,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — 鎖死 D3D11VA，可搭配 NV-OF / DirectML / NCNN 補幀引擎</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — 鎖死 D3D11VA，可搭配 NV-OF / NCNN 補幀引擎</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2385,12 +2390,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>自動（推薦）：等同上游 Moonlight 的 hwaccel cascade，由 ffmpeg 挑第一個能 init 的硬解（Windows 通常 = D3D11VA）。沒有特殊需求就選這個。
 
-Direct3D 11：明確鎖死 D3D11VA，補幀引擎可選 Generic / NV-OF / DirectML / NCNN。跟「自動」目前行為相同，但保留為將來「禁止 helper 切到 Vulkan」的 hard-pin.
+Direct3D 11：明確鎖死 D3D11VA，補幀引擎可選 Generic / NV-OF / NCNN。跟「自動」目前行為相同，但保留為將來「禁止 helper 切到 Vulkan」的 hard-pin.
 
 Vulkan [實驗性]：強制 Vulkan-first cascade + 原生 Vulkan 渲染管線 + dual-present，補幀引擎內建（等同 Generic）。已知問題：NV driver 596.36 上 native vkCmdDecodeVideoKHR 在 ONLY mode 會 NVDEC device-lost；AMD APU 上 video session memory bind 226MB 階段 driver crash；PARALLEL+SW upload 路徑 perf 偏低（80+ ms/frame）。穩定後會回到推薦選項。</translation>
     </message>
@@ -2475,14 +2480,10 @@ EGL：維持原本順序，不主動偏好 Vulkan。</translation>
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute：D3D11／GLES 動態估計＋變形 shader。延遲約 1-2 ms，可到 240 fps，所有 D3D11 GPU（包括內顯）都能用。主機協力無法使用、或主機太慢時自動採用。
 
-NVIDIA Optical Flow：使用 Turing 以後（RTX 20/30/40 系列）專用的 NVOFA 硬體。消費級顯示卡約 5 ms，工作站 Ampere（A1000 等級）約 13 ms。硬體光流在遮擋邊緣產生的瑕疵型態跟 Generic 略有不同。
-
-DirectML：在 D3D12 DirectML EP 上執行內附的 RIFE 4.25 lite ONNX 模型——*真正*的動態補償機器學習補幀，動態畫面的畫質最好。每個運算元都有核心啟動的額外負擔（不論解析度，基本約 25 ms），所以需要 Tensor Core 等級的 GPU（主流 RTX 30/40 以上）才能在 720p 以上即時跑得動。GPU 較弱時，用戶端會自動逐級降低推論解析度（1080p → 720p → 540p → 480p → 360p），連 360p 都趕不上每格時間時就退回 Generic。</translation>
+NVIDIA Optical Flow：使用 Turing 以後（RTX 20/30/40 系列）專用的 NVOFA 硬體。消費級顯示卡約 5 ms，工作站 Ampere（A1000 等級）約 13 ms。硬體光流在遮擋邊緣產生的瑕疵型態跟 Generic 略有不同。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>
@@ -3099,11 +3100,6 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow（硬體光流＋變形；NVIDIA RTX 20 以上）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — RIFE 機器學習模型（需要強力 GPU；RTX 30/40 以上的 Tensor Core）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>

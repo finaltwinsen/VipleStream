@@ -1854,6 +1854,11 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
         <translation>Le jeu a planté sur %1, le streaming s&apos;est donc arrêté. Le problème vient du jeu lui-même, pas de la connexion.</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>Le jeu sur %1 ne s&apos;est pas fermé correctement : il a été fermé pour vous et le streaming s&apos;est arrêté.</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto : conservé depuis la session précédente</translation>
@@ -2241,11 +2246,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (flux matériel + warp ; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — modèle ML RIFE (nécessite un GPU puissant ; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>
@@ -2947,8 +2947,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — force D3D11VA ; compatible avec les moteurs d&apos;interpolation NV-OF / DirectML / NCNN</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — force D3D11VA ; compatible avec les moteurs d&apos;interpolation NV-OF / NCNN</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2959,12 +2959,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>Auto (recommandé) : équivaut à la cascade hwaccel de Moonlight d&apos;origine ; ffmpeg choisit le premier décodeur matériel qui parvient à s&apos;initialiser (sous Windows, généralement D3D11VA). Choisissez cette option si vous n&apos;avez pas de besoin particulier.
 
-Direct3D 11 : force explicitement D3D11VA ; le moteur d&apos;interpolation peut être Generic / NV-OF / DirectML / NCNN. Se comporte actuellement comme « Auto », mais est conservé comme verrouillage strict pour empêcher à l&apos;avenir le helper de basculer vers Vulkan.
+Direct3D 11 : force explicitement D3D11VA ; le moteur d&apos;interpolation peut être Generic / NV-OF / NCNN. Se comporte actuellement comme « Auto », mais est conservé comme verrouillage strict pour empêcher à l&apos;avenir le helper de basculer vers Vulkan.
 
 Vulkan [expérimental] : force la cascade Vulkan-first + pipeline de rendu Vulkan natif + dual-present, avec moteur d&apos;interpolation intégré (équivalent à Generic). Problèmes connus : avec le pilote NV 596.36, vkCmdDecodeVideoKHR natif en mode ONLY provoque un device-lost NVDEC ; sur APU AMD, le pilote plante à l&apos;étape video session memory bind de 226MB ; le chemin PARALLEL+SW upload a des performances faibles (80+ ms/frame). Redeviendra l&apos;option recommandée une fois stabilisé.</translation>
     </message>
@@ -3054,14 +3054,10 @@ EGL : conserve l&apos;ordre d&apos;origine sans privilégier Vulkan.</translatio
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute : estimation de mouvement et shader de déformation D3D11/GLES. Environ 1 à 2 ms de latence, évolue jusqu&apos;à 240 fps, fonctionne sur tout GPU D3D11, y compris les GPU intégrés. Utilisé automatiquement lorsque Server-assisted n&apos;est pas disponible ou que l&apos;hôte est trop lent.
 
-NVIDIA Optical Flow : matériel NVOFA dédié à partir de Turing (séries RTX 20/30/40). Environ 5 ms sur les cartes grand public, environ 13 ms sur les Ampere professionnelles (classe A1000). Le flux optique accéléré par le matériel produit un profil d&apos;artefacts légèrement différent de celui de Generic Compute sur les bords de désocclusion.
-
-DirectML : exécute le modèle ONNX RIFE 4.25 lite fourni sur le D3D12 DirectML EP – interpolation ML *réelle* compensée en mouvement, meilleure qualité visuelle sur du contenu dynamique. Le surcoût de lancement par opération (environ 25 ms de base, quelle que soit la résolution) impose un GPU de classe Tensor Core (RTX 30/40 milieu de gamme ou mieux) pour suivre en 720p+ en temps réel. Sur les GPU plus faibles, le client réduit automatiquement la résolution d&apos;inférence (1080p → 720p → 540p → 480p → 360p) et revient à Generic Compute si même le 360p ne tient pas dans le budget par image.</translation>
+NVIDIA Optical Flow : matériel NVOFA dédié à partir de Turing (séries RTX 20/30/40). Environ 5 ms sur les cartes grand public, environ 13 ms sur les Ampere professionnelles (classe A1000). Le flux optique accéléré par le matériel produit un profil d&apos;artefacts légèrement différent de celui de Generic Compute sur les bords de désocclusion.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>

@@ -1854,6 +1854,11 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Mäng jooksis hostis %1 kokku, seega voogesitus lõppes. Põhjus oli mängus endas, mitte ühenduses.</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>Mäng hostis %1 ei sulgunud korralikult, seega suleti see sinu eest ja voogesitus lõppes.</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: jäeti eelmisest seansist</translation>
@@ -2429,8 +2434,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — lukustab D3D11VA, saab kasutada koos NV-OF / DirectML / NCNN kaadrite interpoleerimise mootoritega</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — lukustab D3D11VA, saab kasutada koos NV-OF / NCNN kaadrite interpoleerimise mootoritega</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2441,12 +2446,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>Automaatne (soovitatav): sama mis algse Moonlighti hwaccel cascade — ffmpeg valib esimese riistvaradekoodri, mille init õnnestub (Windowsis tavaliselt D3D11VA). Kui teil pole erivajadusi, valige see.
 
-Direct3D 11: lukustab selgesõnaliselt D3D11VA; kaadrite interpoleerimise mootoriks saab valida Generic / NV-OF / DirectML / NCNN. Praegu käitub samamoodi kui „Automaatne”, kuid see on jäetud tulevaseks kindlaks lukuks (hard-pin), mis keelab helperil Vulkanile lülitumise.
+Direct3D 11: lukustab selgesõnaliselt D3D11VA; kaadrite interpoleerimise mootoriks saab valida Generic / NV-OF / NCNN. Praegu käitub samamoodi kui „Automaatne”, kuid see on jäetud tulevaseks kindlaks lukuks (hard-pin), mis keelab helperil Vulkanile lülitumise.
 
 Vulkan [eksperimentaalne]: sunnib Vulkan-first cascade&apos;i + natiivse Vulkani renderdustoru + dual-present; kaadrite interpoleerimise mootor on sisseehitatud (sama mis Generic). Teadaolevad probleemid: NV draiveril 596.36 põhjustab natiivne vkCmdDecodeVideoKHR ONLY-režiimis NVDEC device-lost vea; AMD APU-l jookseb draiver kokku video session memory bind 226MB etapis; PARALLEL+SW upload tee jõudlus on madal (80+ ms/kaader). Kui see stabiliseerub, saab sellest taas soovitatav valik.</translation>
     </message>
@@ -2536,14 +2541,10 @@ EGL: säilitab algse järjekorra ega eelista Vulkanit.</translation>
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute: D3D11/GLES liikumise hindamise ja moonutamise shader. Umbes 1–2 ms latentsus, skaleerub kuni 240 fps-ni, töötab igal D3D11 GPU-l, sh iGPU-l. Kasutatakse automaatselt, kui Server-assisted pole saadaval või host on liiga aeglane.
 
-NVIDIA Optical Flow: spetsiaalne NVOFA riistvara Turingi ja uuematel (RTX 20/30/40 seeria). Umbes 5 ms tarbijakaartidel, umbes 13 ms tööjaama Ampere&apos;il (A1000 klass). Riistvaraliselt kiirendatud optiline voog annab avastamisservadel veidi teistsuguse artefaktiprofiili kui Generic Compute.
-
-DirectML: käitab kaasasolevat RIFE 4.25 lite ONNX mudelit D3D12 DirectML EP-l – *päris* liikumiskompenseeritud ML-interpoleerimine, parim pildikvaliteet dünaamilise sisu puhul. Operatsioonipõhine käivituskulu (umbes 25 ms baas, sõltumata eraldusvõimest) tähendab, et reaalajas 720p+ jaoks on vaja Tensor Core klassi GPU-d (RTX 30/40 keskklass või parem). Nõrgematel GPU-del vähendab klient automaatselt järeldusresolutsiooni (1080p → 720p → 540p → 480p → 360p) ja läheb üle režiimile Generic Compute, kui isegi 360p ei mahu kaadrieelarvesse.</translation>
+NVIDIA Optical Flow: spetsiaalne NVOFA riistvara Turingi ja uuematel (RTX 20/30/40 seeria). Umbes 5 ms tarbijakaartidel, umbes 13 ms tööjaama Ampere&apos;il (A1000 klass). Riistvaraliselt kiirendatud optiline voog annab avastamisservadel veidi teistsuguse artefaktiprofiili kui Generic Compute.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>
@@ -3055,11 +3056,6 @@ Kasutage esmalt vaikeväärtust; kui interpoleeritud servad on plokilised, lange
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (riistvaraline flow + warp; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — RIFE ML-mudel (vajab võimsat GPU-d; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>

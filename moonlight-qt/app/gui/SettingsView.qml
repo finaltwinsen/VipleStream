@@ -1664,7 +1664,7 @@ Flickable {
                     }
                     Component.onCompleted: {
                         rendererSelectionModel.append({text: qsTr("Auto (recommended) — let the system pick the most stable hardware decoding path"), val: 2})
-                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines"), val: 1})
+                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines"), val: 1})
                         rendererSelectionModel.append({text: qsTr("Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)"), val: 0})
                         // Lookup currentIndex by val (enum value) — model
                         // order is no longer 1:1 with enum integer.
@@ -1692,7 +1692,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.\n\nVulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.")
+                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.\n\nVulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.")
                 }
 
                 // §F6 — Linux 視訊 frontend（畫面呈現端）。只在 Linux 顯示。
@@ -1885,17 +1885,11 @@ Flickable {
                         // reflect the v1.2.86+ reality. Generic remains
                         // the default & all-rounder. NvOF is good for
                         // up to ~120 fps on consumer NVIDIA cards (slower
-                        // on workstation Ampere). DirectML now runs
-                        // *real* RIFE ML inference and needs Tensor-Core
-                        // class GPUs to keep up at higher resolutions —
-                        // weak GPUs auto-cascade down to 360p or fall
-                        // back to Generic, surprising users who picked
-                        // it expecting "best quality". The GPU note
-                        // below is the simplest way to set expectations
-                        // up-front.
+                        // on workstation Ampere).
+                        // §NO-DML（2026-12-14）：DirectML（val 2）已移除，val 保留空號；清單順序不再等於 val，
+                        // 一律用 val 找 index（跟 rendererSelectionCombo 一樣）。
                         frucBackendModel.append({text: qsTr("Generic Compute (fallback — used automatically when the host is too slow)"), val: 0})
                         frucBackendModel.append({text: qsTr("NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)"), val: 1})
-                        frucBackendModel.append({text: qsTr("DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)"), val: 2})
                         frucBackendModel.append({text: qsTr("NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)"), val: 3})
                         // §FLAT-FRUC-SRV（2026-12-01）：向量由主機在編碼前算好、隨影像送來；這台只做位移＋混合（任何 GPU）。
                         // §FLAT-FRUC-SRV-AUTO（2026-12-02）：新安裝的預設；主機不支援或量到自己太慢時自動退回 Generic。
@@ -1903,7 +1897,13 @@ Flickable {
                         frucBackendModel.append({text: qsTr("Server-assisted, low latency (extrapolate; no added delay)"), val: 5})
                         // §REVIEW-1111（第二輪）：存檔的值超出清單時選第一項，不要變成「什麼都沒選」
                         var fb = StreamingPreferences.frucBackend
-                        currentIndex = (fb >= 0 && fb < frucBackendModel.count) ? fb : 0
+                        currentIndex = 0
+                        for (var i = 0; i < frucBackendModel.count; i++) {
+                            if (frucBackendModel.get(i).val === fb) {
+                                currentIndex = i
+                                break
+                            }
+                        }
                     }
                     onActivated: {
                         StreamingPreferences.frucBackend = frucBackendModel.get(currentIndex).val
@@ -1912,7 +1912,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.\n\nDirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can't fit the frame budget.")
+                    ToolTip.text: qsTr("Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.")
                 }
 
                 AutoResizingComboBox {
@@ -1920,13 +1920,14 @@ Flickable {
                     width: parent.width
                     // Quality preset only applies to D3D11 + Generic
                     // Compute backend (shader-based). NVIDIA Optical
-                    // Flow and DirectML both run their own internal
+                    // Flow and NCNN both run their own internal
                     // pipelines that don't take a quality hint.
                     // Vulkan renderer 走自己內建 compute，不吃 quality hint.
                     // RS_AUTO 跟 RS_D3D11 一樣會吃 Generic backend，顯示 quality.
                     visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                              && StreamingPreferences.rendererSelection !== StreamingPreferences.RS_VULKAN
-                             && frucBackendCombo.currentIndex === 0
+                             && frucBackendCombo.currentIndex >= 0 && frucBackendCombo.currentIndex < frucBackendModel.count
+                             && frucBackendModel.get(frucBackendCombo.currentIndex).val === 0
                     font.pointSize: 12
                     textRole: "text"
                     model: ListModel {

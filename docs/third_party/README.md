@@ -90,7 +90,7 @@ Maven 7、隨產品出貨的外部執行檔 5、建置工具 5、建置前 clone
 | `win-client-ffmpeg` | `avcodec-62.dll`、`avutil-60.dll`、`swscale-9.dll` | 版本資源 n8.1；不在上游 moonlight-qt-prebuilts 任何版本；看起來是 MSYS2 ucrt64 自建 |
 | `win-client-dav1d` | `libdav1d-7.dll`（出貨的那個） | 1.5.3；同上。另一個 `dav1d.dll`（1.5.1）來自上游 prebuilts 但沒有出貨 |
 | `win-client-msys2-runtime` | `libva.dll`、`libva_win32.dll`、`libiconv-2.dll`、`zlib1.dll`、`libwinpthread-1.dll` | 從 MSYS2 複製 |
-| `win-client-onnxruntime` | `onnxruntime.dll` 等 | 1.24.4（DLL 版本字串的 commit `2d92497` 就是 v1.24.4）；看起來來自 NuGet，沒有記錄 |
+| `win-client-onnxruntime` | `onnxruntime.dll` 等 | **2026-12-14 已移除**（隨 DirectML 補幀一起拿掉，inventory.json 已刪這一筆）。原為 1.24.4，看起來來自 NuGet，沒有記錄 |
 | `win-client-ncnn` | `ncnn.dll` | `1.0.20260428`，對不到任何上游 release tag |
 | `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
@@ -195,7 +195,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 
 - 實際出貨物只核對了開發機 `release/` 裡的 Windows client 2.0.520 與 server 2.0.521 zip（列檔名）。Drivers zip、安裝程式（NSIS）、
   APK、Linux AppImage／.deb、頭盔 Flatpak 的內容沒有逐檔對過。
-- Windows client 的 `onnxruntime.dll` 需要的 `DirectML.dll` 沒有隨 zip 出貨，執行時用的是 Windows 內建的那份。
+- （2026-12-14 起不適用）Windows client 已不再帶 `onnxruntime.dll`，也不再連結 `DirectML.dll`。
 - `version` 欄有些是說明文字（例如「Windows：…；Linux：…」），SBOM 的 `version` 會跟著變成一整句；之後可以拆成 `version` 與 `version_note`。
 - 頭盔與 Steam Frame 安裝腳本（`install-steamframe.sh` 的自我更新）是我們自己的程式，不在這份清單；Qt、Chromium、KDE runtime
   內含的第三方沒有展開。
@@ -321,7 +321,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `win-client-msvc-runtime` | prebuilt | 14.44.35211.0 | C-W | Microsoft 簽章的再散布 DLL | C／C++ 執行期函式庫 |
 | 2 | `win-client-ncnn` | prebuilt | 1.0.20260428 | C-W | none | 對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定 |
 | 2 | `win-client-nvofa` | prebuilt | Optical Flow SDK 5.0 | C-W | none | 對解碼後畫面做光流補幀 |
-| 2 | `win-client-onnxruntime` | prebuilt | 1.24.4 @2d92497 | C-W | none | 對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定 |
+| 2 | `win-client-onnxruntime` | prebuilt | 1.24.4 @2d92497 | C-W | none | **2026-12-14 已移除**（DirectML 補幀拿掉） |
 | 2 | `win-client-openxr-loader` | system | openxr-loader 1.1.59；jsoncpp 1.9.6 @e5df31d | C-W | vcpkg | 載入本機 OpenXR runtime 與其 JSON 設定 |
 | 2 | `win-client-sdl` | prebuilt | SDL3 3.4.2；sdl2-compat 2.32.62；SDL2_ttf 2.2… | C-W | blob-match 上游 prebuilts | 視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串 |
 | 2 | `win-server-libvpl` | system | 2.16.0-1 @778a66d | S-W | MSYS2 套件 | QSV 編碼的 dispatcher |

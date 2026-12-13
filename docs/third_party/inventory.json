@@ -4031,43 +4031,6 @@
       }
     },
     {
-      "id": "win-client-onnxruntime",
-      "name": "ONNX Runtime（DirectML 版）",
-      "kind": "prebuilt-binary",
-      "paths": [
-        "moonlight-qt/libs/windows/onnxruntime"
-      ],
-      "upstream": {
-        "url": "https://github.com/microsoft/onnxruntime"
-      },
-      "version": "1.24.4（DLL 版本 1.24.20260316.9.2d92497；commit 2d92497 即 v1.24.4）",
-      "base_commit": "2d924974ef147392ced8409d36bd6d2e7fcc8a74",
-      "match": {
-        "status": "不在上游 prebuilts"
-      },
-      "provenance": "none（從檔案結構看是 NuGet 套件 Microsoft.ML.OnnxRuntime.DirectML；repo 沒有記錄下載來源與 hash）",
-      "license": "MIT",
-      "runs_on": [
-        "client-win"
-      ],
-      "tier": 2,
-      "tier_reason": "對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定",
-      "notes": "上游已到 v1.29.1。",
-      "osv": {
-        "queries": [
-          {
-            "commit": "2d924974ef147392ced8409d36bd6d2e7fcc8a74"
-          },
-          {
-            "git": {
-              "repo": "https://github.com/microsoft/onnxruntime",
-              "tag": "v1.24.4"
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "win-client-openxr-loader",
       "name": "OpenXR loader＋jsoncpp（vcpkg，只有 --openxr 建置）",
       "kind": "system-lib",

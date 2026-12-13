@@ -26,7 +26,6 @@
 #include "srvfruc.h"
 #include "../flatmvstore.h"
 #include "../flatmvwire.h"
-#include "directmlfruc.h"
 #include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
 #include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
@@ -1461,7 +1460,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // §B-DUMP-BYPASS 2026-05-07 — when bypass-budget env is set (for ML
     // diagnostic dump comparison), force-disable the late-frame skip so
     // interp Present ALWAYS happens.  Without this, slow ML inference
-    // (e.g. DirectML RIFE 87ms) keeps gapAvg > 2.5× expected → continuous
+    // (e.g. an ML backend at 87ms) keeps gapAvg > 2.5× expected → continuous
     // skip → BMP dump shows fewer interp frames than real frames, which
     // defeats the diagnostic purpose.  Trade: visual stutter is worse,
     // but user gets to SEE what each ML backend actually produces.
@@ -2976,7 +2975,6 @@ bool D3D11VARenderer::initFRUC()
     const bool preferSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
                             prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
     bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
-    bool preferDirectML = (prefs->frucBackend == StreamingPreferences::FB_DIRECTML);
     bool preferNcnn     = (prefs->frucBackend == StreamingPreferences::FB_NCNN);
 
     // VipleStream: Cap FRUC texture resolution to the video stream resolution,
@@ -3089,170 +3087,8 @@ bool D3D11VARenderer::initFRUC()
                     "[VIPLE-FRUC] NVIDIA Optical Flow unavailable, falling back to Generic");
     }
 
-    // DirectML backend (experimental ML path — user-selectable in
-    // settings). Falls through to the generic compute shader on any
-    // failure so the user is never left without interpolation when
-    // a DirectML issue (missing DLL, driver, adapter) crops up.
-    //
-    // VipleStream v1.2.56: cap DirectML FRUC resolution at 1080p
-    // regardless of GPU. At 4K the FP32 tensor is 4 ch × 3840 × 2160
-    // × 4 B = 126 MB per buffer, and we allocate at least 3 of them
-    // (prev/curr/out). The DML inline graph compile step then fails
-    // with 0x887a0005 "device removed" (reason=0x0 = no actual removal)
-    // on the user's RTX A1000, which in v1.2.55 we made return-false
-    // so the caller falls to Generic. Capping at 1080p lets DML run
-    // its intended ML path; the final blitFRUCTexture upscales to
-    // display resolution bilinearly — same pattern Generic already
-    // uses for the iGPU path.
-    if (preferDirectML) {
-        // VipleStream v1.2.124 — DirectML model cascade rewrite.
-        //
-        // Pre-v1.2.124 the cascade walked DOWN resolutions (720p → 540p →
-        // 480p → 360p) at a single FP32 model.  Practical problem: 540p
-        // RIFE upscaled to 1080p display looks worse than 1080p Generic
-        // shader, so users on weak GPUs got a quality regression even
-        // when DML "fit".  v1.2.124 keeps stream-native resolution and
-        // walks DOWN model variants instead:
-        //
-        //   1. fruc_fp16.onnx (fp32 I/O, fp16 internals) -- 16 % faster
-        //      than fp32 on Tensor Core gen 4+ (RTX 30/40); 16 % SLOWER
-        //      on A1000-tier (no/few Tensor Cores) so the probe falls
-        //      through cleanly on those.
-        //   2. fruc.onnx (fp32) -- baseline, smaller op count (456 vs
-        //      529), lower kernel-launch overhead.
-        //   3. Generic compute shader -- always fits the budget; lower
-        //      visual quality than RIFE but better than downscaled DML.
-        //
-        // VIPLE_FRUC_MODEL=fp16|fp32|auto  overrides which models are
-        // tried (default auto = fp16 then fp32).  VIPLE_DML_RES kept
-        // for backward compat as an upper resolution cap (no longer
-        // triggers cascade-down behavior).
-        uint32_t dmlW = fruW;
-        uint32_t dmlH = fruH;
-        uint32_t dmlCapW = dmlW, dmlCapH = dmlH;
-        {
-            // §REVIEW-1118：getenv_s 的 16 bytes 不夠時會觸發 CRT invalid parameter，行程直接結束。qgetenv 沒有這個上限
-            const QByteArray resEnv = qgetenv("VIPLE_DML_RES");
-            if (!resEnv.isEmpty()) {
-                const char* buf = resEnv.constData();
-                if      (_stricmp(buf, "540")    == 0) { dmlCapW =  960; dmlCapH =  540; }
-                else if (_stricmp(buf, "720")    == 0) { dmlCapW = 1280; dmlCapH =  720; }
-                else if (_stricmp(buf, "1080")   == 0) { dmlCapW = 1920; dmlCapH = 1080; }
-                else if (_stricmp(buf, "native") == 0) { dmlCapW = dmlW; dmlCapH = dmlH; }
-            }
-        }
-        if (dmlW > dmlCapW || dmlH > dmlCapH) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] DirectML user cap (stream %ux%u → %ux%u; "
-                        "override with VIPLE_DML_RES=540|720|1080|native)",
-                        dmlW, dmlH, dmlCapW, dmlCapH);
-            dmlW = dmlCapW;
-            dmlH = dmlCapH;
-        }
-
-        // Build the model-variant cascade respecting VIPLE_FRUC_MODEL.
-        struct ModelEntry { const char* filename; const char* tag; };
-        std::vector<ModelEntry> modelCascade;
-        {
-            // §REVIEW-1118：同上，VIPLE_FRUC_MODEL 不要用固定 16 bytes 的 getenv_s
-            const QByteArray modelEnv = qgetenv("VIPLE_FRUC_MODEL");
-            std::string mode = modelEnv.isEmpty() ? std::string("auto") : std::string(modelEnv.constData());
-            // Lowercase
-            for (auto& c : mode) c = (char)tolower((unsigned char)c);
-            if      (mode == "fp16")    modelCascade = {{ "fruc_fp16.onnx",       "fp16" }};
-            else if (mode == "fp32")    modelCascade = {{ "fruc.onnx",            "fp32" }};
-            else if (mode == "ifrnet")  modelCascade = {{ "fruc_ifrnet_s.onnx",   "ifrnet-s" }};
-            else                        modelCascade = {{ "fruc_ifrnet_s.onnx",   "ifrnet-s" },  // smallest/fastest first
-                                                        { "fruc_fp16.onnx",       "fp16"     },
-                                                        { "fruc.onnx",            "fp32"     }};
-        }
-
-        // Frame budget for half-rate FRUC.  v1.2.124 raises the safety
-        // margin from 0.70 (30 % headroom) to 0.85 because the new
-        // single-resolution policy doesn't have a fallback resolution
-        // -- if probe says no, we go to Generic, no second chance at a
-        // smaller DML res.  Tighter margin = fewer false positives that
-        // would later cause real frame drops.
-        const int serverFps = (m_DecoderParams.frameRate > 0)
-                              ? m_DecoderParams.frameRate
-                              : ((prefs->fps > 0) ? prefs->fps / 2 : 30);
-        const double halfRateMs        = 1000.0 / serverFps;
-        const double kBudgetMargin     = 0.85;
-        const double budgetThresholdMs = halfRateMs * kBudgetMargin;
-
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] DirectML cascade @ %ux%u: target %d fps → "
-                    "half-rate budget %.1fms (×%.2f safety = %.1fms threshold)",
-                    dmlW, dmlH, serverFps, halfRateMs, kBudgetMargin, budgetThresholdMs);
-
-        DirectMLFRUC* picked = nullptr;
-        double        pickedMs = 0.0;
-        const char*   pickedTag = nullptr;
-
-        for (const auto& m : modelCascade) {
-            auto* dml = new DirectMLFRUC();
-            dml->setQualityLevel(static_cast<int>(prefs->frucQuality));
-            dml->setModelFilename(m.filename);
-            if (!dml->initialize(m_RenderDevice.Get(), dmlW, dmlH)) {
-                delete dml;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC] DML model %s: init failed — try next",
-                            m.tag);
-                continue;
-            }
-            const double ms = dml->probeInferenceCost(/*warmup=*/2, /*iterations=*/5);
-            if (ms < 0.0) {
-                delete dml;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC] DML model %s: probe failed — try next", m.tag);
-                continue;
-            }
-            // §B-DUMP-BYPASS 2026-05-07: VIPLE_FRUC_BYPASS_BUDGET=1 force-
-            // enables backend regardless of probe time (for diagnostic
-            // dump comparison; expect frame drops at runtime).
-            const bool bypassBudget =
-                qEnvironmentVariableIntValue("VIPLE_FRUC_BYPASS_BUDGET") != 0;
-            if (ms <= budgetThresholdMs || bypassBudget) {
-                picked    = dml;
-                pickedMs  = ms;
-                pickedTag = m.tag;
-                if (bypassBudget && ms > budgetThresholdMs) {
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] DML model %s: %.2fms EXCEEDS budget %.1fms but "
-                        "VIPLE_FRUC_BYPASS_BUDGET=1 — accepting anyway (expect frame drops)",
-                        m.tag, ms, budgetThresholdMs);
-                }
-                break;
-            }
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] DML model %s: %.2fms exceeds %.1fms — try next",
-                        m.tag, ms, budgetThresholdMs);
-            delete dml;
-        }
-
-        if (picked) {
-            // §REVIEW-1119：createBlitVB 失敗會 delete。先寫進 m_GenericFRUC 再刪，統計執行緒會釋放後使用。成功後才發布。
-            if (!createBlitVB()) {
-                delete picked;
-                return false;
-            }
-            m_GenericFRUC = picked;
-            m_GenericFRUCPub.store(picked);
-            boostLatency();
-            m_FrucTextureWidth  = (int)dmlW;
-            m_FrucTextureHeight = (int)dmlH;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] DirectML backend ready: %s @ %ux%u, probed %.2fms "
-                        "(budget %.1fms; display %dx%d)",
-                        pickedTag, dmlW, dmlH, pickedMs, budgetThresholdMs,
-                        m_DisplayWidth, m_DisplayHeight);
-            return true;
-        }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] DirectML cascade exhausted — falling back to Generic "
-                    "(no model fits %d fps half-rate budget at %ux%u on this GPU)",
-                    serverFps, dmlW, dmlH);
-    }
+    // §NO-DML（2026-12-14）：DirectML（ONNX RIFE）後端已移除：模型下載點不存在、使用者 12-12 決定整個拿掉。
+    // 舊設定的 DirectML 由 StreamingPreferences::migrateFrucBackend() 轉成其他方式。
 
     // VipleStream §I.F (v1.3.x) — NCNN-Vulkan RIFE backend.
     //

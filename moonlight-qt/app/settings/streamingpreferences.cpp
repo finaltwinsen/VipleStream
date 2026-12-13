@@ -1,4 +1,5 @@
 #include "streamingpreferences.h"
+#include "frucbackendmigrate.h"  // §NO-DML
 #include "utils.h"
 #include "backend/sfenv.h"
 #include "clioverride.h"
@@ -118,7 +119,7 @@
 
 // §FLAT-FRUC-SRV-AUTO（2026-12-02）：3＝補幀方式預設改「主機協力（內插）」。
 // 舊版（<3）的 0 是當時的預設 Generic，無法區分「沒設過」與「手動選 Generic」，
-// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／DirectML／NCNN／server 等其他方式的一律保留。
+// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／NCNN／server 等其他方式的一律保留（DirectML 已移除，見 migrateFrucBackend）。
 #define CURRENT_DEFAULT_VER 3
 
 static StreamingPreferences* s_GlobalPrefs;
@@ -474,11 +475,34 @@ void StreamingPreferences::reload()
         }
     }
 
+    // §NO-DML（2026-12-14）：DirectML 補幀已移除。不掛在 defaultVer 底下、每次都檢查：舊版降級再升級、
+    // 或手動改設定檔都可能再寫回 2。轉換後的值在下次 save() 寫回設定。
+    frucBackend = migrateFrucBackend(static_cast<int>(frucBackend), rendererSelection, true);
+
     // Fixup VCC value to the new settings format with codec and HDR separate
     if (videoCodecConfig == VCC_FORCE_HEVC_HDR_DEPRECATED) {
         videoCodecConfig = VCC_AUTO;
         enableHdr = true;
     }
+}
+
+// §NO-DML：轉換規則在 frucbackendmigrate.h（純邏輯、有單元測試）；這裡確認常數跟 enum 對得上。
+static_assert(FrucBackendMigrate::kGeneric == StreamingPreferences::FB_GENERIC, "frucBackend 0");
+static_assert(FrucBackendMigrate::kNvidiaOf == StreamingPreferences::FB_NVIDIA_OF, "frucBackend 1");
+static_assert(FrucBackendMigrate::kNcnn == StreamingPreferences::FB_NCNN, "frucBackend 3");
+static_assert(FrucBackendMigrate::kServerAssist == StreamingPreferences::FB_SERVER_ASSIST, "frucBackend 4");
+static_assert(FrucBackendMigrate::kServerAssistLl == StreamingPreferences::FB_SERVER_ASSIST_LL, "frucBackend 5");
+
+StreamingPreferences::FrucBackend StreamingPreferences::migrateFrucBackend(int stored, RendererSelection renderer, bool logChange)
+{
+    const int migrated = FrucBackendMigrate::migrate(stored, renderer == RS_VULKAN);
+    if (logChange && migrated != stored) {
+        qInfo().nospace() << "[VIPLE-FRUC-MIGRATE] frucBackend=" << stored
+                          << (stored == FrucBackendMigrate::kRemovedDirectMl ? " (DirectML, removed)" : " (unknown)")
+                          << " -> " << migrated
+                          << (migrated == FB_GENERIC ? " (Generic; Vulkan renderer)" : " (server-assisted)");
+    }
+    return static_cast<FrucBackend>(migrated);
 }
 
 bool StreamingPreferences::shouldPreferVulkanVideoFrontend() const
@@ -846,7 +870,10 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
             vulkan = static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()) == RS_VULKAN;
             passivePref = settings.value(SER_VKFRUCPASSIVE, false).toBool();
             triplePref = settings.value(SER_VKFRUCTRIPLE, false).toBool();
-            backend = static_cast<FrucBackend>(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt());
+            // §NO-DML：建構中的後備路徑也要套同一個轉換（不記 log，reload() 會記）
+            backend = migrateFrucBackend(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt(),
+                                         static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()),
+                                         false);
         }
         // §REVIEW-1213（批次 E 實機驗證時發現）：session.cpp 選「server 協力」時固定走 2x 主動、不吃 Vulkan 被動／3x 設定
         // （isVulkan 排除 isSrvAssist）；這裡原本沒排除，Vulkan＋3x＋協力時 host 送 fps/2、預設碼率卻照 fps/3 算（偏低），

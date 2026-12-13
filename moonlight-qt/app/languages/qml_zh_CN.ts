@@ -1854,6 +1854,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 上的游戏崩溃了，因此串流已结束。这是游戏本身的问题，不是连接造成的。</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>%1 上的游戏没有正常关闭，已帮你关掉并结束串流。</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>自动：沿用上一次会话的值</translation>
@@ -2241,11 +2246,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow（硬件光流 + warp；NVIDIA RTX 20 及以上）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — RIFE ML 模型（需要强劲 GPU；Tensor Core RTX 30/40 及以上）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>
@@ -2942,8 +2942,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — 锁定 D3D11VA，可搭配 NV-OF / DirectML / NCNN 插帧引擎</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — 锁定 D3D11VA，可搭配 NV-OF / NCNN 插帧引擎</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2954,12 +2954,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>自动（推荐）：等同上游 Moonlight 的 hwaccel cascade，由 ffmpeg 选择第一个能成功初始化的硬件解码器（Windows 上通常 = D3D11VA）。没有特殊需求就选这个。
 
-Direct3D 11：明确锁定 D3D11VA，插帧引擎可选 Generic / NV-OF / DirectML / NCNN。目前行为与“自动”相同，但保留作为将来“禁止 helper 切换到 Vulkan”的 hard-pin。
+Direct3D 11：明确锁定 D3D11VA，插帧引擎可选 Generic / NV-OF / NCNN。目前行为与“自动”相同，但保留作为将来“禁止 helper 切换到 Vulkan”的 hard-pin。
 
 Vulkan [实验性]：强制 Vulkan-first cascade + 原生 Vulkan 渲染管线 + dual-present，插帧引擎内置（等同 Generic）。已知问题：NV 驱动 596.36 上原生 vkCmdDecodeVideoKHR 在 ONLY 模式下会 NVDEC device-lost；AMD APU 上在 video session memory bind 226MB 阶段驱动崩溃；PARALLEL+SW upload 路径性能偏低（80+ ms/frame）。稳定后会恢复为推荐选项。</translation>
     </message>
@@ -3044,14 +3044,10 @@ EGL：保持原有顺序，不主动优先 Vulkan。</translation>
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute：D3D11/GLES 运动估计 + warp shader。延迟约 1-2ms，最高可达 240 fps，可在包括核显在内的所有 D3D11 GPU 上运行。主机协助不可用、或主机太慢时自动使用。
 
-NVIDIA Optical Flow：Turing 及以上（RTX 20/30/40 系列）的专用 NVOFA 硬件。消费级显卡约 5ms，工作站级 Ampere（A1000 级）约 13ms。硬件加速光流在遮挡消除边缘处的伪影表现与 Generic 略有不同。
-
-DirectML：在 D3D12 DirectML EP 上运行内置的 RIFE 4.25 lite ONNX 模型——*真正的*运动补偿 ML 插帧，在动态内容上画质最佳。每个算子都有内核启动开销（无论分辨率如何，基线约 25 ms），因此需要 Tensor Core 级 GPU（RTX 30/40 主流型号或更好）才能实时处理 720p 以上。在较弱的 GPU 上，客户端会自动逐级降低推理分辨率（1080p → 720p → 540p → 480p → 360p），如果连 360p 都无法满足帧预算，则回退到 Generic。</translation>
+NVIDIA Optical Flow：Turing 及以上（RTX 20/30/40 系列）的专用 NVOFA 硬件。消费级显卡约 5ms，工作站级 Ampere（A1000 级）约 13ms。硬件加速光流在遮挡消除边缘处的伪影表现与 Generic 略有不同。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>

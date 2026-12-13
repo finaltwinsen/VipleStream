@@ -80,23 +80,9 @@ win32 {
     # §HID-PROBE：backend/hidprobe.cpp 用 HidD_*（hid.lib）與 CM_Get_Device_Interface_ListW（cfgmgr32.lib）；
     # 兩者都是 Windows SDK 內建 import lib，runtime 的 hid.dll / cfgmgr32.dll 是系統元件，打包清單不用動。
     LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib hid.lib cfgmgr32.lib shell32.lib
-    # VipleStream: DirectML FRUC backend. d3d12.lib and directml.lib
-    # both ship with the Windows 10 SDK; the runtime DirectML.dll is
-    # part of Windows 10 1903+ (no redist needed on modern systems).
-    LIBS += d3d12.lib dxgi.lib directml.lib d3dcompiler.lib
-
-    # VipleStream: ONNX Runtime with DirectML EP (x64 only). Headers
-    # + static-link lib are committed under libs/windows/onnxruntime
-    # (extracted from Microsoft.ML.OnnxRuntime.DirectML NuGet).
-    # The runtime onnxruntime.dll gets copied into the release by
-    # build_moonlight_package.cmd; it is loaded lazily on first use
-    # so systems without it still launch (FRUC falls back to the
-    # inline DML graph).
-    contains(QT_ARCH, x86_64) {
-        INCLUDEPATH += $$PWD/../libs/windows/onnxruntime/build/native/include
-        LIBS        += -L$$PWD/../libs/windows/onnxruntime/runtimes/win-x64/native
-        LIBS        += onnxruntime.lib
-    }
+    # §NO-DML（2026-12-14）：DirectML 補幀與 ONNX Runtime 已移除（d3d12.lib、directml.lib、onnxruntime.lib 一起拿掉）。
+    # dxgi.lib 給 CreateDXGIFactory*、d3dcompiler.lib 給 fruc-offline 的 D3DCompileFromFile。
+    LIBS += dxgi.lib d3dcompiler.lib
 
     # VipleStream v1.3.x — NCNN with Vulkan EP for FRUC backend C
     # (cross-vendor RIFE that doesn't depend on ORT's DML EP heuristics).
@@ -104,7 +90,7 @@ win32 {
     # ncnn-windows-vs2022-shared release, Vulkan-enabled). Runtime
     # ncnn.dll is copied into release by build_moonlight_package.cmd.
     # Loaded lazily on first use so systems without Vulkan loader
-    # still launch (FRUC cascade falls through to DirectML / Generic).
+    # still launch (FRUC cascade falls through to Generic).
     contains(QT_ARCH, x86_64) {
         INCLUDEPATH += $$PWD/../libs/windows/ncnn/build/native/include
         LIBS        += -L$$PWD/../libs/windows/ncnn/runtimes/win-x64/native
@@ -442,6 +428,7 @@ HEADERS += \
     streaming/xr/xrguard.h \
     streaming/xr/xrasynclog.h \
     streaming/xr/toastimage.h \
+    streaming/xr/xrendnotice.h \
     streaming/xr/xrruntimejson.h
 
 # 上面幾個檔在 Linux 會 dlopen（Vulkan loader、OpenXR runtime 的診斷）。glibc 2.34 起
@@ -479,6 +466,7 @@ HEADERS += \
     cli/quitstream.h \
     cli/startstream.h \
     settings/streamingpreferences.h \
+    settings/frucbackendmigrate.h \
     streaming/input/input.h \
     streaming/session.h \
     streaming/wifiscanblock.h \
@@ -754,7 +742,6 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/nvofruc.cpp \
         streaming/video/ffmpeg-renderers/genericfruc.cpp \
         streaming/video/ffmpeg-renderers/srvfruc.cpp \
-        streaming/video/ffmpeg-renderers/directmlfruc.cpp \
         streaming/video/ffmpeg-renderers/ncnnfruc.cpp \
         streaming/video/ffmpeg-renderers/vulkanvideo.cpp \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
@@ -766,7 +753,6 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/nvofruc.h \
         streaming/video/ffmpeg-renderers/genericfruc.h \
         streaming/video/ffmpeg-renderers/srvfruc.h \
-        streaming/video/ffmpeg-renderers/directmlfruc.h \
         streaming/video/ffmpeg-renderers/ncnnfruc.h \
         streaming/video/ffmpeg-renderers/vulkanvideo.h \
         streaming/video/ffmpeg-renderers/ifrucbackend.h \

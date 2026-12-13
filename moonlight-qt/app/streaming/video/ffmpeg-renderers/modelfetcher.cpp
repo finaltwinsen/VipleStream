@@ -20,44 +20,20 @@
 
 namespace {
 
-// 60-second timeout.  39 MB * 8 bits / 60 s ≈ 5.2 Mbit/s minimum which is
+// 60-second timeout.  11 MB * 8 bits / 60 s ≈ 1.5 Mbit/s minimum which is
 // trivially achievable on any modern broadband; for slower users the
-// timeout fires, retry kicks in, and they fall back to inline graph if
-// retry also fails.  We don't want to hang stream init forever.
+// timeout fires, retry kicks in, and the FRUC cascade skips the RIFE
+// backends if retry also fails.  We don't want to hang stream init forever.
 constexpr int FETCH_TIMEOUT_MS = 60000;
 
 } // namespace
 
 const ModelFetcher::ModelSpec* ModelFetcher::lookupSpec(const QString& filename)
 {
-    // SHA-256 hashes pinned to permanent ONNX asset tags.
-    // - fruc.onnx and fruc_ifrnet_s.onnx still come from the v1.3.310 release.
-    // - fruc_fp16.onnx was re-converted with onnxconverter_common 1.16, which
-    //   drops 72 nodes (-13%), most notably 13 GridSample, 56 Slice, 57 Add
-    //   and 52 Div ops.  Same byte-size on disk but much shallower DML
-    //   command list.  Re-rolled under tag `assets-onnx-v2`.
-    // Mismatched hashes cause one retry then fail to inline graph, so when a
-    // future release re-rolls a model: bump the URL tag + paste new hashes
-    // here in the same commit that uploads the asset.
+    // §NO-DML（2026-12-14）：DirectML 補幀移除後只剩 RIFE 的 flownet.bin。原本的三個 .onnx
+    // （fruc.onnx／fruc_fp16.onnx／fruc_ifrnet_s.onnx，assets-onnx-v2 的下載點不存在）一起拿掉。
+    // 換模型時：同一個 commit 改網址與 sha256。
     static const ModelSpec MODEL_TABLE[] = {
-        {
-            "fruc.onnx",
-            "610b5de57cdcfbcce9914c23e60a1cd357779a6f9582a1bcfcb035f8eb38509b",
-            22538831,
-            "https://github.com/finaltwinsen/VipleStream/releases/download/v1.3.310/fruc.onnx"
-        },
-        {
-            "fruc_fp16.onnx",
-            "50180cfc4aca7853daf8c44ace5fec4287f8c71c9dc2bc87551d8296965f182d",
-            11396749,
-            "https://github.com/finaltwinsen/VipleStream/releases/download/assets-onnx-v2/fruc_fp16.onnx"
-        },
-        {
-            "fruc_ifrnet_s.onnx",
-            "bb24196608b7eea22f464308559dafeb7ddbe71a6b8b736b88ea50f956474c83",
-            5783526,
-            "https://github.com/finaltwinsen/VipleStream/releases/download/v1.3.310/fruc_ifrnet_s.onnx"
-        },
         // §SLIM 2026-05-21 — RIFE 4.25-lite NCNN model.  flownet.bin
         // (11 MB) is the big half of the bundle; flownet.param (36 KB)
         // is small enough to keep shipping inside the zip.  Pulled from
@@ -140,7 +116,7 @@ bool ModelFetcher::downloadOnce(const ModelSpec& spec, const QString& destPath)
 
     // Clean any prior partial — better to start fresh than try to resume
     // (HTTP range requests against GitHub release assets are supported,
-    // but adds complexity for marginal benefit on 5-22 MB files).
+    // but adds complexity for marginal benefit on an 11 MB file).
     QFile::remove(partialPath);
 
     QNetworkAccessManager nam;
@@ -165,7 +141,7 @@ bool ModelFetcher::downloadOnce(const ModelSpec& spec, const QString& destPath)
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
 
     QObject::connect(reply, &QNetworkReply::readyRead, [&]() {
-        // Stream-write incoming bytes so we don't buffer 22 MB in RAM.
+        // Stream-write incoming bytes so we don't buffer the whole file in RAM.
         out.write(reply->readAll());
     });
 
@@ -291,7 +267,7 @@ QString ModelFetcher::ensureModelPath(const QString& filename)
 
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-MODELFETCH] %s unavailable after 2 attempts; "
-                "DirectML backend will fall back to inline blend graph",
+                "RIFE-based FRUC backends are skipped this launch",
                 spec->filename);
     return QString();
 }

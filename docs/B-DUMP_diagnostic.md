@@ -50,7 +50,7 @@ python scripts\benchmark\verify_dump_interp.py D:\temp\fruc_compare\01_vkfruc_bm
 
 | Env | 預設 | 作用 |
 |---|---|---|
-| `VIPLE_FRUC_BYPASS_BUDGET` | 0 | DirectML / NCNN 即使 inference 超過 frame budget 仍 force-enable（dump 比對用，會掉 frame）|
+| `VIPLE_FRUC_BYPASS_BUDGET` | 0 | NCNN（DirectML 已於 2026-12-14 移除）即使 inference 超過 frame budget 仍 force-enable（dump 比對用，會掉 frame）|
 | `VIPLE_FRUC_NCNN_FORCE` | 0 | 即使 NCNN probe 偵測到 RIFE 輸出全 0，仍強制使用 NCNN backend（會看到黑色 interp） |
 | `VIPLE_FRUC_NCNN_FP16` | 0 | NCNN 啟用 fp16 packed/storage/arithmetic（預設 fp32，因為 fp16 有 driver-level 全 0 issue） |
 | `VIPLE_FRUC_NCNN_SHARED` | 0 | NCNN Phase B.4 D3D11↔Vulkan shared texture path（experimental，Memory `project_phase_b_dead_end.md` 有提）|

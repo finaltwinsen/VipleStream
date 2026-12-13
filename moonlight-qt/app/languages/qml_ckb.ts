@@ -1854,6 +1854,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>یارییەکە لەسەر %1 تێکچوو، بۆیە پەخشەکە کۆتایی هات. کێشەکە لە خودی یارییەکەوە بوو، نەک لە پەیوەندییەکەوە.</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>یارییەکە لەسەر %1 بە دروستی دانەخرا، بۆیە بۆت داخرا و پەخشەکە کۆتایی هات.</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: لە کۆبوونەوەی پێشوو هێڵدرایەوە</translation>
@@ -2241,11 +2246,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp؛ NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — مۆدێلی ML ی RIFE (GPU ی بەهێز پێویستە؛ Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>
@@ -2942,8 +2942,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — D3D11VA جێگیر دەکات، دەتوانرێت لەگەڵ بزوێنەرەکانی دروستکردنی فرەیمی NV-OF / DirectML / NCNN بەکاربێت</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — D3D11VA جێگیر دەکات، دەتوانرێت لەگەڵ بزوێنەرەکانی دروستکردنی فرەیمی NV-OF / NCNN بەکاربێت</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2954,12 +2954,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>خۆکار (پێشنیازکراو): هاوشێوەی hwaccel cascade ی Moonlight ی سەرچاوەیە؛ ffmpeg یەکەم دیکۆدەری ڕەقەکاڵا هەڵدەبژێرێت کە بتوانێت init بکات (لە Windows زۆرجار = D3D11VA). ئەگەر پێداویستیی تایبەتت نییە، ئەمە هەڵبژێرە.
 
-Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری دروستکردنی فرەیم دەتوانرێت لە نێوان Generic / NV-OF / DirectML / NCNN هەڵبژێردرێت. ئێستا هەمان ڕەفتاری «خۆکار»ی هەیە، بەڵام وەک جێگیرکردنێکی توند بۆ داهاتوو هێڵراوەتەوە بۆ «ڕێگری لە گۆڕینی helper بۆ Vulkan».
+Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری دروستکردنی فرەیم دەتوانرێت لە نێوان Generic / NV-OF / NCNN هەڵبژێردرێت. ئێستا هەمان ڕەفتاری «خۆکار»ی هەیە، بەڵام وەک جێگیرکردنێکی توند بۆ داهاتوو هێڵراوەتەوە بۆ «ڕێگری لە گۆڕینی helper بۆ Vulkan».
 
 Vulkan [تاقیکاری]: Vulkan-first cascade + ڕێڕەوی نیشاندانی ڕەسەنی Vulkan + dual-present بە ناچاری بەکاردەهێنێت، بزوێنەری دروستکردنی فرەیمی تێدایە (هاوشێوەی Generic). کێشە ناسراوەکان: لەسەر درایڤەری NV 596.36، vkCmdDecodeVideoKHR ی ڕەسەن لە دۆخی ONLY دا NVDEC device-lost دروست دەکات؛ لەسەر AMD APU درایڤەر لە قۆناغی video session memory bind ی 226MB دا دەتەقێت؛ کارایی ڕێڕەوی بارکردنی PARALLEL+SW نزمە (80+ ms/فرەیم). کاتێک جێگیر بوو دەگەڕێتەوە بۆ هەڵبژاردەی پێشنیازکراو.</translation>
     </message>
@@ -3044,14 +3044,10 @@ EGL: ڕیزبەندیی ئەسڵی دەهێڵێتەوە و Vulkan پێش ناخ�
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute: شەیدەری مەودای جوڵە و warp لەسەر D3D11/GLES. تاخیری نزیکەی 1–2 ms، دەگاتە 240 fps، لەسەر هەموو GPUـی D3D11 کار دەکات، تەنانەت iGPU. خۆکارانە بەکاردێت کاتێک server-assisted بەردەست نییە یان هۆست زۆر خاوە.
 
-NVIDIA Optical Flow: هاردوێری NVOFA تایبەت لەسەر Turing و نوێتر (زنجیرەی RTX 20/30/40). نزیکەی 5 ms لەسەر کارتە باوەکان، نزیکەی 13 ms لەسەر Ampereی ستەیشنی کار (ئاستی A1000). optical flowـی خێراکراو بە هاردوێر شێوازێکی جیاوازی کەمێک لە Generic دەدات لە لێوارەکانی دەرکەوتنی پشت (disocclusion).
-
-DirectML: مۆدێلی ONNXـی RIFE 4.25 lite کە لەگەڵ بەرنامەکەیە لەسەر D3D12 DirectML EP دەگەڕێنێت. ئەمە ئینتەرپۆلەیشنی ڕاستەقینەی جوڵەپێکراوی ML ە، باشترین کوالیتی دیمەن لەسەر ناوەڕۆکی جوڵەدار. تێچووی دەستپێکردنی کێرنێل بۆ هەر operation (بنەڕەتی نزیکەی 25 ms بەبێ گوێدانە ڕەزۆلووشن) واتای ئەوەیە بۆ 720p+ی ڕاستەوخۆ پێویستی بە GPUـیەکی ئاستی Tensor Core هەیە (RTX 30/40ی ناوەند یان بەرزتر). لەسەر GPUی لاوازتر کلاینت خۆکارانە ڕەزۆلووشنی inference کەم دەکاتەوە (1080p → 720p → 540p → 480p → 360p) و دەگەڕێتەوە بۆ Generic ئەگەر تەنانەت 360p لە بودجەی فرێمدا نەگونجێت.</translation>
+NVIDIA Optical Flow: هاردوێری NVOFA تایبەت لەسەر Turing و نوێتر (زنجیرەی RTX 20/30/40). نزیکەی 5 ms لەسەر کارتە باوەکان، نزیکەی 13 ms لەسەر Ampereی ستەیشنی کار (ئاستی A1000). optical flowـی خێراکراو بە هاردوێر شێوازێکی جیاوازی کەمێک لە Generic دەدات لە لێوارەکانی دەرکەوتنی پشت (disocclusion).</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>

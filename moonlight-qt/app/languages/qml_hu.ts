@@ -1849,6 +1849,11 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>A játék összeomlott ezen: %1, ezért a stream leállt. A hibát maga a játék okozta, nem a kapcsolat.</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>A játék nem záródott be megfelelően ezen: %1, ezért bezártuk helyetted, és a stream leállt.</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>automatikus: az előző munkamenetből megtartva</translation>
@@ -2230,11 +2235,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — RIFE ML-modell (erős GPU kell; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>
@@ -2776,8 +2776,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — rögzítetten D3D11VA, használható az NV-OF / DirectML / NCNN képkocka-interpolációs motorral</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — rögzítetten D3D11VA, használható az NV-OF / NCNN képkocka-interpolációs motorral</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2788,12 +2788,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>Automatikus (ajánlott): megegyezik az eredeti Moonlight hwaccel cascade működésével; az ffmpeg az első inicializálható hardveres dekódert választja (Windowson általában D3D11VA). Ha nincs különleges igényed, ezt válaszd.
 
-Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor lehet Generic / NV-OF / DirectML / NCNN. Jelenleg ugyanúgy működik, mint az „Automatikus”, de megmarad hard-pin opcióként arra az esetre, ha később meg kell tiltani, hogy a helper Vulkanra váltson.
+Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor lehet Generic / NV-OF / NCNN. Jelenleg ugyanúgy működik, mint az „Automatikus”, de megmarad hard-pin opcióként arra az esetre, ha később meg kell tiltani, hogy a helper Vulkanra váltson.
 
 Vulkan [kísérleti]: kikényszeríti a Vulkan-first cascade-et + natív Vulkan renderelési folyamatot + dual-presentet, a képkocka-interpolációs motor beépített (a Generic megfelelője). Ismert hibák: NV driver 596.36 alatt a natív vkCmdDecodeVideoKHR ONLY módban NVDEC device-lost hibát okoz; AMD APU-n a video session memory bind 226 MB-os szakaszában összeomlik a driver; a PARALLEL+SW upload út lassú (80+ ms/képkocka). Ha stabil lesz, visszakerül az ajánlott opciók közé.</translation>
     </message>
@@ -2883,14 +2883,10 @@ EGL: az eredeti sorrend marad, a Vulkan nem kap elsőbbséget.</translation>
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute: D3D11/GLES mozgásbecslő és torzító shader. ~1–2 ms késleltetés, 240 fps-ig skálázódik, minden D3D11 GPU-n működik, az iGPU-kat is beleértve. Automatikusan akkor használjuk, ha a gazdagép-segített mód nem érhető el, vagy a gazdagép túl lassú.
 
-NVIDIA Optical Flow: dedikált NVOFA hardver Turing+ generációban (RTX 20/30/40 sorozat). ~5 ms fogyasztói kártyákon, ~13 ms munkaállomási Ampere (A1000-osztály) esetén. A hardveresen gyorsított optikai áramlás a takarásból kibukkanó éleknél kissé más műtermék-képet ad, mint a Generic Compute.
-
-DirectML: a mellékelt RIFE 4.25 lite ONNX modellt futtatja a D3D12 DirectML EP-n. Ez valódi, mozgáskompenzált gépi tanulásos interpoláció, dinamikus tartalomnál a legjobb képminőséget adja. Műveletenkénti kernelindítási többletterhelés (kb. 25 ms alapérték, a felbontástól függetlenül) miatt Tensor Core-os GPU (RTX 30/40 közepes kategória vagy jobb) kell ahhoz, hogy 720p-nél magasabb felbontáson valós időben lépést tartson. Gyengébb GPU-kon a kliens automatikusan lefelé lépcsőzteti a következtetési felbontást (1080p → 720p → 540p → 480p → 360p), és ha még a 360p sem fér bele a képkocka-keretbe, Generic Compute módra vált.</translation>
+NVIDIA Optical Flow: dedikált NVOFA hardver Turing+ generációban (RTX 20/30/40 sorozat). ~5 ms fogyasztói kártyákon, ~13 ms munkaállomási Ampere (A1000-osztály) esetén. A hardveresen gyorsított optikai áramlás a takarásból kibukkanó éleknél kissé más műtermék-képet ad, mint a Generic Compute.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>

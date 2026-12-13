@@ -1,22 +1,20 @@
 // VipleStream §G.4 — on-demand FRUC ML model download.
 //
-// Models (~39 MB total) used to be bundled in the release zip, but only
-// users who pick the DirectML backend ever load them.  Most NVIDIA users
-// run NvOF or Generic and never touch the .onnx files.  Strip them from
-// the zip and pull on first DirectML use into a per-user cache dir:
+// Large model weights are not bundled in the release packages; they are
+// fetched on first use into a per-user cache dir:
 //
 //   %LOCALAPPDATA%\VipleStream\fruc_models\<filename>
 //
-// Source: GitHub release v1.3.310 attached assets.  SHA-256 verified
-// after each download — corrupt / partial files are deleted and one
-// retry is attempted.
+// SHA-256 verified after each download — corrupt / partial files are
+// deleted and one retry is attempted.
+//
+// §NO-DML（2026-12-14）：DirectML 補幀移除後，唯一的模型是 RIFE 4.25-lite 的
+// flownet.bin（NCNN 與 Vulkan Native-RIFE 共用，見 ensureRifeModelDir）。
 //
 // Synchronous-on-Qt-event-loop design: the caller blocks on a local
 // QEventLoop while QNetworkReply runs.  This is fine because we only
-// fetch from DirectMLFRUC::tryLoadOnnxModel, which already happens off
-// the render hot path during stream init.  First DML stream launch sees
-// a one-time 5–10 s pause (with status overlay text); subsequent
-// launches hit the cache and are instant.
+// fetch during FRUC backend init, off the render hot path.  The first
+// launch sees a one-time few-second pause; later launches hit the cache.
 
 #pragma once
 
@@ -39,7 +37,7 @@
 //      cache dir so the caller sees one self-contained model dir.
 //   3. Failure (no data, no network) — return empty; caller logs and
 //      the FRUC backend cascade picks the next available option
-//      (Generic / NvOFFRUC / DML).
+//      (Generic / NvOFFRUC).
 //
 // §SLIM 2026-05-23 — promoted from ncnnfruc.cpp's anonymous namespace
 // so VkFrucRenderer (vkfruc.cpp) can use the same lazy-fetch path
@@ -56,7 +54,7 @@ public:
     // cached and SHA-256 matches.
     //
     // `filename` must be one of the registered model names below; an
-    // unknown filename returns "" (caller falls back to inline graph).
+    // unknown filename returns "" (caller skips the backend).
     static QString ensureModelPath(const QString& filename);
 
     // Path that ensureModelPath() would write to (or read from).  Useful

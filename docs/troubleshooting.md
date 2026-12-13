@@ -117,11 +117,13 @@ the full diagnosis trail.
 
 ### Desktop FRUC: `Path C cascade — falling back to no-FRUC`
 
-- **Cause**: DirectML inference time exceeds 14 ms budget on this GPU.
-  Common on A1000 / GTX 16-series / Iris Xe (low-end).
+- **Cause**: the selected ML engine's inference time exceeds the frame
+  budget on this GPU. Common on A1000 / GTX 16-series / Iris Xe (low-end).
+  (The DirectML engine this entry originally described was removed in
+  December 2026; a saved DirectML choice is migrated to server-assisted.)
 - **Fix**: Working as designed — VipleStream falls back to direct render
-  without interpolation. To re-enable forcibly, set env
-  `VIPLE_DIRECTML_FORCE=1` (will visibly stutter on slow GPUs).
+  without interpolation. Pick "Server-assisted" or "Generic Compute" in
+  Settings instead.
 
 ### Android FRUC dual mode never engages on 60 fps stream
 

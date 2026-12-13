@@ -1,7 +1,7 @@
 // VipleStream: abstract FRUC backend interface.
 //
 // Shared surface implemented by every frame-interpolation backend
-// (GenericFRUC, DirectMLFRUC, ...), so d3d11va.cpp can hold a single
+// (GenericFRUC, NcnnFRUC, SrvAssistFRUC, ...), so d3d11va.cpp can hold a single
 // pointer regardless of which backend is active. The interface
 // mirrors GenericFRUC's original public API 1:1 — changing the
 // backend slot to this interface is source-compatible for every

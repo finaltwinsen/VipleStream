@@ -142,12 +142,14 @@ public:
 
     enum FrucBackend
     {
-        FB_GENERIC,     // D3D11/GLES compute shader (low latency, default)
-        FB_NVIDIA_OF,   // NVIDIA Optical Flow via CUDA (higher quality, higher latency)
-        FB_DIRECTML,    // DirectML-based ML interpolation (Windows D3D11, iGPU/dGPU agnostic)
-        FB_NCNN,        // NCNN-Vulkan RIFE (cross-vendor: NV/AMD/Intel; v1.3.x)
-        FB_SERVER_ASSIST,     // §FLAT-FRUC-SRV：server 算向量、client 只做位移＋混合（內插，多半格延遲）
-        FB_SERVER_ASSIST_LL,  // §FLAT-FRUC-SRV：同上但外推（不多加延遲，遮蔽邊緣較差）
+        // 設定檔存的是整數，數值一律寫明、不可位移。
+        FB_GENERIC = 0,     // D3D11/GLES compute shader (low latency, default)
+        FB_NVIDIA_OF = 1,   // NVIDIA Optical Flow via CUDA (higher quality, higher latency)
+        // §NO-DML（2026-12-14）：2 原本是 DirectML（ONNX RIFE），模型下載點不存在、使用者 12-12 決定整個拿掉。
+        // 2 保留空號不再使用；舊設定讀到 2 由 migrateFrucBackend() 轉成其他方式。
+        FB_NCNN = 3,        // NCNN-Vulkan RIFE (cross-vendor: NV/AMD/Intel; v1.3.x)
+        FB_SERVER_ASSIST = 4,     // §FLAT-FRUC-SRV：server 算向量、client 只做位移＋混合（內插，多半格延遲）
+        FB_SERVER_ASSIST_LL = 5,  // §FLAT-FRUC-SRV：同上但外推（不多加延遲，遮蔽邊緣較差）
     };
     Q_ENUM(FrucBackend);
 
@@ -718,6 +720,11 @@ signals:
 
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);
+
+    // §NO-DML（2026-12-14）：設定檔裡的補幀方式整數 → 目前有效的值。2（已移除的 DirectML）與超出範圍的值
+    // 轉成其他方式：Vulkan 渲染器原本就不吃這個設定（走內建補幀，等同 Generic），轉 Generic 保持原行為；
+    // 其餘轉成預設的主機協力（主機不支援時自動退回 Generic）。logChange＝有轉換時寫一行 [VIPLE-FRUC-MIGRATE]。
+    static FrucBackend migrateFrucBackend(int stored, RendererSelection renderer, bool logChange);
 
     QString getSuffixFromLanguage(Language lang);
 

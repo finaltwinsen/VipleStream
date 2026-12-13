@@ -1854,6 +1854,11 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Hra na %1 spadla, proto byl stream ukončen. Příčinou byla samotná hra, ne připojení.</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
+        <translation>Hra na %1 se správně neukončila, proto byla ukončena za vás a stream skončil.</translation>
+    </message>
+    <message>
         <location filename="../streaming/session.cpp" line="1407"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: zachováno z předchozí relace</translation>
@@ -2230,11 +2235,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1898"/>
-        <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
-        <translation>DirectML — ML model RIFE (vyžaduje výkonnou GPU; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1899"/>
@@ -2776,8 +2776,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1667"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
-        <translation>Direct3D 11 — pevně D3D11VA, lze kombinovat s moduly interpolace snímků NV-OF / DirectML / NCNN</translation>
+        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines</source>
+        <translation>Direct3D 11 — pevně D3D11VA, lze kombinovat s moduly interpolace snímků NV-OF / NCNN</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1668"/>
@@ -2788,12 +2788,12 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
+Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
 
 Vulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.</source>
         <translation>Automaticky (doporučeno): odpovídá hwaccel cascade původního Moonlightu, ffmpeg vybere první hardwarový dekodér, který se podaří inicializovat (ve Windows obvykle D3D11VA). Pokud nemáte zvláštní požadavky, zvolte tuto možnost.
 
-Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Generic / NV-OF / DirectML / NCNN. Nyní se chová stejně jako „Automaticky“, ale je ponechán jako hard-pin pro budoucí „zákaz přepnutí helperu na Vulkan“.
+Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Generic / NV-OF / NCNN. Nyní se chová stejně jako „Automaticky“, ale je ponechán jako hard-pin pro budoucí „zákaz přepnutí helperu na Vulkan“.
 
 Vulkan [experimentální]: vynutí cascade s prioritou Vulkanu + nativní vykreslovací pipeline Vulkan + dual-present, vestavěný modul interpolace snímků (odpovídá Generic). Známé problémy: na ovladači NV 596.36 způsobuje nativní vkCmdDecodeVideoKHR v režimu ONLY NVDEC device-lost; na AMD APU ovladač spadne při bind paměti video session 226MB; cesta PARALLEL+SW upload má nízký výkon (80+ ms/snímek). Po stabilizaci se vrátí mezi doporučené možnosti.</translation>
     </message>
@@ -2883,14 +2883,10 @@ EGL: zachovat původní pořadí, Vulkan se aktivně neupřednostňuje.</transla
         <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
-
-DirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can&apos;t fit the frame budget.</source>
+NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
         <translation>Generic Compute: shader pro odhad pohybu a deformaci přes D3D11/GLES. Latence přibližně 1–2 ms, škáluje až do 240 fps, běží na každé GPU s D3D11, včetně integrovaných. Použije se automaticky, když server-assisted není k dispozici nebo je hostitel příliš pomalý.
 
-NVIDIA Optical Flow: vyhrazený hardware NVOFA od architektury Turing výše (řada RTX 20/30/40). Přibližně 5 ms na spotřebitelských kartách, přibližně 13 ms na pracovních kartách Ampere (třída A1000). Hardwarově akcelerovaný optický tok dává na hranách odkrytí mírně jiný profil artefaktů než Generic.
-
-DirectML: spouští přiložený model RIFE 4.25 lite ONNX na D3D12 DirectML EP – *skutečná* ML interpolace s kompenzací pohybu, nejlepší vizuální kvalita u dynamického obsahu. Režie na každou operaci (přibližně 25 ms základu bez ohledu na rozlišení) znamená, že pro plynulých 720p+ v reálném čase je potřeba GPU třídy Tensor Core (RTX 30/40 střední třída nebo lepší). Na slabších GPU klient automaticky snižuje rozlišení inference (1080p → 720p → 540p → 480p → 360p) a pokud se nevejde ani 360p do rozpočtu snímku, přejde na Generic.</translation>
+NVIDIA Optical Flow: vyhrazený hardware NVOFA od architektury Turing výše (řada RTX 20/30/40). Přibližně 5 ms na spotřebitelských kartách, přibližně 13 ms na pracovních kartách Ampere (třída A1000). Hardwarově akcelerovaný optický tok dává na hranách odkrytí mírně jiný profil artefaktů než Generic.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1969"/>

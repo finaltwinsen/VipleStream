@@ -22,7 +22,6 @@
   PCIe 鏈路檢查（§VR-PCIE-LINK，2.1.8 已做：門檻 3.0 GB/s，host 與 CachyOS 實機都合格；Windows 判斷不了晶片組）、
   依 swapchain 的 LUID 選卡、1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、
   無頭 Monado 進到 FOCUSED。PCIe 門檻之後依一卡一眼實測的跨卡流量再調。
-- **拿掉 DirectML 補幀（使用者 12-12 決定）** — ONNX 模型的下載點 `assets-onnx-v2` 在 GitHub 上不存在（404），使用者決定不補傳，之後整個拿掉 DirectML 這個補幀方式（ModelFetcher、DirectML 後端、設定選項與翻譯、文件）。排在異色瞳與 Quest 之後。
 - **The Forest 在 Linux 主機的 VR 畫面上下顛倒（12-10 遊戲庫全測發現，使用者決定 2.1.1 之後再處理）** — 自動（單卡）與啟用（雙卡）都一樣；可能是遊戲送的紋理方向（OpenGL 原點或 VRTextureBounds 的 vMin>vMax）在轉換層或我們的 runtime 沒有翻回來。驗：方向正確、其他 Unity OpenVR 遊戲（The Thrill of the Fight、Pixel Dungeon VR）不受影響。
 - **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
   真頭盔配戴桌球）。12-07 進 repo 的：layer 原始碼（`Sunshine/tools/linux_vr/dualgpu/`，開源前做過相似度比對）、server 握手時下發
@@ -119,6 +118,10 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §NO-DML 拿掉 DirectML 補幀** — 後端、shader、onnxruntime（release zip 48.8→42.7 MB）、命令列 `--fruc-backend directml` 都拿掉；
+  舊設定 2 自動遷移（Vulkan→Generic、其他→主機協力，`[VIPLE-FRUC-MIGRATE]`，frucbackendmigrate.h 84 項測試）。host 兩場 REMNANT 正常。
+  驗：設定頁實際開來看（下拉、品質選單顯示、中文 tooltip、QML 錯誤）；遷移的 Vulkan 分支實機；Linux 建置。主機協力那場 24 秒 client_render_slow
+  退回 Generic，是否既有沒對照。
 - **12-14 §FRUC-FULLFPS-ANDROID** — Android 補幀確定起不來（GLES<3.1 或之前在 /launch 後失敗過，3 天內）就向 host 要全幀；/launch 後才失敗的
   當場送 0x5504 改全幀並記 FrucFailureMemo。模擬器三種情況驗過。**host 跟進**：非 avcodec 編碼器收到改幀率時擷取仍停在原幀率（copied=300 dup=300，
   推測 video.cpp framerateX100>0 跳過 reconfigure_framerate），真手機（GLES 3.2）只會走這條。驗：Pixel 5；眼鏡／QXR／PyroWave 的補救。

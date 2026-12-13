@@ -684,7 +684,7 @@ StreamCommandLineParser::StreamCommandLineParser()
     m_FrucBackendMap = {
         {"generic",  StreamingPreferences::FB_GENERIC},
         {"nvidia",   StreamingPreferences::FB_NVIDIA_OF},
-        {"directml", StreamingPreferences::FB_DIRECTML},
+        // §NO-DML（2026-12-14）：directml 已移除（下載點不存在、使用者 12-12 決定拿掉）
         {"ncnn",     StreamingPreferences::FB_NCNN},
         {"server",   StreamingPreferences::FB_SERVER_ASSIST},     // §FLAT-FRUC-SRV
         {"server-ll", StreamingPreferences::FB_SERVER_ASSIST_LL}, // §FLAT-FRUC-SRV：外推、不多加延遲

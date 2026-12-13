@@ -3,7 +3,7 @@
 //   VipleStream.exe fruc-offline d3d11 <seq_dir> <out_dir> <backend> <adapter> [shader_dir] [cell_log2]
 //     seq_dir ：120 fps 真值序列（PNG，依檔名排序）。只把偶數張當「串流收到的 60 fps」餵進後端，
 //               補出來的那張跟奇數張（真值）比——drop-and-reconstruct（指標在 scripts/benchmark 算）。
-//     backend ：generic_q／generic_b／generic_p（Generic 三種品質）、nvof、directml、ncnn、
+//     backend ：generic_q／generic_b／generic_p（Generic 三種品質）、nvof、ncnn、
 //               srv（server 協力、內插）、srvll（server 協力、外推）、
 //               srvconf（同上，但依殘差／向量信心在單幀層級改用「重複上一張」）、blend（零向量的 srv＝平均，當對照組）
 //     adapter ：intel／nvidia／amd／default（決定在哪張 GPU 上量 client 的 GPU 時間）
@@ -37,7 +37,6 @@
 #include <vector>
 
 #include "settings/streamingpreferences.h"
-#include "streaming/video/ffmpeg-renderers/directmlfruc.h"
 #include "streaming/video/ffmpeg-renderers/genericfruc.h"
 #include "streaming/video/ffmpeg-renderers/ncnnfruc.h"
 #include "streaming/video/ffmpeg-renderers/nvofruc.h"
@@ -269,11 +268,6 @@ int runFrucOfflineD3D11(const QStringList& a)
         gen->setQualityLevel(backend == "generic_q" ? 0 : backend == "generic_p" ? 2 : 1);
         if (!gen->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
         fb = gen;
-    } else if (backend == "directml") {
-        auto* dml = new DirectMLFRUC();
-        dml->setModelFilename("fruc_ifrnet_s.onnx");
-        if (!dml->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
-        fb = dml;
     } else if (backend == "ncnn") {
         auto* nc = new NcnnFRUC();
         nc->setModelDir("rife-v4.25-lite");
