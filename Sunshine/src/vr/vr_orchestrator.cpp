@@ -200,9 +200,11 @@ namespace vr::orchestrator {
     /// §VR-COMPAT：由我們啟動或已送出結束要求的 vrserver PID（跨執行緒讀寫，用來區分使用者自己的 SteamVR）
     std::atomic<uint32_t> g_our_vrserver_pid {0};
     std::atomic<uint32_t> g_quitting_vrserver_pid {0};
+#ifdef _WIN32  // 只有 Windows 的 SteamVR 卡住等待（下方 #ifdef _WIN32 區塊）用到；Linux 會出 -Wunused-variable
     std::mutex g_stuck_wait_mtx;
     uint32_t g_waited_stuck_pid = 0;
     steady::time_point g_waited_stuck_at {};
+#endif
 
     // §VR-HOST-ACTION（docs/specs/vr_host_action.md）：Steam 在主機桌面等使用者處理時的 HOLD。
     // g_hold_mtx 是葉節點鎖：拿著它時不拿別的鎖，也不在拿著 g_mtx 時拿它（HTTP 執行緒的查詢／取消、stop()、start()
