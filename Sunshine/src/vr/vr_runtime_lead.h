@@ -1,0 +1,324 @@
+/**
+ * @file src/vr/vr_runtime_lead.h
+ * @brief §DUAL-CTRL-LAG-1214：走我們自己 OpenXR runtime 的 VR 場次（Windows 的異色瞳／一卡一眼、Linux 全部）姿態預測不夠遠。
+ *
+ * 2026-12-14 早上配戴（Eleven Table Tennis，144 Hz）：雙卡「解析度好很多，但操作浮浮的、手的位置不精準、球拍跟體感錯位」，
+ * Windows host 與 CachyOS 的雙卡都一樣，host 單卡（SteamVR）沒有。同一台 host 連續兩場的頭盔 log：
+ *   - 單卡（SteamVR driver）：client [VIPLE-VR-POSEERR] lag p50 −0.9～+9.5 ms、pos p50 1.2～2.0 mm；
+ *   - 雙卡（runtime）：lag p50 47.4～50.4 ms、pos p50 6～10 mm；CachyOS 雙卡 50.7～52.6 ms。MTP 兩邊都是 55～60 ms。
+ * 原因：runtime 的 xrWaitFrame 回報 predictedDisplayTime＝這一格的起點＋一個週期（只往前約 7 ms），遊戲照這個時刻取頭與手的
+ * 姿態；畫面其實還要經過擷取、編碼、傳輸、解碼才顯示（約 50 ms）。SteamVR 路徑由 §VR-PREDICT 依 client 量到的落後調
+ * SecondsFromVsyncToPhotons；runtime 路徑那一套送不出去（Windows 每秒一行「driver not connected」，Linux 的 stub 直接回 false）。
+ * 頭的轉動有 client 的重投影蓋住，手沒有——手就比畫面晚約 48 ms（揮拍 3～5 m/s ≈ 15～25 cm）。
+ *
+ * 做法（server 端，不必換 runtime）：發布給 runtime 的追蹤共享區時，把姿態的時間標籤往前挪 lead：runtime 照
+ * 「呼叫端要的時刻 − 姿態時刻」直線外插，所以頭與兩手都一起多預測 lead（同一個目標時刻）。
+ *   - lead 由 tracker_t 依 client 回報的姿態落後閉迴路調整（同 §VR-PREDICT 的追蹤階段：移動平均、補一半、每視窗最多 3 ms）。
+ *     我們的 runtime 一定採用中途改值，所以不必探測；學到的值依顯示週期存在行程內，和 SteamVR 路徑的值分開
+ *     （兩條路徑的起點不同：SteamVR 從虛擬 vsync 算、runtime 從 xrWaitFrame 醒來算，混用會互相污染）。
+ *   - 手不只直線外插：照 SteamVR 路徑的 §VR-CTRL-PREDICT，用 pose_policy.h 的 ctrl_predictor_t 把加速度修正與
+ *     「扳機按著的手不預測」（拋球）帶過來，E＝runtime 會外插的長度（ctrl_extrap_s 的估計）。
+ * runtime 的外插夾在 [−50, +100] ms；lead 上限 100 ms、場次內偏離起始值最多 ±40 ms。
+ *
+ * 純標頭（只依賴 pose_policy.h 與 viple_xr_track.h），單元測試：tests/unit/test_vr_runtime_lead.cpp。
+ */
+#pragma once
+
+#include "src/platform/windows/steamvr_driver/pose_policy.h"
+#include "tools/linux_vr/runtime/viple_xr_track.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace vr::runtime_lead {
+
+  constexpr uint32_t k_max_us = 100000;
+  /// 沒學過時的起點：顯示週期＋41 ms（144 Hz 約 47.9 ms；2026-12-14 Windows 雙卡 lead 0 時量到落後 47.4～50.4 ms）
+  constexpr uint32_t k_default_extra_us = 41000;
+  constexpr int k_warmup_windows = 5;  ///< 每場開頭丟掉的可靠視窗（遊戲載入、host 掉拍時落後亂跳）
+  constexpr int32_t k_input_clamp_us = 20000;  ///< 每個視窗先夾到 ±20 ms（同 vr_predict）
+  constexpr double k_ema_alpha = 0.25;
+  constexpr double k_gain = 0.5;
+  constexpr int32_t k_deadband_us = 1000;
+  constexpr int32_t k_max_step_us = 3000;
+  constexpr int32_t k_session_drift_us = 40000;
+  constexpr int16_t k_lag_none = 0x7FFF;  ///< 同 VIPLE_VR_POSE_LAG_NONE
+  constexpr double k_same_period_tol = 0.03;
+
+  /// lead 的閉迴路（同 §VR-PREDICT 的追蹤階段）。執行緒安全。
+  class tracker_t {
+  public:
+    struct start_t {
+      uint32_t us = 0;
+      bool learned = false;
+    };
+
+    struct update_t {
+      uint32_t from_us = 0;
+      uint32_t to_us = 0;
+      int32_t ema_us = 0;
+    };
+
+    struct summary_t {
+      uint32_t now_us = 0;
+      uint32_t min_us = 0;
+      uint32_t max_us = 0;
+      int32_t ema_us = 0;
+      uint32_t updates = 0;
+      uint32_t windows = 0;
+      int32_t last_lag_us = 0;  ///< 最近一個採用視窗的落後（夾值前）
+    };
+
+    /// 每場開始呼叫。display_period_us＝頭盔的顯示週期（半速串流時仍是顯示週期）。回傳這一場的起點。
+    start_t begin(uint32_t display_period_us) {
+      std::lock_guard lk(m_);
+      display_us_ = display_period_us;
+      warm_ = 0;
+      ema_ = 0.0;
+      have_window_ = false;
+      sum_reset();
+      start_t s;
+      for (const auto &l : learned_) {
+        if (same_period(l.display_us, display_period_us)) {
+          s = {l.lead_us, true};
+          break;
+        }
+      }
+      if (!s.learned) {
+        s.us = clamp_us(static_cast<int64_t>(display_period_us) + k_default_extra_us);
+      }
+      start_us_ = cur_us_ = s.us;
+      sum_min_ = sum_max_ = cur_us_;
+      return s;
+    }
+
+    /// client 每秒一次的姿態落後中位數（0.1 ms；正＝落後）與樣本數。count < min_samples 不用。
+    std::optional<update_t> on_pose_lag(int16_t lag_100us, uint16_t count, uint16_t min_samples) {
+      if (lag_100us == k_lag_none) {
+        return std::nullopt;
+      }
+      std::lock_guard lk(m_);
+      if (start_us_ == 0 || count < min_samples || count == 0) {
+        return std::nullopt;
+      }
+      if (warm_ < k_warmup_windows) {
+        ++warm_;
+        return std::nullopt;
+      }
+      last_lag_ = static_cast<int32_t>(lag_100us) * 100;
+      const int32_t x = std::clamp(last_lag_, -k_input_clamp_us, k_input_clamp_us);
+      ++sum_windows_;
+      ema_ = have_window_ ? ema_ + k_ema_alpha * (x - ema_) : static_cast<double>(x);  // 第一個視窗直接當起點（不從 0 慢慢爬）
+      have_window_ = true;
+      if (std::abs(ema_) < k_deadband_us) {
+        return std::nullopt;
+      }
+      const int32_t step = std::clamp(static_cast<int32_t>(std::lround(ema_ * k_gain)), -k_max_step_us, k_max_step_us);
+      const int64_t lo = std::max<int64_t>(0, static_cast<int64_t>(start_us_) - k_session_drift_us);
+      const int64_t hi = std::min<int64_t>(k_max_us, static_cast<int64_t>(start_us_) + k_session_drift_us);
+      const uint32_t next = static_cast<uint32_t>(std::clamp<int64_t>(static_cast<int64_t>(cur_us_) + step, lo, hi));
+      if (next == cur_us_) {
+        return std::nullopt;
+      }
+      update_t u {cur_us_, next, static_cast<int32_t>(std::lround(ema_))};
+      ema_ -= static_cast<double>(static_cast<int32_t>(next) - static_cast<int32_t>(cur_us_));  // lead 加 1 ms → 落後少 1 ms
+      cur_us_ = next;
+      set_learned(next);
+      sum_min_ = std::min(sum_min_, next);
+      sum_max_ = std::max(sum_max_, next);
+      ++sum_updates_;
+      return u;
+    }
+
+    uint32_t current_us() const {
+      std::lock_guard lk(m_);
+      return cur_us_;
+    }
+
+    /// 10 s 摘要（沒有採用的視窗時不回）。呼叫端自己控制間隔。
+    std::optional<summary_t> take_summary() {
+      std::lock_guard lk(m_);
+      if (sum_windows_ == 0) {
+        return std::nullopt;
+      }
+      summary_t s {cur_us_, sum_min_, sum_max_, static_cast<int32_t>(std::lround(ema_)), sum_updates_, sum_windows_, last_lag_};
+      sum_reset();
+      return s;
+    }
+
+    void reset_for_test() {
+      std::lock_guard lk(m_);
+      learned_.clear();
+      start_us_ = cur_us_ = 0;
+      display_us_ = 0;
+      warm_ = 0;
+      ema_ = 0.0;
+      have_window_ = false;
+      sum_reset();
+    }
+
+  private:
+    struct learned_t {
+      uint32_t display_us;
+      uint32_t lead_us;
+    };
+
+    static uint32_t clamp_us(int64_t us) {
+      return static_cast<uint32_t>(std::clamp<int64_t>(us, 0, k_max_us));
+    }
+
+    static bool same_period(uint32_t a, uint32_t b) {
+      return a != 0 && b != 0 && std::abs(static_cast<double>(a) - static_cast<double>(b)) <= k_same_period_tol * static_cast<double>(std::max(a, b));
+    }
+
+    void set_learned(uint32_t us) {
+      for (auto &l : learned_) {
+        if (same_period(l.display_us, display_us_)) {
+          l.lead_us = us;
+          return;
+        }
+      }
+      if (display_us_ != 0) {
+        learned_.push_back({display_us_, us});
+      }
+    }
+
+    void sum_reset() {
+      sum_min_ = sum_max_ = cur_us_;
+      sum_updates_ = 0;
+      sum_windows_ = 0;
+    }
+
+    mutable std::mutex m_;
+    std::vector<learned_t> learned_;
+    uint32_t display_us_ = 0;
+    uint32_t start_us_ = 0;
+    uint32_t cur_us_ = 0;
+    int warm_ = 0;
+    double ema_ = 0.0;
+    bool have_window_ = false;
+    int32_t last_lag_ = 0;
+    uint32_t sum_min_ = 0;
+    uint32_t sum_max_ = 0;
+    uint32_t sum_updates_ = 0;
+    uint32_t sum_windows_ = 0;
+  };
+
+  /// runtime 會把這一筆外插多久（秒）的估計：遊戲在 xrWaitFrame 醒來時讀最新一筆（到達後平均約半個取樣間隔），
+  /// 要的時刻是醒來＋一個週期，姿態時刻已經挪前 lead。dt ＝ 週期＋到達到醒來 −（姿態時刻 − 到達）＋ lead。
+  /// 只給 ctrl_predictor_t 當 E 用（它自己再平滑約 2 秒），誤差幾毫秒只影響加速度項的比例。
+  inline double ctrl_extrap_s(uint32_t lead_us, int64_t period_ns, int64_t pose_time_ns, int64_t arrival_ns) {
+    constexpr double k_arrival_to_wake_s = 0.0009;  // 576 Hz 取樣的一半
+    const double ahead_s = pose_time_ns != 0 && arrival_ns != 0 ? static_cast<double>(pose_time_ns - arrival_ns) * 1e-9 : 0.0;
+    const double e = static_cast<double>(std::max<int64_t>(period_ns, 0)) * 1e-9 + k_arrival_to_wake_s - ahead_s + static_cast<double>(lead_us) * 1e-6;
+    return std::clamp(e, 0.0, 0.1);
+  }
+
+  /// 每一筆發布到 runtime 的追蹤做的事（持有呼叫端的鎖；一個發布者一份）
+  class publisher_t {
+  public:
+    struct stats_t {
+      uint64_t samples = 0;
+      double e_sum_s = 0.0;
+      double ctrl_lag_max_s = 0.0;  ///< 手比顯示時刻晚多久（扳機按著時＞0）
+      double acc_max = 0.0;
+      uint64_t held = 0;  ///< 有一手扳機按著的筆數
+    };
+
+    void reset() {
+      pred_[0].reset();
+      pred_[1].reset();
+      stats_ = {};
+    }
+
+    /**
+     * @brief lead_us＝0：完全不動（舊行為）。否則姿態時刻往前挪 lead、有追蹤的手過 ctrl_predictor_t。
+     * @param now_ns 這一筆到達 server 的時刻（同 arrival 的時鐘；給 predictor 判斷停頓與扳機放開的時間）
+     * @return 寫進共享區的姿態時刻
+     */
+    int64_t process(viple_xr::TrackPose pose[3], const viple_xr::TrackInput input[2], uint8_t flags, int64_t pose_time_ns, int64_t arrival_ns,
+                    uint32_t lead_us, int64_t period_ns) {
+      if (lead_us == 0 || pose_time_ns == 0) {
+        return pose_time_ns;
+      }
+      const double e = ctrl_extrap_s(lead_us, period_ns, pose_time_ns, arrival_ns);
+      ++stats_.samples;
+      stats_.e_sum_s += e;
+      bool any_held = false;
+      for (int h = 0; h < 2; ++h) {
+        if (!(flags & (h == 0 ? viple_xr::kTrkLeft : viple_xr::kTrkRight))) {
+          continue;
+        }
+        viple_xr::TrackPose &p = pose[1 + h];
+        // 扳機按著（類比值 12.5% 以上或按鍵位元）＝這隻手在拿東西：不預測（同 steamvr_driver/tracking.cpp）
+        const bool held = input[h].trigger >= 0x2000 || (input[h].buttons & viple_xr::kBtnTrigger) != 0;
+        any_held = any_held || held;
+        pred_[h].on_fresh(p.pos, p.rot, p.lin_vel, p.ang_vel, pose_time_ns, e, held, arrival_ns, 1000000000ll);
+        pred_[h].apply(p.pos, p.rot, p.lin_vel, p.ang_vel);
+        stats_.ctrl_lag_max_s = std::max(stats_.ctrl_lag_max_s, pred_[h].lag_s());
+        stats_.acc_max = std::max(stats_.acc_max, pred_[h].acc_len());
+      }
+      if (any_held) {
+        ++stats_.held;
+      }
+      return pose_time_ns - static_cast<int64_t>(lead_us) * 1000;
+    }
+
+    stats_t take_stats() {
+      const stats_t s = stats_;
+      stats_ = {};
+      return s;
+    }
+
+  private:
+    vrdrv::ctrl_predictor_t pred_[2];
+    stats_t stats_;
+  };
+
+  // ── 行程內的全域狀態（編排器設、stream.cpp 的 CLIENT_TIMING 與追蹤發布讀）──
+  inline tracker_t &tracker() {
+    static tracker_t t;
+    return t;
+  }
+
+  inline std::atomic<bool> g_active {false};  ///< 目前這一場走 runtime 路徑（CLIENT_TIMING 改送這裡，不送 SteamVR driver）
+  inline std::atomic<uint32_t> g_lead_us {0};
+  inline std::atomic<int64_t> g_period_ns {0};
+
+  /// runtime 路徑的場次開始：起點寫進 lead，回傳起點（呼叫端記 log）
+  inline tracker_t::start_t session_begin(uint32_t display_period_us, int64_t period_ns) {
+    const auto s = tracker().begin(display_period_us);
+    g_period_ns.store(period_ns, std::memory_order_relaxed);
+    g_lead_us.store(s.us, std::memory_order_relaxed);
+    g_active.store(true, std::memory_order_release);
+    return s;
+  }
+
+  /// SteamVR 路徑的場次開始：CLIENT_TIMING 回到 §VR-PREDICT
+  inline void session_steamvr() {
+    g_active.store(false, std::memory_order_release);
+  }
+
+  inline bool active() {
+    return g_active.load(std::memory_order_acquire);
+  }
+
+  inline void set_lead_us(uint32_t us) {
+    g_lead_us.store(std::min(us, k_max_us), std::memory_order_relaxed);
+  }
+
+  inline uint32_t lead_us() {
+    return active() ? g_lead_us.load(std::memory_order_relaxed) : 0u;
+  }
+
+  inline int64_t period_ns() {
+    return g_period_ns.load(std::memory_order_relaxed);
+  }
+
+}  // namespace vr::runtime_lead

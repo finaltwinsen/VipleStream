@@ -11,6 +11,7 @@
 #include "src/config.h"
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/vr/vr_runtime_lead.h"
 #include "tools/linux_vr/runtime/viple_xr_track.h"
 
 #include <algorithm>
@@ -392,6 +393,9 @@ namespace platf::linux_vr {
       }
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] haptic reader stop sent=" << sent << " dropped=" << dropped;
     }
+    // §DUAL-CTRL-LAG-1214：姿態時刻往前挪 lead＋手過 ctrl_predictor_t（見 src/vr/vr_runtime_lead.h）。持有 g_track_mu
+    ::vr::runtime_lead::publisher_t g_lead_pub;
+    int64_t g_lead_log_ns = 0;  // 持有 g_track_mu
   }  // namespace
 
   void set_tracking_open(bool open) {
@@ -399,6 +403,10 @@ namespace platf::linux_vr {
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking " << (open ? "open" : "closed");
     {
       std::lock_guard lk(g_track_mu);
+      if (open) {
+        g_lead_pub.reset();  // 新的一場：加速度、扳機狀態不沿用
+        g_lead_log_ns = 0;
+      }
       track_write_all([open](viple_xr::TrackShm &s) {
         s.session_open = open ? 1u : 0u;
         if (open) {
@@ -436,9 +444,26 @@ namespace platf::linux_vr {
     }
     std::lock_guard lk(g_track_mu);
     static uint64_t writes = 0;  // 持有 g_track_mu
+    // §DUAL-CTRL-LAG-1214：runtime 的 xrWaitFrame 只往前預測一個週期，畫面卻要約 50 ms 後才在頭盔顯示（雙卡實測手比畫面晚
+    // 47～52 ms）。把姿態時刻挪前 lead，runtime 照「要的時刻 − 姿態時刻」外插時頭與兩手就一起多預測 lead；手另外過
+    // ctrl_predictor_t（加速度修正、扳機按著的手不預測），和 SteamVR 路徑的 §VR-CTRL-PREDICT 一致。lead＝0（SteamVR 場次）不動
+    const uint32_t lead_us = ::vr::runtime_lead::lead_us();
+    const int64_t period_ns = ::vr::runtime_lead::period_ns();
+    const int64_t pose_time_ns = g_lead_pub.process(pose, input, sample.flags, sample.pose_time_ns, sample.arrival_ns, lead_us, period_ns);
+    if (lead_us != 0 && sample.arrival_ns - g_lead_log_ns >= 10'000'000'000ll) {
+      if (g_lead_log_ns != 0) {
+        const auto st = g_lead_pub.take_stats();
+        BOOST_LOG(info) << "[VIPLE-VR-RT-LEAD] 10s: leadUs=" << lead_us << " extrapMs avg=" << (st.samples ? st.e_sum_s / (double) st.samples * 1e3 : 0.0)
+                        << " ctrlLagMaxMs=" << st.ctrl_lag_max_s * 1e3 << " accMax=" << st.acc_max << " heldSamples=" << st.held << "/" << st.samples
+                        << " (§DUAL-CTRL-LAG-1214)";
+      } else {
+        (void) g_lead_pub.take_stats();
+      }
+      g_lead_log_ns = sample.arrival_ns;
+    }
     const bool wrote = track_write_all([&](viple_xr::TrackShm &s) {
       s.writes++;
-      s.pose_time_ns = sample.pose_time_ns;
+      s.pose_time_ns = pose_time_ns;
       s.arrival_ns = sample.arrival_ns;
       s.sample_id = sample.sample_id;
       s.predict_ns = sample.predict_ns;

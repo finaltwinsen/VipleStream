@@ -35,6 +35,7 @@
 #include "vr_padmode.h"  // §VR-HOST-ACTION：場景程式 → 哪一款 Steam 遊戲（Windows）
 #include "vr_platform.h"
 #include "vr_predict.h"
+#include "vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
 #include "vr_render_scale.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
@@ -679,8 +680,20 @@ namespace vr::orchestrator {
     }
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
+    /// §DUAL-CTRL-LAG-1214：走我們 OpenXR runtime 的場次（Windows 的 runtime／一卡一眼、Linux 全部）開始時呼叫。
+    /// 這條路徑沒有 SteamVR driver 可收 v2p，姿態預測改由追蹤發布的時間提前量補（src/vr/vr_runtime_lead.h）
+    void begin_runtime_lead(const negotiated_t &neg) {
+      const auto &p = neg.params;
+      const int64_t period_ns = p.period_ns > 0 ? static_cast<int64_t>(p.period_ns) : 1000000000ll / std::max(1, p.hz);
+      const uint32_t display_us = p.disp_hz > 0 ? 1000000u / static_cast<uint32_t>(p.disp_hz) : static_cast<uint32_t>(period_ns / 1000);
+      const auto s = ::vr::runtime_lead::session_begin(display_us, period_ns);
+      BOOST_LOG(info) << "[VIPLE-VR-PREDICT] runtime session start leadUs=" << s.us << (s.learned ? " (learned)" : " (default: display period + 41 ms)")
+                      << std::format(" display={:.1f}Hz", display_us ? 1e6 / display_us : 0.0) << " (§DUAL-CTRL-LAG-1214)";
+    }
+
     vripc_session_config_t make_config(const negotiated_t &neg, const platform::env_t &env, const app_ref_t &app) {
       const auto &p = neg.params;
+      ::vr::runtime_lead::session_steamvr();  // §DUAL-CTRL-LAG-1214：SteamVR 場次的 CLIENT_TIMING 回到 §VR-PREDICT
       vripc_session_config_t c {};
       c.eye_width = static_cast<uint32_t>(p.eye_width);
       c.eye_height = static_cast<uint32_t>(p.eye_height);
@@ -2832,9 +2845,12 @@ namespace vr::orchestrator {
 #else
       outcome_tracker_t outcome;
       outcome.init(job);
+      // §DUAL-CTRL-LAG-1214：先當成 SteamVR／其他路徑；走 runtime 的分支各自再 begin_runtime_lead
+      ::vr::runtime_lead::session_steamvr();
 #if defined(__linux__)
       // Linux 沒有 SteamVR：遊戲經我們的 OpenXR runtime／xrizer 直接接上 server（§VR-LINUX-GAME）
       if (job.neg.pcvr) {
+        begin_runtime_lead(job.neg);  // §DUAL-CTRL-LAG-1214
         run_linux_session(job, outcome);
         return;
       }
@@ -2856,6 +2872,7 @@ namespace vr::orchestrator {
       }
       // §VR-WIN-RUNTIME（異色瞳 Windows M1）：/launch 協商成 runtime 路徑的場次（rtsp.cpp 照同一個值建 CUDA 那份 display）
       if (job.neg.win_runtime) {
+        begin_runtime_lead(job.neg);  // §DUAL-CTRL-LAG-1214
         run_windows_runtime_session(job, outcome);
         return;
       }

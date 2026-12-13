@@ -123,6 +123,9 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §DUAL-CTRL-LAG-1214 雙卡（runtime 路徑）手把浮、球拍錯位** — 我們的 runtime predictedDisplayTime 只往前約 7 ms，畫面約 50 ms 後才顯示，
+  頭有重投影、手沒有，手落後約 48 ms（頭盔 POSEERR lag p50 47～52 ms，host 與 CachyOS 都一樣）。server 端閉迴路 lead（vr_runtime_lead.h）把姿態時間標籤往前挪。
+  驗：使用者戴頭盔玩雙卡桌球（試拋球）；看頭盔 POSEERR lag p50 降到 0 附近、host `[VIPLE-VR-PREDICT] runtime 10s` lead 45～55 ms、`[VIPLE-VR-RT-LEAD]`；CachyOS 常駐 server 換版前仍是舊行為；90 Hz／半速沒驗。
 - **12-14 今晚提交的獨立審查修正（§REVIEW-1214）** — 改幀率建不起編碼器退回上一個幀率（FPS-FALLBACK）、VR 擋法統一 vrProfile、
   中繼重連統計、TCP 半開（abort＝shutdown＋CancelIoEx，送出鎖改 timed 25 秒，allocate／close_flow 只等 2 秒）、探測降級不存（同鍵最佳結果）、probe_encoders 加鎖。
   驗：改幀率退回路徑、非 pcvr VR 場次、relay 執行緒自己卡 send、TLS 半開、Linux 建置都沒跑。（Android 模擬器 RTSP 截斷已查明是模擬器虛擬 Wi-Fi 丟資料，改走 eth0 後 5/5 成功，不是回歸。）

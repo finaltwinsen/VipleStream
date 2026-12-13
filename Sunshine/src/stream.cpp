@@ -78,6 +78,7 @@ extern "C" {
 #include "vr/vr_mv_codec.h"
 #include "vr/vr_mv_late.h"
 #include "vr/vr_predict.h"
+#include "vr/vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
 #include "vr/vr_render_scale.h"
 #include "vr/vr_session.h"
 #ifdef _WIN32
@@ -6171,7 +6172,23 @@ namespace stream {
             const bool predict_hold = vr_state->latch_unsettled(vr_steady_ns()) || ::vr::bridge::capture_health().predict_hold ||
                                       vr_state->refresh().changed();
             const uint16_t pose_lag_count = predict_hold ? uint16_t {0} : ct.poseLagCount;
-            if (auto r = vr::predict::on_pose_lag(ct.poseLagP50_100us, pose_lag_count, now)) {
+            if (vr::runtime_lead::active()) {
+              // §DUAL-CTRL-LAG-1214：我們的 OpenXR runtime 路徑（Windows 雙卡、Linux 全部）沒有 SteamVR driver 可送 v2p
+              // （之前每秒一行 driver not connected、手比畫面晚約 48 ms）。改調追蹤發布的時間提前量（src/vr/vr_runtime_lead.h）
+              const uint16_t min_n = vr::predict::min_samples_for(1000000u / static_cast<uint32_t>(std::max(1, vr_state->live_hz())) * vr_state->rate_div());
+              if (auto u = vr::runtime_lead::tracker().on_pose_lag(ct.poseLagP50_100us, pose_lag_count, min_n)) {
+                vr::runtime_lead::set_lead_us(u->to_us);
+              }
+              static std::chrono::steady_clock::time_point lead_sum_at {};
+              if (now - lead_sum_at >= std::chrono::seconds(10)) {
+                lead_sum_at = now;
+                if (auto s = vr::runtime_lead::tracker().take_summary()) {
+                  BOOST_LOG(info) << "[VIPLE-VR-PREDICT] runtime 10s: leadUs=" << s->now_us << " (min " << s->min_us << " max " << s->max_us
+                                  << ") pose lag ema=" << ms(s->ema_us) << " ms last=" << ms(s->last_lag_us) << " ms updates=" << s->updates
+                                  << " windows=" << s->windows << " (§DUAL-CTRL-LAG-1214)";
+                }
+              }
+            } else if (auto r = vr::predict::on_pose_lag(ct.poseLagP50_100us, pose_lag_count, now)) {
               switch (r->action) {
                 case vr::predict::action_e::update:
                   if (!vr::bridge::send_set_v2p(r->to_us)) {
