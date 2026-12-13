@@ -83,6 +83,9 @@
 #include "streaming/xr/xrcontext.h"  // §VR-SHELL：子行程的 --xr-handback
 #endif
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+#include "backend/xrappkeyenv.h"  // §XR-APPKEY
+#endif
 #include "backend/nvicd_pin.h"  // §CC1
 #include "path.h"
 #ifdef Q_OS_ANDROID
@@ -1278,6 +1281,30 @@ int main(int argc, char *argv[])
             }
             s_GuiStart = !anyAction;
         }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+        // §XR-APPKEY（2026-12-13）：Steam Frame 上 SteamVR 看到 SteamAppId 就在 xrCreateInstance 裡等 app key 逾時（每次約
+        // 2.1 秒）。改用 SteamVR 自己的 STEAMVR_APPKEY、拿掉 SteamAppId（規則與實測見 backend/xrappkeyenv.h）。
+        // 只在會用到 XR 的行程改：XR 串流（xr-desktop／pcvr，不含 --vr-emulate）、play、VR 介面開的子行程，
+        // 以及 gamescope 裡的一般啟動（Frame 上預設是頭盔 VR 介面，它自己也建 XR instance）。
+        // 一定要在這裡（任何執行緒、任何 OpenXR 呼叫之前）：setenv／unsetenv 不能和別的執行緒的 getenv 同時跑。
+        // log 延到 XrContext 建 instance 時印（這時 logger 還沒好）。
+        {
+            xrappkey::State& st = xrappkey::state();
+            st.decided = true;
+            st.disabled = xrappkey::argvDisables(argc, argv);
+            const bool eligible = !isInfoOnly && s_ProbeAction == nullptr &&
+                                  (isXrDesktopStream || isHandBack ||
+                                   (s_GuiStart && !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY")));
+            if (eligible) {
+                st.plan = xrappkey::plan(getenv("SteamAppId"), getenv("SteamGameId"), getenv("STEAMVR_APPKEY"), st.disabled);
+                if (st.plan.apply()) {
+                    qputenv("STEAMVR_APPKEY", QByteArray(st.plan.key.c_str()));
+                    qunsetenv("SteamAppId");
+                }
+            }
+        }
+#endif
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(STEAM_LINK)
         // §CC1：NVIDIA 620 的 vk_icdNegotiateLoaderICDInterfaceVersion 一進初始化就把

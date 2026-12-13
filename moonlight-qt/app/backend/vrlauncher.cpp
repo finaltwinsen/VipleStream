@@ -32,6 +32,9 @@
 #include <csignal>
 #include <sys/prctl.h>
 #endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+#include "xrappkeyenv.h"  // §XR-APPKEY
+#endif
 
 #include "SDL_compat.h"
 
@@ -903,14 +906,42 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
         // GUI 同一個 app（同一個 app 的 VR 畫面一出來，SteamVR 會打開選單把平面視窗收進去）
         int removed = 0;
         for (const QString& k : env.keys()) {
+            // §XR-APPKEY：GUI 換上的 STEAMVR_APPKEY 也是同一個 app 識別，一起拿掉
             if (k == QLatin1String("SteamAppId") || k == QLatin1String("SteamGameId") || k == QLatin1String("SteamOverlayGameId") ||
-                k == QLatin1String("STEAM_COMPAT_APP_ID")) {
+                k == QLatin1String("STEAM_COMPAT_APP_ID") || k == QLatin1String("STEAMVR_APPKEY")) {
                 env.remove(k);
                 removed++;
             }
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] dev: removed %d Steam app id variable(s) from the child", removed);
     }
+    QStringList childArgs = args;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+    // §XR-APPKEY：子行程（XR 串流／影片模式）的 xrCreateInstance 不要卡 SteamVR 的 app key 逾時。規則與 main() 共用
+    // backend/xrappkeyenv.h。GUI 自己在 main() 已經換過的話這裡是「已設定」、不動（子行程直接繼承）；GUI 不符合條件
+    // （例如不在 gamescope 裡）時由這裡替子行程換。GUI 帶了 --no-xr-appkey 就把旗標轉給子行程，不然子行程的 main() 會自己換
+    if (!s_DevVideo.stripAppEnv && !childArgs.isEmpty() &&
+        (childArgs.first() == QLatin1String("stream") || childArgs.first() == QLatin1String("play"))) {
+        const xrappkey::State& st = xrappkey::state();
+        if (st.disabled) {
+            const int sep = childArgs.indexOf(QStringLiteral("--"));
+            childArgs.insert(sep >= 0 ? sep : childArgs.size(), QStringLiteral("--") + QLatin1String(xrappkey::disableFlag()));
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-APPKEY] child: disabled (--%s passed on)", xrappkey::disableFlag());
+        }
+        else {
+            auto val = [&env](const char* name) {
+                return env.contains(QLatin1String(name)) ? env.value(QLatin1String(name)).toStdString() : std::string();
+            };
+            const std::string appId = val("SteamAppId"), gameId = val("SteamGameId"), appKey = val("STEAMVR_APPKEY");
+            const xrappkey::Plan p = xrappkey::plan(appId.c_str(), gameId.c_str(), appKey.c_str());
+            if (p.apply()) {
+                env.insert(QStringLiteral("STEAMVR_APPKEY"), QString::fromStdString(p.key));
+                env.remove(QStringLiteral("SteamAppId"));
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-APPKEY] child: %s", xrappkey::describe(p).c_str());
+        }
+    }
+#endif
     m_Proc->setProcessEnvironment(env);
 
     m_StderrPartial.clear();
@@ -927,7 +958,7 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
     singleInstanceReleaseForChild();
     s_ChildGuardUntilMs.store(INT64_MAX, std::memory_order_release);
     m_StartFailed = false;
-    m_Proc->start(QCoreApplication::applicationFilePath(), args);
+    m_Proc->start(QCoreApplication::applicationFilePath(), childArgs);
     // §REVIEW-1119：FailedToStart 不會再來一次 finished。回 false，launchDesktop／launchNetBenchStep 才不會把遮罩設回去。
     if (m_StartFailed) {
         return false;

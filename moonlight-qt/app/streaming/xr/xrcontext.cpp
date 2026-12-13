@@ -13,6 +13,9 @@
 #include "streaming/vr/vrframemeta.h"  // 2026-10-05：VrDecodeTiming（CLIENT_TIMING decode 欄位）
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/vr/vrdualeye.h"   // §VR-SYNTH-AUTO：VrDualEye::active()（一幀兩張影像的場次不補幀）
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include "backend/xrappkeyenv.h"  // §XR-APPKEY：main() 換 SteamVR app key 的結果（log 與逾時警告）
+#endif
 
 #ifdef HAVE_XR_VIDEO
 #include "xrvideo.h"
@@ -1034,6 +1037,15 @@ bool XrContext::createInstance(QString* error)
     // §PERF-1113（A45，量測）：每次嘗試各花多久。SteamVR 每次 bring-up 都先被拒一次 1.1，那一次佔 instance 這一段的多少
     // 要有數字（只計時、不改嘗試的順序）
     std::string attempts;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // §XR-APPKEY：這個行程的 SteamVR app 識別是怎麼來的（main() 最前面決定；子行程多半是從 GUI 繼承）
+    {
+        const xrappkey::State& st = xrappkey::state();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-APPKEY] %s",
+                    st.decided ? xrappkey::describe(st.plan).c_str() : "not decided (main() did not run the check)");
+    }
+    double createTotalMs = 0.0;
+#endif
     for (XrVersion v : apiTry) {
         ci.applicationInfo.apiVersion = v;
         const auto a0 = std::chrono::steady_clock::now();
@@ -1047,12 +1059,25 @@ bool XrContext::createInstance(QString* error)
                                                               : qUtf8Printable(xrResultStr(XR_NULL_HANDLE, r)),
                       attemptMs);
         attempts += one;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        createTotalMs += attemptMs;
+#endif
         if (r != XR_ERROR_API_VERSION_UNSUPPORTED) {
             m_ApiVersion = v;
             break;
         }
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] instance attempts: %s", attempts.c_str());
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // §XR-APPKEY：換了 app key 之後 Frame 上是 0.2～0.3 秒；超過 1.5 秒多半是又在等 SteamVR 的 app key 逾時
+    if (createTotalMs > 1500.0) {
+        const xrappkey::State& st = xrappkey::state();
+        const bool switched = st.plan.outcome == xrappkey::Outcome::Applied || st.plan.outcome == xrappkey::Outcome::AlreadySet;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-APPKEY] xrCreateInstance took %.0f ms (%s)", createTotalMs,
+                    switched ? "with STEAMVR_APPKEY set; SteamVR may have changed how it identifies apps"
+                             : "the SteamVR app key switch was not applied; SteamVR waits for the app key when SteamAppId is set");
+    }
+#endif
     if (XR_FAILED(r) || m_Instance == XR_NULL_HANDLE) {
         m_Instance = XR_NULL_HANDLE;
         *error = QStringLiteral("xrCreateInstance: %1").arg(xrResultStr(XR_NULL_HANDLE, r));

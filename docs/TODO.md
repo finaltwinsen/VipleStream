@@ -97,14 +97,6 @@
   都沒有處理。驗：只用包內 DLL 啟動 `--help` 兩次。
 - **發佈前自動比對介面原文與翻譯，有缺就擋；README 中英各加「被防毒移走時怎麼辦」** — 2.0.417 帶著 18 句沒翻的字發佈。
   驗：故意加一句未翻譯的字要被擋。
-- **頭盔開場快約 2 秒（Frame 的 xrCreateInstance 固定 2.13 秒，12-13 查明）** — SteamVR 的 vrclient 看到 `SteamAppId` 就等 app key
-  逾時（每 100 ms 一次、21 次，log `Timed out waiting for a good app key`），等完 key 還是 `steam.app.<id>`。拿掉 `SteamAppId` 只要 16 ms，
-  但 key 變成 system.generated，使用者在頭盔上為這個 app 設的 144 Hz／motionSmoothing／解析度不套用，掉成 72 Hz。只拿掉 SteamGameId／
-  SteamOverlayGameId 沒用。命令列 `stream` 不經過 `--dev-video appenv=strip`（只在 VrLauncher 開子行程時套用）。
-  12-13 第二輪找到解法：拿掉 `SteamAppId`、改設 `STEAMVR_APPKEY=steam.app.<捷徑 ID>`（vrserver 啟動子行程時就是傳這個）→ 開場 214～304 ms、
-  144 Hz、per-app 設定照套（8 場；flatpak `--env` 驗的）。FB 更新率擴充要不回 144（runtime 只列 72）。實作中（client 載入 runtime 前設）。
-  風險：未公開變數，要記 log、開場 >1.5 秒當失效訊號。c1 收場時合成器卡在 InitCVPOpticalFlow 被看門狗重啟一次（1/8，未歸因）。
-  證據 temp/frame_launch/xrinst/（strace_with_appid.txt）。
 - **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
@@ -141,6 +133,10 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **Frame 開場省 2.1 秒（§XR-APPKEY）** — SteamVR 看到 `SteamAppId` 就在 xrCreateInstance 裡等 app key 逾時；client 改設
+  `STEAMVR_APPKEY=steam.app.<id>`、拿掉 `SteamAppId`（命令列、VR 介面與它開的子行程都套用；`--no-xr-appkey` 關閉）。12-13 頭盔
+  測試版 7 場：instance 2120→15～23 ms、144 Hz、per-app 設定照套。風險：未公開變數，instance 超過 1500 ms 會記 warning。
+  驗：下一個 stable 裝上頭盔後看 `[VIPLE-XR-APPKEY]` 與開場時間；留意收場時合成器卡 InitCVPOpticalFlow（12-13 一次、未歸因）。
 - **Linux 主機借用無線網卡加入頭盔熱點（§HOTSPOT-BORROW，使用者 12-13 決定）** — 沒有閒著的無線網卡時，借已連線的那張
   （設定 `vr_hotspot_borrow_wifi`，預設開；client 路徑在那張卡上就不借），借用期間暫停它的 autoconnect、省電關、鎖 BSSID，
   結束時明確接回原連線（server 被 kill 由下次啟動接回）。polkit 規則隨 .deb 裝到 /etc/polkit-1/rules.d/（只給 server 的 system unit）。

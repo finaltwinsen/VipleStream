@@ -415,6 +415,9 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
     parser.addValueOption("vr-shell", "(dev) headset VR interface: \"<xr|noxr|off>[,dump=<sec>:<png>][,test=<script>]\" (xr is the default on the Steam Frame; off = use the window)");
     parser.addValueOption("dev-video", "(dev) open the video mode page at start: \"<tab>[,url=<url>][,grab=<sec>:<png>][,play=<sec>][,host=<name>][,dir=<path>]\"");
     parser.addFlagOption("dev-netbench", "(dev) start the VR network test (Settings > Test network) as soon as a VR host is online");
+    // §XR-APPKEY：main() 在 parser 之前就從 argv 讀這個旗標（backend/xrappkeyenv.h），這裡只登記，免得被當成未知選項
+    parser.addFlagOption("no-xr-appkey", "(dev) Steam Frame: keep Steam's SteamAppId for OpenXR instead of switching to SteamVR's "
+                                         "STEAMVR_APPKEY (slower VR start); also passed to VR streams started from here. Not saved");
     parser.addValueOption("dev-update-url", "(dev) this run only: check and download updates from <base>/releases/latest "
                           "(http://127.0.0.1, http://localhost, or https; not saved)");
     parser.addValueOption("dev-logdrop-url", "(dev) this run only: override LogDrop endpoint (http://127.0.0.1 or http://localhost only)");
@@ -939,6 +942,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // §VR-LAUNCHER：GUI 的 VR 模式以子行程串流，接管確認在 GUI 做完後帶這個旗標（不寫入設定）
     parser.addFlagOption("takeover", "take over the host even if another device is streaming from it (that device is disconnected)");
     parser.addFlagOption("xr-handback", "(internal) started by the headset VR interface: hand the headset back to it when the stream ends");
+    parser.addFlagOption("no-xr-appkey", "(dev) Steam Frame: keep Steam's SteamAppId for OpenXR instead of switching to SteamVR's "
+                                         "STEAMVR_APPKEY (slower VR start). Not saved");
     // §VR-HOST-ACTION：VR 介面為了主機上的 Steam 對話框開的串流（不寫入設定）
     parser.addFlagOption("vr-host-action", "(internal) started by the headset VR interface while Steam on the host waits for the user: "
                                            "do not stop because the host reports another app running; on the XR desktop, watch the "
@@ -1800,6 +1805,8 @@ void PlayCommandLineParser::parse(const QStringList &args)
     parser.addValueOption("title", "title shown on the control bar");
     parser.addFlagOption("no-hw-decode", "always decode in software");
     parser.addFlagOption("xr-handback", "(internal) started by the headset VR interface: hand the headset back to it when playback ends");
+    parser.addFlagOption("no-xr-appkey", "(dev) Steam Frame: keep Steam's SteamAppId for OpenXR instead of switching to SteamVR's "
+                                         "STEAMVR_APPKEY (slower VR start). Not saved");
     parser.addValueOption("user-agent", "HTTP user agent");
     parser.addValueOption("http-headers", "extra HTTP headers (\"Key: value\\r\\n...\")");
     parser.addValueOption("duration", "(dev) stop after N seconds");
