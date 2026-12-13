@@ -12,6 +12,7 @@
 #include <QTextStream>
 #include <SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -8068,6 +8069,19 @@ static bool recordIn2Timestep(ExecState& st, VkCommandBuffer cmd, const GpuBuffe
         word = (uint32_t)ts16 | ((uint32_t)ts16 << 16);
     } else {
         std::memcpy(&word, &timestep, sizeof(word));
+    }
+    // §REVIEW-1213 H28 診斷：只在前 12 次推論印出錄進 cmd buffer 的 timestep（TRIPLE 應該 1/3、2/3 交替，
+    // DUAL 是 0.5），確認兩張補幀不再共用同一個值。
+    {
+        static std::atomic<int> s_tsLogCount{0};
+        const int n = s_tsLogCount.fetch_add(1, std::memory_order_relaxed);
+        if (n < 12) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-RIFE-TS] call=%d t=%.4f fp16=%d word=0x%08x via=%s",
+                        n, (double)timestep, fp16Mode ? 1 : 0, (unsigned)word,
+                        (st.pfnUpdateBuf && in2.buf != VK_NULL_HANDLE && in2.size >= sizeof(word))
+                            ? "cmdUpdateBuffer" : "hostWrite");
+        }
     }
     if (st.pfnUpdateBuf && in2.buf != VK_NULL_HANDLE && in2.size >= sizeof(word)) {
         // 先前（同一 cmd buffer 的上一次推論、或之前的提交）還在讀 in2 的 compute shader 必須先跑完
