@@ -235,7 +235,7 @@
     <string name="resolution_prefix_native_portrait">(Dọc)</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Nội suy khung hình (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Nhân đôi tốc độ khung hình hiển thị bằng cách nội suy giữa các khung hình của máy chủ trên thiết bị. Cùng độ mượt với một nửa băng thông.\n\nKhuyến nghị: đặt FPS của máy chủ bằng một nửa tần số làm mới màn hình của bạn (ví dụ: 45 cho màn 90 Hz, 60 cho 120 Hz).</string>
+    <string name="summary_enable_fruc">Nhân đôi tốc độ khung hình hiển thị bằng cách nội suy giữa các khung hình của máy chủ trên thiết bị. Cùng độ mượt với một nửa băng thông. Tăng độ trễ một chút.\n\nKhuyến nghị: đặt FPS của máy chủ bằng một nửa tần số làm mới màn hình của bạn (ví dụ: 45 cho màn 90 Hz, 60 cho 120 Hz).</string>
     <string name="title_fruc_quality">Thiết lập sẵn chất lượng FRUC</string>
     <string name="summary_fruc_quality">Đánh đổi giữa độ chính xác theo dõi chuyển động và tải GPU. Mặc định: Cân bằng.</string>
     <string name="title_fruc_backend_vulkan">Sử dụng backend FRUC Vulkan (thử nghiệm)</string>
@@ -373,6 +373,17 @@
     <string name="applist_menu_vr_pcvr">Stream ở chế độ VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Stream trên màn hình lớn trong kính VR</string>
     <string name="applist_menu_glasses_vr">Stream ở chế độ kính VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Bạn muốn chơi theo cách nào?</string>
+    <string name="vr_launch_choice_message">%1$s có thể chạy trong VR hoặc trên màn hình phẳng.</string>
+    <string name="vr_launch_play_vr">Chơi trong VR</string>
+    <string name="vr_launch_play_flat">Chơi trên màn hình ảo</string>
+    <string name="vr_launch_blocked_title">Không thể khởi động trong VR</string>
+    <string name="vr_launch_need_display">Trò chơi chỉ dành cho VR này cần kính VR đã kết nối hoặc kính VR đội đầu.</string>
+    <string name="vr_launch_no_native">Thư viện VR không tải được nên không thể khởi động VR.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s không hỗ trợ stream VR. Cần VipleStream Server 2.0 trở lên và đã bật PCVR.</string>
+    <string name="vr_launch_host_relay">%1$s chỉ kết nối được qua máy chủ chuyển tiếp. Stream VR cần kết nối trực tiếp.</string>
+    <string name="vr_launch_host_offline">%1$s đang ngoại tuyến.</string>
     <string name="vr_pcvr_view_timeout">Kính VR không báo cáo góc nhìn VR kịp thời.</string>
     <string name="vr_pcvr_enable_failed">Không thể bật chế độ VR.</string>
     <string name="vr_pcvr_tracking_failed">Không thể bắt đầu theo dõi VR.</string>

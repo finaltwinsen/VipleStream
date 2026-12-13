@@ -154,7 +154,7 @@
     <string name="title_checkbox_touchscreen_trackpad">השתמש במסך מגע כמשטח מגע</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">אינטרפולציה של פריימים (FRUC 2×)</string>
-    <string name="summary_enable_fruc">מכפיל את קצב הפריימים המוצג על ידי אינטרפולציה בין פריימי השרת במכשיר. אותה חלקות עם חצי מרוחב הפס.\n\nמומלץ: הגדר את ה-FPS של המארח לחצי מקצב הרענון של המסך שלך (למשל 45 ל-90 Hz, 60 ל-120 Hz).</string>
+    <string name="summary_enable_fruc">מכפיל את קצב הפריימים המוצג על ידי אינטרפולציה בין פריימי השרת במכשיר. אותה חלקות עם חצי מרוחב הפס. מוסיף מעט השהיה.\n\nמומלץ: הגדר את ה-FPS של המארח לחצי מקצב הרענון של המסך שלך (למשל 45 ל-90 Hz, 60 ל-120 Hz).</string>
     <string name="title_fruc_quality">הגדרה מראש לאיכות FRUC</string>
     <string name="summary_fruc_quality">פשרה בין דיוק מעקב תנועה לעומס GPU. ברירת מחדל: מאוזן.</string>
     <string name="title_fruc_backend_vulkan">השתמש ב-backend FRUC Vulkan (ניסיוני)</string>
@@ -371,6 +371,17 @@
     <string name="applist_menu_vr_pcvr">שידור במצב VR (PCVR)</string>
     <string name="applist_menu_vr_screen">שידור על מסך גדול בקסדה</string>
     <string name="applist_menu_glasses_vr">שידור ב-VR עם משקפיים (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">איך תרצו לשחק?</string>
+    <string name="vr_launch_choice_message">%1$s יכול לפעול ב-VR או על מסך שטוח.</string>
+    <string name="vr_launch_play_vr">לשחק ב-VR</string>
+    <string name="vr_launch_play_flat">לשחק על מסך וירטואלי</string>
+    <string name="vr_launch_blocked_title">לא ניתן להתחיל ב-VR</string>
+    <string name="vr_launch_need_display">משחק VR בלבד זה דורש משקפי VR מחוברים או קסדת VR.</string>
+    <string name="vr_launch_no_native">ספריית ה-VR לא נטענה, ולכן לא ניתן להפעיל VR.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s לא מציע שידור VR. נדרש VipleStream Server 2.0 ומעלה עם PCVR מופעל.</string>
+    <string name="vr_launch_host_relay">%1$s זמין רק דרך שרת הממסר. שידור VR דורש חיבור ישיר.</string>
+    <string name="vr_launch_host_offline">%1$s במצב לא מקוון.</string>
     <string name="vr_pcvr_view_timeout">הקסדה לא דיווחה על תצוגת VR בזמן.</string>
     <string name="vr_pcvr_enable_failed">לא ניתן היה להפעיל את מצב VR.</string>
     <string name="vr_pcvr_tracking_failed">לא ניתן היה להתחיל מעקב VR.</string>

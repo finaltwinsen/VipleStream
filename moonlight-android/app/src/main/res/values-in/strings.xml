@@ -213,7 +213,7 @@
     <string name="summary_checkbox_enable_sops">Izinkan GFE mengubah setelan game untuk streaming yang optimal</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolasi bingkai (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Menggandakan laju bingkai yang ditampilkan dengan menginterpolasi antara bingkai server di perangkat. Kelancaran yang sama dengan setengah bandwidth.\n\nDirekomendasikan: setel FPS host menjadi setengah dari laju penyegaran layar Anda (mis. 45 untuk 90 Hz, 60 untuk 120 Hz).</string>
+    <string name="summary_enable_fruc">Menggandakan laju bingkai yang ditampilkan dengan menginterpolasi antara bingkai server di perangkat. Kelancaran yang sama dengan setengah bandwidth. Menambah sedikit latensi.\n\nDirekomendasikan: setel FPS host menjadi setengah dari laju penyegaran layar Anda (mis. 45 untuk 90 Hz, 60 untuk 120 Hz).</string>
     <string name="title_fruc_quality">Praatur kualitas FRUC</string>
     <string name="summary_fruc_quality">Kompromi antara akurasi pelacakan gerakan dan beban GPU. Default: Seimbang.</string>
     <string name="title_fruc_backend_vulkan">Gunakan backend FRUC Vulkan (eksperimental)</string>
@@ -373,6 +373,17 @@
     <string name="applist_menu_vr_pcvr">Streaming dalam Mode VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Streaming di Layar Besar dalam Headset</string>
     <string name="applist_menu_glasses_vr">Streaming dalam Glasses VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Bagaimana Anda ingin bermain?</string>
+    <string name="vr_launch_choice_message">%1$s dapat berjalan di VR atau di layar datar.</string>
+    <string name="vr_launch_play_vr">Main di VR</string>
+    <string name="vr_launch_play_flat">Main di layar virtual</string>
+    <string name="vr_launch_blocked_title">Tidak dapat dimulai di VR</string>
+    <string name="vr_launch_need_display">Game khusus VR ini memerlukan kacamata VR yang terhubung atau headset VR.</string>
+    <string name="vr_launch_no_native">Pustaka VR tidak dimuat, jadi VR tidak dapat dimulai.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s tidak menyediakan streaming VR. Diperlukan VipleStream Server 2.0 atau yang lebih baru dengan PCVR diaktifkan.</string>
+    <string name="vr_launch_host_relay">%1$s hanya dapat dijangkau melalui server relai. Streaming VR memerlukan koneksi langsung.</string>
+    <string name="vr_launch_host_offline">%1$s sedang offline.</string>
     <string name="vr_pcvr_view_timeout">Headset tidak melaporkan tampilan VR tepat waktu.</string>
     <string name="vr_pcvr_enable_failed">Tidak dapat mengaktifkan mode VR.</string>
     <string name="vr_pcvr_tracking_failed">Tidak dapat memulai pelacakan VR.</string>

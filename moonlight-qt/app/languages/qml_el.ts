@@ -496,31 +496,31 @@
         <translation>Το %1 είναι εκτός σύνδεσης.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="894"/>
-        <location filename="../gui/appmodel.cpp" line="902"/>
-        <location filename="../gui/appmodel.cpp" line="911"/>
-        <location filename="../gui/appmodel.cpp" line="925"/>
-        <location filename="../gui/appmodel.cpp" line="1055"/>
+        <location filename="../gui/appmodel.cpp" line="901"/>
+        <location filename="../gui/appmodel.cpp" line="909"/>
+        <location filename="../gui/appmodel.cpp" line="918"/>
+        <location filename="../gui/appmodel.cpp" line="932"/>
+        <location filename="../gui/appmodel.cpp" line="1062"/>
         <source>Switch cancelled</source>
         <translation>Η εναλλαγή ακυρώθηκε</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="958"/>
+        <location filename="../gui/appmodel.cpp" line="965"/>
         <source>No host selected</source>
         <translation>Δεν έχει επιλεγεί κεντρικός υπολογιστής</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="994"/>
+        <location filename="../gui/appmodel.cpp" line="1001"/>
         <source>Server returned no task id</source>
         <translation>Ο διακομιστής δεν επέστρεψε αναγνωριστικό εργασίας</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="915"/>
+        <location filename="../gui/appmodel.cpp" line="922"/>
         <source>Switch task disappeared on host</source>
         <translation>Η εργασία εναλλαγής εξαφανίστηκε στον κεντρικό υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="950"/>
+        <location filename="../gui/appmodel.cpp" line="957"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>Λήξη χρόνου εναλλαγής (&gt;150s χωρίς ο διακομιστής να φτάσει σε τελική κατάσταση)</translation>
     </message>
@@ -529,8 +529,8 @@
     <name>AppView</name>
     <message>
         <location filename="../gui/AppView.qml" line="352"/>
-        <location filename="../gui/AppView.qml" line="688"/>
-        <location filename="../gui/AppView.qml" line="1103"/>
+        <location filename="../gui/AppView.qml" line="689"/>
+        <location filename="../gui/AppView.qml" line="1104"/>
         <source>LIBRARY</source>
         <translation>ΒΙΒΛΙΟΘΗΚΗ</translation>
     </message>
@@ -545,168 +545,170 @@
         <translation>ΤΙΤΛΟΙ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="372"/>
+        <location filename="../gui/AppView.qml" line="373"/>
         <source>● SESSION ACTIVE</source>
         <translation>● ΕΝΕΡΓΗ ΣΥΝΕΔΡΙΑ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="372"/>
+        <location filename="../gui/AppView.qml" line="373"/>
         <source>IDLE</source>
         <translation>ΑΔΡΑΝΕΣ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="375"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>ΠΑΤΗΣΤΕ ΤΗΝ ΚΥΡΙΑ ΚΑΡΤΑ ΓΙΑ ΕΚΚΙΝΗΣΗ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="377"/>
         <source>NO TITLES</source>
         <translation>ΚΑΝΕΝΑΣ ΤΙΤΛΟΣ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="396"/>
+        <location filename="../gui/AppView.qml" line="397"/>
         <source>FEATURED</source>
         <translation>ΠΡΟΤΕΙΝΟΜΕΝΟ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="416"/>
+        <location filename="../gui/AppView.qml" line="417"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>ΕΠΙΛΕΞΤΕ ΤΙΤΛΟ ΓΙΑ ΕΚΚΙΝΗΣΗ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="440"/>
+        <location filename="../gui/AppView.qml" line="441"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>ΕΚΚΙΝΗΣΗ · ΓΙΑ · ΡΟΗ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="582"/>
-        <location filename="../gui/AppView.qml" line="700"/>
-        <location filename="../gui/AppView.qml" line="770"/>
+        <location filename="../gui/AppView.qml" line="583"/>
+        <location filename="../gui/AppView.qml" line="701"/>
+        <location filename="../gui/AppView.qml" line="771"/>
         <source>Video</source>
         <translation>Βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="622"/>
-        <location filename="../gui/AppView.qml" line="1060"/>
+        <location filename="../gui/AppView.qml" line="623"/>
+        <location filename="../gui/AppView.qml" line="1061"/>
         <source>Resume Game</source>
         <translation>Συνέχιση παιχνιδιού</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="651"/>
-        <location filename="../gui/AppView.qml" line="1064"/>
+        <location filename="../gui/AppView.qml" line="652"/>
+        <location filename="../gui/AppView.qml" line="1065"/>
         <source>Quit Game</source>
         <translation>Έξοδος από το παιχνίδι</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="733"/>
+        <location filename="../gui/AppView.qml" line="734"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="798"/>
+        <location filename="../gui/AppView.qml" line="799"/>
         <source>PLAYING</source>
         <translation>ΠΑΙΖΕΤΑΙ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="835"/>
+        <location filename="../gui/AppView.qml" line="836"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
-        <translation type="unfinished"></translation>
+        <translation>Το «%1» είναι παιχνίδι VR και δεν μπορεί να μεταδοθεί σε κανονική οθόνη.
+
+Ξεκινήστε το σε VR από ένα σετ κεφαλής (Steam Frame ή Meta Quest) με το VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1060"/>
+        <location filename="../gui/AppView.qml" line="1061"/>
         <source>Launch Game</source>
         <translation>Έναρξη παιχνιδιού</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1071"/>
+        <location filename="../gui/AppView.qml" line="1072"/>
         <source>Direct Launch</source>
         <translation>Άμεση εκκίνηση</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1075"/>
+        <location filename="../gui/AppView.qml" line="1076"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Εκκινήστε αυτή την εφαρμογή αμέσως μόλις επιλεγεί ο κεντρικός υπολογιστής, παρακάμπτοντας το πλέγμα επιλογής εφαρμογών.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1083"/>
+        <location filename="../gui/AppView.qml" line="1084"/>
         <source>Hide Game</source>
         <translation>Απόκρυψη παιχνιδιού</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1087"/>
+        <location filename="../gui/AppView.qml" line="1088"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Κρύψτε αυτό το παιχνίδι από το πλέγμα εφαρμογών. Για να αποκτήσετε πρόσβαση στα κρυμμένα παιχνίδια, κάντε δεξί κλικ στον κεντρικό υπολογιστή και επιλέξτε %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1087"/>
+        <location filename="../gui/AppView.qml" line="1088"/>
         <source>View All Apps</source>
         <translation>Προβολή όλων των εφαρμογών</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1103"/>
+        <location filename="../gui/AppView.qml" line="1104"/>
         <source>EMPTY</source>
         <translation>ΚΕΝΟ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1113"/>
+        <location filename="../gui/AppView.qml" line="1114"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Αυτός ο υπολογιστής δεν φαίνεται να έχει εφαρμογές ή ορισμένες εφαρμογές είναι κρυμμένες</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1131"/>
+        <location filename="../gui/AppView.qml" line="1132"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Είστε βέβαιοι ότι θέλετε να κλείσετε το %1; Τυχόν μη αποθηκευμένη πρόοδος θα χαθεί.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1171"/>
+        <location filename="../gui/AppView.qml" line="1172"/>
         <source>How do you want to play?</source>
         <translation>Πώς θέλετε να παίξετε;</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1231"/>
+        <location filename="../gui/AppView.qml" line="1232"/>
         <source>Play in VR</source>
         <translation>Αναπαραγωγή σε VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1242"/>
+        <location filename="../gui/AppView.qml" line="1243"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Ροή αυτού του παιχνιδιού στο headset ως εφαρμογή VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1252"/>
+        <location filename="../gui/AppView.qml" line="1253"/>
         <source>Play on virtual screen</source>
         <translation>Παιχνίδι σε εικονική οθόνη</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1263"/>
+        <location filename="../gui/AppView.qml" line="1264"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Εμφάνιση του παιχνιδιού στην εικονική οθόνη του headset</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1278"/>
+        <location filename="../gui/AppView.qml" line="1279"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>Ο χρήστης %1 χρησιμοποιεί αυτήν τη στιγμή αυτόν τον κεντρικό υπολογιστή. Θέλετε να αναλάβετε τη συνεδρία; Η συνεδρία του θα αποσυνδεθεί.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1344"/>
+        <location filename="../gui/AppView.qml" line="1345"/>
         <source>STEAM PROFILE</source>
         <translation>ΛΟΓΑΡΙΑΣΜΟΣ STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1369"/>
+        <location filename="../gui/AppView.qml" line="1370"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Αυτός ο λογαριασμός Steam δεν έχει αποθηκευμένο κωδικό πρόσβασης στον κεντρικό υπολογιστή. Συνδεθείτε μία φορά στον κεντρικό υπολογιστή πριν εναλλάξετε σε αυτόν.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1508"/>
+        <location filename="../gui/AppView.qml" line="1509"/>
         <source>Switching Steam account…</source>
         <translation>Αλλαγή λογαριασμού Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1521"/>
+        <location filename="../gui/AppView.qml" line="1522"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -728,7 +730,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Σύζευξη...Παρακαλώ εισάγετε &apos;%1&apos; στο %2.</translation>
     </message>
     <message>
-        <location filename="../gui/CliPair.qml" line="81"/>
+        <location filename="../gui/CliPair.qml" line="82"/>
         <source>Pairing completed successfully</source>
         <translation>Η σύζευξη ολοκληρώθηκε επιτυχώς</translation>
     </message>
@@ -891,7 +893,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../gui/DesktopLaunchSegue.qml" line="271"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="384"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
         <source>Cancel</source>
         <translation>Άκυρο</translation>
     </message>
@@ -906,17 +908,17 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Το %1 εκτελείται ήδη στο %2</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="351"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="362"/>
         <source>Resume %1</source>
         <translation>Συνέχιση %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="362"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="373"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>Έξοδος από %1 και ροή της επιφάνειας εργασίας</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="373"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="384"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>Τυχόν μη αποθηκευμένη πρόοδος στο %1 θα χαθεί.</translation>
     </message>
@@ -1076,142 +1078,142 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Υπολογιστές</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="214"/>
+        <location filename="../gui/PcView.qml" line="219"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Δεν είναι δυνατή η σύνδεση στον καθορισμένο υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="220"/>
+        <location filename="../gui/PcView.qml" line="225"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Κάντε κλικ στο κουμπί Βοήθεια για πιθανές λύσεις.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="251"/>
+        <location filename="../gui/PcView.qml" line="256"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>Η αυτόματη ανακάλυψη υπολογιστή είναι απενεργοποιημένη. Προσθέστε τον υπολογιστή σας χειροκίνητα.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="250"/>
+        <location filename="../gui/PcView.qml" line="255"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Γίνεται αναζήτηση για συμβατούς οικοδεσπότες στο τοπικό σας δίκτυο...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="217"/>
+        <location filename="../gui/PcView.qml" line="222"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Η σύνδεση Internet αυτού του υπολογιστή μπλοκάρει το VipleStream. Η ροή μέσω Internet ενδέχεται να μη λειτουργεί όσο είστε συνδεδεμένοι σε αυτό το δίκτυο.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="341"/>
+        <location filename="../gui/PcView.qml" line="346"/>
         <source>HOSTS</source>
         <translation>ΥΠΟΛΟΓΙΣΤΕΣ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="349"/>
+        <location filename="../gui/PcView.qml" line="354"/>
         <source>LOCAL NETWORK</source>
         <translation>ΤΟΠΙΚΟ ΔΙΚΤΥΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="359"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>MDNS ON</source>
         <translation>MDNS ΕΝΕΡΓΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="359"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>MDNS OFF</source>
         <translation>MDNS ΑΝΕΝΕΡΓΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="361"/>
+        <location filename="../gui/PcView.qml" line="366"/>
         <source>FOUND</source>
         <translation>ΒΡΕΘΗΚΑΝ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="369"/>
         <source>READY TO LAUNCH</source>
         <translation>ΕΤΟΙΜΟ ΓΙΑ ΕΚΚΙΝΗΣΗ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="365"/>
+        <location filename="../gui/PcView.qml" line="370"/>
         <source>NO PAIRED HOST</source>
         <translation>ΚΑΝΕΝΑΣ ΣΥΖΕΥΓΜΕΝΟΣ ΥΠΟΛΟΓΙΣΤΗΣ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="387"/>
+        <location filename="../gui/PcView.qml" line="392"/>
         <source>FEATURED</source>
         <translation>ΠΡΟΤΕΙΝΟΜΕΝΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="409"/>
+        <location filename="../gui/PcView.qml" line="414"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>ΕΠΙΛΕΞΤΕ ΥΠΟΛΟΓΙΣΤΗ ΓΙΑ ΣΥΝΔΕΣΗ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="434"/>
+        <location filename="../gui/PcView.qml" line="439"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>ΡΟΗ · ΕΝΗΜΕΡΩΣΗ · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="520"/>
+        <location filename="../gui/PcView.qml" line="525"/>
         <source>OFFLINE</source>
         <translation>ΕΚΤΟΣ ΣΥΝΔΕΣΗΣ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="521"/>
+        <location filename="../gui/PcView.qml" line="526"/>
         <source>UNPAIRED</source>
         <translation>ΜΗ ΣΥΖΕΥΓΜΕΝΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="522"/>
+        <location filename="../gui/PcView.qml" line="527"/>
         <source>READY</source>
         <translation>ΕΤΟΙΜΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="581"/>
+        <location filename="../gui/PcView.qml" line="586"/>
         <source>MULTI-LINK</source>
         <translation>ΠΟΛΛΑΠΛΗ ΣΥΝΔΕΣΗ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="737"/>
+        <location filename="../gui/PcView.qml" line="743"/>
         <source>Wake PC</source>
         <translation>Ξύπνημα PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="743"/>
+        <location filename="../gui/PcView.qml" line="749"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Αυτόματο Wake-on-LAN: ΕΝΕΡΓΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="744"/>
+        <location filename="../gui/PcView.qml" line="750"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Αυτόματο Wake-on-LAN: ΑΝΕΝΕΡΓΟ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="764"/>
+        <location filename="../gui/PcView.qml" line="770"/>
         <source>Test Network</source>
         <translation>Δοκιμή δικτύου</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="779"/>
+        <location filename="../gui/PcView.qml" line="785"/>
         <source>Desktop mode</source>
         <translation>Λειτουργία επιφάνειας εργασίας</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="789"/>
+        <location filename="../gui/PcView.qml" line="795"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>Κάνοντας κλικ σε αυτόν τον υπολογιστή ξεκινά αμέσως η ροή της επιφάνειας εργασίας του, χωρίς να εμφανίζεται η λίστα εφαρμογών. Χρησιμοποιήστε το %1 για να επιλέξετε άλλη εφαρμογή.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="796"/>
+        <location filename="../gui/PcView.qml" line="802"/>
         <source>Rename PC</source>
         <translation>Μετονομασία υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="805"/>
+        <location filename="../gui/PcView.qml" line="811"/>
         <source>Delete PC</source>
         <translation>Διαγραφή υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="814"/>
+        <location filename="../gui/PcView.qml" line="820"/>
         <source>View Details</source>
         <translation>Προβολή λεπτομερειών</translation>
     </message>
@@ -1221,118 +1223,118 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Η έκδοση του GeForce Experience στο %1 δεν υποστηρίζεται από αυτήν την έκδοση του VipleStream. Πρέπει να ενημερώσετε το VipleStream για ροή από το %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="968"/>
+        <location filename="../gui/PcView.qml" line="974"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>Δεν ήταν δυνατή η επικοινωνία με το %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="971"/>
+        <location filename="../gui/PcView.qml" line="977"/>
         <source>Checking %1&apos;s status...</source>
         <translation>Έλεγχος κατάστασης του %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="982"/>
+        <location filename="../gui/PcView.qml" line="988"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>Το %1 είναι εκτός σύνδεσης. Βεβαιωθείτε ότι είναι ενεργοποιημένο και συνδεδεμένο στο δίκτυο.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="987"/>
+        <location filename="../gui/PcView.qml" line="993"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>Το %1 δεν συνδέθηκε μετά το αίτημα αφύπνισης.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="990"/>
+        <location filename="../gui/PcView.qml" line="996"/>
         <source>Waking %1...</source>
         <translation>Αφύπνιση του %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1056"/>
+        <location filename="../gui/PcView.qml" line="1063"/>
         <source>PAIRING</source>
         <translation>ΣΥΖΕΥΞΗ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1056"/>
+        <location filename="../gui/PcView.qml" line="1063"/>
         <source>STEP 02 / 03</source>
         <translation>ΒΗΜΑ 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1065"/>
+        <location filename="../gui/PcView.qml" line="1072"/>
         <source>Enter PIN on host</source>
         <translation>Εισαγάγετε το PIN στον κεντρικό υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1105"/>
+        <location filename="../gui/PcView.qml" line="1112"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Αν ο κεντρικός υπολογιστής σας εκτελεί το VipleStream-Server, μεταβείτε στο web UI του VipleStream-Server για να εισαγάγετε το PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1127"/>
+        <location filename="../gui/PcView.qml" line="1134"/>
         <source>WAITING FOR HOST</source>
         <translation>ΑΝΑΜΟΝΗ ΓΙΑ ΤΟΝ ΚΕΝΤΡΙΚΟ ΥΠΟΛΟΓΙΣΤΗ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1160"/>
+        <location filename="../gui/PcView.qml" line="1167"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>Το VipleStream ελέγχει τη σύνδεση δικτύου σας για να διαπιστώσει αν αποκλείονται απαιτούμενες θύρες.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1174"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Ο έλεγχος δικτύου δεν ήταν δυνατό να πραγματοποιηθεί επειδή κανένας από τους διακομιστές ελέγχου σύνδεσης του VipleStream δεν ήταν προσβάσιμος από αυτόν τον υπολογιστή. Ελέγξτε τη σύνδεσή σας στο Internet ή δοκιμάστε ξανά αργότερα.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1171"/>
+        <location filename="../gui/PcView.qml" line="1178"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Αυτό το δίκτυο δεν φαίνεται να μπλοκάρει το VipleStream. Αν εξακολουθείτε να αντιμετωπίζετε προβλήματα σύνδεσης, ελέγξτε τις ρυθμίσεις του τείχους προστασίας του υπολογιστή σας.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1171"/>
+        <location filename="../gui/PcView.qml" line="1178"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Αν προσπαθείτε να κάνετε ροή μέσω Internet, εγκαταστήστε το VipleStream-Server Internet Hosting Tool στον υπολογιστή παιχνιδιών σας και εκτελέστε το συνοδευτικό Internet Streaming Tester για να ελέγξετε τη σύνδεση Internet του υπολογιστή παιχνιδιών σας.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1175"/>
+        <location filename="../gui/PcView.qml" line="1182"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Η τρέχουσα σύνδεση δικτύου του υπολογιστή σας φαίνεται να μπλοκάρει το VipleStream. Η ροή μέσω Internet ενδέχεται να μη λειτουργεί όσο είστε συνδεδεμένοι σε αυτό το δίκτυο.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1160"/>
+        <location filename="../gui/PcView.qml" line="1167"/>
         <source>This may take a few seconds…</source>
         <translation>Αυτό μπορεί να διαρκέσει μερικά δευτερόλεπτα…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1175"/>
+        <location filename="../gui/PcView.qml" line="1182"/>
         <source>The following network ports were blocked:</source>
         <translation>Οι ακόλουθες θύρες δικτύου αποκλείστηκαν:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="722"/>
+        <location filename="../gui/PcView.qml" line="728"/>
         <source>PC Status: %1</source>
         <translation>Κατάσταση υπολογιστή: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="722"/>
+        <location filename="../gui/PcView.qml" line="728"/>
         <source>Online</source>
         <translation>Σε σύνδεση</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="722"/>
+        <location filename="../gui/PcView.qml" line="728"/>
         <source>Offline</source>
         <translation>Εκτός σύνδεσης</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="727"/>
-        <location filename="../gui/PcView.qml" line="789"/>
+        <location filename="../gui/PcView.qml" line="733"/>
+        <location filename="../gui/PcView.qml" line="795"/>
         <source>View All Apps</source>
         <translation>Προβολή όλων των εφαρμογών</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1143"/>
+        <location filename="../gui/PcView.qml" line="1150"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Είστε σίγουρος ότι θέλετε να αφαιρέσετε το &apos;%1&apos; ;</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1187"/>
+        <location filename="../gui/PcView.qml" line="1194"/>
         <source>Enter the new name for this PC:</source>
         <translation>Εισάγετε το νέο όνομα για αυτόν τον υπολογιστή:</translation>
     </message>
@@ -1340,28 +1342,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1305"/>
+        <location filename="../backend/computermanager.cpp" line="1378"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>Το PIN από τον υπολογιστή δεν ταίριαξε. Δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1315"/>
+        <location filename="../backend/computermanager.cpp" line="1388"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Δεν μπορείτε να πραγματοποιήσετε ζεύξη ενώ μια προηγούμενη συνεδρία εξακολουθεί να εκτελείται στον κεντρικό υπολογιστή. Τερματίστε τυχόν παιχνίδια που εκτελούνται ή επανεκκινήστε τον κεντρικό υπολογιστή και, στη συνέχεια, δοκιμάστε ξανά τη ζεύξη.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1294"/>
-        <location filename="../backend/computermanager.cpp" line="1318"/>
+        <location filename="../backend/computermanager.cpp" line="1367"/>
+        <location filename="../backend/computermanager.cpp" line="1391"/>
         <source>Pairing failed. Please try again.</source>
         <translation>Η σύζευξη απέτυχε. Δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1323"/>
+        <location filename="../backend/computermanager.cpp" line="1396"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>Μια άλλη προσπάθεια σύζευξης βρίσκεται ήδη σε εξέλιξη.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1337"/>
+        <location filename="../backend/computermanager.cpp" line="1410"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>Το GeForce Experience επέστρεψε σφάλμα: %1</translation>
     </message>
@@ -1369,7 +1371,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1408"/>
+        <location filename="../backend/computermanager.cpp" line="1499"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Το παιχνίδι που τρέχει δεν ξεκίνησε από αυτόν τον υπολογιστή. Πρέπει να κλείσετε το παιχνίδι στον κεντρικό υπολογιστή με μη αυτόματο τρόπο ή να χρησιμοποιήσετε τη συσκευή που ξεκίνησε αρχικά το παιχνίδι.</translation>
     </message>
@@ -1383,24 +1385,24 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../cli/pair.cpp" line="109"/>
-        <location filename="../cli/quitstream.cpp" line="80"/>
+        <location filename="../cli/quitstream.cpp" line="79"/>
         <location filename="../cli/startstream.cpp" line="135"/>
         <source>Failed to connect to %1</source>
         <translation>Απέτυχε η σύνδεση με το %1</translation>
     </message>
     <message>
-        <location filename="../cli/quitstream.cpp" line="85"/>
+        <location filename="../cli/quitstream.cpp" line="84"/>
         <source>Quitting app timed out</source>
         <translation>Λήξη χρόνου για την έξοδο από την εφαρμογή</translation>
     </message>
     <message>
-        <location filename="../cli/quitstream.cpp" line="102"/>
+        <location filename="../cli/quitstream.cpp" line="100"/>
         <location filename="../cli/startstream.cpp" line="102"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before streaming.</source>
         <translation>Ο υπολογιστής %1 δεν έχει συζευχθεί. Ανοίξτε το Moonlight για σύζευξη πριν από τη ροή.</translation>
     </message>
     <message>
-        <location filename="../cli/quitstream.cpp" line="118"/>
+        <location filename="../cli/quitstream.cpp" line="114"/>
         <location filename="../cli/startstream.cpp" line="128"/>
         <source>Quitting app failed, reason: %1</source>
         <translation>Η έξοδος από την εφαρμογή απέτυχε, λόγος: %1</translation>
@@ -1553,598 +1555,600 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="875"/>
+        <location filename="../streaming/session.cpp" line="877"/>
         <source>No video received from host.</source>
         <translation>Δεν ελήφθη βίντεο από τον κεντρικό υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="876"/>
+        <location filename="../streaming/session.cpp" line="878"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Ελέγξτε το τείχος προστασίας και τους κανόνες προώθησης θυρών για τη θύρα (τις θύρες): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="881"/>
+        <location filename="../streaming/session.cpp" line="883"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Η σύνδεσή σας στο δίκτυο δεν αποδίδει καλά. Μειώστε το bitrate ή δοκιμάστε μια ταχύτερη σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="887"/>
+        <location filename="../streaming/session.cpp" line="889"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Κάτι πήγε στραβά στον κεντρικό υπολογιστή σας κατά την έναρξη της ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="888"/>
+        <location filename="../streaming/session.cpp" line="890"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Βεβαιωθείτε ότι δεν έχετε ανοιχτό περιεχόμενο με προστασία DRM στον κεντρικό υπολογιστή σας. Μπορείτε επίσης να δοκιμάσετε να επανεκκινήσετε τον κεντρικό υπολογιστή σας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="893"/>
+        <location filename="../streaming/session.cpp" line="895"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Ο κεντρικός υπολογιστής ανέφερε ανεπανόρθωτο σφάλμα κωδικοποίησης βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="894"/>
+        <location filename="../streaming/session.cpp" line="896"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Δοκιμάστε να απενεργοποιήσετε τη λειτουργία HDR, να αλλάξετε την ανάλυση ροής ή να αλλάξετε την ανάλυση οθόνης του κεντρικού υπολογιστή σας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="901"/>
+        <location filename="../streaming/session.cpp" line="903"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Η σύνδεση ελέγχου με τον διακομιστή διακόπηκε — πιθανώς στιγμιαία διακοπή δικτύου ή ο διακομιστής είναι εκτός σύνδεσης. Μπορείτε να δοκιμάσετε να συνεχίσετε τη ροή αργότερα (resume)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="910"/>
+        <location filename="../streaming/session.cpp" line="912"/>
         <source>Connection terminated</source>
         <translation>Η σύνδεση τερματίστηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="911"/>
+        <location filename="../streaming/session.cpp" line="913"/>
         <source>Error code: %1</source>
         <translation>Κωδικός σφάλματος: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Η έκδοση του GeForce Experience στο %1 δεν υποστηρίζεται από αυτήν την έκδοση του Moonlight. Πρέπει να ενημερώσετε το Moonlight για ροή από το %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3211"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Η επιλογή σας για ενεργοποίηση της λειτουργίας ποντικιού απομακρυσμένης επιφάνειας εργασίας ενδέχεται να προκαλέσει προβλήματα στα παιχνίδια.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3225"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Η επιλογή των ρυθμίσεών σας για αναγκαστική αποκωδικοποίηση λογισμικού μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3311"/>
+        <location filename="../streaming/session.cpp" line="3321"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει κωδικοποίηση HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3329"/>
+        <location filename="../streaming/session.cpp" line="3339"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε HEVC χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3256"/>
+        <location filename="../streaming/session.cpp" line="3266"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Το λογισμικό ή η GPU του κεντρικού υπολογιστή σας δεν υποστηρίζει κωδικοποίηση AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3274"/>
+        <location filename="../streaming/session.cpp" line="3284"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε AV1 χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3376"/>
+        <location filename="../streaming/session.cpp" line="3386"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3368"/>
+        <location filename="../streaming/session.cpp" line="3378"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>Το HDR δεν υποστηρίζεται με τον κωδικοποιητή H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3413"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση AV1 Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3372"/>
+        <location filename="../streaming/session.cpp" line="3382"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση HEVC ή AV1 10-bit για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3446"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Ο κεντρικός υπολογιστής σας και ο υπολογιστής-πελάτης δεν υποστηρίζουν τους ίδιους κωδικοποιητές βίντεο HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3540"/>
+        <location filename="../streaming/session.cpp" line="3550"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Οι αναλύσεις βίντεο πάνω από 4K δεν υποστηρίζονται από τον κωδικοποιητή H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6369"/>
+        <location filename="../streaming/session.cpp" line="6397"/>
         <source>Host returned error: %1</source>
         <translation>Ο κεντρικός υπολογιστής επέστρεψε σφάλμα: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3348"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε την έκδοση H.264 χωρίς υποστήριξη από την κάρτα γραφικών. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1216"/>
+        <location filename="../streaming/session.cpp" line="1218"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Αυτό το παιχνίδι δεν χρησιμοποιεί χειριστήρια VR - έγινε εναλλαγή σε λειτουργία χειριστηρίου Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1220"/>
+        <location filename="../streaming/session.cpp" line="1222"/>
         <source>Xbox controller mode: on</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ενεργή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1224"/>
+        <location filename="../streaming/session.cpp" line="1226"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ανενεργή (χειριστήρια VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1228"/>
+        <location filename="../streaming/session.cpp" line="1230"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Η λειτουργία χειριστηρίου Xbox δεν είναι διαθέσιμη: εγκαταστήστε το ViGEmBus στον κεντρικό υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1231"/>
+        <location filename="../streaming/session.cpp" line="1233"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Το μικρόφωνο δεν είναι διαθέσιμο στον κεντρικό υπολογιστή: η συσκευή «Steam Streaming Microphone» του Steam δεν βρέθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1576"/>
+        <location filename="../streaming/session.cpp" line="1577"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Ένα άλλο headset χρησιμοποιεί το SteamVR στο %1 (για παράδειγμα το Steam Link). Αποσυνδέστε το και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1578"/>
+        <location filename="../streaming/session.cpp" line="1579"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Ένα παιχνίδι VR εκτελείται ήδη στο %1 χωρίς το VipleStream. Κλείστε το και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1580"/>
+        <location filename="../streaming/session.cpp" line="1581"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>Το SteamVR στο %1 πρέπει να επανεκκινηθεί, αλλά ένα παιχνίδι VR εκτελείται ακόμα εκεί. Κλείστε πρώτα το παιχνίδι (Έξοδος από το παιχνίδι στη λίστα εφαρμογών) και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1584"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>Το SteamVR στο %1 ξεκίνησε σε ασφαλή λειτουργία και μπλόκαρε το πρόγραμμα οδήγησης του VipleStream. Επανεκκινήστε το SteamVR στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1585"/>
+        <location filename="../streaming/session.cpp" line="1586"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>Το SteamVR δεν είναι εγκατεστημένο στο %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1587"/>
+        <location filename="../streaming/session.cpp" line="1588"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Δεν έχει γίνει σύνδεση στο Steam στο %1. Συνδεθείτε στο Steam στον κεντρικό υπολογιστή (για παράδειγμα σε λειτουργία επιφάνειας εργασίας) και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1589"/>
+        <location filename="../streaming/session.cpp" line="1590"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Κανείς δεν έχει συνδεθεί στα Windows στο %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1591"/>
+        <location filename="../streaming/session.cpp" line="1592"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>Το %1 βρίσκεται στην οθόνη σύνδεσης ή κλειδώματος των Windows. Συνδεθείτε στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1594"/>
+        <location filename="../streaming/session.cpp" line="1595"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>Το SteamVR στο %1 δεν ξεκίνησε εγκαίρως. Δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1612"/>
+        <location filename="../streaming/session.cpp" line="1613"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>Το %1 δεν μπόρεσε να ξεκινήσει το VR (σφάλμα %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1639"/>
+        <location filename="../streaming/session.cpp" line="1640"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>Το %1 δεν προσφέρει ροή VR. Απαιτείται VipleStream Server 2.0 ή νεότερο με ενεργοποιημένο το PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1649"/>
-        <location filename="../streaming/session.cpp" line="5942"/>
+        <location filename="../streaming/session.cpp" line="1650"/>
+        <location filename="../streaming/session.cpp" line="5953"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>Το %1 είναι προσβάσιμο μόνο μέσω του αναμεταδότη. Η ροή VR απαιτεί άμεση σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2359"/>
+        <location filename="../streaming/session.cpp" line="2360"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Αποτυχία αρχικοποίησης του υποσυστήματος βίντεο: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2480"/>
+        <location filename="../streaming/session.cpp" line="2481"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Αποτυχία δημιουργίας παραθύρου για τη δοκιμή αποκωδικοποίησης υλικού: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2667"/>
+        <location filename="../streaming/session.cpp" line="2668"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Μη έγκυρος ρυθμός καρέ της ροής (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3173"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Αποτυχία αρχικοποίησης του αποκωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2765"/>
+        <location filename="../streaming/session.cpp" line="2766"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Αποτυχία δημιουργίας κλειδιού κρυπτογράφησης εισόδου.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1239"/>
+        <location filename="../streaming/session.cpp" line="1241"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>οι δύο κάρτες γραφικών χρησιμοποιούν διαφορετικές διευθύνσεις μνήμης</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1242"/>
+        <location filename="../streaming/session.cpp" line="1244"/>
         <source>test injection</source>
         <translation>δοκιμαστική έγχυση</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1246"/>
+        <location filename="../streaming/session.cpp" line="1248"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>δεν λειτούργησε με αυτό το παιχνίδι· επανεκκίνηση του παιχνιδιού με μία κάρτα γραφικών</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1249"/>
+        <location filename="../streaming/session.cpp" line="1251"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>το παιχνίδι χρησιμοποίησε μια λειτουργία που η δεύτερη κάρτα γραφικών δεν μπορεί να αντιγράψει</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1252"/>
+        <location filename="../streaming/session.cpp" line="1254"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Επιτάχυνση VR με διπλή GPU: απενεργοποιημένη (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1276"/>
+        <location filename="../streaming/session.cpp" line="1278"/>
         <source>it is disabled on the host</source>
         <translation>είναι απενεργοποιημένη στον κεντρικό υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1279"/>
+        <location filename="../streaming/session.cpp" line="1281"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>ο κεντρικός υπολογιστής δεν διαθέτει δεύτερη χρησιμοποιήσιμη GPU NVIDIA</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1282"/>
+        <location filename="../streaming/session.cpp" line="1284"/>
         <source>this game is not supported</source>
         <translation>αυτό το παιχνίδι δεν υποστηρίζεται</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1285"/>
+        <location filename="../streaming/session.cpp" line="1287"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>αυτό το παιχνίδι απέτυχε στο παρελθόν (καθαρίστε το στην καρτέλα VR του κεντρικού υπολογιστή)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1288"/>
+        <location filename="../streaming/session.cpp" line="1290"/>
         <source>host requirements are not met this session</source>
         <translation>οι απαιτήσεις του κεντρικού υπολογιστή δεν πληρούνται σε αυτή τη συνεδρία</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1291"/>
+        <location filename="../streaming/session.cpp" line="1293"/>
         <source>unavailable on the host</source>
         <translation>μη διαθέσιμο στον κεντρικό υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1294"/>
+        <location filename="../streaming/session.cpp" line="1296"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Η επιτάχυνση VR με διπλή GPU είναι ενεργή, αλλά αυτή η συνεδρία χρησιμοποιεί μία GPU: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1351"/>
+        <location filename="../streaming/xr/xrendnotice.h" line="46"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Το παιχνίδι κατέρρευσε στο %1, οπότε η ροή τερματίστηκε. Το πρόβλημα προήλθε από το ίδιο το παιχνίδι, όχι από τη σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrendnotice.h" line="47"/>
+        <location filename="../streaming/xr/xrendnotice.h" line="49"/>
         <source>The game on %1 did not close properly, so it was closed for you and the stream ended.</source>
         <translation>Το παιχνίδι στο %1 δεν έκλεισε σωστά, οπότε κλείστηκε για εσάς και η ροή τερματίστηκε.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1407"/>
+        <location filename="../streaming/session.cpp" line="1408"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: διατηρήθηκε από την προηγούμενη συνεδρία</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1409"/>
+        <location filename="../streaming/session.cpp" line="1410"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: ο κεντρικός υπολογιστής μέτρησε χαμένα καρέ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1411"/>
+        <location filename="../streaming/session.cpp" line="1412"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: ο κεντρικός υπολογιστής έχει ξανά περιθώριο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1413"/>
+        <location filename="../streaming/session.cpp" line="1414"/>
         <source>auto: already at the minimum</source>
         <translation>auto: ήδη στο ελάχιστο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1415"/>
+        <location filename="../streaming/session.cpp" line="1416"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: περιορίζεται από το ρυθμισμένο μέγιστο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1417"/>
+        <location filename="../streaming/session.cpp" line="1418"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: η υψηλότερη κλίμακα δεν διατηρήθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1419"/>
+        <location filename="../streaming/session.cpp" line="1420"/>
         <source>fixed by the host setting</source>
         <translation>καθορίζεται από τη ρύθμιση του κεντρικού υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1428"/>
+        <location filename="../streaming/session.cpp" line="1429"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Κλίμακα απόδοσης: %1% τώρα, %2% την επόμενη φορά (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1430"/>
+        <location filename="../streaming/session.cpp" line="1431"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Κλίμακα απόδοσης: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1597"/>
+        <location filename="../streaming/session.cpp" line="1598"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Το Steam στο %1 περιμένει να απαντήσετε σε ένα παράθυρο στον κεντρικό υπολογιστή (για παράδειγμα μια άδεια χρήσης). Απαντήστε στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1601"/>
+        <location filename="../streaming/session.cpp" line="1602"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Η επιτάχυνση VR με διπλή GPU απέτυχε στη δεύτερη κάρτα γραφικών στο %1, οπότε αυτή η συνεδρία τερματίστηκε. Την επόμενη φορά αυτό το παιχνίδι θα χρησιμοποιήσει μία κάρτα γραφικών.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1605"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Αυτό το παιχνίδι δεν ξεκίνησε σωστά με το runtime VR του VipleStream στο %1. Ο κεντρικός υπολογιστής το θυμήθηκε και θα χρησιμοποιήσει μια πιο συμβατή λειτουργία την επόμενη φορά. Ξεκινήστε ξανά το παιχνίδι.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1609"/>
+        <location filename="../streaming/session.cpp" line="1610"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Αυτό το παιχνίδι χρησιμοποιεί λειτουργίες OpenVR που το runtime VR του VipleStream στο %1 δεν υποστηρίζει ακόμη. Λεπτομέρειες υπάρχουν στο web UI του κεντρικού υπολογιστή, στην καρτέλα VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3064"/>
+        <location filename="../streaming/session.cpp" line="3065"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Αυτή η συσκευή δεν διαθέτει αποκωδικοποιητή βίντεο 8-bit για AV1, HEVC ή H.264 για ροή VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3221"/>
+        <location filename="../streaming/session.cpp" line="3231"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Το λογισμικό ή η GPU του κεντρικού υπολογιστή σας δεν υποστηρίζει κωδικοποίηση PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3232"/>
+        <location filename="../streaming/session.cpp" line="3242"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Η GPU του πελάτη δεν υποστηρίζει αποκωδικοποίηση PyroWave με Vulkan 1.3. Γίνεται επιστροφή σε HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3246"/>
+        <location filename="../streaming/session.cpp" line="3256"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>Το PyroWave χρειάζεται πολύ υψηλότερο ρυθμό bit από τους άλλους κωδικοποιητές και προορίζεται για ενσύρματο LAN. Στα %1 Mbps η εικόνα θα είναι θολή: αυξήστε τον ρυθμό bit τουλάχιστον στα %2 Mbps ή ορίστε τον κωδικοποιητή βίντεο σε Αυτόματα.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3368"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Ο κεντρικός υπολογιστής σας και ο υπολογιστής-πελάτης δεν υποστηρίζουν τους ίδιους κωδικοποιητές βίντεο. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3361"/>
+        <location filename="../streaming/session.cpp" line="3371"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Η κάρτα γραφικών του υπολογιστή πελάτη σας δεν υποστηρίζει την αποκωδικοποίηση H.264. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3391"/>
+        <location filename="../streaming/session.cpp" line="3401"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση PyroWave Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3409"/>
-        <location filename="../streaming/session.cpp" line="3427"/>
+        <location filename="../streaming/session.cpp" line="3419"/>
+        <location filename="../streaming/session.cpp" line="3437"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε HDR χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3421"/>
+        <location filename="../streaming/session.cpp" line="3431"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση HEVC Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3443"/>
+        <location filename="../streaming/session.cpp" line="3453"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3451"/>
+        <location filename="../streaming/session.cpp" line="3461"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή YUV 4:4:4 για τον επιλεγμένο κωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3466"/>
+        <location filename="../streaming/session.cpp" line="3476"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε YUV 4:4:4 χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3472"/>
+        <location filename="../streaming/session.cpp" line="3482"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση YUV 4:4:4 για τον επιλεγμένο κωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3481"/>
+        <location filename="../streaming/session.cpp" line="3491"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Για ροή 4K απαιτείται GeForce Experience 3.0 ή νεότερη έκδοση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3499"/>
+        <location filename="../streaming/session.cpp" line="3509"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Η επιλεγμένη ρύθμιση ήχου surround δεν υποστηρίζεται από την τρέχουσα συσκευή ήχου.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3505"/>
+        <location filename="../streaming/session.cpp" line="3515"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Απέτυχε το άνοιγμα συσκευής ήχου. Ο ήχος δεν θα είναι διαθέσιμος κατά τη διάρκεια αυτής της συνεδρίας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3514"/>
+        <location filename="../streaming/session.cpp" line="3524"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Μια συσκευή HID δεν αποκρίνεται (%1). Η είσοδος gamepad και η διέλευση του Steam Controller είναι απενεργοποιημένες για αυτή τη συνεδρία. Αποσυνδέστε και επανασυνδέστε τη συσκευή και ξεκινήστε ξανά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3518"/>
+        <location filename="../streaming/session.cpp" line="3528"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Ένα συνδεδεμένο gamepad δεν έχει χαρτογράφηση και δεν μπορεί να χρησιμοποιηθεί. Επισκεφτείτε τη βοήθεια του Moonlight για να το επιλύσετε.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3536"/>
+        <location filename="../streaming/session.cpp" line="3546"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Η κάρτα γραφικών του κεντρικού υπολογιστή σας δεν υποστηρίζει αναλύσεις βίντεο ροής πάνω από 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3554"/>
+        <location filename="../streaming/session.cpp" line="3564"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Η επιλογή σας για επιβολή αποκωδικοποίησης υλικού δεν μπορεί να ικανοποιηθεί λόγω έλλειψης υποστήριξης αποκωδικοποίησης υλικού στη κάρτα γραφικών αυτού του υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3557"/>
+        <location filename="../streaming/session.cpp" line="3567"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Η επιλογή κωδικοποιητή και η αναγκαστική αποκωδικοποίηση υλικού δεν είναι συμβατές. Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση του κωδικοποιητή που έχετε επιλέξει.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5179"/>
+        <location filename="../streaming/session.cpp" line="5190"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Το XR runtime %1 μετά την έναρξη της συνεδρίας VR, οπότε η ροή τερματίστηκε.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5180"/>
+        <location filename="../streaming/session.cpp" line="5191"/>
         <source>exited</source>
         <translation>τερματίστηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5180"/>
+        <location filename="../streaming/session.cpp" line="5191"/>
         <source>stopped responding or was lost</source>
         <translation>σταμάτησε να αποκρίνεται ή χάθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5423"/>
+        <location filename="../streaming/session.cpp" line="5434"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Μέγεθος οθόνης: %1% (μεγαλύτερο)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5424"/>
+        <location filename="../streaming/session.cpp" line="5435"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Μέγεθος οθόνης: %1% (μικρότερο)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5425"/>
+        <location filename="../streaming/session.cpp" line="5436"/>
         <source>Screen size: %1%</source>
         <translation>Μέγεθος οθόνης: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5646"/>
+        <location filename="../streaming/session.cpp" line="5657"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Δεν ήταν δυνατή η έναρξη του VR σε αυτό το headset (%1). Βεβαιωθείτε ότι εκτελείται το SteamVR και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5655"/>
+        <location filename="../streaming/session.cpp" line="5666"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Το VR runtime του headset δεν αποκρίθηκε εγκαίρως. Βεβαιωθείτε ότι εκτελείται το SteamVR και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5947"/>
+        <location filename="../streaming/session.cpp" line="5958"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Αποτυχία εκκίνησης μέσω του διακομιστή μεσολάβησης του αναμεταδότη</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6324"/>
+        <location filename="../streaming/session.cpp" line="6352"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>Το %1 δεν ξεκίνησε συνεδρία VR. Βεβαιωθείτε ότι το PCVR είναι ενεργοποιημένο στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6336"/>
-        <location filename="../streaming/session.cpp" line="6343"/>
+        <location filename="../streaming/session.cpp" line="6364"/>
+        <location filename="../streaming/session.cpp" line="6371"/>
         <source>Connection to host failed</source>
         <translation>Η σύνδεση με τον κεντρικό υπολογιστή απέτυχε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6362"/>
+        <location filename="../streaming/session.cpp" line="6390"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
-        <translation type="unfinished"></translation>
+        <translation>Το «%1» είναι παιχνίδι VR και δεν μπορεί να μεταδοθεί σε κανονική οθόνη.
+
+Ξεκινήστε το σε VR από ένα σετ κεφαλής (Steam Frame ή Meta Quest) με το VipleStream. Αν βρίσκεστε ήδη στο σετ κεφαλής, ανοίξτε ξανά τη λίστα εφαρμογών του κεντρικού υπολογιστή (μπορεί να μην είναι ενημερωμένη) και επιλέξτε «Αναπαραγωγή σε VR».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7841"/>
+        <location filename="../streaming/session.cpp" line="7894"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>Η επιτάχυνση VR με διπλή GPU είναι ενεργή, αλλά αυτή η συσκευή δεν μπορεί να αποκωδικοποιήσει δύο ροές ταυτόχρονα</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7990"/>
+        <location filename="../streaming/session.cpp" line="8043"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Η επιτάχυνση VR με διπλή GPU είναι ενεργή, αλλά ο κεντρικός υπολογιστής δεν έδωσε κάποια αιτία (ο κεντρικός υπολογιστής μπορεί να είναι πολύ παλιός)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8084"/>
+        <location filename="../streaming/session.cpp" line="8137"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Μόλις απαντήσετε στο παράθυρο του Steam, επιστρέφετε αυτόματα στο VR. Για ακύρωση, τερματίστε αυτή τη ροή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8263"/>
+        <location filename="../streaming/session.cpp" line="8316"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Τιμόνι: ανενεργό (το αριστερό stick στρίβει)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8264"/>
+        <location filename="../streaming/session.cpp" line="8317"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Τιμόνι: ενεργό - στρίψτε και τα δύο χειριστήρια σαν τιμόνι</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8265"/>
+        <location filename="../streaming/session.cpp" line="8318"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Τιμόνι: ενεργό (λειτουργεί σε: Λειτουργία χειριστηρίου Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8285"/>
+        <location filename="../streaming/session.cpp" line="8338"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ενεργή (κρατήστε πατημένα και τα δύο κουμπιά μενού για επαναφορά)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8286"/>
+        <location filename="../streaming/session.cpp" line="8339"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ανενεργή (δείκτης λέιζερ)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8552"/>
+        <location filename="../streaming/session.cpp" line="8605"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Αδυναμία αρχικοποίησης του αποκωδικοποιητή βίντεο. Ελέγξτε τις ρυθμίσεις ροής και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8449"/>
-        <location filename="../streaming/session.cpp" line="8547"/>
+        <location filename="../streaming/session.cpp" line="8502"/>
+        <location filename="../streaming/session.cpp" line="8600"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Ο αποκωδικοποιητής βίντεο υλικού δεν μπόρεσε να εκχωρήσει μνήμη. Επανεκκινήστε αυτήν τη συσκευή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2477"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2478"/>
         <source>Waiting for video from the host</source>
         <translation>Αναμονή για βίντεο από τον κεντρικό υπολογιστή</translation>
     </message>
@@ -2232,68 +2236,68 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>Εισάγει ένα παρεμβαλλόμενο καρέ ανάμεσα σε κάθε πραγματικό καρέ, διπλασιάζοντας τον πραγματικό ρυθμό καρέ εξόδου. Ο πραγματικός ρυθμός καρέ του διακομιστή υποδιπλασιάζεται (π.χ. ρύθμιση 120 FPS → αίτημα 60 FPS → έξοδος 120 FPS).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
+        <location filename="../gui/SettingsView.qml" line="1892"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp· NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1899"/>
+        <location filename="../gui/SettingsView.qml" line="1893"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (πειραματικό· όλων των κατασκευαστών: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1985"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1986"/>
+        <location filename="../gui/SettingsView.qml" line="1987"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1989"/>
+        <location filename="../gui/SettingsView.qml" line="1990"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (PERFORMANCE GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2110"/>
+        <location filename="../gui/SettingsView.qml" line="2111"/>
         <source>Video bitrate:</source>
         <translation>Ρυθμός bit βίντεο:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2118"/>
+        <location filename="../gui/SettingsView.qml" line="2119"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Μειώστε το bitrate σε πιο αργές συνδέσεις. Αυξήστε το bitrate για να αυξήσετε την ποιότητα της εικόνας.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2140"/>
+        <location filename="../gui/SettingsView.qml" line="2141"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Ρυθμός bit βίντεο: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2248"/>
+        <location filename="../gui/SettingsView.qml" line="2249"/>
         <source>Display mode</source>
         <translation>Λειτουργία προβολής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2278"/>
+        <location filename="../gui/SettingsView.qml" line="2279"/>
         <source>(Recommended)</source>
         <translation>(Συνιστάται)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2259"/>
-        <location filename="../gui/SettingsView.qml" line="2828"/>
+        <location filename="../gui/SettingsView.qml" line="2260"/>
+        <location filename="../gui/SettingsView.qml" line="2829"/>
         <source>Fullscreen</source>
         <translation>Πλήρης οθόνη</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2328"/>
+        <location filename="../gui/SettingsView.qml" line="2329"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>Η πλήρης οθόνη παρέχει γενικά την καλύτερη απόδοση, αλλά τα παράθυρα χωρίς περίγραμμα μπορεί να λειτουργούν καλύτερα με λειτουργίες όπως macOS Spaces, Alt+Tab, εργαλεία στιγμιότυπου οθόνης, επικαλύψεις στην οθόνη κ.λπ.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2264"/>
+        <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Borderless windowed</source>
         <translation>Παράθυρο χωρίς περίγραμμα</translation>
     </message>
@@ -2308,235 +2312,235 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>Εγγενής (χωρίς την εγκοπή)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2156"/>
+        <location filename="../gui/SettingsView.qml" line="2157"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>Χρήση προεπιλογής (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2269"/>
-        <location filename="../gui/SettingsView.qml" line="2820"/>
+        <location filename="../gui/SettingsView.qml" line="2270"/>
+        <location filename="../gui/SettingsView.qml" line="2821"/>
         <source>Windowed</source>
         <translation>Σε Παράθυρο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2335"/>
+        <location filename="../gui/SettingsView.qml" line="2336"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2345"/>
+        <location filename="../gui/SettingsView.qml" line="2346"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>Η απενεργοποίηση του V-Sync επιτρέπει καθυστέρηση απόδοσης κάτω του ενός καρέ, αλλά μπορεί να εμφανιστεί ορατό σκίσιμο εικόνας (tearing)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2352"/>
+        <location filename="../gui/SettingsView.qml" line="2353"/>
         <source>Frame pacing</source>
         <translation>Βηματισμός καρέ (frame pacing)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2375"/>
+        <location filename="../gui/SettingsView.qml" line="2376"/>
         <source>Audio Settings</source>
         <translation>Ρυθμίσεις ήχου</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2410"/>
+        <location filename="../gui/SettingsView.qml" line="2411"/>
         <source>Stereo</source>
         <translation>Στέρεο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2414"/>
+        <location filename="../gui/SettingsView.qml" line="2415"/>
         <source>5.1 surround sound</source>
         <translation>Ήχος surround 5.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2418"/>
+        <location filename="../gui/SettingsView.qml" line="2419"/>
         <source>7.1 surround sound</source>
         <translation>Ήχος surround 7.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2432"/>
+        <location filename="../gui/SettingsView.qml" line="2433"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Σίγαση ηχείων κεντρικού υπολογιστή κατά τη ροή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2442"/>
+        <location filename="../gui/SettingsView.qml" line="2443"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Πρέπει να επανεκκινήσετε οποιοδήποτε παιχνίδι βρίσκεται σε εξέλιξη για να τεθεί σε ισχύ αυτή η ρύθμιση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2564"/>
+        <location filename="../gui/SettingsView.qml" line="2565"/>
         <source>UI Settings</source>
         <translation>Ρυθμίσεις διεπαφής χρήστη</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2609"/>
+        <location filename="../gui/SettingsView.qml" line="2610"/>
         <source>Language</source>
         <translation>Γλώσσα</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="560"/>
         <location filename="../gui/SettingsView.qml" line="841"/>
-        <location filename="../gui/SettingsView.qml" line="2635"/>
+        <location filename="../gui/SettingsView.qml" line="2636"/>
         <source>Automatic</source>
         <translation>Αυτόματο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2787"/>
+        <location filename="../gui/SettingsView.qml" line="2788"/>
         <source>GUI display mode</source>
         <translation>Λειτουργία εμφάνισης GUI</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2824"/>
+        <location filename="../gui/SettingsView.qml" line="2825"/>
         <source>Maximized</source>
         <translation>Μεγιστοποιημένο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2852"/>
+        <location filename="../gui/SettingsView.qml" line="2853"/>
         <source>Show configuration warnings</source>
         <translation>Εμφάνιση προειδοποιήσεων διαμόρφωσης</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2933"/>
+        <location filename="../gui/SettingsView.qml" line="2934"/>
         <source>Input Settings</source>
         <translation>Ρυθμίσεις εισόδου</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2954"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>Αυτό επιτρέπει τον απρόσκοπτο έλεγχο του ποντικιού χωρίς να συλλαμβάνεται ο δρομέας του ποντικιού του υπολογιστή-πελάτη. Είναι ιδανικό για χρήση απομακρυσμένης επιφάνειας εργασίας, αλλά δεν θα λειτουργήσει στα περισσότερα παιχνίδια.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2956"/>
+        <location filename="../gui/SettingsView.qml" line="2957"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>ΣΗΜΕΙΩΣΗ: Λόγω ενός σφάλματος στο GeForce Experience, αυτή η επιλογή ενδέχεται να μην λειτουργεί σωστά εάν ο κεντρικός υπολογιστής σας διαθέτει πολλαπλές οθόνες.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2078"/>
+        <location filename="../gui/SettingsView.qml" line="2079"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (Πειραματικό)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3280"/>
+        <location filename="../gui/SettingsView.qml" line="3281"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Ενεργοποίηση HDR (Πειραματικό)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3298"/>
+        <location filename="../gui/SettingsView.qml" line="3299"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>Η ροή θα υποστηρίζει HDR, αλλά ορισμένα παιχνίδια ενδέχεται να απαιτούν οθόνη HDR στον κεντρικό υπολογιστή σας για να ενεργοποιηθεί η λειτουργία HDR.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3300"/>
+        <location filename="../gui/SettingsView.qml" line="3301"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>Η ροή HDR δεν υποστηρίζεται σε αυτόν τον υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3352"/>
+        <location filename="../gui/SettingsView.qml" line="3353"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>Ξεκλειδώνει εξαιρετικά υψηλούς ρυθμούς bit βίντεο για χρήση με κεντρικούς υπολογιστές VipleStream-Server. Πρέπει να χρησιμοποιείται μόνο για ροή μέσω ενσύρματης σύνδεσης Ethernet LAN.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3390"/>
+        <location filename="../gui/SettingsView.qml" line="3391"/>
         <source>Show performance stats while streaming</source>
         <translation>Εμφάνιση στατιστικών απόδοσης κατά τη ροή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3400"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Εμφάνιση πληροφοριών απόδοσης της ροής σε πραγματικό χρόνο κατά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3401"/>
+        <location filename="../gui/SettingsView.qml" line="3402"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Μπορείτε να την εναλλάξετε ανά πάσα στιγμή κατά τη ροή με Ctrl+Alt+Shift+S ή Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3402"/>
+        <location filename="../gui/SettingsView.qml" line="3403"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Η επικάλυψη απόδοσης δεν υποστηρίζεται σε Steam Link ή Raspberry Pi.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3039"/>
+        <location filename="../gui/SettingsView.qml" line="3040"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Χρησιμοποιήστε την οθόνη αφής ως εικονικό trackpad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3056"/>
+        <location filename="../gui/SettingsView.qml" line="3057"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Εναλλαγή αριστερού και δεξιού κουμπιού ποντικιού</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3068"/>
+        <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Αντιστροφή κατεύθυνσης κύλισης του ποντικιού</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3082"/>
+        <location filename="../gui/SettingsView.qml" line="3083"/>
         <source>Gamepad Settings</source>
         <translation>Ρυθμίσεις Gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3092"/>
+        <location filename="../gui/SettingsView.qml" line="3093"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Εναλλαγή κουμπιών A/B και X/Y του gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3102"/>
+        <location filename="../gui/SettingsView.qml" line="3103"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>Αυτό μετατρέπει τα gamepads σε διάταξη κουμπιών τύπου Nintendo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3108"/>
+        <location filename="../gui/SettingsView.qml" line="3109"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Εξαναγκάστε το gamepad #1 να είναι πάντα συνδεδεμένο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3118"/>
+        <location filename="../gui/SettingsView.qml" line="3119"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Αναγκάζει ένα μόνο gamepad να παραμένει πάντα συνδεδεμένο στον κεντρικό υπολογιστή, ακόμη και αν δεν υπάρχουν πραγματικά συνδεδεμένα gamepads σε αυτόν τον υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2955"/>
+        <location filename="../gui/SettingsView.qml" line="2956"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Μπορείτε να το αλλάξετε κατά τη ροή χρησιμοποιώντας Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3126"/>
+        <location filename="../gui/SettingsView.qml" line="3127"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Ενεργοποιήστε τον έλεγχο του ποντικιού με gamepads κρατώντας πατημένο το κουμπί &apos;Start&apos;</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2468"/>
+        <location filename="../gui/SettingsView.qml" line="2469"/>
         <source>Host Settings</source>
         <translation>Ρυθμίσεις κεντρικού υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3220"/>
+        <location filename="../gui/SettingsView.qml" line="3221"/>
         <source>Advanced Settings</source>
         <translation>Ρυθμίσεις για προχωρημένους</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2385"/>
+        <location filename="../gui/SettingsView.qml" line="2386"/>
         <source>Audio configuration</source>
         <translation>Ρύθμιση παραμέτρων ήχου</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2841"/>
+        <location filename="../gui/SettingsView.qml" line="2842"/>
         <source>Show connection quality warnings</source>
         <translation>Εμφάνιση προειδοποιήσεων ποιότητας σύνδεσης</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2864"/>
+        <location filename="../gui/SettingsView.qml" line="2865"/>
         <source>Discord Rich Presence integration</source>
         <translation>Ενσωμάτωση Discord Rich Presence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3119"/>
+        <location filename="../gui/SettingsView.qml" line="3120"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Ενεργοποιήστε αυτήν την επιλογή μόνο όταν κάνετε streaming σε ένα παιχνίδι που δεν υποστηρίζει τη σύνδεση των gamepads μετά την εκκίνηση.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2944"/>
+        <location filename="../gui/SettingsView.qml" line="2945"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Βελτιστοποιήστε το ποντίκι για απομακρυσμένη επιφάνεια εργασίας αντί για παιχνίδια</translation>
     </message>
@@ -2570,42 +2574,42 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2905"/>
+        <location filename="../gui/SettingsView.qml" line="2906"/>
         <source>Keep the display awake while streaming</source>
         <translation>Η οθόνη παραμένει ενεργή κατά τη ροή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2915"/>
+        <location filename="../gui/SettingsView.qml" line="2916"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Αποτρέπει την έναρξη της προφύλαξης οθόνης ή την αδρανοποίηση της οθόνης κατά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2966"/>
+        <location filename="../gui/SettingsView.qml" line="2967"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Καταγραφή συντομεύσεων πληκτρολογίου συστήματος</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2974"/>
+        <location filename="../gui/SettingsView.qml" line="2975"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>Αυτό επιτρέπει τη λήψη συντομεύσεων πληκτρολογίου σε όλο το σύστημα, όπως Alt+Tab, που κανονικά θα χειριζόταν το λειτουργικό σύστημα-πελάτης κατά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3004"/>
+        <location filename="../gui/SettingsView.qml" line="3005"/>
         <source>in fullscreen</source>
         <translation>σε πλήρη οθόνη</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3008"/>
+        <location filename="../gui/SettingsView.qml" line="3009"/>
         <source>always</source>
         <translation>πάντα</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3049"/>
+        <location filename="../gui/SettingsView.qml" line="3050"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Όταν είναι ενεργοποιημένη, η οθόνη αφής λειτουργεί σαν trackpad. Όταν δεν είναι επιλεγμένη, η οθόνη αφής ελέγχει απευθείας το δείκτη του ποντικιού.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2478"/>
+        <location filename="../gui/SettingsView.qml" line="2479"/>
         <source>Optimize game settings for streaming</source>
         <translation>Βελτιστοποίηση ρυθμίσεων παιχνιδιού για ροή</translation>
     </message>
@@ -2870,12 +2874,12 @@ EGL: διατήρηση της αρχικής σειράς, χωρίς ενερ�
         <translation>Ο διακομιστής στέλνει το πλήρες fps UI. Ο πελάτης αυξάνει δυναμικά την αναλογία βάσει του recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Κατάλληλο όταν ο διακομιστής δεν μπορεί πάντα να στείλει το πλήρες fps.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1896"/>
+        <location filename="../gui/SettingsView.qml" line="1891"/>
         <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
         <translation>Generic Compute (εναλλακτική λύση – χρησιμοποιείται αυτόματα όταν ο κεντρικός υπολογιστής είναι πολύ αργός)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1902"/>
+        <location filename="../gui/SettingsView.qml" line="1896"/>
         <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
         <translation>Server-assisted (συνιστάται – ο κεντρικός υπολογιστής υπολογίζει την κίνηση· ελαφρύ σε οποιαδήποτε GPU)</translation>
     </message>
@@ -2894,77 +2898,77 @@ NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). 
 NVIDIA Optical Flow: αποκλειστικό υλικό NVOFA σε Turing και νεότερες (σειρές RTX 20/30/40). Περίπου 5 ms σε καταναλωτικές κάρτες, περίπου 13 ms σε workstation Ampere (κατηγορία A1000). Η οπτική ροή με υλική επιτάχυνση δίνει ελαφρώς διαφορετικό προφίλ τεχνουργημάτων από το Generic στις ακμές αποκάλυψης.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1969"/>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (ενσωματωμένες / παλαιότερες GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1973"/>
+        <location filename="../gui/SettingsView.qml" line="1974"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (δεν εντοπίστηκε· επανεκκινήστε την εφαρμογή για εντοπισμό)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1975"/>
+        <location filename="../gui/SettingsView.qml" line="1976"/>
         <source>(not detected yet)</source>
         <translation>(δεν έχει εντοπιστεί ακόμη)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1979"/>
+        <location filename="../gui/SettingsView.qml" line="1980"/>
         <source>(not measured)</source>
         <translation>(δεν έχει μετρηθεί)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1980"/>
+        <location filename="../gui/SettingsView.qml" line="1981"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>Αυτόματη κλιμάκωση FRUC (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1981"/>
+        <location filename="../gui/SettingsView.qml" line="1982"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1982"/>
+        <location filename="../gui/SettingsView.qml" line="1983"/>
         <source>   Detected tier: </source>
         <translation>   Εντοπισμένο tier: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1983"/>
+        <location filename="../gui/SettingsView.qml" line="1984"/>
         <source>   Benchmark: </source>
         <translation>   benchmark: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1984"/>
+        <location filename="../gui/SettingsView.qml" line="1985"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>Το runtime ανεβαίνει/κατεβαίνει αυτόματα σε 7 βαθμίδες (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1987"/>
+        <location filename="../gui/SettingsView.qml" line="1988"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (μεσαία GPU με NVOF, έμφαση στο chain)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1988"/>
+        <location filename="../gui/SettingsView.qml" line="1989"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel χωρίς NVOF)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1990"/>
+        <location filename="../gui/SettingsView.qml" line="1991"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (ελάχιστο FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1991"/>
+        <location filename="../gui/SettingsView.qml" line="1992"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = παύση FRUC (η GPU δεν επαρκεί, νέα προσπάθεια μετά από 5 λεπτά)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2003"/>
+        <location filename="../gui/SettingsView.qml" line="2004"/>
         <source>Edge MV threshold:</source>
         <translation>Κατώφλι MV ακμών (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2019"/>
+        <location filename="../gui/SettingsView.qml" line="2020"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2977,135 +2981,135 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
 Συνιστάται να ξεκινήσετε με την προεπιλογή· αν οι ακμές της παρεμβολής δείχνουν μπλοκ, μειώστε στο 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2188"/>
+        <location filename="../gui/SettingsView.qml" line="2189"/>
         <source>Upscaling quality</source>
         <translation>Ποιότητα κλιμάκωσης</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2197"/>
+        <location filename="../gui/SettingsView.qml" line="2198"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>Ποιότητα – αυτόματα, ο καλύτερος κλιμακωτής που χωρά στον προϋπολογισμό της GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2201"/>
+        <location filename="../gui/SettingsView.qml" line="2202"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>Ισορροπημένη – αυτόματα, με όριο το Catmull-Rom</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2205"/>
+        <location filename="../gui/SettingsView.qml" line="2206"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>Ανενεργό – bilinear (παλιά συμπεριφορά)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2242"/>
+        <location filename="../gui/SettingsView.qml" line="2243"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>Χρησιμοποιείται μόνο όταν η ανάλυση της ροής είναι μικρότερη από το παράθυρο ή την οθόνη. Ο πελάτης μετρά το πραγματικό κόστος GPU κάθε κλιμακωτή όταν ξεκινά μια ροή και όποτε αλλάζει η ανάλυση, και στη συνέχεια κρατά τον πιο ευκρινή που χωρά στο 6% του χρόνου καρέ (περίπου 1 ms στα 60 fps, 0,5 ms στα 120 fps). Η Ποιότητα επιτρέπει όλα τα επίπεδα έως EWA Lanczos + CAS· η Ισορροπημένη περιορίζει την αναζήτηση στο Catmull-Rom· η Ανενεργό χρησιμοποιεί πάντα bilinear. Αν η GPU δεν μπορεί να αναφέρει χρονικές σημάνσεις, ο πελάτης χρησιμοποιεί ένα συντηρητικό σταθερό επίπεδο αντί να μαντεύει από το μοντέλο της GPU.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3411"/>
+        <location filename="../gui/SettingsView.qml" line="3412"/>
         <source>Anonymous logs</source>
         <translation>Ανώνυμα αρχεία καταγραφής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3421"/>
+        <location filename="../gui/SettingsView.qml" line="3422"/>
         <source>Automatically send anonymous logs</source>
         <translation>Αυτόματη αποστολή ανώνυμων αρχείων καταγραφής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3432"/>
+        <location filename="../gui/SettingsView.qml" line="3433"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>Ανώνυμο αναγνωριστικό: %1. Πείτε αυτό το αναγνωριστικό στον προγραμματιστή όταν αναφέρετε ένα πρόβλημα.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3440"/>
+        <location filename="../gui/SettingsView.qml" line="3441"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Τελευταία μεταφόρτωση: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3444"/>
+        <location filename="../gui/SettingsView.qml" line="3445"/>
         <source>Sending…</source>
         <translation>Αποστολή…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3444"/>
+        <location filename="../gui/SettingsView.qml" line="3445"/>
         <source>Send logs now</source>
         <translation>Αποστολή αρχείων καταγραφής τώρα</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3481"/>
+        <location filename="../gui/SettingsView.qml" line="3482"/>
         <source>Upload code: %1</source>
         <translation>Κωδικός μεταφόρτωσης: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3484"/>
+        <location filename="../gui/SettingsView.qml" line="3485"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Δεν ήταν δυνατή η αποστολή των αρχείων καταγραφής (%1)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="582"/>
-        <location filename="../gui/SettingsView.qml" line="2171"/>
+        <location filename="../gui/SettingsView.qml" line="2172"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Αυτόματη προσαρμογή του ρυθμού bit κατά τη ροή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2181"/>
+        <location filename="../gui/SettingsView.qml" line="2182"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Μειώνει τον ρυθμό bit όταν το δίκτυο χάνει πακέτα και τον αυξάνει ξανά όταν το δίκτυο ανακάμψει. Ο ρυθμός bit παραπάνω είναι το μέγιστο.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2365"/>
+        <location filename="../gui/SettingsView.qml" line="2366"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Ο βηματισμός καρέ μειώνει το μικρο-κόμπιασμα καθυστερώντας τα καρέ που φτάνουν πολύ νωρίς. Λειτουργεί και με απενεργοποιημένο το V-Sync, ώστε να διατηρείτε χαμηλή καθυστέρηση ενώ εξομαλύνεται η ανομοιόμορφη άφιξη καρέ.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2448"/>
+        <location filename="../gui/SettingsView.qml" line="2449"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Σίγαση ήχου ροής όταν το VipleStream δεν είναι το ενεργό παράθυρο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2459"/>
+        <location filename="../gui/SettingsView.qml" line="2460"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Κάνει σίγαση στον ήχο του VipleStream όταν φεύγετε από τη ροή με Alt+Tab ή κάνετε κλικ σε άλλο παράθυρο.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2489"/>
+        <location filename="../gui/SettingsView.qml" line="2490"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Τερματισμός εφαρμογής στον κεντρικό υπολογιστή μετά το τέλος της ροής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2499"/>
+        <location filename="../gui/SettingsView.qml" line="2500"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>Αυτό θα κλείσει την εφαρμογή ή το παιχνίδι που κάνετε ροή όταν τερματίσετε τη ροή σας. Θα χάσετε οποιαδήποτε μη αποθηκευμένη πρόοδο!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2578"/>
+        <location filename="../gui/SettingsView.qml" line="2579"/>
         <source>Design</source>
         <translation>Σχεδίαση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2585"/>
+        <location filename="../gui/SettingsView.qml" line="2586"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Ασφαλές: πλέγμα τύπου έντυπου, πιο ήπια κεφαλίδα.
 Τολμηρό: ύφος εξωφύλλου περιοδικού, υπερμεγέθεις τίτλοι.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2601"/>
+        <location filename="../gui/SettingsView.qml" line="2602"/>
         <source>Safe</source>
         <translation>Ασφαλές</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2602"/>
+        <location filename="../gui/SettingsView.qml" line="2603"/>
         <source>Bold</source>
         <translation>Τολμηρό</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2770"/>
+        <location filename="../gui/SettingsView.qml" line="2771"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Πρέπει να επανεκκινήσετε το VipleStream για να τεθεί σε ισχύ αυτή η αλλαγή</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2874"/>
+        <location filename="../gui/SettingsView.qml" line="2875"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Ενημερώνει την κατάστασή σας στο Discord ώστε να εμφανίζει το όνομα του παιχνιδιού που μεταδίδετε. Η κατάσταση γράφει &quot;Playing &lt;game&gt; · via VipleStream&quot; με το εικονίδιο του VipleStream.</translation>
     </message>
@@ -3234,218 +3238,218 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Το πρόγραμμα απόδοσης Vulkan χρησιμοποιεί την ενσωματωμένη μηχανή παρεμβολής καρέ (ίδια με Generic). Για να επιλέξετε άλλη μηχανή παρεμβολής, μεταβείτε σε Direct3D 11. Οι λειτουργίες με υποβοήθηση διακομιστή αλλάζουν αυτόματα τη ροή σε Direct3D 11.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1903"/>
+        <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>Με υποβοήθηση διακομιστή, χαμηλή καθυστέρηση (παρέκταση· χωρίς πρόσθετη καθυστέρηση)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2101"/>
+        <location filename="../gui/SettingsView.qml" line="2102"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>Το PyroWave χρειάζεται πολύ υψηλότερο ρυθμό bit από τους άλλους κωδικοποιητές και προορίζεται για ενσύρματο LAN. Στα τρέχοντα %1 Mbps η εικόνα θα είναι θολή: αυξήστε τον ρυθμό bit τουλάχιστον στα %2 Mbps ή χρησιμοποιήστε Αυτόματα.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2880"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>App updates</source>
         <translation>Ενημερώσεις εφαρμογής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2888"/>
         <source>Don&apos;t check automatically</source>
         <translation>Να μην γίνεται αυτόματος έλεγχος</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2888"/>
         <source>Notify me</source>
         <translation>Ειδοποίησή μου</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2888"/>
         <source>Install automatically</source>
         <translation>Αυτόματη εγκατάσταση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2900"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Ελέγχει για νέα έκδοση κατά την εκκίνηση του VipleStream. Η «Αυτόματη εγκατάσταση» πραγματοποιεί λήψη και επαλήθευση της ενημέρωσης και επανεκκινεί το VipleStream, αλλά ποτέ κατά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2975"/>
+        <location filename="../gui/SettingsView.qml" line="2976"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>ΣΗΜΕΙΩΣΗ: Ορισμένες συντομεύσεις πληκτρολογίου, όπως το Ctrl+Alt+Del στα Windows, δεν μπορούν να υποκλαπούν από καμία εφαρμογή, συμπεριλαμβανομένου του VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3137"/>
+        <location filename="../gui/SettingsView.qml" line="3138"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Επεξεργασία εισόδου gamepad όταν το VipleStream βρίσκεται στο παρασκήνιο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3148"/>
+        <location filename="../gui/SettingsView.qml" line="3149"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Επιτρέπει στο VipleStream να λαμβάνει την είσοδο gamepad ακόμη κι αν δεν είναι το παράθυρο που έχει την εστίαση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3157"/>
+        <location filename="../gui/SettingsView.qml" line="3158"/>
         <source>Network (MP-QUIC)</source>
         <translation>Δίκτυο (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3167"/>
+        <location filename="../gui/SettingsView.qml" line="3168"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Ενεργοποίηση μεταφοράς πολλαπλών διαδρομών MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3177"/>
+        <location filename="../gui/SettingsView.qml" line="3178"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Χρησιμοποιεί QUIC πολλαπλών διαδρομών (RFC 9443) για τη ροή. Επιτρέπει εφεδρική μετάβαση WiFi + δικτύου κινητής και συνάθροιση εύρους ζώνης δύο καρτών δικτύου. Απαιτεί υποστήριξη από τον διακομιστή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3182"/>
+        <location filename="../gui/SettingsView.qml" line="3183"/>
         <source>Path scheduler</source>
         <translation>Χρονοπρογραμματιστής διαδρομών</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3198"/>
+        <location filename="../gui/SettingsView.qml" line="3199"/>
         <source>Auto (per stream type)</source>
         <translation>Αυτόματο (ανά τύπο ροής)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3199"/>
+        <location filename="../gui/SettingsView.qml" line="3200"/>
         <source>Lowest latency</source>
         <translation>Χαμηλότερη καθυστέρηση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3200"/>
+        <location filename="../gui/SettingsView.qml" line="3201"/>
         <source>Bandwidth aggregation</source>
         <translation>Συνάθροιση εύρους ζώνης</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3201"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Redundant (all paths)</source>
         <translation>Πλεονάζουσα (όλες οι διαδρομές)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3202"/>
+        <location filename="../gui/SettingsView.qml" line="3203"/>
         <source>Earliest completion</source>
         <translation>Νωρίτερη ολοκλήρωση</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3211"/>
+        <location filename="../gui/SettingsView.qml" line="3212"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Αυτόματο: βίντεο=ECF, ήχος=πλεονάζουσα, έλεγχος=min-RTT. Συνάθροιση: round-robin σε όλες τις κάρτες δικτύου για μέγιστο εύρος ζώνης.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3231"/>
+        <location filename="../gui/SettingsView.qml" line="3232"/>
         <source>Video decoder</source>
         <translation>Αποκωδικοποιητής βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2066"/>
-        <location filename="../gui/SettingsView.qml" line="3257"/>
+        <location filename="../gui/SettingsView.qml" line="2067"/>
+        <location filename="../gui/SettingsView.qml" line="3258"/>
         <source>Automatic (Recommended)</source>
         <translation>Αυτόματο (Συνιστάται)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3261"/>
+        <location filename="../gui/SettingsView.qml" line="3262"/>
         <source>Force software decoding</source>
         <translation>Επιβολή αποκωδικοποίησης λογισμικού</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3265"/>
+        <location filename="../gui/SettingsView.qml" line="3266"/>
         <source>Force hardware decoding</source>
         <translation>Επιβολή αποκωδικοποίησης υλικού</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2036"/>
+        <location filename="../gui/SettingsView.qml" line="2037"/>
         <source>Video codec</source>
         <translation>Κωδικοποιητής βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2070"/>
+        <location filename="../gui/SettingsView.qml" line="2071"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2074"/>
+        <location filename="../gui/SettingsView.qml" line="2075"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
+        <location filename="../gui/SettingsView.qml" line="2083"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (εξαιρετικά χαμηλή καθυστέρηση, LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3307"/>
+        <location filename="../gui/SettingsView.qml" line="3308"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Ενεργοποίηση YUV 4:4:4 (Πειραματικό)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3330"/>
+        <location filename="../gui/SettingsView.qml" line="3331"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Καλό για ροή επιφάνειας εργασίας και παιχνίδια με πολύ κείμενο, αλλά δεν συνιστάται για παιχνίδια γρήγορου ρυθμού.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3332"/>
+        <location filename="../gui/SettingsView.qml" line="3333"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>Το YUV 4:4:4 δεν υποστηρίζεται σε αυτόν τον υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3339"/>
+        <location filename="../gui/SettingsView.qml" line="3340"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Ξεκλείδωμα ορίου ρυθμού bit (Πειραματικό)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3358"/>
+        <location filename="../gui/SettingsView.qml" line="3359"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Αυτόματη εύρεση υπολογιστών στο τοπικό δίκτυο (Συνιστάται)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3379"/>
+        <location filename="../gui/SettingsView.qml" line="3380"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Αυτόματος εντοπισμός αποκλεισμένων συνδέσεων (Συνιστάται)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1936"/>
+        <location filename="../gui/SettingsView.qml" line="1937"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Ποιότητα — Καλύτερη εικόνα, μεγαλύτερο φορτίο GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1937"/>
+        <location filename="../gui/SettingsView.qml" line="1938"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Ισορροπημένο — Συνιστάται (προεπιλογή)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1938"/>
+        <location filename="../gui/SettingsView.qml" line="1939"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Απόδοση — Χαμηλότερη καθυστέρηση, κατάλληλο για iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2504"/>
+        <location filename="../gui/SettingsView.qml" line="2505"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>Διέλευση NAT (Αναμεταδότης σηματοδοσίας)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2514"/>
+        <location filename="../gui/SettingsView.qml" line="2515"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>URL αναμεταδότη (π.χ. ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2525"/>
+        <location filename="../gui/SettingsView.qml" line="2526"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>PSK αναμεταδότη (προ-διαμοιρασμένο κλειδί, κενό αν κανένα)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2535"/>
+        <location filename="../gui/SettingsView.qml" line="2536"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>Προαιρετικό: βοηθά στη σύνδεση όταν και οι δύο πλευρές βρίσκονται πίσω από NAT. Εκτελέστε το viplestream-relay σε διακομιστή με δημόσιο IP.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2545"/>
+        <location filename="../gui/SettingsView.qml" line="2546"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Εξαναγκαστική μετάδοση μέσω αναμεταδότη (για δοκιμή σήραγγας UDP)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1948"/>
+        <location filename="../gui/SettingsView.qml" line="1949"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3454,7 +3458,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 Απόδοση: αναζήτηση 4 γειτόνων + ελάχιστη επεξεργασία (~6 ms σε iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2555"/>
+        <location filename="../gui/SettingsView.qml" line="2556"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Πάντα μετάδοση μέσω αναμεταδότη ακόμα κι όταν ο host είναι απευθείας προσβάσιμος. Χρήσιμο για επαλήθευση της σήραγγας UDP όταν ένα VPN (π.χ. Cloudflare WARP) θα επέτρεπε αλλιώς απευθείας /launch.</translation>
     </message>
@@ -3634,7 +3638,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../gui/UpdateDialog.qml" line="92"/>
         <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Το πρόγραμμα εγκατάστασης του Android είναι ανοιχτό. Επιβεβαιώστε εκεί για να ολοκληρωθεί η ενημέρωση στο VipleStream %1.</translation>
     </message>
     <message>
         <location filename="../gui/UpdateDialog.qml" line="94"/>
@@ -3654,7 +3658,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../gui/UpdateDialog.qml" line="145"/>
         <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
-        <translation type="unfinished"></translation>
+        <translation>Το VipleStream θα κατεβάσει το νέο APK, θα το επαληθεύσει και θα ανοίξει το πρόγραμμα εγκατάστασης του Android. Επιβεβαιώστε εκεί για να ολοκληρωθεί η ενημέρωση.</translation>
     </message>
     <message>
         <location filename="../gui/UpdateDialog.qml" line="146"/>
@@ -3815,7 +3819,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../backend/updater.cpp" line="707"/>
         <source>Opening the Android installer…</source>
-        <translation type="unfinished"></translation>
+        <translation>Άνοιγμα του προγράμματος εγκατάστασης του Android…</translation>
     </message>
     <message>
         <location filename="../backend/updater.cpp" line="710"/>
@@ -3826,7 +3830,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../backend/updater.cpp" line="760"/>
         <location filename="../backend/updater.cpp" line="770"/>
         <source>Failed to open the Android installer.</source>
-        <translation type="unfinished"></translation>
+        <translation>Δεν ήταν δυνατό το άνοιγμα του προγράμματος εγκατάστασης του Android.</translation>
     </message>
     <message>
         <location filename="../backend/updater.cpp" line="794"/>
@@ -3846,8 +3850,8 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../backend/updater.cpp" line="902"/>
         <location filename="../backend/updater.cpp" line="910"/>
-        <location filename="../backend/updater.cpp" line="975"/>
         <location filename="../backend/updater.cpp" line="984"/>
+        <location filename="../backend/updater.cpp" line="993"/>
         <source>Cannot write helper script: %1</source>
         <translation>Δεν είναι δυνατή η εγγραφή του βοηθητικού script: %1</translation>
     </message>
@@ -3869,12 +3873,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     </message>
     <message>
         <location filename="../backend/updater.cpp" line="921"/>
-        <location filename="../backend/updater.cpp" line="996"/>
+        <location filename="../backend/updater.cpp" line="1005"/>
         <source>Failed to launch updater helper script.</source>
         <translation>Αποτυχία εκκίνησης του βοηθητικού script ενημέρωσης.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="1002"/>
+        <location filename="../backend/updater.cpp" line="1011"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>Η αυτόματη ενημέρωση δεν υποστηρίζεται σε αυτήν την πλατφόρμα.</translation>
     </message>
@@ -3935,359 +3939,359 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>Βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="211"/>
+        <location filename="../gui/VideoView.qml" line="213"/>
         <source>Selected to move: %1</source>
         <translation>Επιλέχθηκε για μετακίνηση: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="213"/>
+        <location filename="../gui/VideoView.qml" line="215"/>
         <source>Copied: %1</source>
         <translation>Αντιγράφηκε: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="328"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>This folder is read-only.</source>
         <translation>Αυτός ο φάκελος είναι μόνο για ανάγνωση.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="329"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>That item was not found.</source>
         <translation>Το στοιχείο δεν βρέθηκε.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>That name cannot be used.</source>
         <translation>Αυτό το όνομα δεν μπορεί να χρησιμοποιηθεί.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>That file operation is not valid.</source>
         <translation>Αυτή η λειτουργία αρχείου δεν είναι έγκυρη.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>An item with that name already exists.</source>
         <translation>Υπάρχει ήδη στοιχείο με αυτό το όνομα.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Δεν είναι δυνατή η αντιγραφή ή η μετακίνηση φακέλου μέσα στον εαυτό του.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>A file operation is already in progress.</source>
         <translation>Μια λειτουργία αρχείου βρίσκεται ήδη σε εξέλιξη.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
         <source>Not enough free space.</source>
         <translation>Δεν υπάρχει αρκετός ελεύθερος χώρος.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="338"/>
         <source>Cancelled.</source>
         <translation>Ακυρώθηκε.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="339"/>
-        <location filename="../gui/VideoView.qml" line="340"/>
+        <location filename="../gui/VideoView.qml" line="341"/>
         <location filename="../gui/VideoView.qml" line="342"/>
+        <location filename="../gui/VideoView.qml" line="344"/>
         <source>The file operation failed.</source>
         <translation>Η λειτουργία αρχείου απέτυχε.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="351"/>
+        <location filename="../gui/VideoView.qml" line="353"/>
         <source>Could not start the video player.</source>
         <translation>Δεν ήταν δυνατή η εκκίνηση του προγράμματος αναπαραγωγής βίντεο.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="626"/>
+        <location filename="../gui/VideoView.qml" line="628"/>
         <source>Nothing found.</source>
         <translation>Δεν βρέθηκε τίποτα.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="640"/>
+        <location filename="../gui/VideoView.qml" line="642"/>
         <source>Drive</source>
         <translation>Μονάδα δίσκου</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="640"/>
+        <location filename="../gui/VideoView.qml" line="642"/>
         <source>Shared folder</source>
         <translation>Κοινόχρηστος φάκελος</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="656"/>
+        <location filename="../gui/VideoView.qml" line="658"/>
         <source>This folder has no videos.</source>
         <translation>Αυτός ο φάκελος δεν περιέχει βίντεο.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="669"/>
-        <location filename="../gui/VideoView.qml" line="1200"/>
+        <location filename="../gui/VideoView.qml" line="671"/>
+        <location filename="../gui/VideoView.qml" line="1205"/>
         <source>Helper: %1</source>
         <translation>Βοηθητικό: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="669"/>
-        <location filename="../gui/VideoView.qml" line="1200"/>
+        <location filename="../gui/VideoView.qml" line="671"/>
+        <location filename="../gui/VideoView.qml" line="1205"/>
         <source>not installed</source>
         <translation>δεν είναι εγκατεστημένο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="689"/>
+        <location filename="../gui/VideoView.qml" line="691"/>
         <source>This headset</source>
         <translation>Αυτό το headset</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="690"/>
+        <location filename="../gui/VideoView.qml" line="692"/>
         <source>PC</source>
         <translation>Υπολογιστής</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="698"/>
+        <location filename="../gui/VideoView.qml" line="700"/>
         <source>Link</source>
         <translation>Σύνδεσμος</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="743"/>
+        <location filename="../gui/VideoView.qml" line="745"/>
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
-        <translation type="unfinished"></translation>
+        <translation>Το VipleStream χρειάζεται άδεια για να διαβάζει βίντεο στους φακέλους Movies και Download.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="746"/>
+        <location filename="../gui/VideoView.qml" line="748"/>
         <source>Allow access to videos</source>
-        <translation type="unfinished"></translation>
+        <translation>Να επιτρέπεται η πρόσβαση στα βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="769"/>
+        <location filename="../gui/VideoView.qml" line="771"/>
         <source>Up</source>
         <translation>Πάνω</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="785"/>
+        <location filename="../gui/VideoView.qml" line="787"/>
         <source>Choose a folder</source>
         <translation>Επιλέξτε φάκελο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="792"/>
-        <location filename="../gui/VideoView.qml" line="994"/>
-        <location filename="../gui/VideoView.qml" line="1458"/>
+        <location filename="../gui/VideoView.qml" line="795"/>
+        <location filename="../gui/VideoView.qml" line="998"/>
+        <location filename="../gui/VideoView.qml" line="1465"/>
         <source>New folder</source>
         <translation>Νέος φάκελος</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="802"/>
-        <location filename="../gui/VideoView.qml" line="1004"/>
+        <location filename="../gui/VideoView.qml" line="805"/>
+        <location filename="../gui/VideoView.qml" line="1008"/>
         <source>Paste</source>
         <translation>Επικόλληση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="818"/>
-        <location filename="../gui/VideoView.qml" line="1057"/>
+        <location filename="../gui/VideoView.qml" line="822"/>
+        <location filename="../gui/VideoView.qml" line="1062"/>
         <source>Clear</source>
         <translation>Εκκαθάριση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="911"/>
+        <location filename="../gui/VideoView.qml" line="915"/>
         <source>No videos here.</source>
         <translation>Δεν υπάρχουν βίντεο εδώ.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="926"/>
+        <location filename="../gui/VideoView.qml" line="930"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Επιλέξτε έναν υπολογιστή για να περιηγηθείτε στους κοινόχρηστους φακέλους βίντεο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="950"/>
+        <location filename="../gui/VideoView.qml" line="954"/>
         <source>Online</source>
         <translation>Σε σύνδεση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="950"/>
+        <location filename="../gui/VideoView.qml" line="954"/>
         <source>Offline</source>
         <translation>Εκτός σύνδεσης</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="962"/>
+        <location filename="../gui/VideoView.qml" line="966"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Δεν υπάρχουν συζευγμένοι υπολογιστές. Κάντε πρώτα σύζευξη ενός υπολογιστή σε λειτουργία επιφάνειας εργασίας ή VR.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="978"/>
+        <location filename="../gui/VideoView.qml" line="982"/>
         <source>All PCs</source>
         <translation>Όλοι οι υπολογιστές</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="983"/>
+        <location filename="../gui/VideoView.qml" line="987"/>
         <source>Up one level</source>
         <translation>Ένα επίπεδο πάνω</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="988"/>
+        <location filename="../gui/VideoView.qml" line="992"/>
         <source>Refresh</source>
         <translation>Ανανέωση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1086"/>
-        <location filename="../gui/VideoView.qml" line="1099"/>
+        <location filename="../gui/VideoView.qml" line="1091"/>
+        <location filename="../gui/VideoView.qml" line="1104"/>
         <source>DISK</source>
         <translation>ΔΙΣΚΟΣ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1358"/>
+        <location filename="../gui/VideoView.qml" line="1364"/>
         <source>Cancel</source>
         <translation>Άκυρο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1379"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° fisheye 3D (δίπλα-δίπλα)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1379"/>
         <source>180° fisheye 2D</source>
         <translation>180° fisheye 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1384"/>
         <source>Detect from the picture</source>
         <translation>Εντοπισμός από την εικόνα</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1393"/>
+        <location filename="../gui/VideoView.qml" line="1400"/>
         <source>List view</source>
         <translation>Προβολή λίστας</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1393"/>
+        <location filename="../gui/VideoView.qml" line="1400"/>
         <source>Grid view</source>
         <translation>Προβολή πλέγματος</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1411"/>
+        <location filename="../gui/VideoView.qml" line="1418"/>
         <source>Copy</source>
         <translation>Αντιγραφή</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1420"/>
+        <location filename="../gui/VideoView.qml" line="1427"/>
         <source>Move</source>
         <translation>Μετακίνηση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1429"/>
+        <location filename="../gui/VideoView.qml" line="1436"/>
         <source>Delete</source>
         <translation>Διαγραφή</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1444"/>
+        <location filename="../gui/VideoView.qml" line="1451"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>Να διαγραφεί οριστικά το &quot;%1&quot;;</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1446"/>
+        <location filename="../gui/VideoView.qml" line="1453"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Αυτός ο φάκελος και ό,τι περιέχει, συμπεριλαμβανομένων αρχείων που δεν είναι βίντεο, θα διαγραφούν οριστικά.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1468"/>
+        <location filename="../gui/VideoView.qml" line="1475"/>
         <source>Folder name</source>
         <translation>Όνομα φακέλου</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="864"/>
-        <location filename="../gui/VideoView.qml" line="1086"/>
-        <location filename="../gui/VideoView.qml" line="1099"/>
-        <location filename="../gui/VideoView.qml" line="1252"/>
+        <location filename="../gui/VideoView.qml" line="868"/>
+        <location filename="../gui/VideoView.qml" line="1091"/>
+        <location filename="../gui/VideoView.qml" line="1104"/>
+        <location filename="../gui/VideoView.qml" line="1258"/>
         <source>VID</source>
         <translation>ΒΙΝΤΕΟ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1208"/>
+        <location filename="../gui/VideoView.qml" line="1213"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>Αναζήτηση στο YouTube (δοκιμάστε &quot;360 video&quot; ή &quot;VR180&quot;)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1214"/>
+        <location filename="../gui/VideoView.qml" line="1219"/>
         <source>Search</source>
         <translation>Αναζήτηση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1218"/>
+        <location filename="../gui/VideoView.qml" line="1223"/>
         <source>Searching…</source>
         <translation>Αναζήτηση…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1279"/>
+        <location filename="../gui/VideoView.qml" line="1285"/>
         <source>Update</source>
         <translation>Ενημέρωση</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1282"/>
+        <location filename="../gui/VideoView.qml" line="1288"/>
         <source>Updating the YouTube helper…</source>
         <translation>Ενημέρωση του βοηθητικού YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1294"/>
+        <location filename="../gui/VideoView.qml" line="1300"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Επικολλήστε έναν σύνδεσμο: σελίδα βίντεο (YouTube και πολλοί άλλοι ιστότοποι) ή αρχείο ή ροή βίντεο (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1308"/>
+        <location filename="../gui/VideoView.qml" line="1314"/>
         <source>Play</source>
         <translation>Αναπαραγωγή</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1367"/>
+        <location filename="../gui/VideoView.qml" line="1373"/>
         <source>Picture format</source>
         <translation>Μορφή εικόνας</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>Auto</source>
         <translation>Αυτόματο</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>3D side-by-side</source>
         <translation>3D δίπλα-δίπλα</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>3D top-bottom</source>
         <translation>3D πάνω-κάτω</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1371"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (δίπλα-δίπλα)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1372"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1372"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1372"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (πάνω-κάτω)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1372"/>
+        <location filename="../gui/VideoView.qml" line="1378"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (δίπλα-δίπλα)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1379"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° cubemap (YouTube EAC)</translation>
     </message>
@@ -4931,12 +4935,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../backend/xrshell.cpp" line="1015"/>
         <source>Could not start the stream.</source>
-        <translation type="unfinished">Δεν ήταν δυνατή η έναρξη της ροής.</translation>
+        <translation>Δεν ήταν δυνατή η έναρξη της ροής.</translation>
     </message>
     <message>
         <location filename="../backend/xrshell.cpp" line="1039"/>
         <source>Another app (&apos;%1&apos;) is running on the host.</source>
-        <translation type="unfinished"></translation>
+        <translation>Μια άλλη εφαρμογή («%1») εκτελείται στον κεντρικό υπολογιστή.</translation>
     </message>
 </context>
 <context>

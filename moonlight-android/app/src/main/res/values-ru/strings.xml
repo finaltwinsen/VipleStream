@@ -256,7 +256,7 @@
     <string name="resolution_480p">480p</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Интерполяция кадров (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Удваивает отображаемую частоту кадров путём интерполяции между кадрами сервера на устройстве. Та же плавность при половинной пропускной способности.\n\nРекомендуется: установите FPS хоста на половину частоты обновления вашего дисплея (например, 45 для 90 Hz, 60 для 120 Hz).</string>
+    <string name="summary_enable_fruc">Удваивает отображаемую частоту кадров путём интерполяции между кадрами сервера на устройстве. Та же плавность при половинной пропускной способности. Немного увеличивает задержку.\n\nРекомендуется: установите FPS хоста на половину частоты обновления вашего дисплея (например, 45 для 90 Hz, 60 для 120 Hz).</string>
     <string name="title_fruc_quality">Предустановка качества FRUC</string>
     <string name="summary_fruc_quality">Компромисс между точностью отслеживания движения и нагрузкой на GPU. По умолчанию: Сбалансированно.</string>
     <string name="title_fruc_backend_vulkan">Использовать бэкенд FRUC Vulkan (экспериментальный)</string>
@@ -380,6 +380,17 @@
     <string name="applist_menu_vr_pcvr">Трансляция в режиме VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Трансляция на большом экране в шлеме</string>
     <string name="applist_menu_glasses_vr">Трансляция в режиме VR-очков (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Как вы хотите играть?</string>
+    <string name="vr_launch_choice_message">%1$s может работать в VR или на плоском экране.</string>
+    <string name="vr_launch_play_vr">Играть в VR</string>
+    <string name="vr_launch_play_flat">Играть на виртуальном экране</string>
+    <string name="vr_launch_blocked_title">Не удаётся запустить в VR</string>
+    <string name="vr_launch_need_display">Этой игре только для VR нужны подключённые VR-очки или VR-шлем.</string>
+    <string name="vr_launch_no_native">Библиотека VR не загрузилась, поэтому VR не может запуститься.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s не поддерживает VR-трансляцию. Нужен VipleStream Server 2.0 или новее с включённым PCVR.</string>
+    <string name="vr_launch_host_relay">%1$s доступен только через сервер-ретранслятор. Для VR-трансляции нужно прямое подключение.</string>
+    <string name="vr_launch_host_offline">%1$s не в сети.</string>
     <string name="vr_pcvr_view_timeout">Шлем не сообщил VR-изображение вовремя.</string>
     <string name="vr_pcvr_enable_failed">Не удалось включить режим VR.</string>
     <string name="vr_pcvr_tracking_failed">Не удалось запустить отслеживание VR.</string>

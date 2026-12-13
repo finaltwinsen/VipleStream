@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>    <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">تێکچنینی فرەیم (FRUC 2×)</string>
-    <string name="summary_enable_fruc">ڕێژەی فرەیمی پیشاندراو دووبەر دەکات بە تێکچوون لە نێوان فرەیمەکانی سێرڤەر لەسەر ئامێرەکە. هەمان نەرمی بە نیوەی پانی باند.\n\nپێشنیار دەکرێت: FPSی هۆست لە نیوەی ڕێژەی نوێکردنەوەی پەردەکەت دابنێ (نموونە 45 بۆ 90 Hz، 60 بۆ 120 Hz).</string>
+    <string name="summary_enable_fruc">ڕێژەی فرەیمی پیشاندراو دووبەر دەکات بە تێکچوون لە نێوان فرەیمەکانی سێرڤەر لەسەر ئامێرەکە. هەمان نەرمی بە نیوەی پانی باند. کەمێک دواکەوتن زیاد دەکات.\n\nپێشنیار دەکرێت: FPSی هۆست لە نیوەی ڕێژەی نوێکردنەوەی پەردەکەت دابنێ (نموونە 45 بۆ 90 Hz، 60 بۆ 120 Hz).</string>
     <string name="title_fruc_quality">پێش‌ڕێکخستنی کوالێتی FRUC</string>
     <string name="summary_fruc_quality">هاوسەنگی لە نێوان وردی شوێنکەوتنی جوڵە و باری GPU. بنەڕەت: هاوسەنگ.</string>
     <string name="title_fruc_backend_vulkan">بەکارهێنانی Vulkan FRUC backend (تاقیکاری)</string>
@@ -350,6 +350,17 @@
     <string name="applist_menu_vr_pcvr">پەخش لە دۆخی VR (PCVR)</string>
     <string name="applist_menu_vr_screen">پەخش لەسەر شاشەیەکی گەورە لە ناو هێدسێتەکەدا</string>
     <string name="applist_menu_glasses_vr">پەخش لە دۆخی VR ی عەینەک (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">دەتەوێت چۆن یاری بکەیت؟</string>
+    <string name="vr_launch_choice_message">%1$s دەتوانێت لە VR یان لەسەر شاشەیەکی ئاسایی کار بکات.</string>
+    <string name="vr_launch_play_vr">یاریکردن لە VR</string>
+    <string name="vr_launch_play_flat">یاریکردن لەسەر شاشەی مەجازی</string>
+    <string name="vr_launch_blocked_title">ناتوانرێت لە VR دەستپێبکرێت</string>
+    <string name="vr_launch_need_display">ئەم یارییە تەنها بۆ VR ـە و پێویستی بە چاویلکەی VR ی پەیوەستکراو یان هێدسێتی VR هەیە.</string>
+    <string name="vr_launch_no_native">کتێبخانەی VR بار نەبوو، بۆیە VR ناتوانێت دەستپێبکات.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s پەخشی VR پێشکەش ناکات. پێویستی بە VipleStream Server 2.0 یان نوێترە لەگەڵ PCVR ی چالاککراو.</string>
+    <string name="vr_launch_host_relay">%1$s تەنها لە ڕێگەی ڕیلەیەوە دەگاتێ. پەخشی VR پێویستی بە پەیوەندیی ڕاستەوخۆ هەیە.</string>
+    <string name="vr_launch_host_offline">%1$s ئۆفلاینە.</string>
     <string name="vr_pcvr_view_timeout">هێدسێتەکە لە کاتدا ڕاپۆرتی بینینێکی VRی نەدا.</string>
     <string name="vr_pcvr_enable_failed">نەتوانرا دۆخی VR چالاک بکرێت.</string>
     <string name="vr_pcvr_tracking_failed">نەتوانرا شوێنپێهەڵگرتنی VR دەستپێبکرێت.</string>

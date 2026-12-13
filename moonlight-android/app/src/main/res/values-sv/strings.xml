@@ -274,7 +274,7 @@
     <string name="title_analog_scrolling">Använd en analog spak för att bläddra</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Bildinterpolering (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Dubblerar visad bildfrekvens genom att interpolera mellan serverbilder på enheten. Samma jämnhet med halva bandbredden.\n\nRekommenderat: ställ in värd-FPS till hälften av din skärmuppdateringsfrekvens (t.ex. 45 för 90 Hz, 60 för 120 Hz).</string>
+    <string name="summary_enable_fruc">Dubblerar visad bildfrekvens genom att interpolera mellan serverbilder på enheten. Samma jämnhet med halva bandbredden. Ger lite extra fördröjning.\n\nRekommenderat: ställ in värd-FPS till hälften av din skärmuppdateringsfrekvens (t.ex. 45 för 90 Hz, 60 för 120 Hz).</string>
     <string name="title_fruc_quality">FRUC-kvalitetsförval</string>
     <string name="summary_fruc_quality">Avvägning mellan rörelsespårningsprecision och GPU-belastning. Standard: Balanserad.</string>
     <string name="title_fruc_backend_vulkan">Använd Vulkan FRUC-backend (experimentell)</string>
@@ -372,6 +372,17 @@
     <string name="applist_menu_vr_pcvr">Strömma i VR-läge (PCVR)</string>
     <string name="applist_menu_vr_screen">Strömma på en stor skärm i headsetet</string>
     <string name="applist_menu_glasses_vr">Strömma i glasögon-VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Hur vill du spela?</string>
+    <string name="vr_launch_choice_message">%1$s kan köras i VR eller på en platt skärm.</string>
+    <string name="vr_launch_play_vr">Spela i VR</string>
+    <string name="vr_launch_play_flat">Spela på virtuell skärm</string>
+    <string name="vr_launch_blocked_title">Kan inte starta i VR</string>
+    <string name="vr_launch_need_display">Det här spelet är bara för VR och kräver anslutna VR-glasögon eller ett VR-headset.</string>
+    <string name="vr_launch_no_native">VR-biblioteket lästes inte in, så VR kan inte starta.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s erbjuder inte VR-strömning. Det kräver VipleStream Server 2.0 eller senare med PCVR aktiverat.</string>
+    <string name="vr_launch_host_relay">%1$s kan bara nås via reläservern. VR-strömning kräver en direkt anslutning.</string>
+    <string name="vr_launch_host_offline">%1$s är offline.</string>
     <string name="vr_pcvr_view_timeout">Headsetet rapporterade ingen VR-vy i tid.</string>
     <string name="vr_pcvr_enable_failed">Kunde inte aktivera VR-läget.</string>
     <string name="vr_pcvr_tracking_failed">Kunde inte starta VR-spårningen.</string>

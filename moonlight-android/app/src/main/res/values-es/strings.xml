@@ -289,7 +289,7 @@
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolación de fotogramas (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Duplica la tasa de fotogramas mostrada interpolando entre fotogramas del servidor en el dispositivo. Misma suavidad con la mitad del ancho de banda.\n\nRecomendado: ajusta el FPS del host a la mitad de la frecuencia de actualización de tu pantalla (p. ej. 45 para 90 Hz, 60 para 120 Hz).</string>
+    <string name="summary_enable_fruc">Duplica la tasa de fotogramas mostrada interpolando entre fotogramas del servidor en el dispositivo. Misma suavidad con la mitad del ancho de banda. Añade un poco de latencia.\n\nRecomendado: ajusta el FPS del host a la mitad de la frecuencia de actualización de tu pantalla (p. ej. 45 para 90 Hz, 60 para 120 Hz).</string>
     <string name="title_fruc_quality">Preajuste de calidad FRUC</string>
     <string name="summary_fruc_quality">Compromiso entre precisión de seguimiento de movimiento y carga GPU. Predeterminado: Equilibrado.</string>
     <string name="title_fruc_backend_vulkan">Usar backend FRUC Vulkan (experimental)</string>
@@ -387,6 +387,17 @@
     <string name="applist_menu_vr_pcvr">Transmitir en modo VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Transmitir en una pantalla grande en el visor</string>
     <string name="applist_menu_glasses_vr">Transmitir en VR de gafas (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">¿Cómo quieres jugar?</string>
+    <string name="vr_launch_choice_message">%1$s puede ejecutarse en VR o en una pantalla plana.</string>
+    <string name="vr_launch_play_vr">Jugar en VR</string>
+    <string name="vr_launch_play_flat">Jugar en pantalla virtual</string>
+    <string name="vr_launch_blocked_title">No se puede iniciar en VR</string>
+    <string name="vr_launch_need_display">Este juego solo para VR necesita unas gafas VR conectadas o un visor VR.</string>
+    <string name="vr_launch_no_native">La biblioteca de VR no se cargó, así que no se puede iniciar la VR.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s no ofrece transmisión en VR. Necesita VipleStream Server 2.0 o posterior con PCVR activado.</string>
+    <string name="vr_launch_host_relay">%1$s solo es accesible a través del servidor de retransmisión. La transmisión en VR necesita una conexión directa.</string>
+    <string name="vr_launch_host_offline">%1$s está desconectado.</string>
     <string name="vr_pcvr_view_timeout">El visor no informó de una vista de VR a tiempo.</string>
     <string name="vr_pcvr_enable_failed">No se pudo activar el modo VR.</string>
     <string name="vr_pcvr_tracking_failed">No se pudo iniciar el seguimiento de VR.</string>

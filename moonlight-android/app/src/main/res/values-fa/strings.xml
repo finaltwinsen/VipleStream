@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>    <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">درون‌یابی فریم (FRUC 2×)</string>
-    <string name="summary_enable_fruc">نرخ فریم نمایش داده شده را با درون‌یابی بین فریم‌های سرور در دستگاه دو برابر می‌کند. نرمی یکسان با نصف پهنای باند.\n\nتوصیه شده: FPS هاست را روی نصف نرخ نوسازی صفحه نمایش خود تنظیم کنید (مثلاً 45 برای 90 هرتز، 60 برای 120 هرتز).</string>
+    <string name="summary_enable_fruc">نرخ فریم نمایش داده شده را با درون‌یابی بین فریم‌های سرور در دستگاه دو برابر می‌کند. نرمی یکسان با نصف پهنای باند. کمی تأخیر اضافه می‌کند.\n\nتوصیه شده: FPS هاست را روی نصف نرخ نوسازی صفحه نمایش خود تنظیم کنید (مثلاً 45 برای 90 هرتز، 60 برای 120 هرتز).</string>
     <string name="title_fruc_quality">پیش‌تنظیم کیفیت FRUC</string>
     <string name="summary_fruc_quality">مصالحه بین دقت ردیابی حرکت و بار GPU. پیش‌فرض: متعادل.</string>
     <string name="title_fruc_backend_vulkan">استفاده از بک‌اند FRUC Vulkan (آزمایشی)</string>
@@ -355,6 +355,17 @@
     <string name="applist_menu_vr_pcvr">پخش در حالت VR (PCVR)</string>
     <string name="applist_menu_vr_screen">پخش روی صفحه بزرگ در هدست</string>
     <string name="applist_menu_glasses_vr">پخش در VR عینک (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">می‌خواهید چطور بازی کنید؟</string>
+    <string name="vr_launch_choice_message">%1$s می‌تواند در VR یا روی صفحه تخت اجرا شود.</string>
+    <string name="vr_launch_play_vr">بازی در VR</string>
+    <string name="vr_launch_play_flat">بازی روی صفحه مجازی</string>
+    <string name="vr_launch_blocked_title">شروع در VR ممکن نیست</string>
+    <string name="vr_launch_need_display">این بازی فقط مخصوص VR است و به عینک VR متصل یا هدست VR نیاز دارد.</string>
+    <string name="vr_launch_no_native">کتابخانه VR بارگذاری نشد، بنابراین VR شروع نمی‌شود.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s پخش VR ارائه نمی‌دهد. به VipleStream Server 2.0 یا جدیدتر با PCVR فعال نیاز است.</string>
+    <string name="vr_launch_host_relay">%1$s فقط از طریق سرور رله در دسترس است. پخش VR به اتصال مستقیم نیاز دارد.</string>
+    <string name="vr_launch_host_offline">%1$s آفلاین است.</string>
     <string name="vr_pcvr_view_timeout">هدست در زمان مقرر نمای VR را گزارش نکرد.</string>
     <string name="vr_pcvr_enable_failed">حالت VR فعال نشد.</string>
     <string name="vr_pcvr_tracking_failed">ردیابی VR آغاز نشد.</string>

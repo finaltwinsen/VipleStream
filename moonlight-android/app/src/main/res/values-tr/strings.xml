@@ -175,7 +175,7 @@
     <string name="summary_checkbox_absolute_mouse_mode">Bu fare hızlandırmanın uzak masaüstü kullanımı için daha doğal davranmasını sağlayabilir, ancak birçok oyunla uyumsuzdur.</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Kare ara değerleme (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Sunucu kareleri arasında cihaz üzerinde ara değerleme yaparak görüntülenen kare hızını iki katına çıkarır. Yarısı bant genişliğinde aynı pürüzsüzlük.\n\nÖnerilen: ana bilgisayar FPS\'sini ekran yenileme hızınızın yarısına ayarlayın (örn. 90 Hz için 45, 120 Hz için 60).</string>
+    <string name="summary_enable_fruc">Sunucu kareleri arasında cihaz üzerinde ara değerleme yaparak görüntülenen kare hızını iki katına çıkarır. Yarısı bant genişliğinde aynı pürüzsüzlük. Gecikmeyi biraz artırır.\n\nÖnerilen: ana bilgisayar FPS\'sini ekran yenileme hızınızın yarısına ayarlayın (örn. 90 Hz için 45, 120 Hz için 60).</string>
     <string name="title_fruc_quality">FRUC kalite ön ayarı</string>
     <string name="summary_fruc_quality">Hareket izleme doğruluğu ile GPU yükü arasındaki denge. Varsayılan: Dengeli.</string>
     <string name="title_fruc_backend_vulkan">Vulkan FRUC arka ucunu kullan (deneysel)</string>
@@ -371,6 +371,17 @@
     <string name="applist_menu_vr_pcvr">VR Modunda akış yap (PCVR)</string>
     <string name="applist_menu_vr_screen">Kulaklıkta Büyük Ekranda akış yap</string>
     <string name="applist_menu_glasses_vr">Gözlük VR\'da akış yap (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Nasıl oynamak istersiniz?</string>
+    <string name="vr_launch_choice_message">%1$s VR\'da veya düz ekranda çalışabilir.</string>
+    <string name="vr_launch_play_vr">VR\'da oyna</string>
+    <string name="vr_launch_play_flat">Sanal ekranda oyna</string>
+    <string name="vr_launch_blocked_title">VR\'da başlatılamıyor</string>
+    <string name="vr_launch_need_display">Yalnızca VR\'a yönelik bu oyun, bağlı VR gözlüğü veya VR başlığı gerektirir.</string>
+    <string name="vr_launch_no_native">VR kitaplığı yüklenemedi, bu yüzden VR başlatılamıyor.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s VR akışı sunmuyor. PCVR\'ın açık olduğu VipleStream Server 2.0 veya üstü gerekir.</string>
+    <string name="vr_launch_host_relay">%1$s yalnızca aktarma sunucusu üzerinden erişilebilir. VR akışı doğrudan bağlantı gerektirir.</string>
+    <string name="vr_launch_host_offline">%1$s çevrimdışı.</string>
     <string name="vr_pcvr_view_timeout">Kulaklık zamanında bir VR görünümü bildirmedi.</string>
     <string name="vr_pcvr_enable_failed">VR modu etkinleştirilemedi.</string>
     <string name="vr_pcvr_tracking_failed">VR izleme başlatılamadı.</string>

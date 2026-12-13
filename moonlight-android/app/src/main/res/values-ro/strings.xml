@@ -180,7 +180,7 @@
     <string name="videoformat_hevcalways">Folosește HEVC mereu (se poate bloca)</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolare cadre (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Dublează rata cadrelor afișate prin interpolarea între cadrele serverului pe dispozitiv. Aceeași fluiditate cu jumătate din lățimea de bandă.\n\nRecomandat: setați FPS-ul gazdei la jumătatea ratei de reîmprospătare a ecranului (ex. 45 pentru 90 Hz, 60 pentru 120 Hz).</string>
+    <string name="summary_enable_fruc">Dublează rata cadrelor afișate prin interpolarea între cadrele serverului pe dispozitiv. Aceeași fluiditate cu jumătate din lățimea de bandă. Adaugă puțină latență.\n\nRecomandat: setați FPS-ul gazdei la jumătatea ratei de reîmprospătare a ecranului (ex. 45 pentru 90 Hz, 60 pentru 120 Hz).</string>
     <string name="title_fruc_quality">Presetare calitate FRUC</string>
     <string name="summary_fruc_quality">Compromis între precizia urmăririi mișcării și sarcina GPU. Implicit: Echilibrat.</string>
     <string name="title_fruc_backend_vulkan">Utilizare backend FRUC Vulkan (experimental)</string>
@@ -367,6 +367,17 @@
     <string name="applist_menu_vr_pcvr">Transmite în modul VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Transmite pe un ecran mare în cască</string>
     <string name="applist_menu_glasses_vr">Transmite în modul ochelari VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Cum vrei să joci?</string>
+    <string name="vr_launch_choice_message">%1$s poate rula în VR sau pe un ecran plat.</string>
+    <string name="vr_launch_play_vr">Joacă în VR</string>
+    <string name="vr_launch_play_flat">Joacă pe ecran virtual</string>
+    <string name="vr_launch_blocked_title">Nu se poate porni în VR</string>
+    <string name="vr_launch_need_display">Acest joc doar pentru VR are nevoie de ochelari VR conectați sau de o cască VR.</string>
+    <string name="vr_launch_no_native">Biblioteca VR nu s-a încărcat, așa că VR nu poate porni.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s nu oferă streaming VR. Este nevoie de VipleStream Server 2.0 sau mai nou, cu PCVR activat.</string>
+    <string name="vr_launch_host_relay">%1$s este accesibil doar prin serverul releu. Streamingul VR are nevoie de o conexiune directă.</string>
+    <string name="vr_launch_host_offline">%1$s este offline.</string>
     <string name="vr_pcvr_view_timeout">Casca nu a raportat la timp o perspectivă VR.</string>
     <string name="vr_pcvr_enable_failed">Modul VR nu a putut fi activat.</string>
     <string name="vr_pcvr_tracking_failed">Urmărirea VR nu a putut fi pornită.</string>

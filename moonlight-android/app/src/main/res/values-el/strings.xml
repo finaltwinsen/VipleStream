@@ -214,7 +214,7 @@
     <string name="pair_pairing_help">Εάν ο υπολογιστής οικοδεσπότης χρησιμοποιεί το Sunshine, πλοηγηθείτε στην διαδικτυακή διεπαφή χρήστη του Sunshine για να εισάγετε το PIN.</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Παρεμβολή καρέ (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Διπλασιάζει τον ρυθμό καρέ που εμφανίζεται με παρεμβολή μεταξύ των καρέ του διακομιστή στη συσκευή. Ίδια ομαλότητα με το μισό εύρος ζώνης.\n\nΣυνιστάται: ορίστε το FPS του host στο μισό της συχνότητας ανανέωσης της οθόνης σας (π.χ. 45 για 90 Hz, 60 για 120 Hz).</string>
+    <string name="summary_enable_fruc">Διπλασιάζει τον ρυθμό καρέ που εμφανίζεται με παρεμβολή μεταξύ των καρέ του διακομιστή στη συσκευή. Ίδια ομαλότητα με το μισό εύρος ζώνης. Προσθέτει λίγη καθυστέρηση.\n\nΣυνιστάται: ορίστε το FPS του host στο μισό της συχνότητας ανανέωσης της οθόνης σας (π.χ. 45 για 90 Hz, 60 για 120 Hz).</string>
     <string name="title_fruc_quality">Προεπιλογή ποιότητας FRUC</string>
     <string name="summary_fruc_quality">Αντιστάθμιση μεταξύ ακρίβειας παρακολούθησης κίνησης και φορτίου GPU. Προεπιλογή: Ισορροπημένο.</string>
     <string name="title_fruc_backend_vulkan">Χρήση backend FRUC Vulkan (πειραματικό)</string>
@@ -374,6 +374,17 @@
     <string name="applist_menu_vr_pcvr">Ροή σε λειτουργία VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Ροή σε μεγάλη οθόνη στο σετ VR</string>
     <string name="applist_menu_glasses_vr">Ροή σε λειτουργία VR γυαλιών (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Πώς θέλετε να παίξετε;</string>
+    <string name="vr_launch_choice_message">Το %1$s μπορεί να εκτελεστεί σε VR ή σε επίπεδη οθόνη.</string>
+    <string name="vr_launch_play_vr">Παιχνίδι σε VR</string>
+    <string name="vr_launch_play_flat">Παιχνίδι σε εικονική οθόνη</string>
+    <string name="vr_launch_blocked_title">Δεν είναι δυνατή η έναρξη σε VR</string>
+    <string name="vr_launch_need_display">Αυτό το παιχνίδι είναι μόνο για VR και χρειάζεται συνδεδεμένα γυαλιά VR ή σετ VR.</string>
+    <string name="vr_launch_no_native">Η βιβλιοθήκη VR δεν φορτώθηκε, οπότε το VR δεν μπορεί να ξεκινήσει.</string>
+    <string name="vr_launch_host_no_pcvr">Ο %1$s δεν προσφέρει ροή VR. Χρειάζεται VipleStream Server 2.0 ή νεότερο με ενεργοποιημένο το PCVR.</string>
+    <string name="vr_launch_host_relay">Ο %1$s είναι προσβάσιμος μόνο μέσω του διακομιστή αναμετάδοσης. Η ροή VR χρειάζεται άμεση σύνδεση.</string>
+    <string name="vr_launch_host_offline">Ο %1$s είναι εκτός σύνδεσης.</string>
     <string name="vr_pcvr_view_timeout">Το σετ VR δεν ανέφερε έγκαιρα προβολή VR.</string>
     <string name="vr_pcvr_enable_failed">Δεν ήταν δυνατή η ενεργοποίηση της λειτουργίας VR.</string>
     <string name="vr_pcvr_tracking_failed">Δεν ήταν δυνατή η έναρξη της παρακολούθησης VR.</string>

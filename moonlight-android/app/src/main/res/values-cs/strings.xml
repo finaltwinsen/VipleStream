@@ -249,7 +249,7 @@
     <string name="pacing_latency">Preferovat nejnižší zpoždění</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolace snímků (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Zdvojnásobí zobrazenou snímkovou frekvenci interpolací mezi snímky serveru v zařízení. Stejná plynulost při polovičním datovém toku.\n\nDoporučeno: nastavte FPS hostitele na polovinu obnovovací frekvence vašeho displeje (např. 45 pro 90 Hz, 60 pro 120 Hz).</string>
+    <string name="summary_enable_fruc">Zdvojnásobí zobrazenou snímkovou frekvenci interpolací mezi snímky serveru v zařízení. Stejná plynulost při polovičním datovém toku. Mírně zvyšuje latenci.\n\nDoporučeno: nastavte FPS hostitele na polovinu obnovovací frekvence vašeho displeje (např. 45 pro 90 Hz, 60 pro 120 Hz).</string>
     <string name="title_fruc_quality">Předvolba kvality FRUC</string>
     <string name="summary_fruc_quality">Kompromis mezi přesností sledování pohybu a zatížením GPU. Výchozí: Vyvážené.</string>
     <string name="title_fruc_backend_vulkan">Použít backend FRUC Vulkan (experimentální)</string>
@@ -373,6 +373,17 @@
     <string name="applist_menu_vr_pcvr">Streamovat v režimu VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamovat na velké obrazovce v headsetu</string>
     <string name="applist_menu_glasses_vr">Streamovat v režimu Glasses VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Jak chcete hrát?</string>
+    <string name="vr_launch_choice_message">%1$s může běžet ve VR nebo na plochém displeji.</string>
+    <string name="vr_launch_play_vr">Hrát ve VR</string>
+    <string name="vr_launch_play_flat">Hrát na virtuální obrazovce</string>
+    <string name="vr_launch_blocked_title">Nelze spustit ve VR</string>
+    <string name="vr_launch_need_display">Tato hra je jen pro VR a vyžaduje připojené VR brýle nebo VR headset.</string>
+    <string name="vr_launch_no_native">Knihovna VR se nenačetla, VR proto nelze spustit.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s nenabízí streamování VR. Vyžaduje VipleStream Server 2.0 nebo novější se zapnutým PCVR.</string>
+    <string name="vr_launch_host_relay">%1$s je dostupný jen přes přenosový server. Streamování VR vyžaduje přímé připojení.</string>
+    <string name="vr_launch_host_offline">%1$s je offline.</string>
     <string name="vr_pcvr_view_timeout">Headset včas neohlásil VR pohled.</string>
     <string name="vr_pcvr_enable_failed">Režim VR se nepodařilo zapnout.</string>
     <string name="vr_pcvr_tracking_failed">Sledování VR se nepodařilo spustit.</string>

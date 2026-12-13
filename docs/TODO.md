@@ -123,6 +123,8 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 翻譯補齊** — Qt 30 語系 `qstr_gap.py --gate` PASS（ja／ko／de／nl 的 VR 卡住句改寫）；Android 26 語系補 `vr_launch_*` 10 句與 summary_enable_fruc。
+  驗：非中英語系與 Android 新字串沒在介面上看過；`script_check.py` 在這種用法下沒輸出（工具問題）。
 - **12-14 §NO-DML 拿掉 DirectML 補幀** — 後端、shader、onnxruntime（release zip 48.8→42.7 MB）、命令列 `--fruc-backend directml` 都拿掉；
   舊設定 2 自動遷移（Vulkan→Generic、其他→主機協力，`[VIPLE-FRUC-MIGRATE]`，frucbackendmigrate.h 84 項測試）。host 兩場 REMNANT 正常。
   驗：設定頁實際開來看（下拉、品質選單顯示、中文 tooltip、QML 錯誤）；遷移的 Vulkan 分支實機；Linux 建置。主機協力那場 24 秒 client_render_slow
@@ -144,8 +146,6 @@
 - **12-13 §REVIEW-1213 L-ROOT／L-BUILD（Linux 套件）** — postinst／postrm 對使用者家目錄的動作改成降權執行（runuser／setpriv）、
   setcap 只對 /usr/bin 的套件執行檔且整條路徑 root 擁有；關 DRM＋Wayland 的組合補找 libdrm。容器內舊腳本 5 種符號連結攻擊全中、新腳本 19 項全過。
   沒驗：真機 sudo／pkexec 自我更新、RPM。剩：關 Wayland 但開 portal 的組合 portalgrab.cpp 用到 wl::display_t 編不過；舊版留下的 root 擁有 ~/.config 沒修復。
-- **發佈前要補翻譯（12-13 用翻譯閘門實跑：RESULT=FAIL）** — zh_TW 缺 2 句（VideoView.qml 影片權限提示），其他 29 語系各缺 10 句
-  （Android 安裝程式、session.cpp 的 VR 遊戲提示、xrshell.cpp 等）；今晚各批若再加字串也要一起補。補完跑 lrelease 與 `qstr_gap.py --gate`。
   閘門現在任何語系有缺都擋，要不要改成只擋 zh_TW 待使用者決定。
 - **12-13 §PW-FD-INIT** — Linux server 走 KWin 虛擬螢幕擷取時，編碼器探測丟掉的 display 會 close(0)，每次 /launch 後 fd 0 上的 HTTPS 連線
   被關（client 看到「Server certificate mismatch (401)」、只有重啟後第一場連得上）；2.0.464 起就有。CachyOS 測試實例修正前後對照 10／10 正常。

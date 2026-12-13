@@ -261,7 +261,7 @@
     <string name="pacing_latency">A legalacsonyabb késleltetés előnyben részesítése</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Képkocka-interpoláció (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Megduplázza a megjelenített képkockasebességet a kiszolgáló képkockái közötti interpolációval az eszközön. Ugyanaz a simaság fele sávszélességgel.\n\nJavasolt: állítsa a host FPS-ét a kijelző frissítési gyakoriságának felére (pl. 45 a 90 Hz-hez, 60 a 120 Hz-hez).</string>
+    <string name="summary_enable_fruc">Megduplázza a megjelenített képkockasebességet a kiszolgáló képkockái közötti interpolációval az eszközön. Ugyanaz a simaság fele sávszélességgel. Kissé növeli a késleltetést.\n\nJavasolt: állítsa a host FPS-ét a kijelző frissítési gyakoriságának felére (pl. 45 a 90 Hz-hez, 60 a 120 Hz-hez).</string>
     <string name="title_fruc_quality">FRUC minőségi előbeállítás</string>
     <string name="summary_fruc_quality">Kompromisszum a mozgáskövetés pontossága és a GPU terhelés között. Alapértelmezett: Kiegyensúlyozott.</string>
     <string name="title_fruc_backend_vulkan">Vulkan FRUC backend használata (kísérleti)</string>
@@ -371,6 +371,17 @@
     <string name="applist_menu_vr_pcvr">Streamelés VR módban (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamelés nagy képernyőn a headsetben</string>
     <string name="applist_menu_glasses_vr">Streamelés szemüveg VR módban (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">Hogyan szeretnél játszani?</string>
+    <string name="vr_launch_choice_message">A(z) %1$s futhat VR-ben vagy sík képernyőn.</string>
+    <string name="vr_launch_play_vr">Játék VR-ben</string>
+    <string name="vr_launch_play_flat">Játék virtuális képernyőn</string>
+    <string name="vr_launch_blocked_title">Nem indítható VR-ben</string>
+    <string name="vr_launch_need_display">Ez a csak VR-es játék csatlakoztatott VR-szemüveget vagy VR-headsetet igényel.</string>
+    <string name="vr_launch_no_native">A VR-könyvtár nem töltődött be, ezért a VR nem indítható.</string>
+    <string name="vr_launch_host_no_pcvr">A(z) %1$s nem kínál VR-streamelést. VipleStream Server 2.0 vagy újabb kell, bekapcsolt PCVR-rel.</string>
+    <string name="vr_launch_host_relay">A(z) %1$s csak a továbbító szerveren keresztül érhető el. A VR-streameléshez közvetlen kapcsolat kell.</string>
+    <string name="vr_launch_host_offline">A(z) %1$s offline.</string>
     <string name="vr_pcvr_view_timeout">A headset nem jelentett VR-nézetet időben.</string>
     <string name="vr_pcvr_enable_failed">Nem sikerült engedélyezni a VR módot.</string>
     <string name="vr_pcvr_tracking_failed">Nem sikerült elindítani a VR-követést.</string>
