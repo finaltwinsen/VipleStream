@@ -86,7 +86,8 @@
 - **Windows 更新不再經過 PowerShell** — 未簽章的程式用 PowerShell 編碼指令覆蓋自己，疑似是被 Defender 判成木馬的原因（11-29、12-04）。
   改成執行中的 exe 先改名，由程式自己解壓、核對 sha256、覆蓋、失敗還原。驗：`update_e2e.sh pre`；誤判有沒有消失要觀察幾版。
 - **VR 啟動的其他幾段（12-13 量測，temp/frame_launch/report_1213.md）** — 依省下秒數：
-  - 介面保留 XrInstance、同行程串流直接沿用：介面路徑約省 2.1 秒（Quest P4 的 shutdownXr→bringUp 照抄只省 0.9 秒）；風險中高。
+  - 介面保留 XrInstance、同行程串流直接沿用：§XR-APPKEY 之後只剩約 1.0～1.1 秒可省（保留 instance 約 0.25 秒，其餘是子行程 0.35 秒＋SteamVR 換 app 轉場 0.52 秒，要 Frame 改同一行程才拿得到；12-14 評估）。
+    要整個改掉子行程模型（單一實例鎖、熱點還原、當掉隔離、action set 只能綁一次、READY→FOCUSED 判斷、跨場解碼緩衝洩漏靠行程結束清），風險高，降優先。點遊戲到能玩約 10 秒，主要卡 host 起遊戲 6.4～7 秒。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
     server 版本／編碼設定，命中仍同步複驗一次），服務重啟後第一場 `/launch`→接受 1605→約 500 ms。剩：Linux 沒建沒測、Frame 上沒量。
   - client 解碼器探測快取：開發機本來就只要 74～90 ms；兩次探測都有用到（AV1 串流、HEVC 給 §VR-DUAL-OFFER），跨場快取又違反
