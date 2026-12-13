@@ -1,6 +1,7 @@
 import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
+import QtQuick.Controls.Material 2.2
 import QtCore
 
 import ComputerManager 1.0
@@ -166,6 +167,8 @@ Item {
     // 瀏覽器第一次切到那一頁才載入，之後留著（不重新整理網頁）
     property bool browserWanted: false
     property int hostRequest: 0
+    // §REVIEW-1213 U405#4：YouTube 後備清單搜尋進行中。搜尋鈕的 enabled 綁定靠它，不對 enabled 做指派（會拆掉綁定）
+    property bool webSearching: false
     // §MEDIA-FILEOPS：剪貼簿。null，或 {side, host, root, path, name, isDir, mode:"copy"|"move"}。
     // 只在同一邊貼上（本機對本機；同一台 host 對同一台）。移動成功才清掉。
     property var fileClip: null
@@ -626,7 +629,7 @@ Item {
                 webModel.append(results[i])
             }
             webStatus.text = error !== "" ? error : (results.length === 0 ? qsTr("Nothing found.") : "")
-            webSearchButton.enabled = true
+            videoView.webSearching = false
         }
         function onHostBrowseFinished(requestId, entries, error) {
             if (requestId !== videoView.hostRequest) {
@@ -1022,9 +1025,23 @@ Item {
                             Layout.fillWidth: true
                             spacing: 2
                             Button {
+                                id: hostCrumbRoot
                                 flat: true
                                 text: videoView.hostName
                                 font.bold: videoView.hostRoot < 0
+                                // §REVIEW-1213 U405：Material Button 的 IconLabel 沒有 textFormat（預設 AutoText），
+                                // 主機名稱含標籤會被當成 HTML。改用純文字 Label；樣式照抄 Qt 6.10 Material/Button.qml 的 contentItem
+                                contentItem: Label {
+                                    text: hostCrumbRoot.text
+                                    font: hostCrumbRoot.font
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    color: !hostCrumbRoot.enabled ? hostCrumbRoot.Material.hintTextColor :
+                                        (hostCrumbRoot.flat && hostCrumbRoot.highlighted) || (hostCrumbRoot.checked && !hostCrumbRoot.highlighted) ? hostCrumbRoot.Material.accentColor :
+                                        hostCrumbRoot.highlighted ? hostCrumbRoot.Material.primaryHighlightedTextColor : hostCrumbRoot.Material.foreground
+                                }
                                 // §VIDEO-HOST-SCOPE：只有一個分享資料夾時根清單不顯示（點主機名稱＝留在分享資料夾的最上層）
                                 onClicked: {
                                     if (videoView.hostScoped && videoView.scopedSingleRoot) {
@@ -1040,9 +1057,22 @@ Item {
                                 delegate: Row {
                                     Label { text: " › "; anchors.verticalCenter: parent.verticalCenter; opacity: 0.6 }
                                     Button {
+                                        id: crumbButton
                                         flat: true
                                         text: modelData
                                         font.bold: index === videoView.hostCrumbs().length - 1
+                                        // §REVIEW-1213 U405：資料夾名稱同上，用純文字 Label 取代預設的 IconLabel
+                                        contentItem: Label {
+                                            text: crumbButton.text
+                                            font: crumbButton.font
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: !crumbButton.enabled ? crumbButton.Material.hintTextColor :
+                                                (crumbButton.flat && crumbButton.highlighted) || (crumbButton.checked && !crumbButton.highlighted) ? crumbButton.Material.accentColor :
+                                                crumbButton.highlighted ? crumbButton.Material.primaryHighlightedTextColor : crumbButton.Material.foreground
+                                        }
                                         onClicked: openCrumb(index)
                                     }
                                 }
@@ -1211,15 +1241,19 @@ Item {
                                 id: webQuery
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("Search YouTube (try \"360 video\" or \"VR180\")")
-                                Keys.onReturnPressed: webSearchButton.clicked()
-                                Keys.onEnterPressed: webSearchButton.clicked()
+                                // §REVIEW-1213 U405#4：直接發 clicked() 不看 enabled，先檢查
+                                Keys.onReturnPressed: if (webSearchButton.enabled) webSearchButton.clicked()
+                                Keys.onEnterPressed: if (webSearchButton.enabled) webSearchButton.clicked()
                             }
                             Button {
                                 id: webSearchButton
                                 text: qsTr("Search")
-                                enabled: webQuery.text.trim() !== ""
+                                enabled: webQuery.text.trim() !== "" && !videoView.webSearching
                                 onClicked: {
-                                    enabled = false
+                                    if (!enabled) {
+                                        return
+                                    }
+                                    videoView.webSearching = true
                                     webStatus.text = qsTr("Searching…")
                                     MediaLibrary.webSearch(webQuery.text)
                                 }
@@ -1306,8 +1340,9 @@ Item {
                         Layout.fillWidth: true
                         placeholderText: "https://"
                         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
-                        Keys.onReturnPressed: urlPlay.clicked()
-                        Keys.onEnterPressed: urlPlay.clicked()
+                        // §REVIEW-1213 U405#4：Enter 直接發 clicked() 不看 enabled（非 http/https 字串會被送去播放器），先檢查
+                        Keys.onReturnPressed: if (urlPlay.enabled) urlPlay.clicked()
+                        Keys.onEnterPressed: if (urlPlay.enabled) urlPlay.clicked()
                     }
                     Button {
                         id: urlPlay

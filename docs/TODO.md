@@ -135,7 +135,7 @@
 - **12-14 12-04 靜態審查第三輪修正（§REVIEW-1213 Uxxx）** — 托盤死結改成排隊給專用執行緒（tray_apply_queue.h）、
   中文電腦名稱 mDNS 保留 UTF-8＋雜湊後綴（mdns_name.h）、vr_fruc_mv_vk 每步檢查、xr_capture 逾時不釋出 slot、網頁認證／asset 路徑例外、/pair 參數進 log、
   rtsp isdigit 等約 25 項。host REMNANT 與重啟正常。驗：串流開始／結束瞬間點托盤（SSH 點不到）、Linux 托盤、test_network.cpp 期望值沒編譯。
-  12-14 補完 xr_capture 重新連上的 COPYING slot（連線世代）與 NVENC 裝置遺失偵測（U047#4，等待有上限約 17 秒），都沒實機觸發。12-14 修了 relay unique_id 競態（U092#4，published_value.h）與 portal 開／Wayland 關的建置（容器建過，沒跑真 portal；部署到設了 relay_url 的 host 時看 `[RELAY] Server UUID`）。剩：U405 路徑 Button 的 PlainText（Material Button 沒 textFormat，要自訂 contentItem Label）、U405#4 webSearchButton.enabled 綁定被拆；`rand_alphabet` 失敗改丟例外（行為改變）。
+  12-14 補完 xr_capture 重新連上的 COPYING slot（連線世代）與 NVENC 裝置遺失偵測（U047#4，等待有上限約 17 秒），都沒實機觸發。12-14 修了 relay unique_id 競態（U092#4，published_value.h）與 portal 開／Wayland 關的建置（容器建過，沒跑真 portal；部署到設了 relay_url 的 host 時看 `[RELAY] Server UUID`）。U405 路徑列按鈕改自訂 contentItem Label（PlainText，樣式逐像素相同）與搜尋鈕 enabled 綁定 12-14 已修（網址框 Enter 現在只在可播放時觸發）。剩：`rand_alphabet` 失敗改丟例外（行為改變）。
 - **12-14 §VR-GAME-STUCK-NOTIFY** — host 判定遊戲離開 VR 後卡住、收場前隨 IDLE 送 code 28；Qt（xrendnotice.h）、Quest／Android 顯示
   「遊戲沒有正常關閉，已幫你關掉」，Quest 上 IDLE＋23（遊戲當掉）也改成會顯示並結束（行為改變）。host 模擬頭盔假遊戲 CPU 0（10 秒）與忙迴圈
   （60 秒）都送出 28、舊 client 只記 log。驗：Frame、Quest 上實際顯示；桌球從選單正常離開不觸發（這次只驗了強制結束）；非 zh 語系譯文沒人審。
