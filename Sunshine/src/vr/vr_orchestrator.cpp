@@ -2867,6 +2867,7 @@ namespace vr::orchestrator {
 #endif
       const auto &neg = job.neg;
       auto t0 = steady::now();
+      const auto session_t0 = t0;  // §VR-LAUNCHT：[VIPLE-VR-LAUNCHT] 的起點（編排執行緒取到這一場）
       hold_scope_t hold_scope;  // §VR-HOST-ACTION：ready 時留著（keep），其餘任何返回都收掉
 
       // 1 PRECHECK
@@ -3209,6 +3210,33 @@ namespace vr::orchestrator {
       }
 
       auto launch_t0 = steady::now();
+      // §VR-LAUNCHT（2026-12-14）：送 steam:// 的動作抽成一個 lambda，順便記下送出的時刻，給下面 ACTIVE 迴圈的啟動分段 log。
+      // 曾試過冷啟動時在 WAIT_DRIVER 成功後就送（與 WAIT_HMD 並行，ETT 實測三場）：steam:// 早送 0.8 秒，但 Steam 的
+      // LaunchApp 在 ShowInterstitials 要等 SteamVR 自己的介面就緒，建立遊戲行程反而晚 0.6～0.8 秒，總時間只差約 0.1 秒
+      // （在場間差以內），所以不做，照舊在 LAUNCH_APP 送。
+      host_watch_t watch;
+      bool app_launch_sent = false;
+      bool app_launch_ok = false;
+      steady::time_point app_launch_at {};
+      steady::time_point t_steamvr_up {};  // [VIPLE-VR-LAUNCHT] 各段的時刻（沒經過那一段就是預設值）
+      steady::time_point t_driver_ready {};
+      steady::time_point t_hmd_present {};
+#ifdef _WIN32
+      int64_t app_launch_wall_ms = 0;  // 牆上時間（ms since epoch），跟遊戲行程的建立時刻比
+#endif
+      const auto send_app_launch = [&]() {
+#ifdef _WIN32
+        if (const uint32_t sid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10); sid != 0 && !env.steam_root.empty()) {
+          watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
+        }
+        app_launch_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+#endif
+        app_launch_at = steady::now();
+        // args 非空時 launch_vr_app 改走 steam.exe -applaunch；失敗會自己退回 url 並印 warning
+        app_launch_ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
+        app_launch_sent = true;
+        return app_launch_ok;
+      };
       // §VR-REUSE-IDLE：沿用的 SteamVR 等不到 Present 時改走重啟，回到這裡從 LAUNCH_STEAMVR 再跑一次（只會發生一次：
       // fall_back_to_restart() 清掉 rearm_idle）
       for (;;) {
@@ -3268,6 +3296,7 @@ namespace vr::orchestrator {
             g_our_vrserver_pid.store(launched_pid, std::memory_order_relaxed);
           }
           step("launch-steamvr", true, std::format("vrserverPid={}", launched_pid), t0);
+          t_steamvr_up = steady::now();
 
           // 9 WAIT_DRIVER
           set_state(state_e::wait_driver);
@@ -3329,6 +3358,7 @@ namespace vr::orchestrator {
             return fail(VIPLE_VR_STATE_CODE_ABI_MISMATCH_RESTART, "abi mismatch");
           }
           step("wait-driver", true, std::format("gen={}", bridge::status().generation), t0);
+          t_driver_ready = steady::now();
           break;
         }
 
@@ -3379,6 +3409,7 @@ namespace vr::orchestrator {
         break;
       }
       step("wait-hmd", true, "", t0);
+      t_hmd_present = steady::now();
 
       // 11 LAUNCH_APP
       std::string launch_hook_cmd;  // §VR-LAUNCH-HOOK
@@ -3393,19 +3424,13 @@ namespace vr::orchestrator {
       if (stop_requested()) {
         return;  // §REVIEW-1111：HMD 早就在呈現時上面的等待會直接成立、不看停止要求；取消了就不要再把遊戲開起來
       }
-      // §VR-HOST-ACTION：開遊戲之後、遊戲接上 SteamVR 之前讀 Steam 的 console_log（規格第 2 節）
-      host_watch_t watch;
+      // §VR-HOST-ACTION：開遊戲之後、遊戲接上 SteamVR 之前讀 Steam 的 console_log（規格第 2 節）；watch 在
+      // send_app_launch() 裡開始
       if (job.hold_attach) {
         // 頭盔回來接 ready 的 HOLD：遊戲已經開著、接上了 SteamVR（CONFLICT 照「接回執行中遊戲」的規則重新 arm）
         step("launch-app", true, "hold attach: the game is already running - not launching it again", t0);
       } else if (!job.app.vr_class && !job.app.vr_launch_url.empty()) {
-#ifdef _WIN32
-        if (const uint32_t sid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10); sid != 0 && !env.steam_root.empty()) {
-          watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
-        }
-#endif
-        // args 非空時 launch_vr_app 改走 steam.exe -applaunch；失敗會自己退回 url 並印 warning
-        const bool ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
+        const bool ok = send_app_launch();
         step("launch-app", ok, ok ? ""s : "open_url"s, t0);  // 不致命
         // §VR-LAUNCH-HOOK：這款遊戲設定了「啟動後指令」（例：UEVR 注入器）→ 記下到期時間，在下面的 ACTIVE 迴圈裡執行。
         // 放在迴圈裡而不是另開執行緒：場次在延遲期間結束就自然不會執行。
@@ -3420,7 +3445,7 @@ namespace vr::orchestrator {
               launch_hook_cmd = std::move(h.command);
               launch_hook_exe = std::move(h.wait_exe);
               launch_hook_delay_s = h.delay_s;
-              launch_hook_at = steady::now() + std::chrono::seconds {h.delay_s};
+              launch_hook_at = app_launch_at + std::chrono::seconds {h.delay_s};
               break;
             }
           }
@@ -3498,6 +3523,8 @@ namespace vr::orchestrator {
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
       uint32_t hold_last_scene = 0;
+      bool launcht_logged = !app_launch_sent;  // §VR-LAUNCHT：這一場有送 steam:// 才記啟動分段
+      uint32_t launcht_checked_pid = 0;
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
@@ -3572,6 +3599,34 @@ namespace vr::orchestrator {
               ::vr::compat::reset_luma();
               steamvr_black_judge = {};
             }
+          }
+        }
+        // §VR-LAUNCHT：遊戲第一次成為 SteamVR 的場景程式時記一行啟動分段（各段 ms；沒經過的段記 -1）。
+        // 遊戲行程的建立時刻用 process_start_id（Windows 是 FILETIME），拆出「Steam 的 LaunchApp 流程」與「遊戲自己初始化」。
+        if (!launcht_logged && s.scene_pid != 0 && s.scene_pid != launcht_checked_pid) {
+          launcht_checked_pid = s.scene_pid;
+          const auto a = ::vr::padmode::resolve_pid(s.scene_pid);
+          if (a && a->appid == job.app.steam_app_id) {
+            launcht_logged = true;
+            const auto now = steady::now();
+            const auto ms_between = [](steady::time_point from, steady::time_point to) -> long long {
+              return from == steady::time_point {} || to == steady::time_point {} ? -1LL : (long long) std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+            };
+            long long launch_to_proc = -1;
+            long long proc_to_scene = -1;
+#ifdef _WIN32
+            if (const uint64_t ft = platform::process_start_id(s.scene_pid); ft > 116444736000000000ull && app_launch_wall_ms > 0) {
+              const int64_t proc_wall_ms = static_cast<int64_t>((ft - 116444736000000000ull) / 10000ull);
+              const int64_t now_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+              launch_to_proc = proc_wall_ms - app_launch_wall_ms;
+              proc_to_scene = now_wall_ms - proc_wall_ms;
+            }
+#endif
+            BOOST_LOG(info) << "[VIPLE-VR-LAUNCHT] app=" << job.app.steam_app_id << " pid=" << s.scene_pid
+                            << " start->steamvr=" << ms_between(session_t0, t_steamvr_up) << " start->driver=" << ms_between(session_t0, t_driver_ready)
+                            << " start->hmd=" << ms_between(session_t0, t_hmd_present) << " start->launch=" << ms_between(session_t0, app_launch_at)
+                            << " launch->proc=" << launch_to_proc << " proc->scene=" << proc_to_scene << " launch->scene=" << ms_between(app_launch_at, now)
+                            << " start->scene=" << ms_between(session_t0, now);
           }
         }
         if (launch_hook_ran && s.scene_pid != 0 && s.scene_pid != hooked_scene_pid) {
