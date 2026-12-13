@@ -92,7 +92,6 @@
     WAIT_HMD 前先送 steam:// 試過只省 0.1 秒（Steam 等 SteamVR 介面），已拿掉。/launch 先回應改背景探測評估後不做（VR 回應的 codec／recovery／irFrames 要探測結果、2D 的 RTSP DESCRIBE 也讀它，能平行的只有 0.07 秒）。
     12-14 §PROBE-CACHE-2D：2D 改沿用探測快取＋一次複驗，host 探測 0.96～1.65→0.23～0.55 秒、ServerCodecModeSupport 與改前相同。
     沒驗：複驗失敗退回完整探測的實機路徑、開機 300 秒閘門、Linux 建置（Linux 永遠不快取，行為照舊）。
-    **待使用者決定**：SteamVR 閒置 30 秒就關，拉長可讓連續開遊戲省 2～3 秒，代價是閒置 VRAM／功耗、可能和 Steam Link 衝突。
   - host 編碼器探測（§LAUNCH-FAST，12-13 做了）：選卡改用硬體指紋快取、探測結果落地 `config\vr_probe_cache.txt`（鍵含 GPU／驅動／
     server 版本／編碼設定，命中仍同步複驗一次），服務重啟後第一場 `/launch`→接受 1605→約 500 ms。剩：Linux 沒建沒測、Frame 上沒量。
   - client 解碼器探測快取：開發機本來就只要 74～90 ms；兩次探測都有用到（AV1 串流、HEVC 給 §VR-DUAL-OFFER），跨場快取又違反
