@@ -41,6 +41,43 @@ namespace relay_txq {
     std::uint64_t cleared = 0;  ///< 連線斷了，整個佇列清掉
   };
 
+  /**
+   * @brief §REVIEW-1214 TX-STATS：送出統計的累計值（relay.cpp 每 10 秒印一次兩個快照的差）。
+   *
+   * 原本每條連線新建一個全 0 的快照再呼叫「印出並更新」取基準：重連後第一行印的是行程開始以來的累計（dropped 含上一條
+   * 連線斷線時清掉的），還把 max_wait／max_queue 歸零。現在取基準只讀不印（relay.cpp 的 read_tx_stats），差值由這裡算。
+   */
+  struct totals_t {
+    std::uint64_t sent = 0;  ///< 寫出去的隧道封包
+    std::uint64_t send_fail = 0;  ///< send 失敗（連線已壞）
+    std::uint64_t no_link = 0;  ///< 沒有連線就送
+    std::uint64_t batches = 0;  ///< send 次數
+    std::uint64_t queued = 0;
+    std::uint64_t overflow = 0;
+    std::uint64_t expired = 0;
+    std::uint64_t cleared = 0;
+
+    std::uint64_t dropped() const {
+      return send_fail + no_link + overflow + expired + cleared;
+    }
+
+    bool operator==(const totals_t &) const = default;
+  };
+
+  /// 兩個快照的差（cur 在後）；計數器只增不減
+  inline totals_t diff(const totals_t &prev, const totals_t &cur) {
+    totals_t d;
+    d.sent = cur.sent - prev.sent;
+    d.send_fail = cur.send_fail - prev.send_fail;
+    d.no_link = cur.no_link - prev.no_link;
+    d.batches = cur.batches - prev.batches;
+    d.queued = cur.queued - prev.queued;
+    d.overflow = cur.overflow - prev.overflow;
+    d.expired = cur.expired - prev.expired;
+    d.cleared = cur.cleared - prev.cleared;
+    return d;
+  }
+
   struct item_t {
     std::vector<std::uint8_t> data;
     clock::time_point t {};

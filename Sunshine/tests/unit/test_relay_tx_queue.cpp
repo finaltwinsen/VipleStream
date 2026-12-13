@@ -249,4 +249,36 @@ namespace {
     EXPECT_EQ(wire[7], 0x20 ^ 2);
     EXPECT_EQ(wire[8], 0x30 ^ 3);
   }
+
+  // §REVIEW-1214 TX-STATS：兩個快照的差；取基準不印不動（新連線的第一個區間只算新連線的）
+  TEST(RelayTxStats, DiffAndDropped) {
+    relay_txq::totals_t a;
+    a.sent = 1000;
+    a.send_fail = 1;
+    a.no_link = 2;
+    a.batches = 300;
+    a.queued = 1010;
+    a.overflow = 3;
+    a.expired = 4;
+    a.cleared = 5;
+    EXPECT_EQ(a.dropped(), 15u);
+    relay_txq::totals_t b = a;
+    b.sent += 500;
+    b.batches += 100;
+    b.cleared += 7;  // 上一條連線斷線時清掉的
+    b.no_link += 9;  // 斷線期間
+    const auto d = relay_txq::diff(a, b);
+    EXPECT_EQ(d.sent, 500u);
+    EXPECT_EQ(d.batches, 100u);
+    EXPECT_EQ(d.cleared, 7u);
+    EXPECT_EQ(d.no_link, 9u);
+    EXPECT_EQ(d.dropped(), 16u);
+    // 以「斷線後」的快照當新連線的基準：新連線第一個區間不含上一條清掉的
+    relay_txq::totals_t c = b;
+    c.sent += 200;
+    const auto d2 = relay_txq::diff(b, c);
+    EXPECT_EQ(d2.sent, 200u);
+    EXPECT_EQ(d2.dropped(), 0u);
+    EXPECT_EQ(relay_txq::diff(c, c), relay_txq::totals_t {});
+  }
 }  // namespace

@@ -53,6 +53,19 @@ namespace session_rules {
     return live_fps != current_fps;
   }
 
+  /**
+   * @brief §REVIEW-1214 FPS-FALLBACK：用改過的幀率建編碼器失敗時，要不要退回上一個建成功的幀率。
+   *
+   * 原本建不起來就跟編碼器壞掉一樣處理：作廢 2D 探測快取、外層算一次快速失敗，下一輪又用同一個新幀率建，
+   * 30 次後整場結束。幀率是 client 中途要求的，建不起來是「這個幀率不行」，退回原本能用的幀率繼續串流才對。
+   * @param fps,x100 這次建編碼器用的（fps_state；fps＝0 表示這一場沒改過，用的是原始設定）
+   * @param good_fps,good_x100 上一次建成功（或就地改成功）的；good_fps＝0 表示原始設定
+   * @return true＝這次失敗是改幀率造成的，退回 good 再建；false＝用的就是已知能建的幀率，照原本的失敗處理
+   */
+  constexpr bool fps_change_should_fall_back(int fps, int x100, int good_fps, int good_x100) {
+    return fps > 0 && (fps != good_fps || x100 != good_x100);
+  }
+
   /// 清理場次清單時對一個 slot 要做的事
   enum class clear_action_e {
     keep,  ///< 不動

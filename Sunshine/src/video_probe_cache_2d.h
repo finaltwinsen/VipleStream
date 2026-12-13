@@ -125,6 +125,68 @@ namespace video::probe_cache_2d {
   }
 
   /**
+   * @brief §REVIEW-1214 PROBE-DOWNGRADE：完整探測結果的能力摘要，用來比「這次是不是比以前少」。
+   *
+   * 降級的結果一旦存進快取就會被凍住：命中時的複驗只確認「宣稱的最高規格還編得出來」，看不出當時少探到的 HEVC／AV1。
+   * 做法（不用期限）：另外記住同一把鍵（同卡、同驅動版本、同設定、同 HDR）看過的最佳結果，這個記錄不跟著快取作廢；
+   * 完整探測的結果比它少就不存（下一次 /launch 照舊完整探測，等探到不少於最佳的才再存）。
+   * 不用期限的理由：/launch 之間通常隔很久，10 分鐘的期限會讓快取幾乎每次都過期，等於關掉這個功能；
+   * 而且期限只是縮短凍住的時間，降級的結果在期限內照樣被沿用。
+   * 偵測不到的情況：行程裡第一次完整探測就降級（沒有比較對象）——啟動探測已經避開開機初期，剩下的只能靠作廢後重探。
+   */
+  enum cap_bit_e : std::uint32_t {
+    cap_h264 = 1u << 0,
+    cap_hevc = 1u << 1,
+    cap_hevc_10bit = 1u << 2,
+    cap_av1 = 1u << 3,
+    cap_av1_10bit = 1u << 4,
+    cap_yuv444_h264 = 1u << 5,
+    cap_yuv444_hevc = 1u << 6,
+    cap_yuv444_av1 = 1u << 7,
+    cap_rfi = 1u << 8,  ///< reference frame invalidation
+  };
+
+  struct caps_t {
+    int encoder_rank = -1;  ///< 選中的編碼器在探測順序裡的位置（越小越優先）；-1＝沒選到
+    std::uint32_t bits = 0;  ///< cap_bit_e 的組合
+
+    bool operator==(const caps_t &) const = default;
+  };
+
+  /// now 比 best 少：換成順序較後的編碼器，或同一個編碼器少了 best 有的任何一項能力（多一項少一項也算少）
+  inline bool is_downgrade(const caps_t &best, const caps_t &now) {
+    if (best.encoder_rank < 0) {
+      return false;
+    }
+    if (now.encoder_rank < 0) {
+      return true;
+    }
+    if (now.encoder_rank != best.encoder_rank) {
+      return now.encoder_rank > best.encoder_rank;
+    }
+    return (best.bits & ~now.bits) != 0;
+  }
+
+  /// 同一把鍵看過的最佳結果（不跟著快取作廢）
+  struct best_t {
+    key_t key;
+    caps_t caps;
+  };
+
+  enum class store_e {
+    store,  ///< 存進快取，並記成這把鍵的最佳結果
+    skip_downgrade,  ///< 比同一把鍵看過的最佳結果少：不存（最佳結果留著）
+  };
+
+  /// may_store 通過之後：這次的完整探測結果要不要存
+  inline store_e decide_store(const std::optional<best_t> &best, const key_t &key, const caps_t &now) {
+    if (best && best->key == key && is_downgrade(best->caps, now)) {
+      return store_e::skip_downgrade;
+    }
+    return store_e::store;
+  }
+
+  /**
    * @brief 複驗要編哪一種：宣稱的最高規格（AV1 ＞ HEVC ＞ H.264；宣稱 10-bit 就用 10-bit）
    * @return {videoFormat（0=H.264 1=HEVC 2=AV1）, dynamicRange（0/1）}
    */

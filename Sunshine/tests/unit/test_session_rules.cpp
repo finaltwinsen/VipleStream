@@ -156,3 +156,18 @@ TEST(SessionRulesFpsChange, CaptureRateUpdateOnlyWhenEffectiveRateDiffers) {
   EXPECT_TRUE(sr::capture_rate_needs_update(0, 0, 30, 60));
   EXPECT_FALSE(sr::capture_rate_needs_update(0, 0, 60, 60));
 }
+
+// §REVIEW-1214 FPS-FALLBACK：用改過的幀率建編碼器失敗時，退回上一個建成功的幀率（不當成編碼器壞掉）
+TEST(SessionRulesFpsChange, FallBackOnlyWhenTheFailedRateIsNotTheKnownGoodOne) {
+  // 沒改過幀率（fps 0）：用的就是原始設定，照原本的失敗處理
+  EXPECT_FALSE(sr::fps_change_should_fall_back(0, 0, 0, 0));
+  // 30 → 60 建不起來、之前沒有建成功過改過的幀率：退回原始設定
+  EXPECT_TRUE(sr::fps_change_should_fall_back(60, 0, 0, 0));
+  // 退回之後（fps＝good）再失敗：不再退回（真的壞了）
+  EXPECT_FALSE(sr::fps_change_should_fall_back(60, 0, 60, 0));
+  // 60 建成功過，再改 120 失敗：退回 60
+  EXPECT_TRUE(sr::fps_change_should_fall_back(120, 0, 60, 0));
+  // 同幀率但 X100 不同（59.94 → 60 整數）也算改過
+  EXPECT_TRUE(sr::fps_change_should_fall_back(60, 0, 60, 5994));
+  EXPECT_FALSE(sr::fps_change_should_fall_back(60, 5994, 60, 5994));
+}

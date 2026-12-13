@@ -1755,6 +1755,8 @@ namespace video {
     };
     std::mutex desktop_probe_cache_mtx;
     std::optional<desktop_probe_cache_entry_t> desktop_probe_cache;
+    // §REVIEW-1214 PROBE-DOWNGRADE：同一把鍵看過的最佳結果（持 desktop_probe_cache_mtx；作廢快取時不清，見 video_probe_cache_2d.h）
+    std::optional<pc2d::best_t> desktop_probe_best;
 
     /// 作廢（任何執行緒）
     void desktop_probe_cache_invalidate(std::string_view why) {
@@ -3111,6 +3113,9 @@ namespace video {
     int fps = 0;  ///< 最後一次套用的整數幀率
     int x100 = 0;  ///< 同時的 clientRefreshRateX100（59.94 配 60 這種才會留，其餘是 0）
     bool rebuild = false;  ///< encode_run 為了改幀率而返回（外層迴圈不算快速失敗）
+    // §REVIEW-1214 FPS-FALLBACK：上一次真的建成功（或就地改成功）的幀率；0＝原始設定。新幀率建不起來就退回這個。
+    int good_fps = 0;
+    int good_x100 = 0;
   };
 
   void encode_run(
@@ -3134,10 +3139,13 @@ namespace video {
     // §FPS-CHANGE：之前套用過 0x5504 的幀率，這個編碼器直接用它建立（level、VBV、time_base 都照新幀率選）。
     // 事件驅動（VR）不會記錄（見下面的 fps_events 處理），這裡也就不會動到 VR 場次。
     const bool fps_rebuilt = fps_state && fps_state->rebuild;
+    // §REVIEW-1214：改幀率的新路徑只給 2D 桌面串流。三處原本各看各的（captureSource、vr_state、is_event_driven），
+    // 非 pcvr 的 VR 場次（vrProfile=1、captureSource 0）的 0x5504 早到時會走進桌面路徑；統一用這一個條件。
+    const bool desktop_fps_path = !disp->is_event_driven() && !config.vrProfile && config.captureSource != 1 && config.captureSource != 2;
     // §FPS-CHANGE：0x5504 比編碼器早到（Android 補幀起不來、連線一建立就要全速）時，在建立編碼器之前就吃掉，
     // 直接用新幀率建立：不必先建舊幀率、就地改被拒（H.264 釘住的 level 不夠）再重建一次，client 也不會看到參數集換掉。
     // 只限桌面擷取（VR 的 captureSource 1／2 與事件驅動的擷取維持原本的處理）。
-    if (fps_state && !disp->is_event_driven() && config.captureSource != 1 && config.captureSource != 2) {
+    if (fps_state && desktop_fps_path) {
       auto early_fps = mail->event<int>(mail::fps_change);
       if (early_fps->peek()) {
         if (auto v = early_fps->pop(0ms); v && *v > 0) {
@@ -3153,14 +3161,29 @@ namespace video {
         }
       }
     }
+    const int session_fps = config.framerate;  // §REVIEW-1214 FPS-FALLBACK：這一場原始的幀率（退回時的 log 用）
+    const int session_x100 = config.framerateX100;
     if (fps_state) {
       fps_state->rebuild = false;
-      if (fps_state->fps > 0 && !disp->is_event_driven()) {
+      if (fps_state->fps > 0 && desktop_fps_path) {
         config.framerate = fps_state->fps;
         config.framerateX100 = fps_state->x100;
       }
     }
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
+    if (!session && fps_state && desktop_fps_path && session_rules::fps_change_should_fall_back(fps_state->fps, fps_state->x100, fps_state->good_fps, fps_state->good_x100)) {
+      // §REVIEW-1214 FPS-FALLBACK：用 client 中途要求的幀率建不起來（例如 level／驅動不接受）：不是編碼器壞了，
+      // 不作廢 2D 探測快取、外層也不算快速失敗（rebuild），退回上一個建成功的幀率再建，串流繼續。
+      const int back_fps = fps_state->good_fps > 0 ? fps_state->good_fps : session_fps;
+      const int back_x100 = fps_state->good_fps > 0 ? fps_state->good_x100 : session_x100;
+      BOOST_LOG(warning) << "[VIPLE-FPS-CHANGE] could not create the encoder at " << fps_state->fps << " fps (x100 " << fps_state->x100
+                         << "); falling back to " << back_fps << " fps (x100 " << back_x100 << ")"
+                         << (fps_state->good_fps > 0 ? "" : ", the session's original rate") << "; probe cache kept";
+      fps_state->fps = fps_state->good_fps;
+      fps_state->x100 = fps_state->good_x100;
+      fps_state->rebuild = true;
+      return;
+    }
     if (!session) {
       // §VR-PROBE-CACHE：探測說可以、真的要用時卻建不起來——快取的結果不可信了，下一次 /launch 重新完整探測
       if (config.captureSource == 1) {
@@ -3169,6 +3192,11 @@ namespace video {
         desktop_probe_cache_invalidate("the stream could not create its encoder"sv);  // §PROBE-CACHE-2D：同上
       }
       return;
+    }
+    if (fps_state && desktop_fps_path) {
+      // §REVIEW-1214 FPS-FALLBACK：這個幀率建得起來，之後再改失敗就退回它
+      fps_state->good_fps = fps_state->fps;
+      fps_state->good_x100 = fps_state->x100;
     }
 
     // As a workaround for NVENC hangs and to generally speed up encoder reinit,
@@ -3193,7 +3221,7 @@ namespace video {
 
     // §FPS-CHANGE：改過幀率的場次，新的編碼器（重建或顯示器 reinit 之後）把擷取節拍也帶到同一個幀率。
     // X100 保留的情況（59.94 配 60）顯示器 init 本來就用同一個 X100，不必呼叫。
-    if (fps_state && fps_state->fps > 0 && fps_state->x100 == 0 && !disp->is_event_driven()) {
+    if (fps_state && fps_state->fps > 0 && fps_state->x100 == 0 && desktop_fps_path) {
       disp->set_client_frame_rate(fps_state->fps);
       BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] encoder " << (fps_rebuilt ? "rebuilt" : "recreated") << " at " << fps_state->fps
                       << " fps; capture pacing follows";
@@ -3285,6 +3313,13 @@ namespace video {
           fps_state->x100 = new_x100;
         }
       };
+      // §REVIEW-1214 FPS-FALLBACK：就地改成功才算「建得起來的幀率」（rebuild 也會 commit，但那時還沒證明建得起來）
+      auto mark_good = [&]() {
+        if (fps_state) {
+          fps_state->good_fps = new_fps;
+          fps_state->good_x100 = new_x100;
+        }
+      };
       auto rebuild = [&](const char *why) {
         if (!fps_state) {
           // 沒有外層狀態可以帶（同步編碼路徑不會走到這裡）：退回原本的行為，只改擷取逾時
@@ -3305,6 +3340,7 @@ namespace video {
           return rebuild("NVENC in-place reconfigure failed");
         }
         commit();
+        mark_good();
         if (new_x100 == 0) {
           disp->set_client_frame_rate(new_fps);
         }
@@ -3315,6 +3351,7 @@ namespace video {
       if (auto pyro_session = dynamic_cast<pyrowave::pyrowave_encode_session_t *>(session.get())) {
         pyro_session->reconfigure_fps(new_fps);
         commit();
+        mark_good();
         if (new_x100 == 0) {
           disp->set_client_frame_rate(new_fps);
         }
@@ -3334,6 +3371,7 @@ namespace video {
         }
       }
       commit();
+      mark_good();
       BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: encoder timing updated in place";
       return true;
 #endif
@@ -3832,7 +3870,7 @@ namespace video {
 
       // VipleStream: Dynamic FPS change — apply new framerate from client (FRUC toggle)
       // §FPS-CHANGE（2026-12-14）：桌面（非事件驅動）擷取另走下面的 apply_desktop_fps_change，事件驅動（VR）維持原本的路徑。
-      if (fps_events->peek() && !disp->is_event_driven() && !vr_state) {
+      if (fps_events->peek() && desktop_fps_path && !vr_state) {
         if (auto newFps = fps_events->pop(0ms); newFps && *newFps > 0) {
           if (!apply_desktop_fps_change(*newFps)) {
             return;  // 這個編碼器不能就地改：用新幀率重建（外層迴圈照 fps_state 建）
@@ -5316,16 +5354,51 @@ namespace video {
       auto k = desktop_probe_config_key();
       k.adapter = adapter;
       k.hdr = encoder_probe_hdr;
+      // §REVIEW-1214 PROBE-DOWNGRADE：這次的能力摘要（選中的編碼器在探測順序的位置＋各項能力）
+      pc2d::caps_t caps;
+      for (std::size_t i = 0; i < encoders.size(); ++i) {
+        if (encoders[i] == &encoder) {
+          caps.encoder_rank = (int) i;
+          break;
+        }
+      }
+      caps.bits = (encoder.h264[encoder_t::PASSED] ? pc2d::cap_h264 : 0u) | (encoder.hevc[encoder_t::PASSED] ? pc2d::cap_hevc : 0u) |
+                  (encoder.hevc[encoder_t::DYNAMIC_RANGE] ? pc2d::cap_hevc_10bit : 0u) | (encoder.av1[encoder_t::PASSED] ? pc2d::cap_av1 : 0u) |
+                  (encoder.av1[encoder_t::DYNAMIC_RANGE] ? pc2d::cap_av1_10bit : 0u) |
+                  (last_encoder_probe_supported_yuv444_for_codec[0] ? pc2d::cap_yuv444_h264 : 0u) |
+                  (last_encoder_probe_supported_yuv444_for_codec[1] ? pc2d::cap_yuv444_hevc : 0u) |
+                  (last_encoder_probe_supported_yuv444_for_codec[2] ? pc2d::cap_yuv444_av1 : 0u) |
+                  (last_encoder_probe_supported_ref_frames_invalidation ? pc2d::cap_rfi : 0u);
+      std::optional<pc2d::caps_t> best_caps;
       {
         std::lock_guard lk {desktop_probe_cache_mtx};
-        desktop_probe_cache = desktop_probe_cache_entry_t {k, capture_probe_globals(), full_ms};
+        if (pc2d::decide_store(desktop_probe_best, k, caps) == pc2d::store_e::skip_downgrade) {
+          best_caps = desktop_probe_best->caps;
+        } else {
+          desktop_probe_cache = desktop_probe_cache_entry_t {k, capture_probe_globals(), full_ms};
+          desktop_probe_best = pc2d::best_t {k, caps};
+        }
+      }
+      if (best_caps) {
+        desktop_probe_cache_invalidate("this probe found less than an earlier probe on the same adapter"sv);
+        BOOST_LOG(warning) << "[VIPLE-PROBE-CACHE-2D] full probe ms="sv << full_ms << " stored=0 (fewer capabilities than the best probe on this adapter:"sv
+                           << " rank="sv << caps.encoder_rank << " caps="sv << std::format("{:#x}", caps.bits) << " best rank="sv << best_caps->encoder_rank
+                           << " caps="sv << std::format("{:#x}", best_caps->bits) << "); kept out of the cache, so the next launch that needs re-enumeration probes in full again"sv;
+        return;
       }
       BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] full probe ms="sv << full_ms << " stored=1 startup="sv << (startup ? 1 : 0)
-                      << " adapter="sv << adapter << " hdr="sv << (k.hdr ? 1 : 0);
+                      << " adapter="sv << adapter << " hdr="sv << (k.hdr ? 1 : 0) << " rank="sv << caps.encoder_rank << " caps="sv
+                      << std::format("{:#x}", caps.bits);
     }
   }  // namespace
 
   int probe_encoders(int capture_source, const vr_probe_shape_t *shape, bool vr_cache) {
+    // §REVIEW-1214 PROBE-SERIAL：nvhttp 的 HTTPS 與 HTTP 各有一條執行緒（Simple-Web-Server 的 thread_pool_size 預設 1），
+    // 配對裝置走 HTTPS 的 /launch／/resume 與 relay 代理的本機 HTTP /launch／/resume 會同時進來（VR 自我測試也會呼叫，不論在哪條執行緒，序列化都安全）。
+    // 探測改的全是行程全域（chosen_encoder、各編碼器能力旗標、encoder_probe_*、probe_encoders_called、快取），兩條同時跑會
+    // 互相蓋掉、甚至存進另一張卡的鍵。整個探測序列化；鎖序固定是這把在外、快取的鎖在內（探測裡不會再呼叫 probe_encoders）。
+    static std::mutex probe_encoders_mtx;
+    std::lock_guard probe_lock {probe_encoders_mtx};
     const bool vr_probe = capture_source == 1;
     const auto probe_t0 = std::chrono::steady_clock::now();  // §LAUNCH-FAST：完整探測花多久（存進快取，命中時估算省了多少）
     g_probe_failure.store(probe_failure_e::none, std::memory_order_relaxed);

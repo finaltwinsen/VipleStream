@@ -34,6 +34,7 @@
 #include <sstream>
 #include <mutex>
 #include <map>
+#include <optional>
 #include <shared_mutex>
 
 #ifdef _WIN32
@@ -97,7 +98,12 @@ namespace relay {
   // are needed (in practice they are taken disjointly).
   // ============================================================
   namespace {
-    std::mutex g_send_mtx;                  // serializes transport->send()
+    // serializes transport->send()。§REVIEW-1214 RELAY-HALFOPEN：改成 timed_mutex——relay 執行緒的文字送出與拆線
+    // 只等有限時間（relay_send_text、拆線的迴圈），送出執行緒卡在半開 TCP 的 send 時不會把 relay 執行緒一起卡死。
+    std::timed_mutex g_send_mtx;
+    // §REVIEW-1214 RELAY-HALFOPEN：串流執行緒（allocate_flow／close_flow）等 g_send_mtx 的上限。要比 server 的場次拆除
+    // hang 偵測（10 秒）短得多；平常持鎖的只是一次送出，2 秒拿不到就是送出端卡住了。
+    constexpr auto kSessionSendLockWait = std::chrono::seconds(2);
     Transport *g_current_transport = nullptr;
 
     std::mutex g_state_mtx;
@@ -128,6 +134,28 @@ namespace relay {
     return e == WSAETIMEDOUT || e == WSAEWOULDBLOCK || e == WSAEINTR;
 #else
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+  }
+
+  /**
+   * @brief §REVIEW-1214 RELAY-HALFOPEN：中斷 socket，叫醒其他執行緒卡在它上面的 send／recv（不關 handle）。
+   *
+   * 2026-12-14 在開發機實測（Winsock，兩條執行緒、本機迴路、對端不收）：
+   *  - 阻塞 socket 上卡住的 send，別的執行緒 shutdown(SD_BOTH)（或 SD_SEND）之後 5 秒仍不回來——Windows 的 shutdown 叫不醒；
+   *  - closesocket 與 CancelIoEx 都是 0 ms 叫醒（send 回 -1，WSAECONNABORTED／WSAEINTR）；
+   *  - 先 shutdown(SD_BOTH) 再 CancelIoEx：被叫醒之後同一個 handle 再 send／recv 立刻回 WSAESHUTDOWN，不會再塞住；
+   *  - 非阻塞 socket＋select 等可寫（relay_tls 的寫法）：shutdown(SD_BOTH) 後下一輪 select 就回來、send 回 WSAESHUTDOWN。
+   * 不用 closesocket：handle 關掉之後送出執行緒（在 g_current_transport 清掉之前）可能再拿同一個數值去 send，那時 handle
+   * 若已被別的 socket 重用就會寫到別的連線。CancelIoEx 只取消進行中的 I/O、handle 仍然有效，真正關閉還是在 close()。
+   * Linux 的 shutdown(SHUT_RDWR) 本來就會叫醒阻塞中的 send／recv。
+   */
+  static void abort_socket(SOCKET s) {
+    if (s == INVALID_SOCKET) {
+      return;
+    }
+    ::shutdown(s, 2);  // SD_BOTH／SHUT_RDWR
+#ifdef _WIN32
+    CancelIoEx(reinterpret_cast<HANDLE>(s), nullptr);
 #endif
   }
 
@@ -178,7 +206,7 @@ namespace relay {
       _sock = INVALID_SOCKET;
     }
     void abort() override {
-      ::shutdown(_sock, 2);  // SD_BOTH／SHUT_RDWR
+      abort_socket(_sock);  // §REVIEW-1214 RELAY-HALFOPEN：Windows 上只 shutdown 叫不醒阻塞中的 send
     }
     void setRecvTimeout(int ms) override {
 #ifdef _WIN32
@@ -234,7 +262,7 @@ namespace relay {
       _sock = INVALID_SOCKET;
     }
     void abort() override {
-      ::shutdown(_sock, 2);  // SD_BOTH／SHUT_RDWR：卡在等 socket 的 SSL_write 會醒來並回錯誤
+      abort_socket(_sock);  // SD_BOTH：卡在 select 等可寫的 SSL_write 下一輪就醒來並回錯誤（實測見 abort_socket）
     }
   };
 
@@ -271,6 +299,29 @@ namespace relay {
   // Build one masked WebSocket frame with the given opcode and send it.
   // Returns true iff the full frame was written to the transport.
   // §WS-LOSS-1214：組訊框改用 relay_ws::append_frame；隧道封包不再走這裡（改由送出執行緒整批送），只剩文字訊框。
+  // §REVIEW-1214 RELAY-HALFOPEN：卡住的 send 可能在任何一條持 g_send_mtx 的執行緒上——送出執行緒（隧道封包），也可能是
+  // relay 執行緒自己的文字送出（對端不讀、TCP 視窗為 0 時，阻塞 socket 的 send 永遠不回來，Windows 的重傳逾時也不會觸發）。
+  // 所以兩邊互相看：正在 send 的開始時間記在 g_send_started_ns（0＝沒有在送），另一邊等太久就經 g_abort_target 中斷。
+  // g_abort_mtx 只保護 g_abort_target 本身、絕不在 I/O 期間持有；relay 執行緒在 close() 之前先清掉 g_abort_target，
+  // 所以中斷的一方不會碰到已關閉（handle 可能被重用）或已釋放的 Transport。
+  namespace {
+    std::atomic<int64_t> g_send_started_ns {0};
+    std::mutex g_abort_mtx;
+    Transport *g_abort_target = nullptr;
+
+    int64_t steady_ns() {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    /// 呼叫端持 g_send_mtx：送一段資料並標記「正在送」
+    int timed_send(Transport &tr, const void *data, int len) {
+      g_send_started_ns.store(steady_ns(), std::memory_order_relaxed);
+      const int n = tr.send(data, len);
+      g_send_started_ns.store(0, std::memory_order_relaxed);
+      return n;
+    }
+  }  // namespace
+
   static bool ws_send_frame(Transport &tr, uint8_t opcode,
                             const uint8_t *data, size_t len) {
     // [VIPLE-PERF] per-thread buffer reuses heap allocation across frames.
@@ -288,7 +339,7 @@ namespace relay {
     const uint8_t mask[4] = {static_cast<uint8_t>(mask_word), static_cast<uint8_t>(mask_word >> 8),
                              static_cast<uint8_t>(mask_word >> 16), static_cast<uint8_t>(mask_word >> 24)};
     relay_ws::append_frame(frame, opcode, data, len, mask);
-    int sent = tr.send(frame.data(), (int)frame.size());
+    int sent = timed_send(tr, frame.data(), (int)frame.size());  // §REVIEW-1214 RELAY-HALFOPEN
     return sent == (int)frame.size();
   }
 
@@ -455,8 +506,13 @@ namespace relay {
                       request_id + "\",\"target_uuid\":\"" + target_uuid + "\"}";
     bool sent = false;
     {
-      std::lock_guard<std::mutex> l(g_send_mtx);
-      if (g_current_transport) sent = ws_send(*g_current_transport, msg);
+      // §REVIEW-1214 RELAY-HALFOPEN：串流執行緒不跟著卡住（拿不到就當沒送出，callback 立刻失敗）
+      std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+      if (l.try_lock_for(kSessionSendLockWait)) {
+        if (g_current_transport) sent = ws_send(*g_current_transport, msg);
+      } else {
+        BOOST_LOG(warning) << "[RELAY] udp_tunnel_allocate not sent: the relay connection's sender is blocked";
+      }
     }
     if (!sent) {
       // Not connected / send failed — fail the callback immediately.
@@ -473,10 +529,41 @@ namespace relay {
     }
   }
 
+  // §REVIEW-1214 RELAY-HALFOPEN：relay 執行緒拿 g_send_mtx 最多等這麼久。持鎖的只有短的文字送出與送出執行緒的一批
+  // 隧道封包（最多 64 KB 酬載，relay_tx_queue.h）。暫時的壅塞（以前 5～15 秒會自己恢復）不可以被當成斷線——中斷之後要等
+  // RECONNECT_INTERVAL_SEC（30 秒）才重連，整場串流會跟著斷——所以取 25 秒：比收不到任何訊框就判斷線的 kRxDeadAfter
+  // （80 秒）短得多，又不會把幾秒的背壓誤判。等滿代表送出執行緒卡在送不出去的 send（半開的 TCP：對端不收也不回 RST，
+  // Windows 要重傳逾時才會失敗）。
+  static constexpr auto kSendLockWait = std::chrono::seconds(25);
+
+  /**
+   * @brief §REVIEW-1214 RELAY-HALFOPEN：relay 執行緒送一個文字訊框。拿不到鎖（送出執行緒卡在 send）就中斷連線：
+   *        不持鎖呼叫 abort() 叫醒卡住的 send，relay 執行緒接下來的 recv 會讀到連線已斷、照原本的路徑重連。
+   *        原本用不限時的 lock_guard，relay 執行緒跟著卡住，走不到 kRxDeadAfter 與拆線的 abort，永遠不重連。
+   * @return 送出成功
+   */
+  static bool relay_send_text(Transport &tr, const std::string &msg) {
+    std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+    if (!l.try_lock_for(kSendLockWait)) {
+      BOOST_LOG(warning) << "[RELAY] send lock busy for " << std::chrono::duration_cast<std::chrono::seconds>(kSendLockWait).count()
+                         << " s (the sender is stuck in a blocked send, likely a half-open TCP connection); aborting the connection";
+      tr.abort();
+      return false;
+    }
+    return ws_send(tr, msg);
+  }
+
   void close_flow(uint16_t flow_id) {
     std::string msg = "{\"type\":\"udp_tunnel_close\",\"flow_id\":" +
                       std::to_string(flow_id) + "}";
-    std::lock_guard<std::mutex> l(g_send_mtx);
+    // §REVIEW-1214 RELAY-HALFOPEN：場次結束時呼叫。原本不限時等鎖：送出執行緒卡在半開 TCP 的 send 時，場次拆不掉，
+    // 10 秒後 server 的 hang 偵測（Session failed to terminate）直接結束行程（本機暫停 relay 行程實測）。
+    // 拿不到鎖就不送：那條連線已經送不出去，relay 斷線時也會自己清 flow。
+    std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+    if (!l.try_lock_for(kSessionSendLockWait)) {
+      BOOST_LOG(warning) << "[RELAY] udp_tunnel_close for flow " << flow_id << " not sent: the relay connection's sender is blocked";
+      return;
+    }
     if (g_current_transport) ws_send(*g_current_transport, msg);
   }
 
@@ -503,6 +590,21 @@ namespace relay {
     std::atomic<int64_t> g_tx_max_wait_us {0};  ///< 這個統計區間裡，封包在佇列裡等最久多少 µs
     std::atomic<uint64_t> g_tx_max_queue_bytes {0};  ///< 這個統計區間裡佇列最多積了幾個位元組
 
+    /// §REVIEW-1214 RELAY-HALFOPEN：別的執行緒的 send 已經卡超過 kSendLockWait：中斷這條連線（只叫醒，不關 handle）
+    void send_watchdog_check() {
+      const int64_t started = g_send_started_ns.load(std::memory_order_relaxed);
+      if (started == 0 || steady_ns() - started < std::chrono::duration_cast<std::chrono::nanoseconds>(kSendLockWait).count()) {
+        return;
+      }
+      std::lock_guard<std::mutex> l(g_abort_mtx);
+      if (g_abort_target && g_send_started_ns.load(std::memory_order_relaxed) == started) {
+        BOOST_LOG(warning) << "[RELAY] a send has been blocked for " << std::chrono::duration_cast<std::chrono::seconds>(kSendLockWait).count()
+                           << " s (likely a half-open TCP connection or a relay that stopped reading); aborting the connection";
+        g_abort_target->abort();
+        g_send_started_ns.store(steady_ns(), std::memory_order_relaxed);  // 同一個卡住的 send 不要每秒中斷一次
+      }
+    }
+
     void tx_thread_proc() {
       std::vector<relay_txq::item_t> batch;
       std::vector<uint8_t> wire;
@@ -511,9 +613,15 @@ namespace relay {
         relay_txq::clock::duration wait {};
         {
           std::unique_lock<std::mutex> l(g_txq_mtx);
-          g_txq_cv.wait(l, [] {
-            return g_txq_stop || !g_txq.empty();
-          });
+          // §REVIEW-1214 RELAY-HALFOPEN：閒著時每秒醒一次，看 relay 執行緒的文字送出有沒有卡住（1 秒的逾時不受 MinGW
+          // wait_for 15.6 ms 粒度影響；有封包時照舊由 notify 叫醒）
+          while (!g_txq_stop && g_txq.empty()) {
+            if (g_txq_cv.wait_for(l, std::chrono::seconds(1)) == std::cv_status::timeout) {
+              l.unlock();
+              send_watchdog_check();
+              l.lock();
+            }
+          }
           if (g_txq_stop) {
             g_txq.clear();
             break;
@@ -536,10 +644,14 @@ namespace relay {
         }
         const auto n = static_cast<uint64_t>(batch.size());
         {
-          std::lock_guard<std::mutex> l(g_send_mtx);
+          // §REVIEW-1214 RELAY-HALFOPEN：拿鎖也不無限等：持鎖的（relay 執行緒的文字送出）卡在 send 時由這裡中斷它
+          std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+          while (!l.try_lock_for(std::chrono::seconds(1))) {
+            send_watchdog_check();
+          }
           if (!g_current_transport) {
             g_tx_no_link.fetch_add(n, std::memory_order_relaxed);
-          } else if (g_current_transport->send(wire.data(), (int) wire.size()) == (int) wire.size()) {
+          } else if (timed_send(*g_current_transport, wire.data(), (int) wire.size()) == (int) wire.size()) {
             g_tx_sent.fetch_add(n, std::memory_order_relaxed);
             g_tx_batches.fetch_add(1, std::memory_order_relaxed);
           } else {
@@ -562,39 +674,40 @@ namespace relay {
     }
 
     /// 每 10 秒印一次：這段時間的差值（對得上 relay 的 [TUN/STATS]）
-    struct tx_stats_snapshot_t {
-      uint64_t sent = 0, send_fail = 0, no_link = 0, batches = 0, queued = 0, overflow = 0, expired = 0, cleared = 0;
-    };
+    using tx_stats_snapshot_t = relay_txq::totals_t;
 
-    void log_tx_stats(tx_stats_snapshot_t &last, std::chrono::steady_clock::duration window) {
+    /// §REVIEW-1214 TX-STATS：讀目前的累計值（只讀：不印、不動 max_wait／max_queue），取基準用
+    tx_stats_snapshot_t read_tx_stats() {
       tx_stats_snapshot_t cur;
       cur.sent = g_tx_sent.load(std::memory_order_relaxed);
       cur.send_fail = g_tx_send_fail.load(std::memory_order_relaxed);
       cur.no_link = g_tx_no_link.load(std::memory_order_relaxed);
       cur.batches = g_tx_batches.load(std::memory_order_relaxed);
-      {
-        std::lock_guard<std::mutex> l(g_txq_mtx);
-        const auto &c = g_txq.counters();
-        cur.queued = c.queued;
-        cur.overflow = c.overflow;
-        cur.expired = c.expired;
-        cur.cleared = c.cleared;
-      }
-      const uint64_t d_sent = cur.sent - last.sent;
-      const uint64_t d_drop = (cur.send_fail - last.send_fail) + (cur.no_link - last.no_link) +
-                              (cur.overflow - last.overflow) + (cur.expired - last.expired) + (cur.cleared - last.cleared);
-      const uint64_t d_batches = cur.batches - last.batches;
+      std::lock_guard<std::mutex> l(g_txq_mtx);
+      const auto &c = g_txq.counters();
+      cur.queued = c.queued;
+      cur.overflow = c.overflow;
+      cur.expired = c.expired;
+      cur.cleared = c.cleared;
+      return cur;
+    }
+
+    /// 印 last 到現在的差值（有送或有丟才印），並把 last 推進到現在；max_wait／max_queue 是這段區間的最大值，印完歸零
+    void log_tx_stats(tx_stats_snapshot_t &last, std::chrono::steady_clock::duration window, const char *what = "tx_binary") {
+      const tx_stats_snapshot_t cur = read_tx_stats();
+      const auto d = relay_txq::diff(last, cur);
+      const uint64_t d_drop = d.dropped();
       const int64_t max_wait_us = g_tx_max_wait_us.exchange(0, std::memory_order_relaxed);
       const uint64_t max_q = g_tx_max_queue_bytes.exchange(0, std::memory_order_relaxed);
-      if (d_sent > 0 || d_drop > 0) {
-        BOOST_LOG(info) << "[TUNNEL/STATS] tx_binary "
-                        << std::chrono::duration_cast<std::chrono::seconds>(window).count() << "s: sent=" << d_sent
+      if (d.sent > 0 || d_drop > 0) {
+        BOOST_LOG(info) << "[TUNNEL/STATS] " << what << " "
+                        << std::chrono::duration_cast<std::chrono::seconds>(window).count() << "s: sent=" << d.sent
                         << " dropped=" << d_drop
-                        << " (" << (d_drop * 100 / (d_sent + d_drop)) << "%)"
-                        << " [overflow=" << (cur.overflow - last.overflow) << " expired=" << (cur.expired - last.expired)
-                        << " send_fail=" << (cur.send_fail - last.send_fail) << " no_link=" << (cur.no_link - last.no_link)
-                        << " cleared=" << (cur.cleared - last.cleared) << "]"
-                        << " sends=" << d_batches
+                        << " (" << (d_drop * 100 / (d.sent + d_drop)) << "%)"
+                        << " [overflow=" << d.overflow << " expired=" << d.expired
+                        << " send_fail=" << d.send_fail << " no_link=" << d.no_link
+                        << " cleared=" << d.cleared << "]"
+                        << " sends=" << d.batches
                         << " max_wait_ms=" << (max_wait_us / 1000.0)
                         << " max_queue_kb=" << (max_q / 1024)
                         << " | cum sent=" << cur.sent;
@@ -820,6 +933,9 @@ namespace relay {
     std::chrono::steady_clock::time_point lastSignedLaunchOk {};
     BOOST_LOG(info) << "[RELAY] Server UUID: " << server_uuid.substr(0, 8) << "..";
 
+    // §REVIEW-1214 TX-STATS：上一條連線拆線時的快照與時間（印「兩條連線之間」丟了多少用）
+    tx_stats_snapshot_t txStatsCarry;
+    std::optional<std::chrono::steady_clock::time_point> txStatsDisconnectedAt;
     while (!shutdown_event->peek()) {
       // Resolve host
       struct addrinfo hints = {}, *res = nullptr;
@@ -960,12 +1076,26 @@ namespace relay {
         continue;
       }
 
+      // §REVIEW-1214 TX-STATS：原本新建全 0 的快照再呼叫 log_tx_stats 取基準，重連後第一行印出整個行程的累計、
+      // dropped 含上一條連線清掉的，還把 max_wait／max_queue 歸零。現在：上一條連線的最後一段在拆線時印掉（final），
+      // 斷線到這裡之間（沒有連線時）丟的另印一行，這條連線的基準只讀不印；max_wait／max_queue 在這裡歸零是刻意的
+      // ——新連線第一個區間的最大值只算新連線的。放在開放入列（txq_set_link(true)）之前，新連線送的不會算進「之間」。
+      if (txStatsDisconnectedAt) {
+        log_tx_stats(txStatsCarry, std::chrono::steady_clock::now() - *txStatsDisconnectedAt, "tx_binary between connections");
+      }
+      tx_stats_snapshot_t txStats = read_tx_stats();
+      g_tx_max_wait_us.store(0, std::memory_order_relaxed);
+      g_tx_max_queue_bytes.store(0, std::memory_order_relaxed);
       // Expose this transport to the public tunnel API. All subsequent
       // sends — from the relay thread and from any caller of
       // allocate_flow / send_tunnel_binary — must hold g_send_mtx.
       {
-        std::lock_guard<std::mutex> l(g_send_mtx);
+        std::lock_guard<std::timed_mutex> l(g_send_mtx);
         g_current_transport = transport.get();
+      }
+      {
+        std::lock_guard<std::mutex> l(g_abort_mtx);  // §REVIEW-1214 RELAY-HALFOPEN
+        g_abort_target = transport.get();
       }
       txq_set_link(true);  // §WS-LOSS-1214
 
@@ -1150,15 +1280,12 @@ namespace relay {
                                   "\",\"from_uuid\":\"" + escapeJson(fromUuid) +
                                   "\",\"status\":" + std::to_string(httpStatus) +
                                   ",\"body\":\"" + escapedBody + "\"}";
-          std::lock_guard<std::mutex> l(g_send_mtx);
-          ws_send(*transport, proxyResp);
+          relay_send_text(*transport, proxyResp);  // §REVIEW-1214 RELAY-HALFOPEN
       };
 
       // Main loop: publish STUN endpoint + handle incoming proxy requests
       auto lastEndpointPublish = std::chrono::steady_clock::now();
       auto lastTxStats = lastEndpointPublish;  // §WS-LOSS-1214
-      tx_stats_snapshot_t txStats;
-      log_tx_stats(txStats, {});  // 只取基準值（上一條連線留下的累計不算進第一個區間）
       // §REVIEW-1103：最後一次收到 relay 任何 frame 的時間。每 ENDPOINT_PUBLISH_SEC 會送 ping、
       // relay 會回 pong，超過三個週期都沒有任何 frame＝連線已死（半開的 TCP 不會回錯誤）→ 重連。
       // rxSeen 讓「處理訊息本身花很久」（例如 tcp_tunnel 的巢狀迴圈）不被誤判成沒收到。
@@ -1185,16 +1312,12 @@ namespace relay {
                                 "\",\"stun_ip\":\"" + ep.ip +
                                 "\",\"stun_port\":" + std::to_string(ep.port) +
                                 ",\"nat_type\":\"" + (ep.nat_type == stun::NAT_SYMMETRIC ? "symmetric" : "punchable") + "\"}";
-            std::lock_guard<std::mutex> l(g_send_mtx);
-            if (!ws_send(*transport, epMsg)) {
+            if (!relay_send_text(*transport, epMsg)) {  // §REVIEW-1214 RELAY-HALFOPEN
               BOOST_LOG(debug) << "[RELAY] endpoint publish send timed out "
                                   "(transient, not reconnecting)";
             }
           }
-          {
-            std::lock_guard<std::mutex> l(g_send_mtx);
-            ws_send(*transport, "{\"type\":\"ping\"}");
-          }
+          relay_send_text(*transport, "{\"type\":\"ping\"}");  // §REVIEW-1214 RELAY-HALFOPEN
           lastEndpointPublish = now;
         }
         // §WS-LOSS-1214：送出統計改成每 10 秒印這段時間的差值（原本 25 秒印累計），跟 relay 的 [TUN/STATS] 對得起來
@@ -1295,9 +1418,8 @@ namespace relay {
           // 依目前設定的基準埠推導，其他一律拒絕。
           if (targetPort != static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))) {
             BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel to non-RTSP port " << targetPort;
-            std::lock_guard<std::mutex> l(g_send_mtx);
-            ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
-                                "\",\"from_uuid\":\"" + fromUuid + "\"}");
+            relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                          "\",\"from_uuid\":\"" + fromUuid + "\"}");
             continue;
           }
 
@@ -1312,9 +1434,8 @@ namespace relay {
             if (relay_psk.empty() || !recentLaunch) {
               BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel (from=" << fromUuid.substr(0, 12) << "): "
                                  << (relay_psk.empty() ? "relay_psk is not set on this host" : "no signed /launch or /resume via relay in the last 60 s");
-              std::lock_guard<std::mutex> l(g_send_mtx);
-              ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
-                                  "\",\"from_uuid\":\"" + fromUuid + "\"}");
+              relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                            "\",\"from_uuid\":\"" + fromUuid + "\"}");
               continue;
             }
           }
@@ -1404,9 +1525,8 @@ namespace relay {
                 const auto otherId = sanitize_relay_id(json_str(tunnelMsg, "tunnel_id"));
                 const auto otherFrom = sanitize_relay_id(json_str(tunnelMsg, "from_uuid"));
                 BOOST_LOG(warning) << "[RELAY-TUNNEL] second tcp_tunnel_open while a tunnel is active (from=" << otherFrom.substr(0, 12) << "), refusing";
-                std::lock_guard<std::mutex> l(g_send_mtx);
-                ws_send(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + otherId +
-                                    "\",\"from_uuid\":\"" + otherFrom + "\"}");
+                relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + otherId +
+                                              "\",\"from_uuid\":\"" + otherFrom + "\"}");
               } else if ((tunnelMsg.find("tcp_tunnel_data") != std::string::npos ||
                           tunnelMsg.find("tcp_tunnel_reconnect") != std::string::npos ||
                           tunnelMsg.find("tcp_tunnel_close_all") != std::string::npos) &&
@@ -1468,8 +1588,7 @@ namespace relay {
                                 << connectionCount << " connections";
                 tunnelDone = true;
               } else if (tunnelMsg.find("ping") != std::string::npos) {
-                std::lock_guard<std::mutex> l(g_send_mtx);
-                ws_send(*transport, "{\"type\":\"pong\"}");
+                relay_send_text(*transport, "{\"type\":\"pong\"}");
               } else if (tunnelMsg.find("udp_tunnel_allocated") != std::string::npos) {
                 handle_allocated(tunnelMsg);
               } else if (tunnelMsg.find("udp_tunnel_closed") != std::string::npos) {
@@ -1493,10 +1612,7 @@ namespace relay {
                 std::string dataResp = "{\"type\":\"tcp_tunnel_data\",\"tunnel_id\":\"" + tunnelId +
                                        "\",\"from_uuid\":\"" + fromUuid +
                                        "\",\"data\":\"" + b64data + "\"}";
-                {
-                  std::lock_guard<std::mutex> l(g_send_mtx);
-                  ws_send(*transport, dataResp);
-                }
+                relay_send_text(*transport, dataResp);  // §REVIEW-1214 RELAY-HALFOPEN
                 tunnelActivity = true;
                 BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
                                 << " TCP→WS: " << tcpN << " bytes";
@@ -1506,10 +1622,7 @@ namespace relay {
                                 << " RTSP server closed TCP (normal per-request close)";
                 std::string closeMsg = "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
                                         "\",\"from_uuid\":\"" + fromUuid + "\"}";
-                {
-                  std::lock_guard<std::mutex> l(g_send_mtx);
-                  ws_send(*transport, closeMsg);
-                }
+                relay_send_text(*transport, closeMsg);
                 closesocket(tunnelSock);
                 tunnelSock = INVALID_SOCKET;
                 // DON'T break — wait for next tcp_tunnel_data or tcp_tunnel_reconnect
@@ -1543,8 +1656,25 @@ namespace relay {
       txq_set_link(false);
       transport->abort();
       {
-        std::lock_guard<std::mutex> l(g_send_mtx);
+        // §REVIEW-1214 RELAY-HALFOPEN：有時限地等；萬一一次 abort 沒叫醒送出執行緒，再 abort 一次（不會永久卡在這裡）
+        std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+        while (!l.try_lock_for(kSendLockWait)) {
+          BOOST_LOG(warning) << "[RELAY] sender still holds the send lock after abort; aborting again";
+          transport->abort();
+        }
         g_current_transport = nullptr;
+      }
+      {
+        // §REVIEW-1214 RELAY-HALFOPEN：close() 之前清掉，送出執行緒的看門狗之後不會再碰這個 Transport
+        std::lock_guard<std::mutex> l(g_abort_mtx);
+        g_abort_target = nullptr;
+      }
+      // §REVIEW-1214 TX-STATS：這條連線最後不滿 10 秒的那段（含斷線時清掉的）印掉，不留到下一條連線的第一行
+      {
+        const auto downAt = std::chrono::steady_clock::now();
+        log_tx_stats(txStats, downAt - lastTxStats, "tx_binary final");
+        txStatsCarry = txStats;
+        txStatsDisconnectedAt = downAt;
       }
       std::map<std::string, std::function<void(udp_tunnel::Flow)>> dead;
       {
