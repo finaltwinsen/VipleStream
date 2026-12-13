@@ -134,8 +134,8 @@
   （60 秒）都送出 28、舊 client 只記 log。驗：Frame、Quest 上實際顯示；桌球從選單正常離開不觸發（這次只驗了強制結束）；非 zh 語系譯文沒人審。
 - **12-13 經中繼串流三項（§RELAY-PLAN）** — RTSP／影音埠改從 /launch 的 sessionUrl0 推、只能經中繼時 quit 改走中繼送 /cancel（3.9 秒）、
   碼率只在 client 走 WebSocket 時壓 1.5 Mbps、走 UDP 時每 20 秒 ping 免 relay 閒置登出。開發機第二個 server＋本機 relay 150 秒 60 fps 0 丟幀。
-  12-14：server 走 WebSocket 也壓 1.5 Mbps、CLI quit 失敗印 stderr 以 1 結束不開對話框、Android 埠從 sessionUrl0 推。剩：server 的 WebSocket
-  路徑在 1.5 Mbps、本機迴路仍大量丟包（11～22 fps；疑 send_tunnel_binary try_lock 丟包，未證實）；relay.cpp unique_id 競態（U092#4，要 httpcommon 加鎖）；沒對 host 驗。
+  12-14：server 走 WebSocket 也壓 1.5 Mbps、CLI quit 失敗印 stderr 以 1 結束不開對話框、Android 埠從 sessionUrl0 推。server WebSocket 丟包根因是
+  send_tunnel_binary 的 try_lock（12-14 改送出佇列＋專用執行緒，本機迴路 0 丟 60 fps）；剩：外網 WebSocket（Cloudflare）與動態畫面高碼率實測；relay.cpp unique_id 競態（U092#4，要 httpcommon 加鎖）；沒對 host 驗。
 - **12-13 §REVIEW-1213 L-ROOT／L-BUILD（Linux 套件）** — postinst／postrm 對使用者家目錄的動作改成降權執行（runuser／setpriv）、
   setcap 只對 /usr/bin 的套件執行檔且整條路徑 root 擁有；關 DRM＋Wayland 的組合補找 libdrm。容器內舊腳本 5 種符號連結攻擊全中、新腳本 19 項全過。
   沒驗：真機 sudo／pkexec 自我更新、RPM。剩：關 Wayland 但開 portal 的組合 portalgrab.cpp 用到 wl::display_t 編不過；舊版留下的 root 擁有 ~/.config 沒修復。

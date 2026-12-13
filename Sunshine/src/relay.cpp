@@ -17,12 +17,15 @@
 #include "nvhttp.h"
 #include "relay_auth.h"  // §RELAY-AUTH
 #include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
+#include "relay_tx_queue.h"  // §WS-LOSS-1214
 #include "rtsp.h"
 #include "stun.h"
 #include "thread_scratch.h"
 #include "udp_tunnel.h"
 
+#include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -138,6 +141,9 @@ namespace relay {
     virtual bool recvTimedOut(int n) = 0;
     virtual void close() = 0;
     virtual void setRecvTimeout(int ms) = 0;
+    // §WS-LOSS-1214：連線要拆了，叫醒卡在 send()／recv() 的其他執行緒（送出執行緒在 TCP 背壓時會卡在 send，
+    // 而且持有 g_send_mtx；不先中斷，relay 執行緒清 g_current_transport 時會跟著卡住）。之後仍要 close()。
+    virtual void abort() = 0;
   };
 
   class PlainTransport : public Transport {
@@ -170,6 +176,9 @@ namespace relay {
     void close() override {
       closesocket(_sock);
       _sock = INVALID_SOCKET;
+    }
+    void abort() override {
+      ::shutdown(_sock, 2);  // SD_BOTH／SHUT_RDWR
     }
     void setRecvTimeout(int ms) override {
 #ifdef _WIN32
@@ -224,6 +233,9 @@ namespace relay {
       closesocket(_sock);
       _sock = INVALID_SOCKET;
     }
+    void abort() override {
+      ::shutdown(_sock, 2);  // SD_BOTH／SHUT_RDWR：卡在等 socket 的 SSL_write 會醒來並回錯誤
+    }
   };
 
   // ============================================================
@@ -256,78 +268,28 @@ namespace relay {
     return hex;
   }
 
-  // Counters for tunnel-send backpressure drops. Reported periodically
-  // from the relay thread so we can see whether the 2 ms SO_SNDTIMEO
-  // is actually firing during latency spikes.
-  static std::atomic<uint64_t> g_binary_sent{0};
-  static std::atomic<uint64_t> g_binary_dropped{0};
-
   // Build one masked WebSocket frame with the given opcode and send it.
   // Returns true iff the full frame was written to the transport.
+  // §WS-LOSS-1214：組訊框改用 relay_ws::append_frame；隧道封包不再走這裡（改由送出執行緒整批送），只剩文字訊框。
   static bool ws_send_frame(Transport &tr, uint8_t opcode,
                             const uint8_t *data, size_t len) {
-    // [VIPLE-PERF] per-thread buffer reuses heap allocation across
-    // frames — ws_send_frame is called per tunnel packet at kHz rates.
+    // [VIPLE-PERF] per-thread buffer reuses heap allocation across frames.
     // §TLS-EXIT（2026-12-09）：MinGW 上帶解構子的 thread_local 在執行緒結束時會 use-after-free，
     // 改用 util::thread_scratch（見 src/thread_scratch.h）
     struct ws_send_frame_tag;
     auto &frame = util::thread_scratch<std::vector<uint8_t>, ws_send_frame_tag>();
     frame.clear();
     if (frame.capacity() < len + 14) frame.reserve(len + 14);
-    frame.push_back(0x80 | (opcode & 0x0F));  // FIN + opcode
-    if (len < 126) {
-      frame.push_back(0x80 | (uint8_t)len);
-    } else if (len <= 0xFFFF) {
-      frame.push_back(0x80 | 126);
-      frame.push_back((uint8_t)(len >> 8));
-      frame.push_back((uint8_t)(len & 0xFF));
-    } else {
-      frame.push_back(0x80 | 127);
-      for (int i = 7; i >= 0; i--) {
-        frame.push_back((uint8_t)((static_cast<uint64_t>(len) >> (i * 8)) & 0xFF));
-      }
-    }
     // VipleStream: §S.16 RFC 6455 only requires the mask be unpredictable,
-    // not cryptographically random. std::random_device is a syscall (e.g.
-    // BCryptGenRandom on Windows, /dev/urandom on Linux) and was being called
-    // 4× per frame at kHz rates from the binary tunnel, costing real CPU and
-    // adding jitter. A thread-local mt19937 seeded once from random_device
-    // satisfies the spec at a fraction of the cost.
-    uint8_t mask[4];
+    // not cryptographically random. A thread-local mt19937 seeded once from
+    // random_device satisfies the spec at a fraction of the cost.
     static thread_local std::mt19937 mask_rng(std::random_device {}());
-    uint32_t mask_word = mask_rng();
-    mask[0] = static_cast<uint8_t>(mask_word);
-    mask[1] = static_cast<uint8_t>(mask_word >> 8);
-    mask[2] = static_cast<uint8_t>(mask_word >> 16);
-    mask[3] = static_cast<uint8_t>(mask_word >> 24);
-    frame.insert(frame.end(), mask, mask + 4);
-    // [VIPLE-PERF] Bulk XOR with direct memory write — avoids per-byte
-    // push_back (size check + capacity guard) across ~1500-byte payloads.
-    {
-      auto hdr_end = frame.size();
-      frame.resize(hdr_end + len);
-      uint8_t *dst = frame.data() + hdr_end;
-      size_t i = 0;
-      for (; i + 4 <= len; i += 4) {
-        dst[i]     = data[i]     ^ mask[0];
-        dst[i + 1] = data[i + 1] ^ mask[1];
-        dst[i + 2] = data[i + 2] ^ mask[2];
-        dst[i + 3] = data[i + 3] ^ mask[3];
-      }
-      for (; i < len; i++) {
-        dst[i] = data[i] ^ mask[i & 3];
-      }
-    }
+    const uint32_t mask_word = mask_rng();
+    const uint8_t mask[4] = {static_cast<uint8_t>(mask_word), static_cast<uint8_t>(mask_word >> 8),
+                             static_cast<uint8_t>(mask_word >> 16), static_cast<uint8_t>(mask_word >> 24)};
+    relay_ws::append_frame(frame, opcode, data, len, mask);
     int sent = tr.send(frame.data(), (int)frame.size());
-    bool ok = (sent == (int)frame.size());
-    if (opcode == 0x2) {  // binary = tunnel datagram; track drops.
-      if (ok) {
-        g_binary_sent.fetch_add(1, std::memory_order_relaxed);
-      } else {
-        g_binary_dropped.fetch_add(1, std::memory_order_relaxed);
-      }
-    }
-    return ok;
+    return sent == (int)frame.size();
   }
 
   static bool ws_send(Transport &tr, const std::string &data) {
@@ -518,19 +480,152 @@ namespace relay {
     if (g_current_transport) ws_send(*g_current_transport, msg);
   }
 
-  bool send_tunnel_binary(const uint8_t *data, size_t len) {
-    // Application-level backpressure: if another thread is already
-    // holding the send mutex (i.e., a previous send is still being
-    // written to the socket because TCP is backpressuring), drop
-    // this frame instead of queueing behind it. Video and audio RTP
-    // are loss-tolerant; queueing adds head-of-line latency.
-    std::unique_lock<std::mutex> l(g_send_mtx, std::try_to_lock);
-    if (!l.owns_lock()) {
-      g_binary_dropped.fetch_add(1, std::memory_order_relaxed);
-      return false;
+  // ============================================================
+  // §WS-LOSS-1214：隧道封包的送出佇列與送出執行緒（規則與原因見 relay_tx_queue.h）。
+  //
+  // 原本 send_tunnel_binary 用 try_lock 搶 g_send_mtx，搶不到（音訊／ENet 橋接／relay 執行緒剛好在寫）就丟。
+  // 本機迴路 1500 kbps 實測 host 丟約 1%、relay 0 丟，client 卻每 10 秒丟數十到數百幀。現在入列只拿 g_txq_mtx
+  // （不碰 socket），由 tx_thread_proc 整批送出；只有 TCP 真的塞住、佇列超過上限或排太久才丟。
+  // 鎖的順序：g_txq_mtx 與 g_send_mtx 不會同時持有。
+  // ============================================================
+  namespace {
+    std::mutex g_txq_mtx;
+    std::condition_variable g_txq_cv;  // 只用不帶逾時的 wait＋notify（MinGW 的 wait_for 最短 15.6 ms）
+    relay_txq::queue_t g_txq;
+    bool g_txq_stop = false;
+    bool g_txq_link_up = false;  // g_current_transport 有沒有值（入列時不碰 g_send_mtx，所以另外記；持 g_txq_mtx 讀寫）
+
+    // 送出結果（送出執行緒寫、relay 執行緒讀來印統計）
+    std::atomic<uint64_t> g_tx_sent {0};  ///< 寫出去的隧道封包
+    std::atomic<uint64_t> g_tx_send_fail {0};  ///< send 失敗（連線已壞）的封包
+    std::atomic<uint64_t> g_tx_no_link {0};  ///< 沒有連線（還沒連上／斷線中）就送的封包
+    std::atomic<uint64_t> g_tx_batches {0};  ///< send 次數
+    std::atomic<int64_t> g_tx_max_wait_us {0};  ///< 這個統計區間裡，封包在佇列裡等最久多少 µs
+    std::atomic<uint64_t> g_tx_max_queue_bytes {0};  ///< 這個統計區間裡佇列最多積了幾個位元組
+
+    void tx_thread_proc() {
+      std::vector<relay_txq::item_t> batch;
+      std::vector<uint8_t> wire;
+      std::mt19937 mask_rng(std::random_device {}());
+      for (;;) {
+        relay_txq::clock::duration wait {};
+        {
+          std::unique_lock<std::mutex> l(g_txq_mtx);
+          g_txq_cv.wait(l, [] {
+            return g_txq_stop || !g_txq.empty();
+          });
+          if (g_txq_stop) {
+            g_txq.clear();
+            break;
+          }
+          g_txq.take(relay_txq::clock::now(), batch, &wait);
+        }
+        if (batch.empty()) {
+          continue;  // 全部排太久、取出時就丟了
+        }
+        const int64_t wait_us = std::chrono::duration_cast<std::chrono::microseconds>(wait).count();
+        int64_t prev = g_tx_max_wait_us.load(std::memory_order_relaxed);
+        while (wait_us > prev && !g_tx_max_wait_us.compare_exchange_weak(prev, wait_us, std::memory_order_relaxed)) {}
+
+        wire.clear();
+        for (const auto &it : batch) {
+          const uint32_t w = mask_rng();
+          const uint8_t mask[4] = {static_cast<uint8_t>(w), static_cast<uint8_t>(w >> 8),
+                                   static_cast<uint8_t>(w >> 16), static_cast<uint8_t>(w >> 24)};
+          relay_ws::append_frame(wire, 0x2, it.data.data(), it.data.size(), mask);
+        }
+        const auto n = static_cast<uint64_t>(batch.size());
+        {
+          std::lock_guard<std::mutex> l(g_send_mtx);
+          if (!g_current_transport) {
+            g_tx_no_link.fetch_add(n, std::memory_order_relaxed);
+          } else if (g_current_transport->send(wire.data(), (int) wire.size()) == (int) wire.size()) {
+            g_tx_sent.fetch_add(n, std::memory_order_relaxed);
+            g_tx_batches.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            // 寫到一半失敗＝連線已壞（PlainTransport／TLS 都是送完才回來）；relay 執行緒的 recv 會發現並重連
+            g_tx_send_fail.fetch_add(n, std::memory_order_relaxed);
+          }
+        }
+        std::lock_guard<std::mutex> l(g_txq_mtx);
+        g_txq.recycle(batch);
+      }
     }
-    if (!g_current_transport) return false;
-    return ws_send_frame(*g_current_transport, 0x2, data, len);
+
+    /// relay 執行緒在連上／斷線時呼叫：斷線時排著的封包作廢（不送到下一條連線）
+    void txq_set_link(bool up) {
+      std::lock_guard<std::mutex> l(g_txq_mtx);
+      g_txq_link_up = up;
+      if (!up) {
+        g_txq.clear();
+      }
+    }
+
+    /// 每 10 秒印一次：這段時間的差值（對得上 relay 的 [TUN/STATS]）
+    struct tx_stats_snapshot_t {
+      uint64_t sent = 0, send_fail = 0, no_link = 0, batches = 0, queued = 0, overflow = 0, expired = 0, cleared = 0;
+    };
+
+    void log_tx_stats(tx_stats_snapshot_t &last, std::chrono::steady_clock::duration window) {
+      tx_stats_snapshot_t cur;
+      cur.sent = g_tx_sent.load(std::memory_order_relaxed);
+      cur.send_fail = g_tx_send_fail.load(std::memory_order_relaxed);
+      cur.no_link = g_tx_no_link.load(std::memory_order_relaxed);
+      cur.batches = g_tx_batches.load(std::memory_order_relaxed);
+      {
+        std::lock_guard<std::mutex> l(g_txq_mtx);
+        const auto &c = g_txq.counters();
+        cur.queued = c.queued;
+        cur.overflow = c.overflow;
+        cur.expired = c.expired;
+        cur.cleared = c.cleared;
+      }
+      const uint64_t d_sent = cur.sent - last.sent;
+      const uint64_t d_drop = (cur.send_fail - last.send_fail) + (cur.no_link - last.no_link) +
+                              (cur.overflow - last.overflow) + (cur.expired - last.expired) + (cur.cleared - last.cleared);
+      const uint64_t d_batches = cur.batches - last.batches;
+      const int64_t max_wait_us = g_tx_max_wait_us.exchange(0, std::memory_order_relaxed);
+      const uint64_t max_q = g_tx_max_queue_bytes.exchange(0, std::memory_order_relaxed);
+      if (d_sent > 0 || d_drop > 0) {
+        BOOST_LOG(info) << "[TUNNEL/STATS] tx_binary "
+                        << std::chrono::duration_cast<std::chrono::seconds>(window).count() << "s: sent=" << d_sent
+                        << " dropped=" << d_drop
+                        << " (" << (d_drop * 100 / (d_sent + d_drop)) << "%)"
+                        << " [overflow=" << (cur.overflow - last.overflow) << " expired=" << (cur.expired - last.expired)
+                        << " send_fail=" << (cur.send_fail - last.send_fail) << " no_link=" << (cur.no_link - last.no_link)
+                        << " cleared=" << (cur.cleared - last.cleared) << "]"
+                        << " sends=" << d_batches
+                        << " max_wait_ms=" << (max_wait_us / 1000.0)
+                        << " max_queue_kb=" << (max_q / 1024)
+                        << " | cum sent=" << cur.sent;
+      }
+      last = cur;
+    }
+  }  // namespace
+
+  bool send_tunnel_binary(const uint8_t *data, size_t len) {
+    // §WS-LOSS-1214：入列就回來（不碰 socket、不等別條執行緒送完）。佇列滿了或還沒連上才回 false。
+    bool notify = false;
+    {
+      std::lock_guard<std::mutex> l(g_txq_mtx);
+      if (!g_txq_link_up) {
+        g_tx_no_link.fetch_add(1, std::memory_order_relaxed);
+        return false;
+      }
+      notify = g_txq.empty();
+      if (!g_txq.push(data, len, relay_txq::clock::now())) {
+        return false;
+      }
+      const uint64_t qb = g_txq.bytes();
+      if (qb > g_tx_max_queue_bytes.load(std::memory_order_relaxed)) {
+        g_tx_max_queue_bytes.store(qb, std::memory_order_relaxed);
+      }
+    }
+    // 佇列原本是空的才需要叫醒（不空＝送出執行緒正在送，送完會再看佇列）
+    if (notify) {
+      g_txq_cv.notify_one();
+    }
+    return true;
   }
 
   void set_tunnel_binary_handler(std::function<void(const uint8_t *, size_t)> cb) {
@@ -869,6 +964,7 @@ namespace relay {
         std::lock_guard<std::mutex> l(g_send_mtx);
         g_current_transport = transport.get();
       }
+      txq_set_link(true);  // §WS-LOSS-1214
 
       // §REVIEW-1213 M2：http_proxy_request 的處理抽成 lambda，主迴圈與 tcp_tunnel 的巢狀迴圈都呼叫它。
       // 原本巢狀迴圈（RTSP 握手後最長 30 秒）收到 http_proxy_request 只記一行 RELAY-DISPATCH-WARN 就丟掉，
@@ -1057,6 +1153,9 @@ namespace relay {
 
       // Main loop: publish STUN endpoint + handle incoming proxy requests
       auto lastEndpointPublish = std::chrono::steady_clock::now();
+      auto lastTxStats = lastEndpointPublish;  // §WS-LOSS-1214
+      tx_stats_snapshot_t txStats;
+      log_tx_stats(txStats, {});  // 只取基準值（上一條連線留下的累計不算進第一個區間）
       // §REVIEW-1103：最後一次收到 relay 任何 frame 的時間。每 ENDPOINT_PUBLISH_SEC 會送 ping、
       // relay 會回 pong，超過三個週期都沒有任何 frame＝連線已死（半開的 TCP 不會回錯誤）→ 重連。
       // rxSeen 讓「處理訊息本身花很久」（例如 tcp_tunnel 的巢狀迴圈）不被誤判成沒收到。
@@ -1094,16 +1193,11 @@ namespace relay {
             ws_send(*transport, "{\"type\":\"ping\"}");
           }
           lastEndpointPublish = now;
-          uint64_t sent = g_binary_sent.load(std::memory_order_relaxed);
-          uint64_t dropped = g_binary_dropped.load(std::memory_order_relaxed);
-          if (sent > 0 || dropped > 0) {
-            BOOST_LOG(info) << "[TUNNEL/STATS] tx_binary sent=" << sent
-                            << " dropped=" << dropped
-                            << (sent + dropped > 0 ?
-                                (" (" + std::to_string(dropped * 100 /
-                                                        (sent + dropped)) + "%)")
-                              : std::string{});
-          }
+        }
+        // §WS-LOSS-1214：送出統計改成每 10 秒印這段時間的差值（原本 25 秒印累計），跟 relay 的 [TUN/STATS] 對得起來
+        if (now - lastTxStats >= std::chrono::seconds(10)) {
+          log_tx_stats(txStats, now - lastTxStats);
+          lastTxStats = now;
         }
 
         // Read incoming messages (short timeout — non-blocking poll)
@@ -1441,6 +1535,10 @@ namespace relay {
       // Remove transport pointer so other threads stop routing sends
       // through a dying carrier, then fail any in-flight allocate_flow
       // callbacks so the streaming path doesn't hang on us.
+      // §WS-LOSS-1214：先停止入列、清掉排著的，再中斷 socket——送出執行緒若因 TCP 塞住卡在 send（持 g_send_mtx），
+      // 不中斷的話下面這把鎖會一直等下去。
+      txq_set_link(false);
+      transport->abort();
       {
         std::lock_guard<std::mutex> l(g_send_mtx);
         g_current_transport = nullptr;
@@ -1465,10 +1563,26 @@ namespace relay {
 
   class deinit_t : public platf::deinit_t {
   public:
-    deinit_t() { _thread = std::thread(relay_thread_proc); }
-    ~deinit_t() override { if (_thread.joinable()) _thread.join(); }
+    deinit_t() {
+      {
+        std::lock_guard<std::mutex> l(g_txq_mtx);
+        g_txq_stop = false;
+      }
+      _tx_thread = std::thread(tx_thread_proc);  // §WS-LOSS-1214
+      _thread = std::thread(relay_thread_proc);
+    }
+    ~deinit_t() override {
+      if (_thread.joinable()) _thread.join();
+      {
+        std::lock_guard<std::mutex> l(g_txq_mtx);
+        g_txq_stop = true;
+      }
+      g_txq_cv.notify_one();
+      if (_tx_thread.joinable()) _tx_thread.join();
+    }
   private:
     std::thread _thread;
+    std::thread _tx_thread;
   };
 
   std::unique_ptr<platf::deinit_t> start() {

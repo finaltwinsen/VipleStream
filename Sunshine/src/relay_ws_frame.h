@@ -53,6 +53,33 @@ namespace relay_ws {
    * @param max_payload 酬載上限，超過就當成連線已斷
    * @param mid_frame   讀到第一個位元組之後，等剩下部分的最長時間
    */
+  /**
+   * @brief §WS-LOSS-1214：把一個遮罩過的 WebSocket 訊框（client→server 必須遮罩，RFC 6455 §5.3）接在 out 後面。
+   *        送出執行緒把一批隧道封包的訊框接成一個緩衝區、一次 send；原本 ws_send_frame 每個封包自己組、自己送。
+   */
+  inline void append_frame(std::vector<std::uint8_t> &out, std::uint8_t opcode, const std::uint8_t *data, std::size_t len, const std::uint8_t mask[4]) {
+    out.push_back(static_cast<std::uint8_t>(0x80 | (opcode & 0x0F)));  // FIN + opcode
+    if (len < 126) {
+      out.push_back(static_cast<std::uint8_t>(0x80 | len));
+    } else if (len <= 0xFFFF) {
+      out.push_back(0x80 | 126);
+      out.push_back(static_cast<std::uint8_t>(len >> 8));
+      out.push_back(static_cast<std::uint8_t>(len & 0xFF));
+    } else {
+      out.push_back(0x80 | 127);
+      for (int i = 7; i >= 0; i--) {
+        out.push_back(static_cast<std::uint8_t>((static_cast<std::uint64_t>(len) >> (i * 8)) & 0xFF));
+      }
+    }
+    out.insert(out.end(), mask, mask + 4);
+    const std::size_t hdr_end = out.size();
+    out.resize(hdr_end + len);
+    std::uint8_t *dst = out.data() + hdr_end;
+    for (std::size_t i = 0; i < len; i++) {
+      dst[i] = data[i] ^ mask[i & 3];
+    }
+  }
+
   template <class Recv, class TimedOut, class Now>
   frame_t read_frame(Recv recv, TimedOut timed_out, Now now, std::uint64_t max_payload, std::chrono::steady_clock::duration mid_frame) {
     frame_t f;

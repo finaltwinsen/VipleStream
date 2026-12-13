@@ -99,7 +99,8 @@ class UdpFlow:
                  "bin_sent", "bin_dropped",
                  "created_at", "last_active",
                  "bytes_a_to_b", "bytes_b_to_a",
-                 "pkts_a_to_b", "pkts_b_to_a")
+                 "pkts_a_to_b", "pkts_b_to_a",
+                 "rx_a", "rx_b", "fwd_err")
 
     def __init__(self, flow_id: int, peer_a_uuid: str, peer_b_uuid: str, token: bytes):
         self.flow_id = flow_id
@@ -120,6 +121,10 @@ class UdpFlow:
         self.pkts_b_to_a = 0
         self.bin_sent = 0      # WS binary frames successfully written
         self.bin_dropped = 0   # WS binary frames dropped due to backlog
+        # §WS-LOSS-1214：每一段的封包數，用來分辨丟包發生在哪一段（送進 relay 的、轉出去的、轉送失敗的）
+        self.rx_a = 0          # 從 a 收到、HMAC 正確的封包
+        self.rx_b = 0
+        self.fwd_err = 0       # UDP 轉送丟出例外
 
     @property
     def mode_a(self) -> str:
@@ -1031,6 +1036,10 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
             return  # both sides pinned by real traffic and sender unknown
 
     flow.last_active = time.time()
+    if side == "a":
+        flow.rx_a += 1
+    else:
+        flow.rx_b += 1
 
     # 2. Forward to the other side.
     other = flow.endpoint_b if side == "a" else flow.endpoint_a
@@ -1059,6 +1068,7 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
                 UDP_TRANSPORT_REF.sendto(data, val)
                 _account(flow, side, size)
             except Exception as e:
+                flow.fwd_err += 1
                 logger.debug(f"[TUN] UDP forward error flow={flow.flow_id}: {e}")
     elif kind == "ws":
         # val is the peer's WS writer. We defer the actual write to the next
@@ -1130,25 +1140,26 @@ async def _udp_flow_reaper(idle_timeout: float = 300.0, interval: float = 30.0):
 async def _flow_stats_reporter(interval: float = 10.0):
     """Periodically report per-flow WS forward stats so we can see
     whether backpressure drops are actually firing during a stream."""
-    last_sent = {}
-    last_dropped = {}
+    # §WS-LOSS-1214：另外記兩個方向各自收到幾個、轉出去幾個（a＝先配到的一端，通常是 client），
+    # 跟 host 的 [TUNNEL/STATS]、client 的統計對得起來，才分得出丟包是在 relay 之前、relay 裡面還是之後。
+    last = {}
     while True:
         await asyncio.sleep(interval)
         for fid, f in list(registry.flows.items()):
-            sent = f.bin_sent
-            dropped = f.bin_dropped
-            d_sent = sent - last_sent.get(fid, 0)
-            d_drop = dropped - last_dropped.get(fid, 0)
-            last_sent[fid] = sent
-            last_dropped[fid] = dropped
-            if d_sent == 0 and d_drop == 0:
+            cur = (f.bin_sent, f.bin_dropped, f.rx_a, f.rx_b, f.pkts_a_to_b, f.pkts_b_to_a, f.fwd_err)
+            prev = last.get(fid, (0,) * len(cur))
+            last[fid] = cur
+            d = [c - p for c, p in zip(cur, prev)]
+            if not any(d):
                 continue
+            d_sent, d_drop = d[0], d[1]
             total = d_sent + d_drop
             pct = (d_drop * 100 // total) if total > 0 else 0
             logger.info(
-                f"[TUN/STATS] flow={fid} fwd sent={d_sent} "
+                f"[TUN/STATS] flow={fid} {f.mode_label} fwd sent={d_sent} "
                 f"dropped={d_drop} ({pct}%) "
-                f"cum sent={sent} drop={dropped}"
+                f"cum sent={cur[0]} drop={cur[1]} | "
+                f"a->b rx={d[2]} out={d[4]} b->a rx={d[3]} out={d[5]} udp_err={d[6]}"
             )
 
 
