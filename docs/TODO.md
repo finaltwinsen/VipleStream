@@ -124,6 +124,13 @@
 
 ### 12-13 待辦批次（程式已在，差實機）
 
+- [ ] **§VR-POSE-FB／§VR-STAMP-EARLY 雙卡開場物件閃到別處**（12-14 使用者回報：Tiny Flock 讀取畫面的羊偶爾閃到別的位置，
+  CachyOS 較常見）。已證實的機制：server 對不到某一幀的算圖姿態時送 POSE_FALLBACK（原點姿態），client 照樣拿原點投影，
+  那一張被擺到差了整個頭位置與朝向的地方。修法：client 在 100 ms 內有過有效姿態就沿用它（`[VIPLE-VR-POSE-FB]`）；
+  runtime 在雙卡模式 release 時先蓋姿態戳記；Linux server 對不到姿態時最多等 3 ms 並分類計數。
+  驗收：使用者實玩雙卡 Tiny Flock（CachyOS 與 host）開場不再閃；頭盔 log 的 `[VIPLE-VR-POSE-FB] (final)` 與 server pairing 行的分類計數。
+  目前 100 ms 版的頭盔 client 還沒實際跑過一場；無人場次沒重現「擷取比遊戲結束這一幀早」的推測，mono／hold 狀態切換也還沒排除。
+
 - [ ] **§DUAL-WD／§DUAL-TAINT／§DUAL-CONSIST-JUMP 雙卡開場卡死與一幀錯位**（12-14 使用者回報：Tiny Flock 雙卡偶爾卡在第一幀；
   雙卡幾乎每場開場都有一幀兩眼嚴重錯位，CachyOS 比 host 嚴重）。已做：layer 看門狗（進入點或等鎖超過 2 秒記 `[VIPLE-WD]`，
   含鎖的持有者、第二張卡錄製佇列狀態，Windows 另抓堆疊）；B 讀到沒同步內容的那一幀兩眼都不送（`[VIPLE-DUAL-TAINT]`，

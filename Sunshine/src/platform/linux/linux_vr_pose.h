@@ -18,6 +18,8 @@ namespace platf::linux_vr {
 
   // runtime 在 xrEndFrame 用這一幀的 tick 蓋章。對到才回 true。
   bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id);
+  /// §VR-STAMP-EARLY：runtime 最新寫的那一筆戳記的 tick（還沒有戳記、或讀到一半在寫回 0）。診斷與「還沒寫」的判斷用。
+  uint64_t latest_stamp_tick();
 
   // ── 整筆追蹤與協商結果（給 in-tree OpenXR runtime 的手把與視角）──────────────────────────
   // 檔案放在「擷取 socket 所在的目錄」（每個 server 實例各自一份，版面見 tools/linux_vr/runtime/viple_xr_track.h）：

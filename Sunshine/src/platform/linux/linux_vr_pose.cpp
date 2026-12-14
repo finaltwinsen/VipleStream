@@ -614,6 +614,28 @@ namespace platf::linux_vr {
     return read_stamp_from(g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed), tick, pos, rot, sample_id);
   }
 
+  uint64_t latest_stamp_tick() {
+    Stamp *st = static_cast<Stamp *>(ipc_region(viple_vr_ipc::kRegionStamp));
+    if (st == nullptr) {
+      st = g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed);
+    }
+    if (st == nullptr) {
+      return 0;
+    }
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      const uint32_t s1 = std::atomic_ref<uint32_t>(st->seq).load(std::memory_order_acquire);
+      if (s1 & 1u) {
+        continue;
+      }
+      const uint64_t t = st->tick;
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (std::atomic_ref<uint32_t>(st->seq).load(std::memory_order_acquire) == s1) {
+        return t;
+      }
+    }
+    return 0;
+  }
+
   namespace {
     bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
     if (stamp == nullptr) {

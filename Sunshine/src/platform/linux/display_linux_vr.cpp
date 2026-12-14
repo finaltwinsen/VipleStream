@@ -2190,7 +2190,9 @@ namespace platf::linux_vr {
                             << " timeout=" << st.dropped_timeout
                             << " reset=" << st.dropped_reset
                             << " overflow=" << st.dropped_overflow
-                            << " other_conn=" << dual_stray_;
+                            << " other_conn=" << dual_stray_
+                            << " | render pose ok=" << stamp_ok_ << " after_wait=" << stamp_wait_ok_
+                            << " missing: not_yet=" << stamp_miss_ahead_ << " gone=" << stamp_miss_behind_ << " none=" << stamp_miss_none_;
           }
         }
       }
@@ -2435,6 +2437,39 @@ namespace platf::linux_vr {
                         << " left=conn " << src[0] << " right=conn " << src[1];
       }
 
+      // §VR-STAMP-EARLY（2026-12-15）：讀這一對的算圖姿態。對不到時，runtime 若還沒寫到這一幀（最新戳記比它舊），最多等
+      // kStampWait 再讀：layer 擷取的兩眼常比遊戲呼叫 xrEndFrame 早到（讀取畫面、xrizer 在下一次 WaitGetPoses 才結束這一幀），
+      // 以前直接送 POSE_FALLBACK，頭盔把那一張擺到原點（開場讀取畫面的羊一閃到別處）。runtime 現在 release 時就先蓋章，
+      // 這裡的等待只是保險。用 yield 輪詢：MinGW 的 sleep_for 至少 15.6 ms。對不到的原因分三類計數（10 秒一行的 pairing log）。
+      static constexpr auto kStampWait = std::chrono::microseconds(3000);
+      bool read_pair_stamp(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
+        if (read_stamped_pose(tick, pos, rot, sample_id)) {
+          ++stamp_ok_;
+          return true;
+        }
+        uint64_t latest = latest_stamp_tick();
+        // latest == tick：runtime 正在寫這一筆（seqlock 奇數）時讀到一半，也再讀一次
+        if (latest != 0 && latest <= tick && tick - latest <= 4) {
+          const auto until = std::chrono::steady_clock::now() + kStampWait;
+          while (std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+            if (read_stamped_pose(tick, pos, rot, sample_id)) {
+              ++stamp_wait_ok_;
+              return true;
+            }
+          }
+          latest = latest_stamp_tick();
+        }
+        uint64_t &counter = latest == 0 ? stamp_miss_none_ : (latest <= tick ? stamp_miss_ahead_ : stamp_miss_behind_);
+        ++counter;
+        if (stamp_miss_logs_ < 40) {
+          ++stamp_miss_logs_;
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] no render pose for tick " << tick << " (latest stamp tick " << latest
+                          << (latest == 0 ? ": none yet" : latest < tick ? ": not written yet" : latest == tick ? ": being written" : ": already overwritten") << ")";
+        }
+        return false;
+      }
+
       // 把配好的一對（或兩隻眼共用的一張）交給編碼端。pull 不到影像時把 slot 還回去。
       bool dual_push(const EyeFrame &first, const EyeFrame *second, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
         const int conn0 = dual_src_[0];
@@ -2485,7 +2520,7 @@ namespace platf::linux_vr {
         float pos[3] {};
         float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t sample_id = 0;
-        if (read_stamped_pose(first.tick, pos, rot, sample_id)) {
+        if (read_pair_stamp(first.tick, pos, rot, sample_id)) {
           meta.valid = true;
           meta.echoSampleId = sample_id;
           std::memcpy(meta.pos, pos, sizeof(pos));
@@ -2633,6 +2668,9 @@ namespace platf::linux_vr {
       std::chrono::steady_clock::time_point pair_log_at_ {};
       uint64_t pair_logged_pairs_ = 0;
       uint64_t pair_logged_dropped_ = 0;
+      // §VR-STAMP-EARLY：這一對的算圖姿態讀取結果（只在擷取事件執行緒用）
+      uint64_t stamp_ok_ = 0, stamp_wait_ok_ = 0, stamp_miss_ahead_ = 0, stamp_miss_behind_ = 0, stamp_miss_none_ = 0;
+      uint32_t stamp_miss_logs_ = 0;
       bool logged_size_ = false;
       // §VR-DUAL-TILES
       int tile_w_ = 0;

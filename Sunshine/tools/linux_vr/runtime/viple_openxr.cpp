@@ -579,6 +579,10 @@ namespace {
     XrTime located_time = 0;
     XrPosef located_head = kIdentity;
     uint32_t located_sample = 0;
+    // §VR-STAMP-EARLY（2026-12-15）：xrWaitFrame 給的 predictedDisplayTime，以及這一幀是否已在 release 時先蓋過章
+    XrTime waited_display_time = 0;
+    uint64_t early_stamp_seq = 0;
+    uint64_t early_stamps = 0;
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
     // 停頓診斷：一幀裡各個呼叫的時刻（單調時鐘）。兩次 xrEndFrame 相隔超過 1.6 個週期就印一行，看得出時間花在哪一段。
@@ -1946,6 +1950,18 @@ namespace {
     sc->acquired.pop_front();
     sc->releases++;
     s->ft_rel_last = mono_ns();
+    // §VR-STAMP-EARLY（2026-12-15）：一卡一眼由 layer 擷取時，layer 在這一幀複製進 swapchain 的指令送出後就把兩眼交給 server，
+    // 遊戲可能很久之後才呼叫 xrEndFrame（xrizer 在下一次 WaitGetPoses 才結束這一幀；讀取畫面時主執行緒常卡幾十 ms）。
+    // 以前戳記只在 xrEndFrame 寫，server 先收到影像就對不到這一幀的算圖姿態，只能送 POSE_FALLBACK（原點），頭盔上那一張
+    // 被擺到原點：開場讀取畫面的羊一閃到別的位置（12-14 使用者回報的錯位）。
+    // 這裡在第一次 release（這一幀已經 BeginFrame、也已經 LocateViews 過同一個顯示時刻）先蓋章；xrEndFrame 看到已經蓋過就不重蓋，
+    // server 先後讀到的都是同一顆。
+    if (s->inst->cfg.layer_capture && s->frame_begun && s->frame_seq != 0 && s->early_stamp_seq != s->frame_seq && s->located &&
+        s->located_time == s->waited_display_time) {
+      publish_stamp(s->frame_seq, s->located_head, s->located_sample);
+      s->early_stamp_seq = s->frame_seq;
+      s->early_stamps++;
+    }
     // 一卡一眼：左眼 release 之後，下一批繪圖是右眼。不看 present 次數。
     if (sc->eye_role == 0) eye_set(1);
     else if (sc->eye_role == 1) eye_set(-1);
@@ -1972,6 +1988,7 @@ namespace {
     sleep_until_ns(target);
     s->ft_wait_out = mono_ns();
     fs->predictedDisplayTime = target + period;
+    s->waited_display_time = fs->predictedDisplayTime;  // §VR-STAMP-EARLY
     fs->predictedDisplayPeriod = period;
     fs->shouldRender = XR_TRUE;
     return XR_SUCCESS;
@@ -2079,7 +2096,9 @@ namespace {
     // 蓋章用這一幀 LocateViews 給遊戲的姿態；遊戲沒呼叫（或 displayTime 對不上）才退回當下的 head_world。
     // layer_capture：這一幀由雙卡 layer 擷取，它送出的幀帶 eye_state 的 frame_tick，蓋章用同一個值；平面層（quad）不會被合成
     const uint64_t stamp_tick = inst->cfg.layer_capture ? s->frame_seq : s->capture.next_tick();
-    if (s->located && s->located_time == fe->displayTime) {
+    if (inst->cfg.layer_capture && s->early_stamp_seq == stamp_tick) {
+      // §VR-STAMP-EARLY：release 時已經蓋過這一幀（server 可能已經讀走），不再改
+    } else if (s->located && s->located_time == fe->displayTime) {
       publish_stamp(stamp_tick, s->located_head, s->located_sample);
     } else {
       const XrPosef stamped = head_world(s, fe->displayTime);
@@ -2147,8 +2166,9 @@ namespace {
       s->last_stat_ns = now;
     } else if (now - s->last_stat_ns >= 5000000000ll) {
       const double fps = (double) (s->frames_ended - s->last_stat_frames) * 1e9 / (double) (now - s->last_stat_ns);
-      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms", (unsigned long long) s->frames_ended, fps, fe->layerCount, s->capture.stats().c_str(),
-        (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6);
+      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu", (unsigned long long) s->frames_ended, fps, fe->layerCount,
+        s->capture.stats().c_str(), (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6,
+        (unsigned long long) s->early_stamps);
       s->hitches_stat = s->hitches;
       s->last_stat_ns = now;
       s->last_stat_frames = s->frames_ended;

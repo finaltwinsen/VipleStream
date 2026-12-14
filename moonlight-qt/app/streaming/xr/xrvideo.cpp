@@ -8,6 +8,7 @@
 #include "streaming/vr/vrframemeta.h"
 #include "streaming/vr/vrdualpair.h"  // §VR-DUAL-EYE：右眼掛在左眼那張 AVFrame 上（rightOf）
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-TILES：eyesFormTiles／tileDraw
+#include "streaming/vr/vrposefallback.h"  // §VR-POSE-FB：沒有算圖姿態的那一張沿用上一個有效姿態
 #include "streaming/video/pyrowave_decoder_bridge.h"  // §PYROWAVE-XR-ZC：PyroWaveVkInterop
 #include "streaming/video/bitstreamdump.h"  // §VR-REC：開了 --dump-bitstream 時記下每一格顯示哪一張
 #include "settings/streamingpreferences.h"  // §SHARPEN-COST：--vr-sharpen（dev）
@@ -71,6 +72,14 @@ void avUnlockQueueCb(AVHWDeviceContext* dev, uint32_t, uint32_t)
 {
     static_cast<XrContext*>(dev->user_opaque)->queueMutex().unlock();
 }
+
+// §VR-POSE-FB：只在 render thread（renderNewFrame）用；同時只有一個 XrVideo，換實例就重來
+struct PoseFbState {
+    const void* owner = nullptr;
+    VrPoseFallback::Holder h;
+    uint32_t lastRun = 0;
+};
+PoseFbState s_PoseFb;
 
 uint64_t nowUs()
 {
@@ -1368,6 +1377,13 @@ void XrVideo::applySynthMode()
 XrVideo::~XrVideo()
 {
     destroy();
+    if (s_PoseFb.owner == this) {  // §VR-POSE-FB：整場統計（render thread 已經停了）
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-POSE-FB] (final) frames without a render pose: reused the last pose %llu (in %u runs), kept at origin %llu",
+                    static_cast<unsigned long long>(s_PoseFb.h.substituted), s_PoseFb.h.runs,
+                    static_cast<unsigned long long>(s_PoseFb.h.keptOrigin));
+        s_PoseFb = PoseFbState {};
+    }
 }
 
 pl_gpu XrVideo::gpu() const
@@ -2470,6 +2486,28 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     VIPLE_VR_FRAME_META meta = {};
     if (frame->pts != AV_NOPTS_VALUE && VrRenderMetaRing::lookup(frame->pts, &meta)) {
         hasMeta = meta.present != 0;
+    }
+    // §VR-POSE-FB（2026-12-15）：server 對不到算圖姿態的那一張（POSE_FALLBACK，姿態是原點）不要放到原點去投影——
+    // 那一張會被擺到和前後幀差整個頭的位置與朝向，頭盔上就是「物件一閃到別的地方又回來」。有過有效姿態就沿用它
+    // （見 vrposefallback.h）。之後 projection、補幀、POSEERR 用的都是發布出去的這份 meta
+    if (hasMeta) {
+        if (s_PoseFb.owner != this) {
+            s_PoseFb = PoseFbState {};
+            s_PoseFb.owner = this;
+        }
+        VrPoseFallback::Holder& pf = s_PoseFb.h;
+        const VrPoseFallback::Result r = VrPoseFallback::apply(pf, meta.vrFlags, meta.renderRot, meta.renderPos, t0);
+        if (r == VrPoseFallback::Result::Substituted && pf.run == 1 && (pf.runs <= 40 || pf.runs % 50 == 0)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-POSE-FB] frame %lld has no render pose (host fallback) after a valid one %.1f ms earlier - "
+                        "reusing that pose instead of the origin (run #%u, %llu frames so far, %llu kept at origin)",
+                        static_cast<long long>(frame->best_effort_timestamp), static_cast<double>(t0 - pf.atUs) / 1000.0, pf.runs,
+                        static_cast<unsigned long long>(pf.substituted), static_cast<unsigned long long>(pf.keptOrigin));
+        }
+        else if (r == VrPoseFallback::Result::Valid && s_PoseFb.lastRun > 0 && (pf.runs <= 40 || pf.runs % 50 == 0)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-POSE-FB] render pose back after %u frame(s) without one", s_PoseFb.lastRun);
+        }
+        s_PoseFb.lastRun = pf.run;
     }
     // §VR-RATE-CAUSE-HOST：host 累計少出了幾個顯示格（xrrateauto.h 的 HostCadence）。每一張到這裡的影像都要餵
     // （下面因為沒有 meta 被丟掉的也算，所以放在那個 return 之前）；在 mailbox 被蓋掉的那幾張到不了這裡，
