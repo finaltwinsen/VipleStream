@@ -123,6 +123,14 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §VR-ABR-UNDERUSE-1214 VR 碼率被壓在 30～40 Mbps 回不去** — 家用 Wi-Fi 每 20～60 秒停頓一次就砍碼率，塞車點記在壓低處、每秒只回升 0.5%；
+  區網另記快爬用確認值，低於它且確認值 ≥ 塞車點 1.25 倍時每秒回升 8%，快爬後 5 秒內被砍就下修確認值。
+  驗：真頭盔單卡與雙卡；host 10s 行 `provenRamp=` 有成立、延遲刀後回到刀前碼率的秒數；定格與救不回的幀不可比 rb4 差。loss-rate 60 秒上限沒動（未結）。
+- **12-14 §RATE-CAUSE-HOST-DRIFT 等 VR 半速升不回全速＋半速時 runtime lead 不學** — 遊戲 143 fps 的慢被記成網路重複、升速要求 30 秒零斷流；
+  改成累計滑動記 host、升速每 15 秒容許 1 次斷流、MTP10 行印 upBlock。server 端 lead 樣本不足的秒加權累積、全速／半速分開存。
+  驗：CachyOS 雙卡半速後 60 秒出現 `request div=1`；單卡 `[VIPLE-VR-PREDICT] runtime 10s` 的 `pooled` > 0、頭盔 POSEERR lag p50 從約 17 降到 2～3 ms；Windows 雙卡 lead 沒回歸。
+- **12-14 Linux 補齊** — nvenc_cuda 的 AV1 也用兩幀 VBV（Windows runtime 路徑才會出 AV1）；頭盔腳本寫穩定的熱點頻道（§VR-HOTSPOT-CH-STABLE-1214）；
+  client VrMultiLink log 改正。驗：Windows 雙卡 AV1 的 IDR 大小；頭盔版本建好後熱點頻道在兩種 host 上的行為。
 - **12-14 §VR-RADIO-BUDGET-1214 同一顆無線電兩條都送的合計預算（＋STICKY、EVIDENCE）** — 兩條全複製時每條 117～140 Mbps 塞爆頭盔無線電；
   改成合計預算（起始 160 Mbps、算空中總量含 FEC），壞秒才降、降後要湊到 8 個兩條都送的秒驗證有改善才保留，否則回復＋遲滯；
   hub 暫停轉接器時狀態延續不歸零；盲目恢復的 strikes 改 10 秒內失敗才加、撐過 60 秒才歸零。熱點關閉對照顯示家用那條丟包主因不是分時。
