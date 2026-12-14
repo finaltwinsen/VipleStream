@@ -17,6 +17,9 @@
  *      開場還沒確認的連線也只是還不算數；確認過之後不活著才算斷線。
  *   2. 算數的連線 ≥ 2 條 → 不另外設上限。
  *      例外（硬體提示，保留 11-08 的行為）：頭盔轉接器熱點那條只要在送影像、沒有被標成變差，就直接當成「兩條」。
+ *      §VR-ML-ADAPTER-1214：例外不再要求轉接器那條此刻在送影像——活著、沒被標成變差、沒被停送就成立。12-14 07:10 的場次
+ *      轉接器那條因為「同一顆無線電只走一條」整場沒送影像，例外不成立、counted=1，整場卡在 75 Mbps，家用 Wi-Fi 每幾秒
+ *      丟包又放寬不了（12-13 早上數活著的條數時是 107～159 Mbps）。被量到變差（含停送前一定先被標成變差）照樣取消例外。
  *   3. 否則走單連線規則：上限從 k_levels[0]＝75 Mbps 開始；「有負載而且乾淨」累積滿 need 秒才放寬一級
  *      （75 → 100 → 135 → 不另設上限），每一級都要在新上限下重新撐滿；一出現下面任何一項就立刻壓回 75：
  *        - client 回報的缺包比例 ≥ k_loss_pct（跟控制器「當成沒丟包」的界線相同）
@@ -29,6 +32,11 @@
  *      「有負載」＝實際送出量 ≥ 目前上限 × k_loaded_ratio：遊戲載入時只送 1～2 Mbps，那段的乾淨不代表撐得住 75 以上。
  *      從「兩條」掉回單連線規則時一律從 75 開始。只剩一條在送（另一條停送）時照樣是單連線規則。
  *   4. 品質差的連線停送（§VR-LINKCAP-HOLD；10-07 配戴實測過「停掉差的那條反而整段卡」，所以要保守、要有保護）：
+ *      §VR-ML-ADAPTER-1214：兩條走同一顆無線電（link_in_t::shared_radio）時，差的那條會搶走好的那條的空中時間
+ *      （10-06 實測：家用 99.8 → 91.5%），「另一條確定是好的（≥ 95%）」在這時永遠不成立、差的那條永遠停不了。
+ *      所以同一顆無線電上，另一條只要送達率已知 ≥ k_radio_other_min_pct、比這條高出 k_radio_margin_pct、往返沒多出門檻，
+ *      就當成「撐得住」；停送後 k_radio_hold_grace 內，場次不乾淨或另一條暫時 < 90%（但 ≥ 80%）不算緊急
+ *      （它要一兩秒才回到停送前的水準）。另一條沒在送、送達率 < 80% 或斷線照樣立刻恢復。
  *      - 只在呼叫端說可以時（vr_multilink = auto、不是同一顆無線電只走一條）才停；停送＝退回 auto 原本的探測狀態
  *        （每秒一批探測、PING／追蹤／音訊照送），由 hub 擋住它自己的放行。
  *      - 停送條件：這條在送影像，量到「很差」（送達率已知且 < k_poor_deliv_pct，或往返時間多出 k_poor_rtt_excess_ms 以上），
@@ -96,6 +104,10 @@ namespace vr::linkcap {
   constexpr auto k_quick_rehold = std::chrono::seconds(60);  ///< 恢復後這麼久內又被停送＝放行失敗
   constexpr int k_probe_good_pct = 85;  ///< 停送中探測封包的送達率要到這裡（同 hub 探測閘門的 kDelivPct）
   constexpr uint64_t k_probe_min_pkts = 1000;  ///< 探測送達率至少累積這麼多封包才結算（一批探測約 100 包，邊界誤差 ≤ 約 10%）
+  // §VR-ML-ADAPTER-1214：同一顆無線電上的停送（見檔頭第 4 點）
+  constexpr int k_radio_other_min_pct = 85;  ///< 同一顆無線電上，另一條送達率至少這麼多才算撐得住（同探測閘門的 85%）
+  constexpr int k_radio_margin_pct = 10;  ///< …而且要比這條高出這麼多（10-06：91.5% 對很差的那條）
+  constexpr auto k_radio_hold_grace = std::chrono::seconds(5);  ///< 停送後這段時間內，場次不乾淨／另一條暫時 80～90% 不算緊急
 
   /// 一條連線此刻的狀態（hub 的唯讀快照轉來）
   struct link_in_t {
@@ -109,6 +121,7 @@ namespace vr::linkcap {
     bool held = false;  ///< hub 目前把這條停送中（§VR-LINKCAP-HOLD）
     uint64_t tx_pkts = 0;  ///< server 在這條連線累計送出的影像封包（停送中算探測送達率用）
     uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）
+    bool shared_radio = false;  ///< §VR-ML-ADAPTER-1214：client 說這條和別條走同一顆 Wi-Fi 無線電（兩條會互搶空中時間）
   };
 
   /// 這一輪場次層級的訊號
@@ -255,7 +268,8 @@ namespace vr::linkcap {
         if (counts) {
           ++counted;
         }
-        if (s.dedicated && counts) {
+        // §VR-ML-ADAPTER-1214：轉接器那條活著、沒被量到變差、沒被停送就成立，不要求它此刻在送影像（見檔頭第 2 點）
+        if (s.dedicated && l.alive && !s.degraded && !s.held) {
           dedicated_ok = true;
         }
         if (l.alive && l.sending && !s.held && is_good(l, rtt_excess(l))) {
@@ -268,7 +282,7 @@ namespace vr::linkcap {
       const bool multi = counted >= 2 || dedicated_ok;
       if (multi) {
         if (!multi_) {
-          out.events.push_back(std::format("no extra cap: {} ({} counted link{})", dedicated_ok && counted < 2 ? "the adapter link is carrying video and not degraded" : "two good links",
+          out.events.push_back(std::format("no extra cap: {} ({} counted link{})", dedicated_ok && counted < 2 ? "the adapter link is alive and not degraded" : "two good links",
                                            counted, counted == 1 ? "" : "s"));
         }
         multi_ = true;
@@ -422,6 +436,14 @@ namespace vr::linkcap {
       return l.alive && l.sending && l.deliv_pct >= k_good_deliv_pct && excess <= k_rtt_excess_ms;
     }
 
+    /// §VR-ML-ADAPTER-1214：同一顆無線電上，o 在送、送達率已知 ≥ 85% 而且比 l 高出 10 個百分點（l 不知道時 o 要 ≥ 90%）、往返沒多出門檻
+    static bool radio_partner_ok(const link_in_t &l, const link_in_t &o, double o_excess) {
+      if (!l.shared_radio || !o.shared_radio || !o.alive || !o.sending || o.deliv_pct < k_radio_other_min_pct || o_excess > k_rtt_excess_ms) {
+        return false;
+      }
+      return l.deliv_pct >= 0 ? o.deliv_pct >= l.deliv_pct + k_radio_margin_pct : o.deliv_pct >= k_bad_deliv_pct;
+    }
+
     /// 很差（停送的候選）：送達率已知 < 80%，或往返時間多出 100 ms 以上
     static bool is_poor(const link_in_t &l, double excess) {
       return (l.deliv_pct >= 0 && l.deliv_pct < k_poor_deliv_pct) || excess >= k_poor_rtt_excess_ms;
@@ -454,6 +476,7 @@ namespace vr::linkcap {
         const double excess = rtt_excess(l);
         // 有沒有別條撐得住（保護）／確定是好的（停送前提）
         bool other_ok = false, other_good = false;
+        bool radio_grace = false;  // §VR-ML-ADAPTER-1214
         int other_id = -1;
         for (const auto &o : links) {
           if (!valid(o) || o.slot == l.slot) {
@@ -470,6 +493,15 @@ namespace vr::linkcap {
               other_good = true;
               other_id = o.id;
             }
+          }
+          // §VR-ML-ADAPTER-1214：同一顆無線電上，差的那條會把好的那條拖到 95% 以下；明顯比這條好就算撐得住
+          if (!other_good && radio_partner_ok(l, o, oe)) {
+            other_good = true;
+            other_id = o.id;
+          }
+          if (s.held && l.shared_radio && o.shared_radio && now - s.held_at < k_radio_hold_grace && o.deliv_pct >= k_poor_deliv_pct &&
+              oe <= k_rtt_excess_ms) {
+            radio_grace = true;  // 停送後剛開始：另一條還在 80～90% 回升中
           }
         }
 
@@ -541,9 +573,9 @@ namespace vr::linkcap {
         std::string emergency;
         if (!in.hold_allowed) {
           emergency = "multi-link mode no longer allows holding";
-        } else if (!session_dirty.empty()) {
+        } else if (!session_dirty.empty() && !radio_grace) {
           emergency = std::format("the stream is not clean ({})", session_dirty);
-        } else if (!other_ok) {
+        } else if (!other_ok && !radio_grace) {
           emergency = carrier_trouble.empty() ? std::string("no other link is carrying video") : std::format("other link in trouble ({})", carrier_trouble);
         }
         if (!emergency.empty()) {

@@ -1025,6 +1025,154 @@ namespace vr::multilink {
     }
   };
 
+  /**
+   * @brief §VR-ML-ADAPTER-1214（2026-12-14）：主連線所在的那顆無線電上，有沒有一條是頭盔串流轉接器的熱點（VIPLE_VR_LINK_F_DEDICATED）。
+   *
+   * 使用者 12-14 決定：轉接器那條在的時候，VR 影像要走多連線（兩條都送），不是 §VR-LINK-RADIO 的「同一顆無線電只走一條」。
+   * 只走一條時另一條沒影像、量不到送達率，永遠換不過去；碼率上限的轉接器例外也不成立（12-14 07:10 整場 75 Mbps）。
+   * 成立時 hub 照 vr_multilink 的模式兩條都送，品質差的那條交給 §VR-LINKCAP-HOLD 依實測停送；只有實測顯示兩條都送拖垮上行或
+   * 兩條的送達率（radio_dual_t）才暫時退回只走一條。
+   */
+  inline bool radio_group_has_adapter(const std::vector<hello_link_t> &links, const std::array<uint8_t, 4> &primary_client_addr) {
+    uint8_t group = 0;
+    for (const auto &h : links) {
+      if (h.client_addr == primary_client_addr) {
+        group = h.radio;
+        break;
+      }
+    }
+    if (group == 0) {
+      return false;
+    }
+    for (const auto &h : links) {
+      if (h.radio == group && (h.flags & VIPLE_VR_LINK_F_DEDICATED) != 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// §VR-ML-ADAPTER-1214：同一顆無線電、兩條都送時每秒一個視窗的實測
+  struct radio_dual_window_t {
+    bool both_sending = false;  ///< 同一顆無線電上至少兩條在送影像（只走一條時不看）
+    int uplink_gap_ms = -1;  ///< 這一秒上行（追蹤／控制）不重複資料最長的空檔；−1＝資料太少、不知道
+    int best_deliv = -1;  ///< 在送影像的連線裡最高的送達率（只走一條時＝那一條）；−1＝不知道
+  };
+
+  /// 上行空檔到這裡＝停頓。12-07 兩條都送約 187 Mbps 時 arrivalMaxMs 56～92；只走一條的 12-14 場次 21 ms、偶發 44 ms
+  constexpr int kRadioDualStallMs = 50;
+  /// 在送的連線裡最好的那條送達率低於這裡＝兩條一起變差（只有一條差的交給 §VR-LINKCAP-HOLD）；同 linkcap 的 k_bad_deliv_pct
+  constexpr int kRadioDualBadDelivPct = 90;
+  constexpr int kRadioDualWindows = 10;  ///< 看最近幾個 1 秒視窗
+  constexpr int kRadioDualTrip = 6;  ///< 其中幾個不好才算（12-07 是「每秒一次」；偶發一兩秒不算）
+  constexpr int64_t kRadioDualBackoffNs = 60'000'000'000;  ///< 退回只走一條多久後再試兩條都送
+  constexpr int64_t kRadioDualBackoffMaxNs = 480'000'000'000;  ///< 再試又失敗時加倍的上限
+  constexpr int64_t kRadioDualQuickFailNs = 120'000'000'000;  ///< 再試後這麼久內又退回＝再試失敗（退避加倍）
+  constexpr int64_t kRadioDualCleanResetNs = 300'000'000'000;  ///< 兩條都送撐過這麼久沒退回：退避恢復成起始值
+  constexpr int64_t kRadioDualTrialMinNs = 20'000'000'000;  ///< 只走一條至少這麼久，才判斷「只走一條也沒比較好」
+  constexpr int64_t kRadioDualSuppressNs = 120'000'000'000;  ///< 只走一條沒比較好（不是互搶造成的）：這麼久內不再退回
+  constexpr int64_t kRadioDualSuppressMaxNs = 480'000'000'000;
+
+  /**
+   * @brief §VR-ML-ADAPTER-1214：同一顆無線電上兩條都送（預設）與暫時只走一條之間的切換。只看實測，不綁網卡種類。
+   *   - 兩條都送時，最近 10 秒有 6 秒「兩條都在送、而且上行空檔 ≥ 50 ms 或最好的那條送達率 < 90%」→ 退回只走一條
+   *     （09a9aee7c 要防的問題：同一顆無線電上兩份影像互搶空中時間，手把姿態上行每秒停頓 40～150 ms）。
+   *   - 只走一條至少 20 秒後，同樣的標準（上行空檔或那一條的送達率）10 秒裡還有 6 秒不好 → 不是互搶造成的，回到兩條都送，
+   *     之後 suppress 期間不再退回（120 → 240 → 480 s）。
+   *   - 只走一條滿退避時間 → 再試兩條都送；再試後 120 s 內又退回，退避加倍（60 → 120 → 240 → 480 s），
+   *     兩條都送撐過 300 s 沒退回才恢復 60 s。
+   */
+  struct radio_dual_t {
+    bool dual = true;
+    std::array<int8_t, kRadioDualWindows> ring {};  ///< 1＝不好、0＝好或不知道
+    int idx = 0;
+    int filled = 0;
+    int64_t since_ns = 0;  ///< 進入目前狀態的時刻
+    int64_t backoff_ns = kRadioDualBackoffNs;
+    int64_t suppress_ns = kRadioDualSuppressNs;
+    int64_t suppress_until_ns = 0;
+    int64_t last_retry_ns = 0;  ///< 最近一次從只走一條回到兩條都送（退避到期）的時刻
+    int worst_gap_ms = -1;  ///< 目前這一段裡最長的上行空檔（給 log）
+    int worst_deliv = -1;  ///< 目前這一段裡最低的「最好的送達率」（給 log）
+
+    struct result_t {
+      bool changed = false;
+      bool dual = true;
+      std::string reason;
+    };
+
+    void reset(int64_t now_ns) {
+      *this = radio_dual_t {};
+      since_ns = now_ns;
+    }
+
+    int bad_count() const {
+      int n = 0;
+      for (int i = 0; i < filled; ++i) {
+        n += ring[(size_t) i];
+      }
+      return n;
+    }
+
+    result_t update(const radio_dual_window_t &w, int64_t now_ns) {
+      result_t r;
+      if (since_ns == 0) {
+        since_ns = now_ns;
+      }
+      const bool stall = w.uplink_gap_ms >= kRadioDualStallMs;
+      const bool low = w.best_deliv >= 0 && w.best_deliv < kRadioDualBadDelivPct;
+      const bool bad = (dual ? w.both_sending : true) && (stall || low);
+      if (bad) {
+        worst_gap_ms = std::max(worst_gap_ms, w.uplink_gap_ms);
+        if (low && (worst_deliv < 0 || w.best_deliv < worst_deliv)) {
+          worst_deliv = w.best_deliv;
+        }
+      }
+      ring[(size_t) idx] = bad ? 1 : 0;
+      idx = (idx + 1) % kRadioDualWindows;
+      filled = std::min(filled + 1, kRadioDualWindows);
+      const int nbad = bad_count();
+      auto detail = [&] {
+        return std::to_string(nbad) + " of the last " + std::to_string(filled) + " s bad (worst uplink gap " +
+               (worst_gap_ms < 0 ? std::string("?") : std::to_string(worst_gap_ms) + " ms") + ", lowest best delivery " +
+               (worst_deliv < 0 ? std::string("-") : std::to_string(worst_deliv) + "%") + ")";
+      };
+      auto enter = [&](bool to_dual, std::string why) {
+        r.changed = true;
+        r.dual = to_dual;
+        r.reason = std::move(why);
+        dual = to_dual;
+        since_ns = now_ns;
+        ring.fill(0);
+        idx = filled = 0;
+        worst_gap_ms = worst_deliv = -1;
+      };
+      if (dual) {
+        if (backoff_ns > kRadioDualBackoffNs && last_retry_ns != 0 && now_ns - last_retry_ns >= kRadioDualCleanResetNs) {
+          backoff_ns = kRadioDualBackoffNs;  // 兩條都送撐很久了：退避恢復起始值
+        }
+        if (nbad >= kRadioDualTrip && now_ns >= suppress_until_ns) {
+          if (last_retry_ns != 0 && now_ns - last_retry_ns < kRadioDualQuickFailNs) {
+            backoff_ns = std::min(backoff_ns * 2, kRadioDualBackoffMaxNs);
+          }
+          enter(false, "video on both links: " + detail() + " - one link only for " + std::to_string(backoff_ns / 1'000'000'000) + " s");
+        }
+      } else if (now_ns - since_ns >= kRadioDualTrialMinNs && nbad >= kRadioDualTrip) {
+        const int64_t sup = suppress_ns;
+        suppress_until_ns = now_ns + sup;
+        suppress_ns = std::min(suppress_ns * 2, kRadioDualSuppressMaxNs);
+        enter(true, "one link is no better: " + detail() + " - not caused by sharing the radio; both links again, no fallback for " +
+                      std::to_string(sup / 1'000'000'000) + " s");
+      } else if (now_ns - since_ns >= backoff_ns) {
+        last_retry_ns = now_ns;
+        suppress_ns = kRadioDualSuppressNs;
+        enter(true, "retry video on both links after " + std::to_string(backoff_ns / 1'000'000'000) + " s on one");
+      }
+      r.dual = dual;
+      return r;
+    }
+  };
+
   /// 組 LINK_READY 的 TLV（含 subtype 與 len）。
   /// @param hub_caps server 同意啟用的連線層功能（VIPLE_VR_LINK_F_*）；0＝不附（位元組與舊版完全相同）
   inline std::vector<uint8_t> format_ready_tlv(const std::vector<ready_link_t> &links, uint8_t hub_caps = 0) {

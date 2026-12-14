@@ -636,3 +636,106 @@ TEST(VrLinkCapHold, EmergencyUnmuteDoublesTheNextHoldTime) {
   s.run(6, {n_wired(), n_wifi_bad()}, loaded(-1));
   EXPECT_TRUE(s.p.held(1));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// §VR-ML-ADAPTER-1214：同一顆無線電＋轉接器熱點（12-14 使用者要求：轉接器在時兩條都送）
+namespace {
+  /// 同一顆無線電上的轉接器熱點那條
+  link_nature_t n_radio_adapter(int deliv = 100, int slot = 1, int id = 2) {
+    link_nature_t n {lc::link_in_t {slot, id, true, true, true, deliv, 40}};
+    n.when_sending.shared_radio = true;
+    return n;
+  }
+
+  /// 同一顆無線電上的家用 Wi-Fi（session link）
+  link_nature_t n_radio_home(int deliv = 100, int slot = 0, int id = 1) {
+    link_nature_t n {lc::link_in_t {slot, id, true, true, false, deliv, 30}};
+    n.when_sending.shared_radio = true;
+    return n;
+  }
+}  // namespace
+
+// 12-14 07:10 的場次：轉接器那條活著、沒在送影像（還在探測）、送達率不知道 -> 例外照樣成立，不套 75 Mbps
+TEST(VrLinkCapRadio, AdapterAliveButNotSendingStillLiftsTheCap) {
+  sim_t s;
+  auto home = wifi_good(0, 1);
+  home.deliv_pct = 96;
+  home.shared_radio = true;
+  auto adapter = wifi_good(1, 2);
+  adapter.dedicated = true;
+  adapter.sending = false;
+  adapter.deliv_pct = -1;
+  adapter.shared_radio = true;
+  EXPECT_EQ(s.run(30, {home, adapter}, loaded(-1)), kMax);
+  EXPECT_TRUE(s.p.multi());
+  // 轉接器那條斷線（確認過之後）-> 變差、例外取消，單連線規則從 75 開始
+  adapter.alive = false;
+  EXPECT_EQ(s.run(0.5, {home, adapter}, loaded(-1)), 75000);
+  EXPECT_FALSE(s.p.multi());
+}
+
+// 兩條都好（同一顆無線電、兩條都送）：一開場就不設上限，也不停送任何一條
+TEST(VrLinkCapRadio, BothGoodNoCapAndNoHold) {
+  cl_sim_t s;
+  EXPECT_EQ(s.run(60, {n_radio_home(98), n_radio_adapter(99)}, loaded(-1)), kMax);
+  EXPECT_EQ(s.p.held_count(), 0);
+  EXPECT_EQ(s.p.counted(), 2);
+}
+
+// 轉接器那條變差（< 80%）、家用 Wi-Fi 被它拖到 91%（10-06 的樣子）：一般規則的「另一條 ≥ 95%」不成立，同一顆無線電時照樣停送
+TEST(VrLinkCapRadio, PoorAdapterIsHeldEvenThoughHomeIsDraggedTo91) {
+  cl_sim_t s;
+  auto home = n_radio_home(91);
+  auto adapter = n_radio_adapter(70);
+  s.run(9.5, {home, adapter}, loaded(-1));
+  EXPECT_FALSE(s.p.held(1));
+  s.run(1, {home, adapter}, loaded(-1));
+  ASSERT_TRUE(s.p.held(1));
+  EXPECT_FALSE(s.p.held(0));
+  EXPECT_TRUE(s.has("mute L2 reason=poor for 10 s while L1 is good"));
+  // 轉接器變差 -> 例外取消、只剩家用 Wi-Fi：單連線規則
+  EXPECT_EQ(s.cap, 75000);
+  // 停送後頭兩秒家用 Wi-Fi 還在 88%、場次缺包 2%：寬限期內不算緊急
+  auto lost = loaded(-1);
+  lost.loss_pct = 2.0f;
+  s.run(2, {n_radio_home(88), adapter}, lost);
+  EXPECT_TRUE(s.p.held(1));
+  // 家用 Wi-Fi 回到 99%：繼續停送
+  s.run(10, {n_radio_home(99), adapter}, loaded(-1));
+  EXPECT_TRUE(s.p.held(1));
+  // 寬限期過了，場次缺包 -> 立刻恢復雙送
+  s.run(0.5, {n_radio_home(99), adapter}, lost);
+  EXPECT_FALSE(s.p.held(1));
+}
+
+// 寬限期內另一條掉到 80% 以下或斷線照樣立刻恢復
+TEST(VrLinkCapRadio, GraceDoesNotCoverACollapsingPartner) {
+  cl_sim_t s;
+  auto adapter = n_radio_adapter(70);
+  s.run(10.5, {n_radio_home(91), adapter}, loaded(-1));
+  ASSERT_TRUE(s.p.held(1));
+  s.run(0.5, {n_radio_home(60), adapter}, loaded(-1));
+  EXPECT_FALSE(s.p.held(1));
+}
+
+// 家用 Wi-Fi 變差、轉接器好：停送家用 Wi-Fi，轉接器那條撐著 -> 不設上限
+TEST(VrLinkCapRadio, PoorHomeIsHeldAdapterKeepsNoCap) {
+  cl_sim_t s;
+  EXPECT_EQ(s.run(11, {n_radio_home(65), n_radio_adapter(92)}, loaded(-1)), kMax);
+  EXPECT_TRUE(s.p.held(0));
+  EXPECT_FALSE(s.p.held(1));
+  EXPECT_EQ(s.run(30, {n_radio_home(65), n_radio_adapter(97)}, loaded(-1)), kMax);
+}
+
+// 放寬只限同一顆無線電：不同無線電時另一條 91% 不算「確定是好的」，照舊不停送
+TEST(VrLinkCapRadio, RelaxedPartnerRuleOnlyOnASharedRadio) {
+  cl_sim_t s;
+  link_nature_t a {lc::link_in_t {0, 1, true, true, false, 91, 30}};
+  link_nature_t b {lc::link_in_t {1, 2, true, true, false, 70, 40}};
+  s.run(30, {a, b}, loaded(-1));
+  EXPECT_EQ(s.p.held_count(), 0);
+  // 兩條都差（同一顆無線電、另一條沒高出 10 個百分點）也不停送
+  cl_sim_t r;
+  r.run(30, {n_radio_home(78), n_radio_adapter(72)}, loaded(-1));
+  EXPECT_EQ(r.p.held_count(), 0);
+}

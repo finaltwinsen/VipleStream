@@ -1207,3 +1207,154 @@ TEST(VrMultilinkCtrlGone, PongWithFlagAppendsFourByteBody) {
   EXPECT_EQ(out[14], 0);
   EXPECT_EQ(out[15], 0);
 }
+
+// §VR-ML-ADAPTER-1214：同一顆無線電上有轉接器熱點那條 -> 兩條都送
+TEST(VrMultilinkRadioDual, GroupHasAdapter) {
+  const std::array<uint8_t, 4> prim {192, 168, 1, 70};
+  auto mk = [](uint8_t id, uint8_t last, uint8_t radio, bool adapter) {
+    ml::hello_link_t h;
+    h.id = id;
+    h.client_addr = {192, 168, 1, last};
+    h.radio = radio;
+    h.flags = adapter ? VIPLE_VR_LINK_F_DEDICATED : 0;
+    return h;
+  };
+  EXPECT_TRUE(ml::radio_group_has_adapter({mk(1, 70, 1, false), mk(2, 71, 1, true)}, prim));  // 12-14 的頭盔
+  EXPECT_TRUE(ml::radio_group_has_adapter({mk(1, 70, 1, true), mk(2, 71, 1, false)}, prim));  // 主連線就是轉接器
+  EXPECT_FALSE(ml::radio_group_has_adapter({mk(1, 70, 1, false), mk(2, 71, 1, false)}, prim));  // 兩個一般的 AP：照舊只走一條
+  EXPECT_FALSE(ml::radio_group_has_adapter({mk(1, 70, 1, false), mk(2, 71, 2, true)}, prim));  // 轉接器在別顆無線電
+  EXPECT_FALSE(ml::radio_group_has_adapter({mk(1, 70, 0, false), mk(2, 71, 0, true)}, prim));  // 不知道無線電
+}
+
+namespace {
+  ml::radio_dual_window_t dw(bool both, int gap, int deliv) {
+    ml::radio_dual_window_t w;
+    w.both_sending = both;
+    w.uplink_gap_ms = gap;
+    w.best_deliv = deliv;
+    return w;
+  }
+}  // namespace
+
+// 兩條都好、偶發一兩秒停頓：一直兩條都送
+TEST(VrMultilinkRadioDual, StaysDualWhenClean) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  for (int i = 0; i < 300; ++i) {
+    t += kSec;
+    const bool blip = i % 20 == 0;
+    const auto r = d.update(dw(true, blip ? 70 : 21, blip ? 85 : 98), t);
+    EXPECT_FALSE(r.changed);
+    EXPECT_TRUE(r.dual);
+  }
+}
+
+// 12-07 的樣子：兩條都送時上行每秒停頓 56～92 ms -> 第 6 秒退回只走一條
+TEST(VrMultilinkRadioDual, UplinkStallsFallBackToOneLink) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  for (int i = 0; i < 5; ++i) {
+    t += kSec;
+    EXPECT_FALSE(d.update(dw(true, 80, 97), t).changed);
+  }
+  t += kSec;
+  const auto r = d.update(dw(true, 80, 97), t);
+  EXPECT_TRUE(r.changed);
+  EXPECT_FALSE(r.dual);
+  EXPECT_NE(r.reason.find("6 of the last 6 s bad"), std::string::npos);
+}
+
+// 只有一條在送（另一條被政策停送）時不算：不會因為那條自己的狀況退回
+TEST(VrMultilinkRadioDual, OnlyCountsWhileBothAreSending) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  for (int i = 0; i < 30; ++i) {
+    t += kSec;
+    EXPECT_FALSE(d.update(dw(false, 120, 60), t).changed);
+  }
+  // 兩條的送達率一起掉到 90% 以下（上行正常）也算
+  ml::radio_dual_t e;
+  bool fell = false;
+  for (int i = 0; i < 10 && !fell; ++i) {
+    t += kSec;
+    fell = e.update(dw(true, 20, 84), t).changed;
+  }
+  EXPECT_TRUE(fell);
+}
+
+// 只走一條滿 60 s 再試兩條都送；再試後很快又不行 -> 退避加倍；兩條都送撐過 300 s -> 恢復 60 s
+TEST(VrMultilinkRadioDual, RetryAfterBackoffAndDoubleOnQuickFail) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  auto run = [&](int secs, ml::radio_dual_window_t w) {
+    std::vector<ml::radio_dual_t::result_t> ch;
+    for (int i = 0; i < secs; ++i) {
+      t += kSec;
+      auto r = d.update(w, t);
+      if (r.changed) {
+        ch.push_back(r);
+      }
+    }
+    return ch;
+  };
+  ASSERT_EQ(run(6, dw(true, 90, 97)).size(), 1u);
+  EXPECT_FALSE(d.dual);
+  // 只走一條時乾淨
+  auto ch = run(60, dw(false, 20, 99));
+  ASSERT_EQ(ch.size(), 1u);
+  EXPECT_TRUE(ch[0].dual);
+  EXPECT_NE(ch[0].reason.find("retry video on both links after 60 s"), std::string::npos);
+  // 再試後馬上又停頓 -> 這次只走一條 120 s
+  ch = run(6, dw(true, 90, 97));
+  ASSERT_EQ(ch.size(), 1u);
+  EXPECT_NE(ch[0].reason.find("one link only for 120 s"), std::string::npos);
+  EXPECT_TRUE(run(119, dw(false, 20, 99)).empty());
+  ASSERT_EQ(run(1, dw(false, 20, 99)).size(), 1u);
+  EXPECT_TRUE(d.dual);
+  // 兩條都送撐過 300 s -> 下一次退回又是 60 s
+  EXPECT_TRUE(run(300, dw(true, 20, 98)).empty());
+  ch = run(6, dw(true, 90, 97));
+  ASSERT_EQ(ch.size(), 1u);
+  EXPECT_NE(ch[0].reason.find("one link only for 60 s"), std::string::npos);
+}
+
+// 只走一條也一樣差（不是互搶造成的）：20 s 後回到兩條都送，之後 120 s 內不再退回
+TEST(VrMultilinkRadioDual, OneLinkNoBetterGoesBackToDualAndSuppresses) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  for (int i = 0; i < 6; ++i) {
+    t += kSec;
+    d.update(dw(true, 20, 80), t);
+  }
+  ASSERT_FALSE(d.dual);
+  bool back = false;
+  int secs = 0;
+  std::string why;
+  while (!back && secs < 60) {
+    t += kSec;
+    ++secs;
+    auto r = d.update(dw(false, 20, 82), t);
+    back = r.changed && r.dual;
+    why = r.reason;
+  }
+  EXPECT_TRUE(back);
+  EXPECT_EQ(secs, 20);
+  EXPECT_NE(why.find("one link is no better"), std::string::npos);
+  // 120 s 內一樣差也不再退回
+  for (int i = 0; i < 119; ++i) {
+    t += kSec;
+    EXPECT_FALSE(d.update(dw(true, 20, 80), t).changed);
+  }
+  t += kSec;
+  EXPECT_TRUE(d.update(dw(true, 20, 80), t).changed);
+}
+
+// 不知道的視窗（上行資料太少、送達率還沒量到）不算不好
+TEST(VrMultilinkRadioDual, UnknownWindowsAreNotBad) {
+  ml::radio_dual_t d;
+  int64_t t = 1000 * kSec;
+  for (int i = 0; i < 30; ++i) {
+    t += kSec;
+    EXPECT_FALSE(d.update(dw(true, -1, -1), t).changed);
+  }
+}

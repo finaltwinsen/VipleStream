@@ -239,6 +239,7 @@ namespace vr::multilink {
       bool held = false;  ///< §VR-LINKCAP-HOLD：政策停送中
       uint64_t tx_pkts = 0;  ///< 累計送出的影像封包（含探測、補包）
       uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）
+      bool shared_radio = false;  ///< §VR-ML-ADAPTER-1214：這條在主連線那顆 Wi-Fi 無線電上（和別條互搶空中時間）
     };
 
     struct link_quality_set_t {
@@ -248,7 +249,8 @@ namespace vr::multilink {
 
     /// §VR-LINKCAP：各 slot 的品質快照。count 之後的元素不要看。任何執行緒；只讀 atomic，不拿鎖
     link_quality_set_t link_quality() const;
-    /// §VR-LINKCAP-HOLD（2026-12-13）：現在可以停送品質差的連線（vr_multilink = auto、而且不是同一顆無線電只走一條）。任何執行緒
+    /// §VR-LINKCAP-HOLD（2026-12-13）：現在可以停送品質差的連線（vr_multilink = auto、而且不是同一顆無線電只走一條；
+    /// §VR-ML-ADAPTER-1214：同一顆無線電上有轉接器那條、兩條都送時可以）。任何執行緒
     bool quality_hold_allowed() const;
     /// §VR-LINKCAP-HOLD：停送／恢復一條連線（slot 順序）。停送＝退回探測、hub 自己的放行都擋住；恢復時 immediate＝立刻送影像
     /// （另一條出事），否則留在探測由既有閘門決定。只寫 atomic，任何執行緒（stream.cpp 在 abrMutex 底下呼叫）

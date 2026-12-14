@@ -4789,6 +4789,7 @@ namespace stream {
             d.held = src_q.held;
             d.tx_pkts = src_q.tx_pkts;
             d.rx_pkts = src_q.rx_pkts;
+            d.shared_radio = src_q.shared_radio;  // §VR-ML-ADAPTER-1214
           }
         }
         auto res = session->video.vrLinkCap.update(abrNow, lin, std::span<const ::vr::linkcap::link_in_t>(lq.data(), nlq));
