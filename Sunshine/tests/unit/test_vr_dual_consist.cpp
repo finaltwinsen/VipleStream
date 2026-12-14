@@ -388,3 +388,98 @@ TEST(VrDualConsist, SchedulerBeatsIndependentPhaseTimers) {
 }
 
 
+
+TEST(VrDualConsist, BurstWindowCoversOpeningOnly) {
+  // §DUAL-CONSIST-BURST：開頭 20 秒每幀都在窗口內，之後都不在；2 秒排程照舊（每個 2 秒窗一對）
+  constexpr int64_t kFrameNs = 1000000000ll / 144;
+  vr::compat::dual_burst_window_t burst;
+  vr::compat::dual_sample_scheduler_t sched;
+  int in_burst = 0, regular = 0;
+  const int64_t start = 5000000ll;
+  for (int64_t t = start; t < start + 40000000000ll; t += kFrameNs) {
+    if (burst.active(t)) {
+      in_burst++;
+      EXPECT_LT(t - start, 20000000000ll);
+    } else {
+      EXPECT_GE(t - start, 20000000000ll);
+    }
+    if (sched.due(t)) {
+      regular++;
+    }
+  }
+  EXPECT_NEAR(in_burst, 20 * 144, 2);
+  EXPECT_EQ(regular, 20);
+  vr::compat::dual_burst_window_t off;
+  off.len_ns = 0;
+  EXPECT_FALSE(off.active(0));
+}
+
+TEST(VrDualConsist, BurstStatsSummary) {
+  vr::compat::consist_burst_stats_t b;
+  vr::compat::consist_sample_t good;
+  vr::compat::consist_sample_t bad;
+  bad.ok = false;
+  bad.status = vr::compat::consist_status_e::structure;
+  for (uint64_t tick = 100; tick < 200; tick++) {
+    b.note(tick == 132 || tick == 133 ? bad : good, tick);
+  }
+  EXPECT_EQ(b.samples, 100u);
+  EXPECT_EQ(b.bad, 2u);
+  EXPECT_EQ(b.by_status[4], 2u);
+  const std::string s = vr::compat::format_burst_summary(b, 20.0);
+  EXPECT_NE(s.find("pairs=100 bad=2"), std::string::npos) << s;
+  EXPECT_NE(s.find("bad_ticks=132,133"), std::string::npos) << s;
+  EXPECT_NE(s.find("ticks=100..199"), std::string::npos) << s;
+  // 超過上限的 tick 不再記，但摘要要標出還有更多
+  for (uint64_t tick = 0; tick < 100; tick++) {
+    b.note(bad, 1000 + tick);
+  }
+  EXPECT_EQ(b.n_bad_ticks, vr::compat::consist_burst_stats_t::kMaxTicks);
+  EXPECT_NE(vr::compat::format_burst_summary(b, 20.0).find(",..."), std::string::npos);
+}
+
+// §DUAL-CONSIST-JUMP：只有一隻眼換了一幀不對的內容才算；兩眼一起換場景、tick 不連續都不算
+TEST(VrDualConsist, OneEyeJumpOnlyWhenOneEyeOutlier) {
+  using vr::compat::thumb_t;
+  auto flat = [](uint8_t v) {
+    thumb_t t;
+    t.fill(v);
+    return t;
+  };
+  auto ramp = [](int phase) {
+    thumb_t t;
+    for (int y = 0; y < vr::compat::kThumbEdge; y++) {
+      for (int x = 0; x < vr::compat::kThumbEdge; x++) {
+        t[static_cast<std::size_t>(y * vr::compat::kThumbEdge + x)] = static_cast<uint8_t>((x * 3 + y + phase) & 0xff);
+      }
+    }
+    return t;
+  };
+  vr::compat::eye_jump_tracker_t tr;
+  // 穩定的畫面：沒有離群
+  for (uint64_t t = 1; t <= 10; t++) {
+    EXPECT_FALSE(tr.push(ramp(static_cast<int>(t)), ramp(static_cast<int>(t)), t).found);
+  }
+  // 第 11 幀右眼是黑的（左眼照常）：餵到第 12 幀時回報 tick 11、右眼
+  EXPECT_FALSE(tr.push(ramp(11), flat(0), 11).found);
+  const auto j = tr.push(ramp(12), ramp(12), 12);
+  ASSERT_TRUE(j.found);
+  EXPECT_EQ(j.eye, 1);
+  EXPECT_EQ(j.tick, 11u);
+  EXPECT_NE(vr::compat::format_eye_jump(j, 5).find("eye=R"), std::string::npos);
+  // 兩眼一起換場景（載入畫面淡入）：不算
+  vr::compat::eye_jump_tracker_t both;
+  both.push(flat(20), flat(20), 1);
+  both.push(flat(200), flat(200), 2);
+  EXPECT_FALSE(both.push(flat(20), flat(20), 3).found);
+  // tick 不連續（中間被跳過的對）：從頭開始，不拿不相鄰的幀比
+  vr::compat::eye_jump_tracker_t gap;
+  gap.push(flat(20), flat(20), 1);
+  gap.push(flat(20), flat(200), 2);
+  EXPECT_FALSE(gap.push(flat(20), flat(20), 5).found);
+  // 摘要帶出單眼離群的 tick
+  vr::compat::consist_burst_stats_t b;
+  b.note(vr::compat::consist_sample_t {}, 11);
+  b.note_jump(11);
+  EXPECT_NE(vr::compat::format_burst_summary(b, 20.0).find("one_eye_jumps=1 jump_ticks=11"), std::string::npos);
+}

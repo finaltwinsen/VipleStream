@@ -124,6 +124,13 @@
 
 ### 12-13 待辦批次（程式已在，差實機）
 
+- [ ] **§DUAL-WD／§DUAL-TAINT／§DUAL-CONSIST-JUMP 雙卡開場卡死與一幀錯位**（12-14 使用者回報：Tiny Flock 雙卡偶爾卡在第一幀；
+  雙卡幾乎每場開場都有一幀兩眼嚴重錯位，CachyOS 比 host 嚴重）。已做：layer 看門狗（進入點或等鎖超過 2 秒記 `[VIPLE-WD]`，
+  含鎖的持有者、第二張卡錄製佇列狀態，Windows 另抓堆疊）；B 讀到沒同步內容的那一幀兩眼都不送（`[VIPLE-DUAL-TAINT]`，
+  連續最多不送 2 幀）；server 開場 20 秒逐對比對並抓「單眼時間離群」（`opening one-eye jump`、摘要 `one_eye_jumps`）。
+  兩個根因都還沒定論：host 無人 11 場、CachyOS 5 場都沒重現卡死，也沒抓到單眼離群。
+  驗收：使用者實玩再遇到時，卡死要有 `[VIPLE-WD]` 段落指出卡在哪；錯位要對到 `one_eye_jumps` 的幀，再看同一幀有沒有 TAINT。
+
 - [ ] **§VR-HOLD-CLOUD-1214 雲端存檔對話框要請使用者處理**（12-14 Tiny Flock 單卡、雙卡都開不起來）：Steam 啟動時卡在
   `SynchronizingCloud "pendingcloudsessions"`（別台裝置還有沒結束的雲端存檔），server 把它當成 Steam 自己在同步、一直等，
   頭盔沒收到提示；第二次啟動被還沒回答的那一次擋住。現在引號裡有內容就當成對話框（`needs_user`）。

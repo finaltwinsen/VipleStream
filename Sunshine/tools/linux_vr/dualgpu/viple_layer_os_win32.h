@@ -36,6 +36,7 @@
 #endif
 #include <windows.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 #include <synchapi.h>
 #include <vulkan/vulkan_win32.h>
 
@@ -195,6 +196,94 @@ namespace vos {
     mi->sym = nullptr;
     mi->base = (void *) h;
     return true;
+  }
+
+  // ---------------------------------------------------------------- §DUAL-WD：卡住時看別條執行緒停在哪（2026-12-14）
+  // Windows 沒有「對別的執行緒送訊號拿背蹤」，看門狗改成：暫停那條執行緒 → 讀 RIP／RSP、把 RSP 往上的堆疊抄進呼叫端的
+  // 緩衝 → 立刻恢復。暫停期間只做核心呼叫（GetThreadContext、VirtualQuery）與 memcpy：不配置記憶體、不拿 loader lock、
+  // 不寫 log（被暫停的執行緒可能正拿著 heap 或 loader 的鎖）。恢復之後才在抄下來的堆疊裡找「前面是 call 指令、
+  // 落在可執行映像裡」的值當成返回位址（啟發式：會混到舊的返回位址，越靠近 RSP 越可信），模組名稱用
+  // GetMappedFileName（核心查詢，不經 loader lock）。回傳抄了幾個位元組；< 0＝沒辦法（自己、打不開、暫停失敗）。
+  inline int stack_grab(long tid, uint64_t *rip, uint64_t *rsp, uint8_t *buf, size_t cap) {
+    if ((DWORD) tid == GetCurrentThreadId() || tid <= 0) return -1;
+    HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD) tid);
+    if (!th) return -2;
+    int n = -3;
+    if (SuspendThread(th) != (DWORD) -1) {
+      alignas(16) CONTEXT ctx;
+      memset(&ctx, 0, sizeof ctx);
+      ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+      if (GetThreadContext(th, &ctx)) {  // 也確保真的停下來了（SuspendThread 是非同步的）
+        *rip = ctx.Rip;
+        *rsp = ctx.Rsp;
+        n = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((void *) ctx.Rsp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+          const size_t avail = (size_t) ((const uint8_t *) mbi.BaseAddress + mbi.RegionSize - (const uint8_t *) ctx.Rsp);
+          const size_t m = std::min(avail, cap) & ~(size_t) 7;
+          memcpy(buf, (const void *) ctx.Rsp, m);
+          n = (int) m;
+        }
+      }
+      ResumeThread(th);
+    }
+    CloseHandle(th);
+    return n;
+  }
+  /// v 在不在可執行的映像（DLL／EXE）裡；是的話 *base＝模組載入位址
+  inline bool code_addr(uint64_t v, uint64_t *base) {
+    if (v < 0x10000 || v > 0x7FFFFFFFFFFFull) return false;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery((const void *) v, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE) return false;
+    if (!(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return false;
+    *base = (uint64_t) mbi.AllocationBase;
+    return true;
+  }
+  /// 返回位址 v 的前面是不是一個 call 指令（E8 rel32、FF /2 的各種定址）
+  inline bool after_call(uint64_t v) {
+    uint64_t b0 = 0;
+    if (!code_addr(v - 7, &b0)) return false;
+    const uint8_t *p = (const uint8_t *) v;
+    auto ff2 = [&](int at) { return p[at] == 0xFF && ((p[at + 1] >> 3) & 7) == 2; };
+    return p[-5] == 0xE8 || ff2(-6) || ff2(-2) || ff2(-3) || ff2(-7) || ff2(-4);
+  }
+  /// 「模組名稱+位移」（位移＝RVA；layer 自己的位移可以用 addr2line -e VkLayer_viple_dualgpu.dll 對回原始碼，要加映像基底）
+  inline void addr_name(uint64_t v, uint64_t base, char *out, size_t n) {
+    wchar_t w[MAX_PATH];
+    char nm[MAX_PATH] = "?";
+    const DWORD k = K32GetMappedFileNameW(GetCurrentProcess(), (void *) base, w, MAX_PATH);
+    if (k) {
+      const wchar_t *b = wcsrchr(w, L'\\');
+      WideCharToMultiByte(CP_UTF8, 0, b ? b + 1 : w, -1, nm, (int) sizeof nm, nullptr, nullptr);
+    }
+    snprintf(out, n, "%s+0x%llx", nm, (unsigned long long) (v - base));
+  }
+  /// 一條執行緒的堆疊摘要（一行）：rip 與最多 max_hits 個可能的返回位址（+堆疊位移）。緩衝由呼叫端給（看門狗用靜態的）
+  inline std::string stack_line(long tid, uint8_t *buf, size_t cap, int max_hits) {
+    uint64_t rip = 0, rsp = 0;
+    const int n = stack_grab(tid, &rip, &rsp, buf, cap);
+    if (n < 0) return n == -1 ? "（自己）" : "（暫停不了）";
+    char t[200];
+    std::string o;
+    uint64_t base = 0;
+    if (code_addr(rip, &base)) addr_name(rip, base, t, sizeof t);
+    else snprintf(t, sizeof t, "0x%llx", (unsigned long long) rip);
+    o += "rip=";
+    o += t;
+    int hits = 0;
+    uint64_t last = 0;
+    for (int off = 0; off + 8 <= n && hits < max_hits; off += 8) {
+      uint64_t v;
+      memcpy(&v, buf + off, 8);
+      if (v == last || !code_addr(v, &base) || !after_call(v)) continue;
+      last = v;
+      addr_name(v, base, t, sizeof t);
+      char h[240];
+      snprintf(h, sizeof h, " | +%x %s", off, t);
+      o += h;
+      hits++;
+    }
+    return o;
   }
 
   // ---------------------------------------------------------------- 路徑

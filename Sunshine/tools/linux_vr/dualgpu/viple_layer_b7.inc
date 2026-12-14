@@ -900,6 +900,7 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
 // ---------------------------------------------------------------- DXVK 會走的命令
 
 VKAPI_ATTR void VKAPI_CALL CmdBarrier2(VkCommandBuffer cb, const VkDependencyInfo *dep) {
+  B8eTrace _t8e(36, "CmdBarrier2");  // §DUAL-WD
   Cb *c = cb_hot(cb);
   hit("vkCmdPipelineBarrier2");
   std::unique_lock<DevMu> lk(g.mu, std::defer_lock);
@@ -1200,6 +1201,7 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyBuf2(VkCommandBuffer cb, const VkCopyBufferInf
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdCopyImg2(VkCommandBuffer cb, const VkCopyImageInfo2 *info) {
+  B8eTrace _t8e(26, "CmdCopyImg2");  // §DUAL-WD
   std::unique_lock lk(g.mu);
   hit("vkCmdCopyImage2");
   Cb *c = cb_of(cb);
@@ -1486,6 +1488,7 @@ VKAPI_ATTR void VKAPI_CALL CmdI2B2(VkCommandBuffer cb, const VkCopyImageToBuffer
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdBlit2(VkCommandBuffer cb, const VkBlitImageInfo2 *info) {
+  B8eTrace _t8e(28, "CmdBlit2");  // §DUAL-WD
   std::unique_lock lk(g.mu);
   hit("vkCmdBlitImage2");
   Cb *c = cb_of(cb);
@@ -1559,6 +1562,7 @@ VKAPI_ATTR void VKAPI_CALL CmdFillBuf(VkCommandBuffer cb, VkBuffer dst, VkDevice
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdClearColor(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearColorValue *color, uint32_t n, const VkImageSubresourceRange *ranges) {
+  B8eTrace _t8e(37, "CmdClearColor");  // §DUAL-WD
   std::lock_guard lk(g.mu);
   hit("vkCmdClearColorImage");
   Cb *c = cb_of(cb);

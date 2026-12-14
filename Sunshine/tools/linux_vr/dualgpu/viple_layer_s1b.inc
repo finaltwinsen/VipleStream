@@ -1201,6 +1201,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       Cb *c = cb_of(app);
       if (c && c->has_draw) has_eye_draw = true;
       if (!c) continue;
+      if (c->vs_taint) g_vs_taint_sub.fetch_or(c->vs_taint, std::memory_order_relaxed), c->vs_taint = 0;  // §DUAL-TAINT
       if (rptime_cfg()) rptime_collect_cb(c, 0, sub.rp_a);
       if (c->mp_sc_mask) {  // 這一筆把畫面複製進 XR swapchain：兩層（或每眼一個 swapchain 的兩眼）都到齊就是一幀的結尾
         g_mp.pend_sc = c->mp_sc;

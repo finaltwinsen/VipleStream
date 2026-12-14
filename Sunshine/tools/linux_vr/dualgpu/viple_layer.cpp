@@ -179,13 +179,23 @@ namespace {
     }
   }
 
+  // §DUAL-WD（2026-12-14）：除了 VIPLE_MIRROR_TRACE 的追蹤，每個標了 B8eTrace 的進入點一律在這條執行緒的看門狗格子
+  // 記「在哪個進入點、從什麼時候開始」（巢狀只記最外層；一次 QueryPerformanceCounter＋幾個 relaxed 寫入）。
   struct B8eTrace {
     int id;
     const char *name;
-    B8eTrace(int i, const char *n) : id(i), name(n) {
+    WdSlot *s;
+    B8eTrace(int i, const char *n) : id(i), name(n), s(wd_me()) {
+      if (s->depth++ == 0) {
+        s->name.store(n, std::memory_order_relaxed);
+        s->t0.store(now_ns(), std::memory_order_relaxed);
+        s->seq.store(s->seq.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        s->id.store(i, std::memory_order_release);
+      }
       if (b8e_on()) b8e_enter(id, name);
     }
     ~B8eTrace() {
+      if (--s->depth == 0) s->id.store(0, std::memory_order_release);
       if (b8e_on()) b8e_leave(id, name);
     }
   };
@@ -486,6 +496,7 @@ namespace {
     int8_t mp_side = 2;  // 多 pass 立體：這一層繪圖送哪張卡（0 第一張、1 第二張、2 兩張）
     bool mp_eye_side = false;  // 這一層的單卡 mp_side 是因逐眼分類決定的（非旁觀鏡頭、前置跳過等非眼別原因）
     uint32_t vs_seq = 0;  // 第幾層繪圖（每次 BeginRendering 加一；viple_layer_vsave.inc）
+    uint32_t vs_taint = 0;  // §DUAL-TAINT：這條 command buffer 讓 B 用到沒有內容的影像（原因位元，見 viple_layer_vsave.inc）
     int8_t mp_tag = 0;   // 這一層繪圖屬於哪一眼（1 左、2 右、0 都不是或還不能確定）；只記錄模式也會算
     uint32_t ep_cur = 0;  // §EP-SKIP：目前這一層是哪個候選繪圖層（EpFr id；0＝不是候選或在繪圖層外；0xffffffff＝B 不畫這一層）
     bool ep_skip = false; // §EP-SKIP：這一層是另一眼的前置繪圖層、B 跳過
@@ -1047,6 +1058,10 @@ namespace {
   void s1b_defer(std::function<void()> f);
   void slow_free_post(std::function<void()> f);
   void slow_free_flush(int timeout_ms);
+  void wd_register();    // §DUAL-WD（viple_layer_wd.inc）
+  void wd_unregister();
+  std::string vs_taint_names(uint32_t t);  // §DUAL-TAINT（viple_layer_vsave.inc）
+  bool vs_taint_drop_on();
   void slow_munmap(void *p, size_t n);
   void slow_free_pause(int us);
   std::string wall_hms();
@@ -1422,8 +1437,15 @@ namespace {
     uint64_t pend_eye_sc[2] {};  // 每眼一個 XR swapchain 時，左／右眼各自的 swapchain 影像（兩個都有才走這條；否則照 pend_sc 的兩層）
     uint8_t pend_mask = 0;
     std::atomic<bool> cap_broken {false};
+    // §DUAL-TAINT：擷取時「B 這一幀用到沒同步的內容」的統計
+    uint32_t taint_carry = 0, taint_logs = 0, taint_run = 0;  // taint_run：連續不送了幾幀
+    uint64_t taint_n = 0, taint_drop = 0;
   };
   MpGlobal g_mp;
+  // §DUAL-TAINT（2026-12-14）：B 這一幀讀到沒有內容的影像（延後配置、旁觀鏡頭改回、clear 沒補到…）。
+  // command buffer 帶著原因位元，送出時（s1b_submit2）收進 g_vs_taint_sub，擷取（mp_present）時取走；
+  // 不知道是哪條 command buffer 的放 g_vs_taint_glob（這一次與下一次擷取都算）。
+  std::atomic<uint32_t> g_vs_taint_sub {0}, g_vs_taint_glob {0};
   int mp_mode();
   bool mp_is_sc(uint64_t key);
   void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D src_off, uint32_t w, uint32_t h, const char *kind);
@@ -3171,6 +3193,7 @@ namespace {
     hit("vkDestroyDevice");
     PFN_vkDestroyDevice next = g.next_gdpa ? (PFN_vkDestroyDevice) g.next_gdpa(dev, "vkDestroyDevice") : nullptr;
     if (t_dev != &g_none) {
+      wd_unregister();  // §DUAL-WD：看門狗不再讀這個裝置（下面開始拆）
       if (g.out_local) s1b_stop_workers();
       std::lock_guard lk(g.mu);
       if (g.dev_b || g.present_calls) {
@@ -3405,6 +3428,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *ac, VkImage *out) {
+    B8eTrace _t8e(31, "CreateImage");  // §DUAL-WD
     std::lock_guard lk(g.mu);
     hit("vkCreateImage");
     seen_dev(dev);
@@ -3713,6 +3737,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL CreateCP(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *ac, VkPipeline *out) {
+    B8eTrace _t8e(32, "CreateCP");  // §DUAL-WD
     hit("vkCreateComputePipelines");
     struct One {
       bool ok = false;
@@ -3980,6 +4005,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL AllocMem(VkDevice dev, const VkMemoryAllocateInfo *ci, const VkAllocationCallbacks *ac, VkDeviceMemory *out) {
+    B8eTrace _t8e(29, "AllocMem");  // §DUAL-WD
     std::lock_guard lk(g.mu);
     hit("vkAllocateMemory");
     ensure_b();
@@ -4156,6 +4182,7 @@ namespace {
   }
 
   VKAPI_ATTR void VKAPI_CALL FreeMem(VkDevice dev, VkDeviceMemory h, const VkAllocationCallbacks *ac) {
+    B8eTrace _t8e(30, "FreeMem");  // §DUAL-WD
     // 釋放一塊 64 MB 的記憶體很慢：驅動 4～11 ms、整塊映射的影子 munmap 2～6 ms、第二張卡再一次。DXVK 每 20 秒左右把閒置的 chunk
     // 還回去，而且是在 dxvk-submit 上叫的——那條執行緒卡住的這十幾毫秒，這一幀的提交就送不出去，遊戲掉一幀
     // （2026-12-05：每次掉一幀都對到一筆 FreeMem；不掛 layer 時沒有影子與整塊映射，沒有這個現象）。
@@ -4241,6 +4268,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL MapMem(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp) {
+    B8eTrace _t8e(38, "MapMem");  // §DUAL-WD
     std::lock_guard lk(g.mu);
     hit("vkMapMemory");
     VkResult rs = VK_SUCCESS;
@@ -4309,6 +4337,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL BindImg(VkDevice dev, VkImage img, VkDeviceMemory mem, VkDeviceSize off) {
+    B8eTrace _t8e(33, "BindImg");  // §DUAL-WD
     std::lock_guard lk(g.mu);
     hit("vkBindImageMemory");
     VkResult r = g.A.bind_img ? g.A.bind_img(dev, img, mem, off) : VK_ERROR_INITIALIZATION_FAILED;
@@ -4332,6 +4361,7 @@ namespace {
     return VK_SUCCESS;
   }
   VKAPI_ATTR VkResult VKAPI_CALL BindImg2(VkDevice dev, uint32_t n, const VkBindImageMemoryInfo *bi) {
+    B8eTrace _t8e(34, "BindImg2");  // §DUAL-WD
     for (uint32_t i = 0; i < n; i++) {
       if (bi[i].pNext || !bi[i].memory) {
         std::lock_guard lk(g.mu);
@@ -4413,6 +4443,7 @@ namespace {
       }
       note_tick(c->tick);
       c->has_draw = false;
+      c->vs_taint = 0;  // §DUAL-TAINT
       c->color = VK_NULL_HANDLE;
       c->qpool = VK_NULL_HANDLE;
       c->b = VK_NULL_HANDLE;
@@ -4587,6 +4618,7 @@ namespace {
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags dep, uint32_t nm, const VkMemoryBarrier *pm, uint32_t nb, const VkBufferMemoryBarrier *pb, uint32_t ni, const VkImageMemoryBarrier *pi) {
+    B8eTrace _t8e(35, "CmdBarrier");  // §DUAL-WD
     std::unique_lock lk(g.mu);
     hit("vkCmdPipelineBarrier");
     uint64_t t0 = now_ns();
@@ -4641,6 +4673,7 @@ namespace {
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdCopyImg(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regions) {
+    B8eTrace _t8e(25, "CmdCopyImg");  // §DUAL-WD
     std::unique_lock lk(g.mu);
     hit("vkCmdCopyImage");
     uint64_t t0 = now_ns();
@@ -4690,6 +4723,7 @@ namespace {
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdBlit(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regions, VkFilter filter) {
+    B8eTrace _t8e(27, "CmdBlit");  // §DUAL-WD
     std::unique_lock lk(g.mu);
     hit("vkCmdBlitImage");
     Cb *c = cb_of(cb);
@@ -5381,6 +5415,7 @@ namespace {
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t n, const VkSubmitInfo *si, VkFence fence) {
+    B8eTrace _t8e(24, "QueueSubmit");  // §DUAL-WD
     if (g.out_local) return submit1_to_2(queue, n, si, fence);
     std::unique_lock lk(g.mu);
     hit("vkQueueSubmit");
@@ -5885,6 +5920,7 @@ namespace {
 #include "viple_layer_vrs.inc"
 #include "viple_layer_ep.inc"
 #include "viple_layer_rptime.inc"
+#include "viple_layer_wd.inc"  // §DUAL-WD：卡住看門狗
 
   struct Hook {
     const char *name;

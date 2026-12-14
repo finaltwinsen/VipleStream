@@ -83,7 +83,9 @@ namespace vr::compat {
   // ── §VR-DUAL-CONSIST：兩眼一致性（擷取／編碼端取樣，任何執行緒）────────────
 
   /// 一組左右眼縮圖（64×64，見 vr_dual_consist.h）。thumb_ms＝這一組取樣的成本（毫秒，只做記錄）。
-  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms = 0.0);
+  /// §DUAL-CONSIST-BURST：tick＝擷取的幀號；regular＝2 秒排程的那一對（進一致性判定）；burst＝開場逐幀窗口的那一對
+  /// （只進開場統計與 log）。兩者可以同時成立。
+  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms = 0.0, uint64_t tick = 0, bool regular = true, bool burst = false);
 
   struct consist_state_t {
     bool available = false;    ///< reset 之後收過樣本

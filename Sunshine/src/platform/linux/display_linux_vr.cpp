@@ -884,6 +884,9 @@ namespace platf::linux_vr {
       DualTimes times;
       // §VR-DUAL-CONSIST：兩眼共用的 2 秒取樣排程。由下面的 convert 迴圈每幀問一次，序號同時交給兩隻眼。
       vr::compat::dual_sample_scheduler_t consist_sched;
+      // §DUAL-CONSIST-BURST（2026-12-14）：開頭 20 秒每幀都取一對（只做開場統計，抓單一幀的錯位）
+      vr::compat::dual_burst_window_t consist_burst;
+      uint64_t consist_burst_seq = 0;
       int64_t frame_submit_ns = 0;
       int64_t frame_ready_ns = 0;
       uint64_t frame_tick = 0;
@@ -1053,7 +1056,10 @@ namespace platf::linux_vr {
           ConvertResult res[2];
           // §VR-DUAL-CONSIST：同一個迴圈決定這一幀要不要取樣，序號同時交給兩隻眼（同一幀一對，不再靠兩眼各自計時）。
           const int64_t consist_now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-          const uint64_t consist_seq = consist_sched.due(consist_now_ns);
+          const uint64_t consist_regular = consist_sched.due(consist_now_ns);
+          const bool consist_burst_on = consist_burst.active(consist_now_ns);
+          // 開場窗口的序號放在高位，跟 2 秒排程的序號分開（兩眼同一個值才算一對）
+          const uint64_t consist_seq = consist_regular ? consist_regular : (consist_burst_on ? (1ull << 62) + ++consist_burst_seq : 0);
           // §VR-DUAL-TILES：擷取端沒算位置（不該發生）就用正前方
           int org[2][2];
           for (int i = 0; i < 2; ++i) {
@@ -1088,7 +1094,7 @@ namespace platf::linux_vr {
           if (ok[0] && ok[1]) {
             // §VR-DUAL-CONSIST：兩眼的縮圖帶同一個取樣序號才是同一幀的一對；一眼取樣失敗就跳過這一對。
             if (res[0].has_thumb && res[1].has_thumb && res[0].thumb_seq != 0 && res[0].thumb_seq == res[1].thumb_seq) {
-              ::vr::compat::note_dual_thumbs(res[0].thumb, res[1].thumb, res[0].thumb_ms + res[1].thumb_ms);
+              ::vr::compat::note_dual_thumbs(res[0].thumb, res[1].thumb, res[0].thumb_ms + res[1].thumb_ms, vr->tick, consist_regular != 0, consist_burst_on);
             }
             eye[0].has_picture = eye[1].has_picture = true;
             fresh = true;  // §VR-DUAL-PIPE：新的一張在後面那塊，encode_one 送出時兩眼一起換到前面

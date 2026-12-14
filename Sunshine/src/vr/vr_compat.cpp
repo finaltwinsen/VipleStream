@@ -8,6 +8,9 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -49,6 +52,22 @@ namespace vr::compat {
     consist_status_e g_consist_last = consist_status_e::ok;
     double g_consist_last_ratio = 0.0;
     double g_consist_last_corr = 0.0;
+
+    // §DUAL-CONSIST-BURST（2026-12-14）：開場逐幀抽樣。每對都要比（不能像 2 秒那條「上一個還在跑就跳過」），
+    // 所以排進一條背景執行緒依序做；佇列滿（64 對）就跳過並計數。結果只進 g_burst，不碰 g_consist。
+    struct burst_job_t {
+      thumb_t l {}, r {};
+      uint64_t tick = 0;
+      int64_t t_ms = 0;
+      bool summary = false;  ///< 窗口結束：印摘要
+    };
+    std::mutex g_burst_mtx;
+    std::condition_variable g_burst_cv;
+    std::deque<burst_job_t> g_burst_q;
+    bool g_burst_thr = false;
+    consist_burst_stats_t g_burst;
+    eye_jump_tracker_t g_burst_jump;  ///< §DUAL-CONSIST-JUMP：只在 burst_worker 執行緒用（reset 時持 g_burst_mtx）
+    int64_t g_burst_t0_ms = -1;
 
     int64_t steady_ns() {
       return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -396,7 +415,103 @@ namespace vr::compat {
     return lim;
   }
 
-  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms) {
+  namespace {
+    void burst_worker() {
+      for (;;) {
+        burst_job_t j;
+        {
+          std::unique_lock lk(g_burst_mtx);
+          g_burst_cv.wait(lk, [] {
+            return !g_burst_q.empty();
+          });
+          j = std::move(g_burst_q.front());
+          g_burst_q.pop_front();
+        }
+        if (j.summary) {
+          std::lock_guard lk(g_burst_mtx);
+          if (g_burst.samples && !g_burst.reported) {
+            g_burst.reported = true;
+            BOOST_LOG(info) << format_burst_summary(g_burst, 20.0);
+          }
+          continue;
+        }
+        const consist_limits_t lim = dual_consist_limits();
+        const consist_compare_t cmp = compare_thumbs(j.l, j.r, lim);
+        eye_jump_t jump;
+        {
+          std::lock_guard lk(g_burst_mtx);
+          jump = g_burst_jump.push(j.l, j.r, j.tick);  // §DUAL-CONSIST-JUMP
+        }
+        consist_sample_t s;
+        s.now_ms = j.t_ms;
+        s.ok = cmp.status == consist_status_e::ok;
+        s.ratio = cmp.ratio;
+        s.corr = cmp.corr;
+        s.grad_corr = cmp.grad_corr;
+        s.shift = cmp.shift;
+        s.mean_l = cmp.mean_l;
+        s.mean_r = cmp.mean_r;
+        s.status = cmp.status;
+        std::lock_guard lk(g_burst_mtx);
+        if (g_burst.reported) {
+          continue;  // 已經印過摘要（新的場次會 reset）
+        }
+        if (g_burst_t0_ms < 0) {
+          g_burst_t0_ms = j.t_ms;
+        }
+        g_burst.note(s, j.tick);
+        if (!s.ok) {
+          BOOST_LOG(info) << format_burst_sample(s, j.tick, j.t_ms - g_burst_t0_ms);
+        }
+        if (jump.found) {
+          g_burst.note_jump(jump.tick);
+          BOOST_LOG(info) << format_eye_jump(jump, j.t_ms - g_burst_t0_ms);
+        }
+      }
+    }
+
+    void burst_push(burst_job_t &&j) {
+      std::lock_guard lk(g_burst_mtx);
+      if (!j.summary && g_burst_q.size() >= 64) {
+        g_burst.skipped++;
+        return;
+      }
+      if (!g_burst_thr) {
+        try {
+          std::thread(burst_worker).detach();
+          g_burst_thr = true;
+        } catch (...) {
+          return;
+        }
+      }
+      g_burst_q.push_back(std::move(j));
+      g_burst_cv.notify_one();
+    }
+  }  // namespace
+
+  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms, uint64_t tick, bool regular, bool burst) {
+    if (burst) {
+      burst_job_t j;
+      j.l = left;
+      j.r = right;
+      j.tick = tick;
+      j.t_ms = steady_ms();
+      burst_push(std::move(j));
+    } else {
+      bool want_summary = false;
+      {
+        std::lock_guard lk(g_burst_mtx);
+        want_summary = g_burst.samples > 0 && !g_burst.reported;
+      }
+      if (want_summary) {
+        burst_job_t j;
+        j.summary = true;
+        burst_push(std::move(j));
+      }
+    }
+    if (!regular) {
+      return;
+    }
     // 比對（21 個水平位移的相關係數）放到背景執行緒，不佔轉換／編碼那條執行緒；上一個還在跑就跳過這一組
     static std::future<void> job;
     if (job.valid() && job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
@@ -452,6 +567,12 @@ namespace vr::compat {
   }
 
   void reset_dual_consist() {
+    {
+      std::lock_guard bl(g_burst_mtx);  // §DUAL-CONSIST-BURST：新場次重新統計開場
+      g_burst = consist_burst_stats_t {};
+      g_burst_t0_ms = -1;
+      g_burst_jump.reset();
+    }
     std::lock_guard lk(g_consist_mtx);
     g_consist.reset();
     g_consist_available = false;

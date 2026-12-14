@@ -198,6 +198,9 @@ namespace vos {
 
   // ---------------------------------------------------------------- 模組
 
+  /// §DUAL-WD：Linux 不抓別的執行緒的堆疊（看門狗改列每條執行緒的 state／wchan，見 b8e_thread_dump）
+  inline std::string stack_line(long, uint8_t *, size_t, int) { return std::string(); }
+
   struct ModInfo {
     const char *file = nullptr;  ///< 模組路徑
     const char *sym = nullptr;  ///< 最近的符號（拿不到是 nullptr）

@@ -389,6 +389,28 @@ namespace vr::compat {
     }
   };
 
+  /// §DUAL-CONSIST-BURST（2026-12-14）：場次開頭的逐幀抽樣窗口。兩眼錯位幾乎都在遊戲剛開始時出現、而且只有一兩幀，
+  /// 2 秒一次的抽樣抓不到。開頭 len_ns 內每幀都取一對縮圖，結果只進開場統計（consist_burst_stats_t）與 log，
+  /// 不進一致性判定（載入畫面近乎單色，抽到的不一致多半是誤判，不可以讓相容結果變成 bad）。
+  struct dual_burst_window_t {
+    int64_t len_ns = 20000000000ll;  ///< 20 秒；0＝不開
+    int64_t start_ns = -1;  ///< 第一次問的時間（場次第一張可用的影像）
+
+    bool active(int64_t now_ns) {
+      if (len_ns <= 0) {
+        return false;
+      }
+      if (start_ns < 0) {
+        start_ns = now_ns;
+      }
+      return now_ns - start_ns < len_ns;
+    }
+
+    void reset() {
+      start_ns = -1;
+    }
+  };
+
   struct consist_sample_t {
     int64_t now_ms = 0;
     bool ok = true;
@@ -559,6 +581,166 @@ namespace vr::compat {
     std::snprintf(buf, sizeof(buf), "[VIPLE-DUAL-CONSIST] sample: %s ratio=%.2f corr=%.2f grad=%.2f shift=%d mean=%d/%d blk=%.2f blk50=%.2f streak=%u thumb=%.2fms",
       consist_status_name(s.status), s.ratio, s.corr, s.grad_corr, s.shift, s.mean_l, s.mean_r, s.block_corr, s.block_corr_p50, streak, s.thumb_ms);
     return buf;
+  }
+
+  /// §DUAL-CONSIST-BURST：開場逐幀抽樣的統計（每個場次一份；窗口結束時印一行）
+  struct consist_burst_stats_t {
+    static constexpr std::size_t kMaxTicks = 48;
+    uint32_t samples = 0;
+    uint32_t bad = 0;
+    uint32_t skipped = 0;  ///< 比對工作排不進去（佇列滿）而跳過的對數
+    uint32_t by_status[5] {};
+    uint64_t first_tick = 0, last_tick = 0;
+    std::array<uint64_t, kMaxTicks> bad_ticks {};
+    std::size_t n_bad_ticks = 0;
+    bool reported = false;
+    uint32_t jumps = 0;  ///< §DUAL-CONSIST-JUMP：單眼離群的幀數
+    std::array<uint64_t, 16> jump_ticks {};
+    std::size_t n_jump_ticks = 0;
+
+    void note_jump(uint64_t tick) {
+      jumps++;
+      if (n_jump_ticks < jump_ticks.size()) {
+        jump_ticks[n_jump_ticks++] = tick;
+      }
+    }
+
+    void note(const consist_sample_t &s, uint64_t tick) {
+      if (samples == 0) {
+        first_tick = tick;
+      }
+      samples++;
+      last_tick = std::max(last_tick, tick);
+      const auto k = static_cast<std::size_t>(s.status);
+      if (k < 5) {
+        by_status[k]++;
+      }
+      if (!s.ok) {
+        bad++;
+        if (n_bad_ticks < kMaxTicks) {
+          bad_ticks[n_bad_ticks++] = tick;
+        }
+      }
+    }
+  };
+
+  /// §DUAL-CONSIST-JUMP（2026-12-14）：時間上的單眼離群。左右比（compare_thumbs）在近乎單色的載入畫面分不出真錯位，
+  /// 所以另外每隻眼跟自己的前後幀比：連續三個 tick（t-1、t、t+1）裡，某隻眼的 t 跟前後兩幀都差很多、前後兩幀卻彼此相近，
+  /// 另一隻眼同一段又是連續的——就是「只有一隻眼換了一幀不對的內容」。差異用 64×64 縮圖的平均絕對差（不怕低紋理）。
+  inline double thumb_mad(const thumb_t &a, const thumb_t &b) {
+    uint64_t sum = 0;
+    for (std::size_t i = 0; i < kThumbSamples; i++) {
+      sum += static_cast<uint64_t>(a[i] > b[i] ? a[i] - b[i] : b[i] - a[i]);
+    }
+    return static_cast<double>(sum) / static_cast<double>(kThumbSamples);
+  }
+
+  struct eye_jump_t {
+    bool found = false;
+    int eye = -1;          ///< 0＝左、1＝右
+    uint64_t tick = 0;     ///< 離群的那一幀（中間那個）
+    double mad_prev = 0, mad_next = 0, mad_skip = 0;  ///< 離群眼：中間對前、中間對後、前對後
+    double other_prev = 0, other_next = 0;            ///< 另一隻眼：中間對前、中間對後
+  };
+
+  struct eye_jump_tracker_t {
+    static constexpr double kJumpMin = 10.0;   ///< 中間那幀對前後都至少差這麼多（0..255 的平均絕對差）
+    static constexpr double kJumpRatio = 3.0;  ///< 而且是「前對後」差異的這麼多倍
+    static constexpr double kOtherMax = 0.5;   ///< 另一隻眼同一段的差異要小於離群眼的這個比例（兩眼一起換場景不算）
+    thumb_t l[2] {}, r[2] {};                  ///< [0]＝t-1、[1]＝t
+    uint64_t tick[2] {};
+    int have = 0;
+
+    void reset() {
+      have = 0;
+    }
+
+    /// 餵新的一對（tick 要連續才算；不連續就從這一對重新開始）。回傳中間那一幀（上一對）是不是單眼離群。
+    eye_jump_t push(const thumb_t &nl, const thumb_t &nr, uint64_t t) {
+      eye_jump_t out;
+      if (have > 0 && t != tick[have - 1] + 1) {
+        have = 0;
+      }
+      if (have == 2) {
+        const thumb_t *eyes[2][3] = {{&l[0], &l[1], &nl}, {&r[0], &r[1], &nr}};
+        double mp[2], mn[2], ms[2];
+        for (int e = 0; e < 2; e++) {
+          mp[e] = thumb_mad(*eyes[e][1], *eyes[e][0]);
+          mn[e] = thumb_mad(*eyes[e][1], *eyes[e][2]);
+          ms[e] = thumb_mad(*eyes[e][0], *eyes[e][2]);
+        }
+        for (int e = 0; e < 2 && !out.found; e++) {
+          const int o = 1 - e;
+          const double lo = std::min(mp[e], mn[e]);
+          if (lo >= kJumpMin && lo >= kJumpRatio * ms[e] && std::max(mp[o], mn[o]) <= kOtherMax * lo) {
+            out.found = true;
+            out.eye = e;
+            out.tick = tick[1];
+            out.mad_prev = mp[e];
+            out.mad_next = mn[e];
+            out.mad_skip = ms[e];
+            out.other_prev = mp[o];
+            out.other_next = mn[o];
+          }
+        }
+        l[0] = l[1];
+        r[0] = r[1];
+        tick[0] = tick[1];
+        have = 1;
+      }
+      l[have] = nl;
+      r[have] = nr;
+      tick[have] = t;
+      have++;
+      return out;
+    }
+  };
+
+  inline std::string format_eye_jump(const eye_jump_t &j, int64_t rel_ms) {
+    char buf[260];
+    std::snprintf(buf, sizeof(buf), "[VIPLE-DUAL-CONSIST] opening one-eye jump: tick=%llu t=+%lldms eye=%s mad prev/next/skip=%.1f/%.1f/%.1f other eye prev/next=%.1f/%.1f",
+      static_cast<unsigned long long>(j.tick), static_cast<long long>(rel_ms), j.eye == 0 ? "L" : "R", j.mad_prev, j.mad_next, j.mad_skip, j.other_prev, j.other_next);
+    return buf;
+  }
+
+  /// 開場逐幀抽樣的一個不一致樣本（帶擷取 tick，跟 layer 的 [VIPLE-DUAL-TAINT] tick 對得起來）
+  inline std::string format_burst_sample(const consist_sample_t &s, uint64_t tick, int64_t rel_ms) {
+    char buf[300];
+    std::snprintf(buf, sizeof(buf), "[VIPLE-DUAL-CONSIST] opening: tick=%llu t=+%lldms %s ratio=%.2f corr=%.2f grad=%.2f shift=%d mean=%d/%d",
+      static_cast<unsigned long long>(tick), static_cast<long long>(rel_ms), consist_status_name(s.status), s.ratio, s.corr, s.grad_corr, s.shift, s.mean_l, s.mean_r);
+    return buf;
+  }
+
+  /// 開場窗口的摘要（一行）
+  inline std::string format_burst_summary(const consist_burst_stats_t &b, double window_s) {
+    std::string o;
+    char buf[320];
+    std::snprintf(buf, sizeof(buf),
+      "[VIPLE-DUAL-CONSIST] opening summary: %.0fs pairs=%u bad=%u (black=%u uniform=%u ratio=%u structure=%u) skipped=%u ticks=%llu..%llu bad_ticks=",
+      window_s, b.samples, b.bad, b.by_status[1], b.by_status[2], b.by_status[3], b.by_status[4], b.skipped,
+      static_cast<unsigned long long>(b.first_tick), static_cast<unsigned long long>(b.last_tick));
+    o = buf;
+    for (std::size_t i = 0; i < b.n_bad_ticks; i++) {
+      std::snprintf(buf, sizeof(buf), "%s%llu", i ? "," : "", static_cast<unsigned long long>(b.bad_ticks[i]));
+      o += buf;
+    }
+    if (b.n_bad_ticks == 0) {
+      o += "-";
+    } else if (b.bad > b.n_bad_ticks) {
+      o += ",...";
+    }
+    std::snprintf(buf, sizeof(buf), " one_eye_jumps=%u jump_ticks=", b.jumps);
+    o += buf;
+    for (std::size_t i = 0; i < b.n_jump_ticks; i++) {
+      std::snprintf(buf, sizeof(buf), "%s%llu", i ? "," : "", static_cast<unsigned long long>(b.jump_ticks[i]));
+      o += buf;
+    }
+    if (b.n_jump_ticks == 0) {
+      o += "-";
+    } else if (b.jumps > b.n_jump_ticks) {
+      o += ",...";
+    }
+    return o;
   }
 
   /// 給 [VIPLE-VR-COMPAT] outcome 的 consist= 欄位：bad＝至少有連續 N 次不一致；warn＝零星不一致；ok＝全部一致

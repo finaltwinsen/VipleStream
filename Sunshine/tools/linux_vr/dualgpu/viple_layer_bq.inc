@@ -7,6 +7,18 @@
 //   - 沒有特別編碼的命令：先等佇列做完，再由原本的執行緒直接呼叫（一定正確，只是慢）。
 //   - command pool 與 descriptor pool 的外部同步：第二張卡的 command buffer 只有 worker 在錄；要配置、釋放之前先等佇列做完。
 // VIPLE_MIRROR_BREC=0 關掉（全部由原本的執行緒直接呼叫）。只用在 OUT=local。
+// §DUAL-WD：Bq::wait 的等待（迴圈裡的 i 只在進入慢路徑那一次記）
+inline void wd_bq_wait_begin(const void *q) {
+  WdSlot *m = wd_me();
+  if (m->wobj.load(std::memory_order_relaxed)) return;
+  m->wwhat.store("bq_wait", std::memory_order_relaxed);
+  m->wt0.store(now_ns(), std::memory_order_relaxed);
+  m->wobj.store(q, std::memory_order_release);
+}
+inline void wd_bq_wait_end(const void *q) {
+  WdSlot *m = wd_me();
+  if (m->wobj.load(std::memory_order_relaxed) == q) m->wobj.store(nullptr, std::memory_order_release);
+}
 struct BqHdr {
   void (*run)(void *);
   uint32_t size;
@@ -26,6 +38,9 @@ struct Bq {
   std::atomic<int> quit {0};
   bool lockstep = false;  // VIPLE_MIRROR_BREC=2：編一筆就等它做完（診斷用）
   std::thread th;
+  // §DUAL-WD：worker 的執行緒 id 與正在做的那一筆（函式指標；看門狗印「第二張卡的錄製執行緒在做什麼」）
+  std::atomic<long> wtid {0};
+  std::atomic<void *> cur_run {nullptr};
 
   std::pair<void *, uint64_t> who[12] {};  // 誰在等（診斷用）
   void note(void *ra) {
@@ -50,12 +65,15 @@ struct Bq {
     if (own) mu.lock();
     uint64_t x = w.load(std::memory_order_relaxed), off = x & (kCap - 1);
     const uint64_t skip = off + sz > kCap ? kCap - off : 0;
-    while (x + skip + sz - seen > kCap) {
-      seen = tail.load(std::memory_order_acquire);
-      if (x + skip + sz - seen <= kCap) break;
-      n_full++;
-      publish();
-      usleep(20);
+    if (x + skip + sz - seen > kCap) {
+      WdWait wdw("bq_full", this);  // §DUAL-WD：佇列滿了（拿著佇列鎖等 worker）
+      while (x + skip + sz - seen > kCap) {
+        seen = tail.load(std::memory_order_acquire);
+        if (x + skip + sz - seen <= kCap) break;
+        n_full++;
+        publish();
+        usleep(20);
+      }
     }
     if (skip) {
       *(BqHdr *) (buf + off) = {nullptr, (uint32_t) skip, 0};
@@ -91,13 +109,16 @@ struct Bq {
     for (int i = 0; tail.load(std::memory_order_acquire) < pos; i++) {
       if (i < 4000) __builtin_ia32_pause();
       else {
+        if (i == 4000) wd_bq_wait_begin(this);  // §DUAL-WD：自旋完還沒做完才記（沒有逾時的等待）
         usleep(20);
         wake();
       }
     }
+    wd_bq_wait_end(this);
   }
   void loop() {
     pthread_setname_np(pthread_self(), "viple-b-rec");
+    wtid.store(wd_me()->tid.load(std::memory_order_relaxed), std::memory_order_relaxed);
     uint64_t t = 0;
     int idle = 0;
     for (;;) {
@@ -118,11 +139,13 @@ struct Bq {
       idle = 0;
       for (int k = 0; t != h; k++) {
         auto *c = (BqHdr *) (buf + (t & (kCap - 1)));
+        cur_run.store((void *) c->run, std::memory_order_relaxed);
         if (c->run) c->run(c + 1);
         t += c->size;
         if ((k & 15) == 15) tail.store(t, std::memory_order_release);
       }
       tail.store(t, std::memory_order_release);
+      cur_run.store(nullptr, std::memory_order_relaxed);
     }
   }
 };
@@ -644,6 +667,7 @@ void bq_start() {  // 第一次在第二張卡錄製時呼叫（持有鎖）
   g.bq->th = std::thread([q = g.bq] { q->loop(); });
   g.bq_on = true;
   logf("第二張卡的命令錄製改由另一條執行緒做");
+  wd_register();  // §DUAL-WD
 }
 void bq_stop() {
   if (!g.bq) return;

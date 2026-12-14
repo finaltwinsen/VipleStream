@@ -878,6 +878,18 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   cs_split_end_frame();
   g_mp.frame.fetch_add(1);
   mp_stats_tick();
+  {
+    // §DUAL-WD 自測：設定 VIPLE_MIRROR_WD_SELFTEST=<毫秒> 時，第 300 個擷取幀在持有 g.mu 的情況下睡這麼久（只一次），
+    // 用來驗證看門狗真的會記下卡住的進入點、鎖的持有者與堆疊。預設不設＝完全不做
+    static const long wd_selftest_ms = [] {
+      const char *e = vcfg("VIPLE_MIRROR_WD_SELFTEST");
+      return e ? atol(e) : 0L;
+    }();
+    if (wd_selftest_ms > 0 && g_mp.frame.load() == 300) {
+      logfmt("[VIPLE-WD] 自測：持有 g.mu 睡 %ld ms（VIPLE_MIRROR_WD_SELFTEST）", wd_selftest_ms);
+      std::this_thread::sleep_for(std::chrono::milliseconds(wd_selftest_ms));
+    }
+  }
   if (g_mp.mode != 1 || !g.out_local || !g.dev_b || g.b_failed) return;
   if (mp_dev_fault()) return;
   // §VR-DUALGPU B5：停分眼之後擷取不停，改第一張卡送兩眼（原本這裡跟著停，頭盔畫面就斷了）
@@ -933,6 +945,29 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   if (tick == g_mp.last_tick) return;  // 同一幀又複製了一次
   const MpRingAction act = mp_ensure_ring(lk, cap_w, cap_h, ring_fmt, ims[0].format, ims[1].format, tick);
   if (!g.cap_ready || act == MpRingAction::Skip) return;
+  // §DUAL-TAINT（2026-12-14）：這一幀送出的 command buffer 裡，B 讀到沒有內容的影像（見 viple_layer_vsave.inc）。
+  // 右眼會畫成別的樣子（陰影圖是空的、RT 沒內容），兩眼對不上：整對不送，server 與頭盔沿用上一對（兩眼同進退）。
+  // 不知道屬於哪一條 command buffer 的（g_vs_taint_glob）這一幀與下一幀都算。
+  {
+    const uint32_t tg = g_vs_taint_glob.exchange(0, std::memory_order_relaxed), ts = g_vs_taint_sub.exchange(0, std::memory_order_relaxed);
+    const uint32_t t = tg | ts | g_mp.taint_carry;
+    g_mp.taint_carry = tg;
+    if (!t) g_mp.taint_run = 0;
+    if (t) {
+      g_mp.taint_n++;
+      // 連續不送最多 2 幀：某款遊戲若每一幀都踩到（判斷有誤或一直缺內容），頭盔不會因此整個停在舊畫面
+      const bool drop = vs_taint_drop_on() && g_mp.taint_run < 2;
+      g_mp.taint_run = drop ? g_mp.taint_run + 1 : 0;
+      if (g_mp.taint_logs++ < 300)
+        logfmt("[VIPLE-DUAL-TAINT] tick=%llu 幀=%llu B 這一幀用到沒同步的內容（%s）→ %s", (unsigned long long) tick, (unsigned long long) g_mp.frame.load(), vs_taint_names(t).c_str(),
+          drop ? "這一幀兩眼都不送" : "照送（只記 log）");
+      if (drop) {
+        g_mp.last_tick = tick;
+        g_mp.taint_drop++;
+        return;
+      }
+    }
+  }
   const VkFormat tmp_fmt = (act == MpRingAction::BlitScale) ? (VkFormat) mp_scale_tmp_format((uint32_t) im.format, (uint32_t) g.cap_fmt) : VK_FORMAT_UNDEFINED;
   if (tmp_fmt != VK_FORMAT_UNDEFINED) {
     for (int e = 0; e < 2; e++) {

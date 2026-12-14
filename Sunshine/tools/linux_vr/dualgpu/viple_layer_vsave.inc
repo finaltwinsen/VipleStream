@@ -88,6 +88,36 @@ struct VsGlobal {
 };
 VsGlobal g_vs;
 
+thread_local Cb *t_vs_c = nullptr;  // 這條執行緒最近在錄的 command buffer（記 log 用：誰讀到旁觀鏡頭的影像）
+
+// §DUAL-TAINT（2026-12-14）：B 這一幀會讀到沒有內容（或不完整）的影像。開場時這類事件集中出現（旁觀鏡頭判斷的影像其實是
+// 陰影圖、延後配置的 RT 第一次被讀、clear 補不到），那一幀右眼畫成別的樣子，兩眼對不上。記在正在錄的 command buffer 上，
+// 送出時收集、擷取時決定這一幀要不要送（VIPLE_MIRROR_TAINT_DROP，預設開：兩眼都不送，server 沿用上一對）。
+enum : uint32_t { kTaintRevoke = 1, kTaintReadEmpty = 2, kTaintLoadFirst = 4, kTaintClrLost = 8, kTaintMatFail = 16, kTaintXferSkip = 32, kTaintWarm = 64 };
+thread_local bool t_vs_write = false;  // vs_need 這次是要整張寫（copy 的目的）：不算讀到空內容
+void vs_taint(Cb *c, uint32_t why) {
+  Cb *w = c ? c : t_vs_c;
+  if (w && w->b_recording) w->vs_taint |= why;
+  else g_vs_taint_glob.fetch_or(why, std::memory_order_relaxed);
+}
+std::string vs_taint_names(uint32_t t) {
+  static const char *n[] = {"旁觀鏡頭影像改回兩張卡（這次讀到空的）", "延後配置的影像第一次被讀", "第一次當 attachment 就 LOAD", "clear 沒補到", "B 配置失敗", "copy 來源在 B 上沒內容",
+    "第一幀 B 不畫"};
+  std::string o;
+  for (int i = 0; i < 7; i++)
+    if (t & (1u << i)) o += o.empty() ? n[i] : std::string("、") + n[i];
+  return o;
+}
+bool vs_taint_drop_on() {
+  static const bool on = [] {
+    const char *e = vcfg("VIPLE_MIRROR_TAINT_DROP");
+    const bool v = !(e && e[0] == '0');
+    logfmt("[VIPLE-DUAL-TAINT] B 用到沒同步內容的那一幀不送：%s（VIPLE_MIRROR_TAINT_DROP）", v ? "開" : "關（只記 log）");
+    return v;
+  }();
+  return on;
+}
+
 VkImageAspectFlags vs_aspect(VkFormat f) {
   switch (f) {
     case VK_FORMAT_D16_UNORM:
@@ -262,6 +292,7 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
     br = VK_ERROR_UNKNOWN;
   }
   if (br != VK_SUCCESS) {
+    vs_taint(nullptr, kTaintMatFail);  // §DUAL-TAINT
     if (g_vs.mat_fail++ < 8) logfmt("[VIPLE-VRAM] 影像 %llx 在 B 配置失敗 %d（%.1f MB，%s），B 上這次不用它", (unsigned long long) key, (int) br, (double) e.size / 1048576.0, why);
     return false;
   }
@@ -288,7 +319,7 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
       (unsigned) im.samples, (double) e.size / 1048576.0, nv, why, (unsigned long long) g_mp.frame.load(), (double) (now_ns() - t0) / 1e6, (unsigned long long) g_vs.n_mat.load(),
       (double) g_vs.kb_mat.load() / 1024.0, (unsigned long long) g_vs.n_pend.load(), (double) g_vs.kb_pend.load() / 1024.0);
   if (clr) clr->clr = e.clr, clr->cc = e.cc, clr->cds = e.cds;
-  else if (e.clr) g_vs.clr_lost++;
+  else if (e.clr) g_vs.clr_lost++, vs_taint(nullptr, kTaintClrLost);
   g.vs_lazy.erase(le);
   return true;
 }
@@ -296,9 +327,10 @@ bool vs_materialize(uint64_t key, const char *why) { return vs_materialize(key, 
 
 // B 上要用這張影像（要它的內容或要寫它）：配置；原本當成「只有第一張卡需要」的，記 log、改回兩張卡都畫。
 // c／lay：在 B 那條 command buffer 補一個 UNDEFINED → lay 的 barrier（呼叫端保證在 render pass 外）
-thread_local Cb *t_vs_c = nullptr;  // 這條執行緒最近在錄的 command buffer（記 log 用：誰讀到旁觀鏡頭的影像）
 bool vs_need(uint64_t key, Img &im, const char *why, Cb *c, VkImageLayout lay) {
   if (im.vs != 1) return im.b != VK_NULL_HANDLE;
+  // §DUAL-TAINT：B 要讀（不是整張寫、也不是當 attachment）一張 B 上從沒畫過的影像：這一幀 B 讀到空內容
+  if (!t_vs_write && strcmp(why, "attachment") != 0) vs_taint(c, im.vs_spec && !im.vs_need ? kTaintRevoke : kTaintReadEmpty);
   if (im.vs_spec && !im.vs_need) {
     im.vs_need = true;
     g_vs.revoke++;
@@ -403,6 +435,7 @@ bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const c
     // 來源在 B 上從沒畫過（內容是空的）：拷過去沒有意義。目的在 B 上有用而來源是旁觀鏡頭的話，旁觀鏡頭改回兩張卡都畫
     const bool dst_live = dst && (id == g.images.end() || (id->second.vs != 1 && !vs_b_dead(id->second)));
     Img &s = is->second;
+    if (dst_live) vs_taint(c, kTaintXferSkip);  // §DUAL-TAINT：B 上目的那張少了這次 copy 的內容
     if (dst_live && s.vs_spec && !s.vs_need) {
       s.vs_need = true;
       g_vs.revoke++;
@@ -420,7 +453,10 @@ bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const c
       g_vs.xfer_skip++;
       return false;
     }
-    return vs_need(K(dst), id->second, why, c, dst_layout);
+    t_vs_write = true;  // §DUAL-TAINT：copy 的目的，B 照做就有內容
+    const bool r = vs_need(K(dst), id->second, why, c, dst_layout);
+    t_vs_write = false;
+    return r;
   }
   return true;
 }
@@ -616,6 +652,7 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
     c->mp_side = 0;
     c->mp_eye_side = false;
     c->rp_eye = false;
+    vs_taint(c, kTaintWarm);  // §DUAL-TAINT：這一幀 B 沒畫眼睛
     if (g_vs.warm_rp++ < 6) logfmt("[VIPLE-VRAM] 第一幀：繪圖層 %ux%u 只在第一張卡畫（還不知道眼別%s）", info->renderArea.extent.width, info->renderArea.extent.height, eye_known ? "" : "、也還不知道眼睛尺寸");
     return true;
   }
@@ -630,6 +667,7 @@ void vs_rp_need(Cb *c, const VkRenderingInfo *info) {
   const int n = vs_rp_atts(info, at, 12);
   for (int i = 0; i < n; i++) {
     if (at[i].im->vs != 1) continue;
+    if (at[i].load) vs_taint(c, kTaintLoadFirst);  // §DUAL-TAINT
     if (at[i].load && g_vs.load_first++ < 8)
       logfmt("[VIPLE-VRAM] 影像 %llx %ux%u 在 B 第一次用就要 LOAD（B 上沒有之前的內容，和以前 B 沒畫過時一樣）", (unsigned long long) at[i].key, at[i].im->w, at[i].im->h);
     vs_need(at[i].key, *at[i].im, "attachment", c, at[i].lay);
@@ -654,6 +692,7 @@ void vs_budget(VkPhysicalDevice phys, double *use, double *bud) {
 }
 void vs_stats() {
   if (g_mp.mode != 1 || (g_vs.stat_n++ % 6) != 0) return;
+  if (g_mp.taint_n) logfmt("[VIPLE-DUAL-TAINT] 累計：B 用到沒同步內容的擷取幀 %llu 幀、其中不送 %llu 幀", (unsigned long long) g_mp.taint_n, (unsigned long long) g_mp.taint_drop);
   double ua, ba, ub, bb;
   vs_budget(g.phys_a, &ua, &ba);
   vs_budget(g.phys_b, &ub, &bb);
