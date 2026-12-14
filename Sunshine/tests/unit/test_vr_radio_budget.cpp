@@ -137,8 +137,15 @@ TEST(VrRadioBudget, Replay0834UplinkGapCutsFastAndRepeatsAfterCooldown) {
   EXPECT_EQ(s.p.cuts(), 1) << "冷卻 2 s 內同一串事件不連砍";
   s.run(2, both_good(), 84);
   EXPECT_EQ(s.p.cuts(), 2);
-  s.run(20, both_good(), 84);
   EXPECT_EQ(s.p.budget_kbps(), rb::k_min_kbps) << "不低於下限";
+  // §VR-RADIO-BUDGET-EVIDENCE-1214（期望值改了）：降到下限之後空檔照舊＝降了沒用，最後一刀 2＋8 s 後回復到這串之前的值，
+  // 而且這串是強證據（綁得住＋上行空檔），遲滯期間連強證據也不再降（交給 radio_dual_t 退回只走一條）
+  s.run(20, both_good(), 84);
+  EXPECT_EQ(s.p.reverts(), 1);
+  EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps);
+  EXPECT_EQ(s.p.cuts(), 2);
+  EXPECT_TRUE(s.has("verify: cut undone 80000 -> 160000 kbps: bad seconds did not drop with less on air"));
+  EXPECT_TRUE(s.has("all cuts paused for 60 s"));
 }
 
 TEST(VrRadioBudget, SingleMildSecondDoesNotCutButTwoInFiveDo) {
@@ -294,8 +301,12 @@ namespace {
 
   /// 先把預算降到下限（08:34:58 那種上行空檔連續幾秒）
   void drive_to_floor(sim_t &s) {
+    // §VR-RADIO-BUDGET-EVIDENCE-1214：降到下限、之後真的變乾淨（驗證保留）。原本空檔連 12 s 不停，新規則會判「降了沒用」回復
     s.run(10, both_good());
-    s.run(12, both_good(), 90);
+    s.run(3.5, both_good(), 90);
+    ASSERT_EQ(s.p.budget_kbps(), rb::k_min_kbps);
+    s.run(12, both_good());
+    ASSERT_EQ(s.p.kept(), 1);
     ASSERT_EQ(s.p.budget_kbps(), rb::k_min_kbps);
   }
 }  // namespace
@@ -414,4 +425,190 @@ TEST(VrRadioBudgetSticky, ReplayB3WithTheRealLoadStillRecoversToTheStartBudget) 
   EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps);
   s.run(120, both_good());
   EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps) << "沒頂到上限：不超過起始預算";
+}
+
+// ── §VR-RADIO-BUDGET-EVIDENCE-1214 ─────────────────────────────────
+
+namespace {
+  /// 轉接器（L2）被 hub 暫停中；家用那條（L1）送達率 l1_deliv
+  std::vector<rb::link_in_t> l2_paused(int l1_deliv = 99, int l1_rtt_ms10 = 20) {
+    auto v = std::vector<rb::link_in_t> {radio_link(0, 1, l1_deliv, l1_rtt_ms10), radio_link(1, 2, -1, 30, true)};
+    v[1].sending = false;
+    return v;
+  }
+
+  /// 兩條都送，L2 差（apon_s2 11:24:31：79%、+279 ms；apon_d2 11:35:29：87%、+103 ms）
+  std::vector<rb::link_in_t> l2_bad(int deliv, int rtt_ms10) {
+    return {radio_link(0, 1, 99, 20), radio_link(1, 2, deliv, rtt_ms10, true)};
+  }
+}  // namespace
+
+TEST(VrRadioBudgetEvidence, ReplayAponS2ControllerBelowTheCapDoesNotCut) {
+  // apon_s2 11:24:31：L2 剛放行 4.7 s，送達率 79%、往返 +279 ms；控制器自己停在 29835（fec 40%），兩份上線量約 86 Mbps，
+  // 遠低於 160000——降到 38834 也還在 applied 之上，降了等於沒降
+  sim_t s;
+  s.fec = 40;
+  s.applied_fixed = 29835;
+  s.run(10, both_good());
+  s.run(8, l2_paused());
+  s.run(4, both_good());
+  s.run(1, l2_bad(79, 2810));
+  EXPECT_EQ(s.p.cuts(), 0);
+  EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps);
+  EXPECT_GE(s.p.skipped_unbound(), 1);
+  EXPECT_TRUE(s.has("the budget is not what limits them"));
+  // 同一串連著幾秒：說明行最多 10 s 一行
+  s.run(3, l2_bad(79, 2810));
+  EXPECT_EQ(s.count("not cut ("), 1);
+}
+
+TEST(VrRadioBudgetEvidence, ReplayAponS2CutThenStillBadWithOneLinkIsUndone) {
+  // 同 11:24:31，但假設預算綁得住（控制器頂在上限）：降了之後 0.3 s hub 就暫停 L2，只扛一份的 L1 照樣每 3 秒一個壞秒
+  // （s2 整場 off 期間 bad 3/9、4/9、4/7；熱點關掉的 apoff 也一樣）→ 只扛一份也一樣壞＝不是量太大，回復（間接證據，不進遲滯）
+  sim_t s;
+  s.fec = 40;
+  s.run(10, both_good());
+  s.run(1, l2_bad(79, 2810));
+  ASSERT_EQ(s.p.cuts(), 1);
+  ASSERT_EQ(s.p.budget_kbps(), 112000);
+  EXPECT_TRUE(s.p.verifying());
+  for (int i = 0; i < 4; ++i) {
+    s.run(1, l2_paused(86));
+    s.run(2, l2_paused());
+  }
+  EXPECT_EQ(s.p.reverts(), 1);
+  EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps);
+  EXPECT_TRUE(s.has("bad seconds go on with one link carrying"));
+  EXPECT_FALSE(s.has("cuts paused for"));
+  EXPECT_FALSE(s.p.suppressed(s.t));
+  // 不進遲滯：真的又綁得住又壞，照樣可以降
+  s.run(10, both_good());
+  s.run(1, l2_bad(79, 2810));
+  EXPECT_EQ(s.p.cuts(), 2);
+}
+
+TEST(VrRadioBudgetEvidence, ReplayRb4DAftermathRightAfterThePauseIsNotEvidence) {
+  // 12-14 rb4_d（部署後真頭盔）：12:22:36 兩份上線量 159798／160000、救不回的幀 → 降；12:22:38.9 hub 暫停 L2；
+  // 12:22:41.9～42.3 救不回的幀＋缺包 8.95%＋上行空檔 82 ms 是同一串的餘波。第一版把這 2 個壞秒當成「只扛一份也壞」、
+  // 8 s 就回復並進遲滯。現在暫停後 5 s 內只扛一份的秒不算；之後乾淨＝沒有反證，等兩條都送的秒或逾時
+  sim_t s;
+  s.run(10, both_good());
+  s.run(1, both_good(), 30, true);
+  s.run(1, both_good(), 30, true);
+  ASSERT_EQ(s.p.cuts(), 1);
+  s.run(2, both_good());
+  s.run(3, l2_paused(), 82, true);  // 餘波
+  s.run(8, l2_paused());
+  EXPECT_EQ(s.p.reverts(), 0) << "餘波不算只扛一份的反證";
+  EXPECT_TRUE(s.p.verifying());
+  s.run(40, l2_paused());
+  EXPECT_EQ(s.p.reverts(), 1) << "一直沒有兩條都送的秒：逾時，沒證明有效 → 回復";
+  EXPECT_TRUE(s.has("no proof it helped"));
+  EXPECT_FALSE(s.p.suppressed(s.t));
+}
+
+TEST(VrRadioBudgetEvidence, ReplayAponD2CutsThatDoNotHelpWithBothLinksAreUndone) {
+  // apon_d2 11:35:23（2 of 5 bad，L2 89%）、11:35:29（L2 +103 ms、87%）降到 80000 之後，兩條都送的 11:35:30～40 照樣 bad 2/9
+  // （送達率 68%、往返 +136 ms）→ 兩條都送的壞秒沒有變少，回復到這串之前的 160000
+  sim_t s;
+  s.fec = 40;
+  s.run(10, both_good());
+  s.run(1, l2_bad(89, 30));
+  s.run(1, both_good());
+  s.run(1, l2_bad(89, 30));
+  ASSERT_EQ(s.p.cuts(), 1);
+  s.run(3, both_good());
+  s.run(1, l2_bad(87, 1060));
+  ASSERT_EQ(s.p.cuts(), 2);
+  ASSERT_EQ(s.p.budget_kbps(), rb::k_min_kbps);
+  for (int i = 0; i < 4; ++i) {
+    s.run(1, l2_bad(89, 30));
+    s.run(2, both_good());
+  }
+  EXPECT_EQ(s.p.reverts(), 1);
+  EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps) << "整串回復到這串開始前的值";
+  EXPECT_TRUE(s.has("bad seconds did not drop with less on air"));
+  // 回復後同樣的單條壞秒不再降
+  const int cuts = s.p.cuts();
+  for (int i = 0; i < 5; ++i) {
+    s.run(1, l2_bad(87, 1060));
+    s.run(2, both_good());
+  }
+  EXPECT_EQ(s.p.cuts(), cuts);
+}
+
+TEST(VrRadioBudgetEvidence, BothLinksDegradingTogetherAndCutHelpsIsKept) {
+  // 兩條同一秒一起變差（指向同一顆無線電的空中時間），降了之後乾淨 → 保留
+  sim_t s;
+  s.run(10, both_good());
+  const std::vector<rb::link_in_t> both_bad {radio_link(0, 1, 85, 20), radio_link(1, 2, 86, 30, true)};
+  s.run(2, both_bad);
+  ASSERT_EQ(s.p.cuts(), 1);
+  EXPECT_TRUE(s.has("2 link(s) degraded this second (strong)"));
+  s.run(12, both_good());
+  EXPECT_EQ(s.p.kept(), 1);
+  EXPECT_EQ(s.p.reverts(), 0);
+  EXPECT_EQ(s.p.budget_kbps(), 112000);
+  EXPECT_TRUE(s.has("verify: cut kept at 112000 kbps (was 160000 before the cut) - it helped"));
+}
+
+TEST(VrRadioBudgetEvidence, StrongEvidenceStillCutsDuringSingleLinkHysteresis) {
+  // 先照 apon_d2 進遲滯（那串只有 L2 差＝弱證據 → 只擋單條的訊號）
+  sim_t s;
+  s.fec = 40;
+  s.run(10, both_good());
+  s.run(1, l2_bad(89, 30));
+  s.run(1, both_good());
+  s.run(1, l2_bad(89, 30));
+  s.run(3, both_good());
+  s.run(1, l2_bad(87, 1060));
+  for (int i = 0; i < 4; ++i) {
+    s.run(1, l2_bad(89, 30));
+    s.run(2, both_good());
+  }
+  ASSERT_EQ(s.p.reverts(), 1);
+  ASSERT_TRUE(s.p.suppressed(s.t));
+  EXPECT_TRUE(s.has("single-link cuts paused for 60 s"));
+  s.run(10, both_good());
+  s.run(1, l2_bad(79, 2810));
+  EXPECT_EQ(s.p.cuts(), 2) << "遲滯期間單條變差不降";
+  EXPECT_GE(s.p.skipped_suppressed(), 1);
+  s.run(10, both_good());
+  s.run(2, {radio_link(0, 1, 85, 20), radio_link(1, 2, 86, 30, true)});
+  EXPECT_EQ(s.p.cuts(), 3) << "兩條一起變差仍然可以降";
+}
+
+TEST(VrRadioBudgetEvidence, NoProofAfterTheCutIsUndoneWithoutHysteresis) {
+  sim_t s;
+  s.run(5, both_good());
+  s.run(1, both_good(), 90);
+  ASSERT_EQ(s.p.cuts(), 1);
+  auto held = both_good();
+  held[0].held = true;
+  held[0].sending = false;
+  s.run(50, held);
+  EXPECT_EQ(s.p.reverts(), 1);
+  EXPECT_EQ(s.p.budget_kbps(), rb::k_start_kbps);
+  EXPECT_FALSE(s.p.suppressed(s.t)) << "沒證明有效不等於證明無效：不進遲滯";
+  EXPECT_TRUE(s.has("no proof it helped"));
+}
+
+TEST(VrRadioBudgetEvidence, UndoRestoresTheBackoffDoubling) {
+  sim_t s;
+  s.run(21, both_good());
+  ASSERT_EQ(s.p.raises(), 1);
+  s.run(1, both_good(), 90);  // 加完很快又降：need 加倍
+  ASSERT_EQ(s.p.need_s(), 40);
+  s.run(20, both_good(), 90);  // 降了沒用（連降到下限，最後一刀後 2＋8 s 判定）
+  EXPECT_EQ(s.p.reverts(), 1);
+  EXPECT_EQ(s.p.need_s(), 20) << "那一刀造成的加倍一起還原";
+}
+
+TEST(VrRadioBudgetEvidence, TenSecondLineShowsTheVerifyState) {
+  sim_t s;
+  s.run(5, both_good());
+  s.run(1, both_good(), 90);
+  s.run(6, both_good());
+  EXPECT_TRUE(s.has("verify=checking("));
+  EXPECT_TRUE(s.has("notCut(unbound/paused)=0/0"));
 }

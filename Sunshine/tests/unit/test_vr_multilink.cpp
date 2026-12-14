@@ -1371,3 +1371,33 @@ TEST(VrMultilinkProbeBlind, WaitGrowsWithQuickFailuresWhenAnotherLinkCarries) {
   EXPECT_EQ(ml::probe_blind_wait_ns(2, false), 2'000'000'000);
   EXPECT_EQ(ml::probe_blind_wait_ns(-1, true), 2'000'000'000);
 }
+
+// ── §VR-RADIO-BUDGET-EVIDENCE-1214：strikes 不再因為撐 10～60 s 就歸零 ──────────────
+
+TEST(VrMultilinkProbeStrikes, QuickFailAddsMidStintKeepsLongStintResets) {
+  constexpr int64_t s = 1'000'000'000;
+  EXPECT_EQ(ml::probe_strikes_after_fail(0, 3 * s), 1);
+  EXPECT_EQ(ml::probe_strikes_after_fail(1, 1 * s), 2);
+  EXPECT_EQ(ml::probe_strikes_after_fail(2, 1 * s), 2) << "封頂";
+  EXPECT_EQ(ml::probe_strikes_after_fail(2, 15 * s), 2) << "撐 15 s 又失敗：不算好了，不歸零";
+  EXPECT_EQ(ml::probe_strikes_after_fail(1, 59 * s), 1);
+  EXPECT_EQ(ml::probe_strikes_after_fail(2, 60 * s), 0) << "撐過 60 s 才歸零";
+  EXPECT_EQ(ml::probe_strikes_after_fail(2, -1), 0) << "沒有放行時刻（第一次）：歸零";
+}
+
+TEST(VrMultilinkProbeStrikes, ReplayAponSBlindStartsNoLongerAlwaysSeeZero) {
+  // apon_s 11:10～11:12 的 link 2：measured 11:10:17 → 送不動 11:10:32（15 s）→ 盲目放行 11:10:36（印 strikes 0）→ 11:10:37（1 s）
+  // → measured 11:10:52 → 11:10:55（3 s）→ measured 11:11:20 → 11:11:46（26 s）→ 盲目放行 11:11:50（又印 strikes 0）
+  constexpr int64_t s = 1'000'000'000;
+  int k = 0;
+  k = ml::probe_strikes_after_fail(k, 15 * s);
+  EXPECT_EQ(k, 0);
+  EXPECT_EQ(ml::probe_blind_wait_ns(k, true), 2 * s);
+  k = ml::probe_strikes_after_fail(k, 1 * s);
+  k = ml::probe_strikes_after_fail(k, 3 * s);
+  EXPECT_EQ(k, 2);
+  k = ml::probe_strikes_after_fail(k, 26 * s);
+  EXPECT_EQ(k, 2) << "原本這裡歸零，11:11:50 的盲目放行又只等 2 s";
+  EXPECT_EQ(ml::probe_blind_wait_ns(k, true), 32 * s);
+  EXPECT_EQ(ml::probe_need_good(k), 8);
+}

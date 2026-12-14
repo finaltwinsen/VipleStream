@@ -249,6 +249,29 @@ namespace vr::multilink {
    * 改成：別條有送達率夠好的連線在送時，盲目放行的等待隨 strikes 拉長（2 → 8 → 32 s）；沒有別條可用時照舊 2 s（要靠它）。
    * 呼叫端在盲目放行時也要記放行時刻，快速失敗才會累加 strikes。
    */
+  /**
+   * §VR-RADIO-BUDGET-EVIDENCE-1214：放行後撐了 stint_ns 又被判送不動時，strikes 怎麼變。
+   *
+   * 原本撐過 kProbeQuickFailNs（10 s）就歸零。12-14 apon／apoff 逐筆對時間軸：轉接器那條每次放行撐 15～30 s 才失敗
+   * （apon_s 11:10:17 → 11:10:32、11:11:20 → 11:11:46；apon_d2 11:35:11 → 11:35:41），一律歸零；盲目放行又剛好都接在這種
+   * 失敗之後，所以每一行「could not be measured … (strikes N)」印的都是 0、等待永遠是 2 s——不是盲目放行沒記放行時刻
+   * （2c70aff6 已補），是「撐 10～60 s 再失敗」被當成撐得夠久。改成：
+   *   - 10 s 內失敗：+1（照舊）；
+   *   - 10～60 s：不變（不加也不歸零：這種一兩輪就又送不動的，不算「好了」）；
+   *   - 撐過 kProbeStrikeKeepNs（60 s）才歸零。
+   */
+  constexpr int64_t kProbeStrikeKeepNs = 60'000'000'000;
+
+  inline int probe_strikes_after_fail(int strikes, int64_t stint_ns) {
+    if (stint_ns >= 0 && stint_ns < kProbeQuickFailNs) {
+      return std::min(strikes + 1, kProbeMaxStrikes);
+    }
+    if (stint_ns >= 0 && stint_ns < kProbeStrikeKeepNs) {
+      return std::clamp(strikes, 0, kProbeMaxStrikes);
+    }
+    return 0;
+  }
+
   inline int64_t probe_blind_wait_ns(int strikes, bool other_good) {
     if (!other_good) {
       return kProbeBlindBaseNs;

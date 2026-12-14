@@ -1050,10 +1050,10 @@ namespace vr::multilink {
               L.promotions.fetch_add(1, std::memory_order_relaxed);
               if (ping.burstMbps == 65535) {
                 BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " measured faster than measurable (need " << need
-                                << " Mbps) - video starts on it";
+                                << " Mbps) - video starts on it (strikes " << L.strikes.load(std::memory_order_relaxed) << ')';
               } else {
                 BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " measured " << ping.burstMbps << " Mbps (need " << need
-                                << ") - video starts on it";
+                                << ") - video starts on it (strikes " << L.strikes.load(std::memory_order_relaxed) << ')';  // §VR-RADIO-BUDGET-EVIDENCE-1214
               }
             }
           }
@@ -1541,19 +1541,18 @@ namespace vr::multilink {
             if (opt.video == options_t::video_e::automatic) {
               // automatic：不是時間到就重試，而是退回探測——量到夠快才再送影像
               // 剛放行不久就又送不動：下一次要更多次合格的量測才放行；撐得夠久才歸零
+              // §VR-RADIO-BUDGET-EVIDENCE-1214：撐 10～60 s 又失敗不再歸零（見 probe_strikes_after_fail）
               const int64_t promoted = L.promoted_ns.load(std::memory_order_relaxed);
-              if (promoted != 0 && now_ns - promoted < kProbeQuickFailNs) {
-                L.strikes.store(std::min(L.strikes.load(std::memory_order_relaxed) + 1, kProbeMaxStrikes), std::memory_order_relaxed);
-              } else {
-                L.strikes.store(0, std::memory_order_relaxed);
-              }
+              L.strikes.store(probe_strikes_after_fail(L.strikes.load(std::memory_order_relaxed), promoted != 0 ? now_ns - promoted : -1),
+                              std::memory_order_relaxed);
               L.gate_reset.store(true, std::memory_order_relaxed);
               L.fast_probes.store((int) kProbeFastCount, std::memory_order_relaxed);
               L.probing.store(true, std::memory_order_relaxed);
             }
             BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " cannot keep up - video paused on it for "
                             << (opt.video == options_t::video_e::automatic ? "at least " : "")
-                            << std::format("{:.0f}", hold.count() / 1000.0) << " s (tracking, audio and pings stay)";
+                            << std::format("{:.0f}", hold.count() / 1000.0) << " s (tracking, audio and pings stay)"
+                            << (opt.video == options_t::video_e::automatic ? std::format(" (strikes {})", L.strikes.load(std::memory_order_relaxed)) : std::string());  // §VR-RADIO-BUDGET-EVIDENCE-1214
             // 佇列裡剩下的也不送了
             std::lock_guard lk {L.mtx};
             for (auto &old : L.q) {
