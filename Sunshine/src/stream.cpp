@@ -73,6 +73,7 @@ extern "C" {
 #include "vr/vr_abr_outage.h"
 #include "vr/vr_abr_fast.h"
 #include "vr/vr_link_cap_policy.h"
+#include "vr/vr_radio_budget.h"
 #include "vr/vr_fec_spread.h"
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_mv_codec.h"
@@ -853,6 +854,8 @@ namespace stream {
       ::vr::linkcap::policy_t vrLinkCap;
       int vrLinkCapCuts{0};
       int vrLinkCapRandom{0};  // 上一次判斷時控制器的 random loss 計數
+      // §VR-RADIO-BUDGET-1214：同一顆無線電兩條都送時兩條合計的線上預算（規則在 vr/vr_radio_budget.h）。abrMutex 保護
+      ::vr::radiobudget::policy_t vrRadioBudget;
       vr::abr::wan_fec_t vrWanFec;  // §VR-FEC-WAN：外地線路的 FEC 回降（握 abrMutex）
       // §VIPLE-VR-LAT10：PCVR 每幀延遲分解統計向量（握 abrMutex 保護）
       std::vector<double> latPresentToEnc;
@@ -4795,6 +4798,32 @@ namespace stream {
         }
         auto res = session->video.vrLinkCap.update(abrNow, lin, std::span<const ::vr::linkcap::link_in_t>(lq.data(), nlq));
         linkCapKbps = res.cap_kbps > 0 ? res.cap_kbps : maxBr;
+        // §VR-RADIO-BUDGET-1214：同一顆無線電上兩條都送（全複製）時，兩條合計的線上預算換成一份的編碼上限，跟 §VR-LINKCAP 取最小值。
+        // 停送一條（HOLD）、hub 退回只走一條、轉接器不在時不設限，回到單條規則。輸入用 linkcap 同一份快照與 frame_lost，不重算
+        if (session->vrLinks) {
+          ::vr::radiobudget::input_t rb;
+          rb.max_kbps = maxBr;
+          rb.applied_kbps = applied;
+          rb.send_kbps = lin.send_kbps;
+          rb.fec_pct = session->video.adaptiveFecPercentage.load();
+          if (rb.fec_pct <= 0) {
+            rb.fec_pct = config::stream.fec_percentage;
+          }
+          rb.radio_single = lin.radio_single;
+          rb.uplink_gap_ms = session->vrLinks->take_radio_uplink_gap_ms();
+          rb.frame_lost = lin.frame_lost;
+          rb.loss_pct = lin.loss_pct;
+          auto rr = session->video.vrRadioBudget.update(abrNow, rb, std::span<const ::vr::linkcap::link_in_t>(lq.data(), nlq));
+          for (const auto &ev : rr.events) {
+            BOOST_LOG(info) << "[VIPLE-VR-RADIO-BUDGET] " << ev << " (applied " << applied << " kbps, linkcap " << linkCapKbps << " kbps, src=" << src << ')';
+          }
+          if (!rr.line10s.empty()) {
+            BOOST_LOG(info) << "[VIPLE-VR-RADIO-BUDGET] " << rr.line10s << " linkcap=" << linkCapKbps << " final=" << std::min(linkCapKbps, rr.cap_kbps);
+          }
+          if (rr.active && rr.cap_kbps > 0) {
+            linkCapKbps = std::min(linkCapKbps, rr.cap_kbps);
+          }
+        }
         // §VR-LINKCAP-HOLD：照政策停送／恢復。政策的狀態和 hub 不一致（例如同 id 重綁時 hub 清掉了、或上一次被拒）時
         // 每拍補做一次（恢復一律走 immediate=false：回探測、由閘門決定）
         if (session->vrLinks) {

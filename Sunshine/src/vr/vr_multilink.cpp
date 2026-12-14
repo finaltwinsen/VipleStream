@@ -312,6 +312,9 @@ namespace vr::multilink {
     radio_dual_t radio_dual;  ///< 只在 io 執行緒存取
     /// §VR-ML-ADAPTER-1214：上行（追蹤／控制）不重複資料的到達空檔（只在 io 執行緒存取）
     int64_t up_last_ns = 0, up_gap_max_ns = 0;
+    /// §VR-RADIO-BUDGET-1214：每秒的上行最長空檔（ms），累計成「上次取走以來的最大值」（io 執行緒寫、ABR tick 取走；−1＝沒有量測）。
+    /// up_gap_max_ns 每秒被 maybe_pick_radio 歸零、take_arrival_stats 給 10 秒 log 用，兩者都不能再多一個讀者
+    std::atomic<int> radio_gap_pub_ms {-1};
 
     // §VR-GAME-MV：S→C 遊戲內動態向量分片（T_MV）的加密、序號與統計（握 mv_mtx；IV 尾端 'H','M'，與 T_S2C 的 'H','L' 分開）
     std::mutex mv_mtx;
@@ -561,6 +564,13 @@ namespace vr::multilink {
       }
       if (first) {
         return;  // 第一次只記起點
+      }
+      if (uniq >= 20) {
+        // §VR-RADIO-BUDGET-1214：交給合計預算（取最大值；資料太少的一秒不交，同 radio_dual_t 的判斷）
+        const int g = (int) std::min<int64_t>(up_gap_ns / 1'000'000, 60'000);
+        int cur = radio_gap_pub_ms.load(std::memory_order_relaxed);
+        while (g > cur && !radio_gap_pub_ms.compare_exchange_weak(cur, g, std::memory_order_relaxed)) {
+        }
       }
       if (radio_adapter.load(std::memory_order_relaxed)) {
         eval_radio_dual(now_ns, uniq >= 20 ? (int) (up_gap_ns / 1'000'000) : -1);
@@ -2752,6 +2762,10 @@ namespace vr::multilink {
 
   bool hub_t::radio_one_link() const {
     return impl_ && impl_->radio_mode();
+  }
+
+  int hub_t::take_radio_uplink_gap_ms() {
+    return impl_ ? impl_->radio_gap_pub_ms.exchange(-1, std::memory_order_relaxed) : -1;
   }
 
   bool hub_t::set_quality_hold(int slot, bool hold, bool immediate) {

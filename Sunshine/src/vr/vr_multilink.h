@@ -254,6 +254,9 @@ namespace vr::multilink {
     bool quality_hold_allowed() const;
     /// §VR-LINKCAP-DUP-1214：現在是「同一顆無線電只走一條」（沒有轉接器、或有轉接器但 radio_dual_t 退回只走一條）。任何執行緒
     bool radio_one_link() const;
+    /// §VR-RADIO-BUDGET-1214：同一顆無線電上，上一次呼叫以來每秒上行最長空檔的最大值（ms；−1＝沒有量測）。取走即歸零，
+    /// 只給 ABR tick（stream.cpp，握 abrMutex）一個讀者
+    int take_radio_uplink_gap_ms();
     /// §VR-LINKCAP-HOLD：停送／恢復一條連線（slot 順序）。停送＝退回探測、hub 自己的放行都擋住；恢復時 immediate＝立刻送影像
     /// （另一條出事），否則留在探測由既有閘門決定。只寫 atomic，任何執行緒（stream.cpp 在 abrMutex 底下呼叫）
     /// @return false＝slot 不存在或現在不允許停送
