@@ -85,8 +85,13 @@ def build_queries(comp):
 
 
 def npm_lockfile_queries(path):
-    with open(path, encoding='utf-8') as f:
-        lock = json.load(f)
+    try:
+        with open(path, encoding='utf-8') as f:
+            lock = json.load(f)
+    except OSError as e:
+        # 鎖定檔不入 git；少了它就查不到 npm 相依，不能當成「沒有弱點」放行。
+        raise SystemExit('ERROR: npm lockfile missing (%s). Generate it first: '
+                         'npm install --package-lock-only --ignore-scripts (in its directory)' % e)
     seen = set()
     out = []
     for key, meta in sorted((lock.get('packages') or {}).items()):

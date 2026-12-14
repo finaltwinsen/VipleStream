@@ -26,5 +26,11 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      # Sunshine/package-lock.json 不入 git（Sunshine/.gitignore），建置時也是當場解析相依；
+      # 這裡照同樣方式產生鎖定檔給 osv_check.py 讀。--ignore-scripts：不執行任何套件的安裝腳本。
+      - name: Generate npm lockfile
+        working-directory: Sunshine
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
       - name: Query OSV
         run: python3 tools/third_party/osv_check.py --summary-md "$GITHUB_STEP_SUMMARY"
