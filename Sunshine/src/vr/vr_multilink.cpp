@@ -49,7 +49,6 @@ namespace vr::multilink {
     constexpr int64_t kAudioHoldPingNs = 1'000'000'000;
     constexpr auto kBlockRetry = 300us;
     constexpr auto kAutoHoldMax = 8000ms;  // automatic：退回探測後的最短探測時間（2 s 起加倍）封頂在這裡
-    constexpr int64_t kProbeNoBatchNs = 2'000'000'000;  // 這麼久都沒有夠大的批次可以量（位元率太低）：直接開始送
     constexpr int kUsableDelivPct = 80;  // 另一條連線的實際送達率到這個程度，才算「有別條可用」
     constexpr int64_t kFreshNs = 700'000'000;  // 最近這麼久內收過 PING 才算「現在還通」（PING 每 250 ms 一個）
     constexpr int kMuchBetterPct = 30;  // 或者：另一條的送達率比自己實際送得出去的比例高出這麼多
@@ -2251,14 +2250,15 @@ namespace vr::multilink {
           }
         } else {
           // 位元率很低時（每幀不到 32 個封包）永遠等不到夠大的批次，client 也就量不出速率。這種流量很小，
-          // 等了 kProbeNoBatchNs 還是沒有就直接開始送；真的送不動，飽和偵測會再把它退回來。
+          // 等了一段時間還是沒有就直接開始送；真的送不動，飽和偵測會再把它退回來。
+          // §VR-RADIO-BUDGET-STICKY-1214：等待時間隨「剛放行就又送不動」的次數拉長（別條可用時 2 → 8 → 32 s，見 probe_blind_wait_ns）
           bool start_now = false;
           if (count < kProbeMinPkts && now_ns - L.last_probe_ns.load(std::memory_order_relaxed) >= interval &&
               now_ns >= L.muted_until_ns.load(std::memory_order_relaxed) && !L.qhold.load(std::memory_order_relaxed)) {
             const int64_t since = L.small_since_ns.load(std::memory_order_relaxed);
             if (since == 0) {
               L.small_since_ns.store(now_ns, std::memory_order_relaxed);
-            } else if (now_ns - since >= kProbeNoBatchNs) {
+            } else if (now_ns - since >= probe_blind_wait_ns(L.strikes.load(std::memory_order_relaxed), m.good_carrier_besides(L, now_ns))) {
               start_now = true;
             }
           }
@@ -2268,9 +2268,12 @@ namespace vr::multilink {
           }
           L.small_since_ns.store(0, std::memory_order_relaxed);
           L.sat_reset.store(true, std::memory_order_relaxed);
+          // §VR-RADIO-BUDGET-STICKY-1214：盲目放行也記放行時刻，放行後 kProbeQuickFailNs 內又送不動才會累加 strikes（原本不記，永遠不退避）
+          L.promoted_ns.store(now_ns, std::memory_order_relaxed);
           L.probing.store(false, std::memory_order_relaxed);
           L.promotions.fetch_add(1, std::memory_order_relaxed);
-          BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " could not be measured (video batches too small) - video starts on it";
+          BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " could not be measured (video batches too small) - video starts on it (strikes "
+                          << L.strikes.load(std::memory_order_relaxed) << ')';
         }
       } else if (now_ns < L.muted_until_ns.load(std::memory_order_relaxed)) {
         L.drop_muted.fetch_add(count, std::memory_order_relaxed);

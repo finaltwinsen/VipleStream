@@ -236,6 +236,26 @@ namespace vr::multilink {
     return probe_gate_t::kNeed << std::clamp(strikes, 0, kProbeMaxStrikes);
   }
 
+  /// 探測中的連線等不到夠大的批次（每批不到 kProbeMinPkts 個封包、量不出速率）時，等多久就不量測直接開始送。
+  constexpr int64_t kProbeBlindBaseNs = 2'000'000'000;
+
+  /**
+   * §VR-RADIO-BUDGET-STICKY-1214：「量不出速率就直接開始送」（盲目放行）的等待時間。
+   *
+   * 12-14 真頭盔 b3：§VR-RADIO-BUDGET 降到下限（80000，FEC 40% 時每份 27739）、控制器自己又降到 17～25 Mbps，
+   * 每幀不到 32 個封包，探測一次也量不到；轉接器那條每次都在 2 s 後盲目放行、1～4 s 內又被判送不動（暫停 8 s），
+   * 固定約 11 秒一輪、整場 14 次。盲目放行沒有設放行時刻，「剛放行就又送不動」的次數（strikes）不會累加，所以永遠不退避；
+   * 每次放行那 1 秒又在同一顆無線電上丟包、把控制器再壓下去，碼率更低、更量不到，形成循環。
+   * 改成：別條有送達率夠好的連線在送時，盲目放行的等待隨 strikes 拉長（2 → 8 → 32 s）；沒有別條可用時照舊 2 s（要靠它）。
+   * 呼叫端在盲目放行時也要記放行時刻，快速失敗才會累加 strikes。
+   */
+  inline int64_t probe_blind_wait_ns(int strikes, bool other_good) {
+    if (!other_good) {
+      return kProbeBlindBaseNs;
+    }
+    return kProbeBlindBaseNs << (2 * std::clamp(strikes, 0, kProbeMaxStrikes));
+  }
+
   /**
    * @brief 影像位元率的近期峰值（保持 kHold）。恢復門檻要用它算：斷訊時 ABR 會把位元率砍到很低，
    *        拿那一刻的位元率當門檻（1.5 倍、最低 50 Mbps）等於沒有門檻，而鏈路一恢復 ABR 就把位元率拉回去。

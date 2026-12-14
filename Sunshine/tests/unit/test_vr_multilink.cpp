@@ -1358,3 +1358,16 @@ TEST(VrMultilinkRadioDual, UnknownWindowsAreNotBad) {
     EXPECT_FALSE(d.update(dw(true, -1, -1), t).changed);
   }
 }
+
+// ── §VR-RADIO-BUDGET-STICKY-1214：量不出速率時的盲目放行 ──────────────
+
+TEST(VrMultilinkProbeBlind, WaitGrowsWithQuickFailuresWhenAnotherLinkCarries) {
+  // b3：每份 17～25 Mbps、每批不到 32 個封包，轉接器那條每次 2 s 後盲目放行、1～4 s 內又送不動，固定約 11 秒一輪
+  EXPECT_EQ(ml::probe_blind_wait_ns(0, true), 2'000'000'000);
+  EXPECT_EQ(ml::probe_blind_wait_ns(1, true), 8'000'000'000);
+  EXPECT_EQ(ml::probe_blind_wait_ns(2, true), 32'000'000'000);
+  EXPECT_EQ(ml::probe_blind_wait_ns(9, true), 32'000'000'000) << "strikes 封頂";
+  // 沒有別條可用：要靠它，照舊 2 s
+  EXPECT_EQ(ml::probe_blind_wait_ns(2, false), 2'000'000'000);
+  EXPECT_EQ(ml::probe_blind_wait_ns(-1, true), 2'000'000'000);
+}

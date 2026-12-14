@@ -18,8 +18,9 @@
  *      「同一顆無線電只走一條」（radio_single）。份數 n＝這些連線的條數。不成立（停送一條＝§VR-LINKCAP-HOLD、退回只走一條＝
  *      radio_dual_t、轉接器不在）時不設限（回傳 max_kbps），回到單條的規則（§VR-LINKCAP）；預算凍結在原值，回到全複製時接著用，
  *      不重設成起始值。
- *      例外：hub 自己短暫暫停一條（飽和偵測暫停、探測中；不是 held、不是 radio_single）時照兩份夾住最多 k_pause_keep，
- *      不調整、不清視窗紀錄——那條幾秒後就回來，不設限的話控制器的 outage 拉回會在剛出事之後跳回高碼率。
+ *      例外：hub 自己短暫暫停一條（飽和偵測暫停、探測中；不是 held、不是 radio_single）時前 k_pause_keep 照兩份夾住，
+ *      之後不設限；狀態一律延續、照樣結算但不降（§VR-RADIO-BUDGET-STICKY-1214，見下）——那條幾秒後就回來，不設限的話控制器的
+ *      outage 拉回會在剛出事之後跳回高碼率。
  *   2. 編碼上限＝預算 ÷ n ÷（(1＋FEC%) × k_overhead）。呼叫端取 min(使用者上限, §VR-LINKCAP, 這個)，交給控制器（ABR-FAST）
  *      當上限；控制器自己的降碼／outage 拉回都被這個上限夾住（vr_abr_fast.h effective_cap_kbps、on_outage_restored），
  *      上限夾住（reason=cap）不算控制器降碼（不加 cuts_count_），§VR-LINKCAP 不會因為預算降而以為「控制器降過碼」。
@@ -34,6 +35,18 @@
  *      遲滯：加了之後 k_quick_fail 內又被降＝加失敗，need 加倍（20 → 40 → 80 → 160 s）；k_backoff_reset 沒再降才回 20 s。
  *   4. 和 radio_dual_t（hub 的退回只走一條）的先後：radio_dual_t 要 10 秒裡 6 秒不好才退回；這裡嚴重的一秒或 5 秒裡 2 秒就降，
  *      所以預算先動。預算降到 k_min_kbps 還不行時，radio_dual_t 照舊退回只走一條（最後手段）。
+ *
+ * §VR-RADIO-BUDGET-STICKY-1214（12-14 真頭盔 a3／b3 之後）：
+ *   - 轉接器那條被 hub 暫停／恢復（每 10～20 秒一次）不再讓預算 off／on 抖動：預算、乾淨時間、冷卻、遲滯都延續；
+ *     暫停期間（只扛一份）照樣每秒結算，乾淨又頂到「兩份時的每份上限」就累積乾淨時間，不好的秒只歸零乾淨時間、不降預算。
+ *     含只扛一份秒數的乾淨時間最多加回 k_start_kbps；超過要兩條都送、頂到上限時乾淨滿 need 秒。
+ *     預算低於 k_start_kbps 時乾淨就累積、不要求頂到上限（回升到證明過的水準；b3 控制器停在 17～22 Mbps，原規則一秒都不算）。
+ *   - 被 hub 暫停又放行的那條，放行後 k_rejoin_grace 內不拿它的送達率／往返來判（那是它自己送不動，hub 會再暫停它）。
+ *   - 0／1 之間的 on／off 要維持 k_state_log_hold 才印；每 10 秒行帶兩條都送的秒數與切換次數。
+ *   - 跟 hub 的飽和偵測（vr_multilink_logic.h saturation_t）：判定看「1 秒 ≥ 24 批、≥ 40% 沒在期限內送完」，跟碼率高低沒有直接關係
+ *     （b3 在每份 17～25 Mbps 時照樣 1～4 s 內就被判送不動），預算不會讓它更容易觸發。互相影響的是恢復：預算下限在 FEC 40% 時
+ *     每份 27739、控制器自己又降到 17～25 Mbps，每批不到 32 個封包、探測量不出速率，每次都 2 s 後盲目放行又失敗，
+ *     固定約 11 秒一輪。修在 vr_multilink（probe_blind_wait_ns：盲目放行記放行時刻、快速失敗累加 strikes、等待 2 → 8 → 32 s）。
  *
  * 參數理由：
  *   - 起始 160000（每份約 80 Mbps 線上量）：07:13 只走一條 75～90 Mbps 乾淨、08:34:10～20 兩條合計約 170 乾淨；
@@ -82,6 +95,10 @@ namespace vr::radiobudget {
   constexpr auto k_log_every = std::chrono::seconds(10);
   /// hub 自己短暫暫停一條（不是停送）時照兩份夾住的時間：hub 的暫停至少 2 s，多留一倍
   constexpr auto k_pause_keep = std::chrono::seconds(5);
+  /// §VR-RADIO-BUDGET-STICKY-1214：兩條都送／hub 暫停一條之間的切換，要維持這麼久才印 on／off（hub 的暫停 2～8 s＋放行等待）
+  constexpr auto k_state_log_hold = std::chrono::seconds(10);
+  /// §VR-RADIO-BUDGET-STICKY-1214：被 hub 暫停又放行的連線，放行後這段時間不拿它的送達率／往返來判（見 note_rejoins）
+  constexpr auto k_rejoin_grace = std::chrono::seconds(3);
   constexpr auto k_rtt_bucket = std::chrono::seconds(30);
   constexpr int k_gap_mild_ms = 50;
   constexpr int k_gap_severe_ms = 80;
@@ -142,95 +159,100 @@ namespace vr::radiobudget {
           held_ids += std::format(" L{}", l.id);
         }
       }
+      note_rejoins(now, links);
       any_radio_ = any_radio_ || any_radio;
-      const bool active = any_radio && !in.radio_single && n >= 2;
-      if (active) {
+
+      // §VR-RADIO-BUDGET-STICKY-1214：三種狀態
+      //   dual      兩條以上在送（全複製）：設限、可以降也可以加；
+      //   hub_pause 只是 hub 自己暫停／探測一條（「cannot keep up - video paused」、探測、量不出速率，不是停送、不是退回只走一條）：
+      //             前 k_pause_keep 照兩份夾住，之後不設限；但預算、乾淨時間、冷卻、遲滯都延續，視窗照樣結算——乾淨又頂到
+      //             兩份時的每份上限就累積乾淨時間（只扛一份還乾淨＝環境好），不好的秒只把乾淨時間歸零、不降預算；
+      //   frozen    停送（§VR-LINKCAP-HOLD）、hub 退回只走一條（radio_dual_t）、沒有同一顆無線電：不設限、不結算、狀態凍結。
+      // 12-14 b3：轉接器那條每 10～20 秒被 hub 暫停／恢復一次，原本每次 off／on 都把乾淨時間與視窗歸零（整場 clean 0/20、
+      // on 13／off 12 次），降到下限就升不回來
+      const bool dual = any_radio && !in.radio_single && n >= 2;
+      const bool hub_pause = !dual && any_radio && !in.radio_single && held_ids.empty() && n >= 1;
+      if (dual) {
+        if (!dual_prev_ && last_dual_ != steady::time_point {} && now - last_dual_ >= k_ring * k_window) {
+          ring_.clear();  // 隔了好幾秒才回到兩條：舊的不好秒數不跟新的湊成串
+        }
         last_dual_ = now;
+        copies_ = n;
       }
-      // hub 自己短暫暫停一條（飽和偵測「cannot keep up - video paused … at least 2 s」、探測中）：不是停送（held）、
-      // 也不是退回只走一條。這時 n 掉到 1，但那條幾秒後就回來、又是兩份；若這段不設限，控制器的 outage 拉回會跳到
-      // 90 幾 Mbps，回來那一拍兩條各送一份高碼率（12-14 08:32:14.599 就在出事後緊接著發生）。所以這段照兩份夾住、
-      // 不調整預算、不清視窗紀錄，最多 k_pause_keep
-      const bool paused = active_ && !active && any_radio && !in.radio_single && held_ids.empty() && n >= 1 &&
-                          now - last_dual_ < k_pause_keep;
-      if (paused) {
-        out.active = true;
-        out.cap_kbps = enc_cap(in);
-        cap_ = out.cap_kbps;
-        maybe_log(now, in, out);
-        return out;
+      if (dual != dual_prev_) {
+        ++(dual ? sum_flips_on_ : sum_flips_off_);
+        dual_prev_ = dual;
       }
+      if (dual) {
+        sum_dual_ += dt;
+      }
+      // hub 短暫暫停一條：這時 n 掉到 1，但那條幾秒後就回來、又是兩份；若這段不設限，控制器的 outage 拉回會跳到
+      // 90 幾 Mbps，回來那一拍兩條各送一份高碼率（12-14 08:32:14.599 就在出事後緊接著發生）。所以前 k_pause_keep 照兩份夾住
+      const bool keep = hub_pause && last_dual_ != steady::time_point {} && now - last_dual_ < k_pause_keep;
+      const bool capped = dual || keep;
+      if (!dual) {
+        inactive_why_ = !any_radio      ? std::string("no links share the headset radio") :
+                        in.radio_single ? std::string("hub fell back to one link on the shared radio") :
+                        !held_ids.empty() ? std::format("muted by the quality policy:{}", held_ids) :
+                                            std::format("only {} link carries video on the shared radio", n);
+      }
+      note_state(now, dual ? 0 : hub_pause ? 1 : 2, n, out);
 
-      if (!active) {
-        std::string why = !any_radio      ? std::string("no links share the headset radio") :
-                          in.radio_single ? std::string("hub fell back to one link on the shared radio") :
-                          !held_ids.empty() ? std::format("muted by the quality policy:{}", held_ids) :
-                                              std::format("only {} link carries video on the shared radio", n);
-        if (active_) {
-          out.events.push_back(std::format("off: {} - single-link rules, budget {} kbps kept for when both links carry again", why, budget_));
-        }
-        active_ = false;
-        inactive_why_ = why;
-        reset_window(now);
-        clean_ = steady::duration::zero();
-        out.cap_kbps = in.max_kbps;
-        cap_ = out.cap_kbps;
-        out.active = false;
-        maybe_log(now, in, out);
-        return out;
-      }
-      if (!active_) {
-        active_ = true;
-        reset_window(now);
-        clean_ = steady::duration::zero();
-        reason_ = std::format("on: video on {} links of one radio", n);
-        out.events.push_back(std::format("on: video on {} links of one radio - budget {} kbps on air in total ({} per copy)", n, budget_, budget_ / n));
-      }
-      copies_ = n;
-
-      // 這一拍的量測併進目前的視窗
-      win_.gap_ms = std::max(win_.gap_ms, in.uplink_gap_ms);
-      win_.frame_lost = win_.frame_lost || in.frame_lost;
-      win_.loss_pct = std::max(win_.loss_pct, in.loss_pct);
-      for (const auto &l : links) {
-        if (!l.shared_radio || !l.alive || !l.sending || l.held) {
-          continue;
-        }
-        if (l.deliv_pct >= 0 && (win_.deliv_min < 0 || l.deliv_pct < win_.deliv_min)) {
-          win_.deliv_min = l.deliv_pct;
-          win_.deliv_id = l.id;
-        }
-        if (l.rtt_ms10 >= 0 && rtt_floor() >= 0.0) {
-          const double ex = l.rtt_ms10 / 10.0 - rtt_floor();
-          if (ex > win_.rtt_excess) {
-            win_.rtt_excess = ex;
-            win_.rtt_id = l.id;
+      if (dual || hub_pause) {
+        // 這一拍的量測併進目前的視窗（hub_pause 也併：只扛一份時的狀況照樣結算，只是不降）
+        win_.had_dual = win_.had_dual || dual;
+        win_.gap_ms = std::max(win_.gap_ms, in.uplink_gap_ms);
+        win_.frame_lost = win_.frame_lost || in.frame_lost;
+        win_.loss_pct = std::max(win_.loss_pct, in.loss_pct);
+        for (const auto &l : links) {
+          if (!l.shared_radio || !l.alive || !l.sending || l.held) {
+            continue;
+          }
+          if (rejoining(l.id, now)) {
+            win_.graced = true;
+            continue;
+          }
+          if (l.deliv_pct >= 0 && (win_.deliv_min < 0 || l.deliv_pct < win_.deliv_min)) {
+            win_.deliv_min = l.deliv_pct;
+            win_.deliv_id = l.id;
+          }
+          if (l.rtt_ms10 >= 0 && rtt_floor() >= 0.0) {
+            const double ex = l.rtt_ms10 / 10.0 - rtt_floor();
+            if (ex > win_.rtt_excess) {
+              win_.rtt_excess = ex;
+              win_.rtt_id = l.id;
+            }
           }
         }
-      }
-      // 10 秒摘要用的極值
-      sum_.gap_ms = std::max(sum_.gap_ms, in.uplink_gap_ms);
-      if (win_.deliv_min >= 0 && (sum_.deliv_min < 0 || win_.deliv_min < sum_.deliv_min)) {
-        sum_.deliv_min = win_.deliv_min;
-      }
-      sum_.rtt_excess = std::max(sum_.rtt_excess, win_.rtt_excess);
+        // 10 秒摘要用的極值
+        sum_.gap_ms = std::max(sum_.gap_ms, in.uplink_gap_ms);
+        if (win_.deliv_min >= 0 && (sum_.deliv_min < 0 || win_.deliv_min < sum_.deliv_min)) {
+          sum_.deliv_min = win_.deliv_min;
+        }
+        sum_.rtt_excess = std::max(sum_.rtt_excess, win_.rtt_excess);
 
-      const int cap_now = enc_cap(in);
-      const bool pressing = cap_now < in.max_kbps && in.applied_kbps >= (int) (cap_now * k_press_ratio) && in.send_kbps > 0 &&
-                            in.send_kbps >= (int) (cap_now * k_loaded_ratio);
-      if (pressing) {
-        win_.press_for += dt;
-      }
-
-      if (now - win_start_ >= k_window) {
-        close_window(now, in, out);
+        // 頂在上限：都跟「兩份時的每份上限」比（hub_pause 不設限時控制器可以超過它；沒到就不算撐得住兩份）
+        const int cap_now = enc_cap(in);
+        const bool pressing = cap_now < in.max_kbps && in.applied_kbps >= (int) (cap_now * k_press_ratio) && in.send_kbps > 0 &&
+                              in.send_kbps >= (int) (cap_now * k_loaded_ratio);
+        if (pressing) {
+          win_.press_for += dt;
+        }
+        if (now - win_start_ >= k_window) {
+          close_window(now, in, out);
+        }
+      } else {
+        // frozen：這段的量測不算（停送／退回只走一條是別的規則的決定），預算與乾淨時間都不動
+        win_ = window_t {};
+        win_start_ = now;
       }
       if (need_ > k_raise_base && last_cut_ != steady::time_point {} && now - last_cut_ >= k_backoff_reset) {
         need_ = k_raise_base;
       }
 
-      out.active = true;
-      out.cap_kbps = enc_cap(in);
+      active_ = capped;
+      out.active = capped;
+      out.cap_kbps = capped ? enc_cap(in) : in.max_kbps;
       cap_ = out.cap_kbps;
       maybe_log(now, in, out);
       return out;
@@ -243,6 +265,7 @@ namespace vr::radiobudget {
     int raises() const { return raises_; }
     long long need_s() const { return std::chrono::duration_cast<std::chrono::seconds>(need_).count(); }
     long long clean_s() const { return std::chrono::duration_cast<std::chrono::seconds>(clean_).count(); }
+    long long clean_dual_s() const { return std::chrono::duration_cast<std::chrono::seconds>(clean_dual_).count(); }
 
     /// 預算換成一份的編碼上限（不超過 max_kbps）
     static int enc_cap_for(int budget_kbps, int copies, int fec_pct, int max_kbps) {
@@ -262,16 +285,93 @@ namespace vr::radiobudget {
       bool frame_lost = false;
       float loss_pct = -1.0f;
       steady::duration press_for {};
+      bool had_dual = false;  ///< 這一秒裡有沒有兩條都在送的時候（只有這種秒可以降預算）
+      bool graced = false;  ///< 這一秒有剛放行、還在寬限期的連線（它的送達率／往返沒算進來，不能當「兩份撐得住」的證明）
     };
 
     int enc_cap(const input_t &in) const {
       return enc_cap_for(budget_, copies_, in.fec_pct, in.max_kbps);
     }
 
-    void reset_window(steady::time_point now) {
-      win_ = window_t {};
-      win_start_ = now;
-      ring_.assign(0, 0);
+    /// §VR-RADIO-BUDGET-STICKY-1214：記下每條連線（重新）開始送影像的時刻。被 hub 暫停又放行的那條，放行後前
+    /// k_rejoin_grace 的送達率／往返是「這條自己送不動」（b3：放行時兩份合計才 35～50 Mbps，L1 送達率 35～79%、往返 +130～357 ms，
+    /// 1～4 s 內 hub 就再把它暫停），不是無線電超過預算；這段不拿它的送達率／往返來判。上行空檔、救不回的幀、缺包照算。
+    void note_rejoins(steady::time_point now, std::span<const link_in_t> links) {
+      for (auto &r : rejoin_) {
+        r.seen = false;
+      }
+      for (const auto &l : links) {
+        if (!l.shared_radio || !l.alive || !l.sending || l.held) {
+          continue;
+        }
+        bool found = false;
+        for (auto &r : rejoin_) {
+          if (r.id == l.id) {
+            r.seen = found = true;
+          }
+        }
+        if (!found) {
+          // 這一場第一次出現的連線（開場兩條一起開始）不算重新加入：第一次放行沒有「剛才送不動」的前科
+          const bool first = std::find(known_ids_.begin(), known_ids_.end(), l.id) == known_ids_.end();
+          if (first) {
+            known_ids_.push_back(l.id);
+          }
+          rejoin_.push_back({l.id, first ? steady::time_point {} : now, true});
+        }
+      }
+      std::erase_if(rejoin_, [](const rejoin_t &r) {
+        return !r.seen;
+      });
+    }
+
+    bool rejoining(int id, steady::time_point now) const {
+      for (const auto &r : rejoin_) {
+        if (r.id == id) {
+          return r.since != steady::time_point {} && now - r.since < k_rejoin_grace;
+        }
+      }
+      return false;
+    }
+
+    /// §VR-RADIO-BUDGET-STICKY-1214：on／off 的 log 去抖動。kind：0＝兩條都送、1＝hub 自己暫停一條、2＝停送／退回只走一條／沒有同一顆無線電。
+    /// 0 和 1 之間的切換要維持 k_state_log_hold 才印（hub 每 10～20 秒暫停／恢復一次，b3 印了 25 行）；跟 2 有關的切換是別的規則的
+    /// 決定（它們自己有遲滯），立刻印。每 10 秒行帶這段期間實際切換的次數。
+    void note_state(steady::time_point now, int kind, int n, result_t &out) {
+      if (!have_shown_) {
+        if (kind == 0) {
+          have_shown_ = true;
+          shown_kind_ = 0;
+          reason_ = std::format("on: video on {} links of one radio", n);
+          out.events.push_back(std::format("on: video on {} links of one radio - budget {} kbps on air in total ({} per copy)", n, budget_, budget_ / std::max(1, n)));
+        }
+        return;
+      }
+      const bool shown_on = shown_kind_ == 0;
+      const bool now_on = kind == 0;
+      if (kind == shown_kind_ || (kind != 2 && shown_kind_ != 2 && shown_on == now_on)) {
+        pend_since_ = {};
+        return;
+      }
+      const bool hard = kind == 2 || shown_kind_ == 2;
+      if (!hard) {
+        if (pend_since_ == steady::time_point {}) {
+          pend_since_ = now;
+        }
+        if (now - pend_since_ < k_state_log_hold) {
+          return;
+        }
+      }
+      pend_since_ = {};
+      shown_kind_ = kind;
+      if (now_on) {
+        reason_ = std::format("on: video on {} links of one radio", n);
+        out.events.push_back(std::format("on: video on {} links of one radio - budget {} kbps on air in total ({} per copy), clean {}/{} s carried over", n, budget_,
+                                         budget_ / std::max(1, n), clean_s(), need_s()));
+      } else {
+        out.events.push_back(std::format("off: {} - single-link rules{}, budget {} kbps kept for when both links carry again", inactive_why_,
+                                         kind == 1 ? " (no extra cap after " + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(k_pause_keep).count()) + " s)" : std::string(),
+                                         budget_));
+      }
     }
 
     void note_rtt(double ms, steady::time_point now) {
@@ -295,6 +395,8 @@ namespace vr::radiobudget {
 
     void close_window(steady::time_point now, const input_t &in, result_t &out) {
       const auto len = std::min<steady::duration>(now - win_start_, k_max_dt * 2);
+      const bool dual_win = win_.had_dual;
+      const bool dual_proof_win = dual_win && !win_.graced;
       std::vector<std::string> mild, severe;
       if (win_.gap_ms >= k_gap_severe_ms) {
         severe.push_back(std::format("uplink gap {} ms", win_.gap_ms));
@@ -324,13 +426,16 @@ namespace vr::radiobudget {
         }
       }
       const bool pressed = win_.press_for * 2 >= len;  // 這一秒有一半以上頂在上限
-      ring_.push_back(bad ? 1 : 0);
-      if ((int) ring_.size() > k_ring) {
-        ring_.erase(ring_.begin());
-      }
       int nbad = 0;
-      for (const int b : ring_) {
-        nbad += b;
+      if (dual_win) {
+        // 成串只看兩條都送的秒（只扛一份時的不好秒數不拿來降）
+        ring_.push_back(bad ? 1 : 0);
+        if ((int) ring_.size() > k_ring) {
+          ring_.erase(ring_.begin());
+        }
+        for (const int b : ring_) {
+          nbad += b;
+        }
       }
       sum_bad_ += bad ? 1 : 0;
       ++sum_windows_;
@@ -338,9 +443,9 @@ namespace vr::radiobudget {
       win_start_ = now;
 
       if (bad) {
-        clean_ = steady::duration::zero();
+        clean_ = clean_dual_ = steady::duration::zero();
         const bool cooled = last_cut_ == steady::time_point {} || now - last_cut_ >= k_cut_cooldown;
-        if ((is_severe || nbad >= k_ring_trip) && cooled && budget_ > k_min_kbps) {
+        if (dual_win && (is_severe || nbad >= k_ring_trip) && cooled && budget_ > k_min_kbps) {
           const int before = budget_;
           const int before_cap = enc_cap(in);
           budget_ = std::max(k_min_kbps, (int) (budget_ * k_cut_factor));
@@ -358,60 +463,98 @@ namespace vr::radiobudget {
         }
         return;
       }
-      if (!pressed) {
-        return;  // 沒頂到上限：乾淨也不代表撐得住更多，暫停累積（不歸零）
+      // 沒頂到上限：乾淨也不代表撐得住更多，暫停累積（不歸零）。
+      // §VR-RADIO-BUDGET-STICKY-1214：例外是預算低於起始值時——回升到起始值是之前證明過的水準，不要求頂到上限。
+      // b3 降到下限後控制器自己停在 17～22 Mbps（低於每份上限 27739 × 0.9），照原規則整場一秒都不算、永遠升不回來
+      if (!pressed && budget_ >= k_start_kbps) {
+        return;
       }
       clean_ += len;
-      if (clean_ >= need_ && budget_ < k_max_kbps) {
-        const int before = budget_;
-        const int before_cap = enc_cap(in);
-        budget_ = std::min(k_max_kbps, budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac)));
-        last_raise_ = now;
-        ++raises_;
-        clean_ = steady::duration::zero();
-        reason_ = std::format("raise (clean and at the cap for {} s)", need_s());
-        out.events.push_back(std::format("raise {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): clean and at the cap for {} s", before, budget_,
-                                         before_cap, enc_cap(in), in.fec_pct, need_s()));
+      if (dual_proof_win && pressed) {
+        clean_dual_ += len;
       }
+      if (clean_ < need_ || budget_ >= k_max_kbps) {
+        return;
+      }
+      // §VR-RADIO-BUDGET-STICKY-1214：乾淨時間裡含只扛一份的秒數時，最多加回起始預算（只扛一份乾淨不證明兩份撐得住更多）；
+      // 超過起始預算要兩條都送、頂到上限時乾淨滿 need 秒。轉接器停送很久之後回來，那一拍兩份不會一下子就是高碼率
+      const bool dual_proof = clean_dual_ >= need_;
+      const int ceiling = dual_proof ? k_max_kbps : k_start_kbps;
+      if (budget_ >= ceiling) {
+        clean_ = std::min(clean_, need_);  // 等兩條都送的乾淨秒數補滿
+        return;
+      }
+      const int before = budget_;
+      const int before_cap = enc_cap(in);
+      budget_ = std::min(ceiling, budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac)));
+      last_raise_ = now;
+      ++raises_;
+      const auto clean_was = clean_;
+      clean_ = clean_dual_ = steady::duration::zero();
+      reason_ = dual_proof ? std::format("raise (clean and at the cap for {} s)", need_s()) :
+                             std::format("raise (clean and at the per-copy cap for {} s, partly with one link carrying)", need_s());
+      out.events.push_back(std::format("raise {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): clean and at the cap for {} s{}", before, budget_,
+                                       before_cap, enc_cap(in), in.fec_pct, std::chrono::duration_cast<std::chrono::seconds>(clean_was).count(),
+                                       dual_proof ? std::string() : std::format(" (partly with one link carrying - up to the start budget {})", k_start_kbps)));
     }
 
     void maybe_log(steady::time_point now, const input_t &in, result_t &out) {
       if (now - log_at_ < k_log_every) {
         return;
       }
+      const auto span = now - log_at_;
       log_at_ = now;
-      if (!any_radio_) {
-        return;
-      }
-      if (active_) {
-        out.line10s = std::format("10s: budget={} perCopy={} (cap {} kbps at fec {}%, copies {}) applied={} reason={} | bad {}/{} s gapMax={} delivMin={} "
-                                  "rttExcessMax={:.0f}ms | clean {}/{} s cuts={} raises={}",
-                                  budget_, budget_ / std::max(1, copies_), cap_, in.fec_pct, copies_, in.applied_kbps, reason_, sum_bad_, sum_windows_,
-                                  sum_.gap_ms < 0 ? std::string("?") : std::format("{}ms", sum_.gap_ms),
-                                  sum_.deliv_min < 0 ? std::string("-") : std::format("{}%", sum_.deliv_min), sum_.rtt_excess, clean_s(), need_s(), cuts_,
-                                  raises_);
-      } else {
-        out.line10s = std::format("10s: off ({}) budget={} kept, cap {} kbps (no extra cap) cuts={} raises={}", inactive_why_, budget_, cap_, cuts_, raises_);
+      if (any_radio_) {
+        const std::string flips = std::format(" | both links {}/{} s flips on/off={}/{}", std::chrono::duration_cast<std::chrono::seconds>(sum_dual_).count(),
+                                              std::chrono::duration_cast<std::chrono::seconds>(span).count(), sum_flips_on_, sum_flips_off_);
+        if (active_) {
+          out.line10s = std::format("10s: budget={} perCopy={} (cap {} kbps at fec {}%, copies {}) applied={} reason={} | bad {}/{} s gapMax={} delivMin={} "
+                                    "rttExcessMax={:.0f}ms | clean {}/{} s (both links {} s) cuts={} raises={}{}",
+                                    budget_, budget_ / std::max(1, copies_), cap_, in.fec_pct, copies_, in.applied_kbps, reason_, sum_bad_, sum_windows_,
+                                    sum_.gap_ms < 0 ? std::string("?") : std::format("{}ms", sum_.gap_ms),
+                                    sum_.deliv_min < 0 ? std::string("-") : std::format("{}%", sum_.deliv_min), sum_.rtt_excess, clean_s(), need_s(),
+                                    clean_dual_s(), cuts_, raises_, flips);
+        } else {
+          out.line10s = std::format("10s: off ({}) budget={} kept, cap {} kbps (no extra cap) applied={} | bad {}/{} s | clean {}/{} s (both links {} s) cuts={} raises={}{}",
+                                    inactive_why_, budget_, cap_, in.applied_kbps, sum_bad_, sum_windows_, clean_s(), need_s(), clean_dual_s(), cuts_,
+                                    raises_, flips);
+        }
       }
       sum_ = window_t {};
       sum_bad_ = sum_windows_ = 0;
+      sum_flips_on_ = sum_flips_off_ = 0;
+      sum_dual_ = steady::duration::zero();
     }
+
+    struct rejoin_t {
+      int id = 0;
+      steady::time_point since {};  ///< 這次開始送影像的時刻（{}＝這一場第一次，不算重新加入）
+      bool seen = false;
+    };
 
     int budget_ = k_start_kbps;
     int copies_ = 2;
     int cap_ = 0;
     bool active_ = false;
     bool any_radio_ = false;
+    bool dual_prev_ = false;
+    bool have_shown_ = false;
+    int shown_kind_ = 2;
     std::string reason_ = "start";
     std::string inactive_why_ = "not started";
-    steady::time_point last_ {}, win_start_ {}, log_at_ {}, last_cut_ {}, last_raise_ {}, last_dual_ {};
+    steady::time_point last_ {}, win_start_ {}, log_at_ {}, last_cut_ {}, last_raise_ {}, last_dual_ {}, pend_since_ {};
     window_t win_ {}, sum_ {};
     int sum_bad_ = 0, sum_windows_ = 0;
+    int sum_flips_on_ = 0, sum_flips_off_ = 0;
+    steady::duration sum_dual_ {};
     std::vector<int> ring_;
-    steady::duration clean_ {};
+    steady::duration clean_ {};  ///< 乾淨又頂到上限的累積時間（兩條都送＋hub 暫停一條的秒數）
+    steady::duration clean_dual_ {};  ///< 其中兩條都送的秒數
     steady::duration need_ = k_raise_base;
     int cuts_ = 0, raises_ = 0;
     double min_cur_ = -1.0, min_prev_ = -1.0;
     steady::time_point bucket_at_ {};
+    std::vector<rejoin_t> rejoin_;
+    std::vector<int> known_ids_;
   };
 }  // namespace vr::radiobudget
