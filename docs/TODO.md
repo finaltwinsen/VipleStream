@@ -123,6 +123,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+
+- [ ] **§VR-HOLD-CLOUD-1214 雲端存檔對話框要請使用者處理**（12-14 Tiny Flock 單卡、雙卡都開不起來）：Steam 啟動時卡在
+  `SynchronizingCloud "pendingcloudsessions"`（別台裝置還有沒結束的雲端存檔），server 把它當成 Steam 自己在同步、一直等，
+  頭盔沒收到提示；第二次啟動被還沒回答的那一次擋住。現在引號裡有內容就當成對話框（`needs_user`）。
+  驗收：再遇到雲端存檔衝突時，SteamVR 路徑會請頭盔開桌面，雙卡路徑 90 秒後回「要在主機上處理」，log 有 `SynchronizingCloud_pendingcloudsessions`。
 - [ ] §VR-RADIO-BUDGET-SETTLE-1214（host 已部署，待實機）：兩條連線合計上限的四個修正。
   - 上一刀的驗證出結果前不再砍。
   - 影像開始流動後 15 秒內不砍。

@@ -58,6 +58,9 @@ namespace vr::host_action {
     uint32_t action = 0;
     line_kind_e kind = line_kind_e::other;
     std::string task;  ///< waiting／changed 的 Task 名稱；continues 的回應字串（已經過 sanitize_task）
+    /// waiting 行引號裡的細節（已經過 sanitize_task）。Steam 自己跑的步驟都是空字串；有內容＝跳出了對話框，
+    /// 例如 `SynchronizingCloud "pendingcloudsessions"`（別台裝置還有沒結束的雲端存檔）、`"syncfailed"`（同步失敗）。
+    std::string detail;
   };
 
   /// Task 名稱只留英數與底線、最長 64 字（會出現在 log 與 /viplevrhold 的回應裡）
@@ -169,6 +172,7 @@ namespace vr::host_action {
     if (rest.substr(0, k_waiting.size()) == k_waiting) {
       r.kind = line_kind_e::waiting;
       r.task = sanitize_task(detail::word(rest, k_waiting.size()));
+      r.detail = sanitize_task(detail::extract_quoted(rest.substr(k_waiting.size())));
     } else if (rest.substr(0, k_continues.size()) == k_continues) {
       r.kind = line_kind_e::continues;
       r.task = sanitize_task(rest.substr(k_continues.size()));
@@ -289,7 +293,7 @@ namespace vr::host_action {
             // 同一個 ActionID 接著等下一個對話框（中間沒有 continues 的話不會發生；保險起見先結束舊的）
             ev = end_pending();
           }
-          pending_ = pending_t {a->action, a->task, now_ms, false};
+          pending_ = pending_t {a->action, a->task, now_ms, false, false, a->detail};
           break;
         case line_kind_e::continues:
           if (pending_ && pending_->action == a->action) {
@@ -310,11 +314,12 @@ namespace vr::host_action {
     event_t tick(int64_t now_ms) {
       if (pending_ && !pending_->reported && now_ms - pending_->since_ms >= grace_for_task(pending_->task, grace_ms_)) {
         pending_->reported = true;
-        if (is_auto_task(pending_->task)) {
+        // §VR-HOLD-CLOUD-1214：自動步驟帶了細節＝Steam 在那一步跳了對話框（雲端存檔衝突等），要使用者處理
+        if (is_auto_task(pending_->task) && pending_->detail.empty()) {
           pending_->busy = true;
           return {event_t::kind_e::steam_busy, pending_->task, pending_->action};
         }
-        return {event_t::kind_e::needs_user, pending_->task, pending_->action};
+        return {event_t::kind_e::needs_user, pending_->detail.empty() ? pending_->task : pending_->task + "_" + pending_->detail, pending_->action};
       }
       return {};
     }
@@ -336,6 +341,7 @@ namespace vr::host_action {
       int64_t since_ms = 0;
       bool reported = false;
       bool busy = false;  ///< reported 的是 steam_busy（不是 needs_user）
+      std::string detail;  ///< waiting 行引號裡的細節（見 game_action_t::detail）
     };
 
     event_t end_pending() {

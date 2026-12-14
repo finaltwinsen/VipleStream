@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_vr_host_action.cpp
- * @brief Test src/vr/vr_host_action.h 的 ShowInterstitials 寬限時間與 Steam 啟動錯誤（Failed／AppError）偵測。
+ * @brief Test src/vr/vr_host_action.h 的 ShowInterstitials 寬限時間、Steam 啟動錯誤（Failed／AppError）與雲端存檔對話框偵測。
  */
 // test imports
 #include "../tests_common.h"
@@ -76,5 +76,45 @@ TEST(VrHostAction, DetectsSteamLaunchFailedAndAppError) {
   {
     detector_t d(2897700);
     EXPECT_EQ(d.feed("GameAction [AppID 999999, ActionID 1] : LaunchApp changed task to Failed with \"AppError\"", 100).kind, kind::none);
+  }
+}
+
+TEST(VrHostAction, CloudConflictDialogNeedsUser) {
+  // §VR-HOLD-CLOUD-1214：host 實例（Tiny Flock）。SynchronizingCloud 本來是 Steam 自己會跑完的步驟，
+  // 但引號裡帶了 pendingcloudsessions＝跳出「別台裝置還有沒結束的雲端存檔」對話框，要使用者到主機上回答。
+  {
+    const auto p = parse_line("[2026-12-14 20:15:05] GameAction [AppID 3133010, ActionID 174] : LaunchApp waiting for user response to SynchronizingCloud \"pendingcloudsessions\"");
+    ASSERT_TRUE(p);
+    EXPECT_EQ(p->kind, line_kind_e::waiting);
+    EXPECT_EQ(p->task, "SynchronizingCloud");
+    EXPECT_EQ(p->detail, "pendingcloudsessions");
+
+    detector_t d(3133010);
+    d.feed("[2026-12-14 20:15:05] GameAction [AppID 3133010, ActionID 174] : LaunchApp waiting for user response to SynchronizingCloud \"pendingcloudsessions\"", 0);
+    EXPECT_EQ(d.tick(1999).kind, kind::none);
+    const auto ev = d.tick(2000);
+    EXPECT_EQ(ev.kind, kind::needs_user);
+    EXPECT_EQ(ev.task, "SynchronizingCloud_pendingcloudsessions");
+    EXPECT_FALSE(d.steam_busy());
+    // 使用者在主機上回答之後，照一般對話框回報回答了
+    EXPECT_EQ(d.feed("GameAction [AppID 3133010, ActionID 174] : LaunchApp continues with user response \"SynchronizingCloud\"", 9000).kind, kind::user_responded);
+  }
+
+  // 同步失敗的對話框（CachyOS 實例）也一樣
+  {
+    detector_t d(3133010);
+    d.feed("GameAction [AppID 3133010, ActionID 2] : LaunchApp waiting for user response to SynchronizingCloud \"syncfailed\"", 0);
+    EXPECT_EQ(d.tick(2000).kind, kind::needs_user);
+  }
+
+  // 引號裡是空的＝Steam 自己在同步，照舊當成忙碌、不請使用者
+  {
+    detector_t d(3133010);
+    const auto p = parse_line("GameAction [AppID 3133010, ActionID 3] : LaunchApp waiting for user response to SynchronizingCloud \"\"");
+    ASSERT_TRUE(p);
+    EXPECT_TRUE(p->detail.empty());
+    d.feed("GameAction [AppID 3133010, ActionID 3] : LaunchApp waiting for user response to SynchronizingCloud \"\"", 0);
+    EXPECT_EQ(d.tick(2000).kind, kind::steam_busy);
+    EXPECT_TRUE(d.steam_busy());
   }
 }
