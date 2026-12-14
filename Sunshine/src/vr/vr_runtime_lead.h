@@ -20,6 +20,17 @@
  *     「扳機按著的手不預測」（拋球）帶過來，E＝runtime 會外插的長度（ctrl_extrap_s 的估計）。
  * runtime 的外插夾在 [−50, +100] ms；lead 上限 100 ms、場次內偏離起始值最多 ±40 ms。
  *
+ * §RT-LEAD-HALF-1214（同日下午 CachyOS 單卡兩場 d0／d1）：client 切半速＋補幀後 leadUs 停在 71944、頭盔落後 p50 停在約 17 ms。
+ * 不是時間戳語意不同（同一天雙卡的半速場 c0／c1 照常更新）——是**樣本數門檻**：門檻照名目串流率算（全速 60、半速 36），
+ * 但 client 只在「頭在動、算繪位置離軌跡 5 mm 內」的新影像取一個落後樣本，單卡 host 又只出約 67 fps（半速剩約 48 fps），
+ * 每秒只有 50（全速）／22～32（半速）個樣本，幾乎每一秒都被丟掉（10 秒摘要 windows＝0 時整行不印，所以 log 上看起來是凍住）。
+ * 落後越大、算繪位置越常離軌跡 5 mm 以上，樣本越少——越需要修正的時候越學不到。修法：
+ *   - 樣本不夠的秒（至少 k_pool_floor 個）依樣本數加權累積，累積滿門檻才當成一個視窗（最多 k_pool_max_windows 秒，湊不滿從這一秒重來）；
+ *     樣本夠的秒照舊單獨算、丟掉還沒湊滿的累積。
+ *   - 分頻（全速／半速）換了：半速每張顯示兩格，需要的提前量不同（d0 從全速約 9.5 ms 跳到約 20 ms）。學到的值依（顯示週期, 分頻）
+ *     分開存；換過去時有學過就直接跳到那個值，沒學過就從目前的值繼續；移動平均與累積清掉，換完前 k_div_settle_windows 個視窗不用。
+ *   - 10 秒摘要沒有採用的視窗也印（加上被丟的秒數與累積的視窗數），凍住時看得出原因。
+ *
  * 純標頭（只依賴 pose_policy.h 與 viple_xr_track.h），單元測試：tests/unit/test_vr_runtime_lead.cpp。
  */
 #pragma once
@@ -50,6 +61,10 @@ namespace vr::runtime_lead {
   constexpr int32_t k_session_drift_us = 40000;
   constexpr int16_t k_lag_none = 0x7FFF;  ///< 同 VIPLE_VR_POSE_LAG_NONE
   constexpr double k_same_period_tol = 0.03;
+  // §RT-LEAD-HALF-1214：樣本不夠的秒累積起來用
+  constexpr uint16_t k_pool_floor = 8;  ///< 一秒少於這麼多樣本＝頭幾乎沒動，不累積（中位數太不可靠）
+  constexpr int k_pool_max_windows = 4;  ///< 最多累積幾秒；湊不滿從目前這一秒重來（太舊的落後不代表現在）
+  constexpr int k_div_settle_windows = 2;  ///< 換分頻後丟掉的可靠視窗（host 換分頻的那幾張還在路上）
 
   /// lead 的閉迴路（同 §VR-PREDICT 的追蹤階段）。執行緒安全。
   class tracker_t {
@@ -73,22 +88,24 @@ namespace vr::runtime_lead {
       uint32_t updates = 0;
       uint32_t windows = 0;
       int32_t last_lag_us = 0;  ///< 最近一個採用視窗的落後（夾值前）
+      uint32_t pooled = 0;  ///< §RT-LEAD-HALF-1214：windows 裡由好幾秒累積成的個數
+      uint32_t sparse = 0;  ///< §RT-LEAD-HALF-1214：樣本少於 k_pool_floor、整秒丟掉的秒數（不含 count＝0 的秒）
+      int div = 1;  ///< §RT-LEAD-HALF-1214：目前的分頻
     };
 
     /// 每場開始呼叫。display_period_us＝頭盔的顯示週期（半速串流時仍是顯示週期）。回傳這一場的起點。
-    start_t begin(uint32_t display_period_us) {
+    start_t begin(uint32_t display_period_us, int div = 1) {
       std::lock_guard lk(m_);
       display_us_ = display_period_us;
+      div_ = div >= 2 ? 2 : 1;
       warm_ = 0;
       ema_ = 0.0;
       have_window_ = false;
+      pool_reset();
       sum_reset();
       start_t s;
-      for (const auto &l : learned_) {
-        if (same_period(l.display_us, display_period_us)) {
-          s = {l.lead_us, true};
-          break;
-        }
+      if (const auto l = find_learned(display_period_us, div_)) {
+        s = {*l, true};
       }
       if (!s.learned) {
         s.us = clamp_us(static_cast<int64_t>(display_period_us) + k_default_extra_us);
@@ -99,34 +116,62 @@ namespace vr::runtime_lead {
     }
 
     /// client 每秒一次的姿態落後中位數（0.1 ms；正＝落後）與樣本數。count < min_samples 不用。
-    std::optional<update_t> on_pose_lag(int16_t lag_100us, uint16_t count, uint16_t min_samples) {
-      if (lag_100us == k_lag_none) {
+    /// §RT-LEAD-HALF-1214：div＝host 目前套用的分頻（1 全速、2 半速）。換了的那一秒可能回傳一筆 update（跳到這個分頻學過的值）。
+    std::optional<update_t> on_pose_lag(int16_t lag_100us, uint16_t count, uint16_t min_samples, int div = 1) {
+      std::lock_guard lk(m_);
+      if (start_us_ == 0) {
         return std::nullopt;
       }
-      std::lock_guard lk(m_);
-      if (start_us_ == 0 || count < min_samples || count == 0) {
-        return std::nullopt;
+      std::optional<update_t> jumped = switch_div(div >= 2 ? 2 : 1);
+      if (lag_100us == k_lag_none || count == 0) {
+        return jumped;
+      }
+      int32_t lag_us = static_cast<int32_t>(lag_100us) * 100;
+      if (count < min_samples) {
+        // §RT-LEAD-HALF-1214：樣本不夠的秒累積起來，湊滿門檻才當一個視窗（中位數依樣本數加權平均）
+        if (count < k_pool_floor) {
+          ++sum_sparse_;
+          return jumped;
+        }
+        if (pool_windows_ >= k_pool_max_windows) {
+          pool_reset();
+        }
+        pool_lag_sum_ += static_cast<double>(lag_us) * count;
+        pool_count_ += count;
+        ++pool_windows_;
+        if (pool_count_ < min_samples) {
+          return jumped;
+        }
+        lag_us = static_cast<int32_t>(std::lround(pool_lag_sum_ / static_cast<double>(pool_count_)));
+        pool_reset();
+        ++sum_pooled_;
+      } else {
+        pool_reset();  // 樣本夠的秒自己就是一個視窗；還沒湊滿的累積比它舊，丟掉
       }
       if (warm_ < k_warmup_windows) {
         ++warm_;
-        return std::nullopt;
+        return jumped;
       }
-      last_lag_ = static_cast<int32_t>(lag_100us) * 100;
+      if (settle_ > 0) {
+        --settle_;
+        return jumped;
+      }
+      last_lag_ = lag_us;
       const int32_t x = std::clamp(last_lag_, -k_input_clamp_us, k_input_clamp_us);
       ++sum_windows_;
       ema_ = have_window_ ? ema_ + k_ema_alpha * (x - ema_) : static_cast<double>(x);  // 第一個視窗直接當起點（不從 0 慢慢爬）
       have_window_ = true;
       if (std::abs(ema_) < k_deadband_us) {
-        return std::nullopt;
+        return jumped;
       }
       const int32_t step = std::clamp(static_cast<int32_t>(std::lround(ema_ * k_gain)), -k_max_step_us, k_max_step_us);
       const int64_t lo = std::max<int64_t>(0, static_cast<int64_t>(start_us_) - k_session_drift_us);
       const int64_t hi = std::min<int64_t>(k_max_us, static_cast<int64_t>(start_us_) + k_session_drift_us);
       const uint32_t next = static_cast<uint32_t>(std::clamp<int64_t>(static_cast<int64_t>(cur_us_) + step, lo, hi));
       if (next == cur_us_) {
-        return std::nullopt;
+        return jumped;
       }
-      update_t u {cur_us_, next, static_cast<int32_t>(std::lround(ema_))};
+      update_t u {jumped ? jumped->from_us : cur_us_, next, static_cast<int32_t>(std::lround(ema_))};
       ema_ -= static_cast<double>(static_cast<int32_t>(next) - static_cast<int32_t>(cur_us_));  // lead 加 1 ms → 落後少 1 ms
       cur_us_ = next;
       set_learned(next);
@@ -144,10 +189,12 @@ namespace vr::runtime_lead {
     /// 10 s 摘要（沒有採用的視窗時不回）。呼叫端自己控制間隔。
     std::optional<summary_t> take_summary() {
       std::lock_guard lk(m_);
-      if (sum_windows_ == 0) {
+      // §RT-LEAD-HALF-1214：一個視窗都沒採用、但有樣本進來（被丟或正在累積）時也回，log 上才看得出為什麼停住
+      if (sum_windows_ == 0 && sum_sparse_ == 0 && pool_windows_ == 0 && sum_seen_ == 0) {
         return std::nullopt;
       }
-      summary_t s {cur_us_, sum_min_, sum_max_, static_cast<int32_t>(std::lround(ema_)), sum_updates_, sum_windows_, last_lag_};
+      summary_t s {cur_us_, sum_min_, sum_max_, static_cast<int32_t>(std::lround(ema_)), sum_updates_, sum_windows_, last_lag_,
+                   sum_pooled_, sum_sparse_, div_};
       sum_reset();
       return s;
     }
@@ -157,17 +204,70 @@ namespace vr::runtime_lead {
       learned_.clear();
       start_us_ = cur_us_ = 0;
       display_us_ = 0;
+      div_ = 1;
+      settle_ = 0;
       warm_ = 0;
       ema_ = 0.0;
       have_window_ = false;
+      pool_reset();
       sum_reset();
+    }
+
+    int div() const {
+      std::lock_guard lk(m_);
+      return div_;
     }
 
   private:
     struct learned_t {
       uint32_t display_us;
+      int div;  ///< §RT-LEAD-HALF-1214：全速、半速分開存
       uint32_t lead_us;
     };
+
+    std::optional<uint32_t> find_learned(uint32_t display_us, int div) const {
+      for (const auto &l : learned_) {
+        if (l.div == div && same_period(l.display_us, display_us)) {
+          return l.lead_us;
+        }
+      }
+      return std::nullopt;
+    }
+
+    /// §RT-LEAD-HALF-1214：分頻換了。持有 m_。這個分頻學過就跳過去（回傳那一筆 update），沒學過從目前的值繼續
+    std::optional<update_t> switch_div(int div) {
+      ++sum_seen_;
+      if (div == div_) {
+        return std::nullopt;
+      }
+      div_ = div;
+      ema_ = 0.0;
+      have_window_ = false;
+      pool_reset();
+      settle_ = k_div_settle_windows;
+      const auto l = find_learned(display_us_, div_);
+      if (!l) {
+        return std::nullopt;
+      }
+      const int64_t lo = std::max<int64_t>(0, static_cast<int64_t>(start_us_) - k_session_drift_us);
+      const int64_t hi = std::min<int64_t>(k_max_us, static_cast<int64_t>(start_us_) + k_session_drift_us);
+      const uint32_t next = static_cast<uint32_t>(std::clamp<int64_t>(*l, lo, hi));
+      if (next == cur_us_) {
+        return std::nullopt;
+      }
+      update_t u {cur_us_, next, 0};
+      cur_us_ = next;
+      sum_min_ = std::min(sum_min_, next);
+      sum_max_ = std::max(sum_max_, next);
+      ++sum_updates_;
+      return u;
+    }
+
+    void pool_reset() {
+      pool_lag_sum_ = 0.0;
+      pool_count_ = 0;
+      pool_windows_ = 0;
+    }
 
     static uint32_t clamp_us(int64_t us) {
       return static_cast<uint32_t>(std::clamp<int64_t>(us, 0, k_max_us));
@@ -179,13 +279,13 @@ namespace vr::runtime_lead {
 
     void set_learned(uint32_t us) {
       for (auto &l : learned_) {
-        if (same_period(l.display_us, display_us_)) {
+        if (l.div == div_ && same_period(l.display_us, display_us_)) {
           l.lead_us = us;
           return;
         }
       }
       if (display_us_ != 0) {
-        learned_.push_back({display_us_, us});
+        learned_.push_back({display_us_, div_, us});
       }
     }
 
@@ -193,6 +293,9 @@ namespace vr::runtime_lead {
       sum_min_ = sum_max_ = cur_us_;
       sum_updates_ = 0;
       sum_windows_ = 0;
+      sum_pooled_ = 0;
+      sum_sparse_ = 0;
+      sum_seen_ = 0;
     }
 
     mutable std::mutex m_;
@@ -208,6 +311,15 @@ namespace vr::runtime_lead {
     uint32_t sum_max_ = 0;
     uint32_t sum_updates_ = 0;
     uint32_t sum_windows_ = 0;
+    // §RT-LEAD-HALF-1214
+    int div_ = 1;
+    int settle_ = 0;
+    double pool_lag_sum_ = 0.0;
+    uint32_t pool_count_ = 0;
+    int pool_windows_ = 0;
+    uint32_t sum_pooled_ = 0;
+    uint32_t sum_sparse_ = 0;
+    uint32_t sum_seen_ = 0;  ///< 這 10 秒呼叫過幾次（有 CLIENT_TIMING 進來）
   };
 
   /// runtime 會把這一筆外插多久（秒）的估計：遊戲在 xrWaitFrame 醒來時讀最新一筆（到達後平均約半個取樣間隔），

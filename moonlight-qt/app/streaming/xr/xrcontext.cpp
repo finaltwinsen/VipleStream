@@ -6276,7 +6276,10 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                                                                // §VR-SYNTH-RING（量測）：同手動補幀的 guardStale
                                                                .arg(t.guardTimeout10s)
                                                                .arg(t.guardUnusable10s)
-                                                         : QString()))
+                                                         : QString())
+                                                  // §RATE-UP-WHY-1214（行尾新增）：半速時最近一個視窗為什麼還沒試升（全速是 -）
+                                                  + QString(" upBlock=%1").arg(QLatin1String(xrrate::AutoRate::upBlockName(m_RateAuto.lastUpBlock())))
+                                                  + QString(" upDwell=%1").arg(static_cast<quint64>(m_RateAuto.upDwellUs() / 1000000ull)))
                              : "");
         t.repRunMax10s = t.repRunGe3 = t.repRunGe5 = 0;
         t.latchSkip10s = 0;

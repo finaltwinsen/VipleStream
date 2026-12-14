@@ -239,3 +239,158 @@ TEST(VrRuntimeLead, AccelerationNotWorseThanLinear) {
   const double tp_last = (double) (600'000'000 - 600'000'000 % 1736111 - (600'000'000 % 1736111 == 0 ? 1736111 : 0)) * 1e-9 + 0.023;
   EXPECT_NEAR(pose[1].lin_vel[0], v(tp_last) + 30.0 * 0.0248, 0.15);
 }
+
+// ── §RT-LEAD-HALF-1214：半速（以及樣本少的單卡全速）也要收斂 ──────────────────────────────────────────────
+namespace {
+  /// 重播 2026-12-14 CachyOS 單卡 d0 的時間線：全速每秒約 50 個樣本（門檻 60）、半速每秒 22～32 個（門檻 36）。
+  /// need_full／need_half＝那個分頻真正需要的提前量；頭盔量到的落後＝需要的 − 目前的 lead（加一點固定的抖動）。
+  struct replay_t {
+    rl::tracker_t t;
+    int32_t need_full = 0;
+    int32_t need_half = 0;
+    uint32_t updates = 0;
+
+    int32_t lag_now(int div) const {
+      return (div == 2 ? need_half : need_full) - (int32_t) t.current_us();
+    }
+
+    void second(int div, uint16_t count, uint16_t min_n, int i) {
+      const int32_t jitter = (i % 3 - 1) * 400;  // ±0.4 ms
+      const int32_t lag = lag_now(div) + jitter;
+      if (t.on_pose_lag((int16_t) std::clamp(lag / 100, -32000, 32000), count, min_n, div)) {
+        ++updates;
+      }
+    }
+  };
+
+  uint16_t d0_count(int div, int i) {
+    // 全速 45～55、半速 22～32（client 10 秒的 lag n：全速 445～587、半速 221～320）
+    return div == 2 ? (uint16_t) (22 + (i * 7) % 11) : (uint16_t) (45 + (i * 5) % 11);
+  }
+}  // namespace
+
+TEST(VrRuntimeLeadHalf, OldGateWouldFreezeButPoolingConverges) {
+  replay_t r;
+  r.t.begin(k_144_us);
+  const uint32_t start = r.t.current_us();  // 47944
+  r.need_full = (int32_t) start + 22000;  // d0 全速在 lead 60～66 ms 時落後約 9.5 ms
+  r.need_half = (int32_t) start + 36000;  // d0 半速在 lead 71.9 ms 時落後 17～20 ms（略低於場次上限，收斂得到）
+  // 開場約 80 秒全速（d0 01:22 切半速）
+  for (int i = 0; i < 80; ++i) {
+    r.second(1, d0_count(1, i), 60, i);
+  }
+  EXPECT_LT(std::abs(r.lag_now(1)), 2500) << "全速每秒只有約 50 個樣本（門檻 60），累積兩秒也要收斂";
+  // 切半速之後 150 秒（d0 整場剩下的長度）
+  const uint32_t at_switch = r.t.current_us();
+  for (int i = 0; i < 150; ++i) {
+    r.second(2, d0_count(2, i), 36, i);
+  }
+  EXPECT_GT(r.t.current_us(), at_switch + 8000) << "半速每秒 22～32 個樣本（門檻 36）：舊版這裡完全不動";
+  EXPECT_LT(std::abs(r.lag_now(2)), 2500) << "半速也要收斂到落後 ±2.5 ms 內";
+  auto s = r.t.take_summary();
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s->div, 2);
+  EXPECT_GT(s->pooled, 0u);
+}
+
+TEST(VrRuntimeLeadHalf, OldBehaviourFrozeWithFullWindowsOnly) {
+  // 對照：門檻當成「每一秒都要夠」（舊版）時，同樣的半速樣本數一個視窗都不會被採用
+  int accepted = 0;
+  for (int i = 0; i < 150; ++i) {
+    accepted += d0_count(2, i) >= 36 ? 1 : 0;
+  }
+  EXPECT_EQ(accepted, 0);
+}
+
+TEST(VrRuntimeLeadHalf, SaturatesAtSessionDriftWhenNeedIsBeyond) {
+  // d0 實際上半速大概要 90 ms（起點 47.9＋42）：超過場次上限（起點＋40 ms）就停在上限，不會越界
+  replay_t r;
+  r.t.begin(k_144_us);
+  const uint32_t start = r.t.current_us();
+  r.need_full = (int32_t) start + 22000;
+  r.need_half = (int32_t) start + 42000;
+  for (int i = 0; i < 80; ++i) {
+    r.second(1, d0_count(1, i), 60, i);
+  }
+  for (int i = 0; i < 200; ++i) {
+    r.second(2, d0_count(2, i), 36, i);
+  }
+  EXPECT_EQ(r.t.current_us(), start + (uint32_t) rl::k_session_drift_us);
+}
+
+TEST(VrRuntimeLeadHalf, LearnedPerDivAndJumpOnSwitch) {
+  replay_t r;
+  r.t.begin(k_144_us);
+  const uint32_t start = r.t.current_us();
+  r.need_full = (int32_t) start + 10000;
+  r.need_half = (int32_t) start + 20000;
+  for (int i = 0; i < 60; ++i) {
+    r.second(1, 100, 60, i);
+  }
+  const uint32_t full = r.t.current_us();
+  EXPECT_NEAR((double) full, (double) r.need_full, 1500.0);
+  for (int i = 0; i < 60; ++i) {
+    r.second(2, 50, 36, i);
+  }
+  const uint32_t half = r.t.current_us();
+  EXPECT_NEAR((double) half, (double) r.need_half, 1500.0);
+  // 升回全速：第一秒就跳回全速學到的值（回傳那一筆 update，呼叫端照樣 set_lead_us）
+  const auto u = r.t.on_pose_lag(0, 100, 60, 1);
+  ASSERT_TRUE(u);
+  EXPECT_EQ(u->from_us, half);
+  EXPECT_EQ(u->to_us, full);
+  EXPECT_EQ(r.t.current_us(), full);
+  // 再降：跳回半速學到的值
+  const auto u2 = r.t.on_pose_lag(0, 100, 60, 2);
+  ASSERT_TRUE(u2);
+  EXPECT_EQ(u2->to_us, half);
+  // 下一場（同一個顯示週期）從全速的值開始
+  const auto s = r.t.begin(k_144_us);
+  EXPECT_TRUE(s.learned);
+  EXPECT_EQ(s.us, full);
+}
+
+TEST(VrRuntimeLeadHalf, SwitchWithoutLearnedKeepsCurrentAndSettles) {
+  rl::tracker_t t;
+  const uint32_t s = t.begin(k_144_us).us;
+  for (int i = 0; i < rl::k_warmup_windows; ++i) {
+    t.on_pose_lag(0, 100, 60, 1);
+  }
+  // 換到半速：沒學過＝lead 不動；前 k_div_settle_windows 個可靠視窗不用
+  EXPECT_FALSE(t.on_pose_lag(150, 100, 36, 2));
+  EXPECT_EQ(t.current_us(), s);
+  for (int i = 1; i < rl::k_div_settle_windows; ++i) {
+    EXPECT_FALSE(t.on_pose_lag(150, 100, 36, 2));
+  }
+  const auto u = t.on_pose_lag(150, 100, 36, 2);
+  ASSERT_TRUE(u);
+  EXPECT_EQ(u->to_us, s + (uint32_t) rl::k_max_step_us);
+}
+
+TEST(VrRuntimeLeadHalf, SparseSecondsAndStalePool) {
+  rl::tracker_t t;
+  const uint32_t s = t.begin(k_144_us).us;
+  for (int i = 0; i < rl::k_warmup_windows; ++i) {
+    t.on_pose_lag(0, 100, 60, 1);
+  }
+  // 少於 k_pool_floor 的秒整秒丟掉
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_FALSE(t.on_pose_lag(150, rl::k_pool_floor - 1, 60, 1));
+  }
+  EXPECT_EQ(t.current_us(), s);
+  // 每秒 10 個：k_pool_max_windows 秒才 40 個，湊不到 60 → 從頭重來，永遠不採用（太稀疏的落後不拿來調）
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_FALSE(t.on_pose_lag(150, 10, 60, 1));
+  }
+  EXPECT_EQ(t.current_us(), s);
+  auto sum = t.take_summary();
+  ASSERT_TRUE(sum) << "一個視窗都沒採用也要有摘要（看得出為什麼沒動）";
+  EXPECT_EQ(sum->windows, 0u);
+  EXPECT_EQ(sum->sparse, 20u);
+  // 每秒 20 個：三秒湊滿 60 → 一個視窗，落後是加權平均
+  EXPECT_FALSE(t.on_pose_lag(100, 20, 60, 1));
+  EXPECT_FALSE(t.on_pose_lag(100, 20, 60, 1));
+  const auto u = t.on_pose_lag(100, 20, 60, 1);
+  ASSERT_TRUE(u);
+  EXPECT_EQ(u->ema_us, 10000);
+}

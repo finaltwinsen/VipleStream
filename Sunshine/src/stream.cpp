@@ -6212,7 +6212,8 @@ namespace stream {
               // §DUAL-CTRL-LAG-1214：我們的 OpenXR runtime 路徑（Windows 雙卡、Linux 全部）沒有 SteamVR driver 可送 v2p
               // （之前每秒一行 driver not connected、手比畫面晚約 48 ms）。改調追蹤發布的時間提前量（src/vr/vr_runtime_lead.h）
               const uint16_t min_n = vr::predict::min_samples_for(1000000u / static_cast<uint32_t>(std::max(1, vr_state->live_hz())) * vr_state->rate_div());
-              if (auto u = vr::runtime_lead::tracker().on_pose_lag(ct.poseLagP50_100us, pose_lag_count, min_n)) {
+              // §RT-LEAD-HALF-1214：帶目前的分頻（半速另外學一個值；樣本不夠的秒在 tracker 裡累積）
+              if (auto u = vr::runtime_lead::tracker().on_pose_lag(ct.poseLagP50_100us, pose_lag_count, min_n, vr_state->rate_div())) {
                 vr::runtime_lead::set_lead_us(u->to_us);
               }
               static std::chrono::steady_clock::time_point lead_sum_at {};
@@ -6221,7 +6222,8 @@ namespace stream {
                 if (auto s = vr::runtime_lead::tracker().take_summary()) {
                   BOOST_LOG(info) << "[VIPLE-VR-PREDICT] runtime 10s: leadUs=" << s->now_us << " (min " << s->min_us << " max " << s->max_us
                                   << ") pose lag ema=" << ms(s->ema_us) << " ms last=" << ms(s->last_lag_us) << " ms updates=" << s->updates
-                                  << " windows=" << s->windows << " (§DUAL-CTRL-LAG-1214)";
+                                  << " windows=" << s->windows << " pooled=" << s->pooled << " sparse=" << s->sparse << " div=" << s->div
+                                  << " minN=" << min_n << " hold=" << (predict_hold ? 1 : 0) << " (§DUAL-CTRL-LAG-1214)";
                 }
               }
             } else if (auto r = vr::predict::on_pose_lag(ct.poseLagP50_100us, pose_lag_count, now)) {

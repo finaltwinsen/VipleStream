@@ -73,6 +73,17 @@ namespace xrrate {
     //      關鍵幀＝要了 IDR 的那一種，不記；到得太快（< kRepeatArrivalMinUs）也不記：解碼器沒標關鍵幀的 IDR 重編、
     //      或 host 的 minimum_fps_target 設得比 10 高時，都可能是這種，寧可少算。
     // 寧可少算 host：多算會讓網路真的不穩時該降半速而不降。
+    //
+    // §RATE-CAUSE-HOST-DRIFT（2026-12-14）：遊戲「慢一點點」（CachyOS 雙卡 139～143 fps 對 144 Hz）時，每一組相鄰影像的
+    // Present 間隔只多 0.7～3％ 格，永遠到不了「多 0.75 格」的門檻，可是每 10 秒仍少出 9～50 格——頭盔端看到的是相位慢慢
+    // 滑掉、每隔一陣子多重複一格，全部被當成網路。c0 半速那一分鐘：host 每 10 秒送 714～717 張（該 720）、client 收到 712～716，
+    // 網路的重複卻每 10 秒 10～19 格，正好是 host 少出的格數（1440－1431＝9 張、半速每張 2 格），lateHost 一格都沒動；
+    // 半速升回全速要「每 15 秒 ≤22 格」，光 host 的滑動就吃掉大半，升不回去。
+    // 改成整條連號的鏈一起算：從鏈的起點（一張真的 Present）到現在，Present 實際走了幾格 − 該走幾格（張數 × div）＝累計的
+    // 滑動；滑動每超過一格（第一格同樣要過 0.75 的容忍值）就記一格 host，已記的不重記。單一相鄰組的行為與舊版相同（鏈只有一組
+    // 時算式一樣），Present 的抖動不會累積（用的是絕對時戳，不是間隔相加）。幀號不連號、分頻或顯示週期換了＝鏈重來。
+    // 鏈每 kChainRebaseFrames 張換一次起點（保留還沒記的那一截滑動；往負的方向最多帶一格，host 曾經快過的不會無限期抵銷之後的
+    // 慢滑）。顯示週期只有整數 µs（144 Hz 約 0.006％）的誤差照樣會累積：最壞每 108 秒多記 1 格，遠低於任何門檻。
     class HostCadence {
     public:
         // Present 間隔要比該有的多出這麼多格才算少出（host 的 Present 時刻有抖動；沿用 xrlatchstats.h 配戴驗過的容忍值）
@@ -82,6 +93,19 @@ namespace xrrate {
         static constexpr double kHostRepeatWaitUs = 100000.0;
         // REPEATED 的那一張比上一張晚這麼久才到，才當成逾時重編（逾時 100 ms，留 20 ms 給到達時間的抖動）
         static constexpr uint64_t kRepeatArrivalMinUs = 80000;
+        // §RATE-CAUSE-HOST-DRIFT：鏈換起點的張數
+        static constexpr uint32_t kChainRebaseFrames = 2048;
+
+        // §RATE-CAUSE-HOST-DRIFT：累計滑動（格）換成「到目前為止 host 少出的格數」。和 missedSlots 同一個式子：
+        // 滑動 < 容忍值不算，過了就四捨五入
+        static uint32_t slipSlots(double slip)
+        {
+            if (!(slip >= kGapTolerance)) {
+                return 0;
+            }
+            const double n = std::floor(slip + 0.5);
+            return n <= 0.0 ? 0u : static_cast<uint32_t>((std::min)(n, 65535.0));
+        }
 
         // 一張真的影像（不是 REPEATED）與 anchor 之間 host 少出了幾個顯示格。frameNoDelta＝與 anchor 的幀號差
         // （中間都連號；1＝緊接著）；ptsDelta90＝與 anchor 的 Present 差（90 kHz，已經處理過 32 bit 繞回）；
@@ -142,29 +166,55 @@ namespace xrrate {
                     ++m_Breaks;
                 }
             }
+            const int d = div >= 2 ? 2 : 1;
+            // 顯示週期是 runtime 每格回報的整數 µs，可能在 6944／6945 之間跳：差 0.5％ 以內當成同一個，鏈照舊用起鏈時的值
+            if (m_AnchorValid && (d != m_ChainDiv || !(std::fabs(periodUs - m_ChainPeriodUs) <= 0.005 * m_ChainPeriodUs))) {
+                // §RATE-CAUSE-HOST-DRIFT：分頻或顯示週期換了，舊的「該走幾格」不能用：這一張之後重新起鏈
+                m_AnchorValid = false;
+                chained = false;
+            }
             if (chained && m_AnchorValid) {
+                ++m_ChainFrames;
                 if (repeated) {
-                    ++m_AnchorRepeats;
                     if (!keyframe && arrivalUs != 0 && m_PrevArrivalUs != 0 && arrivalUs >= m_PrevArrivalUs + kRepeatArrivalMinUs) {
                         const uint32_t c = repeatSlots(periodUs, div);
                         m_Cum += c;
-                        m_AnchorCredit += c;
+                        m_ChainCredit += c;
                     }
                 }
                 else {
-                    const uint32_t missed =
-                        missedSlots(static_cast<int64_t>(m_AnchorRepeats) + 1, ptsDelta(pts90, m_AnchorPts), periodUs, div);
-                    m_Cum += missed > m_AnchorCredit ? missed - m_AnchorCredit : 0u;
+                    // 從鏈的起點算累計滑動（中間 REPEATED 的那幾張也各佔 div 格；它們的時戳不是 Present，不用）
+                    const double ptsPerPeriod = 90000.0 * m_ChainPeriodUs / 1e6;
+                    const int64_t dp = ptsDelta(pts90, m_AnchorPts);
+                    if (ptsPerPeriod >= 1.0 && dp > 0) {
+                        const double slip =
+                            m_ChainBase + static_cast<double>(dp) / ptsPerPeriod - static_cast<double>(d) * static_cast<double>(m_ChainFrames);
+                        const uint32_t owed = slipSlots(slip);
+                        if (owed > m_ChainCredit) {
+                            m_Cum += owed - m_ChainCredit;
+                            m_ChainCredit = owed;
+                        }
+                        if (m_ChainFrames >= kChainRebaseFrames) {
+                            // 換起點：還沒記的那一截滑動帶過去（已記的扣掉；往負的方向最多帶一格，host 曾經快過的不無限期抵銷）
+                            m_ChainBase = (std::max)(-1.0, (std::min)(slip - static_cast<double>(m_ChainCredit), kGapTolerance));
+                            m_AnchorPts = pts90;
+                            m_ChainFrames = 0;
+                            m_ChainCredit = 0;
+                        }
+                    }
                 }
             }
-            if (!repeated) {
-                // 真的 Present：之後的影像跟它比
+            if (!repeated && !(chained && m_AnchorValid)) {
+                // 起鏈：這一張真的 Present 當起點
                 m_AnchorValid = true;
                 m_AnchorPts = pts90;
-                m_AnchorRepeats = 0;
-                m_AnchorCredit = 0;
+                m_ChainFrames = 0;
+                m_ChainCredit = 0;
+                m_ChainBase = 0.0;
+                m_ChainDiv = d;
+                m_ChainPeriodUs = periodUs;
             }
-            else if (!chained) {
+            else if (repeated && !chained) {
                 m_AnchorValid = false;  // 掉了一張之後第一張就是 REPEATED：沒有可以比的 Present，等下一張真的影像
             }
             m_Have = true;
@@ -181,11 +231,14 @@ namespace xrrate {
         bool m_Have = false;
         int64_t m_PrevFrameNo = kNoFrameNo;
         uint64_t m_PrevArrivalUs = 0;
-        // anchor＝最後一張不是 REPEATED 的影像（它的時戳才是 Present）
+        // §RATE-CAUSE-HOST-DRIFT：anchor＝這條連號的鏈的起點（一張不是 REPEATED 的影像，它的時戳才是 Present）
         bool m_AnchorValid = false;
         int64_t m_AnchorPts = 0;
-        uint32_t m_AnchorRepeats = 0;  // anchor 之後連號的 REPEATED 張數
-        uint32_t m_AnchorCredit = 0;   // 那幾張 REPEATED 已經記進 m_Cum 的格數
+        uint32_t m_ChainFrames = 0;   // 起點之後連號的張數（含 REPEATED）
+        uint32_t m_ChainCredit = 0;   // 這條鏈已經記進 m_Cum 的格數（REPEATED 逾時的下限也算）
+        double m_ChainBase = 0.0;     // 換起點時帶過來、還沒記的滑動（格）
+        int m_ChainDiv = 1;
+        double m_ChainPeriodUs = 0.0;
         uint32_t m_Cum = 0;
         uint32_t m_Pairs = 0, m_Breaks = 0;
     };
@@ -201,6 +254,8 @@ namespace xrrate {
         // 算成一段短重複（封頂在 kShortRunSlots 格），不算斷流。否則缺封包越多（越該降半速）的線路越容易被當成「中斷」
         // 而跳過降速判斷，半速時只要有一次就不試升
         static constexpr uint32_t kRepairRunSlots = 14;
+        // §RATE-HOST-CREDIT-1214：host 少出、還沒對到重複段的格數最多留這麼多（約 3 秒的慢滑；寧可少算）
+        static constexpr uint32_t kHostCreditMax = 4;
         // §VR-MODES：一張影像多停了這麼多格以上算一次「看得到的停頓」（Window::holds；144 Hz 約 28 ms、90 Hz 約 44 ms）。
         // 補幀時晚一格到的影像（多停 1 格，那一格顯示的還是補出來的影像）不算；整張沒到（多停 2 格）也不算
         static constexpr uint32_t kHoldRunSlots = 4;
@@ -236,11 +291,44 @@ namespace xrrate {
         // 降速與試升失敗都不拿它判斷；最近 3 個視窗有中斷就先等（中斷過後 15 秒再看）。只有零星 1～2 次斷流的
         // 視窗照算——一直很差的網路（11-08 00:33）也常有零星長空檔，那正是半速有用的情況
         static constexpr uint32_t kOutageStalls = 3;
+        // §RATE-UP-STALL-1214：試升前的 30 秒裡，每 15 秒最多容許這麼多次零星斷流（原本 0 次）。斷流不進降速判斷、半速也救不了
+        // （整段線路停住，不管幾 fps 都一樣停），升速卻要求 30 秒一次都沒有——Wi-Fi 每 20～40 秒停一下的線路（12-14 CachyOS
+        // c0／c1 半速時 repRun 8～51 格，大約每 20～40 秒一次）永遠升不回去。試升失敗本來就不看中斷視窗，放寬它不會讓試升更容易失敗
+        static constexpr uint32_t kUpStallsPer15 = 1;
         static constexpr uint64_t kReplyTimeoutUs = 3000000ull;
         static constexpr int kMaxRetries = 3;
         static constexpr int kHist = 8;
 
         enum class Reason : uint8_t { None = 0, Down = 1, Up = 2, ProbeFail = 3, HeadsetDown = 4 };
+
+        // §RATE-UP-WHY-1214：半速時這一刻為什麼還沒試升（log 用；decide() 也用它判斷）。之前 log 只看得到 short15s，
+        // 看不出是哪一條擋住
+        enum class UpBlock : uint8_t {
+            None = 0,    // 條件都過了（或已經送出升速）
+            NotHalf,     // 不是半速
+            External,    // 模式表接手（§VR-MODES）
+            Busy,        // 正在等 host 回覆、或已經有待送的決定
+            Dwell,       // 還沒等滿 upDwell
+            History,     // 切換後的視窗還不夠 kUpWindows 個
+            WindowMax,   // 某個視窗短重複 > kUpMax
+            Stalls,      // 斷流太多（某 15 秒 > kUpStallsPer15 次，或有中斷視窗）
+            Sum15,       // 某 15 秒短重複合計 > kUpSum15
+        };
+        static const char* upBlockName(UpBlock b)
+        {
+            switch (b) {
+            case UpBlock::None: return "none";
+            case UpBlock::NotHalf: return "-";
+            case UpBlock::External: return "modes";
+            case UpBlock::Busy: return "busy";
+            case UpBlock::Dwell: return "dwell";
+            case UpBlock::History: return "history";
+            case UpBlock::WindowMax: return "window";
+            case UpBlock::Stalls: return "stalls";
+            case UpBlock::Sum15: return "sum15";
+            }
+            return "?";
+        }
 
         struct Request {
             int div = 0;  // 0＝不用送
@@ -427,6 +515,7 @@ namespace xrrate {
             addTotals(m_RunUnexpected, m_RunHeadset);
             m_RunUnexpected = 0;
             m_RunHeadset = 0;
+            m_HostCredit = 0;  // §RATE-HOST-CREDIT-1214
             m_SinceNew = 0;
             m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
             m_HistN = 0;
@@ -480,6 +569,46 @@ namespace xrrate {
             return sum;
         }
         uint32_t headsetDowns() const { return m_HeadsetDowns; }
+        // §RATE-UP-WHY-1214：最近一次結算視窗時，半速為什麼沒有試升（全速時是 NotHalf）
+        UpBlock lastUpBlock() const { return m_LastUpBlock; }
+
+        // §RATE-UP-WHY-1214：照現在的歷史視窗，半速能不能試升（純判斷，不改狀態）
+        UpBlock upBlocker(uint64_t nowUs) const
+        {
+            if (m_Div != 2) {
+                return UpBlock::NotHalf;
+            }
+            if (m_External) {
+                return UpBlock::External;
+            }
+            if (m_PendingDiv != 0 || m_Decision.div != 0) {
+                return UpBlock::Busy;
+            }
+            if (nowUs - m_SwitchUs < m_UpDwellUs) {
+                return UpBlock::Dwell;
+            }
+            if (m_HistN < kUpWindows) {
+                return UpBlock::History;
+            }
+            uint32_t sumA = 0, sumB = 0, stallsA = 0, stallsB = 0;
+            for (int i = 0; i < kUpWindows; ++i) {
+                if (outage(hist(i))) {
+                    return UpBlock::Stalls;
+                }
+                if (hist(i).shortRep > scaledSlotThreshold(kUpMax)) {
+                    return UpBlock::WindowMax;
+                }
+                (i < kUpWindows / 2 ? sumA : sumB) += hist(i).shortRep;
+                (i < kUpWindows / 2 ? stallsA : stallsB) += hist(i).stalls;
+            }
+            if (stallsA > kUpStallsPer15 || stallsB > kUpStallsPer15) {
+                return UpBlock::Stalls;
+            }
+            if (sumA > scaledSlotThreshold(kUpSum15) || sumB > scaledSlotThreshold(kUpSum15)) {
+                return UpBlock::Sum15;
+            }
+            return UpBlock::None;
+        }
         uint32_t recentHeadsetSum(int n) const
         {
             uint32_t sum = 0;
@@ -513,10 +642,18 @@ namespace xrrate {
 
         void closeRun(bool repairReleased = false, uint32_t hostSlots = 0)
         {
+            // §RATE-HOST-CREDIT-1214：host 的格數不一定落在結束重複段的那一張上（慢滑時 HostCadence 在鏈的相位過 0.75 的那張
+            // 記格，頭盔要等自己的顯示相位繞回來才多重複一格，兩者幾乎不會是同一張）。沒被這一段用掉的留著當額度
+            // （m_HostCredit）：之後的段先用它，視窗結算時再把這個視窗裡同樣多的短重複改記成 host（rollWindow）
+            const uint32_t avail = hostSlots + m_HostCredit;
+            if (m_RunUnexpected == 0) {
+                m_HostCredit = (std::min)(avail, kHostCreditMax);
+            }
             if (m_RunUnexpected > 0) {
                 // §VR-RATE-CAUSE-HOST：先扣掉 host 少出的格數（以這一段的長度為上限：多出來的仍算網路或頭盔端），
                 // 剩下的才照原本的規則分類。host 卡 100 ms（整段都由 Present 的缺口解釋）不會記成斷流、不會擋試升
-                const uint32_t host = (std::min)(m_RunUnexpected, hostSlots);
+                const uint32_t host = (std::min)(m_RunUnexpected, avail);
+                m_HostCredit = (std::min)(avail - host, kHostCreditMax);
                 const uint32_t rest = m_RunUnexpected - host;
                 const uint32_t headset = (std::min)(m_RunHeadset, rest);
                 m_Cur.hostRep += host;
@@ -558,6 +695,7 @@ namespace xrrate {
             addTotals(m_RunUnexpected, m_RunHeadset);
             m_RunUnexpected = 0;
             m_RunHeadset = 0;
+            m_HostCredit = 0;  // §RATE-HOST-CREDIT-1214
             m_SwitchUs = nowUs;
             m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
             // 舊分頻量到的視窗不能拿來判斷新分頻
@@ -612,6 +750,17 @@ namespace xrrate {
             }
             // §REVIEW-1119：穩定期 4 秒、視窗 5 秒。用結算當下的 now 比，第一個視窗結算時穩定期已經過了，
             // 切換造成的重複會整段進 decide。改看這個視窗是不是在穩定期內開始的。
+            // §RATE-HOST-CREDIT-1214：這個視窗裡先發生的短重複，host 的格數後來才到（見 closeRun）：用額度把同樣多的短重複
+            // 改記成 host（頭盔端那幾格不動），剩下的額度帶到下一個視窗（上限 kHostCreditMax，寧可少算）
+            if (m_HostCredit > 0 && m_Cur.shortRep > m_Cur.headsetRep) {
+                const uint32_t moved = (std::min)(m_HostCredit, m_Cur.shortRep - m_Cur.headsetRep);
+                m_Cur.shortRep -= moved;
+                m_Cur.hostRep += moved;
+                m_HostCredit -= moved;
+                m_TotHostSlots += moved;
+                const uint64_t fromNet = (std::min)(static_cast<uint64_t>(moved), m_TotNetSlots);
+                m_TotNetSlots -= fromNet;
+            }
             const bool settling = m_WinStartUs < m_SettleUntilUs;
             if (!settling && m_Cur.slotCount > 0) {
                 m_Hist[m_HistHead] = m_Cur;
@@ -653,12 +802,22 @@ namespace xrrate {
                     // 原本這裡不看 m_DownRefused：試升期間每個視窗都重送一次降速要求（30 秒內最多 6 次）。
                     m_ProbeUntilUs = 0;
                 }
+                m_LastUpBlock = UpBlock::NotHalf;
                 if (m_ProbeUntilUs != 0) {
                     if (nowUs < m_ProbeUntilUs) {
                         const uint32_t prev = m_HistN >= 2 && !outage(hist(1)) ? hist(1).shortRep : 0;
+                        const uint32_t prevHost = m_HistN >= 2 && !outage(hist(1)) ? hist(1).hostRep : 0;
+                        const uint32_t sum2 = hist(0).shortRep + prev;
                         if (!outage(hist(0)) && hist(0).shortRep >= scaledSlotThreshold(kProbeFail) &&
-                            hist(0).shortRep + prev >= scaledSlotThreshold(kProbeFailSum)) {
-                            m_Decision = Request {2, Reason::ProbeFail, false};
+                            sum2 >= scaledSlotThreshold(kProbeFailSum)) {
+                            if (static_cast<double>(hist(0).hostRep + prevHost) >= kHostDominant * static_cast<double>(sum2)) {
+                                // §RATE-PROBE-HOST-1214：和降速同一條（§VR-RATE-HOST-DOMINANT）——瓶頸在 host 時退回半速也換不回
+                                // host 沒出的畫格（12-14 CachyOS 單卡 d0：半速時 host 反而從 67 掉到 48 fps、送出延遲 12→24 ms）
+                                ++m_HostDominantSkips;
+                            }
+                            else {
+                                m_Decision = Request {2, Reason::ProbeFail, false};
+                            }
                         }
                         return;
                     }
@@ -695,18 +854,9 @@ namespace xrrate {
                 }
                 return;
             }
-            // 半速：等滿 upDwell、最近 30 秒都乾淨才試著升
-            if (nowUs - m_SwitchUs < m_UpDwellUs || m_HistN < kUpWindows) {
-                return;
-            }
-            uint32_t sumA = 0, sumB = 0;
-            for (int i = 0; i < kUpWindows; ++i) {
-                if (hist(i).shortRep > scaledSlotThreshold(kUpMax) || hist(i).stalls > 0) {
-                    return;
-                }
-                (i < kUpWindows / 2 ? sumA : sumB) += hist(i).shortRep;
-            }
-            if (sumA > scaledSlotThreshold(kUpSum15) || sumB > scaledSlotThreshold(kUpSum15)) {
+            // 半速：等滿 upDwell、最近 30 秒都乾淨才試著升（條件在 upBlocker；§RATE-UP-STALL-1214 起容許零星斷流）
+            m_LastUpBlock = upBlocker(nowUs);
+            if (m_LastUpBlock != UpBlock::None) {
                 return;
             }
             m_Decision = Request {1, Reason::Up, false};
@@ -721,6 +871,7 @@ namespace xrrate {
         uint32_t m_SinceNew = 0;
         uint32_t m_RunUnexpected = 0;
         uint32_t m_RunHeadset = 0;  // §VR-RATE-CAUSE：這一段連續重複裡屬於頭盔端的格數
+        uint32_t m_HostCredit = 0;  // §RATE-HOST-CREDIT-1214：host 少出、還沒對到任何一段重複的格數
         Window m_Cur;
         std::array<Window, kHist> m_Hist {};
         int m_HistHead = 0;
@@ -747,6 +898,7 @@ namespace xrrate {
         uint64_t m_TotNetSlots = 0, m_TotHeadsetSlots = 0;
         uint64_t m_TotHostSlots = 0;  // §VR-RATE-CAUSE-HOST
         uint32_t m_HeadsetDowns = 0;
+        UpBlock m_LastUpBlock = UpBlock::NotHalf;  // §RATE-UP-WHY-1214
     };
 
     // §VR-SYNTH-AUTO（2026-12-05）：自動半速的那一段要不要補出中間那一格（§VR-SYNTH）。補幀原本開場就定死、只看
