@@ -30,9 +30,11 @@
  *                  或同一秒有兩個以上輕微訊號（08:32:13：L1 89%＋救不回的幀）
  *      快速降：嚴重的一秒、或最近 k_ring 秒裡 k_ring_trip 秒不好（成串）→ 預算 × k_cut_factor（不低於 k_min_kbps），
  *              之後 k_cut_cooldown 內不再降（同一串事件不連砍），視窗紀錄清空。
+ *              （§VR-RADIO-BUDGET-SETTLE-1214：改成上一刀驗證出結果前都不砍、開場暫態不砍，見下）
  *      慢慢加：連續乾淨、而且控制器頂在這個上限（applied ≥ 上限 × k_press_ratio、實際送出 ≥ 上限 × k_loaded_ratio）累積滿
  *              need 秒 → 預算 ＋max(預算 × k_raise_frac, k_raise_min_kbps)。不好的一秒把乾淨時間歸零；沒頂到上限時暫停累積。
  *      遲滯：加了之後 k_quick_fail 內又被降＝加失敗，need 加倍（20 → 40 → 80 → 160 s）；k_backoff_reset 沒再降才回 20 s。
+ *      （§VR-RADIO-BUDGET-SETTLE-1214：「連續乾淨」改成「最近 need 秒的壞秒比例」，見下）
  *   4. 和 radio_dual_t（hub 的退回只走一條）的先後：radio_dual_t 要 10 秒裡 6 秒不好才退回；這裡嚴重的一秒或 5 秒裡 2 秒就降，
  *      所以預算先動。預算降到 k_min_kbps 還不行時，radio_dual_t 照舊退回只走一條（最後手段）。
  *
@@ -71,6 +73,38 @@
  *      驗證中不加（乾淨時間照樣累積）。
  *   3. 遲滯（只有「兩條都送、降了壞秒沒變少」才進）：回復之後 k_suppress_base（連續回復加倍、封頂 k_suppress_max）內只有強證據可以降——綁得住而且兩條同一秒一起
  *      變差、或上行空檔 ≥ k_gap_severe_ms（08:34:58）；被回復的那串本身就有強證據時，連強證據也擋。驗證有效一次就歸零。
+ *
+ * §VR-RADIO-BUDGET-SETTLE-1214（12-14 17:00～17:07 真頭盔 abr_s／abr_d 之後）：
+ *   兩場的穩態都是「約每 10 秒有 1 秒被判成 bad」（多半是熱點那條往返 +30～65 ms 或送達率 89～93%，家用那條 99～100%），
+ *   而且這個比率和送出量無關（abr_s 每份 70 Mbps、abr_d 降到 40 Mbps 都一樣）。abr_s 開場被砍兩次、驗證都判「沒用」還原，對；
+ *   abr_d 錯在三處：第一刀還在驗證就砍第二刀（160 → 112 → 80）；驗證拿開場暫態的「降前 2/10」對「降後 0/8」判成有幫助；
+ *   升速要連續 20 秒全乾淨，10% 的雜訊讓計數一直歸零，3 分鐘只升兩次 8%。改成：
+ *   1. 一次只砍一刀（a）：上一刀的驗證還沒出結果時不砍（log「not cut (…): the last cut is still being checked」）。真壅塞一刀不夠時，
+ *      由驗證接著砍（見 4.），不是靠冷卻時間連砍。
+ *   2. 開場暫態不砍（b）：影像開始流動（兩條都送、一份送出量 ≥ k_flow_kbps；量不到時兩條都送 k_flow_fallback 後當成開始）後的
+ *      前 k_settle 不砍，這段的秒也不進成串計數、不當降前基準、不算升速。理由：abr_d 預算 17:04:28 開啟時遊戲還沒起來
+ *      （送出 1.2 Mbps），17:04:34 才開始擷取；之後 IDR、client 緩衝補滿、FEC 與送達率結算、遊戲載入在 10～15 秒內疊在一起
+ *      （17:04:38～47 bad 3/9），17:04:48 以後就回到每 10 秒 1 秒。這段的壞秒和預算無關，砍下去驗證時又會被暫態剛好結束騙成「有幫助」。
+ *      只在這一場第一次算；hub 暫停又放行（每 10～20 秒一次）、停送後回來都不重新起算（放行有 k_rejoin_grace）。
+ *   3. 升速看比率（c）：最近 need 秒（20 → 40 → 80 → 160）裡算數的秒（頂在上限，或預算低於起始值）的壞秒 ≤ 10%（預算低於起始值，
+ *      回到證明過的水準）或 ≤ 5%（起始值以上，沒證明過的量，要求嚴一點），而且窗口要湊滿 need 秒。升完、砍完、保留時清窗口
+ *      （速率維持每 need 秒最多 8%）。clean_s() 是窗口裡的好秒數（壞秒超過容許時回 0）。
+ *   4. 驗證不對稱（d）：還原快、保留慢。
+ *      - 降後兩條都送的秒前 k_verify_early_windows 秒有 k_verify_early_bad 秒壞＝明顯沒用；
+ *      - 湊滿 k_verify_dual_windows（8）秒時判一次：不像有幫助就判沒用（abr_s 的時序不變）；
+ *      - 看起來有幫助的要湊滿 k_verify_keep_windows（16）秒、而且仍成立才保留。
+ *      「有幫助」分兩種證據：
+ *        強證據的一串（觸發那一秒兩條一起變差、或綁得住的長空檔）：降後壞秒比例 ≤ 20%，而且「兩條一起變差／長空檔」沒有再出現。
+ *          不比總壞秒比例：只有單條的輕微秒是和送出量無關的雜訊，降前 2/10 對降後 1/8 會把真壅塞的那刀判成沒用；
+ *        弱證據的一串（只有單條變差）：降後壞秒比例 ≤ 20%、嚴格小於降前一半，而且降前的壞秒比「照降後比例推算的雜訊」多
+ *          k_verify_weak_excess 秒以上——觸發條件本身就保證降前有 2 個壞秒（選樣偏差），10% 雜訊下 2/10 對 0/8 是常態，不能當證據。
+ *      「沒用」時：強證據的一串在「明顯沒用」或「兩條一起變差／長空檔又出現」而且還沒到下限時，接著再砍一刀（真壅塞一刀不夠）；
+ *        其他情況還原＋遲滯。
+ *      - 開場暫態的秒不進降前基準（2.）。
+ *   5. 保留後再驗一次（c 後半）：弱證據的一串保留時是「暫定」。升速條件第一次成立時（降下後的穩態也只剩 ≤10% 的雜訊壞秒，
+ *      跟降前的穩態一樣），直接回到這串開始前的預算再驗一次（一步回去，不是每 20 秒 8% 爬好幾分鐘）。
+ *      強證據的一串保留＝兩條一起變差／長空檔在降下後消失了（真壅塞：兩條同時掉、砍下去就沒了），確定、照 8% 慢慢升。
+ *      回去後 k_quick_fail 內又被砍，那一串保留就是確定的（不再快回，避免在真壅塞上來回試）；而且照舊 need 加倍。
  *
  * 參數理由：
  *   - 起始 160000（每份約 80 Mbps 線上量）：07:13 只走一條 75～90 Mbps 乾淨、08:34:10～20 兩條合計約 170 乾淨；
@@ -157,6 +191,24 @@ namespace vr::radiobudget {
   constexpr auto k_suppress_max = std::chrono::seconds(240);
   /// 「降不了」的說明行最多這麼久印一次
   constexpr auto k_skip_log_every = std::chrono::seconds(10);
+
+  // §VR-RADIO-BUDGET-SETTLE-1214（見檔頭說明）
+  /// 影像開始流動後這麼久不砍、也不拿來當基準與升速（開場暫態；abr_d 17:04:34 起約 14 秒）
+  constexpr auto k_settle = std::chrono::seconds(15);
+  /// 一份送出量到這個值才算影像開始流動（abr_d 預算開啟時遊戲還沒起來，送出 1.2 Mbps）
+  constexpr int k_flow_kbps = 5000;
+  /// 送出量一直量不到（0＝不知道）時，兩條都送這麼久就當成影像開始流動
+  constexpr auto k_flow_fallback = std::chrono::seconds(20);
+  /// 降後兩條都送的秒湊滿這麼多才保留（k_verify_dual_windows 那時只先排除「不像有幫助」的）
+  constexpr int k_verify_keep_windows = 16;
+  /// 降後前這麼多個兩條都送的秒有 k_verify_early_bad 秒壞＝明顯沒用（10% 雜訊下 5 秒 4 壞的機率約 0.05%）
+  constexpr int k_verify_early_windows = 5;
+  constexpr int k_verify_early_bad = 4;
+  /// 弱證據的一串：降前壞秒要比「照降後比例推算的雜訊」多這麼多秒才算有幫助（觸發條件本身就保證降前有 2 個壞秒）
+  constexpr double k_verify_weak_excess = 2.5;
+  /// 升速：窗口裡壞秒的容許比例（預算低於起始值／起始值以上）
+  constexpr double k_raise_bad_frac_below = 0.10;
+  constexpr double k_raise_bad_frac_above = 0.05;
 
   struct input_t {
     int max_kbps = 0;  ///< 其他規則之前的上限（使用者設定、FEC 份額、中繼規則之後）
@@ -246,6 +298,16 @@ namespace vr::radiobudget {
                                             std::format("only {} link carries video on the shared radio", n);
       }
       note_state(now, dual ? 0 : hub_pause ? 1 : 2, n, out);
+      // §VR-RADIO-BUDGET-SETTLE-1214：影像開始流動的時刻（這一場只算一次），之後 k_settle 是開場暫態
+      if (dual && first_dual_at_ == steady::time_point {}) {
+        first_dual_at_ = now;
+      }
+      if (dual && flow_at_ == steady::time_point {} && (in.send_kbps >= k_flow_kbps || now - first_dual_at_ >= k_flow_fallback)) {
+        flow_at_ = now;
+        out.events.push_back(std::format("settle: video flowing on {} links ({} kbps per copy) - no cuts for the next {} s (start-up transient: IDR, client buffer, "
+                                         "FEC and delivery settling, game loading); those seconds are not counted",
+                                         n, in.send_kbps, std::chrono::duration_cast<std::chrono::seconds>(k_settle).count()));
+      }
 
       if (dual || hub_pause) {
         // 這一拍的量測併進目前的視窗（hub_pause 也併：只扛一份時的狀況照樣結算，只是不降）
@@ -312,7 +374,7 @@ namespace vr::radiobudget {
       }
       // §VR-RADIO-BUDGET-EVIDENCE-1214：降後太久湊不齊證據（停送、退回只走一條、轉接器一直暫停）→ 沒證明有效，回復
       if (trial_ && now - last_cut_ >= k_verify_timeout) {
-        verdict(now, out, true);
+        verdict(now, in, out, true);
       }
 
       active_ = capped;
@@ -329,8 +391,35 @@ namespace vr::radiobudget {
     int cuts() const { return cuts_; }
     int raises() const { return raises_; }
     long long need_s() const { return std::chrono::duration_cast<std::chrono::seconds>(need_).count(); }
-    long long clean_s() const { return std::chrono::duration_cast<std::chrono::seconds>(clean_).count(); }
-    long long clean_dual_s() const { return std::chrono::duration_cast<std::chrono::seconds>(clean_dual_).count(); }
+    /// §VR-RADIO-BUDGET-SETTLE-1214：升速窗口裡的好秒數（壞秒超過容許時回 0）
+    long long clean_s() const {
+      const int b = raise_bad();
+      return b > raise_allow() ? 0 : (long long) raise_win_.size() - b;
+    }
+    /// 其中兩條都送、頂在上限的好秒數
+    long long clean_dual_s() const {
+      long long c = 0;
+      for (const auto &r : raise_win_) {
+        c += r.proof ? 1 : 0;
+      }
+      return c;
+    }
+    int raise_bad() const {
+      int b = 0;
+      for (const auto &r : raise_win_) {
+        b += r.bad ? 1 : 0;
+      }
+      return b;
+    }
+    /// 升速窗口容許的壞秒數（預算低於起始值 10%，起始值以上 5%）
+    int raise_allow() const {
+      return (int) (need_s() * (budget_ < k_start_kbps ? k_raise_bad_frac_below : k_raise_bad_frac_above) + 1e-6);
+    }
+    // §VR-RADIO-BUDGET-SETTLE-1214
+    int skipped_checking() const { return skip_checking_; }
+    bool settling(steady::time_point now) const { return flow_at_ == steady::time_point {} || now - flow_at_ < k_settle; }
+    bool provisional() const { return probation_; }
+    int restores() const { return restores_; }
     // §VR-RADIO-BUDGET-EVIDENCE-1214
     int reverts() const { return reverts_; }
     int kept() const { return kept_; }
@@ -370,16 +459,19 @@ namespace vr::radiobudget {
       int load_kbps = 0;
       int deliv_min = -1;
       int gap_ms = -1;
+      bool radio_sig = false;  ///< §VR-RADIO-BUDGET-SETTLE-1214
     };
 
     /// 降前／降後的統計
     struct tally_t {
       int n = 0, bad = 0;
+      int strong = 0;  ///< §VR-RADIO-BUDGET-SETTLE-1214：兩條同一秒一起變差、或上行空檔 ≥ k_gap_severe_ms 的秒
       int deliv_min = -1, gap_max = -1;
 
-      void add(bool b, int deliv, int gap) {
+      void add(bool b, int deliv, int gap, bool st = false) {
         ++n;
         bad += b ? 1 : 0;
+        strong += st ? 1 : 0;
         if (deliv >= 0 && (deliv_min < 0 || deliv < deliv_min)) {
           deliv_min = deliv;
         }
@@ -389,8 +481,8 @@ namespace vr::radiobudget {
       double ratio() const { return n > 0 ? (double) bad / n : 0.0; }
 
       std::string str() const {
-        return std::format("bad {}/{} s, delivery min {}, gap max {}", bad, n, deliv_min < 0 ? std::string("-") : std::format("{}%", deliv_min),
-                           gap_max < 0 ? std::string("?") : std::format("{} ms", gap_max));
+        return std::format("bad {}/{} s, delivery min {}, gap max {}, both links or long gap {} s", bad, n,
+                           deliv_min < 0 ? std::string("-") : std::format("{}%", deliv_min), gap_max < 0 ? std::string("?") : std::format("{} ms", gap_max), strong);
       }
     };
 
@@ -531,6 +623,23 @@ namespace vr::radiobudget {
         }
       }
       const bool pressed = win_.press_for * 2 >= len;  // 這一秒有一半以上頂在上限
+      sum_bad_ += bad ? 1 : 0;
+      ++sum_windows_;
+
+      // §VR-RADIO-BUDGET-SETTLE-1214：開場暫態的秒不算（不砍、不進成串計數、不當降前基準、不算升速），只記下來印在結束那一行
+      if (settling(now)) {
+        ++settle_n_;
+        settle_bad_ += bad ? 1 : 0;
+        win_ = window_t {};
+        win_start_ = now;
+        return;
+      }
+      if (!settle_done_) {
+        settle_done_ = true;
+        out.events.push_back(std::format("settle: start-up window over - cuts allowed from now (bad {}/{} s during the start-up window, not counted)", settle_bad_,
+                                         settle_n_));
+      }
+
       int nbad = 0;
       if (dual_win) {
         // 成串只看兩條都送的秒（只扛一份時的不好秒數不拿來降）
@@ -542,18 +651,18 @@ namespace vr::radiobudget {
           nbad += b;
         }
       }
-      sum_bad_ += bad ? 1 : 0;
-      ++sum_windows_;
 
+      // §VR-RADIO-BUDGET-SETTLE-1214：這一秒有沒有指向同一顆無線電的訊號（不看綁不綁得住：降後上線量本來就變少）
+      const bool radio_sig = dual_win && ((int) win_.bad_ids.size() >= 2 || win_.gap_ms >= k_gap_severe_ms);
       // §VR-RADIO-BUDGET-EVIDENCE-1214：降後的秒（過了 k_verify_settle）記進降後統計
       if (trial_ && now - last_cut_ >= k_verify_settle) {
         if (dual_win) {
-          post_dual_.add(bad, win_.deliv_min, win_.gap_ms);
+          post_dual_.add(bad, win_.deliv_min, win_.gap_ms, radio_sig);
         } else if (last_dual_ == steady::time_point {} || now - last_dual_ >= k_verify_single_settle) {
           post_single_.add(bad, win_.deliv_min, win_.gap_ms);
         }
       }
-      hist_.push_back({bad, dual_win, win_.load_kbps, win_.deliv_min, win_.gap_ms});
+      hist_.push_back({bad, dual_win, win_.load_kbps, win_.deliv_min, win_.gap_ms, radio_sig});
       if ((int) hist_.size() > 3 * k_verify_pre_windows) {
         hist_.erase(hist_.begin());
       }
@@ -573,12 +682,17 @@ namespace vr::radiobudget {
       win_start_ = now;
 
       if (bad) {
-        clean_ = clean_dual_ = steady::duration::zero();
         const bool cooled = last_cut_ == steady::time_point {} || now - last_cut_ >= k_cut_cooldown;
         const bool wants = dual_win && (is_severe || nbad >= k_ring_trip) && cooled && budget_ > k_min_kbps;
         // §VR-RADIO-BUDGET-EVIDENCE-1214：遲滯期間只有強證據可以降（回復的那串本身就是強證據時，連強證據也擋）
         const bool supp = now < suppress_until_ && (!strong || suppress_all_);
-        if (wants && !bound) {
+        if (wants && trial_) {
+          // §VR-RADIO-BUDGET-SETTLE-1214（a）：一次只砍一刀。abr_d 17:04:48 第一刀還在 checking(5 vs 8) 就砍第二刀，
+          // 驗證拿到的是兩刀疊起來的結果；真壅塞一刀不夠時由驗證接著砍（verdict 的「cutting deeper」）
+          ++skip_checking_;
+          note_skip(now, out, std::format("not cut ({}): the last cut is still being checked ({} of {} s with both links) - one cut at a time", what,
+                                          post_dual_.n, k_verify_dual_windows));
+        } else if (wants && !bound) {
           ++skip_unbound_;
           note_skip(now, out, std::format("not cut ({}): two copies put at most {} kbps on air in the last {} s of both links, {}% of the {} kbps budget - "
                                           "the budget is not what limits them",
@@ -591,82 +705,123 @@ namespace vr::radiobudget {
                                           std::chrono::duration_cast<std::chrono::seconds>(suppress_until_ - now).count(),
                                           suppress_all_ ? std::string() : " (only both links degrading together or a long uplink gap still cuts)"));
         } else if (wants) {
-          const int before = budget_;
-          const int before_cap = enc_cap(in);
-          if (!trial_) {
-            // 一串事件的開頭：記下降前的值與降前基準（最近 k_verify_pre_windows 個兩條都送的秒，含這一秒）
-            trial_ = true;
-            revert_to_ = budget_;
-            need_before_ = need_;
-            last_cut_before_ = last_cut_;
-            chain_strong_ = false;
-            pre_ = tally_t {};
-            for (int i = (int) hist_.size() - 1, seen = 0; i >= 0 && seen < k_verify_pre_windows; --i) {
-              if (hist_[i].dual) {
-                pre_.add(hist_[i].bad, hist_[i].deliv_min, hist_[i].gap_ms);
-                ++seen;
-              }
+          // 一串事件的開頭：記下降前的值與降前基準（最近 k_verify_pre_windows 個兩條都送的秒，含這一秒；開場暫態的秒不在 hist_ 裡）
+          trial_ = true;
+          revert_to_ = budget_;
+          need_before_ = need_;
+          last_cut_before_ = last_cut_;
+          chain_strong_ = strong;
+          // §VR-RADIO-BUDGET-SETTLE-1214：回到降前預算之後很快又被砍＝那次回去失敗，這一串保留就是確定的（不再快回）
+          chain_after_restore_ = restored_at_ != steady::time_point {} && now - restored_at_ < k_quick_fail;
+          pre_ = tally_t {};
+          for (int i = (int) hist_.size() - 1, seen = 0; i >= 0 && seen < k_verify_pre_windows; --i) {
+            if (hist_[i].dual) {
+              pre_.add(hist_[i].bad, hist_[i].deliv_min, hist_[i].gap_ms, hist_[i].radio_sig);
+              ++seen;
             }
           }
-          chain_strong_ = chain_strong_ || strong;
-          post_dual_ = post_single_ = tally_t {};  // 同一串的下一刀：降後從最後一刀算
-          budget_ = std::max(k_min_kbps, (int) (budget_ * k_cut_factor));
-          const bool quick = last_raise_ != steady::time_point {} && now - last_raise_ < k_quick_fail;
-          if (quick) {
-            need_ = std::min<steady::duration>(need_ * 2, k_raise_max);
-          }
-          last_cut_ = now;
-          ++cuts_;
-          ring_.clear();
+          const int before = budget_;
+          const int before_cap = enc_cap(in);
+          cut_now(now);
           reason_ = std::format("cut ({})", what);
-          out.events.push_back(std::format("cut {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): {}{} - next raise needs {} s clean{}", before, budget_,
+          out.events.push_back(std::format("cut {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): {}{} - next raise needs {} s at the cap{}", before, budget_,
                                            before_cap, enc_cap(in), in.fec_pct, is_severe ? "" : std::format("{} of the last {} s bad, ", nbad, k_ring), what,
                                            need_s(),
-                                           std::format(" | evidence: {} on air recently, {} link(s) degraded this second{}; checked again {} s after the last cut",
+                                           std::format(" | evidence: {} on air recently, {} link(s) degraded this second{}; first look {} s after the cut, kept only after {} s",
                                                        load_recent, nbad_ids, strong ? " (strong)" : "",
-                                                       std::chrono::duration_cast<std::chrono::seconds>(k_verify_settle).count() + k_verify_dual_windows)));
+                                                       std::chrono::duration_cast<std::chrono::seconds>(k_verify_settle).count() + k_verify_dual_windows,
+                                                       std::chrono::duration_cast<std::chrono::seconds>(k_verify_settle).count() + k_verify_keep_windows)));
         }
       }
       if (trial_) {
-        verdict(now, out, false);
+        verdict(now, in, out, false);
       }
-      if (bad) {
+      // §VR-RADIO-BUDGET-SETTLE-1214（c）：升速看比率。沒頂到上限的好秒暫停累積（不放進窗口）；例外是預算低於起始值時——
+      // 回升到起始值是之前證明過的水準，不要求頂到上限（§VR-RADIO-BUDGET-STICKY-1214 b3：控制器自己停在 17～22 Mbps）。
+      // 壞秒一律放進窗口（佔掉容許量），不再把累積歸零：abr_d 穩態每 10 秒 1 秒壞，原本整場只升兩次
+      if (!bad && !pressed && budget_ >= k_start_kbps) {
         return;
       }
-      // 沒頂到上限：乾淨也不代表撐得住更多，暫停累積（不歸零）。
-      // §VR-RADIO-BUDGET-STICKY-1214：例外是預算低於起始值時——回升到起始值是之前證明過的水準，不要求頂到上限。
-      // b3 降到下限後控制器自己停在 17～22 Mbps（低於每份上限 27739 × 0.9），照原規則整場一秒都不算、永遠升不回來
-      if (!pressed && budget_ >= k_start_kbps) {
+      raise_win_.push_back({bad, !bad && dual_proof_win && pressed});
+      while ((long long) raise_win_.size() > need_s()) {
+        raise_win_.erase(raise_win_.begin());
+      }
+      // §VR-RADIO-BUDGET-EVIDENCE-1214：驗證中不加
+      if (bad || trial_ || budget_ >= k_max_kbps || (long long) raise_win_.size() < need_s()) {
         return;
       }
-      clean_ += len;
-      if (dual_proof_win && pressed) {
-        clean_dual_ += len;
-      }
-      // §VR-RADIO-BUDGET-EVIDENCE-1214：驗證中不加（乾淨時間照樣累積）
-      if (trial_ || clean_ < need_ || budget_ >= k_max_kbps) {
+      const int nb = raise_bad();
+      const int allow = raise_allow();
+      if (nb > allow) {
         return;
       }
-      // §VR-RADIO-BUDGET-STICKY-1214：乾淨時間裡含只扛一份的秒數時，最多加回起始預算（只扛一份乾淨不證明兩份撐得住更多）；
-      // 超過起始預算要兩條都送、頂到上限時乾淨滿 need 秒。轉接器停送很久之後回來，那一拍兩份不會一下子就是高碼率
-      const bool dual_proof = clean_dual_ >= need_;
+      // §VR-RADIO-BUDGET-STICKY-1214：窗口裡含只扛一份的秒數時，最多加回起始預算（只扛一份乾淨不證明兩份撐得住更多）；
+      // 超過起始預算要窗口裡（扣掉容許的壞秒）都是兩條都送、頂到上限的好秒。轉接器停送很久之後回來，那一拍兩份不會一下子就是高碼率
+      const bool dual_proof = clean_dual_s() >= need_s() - allow;
       const int ceiling = dual_proof ? k_max_kbps : k_start_kbps;
-      if (budget_ >= ceiling) {
-        clean_ = std::min(clean_, need_);  // 等兩條都送的乾淨秒數補滿
-        return;
-      }
       const int before = budget_;
       const int before_cap = enc_cap(in);
-      budget_ = std::min(ceiling, budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac)));
+      std::string why;
+      // §VR-RADIO-BUDGET-SETTLE-1214（c 後半）：保留的那刀是暫定的。降下後的穩態也只有 ≤10% 壞秒時，弱證據的一串、或壞秒比例沒有
+      // 低於降前一半的，直接回到這串開始前的預算再驗一次（abr_d：降到 80000 後照樣每 10 秒 1 秒壞，8% 一步要爬好幾分鐘）
+      const double now_ratio = (double) nb / std::max<long long>(1, need_s());
+      if (probation_) {
+        // 弱證據的一串（只有單條變差）一律回去再驗一次：降下後的穩態已經只剩升速容許的雜訊，那刀沒有證明自己值得
+        const bool back = probation_weak_ || now_ratio * 2.0 >= keep_pre_ratio_;
+        const int target = std::min(keep_from_, ceiling);
+        probation_ = false;
+        if (back && target > budget_) {
+          budget_ = target;
+          restored_at_ = now;
+          ++restores_;
+          why = std::format("back to the budget before the cut - the kept cut is not paying for itself: bad {}/{} s at the lower budget vs {:.0f}% before the cut{}", nb,
+                            need_s(), keep_pre_ratio_ * 100.0, probation_weak_ ? " (only one link was degrading)" : "");
+        }
+      }
+      if (why.empty()) {
+        if (budget_ >= ceiling) {
+          return;  // 等兩條都送、頂到上限的好秒補滿
+        }
+        budget_ = std::min(ceiling, budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac)));
+        why = std::format("at the cap for {} s with {} bad (up to {} allowed){}", need_s(), nb, allow,
+                          dual_proof ? std::string() : std::format(" (partly with one link carrying - up to the start budget {})", k_start_kbps));
+      }
       last_raise_ = now;
       ++raises_;
-      const auto clean_was = clean_;
-      clean_ = clean_dual_ = steady::duration::zero();
+      raise_win_.clear();
       reason_ = dual_proof ? std::format("raise (clean and at the cap for {} s)", need_s()) :
                              std::format("raise (clean and at the per-copy cap for {} s, partly with one link carrying)", need_s());
-      out.events.push_back(std::format("raise {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): clean and at the cap for {} s{}", before, budget_,
-                                       before_cap, enc_cap(in), in.fec_pct, std::chrono::duration_cast<std::chrono::seconds>(clean_was).count(),
-                                       dual_proof ? std::string() : std::format(" (partly with one link carrying - up to the start budget {})", k_start_kbps)));
+      out.events.push_back(std::format("raise {} -> {} kbps on air ({} -> {} kbps per copy at fec {}%): {}", before, budget_, before_cap, enc_cap(in), in.fec_pct, why));
+    }
+
+    /// §VR-RADIO-BUDGET-SETTLE-1214：砍一刀（一串的開頭與驗證的「再砍一刀」共用）
+    void cut_now(steady::time_point now) {
+      post_dual_ = post_single_ = tally_t {};  // 降後從這一刀算
+      budget_ = std::max(k_min_kbps, (int) (budget_ * k_cut_factor));
+      const bool quick = last_raise_ != steady::time_point {} && now - last_raise_ < k_quick_fail;
+      if (quick) {
+        need_ = std::min<steady::duration>(need_ * 2, k_raise_max);
+      }
+      last_cut_ = now;
+      ++cuts_;
+      ring_.clear();
+      raise_win_.clear();
+      probation_ = false;
+    }
+
+    /// §VR-RADIO-BUDGET-EVIDENCE-1214／§VR-RADIO-BUDGET-SETTLE-1214（d）：這一串的降後統計 t 算不算「有幫助」
+    bool helps(const tally_t &t) const {
+      if (t.n <= 0 || t.ratio() > k_verify_ok_ratio) {
+        return false;
+      }
+      if (chain_strong_) {
+        // 強證據的一串（兩條一起變差、綁得住的長空檔）：看這種訊號降後有沒有再出現。只有單條的輕微秒是和送出量無關的雜訊
+        // （12-14 abr_s／abr_d 約每 10 秒 1 秒），比總壞秒比例會讓降前 2/10 對降後 1/8 這種雜訊把真壅塞的那刀判成沒用
+        return t.strong == 0;
+      }
+      // 弱證據（只有單條變差）：觸發條件保證降前至少 2 個壞秒，10% 雜訊下 2/10 對 0/8 是常態。
+      // 降後要嚴格小於降前一半，而且降前要比「照降後比例推算的雜訊」多 k_verify_weak_excess 秒
+      return t.ratio() * 2.0 < pre_.ratio() && pre_.bad - t.ratio() * pre_.n >= k_verify_weak_excess;
     }
 
     /// §VR-RADIO-BUDGET-EVIDENCE-1214：「降不了」的說明行（最多每 k_skip_log_every 一行）
@@ -679,31 +834,61 @@ namespace vr::radiobudget {
     }
 
     /**
-     * §VR-RADIO-BUDGET-EVIDENCE-1214：降了之後驗證有沒有效。
-     *   - 降後兩條都送的秒湊滿 k_verify_dual_windows：壞秒比例 ≤ k_verify_ok_ratio 而且不超過降前的一半 → 保留；否則回復＋遲滯。
+     * §VR-RADIO-BUDGET-EVIDENCE-1214／§VR-RADIO-BUDGET-SETTLE-1214：降了之後驗證有沒有效（還原快、保留慢）。
+     *   - 降後兩條都送的前 k_verify_early_windows 秒有 k_verify_early_bad 秒壞：明顯沒用。
+     *   - 兩條都送的秒湊滿 k_verify_dual_windows：不像有幫助（helps 不成立）就判沒用（abr_s 的時序不變）。
+     *   - 看起來有幫助的，湊滿 k_verify_keep_windows 仍成立才保留（暫定，見檔頭 5.）。
+     *   - 沒用：強證據的一串而且還沒到下限 → 接著再砍一刀、重新驗證（真壅塞一刀不夠）；否則回復＋遲滯。
      *   - 降後只扛一份的秒湊滿 k_verify_single_windows、壞秒比例 ≥ k_verify_single_bad：只扛一份也一樣壞＝不是量太大 → 回復（不進遲滯：
      *     12-14 rb4_d 降後控制器自己掉到 33 Mbps、預算沒綁住它，只扛一份的秒只是間接證據）。
-     *   - timeout（最後一刀後 k_verify_timeout）還湊不齊：沒證明有效 → 回復，不進遲滯（下次真的又壞、綁得住，照樣可以降）。
+     *   - timeout（最後一刀後 k_verify_timeout）還沒有結論：沒證明有效 → 回復，不進遲滯（下次真的又壞、綁得住，照樣可以降）。
      */
-    void verdict(steady::time_point now, result_t &out, bool timeout) {
-      const bool dual_ready = post_dual_.n >= k_verify_dual_windows;
+    void verdict(steady::time_point now, const input_t &in, result_t &out, bool timeout) {
+      const bool early_fail = post_dual_.n >= k_verify_early_windows && post_dual_.bad >= k_verify_early_bad;
+      const bool first_look = post_dual_.n >= k_verify_dual_windows;
+      const bool full = post_dual_.n >= k_verify_keep_windows;
       const bool single_bad = post_single_.n >= k_verify_single_windows && post_single_.ratio() >= k_verify_single_bad;
-      if (!dual_ready && !single_bad && !timeout) {
+      const bool looks_good = helps(post_dual_);
+      const bool dual_no = early_fail || (first_look && !looks_good);
+      if (!dual_no && !single_bad && !timeout && !full) {
         return;
       }
       const std::string cmp = std::format("before: {} | after, both links: {} | after, one link carrying: {}", pre_.str(), post_dual_.str(), post_single_.str());
-      if (dual_ready && post_dual_.ratio() <= k_verify_ok_ratio && post_dual_.ratio() * 2.0 <= pre_.ratio()) {
+      if (full && looks_good && !early_fail) {
         ++kept_;
         suppress_level_ = 0;
         trial_ = false;
-        out.events.push_back(std::format("verify: cut kept at {} kbps (was {} before the cut) - it helped: {}", budget_, revert_to_, cmp));
+        // §VR-RADIO-BUDGET-SETTLE-1214（c 後半）：暫定保留。升速窗口歸零，第一次滿足升速條件時再比一次降下後的穩態
+        // 強證據的一串降後那種訊號消失了＝確定（慢慢升）；只有弱證據的一串是暫定的
+        probation_ = !chain_strong_ && !chain_after_restore_;
+        probation_weak_ = !chain_strong_;
+        keep_from_ = revert_to_;
+        keep_pre_ratio_ = pre_.ratio();
+        raise_win_.clear();
+        out.events.push_back(std::format("verify: cut kept at {} kbps (was {} before the cut) - it helped: {}{}", budget_, revert_to_, cmp,
+                                         probation_ ? std::format(" - provisional: only one link was degrading, goes back to {} once this budget is as clean as the raise rule asks", revert_to_) :
+                                                      chain_strong_ ? std::string(" - final (both links degraded together or the uplink stalled), raising slowly") :
+                                                                      std::string(" - final (going back right before failed), raising slowly")));
+        return;
+      }
+      // 再砍一刀只給「明顯沒用」或「兩條一起變差／長空檔又出現」；只是單條雜訊讓比例超過的，回復（下面）
+      if (chain_strong_ && (early_fail || (first_look && post_dual_.strong > 0)) && budget_ > k_min_kbps) {
+        // 強證據（兩條一起變差、綁得住的長空檔）而且降了還是很差：量還太大，接著再砍一刀（一串裡的每一刀都先驗證過上一刀）
+        const int was = budget_;
+        const int was_cap = enc_cap(in);
+        cut_now(now);
+        reason_ = "cut deeper (both links still degrading together)";
+        out.events.push_back(std::format("verify: cut to {} kbps not enough - {}: {} - both links were degrading together, cutting deeper {} -> {} kbps on air "
+                                         "({} -> {} kbps per copy at fec {}%)",
+                                         was, early_fail ? "most seconds after the cut are still bad" : "both links still degrade together or the uplink still stalls", cmp, was,
+                                         budget_, was_cap, enc_cap(in), in.fec_pct));
         return;
       }
       const int was = budget_;
       // 只扛一份還壞是間接證據（那時預算多半也沒綁住控制器）：回復但不進遲滯；遲滯只給「兩條都送、降了壞秒沒變少」
-      const bool hysteresis = dual_ready;
-      const char *why = single_bad ? "bad seconds go on with one link carrying, so it is not the amount on air" :
-                        dual_ready ? "bad seconds did not drop with less on air" :
+      const bool hysteresis = dual_no;
+      const char *why = dual_no    ? "bad seconds did not drop with less on air" :
+                        single_bad ? "bad seconds go on with one link carrying, so it is not the amount on air" :
                                      "no proof it helped (too few seconds after the cut)";
       budget_ = std::max(budget_, revert_to_);
       need_ = need_before_;
@@ -733,13 +918,16 @@ namespace vr::radiobudget {
       log_at_ = now;
       if (any_radio_) {
         // §VR-RADIO-BUDGET-EVIDENCE-1214：驗證狀態放在行尾（既有欄位的位置不動）
-        const std::string flips = std::format(" | both links {}/{} s flips on/off={}/{} | verify={} kept={} undone={} notCut(unbound/paused)={}/{}{}",
+        // §VR-RADIO-BUDGET-SETTLE-1214：新欄位都放在行尾的「| settle:」段（既有欄位的位置與格式不動）
+        const std::string flips = std::format(" | both links {}/{} s flips on/off={}/{} | verify={} kept={} undone={} notCut(unbound/paused)={}/{}{}{}",
                                               std::chrono::duration_cast<std::chrono::seconds>(sum_dual_).count(),
                                               std::chrono::duration_cast<std::chrono::seconds>(span).count(), sum_flips_on_, sum_flips_off_,
                                               trial_ ? std::format("checking({} vs {})", post_dual_.n, k_verify_dual_windows) : std::string("idle"), kept_, reverts_,
                                               skip_unbound_, skip_suppressed_,
                                               now < suppress_until_ ? std::format(" paused {} s", std::chrono::duration_cast<std::chrono::seconds>(suppress_until_ - now).count()) :
-                                                                      std::string());
+                                                                      std::string(),
+                                              std::format(" | settle: keepAfter={} provisional={} restores={} notCutChecking={} raiseBad={}/{}{}", k_verify_keep_windows,
+                                                          probation_ ? 1 : 0, restores_, skip_checking_, raise_bad(), raise_allow(), settling(now) ? " settling" : ""));
         if (active_) {
           out.line10s = std::format("10s: budget={} perCopy={} (cap {} kbps at fec {}%, copies {}) applied={} reason={} | bad {}/{} s gapMax={} delivMin={} "
                                     "rttExcessMax={:.0f}ms | clean {}/{} s (both links {} s) cuts={} raises={}{}",
@@ -781,8 +969,13 @@ namespace vr::radiobudget {
     int sum_flips_on_ = 0, sum_flips_off_ = 0;
     steady::duration sum_dual_ {};
     std::vector<int> ring_;
-    steady::duration clean_ {};  ///< 乾淨又頂到上限的累積時間（兩條都送＋hub 暫停一條的秒數）
-    steady::duration clean_dual_ {};  ///< 其中兩條都送的秒數
+    /// §VR-RADIO-BUDGET-SETTLE-1214：升速窗口（最近 need 秒裡算數的秒；兩條都送＋hub 暫停一條）
+    struct raise_sec_t {
+      bool bad = false;
+      bool proof = false;  ///< 兩條都送、頂在上限的好秒
+    };
+
+    std::vector<raise_sec_t> raise_win_;
     steady::duration need_ = k_raise_base;
     int cuts_ = 0, raises_ = 0;
     double min_cur_ = -1.0, min_prev_ = -1.0;
@@ -800,5 +993,16 @@ namespace vr::radiobudget {
     steady::time_point last_cut_before_ {}, suppress_until_ {}, undone_at_ {}, skip_log_at_ {};
     tally_t pre_ {}, post_dual_ {}, post_single_ {};
     int reverts_ = 0, kept_ = 0, skip_unbound_ = 0, skip_suppressed_ = 0;
+    // §VR-RADIO-BUDGET-SETTLE-1214
+    steady::time_point first_dual_at_ {}, flow_at_ {}, restored_at_ {};
+    bool settle_done_ = false;
+    int settle_n_ = 0, settle_bad_ = 0;
+    int skip_checking_ = 0;
+    bool chain_after_restore_ = false;
+    bool probation_ = false;  ///< 保留的那刀是暫定的（第一次滿足升速條件時再比一次）
+    bool probation_weak_ = false;  ///< 那一串只有弱證據
+    int keep_from_ = 0;  ///< 暫定保留的那串開始前的預算
+    double keep_pre_ratio_ = 0.0;  ///< 那串的降前壞秒比例
+    int restores_ = 0;
   };
 }  // namespace vr::radiobudget
