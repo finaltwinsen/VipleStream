@@ -206,15 +206,28 @@ def val(name):
 ssid, key = val("WifiAPPairedSSID"), val("WifiAPPairedPassword")
 if not (1 <= len(ssid.encode()) <= 32 and 8 <= len(key) <= 64):
     raise SystemExit(0)
-body = json.dumps({"version": 1, "ssid": ssid, "key": key, "band": "6GHz", "channel": 0, "auth_type": 2,
-                   "hidden": True, "source": "steam-config"}, indent=2)
+old_text = ""
 try:
     # §REVIEW-1213 M11：讀舊檔也不跟符號連結
     with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as f:
-        if f.read().strip() == body:
-            raise SystemExit(0)
-except OSError:
+        old_text = f.read(8192)
+except (OSError, ValueError):
     pass
+# §VR-HOTSPOT-CH-STABLE-1214：熱點關著讀不到頻道。舊檔是同一組憑證、有合法頻道就沿用（之後 App 用這組憑證開熱點時，
+# 送給 host 的頻道多半就對；開起來後 create 那條路讀到實際頻道、不同才改寫）。寫 0 的話開熱點後一定會 0→N 改一次
+channel = 0
+try:
+    old = json.loads(old_text) if old_text else None
+except ValueError:
+    old = None
+if isinstance(old, dict) and old.get("ssid") == ssid and old.get("key") == key and old.get("band") == "6GHz":
+    oc = old.get("channel")
+    if isinstance(oc, int) and not isinstance(oc, bool) and 1 <= oc <= 233:
+        channel = oc
+body = json.dumps({"version": 1, "ssid": ssid, "key": key, "band": "6GHz", "channel": channel, "auth_type": 2,
+                   "hidden": True, "source": "steam-config"}, indent=2)
+if old_text.strip() == body:
+    raise SystemExit(0)
 sys.stdout.write(body + "\n")
 sys.stdout.flush()
 print("[VIPLE-VR-HOTSPOT] hotspot is off - kept the paired credentials from the Steam settings (ssid=%s*** keylen=%d)" % (ssid[:3], len(key)), file=sys.stderr)
@@ -243,17 +256,68 @@ PYEOF
         band="6GHz"
         auth_type=2  # 6 GHz 只能 WPA3-SAE
     fi
+    # §VR-HOTSPOT-6G-HIDDEN-1214：把熱點實際的頻道一起交給 host（TLV 本來就有 channel 欄位，以前一律 0）。
+    # Linux host 拿它釘 NetworkManager 的 band＋channel；舊 server 不看這個欄位。只讀 `iw dev wlanap info` 的 channel 那一行
+    # （不讀 SSID、位址）。
+    # §VR-HOTSPOT-CH-STABLE-1214：頻道一變，client 下一輪（5 秒內）就會在場次中重送熱點資訊，host 每收到一則內容不同的
+    # 就重開一輪加入流程（Windows 重設看門狗、Linux 重新挑網卡）。所以不能「先寫 0、之後補成 37」：
+    #   1. 介面 wlanap 已經在、只是還讀不到頻道（剛 create）→ 每秒再讀，最多 6 次；介面不在（熱點沒開）就不等。
+    #   2. 還是讀不到 → 舊檔的 SSID／金鑰／頻段相同時沿用舊檔的頻道（不退回 0）；憑證變了才寫 0（憑證優先送到）。
+    #      沿用的頻道可能過期（熱點關掉後換了頻道）：host 會釘錯頻（Linux 的釘頻失敗不會自己拿掉），但熱點一開起來
+    #      這裡就讀到實際頻道、改寫，client 5 秒內重送，host 開新的一輪照新頻道連；寫 0 的話同一個時點一樣會 0→N 重送一次。
+    #   3. 內容跟舊檔逐字相同就不重寫（以前 softapmanager 每一行紀錄都重寫一次）。
+    if command -v iw >/dev/null 2>&1; then
+        local ch try
+        for try in 1 2 3 4 5 6; do
+            iw dev wlanap info >/dev/null 2>&1 || break  # 介面不在：熱點沒開，等也沒用
+            ch="$(iw dev wlanap info 2>/dev/null | awk '$1 == "channel" { print $2; exit }')" || ch=""  # pipefail＋set -e：iw 中途失敗不可結束整支
+            case "$ch" in
+                ''|*[!0-9]*) ;;
+                *) if [ "$ch" -ge 1 ] && [ "$ch" -le 233 ]; then channel="$ch"; break; fi ;;
+            esac
+            if [ "$try" -lt 6 ]; then sleep 1; fi  # 不用 `[ ] && sleep`：最後一圈會讓迴圈回非 0，set -e 下整支結束
+        done
+    fi
 
-    # §REVIEW-1213 M11：不再自己組暫存檔路徑再重導向／chmod／mv（會跟符號連結），改交給 write_hotspot_json
-    HS_SSID="$ssid" HS_KEY="$key" HS_BAND="$band" HS_CH="$channel" HS_AUTH="$auth_type" HS_HIDDEN="$hidden" python3 -c '
-import json, os
-print(json.dumps({"version": 1, "ssid": os.environ["HS_SSID"], "key": os.environ["HS_KEY"], "band": os.environ["HS_BAND"],
-                  "channel": int(os.environ["HS_CH"]), "auth_type": int(os.environ["HS_AUTH"]),
-                  "hidden": os.environ["HS_HIDDEN"] == "true"}, indent=2))' | write_hotspot_json || {
+    # §REVIEW-1213 M11：不再自己組暫存檔路徑再重導向／chmod／mv（會跟符號連結），改交給 write_hotspot_json。
+    # §VR-HOTSPOT-CH-STABLE-1214：比對舊檔、沿用頻道、相同不寫都在 python 裡做（金鑰不經過額外的 shell 變數）；
+    # 沒有輸出＝不寫，write_hotspot_json 遇到空的 stdin 直接結束
+    HS_TARGET="$TARGET_FILE" HS_SSID="$ssid" HS_KEY="$key" HS_BAND="$band" HS_CH="$channel" HS_AUTH="$auth_type" HS_HIDDEN="$hidden" python3 - <<'PYEOF' | write_hotspot_json || {
+import json, os, sys
+new = {"version": 1, "ssid": os.environ["HS_SSID"], "key": os.environ["HS_KEY"], "band": os.environ["HS_BAND"],
+       "channel": int(os.environ["HS_CH"]), "auth_type": int(os.environ["HS_AUTH"]),
+       "hidden": os.environ["HS_HIDDEN"] == "true"}
+old_text = None
+try:
+    # 讀舊檔也不跟符號連結（同 §REVIEW-1213 M11）
+    with os.fdopen(os.open(os.environ["HS_TARGET"], os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as f:
+        old_text = f.read(8192)
+except (OSError, ValueError):
+    pass
+kept = False
+if new["channel"] == 0 and old_text:
+    try:
+        old = json.loads(old_text)
+    except ValueError:
+        old = None
+    # 同一組憑證、同頻段（含 steam-config 那份）才沿用；頻道是熱點的屬性，跟 hidden／auth_type 無關
+    if isinstance(old, dict) and all(old.get(k) == new[k] for k in ("ssid", "key", "band")):
+        oc = old.get("channel")
+        if isinstance(oc, int) and not isinstance(oc, bool) and 1 <= oc <= 233:
+            new["channel"] = oc
+            kept = True
+text = json.dumps(new, indent=2) + "\n"
+if old_text == text:
+    raise SystemExit(0)
+sys.stdout.write(text)
+sys.stdout.flush()
+print("[VIPLE-VR-HOTSPOT] updated ssid=%s*** keylen=%d band=%s channel=%d%s hidden=%s" %
+      (new["ssid"][:3], len(new["key"]), new["band"], new["channel"], " (kept, not readable now)" if kept else "",
+       "true" if new["hidden"] else "false"), file=sys.stderr)
+PYEOF
         echo "[VIPLE-VR-HOTSPOT] failed to write hotspot.json" >&2
         return 1
     }
-    echo "[VIPLE-VR-HOTSPOT] updated ssid=${ssid:0:3}*** keylen=${#key} band=$band hidden=$hidden"
 }
 
 if [ "${1:-}" = "--daemon" ] || [ "${1:-}" = "--follow" ]; then

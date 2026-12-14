@@ -761,8 +761,12 @@ static void sendHello(void) {
         if (sig != radioSigLogged) {
             radioSigLogged = sig;
             if (sig != 0) {
-                Limelog("[VIPLE-VR-LINK] links on one Wi-Fi radio: %s - told the server (it sends video on one of them only, "
-                        "picked by measured link state; the others carry tracking and control)\n", line);
+                // §VR-ML-ADAPTER-1214：server（2.1.14 起）在同一顆無線電上有串流轉接器那條時兩條都送影像，差的那條依實測停送；
+                // 兩條一起拖垮上行才暫時只走較好的一條、之後再試。沒有轉接器那條才是「只走一條」
+                Limelog("[VIPLE-VR-LINK] links on one Wi-Fi radio: %s - told the server (if one of them is the streaming adapter's "
+                        "hotspot it sends video on both and stops a weak one by measured delivery, or falls back to the better one "
+                        "for a while when both together stall the uplink; otherwise video goes on one of them only, picked by "
+                        "measured link state, and the others carry tracking and control)\n", line);
             }
             else {
                 Limelog("[VIPLE-VR-LINK] no two links share a Wi-Fi radio\n");

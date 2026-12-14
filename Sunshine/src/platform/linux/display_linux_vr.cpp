@@ -602,7 +602,9 @@ namespace platf::linux_vr {
         // 畫質閘（block=quality、quality-trim）沒有依據
         abr_signals::note_frame_qp(encoded.avg_qp, idr);
         if (idr) {
-          BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << encoded.bitstream.size() << " IDR";
+          // §VR-AV1-IDR-QUALITY：跟 Windows 的 video.cpp 一樣帶平均 QP（AV1 是 qindex），恢復 IDR 的畫質才比得出前後
+          BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << encoded.bitstream.size() << " IDR"
+                          << (encoded.avg_qp >= 0 ? " qp=" + std::to_string(encoded.avg_qp) : std::string());
         }
         if (frames_ == 0 || (frames_ % 300) == 0) {
           BOOST_LOG(info) << "[VIPLE-VR-LINUX] encoded f=" << frame_nr
@@ -1366,7 +1368,8 @@ namespace platf::linux_vr {
         const size_t bytes[2] = {left.bitstream.size(), right.bitstream.size()};
         const bool idr_eye[2] = {want_idr || pic[0] == kPicTypeIdr, want_idr || pic[1] == kPicTypeIdr};
         // §VR-LINUX-QP：兩眼取較大（較差）的 QP——兩眼都夠好才算畫質飽和、停止加碼
-        abr_signals::note_frame_qp(abr_signals::dual_frame_qp(left.avg_qp, right.avg_qp), idr_eye[0] || idr_eye[1]);
+        const int frame_qp = abr_signals::dual_frame_qp(left.avg_qp, right.avg_qp);
+        abr_signals::note_frame_qp(frame_qp, idr_eye[0] || idr_eye[1]);
         nvenc::nvenc_encoded_frame joined_left;
         joined_left.data = std::move(left.bitstream);
         joined_left.frame_index = static_cast<uint64_t>(frame_nr);
@@ -1400,7 +1403,9 @@ namespace platf::linux_vr {
           t.ready_to_done_ms = static_cast<double>(done_ns - j.frame_ready_ns) / 1e6;
         }
         if (idr) {
-          BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << joined.data.size() << " IDR";
+          // §VR-AV1-IDR-QUALITY：帶平均 QP（兩眼較大的那個，同 note_frame_qp）
+          BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << joined.data.size() << " IDR"
+                          << (frame_qp >= 0 ? " qp=" + std::to_string(frame_qp) : std::string());
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " IDR on both eyes bytes=" << bytes[0] << "+" << bytes[1];
         } else if (want_intra > 0) {
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " intra refresh wave starts on both eyes frames=" << want_intra

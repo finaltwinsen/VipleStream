@@ -159,3 +159,24 @@ TEST(NvencParams, VuiColorDescription) {
   EXPECT_TRUE(params.video_signal_type_present);
   EXPECT_EQ(params.colour_matrix, 1u);
 }
+
+TEST(NvencParams, Av1VbvTwoFrames) {
+  // §VR-AV1-IDR-QUALITY（2026-12-14）：AV1（只有 VR 用這個編碼器）的 VBV＝縮放後 average 的兩張，跟 Windows nvenc_base 同一條式子；
+  // HEVC 照舊一張（BitrateDeviceAndGop 鎖著）
+  EncoderRequest request = base_request();
+  request.codec = VideoCodec::Av1;
+  request.fps = 144;
+  request.bitrate_kbps = 75000;
+  HevcParams params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok) << params.error;
+  const uint32_t avg = av1_cbr_average_bps(75000000u);
+  EXPECT_EQ(params.average_bitrate_bps, avg);
+  EXPECT_EQ(params.max_bitrate_bps, 75000000u);
+  EXPECT_EQ(params.vbv_buffer_size, (avg / 144u) * 2u);
+  EXPECT_EQ(params.vbv_initial_delay, params.vbv_buffer_size);
+
+  request.codec = VideoCodec::Hevc;
+  params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_EQ(params.vbv_buffer_size, 75000000u / 144u);
+}

@@ -7,6 +7,7 @@
 #include "src/platform/linux/nvenc_cuda.h"
 
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
+#include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/vr/vr_dual_tiles.h"
 
@@ -489,7 +490,10 @@ namespace platf::linux_vr {
       // §VR-WIN-AV1：比照 nvenc_base.cpp 的 §VR-AV1-CBR（VR 場次的 AV1）。HEVC 上面的值不動
       params.codec = VideoCodec::Av1;
       params.average_bitrate_bps = av1_cbr_average_bps(params.max_bitrate_bps);
-      params.vbv_buffer_size = params.average_bitrate_bps / request.fps;
+      // §VR-AV1-IDR-QUALITY（2026-12-14，Windows nvenc_base 的 c776a943 補到這條路）：VBV 從縮放後的一張改成兩張。
+      // CBR＋單幀 VBV 時恢復 IDR 只拿得到一張 P 幀的預算（host 離線量 46 KB、比前後掉 8.3 dB；2 幀 96 KB、掉 3.5 dB）。
+      // 這個編碼器只有 VR 用，AV1 分支一定是 VR＋AV1；HEVC 維持一張（test_nvenc_params 鎖著）
+      params.vbv_buffer_size = ::nvenc::vbv_bits(params.average_bitrate_bps, static_cast<int>(request.fps), ::nvenc::vbv_percentage_increase_for(true, 0));
       params.vbv_initial_delay = params.vbv_buffer_size;
       // AV1 沒有 singleSliceIntraRefresh／recovery point SEI
       params.single_slice_intra_refresh = false;
@@ -1374,7 +1378,8 @@ namespace platf::linux_vr {
       // §VR-WIN-AV1：HEVC 的 log 照舊；AV1 另印一行（碼率是 §VR-AV1-CBR 縮放後的 average）
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] nvenc codec=" << codec_label(impl_->params.codec) << " device=" << request.cuda_device
                       << " average=" << impl_->params.average_bitrate_bps / 1000u << " kbps max=" << impl_->params.max_bitrate_bps / 1000u
-                      << " kbps vbv=" << impl_->params.vbv_buffer_size << " bits refs=" << impl_->params.max_num_ref_frames
+                      << " kbps vbv=" << impl_->params.vbv_buffer_size << " bits (" << ::nvenc::kVrAv1VbvFrames << " frames, §VR-AV1-IDR-QUALITY) refs="
+                      << impl_->params.max_num_ref_frames
                       << " level=" << (impl_->level_pinned ? "pinned" : "auto");
     }
     return true;
@@ -1998,7 +2003,7 @@ namespace platf::linux_vr {
       impl_->set_error("reconfigure_bitrate: encoder is not open");
       return false;
     }
-    // 範圍與式子跟 assemble_hevc_params 相同：CBR、average＝max、VBV＝一張（照編碼器建立時的幀率）
+    // 範圍與式子跟 assemble_hevc_params 相同：CBR、HEVC 的 average＝max、VBV＝一張（AV1 兩張，§VR-AV1-IDR-QUALITY；照編碼器建立時的幀率）
     if (bitrate_kbps == 0 || bitrate_kbps > 800000u) {
       impl_->set_error("reconfigure_bitrate: bitrate_kbps out of range (" + std::to_string(bitrate_kbps) + ")");
       return false;
@@ -2009,12 +2014,13 @@ namespace platf::linux_vr {
       return false;
     }
     const uint32_t fps = std::max<uint32_t>(1u, impl_->stored_init.frameRateNum);
-    // §VR-WIN-AV1：AV1 跟建立時同一條 §VR-AV1-CBR 縮放（average 縮、max 用要求值、VBV 用縮放後的一張）；HEVC 照舊
+    // §VR-WIN-AV1：AV1 跟建立時同一條 §VR-AV1-CBR 縮放（average 縮、max 用要求值）；HEVC 照舊。
+    // §VR-AV1-IDR-QUALITY：AV1 的 VBV 是縮放後的兩張（跟建立時同一條式子，改碼率不會打回一張）
     const bool av1 = impl_->params.codec == VideoCodec::Av1;
     const uint32_t requested = bitrate_kbps * 1000u;
     const uint32_t average = av1 ? av1_cbr_average_bps(requested) : requested;
     const uint32_t max_bps = av1 ? requested : average;
-    const uint32_t vbv = average / fps;
+    const uint32_t vbv = ::nvenc::vbv_bits(average, static_cast<int>(fps), ::nvenc::vbv_percentage_increase_for(av1, 0));
     NV_ENC_CONFIG cfg = impl_->stored_cfg;
     if (cfg.rcParams.averageBitRate == average && cfg.rcParams.maxBitRate == max_bps && cfg.rcParams.vbvBufferSize == vbv) {
       return true;  // 編碼器已經是這個值（例如半速換算後重送同一個值），不必再叫驅動

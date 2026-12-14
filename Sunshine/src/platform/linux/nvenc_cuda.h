@@ -88,7 +88,7 @@ namespace platf::linux_vr {
   };
 
   // §VR-WIN-AV1：照 nvenc_base.cpp 的 §VR-AV1-CBR——AV1 的 CBR 實測比要求多送約 9%，VR 場次的 average 乘 1000/1090、
-  // max 用要求值、VBV 用縮放後的一張。HEVC 不縮
+  // max 用要求值、VBV 用縮放後的兩張（§VR-AV1-IDR-QUALITY，2026-12-14 起；原本一張，src/nvenc/nvenc_vr_vbv.h）。HEVC 不縮
   inline constexpr uint32_t kAv1CbrNumer = 1000u;
   inline constexpr uint32_t kAv1CbrDenom = 1090u;
 
@@ -293,7 +293,7 @@ namespace platf::linux_vr {
 
     // §REVIEW-1204 U002#2：場次中途改碼率（nvEncReconfigureEncoder，resetEncoder=0：不清碼率控制與內部狀態；
     // forceIDR=0：不插 IDR；intra refresh 的設定照建立時，跟 Windows VR 的平滑過渡同一種做法）。
-    // CBR 的 average＝max＝kbps×1000、VBV＝建立時幀率的一張，跟 assemble_hevc_params 同一條式子。
+    // CBR 的 average＝max＝kbps×1000、VBV＝建立時幀率的一張（AV1 是縮放後的兩張），跟 assemble_hevc_params 同一條式子。
     // level／tier 用 open() 時讀回 SPS 固定住的值（參數集不變）。
     // 驅動接受才回 true 並更新 params()；失敗時印 [VIPLE-VR-LINUX] 並回 false，編碼器維持原本的碼率。
     // 要跟 encode_copied() 在同一條執行緒（encode_run）呼叫。
