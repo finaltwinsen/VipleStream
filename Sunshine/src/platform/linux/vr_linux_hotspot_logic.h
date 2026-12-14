@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace platf::linux_hotspot {
@@ -670,4 +671,149 @@ namespace platf::linux_hotspot {
     bool ever_joined_ = false;
     std::uint32_t last_reason_ = 0;
   };
+
+  // ---------------------------------------------------------------------------------------------
+  // §VR-HOTSPOT-6G-HIDDEN-1214：釘頻與掃描結果摘要
+  // 12-14 CachyOS（Intel AX210）四場都在 NM「association took too long／ssid-not-found」放棄，wpa_supplicant 一直停在
+  // scanning、從沒看到熱點。這台的 6 GHz 全部是 no-IR（被動掃描），NM 清單裡的 6 GHz BSS 只有家用路由器那幾個；
+  // 頭盔熱點（隱藏 SSID、只有 6 GHz、沒有 2.4/5 GHz 的鄰居報告帶出來）在 6135 MHz 一次都沒出現。
+  //   - 釘頻：client 有送頻道（TLV 的 channel 欄位，舊 client 是 0）時，在暫時連線設定加 band＋channel，
+  //     NM 會交給 wpa_supplicant 的 freq_list，只挑那個頻率上的 BSS。頻道是 0 就不釘、不猜。
+  //   - 摘要：判定連不到時，把 NM 看到的 AP 清單整理成一行 log（不印 SSID、BSSID），分辨「6135 上什麼都沒聽到」
+  //     （距離／RF／驅動沒掃）與「聽到隱藏 BSS 但沒問出名字」（no-IR 不能主動 probe）。
+  // ---------------------------------------------------------------------------------------------
+
+  /// TLV 的 band（VipleVr.h 的 VIPLE_VR_HOTSPOT_BAND_*；0＝未知，server 一向當 6 GHz）
+  constexpr std::uint8_t kBand2G = 2;
+  constexpr std::uint8_t kBand5G = 5;
+  constexpr std::uint8_t kBand6G = 6;
+
+  /// 頻道 → 中心頻率（MHz）。不合法回 0
+  inline std::uint32_t channel_freq(std::uint8_t band, std::uint32_t ch) {
+    if (band == kBand6G || band == 0) {
+      if (ch == 2) {
+        return 5935;
+      }
+      if (ch >= 1 && ch <= 233 && ch % 4 == 1) {
+        return 5950 + 5 * ch;
+      }
+      return 0;
+    }
+    if (band == kBand5G) {
+      return ch >= 32 && ch <= 177 ? 5000 + 5 * ch : 0;
+    }
+    if (band == kBand2G) {
+      if (ch >= 1 && ch <= 13) {
+        return 2407 + 5 * ch;
+      }
+      return ch == 14 ? 2484 : 0;
+    }
+    return 0;
+  }
+
+  /// 頻率屬於哪個頻段（kBand*；不認得回 0）
+  inline std::uint8_t freq_band(std::uint32_t mhz) {
+    if (mhz >= 2400 && mhz < 2500) {
+      return kBand2G;
+    }
+    if (mhz >= 5150 && mhz < 5925) {
+      return kBand5G;
+    }
+    if (mhz >= 5925 && mhz <= 7125) {
+      return kBand6G;
+    }
+    return 0;
+  }
+
+  struct wifi_pin_t {
+    const char *nm_band = nullptr;  ///< NM 的 802-11-wireless.band（"6GHz"、"a"、"bg"）；nullptr＝不釘
+    std::uint32_t channel = 0;
+    std::uint32_t freq = 0;  ///< MHz，log 與掃描摘要用
+  };
+
+  /// client 給了合法頻道才釘（頻段＋頻道一起）；沒給或不合法就不釘
+  inline wifi_pin_t plan_pin(std::uint8_t band, std::uint8_t channel) {
+    wifi_pin_t p;
+    const auto f = channel_freq(band, channel);
+    if (channel == 0 || f == 0) {
+      return p;
+    }
+    p.nm_band = (band == kBand6G || band == 0) ? "6GHz" : band == kBand5G ? "a" : "bg";
+    p.channel = channel;
+    p.freq = f;
+    return p;
+  }
+
+  /// NM AccessPoint 的一筆觀察（vr_linux_hotspot.cpp 從 D-Bus 讀；SSID 只拿長度與是否等於熱點，不保留內容）
+  struct ap_obs_t {
+    std::uint32_t freq = 0;
+    std::uint8_t strength = 0;  ///< NM 的 0–100
+    std::uint32_t ssid_len = 0;
+    bool ssid_match = false;
+  };
+
+  struct scan_view_t {
+    int total = 0;
+    int band_n = 0;  ///< 熱點頻段上的 BSS 數
+    int band_hidden = 0;
+    int target_n = 0;  ///< 熱點頻率上的 BSS 數（不知道頻率時＝-1）
+    int target_hidden = 0;
+    int target_best = -1;  ///< 熱點頻率上最強的訊號（沒有＝-1）
+    int match_n = 0;  ///< SSID 對得上的 BSS 數（任何頻率）
+    std::string band_freqs;  ///< 熱點頻段上各頻率的數量，例如 "6375x2(h1)"
+  };
+
+  /// target_freq＝0 表示不知道熱點在哪個頻率（client 沒送頻道）
+  inline scan_view_t summarize_scan(const std::vector<ap_obs_t> &aps, std::uint8_t band, std::uint32_t target_freq) {
+    scan_view_t v;
+    const std::uint8_t want = band == 0 ? kBand6G : band;
+    if (target_freq == 0) {
+      v.target_n = -1;
+    }
+    std::vector<std::pair<std::uint32_t, std::pair<int, int>>> per;  // freq → (數量, 隱藏)
+    for (const auto &a : aps) {
+      ++v.total;
+      if (a.ssid_match) {
+        ++v.match_n;
+      }
+      if (freq_band(a.freq) == want) {
+        ++v.band_n;
+        if (a.ssid_len == 0) {
+          ++v.band_hidden;
+        }
+        auto it = std::find_if(per.begin(), per.end(), [&a](const auto &e) {
+          return e.first == a.freq;
+        });
+        if (it == per.end()) {
+          per.push_back({a.freq, {0, 0}});
+          it = per.end() - 1;
+        }
+        ++it->second.first;
+        if (a.ssid_len == 0) {
+          ++it->second.second;
+        }
+      }
+      if (target_freq != 0 && a.freq == target_freq) {
+        ++v.target_n;
+        if (a.ssid_len == 0) {
+          ++v.target_hidden;
+        }
+        v.target_best = std::max<int>(v.target_best, a.strength);
+      }
+    }
+    std::sort(per.begin(), per.end());
+    for (const auto &e : per) {
+      if (!v.band_freqs.empty()) {
+        v.band_freqs += ',';
+      }
+      v.band_freqs += std::to_string(e.first) + "x" + std::to_string(e.second.first);
+      if (e.second.second > 0) {
+        v.band_freqs += "(h" + std::to_string(e.second.second) + ")";
+      }
+    }
+    if (v.band_freqs.empty()) {
+      v.band_freqs = "none";
+    }
+    return v;
+  }
 }  // namespace platf::linux_hotspot

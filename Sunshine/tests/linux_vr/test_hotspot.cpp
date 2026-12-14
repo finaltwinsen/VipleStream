@@ -453,3 +453,79 @@ TEST(Hotspot, TrackerExpireLeavesImmediately) {
   o.engaged = true;
   EXPECT_EQ(t.step(t0 + 1s, o).act, act_e::leave);
 }
+
+// §VR-HOTSPOT-6G-HIDDEN-1214：頻道換算、釘頻、掃描摘要
+TEST(Hotspot6gHidden, ChannelFreq) {
+  EXPECT_EQ(channel_freq(kBand6G, 37), 6135u);  // 頭盔熱點（hbs6）
+  EXPECT_EQ(channel_freq(kBand6G, 1), 5955u);
+  EXPECT_EQ(channel_freq(kBand6G, 233), 7115u);
+  EXPECT_EQ(channel_freq(kBand6G, 2), 5935u);
+  EXPECT_EQ(channel_freq(kBand6G, 36), 0u);  // 6 GHz 的 20 MHz 頻道是 4n+1
+  EXPECT_EQ(channel_freq(kBand6G, 237), 0u);
+  EXPECT_EQ(channel_freq(0, 37), 6135u);  // band 0 一向當 6 GHz
+  EXPECT_EQ(channel_freq(kBand5G, 36), 5180u);
+  EXPECT_EQ(channel_freq(kBand5G, 149), 5745u);
+  EXPECT_EQ(channel_freq(kBand2G, 1), 2412u);
+  EXPECT_EQ(channel_freq(kBand2G, 14), 2484u);
+  EXPECT_EQ(channel_freq(kBand2G, 15), 0u);
+  EXPECT_EQ(freq_band(6135), kBand6G);
+  EXPECT_EQ(freq_band(5745), kBand5G);
+  EXPECT_EQ(freq_band(2422), kBand2G);
+  EXPECT_EQ(freq_band(0), 0);
+}
+
+TEST(Hotspot6gHidden, PinOnlyWithAValidChannel) {
+  // 舊 client／頭盔腳本沒填頻道（0）：不釘、不猜
+  EXPECT_EQ(plan_pin(kBand6G, 0).nm_band, nullptr);
+  EXPECT_EQ(plan_pin(kBand6G, 36).nm_band, nullptr);  // 不合法
+  const auto p = plan_pin(kBand6G, 37);
+  ASSERT_NE(p.nm_band, nullptr);
+  EXPECT_STREQ(p.nm_band, "6GHz");
+  EXPECT_EQ(p.channel, 37u);
+  EXPECT_EQ(p.freq, 6135u);
+  EXPECT_STREQ(plan_pin(0, 37).nm_band, "6GHz");
+  EXPECT_STREQ(plan_pin(kBand5G, 149).nm_band, "a");
+  EXPECT_STREQ(plan_pin(kBand2G, 6).nm_band, "bg");
+}
+
+TEST(Hotspot6gHidden, ScanSummary) {
+  // 12-14 CachyOS 的樣子：6 GHz 只有家用路由器 6375 的兩筆（一筆隱藏），6135 什麼都沒有
+  std::vector<ap_obs_t> aps {
+    {5180, 100, 4, false},
+    {6375, 100, 0, false},
+    {6375, 54, 4, false},
+    {5745, 79, 4, false},
+    {2422, 100, 8, false},
+  };
+  auto v = summarize_scan(aps, kBand6G, 6135);
+  EXPECT_EQ(v.total, 5);
+  EXPECT_EQ(v.band_n, 2);
+  EXPECT_EQ(v.band_hidden, 1);
+  EXPECT_EQ(v.target_n, 0);
+  EXPECT_EQ(v.target_best, -1);
+  EXPECT_EQ(v.match_n, 0);
+  EXPECT_EQ(v.band_freqs, "6375x2(h1)");
+
+  // 熱點頻率上有一筆隱藏 BSS、沒對上 SSID
+  aps.push_back({6135, 40, 0, false});
+  v = summarize_scan(aps, kBand6G, 6135);
+  EXPECT_EQ(v.target_n, 1);
+  EXPECT_EQ(v.target_hidden, 1);
+  EXPECT_EQ(v.target_best, 40);
+  EXPECT_EQ(v.band_freqs, "6135x1(h1),6375x2(h1)");
+
+  // 不知道頻道：target_n＝-1，只看頻段
+  v = summarize_scan(aps, 0, 0);
+  EXPECT_EQ(v.target_n, -1);
+  EXPECT_EQ(v.band_n, 3);
+
+  // 沒有任何 6 GHz
+  v = summarize_scan({{5180, 90, 4, false}}, kBand6G, 6135);
+  EXPECT_EQ(v.band_freqs, "none");
+  EXPECT_EQ(v.target_n, 0);
+
+  // 對上 SSID（問到名字了）
+  v = summarize_scan({{6135, 70, 14, true}}, kBand6G, 6135);
+  EXPECT_EQ(v.match_n, 1);
+  EXPECT_EQ(v.target_hidden, 0);
+}

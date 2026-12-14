@@ -32,6 +32,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,6 +47,7 @@
 #include <pwd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 // lib includes
@@ -515,6 +517,77 @@ namespace platf {
       return out;
     }
 
+    /// §VR-HOTSPOT-6G-HIDDEN-1214：判定連不到時，把 NM 在這張卡上看到的 AP 整理成一行 log。只讀屬性（不需要 wifi.scan 權限），
+    /// 不印 SSID、BSSID：SSID 只比對是不是熱點、記長度（0＝隱藏）
+    void log_scan_view(const std::string &dev_path, const std::string &iface, const std::string &ssid, std::uint8_t band, std::uint8_t channel) {
+      if (dev_path.empty()) {
+        return;
+      }
+      GVariant *r = call(dev_path.c_str(), kIfWireless, "GetAllAccessPoints", nullptr, G_VARIANT_TYPE("(ao)"));
+      if (!r) {
+        return;
+      }
+      std::vector<std::string> paths;
+      GVariantIter *it = nullptr;
+      g_variant_get(r, "(ao)", &it);
+      const gchar *p = nullptr;
+      while (g_variant_iter_loop(it, "&o", &p)) {
+        paths.emplace_back(p);
+      }
+      g_variant_iter_free(it);
+      g_variant_unref(r);
+
+      std::vector<lh::ap_obs_t> aps;
+      for (const auto &ap : paths) {
+        lh::ap_obs_t o;
+        o.freq = prop_u(ap, kIfAp, "Frequency").value_or(0);
+        if (GVariant *v = prop(ap, kIfAp, "Strength")) {
+          if (g_variant_is_of_type(v, G_VARIANT_TYPE_BYTE)) {
+            o.strength = g_variant_get_byte(v);
+          }
+          g_variant_unref(v);
+        }
+        if (GVariant *v = prop(ap, kIfAp, "Ssid")) {
+          gsize n = 0;
+          const void *data = g_variant_is_of_type(v, G_VARIANT_TYPE_BYTESTRING) ? g_variant_get_fixed_array(v, &n, 1) : nullptr;
+          o.ssid_len = static_cast<std::uint32_t>(n);
+          o.ssid_match = data && !ssid.empty() && n == ssid.size() && std::memcmp(data, ssid.data(), n) == 0;
+          g_variant_unref(v);
+        }
+        aps.push_back(o);
+      }
+      const auto target = lh::channel_freq(band, channel);
+      const auto v = lh::summarize_scan(aps, band, channel == 0 ? 0 : target);
+
+      // LastScan：CLOCK_BOOTTIME 的毫秒（-1＝還沒掃過）
+      long long scan_age_ms = -1;
+      if (GVariant *ls = prop(dev_path, kIfWireless, "LastScan")) {
+        if (g_variant_is_of_type(ls, G_VARIANT_TYPE_INT64)) {
+          const auto last = g_variant_get_int64(ls);
+          timespec ts {};
+          if (last >= 0 && clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+            scan_age_ms = static_cast<long long>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000 - last;
+          }
+        }
+        g_variant_unref(ls);
+      }
+      std::ostringstream os;
+      os << "[VIPLE-VR-HOTSPOT] " << iface << ": scan view (§VR-HOTSPOT-6G-HIDDEN-1214) last_scan=" << scan_age_ms << " ms ago, " << v.total << " BSS, "
+         << (int) (band == 0 ? lh::kBand6G : band) << " GHz band: " << v.band_n << " (hidden " << v.band_hidden << ") at " << v.band_freqs << "; ";
+      if (target != 0 && channel != 0) {
+        os << "hotspot channel " << (int) channel << " (" << target << " MHz): " << v.target_n << " BSS (hidden " << v.target_hidden << ", best " << v.target_best << "%)";
+      } else {
+        os << "hotspot channel unknown";
+      }
+      os << "; SSID matches " << v.match_n;
+      if (v.match_n == 0) {
+        os << (v.target_n > 0 && v.target_hidden > 0 ? " - a hidden BSS is on the hotspot channel but never answered with its name (no active probe on a no-IR channel?)" :
+               v.target_n == 0                       ? " - nothing heard on the hotspot channel (range / walls, or the card does not scan it)" :
+                                                       "");
+      }
+      BOOST_LOG(info) << os.str();
+    }
+
     std::string new_uuid() {
       auto s = read_line("/proc/sys/kernel/random/uuid");
       return s.size() == 36 ? s : std::string {};
@@ -561,7 +634,8 @@ namespace platf {
     }
 
     /// 暫時連線設定（浮動參照）。金鑰會被 GVariant 複製一份，那份由 GLib 釋放（清不到）
-    GVariant *build_settings(const std::string &ssid, const std::string &key, std::uint8_t auth, const std::string &iface, const std::string &uuid, const std::string &bssid) {
+    GVariant *build_settings(const std::string &ssid, const std::string &key, std::uint8_t auth, const std::string &iface, const std::string &uuid, const std::string &bssid,
+                             const lh::wifi_pin_t &pin) {
       GVariantBuilder con;
       g_variant_builder_init(&con, G_VARIANT_TYPE("a{sv}"));
       g_variant_builder_add(&con, "{sv}", "id", g_variant_new_string(lh::kConnId));
@@ -586,6 +660,12 @@ namespace platf {
       // 不能先掃描（那要 wifi.scan 權限）；鎖了連不上時看門狗下一次會拿掉。頻寬（160 MHz）由 AP 決定，用戶端沒有可設的項目。
       if (bssid.size() == 6) {
         g_variant_builder_add(&wifi, "{sv}", "bssid", g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, bssid.data(), 6, 1));
+      }
+      // §VR-HOTSPOT-6G-HIDDEN-1214：client 送了熱點頻道時釘頻段＋頻道（NM 交給 wpa_supplicant 的 freq_list，只挑這個頻率上的 BSS）。
+      // band 的 "6GHz" 要較新的 NetworkManager（1.58 實測可以）；舊版拒收時 add_and_activate 會拿掉釘頻再送一次。
+      if (pin.nm_band && pin.channel != 0) {
+        g_variant_builder_add(&wifi, "{sv}", "band", g_variant_new_string(pin.nm_band));
+        g_variant_builder_add(&wifi, "{sv}", "channel", g_variant_new_uint32(pin.channel));
       }
 
       const bool sae = auth == VIPLE_VR_HOTSPOT_AUTH_WPA3_SAE;
@@ -732,6 +812,7 @@ namespace platf {
       std::string key;  ///< 不印；離開時清掉
       std::uint8_t auth = 0;
       std::uint8_t band = 0;
+      std::uint8_t channel = 0;  ///< §VR-HOTSPOT-6G-HIDDEN-1214：client 送的熱點頻道（0＝不知道）
       std::string uuid;
       std::string conn_path;
       std::string ac_path;
@@ -789,6 +870,7 @@ namespace platf {
       std::vector<std::string> client_ifaces;  ///< log 用
       std::optional<lh::borrow_rec_t> borrow;  ///< 這一次新借的網卡（呼叫端存進 S().borrow）
       bool used_bssid = false;
+      bool pinned = false;  ///< §VR-HOTSPOT-6G-HIDDEN-1214：這一次的連線釘了頻段＋頻道
     };
 
     lh::marker_t marker_of(const std::string &our_uuid, const std::optional<lh::borrow_rec_t> &b) {
@@ -804,7 +886,8 @@ namespace platf {
     }
 
     /// existing：已經借著的那張（看門狗重試、跨場延續時）；bssid：要鎖的 BSSID（空＝不鎖）
-    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, const std::string &our_uuid,
+    /// channel：client 送的熱點頻道（0＝不知道，不釘頻）
+    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, std::uint8_t channel, const std::string &our_uuid,
                            const std::optional<lh::borrow_rec_t> &existing, const std::string &bssid) {
       attempt_t a;
       const auto devs = list_devices(ssid, our_uuid);
@@ -852,7 +935,16 @@ namespace platf {
       }
       marker_write(marker_of(a.uuid, rec));  // 先寫：建立途中被 kill 也有紀錄（含借用前的連線）
       a.used_bssid = bssid.size() == 6;
-      auto res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid));
+      const auto pin = lh::plan_pin(band, channel);
+      a.pinned = pin.nm_band != nullptr;
+      auto res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid, pin));
+      if (!res.ok && !res.permission && a.pinned) {
+        // §VR-HOTSPOT-6G-HIDDEN-1214：舊版 NetworkManager 不認得 band="6GHz"（或這個頻道）時會拒收整筆設定。拿掉釘頻再送一次，
+        // 不讓釘頻把原本能連的路堵掉
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] NetworkManager refused the band/channel pin (" << res.error << ") - retrying without it";
+        a.pinned = false;
+        res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid, lh::wifi_pin_t {}));
+      }
       if (!res.ok) {
         if (existing) {
           marker_write(marker_of({}, existing));
@@ -1117,7 +1209,10 @@ namespace platf {
         std::optional<round_t> to_leave;
         std::optional<lh::borrow_rec_t> borrow;
         std::string ssid, key, uuid, iface, bssid;
-        std::uint8_t auth = 0, band = 0;
+        std::uint8_t auth = 0, band = 0, channel = 0;
+        bool diag = false;
+        std::string diag_ssid;
+        std::uint8_t diag_band = 0, diag_channel = 0;
         {
           std::lock_guard lk(s.mtx);
           if (!s.cur || s.cur->gen != snap.gen) {
@@ -1130,6 +1225,12 @@ namespace platf {
           }
           if (st.publish) {
             s.book.watch_publish(snap.gen, st.state, st.flags, st.reason, attempts, now);
+            if (st.state == lh::HS_UNREACHABLE || st.state == lh::HS_FAILED || st.state == lh::HS_GAVE_UP) {
+              diag = true;  // §VR-HOTSPOT-6G-HIDDEN-1214
+              diag_ssid = s.cur->ssid;
+              diag_band = s.cur->band;
+              diag_channel = s.cur->channel;
+            }
           }
           if (st.act == lh::act_e::leave) {
             to_leave.swap(s.cur);
@@ -1141,6 +1242,7 @@ namespace platf {
             key = s.cur->key;
             auth = s.cur->auth;
             band = s.cur->band;
+            channel = s.cur->channel;
             uuid = s.cur->uuid;
             iface = s.cur->iface;
             if (snap.used_bssid) {
@@ -1160,6 +1262,10 @@ namespace platf {
                           << " nm_reason=" << st.reason << " attempts=" << (int) attempts << " after " << secs << " s"
                           << (st.state == lh::HS_JOINED ? " - joined the headset hotspot" : "")
                           << (st.state == lh::HS_JOINED && snap.used_bssid ? " (BSSID locked)" : "");
+          if (diag) {
+            log_scan_view(snap.dev_path, snap.iface, diag_ssid, diag_band, diag_channel);
+            wipe(diag_ssid);
+          }
           if (st.state == lh::HS_JOINED) {
             // 記下這個熱點的 BSSID：之後的重連與下一輪鎖定它（不印、不寫檔）
             auto b = active_bssid(snap.dev_path);
@@ -1183,7 +1289,7 @@ namespace platf {
           if (!snap.foreign) {
             nm_leave(snap.ac_path, {});
           }
-          auto a = attempt_join(ssid, key, auth, band, uuid, borrow, bssid);
+          auto a = attempt_join(ssid, key, auth, band, channel, uuid, borrow, bssid);
           wipe(key);
           bool stale = false;
           {
@@ -1322,7 +1428,6 @@ namespace platf {
 
   void vr_hotspot_connect(uint8_t version, uint8_t auth_type, uint8_t band, uint8_t channel, std::string ssid, std::string key, std::uint32_t req_gen) {
     (void) version;
-    (void) channel;
     auto &s = S();
     const auto gen = req_gen;
     struct key_guard_t {
@@ -1396,7 +1501,7 @@ namespace platf {
         bssid = s.learned_bssid;
       }
     }
-    auto a = attempt_join(ssid, key, auth_type, band, prev_uuid, existing, bssid);
+    auto a = attempt_join(ssid, key, auth_type, band, channel, prev_uuid, existing, bssid);
     if (!a.ok) {
       if (a.state == lh::HS_NO_ADAPTER) {
         BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] no usable wireless interface (busy=" << a.pick.busy << " unavailable=" << a.pick.unavailable
@@ -1438,6 +1543,7 @@ namespace platf {
         r.key = key;
         r.auth = auth_type;
         r.band = band;
+        r.channel = channel;
         r.uuid = a.adopted && a.foreign ? std::string {} : a.uuid;
         r.conn_path = a.conn_path;
         r.ac_path = a.ac_path;
@@ -1481,6 +1587,8 @@ namespace platf {
     BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << (a.adopted ? "already connected on " : "joining the headset hotspot on ") << a.iface
                     << (a.pick.already ? "" : " (temporary in-memory connection, no default route, power save off)")
                     << (a.used_bssid ? " with the BSSID from the last join" : "")
+                    << (a.pinned ? " pinned to channel " + std::to_string((int) channel) + " (" + std::to_string(lh::channel_freq(band, channel)) + " MHz)" : std::string {})
+                    << (!a.pick.already && channel == 0 ? " (the client did not send the hotspot channel - not pinned)" : "")
                     << (a.foreign ? " - the connection is not ours, it will be left as it is" : "");
   }
 
