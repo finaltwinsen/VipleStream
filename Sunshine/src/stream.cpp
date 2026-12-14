@@ -4241,6 +4241,11 @@ namespace stream {
                         << (!f.remote() ? std::format(" lanFloor={}/{}/{}/proven{}", f.lan_loss_floor_kbps(now), f.lan_loss_floor_skips(),
                                                       f.lan_floor_drops(), f.lan_proven_kbps(now)) :
                                           std::string {})
+                        // §VR-ABR-UNDERUSE-1214：快爬用的確認值（kbps，確認時送出量也夠；0＝沒有）／快爬的步數／
+                        // 快爬後 5 秒內就被延遲刀砍、確認值往下修的次數
+                        << (!f.remote() ? std::format(" provenRamp={}/{}/{}", f.lan_ramp_proven_kbps(now), f.lan_proven_ramps(),
+                                                      f.lan_proven_ramp_fails()) :
+                                          std::string {})
                         << " owdStall=" << f.owd_stall_skips()
                         << " netSwitchSkips=" << f.net_switch_skips()
                         // §RATE-UNIFIED：rttSevere＝舊 RTT 絕對門檻交給控制器後「降了／判成只有上行塞而沒降」的累計次數；

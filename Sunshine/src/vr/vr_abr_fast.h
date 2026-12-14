@@ -476,6 +476,12 @@ namespace vr::abr {
   constexpr int k_lan_loss_floor_kbps = 10000;                                ///< 還沒有確認過的碼率時的保底（同外地；12-07 實測丟包從開場就有時 18 秒內降到 2 Mbps）
   constexpr auto k_lan_loss_proven_keep = std::chrono::minutes(5);            ///< 確認過的碼率多久沒再確認就作廢
   constexpr double k_lan_loss_proven_recv = 0.9;                              ///< 收到 ≥ 送出的這個比例才算送得動（12-06 那場 75 Mbps 時 96.6%）
+  // §VR-ABR-UNDERUSE-1214（見 lan_proven_ramp_step）：確認過的碼率以下每秒回升的比例（＝塞車點八成以下的乘法回升）、
+  // 快爬之後多久內的延遲刀算「快爬失敗」
+  constexpr double k_lan_proven_ramp_rate = 0.08;
+  constexpr auto k_lan_proven_ramp_fail_window = std::chrono::seconds(5);
+  constexpr double k_lan_proven_ramp_margin = 1.25;  ///< 確認值至少是塞車點的這個倍數才快爬
+  constexpr double k_lan_proven_ramp_load = 0.7;     ///< 10 秒內每一筆送出至少是套用碼率的這個比例，才算快爬用的確認值
   // §VR-ABR-WAN-HITCH（規則見檔頭）
   constexpr double k_wan_hitch_hold_per_s = 2.5;                              ///< 每秒這麼多張要等補包或救不回就停止回升（半速 72 Hz 那一場 0.8～1.9、全速 12.5 Mbps 2.0～3.4、19 Mbps 以上 4～7）
   constexpr double k_wan_hitch_exit_per_s = 2.0;                              ///< 回到這裡以下才解除（遲滯）
@@ -930,6 +936,7 @@ namespace vr::abr {
         }
         remote_ = true;
         lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS
+        lan_ramp_proven_kbps_ = 0;  // §VR-ABR-UNDERUSE-1214
         // 還沒送過影像（第一個 tick 之前）才壓低起始碼率；半路才判定的不動
         if (first_tick_ == steady::time_point {} && applied_kbps_ > k_wan_start_kbps) {
           wan_start_from_kbps_ = applied_kbps_;
@@ -940,6 +947,7 @@ namespace vr::abr {
         feel_reset();  // §VR-ABR-WAN-FEEL：為了體感壓的上限不帶進區網規則
         wan_proven_kbps_ = 0;  // §VR-ABR-WAN-LOSS
         lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS：區網規則重新確認
+        lan_ramp_proven_kbps_ = 0;  // §VR-ABR-UNDERUSE-1214
         trouble_reset();       // §VR-ABR-WAN-CEIL
         if (wan_start_from_kbps_ > 0 && cuts_count_ == 0 && now - remote_seen_ <= k_wan_undo) {
           wan_start_ = wan_start_from_kbps_;  // 其實是區網（第一筆往返時間不準）：還原起始碼率
@@ -1175,6 +1183,13 @@ namespace vr::abr {
     }
     int lan_loss_floor_skips() const { return lan_loss_skips_; }
     int lan_floor_drops() const { return lan_floor_drops_; }
+    /// §VR-ABR-UNDERUSE-1214：快爬步數／快爬失敗次數（給 10 秒行）
+    int lan_proven_ramps() const { return lan_proven_ramps_; }
+    /// 快爬用的確認值（過期或沒有＝0）
+    int lan_ramp_proven_kbps(steady::time_point now) const {
+      return !remote_ && lan_ramp_proven_kbps_ > 0 && now - lan_ramp_proven_at_ <= k_lan_loss_proven_keep ? lan_ramp_proven_kbps_ : 0;
+    }
+    int lan_proven_ramp_fails() const { return lan_proven_ramp_fails_; }
 
     /// 傳輸路徑換成更好的（例如 Tailscale 中繼 → 直連）：外地規則在舊路徑上學到的塞車點、上限、排隊紀錄作廢，
     /// 照外地規則的速度重新探頂。區網規則不看這些值，呼叫了也沒有作用
@@ -1543,6 +1558,7 @@ namespace vr::abr {
         net_switch_until_ = until;
       }
       lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS：確認過的碼率是舊網路的
+      lan_ramp_proven_kbps_ = 0;  // §VR-ABR-UNDERUSE-1214
     }
     bool net_switch_active(steady::time_point now) const { return now < net_switch_until_; }
     int net_switch_skips() const { return net_switch_skips_; }
@@ -2007,10 +2023,17 @@ namespace vr::abr {
           }
 
           const auto interval = get_ramp_interval();
-          const int step = calculate_ramp_step(interval);
+          int step = calculate_ramp_step(interval);
           wan_ramp_at_ = now;
-          int new_target = applied_kbps_ + step;
           const char *reason = "ramp-clean";
+          // §VR-ABR-UNDERUSE-1214：確認過送得動的碼率以下，回升用乘法的速度（見 lan_proven_ramp_step）
+          if (const int fast_step = lan_proven_ramp_step(interval, now); fast_step > step) {
+            step = fast_step;
+            reason = "ramp-proven";
+            lan_proven_ramp_at_ = now;
+            ++lan_proven_ramps_;
+          }
+          int new_target = applied_kbps_ + step;
           // §VR-ABR-TRIM-PROP（回程）：這個碼率是 quality-trim 收下來的（不是網路塞車降的），畫面一變複雜、QP 回到飽和門檻
           // 以上，就照 QP 離「門檻中間值」的距離一步補回去，上限是收之前的碼率——那個碼率幾十秒前網路才剛送得動。
           // 實測（桌球）：載入畫面 QP 約 4，碼率被收到 3 Mbps；進場景後 QP 27，原本的回升 40 秒才到 12 Mbps。
@@ -2566,6 +2589,12 @@ namespace vr::abr {
     /// §VR-ABR-LAN-LOSS：區網規則下確認過送得動的碼率。10 秒沒有降碼（stable_kbps_ 剛更新）、延遲趨勢沒有過載、
     /// 收到的不比送出少一成。做法同 update_wan_proven，只是「排隊的證據」換成區網規則用的延遲趨勢
     void update_lan_proven(steady::time_point now) {
+      // §VR-ABR-UNDERUSE-1214：送出量不到套用碼率七成（或沒有新鮮的收送速率）的最後時刻。快爬用的確認值要整個 10 秒都送得夠多，
+      // 只看當下一筆的話，載入畫面一結束、第一筆滿載的速率就會把整段 10 秒算成確認過
+      if (last_rates_time_ == steady::time_point {} || now - last_rates_time_ > k_fast_rates_fresh_window ||
+          send_kbps_ < k_lan_proven_ramp_load * applied_kbps_) {
+        lan_load_low_at_ = now;
+      }
       if (remote_ || stable_kbps_ <= 0 || now - std::max(first_tick_, last_cut_time_) < k_fast_stable_window ||
           last_rates_time_ == steady::time_point {} || now - last_rates_time_ > k_fast_rates_fresh_window || send_kbps_ <= 0 ||
           recv_kbps_ < k_lan_loss_proven_recv * send_kbps_ || is_congested(now)) {
@@ -2576,6 +2605,18 @@ namespace vr::abr {
         lan_proven_at_ = now;
       } else if (stable_kbps_ >= 0.9 * lan_proven_kbps_) {
         lan_proven_at_ = now;
+      }
+      // §VR-ABR-UNDERUSE-1214：快爬用的確認值另外要求「真的送到那麼多」（10 秒內每一筆送出 ≥ 套用碼率的七成；送出含 FEC，實際負載約是
+      // 目標的 1.2～1.4 倍）。載入畫面、靜態畫面只送 1～2 Mbps 也會滿足上面的條件（b3 開場 send=1616 就確認成 70.6 Mbps），
+      // 那拿來當丟包刀的半值保底代價小，拿來當每秒 8% 的回升目標就不行
+      if (now - std::max(first_tick_, lan_load_low_at_) < k_fast_stable_window) {
+        return;
+      }
+      if (stable_kbps_ >= lan_ramp_proven_kbps_ || now - lan_ramp_proven_at_ > k_lan_loss_proven_keep) {
+        lan_ramp_proven_kbps_ = stable_kbps_;
+        lan_ramp_proven_at_ = now;
+      } else if (stable_kbps_ >= 0.9 * lan_ramp_proven_kbps_) {
+        lan_ramp_proven_at_ = now;
       }
     }
 
@@ -2687,6 +2728,36 @@ namespace vr::abr {
         interval_ms = 1000;  // 接近／超過上次塞車點：每秒最多一步
       }
       return std::chrono::milliseconds(interval_ms);
+    }
+
+    /// §VR-ABR-UNDERUSE-1214（2026-12-14 真頭盔無人場次）：區網規則下，塞車點八成以上的回升是每秒 0.5%（超過塞車點 0.25%）。
+    /// 家用 Wi-Fi 每 20～60 秒就有一次跟碼率無關的停頓（RTT 幾十到幾百 ms、救不回的幀），每一次都觸發延遲類的刀，
+    /// 塞車點又被記成當時（已經被壓低）的碼率：同一副頭盔 rb4_d 確認過 70.6 Mbps（lanFloor 的 proven），塞車點卻被記成 38.8，
+    /// 之後 2 分鐘只從 33 爬到 40 Mbps。19 場的判別：每 10 秒救不回的幀 20～80 Mbps 都是 1～2 張、延遲刀 60～80 Mbps 反而比
+    /// 20～40 Mbps 少——降碼沒有換到東西，問題在回升太慢（中位碼率 23～46 Mbps；早上使用者戴的場次開場就衝到 138 才第一次塞，
+    /// 塞車點記在高處，斷訊拉回也拉回高處）。
+    /// 改成：還在「確認過送得動的碼率」（lan_ramp_proven：同 lan_proven 的 10 秒沒有降碼、延遲沒有過載、收到 ≥ 送出九成，
+    /// 另外要求那 10 秒每一筆送出 ≥ 套用碼率七成，載入畫面不算）以下、且它至少是塞車點的 1.25 倍時，用乘法速度
+    /// （每秒 8%，同塞車點八成以下）爬回它，最多到它；以上照舊。快爬後 5 秒內就有延遲刀＝確認過的碼率現在送不動，往下修成
+    /// 那一刀降前的碼率（trigger_cut），所以容量真的掉了只多探一次。回傳 0＝不適用（外地、沒有確認過的碼率、已經在它以上、
+    /// 本來就在乘法區）
+    int lan_proven_ramp_step(std::chrono::milliseconds interval, steady::time_point now) const {
+      if (remote_ || is_multiplicative_ramp()) {
+        return 0;
+      }
+      const int proven = lan_ramp_proven_kbps(now);
+      if (proven <= applied_kbps_) {
+        return 0;
+      }
+      // 確認值要明顯高過塞車點才用：真的卡在某個容量時，確認值會跟著回升一路長到塞車點附近（兩者差不到一成），
+      // 這時快爬回確認值只會讓鋸齒變密（模擬：容量 40 Mbps 時 3 分鐘的延遲刀 8 → 15）。Wi-Fi 停頓的情形是確認值遠高於
+      // 被壓低的塞車點（rb4_d 70.6 對 38.8、b3 35.0 對 18.9）
+      if (last_congested_kbps_ > 0 && proven < k_lan_proven_ramp_margin * last_congested_kbps_) {
+        return 0;
+      }
+      const double sec = interval.count() / 1000.0;
+      const int step = static_cast<int>(std::round(applied_kbps_ * k_lan_proven_ramp_rate * sec));
+      return std::min(std::max(50, step), proven - applied_kbps_);
     }
 
     int calculate_ramp_step(std::chrono::milliseconds interval) const {
@@ -3049,6 +3120,7 @@ namespace vr::abr {
           loss_floor = this_floor;
           if (!loss_only && applied_kbps_ <= lan_floor && lan_proven_kbps(now) > 0) {
             lan_proven_kbps_ = std::min(lan_proven_kbps_, applied_kbps_);
+            lan_ramp_proven_kbps_ = std::min(lan_ramp_proven_kbps_, applied_kbps_);  // §VR-ABR-UNDERUSE-1214
             ++lan_floor_drops_;
           }
         }
@@ -3108,6 +3180,16 @@ namespace vr::abr {
                                  std::strstr(reason, "persistent") != nullptr ||
                                  std::strstr(reason, "owd") != nullptr)) {
         note_congested(applied_kbps_, now);
+      }
+      // §VR-ABR-UNDERUSE-1214：快爬（ramp-proven）最後一步之後 k_lan_proven_ramp_fail_window 內就有延遲類的刀＝確認過的碼率
+      // 現在送不動（容量真的掉了）。確認過的碼率改成這一刀降前的碼率：之後快爬只到這裡（＝原本「塞車點八成以下乘法」的範圍），
+      // 以上照舊每秒 0.5%。容量真的掉到 40 Mbps 時只多一次往上探，不會每次都衝回舊的確認值形成鋸齒（11-04 那種）
+      if (!remote_ && !startup_shortfall && lan_proven_ramp_at_ != steady::time_point {} && now >= lan_proven_ramp_at_ &&
+          now - lan_proven_ramp_at_ <= k_lan_proven_ramp_fail_window &&
+          (std::strstr(reason, "delay") != nullptr || std::strstr(reason, "owd") != nullptr) && lan_ramp_proven_kbps_ > 0) {
+        lan_ramp_proven_kbps_ = std::min(lan_ramp_proven_kbps_, applied_kbps_);
+        lan_proven_ramp_at_ = {};
+        ++lan_proven_ramp_fails_;
       }
 
       int new_target = applied_kbps_;
@@ -3408,6 +3490,13 @@ namespace vr::abr {
     steady::time_point lan_proven_at_ {};
     int lan_loss_skips_ = 0;                    ///< 已經在保底以下而沒降的丟包刀
     int lan_floor_drops_ = 0;                   ///< 在保底以下又因為排隊降碼、保底跟著往下修的次數
+    // §VR-ABR-UNDERUSE-1214
+    int lan_ramp_proven_kbps_ = 0;              ///< 快爬用的確認值（確認時送出量也夠，見 update_lan_proven）
+    steady::time_point lan_ramp_proven_at_ {};
+    steady::time_point lan_load_low_at_ {};     ///< 送出量不夠（或沒有速率）的最後時刻（見 update_lan_proven）
+    steady::time_point lan_proven_ramp_at_ {};  ///< 最後一次快爬（ramp-proven）的時刻
+    int lan_proven_ramps_ = 0;                  ///< 快爬的步數
+    int lan_proven_ramp_fails_ = 0;             ///< 快爬後馬上有延遲刀、確認過的碼率往下修的次數
     // §VR-ABR-WAN-FEEL
     struct feel_loss_t {
       steady::time_point at;

@@ -4751,6 +4751,170 @@ TEST_F(VrAbrFastTest, LanDelayCutAtTheFloorLowersTheFloor) {
   EXPECT_LE(l.c.lan_loss_floor_kbps(l.t), at_floor / 2 + 1);
 }
 
+// ---- §VR-ABR-UNDERUSE-1214（12-14 真頭盔無人場次：確認過 70.6 Mbps，塞車點卻被記成 38.8，之後 2 分鐘只從 33 爬到 40）----
+namespace {
+  /// 延遲過載一陣（往返時間 3 ms 一路升上去），直到出現一刀延遲類的降碼；回傳有沒有砍到
+  bool lan_delay_cut(lan_wifi_t &l) {
+    for (int i = 1; i <= 80; ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(3 + i * 5, l.t);
+      if (auto r = l.c.tick(l.t)) {
+        l.applied = *r;
+        l.c.set_applied_kbps(l.applied);
+        if (std::strstr(l.c.last_reason(), "delay") != nullptr) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 延遲回到平穩後，跑到碼率到 want 為止（最多 limit）；回傳花了多久（ms），沒到回 -1
+  long long lan_time_to(lan_wifi_t &l, int want, std::chrono::milliseconds limit) {
+    const auto start = l.t;
+    for (; l.t - start < limit; l.t += 100ms) {
+      l.c.on_rtt(3, l.t);
+      if (((l.t - l.t0) / 100ms) % 5 == 0) {
+        l.c.on_rates(l.applied * 97 / 100, l.applied, l.t);
+      }
+      if (auto r = l.c.tick(l.t)) {
+        l.applied = *r;
+        l.c.set_applied_kbps(l.applied);
+      }
+      if (l.applied >= want) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(l.t - start).count();
+      }
+    }
+    return -1;
+  }
+}  // namespace
+
+// 重建 rb4_d（12:22:25 確認過 70.6 Mbps → 上限把它壓到 38.8 → owd-trend 把塞車點記成 38.8）：塞車點八成以上本來每秒 0.5%，
+// 現在確認過的碼率以下用乘法速度爬回去，延遲平穩後 15 秒內就回到確認值（以前要 2 分鐘以上）
+TEST_F(VrAbrFastTest, UnderuseClimbsBackToTheProvenRateFastAfterAWifiStall) {
+  lan_wifi_t l(t0, 150000, 70000, 70000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 70000);
+  // 外部上限（LINKCAP／無線電預算）把它壓到 38834，接著 Wi-Fi 停頓觸發延遲刀（塞車點記成 38834）
+  l.c.set_cap_kbps(38834);
+  l.run(1000ms, 0ms);
+  ASSERT_LE(l.applied, 38834);
+  ASSERT_TRUE(lan_delay_cut(l)) << l.c.last_reason();
+  l.c.set_cap_kbps(75000);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 70000);  // 保底以上的延遲刀不動確認值
+  const long long ms = lan_time_to(l, 69000, 120s);
+  ASSERT_GE(ms, 0);
+  EXPECT_LE(ms, 15000);
+  EXPECT_GT(l.c.lan_proven_ramps(), 0);
+  EXPECT_EQ(l.c.lan_proven_ramp_fails(), 0);
+  // 到了確認值以後照舊慢爬（不再是 ramp-proven）
+  const int ramps_at_proven = l.c.lan_proven_ramps();
+  const int at = l.applied;
+  l.run(10000ms, 0ms);
+  EXPECT_EQ(l.c.lan_proven_ramps(), ramps_at_proven);
+  EXPECT_LE(l.applied, at * 106 / 100);
+}
+
+// 反例：容量真的掉到 50 Mbps（超過就排隊、往返時間一路升）。確認值 75 Mbps 只拿來快爬一次：快爬撞上延遲刀後確認值
+// 往下修成那一刀降前的碼率，之後不再一路衝回 75（11-04 那種鋸齒）
+TEST_F(VrAbrFastTest, UnderuseFastClimbStopsAfterOneFailureWhenCapacityReallyDropped) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  // 外部上限壓到 40 Mbps、這時一陣延遲刀（塞車點記在 40 Mbps）；上限放開時線路容量已經只剩 50 Mbps
+  l.c.set_cap_kbps(40000);
+  l.run(1000ms, 0ms);
+  ASSERT_TRUE(lan_delay_cut(l));
+  l.c.set_cap_kbps(75000);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  int delay_cuts = 1, rtt = 3, highest_late = 0;
+  const auto start = l.t;
+  for (; l.t - start < 180s; l.t += 100ms) {
+    rtt = l.applied > 50000 ? std::min(rtt + 4, 300) : std::max(3, rtt - 20);
+    l.c.on_rtt(rtt, l.t);
+    if (((l.t - l.t0) / 100ms) % 5 == 0) {
+      l.c.on_rates(std::min(l.applied, 50000) * 97 / 100, l.applied, l.t);
+    }
+    if (auto r = l.c.tick(l.t)) {
+      if (*r < l.applied && std::strstr(l.c.last_reason(), "delay") != nullptr) {
+        ++delay_cuts;
+      }
+      l.applied = *r;
+      l.c.set_applied_kbps(l.applied);
+    }
+    if (l.t - start >= 60s) {
+      highest_late = std::max(highest_late, l.applied);
+    }
+  }
+  EXPECT_LE(l.c.lan_proven_ramp_fails(), 2);
+  EXPECT_LE(l.c.lan_ramp_proven_kbps(l.t), 60000);
+  EXPECT_LE(highest_late, 62000);  // 一分鐘後不再衝到 75
+  // 舊規則這 3 分鐘 3 刀（但碼率卡在 40 Mbps 爬很久）；新規則多一次往上探＋探過頭的連刀，塞車點記在 54 附近，之後鋸齒稍密：7 刀
+  EXPECT_LE(delay_cuts, 8);
+}
+
+// 載入畫面（送出遠小於碼率）撐了 12 秒：丟包刀的半值保底照舊確認，但不拿來當快爬目標（b3 開場 send=1616 就確認成 70.6 Mbps）
+TEST_F(VrAbrFastTest, UnderuseLoadingScreenDoesNotProveARampTarget) {
+  lan_wifi_t l(t0, 150000, 70000, 70000);
+  for (; l.t - l.t0 < 12s; l.t += 100ms) {
+    l.c.on_rtt(3, l.t);
+    if (((l.t - l.t0) / 100ms) % 5 == 0) {
+      l.c.on_rates(1500 * 97 / 100, 1500, l.t);
+    }
+    if (auto r = l.c.tick(l.t)) {
+      l.applied = *r;
+      l.c.set_applied_kbps(l.applied);
+    }
+  }
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 70000);
+  EXPECT_EQ(l.c.lan_ramp_proven_kbps(l.t), 0);
+  l.c.set_cap_kbps(38834);
+  l.run(1000ms, 0ms);
+  ASSERT_TRUE(lan_delay_cut(l));
+  EXPECT_EQ(l.c.lan_ramp_proven_kbps(l.t), 0);
+  l.c.set_cap_kbps(75000);
+  lan_time_to(l, 69000, 20s);
+  EXPECT_EQ(l.c.lan_proven_ramps(), 0);
+}
+
+// 舊情境：容量 40 Mbps、確認值一路跟著長到塞車點附近（兩者差不到一成）。沒有 1.25 倍門檻時快爬讓鋸齒變密（3 分鐘延遲刀 8 → 15），
+// 有門檻時不快爬
+TEST_F(VrAbrFastTest, UnderuseNoFastClimbWhenTheProvenRateIsAtTheCongestionPoint) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_TRUE(lan_delay_cut(l));
+  int delay_cuts = 1, rtt = 3;
+  const auto start = l.t;
+  for (; l.t - start < 180s; l.t += 100ms) {
+    rtt = l.applied > 40000 ? std::min(rtt + 4, 300) : std::max(3, rtt - 20);
+    l.c.on_rtt(rtt, l.t);
+    if (((l.t - l.t0) / 100ms) % 5 == 0) {
+      l.c.on_rates(std::min(l.applied, 40000) * 97 / 100, l.applied, l.t);
+    }
+    if (auto r = l.c.tick(l.t)) {
+      if (*r < l.applied && std::strstr(l.c.last_reason(), "delay") != nullptr) {
+        ++delay_cuts;
+      }
+      l.applied = *r;
+      l.c.set_applied_kbps(l.applied);
+    }
+  }
+  EXPECT_EQ(l.c.lan_proven_ramps(), 0);
+  EXPECT_LE(delay_cuts, 8);  // 舊規則同一情境 8 刀
+}
+
+// 外地規則不受影響（外地有自己的探頂與上界）
+TEST_F(VrAbrFastTest, UnderuseIsInertUnderWanRules) {
+  lan_wifi_t l(t0, 150000, 75000, 70000);
+  l.run(12000ms, 0ms);
+  for (int i = 0; i < 100; ++i) {
+    l.c.update_remote(40, l.t + i * 100ms);
+  }
+  ASSERT_TRUE(l.c.remote());
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t + 10s), 0);
+  EXPECT_EQ(l.c.lan_proven_ramps(), 0);
+}
+
 // §VR-LINUX-QP：一卡一眼兩台編碼器的平均 QP 取較差的那一個；一邊沒有時用另一邊
 TEST(AbrSignalsDualQp, TakesTheWorseEye) {
   EXPECT_EQ(abr_signals::dual_frame_qp(20, 25), 25);
