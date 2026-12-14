@@ -61,6 +61,28 @@ namespace vr::fovea {
     return r;
   }
 
+  // ── §VR-FOVEA-SANE-1214（2026-12-14）：三次曲線（沒有分塊、也沒有分段曲線時）的中央密度上限 ─────────────
+  //
+  // 12-14 使用者：「注視點編碼有開的畫面比沒開差」。單卡 2160／每眼、算圖也是 2160（100%）時分塊與分段曲線都不成立，
+  // 協商照 client 要的 200% 退回三次曲線：中央取樣密度是均勻的 2 倍，但算圖只有 2160，多出來的取樣只是把同一個像素
+  // 放大（沒有新細節）；邊緣卻只剩 1/(3−2a)＝50%。封裝尺寸開或關都一樣（4320x2160），所以這是純損失。
+  //
+  // 規則：中央密度 d＝min(要求／100, 算圖寬／串流寬)——中央最多到算圖的原生細節、不放大超過來源；d 沒有到 kMinDensity
+  // （算圖沒有比串流大）就整個不做（均勻取樣＝每一點都是 100%）。算圖比串流大時，不做注視點的均勻取樣本身就已經把算圖
+  // 縮小了（每一點只有 1/r），做注視點換到的是中央回到原生；能均勻原生（算圖不大於串流）就不做注視點，開著因此不會比不開差。
+
+  /// 回傳三次曲線該用的中央密度（%）；100＝不做注視點。eye_w＝串流的每眼寬、render_w＝每眼算圖寬、fovea_req＝client 要求
+  inline int sane_curve_pct(int eye_w, int render_w, int fovea_req) {
+    if (eye_w <= 0 || render_w <= 0 || fovea_req <= 100) {
+      return 100;
+    }
+    const float d = std::min(static_cast<float>(render_w) / static_cast<float>(eye_w), static_cast<float>(fovea_req) / 100.0f);
+    if (d < kMinDensity) {
+      return 100;
+    }
+    return std::clamp(static_cast<int>(std::lround(d * 100.0f)), 101, 250);
+  }
+
   // ── §VR-FOVEA-TILES（2026-11-10）：每眼兩塊影像（Steam 內建串流的排法）──────────────────────────
   //
   // 分段曲線把周邊壓到原生密度的 0.22（Steam 的全視野那塊是 0.53），交界兩側差 4.5 倍，配戴時交界很明顯；

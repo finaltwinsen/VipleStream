@@ -18,6 +18,7 @@ namespace nvenc {
     uint64_t frame_index = 0;
     bool idr = false;
     bool after_ref_frame_invalidation = false;
+    int avg_qp = -1;  ///< §VR-AV1-IDR-QUALITY：NVENC 回報的這一幀平均 QP（AV1 是 qindex 0～255；沒有＝-1），給 IDR 的 log 比前後
   };
 
 }  // namespace nvenc

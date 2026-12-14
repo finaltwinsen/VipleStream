@@ -17,6 +17,7 @@
 // local includes
 #include "av1_seq_header.h"
 #include "nvenc_inflight_wait.h"
+#include "nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY
 #include "src/abr_signals.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -528,7 +529,7 @@ namespace nvenc {
       BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << (int) delta << " rows=" << periph_rows << '/' << bh
                       << " block=" << blk << " map=" << bw << 'x' << bh << " avgShift=" << encoder_params.qp_map_avg_x100 / 100.0;
     }
-    // §VR-AV1-CBR：AV1 實測 CBR 比要求多送約 9%。average 乘 1000/1090，VBV 用縮放後的 1 幀、不再 +20%。HEVC 維持原式。
+    // §VR-AV1-CBR：AV1 實測 CBR 比要求多送約 9%。average 乘 1000/1090，VBV 用縮放後的 average（§VR-AV1-IDR-QUALITY 起 2 幀，原本 1 幀）、不加設定檔的 +20%。HEVC 維持原式。
     // §REVIEW-1203 #45：校準只在 VR 的 ABR 做過，只套用在 VR 場次；2D 的 AV1 維持原本的碼率與 VBV（含 vbv_percentage_increase）。
     const bool av1_cbr = client_config.videoFormat == 2 && client_config.vrProfile;
     encoder_params.av1_cbr_scaled = av1_cbr;
@@ -544,13 +545,11 @@ namespace nvenc {
     vbv_percentage_increase = 0;
     if (get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
       custom_vbv_buffer = true;
-      vbv_percentage_increase = av1_cbr ? 0 : config.vbv_percentage_increase;
-      const auto safe_framerate = std::max(1, client_config.framerate);
+      // §VR-AV1-IDR-QUALITY（2026-12-14）：VR＋AV1 的 VBV 改成 2 幀（原本 1 幀，恢復 IDR 只拿得到一幀的預算、PSNR 比前後掉 8 dB）。
+      // 量測與取捨在 nvenc_vr_vbv.h；reconfigure_framerate 用同一個百分比重算，半速切換不會打回 1 幀
+      vbv_percentage_increase = nvenc::vbv_percentage_increase_for(av1_cbr, config.vbv_percentage_increase);
       const uint32_t vbv_bps = av1_cbr ? enc_config.rcParams.averageBitRate : requested_bps;
-      enc_config.rcParams.vbvBufferSize = static_cast<uint32_t>(static_cast<uint64_t>(vbv_bps) / static_cast<uint32_t>(safe_framerate));
-      if (!av1_cbr && config.vbv_percentage_increase > 0) {
-        enc_config.rcParams.vbvBufferSize += static_cast<uint32_t>(static_cast<uint64_t>(enc_config.rcParams.vbvBufferSize) * config.vbv_percentage_increase / 100);
-      }
+      enc_config.rcParams.vbvBufferSize = nvenc::vbv_bits(vbv_bps, client_config.framerate, vbv_percentage_increase);
       // §K.nvenc.vbvinit v1.5.201 (Fix Q.4)：vbvInitialDelay 預設 0 → VBV buffer
       // 啟動時是空的 → 第一個 GOP 幾乎沒有 bit 配額 → 串流前幾秒嚴重壓縮（模糊），
       // 之後 buffer 充飽才銳利。設為 = vbvBufferSize（啟動時視 buffer 為滿）讓第一個
@@ -563,7 +562,7 @@ namespace nvenc {
                       << " kbps -> encoder average " << (enc_config.rcParams.averageBitRate / 1000)
                       << " kbps max " << (enc_config.rcParams.maxBitRate / 1000)
                       << " kbps vbv " << enc_config.rcParams.vbvBufferSize
-                      << " bits (1 frame, no +20%)";
+                      << " bits (" << nvenc::kVrAv1VbvFrames << " frames, §VR-AV1-IDR-QUALITY)";
     }
 
     auto set_h264_hevc_common_format_config = [&](auto &format_config) {
@@ -861,8 +860,9 @@ namespace nvenc {
       if (enc_config.rcParams.multiPass != NV_ENC_MULTI_PASS_DISABLED) {
         extra += " two-pass";
       }
-      if (config.vbv_percentage_increase > 0 && get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
-        extra += std::format(" vbv+{}", config.vbv_percentage_increase);
+      // §VR-AV1-IDR-QUALITY：印實際用的百分比（VR＋AV1 是固定的 2 幀，不是設定檔的值）
+      if (vbv_percentage_increase > 0 && custom_vbv_buffer) {
+        extra += std::format(" vbv+{}", vbv_percentage_increase);
       }
       if (encoder_params.rfi) {
         extra += " rfi";
@@ -1112,6 +1112,7 @@ namespace nvenc {
       lock_bitstream.pictureType == NV_ENC_PIC_TYPE_IDR,
       encoder_state.rfi_needs_confirmation,
     };
+    encoded_frame.avg_qp = static_cast<int>(lock_bitstream.frameAvgQP);  // §VR-AV1-IDR-QUALITY
 
     if (encoder_state.rfi_needs_confirmation) {
       // Invalidation request has been fulfilled, and video network packet will be marked as such
@@ -1417,11 +1418,8 @@ namespace nvenc {
     stored_init_params.frameRateNum = static_cast<uint32_t>(framerate);
     stored_init_params.frameRateDen = 1;
     if (custom_vbv_buffer) {
-      const int safe_fps = std::max(1, framerate);
-      uint32_t vbv = static_cast<uint32_t>(static_cast<uint64_t>(stored_enc_config.rcParams.averageBitRate) / static_cast<uint32_t>(safe_fps));
-      if (vbv_percentage_increase > 0) {
-        vbv += static_cast<uint32_t>(static_cast<uint64_t>(vbv) * static_cast<uint32_t>(vbv_percentage_increase) / 100);
-      }
+      // §VR-AV1-IDR-QUALITY：跟建立時同一條式子（VR＋AV1 的 vbv_percentage_increase 是 2 幀的 100%）
+      const uint32_t vbv = nvenc::vbv_bits(stored_enc_config.rcParams.averageBitRate, framerate, vbv_percentage_increase);
       stored_enc_config.rcParams.vbvBufferSize = vbv;
       stored_enc_config.rcParams.vbvInitialDelay = vbv;
     }

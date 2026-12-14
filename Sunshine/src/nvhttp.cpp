@@ -2661,6 +2661,23 @@ namespace nvhttp {
                           << " (client asked up to "sv << params.fovea << "%)"sv;
         }
       }
+      // §VR-FOVEA-SANE-1214：分塊與分段曲線都不成立、還要做三次曲線時，中央密度不超過算圖／串流；算圖不比串流大就不做
+      // （12-14 單卡 2160／每眼、算圖 2160：原本照要求 200% 做，中央放大沒有細節、邊緣只剩 50%）。
+      // 放在分塊與分段曲線都決定之後：提早把 fovea 改成 100 會讓 vr_tiles_of 的「fovea<=100 就不分塊」誤關分塊
+      if (neg->pcvr && !neg->tiles() && neg->params.fovea_inset_u0 == 0 && neg->params.fovea > 100) {
+        const int pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
+        const int renderW = ::vr::fovea::render_width(params.eye_width, pct, config::vr.render_target_max);
+        const int sane = ::vr::fovea::sane_curve_pct(params.eye_width, renderW, neg->params.fovea);
+        if (sane != neg->params.fovea) {
+          BOOST_LOG(info) << "[VIPLE-VR-FOVEA] §VR-FOVEA-SANE-1214 curve: render "sv << renderW << " / stream "sv << params.eye_width << " -> "sv
+                          << (sane > 100 ? std::format("centre density {}%", sane) : std::string("foveation off (uniform: the render has no detail beyond the stream)"))
+                          << " (client asked "sv << neg->params.fovea << "%)"sv;
+          neg->params.fovea = sane;
+          if (sane <= 100) {
+            neg->gaze_fovea = false;  // 眼動只是移動曲線的中心：沒有曲線就不帶 gazeFovea、driver 也不帶 GAZE 旗標
+          }
+        }
+      }
     }
 
     BOOST_LOG(info) << "[VIPLE-VR-SESSION] accepted "sv << (is_resume ? "/resume"sv : "/launch"sv)

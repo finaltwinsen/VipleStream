@@ -123,6 +123,10 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §VR-FOVEA-SANE-1214＋§VR-AV1-IDR-QUALITY** — 算圖不大於串流（頭盔每眼 2160）時不做注視點（原本退回三次曲線、中央 200% 沒細節、邊緣 50%）；
+  VR＋AV1 的 VBV 1→2 幀，恢復 IDR 46→約 96 KB（離線 PSNR 掉幅 8.3→3.5 dB）。
+  驗：使用者戴頭盔單卡；host 出現 `§VR-FOVEA-SANE-1214 curve … foveation off`、`[VIPLE-QLOG] … IDR sz=` 約 90～100 KB；**IDR 變大後定格有沒有回來（變差就改回 1.5 幀）**。
+  沒改：Windows runtime 路徑與 Linux AV1（nvenc_cuda）、場次中自動降算圖比例時曲線不跟著變、分塊小中檔周邊本來就低。
 - **12-14 §VR-ML-ADAPTER-1214 轉接器在時影像兩條都送** — 同一顆無線電＋轉接器熱點原本只走家用 Wi-Fi、轉接器那條 0 影像、量不到所以永遠不切，碼率上限也因此卡 75 Mbps。
   改成兩條都送、HOLD 停變差的那條；兩條都送 10 秒內 6 秒上行空檔 ≥50 ms 或最好那條 <90% 才暫時只走一條（60 秒後再試、退避到 480 秒）；轉接器活著沒變差就不設單連線上限。
   驗：使用者戴頭盔；host `[VIPLE-VR-LINK] 10s:` L1／L2 都有 Mbps 與 deliv、`linkcap=multi`、cap > 75000；看有沒有 `shared radio fallback`。新 hub 程式碼還沒在任何場次跑過。

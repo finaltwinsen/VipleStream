@@ -2452,8 +2452,10 @@ namespace video {
     // （例如週期性 EMIT）即代表有非法 IDR 觸發源，搭配 IDR-REQ/IDR-EMIT/
     // IDR-SUPPRESS 行可定位來源。
     if (encoded_frame.idr) {
+      // §VR-AV1-IDR-QUALITY：加上平均 QP（AV1 是 qindex），恢復 IDR 的畫質才比得出前後
       BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr
-        << " sz=" << encoded_frame.data.size() << " IDR";
+        << " sz=" << encoded_frame.data.size() << " IDR"
+        << (encoded_frame.avg_qp >= 0 ? std::format(" qp={}", encoded_frame.avg_qp) : std::string());
     }
 
     auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
