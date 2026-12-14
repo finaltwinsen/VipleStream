@@ -15,11 +15,23 @@
  *      往返時間的基準取所有連線裡最低的近期最低值（一開場就慢的連線也看得出來）。送達率、往返時間還不知道都不算變差。
  *      沒在送影像（探測中、停送中、同一顆無線電只走一條）的連線不算：它沒有提供冗餘，但也不因此被標成變差。
  *      開場還沒確認的連線也只是還不算數；確認過之後不活著才算斷線。
+ *      §VR-LINKCAP-DUP-1214（短暫變差的寬限）：影像在多條上全複製時，一條短暫抖動另一條就補上，這正是多連線的目的。
+ *      所以一條「算數中」的連線只是輕微變差（送達率 80～89%，或往返時間多出 30～100 ms），而且此刻有另一條在送影像、
+ *      沒停送、送達率 ≥ 95%（或還不知道）、往返沒多出門檻的連線在撐時，先「容忍」：照樣算數，連續超過 k_bad_grace
+ *      才標成變差（之後一樣要好滿 30 s）。下列情況照舊立刻標成變差：
+ *        - 沒有別條在撐（單連線、另一條沒在送／停送中、兩條同時變差）——單條的往返尖峰就是排隊，照樣壓回；
+ *        - 很差（送達率 < 80%，或往返多出 ≥ 100 ms）——那已經是停送的候選，不是抖動；
+ *        - 這條從沒好過（12-11 J1 的差 Wi-Fi：送達率 100% 但往返 589～815 ms 的時段也有，不能因為送達率 100% 就不看往返）。
+ *      12-14 08:31～08:37 實測（同一顆無線電＋轉接器、兩條都送）：送達率 98～100%、單次往返 37～54 ms 的尖峰
+ *      （比最快那條多 30 ms 以上）或單秒送達率 87～89%，就把那條踢出算數 30 s，兩條輪流被踢、counted 常是 0，上限一直被壓回 75。
  *   2. 算數的連線 ≥ 2 條 → 不另外設上限。
  *      例外（硬體提示，保留 11-08 的行為）：頭盔轉接器熱點那條只要在送影像、沒有被標成變差，就直接當成「兩條」。
  *      §VR-ML-ADAPTER-1214：例外不再要求轉接器那條此刻在送影像——活著、沒被標成變差、沒被停送就成立。12-14 07:10 的場次
  *      轉接器那條因為「同一顆無線電只走一條」整場沒送影像，例外不成立、counted=1，整場卡在 75 Mbps，家用 Wi-Fi 每幾秒
  *      丟包又放寬不了（12-13 早上數活著的條數時是 107～159 Mbps）。被量到變差（含停送前一定先被標成變差）照樣取消例外。
+ *      §VR-LINKCAP-DUP-1214：同一顆無線電上的轉接器那條，在 hub 退回「只走一條」（session_in_t::radio_single，
+ *      radio_dual_t 量到兩條都送拖垮上行或送達率）時例外不成立：那顆無線電已證實撐不住兩份，現在只有一份影像，
+ *      回到單連線規則（從 75 開始、一級一級放寬）。轉接器在另一顆無線電上時不受影響。
  *   3. 否則走單連線規則：上限從 k_levels[0]＝75 Mbps 開始；「有負載而且乾淨」累積滿 need 秒才放寬一級
  *      （75 → 100 → 135 → 不另設上限），每一級都要在新上限下重新撐滿；一出現下面任何一項就立刻壓回 75：
  *        - client 回報的缺包比例 ≥ k_loss_pct（跟控制器「當成沒丟包」的界線相同）
@@ -63,6 +75,9 @@
  *   - 恢復要 20 s：停送期間沒有負載、只看得到 PING 的往返與每秒一批的探測，乾淨的意義比有負載時弱，所以比停送時間長一倍，
  *     再交給 hub 的探測閘門（速率 ≥ 1.5 倍碼率、探測送達 ≥ 85%）把關；探測送達率的門檻 85% 同那個閘門。
  *   - 最長 240 s／5 分鐘恢復比照 saturation_t 的退避上限＋健康歸零的做法放大一級。
+ *   - 寬限 3 s（§VR-LINKCAP-DUP-1214）：送達率每 1 s 結算一次、client 的 PING 每秒約 4 個，3 s＝連續 3 個送達率樣本、
+ *     約 12 個往返樣本都還差才算數；12-14 的尖峰都是單一樣本（下一個 10 秒樣本就回到 2～7 ms／98～100%）。
+ *     遠小於停送的 10 s（k_hold_after）：真的變差時最多晚 3 s 才不算數，而這 3 s 裡另一條（≥ 95%）一直在送同一份影像。
  */
 #pragma once
 
@@ -108,6 +123,8 @@ namespace vr::linkcap {
   constexpr int k_radio_other_min_pct = 85;  ///< 同一顆無線電上，另一條送達率至少這麼多才算撐得住（同探測閘門的 85%）
   constexpr int k_radio_margin_pct = 10;  ///< …而且要比這條高出這麼多（10-06：91.5% 對很差的那條）
   constexpr auto k_radio_hold_grace = std::chrono::seconds(5);  ///< 停送後這段時間內，場次不乾淨／另一條暫時 80～90% 不算緊急
+  // §VR-LINKCAP-DUP-1214：另一條在撐時，輕微變差要連續超過這麼久才標成變差（見檔頭第 1 點與時間常數）
+  constexpr auto k_bad_grace = std::chrono::seconds(3);
 
   /// 一條連線此刻的狀態（hub 的唯讀快照轉來）
   struct link_in_t {
@@ -136,6 +153,9 @@ namespace vr::linkcap {
     int send_kbps = 0;  ///< 實際送出量（0＝不知道或不新鮮）
     bool has_links = false;  ///< 這一場有多連線（有逐連線資料）
     bool hold_allowed = false;  ///< hub 可以停送品質差的連線（vr_multilink = auto、不是同一顆無線電只走一條）
+    /// §VR-LINKCAP-DUP-1214：hub 現在在「同一顆無線電只走一條」（含有轉接器時 radio_dual_t 的退回）。這時同一顆無線電上
+    /// 轉接器那條的例外不成立，回到單連線規則
+    bool radio_single = false;
   };
 
   /// 要 hub 做的停送／恢復（只在狀態改變的那一拍出現）
@@ -216,19 +236,48 @@ namespace vr::linkcap {
         s.ever_alive = s.ever_alive || l.alive;
         s.dedicated = l.dedicated;
         s.sending = l.alive && l.sending;
+        if (bad && !s.degraded && l.alive && l.sending && s.ever_ok && !is_poor(l, excess) && s.grace_for + dt <= k_bad_grace) {
+          // §VR-LINKCAP-DUP-1214：輕微變差、而另一條此刻在撐同一份影像 -> 容忍，照樣算數（見檔頭第 1 點）
+          int cover_id = -1;
+          for (const auto &o : links) {
+            if (valid(o) && o.slot != l.slot && covers(o)) {
+              cover_id = o.id;
+              break;
+            }
+          }
+          if (cover_id >= 0) {
+            s.grace_for += dt;
+            s.bad_now = false;
+            if (!s.tolerated) {
+              s.tolerated = true;
+              out.events.push_back(std::format("link {} blip tolerated while L{} carries the same video ({}; still counts unless it lasts over {} s)", l.id,
+                                               cover_id, describe(l, excess), k_bad_grace.count()));
+            }
+            continue;
+          }
+        }
         if (bad) {
           if (!s.bad_now) {
             link_went_bad = true;
             went_bad_detail += std::format(" link {} {}", l.id, describe(l, excess));
           }
           if (!s.degraded) {
-            out.events.push_back(std::format("link {} no longer counts ({})", l.id, describe(l, excess)));
+            // §VR-LINKCAP-DUP-1214：容忍到一半才不算數的，寫出原因（超過寬限、或撐著的那條也出事）
+            out.events.push_back(std::format("link {} no longer counts ({}{})", l.id, describe(l, excess),
+                                             s.tolerated ? std::format("; blip went on for {} ms or no other link carries now",
+                                                                       std::chrono::duration_cast<std::chrono::milliseconds>(s.grace_for + dt).count()) :
+                                                           std::string {}));
           }
+          s.tolerated = false;
+          s.grace_for = steady::duration::zero();
           s.bad_now = true;
           s.degraded = true;
           s.good_for = steady::duration::zero();
         } else {
           s.bad_now = false;
+          s.tolerated = false;
+          s.grace_for = steady::duration::zero();
+          s.ever_ok = s.ever_ok || l.alive;  // §VR-LINKCAP-DUP-1214：好過（活著、沒變差）至少一拍才有寬限
           if (s.degraded && s.sending) {
             if (is_good(l, excess)) {
               s.good_for += dt;
@@ -269,7 +318,8 @@ namespace vr::linkcap {
           ++counted;
         }
         // §VR-ML-ADAPTER-1214：轉接器那條活著、沒被量到變差、沒被停送就成立，不要求它此刻在送影像（見檔頭第 2 點）
-        if (s.dedicated && l.alive && !s.degraded && !s.held) {
+        // §VR-LINKCAP-DUP-1214：同一顆無線電已退回只走一條時不成立（那顆無線電撐不住兩份，回到單連線規則）
+        if (s.dedicated && l.alive && !s.degraded && !s.held && !(l.shared_radio && in.radio_single)) {
           dedicated_ok = true;
         }
         if (l.alive && l.sending && !s.held && is_good(l, rtt_excess(l))) {
@@ -379,6 +429,10 @@ namespace vr::linkcap {
       int id = -1;
       bool seen = false;
       bool ever_alive = false;  ///< 確認過（活著）至少一次：之後不活著才算斷線
+      // §VR-LINKCAP-DUP-1214：短暫變差的寬限
+      bool ever_ok = false;  ///< 好過（活著、沒變差）至少一拍：一開場就差的連線沒有寬限
+      bool tolerated = false;  ///< 此刻輕微變差、正在寬限中（照樣算數）
+      steady::duration grace_for {};  ///< 這次寬限已經多久
       bool bad_now = false;  ///< 這一拍量到變差
       bool degraded = false;  ///< 被量到變差、還沒重新好滿 k_link_qualify
       bool sending = false;
@@ -429,6 +483,13 @@ namespace vr::linkcap {
     /// 量到變差：斷線、送達率 < 90%、往返時間多出 30 ms（不知道的都不算）
     static bool is_bad(const link_in_t &l, double excess) {
       return !l.alive || (l.deliv_pct >= 0 && l.deliv_pct < k_bad_deliv_pct) || excess > k_rtt_excess_ms;
+    }
+
+    /// §VR-LINKCAP-DUP-1214：o 此刻撐得住同一份影像（給別條的寬限）：活著、在送、沒停送、往返沒多出門檻、
+    /// 送達率 ≥ 95% 或還不知道（開場載入中只送 1～2 Mbps，送達率還量不到；寬限最多 3 s，風險有限）
+    bool covers(const link_in_t &o) const {
+      return o.alive && o.sending && !o.held && !st_[(size_t) o.slot].held && rtt_excess(o) <= k_rtt_excess_ms &&
+             (o.deliv_pct < 0 || o.deliv_pct >= k_good_deliv_pct);
     }
 
     /// 此刻是好的：在送、送達率已知 ≥ 95%、往返沒多出門檻

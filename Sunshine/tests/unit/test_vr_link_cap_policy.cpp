@@ -42,6 +42,15 @@ namespace {
     int cap = 0;
     std::vector<std::string> log;
 
+    bool has(const std::string &needle) const {
+      for (const auto &e : log) {
+        if (e.find(needle) != std::string::npos) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     /// 以 500 ms 一拍跑 secs 秒；send_kbps < 0＝跟著上限送滿
     int run(double secs, std::vector<lc::link_in_t> links, lc::session_in_t in) {
       const int n = (int) (secs * 2);
@@ -183,6 +192,9 @@ TEST(VrLinkCap, LinkThatWentBadCountsAgainOnlyAfter30sClean) {
   EXPECT_EQ(s.run(5, {wired(0, 1), wifi_good(1, 2)}, loaded(-1)), kMax);
   auto slow = wifi_good(1, 2);
   slow.rtt_ms10 = 450;  // 往返多出 42 ms：變差（還不到停送的 100 ms）
+  // §VR-LINKCAP-DUP-1214：有線在撐同一份影像，3 s 內先容忍（照樣算數）；連續超過 3 s 才不算數
+  EXPECT_EQ(s.run(3, {wired(0, 1), slow}, loaded(-1)), kMax);
+  EXPECT_EQ(s.p.counted(), 2);
   EXPECT_EQ(s.run(0.5, {wired(0, 1), slow}, loaded(-1)), 75000);
   EXPECT_EQ(s.p.counted(), 1);
   // 好回來了：要連續好滿 30 秒才再算數
@@ -738,4 +750,179 @@ TEST(VrLinkCapRadio, RelaxedPartnerRuleOnlyOnASharedRadio) {
   cl_sim_t r;
   r.run(30, {n_radio_home(78), n_radio_adapter(72)}, loaded(-1));
   EXPECT_EQ(r.p.held_count(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// §VR-LINKCAP-DUP-1214：影像在兩條上全複製時，單條的短暫抖動（往返尖峰、單秒送達率 87～89%）由另一條補上，不踢出算數
+namespace {
+  /// 12-14 08:31～08:37 的兩條：L1＝家用 Wi-Fi（session link）、L2＝轉接器熱點，同一顆無線電、兩條都送
+  lc::link_in_t d_link(int slot, int id, int deliv, int rtt10, bool adapter) {
+    lc::link_in_t l {slot, id, true, true, adapter, deliv, rtt10};
+    l.shared_radio = true;
+    return l;
+  }
+
+  struct dup_pair_t {
+    bool adapter = true;  ///< L2 是不是轉接器（false＝兩條都是一般連線，看「合起來」規則本身，不靠轉接器例外）
+    link_nature_t l1(int deliv = 99, int rtt10 = 20) const {
+      return {d_link(0, 1, deliv, rtt10, false)};
+    }
+    link_nature_t l2(int deliv = 99, int rtt10 = 30) const {
+      return {d_link(1, 2, deliv, rtt10, adapter)};
+    }
+  };
+}  // namespace
+
+// 照 log 的順序重播：08:32:13 L1 89%、08:32:56 L2 37.6 ms、08:34:03 L2 46.9 ms、08:35:03 L2 54.5 ms（兩拍）、
+// 08:36:07 L2 87%／13.4 ms（兩拍）、08:37:15 L2 45.1 ms。另一條每次都是 97～100%、往返 2～4 ms
+TEST(VrLinkCapDup, Replay1214SpikesNeverDropTheCap) {
+  for (const bool adapter : {true, false}) {
+    dup_pair_t d {adapter};
+    cl_sim_t s;
+    auto good = [&](double secs) {
+      return s.run(secs, {d.l1(99, 20), d.l2(99, 30)}, loaded(-1));
+    };
+    EXPECT_EQ(good(20), kMax) << adapter;
+    EXPECT_EQ(s.run(1, {d.l1(89, 15), d.l2(98, 41)}, loaded(-1)), kMax) << adapter;  // 08:32:13
+    EXPECT_EQ(good(40), kMax) << adapter;
+    EXPECT_EQ(s.run(0.5, {d.l1(100, 30), d.l2(100, 376)}, loaded(-1)), kMax) << adapter;  // 08:32:56
+    EXPECT_EQ(good(60), kMax) << adapter;
+    EXPECT_EQ(s.run(0.5, {d.l1(99, 33), d.l2(99, 469)}, loaded(-1)), kMax) << adapter;  // 08:34:03
+    EXPECT_EQ(good(60), kMax) << adapter;
+    EXPECT_EQ(s.run(1, {d.l1(99, 37), d.l2(100, 545)}, loaded(-1)), kMax) << adapter;  // 08:35:03
+    EXPECT_EQ(good(60), kMax) << adapter;
+    EXPECT_EQ(s.run(1, {d.l1(97, 20), d.l2(87, 134)}, loaded(-1)), kMax) << adapter;  // 08:36:07
+    EXPECT_EQ(good(60), kMax) << adapter;
+    EXPECT_EQ(s.run(0.5, {d.l1(99, 21), d.l2(100, 451)}, loaded(-1)), kMax) << adapter;  // 08:37:15
+    EXPECT_EQ(good(10), kMax) << adapter;
+    EXPECT_EQ(s.p.counted(), 2) << adapter;
+    EXPECT_FALSE(s.has("no longer counts")) << adapter;
+    EXPECT_TRUE(s.has("link 2 blip tolerated while L1 carries the same video")) << adapter;
+    EXPECT_TRUE(s.has("link 1 blip tolerated while L2 carries the same video")) << adapter;
+    EXPECT_EQ(s.p.held_count(), 0) << adapter;
+    EXPECT_EQ(s.p.drops(), 0) << adapter;
+  }
+}
+
+// 開場送達率還不知道（載入中）時，另一條往返正常也算撐得住（08:33:52 L1 39.2 ms、兩條 deliv=-）
+TEST(VrLinkCapDup, SpikeAtStartWhileDeliveryUnknownIsTolerated) {
+  dup_pair_t d {false};
+  cl_sim_t s;
+  EXPECT_EQ(s.run(1, {d.l1(-1, 35), d.l2(-1, 23)}, loaded(1000)), kMax);
+  EXPECT_EQ(s.run(0.5, {d.l1(-1, 392), d.l2(-1, 23)}, loaded(1000)), kMax);
+  EXPECT_EQ(s.p.counted(), 2);
+}
+
+// 兩條同時變差：沒有一條在撐 -> 立刻不算數、壓回 75
+TEST(VrLinkCapDup, BothBadAtOnceDropsTheCap) {
+  for (const bool adapter : {true, false}) {
+    dup_pair_t d {adapter};
+    cl_sim_t s;
+    EXPECT_EQ(s.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+    EXPECT_EQ(s.run(0.5, {d.l1(99, 450), d.l2(87, 30)}, loaded(-1)), 75000) << adapter;
+    EXPECT_EQ(s.p.counted(), 0) << adapter;
+    EXPECT_FALSE(s.p.multi()) << adapter;
+    EXPECT_FALSE(s.has("blip tolerated")) << adapter;
+  }
+}
+
+// 一條撐了一陣子、另一條才也出事：容忍中的那條也立刻不算數
+TEST(VrLinkCapDup, ToleranceEndsWhenTheCarrierAlsoGoesBad) {
+  dup_pair_t d {false};
+  cl_sim_t s;
+  EXPECT_EQ(s.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+  EXPECT_EQ(s.run(1, {d.l1(), d.l2(99, 450)}, loaded(-1)), kMax);
+  EXPECT_EQ(s.run(0.5, {d.l1(88, 20), d.l2(99, 450)}, loaded(-1)), 75000);
+  EXPECT_EQ(s.p.counted(), 0);
+  EXPECT_TRUE(s.has("link 2 no longer counts"));
+  EXPECT_TRUE(s.has("blip went on for"));
+}
+
+// 尖峰持續超過 3 s：照舊不算數（之後要好滿 30 s）。一般連線 -> 只剩一條算數、單連線規則；L2 是轉接器時 L1 不算數不影響例外
+TEST(VrLinkCapDup, SpikeLastingOver3sStillDegrades) {
+  {
+    dup_pair_t d {false};
+    cl_sim_t s;
+    EXPECT_EQ(s.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+    EXPECT_EQ(s.run(3, {d.l1(), d.l2(99, 450)}, loaded(-1)), kMax);
+    EXPECT_EQ(s.run(0.5, {d.l1(), d.l2(99, 450)}, loaded(-1)), 75000);
+    EXPECT_EQ(s.p.counted(), 1);
+    EXPECT_TRUE(s.has("link 2 no longer counts"));
+    EXPECT_EQ(s.run(29, {d.l1(), d.l2()}, loaded(1000)), 75000);  // 要好滿 30 s 才再算數
+    EXPECT_EQ(s.run(1.5, {d.l1(), d.l2()}, loaded(1000)), kMax);
+  }
+  {
+    dup_pair_t d {true};
+    cl_sim_t s;
+    EXPECT_EQ(s.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+    EXPECT_EQ(s.run(5, {d.l1(99, 450), d.l2()}, loaded(-1)), kMax);  // L1 不算數，轉接器那條撐著
+    EXPECT_EQ(s.p.counted(), 1);
+  }
+}
+
+// 很差（送達率 < 80% 或往返多出 ≥ 100 ms）不是抖動：不容忍（08:36:46 L1 78%／171.7 ms）
+TEST(VrLinkCapDup, PoorIsNotABlip) {
+  dup_pair_t d {false};
+  cl_sim_t s;
+  EXPECT_EQ(s.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+  EXPECT_EQ(s.run(0.5, {d.l1(78, 1717), d.l2(96, 21)}, loaded(-1)), 75000);
+  EXPECT_EQ(s.p.counted(), 1);
+  cl_sim_t r;
+  EXPECT_EQ(r.run(20, {d.l1(), d.l2()}, loaded(-1)), kMax);
+  EXPECT_EQ(r.run(0.5, {d.l1(100, 1300), d.l2()}, loaded(-1)), 75000);  // 送達率 100% 也一樣
+}
+
+// 從沒好過的連線（一開場就 85%）沒有寬限：J1 的差 Wi-Fi 不可以靠寬限混進算數
+TEST(VrLinkCapDup, LinkNeverGoodGetsNoGrace) {
+  sim_t s;
+  auto meh = wifi_good(1, 2);
+  meh.deliv_pct = 85;
+  EXPECT_EQ(s.run(10, {wired(0, 1), meh}, loaded(1000)), 75000);
+  EXPECT_EQ(s.p.counted(), 1);
+}
+
+// 同一顆無線電退回只走一條（radio_single）：轉接器那條待命，例外不成立、照單連線規則（從 75 開始一級一級放寬）；
+// 回到兩條都送就恢復
+TEST(VrLinkCapDup, RadioFallbackToOneLinkUsesSingleLinkRules) {
+  sim_t s;
+  auto home = d_link(0, 1, 99, 20, false);
+  auto adapter = d_link(1, 2, -1, 30, true);
+  adapter.sending = false;  // 退回只走一條：轉接器那條待命
+  auto in = loaded(-1);
+  in.radio_single = true;
+  EXPECT_EQ(s.run(10, {home, adapter}, in), 75000);
+  EXPECT_FALSE(s.p.multi());
+  EXPECT_EQ(s.run(21, {home, adapter}, in), 100000);
+  // 只走轉接器那條也一樣
+  auto home_sb = home;
+  home_sb.sending = false;
+  home_sb.deliv_pct = -1;
+  auto adapter_on = d_link(1, 2, 99, 30, true);
+  sim_t r;
+  EXPECT_EQ(r.run(10, {home_sb, adapter_on}, in), 75000);
+  EXPECT_EQ(r.p.counted(), 1);
+  // 只走一條時另一條待命，沒有人在撐：單條的往返尖峰照樣立刻不算數
+  auto spike = adapter_on;
+  spike.rtt_ms10 = 450;
+  EXPECT_EQ(r.run(0.5, {home_sb, spike}, in), 75000);
+  EXPECT_EQ(r.p.counted(), 0);
+  EXPECT_FALSE(r.has("blip tolerated"));
+  // 回到兩條都送
+  in.radio_single = false;
+  EXPECT_EQ(s.run(0.5, {home, d_link(1, 2, 99, 30, true)}, in), kMax);
+  EXPECT_TRUE(s.p.multi());
+}
+
+// 一條被停送、另一條尖峰：沒有人在撐，不容忍；停送的保護照舊立刻恢復雙送
+TEST(VrLinkCapDup, SpikeOnTheOnlyCarrierWhileTheOtherIsHeld) {
+  dup_pair_t d {false};
+  cl_sim_t s;
+  s.run(11, {d.l1(), d.l2(65, 30)}, loaded(-1));
+  ASSERT_TRUE(s.p.held(1));
+  EXPECT_EQ(s.cap, 75000);
+  s.run(0.5, {d.l1(99, 450), d.l2(65, 30)}, loaded(-1));
+  EXPECT_FALSE(s.p.held(1));
+  EXPECT_TRUE(s.changes.back().immediate);
+  EXPECT_FALSE(s.has("blip tolerated"));
+  EXPECT_EQ(s.cap, 75000);
 }

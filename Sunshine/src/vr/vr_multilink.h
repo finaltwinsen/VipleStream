@@ -252,6 +252,8 @@ namespace vr::multilink {
     /// §VR-LINKCAP-HOLD（2026-12-13）：現在可以停送品質差的連線（vr_multilink = auto、而且不是同一顆無線電只走一條；
     /// §VR-ML-ADAPTER-1214：同一顆無線電上有轉接器那條、兩條都送時可以）。任何執行緒
     bool quality_hold_allowed() const;
+    /// §VR-LINKCAP-DUP-1214：現在是「同一顆無線電只走一條」（沒有轉接器、或有轉接器但 radio_dual_t 退回只走一條）。任何執行緒
+    bool radio_one_link() const;
     /// §VR-LINKCAP-HOLD：停送／恢復一條連線（slot 順序）。停送＝退回探測、hub 自己的放行都擋住；恢復時 immediate＝立刻送影像
     /// （另一條出事），否則留在探測由既有閘門決定。只寫 atomic，任何執行緒（stream.cpp 在 abrMutex 底下呼叫）
     /// @return false＝slot 不存在或現在不允許停送

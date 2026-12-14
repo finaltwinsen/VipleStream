@@ -4772,6 +4772,7 @@ namespace stream {
         lin.send_kbps = f.send_kbps_fresh(abrNow);
         lin.has_links = (bool) session->vrLinks;
         lin.hold_allowed = session->vrLinks && session->vrLinks->quality_hold_allowed();  // §VR-LINKCAP-HOLD
+        lin.radio_single = session->vrLinks && session->vrLinks->radio_one_link();  // §VR-LINKCAP-DUP-1214
         std::array<::vr::linkcap::link_in_t, ::vr::multilink::kMaxLinks> lq {};
         size_t nlq = 0;
         if (session->vrLinks) {

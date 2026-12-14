@@ -2750,6 +2750,10 @@ namespace vr::multilink {
     return impl_ && impl_->opt.video == options_t::video_e::automatic && !impl_->radio_mode();
   }
 
+  bool hub_t::radio_one_link() const {
+    return impl_ && impl_->radio_mode();
+  }
+
   bool hub_t::set_quality_hold(int slot, bool hold, bool immediate) {
     if (!impl_ || slot < 0) {
       return false;
