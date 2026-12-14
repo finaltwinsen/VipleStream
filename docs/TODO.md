@@ -123,6 +123,16 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **12-14 §VR-RADIO-BUDGET-1214 同一顆無線電兩條都送的合計預算（＋STICKY、EVIDENCE）** — 兩條全複製時每條 117～140 Mbps 塞爆頭盔無線電；
+  改成合計預算（起始 160 Mbps、算空中總量含 FEC），壞秒才降、降後要湊到 8 個兩條都送的秒驗證有改善才保留，否則回復＋遲滯；
+  hub 暫停轉接器時狀態延續不歸零；盲目恢復的 strikes 改 10 秒內失敗才加、撐過 60 秒才歸零。熱點關閉對照顯示家用那條丟包主因不是分時。
+  驗：使用者戴頭盔、轉接器在；host `[VIPLE-VR-RADIO-BUDGET]` 的 cut／revert／keep 與 10s 行 budget、flips；碼率不應長期停在 80000。
+  「降後保留」路徑與遲滯中的強證據例外還沒在實機出現過。
+- **12-14 §VR-LINKCAP-DUP-1214 兩條都送時單條短暫變差不壓碼率** — 另一條在送同一份影像而且好時，輕微變差的那條最多寬限 3 秒仍算數；
+  同無線電退回只走一條時轉接器例外不適用（走單連線規則）。驗：host `blip tolerated` 行、`counted` 多半是 2。
+- **12-14 §VR-HOTSPOT-6G-HIDDEN-1214 Linux 加入頭盔 6 GHz 熱點** — CachyOS 的 AX210 四場都加不進（6135 MHz 從沒收到 beacon，較像距離／隔牆，
+  未確認）；client 送合法頻道時 NM 釘 band＋channel、連不到時印只讀的 scan view。頭盔腳本送頻道的修改還沒進頭盔版本。
+  驗：頭盔與 CachyOS 同房間跑一場；看 `[VIPLE-VR-HOTSPOT]` 是否加入、`scan view` 內容。12-14 13:02 驗證場次開跑 4 秒頭盔整台斷網（待頭盔 journal）。
 - **12-14 §VR-FOVEA-SANE-1214＋§VR-AV1-IDR-QUALITY** — 算圖不大於串流（頭盔每眼 2160）時不做注視點（原本退回三次曲線、中央 200% 沒細節、邊緣 50%）；
   VR＋AV1 的 VBV 1→2 幀，恢復 IDR 46→約 96 KB（離線 PSNR 掉幅 8.3→3.5 dB）。
   驗：使用者戴頭盔單卡；host 出現 `§VR-FOVEA-SANE-1214 curve … foveation off`、`[VIPLE-QLOG] … IDR sz=` 約 90～100 KB；**IDR 變大後定格有沒有回來（變差就改回 1.5 幀）**。
