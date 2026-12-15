@@ -359,6 +359,9 @@ public final class ImuFusion {
         return z;
     }
 
+    // §REVIEW-1215 SV-R039：不修——IMU 停頓後 32 筆窗口橫跨停頓，hz 會被拉低、之後約 0.25 秒的 dt 偏大（成立）。
+    // 修法要加「間隔多大算停頓」的門檻並改 hz／seqStep 的更新規則，等於動融合的調校；要有眼鏡實機
+    //（切 3D、拔插後轉頭）或能跑的 JVM 單元測試比對累積角度才能確認沒有改壞正常節拍，這一輪兩者都不能跑。
     private void noteArrival(long timeNs) {
         arrivals[ratePos] = timeNs;
         ratePos = (ratePos + 1) % RATE_WINDOW;

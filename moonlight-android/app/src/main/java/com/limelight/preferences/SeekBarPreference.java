@@ -101,7 +101,13 @@ public class SeekBarPreference extends DialogPreference
                     return;
                 }
 
-                int roundedValue = ((value + (stepSize - 1))/stepSize)*stepSize;
+                // §REVIEW-1215 SV-R041：只有使用者拖動／按鍵才對齊 step（程式設的初值不是 step 的倍數時，原本開了對話框
+                // 按確定就被默默改掉，例如封包大小 1392 變 1408）；對齊後夾在 max 以內，否則 setProgress 被夾回原值、
+                // 不再回呼，標籤就不更新。
+                int roundedValue = value;
+                if (b) {
+                    roundedValue = Math.min(maxValue, ((value + (stepSize - 1))/stepSize)*stepSize);
+                }
                 if (roundedValue != value) {
                     seekBar.setProgress(roundedValue);
                     return;

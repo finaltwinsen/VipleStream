@@ -430,6 +430,9 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
                             clock_gettime(CLOCK_MONOTONIC, &nowTs);
                             const uint64_t nowNs = monoNs(nowTs);
                             if (nowNs > haptic.timestampNs) {
+                                // §REVIEW-1215 SV-R045：不修——durationUs 沒有像 Qt client 那樣夾在 2 秒；夾了會改變 Quest 上
+                                // 超過 2 秒的震動實際長度與這裡的過期判定，而 host 端（Windows／Linux 的 VR bridge）是否都保證
+                                // 不超過 2 秒沒有在這份程式碼裡查到，要有 Quest 實機配合送長震動的遊戲驗過才能改。
                                 const uint64_t maxAgeNs =
                                     (static_cast<uint64_t>(haptic.durationUs) + 50000ull) * 1000ull;
                                 expired = nowNs - haptic.timestampNs > maxAgeNs;

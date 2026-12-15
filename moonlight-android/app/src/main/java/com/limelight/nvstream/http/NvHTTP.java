@@ -195,6 +195,9 @@ public class NvHTTP {
                 .connectTimeout(SHORT_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
                 .build();
 
+        // §REVIEW-1215 SV-R040：不修——/launch、/resume 用這顆沒有讀取逾時的 client，連線半斷（換網路、NAT 靜默丟掉）時
+        // start 執行緒會一直等（成立）。加上限等於新增一個逾時值：host 帶起 SteamVR／遊戲的合法時間沒有量過，
+        // 設短了會把慢啟動的場次判成失敗；改成可取消則要動 NvConnection 的 stop 流程。逾時值要使用者決定。
         httpClientLongConnectNoReadTimeout = httpClientLongConnectTimeout.newBuilder()
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .build();

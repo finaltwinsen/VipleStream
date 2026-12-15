@@ -58,6 +58,9 @@ public class Xbox360WirelessDongle extends AbstractController {
                 0x00,
                 0x00};
 
+        // §REVIEW-1215 SV-R037：不修——start() 由 UsbDriverService 在主執行緒呼叫，接收器不回應時這裡每個介面各卡
+        // 3 秒（成立；Xbox360Controller、XboxOneController 的初始化同類）。移到背景執行緒要改 UsbDriverService 加入
+        // controllers 與通知 listener 的時序，縮短逾時則是改調校值；兩者都要實機插拔 Xbox 手把與無線接收器才驗得了。
         int res = connection.bulkTransfer(endpoint, commandBuffer, commandBuffer.length, 3000);
         if (res != commandBuffer.length) {
             LimeLog.warning("LED set transfer failed: "+res);

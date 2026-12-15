@@ -222,6 +222,10 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
         for (int i = 0; i < readEndpoints.size(); i++) {
             Thread thread = createReadThread(readEndpoints.get(i), i, readEndpointIface.get(i));
             readThreads.add(thread);
+        }
+        // §REVIEW-1215 SV-R036：全部加進清單後才啟動；原本邊 add 邊 start，先啟動的讀取執行緒遇到 I/O 錯誤呼叫
+        // stop() 走訪 readThreads 時，這裡還在 add，會丟 ConcurrentModificationException。
+        for (Thread thread : readThreads) {
             thread.start();
         }
 

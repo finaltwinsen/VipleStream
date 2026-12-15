@@ -419,6 +419,10 @@ static int  load_graphics_procs(struct vk_backend_s* be);
 static int  init_compute_pipelines(struct vk_backend_s* be);
 static void destroy_compute_pipelines(struct vk_backend_s* be);
 static int  dispatch_fruc(struct vk_backend_s* be, VkImageView ahbView);
+// §REVIEW-1215 SV-R043：render_clear_frame 的失敗路徑要用，定義在它後面，補前置宣告。
+static void release_acquired_images(struct vk_backend_s* be, uint32_t count, const uint32_t* imgIdx,
+                                    const VkSemaphore* acquireSems, const VkSemaphore* renderDoneSems,
+                                    VkFence fence);
 static int  init_in_flight_ring(struct vk_backend_s* be);
 static void destroy_in_flight_ring(struct vk_backend_s* be);
 
@@ -1733,6 +1737,9 @@ static int sanity_present(vk_backend_t* be)
         goto cleanup;
     }
     LOGI("sanity_present: acquired image index %u (VkResult=%d)", imgIdx, r);
+    // §REVIEW-1215 SV-R043：不修——這之後 begin／end／submit 失敗時已取得的影像沒有還回 swapchain（nativeInit 仍會繼續用
+    // 這個 swapchain）。這支在 init_render_resources 之前執行，be->cmdBuffer 還沒建，不能套 release_acquired_images，
+    // 要另寫一條用區域 pool／semaphore 的回收路徑；只有注入驅動錯誤才走得到，沒有辦法驗新路徑。
 
     VkCommandBufferBeginInfo bbi = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -3517,7 +3524,12 @@ static int render_clear_frame(vk_backend_t* be)
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    if (be->vkBeginCommandBuffer(be->cmdBuffer, &bbi) != VK_SUCCESS) return -1;
+    // §REVIEW-1215 SV-R043：acquire 成功後 begin／end／submit 失敗時，先把影像與 acquireSem 還回去再回 -1
+    // （比照 render_ahb_frame 單張路徑的 §REVIEW-1213 H17），否則下一幀拿同一個已 signal 的 semaphore 去 acquire。
+    if (be->vkBeginCommandBuffer(be->cmdBuffer, &bbi) != VK_SUCCESS) {
+        release_acquired_images(be, 1, &imgIdx, &be->acquireSem, &be->renderDoneSem, VK_NULL_HANDLE);
+        return -1;
+    }
 
     if (be->graphicsInitialized) {
         // §I.B.2c.3c.2 path: render pass loadOp=CLEAR with the cycling color.
@@ -3579,7 +3591,11 @@ static int render_clear_frame(vk_backend_t* be)
             0, 0, NULL, 0, NULL, 1, &toPresent);
     }
 
-    if (be->vkEndCommandBuffer(be->cmdBuffer) != VK_SUCCESS) return -1;
+    if (be->vkEndCommandBuffer(be->cmdBuffer) != VK_SUCCESS) {
+        // §REVIEW-1215 SV-R043：同上，歸還已取得的影像與 acquireSem。
+        release_acquired_images(be, 1, &imgIdx, &be->acquireSem, &be->renderDoneSem, VK_NULL_HANDLE);
+        return -1;
+    }
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si = {
@@ -3592,7 +3608,11 @@ static int render_clear_frame(vk_backend_t* be)
         .signalSemaphoreCount = 1,
         .pSignalSemaphores = &be->renderDoneSem,
     };
-    if (be->vkQueueSubmit(be->graphicsQueue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) return -1;
+    if (be->vkQueueSubmit(be->graphicsQueue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+        // §REVIEW-1215 SV-R043：同上，歸還已取得的影像與 acquireSem。
+        release_acquired_images(be, 1, &imgIdx, &be->acquireSem, &be->renderDoneSem, VK_NULL_HANDLE);
+        return -1;
+    }
 
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -3770,7 +3790,11 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         };
         if (be->vkGetAndroidHardwareBufferPropertiesANDROID(be->device, ahb, &propsOnly) == VK_SUCCESS &&
             fmt.externalFormat != 0) {
-            ensure_ycbcr_sampler(be, &fmt);
+            // §REVIEW-1215 SV-R043：sampler 沒建成就不建 pipeline（否則會建出沒有 descriptor set 的 test_pattern
+            // pipeline，之後 do_import_ahb 重試成功時對 NULL 的 be->descSet 更新與綁定）。不設 graphicsInitFailed，下一幀重試。
+            if (ensure_ycbcr_sampler(be, &fmt) != 0) {
+                return render_clear_frame(be);
+            }
             if (init_graphics_pipeline(be) != 0) {
                 LOGW("lazy graphics pipeline init failed; staying on clear-only path");
                 // §REVIEW-1213 H17：回收半成品並鎖成只清畫面。render_clear_frame 在

@@ -97,6 +97,8 @@ public final class GlassesVrSession {
             return null;
         }
         final GlassesVrSession[] holder = new GlassesVrSession[1];
+        // §REVIEW-1215 SV-R039：holder 發布之前就收到的斷線通知先記在這裡（VitureGlasses 只通知一次），發布後補查。
+        final AtomicBoolean earlyDisconnect = new AtomicBoolean();
         VitureGlasses.Listener listener = new VitureGlasses.Listener() {
             @Override
             public void onRawSample(float gx, float gy, float gz, float ax, float ay, float az,
@@ -122,6 +124,7 @@ public final class GlassesVrSession {
             @Override
             public void onDisconnected() {
                 // §VITURE：這條回呼可能在讀取執行緒。只轉交，不在這裡 close。
+                earlyDisconnect.set(true);
                 GlassesVrSession session = holder[0];
                 if (session == null || session.closing || session.onDetached == null) {
                     return;
@@ -146,6 +149,13 @@ public final class GlassesVrSession {
         session.loadBias();
         // holder 先設好，但要等 attach 把 push 打開。否則拆除時 session 還不在 Game 手上。
         holder[0] = session;
+        // §REVIEW-1215 SV-R039：open 返回到這裡之間已經斷線時，那一次通知看到的 holder 還是 null 而被丟掉；
+        // 這裡補查，走跟 attach 失敗相同的收尾，不再帶著沒有頭部追蹤的 session 繼續。
+        if (earlyDisconnect.get()) {
+            VitureUsb.logI("glasses open aborted: disconnected during open");
+            session.shutdownAndJoin(false, READER_JOIN_MS);
+            return null;
+        }
         if (attach == null || !attach.attach(session)) {
             VitureUsb.logI("glasses open aborted before imu push");
             session.shutdownAndJoin(false, READER_JOIN_MS);

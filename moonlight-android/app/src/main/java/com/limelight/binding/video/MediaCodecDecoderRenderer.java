@@ -2177,15 +2177,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // run for a while (if there is a huge mismatch between stream FPS and display
                                 // refresh rate).
                                 if (outputBufferQueue.size() == OUTPUT_BUFFER_QUEUE_LIMIT) {
-                                    try {
-                                        int droppedBuffer = outputBufferQueue.take();
+                                    // §REVIEW-1215 SV-R038：take() 改 poll()。size() 與取出之間繪製端（Choreographer 執行緒）可能已經把
+                                    // 佇列取空，而放東西進去的只有這條執行緒，take() 會永遠等、影像凍結；取不到就代表不必丟。
+                                    Integer droppedBuffer = outputBufferQueue.poll();
+                                    if (droppedBuffer != null) {
                                         outputBufferPtsUs.remove(droppedBuffer);
                                         onOutputBufferReleased(droppedBuffer, false);
                                         releaseOutputBufferSync(droppedBuffer, false);
-                                    } catch (InterruptedException e) {
-                                        // We're shutting down, so we can just drop this buffer on the floor
-                                        // and it will be reclaimed when the codec is released.
-                                        return;
                                     }
                                 }
 

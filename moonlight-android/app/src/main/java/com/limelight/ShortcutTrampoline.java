@@ -295,6 +295,13 @@ public class ShortcutTrampoline extends Activity {
                                                     getResources().getString(R.string.conn_error_title),
                                                     getResources().getString(R.string.scut_not_paired),
                                                     true);
+                                        } else {
+                                            // §REVIEW-1215 SV-R036：ONLINE＋已配對但 activeAddress 是 null（只能經 relay 連）時前三個分支
+                                            // 都不成立，原本停在空白畫面；沿用離線對話框，關閉後會 finish()。
+                                            Dialog.displayDialog(ShortcutTrampoline.this,
+                                                    getResources().getString(R.string.conn_error_title),
+                                                    getResources().getString(R.string.error_pc_offline),
+                                                    true);
                                         }
 
                                         // We don't want any more callbacks from now on, so go ahead

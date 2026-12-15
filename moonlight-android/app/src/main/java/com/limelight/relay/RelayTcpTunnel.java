@@ -90,6 +90,8 @@ public class RelayTcpTunnel extends Thread {
     public void run() {
         ServerSocket serverSock = null;
         Socket relaySock = null;
+        // §REVIEW-1215 SV-R041：記下目前這條本機 RTSP 連線，relay 端丟例外跳出時在 finally 一併關閉。
+        Socket activeLocal = null;
 
         try {
             // Create local TCP server on loopback, random port
@@ -202,6 +204,7 @@ public class RelayTcpTunnel extends Thread {
                     drainRelayMessages(relaySock, relayIn, relayOut);
                     continue;
                 }
+                activeLocal = localClient;
 
                 connectionCount++;
                 // §REVIEW-1215 R041：已知本機監聽埠接受任何本機 App 連線並轉發到 host 的 RTSP 埠（另可被佔用做成 DoS）；
@@ -351,6 +354,8 @@ public class RelayTcpTunnel extends Thread {
             }
         } finally {
             mDead = true;
+            // §REVIEW-1215 SV-R041：例外路徑原本不關本機端，RTSP client 要等自己逾時才知道 tunnel 斷了（重複 close 無害）。
+            closeQuietly(activeLocal);
             closeQuietly(relaySock);
             closeQuietly(serverSock);
         }

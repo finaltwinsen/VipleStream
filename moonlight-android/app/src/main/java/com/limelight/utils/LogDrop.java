@@ -880,13 +880,21 @@ public final class LogDrop {
         double sum = 0.0;
         int count = 0;
         int pos = 0;
+        // §REVIEW-1215 SV-R042：marker 位置留到迴圈外，落在 pos 之前才重找、找不到就結束；原本每一行都從行首掃到
+        // 字串結尾（沒有 2D-PERF 行的 4 MB 當機報告是行數 × 剩餘長度）。結果與原本相同。
+        int marker = logcat.indexOf("[VIPLE-2D-PERF]");
         while (pos < logcat.length()) {
             int end = logcat.indexOf('\n', pos);
             if (end < 0) {
                 end = logcat.length();
             }
-            int marker = logcat.indexOf("[VIPLE-2D-PERF]", pos);
-            if (marker >= 0 && marker < end) {
+            if (marker >= 0 && marker < pos) {
+                marker = logcat.indexOf("[VIPLE-2D-PERF]", pos);
+            }
+            if (marker < 0) {
+                break;
+            }
+            if (marker < end) {
                 int fpsAt = logcat.indexOf("fps=", marker);
                 if (fpsAt >= 0 && fpsAt < end) {
                     int e = fpsAt + 4;
@@ -1242,6 +1250,9 @@ public final class LogDrop {
             // §VIPLE-REPORT-ABUSE：問題回報的手動上傳沿用既有 SHA-1 去重。同一份（遮罩後）
             // 內容送過就不再打收件端，直接把當時的代碼帶回 issue。大小上限沿用 logdrop 的
             // 4 MB 尾端擷取（session-end 512 KB），且只讀本程式 pid 的 logcat。
+            // §REVIEW-1215 SV-R042：不修——redacted 含每次重讀的 logcat（每行有時間戳），雜湊幾乎不會命中，這個去重
+            // 實際上沒有作用、只剩頻率限制擋著（成立）。改成只雜湊描述＋報告本文的話，使用者重現問題後帶新 log
+            // 用同一段描述再送會被當成重複而不送，收件端少一份有用的 log；要不要加時間窗由使用者決定。
             String manualHash = "";
             if ("manual".equals(trigger)) {
                 manualHash = sha1Hex(redacted);
