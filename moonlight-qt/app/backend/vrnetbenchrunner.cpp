@@ -4,6 +4,7 @@
 #include "backend/nvcomputer.h"
 #include "backend/vrlauncher.h"
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -19,6 +20,21 @@
 
 #include <Limelight.h>
 #include <SDL.h>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#elif defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 constexpr int kStates = 3;                // B → C → B
@@ -157,6 +173,8 @@ bool VrNetBenchRunner::start(QObject* launcher, QObject* computerManager)
         return false;
     }
     const NetStatus st = readStatus();
+    // §REVIEW-1215 R049：不修——各階段對 helper 狀態的檢查維持原樣（開始時只看新鮮、只用轉接器的階段才看狀態、不新鮮不計）。
+    // 連家用 Wi-Fi 的階段也檢查、不新鮮也算失聯的話，nmcli 慢個幾秒或家用 Wi-Fi 漫遊就整輪作廢；門檻沒有在頭盔上量過。
     if (!st.fresh) {
         setStatus(tr("The headset network helper is not running. Reinstall VipleStream with the Steam Frame installer script."));
         return false;
@@ -455,6 +473,77 @@ VrNetBenchRunner::NetStatus VrNetBenchRunner::readStatus() const
     NetStatus s;
     const QString path = QDir(m_Dir).filePath(QStringLiteral("netmode-status.json"));
     // §REVIEW-1119：狀態檔在使用者可寫的目錄。符號連結、裝置檔或超大檔會讓讀取堵在介面執行緒，或一次吃進整份內容。
+#ifdef Q_OS_UNIX
+    // §REVIEW-1215 R049：先以不跟隨連結、非阻塞方式開啟，再從同一個 fd 取 fstat；避免 QFileInfo 與 QFile 之間的 TOCTOU。
+    int rflags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+    rflags |= O_NOFOLLOW;
+#endif
+    const int fd = ::open(QFile::encodeName(path).constData(), rflags);
+    if (fd < 0) {
+        return s;
+    }
+    struct stat stbuf;
+    if (::fstat(fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode) || stbuf.st_size < 0 || stbuf.st_size > 64 * 1024) {
+        ::close(fd);
+        return s;
+    }
+    QByteArray raw;
+    raw.reserve(static_cast<int>(stbuf.st_size));
+    char buf[4096];
+    bool ok = true;
+    while (raw.size() <= 64 * 1024) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            raw.append(buf, static_cast<int>(n));
+        }
+        else if (n == 0) {
+            break;
+        }
+        else if (errno != EINTR) {
+            ok = false;
+            break;
+        }
+    }
+    ::close(fd);
+    if (!ok || raw.size() > 64 * 1024) {
+        return s;
+    }
+#elif defined(Q_OS_WIN)
+    // §REVIEW-1215 R049：Windows 也先開啟再從同一個 handle 驗證，不跟隨符號連結／reparse point。
+    HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return s;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 || info.nFileSizeHigh != 0 ||
+        info.nFileSizeLow > 64u * 1024u) {
+        CloseHandle(h);
+        return s;
+    }
+    QByteArray raw;
+    raw.reserve(static_cast<int>(info.nFileSizeLow));
+    char buf[4096];
+    bool ok = true;
+    while (raw.size() <= 64 * 1024) {
+        DWORD got = 0;
+        if (!ReadFile(h, buf, static_cast<DWORD>(sizeof(buf)), &got, nullptr)) {
+            ok = false;
+            break;
+        }
+        if (got == 0) {
+            break;
+        }
+        raw.append(buf, static_cast<int>(got));
+    }
+    CloseHandle(h);
+    if (!ok || raw.size() > 64 * 1024) {
+        return s;
+    }
+#else
     const QFileInfo fi(path);
     if (!fi.isFile() || fi.isSymLink() || fi.size() < 0 || fi.size() > 64 * 1024) {
         return s;
@@ -463,7 +552,12 @@ VrNetBenchRunner::NetStatus VrNetBenchRunner::readStatus() const
     if (!f.open(QIODevice::ReadOnly)) {
         return s;
     }
-    const QJsonObject o = QJsonDocument::fromJson(f.read(64 * 1024)).object();
+    const QByteArray raw = f.read(64 * 1024 + 1);
+    if (raw.size() > 64 * 1024) {
+        return s;
+    }
+#endif
+    const QJsonObject o = QJsonDocument::fromJson(raw).object();
     const qint64 t = o.value(QStringLiteral("t")).toVariant().toLongLong();
     // §REVIEW-1119：t 若遠大於現在，直接相減可能有號溢位。未來 5 秒內仍算新鮮（同 REVIEW-1111）。
     const qint64 now = QDateTime::currentSecsSinceEpoch();

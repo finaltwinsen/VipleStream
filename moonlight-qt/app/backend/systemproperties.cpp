@@ -343,6 +343,8 @@ void SystemProperties::refreshDisplays()
     monitorSupportedRefreshRates.clear();
 
     SDL_DisplayMode bestMode;
+    // §REVIEW-1215 R048：不修——讀不到或超過 8K 的顯示器照舊跳過、不塞佔位項。SettingsView.qml 用「寬為 0」當成
+    // 沒有更多顯示器的結束條件，塞一筆寬 0 的佔位會讓它後面的顯示器全部列不出來。
     for (int displayIndex = 0; displayIndex < SDL_GetNumVideoDisplays(); displayIndex++) {
         SDL_DisplayMode desktopMode;
         SDL_Rect safeArea;

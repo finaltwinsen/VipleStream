@@ -49,17 +49,18 @@ public:
 
     // 這個鍵已經有工作在跑：把 r 掛上去，回 true（呼叫端不必再開工作）
     bool joinPending(const QString& key, QQuickImageResponse* r);
-    // 開一個新工作：回傳它的取消旗標
-    std::shared_ptr<std::atomic<bool>> beginPending(const QString& key, QQuickImageResponse* r);
+    // 開一個新工作：回傳它的取消旗標；*jobId 是這次工作的世代編號（§REVIEW-1215 R049）
+    std::shared_ptr<std::atomic<bool>> beginPending(const QString& key, QQuickImageResponse* r, quint64* jobId);
     // r 不等了（取消或刪掉）；沒人等了就設取消旗標
     void withdraw(const QString& key, QQuickImageResponse* r);
-    // 工作結束（GUI 執行緒）：存快取或記下拿不到（definitive 時），交給所有還在等的回應
-    void complete(const QString& key, const QImage& img, const QString& err, bool definitive, const char* kind);
+    // 工作結束（GUI 執行緒）：世代編號仍是目前這個鍵的工作時才存快取、記拿不到並交給還在等的回應
+    void complete(const QString& key, quint64 jobId, const QImage& img, const QString& err, bool definitive, const char* kind);
 
 private:
     struct Pending {
         QList<QPointer<QQuickImageResponse>> waiters;
         std::shared_ptr<std::atomic<bool>> cancel;
+        quint64 jobId = 0;
     };
 
     QQmlEngine* m_Engine;
@@ -69,6 +70,7 @@ private:
     QString m_CacheDir;
     QSet<QString> m_Missing;
     QHash<QString, Pending> m_Pending;
+    quint64 m_NextJobId = 0;
     std::shared_ptr<bool> m_Alive;
     int m_StatOk = 0;
     int m_StatFail = 0;

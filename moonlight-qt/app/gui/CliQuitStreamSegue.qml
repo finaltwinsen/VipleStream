@@ -51,6 +51,8 @@ Item {
             id: stageLabel
             height: stageSpinner.height
             text: stageText
+            // §REVIEW-1215 R051：失敗訊息含命令列給的主機名稱／主機回傳文字，固定純文字避免 AutoText
+            textFormat: Text.PlainText
             font.pointSize: 20
             verticalAlignment: Text.AlignVCenter
 

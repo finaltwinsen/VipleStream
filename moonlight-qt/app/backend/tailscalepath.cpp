@@ -1267,6 +1267,8 @@ ReadResult readStatus(Monitor& m, quint64 gen, const QString& host, Endpoint* ep
     QJsonParseError pe;
     const QJsonDocument doc = QJsonDocument::fromJson(pr.stdoutBytes, &pe);
     if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        // §REVIEW-1215 R048：不修——讀不到狀態照舊一律當暫時性、下一輪再試。連續幾次就停止監看的話，Tailscale 服務重啟、
+        // 自動更新或睡眠喚醒（讀不到十幾秒很常見）之後，這場串流就不會再做路徑恢復。
         r.kind = ReadKind::Transient;
         r.error = pr.stdoutBytes.isEmpty()
             ? QStringLiteral("status read failed (%1)").arg(procSummary(pr))
@@ -1430,6 +1432,8 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
             if (transientRun < kRelayStaleReads) {
                 ++transientRun;
             }
+            // §REVIEW-1215 R048：不修——照舊只在先前發布的是 DERP 時才清成 Unknown。直連時只是暫時讀不到狀態，
+            // 清成 Unknown 會改變下游（串流前檢查、碼率）看到的路徑；下游對 Unknown 的處理沒有實機驗過。
             if (transientRun >= kRelayStaleReads && derpPublished) {
                 derpPublished = false;
                 publishRelay(gen, false, ts_retry::Path::Unknown);

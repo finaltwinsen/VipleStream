@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QTemporaryFile>
 #include <QCoreApplication>
 
 namespace {
@@ -164,7 +165,13 @@ void Path::initialize(bool portable)
         // CLAUDE.md 的 Qt 初始化順序），這裡不引入新的順序需求。
         // mkpath 失敗（唯讀 HOME 等異常環境）就退回 /tmp，行為同舊版。
         s_LogDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/logs";
-        if (!QDir().mkpath(s_LogDir)) {
+        // §REVIEW-1215 R053：目錄已存在但唯讀時 mkpath 仍回 true，實際試寫測試檔才算可寫
+        bool logDirUsable = QDir().mkpath(s_LogDir);
+        if (logDirUsable) {
+            QTemporaryFile probe(QDir(s_LogDir).absoluteFilePath(".viplestream-logdir-XXXXXX"));
+            logDirUsable = probe.open();
+        }
+        if (!logDirUsable) {
             s_LogDir = QDir::tempPath();
         }
 #else

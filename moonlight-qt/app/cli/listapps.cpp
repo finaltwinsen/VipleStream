@@ -16,13 +16,31 @@ namespace CliListApps
 {
 
 // §REVIEW-1104：名稱含引號或換行會拆開 CSV 欄位，逐行模式也會被換行拆成多列
+// §REVIEW-1215 R050：主機回傳名稱裡的 C0／DEL／C1 控制字元（例如 ESC 終端機逃逸序列）一律換成空格；
+// CSV 模式另在 = + - @ 開頭的名稱前加單引號，避免被試算表當公式求值。
 static QString sanitizeAppName(const QString& name, bool escapeQuotes)
 {
-    QString out = name;
-    out.replace(QLatin1Char('\r'), QLatin1Char(' '));
-    out.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    QString out;
+    out.reserve(name.size());
+    for (int i = 0; i < name.size(); i++) {
+        const QChar ch = name.at(i);
+        const uint u = ch.unicode();
+        if (u <= 0x1F || u == 0x7F || (u >= 0x80 && u <= 0x9F)) {
+            out.append(QLatin1Char(' '));
+        }
+        else {
+            out.append(ch);
+        }
+    }
     if (escapeQuotes) {
         out.replace(QStringLiteral("\""), QStringLiteral("\"\""));
+        if (!out.isEmpty()) {
+            const QChar first = out.at(0);
+            if (first == QLatin1Char('=') || first == QLatin1Char('+')
+                    || first == QLatin1Char('-') || first == QLatin1Char('@')) {
+                out.prepend(QLatin1Char('\''));
+            }
+        }
     }
     return out;
 }

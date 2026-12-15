@@ -217,15 +217,23 @@ int ipv6End(const QString& text, int start)
     // §LOGDROP：Class::method 這種堆疊也有兩個冒號。緊貼識別字時不是 IPv6。
     if (start > 0) {
         const QChar prev = text.at(start - 1);
-        if (isIdent(prev) || prev == QLatin1Char(':')) {
+        if (isIdent(prev)) {
             return -1;
+        }
+        // §REVIEW-1215 R046：key:address 格式的第一個十六進位字元前面是欄位分隔冒號，
+        // 不是 IPv6 內部冒號；只有冒號前面緊接十六進位／冒號時才當成延續而拒絕
+        if (prev == QLatin1Char(':')) {
+            const bool continuation = start >= 2 &&
+                    (isHex(text.at(start - 2)) || text.at(start - 2) == QLatin1Char(':'));
+            if (continuation) {
+                return -1;
+            }
         }
     }
     int i = start;
     int colons = 0;
     int groups = 0;
     bool compressed = false;
-    bool hexLetter = false;
     const QChar first = text.at(i);
     if (first == QLatin1Char(':')) {
         if (i + 1 >= n || text.at(i + 1) != QLatin1Char(':')) {
@@ -253,11 +261,7 @@ int ipv6End(const QString& text, int start)
                 }
             }
             int digits = 0;
-            bool letter = false;
             while (i < n && digits < 4 && isHex(text.at(i))) {
-                if (isHexLetter(text.at(i))) {
-                    letter = true;
-                }
                 ++digits;
                 ++i;
             }
@@ -269,9 +273,6 @@ int ipv6End(const QString& text, int start)
             }
             if (i < n && isHex(text.at(i))) {
                 return -1;
-            }
-            if (letter) {
-                hexLetter = true;
             }
             ++groups;
             if (i < n && text.at(i) == QLatin1Char(':')) {
@@ -304,9 +305,11 @@ int ipv6End(const QString& text, int start)
     if (colons < 2) {
         return -1;
     }
-    // §LOGDROP：不滿八組、又沒有 :: 的十六進位不是 IPv6。八組但全是數字也不是要遮的位址。
+    // §LOGDROP：不滿八組、又沒有 :: 的十六進位不是 IPv6。
+    // §REVIEW-1215 R046：八組全為十進位數字仍是合法 IPv6，不可再用 hexLetter 排除；
+    // 純時間格式由下方的 isClockTime() 排除
     if (!compressed) {
-        if (groups != 8 || !hexLetter) {
+        if (groups != 8) {
             return -1;
         }
     }
@@ -400,8 +403,10 @@ QString redactStructured(const QString& text)
 
 QString redactEmails(const QString& text)
 {
+    // §REVIEW-1215 R046：網域改成也接受 IPv4 字面值與 [IPv6] 位址形式；並在結構化 IP 遮罩之前執行，
+    // 否則以 IP 為網域的 email 會先被遮成改寫後的 IP，email 正則對不上而把本地部分留下
     const QRegularExpression email(
-            QStringLiteral("(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\\.[A-Z0-9-]+)*\\.[A-Z]{2,}(?![A-Z0-9])"),
+            QStringLiteral("(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@(?:\\[[0-9A-Z:.%_\\-]+\\]|[0-9]{1,3}(?:\\.[0-9]{1,3}){3}|[A-Z0-9-]+(?:\\.[A-Z0-9-]+)*\\.[A-Z]{2,})(?![A-Z0-9])"),
             QRegularExpression::CaseInsensitiveOption);
     QString out;
     out.reserve(text.size());
@@ -620,9 +625,10 @@ QString redactHomeDirNames(const QString& text)
             // 名稱可以接著「空白＋下一個詞」，只要那個詞不是下一個 key=value 欄位的開頭；可能多遮同一行後面的幾個字，
             // 寧可多遮。/home/ 的名稱不會有空白，照舊在空白結束（跟 server 的規則一樣；不然「/home/alice is here」、
             // 網址裡的 /home/xyz 後面整行都會被遮掉）。(?|…) 讓兩個分支共用第 1、2 組的編號。
+            // §REVIEW-1215 R046：名稱字元類別不再排除撇號，避免含撇號的設定檔目錄或帳號名只遮到撇號前
             QStringLiteral("(?|([\\\\/]Users[\\\\/])"
-                           "([^\\\\/\\s\"'<>:|*?]+(?:[ \\t]+(?![A-Za-z_][A-Za-z0-9_]*=)[^\\\\/\\s\"'<>:|*?]+)*)"
-                           "|([\\\\/]home[\\\\/])([^\\\\/\\s\"'<>:|*?]+))"),
+                           "([^\\\\/\\s\"<>:|*?]+(?:[ \\t]+(?![A-Za-z_][A-Za-z0-9_]*=)[^\\\\/\\s\"<>:|*?]+)*)"
+                           "|([\\\\/]home[\\\\/])([^\\\\/\\s\"<>:|*?]+))"),
             QRegularExpression::CaseInsensitiveOption);
     QString out;
     out.reserve(text.size());
@@ -648,6 +654,7 @@ QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets
     // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
     QString masked = redactSecrets(text, extraSecrets);
     masked = redactHomeDirNames(masked);  // §REVIEW-1127 qt_ui #13
-    masked = redactStructured(masked);
-    return redactEmails(masked);
+    // §REVIEW-1215 R046：先遮 email 再遮 IP，IP 網域（含 [IPv6]）的 email 才能整段換掉
+    masked = redactEmails(masked);
+    return redactStructured(masked);
 }

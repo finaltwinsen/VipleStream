@@ -468,14 +468,27 @@ void WebResolver::update()
             }
             const QString path = updatedPath();
             QDir().mkpath(QFileInfo(path).absolutePath());
-            QFile f(path + QStringLiteral(".new"));
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(data) != data.size()) {
+            const QString neu = path + QStringLiteral(".new");
+            QFile f(neu);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                 emit updateFinished(false, tr("Could not save the update."));
                 return;
             }
-            f.close();
+            // §REVIEW-1215 R049：write 接受的位元數不等於已落到磁碟；flush／close 失敗時 .new 是截斷檔，
+            // 不能拿去覆蓋舊版，刪掉 .new、保留舊檔並回報失敗。
+            if (f.write(data) != data.size() || !f.flush() || f.error() != QFileDevice::NoError) {
+                f.close();
+                QFile::remove(neu);
+                emit updateFinished(false, tr("Could not save the update."));
+                return;
+            }
+            f.close();  // QFileDevice::close() 沒有回傳值，錯誤看 error()
+            if (f.error() != QFileDevice::NoError) {
+                QFile::remove(neu);
+                emit updateFinished(false, tr("Could not save the update."));
+                return;
+            }
             // §REVIEW-1104：先把舊檔挪開，確認 .new 換上成功再刪；失敗就搬回並留下 .new，不要回報成功
-            const QString neu = path + QStringLiteral(".new");
             const QString bak = path + QStringLiteral(".bak");
             if (QFile::exists(bak) && !QFile::remove(bak)) {
                 emit updateFinished(false, tr("Could not save the update."));

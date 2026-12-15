@@ -1,6 +1,7 @@
 #include <SDL.h>
 
 #include <android/log.h>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
@@ -11,6 +12,7 @@
 #include <string>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // 由 sdllite_events_timer.cpp 提供的內部重置函式
@@ -41,17 +43,18 @@ int subsystemBitIndex(uint32_t flag) {
     return -1;
 }
 
-// 記憶體配置器函式指標
+// 記憶體配置器函式指標（§REVIEW-1215 R054：atomic 讀寫，避免與 SDL_SetMemoryFunctions 資料競爭）
 std::mutex g_MemMutex;
-SDL_malloc_func g_MallocFn = std::malloc;
-SDL_calloc_func g_CallocFn = std::calloc;
-SDL_realloc_func g_ReallocFn = std::realloc;
-SDL_free_func g_FreeFn = std::free;
+std::atomic<SDL_malloc_func> g_MallocFn{std::malloc};
+std::atomic<SDL_calloc_func> g_CallocFn{std::calloc};
+std::atomic<SDL_realloc_func> g_ReallocFn{std::realloc};
+std::atomic<SDL_free_func> g_FreeFn{std::free};
 
 // Hints 管理（含優先權與回呼）
 struct HintEntry {
     std::string value;
     SDL_HintPriority priority = SDL_HINT_DEFAULT;
+    bool hasValue = false;  // §REVIEW-1215 R054：區分「未設定／已 Reset」與「設定為空字串」
     struct Callback {
         SDL_HintCallback fn = nullptr;
         void* userdata = nullptr;
@@ -61,6 +64,8 @@ struct HintEntry {
 
 std::mutex g_HintMutex;
 std::unordered_map<std::string, HintEntry> g_Hints;
+// §REVIEW-1215 R054：回傳緩衝區是 thread_local，同一執行緒連續呼叫會覆寫前一指標；本 repo 內呼叫端
+// （input.cpp、mappingmanager.cpp、sfenv.cpp）都立即複製，維持現狀（跨呼叫保存指標不在此層保證）。
 thread_local std::string t_HintReturnBuf;
 
 // 日誌系統狀態
@@ -445,7 +450,7 @@ SDL_bool SDLCALL SDL_SetHintWithPriority(const char* name, const char* value, SD
         if (env != nullptr && priority < SDL_HINT_OVERRIDE) {
             return SDL_FALSE;
         }
-        if (!entry.value.empty() || entry.priority != SDL_HINT_DEFAULT) {
+        if (entry.hasValue || entry.priority != SDL_HINT_DEFAULT) {
             if (priority < entry.priority) {
                 return SDL_FALSE;
             }
@@ -454,6 +459,7 @@ SDL_bool SDLCALL SDL_SetHintWithPriority(const char* name, const char* value, SD
         }
         entry.value = newVal;
         entry.priority = priority;
+        entry.hasValue = true;
         toNotify = entry.callbacks;
     }
 
@@ -475,7 +481,7 @@ const char* SDLCALL SDL_GetHint(const char* name) {
     }
     std::lock_guard<std::mutex> lock(g_HintMutex);
     auto it = g_Hints.find(name);
-    if (it != g_Hints.end() && it->second.priority == SDL_HINT_OVERRIDE) {
+    if (it != g_Hints.end() && it->second.hasValue && it->second.priority == SDL_HINT_OVERRIDE) {
         t_HintReturnBuf = it->second.value;
         return t_HintReturnBuf.c_str();
     }
@@ -483,7 +489,7 @@ const char* SDLCALL SDL_GetHint(const char* name) {
     if (env != nullptr) {
         return env;
     }
-    if (it != g_Hints.end()) {
+    if (it != g_Hints.end() && it->second.hasValue) {
         t_HintReturnBuf = it->second.value;
         return t_HintReturnBuf.c_str();
     }
@@ -505,15 +511,65 @@ SDL_bool SDLCALL SDL_ResetHint(const char* name) {
     if (!name) {
         return SDL_FALSE;
     }
-    std::lock_guard<std::mutex> lock(g_HintMutex);
-    return g_Hints.erase(name) > 0 ? SDL_TRUE : SDL_FALSE;
+    std::vector<HintEntry::Callback> toNotify;
+    std::string oldVal;
+    bool hadValue = false;
+    bool existed = false;
+    {
+        std::lock_guard<std::mutex> lock(g_HintMutex);
+        auto it = g_Hints.find(name);
+        if (it == g_Hints.end()) {
+            return SDL_FALSE;
+        }
+        existed = true;
+        hadValue = it->second.hasValue;
+        if (hadValue) {
+            oldVal = it->second.value;
+        }
+        // §REVIEW-1215 R054：只清值與優先權，保留 callback 註冊，並依 SDL 契約通知 old -> NULL
+        toNotify = it->second.callbacks;
+        it->second.value.clear();
+        it->second.priority = SDL_HINT_DEFAULT;
+        it->second.hasValue = false;
+    }
+    for (const auto& cb : toNotify) {
+        if (cb.fn) {
+            cb.fn(cb.userdata, name, hadValue ? oldVal.c_str() : nullptr, nullptr);
+        }
+    }
+    return existed ? SDL_TRUE : SDL_FALSE;
 }
 
 void SDLCALL SDL_ResetHints(void) {
-    std::lock_guard<std::mutex> lock(g_HintMutex);
-    for (auto& kv : g_Hints) {
-        kv.second.value.clear();
-        kv.second.priority = SDL_HINT_DEFAULT;
+    struct Notification {
+        std::string name;
+        std::string oldVal;
+        bool hadValue = false;
+        std::vector<HintEntry::Callback> callbacks;
+    };
+    std::vector<Notification> notifications;
+    {
+        std::lock_guard<std::mutex> lock(g_HintMutex);
+        for (auto& kv : g_Hints) {
+            if (kv.second.hasValue) {
+                Notification note;
+                note.name = kv.first;
+                note.oldVal = kv.second.value;
+                note.hadValue = true;
+                note.callbacks = kv.second.callbacks;
+                notifications.push_back(std::move(note));
+            }
+            kv.second.value.clear();
+            kv.second.priority = SDL_HINT_DEFAULT;
+            kv.second.hasValue = false;
+        }
+    }
+    for (const auto& note : notifications) {
+        for (const auto& cb : note.callbacks) {
+            if (cb.fn) {
+                cb.fn(cb.userdata, note.name.c_str(), note.hadValue ? note.oldVal.c_str() : nullptr, nullptr);
+            }
+        }
     }
 }
 
@@ -526,12 +582,28 @@ void SDLCALL SDL_AddHintCallback(const char* name, SDL_HintCallback callback, vo
     if (!name || !callback) {
         return;
     }
-    const char* current = SDL_GetHint(name);
+    std::string currentVal;
+    bool hasCurrent = false;
     {
         std::lock_guard<std::mutex> lock(g_HintMutex);
+        auto it = g_Hints.find(name);
+        const char* env = std::getenv(name);
+        if (it != g_Hints.end() && it->second.hasValue && it->second.priority == SDL_HINT_OVERRIDE) {
+            currentVal = it->second.value;
+            hasCurrent = true;
+        }
+        else if (env != nullptr) {
+            currentVal = env;
+            hasCurrent = true;
+        }
+        else if (it != g_Hints.end() && it->second.hasValue) {
+            currentVal = it->second.value;
+            hasCurrent = true;
+        }
         g_Hints[name].callbacks.push_back({callback, userdata});
     }
-    callback(userdata, name, current, current);
+    // §REVIEW-1215 R054：SDL 初始註冊回呼是 oldValue == NULL、newValue == 目前值
+    callback(userdata, name, nullptr, hasCurrent ? currentVal.c_str() : nullptr);
 }
 
 void SDLCALL SDL_DelHintCallback(const char* name, SDL_HintCallback callback, void* userdata) {
@@ -556,20 +628,20 @@ void SDLCALL SDL_DelHintCallback(const char* name, SDL_HintCallback callback, vo
 // ── 記憶體與字串／數學工具 ──────────────────────────────────────────────────
 
 void* SDLCALL SDL_malloc(size_t size) {
-    return g_MallocFn(size ? size : 1);
+    return g_MallocFn.load(std::memory_order_acquire)(size ? size : 1);
 }
 
 void* SDLCALL SDL_calloc(size_t nmemb, size_t size) {
-    return g_CallocFn(nmemb ? nmemb : 1, size ? size : 1);
+    return g_CallocFn.load(std::memory_order_acquire)(nmemb ? nmemb : 1, size ? size : 1);
 }
 
 void* SDLCALL SDL_realloc(void* mem, size_t size) {
-    return g_ReallocFn(mem, size ? size : 1);
+    return g_ReallocFn.load(std::memory_order_acquire)(mem, size ? size : 1);
 }
 
 void SDLCALL SDL_free(void* mem) {
     if (mem) {
-        g_FreeFn(mem);
+        g_FreeFn.load(std::memory_order_acquire)(mem);
     }
 }
 
@@ -584,10 +656,10 @@ void SDLCALL SDL_GetOriginalMemoryFunctions(SDL_malloc_func* malloc_func, SDL_ca
 void SDLCALL SDL_GetMemoryFunctions(SDL_malloc_func* malloc_func, SDL_calloc_func* calloc_func,
                                     SDL_realloc_func* realloc_func, SDL_free_func* free_func) {
     std::lock_guard<std::mutex> lock(g_MemMutex);
-    if (malloc_func)  *malloc_func = g_MallocFn;
-    if (calloc_func)  *calloc_func = g_CallocFn;
-    if (realloc_func) *realloc_func = g_ReallocFn;
-    if (free_func)    *free_func = g_FreeFn;
+    if (malloc_func)  *malloc_func = g_MallocFn.load(std::memory_order_acquire);
+    if (calloc_func)  *calloc_func = g_CallocFn.load(std::memory_order_acquire);
+    if (realloc_func) *realloc_func = g_ReallocFn.load(std::memory_order_acquire);
+    if (free_func)    *free_func = g_FreeFn.load(std::memory_order_acquire);
 }
 
 int SDLCALL SDL_SetMemoryFunctions(SDL_malloc_func malloc_func, SDL_calloc_func calloc_func,
@@ -596,10 +668,10 @@ int SDLCALL SDL_SetMemoryFunctions(SDL_malloc_func malloc_func, SDL_calloc_func 
         return SDL_InvalidParamError("memory function");
     }
     std::lock_guard<std::mutex> lock(g_MemMutex);
-    g_MallocFn = malloc_func;
-    g_CallocFn = calloc_func;
-    g_ReallocFn = realloc_func;
-    g_FreeFn = free_func;
+    g_MallocFn.store(malloc_func, std::memory_order_release);
+    g_CallocFn.store(calloc_func, std::memory_order_release);
+    g_ReallocFn.store(realloc_func, std::memory_order_release);
+    g_FreeFn.store(free_func, std::memory_order_release);
     return 0;
 }
 

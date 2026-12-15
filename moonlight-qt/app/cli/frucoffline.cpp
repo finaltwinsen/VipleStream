@@ -166,9 +166,14 @@ int runFrucOffline(const FrucOfflineCommandLineParser& args)
         frame->colorspace  = AVCOL_SPC_BT709;      // 對齊引擎 NV12 sampler（BT.709 narrow）
         frame->color_range = AVCOL_RANGE_MPEG;     // limited / narrow
         if (av_frame_get_buffer(frame, 32) < 0) {
-            fprintf(stderr, "[fruc-offline] av_frame_get_buffer failed\n");
+            // §REVIEW-1215 R050：幀配置失敗（例如尺寸過大）不能只跳過一幀最後還回 0，
+            // 視為錯誤立即清理並回傳非 0
+            fprintf(stderr, "[fruc-offline] av_frame_get_buffer failed (%dx%d)\n", width, height);
             av_frame_free(&frame);
-            continue;
+            sws_freeContext(sws);
+            delete renderer;
+            SDL_DestroyWindow(window);
+            return 16;
         }
 
         const uint8_t* srcSlice[1] = { img.constBits() };
@@ -193,6 +198,12 @@ int runFrucOffline(const FrucOfflineCommandLineParser& args)
     sws_freeContext(sws);
     delete renderer;  // dtor 收掉 writer thread + teardown Vulkan
     SDL_DestroyWindow(window);
+
+    // §REVIEW-1215 R050：一幀都沒餵進去（例如所有圖檔都讀不到）不是量測成功
+    if (fed == 0) {
+        fprintf(stderr, "[fruc-offline] no frames were fed\n");
+        return 16;
+    }
 
     fprintf(stderr, "[fruc-offline] done. dumps in %s\n", qPrintable(dumpDir));
     return 0;

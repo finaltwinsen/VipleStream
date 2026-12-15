@@ -7,6 +7,7 @@
 #include <QStringList>
 
 #include <atomic>
+#include <cstdint>
 
 class QThread;
 
@@ -88,6 +89,7 @@ private:
     QString m_LastCode;
     qint64 m_LastTime = 0;
     std::atomic<bool> m_Shutdown {false};
+    std::atomic<uint32_t> m_ConsentGen {0};  // §REVIEW-1215 R046：同意狀態世代號，撤銷／切換後舊工作不得再 claim／POST
     std::atomic<int> m_ManualBusy {0};
     bool m_RetryArmed = false;
     QMutex m_ThreadMu;

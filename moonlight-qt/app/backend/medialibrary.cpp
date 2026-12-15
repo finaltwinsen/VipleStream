@@ -383,7 +383,9 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
         try {
             NvHTTP http(c);
             if (root < 0) {
-                const QString xml = http.openConnectionToString(http.httpsBaseUrl(), QStringLiteral("viple/media/roots"), QString(), 4000);
+                // §REVIEW-1215 R047：NVLL_ERROR：不要把帶資料夾路徑的查詢字串打進 log（同 requestHostCancel）
+                const QString xml = http.openConnectionToString(http.httpsBaseUrl(), QStringLiteral("viple/media/roots"), QString(), 4000,
+                                                                NvHTTP::NVLL_ERROR);
                 NvHTTP::verifyResponseStatus(xml);
                 // §REVIEW-1118B：host 接受了配對憑證。先記下端點，「最近播放」裡這台主機的舊網址才播得起來
                 rememberCertEndpoint(http.httpsBaseUrl());
@@ -420,7 +422,9 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
             }
             else {
                 const QString args = QStringLiteral("root=%1&path=%2").arg(root).arg(QString::fromLatin1(QUrl::toPercentEncoding(path)));
-                const QString xml = http.openConnectionToString(http.httpsBaseUrl(), QStringLiteral("viple/media/list"), args, 6000);
+                // §REVIEW-1215 R047：NVLL_ERROR：不要把使用者的資料夾路徑寫進 log
+                const QString xml = http.openConnectionToString(http.httpsBaseUrl(), QStringLiteral("viple/media/list"), args, 6000,
+                                                                NvHTTP::NVLL_ERROR);
                 NvHTTP::verifyResponseStatus(xml);
                 QVariantList dirs, files;
                 QXmlStreamReader r(xml);
@@ -525,9 +529,21 @@ QString MediaLibrary::hostFileUrl(ComputerManager* cm, const QString& host, int 
     if (c == nullptr) {
         return QString();
     }
-    NvHTTP http(c);
+    NvAddress address;
+    uint16_t httpsPort = 0;
+    QSslCertificate serverCert;
+    bool paired = false;
+    {
+        // §REVIEW-1215 R047：這些欄位會被輪詢執行緒拿寫鎖更新，連同 pairState 一起在讀鎖內複製
+        QReadLocker lock(&c->lock);
+        address = c->activeAddress;
+        httpsPort = c->activeHttpsPort;
+        serverCert = c->serverCert;
+        paired = c->pairState == NvComputer::PS_PAIRED;
+    }
+    NvHTTP http(address, httpsPort, serverCert);
     QUrl url = http.httpsBaseUrl();
-    if (c->pairState == NvComputer::PS_PAIRED) {
+    if (paired) {
         rememberCertEndpoint(url);  // §REVIEW-1118B
     }
     url.setPath(QStringLiteral("/viple/media/file"));
@@ -1003,6 +1019,8 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
     }
     const QFileInfo fi(src);
     if (fi.isSymLink()) {
+        // §REVIEW-1215 R047：不修——樹裡的連結照舊略過（跨磁碟區移動時也是）。改成遇到就整個失敗的話，Windows 上
+        // isSymLink() 對 .lnk 捷徑也回 true，資料夾裡有一個捷徑就搬不動，而且訊息沒說是哪個檔。
         return QString();
     }
     if (!fi.exists()) {

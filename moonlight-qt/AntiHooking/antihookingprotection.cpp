@@ -15,51 +15,110 @@ class AntiHookingProtection
 public:
     static void enable()
     {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
+        const LoadLibraryAFunc origA = LoadLibraryA;
+        const LoadLibraryWFunc origW = LoadLibraryW;
+        const LoadLibraryExAFunc origExA = LoadLibraryExA;
+        const LoadLibraryExWFunc origExW = LoadLibraryExW;
+        s_RealLoadLibraryA = origA;
+        s_RealLoadLibraryW = origW;
+        s_RealLoadLibraryExA = origExA;
+        s_RealLoadLibraryExW = origExW;
 
-        s_RealLoadLibraryA = LoadLibraryA;
-        DetourAttach(&(PVOID&)s_RealLoadLibraryA, LoadLibraryAHook);
+        // §REVIEW-1215 R045：Detours 的交易可能被其他 hook 佔用或提交失敗，忽略回傳值會讓黑名單保護靜默失效。
+        // 每一步都檢查；失敗就中止交易並還原函式指標，只有全部成功才把 s_Hooked 設為 true。
+        LONG status = DetourTransactionBegin();
+        if (status != NO_ERROR) {
+            OutputDebugStringA("AntiHooking: DetourTransactionBegin failed; LoadLibrary hooks not installed\n");
+            return;
+        }
+        status = DetourUpdateThread(GetCurrentThread());
+        if (status != NO_ERROR) {
+            DetourTransactionAbort();
+            OutputDebugStringA("AntiHooking: DetourUpdateThread failed; LoadLibrary hooks not installed\n");
+            return;
+        }
 
-        s_RealLoadLibraryW = LoadLibraryW;
-        DetourAttach(&(PVOID&)s_RealLoadLibraryW, LoadLibraryWHook);
+        if (DetourAttach(&(PVOID&)s_RealLoadLibraryA, LoadLibraryAHook) != NO_ERROR ||
+            DetourAttach(&(PVOID&)s_RealLoadLibraryW, LoadLibraryWHook) != NO_ERROR ||
+            DetourAttach(&(PVOID&)s_RealLoadLibraryExA, LoadLibraryExAHook) != NO_ERROR ||
+            DetourAttach(&(PVOID&)s_RealLoadLibraryExW, LoadLibraryExWHook) != NO_ERROR) {
+            DetourTransactionAbort();
+            s_RealLoadLibraryA = origA;
+            s_RealLoadLibraryW = origW;
+            s_RealLoadLibraryExA = origExA;
+            s_RealLoadLibraryExW = origExW;
+            OutputDebugStringA("AntiHooking: DetourAttach failed; LoadLibrary hooks not installed\n");
+            return;
+        }
 
-        s_RealLoadLibraryExA = LoadLibraryExA;
-        DetourAttach(&(PVOID&)s_RealLoadLibraryExA, LoadLibraryExAHook);
-
-        s_RealLoadLibraryExW = LoadLibraryExW;
-        DetourAttach(&(PVOID&)s_RealLoadLibraryExW, LoadLibraryExWHook);
-
-        DetourTransactionCommit();
+        status = DetourTransactionCommit();
+        if (status != NO_ERROR) {
+            s_RealLoadLibraryA = origA;
+            s_RealLoadLibraryW = origW;
+            s_RealLoadLibraryExA = origExA;
+            s_RealLoadLibraryExW = origExW;
+            OutputDebugStringA("AntiHooking: DetourTransactionCommit failed; LoadLibrary hooks not installed\n");
+            return;
+        }
+        s_Hooked = true;
     }
 
     static void disable()
     {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
+        if (!s_Hooked) {
+            return;
+        }
+        LONG status = DetourTransactionBegin();
+        if (status != NO_ERROR) {
+            return;
+        }
+        status = DetourUpdateThread(GetCurrentThread());
+        if (status != NO_ERROR) {
+            DetourTransactionAbort();
+            return;
+        }
 
-        DetourDetach(&(PVOID&)s_RealLoadLibraryA, LoadLibraryAHook);
-        DetourDetach(&(PVOID&)s_RealLoadLibraryW, LoadLibraryWHook);
-        DetourDetach(&(PVOID&)s_RealLoadLibraryExA, LoadLibraryExAHook);
-        DetourDetach(&(PVOID&)s_RealLoadLibraryExW, LoadLibraryExWHook);
+        if (DetourDetach(&(PVOID&)s_RealLoadLibraryA, LoadLibraryAHook) != NO_ERROR ||
+            DetourDetach(&(PVOID&)s_RealLoadLibraryW, LoadLibraryWHook) != NO_ERROR ||
+            DetourDetach(&(PVOID&)s_RealLoadLibraryExA, LoadLibraryExAHook) != NO_ERROR ||
+            DetourDetach(&(PVOID&)s_RealLoadLibraryExW, LoadLibraryExWHook) != NO_ERROR) {
+            DetourTransactionAbort();
+            OutputDebugStringA("AntiHooking: DetourDetach failed; keeping LoadLibrary hooks installed\n");
+            return;
+        }
 
-        DetourTransactionCommit();
+        status = DetourTransactionCommit();
+        if (status != NO_ERROR) {
+            OutputDebugStringA("AntiHooking: DetourTransactionCommit failed while disabling hooks\n");
+            return;
+        }
+        s_Hooked = false;
     }
 
 private:
     static bool isImageBlacklistedW(LPCWSTR lpLibFileName)
     {
-        LPCWSTR dllName;
-
-        // If the library has a path prefixed, remove it
-        dllName = wcsrchr(lpLibFileName, '\\');
-        if (!dllName) {
-            // No prefix, so use the full name
-            dllName = lpLibFileName;
+        if (lpLibFileName == nullptr) {
+            return false;
         }
-        else {
-            // Advance past the backslash
-            dllName++;
+        LPCWSTR dllName = lpLibFileName;
+
+        // §REVIEW-1215 R045：LoadLibrary 也接受正斜線，只切反斜線會讓 C:/.../nvinit.dll 這類路徑繞過黑名單。
+        // 取兩種分隔字元中位置最後的當作檔名起點。
+        const WCHAR* backslash = wcsrchr(lpLibFileName, L'\\');
+        const WCHAR* slash = wcsrchr(lpLibFileName, L'/');
+        const WCHAR* sep = backslash;
+        if (slash != nullptr && (sep == nullptr || slash > sep)) {
+            sep = slash;
+        }
+        if (sep != nullptr) {
+            dllName = sep + 1;
+        }
+
+        // §REVIEW-1215 R045：Windows 載入器會去掉檔名尾端的空白與句點，先去掉再比對才不會被尾端加空白或句點的路徑繞過。
+        size_t nameLen = wcslen(dllName);
+        while (nameLen > 0 && (dllName[nameLen - 1] == L' ' || dllName[nameLen - 1] == L'.')) {
+            --nameLen;
         }
 
         // FIXME: We don't currently handle LoadLibrary calls where the
@@ -67,7 +126,8 @@ private:
         // automatically assumes .dll.
 
         for (int i = 0; i < ARRAYSIZE(k_BlacklistedDlls); i++) {
-            if (_wcsicmp(dllName, k_BlacklistedDlls[i]) == 0) {
+            const size_t blackLen = wcslen(k_BlacklistedDlls[i]);
+            if (nameLen == blackLen && _wcsnicmp(dllName, k_BlacklistedDlls[i], nameLen) == 0) {
                 return true;
             }
         }
@@ -141,6 +201,7 @@ private:
     static LoadLibraryWFunc s_RealLoadLibraryW;
     static LoadLibraryExAFunc s_RealLoadLibraryExA;
     static LoadLibraryExWFunc s_RealLoadLibraryExW;
+    static bool s_Hooked;
 
     static constexpr LPCWSTR k_BlacklistedDlls[] = {
         // These A-Volute DLLs shipped with various audio driver packages improperly handle
@@ -236,6 +297,7 @@ LoadLibraryAFunc AntiHookingProtection::s_RealLoadLibraryA;
 LoadLibraryWFunc AntiHookingProtection::s_RealLoadLibraryW;
 LoadLibraryExAFunc AntiHookingProtection::s_RealLoadLibraryExA;
 LoadLibraryExWFunc AntiHookingProtection::s_RealLoadLibraryExW;
+bool AntiHookingProtection::s_Hooked = false;
 
 AH_EXPORT void AntiHookingDummyImport() {}
 

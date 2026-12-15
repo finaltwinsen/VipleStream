@@ -1,4 +1,5 @@
 #include "nvpairingmanager.h"
+#include "nvcomputer.h"
 #include "utils.h"
 
 #include <stdexcept>
@@ -12,7 +13,9 @@
 #define REQUEST_TIMEOUT_MS 5000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
-    m_Http(computer)
+    // §REVIEW-1215 R047：NvHTTP(NvComputer*) 會自己拿讀鎖；唯一呼叫端 ComputerManager::PendingPairingTask 已持有
+    // computer->lock 讀鎖，直接傳欄位避免同執行緒再拿一次讀鎖（非遞迴讀鎖遇到等寫鎖的輪詢會死鎖）
+    m_Http(computer->activeAddress, computer->activeHttpsPort, computer->serverCert)
 {
     QByteArray cert = IdentityManager::get()->getCertificate();
     BIO *bio = BIO_new_mem_buf(cert.data(), -1);
@@ -46,9 +49,16 @@ NvPairingManager::~NvPairingManager()
 QByteArray
 NvPairingManager::generateRandomBytes(int length)
 {
-    char* data = static_cast<char*>(alloca(length));
-    RAND_bytes(reinterpret_cast<unsigned char*>(data), length);
-    return QByteArray(data, length);
+    if (length <= 0) {
+        return QByteArray();
+    }
+    QByteArray data(length, 0);
+    // §REVIEW-1215 R047：原本用 alloca 且忽略 RAND_bytes 回傳值，失敗時會回傳未初始化的堆疊內容；
+    // 失敗回空 QByteArray，呼叫端看到長度不對就失敗收尾，不送出可預測的配對資料
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(data.data()), length) != 1) {
+        return QByteArray();
+    }
+    return data;
 }
 
 QByteArray
@@ -228,6 +238,11 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray salt = generateRandomBytes(16);
+    // §REVIEW-1215 R047：隨機數產生失敗（空）就不可繼續配對
+    if (salt.size() != 16) {
+        qCritical() << "Failed to generate random salt";
+        return PairState::FAILED;
+    }
     QByteArray saltedPin = saltPin(salt, pin);
 
     // §REVIEW-1104：QByteArray(const char*) 遇到 hash 裡的 0x00 就截斷，AES-128 key 必須是完整 16 bytes
@@ -241,6 +256,8 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                                                     "pair",
                                                     "devicename=roth&updateState=1&phrase=getservercert&salt=" +
                                                     salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
+                                                    // §REVIEW-1215 R047：不修——這一步要等使用者在主機上輸入 PIN 才會回應，
+                                                    // 不能設逾時（設 5 秒等於來不及輸入就配對失敗）；主機完全不回應時由使用者取消。
                                                     0);
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")
@@ -271,6 +288,12 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     m_Http.setServerCert(unverifiedServerCert);
 
     QByteArray randomChallenge = generateRandomBytes(16);
+    // §REVIEW-1215 R047：隨機數產生失敗就要中止並清理，不可拿 stack 殘留當挑戰值
+    if (randomChallenge.size() != 16) {
+        qCritical() << "Failed to generate random challenge";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray encryptedChallenge = encrypt(randomChallenge, aesKey);
     QString challengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                          "pair",
@@ -293,6 +316,12 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         return PairState::FAILED;
     }
     QByteArray clientSecretData = generateRandomBytes(16);
+    // §REVIEW-1215 R047：隨機數產生失敗就要中止並清理，不可拿 stack 殘留當 client secret
+    if (clientSecretData.size() != 16) {
+        qCritical() << "Failed to generate client secret";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray challengeResponse;
     QByteArray serverResponse(challengeResponseData.data(), hashLength);
 

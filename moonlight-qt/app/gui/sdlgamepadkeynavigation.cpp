@@ -311,7 +311,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             }
             break;
         }
-        case SDL_CONTROLLERDEVICEADDED:
+        case SDL_CONTROLLERDEVICEADDED: {
             SDL_GameController* gc = SDL_GameControllerOpen(event.cdevice.which);
             if (gc != nullptr) {
                 // SDL_CONTROLLERDEVICEADDED can be reported multiple times for the same
@@ -335,6 +335,28 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 }
             }
             break;
+        }
+        case SDL_CONTROLLERDEVICEREMOVED: {
+            // §REVIEW-1215 R053：移除事件原本被 PeepEvents 取走卻沒關 handle／移出清單
+            const SDL_JoystickID removedId = (SDL_JoystickID) event.cdevice.which;
+            bool removed = false;
+            for (int i = (int) m_Gamepads.size() - 1; i >= 0; --i) {
+                SDL_Joystick* joystick = SDL_GameControllerGetJoystick(m_Gamepads[i]);
+                if (joystick != nullptr && SDL_JoystickInstanceID(joystick) == removedId) {
+                    SDL_GameControllerClose(m_Gamepads[i]);
+                    m_Gamepads.removeAt(i);
+                    removed = true;
+                }
+            }
+            if (removed) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-UI-NAV] gamepad removed (now %d)", (int)m_Gamepads.size());
+                if (m_PollingTimer->interval() != pollIntervalMs()) {
+                    m_PollingTimer->setInterval(pollIntervalMs());
+                }
+            }
+            break;
+        }
         }
     }
 
@@ -421,6 +443,10 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         if (pages > 0.0) {
             emit scrollRequested(scrollAxis > 0 ? pages : -pages);
         }
+    }
+    else {
+        // §REVIEW-1215 R053：搖桿回死區時清掉時間戳，下次重推才不會把靜止時間算進 dt
+        m_LastScrollEventTime = 0;
     }
 }
 

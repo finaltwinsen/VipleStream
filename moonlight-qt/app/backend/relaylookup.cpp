@@ -9,6 +9,7 @@
 
 #include <QTcpSocket>
 #include <QSslSocket>
+#include <QList>
 #include <QCryptographicHash>
 #include <QMessageAuthenticationCode>
 #include <QJsonDocument>
@@ -51,6 +52,25 @@ static bool relayTransportAllowed(bool useTls, const QString &host, const char *
                 "[%s] refusing plain ws:// to a public address - the launch key would cross the network in clear text; use wss://",
                 tag);
     return false;
+}
+
+// §REVIEW-1215 R047：原本只用子字串 "101" 比對，任何含 101 的錯誤頁都會被當成升級成功；改解析 status line 精確要求 101。
+// 不驗 Sec-WebSocket-Accept：現行已部署 relay（tools/viplestream-relay/relay_server.py 的 WS_MAGIC）不是 RFC 6455 的 GUID，
+// 照 RFC 驗會讓 client 連不上（同 Sunshine relay.cpp §REVIEW-1215 R020 的不修決定）
+static bool wsHandshakeOk(const QByteArray &resp) {
+    const int lineEnd = resp.indexOf("\r\n");
+    const QByteArray statusLine = lineEnd >= 0 ? resp.left(lineEnd) : resp;
+    const QList<QByteArray> parts = statusLine.split(' ');
+    return parts.size() >= 2 &&
+           (parts.at(0) == "HTTP/1.1" || parts.at(0) == "HTTP/1.0") &&
+           parts.at(1) == "101";
+}
+
+// §REVIEW-1215 R047：register 回應改解析 JSON 的 type，不再用子字串 "registered"（含 not registered 的錯誤也會中）
+static bool registerResponseOk(const QByteArray &resp) {
+    const QJsonDocument doc = QJsonDocument::fromJson(resp);
+    return doc.isObject() &&
+           doc.object().value(QStringLiteral("type")).toString() == QLatin1String("registered");
 }
 
 RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &relayPsk,
@@ -158,7 +178,7 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
             handshakeResp.append(sock->readAll());
         }
     }
-    if (!handshakeResp.contains("101")) {
+    if (!wsHandshakeOk(handshakeResp)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY] WS handshake failed (%d bytes): %s",
                     handshakeResp.size(), handshakeResp.left(120).constData());
         delete sock;
@@ -190,9 +210,10 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
 
     // Read register response
     QByteArray regResp = wsRead(sock, wsDec, timeoutMs);
+    const bool regOk = registerResponseOk(regResp);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY] Register response (%d bytes): %s",
-                regResp.size(), regResp.left(200).constData());
-    if (regResp.isEmpty() || !regResp.contains("registered")) {
+                regResp.size(), regOk ? "registered" : "not registered");
+    if (!regOk) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY] Registration failed (empty=%d)",
                     regResp.isEmpty());
         delete sock;
@@ -384,7 +405,7 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
         if (endIdx >= 0) { hsResp.append(sock->read(endIdx + 4)); break; }
         else hsResp.append(sock->readAll());
     }
-    if (!hsResp.contains("101")) { delete sock; return QString(); }
+    if (!wsHandshakeOk(hsResp)) { delete sock; return QString(); }
 
     // Register with UNIQUE UUID (avoid collision with concurrent connections)
     QString clientUuid = "proxy-" + serverUuid.left(8) + "-" +
@@ -406,7 +427,8 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     sock->waitForBytesWritten(timeoutMs);
 
     QByteArray regResp = wsRead(sock, wsDec, timeoutMs);
-    if (!regResp.contains("registered")) { delete sock; return QString(); }
+    // §REVIEW-1215 R047：register 回應要看 JSON type，不可只比對子字串
+    if (!registerResponseOk(regResp)) { delete sock; return QString(); }
 
     // §RELAY-AUTH：同一條 relay 連線上依序送請求，等回應時比對 request_id
     auto sendProxy = [&](const QString &reqPath, int waitMs, int &status) -> QString {
@@ -465,6 +487,8 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     }
     QString finalPath = path;
     if (nonce.isEmpty()) {
+        // §REVIEW-1215 R047：已核對新 server（Sunshine nvhttp.cpp）：/applist、/launch、/resume、/cancel 與完整 /serverinfo
+        // 都要求已配對簽章，未簽章只回精簡版；剝掉 nonce 無法降級取得權限，只有舊 host 才走這條
         if (path.startsWith("/serverinfo")) {
             delete sock;
             return info;  // 舊版 server：這份就是完整版

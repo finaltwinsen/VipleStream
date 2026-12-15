@@ -2,6 +2,7 @@
 #include <Limelight.h>
 
 #include <QDebug>
+#include <QReadLocker>
 #include <QUuid>
 #include <QtNetwork/QNetworkReply>
 #include <QEventLoop>
@@ -34,9 +35,28 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
 }
 
 NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
-    NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert, nam)
+    m_Nam(nam ? nam : new QNetworkAccessManager(this))
 {
+    NvAddress address;
+    uint16_t httpsPort = 0;
+    QSslCertificate serverCert;
+    {
+        // §REVIEW-1215 R047：輪詢執行緒會拿寫鎖替換這些欄位，要在同一次讀鎖內複製再初始化
+        QReadLocker lock(&computer->lock);
+        address = computer->activeAddress;
+        httpsPort = computer->activeHttpsPort;
+        serverCert = computer->serverCert;
+    }
+    m_ServerCert = serverCert;
+    m_BaseUrlHttp.setScheme("http");
+    m_BaseUrlHttps.setScheme("https");
 
+    setAddress(address);
+    setHttpsPort(httpsPort);
+
+    // Never use a proxy server
+    QNetworkProxy noProxy(QNetworkProxy::NoProxy);
+    m_Nam->setProxy(noProxy);
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -232,6 +252,7 @@ NvHTTP::startApp(QString verb,
                                    extraQuery,
                                    LAUNCH_TIMEOUT_MS);
 
+    // §REVIEW-1215 R047：不修——launch 回應照舊整包寫進 log：驗測與問題回報要靠它看 host 回了什麼（裡面的位址由 LogRedactor 遮）
     qInfo() << "Launch response:" << response;
 
     // Throws if the request failed
@@ -651,6 +672,9 @@ NvHTTP::openConnection(QUrl baseUrl,
         QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
     }
     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
+        // §REVIEW-1215 R047：不修——請求網址照舊連 query 一起寫：驗測要靠它看 /launch、/resume 帶了哪些參數；
+        // 帶帳號或路徑的請求由呼叫端改用 NVLL_ERROR 不印。注意 LogRedactor 沒有遮 rikey（單場的輸入加密金鑰）的規則，
+        // 它會跟著 log 上傳；要擋應該在遮罩加規則，不是把整段 query 拿掉。
         qInfo() << "Executing request:" << url.toString();
     }
     loop.exec(QEventLoop::ExcludeUserInputEvents);
@@ -798,7 +822,8 @@ NvHTTP::startSteamSwitch(QString accountName)
                                          "steamswitch",
                                          args,
                                          kSwitchEndpointTimeoutMs,
-                                         NvLogLevel::NVLL_VERBOSE);
+                                         // §REVIEW-1215 R047：account 帳號在 query 裡，不要以 VERBOSE 記錄請求
+                                         NvLogLevel::NVLL_ERROR);
     verifyResponseStatus(xml);
     return parseSteamSwitchXml(xml);
 }

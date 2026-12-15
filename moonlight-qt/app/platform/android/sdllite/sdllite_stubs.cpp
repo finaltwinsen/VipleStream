@@ -191,7 +191,8 @@ int SDLCALL SDL_JoystickNumButtons(SDL_Joystick* /*joystick*/) { return SDL_SetE
 SDL_JoystickPowerLevel SDLCALL SDL_JoystickCurrentPowerLevel(SDL_Joystick* /*joystick*/) { SDL_SetError("%s", kUnusedStubMsg); return SDL_JOYSTICK_POWER_UNKNOWN; } // Quest 版不用
 SDL_bool SDLCALL SDL_IsGameController(int /*joystick_index*/) { SDL_SetError("%s", kUnusedStubMsg); return SDL_FALSE; } // Quest 版不用
 int SDLCALL SDL_GameControllerAddMapping(const char* /*mappingString*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GameControllerAddMappingsFromRW(SDL_RWops* /*rw*/, int /*freerw*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
+// §REVIEW-1215 R054：Quest 沒有 SDL 手把映射可載入，回 0（成功但無新增）而非 -1，避免 MappingManager 誤判檔案損壞並刪快取
+int SDLCALL SDL_GameControllerAddMappingsFromRW(SDL_RWops* /*rw*/, int /*freerw*/) { return 0; } // Quest 版不用
 char* SDLCALL SDL_GameControllerMapping(SDL_GameController* /*gamecontroller*/) { SDL_SetError("%s", kUnusedStubMsg); return nullptr; } // Quest 版不用
 SDL_GameController* SDLCALL SDL_GameControllerOpen(int /*joystick_index*/) { SDL_SetError("%s", kUnusedStubMsg); return nullptr; } // Quest 版不用
 SDL_GameController* SDLCALL SDL_GameControllerFromInstanceID(SDL_JoystickID /*joyid*/) { SDL_SetError("%s", kUnusedStubMsg); return nullptr; } // Quest 版不用

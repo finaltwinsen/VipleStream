@@ -422,13 +422,15 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
                           "(http://127.0.0.1, http://localhost, or https; not saved)");
     parser.addValueOption("dev-logdrop-url", "(dev) this run only: override LogDrop endpoint (http://127.0.0.1 or http://localhost only)");
     parser.addValueOption("dev-report-dump", "(dev) this run only: write intercepted problem-report URL to <path> instead of opening browser");
-    if (!parser.parse(args) && (parser.errorText().contains(QLatin1String("dev-update-url"))
-                                || parser.errorText().contains(QLatin1String("dev-logdrop-url")))) {
-        parser.showError(parser.errorText());
-    }
+    const bool parsedOk = parser.parse(args);
     auto posArgs = parser.positionalArguments();
 
     if (posArgs.isEmpty()) {
+        // §REVIEW-1215 R050：GUI 啟動路徑的解析失敗（例如值選項漏給值）不可以靜默吞掉照常開 GUI，
+        // 直接報錯退出；只有帶子命令時才放行，讓各子命令 parser 重新解析自己的選項。
+        if (!parsedOk) {
+            parser.showError(parser.errorText());
+        }
         // This method will not return and terminates the process if --version
         // or --help is specified
         parser.handleHelpAndVersionOptions();
@@ -637,8 +639,18 @@ void PairCommandLineParser::parse(const QStringList &args)
     }
     m_Host = parser.positionalArguments().at(1);
     m_PredefinedPin = parser.value("pin");
-    if (!m_PredefinedPin.isEmpty() && m_PredefinedPin.length() != 4) {
-        parser.showError("PIN must be 4 digits");
+    if (!m_PredefinedPin.isEmpty()) {
+        // §REVIEW-1215 R050：選項說明是 4 digit PIN，只檢查長度會放進非數字（含控制字元）到配對流程
+        bool allDigits = m_PredefinedPin.length() == 4;
+        for (const QChar ch : m_PredefinedPin) {
+            if (ch.unicode() < '0' || ch.unicode() > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        if (!allDigits) {
+            parser.showError("PIN must be 4 digits");
+        }
     }
 }
 

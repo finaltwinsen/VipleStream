@@ -32,6 +32,8 @@ inline ReadResult readFrame(QAbstractSocket* sock, FrameDecoder& dec, int timeou
             if (f.opcode == 0x8) {
                 return ReadResult::Closed;
             }
+            // §REVIEW-1215 R092：不修——不拼 FIN=0 的分片、收到 WS ping 也不回 pong。自家 relay 固定送單一 FIN=1 訊框、
+            // 心跳走 JSON；補上等於改訊息交換的行為，要有會分片的 relay 或 proxy 才驗得了，手邊沒有
             if (f.opcode == 0x9 || f.opcode == 0xA) {
                 continue;  // WS 層的 ping／pong：relay 的心跳是 JSON 的 "ping"，這兩種直接略過
             }

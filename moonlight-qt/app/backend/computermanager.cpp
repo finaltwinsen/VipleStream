@@ -49,7 +49,13 @@ public:
           m_Manager(manager),
           m_ExplicitWakeUntil(0)
     {
-        setObjectName("Polling thread for " + computer->name);
+        // §REVIEW-1215 R046：name 會被 GUI 的 renameHost 在寫鎖下更換，建構時也要拿讀鎖複製
+        QString name;
+        {
+            QReadLocker lock(&computer->lock);
+            name = computer->name;
+        }
+        setObjectName("Polling thread for " + name);
     }
 
     // §VR-LAUNCHER：GUI 切換桌面／VR 模式（ComputerManager::setVrAppLists，任何執行緒）——下一輪立刻重抓
@@ -91,10 +97,12 @@ private:
     {
         NvAddress active;
         QVector<NvAddress> lans;
+        QString hostName;
         {
             QReadLocker lock(&m_Computer->lock);
             active = m_Computer->activeAddress;
             lans = m_Computer->lanAddresses;
+            hostName = m_Computer->name;
         }
         const QHostAddress activeHost(active.address());
         // 2026-11-15：行程剛啟動時 activeAddress 還是空的，原本這裡直接放棄、第一輪照存檔的順序輪詢——在外面用過 Tailscale
@@ -119,7 +127,7 @@ private:
                 continue;
             }
             if (tryPollComputer(nam, lan, changed, true)) {
-                qInfo() << "[VIPLE-LAN-PREF]" << m_Computer->name << "reachable on the LAN - using it instead of the VPN address";
+                qInfo() << "[VIPLE-LAN-PREF]" << hostName << "reachable on the LAN - using it instead of the VPN address";
                 changed = true;
                 return true;
             }
@@ -136,10 +144,14 @@ private:
     {
         uint16_t httpsPort = 0;
         QSslCertificate serverCert;
+        QString hostName;
+        QString hostUuid;
         {
             // 讀完就放：下面的 update() 要拿寫鎖（這把鎖不可重入）
             QReadLocker computerLock(&m_Computer->lock);
             serverCert = m_Computer->serverCert;
+            hostName = m_Computer->name;
+            hostUuid = m_Computer->uuid;
             if (allowCachedHttpsPort &&
                     m_Computer->state == NvComputer::CS_ONLINE &&
                     m_Computer->activeHttpsPort != 0 &&
@@ -202,7 +214,8 @@ private:
                 return false;
             }
             NvComputer httpState(http, httpInfo);
-            if (m_Computer->uuid != httpState.uuid || httpState.pairState != NvComputer::PS_NOT_PAIRED) {
+            // §REVIEW-1215 R046：uuid 同為隱式共享欄位，先在讀鎖下與上面一起快照
+            if (hostUuid != httpState.uuid || httpState.pairState != NvComputer::PS_NOT_PAIRED) {
                 return false;
             }
             QString learnedVersion = httpState.appVersion;
@@ -243,8 +256,8 @@ private:
         NvComputer newState(http, serverInfo);
 
         // Ensure the machine that responded is the one we intended to contact
-        if (m_Computer->uuid != newState.uuid) {
-            qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
+        if (hostUuid != newState.uuid) {
+            qInfo() << "Found unexpected PC" << newState.name << "looking for" << hostName;
             return false;
         }
 
@@ -254,7 +267,20 @@ private:
 
     bool updateAppList(QNetworkAccessManager* nam, bool& changed)
     {
-        NvHTTP http(m_Computer, nam);
+        // §REVIEW-1215 R046：NvHTTP(NvComputer*) 會直接複製 activeAddress／serverCert；與輪詢寫入、配對同時發生是資料競爭
+        NvAddress address;
+        uint16_t httpsPort = 0;
+        QSslCertificate serverCert;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            address = m_Computer->activeAddress;
+            httpsPort = m_Computer->activeHttpsPort;
+            serverCert = m_Computer->serverCert;
+        }
+        if (address.isNull()) {
+            return false;
+        }
+        NvHTTP http(address, httpsPort, serverCert, nam);
 
         QVector<NvApp> appList;
 
@@ -312,7 +338,17 @@ private:
             bool stateChanged = false;
             bool online = false;
             bool relayOnly = false;  // true if only reachable via relay (no TCP)
-            bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
+            // §REVIEW-1215 R046：name／uuid／state 等欄位由其他執行緒在電腦寫鎖下更換，這一輪先快照再使用
+            QString hostName;
+            QString hostUuid;
+            NvComputer::ComputerState pollState;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                hostName = m_Computer->name;
+                hostUuid = m_Computer->uuid;
+                pollState = m_Computer->state;
+            }
+            bool wasOnline = pollState == NvComputer::CS_ONLINE;
             online = tryLanPreferred(&nam, stateChanged);
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
                 for (auto& address : m_Computer->uniqueAddresses()) {
@@ -323,7 +359,12 @@ private:
                     // §PERF-1113：只有第 1 輪帶快取的 HTTPS 埠；第 2 輪照原本先問 HTTP
                     if (tryPollComputer(&nam, address, stateChanged, i == 0)) {
                         if (!wasOnline) {
-                            qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
+                            QString activeText;
+                            {
+                                QReadLocker lock(&m_Computer->lock);
+                                activeText = m_Computer->activeAddress.toString();
+                            }
+                            qInfo() << hostName << "is now online at" << activeText;
                         }
                         online = true;
                         break;
@@ -333,8 +374,11 @@ private:
 
             // VipleStream: If all direct addresses failed, try relay lookup
             if (!online) {
+                // §REVIEW-1215 R046：不修——relayUrl／relayPsk（以及 autoWakeOnLan／detectNetworkBlocking）是
+                // StreamingPreferences 的無鎖 Q_PROPERTY MEMBER，GUI 可同時改值。正確修法要在
+                // streamingpreferences.h 加鎖與 snapshot getter；該檔不在這一批可改的範圍
                 auto prefs = StreamingPreferences::get(nullptr);
-                if (prefs && !prefs->relayUrl.isEmpty() && !m_Computer->uuid.isEmpty()) {
+                if (prefs && !prefs->relayUrl.isEmpty() && !hostUuid.isEmpty()) {
                     // §REVIEW-1127 qt_ui #4：relay lookup 的結果快取（成功 30 秒、失敗 15 秒）。原本每一輪（上線或開了 autoWake 時
                     // 每 3 秒）都開一條 relay TLS＋WS 連線。relay 設定改了、或使用者明確喚醒時重新查
                     const qint64 relayNowMs = QDateTime::currentMSecsSinceEpoch();
@@ -347,7 +391,7 @@ private:
                         result = m_RelayLookupCache;
                     }
                     else {
-                        result = RelayLookup::lookup(prefs->relayUrl, prefs->relayPsk, m_Computer->uuid, 5000);
+                        result = RelayLookup::lookup(prefs->relayUrl, prefs->relayPsk, hostUuid, 5000);
                         m_RelayLookupCache = result;
                         m_RelayLookupAtMs = relayNowMs;
                         m_RelayLookupKey = relayKey;
@@ -421,7 +465,7 @@ private:
                                     }
                                 }
                             }
-                            qInfo() << "[VIPLE-NAT]" << m_Computer->name
+                            qInfo() << "[VIPLE-NAT]" << hostName
                                     << "online via relay (no STUN, relay-only mode)";
                         }
 
@@ -442,7 +486,7 @@ private:
                                     m_Computer->stunPunchPort = stunPunchToStore;
                                 }
                             }
-                            qInfo() << "[VIPLE-NAT]" << m_Computer->name
+                            qInfo() << "[VIPLE-NAT]" << hostName
                                     << "is now ONLINE via relay (direct poll)!";
                             online = true;
                         } else if (m_RelayProxyOkAtMs != 0 && relayNowMs - m_RelayProxyOkAtMs < kRelayProxyIntervalMs &&
@@ -453,12 +497,12 @@ private:
                             relayOnly = true;
                         } else {
                             // TCP unreachable or no STUN — try polling via relay HTTP proxy
-                            qInfo() << "[VIPLE-NAT] Using relay HTTP proxy for" << m_Computer->name;
+                            qInfo() << "[VIPLE-NAT] Using relay HTTP proxy for" << hostName;
                             // Use the same hardcoded uniqueid that NvHTTP uses (see nvhttp.cpp line 480)
                             QString serverInfoPath = QString("/serverinfo?uniqueid=0123456789ABCDEF");
                             QString proxyResp = RelayLookup::httpProxy(
                                 prefs->relayUrl, prefs->relayPsk,
-                                m_Computer->uuid, serverInfoPath, 8000);
+                                hostUuid, serverInfoPath, 8000);
 
                             if (!proxyResp.isEmpty()) {
                                 // Parse the proxied serverInfo XML, but preserve cached pair state
@@ -477,7 +521,7 @@ private:
 
                                 if (relayAddr.isNull()) {
                                     // §REVIEW-1119：仍然沒有位址就不要建 NvHTTP（Debug 會斷言）。這一輪當沒查到。
-                                    qWarning() << "[VIPLE-NAT] Relay HTTP proxy skipped for" << m_Computer->name
+                                    qWarning() << "[VIPLE-NAT] Relay HTTP proxy skipped for" << hostName
                                                << "(no address)";
                                 } else try {
                                     NvHTTP http(relayAddr, 0, cachedServerCert, &nam);
@@ -546,10 +590,10 @@ private:
                                 } catch (...) {
                                     // §REVIEW-1111（第二輪）：relay 回的內容解析不了＝沒有拿到任何 serverinfo。
                                     // 原本在這裡把主機標成「上線、已配對、走 relay」；現在當成這一輪沒查到。
-                                    qWarning() << "[VIPLE-NAT] Relay HTTP proxy returned an unusable serverinfo for" << m_Computer->name;
+                                    qWarning() << "[VIPLE-NAT] Relay HTTP proxy returned an unusable serverinfo for" << hostName;
                                 }
                             } else {
-                                qWarning() << "[VIPLE-NAT] Relay HTTP proxy failed for" << m_Computer->name;
+                                qWarning() << "[VIPLE-NAT] Relay HTTP proxy failed for" << hostName;
                             }
                         }
                     }
@@ -562,7 +606,7 @@ private:
             {
                 QWriteLocker computerLock(&m_Computer->lock);
                 if (!online && m_Computer->state != NvComputer::CS_OFFLINE) {
-                    qInfo() << m_Computer->name << "is now offline";
+                    qInfo() << hostName << "is now offline";
                     m_Computer->state = NvComputer::CS_OFFLINE;
                     stateChanged = true;
                 }
@@ -582,10 +626,14 @@ private:
             if (m_AppListRefresh.exchange(false)) {
                 pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;  // §VR-LAUNCHER：模式切換，立刻重抓
             }
-            if (!relayOnly &&
-                    m_Computer->state == NvComputer::CS_ONLINE &&
-                    m_Computer->pairState == NvComputer::PS_PAIRED &&
-                    (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH)) {
+            bool shouldFetchAppList = false;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                shouldFetchAppList = m_Computer->state == NvComputer::CS_ONLINE &&
+                        m_Computer->pairState == NvComputer::PS_PAIRED &&
+                        (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH);
+            }
+            if (!relayOnly && shouldFetchAppList) {
                 // Notify prior to the app list poll since it may take a while, and we don't
                 // want to delay onlining of a machine, especially if we already have a cached list.
                 if (stateChanged) {
@@ -611,17 +659,13 @@ private:
             // "Wake PC" path produces a visible online-state transition
             // within seconds rather than up to a minute.
             qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-            bool isOffline = (m_Computer->state != NvComputer::CS_ONLINE);
-            bool autoWake = (m_Prefs && m_Prefs->autoWakeOnLan);
-            bool explicitWakeActive;
+            NvComputer::ComputerState wakeState;
             {
-                QMutexLocker locker(&m_WakeMutex);
-                explicitWakeActive = (m_ExplicitWakeUntil > nowMs);
+                QReadLocker lock(&m_Computer->lock);
+                wakeState = m_Computer->state;
             }
-            unsigned long sleepMs = POLL_INTERVAL_FAST_MS;
-            if (isOffline && !autoWake && !explicitWakeActive) {
-                sleepMs = POLL_INTERVAL_SLOW_MS;
-            }
+            bool isOffline = (wakeState != NvComputer::CS_ONLINE);
+            bool autoWake = (m_Prefs && m_Prefs->autoWakeOnLan);
 
             // QWaitCondition replaces the previous 30×100 ms busy-poll
             // (FIXME-noted in the original code).  We wake on either
@@ -634,6 +678,13 @@ private:
             // of the time (no busy-poll cycles spent).
             {
                 QMutexLocker locker(&m_WakeMutex);
+                // §REVIEW-1215 R046：sleepMs 與等待必須在同一把 m_WakeMutex 下計算／進入，
+                // 否則 notifyExplicitWake() 落在檢查與 wait 之間時 wakeAll 沒有等待者，會睡滿 60 秒
+                const bool explicitWakeActive = (m_ExplicitWakeUntil > nowMs);
+                unsigned long sleepMs = POLL_INTERVAL_FAST_MS;
+                if (isOffline && !autoWake && !explicitWakeActive) {
+                    sleepMs = POLL_INTERVAL_SLOW_MS;
+                }
                 qint64 deadlineMs = QDateTime::currentMSecsSinceEpoch() + (qint64)sleepMs;
                 bool wokenByCv = false;
                 // §VR-LAUNCHER：抓清單途中已收到重抓要求（喚醒發生在這次等待之前）就不睡
@@ -741,12 +792,19 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
 ComputerManager::~ComputerManager()
 {
+    // §REVIEW-1215 R046：不修——解構時不等執行緒池上的背景任務（PendingAddTask 等）。等待一定要有上限（配對在等 PIN、
+    // main 對全域池也只等 30 秒），而有上限就得把計數與關閉旗標搬出本物件、任務才不會在逾時後碰已釋放的 manager；
+    // 這要改任務與 manager 的擁有關係，沒有建置與實機驗不了。
     // Stop the delayed flush thread before acquiring the lock in write mode
     // to avoid deadlocking with a flush that needs the lock in read mode.
     {
-        // Wake the delayed flush thread
-        m_DelayedFlushThread->requestInterruption();
-        m_DelayedFlushCondition.wakeOne();
+        // Wake the delayed flush thread under its mutex so an interruption can't be lost
+        // §REVIEW-1215 R046：原本鎖外 wakeOne 若落在執行緒檢查與 wait 之間，喚醒會遺失而卡死解構
+        {
+            QMutexLocker flushLock(&m_DelayedFlushMutex);
+            m_DelayedFlushThread->requestInterruption();
+            m_DelayedFlushCondition.wakeOne();
+        }
 
         // Wait for it to terminate (and finish any pending flush)
         m_DelayedFlushThread->wait();
@@ -1031,25 +1089,30 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
 // autoWakeOnLan is OFF.
 void ComputerManager::notifyExplicitWake(const QString& uuid)
 {
-    // §REVIEW-1119：getActiveThread() 會刪掉已結束的執行緒。讀鎖不互斥，和 aboutToQuit 的 interrupt() 會同時改同一份清單。
-    QWriteLocker lock(&m_Lock);
+    // §REVIEW-1215 R046：呼叫端（ComputerModel::wakeAllOfflineHosts）可能正持有 computer->lock，
+    // 這裡直接取 m_Lock 會與 PendingAddTask 的 m_Lock→computer->lock 順序相反造成死結；
+    // 排回本物件的事件迴圈再處理，讓呼叫端先放掉電腦鎖。
+    QMetaObject::invokeMethod(this, [this, uuid]() {
+        // §REVIEW-1119：getActiveThread() 會刪掉已結束的執行緒。讀鎖不互斥，和 aboutToQuit 的 interrupt() 會同時改同一份清單。
+        QWriteLocker lock(&m_Lock);
 
-    auto it = m_PollEntries.find(uuid);
-    if (it == m_PollEntries.end() || it.value() == nullptr) {
-        return;
-    }
+        auto it = m_PollEntries.find(uuid);
+        if (it == m_PollEntries.end() || it.value() == nullptr) {
+            return;
+        }
 
-    QThread* activeThread = it.value()->getActiveThread();
-    if (activeThread == nullptr) {
-        return;
-    }
+        QThread* activeThread = it.value()->getActiveThread();
+        if (activeThread == nullptr) {
+            return;
+        }
 
-    // PcMonitorThread is fully declared in this translation unit, so the
-    // qobject_cast is safe.  No-op if cast fails (defensive).
-    PcMonitorThread* monitor = qobject_cast<PcMonitorThread*>(activeThread);
-    if (monitor != nullptr) {
-        monitor->notifyExplicitWake();
-    }
+        // PcMonitorThread is fully declared in this translation unit, so the
+        // qobject_cast is safe.  No-op if cast fails (defensive).
+        PcMonitorThread* monitor = qobject_cast<PcMonitorThread*>(activeThread);
+        if (monitor != nullptr) {
+            monitor->notifyExplicitWake();
+        }
+    }, Qt::QueuedConnection);
 }
 
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
@@ -1118,9 +1181,25 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 
     emit computerStateChanged(computer);
 
-    if (computer->pendingQuit && computer->currentGameId == 0) {
-        computer->pendingQuit = false;
-        emit quitAppCompleted(QVariant());
+    // §REVIEW-1215 R046：pendingQuit／currentGameId 由 PendingQuitTask 與輪詢在寫鎖下改；
+    // 這裡要在同一次讀鎖內取值，清除時改用寫鎖並在鎖外 emit，避免資料競爭與提前完成訊號
+    bool quitCompleted = false;
+    {
+        QReadLocker lock(&computer->lock);
+        quitCompleted = computer->pendingQuit && computer->currentGameId == 0;
+    }
+    if (quitCompleted) {
+        bool cleared = false;
+        {
+            QWriteLocker lock(&computer->lock);
+            if (computer->pendingQuit && computer->currentGameId == 0) {
+                computer->pendingQuit = false;
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            emit quitAppCompleted(QVariant());
+        }
     }
 
     // Save updates to this host
@@ -1241,8 +1320,19 @@ public:
         // Delete the polling entry first. This will stop all polling threads too.
         delete m_PollingEntry;
 
-        // Delete cached box art
-        BoxArtManager::deleteBoxArt(m_Computer);
+        // §REVIEW-1215 R046：刪除期間同一 UUID 可能已被重新加入（mDNS／手動），
+        // 在 m_Lock 下確認沒有新主機再刪封面，避免把新抓好的封面刪掉或和寫入交錯
+        QString uuid;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            uuid = m_Computer->uuid;
+        }
+        {
+            QReadLocker hostsLock(&m_ComputerManager->m_Lock);
+            if (!m_ComputerManager->m_KnownHosts.contains(uuid)) {
+                BoxArtManager::deleteBoxArt(m_Computer);
+            }
+        }
 
         // §REVIEW-1213 H8：NvComputer 本身不在這裡 delete。輪詢執行緒已排進 GUI 佇列的 computerStateChanged、
         // 抓封面（NetworkBoxArtLoadTask）、配對／結束遊戲任務、AppModel 都還握著同一個裸指標；
@@ -1267,7 +1357,11 @@ void ComputerManager::deleteHost(NvComputer* computer)
         // 把剛刪掉的列加回去，worker 之後 delete 物件，模型就留著懸空指標。改成在這裡（GUI 執行緒）同步摘掉，
         // m_PollEntries 也一起摘：刪掉後馬上重加同一個 uuid 時，新主機才會開自己的輪詢執行緒，不會沿用即將被刪的 entry
         QWriteLocker lock(&m_Lock);
-        const QString uuid = computer->uuid;
+        QString uuid;
+        {
+            QReadLocker computerLock(&computer->lock);
+            uuid = computer->uuid;
+        }
         if (m_KnownHosts.value(uuid) != computer) {
             // 已經刪過（雙擊刪除、或同一 uuid 已換成新物件）
             return;
@@ -1447,23 +1541,33 @@ signals:
 private:
     void run()
     {
-        NvHTTP http(m_Computer);
+        // §REVIEW-1215 R046：NvHTTP(NvComputer*) 會直接讀 activeAddress／activeHttpsPort／serverCert，
+        // 必須在電腦讀鎖下複製；name 也一併快照供 log 使用
+        NvAddress address;
+        uint16_t httpsPort = 0;
+        QSslCertificate serverCert;
+        int runningGame;
+        bool viaRelay;
+        QString hostUuid;
+        QString hostName;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            address = m_Computer->activeAddress;
+            httpsPort = m_Computer->activeHttpsPort;
+            serverCert = m_Computer->serverCert;
+            runningGame = m_Computer->currentGameId;
+            viaRelay = m_Computer->onlineViaRelay;
+            hostUuid = m_Computer->uuid;
+            hostName = m_Computer->name;
+        }
+        NvHTTP http(address, httpsPort, serverCert);
 
         try {
-            int runningGame;
-            bool viaRelay;
-            QString hostUuid;
-            {
-                QReadLocker lock(&m_Computer->lock);
-                runningGame = m_Computer->currentGameId;
-                viaRelay = m_Computer->onlineViaRelay;
-                hostUuid = m_Computer->uuid;
-            }
             // §REVIEW-1213 RELAY-QUIT：只能經 relay 連到 host 時改走 relay（直連 HTTPS 必定失敗，命令列 quit 停在錯誤對話框、app 也沒關；見 RelayLookup::quitApp）
             StreamingPreferences* prefs = viaRelay ? StreamingPreferences::get(nullptr) : nullptr;
             const bool useRelay = prefs && !prefs->relayUrl.isEmpty() && !hostUuid.isEmpty();
             if (runningGame != 0 && useRelay) {
-                qInfo() << "[VIPLE-QUIT]" << m_Computer->name << "is only reachable through the relay - quitting via relay";
+                qInfo() << "[VIPLE-QUIT]" << hostName << "is only reachable through the relay - quitting via relay";
                 switch (RelayLookup::quitApp(prefs->relayUrl, prefs->relayPsk, hostUuid)) {
                 case RelayLookup::QuitResult::Quit:
                     break;
@@ -1478,7 +1582,7 @@ private:
                 http.quitApp();
             }
             else {
-                qInfo() << "[VIPLE-QUIT] nothing is running on" << m_Computer->name << "any more - quit finishes right away";
+                qInfo() << "[VIPLE-QUIT] nothing is running on" << hostName << "any more - quit finishes right away";
             }
             // §QUIT-HANG（2026-11-18）：完成要自己通知，不能只等輪詢發現「狀態變了」。
             // 串流結束時 client 已經送過一次 /cancel；清單還顯示「執行中」的那幾秒按「結束遊戲」，輪到這裡時
@@ -1598,8 +1702,7 @@ public:
           m_Name(name),
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
-          m_Mdns(mdns),
-          m_AboutToQuit(false)
+          m_Mdns(mdns)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
                 computerManager, &ComputerManager::computerAddCompleted);
@@ -1624,7 +1727,7 @@ signals:
 private:
     void handleAboutToQuit()
     {
-        m_AboutToQuit = true;
+        m_AboutToQuit.store(true);
     }
 
     QString fetchServerInfo(NvHTTP& http)
@@ -1632,7 +1735,8 @@ private:
         QString serverInfo;
 
         // Do nothing if we're quitting
-        if (m_AboutToQuit) {
+        // §REVIEW-1215 R046：m_AboutToQuit 由 GUI 執行緒寫、池執行緒讀，改成 atomic
+        if (m_AboutToQuit.load()) {
             return QString();
         }
 
@@ -1647,6 +1751,9 @@ private:
                 if (e.getError() == QNetworkReply::ServiceUnavailableError && !m_Mdns) {
                     qWarning() << "Retrying request in 5 seconds after ServiceUnavailableError";
                     QThread::sleep(5);
+                    if (m_AboutToQuit.load()) {
+                        return QString();
+                    }
                     serverInfo = http.getServerInfo(NvHTTP::NVLL_VERBOSE);
                     qInfo() << "Retry successful";
                 }
@@ -1882,7 +1989,15 @@ private:
 
                 // Tell our client if something changed
                 if (changed) {
-                    qInfo() << existingComputer->name << "is now at" << existingComputer->activeAddress.toString();
+                    // §REVIEW-1215 R046：解鎖後不能直接讀 name／activeAddress，先快照
+                    QString existingName;
+                    QString existingAddress;
+                    {
+                        QReadLocker computerLock(&existingComputer->lock);
+                        existingName = existingComputer->name;
+                        existingAddress = existingComputer->activeAddress.toString();
+                    }
+                    qInfo() << existingName << "is now at" << existingAddress;
                     emit computerStateChanged(existingComputer);
                 }
             }
@@ -1932,7 +2047,7 @@ private:
     NvAddress m_Address;
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
-    bool m_AboutToQuit;
+    std::atomic<bool> m_AboutToQuit {false};
 };
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address)

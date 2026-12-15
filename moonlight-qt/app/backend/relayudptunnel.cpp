@@ -82,10 +82,8 @@ void RelayUdpTunnel::stop() {
         ::shutdown((int)m_WsFd, SHUT_RDWR);
 #endif
     }
-    if (m_TunnelFd != -1) {
-        ::closesocket((SOCKET)m_TunnelFd);
-        m_TunnelFd = -1;
-    }
+    // §REVIEW-1215 R048：不要在 stop() 關掉 tunnel UDP socket；run() 還在用區域變數 tunnelSock，
+    // 這個 fd 被關後可能立刻被別處重用。只設 m_Stop，select() 最多 2 ms 就會返回，讓 run() 自己收尾關閉。
 }
 
 bool RelayUdpTunnel::startAndWaitReady(int timeoutMs) {
@@ -272,6 +270,8 @@ void RelayUdpTunnel::run() {
         if (endIdx >= 0) { hsResp.append(ws->read(endIdx + 4)); break; }
         hsResp.append(ws->readAll());
     }
+    // §REVIEW-1215 R048：不修——握手照舊只看回應裡有沒有 101。照 RFC 6455 驗 Sec-WebSocket-Accept 的話，
+    // 現行 relay（relay_server.py 的 WS_MAGIC）用的不是 RFC 的 GUID，握手必定失敗（同 §REVIEW-1215 R020 的決定）。
     if (!hsResp.contains("101")) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-UDPTUN] WS handshake failed");
@@ -401,9 +401,15 @@ void RelayUdpTunnel::run() {
      * -------------------------------------------------------------- */
     QVector<ProxySock> proxies;
     proxies.reserve(m_ServerPorts.size());
+    bool anyBindFailed = false;
     for (uint16_t p : m_ServerPorts) {
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (s == INVALID_SOCKET) continue;
+        if (s == INVALID_SOCKET) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UDPTUN] socket() for server port %u failed", p);
+            anyBindFailed = true;
+            break;
+        }
         sockaddr_in a = {};
         a.sin_family = AF_INET;
         a.sin_port = 0;  // OS-assigned
@@ -418,14 +424,20 @@ void RelayUdpTunnel::run() {
                         "[VIPLE-UDPTUN] bind 127.0.0.1:0 (for server port %u) "
                         "failed (err=%d)", p, err);
             closesocket(s);
-            continue;
+            anyBindFailed = true;
+            break;
         }
         // Read back the OS-chosen port.
         sockaddr_in got = {};
         socklen_t gotLen = sizeof(got);
         uint16_t localPort = 0;
-        if (getsockname(s, (sockaddr *)&got, &gotLen) == 0) {
-            localPort = ntohs(got.sin_port);
+        if (getsockname(s, (sockaddr *)&got, &gotLen) != 0 ||
+            (localPort = ntohs(got.sin_port)) == 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UDPTUN] getsockname failed for server port %u", p);
+            closesocket(s);
+            anyBindFailed = true;
+            break;
         }
         ProxySock ps;
         ps.fd = s;
@@ -436,7 +448,12 @@ void RelayUdpTunnel::run() {
                     "[VIPLE-UDPTUN] proxy bound 127.0.0.1:%u -> server port %u",
                     localPort, p);
     }
-    if (proxies.isEmpty()) {
+    // §REVIEW-1215 R048：任何一個要求的 port 綁不起來就不能回報 ready；否則 portMap 缺項，
+    // RTSP rewrite 找不到對應的 local proxy，該通道會直接失敗。
+    if (m_ServerPorts.isEmpty() || anyBindFailed || proxies.size() != m_ServerPorts.size()) {
+        for (auto &ps : proxies) {
+            if (ps.fd != INVALID_SOCKET) closesocket(ps.fd);
+        }
         tunnelSock = releaseTunnel(tunnelSock);
         releaseWs(ws); m_AllocFailed = true; return;
     }
@@ -558,13 +575,14 @@ void RelayUdpTunnel::run() {
     qint64 wsLastDrainMs = 0;
     qint64 wsLastPingMs = 0;
     bool wsKeepaliveLost = false;
+    bool flowClosed = false;
 
     // Single-threaded loop. We can't use a separate reader thread on
     // the WS socket because QAbstractSocket is thread-affined — the
     // write side on this thread would race with reads on another.
     // Instead, each iteration: poll proxies with select (short timeout)
     // and additionally drain any pending WS frames (only in WS mode).
-    while (!m_Stop.load()) {
+    while (!m_Stop.load() && !flowClosed) {
         if (useUdpCarrier && !wsKeepaliveLost && wsKeepalive.elapsed() - wsLastDrainMs >= 1000) {
             wsLastDrainMs = wsKeepalive.elapsed();
             if (wsLastDrainMs - wsLastPingMs >= 20000) {
@@ -581,8 +599,8 @@ void RelayUdpTunnel::run() {
                 ws->waitForReadyRead(0);
             }
             for (;;) {
-                QByteArray ignored;
-                const RelayWs::ReadResult rr = RelayWs::readFrame(ws, wsDec, 0, &ignored);
+                QByteArray frame;
+                const RelayWs::ReadResult rr = RelayWs::readFrame(ws, wsDec, 0, &frame);
                 if (rr == RelayWs::ReadResult::Closed) {
                     // relay 那邊斷了：flow 已經被 relay 收掉，影像也會停；只記一次，串流由上層的逾時處理
                     wsKeepaliveLost = true;
@@ -592,6 +610,18 @@ void RelayUdpTunnel::run() {
                     break;
                 }
                 if (rr != RelayWs::ReadResult::Frame) {
+                    break;
+                }
+                // §REVIEW-1215 R048：relay 關掉 flow 時只送 udp_tunnel_closed 文字訊框（WS 仍開著），
+                // 不處理的話會繼續把封包送往已失效的 flow；收到本 flow 的通知就收尾。
+                const QJsonObject msg = QJsonDocument::fromJson(frame).object();
+                if (msg.value(QStringLiteral("type")).toString() == QLatin1String("udp_tunnel_closed") &&
+                    msg.value(QStringLiteral("flow_id")).toInt(-1) == (int)flow.flow_id) {
+                    flowClosed = true;
+                    wsKeepaliveLost = true;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-UDPTUN] relay closed flow_id=%u while streaming over the UDP carrier",
+                                flow.flow_id);
                     break;
                 }
             }

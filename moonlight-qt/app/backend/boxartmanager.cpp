@@ -77,22 +77,22 @@ BoxArtManager::BoxArtManager(QObject *parent) :
 }
 
 QString
-BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
+BoxArtManager::getFilePathForBoxArt(const QString& uuid, int appId)
 {
     QDir dir = m_BoxArtDir;
 
     // §REVIEW-1104：uuid 不合法或解析後不在 boxart 根目錄下，就不要建立或寫入封面
-    if (!isSafeBoxArtUuid(computer->uuid)) {
+    if (!isSafeBoxArtUuid(uuid)) {
         return QString();
     }
 
     // Create the cache directory if it did not already exist
-    if (!dir.exists(computer->uuid)) {
-        dir.mkdir(computer->uuid);
+    if (!dir.exists(uuid)) {
+        dir.mkdir(uuid);
     }
 
     // Change to this computer's box art cache folder
-    if (!dir.cd(computer->uuid) || !isInsideBoxArtRoot(m_BoxArtDir, dir)) {
+    if (!dir.cd(uuid) || !isInsideBoxArtRoot(m_BoxArtDir, dir)) {
         return QString();
     }
 
@@ -105,9 +105,11 @@ class NetworkBoxArtLoadTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, NvComputer* computer, NvApp& app)
+    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, NvComputer* computer,
+                          const BoxArtManager::BoxArtNetworkTarget& target, NvApp& app)
         : m_Bam(boxArtManager),
           m_Computer(computer),
+          m_Target(target),
           m_App(app)
     {
         connect(this, &NetworkBoxArtLoadTask::boxArtFetchCompleted,
@@ -120,24 +122,37 @@ signals:
 private:
     void run()
     {
-        QUrl image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
+        QUrl image = m_Bam->loadBoxArtFromNetwork(m_Target, m_App.id);
         if (image.isEmpty()) {
             // Give it another shot if it fails once
-            image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
+            image = m_Bam->loadBoxArtFromNetwork(m_Target, m_App.id);
         }
         emit boxArtFetchCompleted(m_Computer, m_App, image);
     }
 
     BoxArtManager* m_Bam;
-    NvComputer* m_Computer;
+    NvComputer* m_Computer;   // 只當身分指標傳回，工作執行緒不解參考
+    BoxArtManager::BoxArtNetworkTarget m_Target;
     NvApp m_App;
 };
 
 QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 {
+    BoxArtNetworkTarget target;
+    {
+        QReadLocker lock(&computer->lock);
+        target.uuid = computer->uuid;
+        target.address = computer->activeAddress;
+        target.httpsPort = computer->activeHttpsPort;
+        target.serverCert = computer->serverCert;
+    }
+
     // Try to open the cached file if it exists and contains data
-    QFile cacheFile(getFilePathForBoxArt(computer, app.id));
-    if (cacheFile.exists() && cacheFile.size() > 0) {
+    const QString cachePath = getFilePathForBoxArt(target.uuid, app.id);
+    QFile cacheFile(cachePath);
+    // §REVIEW-1215 R046：不修——快取命中時不解碼驗證：這裡是 GUI 執行緒（AppModel::data），每次讀封面都解一次 PNG 會讓清單捲動卡頓；
+    // 殘缺檔的來源已由下面「先寫暫存檔再改名」擋掉
+    if (!cachePath.isEmpty() && cacheFile.exists() && cacheFile.size() > 0) {
         return QUrl::fromLocalFile(cacheFile.fileName());
     }
 
@@ -157,7 +172,7 @@ QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 
     // If we get here, we need to fetch asynchronously.
     // Kick off a worker on our thread pool to do just that.
-    NetworkBoxArtLoadTask* netLoadTask = new NetworkBoxArtLoadTask(this, computer, app);
+    NetworkBoxArtLoadTask* netLoadTask = new NetworkBoxArtLoadTask(this, computer, target, app);
     m_ThreadPool.start(netLoadTask);
 
     // Return the placeholder then we can notify the caller
@@ -167,8 +182,14 @@ QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 
 void BoxArtManager::deleteBoxArt(NvComputer* computer)
 {
+    // §REVIEW-1215 R046：uuid 是隱式共享 QString，與 update／rename 同時讀也有競爭，先拿讀鎖複製
+    QString uuid;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+    }
     // §REVIEW-1104：uuid 含 .. 或絕對路徑時，刪主機會把 boxart 以外的目錄整棵刪掉
-    if (!isSafeBoxArtUuid(computer->uuid)) {
+    if (!isSafeBoxArtUuid(uuid)) {
         return;
     }
 
@@ -176,7 +197,7 @@ void BoxArtManager::deleteBoxArt(NvComputer* computer)
     const QDir root = dir;
 
     // Delete everything in this computer's box art directory
-    if (dir.cd(computer->uuid) && isInsideBoxArtRoot(root, dir)) {
+    if (dir.cd(uuid) && isInsideBoxArtRoot(root, dir)) {
         dir.removeRecursively();
     }
 }
@@ -205,11 +226,18 @@ void BoxArtManager::handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QU
     }
 }
 
-QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
+QUrl BoxArtManager::loadBoxArtFromNetwork(const BoxArtNetworkTarget& target, int appId)
 {
-    NvHTTP http(computer);
+    // §REVIEW-1215 R046：改用主執行緒在讀鎖下複製的連線參數建 NvHTTP，不跨執行緒讀 NvComputer 欄位
+    if (target.address.isNull()) {
+        return QUrl();
+    }
+    NvHTTP http(target.address, target.httpsPort, target.serverCert);
 
-    QString cachePath = getFilePathForBoxArt(computer, appId);
+    const QString cachePath = getFilePathForBoxArt(target.uuid, appId);
+    if (cachePath.isEmpty()) {
+        return QUrl();
+    }
     QImage image;
     try {
         image = http.getBoxArt(appId);
@@ -217,12 +245,20 @@ QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
 
     // Cache the box art on disk if it loaded
     if (!image.isNull()) {
-        if (image.save(cachePath)) {
-            return QUrl::fromLocalFile(cachePath);
+        // §REVIEW-1215 R046：先寫 .tmp 再改名，避免中斷時留下殘缺 PNG 被當成有效快取。
+        // 副檔名是 .tmp，格式要明講（QImage::save 靠副檔名猜格式，猜不到就存不了）；
+        // QFile::rename 不覆寫既有檔，舊的（例如以前留下的 0 位元組檔）先拿掉
+        const QString tmpPath = cachePath + QStringLiteral(".tmp");
+        if (image.save(tmpPath, "PNG")) {
+            QFile::remove(cachePath);
+            if (QFile::rename(tmpPath, cachePath)) {
+                return QUrl::fromLocalFile(cachePath);
+            }
+            QFile::remove(tmpPath);
         }
         else {
             // A failed save() may leave a zero byte file. Make sure that's removed.
-            QFile(cachePath).remove();
+            QFile::remove(tmpPath);
         }
     }
 

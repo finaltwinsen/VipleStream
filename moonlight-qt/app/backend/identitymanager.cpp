@@ -3,6 +3,7 @@
 
 #include <QDebug>
 #include <QFile>
+#include <QRandomGenerator>
 
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -184,6 +185,11 @@ IdentityManager::getSslKey()
 
         EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
         BIO_free(bio);
+        // §REVIEW-1215 R046：解析失敗時 pk 是 nullptr，原本照樣傳進 PEM_write_bio_*，損壞但非空的私鑰會踩空指標
+        if (pk == nullptr) {
+            qWarning() << "[VIPLE-IDENTITY] failed to parse private key";
+            return QSslKey();
+        }
 
         bio = BIO_new(BIO_s_mem());
         THROW_BAD_ALLOC_IF_NULL(bio);
@@ -236,8 +242,12 @@ IdentityManager::getUniqueId()
         }
         else {
             // Generate a new unique ID in base 16
-            uint64_t uid;
-            RAND_bytes(reinterpret_cast<unsigned char*>(&uid), sizeof(uid));
+            // §REVIEW-1215 R046：檢查 RAND_bytes 回傳值並先初始化 uid；失敗才退回 QRandomGenerator::system()
+            uint64_t uid = 0;
+            if (RAND_bytes(reinterpret_cast<unsigned char*>(&uid), sizeof(uid)) != 1) {
+                qWarning() << "[VIPLE-IDENTITY] RAND_bytes failed; using QRandomGenerator::system()";
+                uid = QRandomGenerator::system()->generate64();
+            }
             m_CachedUniqueId = QString::number(uid, 16);
 
             qInfo() << "Generated new unique ID:" << m_CachedUniqueId;

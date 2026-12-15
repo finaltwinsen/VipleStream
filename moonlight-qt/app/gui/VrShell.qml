@@ -97,6 +97,8 @@ Item {
     Timer {
         id: unfocusedTimer
         // 開一下儀表板不要馬上停
+        // §REVIEW-1215 R052：VrLauncher::shellFocused 初始為 true（PERF-1113），目前沒有初始即 false 的路徑；
+        // 未來接上初始值可能是 false 的狀態回呼時，要在這裡補上啟動
         interval: 60000
         onTriggered: window.unfocusedLong = true
     }

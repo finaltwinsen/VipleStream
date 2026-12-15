@@ -25,6 +25,7 @@
 #include <QMutexLocker>
 
 #include <QUrl>
+#include <QList>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QCryptographicHash>
@@ -45,6 +46,17 @@
 static QByteArray tunWsFrame(const QByteArray &payload) {
     // §REVIEW-1213 M6：改用共用的編碼（長度 ≥ 65536 時原本的 int 右移 32～56 位元是未定義行為／被截斷成 16 位元）
     return RelayWs::clientFrame(payload);
+}
+
+// §REVIEW-1215 R047：精確要求 status line 的 101；不驗 Sec-WebSocket-Accept 是同 §REVIEW-1215 R020 的理由
+// （現行已部署 relay 的 WS_MAGIC 不是 RFC 6455 的 GUID，照 RFC 驗會連不上）
+static bool tunWsHandshakeOk(const QByteArray &resp) {
+    const int lineEnd = resp.indexOf("\r\n");
+    const QByteArray statusLine = lineEnd >= 0 ? resp.left(lineEnd) : resp;
+    const QList<QByteArray> parts = statusLine.split(' ');
+    return parts.size() >= 2 &&
+           (parts.at(0) == "HTTP/1.1" || parts.at(0) == "HTTP/1.0") &&
+           parts.at(1) == "101";
 }
 
 // §REVIEW-1213 H22／M6：WS 訊框改由 relaywsio.h 的 RelayWs::readFrame 讀。原本 tunWsRead 用 50／100 ms 的逾時讀訊框，
@@ -68,6 +80,8 @@ RelayTcpTunnel::~RelayTcpTunnel() {
 
 uint16_t RelayTcpTunnel::startAndGetPort() {
     QThread::start();
+    // §REVIEW-1215 R047：不修——維持「port 一 listen 好就回傳」。改成等 relay 握手完成的話，握手超過這裡的 3 秒
+    //（worker 自己的逾時是 10 秒）就回 0，呼叫端會組出 127.0.0.1:0；原本先連上本機 port 等 worker accept 是連得上的。
     // Wait for the port to be assigned by the thread
     for (int i = 0; i < 300 && m_LocalPort == 0 && !m_Stop; i++) {
         QThread::msleep(10);
@@ -104,8 +118,11 @@ void RelayTcpTunnel::publishRelaySocket(qintptr fd) {
 void RelayTcpTunnel::run() {
     // Create TCP server INSIDE the thread (Qt objects must be used in their own thread)
     QTcpServer server;
-    server.listen(QHostAddress::LocalHost, 0);
-    m_LocalPort = server.serverPort();
+    if (!server.listen(QHostAddress::LocalHost, 0)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] cannot listen on localhost");
+        return;
+    }
+    m_LocalPort.store(server.serverPort(), std::memory_order_release);
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-TUNNEL] Listening on localhost:%d -> server %s port %d",
@@ -142,7 +159,8 @@ void RelayTcpTunnel::run() {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] TLS connect failed: %s",
                         qPrintable(ssl->errorString()));
             publishRelaySocket(-1);
-            delete ssl; return;
+            delete ssl;
+            return;
         }
         relaySock = ssl;
     } else {
@@ -151,7 +169,8 @@ void RelayTcpTunnel::run() {
         publishRelaySocket(tcp->socketDescriptor());
         if (!tcp->waitForConnected(10000)) {
             publishRelaySocket(-1);
-            delete tcp; return;
+            delete tcp;
+            return;
         }
         relaySock = tcp;
     }
@@ -180,7 +199,7 @@ void RelayTcpTunnel::run() {
         if (endIdx >= 0) { hsResp.append(relaySock->read(endIdx + 4)); break; }
         else hsResp.append(relaySock->readAll());
     }
-    if (!hsResp.contains("101")) {
+    if (!tunWsHandshakeOk(hsResp)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] WS handshake failed");
         releaseRelay(relaySock); return;
     }
@@ -207,8 +226,16 @@ void RelayTcpTunnel::run() {
     relaySock->write(tunWsFrame(QJsonDocument(regMsg).toJson(QJsonDocument::Compact)));
     relaySock->waitForBytesWritten(5000);
     {
-        QByteArray registered;
-        RelayWs::readFrame(relaySock, wsDec, 5000, &registered); // consume register response
+        QByteArray regResp;
+        const RelayWs::ReadResult rr = RelayWs::readFrame(relaySock, wsDec, 5000, &regResp);
+        // §REVIEW-1215 R047：原本讀完 register 回應就丟棄，認證失敗也照樣繼續；改要求在時間內收到 JSON type=registered
+        const QJsonObject regObj = QJsonDocument::fromJson(regResp).object();
+        if (rr != RelayWs::ReadResult::Frame
+            || regObj.value(QStringLiteral("type")).toString() != QLatin1String("registered")) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] relay register failed");
+            releaseRelay(relaySock);
+            return;
+        }
     }
 
     // Request TCP tunnel to server (once, for the whole session)
@@ -347,6 +374,8 @@ void RelayTcpTunnel::run() {
                             }
                             decoded = std::move(rewritten);
                         }
+                        // §REVIEW-1215 R047：不修——維持直接 ::send。這條連線的讀取是對同一個 fd 直接 ::recv，
+                        // 改用 QTcpSocket::write＋waitForBytesWritten 可能把還沒讀的資料收進 Qt 的緩衝、::recv 就讀不到；沒有實測不換。
                         // Write directly to socket fd for reliability
 #ifdef _WIN32
                         ::send((SOCKET)localFd, decoded.constData(), decoded.size(), 0);

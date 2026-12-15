@@ -150,14 +150,15 @@ QString youtubeId(const QUrl& u)
 }
 
 // 背景工作的結果排回 GUI 執行緒；provider 已經不在就丟掉
-void post(const std::shared_ptr<bool>& alive, VideoThumbProvider* provider, const QString& key, const QImage& img, const QString& err,
-          bool definitive, const char* kind)
+void post(const std::shared_ptr<bool>& alive, VideoThumbProvider* provider, const QString& key, quint64 jobId, const QImage& img,
+          const QString& err, bool definitive, const char* kind)
 {
+    // §REVIEW-1215 R049：把工作的世代編號一起帶回 GUI 執行緒，舊工作晚到的結果不能交給同鍵的新請求。
     QMetaObject::invokeMethod(
         QCoreApplication::instance(),
-        [alive, provider, key, img, err, definitive, kind]() {
+        [alive, provider, key, jobId, img, err, definitive, kind]() {
             if (*alive) {
-                provider->complete(key, img, err, definitive, kind);
+                provider->complete(key, jobId, img, err, definitive, kind);
             }
         },
         Qt::QueuedConnection);
@@ -243,7 +244,7 @@ private:
         if (m_Provider->joinPending(key, this)) {
             return true;
         }
-        m_Cancel = m_Provider->beginPending(key, this);
+        m_Cancel = m_Provider->beginPending(key, this, &m_JobId);
         return false;
     }
 
@@ -270,18 +271,19 @@ private:
         const auto alive = m_Alive;
         VideoThumbProvider* provider = m_Provider;
         const QString key = m_Key;
+        const quint64 jobId = m_JobId;
         const CancelFlag cancel = m_Cancel;
-        m_Provider->decodePool()->start([alive, provider, key, cancel, path]() {
+        m_Provider->decodePool()->start([alive, provider, key, jobId, cancel, path]() {
             if (cancel->load()) {
                 return;  // 沒人等了
             }
             const QImage img = extractLocalFrame(path, cancel);
             if (!cancel->load()) {
-                post(alive, provider, key, img, QStringLiteral("could not decode a frame"), true, "local");
+                post(alive, provider, key, jobId, img, QStringLiteral("could not decode a frame"), true, "local");
             }
         });
 #else
-        m_Provider->complete(m_Key, {}, QStringLiteral("local thumbnails need the video player build"), true, "local");
+        m_Provider->complete(m_Key, m_JobId, {}, QStringLiteral("local thumbnails need the video player build"), true, "local");
 #endif
     }
 
@@ -317,9 +319,10 @@ private:
         const auto alive = m_Alive;
         VideoThumbProvider* provider = m_Provider;
         const QString key = m_Key;
+        const quint64 jobId = m_JobId;
         const CancelFlag cancel = m_Cancel;
         const QString query = QStringLiteral("root=%1&path=%2").arg(root).arg(QString::fromLatin1(QUrl::toPercentEncoding(path)));
-        m_Provider->hostPool()->start([alive, provider, key, cancel, query, address, httpsPort, serverCert]() {
+        m_Provider->hostPool()->start([alive, provider, key, jobId, cancel, query, address, httpsPort, serverCert]() {
             if (cancel->load()) {
                 return;
             }
@@ -345,7 +348,7 @@ private:
                 err = QStringLiteral("request failed");
             }
             if (!cancel->load() || !img.isNull()) {
-                post(alive, provider, key, img, err, definitive, "host");
+                post(alive, provider, key, jobId, img, err, definitive, "host");
             }
         });
     }
@@ -406,8 +409,10 @@ private:
         const auto alive = m_Alive;
         VideoThumbProvider* provider = m_Provider;
         const QString key = m_Key;
+        const quint64 jobId = m_JobId;
         // 回應物件可能先被刪掉：結果交給 provider（以 reply 為 context，provider 在就處理）
-        QObject::connect(reply, &QNetworkReply::finished, reply, [alive, provider, key, reply]() {
+        // §REVIEW-1215 R049：已取消的回覆也交給 complete()：圖照存快取，世代不符時不交付、不記成拿不到
+        QObject::connect(reply, &QNetworkReply::finished, reply, [alive, provider, key, jobId, reply]() {
             reply->deleteLater();
             if (!*alive) {
                 return;
@@ -423,7 +428,7 @@ private:
                     img = img.scaledToWidth(kThumbWidth, Qt::SmoothTransformation);
                 }
             }
-            provider->complete(key, img, reply->errorString(), definitive, "youtube");
+            provider->complete(key, jobId, img, reply->errorString(), definitive, "youtube");
         });
     }
 
@@ -431,6 +436,7 @@ private:
     std::shared_ptr<bool> m_Alive;
     QString m_Id;
     QString m_Key;
+    quint64 m_JobId = 0;
     CancelFlag m_Cancel;
     bool m_Joined = false;
     QImage m_Image;
@@ -522,12 +528,16 @@ bool VideoThumbProvider::joinPending(const QString& key, QQuickImageResponse* r)
     return true;
 }
 
-std::shared_ptr<std::atomic<bool>> VideoThumbProvider::beginPending(const QString& key, QQuickImageResponse* r)
+std::shared_ptr<std::atomic<bool>> VideoThumbProvider::beginPending(const QString& key, QQuickImageResponse* r, quint64* jobId)
 {
     Pending p;
     p.waiters.append(QPointer<QQuickImageResponse>(r));
     p.cancel = std::make_shared<std::atomic<bool>>(false);
+    p.jobId = ++m_NextJobId;
     m_Pending.insert(key, p);
+    if (jobId != nullptr) {
+        *jobId = p.jobId;
+    }
     return p.cancel;
 }
 
@@ -545,12 +555,30 @@ void VideoThumbProvider::withdraw(const QString& key, QQuickImageResponse* r)
     }
 }
 
-void VideoThumbProvider::complete(const QString& key, const QImage& img, const QString& err, bool definitive, const char* kind)
+void VideoThumbProvider::complete(const QString& key, quint64 jobId, const QImage& img, const QString& err, bool definitive, const char* kind)
 {
+    // §REVIEW-1215 R049：抓回來的圖照舊先寫快取（鍵相同就是同一張圖；主機縮圖被取消後仍交回來就是為了存下來，
+    // 不然快速捲動時每一張都要主機重解一次）。世代比對只擋「交付」與「記成拿不到」。
     if (!img.isNull()) {
         img.save(cachePath(key), "JPG", 82);
     }
-    else if (definitive) {
+    const auto it = m_Pending.find(key);
+    if (it == m_Pending.end() || it->jobId != jobId) {
+        return;
+    }
+    const QList<QPointer<QQuickImageResponse>> waiters = it->waiters;
+    bool hasWaiter = false;
+    for (const auto& w : waiters) {
+        if (!w.isNull()) {
+            hasWaiter = true;
+            break;
+        }
+    }
+    m_Pending.erase(it);
+    if (!hasWaiter) {
+        return;
+    }
+    if (img.isNull() && definitive) {
         m_Missing.insert(key);
     }
     (img.isNull() ? m_StatFail : m_StatOk)++;
@@ -562,12 +590,6 @@ void VideoThumbProvider::complete(const QString& key, const QImage& img, const Q
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-THUMB] %s: no thumbnail (%s%s)", kind, qPrintable(err),
                     definitive ? "" : "; will retry later");
     }
-    const auto it = m_Pending.find(key);
-    if (it == m_Pending.end()) {
-        return;  // 沒人等了（全都取消）
-    }
-    const QList<QPointer<QQuickImageResponse>> waiters = it->waiters;
-    m_Pending.erase(it);
     for (const auto& w : waiters) {
         if (!w.isNull()) {
             static_cast<VideoThumbResponse*>(w.data())->deliver(img, err);

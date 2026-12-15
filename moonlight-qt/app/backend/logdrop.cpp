@@ -54,6 +54,7 @@
 struct LogDropSpoolOps {
     static bool allowed(LogDrop* owner);
     static bool shuttingDown(LogDrop* owner);
+    static uint32_t consentGeneration(LogDrop* owner);
     static void noteSuccess(LogDrop* owner, const QString& code);
 };
 
@@ -65,6 +66,11 @@ bool LogDropSpoolOps::allowed(LogDrop* owner)
 bool LogDropSpoolOps::shuttingDown(LogDrop* owner)
 {
     return owner != nullptr && owner->m_Shutdown.load();
+}
+
+uint32_t LogDropSpoolOps::consentGeneration(LogDrop* owner)
+{
+    return owner != nullptr ? owner->m_ConsentGen.load(std::memory_order_acquire) : 0;
 }
 
 void LogDropSpoolOps::noteSuccess(LogDrop* owner, const QString& code)
@@ -187,6 +193,8 @@ bool processAlive(qint64 pid)
 #if defined(Q_OS_WIN)
     HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (handle == nullptr) {
+        // §REVIEW-1215 R046：不修——開不了一律當死亡。重開機後舊 PID 常被系統服務拿走，一般權限開它就是拒絕存取；
+        // 把拒絕存取當存活會讓那一次的當機報告送不出去、claim 檔一直不回收。本程式的各行程都是同一個使用者與權限。
         return false;
     }
     DWORD code = 0;
@@ -363,7 +371,7 @@ UploadResult interpret(bool hasStatus, int status, const QString& raw)
     return failure(error);
 }
 
-UploadResult postBody(const QByteArray& body)
+UploadResult postBody(const QByteArray& body, LogDrop* owner, bool requireConsent, uint32_t consentGen)
 {
     const QString devUrl = GlobalCommandLineParser::devLogdropUrl();
     const QString targetUrl = devUrl.isEmpty() ? QString::fromLatin1(kEndpoint) : devUrl;
@@ -377,7 +385,36 @@ UploadResult postBody(const QByteArray& body)
     QNetworkReply* reply = nam.post(request, body);
     QEventLoop loop;
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    loop.exec();
+    bool aborted = false;
+    QString abortReason;
+    const auto checkAbort = [&]() {
+        if (aborted) {
+            return;
+        }
+        if (requireConsent &&
+                 (LogDropSpoolOps::consentGeneration(owner) != consentGen || !LogDropSpoolOps::allowed(owner))) {
+            aborted = true;
+            abortReason = QStringLiteral("consent");
+        }
+        if (aborted) {
+            reply->abort();
+        }
+    };
+    QTimer abortTimer;
+    if (owner != nullptr && requireConsent) {
+        // §REVIEW-1215 R046：封鎖在 QEventLoop 期間定期檢查同意世代，撤銷了就 abort 進行中的請求
+        QObject::connect(&abortTimer, &QTimer::timeout, &loop, checkAbort);
+        abortTimer.start(100);
+        checkAbort();
+    }
+    if (!aborted) {
+        loop.exec();
+    }
+    abortTimer.stop();
+    if (aborted) {
+        delete reply;
+        return failure(abortReason);
+    }
     const QVariant statusValue = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     const bool hasStatus = statusValue.isValid();
     const int status = statusValue.toInt();
@@ -1065,14 +1102,22 @@ void reclaimFilesUnlocked(bool startup)
         const QString stem = QString::fromLatin1(file.name.stem.data(), static_cast<int>(file.name.stem.size()));
         const QString ready = QFileInfo(file.path).dir().filePath(stem + QStringLiteral(".spool"));
         if (!QFile::rename(file.path, ready)) {
-            // 同名 ready 已在。認領檔留著會再送一次。
-            if (QFile::remove(file.path)) {
-                qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=claim";
+            // §REVIEW-1215 R046：只有同名 ready 確實存在時才捨棄 claim；其他 rename 失敗
+            // （防毒暫持、權限、暫時 I/O）claim 是唯一副本，要留下來等下次重試
+            if (QFile::exists(ready)) {
+                if (QFile::remove(file.path)) {
+                    qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=claim";
+                }
+            }
+            else {
+                qWarning() << "[VIPLE-LOGDROP] spool keep claim reason=rename";
             }
         }
     }
 }
 
+// §REVIEW-1215 R046：不修——clearHoldsUnlocked 維持「只讀、確定是 hold 才用 replaceFile 原子取代」。改成先把每一份 ready 檔改名認領再改回去，
+// 防毒短暫占檔時報告會卡在自己的 claim 到下次啟動，還拿掉了 §REVIEW-1205 U104#1 的原子取代；跨行程重複送的窗口很小，沒有實機驗過不換。
 // §REVIEW-1205 U104#1：把 from 改名成 to，to 已經存在就蓋掉（一步完成）。QFile::rename 遇到既有的檔會失敗，
 // 所以原本的做法是「先刪 to 再改名」——改名失敗或行程剛好在中間結束，to 那一份就沒了。失敗時兩個檔都維持原樣。
 bool replaceFile(const QString& from, const QString& to)
@@ -1339,6 +1384,7 @@ void flushSpool(LogDrop* owner)
     if (kEndpoint[0] == '\0' || owner == nullptr) {
         return;
     }
+    const uint32_t consentGen = LogDropSpoolOps::consentGeneration(owner);
     if (!LogDropSpoolOps::allowed(owner)) {
         clearSpoolFiles("consent");
         return;
@@ -1411,11 +1457,14 @@ void flushSpool(LogDrop* owner)
             releaseJobs(owner, jobs, i);
             return;
         }
-        if (!LogDropSpoolOps::allowed(owner)) {
-            clearSpoolFiles("consent");
+        if (!LogDropSpoolOps::allowed(owner) || LogDropSpoolOps::consentGeneration(owner) != consentGen) {
+            releaseJobs(owner, jobs, i);
+            if (!LogDropSpoolOps::allowed(owner)) {
+                clearSpoolFiles("consent");
+            }
             return;
         }
-        const UploadResult result = postBody(postJson(jobs[i].meta));
+        const UploadResult result = postBody(postJson(jobs[i].meta), owner, true, consentGen);
         finishDelivery(owner, jobs[i].stored, jobs[i].meta, result);
         if (result.ok && !result.code.isEmpty()) {
             LogDropSpoolOps::noteSuccess(owner, result.code);
@@ -1576,12 +1625,17 @@ public:
 
     void run() override
     {
+        // §REVIEW-1215 R046：同意狀態世代號；撤銷或重新切換後，這條工作不得再建立 claim 或送出
+        const uint32_t consentGen = LogDropSpoolOps::consentGeneration(m_Owner);
+        const auto consentStillValid = [this, consentGen]() {
+            return LogDropSpoolOps::consentGeneration(m_Owner) == consentGen && m_Owner->autoEnabled();
+        };
         if (m_DelayMs > 0) {
             const int steps = m_DelayMs / 100;
             for (int i = 0; i < steps; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            if (!m_Manual && !m_Owner->autoEnabled()) {
+            if (!m_Manual && !consentStillValid()) {
                 qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
                 return;
             }
@@ -1659,12 +1713,16 @@ public:
                 return;
             }
         }
-        if (!m_Manual && !m_Owner->autoEnabled()) {
+        if (!m_Manual && !consentStillValid()) {
             qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
             return;
         }
-        if (!crashHash.isEmpty()) {
-            // 決定送（或進 spool）就記下，只留最近 8 筆
+        // §REVIEW-1215 R046：crashSentHashes 原本在 writeSpool 前就寫入，spool 寫入失敗會把未送出的報告永久去重；
+        // 改成 claim／ready 確實持久化後才記，只留最近 8 筆
+        const auto recordCrashHash = [&]() {
+            if (crashHash.isEmpty()) {
+                return;
+            }
             QSettings settings;
             QStringList sent = settings.value(QStringLiteral("crashSentHashes")).toStringList();
             sent.removeAll(crashHash);
@@ -1673,7 +1731,7 @@ public:
                 sent.removeFirst();
             }
             settings.setValue(QStringLiteral("crashSentHashes"), sent);
-        }
+        };
 
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         SpoolMeta meta;
@@ -1692,7 +1750,13 @@ public:
 
         if (m_SpoolOnly) {
             const StoredSpool stored = writeSpool(meta, false);
+            if (stored.ok && !m_Manual && !consentStillValid()) {
+                deleteStored(stored);
+                qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
+                return;
+            }
             if (stored.ok && stored.kept) {
+                recordCrashHash();
                 qInfo().nospace() << "[VIPLE-LOGDROP] spooled code=- trigger=" << logLabel(m_Trigger)
                                   << " bytes=" << stored.bytes << " reason=crash_burst";
             }
@@ -1701,8 +1765,18 @@ public:
 
         // 先把遮完的本文存成認領檔再送。失敗留在 spool，不重新讀 log。
         const StoredSpool stored = writeSpool(meta, true);
-        const UploadResult result = postBody(postJson(meta));
+        if (stored.ok && !m_Manual && !consentStillValid()) {
+            deleteStored(stored);
+            qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
+            return;
+        }
+        if (stored.ok) {
+            recordCrashHash();
+        }
+        const UploadResult result = postBody(postJson(meta), m_Owner, !m_Manual, consentGen);
         if (result.ok) {
+            // spool 寫入失敗但這次 POST 成功也要記下去重，避免下次啟動重送同一份
+            recordCrashHash();
             qInfo().nospace() << "[VIPLE-LOGDROP] trigger=" << safeToken(m_Trigger) << " ok code=" << result.code;
         }
         else {
@@ -1812,6 +1886,8 @@ void LogDrop::setConsent(bool allow)
         QMutexLocker lock(&m_Mu);
         // §LOGDROP：只改記憶體的話，行程被殺掉會再問一次。
         m_Consent = value;
+        // §REVIEW-1215 R046：每次同意切換都遞增世代號，已通過檢查的工作不得再建立 claim 或送出
+        m_ConsentGen.fetch_add(1, std::memory_order_acq_rel);
         QSettings settings;
         settings.beginGroup(QStringLiteral("logdrop"));
         settings.setValue(QStringLiteral("consent"), value);
@@ -1831,6 +1907,8 @@ bool LogDrop::autoEnabled() const
         return false;
     }
     QMutexLocker lock(&m_Mu);
+    // §REVIEW-1215 R046：不修——跨行程的同意狀態：m_Consent 是各行程啟動時讀入記憶體，其他活著的行程撤銷同意
+    // 不會即時反映（要重新設計成共享狀態）；單一行程內的撤銷則由上面的世代號與 postBody watchdog 收斂
     return m_Consent == QLatin1String("yes");
 }
 
@@ -2021,6 +2099,8 @@ int LogDrop::consumeStaleMarkers()
     QStringList killedLogs;
     int staleCount = 0;
     int idleCount = 0;
+    int consumeSeq = 0;
+    const QString consumePrefix = QStringLiteral("logdrop_consume.") + QString::number(selfPid) + QLatin1Char('.');
     for (const QString& name : names) {
         bool stale = false;
         if (name == QLatin1String("logdrop_running")) {
@@ -2032,6 +2112,8 @@ int LogDrop::consumeStaleMarkers()
             if (!ok || pid <= 0) {
                 stale = true;
             }
+            // §REVIEW-1215 R046：不修——同 PID 的標記照舊略過（上一個已死行程剛好同 PID 時偵測不到那次當機）；
+            // Flatpak 兩個沙盒同 PID 時，當成過期會把還活著的行程判成當機、送出假的當機報告
             else if (pid != selfPid) {
                 stale = !processAlive(pid);
             }
@@ -2039,12 +2121,21 @@ int LogDrop::consumeStaleMarkers()
         if (!stale) {
             continue;
         }
+        // §REVIEW-1215 R046：列舉與判斷之間別行程可能正常移除 marker；用原子 rename 認領到本行程
+        // 專屬的暫存名，rename 失敗代表已被移除／被搶先認領，就跳過不誤判為 crash
+        const QString sourcePath = dir.filePath(name);
+        const QString claimedName = consumePrefix + QString::number(consumeSeq++) + QLatin1Char('.') +
+                QString::number(QDateTime::currentMSecsSinceEpoch(), 16);
+        const QString claimedPath = dir.filePath(claimedName);
+        if (!QFile::rename(sourcePath, claimedPath)) {
+            continue;
+        }
         ++staleCount;
         {
             // LD-005：新的標記記了那個行程自己的 log 檔名（log=VipleStream-<秒>.log）；舊的只有 "1"
             // 讀不到或是空的（改寫到一半行程就沒了）＝沒有 bg=，照當機處理
             LogDropExitMark::Marker parsed;
-            QFile marker(dir.filePath(name));
+            QFile marker(claimedPath);
             if (marker.open(QIODevice::ReadOnly)) {
                 const QByteArray body = marker.read(256);
                 parsed = LogDropExitMark::parse(std::string_view(body.constData(), static_cast<std::size_t>(body.size())));
@@ -2059,7 +2150,7 @@ int LogDrop::consumeStaleMarkers()
                 (one == LogDropExitMark::PreviousExit::Crash ? crashLogs : killedLogs).append(logName);
             }
         }
-        if (!QFile::remove(dir.filePath(name))) {
+        if (!QFile::remove(claimedPath)) {
             qWarning("[VIPLE-LOGDROP] could not remove running marker");
         }
     }
@@ -2135,6 +2226,8 @@ void LogDrop::waitForUploads()
     }
 }
 
+// §REVIEW-1215 R046：不修——上次異常結束的補送維持 30 秒單次計時。把待送狀態寫進 QSettings 的做法沒有終止條件
+//（沒同意、撤銷同意、log 檔已輪替都不會清），之後會把不相干的 log 當成當機報告送出；log 上傳是對外契約，寧可漏送一次。
 void LogDrop::prepareForRun()
 {
     LogDrop* self = instance();
@@ -2192,6 +2285,8 @@ void LogDrop::noteAppForeground(bool foreground, bool streaming)
     }
 }
 
+// §REVIEW-1215 R046：不修——執行中標記維持「先移除、再等上傳」。移到等待之後的話，視窗關掉後等上傳的那段時間
+//（斷網時最長 20 秒）被結束就會多一份假的當機報告。
 void LogDrop::markCleanExit()
 {
     LogDrop* self = g_Instance.load(std::memory_order_acquire);
@@ -2246,6 +2341,8 @@ void LogDrop::clearSpool(const char* reason)
     clearSpoolFiles(reason);
 }
 
+// §REVIEW-1215 R046：不修——補送執行緒維持不放進 m_Threads、關閉時不等它（原設計）。納入等待會讓斷網時關閉多卡 20 秒，
+// 被中止的那一筆還會多算一次失敗、退避越排越後面。
 void LogDrop::flushAsync()
 {
     if (m_Shutdown.load() || kEndpoint[0] == '\0') {

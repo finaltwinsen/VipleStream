@@ -187,6 +187,10 @@ inline bool plainWsAllowed(const std::string& hostIn)
         if (idx >= 4 || ch < '0' || ch > '9' || digits == 3) {
             return false;
         }
+        // §REVIEW-1215 R092：拒收前導零（"010.0.0.1"）：這裡當十進位，Qt 解析位址時當八進位，放行的與實際連到的可能不是同一個位址
+        if (digits >= 1 && parts[idx] == 0) {
+            return false;
+        }
         parts[idx] = parts[idx] * 10 + (ch - '0');
         if (parts[idx] > 255) {
             return false;

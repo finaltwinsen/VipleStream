@@ -180,6 +180,9 @@ constexpr int k_MaxJsonEvents = 2000;
 // 延遲與送出阻塞統計再各 8 B，1e7 幀約 0.4 GB；同時保證 m_Total、g 這些 int 不會溢位
 constexpr qint64 k_MaxScheduledFrames = 10000000;
 static_assert(k_MaxScheduledFrames <= INT_MAX, "m_Total is an int");
+// §REVIEW-1215 R050：事件（含兩個 QString）每兩幀就能新增一筆，沒有上限可累積到數百萬筆；
+// 超過上限只計數、不再存，摘要的 eventsDropped 標示被丟棄的筆數
+constexpr int k_MaxEvents = 100000;
 // --compare-sw 參考 luma 的記憶體預算（每幀取樣數由它和幀數推出，4096..65536）
 constexpr qint64 k_RefBudgetBytes = 512LL * 1024 * 1024;
 
@@ -245,14 +248,15 @@ struct Dist {
     double mean = 0, p50 = 0, p95 = 0, p99 = 0, maxv = 0;
 };
 
-Dist makeDist(std::vector<double> v)
+namespace {
+// v 必須已排序
+Dist distFromSorted(const std::vector<double>& v)
 {
     Dist d;
     d.n = (int)v.size();
     if (v.empty()) {
         return d;
     }
-    std::sort(v.begin(), v.end());
     double sum = 0;
     for (double x : v) {
         sum += x;
@@ -274,6 +278,21 @@ Dist makeDist(std::vector<double> v)
     d.p99 = pct(0.99);
     d.maxv = v.back();
     return d;
+}
+} // namespace
+
+Dist makeDist(std::vector<double> v)
+{
+    std::sort(v.begin(), v.end());
+    return distFromSorted(v);
+}
+
+// §REVIEW-1215 R050：BenchRun 的統計向量在計時結束後只做統計，可以直接原地排序，
+// 避免 makeDist() 以傳值方式再複製一整份（1e7 幀約 80 MB）
+Dist makeDistInPlace(std::vector<double>& v)
+{
+    std::sort(v.begin(), v.end());
+    return distFromSorted(v);
 }
 
 QJsonObject distJson(const Dist& d)
@@ -518,6 +537,7 @@ int loadInput(const DecodeBenchOptions& o, InputInfo& info, QVector<BenchPacket>
         err = QStringLiteral("cannot open %1: %2").arg(o.file, ProbeUtil::sandboxPathHint(o.file, e));
         return ProbeUtil::kExitBadInput;
     }
+    // §REVIEW-1215 R050：不修——不設輸入檔大小上限；串流傾印 80 Mbps 約 51 秒就超過 512 MiB，設上限會擋掉原本能跑的長錄製檔
     QByteArray raw = f.readAll();
     f.close();
     info.fileBytes = raw.size();
@@ -1117,6 +1137,11 @@ bool sampleSwFrame(const AVFrame* f, const AVPixFmtDescriptor* desc, const LumaG
         return false;
     }
     const ptrdiff_t linesize = f->linesize[c.plane];
+    // §REVIEW-1215 R050：負 stride 時底下的正方向取樣會讀到配置外
+    if (linesize <= 0) {
+        why = QStringLiteral("invalid luma linesize %1").arg((qint64)linesize);
+        return false;
+    }
     const int half = g.step / 2;
     for (int gy = 0; gy < g.gh; gy++) {
         const uint8_t* row = base + (ptrdiff_t)(gy * g.step + half) * linesize;
@@ -1495,6 +1520,11 @@ public:
         logParams.log_cb = plLogCallback;
         logParams.log_level = verbose ? PL_LOG_DEBUG : PL_LOG_WARN;
         m_Log = pl_log_create(PL_API_VER, &logParams);
+        // §REVIEW-1215 R050：不要拿 null log 繼續往下傳
+        if (m_Log == nullptr) {
+            why = QStringLiteral("pl_log_create() failed");
+            return false;
+        }
 
         pl_vk_inst_params instParams = pl_vk_inst_default_params;
         instParams.get_proc_addr = gipa;
@@ -1790,55 +1820,68 @@ public:
         m_T0 = Clock::now();
         m_LastProgress = m_T0;
 
-        for (int g = 0; g < m_Total && !m_Aborted; g++) {
-            const int k = g % m_Cfg.nf;
-            if (m_Cfg.fps > 0) {
-                const auto offset = std::chrono::duration_cast<Clock::duration>(
-                    std::chrono::duration<double, std::milli>(g * m_IntervalMs));
-                waitUntil(m_T0 + offset);
-                if (m_Aborted) {
-                    break;
+        // §REVIEW-1215 R050：整個計時迴圈中的配置（m_SendBlock／m_Latency／m_Events 成長等）
+        // 也要接住 bad_alloc，不能讓它逸出 benchMain 造成 std::terminate
+        try {
+            for (int g = 0; g < m_Total && !m_Aborted; g++) {
+                const int k = g % m_Cfg.nf;
+                if (m_Cfg.fps > 0) {
+                    const auto offset = std::chrono::duration_cast<Clock::duration>(
+                        std::chrono::duration<double, std::milli>(g * m_IntervalMs));
+                    waitUntil(m_T0 + offset);
+                    if (m_Aborted) {
+                        break;
+                    }
                 }
+
+                if (isDropped(k)) {
+                    m_Status[(size_t)g] = kDropped;
+                    m_Dropped++;
+                    inject(g, "drop");
+                    continue;
+                }
+
+                const BenchPacket& p = m_Pkts[k];
+                const uint8_t* data = nullptr;
+                if (m_Cfg.corrupt.contains(k)) {
+                    m_Scratch = p.data;
+                    corruptPayload(m_Scratch, p.size);
+                    data = reinterpret_cast<const uint8_t*>(m_Scratch.constData());
+                    m_Corrupted++;
+                    inject(g, "corrupt");
+                }
+                fillPacket(m_Pkt, p, g, data);
+                sendOne(g);
+                progress(g);
             }
 
-            if (isDropped(k)) {
-                m_Status[(size_t)g] = kDropped;
-                m_Dropped++;
-                inject(g, "drop");
-                continue;
+            if (!m_Aborted) {
+                tail();
             }
 
-            const BenchPacket& p = m_Pkts[k];
-            const uint8_t* data = nullptr;
-            if (m_Cfg.corrupt.contains(k)) {
-                m_Scratch = p.data;
-                corruptPayload(m_Scratch, p.size);
-                data = reinterpret_cast<const uint8_t*>(m_Scratch.constData());
-                m_Corrupted++;
-                inject(g, "corrupt");
+            // decoder 到最後都沒吐出來的幀
+            for (int g : m_Inflight) {
+                m_Status[(size_t)g] = kSkipped;
+                m_Skipped++;
+                m_NeverOutput++;
             }
-            fillPacket(m_Pkt, p, g, data);
-            sendOne(g);
-            progress(g);
+            m_Inflight.clear();
+            if (m_InStall) {
+                m_StallMs += nowMs() - m_StallStartMs;
+                m_InStall = false;
+            }
+            m_WallMs = nowMs();
+            releaseAll();
         }
-
-        if (!m_Aborted) {
-            tail();
+        catch (const std::bad_alloc&) {
+            abortRun(QStringLiteral("out of memory during benchmark (scheduled %1 frames)").arg(total));
+            m_Inflight.clear();
+            if (m_InStall) {
+                m_InStall = false;
+            }
+            m_WallMs = nowMs();
+            releaseAll();
         }
-
-        // decoder 到最後都沒吐出來的幀
-        for (int g : m_Inflight) {
-            m_Status[(size_t)g] = kSkipped;
-            m_Skipped++;
-            m_NeverOutput++;
-        }
-        m_Inflight.clear();
-        if (m_InStall) {
-            m_StallMs += nowMs() - m_StallStartMs;
-            m_InStall = false;
-        }
-        m_WallMs = nowMs();
-        releaseAll();
     }
 
     // ---- 結果 ----
@@ -1846,7 +1889,7 @@ public:
     bool aborted() const { return m_Aborted; }
     const QString& abortReason() const { return m_AbortReason; }
     int framesOut() const { return m_FramesOut; }
-    Dist latency() const { return makeDist(m_Latency); }
+    Dist latency() { return makeDistInPlace(m_Latency); }
     const QJsonObject& firstFrame() const { return m_FirstFrame; }
     const QString& firstFrameFormat() const { return m_FirstFrameFormat; }
     const QString& drmSummary() const { return m_DrmSummary; }
@@ -1861,15 +1904,15 @@ public:
         return (m_CountedFrames > 1 && span > 0) ? (double)m_CountedFrames * 1000.0 / span : 0.0;
     }
 
-    QJsonObject timingJson() const
+    QJsonObject timingJson()
     {
         QJsonObject j;
         j[QStringLiteral("pollUs")] = k_PollUs;
         j[QStringLiteral("fps")] = m_Cfg.fps;
         j[QStringLiteral("intervalMs")] = round3(m_IntervalMs);
         j[QStringLiteral("stallThresholdMs")] = round3(m_StallThresholdMs);
-        j[QStringLiteral("latencyMs")] = distJson(makeDist(m_Latency));
-        j[QStringLiteral("sendBlockMs")] = distJson(makeDist(m_SendBlock));
+        j[QStringLiteral("latencyMs")] = distJson(makeDistInPlace(m_Latency));
+        j[QStringLiteral("sendBlockMs")] = distJson(makeDistInPlace(m_SendBlock));
         j[QStringLiteral("firstFrameMs")] = m_FirstFrameMs >= 0 ? QJsonValue(round3(m_FirstFrameMs)) : QJsonValue();
         j[QStringLiteral("throughputFps")] = round3(throughputFps());
         j[QStringLiteral("wallMs")] = round3(m_WallMs);
@@ -2130,6 +2173,8 @@ public:
         summary[QStringLiteral("events")] = n;
         summary[QStringLiteral("merged")] = merged;
         summary[QStringLiteral("jsonTruncated")] = n > k_MaxJsonEvents;
+        // §REVIEW-1215 R050：超過 k_MaxEvents 未存進 m_Events 的筆數
+        summary[QStringLiteral("eventsDropped")] = m_EventsDropped;
         if (havePsnr) {
             summary[QStringLiteral("selfHealed")] = selfHealed;
             summary[QStringLiteral("needIdr")] = needIdr;
@@ -2199,6 +2244,11 @@ private:
 
     void addEvent(int g, const char* type, const char* detail)
     {
+        // §REVIEW-1215 R050：事件數上限（見 k_MaxEvents）；超出只計數，摘要 eventsDropped 標示
+        if ((int)m_Events.size() >= k_MaxEvents) {
+            m_EventsDropped++;
+            return;
+        }
         BenchEvent ev;
         ev.g = g;
         ev.type = QString::fromLatin1(type);
@@ -2614,6 +2664,7 @@ private:
     std::vector<int8_t> m_OutState;   // -1 沒輸出；0 乾淨；1 帶錯誤旗標
     std::vector<float> m_Psnr;        // -1 = 沒有
     QVector<BenchEvent> m_Events;
+    int m_EventsDropped = 0;
 
     std::vector<double> m_Latency;
     std::vector<double> m_SendBlock;
@@ -3063,7 +3114,15 @@ int runDecodeBench(const DecodeBenchOptions& options)
     root[QStringLiteral("options")] = optionsJson(options);
     QJsonArray notes;
 
-    int rc = benchMain(options, root, notes);
+    int rc;
+    try {
+        rc = benchMain(options, root, notes);
+    }
+    catch (const std::bad_alloc&) {
+        // §REVIEW-1215 R050：統計（makeDist 等）或稍早配置失敗時仍要寫出 JSON 與非 0 結束碼
+        root[QStringLiteral("error")] = QStringLiteral("out of memory");
+        rc = ProbeUtil::kExitRuntimeError;
+    }
 
     if (timerInit) {
         SDL_QuitSubSystem(SDL_INIT_TIMER);

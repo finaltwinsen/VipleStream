@@ -41,6 +41,8 @@ void recordPins(const Map& base, const Map& cur, PinMap& pins)
     for (auto it = cur.begin(); it != cur.end(); ++it) {
         const auto& key = detail::itKey(it);
         const auto bit = base.find(key);
+        // §REVIEW-1215 R054：不修——值回到原本的值時不清舊的 pin；清掉會改變「命令列參數不寫進設定檔」的行為
+        // （頭盔啟動器與測試腳本都靠它），沒有實測過多次解析的情境。
         if (bit == base.end() || detail::itValue(bit) == detail::itValue(it)) {
             continue;
         }
@@ -56,6 +58,8 @@ void recordPins(const Map& base, const Map& cur, PinMap& pins)
 
 /**
  * @brief save() 寫出之前套用：現值仍是命令列的值的鍵，改成原本的值；回傳改了幾個鍵（記 log 用）。
+ * §REVIEW-1215 R054：以「現值等於命令列帶的值」判斷是否回寫是既有的啟發式；使用者若在串流中剛好手動改成同一個值，
+ * 存檔時仍會還原成原值，這是已知限制（要精確區分需在 UI 改值時直接清除 pin，範圍大於本輪）。
  */
 template <class Map, class PinMap>
 int applyPins(Map& out, const PinMap& pins)

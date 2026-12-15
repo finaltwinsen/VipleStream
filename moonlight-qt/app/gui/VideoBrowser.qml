@@ -95,7 +95,10 @@ Item {
     function playInVr() {
         view.runJavaScript(probeScript, function(r) {
             var src = r && r.src ? r.src : ""
-            console.warn("[VIPLE-PLAYER] browser play in VR: page=" + view.url + " videoSrc=" + src.substring(0, 80))
+            // §REVIEW-1215 R052：只記 host，避免查詢字串、登入參數與簽章 URL 進匿名 log
+            var pageHost = VrLauncher.browserUrlHost(view.url)
+            var srcHost = src !== "" ? VrLauncher.browserUrlHost(src) : ""
+            console.warn("[VIPLE-PLAYER] browser play in VR: pageHost=" + pageHost + " videoSrcHost=" + srcHost)
             // §REVIEW-1104（使用者決策 C）：Google 影片伺服器的直連多半是低畫質、很快過期的檔案，改交網頁網址給 yt-dlp
             var direct = /^https?:\/\//.test(src) && !/^https?:\/\/[^\/]*googlevideo\.com\//.test(src)
             var source = direct ? src : view.url.toString()
@@ -228,7 +231,9 @@ Item {
                 view.url = request.requestedUrl
             }
             onLoadingChanged: function(info) {
-                console.warn("[VIPLE-PLAYER] browser load status=" + info.status + " " + info.url
+                // §REVIEW-1215 R052：load 事件的網址可能帶查詢字串與登入參數，只記 host
+                var host = VrLauncher.browserUrlHost(info.url)
+                console.warn("[VIPLE-PLAYER] browser load status=" + info.status + " host=" + host
                              + (info.errorString ? " error=" + info.errorString : ""))
             }
             onRenderProcessTerminated: function(status, code) {

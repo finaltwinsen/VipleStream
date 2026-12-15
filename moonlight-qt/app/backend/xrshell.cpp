@@ -538,6 +538,8 @@ void XrShell::shutdownXr()
 #ifdef HAVE_OPENXR
     if (m_Xr != nullptr) {
         m_Xr->shutdown();
+        // §REVIEW-1215 R049：不成立——detach 前已先設 m_XrApiStuck；frame thread 從 xrWaitFrame／xrBeginFrame／xrEndFrame
+        // 返回後第一件事就是檢查它並 break，不會再進 inputSink，迴圈後的 onEnded 也被同一個旗標擋住，所以解構後不會碰 this。
         if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1207：放生的 frame thread 回來還會碰它，不刪
             delete m_Xr;
         }
@@ -982,13 +984,20 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
     launcher->setTakeover(takeover);
     m_StreamLauncher = launcher;
     m_StreamResult = 0;
+    // §REVIEW-1215 R049：所有失敗分支與下一次啟動都要清掉舊的 ComputerManager，否則它與背景執行緒會永久留下。
+    auto releaseStreamManager = [this]() {
+        if (m_StreamCm != nullptr) {
+            m_StreamCm->deleteLater();
+            m_StreamCm = nullptr;
+        }
+    };
     connect(launcher, &CliStartStream::Launcher::searchingComputer, this, []() {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] stream: looking for the host");
     });
     connect(launcher, &CliStartStream::Launcher::searchingApp, this, []() {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] stream: loading the app list");
     });
-    connect(launcher, &CliStartStream::Launcher::sessionCreated, this, [this, launcher](QString sessionAppName, Session* session) {
+    connect(launcher, &CliStartStream::Launcher::sessionCreated, this, [this, launcher, releaseStreamManager](QString sessionAppName, Session* session) {
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }
@@ -1012,6 +1021,8 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
                 m_StreamSlot->session = nullptr;
             }
             session->deleteLater();
+            // §REVIEW-1215 R049：初始化失敗不會走到 onStreamEnded，這裡立即釋放 manager，避免下次啟動覆寫而洩漏。
+            releaseStreamManager();
             VrLauncher::inProcessStreamEnded(-1, tr("Could not start the stream."));
             m_RenderTimer.stop();
             scheduleRender(true);
@@ -1024,29 +1035,36 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
         }
         session->start();
     });
-    auto fail = [this, launcher](const QString& text) {
+    auto fail = [this, launcher, releaseStreamManager](const QString& text) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] could not start the stream: %s", qPrintable(text));
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }
         launcher->deleteLater();
+        // §REVIEW-1215 R049：搜尋／連線失敗不會建立 Session，立即釋放 manager。
+        releaseStreamManager();
         VrLauncher::inProcessStreamEnded(-1, text);
         m_RenderTimer.stop();
         scheduleRender(true);
     };
     connect(launcher, &CliStartStream::Launcher::failed, this, fail);
-    connect(launcher, &CliStartStream::Launcher::appQuitRequired, this, [this, launcher](QString runningApp) {
+    connect(launcher, &CliStartStream::Launcher::appQuitRequired, this, [this, launcher, releaseStreamManager](QString runningApp) {
         const QString text = tr("Another app ('%1') is running on the host.").arg(runningApp);
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] %s", qPrintable(text));
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }
         launcher->deleteLater();
+        // §REVIEW-1215 R049：這條路直接放棄啟動、不會有 Session，立即釋放 manager。
+        releaseStreamManager();
         VrLauncher::inProcessStreamEnded(-1, text);
         m_RenderTimer.stop();
         scheduleRender(true);
     });
+    // §REVIEW-1215 R049：先清掉上一次殘留，並把 manager 掛在 this 下（XrShell 結束時也能釋放）。
+    releaseStreamManager();
     m_StreamCm = new ComputerManager(prefs);
+    m_StreamCm->setParent(this);
     launcher->execute(m_StreamCm);
     return true;
 #else

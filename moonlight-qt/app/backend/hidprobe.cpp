@@ -27,9 +27,25 @@
 // 結果：主執行緒寫（runOnce / refresh），任意執行緒讀（AsyncConnectionStartThread 上的
 // ScHidPassthrough::start() 也會讀），所以用 mutex 保護、讀取一律拿複本。
 static std::mutex s_Mutex;
+// §REVIEW-1215 R046：refresh() 會被 SDL 熱插拔執行緒呼叫；整個探測序列化，避免兩條執行緒並發探測、
+// 較舊結果覆寫較新結果，也讓後到的呼叫看到前一次剛更新的 s_LastRun
+static std::mutex s_ProbeRunMutex;
 static bool s_HasRun = false;
 static QElapsedTimer s_LastRun;
 static QList<HidProbeDevice> s_Unresponsive;
+
+// §REVIEW-1215 R046：不修——log 不排回主執行緒。串流中主執行緒停在 SDL 迴圈、不處理 Qt 事件，排回去的
+// [VIPLE-HID] 行要等串流結束才寫得出來（中途當掉就沒有）；SDL 的 log 函式可以從任何執行緒呼叫，這裡直接寫。
+static void probeLog(bool warn, const QString& line)
+{
+    const QByteArray utf8 = line.toUtf8();
+    if (warn) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", utf8.constData());
+    }
+    else {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", utf8.constData());
+    }
+}
 
 static QString hex4(uint16_t v)
 {
@@ -137,8 +153,9 @@ struct ProbeOutcome {
 // IRP 被 cancel）醒來，寫回自己的槽仍安全，不會踩到已回收的記憶體。
 struct ProbeSlot {
     std::wstring path;
-    uint16_t vid = 0;             // 起執行緒前由路徑解析
-    uint16_t pid = 0;
+    // §REVIEW-1215 R046：探測執行緒在 HidD_GetAttributes 後寫、worker 逾時路徑讀；改 atomic 消資料競爭
+    std::atomic<uint16_t> vid{0}; // 起執行緒前由路徑解析
+    std::atomic<uint16_t> pid{0};
     bool stallSim = false;        // dev-only：Attributes 之後改為永久卡住
     std::atomic<int> stage{static_cast<int>(HidProbeStage::Open)};   // 目前「還沒回來」的那一步
     std::atomic<bool> done{false};
@@ -169,7 +186,8 @@ static void probeOneInterface(std::shared_ptr<ProbeSlot> slot, std::shared_ptr<P
                 GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));
         if (s_SetThreadDescription) {
             wchar_t name[64];
-            swprintf(name, 64, L"VipleHidProbe %04X:%04X", slot->vid, slot->pid);
+            swprintf(name, 64, L"VipleHidProbe %04X:%04X",
+                     static_cast<unsigned>(slot->vid.load()), static_cast<unsigned>(slot->pid.load()));
             s_SetThreadDescription(GetCurrentThread(), name);
         }
     }
@@ -287,8 +305,8 @@ static void probeWorker(std::shared_ptr<ProbeResult> result, SimulatedConfig sim
             }
             auto slot = std::make_shared<ProbeSlot>();
             slot->path = p;
-            slot->vid = vid;
-            slot->pid = pid;
+            slot->vid.store(vid);
+            slot->pid.store(pid);
             slot->stallSim = stall;
             probeSlots.push_back(slot);
         }
@@ -315,8 +333,8 @@ static void probeWorker(std::shared_ptr<ProbeResult> result, SimulatedConfig sim
                 const long long ms = slot->elapsedMs.load();
                 if (ms >= out.maxRespondedMs) {
                     out.maxRespondedMs = ms;
-                    out.slowestVid = slot->vid;
-                    out.slowestPid = slot->pid;
+                    out.slowestVid = slot->vid.load();
+                    out.slowestPid = slot->pid.load();
                 }
                 continue;
             }
@@ -327,8 +345,8 @@ static void probeWorker(std::shared_ptr<ProbeResult> result, SimulatedConfig sim
             // handle 一起漏到行程結束。裝置被拔掉／重插時 hidclass 會 cancel 那個 IRP，
             // 執行緒自己收尾（probeOneInterface 尾段：CloseHandle + 設 done）。
             HidProbeDevice d;
-            d.vid = slot->vid;
-            d.pid = slot->pid;
+            d.vid = slot->vid.load();
+            d.pid = slot->pid.load();
             d.path = QString::fromStdWString(slot->path);
             d.stage = static_cast<HidProbeStage>(slot->stage.load());
             out.unresponsive.append(d);
@@ -419,23 +437,21 @@ static void runAndPublish(const char* why)
     }
 
     const qint64 elapsedMs = timer.elapsed();
+    const QString whyText = QString::fromLatin1(why);
     if (!out.workerLaunched) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-HID] probe (%s) skipped: worker thread could not be created", why);
+        probeLog(true, QStringLiteral("[VIPLE-HID] probe (%1) skipped: worker thread could not be created").arg(whyText));
     }
     else if (out.enumFailed) {
         // 列舉層失敗（非逾時）：不閘控——不能因為我們自己的錯讓正常機器少手把
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-HID] probe (%s) enumeration failed (%s) in %lld ms - no gating applied",
-                    why, out.enumError.toUtf8().constData(), static_cast<long long>(elapsedMs));
+        probeLog(true, QStringLiteral("[VIPLE-HID] probe (%1) enumeration failed (%2) in %3 ms - no gating applied")
+                         .arg(whyText).arg(out.enumError).arg(elapsedMs));
     }
     else if (out.unresponsive.isEmpty()) {
         // 正常機器每次啟動就這一行（~ms 級）；附上最慢裝置，日後現場 log 能看出誰接近門檻
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-HID] probe (%s) OK: %d HID interface(s) responded in %lld ms (slowest %04X:%04X %lld ms, limit %d ms)",
-                    why, out.enumerated, static_cast<long long>(elapsedMs),
-                    out.slowestVid, out.slowestPid, static_cast<long long>(out.maxRespondedMs),
-                    HidProbe::kPerDeviceWaitMs);
+        probeLog(false, QStringLiteral("[VIPLE-HID] probe (%1) OK: %2 HID interface(s) responded in %3 ms (slowest %4:%5 %6 ms, limit %7 ms)")
+                          .arg(whyText).arg(out.enumerated).arg(elapsedMs)
+                          .arg(hex4(out.slowestVid), hex4(out.slowestPid))
+                          .arg(out.maxRespondedMs).arg(HidProbe::kPerDeviceWaitMs));
     }
     if (!out.unresponsive.isEmpty()) {
         for (const HidProbeDevice& d : std::as_const(out.unresponsive)) {
@@ -447,27 +463,27 @@ static void runAndPublish(const char* why)
             case HidProbeStage::ProductString: stage = "HidD_GetProductString"; break;
             case HidProbeStage::Simulated:     stage = "simulated"; break;
             }
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-HID] UNRESPONSIVE %s vid=%s pid=%s stuck_at=%s path=%s%s",
-                        HidProbe::friendlyName(d.vid, d.pid).toUtf8().constData(),
-                        hex4(d.vid).toUtf8().constData(), hex4(d.pid).toUtf8().constData(),
-                        stage, d.path.toUtf8().constData(),
-                        d.simulated ? " (simulated via VIPLE_HID_PROBE_SIMULATE_HANG, dev-only)" : "");
+            probeLog(true, QStringLiteral("[VIPLE-HID] UNRESPONSIVE %1 vid=%2 pid=%3 stuck_at=%4 path=%5%6")
+                             .arg(HidProbe::friendlyName(d.vid, d.pid), hex4(d.vid), hex4(d.pid),
+                                  QString::fromLatin1(stage), d.path,
+                                  d.simulated ? QStringLiteral(" (simulated via VIPLE_HID_PROBE_SIMULATE_HANG, dev-only)")
+                                              : QString()));
         }
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-HID] probe (%s): %d unresponsive of %d HID interface(s)%s (per-device wait %d ms, took %lld ms, worker %s): %s - "
-                    "gamepad detection and Steam Controller passthrough are DISABLED until the device responds again; "
-                    "unplug and replug the device (a restart is not required)",
-                    why, static_cast<int>(out.unresponsive.size()), out.enumerated,
-                    out.skippedSimulated ? " (+simulated skipped)" : "",
-                    HidProbe::kPerDeviceWaitMs, static_cast<long long>(elapsedMs),
-                    out.workerFinished ? "finished" : "TIMED OUT",
-                    HidProbe::describeUnresponsive().toUtf8().constData());
+        probeLog(true, QStringLiteral("[VIPLE-HID] probe (%1): %2 unresponsive of %3 HID interface(s)%4 "
+                                      "(per-device wait %5 ms, took %6 ms, worker %7): %8 - "
+                                      "gamepad detection and Steam Controller passthrough are DISABLED until the device responds again; "
+                                      "unplug and replug the device (a restart is not required)")
+                         .arg(whyText).arg(static_cast<int>(out.unresponsive.size())).arg(out.enumerated)
+                         .arg(out.skippedSimulated ? QStringLiteral(" (+simulated skipped)") : QString())
+                         .arg(HidProbe::kPerDeviceWaitMs).arg(elapsedMs)
+                         .arg(out.workerFinished ? QStringLiteral("finished") : QStringLiteral("TIMED OUT"))
+                         .arg(HidProbe::describeUnresponsive()));
     }
 }
 
 void HidProbe::runOnce()
 {
+    std::lock_guard<std::mutex> runLock(s_ProbeRunMutex);
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (s_HasRun) {
@@ -479,6 +495,8 @@ void HidProbe::runOnce()
 
 void HidProbe::refresh(int minIntervalMs)
 {
+    // §REVIEW-1215 R046：序列化整個檢查＋探測，後到者等前一次結束後再看 s_LastRun，避免並發覆寫較新結果
+    std::lock_guard<std::mutex> runLock(s_ProbeRunMutex);
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (s_HasRun && s_LastRun.isValid() && s_LastRun.elapsed() < minIntervalMs) {

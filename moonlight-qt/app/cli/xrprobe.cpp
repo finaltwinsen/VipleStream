@@ -80,6 +80,8 @@ int runSessionStage(const XrProbeOptions& options, QJsonObject& out)
 {
     XrContext::Options xo;
     xo.applicationName = "VipleStream xr-probe";
+    // §REVIEW-1215 R051：probe 只畫 loading quad、不餵串流影像，關掉 XrVideo 影像管線避免不必要的 GPU 配置
+    xo.enableVideo = false;
     XrContext ctx(xo);
     QString err;
     const auto t0 = std::chrono::steady_clock::now();

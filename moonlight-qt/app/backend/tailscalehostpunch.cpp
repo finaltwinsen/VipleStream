@@ -22,6 +22,9 @@ struct Target {
     NvAddress address;
     quint16 httpsPort = 0;
     QSslCertificate serverCert;
+    // §REVIEW-1215 R048：unsupported 狀態綁在目標 generation 上，舊目標的 404 不會污染新目標。
+    quint64 generation = 0;
+    bool unsupported = false;
 };
 
 QMutex s_Mu;
@@ -40,8 +43,6 @@ Target& targetState()
 }
 #endif
 std::atomic<bool> s_Busy{false};
-// 舊版主機沒有這個端點：記一次就好，同一個目標不再送
-std::atomic<bool> s_Unsupported{false};
 
 void installPreflightHooks()
 {
@@ -74,7 +75,11 @@ void TailscaleHostPunch::setTarget(const NvAddress& address, quint16 httpsPort, 
     QMutexLocker lock(&s_Mu);
     Target& state = targetState();
     if (state.address != address || state.httpsPort != httpsPort) {
-        s_Unsupported.store(false);
+        ++state.generation;
+        state.unsupported = false;
+    }
+    else if (state.generation == 0) {
+        ++state.generation;
     }
     state.address = address;
     state.httpsPort = httpsPort;
@@ -87,10 +92,10 @@ void TailscaleHostPunch::request(const QString& host)
     {
         QMutexLocker lock(&s_Mu);
         target = targetState();
-    }
-    if (target.address.isNull() || target.httpsPort == 0 || target.serverCert.isNull() ||
-            target.address.address() != host || s_Unsupported.load()) {
-        return;
+        if (target.address.isNull() || target.httpsPort == 0 || target.serverCert.isNull() ||
+                target.address.address() != host || target.unsupported) {
+            return;
+        }
     }
     bool expected = false;
     if (!s_Busy.compare_exchange_strong(expected, true)) {
@@ -109,9 +114,16 @@ void TailscaleHostPunch::request(const QString& host)
                         result.isEmpty() ? "ok" : result.constData(), path.isEmpty() ? "?" : path.constData());
         } catch (const GfeHttpResponseException& e) {
             if (e.getStatusCode() == 404) {
-                s_Unsupported.store(true);
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-TS-PATH] host punch: this host has no /viple/tspunch (older server) - only this end keeps trying");
+                // §REVIEW-1215 R048：背景請求完成時，只有目標還是同一個 generation 才記 unsupported。
+                {
+                    QMutexLocker lock(&s_Mu);
+                    Target& state = targetState();
+                    if (state.generation == target.generation) {
+                        state.unsupported = true;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-TS-PATH] host punch: this host has no /viple/tspunch (older server) - only this end keeps trying");
+                    }
+                }
             }
             else {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TS-PATH] host punch failed: status %d %s",

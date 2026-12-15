@@ -86,6 +86,12 @@ inline QString summarize(const QString& body, const QString& localeName = QStrin
     enum { Intro, News, Skip } part = Intro;
     for (const QString& raw : lines) {
         const QString line = raw.trimmed();
+        // §REVIEW-1215 R048：先辨識 What's new／新功能（含二級標題 ##），再處理 release 標題，
+        // 否則 ## What's new 會先被下面的 ## 分支吃掉而變成 Skip。
+        if (whatsNew.match(line).hasMatch()) {
+            part = News;
+            continue;
+        }
         if (line.startsWith(QLatin1String("## "))) {
             // release 標題（版號＋一句話主軸）改成粗體，不要大標題
             if (part == Intro && intro.join(QString()).trimmed().isEmpty()) {
@@ -97,7 +103,7 @@ inline QString summarize(const QString& body, const QString& localeName = QStrin
             continue;
         }
         if (line.startsWith(QLatin1Char('#'))) {
-            part = whatsNew.match(line).hasMatch() ? News : Skip;
+            part = Skip;
             continue;
         }
         if (part == Intro) {

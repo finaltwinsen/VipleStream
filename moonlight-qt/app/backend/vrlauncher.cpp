@@ -882,6 +882,8 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
                 }
                 setLaunching(false, QString(), "failed to start");
                 emit runningChanged();
+                // §REVIEW-1215 R049：不修——影片模式啟動失敗時仍照發 finished（同步失敗時 QML 會再跳一次錯誤對話框）；
+                // 走 fork 的平台 FailedToStart 可能在 startChild() 回 true 之後才進來，不發的話使用者完全看不到錯誤
                 // 2D 串流（XR 虛擬螢幕）不寫「VR 串流」，見 vrchildend.h
                 emit finished(-1, tr(vrchildend::sourceText(m_ChildIsDesktop ? vrchildend::Kind::DesktopStream
                                                                              : vrchildend::Kind::VrStream,

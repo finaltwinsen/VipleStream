@@ -1125,6 +1125,7 @@ int SDLCALL signalHandlerThread(void* data)
                 }
 
                 // Stop the streaming session
+                // §REVIEW-1215 R053：不修——串流中主執行緒在 SDL 迴圈裡不處理 Qt 事件，排回主執行緒的中斷要等串流結束才會跑
                 session->interrupt();
                 lastSession = session;
             }
@@ -1556,6 +1557,8 @@ int main(int argc, char *argv[])
         }
     }
 
+    // §REVIEW-1215 R053：不修——portable 判斷維持在舊設定遷移之後；提前的話既有 portable 使用者升版會再跑一次遷移，
+    // 可能把程式目錄下舊組織名的 INI 整份匯入，沒有 portable 環境實測過。
     if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::currentPath());
@@ -2986,6 +2989,7 @@ int main(int argc, char *argv[])
 #ifdef Q_OS_WIN32
     // §HID-PROBE：主動釋放單一實例 mutex（見 s_SingleInstanceMutex 註解）。若 HidProbe 遺棄的
     // 執行緒讓行程殘留，下一次啟動也不會再被擋。
+    // §REVIEW-1215 R053：不修——延到 main 返回才放的話，收尾卡住（HID 沒回應）時使用者重開會被「already running」擋下
     if (s_SingleInstanceMutex) {
         CloseHandle(s_SingleInstanceMutex);
         s_SingleInstanceMutex = nullptr;

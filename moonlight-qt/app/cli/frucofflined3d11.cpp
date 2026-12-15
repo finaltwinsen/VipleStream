@@ -61,7 +61,8 @@ bool makeDevice(const QString& want, Gpu& g)
     ComPtr<IDXGIAdapter1> pick;
     for (UINT i = 0;; i++) {
         ComPtr<IDXGIAdapter1> a;
-        if (f->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND) break;
+        // §REVIEW-1215 R050：任何列舉失敗都要停止，不能拿空的 a 呼叫 GetDesc1
+        if (FAILED(f->EnumAdapters1(i, &a)) || !a) break;
         DXGI_ADAPTER_DESC1 d;
         a->GetDesc1(&d);
         if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
@@ -84,15 +85,18 @@ bool makeDevice(const QString& want, Gpu& g)
 // GPU 計時器（同步：每次量完就等結果，離線量測用）
 struct Timer {
     ComPtr<ID3D11Query> dj, b, e;
+    // §REVIEW-1215 R050：查詢物件建立失敗時不要拿空指標呼叫 Begin／End／GetData
+    bool ok = true;
     void init(ID3D11Device* dev) {
         D3D11_QUERY_DESC q = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
-        dev->CreateQuery(&q, &dj);
+        ok = SUCCEEDED(dev->CreateQuery(&q, &dj));
         q.Query = D3D11_QUERY_TIMESTAMP;
-        dev->CreateQuery(&q, &b);
-        dev->CreateQuery(&q, &e);
+        ok = SUCCEEDED(dev->CreateQuery(&q, &b)) && ok;
+        ok = SUCCEEDED(dev->CreateQuery(&q, &e)) && ok;
     }
-    void begin(ID3D11DeviceContext* c) { c->Begin(dj.Get()); c->End(b.Get()); }
+    void begin(ID3D11DeviceContext* c) { if (ok) { c->Begin(dj.Get()); c->End(b.Get()); } }
     double end(ID3D11DeviceContext* c) {
+        if (!ok) return -1.0;
         c->End(e.Get());
         c->End(dj.Get());
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d = {};
@@ -116,6 +120,9 @@ struct ServerMv {
     ComPtr<ID3D11Texture2D> cost, q, qst, costSt; ComPtr<ID3D11UnorderedAccessView> costU, qU;
     int W = 0, H = 0, g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0, cellLog2 = 4, cur = 0;
     bool havePrev = false;
+    // §REVIEW-1215 R050：Map 失敗（裝置移除／逾時）時記下來，不再解參考未初始化的 pData，
+    // 由呼叫端檢查後以非 0 結束
+    bool failed = false;
 
     struct alignas(16) CB { uint32_t src[2], dst[2], grid[2]; int32_t R3, level; float lam, step; uint32_t lin, flags; };
 
@@ -162,11 +169,14 @@ struct ServerMv {
         return SUCCEEDED(dev->CreateTexture2D(&cd, nullptr, &costSt));
     }
     void setCb(uint32_t dw, uint32_t dh, uint32_t gx, uint32_t gy, int level, uint32_t flags = 0) {
-        D3D11_MAPPED_SUBRESOURCE m; ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+        if (failed) return;
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (FAILED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { failed = true; return; }
         CB v = {}; v.src[0] = W; v.src[1] = H; v.dst[0] = dw; v.dst[1] = dh; v.grid[0] = gx; v.grid[1] = gy; v.R3 = 8; v.level = level; v.lam = 0.0015f; v.step = 1.0f; v.lin = 0; v.flags = flags;
         memcpy(m.pData, &v, sizeof(v)); ctx->Unmap(cb.Get(), 0);
     }
     void disp(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> s, std::initializer_list<ID3D11UnorderedAccessView*> u, int nx, int ny) {
+        if (failed) return;
         std::vector<ID3D11ShaderResourceView*> sv(s); std::vector<ID3D11UnorderedAccessView*> uv(u);
         ctx->CSSetShader(cs, nullptr, 0); ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
         ctx->CSSetShaderResources(0, (UINT)sv.size(), sv.data()); ctx->CSSetUnorderedAccessViews(0, (UINT)uv.size(), uv.data(), nullptr);
@@ -176,6 +186,7 @@ struct ServerMv {
     }
     // 回傳 true＝有向量（有上一張）
     bool run(ID3D11ShaderResourceView* frame) {
+        if (failed) return false;
         const int c = cur, p = 1 - c;
         setCb(lv[0].w, lv[0].h, 0, 0, 0); disp(csLuma.Get(), {frame}, {lv[0].u[c].Get()}, lv[0].w, lv[0].h);
         for (int l = 1; l < 4; l++) { setCb(lv[l].w, lv[l].h, 0, 0, 0); disp(csDown.Get(), {lv[l - 1].s[c].Get()}, {lv[l].u[c].Get()}, lv[l].w, lv[l].h); }
@@ -195,7 +206,7 @@ struct ServerMv {
     }
     void readCost(std::vector<float>& out) {
         D3D11_MAPPED_SUBRESOURCE m; out.clear();
-        if (FAILED(ctx->Map(costSt.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+        if (FAILED(ctx->Map(costSt.Get(), 0, D3D11_MAP_READ, 0, &m))) { failed = true; return; }
         out.resize((size_t)g8w * g8h);
         for (int y = 0; y < g8h; y++) {
             const float* r = (const float*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch);
@@ -204,7 +215,10 @@ struct ServerMv {
         ctx->Unmap(costSt.Get(), 0);
     }
     void read(std::vector<int16_t>& qx, std::vector<int16_t>& qy) {
-        D3D11_MAPPED_SUBRESOURCE m; ctx->Map(qst.Get(), 0, D3D11_MAP_READ, 0, &m);
+        if (failed) return;
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        // §REVIEW-1215 R050：Map 失敗時 m.pData 是未初始化值，不可直接解參考
+        if (FAILED(ctx->Map(qst.Get(), 0, D3D11_MAP_READ, 0, &m))) { failed = true; return; }
         qx.resize((size_t)gw * gh); qy.resize((size_t)gw * gh);
         for (int y = 0; y < gh; y++) {
             const int16_t* r = (const int16_t*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch);
@@ -253,6 +267,11 @@ int runFrucOfflineD3D11(const QStringList& a)
     if (files.size() < 5) { fprintf(stderr, "[fruc-d3d11] need >=5 frames\n"); return 3; }
     QDir().mkpath(outDir);
     QImage first(QDir(seqDir).filePath(files[0]));
+    // §REVIEW-1215 R050：第一張讀不到時 W/H 是 0，不能在後面當合法尺寸繼續
+    if (first.isNull() || first.width() <= 0 || first.height() <= 0) {
+        fprintf(stderr, "[fruc-d3d11] unreadable frame %s\n", qPrintable(files[0]));
+        return 3;
+    }
     const int W = first.width(), H = first.height();
 
     Gpu g;
@@ -299,8 +318,12 @@ int runFrucOfflineD3D11(const QStringList& a)
     {
         D3D11_TEXTURE2D_DESC d = {}; d.Width = W; d.Height = H; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        g.dev->CreateTexture2D(&d, nullptr, &srcTex);
-        g.dev->CreateShaderResourceView(srcTex.Get(), nullptr, &srcSrv);
+        // §REVIEW-1215 R050：建立失敗時 srcTex 為空，後面 upload() 會拿 null 資源呼叫 UpdateSubresource
+        if (FAILED(g.dev->CreateTexture2D(&d, nullptr, &srcTex))
+                || FAILED(g.dev->CreateShaderResourceView(srcTex.Get(), nullptr, &srcSrv))) {
+            fprintf(stderr, "[fruc-d3d11] failed to create source texture\n");
+            return 10;
+        }
     }
 
     Timer tClient, tServer;
@@ -328,8 +351,17 @@ int runFrucOfflineD3D11(const QStringList& a)
             tServer.begin(g.ctx.Get());
             const bool had = smv.run(srcSrv.Get());
             serverMs = tServer.end(g.ctx.Get());
+            // §REVIEW-1215 R050：Map／Dispatch 失敗不要繼續用未初始化資料
+            if (smv.failed) {
+                fprintf(stderr, "[fruc-d3d11] server compute failed at pair %d\n", pairs);
+                return 10;
+            }
             if (had) {
                 smv.read(qx, qy);
+                if (smv.failed) {
+                    fprintf(stderr, "[fruc-d3d11] server read failed at pair %d\n", pairs);
+                    return 10;
+                }
                 flat_mv_wire::header_t h = {};
                 h.version = flat_mv_wire::k_version; h.cell_log2 = (uint8_t)smv.cellLog2; h.step_q3 = 8;
                 h.grid_w = (uint16_t)smv.gw; h.grid_h = (uint16_t)smv.gh; h.src_w = (uint16_t)W; h.src_h = (uint16_t)H;
@@ -354,6 +386,10 @@ int runFrucOfflineD3D11(const QStringList& a)
                 if (backend == "srvconf") {
                     std::vector<float> cv;
                     smv.readCost(cv);
+                    if (smv.failed) {
+                        fprintf(stderr, "[fruc-d3d11] server cost read failed at pair %d\n", pairs);
+                        return 10;
+                    }
                     double sum = 0.0; size_t n = 0, low = 0;
                     for (int yy = 0; yy < smv.g8h; yy += 2) {
                         for (int xx = 0; xx < smv.g8w; xx += 2) {

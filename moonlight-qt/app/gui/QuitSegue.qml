@@ -69,6 +69,7 @@ Item {
     }
 
     StackView.onRemoved: {
+        // §REVIEW-1215 R051：不修——沒設 cleanupFn 的呼叫端在這一頁的 context 建下一頁，這裡自毀會讓 StreamSegue 跟著失效
         if (cleanupFn) {
             var fn = cleanupFn
             cleanupFn = null
@@ -85,6 +86,7 @@ Item {
 
         BusyIndicator {
             id: stageSpinner
+            // §REVIEW-1215 R051：不修——Material 的 BusyIndicator 停轉就整個透明，頭盔介面會完全沒有進行中的指示
             running: visible
         }
 

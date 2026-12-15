@@ -11,6 +11,7 @@
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QPointer>
 #include <QSettings>
 #include <QThread>
@@ -322,7 +323,12 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
         if (app.id == kVideoShortcutId) {
             return false;
         }
-        return m_Computer->currentGameId == app.id;
+        // §REVIEW-1215 R052：currentGameId 由輪詢執行緒在寫鎖內更新，在讀鎖內讀。不能改讀 m_CurrentGameId：
+        // handleComputerStateChanged 是先發 dataChanged 才更新它，這裡會讀到舊值、「執行中」標記慢一拍
+        {
+            QReadLocker lock(&m_Computer->lock);
+            return m_Computer->currentGameId == app.id;
+        }
     case BoxArtRole:
         // §VR-UNIFY：Video 不是 host 的 app，不跟 host 要封面
         if (app.id == kVideoShortcutId) {
@@ -860,7 +866,10 @@ public:
 class SteamSwitchPollThread : public QThread
 {
 public:
-    AppModel* model = nullptr;
+    // §REVIEW-1215 R052：worker 不直接存取 AppModel；只把進度以 queued 方式交給 progressContext，
+    // 由 GUI 執行緒透過 selfPtr 確認 AppModel 還活著才 emit
+    QObject* progressContext = nullptr;
+    const QPointer<AppModel>* selfPtr = nullptr;
     NvAddress address;
     uint16_t httpsPort = 0;
     QSslCertificate serverCert;
@@ -939,8 +948,16 @@ public:
                 continue;
             }
 
-            if (model != nullptr && !cancelRequested.load()) {
-                emit model->steamSwitchProgress(status.state, status.message);
+            if (progressContext != nullptr && selfPtr != nullptr && !cancelRequested.load()) {
+                const QString state = status.state;
+                const QString message = status.message;
+                const QPointer<AppModel>* sp = selfPtr;  // 成員不能直接擷取，先複製成區域變數
+                QMetaObject::invokeMethod(progressContext, [sp, state, message]() {
+                    AppModel* model = sp->data();
+                    if (model != nullptr) {
+                        emit model->steamSwitchProgress(state, message);
+                    }
+                }, Qt::QueuedConnection);
             }
 
             if (status.isTerminal()) {
@@ -1006,7 +1023,6 @@ bool AppModel::requestSteamSwitch(QString accountName)
     //    15 s shutdown + 90 s login + slack budget.
     // §REVIEW-1104：輪詢移至工作執行緒，GUI 執行緒不 msleep 並吃掉按鍵，Escape／返回取消輪詢
     SteamSwitchPollThread pollThread;
-    pollThread.model = this;
     pollThread.address = activeAddress;
     pollThread.httpsPort = activeHttpsPort;
     pollThread.serverCert = serverCert;
@@ -1033,11 +1049,14 @@ bool AppModel::requestSteamSwitch(QString accountName)
     Q_UNUSED(filterGuard);
 
     QPointer<AppModel> self(this);
+    pollThread.progressContext = &loop;
+    pollThread.selfPtr = &self;
     QObject::connect(&pollThread, &QThread::finished, &loop, &QEventLoop::quit);
     QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &loop, &QEventLoop::quit);
     auto destroyedConn = QObject::connect(this, &QObject::destroyed, &loop, [&]() {
+        // §REVIEW-1215 R052：解構路徑不再 wait()（worker 可能卡在一次 HTTPS 輪詢，GUI 會停數秒）；
+        // worker 沒有存取 AppModel，cancel 後直接結束巢狀事件迴圈，join 留在下方正常返回路徑
         pollThread.cancel();
-        pollThread.wait();
         loop.quit();
     });
 

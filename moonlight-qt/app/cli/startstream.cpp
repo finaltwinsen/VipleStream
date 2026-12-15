@@ -80,7 +80,15 @@ public:
         // Occurs when searched computer is found
         case Event::ComputerFound:
             if (m_State == StateSeekComputer) {
-                if (event.computer->pairState == NvComputer::PS_PAIRED) {
+                // §REVIEW-1215 R050：pairState／name 也可能被輪詢執行緒在鎖內更新，先讀鎖快照
+                NvComputer::PairState pairState;
+                QString computerName;
+                {
+                    QReadLocker lock(&event.computer->lock);
+                    pairState = event.computer->pairState;
+                    computerName = event.computer->name;
+                }
+                if (pairState == NvComputer::PS_PAIRED) {
                     m_State = StateSeekApp;
                     m_Computer = event.computer;
                     m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
@@ -101,14 +109,15 @@ public:
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "
                                               "Please open Moonlight to pair before streaming.")
-                            .arg(event.computer->name);
+                            .arg(computerName);
                     emit q->failed(msg);
                 }
             }
             break;
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
-            if (m_State == StateSeekApp) {
+            // §REVIEW-1215 R050：只處理目標主機的更新；其他主機的輪詢更新不該驅動這裡的開流判斷。
+            if (m_State == StateSeekApp && event.computer == m_Computer) {
                 tryStartSession();
             }
             break;
@@ -184,50 +193,43 @@ public:
         if (m_State != StateSeekApp) {
             return m_State == StateStartSession;
         }
-        const int index = getAppIndex();
+        // §REVIEW-1215 R050：appList／currentGameId 會被輪詢執行緒持 m_Computer->lock 寫入。
+        // 在單次讀鎖內複製快照，之後的搜尋、取 app 與狀態判斷都只用快照，
+        // 不再先取索引後無鎖回頭讀原容器（清單被替換或縮短時會 use-after-free／越界）。
+        QVector<NvApp> appList;
+        int currentGameId = 0;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            appList = m_Computer->appList;
+            currentGameId = m_Computer->currentGameId;
+        }
+        int index = -1;
+        for (int i = 0; i < appList.length(); i++) {
+            if (appList[i].name.toLower() == m_AppName.toLower()) {
+                index = i;
+                break;
+            }
+        }
         if (index == -1) {
             return false;
         }
-        NvApp app = m_Computer->appList[index];
+        NvApp app = appList[index];
         m_TimeoutTimer->stop();
-        if (isNotStreaming() || isStreamingApp(app) || m_Takeover || m_IgnoreRunningApp) {
+        if (currentGameId == 0 || currentGameId == app.id || m_Takeover || m_IgnoreRunningApp) {
             m_State = StateStartSession;
             Session* session = new Session(m_Computer, app, m_Preferences, m_Takeover);
             emit q->sessionCreated(app.name, session);
         } else {
-            emit q->appQuitRequired(getCurrentAppName());
+            QString currentAppName = QStringLiteral("<UNKNOWN>");
+            for (const NvApp& runningApp : std::as_const(appList)) {
+                if (currentGameId == runningApp.id) {
+                    currentAppName = runningApp.name;
+                    break;
+                }
+            }
+            emit q->appQuitRequired(currentAppName);
         }
         return true;
-    }
-
-    int getAppIndex() const
-    {
-        for (int i = 0; i < m_Computer->appList.length(); i++) {
-            if (m_Computer->appList[i].name.toLower() == m_AppName.toLower()) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    bool isNotStreaming() const
-    {
-        return m_Computer->currentGameId == 0;
-    }
-
-    bool isStreamingApp(NvApp app) const
-    {
-        return m_Computer->currentGameId == app.id;
-    }
-
-    QString getCurrentAppName() const
-    {
-        for (const NvApp& app : std::as_const(m_Computer->appList)) {
-            if (m_Computer->currentGameId == app.id) {
-                return app.name;
-            }
-        }
-        return "<UNKNOWN>";
     }
 
     Launcher *q_ptr;

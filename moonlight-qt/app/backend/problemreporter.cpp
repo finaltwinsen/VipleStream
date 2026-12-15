@@ -630,11 +630,13 @@ QVariantMap ProblemReporter::checkRateLimit(const QString& kind, bool consume)
         retrySeconds = qMax<qint64>(1, (QDateTime::currentDateTime().msecsTo(nextMidnight) + 999) / 1000);
     }
 
+    int effectiveDayCount = dayCount;
     if (allowed && consume) {
         if (upload) {
             settings.setValue(QStringLiteral("lastUpload"), now);
             settings.setValue(QStringLiteral("day"), day);
             settings.setValue(QStringLiteral("dayCount"), dayCount + 1);
+            effectiveDayCount = dayCount + 1;
         }
         else {
             settings.setValue(QStringLiteral("lastOpen"), now);
@@ -647,7 +649,8 @@ QVariantMap ProblemReporter::checkRateLimit(const QString& kind, bool consume)
     out.insert(QStringLiteral("allowed"), allowed);
     out.insert(QStringLiteral("reason"), reason);
     out.insert(QStringLiteral("retryAfterSeconds"), retrySeconds);
-    out.insert(QStringLiteral("dailyRemaining"), qMax(0, kUploadDailyLimit - dayCount));
+    // §REVIEW-1215 R047：consume 這次已把 dayCount 加 1，剩餘次數要用更新後的值算，原本用舊值會多報 1 次
+    out.insert(QStringLiteral("dailyRemaining"), qMax(0, kUploadDailyLimit - effectiveDayCount));
     qInfo().nospace() << "[VIPLE-REPORT] rate kind=" << (upload ? "upload" : "open")
                       << " allowed=" << (allowed ? 1 : 0) << " reason=" << reason
                       << " retry=" << retrySeconds << " dayCount=" << dayCount;
@@ -817,6 +820,8 @@ QString ProblemReporter::qrImageSource(const QString& url) const
 
 bool ProblemReporter::openIssueUrl(const QString& url)
 {
+    // §REVIEW-1215 R047：目前唯一呼叫端 ReportProblemDialog.qml 只傳 prepareIssueUrls() 產生的 GitHub https 網址，
+    // 不接受外部或使用者可控字串；未來若要開放外部網址需重新限制 scheme
     if (url.isEmpty()) {
         return false;
     }

@@ -13,9 +13,11 @@ import ComputerManager 1.0
 Item {
     id: segue
 
-    property int computerIndex: -1      // ComputerManager 的序號（AppModel 用）
+    property int computerIndex: -1      // ComputerManager 的序號（AppModel 用；只用來在沒有 hostStateFn 時備援）
     property string hostUuid: ""
     property string hostName: ""
+    // §REVIEW-1215 R051：PcView 給的查詢函式；延後使用主機時一律用 hostUuid 重查 managerIndex，不保存舊列號
+    property var hostStateFn: null
     property var showError: null        // PcView 給的：在主機清單上顯示錯誤（這一頁會被拿掉，對話框不能放在這裡）
     // PcView 給的：在 PcView 的 context 建下一頁。不能用這一頁的 Qt.createComponent——這一頁換掉後會被銷毀，
     // 在這裡建的頁面 context 跟著失效（StreamSegue 的 Loader 會「Object or context destroyed during incubation」，串流不會開始）
@@ -30,6 +32,18 @@ Item {
     property string stageText: qsTr("Connecting to %1...").arg(hostName)
 
     readonly property int appListTimeoutMs: 20000
+
+    // §REVIEW-1215 R051：ComputerManager::getComputers() 會依 mDNS 發現增刪重排，當下依 hostUuid 反查最新序號
+    function resolveManagerIndex() {
+        if (hostStateFn) {
+            var st = hostStateFn(hostUuid)
+            if (!st || !st.found) {
+                return -1
+            }
+            return st.managerIndex
+        }
+        return computerIndex
+    }
 
     objectName: hostName
 
@@ -80,9 +94,17 @@ Item {
         }
         started = true
         startMs = Date.now()
+        // §REVIEW-1215 R051：初始化 AppModel 前依 hostUuid 重查最新 managerIndex
+        var managerIndex = resolveManagerIndex()
+        if (managerIndex < 0) {
+            finished = true
+            log("host no longer in the list")
+            Qt.callLater(function() { fail(qsTr("%1 is no longer in the host list.").arg(hostName)) })
+            return
+        }
         appModel = Qt.createQmlObject('import AppModel 1.0; AppModel {}', segue, '')
         // showHiddenGames=true：使用者把 Desktop 藏起來了也照樣找得到
-        appModel.initialize(ComputerManager, computerIndex, true)
+        appModel.initialize(ComputerManager, managerIndex, true)
         appModel.computerLost.connect(onComputerLost)
         log("start apps=" + appModel.appCount())
         pollTimer.start()
@@ -176,14 +198,14 @@ Item {
             var ownerUuid = appModel.getSessionOwnerUuid()
             if (ownerUuid !== "" && ownerUuid !== appModel.getLocalUniqueId() && !appModel.isSessionOwnedByCaller()) {
                 takeoverDialog.ownerName = appModel.getSessionOwnerName() || ownerUuid
-                takeoverDialog.desktopIndex = idx
                 stageText = ""
                 openDialog(takeoverDialog)
                 return
             }
             if (runningIdx !== idx) {
-                runningAppDialog.desktopIndex = idx
-                runningAppDialog.runningIndex = runningIdx
+                // §REVIEW-1215 R051：保存穩定的 runningId，不保存列號；對話框確認時再反查
+                runningAppDialog.runningId = runningId
+                runningAppDialog.runningInList = runningIdx >= 0
                 runningAppDialog.runningName = appModel.getRunningAppName() || qsTr("another app")
                 stageText = ""
                 openDialog(runningAppDialog)
@@ -195,6 +217,11 @@ Item {
     }
 
     function startStream(idx, isResume, takeover) {
+        if (idx < 0 || idx >= appModel.appCount()) {
+            log("launch aborted: app no longer in list")
+            fail(qsTr("That app is no longer available on %1.").arg(hostName))
+            return
+        }
         var name = appModel.nameAt(idx)
         log("stream app=" + name + " resume=" + isResume + " takeover=" + takeover)
         var s = pageFactory("StreamSegue.qml", {
@@ -205,7 +232,14 @@ Item {
         stackView.replace(segue, s, StackView.Immediate)
     }
 
-    function quitThenStream(idx, runningName) {
+    function quitThenStream(runningName) {
+        // §REVIEW-1215 R051：當下重找 Desktop 的列號，不沿用對話框開啟時的 desktopIndex
+        var idx = appModel.desktopAppIndex()
+        if (idx < 0 || idx >= appModel.appCount()) {
+            log("quit then stream aborted: Desktop no longer in list")
+            fail(qsTr("Desktop is no longer available on %1.").arg(hostName))
+            return
+        }
         log("quit running app=" + runningName + " then stream Desktop")
         keepAlive = true
         var model = appModel
@@ -221,11 +255,24 @@ Item {
     }
 
     function fallbackToAppList() {
+        // §REVIEW-1215 R051：等待期間主機清單可能重排，建立 AppView 前依 hostUuid 重查最新 managerIndex，
+        // 並帶上最初的點擊時間讓 AppView 沿用雙擊防護
+        var managerIndex = resolveManagerIndex()
+        if (managerIndex < 0) {
+            finished = true
+            pollTimer.stop()
+            log("host no longer in the list")
+            fail(qsTr("%1 is no longer in the host list.").arg(hostName))
+            return
+        }
         finished = true
         pollTimer.stop()
         log("no Desktop app: showing the app list")
         // showGames=true：這次不再自動啟動直接啟動的 app（使用者是要挑一個）
-        var appView = pageFactory("AppView.qml", {"computerIndex": computerIndex, "objectName": hostName, "showGames": true})
+        var appView = pageFactory("AppView.qml", {"computerIndex": managerIndex,
+                                                  "objectName": hostName,
+                                                  "showGames": true,
+                                                  "hostClickMs": createdMs})
         stackView.replace(segue, appView, StackView.Immediate)
 
         if (showToast) {
@@ -280,14 +327,21 @@ Item {
     NavigableMessageDialog {
         id: takeoverDialog
         property string ownerName: ""
-        property int desktopIndex: -1
         text: qsTr("%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.").arg(ownerName)
         standardButtons: Dialog.Yes | Dialog.No
 
         // 「否」、Esc、點外面都會送 rejected（Dialog 的 closeOrReject）
         onAccepted: {
-            var idx = desktopIndex
-            Qt.callLater(function() { segue.startStream(idx, false, true) })
+            // §REVIEW-1215 R051：當下重找 Desktop 的列號，不沿用對話框開啟時的 desktopIndex
+            Qt.callLater(function() {
+                var idx = appModel.desktopAppIndex()
+                if (idx < 0) {
+                    segue.log("desktop app disappeared before takeover")
+                    segue.fail(qsTr("Desktop is no longer available on %1.").arg(hostName))
+                    return
+                }
+                segue.startStream(idx, false, true)
+            })
         }
         onRejected: {
             segue.log("takeover declined")
@@ -312,8 +366,9 @@ Item {
             bottomPadding: 0
         }
 
-        property int desktopIndex: -1
-        property int runningIndex: -1
+        // §REVIEW-1215 R051：以 runningId／runningInList 取代列號；Desktop 確認時再查 desktopAppIndex()
+        property int runningId: 0
+        property bool runningInList: false
         property string runningName: ""
         property string choice: ""
 
@@ -340,10 +395,18 @@ Item {
             var c = choice
             segue.log("running app dialog choice=" + (c === "" ? "cancel" : c) + " running=" + runningName)
             if (c === "resume") {
-                Qt.callLater(function() { segue.startStream(runningAppDialog.runningIndex, true, false) })
+                Qt.callLater(function() {
+                    var idx = appModel.indexForAppId(runningAppDialog.runningId)
+                    if (idx < 0) {
+                        segue.log("running app no longer in list id=" + runningAppDialog.runningId)
+                        segue.fail(qsTr("%1 is no longer in the app list.").arg(runningAppDialog.runningName))
+                        return
+                    }
+                    segue.startStream(idx, true, false)
+                })
             }
             else if (c === "quit") {
-                Qt.callLater(function() { segue.quitThenStream(runningAppDialog.desktopIndex, runningAppDialog.runningName) })
+                Qt.callLater(function() { segue.quitThenStream(runningAppDialog.runningName) })
             }
             else {
                 Qt.callLater(function() { stackView.pop() })
@@ -358,7 +421,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.maximumWidth: 480
                 // 正在跑的 app 不在清單裡（例如 host 端自己開的 VR 程式）時不能接回
-                enabled: runningAppDialog.runningIndex >= 0
+                enabled: runningAppDialog.runningInList
                 text: qsTr("Resume %1").arg(runningAppDialog.runningName)
                 KeyNavigation.down: quitButton
                 Keys.onReturnPressed: clicked()

@@ -382,7 +382,12 @@ void closeDeviceById(SDL_AudioDeviceID devId) {
         g_AudioDevices.erase(it);
     }
 
-    dev->closing.store(true, std::memory_order_release);
+    {
+        // §REVIEW-1215 R092：在 reopenMutex 內設旗標（比照 audioErrorCallback），避免通知落在重開執行緒檢查完謂詞、
+        // 還沒入睡的空檔而遺失，讓下面的 join() 永遠等不到
+        std::lock_guard<std::mutex> rlk(dev->reopenMutex);
+        dev->closing.store(true, std::memory_order_release);
+    }
     dev->reopenCv.notify_all();
     if (dev->reopenThread.joinable()) {
         dev->reopenThread.join();
@@ -663,6 +668,8 @@ SDL_AudioDeviceID openDeviceInternal(SDL_AudioDeviceID fixedId,
     {
         std::lock_guard<std::mutex> lk(g_AudioTableMutex);
         if (g_AudioDevices.count(devId) != 0) {
+            // §REVIEW-1215 R092：不修——這裡持有 g_AudioTableMutex 呼叫 AAudioStream_close，error callback 也會鎖同一把；
+            // 會不會互等要看 AAudio 的 close 等不等 callback，得在 Android 裝置上實測。這個分支只在同一個 id 被重複開啟時才走到
             AAudioStream_close(stream);
             SDL_SetError("Audio device already open");
             return 0;

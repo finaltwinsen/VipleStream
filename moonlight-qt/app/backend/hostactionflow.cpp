@@ -149,6 +149,8 @@ void HostActionFlow::cancel()
         return;
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] cancelled by the user");
+    // §REVIEW-1215 R046：不修——cancel（purpose=2）若在全域池延遲執行，可能取消到下一輪已開始的 HOLD；
+    // 要先確認實際延遲窗口與新流程重入時序，才能決定改專用佇列或伺服器端防護
     queryAsync(2);
     m_Generation++;
     setStage(StageNone, "cancelled");

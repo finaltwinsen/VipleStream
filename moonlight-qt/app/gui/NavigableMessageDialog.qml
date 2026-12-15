@@ -20,12 +20,25 @@ NavigableDialog {
         }
     }
 
+    // §REVIEW-1215 R051：對話框開著時改 standardButtons（例如等待主機的 Cancel→Ok）會重建按鈕，
+    // 重建後把焦點放回可操作的按鈕，避免只能靠 Esc／滑鼠關閉
+    onStandardButtonsChanged: {
+        if (visible) {
+            Qt.callLater(function() {
+                if (dialog.visible && dialogButtonBox.count > 0) {
+                    dialogButtonBox.itemAt(dialogButtonBox.count - 1).forceActiveFocus(Qt.TabFocus)
+                }
+            })
+        }
+    }
+
     RowLayout {
         spacing: 10
 
         BusyIndicator {
             id: dialogSpinner
             visible: false
+            // §REVIEW-1215 R051：不修——Material 的 BusyIndicator 停轉就整個透明，頭盔介面會完全沒有進行中的指示
             running: visible
         }
 

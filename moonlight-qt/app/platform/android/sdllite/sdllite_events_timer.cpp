@@ -76,6 +76,8 @@ int peepEventsInternal(SDL_Event* events, int numevents, SDL_eventaction action,
         return added;
     }
 
+    // §REVIEW-1215 R054：不修——events == NULL 時照 SDL 的契約數完全部符合的事件、不受 numevents 限制
+    // （SDL_QuitRequested 就是 SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, …) > 0）；改成 numevents <= 0 一律回 0 會讓它永遠是 false
     int count = 0;
     for (auto it = g_EventQueue.begin(); it != g_EventQueue.end();) {
         if (it->type >= minType && it->type <= maxType) {
@@ -138,7 +140,10 @@ void timerThreadLoop() {
                                            });
         const auto now = SteadyClock::now();
         if (earliestIt->nextFire > now) {
-            g_TimerCv.wait_until(lock, earliestIt->nextFire);
+            // §REVIEW-1215 R054：wait_until 期間鎖會放開，SDL_AddTimer／resetEventsAndTimers 可能使
+            // g_Timers 重新配置或 clear，不能把 vector 元素的參考交給 wait_until。
+            const auto fireAt = earliestIt->nextFire;
+            g_TimerCv.wait_until(lock, fireAt);
             continue;
         }
 

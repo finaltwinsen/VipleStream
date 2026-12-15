@@ -853,6 +853,8 @@ inline WorkPaths workPaths(const std::wstring& installDir, DWORD tag)
     return w;
 }
 
+// §REVIEW-1215 R048：不修——清理照舊以前綴刪、不加跨行程鎖。加鎖後取不到鎖（另一個行程占著、或提權行程建的鎖開不了）時，
+// 套用行程會在 client 已經關掉之後放棄：不更新也不重開；兩個套用行程同時跑同一個安裝目錄的情形沒有實際出現過。
 // 清掉以前留下的暫存與備份（上一次更新的清理行程沒刪完、或更新中途被關掉）。回傳還刪不掉的數量。
 inline int cleanupLeftovers(const std::wstring& installDir, Log* log)
 {
@@ -949,6 +951,9 @@ inline ApplyResult applyUpdate(const std::wstring& installDir, const std::wstrin
     std::vector<Done> done;
     std::vector<std::wstring> createdDirs;  // 安裝目錄裡這次新建的資料夾
     std::string swapError;
+    // §REVIEW-1215 R048：把舊檔搬回定位失敗時，這個 entry 還沒進 done，rollback 不會再處理它，
+    // 要自己記下來並保留備份（否則下面 restored 還是 true，會把備份刪掉）。
+    bool pendingRestoreFailed = false;
     if (!CreateDirectoryW(w.backup.c_str(), nullptr)) {
         swapError = "cannot create the backup directory (error " + std::to_string(GetLastError()) + ")";
     }
@@ -980,14 +985,24 @@ inline ApplyResult applyUpdate(const std::wstring& installDir, const std::wstrin
         }
         if (!moveFileRetry(joinPath(w.stage, e.relPath), dest, &err)) {
             swapError = "cannot put the new " + narrow(e.relPath) + " in place (error " + std::to_string(err) + ")";
-            if (hadOld) moveFileRetry(joinPath(w.backup, e.relPath), dest);
+            if (hadOld) {
+                // §REVIEW-1215 R048：還原這個 entry 的舊檔也要檢查結果，失敗時備份必須留著。
+                DWORD restoreErr = 0;
+                if (!moveFileRetry(joinPath(w.backup, e.relPath), dest, &restoreErr)) {
+                    pendingRestoreFailed = true;
+                    if (log) {
+                        log->line("rollback: cannot restore " + narrow(e.relPath)
+                                  + " (error " + std::to_string(restoreErr) + ")");
+                    }
+                }
+            }
             break;
         }
         done.push_back(Done{e.relPath, hadOld});
     }
 
     if (!swapError.empty()) {
-        bool restored = true;
+        bool restored = !pendingRestoreFailed;
         for (size_t i = done.size(); i-- > 0;) {
             const std::wstring dest = joinPath(installDir, done[i].rel);
             // 新檔搬回暫存資料夾（等一下整個刪掉）；刪不掉也搬不走就還原不了這一筆
@@ -1237,6 +1252,8 @@ inline std::wstring modulePath()
     return n > 0 && n < buf.size() ? std::wstring(buf.data(), n) : std::wstring();
 }
 
+// §REVIEW-1215 R048：不修——套用行程照舊信任命令列給的 --zip（內容仍要對上 --sha256）。加「必須在本行程暫存目錄下」的驗證後，
+// 用另一個管理員帳號提權、或 %TEMP% 是 8.3 短名時會驗不過，套用行程直接結束：client 已經關了、沒更新也不重開。
 // 下載的 zip 與它的暫存資料夾（名字是我們取的才刪，而且只刪空的）
 inline void dropDownload(const std::wstring& zipPath)
 {

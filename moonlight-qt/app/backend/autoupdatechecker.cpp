@@ -70,12 +70,17 @@ AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
 
 void AutoUpdateChecker::start()
 {
-    if (!m_Nam) {
-        Q_ASSERT(m_Nam);
-        return;
-    }
     if (m_Phase != Phase::Idle) {
         return;  // 已在查
+    }
+    if (!m_Nam) {
+        // §REVIEW-1215 R046：finishNam() 會刪掉 m_Nam 並設成 null；同一行程若再次呼叫 start()
+        // （例如 VR shell 失敗退回 main.qml 兩邊都執行 Component.onCompleted），重建 NAM 而不是踩 Q_ASSERT
+        m_Nam = new QNetworkAccessManager(this);
+        m_Nam->setStrictTransportSecurityEnabled(true);
+        m_Nam->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+        connect(m_Nam, &QNetworkAccessManager::finished,
+                this, &AutoUpdateChecker::handleUpdateCheckRequestFinished);
     }
 
     const QString devBase = GlobalCommandLineParser::devUpdateUrl();
@@ -97,7 +102,6 @@ void AutoUpdateChecker::start()
         QSettings settings;
         const qint64 now = QDateTime::currentSecsSinceEpoch();
         const qint64 lastCheck = settings.value(AUTOUPDATE_LAST_CHECK_KEY, 0).toLongLong();
-        const qint64 notBefore = settings.value(AUTOUPDATE_NOT_BEFORE_KEY, 0).toLongLong();
         m_CachedEtag = settings.value(AUTOUPDATE_ETAG_KEY).toString();
 
         const qint64 age = now - lastCheck;
@@ -111,12 +115,7 @@ void AutoUpdateChecker::start()
             evaluateCachedLatest("debounce");
             return;
         }
-        if (notBefore > now && notBefore - now < 24 * 60 * 60) {
-            qDebug() << "AutoUpdateChecker: rate-limit back-off until" << notBefore
-                     << "(" << (notBefore - now) << "sec); using cached result";
-            evaluateCachedLatest("back-off");
-            return;
-        }
+        // §REVIEW-1215 R046：back-off 只擋 REST API（見 sendApiLatest），HEAD 不吃 API 配額，永遠先試
     }
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0) && QT_VERSION < QT_VERSION_CHECK(5, 15, 1) && !defined(QT_NO_BEARERMANAGEMENT)
@@ -143,6 +142,19 @@ void AutoUpdateChecker::sendHeadLatest()
 
 void AutoUpdateChecker::sendApiLatest()
 {
+    // §REVIEW-1215 R046：API rate-limit back-off 移到這裡，只擋 API fallback，不擋免配額的 HEAD 通道
+    {
+        QSettings settings;
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const qint64 notBefore = settings.value(AUTOUPDATE_NOT_BEFORE_KEY, 0).toLongLong();
+        if (notBefore > now && notBefore - now < 24 * 60 * 60) {
+            qDebug() << "AutoUpdateChecker: rate-limit back-off until" << notBefore
+                     << "(" << (notBefore - now) << "sec); using cached result";
+            evaluateCachedLatest("back-off");
+            finishNam();
+            return;
+        }
+    }
     m_Phase = Phase::ApiLatest;
     QNetworkRequest request{QUrl(QString::fromLatin1(kReleasesLatestApi))};
     // GitHub recommends sending the API version + a JSON Accept header.
@@ -354,6 +366,8 @@ void AutoUpdateChecker::handleHeadReply(QNetworkReply* reply)
             {
                 QSettings settings;
                 settings.setValue(AUTOUPDATE_LAST_CHECK_KEY, QDateTime::currentSecsSinceEpoch());
+                // §REVIEW-1215 R046：HEAD 成功代表免配額通道可用，清掉殘留的 API back-off
+                settings.remove(AUTOUPDATE_NOT_BEFORE_KEY);
             }
             qDebug() << "[AutoUpdateChecker] HEAD" << httpStatus << "→" << absolute.toString();
             if (storeAndNotify(latestVersion, absolute.toString(), "head")) {
@@ -385,6 +399,8 @@ void AutoUpdateChecker::handleApiReply(QNetworkReply* reply)
         reply->deleteLater();
         QSettings settings;
         settings.setValue(AUTOUPDATE_LAST_CHECK_KEY, QDateTime::currentSecsSinceEpoch());
+        // §REVIEW-1215 R046：API 304 也是成功的 API 交換，清除先前 403/429 留下的 back-off
+        settings.remove(AUTOUPDATE_NOT_BEFORE_KEY);
         const bool haveCache = !settings.value(AUTOUPDATE_LATEST_VERSION_KEY).toString().isEmpty() &&
                                !settings.value(AUTOUPDATE_LATEST_URL_KEY).toString().isEmpty();
         qDebug() << "[AutoUpdateChecker] API 304 Not Modified (rate-limit remaining" << remaining << ")";

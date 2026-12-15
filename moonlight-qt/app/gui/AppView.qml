@@ -17,6 +17,8 @@ CenteredGridView {
     property bool activated
     property bool showHiddenGames
     property bool showGames
+    // §REVIEW-1215 R051：model 變動時遞增，讓用 Q_INVOKABLE 算出來的橫幅文字／狀態跟着更新
+    property int bannerRevision: 0
 
     // Bold variant sizes the library tiles up to cover-story proportions
     // so each box-art reads like a zine poster; Safe keeps the packed
@@ -101,10 +103,11 @@ CenteredGridView {
                 // Start the direct launch app if nothing else is running
                 currentIndex = directLaunchAppIndex
                 currentItem.launchOrResumeSelectedApp(false)
-
-                // Set showGames so we will not loop when the stream ends
-                showGames = true
             }
+            // §REVIEW-1215 R051：showGames 代表「這次進入已做過初始 direct-launch 判斷」。
+            // 不論第一次有沒有找到都要設起來，否則在右鍵選單新設 Direct Launch 後，
+            // 從別頁返回會再次進入這個分支而自動啟動。
+            showGames = true
         }
     }
 
@@ -138,6 +141,14 @@ CenteredGridView {
         function onRowsAboutToBeInserted() { appGrid.closeOpenMenu("list-changed") }
         function onRowsAboutToBeRemoved() { appGrid.closeOpenMenu("list-changed") }
         function onRowsAboutToBeMoved() { appGrid.closeOpenMenu("list-changed") }
+        // §REVIEW-1215 R051：featuredAppIndex()／getRunningAppId() 是 Q_INVOKABLE，
+        // QML binding 不會追蹤，靠這些 signal 推動 bannerRevision 重算橫幅
+        function onDataChanged() { appGrid.bannerRevision++ }
+        function onModelReset() { appGrid.bannerRevision++ }
+        function onRowsInserted() { appGrid.bannerRevision++ }
+        function onRowsRemoved() { appGrid.bannerRevision++ }
+        function onRowsMoved() { appGrid.bannerRevision++ }
+        function onLayoutChanged() { appGrid.bannerRevision++ }
     }
 
     // §VR-UNIFY：頭盔（available）是一份清單。非頭盔維持原本的 vrMode／shellActive 路徑
@@ -238,8 +249,8 @@ CenteredGridView {
         return "desktop"
     }
 
-    function openPlayChoice(appIndex, quitExisting, takeover, appId, appName) {
-        playChoiceDialog.appIndex = appIndex
+    function openPlayChoice(quitExisting, takeover, appId, appName) {
+        // §REVIEW-1215 R051：對話框只保存穩定的 appId，確認時再反查目前列號，避免清單重排後啟動別的 App
         playChoiceDialog.quitExisting = quitExisting
         playChoiceDialog.takeover = takeover
         playChoiceDialog.appId = appId
@@ -247,7 +258,22 @@ CenteredGridView {
         playChoiceDialog.open()
     }
 
-    function launchAt(appIndex, quitExisting, takeover, playVr) {
+    // §REVIEW-1215 R051：延遲確認的動作都用 appId 在當下模型反查列號；找不到就提示並中止
+    function resolveAppIndexOrWarn(appId) {
+        var idx = appModel.indexForAppId(appId)
+        if (idx < 0) {
+            console.warn("[VIPLE-UI-NAV] app no longer available appId=" + appId)
+            vrInfoDialog.text = qsTr("That app is no longer available on this host.")
+            vrInfoDialog.open()
+        }
+        return idx
+    }
+
+    function launchAt(appId, quitExisting, takeover, playVr) {
+        var appIndex = resolveAppIndexOrWarn(appId)
+        if (appIndex < 0) {
+            return
+        }
         // 這個檔 import QtQuick 2.9：GridView.itemAtIndex（2.13 才有）在這裡不存在，頭盔上按下「Play in VR」會丟 ReferenceError、
         // 什麼都不啟動（2026-11-28 頭盔實測）。改用 currentItem——設了 currentIndex，GridView 一定會把那一格建出來。
         appGrid.currentIndex = appIndex
@@ -288,6 +314,18 @@ CenteredGridView {
         }
     }
 
+    // §REVIEW-1215 R051：橫幅文字與執行狀態用 bannerRevision 當依賴，避免 Q_INVOKABLE 呼叫
+    // 不建立 model signal 依賴而停在舊值（和實際點擊目標不一致）
+    function featuredNameForRevision(rev) {
+        if (rev < 0) return "";
+        return appModel.nameAt(appModel.featuredAppIndex());
+    }
+
+    function sessionActiveForRevision(rev) {
+        if (rev < 0) return false;
+        return appModel.getRunningAppId() !== 0;
+    }
+
     // VipleStream H.4 v1.2.108: bar is no longer in the GridView header
     // (which scrolls with content and disappears the moment GridView
     // auto-positions to a non-zero index — e.g. resuming the running
@@ -310,7 +348,7 @@ CenteredGridView {
             color: "#0D0F0B"   // ink
 
             property string featuredName:
-                visible ? appModel.nameAt(appModel.featuredAppIndex()) : ""
+                visible ? appGrid.featuredNameForRevision(appGrid.bannerRevision) : ""
 
             // Responsive breakpoint — see PcView heroBanner.wide for
             // the rationale. Narrow windows collapse the tape and
@@ -369,7 +407,7 @@ CenteredGridView {
                 }
                 // Mono stat strip — running / last-played state.
                 Text {
-                    property bool running: appModel.getRunningAppId() !== 0
+                    property bool running: appGrid.sessionActiveForRevision(appGrid.bannerRevision)
                     text: (running ? qsTr("● SESSION ACTIVE") : qsTr("IDLE")) +
                           "   ·   " +
                           (libraryBanner.featuredName !== ""
@@ -862,7 +900,7 @@ CenteredGridView {
                 else {
                     var decision = appGrid.decidePlayMode(model.appid, kind, runningId)
                     if (decision === "ask") {
-                        appGrid.openPlayChoice(index, quitExistingApp, takeover || false, model.appid, model.name)
+                        appGrid.openPlayChoice(quitExistingApp, takeover || false, model.appid, model.name)
                         return
                     }
                     if (decision === "blocked") {
@@ -886,7 +924,6 @@ CenteredGridView {
                 if (ownerUuid !== "" && ownerUuid !== localUuid && !appModel.isSessionOwnedByCaller()) {
                     takeoverDialog.ownerName = ownerName || ownerUuid
                     takeoverDialog.targetAppName = model.name
-                    takeoverDialog.targetAppIndex = index
                     takeoverDialog.targetAppId = model.appid
                     takeoverDialog.playVr = wantVr
                     takeoverDialog.open()
@@ -901,7 +938,6 @@ CenteredGridView {
                     quitAppDialog.segueToStream = !appGrid.streamInChild()
                     quitAppDialog.launchVrAfter = appGrid.streamInChild()
                     quitAppDialog.nextAppName = model.name
-                    quitAppDialog.nextAppIndex = index
                     quitAppDialog.nextAppId = model.appid
                     quitAppDialog.playVr = wantVr
                     quitAppDialog.open()
@@ -1126,7 +1162,6 @@ CenteredGridView {
         property bool segueToStream : false
         property bool launchVrAfter : false   // §VR-LAUNCHER：結束舊 app 後開子行程
         property string nextAppName: ""
-        property int nextAppIndex: 0
         property int nextAppId: 0
         property bool playVr: false           // §VR-UNIFY：結束後用哪一種開。非頭盔的 vrLaunchFn 不看這個
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
@@ -1138,8 +1173,13 @@ CenteredGridView {
             if (segueToStream) {
                 // Store the session and app name if we're going to stream after
                 // successfully quitting the old app.
-                params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
+                // §REVIEW-1215 R051：用 appId 反查目前列號，清單在對話框開啟期間變動也不會開錯或越界
+                var nextIdx = appGrid.resolveAppIndexOrWarn(nextAppId)
+                if (nextIdx < 0) {
+                    return
+                }
+                params.nextAppName = appModel.nameAt(nextIdx)
+                params.nextSession = appModel.createSessionForApp(nextIdx)
             }
             else {
                 params.nextAppName = null
@@ -1171,7 +1211,6 @@ CenteredGridView {
         focus: true
         title: qsTr("How do you want to play?")
 
-        property int appIndex: -1
         property bool quitExisting: true
         property bool takeover: false
         property int appId: 0
@@ -1184,14 +1223,13 @@ CenteredGridView {
                 return
             }
             chosen = true
-            var idx = appIndex
             var quit = quitExisting
             var take = takeover
             var id = appId
             appModel.setLaunchChoice(id, playVr ? "vr" : "desktop")
             playChoiceDialog.close()
             Qt.callLater(function() {
-                appGrid.launchAt(idx, quit, take, playVr)
+                appGrid.launchAt(id, quit, take, playVr)
             })
         }
 
@@ -1273,7 +1311,6 @@ CenteredGridView {
         id: takeoverDialog
         property string ownerName: ""
         property string targetAppName: ""
-        property int targetAppIndex: 0
         property int targetAppId: 0
         property bool playVr: false
         text: qsTr("%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.").arg(ownerName)
@@ -1287,10 +1324,15 @@ CenteredGridView {
             }
 
             // 以 takeover=true 重新呼叫 launch
+            // §REVIEW-1215 R051：以 appId 反查目前列號，清單重排後才不會接管／啟動錯的 App
+            var idx = appGrid.resolveAppIndexOrWarn(targetAppId)
+            if (idx < 0) {
+                return
+            }
             var component = Qt.createComponent("StreamSegue.qml")
             var segue = component.createObject(stackView, {
-                                                   "appName": targetAppName,
-                                                   "session": appModel.createSessionForApp(targetAppIndex, true),
+                                                   "appName": appModel.nameAt(idx),
+                                                   "session": appModel.createSessionForApp(idx, true),
                                                    "isResume": false
                                                })
             stackView.push(segue)
@@ -1360,6 +1402,8 @@ CenteredGridView {
                 valueRole: "account"
                 property bool suppressActivated: false
 
+                // §REVIEW-1215 R051：不修——自訂 contentItem／delegate 不跟 Material 主題配色（深色底上字看不到），維持樣式預設
+
                 onActivated: {
                     if (suppressActivated) return
                     var account = currentValue
@@ -1406,6 +1450,9 @@ CenteredGridView {
                 pinnedSteamBar.visible = false
                 return
             }
+            // §REVIEW-1215 R051：已知 refreshSteamProfiles() 是同步 HTTPS（最多約 5 秒），
+            // Component.onCompleted 與 onPeerIsVipleChanged 會阻塞 GUI／頭盔 UI 執行緒；
+            // 不修的本因：AppModel 不在本輪範圍，非同步 API 需改 C++（背景執行緒＋完成 signal）。
             var ok = appModel.refreshSteamProfiles()
             var n  = appModel.steamProfileCount()
             console.log("[H.4] populate: peerOK=" + peerOK
@@ -1501,6 +1548,7 @@ CenteredGridView {
             spacing: 14
 
             BusyIndicator {
+                // §REVIEW-1215 R051：不修——Material 的 BusyIndicator 停轉就整個透明，頭盔介面會完全沒有進行中的指示
                 running: switchBusyOverlay.visible
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 56; height: 56

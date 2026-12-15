@@ -2,6 +2,7 @@
 #include "computermanager.h"
 #include "settings/streamingpreferences.h"
 #include <QTimer>
+#include <QReadLocker>
 
 ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, QObject *parent)
     : QObject(parent), m_ComputerManager(manager), m_ComputerName(computerName),
@@ -51,7 +52,15 @@ bool ComputerSeeker::matchComputer(NvComputer *computer) const
 {
     QString value = m_ComputerName.toLower();
 
-    if (computer->name.toLower() == value || computer->uuid.toLower() == value) {
+    // §REVIEW-1215 R046：name／uuid 會在電腦寫鎖下被 renameHost／update 更換，先複製再比對
+    QString name;
+    QString uuid;
+    {
+        QReadLocker lock(&computer->lock);
+        name = computer->name;
+        uuid = computer->uuid;
+    }
+    if (name.toLower() == value || uuid.toLower() == value) {
         return true;
     }
 
@@ -67,6 +76,8 @@ bool ComputerSeeker::matchComputer(NvComputer *computer) const
 
 bool ComputerSeeker::isOnline(NvComputer *computer) const
 {
+    // §REVIEW-1215 R046：state 由輪詢／PendingAddTask 在寫鎖下更新，讀取也要拿讀鎖
+    QReadLocker lock(&computer->lock);
     return computer->state == NvComputer::CS_ONLINE;
 }
 

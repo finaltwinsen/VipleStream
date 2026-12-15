@@ -18,6 +18,8 @@ CenteredGridView {
     // Bold variant pushes the grid into cover-story territory with
     // ~35% bigger host cards; Safe keeps the original tight grid.
     readonly property bool bold: StreamingPreferences.designVariant == StreamingPreferences.DV_BOLD
+    // §REVIEW-1215 R051：computerModel 變動時遞增，推動橫幅重新計算 featuredComputerIndex()
+    property int heroRevision: 0
 
     id: pcGrid
     focus: true
@@ -82,6 +84,14 @@ CenteredGridView {
         function onRowsAboutToBeInserted() { pcGrid.closeOpenMenu("list-changed") }
         function onRowsAboutToBeRemoved() { pcGrid.closeOpenMenu("list-changed") }
         function onRowsAboutToBeMoved() { pcGrid.closeOpenMenu("list-changed") }
+        // §REVIEW-1215 R051：featuredComputerIndex()／nameAt() 是 Q_INVOKABLE，
+        // QML binding 不會追蹤，靠這些 signal 推動 heroRevision 重算橫幅
+        function onDataChanged() { pcGrid.heroRevision++ }
+        function onModelReset() { pcGrid.heroRevision++ }
+        function onRowsInserted() { pcGrid.heroRevision++ }
+        function onRowsRemoved() { pcGrid.heroRevision++ }
+        function onRowsMoved() { pcGrid.heroRevision++ }
+        function onLayoutChanged() { pcGrid.heroRevision++ }
     }
 
     // §UI-DESKTOP-MODE：平面視窗才走「點主機直接串流桌面」。頭盔（融合清單）、VR 介面、舊的 VR 模式維持原本的
@@ -130,6 +140,8 @@ CenteredGridView {
                                                "computerIndex": st.managerIndex,
                                                "hostUuid": uuid,
                                                "hostName": st.name,
+                                               // §REVIEW-1215 R051：等待期間主機清單重排時，DesktopLaunchSegue 用 UUID 重查最新序號
+                                               "hostStateFn": function(u) { return computerModel.hostState(u) },
                                                "pageFactory": createPage,
                                                "showToast": showToast,
                                                "showError": function(text) {
@@ -246,6 +258,7 @@ CenteredGridView {
         BusyIndicator {
             id: searchSpinner
             visible: StreamingPreferences.enableMdns
+            // §REVIEW-1215 R051：不修——Material 的 BusyIndicator 停轉就整個透明，頭盔介面會完全沒有進行中的指示
             running: visible
         }
 
@@ -264,6 +277,12 @@ CenteredGridView {
 
     // Helper: open the featured host via the same pipeline a tile
     // click would. Called by the Bold hero banner.
+    // §REVIEW-1215 R051：橫幅用 heroRevision 當依賴，避免 Q_INVOKABLE 呼叫不建立 model signal 依賴
+    function featuredNameForRevision(rev) {
+        if (rev < 0) return "";
+        return computerModel.nameAt(computerModel.featuredComputerIndex());
+    }
+
     function activateFeatured() {
         var idx = computerModel.featuredComputerIndex();
         if (idx < 0) return;
@@ -301,7 +320,7 @@ CenteredGridView {
             color: "#0D0F0B"   // ink
 
             property string featuredName:
-                visible ? computerModel.nameAt(computerModel.featuredComputerIndex()) : ""
+                visible ? pcGrid.featuredNameForRevision(pcGrid.heroRevision) : ""
 
             // Responsive breakpoint — narrow window (PC window resized
             // to portrait-ish, Android tablet-portrait if we ever
@@ -651,6 +670,7 @@ CenteredGridView {
                 anchors.centerIn: parent
                 width: 60; height: 60
                 visible: model.statusUnknown
+                // §REVIEW-1215 R051：不修——理由同 searchSpinner（這一格沒有別的指示）
                 running: visible
             }
         }
@@ -734,7 +754,11 @@ CenteredGridView {
                     onTriggered: {
                         var component = Qt.createComponent("AppView.qml")
                         // §UI-HIDE-SELF：主機頁的序號要換成 ComputerManager 的序號（AppModel 用完整清單）
-                        var appView = component.createObject(stackView, {"computerIndex": computerModel.managerIndex(index), "objectName": model.name, "showHiddenGames": true})
+                        // §REVIEW-1215 R051：同 pushAppView，帶上點擊時間讓 AppView 吞掉選單這一擊造成的第二下
+                        var appView = component.createObject(stackView, {"computerIndex": computerModel.managerIndex(index),
+                                                                         "objectName": model.name,
+                                                                         "showHiddenGames": true,
+                                                                         "hostClickMs": Date.now()})
                         stackView.push(appView)
                     }
                     visible: model.online && model.paired
@@ -1124,7 +1148,8 @@ CenteredGridView {
                     color: "#D4FF3A"
                     SequentialAnimation on opacity {
                         // §PERF-1113：對話框關著時不跑（同上方橫幅的小方塊）
-                        running: pairWaitPip.visible
+                        // §REVIEW-1215 R051：頭盔殼層中也不跑，避免持續重畫讀回
+                        running: pairWaitPip.visible && !VrLauncher.shellActive
                         loops: Animation.Infinite
                         NumberAnimation { from: 1.0; to: 0.35; duration: 800 }
                         NumberAnimation { from: 0.35; to: 1.0; duration: 800 }

@@ -1309,10 +1309,12 @@ Item {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 opacity: 0.8
+                                textFormat: Text.PlainText  // §REVIEW-1215 R052：錯誤訊息不當 rich text 解讀
                             }
                             Label {
                                 id: webVersionLabel
                                 opacity: 0.6
+                                textFormat: Text.PlainText  // §REVIEW-1215 R052：版本字串來自外部 yt-dlp 輸出
                             }
                             Button {
                                 id: webUpdateButton

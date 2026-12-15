@@ -881,6 +881,8 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
         if (backend == FB_SERVER_ASSIST || backend == FB_SERVER_ASSIST_LL) {
             vulkan = false;
         }
+        // §REVIEW-1215 R054：不修——改公式會讓已存的舊預設碼率不再被認成預設值（升版後這一場碼率改變）；
+        // 4:4:4 全幀與 fps 下限由 session 用 fruc=false 傳進來，這裡不自己再判一次
         const bool triplePresent = vulkan && (triplePref || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0);
         if (vulkan && passivePref) {
             effectiveFps = fps;

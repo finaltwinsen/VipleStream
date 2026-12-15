@@ -198,14 +198,22 @@ int ComputerModel::featuredComputerIndex() const
     // Prefer an online + paired host.
     for (int i = 0; i < m_Computers.count(); ++i) {
         NvComputer* c = m_Computers[i];
-        if (c && c->state == NvComputer::CS_ONLINE && c->pairState == NvComputer::PS_PAIRED) {
+        if (!c) {
+            continue;
+        }
+        QReadLocker lock(&c->lock);  // §REVIEW-1215 R053：欄位由輪詢執行緒在寫鎖下更新
+        if (c->state == NvComputer::CS_ONLINE && c->pairState == NvComputer::PS_PAIRED) {
             return i;
         }
     }
     // Otherwise the first paired host (reachable-ish but may be offline).
     for (int i = 0; i < m_Computers.count(); ++i) {
         NvComputer* c = m_Computers[i];
-        if (c && c->pairState == NvComputer::PS_PAIRED) {
+        if (!c) {
+            continue;
+        }
+        QReadLocker lock(&c->lock);  // §REVIEW-1215 R053：同上
+        if (c->pairState == NvComputer::PS_PAIRED) {
             return i;
         }
     }
@@ -218,6 +226,8 @@ QString ComputerModel::nameAt(int index) const
     if (index < 0 || index >= m_Computers.count() || !m_Computers[index]) {
         return QString();
     }
+    // §REVIEW-1215 R053：QString 隱式共享，複製要在讀鎖內完成
+    QReadLocker lock(&m_Computers[index]->lock);
     return m_Computers[index]->name;
 }
 
@@ -245,15 +255,30 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
 
 Session* ComputerModel::createSessionForCurrentGame(int computerIndex)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    // §REVIEW-1215 R053：release 會拿掉 Q_ASSERT，列號越界／空指標要直接回 nullptr
+    if (computerIndex < 0 || computerIndex >= m_Computers.count() || !m_Computers[computerIndex]) {
+        return nullptr;
+    }
 
     NvComputer* computer = m_Computers[computerIndex];
 
-    // We must currently be streaming a game to use this function
-    Q_ASSERT(computer->currentGameId != 0);
+    // §REVIEW-1215 R053：在讀鎖內快照 currentGameId 與 appList，再於鎖外建構 Session
+    int currentGameId;
+    QVector<NvApp> apps;
+    {
+        QReadLocker lock(&computer->lock);
+        currentGameId = computer->currentGameId;
+        apps = computer->appList;
+    }
 
-    for (NvApp& app : computer->appList) {
-        if (app.id == computer->currentGameId) {
+    // We must currently be streaming a game to use this function
+    Q_ASSERT(currentGameId != 0);
+    if (currentGameId == 0) {
+        return nullptr;
+    }
+
+    for (NvApp& app : apps) {
+        if (app.id == currentGameId) {
             return new Session(computer, app);
         }
     }
@@ -356,9 +381,19 @@ private:
 
 void ComputerModel::wakeComputer(int computerIndex)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    // §REVIEW-1215 R053：release 會拿掉 Q_ASSERT，列號越界不能拿去 wake
+    if (computerIndex < 0 || computerIndex >= m_Computers.count() || !m_Computers[computerIndex]) {
+        return;
+    }
 
     NvComputer* computer = m_Computers[computerIndex];
+
+    // §REVIEW-1215 R053：uuid 在讀鎖內快照
+    QString uuid;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+    }
 
     // §REVIEW-1104：wake 任務帶計數，刪除這台前才等得到它結束
     DeferredWakeHostTask* wakeTask = new DeferredWakeHostTask(computer, beginComputerWake(computer));
@@ -369,7 +404,7 @@ void ComputerModel::wakeComputer(int computerIndex)
     // (without this, autoWakeOnLan==false would leave the thread sleeping
     // ~60 s after the magic packet was sent — host wakes but UI looks dead).
     if (m_ComputerManager) {
-        m_ComputerManager->notifyExplicitWake(computer->uuid);
+        m_ComputerManager->notifyExplicitWake(uuid);
     }
 }
 
@@ -410,7 +445,10 @@ void ComputerModel::setDirectLaunchDesktop(int computerIndex, bool enabled)
     // 經 handleComputerStateChanged 走「saveHost (mark dirty → DelayedFlushThread
     // 落盤) + emit computerStateChanged」鏈，後者觸發本模型 handleComputerStateChanged
     // → emit dataChanged，QML 自動 refresh，不必我手動 emit。
-    Q_ASSERT(computerIndex < m_Computers.count());
+    // §REVIEW-1215 R053：release 會拿掉 Q_ASSERT，列號越界不能拿去改
+    if (computerIndex < 0 || computerIndex >= m_Computers.count() || !m_Computers[computerIndex]) {
+        return;
+    }
 
     NvComputer* computer = m_Computers[computerIndex];
     {
@@ -460,7 +498,10 @@ void ComputerModel::testConnectionForComputer(int)
 
 int ComputerModel::pairComputer(int computerIndex, QString pin)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    // §REVIEW-1215 R053：release 會拿掉 Q_ASSERT，列號越界回 0（不發起配對）
+    if (computerIndex < 0 || computerIndex >= m_Computers.count() || !m_Computers[computerIndex]) {
+        return 0;
+    }
 
     // §REVIEW-1213 U401#1：每次配對一個新序號（0 保留給 CLI 等不帶序號的呼叫）
     static int s_PairToken = 0;

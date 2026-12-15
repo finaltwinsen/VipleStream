@@ -46,6 +46,17 @@ NavigableDialog {
         Updater.startUpdate(version)
     }
 
+    // §REVIEW-1215 R052：單次替換會被 "!![" 還原成圖片語法；反覆移除到沒有 "![" 為止
+    function stripMarkdownImages(md) {
+        var s = String(md)
+        var next = s
+        do {
+            s = next
+            next = s.split("![").join("[")
+        } while (next !== s)
+        return next
+    }
+
     // 手把／鍵盤：焦點在按鈕上時，上下鍵捲動更新摘要
     function scrollNotes(step) {
         if (!notesView.visible) return
@@ -126,7 +137,8 @@ NavigableDialog {
                 // §REVIEW-1119：MarkdownText 排版就會去抓 ![alt](url)，不必點連結。
                 // Windows 上 file:// 會連 UNC 並送出驗證。拿掉驚嘆號就變成一般連結，
                 // 下面仍只放行 https，打開對話框時不會自己抓圖。
-                text: String(Updater.releaseNotes).split("![").join("[")
+                // §REVIEW-1215 R052：改成重複移除到收斂，避免 "!![" 繞過
+                text: dialog.stripMarkdownImages(Updater.releaseNotes)
                 // §REVIEW-1111（第二輪）：release notes 來自網路，只開 https 連結
                 onLinkActivated: function(link) {
                     if (String(link).indexOf("https://") === 0) {

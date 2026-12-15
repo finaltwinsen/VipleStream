@@ -228,6 +228,7 @@ NavigableDialog {
 
             BusyIndicator {
                 visible: reportDialog.uploading
+                // §REVIEW-1215 R051：不修——Material 的 BusyIndicator 停轉就整個透明，頭盔介面會完全沒有進行中的指示
                 running: reportDialog.uploading
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
@@ -236,6 +237,8 @@ NavigableDialog {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
+                // §REVIEW-1215 R051：statusText 含上傳端點回傳的 code／error，不可用預設 AutoText 解析 HTML
+                textFormat: Text.PlainText
                 font.pointSize: 10
                 color: reportDialog.uploadError !== "" ? "#FFB74D" : "#D4FF3A"
                 text: reportDialog.statusText

@@ -1,11 +1,14 @@
 #include <SDL.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <pthread.h>
 #include <string>
 #include <sys/resource.h>
+#include <unordered_map>
 
 struct SDL_mutex {
     pthread_mutex_t handle;
@@ -27,7 +30,10 @@ struct SDL_Thread {
     void* data;
     std::string name;
     int status;
-    bool detached;
+    // §REVIEW-1215 R054：detached／finished 以 stateMutex 保護，確保 detach 與執行緒結束恰好一方 delete
+    std::mutex stateMutex;
+    bool detached = false;
+    bool finished = false;
 };
 
 namespace {
@@ -42,11 +48,16 @@ void* threadEntry(void* arg) {
         pthread_setname_np(pthread_self(), shortName);
     }
     const int rc = thread->fn ? thread->fn(thread->data) : 0;
-    if (thread->detached) {
-        delete thread;
-        return nullptr;
+    bool deleteThread = false;
+    {
+        std::lock_guard<std::mutex> lock(thread->stateMutex);
+        thread->status = rc;
+        thread->finished = true;
+        deleteThread = thread->detached;
     }
-    thread->status = rc;
+    if (deleteThread) {
+        delete thread;
+    }
     return nullptr;
 }
 
@@ -58,6 +69,73 @@ void computeMonotonicDeadline(Uint32 ms, struct timespec* out) {
         out->tv_sec += 1;
         out->tv_nsec -= 1000000000L;
     }
+}
+
+// ── TLS 狀態與 destructor（§REVIEW-1215 R054）────────────────────────────────
+struct TlsEntry {
+    void* value = nullptr;
+    SDL_TLSDestructorCallback destructor = nullptr;
+};
+
+struct TlsThreadState {
+    std::unordered_map<SDL_TLSID, TlsEntry> entries;
+};
+
+pthread_key_t g_TlsStateKey;
+pthread_once_t g_TlsStateKeyOnce = PTHREAD_ONCE_INIT;
+bool g_TlsStateKeyReady = false;
+std::atomic<SDL_TLSID> g_NextTlsId{1};
+
+void runTlsCleanup(TlsThreadState& state) {
+    // 依 pthread key 慣例重複執行直到沒有 destructor 再塞新值（最多 32 輪）
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        if (state.entries.empty()) {
+            return;
+        }
+        std::unordered_map<SDL_TLSID, TlsEntry> pending;
+        pending.swap(state.entries);
+        bool called = false;
+        for (auto& kv : pending) {
+            if (kv.second.value != nullptr && kv.second.destructor != nullptr) {
+                SDL_TLSDestructorCallback dtor = kv.second.destructor;
+                void* value = kv.second.value;
+                dtor(value);
+                called = true;
+            }
+        }
+        if (!called) {
+            return;
+        }
+    }
+}
+
+void tlsStateDestructor(void* ptr) {
+    auto* state = static_cast<TlsThreadState*>(ptr);
+    pthread_setspecific(g_TlsStateKey, nullptr);
+    runTlsCleanup(*state);
+    delete state;
+}
+
+void initTlsStateKey() {
+    if (pthread_key_create(&g_TlsStateKey, tlsStateDestructor) == 0) {
+        g_TlsStateKeyReady = true;
+    }
+}
+
+TlsThreadState* getTlsState(bool create) {
+    pthread_once(&g_TlsStateKeyOnce, initTlsStateKey);
+    if (!g_TlsStateKeyReady) {
+        return nullptr;
+    }
+    auto* state = static_cast<TlsThreadState*>(pthread_getspecific(g_TlsStateKey));
+    if (!state && create) {
+        state = new TlsThreadState();
+        if (pthread_setspecific(g_TlsStateKey, state) != 0) {
+            delete state;
+            return nullptr;
+        }
+    }
+    return state;
 }
 
 } // namespace
@@ -324,6 +402,7 @@ SDL_Thread* SDLCALL SDL_CreateThreadWithStackSize(SDL_ThreadFunction fn, const c
     thread->name = name ? name : "";
     thread->status = 0;
     thread->detached = false;
+    thread->finished = false;
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -385,35 +464,67 @@ void SDLCALL SDL_DetachThread(SDL_Thread* thread) {
     if (!thread) {
         return;
     }
-    // 先記錄 handle 再交由 pthread_detach；若執行緒已結束則自行清理
+    // §REVIEW-1215 R054：先記錄 handle 並在鎖內協調所有權；執行緒已結束（finished）由這裡 delete，
+    // 否則交執行緒自己的 threadEntry 在回呼結束後 delete，避免資料競爭與洩漏。
     const pthread_t h = thread->handle;
-    thread->detached = true;
+    bool deleteNow = false;
+    {
+        std::lock_guard<std::mutex> lock(thread->stateMutex);
+        thread->detached = true;
+        deleteNow = thread->finished;
+    }
     pthread_detach(h);
+    if (deleteNow) {
+        delete thread;
+    }
 }
 
 SDL_TLSID SDLCALL SDL_TLSCreate(void) {
-    pthread_key_t key = 0;
-    if (pthread_key_create(&key, nullptr) != 0) {
-        return 0;
+    SDL_TLSID id = g_NextTlsId.fetch_add(1, std::memory_order_relaxed);
+    if (id == 0) {
+        id = g_NextTlsId.fetch_add(1, std::memory_order_relaxed);
     }
-    return static_cast<SDL_TLSID>(key + 1);
+    return id;
 }
 
 void* SDLCALL SDL_TLSGet(SDL_TLSID id) {
     if (id == 0) {
         return nullptr;
     }
-    return pthread_getspecific(static_cast<pthread_key_t>(id - 1));
+    TlsThreadState* state = getTlsState(false);
+    if (!state) {
+        return nullptr;
+    }
+    auto it = state->entries.find(id);
+    if (it == state->entries.end() || it->second.value == nullptr) {
+        return nullptr;
+    }
+    return it->second.value;
 }
 
-int SDLCALL SDL_TLSSet(SDL_TLSID id, const void* value, void (SDLCALL * /*destructor*/)(void*)) {
+int SDLCALL SDL_TLSSet(SDL_TLSID id, const void* value, SDL_TLSDestructorCallback destructor) {
     if (id == 0) {
         return SDL_InvalidParamError("id");
     }
-    return pthread_setspecific(static_cast<pthread_key_t>(id - 1), value) == 0 ? 0 : -1;
+    TlsThreadState* state = getTlsState(true);
+    if (!state) {
+        return SDL_SetError("Unable to allocate TLS state");
+    }
+    if (value == nullptr) {
+        state->entries.erase(id);
+        return 0;
+    }
+    TlsEntry entry;
+    entry.value = const_cast<void*>(value);
+    entry.destructor = destructor;
+    state->entries[id] = entry;
+    return 0;
 }
 
 void SDLCALL SDL_TLSCleanup(void) {
+    if (TlsThreadState* state = getTlsState(false)) {
+        runTlsCleanup(*state);
+    }
 }
 
 // ── Atomic ──────────────────────────────────────────────────────────────────
