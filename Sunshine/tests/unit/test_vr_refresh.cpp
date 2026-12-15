@@ -271,7 +271,8 @@ TEST(VrRefresh, SessionStateStatusAndRetune) {
   EXPECT_EQ(s.hzX10, 900);
   EXPECT_EQ(s.seq, 11);
   EXPECT_EQ(s.result, VIPLE_VR_HZ_RESULT_APPLIED);
-  EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_CAPABLE);
+  // 2.0.434 起每則狀態都帶 MV_LIVE（主機會即時送 MV 開關），這裡跟著實作
+  EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_CAPABLE | VIPLE_VR_HZ_F_MV_LIVE);
   EXPECT_EQ(s.codec, 1);
   EXPECT_EQ(s.div, 1);
   EXPECT_EQ(s.qpX10, 246);
@@ -286,5 +287,5 @@ TEST(VrRefresh, SessionStateStatusAndRetune) {
   std::memcpy(&s, out2[0].tlv.data() + 2, sizeof(s));
   EXPECT_EQ(s.qpX10, 0);
   EXPECT_EQ(s.codec, 0xFF);
-  EXPECT_EQ(s.flags, 0);
+  EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_MV_LIVE);
 }

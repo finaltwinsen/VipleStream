@@ -125,9 +125,9 @@
 ### 12-13 待辦批次（程式已在，差實機）
 - [ ] **全盤審查的 medium／low 修正：伺服器 36 批（12-15，§REVIEW-1215 R001～R033、R086～R088）**：
   DeepSeek 依審查報告修、六組 Claude 逐段審 diff 後收掉回歸（約 40 項會壞的修改修對或改回原樣；沒有查證過又動到調校數值、握手、狀態機、驅動的一律不修，原處留 `§REVIEW-1215 <批>：不修——理由`）。
-  - 已驗：Windows server 建置；Ubuntu 26.04 容器的 Linux server 建置（含 dualgpu layer 與 OpenXR runtime）；單元測試約 95 個測試檔通過；狀態檔 e2e 36 項與安全性 e2e 19 項；host 部署後 nvprefs 正常（啟動建 undo 檔、停止還原並刪檔、資料夾權限不可信的殘檔被丟棄後重建）、log 照常輪替、Steam 清單 80 款、兩場 4K 短串流正常。
+  - 已驗：Windows server 建置；Ubuntu 26.04 容器的 Linux server 建置（含 dualgpu layer 與 OpenXR runtime）；單元測試約 95 個測試檔通過；狀態檔 e2e 36 項與安全性 e2e 19 項；host 部署後 nvprefs 正常（啟動建 undo 檔、停止還原並刪檔、資料夾權限不可信的殘檔被丟棄後重建）、log 照常輪替、Steam 清單 80 款、兩場 4K 短串流正常（開發機連續兩場時，第一場沒有 `CLIENT DISCONNECTED`、每場各一次 `[VIPLE-BCAST-HOLD] multi-link still not usable`，舊版同一個測試也是這樣，不是這一批造成的，原因還沒查）。
   - 沒驗（程式已改）：Linux 實機（portal 擷取缺 `size`、Vulkan 編碼選卡與 descriptor 環、PulseAudio 改 threaded mainloop、托盤選檔、螢幕喚醒逾時、經 relay 的 tunnel 結束不卡住）；macOS 完全沒編過（改動已盡量改回）；QUIC-only 場次的控制串流合併；檔案傳輸雙向與超過 30 秒才收完的上傳；PrintScreen；熱點同名設定檔對不上時沿用；nvprefs 的 0 byte／解析失敗改名 `.bad`、未提權執行後再以服務執行；雙卡 layer 的 route A／B 與 `vkGetFenceStatus` 鎖；頭盔場次（HOLD 重連、定位呼叫等 `xrEndFrame` 的 frame time）。
-  - 沒跑的單元測試：需要整個 server 相依的約 20 個（`test_stream`、`test_state_file`、`test_media_share`、`test_logging`、`test_confighttp` 等）。`test_vr_refresh` 的 `SessionStateStatusAndRetune` 失敗（flags 期望 1 實得 3），這一批沒有動到相關程式，要另外查是測試落後還是實作有誤。
+  - 沒跑的單元測試：需要整個 server 相依的約 20 個（`test_stream`、`test_state_file`、`test_media_share`、`test_logging`、`test_confighttp` 等）。`test_vr_refresh` 原本有一項失敗，是測試落後：2.0.434 起每則更新率狀態都帶 `MV_LIVE` 旗標，測試還照 2.0.433 的期望值，已補上（13 項通過）。
   - 新行為要留意：log 旁邊多一個 `<log>.lock`（輪替用的獨佔鎖，用萬用字元讀 `sunshine.log*` 的腳本要跳過）；`ProgramData` 下的 nvprefs 資料夾改成只有 SYSTEM／Administrators 可存取。
   - 還沒做：client 與 Android 的 56 批（29 批已修未審、27 批沒修）；subq-savant 的報告比對；審查登記簿併入各組「仍未修」表；因代價不修的清單回報。
 - [ ] **全盤審查的五條 high（12-15，§REVIEW-1215；DeepSeek 審 92 批，101 條 high／critical 核對後只剩這五條；Windows server 與 client 建置通過）**：
