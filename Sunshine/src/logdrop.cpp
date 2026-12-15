@@ -34,6 +34,7 @@
 #include "config.h"
 #include "crypto.h"
 #include "logdrop.h"
+#include "logdrop_exitkind.h"
 #include "logdrop_policy.h"
 #include "logdrop_prevlog.h"
 #include "logging.h"
@@ -95,6 +96,8 @@ namespace logdrop {
     std::mutex g_marker_mu;
     logdrop_prevlog::marker_t g_prev_marker;
     logdrop_prevlog::marker_t g_own_marker;
+    // §LOGFIX-1215 LD-005：服務包裝程式對上一個子行程留下的記錄（怎麼結束的）。跟 g_prev_marker 用同一把鎖。
+    logdrop_exitkind::svc_record_t g_prev_svc;
     bool g_own_marker_written = false;
 
     bool is_digit(char c) {
@@ -1241,11 +1244,13 @@ namespace logdrop {
         prefix += line;
         prefix.push_back('\n');
       }
-      if (trigger == "crash") {
+      if (logdrop_exitkind::sends_previous(trigger)) {
         // §LOGDROP-1127：標記檔只代表「上次沒正常結束」，不等於程式當掉（停服務、被砍都會留下）。
         // 收件端仍收到 trigger=crash，這裡把實際判讀寫清楚。收尾執行緒沒 join 完是停服務的常見樣態，
         // 另外標出來，避免又像 GGNXV8 那樣被當成真當機。
-        prefix += "# exit: unclean-exit";
+        // §LOGFIX-1215 LD-005：啟動階段中斷、分不出原因的那一類用另一個開頭字（startup-interrupted），收件端不算進當機。
+        prefix += "# exit: ";
+        prefix += logdrop_exitkind::exit_word(trigger);
         if (!exit_extra.empty()) {
           prefix.push_back(' ');
           prefix += exit_extra;
@@ -1343,19 +1348,74 @@ namespace logdrop {
       return sel;
     }
 
-    // `# exit:` 後面的判讀：標記記到的階段、途徑，以及上傳的是哪個檔
-    std::string exit_detail(const prev_selection &sel) {
+    // §LOGFIX-1215 LD-005：上一輪是哪一種結束。判定本身在 logdrop_exitkind.h（純函式），這裡只把素材湊齊。
+    struct exit_facts {
+      logdrop_exitkind::verdict_t verdict;
       logdrop_prevlog::marker_t marker;
+      bool startup_like = false;  ///< 啟動還沒完成（phase=startup，或 stopping 且 how 帶 in-startup）
+      bool svc_match = false;  ///< 包裝程式的記錄對得上留下標記的行程
+      std::string svc;  ///< 包裝程式的記錄（對得上才有）
+      std::string stage;  ///< 上一輪 log 走到啟動的哪一步
+      std::int64_t ran_s = -1;  ///< 上一輪啟動到最後一行 log
+      std::int64_t gap_s = -1;  ///< 上一輪最後一行 log 到這次啟動
+    };
+
+    exit_facts exit_facts_of(const prev_selection &sel, const std::string &log_path) {
+      exit_facts f;
+      logdrop_exitkind::svc_record_t svc;
       {
         std::lock_guard lock {g_marker_mu};
-        marker = g_prev_marker;
+        f.marker = g_prev_marker;
+        svc = g_prev_svc;
       }
+      const auto last = logdrop_prevlog::stamp_seconds(logdrop_prevlog::last_stamp(sel.choice.run));
+      auto begin = logdrop_prevlog::stamp_seconds(f.marker.start);
+      if (!begin) {
+        begin = logdrop_prevlog::stamp_seconds(logdrop_prevlog::first_stamp(sel.choice.run));
+      }
+      if (last && begin && *last >= *begin) {
+        f.ran_s = *last - *begin;
+      }
+      const auto now_start = logdrop_prevlog::stamp_seconds(logdrop_prevlog::first_stamp(read_head(log_path, 4096)));
+      if (last && now_start && *now_start >= *last) {
+        f.gap_s = *now_start - *last;
+      }
+      f.stage = logdrop_exitkind::startup_stage(sel.choice.run);
+      logdrop_exitkind::input_t in;
+      in.phase = f.marker.phase;
+      in.how = f.marker.how;
+      in.marker_pid = f.marker.pid;
+      in.svc = &svc;
+      in.ran_s = f.ran_s;
+      f.verdict = logdrop_exitkind::classify(in);
+      f.startup_like = f.marker.phase == "startup" ||
+                       (f.marker.phase == "stopping" && logdrop_exitkind::how_has(f.marker.how, logdrop_exitkind::kHowInStartup));
+      f.svc_match = logdrop_exitkind::svc_matches(in);
+      if (f.svc_match) {
+        f.svc = logdrop_exitkind::svc_text(svc);
+      }
+      return f;
+    }
+
+    // `# exit:` 後面的判讀：標記記到的階段、途徑，以及上傳的是哪個檔。
+    // §LOGFIX-1215 LD-005：啟動沒完成的再接判定依據、走到哪一步、啟動後幾秒、離這次啟動幾秒；有包裝程式的記錄就附上。
+    std::string exit_detail(const prev_selection &sel, const exit_facts &f) {
+      const auto &marker = f.marker;
       std::string out = "phase=" + (marker.phase.empty() ? std::string {"unknown"} : marker.phase);
       if (!marker.how.empty()) {
         out += " how=" + marker.how;
       }
       out += " log=";
       out += logdrop_prevlog::source_name(sel.choice.source);
+      if (f.startup_like) {
+        out += " cause=" + f.verdict.cause;
+        out += " stage=" + f.stage;
+        out += " ran_s=" + std::to_string(f.ran_s);
+        out += " gap_s=" + std::to_string(f.gap_s);
+      }
+      if (!f.svc.empty()) {
+        out += " svc=" + f.svc;
+      }
       return out;
     }
 
@@ -1384,7 +1444,7 @@ namespace logdrop {
         const bool whole = sel.choice.run.size() == (sel.choice.source == logdrop_prevlog::source_e::old0 ? sel.text0.size() : sel.text1.size());
         return with_streams_line(decorate_payload(std::string {sel.choice.run}, secrets, trigger,
                                                   whole ? std::string_view {head} : std::string_view {},
-                                                  sel.choice.version, exit_detail(sel)));
+                                                  sel.choice.version, exit_detail(sel, exit_facts_of(sel, log_path))));
       }
       auto current = read_tail(log_path, kCurrentTailBytes);
       if (trigger == "session-end") {
@@ -2262,7 +2322,8 @@ namespace logdrop {
       std::error_code ec;
       const auto dir = spool_dir();
       std::filesystem::create_directories(dir, ec);
-      const bool crash = rec.trigger == "crash";
+      // §LOGFIX-1215 LD-005：startup-interrupted 跟 crash 共用連發保險（reserve_slot），spool 也放同一類
+      const bool crash = logdrop_exitkind::sends_previous(rec.trigger);
       const auto bytes = record_json(rec);
       const auto pid = std::to_string(own_pid());
       // 檔名撞上已存在的 spool 時換一個 salt 再試一次。當機迴圈那份不能因為撞名就丟掉。
@@ -2824,12 +2885,14 @@ namespace logdrop {
     };
 
     slot_decision reserve_slot(const std::string &trigger) {
-      if (trigger == "crash") {
+      // §LOGFIX-1215 LD-005：startup-interrupted 也是每次啟動一份，跟 crash 共用寫在磁碟的連發保險
+      // （不然每次開機都中斷的機器會一直即時送）。它不佔一般報告的額度。
+      if (logdrop_exitkind::sends_previous(trigger)) {
         // 時戳寫在磁碟：當掉會把行程重開，記憶體裡的次數沒有用。兩個行程同時寫可能少算一筆，最多多一次即時送出。
         const auto now = wall_now_ms();
         auto stamps = load_crash_stamps();
         const int already = logdrop_policy::crashes_in_window(stamps, now);
-        const auto decision = logdrop_policy::admit_auto(trigger, now, 0, 0, 0, 1, already);
+        const auto decision = logdrop_policy::admit_auto(logdrop_exitkind::kTriggerCrash, now, 0, 0, 0, 1, already);
         save_crash_stamps(logdrop_policy::note_crash(std::move(stamps), now));
         if (decision.action == logdrop_policy::dispatch::defer) {
           return slot_decision::defer;
@@ -2997,7 +3060,7 @@ namespace logdrop {
       }
       return;
     }
-    const bool prefer_previous = trigger == "crash";
+    const bool prefer_previous = logdrop_exitkind::sends_previous(trigger);
     const bool defer = decision == slot_decision::defer;
     const bool kick = trigger == "session-end";
     // crash 的 30 秒已在 startup_complete 等過。這裡再等會把當機迴圈的即時送出拖更晚。
@@ -3182,6 +3245,29 @@ namespace logdrop {
       g_prev_marker = prev;
     }
     g_unclean.store(unclean);
+    {
+      // §LOGFIX-1215 LD-005：Windows 服務包裝程式在每個子行程結束時留一筆記錄（停服務、關機、換工作階段、自己結束；
+      // Ctrl-C 有沒有送成功、是不是逾時強制終止、結束碼）。讀進來就刪：它只描述上一個子行程，留著會在 pid 重用時誤判。
+      // 記錄固定放在 <安裝目錄>\config（包裝程式不知道 file_state 被指到哪裡），所以不是用 config_dir()。
+      // Linux 與主控台模式沒有這個檔。
+      const auto svc_path = platf::appdata() / std::string {logdrop_exitkind::kSvcRecordFile};
+      std::error_code es;
+      if (std::filesystem::exists(svc_path, es) && !es) {
+        const auto rec = logdrop_exitkind::parse_svc_record(read_small_file(svc_path, 512));
+        std::filesystem::remove(svc_path, es);
+        std::int64_t prev_pid = 0;
+        {
+          std::lock_guard lock {g_marker_mu};
+          g_prev_svc = rec;
+          prev_pid = g_prev_marker.pid;
+        }
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] service exit record: pid=" << rec.pid
+                        << " " << (rec.valid() ? logdrop_exitkind::svc_text(rec) : std::string {"unreadable"})
+                        << " wait_ms=" << rec.wait_ms
+                        << " marker=" << (existed ? 1 : 0)
+                        << " match=" << ((existed && rec.valid() && rec.pid == prev_pid) ? 1 : 0);
+      }
+    }
     if (!path.parent_path().empty()) {
       std::filesystem::create_directories(path.parent_path(), ec);
     }
@@ -3206,6 +3292,10 @@ namespace logdrop {
         return;
       }
       const bool first = g_own_marker.phase != "stopping";
+      if (g_own_marker.phase == "startup") {
+        // §LOGFIX-1215 LD-005：啟動還沒完成就被要求停。phase 改掉之後看不出來，另外記一項，下次啟動才不會當成當機。
+        g_own_marker.how = logdrop_prevlog::append_how(g_own_marker.how, logdrop_exitkind::kHowInStartup);
+      }
       g_own_marker.phase = "stopping";
       g_own_marker.how = logdrop_prevlog::append_how(g_own_marker.how, how);
       write_own_marker_locked();
@@ -3243,7 +3333,21 @@ namespace logdrop {
       BOOST_LOG(info) << "[VIPLE-LOGDROP] previous exit was unclean; upload disabled: endpoint empty";
       return;
     }
-    BOOST_LOG(info) << "[VIPLE-LOGDROP] previous exit was unclean; uploading in 30s";
+    {
+      // §LOGFIX-1215 LD-005：上一輪停在啟動階段時換一句話。「previous exit was unclean」會跟著之後的串流結束報告上傳，
+      // 收件端看到就當成上一輪異常結束；啟動階段的多半只是被要求停止，30 秒後的 exit verdict 那一行才是判定。
+      bool startup_like = false;
+      {
+        std::lock_guard lock {g_marker_mu};
+        startup_like = g_prev_marker.phase == "startup" ||
+                       (g_prev_marker.phase == "stopping" && logdrop_exitkind::how_has(g_prev_marker.how, logdrop_exitkind::kHowInStartup));
+      }
+      if (startup_like) {
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] previous run ended during startup; checking in 30s";
+      } else {
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] previous exit was unclean; uploading in 30s";
+      }
+    }
     try {
       std::thread([]() {
         try {
@@ -3264,10 +3368,26 @@ namespace logdrop {
                             << " log=" << logdrop_prevlog::source_name(sel.choice.source);
             return;
           }
+          // §LOGFIX-1215 LD-005：先判定上一輪是哪一種結束。啟動途中被要求停止的不是當機，不送；
+          // 啟動階段中斷但分不出原因的用 startup-interrupted 送，不跟真當機混在一起。其餘照舊（crash）。
+          const auto facts = exit_facts_of(sel, config::sunshine.log_file);
+          const auto trigger = logdrop_exitkind::trigger_of(facts.verdict.kind);
+          BOOST_LOG(info) << "[VIPLE-LOGDROP] exit verdict kind=" << logdrop_exitkind::kind_name(facts.verdict.kind)
+                          << " cause=" << facts.verdict.cause
+                          << " phase=" << (facts.marker.phase.empty() ? "-" : facts.marker.phase)
+                          << " how=" << (facts.marker.how.empty() ? "-" : facts.marker.how)
+                          << " stage=" << facts.stage
+                          << " ran_s=" << facts.ran_s
+                          << " gap_s=" << facts.gap_s
+                          << " svc=" << (facts.svc.empty() ? "-" : facts.svc)
+                          << " upload=" << (trigger.empty() ? "no" : std::string {trigger});
+          if (trigger.empty()) {
+            return;
+          }
           BOOST_LOG(info) << "[VIPLE-LOGDROP] crash upload uses log=" << logdrop_prevlog::source_name(sel.choice.source)
                           << " content_version=" << (sel.choice.version.empty() ? "-" : sel.choice.version)
                           << " hash=" << sel.hash;
-          auto_upload_async("crash");
+          auto_upload_async(std::string {trigger});
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
         } catch (...) {

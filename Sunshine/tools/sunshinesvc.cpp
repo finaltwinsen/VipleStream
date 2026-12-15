@@ -10,6 +10,9 @@
 #include <sddl.h>
 #include <WtsApi32.h>
 
+// §LOGFIX-1215 LD-005：子行程結束記錄的格式（只用標準函式庫的標頭，跟 server 共用）
+#include "../src/logdrop_exitkind.h"
+
 // PROC_THREAD_ATTRIBUTE_JOB_LIST is currently missing from MinGW headers
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
   #define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
@@ -19,6 +22,8 @@ SERVICE_STATUS_HANDLE service_status_handle;
 SERVICE_STATUS service_status;
 HANDLE stop_event;
 HANDLE session_change_event;
+// §LOGFIX-1215 LD-005：stop_event 是停服務還是系統關機前設的（寫進子行程結束記錄）
+volatile LONG g_stop_is_shutdown = 0;
 
 constexpr auto SERVICE_NAME = "SunshineService";
 
@@ -37,6 +42,8 @@ DWORD WINAPI HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, L
 
     case SERVICE_CONTROL_PRESHUTDOWN:
       // The system is shutting down
+      InterlockedExchange(&g_stop_is_shutdown, 1);
+      [[fallthrough]];
     case SERVICE_CONTROL_STOP:
       // Let SCM know we're stopping in up to 30 seconds
       service_status.dwCurrentState = SERVICE_STOP_PENDING;
@@ -209,6 +216,45 @@ HANDLE OpenLogFileHandle() {
   return handle;
 }
 
+// §LOGFIX-1215 LD-005：server 在 main() 很前面就寫下「執行中」標記（phase=startup），Ctrl-C 的處理常式晚一段才註冊。
+// 這之間我們要它停，它走預設處理直接結束；Ctrl-C 送不出去時我們更是立刻 TerminateProcess。兩種它都來不及改標記，
+// 下次啟動就把那段啟動 log 當成當機上傳。所以每個子行程結束時在 <install>\config\logdrop_svc_exit 留一筆：
+// pid、原因（stop／shutdown／session-change／self-exit）、怎麼結束（ctrl-c／helper-failed／timeout）、結束碼。
+// 下一個 server 啟動時讀它、用 pid 對標記、讀完就刪（src/logdrop.cpp 的 mark_process_start）。
+// 內容只有固定的幾個欄位，沒有機密；config 目錄一般使用者不能寫。寫不成就算了，server 會當成「沒有記錄」。
+static void WriteChildExitRecord(DWORD pid, const char *reason, const char *how, bool has_code, DWORD code, ULONGLONG wait_ms) {
+  if (g_install_dir.empty()) {
+    return;
+  }
+  logdrop_exitkind::svc_record_t rec;
+  rec.pid = pid;
+  rec.reason = reason;
+  rec.how = how;
+  rec.has_code = has_code;
+  rec.code = code;
+  rec.wait_ms = static_cast<std::int64_t>(wait_ms);
+  const std::string body = logdrop_exitkind::format_svc_record(rec);
+
+  std::wstring path = g_install_dir + L"\\config\\";
+  for (const char c : logdrop_exitkind::kSvcRecordFile) {
+    path.push_back(static_cast<wchar_t>(c));
+  }
+  // 不跟著 reparse point 走；既有的東西不是單純的檔案（目錄、連結、多個 hard link）就不寫
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  BY_HANDLE_FILE_INFORMATION file_info {};
+  if (GetFileInformationByHandle(file, &file_info) &&
+      !(file_info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+      file_info.nNumberOfLinks == 1 &&
+      SetEndOfFile(file)) {
+    DWORD written = 0;
+    WriteFile(file, body.data(), static_cast<DWORD>(body.size()), &written, nullptr);
+  }
+  CloseHandle(file);
+}
+
 bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
   WCHAR module_path[MAX_PATH];
   GetModuleFileNameW(nullptr, module_path, _countof(module_path));
@@ -359,7 +405,8 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     do {
       // Wait for the stop event to be set, Sunshine.exe to terminate, or the console session to change
       const HANDLE wait_objects[] = {stop_event, process_info.hProcess, session_change_event};
-      switch (WaitForMultipleObjects(_countof(wait_objects), wait_objects, FALSE, INFINITE)) {
+      const DWORD wait_result = WaitForMultipleObjects(_countof(wait_objects), wait_objects, FALSE, INFINITE);
+      switch (wait_result) {
         case WAIT_OBJECT_0 + 2:
           if (WTSGetActiveConsoleSessionId() == console_session_id) {
             // The active console session didn't actually change. Let Sunshine keep running.
@@ -370,10 +417,24 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
         case WAIT_OBJECT_0:
           // The service is shutting down, so try to gracefully terminate Sunshine.exe.
           // If it doesn't terminate in 20 seconds, we will forcefully terminate it.
-          if (!RunTerminationHelper(console_token, process_info.dwProcessId) ||
-              WaitForSingleObject(process_info.hProcess, 20000) != WAIT_OBJECT_0) {
-            // If it won't terminate gracefully, kill it now
-            TerminateProcess(process_info.hProcess, ERROR_PROCESS_ABORTED);
+          {
+            // §LOGFIX-1215 LD-005：行為不變（先 Ctrl-C、等 20 秒、不行就強制終止），只多留一筆記錄。
+            const char *reason = wait_result == WAIT_OBJECT_0 + 2 ? "session-change" :
+                                 (InterlockedCompareExchange(&g_stop_is_shutdown, 0, 0) ? "shutdown" : "stop");
+            const char *how = "ctrl-c";
+            const ULONGLONG stop_begin = GetTickCount64();
+            if (!RunTerminationHelper(console_token, process_info.dwProcessId)) {
+              how = "helper-failed";
+              TerminateProcess(process_info.hProcess, ERROR_PROCESS_ABORTED);
+            } else if (WaitForSingleObject(process_info.hProcess, 20000) != WAIT_OBJECT_0) {
+              // If it won't terminate gracefully, kill it now
+              how = "timeout";
+              TerminateProcess(process_info.hProcess, ERROR_PROCESS_ABORTED);
+            }
+            // 結束碼只在它自己走完（ctrl-c）時有意義：0＝收尾完成，3＝啟動初期的暫時處理常式（標記已改成 stopping），0xC000013A＝連暫時處理常式都還沒掛上、走了預設的 Ctrl-C 處理
+            DWORD stop_exit_code = 0;
+            const bool has_code = how[0] == 'c' && GetExitCodeProcess(process_info.hProcess, &stop_exit_code) && stop_exit_code != STILL_ACTIVE;
+            WriteChildExitRecord(process_info.dwProcessId, reason, how, has_code, stop_exit_code, GetTickCount64() - stop_begin);
           }
           still_running = false;
           break;
@@ -382,8 +443,11 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
           {
             // Sunshine terminated itself.
 
-            DWORD exit_code;
-            if (GetExitCodeProcess(process_info.hProcess, &exit_code) && exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
+            DWORD exit_code = 0;
+            const bool have_exit_code = GetExitCodeProcess(process_info.hProcess, &exit_code) != FALSE;
+            // §LOGFIX-1215 LD-005：沒人要它停、它自己結束（當掉、被別的程式終止、自己要求重啟）。留下結束碼。
+            WriteChildExitRecord(process_info.dwProcessId, "self-exit", "", have_exit_code, exit_code, 0);
+            if (have_exit_code && exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
               // Sunshine is asking for us to shut down, so gracefully stop ourselves.
               SetEvent(stop_event);
             }

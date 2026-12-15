@@ -53,10 +53,16 @@ namespace logdrop {
   // 下面幾個只給 server 行程：CLI 提前返回的路徑不能寫標記，否則一次查詢會被看成服務當掉。
   // LD-005（2026-11-30）：標記檔寫 pid、版本、啟動時間與階段（startup／running／stopping），下次啟動看到標記時
   // 印進 log，才分得出是啟動途中被砍、執行中被砍，還是已經開始收尾卻沒走完。
+  // §LOGFIX-1215 LD-005：上一輪留下標記不一定是當機。startup_complete() 會先判定（logdrop_exitkind.h）：
+  //   - 啟動途中被要求停止（服務包裝程式的記錄 logdrop_svc_exit 對得上，或標記是 stopping 且 how 帶 in-startup）→ 不上傳；
+  //   - 啟動階段中斷、分不出原因（或啟動卡住）→ trigger=startup-interrupted、`# exit: startup-interrupted …`；
+  //   - 其餘照舊 trigger=crash、`# exit: unclean-exit …`。
+  // 每次判定印一行 `[VIPLE-LOGDROP] exit verdict kind=… cause=… upload=…`。
   void mark_process_start();
   void startup_complete();
   // 開始收尾（訊號處理常式、WM_ENDSESSION、主控台關閉、強制結束）。how 只用小寫英數與連字號，例："sigint"。
   // 第一次呼叫把階段改成 stopping，之後的呼叫只把途徑接在後面。
+  // 啟動還沒完成（phase=startup）時呼叫，how 會多一項 in-startup。
   void note_stopping(std::string_view how);
   void mark_clean_exit();
 

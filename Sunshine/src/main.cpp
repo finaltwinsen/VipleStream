@@ -7,7 +7,10 @@
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <sstream>
 
 #ifdef __APPLE__
@@ -69,6 +72,18 @@ extern "C" {
 using namespace std::literals;
 
 std::map<int, std::function<void()>> signal_handlers;
+// §LOGFIX-1215 LD-005：處理常式現在會被換掉一次（啟動初期的暫時版 → 正式版），分派端先在鎖內複製再呼叫
+std::mutex signal_handlers_mu;
+
+namespace {
+  std::function<void()> signal_handler_copy(int sig) {
+    std::lock_guard lock {signal_handlers_mu};
+    if (auto it = signal_handlers.find(sig); it != signal_handlers.end()) {
+      return it->second;
+    }
+    return {};
+  }
+}  // namespace
 
 #ifndef _WIN32
 // §REVIEW-1213 U076#1：POSIX 的訊號處理常式只能做 async-signal-safe 的事。以前直接在處理常式裡跑整段關機 lambda
@@ -95,8 +110,8 @@ namespace {
       }
       for (int sig = 1; sig < k_max_sig; ++sig) {
         if (g_sig_pending[sig].exchange(false)) {
-          if (auto it = signal_handlers.find(sig); it != signal_handlers.end()) {
-            it->second();
+          if (auto fn = signal_handler_copy(sig)) {
+            fn();
           }
         }
       }
@@ -129,20 +144,38 @@ void on_signal_forwarder(int sig) {
 }
 #else
 void on_signal_forwarder(int sig) {
-  signal_handlers.at(sig)();
+  if (auto fn = signal_handler_copy(sig)) {
+    fn();
+  }
 }
 #endif
 
 template<class FN>
 void on_signal(int sig, FN &&fn) {
-  signal_handlers.emplace(sig, std::forward<FN>(fn));
+  {
+    // §LOGFIX-1215 LD-005：原本是 emplace（同一個訊號第二次註冊會被無聲忽略）
+    std::lock_guard lock {signal_handlers_mu};
+    signal_handlers.insert_or_assign(sig, std::function<void()> {std::forward<FN>(fn)});
+  }
 
 #ifndef _WIN32
   start_signal_dispatch();
   if (g_sig_pipe[1] < 0) {
     // 開不了 self-pipe（極少見）：退回原本的做法，至少還能關機
     std::signal(sig, [](int s) {
-      signal_handlers.at(s)();
+      // 這裡是真正的訊號處理常式：不能等鎖（訊號可能打在正拿著這把鎖的執行緒上）。拿不到就放掉這一次
+      std::unique_lock lock {signal_handlers_mu, std::try_to_lock};
+      if (!lock.owns_lock()) {
+        return;
+      }
+      std::function<void()> fn;
+      if (auto it = signal_handlers.find(s); it != signal_handlers.end()) {
+        fn = it->second;
+      }
+      lock.unlock();
+      if (fn) {
+        fn();
+      }
     });
     return;
   }
@@ -435,6 +468,22 @@ int main(int argc, char *argv[]) {
 
   // §LOGDROP：CLI 在上面就返回。寫了標記的話，一次查詢會被看成服務沒正常結束。
   logdrop::mark_process_start();
+
+  // §LOGFIX-1215 LD-005：正式的 SIGINT／SIGTERM 處理常式要到下面初始化完才註冊（它要用 task_pool、顯示器狀態）。
+  // 標記寫下去之後到那裡為止，被要求停止（服務停止、更新、Ctrl-C）會走系統預設動作直接結束，標記還停在
+  // phase=startup，下次啟動就被當成當機上傳（匿名 log：一份 852 位元組、0 個錯誤的「當機」報告）。
+  // 這段期間先掛暫時的處理常式：只把標記改成 stopping，然後照預設動作結束（一樣不做收尾）。
+  // 結束碼跟以前不同：Windows 的 raise(SIGINT) 在 SIG_DFL 下是 _exit(3)，不是系統 Ctrl-C 處理的 0xC000013A；
+  // 判定看的是標記（stopping＋in-startup），不靠結束碼。
+  for (const int early_sig : {SIGINT, SIGTERM}) {
+    on_signal(early_sig, [early_sig]() {
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] stop requested during startup (signal " << early_sig << ")"sv;
+      logdrop::note_stopping(early_sig == SIGINT ? "sigint" : "sigterm");
+      logging::log_flush();
+      std::signal(early_sig, SIG_DFL);
+      std::raise(early_sig);
+    });
+  }
 
 #ifdef _WIN32
   // VipleStream [VIPLE-SEC]：server 模式、以 SYSTEM 執行時，把 config 目錄內的機密檔案（sunshine.conf、
