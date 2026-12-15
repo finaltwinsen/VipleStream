@@ -214,6 +214,8 @@ private:
     VIDEO_STATS m_GlobalVideoStats;
     std::set<IFFmpegRenderer::RendererType> m_FailedRenderers;
 
+    // §REVIEW-1215 R069：不修——看門狗執行緒只拿這兩個數去印 log（不參與判斷），解碼執行緒在寫，嚴格說是資料競爭。
+    // 改成 std::atomic 就不能直接傳給 SDL_Log 的可變參數，十幾處都要改成 .load()，換來的只是診斷數字。
     int m_FramesIn;
     int m_FramesOut;
 

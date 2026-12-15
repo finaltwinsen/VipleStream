@@ -56,6 +56,9 @@ public:
     { @autoreleasepool {
         // We may have overlay update blocks enqueued for execution.
         // We must cancel those to avoid a UAF.
+        // §REVIEW-1215 R068：不修——三件事都要 Mac 才能確認：dispatch_block_cancel 擋不住已經在跑的 block（解碼器目前是在
+        // 主執行緒刪的，和 block 同一條，不會重疊）；CVDisplayLinkStop 是否等進行中的回呼結束；下面
+        // CMVideoFormatDescriptionCreateForImageBuffer 失敗時 m_FormatDesc 是否保證被寫成 NULL（CFRelease 後沒有清）。
         for (int i = 0; i < Overlay::OverlayMax; i++) {
             dispatch_block_cancel(m_OverlayUpdateBlocks[i]);
             Block_release(m_OverlayUpdateBlocks[i]);

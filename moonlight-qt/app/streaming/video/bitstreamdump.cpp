@@ -273,6 +273,15 @@ namespace BitstreamDump {
 
 void setPath(const QString& path)
 {
+    // §REVIEW-1215 R058：換場／重設路徑時先關掉舊顯示紀錄並重置狀態；先取 s_DispLock 再取 s_Lock（與 logDisplay 同順序）
+    std::lock_guard<std::mutex> dispLock(s_DispLock);
+    if (s_DispLog != nullptr) {
+        fclose(s_DispLog);
+        s_DispLog = nullptr;
+    }
+    s_DispTried = false;
+    s_DispFlushUs = 0;
+
     std::lock_guard<std::mutex> lock(s_Lock);
 
     closeLocked("set-path");
@@ -408,6 +417,7 @@ void logDisplay(uint64_t nowUs, uint64_t shownSeq, int64_t shownPts, uint64_t ne
         if (s_DispTried) {
             return;
         }
+        // §REVIEW-1215 R058：取 base 之前就標記已嘗試（沒開傾印的場次每幀不再拿 s_Lock）；setPath() 會重設這個狀態
         s_DispTried = true;
         QString base;
         {

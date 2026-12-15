@@ -170,6 +170,8 @@ bool ModelFetcher::downloadOnce(const ModelSpec& spec, const QString& destPath)
     });
     timeout.start(FETCH_TIMEOUT_MS);
 
+    // §REVIEW-1215 R060：已知道這裡阻塞巢狀事件圈；FRUC 首次初始化跑在 PacerRender 執行緒（非主執行緒），
+    // 串流關閉時 Pacer::~Pacer 會 join 這條執行緒才釋放 renderer，Session／UI 事件在主執行緒，不會被這裡重入銷毀。
     loop.exec();
 
     // Drain any final bytes the readyRead handler missed.

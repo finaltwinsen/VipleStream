@@ -577,7 +577,8 @@ public:
 #endif
 
 protected:
-    InitFailureReason m_InitFailureReason;
+    // §REVIEW-1215 R063：initialize() 未設定原因就失敗時不可讀到未初始化的 enum。
+    InitFailureReason m_InitFailureReason = InitFailureReason::Unknown;
 
 private:
     RendererType m_Type;

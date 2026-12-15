@@ -267,6 +267,8 @@ XrAhbBackend::~XrAhbBackend()
         m_Wait->cv.notify_all();
     }
     if (m_Reader != nullptr) {
+        // §REVIEW-1215 R068：不修——下面 delete m_Wait 之前，進行中的 onImageAvailable 是否保證已經跑完，要看 NDK 的實作
+        // （AOSP NdkImageReader.cpp 的 close() 會停掉回呼用的 looper）。手邊沒有 Quest 可以反覆開關場次確認，不改釋放順序。
         AImageReader_setImageListener(m_Reader, nullptr);
         AImageReader_delete(m_Reader);
         m_Reader = nullptr;
@@ -378,6 +380,8 @@ bool XrAhbBackend::prepareDecoderContext(AVCodecContext* context, AVDictionary**
     }
     const int rc = av_mediacodec_default_init(context, mc, m_Surface);
     if (rc < 0) {
+        // §REVIEW-1215 R068：不修——FFmpeg 的 av_mediacodec_default_init（libavcodec/mediacodec.c）只有成功時才把 mc 掛到
+        // context->hwaccel_context，失敗時用 av_free 就對；repo 裡沒有 FFmpeg 原始碼，換 FFmpeg 版本時對一次那個函式。
         av_free(mc);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] av_mediacodec_default_init failed: %d", rc);
         return false;

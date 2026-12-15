@@ -160,25 +160,37 @@ bool D3D11VkBridge::exportTextureSlice(ID3D11Texture2D* texArray,
     *outSharedHandle = nullptr;
     *outArraySize    = 0;
 
-    {
-        std::lock_guard<std::mutex> lk(m_ExportMutex);
-        auto it = m_ExportCache.find(texArray);
-        if (it != m_ExportCache.end()) {
-            *outSharedHandle = it->second.sharedHandle;
-            *outArraySize    = it->second.arraySize;
-            (void)slice;  // slice is solved on the Vulkan view side, not export
-            return true;
-        }
-    }
-
     D3D11_TEXTURE2D_DESC desc = {};
     texArray->GetDesc(&desc);
+    // §REVIEW-1215 R058：cache 命中也要先檢查 slice，不能跳過範圍檢查
     if (slice >= desc.ArraySize) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-VKFRUC-COMPOSITE] exportTextureSlice: slice=%u out of "
                      "range (arraySize=%u)", slice, desc.ArraySize);
         return false;
     }
+
+    {
+        std::lock_guard<std::mutex> lk(m_ExportMutex);
+        auto it = m_ExportCache.find(texArray);
+        if (it != m_ExportCache.end()) {
+            ExportEntry &entry = it->second;
+            if (entry.texture.Get() == texArray && entry.width == desc.Width &&
+                    entry.height == desc.Height && entry.format == desc.Format &&
+                    entry.arraySize == desc.ArraySize) {
+                entry.lastUsed = ++m_ExportUseCounter;
+                *outSharedHandle = entry.sharedHandle;
+                *outArraySize    = entry.arraySize;
+                return true;
+            }
+            // §REVIEW-1215 R058：描述不符時舊 entry 不能再用，關掉舊 handle 後重建
+            if (entry.sharedHandle) {
+                CloseHandle(entry.sharedHandle);
+            }
+            m_ExportCache.erase(it);
+        }
+    }
+
     if ((desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) == 0 ||
         (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED) == 0) {
         // Decoder pool wasn't created with SHARED | SHARED_NTHANDLE.  This
@@ -215,12 +227,43 @@ bool D3D11VkBridge::exportTextureSlice(ID3D11Texture2D* texArray,
         // Double-check after lock — another thread might have just cached.
         auto it = m_ExportCache.find(texArray);
         if (it != m_ExportCache.end()) {
-            CloseHandle(sharedHandle);
-            *outSharedHandle = it->second.sharedHandle;
-            *outArraySize    = it->second.arraySize;
-            return true;
+            ExportEntry &entry = it->second;
+            if (entry.texture.Get() == texArray && entry.width == desc.Width &&
+                    entry.height == desc.Height && entry.format == desc.Format &&
+                    entry.arraySize == desc.ArraySize) {
+                CloseHandle(sharedHandle);
+                entry.lastUsed = ++m_ExportUseCounter;
+                *outSharedHandle = entry.sharedHandle;
+                *outArraySize    = entry.arraySize;
+                return true;
+            }
+            if (entry.sharedHandle) {
+                CloseHandle(entry.sharedHandle);
+            }
+            m_ExportCache.erase(it);
         }
-        m_ExportCache.emplace(texArray, ExportEntry{ sharedHandle, desc.ArraySize });
+        // §REVIEW-1215 R058：快取已滿時淘汰最久未用的 entry，避免 decoder 重建使 handle 無限累積
+        while (m_ExportCache.size() >= k_MaxExportCacheEntries) {
+            auto victim = m_ExportCache.begin();
+            for (auto e = m_ExportCache.begin(); e != m_ExportCache.end(); ++e) {
+                if (e->second.lastUsed < victim->second.lastUsed) {
+                    victim = e;
+                }
+            }
+            if (victim->second.sharedHandle) {
+                CloseHandle(victim->second.sharedHandle);
+            }
+            m_ExportCache.erase(victim);
+        }
+        ExportEntry entry;
+        entry.texture = texArray;
+        entry.sharedHandle = sharedHandle;
+        entry.width = desc.Width;
+        entry.height = desc.Height;
+        entry.format = desc.Format;
+        entry.arraySize = desc.ArraySize;
+        entry.lastUsed = ++m_ExportUseCounter;
+        m_ExportCache.emplace(texArray, std::move(entry));
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

@@ -535,6 +535,8 @@ void FFmpegVideoDecoder::noteDecodedFrame()
     if (m_NomemHw.load(std::memory_order_relaxed)) {
         clearHardwareDecoderNomemSeen();
     }
+    // §REVIEW-1215 R069：不成立——連續「開不起來」的計數是「任何解碼器交出一張就歸零」（session.h 的註解與
+    // hardwareDecoderNomemGiveUp 的 decodedAnyFrame 分支都是這個定義），軟體解碼成功也算；只有上面行程層級的旗標限硬體。
     if (Session* session = Session::get()) {
         session->clearHardwareDecoderNomemFailures();
     }
@@ -1138,6 +1140,10 @@ bool FFmpegVideoDecoder::reset()
     }
 
     // §VR-DUAL-EYE：右眼跟著左眼一起拆。配到一半的影像現在放掉；解碼器本身在下面和左眼的一起釋放（Pacer 還可能拿著它的影像）
+    // §REVIEW-1215 R069：不修——gate 失敗（放生的執行緒既不在 FFmpeg 裡也沒停住）時，這裡的 m_DualQueue、上面的
+    // m_DecoderThreadShouldQuit 歸零與 bridge release、下面把各個 ctx／renderer 指標清空，那條執行緒理論上都還碰得到。
+    // 只擋 m_DualQueue.clear() 會和緊接著歸零的 m_DualOutstanding 對不上；整段要改成「gate 失敗就什麼都不碰」，
+    // 而這個物件之後可能被重用（renderer 挑選中途的 reset），得在頭盔與雙眼硬體上造出卡住的情況才驗得了。
     m_DualQueue.clear();
     m_DualPendingErr = 0;
     m_DualOutstanding[0] = m_DualOutstanding[1] = 0;
@@ -1153,6 +1159,9 @@ bool FFmpegVideoDecoder::reset()
     // 解碼器 context 與 renderer 仍然留著：卡在 FFmpeg 裡的那條執行緒返回前還會用到它們。
     // §REVIEW-1213 H11：gate 失敗而且它卡在 Pacer::submitFrame 裡（通常是繪製執行緒握著佇列鎖卡在 GPU）時不刪：
     // 刪了它回來就碰已釋放的 Pacer，而解構子也會等那條卡住的繪製執行緒。漏掉這個 Pacer
+    // §REVIEW-1215 R069：不修——漏掉的 Pacer 仍拿著 &m_ActiveWndVideoStats 與捕捉 this 的 onRendered，解碼器隨後被釋放，
+    // 它再畫出或丟掉一幀就寫到已釋放的記憶體。要讓 Pacer 自己持有統計並能原子地斷開回呼（pacer.h／pacer.cpp，
+    // 繪製執行緒現在是不加鎖讀這兩個欄位）；這條路徑只在繪製執行緒卡在 GPU 超過 5 秒時才走到，沒有辦法重現來驗。
     if (stuckInPacer) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-DEC] leaking the pacer: the abandoned decoder thread is still inside it");
@@ -1454,6 +1463,9 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     m_StreamFps = params->frameRate;
     m_VideoFormat = params->videoFormat;
     m_CurrentTestMode = testMode;
+    // §REVIEW-1215 R069：不成立——只測試的實例也會走到這裡，但留不下後果：能力探測在 /launch 之前，就算上一場留下的
+    // expected 還是 true 而被改到，/launch 前後的 setExpected() 會把 codec 與停用狀態整個重設；/launch 之後建立的
+    // 測試實例（另建測試解碼器、重建解碼器）用的都是同一個協商好的 videoFormat。
     // §FLAT-FRUC-SRV：向量包裝方式跟 codec 有關（0=H.264、1=HEVC、2=AV1、-1=其他）
     FlatMv::setCodec((params->videoFormat & VIDEO_FORMAT_MASK_AV1)  ? 2 :
                      (params->videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 :
@@ -4317,6 +4329,9 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
         // 送封包正常是幾毫秒，1.5 秒不回來就是卡死了。走既有的 SDL_RENDER_DEVICE_RESET：reset() 等不到執行緒結束會
         // 放掉它（§DEC-JOIN-TIMEOUT），再建一個新的解碼器並要 IDR。只看「送封包」這個相位——等輸出的相位在串流
         // 停住時本來就會久留。連續 4 次還是卡住就不再試（每次會留下一個放掉的執行緒與裝置代碼）。
+        // §REVIEW-1215 R069：不修——沿用測試解碼器的路徑（不需要另建測試實例的 hwaccel，例如 VAAPI）m_CurrentTestMode 停在
+        // TestFrame，這個條件不會成立，卡住時只印 log 不重建。改成 != TestFrameOnly 會讓這些解碼器第一次有自動重建，
+        // 是看門狗行為的改變，要在 Linux VAAPI 與頭盔上確認不會在正常的慢封包上誤觸發；頭盔的 v4l2m2m 走的是 NoTesting，不受影響。
         if (!stuckResetAsked && m_CurrentTestMode == TestMode::NoTesting) {
             const int dp = s_DecPhase.load(std::memory_order_relaxed);
             const uint64_t since = s_DecPhaseSinceUs.load(std::memory_order_relaxed);
@@ -5327,6 +5342,9 @@ int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
 
     // §SF-PARAMSETS：v4l2m2m 遇到參數集改變的 IDR 要重建，不能餵進舊實例。submitDecodeUnit 只看得到左眼的（右眼的在影像資料裡）
     if (du->frameType == FRAME_TYPE_IDR && strstr(m_RightCtx->codec->name, "_v4l2m2m") != nullptr) {
+        // §REVIEW-1215 R069：不修——paramSetsLen 取的是第一個 slice 之前的全部（含 AUD、prefix SEI）。主機若在 IDR 前放內容
+        // 會變的 SEI，這裡會每個 IDR 都重建；目前的雙眼場次沒有出現下面那行 log（有的話每個 IDR 都會印）。
+        // 要改成只比 VPS／SPS／PPS 得在頭盔的 v4l2m2m 上驗，沒有機器。
         const uint32_t n = VrDualEye::paramSetsLen(frame + parts.rightOff, parts.rightLen);
         if (n > 0 && n <= 64 * 1024) {
             const QByteArray sets((const char*)frame + parts.rightOff, (int)n);

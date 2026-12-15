@@ -63,6 +63,8 @@ private:
     uint64_t m_Imports = 0;
     uint64_t m_Hits = 0;
     bool m_LoggedPitchClamp = false;
+    // §REVIEW-1215 R063：平面驗證拒絕路徑的 log 只輸出一次，避免每幀同步 I/O。
+    bool m_LoggedReject = false;
 };
 #endif
 

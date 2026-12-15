@@ -597,7 +597,12 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
 #endif
 
         // Populate the device queues for decoding this video format
-        populateQueues(m_HwDeviceCtx, params->videoFormat);
+        // §REVIEW-1215 R062：populateQueues 會拒絕超過 qf[64] 的裝置，這裡要把失敗傳出去。
+        if (!populateQueues(m_HwDeviceCtx, params->videoFormat)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "populateQueues() failed for the selected Vulkan device");
+            return false;
+        }
 
         int err = av_hwdevice_ctx_init(m_HwDeviceCtx);
         if (err < 0) {
@@ -1132,6 +1137,20 @@ void PlVkRenderer::teardownNcnnExternalHandoff()
 
 #include <vulkan/vulkan.h>
 
+bool PlVkRenderer::frucFrameSupported(const AVFrame* frame, const AVVkFrame* vkFrame) const
+{
+    // §REVIEW-1215 R062：10-bit Vulkan 幀（P010/R16）用這條固定 8-bit NV12 大小的路徑會越界，先擋掉回退。
+    if (!frame || frame->format != AV_PIX_FMT_VULKAN || !vkFrame || !vkFrame->img[0]) return false;
+    const AVHWFramesContext* frames = frame->hw_frames_ctx
+        ? (const AVHWFramesContext*)frame->hw_frames_ctx->data : nullptr;
+    if (!frames || frames->sw_format != AV_PIX_FMT_NV12) return false;
+    // §REVIEW-1215 R062：來源映像若是跨 family 的 exclusive 擁有，這裡的 IGNORED barrier 沒做 ownership 轉移，停用。
+    if (!m_Vulkan) return false;
+    if (vkFrame->queue_family[0] != VK_QUEUE_FAMILY_IGNORED
+        && vkFrame->queue_family[0] != m_Vulkan->queue_compute.index) return false;
+    return true;
+}
+
 bool PlVkRenderer::initFrucProbeResources()
 {
     if (m_FrucProbeInitialised || m_FrucProbeDisabled) return m_FrucProbeInitialised;
@@ -1143,14 +1162,12 @@ bool PlVkRenderer::initFrucProbeResources()
     // Dynamically load Vulkan device entries via libplacebo's instance proc addr.
     // (moonlight-qt doesn't link vulkan-1.lib directly.)
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
+        // §REVIEW-1215 R062：不要用函式內 static 快取，renderer 重建後 VkInstance/VkDevice 已換。
         // vkGetDeviceProcAddr is itself an instance-level entry; load via
         // libplacebo's get_proc_addr (= vkGetInstanceProcAddr).
-        static PFN_vkGetDeviceProcAddr s_pfnGetDeviceProcAddr = nullptr;
-        if (!s_pfnGetDeviceProcAddr) {
-            s_pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
-                m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
-        }
-        return s_pfnGetDeviceProcAddr ? s_pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
+        PFN_vkGetDeviceProcAddr pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
+            m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
+        return pfnGetDeviceProcAddr ? pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
     };
 
     auto pfnCreateCommandPool = (PFN_vkCreateCommandPool)getDevProc("vkCreateCommandPool");
@@ -1286,12 +1303,10 @@ void PlVkRenderer::destroyFrucProbeResources()
     if (!m_Vulkan || !m_PlVkInstance) return;
 
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
-        static PFN_vkGetDeviceProcAddr s_pfnGetDeviceProcAddr = nullptr;
-        if (!s_pfnGetDeviceProcAddr) {
-            s_pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
-                m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
-        }
-        return s_pfnGetDeviceProcAddr ? s_pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
+        // §REVIEW-1215 R062：不要用函式內 static 快取，renderer 重建後 VkInstance/VkDevice 已換。
+        PFN_vkGetDeviceProcAddr pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
+            m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
+        return pfnGetDeviceProcAddr ? pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
     };
 
     auto pfnDestroyCommandPool = (PFN_vkDestroyCommandPool)getDevProc("vkDestroyCommandPool");
@@ -1324,29 +1339,29 @@ void PlVkRenderer::destroyFrucProbeResources()
 bool PlVkRenderer::runLayoutTransitionProbe(AVVkFrame* vkFrame, AVFrame* frame)
 {
     if (m_FrucProbeDisabled) return false;
+    // §REVIEW-1215 R062：探測路徑只支援 NV12 且需避免跨 family exclusive ownership。
+    if (!frucFrameSupported(frame, vkFrame)) return false;
     if (!m_FrucProbeInitialised && !initFrucProbeResources()) return false;
     if (!vkFrame || !vkFrame->img[0]) return false;
 
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
-        static PFN_vkGetDeviceProcAddr s_pfnGetDeviceProcAddr = nullptr;
-        if (!s_pfnGetDeviceProcAddr) {
-            s_pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
-                m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
-        }
-        return s_pfnGetDeviceProcAddr ? s_pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
+        // §REVIEW-1215 R062：不要用函式內 static 快取，renderer 重建後 VkInstance/VkDevice 已換。
+        PFN_vkGetDeviceProcAddr pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
+            m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr");
+        return pfnGetDeviceProcAddr ? pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
     };
 
-    static auto pfnBegin = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
-    static auto pfnEnd = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
-    static auto pfnReset = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
-    static auto pfnBarrier = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnCopyImgBuf = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
-    static auto pfnGetQueue = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
-    static auto pfnSubmit = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
-    static auto pfnWaitFences = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
-    static auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
-    static auto pfnMap = (PFN_vkMapMemory)getDevProc("vkMapMemory");
-    static auto pfnUnmap = (PFN_vkUnmapMemory)getDevProc("vkUnmapMemory");
+    auto pfnBegin = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEnd = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnReset = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    auto pfnBarrier = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnCopyImgBuf = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
+    auto pfnGetQueue = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnSubmit = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitFences = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
+    auto pfnMap = (PFN_vkMapMemory)getDevProc("vkMapMemory");
+    auto pfnUnmap = (PFN_vkUnmapMemory)getDevProc("vkUnmapMemory");
 
     if (!pfnBegin || !pfnEnd || !pfnReset || !pfnBarrier || !pfnCopyImgBuf
         || !pfnGetQueue || !pfnSubmit || !pfnWaitFences || !pfnResetFences
@@ -1502,7 +1517,7 @@ bool PlVkRenderer::runLayoutTransitionProbe(AVVkFrame* vkFrame, AVFrame* frame)
     pfnResetFences(m_Vulkan->device, 1, &fence);
 
     // Read one luma byte (plane 0, offset 0) + one UV pair (plane 1, offset 16),
-    // do BT.709 limited-range conversion on host, log Y/U/V/R/G/B together.
+    // do BT.709 full-range conversion on host, log Y/U/V/R/G/B together.
     // §J.3.e.2.b: this proves dual-plane access works AND validates that the
     // BT.709 conversion math we'll bake into §J.3.e.2.c's compute shader gives
     // sensible results on real decoded frames.
@@ -1517,12 +1532,13 @@ bool PlVkRenderer::runLayoutTransitionProbe(AVVkFrame* vkFrame, AVFrame* frame)
         pfnUnmap(m_Vulkan->device, (VkDeviceMemory)m_FrucProbeBufferMem);
     }
 
-    // BT.709 limited-range YUV (Y∈[16,235], UV∈[16,240]) → linear sRGB [0,1].
-    // Same matrix that §J.3.e.2.c GLSL shader will use, so we have a cross-check.
+    // §REVIEW-1215 R062：renderer 向主機協商的是 full range（getDecoderColorRange 回 COLOR_RANGE_FULL），
+    // 這裡與 §J.3.e.2.c shader 都改用 BT.709 full-range 公式（原本套 limited-range 會壓死黑白位準）。
+    // BT.709 full-range YUV (Y/Cb/Cr∈[0,255], UV 中心 128) → linear sRGB [0,1].
     auto u8tof = [](uint8_t v) { return (float)v / 255.0f; };
-    float Y_n  = (u8tof(y_raw)  - 16.0f / 255.0f) * (255.0f / 219.0f);
-    float Cb_n = (u8tof(cb_raw) - 128.0f / 255.0f) * (255.0f / 224.0f);
-    float Cr_n = (u8tof(cr_raw) - 128.0f / 255.0f) * (255.0f / 224.0f);
+    float Y_n  = u8tof(y_raw);
+    float Cb_n = u8tof(cb_raw) - 128.0f / 255.0f;
+    float Cr_n = u8tof(cr_raw) - 128.0f / 255.0f;
     float r = Y_n + 1.5748f * Cr_n;
     float g = Y_n - 0.1873f * Cb_n - 0.4681f * Cr_n;
     float b = Y_n + 1.8556f * Cb_n;
@@ -1531,7 +1547,7 @@ bool PlVkRenderer::runLayoutTransitionProbe(AVVkFrame* vkFrame, AVFrame* frame)
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VK-FRUC] §J.3.e.2.b probe: PASS  size=%dx%d  origLayout=%d  "
-                "center NV12 raw Y=%u Cb=%u Cr=%u → BT.709 linear RGB (%.3f, %.3f, %.3f)",
+                "center NV12 raw Y=%u Cb=%u Cr=%u → BT.709 full-range linear RGB (%.3f, %.3f, %.3f)",
                 frame->width, frame->height, (int)origLayout,
                 (unsigned)y_raw, (unsigned)cb_raw, (unsigned)cr_raw,
                 r, g, b);
@@ -1567,7 +1583,7 @@ void main() {
 
 // §J.3.e.2.c — NV12 → planar fp32 RGB compute shader.  Reads NV12 plane-0
 // (Y) and plane-1 (UV interleaved at half-res) from raw byte storage buffers,
-// applies BT.709 limited-range YCbCr → linear sRGB conversion (same matrix as
+// applies BT.709 full-range YCbCr → linear sRGB conversion (same matrix as
 // §J.3.e.2.b CPU sanity check), writes planar fp32 RGB to output storage
 // buffer in (R-plane, G-plane, B-plane) layout — the format ncnn::VkMat
 // expects for c=3 mats fed to RIFE.
@@ -1607,9 +1623,10 @@ void main() {
     float Cb_raw = float(cbByte) * (1.0 / 255.0);
     float Cr_raw = float(crByte) * (1.0 / 255.0);
 
-    float Y_n  = (Y_raw  - 16.0  / 255.0) * (255.0 / 219.0);
-    float Cb_n = (Cb_raw - 128.0 / 255.0) * (255.0 / 224.0);
-    float Cr_n = (Cr_raw - 128.0 / 255.0) * (255.0 / 224.0);
+    // §REVIEW-1215 R062：renderer 協商 full range，原本套 limited-range 公式會再把黑白位準展開一次。
+    float Y_n  = Y_raw;
+    float Cb_n = Cb_raw - 128.0 / 255.0;
+    float Cr_n = Cr_raw - 128.0 / 255.0;
     float r = clamp(Y_n + 1.5748   * Cr_n, 0.0, 1.0);
     float g = clamp(Y_n - 0.1873   * Cb_n - 0.4681 * Cr_n, 0.0, 1.0);
     float b = clamp(Y_n + 1.8556   * Cb_n, 0.0, 1.0);
@@ -3351,14 +3368,21 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
         return false;
     }
 
+    // §REVIEW-1215 R062：初始化中途失敗要讓 destroy 回收已寫進成員的 Vulkan 物件並保持停用。
+    auto failInit = [&]() -> bool {
+        m_FrucNv12RgbDisabled = true;
+        destroyFrucNv12RgbResources();
+        m_FrucNv12RgbDisabled = true;
+        return false;
+    };
+
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VK-FRUC] §J.3.e.2.c init: A1 — calling ncnn::get_gpu_device(0)");
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(0);
     if (!vkdev) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: ncnn::get_gpu_device(0) returned null");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VK-FRUC] §J.3.e.2.c init: A2 — vkdev=%p, vkdevice=%p",
@@ -3385,8 +3409,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: compile_spirv_module failed rc=%d size=%zu",
                     rc, spirv.size());
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
 
     // Build VkPipeline directly via raw Vulkan — ncnn::Pipeline::create()
@@ -3410,8 +3433,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
         || !pfnCreateComputePipelines) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: raw Vulkan PFN load failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
 
     VkShaderModuleCreateInfo smCi = {};
@@ -3422,8 +3444,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreateShaderModule(m_Vulkan->device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: vkCreateShaderModule failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbVkShader = shaderMod;
 
@@ -3442,8 +3463,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreateDescriptorSetLayout(m_Vulkan->device, &dslCi, nullptr, &dsl) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: vkCreateDescriptorSetLayout failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbVkDsl = dsl;
 
@@ -3462,8 +3482,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreatePipelineLayout(m_Vulkan->device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: vkCreatePipelineLayout failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbVkPipeLay = pipeLay;
 
@@ -3479,8 +3498,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
         != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c init: vkCreateComputePipelines failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbVkPipeline = pipe;
     m_FrucNv12RgbWidth = width;
@@ -3499,16 +3517,17 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     auto pfnCreateCommandPool = (PFN_vkCreateCommandPool)getDevProc("vkCreateCommandPool");
     auto pfnAllocateCommandBuffers = (PFN_vkAllocateCommandBuffers)getDevProc("vkAllocateCommandBuffers");
     auto pfnCreateFence = (PFN_vkCreateFence)getDevProc("vkCreateFence");
+    auto pfnDestroyBuffer = (PFN_vkDestroyBuffer)getDevProc("vkDestroyBuffer");
+    auto pfnFreeMemory = (PFN_vkFreeMemory)getDevProc("vkFreeMemory");
     auto pfnGetPhysProps = (PFN_vkGetPhysicalDeviceMemoryProperties)
         m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetPhysicalDeviceMemoryProperties");
     if (!pfnCreateBuffer || !pfnGetBufferMemoryRequirements || !pfnAllocateMemory
         || !pfnBindBufferMemory || !pfnCreateDescriptorPool || !pfnAllocateDescriptorSets
         || !pfnUpdateDescriptorSets || !pfnCreateCommandPool || !pfnAllocateCommandBuffers
-        || !pfnCreateFence || !pfnGetPhysProps) {
+        || !pfnCreateFence || !pfnDestroyBuffer || !pfnFreeMemory || !pfnGetPhysProps) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: missing dispatch PFNs");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
 
     VkPhysicalDeviceMemoryProperties memProps = {};
@@ -3527,22 +3546,41 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     auto createBuffer = [&](VkDeviceSize size, VkBufferUsageFlags usage,
                              VkMemoryPropertyFlags memFlags,
                              VkBuffer& outBuf, VkDeviceMemory& outMem) -> bool {
+        // §REVIEW-1215 R062：lambda 內任何一步失敗都要先釋放自己建好的 buffer／memory，避免殘留 local handle。
+        outBuf = VK_NULL_HANDLE;
+        outMem = VK_NULL_HANDLE;
+        auto cleanup = [&]() {
+            if (outBuf && pfnDestroyBuffer) pfnDestroyBuffer(m_Vulkan->device, outBuf, nullptr);
+            if (outMem && pfnFreeMemory)    pfnFreeMemory(m_Vulkan->device, outMem, nullptr);
+            outBuf = VK_NULL_HANDLE;
+            outMem = VK_NULL_HANDLE;
+        };
         VkBufferCreateInfo bci = {};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bci.size = size;
         bci.usage = usage;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (pfnCreateBuffer(m_Vulkan->device, &bci, nullptr, &outBuf) != VK_SUCCESS) return false;
+        if (pfnCreateBuffer(m_Vulkan->device, &bci, nullptr, &outBuf) != VK_SUCCESS) {
+            outBuf = VK_NULL_HANDLE;
+            return false;
+        }
         VkMemoryRequirements memReq = {};
         pfnGetBufferMemoryRequirements(m_Vulkan->device, outBuf, &memReq);
         uint32_t mti = findMemType(memReq.memoryTypeBits, memFlags);
-        if (mti == UINT32_MAX) return false;
+        if (mti == UINT32_MAX) { cleanup(); return false; }
         VkMemoryAllocateInfo mai = {};
         mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         mai.allocationSize = memReq.size;
         mai.memoryTypeIndex = mti;
-        if (pfnAllocateMemory(m_Vulkan->device, &mai, nullptr, &outMem) != VK_SUCCESS) return false;
-        if (pfnBindBufferMemory(m_Vulkan->device, outBuf, outMem, 0) != VK_SUCCESS) return false;
+        if (pfnAllocateMemory(m_Vulkan->device, &mai, nullptr, &outMem) != VK_SUCCESS) {
+            outMem = VK_NULL_HANDLE;
+            cleanup();
+            return false;
+        }
+        if (pfnBindBufferMemory(m_Vulkan->device, outBuf, outMem, 0) != VK_SUCCESS) {
+            cleanup();
+            return false;
+        }
         return true;
     };
 
@@ -3552,24 +3590,36 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     VkBuffer bufY = VK_NULL_HANDLE, bufUV = VK_NULL_HANDLE, bufRGB = VK_NULL_HANDLE, hostBuf = VK_NULL_HANDLE;
     VkDeviceMemory bufYMem = VK_NULL_HANDLE, bufUVMem = VK_NULL_HANDLE, bufRGBMem = VK_NULL_HANDLE, hostBufMem = VK_NULL_HANDLE;
 
+    // §REVIEW-1215 R062：每成功一個就寫進成員，之後失敗由 failInit 的 destroy 回收前幾個。
     if (!createBuffer(sizeY, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufY, bufYMem)
-        || !createBuffer(sizeUV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufUV, bufUVMem)
-        || !createBuffer(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufRGB, bufRGBMem)
-        || !createBuffer(/*3 floats*/ 12, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                          hostBuf, hostBufMem)) {
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufY, bufYMem)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: buffer/memory allocation failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
-    m_FrucNv12RgbBufY = bufY;        m_FrucNv12RgbBufYMem = bufYMem;
-    m_FrucNv12RgbBufUV = bufUV;      m_FrucNv12RgbBufUVMem = bufUVMem;
-    m_FrucNv12RgbBufRGB = bufRGB;    m_FrucNv12RgbBufRGBMem = bufRGBMem;
-    m_FrucNv12RgbHostBuf = hostBuf;  m_FrucNv12RgbHostBufMem = hostBufMem;
+    m_FrucNv12RgbBufY = bufY; m_FrucNv12RgbBufYMem = bufYMem;
+    if (!createBuffer(sizeUV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufUV, bufUVMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: buffer/memory allocation failed");
+        return failInit();
+    }
+    m_FrucNv12RgbBufUV = bufUV; m_FrucNv12RgbBufUVMem = bufUVMem;
+    if (!createBuffer(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufRGB, bufRGBMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: buffer/memory allocation failed");
+        return failInit();
+    }
+    m_FrucNv12RgbBufRGB = bufRGB; m_FrucNv12RgbBufRGBMem = bufRGBMem;
+    if (!createBuffer(/*3 floats*/ 12, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      hostBuf, hostBufMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: buffer/memory allocation failed");
+        return failInit();
+    }
+    m_FrucNv12RgbHostBuf = hostBuf; m_FrucNv12RgbHostBufMem = hostBufMem;
 
     // Descriptor pool + set, bind 3 buffers once.
     VkDescriptorPoolSize poolSize = {};
@@ -3584,8 +3634,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreateDescriptorPool(m_Vulkan->device, &dpCi, nullptr, &dPool) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: vkCreateDescriptorPool failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbDescPool = dPool;
 
@@ -3598,8 +3647,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnAllocateDescriptorSets(m_Vulkan->device, &dsAlloc, &dSet) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: vkAllocateDescriptorSets failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbDescSet = dSet;
 
@@ -3627,8 +3675,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreateCommandPool(m_Vulkan->device, &cpCi2, nullptr, &cmdPool) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: vkCreateCommandPool failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbCmdPool = cmdPool;
 
@@ -3641,8 +3688,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnAllocateCommandBuffers(m_Vulkan->device, &cbAlloc, &cb) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: vkAllocateCommandBuffers failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbCmdBuf = cb;
 
@@ -3652,8 +3698,7 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
     if (pfnCreateFence(m_Vulkan->device, &fenceCi2, nullptr, &fence) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.c2 init: vkCreateFence failed");
-        m_FrucNv12RgbDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucNv12RgbFence = fence;
 
@@ -3682,13 +3727,9 @@ bool PlVkRenderer::initFrucNv12RgbResources(uint32_t width, uint32_t height)
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: opt-in FRUC compute READY — "
                         "next sub-phase (h.d) will wire per-frame dispatch + double-present");
-            // One-shot smoke dispatch: prevRGB, prev_MV are zero-initialised by
-            // VkDeviceMemory contract (Vulkan spec guarantees implementation
-            // zeroes DEVICE_LOCAL memory unless allocator opts out — NVIDIA
-            // does zero-init on first map but not for non-mapped DEVICE_LOCAL;
-            // for our smoke test the data content doesn't matter, only that
-            // the dispatch chain submits + completes without crash).
-            // bufRGB content is undefined right now; harmless for smoke.
+            // §REVIEW-1215 R062：DEVICE_LOCAL 記憶體初始內容未定義；prevRGB／prevMv 已在
+            // initFrucGenericResources 以 vkCmdFillBuffer 清零，不再依賴錯誤的 zeroed 假設。
+            // One-shot smoke dispatch: only checks the dispatch chain submits + completes.
             if (!runFrucGenericComputePass(width, height)) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: smoke dispatch FAILED");
@@ -3900,7 +3941,19 @@ bool PlVkRenderer::initFrucRgbImgResources()
         iCi.tiling = VK_IMAGE_TILING_OPTIMAL;
         iCi.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                   | VK_IMAGE_USAGE_SAMPLED_BIT;
-        iCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        // §REVIEW-1215 R062：compute 與 graphics 不同 family 時 ring image 用 CONCURRENT 建立（含兩個 family），
+        // 避免 compute 寫入後交給 libplacebo graphics queue 取樣缺少 ownership 轉移。
+        uint32_t ringQueueFamilies[2] = {
+            (uint32_t)m_Vulkan->queue_graphics.index,
+            (uint32_t)m_Vulkan->queue_compute.index,
+        };
+        if (m_Vulkan->queue_compute.index != m_Vulkan->queue_graphics.index) {
+            iCi.sharingMode = VK_SHARING_MODE_CONCURRENT;
+            iCi.queueFamilyIndexCount = 2;
+            iCi.pQueueFamilyIndices = ringQueueFamilies;
+        } else {
+            iCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        }
         iCi.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkImage img = VK_NULL_HANDLE;
         if (pfnCreateImage(m_Vulkan->device, &iCi, nullptr, &img) != VK_SUCCESS) {
@@ -4074,7 +4127,11 @@ bool PlVkRenderer::initFrucRgbImgResources()
         auto pfnCreatePool   = (PFN_vkCreateCommandPool)getDevProc("vkCreateCommandPool");
         auto pfnAllocCB      = (PFN_vkAllocateCommandBuffers)getDevProc("vkAllocateCommandBuffers");
         auto pfnCreateFence2 = (PFN_vkCreateFence)getDevProc("vkCreateFence");
-        if (pfnCreateSem && pfnCreatePool && pfnAllocCB && pfnCreateFence2) {
+        auto pfnDestroySem   = (PFN_vkDestroySemaphore)getDevProc("vkDestroySemaphore");
+        auto pfnDestroyPool  = (PFN_vkDestroyCommandPool)getDevProc("vkDestroyCommandPool");
+        auto pfnDestroyFence = (PFN_vkDestroyFence)getDevProc("vkDestroyFence");
+        if (pfnCreateSem && pfnCreatePool && pfnAllocCB && pfnCreateFence2
+            && pfnDestroySem && pfnDestroyPool && pfnDestroyFence) {
             VkSemaphoreTypeCreateInfo tci = {};
             tci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
             tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -4082,10 +4139,6 @@ bool PlVkRenderer::initFrucRgbImgResources()
             VkSemaphoreCreateInfo sci = {};
             sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
             sci.pNext = &tci;
-            VkSemaphore holdSem = VK_NULL_HANDLE;
-            VkCommandPool ovPool = VK_NULL_HANDLE;
-            VkCommandBuffer ovCb = VK_NULL_HANDLE;
-            VkFence ovFence = VK_NULL_HANDLE;
 
             VkCommandPoolCreateInfo poolCi = {};
             poolCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -4100,34 +4153,71 @@ bool PlVkRenderer::initFrucRgbImgResources()
             VkFenceCreateInfo fci = {};
             fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
 
-            if (pfnCreateSem(m_Vulkan->device, &sci, nullptr, &holdSem) == VK_SUCCESS
-                && pfnCreatePool(m_Vulkan->device, &poolCi, nullptr, &ovPool) == VK_SUCCESS) {
-                cbAi.commandPool = ovPool;
-                VkCommandBuffer phaseCCb = VK_NULL_HANDLE;
-                VkFence         phaseCFence = VK_NULL_HANDLE;
-                if (pfnAllocCB(m_Vulkan->device, &cbAi, &ovCb) == VK_SUCCESS
-                    && pfnAllocCB(m_Vulkan->device, &cbAi, &phaseCCb) == VK_SUCCESS
-                    && pfnCreateFence2(m_Vulkan->device, &fci, nullptr, &ovFence) == VK_SUCCESS
-                    && pfnCreateFence2(m_Vulkan->device, &fci, nullptr, &phaseCFence) == VK_SUCCESS) {
-                    m_FrucOverrideHoldSem = holdSem;
-                    m_FrucOverrideCmdPool = ovPool;
-                    m_FrucOverrideCmdBuf  = ovCb;
-                    m_FrucOverrideFence   = ovFence;
-                    m_FrucOverridePhaseCCmdBuf = phaseCCb;
-                    m_FrucOverridePhaseCFence  = phaseCFence;
-                    m_FrucOverrideHoldVal = 0;
-                    m_FrucOverrideFrameCount = 0;
-                    m_FrucOverrideReady = true;
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VK-FRUC] §J.3.e.2.e1b: override resources ready "
-                                "(timeline sem=%p, cmd pool=%p, Phase A cb=%p fence=%p, "
-                                "Phase C cb=%p fence=%p — §J.3.e.2.g split)",
-                                (void*)holdSem, (void*)ovPool,
-                                (void*)ovCb, (void*)ovFence,
-                                (void*)phaseCCb, (void*)phaseCFence);
-                }
+            // §REVIEW-1215 R062：每建立一個就寫入成員，任一步失敗時由 cleanupOverride 釋放已建好的 handle。
+            auto cleanupOverride = [&]() {
+                if (m_FrucOverridePhaseCFence && pfnDestroyFence)
+                    pfnDestroyFence(m_Vulkan->device, (VkFence)m_FrucOverridePhaseCFence, nullptr);
+                if (m_FrucOverrideFence && pfnDestroyFence)
+                    pfnDestroyFence(m_Vulkan->device, (VkFence)m_FrucOverrideFence, nullptr);
+                if (m_FrucOverrideCmdPool && pfnDestroyPool)
+                    pfnDestroyPool(m_Vulkan->device, (VkCommandPool)m_FrucOverrideCmdPool, nullptr);
+                if (m_FrucOverrideHoldSem && pfnDestroySem)
+                    pfnDestroySem(m_Vulkan->device, (VkSemaphore)m_FrucOverrideHoldSem, nullptr);
+                m_FrucOverridePhaseCFence = nullptr;
+                m_FrucOverrideFence = nullptr;
+                m_FrucOverrideCmdPool = nullptr;
+                m_FrucOverrideCmdBuf = nullptr;
+                m_FrucOverridePhaseCCmdBuf = nullptr;
+                m_FrucOverrideHoldSem = nullptr;
+                m_FrucOverrideReady = false;
+            };
+
+            VkSemaphore holdSem = VK_NULL_HANDLE;
+            if (pfnCreateSem(m_Vulkan->device, &sci, nullptr, &holdSem) == VK_SUCCESS) {
+                m_FrucOverrideHoldSem = holdSem;
             }
-            if (!m_FrucOverrideReady) {
+            VkCommandPool ovPool = VK_NULL_HANDLE;
+            if (m_FrucOverrideHoldSem
+                && pfnCreatePool(m_Vulkan->device, &poolCi, nullptr, &ovPool) == VK_SUCCESS) {
+                m_FrucOverrideCmdPool = ovPool;
+                cbAi.commandPool = ovPool;
+            }
+            VkCommandBuffer ovCb = VK_NULL_HANDLE;
+            if (m_FrucOverrideCmdPool
+                && pfnAllocCB(m_Vulkan->device, &cbAi, &ovCb) == VK_SUCCESS) {
+                m_FrucOverrideCmdBuf = ovCb;
+            }
+            VkCommandBuffer phaseCCb = VK_NULL_HANDLE;
+            if (m_FrucOverrideCmdBuf
+                && pfnAllocCB(m_Vulkan->device, &cbAi, &phaseCCb) == VK_SUCCESS) {
+                m_FrucOverridePhaseCCmdBuf = phaseCCb;
+            }
+            VkFence ovFence = VK_NULL_HANDLE;
+            if (m_FrucOverridePhaseCCmdBuf
+                && pfnCreateFence2(m_Vulkan->device, &fci, nullptr, &ovFence) == VK_SUCCESS) {
+                m_FrucOverrideFence = ovFence;
+            }
+            VkFence phaseCFence = VK_NULL_HANDLE;
+            if (m_FrucOverrideFence
+                && pfnCreateFence2(m_Vulkan->device, &fci, nullptr, &phaseCFence) == VK_SUCCESS) {
+                m_FrucOverridePhaseCFence = phaseCFence;
+            }
+
+            if (m_FrucOverrideHoldSem && m_FrucOverrideCmdPool
+                && m_FrucOverrideCmdBuf && m_FrucOverridePhaseCCmdBuf
+                && m_FrucOverrideFence && m_FrucOverridePhaseCFence) {
+                m_FrucOverrideHoldVal = 0;
+                m_FrucOverrideFrameCount = 0;
+                m_FrucOverrideReady = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VK-FRUC] §J.3.e.2.e1b: override resources ready "
+                            "(timeline sem=%p, cmd pool=%p, Phase A cb=%p fence=%p, "
+                            "Phase C cb=%p fence=%p — §J.3.e.2.g split)",
+                            (void*)m_FrucOverrideHoldSem, (void*)m_FrucOverrideCmdPool,
+                            (void*)m_FrucOverrideCmdBuf, (void*)m_FrucOverrideFence,
+                            (void*)m_FrucOverridePhaseCCmdBuf, (void*)m_FrucOverridePhaseCFence);
+            } else {
+                cleanupOverride();
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VK-FRUC] §J.3.e.2.e1b: override resource alloc failed");
             }
@@ -4246,17 +4336,20 @@ bool PlVkRenderer::runRgbImgReversePass(VkCommandBuffer cb, uint32_t width, uint
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name);
     };
-    static auto pfnBarrier   = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnBindPipe  = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
-    static auto pfnBindDS    = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
-    static auto pfnPushC     = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
-    static auto pfnDispatch  = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
+    // §REVIEW-1215 R062：不要用函式內 static 快取 Vulkan dispatch，renderer 重建後 VkDevice 已換。
+    auto pfnBarrier   = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnBindPipe  = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
+    auto pfnBindDS    = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
+    auto pfnPushC     = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
+    auto pfnDispatch  = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
     if (!pfnBarrier || !pfnBindPipe || !pfnBindDS || !pfnPushC || !pfnDispatch) return false;
 
     // First-use: each ring slot's image starts in UNDEFINED.  Track per-slot.
     // Subsequent calls: GENERAL → GENERAL (after libplacebo sampled, ring
     // rotation brings the slot back; the swapchain ack means the prior
     // sample is done).
+    // §REVIEW-1215 R062：ring image 同 family 時是 EXCLUSIVE，不同 family 時建立為 CONCURRENT（含 compute+graphics），
+    // 所以這裡用 VK_QUEUE_FAMILY_IGNORED 不需要再做 ownership 轉移。
     VkImageMemoryBarrier toGen = {};
     toGen.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     toGen.srcAccessMask = m_FrucRgbImgFirstUseTracked[slot] ? VK_ACCESS_SHADER_READ_BIT : 0;
@@ -4307,25 +4400,27 @@ bool PlVkRenderer::runFrucOverridePass(AVVkFrame* vkFrame, AVFrame* frame)
                     (unsigned long long)m_FrucOverrideHoldVal);
     }
     if (!m_FrucOverrideReady || !m_FrucNv12RgbReady || !m_FrucRgbImgReady) return false;
+    if (!frucFrameSupported(frame, vkFrame)) return false;
     if (!vkFrame || !vkFrame->img[0]) return false;
 
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name);
     };
-    static auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
-    static auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
-    static auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
-    static auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
-    static auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
-    static auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
-    static auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
-    static auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
-    static auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
-    static auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
-    static auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
-    static auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
-    static auto pfnWaitSems    = (PFN_vkWaitSemaphores)getDevProc("vkWaitSemaphores");
+    // §REVIEW-1215 R062：不要用函式內 static 快取 Vulkan dispatch，renderer 重建後 VkDevice 已換。
+    auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
+    auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
+    auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
+    auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
+    auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
+    auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
+    auto pfnWaitSems    = (PFN_vkWaitSemaphores)getDevProc("vkWaitSemaphores");
     if (!pfnBegin || !pfnEnd || !pfnReset || !pfnBarrier || !pfnCopyImgBuf
         || !pfnBindPipe || !pfnBindDS || !pfnPushC || !pfnDispatch || !pfnGetQueue
         || !pfnSubmit || !pfnWaitFences || !pfnResetFences || !pfnWaitSems) {
@@ -4484,6 +4579,8 @@ bool PlVkRenderer::runFrucOverridePass(AVVkFrame* vkFrame, AVFrame* frame)
     if (subRes != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.e1b: vkQueueSubmit rc=%d", (int)subRes);
+        // §REVIEW-1215 R062：提交失敗後不要下一幀重用同一組 cmd buffer／fence，停用 override 回退一般路徑。
+        m_FrucOverrideReady = false;
         return false;
     }
     vkFrame->sem_value[0] = signalVal;
@@ -4494,6 +4591,8 @@ bool PlVkRenderer::runFrucOverridePass(AVVkFrame* vkFrame, AVFrame* frame)
     if (wr != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.e1b: vkWaitForFences rc=%d", (int)wr);
+        // §REVIEW-1215 R062：逾時時 command buffer／fence 可能仍在 GPU 執行，停用避免下一幀 reset／重提交。
+        m_FrucOverrideReady = false;
         return false;
     }
     pfnResetFences(m_Vulkan->device, 1, &fence);
@@ -4521,26 +4620,28 @@ bool PlVkRenderer::runFrucOverridePassWithRife(AVVkFrame* vkFrame, AVFrame* fram
                     (int)m_FrucRgbImgReady, (int)m_RifeReady, (int)m_RifeHasPrevFrame);
     }
     if (!m_FrucOverrideReady || !m_FrucNv12RgbReady || !m_FrucRgbImgReady || !m_RifeReady) return false;
+    if (!frucFrameSupported(frame, vkFrame)) return false;
     if (!vkFrame || !vkFrame->img[0]) return false;
 
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name);
     };
-    static auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
-    static auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
-    static auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
-    static auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
-    static auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
-    static auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
-    static auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
-    static auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
-    static auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
-    static auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
-    static auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
-    static auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
-    static auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
-    static auto pfnWaitSems    = (PFN_vkWaitSemaphores)getDevProc("vkWaitSemaphores");
+    // §REVIEW-1215 R062：不要用函式內 static 快取 Vulkan dispatch，renderer 重建後 VkDevice 已換。
+    auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
+    auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
+    auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
+    auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
+    auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
+    auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
+    auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
+    auto pfnWaitSems    = (PFN_vkWaitSemaphores)getDevProc("vkWaitSemaphores");
     if (!pfnBegin || !pfnEnd || !pfnReset || !pfnBarrier || !pfnCopyImgBuf || !pfnCopyBuf
         || !pfnBindPipe || !pfnBindDS || !pfnPushC || !pfnDispatch || !pfnGetQueue
         || !pfnSubmit || !pfnWaitFences || !pfnResetFences || !pfnWaitSems) {
@@ -4694,6 +4795,8 @@ bool PlVkRenderer::runFrucOverridePassWithRife(AVVkFrame* vkFrame, AVFrame* fram
         if (subRes != VK_SUCCESS) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.e2d Phase A submit rc=%d", (int)subRes);
+            // §REVIEW-1215 R062：提交失敗後停用 override，避免下一幀重用仍在途的 cmd buffer／fence。
+            m_FrucOverrideReady = false;
             return false;
         }
         vkFrame->sem_value[0] = signalVal;
@@ -4703,6 +4806,8 @@ bool PlVkRenderer::runFrucOverridePassWithRife(AVVkFrame* vkFrame, AVFrame* fram
         if (pfnWaitFences(m_Vulkan->device, 1, &fence, VK_TRUE, 5000ULL * 1000 * 1000) != VK_SUCCESS) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.e2d Phase A fence wait failed (5s timeout)");
+            // §REVIEW-1215 R062：逾時時 Phase A cmd buffer／fence 可能仍在 GPU 執行，停用避免重用。
+            m_FrucOverrideReady = false;
             return false;
         }
         pfnResetFences(m_Vulkan->device, 1, &fence);
@@ -4882,6 +4987,8 @@ bool PlVkRenderer::runFrucOverridePassWithRife(AVVkFrame* vkFrame, AVFrame* fram
         if (subRes != VK_SUCCESS) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.e2d Phase C submit rc=%d", (int)subRes);
+            // §REVIEW-1215 R062：提交失敗後停用 override，避免下一幀重用仍在途的 cmd buffer／fence。
+            m_FrucOverrideReady = false;
             return false;
         }
         vkFrame->sem_value[0] = signalVal;
@@ -4900,6 +5007,8 @@ bool PlVkRenderer::runFrucOverridePassWithRife(AVVkFrame* vkFrame, AVFrame* fram
         if (pfnWaitFences(m_Vulkan->device, 1, &fence, VK_TRUE, 5000ULL * 1000 * 1000) != VK_SUCCESS) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.e2d Phase C fence wait failed (5s timeout)");
+            // §REVIEW-1215 R062：逾時時 Phase C cmd buffer／fence 可能仍在 GPU 執行，停用避免重用。
+            m_FrucOverrideReady = false;
             return false;
         }
         pfnResetFences(m_Vulkan->device, 1, &fence);
@@ -5195,12 +5304,16 @@ bool PlVkRenderer::initRifeModel(uint32_t width, uint32_t height)
             ncnn::Mat warm_curr((int)width, (int)height, 3, (size_t)sizeof(float));
             warm_prev.fill(0.5f);
             warm_curr.fill(0.5f);
-            ncnn::Extractor wex = m_RifeNet->create_extractor();
-            wex.input("in0", warm_prev);
-            wex.input("in1", warm_curr);
-            wex.input("in2", m_RifeTimestepMat);
             ncnn::Mat warm_out;
-            int wrc = wex.extract("out0", warm_out);
+            int wrc = -1;
+            {
+                // §REVIEW-1215 R062：先把 local Extractor 解構再放行 m_RifeWarmupComplete，避免主執行緒同時操作同一個 Net。
+                ncnn::Extractor wex = m_RifeNet->create_extractor();
+                wex.input("in0", warm_prev);
+                wex.input("in1", warm_curr);
+                wex.input("in2", m_RifeTimestepMat);
+                wrc = wex.extract("out0", warm_out);
+            }
             auto wt1 = std::chrono::high_resolution_clock::now();
             double warmMs = std::chrono::duration<double, std::milli>(wt1 - wt0).count();
             if (wrc == 0 && !warm_out.empty()
@@ -5256,6 +5369,14 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         return false;
     }
 
+    // §REVIEW-1215 R062：失敗時回收所有已寫進成員的 Vulkan 物件，並維持停用狀態。
+    auto failInit = [&]() -> bool {
+        m_FrucGenericDisabled = true;
+        destroyFrucGenericResources();
+        m_FrucGenericDisabled = true;
+        return false;
+    };
+
     extern const char* kFrucMotionEstShaderGlsl;
     extern const char* kFrucMvMedianShaderGlsl;
     extern const char* kFrucWarpShaderGlsl;
@@ -5289,15 +5410,31 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     auto pfnCreateCmdPool         = (PFN_vkCreateCommandPool)getDevProc("vkCreateCommandPool");
     auto pfnAllocCmdBufs          = (PFN_vkAllocateCommandBuffers)getDevProc("vkAllocateCommandBuffers");
     auto pfnCreateFence           = (PFN_vkCreateFence)getDevProc("vkCreateFence");
+    auto pfnDestroyPipe           = (PFN_vkDestroyPipeline)getDevProc("vkDestroyPipeline");
+    auto pfnDestroyPipeLay        = (PFN_vkDestroyPipelineLayout)getDevProc("vkDestroyPipelineLayout");
+    auto pfnDestroyDsl            = (PFN_vkDestroyDescriptorSetLayout)getDevProc("vkDestroyDescriptorSetLayout");
+    auto pfnDestroyShaderMod      = (PFN_vkDestroyShaderModule)getDevProc("vkDestroyShaderModule");
+    auto pfnDestroyBuffer         = (PFN_vkDestroyBuffer)getDevProc("vkDestroyBuffer");
+    auto pfnFreeMemory            = (PFN_vkFreeMemory)getDevProc("vkFreeMemory");
+    auto pfnCmdFillBuffer         = (PFN_vkCmdFillBuffer)getDevProc("vkCmdFillBuffer");
+    auto pfnBeginCmdBuf           = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEndCmdBuf             = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnGetQueue              = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnQueueSubmit           = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitForFences         = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences           = (PFN_vkResetFences)getDevProc("vkResetFences");
     auto pfnGetPdMemProps         = (PFN_vkGetPhysicalDeviceMemoryProperties)getDevProc("vkGetPhysicalDeviceMemoryProperties");
     if (!pfnCreateShaderModule || !pfnCreateDsl || !pfnCreatePipeLay || !pfnCreateComputePipes
         || !pfnCreateBuffer || !pfnGetBufMemReq || !pfnAllocMem || !pfnBindBufMem
         || !pfnCreateDescPool || !pfnAllocDescSets || !pfnUpdateDescSets
-        || !pfnCreateCmdPool || !pfnAllocCmdBufs || !pfnCreateFence || !pfnGetPdMemProps) {
+        || !pfnCreateCmdPool || !pfnAllocCmdBufs || !pfnCreateFence || !pfnGetPdMemProps
+        || !pfnDestroyPipe || !pfnDestroyPipeLay || !pfnDestroyDsl || !pfnDestroyShaderMod
+        || !pfnDestroyBuffer || !pfnFreeMemory || !pfnCmdFillBuffer || !pfnBeginCmdBuf
+        || !pfnEndCmdBuf || !pfnGetQueue || !pfnQueueSubmit || !pfnWaitForFences
+        || !pfnResetFences) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: PFN load failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
 
     // Helper: compile GLSL → SPIR-V → VkShaderModule + DSL + PipelineLayout + VkPipeline.
@@ -5305,6 +5442,17 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
                               uint32_t pcSize,
                               VkShaderModule& outMod, VkDescriptorSetLayout& outDsl,
                               VkPipelineLayout& outPL, VkPipeline& outPipe) -> bool {
+        outMod = VK_NULL_HANDLE; outDsl = VK_NULL_HANDLE;
+        outPL = VK_NULL_HANDLE; outPipe = VK_NULL_HANDLE;
+        // §REVIEW-1215 R062：buildPipeline 中途失敗要清掉已建立的 shader module／DSL／layout／pipeline。
+        auto cleanup = [&]() {
+            if (outPipe && pfnDestroyPipe)             pfnDestroyPipe(m_Vulkan->device, outPipe, nullptr);
+            if (outPL && pfnDestroyPipeLay)            pfnDestroyPipeLay(m_Vulkan->device, outPL, nullptr);
+            if (outDsl && pfnDestroyDsl)               pfnDestroyDsl(m_Vulkan->device, outDsl, nullptr);
+            if (outMod && pfnDestroyShaderMod)         pfnDestroyShaderMod(m_Vulkan->device, outMod, nullptr);
+            outPipe = VK_NULL_HANDLE; outPL = VK_NULL_HANDLE;
+            outDsl = VK_NULL_HANDLE; outMod = VK_NULL_HANDLE;
+        };
         std::vector<uint32_t> spirv;
         ncnn::Option opt;
         if (ncnn::compile_spirv_module(glsl, opt, spirv) != 0 || spirv.empty()) {
@@ -5317,6 +5465,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         smCi.codeSize = spirv.size() * sizeof(uint32_t);
         smCi.pCode = spirv.data();
         if (pfnCreateShaderModule(m_Vulkan->device, &smCi, nullptr, &outMod) != VK_SUCCESS) {
+            outMod = VK_NULL_HANDLE;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.h.c %s: vkCreateShaderModule failed", tag);
             return false;
@@ -5333,8 +5482,10 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         dslCi.bindingCount = (uint32_t)numBindings;
         dslCi.pBindings = dslB.data();
         if (pfnCreateDsl(m_Vulkan->device, &dslCi, nullptr, &outDsl) != VK_SUCCESS) {
+            outDsl = VK_NULL_HANDLE;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.h.c %s: vkCreateDescriptorSetLayout failed", tag);
+            cleanup();
             return false;
         }
         VkPushConstantRange pcRange = {};
@@ -5348,8 +5499,10 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         plCi.pushConstantRangeCount = pcSize > 0 ? 1 : 0;
         plCi.pPushConstantRanges = pcSize > 0 ? &pcRange : nullptr;
         if (pfnCreatePipeLay(m_Vulkan->device, &plCi, nullptr, &outPL) != VK_SUCCESS) {
+            outPL = VK_NULL_HANDLE;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.h.c %s: vkCreatePipelineLayout failed", tag);
+            cleanup();
             return false;
         }
         VkComputePipelineCreateInfo cpCi = {};
@@ -5360,8 +5513,10 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         cpCi.stage.pName = "main";
         cpCi.layout = outPL;
         if (pfnCreateComputePipes(m_Vulkan->device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &outPipe) != VK_SUCCESS) {
+            outPipe = VK_NULL_HANDLE;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VK-FRUC] §J.3.e.2.h.c %s: vkCreateComputePipelines failed", tag);
+            cleanup();
             return false;
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -5376,14 +5531,14 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     // push const 24→28 byte (uint hasHalfMvPredictor).  plvk standalone path
     // 不跑 pyramid; binding 4 stub-綁 prevMv 同 buffer, push const hasHalfMvPredictor=0.
     if (!buildPipeline("ME", kFrucMotionEstShaderGlsl, 5, 28, meMod, meDsl, mePL, mePipe)) {
-        m_FrucGenericDisabled = true; return false;
+        return failInit();
     }
     m_FrucMeShaderMod = meMod; m_FrucMeDsl = meDsl; m_FrucMePipeLay = mePL; m_FrucMePipeline = mePipe;
 
     VkShaderModule medMod = VK_NULL_HANDLE; VkDescriptorSetLayout medDsl = VK_NULL_HANDLE;
     VkPipelineLayout medPL = VK_NULL_HANDLE; VkPipeline medPipe = VK_NULL_HANDLE;
     if (!buildPipeline("Median", kFrucMvMedianShaderGlsl, 2, 16, medMod, medDsl, medPL, medPipe)) {
-        m_FrucGenericDisabled = true; return false;
+        return failInit();
     }
     m_FrucMedianShaderMod = medMod; m_FrucMedianDsl = medDsl; m_FrucMedianPipeLay = medPL; m_FrucMedianPipeline = medPipe;
 
@@ -5396,7 +5551,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     // §REVIEW-1103：warp shader 的 push constant 是 44 byte（§β.11.b 加了 edgeMvThreshold），原本這裡只給 40，
     // shader 讀到範圍外的值（未定義，多半是 0）→ smoothstep(0, 0, …) 未定義、補幀幀可能錯色；與 vkfruc.cpp 一致改 44。
     if (!buildPipeline("Warp", kFrucWarpShaderGlsl, 8, 44, warpMod, warpDsl, warpPL, warpPipe)) {
-        m_FrucGenericDisabled = true; return false;
+        return failInit();
     }
     m_FrucWarpShaderMod = warpMod; m_FrucWarpDsl = warpDsl; m_FrucWarpPipeLay = warpPL; m_FrucWarpPipeline = warpPipe;
 
@@ -5412,22 +5567,41 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     };
     auto allocBuf = [&](VkDeviceSize size, VkBufferUsageFlags usage,
                          VkBuffer& outBuf, VkDeviceMemory& outMem) -> bool {
+        // §REVIEW-1215 R062：lambda 內任何一步失敗都要清掉自己已建立的 buffer／memory。
+        outBuf = VK_NULL_HANDLE;
+        outMem = VK_NULL_HANDLE;
+        auto cleanup = [&]() {
+            if (outBuf && pfnDestroyBuffer) pfnDestroyBuffer(m_Vulkan->device, outBuf, nullptr);
+            if (outMem && pfnFreeMemory)    pfnFreeMemory(m_Vulkan->device, outMem, nullptr);
+            outBuf = VK_NULL_HANDLE;
+            outMem = VK_NULL_HANDLE;
+        };
         VkBufferCreateInfo bci = {};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bci.size = size;
         bci.usage = usage;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (pfnCreateBuffer(m_Vulkan->device, &bci, nullptr, &outBuf) != VK_SUCCESS) return false;
+        if (pfnCreateBuffer(m_Vulkan->device, &bci, nullptr, &outBuf) != VK_SUCCESS) {
+            outBuf = VK_NULL_HANDLE;
+            return false;
+        }
         VkMemoryRequirements memReq = {};
         pfnGetBufMemReq(m_Vulkan->device, outBuf, &memReq);
         int mti = pickMemType(memReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (mti < 0) return false;
+        if (mti < 0) { cleanup(); return false; }
         VkMemoryAllocateInfo mai = {};
         mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         mai.allocationSize = memReq.size;
         mai.memoryTypeIndex = (uint32_t)mti;
-        if (pfnAllocMem(m_Vulkan->device, &mai, nullptr, &outMem) != VK_SUCCESS) return false;
-        if (pfnBindBufMem(m_Vulkan->device, outBuf, outMem, 0) != VK_SUCCESS) return false;
+        if (pfnAllocMem(m_Vulkan->device, &mai, nullptr, &outMem) != VK_SUCCESS) {
+            outMem = VK_NULL_HANDLE;
+            cleanup();
+            return false;
+        }
+        if (pfnBindBufMem(m_Vulkan->device, outBuf, outMem, 0) != VK_SUCCESS) {
+            cleanup();
+            return false;
+        }
         return true;
     };
     const VkDeviceSize sizeRGB = (VkDeviceSize)width * height * 3 * sizeof(float);
@@ -5437,21 +5611,32 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
              prevMv = VK_NULL_HANDLE, interpRgb = VK_NULL_HANDLE;
     VkDeviceMemory prevRgbMem = VK_NULL_HANDLE, mvMem = VK_NULL_HANDLE, mvFMem = VK_NULL_HANDLE,
                    prevMvMem = VK_NULL_HANDLE, interpRgbMem = VK_NULL_HANDLE;
-    if (!allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, prevRgb, prevRgbMem)
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, mv, mvMem)
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, mvF, mvFMem)
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, prevMv, prevMvMem)
-        || !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, interpRgb, interpRgbMem)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
-        m_FrucGenericDisabled = true;
-        return false;
+    // §REVIEW-1215 R062：每成功一個就寫進成員，失敗時 failInit 會回收前幾個。
+    if (!allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, prevRgb, prevRgbMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
+        return failInit();
     }
-    m_FrucPrevRgbBuf = prevRgb;       m_FrucPrevRgbBufMem = prevRgbMem;
-    m_FrucMvBuf = mv;                  m_FrucMvBufMem = mvMem;
-    m_FrucMvFilteredBuf = mvF;         m_FrucMvFilteredMem = mvFMem;
-    m_FrucPrevMvBuf = prevMv;          m_FrucPrevMvMem = prevMvMem;
-    m_FrucInterpRgbBuf = interpRgb;    m_FrucInterpRgbMem = interpRgbMem;
+    m_FrucPrevRgbBuf = prevRgb; m_FrucPrevRgbBufMem = prevRgbMem;
+    if (!allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, mv, mvMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
+        return failInit();
+    }
+    m_FrucMvBuf = mv; m_FrucMvBufMem = mvMem;
+    if (!allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, mvF, mvFMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
+        return failInit();
+    }
+    m_FrucMvFilteredBuf = mvF; m_FrucMvFilteredMem = mvFMem;
+    if (!allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, prevMv, prevMvMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
+        return failInit();
+    }
+    m_FrucPrevMvBuf = prevMv; m_FrucPrevMvMem = prevMvMem;
+    if (!allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, interpRgb, interpRgbMem)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: buffer alloc failed");
+        return failInit();
+    }
+    m_FrucInterpRgbBuf = interpRgb; m_FrucInterpRgbMem = interpRgbMem;
 
     // === Descriptor pool: 3 sets × varying bindings = 5+2+8 = 15 storage-buffer descriptors ===
     // §J.3.e.2.i.23 (v1.4.85) Pyramid — ME bumped 4→5 bindings (+1 descriptor).
@@ -5467,8 +5652,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     if (pfnCreateDescPool(m_Vulkan->device, &dpCi, nullptr, &descPool) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: vkCreateDescriptorPool failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucDescPool = descPool;
 
@@ -5510,8 +5694,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
         || !allocAndUpdateSet(warpDsl, { prevRgb, (VkBuffer)m_FrucNv12RgbBufRGB, mvF, interpRgb, prevMv, prevMv, mvF, mvF }, warpDs)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: descriptor set alloc/update failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucMeDescSet = meDs; m_FrucMedianDescSet = medDs; m_FrucWarpDescSet = warpDs;
 
@@ -5524,8 +5707,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     if (pfnCreateCmdPool(m_Vulkan->device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: vkCreateCommandPool failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucCmdPool = cmdPool;
 
@@ -5538,8 +5720,7 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     if (pfnAllocCmdBufs(m_Vulkan->device, &cbAi, &cmdBuf) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: vkAllocateCommandBuffers failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucCmdBuf = cmdBuf;
 
@@ -5549,10 +5730,52 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
     if (pfnCreateFence(m_Vulkan->device, &fci, nullptr, &fence) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: vkCreateFence failed");
-        m_FrucGenericDisabled = true;
-        return false;
+        return failInit();
     }
     m_FrucFence = fence;
+
+    // §REVIEW-1215 R062：DEVICE_LOCAL 記憶體初始內容未定義（不是規格保證的 0）；
+    // 先 clear prevRGB／prevMv，避免第一幀 ME／warp 讀到垃圾 MV 與影像。
+    {
+        VkCommandBuffer clearCb = cmdBuf;
+        VkCommandBufferBeginInfo clearBi = {};
+        clearBi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        clearBi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        // §REVIEW-1215 R062：vkBeginCommandBuffer 只有兩個參數（原本多傳了 device，編不過）；begin／end 失敗就不送出
+        if (pfnBeginCmdBuf(clearCb, &clearBi) != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: clear vkBeginCommandBuffer failed");
+            return failInit();
+        }
+        pfnCmdFillBuffer(clearCb, prevRgb, 0, VK_WHOLE_SIZE, 0);
+        pfnCmdFillBuffer(clearCb, prevMv, 0, VK_WHOLE_SIZE, 0);
+        if (pfnEndCmdBuf(clearCb) != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: clear vkEndCommandBuffer failed");
+            return failInit();
+        }
+
+        VkQueue clearQueue = VK_NULL_HANDLE;
+        pfnGetQueue(m_Vulkan->device, m_Vulkan->queue_compute.index, 0, &clearQueue);
+        VkSubmitInfo clearSi = {};
+        clearSi.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        clearSi.commandBufferCount = 1;
+        clearSi.pCommandBuffers = &clearCb;
+        m_Vulkan->lock_queue(m_Vulkan, m_Vulkan->queue_compute.index, 0);
+        VkResult clearRes = pfnQueueSubmit(clearQueue, 1, &clearSi, fence);
+        m_Vulkan->unlock_queue(m_Vulkan, m_Vulkan->queue_compute.index, 0);
+        if (clearRes != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: clear submit rc=%d", (int)clearRes);
+            return failInit();
+        }
+        if (pfnWaitForFences(m_Vulkan->device, 1, &fence, VK_TRUE, 5000ULL * 1000 * 1000) != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VK-FRUC] §J.3.e.2.h.c init: clear fence wait failed");
+            return failInit();
+        }
+        pfnResetFences(m_Vulkan->device, 1, &fence);
+    }
 
     m_FrucGenericReady = true;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -5565,12 +5788,31 @@ bool PlVkRenderer::initFrucGenericResources(uint32_t width, uint32_t height)
 
 void PlVkRenderer::destroyFrucGenericResources()
 {
-    if (!m_FrucGenericReady && !m_FrucMePipeline) return;
+    // §REVIEW-1215 R062：初始化中途失敗時 pipeline 可能還沒寫進 m_FrucMePipeline，
+    // guard 要涵蓋所有可能已配置的資源（或 Disabled flag），不能只看 Ready／MePipeline。
+    if (!m_FrucGenericReady && !m_FrucGenericDisabled
+        && !m_FrucMePipeline && !m_FrucMedianPipeline && !m_FrucWarpPipeline
+        && !m_FrucMeShaderMod && !m_FrucMedianShaderMod && !m_FrucWarpShaderMod
+        && !m_FrucMeDsl && !m_FrucMedianDsl && !m_FrucWarpDsl
+        && !m_FrucMePipeLay && !m_FrucMedianPipeLay && !m_FrucWarpPipeLay
+        && !m_FrucPrevRgbBuf && !m_FrucPrevRgbBufMem
+        && !m_FrucMvBuf && !m_FrucMvBufMem
+        && !m_FrucMvFilteredBuf && !m_FrucMvFilteredMem
+        && !m_FrucPrevMvBuf && !m_FrucPrevMvMem
+        && !m_FrucInterpRgbBuf && !m_FrucInterpRgbMem
+        && !m_FrucDescPool && !m_FrucCmdPool && !m_FrucCmdBuf && !m_FrucFence) {
+        return;
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VK-FRUC] §J.3.e.2.h.c destroyFrucGenericResources");
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance ? m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name) : nullptr;
     };
+    // §REVIEW-1215 R062：fence 逾時或 init 中途失敗時可能有在途命令，destroy 前先等 device idle。
+    auto pfnDeviceWaitIdle = (PFN_vkDeviceWaitIdle)getDevProc("vkDeviceWaitIdle");
+    if (pfnDeviceWaitIdle && m_Vulkan && m_Vulkan->device) {
+        pfnDeviceWaitIdle(m_Vulkan->device);
+    }
     auto pfnDestroyPipe   = (PFN_vkDestroyPipeline)getDevProc("vkDestroyPipeline");
     auto pfnDestroyPL     = (PFN_vkDestroyPipelineLayout)getDevProc("vkDestroyPipelineLayout");
     auto pfnDestroyDsl    = (PFN_vkDestroyDescriptorSetLayout)getDevProc("vkDestroyDescriptorSetLayout");
@@ -5633,19 +5875,20 @@ bool PlVkRenderer::runFrucGenericComputePass(uint32_t width, uint32_t height)
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name);
     };
-    static auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
-    static auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
-    static auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
-    static auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
-    static auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
-    static auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
-    static auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
-    static auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
-    static auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
-    static auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
-    static auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
-    static auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
+    // §REVIEW-1215 R062：不要用函式內 static 快取 Vulkan dispatch，renderer 重建後 VkDevice 已換。
+    auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
+    auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
+    auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
+    auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
+    auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
+    auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
 
     VkCommandBuffer cb = (VkCommandBuffer)m_FrucCmdBuf;
     VkQueue queue = VK_NULL_HANDLE;
@@ -5677,6 +5920,14 @@ bool PlVkRenderer::runFrucGenericComputePass(uint32_t width, uint32_t height)
     barrierBuf((VkBuffer)m_FrucNv12RgbBufRGB,
                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    // §REVIEW-1215 R062：prevRGB／prevMv 來自 init 的 vkCmdFillBuffer 或上一幀 post-copy（都是 TRANSFER_WRITE），
+    // 進 ME／warp 前補上 TRANSFER_WRITE → SHADER_READ barrier。
+    barrierBuf((VkBuffer)m_FrucPrevRgbBuf,
+               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrierBuf((VkBuffer)m_FrucPrevMvBuf,
+               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     pfnBindPipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)m_FrucMePipeline);
     VkDescriptorSet meDs = (VkDescriptorSet)m_FrucMeDescSet;
     pfnBindDS(cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipelineLayout)m_FrucMePipeLay,
@@ -5744,6 +5995,13 @@ bool PlVkRenderer::runFrucGenericComputePass(uint32_t width, uint32_t height)
     barrierBuf((VkBuffer)m_FrucMvFilteredBuf,
                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // §REVIEW-1215 R062：ME／warp 上一個 stage 正在讀 prevRGB／prevMv，copy 覆寫前補 SHADER_READ → TRANSFER_WRITE。
+    barrierBuf((VkBuffer)m_FrucPrevRgbBuf,
+               VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrierBuf((VkBuffer)m_FrucPrevMvBuf,
+               VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     {
         VkBufferCopy c = {};
         c.size = (VkDeviceSize)width * height * 3 * sizeof(float);
@@ -5751,6 +6009,13 @@ bool PlVkRenderer::runFrucGenericComputePass(uint32_t width, uint32_t height)
         c.size = (VkDeviceSize)m_FrucGenericMvWidth * m_FrucGenericMvHeight * 2 * sizeof(int);
         pfnCopyBuf(cb, (VkBuffer)m_FrucMvFilteredBuf, (VkBuffer)m_FrucPrevMvBuf, 1, &c);
     }
+    // §REVIEW-1215 R062：post-copy 的 transfer write 要對下一次 invocation 的 shader read 可見。
+    barrierBuf((VkBuffer)m_FrucPrevRgbBuf,
+               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrierBuf((VkBuffer)m_FrucPrevMvBuf,
+               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     pfnEnd(cb);
 
@@ -5764,12 +6029,18 @@ bool PlVkRenderer::runFrucGenericComputePass(uint32_t width, uint32_t height)
     if (subRes != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c run: vkQueueSubmit rc=%d", (int)subRes);
+        // §REVIEW-1215 R062：提交失敗後停用 generic FRUC，避免下一次重用可能仍在途的 cmd buffer／fence。
+        m_FrucGenericReady = false;
+        m_FrucGenericDisabled = true;
         return false;
     }
     VkFence fence = (VkFence)m_FrucFence;
     if (pfnWaitFences(m_Vulkan->device, 1, &fence, VK_TRUE, 1000ULL * 1000 * 1000) != VK_SUCCESS) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-FRUC] §J.3.e.2.h.c run: fence wait failed");
+        // §REVIEW-1215 R062：fence 逾時時不要下一次 reset／重提交同一 cmd buffer，停用並留待 destroy 前 device wait。
+        m_FrucGenericReady = false;
+        m_FrucGenericDisabled = true;
         return false;
     }
     pfnResetFences(m_Vulkan->device, 1, &fence);
@@ -5831,6 +6102,8 @@ void PlVkRenderer::destroyRifeModel()
 bool PlVkRenderer::runNv12RgbProbe(AVVkFrame* vkFrame, AVFrame* frame)
 {
     if (m_FrucNv12RgbDisabled) return false;
+    // §REVIEW-1215 R062：非 NV12（如 10-bit P010）或跨 family exclusive 來源不能進固定 8-bit NV12 的緩衝區路徑。
+    if (!frucFrameSupported(frame, vkFrame)) return false;
     if (!m_FrucNv12RgbReady) {
         if (!initFrucNv12RgbResources((uint32_t)frame->width, (uint32_t)frame->height)) {
             return false;
@@ -5852,22 +6125,23 @@ bool PlVkRenderer::runNv12RgbProbe(AVVkFrame* vkFrame, AVFrame* frame)
     auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
         return m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, name);
     };
-    static auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
-    static auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
-    static auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
-    static auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
-    static auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
-    static auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
-    static auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
-    static auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
-    static auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
-    static auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
-    static auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
-    static auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
-    static auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
-    static auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
-    static auto pfnMap         = (PFN_vkMapMemory)getDevProc("vkMapMemory");
-    static auto pfnUnmap       = (PFN_vkUnmapMemory)getDevProc("vkUnmapMemory");
+    // §REVIEW-1215 R062：不要用函式內 static 快取 Vulkan dispatch，renderer 重建後 VkDevice 已換。
+    auto pfnBegin       = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    auto pfnEnd         = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    auto pfnReset       = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    auto pfnBarrier     = (PFN_vkCmdPipelineBarrier)getDevProc("vkCmdPipelineBarrier");
+    auto pfnCopyImgBuf  = (PFN_vkCmdCopyImageToBuffer)getDevProc("vkCmdCopyImageToBuffer");
+    auto pfnCopyBuf     = (PFN_vkCmdCopyBuffer)getDevProc("vkCmdCopyBuffer");
+    auto pfnBindPipe    = (PFN_vkCmdBindPipeline)getDevProc("vkCmdBindPipeline");
+    auto pfnBindDS      = (PFN_vkCmdBindDescriptorSets)getDevProc("vkCmdBindDescriptorSets");
+    auto pfnPushC       = (PFN_vkCmdPushConstants)getDevProc("vkCmdPushConstants");
+    auto pfnDispatch    = (PFN_vkCmdDispatch)getDevProc("vkCmdDispatch");
+    auto pfnGetQueue    = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    auto pfnSubmit      = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    auto pfnWaitFences  = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    auto pfnResetFences = (PFN_vkResetFences)getDevProc("vkResetFences");
+    auto pfnMap         = (PFN_vkMapMemory)getDevProc("vkMapMemory");
+    auto pfnUnmap       = (PFN_vkUnmapMemory)getDevProc("vkUnmapMemory");
     if (!pfnBegin || !pfnEnd || !pfnReset || !pfnBarrier || !pfnCopyImgBuf || !pfnCopyBuf
         || !pfnBindPipe || !pfnBindDS || !pfnPushC || !pfnDispatch || !pfnGetQueue
         || !pfnSubmit || !pfnWaitFences || !pfnResetFences || !pfnMap || !pfnUnmap) {
@@ -6327,7 +6601,13 @@ bool PlVkRenderer::createPyroWaveHwDeviceCtx()
 #endif
 
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)
-    populateQueues(m_PyroWaveHwDeviceCtx, 0);
+    // §REVIEW-1215 R062：populateQueues 失敗（>64 family）時不要繼續初始化這個 device context。
+    if (!populateQueues(m_PyroWaveHwDeviceCtx, 0)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-PYROWAVE-ZC] populateQueues() failed");
+        av_buffer_unref(&m_PyroWaveHwDeviceCtx);
+        return false;
+    }
 #else
     // 舊版 FFmpeg 的 populateQueues 一定要找 video decode queue，PyroWave 不需要
     vkDeviceContext->queue_family_index = m_Vulkan->queue_graphics.index;
@@ -6396,8 +6676,18 @@ bool PlVkRenderer::populateQueues(AVBufferRef* hwDeviceCtx, int videoFormat)
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)
     Q_UNUSED(videoFormat);
 
+    // §REVIEW-1215 R062：AVVulkanDeviceContext::qf 固定 64 格，超過會寫出邊界；直接拒絕這個 device。
+    if (queueFamilyCount > (uint32_t)SDL_arraysize(vkDeviceContext->qf)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "Vulkan device reports %u queue families, exceeding AVVulkanDeviceContext::qf[%zu]",
+                     (unsigned)queueFamilyCount, SDL_arraysize(vkDeviceContext->qf));
+        return false;
+    }
+
     for (uint32_t i = 0; i < queueFamilyCount; i++) {
         vkDeviceContext->qf[i].idx = i;
+        // §REVIEW-1215 R062：不修——num 填的是裝置回報的 queueCount，未必等於 libplacebo 實際建立的數量；
+        // 這是上游寫法，改了會影響 FFmpeg 挑佇列（所有 Vulkan 解碼路徑），要對照 libplacebo 與 FFmpeg 原始碼並實測才能動
         vkDeviceContext->qf[i].num = queueFamilies[i].queueFamilyProperties.queueCount;
         vkDeviceContext->qf[i].flags = (VkQueueFlagBits)queueFamilies[i].queueFamilyProperties.queueFlags;
         vkDeviceContext->qf[i].video_caps = (VkVideoCodecOperationFlagBitsKHR)queueFamilyVideoProps[i].videoCodecOperations;
@@ -6698,7 +6988,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
             // then every 60 frames.
             if (n == 30 || (n > 30 && ((n - 30) % 60) == 0)) {
                 auto* vkFrame = (AVVkFrame*)frame->data[0];
-                if (vkFrame) {
+                if (frucFrameSupported(frame, vkFrame)) {
                     runLayoutTransitionProbe(vkFrame, frame);
                 }
             }
@@ -6710,11 +7000,12 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         // after.  Per-instance counter so test-decode + reconnect cycles each
         // get a fresh window.
         if (s_VkFrucProbe3Enabled && m_NcnnExternalReady) {
-            ++m_FrucNv12RgbFrameCount;
-            uint64_t n = m_FrucNv12RgbFrameCount;
-            if (n == 30 || (n > 30 && ((n - 30) % 60) == 0)) {
-                auto* vkFrame = (AVVkFrame*)frame->data[0];
-                if (vkFrame) {
+            auto* vkFrame = (AVVkFrame*)frame->data[0];
+            // §REVIEW-1215 R062：10-bit 或跨 family exclusive 幀不要進固定 8-bit NV12 探測路徑。
+            if (frucFrameSupported(frame, vkFrame)) {
+                ++m_FrucNv12RgbFrameCount;
+                uint64_t n = m_FrucNv12RgbFrameCount;
+                if (n == 30 || (n > 30 && ((n - 30) % 60) == 0)) {
                     runNv12RgbProbe(vkFrame, frame);
                 }
             }
@@ -6860,8 +7151,10 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     // — only the RIFE Phase B does, and runFrucOverridePassWithRife checks
     // m_RifeReady internally.  Pass-through fallback (runFrucOverridePass)
     // doesn't touch ncnn at all.
-    if (s_outputOverride
-        && frame->format == AV_PIX_FMT_VULKAN) {
+    AVVkFrame* vkFrame = (frame->format == AV_PIX_FMT_VULKAN && frame->data[0])
+        ? (AVVkFrame*)frame->data[0] : nullptr;
+    // §REVIEW-1215 R062：override 固定用 8-bit NV12 的緩衝區與 shader；10-bit（P010）等格式一律回退一般 libplacebo 路徑。
+    if (s_outputOverride && frucFrameSupported(frame, vkFrame)) {
         // Lazy-init §J.3.e.2.c forward + §J.3.e.2.d reverse + §J.3.e.2.e1
         // wrap/override resources (normally gated behind probe env vars).
         if (!m_FrucNv12RgbReady && !m_FrucNv12RgbDisabled) {
@@ -6878,7 +7171,6 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
             && m_FrucNv12RgbReady && !m_RifeReady && !m_RifeDisabled) {
             initRifeModel((uint32_t)frame->width, (uint32_t)frame->height);
         }
-        auto* vkFrame = (AVVkFrame*)frame->data[0];
         // §J.3.e.2.e2d — if RIFE init succeeded, use RIFE-injected pass.
         // Otherwise (e.g. RIFE env var not set or load_model failed) fall through
         // to §J.3.e.2.e1b pass-through pipeline.
@@ -6916,6 +7208,8 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
             }
         }
         if (dispatchOk) {
+            // §REVIEW-1215 R062：不修——ring 深度 2 是否保證 slot N-2 已不再被 graphics queue 取樣，要看 libplacebo
+            // swapchain 的同步保證（原始碼不在 repo）；只在設了環境變數的實驗路徑才走，沒有實測依據不加跨幀相依
             // §J.3.e.2.g.C v2 — disposable wrap per frame.  Release the
             // long-lived ring wrap immediately, re-wrap from scratch.
             // libplacebo treats each fresh wrap as a brand-new pl_tex
@@ -6964,7 +7258,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
             // to point at our single RGBA8 pl_tex.  Keep mappedFrame's color/
             // repr metadata so libplacebo's tone-mapping/dither stays sane —
             // but force repr.sys=RGB and repr.levels=FULL since our shader did
-            // limited→full + YCbCr→RGB matrix.
+            // full-range YCbCr→RGB matrix.
             ourFrame = mappedFrame;
             ourFrame.num_planes = 1;
             ourFrame.planes[0] = {};

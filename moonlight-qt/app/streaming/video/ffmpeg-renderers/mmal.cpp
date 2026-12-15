@@ -24,7 +24,9 @@ MmalRenderer::MmalRenderer()
       m_VideoWidth(0),
       m_VideoHeight(0),
       m_LastWindowPosX(-1),
-      m_LastWindowPosY(-1)
+      m_LastWindowPosY(-1),
+      m_LastWindowWidth(-1),
+      m_LastWindowHeight(-1)
 {
 }
 
@@ -96,6 +98,8 @@ void MmalRenderer::updateDisplayRegion()
     dr.set = MMAL_DISPLAY_SET_DEST_RECT;
 
     SDL_GetWindowPosition(m_Window, &currentPosX, &currentPosY);
+    int currentWidth, currentHeight;
+    SDL_GetWindowSize(m_Window, &currentWidth, &currentHeight);
 
     if ((SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS) == 0) {
         dr.dest_rect.x = 0;
@@ -106,14 +110,19 @@ void MmalRenderer::updateDisplayRegion()
         // Force a re-evaluation next time
         m_LastWindowPosX = -1;
         m_LastWindowPosY = -1;
+        m_LastWindowWidth = -1;
+        m_LastWindowHeight = -1;
     }
-    else if (m_LastWindowPosX != currentPosX || m_LastWindowPosY != currentPosY) {
+    // §REVIEW-1215 R060：視窗大小也要納入快取比較，原本只比位置，原地縮放不會更新 dest_rect
+    else if (m_LastWindowPosX != currentPosX || m_LastWindowPosY != currentPosY ||
+             m_LastWindowWidth != currentWidth || m_LastWindowHeight != currentHeight) {
         SDL_Rect src, dst;
         src.x = src.y = 0;
         src.w = m_VideoWidth;
         src.h = m_VideoHeight;
         dst.x = dst.y = 0;
-        SDL_GetWindowSize(m_Window, &dst.w, &dst.h);
+        dst.w = currentWidth;
+        dst.h = currentHeight;
 
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
@@ -124,6 +133,8 @@ void MmalRenderer::updateDisplayRegion()
 
         m_LastWindowPosX = currentPosX;
         m_LastWindowPosY = currentPosY;
+        m_LastWindowWidth = currentWidth;
+        m_LastWindowHeight = currentHeight;
     }
     else {
         // Nothing to do
@@ -339,16 +350,19 @@ void MmalRenderer::renderFrame(AVFrame* frame)
     // Update the destination display region in case the window moved
     updateDisplayRegion();
 
+    // §REVIEW-1215 R060：先 acquire 再送 port；send_buffer 是非同步的，若先送才 acquire，
+    // port 立刻 callback 會先把 header 釋放，之後 acquire/free 就是 use-after-free。
+    // Prevent the buffer from being freed during av_frame_free()
+    // until rendering is complete. The reference is dropped in
+    // InputPortCallback().
+    mmal_buffer_header_acquire(buffer);
+
     status = mmal_port_send_buffer(m_InputPort, buffer);
     if (status != MMAL_SUCCESS) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "mmal_port_send_buffer() failed: %x (%s)",
                      status, mmal_status_to_string(status));
-    }
-    else {
-        // Prevent the buffer from being freed during av_frame_free()
-        // until rendering is complete. The reference is dropped in
-        // InputPortCallback().
-        mmal_buffer_header_acquire(buffer);
+        // 送失敗時 port 不會 callback，自己放掉剛剛取得的參照
+        mmal_buffer_header_release(buffer);
     }
 }

@@ -34,10 +34,13 @@ SLVideoDecoder::~SLVideoDecoder()
             CSLVideoOverlay* hackOverlay = SLVideo_CreateOverlay(m_VideoContext, m_ViewportWidth, m_ViewportHeight);
 
             // Quickly show and hide the overlay to flush the overlay changes to the display hardware
-            SLVideo_SetOverlayDisplayFullscreen(hackOverlay);
-            SLVideo_ShowOverlay(hackOverlay);
-            SLVideo_HideOverlay(hackOverlay);
-            SLVideo_FreeOverlay(hackOverlay);
+            // §REVIEW-1215 R070：SLVideo_CreateOverlay 可能回空指標（notifyOverlayUpdated 有檢查，這裡原本沒有）
+            if (hackOverlay != nullptr) {
+                SLVideo_SetOverlayDisplayFullscreen(hackOverlay);
+                SLVideo_ShowOverlay(hackOverlay);
+                SLVideo_HideOverlay(hackOverlay);
+                SLVideo_FreeOverlay(hackOverlay);
+            }
         }
 
         SLVideo_FreeContext(m_VideoContext);
@@ -207,6 +210,9 @@ void SLVideoDecoder::notifyOverlayUpdated(Overlay::OverlayType type)
         return;
     }
 
+    // §REVIEW-1215 R070：不修——SLVideo_GetOverlayPixels 沒有回傳值可以檢查，pixels／pitch 也沒有初值；下面的
+    // newSurface->w / m_ViewportWidth 是浮點除法，視窗尺寸為 0 時得到無限大而不是當掉。Steam Link 的 SDK 沒有原始碼、
+    // 也沒有機器可以編這個檔，不動。
     uint32_t* pixels;
     int pitch;
     SLVideo_GetOverlayPixels(m_Overlay, &pixels, &pitch);

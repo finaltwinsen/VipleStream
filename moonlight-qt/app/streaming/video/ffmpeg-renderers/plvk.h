@@ -108,7 +108,7 @@ private:
 
     // §J.3.e.2.c — full-frame NV12 → planar fp32 RGB compute pipeline.
     // Pipeline: vkCmdCopyImageToBuffer (NV12 plane-0 → bufY, plane-1 → bufUV) →
-    // compute shader (BT.709 limited-range YCbCr → linear sRGB) → planar fp32
+    // compute shader (BT.709 full-range YCbCr → linear sRGB) → planar fp32
     // RGB output buffer.  Storage-buffer-only shader so we reuse ncnn's
     // compile_spirv_module + ncnn::Pipeline machinery (samplers would need a
     // different compilation path).  Gated on VIPLE_VK_FRUC_PROBE3=1 — runs every
@@ -167,6 +167,11 @@ private:
     // Each phase host-fenced for now (3 syncs/frame; §J.3.e.2.f will replace
     // with timeline sem chain for async pipelining).
     bool runFrucOverridePassWithRife(struct AVVkFrame* vkFrame, AVFrame* frame);
+
+    // §REVIEW-1215 R062：FRUC 計算路徑固定當成 8-bit NV12 使用（緩衝區大小與 shader），
+    // 且本檔 barrier 用 IGNORED、沒有做跨 family ownership 轉移，所以只接受 NV12
+    // 且來源映像為 concurrent（IGNORED）或與 compute queue 同 family 的幀。
+    bool frucFrameSupported(const AVFrame* frame, const AVVkFrame* vkFrame) const;
 
     // The backend renderer if we're frontend-only
     IFFmpegRenderer* m_Backend;

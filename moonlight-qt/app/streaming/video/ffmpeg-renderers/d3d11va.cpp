@@ -138,8 +138,10 @@ void D3D11VARenderer::initFrameDump()
     m_FrameDumpDir = dirEnv.constData();
     int n = qEnvironmentVariableIntValue("VIPLE_RENDERER_DUMP_FRAMES");
     if (n > 0) m_FrameDumpFramesTotal = n;
-    int delay = qEnvironmentVariableIntValue("VIPLE_RENDERER_DUMP_DELAY_MS");
-    if (delay >= 0) m_FrameDumpDelayMs = delay;
+    // §REVIEW-1215 R059：qEnvironmentVariableIntValue() 未設定時也回 0，要用 ok 區分，否則會把 8000ms 暖機延遲蓋成 0。
+    bool delayOk = false;
+    int delay = qEnvironmentVariableIntValue("VIPLE_RENDERER_DUMP_DELAY_MS", &delayOk);
+    if (delayOk && delay >= 0) m_FrameDumpDelayMs = delay;
     using namespace std::chrono;
     m_FrameDumpSessionStartMs = duration_cast<milliseconds>(
         steady_clock::now().time_since_epoch()).count();
@@ -1244,6 +1246,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         lockContext(this);
     }
 
+    // §REVIEW-1215 R059：每幀先清掉補幀旗標，只有補幀真的 Present 成功才設回 true；FRUC 暫停或走正常路徑時才不會把真實幀算成補幀。
+    m_FRUCLastFrameInterpolated = false;
+
     // §REVIEW-1119：ResizeBuffers 失敗時 RTV 已經放掉，呼叫端要等解鎖後才重建解碼器。
     // 這段空窗不能把空指標交給 ClearRenderTargetView。正常情況只多一次比較。
     if (!m_RenderTargetView) {
@@ -1376,6 +1381,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 m_SrvFruc->setField(nullptr, 0, 0, 0);
             }
             else if (use && ok) {
+                // §REVIEW-1215 R059：不修——黑邊（非等比視窗）下向量與格距沒有乘上影片佔比；只縮比例而不補
+                // 網格原點位移會讓整張向量場錯位（warp shader 的網格原點固定在貼圖左上角），要連 shader 與常數緩衝一起改並實測畫面
                 // 向量是 server 擷取解析度的像素：換算到 FRUC 貼圖（串流解析度，可能不同）
                 const float sx = (float)m_FrucTextureWidth / (float)f.srcW;
                 const float sy = (float)m_FrucTextureHeight / (float)f.srcH;
@@ -1480,9 +1487,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // 自動熱切換為 GenericFRUC 並更新狀態原因，避免一直停在零向量混合。必須在 renderVideo() 之前切換，RTV 才會對。
     // §FLAT-FRUC-SRV-AUTO（2026-12-02）：主機自己量到太慢、或 client 量到體驗指標超標 → 平順切回 Generic。
     // 這裡不動串流、不重建解碼器；切換後由 shouldRetryServerAssist() 在 60/180/300 秒後再試。
-    if (m_SrvFruc && FlatMv::autoDisabled() && !m_FRUCPaused) {
+    // §REVIEW-1215 R059：fallback 失敗時設定退避時間，避免每幀重建 GenericFRUC；成功切換後清除。
+    const uint64_t autoNow = SDL_GetTicks64();
+    if (m_SrvFruc && FlatMv::autoDisabled() && !m_FRUCPaused &&
+            autoNow >= m_SrvFallbackRetryAtMs) {
         static uint64_t s_LastAutoLogMs = 0;
-        const uint64_t autoNow = SDL_GetTicks64();
         if (s_LastAutoLogMs == 0 || autoNow - s_LastAutoLogMs > 5000) {
             s_LastAutoLogMs = autoNow;
             char detail[256];
@@ -1492,7 +1501,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                         FlatMv::autoOffReasonCode(), detail[0] ? detail : "measured thresholds exceeded");
         }
         if (fallbackSrvToGeneric()) {
+            m_SrvFallbackRetryAtMs = 0;
             FlatMv::scheduleRetry(60000);
+        }
+        else {
+            m_SrvFallbackRetryAtMs = autoNow + 60000;
         }
     }
     else if (!m_SrvFruc && FlatMv::expected() && !m_FRUCPaused && FlatMv::shouldRetryServerAssist()) {
@@ -1581,7 +1594,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             m_FrucSkipCount++;
         }
         hasInterp = hasInterp && !nvofSkipInterp;
-        m_FRUCLastFrameInterpolated = hasInterp;
 
         // Present interpolated frame first (if available)
         // VipleStream v1.2.56: removed WaitForSingleObjectEx(latency) stall
@@ -1616,6 +1628,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 SDL_PushEvent(&event);
                 return;
             }
+            m_FRUCLastFrameInterpolated = true;  // §REVIEW-1215 R059：補幀確定 Present 成功才計數
             // NO WaitForSingleObjectEx stall here (see Generic path rationale).
         }
 
@@ -1653,7 +1666,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
         // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
         const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
-        m_FRUCLastFrameInterpolated = hasInterp;
         m_FrucSubmitCount++;
         // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
         FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
@@ -1705,7 +1717,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         //   ever does eat the interp on some hardware we can add a
         //   minimal spin-wait on the swap chain's frame-latency
         //   counter instead of the blocking wait.
-        LARGE_INTEGER interpBlit0, interpBlit1, interpPres1, realBlit0, realBlit1, realPres1;
+        // §REVIEW-1215 R059：全部先歸零，並用 interpTimed 追蹤補幀是否真的完成 blit 與 Present；
+        // 外推模式若真幀 Present 失敗就不會跑到補幀區塊，避免診斷 log 讀未初始化值。
+        LARGE_INTEGER interpBlit0 = {}, interpBlit1 = {}, interpPres1 = {},
+                      realBlit0 = {}, realBlit1 = {}, realPres1 = {};
+        bool interpTimed = false;
         if (hasInterp && !srvExtrapOrder) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
@@ -1735,6 +1751,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 SDL_PushEvent(&event);
                 return;
             }
+            interpTimed = true;
+            m_FRUCLastFrameInterpolated = true;  // §REVIEW-1215 R059：補幀確定 Present 成功才計數
             // NO WaitForSingleObjectEx here — vsync on the next Present
             // paces correctly and the waitable wait was double-counting.
         }
@@ -1777,9 +1795,13 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             interpPres1 = pEnd;
             recordPresent(m_PresentInterp, pBegin, pEnd);
             m_PresentInterpTotal++;
+            if (SUCCEEDED(hr)) {
+                interpTimed = true;
+                m_FRUCLastFrameInterpolated = true;  // §REVIEW-1215 R059：補幀確定 Present 成功才計數
+            }
         }
         // Per-frame timing diagnostics (every 120 frames ≈ 2s at 60fps)
-        if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0 && hasInterp) {
+        if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0 && hasInterp && interpTimed) {
             LARGE_INTEGER freq;
             QueryPerformanceFrequency(&freq);
             auto us = [&](LARGE_INTEGER a, LARGE_INTEGER b) {
@@ -2025,6 +2047,8 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     auto framesContext = (AVHWFramesContext*)frame->hw_frames_ctx->data;
 
     if (yuv444) {
+        // §REVIEW-1215 R059：4:4:4 shader 沒有放大，明確清掉旗標，避免沿用前一次 blit 留下的 true 去量測 1:1 中繼 draw。
+        m_UpscaleActive.store(false, std::memory_order_relaxed);
         // We'll need to use one of the 4:4:4 shaders for this pixel format
         switch (m_TextureFormat)
         {
@@ -2079,8 +2103,12 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         }
     }
 
+    // §REVIEW-1215 R059：hasFrameFormatChanged() 已先更新格式狀態；建立失敗時保留待重建旗標，下一幀繼續重試。
+    if (frameChanged) {
+        m_CscConstBufDirty = true;
+    }
     // If nothing has changed since last frame, we're done
-    if (!frameChanged) {
+    if (!m_CscConstBufDirty) {
         return;
     }
 
@@ -2127,6 +2155,7 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     HRESULT hr = m_RenderDevice->CreateBuffer(&constDesc, &constData, &constantBuffer);
     if (SUCCEEDED(hr)) {
         m_RenderDeviceContext->PSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
+        m_CscConstBufDirty = false;
     }
     else {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -3587,18 +3616,8 @@ bool D3D11VARenderer::setupSwapchainDependentResources()
     }
 
     // Set a viewport that fills the window
-    {
-        D3D11_VIEWPORT viewport;
-
-        viewport.TopLeftX = 0;
-        viewport.TopLeftY = 0;
-        viewport.Width = m_DisplayWidth;
-        viewport.Height = m_DisplayHeight;
-        viewport.MinDepth = 0;
-        viewport.MaxDepth = 1;
-
-        m_RenderDeviceContext->RSSetViewports(1, &viewport);
-    }
+    // §REVIEW-1215 R059：走 setViewport() 同步 m_ViewportWidth／m_ViewportHeight，避免視窗縮放後仍是 FRUC 的舊尺寸。
+    setViewport(m_DisplayWidth, m_DisplayHeight);
 
     return true;
 }

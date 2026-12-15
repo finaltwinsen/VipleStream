@@ -14,9 +14,11 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -170,9 +172,18 @@ private:
     // ID3D11Texture2D* across many frames (just different slices), so we
     // CreateSharedHandle once per texture instead of per frame.
     struct ExportEntry {
-        HANDLE   sharedHandle;
-        uint32_t arraySize;
+        // §REVIEW-1215 R058：持有 ComPtr 釘住紋理位址，並記錄完整描述，避免位址重用時回傳舊 handle
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        HANDLE      sharedHandle = nullptr;
+        UINT        width        = 0;
+        UINT        height       = 0;
+        DXGI_FORMAT format       = DXGI_FORMAT_UNKNOWN;
+        uint32_t    arraySize    = 0;
+        uint64_t    lastUsed     = 0;
     };
+    // §REVIEW-1215 R058：限制快取大小，decoder 頻繁重建時淘汰最久未用的項目並關閉 handle
+    static constexpr std::size_t k_MaxExportCacheEntries = 32;
     std::mutex                                              m_ExportMutex;
     std::unordered_map<ID3D11Texture2D*, ExportEntry>       m_ExportCache;
+    uint64_t                                                m_ExportUseCounter = 0;
 };

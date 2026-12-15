@@ -76,6 +76,15 @@ public:
         // Phase 1.3d — true once first vkCmdDecodeVideoKHR has populated this
         // slot.  Controls UNDEFINED→DPB vs DPB→DPB barrier on subsequent decodes.
         bool           layoutInited  = false;
+
+        // §REVIEW-1215 R066：遮蔽 vkPicBuffBase::Reset()，避免渲染器拆除 pool 時
+        // 在 parser 仍持有 slot 參照下直接呼叫 Reset() 把 refcount 歸零破壞協定；
+        // parser 的 Release() 仍走基底版 Reset()，GPU handle 由 destroyDpbImagePool 清除。
+        int32_t Reset()
+        {
+            layoutInited = false;
+            return 0;
+        }
     };
     static constexpr int kPicPoolSize = 17;
 

@@ -187,6 +187,14 @@ bool CUDAGLInteropHelper::copyCudaFrameToTextures(AVFrame* frame)
             goto UnmapExit;
         }
 
+        // §REVIEW-1215 R058：linesize 為負時轉 size_t 會變成極大的 pitch，直接拒絕
+        if (frame->linesize[i] <= 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "CUDA frame has invalid linesize[%d]=%d", i, frame->linesize[i]);
+            err = -1;
+            goto UnmapExit;
+        }
+
         // Do the copy
         CUDA_MEMCPY2D cu2d = {
             .srcMemoryType = CU_MEMORYTYPE_DEVICE,

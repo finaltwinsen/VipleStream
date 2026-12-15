@@ -174,6 +174,8 @@ DrmRenderer::~DrmRenderer()
         // Ensure we're out of HDR mode
         setHdrMode(false);
 
+        // §REVIEW-1215 R060：不修——這裡是停用 plane（FB_ID 設 0）而不是還原被接管 plane 原本的 FB；
+        // 解構後 Qt／SDL 會不會自己重新 commit 要在 KMSDRM 實機上看，改了可能留下指向已釋放 FB 的狀態
         // Deactivate all planes
         m_PropSetter.disablePlane(m_VideoPlane);
         for (int i = 0; i < Overlay::OverlayMax; i++) {
@@ -783,6 +785,8 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
                 }
             }
             else {
+                // §REVIEW-1215 R060：不修——沒有 zpos 的驅動沒有用 plane 列舉順序決定上下層；DRM 不保證列舉順序等於疊放順序，
+                // 改了會讓順序不一致的驅動選不到影片或 overlay plane，手邊沒有這類裝置可驗
                 m_VideoPlaneZpos = 0;
             }
 
@@ -1735,6 +1739,8 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
     uint64_t modifiers[4] = {};
     uint32_t flags = 0;
 
+    // §REVIEW-1215 R060：不修——匯入的 GEM handle 沒有關；洩漏有上限（出現過的不同緩衝區數，換池後才殘留），
+    // 每幀關會變成每幀匯入再拆除，同一個 fd 上解碼器或 dumb buffer 自己的 handle 也會被關掉，要做參照計數並實機驗過才能改
     // DRM requires composed layers rather than separate layers per plane
     SDL_assert(drmFrame->nb_layers == 1);
 
@@ -1895,6 +1901,8 @@ bool DrmRenderer::testRenderFrame(AVFrame* frame) {
         return false;
     }
 
+    // §REVIEW-1215 R060：不修——atomic 模式沒有用 TEST_ONLY commit 驗 plane＋FB；探測跑在 prepareToRender() 的 modeset
+    // 與停用其他 plane 之前，測到的不是實際 commit 的狀態（CRTC 當下停用就會假失敗），會把能用的直接輸出淘汰
     drmModeRmFB(m_DrmFd, fbId);
     return true;
 }

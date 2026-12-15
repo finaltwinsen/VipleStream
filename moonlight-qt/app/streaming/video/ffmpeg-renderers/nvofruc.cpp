@@ -16,40 +16,43 @@ NvOFRUCWrapper::~NvOFRUCWrapper() {
 }
 
 bool NvOFRUCWrapper::loadLibrary() {
-    // Try loading from same directory as the executable
+    // §REVIEW-1215 R061：只用 exe 所在目錄的完整路徑載入，不再退回相對檔名（會搜尋目前工作目錄，
+    // 可寫目錄裡的同名 DLL 會被載入）；模組路徑改用目前行程本身並檢查截斷。
     WCHAR exePath[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    DWORD exeLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (exeLen == 0 || exeLen >= MAX_PATH) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-FRUC] GetModuleFileNameW failed or truncated (len=%lu, err=%lu)",
+                     (unsigned long)exeLen, (unsigned long)GetLastError());
+        return false;
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC] Exe path: %S", exePath);
     WCHAR* lastSlash = wcsrchr(exePath, L'\\');
-    if (lastSlash) {
-        *(lastSlash + 1) = L'\0';
-        WCHAR dllPath[MAX_PATH];
-        wcscpy_s(dllPath, MAX_PATH, exePath);
-        wcscat_s(dllPath, MAX_PATH, L"NvOFFRUC.dll");
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] Trying: %S", dllPath);
-        m_DLL = (void*)LoadLibraryW(dllPath);
+    if (!lastSlash) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-FRUC] Invalid exe path: %S", exePath);
+        return false;
     }
-    if (!m_DLL) {
-        // Try current working directory
-        m_DLL = (void*)LoadLibraryW(L"NvOFFRUC.dll");
+    *(lastSlash + 1) = L'\0';
+    const size_t dirLen = wcslen(exePath);
+    const size_t nameLen = wcslen(L"NvOFFRUC.dll");
+    if (dirLen + nameLen + 1 > MAX_PATH) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-FRUC] NvOFFRUC.dll path too long");
+        return false;
     }
-    if (!m_DLL) {
-        // Try next to the DLL itself (for portable installations)
-        WCHAR modulePath[MAX_PATH] = {};
-        GetModuleFileNameW((HMODULE)GetModuleHandleW(L"Moonlight.exe"), modulePath, MAX_PATH);
-        lastSlash = wcsrchr(modulePath, L'\\');
-        if (lastSlash) {
-            *(lastSlash + 1) = L'\0';
-            wcscat_s(modulePath, MAX_PATH, L"NvOFFRUC.dll");
-            m_DLL = (void*)LoadLibraryW(modulePath);
-        }
-    }
+    WCHAR dllPath[MAX_PATH] = {};
+    wcscpy_s(dllPath, MAX_PATH, exePath);
+    wcscat_s(dllPath, MAX_PATH, L"NvOFFRUC.dll");
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC] Trying: %S", dllPath);
+    m_DLL = (void*)LoadLibraryExW(dllPath, nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!m_DLL) {
         DWORD err = GetLastError();
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "[VIPLE-FRUC] NvOFFRUC.dll not found (GetLastError=%lu)", err);
+                     "[VIPLE-FRUC] NvOFFRUC.dll not found next to executable (GetLastError=%lu)", err);
         return false;
     }
 
@@ -241,6 +244,7 @@ void NvOFRUCWrapper::destroy() {
         if (m_OutputTextures[i]) { m_OutputTextures[i]->Release(); m_OutputTextures[i] = nullptr; }
     }
 
+    m_SubmitContext.Reset();
     if (m_Fence) { m_Fence->Release(); m_Fence = nullptr; }
     if (m_DLL) { FreeLibrary((HMODULE)m_DLL); m_DLL = nullptr; }
 
@@ -251,26 +255,45 @@ bool NvOFRUCWrapper::submitFrame(ID3D11DeviceContext* deviceContext, double time
     if (!m_Handle) return false;
 
     int renderIdx = m_CurrentRenderIndex;
-    m_LastRenderIndex = renderIdx;  // Save for getLastRenderSRV()
-    m_CurrentRenderIndex = (m_CurrentRenderIndex + 1) % NUM_RENDER_TEXTURES;
     // §REVIEW-1103：輸出寫進「下一張」輸出貼圖，成功後才把 m_CurrentOutputIndex 指過去（:342），
     // getOutputSRV() 拿到的永遠是剛寫好的那張；原本一直寫同一張，第二張閒置、雙緩衝形同虛設。
     int outputIdx = (m_CurrentOutputIndex + 1) % NUM_INTERP_TEXTURES;
 
-    // Signal fence using the SAME context that did the rendering
-    ComPtr<ID3D11DeviceContext4> ctx4;
-    if (m_Fence && SUCCEEDED(deviceContext->QueryInterface(IID_PPV_ARGS(&ctx4)))) {
-        ctx4->Signal(m_Fence, ++m_FenceValue);
+    // §REVIEW-1215 R061：Signal／QueryInterface 失敗時本幀直接放棄，不遞增 fence 值也不設定 uSyncWait；
+    // 否則 CUDA 可能等待永遠不會被 signal 的值，或拿上一幀已達到的值當成本幀已同步。
+    // §REVIEW-1215 R061：記下實際繪製用的 context，acquireOutputMutex 要對同一條 context 等待。
+    m_SubmitContext = deviceContext;
+    uint64_t fenceWaitValue = 0;
+    if (m_Fence) {
+        ComPtr<ID3D11DeviceContext4> ctx4;
+        if (FAILED(deviceContext->QueryInterface(IID_PPV_ARGS(&ctx4)))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC] ID3D11DeviceContext4 unavailable for fence Signal");
+            return false;
+        }
+        fenceWaitValue = m_FenceValue + 1;
+        HRESULT hr = ctx4->Signal(m_Fence, fenceWaitValue);
+        if (FAILED(hr)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC] D3D11 fence Signal(%llu) failed 0x%08lx",
+                        (unsigned long long)fenceWaitValue, hr);
+            return false;
+        }
+        m_FenceValue = fenceWaitValue;
     } else {
         deviceContext->Flush();
     }
+
+    // 到這裡才消耗這一格的 render slot；前面同步失敗時不推進索引。
+    m_LastRenderIndex = renderIdx;  // Save for getLastRenderSRV()
+    m_CurrentRenderIndex = (m_CurrentRenderIndex + 1) % NUM_RENDER_TEXTURES;
 
     NvOFFRUC_PROCESS_IN_PARAMS inParams = {};
     inParams.stFrameDataInput.pFrame = m_RenderTextures[renderIdx];
     inParams.stFrameDataInput.nTimeStamp = timestamp;
     inParams.bSkipWarp = 0;
     if (m_Fence) {
-        inParams.uSyncWait.FenceWaitValue.uiFenceValueToWaitOn = m_FenceValue;
+        inParams.uSyncWait.FenceWaitValue.uiFenceValueToWaitOn = fenceWaitValue;
     }
 
     bool bRepeat = false;
@@ -348,14 +371,29 @@ bool NvOFRUCWrapper::submitFrame(ID3D11DeviceContext* deviceContext, double time
 // ── Keyed mutex helpers for output texture (called from d3d11va.cpp) ──
 
 bool NvOFRUCWrapper::acquireOutputMutex(DWORD timeoutMs) {
+    (void)timeoutMs;
     // Wait for CUDA to finish writing the interpolated frame
-    if (m_Fence) {
-        ComPtr<ID3D11DeviceContext> ctx;
-        m_Device->GetImmediateContext(&ctx);
-        ComPtr<ID3D11DeviceContext4> ctx4;
-        if (SUCCEEDED(ctx.As(&ctx4))) {
-            ctx4->Wait(m_Fence, m_FenceValue);
-        }
+    if (!m_Fence) return true;
+    // §REVIEW-1215 R061：用 submitFrame 當時的 render context 等 fence，並檢查 Wait 的 HRESULT；
+    // 原本取 immediate context 且無條件回 true，可能在別的 queue 等或失敗 caller 也不知道。
+    if (!m_SubmitContext) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC] acquireOutputMutex: no submit context recorded");
+        return false;
+    }
+    ComPtr<ID3D11DeviceContext4> ctx4;
+    HRESULT hr = m_SubmitContext.As(&ctx4);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC] acquireOutputMutex: ID3D11DeviceContext4 unavailable 0x%08lx", hr);
+        return false;
+    }
+    hr = ctx4->Wait(m_Fence, m_FenceValue);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC] acquireOutputMutex: Wait(%llu) failed 0x%08lx",
+                    (unsigned long long)m_FenceValue, hr);
+        return false;
     }
     return true;
 }

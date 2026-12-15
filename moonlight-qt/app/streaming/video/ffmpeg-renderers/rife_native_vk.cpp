@@ -182,6 +182,14 @@ bool parseParam(const QString& path, Model& out) {
     }
     out.layerCount = hdr[0].toInt();
     out.blobCount  = hdr[1].toInt();
+    // §REVIEW-1215 R064：驗證檔頭數量範圍，避免負數轉成巨大 size_t 或極大值造成
+    // reserve 大量配置（length_error／bad_alloc）。
+    if (out.layerCount < 0 || out.layerCount > 100000 || out.blobCount < 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-RIFE-VK] parseParam: invalid header counts layers=%d blobs=%d",
+                     out.layerCount, out.blobCount);
+        return false;
+    }
     out.layers.reserve(out.layerCount);
 
     // Layer rows
@@ -202,7 +210,10 @@ bool parseParam(const QString& path, Model& out) {
         L.name          = toks[1];
         int inCount     = toks[2].toInt();
         int outCount    = toks[3].toInt();
-        if (toks.size() < 4 + inCount + outCount) {
+        // §REVIEW-1215 R064：負的 inCount/outCount 會讓截斷檢查失效而留下缺少
+        // input/output 的 layer；也避免 4+inCount+outCount 整數溢位。
+        if (inCount < 0 || outCount < 0
+            || (long long)toks.size() < 4LL + (long long)inCount + (long long)outCount) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-RIFE-VK] parseParam: truncated layer %s",
                         qUtf8Printable(L.name));
@@ -2231,6 +2242,19 @@ bool inferBlobShapes(const Model& m,
         return (k - 1) * dilation + 1;
     };
 
+    // §REVIEW-1215 R064：畸形 .param 可能留下 inputs/outputs 不足的 layer，後續直接
+    // 索引 [0] 會越界；每個 op 先檢查所需的最低輸入／輸出數量，不足就回報錯誤。
+    auto requireIO = [](const Layer& L, size_t minIn, size_t minOut) -> bool {
+        if (L.inputs.size() < minIn || L.outputs.size() < minOut) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "[VIPLE-RIFE-VK] inferShapes: layer '%s' (%s) has %zu inputs / %zu outputs (need >=%zu/%zu)",
+                         qUtf8Printable(L.name), qUtf8Printable(L.opType),
+                         L.inputs.size(), L.outputs.size(), minIn, minOut);
+            return false;
+        }
+        return true;
+    };
+
     int inputIdx = 0;  // assigns in0/in1/in2 in declaration order
     for (const Layer& L : m.layers) {
         switch (L.kind) {
@@ -2263,6 +2287,7 @@ bool inferBlobShapes(const Model& m,
         case OpKind::MemoryData: {
             // params: 0=w, 1=h, 2=c (defaults 0).  In flownet all are
             // (w=1, h=1, c=N) per-channel beta scalars.
+            if (!requireIO(L, 0, 1)) return false;  // §REVIEW-1215 R064
             int w = paramInt(L, 0, 0);
             int h = paramInt(L, 1, 1);
             int c = paramInt(L, 2, 1);
@@ -2279,12 +2304,14 @@ bool inferBlobShapes(const Model& m,
         }
         case OpKind::Split: {
             // Replicate input shape to all outputs.
+            if (!requireIO(L, 1, 0)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             for (const auto& o : L.outputs) blobShapes[o] = in;
             break;
         }
         case OpKind::Convolution: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             int outC   = paramInt(L, 0, 0);
@@ -2307,6 +2334,7 @@ bool inferBlobShapes(const Model& m,
             break;
         }
         case OpKind::Deconvolution: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             int outC = paramInt(L, 0, 0);
@@ -2339,6 +2367,7 @@ bool inferBlobShapes(const Model& m,
             // Output shape == input 0 (broadcast inputs match in this
             // model: tensor⊕tensor same-shape, tensor⊕beta channel-bcast,
             // tensor⊕scalar shape-preserving).
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             blobShapes[L.outputs[0]] = in;
@@ -2346,6 +2375,7 @@ bool inferBlobShapes(const Model& m,
         }
         case OpKind::ReLU:
         case OpKind::Sigmoid: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             blobShapes[L.outputs[0]] = in;
@@ -2354,6 +2384,7 @@ bool inferBlobShapes(const Model& m,
         case OpKind::Crop: {
             // Audit: all 45 crops slice along channel axis only.
             // -23311=axes (1, 0)  -23309=starts  -23310=ends
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             auto itEnd = L.params.find(-23310);
@@ -2372,6 +2403,7 @@ bool inferBlobShapes(const Model& m,
         }
         case OpKind::Concat: {
             // Default axis 0 = channel for ncnn 3D blobs.
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             int outC = 0;
             int outH = 0, outW = 0;
             for (int i = 0; i < (int)L.inputs.size(); ++i) {
@@ -2384,6 +2416,7 @@ bool inferBlobShapes(const Model& m,
             break;
         }
         case OpKind::Interp: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             // params: 1=height_scale, 2=width_scale, 3=output_height,
@@ -2404,6 +2437,7 @@ bool inferBlobShapes(const Model& m,
             break;
         }
         case OpKind::PixelShuffle: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             int r = paramInt(L, 0, 1);
@@ -2412,6 +2446,7 @@ bool inferBlobShapes(const Model& m,
             break;
         }
         case OpKind::Eltwise: {
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             blobShapes[L.outputs[0]] = in;
@@ -2420,6 +2455,7 @@ bool inferBlobShapes(const Model& m,
         case OpKind::RifeWarp: {
             // Output shape == image (input 0); flow is input 1 and has
             // a different shape (2, H, W).
+            if (!requireIO(L, 1, 1)) return false;  // §REVIEW-1215 R064
             BlobShape in;
             if (!get(L.inputs[0], in)) return false;
             blobShapes[L.outputs[0]] = in;
@@ -3476,16 +3512,30 @@ bool runPipelineCacheSmoke(const VulkanCtx& ctx) {
         return false;
     }
     int built = 0;
+    int missingRequired = 0;
+    int optionalBuilt = 0;
     for (int i = 0; i < (int)ShaderKind::Count; ++i) {
-        if (cache.pipelines[i].pipeline != VK_NULL_HANDLE) ++built;
+        const bool isOptional = (i == (int)ShaderKind::Conv2D_CoopMat);
+        const bool isBuilt = (cache.pipelines[i].pipeline != VK_NULL_HANDLE);
+        if (isBuilt) ++built;
+        if (isOptional) {
+            if (isBuilt) ++optionalBuilt;
+            continue;
+        }
+        if (!isBuilt) ++missingRequired;
     }
-    bool pass = (built == (int)ShaderKind::Count);
+    // §REVIEW-1215 R064：Conv2D_CoopMat 在沒有 cooperative_matrix 擴充的裝置上是
+    // 刻意跳過的 optional pipeline（buildPipelineCache 留 null 讓執行期 fallback），
+    // 不能算進必要數量；pass 只要求所有非 optional pipeline 都建立成功。
+    const bool pass = (missingRequired == 0);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-RIFE-VK] PipelineCacheSmoke: %d/%d pipelines built — %s",
-                built, (int)ShaderKind::Count, pass ? "PASS" : "FAIL");
+                "[VIPLE-RIFE-VK] PipelineCacheSmoke: %d/%d pipelines built "
+                "(optional coopmat: %d/1) — %s",
+                built, (int)ShaderKind::Count, optionalBuilt, pass ? "PASS" : "FAIL");
     std::fprintf(stderr,
-        "[VIPLE-RIFE-VK] PipelineCacheSmoke: %d/%d pipelines built — %s\n",
-        built, (int)ShaderKind::Count, pass ? "PASS" : "FAIL");
+        "[VIPLE-RIFE-VK] PipelineCacheSmoke: %d/%d pipelines built "
+        "(optional coopmat: %d/1) — %s\n",
+        built, (int)ShaderKind::Count, optionalBuilt, pass ? "PASS" : "FAIL");
     std::fflush(stderr);
     destroyPipelineCache(cache);
     return pass;
@@ -3660,11 +3710,22 @@ bool buildBufferPool(const VulkanCtx& ctx,
         // The MemoryData blob name == the tensor name in this model.
         std::vector<float> fp32 = getTensorAsFp32(m, blobName);
         auto blobIt = out.blobs.find(blobName);
-        if (blobIt != out.blobs.end() && !fp32.empty()
-            && fp32.size() * sizeof(float) <= blobIt->second.size) {
-            std::memcpy(blobIt->second.mapped,
-                        fp32.data(),
-                        fp32.size() * sizeof(float));
+        // §REVIEW-1215 R064：fp16 blob 模式 blob 每元素只有 2 bytes，原本用 fp32
+        // 位元組數檢查恆為 false（beta 全部留 0），且直接 memcpy fp32 位元組型別也不符。
+        // 改依目標格式計算大小，fp16 時逐元素轉成 uint16_t 再寫入。
+        if (blobIt != out.blobs.end() && !fp32.empty()) {
+            if (blobElemBytes == sizeof(uint16_t)) {
+                if (fp32.size() * sizeof(uint16_t) <= blobIt->second.size) {
+                    uint16_t* dst = reinterpret_cast<uint16_t*>(blobIt->second.mapped);
+                    for (size_t i = 0; i < fp32.size(); ++i) {
+                        dst[i] = fp32ToFp16(fp32[i]);
+                    }
+                }
+            } else if (fp32.size() * sizeof(float) <= blobIt->second.size) {
+                std::memcpy(blobIt->second.mapped,
+                            fp32.data(),
+                            fp32.size() * sizeof(float));
+            }
         }
     }
     return true;
@@ -3722,7 +3783,16 @@ bool runBlobBufferPoolSmoke(const VulkanCtx& ctx, const QString& modelDir) {
             "[VIPLE-RIFE-VK] BufferPoolSmoke: MemoryData blob missing ✗\n");
         pass = false;
     } else {
-        const float* p = (const float*)it->second.mapped;
+        // §REVIEW-1215 R064：fp16 blob 模式 blob 內容是 fp16，不能直接當成 float* 讀
+        // （同 MemoryData 寫入的型別誤用）。
+        float p[3] = { 0.0f, 0.0f, 0.0f };
+        if (isFp16BlobEnabled()) {
+            const uint16_t* p16 = (const uint16_t*)it->second.mapped;
+            for (int i = 0; i < 3; ++i) p[i] = fp16ToFp32(p16[i]);
+        } else {
+            const float* p32 = (const float*)it->second.mapped;
+            for (int i = 0; i < 3; ++i) p[i] = p32[i];
+        }
         std::fprintf(stderr,
             "[VIPLE-RIFE-VK] BufferPoolSmoke: 'block0.convblock.0.beta' first 3 = "
             "%.6f %.6f %.6f (expect ~0.022 ~0.103 ~0.053)\n",
@@ -3916,7 +3986,10 @@ bool buildExecState(const VulkanCtx& ctx, const Model& m,
 void emitComputeBarrier(ExecState& e) {
     VkMemoryBarrier mb = {};
     mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    // §REVIEW-1215 R064：srcStage 含 TRANSFER，Split 用 vkCmdCopyBuffer 寫入
+    // （TRANSFER_WRITE），srcAccessMask 缺少 TRANSFER_WRITE_BIT 時 transfer 寫入
+    // 對後續 compute shader 讀取沒有可見性保證。補上對應 access mask。
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     e.pfnBarrier(e.cmd,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -4656,7 +4729,24 @@ bool dispatchConvolution(ExecState& e, const Layer& L) {
             && e.pipelines.pipelines[(int)ShaderKind::Conv2D_CoopMat].pipeline
                != VK_NULL_HANDLE)
         {
-            return bindDispatch(e, ShaderKind::Conv2D_CoopMat, bufs, 4, &pc, sizeof(pc),
+            // §REVIEW-1215 R064：CoopMat pipeline layout 與 SPIR-V 的 push constant
+            // block 只有 64 bytes；共用 PC 在 C.5 後是 68 bytes，直接推 sizeof(pc)
+            // 會超出範圍（Vulkan 無效使用）。改推 64-byte 專用結構（不含 fusion 欄位）。
+            struct PC64 {
+                int32_t inDims[4];
+                int32_t outDims[4];
+                int32_t conv[4];
+                float   leakyReluSlope;
+                int32_t _pad[3];
+            } pc64{};
+            static_assert(sizeof(PC64) == 64, "CoopMat push constant must be 64 bytes");
+            for (int i = 0; i < 4; ++i) {
+                pc64.inDims[i]  = pc.inDims[i];
+                pc64.outDims[i] = pc.outDims[i];
+                pc64.conv[i]    = pc.conv[i];
+            }
+            pc64.leakyReluSlope = pc.lr;
+            return bindDispatch(e, ShaderKind::Conv2D_CoopMat, bufs, 4, &pc64, sizeof(pc64),
                                 (uint32_t)(outS->c / 16),
                                 (uint32_t)(outHW    / 16),
                                 1u);
@@ -4953,14 +5043,17 @@ bool dispatchSplit(ExecState& e, const Layer& L) {
     const GpuBuffer* in = findBlob(e, L.inputs[0]);
     const BlobShape* s = findShape(e, L.inputs[0]);
     if (!in || !s) return false;
-    size_t bytes = (size_t)s->c * s->h * s->w * sizeof(float);
+    // §REVIEW-1215 R064：原本固定用 sizeof(float)，fp16 blob 模式會超量讀寫半大小
+    // buffer。改依 blob 實際元素大小計算，並以來源／目的 buffer 大小為上限。
+    const size_t elemBytes = isFp16BlobEnabled() ? sizeof(uint16_t) : sizeof(float);
+    const size_t bytes = (size_t)s->c * s->h * s->w * elemBytes;
     for (const auto& outName : L.outputs) {
         const GpuBuffer* out = findBlob(e, outName);
         if (!out) return false;
         VkBufferCopy region = {};
         region.srcOffset = 0;
         region.dstOffset = 0;
-        region.size = bytes;
+        region.size = std::min(bytes, std::min(in->size, out->size));
         e.pfnCopyBuf(e.cmd, in->buf, out->buf, 1, &region);
     }
     return true;
@@ -5373,6 +5466,34 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
     VkPhysicalDeviceMemoryProperties memProps = {};
     pfnGetPdMemProps(pd, &memProps);
 
+    // §REVIEW-1215 R064：集中宣告所有 Vulkan 物件與 cleanup lambda，錯誤路徑統一
+    // 走 cleanup 釋放已建立物件，避免中途 return 造成 VkBuffer／Pipeline／Module 洩漏。
+    VkShaderModule        shaderMod = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
+    VkPipelineLayout      pipeLay   = VK_NULL_HANDLE;
+    VkPipeline            pipeline  = VK_NULL_HANDLE;
+    GpuBuffer             bufIn = {}, bufW = {}, bufB = {}, bufOut = {};
+    VkDescriptorPool      descPool  = VK_NULL_HANDLE;
+    VkCommandPool         cmdPool   = VK_NULL_HANDLE;
+    VkFence               fence     = VK_NULL_HANDLE;
+    auto cleanup = [&]() {
+        if (fence)    pfnDestroyFence(device, fence, nullptr);
+        if (cmdPool)  pfnDestroyCommandPool(device, cmdPool, nullptr);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufIn);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufW);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufB);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
+        if (descPool) pfnDestroyDescriptorPool(device, descPool, nullptr);
+        if (pipeline) pfnDestroyPipeline(device, pipeline, nullptr);
+        if (pipeLay)  pfnDestroyPipelineLayout(device, pipeLay, nullptr);
+        if (dsl)      pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
+        if (shaderMod) pfnDestroyShaderModule(device, shaderMod, nullptr);
+        fence = VK_NULL_HANDLE; cmdPool = VK_NULL_HANDLE;
+        descPool = VK_NULL_HANDLE; pipeline = VK_NULL_HANDLE;
+        pipeLay = VK_NULL_HANDLE; dsl = VK_NULL_HANDLE;
+        shaderMod = VK_NULL_HANDLE;
+    };
+
     // ---- 1. Look up the layer + extract its conv hyperparameters ----
     const Layer* L = findLayerByName(m, layerName);
     if (!L || L->kind != OpKind::Convolution) {
@@ -5454,13 +5575,14 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
     }
 
     // ---- 4. Build pipeline + buffers ----
-    VkShaderModule shaderMod = VK_NULL_HANDLE;
     {
         VkShaderModuleCreateInfo smCi = {};
         smCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         smCi.codeSize = spirv.size() * sizeof(uint32_t);
         smCi.pCode = spirv.data();
-        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) return false;
+        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     // §J.3.e.Y 4Y.7 C.5 (v1.4.49) — Conv2D shaders carry 6 bindings
@@ -5475,20 +5597,20 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         dslB[i].descriptorCount = 1;
         dslB[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
-    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     {
         VkDescriptorSetLayoutCreateInfo dslCi = {};
         dslCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dslCi.bindingCount = 6;
         dslCi.pBindings = dslB;
-        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     VkPushConstantRange pcRange = {};
     pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     // §J.3.e.Y 4Y.7 C.5 — PC now 80 bytes (was 64): 3 ivec4 + 1 float + 3 int + 1 float = 76, pad to 80.
     pcRange.size = 80;
-    VkPipelineLayout pipeLay = VK_NULL_HANDLE;
     {
         VkPipelineLayoutCreateInfo plCi = {};
         plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -5496,10 +5618,11 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         plCi.pSetLayouts = &dsl;
         plCi.pushConstantRangeCount = 1;
         plCi.pPushConstantRanges = &pcRange;
-        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) return false;
+        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
-    VkPipeline pipeline = VK_NULL_HANDLE;
     {
         VkComputePipelineCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -5508,7 +5631,9 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         cpCi.stage.module = shaderMod;
         cpCi.stage.pName = "main";
         cpCi.layout = pipeLay;
-        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) return false;
+        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     // §J.3.e.Y 4Y.5a — Conv2D shader now reads weight as float16_t,
@@ -5520,28 +5645,26 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-RIFE-VK] GpuTest %s: weight not stored as fp16",
                      qUtf8Printable(layerName));
-        return false;
+        cleanup(); return false;
     }
-    GpuBuffer bufIn = {}, bufW = {}, bufB = {}, bufOut = {};
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          input.size() * sizeof(float), bufIn)) return false;
+                          input.size() * sizeof(float), bufIn)) { cleanup(); return false; }
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          wRaw.bytes, bufW)) return false;
+                          wRaw.bytes, bufW)) { cleanup(); return false; }
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          bias.size() * sizeof(float), bufB)) return false;
+                          bias.size() * sizeof(float), bufB)) { cleanup(); return false; }
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          cpuOut.size() * sizeof(float), bufOut)) return false;
+                          cpuOut.size() * sizeof(float), bufOut)) { cleanup(); return false; }
     std::memcpy(bufIn.mapped,  input.data(),  bufIn.size);
     std::memcpy(bufW.mapped,   wRaw.data,     wRaw.bytes);
     std::memcpy(bufB.mapped,   bias.data(),   bufB.size);
     std::memset(bufOut.mapped, 0,             bufOut.size);
 
     // ---- 5. Descriptor set ----
-    VkDescriptorPool descPool = VK_NULL_HANDLE;
     {
         VkDescriptorPoolSize sz = {};
         sz.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -5551,7 +5674,9 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         dpCi.maxSets = 1;
         dpCi.poolSizeCount = 1;
         dpCi.pPoolSizes = &sz;
-        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     {
@@ -5560,7 +5685,9 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         dsai.descriptorPool = descPool;
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &dsl;
-        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) return false;
+        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         // §J.3.e.Y 4Y.7 C.5 (v1.4.49): 6 bindings (added residual_buf at binding 5).
@@ -5586,13 +5713,14 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
     }
 
     // ---- 6. Command buffer + dispatch ----
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
     {
         VkCommandPoolCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cpCi.queueFamilyIndex = ctx.computeQueueFamily;
         cpCi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) return false;
+        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     {
@@ -5601,13 +5729,17 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         cbai.commandPool = cmdPool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) return false;
+        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkCommandBufferBeginInfo cbbi = {};
         cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) return false;
+        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     pfnCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLay, 0,
@@ -5643,11 +5775,12 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
     pfnCmdDispatch(cmd, (OUT_W + 7) / 8, (OUT_H + 7) / 8, N);
     pfnEndCommandBuffer(cmd);
 
-    VkFence fence = VK_NULL_HANDLE;
     {
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) return false;
+        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkSubmitInfo si = {};
@@ -5658,7 +5791,7 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
         if (vr != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-RIFE-VK] GpuTest: vkQueueSubmit failed %d", (int)vr);
-            return false;
+            cleanup(); return false;
         }
     }
     pfnWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -5701,17 +5834,8 @@ bool runConv2DGpuTest(const VulkanCtx& ctx,
     std::fflush(stderr);
 
     // ---- 8. Cleanup ----
-    pfnDestroyFence(device, fence, nullptr);
-    pfnDestroyCommandPool(device, cmdPool, nullptr);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufIn);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufW);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufB);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
-    pfnDestroyDescriptorPool(device, descPool, nullptr);
-    pfnDestroyPipeline(device, pipeline, nullptr);
-    pfnDestroyPipelineLayout(device, pipeLay, nullptr);
-    pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
-    pfnDestroyShaderModule(device, shaderMod, nullptr);
+    // §REVIEW-1215 R064：與所有錯誤路徑共用 cleanup。
+    cleanup();
     return pass;
 }
 
@@ -5820,6 +5944,32 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
     VkPhysicalDeviceMemoryProperties memProps = {};
     pfnGetPdMemProps(pd, &memProps);
 
+    // §REVIEW-1215 R064：集中宣告 Vulkan 物件與 cleanup lambda，錯誤路徑統一釋放。
+    VkShaderModule        shaderMod = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
+    VkPipelineLayout      pipeLay   = VK_NULL_HANDLE;
+    VkPipeline            pipeline  = VK_NULL_HANDLE;
+    GpuBuffer             bufA = {}, bufB = {}, bufOut = {};
+    VkDescriptorPool      descPool  = VK_NULL_HANDLE;
+    VkCommandPool         cmdPool   = VK_NULL_HANDLE;
+    VkFence               fence     = VK_NULL_HANDLE;
+    auto cleanup = [&]() {
+        if (fence)    pfnDestroyFence(device, fence, nullptr);
+        if (cmdPool)  pfnDestroyCommandPool(device, cmdPool, nullptr);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufA);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufB);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
+        if (descPool) pfnDestroyDescriptorPool(device, descPool, nullptr);
+        if (pipeline) pfnDestroyPipeline(device, pipeline, nullptr);
+        if (pipeLay)  pfnDestroyPipelineLayout(device, pipeLay, nullptr);
+        if (dsl)      pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
+        if (shaderMod) pfnDestroyShaderModule(device, shaderMod, nullptr);
+        fence = VK_NULL_HANDLE; cmdPool = VK_NULL_HANDLE;
+        descPool = VK_NULL_HANDLE; pipeline = VK_NULL_HANDLE;
+        pipeLay = VK_NULL_HANDLE; dsl = VK_NULL_HANDLE;
+        shaderMod = VK_NULL_HANDLE;
+    };
+
     // ---- 1. CPU reference ----
     std::vector<float> cpuOut(a.size());
     referenceBinaryOp(desc, a.data(), a.size(),
@@ -5841,13 +5991,14 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         }
     }
 
-    VkShaderModule shaderMod = VK_NULL_HANDLE;
     {
         VkShaderModuleCreateInfo smCi = {};
         smCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         smCi.codeSize = spirv.size() * sizeof(uint32_t);
         smCi.pCode = spirv.data();
-        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) return false;
+        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     // 3 storage buffer bindings: a, b, out
@@ -5858,19 +6009,19 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         dslB[i].descriptorCount = 1;
         dslB[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
-    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     {
         VkDescriptorSetLayoutCreateInfo dslCi = {};
         dslCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dslCi.bindingCount = 3;
         dslCi.pBindings = dslB;
-        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     VkPushConstantRange pcRange = {};
     pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pcRange.size = 32;  // 6 fields × 4 bytes = 24, round up to 32
-    VkPipelineLayout pipeLay = VK_NULL_HANDLE;
     {
         VkPipelineLayoutCreateInfo plCi = {};
         plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -5878,10 +6029,11 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         plCi.pSetLayouts = &dsl;
         plCi.pushConstantRangeCount = 1;
         plCi.pPushConstantRanges = &pcRange;
-        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) return false;
+        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
-    VkPipeline pipeline = VK_NULL_HANDLE;
     {
         VkComputePipelineCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -5890,24 +6042,25 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         cpCi.stage.module = shaderMod;
         cpCi.stage.pName = "main";
         cpCi.layout = pipeLay;
-        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) return false;
+        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     // ---- 3. Buffers ----
-    GpuBuffer bufA = {}, bufB = {}, bufOut = {};
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          a.size() * sizeof(float), bufA)) return false;
+                          a.size() * sizeof(float), bufA)) { cleanup(); return false; }
     // For mode==2 (scalar) we still need a non-zero buffer for binding
     // 1; allocate a 1-float dummy.  Otherwise size from b.
     size_t bBytes = (desc.mode == 2 ? sizeof(float) : b.size() * sizeof(float));
     if (bBytes == 0) bBytes = sizeof(float);
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          bBytes, bufB)) return false;
+                          bBytes, bufB)) { cleanup(); return false; }
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          a.size() * sizeof(float), bufOut)) return false;
+                          a.size() * sizeof(float), bufOut)) { cleanup(); return false; }
     std::memcpy(bufA.mapped, a.data(), bufA.size);
     if (desc.mode != 2 && !b.empty()) {
         std::memcpy(bufB.mapped, b.data(), b.size() * sizeof(float));
@@ -5918,7 +6071,6 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
     std::memset(bufOut.mapped, 0, bufOut.size);
 
     // ---- 4. Descriptor set ----
-    VkDescriptorPool descPool = VK_NULL_HANDLE;
     {
         VkDescriptorPoolSize sz = {};
         sz.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -5928,7 +6080,9 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         dpCi.maxSets = 1;
         dpCi.poolSizeCount = 1;
         dpCi.pPoolSizes = &sz;
-        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     {
@@ -5937,7 +6091,9 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         dsai.descriptorPool = descPool;
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &dsl;
-        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) return false;
+        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkDescriptorBufferInfo dbi[3] = {};
@@ -5957,13 +6113,14 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
     }
 
     // ---- 5. Command buffer ----
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
     {
         VkCommandPoolCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cpCi.queueFamilyIndex = ctx.computeQueueFamily;
         cpCi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) return false;
+        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     {
@@ -5972,13 +6129,17 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
         cbai.commandPool = cmdPool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) return false;
+        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkCommandBufferBeginInfo cbbi = {};
         cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) return false;
+        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     pfnCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLay, 0,
@@ -6010,18 +6171,21 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
     pfnCmdDispatch(cmd, groups, 1, 1);
     pfnEndCommandBuffer(cmd);
 
-    VkFence fence = VK_NULL_HANDLE;
     {
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) return false;
+        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        if (pfnQueueSubmit(queue, 1, &si, fence) != VK_SUCCESS) return false;
+        if (pfnQueueSubmit(queue, 1, &si, fence) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     pfnWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
 
@@ -6053,16 +6217,8 @@ bool runBinaryOpGpuTest(const VulkanCtx& ctx,
     std::fflush(stderr);
 
     // ---- 7. Cleanup ----
-    pfnDestroyFence(device, fence, nullptr);
-    pfnDestroyCommandPool(device, cmdPool, nullptr);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufA);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufB);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
-    pfnDestroyDescriptorPool(device, descPool, nullptr);
-    pfnDestroyPipeline(device, pipeline, nullptr);
-    pfnDestroyPipelineLayout(device, pipeLay, nullptr);
-    pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
-    pfnDestroyShaderModule(device, shaderMod, nullptr);
+    // §REVIEW-1215 R064：與所有錯誤路徑共用 cleanup。
+    cleanup();
     return pass;
 }
 
@@ -6129,6 +6285,31 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
     VkPhysicalDeviceMemoryProperties memProps = {};
     pfnGetPdMemProps(pd, &memProps);
 
+    // §REVIEW-1215 R064：集中宣告 Vulkan 物件與 cleanup lambda，錯誤路徑統一釋放。
+    VkShaderModule        shaderMod = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
+    VkPipelineLayout      pipeLay   = VK_NULL_HANDLE;
+    VkPipeline            pipeline  = VK_NULL_HANDLE;
+    GpuBuffer             bufIn = {}, bufOut = {};
+    VkDescriptorPool      descPool  = VK_NULL_HANDLE;
+    VkCommandPool         cmdPool   = VK_NULL_HANDLE;
+    VkFence               fence     = VK_NULL_HANDLE;
+    auto cleanup = [&]() {
+        if (fence)    pfnDestroyFence(device, fence, nullptr);
+        if (cmdPool)  pfnDestroyCommandPool(device, cmdPool, nullptr);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufIn);
+        destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
+        if (descPool) pfnDestroyDescriptorPool(device, descPool, nullptr);
+        if (pipeline) pfnDestroyPipeline(device, pipeline, nullptr);
+        if (pipeLay)  pfnDestroyPipelineLayout(device, pipeLay, nullptr);
+        if (dsl)      pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
+        if (shaderMod) pfnDestroyShaderModule(device, shaderMod, nullptr);
+        fence = VK_NULL_HANDLE; cmdPool = VK_NULL_HANDLE;
+        descPool = VK_NULL_HANDLE; pipeline = VK_NULL_HANDLE;
+        pipeLay = VK_NULL_HANDLE; dsl = VK_NULL_HANDLE;
+        shaderMod = VK_NULL_HANDLE;
+    };
+
     std::vector<float> cpuOut(a.size());
     referenceActivation(desc, a.data(), a.size(), cpuOut.data());
 
@@ -6146,13 +6327,14 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         }
     }
 
-    VkShaderModule shaderMod = VK_NULL_HANDLE;
     {
         VkShaderModuleCreateInfo smCi = {};
         smCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         smCi.codeSize = spirv.size() * sizeof(uint32_t);
         smCi.pCode = spirv.data();
-        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) return false;
+        if (pfnCreateShaderModule(device, &smCi, nullptr, &shaderMod) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     VkDescriptorSetLayoutBinding dslB[2] = {};
@@ -6162,19 +6344,19 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         dslB[i].descriptorCount = 1;
         dslB[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
-    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     {
         VkDescriptorSetLayoutCreateInfo dslCi = {};
         dslCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dslCi.bindingCount = 2;
         dslCi.pBindings = dslB;
-        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorSetLayout(device, &dslCi, nullptr, &dsl) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
     VkPushConstantRange pcRange = {};
     pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pcRange.size = 16;  // count (u32) + actType (i32) + slope (f32) = 12, round to 16
-    VkPipelineLayout pipeLay = VK_NULL_HANDLE;
     {
         VkPipelineLayoutCreateInfo plCi = {};
         plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -6182,10 +6364,11 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         plCi.pSetLayouts = &dsl;
         plCi.pushConstantRangeCount = 1;
         plCi.pPushConstantRanges = &pcRange;
-        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) return false;
+        if (pfnCreatePipelineLayout(device, &plCi, nullptr, &pipeLay) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
-    VkPipeline pipeline = VK_NULL_HANDLE;
     {
         VkComputePipelineCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -6194,20 +6377,20 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         cpCi.stage.module = shaderMod;
         cpCi.stage.pName = "main";
         cpCi.layout = pipeLay;
-        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) return false;
+        if (pfnCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &pipeline) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
 
-    GpuBuffer bufIn = {}, bufOut = {};
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          a.size() * sizeof(float), bufIn)) return false;
+                          a.size() * sizeof(float), bufIn)) { cleanup(); return false; }
     if (!createHostBuffer(device, memProps, pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                           pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
-                          a.size() * sizeof(float), bufOut)) return false;
+                          a.size() * sizeof(float), bufOut)) { cleanup(); return false; }
     std::memcpy(bufIn.mapped, a.data(), bufIn.size);
     std::memset(bufOut.mapped, 0, bufOut.size);
 
-    VkDescriptorPool descPool = VK_NULL_HANDLE;
     {
         VkDescriptorPoolSize sz = {};
         sz.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -6217,7 +6400,9 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         dpCi.maxSets = 1;
         dpCi.poolSizeCount = 1;
         dpCi.pPoolSizes = &sz;
-        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) return false;
+        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     {
@@ -6226,7 +6411,9 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         dsai.descriptorPool = descPool;
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &dsl;
-        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) return false;
+        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkDescriptorBufferInfo dbi[2] = {};
@@ -6244,13 +6431,14 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         pfnUpdateDescriptorSets(device, 2, wds, 0, nullptr);
     }
 
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
     {
         VkCommandPoolCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cpCi.queueFamilyIndex = ctx.computeQueueFamily;
         cpCi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) return false;
+        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     {
@@ -6259,13 +6447,17 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         cbai.commandPool = cmdPool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) return false;
+        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkCommandBufferBeginInfo cbbi = {};
         cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) return false;
+        if (pfnBeginCommandBuffer(cmd, &cbbi) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     pfnCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLay, 0,
@@ -6285,18 +6477,21 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
     pfnCmdDispatch(cmd, groups, 1, 1);
     pfnEndCommandBuffer(cmd);
 
-    VkFence fence = VK_NULL_HANDLE;
     {
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) return false;
+        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     {
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        if (pfnQueueSubmit(queue, 1, &si, fence) != VK_SUCCESS) return false;
+        if (pfnQueueSubmit(queue, 1, &si, fence) != VK_SUCCESS) {
+            cleanup(); return false;
+        }
     }
     pfnWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
 
@@ -6325,15 +6520,8 @@ bool runActivationGpuTest(const VulkanCtx& ctx,
         pass ? "PASS" : "FAIL");
     std::fflush(stderr);
 
-    pfnDestroyFence(device, fence, nullptr);
-    pfnDestroyCommandPool(device, cmdPool, nullptr);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufIn);
-    destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufOut);
-    pfnDestroyDescriptorPool(device, descPool, nullptr);
-    pfnDestroyPipeline(device, pipeline, nullptr);
-    pfnDestroyPipelineLayout(device, pipeLay, nullptr);
-    pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
-    pfnDestroyShaderModule(device, shaderMod, nullptr);
+    // §REVIEW-1215 R064：與所有錯誤路徑共用 cleanup。
+    cleanup();
     return pass;
 }
 
@@ -8153,6 +8341,8 @@ bool RifeNativeExecutor::runInferenceGpu(void* cmdRaw,
     // (safe — caller's slot fence wait guarantees the previous cmd buffer
     // referencing this slot's descSets has retired).  Other slots' pools
     // are untouched, so cmd buffers for those slots stay valid.
+    // §REVIEW-1215 R064：不修——同一個 cmd、同一個 slot 連呼叫兩次時第二次重設會讓第一次的 set 失效；
+    // 這裡看不到幀邊界，以累計用量推測會在 cmd 中途重設且不重建，要由呼叫端每幀明確重設一次才修得對
     VkDescriptorPool savedDescPool = st.descPool;
     st.descPool = m_impl->slotDescPools[slot];
     m_impl->pfnResetDP(st.device, st.descPool, 0);
@@ -8293,6 +8483,8 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
     const uint32_t slot = slotIdx % (uint32_t)m_impl->slotDescPools.size();
     auto& st = m_impl->state;
 
+    // §REVIEW-1215 R064：不修——TRIPLE 在同一個 cmd、同一個 slot 連呼叫兩次，第二次重設會讓第一次的 set 失效；
+    // 理由同 runInferenceGpu（要由呼叫端每幀明確重設一次才修得對，以累計用量推測幀邊界會在 cmd 中途重設且不重建）
     VkDescriptorPool savedDescPool = st.descPool;
     st.descPool = m_impl->slotDescPools[slot];
     m_impl->pfnResetDP(st.device, st.descPool, 0);
@@ -8324,6 +8516,26 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
     // half the byte size but same element count.  Dispatch local size 64.
     const bool fp16Mode = isFp16BlobEnabled();
     if (fp16Mode) {
+        // §REVIEW-1215 R064：fp16 分支以 compute shader 讀外部 in0Buf/in1Buf，
+        // 呼叫端只把它們轉成 TRANSFER_READ（COMPUTE→TRANSFER 的 barrier），沒有
+        // 涵蓋 SHADER_READ；這裡補上對 COMPUTE_SHADER 讀取的 visibility barrier。
+        {
+            VkBufferMemoryBarrier inBar[2] = {};
+            for (int i = 0; i < 2; ++i) {
+                inBar[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                inBar[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                inBar[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                inBar[i].size = VK_WHOLE_SIZE;
+                inBar[i].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                inBar[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            }
+            inBar[0].buffer = in0Buf;
+            inBar[1].buffer = in1Buf;
+            st.pfnBarrier(cmd,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 0, nullptr, 2, inBar, 0, nullptr);
+        }
         // Element count = internal blob fp16 size / 2 B = external fp32 size / 4 B.
         const uint32_t elemCountIn0 =
             (uint32_t)(in0It->second.size / sizeof(uint16_t));
@@ -8426,6 +8638,30 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
             0, 0, nullptr, 2, obar, 0, nullptr);
 
         if (fp16Mode) {
+            // §REVIEW-1215 R064：fp16 分支改由 compute shader 寫外部 flowOutBuf／
+            // maskOutBuf。呼叫端後續依 fp32 契約只以 TRANSFER_WRITE→SHADER_READ
+            // 等待，涵蓋不到 COMPUTE_SHADER 的 SHADER_WRITE。這裡先補 WAR barrier
+            // （前一次 warp 等 compute 讀取要結束），cast 後再補 SHADER_WRITE 的
+            // visibility barrier（給後續 compute 讀取／transfer 重用）。
+            {
+                VkBufferMemoryBarrier outWar[2] = {};
+                for (int i = 0; i < 2; ++i) {
+                    outWar[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                    outWar[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    outWar[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    outWar[i].size = VK_WHOLE_SIZE;
+                    outWar[i].srcAccessMask = VK_ACCESS_SHADER_READ_BIT
+                                            | VK_ACCESS_SHADER_WRITE_BIT
+                                            | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    outWar[i].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                }
+                outWar[0].buffer = flowOutBuf;
+                outWar[1].buffer = maskOutBuf;
+                st.pfnBarrier(cmd,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    0, 0, nullptr, 2, outWar, 0, nullptr);
+            }
             // Cast internal fp16 flow/mask back to caller's fp32 buffers.
             const uint32_t elemCountFlow =
                 (uint32_t)(flowIt->second.size / sizeof(uint16_t));
@@ -8446,6 +8682,26 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-RIFE-VK] runInferenceGpuFlow: Fp16ToFp32Copy mask dispatch failed");
                 dispatchOk = false;
+            }
+            if (dispatchOk) {
+                // §REVIEW-1215 R064：CAST 以 COMPUTE_SHADER SHADER_WRITE 寫外部 buffer，
+                // 對後續 compute 讀取與 transfer 重用發出 visibility barrier。
+                VkBufferMemoryBarrier outRaw[2] = {};
+                for (int i = 0; i < 2; ++i) {
+                    outRaw[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                    outRaw[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    outRaw[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    outRaw[i].size = VK_WHOLE_SIZE;
+                    outRaw[i].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    outRaw[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT
+                                            | VK_ACCESS_TRANSFER_WRITE_BIT;
+                }
+                outRaw[0].buffer = flowOutBuf;
+                outRaw[1].buffer = maskOutBuf;
+                st.pfnBarrier(cmd,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 2, outRaw, 0, nullptr);
             }
         } else {
             // fp32 path — straight byte copy as v1.4.60.

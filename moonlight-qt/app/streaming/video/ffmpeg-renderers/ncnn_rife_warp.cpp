@@ -257,6 +257,21 @@ void main()
 }
 )GLSL";
 
+// §REVIEW-1215 R061：SPIR-V 快取鍵要含影響 compile_spirv_module 前處理的 Option，
+// 同一行程內不同 Net 用不同 fp16/packing 設定時才不會拿到別組 Option 編出的 SPIR-V。
+int rifeWarpOptionKey(const ncnn::Option& opt)
+{
+    int key = 0;
+    if (opt.use_fp16_packed) key |= 1;
+    if (opt.use_fp16_storage) key |= 2;
+    if (opt.use_fp16_arithmetic) key |= 4;
+    if (opt.use_int8_storage) key |= 8;
+    if (opt.use_int8_arithmetic) key |= 16;
+    if (opt.use_packing_layout) key |= 32;
+    if (opt.use_shader_pack8) key |= 64;
+    return key;
+}
+
 } // namespace
 
 namespace viple {
@@ -271,31 +286,58 @@ int RifeWarp::create_pipeline(const ncnn::Option& opt)
     if (!vkdev) return 0;
 
     std::vector<vk_specialization_type> specializations(0);
+    const int optKey = rifeWarpOptionKey(opt);
 
     // pack1
     {
         static std::vector<uint32_t> spirv;
+        static int cachedKey = -1;
         static std::mutex lock;
         std::lock_guard<std::mutex> guard(lock);
-        if (spirv.empty()) {
-            compile_spirv_module(kWarpComp, sizeof(kWarpComp) - 1, opt, spirv);
+        if (cachedKey != optKey || spirv.empty()) {
+            std::vector<uint32_t> compiled;
+            int rc = compile_spirv_module(kWarpComp, sizeof(kWarpComp) - 1, opt, compiled);
+            // §REVIEW-1215 R061：SPIR-V 編譯失敗要回報錯誤，不能拿空資料建立無效 pipeline。
+            if (rc != 0 || compiled.empty()) return -1;
+            spirv.swap(compiled);
+            cachedKey = optKey;
         }
-        pipeline_warp = new Pipeline(vkdev);
-        pipeline_warp->set_optimal_local_size_xyz();
-        pipeline_warp->create(spirv.data(), spirv.size() * 4, specializations);
+        Pipeline* pipeline = new Pipeline(vkdev);
+        pipeline->set_optimal_local_size_xyz();
+        int rc = pipeline->create(spirv.data(), spirv.size() * 4, specializations);
+        if (rc != 0) {
+            delete pipeline;
+            return -1;
+        }
+        pipeline_warp = pipeline;
     }
 
     // pack4
     {
         static std::vector<uint32_t> spirv;
+        static int cachedKey = -1;
         static std::mutex lock;
         std::lock_guard<std::mutex> guard(lock);
-        if (spirv.empty()) {
-            compile_spirv_module(kWarpPack4Comp, sizeof(kWarpPack4Comp) - 1, opt, spirv);
+        if (cachedKey != optKey || spirv.empty()) {
+            std::vector<uint32_t> compiled;
+            int rc = compile_spirv_module(kWarpPack4Comp, sizeof(kWarpPack4Comp) - 1, opt, compiled);
+            // §REVIEW-1215 R061：SPIR-V 編譯失敗要回報錯誤，不能拿空資料建立無效 pipeline。
+            if (rc != 0 || compiled.empty()) {
+                destroy_pipeline(opt);
+                return -1;
+            }
+            spirv.swap(compiled);
+            cachedKey = optKey;
         }
-        pipeline_warp_pack4 = new Pipeline(vkdev);
-        pipeline_warp_pack4->set_optimal_local_size_xyz();
-        pipeline_warp_pack4->create(spirv.data(), spirv.size() * 4, specializations);
+        Pipeline* pipeline = new Pipeline(vkdev);
+        pipeline->set_optimal_local_size_xyz();
+        int rc = pipeline->create(spirv.data(), spirv.size() * 4, specializations);
+        if (rc != 0) {
+            delete pipeline;
+            destroy_pipeline(opt);
+            return -1;
+        }
+        pipeline_warp_pack4 = pipeline;
     }
 
     // pack8 — restored in v1.3.20 after switching to ncnn 20220729
@@ -305,14 +347,29 @@ int RifeWarp::create_pipeline(const ncnn::Option& opt)
     // ~99 ms (pack4-only) to ~45 ms (pack8) on RTX 3060 Laptop.
     if (opt.use_shader_pack8) {
         static std::vector<uint32_t> spirv;
+        static int cachedKey = -1;
         static std::mutex lock;
         std::lock_guard<std::mutex> guard(lock);
-        if (spirv.empty()) {
-            compile_spirv_module(kWarpPack8Comp, sizeof(kWarpPack8Comp) - 1, opt, spirv);
+        if (cachedKey != optKey || spirv.empty()) {
+            std::vector<uint32_t> compiled;
+            int rc = compile_spirv_module(kWarpPack8Comp, sizeof(kWarpPack8Comp) - 1, opt, compiled);
+            // §REVIEW-1215 R061：SPIR-V 編譯失敗要回報錯誤，不能拿空資料建立無效 pipeline。
+            if (rc != 0 || compiled.empty()) {
+                destroy_pipeline(opt);
+                return -1;
+            }
+            spirv.swap(compiled);
+            cachedKey = optKey;
         }
-        pipeline_warp_pack8 = new Pipeline(vkdev);
-        pipeline_warp_pack8->set_optimal_local_size_xyz();
-        pipeline_warp_pack8->create(spirv.data(), spirv.size() * 4, specializations);
+        Pipeline* pipeline = new Pipeline(vkdev);
+        pipeline->set_optimal_local_size_xyz();
+        int rc = pipeline->create(spirv.data(), spirv.size() * 4, specializations);
+        if (rc != 0) {
+            delete pipeline;
+            destroy_pipeline(opt);
+            return -1;
+        }
+        pipeline_warp_pack8 = pipeline;
     }
 
     return 0;
@@ -411,11 +468,16 @@ int RifeWarp::forward(const std::vector<VkMat>& bottom_blobs,
     constants[3].i = top_blob.cstep;
     constants[4].i = static_cast<int>(flow_blob.cstep);
 
-    if (elempack == 8 && pipeline_warp_pack8) {
+    // §REVIEW-1215 R061：各 elempack 的分支都要用對應 pipeline，並在 null 時回傳錯誤；
+    // 原本 pack8 缺 pipeline 會默默退到 pack1 shader，把向量資料當單通道讀。
+    if (elempack == 8) {
+        if (!pipeline_warp_pack8) return -1;
         cmd.record_pipeline(pipeline_warp_pack8, bindings, constants, top_blob);
     } else if (elempack == 4) {
+        if (!pipeline_warp_pack4) return -1;
         cmd.record_pipeline(pipeline_warp_pack4, bindings, constants, top_blob);
     } else {
+        if (!pipeline_warp) return -1;
         cmd.record_pipeline(pipeline_warp, bindings, constants, top_blob);
     }
 

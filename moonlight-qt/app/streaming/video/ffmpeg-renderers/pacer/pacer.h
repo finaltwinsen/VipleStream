@@ -91,7 +91,10 @@ private:
     SDL_Thread* m_RenderThread;
     SDL_Thread* m_VsyncThread;
     AVFrame* m_DeferredFreeFrame;
-    bool m_Stopping;
+    // §REVIEW-1215 R061：多執行緒讀寫的停止旗標改成 atomic，並在 m_FrameQueueLock 內寫入／喚醒
+    std::atomic<bool> m_Stopping;
+    // §REVIEW-1215 R061：非同步 vsync 的 pending 旗標，受 m_FrameQueueLock 保護，避免 wake 遺失
+    bool m_VsyncPending = false;
 
     IVsyncSource* m_VsyncSource;
     IFFmpegRenderer* m_VsyncRenderer;

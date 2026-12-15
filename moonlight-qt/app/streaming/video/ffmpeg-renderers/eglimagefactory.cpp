@@ -231,7 +231,9 @@ ssize_t EglImageFactory::exportDRMImages(AVFrame* frame, EGLDisplay dpy, EGLImag
     else {
         // Cast the EGLAttrib array elements to EGLint for the KHR extension
         EGLint intAttribs[MAX_ATTRIB_COUNT];
-        for (int i = 0; i < MAX_ATTRIB_COUNT; i++) {
+        // §REVIEW-1215 R060：只複製有寫入的 attribs[0..attribIndex)（含 EGL_NONE），
+        // 原本上限寫 MAX_ATTRIB_COUNT 會讀取未初始化的堆疊內容。
+        for (int i = 0; i < attribIndex; i++) {
             intAttribs[i] = (EGLint)attribs[i];
         }
 
@@ -300,8 +302,10 @@ ssize_t EglImageFactory::exportVAImages(AVFrame *frame, uint32_t exportFlags, EG
         const int EGL_ATTRIB_COUNT = 33 * 2;
         EGLAttrib attribs[EGL_ATTRIB_COUNT] = {
             EGL_LINUX_DRM_FOURCC_EXT, (EGLAttrib)layer.drm_format,
-            EGL_WIDTH, i == 0 ? frame->width : frame->width / 2,
-            EGL_HEIGHT, i == 0 ? frame->height : frame->height / 2,
+            // §REVIEW-1215 R060：chroma plane 實際尺寸是 ceil(width/2)、ceil(height/2)，
+            // 原本的整數除法在奇數寬高時會少 1 像素。
+            EGL_WIDTH, i == 0 ? frame->width : AV_CEIL_RSHIFT(frame->width, 1),
+            EGL_HEIGHT, i == 0 ? frame->height : AV_CEIL_RSHIFT(frame->height, 1),
             EGL_IMAGE_PRESERVED_KHR, EGL_TRUE,
         };
 

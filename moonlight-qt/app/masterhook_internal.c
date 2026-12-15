@@ -31,10 +31,12 @@
 
 extern int g_QtDrmMasterFd;
 extern struct stat g_DrmMasterStat;
+extern pthread_mutex_t g_DrmStateLock;
 extern bool g_DisableDrmHooks;
 
 #define MAX_SDL_FD_COUNT 8
-int g_SdlDrmMasterFds[MAX_SDL_FD_COUNT];
+// §REVIEW-1215 R053：未使用槽位是 -1（原本預設 0 會被 close(0) 誤認成有效 fd）
+int g_SdlDrmMasterFds[MAX_SDL_FD_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 int g_SdlDrmMasterFdCount = 0;
 pthread_mutex_t g_FdTableLock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -42,12 +44,11 @@ pthread_mutex_t g_FdTableLock = PTHREAD_MUTEX_INITIALIZER;
 int getSdlFdEntryIndex(bool unused)
 {
     for (int i = 0; i < MAX_SDL_FD_COUNT; i++) {
-        // We slightly bend the FD rules here by treating 0
-        // as invalid since that's our global default value.
-        if (unused && g_SdlDrmMasterFds[i] <= 0) {
+        // §REVIEW-1215 R053：-1 代表未使用，fd 0 是合法 fd
+        if (unused && g_SdlDrmMasterFds[i] < 0) {
             return i;
         }
-        else if (!unused && g_SdlDrmMasterFds[i] > 0) {
+        else if (!unused && g_SdlDrmMasterFds[i] >= 0) {
             return i;
         }
     }
@@ -62,7 +63,8 @@ bool removeSdlFd(int fd)
     if (g_SdlDrmMasterFdCount != 0) {
         // Clear the entry for this fd from the table
         for (int i = 0; i < MAX_SDL_FD_COUNT; i++) {
-            if (fd == g_SdlDrmMasterFds[i]) {
+            // §REVIEW-1215 R053：只比對已配置槽位，close(0) 不可命中未使用項
+            if (g_SdlDrmMasterFds[i] >= 0 && fd == g_SdlDrmMasterFds[i]) {
                 g_SdlDrmMasterFds[i] = -1;
                 g_SdlDrmMasterFdCount--;
                 break;
@@ -85,19 +87,18 @@ int takeMasterFromSdlFd()
 
     // Since all SDL FDs are actually dups of each other
     // we can take master from any one of them.
+    // §REVIEW-1215 R053：持鎖直到 drmDropMaster 完成，避免中途被 close() 關閉並重用 fd
     pthread_mutex_lock(&g_FdTableLock);
     int fdIndex = getSdlFdEntryIndex(false);
     if (fdIndex != -1) {
         fd = g_SdlDrmMasterFds[fdIndex];
+        if (fd >= 0 && drmDropMaster(fd) == 0) {
+            pthread_mutex_unlock(&g_FdTableLock);
+            return fd;
+        }
     }
     pthread_mutex_unlock(&g_FdTableLock);
-
-    if (fd >= 0 && drmDropMaster(fd) == 0) {
-        return fd;
-    }
-    else {
-        return -1;
-    }
+    return -1;
 }
 
 int openHook(typeof(open) *real_open, typeof(close) *real_close, const char *pathname, int flags, va_list va)
@@ -119,16 +120,24 @@ int openHook(typeof(open) *real_open, typeof(close) *real_close, const char *pat
         return fd;
     }
 
+    // §REVIEW-1215 R053：在 g_DrmStateLock 內取 master fd 與 stat 快照，避免和 Qt 端更新競賽
+    int qtMasterFd;
+    struct stat masterStat;
+    pthread_mutex_lock(&g_DrmStateLock);
+    qtMasterFd = g_QtDrmMasterFd;
+    masterStat = g_DrmMasterStat;
+    pthread_mutex_unlock(&g_DrmStateLock);
+
     // If the file was successfully opened and we have a DRM master FD,
     // check if the FD we just opened is a DRM device.
-    if (fd >= 0 && g_QtDrmMasterFd != -1) {
+    if (fd >= 0 && qtMasterFd != -1) {
         if (strncmp(pathname, "/dev/dri/card", 13) == 0) {
             // It's a DRM device, but is it _our_ DRM device?
             struct stat fdstat;
 
             fstat(fd, &fdstat);
-            if (g_DrmMasterStat.st_dev == fdstat.st_dev &&
-                    g_DrmMasterStat.st_ino == fdstat.st_ino) {
+            if (masterStat.st_dev == fdstat.st_dev &&
+                    masterStat.st_ino == fdstat.st_ino) {
                 int freeFdIndex;
                 int allocatedFdIndex;
 
@@ -163,7 +172,7 @@ int openHook(typeof(open) *real_open, typeof(close) *real_close, const char *pat
                 }
                 else {
                     // Drop master on Qt's FD so we can pick it up for SDL.
-                    if (drmDropMaster(g_QtDrmMasterFd) < 0) {
+                    if (drmDropMaster(qtMasterFd) < 0) {
                         pthread_mutex_unlock(&g_FdTableLock);
                         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                      "Failed to drop master on Qt DRM FD: %d",
@@ -187,7 +196,7 @@ int openHook(typeof(open) *real_open, typeof(close) *real_close, const char *pat
                     // §REVIEW-1104：第二次 open 失敗時 master 已從 Qt 拿掉，要還回去，否則兩邊都不是 master
                     if (fd < 0) {
                         int savedErrno = errno;
-                        if (drmSetMaster(g_QtDrmMasterFd) < 0) {
+                        if (drmSetMaster(qtMasterFd) < 0) {
                             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                          "Failed to restore master to Qt DRM FD: %d",
                                          errno);
@@ -203,7 +212,7 @@ int openHook(typeof(open) *real_open, typeof(close) *real_close, const char *pat
                         int savedErrno = errno;
                         real_close(fd);
                         fd = -1;
-                        if (drmSetMaster(g_QtDrmMasterFd) < 0) {
+                        if (drmSetMaster(qtMasterFd) < 0) {
                             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                          "Failed to restore master to Qt DRM FD: %d",
                                          errno);

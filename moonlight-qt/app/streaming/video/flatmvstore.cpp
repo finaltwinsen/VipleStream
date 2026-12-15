@@ -421,6 +421,13 @@ void scheduleRetry(int delayMs)
 }
 bool shouldRetryServerAssist()
 {
+    // §REVIEW-1215 R069：協力停用後兩個 renderer 都不再走到 maybeLog()（d3d11va 的 srvFeed、vkfruc 的
+    // prepareSrvAssistField 都提前返回），收幀窗口（g_SourceSlowNow／g_SourceOkWindows）就停在停用那一刻，
+    // 「收幀偏慢」停用的永遠等不到重試。這個函式只在協力停用期間由同一條繪製執行緒每幀呼叫，在這裡補叫；
+    // 未滿 10 秒時 maybeLog() 只比一次時間就返回。
+    if (g_ClientAutoOff.load()) {
+        maybeLog();
+    }
     const uint64_t now = SDL_GetTicks64();
     const uint64_t at = g_RetryAtMs.load();
     if (at == 0 || now < at || g_HostAutoOff.load() || !vectorsRecent(2500)) {

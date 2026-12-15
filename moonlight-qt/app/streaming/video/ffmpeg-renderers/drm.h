@@ -10,6 +10,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <cerrno>
 #include <set>
 #include <unordered_map>
 #include <mutex>
@@ -86,10 +87,23 @@ class DrmRenderer : public IFFmpegRenderer {
             return m_Prop->prop_id;
         }
 
+        // §REVIEW-1215 R060：SIGNED_RANGE 的值是二補數 int64，不能當 unsigned range 回傳，
+        // 否則負界限會變成巨大 unsigned，違反 std::clamp 的 lo<=hi 前置條件（UB）。
         std::optional<std::pair<uint64_t, uint64_t>> range() const {
-            if ((m_Prop->flags & (DRM_MODE_PROP_RANGE | DRM_MODE_PROP_SIGNED_RANGE)) &&
+            if ((m_Prop->flags & DRM_MODE_PROP_RANGE) &&
                 m_Prop->count_values == 2) {
                 return std::make_pair(m_Prop->values[0], m_Prop->values[1]);
+            }
+            else {
+                return std::nullopt;
+            }
+        }
+
+        std::optional<std::pair<int64_t, int64_t>> signedRange() const {
+            if ((m_Prop->flags & DRM_MODE_PROP_SIGNED_RANGE) &&
+                m_Prop->count_values == 2) {
+                return std::make_pair(static_cast<int64_t>(m_Prop->values[0]),
+                                      static_cast<int64_t>(m_Prop->values[1]));
             }
             else {
                 return std::nullopt;
@@ -99,6 +113,14 @@ class DrmRenderer : public IFFmpegRenderer {
         uint64_t clamp(uint64_t value) const {
             if (auto range = this->range()) {
                 return std::clamp(value, range->first, range->second);
+            }
+            else if (auto range = this->signedRange()) {
+                if (range->first > range->second) {
+                    // §REVIEW-1215 R060：驅動回報倒置範圍時不要呼叫 std::clamp
+                    return value;
+                }
+                return static_cast<uint64_t>(std::clamp<int64_t>(
+                    static_cast<int64_t>(value), range->first, range->second));
             }
             else {
                 return value;
@@ -159,6 +181,11 @@ class DrmRenderer : public IFFmpegRenderer {
         }
 
         void load(int fd, uint32_t objectId, uint32_t objectType) {
+            // §REVIEW-1215 R060：重試載入前先清掉舊物件殘留的屬性。取不到屬性表時仍照原本記下
+            // id／type：encoder 物件本來就沒有屬性表（核心一律回 EINVAL），isValid() 只代表
+            // 「已指定物件」；缺屬性的解參考由 setProp／flipPlane 的判空擋住。
+            m_Props.clear();
+
             drmModeObjectPropertiesPtr props = drmModeObjectGetProperties(fd, objectId, objectType);
             if (props) {
                 for (uint32_t i = 0; i < props->count_props; i++) {
@@ -170,6 +197,12 @@ class DrmRenderer : public IFFmpegRenderer {
                 }
 
                 drmModeFreeObjectProperties(props);
+            }
+            else if (objectType != DRM_MODE_OBJECT_ENCODER) {
+                // encoder 取不到屬性是預期行為，不印
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "drmModeObjectGetProperties(type=%u id=%u) failed: %d",
+                             objectType, objectId, errno);
             }
 
             m_ObjectId = objectId;
@@ -354,7 +387,9 @@ class DrmRenderer : public IFFmpegRenderer {
             if (m_Atomic) {
                 std::lock_guard lg { m_Lock };
 
-                ret = set(*plane.property("FB_ID"), fbId, false);
+                const DrmProperty* fbIdProp = plane.property("FB_ID");
+                // §REVIEW-1215 R060：缺 FB_ID 屬性時不要解參考 nullptr
+                ret = fbIdProp && set(*fbIdProp, fbId, false);
                 if (ret) {
                     // If we updated the FB_ID property, free the old pending buffer.
                     // Otherwise, we'll free the new buffer which was never used.
@@ -422,15 +457,26 @@ class DrmRenderer : public IFFmpegRenderer {
             std::lock_guard lg { m_Lock };
 
             if (m_Atomic) {
-                ret = ret && set(*plane.property("CRTC_ID"), crtcId, false);
-                ret = ret && set(*plane.property("CRTC_X"), crtcX, false);
-                ret = ret && set(*plane.property("CRTC_Y"), crtcY, false);
-                ret = ret && set(*plane.property("CRTC_W"), crtcW, false);
-                ret = ret && set(*plane.property("CRTC_H"), crtcH, false);
-                ret = ret && set(*plane.property("SRC_X"), srcX, false);
-                ret = ret && set(*plane.property("SRC_Y"), srcY, false);
-                ret = ret && set(*plane.property("SRC_W"), srcW, false);
-                ret = ret && set(*plane.property("SRC_H"), srcH, false);
+                // §REVIEW-1215 R060：必要屬性可能因驅動缺漏或載入失敗而不存在，逐一判空
+                auto setProp = [&](const char* name, uint64_t value) {
+                    const DrmProperty* prop = plane.property(name);
+                    if (!prop) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                     "Plane %u lacks required property '%s'",
+                                     plane.objectId(), name);
+                        return false;
+                    }
+                    return set(*prop, value, false);
+                };
+                ret = setProp("CRTC_ID", crtcId);
+                ret = ret && setProp("CRTC_X", crtcX);
+                ret = ret && setProp("CRTC_Y", crtcY);
+                ret = ret && setProp("CRTC_W", crtcW);
+                ret = ret && setProp("CRTC_H", crtcH);
+                ret = ret && setProp("SRC_X", srcX);
+                ret = ret && setProp("SRC_Y", srcY);
+                ret = ret && setProp("SRC_W", srcW);
+                ret = ret && setProp("SRC_H", srcH);
             }
             else {
                 auto& planeConfig = m_PlaneConfigs[plane.objectId()];
@@ -494,17 +540,29 @@ class DrmRenderer : public IFFmpegRenderer {
             drmModeAtomicReqPtr oldReq = nullptr;
             std::swap(oldReq, m_AtomicReq);
 
+            // §REVIEW-1215 R060：同 configurePlane()，缺必要屬性時回傳失敗而不是解參考 nullptr
+            auto setProp = [&](const char* name, uint64_t value) {
+                const DrmProperty* prop = plane.property(name);
+                if (!prop) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                 "Plane %u lacks required property '%s'",
+                                 plane.objectId(), name);
+                    return false;
+                }
+                return set(*prop, value, false);
+            };
+
             bool ret = true;
-            ret = ret && set(*plane.property("CRTC_ID"), crtcId, false);
-            ret = ret && set(*plane.property("FB_ID"), fbId, false);
-            ret = ret && set(*plane.property("CRTC_X"), crtcX, false);
-            ret = ret && set(*plane.property("CRTC_Y"), crtcY, false);
-            ret = ret && set(*plane.property("CRTC_W"), crtcW, false);
-            ret = ret && set(*plane.property("CRTC_H"), crtcH, false);
-            ret = ret && set(*plane.property("SRC_X"), srcX, false);
-            ret = ret && set(*plane.property("SRC_Y"), srcY, false);
-            ret = ret && set(*plane.property("SRC_W"), srcW, false);
-            ret = ret && set(*plane.property("SRC_H"), srcH, false);
+            ret = setProp("CRTC_ID", crtcId);
+            ret = ret && setProp("FB_ID", fbId);
+            ret = ret && setProp("CRTC_X", crtcX);
+            ret = ret && setProp("CRTC_Y", crtcY);
+            ret = ret && setProp("CRTC_W", crtcW);
+            ret = ret && setProp("CRTC_H", crtcH);
+            ret = ret && setProp("SRC_X", srcX);
+            ret = ret && setProp("SRC_Y", srcY);
+            ret = ret && setProp("SRC_W", srcW);
+            ret = ret && setProp("SRC_H", srcH);
 
             if (ret) {
                 SDL_assert(m_AtomicReq);
@@ -530,7 +588,8 @@ class DrmRenderer : public IFFmpegRenderer {
 
         bool apply() {
             if (!m_Atomic) {
-                return 0;
+                // §REVIEW-1215 R060：legacy 路徑已由 flipPlane() 同步送 drmModeSetPlane()，沒有失敗事由
+                return true;
             }
 
             drmModeAtomicReqPtr req = nullptr;

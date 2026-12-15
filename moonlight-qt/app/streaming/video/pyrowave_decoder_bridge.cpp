@@ -865,6 +865,9 @@ void PyroWaveDecoderBridge::cleanupZeroCopy()
     if (m_Interop.device != VK_NULL_HANDLE) {
         // GPU 還沒做完就拆 semaphore／command pool 是 Vulkan 未定義行為；等不到時寧可洩漏到行程結束
         const bool gpuIdle = (m_DoneSem == VK_NULL_HANDLE) || waitPreviousGpuWork();
+        // §REVIEW-1215 R070：不修——等不到時這裡只漏掉 semaphore／command pool，cleanup() 接著仍會銷毀 decoder 與 device 包裝，
+        // 還在跑的指令緩衝區引用的 decoder 資源就被放掉。改成連 decoder 一起漏掉的話，它的緩衝區會留在借來的 VkDevice 上，
+        // renderer 之後銷毀那個 device 時一樣有還活著的子物件；兩邊都是未定義行為，要能造出 GPU 逾時（1 秒）才比得出哪個比較不壞。
         if (!gpuIdle) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-PYROWAVE-ZC] GPU work still pending at cleanup; leaking command pool/semaphore");

@@ -35,6 +35,8 @@ bool VulkanVideoRenderer::isFeasibleOnThisSystem()
     // For now: assume feasible iff Windows + ffmpeg supports
     // AV_HWDEVICE_TYPE_VULKAN (compile-time check via header presence,
     // which app.pro guarantees via libavutil/hwcontext_vulkan.h).
+    // §REVIEW-1215 R068：不修——骨架還沒接進 renderer 的挑選流程，這個函式沒有呼叫端；
+    // 真正的探測要等接進去時一起做（上面的註解已寫明），現在先改回傳值沒有東西可以驗。
     return true;
 }
 
@@ -65,9 +67,13 @@ bool VulkanVideoRenderer::initialize(PDECODER_PARAMETERS params)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-VIDEO] §J.3.b.1 av_hwdevice_ctx_create(VULKAN) failed: %d (%s)",
                     rc, errBuf);
+        // §REVIEW-1215 R068：不修——這個類別還沒接進 renderer 的挑選流程（只有 ncnnfruc 的探測建一個臨時實例），
+        // 失敗原因目前沒有人讀；接進去時要改成不會讓整個 Vulkan 類別被跳過的原因，現在改等於先動退回行為。
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         return false;
     }
+    // §REVIEW-1215 R068：同一個實例重複 initialize 時先放掉上一次的裝置參照（第一次是空的，沒有作用）
+    av_buffer_unref(&m_HwDeviceCtx);
     m_HwDeviceCtx = hwDeviceCtx;
 
     // Log what ffmpeg picked.
@@ -105,7 +111,14 @@ bool VulkanVideoRenderer::prepareDecoderContext(AVCodecContext* context, AVDicti
                     "[VIPLE-VK-VIDEO] prepareDecoderContext called before initialize succeeded");
         return false;
     }
+    // §REVIEW-1215 R068：先放掉 context 上原有的參照（平常是空的），av_buffer_ref 配置失敗時回 false
+    av_buffer_unref(&context->hw_device_ctx);
     context->hw_device_ctx = av_buffer_ref(m_HwDeviceCtx);
+    if (context->hw_device_ctx == nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VK-VIDEO] prepareDecoderContext: av_buffer_ref(hw_device_ctx) failed");
+        return false;
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VK-VIDEO] §J.3.b.2 prepareDecoderContext: hw_device_ctx attached to AVCodecContext");
     return true;

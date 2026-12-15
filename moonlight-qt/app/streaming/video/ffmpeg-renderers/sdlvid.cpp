@@ -461,6 +461,7 @@ ReadbackRetry:
                     m_Texture = nullptr;
                 }
             }
+            // §REVIEW-1215 R065：不成立——跳回去後 frame 會換成讀回的軟體幀（拿不到就 return），不會再進這個 CUDA 分支，不是無限迴圈
             goto ReadbackRetry;
         }
 #else

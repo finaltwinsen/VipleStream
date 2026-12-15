@@ -32,5 +32,6 @@ private:
     SDL_Window* m_Window;
     int m_VideoWidth, m_VideoHeight;
     int m_LastWindowPosX, m_LastWindowPosY;
+    int m_LastWindowWidth, m_LastWindowHeight;
 };
 

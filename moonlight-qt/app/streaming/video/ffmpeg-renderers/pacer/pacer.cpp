@@ -90,12 +90,17 @@ Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats) :
 
 Pacer::~Pacer()
 {
+    // §REVIEW-1215 R061：m_Stopping 的寫入與條件變數 wakeAll 都要在 m_FrameQueueLock 內做，
+    // 否則 renderThread 在「檢查完 predicate、尚未進入 wait」之間會錯過喚醒而永久睡眠。
+    m_FrameQueueLock.lock();
     m_Stopping = true;
+    m_PacingQueueNotEmpty.wakeAll();
+    m_VsyncSignalled.wakeAll();
+    m_RenderQueueNotEmpty.wakeAll();
+    m_FrameQueueLock.unlock();
 
     // Stop the V-sync thread
     if (m_VsyncThread != nullptr) {
-        m_PacingQueueNotEmpty.wakeAll();
-        m_VsyncSignalled.wakeAll();
         SDL_WaitThread(m_VsyncThread, nullptr);
     }
 
@@ -105,7 +110,6 @@ Pacer::~Pacer()
 
     // Stop the render thread
     if (m_RenderThread != nullptr) {
-        m_RenderQueueNotEmpty.wakeAll();
         SDL_WaitThread(m_RenderThread, nullptr);
     }
     else {
@@ -164,8 +168,16 @@ int Pacer::vsyncThread(void *context)
     while (!me->m_Stopping) {
         if (async) {
             // Wait for the VSync source to invoke signalVsync() or 100ms to elapse
+            // §REVIEW-1215 R061：以受鎖保護的 pending 旗標搭配 predicate 等待，避免 frame callback
+            // 在處理上一格期間抵達時 wakeOne 遺失、要等 100ms timeout。
             me->m_FrameQueueLock.lock();
-            me->m_VsyncSignalled.wait(&me->m_FrameQueueLock, 100);
+            if (!me->m_VsyncPending && !me->m_Stopping) {
+                QDeadlineTimer deadline(100);
+                while (!me->m_VsyncPending && !me->m_Stopping && !deadline.hasExpired()) {
+                    me->m_VsyncSignalled.wait(&me->m_FrameQueueLock, deadline);
+                }
+            }
+            me->m_VsyncPending = false;
             me->m_FrameQueueLock.unlock();
         }
         else {
@@ -292,9 +304,11 @@ void Pacer::handleVsync(int timeUntilNextVsyncUs)
     while (m_PacingQueue.count() > frameDropTarget) {
         AVFrame* frame = m_PacingQueue.dequeue();
 
+        // §REVIEW-1215 R061：pacerDroppedFrames 在 decoder.h 是 plain uint32_t，
+        // 兩條執行緒的遞增都放在 m_FrameQueueLock 內序列化。
+        m_VideoStats->pacerDroppedFrames++;
         // Drop the lock while we call av_frame_free()
         m_FrameQueueLock.unlock();
-        m_VideoStats->pacerDroppedFrames++;
         av_frame_free(&frame);
         m_FrameQueueLock.lock();
     }
@@ -310,29 +324,38 @@ void Pacer::handleVsync(int timeUntilNextVsyncUs)
         // §PERF-1113：等到「下一個 vblank 前 TIMER_SLACK_MS」為止，以微秒計算。slack 本身沒有改。
         const int slackUs = TIMER_SLACK_MS * 1000;
         const int waitUs = SDL_max(timeUntilNextVsyncUs, slackUs) - slackUs;
-        bool gotFrame;
+        // §REVIEW-1215 R061：條件變數可能虛假喚醒，醒來後要重查 PacingQueue 非空才能 dequeue。
+        bool gotFrame = false;
+        do {
 #ifdef Q_OS_WIN32
-        // Windows 的 QWaitCondition 只有毫秒精度，而且 QDeadlineTimer 換算成毫秒時是無條件進位（會吃掉最多 1 ms 的
-        // slack）。這裡自己換算成毫秒、無條件捨去——和改成微秒之前在每個更新率都相同（複核 11-13：原本寫成
-        // 「讓出 0.1 ms」會讓 144 Hz 多等 1 ms，留給繪製的時間從 2.9 ms 剩 1.9 ms）
-        gotFrame = m_PacingQueueNotEmpty.wait(&m_FrameQueueLock, (unsigned long)(waitUs / 1000));
+            // Windows 的 QWaitCondition 只有毫秒精度，而且 QDeadlineTimer 換算成毫秒時是無條件進位（會吃掉最多 1 ms 的
+            // slack）。這裡自己換算成毫秒、無條件捨去——和改成微秒之前在每個更新率都相同（複核 11-13：原本寫成
+            // 「讓出 0.1 ms」會讓 144 Hz 多等 1 ms，留給繪製的時間從 2.9 ms 剩 1.9 ms）
+            gotFrame = m_PacingQueueNotEmpty.wait(&m_FrameQueueLock, (unsigned long)(waitUs / 1000));
 #else
-        gotFrame = m_PacingQueueNotEmpty.wait(&m_FrameQueueLock,
-                                              QDeadlineTimer(std::chrono::microseconds(waitUs), Qt::PreciseTimer));
+            gotFrame = m_PacingQueueNotEmpty.wait(&m_FrameQueueLock,
+                                                  QDeadlineTimer(std::chrono::microseconds(waitUs), Qt::PreciseTimer));
 #endif
-        if (!gotFrame) {
-            m_FrameQueueLock.unlock();
-            return;
-        }
+            if (m_Stopping) {
+                m_FrameQueueLock.unlock();
+                return;
+            }
+            if (!gotFrame) {
+                if (m_PacingQueue.isEmpty()) {
+                    m_FrameQueueLock.unlock();
+                    return;
+                }
+                break;
+            }
+        } while (m_PacingQueue.isEmpty());
 
         m_DiagVsLate.fetch_add(1, std::memory_order_relaxed);  // §PACER-DIAG
-
-        if (m_Stopping) {
-            m_FrameQueueLock.unlock();
-            return;
-        }
     }
 
+    if (m_Stopping) {
+        m_FrameQueueLock.unlock();
+        return;
+    }
     // Place the first frame on the render queue
     enqueueFrameForRenderingAndUnlock(m_PacingQueue.dequeue());
 }
@@ -405,7 +428,11 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
 
 void Pacer::signalVsync()
 {
+    // §REVIEW-1215 R061：在鎖內設定 pending 再 wakeOne，vsyncThread 醒來以 predicate 確認並清除。
+    m_FrameQueueLock.lock();
+    m_VsyncPending = true;
     m_VsyncSignalled.wakeOne();
+    m_FrameQueueLock.unlock();
 }
 
 void Pacer::renderFrame(AVFrame* frame)
@@ -525,9 +552,10 @@ void Pacer::renderFrame(AVFrame* frame)
     while (m_RenderQueue.count() > frameDropTarget) {
         AVFrame* frame = m_RenderQueue.dequeue();
 
+        // §REVIEW-1215 R061：與 handleVsync 相同，遞增放在 m_FrameQueueLock 內避免兩條執行緒同時寫同一欄位。
+        m_VideoStats->pacerDroppedFrames++;
         // Drop the lock while we call av_frame_free()
         m_FrameQueueLock.unlock();
-        m_VideoStats->pacerDroppedFrames++;
         av_frame_free(&frame);
         m_FrameQueueLock.lock();
     }

@@ -1,6 +1,13 @@
 // VipleStream §J.3.e.2.i — VkFrucRenderer
 // See vkfruc.h header + docs/J.3.e.2.i_vulkan_native_renderer.md.
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+#include <cstdlib>
+#endif
 #include "vkfruc.h"
 #include "vkfruc-aftermath.h"
 #include "path.h"  // §J.3.e.X Path β — Path::getDataFilePath / getCacheFileInfo for RIFE model + pipeline cache
@@ -405,6 +412,61 @@ AVPixelFormat VkFrucRenderer::getPreferredPixelFormat(int videoFormat)
     return AV_PIX_FMT_VULKAN;
 }
 
+// §GPU-PICK-COMPOSITOR：問 X server（XWayland 也算）它用哪個 DRM 裝置繪圖，回傳裝置的 major:minor。
+// 用 dlopen 取 libxcb／libxcb-dri3，不增加連結相依；問不到（沒有 X、沒有 DRI3、函式庫不在）就回 false。
+static bool viple_query_x_render_device(unsigned* outMajor, unsigned* outMinor)
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct XcbScreenIter { void* data; int rem; int index; };
+    struct XcbCookie { unsigned int sequence; };
+    void* xcb = dlopen("libxcb.so.1", RTLD_NOW | RTLD_LOCAL);
+    void* dri3 = xcb ? dlopen("libxcb-dri3.so.0", RTLD_NOW | RTLD_LOCAL) : nullptr;
+    bool ok = false;
+    if (xcb && dri3) {
+        auto fConnect = (void* (*)(const char*, int*))dlsym(xcb, "xcb_connect");
+        auto fHasError = (int (*)(void*))dlsym(xcb, "xcb_connection_has_error");
+        auto fDisconnect = (void (*)(void*))dlsym(xcb, "xcb_disconnect");
+        auto fGetSetup = (const void* (*)(void*))dlsym(xcb, "xcb_get_setup");
+        auto fRoots = (XcbScreenIter (*)(const void*))dlsym(xcb, "xcb_setup_roots_iterator");
+        auto fOpen = (XcbCookie (*)(void*, uint32_t, uint32_t))dlsym(dri3, "xcb_dri3_open");
+        auto fOpenReply = (void* (*)(void*, XcbCookie, void**))dlsym(dri3, "xcb_dri3_open_reply");
+        auto fOpenFds = (int* (*)(void*, void*))dlsym(dri3, "xcb_dri3_open_reply_fds");
+        if (fConnect && fHasError && fDisconnect && fGetSetup && fRoots && fOpen && fOpenReply && fOpenFds) {
+            void* conn = fConnect(nullptr, nullptr);
+            if (conn && !fHasError(conn)) {
+                XcbScreenIter it = fRoots(fGetSetup(conn));
+                if (it.data && it.rem > 0) {
+                    const uint32_t root = *(const uint32_t*)it.data;  // xcb_screen_t 的第一個欄位是 root
+                    void* reply = fOpenReply(conn, fOpen(conn, root, 0), nullptr);
+                    if (reply) {
+                        // 回覆結構的第 2 個位元組是 nfd；沒有附 fd 時 fds 指到回覆之後的記憶體，不可以讀
+                        const bool hasFd = ((const uint8_t*)reply)[1] >= 1;
+                        int* fds = hasFd ? fOpenFds(conn, reply) : nullptr;
+                        if (fds && fds[0] >= 0) {
+                            struct stat st;
+                            if (fstat(fds[0], &st) == 0 && S_ISCHR(st.st_mode)) {
+                                *outMajor = major(st.st_rdev);
+                                *outMinor = minor(st.st_rdev);
+                                ok = true;
+                            }
+                            close(fds[0]);
+                        }
+                        free(reply);
+                    }
+                }
+            }
+            if (conn) fDisconnect(conn);
+        }
+    }
+    if (dri3) dlclose(dri3);
+    if (xcb) dlclose(xcb);
+    return ok;
+#else
+    (void)outMajor; (void)outMinor;
+    return false;
+#endif
+}
+
 bool VkFrucRenderer::isPixelFormatSupported(int videoFormat, AVPixelFormat pixelFormat)
 {
     // §B Phase B 重啟 — composite path 只接 D3D11 hwfmt.
@@ -442,6 +504,8 @@ VkFrucRenderer::~VkFrucRenderer()
 {
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 dtor");
+    // §REVIEW-1215 R067：不修——teardownCompositeVAAPI() 在 wait idle 之前就銷毀匯入的影像（最後一幀的 GPU 工作可能還在讀）。
+    // 在這裡先停 NVOF worker 再等 GPU 閒置會改變結束時的順序，這條路徑有退出卡住的前科（v1.4.112），沒有在 Linux 實機驗過不動。
     // §B Phase B 重啟 — tear down composite resources BEFORE the main
     // teardown() so the bridge can drop its imported VkImages while the
     // VkDevice is still alive (teardown destroys the VkDevice).
@@ -732,6 +796,8 @@ void VkFrucRenderer::teardown()
     // §J.3.e.2.i.3.e — drain GPU first.  Pending submits may still hold
     // image views / descriptor sets / cmd buffers; if we destroy them
     // mid-flight the driver will explode (or silently corrupt).
+    // §REVIEW-1215 R067：不修——NVOF worker 要到 destroyOpticalFlowSession() 才停，wait idle 之後它還可能再送一筆工作。
+    // 提前停會改變結束時的順序（見解構子的說明），沒有實機驗過不動。
     if (m_Device != VK_NULL_HANDLE && m_pfnGetInstanceProcAddr) {
         auto pfnGetDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
             m_Instance, "vkGetDeviceProcAddr");
@@ -1041,7 +1107,16 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
         return false;
     }
     std::vector<VkPhysicalDevice> pds(pdCount);
-    pfnEnumPDs(m_Instance, &pdCount, pds.data());
+    // §REVIEW-1215 R067：第二次列舉失敗或回來的數量變少時，原本會拿沒填到的空 handle 去查屬性。
+    // VK_INCOMPLETE（正值）算成功，照實際填入的數量用
+    const VkResult pdEnumVr = pfnEnumPDs(m_Instance, &pdCount, pds.data());
+    if (pdEnumVr < 0 || pdCount == 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-VKFRUC] §J.3.e.2.i.2 vkEnumeratePhysicalDevices failed (%d, count=%u)",
+                     (int)pdEnumVr, pdCount);
+        return false;
+    }
+    pds.resize(pdCount);
 
     // Pick first device with a queue family that supports both graphics
     // and present on m_Surface.  Prefer DISCRETE_GPU; fall back to whatever
@@ -1049,6 +1124,16 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
     // family — same pattern as Android's pick_physical_device_and_queue.
     int discreteIdx = -1, anyIdx = -1;
     uint32_t discreteQF = UINT32_MAX, anyQF = UINT32_MAX;
+    // §GPU-PICK-COMPOSITOR：兩張以上顯卡時，選「桌面（X／XWayland）正在用的那一張」。選到另一張，每一幀都要
+    // 跨顯卡複製才能顯示（兩張同型號 NVIDIA 實測每幀 30 ms、延遲堆到一秒以上）。哪一張是桌面用的會隨開機改變。
+    int compIdx = -1;
+    uint32_t compQF = UINT32_MAX;
+    unsigned compMajor = 0, compMinor = 0;
+    const bool haveCompDev = (pdCount > 1) && viple_query_x_render_device(&compMajor, &compMinor);
+#ifdef VK_EXT_physical_device_drm
+    auto pfnGetPDProps2 = (PFN_vkGetPhysicalDeviceProperties2)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetPhysicalDeviceProperties2");
+#endif
     for (uint32_t i = 0; i < pdCount; i++) {
         VkPhysicalDeviceProperties pdp = {};
         pfnGetPDProps(pds[i], &pdp);
@@ -1065,6 +1150,26 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
             if (!surfaceOk || !gfxOk) continue;
 
             if (anyIdx < 0) { anyIdx = (int)i; anyQF = qf; }
+#ifdef VK_EXT_physical_device_drm
+            if (haveCompDev && pfnGetPDProps2 && compIdx < 0) {
+                VkPhysicalDeviceDrmPropertiesEXT drm = {};
+                drm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
+                VkPhysicalDeviceProperties2 p2 = {};
+                p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                p2.pNext = &drm;
+                pfnGetPDProps2(pds[i], &p2);
+                const bool renderHit = drm.hasRender && (unsigned)drm.renderMajor == compMajor
+                                       && (unsigned)drm.renderMinor == compMinor;
+                const bool primaryHit = drm.hasPrimary && (unsigned)drm.primaryMajor == compMajor
+                                        && (unsigned)drm.primaryMinor == compMinor;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VKFRUC-GPUPICK] PD[%u] drm render=%lld:%lld primary=%lld:%lld desktop=%u:%u%s",
+                            i, (long long)drm.renderMajor, (long long)drm.renderMinor,
+                            (long long)drm.primaryMajor, (long long)drm.primaryMinor,
+                            compMajor, compMinor, (renderHit || primaryHit) ? " <- desktop GPU" : "");
+                if (renderHit || primaryHit) { compIdx = (int)i; compQF = qf; }
+            }
+#endif
             if (pdp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
                 && discreteIdx < 0) {
                 discreteIdx = (int)i; discreteQF = qf;
@@ -1076,7 +1181,12 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
                     i, pdp.deviceName, (int)pdp.deviceType, pdp.apiVersion);
     }
 
-    if (discreteIdx >= 0) {
+    if (compIdx >= 0) {
+        m_PhysicalDevice = pds[compIdx];
+        m_QueueFamily    = compQF;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-GPUPICK] using PD[%d]: the desktop renders on it", compIdx);
+    } else if (discreteIdx >= 0) {
         m_PhysicalDevice = pds[discreteIdx];
         m_QueueFamily    = discreteQF;
     } else if (anyIdx >= 0) {
@@ -1441,6 +1551,10 @@ bool VkFrucRenderer::createLogicalDevice()
                 }
             }
         }
+        // §REVIEW-1215 R067：不修——下面沒有排除「OF family 剛好就是上面選到的 compute family」，那種組合會對同一個 family
+        // 放兩筆 VkDeviceQueueCreateInfo（vkCreateDevice 不允許）。NVOF 只有 NVIDIA 有，它的 optical flow family 沒有
+        // COMPUTE 位元，不會被 compute 探測選中，所以目前不會發生；要確認看啟動 log 列出的各 queue family 旗標。
+        // 加排除條件會讓那種組合改成兩條執行緒共用一個 queue，屬於 queue family 選法的改動，沒有那種硬體可驗。
         if (m_OpticalFlowQueueFamily != UINT32_MAX
             && m_OpticalFlowQueueFamily != m_QueueFamily
             && m_OpticalFlowQueueFamily != m_DecodeQueueFamily) {
@@ -1682,6 +1796,9 @@ bool VkFrucRenderer::createLogicalDevice()
 bool VkFrucRenderer::loadNvOfApi()
 {
 #ifdef Q_OS_WIN32
+    // §REVIEW-1215 R067：不修——沒帶路徑的 LoadLibraryA 會先找程式目錄。這個 DLL 隨 NVIDIA 驅動裝在系統目錄、不隨程式出貨；
+    // 能寫程式目錄的人本來就能換掉 exe 與其他 DLL，限定只搜系統目錄沒有多擋到什麼，卻可能讓驅動把它（或它的相依 DLL）
+    // 放在別處的機器載不到、NVOF 無聲失效。要改得在幾版 NVIDIA 驅動上確認 NVOF 仍啟用。
     HMODULE hMod = LoadLibraryA("nvofapi64.dll");
     if (!hMod) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -1977,6 +2094,9 @@ bool VkFrucRenderer::createOpticalFlowSession(uint32_t width, uint32_t height)
         m_OpticalFlowQueueFamily,
         m_ComputeQueueFamily);
 
+    // §REVIEW-1215 R067：不修——兩張輸入影像是 EXCLUSIVE，卻由 graphics queue 寫、OF queue 讀，沒有所有權轉移（規格違規，
+    // validation layer 會報）。NVOF 只在 NVIDIA 驅動上存在，長期這樣跑沒出過錯；改成 CONCURRENT 要重量 NVOF 的效能
+    // （§J.3.e.2.i.52 當初就是為了效能只改 flow 影像），沒有量測不改。
     const VkFormat NV12_FMT = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
     const VkFormat FLOW_FMT = VK_FORMAT_R16G16_S10_5_NV;
     if (!allocImage(NV12_FMT, width, height, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -2421,6 +2541,8 @@ void VkFrucRenderer::runAutotierTransition()
         }
         return -2;
     }();
+    // §REVIEW-1215 R067：不修——VIPLE_VKFRUC_TIER 強制檔位時直接 return，不會跑函式後段對 chain level／async／RIFE 的同步。
+    // 只有開發用環境變數走得到（不是設定項）；把後段抽出來共用會動到檔位狀態機的轉移。
     if (s_EnvTierForce != -2) {
         int v = s_EnvTierForce;
         if (v < -1) v = -1;
@@ -2578,6 +2700,9 @@ void VkFrucRenderer::runAutotierTransition()
             now - m_LastDowngradeTime).count();
         const bool coolDownOk = (sinceLastDemoteMs >= 10000);
         if (coolDownOk && latencyMs < promoteThreshMs && m_TierLatencyLowFrames >= 60) {
+            // §REVIEW-1215 R067：不修——上限是 T1 時（入門顯卡、未知顯卡，或主機協力補幀逾時退回），T0 會直接升到 T2、超過上限。
+            // 這是 §R2-ζ-2 刻意的「跳過 T1」與上限之間的衝突：夾到上限就等於讓這些機器停在「永遠不會被用到」的 T1，
+            // 夾回 T0 則永遠升不回去。哪一種對要有入門顯卡實測才能定，屬於檔位狀態機的轉移，不在這裡改。
             target = (cur == 0) ? 2 : (cur + 1);  // T0 skip T1 直接 T2
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC-TIER] T%d → T%d (promote: latency=%.2fms < %.2fms "
@@ -2700,6 +2825,9 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
     const double oldestLatencyMs = m_LatencyHistMs[m_LatencyHistIdx];
     m_LatencyHistMs[m_LatencyHistIdx] = latencyMs;
     m_LatencyHistIdx = (m_LatencyHistIdx + 1) & 7u;  // mod 8
+    // §REVIEW-1215 R067：不修——ring 第一次繞回的那一次呼叫（暖機後第 8 幀），oldestLatencyMs 讀到的是還沒寫過的 0，
+    // 斜率會被算成 latency/8，延遲高於 40 ms 時多升一級並進入 5 秒保持。只發生一次；但這是丟幀判定的輸入，
+    // 改了會動到節流的行為，要跑串流對照丟幀統計才能確認沒有別的影響。
     if (!m_LatencyHistFilled && m_LatencyHistIdx == 0) m_LatencyHistFilled = true;
     const double slopeMsPerFrame = m_LatencyHistFilled
         ? (latencyMs - oldestLatencyMs) / 8.0
@@ -2910,6 +3038,11 @@ void VkFrucRenderer::nvOfWorkerLoop()
             m_NvOfProfDispatchCount.fetch_add(1, std::memory_order_relaxed);
             m_NvOfProfConsecFails.store(0, std::memory_order_relaxed);
         } else {
+            // §REVIEW-1215 R067：不修——失敗時這裡沒有補 signal outSigVal，而 render thread 送單後已經把 m_NvOfTimelineValue
+            // 推到 outSigVal，下一幀單一 cmd 的 dual submit 會等這個值。SDK 失敗時自己有沒有 signal 無從得知（不開源），
+            // 也沒看過實際失敗的紀錄；要修得改兩個執行緒之間的交接（成功後才推進，或失敗時由這裡補 signal），
+            // 屬於每幀路徑的同步改動，要能讓 nvOFExecuteVk 失敗的 NVIDIA 實機才驗得了。
+            // 報告說的「in-flight 時丟單」不成立：computeNvOfActiveThisFrame() 在 in-flight 時就不會送單。
             m_NvOfProfFailCount.fetch_add(1, std::memory_order_relaxed);
             uint64_t newConsec = m_NvOfProfConsecFails.fetch_add(1, std::memory_order_relaxed) + 1;
             if (newConsec >= 30 && m_NvOfReady.load()) {
@@ -3251,6 +3384,10 @@ void VkFrucRenderer::flushDumpSlotIfPending(uint32_t slotIdx)
     // lock, then take the lock once and either commit them all or drop
     // them all.  Counter only advances on commit.
     DumpJob candidates[3];
+    // §REVIEW-1215 R067：不修——dump 是 VIPLE_VKFRUC_DUMP_DIR 才啟用的開發診斷功能，三件事都只影響 dump 的輸出：
+    // (1) 這裡與上面 nbuf 的固定長度緩衝區在目錄很長時會截斷檔名（snprintf 不會寫出界）；(2) planarFp32RgbToUint8Rgba 與
+    // MV 統計遇到 NaN／INT_MIN 的結果未定義；(3) 是否 triple 只看 m_TripleMode，沒看動態降級。不影響串流；
+    // 檔名格式與數值是離線驗測在用的輸出，改了要先核對讀這些檔案的工具，這一輪不動。
     char    candPaths[3][96] = {};
     int     candCount = 0;
 
@@ -3472,7 +3609,14 @@ bool VkFrucRenderer::createSwapchain()
         return false;
     }
     std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
-    pfnGetSurfFmts(m_PhysicalDevice, m_Surface, &fmtCount, fmts.data());
+    // §REVIEW-1215 R067：第二次查詢失敗時 fmts 是全 0（VK_FORMAT_UNDEFINED），原本照樣拿去建 swapchain；改成直接走失敗路徑
+    const VkResult fmtVr = pfnGetSurfFmts(m_PhysicalDevice, m_Surface, &fmtCount, fmts.data());
+    if (fmtVr < 0 || fmtCount == 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-VKFRUC] §J.3.e.2.i.2.b vkGetPhysicalDeviceSurfaceFormatsKHR failed (%d)", (int)fmtVr);
+        return false;
+    }
+    fmts.resize(fmtCount);
     VkSurfaceFormatKHR chosen = fmts[0];
     for (const auto& f : fmts) {
         if (f.format == VK_FORMAT_B8G8R8A8_UNORM
@@ -3499,7 +3643,12 @@ bool VkFrucRenderer::createSwapchain()
     uint32_t modeCount = 0;
     pfnGetSurfModes(m_PhysicalDevice, m_Surface, &modeCount, nullptr);
     std::vector<VkPresentModeKHR> modes(modeCount);
-    pfnGetSurfModes(m_PhysicalDevice, m_Surface, &modeCount, modes.data());
+    // §REVIEW-1215 R067：查詢失敗時 modes 是全 0，而 0 剛好是 VK_PRESENT_MODE_IMMEDIATE_KHR，會被當成有支援；
+    // 失敗就清空，下面自然落到一定支援的 FIFO（不新增失敗點）
+    if (pfnGetSurfModes(m_PhysicalDevice, m_Surface, &modeCount, modes.data()) < 0) {
+        modeCount = 0;
+    }
+    modes.resize(modeCount);
     VkPresentModeKHR pmode = VK_PRESENT_MODE_FIFO_KHR;  // always supported per spec
     bool wantVsync = m_DualMode || qEnvironmentVariableIntValue("VIPLE_VK_FRUC_VSYNC");
     // §J.3.e.2.i.8 Phase 1.7e — see ctor comment; env renamed to *_DANGEROUS.
@@ -3551,6 +3700,9 @@ bool VkFrucRenderer::createSwapchain()
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.queueFamilyIndexCount = 0;
     sci.preTransform = caps.currentTransform;
+    // §REVIEW-1215 R067：不修——沒有檢查 caps.supportedCompositeAlpha，surface 只回 VK_FORMAT_UNDEFINED 的特例也沒處理。
+    // 目前支援的平台（Windows、Linux X11／Wayland 的 NVIDIA／AMD／Intel）都支援 OPAQUE 並回具體格式；不支援時
+    // vkCreateSwapchainKHR 會失敗，走既有的初始化失敗路徑退到別的 renderer。改選法會動到 swapchain 的 format 與色彩空間選擇。
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sci.presentMode = pmode;
     sci.clipped = VK_TRUE;
@@ -3565,7 +3717,17 @@ bool VkFrucRenderer::createSwapchain()
     uint32_t imgCnt = 0;
     pfnGetSwapImgs(m_Device, m_Swapchain, &imgCnt, nullptr);
     m_SwapchainImages.resize(imgCnt);
-    pfnGetSwapImgs(m_Device, m_Swapchain, &imgCnt, m_SwapchainImages.data());
+    // §REVIEW-1215 R067：第二次查詢失敗或數量變少時，原本會用沒填到的空 image 建 view／framebuffer。
+    // 失敗走既有的失敗路徑（呼叫端 teardown 會銷毀已建的 swapchain）；VK_INCOMPLETE 照實際數量用
+    const VkResult swImgVr = pfnGetSwapImgs(m_Device, m_Swapchain, &imgCnt, m_SwapchainImages.data());
+    if (swImgVr < 0 || imgCnt == 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-VKFRUC] §J.3.e.2.i.2.b vkGetSwapchainImagesKHR failed (%d, count=%u)",
+                     (int)swImgVr, imgCnt);
+        m_SwapchainImages.clear();
+        return false;
+    }
+    m_SwapchainImages.resize(imgCnt);
 
     m_SwapchainViews.resize(imgCnt, VK_NULL_HANDLE);
     for (uint32_t i = 0; i < imgCnt; i++) {
@@ -3618,6 +3780,13 @@ bool VkFrucRenderer::createSwapchain()
 // §REVIEW-1213 H20：雙張／三張 acquire 的後一張失敗時，前面已取得的 image 沒畫過（layout 不對）不能直接 present，
 // acquire semaphore 也已 signaled。這支 renderer 沒有就地重建 swapchain 的路徑，所以標記放棄、只推一次
 // SDL_RENDER_DEVICE_RESET 讓 session 整個重建 decoder／renderer（銷毀 swapchain 時已取得的 image 一併歸還）。
+// §REVIEW-1215 R067：不修——(1) acquire 成功後的其他失敗分支（建 view、record、Begin／End、submit 失敗，含 async 鏈的
+// 「demote 後下一幀退回單一 cmd」）沒有歸還已取得的 image，也沒有走這支函式。那些分支本意是下一幀繼續畫，接上這裡
+// 就變成整個 renderer 重建（改了 swapchain 重建的時機），而且散在三條渲染路徑、每一處的 frame lock 與 cmd buffer
+// 狀態都不同，沒辦法注入這些失敗來驗。(2) 第一張 acquire 回 OUT_OF_DATE／SURFACE_LOST 時三條路徑都只 return、不推
+// 重設事件：這支 renderer 沒有覆寫 notifyWindowChanged()（基底類別回 false），視窗大小改變時 session 會重建整個
+// decoder／renderer，所以「縮放後永遠凍結」不成立；大小沒變卻 OUT_OF_DATE 或 surface lost 的情況則沒有人處理。
+// 在這裡再推重設會和 session 的重建重複，要在各平台實際拖拉、最小化、切換顯示器看 log 才能定，Linux 這次驗不到。
 void VkFrucRenderer::abandonSwapchainAfterPartialAcquire(const char* where, int vr)
 {
     if (m_SwapchainAbandoned) return;
@@ -4593,6 +4762,10 @@ void VkFrucRenderer::destroyInterpGraphicsPipeline()
         pfnDestroyDescPool(m_Device, m_InterpDescPool, nullptr);
         m_InterpDescPool = VK_NULL_HANDLE;
         m_InterpDescSet  = VK_NULL_HANDLE;
+        // §REVIEW-1215 R067：另外兩個 set 也出自這個 pool，pool 銷毀後一併清掉，別處是用它們是否為空來判斷能不能畫。
+        // 建立到一半失敗時不另外回收：半成品留到 teardown 由這支函式清（各 handle 都有判空），不會洩漏
+        m_InterpDescSet2     = VK_NULL_HANDLE;
+        m_RealCurrRgbDescSet = VK_NULL_HANDLE;
     }
     if (m_InterpPipeline && pfnDestroyPipeline) {
         pfnDestroyPipeline(m_Device, m_InterpPipeline, nullptr);
@@ -5541,6 +5714,9 @@ void VkFrucRenderer::destroyOverlayResources()
 
 void VkFrucRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 {
+    // §REVIEW-1215 R067：不修——解除註冊（setOverlayRenderer(nullptr)）與 delete 之後這支函式不會再被呼叫，是靠
+    // OverlayManager 那邊保證的；那邊對 m_Renderer 的讀寫沒有同步。這個問題在 overlaymanager.cpp 已登記為 R070 的「不修」
+    // （通知刻意放在鎖外，握鎖通知會和 render 鎖互卡），這個檔沒有可以單方面補的地方。
     // §J.3.e.2.i overlay — 跟 D3D11VARenderer::notifyOverlayUpdated 一樣，
     // 這個 callback 可能在任意 thread 進來（OverlayManager 在 render thread
     // 之外的 SDL event/UI thread 觸發），所以 **絕對不能** 碰 cmd buffer
@@ -5586,6 +5762,9 @@ void VkFrucRenderer::drainOverlayStash()
     // renderOverlay 也是同樣 pattern (d3d11va.cpp:1260)，避免 render block.
     SDL_Surface* surfaces[kOverlayMax] = {};
     bool disables[kOverlayMax] = {};
+    // §REVIEW-1215 R067：不修——（效能）下面十幾個 vkGetDeviceProcAddr 每幀都查，即使沒有 overlay 更新；其他每幀路徑也還有
+    // 零星的字串查表。每次查表是微秒以下，改成快取要動 m_FrameFns／m_RtPfn 與十多個呼叫點，沒有量到它是瓶頸，
+    // 留給有量測數據的效能輪處理。
     if (!SDL_AtomicTryLock(&m_OverlayLock)) return;
     for (uint32_t i = 0; i < kOverlayMax; i++) {
         surfaces[i] = m_OverlayStashedSurface[i];
@@ -5693,6 +5872,13 @@ void VkFrucRenderer::drainOverlayStash()
         if (m_OverlayStagingMapped[type]) { pfnUnmapMem(m_Device, m_OverlayStagingMem[type]); m_OverlayStagingMapped[type] = nullptr; }
         if (m_OverlayStagingBuf[type]) { pfnDestroyBuffer(m_Device, m_OverlayStagingBuf[type], nullptr); m_OverlayStagingBuf[type] = VK_NULL_HANDLE; }
         if (m_OverlayStagingMem[type]) { pfnFreeMem(m_Device, m_OverlayStagingMem[type], nullptr); m_OverlayStagingMem[type] = VK_NULL_HANDLE; }
+        // §REVIEW-1215 R067：舊影像與 view 已銷毀，下面任何一步失敗時 descriptor set 還指著舊 view、HasContent／Pending 仍為真，
+        // 同一幀就會拿去畫或複製。先標成沒有內容，全部建好、上傳後才設回；容量歸零讓下一次更新整個重建（會先清掉半成品）。
+        // 下面的失敗分支也從 return 改成 continue：原本一失敗就整個返回，另一種 overlay 已取出的 surface 會洩漏。
+        m_OverlayHasContent[type] = false;
+        m_OverlayPending[type]    = false;
+        m_OverlayCapacityW[type]  = 0;
+        m_OverlayCapacityH[type]  = 0;
 
         // §J.3.e.2.i.40 (v1.4.104) — alloc image with max(logical, kOverlayMax*)
         // capacity for slack.  Subsequent text size flicker (≤ cap) reuse 不 realloc.
@@ -5712,21 +5898,21 @@ void VkFrucRenderer::drainOverlayStash()
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (pfnCreateImage(m_Device, &ici, nullptr, &m_OverlayImage[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
         VkMemoryRequirements mr;
         pfnGetImgMemReq(m_Device, m_OverlayImage[type], &mr);
         int mti = findMemType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (mti < 0) { SDL_FreeSurface(surface); return; }
+        if (mti < 0) { SDL_FreeSurface(surface); continue; }
         VkMemoryAllocateInfo mai = {};
         mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         mai.allocationSize = mr.size;
         mai.memoryTypeIndex = (uint32_t)mti;
         if (pfnAllocMem(m_Device, &mai, nullptr, &m_OverlayMem[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
         if (pfnBindImgMem(m_Device, m_OverlayImage[type], m_OverlayMem[type], 0) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
         VkImageViewCreateInfo vci = {};
         vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -5737,9 +5923,12 @@ void VkFrucRenderer::drainOverlayStash()
         vci.subresourceRange.levelCount = 1;
         vci.subresourceRange.layerCount = 1;
         if (pfnCreateView(m_Device, &vci, nullptr, &m_OverlayView[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
 
+        // §REVIEW-1215 R067：不修——每種 overlay 只有一個 staging buffer，下一次更新的 memcpy 可能蓋到上一幀還沒複製完的內容
+        // （只等了目前 slot 的 fence）。最壞是 overlay 文字撕裂一幀；要修得每個 slot 各一份 staging 或在更新前多等一個 fence，
+        // 後者正是 §J.3.e.2.i.40 為了避免解碼尖峰而拿掉的等待。
         // Staging buffer (host-visible coherent) — size 用 cap 對應, 不只 logical;
         // 後續 reuse 時 staging buf 重用, copy region 用 logical w/h.
         // Pitch 用 capW * 4 (BGRA) for staging layout consistency.
@@ -5751,24 +5940,24 @@ void VkFrucRenderer::drainOverlayStash()
         bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (pfnCreateBuffer(m_Device, &bci, nullptr, &m_OverlayStagingBuf[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
         VkMemoryRequirements bmr;
         pfnGetBufMemReq(m_Device, m_OverlayStagingBuf[type], &bmr);
         int bmti = findMemType(bmr.memoryTypeBits,
                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (bmti < 0) { SDL_FreeSurface(surface); return; }
+        if (bmti < 0) { SDL_FreeSurface(surface); continue; }
         VkMemoryAllocateInfo bmai = {};
         bmai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         bmai.allocationSize = bmr.size;
         bmai.memoryTypeIndex = (uint32_t)bmti;
         if (pfnAllocMem(m_Device, &bmai, nullptr, &m_OverlayStagingMem[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
         if (pfnBindBufMem(m_Device, m_OverlayStagingBuf[type], m_OverlayStagingMem[type], 0) != VK_SUCCESS
             || pfnMapMem(m_Device, m_OverlayStagingMem[type], 0, VK_WHOLE_SIZE, 0, &m_OverlayStagingMapped[type]) != VK_SUCCESS) {
-            SDL_FreeSurface(surface); return;
+            SDL_FreeSurface(surface); continue;
         }
 
         // Descriptor set (allocate or re-use)
@@ -5779,7 +5968,7 @@ void VkFrucRenderer::drainOverlayStash()
             asi.descriptorSetCount = 1;
             asi.pSetLayouts = &m_OverlayDescSetLayout;
             if (pfnAllocDescSets(m_Device, &asi, &m_OverlayDescSet[type]) != VK_SUCCESS) {
-                SDL_FreeSurface(surface); return;
+                SDL_FreeSurface(surface); continue;
             }
         }
         // Update descriptor with the new view + sampler
@@ -6241,6 +6430,8 @@ void VkFrucRenderer::destroyInFlightRing()
     // 此 bug 原本 if block 註解寫「drop the cmd pool if it leaked half-way」
     // 但忘了加 return，整段 PFN 解析還是會跑.  init 那步 fail 時所有 handle
     // 都還是 VK_NULL_HANDLE 沒 leak，安全 early return.
+    // §REVIEW-1215 R067：不成立——下面沒有檢查 pfnGetDeviceProcAddr 是否為空（其他 destroy 函式也多半如此）：m_Device 非空
+    // 表示 createLogicalDevice 已經用同一個 instance 取過 vkGetDeviceProcAddr 並成功，loader 不會之後又對它回空。
     if (!m_pfnGetInstanceProcAddr || m_Device == VK_NULL_HANDLE) {
         m_RingInitialized = false;
         return;
@@ -6486,6 +6677,11 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     // 由 loader 依 queue dispatch，對同一 instance 的任何 device 都有效，
     // 且每次 prepareDecoderContext 都重新解析，不跨 device/instance 殘留.
     s_RealGetInstanceProcAddr = m_pfnGetInstanceProcAddr;
+    // §REVIEW-1215 R067：不修——s_Real* 這組分派指標是行程全域、每次初始化都覆寫、沒有同步；兩個 renderer 實例的 FFmpeg
+    // hwcontext 同時存活且 VkInstance 不同時，舊的那個會走到新實例的指標。§V1 已把真實進入點改成 instance trampoline
+    // （由 loader 依 queue 分派、每次初始化重新解析），剩下的風險只在兩個實例的 VkInstance 不同又同時在解碼的時候。
+    // 改成每個實例一份要換掉交給 FFmpeg 的
+    // get_proc_addr 包裝方式，動到 FFmpeg Vulkan 解碼的初始化，改錯就是硬體解碼開不起來。
     s_RealGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
         m_pfnGetInstanceProcAddr(m_Instance, "vkGetDeviceProcAddr"));
     auto instProc = [this](const char* name) -> PFN_vkVoidFunction {
@@ -6553,6 +6749,9 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
         // of the Vulkan spec and stable; SDL_Vulkan_GetInstanceExtensions
         // already enables the right one at instance creation, this list just
         // tells ffmpeg's hwcontext_vulkan dispatch table what we have.
+        // §REVIEW-1215 R067：不修——這裡把三個 surface 擴充都報給 FFmpeg，但 SDL 建 instance 時只會啟用其中一個。
+        // FFmpeg 的 hwcontext_vulkan 只拿這份清單決定要載入哪些函式指標，解碼不會用到 surface 函式；Linux 上這樣
+        // 已經長期在跑。要改成只報實際啟用的那一個，得從 SDL 取清單並在 X11 與 Wayland 各驗一次，這次沒有 Linux 可驗。
         "VK_KHR_xlib_surface",
         "VK_KHR_xcb_surface",
         "VK_KHR_wayland_surface",
@@ -6765,6 +6964,9 @@ bool VkFrucRenderer::createVideoSession(int videoFormat, uint32_t streamWidth, u
     uint32_t reqCount = 0;
     pfnGetVidSessMemReq(m_Device, m_VideoSession, &reqCount, nullptr);
     std::vector<VkVideoSessionMemoryRequirementsKHR> reqs(reqCount, { VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR });
+    // §REVIEW-1215 R067：不成立——報告擔心第二次查詢的數量變大會讀出 reqs 的範圍：規格規定回傳的數量不會超過傳入的容量。
+    // 數量變少或查詢失敗時，後段元素的 memoryTypeBits 是 0，下面 findMemType 找不到型別就 return false。
+    // （這條原生 Vulkan 解碼路徑要 VIPLE_VKFRUC_NATIVE_DECODE=1 才啟用。）
     pfnGetVidSessMemReq(m_Device, m_VideoSession, &reqCount, reqs.data());
 
     VkPhysicalDeviceMemoryProperties memProps = {};
@@ -6953,10 +7155,13 @@ void VkFrucRenderer::submitNativeDecodeUnit(const uint8_t* data, size_t len)
     if (!data || len < 4) return;
     // First-call diagnostic log so we know the intercept actually fires.
     if (m_NalCounts.total_packets == 0) {
+        // §REVIEW-1215 R067：上面只保證 len >= 4，第 5、6 個位元組在首包只有 4～5 bytes 時會讀出界，不足的印 00
+        const unsigned b4 = (len > 4) ? data[4] : 0u;
+        const unsigned b5 = (len > 5) ? data[5] : 0u;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.8 native decode intercept ACTIVE — "
                     "first packet len=%zu first6bytes=%02x %02x %02x %02x %02x %02x",
-                    len, data[0], data[1], data[2], data[3], data[4], data[5]);
+                    len, data[0], data[1], data[2], data[3], b4, b5);
     }
     m_NalCounts.total_packets++;
     m_NalCounts.total_bytes += len;
@@ -7539,6 +7744,10 @@ bool VkFrucRenderer::initializeCompositeD3D11()
     // VkFrucRenderer instance also fails fast (no retry).  This lets the
     // cascade move on to pass=1 / D3D11VARenderer instead of re-running
     // D3D11CreateDevice + LUID match every frame.
+    // §REVIEW-1215 R067：不修——D3D11 composite 這條路徑目前在 ffmpeg.cpp 以 `false &&` 關閉（§REVIEW-1103：未驗證），
+    // 整段走不到。這個 thread_local 失敗鎖存跨實例不重置、m_BridgeImports 以 texture 指標為 key 且不淘汰、
+    // 匯入時固定用 NV12 格式不看 desc.Format（10-bit 沒有另外擋）這三件事，都要等這條路徑要啟用時連同實機驗證一起處理；
+    // 現在改了沒有任何方式驗。
     static thread_local bool s_BridgeBringupFailed = false;
     if (s_BridgeBringupFailed) {
         return false;
@@ -7601,9 +7810,12 @@ bool VkFrucRenderer::initializeCompositeD3D11()
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; ; ++i) {
         Microsoft::WRL::ComPtr<IDXGIAdapter1> cand;
-        if (dxgiFactory->EnumAdapters1(i, &cand) == DXGI_ERROR_NOT_FOUND) break;
+        // §REVIEW-1215 R067：原本只認 DXGI_ERROR_NOT_FOUND，其他失敗時 cand 是空的還去解參考；任何失敗都結束列舉，
+        // 落到下面既有的「no DXGI adapter matches」失敗路徑
+        const HRESULT hrEnum = dxgiFactory->EnumAdapters1(i, &cand);
+        if (FAILED(hrEnum) || !cand) break;
         DXGI_ADAPTER_DESC1 d = {};
-        cand->GetDesc1(&d);
+        if (FAILED(cand->GetDesc1(&d))) continue;
         if (memcmp(&d.AdapterLuid, idProps.deviceLUID, sizeof(d.AdapterLuid)) == 0) {
             adapter = cand;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -8138,6 +8350,10 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         return;
     }
 
+    // §REVIEW-1215 R067：不修——這裡假設 num_objects >= 1、所有 plane 都在 objects[0]，size 也截成 32-bit（下面只在前 3 幀印出來
+    // 供人工核對，匯入時沒有檢查）。這段只在 Linux 編得到，是 CachyOS 預設的顯示路徑；加檢查等於改匯入失敗時的行為，
+    // 這次沒有 Linux 建置與實機可驗，寫錯就是 Linux 沒畫面。要確認：在 Intel／AMD／NVIDIA 的 VAAPI 驅動上看 §K.3-DESC
+    // 那幾行的 num_objects 與各 plane 的 object_index。
     int      dmaFd   = drmDesc.objects[0].fd;
     uint32_t dmaSize = (uint32_t)drmDesc.objects[0].size;
     uint64_t modifier = drmDesc.objects[0].drm_format_modifier;
@@ -9155,6 +9371,9 @@ void main() {
 // §B-NVOF Phase 7D 2026-05-06 — dynamic scale (flowW/mvW × flowH/mvH).
 // grid=4 → 2x2 average (4 reads); grid=2 → 4x4 (16 reads); grid=1 → 8x8
 // (64 reads). Loop runs at variable bounds determined by push constants.
+// §REVIEW-1215 R067：不修——這支 shader 的 `v.x * v.x + v.y * v.y` 與 `4 * mag2s[i]` 用 int 計算，S10.5 的分量接近 ±32768
+// 時會溢位（單一分量要超過約 1000 像素的位移才會到）。只影響極端位移時的向量篩選，屬於補幀品質；改型別會改變
+// 向量共識的結果，要有畫面比對才驗得了。
 static const char* kVkFrucNvOfConvertShaderGlsl = R"GLSL(
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -9971,6 +10190,10 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         }
         return -1;
     };
+    // §REVIEW-1215 R067：不修——async 鏈的 queue family 所有權 barrier 不對稱（m_SwFrucNv12Buf、m_FrucCurrRgbBuf 只轉移
+    // 單向），而且對下面建成 CONCURRENT 的 interp buffer 用了明確的 family index（規格要求 IGNORED）。都是規格層面的違規，
+    // 目前的驅動上沒有出過可見問題；修正要改每幀 compute／graphics 兩邊的 barrier，改錯會 device lost，
+    // 要開 validation layer 在 NVIDIA、AMD、Intel 各跑一次才驗得了。
     // §J.3.e.2.i.10 Phase 2B step 4 (v1.4.55) — same CONCURRENT-sharing
     // gate as createRifeNativeResources::allocBuf: cross-queue buffers
     // span {graphics QF, compute QF} when async-compute infra is live.
@@ -10617,7 +10840,11 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 
 void VkFrucRenderer::destroyFrucComputeResources()
 {
-    if (!m_FrucReady && !m_FrucMePipeline) return;
+    // §REVIEW-1215 R067：createFrucComputeResources 在 NV12->RGB 或 ME pipeline 建到一半失敗時，m_FrucMePipeline 還是空的，
+    // 原本的條件會直接 return，漏掉 ncnn 的 refcount（最後一個沒還就不會 destroy_gpu_instance）與已建好的 shader module／layout。
+    // 完全沒嘗試建補幀（下面四個也都是空的）時照舊提前 return。
+    if (!m_FrucReady && !m_FrucMePipeline && !m_NcnnInited
+        && !m_FrucNv12RgbShaderMod && !m_FrucMeShaderMod) return;
     if (m_Device == VK_NULL_HANDLE) return;
 
     // §J.3.e.X Path β — tear down native RIFE first.  Holds VkPipelines /
@@ -10675,6 +10902,11 @@ void VkFrucRenderer::destroyFrucComputeResources()
                  m_RifeNativeWarpDsl,        m_RifeNativeWarpShaderMod)
     DESTROY_PIPE(m_SrvWarpPipeline,          m_SrvWarpPipeLay,
                  m_SrvWarpDsl,               m_SrvWarpShaderMod)
+    // §REVIEW-1215 R067：NVOF converter 的 pipeline 在 createFrucComputeResources 建，原本沒有任何地方銷毀
+    // （descriptor set 出自 m_FrucDescPool，下面 pool 銷毀時一併釋放，這裡只清 handle）
+    DESTROY_PIPE(m_FrucNvOfConvertPipeline,  m_FrucNvOfConvertPipeLay,
+                 m_FrucNvOfConvertDsl,       m_FrucNvOfConvertShaderMod)
+    m_FrucNvOfConvertDescSet = VK_NULL_HANDLE;
 #undef DESTROY_PIPE
 
     for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
@@ -10818,6 +11050,9 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
             m_SrvInitTimeMs = SDL_GetTicks64();
         }
         m_SrvFramesSeen++;
+        // §REVIEW-1215 R067：不修——這裡用解碼執行緒的累計值 auWith 判斷「收過向量」，不是這條執行緒實際 take() 到的次數；
+        // 向量有到但 PTS 一直對不上時，2 秒逾時不會觸發。改判斷依據會改變主機協力補幀退回 Generic 的時機（狀態轉移），
+        // 要有能重現「有向量但對不上」的主機才驗得了。
         if (FlatMv::stats().auWith.load(std::memory_order_relaxed) > 0) {
             m_SrvGotAnyVector = true;
         } else {
@@ -10843,6 +11078,8 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
     }
 
     FlatMv::Field f;
+    // §REVIEW-1215 R067：不成立——use == false（補幀暫停、節流丟幀）時仍 take() 是刻意的：呼叫端特地為被丟的幀呼叫這支函式，
+    // 把那一幀的向量從 ring 取走並推進 m_SrvLastFrameNumber；不取的話下一幀反而會被判成不連續而退回 blend。
     const bool got = frame && frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
     bool ok = false;
     bool wroteVectors = false;
@@ -10856,6 +11093,9 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.gridH > 0 && f.srcW > 0 && f.srcH > 0 &&
              (size_t)f.gridW * (size_t)f.gridH <= m_SrvFieldMaxCells;
         if (use && ok && lowConf) {
+            // §REVIEW-1215 R067：不修——下面固定設 2（重複上一張），外推模式照這行註解應該重複「這一張」（shader 的 mode 3），
+            // 但全檔沒有任何地方設 3。改了會換掉外推模式低信心時顯示的那一張（補幀輸出），要在主機協力補幀的外推模式下
+            // 看畫面才能確認 mode 3 的語意與效果。
             // 信心不足：重複上一張（內插）／這一張（外推），不照錯的向量拉畫面
             m_SrvRepeat = 2;
             m_SrvFieldMapped[slot][0] = 0.0f;
@@ -11625,6 +11865,9 @@ bool VkFrucRenderer::runRifeNativeStage(VkCommandBuffer cmd,
         // Between the two inferences, flow/mask must transition from
         // SHADER_READ (warp1 finished consuming) back to TRANSFER_WRITE
         // (inference 2's vkCmdCopyBuffer overwrites them).
+        // §REVIEW-1215 R067：不修——這裡看的是 m_TripleMode，顯示端看的是 m_TripleMode && !m_DynamicDualDowngrade；
+        // 動態降成 DUAL 時仍推論兩次，而且 DUAL 顯示的是 t=1/3 那一張。改這個條件會改變降級後的推論次數與顯示的時間點
+        // （補幀節拍），要在會觸發動態降級的顯卡上看畫面才能驗；dump 路徑用 m_TripleMode 判斷 triple 也是同一件事。
         const bool tripleAndDual = m_TripleMode
                                 && m_RifeNativeWarpDs2 != VK_NULL_HANDLE
                                 && m_FrucInterpRgbBuf2 != VK_NULL_HANDLE;
@@ -13168,6 +13411,9 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         // level 1: temporal=1, backward=0, fine=0
         // level 2: temporal=1, backward=1, fine=0
         // level 3+: 全 1 (預設)
+        // §REVIEW-1215 R067：不修——（效能）每次 warp dispatch 都呼叫 StreamingPreferences::get()；prepareSrvAssistField 每幀
+        // 也會把向量的 std::vector 搬出來再釋放。都是每幀一兩次的小成本，快取設定值會讓設定頁改了之後串流中不生效，
+        // 重用緩衝要改 FlatMv 的介面（不在這個檔）。沒有量到是瓶頸。
         // §β.11.b — 從 StreamingPreferences 讀 edge-aware MV 閾值（Settings UI 控制）。
         const float edgeMvThreshold = [&]() -> float {
             auto* p = StreamingPreferences::get();
@@ -13231,6 +13477,8 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     cpyRegion.srcOffset = 0;
     cpyRegion.dstOffset = 0;
     cpyRegion.size      = (VkDeviceSize)width * height * 3 * sizeof(float);
+    // §REVIEW-1215 R067：不修——（效能）每幀整張 fp32 RGB（與下面的 MV）實體複製，1080p 約 25 MB、4K 約 100 MB。
+    // 改成兩個 buffer 輪替要重綁補幀鏈所有 descriptor 並改每幀的讀寫順序，屬於補幀推論路徑的結構改動，要整輪量測與畫面驗證。
     pfnCmdCopyBuffer(cmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpyRegion);
     // Make prev visible to next frame's compute reads (via implicit chain
     // — next frame's NV12→RGB writes currRGB, ME reads both).
@@ -13579,6 +13827,10 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     uint32_t slot = m_CurrentSlot;
     m_CurrentSlot = (m_CurrentSlot + 1) % kFrucFramesInFlight;
 
+    // §REVIEW-1215 R067：不修——硬體路徑這個 WaitForFences，以及之後多處 ResetCommandBuffer／BeginCommandBuffer／
+    // EndCommandBuffer 的回傳值都沒檢查（軟體與 VAAPI 路徑的 WaitForFences 有檢查）。這些只在 device lost 或記憶體不足時失敗，
+    // 之後的 submit 也會失敗並記錄。逐一補檢查等於在每幀路徑上新增十多個提前返回點，每一個都要處理 frame lock、
+    // 已取得的 swapchain image 與 fence 狀態（見 abandonSwapchainAfterPartialAcquire 上方的說明），沒辦法注入這些失敗來驗。
     m_RtPfn.WaitForFences(m_Device, 1, &m_SlotInFlightFence[slot],
                           VK_TRUE, UINT64_MAX);
     // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
@@ -14114,6 +14366,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         if (vrCopy != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC-PATH-D] copy QueueSubmit failed (%d)", (int)vrCopy);
+            if (vrCopy == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost（同單一 cmd 路徑）
             if (vkfc->unlock_frame) vkfc->unlock_frame(fc, vkf);
             return;
         }
@@ -14510,6 +14763,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             if (vrPre != VK_SUCCESS) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B preCmd submit failed (%d)", (int)vrPre);
+                if (vrPre == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
                 return;
             }
         }
@@ -14558,6 +14812,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             if (vrCmp != VK_SUCCESS) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B cmpCmd submit failed (%d)", (int)vrCmp);
+                if (vrCmp == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
                 return;
             }
         }
@@ -14608,6 +14863,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             if (vrPost != VK_SUCCESS) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B postCmd submit failed (%d)", (int)vrPost);
+                if (vrPost == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
                 return;
             }
         }
@@ -15178,6 +15434,10 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             uint64_t        waitVA[1] = {
                 pathDActive ? pathDCopyDoneVal : vkf->sem_value[0],
             };
+            // §REVIEW-1215 R067：不修——非 Path D 時 partA 就把 vkf->sem[0] 推到 V+1 並解鎖，partC 在真實幀走 ycbcr 取樣時仍會讀
+            // vkf->img[0]（倍率小於 2 或 VIPLE_VKFRUC_REAL_USE_CRGB=0 才走得到）。影像屬於 FFmpeg 的 frame pool，不會被銷毀，
+            // 最壞是解碼器重用同一張造成真實幀撕裂。要修得把 signal 移到 partC 的 submit，動到三段 submit 的同步鏈與每幀順序，
+            // 改錯就是沒有畫面；要有這個組合的實機長測才能驗。
             VkSemaphore     sigSA[2]  = { m_ComputeTimelineSem, vkf->sem[0] };
             uint64_t        sigVA[2]  = {
                 computeV_preD,
@@ -15632,6 +15892,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         const uint32_t hwW = (uint32_t)frame->width;
         const uint32_t hwH = (uint32_t)frame->height;
         if (m_SrvAssistActive) {
+            // §REVIEW-1215 R067：不修——這個單一 cmd 區塊的進入條件在沒有主機協力補幀時不看 m_FRUCPaused，暫停時補幀鏈與 NVOF
+            // 仍每幀執行；m_NvOfActiveThisFrame 也只在區塊內賦值，跳過區塊的那一幀可能沿用上一幀的值。改條件等於改每幀
+            // 是否跑補幀鏈與 NVOF 交換（暫停／恢復時的節拍與 Curr／Prev 的輪替），要實機暫停、恢復補幀看畫面才能驗。
             prepareSrvAssistField(frame, hwW, hwH, slot, true);
         }
 
@@ -16085,6 +16348,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // this frame's vkCmdCopyImage to (now-swapped) input image waits for
         // last frame's OF to finish reading it.  Replaces CPU vkWaitSemaphores
         // in nvOF kick-off block (saves ~3-5 ms/frame block-on-CPU).
+        // §REVIEW-1215 R067：不修——NVOF 的 timeline 等待全檔只有這一處；單張 present 與 async partC 的 submit 沒有等，
+        // 鏈可能讀到上一幀還沒寫完的 flow。補等待會讓那兩條路徑每幀多等 OF queue（延遲與節拍都會變），要量測後才能決定。
         bool waitNvOf = m_NvOfReady && m_NvOfTimelineValue > 0;
         VkSemaphore          waitSems[5]   = {};
         VkPipelineStageFlags waitMasks[5]  = {};
@@ -16167,6 +16432,12 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] %s: vkQueueSubmit failed (%d)",
                          triplePresentThisFrame ? "triple" : "dual", (int)vr);
+            // §REVIEW-1215 R067：async 與軟體路徑的送出點失敗時會記 device lost（teardown 靠它跳過 wait idle），這裡、下面單張
+            // 那一處、Path D 的 copy 與 Phase 2B 的三個 submit 原本都漏了，一併補上。NVOF marker 的 submit 失敗只記 log、
+            // 不返回，緊接著的主 submit 會遇到同一個錯誤並記下，沒有另外補。
+            // §REVIEW-1215 R067：不修——device lost 以外的失敗（實務上只有記憶體不足）仍不處理：fence 已 reset，之後輪到同一個
+            // slot 的 WaitForFences 會等不到；要補就得在這裡重建 fence 或推裝置重設，屬於每幀路徑的行為改動，沒辦法實機重現來驗。
+            if (vr == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);
             // §J.3.e.2.i.10f Path D — already unlocked after copy submit; skip.
             if (!pathDActive && vkfc->unlock_frame) vkfc->unlock_frame(fc, vkf);
             return;
@@ -16210,6 +16481,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         if (vr != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] vkQueueSubmit failed (%d)", (int)vr);
+            if (vr == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：同上，補記 device lost
             if (vkfc->unlock_frame) vkfc->unlock_frame(fc, vkf);
             return;
         }
@@ -16234,6 +16506,10 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // still UNDEFINED (never written) so OF on (curr, prev) would read
         // garbage from prev → undefined HW behaviour.  Use the first frame
         // just to populate curr; on swap, that becomes prev for frame 1+.
+        // §REVIEW-1215 R067：不修——(1) 這個計數器（與 P2B、async 路徑各自的那一個）是 thread_local、不隨 renderer 重建歸零，
+        // 重建後的第一幀不會走「只交換」的保護；(2) 第一幀只交換、不設 m_NvOfTimelineValue，所以第二幀的初始化 barrier 仍以
+        // oldLayout=UNDEFINED 轉換已寫過的 Prev（規格允許丟內容）。兩者都只影響 NVOF 啟動後頭一兩幀的光流品質，
+        // 要改得動三條路徑每幀的 NVOF 交換與 barrier 條件，需要 NVIDIA 實機比對光流輸出才驗得了。
         static thread_local uint32_t s_NvOfFrameCount = 0;
         const uint32_t frameNum = s_NvOfFrameCount++;
         if (frameNum == 0) {
@@ -16317,6 +16593,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // sync timer slot armed.  跑到這裡 vrPost / vr 已 success (vrPost 在
     // line 10688+, vr 在 line 10729+; submit fail 已 early-return).
     if (m_FrucChainSyncTimerPool) {
+        // §REVIEW-1215 R067：不修——這幾個 TimerArmed 旗標（sync、async、Phase 2B）讀完不會清，timer slot 也和 frame slot
+        // 各自遞增，早退的幀可能讓下一次讀到上一筆或還沒完成的 query。讀到的是餵給自動檔位與節流的 GPU 時間，
+        // 改讀取時機或加 WAIT 會改變量測口徑（WAIT 還會在每幀路徑上多一個等待），要對照 [VIPLE-VKFRUC-Stats] 才知道影響。
         m_FrucChainSyncTimerArmed[fcsTimerSlot] = true;
     }
 
@@ -16707,6 +16986,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // region and the GPU reads its own region in CmdCopyBufferToImage below.
     const int W = m_SwImageWidth;
     const int H = m_SwImageHeight;
+    // §REVIEW-1215 R067：不修——補幀開啟時兩個 slot 共用 staging 的 offset 0（補幀的 descriptor 固定綁 offset 0），
+    // 這一幀只等自己 slot 的 fence，上一幀的 NV12→RGB 可能還在讀。要修得讓 descriptor 跟著 slot 換，或每幀多等一個 fence，
+    // 都是每幀路徑的等待與綁定改動；軟體上傳不是預設路徑（§J.3.f 之後預設走硬體解碼）。
     const VkDeviceSize stagingSlotOffset =
         m_FrucMode ? 0 : (VkDeviceSize)slot * m_SwStagingPerSlot;
     auto _profT1aY = std::chrono::steady_clock::now();
@@ -17153,6 +17435,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             uint64_t             sigVA[1]  = { computeV_pre };
             VkTimelineSemaphoreSubmitInfo tssiA = {};
             tssiA.sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+            // §REVIEW-1215 R067：不成立——waitSemaphoreValueCount 比 waitSemaphoreCount 多 1 只發生在 timeline 等待值為 0 的時候，
+            // 這時等待清單裡沒有 timeline semaphore（這裡是 0 個，軟體路徑 dual／single 剩下的都是 binary），
+            // 規格只在清單含 timeline semaphore 時才要求兩個數量相等，驅動也只讀 waitSemaphoreCount 個。
             tssiA.waitSemaphoreValueCount   = 1;
             tssiA.pWaitSemaphoreValues      = waitVA;
             tssiA.signalSemaphoreValueCount = 1;
@@ -17695,6 +17980,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     drawOverlayInRenderPass(cmd);  // overlay 疊在 real frame pass 上.
     m_RtPfn.CmdEndRenderPass(cmd);
     m_RtPfn.EndCommandBuffer(cmd);
+    // §REVIEW-1215 R067：不修——這個旗標（與 async 分支那一處）在 submit 成功前就設了；第一幀 submit 失敗時下一幀的 barrier
+    // 會用錯 oldLayout。只有「第一幀 submit 就失敗」才會發生，而 submit 失敗後這條路徑本來就走不下去（device lost）。
+    // 移到 submit 之後要改每幀路徑上的順序，換不到實際好處。
     m_SwImageLayoutInited = true;  // image is now in SHADER_READ_ONLY for next frame's barrier
 
     // ---- 5. Submit + present ----

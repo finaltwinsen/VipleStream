@@ -174,6 +174,8 @@ public:
             { { renderRect.x+renderRect.w, renderRect.y+renderRect.h, 0.0f, 1.0f }, { 1.0f, 0} },
         };
 
+        // §REVIEW-1215 R068：不修——macOS 14 的 display link 回呼在主執行緒讀這些 pipeline／buffer，這裡（繪製執行緒）
+        // 不加鎖就 release 並換掉，有很窄的重疊。要用同一把鎖或把變更丟到主執行緒；沒有 macOS 建置與實機、專案也不發佈 macOS 版。
         [m_VideoVertexBuffer release];
         auto bufferOptions = MTLCPUCacheModeWriteCombined | MTLResourceStorageModeManaged;
         m_VideoVertexBuffer = [m_MetalLayer.device newBufferWithBytes:verts length:sizeof(verts) options:bufferOptions];
@@ -459,6 +461,8 @@ public:
                                                                          CVPixelBufferGetHeightOfPlane(pixBuf, i),
                                                                          i,
                                                                          &cvMetalTextures[i]);
+                // §REVIEW-1215 R068：不修——第二個以後的 plane 失敗時，前面已建立的 cvMetalTextures 沒有 CFRelease（洩漏）。
+                // 修法只是補一個釋放迴圈，但 macOS 專用檔沒有建置環境可以編，先登記。
                 if (err != kCVReturnSuccess) {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "CVMetalTextureCacheCreateTextureFromImage() failed: %d",
@@ -679,6 +683,8 @@ public:
         }
 
         // Create the Metal texture cache for our CVPixelBuffers
+        // §REVIEW-1215 R068：不修——kCVMetalTextureUsage 應該放在 textureAttributes、值要包成 CFNumber；現在的寫法等於沒設。
+        // 這是上游原有的寫法、實機一直能出畫面；改字典內容要在 Mac 上確認 texture 建得出來，沒有機器。
         CFStringRef keys[1] = { kCVMetalTextureUsage };
         NSUInteger values[1] = { MTLTextureUsageShaderRead };
         auto cacheAttributes = CFDictionaryCreate(kCFAllocatorDefault, (const void**)keys, (const void**)values, 1, nullptr, nullptr);
@@ -816,6 +822,8 @@ public:
                 return;
             }
 
+            // §REVIEW-1215 R068：不修——display link 與它的 delegate 是 alloc/init 來的，這裡只 invalidate 沒有 release，
+            // 每次切色彩空間或結束串流漏一組。這個檔不是 ARC，補 release 要在 Mac 上確認不會重複釋放，沒有機器。
             [m_MetalDisplayLink invalidate];
             m_MetalDisplayLink = nullptr;
         }

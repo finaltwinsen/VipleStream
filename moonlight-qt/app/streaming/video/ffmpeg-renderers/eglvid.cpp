@@ -286,6 +286,8 @@ int EGLRenderer::loadAndBuildShader(int shaderType,
         char shaderLog[512];
         glGetShaderInfoLog(shader, sizeof (shaderLog), nullptr, shaderLog);
         EGL_LOG(Error, "Cannot load shader \"%s\": %s", file, shaderLog);
+        // §REVIEW-1215 R060：編譯失敗的 shader 名稱不會被 compileShader() 刪，這裡自己釋放
+        glDeleteShader(shader);
         return 0;
     }
 
@@ -383,6 +385,10 @@ bool EGLRenderer::compileShaders() {
 
     m_OverlayShaderProgram = compileShader("egl.vert", "egl_overlay.frag");
     if (!m_OverlayShaderProgram) {
+        // §REVIEW-1215 R060：影片 shader 已建立但 overlay 失敗，要清掉 m_ShaderProgram，
+        // 否則下一次 renderFrame() 重試 compileShaders() 會覆寫並洩漏舊 program。
+        glDeleteProgram(m_ShaderProgram);
+        m_ShaderProgram = 0;
         return false;
     }
 
@@ -661,6 +667,8 @@ bool EGLRenderer::setupVideoRenderingState() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     m_glBindVertexArrayOES(0);
 
+    // §REVIEW-1215 R060：已知道的 VBO 刪除；GL 規格下 VAO 仍參照此 buffer，資源會延後到 VAO 釋放才刪，
+    // 綁定在 VAO 的 attribute buffer 不會失效，維持原狀。
     glDeleteBuffers(1, &VBO);
 
     GLenum err = glGetError();
@@ -795,7 +803,9 @@ void EGLRenderer::renderFrame(AVFrame* frame)
     StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
     ssize_t plane_count = m_Backend->exportEGLImages(frame, m_EGLDisplay, imgs);
-    if (plane_count < 0)
+    // §REVIEW-1215 R060：exportVAImages() 在 num_layers==0 時會回 0；0 層沒有東西可綁，
+    // 不能拿舊／未綁定的 EGLImage 紋理照畫，統一當失敗跳過（與 testRenderFrame() 一致）。
+    if (plane_count <= 0)
         return;
     for (ssize_t i = 0; i < plane_count; ++i) {
         glActiveTexture(GL_TEXTURE0 + i);

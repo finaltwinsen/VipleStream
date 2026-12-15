@@ -83,7 +83,9 @@ private:
     void notifyRenderer(OverlayType type);
 
     struct {
-        bool enabled;
+        // §REVIEW-1215 R070：isOverlayEnabled() 不拿 slot 鎖（繪製執行緒每幀在問，不能等鎖），改成原子讀寫；
+        // SDL_atomic_t 是單純的 int 結構，建構子的 memset 照樣可用。寫入仍只在 slot 鎖裡。
+        SDL_atomic_t enabled;
         int fontSize;
         SDL_Color color;
         char text[2048];

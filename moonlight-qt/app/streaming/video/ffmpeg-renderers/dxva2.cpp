@@ -40,6 +40,11 @@ DXVA2Renderer::DXVA2Renderer(int decoderSelectionPass) :
     m_DecoderSelectionPass(decoderSelectionPass),
     m_HwDeviceContext(nullptr),
     m_OverlayLock(0),
+    // §REVIEW-1215 R060：GetProcAmpRange() 失敗時原本會讀到未初始化的範圍成員
+    m_BrightnessRange{},
+    m_ContrastRange{},
+    m_HueRange{},
+    m_SaturationRange{},
     m_FrameIndex(0),
     m_BlockingPresent(false),
     m_DeviceQuirks(0)
@@ -269,10 +274,41 @@ bool DXVA2Renderer::initializeVideoProcessor()
                     "DXVA2_VideoProcProgressiveDevice is DXVA1");
     }
 
-    m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Brightness, &m_BrightnessRange);
-    m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Contrast, &m_ContrastRange);
-    m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Hue, &m_HueRange);
-    m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Saturation, &m_SaturationRange);
+    // §REVIEW-1215 R060：逐一檢查 GetProcAmpRange()，失敗時退回中性預設值
+    // （Brightness/Hue = 0，Contrast/Saturation = 1.0），不要讓 renderFrame() 送出垃圾值。
+    m_BrightnessRange = {};
+    m_ContrastRange = {};
+    m_HueRange = {};
+    m_SaturationRange = {};
+    m_ContrastRange.DefaultValue = DXVA2_Fixed32OpaqueAlpha();
+    m_SaturationRange.DefaultValue = DXVA2_Fixed32OpaqueAlpha();
+
+    hr = m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Brightness, &m_BrightnessRange);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "GetProcAmpRange(Brightness) failed: %x; using default", hr);
+        m_BrightnessRange = {};
+    }
+    hr = m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Contrast, &m_ContrastRange);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "GetProcAmpRange(Contrast) failed: %x; using default", hr);
+        m_ContrastRange = {};
+        m_ContrastRange.DefaultValue = DXVA2_Fixed32OpaqueAlpha();
+    }
+    hr = m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Hue, &m_HueRange);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "GetProcAmpRange(Hue) failed: %x; using default", hr);
+        m_HueRange = {};
+    }
+    hr = m_ProcService->GetProcAmpRange(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, DXVA2_ProcAmp_Saturation, &m_SaturationRange);
+    if (FAILED(hr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "GetProcAmpRange(Saturation) failed: %x; using default", hr);
+        m_SaturationRange = {};
+        m_SaturationRange.DefaultValue = DXVA2_Fixed32OpaqueAlpha();
+    }
 
     hr = m_ProcService->CreateVideoProcessor(DXVA2_VideoProcProgressiveDevice, &m_Desc, renderTargetDesc.Format, 0, &m_Processor);
     if (FAILED(hr)) {
@@ -466,12 +502,24 @@ bool DXVA2Renderer::initializeDevice(SDL_Window* window, bool enableVsync)
         return false;
     }
 
+    // §REVIEW-1215 R060：原本忽略這兩個查詢的 HRESULT，失敗時後面會讀到未初始化的
+    // deviceCaps／currentMode 值；查不到就直接拒絕初始化這個 adapter。
     D3DCAPS9 deviceCaps;
-    d3d9ex->GetDeviceCaps(adapterIndex, D3DDEVTYPE_HAL, &deviceCaps);
+    hr = d3d9ex->GetDeviceCaps(adapterIndex, D3DDEVTYPE_HAL, &deviceCaps);
+    if (FAILED(hr)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "GetDeviceCaps() failed: %x", hr);
+        return false;
+    }
 
-    D3DDISPLAYMODEEX currentMode;
+    D3DDISPLAYMODEEX currentMode = {};
     currentMode.Size = sizeof(currentMode);
-    d3d9ex->GetAdapterDisplayModeEx(adapterIndex, &currentMode, nullptr);
+    hr = d3d9ex->GetAdapterDisplayModeEx(adapterIndex, &currentMode, nullptr);
+    if (FAILED(hr)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "GetAdapterDisplayModeEx() failed: %x", hr);
+        return false;
+    }
 
     D3DPRESENT_PARAMETERS d3dpp = {};
     d3dpp.hDeviceWindow = info.info.win.window;
@@ -1024,6 +1072,9 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "StretchRect() failed: %x",
                          hr);
+            // §REVIEW-1215 R060：BeginScene() 已成功，直接 return 會讓 device 停在 scene
+            // 未結束的狀態，先配對 EndScene() 再要求重置。
+            m_Device->EndScene();
             SDL_Event event;
             event.type = SDL_RENDER_DEVICE_RESET;
             SDL_PushEvent(&event);

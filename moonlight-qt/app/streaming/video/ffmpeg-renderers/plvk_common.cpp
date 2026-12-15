@@ -73,6 +73,11 @@ AVFrame* splitDrmPrimeLayers(const AVFrame* frame, const char** outcome)
     if (src == nullptr || src->nb_layers != 1 || src->layers[0].nb_planes != 2) {
         return nullptr;
     }
+    // §REVIEW-1215 R063：描述子來自解碼器，複製前先擋下超過固定陣列上限的物件數量。
+    if (src->nb_objects < 0 || src->nb_objects > AV_DRM_MAX_PLANES) {
+        *outcome = "invalid object count";
+        return nullptr;
+    }
 
     uint32_t lumaFormat, chromaFormat;
     switch (src->layers[0].format) {
@@ -150,6 +155,8 @@ bool DrmTexCache::map(pl_gpu gpu, const AVFrame* frame, pl_frame* out)
     if (hwfc != m_Ctx) {
         clear(gpu, "decoder frames context changed");
         m_Ctx = hwfc;
+        // §REVIEW-1215 R063：拒絕路徑的一次性 log 旗標跟著 context 生命週期重置。
+        m_LoggedReject = false;
     }
     const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(hwfc->sw_format);
     if (desc == nullptr) {
@@ -170,6 +177,12 @@ bool DrmTexCache::map(pl_gpu gpu, const AVFrame* frame, pl_frame* out)
             return false;
         }
         const AVDRMPlaneDescriptor* plane = &layer->planes[0];
+        // §REVIEW-1215 R063：object_index 未做邊界檢查會讀到相鄰記憶體當成 dmabuf object 匯入。
+        if (plane->object_index < 0 || plane->object_index >= drm->nb_objects ||
+                plane->object_index >= AV_DRM_MAX_PLANES) {
+            *out = {};
+            return false;
+        }
         const AVDRMObjectDescriptor* object = &drm->objects[plane->object_index];
         pl_fmt fmt = pl_find_fourcc(gpu, layer->format);
         struct stat st;
@@ -198,20 +211,26 @@ bool DrmTexCache::map(pl_gpu gpu, const AVFrame* frame, pl_frame* out)
             }
             w = clamped;
         }
+        // §REVIEW-1215 R063：不修——沒有拿 offset／高度對 object->size 做範圍檢查；這些值是解碼器與驅動回報的，
+        // 沒在頭盔與 VAAPI 上對過，誤擋會退回每幀匯入（頭盔核心當機那條路），拒絕條件維持原本三項
         // 其餘不合法的情況仍交給 libplacebo 前先擋下，並同步留下實際值
         //（log 是非同步的，崩潰時最後幾行會遺失）。
+        // §REVIEW-1215 R063：每幀同步寫 stderr 會造成掉幀與 log 爆量，每個 context 只記一次。
         if (w <= 0 || h <= 0 || plane->pitch < (ptrdiff_t)w * fmt->texel_size) {
-            fprintf(stderr, "%s dmabuf plane %d rejected: frame=%dx%d sw_format=%d "
-                            "fourcc=0x%08x w=%d h=%d pitch=%lld offset=%lld texel=%zu size=%zu\n",
-                    m_Tag, n, frame->width, frame->height, (int)hwfc->sw_format, layer->format, w, h,
-                    (long long)plane->pitch, (long long)plane->offset, fmt->texel_size,
-                    object->size);
-            fflush(stderr);
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "%s dmabuf plane %d rejected: frame=%dx%d sw_format=%d "
-                        "fourcc=0x%08x w=%d h=%d pitch=%lld",
+            if (!m_LoggedReject) {
+                fprintf(stderr, "%s dmabuf plane %d rejected: frame=%dx%d sw_format=%d "
+                                "fourcc=0x%08x w=%d h=%d pitch=%lld offset=%lld texel=%zu size=%zu\n",
                         m_Tag, n, frame->width, frame->height, (int)hwfc->sw_format, layer->format,
-                        w, h, (long long)plane->pitch);
+                        w, h, (long long)plane->pitch, (long long)plane->offset, fmt->texel_size,
+                        object->size);
+                fflush(stderr);
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "%s dmabuf plane %d rejected: frame=%dx%d sw_format=%d "
+                            "fourcc=0x%08x w=%d h=%d pitch=%lld",
+                            m_Tag, n, frame->width, frame->height, (int)hwfc->sw_format,
+                            layer->format, w, h, (long long)plane->pitch);
+                m_LoggedReject = true;
+            }
             *out = {};
             return false;
         }

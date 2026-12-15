@@ -442,11 +442,15 @@ OverlayManager::~OverlayManager()
 
 bool OverlayManager::isOverlayEnabled(OverlayType type)
 {
-    return m_Overlays[type].enabled;
+    // §REVIEW-1215 R070：鎖外讀取改成原子讀（原本直接讀 bool，和 setOverlayState 的寫入是資料競爭）
+    return SDL_AtomicGet(&m_Overlays[type].enabled) != 0;
 }
 
 char* OverlayManager::getOverlayText(OverlayType type)
 {
+    // §REVIEW-1215 R070：不修——回傳的是 slot 內部緩衝區，解碼執行緒每秒直接往裡面寫效能文字（ffmpeg.cpp），不經 slot 鎖，
+    // 和切換開關時清空文字、重畫 surface 會撞在一起，最壞是一次畫出新舊混雜的 HUD 文字（緩衝區結尾固定有結束字元，不會越界）。
+    // 要改就得換 API、呼叫端多一份 2 KB 的複製再進鎖，動到每秒的統計路徑，只為了診斷用的 HUD 不值得。
     return m_Overlays[type].text;
 }
 
@@ -471,7 +475,7 @@ void OverlayManager::updateOverlayText(OverlayType type, const char* text)
 
         // Only update the overlay state if it's enabled. If it's not enabled,
         // the renderer has already been notified by setOverlayState().
-        notify = m_Overlays[type].enabled && buildOverlaySurfaceLocked(type);
+        notify = SDL_AtomicGet(&m_Overlays[type].enabled) != 0 && buildOverlaySurfaceLocked(type);
     }
     if (notify) {
         notifyRenderer(type);
@@ -502,7 +506,7 @@ void OverlayManager::setOverlayTextUpdated(OverlayType type)
         SlotLockGuard lg(m_SlotLock[type]);  // §REVIEW-1127 qt_stream #3
         // Only update the overlay state if it's enabled. If it's not enabled,
         // the renderer has already been notified by setOverlayState().
-        notify = m_Overlays[type].enabled && buildOverlaySurfaceLocked(type);
+        notify = SDL_AtomicGet(&m_Overlays[type].enabled) != 0 && buildOverlaySurfaceLocked(type);
     }
     if (notify) {
         notifyRenderer(type);
@@ -523,9 +527,9 @@ void OverlayManager::setOverlayState(OverlayType type, bool enabled)
 
 bool OverlayManager::setOverlayStateLocked(OverlayType type, bool enabled)
 {
-    bool stateChanged = m_Overlays[type].enabled != enabled;
+    bool stateChanged = (SDL_AtomicGet(&m_Overlays[type].enabled) != 0) != enabled;
 
-    m_Overlays[type].enabled = enabled;
+    SDL_AtomicSet(&m_Overlays[type].enabled, enabled ? 1 : 0);
 
     if (stateChanged) {
         if (!enabled) {
@@ -563,6 +567,9 @@ SDL_Color OverlayManager::getOverlayColor(OverlayType type)
 
 void OverlayManager::setOverlayRenderer(IOverlayRenderer* renderer)
 {
+    // §REVIEW-1215 R070：不修——m_Renderer 沒有同步，setOverlayRenderer(nullptr) 也不等已經進到 notifyRenderer() 的呼叫。
+    // 要等就得在通知時握鎖，而通知刻意放在鎖外（見 notifyRenderer 的註解：鎖裡通知會和 d3d11va 的 render 鎖互相卡死）。
+    // 解碼器是主執行緒在串流結束或重建時拆的，要撞上得有另一條執行緒正好在同一刻切換浮層。
     m_Renderer = renderer;
 }
 
@@ -625,7 +632,7 @@ bool OverlayManager::buildOverlaySurfaceLocked(OverlayType type)
     // rows); status-update + anything else falls back to the single
     // Blended_Wrapped text blit.
     SDL_Surface* newSurface = nullptr;
-    if (m_Overlays[type].enabled) {
+    if (SDL_AtomicGet(&m_Overlays[type].enabled) != 0) {
         if (type == OverlayType::OverlayDebug) {
             newSurface = buildPerfHudSurface(m_Overlays[type].font,
                                              m_Overlays[type].text);

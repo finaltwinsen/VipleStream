@@ -1712,7 +1712,8 @@ QJsonObject runHeaderTest(const QString& path, bool mplane, const CodecInfo& cod
         }
 
         // 6. CAPTURE buffer：最小數量＋1（讀不到時用 iris 的靜態預設 4＋1）
-        const int wantCap = std::clamp((minBuf > 0 ? minBuf : 4) + 1, 2, kMaxCaptureBuffers);
+        // §REVIEW-1215 R070：驅動回報的值先夾到上限再加一，避免 INT_MAX + 1 的有號溢位；合法值的結果和原本相同
+        const int wantCap = std::clamp((minBuf > 0 ? std::min(minBuf, kMaxCaptureBuffers) : 4) + 1, 2, kMaxCaptureBuffers);
         v4l2_requestbuffers crb{};
         crb.count = static_cast<uint32_t>(wantCap);
         crb.type = res.capType;

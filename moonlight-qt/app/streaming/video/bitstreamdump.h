@@ -17,7 +17,7 @@
 // §VR-REC（2026-10-29）：另外寫兩個文字旁檔，給離線重建「頭盔實際顯示的畫面」用（頭盔上錄不到 SteamVR 的畫面）：
 //   <dump 檔>.au.txt    每個 AU 一行：<AU 序號> <frameNumber> <rtpTimestamp> <bytes>（跟著 dump 檔開關、每行 flush）
 //   <base>.display.txt  XR frame thread 每一格一行：<steady µs> <顯示的發布序號> <它的 rtpTimestamp（查不到 -1）>
-//                       <最新的發布序號> <1＝補幀合成的那一半>。每秒 flush 一次；一個行程只開一次（close() 只 flush）
+//                       <最新的發布序號> <1＝補幀合成的那一半>。每秒 flush 一次；setPath() 會重設（close() 只 flush）
 // 解碼後 frame->pts 就是 rtpTimestamp（ffmpeg.cpp），所以兩個旁檔用 rtpTimestamp 對得起來。
 
 #pragma once

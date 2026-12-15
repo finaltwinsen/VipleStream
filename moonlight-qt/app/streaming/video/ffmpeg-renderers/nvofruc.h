@@ -85,6 +85,8 @@ private:
     // D3D11 Fence for D3D11↔CUDA synchronization
     ID3D11Fence* m_Fence = nullptr;
     uint64_t m_FenceValue = 0;
+    // §REVIEW-1215 R061：記下 submitFrame 當時的 render context，acquireOutputMutex 要在同一條 context 等 fence
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_SubmitContext;
 
     bool loadLibrary();
     bool createTextures();

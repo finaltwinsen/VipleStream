@@ -369,6 +369,8 @@ private:
         m_overBudget = 0;
         m_underBudget = 0;
         m_lastDownshiftMs = 0;
+        // §REVIEW-1215 R065：不修——m_lastUpProbeMs 刻意不歸零。重設後是從最高檔重新量一輪，較高的檔位剛被量過；
+        // 歸零會讓「往上試探」在剛量完之後馬上再切一次檔位，改掉調校過的 60 秒試探節拍。
         m_upProbeOnFail = false;
         m_prevIndexBeforeUp = 0;
         m_retestLeft = kRetestsPerRound;

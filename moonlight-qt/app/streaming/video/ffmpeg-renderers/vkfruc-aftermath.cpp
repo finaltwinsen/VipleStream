@@ -75,7 +75,11 @@ static void GFSDK_AFTERMATH_CALL shaderDebugInfoCb(const void* pInfo,
 {
     // Driver-side shader debug info (PDB-equivalent for SPIR-V).  Save it
     // alongside the dump so Nsight Graphics can resolve shader sources.
-    auto path = makeDumpPath("nv-shaderdbg");
+    // §REVIEW-1215 R065：同一次當機每個 shader 各回呼一次，檔名只有秒數會互相蓋掉；副檔名前加遞增序號
+    static std::atomic<unsigned> s_seq{0};
+    char ext[40];
+    std::snprintf(ext, sizeof(ext), "%u.nv-shaderdbg", s_seq.fetch_add(1));
+    auto path = makeDumpPath(ext);
     FILE* fp = std::fopen(path.c_str(), "wb");
     if (!fp) return;
     std::fwrite(pInfo, 1, infoSize, fp);

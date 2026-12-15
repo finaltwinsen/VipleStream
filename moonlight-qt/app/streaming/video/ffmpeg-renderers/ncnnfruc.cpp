@@ -37,6 +37,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -84,24 +85,32 @@ double median(std::vector<double> xs)
 // robustness — there's no scenario where the user benefits from
 // teardown of these singletons (we're a single-process desktop app).
 std::atomic<bool> g_NcnnGpuInitialized { false };
+std::mutex g_NcnnGpuMutex;
 
 bool acquireNcnnGpu()
 {
-    bool expected = false;
-    if (g_NcnnGpuInitialized.compare_exchange_strong(expected, true)) {
-        // First caller wins the race to initialize.
-        if (ncnn::create_gpu_instance() != 0) {
-            g_NcnnGpuInitialized.store(false);
-            return false;
-        }
+    // §REVIEW-1215 R061：用 mutex 序列化整個初始化流程；原本先 CAS 設 true 會讓第二條執行緒把「初始化中」當成已完成，失敗時也無法安全重試。
+    std::lock_guard<std::mutex> guard(g_NcnnGpuMutex);
+    if (g_NcnnGpuInitialized.load(std::memory_order_acquire)) {
+        return true;
     }
-    // Either we just initialized, or someone else already did.
+    if (ncnn::create_gpu_instance() != 0) {
+        return false;
+    }
+    g_NcnnGpuInitialized.store(true, std::memory_order_release);
     return true;
 }
 
 void releaseNcnnGpu()
 {
     // No-op — process-lifetime singleton.  See comment above acquireNcnnGpu.
+}
+
+HMODULE loadVulkanRuntime()
+{
+    // §REVIEW-1215 R061：與 NvOFRUC 相同，不用相對名稱讓 Windows 從目前工作目錄搜尋 DLL。
+    return ::LoadLibraryExW(L"vulkan-1.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
 } // namespace
@@ -132,13 +141,22 @@ bool runExternalApiProbe()
         return false;
     }
 
+    // §REVIEW-1215 R061：探測結束會 destroy_gpu_instance()，若行程已有其他 ncnn 使用者就必須跳過，
+    // 否則會拆掉 process-lifetime 單例，讓既有的 m_Net／VkMat／fence semaphore 變成懸空。
+    std::lock_guard<std::mutex> gpuGuard(g_NcnnGpuMutex);
+    if (g_NcnnGpuInitialized.load(std::memory_order_acquire)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-NCNN] §J.3.e.1.c external probe: ncnn gpu instance already initialized, skipping");
+        return false;
+    }
+
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-NCNN] §J.3.e.1.c external probe: starting");
 
     // Dynamically load vulkan-1.dll — moonlight-qt does not link
     // vulkan-1.lib directly (NCNN handles all Vulkan internally).
     HMODULE vkLib = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vkLib) vkLib = ::LoadLibraryW(L"vulkan-1.dll");
+    if (!vkLib) vkLib = loadVulkanRuntime();
     if (!vkLib) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-NCNN] §J.3.e.1.c probe: vulkan-1.dll not loadable");
@@ -375,7 +393,7 @@ bool createDedicatedVulkanCtxForNativeRife(RifeNativeBridge& impl)
 {
 #ifdef _WIN32
     HMODULE vkLib = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vkLib) vkLib = ::LoadLibraryW(L"vulkan-1.dll");
+    if (!vkLib) vkLib = loadVulkanRuntime();
     if (!vkLib) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-FRUC-NCNN] Final.3b: vulkan-1.dll not loadable");
@@ -654,54 +672,67 @@ bool NcnnFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
         return false;
     }
 
-    // Export DXGI NT handles — to be opened by Vulkan in B.3.
-    // CreateSharedHandle on a DXGIResource1 with name=nullptr,
-    // access=GENERIC_ALL gives an unnamed NT handle ownable by us.
-    auto exportHandle = [&](ID3D11Texture2D* tex, HANDLE* outHandle, const char* label) -> bool {
-        Microsoft::WRL::ComPtr<IDXGIResource1> dxgi;
-        if (FAILED(tex->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-NCNN] QueryInterface(IDXGIResource1) failed for %s", label);
-            return false;
-        }
-        HRESULT hr = dxgi->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, outHandle);
-        if (FAILED(hr)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-NCNN] CreateSharedHandle(%s) failed 0x%08lx",
-                        label, hr);
-            return false;
-        }
-        return true;
-    };
-    if (!exportHandle(m_RenderTex.Get(), &m_SharedRenderHandle, "render") ||
-        !exportHandle(m_OutputTex.Get(), &m_SharedOutputHandle, "output")) {
-        // Phase A.5 CPU-staging path still works without these handles,
-        // so don't fail init — just log + continue.  B.3+ shared path
-        // checks m_SharedPathReady before attempting the GPU shortcut.
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-NCNN] DXGI handle export failed — staying on CPU staging path");
-    } else {
+    if (!wantShared) {
+        // §REVIEW-1215 R061：非共享模式沒有 SHARED_NTHANDLE，不要嘗試匯出 handle 或 import，
+        // 否則必定失敗並白留 handle；B.3 路徑只在實驗模式開啟。
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-NCNN] DXGI shared handles exported "
-                    "(render=%p, output=%p) — ready for Vulkan import",
-                    m_SharedRenderHandle, m_SharedOutputHandle);
-        // Phase B.3: try to wire the Vulkan side now.  If it works
-        // m_SharedPathReady is set and Phase B.4 (preprocess shader)
-        // can take over from CPU staging.
-        //
-        // v1.3.38 — gate ALL of B.4a/B.4b/B.4c behind VIPLE_FRUC_NCNN_SHARED
-        // env var.  v1.3.37 ran the new init code paths unconditionally
-        // (only m_SharedPathReady flip was gated).  Default users on
-        // v1.3.37 reported crashes during a SECOND NcnnFRUC init (codec
-        // re-init triggered by AV1 format change).  Until the root cause
-        // of those crashes is found, default behavior must match v1.3.34
-        // exactly: only B.1+B.2+B.3 code touches Vulkan, CPU staging
-        // path runs from submitFrame.  Set the env var to opt back into
-        // experimental B.4 territory.
-        if (importSharedTexturesIntoVulkan()) {
-            const char* sharedEnv = SDL_getenv("VIPLE_FRUC_NCNN_SHARED");
-            const bool wantShared = sharedEnv && SDL_atoi(sharedEnv) != 0;
-            if (wantShared) {
+                    "[VIPLE-FRUC-NCNN] phase-B.4 disabled (default). "
+                    "Set VIPLE_FRUC_NCNN_SHARED=1 to opt into the experimental GPU compute path");
+    } else {
+        // Export DXGI NT handles — to be opened by Vulkan in B.3.
+        // CreateSharedHandle on a DXGIResource1 with name=nullptr,
+        // access=GENERIC_ALL gives an unnamed NT handle ownable by us.
+        auto exportHandle = [&](ID3D11Texture2D* tex, HANDLE* outHandle, const char* label) -> bool {
+            Microsoft::WRL::ComPtr<IDXGIResource1> dxgi;
+            if (FAILED(tex->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-NCNN] QueryInterface(IDXGIResource1) failed for %s", label);
+                return false;
+            }
+            HRESULT hr = dxgi->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, outHandle);
+            if (FAILED(hr)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-NCNN] CreateSharedHandle(%s) failed 0x%08lx",
+                            label, hr);
+                return false;
+            }
+            return true;
+        };
+        if (!exportHandle(m_RenderTex.Get(), &m_SharedRenderHandle, "render") ||
+            !exportHandle(m_OutputTex.Get(), &m_SharedOutputHandle, "output")) {
+            // Phase A.5 CPU-staging path still works without these handles,
+            // so don't fail init — just log + continue.  Close any handle
+            // that was already created instead of holding it until destroy().
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-NCNN] DXGI handle export failed — staying on CPU staging path");
+            // §REVIEW-1215 R061：部分匯出成功時把已建立的 handle 關掉並清空，避免整場保留。
+            if (m_SharedRenderHandle) {
+                ::CloseHandle(m_SharedRenderHandle);
+                m_SharedRenderHandle = nullptr;
+            }
+            if (m_SharedOutputHandle) {
+                ::CloseHandle(m_SharedOutputHandle);
+                m_SharedOutputHandle = nullptr;
+            }
+        } else {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-NCNN] DXGI shared handles exported "
+                        "(render=%p, output=%p) — ready for Vulkan import",
+                        m_SharedRenderHandle, m_SharedOutputHandle);
+            // Phase B.3: try to wire the Vulkan side now.  If it works
+            // m_SharedPathReady is set and Phase B.4 (preprocess shader)
+            // can take over from CPU staging.
+            //
+            // v1.3.38 — gate ALL of B.4a/B.4b/B.4c behind VIPLE_FRUC_NCNN_SHARED
+            // env var.  v1.3.37 ran the new init code paths unconditionally
+            // (only m_SharedPathReady flip was gated).  Default users on
+            // v1.3.37 reported crashes during a SECOND NcnnFRUC init (codec
+            // re-init triggered by AV1 format change).  Until the root cause
+            // of those crashes is found, default behavior must match v1.3.34
+            // exactly: only B.1+B.2+B.3 code touches Vulkan, CPU staging
+            // path runs from submitFrame.  Set the env var to opt back into
+            // experimental B.4 territory.
+            if (importSharedTexturesIntoVulkan()) {
                 if (compileSharedPathPipelines() && initSharedPathResources() && selftestSharedPath()) {
                     // §J.1 — additionally try fence sync.  v1.3.41-43
                     // confirmed NV driver rejects raw Vulkan ops on
@@ -724,10 +755,6 @@ bool NcnnFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
                                 "[VIPLE-FRUC-NCNN] phase-B.4c: shared path opt-in failed (compile/alloc/selftest);"
                                 " falling back to CPU staging path");
                 }
-            } else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-NCNN] phase-B.4 disabled (default). "
-                            "Set VIPLE_FRUC_NCNN_SHARED=1 to opt into the experimental GPU compute path");
             }
         }
     }
@@ -764,6 +791,7 @@ bool NcnnFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
     m_TimestepMat = ncnn::Mat(static_cast<int>(m_Width), static_cast<int>(m_Height), 1);
     m_TimestepMat.fill(0.5f);
     m_FrameCount = 0;
+    m_SharedHasPrev = false;
 
     // Phase B.1 capability probe — log whether the Vulkan device that
     // ncnn picked supports the bits we need to bypass CPU staging in
@@ -774,7 +802,7 @@ bool NcnnFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
     // (always present on Win10 1903+ since ncnn's already running).
     {
         HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
-        if (!vk) vk = ::LoadLibraryW(L"vulkan-1.dll");
+        if (!vk) vk = loadVulkanRuntime();
         if (vk) {
             auto pfnGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
                 ::GetProcAddress(vk, "vkGetDeviceProcAddr"));
@@ -1249,7 +1277,7 @@ bool NcnnFRUC::importSharedTexturesIntoVulkan()
     if (!m_Net) return false;
 
     HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vk) vk = ::LoadLibraryW(L"vulkan-1.dll");
+    if (!vk) vk = loadVulkanRuntime();
     if (!vk) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-NCNN] phase-B.3: vulkan-1.dll missing");
@@ -1615,7 +1643,7 @@ bool NcnnFRUC::initSharedPathResources()
 
     // ---- Vulkan resources ----
     HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vk) vk = ::LoadLibraryW(L"vulkan-1.dll");
+    if (!vk) vk = loadVulkanRuntime();
     if (!vk) return false;
 
     auto pfnGDPA = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
@@ -1793,7 +1821,7 @@ bool NcnnFRUC::createFenceSync()
 
     // ---- Vulkan side: open shared handle as timeline VkSemaphore ----
     HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vk) vk = ::LoadLibraryW(L"vulkan-1.dll");
+    if (!vk) vk = loadVulkanRuntime();
     if (!vk) {
         ::CloseHandle(sharedHandle);
         return false;
@@ -1893,7 +1921,8 @@ bool NcnnFRUC::createFenceSync()
 
 void NcnnFRUC::destroyFenceSync()
 {
-    if (m_VkFenceSemaphore && m_Net) {
+    // §REVIEW-1215 R061：semaphore 的清除不能依賴 m_Net 非空；只要 VulkanDevice 還在就該釋放。
+    if (m_VkFenceSemaphore) {
         HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
         if (vk) {
             auto pfnGDPA = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
@@ -2036,14 +2065,14 @@ bool NcnnFRUC::transitionSharedImagesToGeneralWithBarrier_DEPRECATED()
 }
 #endif // 0  end of deprecated barrier transition
 
-bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
+int NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
 {
-    if (!m_SharedPathReady || !m_PipelinePre || !m_PipelinePost) return false;
-    if (!m_VkCmdPool || !m_VkComputeQueue) return false;
-    if (!m_VkRenderImage || !m_VkOutputImage) return false;
+    if (!m_SharedPathReady || !m_PipelinePre || !m_PipelinePost) return SharedSubmitFailed;
+    if (!m_VkCmdPool || !m_VkComputeQueue) return SharedSubmitFailed;
+    if (!m_VkRenderImage || !m_VkOutputImage) return SharedSubmitFailed;
 
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(m_GpuIndex);
-    if (!vkdev) return false;
+    if (!vkdev) return SharedSubmitFailed;
 
     auto bumpFailureAndMaybeDisable = [&](const char* where) {
         if (++m_SharedPathFailCount >= 3) {
@@ -2059,15 +2088,15 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     if (!m_VkImagesInGeneralLayout) {
         if (!transitionSharedImagesToGeneral()) {
             bumpFailureAndMaybeDisable("transitionSharedImagesToGeneral");
-            return false;
+            return SharedSubmitFailed;
         }
     }
 
     HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
-    if (!vk) return false;
+    if (!vk) return SharedSubmitFailed;
     auto pfnGDPA = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
         ::GetProcAddress(vk, "vkGetDeviceProcAddr"));
-    if (!pfnGDPA) return false;
+    if (!pfnGDPA) return SharedSubmitFailed;
 
     const VkDevice dev = vkdev->vkdevice();
     auto pfnBegin    = (PFN_vkBeginCommandBuffer) pfnGDPA(dev, "vkBeginCommandBuffer");
@@ -2078,6 +2107,17 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     auto pfnSubmit   = (PFN_vkQueueSubmit)        pfnGDPA(dev, "vkQueueSubmit");
     auto pfnWait     = (PFN_vkQueueWaitIdle)      pfnGDPA(dev, "vkQueueWaitIdle");
     auto pfnReset    = (PFN_vkResetCommandBuffer) pfnGDPA(dev, "vkResetCommandBuffer");
+    // §REVIEW-1215 R061：缺任何 entry point 就停用共享路徑，不能直接空指標呼叫。
+    if (!pfnBegin || !pfnEnd || !pfnBarrier || !pfnImg2Buf ||
+        !pfnBuf2Img || !pfnSubmit || !pfnWait || !pfnReset) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-NCNN] submitFrameShared: required Vulkan entry points missing "
+                    "(begin=%p end=%p barrier=%p img2buf=%p buf2img=%p submit=%p wait=%p reset=%p)",
+                    (void*)pfnBegin, (void*)pfnEnd, (void*)pfnBarrier, (void*)pfnImg2Buf,
+                    (void*)pfnBuf2Img, (void*)pfnSubmit, (void*)pfnWait, (void*)pfnReset);
+        bumpFailureAndMaybeDisable("missing vulkan entry points");
+        return SharedSubmitFailed;
+    }
 
     // Step 1: Unbind RTV (D3D11 silently drops SRV bind otherwise; same dance as GenericFRUC).
     ID3D11RenderTargetView* nullRTV = nullptr;
@@ -2114,7 +2154,7 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC-NCNN] §J.1: ID3D11DeviceContext4 not available");
             bumpFailureAndMaybeDisable("ctx4 QueryInterface");
-            return false;
+            return SharedSubmitFailed;
         }
         HRESULT hr = ctx4->Signal((ID3D11Fence*)m_D3D11Fence, waitValue);
         if (FAILED(hr)) {
@@ -2122,12 +2162,15 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
                         "[VIPLE-FRUC-NCNN] §J.1: ctx4->Signal(%llu) failed 0x%08lx",
                         (unsigned long long)waitValue, hr);
             bumpFailureAndMaybeDisable("d3d11 fence signal");
-            return false;
+            return SharedSubmitFailed;
         }
         // Flush so the Signal is actually submitted to the GPU queue
         // (without Flush, deferred command lists could leave Vulkan
         // waiting forever).
         ctx->Flush();
+        // §REVIEW-1215 R061：D3D11 Signal 成功就把本幀的 fence 值配對推進兩個，之後任何提早 return
+        // （首幀只存參考、extract／submit 失敗）都不會讓下一幀重用已被 D3D11 達到的 waitValue。
+        m_FenceValue += 2;
     } else {
         // Legacy path: spin-poll ID3D11Query.
         auto* sync = (ID3D11Query*)m_D3D11SyncQuery;
@@ -2139,7 +2182,7 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
             if (FAILED(hr)) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC-NCNN] phase-B.4b: D3D11 sync GetData failed 0x%08lx", hr);
-                return false;
+                return SharedSubmitFailed;
             }
         }
     }
@@ -2215,15 +2258,11 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
                         "[VIPLE-FRUC-NCNN] phase-B img→buf vkQueueSubmit rc=%d (fenceReady=%d)",
                         (int)rc, fenceReady ? 1 : 0);
             bumpFailureAndMaybeDisable("img2buf submit");
-            return false;
+            return SharedSubmitFailed;
         }
-        // §J.1: removed pfnWait((VkQueue)m_VkComputeQueue) — fence sync
-        // gives ordering guarantees, no need for synchronous CPU wait.
-        // Legacy fenceless path still needs the wait though, so keep
-        // it conditional.
-        if (!fenceReady) {
-            pfnWait((VkQueue)m_VkComputeQueue);
-        }
+        // §REVIEW-1215 R061：ncnn::VkCompute 從自己的 queue pool 提交，沒有 semaphore 和這條 queue 綁在一起，
+        // 若 img→buf 非同步完成，pre-shader 可能在 copy 完成前就讀 m_PackedInVkMat；實驗路徑保持同步等待。
+        pfnWait((VkQueue)m_VkComputeQueue);
     }
 
     // Step 4: ncnn::VkCompute — pre-shader, then RIFE forward, then post-shader.
@@ -2232,7 +2271,8 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
 
     const int W = static_cast<int>(m_Width);
     const int H = static_cast<int>(m_Height);
-    ncnn::VkMat curr_vk(W, H, 3, (size_t)4, vkdev->acquire_blob_allocator());
+    // §REVIEW-1215 R061：改用既有 m_BlobAllocator，不再每幀 acquire 一個沒有歸還的 blob allocator。
+    ncnn::VkMat curr_vk(W, H, 3, (size_t)4, m_BlobAllocator);
 
     // Pre-shader push constants: w, h.
     std::vector<ncnn::vk_constant_type> preConsts(2);
@@ -2243,11 +2283,13 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
                         preConsts, curr_vk);
 
     // First frame: stash and skip — no prev yet.
-    if (m_FrameCount == 0) {
+    // §REVIEW-1215 R061：共享路徑自己記首幀狀態；只存參考幀時回傳 ReferenceOnly，讓 submitFrame 直接 return false，不再落到 CPU 路徑。
+    if (!m_SharedHasPrev) {
         cmd.record_clone(curr_vk, m_PrevVkMat, ncnn::Option());
         cmd.submit_and_wait();
-        m_FrameCount = 1;
-        return false;
+        m_SharedHasPrev = true;
+        m_FrameCount++;
+        return SharedSubmitReferenceOnly;
     }
 
     // RIFE forward, VkMat in/out.
@@ -2259,8 +2301,11 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     if (ex.extract("out0", out_vk, cmd) != 0) {
         cmd.submit_and_wait();
         cmd.record_clone(curr_vk, m_PrevVkMat, ncnn::Option());
+        // §REVIEW-1215 R061：clone 之後要 submit_and_wait，否則 m_PrevVkMat 會停在舊幀。
+        cmd.submit_and_wait();
+        m_SharedHasPrev = true;
         m_FrameCount++;
-        return false;
+        return SharedSubmitFailed;
     }
 
     // Post-shader: out_vk (planar fp32) → m_PackedOutVkMat (RGBA8).
@@ -2277,7 +2322,7 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     if (cmd.submit_and_wait() != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-NCNN] phase-B.4b: VkCompute submit_and_wait failed");
-        return false;
+        return SharedSubmitFailed;
     }
     auto t1 = std::chrono::steady_clock::now();
     m_LastInferenceMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -2352,7 +2397,7 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
                         "[VIPLE-FRUC-NCNN] phase-B buf→img vkQueueSubmit rc=%d (fenceReady=%d)",
                         (int)rc, fenceReady ? 1 : 0);
             bumpFailureAndMaybeDisable("buf2img submit");
-            return false;
+            return SharedSubmitFailed;
         }
         // §J.1: with fence sync, no need for vkQueueWaitIdle.  D3D11
         // will block on Wait(fence, signalValue) before reading the
@@ -2371,16 +2416,15 @@ bool NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
         if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&ctx4)))) {
             ctx4->Wait((ID3D11Fence*)m_D3D11Fence, signalValue);
         }
-        // Advance fence value for next frame.  Each frame consumes 2
-        // values: waitValue (D3D11→Vulkan) and signalValue (Vulkan→D3D11).
-        m_FenceValue += 2;
+        // m_FenceValue 已在 D3D11 Signal 成功後推進 2（見上方 §REVIEW-1215 R061），這裡不再重複加。
     }
 
     // Reset fail counter on success — we want only consecutive failures
     // to disable the path (transient hiccups should self-heal).
     m_SharedPathFailCount = 0;
+    m_SharedHasPrev = true;
     m_FrameCount++;
-    return true;
+    return SharedSubmitInterpolated;
 }
 
 // ---- pixel format conversion helpers ----
@@ -2586,9 +2630,22 @@ bool NcnnFRUC::submitFrame(ID3D11DeviceContext* ctx, double timestamp)
     // stream — the user might see one frame of stale interp but the
     // next frame recovers.
     if (m_SharedPathReady) {
-        if (submitFrameShared(ctx)) return true;
-        // Shared path declined or failed.  Fall through to CPU staging
-        // — m_PrevMat is independent of m_PrevVkMat so this is safe.
+        const int sharedRc = submitFrameShared(ctx);
+        if (sharedRc == SharedSubmitInterpolated) {
+            // §REVIEW-1215 R061：共享路徑接手時作廢 CPU 路徑的舊參考幀，之後 fallback 才不會拿非相鄰舊幀插值。
+            m_PrevMat.release();
+            return true;
+        }
+        // §REVIEW-1215 R061：共享路徑已吃掉這一格當參考幀（ReferenceOnly）時直接回 false，
+        // 不可再落到 CPU 路徑拿未初始化的 m_PrevMat 做插值。
+        if (sharedRc == SharedSubmitReferenceOnly) {
+            m_PrevMat.release();
+            return false;
+        }
+        // Shared path failed.  Fall through to CPU staging, but discard both
+        // paths' previous frames so neither interpolates across the failure.
+        m_SharedHasPrev = false;
+        m_PrevMat.release();
     }
 
     // CRITICAL: same dance as GenericFRUC — caller wrote into RTV;
@@ -2611,9 +2668,10 @@ bool NcnnFRUC::submitFrame(ID3D11DeviceContext* ctx, double timestamp)
     // First frame: stash and skip.  RIFE needs prev + curr; we have
     // only curr so far.  Caller will see "no interp" but the real
     // frame still presents normally via getLastRenderSRV().
-    if (m_FrameCount == 0) {
+    // §REVIEW-1215 R061：用 m_PrevMat 是否為空判斷 CPU 路徑首幀，不與共享路徑共用 m_FrameCount。
+    if (m_PrevMat.empty()) {
         m_PrevMat = curr_mat;
-        m_FrameCount = 1;
+        m_FrameCount++;
         return false;
     }
 
@@ -2833,6 +2891,9 @@ void NcnnFRUC::skipFrame(ID3D11DeviceContext* ctx)
     // Present 之前把整張畫面複製到 staging、Map 讀回（CPU 等 GPU 畫完）、再逐像素轉成浮點（1080p 約 10 ms，
     // 每次還配置約 25 MB）——已經晚的那一張又被多拖一段，更難追回來。
     // 改成不讀回，只把「上一張參考」作廢：下一張進 submitFrame 時當成第一張（只存參考、不補），再下一張才開始補。
+    // §REVIEW-1215 R061：共享與 CPU 兩條路徑的上一幀狀態都要各自作廢，不能只重設共用的 m_FrameCount。
+    m_PrevMat.release();
+    m_SharedHasPrev = false;
     m_FrameCount = 0;
 }
 
@@ -2860,6 +2921,24 @@ void NcnnFRUC::destroy()
     }
     m_NativeReady     = false;
     m_NativeAttempted = false;
+
+    // §REVIEW-1215 R061：submitFrameShared 的 buf→img 是 GPU 端非同步提交，銷毀 fence／command pool／
+    // VkImage 前先等我們的計算佇列 idle，避免 GPU 還在讀寫即將被釋放的 Vulkan 資源。
+    if (m_VkComputeQueue && m_Net) {
+        HMODULE vk = ::GetModuleHandleW(L"vulkan-1.dll");
+        if (vk) {
+            auto pfnGDPA = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+                ::GetProcAddress(vk, "vkGetDeviceProcAddr"));
+            if (pfnGDPA) {
+                ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(m_GpuIndex);
+                if (vkdev) {
+                    const VkDevice dev = vkdev->vkdevice();
+                    auto pfnQueueWaitIdle = (PFN_vkQueueWaitIdle)pfnGDPA(dev, "vkQueueWaitIdle");
+                    if (pfnQueueWaitIdle) pfnQueueWaitIdle((VkQueue)m_VkComputeQueue);
+                }
+            }
+        }
+    }
 
     // §J.1: release fence sync FIRST.  VkSemaphore must be destroyed
     // while VulkanDevice is alive; ID3D11Fence must be released before
@@ -2970,6 +3049,7 @@ void NcnnFRUC::destroy()
     m_PrevMat.release();
     m_TimestepMat.release();
     m_FrameCount = 0;
+    m_SharedHasPrev = false;
     // Close DXGI shared handles before releasing the underlying
     // D3D11 textures (CloseHandle is safe even if Vulkan-side imports
     // were already done — Vulkan keeps its own ref to the memory).

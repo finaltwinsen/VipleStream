@@ -122,10 +122,14 @@ private:
     // (imported render VkImage → m_PackedInVkMat) → pre-shader
     // dispatch → RIFE forward → post-shader dispatch →
     // vkCmdCopyBufferToImage (m_PackedOutVkMat → imported output
-    // VkImage).  Returns true if interp output landed in m_OutputTex,
-    // false on any failure (caller falls back to last frame as in the
-    // CPU-staging path).
-    bool submitFrameShared(ID3D11DeviceContext* ctx);
+    // VkImage).  Returns tri-state result so submitFrame can tell
+    // "reference frame consumed" apart from "failed, fall back to CPU".
+    enum SharedSubmitResult {
+        SharedSubmitFailed = -1,
+        SharedSubmitReferenceOnly = 0,
+        SharedSubmitInterpolated = 1,
+    };
+    int submitFrameShared(ID3D11DeviceContext* ctx);
 
     // Phase B.4b: one-shot transition the imported render + output
     // VkImages from UNDEFINED to GENERAL on first use.  GENERAL is
@@ -256,6 +260,8 @@ private:
     ncnn::Mat                  m_PrevMat;
     ncnn::Mat                  m_TimestepMat;
     int                        m_FrameCount = 0;
+    // §REVIEW-1215 R061：共享路徑與 CPU staging 各自維護上一幀狀態，不能共用 m_FrameCount 判斷首幀
+    bool                       m_SharedHasPrev = false;
 
     // §J.3.e.X Final.3b 2026-05-08 — native RIFE Vulkan executor as
     // drop-in alternative to ncnn::Extractor.

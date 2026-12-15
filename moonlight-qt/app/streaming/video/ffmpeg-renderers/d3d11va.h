@@ -128,6 +128,8 @@ private:
     int m_FrucTextureWidth = 0;
     int m_FrucTextureHeight = 0;
     AVColorTransferCharacteristic m_LastColorTrc;
+    // §REVIEW-1215 R059：CSC 常數緩衝建立失敗時保留 true，下一幀重試，成功才清除
+    bool m_CscConstBufDirty = true;
 
     bool m_AllowTearing;
     HANDLE m_FrameLatencyWaitableObject;
@@ -156,6 +158,8 @@ private:
     int m_SrvFramesSeen = 0;
     uint64_t m_SrvInitTimeMs = 0;
     bool m_SrvGotAnyVector = false;
+    // §REVIEW-1215 R059：server 協力後端退回 Generic 失敗後，到這個時間（SDL_GetTicks64）前不再重試
+    uint64_t m_SrvFallbackRetryAtMs = 0;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
     // 不拿繪製鎖，改讀這兩份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
     mutable SDL_SpinLock m_FrucPubLock = 0;

@@ -1260,6 +1260,9 @@ private:
     VkImage          m_SwUploadImage      = VK_NULL_HANDLE;
     VkDeviceMemory   m_SwUploadImageMem   = VK_NULL_HANDLE;
     VkImageView      m_SwUploadView       = VK_NULL_HANDLE;
+    // §REVIEW-1215 R065：不修——解碼執行緒與繪製執行緒都讀寫這個旗標而沒有同步。只改成 atomic 補不了
+    // 「先發佈 timeline 值、後設旗標」的順序問題；要改的是 vkfruc.cpp 與 vkfruc-decode.cpp 兩邊的 layout 交接，
+    // 得在有原生解碼的顯卡上跑驗證層確認。
     bool             m_SwImageLayoutInited = false;  // true after first transition
     // §J.3.e.2.i.8 Phase 2.5 — per-slot gpu-only NV12 buffer that mirrors
     // m_SwUploadImage for FRUC compute consumption when native VK decode is
@@ -1284,6 +1287,8 @@ private:
     // race manifesting as "occasional blur" but no crash).  Keeping
     // single-buffer trade-off until we can root-cause the per-slot crash
     // (likely descriptor set / buffer interaction with NV driver).
+    // §REVIEW-1215 R068：不修——兩個 slot 共用這一顆是上面寫明的取捨：改回每個 slot 一顆曾在實機上穩定重現
+    // VK_ERROR_DEVICE_LOST，根因沒找到之前不能改；共用的後果是偶爾一張補幀偏糊，不會當掉。
     VkBuffer         m_SwFrucNv12Buf      = VK_NULL_HANDLE;
     VkDeviceMemory   m_SwFrucNv12BufMem   = VK_NULL_HANDLE;
 

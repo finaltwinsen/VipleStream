@@ -27,7 +27,8 @@ DxVsyncSource::~DxVsyncSource()
 
 bool DxVsyncSource::initialize(SDL_Window* window, int)
 {
-    m_Gdi32Handle = LoadLibraryA("gdi32.dll");
+    // §REVIEW-1215 R061：系統 DLL 只從 System32 載入，不讓目前工作目錄的同名檔案有機會被搜到。
+    m_Gdi32Handle = LoadLibraryExA("gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (m_Gdi32Handle == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Failed to load gdi32.dll: %d",

@@ -294,6 +294,10 @@ int32_t VkFrucDecodeClient::BeginSequence(const VkParserSequenceInfo* pnvsi)
     // resolution.  Idempotent across IDR resends; teardown clears m_DpbReady.
     // 若 stream 維度變了 (rare), Phase 1.3 之後可能需要 recreate VkVideoSession
     // — 目前先信任 first BeginSequence 的尺寸.
+    // §REVIEW-1215 R065：不修——ensureDpbImagePool 回 false 也包含「profile／parser 還沒就緒」這種之後會好的情況，
+    // 這裡改回 0 會讓 parser 把整個解碼器標成初始化失敗、改掉現有的退回行為；配置真的失敗時 submitDecodeFrame 會一直跳過。
+    // 尺寸中途改變不重建 pool（上面註解已寫明）：parser 只吃 submitDecodeUnit 送來的正式串流（測試幀直接進 FFmpeg、
+    // 不經這裡），一場串流的解析度固定，換解析度是新的一場、新的 renderer。
     if (m_Parent && pnvsi->nCodedWidth > 0 && pnvsi->nCodedHeight > 0) {
         m_Parent->ensureDpbImagePool(pnvsi->nCodedWidth, pnvsi->nCodedHeight);
     }
@@ -385,6 +389,8 @@ bool VkFrucDecodeClient::DecodePicture(VkParserPictureData* pParserPictureData)
         // Phase 3b.2 will lift the H.265-only gate inside submitDecodeFrame
         // and add the AV1 picture-info / DPB / decode-info chain.
         m_SubmitFailed = false;
+        // §REVIEW-1215 R065：不修——回傳值刻意不看。submitDecodeFrame 回 false 還包含 AV1 送出預設停用、DPB／指令緩衝
+        // 還沒就緒、裝置遺失後早退；這些情況要讓 parser 繼續走（畫面由 FFmpeg 那條路徑出）。改成回 false 會改掉這個退回行為。
         m_Parent->submitDecodeFrame(pParserPictureData);
         // §REVIEW-1104：vkQueueSubmit 失敗時回 false，parser 才不會把這張留成已解碼參考。
         if (m_SubmitFailed) return false;
@@ -1450,6 +1456,7 @@ bool VkFrucRenderer::submitDecodeFrameAv1(VkParserPictureData* ppd)
         if (bsMappedPtr) {
             const uint8_t* p = bsMappedPtr + ppd->bitstreamDataOffset + obuShift;
             char hexBuf[256];
+            hexBuf[0] = '\0';  // §REVIEW-1215 R065：長度為 0 時迴圈一次都不跑，先放結尾字元，避免印出未初始化的內容
             int n = 0;
             for (int i = 0; i < 32 && i < (int)(ppd->bitstreamDataLen - obuShift); i++) {
                 n += snprintf(hexBuf + n, sizeof(hexBuf) - n, "%02x ", p[i]);
@@ -2782,6 +2789,9 @@ void VkFrucRenderer::destroyNvVideoParser()
         // §J.3.e.2.i.8 Phase 1.3b — DPB image pool lives inside the client's
         // m_PicPool[].  Drop those VkImages BEFORE releasing the client
         // (otherwise destroyDpbImagePool can't iterate the pool).
+        // §REVIEW-1215 R065：不修——pool 的 Reset() 把參考計數歸零後 parser 解構才 Release()，只會踩到 assert；
+        // 發佈建置有 NDEBUG（globaldefs.pri），計數變負的物件隨後就跟 client 一起釋放，沒有後果。
+        // 改成先放 parser 會讓它的 EndOfStream 在 pool 還在時回呼 client，釋放順序要在有原生解碼的機器上實跑才敢動。
         destroyDpbImagePool();
         // VulkanVideoDecodeParser uses intrusive refcount; reset() drops our
         // reference + destructor calls Deinitialize() automatically.

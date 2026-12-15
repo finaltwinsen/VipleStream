@@ -289,7 +289,7 @@ bool VDPAURenderer::initialize(PDECODER_PARAMETERS params)
             else  {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "Display size not within capabilities %dx%d vs %dx%d",
-                            m_DisplayWidth, m_DisplayWidth,
+                            m_DisplayWidth, m_DisplayHeight,  // §REVIEW-1215 R065：第二個參數原本誤印成寬度
                             maxWidth, maxHeight);
             }
         }
