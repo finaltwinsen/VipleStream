@@ -5,6 +5,7 @@
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
+#include "inputstallpolicy.h"    // §LOGFIX-1215 LD-040
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -104,6 +105,9 @@
 // 合成輸入也算）且本視窗在前景時記一筆 [VIPLE-INPUT-STALL]，恢復時再記總長。
 // 停在 wait 相位＝卡在 SDL 內部（PumpEvents／joystick／hidapi 列舉）；停在
 // 事件相位＝我們自己的 handler。純閒置不會誤報。
+// §LOGFIX-1215 LD-040：「純閒置不會誤報」當時並不成立——游標沒被擷取時，使用者在視窗外移動滑鼠就會被算成
+// 「有輸入」，而主執行緒只是照常在等。判定已搬到 inputstallpolicy.h：wait 相位要停滯超過「等待上限＋50 ms」
+// 才算，其他相位不變；一筆停頓只印一行（恢復時），第 10 筆以後進 60 秒摘要。
 // 只在 Windows 啟動：「停滯期間有使用者輸入」與「本視窗在前景」都靠 Win32 API 判斷，堆疊擷取也是。其他平台
 // 沒有這兩個條件，只能退成「事件處理 ≥50 ms 就報」——重建解碼器、XR session 重建這類本來就會超過 50 ms 的
 // 正常處理全被印成 "with user input pending"，又沒有堆疊可查，是純誤報。所以非 Windows 不開 watchdog 執行緒
@@ -123,7 +127,23 @@ std::atomic<uint32_t> s_WakeWaitMs {0};
 std::atomic<int>      s_WakeQueuedInput {0};
 std::atomic<uint32_t> s_WakeOldestQueuedMs {0};
 std::atomic<int>      s_WakeRelMouse {-1};
+// §LOGFIX-1215 LD-040：主迴圈等待事件的上限。看門狗的判定要用同一個數字（等待相位要停滯超過
+// 「這個上限＋50 ms」才算停頓，見 inputstallpolicy.h），所以從主迴圈裡搬出來共用。數值的理由見主迴圈的
+// SDL_WaitEventTimeout 上方。
 #ifdef Q_OS_WIN32
+constexpr int kMainLoopWaitCapMs = 16;
+#else
+constexpr int kMainLoopWaitCapMs = 1000;
+#endif
+#ifdef Q_OS_WIN32
+// §LOGFIX-1215 LD-040 late wake：等待逾時回來的那一刻，輸入其實已經在排隊的次數（主執行緒寫、watchdog 讀；只有 Windows 量）。
+//   s_LateWakeSdl：已經在 SDL 佇列裡（別的執行緒推進來、沒叫醒等待）；
+//   s_LateWakeWin：還在 Win32 訊息佇列裡（被看過的訊息不再喚醒 MsgWaitForMultipleObjects）；
+//   s_LateWakeMaxQueuedMs：其中 SDL 佇列那一類最舊一筆等了多久的最大值。
+std::atomic<uint32_t> s_LateWakeSdl {0};
+std::atomic<uint32_t> s_LateWakeWin {0};
+std::atomic<uint32_t> s_LateWakeMaxQueuedMs {0};
+std::atomic<uint32_t> s_LateWakeSamples {0};   // 逾時回來的次數＝量了幾次（分母）
 HWND                  s_StallWatchdogHwnd = nullptr;
 DWORD                 s_StallMainThreadId = 0;
 static uint32_t stallNowMs() { return GetTickCount(); }   // 與 GetLastInputInfo 同時基
@@ -207,6 +227,19 @@ static void stallEmit(std::string* rec, const char* fmt, ...)
         rec->append(line);
         rec->push_back('\n');
     }
+}
+
+// §LOGFIX-1215 LD-040：只累積到 input-stall.log 的文字、不印到一般 log（限量後被省略的堆疊格）
+static void stallEmitFileOnly(std::string* rec, const char* fmt, ...)
+{
+    if (rec == nullptr) return;
+    char line[640];
+    va_list ap;
+    va_start(ap, fmt);
+    SDL_vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    rec->append(line);
+    rec->push_back('\n');
 }
 
 // 附加寫入 input-stall.log（watchdog 執行緒；主執行緒此時沒有被暫停）。超過上限時只留後半。
@@ -370,7 +403,12 @@ static void stallLogStack(std::string* rec, const StallStack& st, uint32_t stale
                st.pcs[st.n - 1 - bottom] == prev->pcs[prev->n - 1 - bottom]) bottom++;
         SDL_snprintf(same, sizeof(same), ", same as capture 1: top %d, outermost %d", top, bottom);
     }
-    stallEmit(rec, "main thread stack %d at %u ms (%d frames%s):", index, staleMs, st.n, same);
+    // §LOGFIX-1215 LD-040 限量（一般 log；input-stall.log 照舊收完整堆疊）：
+    //   - 最上格是閒置等訊息（MsgWaitForMultipleObjects*）：主執行緒只是在等，堆疊沒有資訊，只印一行。
+    //     匿名 log 的 91 份堆疊有 89 份是這一種，每份 22 格。
+    //   - 其餘只印到第一格 Qt 為止：再往外固定是 Qt 的事件迴圈與程式進入點。
+    bool logFrames = true;      // 這一格還要不要印到一般 log
+    int omitted = 0;
     for (int i = 0; i < st.n; i++) {
         char modName[MAX_PATH] = "?";
         HMODULE hMod = nullptr;
@@ -391,12 +429,42 @@ static void stallLogStack(std::string* rec, const StallStack& st, uint32_t stale
         sym->SizeOfStruct = sizeof(SYMBOL_INFO);
         sym->MaxNameLen = 255;
         DWORD64 disp = 0;
-        if (SymFromAddr(GetCurrentProcess(), st.pcs[i], &disp, sym)) {
-            stallEmit(rec, "  #%02d %s+0x%llx (%s+0x%llx)", i, modName, rva, sym->Name, (unsigned long long)disp);
+        const bool haveSym = SymFromAddr(GetCurrentProcess(), st.pcs[i], &disp, sym) != FALSE;
+        if (i == 0) {
+            const bool idleWait = haveSym && InputStallPolicy::isIdleWaitSymbol(sym->Name);
+            if (idleWait) {
+                stallEmit(rec, "main thread stack %d at %u ms: idle in the message wait (%s), %d frames not shown%s",
+                          index, staleMs, sym->Name, st.n, same);
+                logFrames = false;
+            }
+            else {
+                stallEmit(rec, "main thread stack %d at %u ms (%d frames%s):", index, staleMs, st.n, same);
+            }
+        }
+        char line[512];
+        if (haveSym) {
+            SDL_snprintf(line, sizeof(line), "  #%02d %s+0x%llx (%s+0x%llx)", i, modName, rva, sym->Name,
+                         (unsigned long long)disp);
         }
         else {
-            stallEmit(rec, "  #%02d %s+0x%llx", i, modName, rva);
+            SDL_snprintf(line, sizeof(line), "  #%02d %s+0x%llx", i, modName, rva);
         }
+        if (logFrames) {
+            stallEmit(rec, "%s", line);
+            if (InputStallPolicy::isQtModule(modName)) {
+                logFrames = false;   // 這一格（第一格 Qt）印完就停
+                omitted = st.n - 1 - i;
+            }
+        }
+        else {
+            stallEmitFileOnly(rec, "%s", line);
+        }
+    }
+    if (st.n == 0) {
+        stallEmit(rec, "main thread stack %d at %u ms (0 frames%s):", index, staleMs, same);
+    }
+    else if (omitted > 0) {
+        stallEmit(rec, "  (+%d outer frames in input-stall.log)", omitted);
     }
 }
 
@@ -484,6 +552,24 @@ static void stallLogWaitChain(std::string* rec, const StallWaitChain& w)
     }
 }
 
+// §LOGFIX-1215 LD-040：這筆輸入看起來是不是給我們的——相對模式擷取中，或游標在本視窗的 client 區內。
+// 只印在停頓那一行給分析用，不參與判定（鍵盤輸入與游標位置無關）。1＝是、0＝不是、-1＝查不到。
+// watchdog 執行緒呼叫：GetCursorPos／GetClientRect／ClientToScreen 都不送訊息給視窗，主執行緒卡住時不會跟著卡
+// （WindowFromPoint 不用，避免任何對卡住的執行緒送訊息的可能）。
+static int stallInputForUs()
+{
+    if (s_WakeRelMouse.load() == 1) return 1;
+    if (s_StallWatchdogHwnd == nullptr) return -1;
+    POINT pt;
+    RECT rc;
+    POINT origin = { 0, 0 };
+    if (!GetCursorPos(&pt) || !GetClientRect(s_StallWatchdogHwnd, &rc) || !ClientToScreen(s_StallWatchdogHwnd, &origin)) {
+        return -1;
+    }
+    OffsetRect(&rc, origin.x, origin.y);
+    return PtInRect(&rc, pt) ? 1 : 0;
+}
+
 static void stallPhaseName(int32_t phase, char* buf, size_t len)
 {
     if (phase == -2) SDL_snprintf(buf, len, "not-started");
@@ -537,6 +623,44 @@ static int inputStallWatchdogProc(void*)
         }
         return phaseTallies[sizeof(phaseTallies) / sizeof(phaseTallies[0]) - 1];   // 相位種類太多就共用最後一格
     };
+    // §LOGFIX-1215 LD-040：log 限量與 late wake 摘要用的狀態（只有 watchdog 執行緒讀寫）
+    uint32_t reportedAtStaleMs = 0;   // 判定成停頓的當下已經停了多久
+    int reportedInputForUs = -1;      // 判定當下：游標在本視窗內或相對模式擷取中（只印出來，不參與判定）
+    bool inProgressPrinted = false;   // 這次停頓已經印過「進行中」的行
+    uint32_t lastSummaryMs = stallNowMs();
+    unsigned sumStalls = 0;           // 第 kDetailedStallLines 筆以後、還沒進摘要的停頓數
+    uint32_t sumMaxMs = 0;
+    int32_t sumMaxPhase = -2;
+    uint32_t lateSdlSeen = s_LateWakeSdl.load();
+    uint32_t lateWinSeen = s_LateWakeWin.load();
+    uint32_t lateSamplesSeen = s_LateWakeSamples.load();
+    // 每 60 秒：有新的 late wake、或有被併進摘要的停頓才各印一行。結束時（atEnd）[VIPLE-INPUT-WAKE] 一律印，
+    // late=0 也印——之後的匿名 log 才分得出「量了、是 0」與「這一版沒有量」；samples 是量了幾次（分母）。
+    auto flushSummaries = [&](uint32_t nowMs, bool atEnd) {
+        const uint32_t lateSdl = s_LateWakeSdl.load();
+        const uint32_t lateWin = s_LateWakeWin.load();
+        if (atEnd || lateSdl != lateSdlSeen || lateWin != lateWinSeen) {
+            const int rel = s_WakeRelMouse.load();
+            const uint32_t samples = s_LateWakeSamples.load();
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-INPUT-WAKE] late=%u (sdlQueue=%u winQueue=%u) samples=%u maxQueued=%u ms relMouse=%s waitCap=%d ms%s",
+                        (lateSdl - lateSdlSeen) + (lateWin - lateWinSeen), lateSdl - lateSdlSeen, lateWin - lateWinSeen,
+                        samples - lateSamplesSeen, s_LateWakeMaxQueuedMs.exchange(0), rel < 0 ? "?" : rel ? "on" : "off",
+                        kMainLoopWaitCapMs, atEnd ? " (end of session)" : "");
+            lateSdlSeen = lateSdl;
+            lateWinSeen = lateWin;
+            lateSamplesSeen = samples;
+        }
+        if (sumStalls > 0) {
+            char pn[48]; stallPhaseName(sumMaxPhase, pn, sizeof(pn));
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-INPUT-STALL] summary: %u more stall(s) in the last %u s, longest %u ms (phase=%s), #%u so far",
+                        sumStalls, (nowMs - lastSummaryMs + 500) / 1000, sumMaxMs, pn, stallCount);
+            sumStalls = 0;
+            sumMaxMs = 0;
+        }
+        lastSummaryMs = nowMs;
+    };
     while (s_StallWatchdogRun.load()) {
         SDL_Delay(10);
         uint32_t now = stallNowMs();
@@ -549,22 +673,42 @@ static int inputStallWatchdogProc(void*)
                 // §INPUT-STALL-WAKE：等待是被事件叫醒還是逾時、佇列裡的鍵鼠事件、最舊輸入等了多久、relative mouse
                 const int wk = s_WakeKind.load();
                 const int rel = s_WakeRelMouse.load();
-                stallEmit(captures > 0 ? &rec : nullptr,
-                          "recovered: main loop was unresponsive %u ms (phase=%s) #%u phaseStalls=%d wake=%s waited=%u ms "
-                          "queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s",
-                          now - lastBeatChangeMs, pn, stallCount, tallyFor(reportedPhase).stalls,
-                          wk == 1 ? "event" : wk == 2 ? "timeout" : "none", s_WakeWaitMs.load(),
-                          s_WakeQueuedInput.load(), s_WakeOldestQueuedMs.load(),
-                          firstInputAfterStallMs != 0 ? now - firstInputAfterStallMs : 0u,
-                          rel < 0 ? "?" : rel ? "on" : "off");
+                const uint32_t totalMs = now - lastBeatChangeMs;
+                // §LOGFIX-1215 LD-040：原本一筆停頓印兩行（判定當下一行、恢復一行），合併成恢復時的這一行；
+                // 「reported at」是判定當下已經停了多久（舊的第一行的數字）。抄過堆疊的那一筆，總長含看門狗自己
+                // 抄堆疊、載入符號的時間（那段時間它沒有在看節拍），所以另外註明。
+                // 每場第 kDetailedStallLines 筆以後不再各印一行，改進 60 秒一次的摘要（有抄堆疊的仍照印）。
+                if (InputStallPolicy::printsOwnLine(stallCount) || captures > 0) {
+                    stallEmit(captures > 0 ? &rec : nullptr,
+                              "main loop blocked %u ms (phase=%s, reported at %u ms) #%u phaseStalls=%d inputForUs=%d wake=%s "
+                              "waited=%u ms queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s%s",
+                              totalMs, pn, reportedAtStaleMs, stallCount, tallyFor(reportedPhase).stalls,
+                              reportedInputForUs,
+                              wk == 1 ? "event" : wk == 2 ? "timeout" : "none", s_WakeWaitMs.load(),
+                              s_WakeQueuedInput.load(), s_WakeOldestQueuedMs.load(),
+                              firstInputAfterStallMs != 0 ? now - firstInputAfterStallMs : 0u,
+                              rel < 0 ? "?" : rel ? "on" : "off",
+                              captures > 0 ? " (total includes the watchdog's stack capture)" : "");
+                }
+                else {
+                    sumStalls++;
+                    if (totalMs >= sumMaxMs) {
+                        sumMaxMs = totalMs;
+                        sumMaxPhase = reportedPhase;
+                    }
+                }
                 stallAppendToFile(rec);
                 reported = false;
                 captures = 0;
                 captureStacks = false;
+                inProgressPrinted = false;
             }
             firstInputAfterStallMs = 0;
             lastBeat = beat;
             lastBeatChangeMs = now;
+            if (now - lastSummaryMs >= InputStallPolicy::kSummaryIntervalMs) {
+                flushSummaries(now, false);
+            }
             continue;
         }
         uint32_t stale = now - lastBeatChangeMs;
@@ -583,7 +727,8 @@ static int inputStallWatchdogProc(void*)
                 rec = "==== " + QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toStdString() +
                       " v" + QCoreApplication::applicationVersion().toStdString() +
                       " pid=" + std::to_string(GetCurrentProcessId()) + " ====\n";
-                stallEmit(&rec, "stall #%u: main loop unresponsive %u ms so far (phase=%s)", stallCount, stale, pn);
+                stallEmit(&rec, "stall #%u: main loop blocked %u ms so far (phase=%s)", stallCount, stale, pn);
+                inProgressPrinted = true;
             }
             else {
                 rec = "---- " + QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toStdString() + " ----\n";
@@ -603,36 +748,60 @@ static int inputStallWatchdogProc(void*)
             }
             captures++;
         }
-        if (stale < 50 || reported) continue;
-        bool inputPending = true;
+        // §LOGFIX-1215 LD-040：合併成一行之後，停很久還沒恢復的（或再也不恢復的）在恢復前先留一行，
+        // 否則行程被結束時 log 裡什麼都沒有。不受「第 10 筆以後進摘要」限制：超過 1 秒的很少，也最重要。
+        if (reported && !inProgressPrinted && stale >= InputStallPolicy::kInProgressLineMs) {
+            char pn[48]; stallPhaseName(reportedPhase, pn, sizeof(pn));
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-INPUT-STALL] stall #%u: main loop blocked %u ms so far (phase=%s)", stallCount, stale, pn);
+            inProgressPrinted = true;
+        }
+        if (now - lastSummaryMs >= InputStallPolicy::kSummaryIntervalMs) {
+            flushSummaries(now, false);
+        }
+        if (stale < InputStallPolicy::kStallThresholdMs || reported) continue;
+        // §LOGFIX-1215 LD-040：判定搬到 inputstallpolicy.h（純函式，有單元測試）。與舊版的差別只有一條：
+        // 等待相位（主執行緒在 SDL_WaitEventTimeout 裡）要停滯超過「等待上限＋50 ms」才算——等待本來就可以
+        // 整段不回來，匿名 log 的 237 筆幾乎全是游標沒被擷取時的閒置等待被印成 "user input pending"。
+        // 其他相位（迴圈開頭、事件處理）的門檻與條件完全不變。相位在節拍之後才寫，這裡讀到的可能是下一個
+        // 相位的值，與舊版相同（舊版在同一個位置讀）；讀到等待相位時只是多等 kMainLoopWaitCapMs 才報。
+        InputStallPolicy::Sample sample;
+        sample.nowMs = now;
+        sample.lastBeatChangeMs = lastBeatChangeMs;
+        sample.phase = s_LoopPhase.load();
+        sample.waitCapMs = (uint32_t)kMainLoopWaitCapMs;
         LASTINPUTINFO lii; lii.cbSize = sizeof(lii); lii.dwTime = 0;
         if (GetLastInputInfo(&lii)) {
-            // 只有「節拍停滯後仍有使用者輸入且已等 ≥50 ms」才算鍵鼠受影響
-            // 嚴格晚於節拍停滯起點（GetTickCount 15.6 ms 粒度下 >=0 會把「最後一筆
-            // 輸入剛處理完就閒置」誤判成停頓——首輪合成測試結尾就出現過一次）
-            // §REVIEW-1203：now 是這一輪開頭讀的，GetLastInputInfo 在那之後才呼叫，剛進來的輸入 dwTime 可能比 now 晚；
-            // 無號相減會下溢成約 4.29e9、被當成「已經等了很久」而誤報停頓。用有號差（同上一個條件，也照顧 49.7 天的繞回）
-            inputPending = ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0) && (int32_t)(now - lii.dwTime) >= 50;
+            // 只有「節拍停滯後仍有使用者輸入且已等 ≥50 ms」才算鍵鼠受影響；嚴格晚於節拍停滯起點、兩個差值都用
+            // 有號比較（§REVIEW-1203 的下溢），細節在 InputStallPolicy::inputWaiting
+            sample.haveLastInput = true;
+            sample.lastInputMs = lii.dwTime;
             if ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0 && firstInputAfterStallMs == 0) {
                 firstInputAfterStallMs = lii.dwTime;
             }
         }
-        if (inputPending && s_StallWatchdogHwnd != nullptr && GetForegroundWindow() != s_StallWatchdogHwnd) {
-            inputPending = false;   // 使用者在別的視窗操作，主迴圈閒置是正常的
-        }
-        if (!inputPending) continue;
+        // 使用者在別的視窗操作，主迴圈閒置是正常的
+        sample.foreground = s_StallWatchdogHwnd == nullptr || GetForegroundWindow() == s_StallWatchdogHwnd;
+        if (!InputStallPolicy::isStall(sample)) continue;
         reported = true;
-        reportedPhase = s_LoopPhase.load();
+        reportedPhase = sample.phase;
+        reportedAtStaleMs = stale;
+        reportedInputForUs = stallInputForUs();
         stallCount++;
         PhaseTally& tally = tallyFor(reportedPhase);
         tally.stalls++;
         // §STALL-ONE-PER-PHASE：這個相位這次連線還沒抄過堆疊才抄（另外仍保留「每 60 秒最多一份」的上限）
         captureStacks = tally.dumps == 0 && (stackDumpCount == 0 || now - lastStackDumpMs >= 60000);
+        // §LOGFIX-1215 LD-040：這裡原本印 "main loop unresponsive … with user input pending"；併進恢復時的那一行
+    }
+    // 結束時還有一筆停頓沒恢復（未滿 1 秒、沒印過進行中的行）：補一行，否則這筆在 log 裡完全沒有痕跡
+    if (reported && !inProgressPrinted) {
         char pn[48]; stallPhaseName(reportedPhase, pn, sizeof(pn));
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-INPUT-STALL] main loop unresponsive %u ms with user input pending (phase=%s) #%u phaseStalls=%d",
-                    stale, pn, stallCount, tally.stalls);
+                    "[VIPLE-INPUT-STALL] stall #%u: main loop blocked %u ms so far (phase=%s), session ending",
+                    stallCount, stallNowMs() - lastBeatChangeMs, pn);
     }
+    flushSummaries(stallNowMs(), true);
     return 0;
 }
 #endif // Q_OS_WIN32
@@ -8167,19 +8336,24 @@ void Session::exec()
         // issues that could cause indefinite timeouts, delayed joystick detection,
         // and other problems.
         //
-        // §INPUT-STALL-WAKE（12-03，止血）：Windows 串流時等待上限 1000 → 16 ms。匿名 log 的主迴圈停頓幾乎都停在這裡
-        // （堆疊在 NtUserMsgWaitForMultipleObjectsEx），時長上限正好約 1 秒＝輸入已經進來、SDL 的等待卻沒被叫醒，
-        // 逾時才處理。縮短上限讓這種漏叫最多晚 16 ms。迴圈開頭的定期工作都用自己的 SDL_TICKS_PASSED 計時
-        // （SC 熱插拔 1 秒、熱點 1／5 秒、心跳 60 秒等），醒得比較頻繁不改變它們的週期。根因（SDL 為什麼沒被叫醒）
-        // 仍未確認，見 docs/TODO.md §INPUT-STALL-WAKE。其他平台沒有這個現象，維持 1 秒（頭盔省電）。
-        // §STALL-MODESET（12-12）：2.0.417 的殘餘停頓主要不是這裡的等待，而是顯示模式套用
+        // §INPUT-STALL-WAKE（12-03）：Windows 串流時等待上限 1000 → 16 ms（kMainLoopWaitCapMs，定義在檔頭）。
+        // §LOGFIX-1215 LD-040：理由依 12-15 查到的事實改寫。當初的說法是「匿名 log 的停頓都停在這裡、上限正好約
+        // 1 秒＝輸入已經進來、SDL 的等待卻沒被叫醒」。逐筆對照後不是這樣：那 237 筆裡 96% 發生在游標沒被擷取
+        // （放開擷取或絕對座標模式）的時候，使用者把滑鼠移到視窗外，系統有輸入（GetLastInputInfo）但沒有任何
+        // 事件會送來；主執行緒只是照常閒置等待，1 秒上限是節拍在逾時才前進造成的，是看門狗誤報。改成 16 ms 之後
+        // 節拍每 16 ms 前進一次，那類誤報剛好報不出來（現在看門狗的判定已明確寫成「等待相位要超過上限＋50 ms」，
+        // 不再靠這個數字）。
+        // 16 ms 仍然保留，理由是 SDL 3.4 在 Windows 的等待確實有兩條可能漏叫的路徑（推測，log 裡沒有一筆能證明）：
+        //   1. WIN_WaitEventTimeout 用不帶 MWMO_INPUTAVAILABLE 的 MsgWaitForMultipleObjects，而 WIN_PumpEvents 遇到
+        //      連續的新訊息會提前跳出；留在訊息佇列裡、已被 PeekMessage 看過的訊息不再喚醒等待。
+        //   2. 相對模式的滑鼠事件由 SDL 的 raw input 執行緒推進佇列；主執行緒在「查過佇列是空的」到「設好喚醒
+        //      對象」之間被推進來的事件不會發喚醒訊息。
+        // 兩者都只影響一連串輸入的最後一筆，有這個上限最多晚 16 ms。代價是串流中閒置時每秒約 60 次喚醒；迴圈開頭的
+        // 定期工作都用自己的 SDL_TICKS_PASSED 計時（SC 熱插拔 1 秒、熱點 1／5 秒、心跳 60 秒等），週期不受影響。
+        // 有沒有真的漏叫看 [VIPLE-INPUT-WAKE]（下面的量測）。其他平台維持 1 秒（頭盔省電）。
+        // §STALL-MODESET（12-12）：2.0.417 的殘餘停頓不是這裡的等待，而是顯示模式套用
         // （ChangeDisplaySettingsExW 與它同步引發的列舉，見本檔 updateOptimalWindowDisplayMode 上方的說明）。
-        // 這裡的 16 ms 上限仍然保留：它把「等待沒被叫醒」那一類壓到最多晚 16 ms。
-#ifdef Q_OS_WIN32
-        constexpr int kMainLoopWaitMs = 16;
-#else
-        constexpr int kMainLoopWaitMs = 1000;
-#endif
+        constexpr int kMainLoopWaitMs = kMainLoopWaitCapMs;
         const Uint32 waitStartMs = SDL_GetTicks();
         const int gotEvent = SDL_WaitEventTimeout(&event, kMainLoopWaitMs);
         {
@@ -8199,6 +8373,33 @@ void Session::exec()
             s_WakeQueuedInput.store((nQueued > 0 ? nQueued : 0) + (gotInput ? 1 : 0));
             s_WakeOldestQueuedMs.store(SDL_TICKS_PASSED(wakeMs, oldest) ? wakeMs - oldest : 0);
             s_WakeRelMouse.store(SDL_GetRelativeMouseMode() ? 1 : 0);
+#ifdef Q_OS_WIN32
+            // §LOGFIX-1215 LD-040 late wake 的量測點：只在「等待逾時回來」的這一刻做，有事件回來時什麼都不做。
+            //   - SDL 佇列：直接用上面已經做的那次 peek 的結果（nQueued），不多花任何呼叫。逾時回來時 SDL 不會再泵
+            //     訊息，佇列裡的鍵鼠事件一定是等待期間由別的執行緒推進來、卻沒叫醒等待的。
+            //   - Win32 訊息佇列：一次 GetQueueStatus(QS_INPUT)，高位字是「現在佇列裡有的種類」。它會把訊息標成
+            //     「已看過」，但逾時後下一步就是回迴圈開頭、進 SDL_WaitEventTimeout 先泵訊息才等待，不會因此漏掉。
+            // 逾時代表主迴圈這一圈本來就閒著（Windows 每 16 ms 一次），多一次不進核心排程的查詢不影響輸入路徑。
+            // 只有計數（atomic），由 watchdog 執行緒每 60 秒有變化才印一行 [VIPLE-INPUT-WAKE]。
+            // 等待返回到這裡之間有幾微秒空窗：SDL 佇列那一類要已經排了 2 ms 以上才算（lateWakeKinds）；Win32 佇列
+            // 那一類量不到年齡，個位數的 winQueue 可能只是這個空窗，要對照 samples 看比例。
+            // （sdl2-compat 的 SDL_WaitEventTimeout／SDL_PeepEvents 只是轉呼叫 SDL3 再換算事件格式，沒有自己的佇列。）
+            if (!gotEvent) {
+                s_LateWakeSamples.fetch_add(1);
+                const bool winQueueHasInput = (HIWORD(GetQueueStatus(QS_INPUT)) & QS_INPUT) != 0;
+                const uint32_t queuedMs = SDL_TICKS_PASSED(wakeMs, oldest) ? wakeMs - oldest : 0;
+                const unsigned late = InputStallPolicy::lateWakeKinds(true, nQueued, queuedMs, winQueueHasInput);
+                if (late & InputStallPolicy::kLateSdlQueue) {
+                    s_LateWakeSdl.fetch_add(1);
+                    if (queuedMs > s_LateWakeMaxQueuedMs.load()) {
+                        s_LateWakeMaxQueuedMs.store(queuedMs);
+                    }
+                }
+                if (late & InputStallPolicy::kLateWinQueue) {
+                    s_LateWakeWin.fetch_add(1);
+                }
+            }
+#endif
         }
         if (!gotEvent) {
             presence.runCallbacks();

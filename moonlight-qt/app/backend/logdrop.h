@@ -12,6 +12,8 @@ class QThread;
 
 // 實作在 main.cpp。logger 的鎖與檔案在那裡，logdrop 不能自己猜。
 QString vipleCurrentLogFilePath();
+// §LOGFIX-1215 LD-042：main.cpp 開 log 檔的結果（LogUnavailable::FileLogState 的整數值，見 logunavailable.h）
+int vipleLogFileState();
 void vipleFlushLogFile();
 
 // §LOGDROP：桌面 client 的匿名 log 上傳。QML 用 LogDrop 單例。
@@ -42,6 +44,10 @@ public:
     // 快路徑（--help、--version、probe、fruc-offline）不要呼叫。
     static void prepareForRun();
     static void markCleanExit();
+    // §LOGFIX-1215 LD-042：app 進出前景時呼叫（目前只有 Android 接，見 main.cpp）。GUI 執行緒。
+    // 離開前景：把執行中標記改寫成「在背景」（streaming＝串流還開著）並把 log 刷進檔；回到前景改回來。
+    // 判定規則在 logdrop_exitmark.h
+    static void noteAppForeground(bool foreground, bool streaming);
 
 signals:
     void consentChanged();
@@ -64,7 +70,8 @@ private:
     QString reserve(const QString& trigger);
     bool autoEnabled() const;
     void loadState();
-    bool consumeStaleMarkers();
+    // 回傳 LogDropExitMark::PreviousExit 的整數值
+    int consumeStaleMarkers();
     void writeOwnMarker() const;
     void removeOwnMarker() const;
     void waitForUploads();
@@ -87,4 +94,8 @@ private:
     QList<QThread*> m_Threads;
     // LD-005：這次啟動清掉的過期標記所記的 log 檔名（m_Mu 保護）。crash 上傳只在這幾份裡挑。
     QStringList m_StaleLogs;
+    // §LOGFIX-1215 LD-042：只在 GUI 執行緒讀寫。m_MarkerWritten＝這次行程有寫執行中標記（prepareForRun 之後、
+    // markCleanExit 之前）；m_Background 是 LogDropExitMark::Background 的整數值
+    bool m_MarkerWritten = false;
+    int m_Background = 0;
 };

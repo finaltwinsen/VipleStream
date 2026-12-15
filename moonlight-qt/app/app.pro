@@ -456,6 +456,8 @@ HEADERS += \
     backend/computermanager.h \
     backend/logdrop.h \
     backend/logdrop_policy.h \
+    backend/logdrop_exitmark.h \
+    backend/logunavailable.h \
     backend/logredactor.h \
     backend/boxartmanager.h \
     backend/richpresencemanager.h \
@@ -494,6 +496,7 @@ HEADERS += \
     streaming/transfer/filetransferclient.h \
     streaming/transfer/pollretrypolicy.h \
     streaming/displaymodepolicy.h \
+    streaming/inputstallpolicy.h \
     streaming/startupsummary.h \
     streaming/launcherrorpolicy.h \
     streaming/frucfpspolicy.h \

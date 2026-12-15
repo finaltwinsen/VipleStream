@@ -122,6 +122,7 @@ extern "C" {
 #include "backend/videothumbs.h"  // §VR-PLAYER-THUMB
 #include "backend/xrshell.h"  // §VR-SHELL
 #include "backend/logdrop.h"  // §LOGDROP
+#include "backend/logunavailable.h"  // §LOGFIX-1215 LD-042
 #include "backend/problemreporter.h"  // §VIPLE-REPORT
 #include "backend/qrcodeprovider.h"   // §VIPLE-REPORT
 
@@ -136,6 +137,12 @@ extern "C" {
 #define IS_UNSPECIFIED_HANDLE(x) ((x) == INVALID_HANDLE_VALUE || (x) == NULL)
 
 // Log to file or console dynamically for Windows builds
+#define LOG_TO_FILE
+#elif defined(Q_OS_ANDROID)
+// §LOGFIX-1215 LD-042：Qt 版 Android（Quest）也寫 log 檔。移植的第一版（v2.1.4）把 Android 從下面的條件排除、
+// 沒有留理由，結果匿名 log 上傳的內文只有一行「log unavailable」。log 目錄是 app 私有的 cache/logs
+//（Path::initialize 的 Linux 分支，Android 同樣成立），開檔走下面既有的 Unix 路徑。debug 建置也寫：
+// Android 沒有 console 可看，logcat 照舊輸出（見 logToLoggerStream）。
 #define LOG_TO_FILE
 #elif !defined(QT_DEBUG) && (defined(Q_OS_DARWIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)))
 // Log to file for release Mac/Linux builds (v1.4.142 — Linux 之前漏掉,
@@ -201,6 +208,15 @@ static QFile* s_LoggerFile;
 // §LOGDROP-LINUX（2026-11-27）：log 檔的路徑另外記一份。Unix 是用 ::open 拿 fd 再 QFile::open(fd) 開的，
 // 匿名 log 實測 Linux client 的上傳全是「log unavailable」——不靠 QFile::fileName() 取路徑
 static QString s_LoggerFilePath;
+#endif
+// §LOGFIX-1215 LD-042：開 log 檔的結果（LogUnavailable::FileLogState）。logdrop 讀不到檔時靠它寫明原因；
+// 只在 main() 開檔那一段寫一次，其他執行緒只讀
+static QAtomicInt s_LogFileState(static_cast<int>(LogUnavailable::FileLogState::NotStarted));
+#ifdef Q_OS_ANDROID
+// §LOGFIX-1215 LD-042：Android 的 log 在 app 私有 cache，保留份數收到 5 份（單檔上限 10 MB，最多約 50 MB）
+static const int k_MaxKeptLogs = 5;
+#else
+static const int k_MaxKeptLogs = 10;
 #endif
 // §PERF-1113（A28）：非同步模式已入列、還沒寫完的量（估計值，見 LoggerTask::markQueued）。s_LogBytesWritten 改由寫入端
 // 累加之後，handler 入口要連這個一起看，log 執行緒落後或卡住時佇列才有上限（只有 LOG_TO_FILE 會讀）
@@ -321,6 +337,19 @@ void logToLoggerStream(QString& message)
         message.replace(k_RikeyIdRegex, "\\1rikeyid=REDACTED");
     }
 
+#if defined(Q_OS_ANDROID)
+    // Android logcat 輸出（tag 固定 VipleStream，Qt 與 SDL 日誌共用）
+    // §LOGFIX-1215 LD-042：排在檔案上限判斷之前。Android 現在也寫檔，檔寫滿 10 MB 之後 logcat 要照常輸出
+    //（開發與 adb 偵錯用），也不能被換成「Log size limit reached!」。
+    if (!message.isEmpty()) {
+        QString trimmed = message;
+        while (trimmed.endsWith(QLatin1Char('\n')) || trimmed.endsWith(QLatin1Char('\r'))) {
+            trimmed.chop(1);
+        }
+        __android_log_print(ANDROID_LOG_INFO, "VipleStream", "%s", trimmed.toUtf8().constData());
+    }
+#endif
+
 #ifdef LOG_TO_FILE
     auto oldLogSize = s_LogBytesWritten.fetchAndAddRelaxed(message.size());
     if (oldLogSize >= k_MaxLogSizeBytes) {
@@ -329,17 +358,6 @@ void logToLoggerStream(QString& message)
     else if (oldLogSize + static_cast<uint64_t>(message.size()) >= k_MaxLogSizeBytes) {  // §REVIEW-1111（第二輪）：原本的減法在訊息比上限大時會下溢
         // Write one final message
         message = "Log size limit reached!";
-    }
-#endif
-
-#if defined(Q_OS_ANDROID)
-    // Android logcat 輸出（tag 固定 VipleStream，Qt 與 SDL 日誌共用）
-    if (!message.isEmpty()) {
-        QString trimmed = message;
-        while (trimmed.endsWith(QLatin1Char('\n')) || trimmed.endsWith(QLatin1Char('\r'))) {
-            trimmed.chop(1);
-        }
-        __android_log_print(ANDROID_LOG_INFO, "VipleStream", "%s", trimmed.toUtf8().constData());
     }
 #endif
 
@@ -372,7 +390,13 @@ static bool logSizeLimitReached()
             return false;
         }
 #endif
+#ifdef Q_OS_ANDROID
+        // §LOGFIX-1215 LD-042：logcat 不受檔案上限限制，照舊走完（寫檔在 logToLoggerStream 擋）。
+        // 上面「佇列本身就超過上限」的分支仍然擋，log 執行緒卡住時佇列才有上限
+        return false;
+#else
         return true;
+#endif
     }
 #endif
     return false;
@@ -1176,6 +1200,12 @@ QString vipleCurrentLogFilePath()
     return QString();
 }
 
+// §LOGFIX-1215 LD-042：見 logdrop.h
+int vipleLogFileState()
+{
+    return s_LogFileState.loadRelaxed();
+}
+
 void vipleFlushLogFile()
 {
     if (g_AsyncLoggingEnabled.loadRelaxed() != 0) {
@@ -1588,10 +1618,12 @@ int main(int argc, char *argv[])
     QDir tempDir(Path::getLogDir());
 
     // §LOG-PERSIST：Linux 的 log 目錄改為持久位置後（path.cpp），累積控制
-    // 交給下方既有的「保留最新 10 份」prune（main.cpp 後段，所有
+    // 交給下方既有的「保留最新 k_MaxKeptLogs 份」prune（一般 10 份、Android 5 份；main.cpp 後段，所有
     // LOG_TO_FILE 平台通用），這裡不再另做一份輪替。
 
 #ifdef Q_OS_WIN32
+    // §LOGFIX-1215 LD-042：先記成「stderr 已被導走」，下面真的去開檔時再改寫
+    s_LogFileState.storeRelaxed(static_cast<int>(LogUnavailable::FileLogState::StderrRedirected));
     // Only log to a file if the user didn't redirect stderr somewhere else
     if (IS_UNSPECIFIED_HANDLE(oldConErr))
 #endif
@@ -1639,7 +1671,11 @@ int main(int argc, char *argv[])
             QTextStream(stderr) << "Redirecting log output to " << logPath << Qt::endl;
             s_LoggerStream.setDevice(s_LoggerFile);
         }
+        s_LogFileState.storeRelaxed(static_cast<int>(logOpened ? LogUnavailable::FileLogState::Open
+                                                               : LogUnavailable::FileLogState::CreateFailed));
     }
+#else
+    s_LogFileState.storeRelaxed(static_cast<int>(LogUnavailable::FileLogState::NotCompiled));
 #endif
 
     // Serialize log messages on a single thread
@@ -1656,6 +1692,18 @@ int main(int argc, char *argv[])
     SDL_LogSetOutputFunction(sdlLogToDiskHandler, nullptr);
 #endif
     qInstallMessageHandler(qtLogToDiskHandler);
+    // §LOGFIX-1215 LD-042：log 寫到哪裡留一行（不印路徑）。匿名 log 裡看得到這行＝這個版本有寫檔。
+    // 沒開檔時不印（Android 例外，logcat 看得到）：那時輸出是使用者自己導走的 stderr，pair／list 等指令的
+    // 呼叫端可能在讀，不多塞一行；上傳內文由 logdrop 寫明同一個原因碼
+    {
+        const LogUnavailable::FileLogState logState = LogUnavailable::stateFromInt(s_LogFileState.loadRelaxed());
+#ifndef Q_OS_ANDROID
+        if (logState == LogUnavailable::FileLogState::Open)
+#endif
+        {
+            qInfo("[VIPLE-LOGFILE] state=%s keep=%d", LogUnavailable::stateName(logState), k_MaxKeptLogs);
+        }
+    }
 #if defined(Q_OS_ANDROID) && defined(QT_DEBUG)
     if (!qEnvironmentVariableIsEmpty("VIPLE_QUEST_DIAG")) {
         QLoggingCategory::setFilterRules(QStringLiteral(
@@ -1710,9 +1758,9 @@ int main(int argc, char *argv[])
 
 #ifdef LOG_TO_FILE
     if (s_ProbeAction == nullptr) {
-        // Prune the oldest existing logs if there are more than 10
+        // Prune the oldest existing logs if there are more than 10（§LOGFIX-1215 LD-042：Android 是 5，見 k_MaxKeptLogs）
         QStringList existingLogNames = tempDir.entryList(QStringList("VipleStream-*.log"), QDir::Files | QDir::NoSymLinks, QDir::SortFlag::Time);  // §REVIEW-1111（第二輪）：只刪一般檔案
-        for (int i = 10; i < existingLogNames.size(); i++) {
+        for (int i = k_MaxKeptLogs; i < existingLogNames.size(); i++) {
             qInfo() << "Removing old log file:" << existingLogNames.at(i);
             QFile(tempDir.filePath(existingLogNames.at(i))).remove();
         }
@@ -2891,6 +2939,16 @@ int main(int argc, char *argv[])
             || commandLineParserResult == GlobalCommandLineParser::PlayRequested;
     if (logDropTrackExit) {
         LogDrop::prepareForRun();
+#ifdef Q_OS_ANDROID
+        // §LOGFIX-1215 LD-042：Android 上 app 幾乎都是在背景被系統收掉，app.exec() 不會返回、下面的
+        // markCleanExit 跑不到，下次啟動會被當成當機。離開前景（Qt 的 Activity onPause＝Inactive、onStop＝Suspended，
+        // 兩者都算）就把執行中標記改成「在背景」，回到 Active 再改回來；判定規則在 backend/logdrop_exitmark.h。
+        // 這裡已經在 QGuiApplication 之後。
+        QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app, [](Qt::ApplicationState state) {
+            LogDrop::noteAppForeground(state == Qt::ApplicationActive, Session::get() != nullptr);
+        });
+        // 不在這裡先套一次目前的狀態：啟動時 Activity 還沒進前景，套了的話啟動階段的當機會被當成背景關閉
+#endif
     }
 
     int err = app.exec();

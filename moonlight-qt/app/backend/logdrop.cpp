@@ -1,8 +1,10 @@
 #include "logdrop.h"
 #include "logdrop_policy.h"
+#include "logdrop_exitmark.h"  // §LOGFIX-1215 LD-042
 
 #include "cli/commandlineparser.h"
 #include "logredactor.h"
+#include "logunavailable.h"  // §LOGFIX-1215 LD-042
 #include "path.h"
 #include "sfenv.h"
 #include "version_string.h"
@@ -195,7 +197,13 @@ bool processAlive(qint64 pid)
     if (::kill(static_cast<pid_t>(pid), 0) == 0) {
         return true;
     }
+#ifdef Q_OS_ANDROID
+    // §LOGFIX-1215 LD-042：Android 每個 app 一個 uid，我們自己的行程一定送得到訊號。EPERM 表示那個 pid 已經被
+    // 別的 app 拿去用，原本的行程早就不在了；當成活著的話，過期標記會一直留著、判定永遠出不來
+    return false;
+#else
     return errno == EPERM;
+#endif
 #endif
 }
 
@@ -434,22 +442,27 @@ QString previousLogPath(const QStringList& preferred)
 
 QString readTail(const QString& path, bool previous, qint64 maxBytes)
 {
+    // §LOGFIX-1215 LD-042：讀不到時寫明原因（固定字串，不帶路徑與系統錯誤訊息）。原本每一種都只有一行
+    // 「log unavailable」，Qt 版 Android（不寫檔）與 Windows（stderr 被重導向）的報告看不出差別。
+    const LogUnavailable::FileLogState state = LogUnavailable::stateFromInt(vipleLogFileState());
+    auto unavailable = [previous, state](LogUnavailable::ReadFailure failure) {
+        qInfo("[VIPLE-LOGDROP] %s log unavailable reason=%s", previous ? "previous" : "current",
+              LogUnavailable::reasonCode(previous, state, failure));
+        return QString::fromStdString(LogUnavailable::line(previous, state, failure));
+    };
     if (path.isEmpty()) {
-        return previous
-                ? QStringLiteral("[VIPLE-LOGDROP] previous log unavailable\n")
-                : QStringLiteral("[VIPLE-LOGDROP] log unavailable\n");
+        return unavailable(LogUnavailable::ReadFailure::NoPath);
     }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        return previous
-                ? QStringLiteral("[VIPLE-LOGDROP] previous log unavailable\n")
-                : QStringLiteral("[VIPLE-LOGDROP] log unavailable\n");
+        return unavailable(file.exists() ? LogUnavailable::ReadFailure::OpenFailed
+                                         : LogUnavailable::ReadFailure::Missing);
     }
     const qint64 size = file.size();
     bool truncated = false;
     if (size > maxBytes) {
         if (!file.seek(size - maxBytes)) {
-            return QStringLiteral("[VIPLE-LOGDROP] log unavailable\n");
+            return unavailable(LogUnavailable::ReadFailure::SeekFailed);
         }
         truncated = true;
     }
@@ -1583,7 +1596,10 @@ public:
         }
         const QString path = m_Previous ? previousLogPath(staleLogs) : vipleCurrentLogFilePath();
         // §LOGDROP-1127：串流結束只送最後 512 KB；crash 與手動上傳維持原本的 4 MB。
-        const qint64 tailBytes = m_Trigger == QLatin1String("session-end") ? kSessionEndTailBytes : kLogTailBytes;
+        // §LOGFIX-1215 LD-042：背景中被系統收掉的那一場沒送到 session-end，量照 session-end 的 512 KB，不照 crash 的 4 MB
+        const qint64 tailBytes = (m_Trigger == QLatin1String("session-end")
+                                  || m_Trigger == QLatin1String(LogDropExitMark::kKilledInBackgroundTrigger))
+                ? kSessionEndTailBytes : kLogTailBytes;
         const QString text = readTail(path, m_Previous, tailBytes);
         const bool crash = m_Trigger == QLatin1String("crash");
         QString crashHash;
@@ -1609,6 +1625,10 @@ public:
             prefix += dump.isEmpty()
                     ? QStringLiteral("# exit: unclean-exit\n")
                     : QStringLiteral("# exit: exception dump=") + dump + QLatin1Char('\n');
+        }
+        else if (m_Trigger == QLatin1String(LogDropExitMark::kKilledInBackgroundTrigger)) {
+            // §LOGFIX-1215 LD-042：Android 在背景、串流還開著時被系統收掉。不是程式當掉，exit 寫成分得出來的值
+            prefix += QStringLiteral("# exit: killed-in-background\n");
         }
         {
             // LD-005：上傳欄位 app_version 是現在的版本；crash 送的是上一個行程的 log，可能是更新前的舊版。
@@ -1934,6 +1954,15 @@ void LogDrop::beginAuto(QString trigger)
     if (m_Shutdown.load()) {
         return;
     }
+    if (trigger == QLatin1String("session-end")
+            && m_Background == static_cast<int>(LogDropExitMark::Background::Stream)) {
+        // §LOGFIX-1215 LD-042：在背景時串流自己結束了（連線中斷等）：之後被系統收掉就是一般的背景關閉
+        m_Background = static_cast<int>(LogDropExitMark::Background::Idle);
+        if (m_MarkerWritten) {
+            writeOwnMarker();
+        }
+        qInfo("[VIPLE-LOGDROP] exit marker bg=idle (stream ended in background)");
+    }
     if (!autoEnabled()) {
         return;
     }
@@ -1951,7 +1980,10 @@ void LogDrop::beginAuto(QString trigger)
         }
         return;
     }
-    const bool previous = trigger == QLatin1String("crash");
+    // §LOGFIX-1215 LD-042：killed-in-background 也讀上一輪的 log；它走一般報告的間隔與每日上限（reserve），不算當機次數
+    const QByteArray triggerBytes = trigger.toUtf8();
+    const bool previous = LogDropExitMark::readsPreviousLog(
+            std::string_view(triggerBytes.constData(), static_cast<std::size_t>(triggerBytes.size())));
     const int delayMs = trigger == QLatin1String("session-end") ? 3000 : 0;
     startWorker(trigger, QString(), delayMs, previous, false, false);
     if (trigger == QLatin1String("session-end")) {
@@ -1973,7 +2005,7 @@ void LogDrop::autoUpload(const QString& trigger)
     QMetaObject::invokeMethod(self, "beginAuto", Qt::QueuedConnection, Q_ARG(QString, trigger));
 }
 
-bool LogDrop::consumeStaleMarkers()
+int LogDrop::consumeStaleMarkers()
 {
     // §LOGDROP：VR 介面和串流子行程會同時活著。單一檔名會被對方當成當掉，或在對方還活著時被刪掉。
     QDir dir(Path::getLogDir());
@@ -1982,8 +2014,13 @@ bool LogDrop::consumeStaleMarkers()
             QDir::Files | QDir::NoSymLinks);
     const qint64 selfPid = QCoreApplication::applicationPid();
     const QString prefix = QStringLiteral("logdrop_running.");
-    bool unclean = false;
-    QStringList staleLogs;
+    // §LOGFIX-1215 LD-042：每個過期標記依內容分成當機／背景中串流被收掉／背景正常關閉（logdrop_exitmark.h）。
+    // 當機與背景收掉的 log 檔名分開記，最後只留判定結果那一類的。
+    LogDropExitMark::PreviousExit verdict = LogDropExitMark::PreviousExit::Clean;
+    QStringList crashLogs;
+    QStringList killedLogs;
+    int staleCount = 0;
+    int idleCount = 0;
     for (const QString& name : names) {
         bool stale = false;
         if (name == QLatin1String("logdrop_running")) {
@@ -2002,30 +2039,40 @@ bool LogDrop::consumeStaleMarkers()
         if (!stale) {
             continue;
         }
-        unclean = true;
+        ++staleCount;
         {
             // LD-005：新的標記記了那個行程自己的 log 檔名（log=VipleStream-<秒>.log）；舊的只有 "1"
+            // 讀不到或是空的（改寫到一半行程就沒了）＝沒有 bg=，照當機處理
+            LogDropExitMark::Marker parsed;
             QFile marker(dir.filePath(name));
             if (marker.open(QIODevice::ReadOnly)) {
-                const QString body = QString::fromUtf8(marker.read(256)).trimmed();
-                if (body.startsWith(QStringLiteral("log="))) {
-                    const QString logName = body.mid(4).section(QLatin1Char('\n'), 0, 0).trimmed();
-                    if (plainLogName(logName)) {
-                        staleLogs.append(logName);
-                    }
-                }
+                const QByteArray body = marker.read(256);
+                parsed = LogDropExitMark::parse(std::string_view(body.constData(), static_cast<std::size_t>(body.size())));
+            }
+            const LogDropExitMark::PreviousExit one = LogDropExitMark::classify(parsed.background);
+            verdict = LogDropExitMark::worse(verdict, one);
+            const QString logName = QString::fromStdString(parsed.logName).trimmed();
+            if (one == LogDropExitMark::PreviousExit::Clean) {
+                ++idleCount;
+            }
+            else if (plainLogName(logName)) {
+                (one == LogDropExitMark::PreviousExit::Crash ? crashLogs : killedLogs).append(logName);
             }
         }
         if (!QFile::remove(dir.filePath(name))) {
             qWarning("[VIPLE-LOGDROP] could not remove running marker");
         }
     }
-    if (unclean) {
-        qInfo().nospace() << "[VIPLE-LOGDROP] stale markers with log name=" << staleLogs.size();
+    const QStringList staleLogs = verdict == LogDropExitMark::PreviousExit::Crash ? crashLogs
+                                : verdict == LogDropExitMark::PreviousExit::KilledInBackground ? killedLogs
+                                : QStringList();
+    if (staleCount > 0) {
+        qInfo().nospace() << "[VIPLE-LOGDROP] stale markers=" << staleCount << " background-idle=" << idleCount
+                          << " with log name=" << staleLogs.size();
     }
     QMutexLocker lock(&m_Mu);
     m_StaleLogs = staleLogs;
-    return unclean;
+    return static_cast<int>(verdict);
 }
 
 void LogDrop::writeOwnMarker() const
@@ -2036,13 +2083,12 @@ void LogDrop::writeOwnMarker() const
         return;
     }
     // LD-005：記下這個行程的 log 檔名。下次啟動判定沒正常結束時，送的就是這一份，不是同時在跑的另一個行程的。
+    // §LOGFIX-1215 LD-042：在背景時多一行 bg=（只有 Android 會進背景狀態，其他平台內容和原本一樣）
     const QString logName = QFileInfo(vipleCurrentLogFilePath()).fileName();
-    if (plainLogName(logName)) {
-        file.write("log=" + logName.toUtf8() + "\n");
-    }
-    else {
-        file.write("1\n");
-    }
+    const std::string body = LogDropExitMark::compose(
+            plainLogName(logName) ? logName.toStdString() : std::string(),
+            static_cast<LogDropExitMark::Background>(m_Background));
+    file.write(body.data(), static_cast<qint64>(body.size()));
 }
 
 void LogDrop::removeOwnMarker() const
@@ -2095,20 +2141,55 @@ void LogDrop::prepareForRun()
     if (self == nullptr) {
         return;
     }
-    const bool unclean = self->consumeStaleMarkers();
+    const LogDropExitMark::PreviousExit previousExit =
+            static_cast<LogDropExitMark::PreviousExit>(self->consumeStaleMarkers());
     self->writeOwnMarker();
+    self->m_MarkerWritten = true;
     // 上次正常結束也要補送。網址是空的就不動 spool。
     self->ensureRetryTimers();
-    if (!unclean) {
+    if (previousExit == LogDropExitMark::PreviousExit::Clean) {
         return;
     }
-    qInfo("[VIPLE-LOGDROP] previous exit was unclean; uploading in 30s");
-    QTimer::singleShot(30000, self, [self]() {
+    // §LOGFIX-1215 LD-042：背景中串流還開著就被系統收掉，另用一個 trigger，不和真的當機混在一起
+    const bool killed = previousExit == LogDropExitMark::PreviousExit::KilledInBackground;
+    if (killed) {
+        qInfo("[VIPLE-LOGDROP] previous exit: killed in background while streaming; uploading in 30s");
+    }
+    else {
+        qInfo("[VIPLE-LOGDROP] previous exit was unclean; uploading in 30s");
+    }
+    QTimer::singleShot(30000, self, [self, killed]() {
         if (self->m_Shutdown.load()) {
             return;
         }
-        self->beginAuto(QStringLiteral("crash"));
+        self->beginAuto(killed ? QString::fromLatin1(LogDropExitMark::kKilledInBackgroundTrigger)
+                               : QStringLiteral("crash"));
     });
+}
+
+void LogDrop::noteAppForeground(bool foreground, bool streaming)
+{
+    LogDrop* self = g_Instance.load(std::memory_order_acquire);
+    if (self == nullptr || self->m_Shutdown.load()) {
+        return;
+    }
+    const LogDropExitMark::Background next = foreground ? LogDropExitMark::Background::None
+            : streaming ? LogDropExitMark::Background::Stream
+            : LogDropExitMark::Background::Idle;
+    if (static_cast<int>(next) == self->m_Background) {
+        return;
+    }
+    self->m_Background = static_cast<int>(next);
+    // 先留一行再刷檔：被收掉之後，這行就是上一輪 log 的最後一行
+    qInfo("[VIPLE-LOGDROP] exit marker bg=%s",
+          next == LogDropExitMark::Background::None ? "none"
+          : next == LogDropExitMark::Background::Stream ? "stream" : "idle");
+    if (self->m_MarkerWritten) {
+        self->writeOwnMarker();
+    }
+    if (!foreground) {
+        vipleFlushLogFile();
+    }
 }
 
 void LogDrop::markCleanExit()
@@ -2124,6 +2205,7 @@ void LogDrop::markCleanExit()
     QThreadPool::globalInstance()->waitForDone(15000);
     QCoreApplication::sendPostedEvents(self, QEvent::MetaCall);
     self->m_Shutdown.store(true);
+    self->m_MarkerWritten = false;
     self->removeOwnMarker();
     // 只等這次剛觸發的上傳。補送執行緒不在 m_Threads，離開時不為了它卡住。
     self->waitForUploads();
