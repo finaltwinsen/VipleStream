@@ -481,7 +481,9 @@ namespace viple_vr_ipc {
   inline bool connect_pipe(const std::string &name, Conn &out, int timeout_ms = 2000, std::string *err = nullptr) {
     out = Conn {};
     const std::wstring path = pipe_path(name);
-    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG) (timeout_ms < 0 ? 0 : timeout_ms);
+    // §REVIEW-1215 R030：跟 wait_io／accept_pipe 慣例一致，timeout_ms < 0 代表無限等待
+    const bool infinite = timeout_ms < 0;
+    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG) (infinite ? 0 : timeout_ms);
     HANDLE h = INVALID_HANDLE_VALUE;
     for (;;) {
       h = CreateFileW(path.c_str(), kClientPipeAccess, 0, nullptr, OPEN_EXISTING,
@@ -489,8 +491,8 @@ namespace viple_vr_ipc {
       if (h != INVALID_HANDLE_VALUE) break;
       const DWORD e = GetLastError();
       const ULONGLONG now = GetTickCount64();
-      if (e == ERROR_PIPE_BUSY && now < deadline) {
-        WaitNamedPipeW(path.c_str(), (DWORD) (deadline - now));
+      if (e == ERROR_PIPE_BUSY && (infinite || now < deadline)) {
+        WaitNamedPipeW(path.c_str(), infinite ? NMPWAIT_WAIT_FOREVER : (DWORD) (deadline - now));
         continue;
       }
       if (err) *err = "CreateFile: " + win32_error_str(e);

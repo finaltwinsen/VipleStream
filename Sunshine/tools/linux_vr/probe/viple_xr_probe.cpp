@@ -14,6 +14,7 @@
 #include <openxr/openxr_platform.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -403,15 +404,50 @@ namespace {
   }
 
   int selftest() {
+    // §REVIEW-1215 R032：不再用大家共用的 /tmp/viple-vr；沒有 XDG_RUNTIME_DIR 時用每位 uid 專屬目錄，
+    // 並以 openat＋O_NOFOLLOW＋fstat 確認目錄／檔案都是自己的（避免跟隨 symlink 截斷任意檔案），
+    // mmap 結果也要先檢查 MAP_FAILED。
     const char *xdg = getenv("XDG_RUNTIME_DIR");
-    const std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
-    mkdir(dir.c_str(), 0700);
-    int fd = open((dir + "/tracking").c_str(), O_RDWR | O_CREAT, 0600);
-    if (fd < 0 || ftruncate(fd, viple_xr::kTrackMapBytes) != 0) {
-      fprintf(stderr, "tracking 檔開不了\n");
+    const std::string dir = (xdg && xdg[0]) ? std::string(xdg) + "/viple-vr" : std::string("/tmp/viple-vr-") + std::to_string((unsigned long) getuid());
+    if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+      fprintf(stderr, "建立 %s 失敗：%s\n", dir.c_str(), strerror(errno));
       return 2;
     }
-    g_trk = (viple_xr::TrackShm *) mmap(nullptr, viple_xr::kTrackMapBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    const int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dfd < 0) {
+      fprintf(stderr, "目錄 %s 開不了：%s\n", dir.c_str(), strerror(errno));
+      return 2;
+    }
+    struct stat dst {};
+    if (fstat(dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != getuid()) {
+      fprintf(stderr, "目錄 %s 不是自己的目錄\n", dir.c_str());
+      close(dfd);
+      return 2;
+    }
+    int fd = openat(dfd, "tracking", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    close(dfd);
+    if (fd < 0) {
+      fprintf(stderr, "tracking 檔開不了：%s\n", strerror(errno));
+      return 2;
+    }
+    struct stat fst {};
+    if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != getuid()) {
+      fprintf(stderr, "tracking 檔不是自己的一般檔案\n");
+      close(fd);
+      return 2;
+    }
+    if (ftruncate(fd, viple_xr::kTrackMapBytes) != 0) {
+      fprintf(stderr, "tracking 檔截斷失敗：%s\n", strerror(errno));
+      close(fd);
+      return 2;
+    }
+    void *trk_map = mmap(nullptr, viple_xr::kTrackMapBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (trk_map == MAP_FAILED) {
+      fprintf(stderr, "tracking mmap 失敗：%s\n", strerror(errno));
+      return 2;
+    }
+    g_trk = (viple_xr::TrackShm *) trk_map;
     viple_xr::TrackShm t {};
     trk_write(t);  // session_open=0：沒有場次
 
@@ -610,9 +646,21 @@ namespace {
 
     // 6. 震動：寫進 haptic 檔
     {
-      int hfd = open((dir + "/haptic").c_str(), O_RDONLY);
-      const viple_xr::HapticShm *ring = nullptr;
-      uint64_t before = 0;
+      // §REVIEW-1215 R032：haptic 檔改用 O_NOFOLLOW＋fstat 檢查，mmap 失敗時不可解參考 MAP_FAILED（原本先讀 ring->head）
+      auto map_haptic = [&]() -> const viple_xr::HapticShm * {
+        const int hfd = open((dir + "/haptic").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (hfd < 0) return nullptr;
+        struct stat st {};
+        if (fstat(hfd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid()) {
+          close(hfd);
+          return nullptr;
+        }
+        void *p = mmap(nullptr, viple_xr::kTrackMapBytes, PROT_READ, MAP_SHARED, hfd, 0);
+        close(hfd);
+        return p == MAP_FAILED ? nullptr : (const viple_xr::HapticShm *) p;
+      };
+      const viple_xr::HapticShm *ring = map_haptic();
+      uint64_t before = ring ? ring->head : 0;
       XrHapticVibration hv {XR_TYPE_HAPTIC_VIBRATION};
       hv.duration = 30000000;
       hv.frequency = 170;
@@ -620,16 +668,9 @@ namespace {
       XrHapticActionInfo hi {XR_TYPE_HAPTIC_ACTION_INFO};
       hi.action = a_haptic;
       hi.subactionPath = hand_path[1];
-      if (hfd >= 0) {
-        ring = (const viple_xr::HapticShm *) mmap(nullptr, viple_xr::kTrackMapBytes, PROT_READ, MAP_SHARED, hfd, 0);
-        before = ring->head;
-      }
       CHK(xrApplyHapticFeedback(session, &hi, (const XrHapticBaseHeader *) &hv));
-      if (!ring) {
-        hfd = open((dir + "/haptic").c_str(), O_RDONLY);
-        if (hfd >= 0) ring = (const viple_xr::HapticShm *) mmap(nullptr, viple_xr::kTrackMapBytes, PROT_READ, MAP_SHARED, hfd, 0);
-      }
-      bool ok = ring && ring != MAP_FAILED && ring->magic == viple_xr::kHapticMagic && ring->head == before + 1;
+      if (!ring) ring = map_haptic();
+      bool ok = ring && ring->magic == viple_xr::kHapticMagic && ring->head == before + 1;
       if (ok) {
         const auto &e = ring->evt[before % viple_xr::kHapticSlots];
         ok = e.device == 2 && e.duration_us == 30000 && e.frequency_hz == 170.0f && std::fabs(e.amplitude - 0.6f) < 1e-6;

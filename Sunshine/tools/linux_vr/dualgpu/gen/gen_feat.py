@@ -14,7 +14,21 @@ root = ET.parse(xml_path).getroot()
 hdr = open(hdr_path, encoding='utf-8').read()
 # VK_ENABLE_BETA_EXTENSIONS 包住的（測試中的擴充）layer 不開，當成沒有（Ubuntu 26.04 的標頭把
 # VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_METERING_FEATURES_NV 包在裡面）
-hdr = re.sub(r'#ifdef VK_ENABLE_BETA_EXTENSIONS.*?#endif', '', hdr, flags=re.S)
+# §REVIEW-1215 R030：逐一追蹤巢狀 #if／#endif，未來 beta 區塊內出現巢狀前置條件時不會只切到內層 #endif
+lines, kept, depth = hdr.splitlines(keepends=True), [], 0
+for line in lines:
+    s = line.lstrip()
+    if depth > 0:
+        if re.match(r'#\s*(?:if|ifdef|ifndef)\b', s):
+            depth += 1
+        elif re.match(r'#\s*endif\b', s):
+            depth -= 1
+        continue
+    if re.match(r'#\s*ifdef\s+VK_ENABLE_BETA_EXTENSIONS\b', s):
+        depth = 1
+        continue
+    kept.append(line)
+hdr = ''.join(kept)
 declared = set(re.findall(r'\}\s*(Vk\w+)\s*;', hdr))  # typedef struct Vk... { ... } VkName;
 enum_names = set(re.findall(r'\b(VK_STRUCTURE_TYPE_\w+)\s*=', hdr))
 

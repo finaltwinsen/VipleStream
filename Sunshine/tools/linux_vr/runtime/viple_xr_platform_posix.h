@@ -74,7 +74,10 @@ namespace viple_xr::plat {
 
   inline std::string runtime_dir() {
     const char *xdg = getenv("XDG_RUNTIME_DIR");
-    return std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+    // §REVIEW-1215 R033：沒有 XDG_RUNTIME_DIR 時不能退回大家共用的 /tmp/viple-vr（別的帳號可先佔住、放符號連結）；
+    // 比照 §REVIEW-1213 M9 的規則，改成每個 uid 一個目錄，並在目錄檢查與 map_shared_file 核對擁有者及權限。
+    if (xdg && xdg[0] == '/') return std::string(xdg) + "/viple-vr";
+    return "/tmp/viple-vr-" + std::to_string((unsigned long) getuid());
   }
 
   inline std::string runtime_path(const char *name) {
@@ -82,18 +85,41 @@ namespace viple_xr::plat {
   }
 
   inline void ensure_dir(const std::string &dir) {
-    mkdir(dir.c_str(), 0700);
+    // §REVIEW-1215 R033：只接受自己擁有、沒有 group/other 權限的目錄；既有的 symlink 或他人目錄不接受。
+    if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return;
+    struct stat st {};
+    if (lstat(dir.c_str(), &st) != 0) return;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+      return;
+    }
   }
 
   // create=true：可讀寫，不在就建、大小設成 bytes；create=false：唯讀，檔案不在或比 bytes 小就回 nullptr。
   inline void *map_shared_file(const std::string &path, size_t bytes, bool create) {
-    int fd = ::open(path.c_str(), create ? (O_RDWR | O_CREAT) : O_RDONLY, 0600);
+    // §REVIEW-1215 R033：用 openat＋O_NOFOLLOW 開自己的目錄裡的檔，並在 ftruncate／mmap 前核對目錄與檔案的擁有者、類型、權限與 link 數，
+    // 避免其他使用者預放符號連結或用共用目錄把受害者的檔案截斷。
+    const size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 >= path.size()) return nullptr;
+    const std::string dir = slash == 0 ? std::string("/") : path.substr(0, slash);
+    const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return nullptr;
+    struct stat dst {};
+    if (fstat(dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != getuid() || (dst.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+      ::close(dfd);
+      return nullptr;
+    }
+    const int fd = ::openat(dfd, path.c_str() + slash + 1, (create ? (O_RDWR | O_CREAT) : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ::close(dfd);
     if (fd < 0) return nullptr;
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || st.st_nlink != 1) {
+      ::close(fd);
+      return nullptr;
+    }
     if (create && ftruncate(fd, (off_t) bytes) != 0) {
       ::close(fd);
       return nullptr;
     }
-    struct stat st {};
     if (fstat(fd, &st) != 0 || (size_t) st.st_size < bytes) {
       ::close(fd);
       return nullptr;
@@ -191,7 +217,40 @@ namespace viple_xr::plat {
       } else {
         std::string fdinfo;
         // 第一個參數是檔案描述元的系統呼叫：read write recvfrom sendto recvmsg sendmsg ioctl pread64 fsync fdatasync
-        if (nr == 0 || nr == 1 || nr == 45 || nr == 44 || nr == 47 || nr == 46 || nr == 16 || nr == 17 || nr == 74 || nr == 75) {
+        // §REVIEW-1215 R033：改用 <sys/syscall.h> 的 SYS_* 常數，避免在其他架構（例如 aarch64）把別的系統呼叫認成有 fd 參數。
+        bool has_fd =
+#ifdef SYS_read
+          nr == SYS_read ||
+#endif
+#ifdef SYS_write
+          nr == SYS_write ||
+#endif
+#ifdef SYS_recvfrom
+          nr == SYS_recvfrom ||
+#endif
+#ifdef SYS_sendto
+          nr == SYS_sendto ||
+#endif
+#ifdef SYS_recvmsg
+          nr == SYS_recvmsg ||
+#endif
+#ifdef SYS_sendmsg
+          nr == SYS_sendmsg ||
+#endif
+#ifdef SYS_ioctl
+          nr == SYS_ioctl ||
+#endif
+#ifdef SYS_pread64
+          nr == SYS_pread64 ||
+#endif
+#ifdef SYS_fsync
+          nr == SYS_fsync ||
+#endif
+#ifdef SYS_fdatasync
+          nr == SYS_fdatasync ||
+#endif
+          false;
+        if (has_fd) {
           char lp[64], tgt[256] = {};
           snprintf(lp, sizeof(lp), "/proc/self/fd/%llu", a[0]);
           const ssize_t n = readlink(lp, tgt, sizeof(tgt) - 1);

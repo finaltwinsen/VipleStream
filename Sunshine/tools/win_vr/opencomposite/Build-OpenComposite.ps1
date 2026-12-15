@@ -73,7 +73,7 @@ function Find-Python3 {
     Fail '找不到 Python 3.8+（OpenComposite split_headers.py 需要）'
 }
 
-function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha256, [string]$offlineHint) {
+function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha256, [string]$offlineHint, [switch]$OfflineRequired) {
     if ((Test-Path -LiteralPath $dest) -and ((Get-Sha256Hex $dest) -eq $expectedSha256)) {
         return
     }
@@ -84,6 +84,10 @@ function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha
             return
         }
         Fail "離線檔案 sha256 不符：$offlineHint"
+    }
+    # §REVIEW-1215 R034：指定 -OfflineDir 時缺檔要直接失敗，不可靜默改走網路下載
+    if ($OfflineRequired) {
+        Fail "離線模式缺少所需檔案：$offlineHint"
     }
     New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
     Say "下載 $url"
@@ -265,15 +269,21 @@ if (-not $Force -and (Test-Path -LiteralPath $buildJsonPath) -and (Test-Path -Li
             if (-not (Test-Path -LiteralPath (Join-Path $entryDir $lf))) { $allLic = $false; break }
         }
         if ($meta.key -eq $fullKey -and $allLic) {
-            Say "命中快取 ($shortKey)：$entryDll"
-            return [pscustomobject]@{
-                CacheEntry = $entryDir
-                Dll        = $entryDll
-                Pdb        = $entryPdb
-                BuildJson  = $buildJsonPath
-                Key        = $fullKey
-                ShortKey   = $shortKey
-                Cached     = $true
+            # §REVIEW-1215 R034：快取命中也要比對 DLL 雜湊並重跑二進位檢查，避免回傳損壞或被替換的 DLL
+            if ((Get-Sha256Hex $entryDll) -ne $meta.dll_sha256) {
+                Say "快取 DLL 雜湊不符，重建 ($shortKey)"
+            } else {
+                Test-OcBinary $entryDll $oc.crt
+                Say "命中快取 ($shortKey)：$entryDll"
+                return [pscustomobject]@{
+                    CacheEntry = $entryDir
+                    Dll        = $entryDll
+                    Pdb        = $entryPdb
+                    BuildJson  = $buildJsonPath
+                    Key        = $fullKey
+                    ShortKey   = $shortKey
+                    Cached     = $true
+                }
             }
         }
     } catch {}
@@ -296,25 +306,37 @@ New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
 # 取得 OpenOVR 上游原始碼
 $cloned = $false
-if ($OfflineDir -and (Test-Path -LiteralPath $OfflineDir)) {
+# §REVIEW-1215 R034：指定 -OfflineDir 即為離線模式，驗雜湊且缺檔／結構不符直接失敗，不改連網 clone
+$offlineMode = -not [string]::IsNullOrWhiteSpace($OfflineDir)
+if ($offlineMode) {
+    if (-not (Test-Path -LiteralPath $OfflineDir)) { Fail "找不到 OfflineDir：$OfflineDir" }
     $offlineSrc = Join-Path $OfflineDir $oc.source_archive
-    if (Test-Path -LiteralPath $offlineSrc) {
-        Say "從離線包解開原始碼：$offlineSrc"
-        $ext = Join-Path $workDir 'offline_ext'
-        New-Item -ItemType Directory -Force -Path $ext | Out-Null
-        $sysTar = Join-Path $env:SystemRoot 'System32\tar.exe'
-        $tarExe = if (Test-Path -LiteralPath $sysTar) { $sysTar } else { 'tar.exe' }
-        & $tarExe -xzf $offlineSrc -C $ext
-        if ($LASTEXITCODE -ne 0) { Fail '解壓離線原始碼包失敗' }
-        $cand = @(Get-ChildItem -LiteralPath $ext -Recurse -Directory -Filter 'upstream_raw' | Select-Object -First 1)
-        if ($cand.Count -eq 1) {
-            Move-Item -LiteralPath $cand[0].FullName -Destination $srcDir -Force
-            $cloned = $true
-        }
-        Remove-Item -LiteralPath $ext -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $offlineSrc)) { Fail "離線包缺少原始碼壓縮檔：$offlineSrc" }
+    $wantSrcSha = $oc.source_archive_sha256
+    if ([string]::IsNullOrWhiteSpace($wantSrcSha)) {
+        Fail 'vr_pkg_pins.json 缺少 opencomposite.source_archive_sha256，無法驗證離線原始碼包'
     }
+    $gotSrcSha = Get-Sha256Hex $offlineSrc
+    if ($gotSrcSha -ne $wantSrcSha.ToLowerInvariant()) {
+        Fail "離線原始碼包 sha256 不符（$offlineSrc）：預期 $wantSrcSha，實際 $gotSrcSha"
+    }
+    Say "從離線包解開原始碼：$offlineSrc"
+    $ext = Join-Path $workDir 'offline_ext'
+    New-Item -ItemType Directory -Force -Path $ext | Out-Null
+    $sysTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    $tarExe = if (Test-Path -LiteralPath $sysTar) { $sysTar } else { 'tar.exe' }
+    & $tarExe -xzf $offlineSrc -C $ext
+    if ($LASTEXITCODE -ne 0) { Fail '解壓離線原始碼包失敗' }
+    $cand = @(Get-ChildItem -LiteralPath $ext -Recurse -Directory -Filter 'upstream_raw' | Select-Object -First 1)
+    if ($cand.Count -ne 1) {
+        Fail "離線原始碼包結構不符預期（找不到 upstream_raw）：$offlineSrc"
+    }
+    Move-Item -LiteralPath $cand[0].FullName -Destination $srcDir -Force
+    $cloned = $true
+    Remove-Item -LiteralPath $ext -Recurse -Force -ErrorAction SilentlyContinue
 }
 if (-not $cloned) {
+    if ($offlineMode) { Fail '離線模式未取得 OpenOVR 原始碼' }
     Say "clone OpenOVR ($($oc.commit.Substring(0, 12)))"
     & $gitExe clone --filter=blob:none --no-checkout $oc.upstream $srcDir
     if ($LASTEXITCODE -ne 0) { Fail 'git clone OpenOVR 失敗' }
@@ -337,7 +359,8 @@ foreach ($prop in $oc.submodules.PSObject.Properties) {
             if (Test-Path -LiteralPath $p) { $offlineSub = $p; break }
         }
     }
-    Download-VerifiedFile $subInfo.archive_url $tarPath $subInfo.archive_sha256 $offlineSub
+    # §REVIEW-1215 R034：離線模式下子模組也必須來自離線包，不可 fallback 下載
+    Download-VerifiedFile $subInfo.archive_url $tarPath $subInfo.archive_sha256 $offlineSub -OfflineRequired:$offlineMode
     Extract-GitHubArchive $tarPath (Join-Path $srcDir ($subRel.Replace('/', '\')))
 }
 
@@ -345,7 +368,8 @@ foreach ($prop in $oc.submodules.PSObject.Properties) {
 $ovrHdrInfo = $oc.openvr_header
 $ovrDl = Join-Path $dlDir 'openvr-2.12.14.h'
 $ovrOffline = if ($OfflineDir) { Join-Path $OfflineDir 'openvr-2.12.14.h' } else { '' }
-Download-VerifiedFile $ovrHdrInfo.url $ovrDl $ovrHdrInfo.sha256 $ovrOffline
+# §REVIEW-1215 R034：離線模式下 OpenVR 標頭缺檔直接失敗，不改走網路
+Download-VerifiedFile $ovrHdrInfo.url $ovrDl $ovrHdrInfo.sha256 $ovrOffline -OfflineRequired:$offlineMode
 $ovrDest = Join-Path $srcDir ($ovrHdrInfo.dest.Replace('/', '\'))
 New-Item -ItemType Directory -Force -Path (Split-Path $ovrDest -Parent) | Out-Null
 Copy-Item -LiteralPath $ovrDl -Destination $ovrDest -Force

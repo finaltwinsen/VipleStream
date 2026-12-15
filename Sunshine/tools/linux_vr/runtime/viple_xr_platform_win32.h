@@ -81,24 +81,34 @@ namespace viple_xr::plat {
   // Windows 一般的 Sleep／等待以系統計時器為單位（預設 15.6 ms），xrWaitFrame 的節拍會被拉成 64 Hz。
   // 這裡用高精度的可等待計時器（Windows 10 1803 起有）睡到目標前約 1 ms，剩下的用忙等補齊；
   // 建不出高精度計時器時退回一般計時器（精度差，但不會更糟）。計時器每條執行緒一個。
+  // §REVIEW-1215 R033：包成 RAII 型別，執行緒結束時由解構子關閉，避免短生命週期執行緒累積核心 handle。
+  struct ThreadTimer {
+    HANDLE handle = nullptr;
+    ThreadTimer() {
+      handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+      if (!handle) handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    }
+    ~ThreadTimer() {
+      if (handle) CloseHandle(handle);
+    }
+    ThreadTimer(const ThreadTimer &) = delete;
+    ThreadTimer &operator=(const ThreadTimer &) = delete;
+  };
+
   inline void sleep_until_ns(int64_t t) {
-    thread_local HANDLE timer = [] {
-      HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-      if (!h) h = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-      return h;
-    }();
+    thread_local ThreadTimer timer;
     constexpr int64_t kSpinNs = 1000000;  // 最後 1 ms 忙等
     for (;;) {
       const int64_t left = t - mono_ns();
       if (left <= 0) return;
-      if (left <= kSpinNs || !timer) {
+      if (left <= kSpinNs || !timer.handle) {
         if (left > 2 * kSpinNs) Sleep(1);  // 沒有計時器時至少讓出 CPU
         else YieldProcessor();
         continue;
       }
       LARGE_INTEGER due;
       due.QuadPart = -((left - kSpinNs) / 100);  // 相對時間，100 ns 為單位
-      if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) || WaitForSingleObject(timer, INFINITE) != WAIT_OBJECT_0) {
+      if (!SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE) || WaitForSingleObject(timer.handle, INFINITE) != WAIT_OBJECT_0) {
         Sleep(1);
       }
     }

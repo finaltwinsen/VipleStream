@@ -161,6 +161,8 @@ namespace probe {
       td.SampleDesc.Count = 1;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      // §REVIEW-1215 R033：不修——OpenVR 的 DirectX Submit 不需要材質帶 D3D11_RESOURCE_MISC_SHARED；openvr.h 對 SharedTexturesNotSupported
+      // 的條件是建立 DX device 前先呼叫 CreateDXGIFactory1，create_device() 已呼叫，不在此加 MiscFlags。
       for (int e = 0; e < 2; ++e) {
         hr = dev.dev->CreateTexture2D(&td, nullptr, &tex[e]);
         if (SUCCEEDED(hr)) {
@@ -283,7 +285,8 @@ namespace probe {
             x.m_nSize = sizeof(vr::Compositor_FrameTiming);
           }
           const uint32_t got = comp->GetFrameTimings(ft, 64);
-          for (uint32_t i = got; i-- > 0;) {
+          // §REVIEW-1215 R033：GetFrameTimings 依 openvr.h 由舊到新回傳；照同方向寫入 CSV，讓 frame_index 遞增且與註解一致。
+          for (uint32_t i = 0; i < got; ++i) {
             if (ft[i].m_nFrameIndex <= last_ft_index) {
               continue;
             }
@@ -547,13 +550,14 @@ namespace probe {
                   ldot, dpos * 1000.0, pos_gain, omega * 57.29577951308232, speed);
         }
       }
-      // pred=0：HMD 與右手的相對旋轉 R_r·R_h⁻¹ 繞 Y 的有號角度 ÷ ω＝HMD offset − 控制器 offset
+      // pred=0：HMD 與右手的相對旋轉 R_h·R_r⁻¹ 繞 Y 的有號角度 ÷ ω＝HMD offset − 控制器 offset
+      // §REVIEW-1215 R033：前版用 R_r·R_h⁻¹ 算出來是 θ_r−θ_h（HMD 提前 off_h 時為 −ω·off_h），正負號相反；改用 R_h·R_r⁻¹。
       if (right < vr::k_unMaxTrackedDeviceCount && p0[0].bPoseIsValid && p0[right].bPoseIsValid) {
         vm::quat_t qh, qr;
         vm::vec3_t xh, xr;
         pose_of(p0[0].mDeviceToAbsoluteTracking, qh, xh);
         pose_of(p0[right].mDeviceToAbsoluteTracking, qr, xr);
-        vm::quat_t rel = vm::normalize(vm::mul(qr, vm::conj(qh)));
+        vm::quat_t rel = vm::normalize(vm::mul(qh, vm::conj(qr)));
         if (rel.w < 0.0) {
           rel = vm::quat_t {-rel.x, -rel.y, -rel.z, -rel.w};
         }

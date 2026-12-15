@@ -101,6 +101,14 @@ LPPROC_THREAD_ATTRIBUTE_LIST AllocateProcThreadAttributeList(DWORD attribute_cou
   return list;
 }
 
+static void FreeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list) {
+  if (list == nullptr) {
+    return;
+  }
+  DeleteProcThreadAttributeList(list);
+  HeapFree(GetProcessHeap(), 0, list);
+}
+
 HANDLE DuplicateTokenForSession(DWORD console_session_id) {
   HANDLE current_token;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &current_token)) {
@@ -280,15 +288,16 @@ bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
   WaitForSingleObject(process_info.hProcess, INFINITE);
 
   // Check the exit status of the helper process
-  DWORD exit_code;
-  GetExitCodeProcess(process_info.hProcess, &exit_code);
+  // §REVIEW-1215 R033：GetExitCodeProcess 失敗時不可讀未初始化的 exit_code；預設非 0 當成 helper 失敗。
+  DWORD exit_code = 1;
+  const bool have_exit_code = GetExitCodeProcess(process_info.hProcess, &exit_code) != FALSE;
 
   // Cleanup handles
   CloseHandle(process_info.hProcess);
   CloseHandle(process_info.hThread);
 
   // If the helper process returned 0, it succeeded
-  return exit_code == 0;
+  return have_exit_code && exit_code == 0;
 }
 
 VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
@@ -347,19 +356,6 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   startup_info.StartupInfo.hStdOutput = log_file_handle;
   startup_info.StartupInfo.hStdError = log_file_handle;
 
-  // Allocate an attribute list with space for 2 entries
-  startup_info.lpAttributeList = AllocateProcThreadAttributeList(2);
-  if (startup_info.lpAttributeList == nullptr) {
-    // Tell SCM we failed to start
-    service_status.dwWin32ExitCode = GetLastError();
-    service_status.dwCurrentState = SERVICE_STOPPED;
-    SetServiceStatus(service_status_handle, &service_status);
-    return;
-  }
-
-  // Only allow Sunshine.exe to inherit the log file handle, not all inheritable handles
-  UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &log_file_handle, sizeof(log_file_handle), nullptr, nullptr);
-
   // Tell SCM we're running (and stoppable now)
   service_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE;
   service_status.dwCurrentState = SERVICE_RUNNING;
@@ -385,6 +381,24 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
       continue;
     }
 
+    // §REVIEW-1215 R033：每輪重建 attribute list 並檢查 UpdateProcThreadAttribute 的回傳值，不依賴重複更新 JOB_LIST 的替換語意。
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = AllocateProcThreadAttributeList(2);
+    if (attr_list == nullptr) {
+      CloseHandle(console_token);
+      CloseHandle(job_handle);
+      continue;
+    }
+    // Only allow Sunshine.exe to inherit the log file handle, not all inheritable handles
+    const BOOL handle_list_ok = UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &log_file_handle, sizeof(log_file_handle), nullptr, nullptr);
+    const BOOL job_list_ok = handle_list_ok && UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job_handle, sizeof(job_handle), nullptr, nullptr);
+    if (!handle_list_ok || !job_list_ok) {
+      FreeProcThreadAttributeList(attr_list);
+      CloseHandle(console_token);
+      CloseHandle(job_handle);
+      continue;
+    }
+    startup_info.lpAttributeList = attr_list;
+
     // Start viplestream-server.exe inside our job object.
     // VipleStream rebrand v1.2.93: was L"Sunshine.exe".  This is a
     // critical literal — the service helper spawns the main host
@@ -392,16 +406,17 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     // searches the caller's CWD (the install dir).  If this string
     // doesn't match the on-disk filename the service starts but the
     // host process never spawns and HTTP 47984/47989 won't bind.
-    UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job_handle, sizeof(job_handle), nullptr, nullptr);
-
     PROCESS_INFORMATION process_info;
-    if (!CreateProcessAsUserW(console_token, L"viplestream-server.exe", nullptr, nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, (LPSTARTUPINFOW) &startup_info, &process_info)) {
+    const BOOL created = CreateProcessAsUserW(console_token, L"viplestream-server.exe", nullptr, nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, (LPSTARTUPINFOW) &startup_info, &process_info);
+    startup_info.lpAttributeList = nullptr;
+    FreeProcThreadAttributeList(attr_list);
+    if (!created) {
       CloseHandle(console_token);
       CloseHandle(job_handle);
       continue;
     }
 
-    bool still_running;
+    bool still_running = false;
     do {
       // Wait for the stop event to be set, Sunshine.exe to terminate, or the console session to change
       const HANDLE wait_objects[] = {stop_event, process_info.hProcess, session_change_event};
@@ -454,6 +469,11 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
             still_running = false;
             break;
           }
+
+        default:
+          // §REVIEW-1215 R033：WaitForMultipleObjects 失敗或回傳非預期值時視為停止，避免 still_running 未指派就被讀取。
+          still_running = false;
+          break;
       }
     } while (still_running);
 

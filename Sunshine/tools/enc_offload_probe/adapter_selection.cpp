@@ -83,7 +83,12 @@ namespace probe {
         hardware.push_back(i);
       }
     }
-    if (hardware.size() < 2) {
+    if (hardware.empty()) {
+      out.error = "no hardware adapters found";
+      return out;
+    }
+    // §REVIEW-1215 R088：--mode strong 不需要弱卡，need_weak=false 時單一硬體轉接器也要能選強卡做基線
+    if (need_weak && hardware.size() < 2) {
       out.error = "need at least two hardware adapters, found " + std::to_string(hardware.size());
       return out;
     }
@@ -118,6 +123,7 @@ namespace probe {
           }
         }
         if (same_card) {
+          // §REVIEW-1215 R088：不修——兩張同型號實體卡會被折成第一筆；多比其他欄位無法在有重複列舉的主機上驗證，判錯會讓預設啟動直接被拒，這種主機請用 --strong-index
           strong_hits.resize(1);
         }
       }

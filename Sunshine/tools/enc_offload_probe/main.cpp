@@ -165,6 +165,11 @@ bool parse_args(int argc, char **argv, options &o, std::string &err) {
     err = "--ring must be 2..8";
     return false;
   }
+  // §REVIEW-1215 R088：負的 warmup 轉成 uint64_t 會變成接近 UINT64_MAX，所有樣本都被排除且仍回報成功
+  if (o.warmup < 0) {
+    err = "--warmup must be >= 0";
+    return false;
+  }
   return true;
 }
 
@@ -238,14 +243,15 @@ void write_json(const result_json &r, const std::string &path) {
   std::snprintf(buf, sizeof(buf), "  \"wall_seconds\": %.3f,\n  \"achieved_fps\": %.2f,\n  \"truncated\": %s,\n",
                 r.wall_seconds, r.achieved_fps, r.truncated ? "true" : "false");
   j += buf;
-  std::snprintf(buf, sizeof(buf),
-                "  \"adapters\": {\"strong\": {\"name\": \"%s\", \"vendor\": \"0x%04x\", \"vram_mb\": %llu}, "
-                "\"weak\": {\"name\": \"%s\", \"vendor\": \"0x%04x\", \"vram_mb\": %llu}},\n",
-                probe::json_escape(r.strong_name).c_str(), r.strong_vendor,
-                static_cast<unsigned long long>(r.strong_vram),
-                probe::json_escape(r.weak_name).c_str(), r.weak_vendor,
-                static_cast<unsigned long long>(r.weak_vram));
-  j += buf;
+  // §REVIEW-1215 R088：名稱經 json_escape 後兩個最長可超過 512 B，改直接串接 std::string，避免 snprintf 截斷成無效 JSON
+  char strong_vendor[16];
+  char weak_vendor[16];
+  std::snprintf(strong_vendor, sizeof(strong_vendor), "0x%04x", r.strong_vendor);
+  std::snprintf(weak_vendor, sizeof(weak_vendor), "0x%04x", r.weak_vendor);
+  j += "  \"adapters\": {\"strong\": {\"name\": \"" + probe::json_escape(r.strong_name) + "\", \"vendor\": \"" +
+       strong_vendor + "\", \"vram_mb\": " + std::to_string(static_cast<unsigned long long>(r.strong_vram)) +
+       "}, \"weak\": {\"name\": \"" + probe::json_escape(r.weak_name) + "\", \"vendor\": \"" + weak_vendor +
+       "\", \"vram_mb\": " + std::to_string(static_cast<unsigned long long>(r.weak_vram)) + "}},\n";
   std::snprintf(buf, sizeof(buf),
                 "  \"layout\": {\"row_pitch\": %u, \"payload_bytes\": %u, \"slot_stride\": %u, \"heap_bytes\": %llu},\n",
                 r.row_pitch, r.payload_bytes, r.slot_stride, static_cast<unsigned long long>(r.heap_bytes));
@@ -508,6 +514,8 @@ int main(int argc, char **argv) {
     // 這樣生產端（強卡）的節拍才不會被弱卡編碼時間串行化。
     auto consumer_body = [&]() {
       uint64_t last = 0;
+      // §REVIEW-1215 R088：第一幀不一定是 newest == 1（消費執行緒可能晚於前兩幀才排到），改用旗標保證第一次送編碼必要求 IDR
+      bool first_submit = true;
       std::vector<uint8_t> bitstream;
       const uint64_t deadline = probe::qpc_now() + probe::qpc_freq() * 120ull;
       try {
@@ -568,7 +576,8 @@ int main(int argc, char **argv) {
             }
             if (has_weak_enc) {
               const double t_enc_start = now_ms();
-              enc_right.submit(newest - 1ull, newest == 1ull);
+              enc_right.submit(newest - 1ull, first_submit);
+              first_submit = false;
               bool idr = false;
               const size_t bytes = enc_right.wait_and_lock(bitstream, idr);
               const double t_enc_done = now_ms();
@@ -576,7 +585,12 @@ int main(int argc, char **argv) {
                 cons.convert_ms.push_back(convert_ms);
                 cons.enc_ms.push_back(t_enc_done - t_enc_start);
                 cons.fence_ms.push_back(t_enc_done - fence_ms);
-                cons.e2e_ms.push_back(t_enc_done - path.stage_done_ms(newest));
+                // §REVIEW-1215 R088：已知 stage_watch_.ms 由另一 watcher 執行緒無鎖寫入，video_path 未提供 stage 完成同步點；
+                // 根因修法在範圍外的 video_path.cpp／video_path.h（跨批），這裡先濾掉 watcher 未寫入的 0.0 避免假大值
+                const double stage_done = path.stage_done_ms(newest);
+                if (stage_done > 0.0) {
+                  cons.e2e_ms.push_back(t_enc_done - stage_done);
+                }
               }
               if (bytes == 0) {
                 throw probe::probe_error("weak NVENC produced an empty frame", E_FAIL);
@@ -584,7 +598,11 @@ int main(int argc, char **argv) {
             }
             else if (counted) {
               cons.convert_ms.push_back(convert_ms);
-              cons.e2e_ms.push_back(now_ms() - path.stage_done_ms(newest));
+              // §REVIEW-1215 R088：同上（跨批，根因在 video_path），濾掉尚未寫入的 0.0
+              const double stage_done = path.stage_done_ms(newest);
+              if (stage_done > 0.0) {
+                cons.e2e_ms.push_back(now_ms() - stage_done);
+              }
             }
             continue;
           }
@@ -612,16 +630,18 @@ int main(int argc, char **argv) {
 
     int frames_run = 0;
     bool truncated = false;
+    // §REVIEW-1215 R088：t0 在所有初始化之前，節拍／max_seconds／pace_misses 要改以迴圈起點為基準，
+    // 否則初始化耗時會讓開場數十幀無節制連送；量測時間戳仍用 t0 以與 video_path 一致
     const double t_loop_start = now_ms();
     std::vector<uint8_t> bitstream;
 
     try {
       for (int f = 0; f < frames; ++f) {
-        if (now_ms() > opt.max_seconds * 1000.0) {
+        if (now_ms() - t_loop_start > opt.max_seconds * 1000.0) {
           truncated = true;
           break;
         }
-        pace_until(static_cast<double>(f) * frame_period_ms);
+        pace_until(t_loop_start + static_cast<double>(f) * frame_period_ms);
 
         const double t_src_submit = now_ms();
         src_a.render(static_cast<uint64_t>(f));
@@ -671,7 +691,7 @@ int main(int argc, char **argv) {
         ++frames_run;
 
         // 落後排程就記一次（不是錯誤，只說明 pacing 跟不上）
-        if (now_ms() > static_cast<double>(f + 1) * frame_period_ms + 2.0) {
+        if (now_ms() - t_loop_start > static_cast<double>(f + 1) * frame_period_ms + 2.0) {
           ++pace_misses;
         }
       }
@@ -681,6 +701,10 @@ int main(int argc, char **argv) {
       frames_done.store(frames_run, std::memory_order_release);
       if (consumer_th.joinable()) {
         consumer_th.join();
+      }
+      // §REVIEW-1215 R088：生產端被 abort 中斷時，消費端記錄的原始錯誤才是有用的診斷；優先以 cons.error 拋出
+      if (!cons.error.empty()) {
+        throw probe::probe_error("weak consumer failed: " + cons.error, E_FAIL);
       }
       throw;
     }
@@ -696,7 +720,11 @@ int main(int argc, char **argv) {
     if (opt.mode != "strong") {
       // timestamp query 的 readback 在 finish() 之後就 unmap 了，先取
       res.move_gpu = probe::compute_stats(path.gpu_copy_ms());
-
+      res.dma_waits = path.dma_waits();
+      res.consumer_waits = path.consumer_waits();
+      path.finish();
+      // §REVIEW-1215 R088：finish() 會 join fence watcher，xfer_watch_.ms 的彙整要挪到這之後才讀，
+      // 避免和仍在寫入的 watcher 並行；watcher 未及寫入的項目仍由 done_ms > sub 濾掉
       for (size_t i = 0; i < moved_frames_submit_ms.size(); ++i) {
         const double done_ms = path.xfer_done_ms(static_cast<uint64_t>(i) + 1ull + static_cast<uint64_t>(opt.warmup));
         const double sub = moved_frames_submit_ms[i];
@@ -704,9 +732,6 @@ int main(int argc, char **argv) {
           move_ms.push_back(done_ms - sub);
         }
       }
-      res.dma_waits = path.dma_waits();
-      res.consumer_waits = path.consumer_waits();
-      path.finish();
     }
 
     res.hdr = cons.hdr;

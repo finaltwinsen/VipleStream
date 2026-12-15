@@ -137,6 +137,7 @@ float4 main_ps_uv(float4 pos : SV_Position) : SV_Target
     auto rtv_uv = rtv_uv_.get();
     ctx_->OMSetRenderTargets(1, &rtv_uv, nullptr);
     ctx_->Draw(3, 0);
+    // §REVIEW-1215 R088：不修——這裡沒有 Flush；NVENC 與 immediate context 是同一個 D3D11 裝置，是否需要要在實際 GPU 上驗，未驗前不改量測路徑
 
     ID3D11ShaderResourceView *none = nullptr;
     ctx_->PSSetShaderResources(0, 1, &none);

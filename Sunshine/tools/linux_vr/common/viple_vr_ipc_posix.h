@@ -51,8 +51,11 @@ namespace viple_vr_ipc {
       "svchost.exe", "rpcss.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe", "rundll32.exe", "winemenubuilder.exe",
       "wineserver", "pressure-vessel-wrap", "steam-runtime-launcher-service"};
     if (!comm) return false;
+    // §REVIEW-1215 R030：/proc/self/comm 最多 15 字元，比對前先把清單項目截成 15 字元
     for (const char *h : kHelpers) {
-      if (::strcasecmp(comm, h) == 0) return true;
+      const size_t hlen = std::strlen(h);
+      const size_t lim = hlen > 15 ? 15 : hlen;
+      if (::strncasecmp(comm, h, lim) == 0 && comm[lim] == '\0') return true;
     }
     return false;
   }
@@ -172,7 +175,8 @@ namespace viple_vr_ipc {
         else ::close(rfd);
       }
     }
-    if (n > 0 && (mh.msg_flags & MSG_TRUNC)) {
+    // §REVIEW-1215 R030：同類補修，控制資料（SCM_RIGHTS）被截斷時也整則丟棄並關掉已收的 fd
+    if (n > 0 && (mh.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
       errno = EMSGSIZE;
       if (fds && nfds) {
         for (int i = 0; i < *nfds; i++) ::close(fds[i]);

@@ -50,12 +50,18 @@ public:
 	CComQIPtr& operator=(const CComQIPtr& o) noexcept { CComPtr<T>::operator=(o.p); return *this; }
 	CComQIPtr& operator=(std::nullptr_t) noexcept { this->Release(); return *this; }
 	template <class U>
-	CComQIPtr& operator=(U* lp) noexcept { this->Release(); query(lp); return *this; }
+	CComQIPtr& operator=(U* lp) noexcept { query(lp); return *this; }
 
 private:
+	// §REVIEW-1215 R034：先查詢到暫存指標並檢查 HRESULT，成功才替換舊參考，避免同物件先 Release 再 QueryInterface 的 use-after-free
 	template <class U>
 	void query(U* lp) noexcept {
-		if (lp) lp->QueryInterface(__uuidof(T), (void**)&this->p);
+		T* tmp = nullptr;
+		HRESULT hr = lp ? lp->QueryInterface(__uuidof(T), reinterpret_cast<void**>(&tmp)) : E_POINTER;
+		if (SUCCEEDED(hr)) {
+			if (this->p) this->p->Release();
+			this->p = tmp;
+		}
 	}
 };
 #endif

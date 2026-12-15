@@ -367,8 +367,14 @@ namespace {
     std::vector<cand_t> cands;
     for (UINT i = 0;; ++i) {
       cand_t c;
-      if (factory->EnumAdapters1(i, c.adapter.put()) == DXGI_ERROR_NOT_FOUND) {
+      // §REVIEW-1215 R033：其他失敗 HRESULT 要直接結束，只有 DXGI_ERROR_NOT_FOUND 才是列舉結束，否則 c.adapter 為空會無限迴圈。
+      const HRESULT ahr = factory->EnumAdapters1(i, c.adapter.put());
+      if (ahr == DXGI_ERROR_NOT_FOUND) {
         break;
+      }
+      if (FAILED(ahr)) {
+        why = "EnumAdapters1 hr=" + hr_hex(ahr);
+        return false;
       }
       DXGI_ADAPTER_DESC1 desc {};
       if (!c.adapter || FAILED(c.adapter->GetDesc1(&desc))) {
@@ -383,7 +389,9 @@ namespace {
       c.desc = desc.Description;
       c.luid = desc.AdapterLuid;
       com_ptr<IDXGIOutput> output;
-      c.output = c.adapter->EnumOutputs(0, output.put()) != DXGI_ERROR_NOT_FOUND;
+      // §REVIEW-1215 R033：同類：EnumOutputs 的其他失敗也不該當成「有輸出」，只有 S_OK 且有物件才算。
+      const HRESULT ohr = c.adapter->EnumOutputs(0, output.put());
+      c.output = SUCCEEDED(ohr) && output.p != nullptr;
       cands.push_back(std::move(c));
     }
     const cand_t *choice = nullptr;

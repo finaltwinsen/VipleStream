@@ -101,7 +101,13 @@ namespace probe {
       CoTaskMemFree(base);
     }
     const int rc = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    // §REVIEW-1215 R033：建立的回傳值照舊三種都放行（SHCreateDirectoryEx 對已存在的目錄可能回 ERROR_FILE_EXISTS），
+    // 再確認路徑真的是目錄；路徑指到既有一般檔案時不可當成成功而靜默不寫 CSV。
     if (rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS && rc != ERROR_FILE_EXISTS) {
+      return false;
+    }
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
       return false;
     }
     out_dir = dir;

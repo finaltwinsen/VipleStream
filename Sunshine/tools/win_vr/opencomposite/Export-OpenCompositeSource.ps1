@@ -40,7 +40,7 @@ function Get-Sha256Hex([string]$path) {
     return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
-function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha256, [string]$offlineHint) {
+function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha256, [string]$offlineHint, [switch]$OfflineRequired) {
     if ((Test-Path -LiteralPath $dest) -and ((Get-Sha256Hex $dest) -eq $expectedSha256)) {
         return
     }
@@ -51,6 +51,10 @@ function Download-VerifiedFile([string]$url, [string]$dest, [string]$expectedSha
             return
         }
         Fail "離線檔案 sha256 不符：$offlineHint"
+    }
+    # §REVIEW-1215 R034：指定 -OfflineDir 時缺檔要直接失敗，不可靜默改走網路下載
+    if ($OfflineRequired) {
+        Fail "離線模式缺少所需檔案：$offlineHint"
     }
     New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
     Say "下載 $url"
@@ -146,7 +150,8 @@ foreach ($prop in $oc.submodules.PSObject.Properties) {
             if (Test-Path -LiteralPath $p) { $offlineSub = $p; break }
         }
     }
-    Download-VerifiedFile $subInfo.archive_url $tarPath $subInfo.archive_sha256 $offlineSub
+    # §REVIEW-1215 R034：離線模式下子模組缺檔直接失敗，不可 fallback 下載
+    Download-VerifiedFile $subInfo.archive_url $tarPath $subInfo.archive_sha256 $offlineSub -OfflineRequired:(-not [string]::IsNullOrWhiteSpace($OfflineDir))
     Extract-GitHubArchive $tarPath (Join-Path $srcDir ($subRel.Replace('/', '\')))
 }
 
@@ -154,7 +159,8 @@ foreach ($prop in $oc.submodules.PSObject.Properties) {
 $ovrHdrInfo = $oc.openvr_header
 $ovrDl = Join-Path $dlDir 'openvr-2.12.14.h'
 $ovrOffline = if ($OfflineDir) { Join-Path $OfflineDir 'openvr-2.12.14.h' } else { '' }
-Download-VerifiedFile $ovrHdrInfo.url $ovrDl $ovrHdrInfo.sha256 $ovrOffline
+# §REVIEW-1215 R034：離線模式下 OpenVR 標頭缺檔直接失敗，不可 fallback 下載
+Download-VerifiedFile $ovrHdrInfo.url $ovrDl $ovrHdrInfo.sha256 $ovrOffline -OfflineRequired:(-not [string]::IsNullOrWhiteSpace($OfflineDir))
 $ovrDest = Join-Path $srcDir ($ovrHdrInfo.dest.Replace('/', '\'))
 New-Item -ItemType Directory -Force -Path (Split-Path $ovrDest -Parent) | Out-Null
 Copy-Item -LiteralPath $ovrDl -Destination $ovrDest -Force
@@ -169,14 +175,18 @@ if ($LASTEXITCODE -ne 0) { Fail 'opencomposite.patch 套用失敗' }
 Remove-Item -LiteralPath (Join-Path $srcDir '.git') -Recurse -Force
 
 # 2. 附上我們的 patch 與完整建置腳本
-$patchesDir = Join-Path $pkgDir 'patches'
-$scriptsDir = Join-Path $pkgDir 'build_scripts\opencomposite\atlbase_shim'
-New-Item -ItemType Directory -Force -Path $patchesDir, $scriptsDir | Out-Null
-Copy-Item -LiteralPath $patchPath -Destination (Join-Path $patchesDir 'opencomposite.patch') -Force
-Copy-Item -LiteralPath $pinsPath -Destination (Join-Path $pkgDir 'build_scripts\vr_pkg_pins.json') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Build-OpenComposite.ps1') -Destination (Join-Path $pkgDir 'build_scripts\opencomposite\Build-OpenComposite.ps1') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'atlbase_shim\atlbase.h') -Destination (Join-Path $scriptsDir 'atlbase.h') -Force
-Copy-Item -LiteralPath (Join-Path $SunshineDir 'src\platform\windows\steamvr_driver\Import-VcVars.ps1') -Destination (Join-Path $pkgDir 'build_scripts\Import-VcVars.ps1') -Force
+# §REVIEW-1215 R034：維持與 repo 相同的相對目錄結構，讓內附 Build-OpenComposite.ps1 的預設路徑可直接找到 pins/patch/Import-VcVars/shim
+$patchDestDir = Join-Path $pkgDir 'docs\third_party\patches'
+$winVrDestDir = Join-Path $pkgDir 'Sunshine\tools\win_vr'
+$ocDestDir = Join-Path $winVrDestDir 'opencomposite'
+$shimDestDir = Join-Path $ocDestDir 'atlbase_shim'
+$steamVrDestDir = Join-Path $pkgDir 'Sunshine\src\platform\windows\steamvr_driver'
+New-Item -ItemType Directory -Force -Path $patchDestDir, $shimDestDir, $steamVrDestDir | Out-Null
+Copy-Item -LiteralPath $patchPath -Destination (Join-Path $patchDestDir 'opencomposite.patch') -Force
+Copy-Item -LiteralPath $pinsPath -Destination (Join-Path $winVrDestDir 'vr_pkg_pins.json') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Build-OpenComposite.ps1') -Destination (Join-Path $ocDestDir 'Build-OpenComposite.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'atlbase_shim\atlbase.h') -Destination (Join-Path $shimDestDir 'atlbase.h') -Force
+Copy-Item -LiteralPath (Join-Path $SunshineDir 'src\platform\windows\steamvr_driver\Import-VcVars.ps1') -Destination (Join-Path $steamVrDestDir 'Import-VcVars.ps1') -Force
 
 # 3. 寫入說明檔
 $readme = @"
@@ -195,13 +205,19 @@ Contents:
                             - libs/openxr-sdk ($($oc.submodules.'libs/openxr-sdk'.commit))
                             - libs/glm ($($oc.submodules.'libs/glm'.commit))
                             - OpenVRHeaders/openvr-2.12.14.h (sha256 $($ovrHdrInfo.sha256))
-  patches/                - opencomposite.patch against upstream commit
-  build_scripts/          - Build-OpenComposite.ps1, atlbase_shim/atlbase.h,
-                            Import-VcVars.ps1, vr_pkg_pins.json
+  docs/third_party/patches/opencomposite.patch
+  Sunshine/tools/win_vr/vr_pkg_pins.json
+  Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1
+  Sunshine/tools/win_vr/opencomposite/atlbase_shim/atlbase.h
+  Sunshine/src/platform/windows/steamvr_driver/Import-VcVars.ps1
 
 To build vrclient_x64.dll on Windows (VS 2022 BuildTools + Vulkan SDK $($pins.vulkan_sdk.version) + Python 3):
+  Run the bundled script from the extracted archive root (paths match the repo layout):
+    powershell -NoProfile -ExecutionPolicy Bypass -File Sunshine\tools\win_vr\opencomposite\Build-OpenComposite.ps1
+  This script clones the pinned upstream commit and applies docs/third_party/patches/opencomposite.patch.
+  Or build opencomposite-patched manually:
   Copy Vulkan SDK Include/ and Lib/vulkan-1.lib into opencomposite-patched/libs/vulkan/
-  Set INCLUDE=%CD%\build_scripts\opencomposite\atlbase_shim;%INCLUDE%
+  Set INCLUDE=%CD%\Sunshine\tools\win_vr\opencomposite\atlbase_shim;%INCLUDE%
   cmake -S opencomposite-patched -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
     -DOC_VERSION=$($oc.oc_version) -DCMAKE_MSVC_RUNTIME_LIBRARY=$($oc.crt) ^
     -DCMAKE_C_FLAGS="/Brepro" -DCMAKE_CXX_FLAGS="/Brepro" ^
@@ -220,5 +236,7 @@ Remove-Item -LiteralPath $stageParent -Recurse -Force -ErrorAction SilentlyConti
 
 $sha = Get-Sha256Hex $OutFile
 Say "已產出對應原始碼包：$OutFile (sha256=$sha)"
+# §REVIEW-1215 R034：離線建置時 Build-OpenComposite.ps1 會用 pins 的 opencomposite.source_archive_sha256 驗證此壓縮檔
+Say "請把 sha256=$sha 填入 vr_pkg_pins.json 的 opencomposite.source_archive_sha256 以供離線驗證"
 Say "上傳至永久 tag 的指令："
 Say "  gh release create $($oc.source_tag) `"$OutFile`" --title `"OpenComposite Source ($commit12)`" --notes `"Corresponding GPL-3.0 source for OpenComposite ($($oc.oc_version)) shipped with VipleStream Server.`""

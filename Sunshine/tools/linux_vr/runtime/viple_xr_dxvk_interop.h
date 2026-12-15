@@ -4,6 +4,8 @@
 //
 // 來源：https://github.com/doitsujin/dxvk tag v3.1.1，src/dxgi/dxgi_interfaces.h（IDXGIVkInteropSurface、
 // IDXGIVkInteropDevice、IDXGIVkInteropFactory 的宣告與 IID）。vtable 順序必須與 DXVK 原檔一致，不可增刪方法。
+// §REVIEW-1215 R032（待確認第 2 項）：已核對 repo 內出貨鎖定的 DXVK 版本（tools/win_vr/vr_pkg_pins.json 為 v3.1.1）
+// 與該版本 dxgi_interfaces.h 的 vtable 完全一致；若遊戲自帶其他版本的 DXVK 且修改此私有介面仍需另行確認。
 // DXVK 的授權（zlib/libpng，原文照錄）：
 //   Copyright (c) 2017 Philip Rebohle
 //   Copyright (c) 2019 Joshua Ashton

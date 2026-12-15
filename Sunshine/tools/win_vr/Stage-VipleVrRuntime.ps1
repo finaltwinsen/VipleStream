@@ -94,6 +94,35 @@ function Get-GitBuildId([string]$sunshineDir, [string[]]$bidPaths) {
     return 'unknown'
 }
 
+# §REVIEW-1215 R034：遞迴刪除前先確認輸出目錄安全，拒絕磁碟根、受保護目錄與其祖先，且限制在 repo\temp\*\vr
+function Assert-SafeStageOutputDir([string]$dirPath, [string]$label, [string]$repoRoot, [string]$sunshineDir, [string]$buildDir) {
+    if ([string]::IsNullOrWhiteSpace($dirPath)) { Fail "必須指定 $label" }
+    if (-not [System.IO.Path]::IsPathRooted($dirPath)) {
+        $dirPath = Join-Path (Get-Location).ProviderPath $dirPath
+    }
+    $full = [System.IO.Path]::GetFullPath($dirPath)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    $candidate = $full.TrimEnd([char[]]@('\', '/'))
+    if ($candidate -ieq $root.TrimEnd([char[]]@('\', '/'))) {
+        Fail "$label 不可為磁碟根目錄：$full"
+    }
+    foreach ($p in @($repoRoot, $sunshineDir, $buildDir, $PSScriptRoot)) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $q = ([System.IO.Path]::GetFullPath($p)).TrimEnd([char[]]@('\', '/'))
+        if ($candidate -ieq $q -or $q.StartsWith($candidate + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            Fail "$label 不可為受保護目錄本身或其上層目錄：$full"
+        }
+    }
+    $tempRoot = ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'temp'))).TrimEnd([char[]]@('\', '/'))
+    if (-not $candidate.StartsWith($tempRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Fail "$label 必須位於 repo 的 temp 輸出樹下：$full"
+    }
+    if ((Split-Path $candidate -Leaf) -ine 'vr') {
+        Fail "$label 目錄名稱必須是 vr：$full"
+    }
+    return $full
+}
+
 function Test-NoLocalPaths([string]$path, [string]$label) {
     $rawBytes = [System.IO.File]::ReadAllBytes($path)
     $ascii = [System.Text.Encoding]::GetEncoding(28591).GetString($rawBytes)
@@ -208,10 +237,12 @@ if ($Phase -eq 'verify-zip') {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $za = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Zip).Path)
     try {
-        $entryMap = @{}
+        # §REVIEW-1215 R034：改用 Ordinal（大小寫敏感）字典並拒絕重複項目，避免同路徑大小寫不同被當成同一筆
+        $entryMap = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::Ordinal)
         foreach ($e in $za.Entries) {
             if (-not $e.Name) { continue }
             $norm = $e.FullName.Replace('\', '/')
+            if ($entryMap.ContainsKey($norm)) { Fail "zip 含重複項目：$norm" }
             $entryMap[$norm] = $e
         }
 
@@ -250,15 +281,24 @@ if ($Phase -eq 'verify-zip') {
         }
 
         $manifestLines = [System.Text.Encoding]::ASCII.GetString($manifestBytes) -split "`n"
-        $manifestMap = @{}
+        $manifestMap = [System.Collections.Generic.Dictionary[string,bool]]::new([System.StringComparer]::Ordinal)
         foreach ($rawLine in $manifestLines) {
             $line = $rawLine.TrimEnd("`r")
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            if ($line -notmatch '^([0-9a-f]{64})  (vr/[A-Za-z0-9_.\-/]+)$') {
+            # §REVIEW-1215 R034：改用大小寫敏感的 -cmatch，並拒絕含空片段／.／.. 的 vr/ 相對路徑
+            if ($line -cnotmatch '^([0-9a-f]{64})  (vr/[A-Za-z0-9_.\-/]+)$') {
                 Fail "vr/viple-vr.sha256 格式錯誤：$line"
             }
             $expectedHash = $matches[1]
             $rel = $matches[2]
+            $segs = $rel.Split('/')
+            $badSeg = $false
+            foreach ($seg in $segs) {
+                if ($seg -eq '' -or $seg -eq '.' -or $seg -eq '..') { $badSeg = $true; break }
+            }
+            if ($segs.Count -lt 2 -or $segs[0] -cne 'vr' -or $badSeg) {
+                Fail "vr/viple-vr.sha256 路徑不合法：$rel"
+            }
             if (-not $entryMap.ContainsKey($rel)) {
                 Fail "zip 缺少清單中的檔案：$rel"
             }
@@ -267,6 +307,15 @@ if ($Phase -eq 'verify-zip') {
                 Fail "zip 內檔案雜湊不符：$rel (預期 $expectedHash，實際 $gotHash)"
             }
             $manifestMap[$rel] = $true
+        }
+
+        # §REVIEW-1215 R034：反向核對 zip 內所有 vr/ 檔案都必須在清單內（前綴不分大小寫以防 Windows 大小寫不敏感），拒絕夾帶未列管檔案
+        foreach ($k in @($entryMap.Keys)) {
+            if (-not $k.StartsWith('vr/', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($k -ceq 'vr/viple-vr.sha256' -or $k -ceq 'vr/viple-vr.version') { continue }
+            if (-not $manifestMap.ContainsKey($k)) {
+                Fail "zip 內含清單外的 vr/ 檔案：$k"
+            }
         }
 
         foreach ($req in $RequiredRelPaths) {
@@ -363,11 +412,18 @@ if ($mOxrVer.Groups[1].Value.Trim() -ne $pins.openxr_headers.version -or
 }
 
 # 1. 重建 OutDir（與 DebugOutDir）
+# §REVIEW-1215 R034：先驗證兩個輸出目錄再刪除，避免誤傳 -OutDir . 或磁碟根刪掉專案／磁碟
+$OutDir = Assert-SafeStageOutputDir $OutDir 'OutDir' $RepoRoot $SunshineDir $BuildDir
+$haveDebugOutDir = -not [string]::IsNullOrWhiteSpace($DebugOutDir)
+if ($haveDebugOutDir) {
+    $DebugOutDir = Assert-SafeStageOutputDir $DebugOutDir 'DebugOutDir' $RepoRoot $SunshineDir $BuildDir
+    if ($DebugOutDir -ieq $OutDir) { Fail "OutDir 與 DebugOutDir 不可相同：$OutDir" }
+}
 if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 
-if (-not [string]::IsNullOrWhiteSpace($DebugOutDir)) {
+if ($haveDebugOutDir) {
     if (Test-Path -LiteralPath $DebugOutDir) { Remove-Item -LiteralPath $DebugOutDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $DebugOutDir | Out-Null
 }
@@ -412,7 +468,8 @@ function Test-BuiltVrDll {
     }
     $wantBid = Get-GitBuildId $SunshineDir $BidPaths
     $haveBid = Get-EmbeddedBuildId $DllPath
-    if (($haveBid -replace '-dirty$', '') -ne ($wantBid -replace '-dirty$', '')) {
+    # §REVIEW-1215 R034：直接比較完整 build id（含 -dirty），髒工作區建出的 DLL 不可當成乾淨 commit 產物
+    if ($haveBid -ne $wantBid) {
         Fail "$Label build id ($haveBid) ≠ $wantBid。請重新執行 build_sunshine.cmd（或 cmake --build build_mingw --target viple_vr_pkg --parallel 1）"
     }
     return $true
@@ -539,6 +596,8 @@ if (Test-Path -LiteralPath $ptxSrc) {
     if (($entriesFound -join ',') -ne ($entriesWant -join ',')) {
         Fail "vr_bgra_to_nv12.ptx entry 不符：預期 $($entriesWant -join ',')，實際 $($entriesFound -join ',')"
     }
+    # §REVIEW-1215 R034：PTX 和 DLL 一樣掃描本機路徑，避免建置機絕對路徑封裝進 zip
+    Test-NoLocalPaths $ptxSrc 'vr_bgra_to_nv12.ptx'
 
     # 若開發機裝有 CUDA toolkit 的 ptxas，順手驗一次組合通過
     $ptxas = $null

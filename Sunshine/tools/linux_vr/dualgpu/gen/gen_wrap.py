@@ -396,5 +396,6 @@ W('viple_gen_hooks.inc', '// SPDX-License-Identifier: GPL-3.0-only\n// 由 gen/g
 md = ['# DXVK 會用到的裝置層級函式（由 gen_wrap.py 產生）', '', '手寫的包裝另外列：' + '、'.join(sorted(manual & (dxvk | {n for n in manual if n.startswith('vkCmd')}))), '']
 for k, t in (('mirror', '鏡像到第二張卡（產生的包裝）'), ('a', '只走第一張卡'), ('off', '碰到就停用分眼')):
     md += ['## %s：%d 個' % (t, len(lists[k])), '', '、'.join(sorted(lists[k])), '']
+# §REVIEW-1215 R030：不修——W() 自己會接 OUT，'CLASSES.md' 本來就寫進輸出目錄；再接一次 OUT 會開不到檔、整個產生步驟失敗
 W('gen/CLASSES.md' if OUT == SRC else 'CLASSES.md', '\n'.join(md))
 print('包裝 %d 個；鏡像 %d、只走 A %d、停用分眼 %d；結構 %d、pNext %d' % (idx, len(lists['mirror']), len(lists['a']), len(lists['off']), len(reach), len(chain)))

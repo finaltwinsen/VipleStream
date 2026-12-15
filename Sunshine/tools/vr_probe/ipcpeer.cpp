@@ -268,7 +268,9 @@ namespace probe {
         line("ipcpeer textures gen=%llu result=reject reason=adapter-mismatch", (unsigned long long) gen->id());
         return r;
       }
-      if (!st.have_dev || st.dev.dev->GetDeviceRemovedReason() != S_OK) {
+      // §REVIEW-1215 R033：重建前先把 have_dev 清掉，create_device 失敗時 dev/luid 已被清空才不會讓後續 TEXTURES 永遠被判成 adapter-mismatch。
+      if (!st.have_dev || !st.dev.dev || st.dev.dev->GetDeviceRemovedReason() != S_OK) {
+        st.have_dev = false;
         const HRESULT hr = d3d::create_device(&luid, st.dev);
         if (FAILED(hr)) {
           r.reject_reason = VRIPC_REJ_TEXTURE_INVALID;

@@ -26,8 +26,16 @@ namespace probe::d3d {
     } else {
       for (UINT i = 0;; ++i) {
         ComPtr<IDXGIAdapter1> a;
-        if (f1->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND) {
+        // §REVIEW-1215 R033：只有 DXGI_ERROR_NOT_FOUND 是列舉結束；其他失敗直接回傳，且確認 a 非空才呼叫 GetDesc1。
+        const HRESULT ahr = f1->EnumAdapters1(i, &a);
+        if (ahr == DXGI_ERROR_NOT_FOUND) {
           break;
+        }
+        if (FAILED(ahr)) {
+          return ahr;
+        }
+        if (!a) {
+          continue;
         }
         DXGI_ADAPTER_DESC1 desc {};
         if (SUCCEEDED(a->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
@@ -129,8 +137,11 @@ namespace probe::d3d {
       }
       D3D11_TEXTURE2D_DESC desc {};
       out.tex[i]->GetDesc(&desc);
+      // §REVIEW-1215 R033：依 probe_d3d.h 的防呆一併核對 SHADER_RESOURCE 與共享旗標，避免缺旗標的 ring 被放行到後面才失敗。
       if (desc.Width != width || desc.Height != height || desc.Format != (DXGI_FORMAT) VRIPC_DXGI_FORMAT_B8G8R8A8_UNORM || desc.MipLevels != 1 ||
-          desc.ArraySize != 1 || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_RENDER_TARGET) == 0) {
+          desc.ArraySize != 1 || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_RENDER_TARGET) == 0 ||
+          (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0 ||
+          (desc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE)) == 0) {
         why = "texture-desc";
         return E_INVALIDARG;
       }

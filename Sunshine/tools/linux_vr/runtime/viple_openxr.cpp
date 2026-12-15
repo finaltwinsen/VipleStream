@@ -69,6 +69,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -234,13 +235,17 @@ namespace {
 #endif
   }
 
-  // 給 layer 讀的查詢點（viple_vr_layer_info()）。寫入端持有 g_layer_info_m；layer 讀到的是某一刻的值
+  // 給 layer 讀的查詢點（viple_vr_layer_info()）。§REVIEW-1215 R032：發布改成「寫一份新的不可變快照，
+  // 再用 release/acquire 原子指標公布」，已公布的快照永不覆寫也不釋放（發布次數很少，整個行程壽命內有效）。
+  // 這樣 layer 拿到指標後讀多個欄位不會讀到撕裂的中間狀態，跨 DLL 也沒有資料競爭。
   std::mutex g_layer_info_m;
-  viple_vr_ipc::LayerInfo g_layer_info {};
+  const viple_vr_ipc::LayerInfo g_layer_info_empty {};
+  std::vector<std::unique_ptr<viple_vr_ipc::LayerInfo>> g_layer_info_owner;
+  std::atomic<const viple_vr_ipc::LayerInfo *> g_layer_info_pub {nullptr};
 
   void publish_layer_info(const Config &c, void *eye_state) {
-    std::lock_guard lk(g_layer_info_m);
-    viple_vr_ipc::LayerInfo &li = g_layer_info;
+    auto snap = std::make_unique<viple_vr_ipc::LayerInfo>();
+    viple_vr_ipc::LayerInfo &li = *snap;
     li.struct_size = sizeof(li);
     li.info_version = viple_vr_ipc::kLayerInfoVersion;
     li.ipc_version = viple_vr_ipc::kVersion;
@@ -259,6 +264,10 @@ namespace {
 #else
     viple_vr_ipc::copy_str(li.capture_path, sizeof(li.capture_path), (xdg_viple_dir() + "/capture.sock").c_str());
 #endif
+    const viple_vr_ipc::LayerInfo *p = snap.get();
+    std::lock_guard lk(g_layer_info_m);
+    g_layer_info_owner.push_back(std::move(snap));
+    g_layer_info_pub.store(p, std::memory_order_release);
   }
 
   // ---------------------------------------------------------------- 姿態運算
@@ -371,8 +380,8 @@ namespace {
     std::deque<XrEventDataBuffer> events;
     Session *session = nullptr;
     Config cfg;
-    std::vector<struct ActionSet *> sets;  // 到 xrDestroyInstance 才釋放（space 可能比 action 活得久）
-    std::vector<struct Action *> actions;
+    std::vector<struct ActionSet *> sets;  // §REVIEW-1215 R032：xrDestroyActionSet 會從這裡移除並刪除
+    std::vector<struct Action *> actions;  // §REVIEW-1215 R032：xrDestroyAction 會從這裡移除並刪除
   };
 
   struct Swapchain {
@@ -604,6 +613,8 @@ namespace {
     uint32_t play_area_logged = 0xffffffffu;  // §VR-PLAYAREA-LINUX：上次印過的值（變了才再印）
     uint64_t haptics = 0;
     std::vector<Swapchain *> swapchains;
+    std::vector<Space *> spaces;  // §REVIEW-1215 R032：已建立的 Space 清單（驗證 handle 存活與歸屬）
+    std::vector<viple_xr::QuadDraw> quads_scratch;  // §REVIEW-1215 R032：xrEndFrame 重用容量，避免每幀配置 vector
     viple_xr::Capture capture;
 #if defined(_WIN32)
     // D3D11 binding（XR_KHR_D3D11_enable，只接 DXVK）：遊戲的裝置與 DXVK 的 interop（各持有一個參照）
@@ -659,6 +670,41 @@ namespace {
 #define CHECK_INSTANCE(h) \
   Instance *inst = (Instance *) (h); \
   if (!inst || inst != g_instance) return XR_ERROR_HANDLE_INVALID
+
+  // §REVIEW-1215 R032：外部傳進來的 Space／Swapchain／Action／ActionSet 都是原始指標，
+  // 不能只判斷非空就解參考（偽造、重複 destroy、舊 session 的 handle 都會 UAF／double free）。
+  // 以 instance／session 持有的清單做線性比對確認存活與歸屬（呼叫端持有對應的鎖）。
+  bool space_registered_locked(Session *s, const Space *sp) {
+    if (!s || !sp) return false;
+    for (const Space *x : s->spaces) {
+      if (x == sp) return true;
+    }
+    return false;
+  }
+
+  bool swapchain_registered_locked(Session *s, const Swapchain *sc) {
+    if (!s || !sc) return false;
+    for (const Swapchain *x : s->swapchains) {
+      if (x == sc) return true;
+    }
+    return false;
+  }
+
+  bool actionset_registered_locked(Instance *inst, const ActionSet *as) {
+    if (!inst || !as) return false;
+    for (const ActionSet *x : inst->sets) {
+      if (x == as) return true;
+    }
+    return false;
+  }
+
+  bool action_registered_locked(Instance *inst, const Action *a) {
+    if (!inst || !a) return false;
+    for (const Action *x : inst->actions) {
+      if (x == a) return true;
+    }
+    return false;
+  }
 
   void push_state(Instance *inst, Session *s, XrSessionState st) {
     s->state = st;
@@ -804,8 +850,8 @@ namespace {
     return l;
   }
 
-  uint32_t g_head_sample = 0;
-
+  // §REVIEW-1215 R032：原本的 g_head_sample 全域變數由多條執行緒同時讀寫（xrLocateViews／xrLocateSpace／xrEndFrame），
+  // 會撕裂或配錯幀；現在改成以參數回傳，不再經全域狀態傳遞。
   void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
     static void *slot = nullptr;
     static int64_t retry = 0;
@@ -860,9 +906,9 @@ namespace {
 
   // 頭部在世界座標的姿態與速度。世界＝STAGE（地板在 y=0）。
   // 有 client 回送的姿態就用它（外插到 t）；沒有才用 yaw_deg 的測試擺動。
-  Located head_located(Session *s, XrTime t, const Track &trk) {
+  Located head_located(Session *s, XrTime t, const Track &trk, uint32_t *sample_out = nullptr) {
     if (trk.ok) {
-      g_head_sample = trk.s.sample_id;
+      if (sample_out) *sample_out = trk.s.sample_id;
       return predict_pose(trk.s, 0, t);
     }
     Located l;
@@ -872,12 +918,8 @@ namespace {
       const double yaw = amp * std::sin((double) (t - s->start_ns) * 1e-9 * 2.0 * M_PI / 4.0);  // 4 秒一個來回
       l.pose.orientation = {0, (float) std::sin(yaw / 2), 0, (float) std::cos(yaw / 2)};
     }
-    g_head_sample = 0;
+    if (sample_out) *sample_out = 0;
     return l;
-  }
-
-  XrPosef head_world(Session *s, XrTime t) {
-    return head_located(s, t, read_track()).pose;
   }
 
   // aim 相對 grip 的姿態。client 只送 grip；這裡先用同一個姿態（指向＝grip 的 -Z）。
@@ -895,7 +937,7 @@ namespace {
 
   // 任何 space 在世界座標的姿態與速度。動作空間對應的手把沒在追蹤時 valid=false。
   // 讀 sp->action->sources 沒有上鎖：它只在 xrAttachSessionActionSets 寫一次，程式不該在 attach 途中定位。
-  Located space_located(Space *sp, XrTime t, const Track &trk) {
+  Located space_located(Space *sp, XrTime t, const Track &trk, uint32_t *sample_out = nullptr) {
     Located l;
     if (sp->is_action) {
       int hand = -1;
@@ -920,7 +962,7 @@ namespace {
     }
     switch (sp->type) {
       case XR_REFERENCE_SPACE_TYPE_VIEW:
-        l = head_located(sp->session, t, trk);
+        l = head_located(sp->session, t, trk, sample_out);
         break;
       case XR_REFERENCE_SPACE_TYPE_LOCAL:
         l.pose.position = {0, kHeadHeight, 0};
@@ -931,8 +973,8 @@ namespace {
     return offset_located(l, sp->offset);
   }
 
-  XrPosef space_world(Space *sp, XrTime t) {
-    return space_located(sp, t, read_track()).pose;
+  XrPosef space_world(Space *sp, XrTime t, const Track &trk) {
+    return space_located(sp, t, trk).pose;
   }
 
   template<class T>
@@ -1037,6 +1079,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetInstanceProperties(XrInstance instance, XrInstanceProperties *p) {
     CHECK_INSTANCE(instance);
+    if (!p) return XR_ERROR_VALIDATION_FAILURE;
     p->runtimeVersion = XR_MAKE_VERSION(0, 1, 0);
     snprintf(p->runtimeName, sizeof(p->runtimeName), "VipleStream VR");
     return XR_SUCCESS;
@@ -1044,6 +1087,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrPollEvent(XrInstance instance, XrEventDataBuffer *ev) {
     CHECK_INSTANCE(instance);
+    if (!ev) return XR_ERROR_VALIDATION_FAILURE;
     std::lock_guard lk(inst->m);
     if (inst->events.empty()) return XR_EVENT_UNAVAILABLE;
     *ev = inst->events.front();
@@ -1075,18 +1119,28 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetSystem(XrInstance instance, const XrSystemGetInfo *gi, XrSystemId *id) {
     CHECK_INSTANCE(instance);
+    if (!gi || !id) return XR_ERROR_VALIDATION_FAILURE;
     if (gi->formFactor != XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY) return XR_ERROR_FORM_FACTOR_UNSUPPORTED;
     // §VR-IPC：xrCreateInstance 時 server 還沒進場次（遊戲比場次早開）的話這裡再試一次。還沒有 session、視圖尺寸
     // 通常也還沒問，換參數不會讓遊戲看到前後不一致的值。
-    if (!inst->cfg.ipc && !inst->session) {
+    // §REVIEW-1215 R032：用 inst->m 保護 cfg／session 的讀寫與是否已套用，避免與 xrCreateSession 並發時重複 apply_ipc／
+    // maybe_start_relay（ipc_connect 可能阻塞，放到鎖外面；連上後重新確認沒被別人套用）。
+    bool need_connect = false;
+    {
+      std::lock_guard lk(inst->m);
+      need_connect = !inst->cfg.ipc && !inst->session;
+    }
+    if (need_connect) {
       const viple_xr::IpcResult r = viple_xr::ipc_connect("xrGetSystem");
       if (r == viple_xr::IpcResult::Mismatch) return XR_ERROR_RUNTIME_FAILURE;
       if (r == viple_xr::IpcResult::Connected) {
         std::lock_guard lk(inst->m);
-        apply_ipc(inst->cfg);
-        maybe_start_relay(inst->cfg);
-        publish_layer_info(inst->cfg, g_eye);
-        logf("xrGetSystem: 改用 server 給的參數 eye=%ux%u hz=%.1f", inst->cfg.width, inst->cfg.height, inst->cfg.hz);
+        if (!inst->cfg.ipc && !inst->session) {
+          apply_ipc(inst->cfg);
+          maybe_start_relay(inst->cfg);
+          publish_layer_info(inst->cfg, g_eye);
+          logf("xrGetSystem: 改用 server 給的參數 eye=%ux%u hz=%.1f", inst->cfg.width, inst->cfg.height, inst->cfg.hz);
+        }
       }
     }
     *id = 1;
@@ -1095,6 +1149,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetSystemProperties(XrInstance instance, XrSystemId, XrSystemProperties *p) {
     CHECK_INSTANCE(instance);
+    if (!p) return XR_ERROR_VALIDATION_FAILURE;
     p->systemId = 1;
     p->vendorId = 0x5650;
 #if defined(_WIN32)
@@ -1118,6 +1173,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrStringToPath(XrInstance instance, const char *str, XrPath *path) {
     CHECK_INSTANCE(instance);
+    if (!str || !path) return XR_ERROR_VALIDATION_FAILURE;  // §REVIEW-1215 R032：空指標不可直接建 std::string
     std::lock_guard lk(inst->m);
     for (size_t i = 0; i < inst->paths.size(); i++) {
       if (inst->paths[i] == str) {
@@ -1147,6 +1203,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetViewConfigurationProperties(XrInstance instance, XrSystemId, XrViewConfigurationType type, XrViewConfigurationProperties *p) {
     CHECK_INSTANCE(instance);
+    if (!p) return XR_ERROR_VALIDATION_FAILURE;
     if (type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     p->viewConfigurationType = type;
     p->fovMutable = XR_FALSE;
@@ -1190,6 +1247,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetVulkanGraphicsDeviceKHR(XrInstance instance, XrSystemId, VkInstance vk, VkPhysicalDevice *out) {
     CHECK_INSTANCE(instance);
+    if (!vk || !out) return XR_ERROR_VALIDATION_FAILURE;
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(vk, &n, nullptr);
     std::vector<VkPhysicalDevice> devs(n);
@@ -1205,6 +1263,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetVulkanGraphicsRequirementsKHR(XrInstance instance, XrSystemId, XrGraphicsRequirementsVulkanKHR *req) {
     CHECK_INSTANCE(instance);
+    if (!req) return XR_ERROR_VALIDATION_FAILURE;
     req->minApiVersionSupported = XR_MAKE_VERSION(1, 1, 0);
     req->maxApiVersionSupported = XR_MAKE_VERSION(1, 4, 1023);
     return XR_SUCCESS;
@@ -1212,11 +1271,13 @@ namespace {
 
 #if !defined(_WIN32)
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrConvertTimespecTimeToTimeKHR(XrInstance, const timespec *ts, XrTime *t) {
+    if (!ts || !t) return XR_ERROR_VALIDATION_FAILURE;  // §REVIEW-1215 R032
     *t = (XrTime) ts->tv_sec * 1000000000ll + ts->tv_nsec;
     return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrConvertTimeToTimespecTimeKHR(XrInstance, XrTime t, timespec *ts) {
+    if (!ts) return XR_ERROR_VALIDATION_FAILURE;  // §REVIEW-1215 R032
     ts->tv_sec = (time_t) (t / 1000000000ll);
     ts->tv_nsec = (long) (t % 1000000000ll);
     return XR_SUCCESS;
@@ -1335,6 +1396,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance instance, const XrSessionCreateInfo *ci, XrSession *out) {
     CHECK_INSTANCE(instance);
+    if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
     const XrGraphicsBindingVulkanKHR *gb = nullptr;
 #if defined(_WIN32)
     const XrGraphicsBindingD3D11KHR *gd = nullptr;
@@ -1502,6 +1564,8 @@ namespace {
     std::lock_guard lk(inst->m);
     s->capture.shutdown();
     while (!s->swapchains.empty()) destroy_swapchain_locked(s->swapchains.back());
+    for (Space *sp : s->spaces) delete sp;  // §REVIEW-1215 R032：session 結束時清掉還留著的 Space，避免 handle 指向已釋放的 session
+    s->spaces.clear();
 #if defined(_WIN32)
     if (s->d3d_iop) s->d3d_iop->Release();
     if (s->d3d_dev) s->d3d_dev->Release();
@@ -1514,6 +1578,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrBeginSession(XrSession session, const XrSessionBeginInfo *bi) {
     CHECK_SESSION(session);
+    if (!bi) return XR_ERROR_VALIDATION_FAILURE;
     if (bi->primaryViewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     std::lock_guard lk(inst->m);
     if (s->running) return XR_ERROR_SESSION_RUNNING;
@@ -1558,10 +1623,13 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *ci, XrSpace *out) {
     CHECK_SESSION(session);
+    if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
+    std::lock_guard lk(inst->m);
     auto *sp = new Space();
     sp->session = s;
     sp->type = ci->referenceSpaceType;
     sp->offset = ci->poseInReferenceSpace;
+    s->spaces.push_back(sp);
     *out = (XrSpace) sp;
     logf("xrCreateReferenceSpace type=%d", (int) ci->referenceSpaceType);
     return XR_SUCCESS;
@@ -1573,10 +1641,12 @@ namespace {
   // 場次還沒有協商結果、或 client 沒給時維持回「沒有範圍」。
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetReferenceSpaceBoundsRect(XrSession session, XrReferenceSpaceType type, XrExtent2Df *bounds) {
     CHECK_SESSION(session);
+    if (!bounds) return XR_ERROR_VALIDATION_FAILURE;
     *bounds = {0, 0};
     if (type != XR_REFERENCE_SPACE_TYPE_STAGE) {
       return XR_SPACE_BOUNDS_UNAVAILABLE;
     }
+    std::lock_guard lk(inst->m);
     const Track trk = read_track();
     const uint32_t packed = trk.cfg ? trk.s.play_area_cm : 0;
     const float w = (float) (packed >> 16) / 100.0f;
@@ -1594,18 +1664,22 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateActionSpace(XrSession session, const XrActionSpaceCreateInfo *ci, XrSpace *out) {
     CHECK_SESSION(session);
+    if (!ci || !out || !ci->action) return XR_ERROR_VALIDATION_FAILURE;
+    std::lock_guard lk(inst->m);
+    auto *action = (Action *) ci->action;
+    if (!action_registered_locked(inst, action)) return XR_ERROR_HANDLE_INVALID;
     auto *sp = new Space();
     sp->session = s;
     sp->is_action = true;
     sp->offset = ci->poseInActionSpace;
     sp->offset.orientation = qnorm(sp->offset.orientation);
-    sp->action = (Action *) ci->action;
+    sp->action = action;
     sp->slot = 2;
     if (ci->subactionPath != XR_NULL_PATH) {
-      std::lock_guard lk(inst->m);
       const std::string p = ci->subactionPath <= inst->paths.size() ? inst->paths[ci->subactionPath - 1] : std::string();
       sp->slot = p == "/user/hand/left" ? 0 : p == "/user/hand/right" ? 1 : 2;
     }
+    s->spaces.push_back(sp);
     *out = (XrSpace) sp;
     logf("xrCreateActionSpace action='%s' slot=%d offset=%.3f,%.3f,%.3f", sp->action ? sp->action->name.c_str() : "?", sp->slot, sp->offset.position.x, sp->offset.position.y,
       sp->offset.position.z);
@@ -1613,7 +1687,16 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroySpace(XrSpace space) {
-    delete (Space *) space;
+    auto *sp = (Space *) space;
+    if (!sp) return XR_ERROR_HANDLE_INVALID;
+    if (!g_instance) return XR_ERROR_HANDLE_INVALID;
+    // §REVIEW-1215 R032：確認 handle 屬於目前 session 且仍在清單中才 delete（重複 destroy 回 HANDLE_INVALID）
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!space_registered_locked(s, sp)) return XR_ERROR_HANDLE_INVALID;
+    std::erase(s->spaces, sp);
+    delete sp;
     return XR_SUCCESS;
   }
 
@@ -1621,6 +1704,12 @@ namespace {
     auto *sp = (Space *) space;
     auto *bs = (Space *) base;
     if (!sp || !bs) return XR_ERROR_HANDLE_INVALID;
+    if (!loc) return XR_ERROR_VALIDATION_FAILURE;
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!space_registered_locked(s, sp) || !space_registered_locked(s, bs)) return XR_ERROR_HANDLE_INVALID;
     XrSpaceVelocity *vel = nullptr;
     for (auto *n = (XrBaseOutStructure *) loc->next; n; n = n->next) {
       if (n->type == XR_TYPE_SPACE_VELOCITY) {
@@ -1657,20 +1746,26 @@ namespace {
     CHECK_SESSION(session);
     if (!count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
-    if (cap == 0) return XR_SUCCESS;
-    if (cap < 2 || !views) return XR_ERROR_SIZE_INSUFFICIENT;
+    if (!li || !vs) return XR_ERROR_VALIDATION_FAILURE;
     auto *bs = (Space *) li->space;
     if (!bs) return XR_ERROR_HANDLE_INVALID;
+    // §REVIEW-1215 R032：located_* 會由 xrReleaseSwapchainImage／xrEndFrame（持有 inst->m）讀取，寫入端也必須拿同一把鎖；
+    // 同時 g_head_sample 已改成由 head_located 透過參數回傳，不再有跨執行緒共用全域變數。
+    std::lock_guard lk(inst->m);
+    if (!space_registered_locked(s, bs)) return XR_ERROR_HANDLE_INVALID;
+    if (cap == 0) return XR_SUCCESS;
+    if (cap < 2 || !views) return XR_ERROR_SIZE_INSUFFICIENT;
     vs->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT |
                          XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
     const Track trk = read_track();
     XrPosef head = kIdentity;
     {
-      const XrPosef hw = head_located(s, li->displayTime, trk).pose;
+      uint32_t sample_id = 0;
+      const XrPosef hw = head_located(s, li->displayTime, trk, &sample_id).pose;
       s->located = true;
       s->located_time = li->displayTime;
       s->located_head = hw;
-      s->located_sample = g_head_sample;
+      s->located_sample = sample_id;
       const Located B = space_located(bs, li->displayTime, trk);
       if (B.valid) head = pmul(pinv(B.pose), hw);
     }
@@ -1790,6 +1885,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *ci, XrSwapchain *out) {
     CHECK_SESSION(session);
+    if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
 #if defined(_WIN32)
     if (s->d3d11) {
       if (ci->faceCount != 1) return XR_ERROR_FEATURE_UNSUPPORTED;
@@ -1895,19 +1991,30 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroySwapchain(XrSwapchain swapchain) {
     auto *sc = (Swapchain *) swapchain;
     if (!sc) return XR_ERROR_HANDLE_INVALID;
-    std::lock_guard lk(sc->session->inst->m);
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    // §REVIEW-1215 R032：先確認 swapchain 屬於目前 session 且仍在清單中，重複 destroy／偽造 handle 不得解參考 sc->session
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;
     destroy_swapchain_locked(sc);
     return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrEnumerateSwapchainImages(XrSwapchain swapchain, uint32_t cap, uint32_t *count, XrSwapchainImageBaseHeader *images) {
     auto *sc = (Swapchain *) swapchain;
-    if (!sc || !count) return XR_ERROR_VALIDATION_FAILURE;
+    if (!sc) return XR_ERROR_HANDLE_INVALID;
+    if (!count) return XR_ERROR_VALIDATION_FAILURE;
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;
     *count = kSwapchainImages;
     if (cap == 0) return XR_SUCCESS;
     if (cap < kSwapchainImages || !images) return XR_ERROR_SIZE_INSUFFICIENT;
 #if defined(_WIN32)
-    if (sc->session->d3d11) {
+    if (s->d3d11) {
       auto *d3d = (XrSwapchainImageD3D11KHR *) images;
       for (uint32_t i = 0; i < kSwapchainImages; i++) {
         if (d3d[i].type != XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR) return XR_ERROR_VALIDATION_FAILURE;
@@ -1927,9 +2034,14 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrAcquireSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo *, uint32_t *index) {
     auto *sc = (Swapchain *) swapchain;
     if (!sc) return XR_ERROR_HANDLE_INVALID;
-    std::lock_guard lk(sc->session->inst->m);
+    if (!index) return XR_ERROR_VALIDATION_FAILURE;
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;
     if (sc->acquired.size() >= kSwapchainImages) return XR_ERROR_CALL_ORDER_INVALID;
-    if (sc->session->ft_acq_first == 0) sc->session->ft_acq_first = mono_ns();
+    if (s->ft_acq_first == 0) s->ft_acq_first = mono_ns();
     *index = sc->next;
     sc->acquired.push_back(sc->next);
     sc->next = (sc->next + 1) % kSwapchainImages;
@@ -1937,14 +2049,24 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageWaitInfo *) {
-    return swapchain ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;
+    auto *sc = (Swapchain *) swapchain;
+    if (!sc) return XR_ERROR_HANDLE_INVALID;
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    if (!swapchain_registered_locked(inst->session, sc)) return XR_ERROR_HANDLE_INVALID;
+    return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrReleaseSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageReleaseInfo *) {
     auto *sc = (Swapchain *) swapchain;
     if (!sc) return XR_ERROR_HANDLE_INVALID;
-    Session *s = sc->session;
-    std::lock_guard lk(s->inst->m);
+    if (!g_instance || !g_instance->session) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    // §REVIEW-1215 R032：改從目前 instance 的 session 反查 swapchain，確認屬於這個 session 才操作（原本直接解參考 sc->session）
+    std::lock_guard lk(inst->m);
+    Session *s = inst->session;
+    if (!swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;
     if (sc->acquired.empty()) return XR_ERROR_CALL_ORDER_INVALID;
     sc->last_released = (int) sc->acquired.front();
     sc->acquired.pop_front();
@@ -1972,6 +2094,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitFrame(XrSession session, const XrFrameWaitInfo *, XrFrameState *fs) {
     CHECK_SESSION(session);
+    if (!fs) return XR_ERROR_VALIDATION_FAILURE;
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
     const int64_t period = (int64_t) (1e9 / inst->cfg.hz);
     int64_t target;
@@ -1986,11 +2109,14 @@ namespace {
       s->frames_waited++;
     }
     sleep_until_ns(target);
-    s->ft_wait_out = mono_ns();
-    fs->predictedDisplayTime = target + period;
-    s->waited_display_time = fs->predictedDisplayTime;  // §VR-STAMP-EARLY
-    fs->predictedDisplayPeriod = period;
-    fs->shouldRender = XR_TRUE;
+    {
+      std::lock_guard lk(inst->m);
+      s->ft_wait_out = mono_ns();
+      fs->predictedDisplayTime = target + period;
+      s->waited_display_time = fs->predictedDisplayTime;  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
+      fs->predictedDisplayPeriod = period;
+      fs->shouldRender = XR_TRUE;
+    }
     return XR_SUCCESS;
   }
 
@@ -2012,11 +2138,17 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEndInfo *fe) {
     CHECK_SESSION(session);
+    if (!fe) return XR_ERROR_VALIDATION_FAILURE;
+    if (fe->layerCount && !fe->layers) return XR_ERROR_VALIDATION_FAILURE;
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
     std::lock_guard lk(inst->m);
     const int64_t end_in = mono_ns();
     s->frame_begun = false;
     s->frames_ended++;
+
+    // §REVIEW-1215 R032：這是每幀熱路徑；追蹤共享區整幀只讀一次，供投影層／平面層／蓋章共用，
+    // 不再每個 eye／quad 各自鎖 mutex 並 memcpy 整份 TrackShm。
+    const Track trk = read_track();
 
     // 這一幀左右眼各用哪個 swapchain 的哪一塊（projection layer 的 views[0]／[1]），以及要疊上去的平面層。
     // wineopenxr 在 xrReleaseSwapchainImage 時已讓 DXVK 把指令送完，進到這裡時又鎖住送出佇列，所以可以直接用遊戲的 VkQueue。
@@ -2027,10 +2159,13 @@ namespace {
       const XrCompositionLayerBaseHeader *l = fe->layers[i];
       if (!l || l->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
       const XrCompositionLayerProjection *p = (const XrCompositionLayerProjection *) l;
+      if (p->viewCount && !p->views) return XR_ERROR_VALIDATION_FAILURE;
       auto *psp = (Space *) p->space;
+      if (psp && !space_registered_locked(s, psp)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032：驗證 layer 的 space
       bool eye_valid[2] {false, false};
       for (uint32_t v = 0; v < p->viewCount && v < 2; v++) {
         auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
+        if (sc && !swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032：驗證 layer 的 swapchain
         if (!sc || sc->last_released < 0 || sc->depth) continue;
         if (!sc->proj_listed) {
           sc->proj_listed = true;
@@ -2045,23 +2180,26 @@ namespace {
         eyes[v].rect = p->views[v].subImage.imageRect;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
         eye_valid[v] = true;
-        const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime), p->views[v].pose) : p->views[v].pose;
+        const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime, trk), p->views[v].pose) : p->views[v].pose;
         view_proj[v] = mmul(proj_matrix(p->views[v].fov), pose_matrix(pinv(eye_world)));
       }
       if (eye_valid[0] || eye_valid[1]) eye_set_proj_views(eyes, eye_valid);
       have_proj = true;
     }
-    std::vector<viple_xr::QuadDraw> quads;
+    s->quads_scratch.clear();  // §REVIEW-1215 R032：重用容量，避免每幀配置 vector<QuadDraw>
     for (uint32_t i = 0; have_proj && i < fe->layerCount; i++) {
       const XrCompositionLayerBaseHeader *l = fe->layers[i];
       if (!l || l->type != XR_TYPE_COMPOSITION_LAYER_QUAD) continue;
       auto *q = (const XrCompositionLayerQuad *) l;
       auto *sc = (Swapchain *) q->subImage.swapchain;
       auto *qsp = (Space *) q->space;
+      if (sc && !swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032
+      if (qsp && !space_registered_locked(s, qsp)) return XR_ERROR_HANDLE_INVALID;
       if (!sc || sc->last_released < 0 || sc->depth || !qsp || qsp->is_action) continue;
       viple_xr::QuadDraw d;
       d.image = sc->images[sc->last_released];
       d.format = sc->vk_format;
+      d.array_index = q->subImage.imageArrayIndex;  // §REVIEW-1215 R032：保留 imageArrayIndex 給取樣與屏障
       d.layout = swapchain_layout(sc, (uint32_t) sc->last_released);
       const XrRect2Di &r = q->subImage.imageRect;
       d.uv[0] = (float) r.offset.x / (float) sc->ci.width;
@@ -2071,12 +2209,12 @@ namespace {
       d.blend = !(q->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) ? 0 : (q->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) ? 2 : 1;
       d.eye[0] = q->eyeVisibility != XR_EYE_VISIBILITY_RIGHT;
       d.eye[1] = q->eyeVisibility != XR_EYE_VISIBILITY_LEFT;
-      const Mat4 model = pose_matrix(pmul(space_world(qsp, fe->displayTime), q->pose), q->size.width, q->size.height);
+      const Mat4 model = pose_matrix(pmul(space_world(qsp, fe->displayTime, trk), q->pose), q->size.width, q->size.height);
       for (int e = 0; e < 2; e++) {
         const Mat4 mvp = mmul(view_proj[e], model);
         memcpy(d.mvp[e], mvp.m, sizeof(mvp.m));
       }
-      quads.push_back(d);
+      s->quads_scratch.push_back(d);
     }
     // §VR-DUAL-LATEDECLINE（2026-12-08）：layer 的第二張卡常在 xrCreateSession 問過狀態之後才建，建不起來時 runtime
     // 已經決定交給 layer 擷取、自己不擷取 → 整場零幀。開場 30 秒內每 45 幀重問一次，layer 說不分眼就改回自己擷取並排。
@@ -2101,10 +2239,11 @@ namespace {
     } else if (s->located && s->located_time == fe->displayTime) {
       publish_stamp(stamp_tick, s->located_head, s->located_sample);
     } else {
-      const XrPosef stamped = head_world(s, fe->displayTime);
-      publish_stamp(stamp_tick, stamped, g_head_sample);
+      uint32_t sample_id = 0;
+      const XrPosef stamped = head_located(s, fe->displayTime, trk, &sample_id).pose;
+      publish_stamp(stamp_tick, stamped, sample_id);
     }
-    if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, quads, fe->displayTime);
+    if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, s->quads_scratch, fe->displayTime);
 #if defined(_WIN32)
     // §VR-DUALGPU-WIN：layer 擷取時 runtime 不自己擷取，也就不會經 d3d_queue_lock 把 DXVK 累積的 D3D11 指令送出。
     // DXVK 沒有 Present 時會把好幾幀的指令累積成一次提交，layer 就看不到「這一幀兩眼都複製進 swapchain」、兩眼也會跨幀配對。
@@ -2148,8 +2287,11 @@ namespace {
         if (!l) continue;
         if (l->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
           auto *p = (const XrCompositionLayerProjection *) l;
+          if (p->viewCount && !p->views) continue;
           for (uint32_t v = 0; v < p->viewCount; v++) {
             auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
+            // §REVIEW-1215 R032：記錄用的 log 也不能解參考偽造／已銷毀的 swapchain handle
+            if (sc && !swapchain_registered_locked(s, sc)) continue;
             const XrRect2Di &r = p->views[v].subImage.imageRect;
             logf("第一幀 layer%u projection view%u swapchain#%u rect=%d,%d %dx%d array=%u", i, v, sc ? sc->id : 999, r.offset.x, r.offset.y, r.extent.width, r.extent.height, p->views[v].subImage.imageArrayIndex);
           }
@@ -2157,6 +2299,8 @@ namespace {
           auto *q = (const XrCompositionLayerQuad *) l;
           auto *sc = (Swapchain *) q->subImage.swapchain;
           auto *qsp = (Space *) q->space;
+          if (sc && !swapchain_registered_locked(s, sc)) sc = nullptr;
+          if (qsp && !space_registered_locked(s, qsp)) qsp = nullptr;
           logf("第一幀 layer%u quad swapchain#%u size=%.2fx%.2f pos=%.2f,%.2f,%.2f space=%d flags=0x%llx vis=%d", i, sc ? sc->id : 999, q->size.width, q->size.height,
             q->pose.position.x, q->pose.position.y, q->pose.position.z, qsp ? (int) qsp->type : -1, (unsigned long long) q->layerFlags, (int) q->eyeVisibility);
         } else {
@@ -2314,9 +2458,10 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateActionSet(XrInstance instance, const XrActionSetCreateInfo *ci, XrActionSet *out) {
     CHECK_INSTANCE(instance);
+    if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
     auto *as = new ActionSet();
     as->inst = inst;
-    as->name = ci ? ci->actionSetName : "";
+    as->name = ci->actionSetName;
     std::lock_guard lk(inst->m);
     inst->sets.push_back(as);
     *out = (XrActionSet) as;
@@ -2324,30 +2469,36 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroyActionSet(XrActionSet set) {
+    // §REVIEW-1215 R032：不修——物件照舊留到 xrDestroyInstance；改成真的 delete 之後，銷毀後還拿同一個 handle 來用的遊戲會從照常運作變成 HANDLE_INVALID
     return set ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;  // 物件留到 xrDestroyInstance
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateAction(XrActionSet set, const XrActionCreateInfo *ci, XrAction *out) {
     auto *as = (ActionSet *) set;
-    if (!as || !ci) return XR_ERROR_HANDLE_INVALID;
+    if (!as) return XR_ERROR_HANDLE_INVALID;
+    if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
+    if (!g_instance) return XR_ERROR_HANDLE_INVALID;
+    Instance *inst = g_instance;
+    std::lock_guard lk(inst->m);
+    if (!actionset_registered_locked(inst, as)) return XR_ERROR_HANDLE_INVALID;
     if (as->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
     auto *a = new Action();
     a->set = as;
     a->type = ci->actionType;
     a->name = ci->actionName;
-    std::lock_guard lk(as->inst->m);
-    as->inst->actions.push_back(a);
+    inst->actions.push_back(a);
     *out = (XrAction) a;
     return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroyAction(XrAction action) {
-    return action ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;  // 同上
+    return action ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032：不修——同 xrDestroyActionSet，物件留到 xrDestroyInstance
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrSuggestInteractionProfileBindings(XrInstance instance, const XrInteractionProfileSuggestedBinding *sb) {
     CHECK_INSTANCE(instance);
     if (!sb) return XR_ERROR_VALIDATION_FAILURE;
+    if (sb->countSuggestedBindings && !sb->suggestedBindings) return XR_ERROR_VALIDATION_FAILURE;
     std::lock_guard lk(inst->m);
     if (inst->session && inst->session->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
     // 同一個設定檔再建議一次＝取代上一次的
@@ -2359,6 +2510,7 @@ namespace {
     for (uint32_t i = 0; i < sb->countSuggestedBindings; i++) {
       auto *a = (Action *) sb->suggestedBindings[i].action;
       if (!a) continue;
+      if (!action_registered_locked(inst, a)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032：驗證 action handle
       a->suggested.push_back({sb->interactionProfile, sb->suggestedBindings[i].binding});
     }
     logf("xrSuggestInteractionProfileBindings %s：%u 筆", path_str_locked(inst, sb->interactionProfile).c_str(), sb->countSuggestedBindings);
@@ -2368,8 +2520,14 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrAttachSessionActionSets(XrSession session, const XrSessionActionSetsAttachInfo *ai) {
     CHECK_SESSION(session);
     if (!ai) return XR_ERROR_VALIDATION_FAILURE;
+    if (ai->countActionSets && !ai->actionSets) return XR_ERROR_VALIDATION_FAILURE;
     std::lock_guard lk(inst->m);
     if (s->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
+    // §REVIEW-1215 R032：先驗證所有 action set handle 屬於這個 instance，再改 attached 狀態
+    for (uint32_t i = 0; i < ai->countActionSets; i++) {
+      auto *as = (ActionSet *) ai->actionSets[i];
+      if (as && !actionset_registered_locked(inst, as)) return XR_ERROR_HANDLE_INVALID;
+    }
     s->attached = true;
     // 選設定檔：程式有建議 touch 就用 touch，否則退到 simple；兩個都沒有＝這個程式用不到我們的手把
     const XrPath touch = intern_locked(inst, kProfileTouch), simple = intern_locked(inst, kProfileSimple);
@@ -2418,6 +2576,7 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetCurrentInteractionProfile(XrSession session, XrPath top, XrInteractionProfileState *st) {
     CHECK_SESSION(session);
+    if (!st) return XR_ERROR_VALIDATION_FAILURE;
     std::lock_guard lk(inst->m);
     if (!s->attached) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
     const int slot = subaction_slot_locked(inst, top);
@@ -2427,6 +2586,8 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrSyncActions(XrSession session, const XrActionsSyncInfo *si) {
     CHECK_SESSION(session);
+    if (!si) return XR_ERROR_VALIDATION_FAILURE;
+    if (si->countActiveActionSets && !si->activeActionSets) return XR_ERROR_VALIDATION_FAILURE;
     const Track trk = read_track();
     const XrTime now = mono_ns();
     std::lock_guard lk(inst->m);
@@ -2504,15 +2665,18 @@ namespace {
 
 #define ACTION_STATE_PROLOGUE(want_type) \
   CHECK_SESSION(session); \
-  auto *a = gi ? (Action *) gi->action : nullptr; \
+  if (!gi) return XR_ERROR_VALIDATION_FAILURE; \
+  auto *a = (Action *) gi->action; \
   if (!a) return XR_ERROR_HANDLE_INVALID; \
-  if (a->type != (want_type)) return XR_ERROR_ACTION_TYPE_MISMATCH; \
   std::lock_guard lk(inst->m); \
+  if (!action_registered_locked(inst, a)) return XR_ERROR_HANDLE_INVALID; \
+  if (a->type != (want_type)) return XR_ERROR_ACTION_TYPE_MISMATCH; \
   const int slot = subaction_slot_locked(inst, gi->subactionPath); \
   if (slot < 0) return XR_ERROR_PATH_UNSUPPORTED; \
   const ActionState &as = a->st[slot]
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateBoolean(XrSession session, const XrActionStateGetInfo *gi, XrActionStateBoolean *st) {
+    if (!st) return XR_ERROR_VALIDATION_FAILURE;
     ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_BOOLEAN_INPUT);
     st->currentState = as.b ? XR_TRUE : XR_FALSE;
     st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
@@ -2522,6 +2686,7 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateFloat(XrSession session, const XrActionStateGetInfo *gi, XrActionStateFloat *st) {
+    if (!st) return XR_ERROR_VALIDATION_FAILURE;
     ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_FLOAT_INPUT);
     st->currentState = as.v[0];
     st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
@@ -2531,6 +2696,7 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateVector2f(XrSession session, const XrActionStateGetInfo *gi, XrActionStateVector2f *st) {
+    if (!st) return XR_ERROR_VALIDATION_FAILURE;
     ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_VECTOR2F_INPUT);
     st->currentState = {as.v[0], as.v[1]};
     st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
@@ -2540,6 +2706,7 @@ namespace {
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStatePose(XrSession session, const XrActionStateGetInfo *gi, XrActionStatePose *st) {
+    if (!st) return XR_ERROR_VALIDATION_FAILURE;
     ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_POSE_INPUT);
     st->isActive = as.active ? XR_TRUE : XR_FALSE;
     return XR_SUCCESS;
@@ -2551,6 +2718,7 @@ namespace {
     auto *a = ei ? (Action *) ei->action : nullptr;
     if (!a || !count) return XR_ERROR_VALIDATION_FAILURE;
     std::lock_guard lk(inst->m);
+    if (!action_registered_locked(inst, a)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032
     std::vector<XrPath> paths;
     for (const Source &src : a->sources) paths.push_back(src.path);
     *count = (uint32_t) paths.size();
@@ -2580,8 +2748,9 @@ namespace {
     CHECK_SESSION(session);
     auto *a = hi ? (Action *) hi->action : nullptr;
     if (!a) return XR_ERROR_HANDLE_INVALID;
-    if (a->type != XR_ACTION_TYPE_VIBRATION_OUTPUT) return XR_ERROR_ACTION_TYPE_MISMATCH;
     std::lock_guard lk(inst->m);
+    if (!action_registered_locked(inst, a)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032
+    if (a->type != XR_ACTION_TYPE_VIBRATION_OUTPUT) return XR_ERROR_ACTION_TYPE_MISMATCH;
     const int slot = subaction_slot_locked(inst, hi->subactionPath);
     if (slot < 0) return XR_ERROR_PATH_UNSUPPORTED;
     bool sent[2] {false, false};
@@ -2638,6 +2807,7 @@ namespace {
 #undef E
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetInstanceProcAddr(XrInstance, const char *name, PFN_xrVoidFunction *fn) {
+    if (!name || !fn) return XR_ERROR_VALIDATION_FAILURE;  // §REVIEW-1215 R032：原本 nullptr 會進 strcmp／*fn 直接崩潰
     for (const Entry &e : kTable) {
       if (!strcmp(e.name, name)) {
         *fn = e.fn;
@@ -2653,7 +2823,9 @@ namespace {
 // §VR-IPC：同一個行程裡的雙卡 layer 查這一場的參數（../common/viple_vr_ipc.h 的 LayerInfo、find_runtime_entry()）。
 // 回傳的指標整個行程都有效；內容在 xrCreateInstance／xrGetSystem／xrCreateSession 時更新。還沒有 instance 時 struct_size 為 0。
 extern "C" VIPLE_XR_EXPORT const viple_vr_ipc::LayerInfo *viple_vr_layer_info(void) {
-  return &g_layer_info;
+  // §REVIEW-1215 R032：回傳目前已公布（不可變）的快照；還沒發布過時回空的靜態物件（struct_size=0）。
+  const viple_vr_ipc::LayerInfo *p = g_layer_info_pub.load(std::memory_order_acquire);
+  return p ? p : &g_layer_info_empty;
 }
 
 // layer 回報分眼成立與否（viple_vr_ipc::LayerState）。要在 xrCreateSession 之前回報才影響這一場的 layer_capture；

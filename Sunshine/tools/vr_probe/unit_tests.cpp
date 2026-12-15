@@ -2085,12 +2085,14 @@ namespace probe {
       // 讀取執行緒：連續讀 >= 220 ms，讀到一致時 payload 每個 word 都必須等於 desc.seq
       const int64_t start_qpc = qpc();
       const int64_t min_duration_qpc = 220 * own_qpf() / 1000;  // 220 ms（>= 200 ms）
+      // §REVIEW-1215 R033：seqlock 壞掉時 consistent_reads 可能一直不到 10，加上硬性期限避免單元測試無限等待。
+      const int64_t hard_deadline_qpc = 2 * own_qpf();
       std::vector<uint64_t> read_buf(k_u64_words, 0);
       uint64_t consistent_reads = 0;
       uint64_t torn_leaks = 0;
       uint32_t slot_cursor = 0;
 
-      while (qpc() - start_qpc < min_duration_qpc || consistent_reads < 10) {
+      while ((qpc() - start_qpc < min_duration_qpc || consistent_reads < 10) && qpc() - start_qpc < hard_deadline_qpc) {
         const uint32_t slot_idx = (slot_cursor++) % VRMV_SLOTS;
         vrmv_desc_t out_d {};
         if (vr::mv_pair::shm_read_slot_with_payload(shm, slot_idx, k_gen, out_d, read_buf.data(), k_payload_bytes)) {
@@ -2135,6 +2137,9 @@ namespace probe {
       t.check(elapsed_ms >= 200.0, "duration-ge-200ms", "elapsed=%.1fms", elapsed_ms);
       t.check(writes_done.load() > 0 && consistent_reads > 0, "reads-and-writes-active", "writes=%llu reads=%llu",
               static_cast<unsigned long long>(writes_done.load()), static_cast<unsigned long long>(consistent_reads));
+      // §REVIEW-1215 R033：硬性期限到了仍湊不到 10 次一致讀取就明確判失敗，不再靠逾時。
+      t.check(consistent_reads >= 10, "consistent-reads-ge-10", "consistent_reads=%llu writes=%llu",
+              static_cast<unsigned long long>(consistent_reads), static_cast<unsigned long long>(writes_done.load()));
       t.check(torn_leaks == 0, "zero-torn-payload", "torn_leaks=%llu consistent_reads=%llu writes=%llu",
               static_cast<unsigned long long>(torn_leaks), static_cast<unsigned long long>(consistent_reads),
               static_cast<unsigned long long>(writes_done.load()));

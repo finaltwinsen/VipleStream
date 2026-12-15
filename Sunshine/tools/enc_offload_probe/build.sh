@@ -12,7 +12,8 @@ msys_raw=""
 if [ -f "$cfg" ]; then
   # 只取 set "MSYS2=..." 的值；不要印出來。這個專案的設定值是 bash.exe 的完整路徑，
   # 所以要把 \usr\bin\bash.exe 去掉才是 MSYS2 根目錄。
-  msys_raw="$(grep -m1 -i 'set "MSYS2=' "$cfg" | sed -E 's/^[^=]*=//; s/"\r?$//; s/\r$//')"
+  # §REVIEW-1215 R088：set -euo pipefail 下 grep 找不到會讓整條替換中止腳本，走不到下面的預設路徑
+  msys_raw="$(grep -m1 -i 'set "MSYS2=' "$cfg" | sed -E 's/^[^=]*=//; s/"\r?$//; s/\r$//' || true)"
   msys_raw="$(echo "$msys_raw" | sed -E 's#[/\\][Uu][Ss][Rr][/\\][Bb][Ii][Nn][/\\][Bb][Aa][Ss][Hh](\.[Ee][Xx][Ee])?$##')"
 fi
 if [ -z "$msys_raw" ]; then

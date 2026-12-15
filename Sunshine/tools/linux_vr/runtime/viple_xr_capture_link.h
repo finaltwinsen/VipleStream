@@ -82,7 +82,9 @@ namespace viple_xr {
       return viple_vr_ipc::send_msg(conn, &fm, sizeof(fm), nullptr, 0);
     }
 
-    /// pipe 沒有 poll：等 ms 之後一律回 true，由 recv_ack（PeekNamedPipe，不阻塞）判斷有沒有資料
+    /// pipe 沒有 poll：等 ms 之後一律回 true，由 recv_ack（PeekNamedPipe，不阻塞）判斷有沒有資料。
+    /// §REVIEW-1215 R032：Capture::worker 在 Windows 改用 condition_variable 等待（新 pending 立刻叫醒，
+    /// 空閒時最多 20 ms），不再在此以 2 ms 為單位輪詢。
     static bool wait_readable(Token, int ms) {
       plat::sleep_ms(ms);
       return true;

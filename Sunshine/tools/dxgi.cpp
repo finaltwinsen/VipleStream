@@ -40,7 +40,17 @@ int main(int argc, char *argv[]) {
   }
 
   dxgi::adapter_t::pointer adapter_p {};
-  for (int x = 0; factory->EnumAdapters1(x, &adapter_p) != DXGI_ERROR_NOT_FOUND; ++x) {
+  for (int x = 0;; ++x) {
+    // §REVIEW-1215 R030：只有 SUCCEEDED 才是成功；先清空輸出指標，失敗（非 NOT_FOUND）印出並停止，避免空指標／釋放後使用
+    adapter_p = nullptr;
+    const HRESULT adapter_status = factory->EnumAdapters1(x, &adapter_p);
+    if (adapter_status == DXGI_ERROR_NOT_FOUND) {
+      break;
+    }
+    if (FAILED(adapter_status)) {
+      std::cout << "Failed to enumerate adapter " << x << " [0x"sv << util::hex(adapter_status).to_string_view() << ']' << std::endl;
+      break;
+    }
     dxgi::adapter_t adapter {adapter_p};
 
     DXGI_ADAPTER_DESC1 adapter_desc;
@@ -56,7 +66,17 @@ int main(int argc, char *argv[]) {
 
     dxgi::output_t::pointer output_p {};
     bool has_outputs = false;
-    for (int y = 0; adapter->EnumOutputs(y, &output_p) != DXGI_ERROR_NOT_FOUND; ++y) {
+    for (int y = 0;; ++y) {
+      // §REVIEW-1215 R030：同外層，EnumOutputs 也要先清空指標、只接受 SUCCEEDED
+      output_p = nullptr;
+      const HRESULT output_status = adapter->EnumOutputs(y, &output_p);
+      if (output_status == DXGI_ERROR_NOT_FOUND) {
+        break;
+      }
+      if (FAILED(output_status)) {
+        std::cout << "    Failed to enumerate output " << y << " [0x"sv << util::hex(output_status).to_string_view() << ']' << std::endl;
+        break;
+      }
       // Print the header only when we find the first output
       if (!has_outputs) {
         std::cout << std::endl

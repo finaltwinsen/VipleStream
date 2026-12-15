@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cinttypes>
+#include <climits>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -183,12 +184,15 @@ struct Cu {
   tcuLaunchKernel *cuLaunchKernel;
   tcuGetErrorName *cuGetErrorName;
   tcuImportExternalMemory *cuImportExternalMemory;
+  tcuDestroyExternalMemory *cuDestroyExternalMemory;
   tcuExternalMemoryGetMappedMipmappedArray *cuExternalMemoryGetMappedMipmappedArray;
   tcuMipmappedArrayGetLevel *cuMipmappedArrayGetLevel;
+  tcuMipmappedArrayDestroy *cuMipmappedArrayDestroy;
   tcuImportExternalSemaphore *cuImportExternalSemaphore;
   tcuWaitExternalSemaphoresAsync *cuWaitExternalSemaphoresAsync;
   tcuSignalExternalSemaphoresAsync *cuSignalExternalSemaphoresAsync;
   tcuSurfObjectCreate *cuSurfObjectCreate;
+  tcuSurfObjectDestroy *cuSurfObjectDestroy;
 } cu;
 
 static void cu_load() {
@@ -221,12 +225,15 @@ static void cu_load() {
   L(cuLaunchKernel, "cuLaunchKernel");
   L(cuGetErrorName, "cuGetErrorName");
   L(cuImportExternalMemory, "cuImportExternalMemory");
+  L(cuDestroyExternalMemory, "cuDestroyExternalMemory");
   L(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray");
   L(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel");
+  L(cuMipmappedArrayDestroy, "cuMipmappedArrayDestroy");
   L(cuImportExternalSemaphore, "cuImportExternalSemaphore");
   L(cuWaitExternalSemaphoresAsync, "cuWaitExternalSemaphoresAsync");
   L(cuSignalExternalSemaphoresAsync, "cuSignalExternalSemaphoresAsync");
   L(cuSurfObjectCreate, "cuSurfObjectCreate");
+  L(cuSurfObjectDestroy, "cuSurfObjectDestroy");
 #undef L
 }
 
@@ -378,10 +385,30 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
   CUfunction fn = nullptr;
   CUstream stream = nullptr;
   CUsurfObject_t surf[kSlots] {};
+  CUexternalMemory ext_mem[kSlots] {};
+  CUmipmappedArray mip_arr[kSlots] {};
   InitMsg init {};
   bool have_init = false;
   Enc E;
   FILE *fo = nullptr;
+  // §REVIEW-1215 R032：保存每個 slot 的 CUDA external memory／mipmapped array／surface，後續 InitMsg 重建擷取環或
+  // serve 收尾時依序釋放，避免每次重建都洩漏 3 份資源。
+  auto release_slots = [&]() {
+    for (int s = 0; s < kSlots; ++s) {
+      if (surf[s]) {
+        cu.cuSurfObjectDestroy(surf[s]);
+        surf[s] = 0;
+      }
+      if (mip_arr[s]) {
+        cu.cuMipmappedArrayDestroy(mip_arr[s]);
+        mip_arr[s] = nullptr;
+      }
+      if (ext_mem[s]) {
+        cu.cuDestroyExternalMemory(ext_mem[s]);
+        ext_mem[s] = nullptr;
+      }
+    }
+  };
   uint64_t frames = 0, bytes = 0, last_frames = 0, last_bytes = 0, tick_gaps = 0, last_tick = 0;
   uint64_t last_stat = now_ns();
   double sum_copy = 0, sum_conv = 0, sum_enc = 0;
@@ -396,6 +423,14 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
       FrameMsg f;
     } buf;
     std::vector<int> fds;
+    // §REVIEW-1215 R032：SCM_RIGHTS 收到的 FD 只有在 InitMsg 成功匯入 CUDA 時才轉移所有權；
+    // 其餘路徑（FrameMsg、magic 不符、未知長度）離開作用域時一定要 close，避免重複送出耗盡 FD。
+    struct FdCloser {
+      std::vector<int> &v;
+      ~FdCloser() {
+        for (int fd : v) ::close(fd);
+      }
+    } fd_closer {fds};
     ssize_t n = recv_with_fds(sock, &buf, sizeof buf, fds, 8);
     if (n <= 0) {
       logf("[VIPLE-VR-RECV] 對端關閉（%zd）\n", n);
@@ -403,6 +438,7 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
     }
     if (n == (ssize_t) sizeof(InitMsg) && buf.i.magic == kProtoMagic) {
       if ((int) fds.size() != kSlots) die("InitMsg 帶了 %zu 個 FD（預期 %d）", fds.size(), kSlots);
+      release_slots();  // §REVIEW-1215 R032：同一條連線後續 InitMsg 先釋放舊的 CUDA 資源再匯入新的
       init = buf.i;
       if (!ctx) {
         int cnt = 0;
@@ -433,7 +469,9 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
         hd.size = init.alloc_size[s];
         hd.flags = CUDA_EXTERNAL_MEMORY_DEDICATED;
         CUexternalMemory em;
-        CU_CHECK(cu.cuImportExternalMemory(&em, &hd));  // 成功後 FD 所有權歸 CUDA
+        // §REVIEW-1215 R032：成功後 FD 所有權歸 CUDA（與 Sunshine/src/platform/linux/nvenc_cuda.cpp 相同：失敗才 close）；不可再關
+        CU_CHECK(cu.cuImportExternalMemory(&em, &hd));
+        ext_mem[s] = em;
         CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC md {};
         md.arrayDesc.Width = init.width;
         md.arrayDesc.Height = init.height;
@@ -443,6 +481,7 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
         md.numLevels = 1;
         CUmipmappedArray mip;
         CU_CHECK(cu.cuExternalMemoryGetMappedMipmappedArray(&mip, em, &md));
+        mip_arr[s] = mip;
         CUarray arr;
         CU_CHECK(cu.cuMipmappedArrayGetLevel(&arr, mip, 0));
         CUDA_RESOURCE_DESC rd {};
@@ -450,6 +489,7 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
         rd.res.array.hArray = arr;
         CU_CHECK(cu.cuSurfObjectCreate(&surf[s], &rd));
       }
+      fds.clear();  // 移交給 CUDA（上面的失敗由 die→_exit 收尾），FdCloser 不再關這些 FD
       enc_close(E);
       enc_open(E, ctx, init.width, init.height, o);
       if (fo) fclose(fo);
@@ -461,7 +501,12 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
       continue;
     }
     if (n != (ssize_t) sizeof(FrameMsg) || !have_init) {
+      if (!fds.empty()) logf("[VIPLE-VR-RECV] 非 InitMsg 訊息帶了 %zu 個 FD，視為協定錯誤並關閉\n", fds.size());
       logf("[VIPLE-VR-RECV] 不認得的訊息（%zd bytes）\n", n);
+      continue;
+    }
+    if (!fds.empty()) {
+      logf("[VIPLE-VR-RECV] FrameMsg 帶了 %zu 個 FD，視為協定錯誤並關閉\n", fds.size());
       continue;
     }
     const FrameMsg fm = buf.f;
@@ -520,25 +565,51 @@ static void serve(int sock, const RecvOpts &o, const std::vector<char> &ptx, uin
     }
   }
   if (fo) fclose(fo);
+  enc_close(E);
+  release_slots();  // §REVIEW-1215 R032：serve 結束時也釋放所有 CUDA external memory／mipmapped array／surface
   logf("[VIPLE-VR-RECV] 這條連線共 %" PRIu64 " 幀、%.1f MB、漏幀 %" PRIu64 "\n", frames, bytes / 1e6, tick_gaps);
-  // CUDA／NVENC 資源隨行程結束釋放（測試工具一次只服務一個 session）
+  // CUDA context／module／stream 隨行程結束釋放（測試工具一次只服務一個 session）
 }
 
 int main(int argc, char **argv) {
   RecvOpts o;
+  auto usage = [] {
+    printf("usage: viple_vr_recv [--out DIR] [--bitrate Mbps] [--fps N] [--seconds N] [--ptx FILE]\n");
+    return 2;
+  };
+  auto parse_int = [](const char *s, int *out) -> bool {
+    if (!s || !*s) return false;
+    errno = 0;
+    char *end = nullptr;
+    const long v = strtol(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v < INT_MIN || v > INT_MAX) return false;
+    *out = (int) v;
+    return true;
+  };
+  bool bad_opt = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : ""; };
-    if (a == "--out") o.out = next();
-    else if (a == "--ptx") o.ptx = next();
-    else if (a == "--bitrate") o.bitrate_mbps = atoi(next());
-    else if (a == "--fps") o.fps = atoi(next());
-    else if (a == "--seconds") o.seconds = atoi(next());
-    else {
-      printf("usage: viple_vr_recv [--out DIR] [--bitrate Mbps] [--fps N] [--seconds N] [--ptx FILE]\n");
-      return 2;
+    if (a == "--out") {
+      const char *v = next();
+      if (!*v) bad_opt = true;
+      else o.out = v;
+    } else if (a == "--ptx") {
+      const char *v = next();
+      if (!*v) bad_opt = true;
+      else o.ptx = v;
+    } else if (a == "--bitrate") {
+      if (!parse_int(next(), &o.bitrate_mbps)) bad_opt = true;
+    } else if (a == "--fps") {
+      if (!parse_int(next(), &o.fps)) bad_opt = true;
+    } else if (a == "--seconds") {
+      if (!parse_int(next(), &o.seconds)) bad_opt = true;
+    } else {
+      return usage();
     }
   }
+  // §REVIEW-1215 R032：--fps 0 會讓 enc_open 的 averageBitRate / o.fps 除以零（SIGFPE）；其他非正數／超界值也一併拒絕
+  if (bad_opt || o.bitrate_mbps <= 0 || o.bitrate_mbps > 10000 || o.fps <= 0 || o.fps > 1000 || o.seconds < 0) return usage();
   std::vector<char> ptx = read_file(o.ptx);
   ptx.push_back(0);
   cu_load();
@@ -548,7 +619,14 @@ int main(int argc, char **argv) {
   const char *xdg = getenv("XDG_RUNTIME_DIR");
   // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR 時用每個 uid 一個目錄（與 server、runtime 相同的規則）
   std::string dir = (xdg && xdg[0]) ? std::string(xdg) + "/" + kSocketDir : std::string("/tmp/") + kSocketDir + "-" + std::to_string((unsigned long) getuid());
-  mkdir(dir.c_str(), 0700);
+  // §REVIEW-1215 R032（待確認第 3 項）：mkdir 失敗不可忽略；確認目錄存在、是同 uid 的目錄且沒有開放其他帳號權限
+  if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) die("建立 %s 失敗：%s", dir.c_str(), strerror(errno));
+  {
+    struct stat dst {};
+    if (lstat(dir.c_str(), &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != getuid() || (dst.st_mode & 077) != 0) {
+      die("擷取 socket 目錄 %s 不安全（必須是自己擁有、權限 0700 的目錄）", dir.c_str());
+    }
+  }
   sockaddr_un addr {};
   addr.sun_family = AF_UNIX;
   snprintf(addr.sun_path, sizeof addr.sun_path, "%s/%s", dir.c_str(), kSocketName);
@@ -566,6 +644,15 @@ int main(int argc, char **argv) {
     }
     int c = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
     if (c < 0) continue;
+    {
+      struct ucred cred {};
+      socklen_t clen = sizeof(cred);
+      if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 || clen != sizeof(cred) || cred.uid != getuid()) {
+        logf("[VIPLE-VR-RECV] 拒絕不同帳號的連線\n");
+        close(c);
+        continue;
+      }
+    }
     logf("[VIPLE-VR-RECV] runtime 已連線\n");
     serve(c, o, ptx, deadline);
     close(c);

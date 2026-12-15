@@ -664,6 +664,8 @@ namespace {
     int eye = -2;
     uint64_t tick = 0;
     bool join = false;  // 右眼已延後：這個 fence 要等兩張卡上「已送出」的工作都結束
+    bool wait_b = false;  // §REVIEW-1215 R031：route == 2 的 B 影子（b_wait）也要做完，才算這個 fence 完成
+    VkFence b_wait = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t nsignal = 0;
     VkSemaphore signals[4] {};
@@ -1725,6 +1727,7 @@ namespace {
     if (!f || f->sent || f->skip || !f->left_done || !f->right_done) return;
     if (!g.cap_ready || g.cap_sock < 0) {
       // 多 pass／一次畫兩眼：連線不在了還拷完的幀要把槽放掉，不然三個槽一下就佔滿、之後每一幀都等不到空槽；有連過就排一次重連
+      // §REVIEW-1215 R031：不修——eye 模式（mode 0）照舊不放槽、不排重連；它的連線關了就是收場（見 DevWait），改了會動到收場後的擷取狀態
       if (g_mp.mode == 1) {
         g.slot_state[f->slot] = 0;
         f->skip = true;
@@ -2034,14 +2037,18 @@ namespace {
       // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別
       msg.reserved = 1u | (1u << 8) | (1u << 12) | (e == 1 ? (1u << 16) : 0u);
       memcpy(msg.device_uuid, on_b ? g.uuid_b : g.uuid_a, 16);
-      vos::Handle fds[3];
+      vos::Handle fds[3] {};
+      int nfds = 0;
       for (int s = 0; s < 3; s++) {
         msg.alloc_size[s] = g.cap_size[e][s];
         // Linux：vkGetMemoryFdKHR 每次一個新的 fd；Windows：vkGetMemoryWin32HandleKHR 的 NT handle，每塊記憶體一個、一直留著（vos::export_mem）
         if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[s])) {
+          // §REVIEW-1215 R031：前面已匯出的 fd 要在失敗路徑關掉，不然重試時每秒洩漏
+          for (int k = 0; k < nfds; k++) vos::handle_after_send(fds[k]);
           logf("vkGetMemoryFdKHR 失敗");
           return false;
         }
+        nfds++;
       }
       bool ok = vos::conn_send_handles(e == 0 ? g.cap_sock : g.cap_sock2, &msg, sizeof msg, fds, 3);
       for (vos::Handle fd : fds) vos::handle_after_send(fd);
@@ -2062,16 +2069,20 @@ namespace {
     msg.pid = (uint32_t) getpid();
     memcpy(msg.device_uuid[0], g.uuid_a, 16);
     memcpy(msg.device_uuid[1], g.uuid_b, 16);
-    vos::Handle fds[6];
+    vos::Handle fds[6] {};
+    int nfds = 0;
     for (int e = 0; e < 2; e++) {
       Disp &d = e == 0 ? g.A : g.B;
       VkDevice dev = e == 0 ? devA() : g.dev_b;
       for (int s = 0; s < 3; s++) {
         msg.alloc_size[e][s] = g.cap_size[e][s];
         if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[e * 3 + s])) {
+          // §REVIEW-1215 R031：部分匯出失敗時關掉前面成功的 fd
+          for (int k = 0; k < nfds; k++) vos::handle_after_send(fds[k]);
           logf("vkGetMemoryFdKHR 失敗");
           return false;
         }
+        nfds++;
       }
     }
     bool ok = vos::conn_send_handles(g.cap_sock, &msg, sizeof msg, fds, 6);
@@ -3304,7 +3315,9 @@ namespace {
     // 不要在這裡建 GPU B。DXVK 的探測裝置也會來拿 queue，那時候建 B 會用錯的功能鏈，而且銷毀 B 會讓驅動崩潰。
     // B8e：只處理被鏡像的裝置。別的裝置（探測裝置、第二個裝置）的 queue 記進 g.queue_a，
     // 之後 copy_out_now() 就會拿 A 的分派表去送別人家的 queue（SIGSEGV addr=0x288）。
-    if (dev != g.dev_a) {
+    // §REVIEW-1215 R031：seen_dev 已把應用程式實際使用的 handle（可能被 loader 包裝）記成 devA()，要用它判斷。
+    // 還沒有被鏡像的裝置（dev_a 是空的，包含查不到狀態的裝置）照舊直通，不可只因 seen_dev 剛記下它就當成 A
+    if (!g.dev_a || dev != devA()) {
       auto fn = g.next_gdpa ? (PFN_vkGetDeviceQueue) g.next_gdpa(dev, "vkGetDeviceQueue") : nullptr;
       if (fn) fn(dev, fam, idx, out);
       return;
@@ -3322,7 +3335,7 @@ namespace {
     hit("vkGetDeviceQueue2");
     seen_dev(dev);
     init_split();
-    if (dev != g.dev_a) {
+    if (!g.dev_a || dev != devA()) {  // §REVIEW-1215 R031：同 GetDeviceQueue，用 devA() 判斷 loader 包裝後的 handle
       auto fn2 = g.next_gdpa ? (PFN_vkGetDeviceQueue2) g.next_gdpa(dev, "vkGetDeviceQueue2") : nullptr;
       if (fn2) fn2(dev, qi, out);
       else if (g.next_gdpa && qi) {
@@ -3716,6 +3729,7 @@ namespace {
     }
     if (!g.A.create_gp) return VK_ERROR_INITIALIZATION_FAILED;
     VkResult r = g.A.create_gp(dev, cache, n, ci, ac, out);
+    // §REVIEW-1215 R031：Vulkan 規格要求建立失敗的 pipeline 將 out[i] 寫成 VK_NULL_HANDLE，下面依 out[i] 判斷是安全的
     for (uint32_t i = 0; i < n; i++)
       if (v[i].ok && out[i]) v[i].r = g.B.create_gp(g.dev_b, VK_NULL_HANDLE, 1, &v[i].bi, nullptr, &v[i].bp);
     if (mvs_need())
@@ -3763,6 +3777,7 @@ namespace {
     }
     if (!g.A.create_cp) return VK_ERROR_INITIALIZATION_FAILED;
     VkResult r = g.A.create_cp(dev, cache, n, ci, ac, out);
+    // §REVIEW-1215 R031：建立失敗的 compute pipeline 依規格 out[i] 為 VK_NULL_HANDLE，不會把垃圾 handle 收進 g.pipes
     {
       std::lock_guard lk(g.mu);
       for (uint32_t i = 0; i < n; i++)
@@ -3945,6 +3960,16 @@ namespace {
         if (it != g.fences.end() && it->second.b) bs.push_back(it->second.b);
       }
       if (!bs.empty()) g.B.reset_fences(g.dev_b, (uint32_t) bs.size(), bs.data());
+    }
+    // §REVIEW-1215 R031：重置 fence 後清掉上一次提交留下的一次性 join／B 等待狀態，避免下次等待重送或誤判
+    for (uint32_t i = 0; i < n; i++) {
+      auto it = g.fences.find(K(fs[i]));
+      if (it == g.fences.end()) continue;
+      it->second.join = false;
+      it->second.wait_b = false;
+      it->second.b_wait = VK_NULL_HANDLE;
+      it->second.nsignal = 0;
+      for (auto &s : it->second.signals) s = VK_NULL_HANDLE;
     }
     return g.A.reset_fences ? g.A.reset_fences(dev, n, fs) : VK_SUCCESS;
   }
@@ -5286,7 +5311,8 @@ namespace {
   }
 
   // 呼叫時持有 g.mu。等到 fly 結束才返回，避免覆蓋 B 上還在被讀的 host 鏡像。
-  VkResult wait_fly_unlocked(std::unique_lock<DevMu> &lk, std::vector<double> *samples) {
+  // §REVIEW-1215 R031：timeout 由呼叫端傳入（vkWaitForFences 要用呼叫端剩餘時間，原本固定 2 秒）
+  VkResult wait_fly_unlocked(std::unique_lock<DevMu> &lk, std::vector<double> *samples, uint64_t timeout = 2000000000ull) {
     if (!g.fly.valid || !g.fly.fence || !g.B.wait_fences) {
       if (g.fly.valid) note_b_complete_locked(now_ns());
       if (samples) samples->push_back(0);
@@ -5296,12 +5322,13 @@ namespace {
     VkDevice devb = g.dev_b;
     lk.unlock();
     uint64_t t0 = now_ns();
-    VkResult wr = g.B.wait_fences(devb, 1, &f, VK_TRUE, 2000000000ull);
+    VkResult wr = g.B.wait_fences(devb, 1, &f, VK_TRUE, timeout);
     uint64_t spent = now_ns() - t0;
     lk.lock();
     if (samples) samples->push_back((double) spent / 1e6);
     if (wr != VK_SUCCESS) {
-      logfmt("等 GPU B fence 失敗 %d", (int) wr);
+      // 輪詢（timeout=0）的 VK_TIMEOUT 是正常結果，不要洗版；其他錯誤才記
+      if (wr != VK_TIMEOUT) logfmt("等 GPU B fence 失敗 %d", (int) wr);
       return wr;
     }
     note_b_complete_locked(now_ns());
@@ -5441,13 +5468,22 @@ namespace {
     note_tick(tick);
     bool wait_sem = false;
     uint32_t nsignal = 0;
+    uint64_t total_signal = 0;
     VkSemaphore signals[4] {};
     VkCommandBuffer shadow = VK_NULL_HANDLE;
     Cb *shadow_cb = nullptr;
+    std::vector<std::pair<Cb *, VkCommandBuffer>> shadows;
     for (uint32_t s = 0; s < n; s++) {
       for (uint32_t i = 0; i < si[s].commandBufferCount; i++) {
         Cb *c = cb_of(si[s].pCommandBuffers[i]);
         if (c && c->b) {
+          bool seen = false;
+          for (const auto &x : shadows)
+            if (x.first == c && x.second == c->b) {
+              seen = true;
+              break;
+            }
+          if (!seen) shadows.push_back({c, c->b});
           shadow = c->b;
           shadow_cb = c;
         }
@@ -5458,11 +5494,42 @@ namespace {
       }
       if (si[s].signalSemaphoreCount) {
         miss("vkQueueSubmit.semaphore");
+        total_signal += si[s].signalSemaphoreCount;
         for (uint32_t k = 0; k < si[s].signalSemaphoreCount && nsignal < 4; k++) signals[nsignal++] = si[s].pSignalSemaphores[k];
         if (si[s].signalSemaphoreCount > 4) miss("vkQueueSubmit.semaphore.many");
       }
     }
-    // 有 wait semaphore 時不能延後，否則這一幀的等待語意對不上。退回立刻送 B。
+    auto release_shadow_slot = [](Cb *c, VkCommandBuffer b) {
+      if (!c || !b) return;
+      for (int i = 0; i < c->ring_n; i++)
+        if (c->ring[i] == b && (c->ring_st[i] == 1 || c->ring_st[i] == 2)) c->ring_st[i] = 0;
+      if (c->b == b) {
+        c->b = VK_NULL_HANDLE;
+        c->cur = -1;
+      }
+    };
+    // §REVIEW-1215 R031：不修——一次提交含多條影子 CB 時照舊只送最後一條；整批改送 A 會讓 route 2（狀態同步類）的命令完全到不了 GPU B，兩張卡內容分歧
+    if (shadows.size() > 1) miss("vkQueueSubmit.shadow.many");
+    // §REVIEW-1215 R031：A 的 wait semaphore 不能拿到 B 的 queue 上等；signal semaphore 也不能在 B 做完時由 layer
+    // 幫 A 信號（原本只存在 fence，沒 fence 或先等 semaphore 就卡死）。帶 semaphore 的右眼提交整批改送 A，由 A 的提交保持原語意。
+    if (route == 1 && total_signal > 0) {
+      miss("vkQueueSubmit.semaphore.route_a");
+      for (const auto &x : shadows) release_shadow_slot(x.first, x.second);
+      if (tick) note_cap_drop(tick);
+      shadow = VK_NULL_HANDLE;
+      shadow_cb = nullptr;
+      route = 0;
+    }
+    // 只限純右眼（route 1）：A 上有完整的 CB，改送 A 不掉內容。route 2 的影子照舊送 B（不帶 wait），否則 B 收不到狀態同步的命令
+    if (wait_sem && route == 1) {
+      miss("vkQueueSubmit.semaphore.wait_route_a");
+      for (const auto &x : shadows) release_shadow_slot(x.first, x.second);
+      if (tick) note_cap_drop(tick);
+      shadow = VK_NULL_HANDLE;
+      shadow_cb = nullptr;
+      route = 0;
+    }
+    // 有 wait semaphore 時不能延後，否則這一幀的等待語意對不上。
     bool defer = route == 1 && shadow && shadow_cb && !wait_sem;
     if (route == 1 && !shadow) {
       miss("右眼沒有影子 CB，退回送 A");
@@ -5475,6 +5542,30 @@ namespace {
     if (qit != g.queues.end()) qb = as_h<VkQueue>(qit->second);
     else if (g.dev_b) qb = b_queue_for_fam(fam_of_queue(queue, g.qfam_a), idx_of_queue(queue));
     if (!g.queue_a) g.queue_a = queue;
+
+    int shadow_slot = -1;
+    VkFence shadow_rf = VK_NULL_HANDLE;
+    if (shadow && shadow_cb) {
+      int sl = shadow_cb->cur;
+      if (sl < 0 || sl >= shadow_cb->ring_n || shadow_cb->ring[sl] != shadow) {
+        sl = -1;
+        for (int i = 0; i < shadow_cb->ring_n; i++)
+          if (shadow_cb->ring[i] == shadow) sl = i;
+      }
+      shadow_slot = sl;
+      shadow_rf = sl >= 0 ? shadow_cb->ring_fence[sl] : VK_NULL_HANDLE;
+    }
+    if (route == 1 && (!qb || !shadow_rf)) {
+      // §REVIEW-1215 R031：沒有 B queue 或環 fence 時原本既不送 B 也不送 A（整筆命令消失、應用程式 fence 永不響）；改送 A
+      miss("vkQueueSubmit.shadow.no_fence");
+      logf("右眼影子沒有可用的 B queue 或 ring fence，這批改送 GPU A");
+      for (const auto &x : shadows) release_shadow_slot(x.first, x.second);
+      if (tick) note_cap_drop(tick);
+      shadow = VK_NULL_HANDLE;
+      shadow_cb = nullptr;
+      route = 0;
+      defer = false;
+    }
 
     auto *fit = fence ? &g.fences[K(fence)] : nullptr;
     add_cpu(now_ns() - t0);
@@ -5518,13 +5609,8 @@ namespace {
           q_b = qt->second.b;
         }
       }
-      int slot = shadow_cb->cur;
-      if (slot < 0 || slot >= shadow_cb->ring_n || shadow_cb->ring[slot] != shadow) {
-        slot = -1;
-        for (int i = 0; i < shadow_cb->ring_n; i++)
-          if (shadow_cb->ring[i] == shadow) slot = i;
-      }
-      VkFence rf = (slot >= 0) ? shadow_cb->ring_fence[slot] : VK_NULL_HANDLE;
+      int slot = shadow_slot;
+      VkFence rf = shadow_rf;
       if (defer) {
         if (g.park.valid) {
           // 不該發生：上一批右眼還沒被左眼帶走。先送出去，避免覆蓋。
@@ -5555,6 +5641,8 @@ namespace {
         shadow_cb->cur = -1;
         if (fit) {
           fit->join = true;
+          fit->wait_b = false;  // §REVIEW-1215 R031：重設 reused fence 的 B 等待狀態
+          fit->b_wait = VK_NULL_HANDLE;
           fit->route = 0;
           fit->eye = eye;
           fit->tick = tick;
@@ -5587,6 +5675,8 @@ namespace {
       }
       if (fit) {
         fit->join = true;
+        fit->wait_b = false;  // §REVIEW-1215 R031：重設 reused fence 的 B 等待狀態
+        fit->b_wait = VK_NULL_HANDLE;
         fit->route = 0;
         fit->eye = eye;
         fit->tick = tick;
@@ -5601,6 +5691,8 @@ namespace {
     // 左眼或兩邊：若有停著的右眼，跟這次左眼接連送出。
     uint64_t t_b = 0;
     bool launched = false;
+    bool route2_b = false;
+    VkFence route2_fence = VK_NULL_HANDLE;
     if (g.park.valid && (route == 0 || route == 2)) {
       if (!g.fly.valid) {
         VkResult lr = launch_parked_unlocked(lk, &t_b);
@@ -5638,7 +5730,12 @@ namespace {
           if (slot >= 0) shadow_cb->ring_st[slot] = 3;
           VkResult lr = launch_parked_unlocked(lk, nullptr);
           if (lr != VK_SUCCESS) b_fail_to_a("兩眼送 B 的影子", lr);  // §REVIEW-1213 H15：A 照送
-          else g.pair_open = false;
+          else {
+            g.pair_open = false;
+            // §REVIEW-1215 R031：B 影子已送上 B，這個應用程式 fence 要等它做完，不能只等 A（否則資源可被提前釋放）
+            route2_b = g.fly.valid && g.fly.fence;
+            route2_fence = route2_b ? g.fly.fence : VK_NULL_HANDLE;
+          }
         }
       }
     }
@@ -5650,11 +5747,14 @@ namespace {
     }
     if (fit) {
       fit->join = false;
+      fit->wait_b = route2_b;
+      fit->b_wait = route2_fence;
       fit->route = 0;
       fit->eye = eye;
       fit->tick = tick;
       fit->queue = queue;
       fit->nsignal = 0;
+      for (auto &s : fit->signals) s = VK_NULL_HANDLE;
     }
     if (tick && eye == 0) {
       if (State::CapFrame *cf = cap_find(tick)) cf->t_sub[0] = (int64_t) now_ns();
@@ -5674,10 +5774,40 @@ namespace {
     return r;
   }
 
+  // §REVIEW-1215 R031：join fence 的 B 工作做完後，送一筆 A 的空提交讓應用程式 fence（以及 semaphore）信號。
+  // 送出成功就清掉一次性 join 狀態；之後同一 fence 的等待／查詢就是一般 A fence，不會對已信號 fence 重複提交。
+  VkResult join_submit_unlocked(std::unique_lock<DevMu> &lk, VkFence fence, VkQueue queue, uint32_t nsignal, const VkSemaphore *signals) {
+    (void) lk;
+    if (!fence || !queue || !g.A.queue_submit || !g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
+    VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 0;
+    si.signalSemaphoreCount = nsignal;
+    si.pSignalSemaphores = nsignal ? signals : nullptr;
+    VkResult rs = g.A.queue_submit(queue, 1, &si, fence);
+    if (rs != VK_SUCCESS) {
+      logfmt("接合 fence 的空提交失敗 %d", (int) rs);
+      return rs;
+    }
+    auto it = g.fences.find(K(fence));
+    if (it != g.fences.end()) {
+      it->second.join = false;
+      it->second.nsignal = 0;
+      for (auto &s : it->second.signals) s = VK_NULL_HANDLE;
+    }
+    return VK_SUCCESS;
+  }
+
   VKAPI_ATTR VkResult VKAPI_CALL WaitFences(VkDevice dev, uint32_t n, const VkFence *fs, VkBool32 all, uint64_t timeout) {
     B8eTrace _t8e(10, "WaitFences");
     hit("vkWaitForFences");
-    (void) all;
+    const uint64_t t0 = now_ns();
+    const bool infinite = timeout == UINT64_MAX;
+    const uint64_t deadline = infinite ? UINT64_MAX : (timeout > UINT64_MAX - t0 ? UINT64_MAX : t0 + timeout);
+    auto remaining = [&]() -> uint64_t {
+      if (infinite) return UINT64_MAX;
+      const uint64_t now = now_ns();
+      return now >= deadline ? 0ull : deadline - now;
+    };
     struct Join {
       VkFence fence = VK_NULL_HANDLE;
       VkQueue queue = VK_NULL_HANDLE;
@@ -5710,13 +5840,159 @@ namespace {
         }
       }
     }
+    if (!g.out_local) {
+      // §REVIEW-1215 R031：legacy 鏡像路徑依 Vulkan 語意處理 waitAll、timeout、join fence 與 B 影子等待
+      if (!all) {
+        for (;;) {
+          bool any_done = false;
+          {
+            std::unique_lock lk(g.mu);
+            for (uint32_t i = 0; i < n && !any_done; i++) {
+              Fen &f = meta[i];
+              if (f.join) {
+                if (g.park.valid && (!f.tick || g.park.tick == f.tick)) {
+                  VkResult lr = launch_parked_unlocked(lk, nullptr);
+                  g.pair_open = false;
+                  if (lr != VK_SUCCESS) logfmt("輪詢接合：送出停著的右眼失敗 %d，仍送空提交", (int) lr);
+                }
+                bool b_ok = true;
+                if (f.join && g.fly.valid) {
+                  if (g.fly.fence && g.B.fence_status) {
+                    VkResult st = g.B.fence_status(g.dev_b, g.fly.fence);
+                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+                    else if (st == VK_NOT_READY) b_ok = false;
+                    else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
+                  } else if (g.fly.fence && g.B.wait_fences) {
+                    VkFence bf = g.fly.fence;
+                    VkResult st = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
+                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+                    else if (st == VK_TIMEOUT) b_ok = false;
+                    else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
+                  }
+                }
+                // meta 是進函式時抄的；別的執行緒可能已經替這個 fence 送過空提交，先看現在的狀態，不可再送一次
+                if (auto itj = g.fences.find(K(fs[i])); itj == g.fences.end() || !itj->second.join) f.join = false;
+                if (f.join && b_ok) {
+                  auto it = g.fences.find(K(fs[i]));
+                  Fen cur = it != g.fences.end() ? it->second : Fen {};
+                  VkQueue jq = cur.queue ? cur.queue : (g.queue_a ? g.queue_a : meta[i].queue);
+                  VkResult rs = join_submit_unlocked(lk, fs[i], jq, cur.nsignal, cur.signals);
+                  if (rs != VK_SUCCESS) return rs;
+                  meta[i].join = false;
+                }
+                if (meta[i].join) continue;
+              }
+              if (!g.A.fence_status) return VK_ERROR_INITIALIZATION_FAILED;
+              VkResult st = g.A.fence_status(dev, fs[i]);
+              if (st == VK_NOT_READY) continue;
+              if (st != VK_SUCCESS) return st;
+              bool b_pending = false;
+              if (meta[i].wait_b && meta[i].b_wait && g.fly.valid && g.fly.fence == meta[i].b_wait) {
+                if (g.B.fence_status) {
+                  VkResult bs = g.B.fence_status(g.dev_b, meta[i].b_wait);
+                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+                  else if (bs == VK_NOT_READY) b_pending = true;
+                  else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
+                } else if (g.B.wait_fences) {
+                  VkFence bf = meta[i].b_wait;
+                  VkResult bs = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
+                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+                  else if (bs == VK_TIMEOUT) b_pending = true;
+                  else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
+                }
+              }
+              if (b_pending) continue;
+              if (meta[i].eye == 0 && meta[i].tick) {
+                mark_eye_done(meta[i].tick, 0, 0);
+                double ms = read_query_ms(false, g.q_a);
+                if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+              }
+              any_done = true;
+            }
+          }
+          if (any_done) return VK_SUCCESS;
+          uint64_t rem = remaining();
+          if (rem == 0) return VK_TIMEOUT;
+          uint64_t slice = rem < 1000000ull ? rem : 1000000ull;
+          timespec ts {(time_t) (slice / 1000000000ull), (long) (slice % 1000000000ull)};
+          nanosleep(&ts, nullptr);
+        }
+      }
+      VkResult r = VK_SUCCESS;
+      if (!a_fs.empty()) {
+        if (!g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
+        r = g.A.wait_fences(dev, (uint32_t) a_fs.size(), a_fs.data(), VK_TRUE, remaining());
+        if (r != VK_SUCCESS) return r;
+      }
+      {
+        std::unique_lock lk(g.mu);
+        uint64_t now = now_ns();
+        for (auto &f : meta) {
+          if (f.join) continue;
+          if (f.eye == 0 && f.tick) {
+            mark_eye_done(f.tick, 0, 0);
+            double ms = read_query_ms(false, g.q_a);
+            if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+          }
+        }
+        if (g.fly.valid && g.fly.t_submit_a) {
+          g.overlap_n++;
+          VkResult st = (g.fly.fence && g.B.fence_status) ? g.B.fence_status(g.dev_b, g.fly.fence) : VK_SUCCESS;
+          if (st == VK_SUCCESS) {
+            g.b_done_early_n++;
+            note_b_complete_locked(now);
+          } else {
+            g.b_running_n++;
+          }
+        }
+      }
+      // route == 2 的 B 影子：A fence 完成還要等 B 這批做完（§REVIEW-1215 R031）
+      for (uint32_t i = 0; i < n; i++) {
+        if (meta[i].join || !meta[i].wait_b || !meta[i].b_wait) continue;
+        std::unique_lock lk(g.mu);
+        if (!(g.fly.valid && g.fly.fence == meta[i].b_wait)) continue;
+        VkResult wr = wait_fly_unlocked(lk, nullptr, remaining());
+        if (wr == VK_TIMEOUT) return wr;
+        if (wr != VK_SUCCESS) logfmt("接合：等 B 影子 fence 失敗 %d，仍讓 fence 信號", (int) wr);
+      }
+      for (auto &j : joins) {
+        {
+          std::unique_lock lk(g.mu);
+          auto it = g.fences.find(K(j.fence));
+          if (it != g.fences.end() && it->second.join) {
+            if (g.park.valid && (!j.tick || g.park.tick == j.tick)) {
+              VkResult lr = launch_parked_unlocked(lk, nullptr);
+              g.pair_open = false;
+              if (lr != VK_SUCCESS) logfmt("接合：送出停著的右眼失敗 %d，仍送 A 的空提交", (int) lr);
+            }
+            // §REVIEW-1213 H15 既有決策：B 等待失敗（非逾時）仍送 A 空提交避免死結；但 timeout 要原樣回 VK_TIMEOUT
+            VkResult w = wait_fly_unlocked(lk, &g.join_ms, remaining());
+            if (w == VK_TIMEOUT) return VK_TIMEOUT;
+            if (w != VK_SUCCESS) logfmt("接合：等 GPU B 失敗 %d，仍送 A 的空提交讓 semaphore 不會永遠不響", (int) w);
+            auto it2 = g.fences.find(K(j.fence));
+            if (it2 != g.fences.end() && it2->second.join) {
+              VkQueue jq = it2->second.queue ? it2->second.queue : (g.queue_a ? g.queue_a : j.queue);
+              uint32_t nsig = it2->second.nsignal;
+              VkSemaphore sig[4] {};
+              for (uint32_t k = 0; k < nsig && k < 4; k++) sig[k] = it2->second.signals[k];
+              VkResult rs = join_submit_unlocked(lk, j.fence, jq, nsig, nsig ? sig : nullptr);
+              if (rs != VK_SUCCESS) return rs;
+            }
+          }
+        }
+        if (!g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
+        VkResult rs = g.A.wait_fences(dev, 1, &j.fence, VK_TRUE, remaining());
+        if (rs != VK_SUCCESS) return rs;
+      }
+      return VK_SUCCESS;
+    }
     VkResult r = VK_SUCCESS;
     if (!a_fs.empty()) {
       if (!g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
-      r = g.A.wait_fences(dev, (uint32_t) a_fs.size(), a_fs.data(), g.out_local ? all : VK_TRUE, timeout);
+      r = g.A.wait_fences(dev, (uint32_t) a_fs.size(), a_fs.data(), all, timeout);
     }
     if (r != VK_SUCCESS) return r;
-    if (g.out_local) {
+    {
       std::unique_lock lk(g.mu);
       s1b_after_fences(n, fs, all || n == 1);  // 第 1b 階段：應用程式確認 A 做到哪裡（讀回、B 的上傳順序）
     }
@@ -5743,53 +6019,82 @@ namespace {
       }
     }
     if (joins.empty()) return VK_SUCCESS;
-    // 右眼這次等待：已經在跑的那批（上一幀右眼）與左眼都結束，才讓應用程式的 fence 信號。
-    {
-      std::unique_lock lk(g.mu);
-      VkResult wr = wait_fly_unlocked(lk, &g.join_ms);
-      // §REVIEW-1213 H15：要等的正好是還停著（還沒送上 B）的那一批右眼時，原本只等上一批就送空提交讓應用程式的 fence 響，
-      // 右眼命令到下一次左眼提交才真的跑；應用程式看到 fence 響就改寫／釋放這一幀的資源，右眼讀到改過或已釋放的東西。
-      // 先把它送出去、等它做完，才讓 fence 響（CB 早就封存，送出不會死結）。
-      if (wr == VK_SUCCESS && g.park.valid) {
-        bool mine = false;
-        for (const auto &j : joins)
-          if (j.tick && j.tick == g.park.tick) mine = true;
-        if (mine) {
-          wr = launch_parked_unlocked(lk, nullptr);
-          g.pair_open = false;
-          if (wr == VK_SUCCESS) wr = wait_fly_unlocked(lk, &g.join_ms);
-        }
-      }
-      if (wr != VK_SUCCESS) {
-        // 舊鏡像模式的致命點：B 的 fence 一超時就在這裡返回，下面的空提交不會送，
-        // 應用程式等的那個 semaphore 永遠不響，RenderThread 就卡到引擎的 120 秒上限。
-        // 這裡改成照樣送空提交（只等 A），至少讓 semaphore 有機會響起，並留下記錄。
-        logfmt("接合：等 GPU B 失敗 %d，仍送 A 的空提交讓 semaphore 不會永遠不響", (int) wr);
-      }
-    }
     for (auto &j : joins) {
-      if (!j.fence || !j.queue || !g.A.queue_submit || !g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
-      VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-      si.commandBufferCount = 0;
-      si.signalSemaphoreCount = j.nsignal;
-      si.pSignalSemaphores = j.nsignal ? j.signals : nullptr;
-      VkResult rs = g.A.queue_submit(j.queue, 1, &si, j.fence);
-      if (rs != VK_SUCCESS) {
-        logfmt("接合 fence 的空提交失敗 %d", (int) rs);
-        return rs;
-      }
-      rs = g.A.wait_fences(dev, 1, &j.fence, VK_TRUE, timeout);
+      std::unique_lock lk(g.mu);
+      auto it = g.fences.find(K(j.fence));
+      if (it == g.fences.end() || !it->second.join) continue;
+      VkQueue jq = it->second.queue ? it->second.queue : (g.queue_a ? g.queue_a : j.queue);
+      uint32_t nsig = it->second.nsignal;
+      VkSemaphore sig[4] {};
+      for (uint32_t k = 0; k < nsig && k < 4; k++) sig[k] = it->second.signals[k];
+      VkResult rs = join_submit_unlocked(lk, j.fence, jq, nsig, nsig ? sig : nullptr);
       if (rs != VK_SUCCESS) return rs;
     }
     return VK_SUCCESS;
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL FenceStatus(VkDevice dev, VkFence f) {
-    HostLock lk(g.mu);
+    // 一般的 fence 輪詢照舊只拿外層（不跟錄製執行緒搶內層）；解構時 unlock() 會把兩層都放掉
+    g.mu.lock_outer();
+    std::unique_lock<DevMu> lk(g.mu, std::adopt_lock);
     hit("vkGetFenceStatus");
     auto it = g.fences.find(K(f));
     if (it != g.fences.end() && it->second.route == 1 && it->second.b && g.B.fence_status) return g.B.fence_status(g.dev_b, it->second.b);
+    // §REVIEW-1215 R031：下面兩段（舊鏡像路徑才有的 join／wait_b）會動到送出狀態，外層不放、補拿內層
+    if (it != g.fences.end() && (it->second.join || it->second.wait_b)) g.mu.take_inner();
+    if (it != g.fences.end() && it->second.join) {
+      // §REVIEW-1215 R031：join fence 在 A 上還沒有提交；輪詢要推進停著／在 B 上的右眼，完成後送 A 空提交
+      const uint64_t tick = it->second.tick;
+      if (g.park.valid && (!tick || g.park.tick == tick)) {
+        VkResult lr = launch_parked_unlocked(lk, nullptr);
+        g.pair_open = false;
+        if (lr != VK_SUCCESS) logfmt("輪詢接合：送出停著的右眼失敗 %d，仍送空提交", (int) lr);
+      }
+      bool b_pending = false;
+      if (g.fly.valid) {
+        if (g.fly.fence && g.B.fence_status) {
+          VkResult st = g.B.fence_status(g.dev_b, g.fly.fence);
+          if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+          else if (st == VK_NOT_READY) b_pending = true;
+          else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
+        } else if (g.fly.fence && g.B.wait_fences) {
+          VkFence bf = g.fly.fence;
+          VkResult st = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
+          if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+          else if (st == VK_TIMEOUT) b_pending = true;
+          else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
+        }
+      }
+      if (b_pending) return VK_NOT_READY;
+      auto it2 = g.fences.find(K(f));
+      if (it2 != g.fences.end() && it2->second.join) {
+        VkQueue jq = it2->second.queue ? it2->second.queue : g.queue_a;
+        uint32_t nsig = it2->second.nsignal;
+        VkSemaphore sig[4] {};
+        for (uint32_t k = 0; k < nsig && k < 4; k++) sig[k] = it2->second.signals[k];
+        VkResult rs = join_submit_unlocked(lk, f, jq, nsig, nsig ? sig : nullptr);
+        if (rs != VK_SUCCESS) return rs;
+      }
+    }
     VkResult fr = g.A.fence_status ? g.A.fence_status(dev, f) : VK_ERROR_INITIALIZATION_FAILED;
+    if (fr == VK_SUCCESS) {
+      auto it2 = g.fences.find(K(f));
+      if (it2 != g.fences.end() && it2->second.wait_b && it2->second.b_wait) {
+        VkFence bf = it2->second.b_wait;
+        if (g.fly.valid && g.fly.fence == bf) {
+          // §REVIEW-1215 R031：route == 2 的 fence 要等 B 影子做完才算完成
+          VkResult bs = VK_SUCCESS;
+          if (g.B.fence_status) bs = g.B.fence_status(g.dev_b, bf);
+          else if (g.B.wait_fences) {
+            bs = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
+            if (bs == VK_TIMEOUT) bs = VK_NOT_READY;
+          }
+          if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+          else if (bs == VK_NOT_READY) return VK_NOT_READY;
+          else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
+        }
+      }
+    }
     if (fr == VK_SUCCESS && g.out_local) s1b_after_fences(1, &f, true);
     return fr;
   }
@@ -5843,6 +6148,7 @@ namespace {
       // 多 pass／一次畫兩眼（每張卡自己擷取、連線可重連）：遊戲中途也會叫 vkDeviceWaitIdle，不是收場——
       // The Thrill of the Fight 進場景時叫了一次，擷取連線在這裡被關掉（cap_ready 還是 true），之後每一幀都佔不到槽、
       // 遊戲每幀多等 30 ms（72 → 31 fps）、server 回到保留畫面。連線留到 vkDestroyDevice 才關。
+      // §REVIEW-1215 R031：不修——eye 模式照舊在這裡關擷取連線；接收端靠這次關連線知道收場，改成留到 vkDestroyDevice 的影響要實機才驗得了
       if (g_mp.mode != 1) {
         if (g.cap_sock2 >= 0) {
           vos::conn_close(g.cap_sock2);
@@ -6119,11 +6425,15 @@ namespace {
     PFN_vkVoidFunction n = g.next_gdpa ? g.next_gdpa(dev, name) : nullptr;
     if (!n) return nullptr;  // 下一層沒有就不廣告
     if (name_is(name, "vkDestroyDevice")) return (PFN_vkVoidFunction) Ent<DestroyDevice>::call;
-    init_split();
-    if (!g.split_viewport && !g.split_eye) return n;  // 沒要求分眼：整個裝置原樣直通，不進 layer
-    if (PFN_vkVoidFunction h = find_hook(name)) return h;
-    std::lock_guard lk(g.mu);
-    g.unknown[name]++;
+    // §REVIEW-1215 R031：vkGetDeviceProcAddr 可由多條執行緒同時呼叫；init_split 會寫 State 欄位，
+    // 與其他 hook 讀取競爭，這裡先拿 g.mu 再初始化與檢查分眼狀態
+    {
+      std::lock_guard lk(g.mu);
+      init_split();
+      if (!g.split_viewport && !g.split_eye) return n;  // 沒要求分眼：整個裝置原樣直通，不進 layer
+      if (PFN_vkVoidFunction h = find_hook(name)) return h;
+      g.unknown[name]++;
+    }
     return n;
   }
 

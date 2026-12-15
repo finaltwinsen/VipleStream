@@ -162,21 +162,26 @@ namespace audio {
 
   void print_device(device_t &device) {
     audio::wstring_t wstring;
-    DWORD device_state;
+    DWORD device_state = 0;
 
-    device->GetState(&device_state);
-    device->GetId(&wstring);
+    // §REVIEW-1215 R030：逐一檢查 COM 呼叫結果，裝置被拔除或屬性失敗時輸出 Unknown，不可解參考空指標
+    if (FAILED(device->GetState(&device_state))) {
+      device_state = 0;
+    }
+    if (FAILED(device->GetId(&wstring))) {
+      wstring.reset();
+    }
 
     audio::prop_t prop;
-    device->OpenPropertyStore(STGM_READ, &prop);
-
     prop_var_t adapter_friendly_name;
     prop_var_t device_friendly_name;
     prop_var_t device_desc;
 
-    prop->GetValue(PKEY_Device_FriendlyName, &device_friendly_name.prop);
-    prop->GetValue(PKEY_DeviceInterface_FriendlyName, &adapter_friendly_name.prop);
-    prop->GetValue(PKEY_Device_DeviceDesc, &device_desc.prop);
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &prop)) && prop) {
+      prop->GetValue(PKEY_Device_FriendlyName, &device_friendly_name.prop);
+      prop->GetValue(PKEY_DeviceInterface_FriendlyName, &adapter_friendly_name.prop);
+      prop->GetValue(PKEY_Device_DeviceDesc, &device_desc.prop);
+    }
 
     if (!(device_state & device_state_filter)) {
       return;
@@ -217,12 +222,19 @@ namespace audio {
       }
       return utf_utils::to_utf8(std::wstring(wstr));
     };
+    // §REVIEW-1215 R030：GetValue 可能失敗（vt 不是字串或為空），型別與空值都檢查後才使用 pwszVal
+    auto safe_prop_output = [](const prop_var_t &pv) -> std::string {
+      if (pv.prop.vt != VT_LPWSTR || !pv.prop.pwszVal) {
+        return "Unknown";
+      }
+      return utf_utils::to_utf8(std::wstring(pv.prop.pwszVal));
+    };
 
     std::cout << "===== Device =====" << std::endl;
-    std::cout << "Device ID           : " << utf_utils::to_utf8(std::wstring(wstring.get())) << std::endl;
-    std::cout << "Device name         : " << safe_wstring_output(device_friendly_name.prop.pwszVal) << std::endl;
-    std::cout << "Adapter name        : " << safe_wstring_output(adapter_friendly_name.prop.pwszVal) << std::endl;
-    std::cout << "Device description  : " << safe_wstring_output(device_desc.prop.pwszVal) << std::endl;
+    std::cout << "Device ID           : " << safe_wstring_output(wstring.get()) << std::endl;
+    std::cout << "Device name         : " << safe_prop_output(device_friendly_name) << std::endl;
+    std::cout << "Adapter name        : " << safe_prop_output(adapter_friendly_name) << std::endl;
+    std::cout << "Device description  : " << safe_prop_output(device_desc) << std::endl;
     std::cout << "Device state        : " << utf_utils::to_utf8(device_state_string) << std::endl;
     std::cout << "Current format      : " << current_format << std::endl;
     std::cout << std::endl;
@@ -237,7 +249,12 @@ void print_help() {
 }
 
 int main(int argc, char *argv[]) {
-  CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+  // §REVIEW-1215 R030：CoInitializeEx 失敗時不可繼續呼叫 COM，也不可註冊 CoUninitialize
+  const HRESULT com_status = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+  if (FAILED(com_status)) {
+    std::cout << "Couldn't initialize COM: [0x"sv << util::hex(com_status).to_string_view() << ']' << std::endl;
+    return -1;
+  }
 
   auto fg = util::fail_guard([]() {
     CoUninitialize();
@@ -255,7 +272,8 @@ int main(int argc, char *argv[]) {
         continue;
       }
 
-      *p = std::tolower(*p);
+      // §REVIEW-1215 R030：char 可能為負值，先轉 unsigned char 避免 std::tolower 的未定義行為
+      *p = static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
     }
 
     if (argv[x] == "active"sv) {
@@ -296,13 +314,23 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  UINT count;
-  collection->GetCount(&count);
+  UINT count = 0;
+  // §REVIEW-1215 R030：同類補修，GetCount 失敗時 count 未初始化
+  status = collection->GetCount(&count);
+  if (FAILED(status)) {
+    std::cout << "Couldn't get device count: [0x"sv << util::hex(status).to_string_view() << ']' << std::endl;
+    return -1;
+  }
 
   std::cout << "====== Found "sv << count << " audio devices ======"sv << std::endl;
   for (auto x = 0; x < count; ++x) {
     audio::device_t device;
-    collection->Item(x, &device);
+    // §REVIEW-1215 R030：Item 失敗時 device 是空指標，略過該裝置而不是印出空指標
+    status = collection->Item(x, &device);
+    if (FAILED(status) || !device) {
+      std::cout << "Couldn't get device " << x << ": [0x"sv << util::hex(status).to_string_view() << ']' << std::endl;
+      continue;
+    }
 
     audio::print_device(device);
   }

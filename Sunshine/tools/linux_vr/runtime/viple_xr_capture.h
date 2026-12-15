@@ -44,6 +44,7 @@ namespace viple_xr {
   struct QuadDraw {
     VkImage image = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t array_index = 0;  // §REVIEW-1215 R032：QuadDraw 要記住 subImage.imageArrayIndex，取樣與屏障都只處理這一層
     float mvp[2][16] {};   // 每眼一份，row-major
     float uv[4] {0, 0, 1, 1};
     int blend = 0;         // 0 不透明、1 預乘 alpha、2 一般 alpha
@@ -128,7 +129,7 @@ namespace viple_xr {
       wait_idle();
       destroy_ring();
       for (auto &kv : views_) {
-        vkDestroyImageView(dev_, kv.second.view, nullptr);
+        for (ViewEntry &ve : kv.second) vkDestroyImageView(dev_, ve.view, nullptr);
       }
       views_.clear();
       if (desc_pool_) vkDestroyDescriptorPool(dev_, desc_pool_, nullptr);
@@ -163,8 +164,11 @@ namespace viple_xr {
       auto it = views_.find(image);
       if (it == views_.end()) return;
       wait_idle();
-      vkFreeDescriptorSets(dev_, desc_pool_, 1, &it->second.set);
-      vkDestroyImageView(dev_, it->second.view, nullptr);
+      for (ViewEntry &ve : it->second) {
+        vkFreeDescriptorSets(dev_, desc_pool_, 1, &ve.set);
+        vkDestroyImageView(dev_, ve.view, nullptr);
+        view_count_--;
+      }
       views_.erase(it);
     }
 
@@ -178,7 +182,9 @@ namespace viple_xr {
       if (!enabled_ || !eyes[0].image || !eyes[1].image) return;
       const uint32_t ew = (uint32_t) eyes[0].rect.extent.width, eh = (uint32_t) eyes[0].rect.extent.height;
       if (ew == 0 || eh == 0 || eyes[1].rect.extent.width != (int32_t) ew || eyes[1].rect.extent.height != (int32_t) eh) return;
-      const VkFormat dst_fmt = (eyes[0].format == VK_FORMAT_B8G8R8A8_SRGB || eyes[0].format == VK_FORMAT_B8G8R8A8_UNORM) ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+      // §REVIEW-1215 R032：不修——非 8 位元的投影層（runtime 自己公告的 R16G16B16A16_SFLOAT、A2B10G10R10）照舊走 blit 轉進擷取環；
+      // 非整數格式之間的 vkCmdBlitImage 合法，改成略過擷取會讓選這兩種格式的遊戲整場沒有畫面
+      const VkFormat dst_fmt = is_bgra8(eyes[0].format) ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
 
       std::unique_lock lk(m_);
       if (!link_.valid()) {
@@ -207,7 +213,9 @@ namespace viple_xr {
         const int64_t now = mono();
         if (ring_next_retry_ns_ != 0 && now < ring_next_retry_ns_) return;
         const bool had_ring = (width_ != 0 || height_ != 0);
-        const bool blit_ok = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format) && is_bgra8(eyes[0].format) == is_bgra8(eyes[1].format);
+        // §REVIEW-1215 R032：兩眼都是 RGBA8/BGRA8 時 blit 可以處理通道順序差異（BGRA↔RGBA），
+        // 所以不再要求兩眼的通道順序相同；只有 copy 路徑需要另外逐眼比對。
+        const bool blit_ok = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format);
         const MpRingAction act = ring_policy_.decide(width_, height_, (uint32_t) format_, ew * 2, eh, (uint32_t) dst_fmt, now, blit_ok);
         if (act == MpRingAction::Skip) {
           scaling_ = false;
@@ -314,6 +322,9 @@ namespace viple_xr {
 
       const bool same_class = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format);
       const bool exact = (!scaling_ && (int32_t) eye_width_ == ew && (int32_t) height_ == eh);
+      // §REVIEW-1215 R032：copy 不做通道轉換。右眼 swapchain 的 BGRA／RGBA 排列若與左眼（決定 dst_fmt）不同，
+      // 右眼必須走 blit（由 Vulkan 做通道轉換），不能原樣 vkCmdCopyImage。
+      const bool eye_bgra[2] = {is_bgra8(eyes[0].format), is_bgra8(eyes[1].format)};
       VkCommandBuffer cb = cmd_[slot];
       vkResetCommandBuffer(cb, 0);
       VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -330,7 +341,7 @@ namespace viple_xr {
       barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       for (int e = 0; e < 2; e++) {
         const XrRect2Di &r = eyes[e].rect;
-        if (exact && same_class) {
+        if (exact && same_class && eye_bgra[e] == eye_bgra[0]) {
           VkImageCopy c {};
           c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, eyes[e].array_index, 1};
           c.srcOffset = {r.offset.x, r.offset.y, 0};
@@ -376,22 +387,24 @@ namespace viple_xr {
       }
       barrier(cb, eyes[0].image, eyes[0].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eyes[0].layout);
       if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eyes[1].layout);
-      // 平面層（遊戲介面、UEVR 選單）疊上去
-      std::vector<std::pair<const QuadDraw *, VkDescriptorSet>> quads;
+      // 平面層（遊戲介面、UEVR 選單）疊上去。§REVIEW-1215 R032：改用成員向量重用容量，避免每幀配置。
+      quad_sets_.clear();
       if (quad_ok_) {
         for (const QuadDraw &q : quads_in) {
-          const VkDescriptorSet set = q.image ? set_for(q.image, q.format) : VK_NULL_HANDLE;
-          if (set) quads.emplace_back(&q, set);
+          const VkDescriptorSet set = q.image ? set_for(q.image, q.format, q.array_index) : VK_NULL_HANDLE;
+          if (set) quad_sets_.emplace_back(&q, set);
         }
       }
-      if (quads.empty()) {
+      if (quad_sets_.empty()) {
         barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
       } else {
         barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        for (size_t i = 0; i < quads.size(); i++) {
+        for (size_t i = 0; i < quad_sets_.size(); i++) {
           bool dup = false;
-          for (size_t k = 0; k < i; k++) dup = dup || quads[k].first->image == quads[i].first->image;
-          if (!dup) barrier(cb, quads[i].first->image, 0, quads[i].first->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+          for (size_t k = 0; k < i; k++) {
+            dup = dup || (quad_sets_[k].first->image == quad_sets_[i].first->image && quad_sets_[k].first->array_index == quad_sets_[i].first->array_index);
+          }
+          if (!dup) barrier(cb, quad_sets_[i].first->image, quad_sets_[i].first->array_index, quad_sets_[i].first->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         VkRenderPassBeginInfo rbi {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rbi.renderPass = render_pass_;
@@ -399,11 +412,13 @@ namespace viple_xr {
         rbi.renderArea = {{0, 0}, {width_, height_}};
         vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         for (int e = 0; e < 2; e++) {
-          const VkViewport vp {(float) (e * ew), 0.0f, (float) ew, (float) eh, 0.0f, 1.0f};
-          const VkRect2D sc {{(int32_t) (e * ew), 0}, {ew, eh}};
+          // §REVIEW-1215 R032：縮放模式下眼圖被 blit 到環的 eye_width_×height_ 區域；平面層的 viewport／scissor
+          // 也要跟著用環的眼尺寸，不能用本幀來源的 ew／eh（放大時右眼會超出 renderArea、縮小時對不上）。
+          const VkViewport vp {(float) (e * eye_width_), 0.0f, (float) eye_width_, (float) height_, 0.0f, 1.0f};
+          const VkRect2D sc {{(int32_t) (e * eye_width_), 0}, {(int32_t) eye_width_, (int32_t) height_}};
           vkCmdSetViewport(cb, 0, 1, &vp);
           vkCmdSetScissor(cb, 0, 1, &sc);
-          for (auto &[q, set] : quads) {
+          for (auto &[q, set] : quad_sets_) {
             if (!q->eye[e]) continue;
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[q->blend < 0 || q->blend > 2 ? 0 : q->blend]);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
@@ -415,13 +430,15 @@ namespace viple_xr {
           }
         }
         vkCmdEndRenderPass(cb);
-        for (size_t i = 0; i < quads.size(); i++) {
+        for (size_t i = 0; i < quad_sets_.size(); i++) {
           bool dup = false;
-          for (size_t k = 0; k < i; k++) dup = dup || quads[k].first->image == quads[i].first->image;
-          if (!dup) barrier(cb, quads[i].first->image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, quads[i].first->layout);
+          for (size_t k = 0; k < i; k++) {
+            dup = dup || (quad_sets_[k].first->image == quad_sets_[i].first->image && quad_sets_[k].first->array_index == quad_sets_[i].first->array_index);
+          }
+          if (!dup) barrier(cb, quad_sets_[i].first->image, quad_sets_[i].first->array_index, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, quad_sets_[i].first->layout);
         }
         barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        quads_drawn_ += quads.size();
+        quads_drawn_ += quad_sets_.size();
       }
       vkEndCommandBuffer(cb);
       vkResetFences(dev_, 1, &fence_[slot]);
@@ -813,26 +830,39 @@ namespace viple_xr {
 
     // 平面層來源影像的 view＋descriptor set（快取）。swapchain 是 sRGB 格式時用 UNORM 的 view 取樣，
     // 拿到的是編碼後的值，跟眼圖（原樣複製）一致。
-    VkDescriptorSet set_for(VkImage image, VkFormat fmt) {
-      auto it = views_.find(image);
-      if (it != views_.end()) return it->second.set;
-      if (views_.size() >= 60) return VK_NULL_HANDLE;
+    // §REVIEW-1215 R032：快取鍵包含 image、array_index、format，並用 subresourceRange.firstLayer 取用
+    // subImage.imageArrayIndex 指定的那一層（原本固定第一層 0）。
+    VkDescriptorSet set_for(VkImage image, VkFormat fmt, uint32_t array_index) {
+      auto &bucket = views_[image];
+      for (ViewEntry &ve : bucket) {
+        if (ve.format == fmt && ve.array_index == array_index) return ve.set;
+      }
+      if (view_count_ >= 60) {
+        if (bucket.empty()) views_.erase(image);
+        return VK_NULL_HANDLE;
+      }
       VkFormat vf = fmt;
       if (fmt == VK_FORMAT_B8G8R8A8_SRGB) vf = VK_FORMAT_B8G8R8A8_UNORM;
       else if (fmt == VK_FORMAT_R8G8B8A8_SRGB) vf = VK_FORMAT_R8G8B8A8_UNORM;
       ViewEntry ve {};
+      ve.format = fmt;
+      ve.array_index = array_index;
       VkImageViewCreateInfo vci {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
       vci.image = image;
       vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
       vci.format = vf;
-      vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      if (vkCreateImageView(dev_, &vci, nullptr, &ve.view) != VK_SUCCESS) return VK_NULL_HANDLE;
+      vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, array_index, 1};
+      if (vkCreateImageView(dev_, &vci, nullptr, &ve.view) != VK_SUCCESS) {
+        if (bucket.empty()) views_.erase(image);
+        return VK_NULL_HANDLE;
+      }
       VkDescriptorSetAllocateInfo ai {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
       ai.descriptorPool = desc_pool_;
       ai.descriptorSetCount = 1;
       ai.pSetLayouts = &dsl_;
       if (vkAllocateDescriptorSets(dev_, &ai, &ve.set) != VK_SUCCESS) {
         vkDestroyImageView(dev_, ve.view, nullptr);
+        if (bucket.empty()) views_.erase(image);
         return VK_NULL_HANDLE;
       }
       VkDescriptorImageInfo ii {sampler_, ve.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -842,7 +872,8 @@ namespace viple_xr {
       wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
       wr.pImageInfo = &ii;
       vkUpdateDescriptorSets(dev_, 1, &wr, 0, nullptr);
-      views_[image] = ve;
+      bucket.push_back(ve);
+      view_count_++;
       return ve.set;
     }
 
@@ -909,12 +940,21 @@ namespace viple_xr {
             cv_.wait_for(lk, std::chrono::milliseconds(200));
             continue;
           }
+#if defined(_WIN32)
+          // §REVIEW-1215 R032：Windows 沒有 poll；改在 m_ 的 condition_variable 上等（有新 pending 會被叫醒），
+          // 最多 20 ms 再查一次 ack，取代原本每 2 ms 醒來一次 PeekNamedPipe。
+          const CaptureLink::Token tok = link_.token();
+          cv_.wait_for(lk, std::chrono::milliseconds(20));
+          if (link_.valid() && link_.token() == tok) read_acks_locked();
+          continue;
+#else
           const CaptureLink::Token tok = link_.token();
           lk.unlock();
           const bool readable = CaptureLink::wait_readable(tok, 2);
           lk.lock();
           if (readable && link_.valid() && link_.token() == tok) read_acks_locked();
           continue;
+#endif
         }
         const Pending p = pending_.front();
         pending_.pop_front();
@@ -1009,8 +1049,12 @@ namespace viple_xr {
     struct ViewEntry {
       VkImageView view;
       VkDescriptorSet set;
+      VkFormat format;
+      uint32_t array_index;
     };
-    std::unordered_map<VkImage, ViewEntry> views_;
+    std::unordered_map<VkImage, std::vector<ViewEntry>> views_;
+    size_t view_count_ = 0;
+    std::vector<std::pair<const QuadDraw *, VkDescriptorSet>> quad_sets_;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkPipelineLayout pipe_layout_ = VK_NULL_HANDLE;

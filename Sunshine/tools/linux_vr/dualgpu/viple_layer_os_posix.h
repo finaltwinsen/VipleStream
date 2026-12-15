@@ -139,8 +139,10 @@ namespace vos {
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigemptyset(&sa.sa_mask);
     struct sigaction old {};
-    if (sigaction(g_bt_sig, &sa, &old) != 0) return 0;
+    // §REVIEW-1215 R031：先查原本的 handler，確定是 SIG_DFL 才安裝，避免衝突時覆蓋掉別人的訊號處理
+    if (sigaction(g_bt_sig, nullptr, &old) != 0) return 0;
     if (old.sa_handler != SIG_DFL || (old.sa_flags & SA_SIGINFO)) return -1;
+    if (sigaction(g_bt_sig, &sa, nullptr) != 0) return 0;
     return 1;
   }
 
@@ -273,9 +275,17 @@ namespace vos {
   inline void *eye_state_map(size_t n, const char **how) {
     *how = "";
     const char *xdg = getenv("XDG_RUNTIME_DIR");
-    std::string path = std::string(xdg ? xdg : "/tmp") + "/viple-vr/eye_state";
+    // 目錄規則要跟寫這個檔的 runtime（viple_xr_platform_posix.h 的 runtime_dir()）逐字相同：
+    // XDG_RUNTIME_DIR 是絕對路徑就用它，否則用每個 uid 一個的暫存目錄
+    std::string path = (xdg && xdg[0] == '/') ? std::string(xdg) + "/viple-vr/eye_state" : "/tmp/viple-vr-" + std::to_string((unsigned long) getuid()) + "/eye_state";
     int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) return nullptr;
+    // §REVIEW-1215 R031：檔案比映射長度短時 mmap 仍會成功，讀取會 SIGBUS；先確認大小（對齊 Windows 的 GetFileSizeEx 檢查）
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || (uint64_t) st.st_size < (uint64_t) n) {
+      close(fd);
+      return nullptr;
+    }
     void *p = mmap(nullptr, n, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     return p == MAP_FAILED ? nullptr : p;

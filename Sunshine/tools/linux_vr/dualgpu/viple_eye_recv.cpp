@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
@@ -110,12 +111,20 @@ static ssize_t recv_with_fds(int sock, void *buf, size_t len, std::vector<int> &
   msg.msg_controllen = ctrl.size();
   ssize_t n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
   if (n <= 0) return n;
+  const size_t old_fds = fds.size();
   for (cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
     if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
       size_t cnt = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
       int *p = (int *) CMSG_DATA(c);
       for (size_t i = 0; i < cnt; i++) fds.push_back(p[i]);
     }
+  }
+  // §REVIEW-1215 R030：超過緩衝區的訊息會被截斷，不可把殘缺內容當成合法 InitMsg；關掉已收到的 fd 並丟棄整則
+  if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
+    for (size_t i = old_fds; i < fds.size(); i++) close(fds[i]);
+    fds.resize(old_fds);
+    errno = EMSGSIZE;
+    return -1;
   }
   return n;
 }
@@ -445,6 +454,8 @@ static void serve_sbs(int sock, const Opts &o, const std::vector<char> &ptx_bgra
     ssize_t n = recv_with_fds(sock, &buf, sizeof buf, fds, 8);
     if (n <= 0) break;
     if (n == (ssize_t) sizeof(InitMsg) && buf.i.magic == kProtoMagic) {
+      // §REVIEW-1215 R030：只接受一次 InitMsg；重送時會再次 import_surf／enc_open 覆寫並洩漏 CUDA／NVENC 資源
+      if (have) die("SBS InitMsg received twice");
       if ((int) fds.size() != kSlots) die("SBS InitMsg FD=%zu", fds.size());
       init = buf.i;
       if (!ctx) {
@@ -695,14 +706,19 @@ static void serve_dual(int sock, const Opts &o, const std::vector<char> &ptx_bgr
     if (!have || n != (ssize_t) sizeof(FrameMsg)) continue;
     FrameMsg fm = buf.f;
     if (fm.epoch != init.epoch || fm.slot >= 3) continue;
+    uint64_t frames = 0, barcode_bad = 0, gaps = 0;
     {
       std::lock_guard lk(T.mu);
       if (T.frames && fm.tick != last_tick + 1) T.gaps += fm.tick - last_tick - 1;
       last_tick = fm.tick;
       T.frames++;
+      // §REVIEW-1215 R030：worker 執行緒同時會寫 barcode_bad，統計要在鎖內複製後再於鎖外輸出
+      frames = T.frames;
+      barcode_bad = T.barcode_bad;
+      gaps = T.gaps;
     }
-    if ((T.frames % 500) == 0)
-      logf("[EYE-RECV] dual frames=%llu barcode_bad=%llu gaps=%llu", (unsigned long long) T.frames, (unsigned long long) T.barcode_bad, (unsigned long long) T.gaps);
+    if ((frames % 500) == 0)
+      logf("[EYE-RECV] dual frames=%llu barcode_bad=%llu gaps=%llu", (unsigned long long) frames, (unsigned long long) barcode_bad, (unsigned long long) gaps);
     eyes_done[fm.slot].store(0);
     for (int e = 0; e < 2; e++) {
       {
@@ -722,6 +738,7 @@ static uint64_t g_x2_unpaired = 0, g_x2_slot_mismatch = 0;
 static void serve_x2(int socks[2], const Opts &o, const std::vector<char> &ptx_bgra, const std::vector<char> &ptx_bar, Totals &T, uint64_t deadline) {
   // socks[] 是接受順序；眼別一律看 InitMsg.reserved bit16（不靠連線順序）
   int eye_sock[2] {-1, -1};
+  int sock_eye[2] {-1, -1};
   viple_xr::InitMsg init[2] {};
   std::vector<int> init_fds[2];
   bool have_init[2] {false, false};
@@ -762,10 +779,13 @@ static void serve_x2(int socks[2], const Opts &o, const std::vector<char> &ptx_b
         int eye = (r >> 16) & 1;
         if (ver < 1 || lay != 1) die("vxr1x2：InitMsg reserved=0x%x 不是 SeparateEyes", r);
         if (fds.size() != 3) die("vxr1x2：InitMsg FD=%zu", fds.size());
+        // §REVIEW-1215 R030：每條連線只能綁定一眼，避免同一條 socket 先後綁兩眼造成 eye_sock 相同、路由與 ack 錯亂
+        if (sock_eye[k] >= 0) die("vxr1x2：連線#%d 重複 InitMsg", k);
         if (have_init[eye]) die("vxr1x2：眼別 %d 收到兩次 InitMsg", eye);
         init[eye] = buf.i;
         init_fds[eye] = fds;
         have_init[eye] = true;
+        sock_eye[k] = eye;
         eye_sock[eye] = socks[k];
         logf("[EYE-RECV] vxr1x2 連線#%d InitMsg reserved=0x%x（version=%u source=%u layout=%u eye=%d）%ux%u fmt=%u", k, r, ver, src, lay, eye, buf.i.width, buf.i.height,
           buf.i.vk_format);
@@ -820,7 +840,9 @@ static void serve_x2(int socks[2], const Opts &o, const std::vector<char> &ptx_b
         continue;
       }
       if (!started || n != (ssize_t) sizeof(viple_xr::FrameMsg)) continue;
-      int eye = socks[k] == eye_sock[0] ? 0 : 1;
+      // §REVIEW-1215 R030：FrameMsg 只接受已用 InitMsg 綁定該眼的 socket，不再把未綁定的連線當成 eye=1
+      const int eye = sock_eye[k];
+      if (eye < 0) continue;
       viple_xr::FrameMsg fm = buf.f;
       if (fm.epoch != epoch || fm.slot >= 3) continue;
       Half &h = pend[fm.tick];
@@ -842,14 +864,19 @@ static void serve_x2(int socks[2], const Opts &o, const std::vector<char> &ptx_b
       }
       int64_t d = pair.m[0].t_ready_ns - pair.m[1].t_ready_ns;
       if (fm.tick > (uint64_t) o.warmup) g_x2_ready_diff.push_back((double) (d < 0 ? -d : d) / 1e6);
+      uint64_t frames = 0, barcode_bad = 0, gaps = 0;
       {
         std::lock_guard lk(T.mu);
         if (T.frames && fm.tick != last_tick + 1) T.gaps += fm.tick - last_tick - 1;
         last_tick = fm.tick;
         T.frames++;
+        // §REVIEW-1215 R030：同 dual，worker 可能同時更新 barcode_bad，鎖內複製後再輸出
+        frames = T.frames;
+        barcode_bad = T.barcode_bad;
+        gaps = T.gaps;
       }
-      if ((T.frames % 500) == 0)
-        logf("[EYE-RECV] vxr1x2 frames=%llu barcode_bad=%llu gaps=%llu", (unsigned long long) T.frames, (unsigned long long) T.barcode_bad, (unsigned long long) T.gaps);
+      if ((frames % 500) == 0)
+        logf("[EYE-RECV] vxr1x2 frames=%llu barcode_bad=%llu gaps=%llu", (unsigned long long) frames, (unsigned long long) barcode_bad, (unsigned long long) gaps);
       viple_dual::FrameMsg dm {};
       dm.tick = fm.tick;
       dm.epoch = epoch;

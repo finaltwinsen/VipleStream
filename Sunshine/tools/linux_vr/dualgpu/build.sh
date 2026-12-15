@@ -13,6 +13,8 @@ if [[ "${1:-}" == "--test-tools" ]]; then
 fi
 OUT="${1:-$HERE/build}"
 mkdir -p "$OUT"
+# §REVIEW-1215 R030：manifest 的 library_path 相對 manifest 目錄解析，輸出目錄必須先正規化成絕對路徑
+OUT="$(cd "$OUT" && pwd)"
 # 產生的包裝每次都重產（一定要和產生器、和這台的 Vulkan 標頭一致；曾有一次 ASan 版用到舊的，兩條執行緒同時錄同一條
 # command buffer）。放在輸出目錄，原始碼目錄不放產生的檔（引號 include 會先找原始碼目錄）
 bash "$HERE/gen/gen_all.sh" "$OUT/gen"

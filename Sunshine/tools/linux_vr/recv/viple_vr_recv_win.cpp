@@ -365,6 +365,8 @@ namespace {
   // 每個 descriptor pool 放得下幾條連線的環（每條 kSlots 個 set）；同一張卡上同時有兩條（vxr1x2 的同一張卡）再加上重連
   constexpr uint32_t kRingsPerDevice = 8;
 
+  void vk_device_destroy(Vk &V);
+
   bool vk_device_init(Vk &V) {
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(V.phys, &nq, nullptr);
@@ -373,6 +375,14 @@ namespace {
     V.qf = UINT32_MAX;
     for (uint32_t i = 0; i < nq && V.qf == UINT32_MAX; i++)
       if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) V.qf = i;
+    if (V.qf == UINT32_MAX) {
+      logf("ERROR vk_device_init: 沒有 compute queue family");
+      return false;
+    }
+    auto fail = [&]() {
+      vk_device_destroy(V);  // §REVIEW-1215 R032：任何一步失敗都要回收已建立的 VkDevice／物件，不能只 return false
+      return false;
+    };
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = V.qf;
@@ -387,25 +397,42 @@ namespace {
     VkResult r = vkCreateDevice(V.phys, &dci, nullptr, &V.dev);
     if (r != VK_SUCCESS) {
       logf("ERROR vkCreateDevice %d", (int) r);
+      V.dev = VK_NULL_HANDLE;
       return false;
     }
     vkGetDeviceQueue(V.dev, V.qf, 0, &V.q);
     VkCommandPoolCreateInfo cpi {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpi.queueFamilyIndex = V.qf;
-    vkCreateCommandPool(V.dev, &cpi, nullptr, &V.pool);
+    r = vkCreateCommandPool(V.dev, &cpi, nullptr, &V.pool);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateCommandPool %d", (int) r);
+      return fail();
+    }
     VkCommandBufferAllocateInfo cai {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cai.commandPool = V.pool;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
-    vkAllocateCommandBuffers(V.dev, &cai, &V.cb);
+    r = vkAllocateCommandBuffers(V.dev, &cai, &V.cb);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkAllocateCommandBuffers %d", (int) r);
+      return fail();
+    }
     VkFenceCreateInfo fci {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    vkCreateFence(V.dev, &fci, nullptr, &V.fence);
+    r = vkCreateFence(V.dev, &fci, nullptr, &V.fence);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateFence %d", (int) r);
+      return fail();
+    }
     VkSamplerCreateInfo sci {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.unnormalizedCoordinates = VK_FALSE;
-    vkCreateSampler(V.dev, &sci, nullptr, &V.sampler);
+    r = vkCreateSampler(V.dev, &sci, nullptr, &V.sampler);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateSampler %d", (int) r);
+      return fail();
+    }
     VkDescriptorSetLayoutBinding b[2] {};
     b[0].binding = 0;
     b[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -418,19 +445,31 @@ namespace {
     VkDescriptorSetLayoutCreateInfo dli {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dli.bindingCount = 2;
     dli.pBindings = b;
-    vkCreateDescriptorSetLayout(V.dev, &dli, nullptr, &V.dsl);
+    r = vkCreateDescriptorSetLayout(V.dev, &dli, nullptr, &V.dsl);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateDescriptorSetLayout %d", (int) r);
+      return fail();
+    }
     VkPushConstantRange pcr {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
     VkPipelineLayoutCreateInfo pli {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &V.dsl;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
-    vkCreatePipelineLayout(V.dev, &pli, nullptr, &V.pl);
+    r = vkCreatePipelineLayout(V.dev, &pli, nullptr, &V.pl);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreatePipelineLayout %d", (int) r);
+      return fail();
+    }
     VkShaderModuleCreateInfo smi {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = sizeof(kReadbackSpv);
     smi.pCode = kReadbackSpv;
     VkShaderModule sm = VK_NULL_HANDLE;
-    vkCreateShaderModule(V.dev, &smi, nullptr, &sm);
+    r = vkCreateShaderModule(V.dev, &smi, nullptr, &sm);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateShaderModule %d", (int) r);
+      return fail();
+    }
     VkComputePipelineCreateInfo cpci {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -441,7 +480,7 @@ namespace {
     vkDestroyShaderModule(V.dev, sm, nullptr);
     if (r != VK_SUCCESS) {
       logf("ERROR compute pipeline %d", (int) r);
-      return false;
+      return fail();  // §REVIEW-1215 R032：原本這裡直接 return 洩漏 VkDevice 與所有已建立物件
     }
     VkDescriptorPoolSize ps[2] {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots * kRingsPerDevice}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSlots * kRingsPerDevice}};
     VkDescriptorPoolCreateInfo dpi {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -449,7 +488,11 @@ namespace {
     dpi.maxSets = kSlots * kRingsPerDevice;
     dpi.poolSizeCount = 2;
     dpi.pPoolSizes = ps;
-    vkCreateDescriptorPool(V.dev, &dpi, nullptr, &V.dpool);
+    r = vkCreateDescriptorPool(V.dev, &dpi, nullptr, &V.dpool);
+    if (r != VK_SUCCESS) {
+      logf("ERROR vkCreateDescriptorPool %d", (int) r);
+      return fail();
+    }
     logf("vulkan: device '%s' queue family %u", V.name.c_str(), V.qf);
     return true;
   }
@@ -488,13 +531,13 @@ namespace {
   void vk_device_destroy(Vk &V) {
     if (!V.dev) return;
     vkDeviceWaitIdle(V.dev);
-    vkDestroyDescriptorPool(V.dev, V.dpool, nullptr);
-    vkDestroyPipeline(V.dev, V.pipe, nullptr);
-    vkDestroyPipelineLayout(V.dev, V.pl, nullptr);
-    vkDestroyDescriptorSetLayout(V.dev, V.dsl, nullptr);
-    vkDestroySampler(V.dev, V.sampler, nullptr);
-    vkDestroyFence(V.dev, V.fence, nullptr);
-    vkDestroyCommandPool(V.dev, V.pool, nullptr);
+    if (V.dpool) vkDestroyDescriptorPool(V.dev, V.dpool, nullptr);
+    if (V.pipe) vkDestroyPipeline(V.dev, V.pipe, nullptr);
+    if (V.pl) vkDestroyPipelineLayout(V.dev, V.pl, nullptr);
+    if (V.dsl) vkDestroyDescriptorSetLayout(V.dev, V.dsl, nullptr);
+    if (V.sampler) vkDestroySampler(V.dev, V.sampler, nullptr);
+    if (V.fence) vkDestroyFence(V.dev, V.fence, nullptr);
+    if (V.pool) vkDestroyCommandPool(V.dev, V.pool, nullptr);
     vkDestroyDevice(V.dev, nullptr);
     V.dev = VK_NULL_HANDLE;
   }
@@ -565,6 +608,22 @@ namespace {
       logf("ERROR InitMsg vk_format=%u 不是 37／44", m.vk_format);
       return false;
     }
+    // §REVIEW-1215 R032：InitMsg 來自同工作階段的使用者程序，尺寸關係不可信任。先前只驗格式與 alloc_size，
+    // width=100/eye_width=100 會讓 verify_eye／dump_ppm_part／read_code 讀出 m.width*m.height*4 的映射之外。
+    const uint32_t min_eye_w = viple_test::kCodeX + viple_test::kCodeBits * viple_test::kCodeCell;
+    const uint32_t min_h = viple_test::kCodeY + viple_test::kCodeCell;
+    constexpr uint32_t kMaxWidth = 16384, kMaxHeight = 8192;
+    bool dims_ok = m.width > 0 && m.height > 0 && m.width <= kMaxWidth && m.height <= kMaxHeight && m.eye_width > 0 && m.eye_width <= m.width;
+    if (r.rsv.eye >= 0) {
+      dims_ok = dims_ok && m.eye_width == m.width && m.width >= min_eye_w && m.height >= min_h;
+    } else {
+      dims_ok = dims_ok && (uint64_t) m.width >= 2ull * m.eye_width && m.eye_width >= min_eye_w && m.height >= min_h;
+    }
+    if (!dims_ok) {
+      logf("ERROR InitMsg 尺寸不合法（width=%u height=%u eye_width=%u reserved=0x%x）：需並排 width>=2*eye_width 或單眼 eye_width==width，且高度/眼寬足夠測試圖樣", m.width, m.height,
+        m.eye_width, m.reserved);
+      return false;
+    }
     const VkImageUsageFlags usage = r.rsv.source == 1 ? (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
                                                       : (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     for (int i = 0; i < kSlots; i++) {
@@ -628,7 +687,7 @@ namespace {
     bai.memoryTypeIndex = find_mem(V, breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (bai.memoryTypeIndex == UINT32_MAX) bai.memoryTypeIndex = find_mem(V, breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     if (bai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(V.dev, &bai, nullptr, &r.buf_mem) != VK_SUCCESS) return false;
-    vkBindBufferMemory(V.dev, r.buf, r.buf_mem, 0);
+    if (vkBindBufferMemory(V.dev, r.buf, r.buf_mem, 0) != VK_SUCCESS) return false;  // §REVIEW-1215 R032：同類，檢查 Vulkan 回傳值
     if (vkMapMemory(V.dev, r.buf_mem, 0, VK_WHOLE_SIZE, 0, &r.map) != VK_SUCCESS) return false;
     for (int i = 0; i < kSlots; i++) {
       VkDescriptorSetAllocateInfo dai {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -722,9 +781,19 @@ namespace {
   // 一眼（eye）在 rgba 裡 [x0, x0+eye_w) 那一段：先讀條碼拿到幀號與眼別，再照 viple_xr_test_pattern.h 算應有的值逐位元組比。
   // 結果放在 v 的第 slot 格（並排時 slot＝eye；單眼的擷取只有第 0 格）
   void verify_eye(Verify &v, uint32_t slot, uint32_t eye, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t x0, uint32_t eye_w) {
+    if (!rgba || x0 > w || eye_w > w - x0) {  // §REVIEW-1215 R032：送出前再檢查區域在影像範圍內
+      v.bad_bytes++;
+      if (v.first_bad_eye < 0) v.first_bad_eye = (int) eye;
+      return;
+    }
     const size_t pitch = (size_t) w * 4;
     const uint8_t *base = rgba + (size_t) x0 * 4;
-    const uint64_t code = viple_test::read_code(base, pitch);
+    uint64_t code = 0;
+    if (!viple_test::read_code(base, pitch, w - x0, h, &code)) {
+      v.bad_bytes++;
+      if (v.first_bad_eye < 0) v.first_bad_eye = (int) eye;
+      return;
+    }
     v.frame[slot] = (uint32_t) code;
     v.eye[slot] = (uint32_t) (code >> 32) & 15u;
     const uint32_t cmp = O.ignore_alpha ? 3 : 4;
@@ -760,6 +829,10 @@ namespace {
   }
 
   void dump_ppm_part(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t x0, uint32_t eye_w, const std::string &path) {
+    if (!rgba || x0 > w || eye_w > w - x0) {  // §REVIEW-1215 R032：避免傾印越界讀到的記憶體
+      logf("dump: refused out-of-bounds region x0=%u eye_w=%u width=%u (%s)", x0, eye_w, w, path.c_str());
+      return;
+    }
     FILE *f = fopen(path.c_str(), "wb");
     if (!f) {
       logf("dump: cannot write %s", path.c_str());

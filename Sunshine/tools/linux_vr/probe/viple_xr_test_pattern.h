@@ -72,14 +72,20 @@ namespace viple_test {
   }
 
   /// 從 RGBA 影像（row_pitch 以位元組計）讀條碼。每格取中心像素的 R 是否 > 127。
-  inline uint64_t read_code(const uint8_t *rgba, size_t row_pitch) {
+  /// §REVIEW-1215 R032：改為接受寬高並先檢查條碼區域在影像範圍內；越界時回 false，不再直接讀出界。
+  inline bool read_code(const uint8_t *rgba, size_t row_pitch, uint32_t w, uint32_t h, uint64_t *out) {
+    if (!rgba || !out) return false;
+    const uint32_t need_w = kCodeX + kCodeBits * kCodeCell;
+    const uint32_t need_h = kCodeY + kCodeCell;
+    if (w < need_w || h < need_h || row_pitch < (size_t) w * 4) return false;
     uint64_t v = 0;
     const uint32_t cy = kCodeY + kCodeCell / 2;
     for (uint32_t i = 0; i < kCodeBits; i++) {
       const uint32_t cx = kCodeX + i * kCodeCell + kCodeCell / 2;
       if (rgba[(size_t) cy * row_pitch + (size_t) cx * 4] > 127) v |= (uint64_t) 1 << i;
     }
-    return v;
+    *out = v;
+    return true;
   }
 
 }  // namespace viple_test
