@@ -158,6 +158,9 @@ CenteredGridView {
     {
         var model = Qt.createQmlObject('import AppModel 1.0; AppModel {}', parent, '')
         // vrOnly 在融合清單裡會被忽略。video 磚只在這個建置有播放器時加（Windows 的 noxr 測試通常沒有）
+        // §REVIEW-1215 SV-R051：不修——appModel 是持續繫結，這裡讀 vrMode，融合清單（頭盔）裡 setVrMode() 一呼叫就重建模型（選取與捲動位置消失）；頭盔介面的清單重建時機沒有頭盔可驗。
+        // §REVIEW-1215 SV-R051：不修——模型的 parent 仍是 StackView（頁面 pop 後不會跟著銷毀）：改 parent 會動到模型的生命週期，
+        // 交給 QuitSegue／StreamSegue 的頁面還在用它，要實跑整個開流、結束流程才確認得了
         model.initialize(ComputerManager, computerIndex, showHiddenGames, VrLauncher.vrMode,
                          VrLauncher.available, VrLauncher.playerAvailable)
         return model
@@ -432,7 +435,8 @@ CenteredGridView {
                                            : libraryBanner.width - 64)
 
                 Text {
-                    text: qsTr("FEATURED") + " · 01 / " + ("0" + appGrid.count).slice(-2)
+                    // §REVIEW-1215 SV-R051：原本的 ("0" + count).slice(-2) 只留最後兩個字元，100 款以上會顯示成「00」「40」
+                    text: qsTr("FEATURED") + " · 01 / " + (appGrid.count < 10 ? "0" : "") + appGrid.count
                     font.family: "IBM Plex Mono"
                     font.pointSize: 9
                     font.letterSpacing: 1.8

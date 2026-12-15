@@ -1121,6 +1121,10 @@ void MediaPipeline::audioThread()
                 // 不這樣做的話時鐘會一直以為聲音還連續，影像和聲音從此差一截
                 const double writePts = m_RingReadPts + static_cast<double>(m_RingFill) / kOutRate;
                 const double gap = pts - writePts;
+                // §REVIEW-1215 SV-R056：不修——靜音要「一次塞得下」才補：間隙 ≥ 0.5 秒（環狀緩衝只有 kRingFrames）或緩衝接近滿時
+                // 什麼都不做，m_RingReadPts 從此少了那段間隙，影音偏移留到下一次 seek。改成分批補靜音或清緩衝重設時鐘都會
+                // 動到影音同步的節拍（補多久、何時硬對齊、大跳躍的上限），要拿時間戳有缺口的檔案實際播放聽過看過才能定，
+                // 這一輪不能執行程式
                 if (gap > kAudioGapSec && gap < 2.0 && m_RingFill + static_cast<size_t>(gap * kOutRate) < kRingFrames) {
                     const size_t silence = static_cast<size_t>(gap * kOutRate);
                     size_t w = (m_RingRead + m_RingFill) % kRingFrames;

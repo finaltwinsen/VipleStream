@@ -968,17 +968,29 @@ void XrShell::scheduleEndStream(int seconds)
 bool XrShell::startStream(const QString& hostAddress, const QString& appName, bool takeover, bool desktop)
 {
 #ifdef Q_OS_ANDROID
+    // §REVIEW-1215 SV-R049：app 名稱來自主機的 app 清單（只截長、不濾控制字元），帶換行時 log 會被拆成像另一條系統訊息。
+    // 做法同 vrlauncher.cpp 的 logSafe()（那個在匿名命名空間裡，這裡拿不到）：控制字元換成空白、截到 200 字。只影響 log
+    auto shellLogSafe = [](const QString& text) {
+        QString cleaned;
+        const int n = qMin(int(text.size()), 200);
+        cleaned.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            const ushort u = text.at(i).unicode();
+            cleaned.append((u < 0x20 || u == 0x7F) ? QChar(QLatin1Char(' ')) : text.at(i));
+        }
+        return cleaned;
+    };
     if (m_StreamLauncher != nullptr || m_StreamSlot->session != nullptr) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] a stream is already starting or running; ignoring \"%s\"",
-                    qPrintable(appName));
+                    qPrintable(shellLogSafe(appName)));
         return false;
     }
     // 同 `stream --display-target pcvr`：Session 從偏好設定讀顯示目標（CLI 也是改這一份記憶體）
     StreamingPreferences* prefs = StreamingPreferences::get();
     prefs->displayTarget = desktop ? StreamingPreferences::DT_XR_DESKTOP : StreamingPreferences::DT_PCVR;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-QUEST-SHELL] game selected: app=\"%s\" host=%s -> %s, starting in this process", qPrintable(appName),
-                qPrintable(hostAddress), desktop ? "XR desktop" : "PCVR");
+                "[VIPLE-QUEST-SHELL] game selected: app=\"%s\" host=%s -> %s, starting in this process", qPrintable(shellLogSafe(appName)),
+                qPrintable(shellLogSafe(hostAddress)), desktop ? "XR desktop" : "PCVR");
 
     auto* launcher = new CliStartStream::Launcher(hostAddress, appName, prefs, this);
     launcher->setTakeover(takeover);
@@ -997,7 +1009,7 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
     connect(launcher, &CliStartStream::Launcher::searchingApp, this, []() {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] stream: loading the app list");
     });
-    connect(launcher, &CliStartStream::Launcher::sessionCreated, this, [this, launcher, releaseStreamManager](QString sessionAppName, Session* session) {
+    connect(launcher, &CliStartStream::Launcher::sessionCreated, this, [this, launcher, releaseStreamManager, shellLogSafe](QString sessionAppName, Session* session) {
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }
@@ -1009,7 +1021,7 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
         connect(session, &Session::sessionFinished, this, [this](int rc) { m_StreamResult = rc; });
         connect(session, &Session::readyForDeletion, this, &XrShell::onStreamEnded, Qt::QueuedConnection);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] handing the headset to the stream for \"%s\"",
-                    qPrintable(sessionAppName));
+                    qPrintable(shellLogSafe(sessionAppName)));
         // QML 的 StreamSegue 在 start() 之前先呼叫 initialize()（探測解碼器、PCVR 的 XR bring-up、/launch 的參數）；
         // 少了這一步 displayTarget 不會生效，host 會用平面模式開 VR-only 的遊戲（VR_NEEDS_VR_CLIENT）。
         // 傳離屏的 QQuickWindow：initialize() 會用它找「Qt 介面在哪個螢幕」（沒有視窗平台時只是查一下）
@@ -1035,8 +1047,8 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
         }
         session->start();
     });
-    auto fail = [this, launcher, releaseStreamManager](const QString& text) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] could not start the stream: %s", qPrintable(text));
+    auto fail = [this, launcher, releaseStreamManager, shellLogSafe](const QString& text) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] could not start the stream: %s", qPrintable(shellLogSafe(text)));
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }
@@ -1048,9 +1060,9 @@ bool XrShell::startStream(const QString& hostAddress, const QString& appName, bo
         scheduleRender(true);
     };
     connect(launcher, &CliStartStream::Launcher::failed, this, fail);
-    connect(launcher, &CliStartStream::Launcher::appQuitRequired, this, [this, launcher, releaseStreamManager](QString runningApp) {
+    connect(launcher, &CliStartStream::Launcher::appQuitRequired, this, [this, launcher, releaseStreamManager, shellLogSafe](QString runningApp) {
         const QString text = tr("Another app ('%1') is running on the host.").arg(runningApp);
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] %s", qPrintable(text));
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] %s", qPrintable(shellLogSafe(text)));
         if (m_StreamLauncher == launcher) {
             m_StreamLauncher = nullptr;
         }

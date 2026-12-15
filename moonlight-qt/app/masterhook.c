@@ -126,8 +126,20 @@ int drmModeSetCrtc(int fd, uint32_t crtcId, uint32_t bufferId,
         // Store the CRTC configuration so we can restore it later
         g_QtCrtcState = drmModeGetCrtc(fd, crtcId);
         g_QtCrtcConnectors = calloc(count, sizeof(*g_QtCrtcConnectors));
-        memcpy(g_QtCrtcConnectors, connectors, count * sizeof(*connectors));
-        g_QtCrtcConnectorCount = count;
+        if (count > 0 && g_QtCrtcConnectors == NULL) {
+            // §REVIEW-1215 SV-R053：配置失敗時不可 memcpy 進 NULL；整份快照作廢（close() 的還原以 g_QtCrtcState 是否為 NULL 把關）
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Failed to allocate the CRTC connector snapshot");
+            if (g_QtCrtcState) {
+                drmModeFreeCrtc(g_QtCrtcState);
+                g_QtCrtcState = NULL;
+            }
+            g_QtCrtcConnectorCount = 0;
+        }
+        else {
+            memcpy(g_QtCrtcConnectors, connectors, count * sizeof(*connectors));
+            g_QtCrtcConnectorCount = count;
+        }
     }
     pthread_mutex_unlock(&g_DrmStateLock);
     return err;

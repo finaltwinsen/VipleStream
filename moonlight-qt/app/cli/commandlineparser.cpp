@@ -1310,7 +1310,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         // §VR-UNWARP-MAX（dev）：量「還原後的影像有多大」對頭盔功耗的影響（11-10：2.0 倍比關掉注視點多約 4 W）
         bool ok = false;
         const double v = parser.value("vr-unwarp-max").toDouble(&ok);
-        if (!ok || v < 1.0 || v > 2.0) {
+        // §REVIEW-1215 SV-R050：toDouble 接受 "nan"，而 NaN 的 < 與 > 都是 false；改成 !(範圍內) 才擋得住
+        if (!ok || !(v >= 1.0 && v <= 2.0)) {
             parser.showError(QString("vr-unwarp-max must be within 1.0-2.0: %1").arg(parser.value("vr-unwarp-max")));
         }
         preferences->vrUnwarpMax = v;
@@ -1333,7 +1334,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         for (int i = 0; i < 3 && i < parts.size(); i++) {
             v[i] = parts.at(i).trimmed().toFloat(&ok[i]);
         }
-        if (parts.size() != 3 || !ok[0] || !ok[1] || !ok[2] || std::fabs(v[0]) > 1.0f || std::fabs(v[1]) > 1.0f || std::fabs(v[2]) > 1.0f) {
+        // §REVIEW-1215 SV-R050：同上，NaN 要擋
+        if (parts.size() != 3 || !ok[0] || !ok[1] || !ok[2] || !(std::fabs(v[0]) <= 1.0f) || !(std::fabs(v[1]) <= 1.0f) || !(std::fabs(v[2]) <= 1.0f)) {
             parser.showError(QString("vr-test-pose-offset: expected <x>,<y>,<z> in metres, each within +-1 (got '%1')").arg(spec));
         }
         xrdev::poseOffsetX.store(v[0], std::memory_order_relaxed);
@@ -1529,7 +1531,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     if (parser.isSet("vr-latch-delay")) {
         bool ok = false;
         const double ms = parser.value("vr-latch-delay").toDouble(&ok);
-        if (!ok || ms < 0.0 || ms > 20.0) {
+        if (!ok || !(ms >= 0.0 && ms <= 20.0)) {  // §REVIEW-1215 SV-R050：同上，NaN 要擋
             parser.showError(QString("vr-latch-delay must be a number of milliseconds within 0-20: %1").arg(parser.value("vr-latch-delay")));
         }
         preferences->vrLatchDelayMs = ms;
@@ -1676,7 +1678,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     if (parser.isSet("vr-overscan")) {
         bool ok = false;
         const double deg = parser.value("vr-overscan").toDouble(&ok);
-        if (!ok || deg < 0.0 || deg > 10.0) {
+        if (!ok || !(deg >= 0.0 && deg <= 10.0)) {  // §REVIEW-1215 SV-R050：同上，NaN 要擋
             parser.showError(QString("vr-overscan must be a number of degrees within 0-10: %1").arg(parser.value("vr-overscan")));
         }
         preferences->vrOverscanDeg = deg;
@@ -1861,7 +1863,8 @@ void PlayCommandLineParser::parse(const QStringList &args)
         volume = getBoundedIntOption(parser, "volume", 0, 200) / 100.0f;
     }
     if (parser.isSet("screen")) {
-        const QString v = parser.getChoiceOptionValue("screen");
+        // §REVIEW-1215 SV-R050：選項驗證不分大小寫，比對前先轉小寫（原本 --screen L 會默默變成中）
+        const QString v = parser.getChoiceOptionValue("screen").toLower();
         screenPreset = v == QLatin1String("s") ? 0 : (v == QLatin1String("l") ? 2 : 1);
     }
     audioSource = parser.value("audio-url");

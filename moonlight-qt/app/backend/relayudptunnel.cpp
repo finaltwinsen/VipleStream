@@ -266,8 +266,11 @@ void RelayUdpTunnel::run() {
     while (hsResp.size() < 8192 && !m_Stop.load()) {
         if (ws->bytesAvailable() == 0 && !ws->waitForReadyRead(5000)) break;
         QByteArray chunk = ws->peek(ws->bytesAvailable());
-        int endIdx = chunk.indexOf("\r\n\r\n");
-        if (endIdx >= 0) { hsResp.append(ws->read(endIdx + 4)); break; }
+        // §REVIEW-1215 SV-R048：終止符可能被 TCP 切在兩次讀取之間；改在「已讀的＋這次 peek 到的」裡找
+        // （從舊資料的最後 3 個位元組起），找到時只從 socket 讀到終止符為止，後面的訊框留給 FrameDecoder
+        const int prevLen = hsResp.size();
+        int endIdx = QByteArray(hsResp + chunk).indexOf("\r\n\r\n", qMax(0, prevLen - 3));
+        if (endIdx >= 0) { hsResp.append(ws->read(endIdx + 4 - prevLen)); break; }
         hsResp.append(ws->readAll());
     }
     // §REVIEW-1215 R048：不修——握手照舊只看回應裡有沒有 101。照 RFC 6455 驗 Sec-WebSocket-Accept 的話，

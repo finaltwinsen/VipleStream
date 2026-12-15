@@ -33,6 +33,10 @@ std::once_flag    g_initOnce;
 // %TEMP% (or fallback to current dir) joined with our prefix + timestamp.
 static std::string makeDumpPath(const char* extension)
 {
+    // §REVIEW-1215 SV-R065：不修——窄字元 getenv＋fopen 在 %TEMP% 含目前系統 code page 表示不了的字元時（例如英文系統、
+    // 中文使用者名稱）開檔會失敗，傾印寫不出來、只留一行錯誤 log；code page 表示得了時沒問題。改成寬字元要重寫這個
+    // 函式與兩個回呼的開檔與 log；只有 NVIDIA 顯卡＋有 Aftermath 的建置＋真的發生 device-lost＋這種帳號才驗得到，
+    // 這個環境湊不出來。後果只是少一份診斷傾印
     const char* tempDir = std::getenv("TEMP");
     if (!tempDir || !*tempDir) tempDir = std::getenv("TMP");
     if (!tempDir || !*tempDir) tempDir = ".";

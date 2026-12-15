@@ -603,6 +603,8 @@ private:
             // Check if we failed after all retry attempts
             // §REVIEW-1111：寫入要拿寫鎖——別的執行緒是拿著讀鎖在讀 state／onlineViaRelay 的
             // （原本的註解說「這條是唯一寫入的執行緒所以不用鎖」，那只保證了寫與寫不衝突）。
+            // §REVIEW-1215 SV-R046：不修——輪詢途中被中斷的執行緒仍會寫入這一輪的結果，可能蓋掉新執行緒較新的狀態。
+            // 跳過寫入會留下 state 與 onlineViaRelay 不一致的半套狀態；要修得讓新舊輪詢帶世代編號，沒有實測不動。
             {
                 QWriteLocker computerLock(&m_Computer->lock);
                 if (!online && m_Computer->state != NvComputer::CS_OFFLINE) {

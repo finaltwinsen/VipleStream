@@ -179,6 +179,19 @@ public:
                 return;
             }
             QWriteLocker lock(&m_Computer->lock);
+            // §REVIEW-1215 SV-R050：/applist 回來的 hidden／directLaunch 都是預設 false，直接蓋掉的話之後 saveHost 會把
+            // 使用者在介面設的「隱藏」「直接啟動」寫掉。照 NvComputer::updateAppList 的做法，先用 id 沿用現有清單的這兩個旗標。
+            // 不修的部分——筆數／字串上限與排序仍沒有套用：那要呼叫 private 的 updateAppList（得改 nvcomputer.h，不在這一組的範圍）。
+            // 雙層比對每次 PCVR 啟動只跑一次（不是每輪輪詢），不另外建雜湊表
+            for (NvApp& fresh : list) {
+                for (const NvApp& existing : std::as_const(m_Computer->appList)) {
+                    if (existing.id == fresh.id) {
+                        fresh.hidden = existing.hidden;
+                        fresh.directLaunch = existing.directLaunch;
+                        break;
+                    }
+                }
+            }
             m_Computer->appList = list;
         } catch (...) {
             // 抓不到就算了：之後的輪詢還會送 ComputerUpdated，逾時前仍有機會找到

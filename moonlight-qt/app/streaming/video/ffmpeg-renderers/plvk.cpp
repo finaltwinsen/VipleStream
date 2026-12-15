@@ -1871,8 +1871,10 @@ void main() {
     // ¼ MV unit = 2 ¼ res pixel = 2 ½ res pixel.  Scale ×2 → ½ res integer.
     if (p.hasCoarserMvPredictor != 0u) {
         int coarserMvW = int(p.halfMvWidth) / 2;
-        int qBx = int(blockX) / 2;
-        int qBy = int(blockY) / 2;
+        // §REVIEW-1215 SV-R062：½ 階的 block 維度是奇數時（例如 1080p 的 67 列），最後一列／欄除以 2 會超出
+        // ¼ 階 MV 緩衝區（以整數除法 (w/2)*(h/2) 配置）；夾在上一階範圍內
+        int qBx = min(int(blockX) / 2, max(coarserMvW - 1, 0));
+        int qBy = min(int(blockY) / 2, max(int(p.halfMvHeight) / 2 - 1, 0));
         int qIdx = (qBy * coarserMvW + qBx) * 2;
         ivec2 quarterMV_Q1 = ivec2(coarserMV.data[qIdx], coarserMV.data[qIdx + 1]);
         ivec2 quarterMV_int = ivec2(
@@ -2157,8 +2159,10 @@ void main() {
     // ½ res MV unit Q1 = 1× res 1 pixel; scale ×2 取得 1× res Q1 → integer.
     if (p.hasHalfMvPredictor != 0u) {
         int halfMvW = int(p.mvWidth) / 2;
-        int halfBx = int(blockX) / 2;
-        int halfBy = int(blockY) / 2;
+        // §REVIEW-1215 SV-R062：block 維度是奇數時（例如 1080p 的 135 列），最後一列／欄除以 2 會超出
+        // ½ 階 MV 緩衝區（以整數除法 (w/2)*(h/2) 配置）；夾在上一階範圍內
+        int halfBx = min(int(blockX) / 2, max(halfMvW - 1, 0));
+        int halfBy = min(int(blockY) / 2, max(int(p.mvHeight) / 2 - 1, 0));
         int halfIdx = (halfBy * halfMvW + halfBx) * 2;
         ivec2 halfMV_Q1 = ivec2(halfMV.data[halfIdx], halfMV.data[halfIdx + 1]);
         ivec2 halfMV_int = ivec2(
@@ -6428,6 +6432,9 @@ bool PlVkRenderer::prepareDecoderContext(AVCodecContext *context, AVDictionary *
                     "Using Vulkan video decoding");
 
         context->hw_device_ctx = av_buffer_ref(m_HwDeviceCtx);
+        if (context->hw_device_ctx == nullptr) {  // §REVIEW-1215 SV-R058：配置失敗要回 false，不能當成功
+            return false;
+        }
     }
     else {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

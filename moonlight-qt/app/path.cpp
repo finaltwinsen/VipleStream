@@ -105,6 +105,10 @@ QString Path::getDataFilePath(QString fileName)
     }
 
     // Check the current directory
+    // §REVIEW-1215 SV-R053：不修——工作目錄仍排在 AppDataLocation、../share 與 QRC 之前，只存在於那三處的檔案
+    //（Linux 的 flownet.param、shader、gamecontrollerdb.txt）會被工作目錄的同名檔蓋過。把這一段往後移或限定 portable
+    // 才查，會改變資料檔的搜尋順序：從原始碼樹或建置輸出目錄執行（開發、測試腳本）目前是靠這一段撿到比 QRC 新的檔，
+    // 改了要在 Windows 與 Linux 兩邊的安裝版、portable 版與開發樹各跑一次才知道有沒有哪個檔找不到
     candidatePath = QDir(QDir::currentPath()).absoluteFilePath(fileName);
     if (QFile::exists(candidatePath)) {
         logFoundOnce(fileName, candidatePath);

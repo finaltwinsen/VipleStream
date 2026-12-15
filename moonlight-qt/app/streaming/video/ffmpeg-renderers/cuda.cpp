@@ -35,6 +35,9 @@ bool CUDARenderer::initialize(PDECODER_PARAMETERS)
 bool CUDARenderer::prepareDecoderContext(AVCodecContext* context, AVDictionary**)
 {
     context->hw_device_ctx = av_buffer_ref(m_HwContext);
+    if (context->hw_device_ctx == nullptr) {  // §REVIEW-1215 SV-R058：配置失敗要回 false，不能當成功
+        return false;
+    }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Using CUDA accelerated decoder");

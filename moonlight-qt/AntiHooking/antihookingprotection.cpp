@@ -140,9 +140,10 @@ private:
         int uniChars = MultiByteToWideChar(CP_THREAD_ACP, 0, lpLibFileName, -1, nullptr, 0);
         if (uniChars > 0) {
             PWCHAR wideBuffer = new WCHAR[uniChars];
+            // §REVIEW-1215 SV-R045：cchWideChar 的單位是字元數，原本多乘了 sizeof(WCHAR)（緩衝區只有 uniChars 個 WCHAR）
             uniChars = MultiByteToWideChar(CP_THREAD_ACP, 0,
                                            lpLibFileName, -1,
-                                           wideBuffer, uniChars * sizeof(WCHAR));
+                                           wideBuffer, uniChars);
             if (uniChars > 0) {
                 bool ret = isImageBlacklistedW(wideBuffer);
                 delete[] wideBuffer;

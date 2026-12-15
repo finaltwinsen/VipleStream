@@ -77,6 +77,15 @@ public:
         // slot.  Controls UNDEFINED→DPB vs DPB→DPB barrier on subsequent decodes.
         bool           layoutInited  = false;
 
+        // §REVIEW-1215 SV-R066：基底 VkPicIf 的這三個欄位沒有預設值，AV1 parser 會讀參考 picture 的值；
+        // 先歸零，實際尺寸由 DecodePicture 的 AV1 分支填入。
+        VkFrucDpbPicture()
+        {
+            decodeWidth = 0;
+            decodeHeight = 0;
+            decodeSuperResWidth = 0;
+        }
+
         // §REVIEW-1215 R066：遮蔽 vkPicBuffBase::Reset()，避免渲染器拆除 pool 時
         // 在 parser 仍持有 slot 參照下直接呼叫 Reset() 把 refcount 歸零破壞協定；
         // parser 的 Release() 仍走基底版 Reset()，GPU handle 由 destroyDpbImagePool 清除。

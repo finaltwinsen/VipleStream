@@ -2278,6 +2278,10 @@ int NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     std::vector<ncnn::vk_constant_type> preConsts(2);
     preConsts[0].i = W;
     preConsts[1].i = H;
+    // §REVIEW-1215 SV-R061：不修——dispatcher 是 (W,H,3) 的 curr_vk，z 方向多跑 3 份（shader 不看 z，三份寫的內容相同，
+    // 結果正確、只是 GPU 工作量 3 倍）。手邊沒有形狀確定是 W×H×1 的 VkMat：m_TimestepVkMat 經 VkTransfer::record_upload
+    // （flatten 預設 true）上傳後會變成一維，拿來當 dispatcher 反而只跑得到最上面 8 列；要另建一個只當形狀用的 mat，
+    // 得實跑 VIPLE_FRUC_NCNN_SHARED=1 確認，這條實驗路徑目前沒有人在用
     cmd.record_pipeline(m_PipelinePre,
                         std::vector<ncnn::VkMat>{ m_PackedInVkMat, curr_vk },
                         preConsts, curr_vk);
@@ -2312,9 +2316,12 @@ int NcnnFRUC::submitFrameShared(ID3D11DeviceContext* ctx)
     std::vector<ncnn::vk_constant_type> postConsts(2);
     postConsts[0].i = W;
     postConsts[1].i = H;
+    // §REVIEW-1215 SV-R061：m_PackedOutVkMat 是一維（w=W*H、h=1），當 dispatcher 時 y 方向只有 1 個 workgroup，
+    // 只有最上面 8 列被寫入；改用和 pre shader 相同、形狀確定是 (W,H,3) 的 curr_vk 當形狀（shader 以 x<W、y<H 為界，
+    // 不看 z；z 方向 3 份寫的內容相同）
     cmd.record_pipeline(m_PipelinePost,
                         std::vector<ncnn::VkMat>{ out_vk, m_PackedOutVkMat },
-                        postConsts, m_PackedOutVkMat);
+                        postConsts, curr_vk);
 
     // Save curr → prev for next frame.
     cmd.record_clone(curr_vk, m_PrevVkMat, ncnn::Option());

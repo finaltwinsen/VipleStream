@@ -656,6 +656,9 @@ void XrVrControllers::updateButtons(bool focused, uint64_t syncDoneNs)
     }
     // §REVIEW-1215 R076：不修——kbAnyHeld 只看扳機、握把、Menu，鍵盤關掉時還按著的面鍵（A／B／搖桿按壓等）在這三個
     // 放開後會被當成一次新的按下送給遊戲。要改的是遮罩解除的條件（輸入狀態機），得戴頭盔實際開關鍵盤確認不會卡住遮罩，沒有機器
+    // §REVIEW-1215 SV-R076：不修——live 含 focused，失焦那一格三個鍵都算放開：遮罩被提前解除、menu＋grip 的計時與
+    // m_KbComboFired 歸零。手沒放開就重新取得焦點時，組合會再觸發一次、還按著的鍵變成新的按下。要改的是失焦時遮罩與
+    // 組合狀態保留不保留（輸入狀態機的轉移），得戴頭盔讓系統覆蓋層搶焦點實測遮罩不會卡住，沒有機器
     bool kbAnyHeld = false;
     for (int h = 0; h < 2; h++) {
         const bool live = focused && !m_TestInput && m_KbKey;

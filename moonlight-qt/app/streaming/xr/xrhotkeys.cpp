@@ -91,15 +91,26 @@ QImage renderPanel(Kind kind, int scalePct, QImage::Format format, int renderPct
         p.fillPath(chip, QColor(60, 66, 76, 230));
         p.setFont(kf);
         p.setPen(QColor(255, 255, 255));
-        p.drawText(QRect(x + 12, y, keyW - 12, rowH), Qt::AlignLeft | Qt::AlignVCenter, keys);
+        // §REVIEW-1215 SV-R073：縮到 18 px 仍放不下（painter 量的寬度超過格子）才加省略號，原本是被矩形硬裁、沒有省略
+        QString keysShown = keys;
+        if (widthOf(kf, keys) > keyW - 12) {
+            keysShown = QFontMetrics(kf, &img).elidedText(keys, Qt::ElideRight, keyW - 12);
+        }
+        p.setFont(kf);
+        p.drawText(QRect(x + 12, y, keyW - 12, rowH), Qt::AlignLeft | Qt::AlignVCenter, keysShown);
         const int dx = x + keyW + 14;
         QFont df = descFont;
         while (df.pixelSize() > 18 && widthOf(df, desc) > x + colW - dx) {
             df.setPixelSize(df.pixelSize() - 1);
         }
+        // §REVIEW-1215 SV-R073：同上，作用那一欄放不下時加省略號（放得下的字串不經過 elidedText，畫出來和原本一樣）
+        QString descShown = desc;
+        if (widthOf(df, desc) > x + colW - dx) {
+            descShown = QFontMetrics(df, &img).elidedText(desc, Qt::ElideRight, x + colW - dx);
+        }
         p.setFont(df);
         p.setPen(QColor(225, 225, 225));
-        p.drawText(QRect(dx, y, x + colW - dx, rowH), Qt::AlignLeft | Qt::AlignVCenter, desc);
+        p.drawText(QRect(dx, y, x + colW - dx, rowH), Qt::AlignLeft | Qt::AlignVCenter, descShown);
     }
     p.end();
     return img;

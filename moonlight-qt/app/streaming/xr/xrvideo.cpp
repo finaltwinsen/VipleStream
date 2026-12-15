@@ -1114,6 +1114,10 @@ struct XrVideo::AhbImporter {
         }
 
         // §REVIEW-1213 M20：上一張還沒做完就不要碰 target／command buffer／descriptor（timeout 0＝只查狀態）
+        // §REVIEW-1215 SV-R075：不修——這個檢查排在前面的 ensureFormat()（格式改變時 flushCache＋destroyPipeline）與
+        // takeCacheSlot() 之後，destroy() 也不看 fencePending：fence 逾時後遇到格式改變、快取淘汰或直接結束串流，會銷毀
+        // 還在執行的 command buffer 用到的物件。把檢查移到 map() 最前面、destroy() 改成等不到就 abandon()（刻意洩漏）
+        // 會改變 Vulkan 資源釋放的順序與拆除路徑，要在 Quest 上讓 GPU 卡住實跑才驗得了，沒有機器
         if (fencePending) {
             if (pfnWaitForFences(dev, 1, &fence, VK_TRUE, 0) != VK_SUCCESS) {
                 return false;

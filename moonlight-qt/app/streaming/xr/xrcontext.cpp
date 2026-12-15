@@ -147,6 +147,10 @@ struct VipleEyeGazeSampleTime {
     void* next;
     XrTime time;
 };
+// §REVIEW-1215 SV-R072：不修——這個值其實是 XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR，XR_TYPE_EYE_GAZE_SAMPLE_TIME_EXT
+// 是 1000030001，所以 runtime 現在不會填 sample time（sampleAgeMs 恆為 0、VIPLE_VR_GAZE_F_SAMPLE_TIME 不設）。改對之後 host
+// 會第一次收到真實的樣本年齡，「年齡 < 250 ms 才採用」的門檻開始生效：年齡是用預測顯示時間減出來的，runtime 給的時間
+// 偏舊或基準不一致時注視點會整場被關掉。要在有眼動追蹤的頭盔上看過 m_GazeStats 的年齡分布再改，手邊沒有機器
 const XrStructureType kXrTypeEyeGazeSampleTime = static_cast<XrStructureType>(1000031001);  // XR_TYPE_EYE_GAZE_SAMPLE_TIME_EXT
 // 自訂函式指標型別：避免為了 XR_USE_TIMESPEC／XR_USE_PLATFORM_WIN32 在標頭拉進 <time.h>／<windows.h>
 typedef XrResult(XRAPI_PTR* PfnConvTimespec)(XrInstance, const struct timespec*, XrTime*);
@@ -2641,6 +2645,9 @@ bool XrContext::uploadImage(XrSwapchain sc, VkImage* images, uint32_t count, con
     }
     // Format_ARGB32 在記憶體裡是 B,G,R,A（little-endian）；UNORM 格式會被 runtime 當線性值（稍亮），SRGB 正確
     // §REVIEW-1104：來源已是預乘 ARGB32 時維持預乘，避免 SOURCE_ALPHA 把半透明邊緣除回成發白
+    // §REVIEW-1215 SV-R072：不修——直線 alpha 的圖（shellImageFormat() 畫的提示、電量、過場、快捷鍵說明）搭配只設
+    // BLEND_TEXTURE_SOURCE_ALPHA 的圖層，照規格會被當成預乘，半透明邊緣可能偏亮。改成一律預乘或加 UNPREMULTIPLIED_ALPHA
+    // 都會改變所有半透明圖層的合成結果，目標 runtime 有沒有照旗標處理要戴頭盔看過才知道，沒有機器
     const bool srcPremul = src.format() == QImage::Format_ARGB32_Premultiplied;
     const QImage img = src.convertToFormat(bgra ? (srcPremul ? QImage::Format_ARGB32_Premultiplied : QImage::Format_ARGB32)
                                                  : (srcPremul ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888));
@@ -2849,10 +2856,22 @@ bool XrContext::uploadImage(XrSwapchain sc, VkImage* images, uint32_t count, con
         if (track) {
             auto& snap = m_ShellSnap[idx];
             const size_t bytes = static_cast<size_t>(size);
-            snap.assign((bytes + 7) / 8, 0);
-            uint8_t* packed = reinterpret_cast<uint8_t*>(snap.data());
-            for (uint32_t y = 0; y < h; y++) {
-                std::memcpy(packed + static_cast<size_t>(y) * w * 4, srcAt(y), static_cast<size_t>(w) * 4);
+            if (full || snap.size() * sizeof(uint64_t) < bytes) {
+                snap.assign((bytes + 7) / 8, 0);
+                uint8_t* packed = reinterpret_cast<uint8_t*>(snap.data());
+                for (uint32_t y = 0; y < h; y++) {
+                    std::memcpy(packed + static_cast<size_t>(y) * w * 4, srcAt(y), static_cast<size_t>(w) * 4);
+                }
+            }
+            else {
+                // §REVIEW-1215 SV-R072：部分列上傳時快照只更新有變的條帶（其餘在比對時已確認和快照相同），不再整張清零重抄
+                uint8_t* packed = reinterpret_cast<uint8_t*>(snap.data());
+                for (const Strip& s : strips) {
+                    for (uint32_t row = 0; row < s.rows; row++) {
+                        const uint32_t yy = s.y + row;
+                        std::memcpy(packed + static_cast<size_t>(yy) * w * 4, srcAt(yy), static_cast<size_t>(w) * 4);
+                    }
+                }
             }
         }
         noteShellUpload(full ? 0 : 1, copiedRows);
@@ -3469,8 +3488,14 @@ void XrContext::frameThreadMain()
             if (why != XrDesktopScreen::Reason::None) {
                 XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
                 const XrResult lr = xrLocateSpace(m_ViewSpace, m_LocalSpace, fs.predictedDisplayTime, &loc);
+                // §REVIEW-1215 SV-R073：valid bit 有設但數值是 NaN／Inf 的姿態不拿來擺（會寫進螢幕姿態且不會自動重擺）；
+                // 走下面原有的「下一幀再試」。只查有限值，不套 hmdPoseUsable 的全零／零長度規則，模擬頭盔的姿態照舊能擺
+                const bool poseFinite = std::isfinite(loc.pose.position.x) && std::isfinite(loc.pose.position.y) &&
+                                        std::isfinite(loc.pose.position.z) && std::isfinite(loc.pose.orientation.x) &&
+                                        std::isfinite(loc.pose.orientation.y) && std::isfinite(loc.pose.orientation.z) &&
+                                        std::isfinite(loc.pose.orientation.w);
                 if (XR_SUCCEEDED(lr) && (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
-                    (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
+                    (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && poseFinite) {
                     m_Screen->place(loc.pose);
                     const XrPosef qp = m_Screen->quadPose();
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -5508,6 +5533,9 @@ bool XrContext::pcvrRequestPanelHz(float hz, const char* why, xrrate::HzLadder::
     const bool ok = XR_SUCCEEDED(rr);
     if (ok) {
         // 面板不在開場的值上：結束時要換回去（shutdown()）
+        // §REVIEW-1215 SV-R072：不修——shutdown() 在這個要求送出之後、這一行之前取走還原值時，新的還原值沒有人送，面板留在
+        // 降過的更新率（到下一個程式自己要求為止）。要修得改「先寫還原值再送要求」並在送之前再查 m_ShutdownStarted，兩邊的
+        // 要求到 runtime 的先後、runtime 怎麼處理連續兩個要求要在頭盔上確認；時間窗只有切換那一格，沒有機器
         m_RateHzRestore.store(xrrate::HzLadder::sameHz(hz, m_RateHzStart) ? 0.0f : m_RateHzStart, std::memory_order_release);
     }
     m_AsyncLog.postf("[VIPLE-VR-HZ] panel: asked the headset runtime for %.1f Hz (%s): %s%s", static_cast<double>(hz), why,

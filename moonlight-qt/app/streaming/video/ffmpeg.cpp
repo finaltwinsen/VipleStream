@@ -6077,6 +6077,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         }
 
         // Move this window into the last window slot and clear it for next window
+        // §REVIEW-1215 SV-R069：不修——Pacer 的繪製／vsync 執行緒同時在無鎖累加這個結構（renderedFrames、totalRenderTimeUs、
+        // totalPacerTimeUs、pacerDroppedFrames、frucInterpolatedFrames），翻頁瞬間落進來的那一筆可能被丟掉或晚一窗才清。
+        // 後果只有浮層與 log 的數字偶爾差一筆，不影響解碼與繪製；要修得把這些欄位改成 Pacer 自己的 atomic 計數
+        // （動到 pacer.h 與統計結構、每幀路徑多數個 atomic 運算），代價大於好處
         SDL_memcpy(&m_LastWndVideoStats, &m_ActiveWndVideoStats, sizeof(m_ActiveWndVideoStats));
         SDL_zero(m_ActiveWndVideoStats);
         m_ActiveWndVideoStats.measurementStartUs = LiGetMicroseconds();

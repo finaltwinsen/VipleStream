@@ -1211,6 +1211,10 @@ void PlayerSession::updateLabels()
 void PlayerSession::selectSubtitle(int idx)
 {
     // 播放器執行緒。前一次下載（有逾時）還沒完就等它，結果用代號丟掉
+    // §REVIEW-1215 SV-R056：不修——這個 join 只有 requestStop() 的 m_Stop 能中斷；上一條字幕還在下載時再換一次字幕軌，
+    // 播放器執行緒最多等 rw_timeout 的 10 秒（伺服器慢慢送時更久）。要修得給每次下載自己的取消旗標，旗標要存在
+    // PlayerSession 的成員裡（或改 fetchCues 的簽章），那是 playersession.h，不在這一組的檔案範圍內；用檔案層級的靜態變數
+    // 代替會讓兩個 PlayerSession 互相取消，不做
     if (m_SubThread.joinable()) {
         m_SubThread.join();
     }

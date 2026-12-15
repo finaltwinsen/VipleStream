@@ -379,6 +379,10 @@ QString WebResolver::version()
     if (script.isEmpty()) {
         return QString();
     }
+    // §REVIEW-1215 SV-R049：不修——這裡在 GUI 執行緒同步等 python（最多 15 秒；成功後有 m_Version 快取，每個行程一次、
+    // Update 後再一次）。改成非同步要讓 version() 先回空字串、加 versionChanged 訊號、VideoView.qml 的版本標籤改綁訊號，
+    // update() 結尾的 tr("Updated to %1.").arg(version()) 也拿不到新版號；這是 QML 介面契約的變更，
+    // 而且要在頭盔（ARM、zipapp 冷啟動）上實跑才確認得了，手邊沒有機器
     QProcess p;
     p.start(pythonExecutable(), {script, QStringLiteral("--version")});  // §REVIEW-1127 qt_ui #11
     if (p.waitForFinished(15000) && p.exitCode() == 0) {
@@ -438,7 +442,11 @@ void WebResolver::update()
         m_Nam = new QNetworkAccessManager(this);
     }
     // 先抓 SHA2-256SUMS，再抓 yt-dlp 本體，雜湊對了才換上
-    QNetworkReply* sums = m_Nam->get(QNetworkRequest(QUrl(QString::fromLatin1(kReleaseBase) + QStringLiteral("SHA2-256SUMS"))));
+    // §REVIEW-1215 SV-R049：兩個請求都補傳輸逾時（這段時間內沒有任何位元組進出才算逾時）；沒有的話連線停住時 finished 不會來，
+    // updateFinished 永遠不發、介面一直停在更新中。逾時以錯誤結束，走下面既有的失敗分支
+    QNetworkRequest sumsReq(QUrl(QString::fromLatin1(kReleaseBase) + QStringLiteral("SHA2-256SUMS")));
+    sumsReq.setTransferTimeout(15000);
+    QNetworkReply* sums = m_Nam->get(sumsReq);
     connect(sums, &QNetworkReply::finished, this, [this, sums]() {
         sums->deleteLater();
         QByteArray want;
@@ -454,7 +462,9 @@ void WebResolver::update()
             emit updateFinished(false, tr("Could not get the checksum list."));
             return;
         }
-        QNetworkReply* bin = m_Nam->get(QNetworkRequest(QUrl(QString::fromLatin1(kReleaseBase) + QStringLiteral("yt-dlp"))));
+        QNetworkRequest binReq(QUrl(QString::fromLatin1(kReleaseBase) + QStringLiteral("yt-dlp")));
+        binReq.setTransferTimeout(60000);  // §REVIEW-1215 SV-R049：同上（本體較大，閒置 60 秒才放棄）
+        QNetworkReply* bin = m_Nam->get(binReq);
         connect(bin, &QNetworkReply::finished, this, [this, bin, want]() {
             bin->deleteLater();
             const QByteArray data = bin->readAll();

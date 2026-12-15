@@ -480,7 +480,13 @@ void Pacer::renderFrame(AVFrame* frame)
                 char seq[240 * 4 + 8];
                 size_t o = 0;
                 for (uint32_t i = m_DiagN > 240 ? m_DiagN - 240 : 0; i < m_DiagN && o + 5 < sizeof(seq); i++) {
-                    o += (size_t)snprintf(seq + o, sizeof(seq) - o, "%u ", (m_DiagPaceUs[i] + 50) / 100);
+                    // §REVIEW-1215 SV-R061：樣本 ≥ 1 秒（5 位數以上）時剩餘空間不夠，snprintf 截斷但回傳完整長度，
+                    // o 會超過陣列、下面的 seq[o] = 0 寫到陣列外；截斷就丟掉這一筆並停止
+                    const int n = snprintf(seq + o, sizeof(seq) - o, "%u ", (m_DiagPaceUs[i] + 50) / 100);
+                    if (n < 0 || (size_t)n >= sizeof(seq) - o) {
+                        break;
+                    }
+                    o += (size_t)n;
                 }
                 seq[o] = 0;
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PACER-SEQ] drops=%u %s", (unsigned)m_VideoStats->pacerDroppedFrames, seq);

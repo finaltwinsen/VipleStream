@@ -778,11 +778,23 @@ QString checkName(const QString& name)
     return QString();
 }
 
+// §REVIEW-1215 SV-R047：Qt 6 的 isSymLink() 不認 Windows junction（mklink /J；要用 6.2 起的 isJunction()），
+// junction 會被當成一般資料夾，刪除與跨磁碟搬移會走進目標把內容刪掉。下面所有「是不是連結」的判斷都改用這個。
+// 非 Windows 上 isJunction() 一律回 false，行為不變。
+bool isLinkLike(const QFileInfo& fi)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+    return fi.isSymLink() || fi.isJunction();
+#else
+    return fi.isSymLink();
+#endif
+}
+
 bool entryExists(const QString& path)
 {
     const QFileInfo fi(path);
     // exists() 會跟著連結走，斷掉的連結要另外看 isSymLink，否則會蓋掉它。
-    return fi.exists() || fi.isSymLink();
+    return fi.exists() || isLinkLike(fi);
 }
 
 QFileInfoList childEntries(const QString& path)
@@ -809,7 +821,7 @@ LocalTarget resolveTarget(const QString& userPath, const QList<RootRef>& roots)
         return t;
     }
     const QFileInfo fi(QDir::cleanPath(userPath));
-    if (fi.isSymLink()) {
+    if (isLinkLike(fi)) {  // §REVIEW-1215 SV-R047：junction 比照符號連結，留在連結本身、不解到目標
         const QString parentCanon = QFileInfo(fi.absolutePath()).canonicalFilePath();
         const QString name = fi.fileName();
         if (parentCanon.isEmpty() || !underAny(roots, parentCanon) || name.isEmpty() || name == QLatin1String(".")
@@ -867,13 +879,15 @@ bool removeTree(const QString& path, std::atomic<bool>* cancel, qint64* done, qi
         return false;
     }
     const QFileInfo fi(path);
-    if (!fi.exists() && !fi.isSymLink()) {
+    // §REVIEW-1215 SV-R047：isSymLink() 換成 isLinkLike()，junction 才真的只移掉連結（QFile::remove 對目錄失敗後走 rmdir）
+    const bool link = isLinkLike(fi);
+    if (!fi.exists() && !link) {
         return true;
     }
     // 連結（含 Windows junction）只移掉連結，不能 rmdir 進目標。
-    if (fi.isSymLink() || !fi.isDir()) {
+    if (link || !fi.isDir()) {
         bool ok = QFile::remove(path);
-        if (!ok && fi.isSymLink()) {
+        if (!ok && link) {
             ok = QDir(fi.absolutePath()).rmdir(fi.fileName());
         }
         if (!ok) {
@@ -918,7 +932,7 @@ qint64 countTree(const QString& path, std::atomic<bool>* cancel, QString* error,
         return -1;
     }
     const QFileInfo fi(path);
-    if (fi.isSymLink()) {
+    if (isLinkLike(fi)) {  // §REVIEW-1215 SV-R047：junction 也算一個連結，不往目標裡數
         return 1;
     }
     if (!fi.exists()) {
@@ -956,7 +970,7 @@ qint64 sumSize(const QString& path, std::atomic<bool>* cancel, QString* error, i
         return -1;
     }
     const QFileInfo fi(path);
-    if (fi.isSymLink()) {
+    if (isLinkLike(fi)) {  // §REVIEW-1215 SV-R047：junction 同符號連結，不計目標的大小（複製時也會略過）
         return 0;
     }
     if (!fi.exists()) {
@@ -1018,7 +1032,8 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
         return QStringLiteral("failed: folder is too deep");
     }
     const QFileInfo fi(src);
-    if (fi.isSymLink()) {
+    // §REVIEW-1215 SV-R047：junction 同樣略過，不把目標內容整份複製過去（之後 removeTree 也只移掉連結）
+    if (isLinkLike(fi)) {
         // §REVIEW-1215 R047：不修——樹裡的連結照舊略過（跨磁碟區移動時也是）。改成遇到就整個失敗的話，Windows 上
         // isSymLink() 對 .lnk 捷徑也回 true，資料夾裡有一個捷徑就搬不動，而且訊息沒說是哪個檔。
         return QString();

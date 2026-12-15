@@ -266,6 +266,9 @@ bool DrmRenderer::prepareDecoderContext(AVCodecContext* context, AVDictionary** 
 
     if (m_HwDeviceType != AV_HWDEVICE_TYPE_NONE) {
         context->hw_device_ctx = av_buffer_ref(m_HwContext);
+        if (context->hw_device_ctx == nullptr) {  // §REVIEW-1215 SV-R058：配置失敗要回 false，不能當成功
+            return false;
+        }
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -1882,6 +1885,10 @@ void DrmRenderer::renderFrame(AVFrame* frame)
     m_PropSetter.flipPlane(m_VideoPlane, fbId, 0);
 
     // Apply pending atomic transaction (if in atomic mode)
+    // §REVIEW-1215 SV-R060：不修——apply() 的回傳值沒看；格式改變那一幀的 commit 若被核心拒絕，這次才排入的 plane 設定
+    // （CRTC_ID、CRTC_*、SRC_*、COLOR_*）就丟了，之後每幀只送 FB_ID，畫面會黑到下次格式改變。要修得加「待重送」旗標並
+    // 每幀重排 plane 設定，動到 atomic commit 的組法；屬性若是被驅動永久拒絕，重送也沒用還會每幀多一次失敗的 commit。
+    // 要有 KMSDRM atomic 的實機（沒有桌面環境的 Linux，例如樹莓派直出）重現過才知道怎麼修才對
     m_PropSetter.apply();
 }
 

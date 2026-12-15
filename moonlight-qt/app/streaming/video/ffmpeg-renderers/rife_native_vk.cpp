@@ -470,7 +470,8 @@ layout(set = 0, binding = 3) writeonly buffer OutputBuf { BLOB_T   out_buf[]; };
 // hasFusedBeta != 0, epilogue multiplies acc by beta_buf[n] before
 // storing.  Caller passes an arbitrary placeholder buffer when
 // hasFusedBeta == 0 (binding still required by descriptor set layout).
-layout(set = 0, binding = 4) readonly buffer BetaBuf   { float     beta_buf[]; };
+// §REVIEW-1215 SV-R064：beta 來自 blob（MemoryData），fp16 blob 模式是 2 bytes/元素，宣告要跟著 BLOB_T
+layout(set = 0, binding = 4) readonly buffer BetaBuf   { BLOB_T    beta_buf[]; };
 // §J.3.e.Y 4Y.7 C.5 — residual_buf for Conv → BinOp(Add) → Act triple fusion.
 // Caller passes placeholder when hasFusedAdd == 0; shader only reads when nonzero.
 layout(set = 0, binding = 5) readonly buffer ResidualBuf { BLOB_T   residual_buf[]; };
@@ -534,7 +535,7 @@ void main() {
     }
     // §J.3.e.Y 4Y.7 C.1 — fused Conv→Mul(per-channel beta) epilogue.
     if (pc.hasFusedBeta != 0) {
-        acc *= beta_buf[n];
+        acc *= BLOB_R(beta_buf[n]);
     }
     // §J.3.e.Y 4Y.7 C.5 — fused residual Add + outer Activation.
     if (pc.hasFusedAdd != 0) {
@@ -595,7 +596,7 @@ layout(set = 0, binding = 1) readonly  buffer WeightBuf { float16_t w_buf[];   }
 layout(set = 0, binding = 2) readonly  buffer BiasBuf   { float     bias_buf[]; };
 layout(set = 0, binding = 3) writeonly buffer OutputBuf { BLOB_T    out_buf[]; };
 // §J.3.e.Y 4Y.7 C.1 — beta_buf binding for Conv→Mul fusion (see Conv2D shader).
-layout(set = 0, binding = 4) readonly  buffer BetaBuf   { float     beta_buf[]; };
+layout(set = 0, binding = 4) readonly  buffer BetaBuf   { BLOB_T    beta_buf[]; };  // §REVIEW-1215 SV-R064：同 Conv2D
 // §J.3.e.Y 4Y.7 C.5 — residual_buf binding for Conv → BinOp(Add) → Act
 // triple fusion.  Caller passes any placeholder buffer when hasFusedAdd == 0;
 // shader only reads when hasFusedAdd != 0.
@@ -708,7 +709,7 @@ void main() {
         }
         // §J.3.e.Y 4Y.7 C.1 — fused Conv→Mul(per-channel beta) epilogue.
         if (pc.hasFusedBeta != 0) {
-            acc *= beta_buf[n];
+            acc *= BLOB_R(beta_buf[n]);
         }
         // §J.3.e.Y 4Y.7 C.5 — fused residual Add + outer Activation.
         if (pc.hasFusedAdd != 0) {
@@ -764,7 +765,7 @@ layout(set = 0, binding = 1) readonly  buffer WeightBuf { float16_t w_buf[];   }
 layout(set = 0, binding = 2) readonly  buffer BiasBuf   { float     bias_buf[]; };
 layout(set = 0, binding = 3) writeonly buffer OutputBuf { BLOB_T    out_buf[]; };
 // §J.3.e.Y 4Y.7 C.1 — beta_buf binding for Conv→Mul fusion (see Conv2D shader).
-layout(set = 0, binding = 4) readonly  buffer BetaBuf   { float     beta_buf[]; };
+layout(set = 0, binding = 4) readonly  buffer BetaBuf   { BLOB_T    beta_buf[]; };  // §REVIEW-1215 SV-R064：同 Conv2D
 // §J.3.e.Y 4Y.7 C.5 — residual_buf binding for Conv → Add → Act triple fusion.
 layout(set = 0, binding = 5) readonly  buffer ResidualBuf { BLOB_T   residual_buf[]; };
 
@@ -870,7 +871,7 @@ void main() {
         }
         // §J.3.e.Y 4Y.7 C.1 — fused Conv→Mul(per-channel beta) epilogue.
         if (pc.hasFusedBeta != 0) {
-            acc *= beta_buf[n];
+            acc *= BLOB_R(beta_buf[n]);
         }
         // §J.3.e.Y 4Y.7 C.5 — fused residual Add + outer Activation.
         if (pc.hasFusedAdd != 0) {
@@ -2975,6 +2976,23 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
     }
 
     VkDescriptorPool descPool = VK_NULL_HANDLE;
+    VkCommandPool cmdPool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    // §REVIEW-1215 SV-R064：descriptor pool／set、command pool／buffer、fence 建立失敗時原本拿 VK_NULL_HANDLE 繼續用；
+    // 改成檢查回傳值，失敗就照函式尾端同樣的順序清理後回 false（Destroy* 接受 VK_NULL_HANDLE）
+    auto failCleanup = [&]() -> bool {
+        pfnDestroyFence(device, fence, nullptr);
+        pfnDestroyCommandPool(device, cmdPool, nullptr);
+        for (int i = 0; i < opts.bindingCount; ++i) {
+            destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, bufs[i]);
+        }
+        pfnDestroyDescriptorPool(device, descPool, nullptr);
+        pfnDestroyPipeline(device, pipeline, nullptr);
+        pfnDestroyPipelineLayout(device, pipeLay, nullptr);
+        pfnDestroyDescriptorSetLayout(device, dsl, nullptr);
+        pfnDestroyShaderModule(device, shaderMod, nullptr);
+        return false;
+    };
     {
         VkDescriptorPoolSize sz = {};
         sz.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2984,7 +3002,9 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
         dpCi.maxSets = 1;
         dpCi.poolSizeCount = 1;
         dpCi.pPoolSizes = &sz;
-        pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool);
+        if (pfnCreateDescriptorPool(device, &dpCi, nullptr, &descPool) != VK_SUCCESS) {
+            return failCleanup();
+        }
     }
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     {
@@ -2993,7 +3013,9 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
         dsai.descriptorPool = descPool;
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &dsl;
-        pfnAllocateDescriptorSets(device, &dsai, &descSet);
+        if (pfnAllocateDescriptorSets(device, &dsai, &descSet) != VK_SUCCESS) {
+            return failCleanup();
+        }
     }
     {
         VkDescriptorBufferInfo dbi[8] = {};
@@ -3011,13 +3033,14 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
         pfnUpdateDescriptorSets(device, (uint32_t)opts.bindingCount, wds, 0, nullptr);
     }
 
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
     {
         VkCommandPoolCreateInfo cpCi = {};
         cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cpCi.queueFamilyIndex = ctx.computeQueueFamily;
         cpCi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool);
+        if (pfnCreateCommandPool(device, &cpCi, nullptr, &cmdPool) != VK_SUCCESS) {
+            return failCleanup();
+        }
     }
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     {
@@ -3026,7 +3049,9 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
         cbai.commandPool = cmdPool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        pfnAllocateCommandBuffers(device, &cbai, &cmd);
+        if (pfnAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS) {
+            return failCleanup();
+        }
     }
     {
         VkCommandBufferBeginInfo cbbi = {};
@@ -3044,11 +3069,12 @@ bool runComputeOnce(const VulkanCtx& ctx, const RunComputeOptions& opts) {
     pfnCmdDispatch(cmd, opts.dispX, opts.dispY, opts.dispZ);
     pfnEndCommandBuffer(cmd);
 
-    VkFence fence = VK_NULL_HANDLE;
     {
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        pfnCreateFence(device, &fci, nullptr, &fence);
+        if (pfnCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) {
+            return failCleanup();
+        }
     }
     VkResult vrSubmit;
     // §J.3.e.2.i.11 (v1.4.73) — wrap submit + wait in chrono::steady_clock

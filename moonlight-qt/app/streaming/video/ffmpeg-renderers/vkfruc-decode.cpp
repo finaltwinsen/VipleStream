@@ -377,6 +377,14 @@ bool VkFrucDecodeClient::DecodePicture(VkParserPictureData* pParserPictureData)
             // createVideoSessionParameters time).  Parser re-delivers the
             // same pStdSps every picture; method no-ops on repeat seq counts.
             const auto& av1 = pParserPictureData->CodecSpecific.av1;
+            // §REVIEW-1215 SV-R066：AV1 parser 在 frame_size_override＋found_ref 時會從參考 picture 讀這三個欄位，
+            // 但沒有任何地方寫過；在這裡填這一張實際的尺寸（parser 在 BeginPicture 填好的）。放在提前 return 之前，
+            // 因為跳過的 picture 仍會被 parser 留作參考
+            if (VkPicIf* cur = pParserPictureData->pCurrPic) {
+                cur->decodeWidth         = (int32_t)av1.frame_width;
+                cur->decodeHeight        = (int32_t)av1.frame_height;
+                cur->decodeSuperResWidth = (int32_t)av1.upscaled_width;
+            }
             paramsOk = m_Parent->onAv1SequenceHeaderFromParser(av1.pStdSps);
         }
 
@@ -1272,6 +1280,10 @@ bool VkFrucRenderer::submitDecodeFrameAv1(VkParserPictureData* ppd)
     // referenceNameSlotIndices[7]: AV1 ref_frame_idx[i] selects which of the
     // 8 DPB-buffer positions is the i-th reference (LAST/LAST2/.../ALTREF).
     // Convert to DPB slot indices via av1.pic_idx[] (-1 for inactive).
+    // §REVIEW-1215 SV-R065：不修——這裡沒有套用上面 pReferenceSlots 的過濾條件（slot != slotIdx、m_DpbSlotActive、去重），
+    // RESET 之後或 name 指到目前 slot 時可能列出不在 pReferenceSlots 裡的 slot（VUID 09262／09263）。兩份清單要改成同一個
+    // 來源，等於重寫 AV1 參考清單的組法；這條路徑預設關閉（VIPLE_VKFRUC_NATIVE_AV1_SUBMIT=1 才走），而且本來就有
+    // device-lost 還沒查完，要在支援 AV1 Vulkan Video 解碼的顯卡上開驗證層實跑才能確認改對，沒有辦法在這一輪驗
     for (int i = 0; i < STD_VIDEO_AV1_REFS_PER_FRAME; i++) {
         int rfi = av1.ref_frame_idx[i];
         if (rfi >= 0 && rfi < STD_VIDEO_AV1_NUM_REF_FRAMES

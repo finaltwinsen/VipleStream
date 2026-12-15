@@ -423,6 +423,7 @@ Item {
                 // 正在跑的 app 不在清單裡（例如 host 端自己開的 VR 程式）時不能接回
                 enabled: runningAppDialog.runningInList
                 text: qsTr("Resume %1").arg(runningAppDialog.runningName)
+                // §REVIEW-1215 SV-R051：不修——這顆與下面 Quit 的文字含主機給的 app 名稱，Material Button 預設 AutoText，名稱含標籤會被當成 HTML；改用自訂 contentItem 的 Label 在深色主題下文字顏色會錯（同類寫法先前已因此改回），這裡沒辦法實看顯示。
                 KeyNavigation.down: quitButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()

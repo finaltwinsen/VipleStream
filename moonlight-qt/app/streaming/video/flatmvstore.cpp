@@ -415,6 +415,10 @@ void scheduleRetry(int delayMs)
     const uint64_t now = SDL_GetTicks64();
     const uint64_t at = now + (uint64_t)std::max(1000, delayMs);
     const uint64_t cur = g_RetryAtMs.load();
+    // §REVIEW-1215 SV-R069：不修——maybeLog() 第二次以後排的 120／240 秒退避，會被 renderer 退回 Generic 時呼叫的
+    // scheduleRetry(60000) 用「較早的時間」蓋回 60 秒，所以實際上每次都是 60 秒後重試。改成不覆蓋會把第二、三次的
+    // 重試間隔從 60 秒拉長到 120／240 秒，這是使用者感受得到的重試節拍（協力補幀多久回來），要串流實測比較過
+    // 才能決定要哪一種序列（固定 60、60／120／240、或註解寫的 60／180／300）
     if (cur == 0 || at < cur) {
         g_RetryAtMs.store(at);
     }
@@ -540,6 +544,7 @@ void maybeLog()
 
     // §FLAT-FRUC-SRV-AUTO：client 端體驗判斷。只在 server 協力正在用、而且主機沒有自己停用時評估。
     // 兩個連續 10 秒窗口超標才停用（遲滯），停用後 60/180/300 秒再試（由 shouldRetryServerAssist 觸發）。
+    // （§REVIEW-1215 SV-R069：下面算出來的序列其實是 60／120／240 秒，而且目前會被 scheduleRetry(60000) 蓋回 60 秒，見 scheduleRetry()）
     // §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔 p95 與這 10 秒收到的幀率（主機出幀＋網路）。
     // 每個窗口都算（協力停用期間也算），§FLAT-FRUC-SRV-RETRY-GATE 靠它決定什麼時候再試。
     double arrRing[kGapRing];

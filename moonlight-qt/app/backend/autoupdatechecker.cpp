@@ -136,6 +136,7 @@ void AutoUpdateChecker::sendHeadLatest()
     request.setRawHeader("User-Agent", "VipleStream-Qt-AutoUpdateChecker/2.0");
     // 我們要的就是那個 302 的 Location，不要 Qt 自動跟過去（跟過去會抓整頁 HTML）
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    // §REVIEW-1215 SV-R046：不修——正式的 HEAD 與 API 請求沒有傳輸逾時（連線停住時 m_Phase 不會回到 Idle）；自動更新檢查的流程是對外契約，發佈前的端到端閘門驗的是現有行為，加逾時會多出「HEAD 逾時改打 API」的路徑。
     qDebug() << "AutoUpdateChecker: HEAD" << kReleasesLatestPage;
     m_Nam->head(request);
 }

@@ -966,6 +966,10 @@ public:
             return -1;
         }
         std::string reply;
+        // §REVIEW-1215 SV-R055：不修——tick() 走到的 teardown（這裡與 closeOpened()）以及 pauseIdleUserHotspot() 的 status 都在
+        // 串流主迴圈上同步等 softapmanager（最長 2＋5 秒，再等介面下線 600 ms），期間 SDL 事件與輸入停住。搬到背景執行緒
+        // （比照 m_ReopenThread）要改 m_Opened／m_Advertise／m_StateToSend 的更新時機與場次收尾的 join 順序，屬於熱點狀態機；
+        // 要在頭盔上實跑熱點到期、host 不連、閒置暫停三條路徑並讓 softapmanager 卡住才驗得了，沒有機器
         if (!ask("teardown", &reply, 5000) || firstField(reply) != "1") {
             removeMarker();
             scrub(cmd);

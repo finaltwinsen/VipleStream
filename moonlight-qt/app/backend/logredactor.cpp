@@ -325,10 +325,11 @@ int ipv6End(const QString& text, int start)
         while (j < n && isScopeChar(text.at(j))) {
             ++j;
         }
-        if (j == scope) {
-            return -1;
+        // §REVIEW-1215 SV-R046：'%' 後面沒有 scope 字元（位址被截斷、或 '%' 是百分比／格式字串）時不再作廢整個位址，
+        // 把 '%' 留在原文當結尾邊界，位址本身照樣遮罩
+        if (j > scope) {
+            i = j;
         }
-        i = j;
     }
     if (i < n) {
         const QChar next = text.at(i);
