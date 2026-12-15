@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -412,7 +413,7 @@ namespace vr::palvr {
       adapter_luid_t encoder_adapter();
       source_t source();
       phase_e phase();
-      read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped);
+      read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped, uint64_t expected_generation = 0);
       bool sample_recent(uint32_t sample_id);
       uint32_t latest_pose_sample_id();
       uint8_t published_layout_epoch() const;
@@ -461,7 +462,9 @@ namespace vr::palvr {
       void signal_consumed(gen_t &g, uint64_t value);
 
       std::mutex life_mu_;
+      std::condition_variable life_cv_;
       bool started_ = false;
+      bool stopping_ = false; /* §REVIEW-1215 R014：stop() 從放開 life_mu_ 到 join 完成期間為 true，start() 必須等它結束 */
       handle_t ev_stop_;
       handle_t ev_read_;
       handle_t ev_write_;
@@ -708,6 +711,7 @@ namespace vr::palvr {
         ++pose_write_index_;
         palvr_store_release_u64(&shm->poses.write_index, pose_write_index_);
       }
+      // §REVIEW-1215 R014：告示的 epoch 一定要是 payload 內的 layout_epoch；STALE 重寫已在 service_tick 先套用目前 layout，不會寫回舊 epoch。
       written_epoch_.store(static_cast<uint8_t>(payload.layout_epoch), std::memory_order_release);
       if (evt_pose) {
         SetEvent(evt_pose);
@@ -802,11 +806,19 @@ namespace vr::palvr {
         std::vector<cand_t> cands;
         for (UINT i = 0;; ++i) {
           com_ptr<IDXGIAdapter1> adapter;
-          if (factory->EnumAdapters1(i, adapter.put()) == DXGI_ERROR_NOT_FOUND) {
+          // §REVIEW-1215 R014：EnumAdapters1 任何非 S_OK 都停止列舉；原本只在 NOT_FOUND 停，其他持續性錯誤會無限重試。
+          const HRESULT ehr = factory->EnumAdapters1(i, adapter.put());
+          if (ehr != S_OK) {
+            if (ehr != DXGI_ERROR_NOT_FOUND) {
+              why = std::format("EnumAdapters1 hr={:#x}", static_cast<uint32_t>(ehr));
+            }
+            break;
+          }
+          if (!adapter) {
             break;
           }
           DXGI_ADAPTER_DESC1 desc {};
-          if (!adapter || FAILED(adapter->GetDesc1(&desc))) {
+          if (FAILED(adapter->GetDesc1(&desc))) {
             continue;
           }
           if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || desc.VendorId == 0x1414u) {
@@ -851,6 +863,8 @@ namespace vr::palvr {
       }
       if (!picked.ok) {
         BOOST_LOG(error) << "[VIPLE-PALVR] adapter pick failed ("sv << why << "). Set adapter_name to the encoder GPU."sv;
+        // §REVIEW-1215 R014：失敗結果不快取，否則 DXGI 暫時失敗後所有連線都會被永久拒絕直到重啟。
+        return picked;
       }
       std::lock_guard lk(adapter_mu_);
       adapter_cached_ = true;
@@ -899,10 +913,14 @@ namespace vr::palvr {
       return phase_e::live;
     }
 
-    read_e bridge_t::read_latest(palvr_frame_desc_t &out, uint64_t &skipped) {
+    read_e bridge_t::read_latest(palvr_frame_desc_t &out, uint64_t &skipped, uint64_t expected_generation) {
       skipped = 0;
       auto g = copy_gen();
       if (!g || !g->shm || !g->ready.load(std::memory_order_acquire)) {
+        return read_e::none;
+      }
+      if (expected_generation != 0 && g->generation != expected_generation) {
+        // §REVIEW-1215 R014：呼叫端持有的 generation 已被新連線取代，不可把新 generation 的幀描述符交回去配舊 fence／貼圖。
         return read_e::none;
       }
       std::lock_guard lk(read_mu_);
@@ -1379,6 +1397,23 @@ namespace vr::palvr {
       if (have_last_ && pose_write_index_ != 0 && now - last_pose_qpc_ > ms_to_qpc(100)) {
         palvr_pose_slot_t slot = last_local_;
         slot.flags |= PALVR_POSE_F_STALE;
+        // §REVIEW-1215 R014：STALE 重寫前先套用目前 layout，否則會把 last_local_ 裡的舊 layout_epoch／FOV／IPD 寫回去並讓 epoch 倒退。
+        if (layout_set_) {
+          std::memcpy(slot.fov_tan, layout_.fov_tan, sizeof slot.fov_tan);
+          slot.ipd_m = layout_.ipd_m;
+          std::memcpy(slot.eye_to_head_x, layout_.eye_to_head_x, sizeof slot.eye_to_head_x);
+          if (layout_.fov_valid) {
+            slot.flags |= PALVR_POSE_F_FOV_VALID;
+          } else {
+            slot.flags &= ~PALVR_POSE_F_FOV_VALID;
+          }
+          slot.layout_epoch = layout_epoch_;
+          slot.reserved_u32 = palvr_pack_reserved(layout_.render_eye_w, layout_.render_eye_h, view_toggle_.load(std::memory_order_relaxed));
+        } else {
+          slot.flags &= ~PALVR_POSE_F_FOV_VALID;
+          slot.layout_epoch = 0;
+          slot.reserved_u32 = palvr_pack_reserved(0, 0, view_toggle_.load(std::memory_order_relaxed));
+        }
         const uint32_t index = static_cast<uint32_t>((pose_write_index_ - 1) % PALVR_POSE_SLOTS);
         write_pose(g->shm, g->evt_pose.get(), slot, false, index);
         last_local_ = slot;
@@ -2298,12 +2333,17 @@ namespace vr::palvr {
         }
         palvr_frame_desc_t desc {};
         uint64_t skipped = 0;
-        const read_e rd = read_latest(desc, skipped);
+        // §REVIEW-1215 R014：把等待事件時的 generation 傳給 read_latest，連線換 generation 時不要拿舊 g 操作新幀。
+        const read_e rd = read_latest(desc, skipped, g->generation);
         if (rd == read_e::none || rd == read_e::torn) {
           verify_busy_.store(false, std::memory_order_release);
           continue;
         }
         if (rd == read_e::invalid) {
+          if (desc.generation != g->generation) {
+            verify_busy_.store(false, std::memory_order_release);
+            continue;
+          }
           if (desc.gpu_done_ticks != 0 && desc.fence_value > last_signaled) {
             signal_consumed(*g, desc.fence_value);
             last_signaled = desc.fence_value;
@@ -2353,7 +2393,9 @@ namespace vr::palvr {
     }
 
     bool bridge_t::start() {
-      std::lock_guard lk(life_mu_);
+      std::unique_lock lk(life_mu_);
+      // §REVIEW-1215 R014：前一次 stop() 還在 join 時不能重建事件與執行緒，等它完整結束再啟動。
+      life_cv_.wait(lk, [this]() { return !stopping_; });
       if (started_) {
         return true;
       }
@@ -2376,13 +2418,20 @@ namespace vr::palvr {
       std::thread bridge;
       std::thread verify;
       {
-        std::lock_guard lk(life_mu_);
+        std::unique_lock lk(life_mu_);
+        life_cv_.wait(lk, [this]() { return !stopping_; });
         if (!started_) {
           return;
         }
+        // §REVIEW-1215 R014：stopping_ 涵蓋整個 join 過程，避免 start() 在舊執行緒仍存活時重建事件。
+        stopping_ = true;
         SetEvent(ev_stop_.get());
-        if (pipe_) {
-          CancelIoEx(pipe_.get(), nullptr);
+        {
+          // §REVIEW-1215 R014：與 bridge 執行緒的 pipe_.reset() 共用 pipe_mu_，不可讀未加鎖的 handle 呼叫 CancelIoEx。
+          std::lock_guard plk(pipe_mu_);
+          if (pipe_) {
+            CancelIoEx(pipe_.get(), nullptr);
+          }
         }
         bridge = std::move(thread_);
         verify = std::move(verify_);
@@ -2406,6 +2455,11 @@ namespace vr::palvr {
       }
       release_staging();
       ResetEvent(ev_stop_.get());
+      {
+        std::lock_guard lk(life_mu_);
+        stopping_ = false;
+      }
+      life_cv_.notify_all();
       BOOST_LOG(info) << "[VIPLE-PALVR] stopped"sv;
     }
 
@@ -2453,8 +2507,8 @@ namespace vr::palvr {
   phase_e phase() {
     return instance().phase();
   }
-  read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped) {
-    return instance().read_latest(out, skipped);
+  read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped, uint64_t expected_generation) {
+    return instance().read_latest(out, skipped, expected_generation);
   }
   bool sample_recent(uint32_t sample_id) {
     return instance().sample_recent(sample_id);

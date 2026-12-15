@@ -1178,6 +1178,8 @@ namespace platf::stream_menu {
         exiting = std::move(st.thread);
       }
       // 鎖外 join。回呼不拿 st.mtx；呼叫端（session::join）持有的 running_sessions_mtx 回呼也不拿。
+      // §REVIEW-1215 R016：session_started／session_stopped 都由 stream.cpp 在 running_sessions_mtx 內呼叫，
+      // 不會並行，舊 hook 執行緒 join 完成前不會有下一次 start 覆寫 g_ll_hook。
       if (tid != 0 && !PostThreadMessageW(tid, WM_QUIT, 0, 0)) {
         BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] hook: PostThreadMessage failed ("sv << GetLastError() << ')';
       }

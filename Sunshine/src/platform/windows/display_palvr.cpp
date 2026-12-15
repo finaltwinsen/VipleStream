@@ -848,6 +848,7 @@ float4 main_ps(VSOut i) : SV_Target {
     }
   }
 
+  // §REVIEW-1215 R011：不修——在解構子做全域的 session／bridge 清理，舊物件比新場次的 init() 晚解構時會把新場次拆掉；沒進 capture() 就結束的清理維持原狀。
   int display_palvr_t::init(const ::video::config_t &config) {
     if (!vr::palvr::start()) {
       BOOST_LOG(error) << "[VIPLE-PALVR] init: bridge did not start"sv;
@@ -1047,25 +1048,49 @@ float4 main_ps(VSOut i) : SV_Target {
 
     void worker_main() {
       platf::set_thread_name("palvr_mvenc");
-      for (;;) {
-        task_t t;
-        {
-          std::unique_lock lk(mtx);
-          cv.wait(lk, [this]() {
-            return stop || !queue.empty();
-          });
-          if (stop) {
-            break;
+      // §REVIEW-1215 R011：執行緒入口不讓例外逃出（否則整個行程 std::terminate）；
+      // 單張編碼失敗標 failed，結束時把所有還在佇列的 job 一併標 failed。
+      try {
+        for (;;) {
+          task_t t;
+          {
+            std::unique_lock lk(mtx);
+            cv.wait(lk, [this]() {
+              return stop || !queue.empty();
+            });
+            if (stop) {
+              break;
+            }
+            t = std::move(queue.front());
+            queue.pop_front();
           }
-          t = std::move(queue.front());
-          queue.pop_front();
+          bool ok = false;
+          try {
+            ok = vr::mv_codec::encode_rgba16f(t.desc, t.payload.data(), t.desc.payload_bytes, t.job->compressed, &planar_scratch, t.gain);
+          } catch (...) {
+            ok = false;
+          }
+          if (!ok) {
+            t.job->compressed.clear();
+          }
+          t.job->state.store(ok ? ::video::vr_game_mv_job_t::ready : ::video::vr_game_mv_job_t::failed, std::memory_order_release);
+          try {
+            give_back(std::move(t.payload));
+          } catch (...) {
+          }
         }
-        const bool ok = vr::mv_codec::encode_rgba16f(t.desc, t.payload.data(), t.desc.payload_bytes, t.job->compressed, &planar_scratch, t.gain);
-        if (!ok) {
+      } catch (...) {
+      }
+      std::deque<task_t> leftover;
+      {
+        std::lock_guard lk(mtx);
+        leftover.swap(queue);
+      }
+      for (auto &t : leftover) {
+        if (t.job) {
           t.job->compressed.clear();
+          t.job->state.store(::video::vr_game_mv_job_t::failed, std::memory_order_release);
         }
-        t.job->state.store(ok ? ::video::vr_game_mv_job_t::ready : ::video::vr_game_mv_job_t::failed, std::memory_order_release);
-        give_back(std::move(t.payload));
       }
     }
   };
@@ -1404,8 +1429,30 @@ float4 main_ps(VSOut i) : SV_Target {
     uint64_t owed_fence = 0;
     uint64_t owed_gen = 0;
     int64_t owed_since_qpc = 0;
+    bool signal_failed_logged = false;
 
-    auto signal_consumed = [&](uint64_t value) {
+    // fence 值可以拿來還：非 0、不是裝置遺失的 UINT64_MAX、而且比已經 Signal 的值新。
+    auto fence_reasonable = [&](uint64_t value) {
+      return value != 0 && value != UINT64_MAX && value > ring.last_signaled;
+    };
+
+    auto remember_owed = [&](uint64_t value) {
+      if (!ring.open || !fence_reasonable(value)) {
+        return;
+      }
+      if (owed_fence != 0 && owed_gen == ring.generation && value < owed_fence) {
+        return;
+      }
+      if (owed_fence == 0 || owed_gen != ring.generation) {
+        owed_since_qpc = platf::qpc_counter();
+      }
+      owed_fence = value;
+      owed_gen = ring.generation;
+    };
+
+    // §REVIEW-1215 R011：檢查 Signal 的 HRESULT；失敗時不更新 last_signaled、不清 owed，保留待還值重試，
+    // 並記成 owed 讓 service_owed() 在 1 秒後要求 reinit。
+    auto signal_consumed = [&](uint64_t value) -> bool {
       const bool covers = owed_fence != 0 && ring.generation == owed_gen && value >= owed_fence && value != 0 && value != UINT64_MAX;
       if (!ring.consumed || !device_ctx4 || value == 0 || value == UINT64_MAX || value <= ring.last_signaled) {
         // 已經 Signal 過更高的值，這張也算還了。fence 物件不在時不能清，下一輪還要補。
@@ -1414,16 +1461,27 @@ float4 main_ps(VSOut i) : SV_Target {
           owed_gen = 0;
           owed_since_qpc = 0;
         }
-        return;
+        return true;
       }
-      device_ctx4->Signal(ring.consumed.get(), value);
-      device_ctx->Flush();
+      const HRESULT hr = device_ctx4->Signal(ring.consumed.get(), value);
+      if (FAILED(hr)) {
+        if (!signal_failed_logged) {
+          signal_failed_logged = true;
+          BOOST_LOG(warning) << "[VIPLE-PALVR] consumed fence Signal failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr))
+                             << " value="sv << value;
+        }
+        remember_owed(value);
+        return false;
+      }
+      device_ctx4->Flush();
       ring.last_signaled = value;
+      signal_failed_logged = false;
       if (covers) {
         owed_fence = 0;
         owed_gen = 0;
         owed_since_qpc = 0;
       }
+      return true;
     };
 
     // 回傳 1＝到值，0＝還沒到（逾時，或被舊登記提早叫醒），-1＝裝置遺失。只在 CPU 等，不呼叫 ID3D11DeviceContext4::Wait。
@@ -1466,25 +1524,6 @@ float4 main_ps(VSOut i) : SV_Target {
       return keepalive();
     };
 
-    // fence 值可以拿來還：非 0、不是裝置遺失的 UINT64_MAX、而且比已經 Signal 的值新。
-    auto fence_reasonable = [&](uint64_t value) {
-      return value != 0 && value != UINT64_MAX && value > ring.last_signaled;
-    };
-
-    auto remember_owed = [&](uint64_t value) {
-      if (!ring.open || !fence_reasonable(value)) {
-        return;
-      }
-      if (owed_fence != 0 && owed_gen == ring.generation && value < owed_fence) {
-        return;
-      }
-      if (owed_fence == 0 || owed_gen != ring.generation) {
-        owed_since_qpc = platf::qpc_counter();
-      }
-      owed_fence = value;
-      owed_gen = ring.generation;
-    };
-
     // timeout＝繼續迴圈。ok＝這場要停（push 回 false）。reinit＝超過 1 秒或裝置遺失。
     // 逾時檢查是看完成值，不在這裡長等，擷取迴圈才回得了呼叫端。
     auto service_owed = [&]() -> capture_e {
@@ -1503,8 +1542,9 @@ float4 main_ps(VSOut i) : SV_Target {
         }
         if (done >= owed_fence) {
           const uint64_t v = owed_fence;
-          signal_consumed(v);
-          BOOST_LOG(info) << "[VIPLE-PALVR] repaid consumed fence="sv << v << " completed="sv << done;
+          if (signal_consumed(v)) {
+            BOOST_LOG(info) << "[VIPLE-PALVR] repaid consumed fence="sv << v << " completed="sv << done;
+          }
           return capture_e::timeout;
         }
       } else if (ring.open && ring.generation != owed_gen) {
@@ -1608,6 +1648,22 @@ float4 main_ps(VSOut i) : SV_Target {
             BOOST_LOG(warning) << "[VIPLE-PALVR] ring "sv << d.Width << 'x' << d.Height << " fmt="sv << static_cast<uint32_t>(d.Format)
                                << " != display "sv << width << 'x' << height << "; reinit"sv;
             return capture_e::reinit;
+          }
+          // §REVIEW-1215 R011：不縮放時原本只驗 tex[0]，這裡一併確認所有 slot 的格式與尺寸一致，
+          // 避免後續 CopyResource 靜默失敗。
+          for (uint32_t i = 1; i < PALVR_TEX_COUNT; ++i) {
+            if (!ring.tex[i]) {
+              BOOST_LOG(warning) << "[VIPLE-PALVR] ring tex["sv << i << "] missing; reinit"sv;
+              return capture_e::reinit;
+            }
+            D3D11_TEXTURE2D_DESC di {};
+            ring.tex[i]->GetDesc(&di);
+            if (di.Format != d.Format || di.Width != d.Width || di.Height != d.Height) {
+              BOOST_LOG(warning) << "[VIPLE-PALVR] ring tex["sv << i << "] "sv << di.Width << 'x' << di.Height
+                                 << " fmt="sv << static_cast<uint32_t>(di.Format) << " != tex[0] "sv << d.Width << 'x' << d.Height
+                                 << " fmt="sv << static_cast<uint32_t>(d.Format) << "; reinit"sv;
+              return capture_e::reinit;
+            }
           }
           // 尺寸不同不重接。寬高以貼圖描述為準，下面才建縮放資源。
           if (d.Width != static_cast<UINT>(width) || d.Height != static_cast<UINT>(height)) {
@@ -1717,7 +1773,8 @@ float4 main_ps(VSOut i) : SV_Target {
       }
 
       const int fps = client_frame_rate > 0 ? client_frame_rate : 90;
-      const uint32_t first_ms = static_cast<uint32_t>(std::max(1, 1000 / fps));
+      // §REVIEW-1215 R011：第一次等待也要受剩餘 budget 限制，不能超過 capture_late_max_ms
+      const uint32_t first_ms = std::min<uint32_t>(static_cast<uint32_t>(std::max(1, 1000 / fps)), static_cast<uint32_t>(budget_ms));
       const int64_t evt_qpc = platf::qpc_counter();
       uint64_t observed = 0;
       int wr = wait_fence(ring.shared.get(), desc.fence_value, first_ms, observed);

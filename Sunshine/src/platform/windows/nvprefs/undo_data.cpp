@@ -88,17 +88,20 @@ namespace nvprefs {
     }
   }
 
-  void undo_data_t::read(const std::vector<char> &buffer) {
+  bool undo_data_t::read(const std::vector<char> &buffer) {
+    // §REVIEW-1215 R013：解析失敗不能吞成空資料，否則還原流程會把損壞的 undo 檔當成沒有設定可還原並刪除
     if (buffer.empty()) {
       data = {};
-      return;
+      return false;
     }
     try {
       data = json::parse(buffer.data(), buffer.data() + buffer.size());
     } catch (const std::exception &err) {
       error_message(std::string {"failed to parse json data: "} + err.what());
       data = {};
+      return false;
     }
+    return true;
   }
 
   void undo_data_t::merge(const undo_data_t &newer_data) {

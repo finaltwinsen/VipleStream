@@ -256,6 +256,22 @@ namespace platf::dxgi {
       return false;
     }
 
+    // §REVIEW-1215 R017：任何一步失敗都不可讓舊的 cur_src_* 欄位搭配新尺寸／不完整的資源；
+    // 一律釋放本次可能已建立的資源並清掉快取欄位（以及參考幀），讓下一次呼叫老實重建。
+    auto cleanup_partial = [this]() {
+      safe_release(l2_tex_); safe_release(l2_srv_); safe_release(l2_uav_);
+      for (int i = 0; i < 2; ++i) {
+        safe_release(l3_tex_[i]); safe_release(l3_srv_[i]); safe_release(l3_uav_[i]);
+        safe_release(l4_tex_[i]); safe_release(l4_srv_[i]); safe_release(l4_uav_[i]);
+      }
+      safe_release(flow_l4_tex_); safe_release(flow_l4_srv_); safe_release(flow_l4_uav_);
+      safe_release(flow_l3_tex_); safe_release(flow_l3_srv_); safe_release(flow_l3_uav_);
+      safe_release(out_mv_buf_); safe_release(out_mv_uav_); safe_release(out_mv_staging_);
+      cur_src_w_ = cur_src_h_ = cur_roi_h_ = 0;
+      out_w_ = out_h_ = 0;
+      have_prev_ = false;
+    };
+
     if (!make_r_tex(dev_, l2_w, l2_h, DXGI_FORMAT_R16_FLOAT, l2_tex_, l2_srv_, l2_uav_) ||
         !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16_FLOAT, l3_tex_[0], l3_srv_[0], l3_uav_[0]) ||
         !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16_FLOAT, l3_tex_[1], l3_srv_[1], l3_uav_[1]) ||
@@ -263,6 +279,7 @@ namespace platf::dxgi {
         !make_r_tex(dev_, l4_w, l4_h, DXGI_FORMAT_R16_FLOAT, l4_tex_[1], l4_srv_[1], l4_uav_[1]) ||
         !make_r_tex(dev_, l4_w, l4_h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_l4_tex_, flow_l4_srv_, flow_l4_uav_) ||
         !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_l3_tex_, flow_l3_srv_, flow_l3_uav_)) {
+      cleanup_partial();
       return false;
     }
 
@@ -278,6 +295,7 @@ namespace platf::dxgi {
     mb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     mb.StructureByteStride = sizeof(uint32_t);
     if (FAILED(dev_->CreateBuffer(&mb, nullptr, &out_mv_buf_))) {
+      cleanup_partial();
       return false;
     }
     D3D11_UNORDERED_ACCESS_VIEW_DESC uavd {};
@@ -285,6 +303,7 @@ namespace platf::dxgi {
     uavd.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
     uavd.Buffer.NumElements = n_cells;
     if (FAILED(dev_->CreateUnorderedAccessView(out_mv_buf_, &uavd, &out_mv_uav_))) {
+      cleanup_partial();
       return false;
     }
     D3D11_BUFFER_DESC msb {};
@@ -292,6 +311,7 @@ namespace platf::dxgi {
     msb.Usage = D3D11_USAGE_STAGING;
     msb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(dev_->CreateBuffer(&msb, nullptr, &out_mv_staging_))) {
+      cleanup_partial();
       return false;
     }
 
@@ -339,6 +359,8 @@ namespace platf::dxgi {
     if (has_game_mv && cfg_.mode != 2) {
       ++stat_gamemv_skip_;
       have_prev_ = false;
+      // §REVIEW-1215 R017：略過的幀不能被當成「上一張到這一張的間隔」，否則下一張正常幀的 dt 會超過門檻而被誤判過慢
+      prev_tp_ = {};
       log_stats_if_due(now);
       return;
     }
@@ -455,7 +477,13 @@ namespace platf::dxgi {
     const float cy_r = (meta.fovea_centre[1][1] > 0.05f && meta.fovea_centre[1][1] < 0.95f) ? meta.fovea_centre[1][1] : cfg_.cy_r;
 
     D3D11_MAPPED_SUBRESOURCE mapped {};
-    if (SUCCEEDED(ctx_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+    // §REVIEW-1215 R017：Map 失敗不能沿用上一幀的常數緩衝硬算，放棄本次 dispatch（不設 dispatched_）
+    if (FAILED(ctx_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+      prev_tp_ = {};
+      have_prev_ = false;
+      return;
+    }
+    {
       cb_t cb {};
       cb.src_w = static_cast<uint32_t>(width);
       cb.src_h = static_cast<uint32_t>(height);
@@ -500,13 +528,28 @@ namespace platf::dxgi {
       ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
     }
 
+    // §REVIEW-1215 R017：Pass 2 的 down2 常數緩衝 Map 失敗時同樣放棄本次 dispatch，並收尾 timestamp query
+    auto abort_dispatch = [&]() {
+      if (timed) {
+        ctx_->End(ts_end_[qslot]);
+        ctx_->End(ts_disjoint_[qslot]);
+        ts_pending_[qslot] = 1;
+        ts_slot_ = (qslot + 1) % 3;
+      }
+      ctx_->CSSetShader(nullptr, nullptr, 0);
+      prev_tp_ = {};
+      have_prev_ = false;
+    };
+
     // Pass 2a: L2 -> L3
     {
-      if (SUCCEEDED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        down2_cb_t dcb {l2_w_, l2_h_, l3_w_, l3_h_};
-        std::memcpy(mapped.pData, &dcb, sizeof(dcb));
-        ctx_->Unmap(down2_cb_, 0);
+      if (FAILED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        abort_dispatch();
+        return;
       }
+      down2_cb_t dcb {l2_w_, l2_h_, l3_w_, l3_h_};
+      std::memcpy(mapped.pData, &dcb, sizeof(dcb));
+      ctx_->Unmap(down2_cb_, 0);
       ID3D11ShaderResourceView *srvs[1] = {l2_srv_};
       ID3D11UnorderedAccessView *uavs[1] = {l3_uav_[cur]};
       ctx_->CSSetShader(cs_down2_, nullptr, 0);
@@ -519,11 +562,13 @@ namespace platf::dxgi {
 
     // Pass 2b: L3 -> L4
     {
-      if (SUCCEEDED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        down2_cb_t dcb {l3_w_, l3_h_, l4_w_, l4_h_};
-        std::memcpy(mapped.pData, &dcb, sizeof(dcb));
-        ctx_->Unmap(down2_cb_, 0);
+      if (FAILED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        abort_dispatch();
+        return;
       }
+      down2_cb_t dcb {l3_w_, l3_h_, l4_w_, l4_h_};
+      std::memcpy(mapped.pData, &dcb, sizeof(dcb));
+      ctx_->Unmap(down2_cb_, 0);
       ID3D11ShaderResourceView *srvs[1] = {l3_srv_[cur]};
       ID3D11UnorderedAccessView *uavs[1] = {l4_uav_[cur]};
       ctx_->CSSetShader(cs_down2_, nullptr, 0);

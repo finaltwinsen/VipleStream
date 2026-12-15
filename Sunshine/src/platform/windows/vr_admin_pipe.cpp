@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <format>
 #include <initializer_list>
 #include <mutex>
@@ -911,47 +912,71 @@ namespace platf::vr_admin {
         std::shared_ptr<run_t> run;
         {
           std::lock_guard lk {mtx_};
-          if (current_) {
-            send_result(vr::selftest::rc_busy, "another selftest is running (use --vr-status / --vr-abort)"sv);
-            wait_client_close(2000);
-            return;
+          if (!current_) {
+            run = std::make_shared<run_t>();
+            run->id = utc_run_id();
+            run->detached = req->detach;
+            run->attached_client.store(!req->detach);
+            current_ = run;
           }
-          run = std::make_shared<run_t>();
-          run->id = utc_run_id();
-          run->detached = req->detach;
-          run->attached_client.store(!req->detach);
-          current_ = run;
+        }
+        if (!run) {
+          // §REVIEW-1215 R016：busy 回應要在鎖外送，避免慢的 CLI 在 send_result／wait_client_close 期間擋住 duplicate_pipe()。
+          send_result(vr::selftest::rc_busy, "another selftest is running (use --vr-status / --vr-abort)"sv);
+          wait_client_close(2000);
+          return;
         }
 
         // 開跑前先落地 state=running：server 在執行中結束（部署、自我更新、當掉）時，之後的 --vr-status 能回報 interrupted
         persist_start(*run);
-        run->worker = std::thread([run, request = *req]() {
-          platf::set_thread_name("vr_selftest");
-          auto sink = [run](const std::string &line) {
-            std::lock_guard lk {run->m};
-            if (run->attached_client.load()) {
-              run->outbox.push_back(line);
+        try {
+          run->worker = std::thread([run, request = *req]() {
+            platf::set_thread_name("vr_selftest");
+            auto sink = [run](const std::string &line) {
+              std::lock_guard lk {run->m};
+              if (run->attached_client.load()) {
+                run->outbox.push_back(line);
+              }
+              run->history.push_back(line);
+              if (run->history.size() > k_history_max) {
+                run->history.pop_front();
+                ++run->history_dropped;
+              }
+              SetEvent(run->wake.h);
+            };
+            auto result = vr::selftest::run(request, run->id, sink, run->abort);
+            {
+              std::lock_guard lk {run->m};
+              run->result = std::move(result);
             }
-            run->history.push_back(line);
-            if (run->history.size() > k_history_max) {
-              run->history.pop_front();
-              ++run->history_dropped;
+            // 在 done 之前覆寫成 state=done：~server_t 只等 done（最多 15 s），abort 的結果也要落地
+            persist_done(*run);
+            {
+              std::lock_guard lk {run->m};
+              run->done = true;
             }
             SetEvent(run->wake.h);
-          };
-          auto result = vr::selftest::run(request, run->id, sink, run->abort);
+          });
+        } catch (const std::exception &e) {
+          // §REVIEW-1215 R016：建不起 worker 時不可讓 current_ 永久停在 running，收成失敗並清掉，後續指令才能再用。
           {
             std::lock_guard lk {run->m};
-            run->result = std::move(result);
-          }
-          // 在 done 之前覆寫成 state=done：~server_t 只等 done（最多 15 s），abort 的結果也要落地
-          persist_done(*run);
-          {
-            std::lock_guard lk {run->m};
+            run->result.rc = vr::selftest::rc_transport;
+            run->result.error = "failed to start selftest worker thread";
             run->done = true;
           }
-          SetEvent(run->wake.h);
-        });
+          persist_done(*run);
+          {
+            std::lock_guard lk {mtx_};
+            if (current_ == run) {
+              current_.reset();
+            }
+          }
+          BOOST_LOG(error) << "[VIPLE-VR-ADMIN] selftest worker start failed run="sv << run->id << " err="sv << e.what();
+          send_result(vr::selftest::rc_transport, "failed to start selftest worker thread"sv);
+          wait_client_close(2000);
+          return;
+        }
 
         if (run->detached) {
           BOOST_LOG(info) << "[VIPLE-VR-ADMIN] selftest accepted run="sv << run->id << " mode=detached"sv;
@@ -1225,13 +1250,16 @@ namespace platf::vr_admin {
           wait_s = std::clamp(it->get<int>(), 0, k_uninstall_wait_max_s);
         }
         reap_finished_run();
+        bool busy = false;
         {
           std::lock_guard lk {mtx_};
-          if (current_) {
-            send_result(vr::selftest::rc_busy, "a selftest is running (use --vr-status / --vr-abort)"sv);
-            wait_client_close(2000);
-            return;
-          }
+          busy = static_cast<bool>(current_);
+        }
+        if (busy) {
+          // §REVIEW-1215 R016：同 cmd_selftest，busy 回應與等待客戶端關閉不可持 mtx_。
+          send_result(vr::selftest::rc_busy, "a selftest is running (use --vr-status / --vr-abort)"sv);
+          wait_client_close(2000);
+          return;
         }
         BOOST_LOG(info) << "[VIPLE-VR-ADMIN] steamvr-driver uninstall requested wait_steamvr="sv << wait_s << 's';
         const auto t0 = std::chrono::steady_clock::now();

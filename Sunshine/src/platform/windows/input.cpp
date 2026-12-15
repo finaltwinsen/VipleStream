@@ -78,6 +78,16 @@ namespace platf {
     uint16_t y;
   };
 
+  class vigem_t;
+
+  // §REVIEW-1215 R013：回呼改帶穩定的 gamepad index 與世代編號，不再把裸 target 指標排進 task_pool，
+  // 避免 target 釋放後被新 target 重用，讓舊震動／燈光回呼誤配到新的手把。
+  struct gamepad_notify_context_t {
+    vigem_t *owner = nullptr;
+    int index = -1;
+    std::uint64_t generation = 0;
+  };
+
   struct gamepad_context_t {
     target_t gp;
     feedback_queue_t feedback_queue;
@@ -98,6 +108,10 @@ namespace platf {
 
     gamepad_feedback_msg_t last_rumble;
     gamepad_feedback_msg_t last_rgb_led;
+
+    // §REVIEW-1215 R013：每次配置遞增，用來辨識過期的通知回呼
+    std::uint64_t generation = 0;
+    gamepad_notify_context_t notify_context;
   };
 
   constexpr float EARTH_G = 9.80665f;
@@ -222,6 +236,10 @@ namespace platf {
       }
 
       gamepads.resize(MAX_GAMEPADS);
+      for (int i = 0; i < (int) gamepads.size(); ++i) {
+        gamepads[i].notify_context.owner = this;
+        gamepads[i].notify_context.index = i;
+      }
 
       return 0;
     }
@@ -240,6 +258,14 @@ namespace platf {
       }
       auto &gamepad = gamepads[id.globalIndex];
       assert(!gamepad.gp);
+
+      gamepad.generation = next_generation++;
+      if (next_generation == 0) {
+        next_generation = 1;
+      }
+      gamepad.notify_context.owner = this;
+      gamepad.notify_context.index = static_cast<int>(id.globalIndex);
+      gamepad.notify_context.generation = gamepad.generation;
 
       gamepad.client_relative_index = id.clientRelativeIndex;
       gamepad.last_report_ts = std::chrono::steady_clock::now();
@@ -275,6 +301,8 @@ namespace platf {
         feedback_queue->raise(gamepad_feedback_msg_t::make_motion_event_state(gamepad.client_relative_index, LI_MOTION_TYPE_GYRO, 100));
 
         // We support pointer index 0 and 1
+        // §REVIEW-1215 R013：配置新手把時清掉上一場留下的 pointer 映射，讓 map 與 available_pointers 一致
+        gamepad.pointer_id_map.clear();
         gamepad.available_pointers = 0x3;
       }
 
@@ -288,9 +316,9 @@ namespace platf {
       gamepad.feedback_queue = std::move(feedback_queue);
 
       if (gp_type == Xbox360Wired) {
-        status = vigem_target_x360_register_notification(client.get(), gamepad.gp.get(), x360_notify, this);
+        status = vigem_target_x360_register_notification(client.get(), gamepad.gp.get(), x360_notify, &gamepad.notify_context);
       } else {
-        status = vigem_target_ds4_register_notification(client.get(), gamepad.gp.get(), ds4_notify, this);
+        status = vigem_target_ds4_register_notification(client.get(), gamepad.gp.get(), ds4_notify, &gamepad.notify_context);
       }
 
       if (!VIGEM_SUCCESS(status)) {
@@ -301,6 +329,19 @@ namespace platf {
     }
 
     /**
+     * @brief 取消已註冊的通知回呼。
+     * @details §REVIEW-1215 R013：已知 ViGEmClient 的通知執行緒是 detach 的、沒有等待介面，target 釋放後執行緒仍可能
+     *          讀到已釋放的 _Target->Notification；不修原因：需要修改範圍外的 third-party/ViGEmClient 原始碼（列跨域）。
+     *          這裡先在 remove/free 前取消通知（DS4 的 unregister 實作直接轉呼叫 x360 同一個 handler），並以 index／世代
+     *          過濾舊回呼，避免誤配到新配置的手把。
+     */
+    void unregister_notification(gamepad_context_t &gamepad) {
+      if (gamepad.gp) {
+        vigem_target_x360_unregister_notification(gamepad.gp.get());
+      }
+    }
+
+    /**
      * @brief 拔掉之前先送一筆全鬆開。ViGEm 移除目標不會補鍵。
      */
     void neutralize_gamepad(gamepad_context_t &gamepad) {
@@ -308,6 +349,9 @@ namespace platf {
         task_pool.cancel(gamepad.repeat_task);
         gamepad.repeat_task = nullptr;
       }
+      // §REVIEW-1215 R013：拔掉／中斷時清空觸控板 pointer 映射，避免下一次配置沿用舊槽位
+      gamepad.pointer_id_map.clear();
+      gamepad.available_pointers = 0x3;
       if (!client || !gamepad.gp || !vigem_target_is_attached(gamepad.gp.get())) {
         return;
       }
@@ -344,13 +388,19 @@ namespace platf {
 
       if (gamepad.gp && vigem_target_is_attached(gamepad.gp.get())) {
         neutralize_gamepad(gamepad);
+        // §REVIEW-1215 R013：先取消通知再移除／釋放 target，縮小通知執行緒碰到已釋放 target 的窗口
+        unregister_notification(gamepad);
         auto status = vigem_target_remove(client.get(), gamepad.gp.get());
         if (!VIGEM_SUCCESS(status)) {
           BOOST_LOG(warning) << "Couldn't detach gamepad from ViGEm ["sv << util::hex(status).to_string_view() << ']';
         }
+      } else if (gamepad.gp) {
+        unregister_notification(gamepad);
       }
 
       gamepad.gp.reset();
+      gamepad.generation = 0;
+      gamepad.notify_context.generation = 0;
 
       // Disconnect from ViGEm if we just removed the last gamepad
       bool disconnect = true;
@@ -369,59 +419,65 @@ namespace platf {
 
     /**
      * @brief Pass rumble data back to the client.
-     * @param target The gamepad.
+     * @param index The gamepad index.
+     * @param generation The gamepad generation.
      * @param largeMotor The large motor.
      * @param smallMotor The small motor.
      */
-    void rumble(target_t::pointer target, std::uint8_t largeMotor, std::uint8_t smallMotor) {
-      for (int x = 0; x < gamepads.size(); ++x) {
-        auto &gamepad = gamepads[x];
+    void rumble(int index, std::uint64_t generation, std::uint8_t largeMotor, std::uint8_t smallMotor) {
+      if (index < 0 || static_cast<size_t>(index) >= gamepads.size()) {
+        return;
+      }
+      auto &gamepad = gamepads[index];
+      // §REVIEW-1215 R013：世代不合＝舊 target 的回呼，直接丟棄，不可套到現在這個手把
+      if (!gamepad.gp || gamepad.generation != generation) {
+        return;
+      }
 
-        if (gamepad.gp.get() == target) {
-          // Convert from 8-bit to 16-bit values
-          uint16_t normalizedLargeMotor = largeMotor << 8;
-          uint16_t normalizedSmallMotor = smallMotor << 8;
+      // Convert from 8-bit to 16-bit values
+      uint16_t normalizedLargeMotor = largeMotor << 8;
+      uint16_t normalizedSmallMotor = smallMotor << 8;
 
-          // Don't resend duplicate rumble data
-          if (normalizedSmallMotor != gamepad.last_rumble.data.rumble.highfreq ||
-              normalizedLargeMotor != gamepad.last_rumble.data.rumble.lowfreq) {
-            // We have to use the client-relative index when communicating back to the client
-            gamepad_feedback_msg_t msg = gamepad_feedback_msg_t::make_rumble(
-              gamepad.client_relative_index,
-              normalizedLargeMotor,
-              normalizedSmallMotor
-            );
-            gamepad.feedback_queue->raise(msg);
-            gamepad.last_rumble = msg;
-          }
-          return;
-        }
+      // Don't resend duplicate rumble data
+      if (normalizedSmallMotor != gamepad.last_rumble.data.rumble.highfreq ||
+          normalizedLargeMotor != gamepad.last_rumble.data.rumble.lowfreq) {
+        // We have to use the client-relative index when communicating back to the client
+        gamepad_feedback_msg_t msg = gamepad_feedback_msg_t::make_rumble(
+          gamepad.client_relative_index,
+          normalizedLargeMotor,
+          normalizedSmallMotor
+        );
+        gamepad.feedback_queue->raise(msg);
+        gamepad.last_rumble = msg;
       }
     }
 
     /**
      * @brief Pass RGB LED data back to the client.
-     * @param target The gamepad.
+     * @param index The gamepad index.
+     * @param generation The gamepad generation.
      * @param r The red channel.
      * @param g The red channel.
      * @param b The red channel.
      */
-    void set_rgb_led(target_t::pointer target, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-      for (int x = 0; x < gamepads.size(); ++x) {
-        auto &gamepad = gamepads[x];
+    void set_rgb_led(int index, std::uint64_t generation, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+      if (index < 0 || static_cast<size_t>(index) >= gamepads.size()) {
+        return;
+      }
+      auto &gamepad = gamepads[index];
+      // §REVIEW-1215 R013：世代不合＝舊 target 的回呼，直接丟棄
+      if (!gamepad.gp || gamepad.generation != generation) {
+        return;
+      }
 
-        if (gamepad.gp.get() == target) {
-          // Don't resend duplicate RGB data
-          if (r != gamepad.last_rgb_led.data.rgb_led.r ||
-              g != gamepad.last_rgb_led.data.rgb_led.g ||
-              b != gamepad.last_rgb_led.data.rgb_led.b) {
-            // We have to use the client-relative index when communicating back to the client
-            gamepad_feedback_msg_t msg = gamepad_feedback_msg_t::make_rgb_led(gamepad.client_relative_index, r, g, b);
-            gamepad.feedback_queue->raise(msg);
-            gamepad.last_rgb_led = msg;
-          }
-          return;
-        }
+      // Don't resend duplicate RGB data
+      if (r != gamepad.last_rgb_led.data.rgb_led.r ||
+          g != gamepad.last_rgb_led.data.rgb_led.g ||
+          b != gamepad.last_rgb_led.data.rgb_led.b) {
+        // We have to use the client-relative index when communicating back to the client
+        gamepad_feedback_msg_t msg = gamepad_feedback_msg_t::make_rgb_led(gamepad.client_relative_index, r, g, b);
+        gamepad.feedback_queue->raise(msg);
+        gamepad.last_rgb_led = msg;
       }
     }
 
@@ -431,6 +487,10 @@ namespace platf {
     ~vigem_t() {
       if (client) {
         for (auto &gamepad : gamepads) {
+          if (gamepad.gp) {
+            // §REVIEW-1215 R013：釋放前先取消通知
+            unregister_notification(gamepad);
+          }
           if (gamepad.gp && vigem_target_is_attached(gamepad.gp.get())) {
             neutralize_gamepad(gamepad);
             auto status = vigem_target_remove(client.get(), gamepad.gp.get());
@@ -438,6 +498,8 @@ namespace platf {
               BOOST_LOG(warning) << "Couldn't detach gamepad from ViGEm ["sv << util::hex(status).to_string_view() << ']';
             }
           }
+          gamepad.generation = 0;
+          gamepad.notify_context.generation = 0;
         }
 
         vigem_disconnect(client.get());
@@ -447,6 +509,7 @@ namespace platf {
     std::vector<gamepad_context_t> gamepads;
 
     client_t client;
+    std::uint64_t next_generation = 1;
   };
 
   void CALLBACK x360_notify(
@@ -461,7 +524,11 @@ namespace platf {
       << "largeMotor: "sv << (int) largeMotor << std::endl
       << "smallMotor: "sv << (int) smallMotor;
 
-    task_pool.push(&vigem_t::rumble, (vigem_t *) userdata, target, largeMotor, smallMotor);
+    auto *ctx = static_cast<gamepad_notify_context_t *>(userdata);
+    if (!ctx || !ctx->owner || ctx->generation == 0) {
+      return;
+    }
+    task_pool.push(&vigem_t::rumble, ctx->owner, ctx->index, ctx->generation, largeMotor, smallMotor);
   }
 
   void CALLBACK ds4_notify(
@@ -479,8 +546,12 @@ namespace platf {
       << util::hex(led_color.Green).to_string_view() << ' '
       << util::hex(led_color.Blue).to_string_view() << std::endl;
 
-    task_pool.push(&vigem_t::rumble, (vigem_t *) userdata, target, largeMotor, smallMotor);
-    task_pool.push(&vigem_t::set_rgb_led, (vigem_t *) userdata, target, led_color.Red, led_color.Green, led_color.Blue);
+    auto *ctx = static_cast<gamepad_notify_context_t *>(userdata);
+    if (!ctx || !ctx->owner || ctx->generation == 0) {
+      return;
+    }
+    task_pool.push(&vigem_t::rumble, ctx->owner, ctx->index, ctx->generation, largeMotor, smallMotor);
+    task_pool.push(&vigem_t::set_rgb_led, ctx->owner, ctx->index, ctx->generation, led_color.Red, led_color.Green, led_color.Blue);
   }
 
   struct input_raw_t {
@@ -710,15 +781,22 @@ namespace platf {
     } else if (button == 4) {
       mi.dwFlags = release ? MOUSEEVENTF_XUP : MOUSEEVENTF_XDOWN;
       mi.mouseData = XBUTTON1;
-    } else {
+    } else if (button == 5) {
       mi.dwFlags = release ? MOUSEEVENTF_XUP : MOUSEEVENTF_XDOWN;
       mi.mouseData = XBUTTON2;
+    } else {
+      // §REVIEW-1215 R013：非法按鍵不再一律映射成 XBUTTON2，避免送出沒有對應放開的按鍵
+      return;
     }
 
     send_input(i);
   }
 
   void button_mouse(input_t &input, int button, bool release) {
+    // §REVIEW-1215 R013：button_mouse 只追蹤 1..5（左／中／右／XBUTTON1／XBUTTON2），非法值直接忽略
+    if (button < 1 || button > 5) {
+      return;
+    }
     // §STREAM-MENU：2D 串流期間，左鍵按在開始選單的電源圖示上時不注入，改顯示串流控制選單
     // （那一下的放開也吞掉）。一般點擊只多一次 WindowFromPoint 與行程比對；認不出來就照原樣注入。
     if (stream_menu::on_mouse_button(button, release)) {
@@ -838,6 +916,26 @@ namespace platf {
       case VK_RIGHT:
       case VK_DIVIDE:
       case VK_APPS:
+      // §REVIEW-1215 R013：媒體、瀏覽器、音量與啟動鍵同樣需要 E0 前綴，缺 extended 會被解讀成一般按鍵。
+      // PrintScreen 不列入：對照表給它的是 0x54（Alt+PrtSc 用的非 E0 掃描碼），加上 E0 會變成不存在的按鍵。
+      case VK_BROWSER_BACK:
+      case VK_BROWSER_FORWARD:
+      case VK_BROWSER_REFRESH:
+      case VK_BROWSER_STOP:
+      case VK_BROWSER_SEARCH:
+      case VK_BROWSER_FAVORITES:
+      case VK_BROWSER_HOME:
+      case VK_VOLUME_MUTE:
+      case VK_VOLUME_DOWN:
+      case VK_VOLUME_UP:
+      case VK_MEDIA_NEXT_TRACK:
+      case VK_MEDIA_PREV_TRACK:
+      case VK_MEDIA_STOP:
+      case VK_MEDIA_PLAY_PAUSE:
+      case VK_LAUNCH_MAIL:
+      case VK_LAUNCH_MEDIA_SELECT:
+      case VK_LAUNCH_APP1:
+      case VK_LAUNCH_APP2:
         ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         break;
       default:
@@ -1063,17 +1161,20 @@ namespace platf {
    * @param y The normalized 0.0-1.0 Y coordinate.
    */
   void populate_common_pointer_info(POINTER_INFO &pointerInfo, const touch_port_t &touchPort, uint8_t eventType, float x, float y) {
+    // §REVIEW-1215 R013：座標先檢查 finite 並限制在 0..1，避免 NaN/Inf 轉成 LONG 的未定義行為
+    const float safe_x = std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.0f;
+    const float safe_y = std::isfinite(y) ? std::clamp(y, 0.0f, 1.0f) : 0.0f;
     switch (eventType) {
       case LI_TOUCH_EVENT_HOVER:
         pointerInfo.pointerFlags &= ~POINTER_FLAG_INCONTACT;
         pointerInfo.pointerFlags |= POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE;
-        pointerInfo.ptPixelLocation.x = x * touchPort.width + touchPort.offset_x;
-        pointerInfo.ptPixelLocation.y = y * touchPort.height + touchPort.offset_y;
+        pointerInfo.ptPixelLocation.x = safe_x * touchPort.width + touchPort.offset_x;
+        pointerInfo.ptPixelLocation.y = safe_y * touchPort.height + touchPort.offset_y;
         break;
       case LI_TOUCH_EVENT_DOWN:
         pointerInfo.pointerFlags |= POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN;
-        pointerInfo.ptPixelLocation.x = x * touchPort.width + touchPort.offset_x;
-        pointerInfo.ptPixelLocation.y = y * touchPort.height + touchPort.offset_y;
+        pointerInfo.ptPixelLocation.x = safe_x * touchPort.width + touchPort.offset_x;
+        pointerInfo.ptPixelLocation.y = safe_y * touchPort.height + touchPort.offset_y;
         break;
       case LI_TOUCH_EVENT_UP:
         // We expect to get another LI_TOUCH_EVENT_HOVER if the pointer remains in range
@@ -1082,8 +1183,8 @@ namespace platf {
         break;
       case LI_TOUCH_EVENT_MOVE:
         pointerInfo.pointerFlags |= POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE;
-        pointerInfo.ptPixelLocation.x = x * touchPort.width + touchPort.offset_x;
-        pointerInfo.ptPixelLocation.y = y * touchPort.height + touchPort.offset_y;
+        pointerInfo.ptPixelLocation.x = safe_x * touchPort.width + touchPort.offset_x;
+        pointerInfo.ptPixelLocation.y = safe_y * touchPort.height + touchPort.offset_y;
         break;
       case LI_TOUCH_EVENT_CANCEL:
       case LI_TOUCH_EVENT_CANCEL_ALL:
@@ -1226,6 +1327,19 @@ namespace platf {
       return;
     }
 
+    // §REVIEW-1215 R013：客戶端封包的浮點欄位若為 NaN/Inf 直接丟棄事件；有限值先限制範圍再轉整數
+    if (!std::isfinite(touch.x) || !std::isfinite(touch.y) || !std::isfinite(touch.pressureOrDistance) ||
+        !std::isfinite(touch.contactAreaMajor) || !std::isfinite(touch.contactAreaMinor)) {
+      BOOST_LOG(warning) << "Ignoring touch event with non-finite coordinates or pressure"sv;
+      return;
+    }
+    const float touch_x = std::clamp(touch.x, 0.0f, 1.0f);
+    const float touch_y = std::clamp(touch.y, 0.0f, 1.0f);
+    const float touch_pressure = std::clamp(touch.pressureOrDistance, 0.0f, 1.0f);
+    const float touch_contact_major = std::clamp(touch.contactAreaMajor, 0.0f, 65535.0f);
+    const float touch_contact_minor = std::clamp(touch.contactAreaMinor, 0.0f, 65535.0f);
+    const uint16_t touch_rotation = touch.rotation == LI_ROT_UNKNOWN ? LI_ROT_UNKNOWN : static_cast<uint16_t>(touch.rotation % 360);
+
     // Bail if we're not running on an OS that supports virtual touch input
     if (!raw->global->fnCreateSyntheticPointerDevice ||
         !raw->global->fnInjectSyntheticPointerInput ||
@@ -1279,7 +1393,7 @@ namespace platf {
     touchInfo.pointerInfo.pointerType = PT_TOUCH;
 
     // Populate shared pointer info fields
-    populate_common_pointer_info(touchInfo.pointerInfo, touch_port, touch.eventType, touch.x, touch.y);
+    populate_common_pointer_info(touchInfo.pointerInfo, touch_port, touch.eventType, touch_x, touch_y);
 
     touchInfo.touchMask = TOUCH_MASK_NONE;
 
@@ -1288,28 +1402,28 @@ namespace platf {
     // The clients also pass distance and tool size for hovers, but Windows doesn't
     // provide APIs to receive that data.
     if (touchInfo.pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT) {
-      if (touch.pressureOrDistance != 0.0f) {
+      if (touch_pressure != 0.0f) {
         touchInfo.touchMask |= TOUCH_MASK_PRESSURE;
 
         // Convert the 0.0f..1.0f float to the 0..1024 range that Windows uses
-        touchInfo.pressure = (UINT32) (touch.pressureOrDistance * 1024);
+        touchInfo.pressure = (UINT32) (touch_pressure * 1024);
       } else {
         // The default touch pressure is 512
         touchInfo.pressure = 512;
       }
 
-      if (touch.contactAreaMajor != 0.0f && touch.contactAreaMinor != 0.0f) {
+      if (touch_contact_major != 0.0f && touch_contact_minor != 0.0f) {
         // For the purposes of contact area calculation, we will assume the touches
         // are at a 45 degree angle if rotation is unknown. This will scale the major
         // axis value by width and height equally.
-        float rotationAngleDegs = touch.rotation == LI_ROT_UNKNOWN ? 45 : touch.rotation;
+        float rotationAngleDegs = touch_rotation == LI_ROT_UNKNOWN ? 45 : touch_rotation;
 
         float majorAxisAngle = rotationAngleDegs * (M_PI / 180);
         float minorAxisAngle = majorAxisAngle + (M_PI / 2);
 
         // Estimate the contact rectangle
-        float contactWidth = (std::cos(majorAxisAngle) * touch.contactAreaMajor) + (std::cos(minorAxisAngle) * touch.contactAreaMinor);
-        float contactHeight = (std::sin(majorAxisAngle) * touch.contactAreaMajor) + (std::sin(minorAxisAngle) * touch.contactAreaMinor);
+        float contactWidth = (std::cos(majorAxisAngle) * touch_contact_major) + (std::cos(minorAxisAngle) * touch_contact_minor);
+        float contactHeight = (std::sin(majorAxisAngle) * touch_contact_major) + (std::sin(minorAxisAngle) * touch_contact_minor);
 
         // Convert into screen coordinates centered at the touch location and constrained by screen dimensions
         touchInfo.rcContact.left = std::max<LONG>(touch_port.offset_x, touchInfo.pointerInfo.ptPixelLocation.x - std::floor(contactWidth / 2));
@@ -1324,9 +1438,9 @@ namespace platf {
       touchInfo.rcContact = {};
     }
 
-    if (touch.rotation != LI_ROT_UNKNOWN) {
+    if (touch_rotation != LI_ROT_UNKNOWN) {
       touchInfo.touchMask |= TOUCH_MASK_ORIENTATION;
-      touchInfo.orientation = touch.rotation;
+      touchInfo.orientation = touch_rotation;
     } else {
       touchInfo.orientation = 0;
     }
@@ -1360,6 +1474,18 @@ namespace platf {
     if (!raw->global) {
       return;
     }
+
+    // §REVIEW-1215 R013：客戶端封包的浮點欄位若為 NaN/Inf 直接丟棄事件；有限值先限制範圍再轉整數
+    if (!std::isfinite(pen.x) || !std::isfinite(pen.y) || !std::isfinite(pen.pressureOrDistance) ||
+        !std::isfinite(pen.contactAreaMajor) || !std::isfinite(pen.contactAreaMinor)) {
+      BOOST_LOG(warning) << "Ignoring pen event with non-finite coordinates or pressure"sv;
+      return;
+    }
+    const float pen_x = std::clamp(pen.x, 0.0f, 1.0f);
+    const float pen_y = std::clamp(pen.y, 0.0f, 1.0f);
+    const float pen_pressure = std::clamp(pen.pressureOrDistance, 0.0f, 1.0f);
+    const uint16_t pen_rotation = pen.rotation == LI_ROT_UNKNOWN ? LI_ROT_UNKNOWN : static_cast<uint16_t>(pen.rotation % 360);
+    const uint8_t pen_tilt = (pen.tilt != LI_TILT_UNKNOWN && pen.tilt <= 90) ? pen.tilt : static_cast<uint8_t>(LI_TILT_UNKNOWN);
 
     // Bail if we're not running on an OS that supports virtual pen input
     if (!raw->global->fnCreateSyntheticPointerDevice ||
@@ -1398,7 +1524,7 @@ namespace platf {
     penInfo.pointerInfo.pointerId = 0;
 
     // Populate shared pointer info fields
-    populate_common_pointer_info(penInfo.pointerInfo, touch_port, pen.eventType, pen.x, pen.y);
+    populate_common_pointer_info(penInfo.pointerInfo, touch_port, pen.eventType, pen_x, pen_y);
 
     // Windows only supports a single pen button, so send all buttons as the barrel button
     if (pen.penButtons) {
@@ -1423,27 +1549,27 @@ namespace platf {
     penInfo.penMask = PEN_MASK_NONE;
 
     // Windows doesn't support hover distance, so only pass pressure/distance when the pointer is in contact
-    if ((penInfo.pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT) && pen.pressureOrDistance != 0.0f) {
+    if ((penInfo.pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT) && pen_pressure != 0.0f) {
       penInfo.penMask |= PEN_MASK_PRESSURE;
 
       // Convert the 0.0f..1.0f float to the 0..1024 range that Windows uses
-      penInfo.pressure = (UINT32) (pen.pressureOrDistance * 1024);
+      penInfo.pressure = (UINT32) (pen_pressure * 1024);
     } else {
       // The default pen pressure is 0
       penInfo.pressure = 0;
     }
 
-    if (pen.rotation != LI_ROT_UNKNOWN) {
+    if (pen_rotation != LI_ROT_UNKNOWN) {
       penInfo.penMask |= PEN_MASK_ROTATION;
-      penInfo.rotation = pen.rotation;
+      penInfo.rotation = pen_rotation;
     } else {
       penInfo.rotation = 0;
     }
 
     // We require rotation and tilt to perform the conversion to X and Y tilt angles
-    if (pen.tilt != LI_TILT_UNKNOWN && pen.rotation != LI_ROT_UNKNOWN) {
-      auto rotationRads = pen.rotation * (M_PI / 180.f);
-      auto tiltRads = pen.tilt * (M_PI / 180.f);
+    if (pen_tilt != LI_TILT_UNKNOWN && pen_rotation != LI_ROT_UNKNOWN) {
+      auto rotationRads = pen_rotation * (M_PI / 180.f);
+      auto tiltRads = pen_tilt * (M_PI / 180.f);
       auto r = std::sin(tiltRads);
       auto z = std::cos(tiltRads);
 
@@ -1888,10 +2014,21 @@ namespace platf {
       return;
     }
 
+    // §REVIEW-1215 R013：同類邊界檢查，NaN/Inf 的座標直接丟棄，避免 std::clamp／整數轉換 UB
+    if (!std::isfinite(touch.x) || !std::isfinite(touch.y)) {
+      BOOST_LOG(warning) << "Ignoring gamepad touch event with non-finite coordinates"sv;
+      return;
+    }
+
     auto &report = gamepad.report.ds4.Report;
 
     uint8_t pointerIndex;
     if (touch.eventType == LI_TOUCH_EVENT_DOWN) {
+      // §REVIEW-1215 R013：同一 pointerId 重複 DOWN 時不可再配置第二個槽位，否則舊槽位 bit 永遠不會釋放
+      if (gamepad.pointer_id_map.find(touch.pointerId) != gamepad.pointer_id_map.end()) {
+        BOOST_LOG(warning) << "Pointer ID already down! Ignoring duplicate touch down event"sv;
+        return;
+      }
       if (gamepad.available_pointers & 0x1) {
         // Reserve pointer index 0 for this touch
         gamepad.pointer_id_map[touch.pointerId] = pointerIndex = 0;

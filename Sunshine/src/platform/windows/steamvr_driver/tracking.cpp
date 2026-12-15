@@ -356,6 +356,7 @@ namespace vrdrv {
           for (int h = 0; h < 2; ++h) {
             if (auto *d = ctrl_[h].load()) {
               const bool hand_have = (last.flags & hand_flag[h]) != 0;
+              // §REVIEW-1215 R016：不修——server 發布端已擋掉非有限值的姿態（含兩手），driver 端再重設預測器會動到調校過的手把預測
               const bool hand_fresh = fresh && hand_have;
               vripc_pose_t cp = last.pose[1 + h];
               if (ctrl_predict) {

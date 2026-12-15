@@ -68,7 +68,7 @@ namespace vr::mv_bridge {
    * @param out_count 實際有效的描述符筆數（0..VRMV_SLOTS）。
    * @param out_write_index 選填：拍下時的 `writer.write_index`。
    * @param out_writer_heartbeat_qpc 選填：拍下時的 `writer.writer_heartbeat_qpc`。
-   * @param out_writer_block 選填：整份複製一次的 `vrmv_writer_block_t` 本地副本。
+   * @param out_writer_block 選填：逐欄位 acquire 讀取的 `vrmv_writer_block_t` 本地副本（此區塊無 seqlock，僅供診斷；見 §REVIEW-1215 R018）。
    * @return 若目前有活躍連線回傳 true，否則回傳 false。
    */
   bool snapshot_latest(
@@ -100,7 +100,7 @@ namespace vr::mv_bridge {
   bool copy_payload(uint64_t mv_frame_id, void *dst, size_t dst_capacity, vrmv_desc_t *out_desc = nullptr) noexcept;
 
   /**
-   * @brief 讀取目前連線的 `vrmv_writer_block_t` 本地副本（供 10 秒統計 log 讀取外掛端計數）。
+   * @brief 讀取目前連線的 `vrmv_writer_block_t` 本地副本（供 10 秒統計 log 讀取外掛端計數；無 seqlock，逐欄位 acquire 讀取，見 §REVIEW-1215 R018）。
    * @param out_writer 輸出的 writer block 本地副本。
    * @param out_generation 選填：目前連線的 generation。
    * @return 若有活躍連線回傳 true，否則回傳 false。

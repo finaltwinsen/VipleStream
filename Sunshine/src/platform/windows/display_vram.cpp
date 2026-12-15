@@ -181,16 +181,21 @@ namespace platf::dxgi {
 
     util::buffer_t<std::uint8_t> cursor_img {shape_info.Width * shape_info.Height * 4};
 
-    auto bytes = shape_info.Pitch * shape_info.Height;
-    auto pixel_begin = (std::uint32_t *) std::begin(cursor_img);
-    auto pixel_data = pixel_begin;
-    auto and_mask = std::begin(img_data);
-    auto xor_mask = std::begin(img_data) + bytes;
-
-    for (auto x = 0; x < bytes; ++x) {
-      for (auto c = 7; c >= 0 && ((std::uint8_t *) pixel_data) != std::end(cursor_img); --c) {
-        auto bit = 1 << c;
-        auto color_type = ((*and_mask & bit) ? 1 : 0) + ((*xor_mask & bit) ? 2 : 0);
+    // §REVIEW-1215 R012：Pitch 可能大於 ceil(Width/8)（列尾對齊填充），原本逐 byte 連續填會讓每列錯位。
+    const int cursor_w = static_cast<int>(shape_info.Width);
+    const int cursor_h = static_cast<int>(shape_info.Height);
+    const int cursor_pitch = static_cast<int>(shape_info.Pitch);
+    auto pixel_data = (std::uint32_t *) std::begin(cursor_img);
+    for (int y = 0; y < cursor_h; ++y) {
+      auto and_row = std::begin(img_data) + static_cast<std::size_t>(y) * cursor_pitch;
+      auto xor_row = std::begin(img_data) + static_cast<std::size_t>(cursor_h + y) * cursor_pitch;
+      for (int x = 0; x < cursor_w && ((std::uint8_t *) pixel_data) != std::end(cursor_img); ++x) {
+        const int bx = x / 8;
+        if (bx >= cursor_pitch) {
+          break;
+        }
+        auto bit = 1 << (7 - (x % 8));
+        auto color_type = ((and_row[bx] & bit) ? 1 : 0) + ((xor_row[bx] & bit) ? 2 : 0);
 
         switch (color_type) {
           case 0:  // Opaque black (handled by alpha-blending)
@@ -205,8 +210,6 @@ namespace platf::dxgi {
 
         ++pixel_data;
       }
-      ++and_mask;
-      ++xor_mask;
     }
 
     return cursor_img;
@@ -258,16 +261,21 @@ namespace platf::dxgi {
 
     util::buffer_t<std::uint8_t> cursor_img {shape_info.Width * shape_info.Height * 4};
 
-    auto bytes = shape_info.Pitch * shape_info.Height;
-    auto pixel_begin = (std::uint32_t *) std::begin(cursor_img);
-    auto pixel_data = pixel_begin;
-    auto and_mask = std::begin(img_data);
-    auto xor_mask = std::begin(img_data) + bytes;
-
-    for (auto x = 0; x < bytes; ++x) {
-      for (auto c = 7; c >= 0 && ((std::uint8_t *) pixel_data) != std::end(cursor_img); --c) {
-        auto bit = 1 << c;
-        auto color_type = ((*and_mask & bit) ? 1 : 0) + ((*xor_mask & bit) ? 2 : 0);
+    // §REVIEW-1215 R012：Pitch 可能大於 ceil(Width/8)（列尾對齊填充），原本逐 byte 連續填會讓每列錯位。
+    const int cursor_w = static_cast<int>(shape_info.Width);
+    const int cursor_h = static_cast<int>(shape_info.Height);
+    const int cursor_pitch = static_cast<int>(shape_info.Pitch);
+    auto pixel_data = (std::uint32_t *) std::begin(cursor_img);
+    for (int y = 0; y < cursor_h; ++y) {
+      auto and_row = std::begin(img_data) + static_cast<std::size_t>(y) * cursor_pitch;
+      auto xor_row = std::begin(img_data) + static_cast<std::size_t>(cursor_h + y) * cursor_pitch;
+      for (int x = 0; x < cursor_w && ((std::uint8_t *) pixel_data) != std::end(cursor_img); ++x) {
+        const int bx = x / 8;
+        if (bx >= cursor_pitch) {
+          break;
+        }
+        auto bit = 1 << (7 - (x % 8));
+        auto color_type = ((and_row[bx] & bit) ? 1 : 0) + ((xor_row[bx] & bit) ? 2 : 0);
 
         switch (color_type) {
           case 0:  // Opaque black
@@ -284,8 +292,6 @@ namespace platf::dxgi {
 
         ++pixel_data;
       }
-      ++and_mask;
-      ++xor_mask;
     }
 
     return cursor_img;
@@ -338,6 +344,29 @@ namespace platf::dxgi {
       }
 
       auto &img = (img_d3d_t &) img_base;
+      auto draw = [&](auto &input, auto &y_or_yuv_viewports, auto &uv_viewport) {
+        device_ctx->PSSetShaderResources(0, 1, &input);
+
+        // Draw Y/YUV
+        device_ctx->OMSetRenderTargets(1, &out_Y_or_YUV_rtv, nullptr);
+        device_ctx->VSSetShader(convert_Y_or_YUV_vs.get(), nullptr, 0);
+        device_ctx->PSSetShader(img.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? convert_Y_or_YUV_fp16_ps.get() : convert_Y_or_YUV_ps.get(), nullptr, 0);
+        auto viewport_count = (format == DXGI_FORMAT_R16_UINT) ? 3 : 1;
+        assert(viewport_count <= y_or_yuv_viewports.size());
+        device_ctx->RSSetViewports(viewport_count, y_or_yuv_viewports.data());
+        device_ctx->Draw(3 * viewport_count, 0);  // vertex shader will spread vertices across viewports
+
+        // Draw UV if needed
+        if (out_UV_rtv) {
+          assert(format == DXGI_FORMAT_NV12 || format == DXGI_FORMAT_P010);
+          device_ctx->OMSetRenderTargets(1, &out_UV_rtv, nullptr);
+          device_ctx->VSSetShader(convert_UV_vs.get(), nullptr, 0);
+          device_ctx->PSSetShader(img.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? convert_UV_fp16_ps.get() : convert_UV_ps.get(), nullptr, 0);
+          device_ctx->RSSetViewports(1, &uv_viewport);
+          device_ctx->Draw(3, 0);
+        }
+      };
+
       if (!img.blank) {
         auto &img_ctx = img_ctx_map[img.id];
 
@@ -353,29 +382,6 @@ namespace platf::dxgi {
             img_ctx.encoder_ctx4->Wait(img_ctx.encoder_fence.get(), expected_val);
           }
         }
-
-        auto draw = [&](auto &input, auto &y_or_yuv_viewports, auto &uv_viewport) {
-          device_ctx->PSSetShaderResources(0, 1, &input);
-
-          // Draw Y/YUV
-          device_ctx->OMSetRenderTargets(1, &out_Y_or_YUV_rtv, nullptr);
-          device_ctx->VSSetShader(convert_Y_or_YUV_vs.get(), nullptr, 0);
-          device_ctx->PSSetShader(img.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? convert_Y_or_YUV_fp16_ps.get() : convert_Y_or_YUV_ps.get(), nullptr, 0);
-          auto viewport_count = (format == DXGI_FORMAT_R16_UINT) ? 3 : 1;
-          assert(viewport_count <= y_or_yuv_viewports.size());
-          device_ctx->RSSetViewports(viewport_count, y_or_yuv_viewports.data());
-          device_ctx->Draw(3 * viewport_count, 0);  // vertex shader will spread vertices across viewports
-
-          // Draw UV if needed
-          if (out_UV_rtv) {
-            assert(format == DXGI_FORMAT_NV12 || format == DXGI_FORMAT_P010);
-            device_ctx->OMSetRenderTargets(1, &out_UV_rtv, nullptr);
-            device_ctx->VSSetShader(convert_UV_vs.get(), nullptr, 0);
-            device_ctx->PSSetShader(img.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? convert_UV_fp16_ps.get() : convert_UV_ps.get(), nullptr, 0);
-            device_ctx->RSSetViewports(1, &uv_viewport);
-            device_ctx->Draw(3, 0);
-          }
-        };
 
         // Clear render target view(s) once so that the aspect ratio mismatch "bars" appear black
         if (!rtvs_cleared) {
@@ -454,6 +460,15 @@ namespace platf::dxgi {
 
         // No release needed — fence-based sync is unidirectional (capture signals, encoder waits)
 
+        ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
+        device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
+      } else {
+        // §REVIEW-1215 R012：blank 幀不讀 capture texture，但輸出的 encoder 貼圖是跨幀重用的；
+        // 沒有重新畫成黑色就會把上一張真幀再送一次（VR 的 push_black 依賴這裡）。
+        auto black = create_black_texture_for_rtv_clear();
+        if (black) {
+          draw(black, out_Y_or_YUV_viewports_for_clear, out_UV_viewport_for_clear);
+        }
         ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
         device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
       }
@@ -2278,8 +2293,25 @@ namespace platf::dxgi {
     // Initialize format-dependent fields
     img->pixel_pitch = get_pixel_pitch();
     img->row_pitch = img->pixel_pitch * img->width;
-    img->dummy = dummy;
     img->format = (capture_format == DXGI_FORMAT_UNKNOWN) ? DXGI_FORMAT_B8G8R8A8_UNORM : capture_format;
+
+    // §REVIEW-1215 R012：任何資源建立失敗都要清掉已留下的部分，且全部成功才設定 dummy，
+    // 否則下一次呼叫會被入口快速路徑誤判為已完成。
+    auto fail = [&]() {
+      img->capture_texture.reset();
+      img->capture_rt.reset();
+      img->capture_fence.reset();
+      if (img->fence_shared_handle) {
+        CloseHandle(img->fence_shared_handle);
+        img->fence_shared_handle = nullptr;
+      }
+      if (img->encoder_texture_handle) {
+        CloseHandle(img->encoder_texture_handle);
+        img->encoder_texture_handle = nullptr;
+      }
+      img->data = nullptr;
+      return -1;
+    };
 
     D3D11_TEXTURE2D_DESC t {};
     t.Width = img->width;
@@ -2295,13 +2327,13 @@ namespace platf::dxgi {
     auto status = device->CreateTexture2D(&t, nullptr, &img->capture_texture);
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to create img buf texture [0x"sv << util::hex(status).to_string_view() << ']';
-      return -1;
+      return fail();
     }
 
     status = device->CreateRenderTargetView(img->capture_texture.get(), nullptr, &img->capture_rt);
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to create render target view [0x"sv << util::hex(status).to_string_view() << ']';
-      return -1;
+      return fail();
     }
 
     // Create D3D11 fence for GPU-GPU synchronization (replaces keyed mutex)
@@ -2310,20 +2342,20 @@ namespace platf::dxgi {
       status = device->QueryInterface(__uuidof(ID3D11Device5), (void **) &device5);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to query ID3D11Device5 for fence creation [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+        return fail();
       }
 
       status = device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, __uuidof(ID3D11Fence), (void **) &img->capture_fence);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to create D3D11 fence [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+        return fail();
       }
 
       // Create shared handle for the fence so the encoder device can open it
       status = img->capture_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &img->fence_shared_handle);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to create shared fence handle [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+        return fail();
       }
     }
 
@@ -2331,16 +2363,17 @@ namespace platf::dxgi {
     status = img->capture_texture->QueryInterface(__uuidof(IDXGIResource1), (void **) &resource);
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to query IDXGIResource1 [0x"sv << util::hex(status).to_string_view() << ']';
-      return -1;
+      return fail();
     }
 
     // Create a handle for the encoder device to use to open this texture
     status = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &img->encoder_texture_handle);
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to create shared texture handle [0x"sv << util::hex(status).to_string_view() << ']';
-      return -1;
+      return fail();
     }
 
+    img->dummy = dummy;
     img->data = (std::uint8_t *) img->capture_texture.get();
 
     return 0;

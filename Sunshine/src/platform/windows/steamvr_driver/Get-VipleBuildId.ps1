@@ -36,11 +36,15 @@ if ($git) {
         if ($LASTEXITCODE -eq 0 -and $head -match '^[0-9a-fA-F]{12}') {
             $hex12 = $head.Substring(0, 12).ToLowerInvariant()
             $por = & git -C $SunshineDir status --porcelain --untracked-files=no --ignore-submodules=all -- @VipleBuildIdPaths 2>$null
-            $dirty = ($LASTEXITCODE -eq 0) -and -not [string]::IsNullOrWhiteSpace((($por | Out-String)))
-            if ($dirty) {
-                $result = @{ Packed = "0xC000$hex12"; Text = "$hex12-dirty" }
-            } else {
-                $result = @{ Packed = "0x8000$hex12"; Text = $hex12 }
+            $statusRc = $LASTEXITCODE
+            # §REVIEW-1215 R014：git status 非 0 不可當成乾淨；無法確認就回 unknown，避免壞掉的 status 讓 dirty 監控失效。
+            if ($statusRc -eq 0) {
+                $dirty = -not [string]::IsNullOrWhiteSpace((($por | Out-String)))
+                if ($dirty) {
+                    $result = @{ Packed = "0xC000$hex12"; Text = "$hex12-dirty" }
+                } else {
+                    $result = @{ Packed = "0x8000$hex12"; Text = $hex12 }
+                }
             }
         }
     } finally {

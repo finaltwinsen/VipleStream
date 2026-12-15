@@ -788,6 +788,21 @@ namespace platf::win_vr {
       }
       const std::string created_sha = e.value("created_sha256", std::string());
       std::string out;
+      if (e.contains("orig_blank_content") && e["orig_blank_content"].is_string()) {
+        // §REVIEW-1215 R019：原本存在但只有空白的檔案，還原時要寫回原位元組，不能變成非空 JSON 骨架
+        const ojson j = ojson::parse(strip_bom(cur), nullptr, false);
+        const ojson ours = ojson::parse(e.at("written_runtime").get<std::string>(), nullptr, false);
+        if (j.is_discarded() || !j.is_object() || ours.is_discarded() || !j.contains("runtime") || j["runtime"] != ours) {
+          r.action = "skipped-changed";
+          r.detail = "runtime changed since the session started; leaving it";
+          return r;
+        }
+        out = e.at("orig_blank_content").get<std::string>();
+        const io_e w = ops.write_file(zone_e::user, p, out, &why);
+        r.action = w == io_e::ok ? "restored" : "failed";
+        r.detail = w == io_e::ok ? "original blank file" : std::string(io_name(w)) + " " + why;
+        return r;
+      }
       switch (oddeye_vrpath_restore(cur, e.at("written_runtime").get<std::string>(), e.at("runtime_existed").get<bool>(), e.value("orig_runtime", std::string()), created_sha, &out)) {
         case vrpath_restore_e::skip_changed:
           r.action = "skipped-changed";
@@ -956,8 +971,22 @@ namespace platf::win_vr {
       ops.log(true, kTag + res.error);
       fs::path damaged = paths.marker;
       damaged += ".damaged";
-      ops.write_file(zone_e::server, damaged, text, nullptr);
-      remove_marker(ops, paths, nullptr);
+      for (int i = 1; i < 100; ++i) {
+        if (ops.stat(zone_e::server, damaged) == io_e::missing) {
+          break;
+        }
+        damaged = paths.marker;
+        damaged += ".damaged." + std::to_string(i);
+      }
+      std::string why;
+      const io_e w = ops.write_file(zone_e::server, damaged, text, &why);
+      if (w == io_e::ok) {
+        remove_marker(ops, paths, nullptr);
+      } else {
+        // §REVIEW-1215 R019：備份失敗（磁碟滿、權限等）不可以刪原標記檔，否則損壞內容遺失；保留 marker 下次再試
+        res.error += std::string("; cannot back up damaged marker: ") + io_name(w) + (why.empty() ? "" : " " + why);
+        ops.log(true, kTag + res.error);
+      }
       return res;
     }
     const std::string sid = m.value("user_sid", std::string());
@@ -1111,7 +1140,12 @@ namespace platf::win_vr {
       if (!oddeye_vrpath_switch(file_existed ? base : std::string(), t.opencomposite_dir, &data, &runtime_existed, &orig_runtime, &err)) {
         return fail(err);
       }
-      entries.push_back({{"type", "vrpath"}, {"path", path_u8(vp)}, {"file_existed", file_existed}, {"created_dir", dir_existed ? std::string() : path_u8(dir)}, {"runtime_existed", runtime_existed}, {"orig_runtime", orig_runtime}, {"written_runtime", json::array({path_u8(t.opencomposite_dir)}).dump()}, {"created_sha256", file_existed ? std::string() : sha256_hex(data)}});
+      json vp_entry = {{"type", "vrpath"}, {"path", path_u8(vp)}, {"file_existed", file_existed}, {"created_dir", dir_existed ? std::string() : path_u8(dir)}, {"runtime_existed", runtime_existed}, {"orig_runtime", orig_runtime}, {"written_runtime", json::array({path_u8(t.opencomposite_dir)}).dump()}, {"created_sha256", file_existed ? std::string() : sha256_hex(data)}};
+      // §REVIEW-1215 R019：存在但只有空白的 openvrpaths 也要保存原內容，還原時才有依據寫回原位元組
+      if (file_existed && strip_bom(base).find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        vp_entry["orig_blank_content"] = base;
+      }
+      entries.push_back(std::move(vp_entry));
       steps.push_back({tail(vp), file_existed ? "written" : "created", [&ops, dir, vp, data, dir_existed](std::string *why) {
                          if (!dir_existed) {
                            const io_e c = ops.create_dir(zone_e::user, dir, why);
@@ -1176,6 +1210,8 @@ namespace platf::win_vr {
         return fail("layer requested but the manifest directory or layer path is missing");
       }
       const fs::path mp = paths.layer_manifest_dir / kLayerManifestName;
+      // §REVIEW-1215 R019：不修——這個目錄只有 server 自己會寫，已經在的 manifest 只會是上一場沒清掉的那份；
+      // 改成已存在就拒絕，會讓之後每一場的切換都失敗，直到有人手動刪檔。
       const std::string manifest = oddeye_layer_manifest_json(t.layer_dll, t.steam_appid);
       const std::string vname = path_u8(mp);
       const reg_value_t cur = ops.reg_get(kVkImplicitKey, vname);

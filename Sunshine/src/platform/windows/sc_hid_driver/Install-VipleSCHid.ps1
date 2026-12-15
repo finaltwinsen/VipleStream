@@ -678,6 +678,7 @@ if ($Uninstall) {
 # $script:certImported is set ONLY when both imports ran without error AND the
 # thumbprint is read back from both stores afterwards (Test-SignerTrusted relies
 # on this; a silently failed import must not unlock -Reinstall).
+# §REVIEW-1215 R014：此匯入未與 DLL 簽章者比對列入不成立（.cer 固定取自腳本目錄 $PSScriptRoot；能換它的人已能換以 SYSTEM 執行的本腳本與 server 執行檔，未跨越權限邊界）；-Reinstall 前另有 Test-SignerTrusted 驗 DLL 簽章者。
 if (Test-Path $cer) {
     try {
         $script:certThumb = Get-CerThumbprint $cer

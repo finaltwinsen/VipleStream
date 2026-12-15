@@ -453,6 +453,9 @@ VIPLE_SCHID_HANDLE VipleSCHidOpenDirect(void) {
     return new VipleSCHidCtx{h, nullptr, nullptr};
 }
 
+// §REVIEW-1215 R014：讓 ForceReconnect 在裝置停用後仍能以 root devnode 找回並重新啟用。
+static bool findRootDevNode(DEVINST* out);
+
 // Force Steam to re-enumerate VipleSCHid by disabling and re-enabling its
 // root-enumerated PDO. This makes Steam re-run GetControllerInfo handshake
 // with a newly-connected proxy already in place.
@@ -501,7 +504,30 @@ int VipleSCHidForceReconnect(void) {
     }
     SetupDiDestroyDeviceInfoList(devInfo);
 
-    if (!found) return 0;
+    if (!found) {
+        // §REVIEW-1215 R014：前一次 enable 失敗會讓裝置停在 CM_PROB_DISABLED，
+        // DIGCF_PRESENT 列舉不到介面；改由 root devnode 找回並嘗試重新啟用，才不會無法自我復原。
+        DEVINST rootInst = 0;
+        if (findRootDevNode(&rootInst)) {
+            ULONG st = 0, problem = 0;
+            if (CM_Get_DevNode_Status(&st, &problem, rootInst, 0) == CR_SUCCESS &&
+                (st & DN_HAS_PROBLEM) != 0 && problem == CM_PROB_DISABLED) {
+                CONFIGRET er = CM_Enable_DevNode(rootInst, 0);
+                if (er != CR_SUCCESS) {
+                    Sleep(300);
+                    er = CM_Enable_DevNode(rootInst, 0);
+                }
+                if (er != CR_SUCCESS) {
+                    SetLastError(static_cast<DWORD>(er));
+                    return 0;
+                }
+                Sleep(300);
+                VipleSCHidResetOpenThrottle();
+                return 1;
+            }
+        }
+        return 0;
+    }
 
     // Navigate up to the root-enumerated PDO (parent of the HIDClass PDO).
     DEVINST parentInst = 0;
@@ -522,6 +548,13 @@ int VipleSCHidForceReconnect(void) {
     if (cr != CR_SUCCESS) {
         Sleep(300);
         cr = CM_Enable_DevNode(parentInst, 0);
+        if (cr != CR_SUCCESS) {
+            // §REVIEW-1215 R014：enable 重試仍失敗時改以 root devnode 再試一次，避免裝置永久停在停用狀態。
+            DEVINST rootInst = 0;
+            if (findRootDevNode(&rootInst)) {
+                cr = CM_Enable_DevNode(rootInst, 0);
+            }
+        }
     }
     // §SC-HID Round 1：enable 之後 driver 的裝置 context 是新的（0x05 統計計數
     // 器歸零）。統計改為每次 GetFeature(0x05) 直接讀絕對值，這裡不需要重設任何

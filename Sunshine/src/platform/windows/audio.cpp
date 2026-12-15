@@ -248,12 +248,18 @@ namespace platf::audio {
   class co_init_t: public deinit_t {
   public:
     co_init_t() {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+      // §REVIEW-1215 R011：只有這次 CoInitializeEx 成功（含 S_FALSE）才配對呼叫 CoUninitialize
+      hr_ = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
     }
 
     ~co_init_t() override {
-      CoUninitialize();
+      if (SUCCEEDED(hr_)) {
+        CoUninitialize();
+      }
     }
+
+  private:
+    HRESULT hr_ = E_FAIL;
   };
 
   class prop_var_t {
@@ -591,11 +597,17 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
-      audio_client->GetDevicePeriod(&default_latency, nullptr);
-      // §REVIEW-1103：REFERENCE_TIME 單位是 100 ns，換成 ms 要除以 10000（原本 /1000 把 10 ms 週期算成 100 ms，
-      // 主機沒出聲時每次要等 100 ms 才逾時）。至少 1 ms，避免週期很短時變成 0 而空轉。
-      default_latency_ms = std::max<REFERENCE_TIME>(1, default_latency / 10000);
+      REFERENCE_TIME default_latency = 0;
+      status = audio_client->GetDevicePeriod(&default_latency, nullptr);
+      if (FAILED(status)) {
+        // §REVIEW-1215 R011：查不到週期時不要讀未初始化的值；用保守的 10 ms
+        BOOST_LOG(warning) << "Couldn't query audio device period [0x"sv << util::hex(status).to_string_view() << "], assuming 10 ms"sv;
+        default_latency_ms = 10;
+      } else {
+        // §REVIEW-1103：REFERENCE_TIME 單位是 100 ns，換成 ms 要除以 10000（原本 /1000 把 10 ms 週期算成 100 ms，
+        // 主機沒出聲時每次要等 100 ms 才逾時）。至少 1 ms，避免週期很短時變成 0 而空轉。
+        default_latency_ms = std::max<REFERENCE_TIME>(1, default_latency / 10000);
+      }
       continuous_audio = continuous;
 
       std::uint32_t frames;

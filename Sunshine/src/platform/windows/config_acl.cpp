@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cstdint>
 #include <fstream>
@@ -439,6 +440,25 @@ namespace platf::config_acl {
       }
     }
 
+    // §REVIEW-1215 R011：prepare_log_file 拒絕 reparse point／hard link 後，logging::init() 仍會依路徑以
+    // trunc 開檔（會跟隨 reparse point／截斷另一個 hard link 的目標）。把那個目錄項目本身改名移開（只動名字，
+    // 不碰目標），失敗時才刪除連結本身；之後準備的乾淨位置由 logging::init() 重新建立。
+    bool quarantine_unsafe_log_entry(const std::wstring &path) {
+      static std::atomic<unsigned long> seq {0};
+      for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::wstring aside = path + L".untrusted-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(++seq);
+        if (MoveFileExW(path.c_str(), aside.c_str(), MOVEFILE_WRITE_THROUGH)) {
+          return true;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS && err != ERROR_FILE_EXISTS) {
+          break;
+        }
+      }
+      // DeleteFileW 對 symlink／hard link 只移除這個名字；目錄 junction 則用 RemoveDirectoryW（不遞迴、不碰目標）
+      return DeleteFileW(path.c_str()) != 0 || RemoveDirectoryW(path.c_str()) != 0;
+    }
+
     // sunshine.conf 是否已經被 SYSTEM service 收緊過（＝這個 config 目錄由 service 管理）
     bool conf_is_protected(const std::wstring &dir) {
       const std::wstring path = dir + L"\\sunshine.conf";
@@ -486,15 +506,23 @@ namespace platf::config_acl {
 
     const std::wstring path = dir + L"\\" + file_name;
     bool changed = false;
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      if (GetLastError() != ERROR_FILE_NOT_FOUND) {
-        return;
-      }
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    const bool is_reparse = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    auto create_fresh = [&]() -> bool {
       // 以目標 SD 直接建立：之後 logging::init() 的截斷式開檔（CREATE_ALWAYS）會保留這個 SD
       SECURITY_ATTRIBUTES security_attributes {sizeof(security_attributes), target.sd(), FALSE};
       HANDLE created = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security_attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (created != INVALID_HANDLE_VALUE) {
-        CloseHandle(created);
+      if (created == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      CloseHandle(created);
+      return true;
+    };
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return;
+      }
+      if (create_fresh()) {
         changed = true;
       } else if (GetLastError() != ERROR_FILE_EXISTS) {
         // 建不了（例如權限不足）：交給 logging::init() 照舊處理
@@ -503,7 +531,17 @@ namespace platf::config_acl {
     }
     if (!changed) {
       // 已存在：就地收緊（冪等）；截斷不會改變 SD
-      changed = secure_existing_file(path, target).outcome == outcome_e::tightened;
+      const auto result = secure_existing_file(path, target);
+      const bool unsafe_refused = result.outcome == outcome_e::refused &&
+                                  (std::string_view {result.reason} == "reparse"sv || std::string_view {result.reason} == "hardlink"sv);
+      if (is_reparse || unsafe_refused) {
+        // §REVIEW-1215 R011：不能讓 logging::init() 跟隨／截斷另一個檔案；把危險項目移開後重建乾淨的 log 檔
+        if (quarantine_unsafe_log_entry(path)) {
+          changed = create_fresh();
+        }
+      } else {
+        changed = result.outcome == outcome_e::tightened;
+      }
     }
 
     if (full) {

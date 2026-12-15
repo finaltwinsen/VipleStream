@@ -30,6 +30,7 @@
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -574,6 +575,17 @@ namespace vr::bridge {
       return true;
     }
 
+    // §REVIEW-1215 R017：driver 與 runtime 兩條發布路徑共用的有限值檢查。只看姿態：gaze 不在這裡擋，
+    // 視線值無效（例如閉眼）時整筆丟掉會連頭部姿態一起停住。
+    bool finite_tracking_sample(const tracked_sample_t &s) {
+      for (const auto &p : s.pose) {
+        if (!finite_pose(p)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     /// period_q32 = 每個 vsync 的 QPC ticks × 2^32（整數：freq × 2^32 × 1000 / mHz，拆成商與餘數避免溢位）
     uint64_t period_q32_for(uint32_t refresh_mhz) {
       if (refresh_mhz == 0) {
@@ -839,6 +851,9 @@ namespace vr::bridge {
       void set_timing_sink(timing_cb cb);
       bool tracking_wanted() const;
       void publish(const tracked_sample_t &s);
+      void drop_tracking() {
+        trk_dropped_.fetch_add(1, std::memory_order_relaxed);
+      }
       bool sample_recent(uint32_t id, int64_t now, int64_t *published_qpc = nullptr);
       void report_echo_age(uint64_t generation, int64_t present_qpc, int64_t age_qpc);
       std::shared_ptr<frame_source_t> source();
@@ -1426,11 +1441,9 @@ namespace vr::bridge {
       if (!tracking_wanted_.load(std::memory_order_acquire)) {
         return;
       }
-      for (const auto &p : s.pose) {
-        if (!finite_pose(p)) {
-          trk_dropped_.fetch_add(1, std::memory_order_relaxed);
-          return;
-        }
+      if (!finite_tracking_sample(s)) {
+        drop_tracking();
+        return;
       }
 
       vripc_tracking_slot_t tmp {};
@@ -2497,6 +2510,8 @@ namespace vr::bridge {
         status_.handshakes++;
         counters_.handshakes_ok++;
         counters_.last_identity = is_peer ? 2u : 1u;
+        // §REVIEW-1215 R017：新 generation 還沒收到自己的 REFRESH_SET 之前，不能沿用上一代的確認值
+        refresh_ack_mhz_.store(0, std::memory_order_relaxed);
         cur_gen_ = gen;
         status_.phase = phase_e::welcomed;
         status_.driver_state = 0;
@@ -2885,6 +2900,8 @@ namespace vr::bridge {
         std::lock_guard lk(mtx_);
         source_.reset();
         cur_gen_.reset();
+        // §REVIEW-1215 R017：拆線後舊 generation 的更新率確認值失效
+        refresh_ack_mhz_.store(0, std::memory_order_relaxed);
         status_.connected = false;
         status_.ready = false;
         status_.hmd_presenting = false;
@@ -3969,18 +3986,80 @@ namespace vr::bridge {
     }
   }
 
+  // §REVIEW-1215 R017：SetEventOnCompletion 的登記沒有取消 API，event／fence 必須活到登記完成或裝置移除；
+  // 這裡用 event_ 指向的小結構記住登記中的 fence，解構時若仍有未完成登記就延後釋放。
+  namespace {
+    struct fence_wait_state_t {
+      HANDLE event = nullptr;
+      ID3D11Fence *fence = nullptr;
+      uint64_t registered = 0;
+    };
+
+    std::mutex g_fence_wait_retired_mtx;
+    std::vector<fence_wait_state_t> g_fence_wait_retired;
+
+    void sweep_retired_fence_waits() {
+      std::lock_guard lk(g_fence_wait_retired_mtx);
+      for (auto it = g_fence_wait_retired.begin(); it != g_fence_wait_retired.end();) {
+        const uint64_t v = it->fence ? it->fence->GetCompletedValue() : UINT64_MAX;
+        if (v == UINT64_MAX || v >= it->registered) {
+          if (it->event) {
+            CloseHandle(it->event);
+          }
+          if (it->fence) {
+            it->fence->Release();
+          }
+          it = g_fence_wait_retired.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+  }  // namespace
+
   fence_waiter_t::fence_waiter_t() {
-    event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    sweep_retired_fence_waits();
+    auto *st = new (std::nothrow) fence_wait_state_t {};
+    if (st) {
+      st->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+      if (!st->event) {
+        delete st;
+        return;
+      }
+    }
+    event_ = st;
   }
 
   fence_waiter_t::~fence_waiter_t() {
-    if (event_) {
-      CloseHandle(static_cast<HANDLE>(event_));
+    auto *st = static_cast<fence_wait_state_t *>(event_);
+    event_ = nullptr;
+    if (!st) {
+      return;
     }
+    if (registered_ != 0 && st->fence) {
+      // 仍有掛在 event 上的 D3D11 登記：把 event 與 fence 參照交給 retired 清單，
+      // 等 fence 到值或 device removed 後再關閉（見 sweep_retired_fence_waits）。
+      {
+        std::lock_guard lk(g_fence_wait_retired_mtx);
+        g_fence_wait_retired.push_back(*st);
+      }
+      delete st;
+      sweep_retired_fence_waits();
+      return;
+    }
+    if (st->fence) {
+      st->fence->Release();
+    }
+    if (st->event) {
+      CloseHandle(st->event);
+    }
+    delete st;
+    sweep_retired_fence_waits();
   }
 
   fence_waiter_t::result_e fence_waiter_t::wait(ID3D11Fence *fence, uint64_t value, uint32_t timeout_ms, uint64_t *observed) {
-    if (!fence || !event_) {
+    auto *st = static_cast<fence_wait_state_t *>(event_);
+    if (!fence || !st || !st->event) {
       return result_e::error;
     }
     const int64_t deadline = now_qpc() + ms_to_qpc(timeout_ms);
@@ -3994,18 +4073,36 @@ namespace vr::bridge {
       }
       if (registered_ && v >= registered_) {
         registered_ = 0;  // 之前的登記已到值（auto-reset event 可能留著訊號，醒來一律重讀）
+        st->registered = 0;
+        if (st->fence) {
+          st->fence->Release();
+          st->fence = nullptr;
+        }
       }
       if (v >= value) {
         return result_e::reached;
       }
-      if (registered_ == 0 && SUCCEEDED(fence->SetEventOnCompletion(value, static_cast<HANDLE>(event_)))) {
+      if (registered_ == 0) {
+        const HRESULT hr = fence->SetEventOnCompletion(value, st->event);
+        if (FAILED(hr)) {
+          // §REVIEW-1215 R017：登記失敗不要無等待地重試到 deadline
+          return result_e::error;
+        }
         registered_ = value;  // 同一時間最多一個登記（sec-m10）
+        st->registered = value;
+        if (st->fence != fence) {
+          if (st->fence) {
+            st->fence->Release();
+          }
+          fence->AddRef();
+          st->fence = fence;
+        }
       }
       const int64_t rem = deadline - now_qpc();
       if (rem <= 0) {
         return result_e::timeout;
       }
-      WaitForSingleObject(static_cast<HANDLE>(event_), ceil_ms(rem));
+      WaitForSingleObject(st->event, ceil_ms(rem));
     }
   }
 
@@ -4220,6 +4317,14 @@ namespace vr::bridge {
   }  // namespace
 
   void publish_tracking(const tracked_sample_t &sample) {
+    if (!tracking_wanted()) {
+      return;
+    }
+    // §REVIEW-1215 R017：有限值檢查移到兩條路徑共用的入口，runtime 路徑也不能寫入 NaN／Inf
+    if (!finite_tracking_sample(sample)) {
+      bridge().drop_tracking();
+      return;
+    }
     if (platf::linux_vr::tracking_is_open()) {
       // runtime 路徑的場次沒有 driver：只寫共享區
       publish_tracking_to_runtime(sample);
@@ -4262,10 +4367,11 @@ namespace vr::bridge {
     }
 
     const int64_t deadline = now_qpc() + ms_to_qpc(duration.count());
+    // §REVIEW-1215 R017：waiter 先宣告（後解構），確保 cons.shared_fence 先釋放再關閉登記用的 event
+    std::optional<fence_waiter_t> waiter;
     consumer_t cons;
     std::shared_ptr<frame_source_t> src;
     std::optional<frame_reader_t> reader;
-    std::optional<fence_waiter_t> waiter;
     uint64_t last_consumed = 0;
     int64_t fence_timeout_since = 0;
     std::vector<double> visible_ms;
@@ -4291,6 +4397,8 @@ namespace vr::bridge {
       if (!src || cur->generation != src->generation) {
         src.reset();
         reader.reset();
+        // §REVIEW-1215 R017：先放掉仍可能有登記的舊 shared fence，再解構 waiter 關閉 event
+        cons.shared_fence.reset();
         waiter.reset();
         if (auto err = cons.open(*cur); !err.empty()) {
           if (err != last_error) {

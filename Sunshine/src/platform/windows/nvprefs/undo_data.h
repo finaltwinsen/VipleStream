@@ -29,7 +29,8 @@ namespace nvprefs {
 
     std::string write() const;
 
-    void read(const std::vector<char> &buffer);
+    // §REVIEW-1215 R013：回傳解析是否成功，讓呼叫端能區分「合法空資料」與「壞檔」，壞檔不可被當成還原成功而刪掉
+    bool read(const std::vector<char> &buffer);
 
     void merge(const undo_data_t &newer_data);
 

@@ -62,6 +62,8 @@ namespace platf {
    *   - 解構時 `RevertToSelf` 失敗 → 記 fatal、flush log 後 `std::terminate()`：執行緒帶著未知身分繼續跑
    *     比結束行程更危險（取代舊版的 `DebugBreak()`）。
    *   - 只能在同一條執行緒上建構與解構（模擬是執行緒層級的狀態），所以不可複製、不可移動；請當區域變數用。
+   *   - §REVIEW-1215 R013：不可在已模擬的 callback 內再建一層 guard；內層解構的 RevertToSelf 會把整個執行緒
+   *     還原成行程身分（服務下是 SYSTEM），而不是回到外層模擬。
    */
   class impersonation_guard {
   public:

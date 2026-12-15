@@ -28,6 +28,7 @@
 #include "src/file_transfer.h"
 #include "src/logging.h"
 #include "src/platform/common.h"  // platf::run_command
+#include "misc.h"  // platf::retrieve_users_token / impersonation_guard
 
 #include <boost/process/v1.hpp>
 #include <boost/process/v1/child.hpp>
@@ -60,6 +61,17 @@ namespace fs_picker {
       return w;
     }
 
+    std::string wide_to_utf8(const std::wstring &s) {
+      if (s.empty()) return {};
+      int len = ::WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+      if (len <= 0) return {};
+      std::string out(static_cast<std::size_t>(len), '\0');
+      if (::WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), len, nullptr, nullptr) != len) {
+        return {};
+      }
+      return out;
+    }
+
     /**
      * 找到跟本 process exe 同層的 viple-fs-picker.exe 絕對路徑。
      * 取不到回傳空（caller 走 in-proc fallback）。
@@ -80,20 +92,113 @@ namespace fs_picker {
     }
 
     /**
-     * 產生唯一 temp 檔路徑（UTF-8）：C:\Windows\Temp\viple-picker-<rand>.txt
+     * 產生唯一 temp 檔路徑（wide）：C:\Windows\Temp\viple-picker-<rand>.txt
      * SYSTEM 與 user 都讀得到的位置；不用 user TEMP 因為 SYSTEM 不一定能讀。
      */
-    std::string make_temp_result_path() {
+    std::wstring make_temp_result_path() {
       thread_local std::mt19937_64 rng {std::random_device {}()};
-      std::ostringstream oss;
+      std::wostringstream oss;
       // §REVIEW-1103：Windows 不一定裝在 C 槽，改查系統目錄（取不到才退回 C:\Windows）。
-      char win_dir[MAX_PATH] {};
-      UINT win_len = ::GetSystemWindowsDirectoryA(win_dir, MAX_PATH);
-      oss << ((win_len > 0 && win_len < MAX_PATH) ? std::string(win_dir, win_len) : std::string("C:\\Windows"))
-          << "\\Temp\\viple-picker-"
-          << ::GetCurrentProcessId() << "-"
-          << std::hex << rng() << ".txt";
+      // §REVIEW-1215 R012：改用 W 版 API，避免非 ASCII 系統目錄混入 ANSI 位元組。
+      wchar_t win_dir[MAX_PATH] {};
+      UINT win_len = ::GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
+      oss << ((win_len > 0 && win_len < MAX_PATH) ? std::wstring(win_dir, win_len) : std::wstring(L"C:\\Windows"))
+          << L"\\Temp\\viple-picker-"
+          << ::GetCurrentProcessId() << L"-"
+          << std::hex << rng() << L".txt";
       return oss.str();
+    }
+
+    /**
+     * 讀 helper 寫的結果檔。§REVIEW-1215 R012：拒絕 reparse point／目錄並限制大小，
+     * 不讓使用者工作階段中的其他行程用符號連結或巨量檔案干擾 server。
+     * 共用模式照原本 ifstream 的行為全開：防毒或索引服務正好開著結果檔時，獨佔開啟會失敗、
+     * 被當成使用者取消。
+     */
+    std::string read_result_file(const std::wstring &path) {
+      HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        return {};
+      }
+      struct handle_closer {
+        HANDLE h;
+        ~handle_closer() { ::CloseHandle(h); }
+      } closer {h};
+
+      FILE_ATTRIBUTE_TAG_INFO tag {};
+      if (!::GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+          (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
+        return {};
+      }
+      LARGE_INTEGER size {};
+      if (!::GetFileSizeEx(h, &size) || size.QuadPart < 0 || size.QuadPart > 256 * 1024) {
+        return {};
+      }
+      std::string out(static_cast<std::size_t>(size.QuadPart), '\0');
+      if (!out.empty()) {
+        DWORD read = 0;
+        if (!::ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &read, nullptr) ||
+            read != static_cast<DWORD>(out.size())) {
+          return {};
+        }
+      }
+      return out;
+    }
+
+    bool open_selected_file_as_current_user(const std::filesystem::path &p) {
+      HANDLE h = ::CreateFileW(p.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      struct handle_closer {
+        HANDLE h;
+        ~handle_closer() { ::CloseHandle(h); }
+      } closer {h};
+      if (::GetFileType(h) != FILE_TYPE_DISK) {
+        return false;
+      }
+      FILE_ATTRIBUTE_TAG_INFO tag {};
+      if (!::GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag))) {
+        return false;
+      }
+      if (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        return false;
+      }
+      // §REVIEW-1215 R012：只拒絕會把路徑導到別處的 reparse point（符號連結、掛載點）。雲端同步的佔位檔、
+      // 重複資料刪除等也是 reparse point，但路徑指的仍是檔案本身，不可一併拒絕。
+      if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag.ReparseTag)) {
+        return false;
+      }
+      return true;
+    }
+
+    /**
+     * §REVIEW-1215 R012：helper 和使用者同權杖，結果字串本身不可信。以互動使用者的權杖（非 SYSTEM）
+     * 驗證選到的檔案確實是一般檔案且使用者讀得到，避免本機使用者借 SYSTEM server 讀取無權存取的檔案。
+     */
+    bool verify_selected_file_readable_by_user(const std::filesystem::path &p) {
+      if (!platf::is_running_as_system()) {
+        return open_selected_file_as_current_user(p);
+      }
+      HANDLE user_token = platf::retrieve_users_token(false);
+      if (!user_token) {
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: cannot obtain interactive user token to validate selection";
+        return false;
+      }
+      struct token_closer {
+        HANDLE h;
+        ~token_closer() { ::CloseHandle(h); }
+      } closer {user_token};
+      platf::impersonation_guard impersonation {user_token};
+      if (!impersonation.valid()) {
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: failed to impersonate user for selection validation err=" << impersonation.error();
+        return false;
+      }
+      return open_selected_file_as_current_user(p);
     }
 
     /**
@@ -127,16 +232,8 @@ namespace fs_picker {
      */
     std::optional<std::filesystem::path>
     pick_via_helper(const std::wstring &helper_exe_w, const open_options &opts) {
-      std::string helper_exe_utf8;
-      {
-        int len = ::WideCharToMultiByte(CP_UTF8, 0, helper_exe_w.c_str(), -1,
-                                        nullptr, 0, nullptr, nullptr);
-        if (len > 0) {
-          helper_exe_utf8.resize(static_cast<std::size_t>(len - 1));
-          ::WideCharToMultiByte(CP_UTF8, 0, helper_exe_w.c_str(), -1,
-                                helper_exe_utf8.data(), len, nullptr, nullptr);
-        }
-      }
+      // §REVIEW-1215 R012：明確轉 UTF-8，不依賴 std::filesystem::path::string() 的實作字碼頁。
+      std::string helper_exe_utf8 = wide_to_utf8(helper_exe_w);
       if (helper_exe_utf8.empty()) {
         return std::nullopt;
       }
@@ -144,18 +241,22 @@ namespace fs_picker {
       // 決定 starting folder：caller 指定 > 互動使用者 Downloads。
       std::string default_dir_utf8 = opts.default_dir;
       if (default_dir_utf8.empty()) {
-        default_dir_utf8 = file_transfer::manager::downloads_dir().string();
+        default_dir_utf8 = wide_to_utf8(file_transfer::manager::downloads_dir().wstring());
       }
 
-      std::string result_path = make_temp_result_path();
+      std::wstring result_path_w = make_temp_result_path();
+      std::string result_path = wide_to_utf8(result_path_w);
+      if (result_path.empty()) {
+        return std::nullopt;
+      }
       struct temp_file_guard {
-        std::string path;
+        std::wstring path;
         ~temp_file_guard() {
           if (!path.empty()) {
-            ::DeleteFileA(path.c_str());
+            ::DeleteFileW(path.c_str());
           }
         }
-      } guard {result_path};
+      } guard {result_path_w};
 
       std::string cmd = quote_arg(helper_exe_utf8) +
                         " --result " + quote_arg(result_path) +
@@ -186,16 +287,7 @@ namespace fs_picker {
 
       // 讀 result 檔。helper 一進門就 truncate-write empty file，所以即使
       // helper 提早 crash 也不會讀到 stale 內容。
-      std::string picked_path;
-      {
-        std::ifstream f(result_path, std::ios::binary);
-        if (f) {
-          std::ostringstream buf;
-          buf << f.rdbuf();
-          picked_path = buf.str();
-        }
-      }
-
+      std::string picked_path = read_result_file(result_path_w);
 
       BOOST_LOG(info) << "[VIPLE-XFER] fs_picker: helper rc=" << rc
                       << " path_len=" << picked_path.size();
@@ -204,13 +296,27 @@ namespace fs_picker {
         // rc=1 cancel; rc=2 error；統一 nullopt
         return std::nullopt;
       }
+      // §REVIEW-1215 R012：內嵌 NUL 會讓後面轉寬字串時被截斷，直接拒絕。
+      if (picked_path.find('\0') != std::string::npos) {
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: rejecting result with embedded NUL";
+        return std::nullopt;
+      }
 
       // helper 寫 UTF-8 string；轉 wide path
       std::wstring wpath = utf8_to_wide(picked_path);
       if (wpath.empty()) {
         return std::nullopt;
       }
-      return std::filesystem::path(wpath);
+      std::filesystem::path picked {wpath};
+      if (!picked.is_absolute()) {
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: rejecting non-absolute selection";
+        return std::nullopt;
+      }
+      if (!verify_selected_file_readable_by_user(picked)) {
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: rejecting selection not readable by interactive user";
+        return std::nullopt;
+      }
+      return picked;
     }
 
     /**

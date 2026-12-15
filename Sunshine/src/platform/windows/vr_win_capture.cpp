@@ -263,12 +263,14 @@ namespace platf::linux_vr {
       }
       std::lock_guard lock(mu);
       Conn &c = conns[conn];
-      if (!c.book.on_frame(parsed.msg.epoch, parsed.msg.slot)) {
+      // §REVIEW-1215 R018：SlotBook 預設 epoch=0、slot 全空，還沒送有效 InitMsg（role=None、ring_id=0）的連線
+      // 送 epoch 0 的 FrameMsg 會通過 on_frame 並產生 ring_id=0 的 Frame 事件；與 Linux 端 R009 一樣先擋掉
+      if (c.role == ConnRole::None || c.ring_id == 0 || !c.book.on_frame(parsed.msg.epoch, parsed.msg.slot)) {
         ++stats.rejected_frames;
         if (!c.logged_reject) {
           c.logged_reject = true;
           BOOST_LOG(info) << "[VIPLE-VR-WINRT] frame rejected epoch=" << parsed.msg.epoch << " slot=" << parsed.msg.slot
-                          << " (held, wrong epoch, or slot out of range); ack not sent";
+                          << " (no init, held, wrong epoch, or slot out of range); ack not sent";
         }
         return;
       }

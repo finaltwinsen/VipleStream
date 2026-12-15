@@ -188,6 +188,8 @@ namespace platf::linux_vr {
         s.layer_mode = (uint32_t) ipc::LayerMode::Off;
       } else if (session.layer_mode != ipc::LayerMode::Off && !session.layer_profile.empty() &&
                  session.layer_profile.size() <= ipc::kLayerProfileMax) {
+        // §REVIEW-1215 R019：不成立——上面 appid 不符分支會把 s.layer_mode 設成 Off 並走 if，
+        // 這是 else if 不會再進到這裡；走到此時 s.layer_mode 與 session.layer_mode 相同，條件等價。
         s.flags |= ipc::kSessionLayerProfile;
       }
     }
@@ -402,6 +404,8 @@ namespace platf::linux_vr {
       c.pid = hello.pid != 0 ? hello.pid : c.conn.peer_pid;
       c.role = hello.role;
       c.helper = (hello.flags & ipc::kHelloHelperProcess) != 0;
+      // §REVIEW-1215 R019：不修——遊戲行程不一定帶 SteamAppId（經啟動器或子行程起來的會回報 0），把 0 排除會讓真正的遊戲
+      // 不算這一場的 runtime，場次被誤判成遊戲已結束；無關的 OpenXR 程式撐住場次只在使用者另外開一個時才發生。
       c.this_game = session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid;
       {
         std::lock_guard lk(mu);

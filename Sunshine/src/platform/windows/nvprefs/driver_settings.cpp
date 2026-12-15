@@ -195,9 +195,11 @@ namespace nvprefs {
     // Remember current OpenGL/Vulkan DXGI swapchain setting and change it if needed
     if (status == NVAPI_SETTING_NOT_FOUND || (status == NVAPI_OK && setting.u32CurrentValue != OGL_CPL_PREFER_DXPRESENT_PREFER_ENABLED)) {
       undo_data = undo_data_t();
-      if (status == NVAPI_OK) {
+      if (status == NVAPI_OK && setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION) {
         undo_data->set_opengl_swapchain(OGL_CPL_PREFER_DXPRESENT_PREFER_ENABLED, setting.u32CurrentValue);
       } else {
+        // §REVIEW-1215 R013：原值繼承自其他設定層（或原本不存在）時，還原要刪除 current profile 的覆寫以恢復繼承，
+        // 不能把繼承值寫成明確覆寫值
         undo_data->set_opengl_swapchain(OGL_CPL_PREFER_DXPRESENT_PREFER_ENABLED, std::nullopt);
       }
 

@@ -270,8 +270,12 @@ public static class ScHidProbe {
       Thread t = new Thread(new ParameterizedThreadStart(ReadLoop));
       t.IsBackground = true; threads.Add(t); t.Start(s);
     }
-    foreach (Thread t in threads) t.Join(seconds * 1000 + 5000);
-    return stats;
+    // §REVIEW-1215 R014：join 逾時就丟棄該介面的統計，不讓 PowerShell 端和仍在跑的背景執行緒並行讀寫 ScRx。
+    List<ScRx> done = new List<ScRx>();
+    for (int i = 0; i < threads.Count; i++) {
+      if (threads[i].Join(seconds * 1000 + 5000)) done.Add(stats[i]);
+    }
+    return done;
   }
 
   static void ReadLoop(object o) {
@@ -302,7 +306,13 @@ public static class ScHidProbe {
           if (e == 997) { // ERROR_IO_PENDING
             long remain = limit - sw.ElapsedMilliseconds; if (remain < 1) remain = 1;
             uint w = WaitForSingleObject(evt, (uint)remain);
-            if (w != 0) { CancelIo(h); WaitForSingleObject(evt, 200); break; }
+            if (w != 0) {
+              // §REVIEW-1215 R014：取消後必須等 GetOverlappedResult(wait=true) 確認核心不再使用緩衝區，才能關 handle／釋放原生記憶體。
+              CancelIo(h);
+              uint ignored = 0;
+              GetOverlappedResult(h, ovl, out ignored, true);
+              break;
+            }
             if (!GetOverlappedResult(h, ovl, out got, false)) { s.ReadErr = Marshal.GetLastWin32Error(); break; }
           } else { s.ReadErr = e; break; }
         }

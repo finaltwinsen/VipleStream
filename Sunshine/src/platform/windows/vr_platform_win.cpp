@@ -530,6 +530,44 @@ namespace vr {
         return ok;
       }
 
+      /// §REVIEW-1215 R018：使用者可控目錄的列舉。原本以 SYSTEM 直接 fs::directory_iterator 使用者可寫目錄，裡面的
+      /// junction／symlink 會讓 SYSTEM 對外發 SMB 驗證。改成：字串先過本機磁碟白名單、不含 ..；以主控台使用者身分
+      /// 開目錄 handle（沒有使用者就不碰）、拒絕 reparse point、最終路徑相符且確實是目錄，並在模擬身分下列舉。
+      std::vector<fs::path> user_directory_entries(const fs::path &p) {
+        std::vector<fs::path> out;
+        const auto s = p.wstring();
+        if (!is_local_drive_path(s) || s.find(L"..") != std::wstring::npos) {
+          return out;
+        }
+        bool ok = false;
+        as_user([&]() {
+          handle_t h {CreateFileW(p.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+          if (!h) {
+            return;
+          }
+          if (is_reparse(h.h)) {
+            return;
+          }
+          if (!same_path(final_path(h.h), p)) {
+            return;
+          }
+          FILE_BASIC_INFO bi {};
+          if (!GetFileInformationByHandleEx(h.h, FileBasicInfo, &bi, sizeof(bi)) || !(bi.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            return;
+          }
+          std::error_code ec;
+          for (fs::directory_iterator it {p, ec}, end; !ec && it != end; it.increment(ec)) {
+            out.push_back(it->path());
+          }
+          ok = !ec;
+        },
+               false);
+        if (!ok) {
+          out.clear();
+        }
+        return out;
+      }
+
       std::optional<openvrpaths_t> read_openvrpaths() {
         const auto base = user_local_appdata();
         if (!base) {
@@ -1220,8 +1258,8 @@ namespace vr {
       }
       const fs::path dir {utf_utils::from_utf8(root)};
       const fs::path exe = dir / L"steam.exe";
-      std::error_code fec;
-      if (!fs::exists(exe, fec)) {
+      // §REVIEW-1215 R018：steam_root 可能位於使用者可寫目錄，原本以 SYSTEM 做 fs::exists 會被 junction／symlink 帶去 SMB 驗證
+      if (!user_regular_file(exe)) {
         return false;
       }
       const std::string cmd = std::format("\"{}\" -silent", utf_utils::to_utf8(exe.wstring()));
@@ -1290,8 +1328,8 @@ namespace vr {
           }
           const std::filesystem::path dir = root.empty() ? std::filesystem::path {} : std::filesystem::path {utf_utils::from_utf8(root)};
           const std::filesystem::path exe = dir / L"steam.exe";
-          std::error_code fec;
-          if (root.empty() || !std::filesystem::exists(exe, fec)) {
+          // §REVIEW-1215 R018：同 start_steam_silent，不以 SYSTEM 直接 stat 使用者可寫的 steam_root
+          if (root.empty() || !user_regular_file(exe)) {
             BOOST_LOG(warning) << "[VIPLE-VR-SHORTCUT] launch app=" << app_id << " failed: steam.exe not found; falling back to vr_launch_url";
           } else {
             const std::string cmd = std::format("\"{}\" -applaunch {} {}", utf_utils::to_utf8(exe.wstring()), app_id, args);
@@ -1954,9 +1992,9 @@ namespace vr {
         return false;
       }
       const std::string prefix = "steam.app." + appid + "_";
-      std::error_code ec;
-      for (fs::directory_iterator it {fs::path {utf_utils::from_utf8(root)} / L"config" / L"openxr", ec}, end; !ec && it != end; it.increment(ec)) {
-        const auto name = utf_utils::to_utf8(it->path().filename().wstring());
+      // §REVIEW-1215 R018：config\openxr 可能在 console user 可寫的 Steam 目錄下，改成以使用者身分＋reparse／最終路徑檢查列舉
+      for (const auto &entry : user_directory_entries(fs::path {utf_utils::from_utf8(root)} / L"config" / L"openxr")) {
+        const auto name = utf_utils::to_utf8(entry.filename().wstring());
         if (name.rfind(prefix, 0) != 0 || name.size() < prefix.size() + 13 || name.compare(name.size() - 13, 13, "_binding.json") != 0) {
           continue;
         }

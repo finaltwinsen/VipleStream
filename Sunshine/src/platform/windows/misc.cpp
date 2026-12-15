@@ -87,6 +87,9 @@ namespace {
 
   std::atomic<bool> used_nt_set_timer_resolution = false;
 
+  // §REVIEW-1215 R013：Mouse Keys 的原始狀態與啟用旗標由 video 執行緒週期呼叫與 start/stop 共用，必須序列化
+  std::mutex mouse_keys_mtx;
+
   bool nt_set_timer_resolution_max() {
     ULONG maximum;
     ULONG minimum;
@@ -134,6 +137,7 @@ namespace platf {
   decltype(WlanSetInterface) *fn_WlanSetInterface = nullptr;
   decltype(WlanQueryInterface) *fn_WlanQueryInterface = nullptr;
   decltype(WlanGetAvailableNetworkList) *fn_WlanGetAvailableNetworkList = nullptr;
+  decltype(WlanGetProfile) *fn_WlanGetProfile = nullptr;  // §REVIEW-1215 R013：覆寫前確認既有設定檔不是別人的
   decltype(WlanSetProfile) *fn_WlanSetProfile = nullptr;
   decltype(WlanConnect) *fn_WlanConnect = nullptr;
   decltype(WlanRegisterNotification) *fn_WlanRegisterNotification = nullptr;  // §VR-HOTSPOT-YIELD（沒有也能跑）
@@ -698,25 +702,26 @@ namespace platf {
       }
     });
 
+    if (process_launched) {
+      // §REVIEW-1215 R013：只要行程真的啟動就必須回傳 child，不能因呼叫端殘留的 ec 把已啟動行程當成失敗而關掉 handle
+      // If the launch was successful, create a new bp::child object representing the new process
+      auto child = bp::child((bp::pid_t) process_info.dwProcessId);
+      BOOST_LOG(info) << cmd << " running with PID "sv << child.id();
+      return child;
+    }
+
     if (ec) {
       // If there was an error, return an empty bp::child object
       return bp::child();
     }
 
-    if (process_launched) {
-      // If the launch was successful, create a new bp::child object representing the new process
-      auto child = bp::child((bp::pid_t) process_info.dwProcessId);
-      BOOST_LOG(info) << cmd << " running with PID "sv << child.id();
-      return child;
-    } else {
-      auto winerror = GetLastError();
-      BOOST_LOG(error) << "Failed to launch process: "sv << winerror;
-      ec = std::make_error_code(std::errc::invalid_argument);
-      // We must NOT attach the failed process here, since this case can potentially be induced by ACL
-      // manipulation (denying yourself execute permission) to cause an escalation of privilege.
-      // So to protect ourselves against that, we'll return an empty child process instead.
-      return bp::child();
-    }
+    auto winerror = GetLastError();
+    BOOST_LOG(error) << "Failed to launch process: "sv << winerror;
+    ec = std::make_error_code(std::errc::invalid_argument);
+    // We must NOT attach the failed process here, since this case can potentially be induced by ACL
+    // manipulation (denying yourself execute permission) to cause an escalation of privilege.
+    // So to protect ourselves against that, we'll return an empty child process instead.
+    return bp::child();
   }
 
   /**
@@ -861,14 +866,15 @@ namespace platf {
 
     HKEY user_key = nullptr;
     if (token) {
-      impersonate_current_user(token, [&]() {
-        // RegOpenCurrentUser() doesn't take a token. It assumes we're impersonating the desired user.
-        auto err = RegOpenCurrentUser(GENERIC_ALL, &user_key);
-        if (err != ERROR_SUCCESS) {
-          BOOST_LOG(error) << "Failed to open user key for target user: "sv << err;
-          user_key = nullptr;
-        }
-      });
+      // §REVIEW-1215 R013：呼叫端（resolve_command_string）必須已在 impersonate_current_user() 的模擬範圍內。
+      // 這裡不再建第二層 impersonation_guard——內層 RevertToSelf 會把整個執行緒還原成行程的 SYSTEM 身分，
+      // 讓外層 callback 後續的 AssocQueryStringW／PathFindOnPathW／CreateProcessAsUserW 失去使用者模擬。
+      // RegOpenCurrentUser() doesn't take a token. It assumes we're impersonating the desired user.
+      auto err = RegOpenCurrentUser(GENERIC_ALL, &user_key);
+      if (err != ERROR_SUCCESS) {
+        BOOST_LOG(error) << "Failed to open user key for target user: "sv << err;
+        user_key = nullptr;
+      }
       if (!user_key) {
         return false;
       }
@@ -1012,6 +1018,9 @@ namespace platf {
     {
       // Overriding these predefined keys affects process-wide state, so serialize all calls
       // to ensure the handle state is consistent while we perform the command query.
+      // §REVIEW-1215 R013：已知 RegOverridePredefKey 會改全行程 HKCU/HKCR，這裡的 mutex 只涵蓋本函式呼叫端；
+      // 其他執行緒或系統 shell／COM API 的並行存取無法由此確認與排除。不修原因：改用 per-call 登錄 API 或獨立行程
+      // 屬高風險大改且需實機驗證，列未決。
       static std::mutex per_user_key_mutex;
       auto lg = std::lock_guard(per_user_key_mutex);
 
@@ -1182,6 +1191,8 @@ namespace platf {
    * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch fails.
    */
   bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    // §REVIEW-1215 R013：呼叫端可能重用同一個 error_code；成功路徑沒清掉舊錯誤會讓已啟動的子行程被當成失敗
+    ec.clear();
     std::wstring start_dir = utf_utils::from_utf8(working_dir.string());
     HANDLE job = group ? group->native_handle() : nullptr;
     STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
@@ -1398,6 +1409,7 @@ namespace platf {
       fn_WlanSetInterface = (decltype(fn_WlanSetInterface)) GetProcAddress(wlanapi, "WlanSetInterface");
       fn_WlanQueryInterface = (decltype(fn_WlanQueryInterface)) GetProcAddress(wlanapi, "WlanQueryInterface");
       fn_WlanGetAvailableNetworkList = (decltype(fn_WlanGetAvailableNetworkList)) GetProcAddress(wlanapi, "WlanGetAvailableNetworkList");
+      fn_WlanGetProfile = (decltype(fn_WlanGetProfile)) GetProcAddress(wlanapi, "WlanGetProfile");
       fn_WlanSetProfile = (decltype(fn_WlanSetProfile)) GetProcAddress(wlanapi, "WlanSetProfile");
       fn_WlanConnect = (decltype(fn_WlanConnect)) GetProcAddress(wlanapi, "WlanConnect");
       fn_WlanRegisterNotification = (decltype(fn_WlanRegisterNotification)) GetProcAddress(wlanapi, "WlanRegisterNotification");
@@ -1413,6 +1425,7 @@ namespace platf {
         fn_WlanSetInterface = nullptr;
         fn_WlanQueryInterface = nullptr;
         fn_WlanGetAvailableNetworkList = nullptr;
+        fn_WlanGetProfile = nullptr;
         fn_WlanSetProfile = nullptr;
         fn_WlanConnect = nullptr;
         fn_WlanRegisterNotification = nullptr;
@@ -1552,6 +1565,11 @@ namespace platf {
   }
 
   void enable_mouse_keys() {
+    // §REVIEW-1215 R013：串流期間 video 每約 5 秒會再呼叫一次；已由我們啟用時直接返回，不可再覆寫原始設定
+    std::lock_guard lk(mouse_keys_mtx);
+    if (enabled_mouse_keys) {
+      return;
+    }
     // If there is no mouse connected, enable Mouse Keys to force the cursor to appear
     if (!GetSystemMetrics(SM_MOUSEPRESENT)) {
       BOOST_LOG(info) << "A mouse was not detected. Sunshine will enable Mouse Keys while streaming to force the mouse cursor to appear.";
@@ -1610,6 +1628,7 @@ namespace platf {
     }
 
     // Restore Mouse Keys back to the previous settings if we turned it on
+    std::lock_guard lk(mouse_keys_mtx);
     if (enabled_mouse_keys) {
       enabled_mouse_keys = false;
       if (!SystemParametersInfoW(SPI_SETMOUSEKEYS, 0, &previous_mouse_keys_state, 0)) {
@@ -2735,6 +2754,25 @@ namespace platf {
       return ok;
     }
 
+    enum class restart_result_e {
+      done,
+      failed,
+      cancelled
+    };
+
+    // §REVIEW-1215 R013：呼叫端已把 restarts 計數加好，這裡在真正重啟前再以 mtx 確認這一輪仍有效，
+    // stop／cancel／新的 arm 之後舊看門狗就不會再重啟網卡。不讓 stop 那一側等重啟做完：重啟要好幾秒，
+    // vr_hotspot_stop 在控制執行緒上，等它會卡住整條控制通道。檢查通過之後才到的 stop 擋不掉這一次重啟（已經在做了）。
+    restart_result_e restart_round(const GUID &ifGuid, clock::time_point round) {
+      {
+        std::lock_guard lk(mtx);
+        if (!armed || armed_at != round) {
+          return restart_result_e::cancelled;
+        }
+      }
+      return restart_adapter(ifGuid) ? restart_result_e::done : restart_result_e::failed;
+    }
+
     // 介面狀態：1＝已連線、0＝沒連線、-1＝查不到（網卡被拔掉）
     // §REVIEW-1111：連著、但連的不是頭盔熱點（網卡自己改連到家用 Wi-Fi）也算沒連線。原本只看「已連線」，
     // 那張卡有正常收發，斷線與接收卡住兩條規則都不成立，就一直停在別的網路上。
@@ -2909,10 +2947,26 @@ namespace platf {
     void loop() {
       HANDLE hClient = nullptr;
       DWORD ver = 0;
-      if (fn_WlanOpenHandle(WLAN_API_MAKE_VERSION(2, 0), nullptr, &ver, &hClient) != ERROR_SUCCESS || !hClient) {
-        std::lock_guard lk(mtx);
-        running = false;
-        return;
+      // §REVIEW-1215 R013：開 handle 失敗時原本直接設 running=false 結束；若新一輪 arm() 剛好在設旗標前看到
+      // running=true，會留下 armed 但沒有執行緒的看門狗。只要這一輪仍 armed 就留在這裡重試（直到停止或存活期限到）。
+      bool open_fail_logged = false;
+      while (true) {
+        hClient = nullptr;
+        ver = 0;
+        if (fn_WlanOpenHandle(WLAN_API_MAKE_VERSION(2, 0), nullptr, &ver, &hClient) == ERROR_SUCCESS && hClient) {
+          break;
+        }
+        if (!open_fail_logged) {
+          open_fail_logged = true;
+          BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] watchdog: couldn't open the WLAN handle - retrying while armed"sv;
+        }
+        std::unique_lock lk(mtx);
+        if (!armed || clock::now() > alive_until) {
+          running = false;
+          return;
+        }
+        lk.unlock();
+        std::this_thread::sleep_for(kPoll);
       }
       std::optional<clock::time_point> down_since;
       std::optional<clock::time_point> last_restart;
@@ -3149,7 +3203,12 @@ namespace platf {
                 BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] not joined "
                                    << std::chrono::duration_cast<std::chrono::seconds>(now - armed).count()
                                    << " s after the hotspot info - restarting the adapter early (" << n << '/' << max_restarts << ')';
-                const bool ok = restart_adapter(g);
+                // §REVIEW-1215 R013：真正重啟前再一次確認這一輪沒被 stop／cancel／新 arm 取代
+                const auto rr = restart_round(g, armed);
+                if (rr == restart_result_e::cancelled) {
+                  continue;
+                }
+                const bool ok = rr == restart_result_e::done;
                 BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] early adapter restart " << (ok ? "done" : "failed");
                 last_restart = clock::now();
                 restart_ready_at.reset();  // 下一次查得到介面時才起算（見 §HOTSPOT-VERDICT-AFTER-RESTART）
@@ -3322,7 +3381,12 @@ namespace platf {
                                << std::chrono::duration_cast<std::chrono::seconds>(now - *rx_still_since).count() << " s and the hotspot side did not answer "
                                << idle_probe_fails << " probe(s) in a row - restarting the adapter (" << n << '/' << max_restarts << ')';
           }
-          const bool ok = restart_adapter(g);
+          // §REVIEW-1215 R013：真正重啟前再一次確認這一輪沒被 stop／cancel／新 arm 取代
+          const auto rr = restart_round(g, armed);
+          if (rr == restart_result_e::cancelled) {
+            continue;
+          }
+          const bool ok = rr == restart_result_e::done;
           BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] watchdog: adapter restart " << (ok ? "done" : "failed");
           last_restart = clock::now();
           rx_still_since.reset();
@@ -3418,7 +3482,12 @@ namespace platf {
         BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] watchdog: disconnected for "
                            << std::chrono::duration_cast<std::chrono::seconds>(now - *down_since).count() << " s - restarting the adapter ("
                            << n << '/' << max_restarts << ')';
-        const bool ok = restart_adapter(g);
+        // §REVIEW-1215 R013：真正重啟前再一次確認這一輪沒被 stop／cancel／新 arm 取代
+        const auto rr = restart_round(g, armed);
+        if (rr == restart_result_e::cancelled) {
+          continue;
+        }
+        const bool ok = rr == restart_result_e::done;
         BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] watchdog: adapter restart " << (ok ? "done" : "failed");
         last_restart = clock::now();
         down_since = last_restart;  // 重新起算：給它 kDown 自己連回去
@@ -3613,7 +3682,7 @@ namespace platf {
     });
     ensure_wlanapi_loaded();
     if (!fn_WlanOpenHandle || !fn_WlanCloseHandle || !fn_WlanFreeMemory || !fn_WlanEnumInterfaces ||
-        !fn_WlanQueryInterface || !fn_WlanGetAvailableNetworkList || !fn_WlanSetProfile || !fn_WlanConnect) {
+        !fn_WlanQueryInterface || !fn_WlanGetAvailableNetworkList || !fn_WlanGetProfile || !fn_WlanSetProfile || !fn_WlanConnect) {
       BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] connect failed err=wlanapi not available"sv;
       SecureZeroMemory(key.data(), key.size());
       return;
@@ -3739,28 +3808,79 @@ namespace platf {
     }
 
     // 建立或更新 all-user 設定檔（§VR-HOTSPOT-PROFILE：名稱＝SSID，WPA2/WPA3-Personal，手動連線）
-    std::string authStr = (auth_type == VIPLE_VR_HOTSPOT_AUTH_WPA3_SAE) ? "WPA3SAE" : "WPA2PSK";
-    auto xml_escape = [](const std::string &s) {
-      std::string o;
+    const std::wstring profileNameW = utf_utils::from_utf8(ssid);
+    // §REVIEW-1215 R013：覆寫前先用 WlanGetProfile 查同名設定檔；只有符合 VipleStream 建立的 manual／hidden／WPA2/WPA3-PSK
+    // 結構才允許更新，避免 client 用同 SSID 改掉主機既有的全使用者 Wi-Fi 設定檔。
+    // 對不上（或查不到狀態）時不覆寫、也不報失敗：同名設定檔可能是 Steam 或使用者自己建的，直接沿用它連線——
+    // 用主機自己原有的設定檔連上同名網路沒有改動任何東西；報失敗反而會讓原本連得上的熱點從此連不上。
+    bool keep_existing_profile = false;
+    {
+      LPWSTR existingXml = nullptr;
+      DWORD existingFlags = 0;
+      DWORD grantedAccess = 0;
+      const DWORD getRes = fn_WlanGetProfile(hClient, &selectedGuid, profileNameW.c_str(), nullptr, &existingXml, &existingFlags, &grantedAccess);
+      bool refuse_overwrite = false;
+      if (getRes == ERROR_SUCCESS) {
+        if (!existingXml) {
+          refuse_overwrite = true;
+        } else {
+          auto has = [existingXml](const wchar_t *marker) {
+            return wcsstr(existingXml, marker) != nullptr;
+          };
+          const bool ours =
+            has(L"<connectionMode>manual</connectionMode>") &&
+            has(L"<nonBroadcast>true</nonBroadcast>") &&
+            has(L"<connectionType>ESS</connectionType>") &&
+            has(L"<encryption>AES</encryption>") &&
+            has(L"<useOneX>false</useOneX>") &&
+            has(L"<keyType>passPhrase</keyType>") &&
+            (has(L"<authentication>WPA2PSK</authentication>") || has(L"<authentication>WPA3SAE</authentication>"));
+          // 查回的 XML 可能含金鑰，檢查完先抹除再釋放
+          SecureZeroMemory(existingXml, (wcslen(existingXml) + 1) * sizeof(wchar_t));
+          fn_WlanFreeMemory(existingXml);
+          if (!ours) {
+            refuse_overwrite = true;
+          }
+        }
+      } else if (getRes != ERROR_NOT_FOUND && getRes != ERROR_FILE_NOT_FOUND) {
+        refuse_overwrite = true;
+      }
+      if (refuse_overwrite) {
+        keep_existing_profile = true;
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] an existing profile with the same name is not ours or couldn't be verified (err="sv << getRes
+                           << ") - not overwriting it, using it as it is"sv;
+      }
+    }
+
+    const std::string authStr = (auth_type == VIPLE_VR_HOTSPOT_AUTH_WPA3_SAE) ? "WPA3SAE" : "WPA2PSK";
+    // §REVIEW-1215 R013：直接逐段寫入最終緩衝，避免 xml_escape(key)／operator+ 的暫存物件把金鑰留在 heap
+    auto append_xml_escaped = [](std::string &out, const std::string &s) {
       for (char ch : s) {
         switch (ch) {
-          case '&': o += "&amp;"; break;
-          case '<': o += "&lt;"; break;
-          case '>': o += "&gt;"; break;
-          case '"': o += "&quot;"; break;
-          case '\'': o += "&apos;"; break;
-          default: o += ch;
+          case '&': out += "&amp;"; break;
+          case '<': out += "&lt;"; break;
+          case '>': out += "&gt;"; break;
+          case '"': out += "&quot;"; break;
+          case '\'': out += "&apos;"; break;
+          default: out += ch;
         }
       }
-      return o;
     };
-    std::string profileXml =
+    std::string profileXml;
+    profileXml.reserve(1024 + ssid.size() * 6 + key.size() * 6);
+    profileXml +=
       "<?xml version=\"1.0\"?>\n"
       "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n"
-      "    <name>" + xml_escape(ssid) + "</name>\n"
+      "    <name>";
+    append_xml_escaped(profileXml, ssid);
+    profileXml +=
+      "</name>\n"
       "    <SSIDConfig>\n"
       "        <SSID>\n"
-      "            <name>" + xml_escape(ssid) + "</name>\n"
+      "            <name>";
+    append_xml_escaped(profileXml, ssid);
+    profileXml +=
+      "</name>\n"
       "        </SSID>\n"
       "        <nonBroadcast>true</nonBroadcast>\n"
       "    </SSIDConfig>\n"
@@ -3769,14 +3889,20 @@ namespace platf {
       "    <MSM>\n"
       "        <security>\n"
       "            <authEncryption>\n"
-      "                <authentication>" + authStr + "</authentication>\n"
+      "                <authentication>";
+    profileXml += authStr;
+    profileXml +=
+      "</authentication>\n"
       "                <encryption>AES</encryption>\n"
       "                <useOneX>false</useOneX>\n"
       "            </authEncryption>\n"
       "            <sharedKey>\n"
       "                <keyType>passPhrase</keyType>\n"
       "                <protected>false</protected>\n"
-      "                <keyMaterial>" + xml_escape(key) + "</keyMaterial>\n"
+      "                <keyMaterial>";
+    append_xml_escaped(profileXml, key);
+    profileXml +=
+      "</keyMaterial>\n"
       "            </sharedKey>\n"
       "        </security>\n"
       "    </MSM>\n"
@@ -3784,7 +3910,10 @@ namespace platf {
 
     std::wstring profileXmlW = utf_utils::from_utf8(profileXml);
     DWORD reasonCode = 0;
-    DWORD setRes = fn_WlanSetProfile(hClient, &selectedGuid, 0, profileXmlW.c_str(), nullptr, TRUE, nullptr, &reasonCode);
+    DWORD setRes = ERROR_SUCCESS;
+    if (!keep_existing_profile) {
+      setRes = fn_WlanSetProfile(hClient, &selectedGuid, 0, profileXmlW.c_str(), nullptr, TRUE, nullptr, &reasonCode);
+    }
 
     // 呼叫完畢後立即覆寫抹除包含金鑰之 XML 字串記憶體
     SecureZeroMemory(profileXml.data(), profileXml.size());
@@ -3801,7 +3930,7 @@ namespace platf {
       return;
     }
 
-    BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] profile set"sv;
+    BOOST_LOG(info) << (keep_existing_profile ? "[VIPLE-VR-HOTSPOT] existing profile kept"sv : "[VIPLE-VR-HOTSPOT] profile set"sv);
     // §VR-HOTSPOT-PROFILE：舊版留下的那一份（auto、名稱 Steam 不認）拿掉
     if (fn_WlanDeleteProfile && fn_WlanDeleteProfile(hClient, &selectedGuid, hotspot_wd::kLegacyProfile, nullptr) == ERROR_SUCCESS) {
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] removed the old auto-connect profile (VipleStream-Frame)"sv;

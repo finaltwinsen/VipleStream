@@ -108,7 +108,8 @@ namespace vr::palvr {
   phase_e phase();
 
   /// skipped：這次 write_index 比上一筆接受的畫面跳過幾張（不含這張）。
-  read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped);
+  /// expected_generation 非 0 時，若目前連線 generation 已不同就回 read_e::none（不跨 generation 讀取）。
+  read_e read_latest(palvr_frame_desc_t &out, uint64_t &skipped, uint64_t expected_generation = 0);
 
   /// 最近約 2 秒有發布過這個 sample_id 才回 true。sample_id 0 一律 false。
   bool sample_recent(uint32_t sample_id);

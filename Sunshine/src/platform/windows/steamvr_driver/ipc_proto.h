@@ -131,6 +131,8 @@ namespace vrdrv::proto {
       why = "welcome-qpc-frequency";
       return false;
     }
+    // §REVIEW-1215 R015：不修——server 對每個欄位各自複製 handle，不會給重複值；多一道拒絕條件會改 WELCOME／TEXTURES 的握手結果，
+    // 而這個標頭編進另外部署的 driver，新舊互配沒有實機驗過。
     if (!plausible_handle_value(w.dup_shm_handle) || !plausible_handle_value(w.dup_evt_trk) ||
         !plausible_handle_value(w.dup_evt_frm)) {
       why = "welcome-handle";

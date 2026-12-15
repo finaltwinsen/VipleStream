@@ -86,16 +86,28 @@ namespace nvprefs {
     if (auto undo_file = undo_file_t::open_existing_file(pimpl->undo_file_path, access_denied)) {
       // Try to restore from the undo file
       info_message("Opened undo file from previous improper termination");
-      if (auto undo_data = undo_file->read_undo_data()) {
-        if (pimpl->driver_settings.restore_global_profile_to_undo(*undo_data) && pimpl->driver_settings.save_settings()) {
-          info_message("Restored global profile settings from undo file - deleting the file");
-        } else {
-          error_message("Failed to restore global profile settings from undo file, deleting the file anyway");
+      auto undo_data = undo_file->read_undo_data();
+      if (!undo_data) {
+        // §REVIEW-1215 R013：壞檔（包含建立後還沒寫入就中斷留下的空檔）重試也讀不出來，留在原檔名只會讓之後
+        // 永遠建不出新的 undo 檔。不刪除，改名成 .bad 留作證據後照「沒有 undo 檔」繼續。
+        if (!undo_file->quarantine()) {
+          error_message("Couldn't read undo file and couldn't move it aside");
+          return false;
         }
-      } else {
-        error_message("Couldn't read undo file, deleting the file anyway");
+        error_message("Couldn't read undo file - moved it aside as .bad");
+        return true;
       }
-
+      if (!pimpl->driver_settings.restore_global_profile_to_undo(*undo_data) || !pimpl->driver_settings.save_settings()) {
+        // §REVIEW-1215 R013：還原或儲存失敗時不刪掉還原依據，但也不留在原檔名——驅動不接受檔案裡的值這類失敗
+        // 每次重試都一樣，留著會讓之後永遠建不出新的 undo 檔。改名成 .bad 保住內容後照「沒有 undo 檔」繼續。
+        if (!undo_file->quarantine()) {
+          error_message("Failed to restore global profile settings from undo file, and couldn't move the file aside");
+          return false;
+        }
+        error_message("Failed to restore global profile settings from undo file - moved it aside as .bad");
+        return true;
+      }
+      info_message("Restored global profile settings from undo file - deleting the file");
       if (!undo_file->delete_file()) {
         error_message("Couldn't delete undo file");
         return false;
@@ -150,13 +162,7 @@ namespace nvprefs {
     auto make_undo_and_commit = [&]() -> bool {
       // Create and lock undo file if it hasn't been done yet
       if (!pimpl->undo_file) {
-        // Prepare Sunshine folder in ProgramData if it doesn't exist
-        std::error_code ec;
-        if (!std::filesystem::create_directories(pimpl->undo_folder_path, ec) && ec) {
-          error_message("Couldn't create undo folder: " + ec.message());
-          return false;
-        }
-
+        // §REVIEW-1215 R013：create_new_file 會自行建立只有 SYSTEM／Administrators 可寫的受保護目錄
         // Create undo file to handle improper termination of nvprefs.exe
         pimpl->undo_file = undo_file_t::create_new_file(pimpl->undo_file_path);
         if (!pimpl->undo_file) {
@@ -175,25 +181,20 @@ namespace nvprefs {
       }
 
       assert(undo_data);
+      undo_data_t merged = *undo_data;
       if (pimpl->undo_data) {
         // Merge undo data if settings has been modified externally since our last modification
-        pimpl->undo_data->merge(*undo_data);
-      } else {
-        pimpl->undo_data = undo_data;
+        merged = *pimpl->undo_data;
+        merged.merge(*undo_data);
       }
 
       // Write undo data to undo file
-      if (!pimpl->undo_file->write_undo_data(*pimpl->undo_data)) {
-        error_message("Couldn't write to undo file - deleting the file");
-        if (!pimpl->undo_file->delete_file()) {
-          error_message("Couldn't delete undo file");
-        }
-        // §REVIEW-1103（B033-1）：delete_file 之後 handle 已空，undo_file 卻還 has_value → 之後每次 modify 都跳過
-        // create_new_file、write_undo_data 立刻失敗，永遠改不了全域設定。標記下次重建檔案；undo_file／undo_data 保留，
-        // 先前成功套用的修改在結束時仍要靠它們還原（本次失敗的修改已由 load_settings 撤回，留在 undo_data 裡還原時無害）。
-        pimpl->undo_file_lost = true;
+      if (!pimpl->undo_file->write_undo_data(merged)) {
+        // §REVIEW-1215 R013：寫入失敗時保留既有 undo 檔與 handle，不再刪檔；下次 modify 可直接原地重試
+        error_message("Couldn't write to undo file");
         return false;
       }
+      pimpl->undo_data = std::move(merged);
 
       // Save global profile settings
       if (!pimpl->driver_settings.save_settings()) {

@@ -387,7 +387,7 @@ namespace platf::dxgi {
 
     // Reallocate the image buffer if the pitch changes
     // §REVIEW-1213 H28：DDA 旋轉時 img 是旋轉後（桌面）的尺寸，列寬不能沿用擷取貼圖的 RowPitch（那是旋轉前的寬度），
-    // 改成緊密排列的桌面寬度。WGC 的 RAM 路徑不設 ram_rotate_，行為不變。
+    // 改成緊密排列的桌面寬度。§REVIEW-1215 R012：WGC RAM 依實際畫面方向在 display_wgc_ram_t::init 設定 ram_rotate_。
     const auto want_pitch = (!dummy && ram_rotate_) ? (UINT) (img->pixel_pitch * width) : img_info.RowPitch;
     if (!dummy && img->row_pitch != want_pitch) {
       img->row_pitch = want_pitch;

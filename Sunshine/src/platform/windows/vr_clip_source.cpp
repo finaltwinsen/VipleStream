@@ -144,6 +144,7 @@ namespace platf::dxgi {
     // 解碼器狀態
     bool is_hardware_ = false;
     bool warned_software_ = false;
+    bool processor_dirty_ = false;  ///< §REVIEW-1215 R017：媒體型態／處理器重建失敗後須在後續幀重試
 
     // 背景解碼執行緒與生命週期旗標
     std::thread decode_thread_;
@@ -354,7 +355,7 @@ namespace platf::dxgi {
         hr = source_reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, nv12_type.Get());
         if (FAILED(hr)) {
           BOOST_LOG(warning) << "[VIPLE-VR-CLIP] Setting NV12 output failed: " << format_hr(hr)
-                             << ", falling back to native decoder format";
+                             << ", decoder output must be NV12";
         }
       }
 
@@ -363,6 +364,14 @@ namespace platf::dxgi {
       hr = source_reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur_type);
       if (FAILED(hr)) {
         BOOST_LOG(error) << "[VIPLE-VR-CLIP] GetCurrentMediaType failed: " << format_hr(hr);
+        return false;
+      }
+      // §REVIEW-1215 R017：解碼路徑（軟體複製列數／pitch 與 VideoProcessor 色彩空間）都以 NV12 版面為前提，
+      // 無法把輸出設成 NV12 時直接明確失敗，不能把原生格式當成 NV12 解讀。
+      GUID init_subtype = GUID_NULL;
+      hr = cur_type->GetGUID(MF_MT_SUBTYPE, &init_subtype);
+      if (FAILED(hr) || !IsEqualGUID(init_subtype, MFVideoFormat_NV12)) {
+        BOOST_LOG(error) << "[VIPLE-VR-CLIP] unsupported decoder output subtype (NV12 required)";
         return false;
       }
       UINT32 init_w = 0, init_h = 0;
@@ -563,7 +572,9 @@ namespace platf::dxgi {
         }
 
         if (stream_flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
-          handle_media_type_changed();
+          if (!handle_media_type_changed()) {
+            BOOST_LOG(warning) << "[VIPLE-VR-CLIP] media type update during probe failed; will retry";
+          }
         }
 
         if (sample) {
@@ -589,20 +600,31 @@ namespace platf::dxgi {
       ComPtr<IMFMediaType> cur_type;
       HRESULT hr = source_reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur_type);
       if (FAILED(hr)) {
+        processor_dirty_ = true;  // §REVIEW-1215 R017：下次成功讀到型態還要重建，不可只回 false 永久卡住
         BOOST_LOG(error) << "[VIPLE-VR-CLIP] GetCurrentMediaType after change failed: " << format_hr(hr);
         return false;
       }
 
+      GUID subtype = GUID_NULL;
+      hr = cur_type->GetGUID(MF_MT_SUBTYPE, &subtype);
+      if (FAILED(hr) || !IsEqualGUID(subtype, MFVideoFormat_NV12)) {
+        processor_dirty_ = true;
+        BOOST_LOG(error) << "[VIPLE-VR-CLIP] unsupported decoder output subtype after change (NV12 required)";
+        return false;
+      }
+
+      bool needs_rebuild = processor_dirty_ || !video_proc_ || !video_enum_;
       UINT32 new_w = 0, new_h = 0;
-      if (SUCCEEDED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &new_w, &new_h))) {
-        if (new_w != clip_width_.load(std::memory_order_relaxed) ||
-            new_h != clip_height_.load(std::memory_order_relaxed)) {
-          clip_width_.store(new_w, std::memory_order_relaxed);
-          clip_height_.store(new_h, std::memory_order_relaxed);
-          if (!setup_video_processor()) {
-            return false;
-          }
-        }
+      if (FAILED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &new_w, &new_h))) {
+        processor_dirty_ = true;
+        BOOST_LOG(error) << "[VIPLE-VR-CLIP] MFGetAttributeSize after change failed";
+        return false;
+      }
+      if (new_w != clip_width_.load(std::memory_order_relaxed) ||
+          new_h != clip_height_.load(std::memory_order_relaxed)) {
+        clip_width_.store(new_w, std::memory_order_relaxed);
+        clip_height_.store(new_h, std::memory_order_relaxed);
+        needs_rebuild = true;
       }
 
       UINT32 fps_num = 0, fps_den = 0;
@@ -610,7 +632,22 @@ namespace platf::dxgi {
         clip_fps_.store(static_cast<double>(fps_num) / static_cast<double>(fps_den), std::memory_order_relaxed);
       }
 
+      if (needs_rebuild) {
+        if (!setup_video_processor()) {
+          processor_dirty_ = true;
+          return false;
+        }
+        processor_dirty_ = false;
+      }
       return true;
+    }
+
+    /// @brief §REVIEW-1215 R017：處理器為空或上次重建失敗時，在後續幀重試直到成功。
+    bool ensure_video_processor_ready() {
+      if (!processor_dirty_ && video_proc_ && video_enum_) {
+        return true;
+      }
+      return handle_media_type_changed();
     }
 
     /// @brief 取得或建立輸入檢視（快取最多 32 個，LRU 淘汰）。
@@ -690,7 +727,10 @@ namespace platf::dxgi {
         }
 
         if (stream_flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
-          handle_media_type_changed();
+          // §REVIEW-1215 R017：重建失敗要檢查並留給後續幀重試，不可忽略返回值後繼續餵空的 processor
+          if (!handle_media_type_changed()) {
+            return false;
+          }
         }
 
         if (stream_flags & MF_SOURCE_READERF_ENDOFSTREAM) {
@@ -724,6 +764,12 @@ namespace platf::dxgi {
           }
           continue;
         }
+      }
+
+      // §REVIEW-1215 R017：即使這一幀沒有新的型態變更事件，也要重試之前失敗的處理器重建
+      if (!ensure_video_processor_ready()) {
+        BOOST_LOG(warning) << "[VIPLE-VR-CLIP] video processor rebuild failed; frame dropped and will retry";
+        return false;
       }
 
       // 取得樣本的 MediaBuffer
@@ -883,8 +929,8 @@ namespace platf::dxgi {
       stream.ppFutureSurfacesRight = nullptr;
 
       // §REVIEW-1111：媒體型態變更時 setup_video_processor 會先放掉舊的 processor，重建失敗就留下空的；
-      // 原本照樣拿空指標去 Blt。
-      if (!video_proc_ || !video_context_) {
+      // 原本照樣拿空指標去 Blt。§REVIEW-1215 R017：空的 enumerator 也不可進入輸入檢視／Blt。
+      if (!video_proc_ || !video_enum_ || !video_context_) {
         return false;
       }
       hr = video_context_->VideoProcessorBlt(

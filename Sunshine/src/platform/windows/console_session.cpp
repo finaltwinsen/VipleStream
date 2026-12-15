@@ -184,6 +184,15 @@ namespace platf::console {
     // 等行程結束。逾時就砍掉。回傳行程是否在時限內結束。
     bool wait_process(HANDLE process, DWORD wait_ms, DWORD *exit_code) {
       const DWORD wait = WaitForSingleObject(process, wait_ms);
+      if (wait == WAIT_FAILED) {
+        const DWORD gle = GetLastError();
+        // §REVIEW-1215 R011：WAIT_FAILED 不能當成行程已結束
+        BOOST_LOG(warning) << "[VIPLE-CONSOLE] WaitForSingleObject failed gle=" << gle;
+        if (exit_code) {
+          *exit_code = 1;
+        }
+        return false;
+      }
       if (wait == WAIT_TIMEOUT) {
         TerminateProcess(process, 1);
         WaitForSingleObject(process, 2000);
@@ -195,7 +204,7 @@ namespace platf::console {
         }
         *exit_code = code;
       }
-      return wait != WAIT_TIMEOUT;
+      return wait == WAIT_OBJECT_0;
     }
   }  // namespace
 

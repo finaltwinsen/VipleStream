@@ -157,6 +157,7 @@ namespace vrdrv {
         due.QuadPart = -1;
       }
       if (timer && SetWaitableTimer((HANDLE) timer, &due, 0, nullptr, nullptr, FALSE)) {
+        // §REVIEW-1215 R016：不修——頭盔更新率不會低於 20 Hz，兩個週期超過 100 ms 的情況不會出現；改成無限等待會讓合成器執行緒少一道逾時保護
         WaitForSingleObject((HANDLE) timer, 100);
       } else {
         const DWORD ms = (DWORD) (sleep_ticks * 1000 / qpf_);

@@ -147,6 +147,7 @@ foreach ($l in $exp) {
     }
 }
 if ($names.Count -ne 1 -or $names[0] -ne 'HmdDriverFactory') { Fail "匯出必須只有 HmdDriverFactory，實際：$($names -join ', ')" }
+# §REVIEW-1215 R015：不修——driver DLL 沒有 delay-load 相依；改 dumpbin 輸出的解析規則沒跑過建置，認錯會讓每次建置都失敗
 $dep = & dumpbin.exe /nologo /dependents $Dll
 $deps = New-Object System.Collections.Generic.List[string]
 $in = $false

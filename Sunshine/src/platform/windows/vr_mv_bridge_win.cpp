@@ -85,6 +85,23 @@ namespace vr::mv_bridge {
       return ms * qpf() / 1000;
     }
 
+    /// §REVIEW-1215 R018：writer block 沒有可供 seqlock 的序號欄位，原本整段 memcpy 在 plugin 更新時可能讀到 64-bit
+    /// 欄位的撕裂值。改成逐欄位以 acquire 語意讀取（對齊的單一欄位不會撕裂）；跨欄位仍可能分屬不同次更新，
+    /// 此區塊僅供診斷與 pending 提示，不影響影像路徑。
+    void copy_writer_block(const vrmv_writer_block_t &src, vrmv_writer_block_t &dst) noexcept {
+      dst.writer_heartbeat_qpc = vrmv_load_acquire_u64(&src.writer_heartbeat_qpc);
+      dst.frames_published = vrmv_load_acquire_u64(&src.frames_published);
+      dst.frames_dropped_gpu_late = vrmv_load_acquire_u64(&src.frames_dropped_gpu_late);
+      dst.frames_dropped_incomplete = vrmv_load_acquire_u64(&src.frames_dropped_incomplete);
+      dst.writer_pid = *static_cast<const volatile uint32_t *>(&src.writer_pid);
+      dst.reserved0 = *static_cast<const volatile uint32_t *>(&src.reserved0);
+      dst.pending_mv_frame_id = vrmv_load_acquire_u64(&src.pending_mv_frame_id);
+      const int64_t pending_gpu_done = *static_cast<const volatile int64_t *>(&src.pending_gpu_done_qpc);
+      VRMV_COMPILER_BARRIER();
+      dst.pending_gpu_done_qpc = pending_gpu_done;
+      dst.reserved1 = vrmv_load_acquire_u64(&src.reserved1);
+    }
+
     DWORD ceil_ms(int64_t ticks) noexcept {
       if (ticks <= 0) {
         return 0;
@@ -689,6 +706,14 @@ namespace vr::mv_bridge {
       const DWORD err = apply_user_dacl(u);
       if (err != ERROR_SUCCESS) {
         BOOST_LOG(error) << "[VIPLE-VR-MV] user-ace update failed err=" << err;
+        // §REVIEW-1215 R018：切換失敗時舊使用者的 ACE 會留在 pipe 上；先降成僅含 SYSTEM 的 DACL 移除舊 ACE，
+        // user_ 保持清空，下一輪輪詢再重試套用新使用者
+        const DWORD strip_err = apply_user_dacl(std::nullopt);
+        if (strip_err == ERROR_SUCCESS) {
+          BOOST_LOG(warning) << "[VIPLE-VR-MV] user-ace stripped to system-only after update failure";
+        } else {
+          BOOST_LOG(error) << "[VIPLE-VR-MV] user-ace strip failed err=" << strip_err;
+        }
         user_.reset();
         return;
       }
@@ -716,29 +741,39 @@ namespace vr::mv_bridge {
     }
 
     bool mv_bridge_t::pipe_has_user_ace(const sid_t &logon) {
-      std::lock_guard lk(pipe_mtx_);
-      if (!pipe_) {
-        return true;
-      }
-      PACL dacl = nullptr;
-      PSECURITY_DESCRIPTOR sd = nullptr;
-      if (GetSecurityInfo(pipe_.get(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS) {
-        return true;
-      }
+      DWORD query_err = ERROR_SUCCESS;
       bool found = false;
-      for (DWORD i = 0; dacl && i < dacl->AceCount && !found; ++i) {
-        void *p = nullptr;
-        if (!GetAce(dacl, i, &p)) {
-          continue;
+      {
+        std::lock_guard lk(pipe_mtx_);
+        if (!pipe_) {
+          return true;
         }
-        const auto *h = static_cast<const ACE_HEADER *>(p);
-        if (h->AceType != ACCESS_ALLOWED_ACE_TYPE || h->AceSize < sizeof(ACCESS_ALLOWED_ACE)) {
-          continue;
+        PACL dacl = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        query_err = GetSecurityInfo(pipe_.get(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd);
+        if (query_err != ERROR_SUCCESS) {
+          // §REVIEW-1215 R018：查詢失敗不可當成 ACE 已存在；回 false 讓 refresh_user 重套，免得以後 ACE 被移除也不補
+          LocalFree(sd);
+        } else {
+          for (DWORD i = 0; dacl && i < dacl->AceCount && !found; ++i) {
+            void *p = nullptr;
+            if (!GetAce(dacl, i, &p)) {
+              continue;
+            }
+            const auto *h = static_cast<const ACE_HEADER *>(p);
+            if (h->AceType != ACCESS_ALLOWED_ACE_TYPE || h->AceSize < sizeof(ACCESS_ALLOWED_ACE)) {
+              continue;
+            }
+            auto *a = static_cast<ACCESS_ALLOWED_ACE *>(p);
+            found = a->Mask == kUserPipeAccess && sid_equal(reinterpret_cast<PSID>(&a->SidStart), logon);
+          }
+          LocalFree(sd);
         }
-        auto *a = static_cast<ACCESS_ALLOWED_ACE *>(p);
-        found = a->Mask == kUserPipeAccess && sid_equal(reinterpret_cast<PSID>(&a->SidStart), logon);
       }
-      LocalFree(sd);
+      if (query_err != ERROR_SUCCESS) {
+        BOOST_LOG(warning) << "[VIPLE-VR-MV] user-ace query failed err=" << query_err;
+        return false;
+      }
       return found;
     }
 
@@ -1353,7 +1388,7 @@ namespace vr::mv_bridge {
     const uint32_t abi = g->abi_version != 0 ? g->abi_version : VRMV_ABI_VERSION_MIN;
     out_count = vr::mv_pair::shm_snapshot_descs(g->shm, g->generation, out_descs.data(), out_descs.size(), abi);
     if (out_writer_block) {
-      std::memcpy(out_writer_block, static_cast<const void *>(&g->shm->writer), sizeof(vrmv_writer_block_t));
+      copy_writer_block(g->shm->writer, *out_writer_block);  // §REVIEW-1215 R018：逐欄位 acquire 讀取，不用整段 memcpy
     }
     return true;
   }
@@ -1405,7 +1440,7 @@ namespace vr::mv_bridge {
     if (!g || !g->shm || !g->alive.load(std::memory_order_acquire)) {
       return false;
     }
-    std::memcpy(&out_writer, static_cast<const void *>(&g->shm->writer), sizeof(vrmv_writer_block_t));
+    copy_writer_block(g->shm->writer, out_writer);  // §REVIEW-1215 R018：逐欄位 acquire 讀取，不用整段 memcpy
     if (out_generation) {
       *out_generation = g->generation;
     }

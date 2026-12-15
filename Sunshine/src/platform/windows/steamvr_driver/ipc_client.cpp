@@ -501,6 +501,8 @@ namespace vrdrv {
     return gen_;
   }
 
+  // §REVIEW-1215 R015：不修——把 generation 檢查與入列包進同一把鎖要改 gen_mtx_／send_mtx_ 的巢狀上鎖，沒有在 SteamVR 上驗過；
+  // 舊 generation 的 STATE 混進下一代只會多送一則狀態。重複 handle 值的去重關閉也一併不做（server 不會送重複值）。
   void ipc_client_t::send_state(uint32_t kind, uint32_t arg) {
     if (!current()) {
       std::lock_guard<std::mutex> lk(send_mtx_);

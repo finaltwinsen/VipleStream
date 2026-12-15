@@ -25,6 +25,8 @@
 
   #include <windows.h>
   #include <tlhelp32.h>
+  #include <wtsapi32.h>
+  #include <sddl.h>
 
   #include <boost/log/trivial.hpp>
 
@@ -115,6 +117,28 @@ namespace viple::steam {
       return wstr_to_utf8(p.wstring());
     }
 
+    bool is_decimal_id(const std::string &s) {
+      return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
+    }
+
+    // §REVIEW-1215 R014：Steam library 路徑只能接受本機磁碟機絕對路徑，拒絕 UNC／裝置路徑與相對路徑。
+    bool is_local_drive_path(const fs::path &p) {
+      const std::wstring w = p.wstring();
+      if (w.empty() || w[0] == L'\\' || w[0] == L'/') {
+        return false;
+      }
+      // §REVIEW-1215 R014：fs::path 沒有 size()／operator[]，取成 wstring 再檢查。
+      const std::wstring root = p.root_name().wstring();
+      if (root.size() != 2 || root[1] != L':') {
+        return false;
+      }
+      const wchar_t drive = root[0];
+      if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) {
+        return false;
+      }
+      return !p.root_directory().empty();
+    }
+
     /**
      * §STEAM-ART：在 Steam 的 librarycache 找某個 app 的圖。
      *
@@ -129,7 +153,33 @@ namespace viple::steam {
      * 子資料夾只往下看一層。找不到回傳空字串。
      */
     std::string find_librarycache_image(const fs::path &lc, const std::string &app_id, std::initializer_list<const char *> bases) {
+      // §REVIEW-1215 R014：app_id 當路徑元件前必須是純十進位數字，擋掉 appmanifest 注入的 ..\ 或 UNC。
+      if (!is_decimal_id(app_id)) {
+        return {};
+      }
       std::error_code ec;
+      const fs::path lc_canon = fs::weakly_canonical(lc, ec);
+      const bool have_lc_canon = !ec;
+      auto allowed = [&](const fs::path &p) {
+        if (!have_lc_canon) {
+          return false;
+        }
+        std::error_code e2;
+        const fs::path full = fs::weakly_canonical(p, e2);
+        if (e2) {
+          return false;
+        }
+        const fs::path rel = full.lexically_relative(lc_canon);
+        if (rel.empty() || rel.is_absolute()) {
+          return false;
+        }
+        for (const auto &part : rel) {
+          if (part == fs::path(L"..")) {
+            return false;
+          }
+        }
+        return true;
+      };
       std::vector<fs::path> files;
       auto collect = [&](const fs::path &dir) {
         for (fs::directory_iterator it {dir, ec}, end; !ec && it != end; it.increment(ec)) {
@@ -147,6 +197,7 @@ namespace viple::steam {
         }
         ec.clear();
       };
+      ec.clear();
       collect(lc / app_id);
 
       auto lower = [](std::wstring w) {
@@ -164,6 +215,10 @@ namespace viple::steam {
           fs::path best;
           fs::file_time_type best_time {};
           for (const auto &f : files) {
+            // §REVIEW-1215 R014：拒絕連結到 librarycache 之外的路徑。
+            if (!allowed(f)) {
+              continue;
+            }
             const auto name = lower(f.filename().wstring());
             const bool exact = name == base + L".jpg";
             const bool variant = name.size() > base.size() + 5 && name.compare(0, base.size() + 1, base + L"_") == 0 &&
@@ -181,7 +236,7 @@ namespace viple::steam {
           if (!best.empty()) {
             return path_to_utf8(best);
           }
-          if (pass == 0 && fs::exists(flat, ec)) {
+          if (pass == 0 && fs::exists(flat, ec) && allowed(flat)) {
             return path_to_utf8(flat);
           }
         }
@@ -291,21 +346,69 @@ namespace viple::steam {
       return {};
     }
 
+    std::wstring token_user_sid_string(HANDLE tok) {
+      DWORD need = 0;
+      GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
+      if (need == 0 || need > 64 * 1024) {
+        return {};
+      }
+      std::vector<uint8_t> buf(need);
+      if (!GetTokenInformation(tok, TokenUser, buf.data(), need, &need)) {
+        return {};
+      }
+      auto *tu = reinterpret_cast<TOKEN_USER *>(buf.data());
+      LPWSTR sid_text = nullptr;
+      std::wstring out;
+      if (ConvertSidToStringSidW(tu->User.Sid, &sid_text) && sid_text) {
+        out = sid_text;
+        LocalFree(sid_text);
+      }
+      return out;
+    }
+
+    // §REVIEW-1215 R014：多使用者環境下以目前主控台工作階段的 SID 定位 HKEY_USERS 子機碼，不再任取第一個非零 ActiveUser。
+    std::wstring active_console_user_sid() {
+      const DWORD session = WTSGetActiveConsoleSessionId();
+      if (session != 0xFFFFFFFFu) {
+        HANDLE raw = nullptr;
+        if (WTSQueryUserToken(session, &raw) && raw) {
+          std::wstring sid = token_user_sid_string(raw);
+          CloseHandle(raw);
+          if (!sid.empty()) {
+            return sid;
+          }
+        }
+      }
+      // 非 SYSTEM 直接跑 server 時 WTSQueryUserToken 不可用，退回本行程權杖使用者（只會對到自己的 hive）。
+      HANDLE ptok = nullptr;
+      if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &ptok) && ptok) {
+        std::wstring sid = token_user_sid_string(ptok);
+        CloseHandle(ptok);
+        if (!sid.empty()) {
+          return sid;
+        }
+      }
+      return {};
+    }
+
     /**
-     * Walk HKEY_USERS subhives looking for any one that has
-     * Software\Valve\Steam\ActiveProcess\ActiveUser set to a non-zero
-     * DWORD. Used in place of HKEY_CURRENT_USER reads because Sunshine
-     * runs via CreateProcessAsUserW without LoadUserProfile — so the
-     * spawned worker's HKCU points at .DEFAULT (no Valve\Steam keys),
-     * not the actual logged-in user's hive. Caused the H.4 dropdown
-     * to permanently show "current_user = empty" through v1.2.117.
+     * Walk HKEY_USERS subhives looking for the one belonging to the active
+     * console user that has Software\Valve\Steam\ActiveProcess\ActiveUser set
+     * to a non-zero DWORD. Used in place of HKEY_CURRENT_USER reads because
+     * Sunshine runs via CreateProcessAsUserW without LoadUserProfile — so the
+     * spawned worker's HKCU points at .DEFAULT (no Valve\Steam keys), not the
+     * actual logged-in user's hive. Caused the H.4 dropdown to permanently
+     * show "current_user = empty" through v1.2.117.
      *
-     * Skips _Classes subkeys (those are per-user file association
-     * hives, never contain Valve\Steam). Returns the FIRST non-zero
-     * ActiveUser found, which on a typical single-user host is the
-     * console user's value. Returns "" if no hive has it set.
+     * Skips _Classes subkeys and .DEFAULT. Matches only the console session
+     * user's SID; returns "" if the user cannot be determined or no hive has
+     * a non-zero ActiveUser.
      */
     std::string walk_hkey_users_for_active_user() {
+      const std::wstring target_sid = active_console_user_sid();
+      if (target_sid.empty()) {
+        return {};
+      }
       HKEY users_root = nullptr;
       if (RegOpenKeyExW(HKEY_USERS, nullptr, 0,
                         KEY_ENUMERATE_SUB_KEYS | KEY_READ, &users_root) != ERROR_SUCCESS) {
@@ -324,19 +427,19 @@ namespace viple::steam {
           continue;
         }
         if (wcsstr(sid, L"_Classes") || _wcsicmp(sid, L".DEFAULT") == 0) continue;
+        if (_wcsicmp(sid, target_sid.c_str()) != 0) continue;
         std::wstring path = std::wstring(sid) + L"\\Software\\Valve\\Steam\\ActiveProcess";
         HKEY ap = nullptr;
-        if (RegOpenKeyExW(users_root, path.c_str(), 0, KEY_READ, &ap) != ERROR_SUCCESS) {
-          continue;
+        if (RegOpenKeyExW(users_root, path.c_str(), 0, KEY_READ, &ap) == ERROR_SUCCESS) {
+          DWORD value = 0, value_size = sizeof(value), value_type = 0;
+          auto rc = RegQueryValueExW(ap, L"ActiveUser", nullptr, &value_type,
+                                     reinterpret_cast<BYTE *>(&value), &value_size);
+          RegCloseKey(ap);
+          if (rc == ERROR_SUCCESS && value_type == REG_DWORD && value != 0) {
+            result = std::to_string(value);
+          }
         }
-        DWORD value = 0, value_size = sizeof(value), value_type = 0;
-        auto rc = RegQueryValueExW(ap, L"ActiveUser", nullptr, &value_type,
-                                   reinterpret_cast<BYTE *>(&value), &value_size);
-        RegCloseKey(ap);
-        if (rc == ERROR_SUCCESS && value_type == REG_DWORD && value != 0) {
-          result = std::to_string(value);
-          break;
-        }
+        break;
       }
       RegCloseKey(users_root);
       return result;
@@ -401,6 +504,10 @@ namespace viple::steam {
         if (const auto *users = root->child("users"); users && users->is_map()) {
           for (const auto &[id64, node] : users->as_map()) {
             if (!node.is_map()) {
+              continue;
+            }
+            // §REVIEW-1215 R014：loginusers.vdf 的 SteamID 會被當成 userdata/avatarcache 路徑元件，非數字鍵一律略過。
+            if (!is_decimal_id(id64)) {
               continue;
             }
             Profile p;
@@ -485,7 +592,13 @@ namespace viple::steam {
               while (!path.empty() && path.back() == '\\') {
                 path.pop_back();
               }
-              library_roots.emplace_back(fs::path {utf8_to_wstr(path)});
+              const fs::path lib_path {utf8_to_wstr(path)};
+              // §REVIEW-1215 R014：使用者可寫的 libraryfolders.vdf 不可把 SYSTEM 服務導向 UNC／裝置或相對路徑。
+              if (!is_local_drive_path(lib_path)) {
+                BOOST_LOG_TRIVIAL(warning) << "[steam-scan] ignoring non-local Steam library path";
+                continue;
+              }
+              library_roots.emplace_back(lib_path);
             }
           }
         }
@@ -574,7 +687,11 @@ namespace viple::steam {
             continue;
           }
           auto app_id = st->leaf_or("appid");
-          if (app_id.empty()) {
+          // §REVIEW-1215 R014：app_id 必須是純數字且與 appmanifest_<id>.acf 檔名一致，才能當 librarycache 路徑元件。
+          // 檔名已確認是 "appmanifest_"（12 字元）開頭、".acf"（4 字元）結尾。
+          const std::string file_appid = fname.size() > 16 ? fname.substr(12, fname.size() - 16) : std::string {};
+          if (!is_decimal_id(app_id) || !is_decimal_id(file_appid) || app_id != file_appid) {
+            BOOST_LOG_TRIVIAL(warning) << "[steam-scan] ignoring manifest with invalid or mismatched appid: " << fname;
             continue;
           }
           // StateFlags: bit 2 (= 4) means "fully installed". Filter the
@@ -636,6 +753,7 @@ namespace viple::steam {
   namespace {
 
     std::mutex                                        g_cache_mtx;
+    std::mutex                                        g_scan_mtx;
     std::optional<Result>                             g_cached;
     bool                                              g_cache_valid = false;
     std::chrono::steady_clock::time_point             g_cached_at {};
@@ -643,15 +761,40 @@ namespace viple::steam {
   }  // namespace
 
   std::optional<Result> scan_cached(std::chrono::seconds ttl) {
-    std::lock_guard<std::mutex> lk {g_cache_mtx};
-    auto now = std::chrono::steady_clock::now();
-    if (g_cache_valid && (now - g_cached_at) < ttl) {
+    const auto now = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> lk {g_cache_mtx};
+      if (g_cache_valid && (now - g_cached_at) < ttl) {
+        return g_cached;
+      }
+    }
+    // §REVIEW-1215 R014：掃描不在 g_cache_mtx 內做；掃描期間其他執行緒可直接拿到舊快取（stale-while-revalidate），
+    // 首次沒有快取時才等 g_scan_mtx 的掃描結果。
+    std::unique_lock<std::mutex> scan_lk {g_scan_mtx, std::try_to_lock};
+    if (!scan_lk.owns_lock()) {
+      {
+        std::lock_guard<std::mutex> lk {g_cache_mtx};
+        if (g_cache_valid) {
+          return g_cached;
+        }
+      }
+      scan_lk.lock();
+    }
+    {
+      std::lock_guard<std::mutex> lk {g_cache_mtx};
+      const auto now2 = std::chrono::steady_clock::now();
+      if (g_cache_valid && (now2 - g_cached_at) < ttl) {
+        return g_cached;
+      }
+    }
+    auto fresh = scan();
+    {
+      std::lock_guard<std::mutex> lk {g_cache_mtx};
+      g_cached      = fresh;
+      g_cached_at   = std::chrono::steady_clock::now();
+      g_cache_valid = true;
       return g_cached;
     }
-    g_cached      = scan();
-    g_cached_at   = now;
-    g_cache_valid = true;
-    return g_cached;
   }
 
   void invalidate_cache() {

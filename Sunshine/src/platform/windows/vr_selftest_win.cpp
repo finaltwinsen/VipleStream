@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -82,6 +83,7 @@
 #include <moonlight-common-c/src/VipleVr.h>
 #include "utf_utils.h"
 #include "vr_admin_pipe.h"
+#include "vr_win_user.h"
 
 using namespace std::literals;
 
@@ -2622,36 +2624,71 @@ namespace vr::selftest::platform {
       return {};
     }
 
-    /// 主控台使用者的 openvrpaths.vrpath → runtime[0]\bin\win64\vrserver.exe（只讀；以使用者 token 解析 LocalAppData）
-    std::wstring vrserver_image_from_openvrpaths() {
-      handle_t token {platf::retrieve_users_token(false)};
-      if (!token) {
-        return {};
+    /// §REVIEW-1215 R018：使用者可控路徑上的檔案存在檢查（比照 vr_platform_win.cpp 的 user_regular_file）：
+    /// 字串先過本機磁碟白名單、不含 ..；以主控台使用者身分開 handle（沒有使用者就不碰），拒絕 reparse point、
+    /// 最終路徑必須與要求相符、目錄不算。原本 SYSTEM 直接 stat 會被使用者目錄裡的 junction／symlink 帶去 SMB 驗證。
+    bool selftest_user_regular_file(const std::filesystem::path &p) {
+      const auto s = p.wstring();
+      if (!vr::platform::win_user::local_drive_path(s) || s.find(L"..") != std::wstring::npos) {
+        return false;
       }
-      PWSTR base = nullptr;
-      if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, token.h, &base)) || !base) {
-        if (base) {
-          CoTaskMemFree(base);
+      bool ok = false;
+      vr::platform::win_user::run_as_console_user([&]() {
+        handle_t h {CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+        if (!h) {
+          return;
         }
+        FILE_ATTRIBUTE_TAG_INFO tag {};
+        if (!GetFileInformationByHandleEx(h.h, FileAttributeTagInfo, &tag, sizeof(tag)) || (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+          return;
+        }
+        FILE_BASIC_INFO bi {};
+        if (!GetFileInformationByHandleEx(h.h, FileBasicInfo, &bi, sizeof(bi)) || (bi.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          return;
+        }
+        wchar_t buf[1024];
+        DWORD n = GetFinalPathNameByHandleW(h.h, buf, static_cast<DWORD>(std::size(buf)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n == 0 || n >= std::size(buf)) {
+          return;
+        }
+        std::wstring fp {buf, n};
+        if (fp.starts_with(L"\\\\?\\UNC\\")) {
+          return;
+        }
+        if (fp.starts_with(L"\\\\?\\")) {
+          fp.erase(0, 4);
+        }
+        auto norm_lower = [](const std::filesystem::path &q) {
+          auto t = std::filesystem::path {q}.make_preferred().lexically_normal().wstring();
+          std::transform(t.begin(), t.end(), t.begin(), [](wchar_t c) {
+            return static_cast<wchar_t>(std::towlower(c));
+          });
+          while (t.size() > 3 && t.back() == L'\\') {
+            t.pop_back();
+          }
+          return t;
+        };
+        ok = norm_lower(std::filesystem::path {fp}) == norm_lower(p);
+      });
+      return ok;
+    }
+
+    /// 主控台使用者的 openvrpaths.vrpath → runtime[0]\bin\win64\vrserver.exe（只讀；全程以主控台使用者身分）
+    /// §REVIEW-1215 R018：原本以 SYSTEM 直接 is_regular_file／_wfopen 使用者可寫的 openvrpaths，且 runtime[0]
+    /// 只擋 `\\` 開頭；改成 read_console_user_file 與 run_as_console_user 的 handle 式驗證，不以 SYSTEM 碰使用者目錄。
+    std::wstring vrserver_image_from_openvrpaths() {
+      namespace win_user = vr::platform::win_user;
+      if (win_user::console_user_sid().empty()) {
         return {};
       }
-      const std::filesystem::path file = std::filesystem::path {base} / L"openvr" / L"openvrpaths.vrpath";
-      CoTaskMemFree(base);
-      std::error_code ec;
-      if (!std::filesystem::is_regular_file(file, ec) || std::filesystem::file_size(file, ec) > (1u << 20)) {
-        return {};
-      }
-      FILE *f = _wfopen(file.c_str(), L"rb");
-      if (!f) {
+      const auto base = win_user::local_appdata();
+      if (!base) {
         return {};
       }
       std::string text;
-      char chunk[4096];
-      size_t n = 0;
-      while ((n = std::fread(chunk, 1, sizeof(chunk), f)) > 0) {
-        text.append(chunk, n);
+      if (win_user::read_console_user_file(*base / L"openvr" / L"openvrpaths.vrpath", 1u << 20, text) != win_user::read_e::ok) {
+        return {};
       }
-      std::fclose(f);
       const auto j = nlohmann::json::parse(text, nullptr, false);
       if (j.is_discarded() || !j.is_object() || !j.contains("runtime") || !j["runtime"].is_array() || j["runtime"].empty() || !j["runtime"][0].is_string()) {
         return {};
@@ -2659,11 +2696,11 @@ namespace vr::selftest::platform {
       const std::filesystem::path rt {utf_utils::from_utf8(j["runtime"][0].get<std::string>())};
       const auto rts = rt.wstring();
       // 拒絕 UNC 網路路徑、非絕對路徑或包含 .. 的路徑，防止強迫驗證洩漏 (NTLM Relay) 與目錄走訪
-      if (!rt.is_absolute() || rts.starts_with(L"\\\\") || rts.find(L"..") != std::wstring::npos) {
+      if (!win_user::local_drive_path(rts) || !rt.is_absolute() || rts.find(L"..") != std::wstring::npos) {
         return {};
       }
       const auto exe = rt / L"bin" / L"win64" / L"vrserver.exe";
-      if (!std::filesystem::is_regular_file(exe, ec)) {
+      if (!selftest_user_regular_file(exe)) {
         return {};
       }
       return exe.wstring();
@@ -3584,8 +3621,9 @@ namespace vr::selftest::platform {
       bool quit_ok = pid == 0;
       std::string quit_how = "not-running";
       if (pid) {
-        const auto b2 = vr::bridge::status();
         vp::wait_steamvr_settled();  // §QUIT-SETTLE：T3 一 ACTIVE 就 stop，不等的話會在 SteamVR 啟動期結束它
+        // §REVIEW-1215 R018：等待最多 20 秒期間 bridge 可能握手完成或斷線，狀態要在等待後才取，不能用等待前的過期值選分支
+        const auto b2 = vr::bridge::status();
         if (b2.connected && b2.hmd_added && !b2.peer_is_selftest) {
           vr::bridge::request_steamvr_quit();
           quit_ok = wait_until(5000ms, stop, []() {

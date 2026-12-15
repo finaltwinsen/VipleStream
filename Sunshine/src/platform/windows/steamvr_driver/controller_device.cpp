@@ -403,6 +403,7 @@ namespace vrdrv {
       VRDRV_LOG_INFO("controller hand=%s %s age_ms=%lld", right_ ? "right" : "left", oor ? "out-of-range" : "tracking", (long long) (age_us / 1000));
     }
 
+    // §REVIEW-1215 R015：不修——追蹤逾時也放開輸入的話，丟幾個封包就會讓按住的扳機或握把鬆開；沒有在頭盔上驗過
     if (!active) {
       // flags.active==0：放開所有輸入（避免按住的鍵黏住）
       release_inputs();
