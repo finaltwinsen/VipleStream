@@ -38,6 +38,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -87,6 +88,12 @@ namespace relay_tls {
   inline std::mutex &pin_mutex() {
     static std::mutex m;
     return m;
+  }
+
+  // §REVIEW-1215 R020：行程內記錄曾通過系統信任庫驗證的 key，不依賴釘選檔寫入成功（規則 3 的記憶體版）
+  inline std::set<std::string> &system_verified_keys() {
+    static std::set<std::string> keys;
+    return keys;
   }
 
   inline bool is_sha256_hex(const std::string &s) {
@@ -225,15 +232,22 @@ namespace relay_tls {
       if (!hostname_ok) {
         return verdict_e::reject_hostname;
       }
+      // §REVIEW-1215 R020：先記在記憶體，pins_save 失敗時下一次仍能拒絕退回自簽指紋
+      system_verified_keys().insert(key);
       if (!pin_file.empty()) {
         auto pins = pins_load(pin_file);
         auto it = pins.find(key);
         if (it == pins.end() || it->second != kSystemMarker) {
           pins[key] = kSystemMarker;
-          pins_save(pin_file, pins);  // 寫不進去不影響這次連線：只是少了規則 3 的保護
+          pins_save(pin_file, pins);  // 寫不進去不影響這次連線；記憶體已保留規則 3 的保護
         }
       }
       return verdict_e::trusted;
+    }
+
+    // §REVIEW-1215 R020：這個 key 曾在本次行程內通過系統信任驗證，之後驗不過一律視為降級（即使釘選檔沒寫成功）
+    if (system_verified_keys().count(key)) {
+      return verdict_e::reject_downgrade;
     }
 
     if (pin_file.empty() || !is_sha256_hex(leaf_sha256)) {

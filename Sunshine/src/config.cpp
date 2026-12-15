@@ -1609,8 +1609,13 @@ namespace config {
     }
 
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
-    int_f(vars, "vt_software", video.vt.vt_allow_sw, vt::allow_software_from_view);
-    int_f(vars, "vt_software", video.vt.vt_require_sw, vt::force_software_from_view);
+    // §REVIEW-1215 R001：int_f 會把鍵從 vars 移除，同一個鍵讀第二次永遠拿不到；一次讀出再套用兩個轉換器
+    std::string vt_software;
+    string_f(vars, "vt_software", vt_software);
+    if (!vt_software.empty()) {
+      video.vt.vt_allow_sw = vt::allow_software_from_view(vt_software);
+      video.vt.vt_require_sw = vt::force_software_from_view(vt_software);
+    }
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
 
     bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);

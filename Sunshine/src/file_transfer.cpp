@@ -294,7 +294,7 @@ namespace file_transfer {
       return pick_bind_result::not_pending;
     }
     // sweep_stale 只是為了放掉 busy()：使用者選檔或上傳本體（SimpleWeb 收完整個本體才呼叫 handler）超過上限時
-    // 會被標成 failed／stale_pending_timeout。既有的 open_for_receive 也不看這個狀態，這裡同樣讓它繼續
+    // 會被標成 failed／stale_pending_timeout。§REVIEW-1215 R002：open_for_receive 只接受 pending，這裡把被 sweep 的那筆復活回 pending。
     const bool swept = (t.st == state::failed && t.error_msg == "stale_pending_timeout");
     if (t.st != state::pending && !swept) {
       return pick_bind_result::not_pending;
@@ -399,13 +399,19 @@ namespace file_transfer {
         return false;
       }
       t = it->second;
-    }
-    if (t->dir != direction::to_client) {
-      return false;
-    }
-    // §REVIEW-1103：已取消（client 晚到）就不開始，也不可把狀態從 canceled 改回 running
-    if (t->cancel_flag.load()) {
-      return false;
+      if (t->dir != direction::to_client) {
+        return false;
+      }
+      // §REVIEW-1103：已取消（client 晚到）就不開始，也不可把狀態從 canceled 改回 running
+      // §REVIEW-1215 R002：狀態檢查與 pending→running 轉換必須在同一把鎖內，只允許 pending 開始，避免重送或並行 GET 覆寫已結束的 transfer。
+      // 被 sweep_stale 標成 stale_pending_timeout 的那筆仍可開始（client 只是晚到，與修正前相同）；
+      // running／completed／其他 failed 一律拒絕。
+      const bool swept = (t->st == state::failed && t->error_msg == "stale_pending_timeout");
+      if (t->cancel_flag.load() || (t->st != state::pending && !swept)) {
+        return false;
+      }
+      t->st = state::running;
+      t->error_msg.clear();
     }
     out_stream.open(t->local_path, std::ios::binary);
     if (!out_stream.is_open()) {
@@ -418,7 +424,6 @@ namespace file_transfer {
       if (t->cancel_flag.load()) {  // §REVIEW-1103：開檔期間被取消
         return false;
       }
-      t->st = state::running;
     }
     return true;
   }
@@ -432,15 +437,22 @@ namespace file_transfer {
         return false;
       }
       t = it->second;
-    }
-    if (t->dir != direction::from_client) {
-      return false;
-    }
-    if (t->pick_mode && !t->pick_bound) {  // §XFER-PICK：目標還沒決定（local_path 是空的）
-      return false;
-    }
-    if (t->cancel_flag.load()) {  // §REVIEW-1103：同 open_for_send
-      return false;
+      if (t->dir != direction::from_client) {
+        return false;
+      }
+      if (t->pick_mode && !t->pick_bound) {  // §XFER-PICK：目標還沒決定（local_path 是空的）
+        return false;
+      }
+      // §REVIEW-1103：同 open_for_send
+      // §REVIEW-1215 R002：只允許 pending 開始並在同一把鎖內轉成 running，後續重送或並行 POST 直接失敗，不再截斷已完成的檔。
+      // 上傳本體要整個收完 handler 才會被呼叫，大檔一定超過 STALE_PENDING_TIMEOUT 而被 sweep_stale
+      // 標成 stale_pending_timeout；這一筆仍要收（與修正前相同），running／completed／其他 failed 才拒絕。
+      const bool swept = (t->st == state::failed && t->error_msg == "stale_pending_timeout");
+      if (t->cancel_flag.load() || (t->st != state::pending && !swept)) {
+        return false;
+      }
+      t->st = state::running;
+      t->error_msg.clear();
     }
     out_stream.open(t->local_path, std::ios::binary | std::ios::trunc);
     if (!out_stream.is_open()) {
@@ -453,7 +465,6 @@ namespace file_transfer {
       if (t->cancel_flag.load()) {  // §REVIEW-1103：開檔期間被取消
         return false;
       }
-      t->st = state::running;
     }
     return true;
   }

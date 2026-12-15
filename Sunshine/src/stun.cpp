@@ -17,8 +17,11 @@
 // Forward-declare the port constant from stream.h to avoid pulling in rtsp_stream dependencies
 namespace stream { constexpr auto CONTROL_PORT = 10; }
 
-#include <cstring>
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -51,7 +54,11 @@ namespace stun {
   static constexpr uint16_t ATTR_XOR_MAPPED  = 0x0020;
   static constexpr uint16_t ATTR_MAPPED      = 0x0001;
 
-  static constexpr int RECV_TIMEOUT_MS       = 3000;
+  static constexpr int ATTEMPT_TIMEOUT_MS    = 3000;
+  // §REVIEW-1215 R023：SO_RCVTIMEO 用短 slice 讓 recvfrom 定期返回，解構時可靠停止執行緒，不必等最壞 15～18 秒。
+  // 不另設整次探測的總期限：啟動時只探測這一次，期限太短會讓慢的線路整場拿不到公網端點、NAT 類型也可能判錯。
+  static constexpr int RECV_SLICE_MS         = 200;
+  static std::atomic<bool> s_stop {false};
 
   // Default STUN servers (public, free)
   static constexpr const char *DEFAULT_STUN_1 = "stun.l.google.com";
@@ -100,6 +107,9 @@ namespace stun {
    */
   static bool probe_once(const char *stun_host, uint16_t stun_port,
                           uint16_t local_port, std::string &out_ip, uint16_t &out_port) {
+    if (s_stop.load(std::memory_order_acquire)) {
+      return false;
+    }
     // Resolve STUN server
     struct addrinfo hints = {}, *res = nullptr;
     hints.ai_family = AF_INET;
@@ -137,12 +147,12 @@ namespace stun {
       bind(sock, (struct sockaddr *)&local_addr, sizeof(local_addr));
     }
 
-    // Set receive timeout
+    // Set receive timeout (short slice; total per-attempt deadline is tracked below)
 #ifdef _WIN32
-    DWORD tv = RECV_TIMEOUT_MS;
+    DWORD tv = RECV_SLICE_MS;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
 #else
-    struct timeval tv = { RECV_TIMEOUT_MS / 1000, (RECV_TIMEOUT_MS % 1000) * 1000 };
+    struct timeval tv = { RECV_SLICE_MS / 1000, (RECV_SLICE_MS % 1000) * 1000 };
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
 
@@ -160,60 +170,75 @@ namespace stun {
 
     // Send request
     bool success = false;
-    for (int attempt = 0; attempt < 3 && !success; attempt++) {
+    for (int attempt = 0; attempt < 3 && !success && !s_stop.load(std::memory_order_acquire); attempt++) {
       if (sendto(sock, (const char *)&req, sizeof(req), 0,
                  res->ai_addr, (socklen_t)res->ai_addrlen) == SOCKET_ERROR) {
         continue;
       }
 
-      // Receive response
-      char buf[1024];
-      int n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
-      if (n < (int)sizeof(stun_msg_t)) {
-        continue;
-      }
-
-      auto *resp = reinterpret_cast<stun_msg_t *>(buf);
-      if (ntohs(resp->type) != BINDING_SUCCESS) continue;
-      if (ntohl(resp->cookie) != MAGIC_COOKIE) continue;
-      if (memcmp(resp->txn_id, req.txn_id, 12) != 0) continue;
-
-      // Parse attributes
-      int offset = sizeof(stun_msg_t);
-      while (offset + (int)sizeof(stun_attr_t) <= n) {
-        auto *attr = reinterpret_cast<stun_attr_t *>(buf + offset);
-        uint16_t attr_type = ntohs(attr->type) & 0x7FFF;
-        uint16_t attr_len = ntohs(attr->length);
-
-        if (offset + (int)sizeof(stun_attr_t) + attr_len > n) break;
-
-        if (attr_type == ATTR_XOR_MAPPED || attr_type == ATTR_MAPPED) {
-          auto *addr = reinterpret_cast<stun_xor_addr_t *>(attr);
-          if (addr->family == 1 && attr_len == 8) { // IPv4
-            uint32_t ip;
-            uint16_t port;
-            if (attr_type == ATTR_XOR_MAPPED) {
-              ip = ntohl(addr->address ^ resp->cookie);
-              port = ntohs(addr->port) ^ (uint16_t)(ntohl(resp->cookie) >> 16);
-            } else {
-              ip = ntohl(addr->address);
-              port = ntohs(addr->port);
-            }
-
-            char ip_str[INET_ADDRSTRLEN];
-            struct in_addr in;
-            in.s_addr = htonl(ip);
-            inet_ntop(AF_INET, &in, ip_str, sizeof(ip_str));
-
-            out_ip = ip_str;
-            out_port = port;
-            success = true;
-            break;
+      // Receive response until the attempt deadline;
+      // each recvfrom only blocks for RECV_SLICE_MS so shutdown can interrupt between slices.
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ATTEMPT_TIMEOUT_MS);
+      while (!success && !s_stop.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+        char buf[1024];
+        int n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
+        if (n < 0) {
+#ifdef _WIN32
+          const bool timed_out = WSAGetLastError() == WSAETIMEDOUT;
+#else
+          const bool timed_out = errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+          if (timed_out) {
+            continue;  // 這一段沒收到：回去看停止旗標與期限
           }
+          break;  // 其他錯誤會立刻返回（例如 ICMP 不可達）：不在這裡空轉，照原本的做法換下一次嘗試
         }
-        offset += sizeof(stun_attr_t) + attr_len;
-        // Align to 4-byte boundary
-        offset = (offset + 3) & ~3;
+        if (n < (int)sizeof(stun_msg_t)) {
+          continue;
+        }
+
+        auto *resp = reinterpret_cast<stun_msg_t *>(buf);
+        if (ntohs(resp->type) != BINDING_SUCCESS) continue;
+        if (ntohl(resp->cookie) != MAGIC_COOKIE) continue;
+        if (memcmp(resp->txn_id, req.txn_id, 12) != 0) continue;
+
+        // Parse attributes
+        int offset = sizeof(stun_msg_t);
+        while (offset + (int)sizeof(stun_attr_t) <= n) {
+          auto *attr = reinterpret_cast<stun_attr_t *>(buf + offset);
+          uint16_t attr_type = ntohs(attr->type) & 0x7FFF;
+          uint16_t attr_len = ntohs(attr->length);
+
+          if (offset + (int)sizeof(stun_attr_t) + attr_len > n) break;
+
+          if (attr_type == ATTR_XOR_MAPPED || attr_type == ATTR_MAPPED) {
+            auto *addr = reinterpret_cast<stun_xor_addr_t *>(attr);
+            if (addr->family == 1 && attr_len == 8) { // IPv4
+              uint32_t ip;
+              uint16_t port;
+              if (attr_type == ATTR_XOR_MAPPED) {
+                ip = ntohl(addr->address ^ resp->cookie);
+                port = ntohs(addr->port) ^ (uint16_t)(ntohl(resp->cookie) >> 16);
+              } else {
+                ip = ntohl(addr->address);
+                port = ntohs(addr->port);
+              }
+
+              char ip_str[INET_ADDRSTRLEN];
+              struct in_addr in;
+              in.s_addr = htonl(ip);
+              inet_ntop(AF_INET, &in, ip_str, sizeof(ip_str));
+
+              out_ip = ip_str;
+              out_port = port;
+              success = true;
+              break;
+            }
+          }
+          offset += sizeof(stun_attr_t) + attr_len;
+          // Align to 4-byte boundary
+          offset = (offset + 3) & ~3;
+        }
       }
     }
 
@@ -261,6 +286,9 @@ namespace stun {
    */
   static void stun_thread_proc() {
     platf::set_thread_name("stun");
+    if (s_stop.load(std::memory_order_acquire)) {
+      return;
+    }
 
     // Parse STUN server from config (or use default)
     // Config may contain "host:port" format — split them
@@ -289,7 +317,13 @@ namespace stun {
       uint16_t port = 0;
 
       if (probe_once(stun_server_1.c_str(), stun_port_1, control_port, ip, port)) {
+        if (s_stop.load(std::memory_order_acquire)) {
+          break;
+        }
         nat_type_e nat = detect_nat_type(control_port, ip, port, stun_server_2);
+        if (s_stop.load(std::memory_order_acquire)) {
+          break;
+        }
 
         endpoint_t ep;
         ep.ip = ip;
@@ -300,7 +334,7 @@ namespace stun {
         BOOST_LOG(info) << "[STUN] Public endpoint: " << ip << ":" << port
                         << ", NAT type: " << nat_type_str(nat)
                         << (nat == NAT_SYMMETRIC ? " (hole-punch not possible)" : " (hole-punchable)");
-      } else {
+      } else if (!s_stop.load(std::memory_order_acquire)) {
         BOOST_LOG(warning) << "[STUN] Probe failed (no response from " << stun_server_1 << ")";
       }
       // 2026-10-10：只在啟動時探測這一次就結束。原本的寫法是
@@ -318,10 +352,13 @@ namespace stun {
   class deinit_t : public platf::deinit_t {
   public:
     deinit_t() {
+      s_stop.store(false, std::memory_order_release);
       _thread = std::thread(stun_thread_proc);
     }
 
     ~deinit_t() override {
+      // §REVIEW-1215 R023：通知探測迴圈停止（recvfrom 每 RECV_SLICE_MS 返回一次），不再等最壞 15～18 秒的逾時
+      s_stop.store(true, std::memory_order_release);
       if (_thread.joinable()) {
         _thread.join();
       }

@@ -885,8 +885,17 @@ namespace media_share::at {
     std::vector<frame_t> stack;
     stack.push_back(frame_t {top_parent, parts.back(), fs::path {}, item_t {}, nullptr, false});
 #ifndef _WIN32
-    bool have_dev = false;
     dev_t walk_dev = 0;
+    {
+      // §REVIEW-1215 R086：走訪基準取 target 上層目錄的裝置，不是第一個處理項目（target 自己）。target 本身就是掛載點時，
+      // 以 target 的 dev 當基準會把整個掛載檔案系統當成同一棵樹遞迴刪掉。不可取分享根的裝置：
+      // 分享根底下另一個掛載「裡面」的資料夾是正常的刪除對象，拿分享根比會被誤判成掛載點而刪不掉。
+      struct stat st {};
+      if (::fstat(top_parent->fd, &st) != 0) {
+        return sys_err(env, static_cast<unsigned long>(errno));
+      }
+      walk_dev = st.st_dev;
+    }
 #endif
     while (!stack.empty()) {
       if (honor_cancel && is_cancelled(env)) {
@@ -906,10 +915,6 @@ namespace media_share::at {
         }
         bool descend = item.kind == kind_e::dir;
 #ifndef _WIN32
-        if (!have_dev) {
-          have_dev = true;
-          walk_dev = item.dev;
-        }
         if (descend && item.dev != walk_dev) {
           descend = false;  // 掛載點只刪掛載點本身，不刪裡面
         }
@@ -981,6 +986,9 @@ namespace media_share::at {
       return err;
     }
     item_t top;
+#ifndef _WIN32
+    dev_t walk_dev = 0;
+#endif
     if (src_is_base) {
       if (auto err = open_base(sbase, &top.h, env); !err.empty()) {
         return err;
@@ -992,12 +1000,24 @@ namespace media_share::at {
         return sys_err(env, static_cast<unsigned long>(errno));
       }
       top.dev = st.st_dev;
+      walk_dev = st.st_dev;
 #endif
     } else {
       dir_ptr sparent;
       if (auto err = open_chain(sbase, sparts, sparts.size() - 1, &sparent, changed, env); !err.empty()) {
         return err;
       }
+#ifndef _WIN32
+      {
+        // §REVIEW-1215 R086：走訪基準取 src 上層目錄的裝置；原本用 top.dev，src 本身是掛載點時整棵會被複製出去。
+        // 不可取分享根的裝置：分享根底下另一個掛載「裡面」的資料夾會被誤判成掛載點而整個略過。
+        struct stat st {};
+        if (::fstat(sparent->fd, &st) != 0) {
+          return sys_err(env, static_cast<unsigned long>(errno));
+        }
+        walk_dev = st.st_dev;
+      }
+#endif
       if (auto err = probe(*sparent, sparts.back(), mode_e::read, &top, changed, env); !err.empty()) {
         return err;
       }
@@ -1005,10 +1025,6 @@ namespace media_share::at {
         return "not found";
       }
     }
-#ifndef _WIN32
-    const dev_t walk_dev = top.dev;
-#endif
-
     struct frame_t {
       std::shared_ptr<item_t> src;  // 來源（目錄時是子項的 parent）
       dir_ptr sparent;  // 來源的上層（頂層以外才有；子項要 probe 時用）

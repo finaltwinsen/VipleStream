@@ -51,7 +51,9 @@ static __forceinline int __builtin_ctz(unsigned int value) {
 #define gemm DECORATE_FUNC(gemm, ISA_SUFFIX)
 #define invert_mat DECORATE_FUNC(invert_mat, ISA_SUFFIX)
 
-#if defined(__x86_64) || defined(__x86_64__) || defined(__amd64) || defined(__amd64__) || defined(_M_AMD64)
+// §REVIEW-1215 R020：MSVC／clang-cl 沒有 __builtin_cpu_supports，也不支援 GCC target pragma（正式 Windows 建置走 MSYS2 gcc）；
+// 定義 _MSC_VER 時只編譯通用版，避免 reed_solomon_init() 參考到不存在的 builtin
+#if (defined(__x86_64) || defined(__x86_64__) || defined(__amd64) || defined(__amd64__) || defined(_M_AMD64)) && !defined(_MSC_VER)
 
   // Compile a variant for SSSE3
   #if defined(__clang__)
@@ -134,7 +136,7 @@ reed_solomon_decode_t reed_solomon_decode_fn;
  * @details The streaming code will directly invoke these function pointers during encoding.
  */
 void reed_solomon_init(void) {
-#if defined(__x86_64) || defined(__x86_64__) || defined(__amd64) || defined(__amd64__) || defined(_M_AMD64)
+#if (defined(__x86_64) || defined(__x86_64__) || defined(__amd64) || defined(__amd64__) || defined(_M_AMD64)) && !defined(_MSC_VER)
   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) {
     reed_solomon_new_fn = reed_solomon_new_avx512;
     reed_solomon_release_fn = reed_solomon_release_avx512;

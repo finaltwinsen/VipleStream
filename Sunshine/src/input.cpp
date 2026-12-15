@@ -166,6 +166,8 @@ namespace input {
     }
 
     ~gamepad_t() {
+      // 這裡不取消 back_timeout_id：延遲任務持有 input 的 shared_ptr，任務還在佇列時不會走到這個解構子；
+      // 移除、重新配置、park 三條路徑各自已經取消。
       if (id >= 0) {
         task_pool.push([id = this->id]() {
           free_gamepad(platf_input, id);
@@ -197,13 +199,45 @@ namespace input {
 
 #ifdef _WIN32
   // §SC-HID-GATE：有幾個場次正在用（啟用著）虛擬 Steam Controller。最後一個結束時才停用裝置
-  static std::atomic<int> sc_hid_gate_users {0};
-  static void sc_hid_gate_acquire() {
-    sc_hid_gate_users.fetch_add(1);
+  // §REVIEW-1215 R003：名額計數、啟用與停用必須在同一把鎖內完成，否則舊場次 release 之後、呼叫
+  // SetEnabled(0) 之前，新場次可能先 SetEnabled(1) 並記下 ready，接著被舊場次停用掉。
+  static std::mutex sc_hid_gate_mutex;
+  static int sc_hid_gate_users {0};  // 受 sc_hid_gate_mutex 保護
+
+  // 取得名額並在同一把鎖內啟用裝置。只有 SetEnabled(1) 成功（回傳 1 或 2）才保留名額；
+  // 回傳值和 VipleSCHidSetEnabled 相同（1=已啟用、2=本來就啟用、0=失敗、-1=沒裝驅動）。
+  static int sc_hid_gate_acquire_enable() {
+    std::lock_guard<std::mutex> lock {sc_hid_gate_mutex};
+    const int rc = VipleSCHidSetEnabled(1);
+    if (rc == 1 || rc == 2) {
+      ++sc_hid_gate_users;
+    }
+    return rc;
   }
-  // 回傳 true＝沒有別的場次在用了，呼叫端可以停用裝置
-  static bool sc_hid_gate_release() {
-    return sc_hid_gate_users.fetch_sub(1) <= 1;
+
+  // 釋放一個名額；自己是最後一個使用者時在同一把鎖內停用裝置。
+  // 回傳 true＝已呼叫 SetEnabled(0)（rc 帶回結果）；false＝還有其他場次在用，沒有動裝置。
+  static bool sc_hid_gate_release(int &rc) {
+    std::lock_guard<std::mutex> lock {sc_hid_gate_mutex};
+    if (sc_hid_gate_users > 0) {
+      --sc_hid_gate_users;
+    }
+    if (sc_hid_gate_users > 0) {
+      return false;
+    }
+    rc = VipleSCHidSetEnabled(0);
+    return true;
+  }
+
+  // 背景重試停用：只有沒有場次使用時才停用；有新場次接手就不要動裝置。
+  // 回傳 false＝還有場次在用；true＝已呼叫 SetEnabled(0)（rc 帶回結果）。
+  static bool sc_hid_gate_try_disable(int &rc) {
+    std::lock_guard<std::mutex> lock {sc_hid_gate_mutex};
+    if (sc_hid_gate_users > 0) {
+      return false;
+    }
+    rc = VipleSCHidSetEnabled(0);
+    return true;
   }
 
   // §SC-HID Round 1：把 driver 端 Feature 0x05 統計格式化成 10 s / final stats 的
@@ -377,9 +411,11 @@ namespace input {
         VipleSCHidClose(sc_hid_handle);
         sc_hid_handle = nullptr;
       }
-      // §SC-HID-GATE：這一場啟用過虛擬裝置：沒有別的場次還在用就停用回去
-      if (sc_dev_ready.load() && sc_hid_gate_release()) {
-        int rc = VipleSCHidSetEnabled(0);
+      // §SC-HID-GATE：這一場啟用過虛擬裝置：沒有別的場次還在用就停用回去。
+      // §REVIEW-1215 R003：release 與 SetEnabled(0) 由 sc_hid_gate_release 在同一把鎖內完成，
+      // 不會和新場次的 acquire+SetEnabled(1) 交錯。
+      int rc = 1;
+      if (sc_dev_ready.load() && sc_hid_gate_release(rc)) {
         const unsigned long cr = rc == 0 ? GetLastError() : 0;
         BOOST_LOG(info) << "[SC-HID] session ended - virtual Steam Controller disabled again (result=" << rc << ")";
         if (rc == 0) {
@@ -390,10 +426,10 @@ namespace input {
           std::thread([]() {
             for (int i = 1; i <= 20; i++) {
               std::this_thread::sleep_for(std::chrono::seconds(1));
-              if (sc_hid_gate_users.load() > 0) {
+              int r = 0;
+              if (!sc_hid_gate_try_disable(r)) {
                 return;
               }
-              const int r = VipleSCHidSetEnabled(0);
               if (r != 0) {
                 BOOST_LOG(info) << "[SC-HID] virtual Steam Controller disabled on retry " << i << " (result=" << r << ")";
                 return;
@@ -806,6 +842,8 @@ namespace input {
       input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
     }
 
+    // §REVIEW-1215 R003：x/y（以及下面的 width/height）在 moonlight-common-c 是 16 位元整數（short），
+    // 不是 netfloat；util::endian::big 只是位元組互換，不會產生 NaN／Inf，不需要 NaN 夾制。
     float x = util::endian::big(packet->x);
     float y = util::endian::big(packet->y);
 
@@ -1169,10 +1207,19 @@ namespace input {
       return;
     }
 
-    input->gamepads[packet->controllerNumber].id = id;
-    input->gamepads[packet->controllerNumber].arrival = arrival;
-    input->gamepads[packet->controllerNumber].seen_input = false;
-    input->gamepads[packet->controllerNumber].parked = false;
+    auto &gamepad = input->gamepads[packet->controllerNumber];
+    // §REVIEW-1215 R003：重新配置同一個 controllerNumber 前，先取消舊的 BACK→HOME
+    // 延遲任務並清掉按鍵狀態，避免舊任務對新手把送 HOME 或強制放開 BACK。
+    if (gamepad.back_timeout_id) {
+      task_pool.cancel(gamepad.back_timeout_id);
+      gamepad.back_timeout_id = nullptr;
+    }
+    gamepad.id = id;
+    gamepad.arrival = arrival;
+    gamepad.seen_input = false;
+    gamepad.parked = false;
+    gamepad.back_button_state = button_state_e::NONE;
+    gamepad.gamepad_state = {};
   }
 
   /**
@@ -1358,12 +1405,20 @@ namespace input {
       return;
     }
 
+    // §REVIEW-1215 R003：同類防護——client 送來的 netfloat 可能含 NaN／Inf，先過濾再交給平台層。
+    const float mx = from_netfloat(packet->x);
+    const float my = from_netfloat(packet->y);
+    const float mz = from_netfloat(packet->z);
+    if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(mz)) {
+      return;
+    }
+
     platf::gamepad_motion_t motion {
       {gamepad.id, packet->controllerNumber},
       packet->motionType,
-      from_netfloat(packet->x),
-      from_netfloat(packet->y),
-      from_netfloat(packet->z),
+      mx,
+      my,
+      mz,
     };
 
     platf::gamepad_motion(platf_input, motion);
@@ -1441,9 +1496,11 @@ namespace input {
 
     // §SC-HID-INSTALL：沒裝驅動時是否自動安裝，照 sc_hid_auto_install（預設不自動安裝）
     VipleSCHidSetAutoInstall(config::input.sc_hid_auto_install ? 1 : 0);
-    // 驅動沒裝時（VipleSCHidSetEnabled 回 -1）多久再檢查一次；這段期間裝置不算啟用，input 路徑不開 handle
-    std::chrono::steady_clock::time_point driver_missing_retry_at {};
+    // 驅動沒裝（VipleSCHidSetEnabled 回 -1）或啟用被拒絕（回 0）時多久再試一次；
+    // 這段期間裝置不算啟用，input 路徑不開 handle
+    std::chrono::steady_clock::time_point enable_retry_at {};
     bool driver_missing_logged = false;
+    bool enable_refused_logged = false;  // 啟用被拒絕只記第一次，之後每 5 秒的重試不再寫 log
 
     // §SC-HID-GATE：裝置平常停用著，這裡不開；等 client 的實體手把有回應（迴圈開頭）才啟用、開 handle
     VIPLE_SCHID_HANDLE poll_h = nullptr;
@@ -1492,32 +1549,38 @@ namespace input {
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
           continue;
         }
-        if (driver_missing_retry_at != std::chrono::steady_clock::time_point {} &&
-            std::chrono::steady_clock::now() < driver_missing_retry_at) {
+        if (enable_retry_at != std::chrono::steady_clock::time_point {} &&
+            std::chrono::steady_clock::now() < enable_retry_at) {
           inp.reset();
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
           continue;
         }
-        sc_hid_gate_acquire();
-        int rc = VipleSCHidSetEnabled(1);
-        if (rc == -1) {
-          // §SC-HID-INSTALL：沒裝驅動。不把裝置當成已啟用（ready 會讓 input 路徑去開 handle）；設定允許時才要求安裝，
-          // 之後每 5 秒再檢查一次（安裝完成就照常啟用）
-          sc_hid_gate_release();
-          if (config::input.sc_hid_auto_install) {
-            if (auto h = VipleSCHidOpen()) {
-              VipleSCHidClose(h);  // 剛好裝好了：下一輪 SetEnabled 會成功
+        int rc = sc_hid_gate_acquire_enable();
+        if (rc != 1 && rc != 2) {
+          // §REVIEW-1215 R003：SetEnabled(1) 回 0 代表 CM_* 失敗（不是成功），不能設成 ready；
+          // 名額已在 sc_hid_gate_acquire_enable 內確認未占用，這裡不保留名額，5 秒後重試。
+          if (rc == -1) {
+            // §SC-HID-INSTALL：沒裝驅動。不把裝置當成已啟用（ready 會讓 input 路徑去開 handle）；設定允許時才要求安裝，
+            // 之後每 5 秒再檢查一次（安裝完成就照常啟用）
+            if (config::input.sc_hid_auto_install) {
+              if (auto h = VipleSCHidOpen()) {
+                VipleSCHidClose(h);  // 剛好裝好了：下一輪 SetEnabled 會成功
+              }
             }
+            if (!driver_missing_logged) {
+              driver_missing_logged = true;
+              BOOST_LOG(warning) << "[SC-HID] client has a Steam Controller, but the passthrough driver is not installed on this PC"
+                                 << (config::input.sc_hid_auto_install ?
+                                       " - installing it (sc_hid_auto_install = enabled): "sv :
+                                       " - install it with the server installer, or set sc_hid_auto_install = enabled: "sv)
+                                 << VipleSCHidLastDiag();
+            }
+          } else if (!enable_refused_logged) {
+            enable_refused_logged = true;
+            BOOST_LOG(warning) << "[SC-HID] enabling the virtual Steam Controller was refused (result=" << rc
+                               << ", CONFIGRET=" << GetLastError() << "); retrying every 5 s";
           }
-          if (!driver_missing_logged) {
-            driver_missing_logged = true;
-            BOOST_LOG(warning) << "[SC-HID] client has a Steam Controller, but the passthrough driver is not installed on this PC"
-                               << (config::input.sc_hid_auto_install ?
-                                     " - installing it (sc_hid_auto_install = enabled): "sv :
-                                     " - install it with the server installer, or set sc_hid_auto_install = enabled: "sv)
-                               << VipleSCHidLastDiag();
-          }
-          driver_missing_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+          enable_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
           inp.reset();
           continue;
         }
@@ -1930,6 +1993,7 @@ namespace input {
       gamepad.id = id;
       gamepad.parked = false;
       gamepad.gamepad_state = {};
+      gamepad.back_button_state = button_state_e::NONE;
       BOOST_LOG(info) << "[VIPLE-VR-PADMODE] client gamepad " << (int) packet->controllerNumber
                       << " sent input, plugged back in as pad=" << id;
     }
@@ -1950,6 +2014,14 @@ namespace input {
       gamepad.id = id;
     } else if (!(packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id >= 0) {
       // If this is the final event for a gamepad being removed, free the gamepad and return.
+      // §REVIEW-1215 R003：移除時一併取消 BACK→HOME 延遲任務、清掉按鍵狀態，
+      // 不然之後同一個 slot 重新配置手把時，舊任務會對新手把按 HOME／放開 BACK。
+      if (gamepad.back_timeout_id) {
+        task_pool.cancel(gamepad.back_timeout_id);
+        gamepad.back_timeout_id = nullptr;
+      }
+      gamepad.back_button_state = button_state_e::NONE;
+      gamepad.gamepad_state = {};
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
       return;
@@ -1999,8 +2071,13 @@ namespace input {
       if (platf::BACK & bf_new) {
         // Don't emulate home button if timeout < 0
         if (config::input.back_button_timeout >= 0ms) {
-          auto f = [input, controller = packet->controllerNumber]() {
+          // §REVIEW-1215 R003：捕捉排程當下的 gamepad.id；延遲任務執行時若這個 slot 已被移除或
+          // 換成別支手把（id 不同），就不要動它。
+          auto f = [input, controller = packet->controllerNumber, pad_id = gamepad.id]() {
             auto &gamepad = input->gamepads[controller];
+            if (gamepad.id != pad_id) {
+              return;
+            }
 
             auto &state = gamepad.gamepad_state;
 
@@ -2698,6 +2775,7 @@ namespace input {
         g.id = -1;
         g.parked = true;
         g.gamepad_state = {};
+        g.back_button_state = button_state_e::NONE;
         st->parked.push_back(i);
       }
       if (st->parked.empty()) {

@@ -36,6 +36,7 @@
 #include <map>
 #include <optional>
 #include <shared_mutex>
+#include <vector>
 
 #ifdef _WIN32
   #include <winsock2.h>
@@ -108,6 +109,9 @@ namespace relay {
 
     std::mutex g_state_mtx;
     std::map<std::string, std::function<void(udp_tunnel::Flow)>> g_pending_allocates;
+    // §REVIEW-1215 R020：allocate_flow 的 callback 承諾逾時也會被呼叫，這裡記下每個 pending 的期限讓主迴圈清掃
+    std::map<std::string, std::chrono::steady_clock::time_point> g_pending_allocate_deadlines;
+    constexpr auto kAllocateTimeout = std::chrono::seconds(10);
     std::function<void(const uint8_t *, size_t)> g_tunnel_binary_handler;
     // §REVIEW-1103：g_tunnel_binary_handler 專用的讀寫鎖。原本在 g_state_mtx 內複製一份、出鎖才呼叫，
     // TunnelSession 解構時 set_tunnel_binary_handler({}) 不會等正在跑的呼叫 → 對已釋放的 TunnelSession
@@ -126,6 +130,58 @@ namespace relay {
     // §REVIEW-1214 U092#3／#7：改成有上限、會逾時、relay 關掉 flow 時會刪的暫存（規則見 relay_pending_flows.h）
     relay_pending::pending_flows_t<udp_tunnel::Flow> g_pending_notifications;
   }  // namespace
+
+  // §REVIEW-1215 R020：從 pending allocate 取出並在鎖外以失敗 Flow 呼叫 callback（只呼叫一次）
+  static void fail_pending_allocate(const std::string &request_id) {
+    std::function<void(udp_tunnel::Flow)> cb;
+    {
+      std::lock_guard<std::mutex> l(g_state_mtx);
+      auto it = g_pending_allocates.find(request_id);
+      if (it != g_pending_allocates.end()) {
+        cb = std::move(it->second);
+        g_pending_allocates.erase(it);
+      }
+      g_pending_allocate_deadlines.erase(request_id);
+    }
+    if (cb) cb(udp_tunnel::Flow{});
+  }
+
+  // §REVIEW-1215 R020：relay 的 udp_tunnel_error 沒帶 request_id（或整條連線斷了）時，全部 pending 都失敗
+  static void fail_all_pending_allocates() {
+    std::map<std::string, std::function<void(udp_tunnel::Flow)>> dead;
+    {
+      std::lock_guard<std::mutex> l(g_state_mtx);
+      dead.swap(g_pending_allocates);
+      g_pending_allocate_deadlines.clear();
+    }
+    for (auto &p : dead) {
+      if (p.second) p.second(udp_tunnel::Flow{});
+    }
+  }
+
+  // §REVIEW-1215 R020：主迴圈與 tcp_tunnel 巢狀迴圈定期呼叫，逾時未回應的 allocate 以失敗 callback 收尾
+  static void expire_pending_allocates() {
+    std::vector<std::function<void(udp_tunnel::Flow)>> expired;
+    {
+      const auto now = std::chrono::steady_clock::now();
+      std::lock_guard<std::mutex> l(g_state_mtx);
+      for (auto it = g_pending_allocate_deadlines.begin(); it != g_pending_allocate_deadlines.end();) {
+        if (it->second <= now) {
+          auto a = g_pending_allocates.find(it->first);
+          if (a != g_pending_allocates.end()) {
+            expired.push_back(std::move(a->second));
+            g_pending_allocates.erase(a);
+          }
+          it = g_pending_allocate_deadlines.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    for (auto &cb : expired) {
+      if (cb) cb(udp_tunnel::Flow{});
+    }
+  }
 
   // §REVIEW-1103：剛失敗的 socket 呼叫是不是只是逾時（SO_RCVTIMEO）／被中斷
   static bool socket_error_is_timeout() {
@@ -427,6 +483,7 @@ namespace relay {
       resp.push_back(c);
       if (resp.size() >= 4 && resp[resp.size() - 4] == '\r' && resp[resp.size() - 3] == '\n' && resp[resp.size() - 2] == '\r' && resp[resp.size() - 1] == '\n') break;
     }
+    // §REVIEW-1215 R020：不修——現行 relay 程式算 Sec-WebSocket-Accept 用的常數不是 RFC 6455 的 GUID，驗 Accept 會讓 server 連不上已部署的 relay
     return (resp.rfind("HTTP/1.1 101", 0) == 0 || resp.rfind("HTTP/1.0 101", 0) == 0 || resp.find(" 101 ") != std::string::npos);
   }
 
@@ -501,6 +558,7 @@ namespace relay {
     {
       std::lock_guard<std::mutex> l(g_state_mtx);
       g_pending_allocates[request_id] = std::move(cb);
+      g_pending_allocate_deadlines[request_id] = std::chrono::steady_clock::now() + kAllocateTimeout;  // §REVIEW-1215 R020
     }
     std::string msg = "{\"type\":\"udp_tunnel_allocate\",\"request_id\":\"" +
                       request_id + "\",\"target_uuid\":\"" + target_uuid + "\"}";
@@ -524,6 +582,7 @@ namespace relay {
           dead = std::move(it->second);
           g_pending_allocates.erase(it);
         }
+        g_pending_allocate_deadlines.erase(request_id);  // §REVIEW-1215 R020
       }
       if (dead) dead(udp_tunnel::Flow{});
     }
@@ -809,6 +868,7 @@ namespace relay {
           cb = std::move(it->second);
           g_pending_allocates.erase(it);
         }
+        g_pending_allocate_deadlines.erase(request_id);  // §REVIEW-1215 R020
       }
       if (cb) {
         BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
@@ -852,11 +912,25 @@ namespace relay {
     }
   }
 
+  // §REVIEW-1215 R020：relay 回 udp_tunnel_error（target 不在線、上限等）時把對應 pending allocate 以失敗 callback 收尾。
+  // relay 的錯誤訊息目前沒帶 request_id（只帶 target_uuid／msg），這種情況把全部 pending 都失敗。
+  static void handle_alloc_error(const std::string &msg) {
+    const std::string request_id = json_str(msg, "request_id");
+    BOOST_LOG(warning) << "[RELAY-TUNNEL] udp_tunnel_error: " << json_str(msg, "msg");
+    if (request_id.empty()) {
+      fail_all_pending_allocates();
+    } else {
+      fail_pending_allocate(request_id);
+    }
+  }
+
   // §REVIEW-1214 U092#3：relay 關掉一條 flow（udp_tunnel_closed）。原本兩處都只寫 log，暫存裡已死的 flow 之後仍會被
   // 拿去建隧道，同一場後面有效的 allocation 全被忽略。這裡依 flow_id 從暫存刪掉。
   // 已經建好隧道的 flow 被關掉時，換一條新隧道要連 recv_ping 的處理函式與 ENet 橋接一起重掛，現在的 TunnelSession／
   // stream.cpp 做不到乾淨替換，這裡只記 log（設計見報告）。我們自己 close_flow 的回音也會走到這裡：只比對 flow_id，
   // 不會誤刪別的 flow。
+  // §REVIEW-1215 R020：已知正在使用的 flow 被 relay 關掉時不會拆除對應的 TunnelSession；不修的原因是要把
+  // flow_id→TunnelSession 的關聯搬到 relay／tunnel_session／stream.cpp（本輪範圍外），這裡只保留原設計。
   static void handle_closed(const std::string &msg) {
     int64_t fid = 0;
     if (!json_int(msg, "flow_id", fid) || fid <= 0 || fid > 0xFFFF) {
@@ -1114,8 +1188,28 @@ namespace relay {
           std::string requestId = extractField("request_id");
           std::string fromUuid = extractField("from_uuid");
           std::string path = extractField("path");
+          // §REVIEW-1215 R020：request_id／from_uuid 也來自 relay 訊息，所有回應都跳脫
+          auto escapeJson = [](const std::string &in) {
+            std::string out;
+            for (char c : in) {
+              if (c == '"') out += "\\\"";
+              else if (c == '\\') out += "\\\\";
+              else if (static_cast<unsigned char>(c) < 0x20) out += ' ';
+              else out += c;
+            }
+            return out;
+          };
+          // §REVIEW-1215 R020：拒絕分支也要回 http_proxy_response，不然 requester 只能等到逾時
+          auto sendProxyResponse = [&](int status, const std::string &body) {
+            std::string proxyResp = "{\"type\":\"http_proxy_response\",\"request_id\":\"" + escapeJson(requestId) +
+                                    "\",\"from_uuid\":\"" + escapeJson(fromUuid) +
+                                    "\",\"status\":" + std::to_string(status) +
+                                    ",\"body\":\"" + escapeJson(body) + "\"}";
+            relay_send_text(*transport, proxyResp);
+          };
           if (path.empty() || path[0] != '/' || path.find_first_of("\r\n") != std::string::npos) {
             BOOST_LOG(warning) << "[RELAY-PROXY] Malformed or unsafe path rejected: " << path.substr(0, path.find('?'));
+            sendProxyResponse(400, "malformed path");
             return;
           }
 
@@ -1169,6 +1263,7 @@ namespace relay {
             }
             if (!allowed) {
               BOOST_LOG(warning) << "[RELAY-PROXY] Path not allowed via relay: " << endpoint;
+              sendProxyResponse(403, "path not allowed");  // §REVIEW-1215 R020
               return;
             }
             if (relay_psk.empty() && (endpoint == "/launch" || endpoint == "/resume" || endpoint == "/cancel")) {
@@ -1265,17 +1360,6 @@ namespace relay {
             else escapedBody += c;
           }
 
-          // §REVIEW-1213（R020 low）：request_id／from_uuid 也來自 relay 訊息，同樣跳脫
-          auto escapeJson = [](const std::string &in) {
-            std::string out;
-            for (char c : in) {
-              if (c == '"') out += "\\\"";
-              else if (c == '\\') out += "\\\\";
-              else if (static_cast<unsigned char>(c) < 0x20) out += ' ';
-              else out += c;
-            }
-            return out;
-          };
           std::string proxyResp = "{\"type\":\"http_proxy_response\",\"request_id\":\"" + escapeJson(requestId) +
                                   "\",\"from_uuid\":\"" + escapeJson(fromUuid) +
                                   "\",\"status\":" + std::to_string(httpStatus) +
@@ -1299,6 +1383,7 @@ namespace relay {
       // connection state. The ws_recv path will still detect an
       // actually-closed socket and break the loop.
       while (!shutdown_event->peek()) {
+        expire_pending_allocates();  // §REVIEW-1215 R020
         // Publish STUN endpoint periodically
         auto now = std::chrono::steady_clock::now();
         if (rxSeen) {
@@ -1368,6 +1453,10 @@ namespace relay {
         }
 
         // Tunnel control plane: allocate / close acknowledgements from relay
+        if (msg.find("udp_tunnel_error") != std::string::npos) {
+          handle_alloc_error(msg);  // §REVIEW-1215 R020
+          continue;
+        }
         if (msg.find("udp_tunnel_allocated") != std::string::npos) {
           handle_allocated(msg);
           continue;
@@ -1439,6 +1528,9 @@ namespace relay {
               continue;
             }
           }
+          // §REVIEW-1215 R020：已知 tcp_tunnel_open 只檢查最近一次簽章 /launch 的時間、沒有綁定 from_uuid；
+          // 不修的原因是 relay 上 proxy／tunnel 各用不同隨機 uuid 註冊（proxy-xxx／tunnel-xxx），綁 from_uuid 會擋掉
+          // 現行 Qt／Android client，需要先改 relay 與 client 的協定（本輪範圍外）。
 
           // Switch WS transport to short timeout for tunnel polling
           transport->setRecvTimeout(100); // 100ms poll
@@ -1482,6 +1574,7 @@ namespace relay {
           auto lastActivity = std::chrono::steady_clock::now();
           constexpr int TUNNEL_IDLE_TIMEOUT_SEC = 30;
           while (!shutdown_event->peek() && !tunnelDone) {
+            expire_pending_allocates();  // §REVIEW-1215 R020
             bool tunnelActivity = false;
 
             // Check idle timeout
@@ -1511,10 +1604,12 @@ namespace relay {
                 tunnelMsg.assign(tf.payload.begin(), tf.payload.end());
               }
             }
-            // §REVIEW-1213 M2：別的隧道（另一台 client）的資料不可以寫進這條 TCP；只認同一個 tunnel_id
+            // §REVIEW-1215 R020：缺少 tunnel_id 或對不上都當成別的隧道；from_uuid 要跟開隧道那一則相同（relay 轉送時蓋上的值，
+            // 開隧道時是空的就只接受同樣是空的，不另外要求非空，免得不蓋這個欄位的 relay 整條隧道不通）
             auto otherTunnel = [&](const std::string &m) {
-              const auto tid = json_str(m, "tunnel_id");
-              return !tid.empty() && sanitize_relay_id(tid) != tunnelId;
+              const auto tid = sanitize_relay_id(json_str(m, "tunnel_id"));
+              const auto from = sanitize_relay_id(json_str(m, "from_uuid"));
+              return tid.empty() || tid != tunnelId || from != fromUuid;
             };
             if (!tunnelMsg.empty()) {
               if (tunnelMsg.find("http_proxy_request") != std::string::npos) {
@@ -1589,6 +1684,8 @@ namespace relay {
                 tunnelDone = true;
               } else if (tunnelMsg.find("ping") != std::string::npos) {
                 relay_send_text(*transport, "{\"type\":\"pong\"}");
+              } else if (tunnelMsg.find("udp_tunnel_error") != std::string::npos) {
+                handle_alloc_error(tunnelMsg);  // §REVIEW-1215 R020
               } else if (tunnelMsg.find("udp_tunnel_allocated") != std::string::npos) {
                 handle_allocated(tunnelMsg);
               } else if (tunnelMsg.find("udp_tunnel_closed") != std::string::npos) {
@@ -1676,14 +1773,7 @@ namespace relay {
         txStatsCarry = txStats;
         txStatsDisconnectedAt = downAt;
       }
-      std::map<std::string, std::function<void(udp_tunnel::Flow)>> dead;
-      {
-        std::lock_guard<std::mutex> l(g_state_mtx);
-        dead.swap(g_pending_allocates);
-      }
-      for (auto &p : dead) {
-        if (p.second) p.second(udp_tunnel::Flow{});
-      }
+      fail_all_pending_allocates();  // §REVIEW-1215 R020：斷線也清 pending 期限
 
       transport->close();
       BOOST_LOG(info) << "[RELAY] Disconnected"

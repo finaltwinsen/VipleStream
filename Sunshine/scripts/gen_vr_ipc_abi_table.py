@@ -17,6 +17,7 @@ HEADER = ROOT / "src" / "vr" / "vr_ipc_abi.h"
 TABLE = ROOT / "src" / "vr" / "vr_ipc_abi_table.h"
 
 _INT = re.compile(r"(?:0[xX][0-9A-Fa-f]+|\d+)[uUlL]*\Z")
+_STR = re.compile(r'(?:u8|u|U|L)?"(?:[^"\\\n]|\\.)*"\Z')
 _DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(VRIPC_[A-Za-z0-9_]+)[ \t]+(\S(?:.*\S)?)\s*$")
 _STRUCT = re.compile(r"typedef\s+struct\s+(vripc_[A-Za-z0-9_]+)\s*\{")
 _ROW = re.compile(
@@ -92,10 +93,17 @@ def parse_header(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
         if name in seen:
             raise SystemExit(f"vr_ipc_abi.h：巨集重複：{name}")
         seen.add(name)
-        if not _INT.fullmatch(value):
-            # 字串、函式巨集、或不是整數常數。表只列整數，漏掉的不能靜靜略過未知的整數。
+        if _INT.fullmatch(value):
+            consts.append(name)
+        elif _STR.fullmatch(value):
+            # 字串巨集不屬於數值表。
             continue
-        consts.append(name)
+        else:
+            # §REVIEW-1215 R001：非字面整數（負號、運算式、其他巨集）不可靜默略過，--check 必須擋下
+            raise SystemExit(
+                f"vr_ipc_abi.h：巨集 {name} 不是可解析的整數字面值（{value!r}）；"
+                "表只收十進位／十六進位整數字面值與字串巨集"
+            )
 
     structs: list[tuple[str, list[str]]] = []
     for match in _STRUCT.finditer(body):

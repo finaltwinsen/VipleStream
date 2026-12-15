@@ -84,6 +84,8 @@ namespace crypto {
     constexpr std::size_t tag_size = 16;
 
     constexpr std::size_t round_to_pkcs7_padded(std::size_t size) {
+      // §REVIEW-1215 R002：這個值同時決定控制封包緩衝區與音訊 FEC shard 的間距，公式不可改。
+      // 開著 padding 而且長度剛好是 16 的倍數時會少一個 block，由 ecb_t::encrypt 自己多留（見 crypto.cpp）。
       return ((size + 15) / 16) * 16;
     }
 

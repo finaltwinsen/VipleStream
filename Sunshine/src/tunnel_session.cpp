@@ -6,6 +6,12 @@
 
 #include <chrono>
 
+#ifdef _WIN32
+  #include <winsock2.h>
+#else
+  #include <poll.h>
+#endif
+
 #include "logging.h"
 #include "thread_scratch.h"
 #include "relay.h"
@@ -13,6 +19,37 @@
 namespace tunnel_session {
 
   namespace asio = boost::asio;
+
+  // §REVIEW-1215 R023：接收迴圈每 k_recv_timeout_ms 回來看一次停止旗標；POSIX 上另一執行緒 close() 不會叫醒已阻塞的 recvfrom()。
+  // 不用 SO_RCVTIMEO：asio 的同步 receive_from 在 POSIX 遇到 EAGAIN 會自己 poll 無限等，逾時不會傳回來。
+  // 改成先等到可讀再呼叫 receive_from（socket 維持阻塞模式，送出那一邊的行為不變）。
+  static constexpr int k_recv_timeout_ms = 200;
+
+  /// @return true＝可讀（或 socket 有錯誤狀態，交給 receive_from 回報）；false＝逾時，或等待本身失敗（被訊號打斷等）。
+  /// 等待失敗時不可以接著呼叫阻塞的 receive_from，所以稍等一下再讓呼叫端回去看停止旗標
+  static bool wait_readable(asio::ip::udp::socket &sock, int ms) {
+    const auto fd = sock.native_handle();
+    int r = 0;
+#ifdef _WIN32
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(fd, &rd);
+    struct timeval tv {};
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    r = ::select(0, &rd, nullptr, nullptr, &tv);
+#else
+    struct pollfd p {};
+    p.fd = fd;
+    p.events = POLLIN;
+    r = ::poll(&p, 1, ms);
+#endif
+    if (r < 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return false;
+    }
+    return r > 0;
+  }
 
   TunnelSession::TunnelSession() = default;
 
@@ -64,14 +101,18 @@ namespace tunnel_session {
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "[TUNNEL] UDP carrier failed, falling back "
                               "to WS: " << e.what();
-        if (_udp_sock) {
-          boost::system::error_code ec;
-          _udp_sock->close(ec);
-        }
+        // §REVIEW-1215 R023：關閉與重設都在 _udp_send_mtx 內，避免和 send() 併發存取同一個 asio socket；
+        // 若執行緒已起來，先停旗標並 join（接收迴圈每 200 ms 看一次旗標）再關閉。
+        _udp_running.store(false);
+        if (_udp_thread.joinable()) _udp_thread.join();
         {
-      std::lock_guard<std::mutex> l(_udp_send_mtx);
-      _udp_sock.reset();
-    }
+          std::lock_guard<std::mutex> l(_udp_send_mtx);
+          if (_udp_sock) {
+            boost::system::error_code ec;
+            _udp_sock->close(ec);
+            _udp_sock.reset();
+          }
+        }
         _udp_io.reset();
       }
     }
@@ -88,6 +129,11 @@ namespace tunnel_session {
   }
 
   void TunnelSession::stop() {
+    // §REVIEW-1215 R023：先拔掉全域 WS handler（會等 in-flight dispatch 結束），
+    // 確保後面的 socket 關閉／重設不會和仍在執行的 bridge handler send_to() 併發。
+    if (_flow.valid()) {
+      relay::set_tunnel_binary_handler({});
+    }
     {
       std::lock_guard<std::mutex> l(_handlers_mtx);
       _handlers.clear();
@@ -95,37 +141,38 @@ namespace tunnel_session {
 
     // Tear down the ENet loopback bridge first so its send path no
     // longer touches the tunnel state we're about to clear.
+    // §REVIEW-1215 R023：先停旗標再 join（接收迴圈每 200 ms 看一次旗標，見 wait_readable），
+    // join 完才在鎖內關閉／重設 socket；不可從另一執行緒 close() 來叫醒同步 receive_from。
     _bridge_running.store(false);
-    if (_bridge_sock) {
-      boost::system::error_code ec;
-      _bridge_sock->close(ec);
-    }
-    if (_bridge_io) _bridge_io->stop();
     if (_bridge_thread.joinable()) _bridge_thread.join();
     {
       std::lock_guard<std::mutex> l(_bridge_send_mtx);
-      _bridge_sock.reset();
+      if (_bridge_sock) {
+        boost::system::error_code ec;
+        _bridge_sock->close(ec);
+        _bridge_sock.reset();
+      }
     }
+    if (_bridge_io) _bridge_io->stop();
     _bridge_io.reset();
     _bridge_server_port = 0;
     _bridge_peer_port.store(0);
 
     _udp_running.store(false);
-    if (_udp_sock) {
-      boost::system::error_code ec;
-      _udp_sock->close(ec);  // unblocks a blocking receive_from
-    }
-    if (_udp_io) _udp_io->stop();
     if (_udp_thread.joinable()) _udp_thread.join();
     {
       std::lock_guard<std::mutex> l(_udp_send_mtx);
-      _udp_sock.reset();
+      if (_udp_sock) {
+        boost::system::error_code ec;
+        _udp_sock->close(ec);
+        _udp_sock.reset();
+      }
     }
+    if (_udp_io) _udp_io->stop();
     _udp_io.reset();
 
     if (_flow.valid()) {
       relay::close_flow(_flow.flow_id);
-      relay::set_tunnel_binary_handler({});
       _flow = {};
     }
 
@@ -190,14 +237,16 @@ namespace tunnel_session {
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[TUNNEL] ENet bridge setup failed: " << e.what();
       _bridge_running.store(false);
-      if (_bridge_sock) {
-        boost::system::error_code ec;
-        _bridge_sock->close(ec);
-      }
+      // §REVIEW-1215 R023：與 stop() 一致，先 join 再於 _bridge_send_mtx 內關閉／重設
+      if (_bridge_thread.joinable()) _bridge_thread.join();
       {
-      std::lock_guard<std::mutex> l(_bridge_send_mtx);
-      _bridge_sock.reset();
-    }
+        std::lock_guard<std::mutex> l(_bridge_send_mtx);
+        if (_bridge_sock) {
+          boost::system::error_code ec;
+          _bridge_sock->close(ec);
+          _bridge_sock.reset();
+        }
+      }
       _bridge_io.reset();
       _bridge_server_port = 0;
       return false;
@@ -208,6 +257,7 @@ namespace tunnel_session {
     std::vector<uint8_t> buf(2048);
     asio::ip::udp::endpoint sender;
     while (_bridge_running.load() && _bridge_sock) {
+      if (!wait_readable(*_bridge_sock, k_recv_timeout_ms)) continue;
       boost::system::error_code ec;
       size_t n = _bridge_sock->receive_from(asio::buffer(buf), sender, 0, ec);
       if (ec) {
@@ -277,6 +327,7 @@ namespace tunnel_session {
     asio::ip::udp::endpoint sender;
 
     while (_udp_running.load() && _udp_sock) {
+      if (!wait_readable(*_udp_sock, k_recv_timeout_ms)) continue;
       boost::system::error_code ec;
       size_t n = _udp_sock->receive_from(asio::buffer(buf), sender, 0, ec);
       if (ec) {

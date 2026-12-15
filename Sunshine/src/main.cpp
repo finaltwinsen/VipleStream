@@ -10,6 +10,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <sstream>
 
@@ -83,6 +84,8 @@ namespace {
     }
     return {};
   }
+  // §REVIEW-1215 R004：處理常式執行期間與 main 收尾互斥（main 返回前等它跑完）
+  std::mutex g_signal_exec_mu;
 }  // namespace
 
 #ifndef _WIN32
@@ -97,6 +100,11 @@ namespace {
   std::atomic<bool> g_sig_pending[k_max_sig] {};
   int g_sig_pipe[2] {-1, -1};
   std::once_flag g_sig_once;
+  // §REVIEW-1215 R004：原本 detach 的分派執行緒在 main 返回後仍可能跑處理常式（存取已解構的堆疊變數）；
+  // 改為保留 std::thread，main 返回前由 stop_signal_dispatch() 設停止旗標、喚醒並 join。
+  std::thread g_sig_thread;
+  std::atomic<bool> g_sig_stop {false};
+  std::atomic<bool> g_sig_started {false};
 
   void signal_dispatch_loop() {
     for (;;) {
@@ -108,9 +116,13 @@ namespace {
       if (n <= 0) {
         return;
       }
+      if (g_sig_stop.load()) {
+        return;
+      }
       for (int sig = 1; sig < k_max_sig; ++sig) {
         if (g_sig_pending[sig].exchange(false)) {
           if (auto fn = signal_handler_copy(sig)) {
+            std::lock_guard<std::mutex> lk {g_signal_exec_mu};
             fn();
           }
         }
@@ -128,10 +140,37 @@ namespace {
       ::fcntl(g_sig_pipe[1], F_SETFD, FD_CLOEXEC);
       // 寫端不阻塞：管線滿了表示已經有一大堆待處理的喚醒，丟掉這一個也沒關係
       ::fcntl(g_sig_pipe[1], F_SETFL, ::fcntl(g_sig_pipe[1], F_GETFL) | O_NONBLOCK);
-      std::thread(signal_dispatch_loop).detach();
+      g_sig_stop.store(false);
+      g_sig_thread = std::thread(signal_dispatch_loop);
+      g_sig_started.store(true);
     });
   }
 }  // namespace
+
+void stop_signal_dispatch() {
+  if (!g_sig_started.exchange(false)) {
+    return;
+  }
+  g_sig_stop.store(true);
+  if (g_sig_pipe[1] >= 0) {
+    const char b = 1;
+    (void) !::write(g_sig_pipe[1], &b, 1);
+  }
+  if (g_sig_thread.joinable()) {
+    g_sig_thread.join();
+  }
+  // 先把欄位設成 -1 再關：on_signal_forwarder 是真正的訊號處理常式，關掉之後 fd 號碼被重用時不可以再寫進去
+  const int rd = g_sig_pipe[0];
+  const int wr = g_sig_pipe[1];
+  g_sig_pipe[1] = -1;
+  g_sig_pipe[0] = -1;
+  if (rd >= 0) {
+    ::close(rd);
+  }
+  if (wr >= 0) {
+    ::close(wr);
+  }
+}
 
 void on_signal_forwarder(int sig) {
   const int saved_errno = errno;
@@ -143,8 +182,14 @@ void on_signal_forwarder(int sig) {
   errno = saved_errno;
 }
 #else
+void stop_signal_dispatch() {
+  // Windows 的處理常式可能跑在 CRT／主控台的另一條執行緒；等執行中的處理常式跑完再讓 main 收尾
+  std::lock_guard<std::mutex> lk {g_signal_exec_mu};
+}
+
 void on_signal_forwarder(int sig) {
   if (auto fn = signal_handler_copy(sig)) {
+    std::lock_guard<std::mutex> lk {g_signal_exec_mu};
     fn();
   }
 }
@@ -347,8 +392,6 @@ int main(int argc, char *argv[]) {
 
   lifetime::argv = argv;
 
-  task_pool_util::TaskPool::task_id_t force_shutdown = nullptr;
-
 #ifdef _WIN32
   // Avoid searching the PATH in case a user has configured their system insecurely
   // by placing a user-writable directory in the system-wide PATH variable.
@@ -503,10 +546,23 @@ int main(int argc, char *argv[]) {
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
   // It also should be destroyed before forced shutdown to expedite the cleanup.
-  auto display_device_deinit_guard = display_device::init(platf::appdata() / "display_device.state", config::video);
-  if (!display_device_deinit_guard) {
+  // §REVIEW-1215 R004：訊號處理常式會在另一條執行緒執行（可能比 main 晚結束），它要改的狀態改由 shared_ptr 持有，
+  // 不再捕獲 main 的堆疊變數；main 返回前仍會用 stop_signal_dispatch() 等處理常式跑完。
+  struct shutdown_state_t {
+    task_pool_util::TaskPool::task_id_t force_shutdown = nullptr;
+    std::unique_ptr<platf::deinit_t> display_guard;
+  };
+  auto shutdown_state = std::make_shared<shutdown_state_t>();
+  shutdown_state->display_guard = display_device::init(platf::appdata() / "display_device.state", config::video);
+  if (!shutdown_state->display_guard) {
     BOOST_LOG(error) << "Display device session failed to initialize"sv;
   }
+  // 訊號處理常式也持有 shutdown_state（存在全域的處理常式表裡），沒有經過處理常式的返回路徑（例如 http::init 失敗）
+  // 要在 main 返回時就放掉顯示器還原物件，不可以拖到全域物件解構。宣告在 signal_stop_guard 之前，
+  // 所以會在訊號執行緒停掉之後才執行。
+  auto display_guard_release = util::fail_guard([shutdown_state]() {
+    shutdown_state->display_guard.reset();
+  });
 
 #ifdef _WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
@@ -525,20 +581,22 @@ int main(int argc, char *argv[]) {
   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
 
   // We must create a hidden window to receive shutdown notifications since we load gdi32.dll
-  std::promise<HWND> session_monitor_hwnd_promise;
-  auto session_monitor_hwnd_future = session_monitor_hwnd_promise.get_future();
-  std::promise<void> session_monitor_join_thread_promise;
-  auto session_monitor_join_thread_future = session_monitor_join_thread_promise.get_future();
+  // §REVIEW-1215 R004：同類（另一條可能被 detach 的執行緒捕獲 main 的堆疊變數）。下面逾時會 detach 這條執行緒，
+  // 所以 promise 改由 shared_ptr 持有並以值捕獲，main 返回後執行緒仍只碰到自己的 shared_ptr。
+  auto session_monitor_hwnd_promise = std::make_shared<std::promise<HWND>>();
+  auto session_monitor_hwnd_future = session_monitor_hwnd_promise->get_future();
+  auto session_monitor_join_thread_promise = std::make_shared<std::promise<void>>();
+  auto session_monitor_join_thread_future = session_monitor_join_thread_promise->get_future();
 
-  std::thread session_monitor_thread([&]() {
+  std::thread session_monitor_thread([session_monitor_hwnd_promise, session_monitor_join_thread_promise]() {
     platf::set_thread_name("session_monitor");
-    session_monitor_join_thread_promise.set_value_at_thread_exit();
+    session_monitor_join_thread_promise->set_value_at_thread_exit();
 
     WNDCLASSA wnd_class {};
     wnd_class.lpszClassName = "SunshineSessionMonitorClass";
     wnd_class.lpfnWndProc = SessionMonitorWindowProc;
     if (!RegisterClassA(&wnd_class)) {
-      session_monitor_hwnd_promise.set_value(nullptr);
+      session_monitor_hwnd_promise->set_value(nullptr);
       BOOST_LOG(error) << "Failed to register session monitor window class"sv << std::endl;
       return;
     }
@@ -558,7 +616,7 @@ int main(int argc, char *argv[]) {
       nullptr
     );
 
-    session_monitor_hwnd_promise.set_value(wnd);
+    session_monitor_hwnd_promise->set_value(wnd);
 
     if (!wnd) {
       BOOST_LOG(error) << "Failed to create session monitor window"sv << std::endl;
@@ -600,7 +658,7 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGINT, [shutdown_state, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
     // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
     logdrop::note_stopping("sigint");
@@ -611,17 +669,17 @@ int main(int argc, char *argv[]) {
       logging::log_flush();
       lifetime::debug_trap();
     };
-    force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+    shutdown_state->force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
     // Break out of the main loop
     shutdown_event->raise(true);
     self_update::shutdown();  // §SELF-UPDATE：取消 curl、join 背景執行緒
     system_tray::end_tray();
 
-    display_device_deinit_guard = nullptr;
+    shutdown_state->display_guard.reset();
   });
 
-  on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGTERM, [shutdown_state, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
     // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
     logdrop::note_stopping("sigterm");
@@ -632,14 +690,19 @@ int main(int argc, char *argv[]) {
       logging::log_flush();
       lifetime::debug_trap();
     };
-    force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+    shutdown_state->force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
     // Break out of the main loop
     shutdown_event->raise(true);
     self_update::shutdown();  // §SELF-UPDATE：取消 curl、join 背景執行緒
     system_tray::end_tray();
 
-    display_device_deinit_guard = nullptr;
+    shutdown_state->display_guard.reset();
+  });
+
+  // §REVIEW-1215 R004：任何 return 路徑（含 http::init 失敗、啟動中已被要求關閉）都要先停／join 訊號執行緒
+  auto signal_stop_guard = util::fail_guard([]() {
+    stop_signal_dispatch();
   });
 
 #ifdef _WIN32
@@ -777,6 +840,8 @@ int main(int argc, char *argv[]) {
   configThread.join();
   rtspThread.join();
 
+  // §REVIEW-1215 R004：先等訊號處理常式結束再停 task_pool，避免處理常式在此之後才 pushDelayed
+  stop_signal_dispatch();
   task_pool.stop();
   task_pool.join();
 

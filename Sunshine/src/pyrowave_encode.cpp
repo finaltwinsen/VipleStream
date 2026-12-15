@@ -211,6 +211,8 @@ namespace pyrowave {
                          << config.width << "x" << config.height
                          << " chroma=" << (config.chromaSamplingType == 1 ? "444" : "420")
                          << " (err=" << (int) res << ")";
+        // §REVIEW-1215 R019：不成立——convert() 失敗時上層會結束整個編碼 session（video.cpp），
+        // ~impl_t() 會銷毀 device；同一個 impl 不會逐幀重試，所以這裡留下的 device 不會累積洩漏。
         return false;
       }
 
@@ -323,7 +325,9 @@ namespace pyrowave {
 
         if (d3d_img.fence_shared_handle) {
           HANDLE dup_fence = nullptr;
-          if (DuplicateHandle(
+          // §REVIEW-1215 R019：預期需要同步時，fence handle 複製失敗必須像 sync 匯入失敗一樣中止並清掉 cache entry，
+          // 不可靜默 fallback 成無同步編碼（會讀到寫到一半或上一幀的共享貼圖）。
+          if (!DuplicateHandle(
                 GetCurrentProcess(),
                 d3d_img.fence_shared_handle,
                 GetCurrentProcess(),
@@ -332,19 +336,22 @@ namespace pyrowave {
                 FALSE,
                 DUPLICATE_SAME_ACCESS
               )) {
-            pyrowave_sync_object_create_info sync_ci {};
-            sync_ci.device = device;
-            sync_ci.external_handle = (pyrowave_os_handle) (uintptr_t) dup_fence;
-            sync_ci.handle_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
-            sync_ci.semaphore_type = VK_SEMAPHORE_TYPE_TIMELINE;
-            sync_ci.import_flags = 0;
+            BOOST_LOG(error) << "[VIPLE-PYROWAVE] DuplicateHandle failed for D3D11 fence";
+            entry.reset();
+            return false;
+          }
+          pyrowave_sync_object_create_info sync_ci {};
+          sync_ci.device = device;
+          sync_ci.external_handle = (pyrowave_os_handle) (uintptr_t) dup_fence;
+          sync_ci.handle_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+          sync_ci.semaphore_type = VK_SEMAPHORE_TYPE_TIMELINE;
+          sync_ci.import_flags = 0;
 
-            if (pyrowave_sync_object_create(&sync_ci, &entry.sync) != PYROWAVE_SUCCESS || !entry.sync) {
-              CloseHandle(dup_fence);
-              entry.reset();
-              BOOST_LOG(warning) << "[VIPLE-PYROWAVE] Failed to import D3D11 shared fence into Vulkan";
-              return false;
-            }
+          if (pyrowave_sync_object_create(&sync_ci, &entry.sync) != PYROWAVE_SUCCESS || !entry.sync) {
+            CloseHandle(dup_fence);
+            entry.reset();
+            BOOST_LOG(warning) << "[VIPLE-PYROWAVE] Failed to import D3D11 shared fence into Vulkan";
+            return false;
           }
         }
 
@@ -449,6 +456,8 @@ namespace pyrowave {
         sw_frame->height = config.height;
         sw_frame->format = dst_fmt;
         if (av_frame_get_buffer(sw_frame.get(), 32) < 0) {
+          // §REVIEW-1215 R019：配置失敗要清掉半初始化的 frame，否則下次 !sw_frame 為 false 會直接用空的 data[]
+          sw_frame.reset();
           return false;
         }
         auto av_cs = video::avcodec_colorspace_from_sunshine_colorspace(colorspace);
@@ -526,8 +535,13 @@ namespace pyrowave {
       if (!ensure_cpu_frames(src_w, src_h)) {
         return false;
       }
+      // §REVIEW-1215 R019：防禦性檢查——sws_scale_frame 與 encode_cpu 都需要有效的目標 frame
+      if (!sw_frame || !sw_frame->data[0]) {
+        BOOST_LOG(error) << "[VIPLE-PYROWAVE] CPU fallback frame is not allocated";
+        return false;
+      }
 
-      if (img && img->data && sws) {
+      if (img && img->data && sws && sws_in_frame) {
         sws_in_frame->data[0] = img->data;
         sws_in_frame->linesize[0] = img->row_pitch;
         if (sws_scale_frame(sws.get(), sw_frame.get(), sws_in_frame.get()) < 0) {

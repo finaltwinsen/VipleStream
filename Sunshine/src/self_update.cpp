@@ -41,8 +41,10 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
 #else
+  #include <cerrno>
   #include <fcntl.h>
   #include <pwd.h>
+  #include <signal.h>
   #include <sys/stat.h>
   #include <sys/wait.h>
   #include <unistd.h>
@@ -926,6 +928,8 @@ if ($needAdmin -and -not $isAdmin) {
     }
 }
 $renamed = @()
+# §REVIEW-1215 R021：記下本次新建的頂層項目，失敗回滾時一併刪除，避免新檔案殘留
+$created = @()
 $stage = ''
 $secureStage = ''
 try {
@@ -958,7 +962,15 @@ try {
     }
     if ($Sha256 -and $Sha256 -ne 'none' -and $Sha256 -ne '-') { Log 'sha256 verified' }
     if (Test-Cancelled) { exit 8 }
-    $stage = Join-Path $WorkDir ('stage-' + [guid]::NewGuid().ToString('N'))
+    # §REVIEW-1215 R021：提權後 stage 不可放在一般使用者可寫的 WorkDir，否則解壓到複製之間可被替換。
+    # 管理員子行程一律解壓到只有 Admin/SYSTEM 可寫的 <install>\config\update。
+    if ($isAdmin) {
+        New-Item -ItemType Directory -Force -Path $secureRoot | Out-Null
+        $stage = Join-Path $secureRoot ('stage-' + [guid]::NewGuid().ToString('N'))
+    }
+    else {
+        $stage = Join-Path $WorkDir ('stage-' + [guid]::NewGuid().ToString('N'))
+    }
     # PowerShell 5.1 在編譯整支腳本時就解析型別字面值，Add-Type 之後的 [ZipFile] 仍會
     # 「找不到類型」；改用 [Type]::GetType 在執行期取型別再呼叫靜態方法。
     $zipType = [Type]::GetType('System.IO.Compression.ZipFile, System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
@@ -1019,6 +1031,10 @@ try {
         if (Test-Path -LiteralPath $dst) {
             Move-Item -LiteralPath $dst -Destination $old -Force
             $script:renamed += ,@($dst, $old)
+        }
+        else {
+            # §REVIEW-1215 R021：本次新建的頂層項目也記下來，回滾時才不會留在安裝目錄
+            $script:created += $dst
         }
         Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force
         $copied++
@@ -1194,6 +1210,11 @@ catch {
             Move-Item -LiteralPath $old -Destination $dst -Force
         } catch { Log ('rollback failed for ' + $dst + ': ' + $_.Exception.Message) }
     }
+    # §REVIEW-1215 R021：移除本次新建、原本不存在的頂層項目
+    for ($i = $created.Count - 1; $i -ge 0; $i--) {
+        try { Remove-Item -LiteralPath $created[$i] -Recurse -Force -ErrorAction SilentlyContinue }
+        catch { Log ('rollback cleanup failed for ' + $created[$i] + ': ' + $_.Exception.Message) }
+    }
     Write-Result ('FAILED ' + $_.Exception.Message)
     try {
         if ($serviceMode) { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
@@ -1312,6 +1333,13 @@ catch {
     }
 
     bool apply_windows(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
+      // §REVIEW-1215 R021：launch_updater() 以安裝目錄當子行程的工作目錄，CLI 給的相對路徑要先轉絕對路徑
+      std::error_code abs_ec;
+      const auto package_abs = std::filesystem::absolute(package, abs_ec);
+      if (abs_ec || package_abs.empty()) {
+        if (error) *error = "cannot resolve package path " + package.string();
+        return false;
+      }
       const auto work = update_dir();
       if (work.empty()) {
         if (error) *error = "no writable update directory";
@@ -1339,9 +1367,9 @@ catch {
       // 這裡算出目前檔案的雜湊傳給腳本；提權後腳本對複本再算一次，換掉就會被擋下。
       std::string package_sha = rel.asset_sha256;
       if (package_sha.empty()) {
-        package_sha = sha256_file(package);
+        package_sha = sha256_file(package_abs);
         if (package_sha.size() != 64) {
-          if (error) *error = "cannot compute sha256 of " + package.string();
+          if (error) *error = "cannot compute sha256 of " + package_abs.string();
           return false;
         }
         BOOST_LOG(info) << "[VIPLE-UPDATE] local package sha256 " << package_sha;
@@ -1362,12 +1390,12 @@ catch {
       // CLI 行程自己也是 InstallPath 下的 viplestream-server.exe，腳本收行程時要跳過它
       const DWORD caller_pid = tray_mode ? 0 : GetCurrentProcessId();
       launched_t child;
-      if (!launch_updater(script, package, package_sha, script_sha, rel, work, marker, phase, cancel,
+      if (!launch_updater(script, package_abs, package_sha, script_sha, rel, work, marker, phase, cancel,
                           parent_pid, caller_pid, child, error)) {
         return false;
       }
       BOOST_LOG(info) << "[VIPLE-UPDATE] updater launched (pid " << child.pid << ") script=" << script.string()
-                      << " package=" << package.string() << " service=" << service << " tray=" << tray_mode;
+                      << " package=" << package_abs.string() << " service=" << service << " tray=" << tray_mode;
       const auto log_file = install_dir() / "config" / "self_update.log";
 
       if (!tray_mode) {
@@ -1472,9 +1500,42 @@ catch {
         _exit(127);
       }
       int status = 0;
-      if (waitpid(pid, &status, 0) < 0) return -1;
-      if (WIFEXITED(status)) return WEXITSTATUS(status);
-      return -1;
+      // §REVIEW-1215 R021：原本 waitpid(..., 0) 會無限期等 pkexec／sudo（甚至等密碼框），關機時 shutdown() join worker 就卡死。
+      // 改成非阻塞輪詢；取消時送 SIGTERM，2 秒內沒收就 SIGKILL，讓 worker 能回應關機。
+      for (;;) {
+        const pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+          if (WIFEXITED(status)) return WEXITSTATUS(status);
+          return -1;
+        }
+        if (r < 0) {
+          if (errno == EINTR) continue;
+          return -1;
+        }
+        if (g_cancel.load()) {
+          BOOST_LOG(info) << "[VIPLE-UPDATE] cancelling child process during shutdown";
+          kill(pid, SIGTERM);
+          bool reaped = false;
+          for (int i = 0; i < 40; ++i) {
+            const pid_t rr = waitpid(pid, &status, WNOHANG);
+            if (rr == pid) {
+              reaped = true;
+              break;
+            }
+            if (rr < 0 && errno != EINTR) {
+              reaped = true;
+              break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          }
+          if (!reaped) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+          }
+          return -1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
     }
 
     // §SELF-UPDATE：背景路徑用這個判斷要不要跳過 pkexec。-n 失敗就代表一定會互動或直接失敗。
@@ -1507,6 +1568,9 @@ catch {
       std::error_code ec;
       const std::string helper = installed_helper();
       const auto script = dir / "self_update.sh";
+      // §REVIEW-1215 R021：已知沒有 root 端 helper 時，備援腳本放在目前使用者 0700 目錄並由 root 執行，
+      // 同 uid 的其他行程可在授權前替換；這是既有決策（§SELF-UPDATE (4)），可攜版尚無可搬移的 root helper，
+      // 保留備援以免舊版或可攜版無法更新。
       if (helper.empty()) {
         std::ofstream out(script, std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -1614,6 +1678,7 @@ catch {
         if (rc == 0) {
           std::vector<std::string> cap_cmd;
           if (helper.empty()) {
+            // §REVIEW-1215 R021：已知可攜版沒有 root 端 helper，--portable-setcap 同樣經使用者目錄腳本提權（既有決策，見上）
             cap_cmd = {"/bin/sh", script.string(), "--portable-setcap", layout.root};
           }
           else {

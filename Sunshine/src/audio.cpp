@@ -3,6 +3,7 @@
  * @brief Definitions for audio capture and encoding.
  */
 // standard includes
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -88,6 +89,12 @@ namespace audio {
     },
   };
 
+  // §REVIEW-1215 R001：open_capture 與 is_audio_ctx_sink_available 共用同一個選 sink 規則：
+  // config::audio.sink 優先，空字串時才退回 ctx.sink.host
+  static const std::string *preferred_sink(const audio_ctx_t &ctx) {
+    return config::audio.sink.empty() ? &ctx.sink.host : &config::audio.sink;
+  }
+
   void encodeThread(sample_queue_t samples, config_t config, void *channel_data) {
     auto packets = mail::man->queue<packet_t>(mail::audio_packets);
     const int stream_index = map_stream(config.channels, config.flags[config_t::HIGH_QUALITY]);
@@ -150,11 +157,11 @@ namespace audio {
 
       // §Q.r1 diag: 確認 encodeThread 有在 push packet
       {
-        static bool encode_once = false;
-        if (!encode_once) {
+        // §REVIEW-1215 R001：多場 session 的音訊編碼執行緒會同時進來，旗標改用 atomic 避免資料競爭
+        static std::atomic_bool encode_once {false};
+        if (!encode_once.exchange(true, std::memory_order_relaxed)) {
           BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q.r1 encodeThread: first audio packet pushed"
                           << " bytes=" << bytes;
-          encode_once = true;
         }
       }
     }
@@ -272,10 +279,8 @@ namespace audio {
       // 1. Virtual sink
       // 2. Audio sink
       // 3. Host
-      std::string *sink = &ref->sink.host;
-      if (!config::audio.sink.empty()) {
-        sink = &config::audio.sink;
-      }
+      // §REVIEW-1215 R001：與 is_audio_ctx_sink_available 共用 preferred_sink（audio_sink 優先，空字串才退回 host）
+      const std::string *sink = preferred_sink(*ref.operator->());
 
       // Prefer the virtual sink if host playback is disabled or there's no other sink
       if (ref->sink.null && (!config.flags[config_t::HOST_AUDIO] || sink->empty())) {
@@ -375,6 +380,7 @@ namespace audio {
     auto reinit_mic = [&]() {
       set_state(audio_hb::capture_reinit);
       mic.reset();
+      // §REVIEW-1215 R001：已確認 mail::shutdown 事件只會以 raise(true) 結束、不會呼叫 stop()；view(5s) 逾時回空值，所以失敗時每 5 秒重試，不會忙迴圈
       do {
         mic = control->microphone(stream.mapping, stream.channelCount, stream.sampleRate, frame_size, continuous_audio, host_audio);
         if (!mic) {
@@ -556,12 +562,13 @@ namespace audio {
       return false;
     }
 
-    const std::string &sink = ctx.sink.host.empty() ? config::audio.sink : ctx.sink.host;
-    if (sink.empty()) {
+    // §REVIEW-1215 R001：檢查實際會用的 sink（open_capture 的規則：audio_sink 優先，空字串才退回 host）
+    const std::string *sink = preferred_sink(ctx);
+    if (sink->empty()) {
       return false;
     }
 
-    return ctx.control->is_sink_available(sink);
+    return ctx.control->is_sink_available(*sink);
   }
 
   int map_stream(int channels, bool quality) {
@@ -611,6 +618,7 @@ namespace audio {
     }
 
     // Change back to the host sink, unless there was none
+    // §REVIEW-1215 R001：這裡是還原開場前的 host sink，語意與 open_capture／is_audio_ctx_sink_available 的選 sink 規則不同，維持原樣
     const std::string &sink = ctx.sink.host.empty() ? config::audio.sink : ctx.sink.host;
     if (!sink.empty()) {
       // Best effort, it's allowed to fail

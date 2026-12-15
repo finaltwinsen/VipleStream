@@ -23,12 +23,15 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -47,6 +50,7 @@
   #include <signal.h>
   #include <sys/types.h>
   #include <sys/wait.h>
+  #include <unistd.h>
 #endif
 
 #include <nlohmann/json.hpp>
@@ -315,13 +319,23 @@ namespace tailscale_path {
       std::string error;
     };
 
-    struct file_guard {
-      std::filesystem::path path;
+    // §REVIEW-1215 R023：暫存輸出放在私有目錄；guard 依序刪檔再刪目錄（目錄必須在檔案之後刪）
+    struct output_guard {
+      std::filesystem::path dir;
+      std::filesystem::path out;
+      std::filesystem::path err;
 
-      ~file_guard() {
-        if (!path.empty()) {
-          std::error_code ec;
-          std::filesystem::remove(path, ec);
+      ~output_guard() {
+        std::error_code ec;
+        if (!out.empty()) {
+          std::filesystem::remove(out, ec);
+        }
+        if (!err.empty()) {
+          std::filesystem::remove(err, ec);
+        }
+        if (!dir.empty()) {
+          ec.clear();
+          std::filesystem::remove(dir, ec);
         }
       }
     };
@@ -391,22 +405,50 @@ namespace tailscale_path {
         return r;
       }
 
-      static std::atomic<std::uint64_t> seq {0};
-      std::filesystem::path out_path;
-      std::filesystem::path err_path;
+      // §REVIEW-1215 R023：原本用可預測的 <temp>/viple-ts-path-<seq>.out/.err 直接開檔，子行程再以路徑重開；
+      // 共用 /tmp 的其他使用者可預先放同名符號連結讓 server 覆寫任意檔案，也能讀到 status JSON。
+      // 改成先建立只有自己能進的私有暫存目錄（POSIX 用 mkdtemp 的 0700；Windows 用隨機名稱 create_directory），
+      // 輸出檔只放在目錄內，不再使用可預測路徑。
+      output_guard guard;
       try {
-        const auto dir = std::filesystem::temp_directory_path();
-        const auto id = seq.fetch_add(1, std::memory_order_relaxed);
-        out_path = dir / ("viple-ts-path-" + std::to_string(id) + ".out");
-        err_path = dir / ("viple-ts-path-" + std::to_string(id) + ".err");
-        std::ofstream(out_path, std::ios::trunc | std::ios::binary).close();
-        std::ofstream(err_path, std::ios::trunc | std::ios::binary).close();
+        const auto base = std::filesystem::temp_directory_path();
+#ifdef _WIN32
+        std::random_device rd;
+        for (int attempt = 0; attempt < 8 && guard.dir.empty(); ++attempt) {
+          char suffix[33];
+          const std::uint64_t hi = (static_cast<std::uint64_t>(rd()) << 32) | rd();
+          const std::uint64_t lo = (static_cast<std::uint64_t>(rd()) << 32) | rd();
+          std::snprintf(suffix, sizeof(suffix), "%016llx%016llx",
+                        static_cast<unsigned long long>(hi), static_cast<unsigned long long>(lo));
+          auto dir = base / ("viple-ts-path-" + std::string(suffix));
+          std::error_code ec;
+          if (std::filesystem::create_directory(dir, ec) && !ec) {
+            guard.dir = std::move(dir);
+          }
+        }
+        if (guard.dir.empty()) {
+          throw std::runtime_error("cannot create private temporary directory");
+        }
+#else
+        std::string tmpl = (base / "viple-ts-path-XXXXXX").string();
+        std::vector<char> tmpl_buf(tmpl.begin(), tmpl.end());
+        tmpl_buf.push_back('\0');
+        const char *made = ::mkdtemp(tmpl_buf.data());
+        if (made == nullptr) {
+          throw std::runtime_error("cannot create private temporary directory");
+        }
+        guard.dir = std::filesystem::path(made);
+#endif
+        guard.out = guard.dir / "out";
+        guard.err = guard.dir / "err";
+        std::ofstream(guard.out, std::ios::trunc | std::ios::binary).close();
+        std::ofstream(guard.err, std::ios::trunc | std::ios::binary).close();
       } catch (const std::exception &e) {
         r.error = e.what();
         return r;
       }
-      file_guard out_guard {out_path};
-      file_guard err_guard {err_path};
+      const auto &out_path = guard.out;
+      const auto &err_path = guard.err;
 
       // child 放在 try 外面：丟例外時先用 kill_child 收掉，避免解構子再呼叫無逾時的 terminate()。
       std::optional<bp::child> child;
@@ -618,9 +660,11 @@ namespace tailscale_path {
       if (s.privilege_blocked || r.interrupted) {
         return true;
       }
+      // §REVIEW-1215 R023：只有輸出文字明確指出權限問題才整場停用 restun/rebind；
+      // 非零退出可能是 daemon 暫時停止／重啟或 CLI 版本不支援，不可當成永久權限不足（保留參數介面）。
+      (void) exit_counts;
       const bool text = has_privilege_text(r.stderr_text) || has_privilege_text(r.error) || (scan_stdout && has_privilege_text(r.stdout_text));
-      const bool code = exit_counts && r.launched && !r.timed_out && r.exit_code != 0;
-      if (!text && !code) {
+      if (!text) {
         return true;
       }
       s.privilege_blocked = true;
@@ -1252,23 +1296,31 @@ namespace tailscale_path {
     std::uint64_t gen = 0;
     bool started = false;
     std::string start_error;
+    std::string new_ip = *ip;
     {
       std::lock_guard lk(eng->mu);
       if (!eng->shutting_down.load(std::memory_order_acquire)) {
         // 順手收掉已經結束的舊監看。還在跑的留在清單裡，看到代號變了會自己停。
         finished = take_finished_workers(*eng);
-        gen = eng->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (gen == 0) {
-          // 0 留給「沒有監看」。繞回時再加一次。
-          gen = eng->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+        // §REVIEW-1215 R023：先在鎖內算出候選代號，等執行緒真的建立成功才發布 generation／client_ip；
+        // 原本先加 generation 再建 thread，建構失敗的還原窗口會讓舊 watcher 看到新代號而自行結束，client_ip 也沒還原。
+        auto next_gen = eng->generation.load(std::memory_order_acquire) + 1;
+        if (next_gen == 0) {
+          // 0 留給「沒有監看」，繞回時跳過。
+          next_gen = 1;
         }
-        eng->client_ip = *ip;
         auto done = std::make_shared<std::atomic<bool>>(false);
+        auto gate = std::make_shared<std::atomic<bool>>(false);
         try {
-          std::thread worker([eng, gen, ip = *ip, done]() {
+          eng->workers.reserve(eng->workers.size() + 1);
+          std::thread worker([eng, next_gen, ip = *ip, done, gate]() {
+            // 等 on_session_start 在鎖內發布新世代與 client_ip 後才開始，避免搶先看到舊 generation 就結束
+            while (!gate->load(std::memory_order_acquire)) {
+              std::this_thread::yield();
+            }
             try {
               try {
-                watch_session(eng, gen, ip);
+                watch_session(eng, next_gen, ip);
               } catch (const std::exception &e) {
                 if (log_ok(*eng)) {
                   BOOST_LOG(error) << "[VIPLE-TS-PATH] watcher failed: "sv << e.what();
@@ -1283,12 +1335,13 @@ namespace tailscale_path {
             done->store(true, std::memory_order_release);
           });
           eng->workers.push_back(tracked_worker {std::move(worker), std::move(done)});
+          gen = next_gen;
+          eng->generation.store(gen, std::memory_order_release);
+          eng->client_ip.swap(new_ip);
+          gate->store(true, std::memory_order_release);
           started = true;
         } catch (const std::exception &e) {
-          // 執行緒沒生出來。鎖還在手上，代號若沒被人再加過就退回，舊監看繼續。
-          if (eng->generation.load(std::memory_order_relaxed) == gen) {
-            eng->generation.store(gen - 1, std::memory_order_release);
-          }
+          // 執行緒沒生出來：世代與 client_ip 都還沒動過，舊監看繼續。
           start_error = e.what();
         }
       }

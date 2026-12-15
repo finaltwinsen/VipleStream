@@ -35,7 +35,9 @@
 #else
   #include <display_device/logging.h>
 #endif
-#ifndef _WIN32
+#ifdef _WIN32
+  #include <windows.h>
+#else
   // log 輪替前確認沒有別的行程在寫同一個檔（flock）
   #include <fcntl.h>
   #include <sys/file.h>
@@ -222,13 +224,17 @@ namespace logging {
         open_fresh(false);
       }
 
-#ifndef _WIN32
       ~rotating_log_buf_t() override {
+#ifdef _WIN32
+        if (lock_handle_ != INVALID_HANDLE_VALUE) {
+          CloseHandle(lock_handle_);
+        }
+#else
         if (lock_fd_ >= 0) {
           ::close(lock_fd_);
         }
-      }
 #endif
+      }
 
       bool is_open() const {
         return file_.is_open();
@@ -313,9 +319,17 @@ namespace logging {
       // POSIX 的 rename 對開著的檔照樣成功：服務在跑時又手動啟動一次，會把運作中那個行程的 log 改名成 `.1`，
       // 再啟動兩次就被刪掉。所以輪替前先對 `<檔>.lock` 取獨佔鎖，持有到行程結束；取不到（或鎖檔開不了）就不輪替。
       // O_CLOEXEC：鎖不可以留給子行程，也不可以跨過「重啟」的 execv（新的映像要重新取得）。
-      // Windows 不必：寫入中的檔改不了名（開檔的共享模式），輪替自己會退回截斷。
+      // §REVIEW-1215 R004：Windows 原本直接回 true，第二個行程照常 shift_old_files（改名失敗）後仍以 trunc 開檔；
+      // Windows CRT 的 std::filebuf 允許其它行程再開同一個檔，結果把服務正在寫的 log 截斷。改成共用 `<檔>.lock`：
+      // 以共享模式 0 開檔並持有到行程結束，拿不到（已被別的行程持有）就當成有別的寫入者，只 append、不輪替、不截斷。
       bool lock_as_writer() {
 #ifdef _WIN32
+        const auto lock_path = fs::path {path_ + ".lock"};
+        HANDLE h = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+          return false;
+        }
+        lock_handle_ = h;
         return true;
 #else
         lock_fd_ = ::open((path_ + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -494,7 +508,9 @@ namespace logging {
       fs::path tmp_;
       bool have_paths_ = false;
       bool other_writer_ = false;  // 別的行程正在寫同一個檔：不輪替
-#ifndef _WIN32
+#ifdef _WIN32
+      HANDLE lock_handle_ = INVALID_HANDLE_VALUE;  // 持有 `<檔>.lock` 的獨佔（共享模式 0）handle
+#else
       int lock_fd_ = -1;
 #endif
       std::filebuf file_;

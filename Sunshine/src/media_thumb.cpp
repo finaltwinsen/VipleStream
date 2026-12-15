@@ -38,6 +38,7 @@
   #include <wincodec.h>
 #elif defined(__linux__)
   #include <cstdlib>
+  #include <sys/stat.h>
   #include <unistd.h>
 
   #include <boost/process/v1.hpp>
@@ -310,6 +311,16 @@ namespace media_share {
       return false;
     }
 
+    struct temp_dir_t {
+      fs::path path;
+      ~temp_dir_t() {
+        if (!path.empty()) {
+          std::error_code ec;
+          fs::remove_all(path, ec);
+        }
+      }
+    };
+
     bool run_tool(const fs::path &tool, const std::vector<std::string> &args, const fs::path &out,
                   std::chrono::steady_clock::time_point deadline, thumb_result_t *r) {
       namespace bp = boost::process::v1;
@@ -331,7 +342,15 @@ namespace media_share {
         r->error = e.what();
         return false;
       }
-      const bool ok = read_file(out, &r->data);
+      // §REVIEW-1215 R004：輸出只信一般檔（lstat 不跟隨連結，S_ISREG 排除符號連結／目錄）
+      struct stat st {};
+      const bool regular = ::lstat(out.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+      bool ok = false;
+      if (regular) {
+        ok = read_file(out, &r->data);
+      } else if (r->error.empty()) {
+        r->error = "thumbnail tool produced no regular file";
+      }
       fs::remove(out, ec);
       if (ok) {
         r->content_type = "image/jpeg";
@@ -347,8 +366,24 @@ namespace media_share {
         return r;
       }
       const auto deadline = std::chrono::steady_clock::now() + k_thumb_timeout;
-      static std::atomic<unsigned> counter {0};
-      const fs::path out = fs::temp_directory_path() / ("viple-thumb-" + std::to_string(getpid()) + "-" + std::to_string(counter++) + ".jpg");
+      // §REVIEW-1215 R004：原本把可預測檔名直接放在共用 /tmp 再刪掉重開，別人可先放同名符號連結讓 server 權限覆寫目標。
+      // 改用 mkdtemp 建 0700 私有目錄，輸出放裡面；temp_dir_t 在成功、失敗、逾時都會清掉整個目錄。
+      std::error_code tmp_ec;
+      const auto tmp_base = fs::temp_directory_path(tmp_ec);
+      if (tmp_ec) {
+        r.error = "no temporary directory: " + tmp_ec.message();
+        return r;
+      }
+      std::string tmpl = (tmp_base / "viple-thumb-XXXXXX").string();
+      std::vector<char> tmpl_buf(tmpl.begin(), tmpl.end());
+      tmpl_buf.push_back('\0');
+      const char *made = ::mkdtemp(tmpl_buf.data());
+      if (made == nullptr) {
+        r.error = "cannot create private temporary directory";
+        return r;
+      }
+      temp_dir_t tmp_dir {fs::path(made)};
+      const fs::path out = tmp_dir.path / "thumb.jpg";
       const std::string w = std::to_string(k_thumb_width);
       if (const auto t = bp::search_path("ffmpegthumbnailer"); !t.empty()) {
         if (run_tool(t.string(), {"-i", path.string(), "-o", out.string(), "-c", "jpeg", "-s", w, "-q", "7"}, out, deadline, &r)) {
@@ -408,34 +443,50 @@ namespace media_share {
       *error = "too many thumbnail requests in progress";
       return false;
     }
-    auto prom = std::make_shared<std::promise<thumb_result_t>>();
-    auto fut = prom->get_future();
-    // 在自己的執行緒做（Windows 要 STA；卡住時這條請求照樣在期限內回應，那條執行緒自己收尾）
-    std::thread([prom, path, gen, now_ms]() {
-      thumb_result_t r;
-      {
-        std::lock_guard<std::mutex> lk(gen->serial);
-        gen->busy_since_ms.store(now_ms());
-        // §REVIEW-1207：這是 detach 的執行緒，例外跑出去會 std::terminate 整個 server
-        // （temp_directory_path、Windows 上 path.string() 轉碼、search_path 都會丟）。一張縮圖失敗就只回錯誤。
-        try {
+    std::shared_ptr<std::promise<thumb_result_t>> prom;
+    std::future<thumb_result_t> fut;
+    std::thread worker;
+    try {
+      prom = std::make_shared<std::promise<thumb_result_t>>();
+      fut = prom->get_future();
+      // 在自己的執行緒做（Windows 要 STA；卡住時這條請求照樣在期限內回應，那條執行緒自己收尾）
+      worker = std::thread([prom, path, gen, now_ms]() {
+        thumb_result_t r;
+        {
+          std::lock_guard<std::mutex> lk(gen->serial);
+          gen->busy_since_ms.store(now_ms());
+          // §REVIEW-1207：這是 detach 的執行緒，例外跑出去會 std::terminate 整個 server
+          // （temp_directory_path、Windows 上 path.string() 轉碼、search_path 都會丟）。一張縮圖失敗就只回錯誤。
+          try {
   #ifdef _WIN32
-          r = shell_thumbnail(path);
+            r = shell_thumbnail(path);
   #else
-          r = linux_thumbnail(path);
+            r = linux_thumbnail(path);
   #endif
-        } catch (const std::exception &e) {
-          r = thumb_result_t {};
-          r.error = std::string("thumbnail failed: ") + e.what();
-        } catch (...) {
-          r = thumb_result_t {};
-          r.error = "thumbnail failed";
+          } catch (const std::exception &e) {
+            r = thumb_result_t {};
+            r.error = std::string("thumbnail failed: ") + e.what();
+          } catch (...) {
+            r = thumb_result_t {};
+            r.error = "thumbnail failed";
+          }
+          gen->busy_since_ms.store(0);
         }
-        gen->busy_since_ms.store(0);
-      }
+        gen->pending.fetch_sub(1);
+        prom->set_value(std::move(r));
+      });
+    } catch (const std::exception &e) {
+      // §REVIEW-1215 R004：make_shared／thread 建立失敗（bad_alloc、system_error）原本會逃出 detach 的請求執行緒
+      // 讓 server terminate，且 pending 名額沒有歸還。這裡收回名額並回錯誤。
       gen->pending.fetch_sub(1);
-      prom->set_value(std::move(r));
-    }).detach();
+      *error = std::string("thumbnail worker failed: ") + e.what();
+      return false;
+    } catch (...) {
+      gen->pending.fetch_sub(1);
+      *error = "thumbnail worker failed";
+      return false;
+    }
+    worker.detach();
     if (fut.wait_for(k_wait_timeout) != std::future_status::ready) {
       *error = "timed out";
       return false;

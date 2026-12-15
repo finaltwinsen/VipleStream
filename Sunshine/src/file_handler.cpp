@@ -50,6 +50,11 @@ namespace file_handler {
     }
 
     out << contents;
+    out.flush();
+    // §REVIEW-1215 R002：磁碟滿或寫入失敗時要回傳 -1，呼叫端才不會把截斷的檔案當成功。
+    if (!out.good()) {
+      return -1;
+    }
 
     return 0;
   }

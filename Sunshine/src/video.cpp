@@ -1985,9 +1985,11 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     // M1b S1-08（§C.5）：VR 擷取不列舉桌面顯示器（display_vr_t 依 adapter 規則選 adapter，不碰 output）
+    // §REVIEW-1215 R024：palvr（captureSource=2）的 display_palvr_t 同樣依 palvr bridge 的 adapter 建 device、
+    // 不讀 display_name（display_base.cpp／display_palvr.cpp 的契約），所以和 =1 一樣不列舉桌面輸出。
     int disp_source = capture_ctxs.front().config.captureSource;
     std::shared_ptr<platf::display_t> disp;
-    if (disp_source == 1) {
+    if (disp_source == 1 || disp_source == 2) {
       disp = platf::display(encoder.platform_formats->dev_type, "", capture_ctxs.front().config);
     } else {
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
@@ -2000,6 +2002,7 @@ namespace video {
 
     // M1b S1-08（§C.3）：VR 影像 3456×1728×4 ≈ 23.9 MB，池子上限降到 6（省 ~140 MB VRAM）。
     // 執行緒啟動時決定，之後不變：前一個桌面擷取執行緒還在時接上的 VR ctx 仍是 12 張（ops-m16）。
+    // §REVIEW-1215 R024：palvr（=2）暫維持 12 張（不影響正確性，只是多餘 VRAM；高負載下 6 張是否夠用需實機確認，先不動）。
     const int capture_buffer_size = disp_source == 1 ? 6 : 12;
     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
 
@@ -2147,7 +2150,8 @@ namespace video {
         }
 
         // M1b S1-08（§C.5）：VR 忽略 switch_display（Ctrl+Alt+Shift+F* 切換的是桌面顯示器）
-        if (disp_source != 1 && switch_display_event->peek()) {
+        // §REVIEW-1215 R024：palvr（=2）也不截桌面 output，桌面切換事件不該讓它重建 display。
+        if (disp_source != 1 && disp_source != 2 && switch_display_event->peek()) {
           artificial_reinit = true;
           return false;
         }
@@ -2167,6 +2171,8 @@ namespace video {
       // DEVICE_REMOVED／TDR 時失敗）原本直接結束整條擷取＝串流斷線。改成有上限的 reinit：10 秒內前兩次當 reinit
       // （重建 display 與編碼器、client 看到一次 IDR），第三次才照舊結束。VR（display_vr_t）不套用：它的 error
       // 包含刻意的停止（NETBENCH 片段解碼放棄），且 VR display 重建失敗時重建迴圈會無限重試，行為照舊。
+      // §REVIEW-1215 R024：palvr（=2）的 capture_e::error 只代表裝置／資源失敗，不是刻意停止，仍套用這裡的
+      // 有限次 reinit 重試；只有 display_vr_t（=1）排除。
       if (status == platf::capture_e::error && disp_source != 1) {
         const auto now = std::chrono::steady_clock::now();
         std::erase_if(recent_capture_errors, [&](const auto &t) {
@@ -2227,8 +2233,13 @@ namespace video {
                   continue;
                 }
 
+                // §REVIEW-1215 R024：peek() 回傳後鎖已放開，編碼執行緒可能在這之間把最後一張影像取走；
+                // 無參數 pop() 會阻塞等待下一次 raise()，但擷取執行緒是唯一 producer，等不到就死結。
+                // 改用 pop(0ms) 非阻塞取出，peek() 先擋住 MinGW 上空佇列 pop(0ms) 多睡一個計時週期的問題。
                 while (capture_ctx->images->peek()) {
-                  capture_ctx->images->pop();
+                  if (!capture_ctx->images->pop(0ms)) {
+                    break;
+                  }
                 }
 
                 ++capture_ctx;
@@ -2265,8 +2276,9 @@ namespace video {
               const auto &cfg = display_config_for(capture_ctxs);
               disp_source = cfg.captureSource;
 
-              if (disp_source == 1) {
-                // VR：不列舉桌面、不處理 switch_display（display_vr_t 自己選 adapter）
+              if (disp_source == 1 || disp_source == 2) {
+                // VR／palvr：不列舉桌面、不處理 switch_display（display 自己依 adapter 規則建 device）
+                // §REVIEW-1215 R024：palvr 的 display_palvr_t 忽略 display_name，同 =1 不碰桌面 output。
                 reset_display(disp, encoder.platform_formats->dev_type, "", cfg);
               } else {
                 // Refresh display names since a display removal might have caused the reinitialization
@@ -2570,6 +2582,11 @@ namespace video {
     avcodec_ctx_t ctx;
     for (int retries = 0; retries < 2; retries++) {
       ctx.reset(avcodec_alloc_context3(codec));
+      // §REVIEW-1215 R024：OOM 時 avcodec_alloc_context3 會回 nullptr，原本直接解參考而崩潰。
+      if (!ctx) {
+        BOOST_LOG(error) << "Couldn't allocate AVCodecContext for ["sv << video_format.name << ']';
+        return nullptr;
+      }
       ctx->width = config.width;
       ctx->height = config.height;
       ctx->time_base = AVRational {1, config.framerate};
@@ -2851,29 +2868,36 @@ namespace video {
     if (colorspace_is_hdr(colorspace)) {
       SS_HDR_METADATA hdr_metadata;
       if (disp->get_hdr_metadata(hdr_metadata)) {
+        // §REVIEW-1215 R024：兩個 side data 配置失敗會回 nullptr，原本直接寫入欄位；失敗時記錯並跳過該段 metadata。
         auto mdm = av_mastering_display_metadata_create_side_data(frame.get());
+        if (!mdm) {
+          BOOST_LOG(error) << "Couldn't allocate mastering display metadata side data"sv;
+        } else {
+          mdm->display_primaries[0][0] = av_make_q(hdr_metadata.displayPrimaries[0].x, 50000);
+          mdm->display_primaries[0][1] = av_make_q(hdr_metadata.displayPrimaries[0].y, 50000);
+          mdm->display_primaries[1][0] = av_make_q(hdr_metadata.displayPrimaries[1].x, 50000);
+          mdm->display_primaries[1][1] = av_make_q(hdr_metadata.displayPrimaries[1].y, 50000);
+          mdm->display_primaries[2][0] = av_make_q(hdr_metadata.displayPrimaries[2].x, 50000);
+          mdm->display_primaries[2][1] = av_make_q(hdr_metadata.displayPrimaries[2].y, 50000);
 
-        mdm->display_primaries[0][0] = av_make_q(hdr_metadata.displayPrimaries[0].x, 50000);
-        mdm->display_primaries[0][1] = av_make_q(hdr_metadata.displayPrimaries[0].y, 50000);
-        mdm->display_primaries[1][0] = av_make_q(hdr_metadata.displayPrimaries[1].x, 50000);
-        mdm->display_primaries[1][1] = av_make_q(hdr_metadata.displayPrimaries[1].y, 50000);
-        mdm->display_primaries[2][0] = av_make_q(hdr_metadata.displayPrimaries[2].x, 50000);
-        mdm->display_primaries[2][1] = av_make_q(hdr_metadata.displayPrimaries[2].y, 50000);
+          mdm->white_point[0] = av_make_q(hdr_metadata.whitePoint.x, 50000);
+          mdm->white_point[1] = av_make_q(hdr_metadata.whitePoint.y, 50000);
 
-        mdm->white_point[0] = av_make_q(hdr_metadata.whitePoint.x, 50000);
-        mdm->white_point[1] = av_make_q(hdr_metadata.whitePoint.y, 50000);
+          mdm->min_luminance = av_make_q(hdr_metadata.minDisplayLuminance, 10000);
+          mdm->max_luminance = av_make_q(hdr_metadata.maxDisplayLuminance, 1);
 
-        mdm->min_luminance = av_make_q(hdr_metadata.minDisplayLuminance, 10000);
-        mdm->max_luminance = av_make_q(hdr_metadata.maxDisplayLuminance, 1);
+          mdm->has_luminance = hdr_metadata.maxDisplayLuminance != 0 ? 1 : 0;
+          mdm->has_primaries = hdr_metadata.displayPrimaries[0].x != 0 ? 1 : 0;
 
-        mdm->has_luminance = hdr_metadata.maxDisplayLuminance != 0 ? 1 : 0;
-        mdm->has_primaries = hdr_metadata.displayPrimaries[0].x != 0 ? 1 : 0;
-
-        if (hdr_metadata.maxContentLightLevel != 0 || hdr_metadata.maxFrameAverageLightLevel != 0) {
-          auto clm = av_content_light_metadata_create_side_data(frame.get());
-
-          clm->MaxCLL = hdr_metadata.maxContentLightLevel;
-          clm->MaxFALL = hdr_metadata.maxFrameAverageLightLevel;
+          if (hdr_metadata.maxContentLightLevel != 0 || hdr_metadata.maxFrameAverageLightLevel != 0) {
+            auto clm = av_content_light_metadata_create_side_data(frame.get());
+            if (!clm) {
+              BOOST_LOG(error) << "Couldn't allocate content light metadata side data"sv;
+            } else {
+              clm->MaxCLL = hdr_metadata.maxContentLightLevel;
+              clm->MaxFALL = hdr_metadata.maxFrameAverageLightLevel;
+            }
+          }
         }
       } else {
         BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
@@ -3083,13 +3107,49 @@ namespace video {
         const auto d = deadline_;
         armed_ = false;
         lk.unlock();
-        const auto now = std::chrono::steady_clock::now();
-        if (d > now) {
-          timer->sleep_for(d - now);
+        // §REVIEW-1215 R024：原本直接 timer->sleep_for(d - now)，解構設定 stop_ 後 join 仍要等原 deadline
+        // （事件驅動桌面最長 1 秒）。Windows 的 condition_variable 逾時在 MinGW 會被拉長到約 16 ms（§ENC-PACE），
+        // 不能改用 wait_until；改成短段 timer 睡眠並在段間檢查 stop_（最多延後一段）。非 Windows 用可被 notify 喚醒的
+        // wait_until，解構時立即結束。
+#ifdef _WIN32
+        constexpr auto kMaxTimerSlice = std::chrono::milliseconds {5};
+        while (true) {
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= d) {
+            break;
+          }
+          {
+            std::lock_guard wait_lk {m_};
+            if (stop_ || (armed_ && deadline_ != d)) {
+              break;
+            }
+          }
+          const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(d - now);
+          const auto slice = remaining < kMaxTimerSlice ?
+                               remaining :
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(kMaxTimerSlice);
+          timer->sleep_for(slice);
         }
+#else
+        {
+          std::unique_lock wait_lk {m_};
+          while (!stop_) {
+            if (armed_ && deadline_ != d) {
+              break;  // 睡的期間被重新 arm 成不同時刻：回到外圈照新 deadline 重排
+            }
+            if (std::chrono::steady_clock::now() >= d) {
+              break;
+            }
+            cv_.wait_until(wait_lk, d);
+          }
+        }
+#endif
         lk.lock();
-        // 睡的期間被重新 arm 成更晚的時刻：這一次不叫醒（下一圈照新的 deadline 睡）
-        if (armed_ && deadline_ > d) {
+        if (stop_) {
+          break;
+        }
+        // 睡的期間被重新 arm 成不同時刻：這一次不叫醒（下一圈照新的 deadline 睡）
+        if (armed_ && deadline_ != d) {
           continue;
         }
         lk.unlock();
@@ -3189,7 +3249,8 @@ namespace video {
     }
     if (!session) {
       // §VR-PROBE-CACHE：探測說可以、真的要用時卻建不起來——快取的結果不可信了，下一次 /launch 重新完整探測
-      if (config.captureSource == 1) {
+      // §REVIEW-1215 R024：captureSource=2（palvr）也是 VR 擷取來源，失敗時清 VR 快取而非桌面快取。
+      if (config.captureSource == 1 || config.captureSource == 2) {
         vr_probe_cache_invalidate("the stream could not create its encoder"sv);
       } else {
         desktop_probe_cache_invalidate("the stream could not create its encoder"sv);  // §PROBE-CACHE-2D：同上
@@ -3258,6 +3319,8 @@ namespace video {
     bool vr_idr_retry_pending = false;  // encoder 沒有 IR、IDR 又在 VR cooldown 內：cooldown 一到就補送
     // §VR-AV1-IDR-FAST（2026-12-14）：LOSS 只能用 IDR 恢復時（AV1 lossHold、作廢參考做不到、encoder 沒有 IR）的間隔，
     // 平常 50 ms、連發退回 300 ms（規則與理由在 vr/vr_loss_idr_gate.h）。上面的 vr_idr_retry_pending 補送也照這個間隔
+    // §REVIEW-1215 R024：依設計 burst 視窗只計 LOSS 路徑換來的 IDR（vr_loss_idr_gate.h 第 17、21 行），
+    // idr_events（client 要求、起播）走 300 ms 冷卻那條路、不計入 burst，所以這裡只有 LOSS 分支呼叫 note()。
     ::vr::loss_idr::pacer_t vr_loss_idr;
     const auto vr_ms = [](std::chrono::steady_clock::time_point t) {
       return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
@@ -4023,6 +4086,8 @@ namespace video {
                 }
               }
             }
+            // §REVIEW-1215 R024：不修——這一輪已排定 IDR 時照樣跳過（IDR 由下一張編出，on_idr_encoded 的記帳會差一輪）；
+            // 改成不跳會讓半速場次連續送出兩張、打亂 client 補幀靠的固定節拍，要真頭盔半速場次實測才能動。
             if (vr_rate_skip) {
               continue;
             }
@@ -4725,7 +4790,8 @@ namespace video {
 
       auto encode_device = make_encode_device(*display, encoder, config);
       if (!encode_device) {
-        if (config.captureSource == 1) {
+        // §REVIEW-1215 R024：captureSource=2（palvr）也是 VR 擷取來源，失敗時清 VR 快取而非桌面快取。
+        if (config.captureSource == 1 || config.captureSource == 2) {
           vr_probe_cache_invalidate("the stream could not create its encode device"sv);  // §VR-PROBE-CACHE（同 encode_run）
         } else {
           desktop_probe_cache_invalidate("the stream could not create its encode device"sv);  // §PROBE-CACHE-2D
@@ -4834,7 +4900,10 @@ namespace video {
 
     session->request_idr_frame();
 
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
+    // §REVIEW-1215 R024：探測原本借用全域 mail::video_packets，會和其他 session／已 stop 的佇列互相干擾（甚至
+    // 取到別人的封包或卡在空指標）；改用本機 mail 的私有佇列，和串流封包完全隔離。
+    auto probe_mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
     while (!packets->peek()) {
       if (encode(1, *session, packets, nullptr, {})) {
         return -1;
@@ -4842,6 +4911,10 @@ namespace video {
     }
 
     auto packet = packets->pop();
+    if (!packet) {
+      BOOST_LOG(error) << "Could not pop probe packet"sv;
+      return -1;
+    }
     if (!packet->is_idr()) {
       BOOST_LOG(error) << "First packet type is not an IDR frame"sv;
 
@@ -5219,8 +5292,13 @@ namespace video {
           std::erase_if(vr_probe_cache, [&](const auto &e) {
             return e.key == key;
           });
-          if (store_key && ps::erase(vr_probe_store, *store_key)) {
-            vr_probe_store_save_locked();
+          if (store_key) {
+            // §REVIEW-1215 R024：命中可能來自行程內快取，落地檔還沒載入；先載入再刪，才能真正把這筆從磁碟清掉，
+            // 免得下次服務啟動又命中同一筆再白白複驗失敗一次。
+            vr_probe_store_load_locked();
+            if (ps::erase(vr_probe_store, *store_key)) {
+              vr_probe_store_save_locked();
+            }
           }
         }
         BOOST_LOG(warning) << "[VIPLE-VR-ENC] probe cache hit ("sv << source << ") but the VR shape no longer validates; running the full probe ms="sv << ms << ' ' << shape_str;
@@ -5333,6 +5411,9 @@ namespace video {
         ok = verdict == pc2d::verdict_e::hit && disp->is_codec_supported(encoder.h264.name, cfg_h264) &&
              disp->is_codec_supported(encoder.codec_from_config(cfg).name, cfg) && validate_config(disp, encoder, cfg) >= 0;
       }
+      // §REVIEW-1215 R024：disp.reset() 之後 !disp 恆為真，原本會把「顯示器開得起來、adapter 身分回空字串、
+      // 複驗編碼失敗」誤報成 could not open the display；在 reset 前保存實際是否開啟成功。
+      const bool disp_opened = static_cast<bool>(disp);
       disp.reset();
       const auto ms = (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
       const auto codec_str = std::format("{}{}", pick.video_format == 2 ? "av1" : pick.video_format == 1 ? "hevc" : "h264", pick.dynamic_range ? "-10bit" : "");
@@ -5340,9 +5421,9 @@ namespace video {
         // 卡換了、HDR 狀態變了、或存的結果現在編不出來：丟掉，交給完整探測下結論。
         // 套回去的全域完整探測一開始就會重設；chosen_encoder 還原成原本的，它拿來決定探測順序
         chosen_encoder = chosen_before;
-        const auto why = !disp && adapter_now.empty() && verdict == pc2d::verdict_e::hit ? std::string_view {"could not open the display"} :
-                         verdict != pc2d::verdict_e::hit                                 ? pc2d::verdict_name(verdict) :
-                                                                                           std::string_view {"revalidation encode failed"};
+        const auto why = !disp_opened && adapter_now.empty() && verdict == pc2d::verdict_e::hit ? std::string_view {"could not open the display"} :
+                         verdict != pc2d::verdict_e::hit                                      ? pc2d::verdict_name(verdict) :
+                                                                                                std::string_view {"revalidation encode failed"};
         desktop_probe_cache_invalidate(why);
         BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << why << ") revalidate="sv << codec_str << " ms="sv << ms;
         return false;

@@ -1168,6 +1168,18 @@ namespace stream {
     std::shared_ptr<::vr::multilink::hub_t> vrLinks;
   };
 
+  // §REVIEW-1215 R022：session->video/audio.peer 由 recv_ping（videoThread／audioThread）寫入，控制與廣播執行緒
+  // 同時讀取；原本直接指派／讀 .address() 是資料競爭，統一經這把鎖取快照與發布（只在 stream.cpp 內存取）。
+  static std::mutex g_sessionPeerMutex;
+  static udp::endpoint peer_snapshot(session_t *session, socket_e type) {
+    std::lock_guard<std::mutex> lk(g_sessionPeerMutex);
+    return type == socket_e::video ? session->video.peer : session->audio.peer;
+  }
+  static void peer_publish(session_t *session, socket_e type, const udp::endpoint &ep) {
+    std::lock_guard<std::mutex> lk(g_sessionPeerMutex);
+    (type == socket_e::video ? session->video.peer : session->audio.peer) = ep;
+  }
+
   // VipleStream 2.0 §VR：這次 control handler 呼叫是否來自 QUIC fallback。flow 0x04 →
   // IDX_ENCRYPTED → reinject 全程在同一個 picoquic IO 執行緒上，所以用 thread_local 標記，
   // VR handler 據此把 viaQuic 計入統計。
@@ -1531,7 +1543,7 @@ namespace stream {
           // 對應 client 端 §Q-ENET-GRACE（壓住 connectionTerminated 對話框）。
           if (config::stream.mpquic_enabled && quic_server::g_listener) {
             auto quicSession = quic_server::g_listener->getSession(
-                session->video.peer.address());
+                peer_snapshot(session, socket_e::video).address());
             if (quicSession && quicSession->isReady()) {
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SERVER-GRACE: ENet disconnected "
                   << "but QUIC session still alive — keeping stream active "
@@ -2059,9 +2071,9 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
     if (tx.viaQuic.load(std::memory_order_relaxed) && quic_server::g_listener) {
       // 跟 audioBroadcastThread 同樣的找法：先用音訊位址，查不到再用影像位址
-      auto qs = quic_server::g_listener->getSession(session->audio.peer.address());
+      auto qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::audio).address());
       if (!qs) {
-        qs = quic_server::g_listener->getSession(session->video.peer.address());
+        qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
       }
       if (qs) {
         const auto qst = qs->audioQueueStats();
@@ -2900,7 +2912,7 @@ namespace stream {
     int64_t rtt_ns = -1;
 #ifdef VIPLE_MPQUIC
     if (config::stream.mpquic_enabled && quic_server::g_listener) {
-      auto quicSession = quic_server::g_listener->getSession(session->video.peer.address());
+      auto quicSession = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
       if (quicSession && quicSession->isReady()) {
         float best = 0;
         for (const auto &s : quicSession->getStats()) {
@@ -4075,6 +4087,7 @@ namespace stream {
       if (!msg.tlv.empty() && msg.tlv[0] == VIPLE_VR_S2C_HAPTIC && vr_link_ctrl(session)) {
         session->vrLinks->send_s2c(std::string_view {(const char *) msg.tlv.data(), msg.tlv.size()});
       }
+      // §REVIEW-1215 R022：msg.tlv 必非空——queue_s2c 擋空、其餘來源（make_tlv／delayed_haptics）皆至少 2 bytes，故回 -1 時 [0] 不會越界。
       if (send_vr_s2c(session, msg) && ctl.sendFailLogs < 5) {
         ++ctl.sendFailLogs;
         BOOST_LOG(warning) << "[VIPLE-VR-SESSION] failed to send VR_S2C subtype=" << (int) msg.tlv[0]
@@ -5054,7 +5067,7 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
       if (config::stream.mpquic_enabled && quic_server::g_listener) {
         auto quicSession = quic_server::g_listener->getSession(
-            session->video.peer.address());
+            peer_snapshot(session, socket_e::video).address());
         if (quicSession) {
           staleDrops = quicSession->consumeStaleDropsForAbr();
           quicCongested = quicSession->isRecentlyCongested();
@@ -5707,7 +5720,7 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
           if (config::stream.mpquic_enabled && quic_server::g_listener) {
             auto quicSession = quic_server::g_listener->getSession(
-                session->video.peer.address());
+                peer_snapshot(session, socket_e::video).address());
             if (quicSession) {
               quicSession->requestPathReevaluation();
             }
@@ -6196,7 +6209,7 @@ namespace stream {
             std::vector<::vr::multilink::hello_link_t> hello;
             if (!t_ctrl_via_quic && ::vr::multilink::parse_hello(fp + foff + 2, flen, hello)) {
               std::array<uint8_t, 4> primary {};
-              if (const auto addr = session->video.peer.address(); addr.is_v4()) {
+              if (const auto addr = peer_snapshot(session, socket_e::video).address(); addr.is_v4()) {
                 primary = addr.to_v4().to_bytes();
               } else if (addr.is_v6() && addr.to_v6().is_v4_mapped()) {
                 primary = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6()).to_bytes();
@@ -6254,7 +6267,7 @@ namespace stream {
           std::vector<::vr::multilink::hello_link_t> hello;
           if (session->vrLinks && !t_ctrl_via_quic && ::vr::multilink::parse_hello(body, len, hello)) {
             std::array<uint8_t, 4> primary {};
-            if (const auto addr = session->video.peer.address(); addr.is_v4()) {
+            if (const auto addr = peer_snapshot(session, socket_e::video).address(); addr.is_v4()) {
               primary = addr.to_v4().to_bytes();
             } else if (addr.is_v6() && addr.to_v6().is_v4_mapped()) {
               primary = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6()).to_bytes();
@@ -6521,6 +6534,7 @@ namespace stream {
       std::vector<uint8_t> plaintext;
       bool decryptFailed;
       {
+        // §REVIEW-1215 R022：已知 同場內擷取的 IDX_ENCRYPTED 可用相同 seq 重放；不修的根因 金鑰每場不同、影響僅同場重複輸入，且上游協定無序號規則，加視窗要處理 ENet／QUIC 亂序（做錯會丟正常輸入），需協定層決定。
         // §S11-DECRYPT-LOCK-FIX (review batch 2)：序列化 ENet / QUIC 兩條
         // 路徑的 control 解密。GCM 的 IV 完全由 packet seq 決定（per-packet
         // 獨立），序列化即正確、無順序問題；鎖只包 IV 構造 + decrypt，
@@ -6710,7 +6724,7 @@ namespace stream {
             // QUIC connection close 後 getSession() 回 nullptr → 下輪自然 teardown。
             if (config::stream.mpquic_enabled && quic_server::g_listener) {
               auto quicSession = quic_server::g_listener->getSession(
-                  session->video.peer.address());
+                  peer_snapshot(session, socket_e::video).address());
               if (quicSession && quicSession->isReady()) {
                 session->pingTimeout = now + std::chrono::seconds(5);
                 BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SERVER-GRACE: ping timeout "
@@ -6911,7 +6925,8 @@ namespace stream {
 
     auto &io = ctx.io_context;
 
-    udp::endpoint peer;
+    // §REVIEW-1215 R022：影像／音訊非同步接收各有自己的來源端點；共用一個物件會讓先完成的寫入覆蓋另一個。
+    udp::endpoint peers[2];
 
     std::array<char, 2048> buf[2];
     std::function<void(const boost::system::error_code, size_t)> recv_func[2];
@@ -6961,8 +6976,9 @@ namespace stream {
 
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
+        auto &peer = peers[buf_elem];
         auto fg = util::fail_guard([&]() {
-          sock.async_receive_from(asio::buffer(buf[buf_elem]), peer, 0, recv_func[buf_elem]);
+          sock.async_receive_from(asio::buffer(buf[buf_elem]), peers[buf_elem], 0, recv_func[buf_elem]);
         });
 
         auto type_str = buf_elem ? "AUDIO"sv : "VIDEO"sv;
@@ -7005,8 +7021,8 @@ namespace stream {
     recv_func_init(video_sock, 0, peer_to_video_session);
     recv_func_init(audio_sock, 1, peer_to_audio_session);
 
-    video_sock.async_receive_from(asio::buffer(buf[0]), peer, 0, recv_func[0]);
-    audio_sock.async_receive_from(asio::buffer(buf[1]), peer, 0, recv_func[1]);
+    video_sock.async_receive_from(asio::buffer(buf[0]), peers[0], 0, recv_func[0]);
+    audio_sock.async_receive_from(asio::buffer(buf[1]), peers[1], 0, recv_func[1]);
 
     while (!broadcast_shutdown_event->peek()) {
       io.run();
@@ -7336,7 +7352,7 @@ namespace stream {
       // _session_slots（_session_slots → quic_f3_mutex → _sessionMutex）。
       if (quic_server::g_listener) {
         const bool superseded = session.superseded.load(std::memory_order_acquire);
-        for (const auto &a : {gate->addr, session.video.peer.address()}) {
+        for (const auto &a : {gate->addr, peer_snapshot(&session, socket_e::video).address()}) {
           auto qs = quic_server::g_listener->getSession(a);
           if (qs && qs->clearRecvHandlerIfOwner(gate.get()) && superseded) {
             quic_server::g_listener->retireSession(qs);
@@ -7491,6 +7507,8 @@ namespace stream {
 
   // §REVIEW-1213 H9：廣播執行緒與 session::join 之間的閘門（說明在 bcast_session_gate.h）
   static bcast_gate::registry_t g_bcastGates;
+  // §REVIEW-1215 R022：已知 閘門以 session 指標當 key，舊封包在位址重用後可能被當成新場次送出；不修的根因 封包只帶裸指標，
+  // 加世代要改封包結構與 bcast_session_gate.h（超出本檔範圍），沿用該檔開頭已載明的已知限制。
 
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
@@ -7728,7 +7746,7 @@ namespace stream {
       // present／absent。之後每幀再查只是白拿一次 _sessionMutex（QUIC IO 執行緒 drain 時整段握著它），所以 VR 只查第一幀。
       if (config::stream.mpquic_enabled && quic_server::g_listener && (!vr_force_rtp || !session->vrTxLogged)) {
         quicVideoSession = quic_server::g_listener->getSession(
-            session->video.peer.address());
+            peer_snapshot(session, socket_e::video).address());
       }
       const bool vr_quic_present = quicVideoSession != nullptr;
 #else
@@ -7920,10 +7938,11 @@ namespace stream {
           // §K.5-PER-SESSION（2026-12-06）：狀態記在 session 裡（每場重設），規則仍是「第一次＋狀態轉變」
           const bool found = (quicVideoSession != nullptr);
           if (session->k5VideoLog.note(found)) {
-              auto peerAddr = session->video.peer.address();
+              auto videoPeer = peer_snapshot(session, socket_e::video);
+              auto peerAddr = videoPeer.address();
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 diag: video peer="
                               << peerAddr.to_string()
-                              << " port=" << session->video.peer.port()
+                              << " port=" << videoPeer.port()
                               << " id=" << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str())
                               << " is_v4=" << peerAddr.is_v4()
                               << " is_v6=" << peerAddr.is_v6()
@@ -7937,7 +7956,7 @@ namespace stream {
           static bool logged_once = false;
           if (!logged_once) {
             BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 video routing via QUIC datagram (peer="
-                            << session->video.peer.address().to_string() << ")";
+                            << peer_snapshot(session, socket_e::video).address().to_string() << ")";
             logged_once = true;
           }
           // §Q-IDR-VIA-QUIC v1.5.177 (server 端)：QUIC stream #0 / flow 0x04
@@ -8054,14 +8073,15 @@ namespace stream {
 
         // §BCAST-GUARD：這一幀在單一路徑上的最長一次阻塞送出（≥ k_stall 才記；ms）
         long long frameStallMs = 0;
-        // §VIDEO-SEND-DEADLINE（2026-12-06）：2D 場次的單一路徑送出有期限——這一幀等送出緩衝的總時間
+        // §VIDEO-SEND-DEADLINE（2026-12-06）：單一路徑送出有期限——這一幀等送出緩衝的總時間
         // 上限 max(100 ms, 約 2 個幀週期)（規則在 send_deadline.h）。用完就不送這一幀剩下的部分、之後要關鍵幀。
-        // VR 不限期（照舊等到送得出去；VR 平常走多連線，這條只是退路）
+        // §REVIEW-1215 R022：不修——VR 的退路維持不限期（核對結果：既有決策）；套用期限會讓 VR 在出口卡住時截斷影像幀，而 VR 這條路
+        // 截斷後不會要關鍵幀（下面的 on_frame_sent 只給平面串流），畫面會壞到 client 自己發現為止。要改得連同關鍵幀規則一起設計並實測。
         ::send_deadline::frame_budget_t sendBudget(::send_deadline::frame_budget(session->config.monitor.framerate), !session->vr);
 
         // Pre-resolve tunnel ports (constant for this session)
         const uint16_t tunnel_video_server_port = use_tunnel ? net::map_port(VIDEO_STREAM_PORT) : 0;
-        const uint16_t tunnel_video_peer_port   = use_tunnel ? session->video.peer.port() : 0;
+        const uint16_t tunnel_video_peer_port   = use_tunnel ? peer_snapshot(session, socket_e::video).port() : 0;
 
         // Alias the pre-allocated scratch buffer (lives outside the
         // per-frame loop to reuse capacity across frames).
@@ -8111,7 +8131,8 @@ namespace stream {
           auto &shards = fec::encode(fecEncoder, current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
-          auto peer_address = session->video.peer.address();
+          auto videoPeer = peer_snapshot(session, socket_e::video);
+          auto peer_address = videoPeer.address();
           auto batch_info = platf::batched_send_info_t {
             shards.headers.data(),
             shards.prefixsize,
@@ -8121,7 +8142,7 @@ namespace stream {
             0,
             (uintptr_t) sock.native_handle(),
             peer_address,
-            session->video.peer.port(),
+            videoPeer.port(),
             session->localAddress,
           };
 
@@ -8303,7 +8324,7 @@ namespace stream {
                 session->video.bcastSendSinceUs.store(
                   std::max<long long>(1, std::chrono::duration_cast<std::chrono::microseconds>(sendT0.time_since_epoch()).count()),
                   std::memory_order_relaxed);
-                // §VIDEO-SEND-DEADLINE：socket 是非阻塞的（start_broadcast），等多久由期限決定；VR 是 k_forever（等到送得出去）
+                // §VIDEO-SEND-DEADLINE：socket 是非阻塞的（start_broadcast），等多久由期限決定（VR 不限期）
                 const auto sendDeadline = sendBudget.deadline(sendT0);
                 auto sendResult = platf::send_batch_until(batch_info, sendDeadline);
                 if (sendResult == platf::send_wait_e::failed) {
@@ -8318,7 +8339,7 @@ namespace stream {
                       shards.blocksize,
                       (uintptr_t) sock.native_handle(),
                       peer_address,
-                      session->video.peer.port(),
+                      videoPeer.port(),
                       session->localAddress,
                     };
 
@@ -8604,7 +8625,8 @@ namespace stream {
         (sent ? audioTx.udp : audioTx.dropped).fetch_add(1, std::memory_order_relaxed);
       };
 
-      auto peer_address = session->audio.peer.address();
+      auto audioPeer = peer_snapshot(session, socket_e::audio);
+      auto peer_address = audioPeer.address();
       try {
 #ifdef VIPLE_MPQUIC
         // §K.5 fix: 同 video 路徑 — 以 QUIC session 存在與否決定
@@ -8614,15 +8636,15 @@ namespace stream {
           auto nowAq = std::chrono::steady_clock::now();
           if (nowAq - session->audio.quicCacheAt >= 100ms) {
             session->audio.quicCache = quic_server::g_listener->getSession(
-                session->audio.peer.address());
+                audioPeer.address());
             session->audio.quicCacheAt = nowAq;
             // §LOGFIX-1215 LD-007：音訊與影像各用自己的 peer 位址查 QUIC 連線，而略過 UDP ping（§Q-REMOTE R.1）時
             // 音訊的位址不會更新。音訊這邊查不到、又不知道 client 的 UDP 連接埠時，封包原本只能丟掉；
             // 同一場只有一條 QUIC 連線，改用影像位址查到的那一條。只在「否則一定會丟」時才這樣做，VR 場次不動。
             bool viaVideoPeer = false;
             if (!session->audio.quicCache && !session->vr && !session->flatMl &&
-                session->audio.peer.port() == 0 && session->audio.learnedPort.load() == 0) {
-              session->audio.quicCache = quic_server::g_listener->getSession(session->video.peer.address());
+                audioPeer.port() == 0 && session->audio.learnedPort.load() == 0) {
+              session->audio.quicCache = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
               viaVideoPeer = session->audio.quicCache != nullptr;
             }
             if (viaVideoPeer != session->audio.quicViaVideoPeer) {
@@ -8644,14 +8666,14 @@ namespace stream {
           // §K.5-PER-SESSION（2026-12-06）：狀態記在 session 裡（每場重設），規則仍是「第一次＋狀態轉變」
           const bool found = (quicAudioSession != nullptr);
           if (session->audio.k5Log.note(found)) {
-            auto audioPeer = session->audio.peer.address();
-            const uint16_t audioPeerPort = session->audio.peer.port() != 0 ? session->audio.peer.port() : session->audio.learnedPort.load();
+            auto audioAddr = audioPeer.address();
+            const uint16_t audioPeerPort = audioPeer.port() != 0 ? audioPeer.port() : session->audio.learnedPort.load();
             BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 diag: audio peer="
-                            << audioPeer.to_string()
+                            << audioAddr.to_string()
                             << " port=" << audioPeerPort
                             << " id=" << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str())
-                            << " is_v4=" << audioPeer.is_v4()
-                            << " is_v6=" << audioPeer.is_v6()
+                            << " is_v4=" << audioAddr.is_v4()
+                            << " is_v6=" << audioAddr.is_v6()
                             << " session=" << (found ? "FOUND" : "NULL")
                             << " listener=" << (quic_server::g_listener ? "OK" : "NULL");
           }
@@ -8660,7 +8682,7 @@ namespace stream {
           static bool logged_once = false;
           if (!logged_once) {
             BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 audio routing via QUIC datagram (peer="
-                            << session->audio.peer.address().to_string() << ")";
+                            << audioPeer.address().to_string() << ")";
             logged_once = true;
           }
         }
@@ -8676,8 +8698,8 @@ namespace stream {
         const uint16_t server_audio_port = net::map_port(AUDIO_STREAM_PORT);
         // §AUDIO-PORT-LEARN：R.1 略過 ping 時 peer.port()==0，改用背景學到的 port；
         // 兩者都沒有就先不走 UDP／通道（送往 port 0 只是白丟）
-        const uint16_t audio_port = session->audio.peer.port() != 0 ?
-                                    session->audio.peer.port() : session->audio.learnedPort.load();
+        const uint16_t audio_port = audioPeer.port() != 0 ?
+                                    audioPeer.port() : session->audio.learnedPort.load();
         // §VR-MULTILINK：有連線可用時，音訊在每條連線各送一份，原本的單一路徑暫停
         const auto vr_links_keep = session->vrLinks;
         auto *const vr_links = (!use_quic_audio && !use_tunnel) ? vr_links_keep.get() : nullptr;
@@ -8864,9 +8886,9 @@ namespace stream {
       BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
     }
 
-    // §VIDEO-SEND-DEADLINE（2026-12-06）：影像的單一路徑送出要有期限（2D 場次一幀最多等 max(100 ms, 約 2 個幀週期)）。
+    // §VIDEO-SEND-DEADLINE（2026-12-06）：影像的單一路徑送出要有期限（一幀最多等 max(100 ms, 約 2 個幀週期)）。
     // Windows 的 WSASendMsg 沒有逐次不等的旗標，socket 必須是非阻塞的；platf::send_batch_until／send_until 在緩衝滿時
-    // 自己 poll 等到可寫或期限到（VR 傳 k_forever＝照舊一直等）。Linux／macOS 另用 MSG_DONTWAIT，設這個不影響行為。
+    // 自己 poll 等到可寫或期限到。Linux／macOS 另用 MSG_DONTWAIT，設這個不影響行為。
     // 送出緩衝維持 1 MB（瞬間突發先由它吸收）。接收是 async_receive_from，不受非阻塞模式影響
     ctx.video_sock.non_blocking(true, ec);
     if (ec) {
@@ -9121,7 +9143,13 @@ namespace stream {
       }
 
       // Update connection details.
-      peer = recv_peer;
+      // §REVIEW-1215 R022：tunnel 進來的 PING 以 127.0.0.1:src_port 合成；只學 port、保留原本的 client 位址，
+      // 免得 tunnel 消失退回直連或 QUIC getSession 讀到 loopback（舊碼連 fail_guard 清理 legacy 對照鍵都會擦錯）。
+      if (recv_peer.address().is_loopback() && !peer.address().is_loopback()) {
+        peer.port(recv_peer.port());
+      } else {
+        peer = recv_peer;
+      }
       return 0;
     }
 
@@ -9138,14 +9166,16 @@ namespace stream {
     while_starting_do_nothing(session->state);
 
     auto ref = broadcast.ref();
-    auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
+    udp::endpoint videoPeer = peer_snapshot(session, socket_e::video);
+    auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, videoPeer, config::stream.ping_timeout);
     if (error < 0) {
       return;
     }
+    peer_publish(session, socket_e::video, videoPeer);
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
-    auto address = session->video.peer.address();
-    session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+    auto address = videoPeer.address();
+    session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, videoPeer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
 
     // §REVIEW-1103：configuredBitrateKbps／autoAdjustBitrate／vrAbrFast 的初始化移到 session::start
     // （啟動執行緒、加入 control 迴圈的 session 清單之前），不再在這裡無鎖發布給 control 執行緒。
@@ -9163,6 +9193,7 @@ namespace stream {
     while_starting_do_nothing(session->state);
 
     auto ref = broadcast.ref();
+    udp::endpoint audioPeer = peer_snapshot(session, socket_e::audio);
 
 #ifdef VIPLE_MPQUIC
     // §Q-REMOTE Fix R.1: QUIC 模式下跳過 UDP audio ping 等待。
@@ -9172,11 +9203,11 @@ namespace stream {
     bool quicAudioBypass = false;
     if (config::stream.mpquic_enabled && quic_server::g_listener) {
       auto quicSess = quic_server::g_listener->getSession(
-          session->audio.peer.address());
+          audioPeer.address());
       if (quicSess && quicSess->isReady()) {
         quicAudioBypass = true;
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-REMOTE Fix R.1: QUIC audio session "
-            << "active (peer=" << session->audio.peer.address().to_string()
+            << "active (peer=" << audioPeer.address().to_string()
             << ") — skipping UDP audio ping, entering capture directly";
       }
     }
@@ -9187,7 +9218,7 @@ namespace stream {
     if (quicAudioBypass) {
       audioPortLearner = std::thread([session, ref]() {
         platf::set_thread_name("session::audio-port");
-        udp::endpoint learned = session->audio.peer;
+        udp::endpoint learned = peer_snapshot(session, socket_e::audio);
         while (!session->shutdown_event->peek()) {
           if (recv_ping(session, ref, socket_e::audio, session->audio.ping_payload, learned, config::stream.ping_timeout) == 0) {
             session->audio.learnedPort.store(learned.port());
@@ -9209,7 +9240,7 @@ namespace stream {
     if (!quicAudioBypass)
 #endif
     {
-      auto error = recv_ping(session, ref, socket_e::audio, session->audio.ping_payload, session->audio.peer, config::stream.ping_timeout);
+      auto error = recv_ping(session, ref, socket_e::audio, session->audio.ping_payload, audioPeer, config::stream.ping_timeout);
       if (error < 0) {
         // §LOGFIX-1215 LD-007：等不到 client 的音訊 ping 就不會開始擷取，這一場沒有聲音。以前這裡沒有任何 log
         if (!session->shutdown_event->peek()) {
@@ -9220,11 +9251,12 @@ namespace stream {
         }
         return;
       }
+      peer_publish(session, socket_e::audio, audioPeer);
     }
 
     // Enable local prioritization and QoS tagging on audio traffic if requested by the client
-    auto address = session->audio.peer.address();
-    session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+    auto address = audioPeer.address();
+    session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, audioPeer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
     audio::capture(session->mail, session->config.audio, session, session->audio.captureStats);
@@ -9237,6 +9269,11 @@ namespace stream {
     // 同時呼叫 streaming_will_stop：兩邊同時用 WLAN handle，而且 start 的副作用可能在 stop 之後才做完——
     // 行程就留在高優先權、0.5 ms 計時器、WLAN 低延遲模式，沒有對應的還原。
     std::mutex running_sessions_mtx;
+
+    // §REVIEW-1215 R022：全域 relay allocation 通知 handler 只屬於最後安裝它的場次；join 只能清掉自己的，
+    // 否則一場結束會把另一場還在用的 handler 清空。owner 以 tunnel_notify_gate 的 shared_ptr 辨識。
+    std::mutex relay_notify_owner_mtx;
+    std::weak_ptr<session_t::tunnel_notify_gate_t> relay_notify_owner;
 
     state_e state(session_t &session) {
       // 預設順序（seq_cst）：清理端「先標記、再讀狀態」和 start() 的「先標 RUNNING、再讀標記」要互相看得到至少一邊
@@ -9306,6 +9343,8 @@ namespace stream {
       session.audioThread.join();
       // §REVIEW-1213 H9：影像／音訊執行緒都結束，不會再有這一場的新封包；撤除廣播閘門並等廣播執行緒手上那一包做完。
       // 之後佇列裡剩下的這一場封包都會被丟掉，不再碰 session_t。等待有上限（整個 join 有 10 秒看門狗）。
+      // §REVIEW-1215 R022：不修——VR 單一路徑的送出不限期（見 videoBroadcastThread 的 frame_budget），出口卡住超過 3 秒時
+      // 這裡逾時仍繼續，是 §REVIEW-1213 H9 的既有取捨。
       if (!g_bcastGates.close(&session, 3s)) {
         BOOST_LOG(warning) << "[VIPLE-BCAST-GATE] a broadcast thread was still sending a packet of this session after 3 s; continuing"sv;
       }
@@ -9398,12 +9437,18 @@ namespace stream {
       // client-initiated flow allocation would fire on the stale
       // handler, "set up" a tunnel on the dead session, and leave the
       // new session without one.
-      relay::set_allocated_notify_handler({});
-      // §REVIEW-1103：set_allocated_notify_handler({}) 不會等已經複製出去、正在跑的回呼；
-      // 經閘門等它做完並讓殘留的回呼失效，之後才能安全解構 session。
+      // §REVIEW-1215 R022：只清自己安裝的 handler（別場已經覆蓋掉全域 slot 時不能清成別人的）；
+      // 自己的殘留回呼仍要經閘門等它做完並讓 alive=false，之後才能安全解構 session。
       if (session.tunnel_notify_gate) {
-        std::lock_guard<std::mutex> lk(session.tunnel_notify_gate->m);
-        session.tunnel_notify_gate->alive = false;
+        {
+          std::lock_guard<std::mutex> lk(session.tunnel_notify_gate->m);
+          session.tunnel_notify_gate->alive = false;
+        }
+        std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
+        if (relay_notify_owner.lock() == session.tunnel_notify_gate) {
+          relay::set_allocated_notify_handler({});
+          relay_notify_owner.reset();
+        }
       }
 
 #ifdef VIPLE_MPQUIC
@@ -9500,6 +9545,8 @@ namespace stream {
       session_t *sess_ptr = &session;
       auto gate = std::make_shared<session_t::tunnel_notify_gate_t>();
       session.tunnel_notify_gate = gate;
+      // §REVIEW-1215 R022：安裝與 owner 登記同一把鎖序列化，join 才知道目前 slot 是不是自己的。
+      std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
       relay::set_allocated_notify_handler(
         [sess_ptr, mode, gate](udp_tunnel::Flow flow) {
           // §REVIEW-1103：整段持閘門鎖；session 拆除時會等這裡做完，之後 alive=false 就直接返回
@@ -9524,12 +9571,15 @@ namespace stream {
                           << ", flow_id=" << flow.flow_id
                           << ", peer=" << flow.remote_uuid.substr(0, 16) << ")";
         });
+      relay_notify_owner = gate;
       BOOST_LOG(info) << "[TUNNEL] listening for relay flow notification "
                          "(first unclaimed wins; peer-uuid match is "
                          "unavailable here)";
     }
 
     int start(session_t &session, const std::string &addr_string) {
+      // §REVIEW-1215 R022：已知 start() 中途丟例外時不會回滾已建立的全域狀態與執行緒（relay handler、閘門、running_sessions 等）；
+      // 不修的根因 例外只來自配置失敗／平台回呼，完整回滾要同時改 session 清單、QUIC 閘門、VR 全域與平台回呼，風險高需實機驗證，留待後續以共同 teardown 路徑處理。
       session.input = input::alloc(session.mail);
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
@@ -9628,11 +9678,9 @@ namespace stream {
       // 這裡對 video.peer 的寫入競態（make_address 若丟例外，清單裡還會
       // 留下一個懸空的 session 指標）。
       auto addr = boost::asio::ip::make_address(addr_string);
-      session.video.peer.address(addr);
-      session.video.peer.port(0);
-
-      session.audio.peer.address(addr);
-      session.audio.peer.port(0);
+      udp::endpoint initialPeer(addr, 0);
+      peer_publish(&session, socket_e::video, initialPeer);
+      peer_publish(&session, socket_e::audio, initialPeer);
 
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 

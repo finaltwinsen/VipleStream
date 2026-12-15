@@ -312,7 +312,8 @@ namespace crypto {
       }
 
       EVP_CIPHER_CTX_set_padding(encrypt_ctx.get(), padding);
-      cipher.resize(round_to_pkcs7_padded(plaintext.size()));
+      // §REVIEW-1215 R002：padding 開著時 EncryptFinal 最多再寫一個 block（長度是 16 的倍數時整塊都是填補）
+      cipher.resize(round_to_pkcs7_padded(plaintext.size()) + 16);
 
       int final_outlen;
       int update_outlen;

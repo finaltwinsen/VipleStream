@@ -505,6 +505,8 @@ namespace safe {
       if (!_count) {
         new (_object_buf.data()) element_type;
         if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
+          // §REVIEW-1215 R023：建構失敗要先解構已 placement-new 的物件，否則下次 ref() 會覆蓋活物件並洩漏資源
+          reinterpret_cast<element_type *>(_object_buf.data())->~element_type();
           return ptr_t {nullptr};
         }
       }
@@ -520,7 +522,8 @@ namespace safe {
 
     std::array<std::uint8_t, sizeof(element_type)> _object_buf;
 
-    std::uint32_t _count;
+    // §REVIEW-1215 R023：明確初始化；原本只靠靜態儲存期 zero-initialization，放在非 static 物件會讀未定值
+    std::uint32_t _count {0};
     std::mutex _lock;
   };
 
@@ -574,7 +577,13 @@ namespace safe {
 
       auto it = id_to_post.find(id);
       if (it != std::end(id_to_post)) {
-        return lock<event_t<T>>(it->second);
+        auto existing = lock<event_t<T>>(it->second);
+        if (existing) {
+          return existing;
+        }
+        // §REVIEW-1215 R023：最後一個 shared_ptr 已釋放但 ~post_t() 還沒拿到鎖 cleanup 時 lock() 會回空；
+        // 清掉過期條目並重建，不可把空 shared_ptr 回給呼叫端。
+        id_to_post.erase(it);
       }
 
       auto post = std::make_shared<typename event_t<T>::element_type>(shared_from_this());
@@ -589,7 +598,12 @@ namespace safe {
 
       auto it = id_to_post.find(id);
       if (it != std::end(id_to_post)) {
-        return lock<queue_t<T>>(it->second);
+        auto existing = lock<queue_t<T>>(it->second);
+        if (existing) {
+          return existing;
+        }
+        // §REVIEW-1215 R023：同 event()，過期條目要清掉重建，不能回空 shared_ptr
+        id_to_post.erase(it);
       }
 
       auto post = std::make_shared<typename queue_t<T>::element_type>(shared_from_this(), 32);

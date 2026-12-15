@@ -97,7 +97,13 @@ namespace cbs {
 
   util::buffer_t<std::uint8_t> write(std::uint8_t nal, void *uh, AVCodecID codec_id) {
     cbs::ctx_t cbs_ctx;
-    ff_cbs_init(&cbs_ctx, codec_id, nullptr);
+    // §REVIEW-1215 R001：ff_cbs_init 失敗會留下空 ctx，繼續呼叫 write 會解參考空指標
+    if (const int err = ff_cbs_init(&cbs_ctx, codec_id, nullptr); err < 0) {
+      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+      BOOST_LOG(error) << "Could not initialize CBS context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, err);
+
+      return {};
+    }
 
     return write(cbs_ctx, nal, uh, codec_id);
   }
@@ -155,7 +161,13 @@ namespace cbs {
     vui.max_dec_frame_buffering = sps->max_num_ref_frames;
 
     cbs::ctx_t write_ctx;
-    ff_cbs_init(&write_ctx, AV_CODEC_ID_H264, nullptr);
+    // §REVIEW-1215 R001：write_ctx 初始化失敗時不可拿空 ctx 呼叫 write
+    if (const int write_err = ff_cbs_init(&write_ctx, AV_CODEC_ID_H264, nullptr); write_err < 0) {
+      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+      BOOST_LOG(error) << "Could not initialize CBS context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, write_err);
+
+      return {};
+    }
 
     return h264_t {
       write(write_ctx, sps->nal_unit_header.nal_unit_type, (void *) &sps->nal_unit_header, AV_CODEC_ID_H264),
@@ -225,7 +237,13 @@ namespace cbs {
     vui.log2_max_mv_length_vertical = 15;
 
     cbs::ctx_t write_ctx;
-    ff_cbs_init(&write_ctx, AV_CODEC_ID_H265, nullptr);
+    // §REVIEW-1215 R001：write_ctx 初始化失敗時不可拿空 ctx 呼叫 write
+    if (const int write_err = ff_cbs_init(&write_ctx, AV_CODEC_ID_H265, nullptr); write_err < 0) {
+      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+      BOOST_LOG(error) << "Could not initialize CBS context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, write_err);
+
+      return {};
+    }
 
     return hevc_t {
       nal_t {

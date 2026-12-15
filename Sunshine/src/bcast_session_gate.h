@@ -36,7 +36,15 @@ namespace bcast_gate {
     public:
       hold_t() = default;
       hold_t(hold_t &&) noexcept = default;
-      hold_t &operator=(hold_t &&) noexcept = default;
+      // §REVIEW-1215 R086：預設 move assignment 按成員宣告順序先換 gate_ 再換 lock_。舊 gate_ 若已是最後一個持有者，
+      // 會在舊鎖還沒解開時就被釋放，接著 lock_ 的 move assignment 對已釋放的 mutex 解鎖。改為先換鎖（舊 gate_ 還活著時解鎖）再換閘門。
+      hold_t &operator=(hold_t &&other) noexcept {
+        if (this != &other) {
+          lock_ = std::move(other.lock_);
+          gate_ = std::move(other.gate_);
+        }
+        return *this;
+      }
 
       bool ok() const {
         return lock_.owns_lock();
@@ -85,6 +93,8 @@ namespace bcast_gate {
     /**
      * @brief 場次收尾：撤除登記並等正在處理的封包做完。
      * @return true＝等到了；false＝逾時（仍標成關閉，之後的封包都會丟；呼叫端記 log）。沒登記過也回 true。
+     * §REVIEW-1215 R086：已設逾時回 false 後呼叫端可能繼續釋放 session 的風險；不修的原因：呼叫端 stream.cpp 已有
+     * §REVIEW-1213 H9 的 3 秒上限與 10 秒 join 看門狗，且 §REVIEW-1215 R022 已補 VR 單一路徑的有限送出期限（既有取捨）。
      */
     bool close(const void *key, std::chrono::milliseconds timeout) {
       std::shared_ptr<gate_t> g;

@@ -83,6 +83,12 @@ namespace upnp {
   static constexpr int IGD_STATUS_NOT_IGD = 3;
 #endif
 
+  // §REVIEW-1215 R023：不修——舊版 miniupnpc（API < 18）的 status 2（找到 IGD 但回報未連線）照上游當成可用；
+  // 有些路由器的連線狀態回報不準，改成拒絕會讓原本能轉發的環境不再轉發。
+  static bool igd_status_is_usable(int status) {
+    return status == 1 || status == 2;
+  }
+
   /**
    * §PERF-1113：同一種「區網沒有 IGD」的失敗連續 streak 輪之後，下一次探測前要跳過幾輪（一輪＝REFRESH_INTERVAL）。
    * 前 FAIL_FULL_DETAIL_CYCLES − 1 次不跳（照原節奏重試，開機時路由器還沒就緒多半在這幾輪內恢復），
@@ -244,7 +250,7 @@ namespace upnp {
       urls_t urls;
       std::array<char, INET6_ADDRESS_STRLEN> lan_addr;
       auto status = upnp::UPNP_GetValidIGDStatus(device, &urls, &data, lan_addr);
-      if (status != 1 && status != 2) {
+      if (!igd_status_is_usable(status)) {
         BOOST_LOG(debug) << "[VIPLE-UPNP] UPNP_GetValidIGD(IPv6) status "sv << status << ": "sv << status_string(status);
         return false;
       }
@@ -490,7 +496,7 @@ namespace upnp {
         urls_t urls;
         IGDdatas data {};
         auto status = upnp::UPNP_GetValidIGDStatus(device, &urls, &data, lan_addr);
-        if (status != 1 && status != 2) {
+        if (!igd_status_is_usable(status)) {
           // VipleStream §UPNP-DIAG: 印出操作、數值碼、文字與回應者；重複失敗由 report_cycle_failure() 去重／降級
           // §PERF-1113：回應者都不是 IGD 才退避；「IGD 未連線」（WAN 斷線）可能很快恢復，照原節奏
           report_cycle_failure("UPNP_GetValidIGD"sv, status,
@@ -518,6 +524,7 @@ namespace upnp {
 
         // VipleStream §UPNP-DIAG: 統計這輪失敗的 port，做為週期性失敗的去重鍵（第一個失敗 port 的碼）
         unsigned failed_ports = 0;
+        unsigned mapped_ports = 0;
         int first_fail_err = 0;
         std::string first_fail_port;
         for (auto it = std::begin(mappings); it != std::end(mappings) && !shutdown_event->peek(); ++it) {
@@ -526,6 +533,8 @@ namespace upnp {
               first_fail_err = last_port_err;
               first_fail_port = it->port.proto + ' ' + it->port.wan;
             }
+          } else {
+            ++mapped_ports;
           }
         }
 
@@ -537,7 +546,9 @@ namespace upnp {
           report_cycle_success("port mappings to "s + lan_addr_str + " via "s + urls->rootdescURL);
         }
 
-        if (!mapped) {
+        // §REVIEW-1215 R023：有 port 失敗的那一輪不印「Completed」；只有至少成功建立一個映射才更新關機要刪的資料
+        // （全數失敗時不可去刪別台主機的衝突映射）。mapped 的意思照舊是「這個 IGD 已經走過一輪」，只用來讓下面的提示只印一次。
+        if (failed_ports == 0 && !mapped) {
           BOOST_LOG(info) << "Completed UPnP port mappings to "sv << lan_addr_str << " via "sv << urls->rootdescURL;
         }
 
@@ -550,9 +561,11 @@ namespace upnp {
         }
 
         mapped = true;
-        have_mappings = true;
-        mapped_data = data;
-        mapped_urls = std::move(urls);
+        if (mapped_ports > 0) {
+          have_mappings = true;
+          mapped_data = data;
+          mapped_urls = std::move(urls);
+        }
       } while (!shutdown_event->view(REFRESH_INTERVAL));
 
       if (have_mappings) {

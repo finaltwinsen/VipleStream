@@ -41,7 +41,11 @@ namespace args {
       return help(name);
     }
 
-    http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]);
+    // §REVIEW-1215 R002：憑證檔寫入失敗時要讓 CLI 以失敗結束，不可回報成功。
+    if (http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]) != 0) {
+      BOOST_LOG(error) << "Failed to save credentials"sv;
+      return 1;
+    }
 
     return 0;
   }

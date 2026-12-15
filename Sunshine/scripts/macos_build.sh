@@ -91,9 +91,11 @@ function run_step_cmake() {
   echo "Running step: CMake configure"
 
   # prepare CMAKE args
+  # §REVIEW-1215 R001：build/source 目錄和後面 build、dmg 步驟用同一個絕對路徑，不隨呼叫者的 CWD 改變
+  # §REVIEW-1215 R001：bash 的雙引號陣列元素內不需要再加單引號，單引號會原樣進到 CMake 值裡
   cmake_args=(
-    "-B=build"
-    "-S=."
+    "-B=${build_dir}"
+    "-S=${script_dir}/.."
     "-DBUILD_DOCS=${build_docs}"
     "-DBUILD_TESTS=${build_tests}"
     "-DBUILD_WERROR=ON"
@@ -105,7 +107,7 @@ function run_step_cmake() {
 
   if [[ -n "${sign_app}" ]]; then
     if [[ -n "${APPLE_CODESIGN_IDENTITY:-}" ]]; then
-      cmake_args+=("-DAPPLE_CODESIGN_IDENTITY='${APPLE_CODESIGN_IDENTITY}'")
+      cmake_args+=("-DAPPLE_CODESIGN_IDENTITY=${APPLE_CODESIGN_IDENTITY}")
     else
       echo "Please set the APPLE_CODESIGN_IDENTITY environment variable or use --skip-codesign"
       exit 1
@@ -114,17 +116,17 @@ function run_step_cmake() {
 
   # Publisher metadata
   if [[ -n "$publisher_name" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME='${publisher_name}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME=${publisher_name}")
   fi
   if [[ -n "$publisher_website" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE='${publisher_website}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE=${publisher_website}")
   fi
   if [[ -n "$publisher_issue_url" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL='${publisher_issue_url}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL=${publisher_issue_url}")
   fi
 
   # Cmake stuff here
-  mkdir -p "build"
+  mkdir -p "${build_dir}"
   echo "cmake args:"
   echo "${cmake_args[@]}"
   cmake "${cmake_args[@]}"

@@ -8,6 +8,8 @@
 
 #include <src/bcast_session_gate.h>
 
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -58,16 +60,29 @@ TEST(BcastSessionGate, CloseWaitsForInFlightPacket) {
   r.open(&a_session);
   std::atomic<bool> released {false};
   std::atomic<bool> entered {false};
+  std::atomic<bool> got_hold {false};
+  std::mutex mu;
+  std::condition_variable cv;
   std::thread bc([&]() {
     auto h = r.enter(&a_session);
-    ASSERT_TRUE(h);
-    entered = true;
+    got_hold = static_cast<bool>(h);
+    {
+      std::lock_guard lk(mu);
+      entered = true;
+    }
+    cv.notify_one();
+    if (!h) {
+      return;
+    }
     std::this_thread::sleep_for(150ms);
     released = true;
   });
-  while (!entered) {
-    std::this_thread::yield();
+  {
+    // §REVIEW-1215 R087：原本無上限自旋，enter 失敗時背景執行緒提前返回會讓主執行緒永遠卡住；改用帶逾時的等待。
+    std::unique_lock lk(mu);
+    EXPECT_TRUE(cv.wait_for(lk, 2s, [&] { return entered.load(); }));
   }
+  EXPECT_TRUE(got_hold.load());
   EXPECT_TRUE(r.close(&a_session, 3s));
   EXPECT_TRUE(released.load());
   bc.join();
@@ -78,17 +93,28 @@ TEST(BcastSessionGate, CloseTimesOutButStillCloses) {
   bcast_gate::registry_t r;
   r.open(&a_session);
   std::atomic<bool> entered {false};
+  std::atomic<bool> got_hold {false};
   std::atomic<bool> stop {false};
+  std::mutex mu;
+  std::condition_variable cv;
   std::thread bc([&]() {
     auto h = r.enter(&a_session);
-    entered = true;
+    got_hold = static_cast<bool>(h);
+    {
+      std::lock_guard lk(mu);
+      entered = true;
+    }
+    cv.notify_one();
     while (!stop) {
       std::this_thread::sleep_for(5ms);
     }
   });
-  while (!entered) {
-    std::this_thread::yield();
+  {
+    // §REVIEW-1215 R087：同上，等待改為有逾時的條件變數，避免回歸時測試卡死。
+    std::unique_lock lk(mu);
+    EXPECT_TRUE(cv.wait_for(lk, 2s, [&] { return entered.load(); }));
   }
+  EXPECT_TRUE(got_hold.load());
   EXPECT_FALSE(r.close(&a_session, 50ms));
   EXPECT_FALSE(r.enter(&a_session));
   stop = true;
@@ -101,6 +127,8 @@ TEST(BcastSessionGate, ClosedWhileWaitingForLock) {
   r.open(&a_session);
   auto first = r.enter(&a_session);
   ASSERT_TRUE(first);
+  // §REVIEW-1215 R087：不修——這個測試照舊走公開 API（close 等通行證放掉才回 true、之後 enter 失敗）；
+  // 上鎖後的 alive 檢查只在極短的競賽裡走得到，要測它得打開 private，會拿掉原本對 close 的斷言
   // 另一條執行緒 close：會等 first 放掉
   std::thread closer([&]() {
     EXPECT_TRUE(r.close(&a_session, 3s));

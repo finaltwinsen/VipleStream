@@ -290,6 +290,7 @@ namespace nvenc {
     struct {
       uint64_t last_encoded_frame_index = 0;
       bool rfi_needs_confirmation = false;
+      bool has_last_rfi_range = false;  // §REVIEW-1215 R004：區分「尚未執行」與預設值 {0, 0}
       std::pair<uint64_t, uint64_t> last_rfi_range;
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
       // [VIPLE-NVENC-PROF] HEVC 1440p 60fps cap diagnosis: log encode_frame

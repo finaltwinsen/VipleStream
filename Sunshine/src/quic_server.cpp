@@ -120,6 +120,27 @@ namespace quic_server {
     }
   }
 
+  // §REVIEW-1215 R020：呼叫端已持 _pendingMutex。超過上限時優先丟最舊的 video datagram（串流可承受掉一格），
+  // 沒有 video 才丟最舊的非 stream 項目，全部都 drop 不了就丟新進來的，保證佇列大小有界。
+  void QuicSession::enqueuePendingLocked(PendingDgram &&item) {
+    constexpr size_t kMaxPendingQueue = 8192;
+    if (_pendingQueue.size() >= kMaxPendingQueue) {
+      auto victim = std::find_if(_pendingQueue.begin(), _pendingQueue.end(),
+                                 [](const PendingDgram &p) { return !p.isStream && p.flowType == FLOW_VIDEO; });
+      if (victim == _pendingQueue.end()) {
+        victim = std::find_if(_pendingQueue.begin(), _pendingQueue.end(),
+                              [](const PendingDgram &p) { return !p.isStream; });
+      }
+      if (victim == _pendingQueue.end()) {
+        _pendingDropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+      _pendingQueue.erase(victim);
+      _pendingDropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    _pendingQueue.push_back(std::move(item));
+  }
+
   bool QuicSession::isReady() const {
     // §Q-CNX-ATOMIC-FIX (review batch 2)：sender/stats 執行緒不碰 _cnx，
     // 只讀 IO 執行緒維護的 atomic（舊版讀 _cnx + picoquic_get_cnx_state
@@ -152,7 +173,7 @@ namespace quic_server {
 
     {
       std::lock_guard<std::mutex> lock(_pendingMutex);
-      _pendingQueue.push_back({flowType, SCHED_AUTO, false, false, std::move(frame)});
+      enqueuePendingLocked({flowType, SCHED_AUTO, false, false, std::move(frame)});  // §REVIEW-1215 R020
     }
     return true;
   }
@@ -161,8 +182,9 @@ namespace quic_server {
                                            const uint8_t *data, size_t len,
                                            int scheduler) {
     if (!isReady()) {
-      static int notReadyCount = 0;
-      if (notReadyCount++ < 5) {
+      // §REVIEW-1215 R020：video／audio 等多執行緒會同時呼叫，原本 static int 遞增是資料競爭，改成 atomic
+      static std::atomic<int> notReadyCount{0};
+      if (notReadyCount.fetch_add(1, std::memory_order_relaxed) < 5) {
         // §Q-CNX-ATOMIC-FIX：不得在 sender 執行緒讀 _cnx（cnxState 移除）
         BOOST_LOG(warning) << "[VIPLE-MPQUIC] §K.7 sendDatagramScheduled: NOT READY"
                            << " flow=" << (int)flowType << " len=" << len;
@@ -202,7 +224,7 @@ namespace quic_server {
 
       {
         std::lock_guard<std::mutex> lock(_pendingMutex);
-        _pendingQueue.push_back({flowType, scheduler, false, false, std::move(frame)});
+        enqueuePendingLocked({flowType, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
       }
 
       if (++g.count == FEC_DATA_SHARDS) {
@@ -233,7 +255,7 @@ namespace quic_server {
 
     {
       std::lock_guard<std::mutex> lock(_pendingMutex);
-      _pendingQueue.push_back({flowType, scheduler, false, false, std::move(frame)});
+      enqueuePendingLocked({flowType, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
     }
     _dgramPushed++;
     return true;
@@ -247,7 +269,7 @@ namespace quic_server {
     std::vector<uint8_t> buf(data, data + len);
     {
       std::lock_guard<std::mutex> lock(_pendingMutex);
-      _pendingQueue.push_back({FLOW_CONTROL, 0, true, false, std::move(buf)});
+      enqueuePendingLocked({FLOW_CONTROL, 0, true, false, std::move(buf)});  // §REVIEW-1215 R020
     }
     return true;
   }
@@ -288,9 +310,12 @@ namespace quic_server {
   void QuicSession::feedControlStream(const uint8_t *data, size_t len) {
     // 訊息格式（client ControlStream.c）：'I'＝IDR 請求、'P'＝ping，各 1 byte；
     // 'U'＋SS_FRAME_FEC_STATUS（21 bytes）＝22 bytes。
+    // §REVIEW-1215 R020：不修——不對 stream #0 限速或設每次呼叫上限：ENet 不通時 client 每個 FEC block 送一則 22 bytes 的
+    // 狀態，高幀率下會超過任何保守的上限，而丟掉原始位元組會讓後面的訊息對不齊。只把同一段裡連續重複的 I／P 合併成一次。
     constexpr size_t FEC_MSG_LEN = 1 + 21;
     _ctrlStreamBuf.insert(_ctrlStreamBuf.end(), data, data + len);
     size_t off = 0;
+    uint8_t lastSingle = 0;
     while (off < _ctrlStreamBuf.size()) {
       const uint8_t m = _ctrlStreamBuf[off];
       size_t need;
@@ -312,7 +337,12 @@ namespace quic_server {
       if (_ctrlStreamBuf.size() - off < need) {
         break;  // 還沒到齊，等下一段
       }
-      invokeRecvHandler(FLOW_CONTROL, _ctrlStreamBuf.data() + off, need);
+      // 連續相同的 I／P 合併成一次（I 都是要 IDR、P 都是更新存活時間）；U 每次都處理
+      const bool duplicateSingle = (m == 0x49 || m == 0x50) && lastSingle == m;
+      if (!duplicateSingle) {
+        invokeRecvHandler(FLOW_CONTROL, _ctrlStreamBuf.data() + off, need);
+        lastSingle = (m == 0x49 || m == 0x50) ? m : 0;
+      }
       off += need;
     }
     _ctrlStreamBuf.erase(_ctrlStreamBuf.begin(), _ctrlStreamBuf.begin() + off);
@@ -353,7 +383,7 @@ namespace quic_server {
     {
       std::lock_guard<std::mutex> lock(_pendingMutex);
       // reinject=true → drain loop 看到此 flag 會 fan-out 到所有 active path
-      _pendingQueue.push_back({flowType, SCHED_AUTO, false, true, std::move(frame)});
+      enqueuePendingLocked({flowType, SCHED_AUTO, false, true, std::move(frame)});  // §REVIEW-1215 R020
     }
     _dgramPushed++;
     _dgramQueuedByFlow[flowType < 4 ? flowType : 0]++;
@@ -404,7 +434,7 @@ namespace quic_server {
 
       {
         std::lock_guard<std::mutex> lock(_pendingMutex);
-        _pendingQueue.push_back({FLOW_VIDEO, scheduler, false, false, std::move(frame)});
+        enqueuePendingLocked({FLOW_VIDEO, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
       }
     }
   }
@@ -2196,8 +2226,10 @@ namespace quic_server {
       while (_bindState.load() == 0 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       }
-      if (_bindState.load() < 0) {
-        BOOST_LOG(error) << "[VIPLE-MPQUIC] Listener socket setup failed on port " << port;
+      // §REVIEW-1215 R020：5 秒後仍為 0（IO 執行緒還沒 bind）也要當失敗，不能把沒 listener 的狀態當成功
+      if (_bindState.load() != 1) {
+        BOOST_LOG(error) << "[VIPLE-MPQUIC] Listener socket setup failed or timed out on port " << port
+                         << " (bindState=" << _bindState.load() << ")";
         stop();
         return false;
       }
@@ -2325,6 +2357,16 @@ namespace quic_server {
       _bindState.store(-1);  // §REVIEW-1103
       return;
     }
+#ifndef _WIN32
+    // §REVIEW-1215 R020：Linux／macOS 的 FD_SET 是固定 FD_SETSIZE(1024) bits，sock 超過會越界寫入堆疊
+    if (sock >= FD_SETSIZE) {
+      BOOST_LOG(error) << "[VIPLE-MPQUIC] Server socket fd " << sock << " >= FD_SETSIZE (" << FD_SETSIZE
+                       << "); select() cannot be used";
+      closesocket(sock);
+      _bindState.store(-1);
+      return;
+    }
+#endif
 
     int v6only = 0;
     setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY,
@@ -2469,6 +2511,9 @@ namespace quic_server {
 
     uint64_t totalRecv = 0, totalSent = 0;
     uint64_t loopIter = 0;
+    // §REVIEW-1215 R020：未驗證封包 parse 失敗改計數後每 5 秒彙總一次，不在 IO 迴圈逐包同步寫 log
+    uint64_t invalidPktCount = 0;
+    uint64_t lastInvalidPktLogTime = 0;
     auto loopStart = std::chrono::steady_clock::now();
     BOOST_LOG(info) << "[VIPLE-MPQUIC] ioLoop started, _running=" << _running.load();
 
@@ -2610,8 +2655,15 @@ namespace quic_server {
               (struct sockaddr *)&localDest,
               recvIfIndex, 0, currentTime);
           if (pktRet != 0) {
-            BOOST_LOG(error) << "[VIPLE-MPQUIC] picoquic_incoming_packet failed: "
-                             << pktRet;
+            // §REVIEW-1215 R020：節流，每 5 秒最多印一次並帶累計筆數
+            invalidPktCount++;
+            if (lastInvalidPktLogTime == 0 || currentTime - lastInvalidPktLogTime >= 5000000) {
+              BOOST_LOG(warning) << "[VIPLE-MPQUIC] picoquic_incoming_packet failed: "
+                                 << pktRet << " (" << invalidPktCount
+                                 << " invalid packet(s) since last report)";
+              invalidPktCount = 0;
+              lastInvalidPktLogTime = currentTime;
+            }
           }
           // 簡短 log 前幾封封包（不存取 picoquic 內部欄位）
           if (totalRecv <= 5) {
@@ -2791,6 +2843,8 @@ namespace quic_server {
     switch (event) {
     case picoquic_callback_ready: {
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Client connection ready";
+      // §REVIEW-1215 R020：已知 QUIC listener 沒有驗證 client 身分（任何能完成 TLS 握手的 peer 都能佔用 128 個連線名額）；
+      // 不修的原因是要先在 QUIC 握手／stream #0 加上配對 token 或簽章協定，會改到 client 與 relay，超出本輪檔案範圍。
 
       // §K.8 修正：handshake 完成後立即提升 path send_mtu 到 1500。
       // 根因：picoquic_queue_datagram_frame() 在 frames.c:5329 檢查

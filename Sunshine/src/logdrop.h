@@ -109,12 +109,22 @@ namespace logdrop {
       }
       vr_compat_entry_t entry;
       while (pos < line.size()) {
-        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) {
+        // §REVIEW-1215 R003：內層 token 掃描以 '\r' 為分隔，這裡若不一併跳過 '\r'，
+        // pos 會停在原點（空 token），外層 while 永遠不結束。
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\r')) {
           ++pos;
+        }
+        if (pos >= line.size()) {
+          break;
         }
         const std::size_t begin = pos;
         while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\r') {
           ++pos;
+        }
+        if (pos == begin) {
+          // 防護：任何情況都不允許空 token 讓外層卡住。
+          ++pos;
+          continue;
         }
         const auto tok = line.substr(begin, pos - begin);
         if (tok.size() > 6 && tok.substr(0, 6) == "appid=") {

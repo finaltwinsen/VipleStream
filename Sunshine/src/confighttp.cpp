@@ -568,16 +568,15 @@ namespace confighttp {
       });
     };
 
-    // Check if the request is from the same origin (Origin or Referer header matches configured allowed origins)
+    // §REVIEW-1215 R002：只要帶了 Origin 就只依 Origin 判斷，不符時不可再改看 Referer 放行。
     const auto origin_it = request->header.find("Origin");
-    if (origin_it != request->header.end() && is_allowed_origin(origin_it->second)) {
-      // Same origin request - allow without CSRF token
-      return true;
-    }
-
-    // If we have a Referer header, check if it's same-origin
     const auto referer_it = request->header.find("Referer");
-    if (referer_it != request->header.end() && is_allowed_origin(referer_it->second)) {
+    if (origin_it != request->header.end()) {
+      if (is_allowed_origin(origin_it->second)) {
+        // Same origin request - allow without CSRF token
+        return true;
+      }
+    } else if (referer_it != request->header.end() && is_allowed_origin(referer_it->second)) {
       // Same origin request - allow without CSRF token
       return true;
     }
@@ -1552,7 +1551,19 @@ namespace confighttp {
         auto data = SimpleWeb::Crypto::Base64::decode(input_tree.value("data", ""));
 
         std::ofstream imgfile(path, std::ios::binary);  // §REVIEW-1103：文字模式會把 PNG 的 LF 轉成 CRLF
+        // §REVIEW-1215 R002：開檔、寫入或 flush 失敗要回報錯誤，不能回 status:true。
+        if (!imgfile.is_open()) {
+          BOOST_LOG(warning) << "UploadCover: unable to open cover file for writing";
+          bad_request(response, request, "Failed to write cover");
+          return;
+        }
         imgfile.write(data.data(), static_cast<int>(data.size()));
+        imgfile.flush();
+        if (!imgfile.good()) {
+          BOOST_LOG(warning) << "UploadCover: failed to write cover file";
+          bad_request(response, request, "Failed to write cover");
+          return;
+        }
       }
       output_tree["status"] = true;
       output_tree["path"] = path;

@@ -610,6 +610,8 @@ namespace abr_cong {
     /// 審查 11-21：ABR 停在 L3 之後如果不再有新的一輪，last_update_ 不前進，只看等級會永久拒絕補包。
     /// 等級必須還在 k_level_fresh（2 秒）內算出來，和 idr_request_wants_cut 的新鮮度同一條界線。
     bool refuse_repair(steady::time_point now) const {
+      // §REVIEW-1215 R001：不修——held 期間仍沿用凍結前的深度等級來拒絕補包是刻意的
+      // （test_abr_congestion 的 BlockedPingKeepsDeepState 明確要求），加上 !held_ 會讓測試失敗。
       return have_update_ && now - last_update_ <= k_level_fresh && congested_for_recovery();
     }
 

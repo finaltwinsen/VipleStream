@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <chrono>
 #include <exception>
 #include <mutex>
@@ -29,6 +31,9 @@
   #include <fcntl.h>
   #include <sys/stat.h>
   #include <unistd.h>
+  #ifdef __linux__
+    #include <sys/syscall.h>
+  #endif
 #endif
 
 namespace fs = std::filesystem;
@@ -247,7 +252,14 @@ namespace media_share {
       if (fs::is_directory(st)) {
         dirs.push_back({name, true, 0, mtime});
       } else if (fs::is_regular_file(st) && is_video(it->path())) {
-        files.push_back({name, false, (std::uint64_t) it->file_size(ec2), mtime});
+        // §REVIEW-1215 R004：file_size 失敗時回傳 uintmax_t(-1)，不能當成大小送給 client；解不出來就跳過（剛被刪、權限等）
+        std::error_code size_ec;
+        const auto size = it->file_size(size_ec);
+        if (size_ec) {
+          BOOST_LOG(debug) << "[VIPLE-MEDIA] list: cannot read size of one entry, skipped"sv;
+          continue;
+        }
+        files.push_back({name, false, (std::uint64_t) size, mtime});
       }
     }
     auto by_name = [](const entry_t &a, const entry_t &b) {
@@ -649,39 +661,6 @@ namespace media_share {
     return {};
   }
 
-  // 只刪這個項目。目錄必須已經是空的；reparse（含 junction）用目錄或檔案 API 刪連結本身，不走進目標。
-  std::string remove_leaf(const fs::path &p) {
-#ifdef _WIN32
-    const DWORD attrs = GetFileAttributesW(p.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-      const DWORD e = GetLastError();
-      if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
-        return {};
-      }
-      return win_failed(e);
-    }
-    if ((attrs & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(p.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY)) {
-      return win_failed(GetLastError());
-    }
-    const BOOL ok = (attrs & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryW(p.c_str()) : DeleteFileW(p.c_str());
-    if (!ok) {
-      const DWORD e = GetLastError();
-      if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
-        return {};
-      }
-      return win_failed(e);
-    }
-    return {};
-#else
-    std::error_code ec;
-    fs::remove(p, ec);
-    if (ec && !is_absent(ec)) {
-      return failed_ec(ec);
-    }
-    return {};
-#endif
-  }
-
   struct job_slot_t {
     std::uint64_t id = 0;
     std::string state;
@@ -970,30 +949,6 @@ namespace media_share {
     return at::erase_tree(base, root, honor_cancel, job_env(id, honor_cancel, count_progress));
   }
 
-  std::string make_dir_new(const fs::path &p) {
-    std::error_code ec;
-    const auto st = fs::symlink_status(p, ec);
-    if (!ec && fs::exists(st)) {
-      return "exists";
-    }
-    if (ec && !is_absent(ec)) {
-      return failed_ec(ec);
-    }
-    ec.clear();
-    if (!fs::create_directory(p, ec)) {
-      std::error_code ec2;
-      const auto again = fs::symlink_status(p, ec2);
-      if (!ec2 && fs::exists(again)) {
-        return "exists";
-      }
-      return failed_ec(ec ? ec : ec2);
-    }
-    if (is_reparse_path(p)) {
-      return "failed: created path is a link";
-    }
-    return {};
-  }
-
   // 複製一律可取消、進度算位元組。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
   std::string copy_tree(const fs::path &src_base, const fs::path &src_root, const fs::path &dst_base, const fs::path &dst_root, std::uint64_t id, bool *created) {
     return at::copy_tree(src_base, src_root, dst_base, dst_root, created, job_env(id, true, true));
@@ -1019,14 +974,127 @@ namespace media_share {
   // (3) 目的地在受理之後才出現的檔案會被蓋掉。
   // 不帶旗標時跨磁碟區的檔案與資料夾都回 ERROR_NOT_SAME_DEVICE（交給下面的複製再刪）、目的地已存在回
   // ERROR_ALREADY_EXISTS（不覆蓋）。
-  void rename_in_place(const fs::path &src, const fs::path &dst, std::error_code &ec) {
-#ifdef _WIN32
-    ec.clear();
-    if (!MoveFileExW(src.c_str(), dst.c_str(), 0)) {
-      ec.assign(static_cast<int>(GetLastError()), std::system_category());
+  // §REVIEW-1215 R004：原本用完整路徑改名（受理後把中間目錄換成連結就能跑出分享根），POSIX 的 fs::rename 又會
+  // 覆蓋執行緒真正改名之前才出現的目的檔。改成從分享根逐層不跟隨連結開到兩邊的父目錄，再用相對名稱改名：
+  // Windows 用持有的 handle 設 FileRenameInformationEx（不帶替換旗標），Linux 用 renameat2(RENAME_NOREPLACE)，
+  // 其他平台在 renameat 前確認目的地不存在。回傳空字串＝成功、"exists"＝目的地已存在、"cross"＝跨磁碟區。
+  std::string rename_in_place(const fs::path &src_base, const fs::path &src, const fs::path &dst_base, const fs::path &dst) {
+    const char *const changed = "failed: path changed during move";
+    const auto env = job_env(0, false, false);
+    std::vector<at::name_t> sparts;
+    std::vector<at::name_t> dparts;
+    if (!at::split_under(src_base, src, &sparts) || sparts.empty() || !at::split_under(dst_base, dst, &dparts) || dparts.empty()) {
+      return "failed: bad path";
     }
+    at::dir_ptr sparent;
+    at::dir_ptr dparent;
+    if (auto err = at::open_chain(src_base, sparts, sparts.size() - 1, &sparent, changed, env); !err.empty()) {
+      return err;
+    }
+    if (auto err = at::open_chain(dst_base, dparts, dparts.size() - 1, &dparent, changed, env); !err.empty()) {
+      return err;
+    }
+    const auto &sname = sparts.back();
+    const auto &dname = dparts.back();
+#ifdef _WIN32
+    at::item_t item;
+    if (auto err = at::probe(*sparent, sname, at::mode_e::erase, &item, changed, env); !err.empty()) {
+      return err;
+    }
+    if (item.kind == at::kind_e::missing) {
+      return "not found";
+    }
+    struct rename_info_t {
+      ULONG Flags;  // 0＝不覆蓋（舊版 FileRenameInformation 的第一個位元組也是 0）
+      HANDLE RootDirectory;
+      ULONG FileNameLength;
+      WCHAR FileName[1];
+    };
+    using nt_set_info_t = LONG(NTAPI *)(HANDLE, at::nt::io_status_block_t *, PVOID, ULONG, ULONG);
+    const auto set_info = reinterpret_cast<nt_set_info_t>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile")));
+    if (!set_info) {
+      return "failed: NtSetInformationFile not available";
+    }
+    const ULONG name_bytes = static_cast<ULONG>(dname.size() * sizeof(wchar_t));
+    if (dname.empty() || name_bytes > 0xFFF0) {
+      return "failed: bad name";
+    }
+    // 核心要求長度至少 sizeof(FILE_RENAME_INFORMATION)；名稱只有 1 個字元時 offsetof＋名稱長度會不夠
+    std::vector<unsigned char> buf(std::max<std::size_t>(sizeof(rename_info_t), offsetof(rename_info_t, FileName) + name_bytes));
+    auto *ri = reinterpret_cast<rename_info_t *>(buf.data());
+    ri->Flags = 0;  // 不設 FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+    ri->RootDirectory = dparent->h;
+    ri->FileNameLength = name_bytes;
+    std::memcpy(ri->FileName, dname.data(), name_bytes);
+    at::nt::io_status_block_t io {};
+    // FileRenameInformationEx＝65（不支援時退回 10：FileRenameInformation）
+    LONG st = set_info(item.h.h, &io, buf.data(), static_cast<ULONG>(buf.size()), 65);
+    if (st == static_cast<LONG>(0xC0000003) /* INVALID_INFO_CLASS */ || st == static_cast<LONG>(0xC00000BB) /* NOT_SUPPORTED */) {
+      io = {};
+      st = set_info(item.h.h, &io, buf.data(), static_cast<ULONG>(buf.size()), 10);
+    }
+    if (st >= 0) {
+      return {};
+    }
+    const DWORD dos = at::nt::to_dos(st);
+    if (st == at::nt::k_status_object_name_collision || dos == ERROR_ALREADY_EXISTS || dos == ERROR_FILE_EXISTS) {
+      return "exists";
+    }
+    if (dos == ERROR_NOT_SAME_DEVICE) {
+      return "cross";
+    }
+    return win_failed(dos);
 #else
-    fs::rename(src, dst, ec);
+    auto fallback_check_then_rename = [&]() -> std::string {
+      struct stat st {};
+      if (::fstatat(dparent->fd, dname.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        return "exists";
+      }
+      if (errno != ENOENT) {
+        return failed_errno(errno);
+      }
+      if (::renameat(sparent->fd, sname.c_str(), dparent->fd, dname.c_str()) != 0) {
+        if (errno == EEXIST) {
+          return "exists";
+        }
+        if (errno == EXDEV) {
+          return "cross";
+        }
+        if (errno == ENOENT) {
+          return "not found";
+        }
+        return failed_errno(errno);
+      }
+      return {};
+    };
+#ifdef __linux__
+    #ifndef RENAME_NOREPLACE
+      #define RENAME_NOREPLACE (1u << 0)
+    #endif
+    long r;
+    do {
+      r = ::syscall(SYS_renameat2, sparent->fd, sname.c_str(), dparent->fd, dname.c_str(), RENAME_NOREPLACE);
+    } while (r != 0 && errno == EINTR);
+    if (r == 0) {
+      return {};
+    }
+    if (errno == EEXIST) {
+      return "exists";
+    }
+    if (errno == EXDEV) {
+      return "cross";
+    }
+    if (errno == ENOENT) {
+      return "not found";
+    }
+    if (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) {
+      // 檔案系統不支援 RENAME_NOREPLACE：退回先確認不存在再 renameat（此路徑仍有極小的競爭窗口）
+      return fallback_check_then_rename();
+    }
+    return failed_errno(errno);
+#else
+    return fallback_check_then_rename();
+#endif
 #endif
   }
 
@@ -1053,6 +1121,11 @@ namespace media_share {
       job_set_total(id, n);
       return erase_tree(src_base, src, id, true, true);
     }
+    // §REVIEW-1215 R004：複製頂層連結時 copy_tree 只略過它、created 保持 false，原本會以成功結束；
+    // 明確回錯誤，不要讓 client 以為複製完成。
+    if (op == "copy" && (src_is_link || classify(src).type == kind_e::reparse)) {
+      return "failed: cannot copy a link";
+    }
     std::uint64_t n = 0;
     std::uint64_t links = 0;
     auto err = count_bytes(src, id, &n, &links);
@@ -1064,23 +1137,17 @@ namespace media_share {
       return "cancelled";
     }
     if (op == "move") {
-      std::error_code ec;
-      rename_in_place(src, dst, ec);
-      if (!ec) {
+      const auto renamed = rename_in_place(src_base, src, dst_base, dst);
+      if (renamed.empty()) {
         job_set_done(id, n);
         return {};
       }
       // 目的地在我們檢查之後被建出來：跟同步的 409 用同一個字，不覆蓋
-      if (ec == std::errc::file_exists) {
+      if (renamed == "exists") {
         return "exists";
       }
-#ifdef _WIN32
-      if (ec.category() == std::system_category() && (ec.value() == ERROR_ALREADY_EXISTS || ec.value() == ERROR_FILE_EXISTS)) {
-        return "exists";
-      }
-#endif
-      if (!cross_device(ec)) {
-        return failed_ec(ec);
+      if (renamed != "cross") {
+        return renamed;
       }
       // 跨磁碟區才複製再刪。連結沒辦法這樣搬：複製會略過它，接著刪來源就會把連結弄丟。
       // 資料夾裡面藏著連結也一樣（links 是上面走訪時數到的），整個不搬，來源原封不動。
@@ -1104,6 +1171,10 @@ namespace media_share {
         *cleanup = dst;
       }
       throw;
+    }
+    if (err.empty() && op == "copy" && !created && (src_is_link || classify(src).type == kind_e::reparse)) {
+      // 受理之後頂層才被換成連結：copy_tree 會略過它，一樣不能算成功
+      err = "failed: cannot copy a link";
     }
     if (created && !err.empty()) {
       *need_cleanup = true;
@@ -1358,19 +1429,24 @@ op_result_t make_directory(int root, const std::string &parent, const std::strin
   if (!within(folder.path, dest)) {
     return logged("mkdir", root, false, 0, result_of(404, "not found"));
   }
-  const auto occ = occupant(dest);
-  if (!occ.empty()) {
-    const int code = occ == "exists" ? 409 : 500;
-    return logged("mkdir", root, false, 0, result_of(code, occ));
+  // §REVIEW-1215 R004：原本用完整路徑 create_directory，受理後把父目錄換成連結就會在分享根外建目錄。
+  // 改成從分享根逐層不跟隨連結開到父目錄，再用持有的 handle 相對 mkdirat／NtCreateFile。
+  const auto env = job_env(0, false, false);
+  std::vector<at::name_t> pparts;
+  if (!at::split_under(folder.path, dir, &pparts)) {
+    return logged("mkdir", root, false, 0, result_of(500, "failed: bad path"));
   }
-  auto made = make_dir_new(dest);
-  if (!made.empty()) {
-    // 只有「我們剛建成的東西其實是連結」才刪。其他失敗可能根本沒建出來，不能亂刪已存在的項目。
-    if (made == "failed: created path is a link") {
-      remove_leaf(dest);
-    }
-    const int code = made == "exists" ? 409 : 500;
-    return logged("mkdir", root, false, 0, result_of(code, made));
+  at::dir_ptr parent_handle;
+  if (auto e = at::open_chain(folder.path, pparts, pparts.size(), &parent_handle, "failed: path changed during mkdir", env); !e.empty()) {
+    const int code = e == "not found" ? 404 : 500;
+    return logged("mkdir", root, false, 0, result_of(code, e));
+  }
+  at::name_t native_name = from_utf8(name).native();
+  at::handle_t made;
+  const auto me = at::make_dir(*parent_handle, native_name, &made, "failed: path changed during mkdir", env);
+  if (!me.empty()) {
+    const int code = me == "exists" ? 409 : 500;
+    return logged("mkdir", root, false, 0, result_of(code, me));
   }
   return logged("mkdir", root, false, 0, result_of(200, {}));
 }
@@ -1404,6 +1480,10 @@ op_result_t start_background(const std::string &op, int root, const std::string 
   }
   if ((is_delete || is_move) && located.node == src_root.path) {
     return logged(op, root, has_dest, droot, result_of(400, "bad request"));
+  }
+  if (is_copy && located.is_link) {
+    // §REVIEW-1215 R004：copy_tree 會略過頂層連結且不建立任何目的項目，不能以成功受理
+    return logged(op, root, has_dest, droot, result_of(400, "failed: cannot copy a link"));
   }
   fs::path dest_final;
   if (has_dest) {
@@ -1577,17 +1657,12 @@ int self_test() {
       put(dir / "a", "A");
       put(dir / "b", "B");
       put(dir / "d1" / "sub" / "f", "F");
-      rename_in_place(dir / "a", dir / "a2", ec);
-      check("rename-file", !ec && get(dir / "a2") == "A" && !fs::exists(dir / "a"));
-      rename_in_place(dir / "d1", dir / "d2", ec);
-      check("rename-dir", !ec && get(dir / "d2" / "sub" / "f") == "F" && !fs::exists(dir / "d1"));
-      rename_in_place(dir / "missing", dir / "x", ec);
-      check("rename-missing", ec && !cross_device(ec) && !fs::exists(dir / "x"));
+      check("rename-file", rename_in_place(dir, dir / "a", dir, dir / "a2").empty() && get(dir / "a2") == "A" && !fs::exists(dir / "a"));
+      check("rename-dir", rename_in_place(dir, dir / "d1", dir, dir / "d2").empty() && get(dir / "d2" / "sub" / "f") == "F" && !fs::exists(dir / "d1"));
+      check("rename-missing", rename_in_place(dir, dir / "missing", dir, dir / "x") == "not found" && !fs::exists(dir / "x"));
+      // §REVIEW-1215 R004：POSIX 也要不覆蓋（原本只有 Windows 測）
+      check("rename-no-overwrite", rename_in_place(dir, dir / "a2", dir, dir / "b") == "exists" && get(dir / "b") == "B" && get(dir / "a2") == "A");
 #ifdef _WIN32
-      rename_in_place(dir / "a2", dir / "b", ec);
-      check("rename-no-overwrite", ec && ec.category() == std::system_category() &&
-                                     (ec.value() == ERROR_ALREADY_EXISTS || ec.value() == ERROR_FILE_EXISTS) && !cross_device(ec) &&
-                                     get(dir / "b") == "B" && get(dir / "a2") == "A");
       check("cross-device-code", cross_device(std::error_code(ERROR_NOT_SAME_DEVICE, std::system_category())) &&
                                    !cross_device(std::error_code(ERROR_ACCESS_DENIED, std::system_category())) &&
                                    !cross_device(std::error_code(17, std::generic_category())));

@@ -249,8 +249,13 @@ if (-not $isAdmin) {
 
     try {
         # Relaunch the script with elevation
-        Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait
-        exit $LASTEXITCODE
+        # §REVIEW-1215 R030：用 -PassThru 取得提權程序的退出碼，不再讀取與它無關的 $LASTEXITCODE
+        $elevatedProcess = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+        $elevatedExitCode = $elevatedProcess.ExitCode
+        if ($null -eq $elevatedExitCode) {
+            $elevatedExitCode = 1
+        }
+        exit $elevatedExitCode
     } catch {
         Write-Error "Failed to elevate privileges: $($_.Exception.Message)"
         exit 1
@@ -523,6 +528,7 @@ if ($Action -eq "install") {
         -Activity "Installing Sunshine" `
         -Status "Updating system PATH" `
         -PercentComplete (($currentStep / $totalSteps) * 100)
+    # §REVIEW-1215 R030：不修——各步驟 .bat 的結束碼只是最後一行指令的結果（autostart-service.bat 一定非 0），非 0 就中止會讓安裝每次都報失敗
     $updatePathScript = Join-Path $RootDir "scripts\update-path.bat"
     Invoke-ScriptIfExist `
         -ScriptPath $updatePathScript `
@@ -618,6 +624,7 @@ if ($Action -eq "install") {
         -Activity "Uninstalling Sunshine" `
         -Status "Removing firewall rules" `
         -PercentComplete (($currentStep / $totalSteps) * 100)
+    # §REVIEW-1215 R030：不修——規則或服務已不存在時刪除指令回非 0，中止會讓反安裝停在一半（服務、PATH 沒清）
     $deleteFirewallScript = Join-Path $RootDir "scripts\delete-firewall-rule.bat"
     Invoke-ScriptIfExist `
         -ScriptPath $deleteFirewallScript `

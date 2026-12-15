@@ -56,6 +56,10 @@ namespace nvenc_av1 {
       if (leading_zeros == 0) {
         return 0;
       }
+      // §REVIEW-1215 R004：AV1 規格 leadingZeros >= 32 直接回 (1 << 32) - 1，不可執行 1u << 32（未定義行為）
+      if (leading_zeros >= 32) {
+        return 0xFFFFFFFFu;
+      }
       return ((1u << leading_zeros) - 1) + read(leading_zeros);
     }
 

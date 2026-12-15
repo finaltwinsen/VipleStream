@@ -306,6 +306,7 @@ function add_debian_deps() {
   add_debian_based_deps
   dependencies+=(
     "libayatana-appindicator3-dev"
+    # §REVIEW-1215 R001：已知 Debian 12（bookworm）可能沒有 systemd-dev（較新 systemd 才拆出）；無法在本機確認套件庫，暫維持原樣待確認
     "systemd-dev"
   )
   return 0
@@ -332,6 +333,7 @@ function add_ubuntu_deps() {
 }
 
 function add_fedora_deps() {
+  # §REVIEW-1215 R001：已知清單缺少 systemd-devel／libudev-devel；無法在本機確認 Fedora 各版實際提供 systemd.pc／udev.pc 的套件，暫維持原樣待確認
   dependencies+=(
     "appstream"
     "cmake"
@@ -565,7 +567,10 @@ function run_step_deps() {
 
   # reload the environment
   # shellcheck source=/dev/null
-  source ~/.bashrc
+  # §REVIEW-1215 R001：set -e 下 ~/.bashrc 不存在或最後一行非 0 會中止建置；存在才讀且失敗不中止
+  if [[ -f ~/.bashrc ]]; then
+    source ~/.bashrc || true
+  fi
 
   #set gcc version based on distros
   export_gcc
@@ -647,10 +652,11 @@ function run_step_cmake() {
   export_gcc
 
   # prepare CMAKE args
+  # §REVIEW-1215 R001：和後面 build／package 步驟共用 build_dir，不隨呼叫者 CWD 改變
   cmake_args=(
-    "-B=build"
+    "-B=${build_dir}"
     "-G=Ninja"
-    "-S=."
+    "-S=${script_dir}/.."
     "-DBUILD_WERROR=OFF"
     "-DBUILD_TESTS=OFF"  # 發佈用的建置不編測試（和 Windows 的建置腳本一致）；要跑測試自己建一個目錄
     "-DCMAKE_BUILD_TYPE=Release"
@@ -686,14 +692,15 @@ function run_step_cmake() {
   fi
 
   # Publisher metadata
+  # §REVIEW-1215 R001：雙引號陣列元素內不再包單引號，否則單引號會原樣進到 CMake 變數值
   if [[ -n "$publisher_name" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME='${publisher_name}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME=${publisher_name}")
   fi
   if [[ -n "$publisher_website" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE='${publisher_website}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE=${publisher_website}")
   fi
   if [[ -n "$publisher_issue_url" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL='${publisher_issue_url}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL=${publisher_issue_url}")
   fi
 
   # Handle doxygen docs flag
@@ -719,7 +726,7 @@ function run_step_cmake() {
   fi
 
   # Cmake stuff here
-  mkdir -p "build"
+  mkdir -p "${build_dir}"
   echo "cmake args:"
   echo "${cmake_args[@]}"
   cmake "${cmake_args[@]}"
@@ -730,11 +737,11 @@ function run_step_validation() {
   echo "Running step: Validation"
 
   # Run appstream validation, etc.
-  appstreamcli validate "build/app.viplestream.server.metainfo.xml"
-  appstream-util validate "build/app.viplestream.server.metainfo.xml"
-  desktop-file-validate "build/app.viplestream.server.desktop"
+  appstreamcli validate "${build_dir}/app.viplestream.server.metainfo.xml"
+  appstream-util validate "${build_dir}/app.viplestream.server.metainfo.xml"
+  desktop-file-validate "${build_dir}/app.viplestream.server.desktop"
   if [[ "$appimage_build" == 0 ]]; then
-    desktop-file-validate "build/app.viplestream.server.terminal.desktop"
+    desktop-file-validate "${build_dir}/app.viplestream.server.terminal.desktop"
   fi
   return 0
 }
@@ -747,9 +754,9 @@ function run_step_build() {
 
   # Build the project. 測試目標編不過不該讓 server 二進位建不出來，所以 all 失敗時改只建 server。
   # web-ui 不是 sunshine 的相依，要明講，否則安裝包可能缺網頁介面；這兩個再失敗就真的失敗。
-  if ! ninja -C "build" -j"${num_processors}"; then
+  if ! ninja -C "${build_dir}" -j"${num_processors}"; then
     echo "ninja all failed; building the sunshine and web-ui targets so the server and its web interface are still produced"
-    ninja -C "build" -j"${num_processors}" sunshine web-ui || return 1
+    ninja -C "${build_dir}" -j"${num_processors}" sunshine web-ui || return 1
   fi
   return 0
 }
@@ -760,9 +767,9 @@ function run_step_package() {
   # Create the package
   if [[ "$skip_package" == 0 ]]; then
     if [[ "$distro" == "debian" ]] || [[ "$distro" == "ubuntu" ]]; then
-      cpack -G DEB --config ./build/CPackConfig.cmake
+      cpack -G DEB --config "${build_dir}/CPackConfig.cmake"
       # VipleStream §PKG-SYSTEMD：單元檔名要是 app-<FQDN>.service，portal 才認得出程式（權限對話框才有名稱）
-      local deb="./build/cpack_artifacts/VipleStream-Server.deb"
+      local deb="${build_dir}/cpack_artifacts/VipleStream-Server.deb"
       local f listing
       listing=$(dpkg-deb -c "$deb")  # 先存起來：直接接 grep -q 會讓 dpkg-deb 吃到 SIGPIPE、印一堆錯誤
       for f in "/systemd/user/app-app.viplestream.server.service" "/rules.d/60-sunshine.rules" "/modules-load.d/60-sunshine.conf"; do
@@ -772,7 +779,7 @@ function run_step_package() {
         fi
       done
     elif [[ "$distro" == "fedora" ]]; then
-      cpack -G RPM --config ./build/CPackConfig.cmake
+      cpack -G RPM --config "${build_dir}/CPackConfig.cmake"
     fi
   fi
   return 0

@@ -16,6 +16,7 @@
 #ifdef VIPLE_MPQUIC
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -183,6 +184,9 @@ namespace quic_server {
     };
     std::mutex _pendingMutex;
     std::vector<PendingDgram> _pendingQueue;
+    // §REVIEW-1215 R020：_pendingQueue 有上限，滿了優先丟最舊的 video datagram，避免 producer 無界堆積
+    void enqueuePendingLocked(PendingDgram &&item);
+    std::atomic<uint64_t> _pendingDropped{0};
 
     uint16_t _seqCounters[4] = {};
 

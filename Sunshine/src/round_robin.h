@@ -154,6 +154,9 @@ namespace round_robin_util {
     }
 
     void inc() {
+      if (_begin == _end) {
+        return;  // §REVIEW-1215 R020：空容器不能移動 _pos
+      }
       ++_pos;
 
       if (_pos == _end) {
@@ -162,6 +165,9 @@ namespace round_robin_util {
     }
 
     void dec() {
+      if (_begin == _end) {
+        return;  // §REVIEW-1215 R020：空容器不能移動 _pos
+      }
       if (_pos == _begin) {
         _pos = _end;
       }
@@ -170,11 +176,12 @@ namespace round_robin_util {
     }
 
     bool eq(const round_robin_t &other) const {
-      return *_pos == *other._pos;
+      // §REVIEW-1215 R020：比較位置而不是解參考值，避免重複值讓不同位置被當成相同（operator- 也可能不停）
+      return _pos == other._pos;
     }
 
     pointer get() const {
-      return &*_pos;
+      return _begin == _end ? nullptr : &*_pos;  // §REVIEW-1215 R020：空容器不解參考 _pos
     }
 
   private:

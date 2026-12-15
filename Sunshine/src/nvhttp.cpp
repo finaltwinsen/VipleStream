@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio/ip/address_v4.hpp>
@@ -1025,6 +1026,14 @@ namespace nvhttp {
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
       if (it->second == "getservercert"sv) {
+        // §REVIEW-1215 R005：缺少 clientcert／salt 時 get_arg 會丟例外，SimpleWeb 只記 on_error 不回任何 HTTP 回應
+        // （或送出沒有 status_code 的空 XML）。先檢查，缺參數就回 400 XML。
+        if (args.find("clientcert"s) == std::end(args) || args.find("salt"s) == std::end(args)) {
+          BOOST_LOG(warning) << "[PAIR-FAIL] getservercert missing clientcert or salt parameter"sv;
+          tree.put("root.<xmlattr>.status_code", 400);
+          tree.put("root.<xmlattr>.status_message", "Missing clientcert or salt parameter");
+          return;
+        }
         pair_session_t sess;
 
         sess.client.uniqueID = std::move(uniqID);
@@ -1127,11 +1136,12 @@ namespace nvhttp {
     // VipleStream §pair-diag — pin() 是 Web UI 端送 PIN 進來的觸發點。
     // 印 entry log 能確認「PIN 確實有送到 server」，再對齊 client side
     // 的 getservercert request 看是不是同一個 session 起飛了。
+    pt::ptree tree;
+    std::lock_guard<std::recursive_mutex> pair_lk(map_id_sess_mtx);  // §REVIEW-1111
+    // §REVIEW-1215 R005：map_id_sess 由 HTTP／HTTPS 執行緒在鎖內增刪，size() 必須在鎖內讀，否則資料競爭
     BOOST_LOG(info) << "[PAIR-PIN] received name=\""sv << name
                     << "\" pin_len="sv << pin.size()
                     << " pending_sessions="sv << map_id_sess.size();
-    pt::ptree tree;
-    std::lock_guard<std::recursive_mutex> pair_lk(map_id_sess_mtx);  // §REVIEW-1111
     prune_expired_pair_sessions();  // §REVIEW-1127 web_sec #1(c)：過期的不能算進下面「幾筆在等 PIN」
     if (map_id_sess.empty()) {
       BOOST_LOG(warning) << "[PAIR-PIN] no pending session — client side didn't initiate getservercert yet"sv;
@@ -2903,7 +2913,7 @@ namespace nvhttp {
       args.find("localAudioPlayMode"s) == std::end(args) ||
       args.find("appid"s) == std::end(args)
     ) {
-      tree.put("root.resume", 0);
+      tree.put("root.gamesession", 0);  // §REVIEW-1215 R005：/launch 的回應欄位要和其他錯誤出口一致（gamesession）
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Missing a required launch parameter");
 
@@ -3049,7 +3059,7 @@ namespace nvhttp {
         BOOST_LOG(info) << "[VIPLE-MULTI] /launch denied — server in use by owner="sv
                         << owner_name << " caller_uuid="sv
                         << (caller_uuid.empty() ? "<unknown>"sv : std::string_view {caller_uuid});
-        tree.put("root.resume", 0);
+        tree.put("root.gamesession", 0);  // §REVIEW-1215 R005：/launch 的被佔用錯誤要用 gamesession 欄位
         tree.put("root.<xmlattr>.status_code", 503);
         tree.put("root.<xmlattr>.status_message",
                  "Server in use by "s + (owner_name.empty() ? "another paired device"s : owner_name)
@@ -3248,6 +3258,7 @@ namespace nvhttp {
     print_req<T>(request);
 
     pt::ptree tree;
+    bool revert_display_configuration {false};
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -3258,6 +3269,11 @@ namespace nvhttp {
       pt::write_xml(data, tree);
       response->write(data.str());
       response->close_connection_after_response = true;
+
+      // §REVIEW-1215 R005：比照 /launch，configure_display 之後任何失敗出口都要還原顯示器設定
+      if (revert_display_configuration) {
+        display_device::revert_configuration();
+      }
     });
 
     // §REVIEW-1213 M13：reclaim_console_session 移到下面的拒絕檢查（沒有 app、VR 忙碌、擁有權、缺參數）之後
@@ -3461,6 +3477,8 @@ namespace nvhttp {
 
     if (no_active_sessions) {
       if (!vr_params) {
+        // §REVIEW-1215 R005：設定顯示器後若下面任何檢查失敗（probe／VR 協商／加密）要由 fail_guard 還原
+        revert_display_configuration = true;
         // We want to prepare display only if there are no active sessions at
         // the moment. This should be done before probing encoders as it could
         // change the active displays.
@@ -3566,6 +3584,8 @@ namespace nvhttp {
     }
 
     rtsp_stream::launch_session_raise(launch_session);
+    // §REVIEW-1215 R005：場次已建立，顯示器設定交給場次結束時還原（同 /launch）
+    revert_display_configuration = false;
   }
 
   template <class T>
@@ -3632,6 +3652,7 @@ namespace nvhttp {
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
 
+    // §REVIEW-1215 R005：不修——terminate_sessions 維持在取狀態鎖之前；持鎖收串流會讓串流收尾（托盤通知、看門狗）在鎖內執行，互鎖風險沒有實機驗過。
     rtsp_stream::terminate_sessions();
     // VipleStream 2.0 §VR：/launch 之後還沒建立 session 的 VR 預約一併作廢（進行中的 VR
     // session 由上面的 terminate_sessions → join 撤下）
@@ -3788,6 +3809,48 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  namespace {
+    // §REVIEW-1215 R005：縮圖執行緒原本 detached 並持有 response；response 的 deleter 會用到 HTTPS server，
+    // 若在 server 銷毀後才釋放就成了懸空指標。所有 worker 都登記起來，完成的適時 join，關站前全部 join 收斂。
+    struct thumb_worker_entry_t {
+      std::thread thread;
+      std::shared_ptr<std::atomic<bool>> done;
+    };
+
+    struct thumb_worker_pool_t {
+      std::mutex mutex;
+      std::vector<thumb_worker_entry_t> entries;
+    };
+
+    thumb_worker_pool_t &thumb_worker_pool() {
+      static thumb_worker_pool_t pool;
+      return pool;
+    }
+
+    void reap_thumb_workers(bool join_all) {
+      auto &pool = thumb_worker_pool();
+      std::vector<std::thread> to_join;
+      {
+        std::lock_guard lk(pool.mutex);
+        for (auto it = pool.entries.begin(); it != pool.entries.end();) {
+          if (join_all || it->done->load()) {
+            if (it->thread.joinable()) {
+              to_join.emplace_back(std::move(it->thread));
+            }
+            it = pool.entries.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      for (auto &thread : to_join) {
+        if (thread.joinable()) {
+          thread.join();
+        }
+      }
+    }
+  }  // namespace
+
   // §VR-PLAYER-THUMB（2026-10-23）：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
   // 拿不到縮圖回 404（client 顯示預設圖示）。舊 server 沒有這個端點也是 404，client 一樣處理
   void media_thumb(resp_https_t response, req_https_t request) {
@@ -3824,7 +3887,14 @@ namespace nvhttp {
     const std::shared_ptr<void> slot {nullptr, [](void *) {
                                         thumbs_running.fetch_sub(1);
                                       }};
-    std::thread([response, p, root, slot]() {
+    reap_thumb_workers(false);  // §REVIEW-1215 R005：順手收掉已結束的 worker，避免執行緒控制代碼一直累積
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread worker([response, p, root, slot, done]() mutable {
+      // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
+      const auto mark_done = util::fail_guard([&]() {
+        response.reset();
+        done->store(true);
+      });
       std::string data, type, err;
       const auto t0 = std::chrono::steady_clock::now();
       if (!media_share::thumbnail(p, &data, &type, &err)) {
@@ -3838,7 +3908,12 @@ namespace nvhttp {
       h.emplace("Content-Type", type);
       h.emplace("Cache-Control", "private, max-age=86400");
       response->write(SimpleWeb::StatusCode::success_ok, data, h);
-    }).detach();
+    });
+    {
+      auto &pool = thumb_worker_pool();
+      std::lock_guard lk(pool.mutex);
+      pool.entries.push_back({std::move(worker), std::move(done)});
+    }
   }
 
   // §MEDIA-FILEOPS：失敗都走跟 /list 一樣的 XML 外殼（HTTP 仍是 200），status_code／status_message 給 client 對翻譯。
@@ -4053,6 +4128,12 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     auto args = request->parse_query_string();
+    // §REVIEW-1215 R005：缺 appid 時 get_arg 會丟例外，SimpleWeb 不寫任何 HTTP 回應；明確回 400
+    if (args.find("appid"s) == std::end(args)) {
+      response->write(SimpleWeb::StatusCode::client_error_bad_request);
+      response->close_connection_after_response = true;
+      return;
+    }
     auto app_image = proc::proc.get_app_image((int) util::from_view(get_arg(args, "appid")));
 
     std::ifstream in(app_image, std::ios::binary);
@@ -4745,6 +4826,104 @@ namespace nvhttp {
       }
       return {};
     }
+
+    // §REVIEW-1215 R005：client 送來的 kind／token 進 log 前先過濾控制字元（避免偽造 log 行），token 另只留前 8 碼。
+    std::string xfer_log_escape(std::string_view v, std::size_t max_len = 64) {
+      const auto n = std::min(v.size(), max_len);
+      std::string out;
+      out.reserve(n + 3);
+      for (std::size_t i = 0; i < n; ++i) {
+        const auto u = static_cast<unsigned char>(v[i]);
+        if (u < 0x20 || u == 0x7f) {
+          static constexpr char hex[] = "0123456789abcdef";
+          out += "\\x";
+          out += hex[u >> 4];
+          out += hex[u & 0xf];
+        } else {
+          out += static_cast<char>(u);
+        }
+      }
+      if (v.size() > max_len) {
+        out += "...";
+      }
+      return out;
+    }
+
+    std::string xfer_log_token(const std::string &token) {
+      if (token.size() <= 8) {
+        return xfer_log_escape(token, 8);
+      }
+      return xfer_log_escape(std::string_view(token).substr(0, 8), 8) + "...";
+    }
+
+    std::string xfer_log_kind(std::string_view kind) {
+      if (kind == "picking" || kind == "progress" || kind == "done" || kind == "failed" || kind == "canceled") {
+        return std::string(kind);
+      }
+      return xfer_log_escape(kind, 64);
+    }
+
+    constexpr std::size_t k_xfer_blob_chunk = 256 * 1024;
+
+    // §REVIEW-1215 R005：Response::write(istream&) 會把整個檔案複製進 streambuf 才送出（大檔 OOM）。
+    // 改成每次只讀固定大小的一段，送完由 send() 的完成回呼讀下一段；同時只保留一個 chunk 的記憶體。
+    struct xfer_blob_send_t {
+      resp_https_t response;
+      std::shared_ptr<std::ifstream> in;
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      std::string token;
+      std::uint64_t sent = 0;
+      std::vector<char> buf;
+      bool header_sent = false;
+      bool finished = false;
+    };
+
+    void xfer_blob_send_next(const std::shared_ptr<xfer_blob_send_t> &st) {
+      if (!st || !st->response || st->finished) {
+        return;
+      }
+      std::streamsize n = 0;
+      if (st->in->good()) {
+        st->in->read(st->buf.data(), static_cast<std::streamsize>(k_xfer_blob_chunk));
+        n = st->in->gcount();
+      }
+      if (n <= 0) {
+        if (!st->header_sent) {
+          // 0 位元組的檔：還是要送出狀態行與表頭
+          st->header_sent = true;
+          st->response->write(SimpleWeb::StatusCode::success_ok, std::string_view {}, st->headers);
+          st->response->send([st](const SimpleWeb::error_code &) {
+            st->finished = true;
+            st->response.reset();
+            st->in.reset();
+          });
+        } else {
+          // 上一段已經送完，沒有下一段了；放掉 response 讓框架收尾並關閉連線
+          st->finished = true;
+          st->response.reset();
+          st->in.reset();
+        }
+        return;
+      }
+      if (!st->header_sent) {
+        st->header_sent = true;
+        st->response->write(SimpleWeb::StatusCode::success_ok,
+                            std::string_view {st->buf.data(), static_cast<std::size_t>(n)},
+                            st->headers);
+      } else {
+        st->response->write(st->buf.data(), n);
+      }
+      st->sent += static_cast<std::uint64_t>(n);
+      st->response->send([st](const SimpleWeb::error_code &ec) {
+        if (ec) {
+          st->finished = true;
+          st->response.reset();
+          st->in.reset();
+          return;
+        }
+        xfer_blob_send_next(st);
+      });
+    }
   }  // namespace
 
   void xfer_poll(resp_https_t response, req_https_t request) {
@@ -4835,18 +5014,25 @@ namespace nvhttp {
         return;
       }
       auto kind = j.value("kind", "");
+      auto token = j.value("token", "");
+      // §REVIEW-1215 R005：transfer 記了 client_uuid，但 result 的各種 kind 原本只把 token 交給 manager，
+      // 沒有核對呼叫者；token 若被別的已配對裝置知道就能回報進度或把別人的傳輸標成完成／失敗。不符一律 403。
+      if (auto owner = file_transfer::manager::instance().get_transfer(token); owner && owner->client_uuid != uuid) {
+        response->write(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})");
+        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 403_wrong_client kind="sv << xfer_log_kind(kind)
+                        << " token="sv << xfer_log_token(token) << " ssl="sv << ssl_ptr;
+        return;
+      }
       // §XFER-PICK：kind=listing（client 回傳目錄列表）已拿掉——server 不再排 list_dir，舊 client 送來也走下面的 400
       if (kind == "picking") {
         // §XFER-PICK：client 的選檔視窗已開，放寬等待上限（見 manager::ack_picking）
-        auto token = j.value("token", "");
         file_transfer::manager::instance().ack_picking(uuid, token);
         response->write(SimpleWeb::StatusCode::success_ok, R"({"ok":true})");
-        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_picking token=" << token.substr(0, 8) << "... ssl="sv << ssl_ptr;
+        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_picking token="sv << xfer_log_token(token) << " ssl="sv << ssl_ptr;
         return;
       } else if (kind == "progress") {
         // §REVIEW-1103：client 每 5% 回報一次，原本一律 400 unknown_kind；而且 server→client 方向（blob GET）
         // server 自己看不到進度，Web UI 永遠 0%。to_client 方向採用 client 的數字，另一方向忽略。
-        auto token = j.value("token", "");
         std::uint64_t bytes_done = 0;
         if (j.contains("bytes_done") && j["bytes_done"].is_number()) {
           // §REVIEW-1111：double 超過 uint64 範圍時轉型是未定義行為；先夾在可表示的範圍內
@@ -4855,22 +5041,24 @@ namespace nvhttp {
         }
         file_transfer::manager::instance().set_client_progress(token, bytes_done);
         response->write(SimpleWeb::StatusCode::success_ok, R"({"ok":true})");
-        BOOST_LOG(debug) << "[VIPLE-XFER] result EXIT 200_progress token=" << token << " bytes=" << bytes_done;
+        // §REVIEW-1215 R005：token 只留前 8 碼
+        BOOST_LOG(debug) << "[VIPLE-XFER] result EXIT 200_progress token="sv << xfer_log_token(token) << " bytes=" << bytes_done;
         return;
       } else if (kind == "done" || kind == "failed" || kind == "canceled") {
-        auto token = j.value("token", "");
         auto err = j.value("error", "");
         if (kind == "canceled" && err.empty()) {
           err = "canceled";
         }
         file_transfer::manager::instance().finalize(token, kind == "done", err);
         response->write(SimpleWeb::StatusCode::success_ok, R"({"ok":true})");
-        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_finalize kind="sv << kind
-                        << " token=" << token << " ssl="sv << ssl_ptr;
+        // §REVIEW-1215 R005：token 只留前 8 碼，kind 用固定字串
+        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_finalize kind="sv << xfer_log_kind(kind)
+                        << " token="sv << xfer_log_token(token) << " ssl="sv << ssl_ptr;
         return;
       }
       response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"unknown_kind"})");
-      BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 400_unknown_kind kind="sv << kind
+      // §REVIEW-1215 R005：kind 是 client 原樣帶來的字串，先轉義控制字元再寫 log
+      BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 400_unknown_kind kind="sv << xfer_log_kind(kind)
                       << " ssl="sv << ssl_ptr;
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-XFER] result EXCEPTION ssl="sv << ssl_ptr
@@ -4919,11 +5107,18 @@ namespace nvhttp {
         return;
       }
       auto args = request->parse_query_string();
-      auto token = get_arg(args, "token");
+      // §REVIEW-1215 R005：沒有 token 參數時 get_arg 會丟例外，沒有 HTTP 回應；改用空字串落到 404
+      auto token = get_arg(args, "token", "");
       auto t = file_transfer::manager::instance().get_transfer(token);
       if (!t) {
         response->write(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})");
         BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 404_unknown_token ssl="sv << ssl_ptr;
+        return;
+      }
+      // §REVIEW-1215 R005：token 是排給特定 client 的，呼叫者不是同一台就不能下載
+      if (t->client_uuid != xfer_caller(request)) {
+        response->write(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})");
+        BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 403_wrong_client token="sv << xfer_log_token(token) << " ssl="sv << ssl_ptr;
         return;
       }
       if (t->dir != file_transfer::direction::to_client) {
@@ -4931,23 +5126,35 @@ namespace nvhttp {
         BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 400_wrong_dir ssl="sv << ssl_ptr;
         return;
       }
-      std::ifstream in;
-      if (!file_transfer::manager::instance().open_for_send(token, in)) {
+      auto in = std::make_shared<std::ifstream>();
+      if (!file_transfer::manager::instance().open_for_send(token, *in)) {
         response->write(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"open_failed"})");
         BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 404_open_failed ssl="sv << ssl_ptr;
         return;
       }
-      SimpleWeb::CaseInsensitiveMultimap headers;
-      headers.emplace("Content-Type", "application/octet-stream");
-      headers.emplace("Content-Length", std::to_string(t->total_bytes));
-      headers.emplace("X-VipleStream-Token", token);
-      headers.emplace("X-VipleStream-Filename", t->display_name);
-      // 註：SimpleWeb 會把 `in` 串流推送，無需 buffer 整檔
-      response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+      auto st = std::make_shared<xfer_blob_send_t>();
+      st->response = response;
+      st->in = std::move(in);
+      st->token = token;
+      st->buf.resize(k_xfer_blob_chunk);
+      // §REVIEW-1215 R005：Content-Length 依實際開啟檔案的大小（與佇列時的總量可能不同）
+      auto actual_size = t->total_bytes;
+      st->in->seekg(0, std::ios::end);
+      if (const auto pos = st->in->tellg(); pos >= 0) {
+        actual_size = static_cast<std::uint64_t>(pos);
+      }
+      st->in->clear();
+      st->in->seekg(0, std::ios::beg);
+      st->headers.emplace("Content-Type", "application/octet-stream");
+      st->headers.emplace("Content-Length", std::to_string(actual_size));
+      st->headers.emplace("X-VipleStream-Token", token);
+      st->headers.emplace("X-VipleStream-Filename", t->display_name);
+      // §REVIEW-1215 R005：Response::write(istream&) 會整檔緩衝；改成有界分段送出（每段 256 KB）
       response->close_connection_after_response = true;
+      xfer_blob_send_next(st);
       // 暫不在此 finalize（送完 client 會發 /transfer/result kind=done）
-      BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 200_streamed token=" << token
-                      << " size=" << t->total_bytes << " ssl="sv << ssl_ptr;
+      BOOST_LOG(info) << "[VIPLE-XFER] blob_get EXIT 200_streamed token="sv << xfer_log_token(token)
+                      << " size="sv << actual_size << " ssl="sv << ssl_ptr;
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-XFER] blob_get EXCEPTION ssl="sv << ssl_ptr
                          << " what="sv << e.what();
@@ -5032,6 +5239,14 @@ namespace nvhttp {
       st->done = true;
       return st;
     }
+    // §REVIEW-1215 R005：上傳同樣先核對 token 所屬的 client，避免別台裝置在 pick 綁定前就觸發 finalize
+    if (t->client_uuid != xfer_caller(request)) {
+      const char *tag = t->pick_mode ? (t->pick_bound ? "403_wrong_client (pick bound)" : "403_wrong_client (pick)")
+                                     : "403_wrong_client";
+      st->fail(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", tag);
+      st->done = true;
+      return st;
+    }
     if (t->pick_mode && !t->pick_bound) {
       // §XFER-PICK：client 在自己那邊選好檔，目標檔名與大小由 query 帶來；server 只用檔名（不含路徑）、落在 host 的 Downloads
       const auto raw_name = get_arg(args, "filename", "");
@@ -5082,11 +5297,6 @@ namespace nvhttp {
         st->done = true;
         return st;
       }
-    } else if (t->pick_mode && t->client_uuid != xfer_caller(request)) {
-      // §XFER-PICK：已決定目標的 pick transfer 只收同一台 client 的本體
-      st->fail(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", "403_wrong_client (pick bound)");
-      st->done = true;
-      return st;
     }
     st->t = t;
     if (!file_transfer::manager::instance().open_for_receive(st->token, st->out)) {
@@ -5133,7 +5343,8 @@ namespace nvhttp {
     }
     st.out.write(data, static_cast<std::streamsize>(n));
     if (!st.out.good()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] blob_post write failed mid-stream token=" << st.token
+      // §REVIEW-1215 R005：token 只留前 8 碼
+      BOOST_LOG(warning) << "[VIPLE-XFER] blob_post write failed mid-stream token="sv << xfer_log_token(st.token)
                          << " bytes_so_far=" << st.total << " ssl="sv << st.ssl_ptr;
       st.fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
       st.abort_file("write_failed");
@@ -5144,7 +5355,8 @@ namespace nvhttp {
     const std::uint64_t mb = st.total >> 20;
     if (mb > st.last_logged_mb) {
       st.last_logged_mb = mb;
-      BOOST_LOG(debug) << "[VIPLE-XFER] blob_post progress token=" << st.token
+      // §REVIEW-1215 R005：token 只留前 8 碼
+      BOOST_LOG(debug) << "[VIPLE-XFER] blob_post progress token="sv << xfer_log_token(st.token)
                        << " bytes=" << st.total << " ssl="sv << st.ssl_ptr;
     }
     return true;
@@ -5214,7 +5426,8 @@ namespace nvhttp {
       }
       file_transfer::manager::instance().finalize(st->token, true);
       st->done = true;
-      BOOST_LOG(info) << "[VIPLE-XFER] /transfer/blob POST token=" << st->token
+      // §REVIEW-1215 R005：token 只留前 8 碼
+      BOOST_LOG(info) << "[VIPLE-XFER] /transfer/blob POST token="sv << xfer_log_token(st->token)
                       << " received=" << st->total;
       response->write(SimpleWeb::StatusCode::success_ok,
                       nlohmann::json {{"ok", true}, {"bytes", st->total}}.dump());
@@ -5244,7 +5457,8 @@ namespace nvhttp {
         return;
       }
       auto args = request->parse_query_string();
-      auto token = get_arg(args, "token");
+      // §REVIEW-1215 R005：沒有 token 參數時 get_arg 會丟例外，沒有 HTTP 回應；改用空字串落到 404
+      auto token = get_arg(args, "token", "");
       auto t = file_transfer::manager::instance().get_transfer(token);
       SimpleWeb::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
@@ -5252,6 +5466,13 @@ namespace nvhttp {
         response->write(SimpleWeb::StatusCode::client_error_not_found,
                         R"({"error":"unknown_token"})", headers);
         BOOST_LOG(debug) << "[VIPLE-XFER] progress EXIT 404_unknown_token ssl="sv << ssl_ptr;
+        return;
+      }
+      // §REVIEW-1215 R005：只回報 token 所屬 client 的傳輸（檔名、進度其他人不看得到）
+      if (t->client_uuid != xfer_caller(request)) {
+        response->write(SimpleWeb::StatusCode::client_error_forbidden,
+                        R"({"error":"wrong_client"})", headers);
+        BOOST_LOG(info) << "[VIPLE-XFER] progress EXIT 403_wrong_client token="sv << xfer_log_token(token) << " ssl="sv << ssl_ptr;
         return;
       }
       const char *state_str = "unknown";
@@ -5506,21 +5727,26 @@ namespace nvhttp {
     // HTTP 的這幾個端點；client 一律 HTTPS＋配對憑證），所以另外要求 relay 帶的行程內 token（X-Viple-Relay）。
     auto http_localhost_only = [](const char *what, auto &resp, auto &req) {
       auto remote = net::addr_to_normalized_string(req->remote_endpoint().address());
+      // §REVIEW-1215 R005：原本手寫 HTTP/1.0 403 沒設 close_connection_after_response，SimpleWeb 會在同一條連線
+      // 繼續讀下一個請求，遵守規格的 client 則因沒有 Content-Length／未關連線而等到逾時。改用 Response::write 並關連線。
       if (remote != "127.0.0.1" && remote != "::1") {
         BOOST_LOG(warning) << "Rejected HTTP /" << what << " from non-localhost: " << remote;
-        *resp << "HTTP/1.0 403 Forbidden\r\n\r\n";
+        resp->write(SimpleWeb::StatusCode::client_error_forbidden);
+        resp->close_connection_after_response = true;
         return false;
       }
       const auto tok = req->header.find("X-Viple-Relay");
       if (tok == req->header.end() || !http::local_proxy_token_matches(tok->second)) {
         BOOST_LOG(warning) << "[VIPLE-RELAY-TOKEN] Rejected HTTP /" << what << " from localhost without the relay token"sv;
-        *resp << "HTTP/1.0 403 Forbidden\r\n\r\n";
+        resp->write(SimpleWeb::StatusCode::client_error_forbidden);
+        resp->close_connection_after_response = true;
         return false;
       }
       // §RELAY-AUTH：和 HTTPS 一樣要求已配對、未停用的 client——relay 代理只在簽章驗過時才帶這個身分
       if (relay_client_uuid(req).empty()) {
         BOOST_LOG(warning) << "[VIPLE-RELAY-AUTH] Rejected HTTP /" << what << " via relay without a paired client signature"sv;
-        *resp << "HTTP/1.0 403 Forbidden\r\n\r\n";
+        resp->write(SimpleWeb::StatusCode::client_error_forbidden);
+        resp->close_connection_after_response = true;
         return false;
       }
       return true;
@@ -5601,6 +5827,8 @@ namespace nvhttp {
 
     ssl.join();
     tcp.join();
+    // §REVIEW-1215 R005：在 HTTPS server 解構之前等所有縮圖 worker 結束，確保 response 的 deleter 不會用到已銷毀的 server
+    reap_thumb_workers(true);
   }
 
   bool erase_all_clients() {

@@ -179,9 +179,14 @@ namespace http {
     try {
       std::istringstream in(loaded.text);
       pt::read_json(in, inputTree);
-      config::sunshine.username = inputTree.get<std::string>("username");
-      config::sunshine.password = inputTree.get<std::string>("password");
-      config::sunshine.salt = inputTree.get<std::string>("salt");
+      // §REVIEW-1215 R003：先讀進區域變數，三個欄位都成功才一起換掉全域帳密；
+      // 任何一個缺失或型別不對時，原本的 username/password/salt 維持整組舊值。
+      auto username = inputTree.get<std::string>("username");
+      auto password = inputTree.get<std::string>("password");
+      auto salt = inputTree.get<std::string>("salt");
+      config::sunshine.username = std::move(username);
+      config::sunshine.password = std::move(password);
+      config::sunshine.salt = std::move(salt);
     } catch (std::exception &e) {
       BOOST_LOG(error) << "loading user credentials: "sv << e.what();
       return -1;

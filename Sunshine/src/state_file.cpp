@@ -394,6 +394,7 @@ namespace state_file {
       std::string ignored;
       put(with_suffix(file, ".damaged"), target, *old, anything, ignored);
     }
+    // §REVIEW-1215 R021：不修——改成備份更新失敗就讓整次儲存失敗，會在 .bak 暫時被別的程式鎖住時連配對與密碼都存不進主檔
     if (!put(target, target, text, valid, error)) {
       return false;
     }

@@ -1176,12 +1176,18 @@ namespace nvenc {
       return false;
     }
 
-    if (first_frame >= encoder_state.last_rfi_range.first &&
+    // §REVIEW-1215 R004：last_rfi_range 預設是 {0, 0}，直接把 [0, 0] 當成「已完成」會讓第一次要求失效 frame 0
+    // 時完全沒呼叫 nvEncInvalidateRefFrames()。用 has_last_rfi_range 區分尚未執行。
+    if (encoder_state.has_last_rfi_range &&
+        first_frame >= encoder_state.last_rfi_range.first &&
         last_frame <= encoder_state.last_rfi_range.second) {
       BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame << " already done";
       return true;
     }
 
+    // §REVIEW-1215 R004：不修——確認旗標與範圍的設定位置維持原樣（在「範圍太大」的檢查之前）。
+    // 範圍太大退回 IDR 時也要記範圍：之後落在同一段的重複請求才會走上面的「already done」，
+    // 移到檢查之後會讓每個重複請求都再強制一張不經閘門的 IDR。
     encoder_state.rfi_needs_confirmation = true;
 
     if (last_frame < first_frame) {
@@ -1193,6 +1199,7 @@ namespace nvenc {
     last_frame = encoder_state.last_encoded_frame_index;
 
     encoder_state.last_rfi_range = {first_frame, last_frame};
+    encoder_state.has_last_rfi_range = true;
 
     if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) {
       BOOST_LOG(debug) << "NvEnc: rfi request too large, generating IDR";
@@ -1343,6 +1350,12 @@ namespace nvenc {
   bool nvenc_base::reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr) {
     if (!encoder || !nvenc) {
       BOOST_LOG(error) << "[VIPLE-ABR] NvEnc: reconfigure called on uninitialized encoder";
+      return false;
+    }
+    // §REVIEW-1215 R004：呼叫端目前有 rtsp 的 1..2000000 kbps 檢查，但 0／負值會變成 0 或 ~4.29 Gbps，
+    // 這裡再擋一次並回 false（不改動原本的 stored_enc_config）。
+    if (bitrate_kbps <= 0 || static_cast<std::uint64_t>(bitrate_kbps) * 1000 > 0xFFFFFFFFull) {
+      BOOST_LOG(error) << "[VIPLE-ABR] NvEnc: reject out-of-range bitrate " << bitrate_kbps << " kbps";
       return false;
     }
 

@@ -329,6 +329,10 @@ namespace util {
 
   template<class It>
   std::string hex_vec(It begin, It end, bool rev = false) {
+    // §REVIEW-1215 R023：空範圍時 --end 會形成 begin 之前的迭代器（未定義行為），直接回空字串
+    if (begin == end) {
+      return {};
+    }
     auto str_size = 2 * std::distance(begin, end);
 
     std::string hex;
@@ -401,7 +405,8 @@ namespace util {
     }
     auto padding = sizeof(T) - buf_size;
 
-    const char *data = hex.data() + hex.size() - 1;
+    // §REVIEW-1215 R023：空字串時 hex.data() - 1 是無效指標（未定義行為）；結果本來就是全 0，只避開該指標運算
+    const char *data = hex.empty() ? hex.data() : hex.data() + hex.size() - 1;
     const char *data_start = hex.data();
 
     auto convert = [](char ch) -> std::uint8_t {
@@ -457,7 +462,8 @@ namespace util {
     auto buf_size = std::count_if(std::begin(hex), std::end(hex), is_convertable) / 2;
     buf.resize(buf_size);
 
-    const char *data = hex.data() + hex.size() - 1;
+    // §REVIEW-1215 R023：空字串時 hex.data() - 1 是無效指標（未定義行為）；結果本來就是空字串，只避開該指標運算
+    const char *data = hex.empty() ? hex.data() : hex.data() + hex.size() - 1;
     const char *data_start = hex.data();
 
     auto convert = [](char ch) -> std::uint8_t {

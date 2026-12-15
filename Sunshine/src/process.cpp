@@ -1113,6 +1113,28 @@ namespace proc {
       return out;
     }
 
+    // §REVIEW-1215 R019：pids_under_dir 給的是快照 PID，開啟 handle 前 PID 可能已被重用；
+    // 用同一個 handle 重新查映像路徑並確認仍在 dir 底下，不符就關掉不用。open_failed＝OpenProcess 本身失敗。
+    HANDLE open_verified_game_process(DWORD pid, const std::wstring &dir, bool *open_failed) {
+      if (open_failed) {
+        *open_failed = false;
+      }
+      HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!h) {
+        if (open_failed) {
+          *open_failed = true;
+        }
+        return nullptr;
+      }
+      wchar_t buf[MAX_PATH * 2];
+      DWORD len = (DWORD) (sizeof(buf) / sizeof(buf[0]));
+      if (!QueryFullProcessImageNameW(h, 0, buf, &len) || !::vr::win_runtime::image_under(std::wstring(buf, len), dir)) {
+        CloseHandle(h);
+        return nullptr;
+      }
+      return h;
+    }
+
   }  // namespace
 #endif
 
@@ -1172,8 +1194,12 @@ namespace proc {
     // §REVIEW-1213 U080#5：_env 由 execute()／terminate() 在 _state_mutex 下改寫；主控台「結束 App」走
     // stream_menu 的 detached 執行緒進來時沒拿這把鎖，複製到一半的環境變數會崩潰。這裡自己拿（遞迴鎖，
     // /cancel 已持有也不會卡），複製完就放。
-    const auto env = [this] {
+    // §REVIEW-1215 R019：_vr_pcvr 也只在 _state_mutex 下被 execute()／terminate()／detach() 改寫，
+    // 與 _env 一起在同一個鎖內快照，避免 detached 執行緒無鎖讀取形成資料競爭。
+    bool vr_pcvr = false;
+    const auto env = [this, &vr_pcvr] {
       std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+      vr_pcvr = _vr_pcvr;
       return _env;
     }();
     const uint32_t steam_id = parse_steam_app_id(snap.steam_app_id);
@@ -1181,7 +1207,7 @@ namespace proc {
     // §STEAM-QUIT-EARLY：啟動要求剛送出、遊戲的行程還沒出現時（Steam 要先檢查更新、同步存檔，幾秒後才有行程），
     // 下面找不到行程不代表已經關了——不處理的話遊戲幾秒後照樣開起來、留在主機上，「正在關閉」的紀錄也已經結清。
     // PCVR 的啟動由看門狗輪詢登記，最多晚一輪；編排器已經走到 LAUNCH_APP 而還沒登記到的，在這裡補上。
-    if (_vr_pcvr) {
+    if (vr_pcvr) {
       const auto vr_state = ::vr::orchestrator::state().state;
       if (vr_state >= ::vr::orchestrator::state_e::launch_app && vr_state <= ::vr::orchestrator::state_e::driver_lost) {
         steam_launches().issued(steam_id, quit_at);
@@ -1209,6 +1235,7 @@ namespace proc {
         steam_closing().finish(ticket, std::chrono::steady_clock::now());
       });
       auto pids = pids_under_dir(dir);
+      auto late_until = recheck_until;
       bool late = false;  // §STEAM-QUIT-EARLY：按結束時還沒有行程、之後才出現＝遊戲正在啟動
       if (pids.empty() && std::chrono::steady_clock::now() < recheck_until) {
         // §STEAM-QUIT-EARLY：再找到「啟動要求送出後 k_start_grace」為止。這段時間「正在關閉」的紀錄還在，
@@ -1229,6 +1256,9 @@ namespace proc {
           ticket = fresh_ticket;
           quit_t0 = now;
           late = true;
+          // §REVIEW-1215 R019：late 成立時要從 now 起算新的 grace 期限；沿用原本的 recheck_until（此時已快到或已過）
+          // 會讓第一批啟動器被關掉就立刻回 closed gracefully，稍後才出現的遊戲本體沒人收。
+          late_until = now + steam_launch_mark_t::k_start_grace;
         }
       }
       if (pids.empty()) {
@@ -1238,10 +1268,12 @@ namespace proc {
       // §REVIEW-1111：先把每個行程開成 handle。之後 10 秒的等待與強制結束都用 handle，不再用 PID 重新開——
       // PID 在行程結束後可以馬上被別的行程拿去用，用 PID 再開一次可能殺到無關的行程。
       std::vector<std::pair<DWORD, HANDLE>> procs;
+      // §REVIEW-1215 R019：開 handle 時重新核對映像路徑，PID 重用時不會把無關程序放進 procs／taskkill
       for (auto pid : pids) {
-        if (HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
+        bool open_failed = false;
+        if (HANDLE h = open_verified_game_process(pid, dir, &open_failed)) {
           procs.emplace_back(pid, h);
-        } else {
+        } else if (open_failed) {
           unopened.push_back(pid);
         }
       }
@@ -1255,23 +1287,40 @@ namespace proc {
       };
       // 1) 以登入使用者身分 taskkill（不加 /F＝送 WM_CLOSE，讓遊戲正常存檔關閉）。服務在
       //    session 0，跨 session 送不到視窗訊息，所以交給使用者 session 的 taskkill。
+      // §REVIEW-1215 R019：taskkill 只用已由 handle 核對影像、且當下仍存活的 PID，不傳未驗證的快照 PID
       std::string cmd = "taskkill.exe";
-      for (auto pid : pids) {
-        cmd += " /PID " + std::to_string(pid);
+      size_t asking = 0;
+      for (auto &p : procs) {
+        if (handle_alive(p.second)) {
+          cmd += " /PID " + std::to_string(p.first);
+          ++asking;
+        }
       }
-      BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": asking "sv << pids.size()
-                      << " process(es) to close: "sv << cmd;
-      std::error_code ec;
-      boost::filesystem::path wd = boost::filesystem::path(std::string("C:\\Windows\\System32"));
-      auto child = platf::run_command(false, true, cmd, wd, env, nullptr, ec, nullptr);
-      if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill failed to start: "sv << ec.message();
-      } else {
-        // §REVIEW-1111：不帶 error_code 的 wait() 失敗時丟例外；這是 detached 執行緒，沒人接就是整個服務結束
-        std::error_code wait_ec;
-        child.wait(wait_ec);
-        if (wait_ec) {
-          BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill wait failed: "sv << wait_ec.message();
+      if (!unopened.empty()) {
+        // 開不成 handle 的行程（例如受保護的遊戲本體）改用當下列舉重新確認映像仍在安裝目錄，才交給 taskkill
+        const auto still = pids_under_dir(dir);
+        for (auto pid : unopened) {
+          if (std::find(still.begin(), still.end(), pid) != still.end()) {
+            cmd += " /PID " + std::to_string(pid);
+            ++asking;
+          }
+        }
+      }
+      if (asking > 0) {
+        BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": asking "sv << asking
+                        << " process(es) to close: "sv << cmd;
+        std::error_code ec;
+        boost::filesystem::path wd = boost::filesystem::path(std::string("C:\\Windows\\System32"));
+        auto child = platf::run_command(false, true, cmd, wd, env, nullptr, ec, nullptr);
+        if (ec) {
+          BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill failed to start: "sv << ec.message();
+        } else {
+          // §REVIEW-1111：不帶 error_code 的 wait() 失敗時丟例外；這是 detached 執行緒，沒人接就是整個服務結束
+          std::error_code wait_ec;
+          child.wait(wait_ec);
+          if (wait_ec) {
+            BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill wait failed: "sv << wait_ec.message();
+          }
         }
       }
       // §STEAM-QUIT-EARLY：遊戲正在啟動時，行程是陸續出現的（安裝腳本或啟動器先、本體後），上面只列舉到第一批；
@@ -1290,10 +1339,13 @@ namespace proc {
           if (known) {
             continue;
           }
-          if (HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
+          bool open_failed = false;
+          if (HANDLE h = open_verified_game_process(pid, dir, &open_failed)) {
             procs.emplace_back(pid, h);
-          } else {
+          } else if (open_failed) {
             unopened.push_back(pid);
+          } else {
+            continue;
           }
           late_added++;
         }
@@ -1307,13 +1359,22 @@ namespace proc {
           any = any || handle_alive(p.second);
         }
         // 正在啟動的遊戲：第一批都關了也要看到「啟動要求送出後 k_start_grace」為止，本體可能還沒出現
-        if (!any && (!late || std::chrono::steady_clock::now() >= recheck_until)) {
+        if (!any && (!late || std::chrono::steady_clock::now() >= late_until)) {
           BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": closed gracefully"sv;
           return;
         }
         std::this_thread::sleep_for(250ms);
       }
       adopt_newcomers();
+      {
+        const bool any_alive = std::any_of(procs.begin(), procs.end(), [&](const auto &p) {
+          return handle_alive(p.second);
+        });
+        if (!any_alive && (!late || std::chrono::steady_clock::now() >= late_until)) {
+          BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": closed gracefully"sv;
+          return;
+        }
+      }
       if (late_added > 0) {
         BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": "sv << late_added << " more process(es) appeared while the game was starting"sv;
       }
@@ -1736,6 +1797,58 @@ namespace proc {
     return ss.str();
   }
 
+  namespace {
+    // §REVIEW-1215 R019：Windows 的 fs::path(std::string)／.string() 走 ANSI code page，但 app_image_path 是 UTF-8；
+    // 邊界一律用 utf_utils 轉換。非 Windows 的路徑本來就是 UTF-8 bytes，直接轉換。
+#ifdef _WIN32
+    std::filesystem::path app_fs_path_from_utf8(const std::string &s) {
+      return std::filesystem::path {utf_utils::from_utf8(s)};
+    }
+
+    std::string app_fs_path_to_utf8(const std::filesystem::path &p) {
+      return utf_utils::to_utf8(p.wstring());
+    }
+#else
+    std::filesystem::path app_fs_path_from_utf8(const std::string &s) {
+      return std::filesystem::path {s};
+    }
+
+    std::string app_fs_path_to_utf8(const std::filesystem::path &p) {
+      return p.string();
+    }
+#endif
+
+    // 只讀檔案開頭 n bytes（讀不到或不足就回較短的字串）
+    std::string read_app_file_head(const std::filesystem::path &p, size_t n) {
+      std::string out(n, '\0');
+      std::ifstream file(p, std::ios::binary);
+      if (!file) {
+        return {};
+      }
+      file.read(out.data(), (std::streamsize) n);
+      out.resize((size_t) file.gcount());
+      return out;
+    }
+
+    bool has_png_magic(std::string_view data) {
+      static constexpr std::array<unsigned char, 8> PNG_SIGNATURE = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+      };
+      return data.size() >= PNG_SIGNATURE.size() &&
+             std::equal(PNG_SIGNATURE.begin(), PNG_SIGNATURE.end(), data.begin(),
+                        [](unsigned char a, char b) {
+                          return a == (unsigned char) b;
+                        });
+    }
+
+    bool has_jpeg_magic(std::string_view data) {
+      return data.size() >= 3 &&
+             (unsigned char) data[0] == 0xFF &&
+             (unsigned char) data[1] == 0xD8 &&
+             (unsigned char) data[2] == 0xFF;
+    }
+  }  // namespace
+
   /**
    * @brief Validates a path whether it is a valid PNG.
    * @param path The path to the PNG file.
@@ -1744,45 +1857,13 @@ namespace proc {
   bool check_valid_png(const std::filesystem::path &path) {
     // PNG signature as defined in PNG specification
     // http://www.libpng.org/pub/png/spec/1.2/PNG-Structure.html
-    static constexpr std::array<unsigned char, 8> PNG_SIGNATURE = {
-      0x89,
-      0x50,
-      0x4E,
-      0x47,
-      0x0D,
-      0x0A,
-      0x1A,
-      0x0A
-    };
-
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-      return false;
-    }
-
-    std::array<unsigned char, 8> header;
-    file.read(reinterpret_cast<char *>(header.data()), 8);
-
-    if (file.gcount() != 8) {
-      return false;
-    }
-
-    return header == PNG_SIGNATURE;
+    return has_png_magic(read_app_file_head(path, 8));
   }
 
   // VipleStream H Phase 2: Steam library covers are JPEG not PNG.
   // Validate via magic bytes: JPEG starts with FF D8 FF (SOI marker).
   bool check_valid_jpeg(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-      return false;
-    }
-    std::array<unsigned char, 3> header;
-    file.read(reinterpret_cast<char *>(header.data()), 3);
-    if (file.gcount() != 3) {
-      return false;
-    }
-    return header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF;
+    return has_jpeg_magic(read_app_file_head(path, 3));
   }
 
   std::string validate_app_image_path(std::string app_image_path) {
@@ -1790,8 +1871,10 @@ namespace proc {
       return DEFAULT_APP_IMAGE_PATH;
     }
 
+    const std::filesystem::path app_path = app_fs_path_from_utf8(app_image_path);
+
     // get the image extension and convert it to lowercase
-    auto image_extension = std::filesystem::path(app_image_path).extension().string();
+    auto image_extension = app_path.extension().string();
     boost::to_lower(image_extension);
 
     // VipleStream H Phase 2: also accept .jpg / .jpeg — Steam's local
@@ -1815,15 +1898,15 @@ namespace proc {
 
     // check if image is in assets directory
 #if defined(VIPLE_PORTABLE_ASSETS)
-    if (auto full_image_path = std::filesystem::path(portable_asset("")) / app_image_path; std::filesystem::exists(full_image_path)) {
+    if (auto full_image_path = app_fs_path_from_utf8(portable_asset("")) / app_path; std::filesystem::exists(full_image_path)) {
 #else
-    if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path)) {
+    if (auto full_image_path = app_fs_path_from_utf8(SUNSHINE_ASSETS_DIR) / app_path; std::filesystem::exists(full_image_path)) {
 #endif
       if (!validate_magic(full_image_path)) {
-        BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << full_image_path << ']';
+        BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << app_fs_path_to_utf8(full_image_path) << ']';
         return DEFAULT_APP_IMAGE_PATH;
       }
-      return full_image_path.string();
+      return app_fs_path_to_utf8(full_image_path);
     }
 
     if (app_image_path == "./assets/steam.png") {
@@ -1835,14 +1918,16 @@ namespace proc {
 #endif
     }
 
+    // §REVIEW-1215 R019：不修——封面改走主控台使用者身分的安全讀檔會拒絕經連結或非本機磁碟的 Steam 收藏庫，
+    // 讀不到時封面換成預設圖、app id 也跟著變（id 含圖檔雜湊），已存的 app id 會對不上；維持原本的讀法。
     // check if specified image exists
-    if (std::error_code code; !std::filesystem::exists(app_image_path, code)) {
+    if (std::error_code code; !std::filesystem::exists(app_path, code)) {
       // return default box image if image does not exist
       BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;
     }
 
-    if (!validate_magic(app_image_path)) {
+    if (!validate_magic(app_path)) {
       BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;
     }
@@ -2318,7 +2403,8 @@ namespace proc {
               std::filesystem::path p {mod};
               p.replace_filename("viple-splash.exe");
               if (std::filesystem::exists(p)) {
-                splash = "\"" + p.string() + "\"";
+                // §REVIEW-1215 R019：p.string() 走 ANSI code page，非 ASCII 安裝路徑會變亂碼；改以 UTF-8 組命令
+                splash = "\"" + utf_utils::to_utf8(p.wstring()) + "\"";
               }
             }
             if (splash.empty()) {
@@ -2373,7 +2459,8 @@ namespace proc {
           ctx.id = ids.count(std::get<0>(bench_ids)) == 0 ? std::get<0>(bench_ids) : std::get<1>(bench_ids);
           ids.insert(ctx.id);
           apps.emplace_back(std::move(ctx));
-          BOOST_LOG(info) << "[VIPLE-VR-NETBENCH] app \"VR Network Test\" listed (clip " << clip.string() << ')';
+          // §REVIEW-1215 R019：同類——Windows 的 path::string() 走 ANSI，log 也要用 UTF-8 輸出
+          BOOST_LOG(info) << "[VIPLE-VR-NETBENCH] app \"VR Network Test\" listed (clip " << utf_utils::to_utf8(clip.wstring()) << ')';
         }
       }
 #endif

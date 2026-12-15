@@ -16,6 +16,7 @@
 #include <cmath>
 #include <mutex>
 #include <regex>
+#include <stdexcept>
 #include <variant>
 #include <vector>
 
@@ -227,6 +228,11 @@ namespace display_device {
             //   59.995:
             //     numerator = 59995
             //     denominator = 1000
+
+            // §REVIEW-1215 R002：小數超過 9 位時 10^n 超出 unsigned int，原本的轉型是未定義行為；丟 out_of_range 走既有錯誤路徑。
+            if (trimmed_match_2.size() > 9) {
+              throw std::out_of_range("denominator");
+            }
 
             // We are essentially removing the decimal point here: 59.995 -> 59995
             const std::string numerator_str {trimmed_match_1 + trimmed_match_2};

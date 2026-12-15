@@ -2004,6 +2004,7 @@ namespace logdrop {
       }
       // create_directories 可能留下錯誤碼。覆蓋成功時要以這次的結果為準。
       ec.clear();
+      // §REVIEW-1215 R003：不修——改名替換會讓 sunshine.conf 換成暫存檔那個物件，啟動時套在它上面的受保護 ACL 就沒了；維持覆寫內容。
       std::filesystem::copy_file(tmp, path, std::filesystem::copy_options::overwrite_existing, ec);
       std::error_code ignore;
       std::filesystem::remove(tmp, ignore);

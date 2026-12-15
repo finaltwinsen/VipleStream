@@ -13,6 +13,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>  // §VR-DUAL-TILES：std::abs
 #include <format>
 #include <set>
@@ -317,7 +318,7 @@ namespace rtsp_stream {
         socket->read_plaintext_payload();
       });
 
-      auto content_length = 0;
+      std::int64_t content_length = 0;
       for (auto option = req->options; option != nullptr; option = option->next) {
         if ("Content-length"sv == option->option) {
           BOOST_LOG(debug) << "Found Content-Length: "sv << option->content << " bytes"sv;
@@ -331,7 +332,27 @@ namespace rtsp_stream {
           });
           auto begin_ptr = content.data() + std::distance(content.begin(), begin_it);
 
-          content_length = (int) util::from_chars(begin_ptr, content.data() + content.size());
+          // §REVIEW-1215 R021：原本直接窄化成 int，>INT_MAX 會變負值而提前通過長度檢查；先用 int64 檢查範圍
+          // （util::from_chars 溢位會回 0，這裡直接用 std::from_chars 才分得出壞值）
+          std::int64_t parsed_length = 0;
+          const auto [length_ptr, length_ec] = std::from_chars(begin_ptr, content.data() + content.size(), parsed_length);
+          bool trailing_ok = true;
+          for (auto p = length_ptr; p != content.data() + content.size(); ++p) {
+            if (*p != ' ' && *p != '\t') {
+              trailing_ok = false;
+              break;
+            }
+          }
+          if (length_ec != std::errc {} || !trailing_ok || parsed_length < 0 ||
+              parsed_length > (std::int64_t) socket->msg_buf.size()) {
+            BOOST_LOG(warning) << "RTSP: invalid Content-length: "sv << content;
+            fg.disable();
+            respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
+            boost::system::error_code close_ec;
+            socket->sock.close(close_ec);
+            return;
+          }
+          content_length = parsed_length;
           break;
         }
       }
@@ -578,13 +599,30 @@ namespace rtsp_stream {
       _map_cmd_cb.emplace(type, std::move(cb));
     }
 
-    /**
-     * @brief Launch a new streaming session.
-     * @note If the client does not begin streaming within the ping_timeout,
-     *       the session will be discarded.
-     * @param launch_session Streaming session information.
-     */
-    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+    // §REVIEW-1215 R021：重新設定 pending launch 的逾時計時器（只在 RTSP io_context 執行緒上呼叫）
+    void arm_raised_timer(std::uint32_t raised_id) {
+      // Arm the timer to expire this launch session if the client times out
+      raised_timer.expires_after(config::stream.ping_timeout);
+      // §REVIEW-1213 M16（同類）：已到期、排在佇列裡的舊逾時不會被 expires_after 取消；只作廢自己那一筆（比對 id）
+      raised_timer.async_wait([this, raised_id](const boost::system::error_code &ec) {
+        if (!ec) {
+          if (auto cur = launch_event.view(0s); !cur || cur->id != raised_id) {
+            return;
+          }
+          auto discarded = launch_event.pop(0s);
+          if (discarded) {
+            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+            // §REVIEW-1111：逾時作廢的 launch 也要從「上一筆」的快取拿掉。原本只 pop 事件，之後進來的 RTSP 連線等不到
+            // 新的 launch 就退回用這份快取（舊的金鑰與 ping payload），可以再 ANNOUNCE 開出一條 session。
+            last_session.reset();
+          }
+        }
+      });
+    }
+
+    // §REVIEW-1215 R021：以下三個函式由 nvhttp／stream 執行緒呼叫，launch_event、raised_timer、last_session
+    // 都只由 RTSP io_context 執行緒讀寫；一律 post 進去，避免 weak_ptr 與 timer 跨執行緒競爭。
+    void raise_on_rtsp_thread(std::shared_ptr<launch_session_t> launch_session) {
       // If a launch event is still pending, don't overwrite it.
       //
       // §M01-D A3 2026-09-23：例外——pending 的與新的來自同一個 client
@@ -616,24 +654,27 @@ namespace rtsp_stream {
       // expires_after 會取消舊 launch 的逾時 wait，重新計時。）
       const std::uint32_t raised_id = launch_session ? launch_session->id : 0u;  // §REVIEW-1213 M16
       launch_event.raise(std::move(launch_session));
+      arm_raised_timer(raised_id);
+    }
 
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      // §REVIEW-1213 M16（同類）：已到期、排在佇列裡的舊逾時不會被 expires_after 取消；只作廢自己那一筆（比對 id）
-      raised_timer.async_wait([this, raised_id](const boost::system::error_code &ec) {
-        if (!ec) {
-          if (auto cur = launch_event.view(0s); !cur || cur->id != raised_id) {
-            return;
-          }
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-            // §REVIEW-1111：逾時作廢的 launch 也要從「上一筆」的快取拿掉。原本只 pop 事件，之後進來的 RTSP 連線等不到
-            // 新的 launch 就退回用這份快取（舊的金鑰與 ping payload），可以再 ANNOUNCE 開出一條 session。
-            last_session.reset();
-          }
-        }
+    /**
+     * @brief Launch a new streaming session.
+     * @note If the client does not begin streaming within the ping_timeout,
+     *       the session will be discarded.
+     * @param launch_session Streaming session information.
+     */
+    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+      asio::post(io_context, [this, launch_session = std::move(launch_session)]() mutable {
+        raise_on_rtsp_thread(std::move(launch_session));
       });
+    }
+
+    void drop_pending_launch_on_rtsp_thread() {
+      raised_timer.cancel();
+      if (auto discarded = launch_event.pop(0s)) {
+        BOOST_LOG(info) << "[VIPLE-MULTI] dropped a pending launch that was never picked up (id="sv << discarded->id << ')';
+      }
+      last_session.reset();
     }
 
     /**
@@ -644,11 +685,42 @@ namespace rtsp_stream {
      * /launch 卻已經回 200——client 拿新的 rikey 來握 RTSP，host 手上還是舊的那一筆。
      */
     void drop_pending_launch() {
-      raised_timer.cancel();
-      if (auto discarded = launch_event.pop(0s)) {
-        BOOST_LOG(info) << "[VIPLE-MULTI] dropped a pending launch that was never picked up (id="sv << discarded->id << ')';
+      asio::post(io_context, [this] {
+        drop_pending_launch_on_rtsp_thread();
+      });
+    }
+
+    void session_clear_on_rtsp_thread(uint32_t launch_session_id) {
+      // We currently only support a single pending RTSP session,
+      // so the ID should always match the one for that session.
+      auto launch_session = launch_event.view(0s);
+      bool has_newer_pending = false;
+      bool cleared = false;
+      if (launch_session) {
+        if (launch_session->id != launch_session_id) {
+          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
+          has_newer_pending = true;
+        } else {
+          raised_timer.cancel();
+          // §REVIEW-1213 M16：原本用沒有逾時的 pop()。view 之後同一筆可能已被逾時處理常式或 drop_pending_launch() 取走，
+          // 這時 pop() 會在共用的控制執行緒上永久等下去（所有場次的控制輸入停住，下一個 /launch 還會被它吃掉）。
+          // 改成不等；取到的不是這一筆（剛好換成新的 launch）就放回去。
+          if (auto popped = launch_event.pop(0s); popped && popped->id != launch_session_id) {
+            const auto popped_id = popped->id;
+            BOOST_LOG(warning) << "[VIPLE-RTSP] session_clear raced with a new launch (id="sv << popped_id << "), putting it back"sv;
+            launch_event.raise(std::move(popped));
+            // §REVIEW-1215 R021：放回新的 launch 時要重新啟用逾時計時器，否則它永遠不會逾時
+            arm_raised_timer(popped_id);
+            has_newer_pending = true;
+          } else if (popped) {
+            cleared = true;
+          }
+        }
       }
-      last_session.reset();
+      // §REVIEW-1215 R021：只有沒有新的 pending launch 或確實清掉相符的那筆時才重置快取，避免誤清新場次
+      if (!has_newer_pending || cleared) {
+        last_session.reset();  // VipleStream: clear cached tunnel session
+      }
     }
 
     /**
@@ -656,24 +728,9 @@ namespace rtsp_stream {
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
-      // We currently only support a single pending RTSP session,
-      // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
-      if (launch_session) {
-        if (launch_session->id != launch_session_id) {
-          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          // §REVIEW-1213 M16：原本用沒有逾時的 pop()。view 之後同一筆可能已被逾時處理常式或 drop_pending_launch() 取走，
-          // 這時 pop() 會在共用的控制執行緒上永久等下去（所有場次的控制輸入停住，下一個 /launch 還會被它吃掉）。
-          // 改成不等；取到的不是這一筆（剛好換成新的 launch）就放回去。
-          if (auto popped = launch_event.pop(0s); popped && popped->id != launch_session_id) {
-            BOOST_LOG(warning) << "[VIPLE-RTSP] session_clear raced with a new launch (id="sv << popped->id << "), putting it back"sv;
-            launch_event.raise(std::move(popped));
-          }
-        }
-      }
-      last_session.reset();  // VipleStream: clear cached tunnel session
+      asio::post(io_context, [this, launch_session_id] {
+        session_clear_on_rtsp_thread(launch_session_id);
+      });
     }
 
     /**
@@ -1461,8 +1518,6 @@ namespace rtsp_stream {
       const auto &neg = *session.vr;
       config.monitor.vrProfile = 1;
       config.monitor.vrIntraRefreshFrames = neg.ir_frames;
-      config.monitor.vrIntraRefreshPeriodFrames =
-        neg.safety_ms > 0 ? std::max(1, (int) ((int64_t) neg.safety_ms * config.monitor.framerate / 1000)) : 0;
       if (neg.recovery_intra) {
         config.monitor.enableIntraRefresh = 1;
       }
@@ -1537,7 +1592,12 @@ namespace rtsp_stream {
         override_field("chromaSamplingType", config.monitor.chromaSamplingType, 0);
         override_field("width", config.monitor.width, neg.packed_width());
         override_field("height", config.monitor.height, neg.packed_height());
+        const int sdp_framerate = config.monitor.framerate;
         override_field("framerate", config.monitor.framerate, neg.params.hz);
+        if (config.monitor.framerate != sdp_framerate) {
+          // §REVIEW-1215 R021：幀率改採協商值後，原本依 SDP maxFPS 驗過的 framerateX100 會讓下游忽略新幀率，清掉改用整數值
+          config.monitor.framerateX100 = 0;
+        }
         override_field("slicesPerFrame", config.monitor.slicesPerFrame, 4);
         override_field("videoFormat", config.monitor.videoFormat, neg.video_format());
         // §VR-FOVEA-QP：分塊時上半張＝兩眼的全視野那一塊，量化可以比注視點那塊粗（vr_fovea_periph_qp）
@@ -1567,6 +1627,9 @@ namespace rtsp_stream {
                            << " != negotiated packed " << neg.packed_width() << 'x' << neg.packed_height()
                            << " (stub encodes what the client requested)";
       }
+      // §REVIEW-1215 R021：等 pcvr 覆寫完幀率再算 intra refresh 週期，才會和實際編碼幀率一致
+      config.monitor.vrIntraRefreshPeriodFrames =
+        neg.safety_ms > 0 ? std::max(1, (int) ((int64_t) neg.safety_ms * config.monitor.framerate / 1000)) : 0;
       if (config.monitor.videoFormat != neg.video_format()) {
         BOOST_LOG(warning) << "[VIPLE-VR-SESSION] RTSP videoFormat " << config.monitor.videoFormat
                            << " != negotiated codec " << ::vr::codec_name(neg.codec);
