@@ -324,6 +324,9 @@ def _real_ip(peername, headers: dict) -> str:
     except ValueError:
         is_loop = False
     if is_loop:
+        # §REVIEW-1215 R085：不修——X-Forwarded-For 取第一段：前面的代理若是「附加」而不是「覆寫」，第一段是 client 自己
+        # 填的。影響只到 UDP 隧道判斷哪一端（封包仍要過 flow token 的 HMAC）；要不要改取最後一段，得看實際部署的
+        # 反向代理怎麼設，這裡看不到。走 cloudflared 時用的是 CF-Connecting-IP，不受影響。
         fwd = headers.get("cf-connecting-ip") or headers.get("x-forwarded-for", "").split(",")[0]
         fwd = fwd.strip()
         try:
@@ -504,6 +507,8 @@ def _path_only(path) -> str:
     return path.split("?", 1)[0][:64]
 
 
+# §REVIEW-1215 R085：不修——這裡不濾控制字元，type／uuid／nat_type 帶換行時可以在 log 多出假的一行。在這裡擋會改變
+# 對既有欄位的驗證（已部署的 client 送什麼要逐一確認）；log 只給維運看，判讀時以每行開頭的時間戳為準。
 def _str_field(data: dict, key: str, default: str = "") -> str:
     """§REVIEW-1213（R085 low）：欄位型別不對（數字、清單…）原本會丟例外把整條連線斷掉；一律當成沒給。"""
     v = data.get(key, default)
@@ -1033,6 +1038,9 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
             side = "b"
             _pin(side, sender_endpoint, False, "tofu" if flow.endpoint_b is None else "replaces auto")
         else:
+            # §REVIEW-1215 R085：不修——兩端在同一個公網 IP、其中一端 NAT 換埠時走到這裡，那個方向要等 idle 回收才恢復。
+            # 只憑來源 IP 分不出是哪一端；放寬成「拿最新的埠改綁」等於讓任何拿到 token 的人搶走一端，這是 §REVIEW-1213 H23
+            # 定下的綁定規則，要改得在線上 relay 用兩台同 NAT 的機器實測。
             return  # both sides pinned by real traffic and sender unknown
 
     flow.last_active = time.time()
@@ -1201,6 +1209,9 @@ async def run_server(host: str, port: int, psk: str,
     logger.info("  VipleStream Signaling Relay")
     logger.info("=" * 50)
     logger.info(f"  WS listening:  {addrs}")
+    # §REVIEW-1215 R085：不修——udp_tunnel_allocated 通告的是模組全域 UDP_TUNNEL_PORT／UDP_TUNNEL_ADVERTISE_HOST，
+    # 不是這裡的參數（main() 會先設好）。udp_host 是綁定位址、不是對外通告的位址，不能直接同步；直接呼叫 run_server
+    # 的人（兩支測試）要像 main() 一樣先設全域。
     logger.info(f"  UDP tunnel:    {udp_sockname}  (advertise={UDP_TUNNEL_ADVERTISE_HOST or '<dynamic>'})")
     logger.info(f"  PSK auth:      {'enabled' if psk else 'disabled (open)'}")
     logger.info(f"  TLS:           {'enabled' if ssl_ctx else 'disabled'}")
@@ -1211,6 +1222,7 @@ async def run_server(host: str, port: int, psk: str,
             await server.serve_forever()
     finally:
         reaper_task.cancel()
+        stats_task.cancel()  # §REVIEW-1215 R085：原本只取消 reaper，統計 task 會留在 event loop 裡
         udp_transport.close()
 
 def check_exposure(host: str, psk: str, tls: bool, allow_open: bool, allow_plaintext: bool) -> list:

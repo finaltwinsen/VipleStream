@@ -9,6 +9,8 @@
 # 套件名與版號；驗證之後才被換掉的檔不會被裝上去。
 # 為什麼仍要管理者密碼：這支 helper 不驗套件簽章。通過授權等於以 root 執行套件的安裝腳本。
 # 政策是 auth_admin_keep（同一個工作階段不必重打），不是 yes，也沒有 sudoers NOPASSWD。
+# §REVIEW-1215 R084：不修——「不驗簽章＋授權保留」是上面記錄在案的取捨。要驗簽章得先有發佈簽章金鑰與發佈方式
+# （目前的 release 沒有簽章）；改成每次都問（auth_admin）會讓安裝失敗後的重試再打一次密碼，而且政策檔不在這支腳本。
 #
 # Usage: self-update <package.deb>
 # Exit: 0 installed; 2 install failed; 3 interrupted; 4 rejected.

@@ -447,6 +447,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-LOGDROP] exit marker bg=none\|idle\|stream` | client `backend/logdrop.cpp`（只在 Android） | §LOGFIX-1215 LD-042：app 離開前景時在執行中標記記下當時有沒有在串流。之後行程被系統收掉：`bg=idle` 視為正常關閉、不上傳；`bg=stream` 以 `trigger=killed-in-background` 上傳（不算當機）；沒有 `bg=` 才是當機 |
 | `[VIPLE-LOGDROP] exit verdict kind=… cause=… stage=… ran_s=… svc=… upload=…` | **host** `logdrop.cpp`、`logdrop_exitkind.h`、`tools/sunshinesvc.cpp` | §LOGFIX-1215 LD-005：上一輪停在啟動階段時的判定。服務包裝程式每次結束 server 都在 `config\logdrop_svc_exit` 留一筆（原因、方式、結束碼），啟動初期另掛暫時的停止處理（`stop requested during startup`）。正常被要求停止＝不上傳；分不出原因＝`trigger=startup-interrupted`（不算當機）；結束碼是存取違規等＝照舊 `crash` |
 | `[VIPLE-VKFRUC-SIZE] hw\|vaapi frame WxH larger than allocated WxH, dropped (#N)` | client `vkfruc.cpp` | §REVIEW-1215 H5：解碼幀比開場配置的補幀緩衝區大，這一幀不畫（前 3 次與之後每 600 次印一行）。正常串流不該出現 |
+| `[VIPLE-VKFRUC-GPUPICK] PD[i] drm render=M:m primary=M:m desktop=M:m[ <- desktop GPU]`、`… using PD[i]: the desktop renders on it` | client `vkfruc.cpp`（只在 Linux） | 兩張以上顯卡時，選桌面（X／XWayland）正在用的那一張，避免每幀跨顯卡複製（兩張同型號 NVIDIA 實測每幀 30 ms、只剩 33 fps）。`desktop=` 是 DRI3 回報的裝置編號。看到 `using PD` 那張和 KWin 主卡不同，或沒有任何一張被標 `<- desktop GPU`（這時沒有 `using PD` 那一行、照舊選第一張獨顯），就會出現高延遲與大量丟幀。注意：NVIDIA 在 X 之下只有一張卡能顯示時，這個選擇救不了，要把合成器的主卡固定在那一張 |
 | `[VIPLE-WEBAUTH] first-time credential setup refused: not from this computer` | **host** `confighttp.cpp` | §REVIEW-1215 H1：還沒設 Web UI 帳密時，從主機以外的位址送首次設定被拒（403）。在主機上開 `https://localhost:47990`，或用 `--creds` |
 | `[VIPLE-LAUNCH-FAIL] code=N reason=…` / `[VIPLE-LAUNCH-FAIL-UI] dialog shown\|toast shown` | Android `NvConnection.java`、`Game.java`、`vr/VrStreamActivity.java` | §LOGFIX-1215 LD-010：host 用 HTTP 拒絕啟動（403、503、400…）時記下代碼與 host 給的原因（限長、遮掉別台裝置的名稱）；失敗對話框現在顯示 host 的原因與一句說明，Quest 改成先提示再退出 |
 | `[VIPLE-INPUT-GAP]` / `[VIPLE-INPUT-QUEUE-LAG]` / `[VIPLE-INPUT-SENDINPUT-SLOW]` | **host** `stream.cpp` / `input.cpp` / `platform/windows/input.cpp` | 輸入封包到達間隔 >150 ms（前 1 秒 ≥30 包才算）／task_pool 排隊 ≥50 ms／`SendInput` ≥20 ms（被其他行程的 low-level hook 卡住）。四者對時可分辨停頓在 client、傳輸還是 host 注入 |
@@ -1816,6 +1817,7 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 [VIPLE-XR-WATCHDOG] xrWaitFrame|xrBeginFrame|xrEndFrame has not returned for <ms> ms - ending the stream (no process restart)
 [VIPLE-XR-WATCHDOG] frame thread still inside xrWaitFrame|xrBeginFrame|xrEndFrame - detaching it so shutdown can finish
 [VIPLE-XR-WATCHDOG] leaking the OpenXR instance and Vulkan device; the frame thread is still inside the runtime
+[VIPLE-XR-WATCHDOG] XR context destroyed while its frame thread is detached - the owner should have kept it alive   ← §REVIEW-1215 R072：擁有者在 frame thread 被放生後仍刪了 XrContext（正常場次不該出現）
 [VIPLE-XR-SHELLUP] uploads=<N> full=<N> partial=<N> skipped=<N> rows=<N>
 ```
 

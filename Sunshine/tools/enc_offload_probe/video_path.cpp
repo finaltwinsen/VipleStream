@@ -491,6 +491,8 @@ float4 main_ps_uv(float4 pos : SV_Position) : SV_Target
               ts_frames_ = static_cast<uint32_t>(cfg_.total_frames);
             }
             else {
+              // §REVIEW-1215 R089：下面會直接釋放 ts_readback_，釋放前先 Unmap（原本帶著映射釋放）
+              ts_readback_->Unmap(0, nullptr);
               ts_map_ = nullptr;
             }
           }
@@ -504,6 +506,8 @@ float4 main_ps_uv(float4 pos : SV_Position) : SV_Target
     }
 
     // 共享 heap 的資源建立時就是 COPY_DEST；本程式不會把它們拿去畫，故不需要再轉狀態
+    // §REVIEW-1215 R089：不修——弱卡那顆（heap_res_weak_）以 COPY_DEST 建立卻只當 copy 來源，照 D3D12 的狀態規則應該用
+    // COMMON；但改初始狀態要在兩張顯卡的機器上開 debug layer 實跑才知道兩家驅動的跨卡 heap 接不接受，手邊沒有能跑的機器
 
     std::fprintf(stdout,
                  "[enc_probe] cross-adapter heap up: %ux%u fmt=%s row_pitch=%u payload=%u B slot_stride=%u B ring=%u\n",
@@ -634,6 +638,11 @@ float4 main_ps_uv(float4 pos : SV_Position) : SV_Target
 
   double offload_path::stage_done_ms(uint64_t seq) const {
     if (seq == 0 || seq > stage_watch_.ms.size()) {
+      return 0.0;
+    }
+    // §REVIEW-1215 R089：stage watcher 是另一條執行緒，先以 acquire 讀它自己的 completed（配寫端的 release store），
+    // 還沒寫到這個序號就回 0.0（呼叫端本來就把 0.0 當成「還沒有值」跳過），不再無同步地讀 ms[]
+    if (stage_watch_.completed.load(std::memory_order_acquire) < seq) {
       return 0.0;
     }
     return stage_watch_.ms[seq - 1];

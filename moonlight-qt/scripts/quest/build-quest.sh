@@ -174,6 +174,8 @@ export PATH="$(cygpath -u "$JAVA_HOME")/bin:$(cygpath -u "$QT_HOST_DIR")/bin:$(c
 VERSION_STR="$(pwsh -NoProfile -Command "& '$(cygpath -w "$REPO_ROOT/build-tools/version.ps1")' get" 2>/dev/null | tr -d '\r\n')"
 if [ -z "$VERSION_STR" ]; then
     # 真的沒有 pwsh 時才退回同步後的 version.txt
+    # §REVIEW-1215 R084：不修——set -euo pipefail 下 pwsh 不存在或 version.ps1 失敗時，上面那一行就中止了，走不到這裡。
+    # 讓它真的退回，APK 檔名與 versionCode 會改用可能沒同步的 version.txt（版號漂移）；中止比較安全，要不要退回由主線決定。
     VERSION_STR="$(tr -d '\r\n' < "$REPO_ROOT/moonlight-qt/app/version.txt")"
 fi
 IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$VERSION_STR"
@@ -270,6 +272,8 @@ if [ "$RELEASE_BUILD" -eq 1 ]; then
         --sign
 
     APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/${ANDROID_BUILD_TOOLS_REVISION}/apksigner.bat"
+    # §REVIEW-1215 R084：不修——找不到 apksigner.bat 時下面的驗簽會整段跳過，APK 照樣移到 release/。改成缺檔就失敗屬於
+    # 簽章與發佈流程的變更，要在建置機確認這個路徑（build-tools 版本目錄）真的存在、跑過一次 release 建置才能改。
     if [ -f "$(cygpath -u "$APKSIGNER")" ]; then
         if ! "$APKSIGNER" verify "$RELEASE_TMP" >/dev/null 2>&1; then
             rm -f "$RELEASE_TMP"

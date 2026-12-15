@@ -13,7 +13,7 @@ ARCHIVE_FOLDER=$BUILD_ROOT/source
 VERSION=`cat app/version.txt`
 
 echo Cleaning output directories
-rm -rf $ARCHIVE_FOLDER
+rm -rf "$ARCHIVE_FOLDER"  # §REVIEW-1215 R084：加引號——路徑含空白時不會把前半段當成另一個目錄刪掉（腳本其餘部分仍不支援含空白的路徑）
 mkdir $BUILD_ROOT
 mkdir $ARCHIVE_FOLDER
 

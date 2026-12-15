@@ -149,7 +149,8 @@ int main()
         const Mode want { 1920, 1080, 60 };
         const Mode current { 1920, 1080, 120 };
         gate.noteApplied(0xFFFFFF00u);
-        // 剛繞回：只過了 0x1100 ms，還在 2 秒內
+        // §REVIEW-1215 R092：註解原本寫反了（斷言沒動）。繞回後過了 0x1100 ms（4352 ms），超過 2 秒 → 可換；
+        // 下一行只過了 0x110 ms（272 ms），還在 2 秒內 → 不換
         CHECK(gate.evaluate(want, current, 0x00001000u, 0) == ModeSetGate::Decision::Apply);
         CHECK(gate.evaluate(want, current, 0x00000010u, 0) == ModeSetGate::Decision::SkipTooSoon);
     }

@@ -26,6 +26,8 @@ if ($Help) {
 }
 
 $f   = Join-Path $SteamDir 'config\steamvr.vrsettings'
+# §REVIEW-1215 R085：不修——備份檔名與 -SteamDir 無關，換目錄使用時 off 會把別的安裝的備份蓋過去。把目錄編進檔名
+# 會讓已經 on 過的機器找不到原本的備份（off 還原不了）；開發用腳本，同一台機器只對一個 Steam 目錄使用。
 $bak = Join-Path $env:LOCALAPPDATA 'VipleStream\s2\steamvr.vrsettings.bak'
 $startup = Join-Path $SteamDir 'steamapps\common\SteamVR\bin\win64\vrstartup.exe'
 

@@ -123,6 +123,22 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- [ ] **全盤審查的 medium／low 修正：client 與 Android 56 批（12-15，2.1.15，§REVIEW-1215 R034～R085、R089～R092）**：
+  30 批先由 DeepSeek 修、六組 Claude 逐段審 diff 後收尾（一個模型的月額度用完，其餘 26 批由 Claude 代理直接「查證→安全才修」）；提交前再由九組獨立驗證看最終 diff，又收掉 11 項。
+  和伺服器那一波同一條規則：沒查證又動到調校數值、握手、狀態機、對外契約的一律不修，原處留 `§REVIEW-1215 <批>：不修——理由`。DeepSeek 的修正留下 6 個編譯錯誤與約 60 項回歸，都已修對或改回。
+  - 已驗：Windows client 建置、兩次 `--help`、對 host 兩場 4K 串流（一般與補幀）丟幀 0；Android 建置（Java＋NDK）、Pixel 9 正式版直接升級後一般串流 120 fps 與「補幀＋QUIC」一場，都以返回鍵正常結束；Ubuntu 26.04 容器的 Linux x64 建置。
+  - 沒驗（程式已改）：
+    - Linux 實機：`vkfruc.cpp` 的初始化回傳值檢查、overlay 重新配置失敗的處理、submit 失敗補記 device lost（開發機的 Windows client 走 D3D11，沒跑到這個渲染器）；DRM 直接輸出與 VAAPI 的小修正。
+    - 頭盔（XR）：`xrcontext.cpp`／`xrvideo.cpp` 的 swapchain 列舉檢查、放生後不刪物件（`[VIPLE-XR-WATCHDOG] XR context destroyed while its frame thread is detached` 正常場次不該出現）、播放器三處同樣的判斷、更新率還原標記讀到一半出錯不再誤刪、影片模式換畫質途中結束時的續播位置。
+    - Quest（Qt for Android 與原生 OpenXR client）：`qxr_jni.cpp` 的 bridge 改成兩張表各一把讀寫鎖（新寫的）、handle 改用登記表、`sdllite_audio.cpp` 關閉裝置時的喚醒。
+    - 經 relay 的連線（三個 client 的 WebSocket 握手都只看 101；明文 `ws://` 拒收有前導零的私有位址）。
+    - 主機協力補幀因「收幀偏慢」自動停用後，現在 60／180／300 秒會重試（以前永遠不重試）。
+    - common-c：錯誤路徑上的釋放、空的音訊封包、`quicSendOnPath` 的序號配發移進鎖內；要跑一場會走 QUIC 送輸入的場次確認 host 的 `[VIPLE-INPUT-*]` 沒有遺失或亂序。`tests/vr_repair_sim`、`vr_loss_hold_sim` 的 `run_tests.sh` 還沒重跑。
+    - 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾：要在沒有快取的主機上看一次。
+    - `tools/logdrop/Code.gs` 改了要重新部署 Apps Script 才生效。
+  - 12-15 手機第一次配對失敗一次（PIN 已送達主機，下一步連線逾時）：當時主機剛結束另一場串流、正在還原顯示模式，手機隨後把三台主機同時判成離線。Android 的配對程式沒有改動、server 的配對在端到端測試通過，但沒有重現也沒有排除。
+  - 既有問題（不是這一批造成）：Android 15 以上啟動時警告三個原生程式庫沒有對齊 16 KB 分頁（`libviple-openxr.so`、`libmoonlight-core.so`、`libopenxr_loader.so`），上架會被要求處理；`LogRedactor` 沒有遮 `rikey` 的規則。
+  - 審查工具與登記簿移到 `scripts/review/`（本機）：登記簿 5374 筆，其中 700 筆是不修或不成立；下次審查的提示會自動附上各批檔案的已知項目。
 - [ ] **全盤審查的 medium／low 修正：伺服器 36 批（12-15，§REVIEW-1215 R001～R033、R086～R088）**：
   DeepSeek 依審查報告修、六組 Claude 逐段審 diff 後收掉回歸（約 40 項會壞的修改修對或改回原樣；沒有查證過又動到調校數值、握手、狀態機、驅動的一律不修，原處留 `§REVIEW-1215 <批>：不修——理由`）。
   - 已驗：Windows server 建置；Ubuntu 26.04 容器的 Linux server 建置（含 dualgpu layer 與 OpenXR runtime）；單元測試約 95 個測試檔通過；狀態檔 e2e 36 項與安全性 e2e 19 項；host 部署後 nvprefs 正常（啟動建 undo 檔、停止還原並刪檔、資料夾權限不可信的殘檔被丟棄後重建）、log 照常輪替、Steam 清單 80 款、兩場 4K 短串流正常（開發機連續兩場時，第一場沒有 `CLIENT DISCONNECTED`、每場各一次 `[VIPLE-BCAST-HOLD] multi-link still not usable`，舊版同一個測試也是這樣，不是這一批造成的，原因還沒查）。

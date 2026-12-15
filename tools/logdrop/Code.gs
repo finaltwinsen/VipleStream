@@ -464,6 +464,8 @@ function decodePayload_(encoding, payload) {
       // 單一 member 的 gzip，ISIZE 就是解壓後長度（mod 2^32）。三個 client 都寫單一 member 且長度正確
       // （Qt gzipEncode 自己補 ISIZE、Android GZIPOutputStream）。宣告超過上限就不解壓。
       // 多 member 或偽造的 ISIZE 擋不到，那種解完由呼叫端比字數，不雜湊、不拿鎖。
+      // §REVIEW-1215 R085：不修——偽造 ISIZE 時 Utilities.ungzip 會不會先整份解到記憶體，要在部署的 Apps Script 上
+      // 實測才知道；它沒有串流或限量解壓的介面，擋不住時最壞是這一次執行被平台中止（不影響其他請求）。
       if (gzipDeclaredSize_(bytes) > MAX_GZIP_ISIZE) {
         return TOO_LARGE_;
       }
@@ -589,7 +591,8 @@ function sha256Hex_(text) {
 }
 
 function sourceKey_(source) {
-  return KNOWN_SOURCES_[source] ? source : '*';
+  // §REVIEW-1215 R085：只認自有屬性。原本 source 是 constructor 這類繼承來的名稱時會被當成已知來源。
+  return Object.prototype.hasOwnProperty.call(KNOWN_SOURCES_, source) && KNOWN_SOURCES_[source] ? source : '*';
 }
 
 function bucketSize_(rows) {
@@ -642,7 +645,8 @@ function loadBucket_(raw, day, hour) {
  */
 function peekTracked_(state, id, dayLimit, hourLimit, maxTracked, overflow) {
   var key = id || 'anon';
-  var row = state.rows[key];
+  // §REVIEW-1215 R085：只認自有屬性，繼承來的名稱（constructor 等）不可當成既有的列
+  var row = Object.prototype.hasOwnProperty.call(state.rows, key) ? state.rows[key] : null;
   if (!row) {
     if (bucketSize_(state.rows) >= maxTracked) {
       var ovDay = overflow ? overflow.day : dayLimit;
@@ -661,7 +665,7 @@ function peekTracked_(state, id, dayLimit, hourLimit, maxTracked, overflow) {
 
 function commitTracked_(state, id, maxTracked) {
   var key = id || 'anon';
-  var row = state.rows[key];
+  var row = Object.prototype.hasOwnProperty.call(state.rows, key) ? state.rows[key] : null;  // §REVIEW-1215 R085：同 peekTracked_
   if (!row) {
     if (bucketSize_(state.rows) >= maxTracked) {
       state.ovD += 1;

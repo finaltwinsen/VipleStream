@@ -707,6 +707,9 @@ while :; do
     mode=normal
     t=0
     if [ -f "$REQ" ]; then
+        # §REVIEW-1215 R084：不修——請求檔是連結或很大時這裡會照讀（FIFO 與裝置檔過不了 -f，不會卡住）。要擋就得每秒用
+        # python 以 O_NOFOLLOW 開檔並限制大小，正是 §REVIEW-1118 為了省電拿掉的成本；讀到的內容只用來比對 mode 與 t，
+        # 不會寫到別處。改法要在頭盔上量閒置耗電與切換延遲才能定，沒有機器。
         # §REVIEW-1118：沒有空白的 JSON 用 bash 取 mode／t，省掉每秒的 python。對不上就當 normal，不會誤暫停家用 Wi-Fi。
         req_raw=$(<"$REQ") || req_raw=
         req_raw=${req_raw//[[:space:]]/}
@@ -777,6 +780,9 @@ while :; do
     printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s)  # §REVIEW-1118：nmcli 之後再取時間，t 才不會把查詢耗掉的秒數算進 5 秒新鮮窗口
     # §REVIEW-1205 U066#1：這個目錄 app（沙盒內）也寫得到。暫存檔若被換成符號連結，這個沙盒外的服務會跟著連結去
     # 截斷別的檔；是連結就先拿掉（之後 mv 蓋掉的是連結本身，不會跟過去）。
+    # §REVIEW-1215 R084：不修——檢查與開檔之間仍有空隙，$DIR 本身是連結也沒擋。要補齊得比照 update-hotspot.sh 每秒跑一次
+    # python（dir_fd＋O_NOFOLLOW），推翻 §REVIEW-1118 的省電決定；能利用的前提是 app 本身已被攻破，寫進去的只有這一行
+    # 固定格式的 JSON，同一個使用者、拿不到程式執行。要改得在頭盔上量每秒多一個 python 的耗電，沒有機器。
     [ -L "$STATUS.tmp" ] && rm -f "$STATUS.tmp"
     printf '{"t": %s, "applied": "%s", "ap_station": %s, "loc": "%s", "wlan0": "%s", "err": "%s"}\n' \
         "$now" "$applied" "$ap_json" "$loc" "$e_wl" "$e_err" > "$STATUS.tmp" && mv -f "$STATUS.tmp" "$STATUS"

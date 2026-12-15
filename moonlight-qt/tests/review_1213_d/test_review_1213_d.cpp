@@ -192,6 +192,11 @@ static void testPlainWsPolicy()
     CHECK(!plainWsAllowed("192.168.1.256"));
     CHECK(!plainWsAllowed("1921.168.1.1"));
     CHECK(!plainWsAllowed(""));
+    // §REVIEW-1215 R092：前導零一律拒收（有的解析器當八進位），單獨一個 0 照常
+    CHECK(!plainWsAllowed("010.0.0.1"));
+    CHECK(!plainWsAllowed("172.016.0.1"));
+    CHECK(!plainWsAllowed("192.168.01.1"));
+    CHECK(plainWsAllowed("10.0.0.1"));
 }
 
 // H26：頭部姿態

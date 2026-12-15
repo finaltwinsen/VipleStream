@@ -146,6 +146,10 @@ else
 		sleep 0.5
 	done
 	if ! pgrep -x monado-service >/dev/null; then
+		# §REVIEW-1215 R085：起不來時把剛才那一組（bash／tail）收掉，原本 tail -f 會一直留著
+		# §REVIEW-1215 R085：不修——沒有加 INT／TERM 的 trap。串流中先停 Monado，沙箱內的 client 會卡在拆除（見下面 3b 的
+		# 說明，實測卡過 7 分鐘）；中斷時要先等 client 結束才能清，這個順序要在有 Monado 的 Linux 機器上實跑才驗得了。
+		kill -- -"$MONADO_PGID" 2>/dev/null
 		log "monado-service 起不來，見 $OUT/monado.log"; exit 2
 	fi
 	STARTED_MONADO=1
@@ -230,6 +234,8 @@ if [ -n "$STREAM_HOST" ]; then
 			log "runtime 被殺後 client 自行結束"
 		fi
 	fi
+	# §REVIEW-1215 R085：不修——主機字串直接當正規表示式（「.」會對到任意字元、含「[」時 pgrep 失敗）。這是開發用腳本，
+	# 一次只跑一個 client；改成比對 /proc/<pid>/cmdline 要在 Linux 上實跑確認沙箱內行程的命令列長相。
 	CLIENT_PIDS=$(pgrep -f "^viplestream stream $STREAM_HOST" || true)
 	if [ -n "$CLIENT_PIDS" ]; then
 		# shellcheck disable=SC2086

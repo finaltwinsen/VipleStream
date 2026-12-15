@@ -393,6 +393,8 @@ def flat_mv_wire_bytes(qx: np.ndarray, qy: np.ndarray) -> int:
         total_bits += _exp_golomb_bits(z)
     payload_bytes = (total_bits + 7) // 8
     # 16B header_t + 16B UUID + ~6B SEI NAL start/header/trailing/emulation margin
+    # §REVIEW-1215 R085：不修——這是估算，不是位元精確：payloadSize 欄位每 255 B 多 1 B、RBSP 的 0x03 防偽位元組都沒算
+    # （payload 超過 222 B 起少算）。照 wrap_sei 重算會改掉已記錄的 Mbps 數字，新舊結果不能比。
     return payload_bytes + 16 + 16 + 8
 
 
@@ -585,6 +587,8 @@ def encode_and_decode_ffmpeg(
     elif codec == "libx265":
         cmd_enc += ["-c:v", "libx265", "-preset", "faster", "-tune", "zerolatency", "-x265-params", "bframes=0:keyint=600:log-level=error"]
         if constqp is not None:
+            # §REVIEW-1215 R085：不修——libx265 這裡送的是 CRF，不是固定 QP，和 hevc_nvenc 的 constqp 不對等。改成 -qp
+            # 會讓之後的數字和已經記下來的 jitter-codec 結果不能比；要比絕對值時用 hevc_nvenc 那一組。
             cmd_enc += ["-crf", str(constqp)]
         else:
             rate = f"{bitrate_mbps:.4f}M"

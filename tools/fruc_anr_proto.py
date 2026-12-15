@@ -37,7 +37,13 @@ def low_priority():
     cores = os.cpu_count() or 8
     torch.set_num_threads(max(1, cores // 2))
     try:
-        k = __import__("ctypes").windll.kernel32
+        # §REVIEW-1215 R085：沒宣告型別時 HANDLE 被截成 32 位元，SetPriorityClass 一直失敗（優先權沒降）。
+        # 用自己的 WinDLL，不改到共用的 windll.kernel32 的函式原型。
+        ct = __import__("ctypes")
+        k = ct.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = ct.c_void_p
+        k.SetPriorityClass.argtypes = [ct.c_void_p, ct.c_uint]
+        k.SetPriorityClass.restype = ct.c_int
         k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL
     except Exception:
         pass
@@ -208,6 +214,8 @@ def score_u8(gt, dist):
 def vmaf_files(ref_path, dis_path, w, h, fps, ffmpeg, log_path, idx_set):
     """回傳 (整段 pooled mean, 補幀幀平均)。整段含偶數真幀，數字會比只看補幀幀高。
     log_path 用相對 ROOT 的路徑，避免濾鏡字串把 Windows 磁碟機代號的冒號切開。"""
+    # §REVIEW-1215 R085：不修——--tmp 指到 repo 外時這裡丟 ValueError、整支中止。改用絕對路徑要處理濾鏡字串裡磁碟機
+    # 代號的冒號跳脫，得實際跑 ffmpeg＋libvmaf 才驗得了；--tmp 請放在 repo 底下、從哪裡啟動都給絕對路徑。
     lp = log_path.resolve().relative_to(ROOT.resolve()).as_posix()
     cores = max(1, (os.cpu_count() or 8) // 2)
     filt = ("[0:v]format=yuv420p,setpts=PTS-STARTPTS[dis];"

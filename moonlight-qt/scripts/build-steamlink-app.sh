@@ -24,9 +24,9 @@ else
 fi
 
 echo Cleaning output directories
-rm -rf $BUILD_FOLDER
-rm -rf $DEPLOY_FOLDER
-rm -rf $INSTALLER_FOLDER
+rm -rf "$BUILD_FOLDER"  # §REVIEW-1215 R084：加引號——路徑含空白時不會把前半段當成另一個目錄刪掉（腳本其餘部分仍不支援含空白的路徑）
+rm -rf "$DEPLOY_FOLDER"
+rm -rf "$INSTALLER_FOLDER"
 mkdir $BUILD_ROOT
 mkdir $BUILD_FOLDER
 mkdir $DEPLOY_FOLDER

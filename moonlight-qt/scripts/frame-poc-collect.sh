@@ -563,12 +563,13 @@ if [ "$REDACT" -eq 1 ]; then
 	while IFS= read -r -d '' f; do
 		rel=${f#"$OUT"/}
 		[ -s "$f" ] || continue
+		redact_failed=0
 		case "$rel" in
 			*.log|*.txt|*.tsv|*.json|*.conf|*.vrpath|*.vrsettings|*.info|app-logs/*|probes/*)
-				redact_file "$f" ;;
+				redact_file "$f" || redact_failed=1 ;;
 			*)
 				if grep -Iq . "$f" 2>/dev/null; then
-					redact_file "$f"
+					redact_file "$f" || redact_failed=1
 				elif mkdir -p "$UNREDACTED_DIR/$(dirname "$rel")" && mv -- "$f" "$UNREDACTED_DIR/$rel"; then
 					excluded+=("$rel")
 				else
@@ -577,6 +578,15 @@ if [ "$REDACT" -eq 1 ]; then
 					excluded+=("$rel（搬移失敗，已刪除）")
 				fi ;;
 		esac
+		# §REVIEW-1215 R084：sed -i 失敗（目錄唯讀、磁碟滿）時原檔沒被遮蔽，原本照樣打包。比照二進位檔：搬走，搬不走就刪。
+		if [ "$redact_failed" -eq 1 ] && [ -e "$f" ]; then
+			if mkdir -p "$UNREDACTED_DIR/$(dirname "$rel")" && mv -- "$f" "$UNREDACTED_DIR/$rel"; then
+				excluded+=("$rel（遮蔽失敗）")
+			else
+				rm -f -- "$f"
+				excluded+=("$rel（遮蔽失敗，搬移失敗，已刪除）")
+			fi
+		fi
 	done < <(find "$OUT" -type f -print0)
 
 	# 遮蔽之後才寫：說明文字本身（例如 1.2.3.4）不能被遮蔽規則改掉。

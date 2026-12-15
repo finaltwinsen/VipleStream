@@ -277,6 +277,11 @@ namespace probe {
 
   void nvenc_session::destroy() {
     if (encoder_) {
+      // §REVIEW-1215 R089：wait_and_lock 丟例外時輸入資源還 map 著，拆編碼器之前先 unmap
+      if (mapped_valid_) {
+        fn_->nvEncUnmapInputResource(encoder_, mapped_.mappedResource);
+        mapped_valid_ = false;
+      }
       if (registered_) {
         fn_->nvEncUnregisterResource(encoder_, registered_);
         registered_ = nullptr;

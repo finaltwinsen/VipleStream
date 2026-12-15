@@ -270,6 +270,8 @@ async def run_test() -> int:
         print("[TEST] [OK] Packet after close was dropped")
 
     # ------ Cleanup ------
+    # §REVIEW-1215 R085：不修——中途 return 1 或 assert 失敗時不會走到這裡。這支是用 asyncio.run 單獨執行的腳本，
+    # 行程結束時 loop 會收掉 socket 與 task；包成 try/finally 要把整段流程重排縮排，沒有在可重用 loop 的 runner 裡跑。
     a_transport.close()
     b_transport.close()
     aw.close()
