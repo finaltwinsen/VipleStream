@@ -34,6 +34,8 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     private final String uniqueId;
     private final boolean showHiddenApps;
 
+    // §REVIEW-1215 R039：AppView 的工作執行緒會在建構後直接呼叫 updateHiddenApps()，主執行緒同時讀寫；
+    // 所有集合與 loader 狀態都共用父類別的 dataLock，不在鎖外動到這些欄位。
     private CachedAppAssetLoader loader;
     private Set<Integer> hiddenAppIds = new HashSet<>();
     private ArrayList<AppView.AppObject> allApps = new ArrayList<>();
@@ -63,12 +65,14 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
      * grid redraws in new order without a full refetch.
      */
     public void setSortMode(PreferenceConfiguration.AppSortMode mode) {
-        if (mode == null || mode == this.sortMode) {
-            return;
+        synchronized (dataLock) {
+            if (mode == null || mode == this.sortMode) {
+                return;
+            }
+            this.sortMode = mode;
+            sortList(allApps);
+            sortList(itemList);
         }
-        this.sortMode = mode;
-        sortList(allApps);
-        sortList(itemList);
         notifyDataSetChanged();
     }
 
@@ -81,29 +85,33 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
      * Caller is responsible for invoking notifyDataSetChanged().
      */
     public void resort() {
-        sortList(allApps);
-        sortList(itemList);
+        synchronized (dataLock) {
+            sortList(allApps);
+            sortList(itemList);
+        }
     }
 
     public void updateHiddenApps(Set<Integer> newHiddenAppIds, boolean hideImmediately) {
-        this.hiddenAppIds.clear();
-        this.hiddenAppIds.addAll(newHiddenAppIds);
+        synchronized (dataLock) {
+            this.hiddenAppIds.clear();
+            this.hiddenAppIds.addAll(newHiddenAppIds);
 
-        if (hideImmediately) {
-            // Reconstruct the itemList with the new hidden app set
-            itemList.clear();
-            for (AppView.AppObject app : allApps) {
-                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+            if (hideImmediately) {
+                // Reconstruct the itemList with the new hidden app set
+                itemList.clear();
+                for (AppView.AppObject app : allApps) {
+                    app.isHidden = hiddenAppIds.contains(app.app.getAppId());
 
-                if (!app.isHidden || showHiddenApps) {
-                    itemList.add(app);
+                    if (!app.isHidden || showHiddenApps) {
+                        itemList.add(app);
+                    }
                 }
             }
-        }
-        else {
-            // Just update the isHidden state to show the correct UI indication
-            for (AppView.AppObject app : allApps) {
-                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+            else {
+                // Just update the isHidden state to show the correct UI indication
+                for (AppView.AppObject app : allApps) {
+                    app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+                }
             }
         }
 
@@ -137,18 +145,26 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         }
         LimeLog.info("Art scaling divisor: " + scalingDivisor);
 
-        if (loader != null) {
-            // Cancel operations on the old loader
-            cancelQueuedOperations();
-            // §REVIEW-1104：被換下來的 loader 不會再用，關掉它的三個執行緒池（原本只取消、執行緒一直留著）
-            loader.shutdownNow();
-        }
+        CachedAppAssetLoader oldLoader;
+        synchronized (dataLock) {
+            oldLoader = this.loader;
+            if (oldLoader != null) {
+                // Cancel operations on the old loader
+                oldLoader.cancelForegroundLoads();
+                oldLoader.cancelBackgroundLoads();
+                oldLoader.freeCacheMemory();
+            }
 
-        this.loader = new CachedAppAssetLoader(computer, scalingDivisor,
-                new NetworkAssetLoader(context, uniqueId),
-                new MemoryAssetLoader(),
-                new DiskAssetLoader(context),
-                BitmapFactory.decodeResource(context.getResources(), R.drawable.no_app_image));
+            this.loader = new CachedAppAssetLoader(computer, scalingDivisor,
+                    new NetworkAssetLoader(context, uniqueId),
+                    new MemoryAssetLoader(),
+                    new DiskAssetLoader(context),
+                    BitmapFactory.decodeResource(context.getResources(), R.drawable.no_app_image));
+        }
+        if (oldLoader != null) {
+            // §REVIEW-1104：被換下來的 loader 不會再用，關掉它的三個執行緒池（原本只取消、執行緒一直留著）
+            oldLoader.shutdownNow();
+        }
 
         // This will trigger the view to reload with the new layout
         setLayoutId(getLayoutIdForPreferences(prefs));
@@ -156,15 +172,25 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
 
     // §REVIEW-1104：Activity 結束時關掉這個 adapter 自己的 loader 執行緒池（不用 static 共用，免得關到別的頁面的）
     public void shutdownLoader() {
-        if (loader != null) {
-            loader.shutdownNow();
+        CachedAppAssetLoader current;
+        synchronized (dataLock) {
+            current = loader;
+        }
+        if (current != null) {
+            current.shutdownNow();
         }
     }
 
     public void cancelQueuedOperations() {
-        loader.cancelForegroundLoads();
-        loader.cancelBackgroundLoads();
-        loader.freeCacheMemory();
+        CachedAppAssetLoader current;
+        synchronized (dataLock) {
+            current = loader;
+        }
+        if (current != null) {
+            current.cancelForegroundLoads();
+            current.cancelBackgroundLoads();
+            current.freeCacheMemory();
+        }
     }
 
     /**
@@ -236,39 +262,53 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     }
 
     public void addApp(AppView.AppObject app) {
-        // Update hidden state
-        app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+        synchronized (dataLock) {
+            // Update hidden state
+            app.isHidden = hiddenAppIds.contains(app.app.getAppId());
 
-        // Always add the app to the all apps list
-        allApps.add(app);
-        sortList(allApps);
+            // Always add the app to the all apps list
+            allApps.add(app);
+            sortList(allApps);
 
-        // Add the app to the adapter data if it's not hidden
-        if (showHiddenApps || !app.isHidden) {
-            // Queue a request to fetch this bitmap into cache
-            loader.queueCacheLoad(app.app);
+            // Add the app to the adapter data if it's not hidden
+            if (showHiddenApps || !app.isHidden) {
+                // Queue a request to fetch this bitmap into cache
+                if (loader != null) {
+                    loader.queueCacheLoad(app.app);
+                }
 
-            // Add the app to our sorted list
-            itemList.add(app);
-            sortList(itemList);
+                // Add the app to our sorted list
+                itemList.add(app);
+                sortList(itemList);
+            }
         }
     }
 
     public void removeApp(AppView.AppObject app) {
-        itemList.remove(app);
-        allApps.remove(app);
+        synchronized (dataLock) {
+            itemList.remove(app);
+            allApps.remove(app);
+        }
     }
 
     @Override
     public void clear() {
-        super.clear();
-        allApps.clear();
+        synchronized (dataLock) {
+            super.clear();
+            allApps.clear();
+        }
     }
 
     @Override
     public void populateView(View parentView, ImageView imgView, ProgressBar prgView, TextView txtView, ImageView overlayView, AppView.AppObject obj) {
         // Let the cached asset loader handle it
-        loader.populateImageView(obj.app, imgView, txtView);
+        CachedAppAssetLoader currentLoader;
+        synchronized (dataLock) {
+            currentLoader = loader;
+        }
+        if (currentLoader != null) {
+            currentLoader.populateImageView(obj.app, imgView, txtView);
+        }
 
         if (obj.isRunning) {
             // Show the play button overlay

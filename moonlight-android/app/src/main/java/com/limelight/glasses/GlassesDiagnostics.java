@@ -141,6 +141,7 @@ public final class GlassesDiagnostics {
         }
     }
 
+    // §REVIEW-1215 R038：已知公開報告會附跨場次穩定的 install_id 與使用者設定的 axis_map；不修的原因：是否可公開屬產品決策，保留現況。
     private static void appendInstallId(Context context, StringBuilder report) {
         report.append("install_id: ").append(LogDrop.installId(context)).append('\n');
     }

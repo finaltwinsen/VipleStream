@@ -47,7 +47,8 @@ uint32_t halfEvenUp(int full) {
     if (full <= 0) {
         return 0;
     }
-    int half = (full + 1) / 2;
+    // §REVIEW-1215 R045：INT_MAX 時 (full + 1) 是有號溢位，改成先除再補奇數，避免溢位讓後續 16384 上限檢查失效。
+    int half = full / 2 + (full % 2);
     if (half < 2) {
         half = 2;
     }

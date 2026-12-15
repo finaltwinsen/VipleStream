@@ -73,6 +73,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * Prerequisites: the host must already be paired via the normal UI flow.
  */
 public class CliStreamActivity extends Activity {
+    // §REVIEW-1215 R034：記錄等待中的 VR/平面選擇對話框與 latch，Activity 銷毀時立即解除背景執行緒等待
+    private volatile CountDownLatch pendingChoiceLatch;
+    private volatile AlertDialog pendingChoiceDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -197,6 +200,8 @@ public class CliStreamActivity extends Activity {
                     PlatformBinding.getCryptoProvider(this));
             ComputerDetails fresh = probe.getComputerDetails(true);
             if (fresh != null) {
+                // §REVIEW-1215 R034：不修——不把 fresh.runningGameId 寫回（resuming 維持 false）；寫回後主機上同一個 app 還在跑時
+                // 會照上次紀錄直接決定，命令列明確帶的 vr_pcvr=true 會被蓋成平面，測試腳本依賴現在的行為。
                 computer.vipleStreamVr = fresh.vipleStreamVr;
                 computer.vipleStreamVrProto = fresh.vipleStreamVrProto;
                 computer.state = fresh.state;
@@ -500,38 +505,66 @@ public class CliStreamActivity extends Activity {
         }
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<VrLaunchPolicy.Decision> picked = new AtomicReference<>(null);
+        pendingChoiceLatch = latch;
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed()) {
+            if (isFinishing() || isDestroyed() || isChangingConfigurations()) {
                 latch.countDown();
                 return;
             }
-            new AlertDialog.Builder(this)
+            AlertDialog dialog = new AlertDialog.Builder(this)
                     .setTitle(R.string.vr_launch_choice_title)
                     .setMessage(getString(R.string.vr_launch_choice_message, appName))
-                    .setPositiveButton(R.string.vr_launch_play_vr, (dialog, which) -> {
+                    .setPositiveButton(R.string.vr_launch_play_vr, (dialogInterface, which) -> {
                         picked.set(VrLaunchPolicy.Decision.VR);
                         latch.countDown();
                     })
-                    .setNegativeButton(R.string.vr_launch_play_flat, (dialog, which) -> {
+                    .setNegativeButton(R.string.vr_launch_play_flat, (dialogInterface, which) -> {
                         picked.set(VrLaunchPolicy.Decision.FLAT);
                         latch.countDown();
                     })
                     .setNeutralButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
                         @Override
-                        public void onClick(DialogInterface dialog, int which) {
+                        public void onClick(DialogInterface dialogInterface, int which) {
                             latch.countDown();
                         }
                     })
-                    .setOnCancelListener(dialog -> latch.countDown())
+                    .setOnCancelListener(dialogInterface -> latch.countDown())
                     .show();
+            pendingChoiceDialog = dialog;
         });
         try {
             latch.await(60, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
+        } finally {
+            if (pendingChoiceLatch == latch) {
+                pendingChoiceLatch = null;
+            }
+        }
+        // §REVIEW-1215 R034：等待結束後如果 Activity 已銷毀就不要把選擇當成有效結果
+        if (isFinishing() || isDestroyed() || isChangingConfigurations()) {
+            return null;
         }
         return picked.get();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // §REVIEW-1215 R034：Activity 銷毀時解除 latch 等待並關閉選擇對話框，避免背景執行緒多卡 60 秒
+        CountDownLatch latch = pendingChoiceLatch;
+        if (latch != null) {
+            latch.countDown();
+        }
+        AlertDialog dialog = pendingChoiceDialog;
+        pendingChoiceDialog = null;
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private void showError(String msg) {

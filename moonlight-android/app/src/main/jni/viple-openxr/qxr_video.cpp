@@ -21,13 +21,15 @@
 #include <mutex>
 #include <vector>
 
-namespace {
-
 struct QxrWait {
     std::mutex mu;
     std::condition_variable cv;
+    // §REVIEW-1215 R044：destroy() 設定 stopping 後等所有 waitForImage() 離開才返回，物件解構時不會還有等待者在讀成員。
+    std::atomic<int> waiters{0};
     AImageReader_ImageListener listener{};
 };
+
+namespace {
 
 struct QxrPush {
     float u0;
@@ -177,9 +179,12 @@ bool QxrVideo::create(const QxrVideoCreateInfo& info, const char** error) {
         return fail("video create: target format is undefined");
     }
 
-    auto* wait = new QxrWait();
-    waitMu = wait;
-    waitCv = &wait->cv;
+    // §REVIEW-1215 R044：等待狀態改用 shared_ptr，destroy() 與並行的 waitForImage() 不會互踩已釋放的 QxrWait。
+    auto wait = std::make_shared<QxrWait>();
+    {
+        std::lock_guard<std::mutex> lock(waitStateMu);
+        waitState = wait;
+    }
 
     getAhbProps = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
         vkGetDeviceProcAddr(device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
@@ -295,15 +300,25 @@ bool QxrVideo::create(const QxrVideoCreateInfo& info, const char** error) {
 }
 
 void QxrVideo::destroy() {
-    if (waitMu) {
-        auto* wait = static_cast<QxrWait*>(waitMu);
-        std::lock_guard<std::mutex> lock(wait->mu);
+    std::shared_ptr<QxrWait> wait;
+    {
+        // §REVIEW-1215 R044：先摘掉成員，之後不會有新的 waitForImage() 拿到這個 QxrWait。
+        std::lock_guard<std::mutex> lock(waitStateMu);
+        wait = waitState;
+        waitState.reset();
+    }
+    if (wait) {
+        // §REVIEW-1215 R044：設定 stopping 叫醒等待者，等它們全部離開才繼續拆；wait 的 shared_ptr 也保住 listener。
+        std::unique_lock<std::mutex> lock(wait->mu);
         stopping.store(1, std::memory_order_release);
         wait->cv.notify_all();
+        wait->cv.wait(lock, [&wait] { return wait->waiters.load(std::memory_order_acquire) == 0; });
     } else {
         stopping.store(1, std::memory_order_release);
     }
     if (reader) {
+        // §REVIEW-1215 R044：不修——setImageListener(nullptr) 會不會等進行中的 onImageAvailable 返回，NDK 文件沒有保證，
+        // 要在裝置上確認；真的不等的話回呼可能在 destroy() 之後才碰 this，到時要另外加回呼完成的等待。
         AImageReader_setImageListener(static_cast<AImageReader*>(reader), nullptr);
     }
     if (held) {
@@ -340,11 +355,6 @@ void QxrVideo::destroy() {
         AImageReader_delete(static_cast<AImageReader*>(reader));
         reader = nullptr;
     }
-    if (waitMu) {
-        delete static_cast<QxrWait*>(waitMu);
-        waitMu = nullptr;
-        waitCv = nullptr;
-    }
     formatReady = false;
     // 呼叫端接著會拆 VkDevice。解構子還會再進來一次，留著失效的 handle 會在第二次碰到已拆的裝置。
     device = VK_NULL_HANDLE;
@@ -372,13 +382,21 @@ void QxrVideo::destroy() {
 }
 
 bool QxrVideo::waitForImage(int timeoutMs) {
-    if (!waitMu || !waitCv) {
+    std::shared_ptr<QxrWait> wait;
+    {
+        std::lock_guard<std::mutex> lock(waitStateMu);
+        wait = waitState;
+        if (wait) {
+            // §REVIEW-1215 R044：在 waitStateMu 內計數，destroy() 摘掉 waitState 後一定看得到這個等待者。
+            wait->waiters.fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+    if (!wait) {
         return false;
     }
     if (timeoutMs < 0) {
         timeoutMs = 0;
     }
-    auto* wait = static_cast<QxrWait*>(waitMu);
     std::unique_lock<std::mutex> lock(wait->mu);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     // predicate 在鎖內重讀。signalImage 也在這把鎖裡寫 pending 再 notify，喚醒不會落在檢查與等待之間。
@@ -387,6 +405,10 @@ bool QxrVideo::waitForImage(int timeoutMs) {
     });
     const bool ready = pending.load(std::memory_order_acquire) != 0;
     pending.store(0, std::memory_order_release);
+    // §REVIEW-1215 R044：離開前才扣，destroy() 等歸零後才會釋放物件或讓 QxrVideo 解構。
+    if (wait->waiters.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        wait->cv.notify_all();
+    }
     return ready;
 }
 
@@ -418,11 +440,15 @@ void QxrVideo::clearTargetFramebuffers() {
 }
 
 void QxrVideo::signalImage() {
-    if (!waitMu) {
+    std::shared_ptr<QxrWait> wait;
+    {
+        std::lock_guard<std::mutex> lock(waitStateMu);
+        wait = waitState;
+    }
+    if (!wait) {
         pending.store(1, std::memory_order_release);
         return;
     }
-    auto* wait = static_cast<QxrWait*>(waitMu);
     std::lock_guard<std::mutex> lock(wait->mu);
     if (stopping.load(std::memory_order_acquire)) {
         return;

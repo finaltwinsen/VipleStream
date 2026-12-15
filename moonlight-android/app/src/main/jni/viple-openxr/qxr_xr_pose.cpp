@@ -183,6 +183,7 @@ void QxrXrPoseSource::writeHead(VIPLE_VR_TRACKING* out, const HeadSample& head) 
 
 void QxrXrPoseSource::onFrameTiming(XrTime predictedDisplayTime, int64_t predictedDisplayPeriodNs)
 {
+    // §REVIEW-1215 R045：這個函式與 setSessionRunning() 都在影格執行緒上序列執行，不需 sessionMu_；跨執行緒的是 sample()。
     if (!sessionRunning_.load(std::memory_order_acquire)) {
         return;
     }
@@ -214,6 +215,8 @@ void QxrXrPoseSource::onFrameTiming(XrTime predictedDisplayTime, int64_t predict
 
 void QxrXrPoseSource::setSessionRunning(bool running)
 {
+    // §REVIEW-1215 R045：取 sessionMu_ 等已進入 sample() 的那一輪 locate 結束，返回後呼叫端才執行 xrEndSession()。
+    std::lock_guard<std::mutex> lock(sessionMu_);
     sessionRunning_.store(running, std::memory_order_release);
 }
 
@@ -224,6 +227,8 @@ bool QxrXrPoseSource::sample(VIPLE_VR_TRACKING* out, uint64_t nowUs)
         return false;
     }
     // xrEndSession 之後 session 不再是 running。這時 xrLocateSpace 違反生命週期，快取也不該再送出去。
+    // §REVIEW-1215 R045：檢查與後續 locate 都握 sessionMu_，setSessionRunning(false) 會等這裡做完。
+    std::lock_guard<std::mutex> sessionLock(sessionMu_);
     if (!sessionRunning_.load(std::memory_order_acquire)) {
         return false;
     }

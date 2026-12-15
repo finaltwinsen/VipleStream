@@ -227,9 +227,12 @@ public class ServerHelper {
                 } catch (Exception error) {
                     lookupFailed = true;
                     LimeLog.warning("[VIPLE-VITURE] applist?vr=1 failed: " + error.getMessage());
+                } finally {
+                    // §REVIEW-1215 R042：catch 只收 Exception，Error（例如 UnsatisfiedLinkError）會跳過
+                    // 原本的 dismiss()，不可取消的 Spinner 就留在畫面上。關掉它再讓例外照原本路徑傳出去。
+                    spinner.dismiss();
                 }
                 final boolean failed = lookupFailed;
-                spinner.dismiss();
                 parent.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -273,8 +276,14 @@ public class ServerHelper {
                         parent.getResources().getString(R.string.nettest_text_waiting),
                         false);
 
-                int ret = MoonBridge.testClientConnectivity(CONNECTION_TEST_SERVER, 443, MoonBridge.ML_PORT_FLAG_ALL);
-                spinnerDialog.dismiss();
+                int ret;
+                try {
+                    ret = MoonBridge.testClientConnectivity(CONNECTION_TEST_SERVER, 443, MoonBridge.ML_PORT_FLAG_ALL);
+                } finally {
+                    // §REVIEW-1215 R042：這個 Spinner 不可取消（finish=false）。測試若丟例外，
+                    // 原本 dismiss() 跑不到、PcView.onStop 也不會關它，使用者只能強制關掉 App。
+                    spinnerDialog.dismiss();
+                }
 
                 String dialogSummary;
                 if (ret == MoonBridge.ML_TEST_RESULT_INCONCLUSIVE) {

@@ -142,6 +142,7 @@ public class ShortcutHelper {
                 if (!sm.updateShortcuts(Collections.singletonList(sinfo))) {
                     ensured = false;
                 }
+                // §REVIEW-1215 R042：不修——ShortcutManager.enableShortcuts() 回傳 void，沒有回傳值可以判斷限流（原發現不成立）。
                 sm.enableShortcuts(Collections.singletonList(computer.uuid));
             }
 

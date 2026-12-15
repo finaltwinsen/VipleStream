@@ -45,9 +45,11 @@ public class ShortcutTrampoline extends Activity {
     private ComputerDetails computer;
     private SpinnerDialog blockingLoadSpinner;
 
-    private ComputerManagerService.ComputerManagerBinder managerBinder;
+    private volatile ComputerManagerService.ComputerManagerBinder managerBinder;
     // §REVIEW-1104：記錄服務綁定狀態，避免取消或銷毀時漏解綁
-    private boolean serviceBound;
+    // §REVIEW-1215 R036：背景執行緒與 onStop 都會讀寫，設 volatile 並以 serviceLock 保護狀態切換
+    private volatile boolean serviceBound;
+    private final Object serviceLock = new Object();
     // §REVIEW-1104：追蹤 Activity 是否在前景，供背景執行緒呼叫 startPolling 前確認
     private volatile boolean inForeground;
     // §SCUT-TOKEN：進來的 intent 沒有有效的碼時先問使用者；按了確認才補發帶碼的捷徑
@@ -72,10 +74,17 @@ public class ShortcutTrampoline extends Activity {
                     }
 
                     // Now make the binder visible
-                    managerBinder = localBinder;
+                    // §REVIEW-1215 R036：與 onStop 共用 serviceLock，避免 onStop 之後才把已解綁的 binder 寫回欄位
+                    synchronized (serviceLock) {
+                        if (!inForeground || isFinishing() || !serviceBound) {
+                            return;
+                        }
+                        managerBinder = localBinder;
+                    }
 
                     // Get the computer object
-                    computer = managerBinder.getComputer(uuidString);
+                    // §REVIEW-1215 R036：用區域變數 localBinder，避免欄位在呼叫之間被 onStop 清成 null
+                    computer = localBinder.getComputer(uuidString);
 
                     if (computer == null) {
                         Dialog.displayDialog(ShortcutTrampoline.this,
@@ -89,13 +98,7 @@ public class ShortcutTrampoline extends Activity {
                         }
 
                         // §REVIEW-1104：依 serviceBound 解綁並重設旗標
-                        if (serviceBound) {
-                            unbindService(serviceConnection);
-
-
-                            serviceBound = false;
-                            managerBinder = null;
-                        }
+                        stopPollingAndUnbind();
 
                         return;
                     }
@@ -116,10 +119,11 @@ public class ShortcutTrampoline extends Activity {
                     if (!inForeground || isFinishing() || !serviceBound || managerBinder == null) {
                         return;
                     }
-                    managerBinder.invalidateStateForComputer(computer.uuid);
+                    // §REVIEW-1215 R036：後續呼叫一律使用 localBinder，欄位被 onStop 清空也不會 NPE
+                    localBinder.invalidateStateForComputer(computer.uuid);
 
                     // Start polling
-                    managerBinder.startPolling(new ComputerManagerListener() {
+                    localBinder.startPolling(new ComputerManagerListener() {
                         @Override
                         public void notifyComputerUpdated(final ComputerDetails details) {
                             // §REVIEW-1104：進回呼先把 managerBinder 抄到區域變數判空，防止 onStop 置 null 後 WoL 路徑 NPE
@@ -128,6 +132,7 @@ public class ShortcutTrampoline extends Activity {
                                 return;
                             }
                             // Don't care about other computers
+                            // §REVIEW-1215 R036：ComputerManagerService.tryPollIp 已拒絕 uuid 為 null 的 serverinfo
                             if (!details.uuid.equalsIgnoreCase(uuidString)) {
                                 return;
                             }
@@ -295,24 +300,15 @@ public class ShortcutTrampoline extends Activity {
                                         // We don't want any more callbacks from now on, so go ahead
                                         // and unbind from the service
 
-                        if (serviceBound) {
-
-        if (managerBinder != null) {
-                                                managerBinder.stopPolling();
-                                            }
-                                            unbindService(serviceConnection);
-
-
-                                            serviceBound = false;
-                            managerBinder = null;
-                                        }
+                        stopPollingAndUnbind();
                                     }
                                 });
                             }
                         }
                     });
                     // §REVIEW-1104：若 startPolling 期間畫面已離開前景，立即補停輪詢避免洩漏
-                    if (!inForeground || isFinishing()) {
+                    // §REVIEW-1215 R036：使用 localBinder；服務若在期間解綁／斷線也一併停止輪詢
+                    if (!inForeground || isFinishing() || !serviceBound || managerBinder != localBinder) {
                         localBinder.stopPolling();
                     }
                 }
@@ -320,9 +316,30 @@ public class ShortcutTrampoline extends Activity {
         }
 
         public void onServiceDisconnected(ComponentName className) {
-            managerBinder = null;
+            // §REVIEW-1215 R036：與背景執行緒的讀寫共用 serviceLock，避免寫回舊 binder
+            synchronized (serviceLock) {
+                managerBinder = null;
+            }
         }
     };
+
+    // §REVIEW-1215 R036：停輪詢與解綁集中在同一把鎖內判定，避免背景執行緒與 onStop 重複解綁／漏停輪詢
+    private void stopPollingAndUnbind() {
+        final ComputerManagerService.ComputerManagerBinder binder;
+        final boolean bound;
+        synchronized (serviceLock) {
+            binder = managerBinder;
+            managerBinder = null;
+            bound = serviceBound;
+            serviceBound = false;
+        }
+        if (binder != null) {
+            binder.stopPolling();
+        }
+        if (bound) {
+            unbindService(serviceConnection);
+        }
+    }
 
     protected boolean validateInput(String uuidString, String appIdString, String nameString) {
         // Validate PC UUID/Name
@@ -614,14 +631,17 @@ public class ShortcutTrampoline extends Activity {
     }
 
     private void startConnecting() {
-        if (isFinishing() || serviceBound) {
-            return;
-        }
+        synchronized (serviceLock) {
+            if (isFinishing() || serviceBound) {
+                return;
+            }
 
-        // Bind to the computer manager service
-        // §REVIEW-1104：記錄 serviceBound 狀態，避免取消時 managerBinder 尚未賦值導致漏解綁
-        serviceBound = bindService(new Intent(this, ComputerManagerService.class), serviceConnection,
-                Service.BIND_AUTO_CREATE);
+            // Bind to the computer manager service
+            // §REVIEW-1104：記錄 serviceBound 狀態，避免取消時 managerBinder 尚未賦值導致漏解綁
+            // §REVIEW-1215 R036：與背景執行緒、onStop 共用 serviceLock
+            serviceBound = bindService(new Intent(this, ComputerManagerService.class), serviceConnection,
+                    Service.BIND_AUTO_CREATE);
+        }
 
         blockingLoadSpinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
                 getResources().getString(R.string.applist_connect_msg), true);
@@ -649,25 +669,9 @@ public class ShortcutTrampoline extends Activity {
         }
 
         // §REVIEW-1104：依 serviceBound 解綁，避免 waitForReady 期間取消時漏解綁
-        if (managerBinder != null) {
-            managerBinder.stopPolling();
-            managerBinder = null;
-        }
+        // §REVIEW-1215 R036：與背景執行緒共用同一組原子化的停止／解綁流程
+        stopPollingAndUnbind();
 
-        if (serviceBound) {
-            unbindService(serviceConnection);
-            serviceBound = false;
-        }
-
-
-        if (managerBinder != null) {
-            managerBinder.stopPolling();
-
-
-
-            managerBinder = null;
-        }
-
-                                            finish();
+        finish();
     }
 }

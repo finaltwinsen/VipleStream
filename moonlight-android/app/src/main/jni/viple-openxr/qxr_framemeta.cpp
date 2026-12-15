@@ -161,12 +161,13 @@ bool QxrFrameMeta::lookupRenderPose(int64_t ptsUs, float q[4]) const
     // §VITURE-WARP：跟 MediaCodecDecoderRenderer 一樣用整數除法。PTS＝frameNumber×8000，截斷才對得回同一個幀號。
     const int64_t frameNumber = ptsUs / static_cast<int64_t>(VIPLE_VR_BRIDGE_PTS_STEP_US);
     uint32_t echo = 0;
-    QxrSampleHistory* hist = nullptr;
+    float sent[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    bool haveSent = false;
     float rr[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool haveRr = false;
     {
         std::lock_guard<std::mutex> guard(lock);
-        hist = history;
+        QxrSampleHistory* hist = history;
         const uint32_t filled = warpWrite < kWarpRing ? warpWrite : kWarpRing;
         bool found = false;
         for (uint32_t i = 0; i < filled; i++) {
@@ -187,9 +188,12 @@ bool QxrFrameMeta::lookupRenderPose(int64_t ptsUs, float q[4]) const
         if (!found) {
             return false;
         }
+        // §REVIEW-1215 R043：lookupPose 在 lock 內就做完，確保 setHistory(nullptr)／釋放 history
+        // 不會在解鎖後、使用裸指標時發生（原本是潛在的 use-after-free）。
+        if (hist != nullptr && echo != 0) {
+            haveSent = hist->lookupPose(echo, sent);
+        }
     }
-    float sent[4];
-    const bool haveSent = hist != nullptr && echo != 0 && hist->lookupPose(echo, sent);
     // renderRot 是 SteamVR 實際算圖的旋轉，比上傳那筆多了它自己的預測，優先用。但 host 若對姿態加了固定偏移
     // （重新置中、座標轉換），它跟手機的姿態不在同一座標系，校正會整片轉歪；跟上傳那筆差超過 15° 就不信它。
     if (haveRr) {

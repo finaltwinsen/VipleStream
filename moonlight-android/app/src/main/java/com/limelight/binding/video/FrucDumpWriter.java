@@ -82,6 +82,8 @@ final class FrucDumpWriter {
     // Writer queue cap = 12 (PC kDumpQueueCap). On overflow we drop the
     // entire cycle atomically (matches PC's commit-or-drop semantics).
     private static final int QUEUE_CAP = 12;
+    // §REVIEW-1215 R037：不修——佇列只以 job 數為上限，不另設位元組上限（1080p 最多約 12 張 RGBA 留在 heap）；
+    // 位元組上限是沒有實測的調校值，設小了寫檔一慢就整輪丟棄，短傾印湊不滿要求的張數。只影響偵錯傾印。
 
     // ---- Property keys ----
     private static final String PROP_DIR = "debug.viplestream.frucdump.dir";
@@ -357,15 +359,46 @@ final class FrucDumpWriter {
         boolean hasInterp = slotHasInterp[readSlot];
         boolean hasMv = slotHasMv[readSlot];
 
+        // §REVIEW-1215 R037：先以 job 數判斷整輪能否入佇列，滿了直接丟棄，不在 map 前多配置大陣列
+        final int anticipatedJobs = firstCycle ? 1 : (hasInterp ? (hasMv ? 3 : 2) : 1);
+        if (writerQueue.size() + anticipatedJobs > QUEUE_CAP) {
+            // Rate-limit: log first, last, and every 10th drop. With the
+            // dispatch cap (framesTotal × 3) the absolute count is bounded
+            // anyway, but spelling each one out adds noise to the trace.
+            droppedCycles++;
+            if (droppedCycles == 1 || droppedCycles % 10 == 0) {
+                Log.w(TAG, "writer queue full (" + writerQueue.size() + "/"
+                        + QUEUE_CAP + "), dropping cycle idx=" + idx
+                        + " (total drops=" + droppedCycles + ")");
+            }
+            releaseReadSlot();
+            return;
+        }
+
         // Real always present.
         byte[] realRgba = mapPboToBytes(pboReal[readSlot], width * height * 4);
+        if (realRgba == null) {
+            // §REVIEW-1215 R037：map 失敗不可寫出全零假資料或計入成功幀，整輪丟棄並釋放 slot
+            Log.w(TAG, "real PBO map failed at idx=" + idx + " — dropping cycle");
+            releaseReadSlot();
+            return;
+        }
         byte[] interpRgba = null;
         int[] mvPacked = null;
         if (hasInterp) {
             interpRgba = mapPboToBytes(pboInterp[readSlot], width * height * 4);
+            if (interpRgba == null) {
+                Log.w(TAG, "interp PBO map failed at idx=" + idx + " — dropping cycle");
+                releaseReadSlot();
+                return;
+            }
         }
         if (hasMv) {
             mvPacked = mapPboToInts(pboMv[readSlot], mvW * mvH);
+            if (mvPacked == null) {
+                Log.w(TAG, "mv PBO map failed at idx=" + idx + " — skipping MV for this cycle");
+                hasMv = false;
+            }
         }
 
         // Build jobs and atomically commit all-or-nothing.
@@ -402,28 +435,22 @@ final class FrucDumpWriter {
         }
 
         // Atomic commit-or-drop to writer queue.
-        if (writerQueue.size() + jobs.length > QUEUE_CAP) {
-            // Rate-limit: log first, last, and every 10th drop. With the
-            // dispatch cap (framesTotal × 3) the absolute count is bounded
-            // anyway, but spelling each one out adds noise to the trace.
-            droppedCycles++;
-            if (droppedCycles == 1 || droppedCycles % 10 == 0) {
-                Log.w(TAG, "writer queue full (" + writerQueue.size() + "/"
-                        + QUEUE_CAP + "), dropping cycle idx=" + idx
-                        + " (total drops=" + droppedCycles + ")");
-            }
-        } else {
-            for (DumpJob j : jobs) writerQueue.offer(j);
-            framesQueued++;
-            if (framesQueued >= framesTotal && !doneLogged) {
-                doneLogged = true;
-                Log.i(TAG, "capture complete — " + framesQueued
-                        + " server frames queued (writer thread continues "
-                        + "to drain queue in background)");
-            }
+        // （佇列空間已在 map 之前確認過；寫檔執行緒只會取走，不會讓它變滿）
+        for (DumpJob j : jobs) writerQueue.offer(j);
+        framesQueued++;
+        if (framesQueued >= framesTotal && !doneLogged) {
+            doneLogged = true;
+            Log.i(TAG, "capture complete — " + framesQueued
+                    + " server frames queued (writer thread continues "
+                    + "to drain queue in background)");
         }
 
         // Free slot.
+        releaseReadSlot();
+    }
+
+    // §REVIEW-1215 R037：釋放目前 readSlot 的 fence 與標記，並推進下一格
+    private void releaseReadSlot() {
         GLES30.glDeleteSync(slotFence[readSlot]);
         slotFence[readSlot] = 0L;
         slotHasInterp[readSlot] = false;
@@ -435,10 +462,10 @@ final class FrucDumpWriter {
         GLES31.glBindBuffer(GLES31.GL_PIXEL_PACK_BUFFER, pbo);
         ByteBuffer buf = (ByteBuffer) GLES30.glMapBufferRange(
                 GLES31.GL_PIXEL_PACK_BUFFER, 0, size, GLES30.GL_MAP_READ_BIT);
-        byte[] out;
+        byte[] out = null;
         if (buf == null) {
+            // §REVIEW-1215 R037：map 失敗回傳 null，讓呼叫端丟棄本輪而不是寫出全零陣列
             Log.w(TAG, "glMapBufferRange returned null — skipping slot");
-            out = new byte[size];
         } else {
             out = new byte[size];
             buf.position(0);
@@ -453,10 +480,12 @@ final class FrucDumpWriter {
         GLES31.glBindBuffer(GLES31.GL_PIXEL_PACK_BUFFER, pbo);
         ByteBuffer buf = (ByteBuffer) GLES30.glMapBufferRange(
                 GLES31.GL_PIXEL_PACK_BUFFER, 0, count * 4, GLES30.GL_MAP_READ_BIT);
-        int[] out = new int[count];
+        int[] out = null;
         if (buf == null) {
+            // §REVIEW-1215 R037：map 失敗回傳 null，呼叫端略過 MV job，不可寫出全零向量
             Log.w(TAG, "glMapBufferRange (mv) returned null");
         } else {
+            out = new int[count];
             buf.order(ByteOrder.nativeOrder());
             IntBuffer ib = buf.asIntBuffer();
             ib.get(out);

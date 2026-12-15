@@ -606,6 +606,7 @@ public class AppUpdater {
     /**
      * 使用者主動觸發下載，建立進度對話方塊並在背景下載驗證
      */
+    // §REVIEW-1215 R041：不修——下載中按 Home 後完成時仍直接安裝、回前景不再提示；自動更新流程由發佈前的端到端閘門驗現有行為，改了要整套重驗。
     private static void startUserInitiatedDownload(final Activity activity, final String remoteVersion,
                                                    final String tag, final String devBaseUrl) {
         dismissCurrentDialog();

@@ -35,6 +35,8 @@ public class PosterContentProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        // §REVIEW-1215 R036：manifest 的 exported=true 是為了讓 Android TV launcher 讀取
+        // TvChannelHelper 設定的節目海報 URI；改 false 會讓海報失效，且 manifest 不在本輪範圍
         int match = sUriMatcher.match(uri);
         if (match == BOXART_URI_ID) {
             return openBoxArtFile(uri, mode);

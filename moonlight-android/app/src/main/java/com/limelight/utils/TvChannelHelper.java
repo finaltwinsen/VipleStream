@@ -118,6 +118,7 @@ public class TvChannelHelper {
         Bitmap logo = drawableToBitmap(context.getResources().getDrawable(R.drawable.ic_channel));
         try {
             Uri localUri = TvContract.buildChannelLogoUri(channelId);
+            // §REVIEW-1215 R042：不修——openOutputStream() 回 null 時 compress 會 NPE；各家 TvProvider 會不會回 null 要 Android TV 實機確認。
             try (OutputStream outputStream = context.getContentResolver().openOutputStream(localUri)) {
                 logo.compress(Bitmap.CompressFormat.PNG, 100, outputStream);
                 outputStream.flush();

@@ -127,6 +127,8 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
     private final boolean[] seenReportIds = new boolean[256]; // one-shot log per id（race 只會多印一行）
     private final long startMillis = SystemClock.uptimeMillis();
     private final AtomicLong lastStatsMillis = new AtomicLong(0);
+    // §REVIEW-1215 R036：記錄上次真正輸出 stats log 的時間，供心跳判斷使用
+    private volatile long lastStatsLogMillis;
     private volatile String lastStatsLine = "";
     private volatile boolean noReportWarned;
 
@@ -380,9 +382,12 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
         String line = buildStatsLine();
         if (!line.equals(lastStatsLine)) {
             lastStatsLine = line;
+            // §REVIEW-1215 R036：lastStatsMillis 已在上方更新成 now，心跳必須跟上次輸出 log 的時間比
+            lastStatsLogMillis = now;
             LimeLog.info("[SC-HID] rx stats(5s): "+line);
         }
-        else if (now - last >= STATS_HEARTBEAT_MS) {
+        else if (now - lastStatsLogMillis >= STATS_HEARTBEAT_MS) {
+            lastStatsLogMillis = now;
             LimeLog.info("[SC-HID] rx stats(heartbeat): "+line);
         }
     }

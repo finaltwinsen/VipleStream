@@ -17,6 +17,8 @@ public abstract class GenericGridAdapter<T> extends BaseAdapter {
     protected final Context context;
     private int layoutId;
     final ArrayList<T> itemList = new ArrayList<>();
+    // §REVIEW-1215 R039：子類別的集合操作會從工作執行緒與主執行緒並行進來，所有 itemList 存取共用這把鎖。
+    final Object dataLock = new Object();
     private final LayoutInflater inflater;
 
     GenericGridAdapter(Context context, int layoutId) {
@@ -36,17 +38,23 @@ public abstract class GenericGridAdapter<T> extends BaseAdapter {
     }
 
     public void clear() {
-        itemList.clear();
+        synchronized (dataLock) {
+            itemList.clear();
+        }
     }
 
     @Override
     public int getCount() {
-        return itemList.size();
+        synchronized (dataLock) {
+            return itemList.size();
+        }
     }
 
     @Override
     public Object getItem(int i) {
-        return itemList.get(i);
+        synchronized (dataLock) {
+            return itemList.get(i);
+        }
     }
 
     @Override
@@ -77,7 +85,11 @@ public abstract class GenericGridAdapter<T> extends BaseAdapter {
             com.limelight.ui.VsDesignVariant.apply(convertView, context);
         }
 
-        populateView(convertView, imgView, prgView, txtView, overlayView, itemList.get(i));
+        T item;
+        synchronized (dataLock) {
+            item = itemList.get(i);
+        }
+        populateView(convertView, imgView, prgView, txtView, overlayView, item);
 
         return convertView;
     }

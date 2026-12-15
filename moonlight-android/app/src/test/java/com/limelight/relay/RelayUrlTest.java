@@ -77,6 +77,10 @@ public class RelayUrlTest {
         // 不做 DNS：主機名稱（localhost 除外）一律不給明文，跟 Qt 端一致
         Assert.assertFalse(RelayUrl.parse("ws://relay.lan").plaintextAllowed());
         Assert.assertFalse(RelayUrl.parse("ws://10.0.0.1.example.com").plaintextAllowed());
+        // §REVIEW-1215 R092：前導零一律拒收（有的解析器當八進位），單獨一個 0 照常
+        Assert.assertFalse(RelayUrl.plainWsAllowed("010.0.0.1"));
+        Assert.assertFalse(RelayUrl.plainWsAllowed("172.016.0.1"));
+        Assert.assertTrue(RelayUrl.plainWsAllowed("10.0.0.1"));
 
         // wss 一律允許
         Assert.assertTrue(RelayUrl.parse("wss://relay.example.com").plaintextAllowed());

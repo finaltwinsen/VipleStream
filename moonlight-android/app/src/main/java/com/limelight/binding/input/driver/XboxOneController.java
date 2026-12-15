@@ -59,6 +59,8 @@ public class XboxOneController extends AbstractXboxController {
     private short highFreqMotor = 0;
     private short leftTriggerMotor = 0;
     private short rightTriggerMotor = 0;
+    // §REVIEW-1215 R037：輸入執行緒的 ackModeReport/doInit 與震動執行緒共用 seqNum、馬達欄位與同一個 OUT bulkTransfer
+    private final Object ioLock = new Object();
 
     public XboxOneController(UsbDevice device, UsbDeviceConnection connection, int deviceId, UsbDriverListener listener) {
         super(device, connection, deviceId, listener);
@@ -101,7 +103,10 @@ public class XboxOneController extends AbstractXboxController {
     private void ackModeReport(byte seqNum) {
         byte[] payload = {0x01, 0x20, seqNum, 0x09, 0x00, 0x07, 0x20, 0x02,
                 0x00, 0x00, 0x00, 0x00, 0x00};
-        connection.bulkTransfer(outEndpt, payload, payload.length, 3000);
+        // §REVIEW-1215 R037：與震動封包序列化，避免同一 OUT endpoint 的 bulkTransfer 交錯
+        synchronized (ioLock) {
+            connection.bulkTransfer(outEndpt, payload, payload.length, 3000);
+        }
     }
 
     @Override
@@ -168,11 +173,15 @@ public class XboxOneController extends AbstractXboxController {
 
             byte[] data = Arrays.copyOf(pkt.data, pkt.data.length);
 
-            // Populate sequence number
-            data[2] = seqNum++;
+            final int res;
+            // §REVIEW-1215 R037：seqNum 與 OUT endpoint 傳輸和震動執行緒共用，需由同一把鎖保護
+            synchronized (ioLock) {
+                // Populate sequence number
+                data[2] = seqNum++;
 
-            // Send the initialization packet
-            int res = connection.bulkTransfer(outEndpt, data, data.length, 3000);
+                // Send the initialization packet
+                res = connection.bulkTransfer(outEndpt, data, data.length, 3000);
+            }
             if (res != data.length) {
                 LimeLog.warning("Initialization transfer failed: "+res);
                 return false;
@@ -183,34 +192,43 @@ public class XboxOneController extends AbstractXboxController {
     }
 
     private void sendRumblePacket() {
-        byte[] data = {
-                0x09, 0x00, seqNum++, 0x09, 0x00,
-                0x0F,
-                // §REVIEW-1104：先轉為無號整數再右移，避免 short 符號擴展導致震動強度計算錯誤
-                (byte)((leftTriggerMotor & 0xFFFF) >> 9),
-                (byte)((rightTriggerMotor & 0xFFFF) >> 9),
-                (byte)((lowFreqMotor & 0xFFFF) >> 9),
-                (byte)((highFreqMotor & 0xFFFF) >> 9),
-                (byte)0xFF, 0x00, (byte)0xFF
-        };
-        int res = connection.bulkTransfer(outEndpt, data, data.length, 100);
-        if (res != data.length) {
-            LimeLog.warning("Rumble transfer failed: "+res);
+        // §REVIEW-1215 R037：seqNum、馬達欄位與 OUT bulkTransfer 由 ioLock 一起保護，避免跳號與封包交錯
+        synchronized (ioLock) {
+            byte[] data = {
+                    0x09, 0x00, seqNum++, 0x09, 0x00,
+                    0x0F,
+                    // §REVIEW-1104：先轉為無號整數再右移，避免 short 符號擴展導致震動強度計算錯誤
+                    (byte)((leftTriggerMotor & 0xFFFF) >> 9),
+                    (byte)((rightTriggerMotor & 0xFFFF) >> 9),
+                    (byte)((lowFreqMotor & 0xFFFF) >> 9),
+                    (byte)((highFreqMotor & 0xFFFF) >> 9),
+                    (byte)0xFF, 0x00, (byte)0xFF
+            };
+            int res = connection.bulkTransfer(outEndpt, data, data.length, 100);
+            if (res != data.length) {
+                LimeLog.warning("Rumble transfer failed: "+res);
+            }
         }
     }
 
     @Override
     public void rumble(short lowFreqMotor, short highFreqMotor) {
-        this.lowFreqMotor = lowFreqMotor;
-        this.highFreqMotor = highFreqMotor;
-        sendRumblePacket();
+        // §REVIEW-1215 R037：欄位更新與封包發送在同一臨界區內完成，避免送出混到一半的馬達值
+        synchronized (ioLock) {
+            this.lowFreqMotor = lowFreqMotor;
+            this.highFreqMotor = highFreqMotor;
+            sendRumblePacket();
+        }
     }
 
     @Override
     public void rumbleTriggers(short leftTrigger, short rightTrigger) {
-        this.leftTriggerMotor = leftTrigger;
-        this.rightTriggerMotor = rightTrigger;
-        sendRumblePacket();
+        // §REVIEW-1215 R037：欄位更新與封包發送在同一臨界區內完成，避免送出混到一半的馬達值
+        synchronized (ioLock) {
+            this.leftTriggerMotor = leftTrigger;
+            this.rightTriggerMotor = rightTrigger;
+            sendRumblePacket();
+        }
     }
 
     private static class InitPacket {

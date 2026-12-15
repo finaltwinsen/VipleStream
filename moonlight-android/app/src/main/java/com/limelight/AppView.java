@@ -77,8 +77,10 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private boolean appListPollerStarted;
     private SpinnerDialog blockingLoadSpinner;
     private String lastRawApplist;
-    private int lastRunningAppId;
-    private boolean suspendGridUpdates;
+    // §REVIEW-1215 R034：由輪詢執行緒寫入、UI 執行緒讀取，改為 volatile 確保跨執行緒可見性
+    private volatile int lastRunningAppId;
+    // §REVIEW-1215 R034：由 UI 執行緒寫入、輪詢執行緒監聽器讀取，改為 volatile 確保跨執行緒可見性
+    private volatile boolean suspendGridUpdates;
     // §REVIEW-1104：將 inForeground 設為 volatile，並新增 contextMenuAppId 與完整應用清單 allApps
     private volatile boolean inForeground;
     private int contextMenuAppId;
@@ -93,13 +95,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private LinearLayout steamProfileBar;
     private Spinner      steamProfileSpinner;
     private LinkedList<SteamProfile> steamProfiles = new LinkedList<>();
-    // Suppresses the spinner's onItemSelected during programmatic
-    // setSelection (initial populate / rollback after error) so we
-    // don't kick off a switch we didn't ask for.
-    private boolean suppressSpinnerSelection = false;
+    // §REVIEW-1215 R034：記錄 spinner 目前已同步到的位置，用來忽略初始 layout 與程式 setSelection 的回呼，不再靠 post 清旗標
+    private int steamProfileSelectionIdx = -1;
     // Latches true during a switch + the post-switch refresh window
     // so a stray spinner change doesn't fire a second switch.
     private boolean steamSwitchInProgress = false;
+    // §REVIEW-1215 R034：Steam 帳號切換的背景執行緒與取消旗標，Activity 銷毀時要立刻停止並避免操作舊 Activity
+    private volatile Thread steamSwitchThread;
+    private volatile boolean steamSwitchCancelled;
 
     private final static int START_OR_RESUME_ID = 1;
     private final static int QUIT_ID = 2;
@@ -118,7 +121,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     public final static String NEW_PAIR_EXTRA = "NewPair";
     public final static String SHOW_HIDDEN_APPS_EXTRA = "ShowHiddenApps";
 
-    private ComputerManagerService.ComputerManagerBinder managerBinder;
+    // §REVIEW-1215 R034：onServiceDisconnected（主執行緒）與服務連線執行緒會跨執行緒讀寫，改為 volatile
+    private volatile ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean serviceBound;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -234,12 +238,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
     private void startComputerUpdates() {
         // Don't start polling if we're not bound or in the foreground
+        // §REVIEW-1215 R034：先取區域變數再判空並全程使用，避免 onServiceDisconnected 設 null 後解參考 NPE
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         // §REVIEW-1104：呼叫 startPolling 前確認畫面仍在前景且 Activity 未結束，避免 stop 後才啟動輪詢導致洩漏
-        if (managerBinder == null || !inForeground || isFinishing()) {
+        if (binder == null || !inForeground || isFinishing()) {
             return;
         }
 
-        managerBinder.startPolling(new ComputerManagerListener() {
+        binder.startPolling(new ComputerManagerListener() {
             @Override
             public void notifyComputerUpdated(final ComputerDetails details) {
                 // Do nothing if updates are suspended
@@ -317,13 +323,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         synchronized (appListPollerLock) {
             // §REVIEW-1104：若 startPolling 期間畫面已離開前景，立即補停輪詢並放棄啟動 poller
             if (!inForeground || isFinishing()) {
-                if (managerBinder != null) {
-                    managerBinder.stopPolling();
-                }
+                binder.stopPolling();
                 return;
             }
             if (poller == null) {
-                poller = managerBinder.createAppListPoller(computer);
+                // §REVIEW-1215 R034：使用區域變數 binder，避免 managerBinder 已在別的執行緒被設為 null
+                poller = binder.createAppListPoller(computer);
             }
             // §REVIEW-1104：onResume 與服務執行緒都會進來，已啟動就不要再 start()，否則舊執行緒參考被蓋掉、停不掉
             if (!appListPollerStarted) {
@@ -334,6 +339,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void stopComputerUpdates() {
+        // §REVIEW-1215 R034：先取區域變數再使用，避免 onServiceDisconnected 設 null 後 NPE
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         synchronized (appListPollerLock) {
             if (poller != null) {
                 poller.stop();
@@ -342,8 +349,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
-        if (managerBinder != null) {
-            managerBinder.stopPolling();
+        if (binder != null) {
+            binder.stopPolling();
         }
 
         if (appGridAdapter != null) {
@@ -429,21 +436,24 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
      * UI work.  Silently no-ops when host isn't a VipleStream peer.
      */
     private void refreshSteamProfilesBlocking() {
-        if (managerBinder == null || computer == null || !computer.isVipleStreamPeer) {
+        // §REVIEW-1215 R034：先取區域變數再判空並使用，避免 onServiceDisconnected 設 null 後 NPE
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        if (binder == null || computer == null || !computer.isVipleStreamPeer) {
             return;
         }
         try {
             NvHTTP http = new NvHTTP(
                     ServerHelper.getCurrentAddressFromComputer(computer),
                     computer.httpsPort,
-                    managerBinder.getUniqueId(),
+                    binder.getUniqueId(),
                     computer.serverCert,
                     PlatformBinding.getCryptoProvider(AppView.this));
             final LinkedList<SteamProfile> fetched = http.getSteamProfiles();
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (isFinishing() || isChangingConfigurations()) return;
+                    // §REVIEW-1215 R034：Activity 正在銷毀／配置變更時不要更新舊 UI
+                    if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
                     steamProfiles = fetched;
                     populateSteamProfileSpinner();
                 }
@@ -484,33 +494,30 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 this, android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
 
-        suppressSpinnerSelection = true;
+        // §REVIEW-1215 R034：不用 post 清抑制旗標；記錄目前同步的選取位置，初始 layout 與程式 setSelection 的回呼都會對到同一位置而被忽略
+        int initialSelection = currentIdx >= 0 ? currentIdx : 0;
+        steamProfileSelectionIdx = initialSelection;
         steamProfileSpinner.setAdapter(adapter);
-        steamProfileSpinner.setSelection(currentIdx >= 0 ? currentIdx : 0);
+        steamProfileSpinner.setSelection(initialSelection);
         steamProfileBar.setVisibility(View.VISIBLE);
 
         steamProfileSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (suppressSpinnerSelection) {
-                    suppressSpinnerSelection = false;
-                    return;
-                }
                 if (steamSwitchInProgress) return;
                 if (position < 0 || position >= steamProfiles.size()) return;
+                // §REVIEW-1215 R034：與目前已同步位置相同（初始選取或程式 rollback）不算使用者操作
+                if (position == steamProfileSelectionIdx) return;
                 SteamProfile picked = steamProfiles.get(position);
-                if (picked.current) return;
+                if (picked.current) {
+                    steamProfileSelectionIdx = position;
+                    return;
+                }
+                steamProfileSelectionIdx = position;
                 onSteamProfileSelected(picked);
             }
             @Override
             public void onNothingSelected(AdapterView<?> parent) { /* no-op */ }
-        });
-        // §REVIEW-1104：setSelection 時 listener 還沒掛上就不會回呼，旗標會留到第一次手動選帳號被吃掉
-        steamProfileSpinner.post(new Runnable() {
-            @Override
-            public void run() {
-                suppressSpinnerSelection = false;
-            }
         });
     }
 
@@ -534,13 +541,16 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             return;
         }
 
+        // §REVIEW-1215 R034：先取區域變數再於背景執行緒使用，避免 onServiceDisconnected 設 null 後 NPE
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        steamSwitchCancelled = false;
         steamSwitchInProgress = true;
         final SpinnerDialog spinner = SpinnerDialog.displayDialog(AppView.this,
                 getResources().getString(R.string.steam_switch_title),
                 getResources().getString(R.string.steam_switch_starting),
                 false);
 
-        new Thread(new Runnable() {
+        Thread switchThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 String errorMessage = null;
@@ -548,11 +558,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     NvHTTP http = new NvHTTP(
                             ServerHelper.getCurrentAddressFromComputer(computer),
                             computer.httpsPort,
-                            managerBinder.getUniqueId(),
+                            binder != null ? binder.getUniqueId() : null,
                             computer.serverCert,
                             PlatformBinding.getCryptoProvider(AppView.this));
 
                     SteamSwitchStatus s = http.startSteamSwitch(target.accountName);
+                    if (steamSwitchCancelled) return;
                     updateSpinnerMessage(spinner, s.message);
 
                     if (s.taskId == null || s.taskId.isEmpty()) {
@@ -564,7 +575,16 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                         long deadline = System.currentTimeMillis() + 150_000;
                         int consecutiveErrors = 0;
                         while (System.currentTimeMillis() < deadline) {
-                            try { Thread.sleep(1000); } catch (InterruptedException ie) { /* ignore */ }
+                            // §REVIEW-1215 R034：每次醒來先檢查取消旗標，Activity 銷毀後不要繼續輪詢
+                            if (steamSwitchCancelled) return;
+                            try {
+                                Thread.sleep(1000);
+                            } catch (InterruptedException ie) {
+                                if (steamSwitchCancelled) return;
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                            if (steamSwitchCancelled) return;
                             try {
                                 s = http.pollSteamSwitchStatus(s.taskId);
                                 consecutiveErrors = 0;
@@ -585,6 +605,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                                 }
                                 continue;
                             }
+                            if (steamSwitchCancelled) return;
                             updateSpinnerMessage(spinner, s.message);
                             if (s.isTerminal()) {
                                 if (!s.isSuccess()) {
@@ -598,9 +619,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                         }
                     }
                 } catch (Exception e) {
+                    if (steamSwitchCancelled) return;
                     errorMessage = e.getMessage() != null ? e.getMessage()
                             : e.getClass().getSimpleName();
                 }
+
+                if (steamSwitchCancelled) return;
 
                 // Refresh the profile list either way so the spinner
                 // reflects whatever Steam ended up at.  Do this BEFORE
@@ -613,6 +637,10 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        // §REVIEW-1215 R034：Activity 已銷毀或配置變更中就不要顯示 Dialog、不要操作舊 UI
+                        if (isFinishing() || isDestroyed() || isChangingConfigurations()) {
+                            return;
+                        }
                         steamSwitchInProgress = false;
                         if (finalError != null) {
                             Dialog.displayDialog(AppView.this,
@@ -623,14 +651,20 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     }
                 });
             }
-        }).start();
+        });
+        steamSwitchThread = switchThread;
+        switchThread.start();
     }
 
     private void updateSpinnerMessage(final SpinnerDialog dialog, final String message) {
         if (message == null || message.isEmpty()) return;
         runOnUiThread(new Runnable() {
             @Override
-            public void run() { dialog.setMessage(message); }
+            public void run() {
+                // §REVIEW-1215 R034：Activity 銷毀取消後不要再更新舊 SpinnerDialog
+                if (steamSwitchCancelled) return;
+                dialog.setMessage(message);
+            }
         });
     }
 
@@ -648,15 +682,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             if (steamProfiles.get(i).current) { currentIdx = i; break; }
         }
         if (currentIdx < 0) return;
-        suppressSpinnerSelection = true;
+        // §REVIEW-1215 R034：先更新已同步位置再 setSelection，回呼（若觸發）會因位置相同而被忽略，不再用 post 清旗標
+        steamProfileSelectionIdx = currentIdx;
         steamProfileSpinner.setSelection(currentIdx);
-        // §REVIEW-1104：相同 index 不會再送 onItemSelected，沒跑到就把旗標清掉，避免下一次手動選擇被吃掉
-        steamProfileSpinner.post(new Runnable() {
-            @Override
-            public void run() {
-                suppressSpinnerSelection = false;
-            }
-        });
     }
 
     private void populateAppGridWithCache() {
@@ -685,6 +713,13 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+
+        // §REVIEW-1215 R034：Activity 銷毀時立即取消 Steam 帳號切換背景執行緒，避免操作已銷毀 Activity
+        steamSwitchCancelled = true;
+        Thread switchThread = steamSwitchThread;
+        if (switchThread != null) {
+            switchThread.interrupt();
+        }
 
         SpinnerDialog.closeDialogs(this);
         // §REVIEW-1104：銷毀 Activity 時取消載入並關閉 CachedAppAssetLoader 的三個 ThreadPoolExecutor，避免執行緒洩漏
@@ -802,13 +837,18 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // Only add an option to create shortcut if box art is loaded
             // and when we're in grid-mode (not list-mode).
-            ImageView appImageView = info.targetView.findViewById(R.id.grid_image);
+            // §REVIEW-1215 R034：先確認 info/targetView 存在且 drawable 是 BitmapDrawable，避免轉型丟 ClassCastException
+            ImageView appImageView = (info != null && info.targetView != null)
+                    ? info.targetView.findViewById(R.id.grid_image) : null;
             if (appImageView != null) {
                 // We have a grid ImageView, so we must be in grid-mode
-                BitmapDrawable drawable = (BitmapDrawable)appImageView.getDrawable();
-                if (drawable != null && drawable.getBitmap() != null) {
-                    // We have a bitmap loaded too
-                    menu.add(Menu.NONE, CREATE_SHORTCUT_ID, 5, getResources().getString(R.string.applist_menu_scut));
+                android.graphics.drawable.Drawable drawable = appImageView.getDrawable();
+                if (drawable instanceof BitmapDrawable) {
+                    BitmapDrawable bitmapDrawable = (BitmapDrawable) drawable;
+                    if (bitmapDrawable.getBitmap() != null) {
+                        // We have a bitmap loaded too
+                        menu.add(Menu.NONE, CREATE_SHORTCUT_ID, 5, getResources().getString(R.string.applist_menu_scut));
+                    }
                 }
             }
         }
@@ -900,8 +940,21 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case CREATE_SHORTCUT_ID:
-                ImageView appImageView = info.targetView.findViewById(R.id.grid_image);
-                Bitmap appBits = ((BitmapDrawable)appImageView.getDrawable()).getBitmap();
+                // §REVIEW-1215 R034：選單開啟期間清單可能重排／回收 view，這裡重新檢查型別與 bitmap，並確認 view 仍綁著同一個 app
+                Bitmap appBits = null;
+                if (info != null && info.targetView != null
+                        && info.position >= 0 && info.position < appGridAdapter.getCount()) {
+                    AppObject boundApp = (AppObject) appGridAdapter.getItem(info.position);
+                    if (boundApp != null && boundApp.app.getAppId() == contextMenuAppId) {
+                        ImageView appImageView = info.targetView.findViewById(R.id.grid_image);
+                        if (appImageView != null) {
+                            android.graphics.drawable.Drawable drawable = appImageView.getDrawable();
+                            if (drawable instanceof BitmapDrawable) {
+                                appBits = ((BitmapDrawable) drawable).getBitmap();
+                            }
+                        }
+                    }
+                }
                 if (!shortcutHelper.createPinnedGameShortcut(computer, app.app, appBits)) {
                     Toast.makeText(AppView.this, getResources().getString(R.string.unable_to_pin_shortcut), Toast.LENGTH_LONG).show();
                 }

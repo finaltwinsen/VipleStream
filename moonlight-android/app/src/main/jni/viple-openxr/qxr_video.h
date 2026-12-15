@@ -6,6 +6,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 
 // AHardwareBuffer_getId 是 API 31 才有。平台設在 28，不先把較新的符號標成 weak，
 // 連結會去找 stub 裡不存在的強符號，arm64 以外的載入路徑也會被這個 .so 拖垮。
@@ -20,6 +22,7 @@
 #include <vulkan/vulkan.h>
 
 struct ANativeWindow;
+struct QxrWait;
 
 struct QxrUvRect {
     float u0;
@@ -185,8 +188,10 @@ private:
 
     // waitForImage 與 signalImage 共用。pending 要在這把鎖裡寫入再 notify，喚醒才不會落在「已檢查、尚未等待」之間。
     // listener 只在 signalImage 裡短暫持有，不能拿去取圖或匯入。
-    void* waitMu = nullptr;
-    void* waitCv = nullptr;
+    // §REVIEW-1215 R044：waitState 由 shared_ptr 持有，destroy() 清掉成員後仍在 waitForImage() 的呼叫端可以安全用完再釋放；
+    // waitStateMu 保護讀寫 waitState 本身，避免 destroy() 與 waitForImage()／signalImage() 並行時碰到半途的 shared_ptr。
+    std::mutex waitStateMu;
+    std::shared_ptr<QxrWait> waitState;
     std::atomic<int> pending{0};
     // 診斷：listener 被呼叫的累計次數。取圖少於這個數字代表佇列被別的東西吃掉；兩者都停代表生產端沒送。
     std::atomic<unsigned long long> statListener{0};

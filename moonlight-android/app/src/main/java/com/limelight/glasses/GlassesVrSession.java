@@ -141,6 +141,9 @@ public final class GlassesVrSession {
         session.biasContext = activity.getApplicationContext();
         session.biasKey = biasKeyFor(device);
         session.beast = VitureUsb.isBeast(device);
+        // §REVIEW-1215 R039：軸向與零偏要在 attach 打開 imuPushArmed 之前套好，否則讀取執行緒送進來的樣本會用預設軸向污染初始化平均。
+        session.applySavedAxis(activity);
+        session.loadBias();
         // holder 先設好，但要等 attach 把 push 打開。否則拆除時 session 還不在 Game 手上。
         holder[0] = session;
         if (attach == null || !attach.attach(session)) {
@@ -148,7 +151,7 @@ public final class GlassesVrSession {
             session.shutdownAndJoin(false, READER_JOIN_MS);
             return null;
         }
-        session.startStreams(activity);
+        session.startStreams();
         return session;
     }
 
@@ -319,14 +322,18 @@ public final class GlassesVrSession {
         if (sessionLive) {
             saveBias();
         }
-        Thread watch = imuWatchThread;
-        if (watch != null) {
-            watch.interrupt();
-        }
-        if (wearMonitor != null) {
-            wearMonitor.requestStop();
-        }
+        Thread watch;
+        GlassesWearMonitor monitor;
         synchronized (switcher.lock()) {
+            // §REVIEW-1215 R039：startStreams 持有同一把鎖才建立這兩個欄位，進鎖後再讀才不會漏停剛建立的執行緒。
+            watch = imuWatchThread;
+            monitor = wearMonitor;
+            if (watch != null) {
+                watch.interrupt();
+            }
+            if (monitor != null) {
+                monitor.requestStop();
+            }
             switcher.markClosingLocked(restore);
             try {
                 VitureGlasses.CommandResult imu = glasses.setImuRaw(false);
@@ -344,8 +351,8 @@ public final class GlassesVrSession {
                 Thread.currentThread().interrupt();
             }
         }
-        if (wearMonitor != null) {
-            wearMonitor.join(500);
+        if (monitor != null) {
+            monitor.join(500);
         }
         boolean stopped;
         try {
@@ -451,9 +458,7 @@ public final class GlassesVrSession {
                 + " duty=" + u8(duty));
     }
 
-    private void startStreams(Activity activity) {
-        applySavedAxis(activity);
-        loadBias();
+    private void startStreams() {
         synchronized (switcher.lock()) {
             if (closing) {
                 return;
@@ -593,6 +598,7 @@ public final class GlassesVrSession {
         };
         IntentFilter filter = new IntentFilter(VitureUsb.ACTION_USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // §REVIEW-1215 R039：不修——NOT_EXPORTED 的動態接收器能否收到系統代送的 USB 權限廣播依 Android 版本而定，要目標版本實機確認。
             activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             activity.registerReceiver(receiver, filter);

@@ -41,7 +41,9 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
                 SpinnerDialog dialog = i.next();
                 if (dialog.activity == activity) {
                     i.remove();
-                    if (dialog.progress.isShowing()) {
+                    // §REVIEW-1215 R042：displayDialog 是 post 出去的，run() 還沒跑（progress 仍是 null）
+                    // 就可能被關掉，這裡直接解參考會 NPE。
+                    if (dialog.progress != null && dialog.progress.isShowing()) {
                         dialog.progress.dismiss();
                     }
                 }
@@ -72,7 +74,23 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
     public void run() {
 
         // If we're dying, don't bother doing anything
-        if (activity.isFinishing()) {
+        // §REVIEW-1215 R042：原本這裡直接 return，但這顆對話框是 dismiss() post 回來的：
+        // 退出時 run() 什麼都不做就把 this 永遠留在 rundownDialogs（static 持有 Activity 與 ProgressDialog），
+        // 且 API 17+ 重建中的 Activity isFinishing() 是 false、isDestroyed() 才是 true，
+        // 對它 progress.show() 會拋 BadTokenException。要進來的都先清掉再返回。
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            synchronized (rundownDialogs) {
+                rundownDialogs.remove(this);
+            }
+            if (progress != null) {
+                try {
+                    if (progress.isShowing()) {
+                        progress.dismiss();
+                    }
+                } catch (RuntimeException ignored) {
+                    // 視窗已經被系統拆掉（Activity 銷毀中），沒有東西可以 dismiss 了。
+                }
+            }
             return;
         }
 

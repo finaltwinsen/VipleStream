@@ -725,6 +725,8 @@ void QxrXrControllers::queueHaptic(int hand, int64_t durationNs, float frequency
     if (hand != 0 && hand != 1) {
         return;
     }
+    // §REVIEW-1215 R045：session_／haptic_ 只在 create()／destroy() 改寫；nativeDestroy 會先經 stopPcvrUplink 卸掉 message sink 並等回呼返回，
+    // 才進 session.destroy()／teardown() 清 controllers，create() 也在 pcvr 發布前完成，所以這裡鎖內讀取不會和改寫並行。
     std::lock_guard<std::mutex> lock(hapticMu_);
     if (session_ == XR_NULL_HANDLE || haptic_ == XR_NULL_HANDLE) {
         return;

@@ -103,6 +103,7 @@ void QxrVrMsg::setRateHandler(RateAppliedFn fn)
 
 void QxrVrMsg::start()
 {
+    // §REVIEW-1215 R045：JNI 端 PCVR 用 handle->pcvrMu 序列化 start()/stop()，模擬用 g_imuLifeMu＋lifeMu，不會有 start() 撞到 join 中的 stop()。
     if (running.load(std::memory_order_acquire)) {
         return;
     }
@@ -117,6 +118,7 @@ void QxrVrMsg::start()
 
 void QxrVrMsg::stop()
 {
+    // §REVIEW-1215 R045：與 start() 共用呼叫端的同一把生命週期鎖，見 start() 的說明。
     if (!thread.joinable()) {
         running.store(false, std::memory_order_release);
         if (wakeFd >= 0) {
@@ -360,16 +362,18 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
         rateFn = g_rateFn;
     }
 
-    // 一則 0x5508 最長 251 B，震動脈衝塞不滿 8 筆。log 放到鎖外面，sink 才不會卡住 1 Hz 那條執行緒。
-    VIPLE_VR_TLV_HAPTIC pending[8];
+    // 一則 0x5508 最長 251 B。log 放到鎖外面，sink 才不會卡住 1 Hz 那條執行緒。
+    // §REVIEW-1215 R045：251 B 內 22 B 的舊格式 HAPTIC 最多 11 筆、10 B 的 RATE 最多 25 筆，原本 8／4 會靜默丟掉後面的筆；
+    // 容量放大到 16／32，firstSeen 也配合 subtype 總數放到 256。
+    VIPLE_VR_TLV_HAPTIC pending[16];
     int pendingCount = 0;
-    VIPLE_VR_TLV_RATE_APPLIED ratePending[4];
+    VIPLE_VR_TLV_RATE_APPLIED ratePending[32];
     int rateCount = 0;
     struct FirstSeen {
         uint8_t type;
         uint8_t len;
     };
-    FirstSeen firstSeen[8];
+    FirstSeen firstSeen[256];
     int firstSeenCount = 0;
     bool truncated = false;
     unsigned truncatedType = 0;
@@ -438,7 +442,7 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
                         }
                         else {
                             hapticOk++;
-                            if (pendingCount < 8) {
+                            if (pendingCount < static_cast<int>(sizeof(pending) / sizeof(pending[0]))) {
                                 pending[pendingCount++] = haptic;
                             }
                         }
@@ -469,13 +473,14 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
             }
             bool handledRate = false;
             if (type == VIPLE_VR_S2C_RATE && len >= sizeof(VIPLE_VR_TLV_RATE_APPLIED) && rateFn) {
-                if (rateCount < 4) {
+                if (rateCount < static_cast<int>(sizeof(ratePending) / sizeof(ratePending[0]))) {
                     std::memcpy(&ratePending[rateCount], payload, sizeof(ratePending[rateCount]));
                     rateCount++;
                 }
                 handledRate = true;
             }
-            if (!handledRate && !acceptedHaptic && !handledState && !subtypeSeen[type] && firstSeenCount < 8) {
+            if (!handledRate && !acceptedHaptic && !handledState && !subtypeSeen[type] &&
+                firstSeenCount < static_cast<int>(sizeof(firstSeen) / sizeof(firstSeen[0]))) {
                 subtypeSeen[type] = true;
                 firstSeen[firstSeenCount].type = type;
                 firstSeen[firstSeenCount].len = len;
@@ -526,15 +531,19 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     }
     for (int i = 0; i < pendingCount; i++) {
         const VIPLE_VR_TLV_HAPTIC& haptic = pending[i];
-        hapticLogPulses++;
-        if (haptic.device == VIPLE_VR_POSE_LEFT) {
-            hapticLogLeft++;
-        }
-        else if (haptic.device == VIPLE_VR_POSE_RIGHT) {
-            hapticLogRight++;
-        }
-        if (haptic.durationUs > hapticLogMaxDurUs) {
-            hapticLogMaxDurUs = haptic.durationUs;
+        // §REVIEW-1215 R045：onMessage 可能同時由控制 async 執行緒與影像會收執行緒呼叫，計數更新要在 lock 內。
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            hapticLogPulses++;
+            if (haptic.device == VIPLE_VR_POSE_LEFT) {
+                hapticLogLeft++;
+            }
+            else if (haptic.device == VIPLE_VR_POSE_RIGHT) {
+                hapticLogRight++;
+            }
+            if (haptic.durationUs > hapticLogMaxDurUs) {
+                hapticLogMaxDurUs = haptic.durationUs;
+            }
         }
         if (callback) {
             callback(haptic);
@@ -543,24 +552,39 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
 
     // §LOG-1212：原本每顆震動印一行（91 秒 881 行）。改成每 10 秒一行彙總；
     // 沒有震動就不印，欄位不含 eventId 等可追蹤值。
-    if (hapticLogPulses > 0) {
-        timespec nowTs{};
-        clock_gettime(CLOCK_MONOTONIC, &nowTs);
-        const uint64_t nowNs = monoNs(nowTs);
-        if (hapticLogAtNs == 0) {
-            hapticLogAtNs = nowNs;
+    // §REVIEW-1215 R045：摘要的讀取與歸零也同樣放在 lock 內，避免並行 onMessage 互相覆蓋計數。
+    uint32_t summaryPulses = 0;
+    uint32_t summaryLeft = 0;
+    uint32_t summaryRight = 0;
+    uint32_t summaryExpired = 0;
+    uint32_t summaryMaxDurUs = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (hapticLogPulses > 0) {
+            timespec nowTs{};
+            clock_gettime(CLOCK_MONOTONIC, &nowTs);
+            const uint64_t nowNs = monoNs(nowTs);
+            if (hapticLogAtNs == 0) {
+                hapticLogAtNs = nowNs;
+            }
+            else if (nowNs - hapticLogAtNs >= kSummaryPeriodNs) {
+                summaryPulses = hapticLogPulses;
+                summaryLeft = hapticLogLeft;
+                summaryRight = hapticLogRight;
+                summaryExpired = hapticLogExpired;
+                summaryMaxDurUs = hapticLogMaxDurUs;
+                hapticLogAtNs = nowNs;
+                hapticLogPulses = 0;
+                hapticLogLeft = 0;
+                hapticLogRight = 0;
+                hapticLogExpired = 0;
+                hapticLogMaxDurUs = 0;
+            }
         }
-        else if (nowNs - hapticLogAtNs >= kSummaryPeriodNs) {
-            __android_log_print(ANDROID_LOG_INFO, "viple-openxr",
-                                "[VIPLE-VR-HAPTIC] 10s: pulses=%u (left=%u right=%u) maxDur=%uus expired=%u",
-                                hapticLogPulses, hapticLogLeft, hapticLogRight,
-                                hapticLogMaxDurUs, hapticLogExpired);
-            hapticLogAtNs = nowNs;
-            hapticLogPulses = 0;
-            hapticLogLeft = 0;
-            hapticLogRight = 0;
-            hapticLogExpired = 0;
-            hapticLogMaxDurUs = 0;
-        }
+    }
+    if (summaryPulses > 0) {
+        __android_log_print(ANDROID_LOG_INFO, "viple-openxr",
+                            "[VIPLE-VR-HAPTIC] 10s: pulses=%u (left=%u right=%u) maxDur=%uus expired=%u",
+                            summaryPulses, summaryLeft, summaryRight, summaryMaxDurUs, summaryExpired);
     }
 }

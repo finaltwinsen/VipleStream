@@ -311,6 +311,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             deviceContext.destroy();
         }
 
+        // §REVIEW-1215 R036：defaultContext 不在上面兩個集合中，也要停掉滑鼠模擬的排程
+        defaultContext.destroy();
         deviceVibrator.cancel();
     }
 
@@ -2901,6 +2903,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                                       float rightStickX, float rightStickY,
                                       float leftTrigger, float rightTrigger) {
         // §REVIEW-1104：USB 輸入執行緒不能碰 SparseArray，丟回主執行緒
+        // §REVIEW-1215 R036：高回報率下每個 HID 回報都排主執行緒會累積佇列；合併或移到背景需連帶調整
+        // SparseArray 的擁有權與事件語意（會少送中間狀態），本輪維持現有作法的執行緒模型
         if (Looper.myLooper() != mainThreadHandler.getLooper()) {
             final float lt = leftTrigger;
             final float rt = rightTrigger;
@@ -3011,7 +3015,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public final Runnable mouseEmulationRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!mouseEmulationActive) {
+                // §REVIEW-1215 R036：stop() 之後不允許已排程的執行回呼再把自己排回佇列
+                if (stopped || !mouseEmulationActive) {
                     return;
                 }
 

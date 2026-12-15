@@ -21,6 +21,7 @@ public final class GlassesVrLaunch {
     /** §VITURE：跟 CLI 沒帶 vr_hz 時寫進 intent 的更新率相同。 */
     public static final int DEFAULT_HZ = 60;
 
+    private static final Object presenceLock = new Object();
     private static final AtomicInteger presenceGeneration = new AtomicInteger();
     // 長按選單在主執行緒。getDeviceList 是跨程序呼叫，所以只讀這份快取。
     private static volatile boolean glassesPresent;
@@ -69,7 +70,10 @@ public final class GlassesVrLaunch {
             return;
         }
         final Context app = context.getApplicationContext();
-        final int generation = presenceGeneration.incrementAndGet();
+        final int generation;
+        synchronized (presenceLock) {
+            generation = presenceGeneration.incrementAndGet();
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -80,8 +84,11 @@ public final class GlassesVrLaunch {
                 } catch (RuntimeException error) {
                     VitureUsb.logW("glasses presence scan failed", error);
                 }
-                if (generation == presenceGeneration.get()) {
-                    glassesPresent = present;
+                // §REVIEW-1215 R039：generation 比對與寫入放在同一把鎖內，才不會跟 hasGlassesNow() 的更新交錯蓋回舊狀態。
+                synchronized (presenceLock) {
+                    if (generation == presenceGeneration.get()) {
+                        glassesPresent = present;
+                    }
                 }
             }
         }, "viple-glasses-scan").start();
@@ -133,7 +140,11 @@ public final class GlassesVrLaunch {
             VitureUsb.logW("glasses launch-time scan failed", error);
         }
         // 順手更新選單用的快取，下一次長按不必等廣播。
-        glassesPresent = present;
+        // §REVIEW-1215 R039：跟背景掃描共用 presenceLock 並遞增 generation，較舊的掃描完成時就會被丟棄。
+        synchronized (presenceLock) {
+            presenceGeneration.incrementAndGet();
+            glassesPresent = present;
+        }
         if (!present) {
             return false;
         }

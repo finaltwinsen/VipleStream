@@ -28,6 +28,7 @@ public:
 
     // 影格執行緒在 xrBeginSession 之後設 true，xrEndSession 之前設 false。
     // 上行執行緒靠這個避開對已結束 session 的 xrLocateSpace。
+    // §REVIEW-1215 R045：setSessionRunning(false) 會等已握鎖的 sample() 做完 locate 才返回，之後呼叫端才能 xrEndSession()。
     void setSessionRunning(bool running);
 
     // 平滑「predictedDisplayTime − 現在」。換算不到時先用兩個顯示週期；sample() 看到結果 <= 0 才改用 20 ms。
@@ -65,6 +66,8 @@ private:
     float playDepthM_ = 0.f;
     // 預設 false：pose source 在 xrBeginSession 之前就建好，那時還不能 locate。
     std::atomic<bool> sessionRunning_{false};
+    // §REVIEW-1215 R045：保護「檢查 sessionRunning_＋locate」與 setSessionRunning(false) 的互斥，避免對已 end 的 session locate。
+    std::mutex sessionMu_;
     std::atomic<int64_t> predictAheadNs_{0};
     std::atomic<uint32_t> convertFails_{0};
     std::atomic<uint32_t> locateFails_{0};

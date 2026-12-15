@@ -147,7 +147,8 @@ public abstract class AbstractXboxController extends AbstractController {
         return true;
     }
 
-    public void stop() {
+    // §REVIEW-1215 R036：輸入執行緒 I/O 錯誤與服務端拔除會同時呼叫，synchronized 保證只清理一次
+    public synchronized void stop() {
         if (stopped) {
             return;
         }

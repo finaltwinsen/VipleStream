@@ -71,6 +71,8 @@ public class MultiNetworkAdapter {
     // §REVIEW-1104：記錄 Network 與介面名稱對應，避免 onLost 時取不到 LinkProperties 變成 unknown
     private final java.util.Map<Network, String> networkNames = new java.util.concurrent.ConcurrentHashMap<>();
     private ConnectivityManager.NetworkCallback networkCallback;
+    // §REVIEW-1215 R037：保存 cellular keepalive 的 callback，才能解除 requestNetwork() 的持續保留
+    private ConnectivityManager.NetworkCallback cellularKeepaliveCallback;
     // §REVIEW-1104：宣告為 volatile 確保跨執行緒能即時看見更新
     private volatile NetworkChangeListener listener;
 
@@ -156,6 +158,17 @@ public class MultiNetworkAdapter {
      */
     public void startMonitoring(NetworkChangeListener listener) {
         this.listener = listener;
+
+        // §REVIEW-1215 R037：重複 startMonitoring 前先解除舊 callback，避免覆寫欄位造成舊註冊洩漏與重複通知
+        if (networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (IllegalArgumentException e) {
+                // Already unregistered
+            }
+            networkCallback = null;
+        }
+        networkNames.clear();
 
         NetworkRequest request = new NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -257,6 +270,28 @@ public class MultiNetworkAdapter {
             Log.i(TAG, "Network monitoring stopped");
         }
         listener = null;
+        // §REVIEW-1215 R037：監控結束時一併釋放 cellular keepalive 請求，否則行動網路會被永久保留
+        stopCellularKeepalive();
+    }
+
+    /**
+     * Stop cellular keepalive request started by {@link #requestCellularKeepalive()}.
+     */
+    public void stopCellularKeepalive() {
+        // §REVIEW-1215 R037：解除 requestNetwork() 的 callback 才會真正釋放行動網路請求
+        final ConnectivityManager.NetworkCallback callback;
+        synchronized (this) {
+            callback = cellularKeepaliveCallback;
+            cellularKeepaliveCallback = null;
+        }
+        if (callback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(callback);
+            } catch (IllegalArgumentException e) {
+                // Already unregistered
+            }
+            Log.i(TAG, "Cellular keepalive released");
+        }
     }
 
     /**
@@ -264,23 +299,40 @@ public class MultiNetworkAdapter {
      * On Android, the OS normally drops cellular when WiFi connects.
      */
     public void requestCellularKeepalive() {
+        if (connectivityManager == null) {
+            return;
+        }
         NetworkRequest cellRequest = new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build();
 
-        connectivityManager.requestNetwork(cellRequest,
-                new ConnectivityManager.NetworkCallback() {
-                    @Override
-                    public void onAvailable(Network network) {
-                        Log.i(TAG, "Cellular keepalive: network retained");
-                    }
+        // §REVIEW-1215 R037：callback 存成欄位供 stopCellularKeepalive() 解除；已有請求時避免重複呼叫 requestNetwork()
+        synchronized (this) {
+            if (cellularKeepaliveCallback != null) {
+                Log.i(TAG, "Cellular keepalive already active");
+                return;
+            }
+            final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    Log.i(TAG, "Cellular keepalive: network retained");
+                }
 
-                    @Override
-                    public void onUnavailable() {
-                        Log.w(TAG, "Cellular keepalive: network unavailable");
-                    }
-                });
+                @Override
+                public void onUnavailable() {
+                    Log.w(TAG, "Cellular keepalive: network unavailable");
+                }
+            };
+            cellularKeepaliveCallback = callback;
+            try {
+                connectivityManager.requestNetwork(cellRequest, callback);
+            } catch (RuntimeException e) {
+                cellularKeepaliveCallback = null;
+                Log.w(TAG, "Cellular keepalive request failed: " + e);
+                return;
+            }
+        }
         Log.i(TAG, "Cellular keepalive requested");
     }
 }

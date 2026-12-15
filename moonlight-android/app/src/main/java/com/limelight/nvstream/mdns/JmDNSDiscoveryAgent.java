@@ -229,6 +229,7 @@ public class JmDNSDiscoveryAgent extends MdnsDiscoveryAgent implements ServiceLi
         }
     }
     
+    // §REVIEW-1215 R040：不修——只 interrupt 不 join，舊執行緒可能再回呼一次 listener；改成 join 會在主執行緒等網路。
     public void stopDiscovery() {
         // §REVIEW-1104：在 discoveryLock 保護下安全釋放 multicastLock 並中斷執行緒，清空 pendingResolution
         synchronized (discoveryLock) {

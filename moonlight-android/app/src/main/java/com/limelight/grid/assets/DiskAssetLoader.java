@@ -333,6 +333,10 @@ public class DiskAssetLoader {
                         LimeLog.warning("Unable to populate asset cache file");
                         tempFile.delete();
                     }
+                } else {
+                    // §REVIEW-1215 R040：下載超過大小上限或網路中斷時 success 仍是 false，原本 finally
+                    // 只在成功時 rename／刪除，失敗會留下最多約 5 MB 的 .tmp；這裡一律清掉。
+                    tempFile.delete();
                 }
             }
         }

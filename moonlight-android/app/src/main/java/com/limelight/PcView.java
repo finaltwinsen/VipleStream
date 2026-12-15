@@ -3,6 +3,7 @@ package com.limelight;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.concurrent.CountDownLatch;
 
 import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerManagerListener;
@@ -155,8 +156,19 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }
 
         public void onServiceDisconnected(ComponentName className) {
-            serviceBound = false;
+            // §REVIEW-1215 R036：onServiceDisconnected 不代表已解綁，保留 serviceBound 讓 onDestroy 能 unbind；
+            // 同時重設輪詢狀態，服務重連後 startComputerUpdates 才會重新 startPolling
+            final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
             managerBinder = null;
+            runningPolling = false;
+            freezeUpdates = true;
+            if (binder != null) {
+                try {
+                    binder.stopPolling();
+                } catch (RuntimeException e) {
+                    LimeLog.warning("Failed to stop polling after service disconnect: " + e);
+                }
+            }
         }
     };
 
@@ -378,21 +390,54 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void stopComputerUpdates(boolean wait) {
-        if (managerBinder != null) {
-            if (!runningPolling) {
-                return;
+        // §REVIEW-1215 R036：狀態修改統一回到主執行緒執行，避免與 onPause／onServiceDisconnected 競態；
+        // 配對執行緒用 CountDownLatch 等主執行緒停完，再把等待輪詢停止放在背景做
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final CountDownLatch done = new CountDownLatch(1);
+            final ComputerManagerService.ComputerManagerBinder[] binderResult =
+                    new ComputerManagerService.ComputerManagerBinder[1];
+            runOnUiThread(() -> {
+                binderResult[0] = stopComputerUpdatesOnMainThread();
+                done.countDown();
+            });
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    done.await();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
             }
-
-            freezeUpdates = true;
-
-            managerBinder.stopPolling();
-
-            if (wait) {
-                managerBinder.waitForPollingStopped();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
-
-            runningPolling = false;
+            if (wait && binderResult[0] != null) {
+                binderResult[0].waitForPollingStopped();
+            }
+            return;
         }
+
+        ComputerManagerService.ComputerManagerBinder binder = stopComputerUpdatesOnMainThread();
+        if (wait && binder != null) {
+            binder.waitForPollingStopped();
+        }
+    }
+
+    private ComputerManagerService.ComputerManagerBinder stopComputerUpdatesOnMainThread() {
+        if (!runningPolling) {
+            return null;
+        }
+
+        freezeUpdates = true;
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        runningPolling = false;
+        if (binder == null) {
+            return null;
+        }
+
+        binder.stopPolling();
+        return binder;
     }
 
     @Override
@@ -945,6 +990,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             ComputerObject computer = (ComputerObject) pcGridAdapter.getItem(i);
 
             // Check if this is the same computer
+            // §REVIEW-1215 R036：ComputerManagerService.tryPollIp 已拒絕 uuid 為 null 的 serverinfo
             if (details.uuid.equals(computer.details.uuid)) {
                 existingEntry = computer;
                 break;

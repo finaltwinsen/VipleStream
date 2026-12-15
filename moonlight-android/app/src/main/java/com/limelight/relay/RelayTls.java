@@ -134,6 +134,9 @@ public final class RelayTls {
                 synchronized (RelayTls.class) {
                     String pinned = pins.getString(pinKey, null);
                     if (pinned == null) {
+                        // §REVIEW-1215 R041：已知首次連到自架自簽 relay 時未經使用者確認就釘選對方出示的憑證，
+                        // 首次連線（如公共 Wi-Fi）可被中間人永久接管；不修的根因是正確修法需要使用者先確認或
+                        // 預先輸入指紋（設定頁與連線提示流程不在本 slice），只改這裡拒絕首次連線會讓自簽 relay 完全不能用。
                         pins.edit().putString(pinKey, fp).apply();
                         Log.w(TAG, "relay " + pinKey + " uses a non-public certificate; pinned on first use (sha256 "
                                 + fp.substring(0, 16) + "..)");

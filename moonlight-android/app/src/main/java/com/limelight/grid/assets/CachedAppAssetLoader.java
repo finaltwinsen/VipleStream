@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.util.HashSet;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +33,7 @@ public class CachedAppAssetLoader {
     private static final int MAX_PENDING_NETWORK_LOADS = 40;
     private static final int MAX_PENDING_DISK_LOADS = 40;
 
+    // §REVIEW-1215 R040：不修——佇列滿時 DiscardOldestPolicy 丟掉的 LoaderTask 不會被 cancel；佇列裡放的是 AsyncTask 內部的 FutureTask，從丟棄策略反查不到任務，要修得另外包一層 Runnable。
     private final ThreadPoolExecutor cacheExecutor = new ThreadPoolExecutor(
             MAX_CONCURRENT_CACHE_LOADS, MAX_CONCURRENT_CACHE_LOADS,
             Long.MAX_VALUE, TimeUnit.DAYS,
@@ -167,7 +169,9 @@ public class CachedAppAssetLoader {
         private final WeakReference<TextView> textViewRef;
         private final boolean diskOnly;
 
-        private LoaderTuple tuple;
+        // §REVIEW-1215 R040：doInBackground() 的背景執行緒寫入、cancelPendingLoad() 的 UI 執行緒讀取，
+        // 原本不是 volatile 沒有可見性保證；設為 volatile 才不會讀到舊值或 null。
+        private volatile LoaderTuple tuple;
 
         public LoaderTask(ImageView imageView, TextView textView, boolean diskOnly) {
             this.imageViewRef = new WeakReference<>(imageView);
@@ -227,7 +231,7 @@ public class CachedAppAssetLoader {
                 imageView.startAnimation(AnimationUtils.loadAnimation(imageView.getContext(), R.anim.boxart_fadein));
                 imageView.setVisibility(View.VISIBLE);
                 textView.setVisibility(View.VISIBLE);
-                task.executeOnExecutor(networkExecutor, tuple);
+                executeLoaderTask(task, networkExecutor, tuple);
             }
         }
 
@@ -345,6 +349,19 @@ public class CachedAppAssetLoader {
         return true;
     }
 
+    // §REVIEW-1215 R040：shutdownNow() 之後 executeOnExecutor() 會丟 RejectedExecutionException；
+    // 原本會衝出呼叫端。取消任務並從 activeTasks 移除，避免留下永遠不會完成的 LoaderTask。
+    private void executeLoaderTask(LoaderTask task, ThreadPoolExecutor executor, LoaderTuple tuple) {
+        try {
+            task.executeOnExecutor(executor, tuple);
+        } catch (RejectedExecutionException e) {
+            task.cancel(true);
+            synchronized (activeTasks) {
+                activeTasks.remove(task);
+            }
+        }
+    }
+
     public void queueCacheLoad(NvApp app) {
         final LoaderTuple tuple = new LoaderTuple(computer, app);
 
@@ -411,7 +428,7 @@ public class CachedAppAssetLoader {
         imgView.setImageDrawable(asyncDrawable);
 
         // Run the task on our foreground executor
-        task.executeOnExecutor(foregroundExecutor, tuple);
+        executeLoaderTask(task, foregroundExecutor, tuple);
         return false;
     }
 

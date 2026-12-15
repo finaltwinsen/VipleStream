@@ -171,6 +171,7 @@ public class FileTransferClient {
     }
 
     /** 啟動 polling，可重入。 */
+    // §REVIEW-1215 R041：不修——stop() 之後同一個實例不能再 start()（executor 已關）；目前呼叫端每次都建新實例。
     public synchronized void start() {
         if (started) return;
         started = true;
@@ -577,6 +578,7 @@ public class FileTransferClient {
             java.io.File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
+            // §REVIEW-1215 R041：不修——API 28 以下用 DATA 欄位指定路徑，同名檔已存在時的結果依裝置而定，要實機確認。
             values.put(MediaStore.MediaColumns.DATA, new java.io.File(dir, safeName).getAbsolutePath());
         }
 

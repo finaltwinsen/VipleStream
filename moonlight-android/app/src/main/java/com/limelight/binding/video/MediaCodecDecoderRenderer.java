@@ -409,34 +409,42 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // 記錄輸出緩衝區釋放 (releaseOutputBuffer) 事件
     private void onOutputBufferReleased(int outIndex, boolean rendered) {
         if (outIndex >= 0 && outIndex < outBufferDequeueNs.length) {
-            long releaseTimeNs = System.nanoTime();
-            long releaseTimeMs = SystemClock.uptimeMillis();
+            long dequeueNs;
+            long recvNs;
+            int frameNumber;
             synchronized (perfLock) {
-                long dequeueNs = outBufferDequeueNs[outIndex];
-                long recvNs = outBufferRecvNs[outIndex];
-                int frameNumber = outBufferFrame[outIndex];
+                dequeueNs = outBufferDequeueNs[outIndex];
+                recvNs = outBufferRecvNs[outIndex];
+                frameNumber = outBufferFrame[outIndex];
                 outBufferDequeueNs[outIndex] = 0;
                 outBufferRecvNs[outIndex] = 0;
                 outBufferFrame[outIndex] = 0;
+            }
+            recordOutputBufferReleased(dequeueNs, recvNs, frameNumber, rendered);
+        }
+    }
 
-                if (rendered) {
-                    // §PERF-1212：重複幀只計數、不算進 fps；fps 的分子是實際不重複的影格。
-                    perfWindow.onFramePresented(frameNumber, releaseTimeMs);
-                    if (dequeueNs > 0 && recvNs > 0) {
-                        long queueNs = releaseTimeNs - dequeueNs;
-                        long totalNs = releaseTimeNs - recvNs;
-                        if (queueNs >= 0 && queueNs < 1_000_000_000L) {
-                            stageQueue.add(queueNs);
-                        }
-                        if (totalNs >= 0 && totalNs < 2_000_000_000L) {
-                            stageTotal.add(totalNs);
-                        }
+    private void recordOutputBufferReleased(long dequeueNs, long recvNs, int frameNumber, boolean rendered) {
+        long releaseTimeNs = System.nanoTime();
+        long releaseTimeMs = SystemClock.uptimeMillis();
+        synchronized (perfLock) {
+            if (rendered) {
+                // §PERF-1212：重複幀只計數、不算進 fps；fps 的分子是實際不重複的影格。
+                perfWindow.onFramePresented(frameNumber, releaseTimeMs);
+                if (dequeueNs > 0 && recvNs > 0) {
+                    long queueNs = releaseTimeNs - dequeueNs;
+                    long totalNs = releaseTimeNs - recvNs;
+                    if (queueNs >= 0 && queueNs < 1_000_000_000L) {
+                        stageQueue.add(queueNs);
+                    }
+                    if (totalNs >= 0 && totalNs < 2_000_000_000L) {
+                        stageTotal.add(totalNs);
                     }
                 }
-                else {
-                    // 節拍器或佇列上限丟掉的輸出緩衝區（沒有送去顯示）
-                    perfWindow.onPacerDrop();
-                }
+            }
+            else {
+                // 節拍器或佇列上限丟掉的輸出緩衝區（沒有送去顯示）
+                perfWindow.onPacerDrop();
             }
         }
     }
@@ -1229,10 +1237,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 // §REVIEW-1104：解碼器重啟時沿用既有 FRUC backend 與 input Surface，避免打到已被佔用的顯示 Surface
                 decoderOutputSurface = frucInputSurface;
             }
-            else if (frucRenderer != null) {
-                    this.frucRenderer.destroy();
-                    this.frucRenderer = null;
-                    frucInputSurface = null;
+            else if (frucRenderer != null || frucInputSurface != null) {
+                    // §REVIEW-1215 R038：統一走 releaseFrucBackend()，一次清掉 renderer、input Surface 與啟用旗標。
+                    releaseFrucBackend();
                 }
 
             boolean vkSetting = prefs.frucBackendVulkan;
@@ -1522,9 +1529,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (!newFormat) {
                 // We couldn't even configure a decoder without any low latency options
                 // 複核（11-13）：這條路徑不會走到 stop()／cleanup()，補幀 renderer 的專用執行緒要在這裡收掉
-                if (frucRenderer != null) {
-                    frucRenderer.destroy();
-                    frucRenderer = null;
+                if (frucRenderer != null || frucInputSurface != null) {
+                    // §REVIEW-1215 R038：FRUC 已建立後才在 configure 失敗時，也要清 frucInputSurface／frucEnabled 並通知回退，否則 Surface 參照清不掉、frucFullFps 回退也送不出去。
+                    releaseFrucBackend();
+                    onFrucInitFailed(false, "decoder configuration failed after FRUC init");
                 }
                 return -5;
             }
@@ -1566,6 +1574,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final Object frucFallbackLock = new Object();
 
     // deviceFailure：補幀後端真的建立失敗（記到 FrucFailureMemo）；false＝這一場的路徑本來就不補幀
+    // §REVIEW-1215 R038：收掉 FRUC 後端時三個欄位要一起清，否則殘留的 frucInputSurface 會讓 setOutputSurface 永久拒絕切換。
+    private void releaseFrucBackend() {
+        IFrucBackend renderer = frucRenderer;
+        // 先清三個欄位再 destroy，destroy 若拋例外也不會留下半清的狀態。
+        frucRenderer = null;
+        frucInputSurface = null;
+        frucEnabled = false;
+        if (renderer != null) {
+            renderer.destroy();
+        }
+    }
+
     private void onFrucInitFailed(boolean deviceFailure, String why) {
         int fps;
         synchronized (frucFallbackLock) {
@@ -1973,6 +1993,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // frame of buffer to smooth over network/rendering jitter.
             Integer nextOutputBuffer = outputBufferQueue.poll();
             if (nextOutputBuffer != null) {
+                // §REVIEW-1215 R038：releaseOutputBuffer 前先取出記帳資料並清空；buffer 一釋放 renderer 執行緒就可能立刻重用同一個 index 覆寫陣列，晚一步讀會套錯影格。PTS 也一起先移除，避免刪到新影格的 PTS。
+                long dequeuedNs = 0;
+                long recvNs = 0;
+                int frameNumber = 0;
+                if (nextOutputBuffer >= 0 && nextOutputBuffer < outBufferDequeueNs.length) {
+                    synchronized (perfLock) {
+                        dequeuedNs = outBufferDequeueNs[nextOutputBuffer];
+                        recvNs = outBufferRecvNs[nextOutputBuffer];
+                        frameNumber = outBufferFrame[nextOutputBuffer];
+                        outBufferDequeueNs[nextOutputBuffer] = 0;
+                        outBufferRecvNs[nextOutputBuffer] = 0;
+                        outBufferFrame[nextOutputBuffer] = 0;
+                    }
+                }
+                Long ptsUs = outputBufferPtsUs.remove(nextOutputBuffer);
                 try {
                     if (directOutputSurface != null) {
                         // 時間戳多載會把 AImage 的時間戳改成呈現時間，native 就除不回 frameNumber。
@@ -1989,23 +2024,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     if (frucEnabled && frucRenderer != null && frucRenderer.isInitialized()) {
                         // 這條路徑用 releaseOutputBuffer(index, frameTimeNanos)，SurfaceTexture 時間戳不是 PTS。
                         if (FlatMvStore.negotiated) {
-                            Long pts = outputBufferPtsUs.remove(nextOutputBuffer);
-                            FlatMvStore.setRenderPts(pts != null ? pts : Long.MIN_VALUE);
-                        } else {
-                            outputBufferPtsUs.remove(nextOutputBuffer);
+                            FlatMvStore.setRenderPts(ptsUs != null ? ptsUs : Long.MIN_VALUE);
                         }
                         frucRenderer.onFrameAvailable();
-                    } else {
-                        outputBufferPtsUs.remove(nextOutputBuffer);
                     }
 
-                    onOutputBufferReleased(nextOutputBuffer, true);
+                    recordOutputBufferReleased(dequeuedNs, recvNs, frameNumber, true);
                     lastRenderedFrameTimeNanos = frameTimeNanos;
                     activeWindowVideoStats.totalFramesRendered++;
                 } catch (IllegalStateException ignored) {
                     try {
                         // Try to avoid leaking the output buffer by releasing it without rendering
-                        onOutputBufferReleased(nextOutputBuffer, false);
+                        recordOutputBufferReleased(dequeuedNs, recvNs, frameNumber, false);
                         releaseOutputBufferSync(nextOutputBuffer, false);
                     } catch (IllegalStateException e) {
                         // This will leak nextOutputBuffer, but there's really nothing else we can do
@@ -2400,11 +2430,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     android.opengl.EGL14.eglMakeCurrent(android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY),
                             android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT);
                 }
-                if (frucRenderer != null) {
-                    frucRenderer.destroy();
-                    frucRenderer = null;
-                    frucInputSurface = null;
-                }
+                // §REVIEW-1215 R038：共用統一的釋放路徑，一併清掉 frucInputSurface 與 frucEnabled。
+                releaseFrucBackend();
             }
         } catch (InterruptedException e) {
             e.printStackTrace();

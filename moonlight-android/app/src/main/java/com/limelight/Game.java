@@ -200,6 +200,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private volatile int launchRejectedCode;
     private volatile String launchRejectedReason = "";
     private AlertDialog consoleLoginDialog;
+    private AlertDialog cancelFileTransferDialog;
     private boolean consoleLoginStarting;
     private boolean consoleLoginServiceBound;
     private ServiceConnection consoleLoginServiceConnection;
@@ -323,7 +324,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
 
-    private boolean connectedToUsbDriverService = false;
+    private boolean usbDriverServiceBound = false;
 
     // §QUEST-VR：vr_emulate 沒開時這些維持預設，一般串流不讀它們。
     private boolean vrEmulate;
@@ -451,12 +452,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             binder.setListener(controllerHandler);
             binder.setStateListener(Game.this);
             binder.start();
-            connectedToUsbDriverService = true;
         }
 
         @Override
         public void onServiceDisconnected(ComponentName componentName) {
-            connectedToUsbDriverService = false;
         }
     };
 
@@ -614,7 +613,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         // §QUEST-2D：getSystemService 允許回 null，直接 isActiveNetworkMetered 會在開串流時 NPE。
         // 有服務時條件與原本相同。
-        if (connMgr != null && connMgr.isActiveNetworkMetered()) {
+        // §REVIEW-1215 R035：建立解碼器時原本又直接呼叫 connMgr，服務回 null 會 NPE；算一次讓兩處共用同一結果。
+        boolean metered = connMgr != null && connMgr.isActiveNetworkMetered();
+        if (metered) {
             displayTransientMessage(getResources().getString(R.string.conn_metered));
         }
 
@@ -748,7 +749,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
                 },
                 tombstonePrefs.getInt("CrashCount", 0),
-                connMgr.isActiveNetworkMetered(),
+                metered,
                 willStreamHdr,
                 glPrefs.glRenderer,
                 this);
@@ -1092,7 +1093,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (prefConfig.usbDriver) {
             // Start the USB driver
-            bindService(new Intent(this, UsbDriverService.class),
+            // §REVIEW-1215 R035：bindService 是非同步的，原本看 onServiceConnected 旗標決定解綁，連上之前結束就不會 unbind；改記 bindService 的回傳值。
+            usbDriverServiceBound = bindService(new Intent(this, UsbDriverService.class),
                     usbDriverServiceConnection, Service.BIND_AUTO_CREATE);
         }
 
@@ -2501,6 +2503,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         refreshBeast2dHint();
     }
 
+    // §REVIEW-1215 R035：不修——外接顯示器遺失時走預設 stopConnection() 會送 /cancel；算主動結束還是意外中斷是產品決定。
     private void finishExternalDisplayLoss() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             runOnUiThread(this::finishExternalDisplayLoss);
@@ -2659,9 +2662,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             highPerfWifiLock.release();
         }
 
-        if (connectedToUsbDriverService) {
+        // §REVIEW-1215 R035：unbind 要看 bindService 的回傳值，服務還沒連上或中途斷線也要解綁，否則 ServiceConnection 會洩漏。
+        if (usbDriverServiceBound) {
             // Unbind from the discovery service
-            unbindService(usbDriverServiceConnection);
+            usbDriverServiceBound = false;
+            try {
+                unbindService(usbDriverServiceConnection);
+            } catch (IllegalArgumentException e) {
+                LimeLog.warning("[VIPLE-USB] unbind failed");
+            }
         }
 
         // §CONSOLE-LOGIN：按了「用串流登入」會綁 ComputerManagerService。銷毀時一定要解綁，否則 ServiceConnection 留在已結束的 Activity。
@@ -2740,6 +2749,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             consoleLoginDialog.dismiss();
             consoleLoginDialog = null;
         }
+        // §REVIEW-1215 R035：檔案傳輸取消框與 Beast 重試框也是直接 show，不在 Dialog 清單裡；onStop 結束前先關掉以免視窗洩漏。
+        if (cancelFileTransferDialog != null) {
+            cancelFileTransferDialog.setOnDismissListener(null);
+            cancelFileTransferDialog.dismiss();
+            cancelFileTransferDialog = null;
+        }
+        dismissBeast3dRetryDialog();
 
         if (virtualController != null) {
             virtualController.hide();
@@ -5188,7 +5204,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // but mobile UX should guard accidental taps on the overlay.
     private void promptCancelFileTransfer() {
         if (fileTransferClient == null) return;
-        new AlertDialog.Builder(this)
+        if (cancelFileTransferDialog != null) return;
+        // §REVIEW-1215 R035：直接 show 的對話框在 onStop 結束串流時沒人關，會造成視窗洩漏；存成欄位讓 stopStreamAndFinish 關掉。
+        cancelFileTransferDialog = new AlertDialog.Builder(this)
                 .setTitle(R.string.title_cancel_file_transfer)
                 .setMessage(R.string.message_cancel_file_transfer)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
@@ -5197,7 +5215,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        cancelFileTransferDialog.setOnDismissListener(dialog -> {
+            if (cancelFileTransferDialog == dialog) {
+                cancelFileTransferDialog = null;
+            }
+        });
+        cancelFileTransferDialog.show();
     }
 
     @Override
@@ -7301,6 +7325,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     // §FLAT-FRUC-SRV：跟桌面一樣把預期編碼告訴主機。自動模式在 Android 不會選 AV1。
+    // §REVIEW-1215 R035：不修——強制 PyroWave 且裝置支援 HEVC 時回報的編碼代碼仍是 HEVC；要送什麼得連主機端一起定，屬協定變更。
     private static int flatFrucServerCodec(PreferenceConfiguration pref, int supportedVideoFormats) {
         if (pref.videoFormat == PreferenceConfiguration.FormatOption.FORCE_AV1) {
             return 2;

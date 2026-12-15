@@ -90,7 +90,14 @@ public final class LogRedactor {
         }
         if (start > 0) {
             char prev = text.charAt(start - 1);
-            if (isHex(prev) || prev == sep) {
+            if (isHex(prev)) {
+                return -1;
+            }
+            // §REVIEW-1215 R042：前一個字元是同一種分隔符時，只有「它前面還有一組完整位址」
+            // （例如 aa:bb:cc 的中段）才算同一串。原本一律拒絕，連 `mac:aa:bb:...`、`x-aa-bb-...`
+            // 這種標籤／前綴緊接位址的寫法都遮不到，後三組位址就原樣留在 log 裡。
+            if (prev == sep && start >= 4 && text.charAt(start - 4) == sep
+                    && isHex(text.charAt(start - 3)) && isHex(text.charAt(start - 2))) {
                 return -1;
             }
         }

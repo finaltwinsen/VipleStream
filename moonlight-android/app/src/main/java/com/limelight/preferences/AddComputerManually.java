@@ -43,20 +43,29 @@ public class AddComputerManually extends Activity {
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private final LinkedBlockingQueue<String> computersToAdd = new LinkedBlockingQueue<>();
     private Thread addThread;
+    // §REVIEW-1215 R040：記錄 bindService() 是否真的成功，onDestroy() 才能無條件解綁（連線建立前結束也一樣）。
+    private boolean serviceBound;
+    // §REVIEW-1215 R040：背景的加入執行緒也會讀，設 volatile 才看得到 onDestroy() 的變更。
+    private volatile boolean destroyed;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, final IBinder binder) {
+            // §REVIEW-1215 R040：Activity 已 destroy 時不要再啟動背景執行緒去操作它。
+            if (destroyed) {
+                return;
+            }
             managerBinder = ((ComputerManagerService.ComputerManagerBinder)binder);
             startAddThread();
         }
 
         public void onServiceDisconnected(ComponentName className) {
-            joinAddThread(); /*
-
-
-
-
+            // §REVIEW-1215 R040：這裡是主執行緒的 ServiceConnection 回呼。原本呼叫 joinAddThread() 會
+            // 等背景執行緒的 addComputerBlocking()／testClientConnectivity() 網路逾時，可能造成 ANR；
+            // 只中斷並放掉 binder，收尾交給背景執行緒自己結束。
+            if (addThread != null) {
+                addThread.interrupt();
+                addThread = null;
             }
-            */ managerBinder = null;
+            managerBinder = null;
         }
     };
 
@@ -132,6 +141,13 @@ public class AddComputerManually extends Activity {
         boolean success;
         int portTestResult;
 
+        // §REVIEW-1215 R040：onServiceDisconnected() 會把 managerBinder 清成 null，背景執行緒
+        // 可能已經排到這裡；先抄成本地變數並判空，避免 NPE 讓加入執行緒整個結束。
+        ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        if (binder == null || destroyed) {
+            return;
+        }
+
         SpinnerDialog dialog = SpinnerDialog.displayDialog(this, getResources().getString(R.string.title_add_pc),
             getResources().getString(R.string.msg_add_pc), false);
 
@@ -150,7 +166,7 @@ public class AddComputerManually extends Activity {
                 }
 
                 details.manualAddress = new ComputerDetails.AddressTuple(host, port);
-                success = managerBinder.addComputerBlocking(details);
+                success = binder.addComputerBlocking(details);
                 if (!success){
                     wrongSiteLocal = isWrongSubnetSiteLocalAddress(host);
                 }
@@ -182,6 +198,11 @@ public class AddComputerManually extends Activity {
         }
 
         dialog.dismiss();
+
+        // §REVIEW-1215 R040：網路測試可能拖到 Activity 已被銷毀；不要再對它顯示對話框或 finish()。
+        if (destroyed) {
+            return;
+        }
 
         if (invalidInput) {
             Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_unknown_host), false);
@@ -233,25 +254,6 @@ public class AddComputerManually extends Activity {
         addThread.start();
     }
 
-    private void joinAddThread() {
-        if (addThread != null) {
-            addThread.interrupt();
-
-            try {
-                addThread.join();
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-
-                // InterruptedException clears the thread's interrupt status. Since we can't
-                // handle that here, we will re-interrupt the thread to set the interrupt
-                // status back to true.
-                Thread.currentThread().interrupt();
-            }
-
-            addThread = null;
-        }
-    }
-
     @Override
     protected void onStop() {
         super.onStop();
@@ -264,22 +266,23 @@ public class AddComputerManually extends Activity {
     protected void onDestroy() {
         super.onDestroy();
 
-        if (managerBinder != null) {
-
-
-
-
-            // §REVIEW-1104：onDestroy 僅中斷加入執行緒，不在主執行緒阻塞 join 避免連線測試與 DNS 逾時造成 ANR
-            if (addThread != null) {
-                addThread.interrupt();
-                addThread = null; } /*
+        destroyed = true;
+        // §REVIEW-1215 R040：onDestroy 仍只中斷、不 join（避免網路逾時造成 ANR），並清掉排隊中的輸入。
+        if (addThread != null) {
+            addThread.interrupt();
+            addThread = null;
+        }
+        computersToAdd.clear();
+        managerBinder = null;
+        // §REVIEW-1215 R040：原本只有 onServiceConnected() 跑過（managerBinder != null）才 unbind；
+        // 在服務連上前就結束時 ServiceConnection 會洩漏。改成看 bindService() 的回傳值。
+        if (serviceBound) {
+            try {
+                unbindService(serviceConnection);
+            } catch (IllegalArgumentException e) {
+                // 已經被系統解綁時不再丟例外
             }
-
-
-
-
-            }
-            */ unbindService(serviceConnection);
+            serviceBound = false;
         }
     }
 
@@ -323,7 +326,8 @@ public class AddComputerManually extends Activity {
         });
 
         // Bind to the ComputerManager service
-        bindService(new Intent(AddComputerManually.this,
+        // §REVIEW-1215 R040：記下 bindService() 的回傳值，onDestroy() 才能確定有綁定時才解綁。
+        serviceBound = bindService(new Intent(AddComputerManually.this,
                     ComputerManagerService.class), serviceConnection, Service.BIND_AUTO_CREATE);
     }
 

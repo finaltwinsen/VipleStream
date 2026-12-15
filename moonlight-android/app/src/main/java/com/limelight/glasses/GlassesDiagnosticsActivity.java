@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
@@ -56,6 +57,7 @@ public class GlassesDiagnosticsActivity extends Activity implements GlassesDiagn
     private static final String STATE_REPORT = "glasses_report";
     private static final String STATE_AXIS_INPUT = "glasses_axis_input";
     private static final String LOGDROP_TAG = "VipleLogDrop";
+    private static final long PERMISSION_TIMEOUT_MS = 30_000L;
 
     private TextView progressView;
     private TextView reportView;
@@ -178,6 +180,7 @@ public class GlassesDiagnosticsActivity extends Activity implements GlassesDiagn
         if (latch != null) {
             latch.countDown();
         }
+        // §REVIEW-1215 R039：不修——requestStop()／join() 仍在主執行緒（最多約 2 秒）；丟到背景後 closeActive() 會晚到，可能關掉重開頁面後新開的連線。
         VitureGlasses manual = manualGlasses;
         if (manual != null) {
             manual.requestStop();
@@ -265,6 +268,8 @@ public class GlassesDiagnosticsActivity extends Activity implements GlassesDiagn
                 }
             }
         });
+        // §REVIEW-1215 R039：權限廣播沒送到時不能無限等，比照 GlassesVrSession.awaitPermission() 加入 30 秒逾時。
+        long deadlineMs = SystemClock.elapsedRealtime() + PERMISSION_TIMEOUT_MS;
         while (true) {
             int state = awaitLatch(latch);
             if (state < 0 || isCancelled()) {
@@ -272,6 +277,10 @@ public class GlassesDiagnosticsActivity extends Activity implements GlassesDiagn
             }
             if (state > 0) {
                 break;
+            }
+            if (SystemClock.elapsedRealtime() >= deadlineMs) {
+                VitureUsb.logI("permission wait timeout");
+                return "error timeout";
             }
         }
         String result = permissionResult;
@@ -778,6 +787,8 @@ public class GlassesDiagnosticsActivity extends Activity implements GlassesDiagn
     }
 
     // §VITURE-AXIS：「還原預設」與顯示目前對應時，Beast 的預設不同
+    // §REVIEW-1215 R039：不修——這裡與 applyBeastManualUi() 仍在主執行緒即時列舉 USB 裝置（跨程序 Binder 呼叫）；
+    // 改成背景更新的快取後，頁面開著才插上眼鏡時「還原預設」會寫入非 Beast 的預設，Beast 眼鏡實機不在手邊、無法驗
     private boolean connectedIsBeast() {
         try {
             UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);

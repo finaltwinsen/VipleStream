@@ -147,7 +147,8 @@ public class RelayTcpTunnel extends Thread {
             relayOut.flush();
 
             String hsResp = readUntilHeaderEnd(relayIn, 10000);
-            if (hsResp == null || !hsResp.contains("101")) {
+            // §REVIEW-1215 R041：與 RelayClient 共用 101 狀態列檢查（不驗 Sec-WebSocket-Accept）。
+            if (!RelayClient.isValidWebSocketHandshake(hsResp, wsKey)) {
                 Log.w(TAG, "WS handshake failed");
                 return;
             }
@@ -203,6 +204,9 @@ public class RelayTcpTunnel extends Thread {
                 }
 
                 connectionCount++;
+                // §REVIEW-1215 R041：已知本機監聽埠接受任何本機 App 連線並轉發到 host 的 RTSP 埠（另可被佔用做成 DoS）；
+                // 不修的根因：要辨識連線是否來自本 App 必須靠本機權杖或 SO_PEERCRED/UID 檢查，但 RTSP client 是
+                // moonlight-common-c（不在本 slice、Android Java ServerSocket 也拿不到 peer UID），需兩端協定一起改。
                 Log.i(TAG, "Connection #" + connectionCount + " from RTSP client");
 
                 // Signal server to open a new TCP connection (for connections after the first)

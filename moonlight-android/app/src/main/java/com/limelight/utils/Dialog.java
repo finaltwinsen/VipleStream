@@ -60,7 +60,8 @@ public class Dialog implements Runnable {
     @Override
     public void run() {
         // If we're dying, don't bother creating a dialog
-        if (activity.isFinishing())
+        // §REVIEW-1215 R041：Activity 被系統回收或設定變更重建時 isFinishing() 仍是 false，還要看 isDestroyed()。
+        if (activity.isFinishing() || activity.isDestroyed())
             return;
 
         alert = new AlertDialog.Builder(activity).create();
@@ -106,7 +107,13 @@ public class Dialog implements Runnable {
 
         synchronized (rundownDialogs) {
             rundownDialogs.add(this);
-            alert.show();
+            try {
+                alert.show();
+            } catch (RuntimeException e) {
+                // §REVIEW-1215 R041：run() 與 show() 之間 Activity 可能剛被銷毀，視窗 token 失效會丟 BadTokenException；
+                // 接住並移除清單項目，避免 UI 執行緒未捕捉例外讓整個 App 閃退或留下舊 Activity 參考。
+                rundownDialogs.remove(this);
+            }
         }
     }
 

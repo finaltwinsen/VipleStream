@@ -83,7 +83,8 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
         }
 
         public int getQwertyKeyCodeForDeviceKeyCode(int deviceKeyCode) {
-            if (deviceKeyCode > KeyEvent.getMaxKeyCode()) {
+            // §REVIEW-1215 R036：負值會讓下方陣列索引越界，一併視為 UNKNOWN
+            if (deviceKeyCode < 0 || deviceKeyCode > KeyEvent.getMaxKeyCode()) {
                 return KeyEvent.KEYCODE_UNKNOWN;
             }
 

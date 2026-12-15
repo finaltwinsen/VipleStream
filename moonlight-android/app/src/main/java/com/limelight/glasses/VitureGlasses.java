@@ -19,6 +19,7 @@ import com.limelight.utils.LogDrop;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -69,7 +70,7 @@ public final class VitureGlasses {
 
     private volatile Listener listener;
     private volatile boolean closed;
-    private volatile boolean notified;
+    private final AtomicBoolean notified = new AtomicBoolean();
     private boolean pad;
     private boolean padChosen;
     private int pendingRequestId = -1;
@@ -452,12 +453,20 @@ public final class VitureGlasses {
     }
 
     private void readLoop() {
+        boolean shouldNotify = false;
         try {
             readUntilClosed();
-            if (!closed) {
+            shouldNotify = !closed;
+        } catch (Throwable error) {
+            // §REVIEW-1215 R039：監聽器（例如 native push）丟例外時讀取執行緒會直接結束，仍要走統一的斷線通知，
+            // 否則 Game 收不到 onDisconnected()，畫面會停在那裡。
+            ioErr.incrementAndGet();
+            shouldNotify = !closed;
+            VitureUsb.logW("reader loop failed", error);
+        } finally {
+            if (shouldNotify) {
                 notifyDisconnected();
             }
-        } finally {
             synchronized (life) {
                 closed = true;
             }
@@ -623,6 +632,7 @@ public final class VitureGlasses {
         return null;
     }
 
+    // §REVIEW-1215 R039：不修——cancel() 與讀取執行緒的 queue() 可能同時作用在同一個 UsbRequest；平台沒有明文保證，要實機確認。
     private void cancelQueued() {
         for (int i = 0; i < slots.length; i++) {
             if (slots[i] == null) {
@@ -703,13 +713,17 @@ public final class VitureGlasses {
     }
 
     private void notifyDisconnected() {
-        if (notified) {
+        if (!notified.compareAndSet(false, true)) {
             return;
         }
-        notified = true;
+        // §REVIEW-1215 R039：用 CAS 決定唯一一次回呼，讀取執行緒與拔除廣播同時進來也不會重複通知。
         Listener current = listener;
         if (current != null) {
-            current.onDisconnected();
+            try {
+                current.onDisconnected();
+            } catch (RuntimeException error) {
+                VitureUsb.logW("disconnect listener failed", error);
+            }
         }
     }
 
@@ -726,8 +740,14 @@ public final class VitureGlasses {
                     return;
                 }
                 VitureUsb.logI("usb detached");
-                requestStop();
-                notifyDisconnected();
+                // §REVIEW-1215 R039：廣播接收器在主執行緒執行，requestStop() 會 join 讀取執行緒最多 1.5 秒，移到背景才不會卡 UI。
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        requestStop();
+                        notifyDisconnected();
+                    }
+                }, "viple-viture-detach").start();
             }
         };
         IntentFilter filter = new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED);

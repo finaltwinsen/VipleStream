@@ -136,6 +136,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                 }, 1000);
             }
             // Subsequent permission dialog completion intent
+            // §REVIEW-1215 R037：不修——API 32 以下無法驗證權限廣播的寄送者，偽造廣播可重複觸發開啟、Completed 多呼叫一次；改成只認等待中的裝置動到 USB 權限流程，要實機插拔驗。
             else if (action.equals(ACTION_USB_PERMISSION)) {
                 UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
 

@@ -192,6 +192,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         }
     }
 
+    // §REVIEW-1215 R042：不修——非 finishing 的 onStop() 也直接拆 session 並 finish()；短暫遮擋會不會誤斷要頭盔實測。
     @Override
     protected void onStop() {
         super.onStop();
@@ -357,6 +358,8 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 .setSupportedVideoFormats(supportedVideoFormats)
                 // §QUEST-VR：這一階段不讀手把、不建虛擬手把，遮罩固定 0。
                 .setAttachedGamepadMask(0)
+                // §REVIEW-1215 R042：不修——這裡仍送面板更新率截斷乘 100（59.94 會變 5993、90 Hz 面板要求 60 fps 會送 9000）；
+                // 主機把它當擷取節拍，屬握手值，改成 Game.java 的規則要頭盔實測
                 .setClientRefreshRateX100((int) (displayRefreshRate * 100))
                 .setAudioConfiguration(prefConfig.audioConfiguration)
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
@@ -1153,6 +1156,9 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         });
     }
 
+    // §REVIEW-1215 R042：已知 releaseSession 的 conn.stop／解碼器 cleanup／nativeStop 都在主執行緒同步跑，
+    // 慢裝置可能卡住畫面；不修的原因：nativeCreate/nativeStop 由 OpenXR 綁在那條執行緒上，
+    // 拆 session 與 /cancel 的順序又是照 bridge 鎖的取得方式排的，搬到背景執行緒要進頭盔實測才敢改。
     private void releaseSession() {
         sIsStreaming = false;
         synchronized (releaseLock) {

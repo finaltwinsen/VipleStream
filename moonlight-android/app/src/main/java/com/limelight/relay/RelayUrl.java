@@ -141,6 +141,11 @@ public final class RelayUrl {
             if (idx >= 4 || ch < '0' || ch > '9' || digits == 3) {
                 return false;
             }
+            // §REVIEW-1215 R092：拒收前導零（"010.0.0.1"），和 Qt 端 relaywsframe.h 的規則一致：有的解析器把前導零當八進位，
+            // 放行的與實際連到的可能不是同一個位址
+            if (digits >= 1 && parts[idx] == 0) {
+                return false;
+            }
             parts[idx] = parts[idx] * 10 + (ch - '0');
             if (parts[idx] > 255) {
                 return false;

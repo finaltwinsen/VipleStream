@@ -4,8 +4,8 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.security.SecureRandom;
 import java.util.Locale;
-import java.util.Random;
 
 import com.limelight.LimeLog;
 
@@ -39,7 +39,16 @@ public class IdentityManager {
         try (final InputStreamReader reader =
                      new InputStreamReader(c.openFileInput(UNIQUE_ID_FILE_NAME))
         ) {
-            if (reader.read(uid) != UID_SIZE_IN_BYTES * 2) {
+            // §REVIEW-1215 R038：Reader.read(char[]) 允許短讀，單次 read 不足 16 字元不代表檔案截斷；迴圈讀到滿或 EOF 再判斷。
+            int offset = 0;
+            while (offset < uid.length) {
+                int n = reader.read(uid, offset, uid.length - offset);
+                if (n <= 0) {
+                    break;
+                }
+                offset += n;
+            }
+            if (offset != UID_SIZE_IN_BYTES * 2) {
                 LimeLog.severe("UID file data is truncated");
                 return null;
             }
@@ -57,7 +66,8 @@ public class IdentityManager {
     private static String generateNewUniqueId(Context c) {
         // Generate a new UID hex string
         LimeLog.info("Generating new UID");
-        String uidStr = String.format((Locale)null, "%016x", new Random().nextLong());
+        // §REVIEW-1215 R038：uniqueId 是寫入檔案並送給主機的長期裝置識別碼，改用密碼學等級的 SecureRandom，格式維持 %016x。
+        String uidStr = String.format((Locale)null, "%016x", new SecureRandom().nextLong());
 
         try (final OutputStreamWriter writer =
                      new OutputStreamWriter(c.openFileOutput(UNIQUE_ID_FILE_NAME, 0))

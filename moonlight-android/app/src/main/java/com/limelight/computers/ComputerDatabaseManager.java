@@ -71,6 +71,7 @@ public class ComputerDatabaseManager {
 
         // Move all computers from the old DB (if any) to the new one
         // §REVIEW-1104：每一代舊資料庫各自 try/catch，讀到壞資料不會讓初始化整個失敗；成功寫進新庫後才刪舊庫
+        // §REVIEW-1215 R038：不修——舊庫有壞列或寫入失敗時仍照刪；保留舊庫會讓每次開庫都用舊資料蓋回新庫（已刪主機復活、新憑證被舊的蓋掉）。
         try {
             for (ComputerDetails computer : LegacyDatabaseReader.migrateAllComputers(c)) {
                 updateComputer(computer);
@@ -113,14 +114,26 @@ public class ComputerDatabaseManager {
         return json;
     }
 
+    // §REVIEW-1215 R038：缺欄位、型別錯、address 空或 port 超出 1–65535 都只回 null，不能再把 JSONException／IllegalArgumentException 升級成 RuntimeException 讓整張表查詢失敗。
     public static ComputerDetails.AddressTuple tupleFromJson(JSONObject json, String name) throws JSONException {
-        if (!json.has(name)) {
+        if (json == null || !json.has(name) || json.isNull(name)) {
             return null;
         }
 
-        JSONObject address = json.getJSONObject(name);
-        return new ComputerDetails.AddressTuple(
-                address.getString(AddressFields.ADDRESS), address.getInt(AddressFields.PORT));
+        JSONObject address = json.optJSONObject(name);
+        if (address == null || address.isNull(AddressFields.ADDRESS) || address.isNull(AddressFields.PORT)) {
+            return null;
+        }
+        String addressStr = address.optString(AddressFields.ADDRESS, "");
+        int port = address.optInt(AddressFields.PORT, -1);
+        if (addressStr.isEmpty() || port <= 0 || port > 65535) {
+            return null;
+        }
+        try {
+            return new ComputerDetails.AddressTuple(addressStr, port);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static JSONArray lanTuplesToJson(List<ComputerDetails.AddressTuple> tuples) throws JSONException {
@@ -211,15 +224,19 @@ public class ComputerDatabaseManager {
         details.uuid = c.getString(0);
         details.name = c.getString(1);
         try {
-            JSONObject addresses = new JSONObject(c.getString(2));
-            details.localAddress = tupleFromJson(addresses, AddressFields.LOCAL);
-            details.remoteAddress = tupleFromJson(addresses, AddressFields.REMOTE);
-            details.manualAddress = tupleFromJson(addresses, AddressFields.MANUAL);
-            details.ipv6Address = tupleFromJson(addresses, AddressFields.IPv6);
-            details.lanAddresses = lanTuplesFromJson(addresses);
+            String addressesJson = c.getString(2);
+            if (addressesJson != null) {
+                JSONObject addresses = new JSONObject(addressesJson);
+                details.localAddress = tupleFromJson(addresses, AddressFields.LOCAL);
+                details.remoteAddress = tupleFromJson(addresses, AddressFields.REMOTE);
+                details.manualAddress = tupleFromJson(addresses, AddressFields.MANUAL);
+                details.ipv6Address = tupleFromJson(addresses, AddressFields.IPv6);
+                details.lanAddresses = lanTuplesFromJson(addresses);
+            }
         } catch (JSONException e) {
-            throw new RuntimeException(e);
-         }
+            // §REVIEW-1215 R038：整欄 JSON 壞掉時保留 uuid／名稱／MAC／憑證，位址留空，不升級成 RuntimeException。
+            LimeLog.warning("DB: Corrupted address JSON for " + details.name);
+        }
 
         // External port is persisted in the remote address field
         if (details.remoteAddress != null) {
@@ -252,7 +269,12 @@ public class ComputerDatabaseManager {
         try (final Cursor c = computerDb.rawQuery("SELECT * FROM "+COMPUTER_TABLE_NAME, null)) {
             LinkedList<ComputerDetails> computerList = new LinkedList<>();
             while (c.moveToNext()) {
-                computerList.add(getComputerFromCursor(c));
+                try {
+                    computerList.add(getComputerFromCursor(c));
+                } catch (RuntimeException e) {
+                    // §REVIEW-1215 R038：逐列容錯，一列壞資料只跳過該列，不讓服務啟動或輪詢整表失敗。
+                    LimeLog.warning("DB: Skipping corrupted computer row: " + e);
+                }
             }
             return computerList;
         }
@@ -277,7 +299,13 @@ public class ComputerDatabaseManager {
                 return null;
             }
 
-            return getComputerFromCursor(c);
+            try {
+                return getComputerFromCursor(c);
+            } catch (RuntimeException e) {
+                // §REVIEW-1215 R038：同 getAllComputers 的逐列容錯，單筆壞列視為查無資料。
+                LimeLog.warning("DB: Skipping corrupted computer row: " + e);
+                return null;
+            }
         }
     }
 
@@ -297,7 +325,13 @@ public class ComputerDatabaseManager {
                 return null;
             }
 
-            return getComputerFromCursor(c);
+            try {
+                return getComputerFromCursor(c);
+            } catch (RuntimeException e) {
+                // §REVIEW-1215 R038：同 getAllComputers 的逐列容錯，單筆壞列視為查無資料。
+                LimeLog.warning("DB: Skipping corrupted computer row: " + e);
+                return null;
+            }
         }
     }
 }

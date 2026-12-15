@@ -312,7 +312,11 @@ public final class ProblemReporter {
     }
 
     public static Diagnostics collectDiagnostics(Context ctx, String serverVersion) {
-        List<String> secrets = collectSecrets(ctx);
+        return collectDiagnostics(ctx, serverVersion, collectSecrets(ctx));
+    }
+
+    // §REVIEW-1215 R042：secrets 改由呼叫端一次收集後傳進來（資料庫只開一次，見 showDialog）。
+    private static Diagnostics collectDiagnostics(Context ctx, String serverVersion, List<String> secrets) {
         boolean isQuest = QuestSupport.isQuest(ctx);
         String platform = isQuest ? "Android (Quest)" : "Android";
         String clientVer = BuildConfig.VERSION_NAME;
@@ -376,7 +380,13 @@ public final class ProblemReporter {
 
     public static String buildBody(Context ctx, Diagnostics d, String userDescription,
                                    String logCode, boolean logAttempted, String logError) {
-        List<String> secrets = collectSecrets(ctx);
+        return buildBody(d, collectSecrets(ctx), userDescription, logCode, logAttempted, logError);
+    }
+
+    // §REVIEW-1215 R042：預覽每打完一個字就重跑一次，secrets 不能每次都去開 SQLite。
+    // 改成由呼叫端傳入已收集好的清單。
+    private static String buildBody(Diagnostics d, List<String> secrets, String userDescription,
+                                    String logCode, boolean logAttempted, String logError) {
         String logLine;
         if (logCode != null && !logCode.trim().isEmpty()) {
             logLine = "LogDrop code: " + sanitizeForIssue(logCode.trim(), secrets);
@@ -404,7 +414,13 @@ public final class ProblemReporter {
     public static Map<String, String> buildIssueFields(Context ctx, Diagnostics d,
                                                        String userDescription, String logCode,
                                                        boolean logAttempted, String logError) {
-        List<String> secrets = collectSecrets(ctx);
+        return buildIssueFields(d, collectSecrets(ctx), userDescription, logCode, logAttempted, logError);
+    }
+
+    // §REVIEW-1215 R042：同上，預覽路徑不重開資料庫。
+    private static Map<String, String> buildIssueFields(Diagnostics d, List<String> secrets,
+                                                        String userDescription, String logCode,
+                                                        boolean logAttempted, String logError) {
         Map<String, String> fields = new LinkedHashMap<String, String>();
         fields.put("platform", d.platform);
         fields.put("versions", "client " + d.clientVersion + " / server " + d.serverVersion);
@@ -439,7 +455,10 @@ public final class ProblemReporter {
             return;
         }
         Log.i(TAG, LOG + "dialog opened");
-        final Diagnostics diag = collectDiagnostics(activity, serverVersion);
+        // §REVIEW-1215 R042：預覽每次按鍵都會重建內文，遮罩用的名稱清單與診斷在這裡收一次就好
+        // （collectSecrets 會開 SQLite 做 migration 與查詢，原本每個字元都要付一次）。
+        final List<String> secrets = collectSecrets(activity);
+        final Diagnostics diag = collectDiagnostics(activity, serverVersion, secrets);
 
         ScrollView scroll = new ScrollView(activity);
         LinearLayout root = new LinearLayout(activity);
@@ -486,7 +505,7 @@ public final class ProblemReporter {
         final Runnable refreshPreview = new Runnable() {
             @Override
             public void run() {
-                String body = buildBody(activity, diag, descInput.getText().toString(), "", false, "");
+                String body = buildBody(diag, secrets, descInput.getText().toString(), "", false, "");
                 previewView.setText(body);
             }
         };
@@ -513,7 +532,7 @@ public final class ProblemReporter {
                     public void onClick(DialogInterface dialog, int which) {
                         String title = buildTitle(activity, titleInput.getText().toString());
                         Map<String, String> fields = buildIssueFields(
-                                activity, diag, descInput.getText().toString(), "", false, "");
+                                diag, secrets, descInput.getText().toString(), "", false, "");
                         String url = encodeGithubIssueUrl(title, fields, BROWSER_MAX_URL_LENGTH);
                         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -558,7 +577,7 @@ public final class ProblemReporter {
                         if (!needsUpload) {
                             String url = encodeGithubIssueUrl(
                                     buildTitle(activity, rawTitle),
-                                    buildIssueFields(activity, diag, rawDesc, "", false, ""),
+                                    buildIssueFields(diag, secrets, rawDesc, "", false, ""),
                                     BROWSER_MAX_URL_LENGTH);
                             dispatchOpenUrl(activity, url);
                             return;

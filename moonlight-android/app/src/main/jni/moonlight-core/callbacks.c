@@ -140,7 +140,21 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* 
     DecoderIsPyroWave = (videoFormat & VIDEO_FORMAT_MASK_PYROWAVE) != 0;
 
     // Use a 32K frame buffer that will increase if needed
-    DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, 32768));
+    // §REVIEW-1215 R043：NewByteArray／NewGlobalRef 失敗（OOM）會回 NULL 並留下未清例外；
+    // 原本直接回 0，之後 EnsureDecodedFrameBufferCapacity 對 NULL 呼叫 GetArrayLength 會崩潰。
+    {
+        jbyteArray frameBuf = (*env)->NewByteArray(env, 32768);
+        if (frameBuf == NULL) {
+            (*env)->ExceptionClear(env);
+            return -1;
+        }
+        DecodedFrameBuffer = (*env)->NewGlobalRef(env, frameBuf);
+        (*env)->DeleteLocalRef(env, frameBuf);
+        if (DecodedFrameBuffer == NULL) {
+            (*env)->ExceptionClear(env);
+            return -1;
+        }
+    }
 
     return 0;
 }
@@ -314,7 +328,24 @@ int BridgeArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusCon
         }
 
         // We know ahead of time what the buffer size will be for decoded audio, so pre-allocate it
-        DecodedAudioBuffer = (*env)->NewGlobalRef(env, (*env)->NewShortArray(env, opusConfig->channelCount * opusConfig->samplesPerFrame));
+        // §REVIEW-1215 R043：NewShortArray／NewGlobalRef 失敗（OOM）要清例外並收掉剛建立的 Decoder，
+        // 不能把 NULL 留在 DecodedAudioBuffer（之後 GetPrimitiveArrayCritical(NULL) 會崩潰）。
+        {
+            jshortArray audioBuf = (*env)->NewShortArray(env, opusConfig->channelCount * opusConfig->samplesPerFrame);
+            if (audioBuf != NULL) {
+                DecodedAudioBuffer = (*env)->NewGlobalRef(env, audioBuf);
+                (*env)->DeleteLocalRef(env, audioBuf);
+            }
+            if (audioBuf == NULL || DecodedAudioBuffer == NULL) {
+                if ((*env)->ExceptionCheck(env)) {
+                    (*env)->ExceptionClear(env);
+                }
+                opus_multistream_decoder_destroy(Decoder);
+                Decoder = NULL;
+                (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeArCleanupMethod);
+                return -1;
+            }
+        }
     }
 
     return err;
@@ -346,6 +377,12 @@ void BridgeArDecodeAndPlaySample(char* sampleData, int sampleLength) {
     JNIEnv* env = GetThreadEnv();
 
     jshort* decodedData = (*env)->GetPrimitiveArrayCritical(env, DecodedAudioBuffer, NULL);
+    // §REVIEW-1215 R043：GetPrimitiveArrayCritical 失敗（OOM）會回 NULL 並留下例外，原本直接交給
+    // opus_multistream_decode 寫入 NULL。清例外後丟掉這次樣本。
+    if (decodedData == NULL) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
 
     int decodeLen = opus_multistream_decode(Decoder,
                                             (const unsigned char*)sampleData,
@@ -435,8 +472,14 @@ void BridgeClSetHdrMode(bool enabled) {
 
     // Check if HDR metadata was provided
     if (enabled && LiGetHdrMetadata(&hdrMetadata)) {
+        // §REVIEW-1215 R043：NewByteArray 失敗（OOM）會回 NULL 並留下例外；清例外並把 metadata
+        // 當成沒有，不能對 NULL 呼叫 SetByteArrayRegion。
         hdrMetadataByteArray = (*env)->NewByteArray(env, sizeof(SS_HDR_METADATA));
-        (*env)->SetByteArrayRegion(env, hdrMetadataByteArray, 0, sizeof(SS_HDR_METADATA), (jbyte*)&hdrMetadata);
+        if (hdrMetadataByteArray != NULL) {
+            (*env)->SetByteArrayRegion(env, hdrMetadataByteArray, 0, sizeof(SS_HDR_METADATA), (jbyte*)&hdrMetadata);
+        } else {
+            (*env)->ExceptionClear(env);
+        }
     }
 
     (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClSetHdrModeMethod, enabled, hdrMetadataByteArray);
@@ -489,7 +532,13 @@ void BridgeClScHidFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
 
     jbyteArray queryArray = NULL;
     if (query != NULL && queryLen > 0) {
+        // §REVIEW-1215 R043：NewByteArray 失敗（OOM）要清例外並丟掉這次 request；原本會對 NULL
+        // 呼叫 SetByteArrayRegion，或把 NULL 配 queryLen>0 傳給 Java。
         queryArray = (*env)->NewByteArray(env, queryLen);
+        if (queryArray == NULL) {
+            (*env)->ExceptionClear(env);
+            return;
+        }
         (*env)->SetByteArrayRegion(env, queryArray, 0, queryLen, (const jbyte*)query);
     }
 
@@ -594,13 +643,46 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
                                                            jint mpQuicPort,
                                                            jboolean autoAdjustBitrate,
                                                            jint vrFlags) {
-    SERVER_INFORMATION serverInfo = {
-            .address = (*env)->GetStringUTFChars(env, address, 0),
-            .serverInfoAppVersion = (*env)->GetStringUTFChars(env, appVersion, 0),
-            .serverInfoGfeVersion = gfeVersion ? (*env)->GetStringUTFChars(env, gfeVersion, 0) : NULL,
-            .rtspSessionUrl = rtspSessionUrl ? (*env)->GetStringUTFChars(env, rtspSessionUrl, 0) : NULL,
-            .serverCodecModeSupport = serverCodecModeSupport,
-    };
+    // §REVIEW-1215 R043：GetStringUTFChars 失敗（OOM）會回 NULL 並留下例外，原本直接塞進
+    // serverInfo 傳給 LiStartConnection，收尾又 ReleaseStringUTFChars(..., NULL)。逐個檢查，
+    // 失敗時清例外、釋放已取得的部分並回 -1。
+    SERVER_INFORMATION serverInfo = {0};
+    serverInfo.serverCodecModeSupport = serverCodecModeSupport;
+    if (address == NULL || appVersion == NULL) {
+        return -1;
+    }
+    serverInfo.address = (*env)->GetStringUTFChars(env, address, 0);
+    if (serverInfo.address == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
+    serverInfo.serverInfoAppVersion = (*env)->GetStringUTFChars(env, appVersion, 0);
+    if (serverInfo.serverInfoAppVersion == NULL) {
+        (*env)->ExceptionClear(env);
+        (*env)->ReleaseStringUTFChars(env, address, serverInfo.address);
+        return -1;
+    }
+    if (gfeVersion != NULL) {
+        serverInfo.serverInfoGfeVersion = (*env)->GetStringUTFChars(env, gfeVersion, 0);
+        if (serverInfo.serverInfoGfeVersion == NULL) {
+            (*env)->ExceptionClear(env);
+            (*env)->ReleaseStringUTFChars(env, appVersion, serverInfo.serverInfoAppVersion);
+            (*env)->ReleaseStringUTFChars(env, address, serverInfo.address);
+            return -1;
+        }
+    }
+    if (rtspSessionUrl != NULL) {
+        serverInfo.rtspSessionUrl = (*env)->GetStringUTFChars(env, rtspSessionUrl, 0);
+        if (serverInfo.rtspSessionUrl == NULL) {
+            (*env)->ExceptionClear(env);
+            if (serverInfo.serverInfoGfeVersion != NULL) {
+                (*env)->ReleaseStringUTFChars(env, gfeVersion, serverInfo.serverInfoGfeVersion);
+            }
+            (*env)->ReleaseStringUTFChars(env, appVersion, serverInfo.serverInfoAppVersion);
+            (*env)->ReleaseStringUTFChars(env, address, serverInfo.address);
+            return -1;
+        }
+    }
     STREAM_CONFIGURATION streamConfig = {
             .width = width,
             .height = height,
@@ -739,9 +821,29 @@ Java_com_limelight_nvstream_jni_MoonBridge_holePunch(JNIEnv *env, jclass clazz,
                                                      jstring serverAddr, jint serverPort,
                                                      jbyteArray serverUuid, jbyteArray clientUuid,
                                                      jint timeoutMs) {
+    // §REVIEW-1215 R043：GetStringUTFChars／GetByteArrayElements 失敗（OOM）會回 NULL 並留下例外；
+    // 原本直接傳給 LiHolePunch 與 Release...(NULL)。逐項檢查，失敗就清例外、釋放已取得的部分並回 -1。
+    if (serverAddr == NULL || serverUuid == NULL || clientUuid == NULL) {
+        return -1;
+    }
     const char *addrStr = (*env)->GetStringUTFChars(env, serverAddr, NULL);
+    if (addrStr == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
     jbyte *srvUuidBuf = (*env)->GetByteArrayElements(env, serverUuid, NULL);
+    if (srvUuidBuf == NULL) {
+        (*env)->ExceptionClear(env);
+        (*env)->ReleaseStringUTFChars(env, serverAddr, addrStr);
+        return -1;
+    }
     jbyte *cliUuidBuf = (*env)->GetByteArrayElements(env, clientUuid, NULL);
+    if (cliUuidBuf == NULL) {
+        (*env)->ExceptionClear(env);
+        (*env)->ReleaseByteArrayElements(env, serverUuid, srvUuidBuf, JNI_ABORT);
+        (*env)->ReleaseStringUTFChars(env, serverAddr, addrStr);
+        return -1;
+    }
 
     int ret = LiHolePunch(addrStr, (unsigned short)serverPort,
                           (const uint8_t *)srvUuidBuf, (const uint8_t *)cliUuidBuf,
@@ -825,6 +927,9 @@ Java_com_limelight_nvstream_jni_MoonBridge_setNetInterfaces(JNIEnv *env, jclass 
             if (nameStr != NULL) {
                 strncpy(interfaces[i].name, nameStr, LC_NETIF_MAX_NAME - 1);
                 (*env)->ReleaseStringUTFChars(env, jname, nameStr);
+            } else {
+                // §REVIEW-1215 R043：GetStringUTFChars 失敗（OOM）要清例外，否則後續 JNI 呼叫帶著未清例外。
+                (*env)->ExceptionClear(env);
             }
             (*env)->DeleteLocalRef(env, jname);
         }
@@ -905,6 +1010,12 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicTicketStorePath(JNIEnv *env, j
         return;
     }
     const char* cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    // §REVIEW-1215 R043：GetStringUTFChars 失敗（OOM）會回 NULL 並留下例外；清例外後直接返回，
+    // 原本把 NULL 傳給 quicSetTicketStorePath 又 ReleaseStringUTFChars(..., NULL)。
+    if (cpath == NULL) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
     quicSetTicketStorePath(cpath);
     (*env)->ReleaseStringUTFChars(env, path, cpath);
 #else
@@ -930,6 +1041,9 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicPeerCertSha256(JNIEnv *env, jc
             s_quicPeerCertSha256[0] = '!';
         }
         (*env)->ReleaseStringUTFChars(env, hex, chex);
+    } else {
+        // §REVIEW-1215 R043：GetStringUTFChars 失敗（OOM）要清例外。
+        (*env)->ExceptionClear(env);
     }
 #else
     (void)env; (void)clazz; (void)hex;

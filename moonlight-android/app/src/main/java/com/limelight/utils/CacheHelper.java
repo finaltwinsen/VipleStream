@@ -61,10 +61,11 @@ public class CacheHelper {
         int bytesRead;
 
         while ((bytesRead = in.read(buf)) != -1) {
-            maxLength -= bytesRead;
-            if (maxLength <= 0) {
+            // §REVIEW-1215 R041：原本先扣再判斷 <= 0，資料剛好等於上限時也會被誤判超限（實際只允許 maxLength-1）。
+            if (bytesRead > maxLength) {
                 throw new IOException("Stream exceeded max size");
             }
+            maxLength -= bytesRead;
             out.write(buf, 0, bytesRead);
         }
     }

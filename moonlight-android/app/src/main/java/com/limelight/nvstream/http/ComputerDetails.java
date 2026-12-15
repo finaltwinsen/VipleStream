@@ -203,9 +203,9 @@ public class ComputerDetails {
         // §REVIEW-1104：當傳入的 stunAddress 非空時更新，避免直連成功後仍保留舊的 STUN 位址
         if (details.stunAddress != null) {
             this.stunAddress = details.stunAddress;
-            if (details.stunPunchPort != 0) {
-                this.stunPunchPort = details.stunPunchPort;  // §REVIEW-1104：跟著 STUN 位址一起更新
-            }
+            // §REVIEW-1215 R040：IP 與埠要成對更新。新位址沒有埠（或格式錯誤）時 stunPunchPort 是 0，
+            // 原本會保留上一個位址的舊埠，打洞就打向「新 IP＋舊埠」而逾時。這裡一併重設（0＝退回 HTTP 埠＋10）。
+            this.stunPunchPort = details.stunPunchPort;
         }
         this.isVipleStreamPeer = details.isVipleStreamPeer;
         this.vipleStreamProtocol = details.vipleStreamProtocol;

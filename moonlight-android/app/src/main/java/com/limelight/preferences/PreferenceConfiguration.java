@@ -757,11 +757,26 @@ public class PreferenceConfiguration {
         config.showGuideButton = prefs.getBoolean(SHOW_GUIDE_BUTTON_PREF_STRING, SHOW_GUIDE_BUTTON_DEFAULT);
         config.enableHdr = prefs.getBoolean(ENABLE_HDR_PREF_STRING, DEFAULT_ENABLE_HDR) && !isShieldAtvFirmwareWithBrokenHdr();
         config.enableFruc = prefs.getBoolean(ENABLE_FRUC_PREF_STRING, DEFAULT_ENABLE_FRUC);
-        config.frucQuality = Integer.parseInt(prefs.getString(FRUC_QUALITY_PREF_STRING, DEFAULT_FRUC_QUALITY));
+        // §REVIEW-1215 R041：偏好值可能是舊版殘留或非數字字串，直接 Integer.parseInt 會讓 readPreferences 崩潰；比照 FPS 防禦並檢查範圍。
+        try {
+            config.frucQuality = Integer.parseInt(prefs.getString(FRUC_QUALITY_PREF_STRING, DEFAULT_FRUC_QUALITY));
+            if (config.frucQuality < 0 || config.frucQuality > 2) {
+                throw new IllegalArgumentException();
+            }
+        } catch (Exception e) {
+            config.frucQuality = Integer.parseInt(DEFAULT_FRUC_QUALITY);
+        }
         config.frucBackendVulkan = prefs.getBoolean(FRUC_BACKEND_VULKAN_PREF_STRING, DEFAULT_FRUC_BACKEND_VULKAN);
         config.frucServerAssist = prefs.getBoolean(FRUC_SERVER_ASSIST_PREF_STRING, DEFAULT_FRUC_SERVER_ASSIST);
         config.enableMpQuic = prefs.getBoolean(ENABLE_MPQUIC_PREF_STRING, DEFAULT_ENABLE_MPQUIC);
-        config.mpQuicScheduler = Integer.parseInt(prefs.getString(MPQUIC_SCHEDULER_PREF_STRING, DEFAULT_MPQUIC_SCHEDULER));
+        try {
+            config.mpQuicScheduler = Integer.parseInt(prefs.getString(MPQUIC_SCHEDULER_PREF_STRING, DEFAULT_MPQUIC_SCHEDULER));
+            if (config.mpQuicScheduler < 0 || config.mpQuicScheduler > 4) {
+                throw new IllegalArgumentException();
+            }
+        } catch (Exception e) {
+            config.mpQuicScheduler = Integer.parseInt(DEFAULT_MPQUIC_SCHEDULER);
+        }
         config.designBold = prefs.getBoolean(DESIGN_BOLD_PREF_STRING, DEFAULT_DESIGN_BOLD);
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);
         config.enablePerfOverlay = prefs.getBoolean(ENABLE_PERF_OVERLAY_STRING, DEFAULT_ENABLE_PERF_OVERLAY);

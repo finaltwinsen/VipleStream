@@ -17,8 +17,10 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace {
 
@@ -41,9 +43,14 @@ jmethodID g_onEnded = nullptr;
 jmethodID g_onVrServerError = nullptr;
 
 struct QxrNativeHandle {
+    // §REVIEW-1215 R044：Java 拿到的 jlong 是 token，不是位址；登記表以 shared_ptr 保存物件，
+    // 所有 JNI 入口持有 shared_ptr 到整個呼叫結束，重複／並行 destroy 不會解參考已釋放的 handle。
+    jlong token = 0;
     // onFrameSink 在別的執行緒讀。普通 uint32_t 和 nativeDestroy 的寫入會資料競爭。
     std::atomic<uint32_t> magic{kMagic};
     std::atomic<bool> dying{false};
+    // §REVIEW-1215 R044：同一個 handle 的 JNI 操作序列化，destroy 不會和 start／stop／pcvrStart 搶同一個 session。
+    std::mutex opMu;
     JavaVM* vm = nullptr;
     jobject activity = nullptr;
     QxrSession session;
@@ -58,6 +65,15 @@ struct QxrNativeHandle {
     std::unique_ptr<QxrVrMsg> vrMsg;
 };
 
+std::mutex g_qxrRegistryMu;
+std::unordered_map<uint64_t, std::shared_ptr<QxrNativeHandle>> g_qxrHandles;
+std::atomic<uint64_t> g_nextQxrToken{1};
+
+// bridge 分派表。定義在 QxrEmuHandle 之後，這裡先宣告給 QXR 路徑用。
+bool addBridgeReceiver(void* ctx, bool qxr, bool frame, bool message);
+bool setBridgeMessageReceiver(void* ctx, bool enabled);
+void removeBridgeReceiver(void* ctx);
+
 void setError(const std::string& message) {
     std::lock_guard<std::mutex> lock(g_errorMu);
     g_lastError = message;
@@ -68,17 +84,27 @@ std::string lastError() {
     return g_lastError;
 }
 
-QxrNativeHandle* castHandle(jlong raw) {
+std::shared_ptr<QxrNativeHandle> castHandle(jlong raw) {
+    // §REVIEW-1215 R044：先在登記表查 token 並抄一份 shared_ptr，再看 magic；未登記（含已 destroy）直接回空。
     if (raw == 0) {
         return nullptr;
     }
-    auto* handle = reinterpret_cast<QxrNativeHandle*>(static_cast<uintptr_t>(raw));
+    const auto token = static_cast<uint64_t>(raw);
+    std::lock_guard<std::mutex> lock(g_qxrRegistryMu);
+    const auto it = g_qxrHandles.find(token);
+    if (it == g_qxrHandles.end()) {
+        return nullptr;
+    }
+    std::shared_ptr<QxrNativeHandle> handle = it->second;
     if (handle->magic.load(std::memory_order_acquire) != kMagic) {
         return nullptr;
     }
     return handle;
 }
 
+// §REVIEW-1215 R044：不修——notifyEnded／notifyVrServerError 在影格執行緒與訊息執行緒直接呼叫 Java；Java 端不可在回呼裡同步呼叫
+// nativeStop／nativePcvrStop／nativeDestroy（會等自己所在的執行緒或分派表的寫鎖）。VrStreamActivity 都先轉回主執行緒，
+// 在原生層另外擋重入要改回呼的執行緒模型，沒有頭盔驗不了。
 void notifyEnded(QxrNativeHandle* handle, int reason) {
     // method id 在 JNI_OnLoad 取好。frame thread 上 FindClass 應用程式類別會拿到錯的 class loader。
     if (handle == nullptr || handle->vm == nullptr || g_class == nullptr || g_onEnded == nullptr) {
@@ -100,7 +126,8 @@ void notifyEnded(QxrNativeHandle* handle, int reason) {
         return;
     }
     // 回呼返回後 frame thread 才把自己標成結束。這裡若同步等另一條正卡在 nativeStop／nativeDestroy 的執行緒，兩邊會互等。
-    env->CallStaticVoidMethod(g_class, g_onEnded, static_cast<jlong>(reinterpret_cast<uintptr_t>(handle)), reason);
+    // §REVIEW-1215 R044：Java 認的是 nativeCreate 回傳的 token，不是原生位址。
+    env->CallStaticVoidMethod(g_class, g_onEnded, static_cast<jlong>(handle->token), reason);
     if (env->ExceptionCheck()) {
         QXR_LOGE("JNI", "onSessionEnded threw");
         env->ExceptionDescribe();
@@ -131,7 +158,8 @@ void notifyVrServerError(QxrNativeHandle* handle, int code) {
         QXR_LOGE("JNI", "GetEnv failed: %d", static_cast<int>(envResult));
         return;
     }
-    env->CallStaticVoidMethod(g_class, g_onVrServerError, static_cast<jlong>(reinterpret_cast<uintptr_t>(handle)), code);
+    // §REVIEW-1215 R044：與 onSessionEnded 一樣傳 token，Java 才對得上 listenerHandle。
+    env->CallStaticVoidMethod(g_class, g_onVrServerError, static_cast<jlong>(handle->token), code);
     if (env->ExceptionCheck()) {
         QXR_LOGE("JNI", "onVrServerError threw");
         env->ExceptionDescribe();
@@ -140,15 +168,6 @@ void notifyVrServerError(QxrNativeHandle* handle, int code) {
     if (attached) {
         vm->DetachCurrentThread();
     }
-}
-
-void onFrameSink(void* ctx, int frameNumber, const VIPLE_VR_FRAME_META* meta, uint64_t, uint64_t, uint32_t, int) {
-    auto* handle = static_cast<QxrNativeHandle*>(ctx);
-    if (handle == nullptr || handle->magic.load(std::memory_order_acquire) != kMagic) {
-        return;
-    }
-    // 不可呼叫 VipleVrBridgeSet*：bridge 取消時會等這次回呼結束，再拿寫鎖會死結。
-    handle->frameMeta.onFrame(frameNumber, meta);
 }
 
 jlong nativeCreate(JNIEnv* env, jclass, jobject activity, jint streamWidth, jint streamHeight, jint preferredHz) {
@@ -166,9 +185,9 @@ jlong nativeCreate(JNIEnv* env, jclass, jobject activity, jint streamWidth, jint
         setError("NewGlobalRef(activity) failed");
         return 0;
     }
-    QxrNativeHandle* handle = nullptr;
+    std::shared_ptr<QxrNativeHandle> handle;
     try {
-        handle = new QxrNativeHandle();
+        handle = std::make_shared<QxrNativeHandle>();
         handle->vm = vm;
         handle->activity = global;
         QxrSessionCreateInfo info{};
@@ -181,21 +200,43 @@ jlong nativeCreate(JNIEnv* env, jclass, jobject activity, jint streamWidth, jint
         if (!handle->session.create(info, &error)) {
             setError(error.empty() ? "QxrSession::create failed" : error);
             env->DeleteGlobalRef(global);
-            delete handle;
             return 0;
         }
-        handle->session.setEndedCallback([handle](int reason) { notifyEnded(handle, reason); });
+        QxrNativeHandle* raw = handle.get();
+        handle->session.setEndedCallback([raw](int reason) { notifyEnded(raw, reason); });
+        // §REVIEW-1215 R044：分派器只在本 handle 成功建立後才加入，失敗路徑不會碰到別顆 handle 的 sink。
+        if (!addBridgeReceiver(raw, true, true, false)) {
+            setError("nativeCreate bridge receiver table full");
+            env->DeleteGlobalRef(global);
+            handle->activity = nullptr;
+            return 0;
+        }
+        const uint64_t token = g_nextQxrToken.fetch_add(1, std::memory_order_relaxed);
+        if (token == 0) {
+            removeBridgeReceiver(raw);
+            setError("nativeCreate token exhausted");
+            env->DeleteGlobalRef(global);
+            handle->activity = nullptr;
+            return 0;
+        }
+        handle->token = static_cast<jlong>(token);
+        {
+            std::lock_guard<std::mutex> lock(g_qxrRegistryMu);
+            g_qxrHandles.emplace(token, handle);
+        }
     } catch (const std::exception& ex) {
         setError(ex.what());
+        if (handle) {
+            removeBridgeReceiver(handle.get());
+        }
         env->DeleteGlobalRef(global);
-        delete handle;
         return 0;
     }
-    VipleVrBridgeSetFrameSink(onFrameSink, handle);
     setError("");
-    QXR_LOGI("JNI", "nativeCreate %dx%d hz=%d handle=%p", static_cast<int>(streamWidth), static_cast<int>(streamHeight),
-             static_cast<int>(preferredHz), static_cast<void*>(handle));
-    return static_cast<jlong>(reinterpret_cast<uintptr_t>(handle));
+    QXR_LOGI("JNI", "nativeCreate %dx%d hz=%d token=%lld handle=%p", static_cast<int>(streamWidth),
+             static_cast<int>(streamHeight), static_cast<int>(preferredHz), static_cast<long long>(handle->token),
+             static_cast<void*>(handle.get()));
+    return handle->token;
 }
 
 jstring nativeLastError(JNIEnv* env, jclass) {
@@ -204,8 +245,12 @@ jstring nativeLastError(JNIEnv* env, jclass) {
 }
 
 jobject nativeGetDecoderSurface(JNIEnv* env, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
         return nullptr;
     }
     ANativeWindow* window = handle->session.decoderWindow();
@@ -216,8 +261,13 @@ jobject nativeGetDecoderSurface(JNIEnv* env, jclass, jlong raw) {
 }
 
 jboolean nativeStart(JNIEnv*, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
+        setError("nativeStart: bad handle");
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
         setError("nativeStart: bad handle");
         return JNI_FALSE;
     }
@@ -230,25 +280,14 @@ jboolean nativeStart(JNIEnv*, jclass, jlong raw) {
     return JNI_TRUE;
 }
 
-void onPcvrMessage(void* ctx, const uint8_t* tlv, int length) {
-    auto* handle = static_cast<QxrNativeHandle*>(ctx);
-    if (handle == nullptr || handle->magic.load(std::memory_order_acquire) != kMagic) {
-        return;
-    }
-    // 不拿 pcvrMu。stop 握著那把鎖等這個回呼結束，再拿一次會死結。
-    if (handle->vrMsg != nullptr) {
-        handle->vrMsg->onMessage(tlv, length);
-    }
-}
-
 void stopPcvrUplink(QxrNativeHandle* handle) {
     if (handle == nullptr) {
         return;
     }
     std::lock_guard<std::mutex> guard(handle->pcvrMu);
     if (handle->messageSinkSet) {
-        // bridge 會等進行中的 onPcvrMessage 返回。回呼裡不能再呼叫 Set。
-        VipleVrBridgeSetMessageSink(nullptr, nullptr);
+        // §REVIEW-1215 R044：只把自己在分派表上的 message 旗標清掉；分派器會等進行中的 message 回呼返回。
+        setBridgeMessageReceiver(handle, false);
         handle->messageSinkSet = false;
     }
     handle->session.unbindPcvrTiming();
@@ -266,11 +305,15 @@ void stopPcvrUplink(QxrNativeHandle* handle) {
 }
 
 void nativeStop(JNIEnv*, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
         return;
     }
-    stopPcvrUplink(handle);
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
+        return;
+    }
+    stopPcvrUplink(handle.get());
     if (handle->dying.load(std::memory_order_acquire)) {
         return;
     }
@@ -278,32 +321,45 @@ void nativeStop(JNIEnv*, jclass, jlong raw) {
 }
 
 void nativeDestroy(JNIEnv* env, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr) {
+    auto handle = castHandle(raw);
+    if (!handle) {
         return;
     }
-    if (handle->dying.exchange(true)) {
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.exchange(true)) {
         return;
     }
-    // 上行先停。frame sink 仍留著，等下面卸掉；這時 history 已經摘掉，onFrame 不會再讀環。
-    stopPcvrUplink(handle);
-    // 先卸 sink。bridge 會等進行中的 onFrameSink 返回，之後才沒有人讀 magic。
+    // §REVIEW-1215 R044：先從登記表移除 token；之後重複 destroy 或延遲進來的呼叫查不到 handle。
+    {
+        std::lock_guard<std::mutex> lock(g_qxrRegistryMu);
+        const auto it = g_qxrHandles.find(static_cast<uint64_t>(handle->token));
+        if (it != g_qxrHandles.end() && it->second == handle) {
+            g_qxrHandles.erase(it);
+        }
+    }
+    // 上行先停。frame 回呼仍可能進來，等下面從分派表移除；這時 history 已經摘掉，onFrame 不會再讀環。
+    stopPcvrUplink(handle.get());
+    // 先從分派表移除，等進行中的 frame 回呼返回，之後才沒有人讀 magic。
     // 反過來寫的話，回呼執行緒和這裡會同時碰到 magic。
-    VipleVrBridgeSetFrameSink(nullptr, nullptr);
+    removeBridgeReceiver(handle.get());
     handle->magic.store(0, std::memory_order_release);
     handle->session.destroy();
     if (handle->activity != nullptr && env != nullptr) {
         env->DeleteGlobalRef(handle->activity);
         handle->activity = nullptr;
     }
-    delete handle;
+    // 最後一個 shared_ptr 由 shared_ptr 自動釋放，若還有其他 JNI 呼叫持有參照就延後到它返回。
 }
 
 jfloatArray nativeGetRefreshRates(JNIEnv* env, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
+    auto handle = castHandle(raw);
     std::vector<float> rates;
-    if (handle != nullptr && !handle->dying.load(std::memory_order_acquire)) {
-        rates = handle->session.refreshRates();
+    if (handle) {
+        std::lock_guard<std::mutex> op(handle->opMu);
+        if (handle->magic.load(std::memory_order_acquire) == kMagic &&
+            !handle->dying.load(std::memory_order_acquire)) {
+            rates = handle->session.refreshRates();
+        }
     }
     jfloatArray array = env->NewFloatArray(static_cast<jsize>(rates.size()));
     if (array == nullptr) {
@@ -318,9 +374,13 @@ jfloatArray nativeGetRefreshRates(JNIEnv* env, jclass, jlong raw) {
 jintArray nativeGetRecommendedEyeSize(JNIEnv* env, jclass, jlong raw) {
     uint32_t width = 0;
     uint32_t height = 0;
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle != nullptr && !handle->dying.load(std::memory_order_acquire)) {
-        handle->session.recommendedEyeSize(&width, &height);
+    auto handle = castHandle(raw);
+    if (handle) {
+        std::lock_guard<std::mutex> op(handle->opMu);
+        if (handle->magic.load(std::memory_order_acquire) == kMagic &&
+            !handle->dying.load(std::memory_order_acquire)) {
+            handle->session.recommendedEyeSize(&width, &height);
+        }
     }
     jint values[2] = {static_cast<jint>(width), static_cast<jint>(height)};
     jintArray array = env->NewIntArray(2);
@@ -332,8 +392,13 @@ jintArray nativeGetRecommendedEyeSize(JNIEnv* env, jclass, jlong raw) {
 }
 
 jboolean nativeEnablePcvr(JNIEnv*, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
+        setError("nativeEnablePcvr: bad handle");
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
         setError("nativeEnablePcvr: bad handle");
         return JNI_FALSE;
     }
@@ -352,14 +417,18 @@ jboolean nativeEnablePcvr(JNIEnv*, jclass, jlong raw) {
         return JNI_FALSE;
     }
     setError("");
-    QXR_LOGI("JNI", "nativeEnablePcvr handle=%p timeConv=%d", static_cast<void*>(handle),
+    QXR_LOGI("JNI", "nativeEnablePcvr handle=%p timeConv=%d", static_cast<void*>(handle.get()),
              handle->session.pcvrTimeConversion() ? 1 : 0);
     return JNI_TRUE;
 }
 
 jfloatArray nativeGetViewConfig(JNIEnv* env, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
         return nullptr;
     }
     QxrViewConfig cfg{};
@@ -411,8 +480,13 @@ jfloatArray nativeGetViewConfig(JNIEnv* env, jclass, jlong raw) {
 }
 
 jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packedW, jint packedH) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
+        setError("nativePcvrStart: bad handle");
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
         setError("nativePcvrStart: bad handle");
         return JNI_FALSE;
     }
@@ -452,9 +526,10 @@ jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packed
             handle->vrMsg->stop();
             handle->vrMsg.reset();
         }
+        QxrNativeHandle* raw = handle.get();
         if (!handle->vrMsg) {
             handle->vrMsg = std::make_unique<QxrVrMsg>(hz);
-            handle->vrMsg->setHapticCallback([handle](const VIPLE_VR_TLV_HAPTIC& haptic) {
+            handle->vrMsg->setHapticCallback([raw](const VIPLE_VR_TLV_HAPTIC& haptic) {
                 int hand = -1;
                 if (haptic.device == VIPLE_VR_POSE_LEFT) {
                     hand = 0;
@@ -469,21 +544,24 @@ jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packed
                 const int64_t durationNs = haptic.durationUs == 0
                     ? kMinHapticDurationNs
                     : static_cast<int64_t>(haptic.durationUs) * 1000;
-                handle->session.queuePcvrHaptic(hand, durationNs, haptic.frequencyHz, haptic.amplitude);
+                raw->session.queuePcvrHaptic(hand, durationNs, haptic.frequencyHz, haptic.amplitude);
             });
         }
         // 模擬與 IMU 不掛這個。回呼不可拿 pcvrMu，也不可呼叫 VipleVrBridgeSet*。
-        handle->vrMsg->setServerErrorCallback([handle](uint16_t code) {
-            notifyVrServerError(handle, static_cast<int>(code));
+        handle->vrMsg->setServerErrorCallback([raw](uint16_t code) {
+            notifyVrServerError(raw, static_cast<int>(code));
         });
-        handle->vrMsg->setTimingFill([handle](QxrClientTimingFill* out) {
-            return handle->session.copyPcvrTiming(out);
+        handle->vrMsg->setTimingFill([raw](QxrClientTimingFill* out) {
+            return raw->session.copyPcvrTiming(out);
         });
         handle->session.bindPcvrTiming(&handle->frameMeta, handle->history.get());
         handle->pcvrHz = hz;
         handle->frameMeta.setHistory(handle->history.get());
+        // §REVIEW-1215 R044：只把自己這顆 handle 的 message 旗標打開，不覆蓋其他人的 sink。
+        if (!setBridgeMessageReceiver(raw, true)) {
+            throw std::runtime_error("bridge receiver is not registered");
+        }
         handle->messageSinkSet = true;
-        VipleVrBridgeSetMessageSink(onPcvrMessage, handle);
         handle->tracking->start(hz, sourceName);
         handle->vrMsg->start();
         std::string armError;
@@ -499,7 +577,8 @@ jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packed
         }
         handle->frameMeta.setHistory(nullptr);
         if (handle->messageSinkSet) {
-            VipleVrBridgeSetMessageSink(nullptr, nullptr);
+            // §REVIEW-1215 R044：清自己的 message 旗標，分派器會等進行中的回呼返回。
+            setBridgeMessageReceiver(handle.get(), false);
             handle->messageSinkSet = false;
         }
         if (handle->tracking) {
@@ -515,16 +594,20 @@ jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packed
     }
     setError("");
     QXR_LOGI("JNI", "nativePcvrStart hz=%d packed=%dx%d source=%s handle=%p", hz, static_cast<int>(packedW),
-             static_cast<int>(packedH), sourceName, static_cast<void*>(handle));
+             static_cast<int>(packedH), sourceName, static_cast<void*>(handle.get()));
     return JNI_TRUE;
 }
 
 void nativePcvrStop(JNIEnv*, jclass, jlong raw) {
-    QxrNativeHandle* handle = castHandle(raw);
-    if (handle == nullptr || handle->dying.load(std::memory_order_acquire)) {
+    auto handle = castHandle(raw);
+    if (!handle) {
         return;
     }
-    stopPcvrUplink(handle);
+    std::lock_guard<std::mutex> op(handle->opMu);
+    if (handle->magic.load(std::memory_order_acquire) != kMagic || handle->dying.load(std::memory_order_acquire)) {
+        return;
+    }
+    stopPcvrUplink(handle.get());
 }
 
 // §QUEST-VR：手機模擬。不建構 QxrSession，函式裡也不能呼叫 xr*。
@@ -543,6 +626,164 @@ struct QxrEmuHandle {
     std::unique_ptr<QxrFrameMeta> frameMeta;
     std::unique_ptr<QxrVrMsg> vrMsg;
 };
+
+// §REVIEW-1215 R044：bridge 只有一組全域 frame/message slot，多顆 handle 共用分派器。
+// 分派表只登記成功建立（QXR）或成功 claim slot（模擬／IMU）的 handle，destroy 只移除自己那格，
+// 不會再出現建立失敗或銷毀其中一顆就把別顆 handle 的 sink 清空的情形。
+// 分派器一旦裝上就留著（空表時直接返回）。
+// 鎖的結構跟 viple_vr_bridge.c 一樣：frame 與 message 各一張表、各一把讀寫鎖，兩邊的回呼不會互相等，
+// 同一邊的回呼也可以並行。分派器握讀鎖到回呼返回；增刪握寫鎖，寫鎖會等進行中的回呼結束，
+// 所以 remove 返回之後不會再有人碰那個 ctx。不可握著表的鎖呼叫 VipleVrBridgeSet*（會和 bridge 的讀鎖互等）。
+constexpr int kBridgeReceiverCap = 16;
+struct BridgeReceiver {
+    void* ctx = nullptr;
+    bool qxr = false;
+};
+struct BridgeTable {
+    std::shared_mutex mu;
+    BridgeReceiver slots[kBridgeReceiverCap];
+};
+BridgeTable g_bridgeFrame;
+BridgeTable g_bridgeMessage;
+
+void bridgeFrameDispatch(void*, int frameNumber, const VIPLE_VR_FRAME_META* meta, uint64_t, uint64_t, uint32_t, int) {
+    std::shared_lock<std::shared_mutex> lock(g_bridgeFrame.mu);
+    for (auto& receiver : g_bridgeFrame.slots) {
+        if (receiver.ctx == nullptr) {
+            continue;
+        }
+        if (receiver.qxr) {
+            auto* handle = static_cast<QxrNativeHandle*>(receiver.ctx);
+            if (handle->magic.load(std::memory_order_acquire) != kMagic) {
+                continue;
+            }
+            // 不可呼叫 VipleVrBridgeSet*：bridge 取消時會等這次回呼結束，再拿寫鎖會死結。
+            handle->frameMeta.onFrame(frameNumber, meta);
+        } else {
+            auto* handle = static_cast<QxrEmuHandle*>(receiver.ctx);
+            if (handle->magic.load(std::memory_order_acquire) != kEmuMagic) {
+                continue;
+            }
+            if (handle->frameMeta != nullptr) {
+                handle->frameMeta->onFrame(frameNumber, meta);
+            }
+        }
+    }
+}
+
+void bridgeMessageDispatch(void*, const uint8_t* tlv, int length) {
+    std::shared_lock<std::shared_mutex> lock(g_bridgeMessage.mu);
+    for (auto& receiver : g_bridgeMessage.slots) {
+        if (receiver.ctx == nullptr) {
+            continue;
+        }
+        if (receiver.qxr) {
+            auto* handle = static_cast<QxrNativeHandle*>(receiver.ctx);
+            if (handle->magic.load(std::memory_order_acquire) != kMagic) {
+                continue;
+            }
+            // 不拿 pcvrMu。stop 握著那把鎖等這個回呼結束，再拿一次會死結。
+            if (handle->vrMsg != nullptr) {
+                handle->vrMsg->onMessage(tlv, length);
+            }
+        } else {
+            auto* handle = static_cast<QxrEmuHandle*>(receiver.ctx);
+            if (handle->magic.load(std::memory_order_acquire) != kEmuMagic) {
+                continue;
+            }
+            if (handle->vrMsg != nullptr) {
+                handle->vrMsg->onMessage(tlv, length);
+            }
+        }
+    }
+}
+
+bool bridgeTableAdd(BridgeTable& table, void* ctx, bool qxr) {
+    std::unique_lock<std::shared_mutex> lock(table.mu);
+    for (auto& receiver : table.slots) {
+        if (receiver.ctx == ctx) {
+            receiver.qxr = qxr;
+            return true;
+        }
+    }
+    for (auto& receiver : table.slots) {
+        if (receiver.ctx == nullptr) {
+            receiver.ctx = ctx;
+            receiver.qxr = qxr;
+            return true;
+        }
+    }
+    return false;
+}
+
+// 寫鎖會等進行中的分派（＝回呼）結束才拿得到。
+void bridgeTableRemove(BridgeTable& table, void* ctx) {
+    std::unique_lock<std::shared_mutex> lock(table.mu);
+    for (auto& receiver : table.slots) {
+        if (receiver.ctx == ctx) {
+            receiver = BridgeReceiver{};
+        }
+    }
+}
+
+bool addBridgeReceiver(void* ctx, bool qxr, bool frame, bool message) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    // 先把 bridge slot 指向分派器（這時沒有握表的鎖）。
+    if (frame) {
+        VipleVrBridgeSetFrameSink(bridgeFrameDispatch, nullptr);
+        if (!bridgeTableAdd(g_bridgeFrame, ctx, qxr)) {
+            return false;
+        }
+    }
+    if (message) {
+        VipleVrBridgeSetMessageSink(bridgeMessageDispatch, nullptr);
+        if (!bridgeTableAdd(g_bridgeMessage, ctx, qxr)) {
+            if (frame) {
+                bridgeTableRemove(g_bridgeFrame, ctx);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+// 只給已經用 addBridgeReceiver 登記過 frame 的 handle 用（QXR 在 nativePcvrStart／stopPcvrUplink 開關 message）。
+bool setBridgeMessageReceiver(void* ctx, bool enabled) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    if (!enabled) {
+        bridgeTableRemove(g_bridgeMessage, ctx);
+        return true;
+    }
+    bool qxr = false;
+    bool registered = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(g_bridgeFrame.mu);
+        for (auto& receiver : g_bridgeFrame.slots) {
+            if (receiver.ctx == ctx) {
+                qxr = receiver.qxr;
+                registered = true;
+                break;
+            }
+        }
+    }
+    if (!registered) {
+        return false;
+    }
+    VipleVrBridgeSetMessageSink(bridgeMessageDispatch, nullptr);
+    return bridgeTableAdd(g_bridgeMessage, ctx, qxr);
+}
+
+void removeBridgeReceiver(void* ctx) {
+    if (ctx == nullptr) {
+        return;
+    }
+    bridgeTableRemove(g_bridgeMessage, ctx);
+    bridgeTableRemove(g_bridgeFrame, ctx);
+}
 
 bool claimEmuSlot(QxrEmuHandle* handle) {
     const auto key = reinterpret_cast<uintptr_t>(handle);
@@ -592,26 +833,6 @@ QxrEmuHandle* castEmu(jlong raw) {
     return handle;
 }
 
-void onEmuFrame(void* ctx, int frameNumber, const VIPLE_VR_FRAME_META* meta, uint64_t, uint64_t, uint32_t, int) {
-    auto* handle = static_cast<QxrEmuHandle*>(ctx);
-    if (handle == nullptr || handle->magic.load(std::memory_order_acquire) != kEmuMagic) {
-        return;
-    }
-    if (handle->frameMeta != nullptr) {
-        handle->frameMeta->onFrame(frameNumber, meta);
-    }
-}
-
-void onEmuMessage(void* ctx, const uint8_t* tlv, int length) {
-    auto* handle = static_cast<QxrEmuHandle*>(ctx);
-    if (handle == nullptr || handle->magic.load(std::memory_order_acquire) != kEmuMagic) {
-        return;
-    }
-    if (handle->vrMsg != nullptr) {
-        handle->vrMsg->onMessage(tlv, length);
-    }
-}
-
 void logEmuHaptic(const VIPLE_VR_TLV_HAPTIC& haptic) {
     const char* hand = haptic.device == VIPLE_VR_POSE_LEFT ? "left"
                        : haptic.device == VIPLE_VR_POSE_RIGHT ? "right"
@@ -658,21 +879,24 @@ jlong nativeEmuCreate(JNIEnv* env, jclass, jint refreshHz, jstring motionText) {
         return 0;
     }
 
-    // 先把物件建好再登記。sink 回呼只讀這個 handle，不呼叫 VipleVrBridgeSet*。
-    VipleVrBridgeSetFrameSink(onEmuFrame, handle);
-    VipleVrBridgeSetMessageSink(onEmuMessage, handle);
     bool claimed = false;
     {
         std::lock_guard<std::mutex> imuGuard(g_imuLifeMu);
         claimed = claimEmuSlot(handle);
     }
     if (!claimed) {
-        // slot 滿了就不能把指標交出去。先等進行中的回呼結束再放掉。
-        VipleVrBridgeSetFrameSink(nullptr, nullptr);
-        VipleVrBridgeSetMessageSink(nullptr, nullptr);
         delete handle;
         setError("nativeEmuCreate no slot");
         QXR_LOGE("EMU", "nativeEmuCreate no live slot");
+        return 0;
+    }
+    // §REVIEW-1215 R044：成功 claim slot 後才加入 bridge 分派表，失敗路徑不會動到別顆 handle 的 sink。
+    if (!addBridgeReceiver(handle, false, true, true)) {
+        std::lock_guard<std::mutex> imuGuard(g_imuLifeMu);
+        releaseEmuSlot(reinterpret_cast<uintptr_t>(handle));
+        delete handle;
+        setError("nativeEmuCreate bridge receiver table full");
+        QXR_LOGE("EMU", "nativeEmuCreate no bridge receiver slot");
         return 0;
     }
     setError("");
@@ -696,9 +920,24 @@ void nativeEmuStart(JNIEnv*, jclass, jlong raw) {
         QXR_LOGE("EMU", "nativeEmuStart refused: vrFlags=0x%x (VIPLE_VR_SF_ENABLED not set)", flags);
         return;
     }
-    handle->tracking->start(handle->refreshHz, handle->sourceName);
-    handle->vrMsg->start();
-    handle->started = true;
+    try {
+        handle->tracking->start(handle->refreshHz, handle->sourceName);
+        handle->vrMsg->start();
+        handle->started = true;
+    } catch (const std::exception& ex) {
+        // §REVIEW-1215 R044：執行緒建立失敗不可讓例外跨過 JNI 邊界；回滾已啟動的那一半並保持 started=false。
+        handle->tracking->stop();
+        handle->vrMsg->stop();
+        handle->started = false;
+        setError(std::string("nativeEmuStart: ") + ex.what());
+        QXR_LOGE("EMU", "nativeEmuStart failed: %s", ex.what());
+    } catch (...) {
+        handle->tracking->stop();
+        handle->vrMsg->stop();
+        handle->started = false;
+        setError("nativeEmuStart failed");
+        QXR_LOGE("EMU", "nativeEmuStart failed");
+    }
 }
 
 void nativeEmuStop(JNIEnv*, jclass, jlong raw) {
@@ -746,9 +985,8 @@ void nativeEmuDestroy(JNIEnv*, jclass, jlong raw) {
             handle->started = false;
         }
     }
-    // 先等進行中的 sink 返回再釋放。回呼裡不能反過來呼叫這兩個 Set。
-    VipleVrBridgeSetFrameSink(nullptr, nullptr);
-    VipleVrBridgeSetMessageSink(nullptr, nullptr);
+    // §REVIEW-1215 R044：只從分派表移除自己那格；分派器會等進行中的回呼返回才放行，之後才可釋放。
+    removeBridgeReceiver(handle);
     QXR_LOGI("EMU", "nativeEmuDestroy handle=%p", static_cast<void*>(handle));
     delete handle;
 }
@@ -782,20 +1020,26 @@ jlong nativeImuCreate(JNIEnv*, jclass, jint refreshHz) {
         delete handle;
         return 0;
     }
-    VipleVrBridgeSetFrameSink(onEmuFrame, handle);
-    VipleVrBridgeSetMessageSink(onEmuMessage, handle);
     bool claimed = false;
     {
         std::lock_guard<std::mutex> imuGuard(g_imuLifeMu);
         claimed = claimEmuSlot(handle);
     }
     if (!claimed) {
-        VipleVrBridgeSetFrameSink(nullptr, nullptr);
-        VipleVrBridgeSetMessageSink(nullptr, nullptr);
         delete handle;
         setError("nativeImuCreate no slot");
         __android_log_print(ANDROID_LOG_INFO, "VipleViture",
                             "[VIPLE-VITURE] nativeImuCreate no live slot");
+        return 0;
+    }
+    // §REVIEW-1215 R044：成功 claim slot 後才加入 bridge 分派表，失敗路徑不會動到別顆 handle 的 sink。
+    if (!addBridgeReceiver(handle, false, true, true)) {
+        std::lock_guard<std::mutex> imuGuard(g_imuLifeMu);
+        releaseEmuSlot(reinterpret_cast<uintptr_t>(handle));
+        delete handle;
+        setError("nativeImuCreate bridge receiver table full");
+        __android_log_print(ANDROID_LOG_INFO, "VipleViture",
+                            "[VIPLE-VITURE] nativeImuCreate no bridge receiver slot");
         return 0;
     }
     setError("");

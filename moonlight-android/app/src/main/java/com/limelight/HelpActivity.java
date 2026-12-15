@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.window.OnBackInvokedCallback;
@@ -29,7 +30,7 @@ public class HelpActivity extends Activity {
                 public void onBackInvoked() {
                     // We should always be able to go back because we unregister our callback
                     // when we can't go back. Nonetheless, we will still check anyway.
-                    if (webView.canGoBack()) {
+                    if (webView != null && webView.canGoBack()) {
                         webView.goBack();
                     }
                 }
@@ -53,6 +54,10 @@ public class HelpActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                // §REVIEW-1215 R035：destroy 後若還有排到的回呼，不能再碰已釋放的 WebView 或把 spinner 畫起來。
+                if (isFinishing() || isDestroyed() || webView == null) {
+                    return;
+                }
                 if (loadingDialog == null) {
                     loadingDialog = SpinnerDialog.displayDialog(HelpActivity.this,
                             getResources().getString(R.string.help_loading_title),
@@ -64,6 +69,10 @@ public class HelpActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                // §REVIEW-1215 R035：同 onPageStarted，Activity 已結束時不再操作 spinner 或 WebView。
+                if (isFinishing() || isDestroyed() || webView == null) {
+                    return;
+                }
                 if (loadingDialog != null) {
                     loadingDialog.dismiss();
                     loadingDialog = null;
@@ -77,6 +86,9 @@ public class HelpActivity extends Activity {
     }
 
     private void refreshBackDispatchState() {
+        if (webView == null) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (webView.canGoBack() && !backCallbackRegistered) {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -97,6 +109,17 @@ public class HelpActivity extends Activity {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(onBackInvokedCallback);
             }
         }
+        // §REVIEW-1215 R035：頁面還沒載完就離開時 onPageFinished 不會再來，ProgressDialog 與 static rundownDialogs 會留著；WebView 也沒 destroy。這裡一起收。
+        SpinnerDialog.closeDialogs(this);
+        loadingDialog = null;
+        if (webView != null) {
+            webView.stopLoading();
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.destroy();
+            webView = null;
+        }
 
         super.onDestroy();
     }
@@ -106,6 +129,10 @@ public class HelpActivity extends Activity {
     public void onBackPressed() {
         // Back goes back through the WebView history
         // until no more history remains
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
         if (webView.canGoBack()) {
             webView.goBack();
         }

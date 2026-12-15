@@ -310,6 +310,7 @@ public final class VkBackend implements IFrucBackend {
                         // import or pipeline isn't ready.
                         boolean hasHb = false;
                         // §REVIEW-1104：使用共同鎖 renderLock 保護 nativeHandle 與渲染生命週期，避免在 destroy 釋放時並行呼叫
+                        // §REVIEW-1215 R038：已知 nativeRenderFrame 內會以 UINT64_MAX 等 GPU fence，destroyImageReader() 的 join 與 destroy()/setQualityLevel()/setHdrEnabled() 的 renderLock 都無逾時，GPU 卡住時停止串流或 UI 會永久阻塞；不修的原因：fence 逾時與中止要改 vk_backend.c（不在本批範圍），且生命週期改動需實機與不同驅動驗證，高風險。
                         synchronized (renderLock) {
                             if (nativeHandle != 0) {
                                 HardwareBuffer hb = img.getHardwareBuffer();
@@ -324,6 +325,7 @@ public final class VkBackend implements IFrucBackend {
                                 if (rc == 0) {
                                     updateOutputFps();
                                     // §REVIEW-1104：ring 模式下 GPU 尚未取樣完畢，保留最近 VK_FRAMES_IN_FLIGHT 張 Image，待 slot fence 完成再 close()，避免 MediaCodec 覆寫 buffer
+                                    // §REVIEW-1215 R038：已對照 vk_backend.c，render_ahb_frame 重用 slot 前會等前一張 fence，目前直接 close 舊 Image 成立；仍需實機與不同驅動確認。
                                     pendingImages.add(img);
                                     keepImg = true;
                                     while (pendingImages.size() > VK_FRAMES_IN_FLIGHT) {
@@ -403,6 +405,7 @@ public final class VkBackend implements IFrucBackend {
             try {
                 imageReaderThread.quitSafely();
                 // §REVIEW-1104：等待 ImageReader 執行緒完全退出，確保正在執行的 onImageAvailable 退出，避免 destroy 後並行 UAF
+                // §REVIEW-1215 R038：已知此 join 無逾時；不修原因同 onImageAvailable 的 renderLock 註解（需 native 有限 fence 逾時與實機驗證）。
                 imageReaderThread.join();
             } catch (Throwable ignored) {}
             imageReaderThread = null;

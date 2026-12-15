@@ -268,6 +268,7 @@ public class FrucRenderer implements IFrucBackend {
      * @param h Video height
      * @return The Surface that MediaCodec should output to
      */
+    // §REVIEW-1215 R037：不修——initialize() 結束時 EGL context 仍綁在呼叫執行緒；現有裝置上每幀路徑重新綁定可用，放掉的時機要實機驗。
     @Override
     public Surface initialize(Surface displaySurface, int w, int h) {
         this.width = w;
@@ -384,6 +385,7 @@ public class FrucRenderer implements IFrucBackend {
         {
             int[] tex2 = new int[1];
             GLES31.glGenTextures(1, tex2, 0);
+            // §REVIEW-1215 R037：不修——第一張補幀的時間預測會讀到沒初始化的 prevMotionFieldTex；補零上傳在各家驅動的行為要實機驗。
             prevMotionFieldTex = tex2[0];
             GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevMotionFieldTex);
             GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, GLES31.GL_R32I, mvW, mvH);
@@ -1194,6 +1196,7 @@ public class FrucRenderer implements IFrucBackend {
         motionFieldTex = t;
     }
 
+    // §REVIEW-1215 R037：不修——destroy() 重複呼叫不是 idempotent、也不刪 GL 物件；改銷毀順序要在實機各驅動上驗。
     @Override
     public void destroy() {
         logToFile("destroy: frames=" + frameCount + " interpolated=" + interpolatedCount);
@@ -1258,6 +1261,7 @@ public class FrucRenderer implements IFrucBackend {
 
     // --- Shader loading helpers ---
 
+    // §REVIEW-1215 R037：不修——program 沒檢查 GL_LINK_STATUS；加檢查後任一品質等級 link 失敗就整個停用補幀，要實機確認各裝置都 link 得過。
     private int loadProgram(String vertAsset, String fragAsset) {
         String vertSrc = loadAsset(vertAsset);
         String fragSrc = loadAsset(fragAsset);

@@ -229,6 +229,7 @@ public final class FlatMvStore {
         final int cut = sExtract.cut;
         final int nalBytes = len - cut;
 
+        // §REVIEW-1215 R037：不修——環狀格 16 張後回繞時會原地覆寫繪製端可能還拿著的 Field 與陣列；改成每張複製會讓每幀路徑多出配置。
         // 在環狀格上解碼（解碼本身在鎖外做；環狀格要 16 幀之後才會被覆寫，繪製端早已取用完）
         final int slot = sNext;
         final Field f = sField[slot];

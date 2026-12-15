@@ -245,6 +245,10 @@ public abstract class VirtualControllerElement extends View {
             }
             activePointerId = MotionEvent.INVALID_POINTER_ID;
         } else if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+            // §REVIEW-1215 R037：主指已在 ACTION_POINTER_UP 釋放並送出 release，手勢結束後的 ACTION_UP／CANCEL 直接忽略以免重複 release
+            if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                return true;
+            }
             activePointerId = MotionEvent.INVALID_POINTER_ID;
         } else if (actionMasked == MotionEvent.ACTION_MOVE && activePointerId == MotionEvent.INVALID_POINTER_ID) {
             return true;

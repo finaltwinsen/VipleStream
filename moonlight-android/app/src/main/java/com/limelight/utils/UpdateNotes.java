@@ -53,6 +53,13 @@ public final class UpdateNotes {
         boolean haveTitle = false;
         for (String rawLine : lines) {
             String line = rawLine.trim();
+            // §REVIEW-1215 R042：先認 What's new 再看一般標題。原本 `## ` 分支在前面，
+            // 二級標題的新聞段（`## What's new`／`## 新功能`）一律被當成「略過」，
+            // 新聞段永遠是空的，摘要就退化成整份 release notes。
+            if (WHATS_NEW.matcher(line).matches()) {
+                part = 1;
+                continue;
+            }
             if (line.startsWith("## ")) {
                 if (part == 0 && !haveTitle && intro.toString().trim().isEmpty()) {
                     intro.setLength(0);
@@ -64,7 +71,7 @@ public final class UpdateNotes {
                 continue;
             }
             if (line.startsWith("#")) {
-                part = WHATS_NEW.matcher(line).matches() ? 1 : 2;
+                part = 2;
                 continue;
             }
             if (part == 0) {

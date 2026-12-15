@@ -254,6 +254,8 @@ public final class GlassesWarpRenderer {
     /**
      * 失敗回 null。呼叫端退回解碼器直接畫上眼鏡。
      */
+    // §REVIEW-1215 R039：已知 start()／attachOutput()／detachOutput()／release() 會同步等 GL 執行緒（上限 2s／1s／0.5s／1.5s+0.5s）；
+    // 改成背景啟動要連 Game 的退回直接顯示與解碼器 Surface 時序一起改，呼叫端不在本輪可改檔案，因此維持同步。
     public static GlassesWarpRenderer start(long nativeHandle, float tanX, float tanY, int width, int height) {
         if (nativeHandle == 0 || width <= 0 || height <= 0) {
             logW("warp start rejected handle=" + nativeHandle + " " + width + "x" + height);
@@ -615,6 +617,7 @@ public final class GlassesWarpRenderer {
         return true;
     }
 
+    // §REVIEW-1215 R039：不修——detach 後只剩 pbuffer 時 updateTexImage() 能否安全取得新影像依 GPU 驅動而定，要實機確認。
     private void consumeDecoderImage() {
         if (!alive.get() || surfaceTexture == null) {
             return;

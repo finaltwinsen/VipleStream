@@ -100,7 +100,9 @@ public class RelayClient {
 
             // Read handshake response until \r\n\r\n
             String hsResp = readUntilHeaderEnd(in, timeoutMs);
-            if (hsResp == null || !hsResp.contains("101")) {
+            // §REVIEW-1215 R041：原本只看 contains("101")，403/500 回應的 Content-Length 等字串含 101 就會誤判成功；
+            // 改成只看狀態列是不是 101（不驗 Sec-WebSocket-Accept，理由見 isValidWebSocketHandshake）。
+            if (!isValidWebSocketHandshake(hsResp, wsKey)) {
                 Log.w(TAG, "WS handshake failed");
                 return result;
             }
@@ -239,7 +241,7 @@ public class RelayClient {
             out.flush();
 
             String hsResp = readUntilHeaderEnd(in, timeoutMs);
-            if (hsResp == null || !hsResp.contains("101")) {
+            if (!isValidWebSocketHandshake(hsResp, wsKey)) {
                 return null;
             }
 
@@ -361,6 +363,7 @@ public class RelayClient {
      * Read one unmasked WebSocket text frame from the server.
      * Returns the payload as a String, or null on timeout/error.
      */
+    // §REVIEW-1215 R041：不修——不看 opcode、不回 protocol ping／close；專案的 relay 只送 JSON 文字框。
     static String wsRead(InputStream in, int timeoutMs) {
         try {
             // Read 2-byte header
@@ -398,6 +401,20 @@ public class RelayClient {
     // -----------------------------------------------------------------------
     // Internal helpers
     // -----------------------------------------------------------------------
+
+    /**
+     * §REVIEW-1215 R041：驗證 WebSocket 升級回應（RelayClient 兩處與 RelayTcpTunnel 共用）。
+     * 只看狀態行是不是 101（原本是整份回應 contains("101")，403／500 的其他欄位含 101 會誤判）。
+     * 不驗 Sec-WebSocket-Accept：專案的 relay 算這個值用的 GUID 不是 RFC 6455 的標準值，
+     * 照標準值比對會讓已部署的 relay 全部握手失敗。wsKey 參數保留給呼叫端，這裡不使用。
+     */
+    static boolean isValidWebSocketHandshake(String response, String wsKey) {
+        if (response == null) {
+            return false;
+        }
+        String[] lines = response.split("\r\n");
+        return lines.length > 0 && lines[0].matches("HTTP/1\\.[01] 101( .*)?");
+    }
 
     private static byte[] readExact(InputStream in, int n) throws IOException {
         byte[] buf = new byte[n];

@@ -31,14 +31,18 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
     }
 
     public void addComputer(PcView.ComputerObject computer) {
-        itemList.add(computer);
-        sortList();
+        synchronized (dataLock) {
+            itemList.add(computer);
+            sortList();
+        }
     }
 
     // §REVIEW-1104：資料變更（如主機改名）時重新排序，避免畫面顯示新名稱但位置仍停在舊字母順序
     @Override
     public void notifyDataSetChanged() {
-        sortList();
+        synchronized (dataLock) {
+            sortList();
+        }
         super.notifyDataSetChanged();
     }
 
@@ -46,16 +50,21 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
     // PcView.updateComputer 同步的那一份），不直接讀輪詢執行緒會原地改的 details：
     // 這樣「有沒有變」的比對與實際畫出的內容永遠是同一份值。
     public void sortList() {
-        Collections.sort(itemList, new Comparator<PcView.ComputerObject>() {
-            @Override
-            public int compare(PcView.ComputerObject lhs, PcView.ComputerObject rhs) {
-                return lhs.shownName.toLowerCase().compareTo(rhs.shownName.toLowerCase());
-            }
-        });
+        // §REVIEW-1215 R039：跟父類別的 itemList 讀取共用 dataLock（呼叫端可能已持有，synchronized 可重入）。
+        synchronized (dataLock) {
+            Collections.sort(itemList, new Comparator<PcView.ComputerObject>() {
+                @Override
+                public int compare(PcView.ComputerObject lhs, PcView.ComputerObject rhs) {
+                    return lhs.shownName.toLowerCase().compareTo(rhs.shownName.toLowerCase());
+                }
+            });
+        }
     }
 
     public boolean removeComputer(PcView.ComputerObject computer) {
-        return itemList.remove(computer);
+        synchronized (dataLock) {
+            return itemList.remove(computer);
+        }
     }
 
     @Override

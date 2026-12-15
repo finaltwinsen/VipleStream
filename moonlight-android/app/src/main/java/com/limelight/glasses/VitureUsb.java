@@ -235,44 +235,38 @@ public final class VitureUsb {
                     System.arraycopy(packet, 0, tx, 0, packet.length);
                 }
             }
-            UsbDeviceConnection conn;
             synchronized (ioLock) {
                 if (closed) {
                     throw new IOException("closed");
                 }
-                conn = connection;
+                // §REVIEW-1215 R039：bulkTransfer 與 close() 共用 ioLock，關連線時才不會放掉進行中傳輸仍指著的 usb_device。
+                // §VITURE：interrupt 端點也走 bulkTransfer，Android 這個 API 才有逾時；舊版參考連線同樣這樣送。
+                return connection.bulkTransfer(outEndpoint, tx, tx.length, timeoutMs);
             }
-            // §VITURE：interrupt 端點也走 bulkTransfer，Android 這個 API 才有逾時；舊版參考連線同樣這樣送。
-            return conn.bulkTransfer(outEndpoint, tx, tx.length, timeoutMs);
         }
 
         @Override
         public byte[] read(int timeoutMs) throws IOException {
             checkNotMainThread();
-            UsbDeviceConnection conn;
             synchronized (ioLock) {
                 if (closed) {
                     throw new IOException("closed");
                 }
-                conn = connection;
-            }
-            int count = conn.bulkTransfer(inEndpoint, inBuffer, inBuffer.length, timeoutMs);
-            if (count < 0) {
-                return null;
-            }
-            if (count == 0) {
-                return new byte[0];
-            }
-            byte[] copy = new byte[count];
-            synchronized (ioLock) {
+                // §REVIEW-1215 R039：整個讀取（含 bulkTransfer 與複製 inBuffer）都在 ioLock 內，close() 才不會在傳輸中途釋放連線。
+                int count = connection.bulkTransfer(inEndpoint, inBuffer, inBuffer.length, timeoutMs);
+                if (count < 0) {
+                    return null;
+                }
+                if (count == 0) {
+                    return new byte[0];
+                }
+                byte[] copy = new byte[count];
                 System.arraycopy(inBuffer, 0, copy, 0, count);
+                return copy;
             }
-            return copy;
         }
 
         public void close() {
-            UsbDeviceConnection conn;
-            UsbInterface intf;
             synchronized (ioLock) {
                 if (closed) {
                     return;
@@ -281,18 +275,17 @@ public final class VitureUsb {
                 if (active == this) {
                     active = null;
                 }
-                conn = connection;
-                intf = claimed;
-            }
-            try {
-                conn.releaseInterface(intf);
-            } catch (RuntimeException ignored) {
-                // 已經拔除時 release 會失敗，關閉仍要繼續。
-            }
-            try {
-                conn.close();
-            } catch (RuntimeException ignored) {
-                // 同上。
+                // §REVIEW-1215 R039：等進行中的 bulkTransfer 放開 ioLock 後才釋放介面與關閉連線。
+                try {
+                    connection.releaseInterface(claimed);
+                } catch (RuntimeException ignored) {
+                    // 已經拔除時 release 會失敗，關閉仍要繼續。
+                }
+                try {
+                    connection.close();
+                } catch (RuntimeException ignored) {
+                    // 同上。
+                }
             }
         }
 

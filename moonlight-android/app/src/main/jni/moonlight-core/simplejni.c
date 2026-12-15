@@ -102,8 +102,15 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendControllerBatteryEvent(JNIEnv *en
 JNIEXPORT jint JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendScHidInputReport(JNIEnv *env, jclass clazz,
                                                                 jbyteArray data) {
+    // §REVIEW-1215 R043：與 callbacks.c 同類，JNI 取陣列元素失敗（OOM）會回 NULL 並留下例外；
+    // 原本直接傳給 LiSendScHidInputReport 與 ReleaseByteArrayElements(..., NULL)。
+    if (data == NULL) return -1;
     jsize dataLen = (*env)->GetArrayLength(env, data);
     jbyte* dataPtr = (*env)->GetByteArrayElements(env, data, NULL);
+    if (dataPtr == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
     int err = LiSendScHidInputReport((const uint8_t*)dataPtr, dataLen);
     (*env)->ReleaseByteArrayElements(env, data, dataPtr, JNI_ABORT);
     return err;
@@ -115,8 +122,14 @@ JNIEXPORT jint JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendScHidFeatureReport(JNIEnv *env, jclass clazz,
                                                                   jbyte seq, jbyte reportId,
                                                                   jbyteArray data) {
+    // §REVIEW-1215 R043：與 callbacks.c 同類，JNI 取陣列元素失敗（OOM）時清例外並回 -1。
+    if (data == NULL) return -1;
     jsize dataLen = (*env)->GetArrayLength(env, data);
     jbyte* dataPtr = (*env)->GetByteArrayElements(env, data, NULL);
+    if (dataPtr == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
     int err = LiSendScHidFeatureReport((uint8_t)seq, (uint8_t)reportId,
                                        (const uint8_t*)dataPtr, dataLen);
     (*env)->ReleaseByteArrayElements(env, data, dataPtr, JNI_ABORT);
@@ -140,7 +153,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendMouseHighResHScroll(JNIEnv *env, 
 
 JNIEXPORT void JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jstring text) {
+    // §REVIEW-1215 R043：與 callbacks.c 同類，GetStringUTFChars 失敗（OOM）時清例外並丟掉這次文字。
+    if (text == NULL) return;
     const char* utf8Text = (*env)->GetStringUTFChars(env, text, NULL);
+    if (utf8Text == NULL) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
     LiSendUtf8TextEvent(utf8Text, strlen(utf8Text));
     (*env)->ReleaseStringUTFChars(env, text, utf8Text);
 }
@@ -164,7 +183,13 @@ JNIEXPORT jstring JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_findExternalAddressIP4(JNIEnv *env, jclass clazz, jstring stunHostName, jint stunPort) {
     int err;
     struct in_addr wanAddr;
+    // §REVIEW-1215 R043：與 callbacks.c 同類，GetStringUTFChars 失敗（OOM）時清例外並回 NULL。
+    if (stunHostName == NULL) return NULL;
     const char* stunHostNameStr = (*env)->GetStringUTFChars(env, stunHostName, NULL);
+    if (stunHostNameStr == NULL) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
 
     err = LiFindExternalAddressIP4(stunHostNameStr, stunPort, &wanAddr.s_addr);
     (*env)->ReleaseStringUTFChars(env, stunHostName, stunHostNameStr);
@@ -197,7 +222,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_getPendingVideoFrames(JNIEnv *env, jc
 JNIEXPORT jint JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_testClientConnectivity(JNIEnv *env, jclass clazz, jstring testServerHostName, jint referencePort, jint testFlags) {
     int ret;
+    // §REVIEW-1215 R043：與 callbacks.c 同類，GetStringUTFChars 失敗（OOM）時清例外並回 -1。
+    if (testServerHostName == NULL) return -1;
     const char* testServerHostNameStr = (*env)->GetStringUTFChars(env, testServerHostName, NULL);
+    if (testServerHostNameStr == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
 
     ret = LiTestClientConnectivity(testServerHostNameStr, (unsigned short)referencePort, testFlags);
 
@@ -218,7 +249,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_getPortFlagsFromTerminationErrorCode(
 
 JNIEXPORT jstring JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_stringifyPortFlags(JNIEnv *env, jclass clazz, jint portFlags, jstring separator) {
+    // §REVIEW-1215 R043：與 callbacks.c 同類，GetStringUTFChars 失敗（OOM）時清例外並回 NULL。
+    if (separator == NULL) return NULL;
     const char* separatorStr = (*env)->GetStringUTFChars(env, separator, NULL);
+    if (separatorStr == NULL) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
     char outputBuffer[512];
 
     LiStringifyPortFlags(portFlags, separatorStr, outputBuffer, sizeof(outputBuffer));

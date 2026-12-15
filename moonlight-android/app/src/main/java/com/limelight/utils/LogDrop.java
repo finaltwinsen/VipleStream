@@ -51,6 +51,7 @@ import okhttp3.ResponseBody;
  * §LOGDROP：測試者不會用 adb。ENDPOINT 空著代表這次建置還沒部署收件端，功能整個關掉。
  */
 public final class LogDrop {
+    // §REVIEW-1215 R042：不修——收件端網址寫死在 APK；用戶端有每日與間隔限制，收件端的限流不在這個 repo。
     public static final String ENDPOINT = "https://script.google.com/macros/s/AKfycbzaTG_jii7H8485RNs9YRigKwT29F4RnA8wsLFQDGRPdiRVkt2dVMHiea56GNcJehu75w/exec";
 
     private static final String TAG = "VipleLogDrop";
@@ -85,6 +86,8 @@ public final class LogDrop {
     private static final Object SCHEDULER_LOCK = new Object();
     private static ScheduledExecutorService scheduler;
     private static boolean schedulerStarted;
+    // §REVIEW-1215 R042：行程啟動的回收只做一次（見 onProcessStart）。
+    private static boolean startupReclaimed;
 
     private static OkHttpClient client;
     private static volatile boolean crashHandlerInstalled;
@@ -157,8 +160,15 @@ public final class LogDrop {
             clearSpool(app, "consent");
         } else {
             synchronized (SPOOL_LOCK) {
-                reclaim(app, true);
-                clearHolds(app);
+                // §REVIEW-1215 R042：呼叫點是 PcView.onCreate，Activity 重建（離開串流再回來、轉向）會再進來一次。
+                // 只有第一次是「行程啟動」：之後再回收，會把上一輪還在傳送中的 .claim.<自己pid> 當成 PID 重用
+                // 改名回 ready，同一份報告被兩條執行緒同時認領／刪除。死行程的認領由 flushSpool 的
+                // reclaim(ctx, false) 照常處理。
+                if (!startupReclaimed) {
+                    reclaim(app, true);
+                    clearHolds(app);
+                    startupReclaimed = true;
+                }
             }
         }
         ensureScheduler(app);
@@ -439,6 +449,11 @@ public final class LogDrop {
                 n = CRASH_BYTES;
                 // 裁在 UTF-8 續碼中間，下次讀出來會壞掉。
                 while (n > 0 && (raw[n - 1] & 0xC0) == 0x80) {
+                    n--;
+                }
+                // §REVIEW-1215 R042：退完續碼後，位元組尾端若還停在 lead byte（0xC0-0xFF），
+                // 它的後續位元組都被截掉了，留下的半個字元解碼時還是 U+FFFD；一起退掉。
+                if (n > 0 && (raw[n - 1] & 0xC0) == 0xC0) {
                     n--;
                 }
             }

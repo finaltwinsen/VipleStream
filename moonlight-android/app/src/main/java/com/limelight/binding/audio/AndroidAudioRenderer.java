@@ -279,10 +279,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     @Override
     public void start() {
-        if (enableAudioFx) {
+        // §REVIEW-1215 R036：recreateTrack 失敗或 cleanup 後 track 可能為 null，先抄區域變數並判空
+        AudioTrack t = track;
+        if (enableAudioFx && t != null) {
             // Open an audio effect control session to allow equalizers to apply audio effects
             Intent i = new Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
-            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, track.getAudioSessionId());
+            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, t.getAudioSessionId());
             i.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.getPackageName());
             i.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_GAME);
             context.sendBroadcast(i);
@@ -299,10 +301,11 @@ public class AndroidAudioRenderer implements AudioRenderer {
                 t.pause();
             } catch (Exception ignored) {}
         }
-        if (enableAudioFx) {
+        // §REVIEW-1215 R036：t 為 null 時略過音效 session 廣播，避免對 null 呼叫 getAudioSessionId 造成 NPE
+        if (enableAudioFx && t != null) {
             // Close our audio effect control session when we're stopping
             Intent i = new Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
-            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, track.getAudioSessionId());
+            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, t.getAudioSessionId());
             i.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.getPackageName());
             context.sendBroadcast(i);
         }
@@ -334,6 +337,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
         if (stopping) {
             return false;
         }
+        AudioTrack newTrack = null;
         try {
             if (track != null) {
                 try {
@@ -341,15 +345,23 @@ public class AndroidAudioRenderer implements AudioRenderer {
                 } catch (Exception ignored) {}
                 track = null;
             }
-            AudioTrack newTrack = createAudioTrack(channelConfig, sampleRate, bufferSize, lowLatency);
+            newTrack = createAudioTrack(channelConfig, sampleRate, bufferSize, lowLatency);
             newTrack.play();
             track = newTrack;
             if (enableAudioFx) {
                 start();
             }
+            // §REVIEW-1215 R036：全部成功才清掉 newTrack 的暫存參照，失敗時由 catch 釋放並清空 track
+            newTrack = null;
             return true;
         } catch (Exception e) {
             LimeLog.warning("Failed to recreate AudioTrack: " + e.getMessage());
+            // §REVIEW-1215 R036：重建失敗時釋放已配置的 AudioTrack，避免每次重建累積洩漏
+            if (newTrack != null) {
+                try {
+                    newTrack.release();
+                } catch (Exception ignored) {}
+            }
             track = null;
             return false;
         }

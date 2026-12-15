@@ -2403,6 +2403,8 @@ void QxrSession::Impl::captureFrameClock(XrTime predicted, int64_t periodNs) {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     framePickNs = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    // §REVIEW-1215 R044：不修——換算成功但 predicted <= xrNow 時仍沿用兩個顯示週期（displayClientNs 會偏向未來）；
+    // runtime 會不會回報已過去的預測顯示時間要實機才知道，改成 0 會動到 LATCH／MTP 統計的基準。
     int64_t ahead = periodNs > 0 ? periodNs * 2 : 0;
     if (timeConvert != nullptr && instance != XR_NULL_HANDLE) {
         XrTime xrNow = 0;
@@ -3449,6 +3451,8 @@ bool QxrSession::start(std::string* error) {
         if (impl->threadState == 1) {
             return fail(error, "frame thread already running");
         }
+        // §REVIEW-1215 R044：同一個 session 自然結束後可以再 start；每次啟動都要能重新通知 onEnded。
+        impl->endedNotified = false;
         impl->stopFlag.store(false, std::memory_order_release);
         impl->frameAlive.store(true, std::memory_order_release);
         impl->threadState = 1;

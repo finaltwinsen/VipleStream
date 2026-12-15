@@ -437,6 +437,8 @@ static uint64_t monotonic_ns(void)
 // key init / mode-change / perf events fopen-append. Phone-side path
 // is /sdcard/Android/data/com.piinsta.debug/files/viple_vkbe_status.log
 // — accessible via Files app without storage permission.
+// §REVIEW-1215 R043：不修——g_status_log 沒有加鎖；Java 端在建立渲染執行緒前設定 log、destroy 先 join 再在 renderLock 內
+// 呼叫 nativeDestroy，目前沒有並行存取。以後若要在串流中從別的執行緒換 log，要先補鎖。
 static FILE* g_status_log = NULL;
 static void status_log(const char* fmt, ...)
 {
@@ -1626,12 +1628,14 @@ static int init_render_resources(vk_backend_t* be)
 
 static void destroy_render_resources(vk_backend_t* be)
 {
-    if (!be->renderInitialized) return;
+    // §REVIEW-1215 R043：不用 renderInitialized 提早返回。init_render_resources 半途失敗時
+    // 旗標還是 0，但已建立的 semaphore／cmdPool 仍要逐項檢查 handle 後釋放，不然會洩漏。
     if (be->vkQueueWaitIdle && be->graphicsQueue) be->vkQueueWaitIdle(be->graphicsQueue);
     if (be->cmdPool && be->vkDestroyCommandPool) {
         be->vkDestroyCommandPool(be->device, be->cmdPool, NULL);
         be->cmdPool = VK_NULL_HANDLE;
     }
+    be->cmdBuffer = VK_NULL_HANDLE;
     if (be->acquireSem && be->vkDestroySemaphore) {
         be->vkDestroySemaphore(be->device, be->acquireSem, NULL);
         be->acquireSem = VK_NULL_HANDLE;
@@ -1687,6 +1691,7 @@ static int sanity_present(vk_backend_t* be)
     }
 
     int rc = -1;
+    int submitted = 0;  // §REVIEW-1215 R043：送出成功後若中途失敗（例如 present 失敗），cleanup 前要先等 queue 閒置再銷毀 pool／semaphore
     VkSemaphore acquireSem = VK_NULL_HANDLE;
     VkSemaphore renderDoneSem = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -1804,6 +1809,7 @@ static int sanity_present(vk_backend_t* be)
         LOGE("sanity_present: vkQueueSubmit failed");
         goto cleanup;
     }
+    submitted = 1;
 
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -1828,6 +1834,9 @@ static int sanity_present(vk_backend_t* be)
     rc = 0;
 
 cleanup:
+    // §REVIEW-1215 R043：已送出但後續失敗（present 失敗／acquire 外的錯誤）時，必須先等 GPU 做完再銷毀
+    // 仍被 command buffer 使用的 pool 與 semaphore，原本直接銷毀是未定義行為。
+    if (submitted) vkQueueWaitIdle(be->graphicsQueue);
     if (pool) vkDestroyCommandPool(be->device, pool, NULL);
     if (acquireSem) vkDestroySemaphore(be->device, acquireSem, NULL);
     if (renderDoneSem) vkDestroySemaphore(be->device, renderDoneSem, NULL);
@@ -2323,16 +2332,21 @@ static int allocate_storage_image(vk_backend_t* be,
     };
     if (be->vkCreateImage(be->device, &ici, NULL, outImage) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkCreateImage(%dx%d fmt=%d) failed", w, h, format);
+        *outImage = VK_NULL_HANDLE;
         return -1;
     }
 
     VkMemoryRequirements mreq;
     be->vkGetImageMemoryRequirements(be->device, *outImage, &mreq);
 
+    // §REVIEW-1215 R043：以下任何一步失敗都先釋放這次已建立的 image／memory，再重設輸出欄位；
+    // 原本直接 return，呼叫端（fInitialized=0）的 destroy 又提早返回，這些 handle 永遠不會被回收。
     int memType = pick_memory_type(be, mreq.memoryTypeBits);
     if (memType < 0) {
         LOGE("[VKBE-COMPUTE] no compatible memory type for fmt=%d (mask=0x%x)",
              format, mreq.memoryTypeBits);
+        be->vkDestroyImage(be->device, *outImage, NULL);
+        *outImage = VK_NULL_HANDLE;
         return -1;
     }
     VkMemoryAllocateInfo mai = {
@@ -2343,10 +2357,17 @@ static int allocate_storage_image(vk_backend_t* be,
     if (be->vkAllocateMemory(be->device, &mai, NULL, outMem) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkAllocateMemory(size=%llu) failed",
              (unsigned long long)mreq.size);
+        *outMem = VK_NULL_HANDLE;
+        be->vkDestroyImage(be->device, *outImage, NULL);
+        *outImage = VK_NULL_HANDLE;
         return -1;
     }
     if (be->vkBindImageMemory(be->device, *outImage, *outMem, 0) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkBindImageMemory failed");
+        be->vkFreeMemory(be->device, *outMem, NULL);
+        be->vkDestroyImage(be->device, *outImage, NULL);
+        *outMem = VK_NULL_HANDLE;
+        *outImage = VK_NULL_HANDLE;
         return -1;
     }
 
@@ -2367,6 +2388,11 @@ static int allocate_storage_image(vk_backend_t* be,
     };
     if (be->vkCreateImageView(be->device, &ivci, NULL, outView) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkCreateImageView failed");
+        *outView = VK_NULL_HANDLE;
+        be->vkFreeMemory(be->device, *outMem, NULL);
+        be->vkDestroyImage(be->device, *outImage, NULL);
+        *outMem = VK_NULL_HANDLE;
+        *outImage = VK_NULL_HANDLE;
         return -1;
     }
     return 0;
@@ -2375,11 +2401,22 @@ static int allocate_storage_image(vk_backend_t* be,
 static int init_compute_pipelines(vk_backend_t* be)
 {
     if (be->fInitialized) return 0;
+    // §REVIEW-1215 R043：render resources（cmdPool／cmdBuffer／semaphore）沒建起來或 PFN 缺漏時，
+    // 後面把 NULL cmdBuffer 傳進 vkResetCommandBuffer／vkBeginCommandBuffer 會直接崩潰；
+    // 缺少就回失敗，讓圖形路徑維持 clear-only／single fallback。
+    if (!be->renderInitialized || !be->cmdBuffer ||
+        !be->vkResetCommandBuffer || !be->vkBeginCommandBuffer || !be->vkEndCommandBuffer ||
+        !be->vkCmdPipelineBarrier || !be->vkCmdClearColorImage ||
+        !be->vkAllocateCommandBuffers || !be->vkCreateSemaphore || !be->vkDestroySemaphore ||
+        !be->vkQueueSubmit || !be->vkQueueWaitIdle) {
+        LOGW("[VKBE-COMPUTE] render resources not ready; skipping compute init");
+        goto fail;
+    }
     if (!be->ycbcrInitialized) {
         LOGW("[VKBE-COMPUTE] init called before ycbcr sampler is ready; skipping");
-        return -1;
+        goto fail;
     }
-    if (load_compute_procs(be) != 0) return -1;
+    if (load_compute_procs(be) != 0) goto fail;
 
     // Block size constant — must match the .comp shaders + GLES path.
     const uint32_t BLOCK_SIZE = 64;
@@ -2392,22 +2429,22 @@ static int init_compute_pipelines(vk_backend_t* be)
     //    rgba8 at video size; the 3 motion fields are r32i at mv size.)
     if (allocate_storage_image(be, VK_FORMAT_R8G8B8A8_UNORM, W, H,
                                 &be->fImage[FRUC_IMG_CURR], &be->fImageMem[FRUC_IMG_CURR], &be->fImageView[FRUC_IMG_CURR]) != 0)
-        return -1;
+        goto fail;
     if (allocate_storage_image(be, VK_FORMAT_R8G8B8A8_UNORM, W, H,
                                 &be->fImage[FRUC_IMG_PREV], &be->fImageMem[FRUC_IMG_PREV], &be->fImageView[FRUC_IMG_PREV]) != 0)
-        return -1;
+        goto fail;
     if (allocate_storage_image(be, VK_FORMAT_R32_SINT, mvW, mvH,
                                 &be->fImage[FRUC_IMG_MV], &be->fImageMem[FRUC_IMG_MV], &be->fImageView[FRUC_IMG_MV]) != 0)
-        return -1;
+        goto fail;
     if (allocate_storage_image(be, VK_FORMAT_R32_SINT, mvW, mvH,
                                 &be->fImage[FRUC_IMG_PREV_MV], &be->fImageMem[FRUC_IMG_PREV_MV], &be->fImageView[FRUC_IMG_PREV_MV]) != 0)
-        return -1;
+        goto fail;
     if (allocate_storage_image(be, VK_FORMAT_R32_SINT, mvW, mvH,
                                 &be->fImage[FRUC_IMG_FILT_MV], &be->fImageMem[FRUC_IMG_FILT_MV], &be->fImageView[FRUC_IMG_FILT_MV]) != 0)
-        return -1;
+        goto fail;
     if (allocate_storage_image(be, VK_FORMAT_R8G8B8A8_UNORM, W, H,
                                 &be->fImage[FRUC_IMG_INTERP], &be->fImageMem[FRUC_IMG_INTERP], &be->fImageView[FRUC_IMG_INTERP]) != 0)
-        return -1;
+        goto fail;
 
     // 2. Linear sampler for the rgba8 / r32i storage-image bindings on the
     //    ME / mv_median / warp pipelines. CLAMP_TO_EDGE so warp's
@@ -2425,7 +2462,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     };
     if (be->vkCreateSampler(be->device, &sci, NULL, &be->fLinearSampler) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkCreateSampler(linear) failed");
-        return -1;
+        goto fail;
     }
 
     // 3. Shader modules (4 pipelines × 1 module each).
@@ -2443,7 +2480,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         };
         if (be->vkCreateShaderModule(be->device, &smci, NULL, &be->fShader[i]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] vkCreateShaderModule(%s) failed", shaders[i].name);
-            return -1;
+            goto fail;
         }
     }
 
@@ -2468,7 +2505,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateDescriptorSetLayout(be->device, &dslci, NULL,
                                              &be->fDescLayout[FRUC_PIPE_YCBCR]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] descset_layout[ycbcr] failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -2494,7 +2531,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateDescriptorSetLayout(be->device, &dslci, NULL,
                                              &be->fDescLayout[FRUC_PIPE_ME]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] descset_layout[me] failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -2514,7 +2551,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateDescriptorSetLayout(be->device, &dslci, NULL,
                                              &be->fDescLayout[FRUC_PIPE_MV_MEDIAN]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] descset_layout[mv_median] failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -2540,7 +2577,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateDescriptorSetLayout(be->device, &dslci, NULL,
                                              &be->fDescLayout[FRUC_PIPE_WARP]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] descset_layout[warp] failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -2567,7 +2604,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         };
         if (be->vkCreatePipelineLayout(be->device, &plci, NULL, &be->fPipeLayout[i]) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] vkCreatePipelineLayout[%d] failed", i);
-            return -1;
+            goto fail;
         }
     }
 
@@ -2586,7 +2623,7 @@ static int init_compute_pipelines(vk_backend_t* be)
                                       FRUC_NUM_PIPELINES, cpci, NULL,
                                       be->fPipeline) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkCreateComputePipelines failed");
-        return -1;
+        goto fail;
     }
 
     // 6.5. §I.C.5.a quality-preset variants: build extra Q0 / Q2 modules
@@ -2621,7 +2658,7 @@ static int init_compute_pipelines(vk_backend_t* be)
             };
             if (be->vkCreateShaderModule(be->device, &smciMe, NULL, &be->fMeShaderQ[q]) != VK_SUCCESS) {
                 LOGE("[VKBE-COMPUTE] vkCreateShaderModule(me_q%d) failed", q);
-                return -1;
+                goto fail;
             }
             VkShaderModuleCreateInfo smciWarp = {
                 .sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -2630,7 +2667,7 @@ static int init_compute_pipelines(vk_backend_t* be)
             };
             if (be->vkCreateShaderModule(be->device, &smciWarp, NULL, &be->fWarpShaderQ[q]) != VK_SUCCESS) {
                 LOGE("[VKBE-COMPUTE] vkCreateShaderModule(warp_q%d) failed", q);
-                return -1;
+                goto fail;
             }
         }
 
@@ -2654,11 +2691,16 @@ static int init_compute_pipelines(vk_backend_t* be)
             cpciExtra[i].stage.pName  = "main";
             cpciExtra[i].layout       = layouts[i];
         }
-        VkPipeline outPipes[4];
+        VkPipeline outPipes[4] = {0};
         if (be->vkCreateComputePipelines(be->device, VK_NULL_HANDLE,
                                           4, cpciExtra, NULL, outPipes) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] vkCreateComputePipelines(Q0+Q2) failed");
-            return -1;
+            // §REVIEW-1215 R043：批次建立失敗時已成功的那幾條 pipeline 可能已寫進 outPipes，
+            // 逐一銷毀，不能只回報失敗後放掉。
+            for (int i = 0; i < 4; i++) {
+                if (outPipes[i]) be->vkDestroyPipeline(be->device, outPipes[i], NULL);
+            }
+            goto fail;
         }
         be->fMePipelineQ[0]   = outPipes[0];
         be->fWarpPipelineQ[0] = outPipes[1];
@@ -2683,7 +2725,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     };
     if (be->vkCreateDescriptorPool(be->device, &dpci, NULL, &be->fDescPool) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkCreateDescriptorPool failed");
-        return -1;
+        goto fail;
     }
     VkDescriptorSetAllocateInfo dsai = {
         .sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -2693,7 +2735,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     };
     if (be->vkAllocateDescriptorSets(be->device, &dsai, be->fDescSet) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] vkAllocateDescriptorSets failed");
-        return -1;
+        goto fail;
     }
 
     // 8. Static descriptor writes. Everything except ycbcr binding 0
@@ -2758,7 +2800,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     };
     if (be->vkBeginCommandBuffer(be->cmdBuffer, &bbi_init) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] init clear: vkBeginCommandBuffer failed");
-        return -1;
+        goto fail;
     }
     VkImageMemoryBarrier toGeneral[FRUC_NUM_IMAGES];
     for (int i = 0; i < FRUC_NUM_IMAGES; i++) {
@@ -2811,7 +2853,7 @@ static int init_compute_pipelines(vk_backend_t* be)
 
     if (be->vkEndCommandBuffer(be->cmdBuffer) != VK_SUCCESS) {
         LOGE("[VKBE-COMPUTE] init clear: vkEndCommandBuffer (gfx) failed");
-        return -1;
+        goto fail;
     }
 
     VkCommandBufferAllocateInfo cbai_init2 = {
@@ -2823,7 +2865,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     VkCommandBuffer cmdInitCompute = VK_NULL_HANDLE;
     if (be->vkAllocateCommandBuffers(be->device, &cbai_init2, &cmdInitCompute) != VK_SUCCESS) {
         LOGE("[VKBE-D21] init clear: vkAllocateCommandBuffers (compute) failed");
-        return -1;
+        goto fail;
     }
     VkCommandBufferBeginInfo bbi_init2 = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -2831,7 +2873,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     };
     if (be->vkBeginCommandBuffer(cmdInitCompute, &bbi_init2) != VK_SUCCESS) {
         LOGE("[VKBE-D21] init clear: vkBeginCommandBuffer (compute) failed");
-        return -1;
+        goto fail;
     }
     VkMemoryBarrier mb_init = {
         .sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -2843,7 +2885,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         0, 1, &mb_init, 0, NULL, 0, NULL);
     if (be->vkEndCommandBuffer(cmdInitCompute) != VK_SUCCESS) {
         LOGE("[VKBE-D21] init clear: vkEndCommandBuffer (compute) failed");
-        return -1;
+        goto fail;
     }
 
     VkSemaphore semInitHandoff = VK_NULL_HANDLE;
@@ -2854,7 +2896,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateSemaphore(be->device, &sci_init, NULL,
                                    &semInitHandoff) != VK_SUCCESS) {
             LOGE("[VKBE-D21] init clear: vkCreateSemaphore failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -2869,7 +2911,7 @@ static int init_compute_pipelines(vk_backend_t* be)
                            VK_NULL_HANDLE) != VK_SUCCESS) {
         LOGE("[VKBE-D21] init clear: vkQueueSubmit (gfx) failed");
         be->vkDestroySemaphore(be->device, semInitHandoff, NULL);
-        return -1;
+        goto fail;
     }
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -2887,7 +2929,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         // gfx submit was already accepted — drain it before destroying the sem.
         be->vkQueueWaitIdle(be->graphicsQueue);
         be->vkDestroySemaphore(be->device, semInitHandoff, NULL);
-        return -1;
+        goto fail;
     }
 
     be->vkQueueWaitIdle(be->computeQueue);
@@ -2927,7 +2969,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateDescriptorSetLayout(be->device, &dslci, NULL,
                                              &be->fInterpDescLayout) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] interp graphics: descset_layout failed");
-            return -1;
+            goto fail;
         }
     }
     {
@@ -2939,7 +2981,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         };
         if (be->vkAllocateDescriptorSets(be->device, &dsai, &be->fInterpDescSet) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] interp graphics: AllocateDescriptorSets failed");
-            return -1;
+            goto fail;
         }
         VkDescriptorImageInfo iiInterpDisplay = {
             .sampler     = VK_NULL_HANDLE,
@@ -2973,7 +3015,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         };
         if (be->vkCreatePipelineLayout(be->device, &plci, NULL, &be->fInterpPipeLayout) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] interp graphics: vkCreatePipelineLayout failed");
-            return -1;
+            goto fail;
         }
     }
     {
@@ -3035,7 +3077,7 @@ static int init_compute_pipelines(vk_backend_t* be)
         if (be->vkCreateGraphicsPipelines(be->device, VK_NULL_HANDLE, 1, &gpci, NULL,
                                            &be->fInterpPipeline) != VK_SUCCESS) {
             LOGE("[VKBE-COMPUTE] interp graphics: vkCreateGraphicsPipelines failed");
-            return -1;
+            goto fail;
         }
     }
 
@@ -3045,7 +3087,7 @@ static int init_compute_pipelines(vk_backend_t* be)
     // staying as-is and stay on single-present graphics pipeline.
     if (init_in_flight_ring(be) != 0) {
         LOGE("[VKBE-COMPUTE] in-flight ring init failed; compute path disabled");
-        return -1;
+        goto fail;
     }
 
     LOGI("[VKBE-COMPUTE] init done: 6 storage images (W=%u H=%u, mvW=%u mvH=%u), "
@@ -3055,6 +3097,12 @@ static int init_compute_pipelines(vk_backend_t* be)
          W, H, mvW, mvH);
     be->fInitialized = 1;
     return 0;
+
+fail:
+    // §REVIEW-1215 R043：建立途徑任何一步失敗都回收已建立的 handle；destroy_compute_pipelines
+    // 已改成逐項檢查 handle，不再因 fInitialized=0 提早返回而漏光整組 GPU 資源。
+    destroy_compute_pipelines(be);
+    return -1;
 }
 
 static int init_in_flight_ring(vk_backend_t* be)
@@ -3069,7 +3117,7 @@ static int init_in_flight_ring(vk_backend_t* be)
     if (!be->vkCreateFence || !be->vkDestroyFence ||
         !be->vkWaitForFences || !be->vkResetFences) {
         LOGE("[VKBE-RING] fence PFNs missing");
-        return -1;
+        goto fail_ring;
     }
 
     // Allocate VK_FRAMES_IN_FLIGHT cmdbuffers from the existing pool.
@@ -3081,7 +3129,7 @@ static int init_in_flight_ring(vk_backend_t* be)
     };
     if (be->vkAllocateCommandBuffers(be->device, &cbai, be->fSlotCmdBuf) != VK_SUCCESS) {
         LOGE("[VKBE-RING] vkAllocateCommandBuffers failed");
-        return -1;
+        goto fail_ring;
     }
 
     // §I.D Phase D.2.2/D.2.3: per-slot compute cmd buffer.  Same pool / same
@@ -3089,7 +3137,7 @@ static int init_in_flight_ring(vk_backend_t* be)
     // submitted on any queue from that family, so no second pool needed.
     if (be->vkAllocateCommandBuffers(be->device, &cbai, be->fSlotComputeCmdBuf) != VK_SUCCESS) {
         LOGE("[VKBE-RING] vkAllocateCommandBuffers (compute slot) failed");
-        return -1;
+        goto fail_ring;
     }
 
     // Per slot: 2 acquireSems (one per pass) + 2 renderDoneSems + 1 fence
@@ -3108,17 +3156,17 @@ static int init_in_flight_ring(vk_backend_t* be)
                 be->vkCreateSemaphore(be->device, &sci, NULL,
                                        &be->fSlotRenderDoneSem[i][p]) != VK_SUCCESS) {
                 LOGE("[VKBE-RING] vkCreateSemaphore[%u][%d] failed", i, p);
-                return -1;
+                goto fail_ring;
             }
         }
         if (be->vkCreateSemaphore(be->device, &sci, NULL,
                                    &be->fSlotComputeDoneSem[i]) != VK_SUCCESS) {
             LOGE("[VKBE-RING] vkCreateSemaphore (computeDone[%u]) failed", i);
-            return -1;
+            goto fail_ring;
         }
         if (be->vkCreateFence(be->device, &fci, NULL, &be->fSlotInFlightFence[i]) != VK_SUCCESS) {
             LOGE("[VKBE-RING] vkCreateFence[%u] failed", i);
-            return -1;
+            goto fail_ring;
         }
     }
 
@@ -3128,11 +3176,19 @@ static int init_in_flight_ring(vk_backend_t* be)
          "2 renderDoneSem + 1 computeDoneSem + 1 fence)",
          VK_FRAMES_IN_FLIGHT);
     return 0;
+
+fail_ring:
+    // §REVIEW-1215 R043：建立半途失敗（半數 semaphore／fence 已建）要把已建立的收掉，
+    // 不能直接 return -1 讓 fRingInitialized=0 的 destroy 提早返回而漏掉。
+    destroy_in_flight_ring(be);
+    return -1;
 }
 
 static void destroy_in_flight_ring(vk_backend_t* be)
 {
-    if (!be->fRingInitialized) return;
+    // §REVIEW-1215 R043：不再因 fRingInitialized==0 提早返回；init 半途失敗時旗標還是 0，
+    // 但已建立的 semaphore／fence 仍要逐項檢查 handle／PFN 後釋放。
+    int hadRing = be->fRingInitialized;
 
     // §REVIEW-1104：釋放 in-flight ring 資源前先等待佇列與各 slot 之 fence 完成，確保 GPU 取樣與 compute 工作皆已結束
     if (be->vkQueueWaitIdle) {
@@ -3148,43 +3204,46 @@ static void destroy_in_flight_ring(vk_backend_t* be)
             if (be->fSlotInFlightFence[i] && be->vkWaitForFences) {
                 be->vkWaitForFences(be->device, 1, &be->fSlotInFlightFence[i], VK_TRUE, UINT64_MAX);
             }
-            if (be->fSlotPendingView[i]) be->vkDestroyImageView(be->device, be->fSlotPendingView[i], NULL);
-            if (be->fSlotPendingImg[i])  be->vkDestroyImage(be->device, be->fSlotPendingImg[i], NULL);
-            if (be->fSlotPendingMem[i])  be->vkFreeMemory(be->device, be->fSlotPendingMem[i], NULL);
+            if (be->fSlotPendingView[i] && be->vkDestroyImageView) be->vkDestroyImageView(be->device, be->fSlotPendingView[i], NULL);
+            if (be->fSlotPendingImg[i] && be->vkDestroyImage) be->vkDestroyImage(be->device, be->fSlotPendingImg[i], NULL);
+            if (be->fSlotPendingMem[i] && be->vkFreeMemory) be->vkFreeMemory(be->device, be->fSlotPendingMem[i], NULL);
             be->fSlotPendingView[i] = VK_NULL_HANDLE;
             be->fSlotPendingImg[i]  = VK_NULL_HANDLE;
             be->fSlotPendingMem[i]  = VK_NULL_HANDLE;
             be->fSlotHasPending[i]  = 0;
         }
-        if (be->fSlotInFlightFence[i]) {
+        if (be->fSlotInFlightFence[i] && be->vkDestroyFence) {
             be->vkDestroyFence(be->device, be->fSlotInFlightFence[i], NULL);
-            be->fSlotInFlightFence[i] = VK_NULL_HANDLE;
         }
+        be->fSlotInFlightFence[i] = VK_NULL_HANDLE;
         for (int p = 0; p < 2; p++) {
-            if (be->fSlotAcquireSem[i][p]) {
+            if (be->fSlotAcquireSem[i][p] && be->vkDestroySemaphore) {
                 be->vkDestroySemaphore(be->device, be->fSlotAcquireSem[i][p], NULL);
-                be->fSlotAcquireSem[i][p] = VK_NULL_HANDLE;
             }
-            if (be->fSlotRenderDoneSem[i][p]) {
+            be->fSlotAcquireSem[i][p] = VK_NULL_HANDLE;
+            if (be->fSlotRenderDoneSem[i][p] && be->vkDestroySemaphore) {
                 be->vkDestroySemaphore(be->device, be->fSlotRenderDoneSem[i][p], NULL);
-                be->fSlotRenderDoneSem[i][p] = VK_NULL_HANDLE;
             }
+            be->fSlotRenderDoneSem[i][p] = VK_NULL_HANDLE;
         }
-        if (be->fSlotComputeDoneSem[i]) {
+        if (be->fSlotComputeDoneSem[i] && be->vkDestroySemaphore) {
             be->vkDestroySemaphore(be->device, be->fSlotComputeDoneSem[i], NULL);
-            be->fSlotComputeDoneSem[i] = VK_NULL_HANDLE;
         }
+        be->fSlotComputeDoneSem[i] = VK_NULL_HANDLE;
         // cmdbufs are freed implicitly when cmdPool is destroyed.
         be->fSlotCmdBuf[i]        = VK_NULL_HANDLE;
         be->fSlotComputeCmdBuf[i] = VK_NULL_HANDLE;
     }
     be->fRingInitialized = 0;
-    LOGI("[VKBE-RING] destroyed");
+    if (hadRing) LOGI("[VKBE-RING] destroyed");
 }
 
 static void destroy_compute_pipelines(vk_backend_t* be)
 {
-    if (!be->fInitialized) return;
+    // §REVIEW-1215 R043：不再因 fInitialized==0 提早返回。init 半途失敗時旗標是 0，
+    // 原本整個函式跳過，已建立的影像／memory／shader／layout／pipeline／pool 全洩漏。
+    // 下面每一項都個別檢查 handle，任何時候呼叫都安全（destroy_in_flight_ring 同樣處理）。
+    int hadAny = be->fInitialized || be->fRingInitialized;
 
     // §I.D — drain ring first so any in-flight GPU work using compute
     // resources finishes before we tear them down.
@@ -3249,7 +3308,7 @@ static void destroy_compute_pipelines(vk_backend_t* be)
         be->fImageMem[i]  = VK_NULL_HANDLE;
     }
     be->fInitialized = 0;
-    LOGI("[VKBE-COMPUTE] destroyed");
+    if (hadAny) LOGI("[VKBE-COMPUTE] destroyed");
 }
 
 // ============================================================
@@ -3429,6 +3488,8 @@ static int dispatch_fruc(vk_backend_t* be, VkImageView ahbView)
 
 // ---------- B.2c.3a: per-frame steady-state clear+present ----------
 
+// §REVIEW-1215 R043：不修——vkQueuePresentKHR 失敗（本檔各個 present 呼叫點）維持「印警告、下一幀再試」；
+// 改成失敗一次就停用 swapchain 的話上層不會重建 backend，偶發的錯誤碼會讓整場畫面停住，要實機與不同驅動驗過才能改。
 static int render_clear_frame(vk_backend_t* be)
 {
     if (!be->renderInitialized) return -1;
@@ -3687,6 +3748,11 @@ static void ring_release_acquired(vk_backend_t* be, uint32_t slot, uint32_t coun
 // Per-frame video render: import AHB → bind → draw → present → cleanup.
 static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
 {
+    // §REVIEW-1215 R043：render resources 沒建起來（cmdBuffer／render PFN 不可用）時不能進
+    // lazy pipeline 或 ring／single 路徑，否則會把 NULL cmdBuffer 傳進 Vulkan；交給
+    // render_clear_frame（renderInitialized==0 時直接回 -1，不碰任何 handle）。
+    if (!be->renderInitialized) return render_clear_frame(be);
+
     // First-frame lazy init of pipeline once we know the externalFormat
     // from the AHB. ensure_ycbcr_sampler runs first (called by import).
     if (!be->graphicsInitialized) {
@@ -3735,6 +3801,8 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
 
     // Update descriptor set: combined image sampler binding 0 → (sampler
     // is immutable in the layout; we only fill imageView + layout).
+    // §REVIEW-1215 R043：已知本 descriptor 與 dispatch_fruc 的 ycbcr descriptor、FRUC 中間影像為
+    // 兩個 in-flight slot 共用，且在等本 slot fence 前就更新；不修的原因見下方 fast path 的取捨註解。
     VkDescriptorImageInfo dii = {
         .sampler     = VK_NULL_HANDLE,
         .imageView   = viewIn,
@@ -3870,6 +3938,11 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
 
     // ============================================================
     // §I.D — fast path: dual-present via in-flight ring (NO waitIdle)
+    // §REVIEW-1215 R043：不修——兩個 in-flight slot 共用 be->descSet／fDescSet／FRUC 中間影像，
+    // 且 descriptor 在等本 slot fence（兩幀前）之前就更新，上一幀可能仍在 GPU 上使用這些
+    // descriptor／影像；不修的原因：完整修法需把影像與 descriptor 改成 per-slot
+    // 並重做 prev 輪替與時序狀態，直接等上一幀 fence 則會吃掉 §I.D 的重疊、輸入幀率可能退回去，
+    // 且屬實驗路徑（預設關閉）需實機與不同驅動驗證，留待使用者決定取捨。
     // §I.D.b — degrades to single present when input fps ≈ display fps
     // iter 4 — host timing entry timestamp captured here; exit recorded
     //          before return 0; ring sorted + p50/p90/p99 every 120 frames.

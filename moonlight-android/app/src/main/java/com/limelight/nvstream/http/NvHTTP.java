@@ -371,7 +371,9 @@ public class NvHTTP {
                 currentTag.pop();
                 break;
             case (XmlPullParser.TEXT):
-                if (currentTag.peek().equals(tagname)) {
+                // §REVIEW-1215 R040：`<root>` 前或 `</root>` 後也可能有合法的空白文字節點，
+                // 這時堆疊是空的；原本 currentTag.peek() 會丟 EmptyStackException 衝出呼叫端。
+                if (!currentTag.isEmpty() && currentTag.peek().equals(tagname)) {
                     return xpp.getText();
                 }
                 break;
@@ -452,8 +454,10 @@ public class NvHTTP {
                 }
                 try {
                     verifyResponseStatus(xpp);
-                } catch (NumberFormatException e) {
+                } catch (NumberFormatException | XmlPullParserException e) {
                     // 為什麼吞掉：不是數字就交給 gamesession，不另外發明一種失敗。
+                    // §REVIEW-1215 R040：verifyResponseStatus 已把 NumberFormatException 換成 XmlPullParserException；
+                    // 這裡維持原本「格式不對就交給 gamesession」的行為。
                     return;
                 }
                 return;
@@ -462,12 +466,19 @@ public class NvHTTP {
         }
     }
 
-    private static void verifyResponseStatus(XmlPullParser xpp) throws HostHttpResponseException {
+    private static void verifyResponseStatus(XmlPullParser xpp) throws HostHttpResponseException, XmlPullParserException {
         // We use Long.parseLong() because in rare cases GFE can send back a status code of
         // 0xFFFFFFFF, which will cause Integer.parseInt() to throw a NumberFormatException due
         // to exceeding Integer.MAX_VALUE. We'll get the desired error code of -1 by just casting
         // the resulting long into an int.
-        int statusCode = (int)Long.parseLong(xpp.getAttributeValue(XmlPullParser.NO_NAMESPACE, "status_code"));
+        // §REVIEW-1215 R040：屬性缺少或不是數字時 Long.parseLong 會丟 unchecked 例外，衝出連線執行緒；
+        // 轉成既有錯誤處理認得的 XmlPullParserException（Malformed XML），UI 才會離開「連線中」。
+        int statusCode;
+        try {
+            statusCode = (int)Long.parseLong(xpp.getAttributeValue(XmlPullParser.NO_NAMESPACE, "status_code"));
+        } catch (NumberFormatException e) {
+            throw new XmlPullParserException("Malformed host response status code");
+        }
         if (statusCode != 200) {
             String statusMsg = xpp.getAttributeValue(XmlPullParser.NO_NAMESPACE, "status_message");
             if (statusCode == -1 && "Invalid".equals(statusMsg)) {
@@ -725,6 +736,12 @@ public class NvHTTP {
         return openHttpConnectionToString(client, baseUrl, path, null);
     }
 
+    // §REVIEW-1215 R040：/pair、/launch、/resume 的 query 帶 rikey／配對握手資料，回應也有配對秘密。
+    // debug build 的 verbose 原本把完整 URL 與回應印進 logcat／匿名 log；這幾個路徑改成不印敏感內容。
+    private static boolean isSensitiveVerbosePath(String path) {
+        return "pair".equals(path) || "launch".equals(path) || "resume".equals(path);
+    }
+
     private String openHttpConnectionToString(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         try {
             ResponseBody resp = openHttpConnection(client, baseUrl, path, query);
@@ -732,14 +749,23 @@ public class NvHTTP {
             resp.close();
 
             if (verbose && !path.equals("serverinfo")) {
-                LimeLog.info(getCompleteUrl(baseUrl, path, query)+" -> "+respString);
+                if (isSensitiveVerbosePath(path)) {
+                    LimeLog.info(path + " -> <" + respString.length() + " chars; query and response redacted>");
+                } else {
+                    LimeLog.info(getCompleteUrl(baseUrl, path, query)+" -> "+respString);
+                }
             }
 
             return respString;
         } catch (IOException e) {
             if (verbose && !path.equals("serverinfo")) {
-                LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
-                e.printStackTrace();
+                if (isSensitiveVerbosePath(path)) {
+                    // 例外的 message 也可能帶完整 URL（含 rikey），只記類別名。
+                    LimeLog.warning(path + " failed: " + e.getClass().getSimpleName());
+                } else {
+                    LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
+                    e.printStackTrace();
+                }
             }
             
             throw e;
@@ -765,7 +791,12 @@ public class NvHTTP {
         // MaxLumaPixelsH264 wasn't present on old GFE versions
         String str = getXmlString(serverInfo, "MaxLumaPixelsH264", false);
         if (str != null) {
-            return Long.parseLong(str);
+            // §REVIEW-1215 R040：主機回了非數字時原本丟 unchecked NumberFormatException；當成沒這個欄位。
+            try {
+                return Long.parseLong(str.trim());
+            } catch (NumberFormatException e) {
+                return 0;
+            }
         } else {
             return 0;
         }
@@ -775,7 +806,12 @@ public class NvHTTP {
         // MaxLumaPixelsHEVC wasn't present on old GFE versions
         String str = getXmlString(serverInfo, "MaxLumaPixelsHEVC", false);
         if (str != null) {
-            return Long.parseLong(str);
+            // §REVIEW-1215 R040：同上，非數字當成 0，不要讓輪詢或連線執行緒被 unchecked 例外結束。
+            try {
+                return Long.parseLong(str.trim());
+            } catch (NumberFormatException e) {
+                return 0;
+            }
         } else {
             return 0;
         }
@@ -793,7 +829,13 @@ public class NvHTTP {
         // ServerCodecModeSupport wasn't present on old GFE versions
         String str = getXmlString(serverInfo, "ServerCodecModeSupport", false);
         if (str != null) {
-            return Long.parseLong(str);
+            // §REVIEW-1215 R040：startApp() 直接拿這個值做位元運算，主機回非數字時原本會讓連線執行緒
+            // 以 NumberFormatException 結束、UI 卡在連線中；格式不對就當成不支援（0）。
+            try {
+                return Long.parseLong(str.trim());
+            } catch (NumberFormatException e) {
+                return 0;
+            }
         } else {
             return 0;
         }
@@ -939,16 +981,23 @@ public class NvHTTP {
                 }
                 break;
             case (XmlPullParser.TEXT):
+                // §REVIEW-1215 R040：排版用的空白文字節點（`<root>` 與第一個 `<App>` 之間、或
+                // `</root>` 之後）會讓 appList 還是空的，原本 appList.getLast() 丟 NoSuchElementException；
+                // 堆疊為空時 currentTag.peek() 也會丟 EmptyStackException。兩個都先擋掉。
+                if (currentTag.isEmpty() || appList.isEmpty()) {
+                    break;
+                }
+                String tag = currentTag.peek();
                 NvApp app = appList.getLast();
-                if (currentTag.peek().equals("AppTitle")) {
+                if (tag.equals("AppTitle")) {
                     app.setAppName(xpp.getText());
-                } else if (currentTag.peek().equals("ID")) {
+                } else if (tag.equals("ID")) {
                     app.setAppId(xpp.getText());
-                } else if (currentTag.peek().equals("IsHdrSupported")) {
+                } else if (tag.equals("IsHdrSupported")) {
                     app.setHdrSupported(xpp.getText().equals("1"));
-                } else if (currentTag.peek().equals("IsVr")) {
+                } else if (tag.equals("IsVr")) {
                     app.setVr(xpp.getText().equals("1"));
-                } else if (currentTag.peek().equals("VrKind")) {
+                } else if (tag.equals("VrKind")) {
                     // §VR-UNIFY：only／optional；平面 app host 不送這個元素。
                     app.setVrKind(xpp.getText());
                 }
@@ -957,15 +1006,15 @@ public class NvHTTP {
                 // auto-import scanner. Upstream Sunshine never emits
                 // these tags, so older hosts just don't trigger these
                 // branches and the fields stay at their defaults.
-                else if (currentTag.peek().equals("Source")) {
+                else if (tag.equals("Source")) {
                     app.setSource(xpp.getText());
-                } else if (currentTag.peek().equals("SteamAppId")) {
+                } else if (tag.equals("SteamAppId")) {
                     app.setSteamAppId(xpp.getText());
-                } else if (currentTag.peek().equals("SteamOwners")) {
+                } else if (tag.equals("SteamOwners")) {
                     app.setSteamOwners(xpp.getText());
-                } else if (currentTag.peek().equals("LastPlayed")) {
+                } else if (tag.equals("LastPlayed")) {
                     app.setLastPlayed(xpp.getText());
-                } else if (currentTag.peek().equals("Playtime")) {
+                } else if (tag.equals("Playtime")) {
                     app.setPlaytimeMinutes(xpp.getText());
                 }
                 break;
@@ -1058,7 +1107,13 @@ public class NvHTTP {
         }
         int[] ret = new int[serverVersionSplit.length];
         for (int i = 0; i < ret.length; i++) {
-            ret[i] = Integer.parseInt(serverVersionSplit[i]);
+            // §REVIEW-1215 R040：主機回 "1.x.2.3" 這類非數字時原本丟 unchecked NumberFormatException，
+            // 配對執行緒（PcView 只接 XmlPullParserException／IOException）會直接結束；改用宣告內的例外。
+            try {
+                ret[i] = Integer.parseInt(serverVersionSplit[i].trim());
+            } catch (NumberFormatException e) {
+                throw new XmlPullParserException("Malformed server version field: " + serverVersion);
+            }
         }
         return ret;
     }
@@ -1365,6 +1420,11 @@ public class NvHTTP {
                 }
                 break;
             case XmlPullParser.TEXT: {
+                // §REVIEW-1215 R040：文件前後的空白文字節點會讓堆疊是空的，currentTag.peek() 原本丟
+                // EmptyStackException。沒有目前 tag 的文字節點直接忽略。
+                if (currentTag.isEmpty()) {
+                    break;
+                }
                 String tag = currentTag.peek();
                 String text = xpp.getText();
                 // current_user lives at root level (sibling of <profiles>)

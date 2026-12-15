@@ -110,12 +110,20 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                         return;
                     }
 
-                    LimeLog.info("NSD: Machine appeared: " + nsdServiceInfo.getServiceName());
+                    final String serviceName = nsdServiceInfo.getServiceName();
+                    LimeLog.info("NSD: Machine appeared: " + serviceName);
 
                     NsdManager.ServiceInfoCallback serviceInfoCallback = new NsdManager.ServiceInfoCallback() {
                         @Override
                         public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
                             LimeLog.severe("NSD: Service info callback registration failed: " + errorCode);
+                            // §REVIEW-1215 R040：註冊失敗的 callback 不能留在 map；否則之後 onServiceLost／
+                            // stopDiscovery() 會對它呼叫 unregisterServiceInfoCallback()，丟 IllegalArgumentException。
+                            synchronized (listenerLock) {
+                                if (serviceCallbacks.get(serviceName) == this) {
+                                    serviceCallbacks.remove(serviceName);
+                                }
+                            }
                             listener.notifyDiscoveryFailure(new RuntimeException("onServiceInfoCallbackRegistrationFailed(): " + errorCode));
                         }
 
@@ -133,11 +141,17 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
 
                         @Override
                         public void onServiceInfoCallbackUnregistered() {
+                            // §REVIEW-1215 R040：反註冊完成後把 map 收拾乾淨（含在註冊失敗以外被系統解除的情況）。
+                            synchronized (listenerLock) {
+                                if (serviceCallbacks.get(serviceName) == this) {
+                                    serviceCallbacks.remove(serviceName);
+                                }
+                            }
                         }
                     };
 
                     // §REVIEW-1104：若已有同名服務的舊 callback，先反註冊再註冊新 callback，防止重複註冊造成洩漏
-                    NsdManager.ServiceInfoCallback oldCallback = serviceCallbacks.remove(nsdServiceInfo.getServiceName());
+                    NsdManager.ServiceInfoCallback oldCallback = serviceCallbacks.remove(serviceName);
                     if (oldCallback != null) {
                         try {
                             nsdManager.unregisterServiceInfoCallback(oldCallback);
@@ -146,8 +160,15 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                         }
                     }
 
-                    nsdManager.registerServiceInfoCallback(nsdServiceInfo, executor, serviceInfoCallback);
-                    serviceCallbacks.put(nsdServiceInfo.getServiceName(), serviceInfoCallback);
+                    // §REVIEW-1215 R040：先放進 map 再註冊，註冊失敗的回呼（在 executor 執行）才一定
+                    // 找得到這一筆並移除；register 自己丟例外時也要把剛放進去的清掉。
+                    serviceCallbacks.put(serviceName, serviceInfoCallback);
+                    try {
+                        nsdManager.registerServiceInfoCallback(nsdServiceInfo, executor, serviceInfoCallback);
+                    } catch (RuntimeException e) {
+                        serviceCallbacks.remove(serviceName);
+                        throw e;
+                    }
                 }
             }
 
@@ -164,7 +185,13 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
 
                     NsdManager.ServiceInfoCallback serviceInfoCallback = serviceCallbacks.remove(nsdServiceInfo.getServiceName());
                     if (serviceInfoCallback != null) {
-                        nsdManager.unregisterServiceInfoCallback(serviceInfoCallback);
+                        // §REVIEW-1215 R040：註冊失敗的 callback 可能已在系統端無效，反註冊會丟
+                        // IllegalArgumentException；服務消失時不可因此讓 App 崩潰。
+                        try {
+                            nsdManager.unregisterServiceInfoCallback(serviceInfoCallback);
+                        } catch (IllegalArgumentException e) {
+                            LimeLog.warning("NSD: Service info callback already unregistered: " + e.getMessage());
+                        }
                     }
                 }
             }
@@ -209,7 +236,13 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
 
             // Unregister all service info callbacks
             for (NsdManager.ServiceInfoCallback callback : serviceCallbacks.values()) {
-                nsdManager.unregisterServiceInfoCallback(callback);
+                // §REVIEW-1215 R040：其中可能有註冊失敗（系統端沒有登記）的 callback，反註冊會丟
+                // IllegalArgumentException；stopDiscovery() 在 UI 生命週期執行緒，不能讓它衝出去。
+                try {
+                    nsdManager.unregisterServiceInfoCallback(callback);
+                } catch (IllegalArgumentException e) {
+                    LimeLog.warning("NSD: Service info callback already unregistered: " + e.getMessage());
+                }
             }
             serviceCallbacks.clear();
         }

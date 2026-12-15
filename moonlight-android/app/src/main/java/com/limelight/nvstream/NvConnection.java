@@ -59,6 +59,7 @@ public class NvConnection {
     private volatile boolean stopRequested = false;
     private final boolean isMonkey;
     private final Context appContext;
+    // §REVIEW-1215 R040：不修——relayTunnel 由 start 執行緒與 stop() 兩邊讀寫、沒有共同鎖；要把 relay 建線與停止整段原子化，需實機驗。
     private RelayTcpTunnel relayTunnel;  // VipleStream: RTSP tunnel for relay
     // §REVIEW-1104：記錄本次 serverinfo 或 launch/resume 是否走過 relay，stop() 清掉 relayTunnel 後旗標仍保留
     private volatile boolean usedRelay = false;
@@ -253,6 +254,7 @@ public class NvConnection {
 
     public void stop() {
         stopRequested = true;  // §REVIEW-1104：start 執行緒拿到 permit 後會看這個旗標
+        // §REVIEW-1215 R040：不修——stop() 無條件拆全域 MoonBridge、網路監看在鎖外釋放的順序維持原樣；改成只有擁有者才拆會動到所有串流的收尾順序，沒有實機驗過。
         stopMultipathNetworkWatch();  // §REVIEW-1104：釋放行動網路保活與網路監看
         // Interrupt any pending connection. This is thread-safe.
         MoonBridge.interruptConnection();
@@ -275,6 +277,22 @@ public class NvConnection {
         if (holdsConnectionPermit.compareAndSet(true, false)) {
             connectionAllowed.release();
         }
+    }
+
+    // §REVIEW-1215 R040：在取得 permit 之後才中止時，/launch 已經在 host 上把遊戲開起來了。
+    // /cancel 會做網路 I/O，不能放在 MoonBridge.class 鎖內等（stop() 也在等這把鎖），改成背景送一次。
+    private void cancelLaunchedAppInBackground() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider).quitApp();
+                    LimeLog.info("Left before the stream connection started: sent /cancel after the launch finished");
+                } catch (Exception e) {
+                    LimeLog.warning("Could not cancel the app that finished launching after we left: " + e.getMessage());
+                }
+            }
+        }, "NvConnection-cancel").start();
     }
 
     private InetAddress resolveServerAddress() throws IOException {
@@ -940,6 +958,15 @@ public class NvConnection {
                     context.connListener.displayMessage(e.getMessage());
                     context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_TCP_47984 | MoonBridge.ML_PORT_FLAG_TCP_47989, 0);
                     return;
+                } catch (RuntimeException e) {
+                    // §REVIEW-1215 R040：XML／欄位解析若還有未預期的 unchecked 例外，原本會讓這條執行緒
+                    // 直接結束，UI 永遠停在「連線中」。至少要把失敗回報給 Game／VrStreamActivity。
+                    e.printStackTrace();
+                    if (e.getMessage() != null) {
+                        context.connListener.displayMessage(e.getMessage());
+                    }
+                    context.connListener.stageFailed(appName, 0, 0);
+                    return;
                 }
 
                 ByteBuffer ib = ByteBuffer.allocate(16);
@@ -955,8 +982,17 @@ public class NvConnection {
                     return;
                 }
                 holdsConnectionPermit.set(true);
+                // §REVIEW-1215 R040：取得 permit 之後的準備工作（setupBridge、打洞、JNI）若丟未預期的
+                // RuntimeException，原本 permit 不會釋放、全域 bridge 也沒人拆；外層統一收尾並回報失敗。
+                try {
                 // §REVIEW-1104：連線還在準備時使用者就離開了（stop() 已跑過）：不要再建立連線，自己把 permit 還回去
                 if (stopRequested) {
+                    // §REVIEW-1215 R040：relay 的隧道是 startApp() 階段就建立好的。這裡直接返回前要先收掉，
+                    // 不然 stop() 當時看到的 relayTunnel 還是 null，WebSocket 與 socket 會永遠留著。
+                    if (relayTunnel != null) {
+                        relayTunnel.stopTunnel();
+                        relayTunnel = null;
+                    }
                     if (holdsConnectionPermit.compareAndSet(true, false)) {
                         connectionAllowed.release();
                     }
@@ -986,6 +1022,9 @@ public class NvConnection {
                         if (holdsConnectionPermit.compareAndSet(true, false)) {
                             connectionAllowed.release();
                         }
+                        // §REVIEW-1215 R040：跟上面取得 permit 後的分支一樣，/launch 已在 host 上完成，
+                        // 這裡只拆本機不送 /cancel 的話遊戲會留在 host 上佔 session。
+                        cancelLaunchedAppInBackground();
                         LimeLog.info("Left before the stream connection started; not connecting");
                         return;
                     }
@@ -1031,6 +1070,7 @@ public class NvConnection {
                         if (holdsConnectionPermit.compareAndSet(true, false)) {
                             connectionAllowed.release();
                         }
+                        // §REVIEW-1215 R040：不修——這一支是連線失敗而不是使用者離開，不送 /cancel；送了會把使用者接續中的遊戲關掉。
                         return;
                     }
 
@@ -1172,6 +1212,20 @@ public class NvConnection {
                         }
                         return;
                     }
+                }
+                } catch (RuntimeException e) {
+                    // §REVIEW-1215 R040：取得 permit 後的未預期例外，統一走 stop() 拆掉已建立的部分
+                    // （bridge、multipath callback、relay tunnel）並釋放 permit，再回報失敗。
+                    e.printStackTrace();
+                    try {
+                        stop();
+                    } catch (RuntimeException cleanupError) {
+                        LimeLog.warning("Cleanup after connection failure also failed: " + cleanupError.getMessage());
+                    }
+                    if (e.getMessage() != null) {
+                        context.connListener.displayMessage(e.getMessage());
+                    }
+                    context.connListener.stageFailed(appName, 0, 0);
                 }
             }
         }).start();
