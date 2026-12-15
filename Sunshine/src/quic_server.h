@@ -32,6 +32,7 @@
 // can't be forward-declared cleanly. Just include the full header.
 #include <picoquic.h>
 
+#include "audio_heartbeat.h"
 #include "quic_audio_starve.h"
 
 struct _reed_solomon;
@@ -65,6 +66,23 @@ namespace quic_server {
     QuicSession &operator=(const QuicSession &) = delete;
 
     bool sendDatagram(uint8_t flowType, const uint8_t *data, size_t len);
+
+    // §LOGFIX-1215 LD-038：音訊在 QUIC 佇列的進出（給音訊心跳 0x5512 用；任何執行緒都可以讀）。
+    // left 與 starving 由 IO 執行緒在 §AUDIO-QSTARVE 取樣時更新（每秒最多一次）。
+    struct AudioQueueStats {
+      uint64_t queued = 0;  ///< 進了 picoquic 佇列的音訊 datagram 累計
+      uint64_t trimmed = 0;  ///< 被 §AUD-Q-TRIM 淘汰的累計
+      uint64_t left = 0;  ///< 已離開佇列（交給 picoquic 送出）的累計
+      bool starving = false;  ///< §AUDIO-QSTARVE 判定中
+    };
+    AudioQueueStats audioQueueStats() const {
+      AudioQueueStats st;
+      st.queued = _dgramQueuedByFlow[2].load(std::memory_order_relaxed);
+      st.trimmed = _dgramTrimmedStaleAudio.load(std::memory_order_relaxed);
+      st.left = _audioLeftTotal.load(std::memory_order_relaxed);
+      st.starving = _audioStarvingFlag.load(std::memory_order_relaxed);
+      return st;
+    }
 
     // Scheduler-aware datagram send (picks best path based on strategy)
     bool sendDatagramScheduled(uint8_t flowType, const uint8_t *data,
@@ -411,6 +429,9 @@ namespace quic_server {
     std::atomic<uint64_t> _dgramTrimmedStaleAudio{0};
     // §AUDIO-QSTARVE 2026-12-06：音訊入隊卻送不出去的偵測（只在 IO 執行緒 drain 內使用）
     AudioStarveDetector _audioStarve;
+    // §LOGFIX-1215 LD-038：上面那個偵測的取樣結果，公開給其他執行緒讀（audioQueueStats）
+    std::atomic<uint64_t> _audioLeftTotal{0};
+    std::atomic<bool> _audioStarvingFlag{false};
 
     // §Q-GRACE-FIX 2026-05-27 (v1.5.172): per-failover-episode grace
     // 重設邏輯。原版每次 PATH-SWITCH 都重設 grace → 振盪期間 grace

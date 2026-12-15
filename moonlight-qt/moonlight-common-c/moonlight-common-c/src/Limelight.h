@@ -1116,6 +1116,12 @@ bool LiGetCurrentHostDisplayHdrMode(void);
 #define LI_AUDIO_STATUS_INIT_FAILED 3 // 擷取初始化失敗，這場串流沒有聲音
 int LiGetServerAudioStatus(uint32_t* seq);
 
+// VipleStream §LOGFIX-1215 LD-038／LD-007：server 音訊心跳（0x5512）比對 client 接收數之後的分類。
+// Windows 主機沒聲音時本來就不送音訊封包，所以「沒收到音訊」本身不是故障；這個分類才分得出主機靜音與真的掉了。
+// 回傳 AudioHeartbeat.h 的 AUDIO_HB_CLASS_*：0＝這場還沒收到心跳（舊 server）、1 silent、2 ok、3 send-drop、
+// 4 host-queue-starve、5 lost、6 capture-dead。
+int LiGetAudioHeartbeatClass(void);
+
 // VipleStream §HOTSPOT-ADAPT：server 回報的「host 這一端加入頭盔熱點的狀態」（0x5508 的 HOTSPOT_STATUS，VR 與平面場次都收）。
 // 回傳最後一則的 state（VIPLE_VR_HS_*），內容寫進 status（可為 NULL）；這一場還沒收到過（舊 server、或沒送過
 // version 2 的 HOTSPOT_INFO／HOTSPOT_STATE）回 -1。seq（可為 NULL）每收到一則 +1（重送的同一則也算）。

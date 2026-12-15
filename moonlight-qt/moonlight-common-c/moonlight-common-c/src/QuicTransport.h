@@ -239,6 +239,10 @@ int quicSendStream(const unsigned char* data, int dataLen);
 // Returns the number of active subflows, or -1 on error.
 int quicGetSubflowStats(PQUIC_SUBFLOW_STATS out, int maxCount);
 
+// §LOGFIX-1215 LD-038：這條 QUIC 連線到目前為止收到的音訊 datagram 數（資料與 FEC 都算）。
+// ControlStream 拿來跟 server 音訊心跳（0x5512）的「已離開佇列」比對。
+uint64_t quicGetAudioDgramsReceived(void);
+
 // Return the number of currently active subflows.
 int quicGetActiveSubflowCount(void);
 

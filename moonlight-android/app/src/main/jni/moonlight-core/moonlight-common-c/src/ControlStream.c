@@ -9,6 +9,7 @@ void LiSetVrFeedbackClockOffsetUs(int64_t offsetUs) {
 #include "HolePunch.h"  // VipleStream: for LocalControlPort (NAT-pinhole preservation)
 #include "StreamGuards.h"
 #include "ControlReplayWindow.h"  // §REVIEW-1214 U007#3'
+#include "AudioHeartbeat.h"       // §LOGFIX-1215 LD-038／LD-007
 
 // §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（VideoStream.c；0＝這一場還沒收過）
 uint32_t videoStreamLastRxMs(void);
@@ -155,6 +156,13 @@ static bool hdrEnabled;
 #define VIPLE_AUDIO_STATUS_PTYPE 0x5510
 static volatile int serverAudioStatus = -1;
 static volatile uint32_t serverAudioStatusSeq;
+// §LOGFIX-1215 LD-038／LD-007：server 音訊心跳（0x5512）。狀態只在控制接收執行緒讀寫；分類結果給其他執行緒讀。
+#define VIPLE_AUDIO_HEARTBEAT_PTYPE 0x5512
+#define AUDIO_HB_RELOG_MS 60000
+static AUDIO_HB_STATE audioHbState;
+static volatile int audioHbClass = AUDIO_HB_CLASS_NONE;
+static uint64_t audioHbLastLogMs;
+static int audioHbLoggedClass = AUDIO_HB_CLASS_NONE;
 // §SRV-LIMIT（2026-12-13）：server 回報的 2D 擷取／編碼判定（0x5511，每 10 秒一則）。判定變了才記一行
 // [VIPLE-SRV-CAP]，app 的 log 摘要讀這一行，把 SERVER_LIMITED 分成「新畫面不足」與「主機擷取／編碼慢」。
 #define VIPLE_CAPTURE_STATUS_PTYPE 0x5511
@@ -666,6 +674,10 @@ int initializeControlStream(void) {
     memset(&hdrMetadata, 0, sizeof(hdrMetadata));
     serverAudioStatus = -1;
     serverAudioStatusSeq = 0;
+    memset(&audioHbState, 0, sizeof(audioHbState));
+    audioHbClass = AUDIO_HB_CLASS_NONE;
+    audioHbLastLogMs = 0;
+    audioHbLoggedClass = AUDIO_HB_CLASS_NONE;
     hotspotStatusSeq = 0;
     memset((void*)hotspotStatusWords, 0, sizeof(hotspotStatusWords));
 
@@ -3458,6 +3470,43 @@ enet_main_loop:
                 Limelog("[VIPLE-AUD-MON] server audio status %u (v%u)\n", (unsigned)p[1], (unsigned)p[0]);
             }
 
+            // §LOGFIX-1215 LD-038／LD-007：音訊心跳。server 每 2 秒送主機端各階段的累計數，這裡跟自己收到的
+            // QUIC 音訊 datagram 數比對後分類（AudioHeartbeat.h）。Windows 主機沒聲音時本來就不送音訊，
+            // 所以要靠這個才分得出「主機靜音」和「音訊掉了」。只記錄與印 log，不影響串流。
+            // 分類改變時印一行，之後每 60 秒重印一次（不洗版）。
+            if (IS_SUNSHINE() && ctlHdr->type == VIPLE_AUDIO_HEARTBEAT_PTYPE) {
+                AUDIO_HB_REPORT hbReport;
+                if (audioHbParse((const uint8_t*)(ctlHdr + 1), packetLength - (int)sizeof(*ctlHdr), &hbReport)) {
+                    uint64_t hbClientRecv = 0;
+                    int hbClientRecvValid = 0;
+                    int hbCls;
+                    uint64_t hbNowMs;
+#ifdef VIPLE_MPQUIC
+                    if ((hbReport.flags & AUDIO_HB_FLAG_QUIC) && quicIsConnected()) {
+                        hbClientRecv = quicGetAudioDgramsReceived();
+                        hbClientRecvValid = 1;
+                    }
+#endif
+                    hbCls = audioHbUpdate(&audioHbState, &hbReport, hbClientRecv, hbClientRecvValid);
+                    audioHbClass = hbCls;
+                    hbNowMs = PltGetMillis();
+                    if (hbCls != AUDIO_HB_CLASS_NONE &&
+                        (hbCls != audioHbLoggedClass || hbNowMs - audioHbLastLogMs >= AUDIO_HB_RELOG_MS)) {
+                        const AUDIO_HB_DELTA* hbD = &audioHbState.lastDelta;
+                        audioHbLoggedClass = hbCls;
+                        audioHbLastLogMs = hbNowMs;
+                        Limelog("[VIPLE-AUDIO-HB] class=%s (host: capture=%u tickAgeMs=%u flags=0x%02x rtpSeq=%u; since last: encoded=%u toQuic=%u quicRefused=%u udp=%u dropped=%u quicLeft=%u clientRecv=%llu%s)\n",
+                                audioHbClassName(hbCls),
+                                (unsigned)hbReport.captureState, (unsigned)hbReport.tickAgeMs,
+                                (unsigned)hbReport.flags, (unsigned)hbReport.lastRtpSeq,
+                                (unsigned)hbD->encoded, (unsigned)hbD->toQuic, (unsigned)hbD->quicRefused,
+                                (unsigned)hbD->udp, (unsigned)hbD->dropped, (unsigned)hbD->quicLeft,
+                                (unsigned long long)hbD->clientRecv,
+                                hbClientRecvValid ? "" : " n/a");
+                    }
+                }
+            }
+
             // §SRV-LIMIT：p[0]＝版本、p[1]＝判定、p[2]＝旗標（bit0 事件驅動）、p[3] 保留，之後四個 u16（little-endian）：
             // 目標 fps、新畫面 fps×10、送出 fps×10、convert＋encode p95 毫秒×10。只記 log，不影響串流
             if (IS_SUNSHINE() && ctlHdr->type == VIPLE_CAPTURE_STATUS_PTYPE && packetLength >= (int)sizeof(*ctlHdr) + 12) {
@@ -5383,6 +5432,11 @@ int startControlStream(void) {
 
 bool LiGetCurrentHostDisplayHdrMode(void) {
     return hdrEnabled;
+}
+
+// §LOGFIX-1215 LD-038／LD-007：見 Limelight.h
+int LiGetAudioHeartbeatClass(void) {
+    return audioHbClass;
 }
 
 int LiGetServerAudioStatus(uint32_t* seq) {

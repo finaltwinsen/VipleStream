@@ -46,6 +46,7 @@ extern "C" {
 #include "abr_congestion.h"
 #include "abr_local.h"
 #include "abr_signals.h"
+#include "audio_heartbeat.h"
 #include "bcast_guard.h"
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
@@ -283,6 +284,16 @@ namespace stream {
     std::uint8_t version;  // 1
     std::uint8_t state;  // audio::status_e
     std::uint16_t reserved;
+  };
+
+  // §LOGFIX-1215 LD-038／LD-007：音訊心跳（server→client，0x5512，每 2 秒）。舊 client 不認得這個 type，直接略過
+  // （ControlStream.c 的接收迴圈：不是 needsAsyncCallback 的型別、也不是 TERMINATION 就 free 掉）。
+  // 內容的版面在 audio_heartbeat.h；第一個位元組是版本，client 依 payloadLength 決定讀到哪裡，以後加欄位接在後面。
+  constexpr std::uint16_t VIPLE_AUDIO_HEARTBEAT_PTYPE = 0x5512;
+
+  struct control_audio_heartbeat_t {
+    control_header_v2 header;
+    std::uint8_t body[audio_hb::wire_size];
   };
 
   // §SRV-LIMIT（2026-12-13）：2D 擷取／編碼 10 秒判定（server→client，0x5511）。舊 client 不認得這個 type，直接略過。
@@ -899,6 +910,22 @@ namespace stream {
       bcast_guard::links_hold_t linksHold;
       // §K.5 diag：每場一份（同影像的 k5VideoLog）。只在 audioBroadcastThread 存取
       send_deadline::state_log_t k5Log;
+      // §LOGFIX-1215 LD-038／LD-007：送出端的去向計數（audioBroadcastThread 寫、control 執行緒讀，放進音訊心跳 0x5512）。
+      // 單位是 datagram（資料封包與 FEC 封包各算一個）。以前「QUIC 拒收」與「不知道 client 連接埠」兩種丟包
+      // 既不計數也不留 log，主機有聲音、client 卻整場收不到時兩端都看不出來。
+      struct {
+        std::atomic<std::uint32_t> encoded {0};
+        std::atomic<std::uint32_t> toQuic {0};
+        std::atomic<std::uint32_t> quicRefused {0};
+        std::atomic<std::uint32_t> udp {0};
+        std::atomic<std::uint32_t> dropped {0};
+        std::atomic<std::uint16_t> lastSeq {0};
+        std::atomic<bool> viaQuic {false};
+      } tx;
+      audio_hb::drop_log_t dropLog;  // 只在 audioBroadcastThread 存取
+      bool quicViaVideoPeer {false};  // 只在 audioBroadcastThread 存取：音訊位址查不到 QUIC 連線，改用影像位址查到的那一條
+      // 擷取執行緒的存活狀態（audio::capture 寫、control 執行緒讀）
+      std::shared_ptr<audio::capture_stats_t> captureStats {std::make_shared<audio::capture_stats_t>()};
 #ifdef VIPLE_MPQUIC
       // §AUDIO-QUIC-CACHE (ultrareview #7)：getSession 的結果快取 100 ms（只有音訊廣播
       // 執行緒讀寫）。以前每個音訊封包（~200/s）都去拿 listener 的 session map 鎖。
@@ -926,6 +953,10 @@ namespace stream {
       safe::mail_raw_t::queue_t<int> audio_status_queue;  // §AUD-MON（audio::status_e）
       safe::mail_raw_t::event_t<cap_verdict::status_t> capture_status_event;  // §SRV-LIMIT（只留最新一筆）
       int capture_status_logged = -1;  // §SRV-LIMIT：上一次印 log 的判定（control 執行緒專用）
+      // §LOGFIX-1215 LD-038／LD-007：音訊心跳（0x5512）的送出時刻與 log 節流（control 執行緒專用）
+      std::chrono::steady_clock::time_point audio_hb_at {};
+      std::chrono::steady_clock::time_point audio_hb_log_at {};
+      bool audio_hb_started {false};
 
       // §S11-DECRYPT-LOCK-FIX (review batch 2)：control 解密狀態鎖。
       // cipher（EVP ctx）與 incoming_iv 由 controlBroadcastThread（ENet）
@@ -1988,6 +2019,83 @@ namespace stream {
 
     BOOST_LOG(info) << "[VIPLE-AUD-MON] sent audio status "sv << state << " to client"sv;
     return 0;
+  }
+
+  /**
+   * @brief §LOGFIX-1215 LD-038／LD-007：每 2 秒把主機端的音訊事實送給 client（control 執行緒，RELIABLE，0x5512）。
+   *
+   * client 拿這些累計數跟自己的接收數比對，才分得出「主機沒聲音」（Windows 靜音時本來就不送封包）與
+   * 「音訊在半路不見了」。這裡只回報、不做任何恢復動作。
+   */
+  static void audio_heartbeat_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    constexpr auto k_interval = 2s;
+    constexpr auto k_log_interval = 60s;
+    if (!session || !session->broadcast_ref || !session->control.peer) {
+      return;
+    }
+    auto &ctl = session->control;
+    if (ctl.audio_hb_started && now - ctl.audio_hb_at < k_interval) {
+      return;
+    }
+    ctl.audio_hb_at = now;
+
+    auto &tx = session->audio.tx;
+    audio_hb::report_t r;
+    r.encoded = tx.encoded.load(std::memory_order_relaxed);
+    r.to_quic = tx.toQuic.load(std::memory_order_relaxed);
+    r.quic_refused = tx.quicRefused.load(std::memory_order_relaxed);
+    r.udp = tx.udp.load(std::memory_order_relaxed);
+    r.dropped = tx.dropped.load(std::memory_order_relaxed);
+    r.last_rtp_seq = tx.lastSeq.load(std::memory_order_relaxed);
+    if (const auto &cs = session->audio.captureStats) {
+      r.capture_state = cs->state.load(std::memory_order_relaxed);
+      if (r.capture_state == audio_hb::capture_running) {
+        r.tick_age_ms = audio_hb::clamp_age_ms(audio::capture_clock_ms() - cs->last_tick_ms.load(std::memory_order_relaxed));
+      }
+      if (cs->continuous.load(std::memory_order_relaxed)) {
+        r.flags |= audio_hb::flag_continuous;
+      }
+    }
+#ifdef VIPLE_MPQUIC
+    if (tx.viaQuic.load(std::memory_order_relaxed) && quic_server::g_listener) {
+      // 跟 audioBroadcastThread 同樣的找法：先用音訊位址，查不到再用影像位址
+      auto qs = quic_server::g_listener->getSession(session->audio.peer.address());
+      if (!qs) {
+        qs = quic_server::g_listener->getSession(session->video.peer.address());
+      }
+      if (qs) {
+        const auto qst = qs->audioQueueStats();
+        r.flags |= audio_hb::flag_quic;
+        if (qst.starving) {
+          r.flags |= audio_hb::flag_qstarve;
+        }
+        r.quic_left = (std::uint32_t) qst.left;
+      }
+    }
+#endif
+
+    control_audio_heartbeat_t plaintext {};
+    plaintext.header.type = VIPLE_AUDIO_HEARTBEAT_PTYPE;
+    plaintext.header.payloadLength = sizeof(control_audio_heartbeat_t) - sizeof(control_header_v2);
+    audio_hb::encode(r, plaintext.body);
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    const bool failed = session->broadcast_ref->control_server.send(payload, session->control.peer);
+
+    // log：第一則印一次，之後每 60 秒一行（給成對場次對帳用），送不出去也在同一個節奏裡講
+    if (!ctl.audio_hb_started || now - ctl.audio_hb_log_at >= k_log_interval) {
+      ctl.audio_hb_log_at = now;
+      BOOST_LOG(info) << "[VIPLE-AUDIO-HB] "sv << (ctl.audio_hb_started ? "heartbeat"sv : "audio heartbeat (0x5512) started, every 2 s:"sv)
+                      << " capture="sv << (int) r.capture_state << " tickAgeMs="sv << r.tick_age_ms
+                      << " flags=0x"sv << util::hex(r.flags).to_string_view()
+                      << " encoded="sv << r.encoded << " toQuic="sv << r.to_quic << " quicRefused="sv << r.quic_refused
+                      << " udp="sv << r.udp << " dropped="sv << r.dropped << " quicLeft="sv << r.quic_left
+                      << " rtpSeq="sv << r.last_rtp_seq << (failed ? " (send failed)"sv : ""sv);
+    }
+    ctl.audio_hb_started = true;
   }
 
   /**
@@ -6674,6 +6782,9 @@ namespace stream {
               send_audio_status(session, *audio_status);
             }
 
+            // §LOGFIX-1215 LD-038／LD-007：音訊心跳（0x5512），每 2 秒
+            audio_heartbeat_tick(session, now);
+
             // §SRV-LIMIT：平面場次才有（VR 走自己的統計）；event 只留最新一筆，送完就清
             auto &capture_status_event = session->control.capture_status_event;
             if (session->control.peer && capture_status_event->peek()) {
@@ -8477,6 +8588,18 @@ namespace stream {
       session->audio.sequenceNumber++;
       session->audio.timestamp += session->config.audio.packetDuration;
 
+      // §LOGFIX-1215 LD-038／LD-007：每個 datagram 的去向都記一筆（音訊心跳 0x5512 與下面的丟包 log 用）
+      auto &audioTx = session->audio.tx;
+      audioTx.lastSeq.store(sequenceNumber, std::memory_order_relaxed);
+      [[maybe_unused]] const auto note_quic = [&audioTx](bool accepted) {
+        audioTx.encoded.fetch_add(1, std::memory_order_relaxed);
+        (accepted ? audioTx.toQuic : audioTx.quicRefused).fetch_add(1, std::memory_order_relaxed);
+      };
+      const auto note_udp = [&audioTx](bool sent) {
+        audioTx.encoded.fetch_add(1, std::memory_order_relaxed);
+        (sent ? audioTx.udp : audioTx.dropped).fetch_add(1, std::memory_order_relaxed);
+      };
+
       auto peer_address = session->audio.peer.address();
       try {
 #ifdef VIPLE_MPQUIC
@@ -8489,10 +8612,27 @@ namespace stream {
             session->audio.quicCache = quic_server::g_listener->getSession(
                 session->audio.peer.address());
             session->audio.quicCacheAt = nowAq;
+            // §LOGFIX-1215 LD-007：音訊與影像各用自己的 peer 位址查 QUIC 連線，而略過 UDP ping（§Q-REMOTE R.1）時
+            // 音訊的位址不會更新。音訊這邊查不到、又不知道 client 的 UDP 連接埠時，封包原本只能丟掉；
+            // 同一場只有一條 QUIC 連線，改用影像位址查到的那一條。只在「否則一定會丟」時才這樣做，VR 場次不動。
+            bool viaVideoPeer = false;
+            if (!session->audio.quicCache && !session->vr && !session->flatMl &&
+                session->audio.peer.port() == 0 && session->audio.learnedPort.load() == 0) {
+              session->audio.quicCache = quic_server::g_listener->getSession(session->video.peer.address());
+              viaVideoPeer = session->audio.quicCache != nullptr;
+            }
+            if (viaVideoPeer != session->audio.quicViaVideoPeer) {
+              session->audio.quicViaVideoPeer = viaVideoPeer;
+              if (viaVideoPeer) {
+                BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] no QUIC connection under the audio peer address and no UDP port known:"
+                                      " sending audio on the QUIC connection found under the video peer address"sv;
+              }
+            }
           }
           quicAudioSession = session->audio.quicCache;
         }
         const bool use_quic_audio = (quicAudioSession != nullptr) && !session->flatMl;  // §FLAT-ML
+        audioTx.viaQuic.store(use_quic_audio, std::memory_order_relaxed);
         {
           // §K.5-LOG-FIX (review)：此區塊在 per-packet 迴圈內（~200/s），
           // 原本無節流（註解誤寫「不用 static」）會在整場串流洪水百 MB
@@ -8572,11 +8712,9 @@ namespace stream {
           std::memcpy(audioScratch.data() + sizeof(audio_packet),
                       shards_p[sequenceNumber % RTPA_DATA_SHARDS], bytes);
 
-          if (quicAudioSession) {
-            quicAudioSession->sendDatagramScheduled(
-                        0x02, audioScratch.data(), audioScratch.size(),
-                        config::stream.mpquic_scheduler);
-          }
+          note_quic(quicAudioSession && quicAudioSession->sendDatagramScheduled(
+                                              0x02, audioScratch.data(), audioScratch.size(),
+                                              config::stream.mpquic_scheduler));
         } else
 #endif
         if (use_tunnel) {
@@ -8588,9 +8726,11 @@ namespace stream {
             tunnel_keep->send(server_audio_port, audio_port,
                               audioScratch.data(), audioScratch.size());
           }
+          note_udp(audio_port != 0);
         } else if (use_links || hold_links) {
           vr_links->send_audio((const uint8_t *) &audio_packet, sizeof(audio_packet),
                                (const uint8_t *) shards_p[sequenceNumber % RTPA_DATA_SHARDS], (size_t) bytes, hold_links);
+          note_udp(true);
         } else {
           auto send_info = platf::send_info_t {
             (const char *) &audio_packet,
@@ -8606,6 +8746,7 @@ namespace stream {
             // §AUDIO-NOWAIT（2026-12-06）：送出緩衝滿就丟這一包，不等（音訊是即時資料，等到的也是舊的）
             platf::send_nowait(send_info);
           }
+          note_udp(audio_port != 0);
         }
 
         auto &fec_packet = session->audio.fec_packet;
@@ -8629,11 +8770,9 @@ namespace stream {
               std::memcpy(audioScratch.data(), &fec_packet, sizeof(fec_packet));
               std::memcpy(audioScratch.data() + sizeof(fec_packet),
                           shards_p[RTPA_DATA_SHARDS + x], bytes);
-              if (quicAudioSession) {
-                quicAudioSession->sendDatagramScheduled(
-                        0x02, audioScratch.data(), audioScratch.size(),
-                        config::stream.mpquic_scheduler);
-              }
+              note_quic(quicAudioSession && quicAudioSession->sendDatagramScheduled(
+                                                  0x02, audioScratch.data(), audioScratch.size(),
+                                                  config::stream.mpquic_scheduler));
             } else
 #endif
             if (use_tunnel) {
@@ -8645,9 +8784,11 @@ namespace stream {
                 tunnel_keep->send(server_audio_port, audio_port,
                                   audioScratch.data(), audioScratch.size());
               }
+              note_udp(audio_port != 0);
             } else if (use_links || hold_links) {
               vr_links->send_audio((const uint8_t *) &fec_packet, sizeof(fec_packet),
                                    (const uint8_t *) shards_p[RTPA_DATA_SHARDS + x], (size_t) bytes, hold_links);
+              note_udp(true);
             } else {
               auto send_info = platf::send_info_t {
                 (const char *) &fec_packet,
@@ -8662,8 +8803,24 @@ namespace stream {
               if (audio_port != 0) {
                 platf::send_nowait(send_info);  // §AUDIO-NOWAIT
               }
+              note_udp(audio_port != 0);
             }
             BOOST_LOG(verbose) << "Audio FEC ["sv << (sequenceNumber & ~(RTPA_DATA_SHARDS - 1)) << ' ' << x << "] ::  send..."sv;
+          }
+        }
+
+        // §LOGFIX-1215 LD-007：送出端丟包以前不留痕跡。第一次馬上印，之後持續丟包時每 10 秒一行（帶累計數）
+        {
+          const std::uint64_t refusedTotal = audioTx.quicRefused.load(std::memory_order_relaxed);
+          const std::uint64_t noPortTotal = audioTx.dropped.load(std::memory_order_relaxed);
+          if (refusedTotal + noPortTotal != session->audio.dropLog.logged_total &&
+              session->audio.dropLog.due(refusedTotal + noPortTotal, audio::capture_clock_ms())) {
+            BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] dropped audio datagrams: reason="sv
+                               << (use_quic_audio ? "quic-not-ready"sv : "no-client-port"sv)
+                               << " quicRefused="sv << refusedTotal << " noPort="sv << noPortTotal
+                               << " encoded="sv << audioTx.encoded.load(std::memory_order_relaxed)
+                               << " via="sv << (use_quic_audio ? "quic"sv : (use_tunnel ? "tunnel"sv : "udp"sv))
+                               << " id="sv << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str());
           }
         }
       } catch (const std::exception &e) {
@@ -9050,6 +9207,13 @@ namespace stream {
     {
       auto error = recv_ping(session, ref, socket_e::audio, session->audio.ping_payload, session->audio.peer, config::stream.ping_timeout);
       if (error < 0) {
+        // §LOGFIX-1215 LD-007：等不到 client 的音訊 ping 就不會開始擷取，這一場沒有聲音。以前這裡沒有任何 log
+        if (!session->shutdown_event->peek()) {
+          BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] no audio ping from the client, audio capture not started for this session"sv;
+        }
+        if (session->audio.captureStats) {
+          session->audio.captureStats->state.store(audio_hb::capture_exited, std::memory_order_relaxed);
+        }
         return;
       }
     }
@@ -9059,7 +9223,7 @@ namespace stream {
     session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
-    audio::capture(session->mail, session->config.audio, session);
+    audio::capture(session->mail, session->config.audio, session, session->audio.captureStats);
   }
 
   namespace session {

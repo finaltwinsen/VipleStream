@@ -12,6 +12,7 @@
 
 // local includes
 #include "audio.h"
+#include "audio_heartbeat.h"
 #include "audio_remote_rate.h"
 #include "audio_retry.h"
 #include "config.h"
@@ -208,13 +209,34 @@ namespace audio {
     return false;
   }
 
-  void capture(safe::mail_t mail, config_t config, void *channel_data) {
+  long long capture_clock_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  void capture(safe::mail_t mail, config_t config, void *channel_data, std::shared_ptr<capture_stats_t> stats) {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
     auto status_queue = mail->queue<int>(mail::audio_status);
+    // §LOGFIX-1215 LD-007：擷取狀態給音訊心跳（0x5512）用。呼叫端沒給（單元測試）就什麼都不記。
+    auto set_state = [&stats](audio_hb::capture_state_e st) {
+      if (stats) {
+        stats->state.store(st, std::memory_order_relaxed);
+      }
+    };
+    auto tick = [&stats]() {
+      if (stats) {
+        stats->last_tick_ms.store(capture_clock_ms(), std::memory_order_relaxed);
+      }
+    };
     if (!config::audio.stream) {
+      set_state(audio_hb::capture_disabled);
       shutdown_event->view();
       return;
     }
+    // 之後不論從哪裡返回，都算擷取結束（這一場不會再有聲音）
+    auto exited_guard = util::fail_guard([&]() {
+      set_state(audio_hb::capture_exited);
+    });
+    set_state(audio_hb::capture_reinit);
     auto stream = stream_configs[map_stream(config.channels, config.flags[config_t::HIGH_QUALITY])];
     if (config.flags[config_t::CUSTOM_SURROUND_PARAMS]) {
       apply_surround_params(stream, config.customStreamParams);
@@ -228,6 +250,14 @@ namespace audio {
     auto frame_size = config.packetDuration * stream.sampleRate / 1000;
     bool host_audio = config.flags[config_t::HOST_AUDIO];
     bool continuous_audio = config.flags[config_t::CONTINUOUS_AUDIO];
+    if (stats) {
+#if defined(__linux__)
+      // Linux 的監看來源在沒有任何播放時也持續給靜音樣本（12-15 在 pipewire-pulse 實測），所以沒有封包＝故障
+      stats->continuous.store(true, std::memory_order_relaxed);
+#else
+      stats->continuous.store(continuous_audio, std::memory_order_relaxed);
+#endif
+    }
 
     // 做一次完整的初始化（控制介面 → 選 sink → 必要時切換預設 sink → 開擷取）。失敗時 why 填原因、回空指標。
     auto open_capture = [&](const char *&why) -> std::unique_ptr<platf::mic_t> {
@@ -343,6 +373,7 @@ namespace audio {
     int samples_per_frame = frame_size * stream.channelCount;
 
     auto reinit_mic = [&]() {
+      set_state(audio_hb::capture_reinit);
       mic.reset();
       do {
         mic = control->microphone(stream.mapping, stream.channelCount, stream.sampleRate, frame_size, continuous_audio, host_audio);
@@ -350,7 +381,22 @@ namespace audio {
           BOOST_LOG(warning) << "Couldn't re-initialize audio input"sv;
         }
       } while (!mic && !shutdown_event->view(5s));
+      if (mic) {
+        tick();
+        set_state(audio_hb::capture_running);
+      }
     };
+
+    // §LOGFIX-1215 LD-007：擷取中途出錯（Windows 的 Wait／GetBuffer 失敗、Linux 的 pa_simple_read 失敗，
+    // 例如音訊服務重啟）以前直接 return：擷取執行緒整場結束、不重建、也不通知 client，之後整場沒聲音。
+    // 改成等一段時間後重建。等待沿用開場初始化的節奏（1、2、5、10、10…秒），所以裝置一直壞著也不會忙迴圈；
+    // 等待用 shutdown_event，場次結束時馬上退出。拿到樣本或正常逾時（主機沒聲音）才算恢復、計數歸零。
+    constexpr int kErrReportAfterTries = 3;  ///< 連續出錯幾次才通知 client
+    audio_retry::state_t err_retry;
+    bool err_reported = false;  // 已經因為連續出錯通知過 client stalled
+
+    tick();
+    set_state(audio_hb::capture_running);
 
     // §AUD-MON 狀態
     const bool mon_supported = mic->render_peak().has_value();
@@ -380,6 +426,7 @@ namespace audio {
       sample_buffer.resize(samples_per_frame);
 
       auto status = mic->sample(sample_buffer);
+      tick();
 
       // §AUD-MON：每次迭代都要跑（逾時也是），所以放在 switch 之前。
       // 主機沒出聲時 sample() 每個裝置週期（Windows 共用模式約 10 ms）逾時一次，迴圈不會卡住；
@@ -441,6 +488,17 @@ namespace audio {
         }
       }
 
+      // 只有真的拿到樣本才算恢復。Windows 靜音時每個裝置週期回一次 timeout，拿它當恢復的話，
+      // 「重建後能等、一有聲音就出錯」的裝置永遠到不了連續 3 次、client 收不到 stalled。
+      if (status == platf::capture_e::ok && err_retry.failures > 0) {
+        BOOST_LOG(info) << "[VIPLE-AUD-MON] capture working again after "sv << err_retry.failures << " error(s)"sv;
+        if (err_reported) {
+          status_queue->raise((int) status_e::recovered);
+          err_reported = false;
+        }
+        err_retry = {};
+      }
+
       switch (status) {
         case platf::capture_e::ok:
           break;
@@ -454,7 +512,33 @@ namespace audio {
           }
           continue;
         default:
-          return;
+          {
+            err_retry.note_failure("capture-error");
+            const auto delay = err_retry.next_delay();
+            BOOST_LOG(warning) << "[VIPLE-AUD-MON] capture error, re-initializing in "sv << delay.count() << " ms (try "sv
+                               << err_retry.failures << ')';
+            if (err_retry.failures >= kErrReportAfterTries && !err_reported) {
+              BOOST_LOG(error) << "[VIPLE-AUD-MON] capture keeps failing after "sv << err_retry.failures
+                               << " tries, notifying client"sv;
+              status_queue->raise((int) status_e::stalled);
+              err_reported = true;
+            }
+            set_state(audio_hb::capture_reinit);
+            const auto wait_started = std::chrono::steady_clock::now();
+            if (shutdown_event->view(delay)) {
+              BOOST_LOG(info) << "[VIPLE-AUD-MON] stream ended while waiting to re-initialize audio capture"sv;
+              return;
+            }
+            if (std::chrono::steady_clock::now() - wait_started < delay / 2) {
+              // view 沒等就回來＝事件已經停掉（場次在拆了），不要變成忙迴圈
+              return;
+            }
+            reinit_mic();
+            if (!mic) {
+              return;  // shutdown 期間沒重建成功
+            }
+            continue;
+          }
       }
 
       samples->raise(std::move(sample_buffer));

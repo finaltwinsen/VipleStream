@@ -9,7 +9,9 @@
 #include "thread_safe.h"
 #include "utility.h"
 
+#include <atomic>
 #include <bitset>
+#include <memory>
 
 namespace audio {
   enum stream_config_e : int {
@@ -84,7 +86,20 @@ namespace audio {
     init_failed = 3,  ///< 擷取初始化失敗，這場串流沒有聲音
   };
 
-  void capture(safe::mail_t mail, config_t config, void *channel_data);
+  /**
+   * @brief §LOGFIX-1215 LD-007：擷取執行緒對外公開的存活狀態，control 執行緒拿來填音訊心跳（0x5512）。
+   *        Linux 沒有播放裝置的音量計、§AUD-MON 不會啟用，「擷取還有沒有在轉」只能靠這裡看。
+   */
+  struct capture_stats_t {
+    std::atomic<std::uint8_t> state {0};  ///< audio_hb::capture_state_e
+    std::atomic<long long> last_tick_ms {0};  ///< 擷取迴圈上一次轉一圈的時刻（steady_clock，毫秒）
+    std::atomic<bool> continuous {false};  ///< 靜音時也持續有樣本（Linux，或 client 要求 continuousAudio）
+  };
+
+  /// steady_clock 的毫秒數（capture_stats_t::last_tick_ms 用的時基）
+  long long capture_clock_ms();
+
+  void capture(safe::mail_t mail, config_t config, void *channel_data, std::shared_ptr<capture_stats_t> stats = nullptr);
 
   /**
    * @brief Get the reference to the audio context.

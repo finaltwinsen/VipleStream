@@ -4,6 +4,7 @@
 
 #include "QuicTransport.h"
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
+#include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 
 #include <string.h>
 #include <stdlib.h>
@@ -3571,6 +3572,11 @@ const struct sockaddr_storage* quicGetAltPeer(int idx, SOCKADDR_LEN* lenOut) {
 
 // ── Monitoring ──────────────────────────────────────────────
 
+// §LOGFIX-1215 LD-038：見 QuicTransport.h。計數在收包執行緒遞增，這裡只讀（差幾個不影響分類）
+uint64_t quicGetAudioDgramsReceived(void) {
+    return g_dgramsRecvByFlow[QUIC_FLOW_AUDIO];
+}
+
 int quicGetSubflowStats(PQUIC_SUBFLOW_STATS out, int maxCount) {
     // §Q-SLOT-CLEANUP: 跳過 picoquicDeleted 的死 slot。
     // path-recovery 會在同介面重建新 subflow，舊 slot 標記 deleted
@@ -4791,10 +4797,25 @@ static void quicIoThreadProc(void* context) {
             } else if (!g_audioRxStarved && nowAudio - g_audioRxLastChangeUs >= AUDIO_RX_STALL_US) {
                 g_audioRxStarved = 1;
                 g_audioRxStallStartUs = g_audioRxLastChangeUs;
-                Limelog("[VIPLE-AUDIO-RX] no audio datagrams for %.0f s (total=%llu, audio bytes=%llu) - the host may not be sending audio or the path is dropping it\n",
-                        (double)(nowAudio - g_audioRxLastChangeUs) / 1e6,
-                        (unsigned long long)audioCount,
-                        (unsigned long long)g_bytesRecvByFlow[QUIC_FLOW_AUDIO]);
+                // §LOGFIX-1215 LD-038／LD-007：Windows 主機沒聲音時本來就不送音訊封包，10 秒沒收到不等於故障。
+                // server 音訊心跳（0x5512）的分類是 silent 時只留一行說明、不當警告；舊 server 沒有心跳，照舊警告並註明分不出來。
+                {
+                    const int hbClass = LiGetAudioHeartbeatClass();
+                    const char* verdict;
+                    if (hbClass == AUDIO_HB_CLASS_SILENT)
+                        verdict = "host reports no audio to send (heartbeat class=silent), not a fault";
+                    else if (hbClass == AUDIO_HB_CLASS_NONE)
+                        verdict = "WARNING: no audio heartbeat from this host, cannot tell host silence from lost audio";
+                    else if (hbClass == AUDIO_HB_CLASS_OK)
+                        verdict = "WARNING: host heartbeat said audio was flowing (class=ok)";
+                    else
+                        verdict = "WARNING: audio fault, see [VIPLE-AUDIO-HB]";
+                    Limelog("[VIPLE-AUDIO-RX] no audio datagrams for %.0f s (total=%llu, audio bytes=%llu, hb=%s) - %s\n",
+                            (double)(nowAudio - g_audioRxLastChangeUs) / 1e6,
+                            (unsigned long long)audioCount,
+                            (unsigned long long)g_bytesRecvByFlow[QUIC_FLOW_AUDIO],
+                            audioHbClassName(hbClass), verdict);
+                }
             }
         }
 

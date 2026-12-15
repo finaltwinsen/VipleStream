@@ -1747,6 +1747,10 @@ namespace quic_server {
           }
         }
         const auto v = _audioStarve.sample(nowStarve, _dgramQueuedByFlow[FLOW_AUDIO].load(), _dgramTrimmedStaleAudio.load(), audioInQueue);
+        // §LOGFIX-1215 LD-038：同一次取樣順便公開「已離開佇列」的累計與飢餓狀態，control 執行緒放進音訊心跳（0x5512）
+        _audioLeftTotal.store(audio_hb::left_queue(_dgramQueuedByFlow[FLOW_AUDIO].load(), _dgramTrimmedStaleAudio.load(), audioInQueue),
+                              std::memory_order_relaxed);
+        _audioStarvingFlag.store(_audioStarve.starving(), std::memory_order_relaxed);
         if (v.kind == AudioStarveVerdict::STARVING) {
           uint64_t pathQueue = 0;
           if (bestVideoPath >= 0 && bestVideoPath < _cnx->nb_paths && _cnx->path[bestVideoPath] != nullptr) {
