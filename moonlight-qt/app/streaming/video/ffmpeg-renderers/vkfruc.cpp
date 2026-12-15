@@ -8029,6 +8029,21 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     }
     if (m_DeviceLost.load(std::memory_order_acquire)) return;
 
+    // §REVIEW-1215 H5：補幀緩衝區是開場依協商尺寸一次配好的（createFrucComputeResources），這條路徑卻直接拿解碼幀的寬高
+    // 去複製與跑 compute。主機中途送出較大的畫面時會寫超出緩衝區，所以比配置時大的幀一律不畫（軟體路徑本來就有檢查）。
+    if (frame && m_FrucSrcWidth != 0 &&
+        (frame->width > (int)m_FrucSrcWidth || frame->height > (int)m_FrucSrcHeight)) {
+        static std::atomic<uint64_t> s_Oversize{0};
+        const uint64_t on = s_Oversize.fetch_add(1, std::memory_order_relaxed);
+        if (on < 3 || on % 600 == 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-SIZE] %s frame %dx%d larger than allocated %ux%u, dropped (#%llu)",
+                        "vaapi", frame->width, frame->height, m_FrucSrcWidth, m_FrucSrcHeight,
+                        (unsigned long long)(on + 1));
+        }
+        return;
+    }
+
     const uint32_t W = (uint32_t)frame->width;
     const uint32_t H = (uint32_t)frame->height;
 
@@ -13382,6 +13397,21 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // graphics pipeline in isolation from FFmpeg-Vulkan hwcontext.
     if (m_SwMode) {
         renderFrameSw(frame);
+        return;
+    }
+
+    // §REVIEW-1215 H5：補幀緩衝區是開場依協商尺寸一次配好的（createFrucComputeResources），這條路徑卻直接拿解碼幀的寬高
+    // 去複製與跑 compute。主機中途送出較大的畫面時會寫超出緩衝區，所以比配置時大的幀一律不畫（軟體路徑本來就有檢查）。
+    if (frame && m_FrucSrcWidth != 0 &&
+        (frame->width > (int)m_FrucSrcWidth || frame->height > (int)m_FrucSrcHeight)) {
+        static std::atomic<uint64_t> s_Oversize{0};
+        const uint64_t on = s_Oversize.fetch_add(1, std::memory_order_relaxed);
+        if (on < 3 || on % 600 == 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-SIZE] %s frame %dx%d larger than allocated %ux%u, dropped (#%llu)",
+                        "hw", frame->width, frame->height, m_FrucSrcWidth, m_FrucSrcHeight,
+                        (unsigned long long)(on + 1));
+        }
         return;
     }
 

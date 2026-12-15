@@ -101,6 +101,8 @@
                 this.error = rj.error;
               }
             });
+          } else if (r.status === 403) {
+            r.json().then((rj) => { this.error = rj.error; }).catch(() => { this.error = "Forbidden"; });
           } else {
             this.error = "Internal Server Error";
           }

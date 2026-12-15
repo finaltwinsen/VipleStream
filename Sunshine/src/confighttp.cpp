@@ -1942,10 +1942,23 @@ namespace confighttp {
     if (config::sunshine.username.empty() && http::user_creds_exist(config::sunshine.credentials_file)) {
       http::reload_user_creds(config::sunshine.credentials_file);
     }
-    // §REVIEW-1127 web_sec #24：還沒有帳密時原本整段跳過 authenticate()，連來源檢查也一起跳過，
-    // 預設 `pc` 下 LAN 上的裝置也能搶先設定管理員帳密。首次設定也要先過 origin_web_ui_allowed。
+    // §REVIEW-1215 H1：還沒有帳密時，首次設定只收主機自己（loopback）。11-27 的 web_sec #24 讓它跟 origin_web_ui_allowed，
+    // 但那個設定的預設是 `lan`，同網段任何裝置不用配對就能搶先設定管理員帳密、之後改應用程式命令。
+    // 沒有螢幕的主機改用命令列 `--creds <帳號> <密碼>` 設定。
     if (config::sunshine.username.empty()) {
-      if (!check_origin(response, request)) {
+      const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+      if (net::from_address(address) != net::PC) {
+        BOOST_LOG(warning) << "[VIPLE-WEBAUTH] first-time credential setup refused: not from this computer"sv;
+        constexpr auto code = SimpleWeb::StatusCode::client_error_forbidden;
+        nlohmann::json tree;
+        tree["status_code"] = code;
+        tree["status"] = false;
+        tree["error"] = "First-time setup must be done on the host computer itself (open https://localhost:<port> there), or with the --creds command line option.";
+        SimpleWeb::CaseInsensitiveMultimap headers;
+        headers.emplace("Content-Type", "application/json");
+        headers.emplace("X-Frame-Options", "DENY");
+        headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+        response->write(code, tree.dump(), headers);
         return;
       }
     } else if (!authenticate(response, request)) {

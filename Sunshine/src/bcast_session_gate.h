@@ -72,6 +72,9 @@ namespace bcast_gate {
       }
       std::shared_lock lk(h.gate_->m);
       if (!h.gate_->alive.load(std::memory_order_acquire)) {
+        // §REVIEW-1215 H3：先解鎖再放掉閘門。close() 已經把閘門移出登記表，這裡可能是最後一個持有者，
+        // reset() 會釋放 mutex；鎖留到函式結束才解，就是對已釋放的 mutex 解鎖。
+        lk.unlock();
         h.gate_.reset();
         return h;
       }

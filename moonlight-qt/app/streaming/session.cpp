@@ -6048,12 +6048,19 @@ bool Session::startConnectionAsync()
         // proxy". Calling /cancel first is a no-op on a clean host
         // (200 OK) and a cleanup on a dirty one. Short 5 s timeout:
         // /cancel only terminates local state, no encoder probe.
-        QString cancelResp = RelayLookup::httpProxy(
-            m_Preferences->relayUrl, m_Preferences->relayPsk,
-            m_Computer->uuid, "/cancel", 5000);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-NAT] Pre-launch /cancel sent (resp_len=%d)",
-                    cancelResp.length());
+        // §REVIEW-1215 H4：接回（resume）時不可先送 /cancel——主機會把正在跑的遊戲關掉，接著 /resume 回 503，
+        // 這次連線失敗、沒存檔的進度也沒了。pre-cancel 只是為了 /launch 遇到「已有 app 在跑」。
+        if (verb == QLatin1String("launch")) {
+            QString cancelResp = RelayLookup::httpProxy(
+                m_Preferences->relayUrl, m_Preferences->relayPsk,
+                m_Computer->uuid, "/cancel", 5000);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-NAT] Pre-launch /cancel sent (resp_len=%d)",
+                        cancelResp.length());
+        } else {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-NAT] Pre-launch /cancel skipped (resume)");
+        }
 
         QString launchResp = RelayLookup::httpProxy(
             m_Preferences->relayUrl, m_Preferences->relayPsk,

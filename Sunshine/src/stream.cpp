@@ -5934,6 +5934,10 @@ namespace stream {
   /// 2026-11-05 發現現在的 client 都走加密路徑、直接 input::passthrough，原本只放在 IDX_INPUT_DATA handler 的診斷從沒跑到
   static void note_input_arrival() {
     using clock = std::chrono::steady_clock;
+    // §REVIEW-1215 H2：ENet 控制執行緒與 QUIC IO 執行緒（flow 0x04 的加密輸入）都會進來，兩邊沒有共同的鎖；
+    // 下面的 static（含 vector）要自己保護，否則同時從兩條路送輸入會弄壞 heap。只是診斷統計，鎖很短。
+    static std::mutex s_mu;
+    std::lock_guard<std::mutex> s_lk(s_mu);
     static clock::time_point s_lastArrival {};
     static clock::time_point s_winStart {};
     static uint32_t s_winCount = 0, s_prevRate = 0;
@@ -6577,8 +6581,8 @@ namespace stream {
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
         // §Q-INPUT-DIAG v1.5.195 Fix N: one-shot 確認 input 解密成功
-        static bool inputDecryptOkLogged = false;
-        if (!inputDecryptOkLogged) {
+        static std::atomic<bool> inputDecryptOkLogged {false};
+        if (!inputDecryptOkLogged.exchange(true)) {
           BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-INPUT-DIAG: first input "
                           << "decrypt OK (type=0x"
                           << util::hex(type).to_string_view()
