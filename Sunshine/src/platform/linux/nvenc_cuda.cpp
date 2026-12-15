@@ -131,7 +131,9 @@ namespace platf::linux_vr {
 #else
         lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
         if (lib == nullptr) {
-          error = std::string("dlopen libcuda.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
+          // §REVIEW-1215 R008：dlerror() 第一次呼叫就清除錯誤狀態，再呼叫會回 NULL，不可呼叫兩次。
+          const char *dl_err = dlerror();
+          error = std::string("dlopen libcuda.so.1: ") + (dl_err != nullptr ? dl_err : "unknown");
           return false;
         }
 #endif
@@ -184,7 +186,9 @@ namespace platf::linux_vr {
 #else
         lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
         if (lib == nullptr) {
-          error = std::string("dlopen libnvidia-encode.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
+          // §REVIEW-1215 R008：同上，只取一次 dlerror() 結果。
+          const char *dl_err = dlerror();
+          error = std::string("dlopen libnvidia-encode.so.1: ") + (dl_err != nullptr ? dl_err : "unknown");
           return false;
         }
         auto *create = reinterpret_cast<NVENCSTATUS(NVENCAPI *)(NV_ENCODE_API_FUNCTION_LIST *)>(dlsym(lib, "NvEncodeAPICreateInstance"));

@@ -6,6 +6,7 @@
 #include <bitset>
 #include <fcntl.h>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 // lib includes
@@ -87,14 +88,27 @@ namespace cuda {
   };
 
   int init() {
-    auto status = cuda_load_functions(&cdf, nullptr);
-    if (status) {
-      BOOST_LOG(error) << "Couldn't load cuda: "sv << status;
+    // §REVIEW-1215 R006：原本每次都 cuda_load_functions()，它會先 free／dlclose 全域表，
+    // 另一場次或 NVFBC 正在經 cdf->... 呼叫時就 use-after-free；函式表只載入一次，cuInit 失敗才保留可重試。
+    static std::mutex init_mu;
+    static bool functions_loaded = false;
+    static bool initialized = false;
+    std::lock_guard lock(init_mu);
+    if (initialized) {
+      return 0;
+    }
+    if (!functions_loaded) {
+      auto status = cuda_load_functions(&cdf, nullptr);
+      if (status) {
+        BOOST_LOG(error) << "Couldn't load cuda: "sv << status;
 
-      return -1;
+        return -1;
+      }
+      functions_loaded = true;
     }
 
     CU_CHECK(cdf->cuInit(0), "Couldn't initialize cuda");
+    initialized = true;
 
     return 0;
   }

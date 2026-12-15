@@ -50,6 +50,7 @@ namespace platf::publish {
             FD_ZERO(&fdset);
             FD_SET(socket, &fdset);
             auto timeout = timeval {.tv_sec = 3, .tv_usec = 0};  // 3 second timeout
+            // §REVIEW-1215 R011：不修——持續輪詢會改變 mDNS 註冊執行緒的生命週期，沒有 macOS 可以驗證後續 callback 的行為。
             const auto ready = select(socket + 1, &fdset, nullptr, nullptr, &timeout);
             if (ready == -1) {
               BOOST_LOG(error) << "Failed to obtain response from DNS service."sv;

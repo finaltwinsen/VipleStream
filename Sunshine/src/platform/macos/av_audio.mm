@@ -124,9 +124,8 @@ namespace platf {
             TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, procData->conversionBuffer, actualOutputBytes);
             didWriteData = true;
           } else {
-            // Fallback: write original data
-            TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, inputBuffer.mData, inputBuffer.mDataByteSize);
-            didWriteData = true;
+            // §REVIEW-1215 R010：轉換失敗時不可把裝置格式（deviceChannels／裝置取樣率）的原始位元組寫進環形緩衝區，
+            // 讀取端會照用戶端格式解讀而爆音／聲道錯位；維持 didWriteData=false，由下面共同路徑補用戶端格式的靜音。
           }
         } else {
           // No conversion needed - direct passthrough
@@ -250,9 +249,14 @@ namespace platf {
 
   BOOST_LOG(info) << "Setting up microphone: "sv << [[device localizedName] UTF8String] << " with "sv << sampleRate << "Hz, "sv << frameSize << " frames, "sv << (int) channels << " channels"sv;
 
-  self.audioCaptureSession = [[AVCaptureSession alloc] init];
+  // §REVIEW-1215 R010：audioCaptureSession 是 retain 屬性；alloc 出來自己那一份要放掉，所有權留在屬性。
+  AVCaptureSession *session = [[AVCaptureSession alloc] init];
+  self.audioCaptureSession = session;
+  [session release];
 
   NSError *nsError;
+  // §REVIEW-1215 R010：deviceInputWithDevice:error: 回傳 autoreleased 物件，呼叫端不擁有；
+  // 不可對它 release／dealloc（加入 session 後由 session retain）。
   AVCaptureDeviceInput *audioInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&nsError];
   if (audioInput == nil) {
     BOOST_LOG(error) << "Failed to create audio input from device: "sv << (nsError ? [[nsError localizedDescription] UTF8String] : "unknown error"sv);
@@ -264,7 +268,6 @@ namespace platf {
     BOOST_LOG(debug) << "Successfully added audio input to capture session"sv;
   } else {
     BOOST_LOG(error) << "Cannot add audio input to capture session"sv;
-    [audioInput dealloc];
     return -1;
   }
 
@@ -284,13 +287,14 @@ namespace platf {
   dispatch_queue_t recordingQueue = dispatch_queue_create("audioSamplingQueue", qos);
 
   [audioOutput setSampleBufferDelegate:self queue:recordingQueue];
+  // §REVIEW-1215 R010：dispatch_queue_create 回傳 +1 的 queue；output 設定 delegate 後會保留它，這裡放掉自己這一份。
+  dispatch_release(recordingQueue);
 
   if ([self.audioCaptureSession canAddOutput:audioOutput]) {
     [self.audioCaptureSession addOutput:audioOutput];
     BOOST_LOG(debug) << "Successfully added audio output to capture session"sv;
   } else {
     BOOST_LOG(error) << "Cannot add audio output to capture session"sv;
-    [audioInput release];
     [audioOutput release];
     return -1;
   }
@@ -304,7 +308,6 @@ namespace platf {
   [self.audioCaptureSession startRunning];
   BOOST_LOG(info) << "Audio capture session started successfully"sv;
 
-  [audioInput release];
   [audioOutput release];
 
   return 0;
@@ -539,6 +542,7 @@ namespace platf {
   // Cleanup microphone session (AVFoundation path)
   if (self.audioCaptureSession) {
     [self.audioCaptureSession stopRunning];
+    // §REVIEW-1215 R010：audioCaptureSession 已是 retain 屬性，指定 nil 會由 setter 釋放舊 session。
     self.audioCaptureSession = nil;
     BOOST_LOG(debug) << "Audio capture session stopped and released"sv;
   }
@@ -852,6 +856,8 @@ namespace platf {
   if (status != kAudioHardwareNoError) {
     BOOST_LOG(error) << "AudioDeviceStart failed: " << ca::Status(status);
     AudioDeviceDestroyIOProcID(self->aggregateDeviceID, self->ioProcID);
+    // §REVIEW-1215 R010：已銷毀的 IOProcID 要清成 NULL，否則 cleanupSystemTapContext 會再 stop／destroy 同一個 ID。
+    self->ioProcID = NULL;
     return status;
   }
 

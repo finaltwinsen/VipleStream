@@ -58,8 +58,9 @@ namespace platf::linux_vr {
   /// 同上的 fd（給 SCM_RIGHTS），沒有回 -1
   int ipc_region_fd(uint32_t region);
 
-  /// 建一個 4096 bytes 的 memfd、對映成可讀寫、封住 SHRINK／GROW／SEAL。失敗回 -1（*ptr 不動）。單元測試也用。
-  int make_region_memfd(const char *name, void **ptr);
+  /// 建一個 4096 bytes 的 memfd、對映成可讀寫、封住 SHRINK／GROW／SEAL；read_only 時另加 F_SEAL_FUTURE_WRITE
+  /// （tracking 區只准 runtime 唯讀對映）。失敗回 -1（*ptr 不動）。單元測試也用。
+  int make_region_memfd(const char *name, void **ptr, bool read_only = false);
 #else
   /// 同上的 HANDLE（server 複製進 runtime 行程用），沒有回 nullptr
   region_handle_t ipc_region_handle(uint32_t region);

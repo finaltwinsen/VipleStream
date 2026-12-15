@@ -401,7 +401,14 @@ namespace platf {
       // Get the home directory
       if ((homedir = getenv("HOME")) == nullptr || strlen(homedir) == 0) {
         // If HOME is empty or not set, use the current user's home directory
-        homedir = getpwuid(geteuid())->pw_dir;
+        // §REVIEW-1215 R008：UID 查不到 passwd 項目時 getpwuid() 會回 NULL，不能直接解參考。
+        const struct passwd *pw = getpwuid(geteuid());
+        if (pw != nullptr && pw->pw_dir != nullptr) {
+          homedir = pw->pw_dir;
+        } else {
+          std::cerr << "Unable to determine home directory; using /tmp" << std::endl;
+          homedir = "/tmp";
+        }
       }
 
       // May be set if running under a systemd service with the ConfigurationDirectory= option set.
@@ -636,7 +643,9 @@ namespace platf {
     const char *home = std::getenv("HOME");
     auto working_dir = boost::filesystem::path(home ? home : "/tmp");
     // Sanitize url to avoid command injection with quotes or newlines
-    if (url.find('"') != std::string::npos || url.find('\n') != std::string::npos || url.find('\r') != std::string::npos) {
+    // §REVIEW-1215 R008：雙引號內仍會展開 $、反引號與反斜線，一併拒絕以免未來接外部字串時被注入。
+    if (url.find('"') != std::string::npos || url.find('\n') != std::string::npos || url.find('\r') != std::string::npos ||
+        url.find('$') != std::string::npos || url.find('`') != std::string::npos || url.find('\\') != std::string::npos) {
       BOOST_LOG(warning) << "Invalid characters in URL: "sv << url;
       return;
     }
@@ -682,10 +691,11 @@ namespace platf {
     }
 
     g_autoptr(GError) err = nullptr;
-    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
+    // §REVIEW-1215 R008：g_bus_get_sync() 與 call_sync() 的回傳都要釋放，否則每次呼叫漏一個參考與 variant。
+    g_autoptr(GDBusConnection) conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
 
     if (conn) {
-      g_dbus_connection_call_sync(
+      g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
         conn,
         "org.freedesktop.RealtimeKit1",
         "/org/freedesktop/RealtimeKit1",
@@ -699,11 +709,11 @@ namespace platf {
         &err
       );
 
-      if (!err) {
+      if (!err && reply != nullptr) {
         success = true;
         BOOST_LOG(debug) << "RTKit: Successfully set priority to "sv << linux_nice;
       } else {
-        BOOST_LOG(debug) << "RTKit: Could not set priority: "sv << err->message;
+        BOOST_LOG(debug) << "RTKit: Could not set priority: "sv << (err ? err->message : "no reply");
         g_clear_error(&err);
       }
     }

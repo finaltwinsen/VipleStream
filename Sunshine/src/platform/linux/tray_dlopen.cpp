@@ -71,7 +71,6 @@ namespace {
   using GSignalConnectDataFn = unsigned long (*)(void *, const char *, void (*)(), void *, void *, int);
   using GMainIsOwnerFn = int (*)(void *);
   using GMainDefaultFn = void *(*)();
-  using GMainInvokeFn = unsigned (*)(void *, int (*)(void *), void *);
   using GIdleAddFn = unsigned (*)(int (*)(void *), void *);
   using GTypeCheckFn = int (*)(void *, unsigned long);
 
@@ -131,7 +130,6 @@ namespace {
     GSignalConnectDataFn g_signal_connect_data = nullptr;
     GMainIsOwnerFn g_main_context_is_owner = nullptr;
     GMainDefaultFn g_main_context_default = nullptr;
-    GMainInvokeFn g_main_context_invoke = nullptr;
     GIdleAddFn g_idle_add = nullptr;
     GTypeCheckFn g_type_check_instance_is_a = nullptr;
 
@@ -251,7 +249,8 @@ namespace {
     load_sym(g_api.gtk, "gtk_widget_destroy", g_api.gtk_widget_destroy, missing);
     load_sym(g_api.gtk, "gtk_check_version", g_api.gtk_check_version, missing);
     load_sym(g_api.gtk, "gtk_widget_get_window", g_api.gtk_widget_get_window, missing);
-    load_sym(g_api.gtk, "gtk_menu_popup_at_rect", g_api.gtk_menu_popup_at_rect, missing);
+    // §REVIEW-1215 R008：gtk_menu_popup_at_rect 是 GTK 3.22 才有的選用符號，缺少時仍可走 gtk_menu_popup 後備路徑。
+    g_api.gtk_menu_popup_at_rect = reinterpret_cast<GtkMenuPopupAtRectFn>(dlsym(g_api.gtk, "gtk_menu_popup_at_rect"));
     load_sym(g_api.gtk, "gtk_menu_popup", g_api.gtk_menu_popup, missing);
     load_sym(g_api.gtk, "gtk_get_current_event_time", g_api.gtk_get_current_event_time, missing);
 
@@ -275,7 +274,6 @@ namespace {
     load_sym(glib, "g_signal_connect_data", g_api.g_signal_connect_data, missing);
     load_sym(glib, "g_main_context_is_owner", g_api.g_main_context_is_owner, missing);
     load_sym(glib, "g_main_context_default", g_api.g_main_context_default, missing);
-    load_sym(glib, "g_main_context_invoke", g_api.g_main_context_invoke, missing);
     load_sym(glib, "g_idle_add", g_api.g_idle_add, missing);
     load_sym(glib, "g_type_check_instance_is_a", g_api.g_type_check_instance_is_a, missing);
 
@@ -413,7 +411,7 @@ namespace {
         g_api.gtk_main_iteration();
       }
 
-      if (g_api.gtk_check_version(3, 22, 0) == nullptr) {
+      if (g_api.gtk_check_version(3, 22, 0) == nullptr && g_api.gtk_menu_popup_at_rect != nullptr) {
         void *gdk_window = g_api.gtk_widget_get_window(anchor);
         if (gdk_window != nullptr) {
           int rect[4] = {0, 0, 1, 1};
@@ -437,11 +435,11 @@ namespace {
   int tray_exit_internal(void *user_data) {
     (void) user_data;
     if (g_notification != nullptr && is_notification(g_notification)) {
-      int closed = g_api.notify_notification_close(g_notification, nullptr);
-      if (closed) {
-        g_api.g_object_unref(g_notification);
-      }
+      // §REVIEW-1215 R008：close 失敗時通知物件仍歸我們所有，要無條件 unref，不能只在 close 成功時釋放。
+      void *notification = g_notification;
       g_notification = nullptr;
+      g_api.notify_notification_close(notification, nullptr);
+      g_api.g_object_unref(notification);
     }
     if (g_popup != nullptr) {
       g_api.gtk_menu_popdown(g_popup);
@@ -495,7 +493,8 @@ int tray_init(struct tray *tray) {
     return -1;
   }
   g_api.app_indicator_set_status(g_indicator, kAppIndicatorStatusActive);
-  tray_update(tray);
+  // §REVIEW-1215 R008：初始化就在托盤執行緒上，直接套用即可，不必經 main loop 排隊。
+  tray_update_internal(tray);
   return 0;
 }
 
@@ -527,7 +526,9 @@ void tray_update(struct tray *tray) {
   g_async_pending = true;
   pthread_mutex_unlock(&g_async_mu);
 
-  g_api.g_main_context_invoke(nullptr, tray_update_internal, tray);
+  // §REVIEW-1215 R008：g_main_context_invoke() 在 context 沒被其他執行緒擁有時會在呼叫端執行；
+  // 改用 g_idle_add 一律交給托盤執行緒的 main loop 處理 GTK／libnotify。
+  g_api.g_idle_add(tray_update_internal, tray);
 
   pthread_mutex_lock(&g_async_mu);
   while (g_async_pending) {
@@ -569,7 +570,8 @@ void tray_exit(void) {
   pthread_mutex_unlock(&g_async_mu);
 
   g_loop_result = -1;
-  g_api.g_main_context_invoke(nullptr, tray_exit_internal, nullptr);
+  // §REVIEW-1215 R008：同上，用 g_idle_add 確保 tray_exit_internal 在托盤執行緒而非呼叫端執行緒執行。
+  g_api.g_idle_add(tray_exit_internal, nullptr);
 }
 
 }  // extern "C"

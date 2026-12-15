@@ -198,6 +198,7 @@ namespace platf {
 
         if (getifaddrs(&ifap) == 0) {
           for (ifaptr = ifap; ifaptr != nullptr; ifaptr = (ifaptr)->ifa_next) {
+            // §REVIEW-1215 R011：不修——ifa_addr 為空的情況沒有 macOS 可以確認，改法無法建置驗證。
             if (!strcmp((ifaptr)->ifa_name, pos->ifa_name) && (((ifaptr)->ifa_addr)->sa_family == AF_LINK)) {
               ptr = (unsigned char *) LLADDR((struct sockaddr_dl *) (ifaptr)->ifa_addr);
               char buff[100];
@@ -532,6 +533,7 @@ namespace platf {
   // are disconnected.
   static std::atomic<int> qos_ref_count = 0;
 
+  // §REVIEW-1215 R011：不修——拿掉全域計數會讓共用 socket 在第一個場次結束時就被清掉 QoS，每個 socket 各自計數的改法沒有 macOS 可以驗證。
   class qos_t: public deinit_t {
   public:
     qos_t(int sockfd, std::vector<std::tuple<int, int, int>> options):

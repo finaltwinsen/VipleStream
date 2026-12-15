@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 // plaform includes
@@ -368,6 +369,8 @@ namespace platf {
     x11::xdisplay_t xdisplay;
     Window xwindow;
     XWindowAttributes xattr;
+    // §REVIEW-1215 R010：shm 的 delayed_refresh 在 task_pool 執行緒寫 xattr，擷取執行緒同時讀；用 mutex 保護 xattr。
+    std::mutex xattr_mutex;
 
     mem_type_e mem_type;
 
@@ -396,6 +399,9 @@ namespace platf {
       xwindow = DefaultRootWindow(xdisplay.get());
 
       refresh();
+      int attr_width = 0;
+      int attr_height = 0;
+      get_dimensions(attr_width, attr_height);
 
       int streamedMonitor = -1;
       if (!display_name.empty()) {
@@ -431,6 +437,11 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info {x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc)};
+          // §REVIEW-1215 R010：XRRGetCrtcInfo 在輸出設定變動／無效 CRTC 時會回 NULL，不可直接解參考。
+          if (!crt_info) {
+            BOOST_LOG(error) << "Could not get CRTC info for display ["sv << streamedMonitor << ']';
+            return -1;
+          }
           BOOST_LOG(info)
             << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
@@ -440,16 +451,16 @@ namespace platf {
           offset_y = crt_info->y;
         } else {
           BOOST_LOG(warning) << "Couldn't get requested display info, defaulting to recording entire virtual desktop"sv;
-          width = xattr.width;
-          height = xattr.height;
+          width = attr_width;
+          height = attr_height;
         }
       } else {
-        width = xattr.width;
-        height = xattr.height;
+        width = attr_width;
+        height = attr_height;
       }
 
-      env_width = xattr.width;
-      env_height = xattr.height;
+      env_width = attr_width;
+      env_height = attr_height;
 
       return 0;
     }
@@ -458,7 +469,18 @@ namespace platf {
      * Called when the display attributes should change.
      */
     void refresh() {
-      x11::GetWindowAttributes(xdisplay.get(), xwindow, &xattr);  // Update xattr's
+      // §REVIEW-1215 R010：先寫進區域變數再上鎖更新 xattr，避免和擷取執行緒的讀取競爭。
+      XWindowAttributes attr {};
+      if (x11::GetWindowAttributes(xdisplay.get(), xwindow, &attr)) {
+        std::lock_guard<std::mutex> lock(xattr_mutex);
+        xattr = attr;
+      }
+    }
+
+    void get_dimensions(int &out_width, int &out_height) {
+      std::lock_guard<std::mutex> lock(xattr_mutex);
+      out_width = xattr.width;
+      out_height = xattr.height;
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
@@ -510,7 +532,10 @@ namespace platf {
       refresh();
 
       // The whole X server changed, so we must reinit everything
-      if (xattr.width != env_width || xattr.height != env_height) {
+      int current_width = 0;
+      int current_height = 0;
+      get_dimensions(current_width, current_height);
+      if (current_width != env_width || current_height != env_height) {
         BOOST_LOG(warning) << "X dimensions changed in non-SHM mode, request reinit"sv;
         return capture_e::reinit;
       }
@@ -652,7 +677,10 @@ namespace platf {
 
     capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
       // The whole X server changed, so we must reinit everything
-      if (xattr.width != env_width || xattr.height != env_height) {
+      int current_width = 0;
+      int current_height = 0;
+      get_dimensions(current_width, current_height);
+      if (current_width != env_width || current_height != env_height) {
         BOOST_LOG(warning) << "X dimensions changed in SHM mode, request reinit"sv;
         return capture_e::reinit;
       } else {
@@ -716,7 +744,8 @@ namespace platf {
       display = iter.data;
       seg = xcb::generate_id(xcb.get());
 
-      shm_id.id = shmget(IPC_PRIVATE, frame_size(), IPC_CREAT | 0777);
+      // §REVIEW-1215 R010：擷取影像段原本 0777 讓同機其他帳號可 attach 讀寫；改 0600 只允許擁有者。
+      shm_id.id = shmget(IPC_PRIVATE, frame_size(), IPC_CREAT | 0600);
       if (shm_id.id == -1) {
         BOOST_LOG(error) << "shmget failed"sv;
         return -1;
@@ -847,6 +876,10 @@ namespace platf {
       cursor_t cursor;
 
       cursor.ctx.reset((cursor_ctx_t::pointer) x11::OpenDisplay(nullptr));
+      // §REVIEW-1215 R010：OpenDisplay 可能回 NULL，不要把空 ctx 包成 engaged 的 optional。
+      if (!cursor.ctx) {
+        return std::nullopt;
+      }
 
       return cursor;
     }
@@ -860,7 +893,8 @@ namespace platf {
         return;
       }
 
-      if (img.serial != xcursor->cursor_serial) {
+      // §REVIEW-1215 R010：img.serial 初始 0 且 img.buffer 是空的；第一次就算 cursor_serial 也是 0 也要配置緩衝區。
+      if (img.buffer.empty() || img.serial != xcursor->cursor_serial) {
         auto buf_size = xcursor->width * xcursor->height * sizeof(int);
 
         if (img.buffer.size() < buf_size) {

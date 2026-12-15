@@ -411,22 +411,21 @@ namespace platf::linux_vr::pcie_sysfs {
       }
     }
     const std::filesystem::path devices_root = sysfs_root / "devices";
-    if (std::filesystem::is_directory(devices_root, ec)) {
+    std::error_code dir_ec;
+    if (std::filesystem::is_directory(devices_root, dir_ec)) {
       // 只在 pci0000:xx 這層下面找，避免在整個 /sys/devices 做遞迴掃描
-      for (const auto &domain : std::filesystem::directory_iterator(devices_root, ec)) {
-        if (ec) {
-          break;
-        }
-        const std::string domain_name = domain.path().filename().string();
+      // §REVIEW-1215 R086：range-for 的 ++ 是會拋出例外的多載，遇到權限不足／I/O 錯誤會丟 std::filesystem_error。
+      // 改用 increment(ec) 的非拋出式手動迴圈，掃到錯就停在該樹、視為找不到裝置。
+      std::error_code outer_ec;
+      for (std::filesystem::directory_iterator it(devices_root, outer_ec), end; !outer_ec && it != end; it.increment(outer_ec)) {
+        const std::string domain_name = it->path().filename().string();
         if (!domain_name.starts_with("pci")) {
           continue;
         }
-        for (const auto &entry : std::filesystem::recursive_directory_iterator(domain.path(), ec)) {
-          if (ec) {
-            break;
-          }
-          if (entry.is_directory(ec) && entry.path().filename().string() == norm_bdf) {
-            return probe_device_dir(entry.path());
+        std::error_code rec_ec;
+        for (std::filesystem::recursive_directory_iterator rit(it->path(), rec_ec), rend; !rec_ec && rit != rend; rit.increment(rec_ec)) {
+          if (rit->is_directory(rec_ec) && rit->path().filename().string() == norm_bdf) {
+            return probe_device_dir(rit->path());
           }
         }
       }

@@ -173,16 +173,84 @@ namespace platf::display_wake {
       return left > 0 ? static_cast<int>(left) : 0;
     }
 
+    struct BusWait {
+      GMainLoop *loop = nullptr;
+      GDBusConnection *bus = nullptr;
+      GError *err = nullptr;
+      GCancellable *cancel = nullptr;
+      bool done = false;
+      bool timed_out = false;
+    };
+
+    void bus_ready_cb(GObject *, GAsyncResult *res, gpointer userdata) {
+      auto *w = static_cast<BusWait *>(userdata);
+      w->bus = g_bus_get_finish(res, &w->err);
+      w->done = true;
+      g_main_loop_quit(w->loop);
+    }
+
+    gboolean bus_timeout_cb(gpointer userdata) {
+      auto *w = static_cast<BusWait *>(userdata);
+      w->timed_out = true;
+      if (w->cancel) {
+        g_cancellable_cancel(w->cancel);
+      }
+      if (w->loop) {
+        g_main_loop_quit(w->loop);
+      }
+      return G_SOURCE_REMOVE;
+    }
+
     /// D-Bus 盡力而為：每一個呼叫失敗都只記 debug。回傳有幾個呼叫成功送達。
     /// §REVIEW-1203：每個呼叫的逾時從喚醒的剩餘預算扣（最多 1 秒），預算用完就不再送。
     int dbus_wake(clock::time_point deadline) {
-      if (remaining_ms(deadline) < 100) {
+      const int wait_ms = remaining_ms(deadline);
+      if (wait_ms < 100) {
         return 0;
       }
-      GError *err = nullptr;
-      GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+      // §REVIEW-1215 R006：原本 g_bus_get_sync 沒逾時（GLib 預設約 25 秒），又整段持著 g_mtx；
+      // 改用可取消的異步連線搭本機 GMainContext，等待上限取喚醒剩餘預算。
+      GMainContext *ctx = g_main_context_new();
+      g_main_context_push_thread_default(ctx);
+      auto *wait = new BusWait {};
+      wait->loop = g_main_loop_new(ctx, FALSE);
+      wait->cancel = g_cancellable_new();
+      g_bus_get(G_BUS_TYPE_SESSION, wait->cancel, bus_ready_cb, wait);
+      // 逾時要掛在這個私有 context 上：g_timeout_add 一律掛全域預設 context，沒有人跑它就不會觸發，
+      // 有托盤時則會在主執行緒觸發、和這條執行緒搶同一份狀態。
+      GSource *timeout_src = g_timeout_source_new(static_cast<guint>(wait_ms));
+      g_source_set_callback(timeout_src, bus_timeout_cb, wait, nullptr);
+      g_source_attach(timeout_src, ctx);
+      g_main_loop_run(wait->loop);
+      g_source_destroy(timeout_src);  // 已經觸發過（回 G_SOURCE_REMOVE）再 destroy 也沒有問題
+      g_source_unref(timeout_src);
+      if (!wait->done) {
+        // 取消後再讓回呼跑一小段時間才能安全釋放狀態；真的沒回來就留給行程回收，不 free 還在用的 callback 狀態
+        const auto drain_deadline = clock::now() + 100ms;
+        while (!wait->done && clock::now() < drain_deadline) {
+          while (g_main_context_iteration(ctx, FALSE)) {
+          }
+          if (!wait->done) {
+            std::this_thread::sleep_for(1ms);
+          }
+        }
+      }
+      if (!wait->done) {
+        g_main_context_pop_thread_default(ctx);
+        BOOST_LOG(debug) << "[VIPLE-WAKE] session bus request did not finish after cancel; abandoning it"sv;
+        return 0;
+      }
+      GDBusConnection *bus = wait->bus;
+      GError *err = wait->err;
+      const bool timed_out = wait->timed_out;
+      g_clear_object(&wait->cancel);
+      g_main_loop_unref(wait->loop);
+      g_main_context_pop_thread_default(ctx);
+      g_main_context_unref(ctx);
+      delete wait;
       if (!bus) {
-        BOOST_LOG(info) << "[VIPLE-WAKE] session bus unavailable: "sv << (err ? err->message : "?");
+        BOOST_LOG(info) << "[VIPLE-WAKE] session bus unavailable"sv << (timed_out ? " (timed out)"sv : ""sv) << ": "sv
+                        << (err ? err->message : "?");
         if (err) {
           g_error_free(err);
         }

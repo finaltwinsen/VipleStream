@@ -186,6 +186,7 @@ namespace portal {
   struct dbus_response_t {
     GMainLoop *loop;
     GVariant *response;
+    GDBusConnection *conn;
     guint subscription_id;
   };
 
@@ -245,29 +246,7 @@ namespace portal {
   public:
     ~dbus_t() noexcept {
       try {
-        if (conn && !session_handle.empty()) {
-          g_autoptr(GError) err = nullptr;
-          // This is a blocking C call; it won't throw, but we wrap for safety
-          g_dbus_connection_call_sync(
-            conn,
-            "org.freedesktop.portal.Desktop",
-            session_handle.c_str(),
-            "org.freedesktop.portal.Session",
-            "Close",
-            nullptr,
-            nullptr,
-            G_DBUS_CALL_FLAGS_NONE,
-            -1,
-            nullptr,
-            &err
-          );
-
-          if (err) {
-            BOOST_LOG(warning) << "Failed to explicitly close portal session: "sv << err->message;
-          } else {
-            BOOST_LOG(debug) << "Explicitly closed portal session: "sv << session_handle;
-          }
-        }
+        close_current_session();
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Standard exception caught in ~dbus_t: "sv << e.what();
       } catch (...) {
@@ -304,24 +283,32 @@ namespace portal {
       return 0;
     }
 
-    void finalize_portal_security() {
+    bool finalize_portal_security() {
 #if !defined(__FreeBSD__)
       BOOST_LOG(debug) << "Finalizing Portal security: dropping capabilities and resetting dumpable"sv;
 
       cap_t caps = cap_get_proc();
       if (!caps) {
         BOOST_LOG(error) << "Failed to get process capabilities"sv;
-        return;
+        return false;
       }
 
       std::array<cap_value_t, 2> effective_list {CAP_SYS_ADMIN, CAP_SYS_NICE};
       std::array<cap_value_t, 2> permitted_list {CAP_SYS_ADMIN, CAP_SYS_NICE};
 
-      cap_set_flag(caps, CAP_EFFECTIVE, effective_list.size(), effective_list.data(), CAP_CLEAR);
-      cap_set_flag(caps, CAP_PERMITTED, permitted_list.size(), permitted_list.data(), CAP_CLEAR);
+      // §REVIEW-1215 R008：cap_set_flag／cap_set_proc 失敗時原本照樣設定 PR_SET_DUMPABLE=1 繼續執行；
+      // 改成回報失敗並中止 portal 初始化。
+      if (cap_set_flag(caps, CAP_EFFECTIVE, effective_list.size(), effective_list.data(), CAP_CLEAR) != 0 ||
+          cap_set_flag(caps, CAP_PERMITTED, permitted_list.size(), permitted_list.data(), CAP_CLEAR) != 0) {
+        BOOST_LOG(error) << "Failed to prepare capability changes: "sv << std::strerror(errno);
+        cap_free(caps);
+        return false;
+      }
 
       if (cap_set_proc(caps) != 0) {
         BOOST_LOG(error) << "Failed to prune capabilities: "sv << std::strerror(errno);
+        cap_free(caps);
+        return false;
       }
       cap_free(caps);
 
@@ -337,6 +324,7 @@ namespace portal {
         BOOST_LOG(error) << "Failed to set PR_SET_DUMPABLE: "sv << std::strerror(errno);
       }
 #endif
+      return true;
     }
 
     int connect_to_portal() {
@@ -346,7 +334,11 @@ namespace portal {
       create_session_path(conn, nullptr, &session_token);
 
       // Drop CAP_SYS_ADMIN and set DUMPABLE flag to allow XDG /root access
-      finalize_portal_security();
+      // §REVIEW-1215 R008：降權失敗就中止，不可帶著 CAP_SYS_ADMIN 又設成 dumpable 繼續連 portal。
+      if (!finalize_portal_security()) {
+        BOOST_LOG(error) << "Failed to finalize portal security; aborting portal connection"sv;
+        return -1;
+      }
 
       // Try combined RemoteDesktop + ScreenCast session first
       bool use_screencast_only = !try_remote_desktop_session(loop, &session_path, session_token);
@@ -376,6 +368,9 @@ namespace portal {
 
       if (select_remote_desktop_devices(loop, *session_path) < 0) {
         BOOST_LOG(warning) << "RemoteDesktop.SelectDevices failed, falling back to ScreenCast-only mode"sv;
+        // §REVIEW-1215 R008：退回 ScreenCast-only 前先關閉已建立的 RemoteDesktop session，
+        // 否則新的 session 會覆寫 session_handle，舊 session 留在 portal 直到行程結束。
+        close_current_session();
         g_free(*session_path);
         *session_path = nullptr;
         return false;
@@ -383,6 +378,8 @@ namespace portal {
 
       if (select_screencast_sources(loop, *session_path, false) < 0) {
         BOOST_LOG(warning) << "ScreenCast.SelectSources failed with RemoteDesktop session, trying ScreenCast-only mode"sv;
+        // §REVIEW-1215 R008：同上，先關閉舊 session 再退回 ScreenCast-only。
+        close_current_session();
         g_free(*session_path);
         *session_path = nullptr;
         return false;
@@ -482,8 +479,39 @@ namespace portal {
 
       BOOST_LOG(debug) << session_type << " CreateSession: got session handle: "sv << *session_path_out;
       // Save it for the destructor to use during cleanup
+      if (!session_handle.empty() && session_handle != *session_path_out) {
+        close_current_session();
+      }
       this->session_handle = *session_path_out;
       return 0;
+    }
+
+    void close_current_session() {
+      if (!conn || session_handle.empty()) {
+        return;
+      }
+      g_autoptr(GError) err = nullptr;
+      // This is a blocking C call; it won't throw, but we wrap for safety
+      g_dbus_connection_call_sync(
+        conn,
+        "org.freedesktop.portal.Desktop",
+        session_handle.c_str(),
+        "org.freedesktop.portal.Session",
+        "Close",
+        nullptr,
+        nullptr,
+        G_DBUS_CALL_FLAGS_NONE,
+        -1,
+        nullptr,
+        &err
+      );
+
+      if (err) {
+        BOOST_LOG(warning) << "Failed to explicitly close portal session: "sv << err->message;
+      } else {
+        BOOST_LOG(debug) << "Explicitly closed portal session: "sv << session_handle;
+      }
+      session_handle.clear();
     }
 
     int select_remote_desktop_devices(GMainLoop *loop, const gchar *session_path) {
@@ -658,35 +686,75 @@ namespace portal {
       }
 
       GVariantIter iter;
-      g_autoptr(GVariant) value = nullptr;
       g_variant_iter_init(&iter, streams);
-      while (g_variant_iter_next(&iter, "(u@a{sv})", &out_pipewire_node, &value)) {
-        g_variant_lookup(value, "size", "(ii)", &out_width, &out_height, nullptr);
+      bool found_stream = false;
+      while (true) {
+        guint32 node = 0;
+        // §REVIEW-1215 R008：value 要在每次迭代各自持有，否則 @a{sv} 覆寫上一筆時會洩漏前一個 variant。
+        g_autoptr(GVariant) value = nullptr;
+        if (!g_variant_iter_next(&iter, "(u@a{sv})", &node, &value)) {
+          break;
+        }
+        found_stream = true;
+        int stream_width = 0;
+        int stream_height = 0;
+        // §REVIEW-1215 R008：streams 是空的才算失敗（見迴圈後）。size 是選填屬性，缺了或不合理時照原本留 0，
+        // 實際尺寸由 PipeWire 協商出來的格式接手；在這裡擋掉會讓不回報 size 的 portal 後端完全不能擷取。
+        if (!value || !g_variant_lookup(value, "size", "(ii)", &stream_width, &stream_height) || stream_width <= 0 || stream_height <= 0) {
+          BOOST_LOG(warning) << session_type << " Start: stream reports no valid size - leaving it to the negotiated format"sv;
+          stream_width = 0;
+          stream_height = 0;
+        }
+        out_pipewire_node = static_cast<int>(node);
+        out_width = stream_width;
+        out_height = stream_height;
+      }
+      if (!found_stream) {
+        BOOST_LOG(error) << session_type << " Start: streams list is empty"sv;
+        return -1;
       }
 
       return 0;
     }
 
     int open_pipewire_remote(const gchar *session_path, int &fd) {
+      fd = -1;
       g_autoptr(GUnixFDList) fd_list = nullptr;
       g_autoptr(GVariant) msg = g_variant_ref_sink(g_variant_new("(oa{sv})", session_path, nullptr));
 
       g_autoptr(GError) err = nullptr;
       g_autoptr(GVariant) reply = g_dbus_proxy_call_with_unix_fd_list_sync(screencast_proxy, "OpenPipeWireRemote", msg, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, &fd_list, nullptr, &err);
-      if (err) {
-        BOOST_LOG(error) << "Could not open pipewire remote: "sv << err->message;
+      if (err || reply == nullptr) {
+        BOOST_LOG(error) << "Could not open pipewire remote: "sv << (err ? err->message : "no reply");
         return -1;
       }
 
-      int fd_handle;
+      if (!g_variant_is_of_type(reply, G_VARIANT_TYPE("(h)"))) {
+        BOOST_LOG(error) << "Could not open pipewire remote: unexpected reply type"sv;
+        return -1;
+      }
+      int fd_handle = -1;
       g_variant_get(reply, "(h)", &fd_handle);
-      fd = g_unix_fd_list_get(fd_list, fd_handle, nullptr);
+      if (!fd_list) {
+        BOOST_LOG(error) << "Could not open pipewire remote: no fd list in reply"sv;
+        return -1;
+      }
+      // §REVIEW-1215 R008：g_unix_fd_list_get() 失敗會回 -1，原本沒檢查就回報成功，之後 fcntl 才以 EBADF 失敗。
+      g_autoptr(GError) fd_err = nullptr;
+      int new_fd = g_unix_fd_list_get(fd_list, fd_handle, &fd_err);
+      if (new_fd < 0) {
+        BOOST_LOG(error) << "Could not get pipewire remote FD: "sv << (fd_err ? fd_err->message : std::strerror(errno));
+        return -1;
+      }
+      fd = new_fd;
       return 0;
     }
 
     static void on_response_received_cb([[maybe_unused]] GDBusConnection *connection, [[maybe_unused]] const gchar *sender_name, [[maybe_unused]] const gchar *object_path, [[maybe_unused]] const gchar *interface_name, [[maybe_unused]] const gchar *signal_name, GVariant *parameters, gpointer user_data) {
       auto *response = static_cast<dbus_response_t *>(user_data);
-      response->response = g_variant_ref_sink(parameters);
+      if (response->response == nullptr) {
+        response->response = g_variant_ref_sink(parameters);
+      }
       g_main_loop_quit(response->loop);
     }
 
@@ -730,11 +798,19 @@ namespace portal {
 
     static void dbus_response_init(struct dbus_response_t *response, GMainLoop *loop, GDBusConnection *conn, const char *request_path) {
       response->loop = loop;
+      response->response = nullptr;
+      response->conn = conn;
       response->subscription_id = g_dbus_connection_signal_subscribe(conn, PORTAL_NAME, REQUEST_IFACE, "Response", request_path, nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_response_received_cb, response, nullptr);
+      // §REVIEW-1215 R008：不修——Response 要等使用者在桌面的授權對話框上按下去，加逾時會在使用者不在時判定失敗、對話框還留在畫面上，下一次又跳一個。
     }
 
     static GVariant *dbus_response_wait(struct dbus_response_t *response) {
       g_main_loop_run(response->loop);
+      // §REVIEW-1215 R008：等待結束（成功、逾時或失敗）都要取消訊號訂閱，否則 callback 的 user_data 會指向已離開作用域的堆疊物件。
+      if (response->subscription_id != 0 && response->conn != nullptr) {
+        g_dbus_connection_signal_unsubscribe(response->conn, response->subscription_id);
+        response->subscription_id = 0;
+      }
       return response->response;
     }
   };
@@ -1059,7 +1135,12 @@ namespace portal {
       struct spa_meta_region *damage = static_cast<struct spa_meta_region *>(
         spa_buffer_find_meta_data(buf, SPA_META_VideoDamage, sizeof(*damage))
       );
-      img_descriptor->pw_damage = (damage && damage->region.size.width > 0 && damage->region.size.height > 0) ? std::optional<bool>(true) : std::nullopt;
+      // §REVIEW-1215 R008：保留三態：有 metadata 且 region 為空設 false、有 damage 設 true、沒有 metadata 才 nullopt。
+      if (damage) {
+        img_descriptor->pw_damage = damage->region.size.width > 0 && damage->region.size.height > 0;
+      } else {
+        img_descriptor->pw_damage = std::nullopt;
+      }
     }
 
     static void fill_img_dmabuf(egl::img_descriptor_t *img_descriptor, struct spa_buffer *buf, const stream_data_t &d) {
@@ -1340,7 +1421,12 @@ namespace portal {
           auto *damage = static_cast<struct spa_meta_region *>(
             spa_buffer_find_meta_data(b->buffer, SPA_META_VideoDamage, sizeof(struct spa_meta_region))
           );
-          d->mem_damage = (damage && damage->region.size.width > 0 && damage->region.size.height > 0) ? std::optional<bool>(true) : std::nullopt;
+          // §REVIEW-1215 R008：同上，沒有 damage 的 metadata 要明確設 false，不能和沒有 metadata 混成 nullopt。
+          if (damage) {
+            d->mem_damage = damage->region.size.width > 0 && damage->region.size.height > 0;
+          } else {
+            d->mem_damage = std::nullopt;
+          }
         }
 
         // Release the PW buffer immediately after copy
@@ -1610,6 +1696,13 @@ namespace portal {
 
         auto *img_egl = static_cast<egl::img_descriptor_t *>(img_out.get());
         img_egl->reset();
+        // §REVIEW-1215 R008：重用的 img 先清掉上一幀的 data／metadata，fill_img 提前返回或零長度 chunk 時才不會把舊幀當新幀。
+        img_egl->data = nullptr;
+        img_egl->pts.reset();
+        img_egl->seq.reset();
+        img_egl->pw_damage.reset();
+        img_egl->pw_flags.reset();
+        img_egl->cpu_pixels = false;
         pipewire.fill_img(img_egl);
 
         // Check if we got valid data (either DMA-BUF fd or memory pointer), then filter duplicates
@@ -1670,7 +1763,13 @@ namespace portal {
             pipewire.frame_cv().notify_all();
             return platf::capture_e::error;
           } else {
+            // §REVIEW-1215 R008：斷線回 reinit 前也要跟其他離開分支一樣清狀態，否則新 display 會把舊狀態誤判成使用者停止。
             BOOST_LOG(warning) << "PipeWire stream disconnected. Forcing session reset."sv;
+            capture_running.store(false);
+            stream_stopped.store(false);
+            previous_height.store(0);
+            previous_width.store(0);
+            pipewire.frame_cv().notify_all();
             return platf::capture_e::reinit;
           }
         }

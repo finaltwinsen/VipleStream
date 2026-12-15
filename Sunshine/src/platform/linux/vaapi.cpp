@@ -537,6 +537,12 @@ namespace va {
     }
 
     auto *priv = (VAAPIDevicePriv *) av_mallocz(sizeof(VAAPIDevicePriv));
+    if (!priv) {
+      // §REVIEW-1215 R009：av_mallocz 失敗回 nullptr，原本下一行直接寫 priv->drm_fd 造成空指標解參考
+      BOOST_LOG(error) << "Failed to allocate VAAPI device private data"sv;
+      close(fd);
+      return -1;
+    }
     priv->drm_fd = fd;
 
     auto fg = util::fail_guard([fd, priv]() {
@@ -568,7 +574,17 @@ namespace va {
     BOOST_LOG(info) << "vaapi vendor: "sv << vaQueryVendorString(display.get());
 
     *hw_device_buf = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VAAPI);
+    if (!*hw_device_buf) {
+      // §REVIEW-1215 R009：配置失敗時回 nullptr，原本下一行直接解參考；fg 會關掉 dup 的 fd 並釋放 priv
+      BOOST_LOG(error) << "Failed to allocate FFmpeg VAAPI device context"sv;
+      return -1;
+    }
     auto ctx = (AVHWDeviceContext *) (*hw_device_buf)->data;
+    if (!ctx) {
+      BOOST_LOG(error) << "FFmpeg VAAPI device context has no data"sv;
+      av_buffer_unref(hw_device_buf);
+      return -1;
+    }
     auto hwctx = (AVVAAPIDeviceContext *) ctx->hwctx;
 
     // Ownership of the VADisplay and DRM fd is now ours to manage via the free() function

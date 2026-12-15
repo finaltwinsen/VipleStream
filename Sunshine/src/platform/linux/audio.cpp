@@ -126,9 +126,15 @@ namespace platf {
     }
 
     using ctx_t = util::safe_ptr<pa_context, pa_context_unref>;
-    using loop_t = util::safe_ptr<pa_mainloop, pa_mainloop_free>;
+    // §REVIEW-1215 R006：pa_context 只能由 mainloop 執行緒操作；改用 pa_threaded_mainloop 的鎖來同步
+    using loop_t = util::safe_ptr<pa_threaded_mainloop, pa_threaded_mainloop_free>;
     using op_t = util::safe_ptr<pa_operation, pa_operation_unref>;
     using string_t = util::safe_ptr<char, pa_free<char>>;
+
+    constexpr auto kSinkStereo = "sink-sunshine-stereo";
+    constexpr auto kSinkSurround51 = "sink-sunshine-surround51";
+    constexpr auto kSinkSurround71 = "sink-sunshine-surround71";
+    constexpr const char *kNullSinkNames[3] = {kSinkStereo, kSinkSurround51, kSinkSurround71};
 
     template<class T>
     using cb_simple_t = std::function<void(ctx_t::pointer, add_const_t<T> i)>;
@@ -194,15 +200,26 @@ namespace platf {
         std::uint32_t surround71 = PA_INVALID_INDEX;
       } index;
 
+      // §REVIEW-1215 R006：只記自己成功 load 的模組索引，解構只卸載這些；既有／外部建立的 sink 不碰
+      std::uint32_t owned[3] = {PA_INVALID_INDEX, PA_INVALID_INDEX, PA_INVALID_INDEX};
+
       std::unique_ptr<safe::event_t<ctx_event_e>> events;
       std::unique_ptr<std::function<void(ctx_t::pointer)>> events_cb;
 
-      std::thread worker;
+      bool loop_running = false;
 
       int init() {
         events = std::make_unique<safe::event_t<ctx_event_e>>();
-        loop.reset(pa_mainloop_new());
-        ctx.reset(pa_context_new(pa_mainloop_get_api(loop.get()), "sunshine"));
+        loop.reset(pa_threaded_mainloop_new());
+        if (!loop) {
+          BOOST_LOG(error) << "Couldn't create pulseaudio mainloop"sv;
+          return -1;
+        }
+        ctx.reset(pa_context_new(pa_threaded_mainloop_get_api(loop.get()), "sunshine"));
+        if (!ctx) {
+          BOOST_LOG(error) << "Couldn't create pulseaudio context"sv;
+          return -1;
+        }
 
         events_cb = std::make_unique<std::function<void(ctx_t::pointer)>>([this](ctx_t::pointer ctx) {
           switch (pa_context_get_state(ctx)) {
@@ -226,35 +243,33 @@ namespace platf {
           }
         });
 
-        pa_context_set_state_callback(ctx.get(), ctx_state_cb, events_cb.get());
+        if (pa_threaded_mainloop_start(loop.get()) < 0) {
+          BOOST_LOG(error) << "Couldn't start pulseaudio mainloop"sv;
+          return -1;
+        }
+        loop_running = true;
 
+        // §REVIEW-1215 R006：連線與狀態 callback 也都在 mainloop 鎖內設定
+        pa_threaded_mainloop_lock(loop.get());
+        pa_context_set_state_callback(ctx.get(), ctx_state_cb, events_cb.get());
         auto status = pa_context_connect(ctx.get(), nullptr, PA_CONTEXT_NOFLAGS, nullptr);
+        pa_threaded_mainloop_unlock(loop.get());
         if (status) {
           BOOST_LOG(error) << "Couldn't connect to pulseaudio: "sv << pa_strerror(status);
           return -1;
         }
 
-        worker = std::thread {
-          [](loop_t::pointer loop) {
-            int retval;
-            platf::set_thread_name("audio::pulseaudio");
-            auto status = pa_mainloop_run(loop, &retval);
-
-            if (status < 0) {
-              BOOST_LOG(error) << "Couldn't run pulseaudio main loop"sv;
-              return;
-            }
-          },
-          loop.get()
-        };
-
         auto event = events->pop();
         if (event != ready) {
           BOOST_LOG(error) << "Pulseaudio context initialization failed (event: "sv << (event ? (int) *event : -1) << ')';
-          if (worker.joinable()) {
+          if (ctx) {
+            pa_threaded_mainloop_lock(loop.get());
             pa_context_disconnect(ctx.get());
-            pa_mainloop_quit(loop.get(), 0);
-            worker.join();
+            pa_threaded_mainloop_unlock(loop.get());
+          }
+          if (loop_running) {
+            pa_threaded_mainloop_stop(loop.get());
+            loop_running = false;
           }
           return -1;
         }
@@ -262,21 +277,37 @@ namespace platf {
         return 0;
       }
 
+      std::string context_error() {
+        // §REVIEW-1215 R006：從呼叫端執行緒查 context errno 也要在 mainloop 鎖內
+        pa_threaded_mainloop_lock(loop.get());
+        const int err = pa_context_errno(ctx.get());
+        pa_threaded_mainloop_unlock(loop.get());
+        const char *text = pa_strerror(err);
+        return text ? text : "?";
+      }
+
       int load_null(const char *name, const std::uint8_t *channel_mapping, int channels) {
         auto alarm = safe::make_alarm<int>();
+        const std::string args = to_string(name, channel_mapping, channels);
 
-        op_t op {
-          pa_context_load_module(
-            ctx.get(),
-            "module-null-sink",
-            to_string(name, channel_mapping, channels).c_str(),
-            cb_i,
-            alarm.get()
-          ),
-        };
+        // §REVIEW-1215 R006：pa_context_* 全部在 pa_threaded_mainloop 的鎖內呼叫
+        op_t op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        op.reset(pa_context_load_module(
+          ctx.get(),
+          "module-null-sink",
+          args.c_str(),
+          cb_i,
+          alarm.get()
+        ));
+        if (!op) {
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
 
         if (!op) {
-          BOOST_LOG(error) << "Couldn't create load module operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't create load module operation: "sv << pa_strerror(err);
           return -1;
         }
 
@@ -291,31 +322,86 @@ namespace platf {
 
         auto alarm = safe::make_alarm<int>();
 
-        op_t op {
-          pa_context_unload_module(ctx.get(), i, success_cb, alarm.get())
-        };
+        op_t op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        op.reset(pa_context_unload_module(ctx.get(), i, success_cb, alarm.get()));
+        if (!op) {
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
 
         if (!op) {
-          BOOST_LOG(error) << "Couldn't create unload module operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't create unload module operation: "sv << pa_strerror(err);
           return -1;
         }
 
         alarm->wait();
 
         if (*alarm->status()) {
-          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << context_error();
           return -1;
         }
 
         return 0;
       }
 
-      std::optional<sink_t> sink_info() override {
-        constexpr auto stereo = "sink-sunshine-stereo";
-        constexpr auto surround51 = "sink-sunshine-surround51";
-        constexpr auto surround71 = "sink-sunshine-surround71";
+      void unload_owned_null(const char *sink_name, std::uint32_t &owned_index) {
+        if (owned_index == PA_INVALID_INDEX) {
+          return;
+        }
+        const std::uint32_t idx = owned_index;
+        owned_index = PA_INVALID_INDEX;
 
+        // §REVIEW-1215 R006：卸載前確認同名 sink 仍掛在這個模組索引；被外部移除後索引被重用就不卸載別的模組
         auto alarm = safe::make_alarm<int>();
+        bool matches = false;
+        cb_t<pa_sink_info *> f = [&](ctx_t::pointer ctx, const pa_sink_info *sink_info, int eol) {
+          if (!sink_info) {
+            if (eol < 0) {
+              alarm->ring(-1);
+              return;
+            }
+            alarm->ring(0);
+            return;
+          }
+          if (sink_info->owner_module == idx) {
+            matches = true;
+          }
+        };
+
+        op_t op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        if (pa_context_get_state(ctx.get()) == PA_CONTEXT_READY) {
+          op.reset(pa_context_get_sink_info_by_name(ctx.get(), sink_name, cb<pa_sink_info *>, &f));
+          if (!op) {
+            err = pa_context_errno(ctx.get());
+          }
+        } else {
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
+
+        if (!op) {
+          BOOST_LOG(warning) << "Couldn't verify null-sink module ["sv << idx << "]: "sv << pa_strerror(err);
+          return;
+        }
+
+        alarm->wait();
+        if (*alarm->status() || !matches) {
+          return;
+        }
+        unload_null(idx);
+      }
+
+      std::optional<sink_t> sink_info() override {
+        auto alarm = safe::make_alarm<int>();
+
+        // §REVIEW-1215 R006：每次 discovery 先重設，sink 被外部移除時不會留下舊的 owner_module
+        index.stereo = PA_INVALID_INDEX;
+        index.surround51 = PA_INVALID_INDEX;
+        index.surround71 = PA_INVALID_INDEX;
 
         sink_t sink;
 
@@ -337,25 +423,32 @@ namespace platf {
           }
 
           // Ensure Sunshine won't create a sink that already exists.
-          if (!std::strcmp(sink_info->name, stereo)) {
+          if (!std::strcmp(sink_info->name, kSinkStereo)) {
             index.stereo = sink_info->owner_module;
 
             ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround51)) {
+          } else if (!std::strcmp(sink_info->name, kSinkSurround51)) {
             index.surround51 = sink_info->owner_module;
 
             ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround71)) {
+          } else if (!std::strcmp(sink_info->name, kSinkSurround71)) {
             index.surround71 = sink_info->owner_module;
 
             ++nullcount;
           }
         };
 
-        op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
+        op_t op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        op.reset(pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f));
+        if (!op) {
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
 
         if (!op) {
-          BOOST_LOG(error) << "Couldn't create card info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't create card info operation: "sv << pa_strerror(err);
 
           return std::nullopt;
         }
@@ -370,28 +463,40 @@ namespace platf {
         sink.host = sink_name;
 
         if (index.stereo == PA_INVALID_INDEX) {
-          index.stereo = load_null(stereo, speaker::map_stereo, sizeof(speaker::map_stereo));
+          if (owned[0] != PA_INVALID_INDEX) {
+            unload_owned_null(kSinkStereo, owned[0]);
+          }
+          index.stereo = load_null(kSinkStereo, speaker::map_stereo, sizeof(speaker::map_stereo));
           if (index.stereo == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << context_error();
           } else {
+            owned[0] = index.stereo;
             ++nullcount;
           }
         }
 
         if (index.surround51 == PA_INVALID_INDEX) {
-          index.surround51 = load_null(surround51, speaker::map_surround51, sizeof(speaker::map_surround51));
+          if (owned[1] != PA_INVALID_INDEX) {
+            unload_owned_null(kSinkSurround51, owned[1]);
+          }
+          index.surround51 = load_null(kSinkSurround51, speaker::map_surround51, sizeof(speaker::map_surround51));
           if (index.surround51 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << context_error();
           } else {
+            owned[1] = index.surround51;
             ++nullcount;
           }
         }
 
         if (index.surround71 == PA_INVALID_INDEX) {
-          index.surround71 = load_null(surround71, speaker::map_surround71, sizeof(speaker::map_surround71));
+          if (owned[2] != PA_INVALID_INDEX) {
+            unload_owned_null(kSinkSurround71, owned[2]);
+          }
+          index.surround71 = load_null(kSinkSurround71, speaker::map_surround71, sizeof(speaker::map_surround71));
           if (index.surround71 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << context_error();
           } else {
+            owned[2] = index.surround71;
             ++nullcount;
           }
         }
@@ -401,7 +506,7 @@ namespace platf {
         }
 
         if (nullcount == 3) {
-          sink.null = std::make_optional(sink_t::null_t {stereo, surround51, surround71});
+          sink.null = std::make_optional(sink_t::null_t {kSinkStereo, kSinkSurround51, kSinkSurround71});
         }
 
         return std::make_optional(std::move(sink));
@@ -424,9 +529,16 @@ namespace platf {
           alarm->ring(0);
         };
 
-        op_t server_op {pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f)};
+        op_t server_op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        server_op.reset(pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f));
         if (!server_op) {
-          BOOST_LOG(error) << "Couldn't create server info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
+        if (!server_op) {
+          BOOST_LOG(error) << "Couldn't create server info operation: "sv << pa_strerror(err);
           return sink_name;
         }
 
@@ -462,9 +574,16 @@ namespace platf {
           }
         };
 
-        op_t sink_op {pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f)};
+        op_t sink_op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        sink_op.reset(pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f));
         if (!sink_op) {
-          BOOST_LOG(error) << "Couldn't create sink info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
+        if (!sink_op) {
+          BOOST_LOG(error) << "Couldn't create sink info operation: "sv << pa_strerror(err);
           return monitor_name;
         }
 
@@ -502,23 +621,28 @@ namespace platf {
         auto alarm = safe::make_alarm<int>();
 
         BOOST_LOG(info) << "Setting default sink to: ["sv << sink << "]"sv;
-        op_t op {
-          pa_context_set_default_sink(
-            ctx.get(),
-            sink.c_str(),
-            success_cb,
-            alarm.get()
-          ),
-        };
+        op_t op;
+        int err = 0;
+        pa_threaded_mainloop_lock(loop.get());
+        op.reset(pa_context_set_default_sink(
+          ctx.get(),
+          sink.c_str(),
+          success_cb,
+          alarm.get()
+        ));
+        if (!op) {
+          err = pa_context_errno(ctx.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
 
         if (!op) {
-          BOOST_LOG(error) << "Couldn't create set default-sink operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't create set default-sink operation: "sv << pa_strerror(err);
           return -1;
         }
 
         alarm->wait();
         if (*alarm->status()) {
-          BOOST_LOG(error) << "Couldn't set default-sink ["sv << sink << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't set default-sink ["sv << sink << "]: "sv << context_error();
 
           return -1;
         }
@@ -529,19 +653,19 @@ namespace platf {
       }
 
       ~server_t() override {
-        unload_null(index.stereo);
-        unload_null(index.surround51);
-        unload_null(index.surround71);
+        // §REVIEW-1215 R006：只卸載自己建立且仍存在於同名 sink 的模組
+        for (int i = 0; i < 3; ++i) {
+          unload_owned_null(kNullSinkNames[i], owned[i]);
+        }
 
-        if (worker.joinable()) {
-          pa_context_disconnect(ctx.get());
-
-          KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
-            event = events->pop();
-          })
-
-          pa_mainloop_quit(loop.get(), 0);
-          worker.join();
+        if (loop && loop_running) {
+          if (ctx) {
+            pa_threaded_mainloop_lock(loop.get());
+            pa_context_disconnect(ctx.get());
+            pa_threaded_mainloop_unlock(loop.get());
+          }
+          pa_threaded_mainloop_stop(loop.get());
+          loop_running = false;
         }
       }
     };

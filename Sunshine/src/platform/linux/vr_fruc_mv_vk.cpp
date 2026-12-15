@@ -540,6 +540,11 @@ namespace platf::vr_mv_vk {
         pass1_ready = false;
         rest_inflight = false;
         targets = false;
+        // §REVIEW-1215 R009：重建裝置／關閉後不可再送出上一環算好的向量
+        has_pending = false;
+        pending.clear();
+        pending_w = pending_h = 0;
+        have_prev = false;
       }
 
       void destroy_pipe(pipe_t &p) {
@@ -1173,6 +1178,10 @@ namespace platf::vr_mv_vk {
     if (e.rest_inflight) {
       e.finish_rest();
     }
+    // §REVIEW-1215 R009：換來源環前丟掉上一張還沒被 take() 取走的向量與網格尺寸，避免舊環結果送給新環
+    e.has_pending = false;
+    e.pending.clear();
+    e.pending_w = e.pending_h = 0;
     if (e.gpu.dev) {
       vkDeviceWaitIdle(e.gpu.dev);
     }

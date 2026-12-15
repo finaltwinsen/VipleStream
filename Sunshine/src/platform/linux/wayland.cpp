@@ -204,6 +204,10 @@ namespace wl {
     std::int32_t height,
     std::int32_t refresh
   ) {
+    // §REVIEW-1215 R010：只有 WL_OUTPUT_MODE_CURRENT 是目前模式；其他模式（合成器較晚送出）不可覆寫解析度。
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) {
+      return;
+    }
     viewport.width = width;
     viewport.height = height;
 
@@ -345,6 +349,8 @@ namespace wl {
     wl_output *output,
     bool blend_cursor
   ) {
+    // §REVIEW-1215 R010：已知逾時未取消舊 screencopy 請求、舊回呼可能與新請求共用 current_wl_buffer／current_bo；
+    // 不修的原因是這要改寫 frame／params proxy 與每個請求的 buffer 生命週期，需要 Wayland 合成器實機驗證，代價與風險高。
     this->dmabuf_interface = dmabuf_interface;
     // Reset state
     shm_info.supported = false;

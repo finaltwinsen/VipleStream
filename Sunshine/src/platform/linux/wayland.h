@@ -127,7 +127,8 @@ namespace wl {
     wl_output *output;
     std::string name;
     std::string description;
-    platf::touch_port_t viewport;
+    // §REVIEW-1215 R010：沒有收到 mode／position 事件時也要是 0，不能留六個不定值。
+    platf::touch_port_t viewport {};
     wl_output_listener wl_listener;
     zxdg_output_v1_listener xdg_listener;
   };
@@ -223,7 +224,8 @@ namespace wl {
     wl_output *output;
     std::string name;
     std::string description;
-    platf::touch_port_t viewport;
+    // §REVIEW-1215 R010：沒有收到 mode／position 事件時也要是 0，不能留六個不定值。
+    platf::touch_port_t viewport {};
   };
 
   inline std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr) {

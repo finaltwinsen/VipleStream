@@ -272,6 +272,15 @@ namespace platf::gamepad {
     }
     // Only the PS5 controller supports touch input
     if (std::holds_alternative<inputtino::PS5Joypad>(*gamepad->joypad)) {
+      // §REVIEW-1215 R007：CANCEL_ALL 原本落入 default 只看壓力，只放開 pointerId 一個手指；其他手指要全部抬起並清空追蹤。
+      if (touch.eventType == LI_TOUCH_EVENT_CANCEL_ALL) {
+        auto &ps5 = std::get<inputtino::PS5Joypad>(*gamepad->joypad);
+        for (const auto finger : gamepad->ps5_fingers) {
+          ps5.release_finger(finger);
+        }
+        gamepad->ps5_fingers.clear();
+        return;
+      }
       // §REVIEW-1103：依事件型別判斷按下／放開（同 Windows 版）；送小於 0.5 壓力值的 client 原本永遠按不下去。
       // 其他事件型別才退回看壓力。
       bool down;

@@ -69,6 +69,7 @@ namespace platf {
       }];
 
       // FIXME: We should time out if an image isn't returned for a while
+      // §REVIEW-1215 R010：不修——capture: 回 nil 的檢查與「只等一幀」（查證不成立）的改法沒有 macOS 可以建置或實機驗證，維持原行為。
       dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
 
       return capture_e::ok;
@@ -130,6 +131,7 @@ namespace platf {
         return false;
       }];
 
+      // §REVIEW-1215 R010：不修——capture: 回 nil 的檢查與等待迴圈的改法沒有 macOS 可以建置或實機驗證，維持原行為。
       dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
 
       return 0;

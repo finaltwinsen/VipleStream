@@ -32,6 +32,9 @@
   #define F_SEAL_SHRINK 0x0002
   #define F_SEAL_GROW 0x0004
 #endif
+#ifndef F_SEAL_FUTURE_WRITE
+  #define F_SEAL_FUTURE_WRITE 0x0020
+#endif
 #ifndef F_ADD_SEALS
   #define F_ADD_SEALS 1033
 #endif
@@ -78,7 +81,7 @@ namespace platf::linux_vr {
     }
   }  // namespace
 
-  int make_region_memfd(const char *name, void **ptr) {
+  int make_region_memfd(const char *name, void **ptr, bool read_only) {
     const int fd = ::memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd < 0) {
       return -1;
@@ -93,8 +96,19 @@ namespace platf::linux_vr {
       return -1;
     }
     // 對方（遊戲行程）不能改大小：縮小會讓 server 讀到 SIGBUS。封不住（核心太舊）也照用，只記一行。
-    if (::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
-      BOOST_LOG(warning) << "[VIPLE-VR-IPC] could not seal " << name << ": " << std::strerror(errno);
+    // §REVIEW-1215 R010：tracking 區（server 寫、runtime 讀）依協定要封 F_SEAL_FUTURE_WRITE，讓對方只能唯讀對映；
+    // F_SEAL_SEAL 一旦加上就不能再補封印，所以必須同一次呼叫一起加；舊核心不認這個旗標時退回只封大小。
+    int seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+    if (read_only) {
+      seals |= F_SEAL_FUTURE_WRITE;
+    }
+    if (::fcntl(fd, F_ADD_SEALS, seals) != 0) {
+      const int seal_errno = errno;
+      if (read_only && ::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) == 0) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] could not add F_SEAL_FUTURE_WRITE to " << name << ": " << std::strerror(seal_errno);
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] could not seal " << name << ": " << std::strerror(seal_errno);
+      }
     }
     *ptr = p;
     return fd;
@@ -113,7 +127,8 @@ namespace platf::linux_vr {
       }
       static const char *const kNames[ipc::kRegionCount] = {"viple-vr-tracking", "viple-vr-stamp", "viple-vr-haptic"};
       void *p = nullptr;
-      const int fd = make_region_memfd(kNames[region], &p);
+      // §REVIEW-1215 R010：只有 tracking（region 0）是 server 寫、runtime 讀，加 F_SEAL_FUTURE_WRITE 防遊戲行程寫入。
+      const int fd = make_region_memfd(kNames[region], &p, region == ipc::kRegionTracking);
       if (fd < 0) {
         BOOST_LOG(error) << "[VIPLE-VR-IPC] memfd " << kNames[region] << " failed: " << std::strerror(errno);
         return;

@@ -30,6 +30,10 @@ namespace platf {
 /// @param suffix 相對於資源目錄，有沒有開頭的 `/` 都可以。
 inline std::string portable_asset(std::string_view suffix) {
   std::string path = platf::portable_assets_dir();
+  // §REVIEW-1215 R008：資源目錄解析失敗時要回空路徑，否則會組出根目錄下的 /box.png 等錯誤路徑。
+  if (path.empty()) {
+    return {};
+  }
   if (suffix.empty()) {
     return path;
   }

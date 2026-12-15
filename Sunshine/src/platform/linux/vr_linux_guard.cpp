@@ -20,6 +20,7 @@
 
 // platform includes
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -34,6 +35,7 @@ namespace platf::linux_vr {
       std::string kind;  ///< absent／file／symlink
       std::string content;  ///< kind＝file
       std::string link;  ///< kind＝symlink
+      unsigned int mode = 0644;  ///< kind＝file 原本的權限位元（§REVIEW-1215 R009：還原時要寫回原權限）
     };
 
     orig_t snapshot(const fs::path &p) {
@@ -65,6 +67,11 @@ namespace platf::linux_vr {
       }
       o.kind = "file";
       o.content = ss.str();
+      // §REVIEW-1215 R009：write_atomic 固定建 0644，不記原本權限的話還原會把使用者的 0600／0660 改掉
+      struct stat sb {};
+      if (::stat(p.c_str(), &sb) == 0) {
+        o.mode = static_cast<unsigned int>(sb.st_mode & 07777);
+      }
       return o;
     }
 
@@ -110,7 +117,8 @@ namespace platf::linux_vr {
     }
 
     /// 寫暫存檔 → fsync(檔) → rename → fsync(目錄)。路徑本身是符號連結時，換掉的是連結（不寫到它指的檔）
-    bool write_atomic(const fs::path &p, const std::string &data, std::string *err) {
+    /// mode 是套用到暫存檔的權限位元（預設 0644）。§REVIEW-1215 R009：原本固定 0644，還原會改掉原權限。
+    bool write_atomic(const fs::path &p, const std::string &data, std::string *err, unsigned int mode = 0644) {
       std::error_code ec;
       fs::create_directories(p.parent_path(), ec);
       if (ec) {
@@ -137,6 +145,12 @@ namespace platf::linux_vr {
           return false;
         }
         off += (size_t) n;
+      }
+      if (::fchmod(fd, static_cast<mode_t>(mode & 07777u)) != 0) {
+        *err = "fchmod " + tmp.string() + ": " + std::strerror(errno);
+        ::close(fd);
+        fs::remove(tmp, ec);
+        return false;
       }
       if (!fsync_fd(fd, tmp, err)) {
         ::close(fd);
@@ -290,7 +304,7 @@ namespace platf::linux_vr {
     }
 
     json entry_json(const fs::path &path, const orig_t &o, const std::string &written) {
-      return json {{"path", path.string()}, {"orig", o.kind}, {"content", o.content}, {"link", o.link}, {"written", written}};
+      return json {{"path", path.string()}, {"orig", o.kind}, {"content", o.content}, {"link", o.link}, {"written", written}, {"mode", o.mode}};
     }
 
     /// 還原一個檔（標記檔裡的一筆）
@@ -334,7 +348,11 @@ namespace platf::linux_vr {
         r.action = ec ? "failed" : "relinked";
         r.detail = ec ? ec.message() : e.value("link", std::string());
       } else if (kind == "file" && e.contains("content") && e["content"].is_string()) {
-        const bool ok = write_atomic(r.path, e["content"].get<std::string>(), &err);
+        unsigned int mode = 0644;  // 舊版標記檔沒有 mode：照原本行為 0644
+        if (e.contains("mode") && e["mode"].is_number_unsigned()) {
+          mode = e["mode"].get<unsigned int>() & 07777u;
+        }
+        const bool ok = write_atomic(r.path, e["content"].get<std::string>(), &err, mode);
         r.action = ok ? "restored" : "failed";
         r.detail = err;
       } else {
@@ -638,7 +656,8 @@ namespace platf::linux_vr {
     }
 
     for (size_t i = 0; i < plans.size(); ++i) {
-      if (!write_atomic(plans[i].path, plans[i].data, &err)) {
+      const unsigned int mode = plans[i].orig.kind == "file" ? plans[i].orig.mode : 0644u;
+      if (!write_atomic(plans[i].path, plans[i].data, &err, mode)) {
         res.error = "cannot write " + plans[i].path.string() + ": " + err;
         BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << res.error << "; rolling back";
         // 標記檔裡還沒寫到的那幾筆內容和現在的不同，restore_one 會跳過它們，只還原已經寫的
@@ -730,6 +749,13 @@ namespace platf::linux_vr {
   }
 
   fs::path find_vr_assets(const fs::path &exe_dir, std::string *why) {
+    if (exe_dir.empty()) {
+      // §REVIEW-1215 R009：比照 find_vr_ptx；exe_dir 空時候選會變成相對路徑，相對於目前工作目錄找檔
+      if (why) {
+        *why = "server executable directory is unknown";
+      }
+      return {};
+    }
     const fs::path cands[] = {exe_dir / "vr", exe_dir / ".." / "lib" / "viplestream" / "vr", exe_dir / ".." / "lib" / "vr"};
     std::string seen;
     for (const fs::path &c : cands) {

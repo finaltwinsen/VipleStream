@@ -78,7 +78,15 @@ namespace platf::linux_vr {
         }
       }
       const char *xdg = std::getenv("XDG_RUNTIME_DIR");
-      return std::string((xdg != nullptr && xdg[0] != '\0') ? xdg : "/tmp") + "/viple-vr";
+      if (xdg != nullptr && xdg[0] != '\0') {
+        return std::string(xdg) + "/viple-vr";
+      }
+#if !defined(_WIN32)
+      // §REVIEW-1215 R033：沒有 XDG_RUNTIME_DIR 時比照 §REVIEW-1213 M9，每個 uid 一個目錄（runtime 與擷取 socket 同一條規則）。
+      return "/tmp/viple-vr-" + std::to_string((unsigned long) ::getuid());
+#else
+      return "/tmp/viple-vr";
+#endif
     }
 
     std::string shm_path(const char *name) {
@@ -508,7 +516,7 @@ namespace platf::linux_vr {
       ++g_cfg_gen;
     }
     const uint32_t gen = g_cfg_gen;
-    track_write_all([&](viple_xr::TrackShm &s) {
+    const bool wrote = track_write_all([&](viple_xr::TrackShm &s) {
       s.eye_width = cfg.eye_width;
       s.eye_height = cfg.eye_height;
       s.hz = cfg.hz;
@@ -517,6 +525,11 @@ namespace platf::linux_vr {
       s.play_area_cm = ((uint32_t) cfg.play_w_cm << 16) | (uint32_t) cfg.play_d_cm;
       s.cfg_gen = gen;
     });
+    // §REVIEW-1215 R007：兩份共享區都寫不進去時不可清掉 wanted，否則整場不再重試協商結果。
+    if (!wrote) {
+      BOOST_LOG(warning) << "[VIPLE-VR-LINUX] session config not written (no shared region); will retry";
+      return;
+    }
     g_cfg_wanted.store(false, std::memory_order_release);
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] session config -> runtime: eye=" << cfg.eye_width << "x" << cfg.eye_height << " hz=" << cfg.hz << " fovTanL=[" << cfg.fov_tan[0][0] << ","
                     << cfg.fov_tan[0][1] << "," << cfg.fov_tan[0][2] << "," << cfg.fov_tan[0][3] << "] fovTanR=[" << cfg.fov_tan[1][0] << "," << cfg.fov_tan[1][1] << ","

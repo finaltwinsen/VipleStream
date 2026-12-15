@@ -77,7 +77,8 @@ typedef struct {
 }
 
 // AVFoundation microphone capture properties
-@property (nonatomic, assign, nullable) AVCaptureSession *audioCaptureSession;  ///< AVFoundation capture session for microphone input
+// §REVIEW-1215 R010：原本 assign（MRR 不 retain），alloc 出來的 session 永遠釋放不掉；改 retain 交給 setter／dealloc 管理。
+@property (nonatomic, retain, nullable) AVCaptureSession *audioCaptureSession;  ///< AVFoundation capture session for microphone input
 @property (nonatomic, assign, nullable) AVCaptureConnection *audioConnection;  ///< Audio connection within the capture session
 @property (nonatomic, assign) BOOL hostAudioEnabled;  ///< Whether host audio playback should be enabled (affects tap mute behavior)
 

@@ -33,6 +33,7 @@
 #include <boost/process/v1/search_path.hpp>
 
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace bp = boost::process::v1;
@@ -63,14 +64,16 @@ namespace fs_picker {
       args.push_back("--filename=" + dir);
     }
 
+    // §REVIEW-1215 R006：stderr 管線沒人排空時，zenity／GTK 警告超過 pipe buffer 會卡在 write，
+    // 父行程也卡在 stdout 的 getline，雙方死結。stderr 直接丟到 /dev/null（只少了失敗時 log 裡的那一行）；
+    // 不用背景執行緒讀到 EOF：zenity 帶起的常駐子行程握著管線時 EOF 不會來，選檔會卡住。
     bp::ipstream out_stream;
-    bp::ipstream err_stream;
     bp::child child_proc;
     try {
       child_proc = bp::child(zenity.string(),
                              bp::args(args),
                              bp::std_out > out_stream,
-                             bp::std_err > err_stream);
+                             bp::std_err > bp::null);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-XFER] Linux fs_picker: spawning zenity failed: " << e.what();
       return std::nullopt;
@@ -94,10 +97,7 @@ namespace fs_picker {
       return std::nullopt;
     }
     if (exit_code != 0) {
-      std::string err_line;
-      std::getline(err_stream, err_line);
-      BOOST_LOG(warning) << "[VIPLE-XFER] Linux fs_picker: zenity exit=" << exit_code
-                         << " stderr=" << err_line;
+      BOOST_LOG(warning) << "[VIPLE-XFER] Linux fs_picker: zenity exit=" << exit_code;
       return std::nullopt;
     }
 

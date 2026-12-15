@@ -502,6 +502,7 @@ const KeyCodeMap kKeyCodesMap[] = {
   void scroll(input_t &input, const int high_res_distance) {
     int wheelY = high_res_distance / 120;
     int wheelX = 0;
+    // §REVIEW-1215 R010：不修——CGEvent 系列建立失敗回 NULL 的條件沒有 macOS 可以確認，本檔各處的空值檢查都無法建置驗證。
     CGEventRef upEvent = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, wheelY, wheelX);
     CGEventPost(kCGHIDEventTap, upEvent);
     CFRelease(upEvent);
@@ -600,6 +601,7 @@ const KeyCodeMap kKeyCodesMap[] = {
     }
 
     // Input coordinates are based on the virtual resolution not the physical, so we need the scaling factor
+    // §REVIEW-1215 R010：不修——CGDisplayCopyDisplayMode 回 NULL 的條件沒有 macOS 可以確認，改法也無法建置驗證。
     const CGDisplayModeRef mode = CGDisplayCopyDisplayMode(macos_input->display);
     macos_input->displayScaling = ((CGFloat) CGDisplayPixelsWide(macos_input->display)) / ((CGFloat) CGDisplayModeGetPixelWidth(mode));
     CFRelease(mode);

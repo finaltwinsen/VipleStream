@@ -606,6 +606,7 @@ namespace platf::linux_hotspot {
         return out;
       }
       if (o.engaged) {
+        // §REVIEW-1215 R009：不修——在這裡套 40 秒判定會每隔 slow_gap 打斷一條還在連線中的連線（呼叫端重試前會先離開），狀態機的改動沒有測試案例也沒有實機驗過。
         return out;  // 正在連、或連上了還在拿位址：等
       }
       // 我們的連線不在了（失敗、被斷、網卡被拔）

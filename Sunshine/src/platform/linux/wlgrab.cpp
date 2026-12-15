@@ -91,6 +91,12 @@ namespace wl {
       width = monitor->viewport.width;
       height = monitor->viewport.height;
 
+      // §REVIEW-1215 R010：沒收到目前模式（或尺寸為 0）的輸出不可拿來配置影像緩衝區，直接視為初始化失敗。
+      if (width <= 0 || height <= 0) {
+        BOOST_LOG(error) << "[wlgrab] Selected monitor ["sv << monitor->description << "] has invalid resolution "sv << width << 'x' << height;
+        return -1;
+      }
+
       this->env_width = ::wl::env_width;
       this->env_height = ::wl::env_height;
 

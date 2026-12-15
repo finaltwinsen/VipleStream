@@ -26,6 +26,7 @@
 
 // standard includes
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
@@ -41,6 +42,7 @@
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -598,15 +600,60 @@ namespace platf {
     }
 
     /// 標記檔：我們的暫時連線 UUID＋（借用時）網卡名稱、原連線 UUID、原本的 Device.Autoconnect。不含 SSID、金鑰
-    void marker_write(const lh::marker_t &m) {
-      std::error_code ec;
+    /// §REVIEW-1215 R009：原本沒有檢查寫入／rename 失敗也沒有 fsync，呼叫端無法在改網路狀態前發現標記檔沒寫成功。
+    /// 改成暫存檔寫入＋fsync＋rename＋fsync 目錄，任何一步失敗都回 false。
+    bool marker_write(const lh::marker_t &m) {
       const auto p = marker_path();
-      const auto tmp = p.string() + ".tmp";
-      {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << lh::marker_format(m);
+      const std::string tmp = p.string() + ".tmp";
+      const std::string data = lh::marker_format(m);
+      const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+      if (fd < 0) {
+        return false;
       }
-      std::filesystem::rename(tmp, p, ec);
+      std::size_t off = 0;
+      bool ok = true;
+      while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          ok = false;
+          break;
+        }
+        if (n == 0) {
+          ok = false;
+          break;
+        }
+        off += static_cast<std::size_t>(n);
+      }
+      if (ok && ::fsync(fd) != 0) {
+        ok = false;
+      }
+      if (::close(fd) != 0) {
+        ok = false;
+      }
+      std::error_code ec;
+      if (!ok) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+      }
+      if (::rename(tmp.c_str(), p.c_str()) != 0) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+      }
+      const int dfd = ::open(p.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dfd < 0) {
+        return false;
+      }
+      const int r = ::fsync(dfd);
+      const int saved = errno;
+      ::close(dfd);
+      if (r != 0) {
+        errno = saved;
+        return false;
+      }
+      return true;
     }
 
     std::string read_all(const std::filesystem::path &p) {
@@ -706,6 +753,8 @@ namespace platf {
 
     add_result_t add_and_activate(const std::string &dev_path, GVariant *settings) {
       add_result_t out;
+      // §REVIEW-1215 R009：不成立——g_variant_ref_sink() 之後 settings 已非浮動參照，g_variant_new 的 @ 對它只是再加一份參照；
+      // 756 的 unref 釋放的是 709 這一份，計數平衡。
       g_variant_ref_sink(settings);
       GVariantBuilder opt;
       g_variant_builder_init(&opt, G_VARIANT_TYPE("a{sv}"));
@@ -717,7 +766,11 @@ namespace platf {
       if (r) {
         const gchar *c = nullptr;
         const gchar *a = nullptr;
-        g_variant_get(r, "(&o&o@a{sv})", &c, &a, nullptr);
+        GVariant *extra = nullptr;
+        g_variant_get(r, "(&o&o@a{sv})", &c, &a, &extra);
+        if (extra) {
+          g_variant_unref(extra);
+        }
         out.ok = true;
         out.conn_path = c;
         out.ac_path = a;
@@ -869,9 +922,12 @@ namespace platf {
       lh::pick_t pick;
       std::vector<std::string> client_ifaces;  ///< log 用
       std::optional<lh::borrow_rec_t> borrow;  ///< 這一次新借的網卡（呼叫端存進 S().borrow）
+      std::optional<lh::borrow_rec_t> released_borrow;  ///< 換借其他網卡前已還原的舊借用紀錄（呼叫端要從 S().borrow 清掉／換掉）
       bool used_bssid = false;
       bool pinned = false;  ///< §VR-HOTSPOT-6G-HIDDEN-1214：這一次的連線釘了頻段＋頻道
     };
+
+    bool restore_borrow(const lh::borrow_rec_t &b, const std::string &our_uuid, bool wait, bool log);
 
     lh::marker_t marker_of(const std::string &our_uuid, const std::optional<lh::borrow_rec_t> &b) {
       lh::marker_t m;
@@ -912,7 +968,8 @@ namespace platf {
         }
         return a;
       }
-      if (a.pick.borrowed && !(existing && existing->dev_path == d.path)) {
+      std::optional<lh::borrow_rec_t> base = existing;
+      if (a.pick.borrowed && !(base && base->dev_path == d.path)) {
         // §HOTSPOT-BORROW：記下這張卡原本的連線（UUID）與 Device.Autoconnect，結束時接回去
         lh::borrow_rec_t b;
         b.dev_path = d.path;
@@ -924,16 +981,36 @@ namespace platf {
           a.state = lh::HS_NO_ADAPTER;
           return a;
         }
+        if (base && base->dev_path != d.path) {
+          // §REVIEW-1215 R009：原本 S().borrow 已有舊網卡的紀錄時，新借用紀錄會被兩個呼叫端的 `if (!s.borrow)` 丟掉，
+          // 舊網卡拔掉後改借別張，收尾只還原舊的、新借的那張 autoconnect 停在關閉。換借前先把舊紀錄還原，成功才換。
+          if (!restore_borrow(*base, our_uuid, false, true)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] could not give back " << base->iface
+                               << " before borrowing " << d.iface << " - not borrowing it";
+            a.state = lh::HS_FAILED;
+            a.reason = lh::kReasonAddFailed;
+            return a;
+          }
+          a.released_borrow = base;
+          base.reset();
+        }
         a.borrow = b;
       }
-      const auto &rec = a.borrow ? a.borrow : existing;
+      const auto &rec = a.borrow ? a.borrow : base;
       a.uuid = new_uuid();
       if (a.uuid.empty()) {
         a.state = lh::HS_FAILED;
         a.reason = lh::kReasonAddFailed;
         return a;
       }
-      marker_write(marker_of(a.uuid, rec));  // 先寫：建立途中被 kill 也有紀錄（含借用前的連線）
+      // 先寫：建立途中被 kill 也有紀錄（含借用前的連線）。寫不進去就不改任何網路狀態
+      if (!marker_write(marker_of(a.uuid, rec))) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << d.iface << ": could not write the hotspot marker - not joining";
+        a.borrow.reset();
+        a.state = lh::HS_FAILED;
+        a.reason = lh::kReasonAddFailed;
+        return a;
+      }
       a.used_bssid = bssid.size() == 6;
       const auto pin = lh::plan_pin(band, channel);
       a.pinned = pin.nm_band != nullptr;
@@ -946,8 +1023,10 @@ namespace platf {
         res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid, lh::wifi_pin_t {}));
       }
       if (!res.ok) {
-        if (existing) {
-          marker_write(marker_of({}, existing));
+        if (base) {
+          if (!marker_write(marker_of({}, base))) {
+            BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << d.iface << ": could not update the hotspot marker after a failed join";
+          }
         } else {
           marker_remove();
         }
@@ -1084,7 +1163,9 @@ namespace platf {
       if (!b) {
         return;
       }
-      marker_write(marker_of({}, b));
+      if (!marker_write(marker_of({}, b)) && log) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b->iface << ": could not update the hotspot marker before restoring it";
+      }
       if (restore_borrow(*b, our_uuid, wait, log)) {
         marker_remove();
       }
@@ -1122,7 +1203,9 @@ namespace platf {
             b = S().borrow;
           }
           if (b) {
-            marker_write(marker_of({}, b));
+            if (!marker_write(marker_of({}, b)) && log) {
+              BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b->iface << ": could not update the hotspot marker";
+            }
           } else {
             marker_remove();
           }
@@ -1206,6 +1289,7 @@ namespace platf {
         const auto now = lh::clock::now();
         lh::step_t st;
         std::uint8_t attempts = 0;
+        lh::clock::time_point armed_at {};
         std::optional<round_t> to_leave;
         std::optional<lh::borrow_rec_t> borrow;
         std::string ssid, key, uuid, iface, bssid;
@@ -1220,6 +1304,7 @@ namespace platf {
           }
           st = s.tracker.step(now, o);
           attempts = s.tracker.attempts();
+          armed_at = s.tracker.armed_at();  // §REVIEW-1215 R009：在鎖內複製，避免解鎖後和 connect 執行緒的 arm() 競爭
           if (s.tracker.ever_joined() && s.book.armed && s.book.armed_gen == snap.gen) {
             s.book.ever_joined = true;
           }
@@ -1257,7 +1342,7 @@ namespace platf {
           }
         }
         if (st.publish) {
-          const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - s.tracker.armed_at()).count() / 1000.0;
+          const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(now - armed_at).count() / 1000.0;
           BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << snap.iface << ": state=" << (int) st.state << " flags=0x" << std::hex << (int) st.flags << std::dec
                           << " nm_reason=" << st.reason << " attempts=" << (int) attempts << " after " << secs << " s"
                           << (st.state == lh::HS_JOINED ? " - joined the headset hotspot" : "")
@@ -1294,7 +1379,13 @@ namespace platf {
           bool stale = false;
           {
             std::lock_guard lk(s.mtx);
-            if (a.ok && a.borrow && !s.borrow) {
+            if (a.released_borrow && s.borrow && s.borrow->dev_path == a.released_borrow->dev_path) {
+              if (a.ok && a.borrow) {
+                s.borrow = a.borrow;  // §REVIEW-1215 R009：舊網卡已在 attempt_join 還原，換記新借的那張
+              } else {
+                s.borrow.reset();
+              }
+            } else if (a.ok && a.borrow && !s.borrow) {
               s.borrow = a.borrow;  // 先記下：就算這一輪剛好換掉，也要由 restore_if_unused 接回
             }
             stale = !s.cur || s.cur->gen != snap.gen;
@@ -1386,8 +1477,8 @@ namespace platf {
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] the previous run had borrowed " << b.iface << " - giving it back to its original connection";
       if (restore_borrow(b, uuid, false, true)) {
         marker_remove();
-      } else {
-        marker_write(marker_of({}, std::optional<lh::borrow_rec_t> {b}));
+      } else if (!marker_write(marker_of({}, std::optional<lh::borrow_rec_t> {b}))) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b.iface << ": could not update the hotspot marker";
       }
     }
 
@@ -1512,13 +1603,21 @@ namespace platf {
       } else if (a.state == lh::HS_UNSUPPORTED) {
         log_permission_once();
       }
+      if (a.released_borrow) {
+        std::lock_guard lk(s.mtx);
+        if (s.borrow && s.borrow->dev_path == a.released_borrow->dev_path) {
+          s.borrow.reset();
+        }
+      }
       finish(a.state, a.reason);
       restore_if_unused(false);
       return;
     }
     if (a.borrow) {
       std::lock_guard lk(s.mtx);
-      if (!s.borrow) {
+      if (a.released_borrow && s.borrow && s.borrow->dev_path == a.released_borrow->dev_path) {
+        s.borrow = a.borrow;  // §REVIEW-1215 R009：舊網卡已在 attempt_join 還原，換記新借的那張
+      } else if (!s.borrow) {
         s.borrow = a.borrow;
       }
     }
@@ -1575,7 +1674,9 @@ namespace platf {
           b = s.borrow;
         }
         if (b) {
-          marker_write(marker_of({}, b));
+          if (!marker_write(marker_of({}, b))) {
+            BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b->iface << ": could not update the hotspot marker";
+          }
         } else {
           marker_remove();
         }
@@ -1609,8 +1710,13 @@ namespace platf {
     out.flags = s.book.pub_flags;
     out.attempts = s.book.pub_attempts;
     out.restarts = 0;  // Linux 不重啟網卡
-    const auto ds = std::chrono::duration_cast<std::chrono::milliseconds>(lh::clock::now() - s.book.pub_at).count() / 100;
-    out.elapsed_ds = static_cast<std::uint16_t>(std::clamp<std::int64_t>(ds, 0, 65535));
+    // §REVIEW-1215 R009：pub_seq 還是 0 時 pub_at 是 time_point{}，直接相減會飽和成 65535；尚未發佈過要回 0
+    if (s.book.pub_seq == 0 || s.book.pub_at == lh::clock::time_point {}) {
+      out.elapsed_ds = 0;
+    } else {
+      const auto ds = std::chrono::duration_cast<std::chrono::milliseconds>(lh::clock::now() - s.book.pub_at).count() / 100;
+      out.elapsed_ds = static_cast<std::uint16_t>(std::clamp<std::int64_t>(ds, 0, 65535));
+    }
     out.reason = s.book.pub_reason;
     return out;
   }

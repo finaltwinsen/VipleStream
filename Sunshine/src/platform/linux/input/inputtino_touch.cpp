@@ -64,7 +64,10 @@ namespace platf::touch {
           raw->touch_ids.erase(touch.pointerId);
           break;
         }
-        // TODO: LI_TOUCH_EVENT_CANCEL_ALL
+      case LI_TOUCH_EVENT_CANCEL_ALL:
+        // §REVIEW-1215 R007：CANCEL_ALL 原本落在 switch 外，觸點全部留在按住狀態；改用既有 release_all 逐一放開並清空追蹤。
+        release_all(raw);
+        break;
     }
   }
 

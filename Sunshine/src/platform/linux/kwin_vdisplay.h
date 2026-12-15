@@ -33,7 +33,8 @@ namespace kwin_vdisplay {
   /// 擷取端持有的租約；最後一份放開後 3 秒收掉虛擬螢幕。
   class lease_t {
   public:
-    lease_t() = default;
+    /// §REVIEW-1215 R007：租約記住取得時的世代，重建虛擬螢幕後舊租約放開不得再動新螢幕的 refs_。
+    explicit lease_t(std::uint64_t generation = 0) : generation_(generation) {}
     lease_t(const lease_t &) = delete;
     lease_t &operator=(const lease_t &) = delete;
     ~lease_t();
@@ -44,6 +45,7 @@ namespace kwin_vdisplay {
     }
 
   private:
+    std::uint64_t generation_ = 0;
     bool abandoned_ = false;
   };
 

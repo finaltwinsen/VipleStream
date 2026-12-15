@@ -278,6 +278,8 @@ namespace platf::linux_vr {
     public:
       std::shared_ptr<CaptureServer> server;
       int conn = 0;  ///< 哪一條擷取連線（只有一條時是 0）
+      uint32_t ring = 0;  ///< §REVIEW-1215 R006：單眼影像屬於哪一個 CaptureServer 環，還 slot 時要帶，避免 ack 落到換掉後的新環
+      uint64_t generation = 0;  ///< 擷取這張影像時 shared_ring 的 generation，轉換前比對是否已換環
       uint32_t epoch = 0;
       uint32_t slot = 0;
       bool hold = false;
@@ -311,7 +313,8 @@ namespace platf::linux_vr {
         }
         hold = false;
         if (server) {
-          server->release(conn, epoch, slot);
+          // §REVIEW-1215 R006：帶 ring_id；環已換掉、連線編號被重用時 server 不會誤 ack 新環
+          server->release(conn, ring, epoch, slot);
         }
       }
 
@@ -334,6 +337,8 @@ namespace platf::linux_vr {
 
       void reset_dual() {
         dual = false;
+        ring = 0;
+        generation = 0;
         holds[0] = holds[1] = Hold {};
         eye_hold[0] = 0;
         eye_hold[1] = 1;
@@ -358,6 +363,10 @@ namespace platf::linux_vr {
       uint64_t imported_generation = 0;
       bool imported = false;
       int device_index = -1;
+      // §REVIEW-1215 R006：單眼 import 失敗時保留 pending 與原始 fds，退避後重試，不再一次失敗就永久降級
+      uint64_t import_attempt_generation = 0;
+      std::chrono::steady_clock::time_point import_retry_at {};
+      int import_failures = 0;
 
       ~linux_vr_encode_device_t() override {
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -406,6 +415,16 @@ namespace platf::linux_vr {
           ring.slots_live = false;
           return false;
         }
+        if (ring.generation != import_attempt_generation) {
+          import_attempt_generation = ring.generation;
+          import_retry_at = {};
+          import_failures = 0;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (import_retry_at != std::chrono::steady_clock::time_point {} && now < import_retry_at) {
+          ring.slots_live = false;
+          return false;
+        }
         const bool bgr = ring.vk_format == kVkFormatB8G8R8A8Unorm;
         if (ring.vk_format != 0 && ring.vk_format != kVkFormatB8G8R8A8Unorm && ring.vk_format != kVkFormatR8G8B8A8Unorm) {
           BOOST_LOG(warning) << "[VIPLE-VR-LINUX] vk_format=" << ring.vk_format << " treated as RGBA";
@@ -450,13 +469,29 @@ namespace platf::linux_vr {
           }
         }
 #endif
-        const bool ok = enc.import_ring(ring.fds, ring.sizes, ring.width, ring.height);
-        ring.pending = false;
-        imported = ok;
+        // §REVIEW-1215 R006：import_ring 會吃掉 fds；改 dup 一份給它，原始的留在 shared_ring 供失敗重試，
+        // 成功後才關掉原始 fds。上次已經把失敗的視為已消費清掉 pending，一次暫時性失敗就永久停在等待畫面。
+        os_handle_t import_fds[3] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};
+        for (int i = 0; i < 3; ++i) {
+          import_fds[i] = dup_os_handle(ring.fds[i]);
+        }
+        const bool ok = enc.import_ring(import_fds, ring.sizes, ring.width, ring.height);
         imported_generation = ring.generation;
-        ring.slots_live = ok;
-        if (!ok) {
-          BOOST_LOG(error) << "[VIPLE-VR-LINUX] import_ring failed: " << enc.last_error();
+        if (ok) {
+          ring.pending = false;
+          imported = true;
+          ring.slots_live = true;
+          close_fds(ring.fds);
+          import_retry_at = {};
+          import_failures = 0;
+        } else {
+          imported = false;
+          ring.slots_live = false;
+          const int shift = std::min(import_failures, 4);
+          import_retry_at = now + std::chrono::milliseconds(250 * (1 << shift));
+          ++import_failures;
+          BOOST_LOG(error) << "[VIPLE-VR-LINUX] import_ring failed: " << enc.last_error()
+                           << " (retrying in " << (250 * (1 << shift)) << " ms)";
         }
         return ok;
       }
@@ -464,9 +499,11 @@ namespace platf::linux_vr {
       int convert(img_t &img) override {
         auto *vr = dynamic_cast<linux_vr_img_t *>(&img);
         const bool live = try_import();
+        // §REVIEW-1215 R006：單眼影像也要比對 shared_ring generation；舊環的影像不能拿去讀新環的同一個 slot
+        const bool ring_current = vr != nullptr && vr->generation == imported_generation;
 #if defined(SUNSHINE_BUILD_VULKAN)
         mv_prepared_ = false;
-        if (vr != nullptr && vr->hold && live && imported && vr_mv_mode > 0) {
+        if (vr != nullptr && vr->hold && live && imported && ring_current && vr_mv_mode > 0) {
           sync_mv_cfg();
           mv_.set_video_kbps(vr_mv_video_kbps);
           const video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
@@ -474,7 +511,7 @@ namespace platf::linux_vr {
           mv_prepared_ = mv_.prepare_source(vr->slot, meta, vr_mv_enc_div, meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
         }
 #endif
-        if (vr != nullptr && vr->hold && live && imported) {
+        if (vr != nullptr && vr->hold && live && imported && ring_current) {
           const ConvertResult converted = enc.convert_slot(static_cast<int>(vr->slot));
           vr->release_slot();
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -879,6 +916,9 @@ namespace platf::linux_vr {
       EyeWorker enc_right;
       bool fresh = false;  ///< §VR-DUAL-PIPE：這次 convert 兩眼都轉出新的一張（在後面那塊），下一次 encode_one 換到前面
       uint64_t plan_seen = 0;
+      // §REVIEW-1215 R006：open／import 失敗的來源版本以退避重試（要求擷取端重發同一版來源），不再永久停在等待畫面
+      std::chrono::steady_clock::time_point retry_at {};
+      int retry_failures = 0;
       DualMode mode = DualMode::Pattern;
       bool pattern = true;  ///< 這一幀兩隻眼都送等待畫面（純黑）
       DualTimes times;
@@ -1042,6 +1082,23 @@ namespace platf::linux_vr {
           if (shared.plan == plan_seen) {
             shared.applied_plan = plan_seen;
             shared.applied_ok = sources_ok;
+            // §REVIEW-1215 R006：apply_eye 失敗時 applied_ok=false 就不再變化，只有 plan 再變才會重試；
+            // 以退避設定 republish，要求擷取端重發同一版來源（重 dup fds）讓失敗的 open／import 有機會恢復。
+            const auto now = std::chrono::steady_clock::now();
+            if (sources_ok || !has_source) {
+              retry_failures = 0;
+              retry_at = {};
+            } else if (retry_at == std::chrono::steady_clock::time_point {}) {
+              retry_at = now + std::chrono::milliseconds(250);
+              retry_failures = 1;
+            } else if (now >= retry_at) {
+              const int shift = std::min(retry_failures, 4);
+              retry_at = now + std::chrono::milliseconds(250 * (1 << shift));
+              if (retry_failures < 5) {
+                ++retry_failures;
+              }
+              shared.republish = true;
+            }
           }
         }
 
@@ -1697,7 +1754,8 @@ namespace platf::linux_vr {
             primary_conn_ = event.conn;
           } else if (event.conn != primary_conn_) {
             if (event.kind == CaptureServer::Kind::Frame) {
-              server_->release(event.conn, event.frame.epoch, event.frame.slot);
+              // §REVIEW-1215 R006：帶事件自己的 ring_id，環已換掉時不誤 ack 新環
+              server_->release(event.conn, event.ring_id, event.frame.epoch, event.frame.slot);
             }
             continue;
           }
@@ -1719,7 +1777,7 @@ namespace platf::linux_vr {
             continue;
           }
           if (event.kind == CaptureServer::Kind::Frame) {
-            if (!on_frame(event.conn, event.frame, push, pull)) {
+            if (!on_frame(event.conn, event.ring_id, event.frame, push, pull)) {
               return capture_e::ok;
             }
           }
@@ -2061,27 +2119,30 @@ namespace platf::linux_vr {
         return capture_e::ok;
       }
 
-      bool on_frame(int conn, const FrameMsg &frame, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
+      bool on_frame(int conn, uint32_t ring_id, const FrameMsg &frame, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
         bool size_ok = false;
+        uint64_t ring_generation = 0;
         {
           std::lock_guard lock(shared_ring().mu);
           size_ok = shared_ring().size_ok;
+          ring_generation = shared_ring().generation;
         }
         if (!size_ok) {
-          server_->release(conn, frame.epoch, frame.slot);
+          // §REVIEW-1215 R006：單眼路徑的 ack 全部帶 ring_id
+          server_->release(conn, ring_id, frame.epoch, frame.slot);
         }
 
         std::shared_ptr<img_t> img;
         if (!pull(img) || !img) {
           if (size_ok) {
-            server_->release(conn, frame.epoch, frame.slot);
+            server_->release(conn, ring_id, frame.epoch, frame.slot);
           }
           return false;
         }
         auto *vr = dynamic_cast<linux_vr_img_t *>(img.get());
         if (vr == nullptr) {
           if (size_ok) {
-            server_->release(conn, frame.epoch, frame.slot);
+            server_->release(conn, ring_id, frame.epoch, frame.slot);
           }
           return push(std::move(img), false);
         }
@@ -2090,6 +2151,8 @@ namespace platf::linux_vr {
         vr->server = server_;
         if (size_ok) {
           vr->conn = conn;
+          vr->ring = ring_id;
+          vr->generation = ring_generation;
           vr->epoch = frame.epoch;
           vr->slot = frame.slot;
           vr->hold = true;

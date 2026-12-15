@@ -14,6 +14,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -711,6 +712,10 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
     public:
       std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &out_info) {
         std::unique_lock lk(mtx_);
+        // §REVIEW-1215 R007：shutdown() 之後不可再由背景 acquire 建立虛擬螢幕（會留下標記檔與看門狗）。
+        if (stopping_) {
+          return nullptr;
+        }
         ++gen_;  // 取消等待中的收尾
         cv_.notify_all();
 
@@ -721,7 +726,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         if (active_ && (!allow_create || (cur_w_ == width && cur_h_ == height && std::abs(cur_hz_ - hz) < 0.01))) {
           ++refs_;
           out_info = info_;
-          return std::make_shared<lease_t>();
+          return std::make_shared<lease_t>(lease_gen_);
         }
         if (!allow_create) {
           return nullptr;
@@ -734,27 +739,33 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           teardown_locked("setup failed");
           return nullptr;
         }
+        bump_lease_gen_locked();  // §REVIEW-1215 R007：新虛擬螢幕是新世代，舊租約放開不影響它
         cur_w_ = width;
         cur_h_ = height;
         cur_hz_ = hz;
         ++refs_;
         out_info = info_;
-        return std::make_shared<lease_t>();
+        return std::make_shared<lease_t>(lease_gen_);
       }
 
-      void release(bool abandoned) {
+      void release(std::uint64_t generation, bool abandoned) {
         std::unique_lock lk(mtx_);
+        // §REVIEW-1215 R007：舊世代租約（螢幕已重建或被 shut down）放開時不能再減 refs_ 或拆掉目前的新螢幕。
+        if (generation != lease_gen_) {
+          return;
+        }
         if (refs_ > 0) {
           --refs_;
         }
         if (refs_ > 0 || !active_) {
           return;
         }
-        if (abandoned) {
-          teardown_locked("capture init failed");
+        if (abandoned || stopping_) {
+          teardown_locked(abandoned ? "capture init failed" : "server shutdown");
           return;
         }
         const auto my_gen = ++gen_;
+        const auto my_lease_gen = lease_gen_;
         cv_.notify_all();
         lk.unlock();
 
@@ -762,12 +773,12 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         if (grace_.joinable()) {
           grace_.join();  // 前一個等待已被 gen_ 改變喚醒，會立刻結束
         }
-        grace_ = std::thread([this, my_gen]() {
+        grace_ = std::thread([this, my_gen, my_lease_gen]() {
           std::unique_lock lk2(mtx_);
           cv_.wait_for(lk2, k_grace, [&]() {
             return stopping_ || gen_ != my_gen;
           });
-          if (!stopping_ && gen_ == my_gen && refs_ == 0 && active_) {
+          if (!stopping_ && gen_ == my_gen && lease_gen_ == my_lease_gen && refs_ == 0 && active_) {
             teardown_locked("idle");
           }
         });
@@ -958,6 +969,13 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         return true;
       }
 
+      void bump_lease_gen_locked() {
+        ++lease_gen_;
+        if (lease_gen_ == 0) {
+          ++lease_gen_;  // 0 保留給預設值，不當有效世代
+        }
+      }
+
       void teardown_locked(std::string_view why) {
         const auto vname = logic::virtual_output_name();
         const bool had_output = active_;
@@ -966,6 +984,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           conn_.reset();
         }
         active_ = false;
+        bump_lease_gen_locked();  // §REVIEW-1215 R007：拆掉螢幕即作廢所有舊租約
         refs_ = 0;
         if (had_output) {
           // KWin 收掉虛擬輸出時會套用「只有實體螢幕」那組排列（通常就是原狀）；等它消失再核對
@@ -990,6 +1009,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       std::mutex mtx_;
       std::condition_variable cv_;
       std::uint64_t gen_ = 0;
+      std::uint64_t lease_gen_ = 0;
       int refs_ = 0;
       bool active_ = false;
       bool stopping_ = false;
@@ -1024,7 +1044,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
   }  // namespace
 
   lease_t::~lease_t() {
-    manager().release(abandoned_);
+    manager().release(generation_, abandoned_);
   }
 
   use_e decide(bool stream_capture, bool no_other_source) {
@@ -1088,20 +1108,33 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
     auto p = std::make_shared<pending_t>();
     // 分離執行緒：它握著 pending 的 shared_ptr，擷取端先走了也只是把完成的租約放掉
     std::thread([p, width, height, hz, allow_create]() {
-      session_info_t info;
-      auto lease = acquire(width, height, hz, allow_create, info);
-      std::shared_ptr<lease_t> drop;
-      {
-        std::scoped_lock lk(p->mtx_);
-        if (p->cancelled_) {
-          drop = std::move(lease);
-        } else if (lease) {
-          p->lease_ = std::move(lease);
-          p->info_ = info;
+      try {
+        session_info_t info;
+        auto lease = acquire(width, height, hz, allow_create, info);
+        std::shared_ptr<lease_t> drop;
+        {
+          std::scoped_lock lk(p->mtx_);
+          if (p->cancelled_) {
+            drop = std::move(lease);
+          } else if (lease) {
+            p->lease_ = std::move(lease);
+            p->info_ = info;
+          }
+          p->state_ = p->lease_ ? pending_t::state_e::ready : pending_t::state_e::failed;
         }
-        p->state_ = p->lease_ ? pending_t::state_e::ready : pending_t::state_e::failed;
+        p->cv_.notify_all();
+      } catch (const std::exception &e) {
+        // §REVIEW-1215 R007：detached 執行緒未捕獲例外會直接 std::terminate()；收成 failed 讓擷取端退回一般來源。
+        BOOST_LOG(warning) << "[VIPLE-VDISP] background acquire failed: "sv << e.what();
+        std::scoped_lock lk(p->mtx_);
+        p->state_ = pending_t::state_e::failed;
+        p->cv_.notify_all();
+      } catch (...) {
+        BOOST_LOG(warning) << "[VIPLE-VDISP] background acquire failed (unknown exception)"sv;
+        std::scoped_lock lk(p->mtx_);
+        p->state_ = pending_t::state_e::failed;
+        p->cv_.notify_all();
       }
-      p->cv_.notify_all();
     }).detach();
     return p;
   }

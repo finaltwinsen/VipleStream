@@ -27,6 +27,14 @@ namespace platf {
     platf::mouse::release_all(this);
     platf::keyboard::release_all(this);
     platf::gamepad::release_all(this);
+    // §REVIEW-1215 R007：手把回呼和 joypad_state 互相持有 shared_ptr，只呼叫 release_all 不會拆掉裝置；
+    // 比照 gamepad::free() 先拆 joypad（打斷循環）再放掉 state，uinput/uhid fd 才會關閉。
+    for (auto &gamepad : gamepads) {
+      if (gamepad) {
+        gamepad->joypad.reset();
+        gamepad.reset();
+      }
+    }
   }
 
   client_input_raw_t::~client_input_raw_t() {

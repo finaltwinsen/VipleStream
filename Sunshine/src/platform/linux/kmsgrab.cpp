@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <thread>
@@ -607,6 +608,8 @@ namespace platf {
 
       fb_t fb(plane_t::pointer plane) {
         // 依上游 Sunshine c553565b：取 GEM handle 要 CAP_SYS_ADMIN，改在 DRM 執行緒上執行
+        // §REVIEW-1215 R007：已知每幀 GetFB2 走 privileged_drm_worker 的跨執行緒同步成本；不修是因為取得 GEM handle
+        // 必須有 CAP_SYS_ADMIN，擷取執行緒已刻意降權，維持權限邊界（property 列舉已改快取／降頻）。
         auto fb2 = privileged_drm_worker::drmModeGetFB2_privileged(fd.el, plane->fb_id);
         if (fb2) {
           return std::make_unique<wrapper_fb>(fd.el, fb2);
@@ -1028,28 +1031,40 @@ namespace platf {
 
         // Look for the cursor plane for this CRTC
         cursor_plane_id = -1;
-        auto end = std::end(card);
-        for (auto plane = std::begin(card); plane != end; ++plane) {
-          if (!card.is_cursor(plane->plane_id)) {
-            continue;
+        // §REVIEW-1215 R007：get_crtc_index_by_id() 失敗會回 -1，1 << crtc_index 是負位移 UB；跳過游標平面搜尋。
+        if (crtc_index >= 0) {
+          auto end = std::end(card);
+          for (auto plane = std::begin(card); plane != end; ++plane) {
+            if (!card.is_cursor(plane->plane_id)) {
+              continue;
+            }
+
+            // NB: We do not skip unused planes here because cursor planes
+            // will look unused if the cursor is currently hidden.
+
+            if (!(plane->possible_crtcs & (1 << crtc_index))) {
+              // Skip cursor planes for other CRTCs
+              continue;
+            } else if (plane->possible_crtcs != (1 << crtc_index)) {
+              // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
+              // match the behavior of drivers in the real world. If it's violated, we'll
+              // proceed anyway but print a warning in the log.
+              BOOST_LOG(warning) << "Cursor plane spans multiple CRTCs!"sv;
+            }
+
+            BOOST_LOG(info) << "Found cursor plane ["sv << plane->plane_id << ']';
+            cursor_plane_id = plane->plane_id;
+            // §REVIEW-1215 R007：游標熱路徑原本每幀重新列舉全部 property 定義；這裡只記一次名稱→id，之後只讀值。
+            cursor_prop_ids.clear();
+            for (auto &[prop, val] : card.plane_props(cursor_plane_id)) {
+              if (prop && prop->name) {
+                cursor_prop_ids.emplace(prop->name, prop->prop_id);
+              }
+            }
+            break;
           }
-
-          // NB: We do not skip unused planes here because cursor planes
-          // will look unused if the cursor is currently hidden.
-
-          if (!(plane->possible_crtcs & (1 << crtc_index))) {
-            // Skip cursor planes for other CRTCs
-            continue;
-          } else if (plane->possible_crtcs != (1 << crtc_index)) {
-            // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
-            // match the behavior of drivers in the real world. If it's violated, we'll
-            // proceed anyway but print a warning in the log.
-            BOOST_LOG(warning) << "Cursor plane spans multiple CRTCs!"sv;
-          }
-
-          BOOST_LOG(info) << "Found cursor plane ["sv << plane->plane_id << ']';
-          cursor_plane_id = plane->plane_id;
-          break;
+        } else {
+          BOOST_LOG(warning) << "Couldn't determine CRTC index; skipping cursor plane search"sv;
         }
 
         if (cursor_plane_id < 0) {
@@ -1156,25 +1171,43 @@ namespace platf {
         std::optional<std::uint64_t> prop_src_w;
         std::optional<std::uint64_t> prop_src_h;
 
-        auto props = card.plane_props(cursor_plane_id);
-        for (auto &[prop, val] : props) {
-          if (prop->name == "CRTC_X"sv) {
-            prop_crtc_x = val;
-          } else if (prop->name == "CRTC_Y"sv) {
-            prop_crtc_y = val;
-          } else if (prop->name == "CRTC_W"sv) {
-            prop_crtc_w = val;
-          } else if (prop->name == "CRTC_H"sv) {
-            prop_crtc_h = val;
-          } else if (prop->name == "SRC_X"sv) {
-            prop_src_x = val;
-          } else if (prop->name == "SRC_Y"sv) {
-            prop_src_y = val;
-          } else if (prop->name == "SRC_W"sv) {
-            prop_src_w = val;
-          } else if (prop->name == "SRC_H"sv) {
-            prop_src_h = val;
+        // §REVIEW-1215 R007：只做一次 object properties ioctl，依 init 時快取的名稱→id 取值，不再每幀抓每條 property 定義。
+        obj_prop_t obj_prop = drmModeObjectGetProperties(card.fd.el, cursor_plane_id, DRM_MODE_OBJECT_PLANE);
+        auto prop_value = [&](const char *name) -> std::optional<std::uint64_t> {
+          const auto it = cursor_prop_ids.find(name);
+          if (it == cursor_prop_ids.end() || !obj_prop) {
+            return std::nullopt;
           }
+          for (std::uint32_t i = 0; i < obj_prop->count_props; ++i) {
+            if (obj_prop->props[i] == it->second) {
+              return obj_prop->prop_values[i];
+            }
+          }
+          return std::nullopt;
+        };
+        if (auto v = prop_value("CRTC_X")) {
+          prop_crtc_x = static_cast<std::int32_t>(*v);
+        }
+        if (auto v = prop_value("CRTC_Y")) {
+          prop_crtc_y = static_cast<std::int32_t>(*v);
+        }
+        if (auto v = prop_value("CRTC_W")) {
+          prop_crtc_w = static_cast<std::uint32_t>(*v);
+        }
+        if (auto v = prop_value("CRTC_H")) {
+          prop_crtc_h = static_cast<std::uint32_t>(*v);
+        }
+        if (auto v = prop_value("SRC_X")) {
+          prop_src_x = *v;
+        }
+        if (auto v = prop_value("SRC_Y")) {
+          prop_src_y = *v;
+        }
+        if (auto v = prop_value("SRC_W")) {
+          prop_src_w = *v;
+        }
+        if (auto v = prop_value("SRC_H")) {
+          prop_src_h = *v;
         }
 
         if (!prop_crtc_w || !prop_crtc_h || !prop_crtc_x || !prop_crtc_y) {
@@ -1320,10 +1353,15 @@ namespace platf {
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
         // Check for a change in HDR metadata
         if (connector_id) {
-          auto connector_props = card.connector_props(*connector_id);
-          if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
-            BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
-            return capture_e::reinit;
+          // §REVIEW-1215 R007：原本每幀都列舉 connector 的整組 property；HDR blob 變更很少發生，改成每秒檢查一次。
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= next_hdr_check) {
+            next_hdr_check = now + 1s;
+            auto connector_props = card.connector_props(*connector_id);
+            if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
+              BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
+              return capture_e::reinit;
+            }
           }
         }
 
@@ -1423,6 +1461,8 @@ namespace platf {
       std::optional<std::chrono::steady_clock::time_point> fb_lost_since;
 
       int cursor_plane_id;
+      std::unordered_map<std::string, std::uint32_t> cursor_prop_ids;
+      std::chrono::steady_clock::time_point next_hdr_check {};
       cursor_t captured_cursor {};
 
       card_t card;

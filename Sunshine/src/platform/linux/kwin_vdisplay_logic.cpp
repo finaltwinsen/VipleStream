@@ -56,6 +56,15 @@ namespace kwin_vdisplay::logic {
       return it->get<bool>();
     }
 
+    std::string get_string(const json &j, const char *key, std::string def = {}) {
+      // §REVIEW-1215 R007：value() 對「存在但型別不是字串」的欄位會丟 type_error；先檢查型別，壞資料就當沒有。
+      auto it = j.find(key);
+      if (it == j.end() || !it->is_string()) {
+        return def;
+      }
+      return it->get<std::string>();
+    }
+
     std::string id_string(const json &v) {
       if (v.is_string()) {
         return v.get<std::string>();
@@ -92,79 +101,79 @@ namespace kwin_vdisplay::logic {
   }
 
   std::optional<std::vector<output_t>> parse_kscreen_json(std::string_view text, std::string *err) {
-    json root;
+    // §REVIEW-1215 R007：整個 parser（不只 json::parse）都包在 try/catch，任何欄位型別例外都只回失敗不讓行程終止。
     try {
-      root = json::parse(text);
+      json root = json::parse(text);
+      if (!root.is_object() || !root.contains("outputs") || !root["outputs"].is_array()) {
+        set_err(err, "no outputs array");
+        return std::nullopt;
+      }
+
+      std::vector<output_t> out;
+      for (const auto &jo : root["outputs"]) {
+        if (!jo.is_object()) {
+          continue;
+        }
+        output_t o;
+        o.id = get_int(jo, "id");
+        o.name = get_string(jo, "name");
+        o.connected = get_bool(jo, "connected");
+        // KWin 的虛擬輸出不支援停用（kscreen-doctor 顯示 "disable unsupported"），JSON 裡沒有 "enabled"：
+        // 接著的就當開著（實測 KWin 6.8.4）
+        o.enabled = get_bool(jo, "enabled", o.connected);
+        if (auto it = jo.find("currentModeId"); it != jo.end()) {
+          o.mode_id = id_string(*it);
+        }
+        if (auto it = jo.find("pos"); it != jo.end() && it->is_object()) {
+          o.x = get_int(*it, "x");
+          o.y = get_int(*it, "y");
+        }
+        o.priority = get_int(jo, "priority");
+        o.scale = get_double(jo, "scale", 1.0);
+        if (o.scale <= 0.0) {
+          o.scale = 1.0;
+        }
+        if (auto it = jo.find("modes"); it != jo.end() && it->is_array()) {
+          for (const auto &jm : *it) {
+            if (!jm.is_object()) {
+              continue;
+            }
+            mode_t m;
+            if (auto id = jm.find("id"); id != jm.end()) {
+              m.id = id_string(*id);
+            }
+            m.hz = get_double(jm, "refreshRate");
+            if (auto sz = jm.find("size"); sz != jm.end() && sz->is_object()) {
+              m.width = get_int(*sz, "width");
+              m.height = get_int(*sz, "height");
+            }
+            if (!m.id.empty()) {
+              o.modes.push_back(std::move(m));
+            }
+          }
+        }
+        // 目前模式的大小與更新率從模式清單查；查不到就退回 "size"（目前模式的像素大小）
+        if (auto it = std::find_if(o.modes.begin(), o.modes.end(), [&](const mode_t &m) {
+              return m.id == o.mode_id;
+            });
+            it != o.modes.end()) {
+          o.width = it->width;
+          o.height = it->height;
+          o.hz = it->hz;
+        } else if (auto sz = jo.find("size"); sz != jo.end() && sz->is_object()) {
+          o.width = get_int(*sz, "width");
+          o.height = get_int(*sz, "height");
+        }
+        if (o.name.empty()) {
+          continue;
+        }
+        out.push_back(std::move(o));
+      }
+      return out;
     } catch (const std::exception &e) {
       set_err(err, std::string {"json parse: "} + e.what());
       return std::nullopt;
     }
-    if (!root.is_object() || !root.contains("outputs") || !root["outputs"].is_array()) {
-      set_err(err, "no outputs array");
-      return std::nullopt;
-    }
-
-    std::vector<output_t> out;
-    for (const auto &jo : root["outputs"]) {
-      if (!jo.is_object()) {
-        continue;
-      }
-      output_t o;
-      o.id = get_int(jo, "id");
-      o.name = jo.value("name", std::string {});
-      o.connected = get_bool(jo, "connected");
-      // KWin 的虛擬輸出不支援停用（kscreen-doctor 顯示 "disable unsupported"），JSON 裡沒有 "enabled"：
-      // 接著的就當開著（實測 KWin 6.8.4）
-      o.enabled = get_bool(jo, "enabled", o.connected);
-      if (auto it = jo.find("currentModeId"); it != jo.end()) {
-        o.mode_id = id_string(*it);
-      }
-      if (auto it = jo.find("pos"); it != jo.end() && it->is_object()) {
-        o.x = get_int(*it, "x");
-        o.y = get_int(*it, "y");
-      }
-      o.priority = get_int(jo, "priority");
-      o.scale = get_double(jo, "scale", 1.0);
-      if (o.scale <= 0.0) {
-        o.scale = 1.0;
-      }
-      if (auto it = jo.find("modes"); it != jo.end() && it->is_array()) {
-        for (const auto &jm : *it) {
-          if (!jm.is_object()) {
-            continue;
-          }
-          mode_t m;
-          if (auto id = jm.find("id"); id != jm.end()) {
-            m.id = id_string(*id);
-          }
-          m.hz = get_double(jm, "refreshRate");
-          if (auto sz = jm.find("size"); sz != jm.end() && sz->is_object()) {
-            m.width = get_int(*sz, "width");
-            m.height = get_int(*sz, "height");
-          }
-          if (!m.id.empty()) {
-            o.modes.push_back(std::move(m));
-          }
-        }
-      }
-      // 目前模式的大小與更新率從模式清單查；查不到就退回 "size"（目前模式的像素大小）
-      if (auto it = std::find_if(o.modes.begin(), o.modes.end(), [&](const mode_t &m) {
-            return m.id == o.mode_id;
-          });
-          it != o.modes.end()) {
-        o.width = it->width;
-        o.height = it->height;
-        o.hz = it->hz;
-      } else if (auto sz = jo.find("size"); sz != jo.end() && sz->is_object()) {
-        o.width = get_int(*sz, "width");
-        o.height = get_int(*sz, "height");
-      }
-      if (o.name.empty()) {
-        continue;
-      }
-      out.push_back(std::move(o));
-    }
-    return out;
   }
 
   const output_t *find_output(const std::vector<output_t> &outputs, std::string_view name) {
@@ -253,52 +262,52 @@ namespace kwin_vdisplay::logic {
   }
 
   std::optional<marker_t> parse_marker(std::string_view text, std::string *err) {
-    json j;
+    // §REVIEW-1215 R007：同上，欄位型別錯誤或格式異常只回失敗；startup_recover 才不會因壞標記檔讓 server 崩潰。
     try {
-      j = json::parse(text);
+      json j = json::parse(text);
+      if (!j.is_object() || !j.contains("outputs") || !j["outputs"].is_array()) {
+        set_err(err, "no outputs array");
+        return std::nullopt;
+      }
+      marker_t m;
+      m.version = get_int(j, "version", 1);
+      if (m.version != 1) {
+        set_err(err, std::format("unsupported marker version {}", m.version));
+        return std::nullopt;
+      }
+      if (auto it = j.find("pid"); it != j.end() && it->is_number_integer()) {
+        m.pid = it->get<long>();
+      }
+      if (auto it = j.find("created"); it != j.end() && it->is_number_integer()) {
+        m.created = it->get<std::int64_t>();
+      }
+      for (const auto &jo : j["outputs"]) {
+        if (!jo.is_object()) {
+          continue;
+        }
+        saved_output_t s;
+        s.name = get_string(jo, "name");
+        if (s.name.empty()) {
+          continue;
+        }
+        s.enabled = get_bool(jo, "enabled");
+        s.width = get_int(jo, "width");
+        s.height = get_int(jo, "height");
+        s.hz = get_double(jo, "hz");
+        s.x = get_int(jo, "x");
+        s.y = get_int(jo, "y");
+        s.priority = get_int(jo, "priority");
+        s.scale = get_double(jo, "scale", 1.0);
+        if (s.scale <= 0.0) {
+          s.scale = 1.0;
+        }
+        m.outputs.push_back(std::move(s));
+      }
+      return m;
     } catch (const std::exception &e) {
       set_err(err, std::string {"json parse: "} + e.what());
       return std::nullopt;
     }
-    if (!j.is_object() || !j.contains("outputs") || !j["outputs"].is_array()) {
-      set_err(err, "no outputs array");
-      return std::nullopt;
-    }
-    marker_t m;
-    m.version = get_int(j, "version", 1);
-    if (m.version != 1) {
-      set_err(err, std::format("unsupported marker version {}", m.version));
-      return std::nullopt;
-    }
-    if (auto it = j.find("pid"); it != j.end() && it->is_number_integer()) {
-      m.pid = it->get<long>();
-    }
-    if (auto it = j.find("created"); it != j.end() && it->is_number_integer()) {
-      m.created = it->get<std::int64_t>();
-    }
-    for (const auto &jo : j["outputs"]) {
-      if (!jo.is_object()) {
-        continue;
-      }
-      saved_output_t s;
-      s.name = jo.value("name", std::string {});
-      if (s.name.empty()) {
-        continue;
-      }
-      s.enabled = get_bool(jo, "enabled");
-      s.width = get_int(jo, "width");
-      s.height = get_int(jo, "height");
-      s.hz = get_double(jo, "hz");
-      s.x = get_int(jo, "x");
-      s.y = get_int(jo, "y");
-      s.priority = get_int(jo, "priority");
-      s.scale = get_double(jo, "scale", 1.0);
-      if (s.scale <= 0.0) {
-        s.scale = 1.0;
-      }
-      m.outputs.push_back(std::move(s));
-    }
-    return m;
   }
 
   bool marker_has_enabled_output(const marker_t &m) {

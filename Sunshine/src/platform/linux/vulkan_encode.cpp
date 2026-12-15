@@ -5,6 +5,7 @@
  */
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -72,6 +73,26 @@ namespace vk {
 
     std::string result;
     for (uint32_t i = 0; i < count; i++) {
+      // §REVIEW-1215 R010：VK_EXT_physical_device_drm 是 device extension（不是 instance extension，也不需要啟用才能查屬性）；
+      // 逐一確認裝置有支援才讀 drm 欄位，沒支援的裝置驅動不會填、直接略過。
+      uint32_t dev_ext_count = 0;
+      if (vkEnumerateDeviceExtensionProperties(devs[i], nullptr, &dev_ext_count, nullptr) != VK_SUCCESS || dev_ext_count == 0) {
+        continue;
+      }
+      std::vector<VkExtensionProperties> dev_exts(dev_ext_count);
+      if (auto r = vkEnumerateDeviceExtensionProperties(devs[i], nullptr, &dev_ext_count, dev_exts.data()); r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        continue;
+      }
+      bool has_drm_ext = false;
+      for (uint32_t e = 0; e < dev_ext_count && e < dev_exts.size(); e++) {
+        if (std::strcmp(dev_exts[e].extensionName, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME) == 0) {
+          has_drm_ext = true;
+          break;
+        }
+      }
+      if (!has_drm_ext) {
+        continue;
+      }
       VkPhysicalDeviceDrmPropertiesEXT drm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
       VkPhysicalDeviceProperties2 props2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
       props2.pNext = &drm;
@@ -137,6 +158,8 @@ namespace vk {
   } while (0)
 
   class vk_vram_t: public platf::avcodec_encode_device_t {
+    static constexpr int CMD_RING_SIZE = 3;
+
   public:
     ~vk_vram_t() override {
       cleanup_pipeline();
@@ -251,7 +274,6 @@ namespace vk {
           BOOST_LOG(error) << "Failed to import DMA-BUF"sv;
           return -1;
         }
-        descriptors_dirty = true;
       }
 
       if (src.image == VK_NULL_HANDLE) {
@@ -264,13 +286,6 @@ namespace vk {
           return -1;
         }
         target.views_created = true;
-        descriptors_dirty = true;
-      }
-
-      // Update descriptor set only when source or target changed
-      if (descriptors_dirty) {
-        update_descriptors();
-        descriptors_dirty = false;
       }
 
       if (descriptor.data && descriptor.serial != cursor_serial) {
@@ -278,8 +293,6 @@ namespace vk {
         if (!create_cursor_image(descriptor.src_w, descriptor.src_h, descriptor.data)) {
           return -1;
         }
-        update_descriptors();
-        descriptors_dirty = false;
       }
 
       // Fill push constants
@@ -346,21 +359,25 @@ namespace vk {
       VK_CHECK_BOOL(vkCreateComputePipelines(vk_dev.dev, VK_NULL_HANDLE, 1, &comp_ci, nullptr, &compute.pipeline));
 
       // Descriptor pool
+      // §REVIEW-1215 R010：descriptor set 改成 per-slot（每個 command ring slot 一份），避免改寫仍在執行中的 set。
       std::array<VkDescriptorPoolSize, 2> pool_sizes = {{
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * CMD_RING_SIZE},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * CMD_RING_SIZE},
       }};
       VkDescriptorPoolCreateInfo pool_ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      pool_ci.maxSets = 1;
+      pool_ci.maxSets = CMD_RING_SIZE;
       pool_ci.poolSizeCount = pool_sizes.size();
       pool_ci.pPoolSizes = pool_sizes.data();
       VK_CHECK_BOOL(vkCreateDescriptorPool(vk_dev.dev, &pool_ci, nullptr, &compute.desc_pool));
 
       VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
       alloc_info.descriptorPool = compute.desc_pool;
-      alloc_info.descriptorSetCount = 1;
-      alloc_info.pSetLayouts = &compute.ds_layout;
-      VK_CHECK_BOOL(vkAllocateDescriptorSets(vk_dev.dev, &alloc_info, &compute.desc_set));
+      alloc_info.descriptorSetCount = CMD_RING_SIZE;
+      // §REVIEW-1215 R010：pSetLayouts 必須是 descriptorSetCount 個元素的陣列，不能只給單一 layout 的位址。
+      std::array<VkDescriptorSetLayout, CMD_RING_SIZE> ring_layouts;
+      ring_layouts.fill(compute.ds_layout);
+      alloc_info.pSetLayouts = ring_layouts.data();
+      VK_CHECK_BOOL(vkAllocateDescriptorSets(vk_dev.dev, &alloc_info, compute.desc_sets.data()));
 
       // Sampler for source image
       VkSamplerCreateInfo sampler_ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -388,6 +405,12 @@ namespace vk {
       alloc_ci.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
       alloc_ci.commandBufferCount = CMD_RING_SIZE;
       VK_CHECK_BOOL(vkAllocateCommandBuffers(vk_dev.dev, &alloc_ci, cmd.ring.data()));
+
+      // §REVIEW-1215 R010：每個 ring slot 配一個 fence，重用前先等它完成，不再靠「3 幀內一定跑完」的時間假設。
+      VkFenceCreateInfo fence_ci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+      for (int i = 0; i < CMD_RING_SIZE; i++) {
+        VK_CHECK_BOOL(vkCreateFence(vk_dev.dev, &fence_ci, nullptr, &cmd.fences[i]));
+      }
 
       return true;
     }
@@ -575,11 +598,12 @@ namespace vk {
       VK_CHECK_BOOL(vkCreateImageView(vk_dev.dev, &view_ci, nullptr, &cursor.view));
 
       cursor.needs_transition = true;
-      descriptors_dirty = true;
       return true;
     }
 
     void destroy_cursor_image() {
+      // §REVIEW-1215 R010：舊 cursor image 可能仍被 in-flight compute 取樣，先等所有已送出的 submit 完成再銷毀。
+      wait_all_submissions();
       if (cursor.view) {
         vkDestroyImageView(vk_dev.dev, cursor.view, nullptr);
         cursor.view = VK_NULL_HANDLE;
@@ -608,6 +632,11 @@ namespace vk {
       for (int i = 0; i < AV_NUM_DATA_POINTERS && vk_frame->img[i]; i++) {
         num_imgs++;
       }
+      // §REVIEW-1215 R010：沒有 image 時不可走 else 分支以空 handle 建立 view。
+      if (num_imgs == 0) {
+        BOOST_LOG(error) << "Vulkan frame has no images for target views"sv;
+        return false;
+      }
 
       if (num_imgs == 1) {
         // Single multiplane image — create plane views
@@ -623,7 +652,13 @@ namespace vk {
         // UV plane
         view_ci.format = uv_fmt;
         view_ci.subresourceRange = {VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 1, 0, 1};
-        VK_CHECK_BOOL(vkCreateImageView(vk_dev.dev, &view_ci, nullptr, &target.uv_view));
+        if (vkCreateImageView(vk_dev.dev, &view_ci, nullptr, &target.uv_view) != VK_SUCCESS) {
+          // §REVIEW-1215 R010：uv_view 失敗時已建立的 y_view 要銷毀，不能留給下次覆寫而洩漏。
+          vkDestroyImageView(vk_dev.dev, target.y_view, nullptr);
+          target.y_view = VK_NULL_HANDLE;
+          BOOST_LOG(error) << "vkCreateImageView for target UV plane failed"sv;
+          return false;
+        }
       } else {
         // Separate images per plane
         VkImageViewCreateInfo view_ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -636,22 +671,29 @@ namespace vk {
 
         view_ci.image = vk_frame->img[1];
         view_ci.format = uv_fmt;
-        VK_CHECK_BOOL(vkCreateImageView(vk_dev.dev, &view_ci, nullptr, &target.uv_view));
+        if (vkCreateImageView(vk_dev.dev, &view_ci, nullptr, &target.uv_view) != VK_SUCCESS) {
+          // §REVIEW-1215 R010：同上，uv_view 失敗時要清掉已建立的 y_view。
+          vkDestroyImageView(vk_dev.dev, target.y_view, nullptr);
+          target.y_view = VK_NULL_HANDLE;
+          BOOST_LOG(error) << "vkCreateImageView for target UV view failed"sv;
+          return false;
+        }
       }
       return true;
     }
 
-    void update_descriptors() {
+    void update_descriptors(int slot) {
       VkDescriptorImageInfo src_info = {compute.sampler, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
       VkDescriptorImageInfo y_info = {VK_NULL_HANDLE, target.y_view, VK_IMAGE_LAYOUT_GENERAL};
       VkDescriptorImageInfo uv_info = {VK_NULL_HANDLE, target.uv_view, VK_IMAGE_LAYOUT_GENERAL};
       VkDescriptorImageInfo cursor_info = {compute.sampler, cursor.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 
+      auto desc_set = compute.desc_sets[slot];
       std::array<VkWriteDescriptorSet, 4> writes = {};
-      writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, compute.desc_set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src_info, nullptr, nullptr};
-      writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, compute.desc_set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &y_info, nullptr, nullptr};
-      writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, compute.desc_set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &uv_info, nullptr, nullptr};
-      writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, compute.desc_set, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cursor_info, nullptr, nullptr};
+      writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, desc_set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src_info, nullptr, nullptr};
+      writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, desc_set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &y_info, nullptr, nullptr};
+      writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, desc_set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &uv_info, nullptr, nullptr};
+      writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, desc_set, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cursor_info, nullptr, nullptr};
       vkUpdateDescriptorSets(vk_dev.dev, writes.size(), writes.data(), 0, nullptr);
     }
 
@@ -662,12 +704,15 @@ namespace vk {
         num_imgs++;
       }
 
-      // Rotate to next command buffer. With CMD_RING_SIZE slots, the buffer
-      // we're about to reuse was submitted CMD_RING_SIZE frames ago.
-      // At 60fps that's ~50ms for a <1ms compute dispatch — always complete.
-      // No fences, no semaphore waits, no CPU blocking.
-      auto cmd_buf = cmd.ring[cmd.ring_idx];
-      cmd.ring_idx = (cmd.ring_idx + 1) % CMD_RING_SIZE;
+      // §REVIEW-1215 R010：重用 ring slot 前先等它自己的 fence，確保前一筆 submit 真的用完 command buffer，
+      // 也是在更新這個 slot 專屬 descriptor set 之前的安全點。
+      int slot = cmd.ring_idx;
+      if (cmd.pending[slot]) {
+        VK_CHECK(vkWaitForFences(vk_dev.dev, 1, &cmd.fences[slot], VK_TRUE, UINT64_MAX));
+        cmd.pending[slot] = false;
+      }
+      update_descriptors(slot);
+      auto cmd_buf = cmd.ring[slot];
 
       VkCommandBufferBeginInfo begin_ci = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
       begin_ci.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -720,7 +765,7 @@ namespace vk {
 
       // Bind pipeline and dispatch
       vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline);
-      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline_layout, 0, 1, &compute.desc_set, 0, nullptr);
+      vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline_layout, 0, 1, &compute.desc_sets[slot], 0, nullptr);
       vkCmdPushConstants(cmd_buf, compute.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants), &push);
 
       uint32_t gx = (frame->width + 15) / 16;
@@ -764,13 +809,16 @@ namespace vk {
       submit.signalSemaphoreCount = sem_count;
       submit.pSignalSemaphores = signal_sems.data();
 
+      // §REVIEW-1215 R010：submit 帶 slot 的 fence，成功送出後才標記 pending、推進到下一個 slot。
+      VK_CHECK(vkResetFences(vk_dev.dev, 1, &cmd.fences[slot]));
+
       // Lock the queue (FFmpeg requires this)
       vk_dev.ctx->lock_queue(
         (AVHWDeviceContext *) ((AVHWFramesContext *) hw_frames_ctx->data)->device_ref->data,
         vk_dev.compute_qf,
         0
       );
-      auto res = vkQueueSubmit(vk_dev.compute_queue, 1, &submit, VK_NULL_HANDLE);
+      auto res = vkQueueSubmit(vk_dev.compute_queue, 1, &submit, cmd.fences[slot]);
       vk_dev.ctx->unlock_queue(
         (AVHWDeviceContext *) ((AVHWFramesContext *) hw_frames_ctx->data)->device_ref->data,
         vk_dev.compute_qf,
@@ -781,6 +829,8 @@ namespace vk {
         BOOST_LOG(error) << "vkQueueSubmit failed: " << res;
         return -1;
       }
+      cmd.pending[slot] = true;
+      cmd.ring_idx = (slot + 1) % CMD_RING_SIZE;
 
       // Update frame layouts for FFmpeg
       for (int i = 0; i < AV_NUM_DATA_POINTERS && vk_frame->img[i]; i++) {
@@ -810,22 +860,38 @@ namespace vk {
       return 0;
     }
 
+    void wait_all_submissions() {
+      if (!vk_dev.dev) {
+        return;
+      }
+      for (int i = 0; i < CMD_RING_SIZE; i++) {
+        if (!cmd.pending[i]) {
+          continue;
+        }
+        auto res = vkWaitForFences(vk_dev.dev, 1, &cmd.fences[i], VK_TRUE, UINT64_MAX);
+        if (res != VK_SUCCESS) {
+          BOOST_LOG(error) << "vkWaitForFences failed: " << res;
+        }
+        cmd.pending[i] = false;
+      }
+    }
+
     void destroy_src_image() {
+      if (!src.image && !src.view && !src.mem) {
+        src = {};
+        return;
+      }
+      // §REVIEW-1215 R010：src 可能仍被 in-flight compute 取樣；先等所有已送出的 submit 完成再銷毀，
+      // 不再用「4 幀後一定跑完」的 defer ring 時間假設。
+      wait_all_submissions();
+      if (src.view) {
+        vkDestroyImageView(vk_dev.dev, src.view, nullptr);
+      }
       if (src.image) {
-        // Defer destruction — the GPU may still be using this image.
-        // By the time we wrap around (4 frames later), it's guaranteed done.
-        auto &slot = defer_ring[defer_idx];
-        if (slot.view) {
-          vkDestroyImageView(vk_dev.dev, slot.view, nullptr);
-        }
-        if (slot.image) {
-          vkDestroyImage(vk_dev.dev, slot.image, nullptr);
-        }
-        if (slot.mem) {
-          vkFreeMemory(vk_dev.dev, slot.mem, nullptr);
-        }
-        slot = src;
-        defer_idx = (defer_idx + 1) % DEFER_RING_SIZE;
+        vkDestroyImage(vk_dev.dev, src.image, nullptr);
+      }
+      if (src.mem) {
+        vkFreeMemory(vk_dev.dev, src.mem, nullptr);
       }
       src = {};
     }
@@ -836,19 +902,6 @@ namespace vk {
       }
       vkDeviceWaitIdle(vk_dev.dev);
       destroy_src_image();
-      // Flush deferred destroys
-      for (auto &slot : defer_ring) {
-        if (slot.view) {
-          vkDestroyImageView(vk_dev.dev, slot.view, nullptr);
-        }
-        if (slot.image) {
-          vkDestroyImage(vk_dev.dev, slot.image, nullptr);
-        }
-        if (slot.mem) {
-          vkFreeMemory(vk_dev.dev, slot.mem, nullptr);
-        }
-        slot = {};
-      }
       if (target.y_view) {
         vkDestroyImageView(vk_dev.dev, target.y_view, nullptr);
       }
@@ -856,6 +909,12 @@ namespace vk {
         vkDestroyImageView(vk_dev.dev, target.uv_view, nullptr);
       }
       destroy_cursor_image();
+      for (auto &fence : cmd.fences) {
+        if (fence) {
+          vkDestroyFence(vk_dev.dev, fence, nullptr);
+          fence = VK_NULL_HANDLE;
+        }
+      }
       if (cmd.pool) {
         vkDestroyCommandPool(vk_dev.dev, cmd.pool, nullptr);
       }
@@ -912,25 +971,24 @@ namespace vk {
       VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
       VkPipeline pipeline = VK_NULL_HANDLE;
       VkDescriptorPool desc_pool = VK_NULL_HANDLE;
-      VkDescriptorSet desc_set = VK_NULL_HANDLE;
+      std::array<VkDescriptorSet, CMD_RING_SIZE> desc_sets = {};
       VkSampler sampler = VK_NULL_HANDLE;
     };
 
     compute_pipeline_t compute = {};
 
-    // Command submission — ring of buffers to avoid reuse while in-flight.
-    // No CPU waits: by the time we wrap around, the old submission is long done.
-    static constexpr int CMD_RING_SIZE = 3;
-
+    // Command submission — ring of buffers；§REVIEW-1215 R010：每個 slot 配 fence，重用前先等它完成。
     struct cmd_submission_t {
       VkCommandPool pool = VK_NULL_HANDLE;
       std::array<VkCommandBuffer, CMD_RING_SIZE> ring = {};
+      std::array<VkFence, CMD_RING_SIZE> fences = {};
+      std::array<bool, CMD_RING_SIZE> pending = {};
       int ring_idx = 0;
     };
 
     cmd_submission_t cmd = {};
 
-    // Source DMA-BUF image with deferred destruction
+    // Source DMA-BUF image
     struct src_image_t {
       VkImage image = VK_NULL_HANDLE;
       VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -938,9 +996,6 @@ namespace vk {
     };
 
     src_image_t src = {};
-    static constexpr int DEFER_RING_SIZE = 4;
-    std::array<src_image_t, DEFER_RING_SIZE> defer_ring = {};
-    int defer_idx = 0;
 
     // Target NV12 plane views
     struct target_state_t {
@@ -951,8 +1006,6 @@ namespace vk {
     };
 
     target_state_t target = {};
-
-    bool descriptors_dirty = false;
 
     // Cursor image
     struct {

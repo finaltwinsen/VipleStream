@@ -554,7 +554,15 @@ namespace platf::flat_mv_vk {
         frame_missed = false;
 
         if (submitted) {
-          wait_fence(500);
+          // §REVIEW-1215 R006：fence 逾時時 GPU 可能還在寫 q_buf／cost_buf，不能讀，也不能清掉 submitted
+          if (!wait_fence(500)) {
+            if (!logged_fence_timeout) {
+              logged_fence_timeout = true;
+              BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU fence wait timed out in take; skipping this frame's vectors"sv;
+            }
+            return false;
+          }
+          logged_fence_timeout = false;
           read_timestamps();
           submitted = false;
         }
@@ -675,6 +683,7 @@ namespace platf::flat_mv_vk {
       bool submitted = false;
       bool copy_ready = false;
       bool frame_missed = false;
+      bool logged_fence_timeout = false;
       int codec = 1;
       int cell_log2 = 4;
       int fps = 60;
@@ -718,7 +727,14 @@ namespace platf::flat_mv_vk {
 
       void shutdown() {
         if (gpu.dev && fence) {
-          vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, 500000000ull);
+          // §REVIEW-1215 R006：等不到 fence 代表 GPU 仍在使用這些資源，destroy 是 use-after-free；
+          // 放棄 destroy 交給驅動／行程回收，不要硬拆還在用的 image、buffer、command pool。
+          const VkResult r = vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, 500000000ull);
+          if (r != VK_SUCCESS) {
+            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU fence wait timed out at shutdown; leaving Vulkan resources for driver cleanup"sv;
+            ok = false;
+            return;
+          }
         }
         auto kill_pipe = [&](pipe_t &p) {
           if (p.pipeline) vkDestroyPipeline(gpu.dev, p.pipeline, nullptr);
