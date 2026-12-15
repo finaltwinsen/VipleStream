@@ -866,7 +866,13 @@ viple_portable_apply() {
     viple_park_failed
     return 2
   fi
-  viple_switch_link "$vp_root" "$vp_new" || return 4
+  # §REVIEW-1215 SV-R086：切換失敗時原本直接 return 4，新樹留在版號目錄上，之後同一版的更新都回
+  # 「version directory already exists」。和探測失敗一樣先把新樹移開（同版重裝時把備份放回）；此時 current 仍指舊版。
+  if ! viple_switch_link "$vp_root" "$vp_new"; then
+    echo "cannot switch current to $vp_new" >&2
+    viple_park_failed
+    return 4
+  fi
   if ! viple_maybe_restart; then
     echo "service restart failed; rolling current back" >&2
     if [ -n "$vp_old" ] && [ "$vp_old" != "$vp_new" ]; then

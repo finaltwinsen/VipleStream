@@ -101,6 +101,9 @@ namespace platf::linux_vr {
     }
 
     /// ack 不握 mu 送（send_msg 沒有逾時）：在途的 ack 最多 kSlots 則，pipe 的緩衝不會滿
+    // §REVIEW-1215 SV-R018：不修——上面的假設對不讀 ack 又持續送幀的用戶端不成立（slot 在 take_release_locked 就已釋放），
+    // pipe 緩衝寫滿後 release()、drop_conn 與 stop() 會一起卡到那個行程結束。要修得先在共用的 IPC 標頭給 send_msg 加逾時（別組的檔）；
+    // 只改這裡的 drop_conn 順序 release() 照樣會卡，而且關閉順序要在 Windows VR 擷取上實跑才驗得了。
     static bool send_ack(const std::shared_ptr<ConnIo> &io, uint32_t epoch, uint32_t slot) {
       AckMsg ack {};
       ack.epoch = epoch;

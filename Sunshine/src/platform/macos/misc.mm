@@ -199,6 +199,8 @@ namespace platf {
         if (getifaddrs(&ifap) == 0) {
           for (ifaptr = ifap; ifaptr != nullptr; ifaptr = (ifaptr)->ifa_next) {
             // §REVIEW-1215 R011：不修——ifa_addr 為空的情況沒有 macOS 可以確認，改法無法建置驗證。
+            // §REVIEW-1215 SV-R011：不修——下面固定讀 6 bytes、沒看 sdl_alen（utun／loopback 是 0，會回亂的 MAC；只讀不寫）。
+            // 專案不出 macOS 版，沒有 macOS 機器可以建置與實跑確認。
             if (!strcmp((ifaptr)->ifa_name, pos->ifa_name) && (((ifaptr)->ifa_addr)->sa_family == AF_LINK)) {
               ptr = (unsigned char *) LLADDR((struct sockaddr_dl *) (ifaptr)->ifa_addr);
               char buff[100];

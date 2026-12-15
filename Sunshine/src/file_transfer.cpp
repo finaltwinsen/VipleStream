@@ -454,6 +454,10 @@ namespace file_transfer {
       t->st = state::running;
       t->error_msg.clear();
     }
+    // §REVIEW-1215 SV-R002：不修——Windows 服務以 SYSTEM 身分在登入使用者的 Downloads（使用者可改指向、可換成 junction）建檔，
+    // 沒有防連結。要改成以該使用者身分建檔（ImpersonateLoggedOnUser）或 CreateFileW＋reparse 檢查再包成串流：
+    // 開檔方式整個換掉，Downloads 在網路磁碟、OneDrive 重新導向、使用者 ACL 較嚴的環境會從寫得進去變成失敗，
+    // 要在服務模式的 Windows 主機上把這幾種環境實際傳一次才知道，這裡沒辦法建置與執行。前提是攻擊者已有本機帳號與已配對的 client。
     out_stream.open(t->local_path, std::ios::binary | std::ios::trunc);
     if (!out_stream.is_open()) {
       BOOST_LOG(warning) << "[VIPLE-XFER] open_for_receive failed: " << t->local_path.string();
@@ -502,6 +506,11 @@ namespace file_transfer {
 
   void manager::finalize(const std::string &token, bool success, std::string error_msg) {
     std::shared_ptr<transfer> t;
+    // §REVIEW-1215 SV-R002：log 要印的值在鎖內複製。原本解鎖後才讀 t->error_msg／bytes_done，
+    // 和 abort_all／sweep_stale_locked／report_progress 在鎖內的寫入是資料競爭（std::string 可能正被換掉）。
+    std::uint64_t log_done = 0;
+    std::uint64_t log_total = 0;
+    std::string log_err;
     {
       std::lock_guard lk {m_mutex};
       auto it = m_active.find(token);
@@ -521,11 +530,14 @@ namespace file_transfer {
         t->st = success ? state::done : state::failed;
         t->error_msg = std::move(error_msg);
       }
+      log_done = t->bytes_done;
+      log_total = t->total_bytes;
+      log_err = t->error_msg;
     }
     BOOST_LOG(info) << "[VIPLE-XFER] finalize token=" << token
                     << " success=" << success
-                    << " bytes=" << t->bytes_done << "/" << t->total_bytes
-                    << (t->error_msg.empty() ? "" : (" err=" + t->error_msg));
+                    << " bytes=" << log_done << "/" << log_total
+                    << (log_err.empty() ? "" : (" err=" + log_err));
   }
 
   bool manager::busy() const {

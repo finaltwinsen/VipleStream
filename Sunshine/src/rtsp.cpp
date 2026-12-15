@@ -977,8 +977,14 @@ namespace rtsp_stream {
     resp->payload = nullptr;
     resp->payloadLength = 0;
 
-    int serialized_len;
+    // §REVIEW-1215 SV-R021：serializeRtspMessage 失敗（配置失敗）回 NULL 且不寫長度；原本拿未初始化的長度
+    // 組 log、配置緩衝與 memcpy。初始化成 0，失敗就記一行後不送。
+    int serialized_len = 0;
     util::c_ptr<char> raw_resp {serializeRtspMessage(resp.get(), &serialized_len)};
+    if (!raw_resp) {
+      BOOST_LOG(error) << "RTSP: Couldn't serialize the response message"sv;
+      return;
+    }
     BOOST_LOG(debug)
       << "---Begin Response---"sv << std::endl
       << std::string_view {raw_resp.get(), (std::size_t) serialized_len} << std::endl

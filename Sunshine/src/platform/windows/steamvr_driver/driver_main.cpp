@@ -167,6 +167,7 @@ namespace vrdrv {
         ipc_callbacks_t cb;
         cb.on_mapped = [ctx](const generation_ptr &, bool armed) {
           ctx->armed.store(armed);
+          // §REVIEW-1215 SV-R015：不修——上一條連線在 stale 時結束的話，這裡沒有把 ctx->server_stale 歸零，active() 會一直是 false（HMD 停在 standby）；在這裡 store(false) 的修法看起來正確，待頭盔場次驗過再收（SteamVR driver 的行為要頭盔場次才驗得了）。
           // 新 generation＝新的 client session：client 空間可能重建，Δ 回到恆等重新學（§E.2）
           ctx->pose_hist.reset();
           ctx->link_up.store(true);

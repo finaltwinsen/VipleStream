@@ -207,6 +207,9 @@ namespace kwin_vdisplay {
         kill(pid, SIGKILL);
       }
       int status = 0;
+      // §REVIEW-1215 SV-R007：不修——子行程被 proc_t 的 waitpid(-1) 收走時這裡拿到 ECHILD、status 維持 0（rc=0）。
+      // 改成 rc=-1 會把「其實成功、只是結束碼被收走」的 kscreen-doctor 判成失敗（成功遠比失敗常見），虛擬螢幕會無故建不起來；
+      // 用 stderr 是否為空來猜，要在 KWin 上實跑確認成功時 stderr 一定是空的才能用。
       while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
       }
       if (timed_out) {

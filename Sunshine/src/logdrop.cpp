@@ -3419,6 +3419,9 @@ namespace logdrop {
     std::filesystem::remove(path, ec);
     if (ec) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not remove running marker";
+      // §REVIEW-1215 SV-R003：標記刪不掉也照寫正常結束行（和上面「標記屬於別的 pid」的分支一樣）。
+      // 下次啟動看到標記還在會當成異常結束，選上一輪時靠這一行才判得出其實是正常結束。
+      BOOST_LOG(info) << logdrop_prevlog::kCleanExitLine;
       return;
     }
     // LD-005：下次啟動選上一輪時，靠這一行判斷那一輪有沒有走到正常結束（字串在 logdrop_prevlog::kCleanExitLine）

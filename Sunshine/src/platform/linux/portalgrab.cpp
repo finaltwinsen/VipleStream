@@ -1689,6 +1689,11 @@ namespace portal {
         if (!wait_for_frame(deadline)) {
           return stream_stopped.load() ? platf::capture_e::interrupted : platf::capture_e::timeout;
         }
+        // §REVIEW-1215 SV-R008：stream_dead 時 wait_for_frame 立刻回 true、fill_img 不給幀，原本會空轉到期限；
+        // 直接回 timeout（不清旗標），讓 capture() 迴圈頂端既有的分支回 reinit。
+        if (shared_state->stream_dead.load()) {
+          return platf::capture_e::timeout;
+        }
 
         if (!pull_free_image_cb(img_out)) {
           return platf::capture_e::interrupted;

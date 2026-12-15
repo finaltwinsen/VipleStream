@@ -866,7 +866,8 @@ namespace platf::vr_admin {
         }
 
         const auto j = nlohmann::json::parse(text, nullptr, false);
-        if (j.is_discarded() || !j.is_object() || !j.contains("cmd") || !j["cmd"].is_string() || j.value("v", 0) != 1) {
+        // §REVIEW-1215 SV-R016：v 先驗型別。原本 j.value("v", 0) 遇到字串會丟例外（用戶端只被斷線、拿不到 bad request），1.5／true 還會被當成 1。
+        if (j.is_discarded() || !j.is_object() || !j.contains("cmd") || !j["cmd"].is_string() || !summary_store::is_int(j, "v") || j["v"].get<int>() != 1) {
           BOOST_LOG(warning) << "[VIPLE-VR-ADMIN] bad request pid="sv << pid;
           send_result(vr::selftest::rc_bad_request, "bad request (expected {\"v\":1,\"cmd\":...})"sv);
           wait_client_close(2000);

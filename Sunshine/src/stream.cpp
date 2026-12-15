@@ -2293,6 +2293,7 @@ namespace stream {
           return;
         }
         req = std::move(*hotspot_next);
+        hotspot_req_wipe(*hotspot_next);  // §REVIEW-1215 SV-R022：同類——搬走後 info 結構裡還留著一份金鑰，reset 前清零
         hotspot_next.reset();
         hotspot_bg().connect_busy.store(true, std::memory_order_release);
       }
@@ -2561,6 +2562,17 @@ namespace stream {
       const auto hotspot_gen = vr_hotspot_round_begin(session, vr_hotspot_local_state(session), hotspot.version >= VIPLE_VR_HOTSPOT_VERSION_2);
       std::string ssid(reinterpret_cast<const char *>(hotspot.ssid), hotspot.ssidLen);
       std::string key(reinterpret_cast<const char *>(hotspot.key), hotspot.keyLen);
+      // §REVIEW-1215 SV-R022：金鑰沒交出去的離開路徑（經 Tailscale 連入、vr_hotspot_autoconnect 關閉、例外）原本不清零就釋放。
+      // 離開這個區塊時清一次；已經 std::move 給 hotspot_next 的長度是 0，不做事。不影響任何連線行為。
+      auto key_wipe = util::fail_guard([&key]() {
+        if (!key.empty()) {
+#if defined(_WIN32)
+          SecureZeroMemory(key.data(), key.size());
+#else
+          explicit_bzero(key.data(), key.size());
+#endif
+        }
+      });
 
       // 安全鐵律：log 只印 SSID 長度、金鑰長度（§LOGDROP-NAME 11-27：原本的前 3 個字元已足以辨識家用網路，拿掉）
       const char *band_name = (hotspot.band == VIPLE_VR_HOTSPOT_BAND_6GHZ || hotspot.band == 0) ? "6GHz" :
@@ -2590,6 +2602,9 @@ namespace stream {
             } else {
               session->hotspot.watch.store(true);  // C04：這一場 arm 的看門狗由這一場續命
               session->hotspot.queued_gen.store(hotspot_gen, std::memory_order_release);
+              if (hotspot_next) {
+                hotspot_req_wipe(*hotspot_next);  // §REVIEW-1215 SV-R022：被新的一則蓋掉的舊請求先清零（原本直接覆蓋）
+              }
               hotspot_next = hotspot_req_t {hotspot, std::move(ssid), std::move(key), hotspot_gen};
               if (!hotspot_running) {
                 // §HOTSPOT-JOIN（2026-11-26）：不再 detach。關閉時這條還在連線，要能 join。
@@ -7974,6 +7989,9 @@ namespace stream {
           //
           // 取代 v1.5.172-176 的 §Q-PATH-SWITCH-IDR 一次性觸發。
           {
+            // §REVIEW-1215 SV-R022：不修——下面四個 static 是所有場次共用的（這條執行緒服務全部場次），兩個 client 同時以 QUIC
+            // 串流時，一場的 PATH-SWITCH 會把重送的 IDR 分到另一場。搬進 session_t 會改到換路後 IDR 重送的節拍歸屬
+            // （調校過的 10 s／2 s 視窗與 500 ms 間隔），要兩台 client 同時 QUIC 串流並實際觸發換路才驗得了；只有一場時行為正確。
             static auto failoverIdrLoopStart = std::chrono::steady_clock::time_point{};
             static auto lastFailoverIdr      = std::chrono::steady_clock::time_point{};
             static int  failoverIdrCount     = 0;
@@ -9312,6 +9330,7 @@ namespace stream {
         std::lock_guard hlk(hotspot_mtx);
         pending_gen = session.hotspot.queued_gen.exchange(0, std::memory_order_acq_rel);
         if (pending_gen != 0 && hotspot_next && hotspot_next->req_gen == pending_gen) {
+          hotspot_req_wipe(*hotspot_next);  // §REVIEW-1215 SV-R022：同類——這裡原本也是不清零就 reset
           hotspot_next.reset();
         }
       }

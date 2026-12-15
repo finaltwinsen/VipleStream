@@ -599,10 +599,17 @@ namespace platf {
       return platf::appdata() / "vr_hotspot.marker";
     }
 
+    // §REVIEW-1215 SV-R009：連線執行緒與看門狗執行緒都會寫／刪標記檔，共用同一個暫存檔名；用一把葉鎖序列化。
+    std::mutex &marker_io_mutex() {
+      static std::mutex m;
+      return m;
+    }
+
     /// 標記檔：我們的暫時連線 UUID＋（借用時）網卡名稱、原連線 UUID、原本的 Device.Autoconnect。不含 SSID、金鑰
     /// §REVIEW-1215 R009：原本沒有檢查寫入／rename 失敗也沒有 fsync，呼叫端無法在改網路狀態前發現標記檔沒寫成功。
     /// 改成暫存檔寫入＋fsync＋rename＋fsync 目錄，任何一步失敗都回 false。
     bool marker_write(const lh::marker_t &m) {
+      std::lock_guard marker_lk(marker_io_mutex());
       const auto p = marker_path();
       const std::string tmp = p.string() + ".tmp";
       const std::string data = lh::marker_format(m);
@@ -666,6 +673,7 @@ namespace platf {
     }
 
     void marker_remove() {
+      std::lock_guard marker_lk(marker_io_mutex());
       std::error_code ec;
       std::filesystem::remove(marker_path(), ec);
     }
@@ -1536,6 +1544,8 @@ namespace platf {
         published = s.book.publish(gen, false, state, 0, reason, 0, lh::clock::now());
         if (published && s.cur) {
           // 上一輪還在跑的看門狗一併收掉（下一圈就離開熱點），不讓它蓋掉這個結果
+          // §REVIEW-1215 SV-R009：不修——這裡沒清 s.book.armed，看門狗下一圈之前進來的 keepalive 可以把這一輪續命。
+          // 清 armed 是改 round_book／join_tracker 的狀態轉移，vr_linux_hotspot_logic 沒有測試涵蓋，要補測試並在有頭盔熱點的 Linux 主機上實跑才能改。
           s.tracker.expire();
           superseded = true;
         }
@@ -1651,6 +1661,8 @@ namespace platf {
         r.foreign = a.foreign;
         r.used_bssid = a.used_bssid;
         s.cur = std::move(r);
+        // §REVIEW-1215 SV-R009：不修——沿用既有連線（a.adopted）時 ever_joined 仍從 false 起算，看門狗下一圈之前場次結束會把連線拆掉（只多重連一次）。
+        // 帶入 already_joined 是改狀態機的初始狀態，要補 vr_linux_hotspot_logic 的測試並在有頭盔熱點的 Linux 主機上實跑才能改。
         s.tracker.arm(now);
         s.book.watch_publish(gen, lh::HS_TRYING, 0, 0, 1, now);
         ensure_wd_locked(s);

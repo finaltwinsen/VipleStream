@@ -5,6 +5,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${1:-$HERE/build}"
 mkdir -p "$OUT"
+# §REVIEW-1215 SV-R032：轉成絕對路徑。相對路徑寫進 JSON 的 library_path 會被 OpenXR loader 當成相對於 JSON 所在目錄，載不到 runtime
+OUT="$(cd "$OUT" && pwd)"
 glslc -O -mfmt=c -fshader-stage=vert -o "$OUT/quad_vert.inc" "$HERE/quad.vert"
 glslc -O -mfmt=c -fshader-stage=frag -o "$OUT/quad_frag.inc" "$HERE/quad.frag"
 # -z nodelete：OpenXR loader 在 xrDestroyInstance 會 dlclose runtime，但 relay、看門狗是 detached 執行緒；

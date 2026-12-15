@@ -2171,6 +2171,9 @@ namespace {
     VkCommandBuffer cb = on_b ? c->b : cbA;
     VkImage src = on_b ? it->second.b : c->color;
     VkImage dst = g.cap_img[eye][s];
+    // §REVIEW-1215 SV-R031：不修——下面兩條提前返回發生在 cap_claim 之後，右眼沒有影子 CB 時這一筆 CapFrame 與擷取槽不會被放掉
+    // （right_done 永遠不成立；QueueSubmit 把右眼改送 A 的幾個分支也一樣）。只有非正式的 eye 模式走得到（viewport 分眼在開頭就返回）；
+    // 在這裡放槽會改擷取槽的狀態轉移（左眼的拷貝可能還沒送出），要在雙卡主機用 eye 模式重現右眼掉影子才驗得了
     if (!cb || !src || !dst) {
       miss("擷取命令缺少 handle");
       return;
@@ -3590,6 +3593,12 @@ namespace {
     if (it != g.shaders.end() && g.B.destroy_shader) g.B.destroy_shader(g.dev_b, as_h<VkShaderModule>(it->second), nullptr);
     g.shaders.erase(K(h));
     g.cs_mod.erase(K(h));
+    {
+      // §REVIEW-1215 SV-R031：module 銷毀時清掉 MVS 留的 SPIR-V 副本（只在建 pipeline 時讀，那時 module 一定還在）；
+      // 原本要等同一個 handle 值被重用才清，長時間遊玩會一直累積。鎖的順序與 CreateShader → mvs_mod_new 相同（g.mu → g_mvs.mu）
+      std::lock_guard ml(g_mvs.mu);
+      g_mvs.mod_code.erase(K(h));
+    }
     if (g.A.destroy_shader) g.A.destroy_shader(dev, h, ac);
   }
 
@@ -4305,7 +4314,9 @@ namespace {
       it->second.ptr_a = *pp;
       it->second.mapped = true;
       it->second.map_off = off;
-      it->second.map_size = sz == VK_WHOLE_SIZE ? (it->second.size > off ? it->second.size - off : 0) : sz;
+      // §REVIEW-1215 SV-R031：VK_WHOLE_SIZE 改用 size_a（應用程式那一塊的大小）算。size 在專屬配置時可能被放大成第二張卡的需求，
+      // copy_one_mem 照 map_size 讀 ptr_a／影子就會超出第一張卡的映射；s1b_map 本來就用 size_a
+      it->second.map_size = sz == VK_WHOLE_SIZE ? (it->second.size_a > off ? it->second.size_a - off : 0) : sz;
       if (it->second.b && it->second.host && g.B.map_mem) {
         void *pb = nullptr;
         if (g.B.map_mem(g.dev_b, it->second.b, off, sz, fl, &pb) == VK_SUCCESS) it->second.ptr_b = pb;

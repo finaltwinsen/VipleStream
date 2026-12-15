@@ -1278,6 +1278,10 @@ catch {
       if (error) *error = "updater timed out " + std::string(what) + " before replacing files; terminated";
     }
 
+    // §REVIEW-1215 SV-R021：不修——同一個安裝目錄沒有跨行程互斥（g_busy 只擋同一個行程），服務的自動安裝與管理員手動
+    // --self-update、或逾時判成 left running 後再按一次安裝，兩個更新腳本可以同時換檔。要在內嵌的 PowerShell 腳本加具名 mutex
+    // 或 lock 檔、新增一個專用 exit code 並讓 C++ 端回報「已有更新在進行」：動到更新腳本的流程與結束碼（對外契約），
+    // 也要過發佈前的 update_e2e 閘門才知道沒有把正常更新擋掉，這裡不能執行。兩個更新要在同一段時間內重疊才會發生。
     bool launch_updater(const std::filesystem::path &script, const std::filesystem::path &package,
                         const std::string &package_sha, const std::string &script_sha, const release_info &rel,
                         const std::filesystem::path &work, const std::filesystem::path &marker,

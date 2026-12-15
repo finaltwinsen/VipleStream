@@ -53,6 +53,11 @@ TEST(PublishedValue, ConcurrentReadersSeeOnlyWholeValues) {
   for (int i = 0; i < 20000; ++i) {
     v.set((i & 1) ? a : b);
   }
+  // §REVIEW-1215 SV-R087：滿載或單核時讀取執行緒可能還沒跑到第一次 get；設 stop 前先等到至少讀過一次（最多 5 秒），斷言不變
+  const auto reads_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (reads.load(std::memory_order_relaxed) == 0 && std::chrono::steady_clock::now() < reads_deadline) {
+    std::this_thread::yield();
+  }
   stop = true;
   for (auto &t : readers) {
     t.join();

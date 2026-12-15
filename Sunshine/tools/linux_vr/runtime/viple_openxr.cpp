@@ -1936,6 +1936,9 @@ namespace {
     vkGetPhysicalDeviceMemoryProperties(s->phys, &mp);
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+      // §REVIEW-1215 SV-R032：不修——sRGB 交換鏈沒帶 MUTABLE 時，擷取端 set_for 用 UNORM view 取樣不合規格（VUID 01761）。
+      // 現用的 NVIDIA 驅動照樣建得出 view、平面層看得到；對 *_SRGB 一律加 MUTABLE 會改影像建立旗標，
+      // 要在 Linux VR 主機用 Vulkan binding 的遊戲實跑平面層（選單、疊層）確認畫面與效能沒有變才能改
       ici.flags = (ci->usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
       ici.imageType = VK_IMAGE_TYPE_2D;
       ici.format = (VkFormat) ci->format;

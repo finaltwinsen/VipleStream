@@ -380,6 +380,8 @@ namespace vr::rscale {
   }
 
   void persist() {
+    // §REVIEW-1215 SV-R029：不修——寫檔移到鎖外後，這裡和 end_session()（鎖內 save_locked）會同時寫同一個 .tmp，要再加一把寫檔鎖
+    // 並處理「舊快照晚到蓋掉新內容」；持鎖寫檔只在比例變動的那一秒發生一次、延遲沒有量過，要在 Windows 的 VR 場次量 bridge 執行緒才知道值不值得
     std::lock_guard lk(g.mtx);
     save_locked();
   }

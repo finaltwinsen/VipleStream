@@ -67,9 +67,11 @@ namespace vr::compat {
       bool summary = false;  ///< 窗口結束：印摘要
       uint64_t epoch = 0;  ///< §REVIEW-1215 R026：建立時的場次代號
     };
-    std::mutex g_burst_mtx;
-    std::condition_variable g_burst_cv;
-    std::deque<burst_job_t> g_burst_q;
+    // §REVIEW-1215 SV-R026：這三個改成刻意不解構（new 出來不 delete）。burst_worker 是 detach 的執行緒、永遠等在 g_burst_cv 上，
+    // 行程結束解構靜態物件時 ~condition_variable（pthread_cond_destroy）會等所有等待者離開而卡住，佇列被解構後醒來也是 UB
+    std::mutex &g_burst_mtx = *new std::mutex;
+    std::condition_variable &g_burst_cv = *new std::condition_variable;
+    std::deque<burst_job_t> &g_burst_q = *new std::deque<burst_job_t>;
     bool g_burst_thr = false;
     consist_burst_stats_t g_burst;
     eye_jump_tracker_t g_burst_jump;  ///< §DUAL-CONSIST-JUMP：只在 burst_worker 執行緒用（reset 時持 g_burst_mtx）

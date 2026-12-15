@@ -653,14 +653,15 @@ namespace platf {
     // Offsets for when streaming a specific monitor. By default, they are 0.
     int offset_x;
     int offset_y;
-    int env_width;
-    int env_height;
-    int env_logical_width;
-    int env_logical_height;
-    int width;
-    int height;
-    int logical_width;
-    int logical_height;
+    // §REVIEW-1215 SV-R006：下面八個成員補預設值 0。建構子只設 offset，portal／X11／NvFBC 後端不設 logical_*，video.cpp 卻每場都讀。
+    int env_width = 0;
+    int env_height = 0;
+    int env_logical_width = 0;
+    int env_logical_height = 0;
+    int width = 0;
+    int height = 0;
+    int logical_width = 0;
+    int logical_height = 0;
 
   protected:
     // collect capture timing data (at loglevel debug)

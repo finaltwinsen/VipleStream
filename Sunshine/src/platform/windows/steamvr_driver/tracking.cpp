@@ -58,6 +58,7 @@ namespace vrdrv {
     }
 
     /// 10 秒統計的百分位數（180 Hz × 10 s ≈ 1800 筆；超過容量的不收）
+    // §REVIEW-1215 SV-R016：不修——統計窗口已是 30 秒（§LOGDROP-1127），4096 筆在 136 Hz 以上會裝滿、後段樣本不計入百分位（只影響診斷 log 的數字）；SteamVR driver 的行為要頭盔場次才驗得了。
     struct pct_buf_t {
       static constexpr size_t k_cap = 4096;
       std::vector<int32_t> v;

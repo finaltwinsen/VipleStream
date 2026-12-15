@@ -33,6 +33,7 @@ namespace vrdrv {
             exp++;
           }
           mant &= 0x03FF;
+          // §REVIEW-1215 SV-R015：不修——次正規數的指數少 1（結果只有正確值的一半，0x0001 應為 2^-24），把 +1 改成 +2 的修法看起來正確，待頭盔場次驗過再收（SteamVR driver 的行為要頭盔場次才驗得了）。
           f = sign | ((127 - 15 - exp + 1) << 23) | (mant << 13);
         }
       } else if (exp == 31) {

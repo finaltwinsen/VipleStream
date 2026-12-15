@@ -129,6 +129,8 @@ New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 
 # 1. 上游 commit 原始碼（含 .git 以便直接重現 git apply / rev-parse，或移除 .git 省空間）
 $srcDir = Join-Path $pkgDir 'opencomposite-patched'
+# §REVIEW-1215 SV-R034：不修——帶 -OfflineDir 時這裡仍然連網 clone 主要原始碼。改成從離線目錄取，要先定主要來源在離線目錄裡的檔名
+# 與雜湊欄位（和 Build-OpenComposite.ps1 的離線包佈局一起定），屬於離線包格式的決定；真正離線時這裡會以「git clone OpenOVR 失敗」結束
 Say "clone OpenOVR ($commit12)..."
 & $gitExe clone --filter=blob:none --no-checkout $oc.upstream $srcDir
 if ($LASTEXITCODE -ne 0) { Fail 'git clone OpenOVR 失敗' }

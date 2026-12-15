@@ -327,6 +327,9 @@ if ($offlineMode) {
     $tarExe = if (Test-Path -LiteralPath $sysTar) { $sysTar } else { 'tar.exe' }
     & $tarExe -xzf $offlineSrc -C $ext
     if ($LASTEXITCODE -ne 0) { Fail '解壓離線原始碼包失敗' }
+    # §REVIEW-1215 SV-R034：不修——目前 -OfflineDir 一定失敗：pins 沒有 source_archive_sha256，Export 的包裡也只有已套 patch 的
+    # opencomposite-patched、沒有 upstream_raw。要修得先定離線包的佈局（改這裡接受已套 patch 的樹、跳過子模組／標頭／git apply，
+    # 或改 Export 多放一份未套 patch 的樹）並把雜湊填進 pins（會改快取 key、重建一次）；這是離線包格式的決定，而且要跑完整的離線建置才驗得了
     $cand = @(Get-ChildItem -LiteralPath $ext -Recurse -Directory -Filter 'upstream_raw' | Select-Object -First 1)
     if ($cand.Count -ne 1) {
         Fail "離線原始碼包結構不符預期（找不到 upstream_raw）：$offlineSrc"

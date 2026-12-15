@@ -38,6 +38,9 @@ namespace relay_ws {
     while (done < len) {
       const int n = recv(p + done, static_cast<int>(len - done));
       if (n > 0) {
+        // §REVIEW-1215 SV-R086：不修——deadline 只在 recv 逾時那一圈檢查，對端持續滴資料時不會到期。每一圈都檢查的話，
+        // 合法但收得慢的大訊框（上限 1 MiB、期限 5 秒，慢速或壅塞的 WAN 上收不完）會從「收得完」變成斷線重連，
+        // 等於改了調校過的逾時語意；要在真的 relay 連線上量大訊框的到達時間才能決定期限夠不夠。對端是使用者自己設定的 relay。
         done += static_cast<std::size_t>(n);
         continue;
       }

@@ -613,6 +613,10 @@ function run_step_deps() {
 
   # install node from nvm
   if [[ "$nvm_node" == 1 ]]; then
+    # §REVIEW-1215 SV-R001：不修——nvm 抓 master 的 install.sh 直接 pipe 給 bash、node 裝當下最新版，上面的 cmake.sh 與
+    # doxygen 原始碼、下面的 CUDA .run 也只靠 HTTPS、沒有釘 SHA-256（同目錄的 build-portable.sh 有釘）。釘版本與雜湊會改變
+    # 建置用的工具版本與產出，要各發行版跑完整建置才驗得了；nvm_node=1 只有 Ubuntu 22.04／24.04，正式發佈的建置
+    # （Ubuntu 26.04，nvm_node=0，帶 --skip-cuda）不走 nvm 與 CUDA 這兩段。
     nvm_url="https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh"
     echo "nvm url: ${nvm_url}"
     wget -qO- ${nvm_url} | bash

@@ -852,6 +852,9 @@ namespace vr::win_game_probe {
     for (std::filesystem::recursive_directory_iterator it(install_dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
       if (++seen > kMaxScanEntries) {
+        // §REVIEW-1215 SV-R030：不修——截斷後 probe_listing 拿到的是殘缺清單、reason 看不出來。截斷就回失敗會讓現在在前
+        // kMaxScanEntries 項內就判定成功的大型遊戲變成沒有自動 profile；只改 reason 字串則要動 result_t 的組法與比對字串的測試。
+        // 要拿一個超過五萬項的遊戲目錄實測現在的判定結果再決定
         break;
       }
       if (it.depth() > kMaxScanDepth) {

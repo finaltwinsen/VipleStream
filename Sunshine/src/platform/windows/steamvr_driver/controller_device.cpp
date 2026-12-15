@@ -115,6 +115,7 @@ namespace vrdrv {
         p->SetStringProperty(c, vr::Prop_ControllerType_String, "oculus_touch");
         p->SetStringProperty(c, vr::Prop_InputProfilePath_String, "{oculus}/input/touch_profile.json");
       }
+      // §REVIEW-1215 SV-R015：不修——宣告會提供電量，但 driver 沒有寫 Prop_DeviceBatteryPercentage_Float（client 也沒送電量）；改成 false 或拿掉會改變 SteamVR 儀表板與遊戲看到的裝置屬性，SteamVR driver 的行為要頭盔場次才驗得了。
       p->SetBoolProperty(c, vr::Prop_DeviceProvidesBatteryStatus_Bool, true);
       // M4a 收尾（Frame 實測：沒設 render model，SteamVR Home 顯示成一般手把）。先用 Touch 的外觀，
       // 收到 client 的 interaction profile 後在 update() 換成對應的（apply_render_model）

@@ -3583,6 +3583,11 @@ namespace video {
           qsv_pending_kbps = 0;
           return true;  // 差不到 10%：維持目前的編碼器，當作已套用
         }
+        // §REVIEW-1215 SV-R024：不修——這裡存的是換算後的編碼器設定值（目標×分頻÷更新率比），重建後被 encode_run 開頭
+        // 寫進 config.bitrate，而 enc_setting_kbps 把 config.bitrate 當場次上限；半速（vr_enc_div=2）或換過更新率的 QuickSync
+        // 場次重建後，之後往上調的碼率可能只送得出一部分。要改成存控制器目標、另留場次上限、重建後重新換算一次，
+        // 動到 QSV 重建與 ABR 的整條路徑；只有 Intel QuickSync 的主機跑半速 VR 場次才驗得了（看 [VIPLE-ABR] quicksync
+        // 重建行與實際送出碼率），手邊沒有。分頻 1 且沒換更新率時 enc_kbps 等於目標，不受影響。
         qsv_pending_kbps = enc_kbps;
         BOOST_LOG(info) << "[VIPLE-ABR] quicksync: " << kbps << " kbps needs an encoder rebuild (in-place change is rejected)";
         return true;
@@ -4149,6 +4154,7 @@ namespace video {
         // client 這時才建好解碼器的話，第一個請求又被壓一整個冷卻。
         BOOST_LOG(info) << "[VIPLE-IDR] §K.14 startup IDR retry at frame " << frame_nr;
         if (vr_state) {
+          // §REVIEW-1215 SV-R024：不修——這一張開機重送的 IDR 沒有呼叫 on_idr_encoded；補上會改變 §VR-RFI 場次丟包恢復的記帳（之後的 LOSS 被當成已由 IDR 吸收），要頭盔場次才驗得了。
           BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=startup-retry f=" << frame_nr;
         }
       } else if (frame_nr == STARTUP_IDR_RETRY_FRAME) {

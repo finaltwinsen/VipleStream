@@ -2091,8 +2091,23 @@ namespace nvhttp {
 
   /// 寫 VR 錯誤回應並記 [VIPLE-VR-SESSION]
   void put_vr_error(pt::ptree &tree, bool is_resume, int status, const char *code, const std::string &detail) {
+    // §REVIEW-1215 SV-R029：detail 會帶 client 送來、已解過百分比編碼的 vr* 參數值；寫 log 前把控制字元換成 \xNN，
+    // 不讓它多出偽造的 log 行。只影響 log，回給 client 的 status_message 照舊（不截短、不改字）。
+    std::string log_detail;
+    log_detail.reserve(detail.size());
+    for (const char c : detail) {
+      const auto u = static_cast<unsigned char>(c);
+      if (u < 0x20 || u == 0x7f) {
+        static constexpr char hex[] = "0123456789abcdef";
+        log_detail += "\\x";
+        log_detail += hex[u >> 4];
+        log_detail += hex[u & 0xf];
+      } else {
+        log_detail += c;
+      }
+    }
     BOOST_LOG(info) << "[VIPLE-VR-SESSION] rejected "sv << (is_resume ? "/resume"sv : "/launch"sv)
-                    << ": "sv << status << ' ' << code << ": "sv << detail;
+                    << ": "sv << status << ' ' << code << ": "sv << log_detail;
     if (is_resume) {
       tree.put("root.resume", 0);
     } else {
@@ -4137,6 +4152,12 @@ namespace nvhttp {
     auto app_image = proc::proc.get_app_image((int) util::from_view(get_arg(args, "appid")));
 
     std::ifstream in(app_image, std::ios::binary);
+    // §REVIEW-1215 SV-R005：封面檔開不起來時 Response::write(istream) 會送出 200＋Content-Length: -1（不合法的回應）；改回 404
+    if (!in.is_open()) {
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      response->close_connection_after_response = true;
+      return;
+    }
     SimpleWeb::CaseInsensitiveMultimap headers;
 
     // VipleStream H Phase 2: Steam-imported apps use the Steam library
@@ -5403,6 +5424,17 @@ namespace nvhttp {
       st->out.flush();
       st->out.close();
       st->opened = false;
+      // §REVIEW-1215 SV-R005：ofstream 有緩衝，最後一段要到 flush／close 才真的寫進磁碟；這裡失敗（磁碟滿、寫入錯誤）
+      // 原本沒人看，截短的檔會被標成完成。比照 blob_upload_write 的 500_write_failed 出口：刪檔、標失敗、回 500。
+      if (st->out.fail()) {
+        std::error_code rm_ec;
+        std::filesystem::remove(st->t->local_path, rm_ec);
+        file_transfer::manager::instance().finalize(st->token, false, "write_failed");
+        st->done = true;
+        response->write(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})");
+        BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 500_write_failed_at_close bytes=" << st->total << " ssl="sv << ssl_ptr;
+        return;
+      }
       // §REVIEW-1103：寫完才發現已取消（例如最後一個 chunk 期間）→ 不算完成，刪檔
       if (file_transfer::manager::instance().is_canceled(st->token)) {
         std::error_code rm_ec;
@@ -5811,7 +5843,8 @@ namespace nvhttp {
           return;
         }
 
-        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_https << "]: "sv << err.what();
+        // §REVIEW-1215 SV-R005：第二個原本也印 port_https，看不出 HTTP 埠；改印 port_http
+        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_http << "]: "sv << err.what();
         shutdown_event->raise(true);
         return;
       }

@@ -1925,7 +1925,14 @@ namespace quic_server {
         return false;
       }
 
+      // §REVIEW-1215 SV-R020：原本簽章與寫檔的結果都不看、一律回 true；第一次產生時磁碟滿或寫到一半，留下的殘檔
+      // 讓之後每次啟動都因為「兩個檔都在」而不重建，QUIC 從此起不來。任何一步失敗就刪掉兩個檔並回 false（下次再產生）。
       X509 *x = X509_new();
+      if (!x) {
+        EVP_PKEY_free(pkey);
+        BOOST_LOG(error) << "[VIPLE-MPQUIC] X509_new failed";
+        return false;
+      }
       X509_set_version(x, 2);
       ASN1_INTEGER_set(X509_get_serialNumber(x), 1);
       X509_gmtime_adj(X509_get_notBefore(x), 0);
@@ -1936,24 +1943,40 @@ namespace quic_server {
       X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
           (const unsigned char *)"VipleStream QUIC", -1, -1, 0);
       X509_set_issuer_name(x, name);
-      X509_sign(x, pkey, EVP_sha256());
+      bool gen_ok = X509_sign(x, pkey, EVP_sha256()) > 0;
 
       // Write key
-      FILE *fk = fopen(ecKey.c_str(), "wb");
+      FILE *fk = gen_ok ? fopen(ecKey.c_str(), "wb") : nullptr;
+      if (!fk) {
+        gen_ok = false;
+      }
       if (fk) {
-        PEM_write_PrivateKey(fk, pkey, NULL, NULL, 0, NULL, NULL);
-        fclose(fk);
+        gen_ok = PEM_write_PrivateKey(fk, pkey, NULL, NULL, 0, NULL, NULL) == 1;
+        gen_ok = (fclose(fk) == 0) && gen_ok;
         // §Q-KEY-PERMS (ultrareview #6)：同 httpcommon.cpp 的 TLS 私鑰，只給擁有者讀寫
         std::error_code permErr;
         std::filesystem::permissions(ecKey, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
                                      std::filesystem::perm_options::replace, permErr);
       }
       // Write cert
-      FILE *fc = fopen(ecCert.c_str(), "wb");
-      if (fc) { PEM_write_X509(fc, x); fclose(fc); }
+      FILE *fc = gen_ok ? fopen(ecCert.c_str(), "wb") : nullptr;
+      if (!fc) {
+        gen_ok = false;
+      }
+      if (fc) {
+        gen_ok = PEM_write_X509(fc, x) == 1;
+        gen_ok = (fclose(fc) == 0) && gen_ok;
+      }
 
       X509_free(x);
       EVP_PKEY_free(pkey);
+      if (!gen_ok) {
+        std::error_code rmErr;
+        fs::remove(ecKey, rmErr);
+        fs::remove(ecCert, rmErr);
+        BOOST_LOG(error) << "[VIPLE-MPQUIC] ECDSA cert generation failed (sign or write); removed the partial files";
+        return false;
+      }
       BOOST_LOG(info) << "[VIPLE-MPQUIC] ECDSA cert generated: " << ecCert;
     }
 
@@ -2632,6 +2655,10 @@ namespace quic_server {
         {
           // fallback: WSARecvMsg 不可用時用 recvfrom（addr_to
           // 退回 listenAddr，multipath 會失敗但單路正常）
+          // §REVIEW-1215 SV-R020：不修——Linux／macOS 一律走這條 recvfrom，localDest 固定是 listenAddr（wildcard），上面設的
+          // PKTINFO 沒有讀（Linux 收端其實要 IPV6_RECVPKTINFO）。改成 recvmsg＋cmsg 會換掉非 Windows 的整條收包路徑，
+          // 而 picoquic 在 wildcard addr_to 下的實際行為沒有實機確認過；要 Linux 主機有兩個本地位址（區網＋Tailscale 或
+          // 第二張網卡）、client 的第二條路徑連到另一個位址的 MP-QUIC 場次才驗得了。單路徑正常。
           recvLen = recvfrom(sock, (char *)recvBuf, sizeof(recvBuf), 0,
                              (struct sockaddr *)&peerAddr, &peerLen);
           memcpy(&localDest, &listenAddr, sizeof(listenAddr));
@@ -2929,6 +2956,10 @@ namespace quic_server {
         // entry，被擠出的舊 session 之後在 callback_close 以 _cnx==cnx
         // 走訪 map 找不到自己（已不在 map）→ _ready 殘留 true、_cnx
         // 懸空。在覆蓋前明確標記舊 session 不可用（IO 執行緒上安全）。
+        // §REVIEW-1215 SV-R020：不修——key 只有來源 IP，同一個 NAT／CGNAT 後面的兩台 client 同時以 MP-QUIC 串流時，
+        // 後到的連線會蓋掉先到的，兩個場次查到同一條 QuicSession。要改成（IP, port）、connection ID 或 /launch 發的場次
+        // 識別，getSession 與 stream.cpp 的查詢要一起換（跨檔），QUIC 連線配對場次的方式也跟著變；短期的「不覆蓋、退回 UDP」
+        // 會讓同 IP 重連（換網路、client 重啟）拿不到 QUIC。要兩台同一個對外 IP 的 client 同時串流才驗得了。
         auto oldIt = listener->_sessions.find(normalizedKey);
         if (oldIt != listener->_sessions.end() && oldIt->second &&
             oldIt->second != session) {

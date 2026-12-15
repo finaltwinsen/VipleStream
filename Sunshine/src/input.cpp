@@ -857,6 +857,13 @@ namespace input {
 
     auto width = (float) util::endian::big(packet->width);
     auto height = (float) util::endian::big(packet->height);
+    // §REVIEW-1215 SV-R003：width／height 是有號 16 位元，上面只擋 0；負值會讓 client_to_touchport 裡
+    // std::clamp 的上限小於下限（未定義行為，開了 libstdc++ assertions 的建置會 abort）。合法 client 送的是正的視窗尺寸。
+    if (width <= 0.0f || height <= 0.0f) {
+      BOOST_LOG(warning) << "Moonlight passed invalid dimensions"sv;
+
+      return;
+    }
 
     auto tpcoords = client_to_touchport(input, {x, y}, {width, height});
     if (!tpcoords) {
@@ -919,6 +926,11 @@ namespace input {
         auto left_released = mouse_press[BUTTON_LEFT];
         if (left_released) {
           // Already released left button
+          // §REVIEW-1215 SV-R003：這條提早返回原本沒清掉欄位，留著已結束任務的 id：之後右鍵按下一律被當成
+          // 「左鍵延遲中」只送一次點擊、左鍵延遲也不再啟用。只清任務 id，不動相對移動設的 DISABLE_LEFT_BUTTON_DELAY。
+          if (input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY) {
+            input->mouse_left_button_timeout = nullptr;
+          }
           return;
         }
         platf::button_mouse(platf_input, BUTTON_LEFT, release);

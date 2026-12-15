@@ -970,6 +970,12 @@ namespace confighttp {
       if (index == -1) {
         apps_node.push_back(input_tree);
       } else {
+        // §REVIEW-1215 SV-R002：index 超出範圍（另一個分頁刪過項目、或 -1 以外的負數）時下面的迴圈不會命中，
+        // 原本什麼都沒換仍寫檔並回 status=true；改成明確回 400、不寫檔。合法值只有 -1 與 0..size-1。
+        if (index < 0 || static_cast<size_t>(index) >= apps_node.size()) {
+          bad_request(response, request, std::format("'index' {} out of range, {} application(s) in the list", index, apps_node.size()));
+          return;
+        }
         nlohmann::json newApps = nlohmann::json::array();
         for (size_t i = 0; i < apps_node.size(); ++i) {
           if (i == index) {

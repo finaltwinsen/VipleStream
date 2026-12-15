@@ -819,13 +819,15 @@ namespace platf::vr_mv_vk {
         if (ai.memoryTypeIndex == UINT32_MAX) {
           ai.memoryTypeIndex = find_mem(gpu, bits, 0);
         }
-        // vkAllocateMemory 成功或失敗都會吃掉 fd。還沒呼叫就必須自己關。
+        // §REVIEW-1215 SV-R009：fd 只有在 vkAllocateMemory 成功時才由驅動接手（VK_KHR_external_memory_fd）；
+        // 還沒呼叫或呼叫失敗都要自己關。成功之後的失敗分支不可再關。
         if (ai.memoryTypeIndex == UINT32_MAX) {
           ::close(fd);
           destroy_img(gpu.dev, out);
           return false;
         }
         if (vkAllocateMemory(gpu.dev, &ai, nullptr, &out.memory) != VK_SUCCESS) {
+          ::close(fd);
           destroy_img(gpu.dev, out);
           return false;
         }

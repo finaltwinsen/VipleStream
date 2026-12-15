@@ -125,7 +125,8 @@ namespace {
   // 而且同一條執行緒送的順序要保持。
   TEST(RelayTxQueue, ConcurrentProducersLoseNothing) {
     relay_txq::limits_t lim;
-    lim.max_bytes = 64u << 20;  // 測試不模擬塞住
+    // §REVIEW-1215 SV-R087：上限要大於總產生量（3×20000×1200＝72 MB）。原本的 64 MiB 在消費執行緒被餓到時會溢出而誤報失敗
+    lim.max_bytes = 128u << 20;  // 測試不模擬塞住
     lim.max_age = std::chrono::seconds(60);
     relay_txq::queue_t q(lim);
     std::mutex m;

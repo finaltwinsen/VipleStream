@@ -948,6 +948,8 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  // §REVIEW-1215 SV-R030：--fps 0／非數字／後面沒有值時 enc_open 的 averageBitRate / fps 會除以零（SIGFPE），先擋掉
+  if (o.fps <= 0) die("--fps 要是正整數");
   if (o.ptx_bgra.empty() || o.ptx_bar.empty()) die("需要 --ptx-bgra 與 --ptx-bar");
   mkdir(o.out.c_str(), 0755);
   auto ptx_b = read_file(o.ptx_bgra);

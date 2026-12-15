@@ -234,6 +234,7 @@ namespace vr::orchestrator {
       return static_cast<state_e>(g_state.load());
     }
 
+    // §REVIEW-1215 SV-R028：不修——publish() 與 g_end_code 的「讀了再送」沒有共同的鎖，watchdog 執行緒（note_game_crashed／note_game_stuck）和編排執行緒的 set_state 交錯時 IDLE 的結束原因可能被蓋回 0；加鎖會改變對 client 發布狀態的時序，要 VR 場次才驗得了。
     void publish(uint8_t stream_state, uint8_t progress, uint16_t code) {
       if (g_stream_state.load() != stream_state || g_progress.load() != progress || g_code.load() != code) {
         g_stream_state.store(stream_state);
@@ -4627,6 +4628,7 @@ namespace vr::orchestrator {
     if (!active()) {
       return;
     }
+    // §REVIEW-1215 SV-R028：不修——g_end_code 的寫入與下面的 publish 不在同一個臨界區（note_game_stuck 同）；調整順序或加鎖會改變對 client 發布狀態的時序，要 VR 場次才驗得了。
     g_end_code.store(VIPLE_VR_STATE_CODE_GAME_CRASHED);
     BOOST_LOG(warning) << "[VIPLE-VR-GAME-CRASH] the game crashed (exit code " << std::format("0x{:08X}", exit_code)
                        << ") - telling the client why the stream is ending";

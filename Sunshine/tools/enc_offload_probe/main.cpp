@@ -70,12 +70,14 @@ bool parse_args(int argc, char **argv, options &o, std::string &err) {
     std::string k = argv[i];
     std::string v;
     const auto eq = k.find('=');
-    if (eq != std::string::npos) {
+    const bool has_eq = eq != std::string::npos;
+    if (has_eq) {
       v = k.substr(eq + 1);
       k = k.substr(0, eq);
     }
     auto value = [&]() -> std::string {
-      if (!v.empty()) {
+      // §REVIEW-1215 SV-R088：有寫 `=` 就用它的值（空字串也算），原本 `--out=` 會把下一個參數吃掉當成值
+      if (has_eq || !v.empty()) {
         return v;
       }
       if (need_value(i)) {

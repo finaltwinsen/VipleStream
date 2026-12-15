@@ -2001,6 +2001,9 @@ namespace vr::palvr {
         backoff_until_ = now_qpc() + ms_to_qpc(1000);
         return;
       }
+      // §REVIEW-1215 SV-R014：上一條連線留下、還沒被 service_tick 取走的 bye 請求在發佈新 generation 之前清掉，
+      // 不然新連線的第一次 service_tick 就會被 BYE(DEVICE_LOST) 踢掉。放在 cur_ = gen 之前，才不會吃掉針對新連線的請求。
+      bye_request_.store(0, std::memory_order_release);
       {
         std::lock_guard pose(pose_mu_);
         reset_pose_writer();
@@ -2267,6 +2270,10 @@ namespace vr::palvr {
               }
             } else if (r != io_e::ok) {
               BOOST_LOG(warning) << "[VIPLE-PALVR] pipe-closed err="sv << last_io_error_;
+              drop("pipe-closed");
+            } else {
+              // §REVIEW-1215 SV-R014：讀成功但短於標頭（含 0 bytes）。原本既不 drop 也不重新 issue_read，連線從此沒人讀；
+              // 比照等 READY 階段對短訊息的處理直接斷線。
               drop("pipe-closed");
             }
           }

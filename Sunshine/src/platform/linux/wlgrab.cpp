@@ -135,6 +135,8 @@ namespace wl {
       dmabuf.listen(interface.screencopy_manager, interface.dmabuf_interface, output, cursor);
       do {
         auto remaining_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(to - std::chrono::steady_clock::now());
+        // §REVIEW-1215 SV-R010：不修——dispatch() 對「逾時」與「Wayland 連線已死」都回 false，這裡一律當逾時、不會 reinit。
+        // 要分開得改 wl::display_t::dispatch 的回傳語意（另一個檔）與這裡的擷取狀態轉移，而且只有 wlroots 類合成器（sway 等）走這條，手邊的 KWin 驗不到。
         if (remaining_time_ms.count() < 0 || !display.dispatch(remaining_time_ms)) {
           return platf::capture_e::timeout;
         }

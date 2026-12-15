@@ -571,12 +571,13 @@ namespace platf {
           render_fd.el = open(rendernode_path, O_RDWR | O_CLOEXEC);
           if (render_fd.el < 0) {
             BOOST_LOG(warning) << "Couldn't open render node: "sv << rendernode_path << ": "sv << strerror(errno);
-            render_fd.el = dup(fd.el);
+            // §REVIEW-1215 SV-R007：後備的 dup 與 dma-buf fd 都加 CLOEXEC，擷取期間啟動的子行程才不會繼承（下面兩處同）。
+            render_fd.el = fcntl(fd.el, F_DUPFD_CLOEXEC, 0);
           }
           free(rendernode_path);
         } else {
           BOOST_LOG(warning) << "No render device name for: "sv << path;
-          render_fd.el = dup(fd.el);
+          render_fd.el = fcntl(fd.el, F_DUPFD_CLOEXEC, 0);
         }
 
         if (drmSetClientCap(fd.el, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1)) {
@@ -733,7 +734,7 @@ namespace platf {
       file_t handleFD(std::uint32_t handle) {
         file_t fb_fd;
 
-        auto status = drmPrimeHandleToFD(fd.el, handle, 0 /* flags */, &fb_fd.el);
+        auto status = drmPrimeHandleToFD(fd.el, handle, O_CLOEXEC /* flags；§REVIEW-1215 SV-R007 */, &fb_fd.el);
         if (status) {
           return {};
         }
@@ -1694,7 +1695,8 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          return va::make_avcodec_encode_device(width, height, dup(card.render_fd.el), img_offset_x, img_offset_y, true);
+          // §REVIEW-1215 SV-R007：交給 VAAPI 的那一份 fd 也加 CLOEXEC（同上面的 render_fd）。
+          return va::make_avcodec_encode_device(width, height, fcntl(card.render_fd.el, F_DUPFD_CLOEXEC, 0), img_offset_x, img_offset_y, true);
         }
 #endif
 

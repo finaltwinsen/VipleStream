@@ -442,10 +442,15 @@ namespace egl {
       EGL_NONE
     };
 
-    int count;
-    EGLConfig conf;
+    // §REVIEW-1215 SV-R007：eglChooseConfig 可以回成功而 count=0（conf 不會被寫入），補初值與 count 檢查。
+    int count = 0;
+    EGLConfig conf = nullptr;
     if (!eglChooseConfig(display, conf_attr, &conf, 1, &count)) {
       BOOST_LOG(error) << "Couldn't set config attributes: ["sv << util::hex(eglGetError()).to_string_view() << ']';
+      return std::nullopt;
+    }
+    if (count < 1) {
+      BOOST_LOG(error) << "Couldn't set config attributes: no matching EGL config"sv;
       return std::nullopt;
     }
 
