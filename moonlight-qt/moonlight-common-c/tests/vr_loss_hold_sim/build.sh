@@ -28,7 +28,7 @@ if [ "$1" = "--ref" ]; then
 fi
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) LIBS="-lws2_32"; EXE=".exe" ;;
-  *) LIBS=""; EXE="" ;;
+  *) LIBS="-lm"; EXE="" ;;  # VideoDepacketizer.c 用到 sqrtf，glibc 要另外連 libm
 esac
 CF="-std=gnu11 -O1 -DHAS_SOCKLEN_T -w"
 INC="-I$SRC -I$DEPS/enet/include"

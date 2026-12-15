@@ -3020,6 +3020,11 @@ static void controlReceiveThreadFunc(void* context) {
     bool ctrlLocalValid = false;
     uint64_t ctrlPrimaryGoodSinceMs = 0;  // §CTRL-REGAIN：控制連線在別張網卡上時，原本那張的連線從什麼時候起一直是通的
     memset(&ctrlLocal, 0, sizeof(ctrlLocal));
+    // §REVIEW-1215 SV-R078：§VR-CTRL-ROUTE 探到的本機位址原本宣告在迴圈內、沒有初值，enetReconnectProbeRoute 在
+    // socket()／connect() 失敗時不寫它，後面卻照樣拿去比對（讀未初始化的堆疊）。搬到這裡並清成 0：探測失敗時沿用上一次
+    // 探到的位址（原本堆疊殘值實際上的效果），從來沒探到過就是 family 0，vrmlPickOtherAlive 回 0
+    struct sockaddr_storage routeLocal;
+    memset(&routeLocal, 0, sizeof(routeLocal));
 #endif
 
     // This is only used for ENet
@@ -3114,7 +3119,7 @@ enet_main_loop:
         // 網段時兩條的 server 位址相同，有線那條路死了也看不出來，控制連線就一直卡在有線上。
         if (err == 0 && !disconnectPending && !ConnectionInterrupted && vrmlLinkCount() > 0 &&
                 PltGetMillis() - ctrlRouteCheckMs >= 250) {
-            struct sockaddr_storage routeLocal, other, otherLocal;
+            struct sockaddr_storage other, otherLocal;
             SOCKADDR_LEN routeLocalLen = 0;
             int routeErr, quietMs;
             ctrlRouteCheckMs = PltGetMillis();
@@ -3740,6 +3745,10 @@ enet_reconnect_wait:
     //    重連後，有線回來也留在 Wi-Fi，直到下次失效；server 重連時不補送任何
     //    東西（斷線期間切過 HDR，client 的 HDR 狀態會是舊的）；偵測窗口（10 s）
     //    送進 zombie peer 的 reliable 輸入（含 key-up）會遺失。
+    // §REVIEW-1215 SV-R078：不修——上面最後一項（已排進舊 peer、還沒被 ACK 的可靠輸入在 enet_peer_reset 時丟掉，key-up
+    // 掉了 host 上那個鍵就一直按著）成立。client 這邊的修法是重連後補送一輪目前的輸入狀態，會改輸入封包的內容與順序
+    //（host 會收到沒有對應 key-down 的 key-up、重複的手把狀態）；另一個修法是 host 接手舊 peer 時放開所有按鍵，那是
+    // host 的接手流程。兩個都要實際拔線重連、看 host 上按鍵有沒有放開才驗得了
     if (enetReconnectPending) {
         enetReconnecting = 1; // §Q-REMOTE Fix R.3：覆蓋整段重連期
         // 注意：這裡 *** 不 *** 立即把 enetReconnectPending 清零。

@@ -1370,6 +1370,14 @@ static unsigned int quicTcpProbeReachable(
     if (err == 0) {
         reached = true;
     } else {
+#if !defined(LC_WINDOWS)
+        // §REVIEW-1215 SV-R090：POSIX 的 fd_set 只有 FD_SETSIZE 位元，fd 號超過時 FD_SET 會寫到堆疊上的集合之外
+        //（bionic 開 FORTIFY 時直接 abort）；這種 socket 不探測，當成不可達
+        if ((int)s >= (int)FD_SETSIZE) {
+            closeSocket(s);
+            return 0;
+        }
+#endif
         fd_set wr, ex;
         struct timeval tv;
         FD_ZERO(&wr);
@@ -1540,6 +1548,22 @@ int quicAddSubflowEx(int interfaceIndex,
                 interfaceIndex);
         return -1;
     }
+#if !defined(LC_WINDOWS)
+    // §REVIEW-1215 SV-R090：IO 執行緒每一輪都把 subflow socket 放進 fd_set（select）。行程開的 fd 超過 FD_SETSIZE 時
+    // 新 socket 的編號會超出 fd_set，FD_SET 寫到集合之外。subflow 的 socket 只從這裡來，所以在這裡擋：當成這條路徑
+    // 建立失敗（和上面 createSocket 失敗同一條路），IO 迴圈就不會看到超出範圍的 fd。log 只印一次
+    if ((int)sock >= (int)FD_SETSIZE) {
+        static bool fdRangeWarned = false;
+        if (!fdRangeWarned) {
+            fdRangeWarned = true;
+            Limelog("[VIPLE-MPQUIC] Subflow socket fd %d is beyond FD_SETSIZE (%d); "
+                    "cannot be polled with select(), skipping path (if %d)\n",
+                    (int)sock, (int)FD_SETSIZE, interfaceIndex);
+        }
+        closeSocket(sock);
+        return -1;
+    }
+#endif
 
     // §Q-DYN-PATH: 給 subflow socket 足夠大的 recv buffer。
     // Windows UDP 預設只有 8 KB（~5 個 datagram），IO thread 在呼叫

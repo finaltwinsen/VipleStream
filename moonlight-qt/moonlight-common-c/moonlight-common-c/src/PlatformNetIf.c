@@ -102,6 +102,8 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount) {
     adapterList = (PIP_ADAPTER_ADDRESSES)malloc(bufLen);
     if (!adapterList) return -1;
 
+    // §REVIEW-1215 SV-R079：不成立——沒帶 GAA_FLAG_INCLUDE_PREFIX 不會讓下面讀的 OnLinkPrefixLength 變成 0：那個旗標管的是
+    // FirstPrefix 清單。Windows client 的 log 實際印過 `§MP-ONLINK: if … /24`（前綴非 0，§MP-ONLINK 有生效）
     ret = GetAdaptersAddresses(
         AF_UNSPEC,
         GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,

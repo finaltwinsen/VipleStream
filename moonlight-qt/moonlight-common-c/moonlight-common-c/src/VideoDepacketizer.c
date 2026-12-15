@@ -1769,7 +1769,9 @@ void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     //  connectionDetectedFrameLoss 送 LOSS）
     // §VR-AV1-LOSS：lossHold 的場次這時已經在等 IDR，LOSS 照樣要送（host 靠它送那張 IDR）
     if (!waitingForIdrFrame || (vrLossHold && idrFrameProcessed)) {
-        LC_ASSERT(waitingForRefInvalFrame || vrIntraRecovery);
+        // §REVIEW-1215 SV-R082：非 VR 的 PyroWave 場次不等 IDR 也不等 RFI 幀（dropFrameStateFrom 排除了它），原本的斷言在
+        // 帶 LC_DEBUG 的建置必定中止；斷言補上 PyroWave，release 行為不變
+        LC_ASSERT(waitingForRefInvalFrame || vrIntraRecovery || (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE));
 
         // §LOG-NFL-AGG：Sending RFI request 同法節流（speculative / 非
         // speculative 共用同一節流狀態；實際 RFI 送出行為不受影響）

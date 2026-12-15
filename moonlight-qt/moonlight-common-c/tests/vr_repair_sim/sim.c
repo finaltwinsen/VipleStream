@@ -633,6 +633,16 @@ int main(int argc, char** argv) {
     if (P_estLo < 0) P_estLo = P_rttMs;
     if (P_estMid < 0) P_estMid = P_rttMs;
     if (P_estHi < 0) P_estHi = P_rttMs;
+    // §REVIEW-1215 SV-R083：fps=0、D=0 會整數除以零（下面的 T、parityFor 的 pct）；每幀封包數超過 g_drop 第三維的 1024
+    //（fec=0 配很大的 D）會越界讀掉包表。只擋不合法的參數，合法參數的輸出不變
+    {
+        int chkPct = 0;
+        if (P_fps < 1 || P_D < 1 || P_D > 1024 || (P_D + parityFor(P_D, &chkPct)) * P_blocks > 1024) {
+            fprintf(stderr, "invalid parameters: fps=%d D=%d blocks=%d fec=%d (need fps >= 1, D >= 1, (D + parity) * blocks <= 1024)\n",
+                    P_fps, P_D, P_blocks, P_fec);
+            return 2;
+        }
+    }
 
     memset(&StreamConfig, 0, sizeof(StreamConfig));
     StreamConfig.packetSize = 1024;
