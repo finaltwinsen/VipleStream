@@ -823,6 +823,9 @@ if [ -f "$ART/icon.png" ]; then
 fi
 
 # 和 Flatpak 匯出的 .desktop 同名：~/.local/share/applications 排在 exports 前面，選單裡的捷徑也改走啟動器
+# §REVIEW-1215 SV-R084：不修——Exec 沒有依 Desktop Entry 規格加引號，HOME 含空白時桌面選單啟動會被切成多個參數。
+# 這個檔同時交給 steamos-add-to-steam 建 Steam 捷徑：它怎麼解析帶引號的 Exec（exe 與啟動選項怎麼切、依名稱去重時
+# 會不會改到既有捷徑）要在頭盔上實跑才知道（shortcut_query 的 norm_exe 本身已會去掉引號）；頭盔的 HOME 固定不含空白。
 cat > "$DESKTOP" <<EOF
 [Desktop Entry]
 Name=VipleStream

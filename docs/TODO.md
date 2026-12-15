@@ -123,6 +123,14 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- [ ] **第二意見審查的新發現（12-16，2.1.16，§REVIEW-1215 SV-R0xx）**：另一個模型對同一批檔案獨立審出 528 條，對照修正後的程式碼：272 條先前已處理、129 條不成立、127 條是新的而且仍成立（1 高、19 中、107 低）。
+  其中約 66 條修掉、其餘留 `§REVIEW-1215 SV-<批>：不修——理由`（十組修正各由另一個代理獨立審過；修法動到 VR 丟包記帳、自動更新檢查、VR 狀態發布、SteamVR driver、兩處 QML 的又改回原樣）。
+  - 比較值得知道的修正：媒體庫刪除與搬移遇到 Windows junction 不再走進目標把內容刪掉；絕對座標滑鼠快速連點左鍵後右鍵長按失效；檔案上傳收尾時寫入失敗不再回報成功；Web UI 儲存應用程式時索引超出範圍不再假裝成功；擷取後端的邏輯尺寸成員沒有初值；KMS 擷取的 fd 不再被子行程繼承。
+  - 已驗：Windows server／client 與 Android 建置、Linux x64 容器與頭盔 arm64 建置；server 單元測試 93 個測試檔 1652 項、狀態檔 e2e 36 項、安全性 e2e 19 項；Qt 純邏輯測試與 common-c 兩個模擬程式；host 部署後 Windows client 與 Pixel 9 各兩場串流正常。
+  - 沒驗（程式已改）：Linux 實機的 KMS／portal 擷取與 EGL 設定檢查；雙卡 layer 的 `MapMem` 長度與 shader 銷毀；Linux 可攜版更新切換失敗的分支；QUIC 憑證產生失敗時的清理；relay UDP 隧道握手改在累積緩衝區找結尾；媒體庫 junction 的處理只靠讀程式碼。
+  - 順手修了一個落後的測試建置：`vr_loss_hold_sim` 在 Linux 少連數學函式庫（12-05 起就建不起來）。`tests/vr_preflight` 的 `check` 一項從 12-07 起連結失敗（缺 `VrHostHold`、`BrowserAllowlist`、`HostActionFlow` 的替身），還沒修。
+  - 第二意見當初沒有產出報告的 4 批（R019、R035、R067、R089）補跑中，跑完要再比一次。
+  - 看過但修法看起來正確、等頭盔場次驗過再收：SteamVR driver 的 `half_to_float` 次正規數、重連後 `server_stale` 歸零。
 - [ ] **全盤審查的 medium／low 修正：client 與 Android 56 批（12-15，2.1.15，§REVIEW-1215 R034～R085、R089～R092）**：
   30 批先由 DeepSeek 修、六組 Claude 逐段審 diff 後收尾（一個模型的月額度用完，其餘 26 批由 Claude 代理直接「查證→安全才修」）；提交前再由九組獨立驗證看最終 diff，又收掉 11 項。
   和伺服器那一波同一條規則：沒查證又動到調校數值、握手、狀態機、對外契約的一律不修，原處留 `§REVIEW-1215 <批>：不修——理由`。DeepSeek 的修正留下 6 個編譯錯誤與約 60 項回歸，都已修對或改回。

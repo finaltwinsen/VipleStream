@@ -15,7 +15,8 @@ INSTALLER_FOLDER=$BUILD_ROOT/installer-$BUILD_CONFIG
 if [ -n "$CI_VERSION" ]; then
   VERSION=$CI_VERSION
 else
-  VERSION=`cat $SOURCE_ROOT/app/version.txt`
+  # §REVIEW-1215 SV-R084：去掉 CR（CRLF 檢出的 version.txt 會讓 AppImage 檔名夾一個 \r）；比照 build-appimage-native.sh
+  VERSION=$(tr -d '\r\n' < "$SOURCE_ROOT/app/version.txt") || fail "Unable to read version.txt"
 fi
 
 command -v qmake6 >/dev/null 2>&1 || fail "Unable to find 'qmake6' in your PATH!"
@@ -166,7 +167,10 @@ for d in "$HOME/.local/ncnn/lib" /usr/local/lib /usr/lib /usr/lib/x86_64-linux-g
     if [ -e "$d/libncnn.so.1" ]; then NCNN_LIB_DIR="$d"; break; fi
 done
 if [ -z "$NCNN_LIB_DIR" ]; then
-    NCNN_LIB_DIR=$(dirname "$(find "$HOME/.local" -name 'libncnn.so.1' 2>/dev/null | head -1)" 2>/dev/null)
+    # §REVIEW-1215 SV-R084：find 沒結果時 dirname "" 會輸出「.」，改成有找到才取目錄（找不到就維持空字串，
+    # 照舊交給 linuxdeploy 從系統路徑找）；下面的 LD_LIBRARY_PATH 也不再留空元素（空元素＝目前目錄）。
+    NCNN_LIB_FOUND=$(find "$HOME/.local" -name 'libncnn.so.1' 2>/dev/null | head -1)
+    [ -n "$NCNN_LIB_FOUND" ] && NCNN_LIB_DIR=$(dirname "$NCNN_LIB_FOUND")
 fi
 
 # VipleStream 2.0 §M2a（R2）：經 SSH 執行（沒有 Wayland／X11）時，--help／--version 由
@@ -174,7 +178,7 @@ fi
 # libqxcb.so，要明確多帶 offscreen 平台外掛，否則 AppImage 找不到它而 abort。
 # 與 build-appimage-native.sh 同一條。
 EXTRA_PLATFORM_PLUGINS=libqoffscreen.so \
-LD_LIBRARY_PATH="${NCNN_LIB_DIR}:/usr/local/lib:${LD_LIBRARY_PATH}" \
+LD_LIBRARY_PATH="${NCNN_LIB_DIR:+$NCNN_LIB_DIR:}/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 linuxdeploy --appdir $DEPLOY_FOLDER \
     --executable $DEPLOY_FOLDER/usr/lib/libSDL3.so.0 \
     --plugin qt \

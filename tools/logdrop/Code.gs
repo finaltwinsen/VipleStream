@@ -125,6 +125,9 @@ var PURGE_BATCH = 2000;                      // 每天最多可收 1300 份（�
 var PURGE_BUDGET_MS = 4 * 60 * 1000;         // 執行上限 6 分鐘，留 2 分鐘收尾
 var CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
 // 三個上傳端實際送出的 source。改 client 的 source 字串時要一起改這裡，否則會掉進未知桶。
+// §REVIEW-1215 SV-R085：不修——Qt 的 Android 版送 qt-android（logdrop.cpp 的 platformSource），這張表沒有，
+// 目前落在未知來源共用桶。加進來會改收件端的配額行為，要重新部署 Apps Script 才生效，README 的來源清單與
+// 測試也要同步；等 Quest 版列入發佈時一起做。
 var KNOWN_SOURCES_ = {
   'qt-windows': true,
   'qt-linux': true,

@@ -901,6 +901,11 @@ fi
 
 mkdir -p "$WORK" || die "$RC_USAGE" "無法建立 $WORK"
 WORK=$(cd "$WORK" && pwd -P) || die "$RC_USAGE" "無法進入 $WORK"
+# §REVIEW-1215 SV-R084：parse_args 的檢查是對還沒正規化的字串做的，./、.. 或符號連結可以繞過；解析成實體路徑後再檢查一次。
+[ "$WORK" != "/" ] && [ "$WORK" != "$HOME" ] || die "$RC_USAGE" "--work 不可是 / 或 \$HOME 本身"
+case "$WORK/" in
+	"$REPO"/*) die "$RC_USAGE" "--work 不可在 repo（$REPO）底下" ;;
+esac
 # 同一個 --work 同時只能有一個 build-steamframe：state、manifest/、repo/ 兩個 arch 共用，第二次執行的
 # --clean 與 prepare_manifest（rm -rf manifest/）會改掉第一次執行中 flatpak-builder 還沒讀到的
 # flavor.txt、SOURCE_INFO、src/，flatpak-builder 本身也沒有 state-dir 鎖。fd 9 會被 flatpak-builder

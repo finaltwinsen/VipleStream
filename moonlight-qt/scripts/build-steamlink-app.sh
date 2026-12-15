@@ -20,7 +20,8 @@ INSTALLER_FOLDER=$BUILD_ROOT/installer-$BUILD_CONFIG
 if [ -n "$CI_VERSION" ]; then
   VERSION=$CI_VERSION
 else
-  VERSION=`cat $SOURCE_ROOT/app/version.txt`
+  # §REVIEW-1215 SV-R084：去掉 CR（CRLF 檢出的 version.txt 會讓產物檔名夾一個 \r）；比照 build-appimage-native.sh
+  VERSION=$(tr -d '\r\n' < "$SOURCE_ROOT/app/version.txt") || fail "Unable to read version.txt"
 fi
 
 echo Cleaning output directories
@@ -47,6 +48,8 @@ popd
 
 echo Creating app bundle
 mkdir -p $DEPLOY_FOLDER/steamlink/apps/moonlight/bin
+# §REVIEW-1215 SV-R084：不修——app.pro 的 TARGET 已是 viplestream，這裡的 app/moonlight 不存在、一定停在「Binary copy failed!」。
+# 改名要連同 app/deploy/steamlink/moonlight.sh 的 ./bin/moonlight 一起改，而且要有 Steam Link SDK 與實機才驗得了；Steam Link 不是發佈目標。
 cp $BUILD_FOLDER/app/moonlight $DEPLOY_FOLDER/steamlink/apps/moonlight/bin/ || fail "Binary copy failed!"
 cp $SOURCE_ROOT/app/deploy/steamlink/* $DEPLOY_FOLDER/steamlink/apps/moonlight/ || fail "Metadata copy failed!"
 pushd $DEPLOY_FOLDER

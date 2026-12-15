@@ -31,6 +31,7 @@ $f   = Join-Path $SteamDir 'config\steamvr.vrsettings'
 $bak = Join-Path $env:LOCALAPPDATA 'VipleStream\s2\steamvr.vrsettings.bak'
 $startup = Join-Path $SteamDir 'steamapps\common\SteamVR\bin\win64\vrstartup.exe'
 
+# §REVIEW-1215 SV-R085：不修——設定檔被刪掉時 off 也是 exit 2、不還原備份；放行的話 -SteamDir 指到另一個 Steam 安裝時會把備份還原到錯的地方並刪掉備份。
 if (-not (Test-Path $f)) { Write-Error "找不到 $f（-SteamDir？）"; exit 2 }
 
 function Stop-VR {
@@ -80,7 +81,11 @@ switch ($Mode) {
     }
     'off' {
         Stop-VR
-        if (Test-Path $bak) { Copy-Item $bak $f -Force; Remove-Item $bak; 'S2 off（已還原）' } else { '沒有備份，未還原任何東西' }
+        # §REVIEW-1215 SV-R085：Copy-Item 失敗是非終止錯誤，原本會接著刪掉唯一的備份；改成還原成功才刪。
+        if (Test-Path $bak) {
+            try { Copy-Item $bak $f -Force -ErrorAction Stop; Remove-Item $bak; 'S2 off（已還原）' }
+            catch { Write-Error "還原失敗，備份保留在 ${bak}：$_"; exit 1 }
+        } else { '沒有備份，未還原任何東西' }
     }
     'status' {
         "backup exists: $(Test-Path $bak)"

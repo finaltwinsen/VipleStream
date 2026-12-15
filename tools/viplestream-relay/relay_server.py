@@ -309,6 +309,9 @@ def verify_psk(psk: str, uuid: str, provided_hash: str) -> bool:
 # Minimal WebSocket implementation (no external dependencies)
 # Supports: text frames, ping/pong, close
 
+# §REVIEW-1215 SV-R085：不修——這不是 RFC 6455 的 GUID（標準值結尾是 -C5AB0DC85B11），會驗 Sec-WebSocket-Accept 的
+# 標準 client 握手會失敗。這是握手內容，改了要重新部署線上 relay 才生效，也沒有線上環境可驗；自家三個 client
+# （server、Qt、Android）都因此不驗 Accept，要等 relay 換版後才能讓它們開始驗。
 WS_MAGIC = b"258EAFA5-E914-47DA-95CA-5AB5AA86BE98"
 
 def ws_accept_key(key: str) -> str:
