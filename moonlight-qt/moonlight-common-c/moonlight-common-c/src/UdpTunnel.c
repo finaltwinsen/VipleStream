@@ -4,6 +4,7 @@
  */
 #include "UdpTunnel.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,6 +40,8 @@ size_t VpTunnel_encode(const VpTunnelFlow *flow,
                        uint16_t src_port, uint16_t dst_port,
                        const uint8_t *payload, size_t payload_len,
                        uint8_t *out, size_t out_capacity) {
+    /* §REVIEW-1215 R081：HMAC 的長度參數是 int（PltHmac256），簽章長度 8 + payload_len 超過 INT_MAX 會被截斷成負數 */
+    if (payload_len > (size_t)INT_MAX - 8) return 0;
     size_t total = VP_UDPTUNNEL_HEADER_LEN + payload_len;
     if (out_capacity < total) return 0;
 
@@ -87,6 +90,8 @@ int VpTunnel_parse(const VpTunnelFlow *flow,
                    uint16_t *out_src_port, uint16_t *out_dst_port,
                    const uint8_t **out_payload, size_t *out_payload_len) {
     if (len < VP_UDPTUNNEL_HEADER_LEN) return 0;
+    /* §REVIEW-1215 R081：同 VpTunnel_encode，簽章長度不可超過 PltHmac256 的 int 上限 */
+    if (len - VP_UDPTUNNEL_HEADER_LEN > (size_t)INT_MAX - 8) return 0;
     if (data[0] != VP_UDPTUNNEL_MAGIC_0 || data[1] != VP_UDPTUNNEL_MAGIC_1) return 0;
 
     uint16_t flow_id  = read_be16(data + 2);

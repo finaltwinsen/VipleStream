@@ -328,10 +328,11 @@ int PltCreateEvent(PLT_EVENT* event) {
         return -1;
     }
 #else
-    if (PltCreateMutex(&event->mutex) < 0) {
+    // §REVIEW-1215 R079：pthread 的初始化失敗回的是正的錯誤碼，< 0 擋不住，改成 != 0
+    if (PltCreateMutex(&event->mutex) != 0) {
         return -1;
     }
-    if (PltCreateConditionVariable(&event->cond, &event->mutex) < 0) {
+    if (PltCreateConditionVariable(&event->cond, &event->mutex) != 0) {
         PltDeleteMutex(&event->mutex);
         return -1;
     }
@@ -398,14 +399,30 @@ int PltCreateConditionVariable(PLT_COND* cond, PLT_MUTEX* mutex) {
         // §PERF-1113：Linux（含 Android）的條件變數改用 CLOCK_MONOTONIC 計時，給 PltWaitForConditionVariableTimed
         // 用——預設的 CLOCK_REALTIME 在系統時間被往回調時會讓帶逾時的等待卡很久。不帶逾時的等待不受影響。
         // （glibc／bionic 的 pthread_condattr_init 不會失敗；不做「失敗就用預設時鐘」的退路，那樣期限會對不上時鐘）
+        // §REVIEW-1215 R079：回傳值原本都沒看、固定回 0。任何一步失敗就回錯誤碼（不算進 activeCondVars），
+        // 呼叫端才不會拿沒初始化、或時鐘對不上的條件變數去等。
         pthread_condattr_t attr;
-        pthread_condattr_init(&attr);
-        pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-        pthread_cond_init(cond, &attr);
+        int err = pthread_condattr_init(&attr);
+        if (err != 0) {
+            return err;
+        }
+        err = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        if (err == 0) {
+            err = pthread_cond_init(cond, &attr);
+        }
         pthread_condattr_destroy(&attr);
+        if (err != 0) {
+            return err;
+        }
     }
 #else
-    pthread_cond_init(cond, NULL);
+    {
+        // §REVIEW-1215 R079：同上，初始化失敗要回報
+        int err = pthread_cond_init(cond, NULL);
+        if (err != 0) {
+            return err;
+        }
+    }
 #endif
     activeCondVars++;
     return 0;
@@ -516,9 +533,13 @@ void PltTicksInit(void) {
     if (ticks_started) {
         return;
     }
-    ticks_started = true;
+    // §REVIEW-1215 R079：先把起點填好才設旗標（各平台的 PltTicksInit 都一樣）。原本先設旗標，另一條執行緒
+    // 可能在起點還沒寫入時就拿去算。兩條執行緒同時第一次呼叫仍可能各填一次起點（差幾微秒）；要完全排除得用
+    // 一次性初始化，而 initializePlatform 在任何執行緒起來之前就會呼叫這裡，實際上只有 app 提早呼叫
+    // LiGetMillis 才碰得到，不值得為它引進各平台的 once 機制。
     QueryPerformanceFrequency(&ticks_per_second);
     QueryPerformanceCounter(&start_ticks);
+    ticks_started = true;
 }
 
 uint64_t PltGetMicroseconds(void) {
@@ -543,8 +564,8 @@ void PltTicksInit(void) {
     if (ticks_started) {
         return;
     }
-    ticks_started = true;
     start_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    ticks_started = true;  // §REVIEW-1215 R079：起點填好才設旗標
 }
 
 uint64_t PltGetMicroseconds(void) {
@@ -563,8 +584,8 @@ void PltTicksInit(void) {
     if (ticks_started) {
         return;
     }
-    ticks_started = true;
     start = sceKernelGetProcessTimeWide();
+    ticks_started = true;  // §REVIEW-1215 R079：起點填好才設旗標
 }
 
 uint64_t PltGetMicroseconds(void) {
@@ -583,8 +604,8 @@ void PltTicksInit(void) {
     if (ticks_started) {
         return;
     }
-    ticks_started = true;
     start = svcGetSystemTick();
+    ticks_started = true;  // §REVIEW-1215 R079：起點填好才設旗標
 }
 
 uint64_t PltGetMicroseconds(void) {
@@ -614,7 +635,6 @@ void PltTicksInit(void) {
     if (ticks_started) {
         return;
     }
-    ticks_started = true;
 #ifdef HAVE_CLOCK_GETTIME
     if (clock_gettime(PLT_MONOTONIC_CLOCK, &start_ts) == 0) {
         has_monotonic_time = true;
@@ -623,6 +643,7 @@ void PltTicksInit(void) {
     {
         gettimeofday(&start_tv, NULL);
     }
+    ticks_started = true;  // §REVIEW-1215 R079：起點填好才設旗標
 }
 
 uint64_t PltGetMicroseconds(void) {

@@ -731,6 +731,12 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
 }
 
 int RtpaAddPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACKET packet, uint16_t length) {
+    // §REVIEW-1215 R080：先擋比 RTP 表頭短的封包，下面兩條路都是先讀 packetType 才看長度（目前唯一的呼叫端已先過濾）
+    if (length < sizeof(RTP_PACKET)) {
+        queue->stats.packetCountInvalid++;
+        return 0;
+    }
+
     if (queue->incompatibleServer) {
         // Just feed audio data straight through to the decoder. We lose handling of out-of-order
         // and duplicated packets in this mode, but it shouldn't be a problem for the very small

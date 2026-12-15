@@ -946,6 +946,11 @@ void quicDisconnect(void) {
     // 設成 false（叫執行緒停下），舊寫法因此跳過 join：執行緒從沒被 join，
     // debug 建置在 cleanupPlatform 的 activeThreads==0 assert 中止（2026-09-23
     // Pixel 5 兩次 SIGABRT），release 建置則洩漏執行緒。
+    //
+    // §REVIEW-1215 R090：不修——這裡沒有和其他執行緒的 quicSend*／quicGetSubflowStats 互斥就清 cnx、刪 mutex。
+    // 呼叫端只有連線階段退回 UDP（串流執行緒還沒起來）與 LiStopConnection 的收尾（影像／音訊／控制都已停掉）；
+    // 擋不到的是 app 自己的執行緒同時呼叫查詢類 API。要從這裡擋住就得讓 mutex 活過斷線（改生命週期）並讓
+    // 每個入口多一層檢查，沒有實機重跑斷線與重連就驗不了。取鎖後 cnx 已是 NULL 的那一半已在 quicSendOnPath 補上
     g_ctx.recoveryRunning = false;
     if (g_ctx.recoveryThreadStarted) {
         PltJoinThread(&g_ctx.recoveryThread);
@@ -1006,6 +1011,9 @@ bool quicIsConnected(void) {
     // §Q-K13-ZOMBIE-FIX：IO thread §K.13 bail 後 cnx state 凍結在 ready，
     // 但已無人收送封包——ioDead 讓上層（ControlStream fallback 閘門、
     // VideoStream/AudioStream 路由）正確判定 QUIC 已死。
+    // §REVIEW-1215 R090：不修——這裡（與 quicWaitReady）不取 picoquicMutex 讀 cnx 狀態，形式上是 data race，但只讀一個
+    // 列舉值。每個影像／音訊／輸入封包都會問一次，取鎖就要排在 IO 執行緒整輪收送之後，串流延遲會變差；要改得換成
+    // IO 執行緒在鎖內更新的原子快照，並重跑網路回歸
     return g_ctx.cnx != NULL && !g_ctx.ioDead &&
            picoquic_get_cnx_state(g_ctx.cnx) == picoquic_state_ready;
 }
@@ -1060,6 +1068,9 @@ int quicWaitReady(unsigned int timeoutMs) {
 
 // ── Server ──────────────────────────────────────────────────
 
+// §REVIEW-1215 R080／R090：不修——quicServerStart／quicServerStop 是沒有任何呼叫端的死碼（實際的 server 是 Sunshine 另一套
+// 實作）。已知這條路不能用：沒建 picoquicMutex、IO 迴圈第一輪就因 cnx==NULL 走 §K.13 bail、quicTransportCleanup 不會 join
+// server 的 IO 執行緒。只補其中一項還是不能用，要整條重做並有呼叫端才驗得了；要啟用 server 模式前先處理這三項
 int quicServerStart(unsigned short port, const char* certPath,
                     const char* keyPath) {
     uint64_t currentTime;
@@ -1131,6 +1142,9 @@ static int quicSelectPath(unsigned char flowType, int dataLen) {
     // §5c: client 出站（input/control）走 MIN_RTT — 回傳第一個
     // active subflow。視訊/音訊是 server→client，由 server 端
     // picoquic ECF scheduler 選路。
+    // §REVIEW-1215 R090：不修——這裡刻意不看 quicSetScheduler 的設定、也不會回 -2，quicSendDatagram 的 REDUNDANT
+    // 分支因此走不到。照設定選路會改變 client 出站封包走哪條路徑（多路徑選路不在這次可動的範圍），quicSetScheduler
+    // 目前也沒有呼叫端
     (void)flowType;
     (void)dataLen;
 
@@ -1760,6 +1774,9 @@ int quicAddSubflowEx(int interfaceIndex,
 }
 
 int quicRemoveSubflow(int subflowId) {
+    // §REVIEW-1215 R080：不修——沒有呼叫端的死碼。已知它不取 picoquicMutex 就關 socket、搬 slot，也沒通知 picoquic
+    // 放棄那條 path、沒修正 failoverPromotedSlot 等以 slot 編號記的狀態；串流中移除路徑一律走健康檢查與復原執行緒。
+    // 要開放使用得照 quicAddSubflowEx 的鎖序重寫並重跑多路徑回歸
     for (int i = 0; i < g_ctx.subflowCount; i++) {
         if (g_ctx.subflows[i].id == subflowId) {
             Limelog("[VIPLE-MPQUIC] Removing subflow %d (if %d)\n",
@@ -1829,14 +1846,14 @@ static int quicSendOnPath(int pathIdx, unsigned char flowType,
     if (!quicIsConnected())
         return -1;
 
+    // §REVIEW-1215 R080：flowType 是 seqCounters[] 的索引、dataLen 是 memcpy 的長度，先擋不合法的值
+    if (flowType >= QUIC_FLOW_COUNT || dataLen < 0)
+        return -1;
+
     frameLen = QUIC_DGRAM_HEADER_SIZE + dataLen;
     if (frameLen > (int)sizeof(frame))
         return -1;
 
-    hdr.flowType = flowType;
-    hdr.reserved = 0;
-    hdr.seq = htons(g_ctx.seqCounters[flowType]++);
-    memcpy(frame, &hdr, QUIC_DGRAM_HEADER_SIZE);
     memcpy(frame + QUIC_DGRAM_HEADER_SIZE, data, dataLen);
 
     // §MP-ADV-MUTEX: picoquic_queue_datagram_frame 修改 picoquic
@@ -1852,6 +1869,19 @@ static int quicSendOnPath(int pathIdx, unsigned char flowType,
     // 改為 primary-path 模式：path 0 = available，其餘 = backup。
     // picoquic 自動把所有 datagram 送到唯一 available 路徑。
     PltLockMutex(&g_ctx.picoquicMutex);
+
+    // §REVIEW-1215 R090：鎖前檢查與取鎖之間可能被斷線清掉（比照 quicSendStream）
+    if (g_ctx.cnx == NULL) {
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+        return -1;
+    }
+
+    // §REVIEW-1215 R080：序號改在鎖內配發。輸入、控制心跳等執行緒會同時送，鎖外遞增會讓兩包拿到同一個序號
+    //（收端 jitter buffer 把後到的當重複丟掉），配發順序也可能和排進 picoquic 的順序相反。表頭內容與格式不變
+    hdr.flowType = flowType;
+    hdr.reserved = 0;
+    hdr.seq = htons(g_ctx.seqCounters[flowType]++);
+    memcpy(frame, &hdr, QUIC_DGRAM_HEADER_SIZE);
 
     int ret = picoquic_queue_datagram_frame(g_ctx.cnx, frameLen, frame);
     if (ret == 0 && pathIdx >= 0 && pathIdx < g_ctx.subflowCount) {
@@ -2386,6 +2416,10 @@ static bool quicDynStandbyTryRecover(QUIC_SUBFLOW* sf, int i, uint64_t now) {
     // §Q-PATH-RECOVERY-STANDBY: 寬限期內不 promote
     if (sf->recoveryStandbyUntil > 0 && now < sf->recoveryStandbyUntil)
         return false;
+    // §REVIEW-1215 R090：不修——這裡沒有像其他升級點呼叫 quicResetSubflowHealthOnPromote。升回之後會不會被
+    // 舊的 lastRecvTime 再判成停滯，要看 standby 期間這條路徑多久收到一次封包（IO 迴圈收到任何封包都會更新它；
+    // 停滯門檻最低 3 秒）——要確認得抓一場有 §Q-MP-DYN-STANDBY 降級再升回的 log，看升回後有沒有緊接著 INACTIVE。
+    // 補上重置會連帶清掉丟包觀察與 probation，改變 failover 的判定時序，要重跑網路回歸才知道有沒有副作用
     sf->keepAsStandby = false;
     sf->recoveryStandbyUntil = 0;
     quicSetPathStatusTracked(sf, picoquic_path_status_available);
@@ -2401,6 +2435,10 @@ static void quicCheckPathHealth(void) {
     if (!g_ctx.cnx)
         return;
 
+    // §REVIEW-1215 R090：不修——健康檢查與統計（本函式、quicUpdatePathStats、REGAIN／loss 的各個時間戳）仍用
+    // now - then 的無號相減，Windows 校時倒退時會把路徑誤判成停滯。全部換成 quicElapsedUs 不是單純更安全：例如這一行
+    // 改成飽和相減後，時鐘大幅回撥會讓健康檢查整個停到時鐘追上為止；每一處都是 failover 門檻的一部分，要逐處決定
+    // 回撥時的行為並重跑網路回歸。jitter buffer／FEC 那一半已經在 §Q-JITTER-CLOCK 處理
     now = picoquic_current_time();
     if (now - g_ctx.lastHealthCheck < HEALTH_CHECK_INTERVAL_US)
         return;
@@ -3132,6 +3170,9 @@ static void quicArmRecoveredStandby(int subflowId) {
 }
 
 // §Q-RECOVER-ALT-PEER：同一個位址＋埠
+// §REVIEW-1215 R090：不修——IPv6 沒有比 sin6_scope_id，兩個介面上相同的 link-local 位址會被當成同一個 peer。
+// 加進比對會改變 alt peer 的去重結果（位址來源有的帶 scope、有的不帶，可能變成重複探測同一台），屬於選路行為；
+// 目前 alt peer 的兩個來源（Connection.c 的 quicAltPeers 與 LiAddQuicAltPeer）都只解析 IPv4，走不到這個分支的問題
 static bool quicSamePeer(const struct sockaddr_storage* a, const struct sockaddr_storage* b) {
     if (a->ss_family != b->ss_family)
         return false;
@@ -3500,6 +3541,9 @@ void quicSetAltPeers(const struct sockaddr_storage* addrs,
 }
 
 // §HOTSPOT-FLAT：只在尾端加一筆、最後才把筆數加一——復原執行緒同時在讀也只會看到加之前或加之後的清單
+// §REVIEW-1215 R090：不修——altPeerCount／altPeerAddrs 沒有鎖也沒有記憶體屏障，嚴格說弱序 CPU 上讀端可能先看到新筆數；
+// 兩個執行緒同時加也可能互蓋。讀端是每 10 秒才掃一次的復原執行緒、寫端只有開場與熱點偵測，讀到半筆位址的後果是
+// 那一輪探測失敗、下一輪恢復。加鎖要連 quicTryRecoverPaths 的讀取一起包（它在鎖外做網路探測），得重排鎖序
 bool quicAddAltPeer(const struct sockaddr_storage* addr, SOCKADDR_LEN addrLen) {
     if (!addr || addrLen <= 0 || addrLen > (SOCKADDR_LEN)sizeof(struct sockaddr_storage))
         return false;
@@ -3666,6 +3710,10 @@ int quicIsFailoverActive(void) {
     // 因殘留的 failoverPromotedSlot 而繼續 suppress connectionTerminated。
     if (g_ctx.ioDead)
         return 0;
+    // §REVIEW-1215 R090：不修——被升級的那條路徑之後又被降成 standby（§Q-MP-DYN-STANDBY、WIFI re-demote）或被 picoquic
+    // 刪掉時，failoverPromotedSlot 沒有跟著清，slot 0 又一直不健康的話這裡會持續回 1（jitter 等待維持 failover 的值，
+    // 直到 REGAIN 或連線結束）。在降級點或這裡清旗標等於改 failover 狀態機的轉移，新的副作用也要放進 isRealFailover
+    // 區塊；要用網路回歸（拔線、換路）驗過才能改
     return (g_ctx.failoverPromotedSlot >= 0) ? 1 : 0;
 }
 
@@ -3768,6 +3816,8 @@ static void quicJitterFlush(QUIC_TRANSPORT_CTX* ctx,
 static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
                              unsigned char ft,
                              uint8_t* bytes, size_t length) {
+    // §REVIEW-1215 R080：不成立——ft >= 4 排除 QUIC_FLOW_INPUT 不會丟鍵鼠：flow 4 只有 client 往 server 送，收端是
+    // Sunshine 自己的實作（不經過這裡）；server 往 client 只送影像與音訊，client 也沒替 flow 4 註冊接收 callback
     if (ft >= 4 || length < QUIC_DGRAM_HEADER_SIZE || length > QUIC_JITTER_MAX_PKT)
         return;
 
@@ -4485,6 +4535,10 @@ static void quicIoThreadProc(void* context) {
         }
 
         // Poll ALL subflow sockets (multipath: each path has its own socket)
+        // §REVIEW-1215 R090：不修——這裡在 picoquicMutex 外讀 subflowCount 與 sock，復原執行緒的 quicAddSubflowEx 也在
+        // 取鎖前關掉死 slot 的 socket。後果是那一輪 select 失敗或多一次空收（§Q-SELECT-GUARD-FIX 已處理），POSIX 上
+        // fd 號被重用的那一半沒有找到實際走得到的順序。把 fd_set 快照與關閉都移進鎖內會動到每毫秒一輪的 IO 迴圈
+        // 與多路徑復原的時序，要重跑網路回歸
         for (int i = 0; i < ctx->subflowCount; i++) {
             if (ctx->subflows[i].sock != INVALID_SOCKET) {
                 FD_SET(ctx->subflows[i].sock, &readSet);

@@ -53,6 +53,8 @@ int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lin
         // the peer acks all outstanding reliable sends.
         enet_peer_disconnect_later(peer, 0);
 
+        // §REVIEW-1215 R079：不修——linger 維持每個事件重新計時。改成整體期限的話，host 還在持續送控制訊息的場次
+        // （VR、外地連線）斷線確認可能來不及在期限內排到，host 會變成等 ping 逾時才知道 client 走了；沒有實測過。
         // We must use the internal function which lets us ignore pending interrupts.
         while ((err = serviceEnetHostInternal(host, &event, lingerTimeoutMs, true)) > 0) {
             switch (event.type) {

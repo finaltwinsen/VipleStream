@@ -564,6 +564,8 @@ int vrmlPrepare(void) {
     memset(mvSlots, 0, sizeof(mvSlots));
 
     // §FLAT-ML：VR 協商了多連線，或平面場次協商了多連線
+    // §REVIEW-1215 R082：不成立——這裡看 StreamConfig.vrFlags、別處看 VrFlags，兩者只在大端平台（VrFlags 被清成 0）
+    // 才不同；支援的平台（Windows、Linux、Android、macOS）都是小端，而且這裡已經要求 ENABLED
     if (!((StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) && (StreamConfig.vrFlags & VIPLE_VR_SF_MULTILINK)) &&
             !StreamConfig.flatMultilink) {
         return 0;
@@ -1030,6 +1032,10 @@ static void noteLinkRefused(VRML_LINK* L, uint64_t nowMs) {
         }
         return;
     }
+    // §REVIEW-1215 R091：不修——熱插拔「新增」的連線（addLink，不是重綁，pending 是 false）被拒或 HELLO 重送用完時
+    // 走這裡：只設 refused，沒有 refusedAtMs／refuseTries，之後不重試也不回收，佔著名額直到那張介面再消失一次。
+    // 把它納入重試與回收是改連線狀態機（哪時候再送 HELLO、何時關 socket、和兩條接收執行緒換 fd 的順序），
+    // 要在頭盔上拔插網路實跑才驗得了
     plainLog = !L->refused;
     L->refused = true;
     PltUnlockMutex(&pendMutex);
@@ -1639,6 +1645,9 @@ void vrmlOnS2C(const unsigned char* tlv, int len) {
                             // §VR-MULTILINK-HOTADD：先只記下新埠，等兩條接收執行緒都換好 fd 才由 ping 執行緒接手
                             // §REVIEW-1118B：activateGen 從 0 變成這一代要跟 abort 的檢查在同一把鎖裡。
                             // 否則 abort 看過 0 之後這裡才寫上，接收執行緒會把即將被關掉的 fd 抄進 poll set。
+                            // §REVIEW-1215 R091：不修——LINK_READY 沒有帶世代，重綁前那一則 HELLO 的回覆若在重綁之後才到，
+                            // 會被當成這一代的。只有 server 對同一個連線編號在兩次 HELLO 之間換了埠才會記到舊埠；要確認得看
+                            // server 端的埠是不是每條連線固定。要分辨新舊回覆得在 LINK_READY 加欄位，是 wire 變更
                             const uint64_t actMs = PltGetMillis();
                             uint32_t gen;
                             PltLockMutex(&pendMutex);
@@ -2247,6 +2256,9 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
         return false;  // 這種長度不可能是 MV；不碰，照原本的路徑（絕不因為辨識而丟掉影像封包）
     }
     memcpy(&hdr, buffer, sizeof(hdr));
+    // §REVIEW-1215 R091：不修——magic、類型、連線編號不在 GCM 的 AAD 裡，路徑上能改封包的人改掉這 4 B，分片就會被
+    // 當成影像排進暫存（亂數幀號污染到達統計，沒有記憶體問題；他直接丟包也做得到一樣的事）。把表頭納入 AAD、或
+    // 表頭不符也試著解密，都是改 wire 的驗證規則，已發佈的 server 送的分片會解不開
     if (hdr.magic[0] != VIPLE_VR_LINK_MAGIC0 || hdr.magic[1] != VIPLE_VR_LINK_MAGIC1 ||
             hdr.type != VIPLE_VR_LINK_T_MV || hdr.linkId != L->id) {
         return false;
@@ -2273,6 +2285,9 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
         // §VR-MV-TRUNC（2026-12-05）：表頭對得上（magic、類型、連線編號共 4 B）但驗證失敗＝幾乎一定是切斷的向量封包。未加密的
         // 影像封包第一個位元組是 0x80／0x90，不可能長這樣；加密的影像封包是計數器，約四十億包才會撞一次（FEC 補得回來）。
         // 交給影像路徑會被當成亂數幀號，後果遠比少一包嚴重
+        // §REVIEW-1215 R082：不修——這和 VipleVr.h「相容性與分流安全」寫的「驗證失敗一律退回影像路徑」不一致，是
+        // §VR-MV-TRUNC 實測後刻意的取捨（退回去整場會被 LOSS／IDR 打爛）。要改的是 VipleVr.h 的說明文字；那個檔
+        // 和 server 那份逐位元組相同，要三處一起改
         return true;
     }
 
@@ -2519,6 +2534,9 @@ static void onVideoCtrl(VRML_LINK* L, const char* buffer, int len) {
         if (L->lastPongMs == 0) {
             Limelog("[VIPLE-VR-LINK] link %d confirmed (first PONG, rtt %.1f ms)\n", (int)L->id, rttUs / 1000.0);
         }
+        // §REVIEW-1215 R091：不修——往返超過 2 秒的舊 PONG 不進 RTT 統計，卻照樣刷新存活時間（host 已停、路上排著的
+        // 舊 PONG 陸續到達時，控制連線重連與場次結束會被延後到佇列排空）。把這一行移進上面的門檻會改存活判定的
+        // 時序：外地高延遲、上行塞住的連線 PONG 本來就晚到，可能被判成斷線而反覆重連；要在外地連線上實測才能定門檻
         L->lastPongMs = nowMs;
         ctrlGoneOnPong(L, &hdr, buffer, len, rttUs, nowMs);  // §CTRL-HOST-GONE
     }
@@ -3053,8 +3071,10 @@ static bool stageAccept(int n, int len, int rxSlot, uint64_t batchNowUs) {
             onVideoCtrl(L, pkt, len);
             return false;
         }
-        // §VR-GAME-MV：協商了 F_GAME_MV 時先看是不是 T_MV 分片。只有 GCM 驗證通過（或確定是 MV 但內容壞掉）才吃掉；
-        // 驗證失敗一律回 false，照原本的影像路徑排進暫存，絕不因為 MV 辨識而丟掉任何影像封包
+        // §VR-GAME-MV：協商了 F_GAME_MV 時先看是不是 T_MV 分片。長度或表頭（magic、類型、連線編號）對不上的回 false，
+        // 照原本的影像路徑排進暫存。
+        // §REVIEW-1215 R082：原註解寫「驗證失敗一律回 false」，和 mvHandle 的實作相反，已改成現況——表頭 4 B 對得上但
+        // GCM 驗證失敗的也會被吃掉（§VR-MV-TRUNC，2026-12-05 的決定，理由在 mvHandle 裡）
         if (mvHandle(L, pkt, len)) {
             return false;
         }
@@ -3154,6 +3174,16 @@ int vrmlRecvVideo(SOCKET legacy, char* buffer, int size, int* linkIdx, int timeo
         for (tries = 0; tries < 16; tries++) {
             syncRxSet(&videoSet, true);
             err = recvRxSet(&videoSet, buffer, size, &slot, true);
+            // §REVIEW-1215 R091：短的資料報是連線控制（PONG、T_S2C、短的 T_MV），和 stageAccept 用同一條規則交給
+            // onVideoCtrl，不要當成影像交回去；有 REPAIR_GONE 待交時先返回讓呼叫端取走
+            if (err > 0 && videoSet.link[slot] >= 0 && err < VIPLE_VR_LINK_CTRL_MAX_LEN) {
+                onVideoCtrl(&links[videoSet.link[slot]], buffer, err);
+                err = 0;
+                if (gonePending) {
+                    break;
+                }
+                continue;
+            }
             if (err > 0 && videoSet.link[slot] >= 0 && mvHandle(&links[videoSet.link[slot]], buffer, err)) {
                 err = 0;
                 continue;
@@ -3428,6 +3458,8 @@ int vrmlFeatures(void) {
 }
 
 // §VR-GAME-MV：見 Limelight.h。sink 要在開始連線之前設好（LINK_HELLO 依它決定提不提出 F_GAME_MV）。
+// §REVIEW-1215 R091：不成立——sink 與 ctx 分兩次寫，接收執行緒可能拿到不同世代的一對；但所有呼叫端的 ctx 都是 NULL
+//（Qt 的 session.cpp 三處；Android 沒有呼叫端）。之後有人傳非空的 ctx 並在串流中更換時，要改成一次換一組
 void LiSetVrGameMvSink(LiVrGameMvSink sink, void* ctx) {
     mvSink = sink;
     mvSinkCtx = ctx;

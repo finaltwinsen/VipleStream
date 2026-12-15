@@ -174,7 +174,13 @@ static void evAdd(uint64_t t, int kind, uint32_t frame, int shard, int repair, i
     int i;
     if (g_evCount == g_evCap) {
         g_evCap = g_evCap ? g_evCap * 2 : 65536;
-        g_ev = realloc(g_ev, (size_t) g_evCap * sizeof(EVENT));
+        // §REVIEW-1215 R083：realloc 失敗時原本直接寫到 NULL；改成先接暫存指標，失敗就印訊息結束
+        EVENT* grown = realloc(g_ev, (size_t) g_evCap * sizeof(EVENT));
+        if (!grown) {
+            fprintf(stderr, "out of memory growing the event list (%d entries)\n", g_evCap);
+            exit(2);
+        }
+        g_ev = grown;
     }
     e.t = t; e.order = g_order++; e.kind = kind; e.frame = frame; e.shard = shard; e.repair = repair; e.link = link;
     for (i = g_evCount; i > 0 && (g_ev[i - 1].t > e.t); i--) g_ev[i] = g_ev[i - 1];
@@ -288,6 +294,8 @@ static void setQueueFields(int rxLink) {
     {
         VRRR_IN in;
         VRRR_OUT out;
+        // §REVIEW-1215 R083：不修——這裡沒設 in.farOnly（恆為 false），server 預設協商出來的 farOnly=true 沒有端到端情境；
+        // 要補得加參數並重產 golden／matrix 的基準檔，那些基準不可動。farOnly 目前只有 test_vrrr.c 的單元測試守著
         memset(&in, 0, sizeof(in));
         in.negotiatedRepair = true;
 #ifndef SIM_QUEUE_ORIG
@@ -495,6 +503,11 @@ static void buildFrame(int n, uint16_t lowseq, uint64_t sendUs) {
         }
         if (par > 0) {
             reed_solomon* rs = reed_solomon_new(D, par);
+            // §REVIEW-1215 R083：D＋parity 超過 255 時 reed_solomon_new 回 NULL，原本接著解參考而崩潰；改成回報參數不合法
+            if (!rs) {
+                fprintf(stderr, "invalid FEC parameters: D=%d parity=%d (D + parity must be <= 255)\n", D, par);
+                exit(2);
+            }
             reed_solomon_encode(rs, sp, bt, g_blocksize);
             reed_solomon_release(rs);
         }
@@ -544,7 +557,8 @@ static void deliver(const EVENT* e) {
 static void parseDrop(const char* s, int link) {
     while (*s) {
         int f = 0, a = 0, b = 0, i;
-        if (sscanf(s, "%d:%d-%d", &f, &a, &b) == 3 && f >= 1 && f <= MAXF) {
+        // §REVIEW-1215 R083：a 是負數時會寫到 g_drop 那一列之前；負的起點直接略過（和 f 超出範圍時一樣不套用）
+        if (sscanf(s, "%d:%d-%d", &f, &a, &b) == 3 && f >= 1 && f <= MAXF && a >= 0) {
             for (i = a; i <= b && i < 1024; i++) g_drop[link][f][i] = 1;
         }
         s = strchr(s, ',');

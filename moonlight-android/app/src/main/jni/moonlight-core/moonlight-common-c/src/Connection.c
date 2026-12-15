@@ -227,6 +227,9 @@ void LiStopConnection(void) {
 static void terminationCallbackThreadFunc(void* context)
 {
     int errorCode = (int)(intptr_t)context;
+    // §REVIEW-1215 R077：不修——報告建議在排通知時把 callback 指標一起存下來，但兩個 client 每一場傳進來的都是
+    // 同一個靜態函式，存不存結果一樣。要擋住「上一場的通知晚到、送進下一場」得讓 LiStartConnection 等這條執行緒
+    // 結束，而它正是為了讓 app 能在 callback 裡呼叫 LiStopConnection 才 detach 的，等它會把那個死結帶回來。
     // Invoke the client's termination callback
     originalTerminationCallback(errorCode);
 }
@@ -288,6 +291,12 @@ static bool parseRtspPortNumberFromUrl(const char* rtspSessionUrl, uint16_t* por
 
     // Skip the colon
     portNumberStart++;
+
+    // §REVIEW-1215 R089：冒號後面還有 ']' 代表這個冒號在 IPv6 字面值裡面（URL 是中括號包住的 IPv6 位址、沒帶埠），
+    // 不是埠的分隔；照舊解析會把 "1]" 當成埠 1。帶埠的 [v6]:port 與 host:port 不受影響。
+    if (strchr(portNumberStart, ']') != NULL) {
+        return false;
+    }
 
     // Validate the port number
     long int rawPort = strtol(portNumberStart, NULL, 10);
@@ -445,6 +454,8 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     StreamConfig.packetSize -= StreamConfig.packetSize % 16;
 
     // §REVIEW-1119：負值取 16 的餘數仍是負的，== 0 擋不住。
+    // §REVIEW-1215 R077：不修——16～48 這種放不下 payload 的值這裡不擋。這個值來自使用者設定（--packet-size），
+    // 在這裡加下限等於新增一個設定門檻；加密的場次 SdpGenerator 已經會擋，沒加密的只是連上後沒有影像而逾時。
     if (StreamConfig.packetSize <= 0) {
         Limelog("Invalid packet size specified\n");
         err = -1;

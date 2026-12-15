@@ -150,6 +150,9 @@ int lcEnumNetInterfaces(PLC_NET_INTERFACE out, int maxCount) {
             memset(&out[count], 0, sizeof(out[count]));
             WideCharToMultiByte(CP_UTF8, 0, adapter->FriendlyName, -1,
                                 out[count].name, LC_NETIF_MAX_NAME, NULL, NULL);
+            // §REVIEW-1215 R079：介面名稱轉成 UTF-8 超過緩衝區時 WideCharToMultiByte 會失敗，而且不保證補結尾；
+            // 強制收尾，後面把 name 當 C 字串用才不會讀過界（同一張網卡每次列舉截出來的名稱都一樣）。
+            out[count].name[LC_NETIF_MAX_NAME - 1] = 0;
             // §REVIEW-1103：IPv6 位址要用 IPv6 的介面索引與 metric（停用 IPv4 的介面 IfIndex 是 0）
             out[count].index = (int)adapter->IfIndex;
             if (sa->sa_family == AF_INET6 && adapter->Ipv6IfIndex != 0)

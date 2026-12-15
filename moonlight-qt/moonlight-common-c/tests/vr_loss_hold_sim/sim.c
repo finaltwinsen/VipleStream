@@ -151,8 +151,8 @@ static void fillFirst(uint8_t* p, char t, uint16_t lastLen) {
     const bool vr = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
     const int hs = vr ? VIPLE_VR_FRAME_HEADER_SIZE : 8;
     uint8_t* bs = p + hs;
-    int i;
 
+    // §REVIEW-1215 R083：拿掉沒用到、卻被 (void) 讀取的未初始化區域變數 i
     memset(p, 0xAA, PAYLOAD);
     if (vr) {
         VIPLE_VR_FRAME_HEADER h;
@@ -183,7 +183,6 @@ static void fillFirst(uint8_t* p, char t, uint16_t lastLen) {
         if (t == 'I') memcpy(bs, idr, sizeof(idr));
         else memcpy(bs, pf, sizeof(pf));
     }
-    (void) i;
 }
 
 static void sendFrame(uint32_t n, char t, int k, int mode /* 0 正常、1 中間少一個、2 長度不合理 */) {

@@ -63,11 +63,14 @@ def run_all(variants, sc):
     return [outs[i * k:(i + 1) * k] for i in range(len(sc))]
 
 
-def digest(text):
+def norm(text):
     # 2026-11-15：§K.17 那一行 log 後來多了放棄的原因（" (budget)"／" (deadline)"），時間軸本身沒變。golden 是照改動前的
     # 佇列記的，比對時把這個字尾拿掉（否則 9 個情境只因為這一句的文字不同就算失敗）
-    text = text.replace("giving up (budget)", "giving up").replace("giving up (deadline)", "giving up")
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return text.replace("giving up (budget)", "giving up").replace("giving up (deadline)", "giving up")
+
+
+def digest(text):
+    return hashlib.sha256(norm(text).encode("utf-8")).hexdigest()
 
 
 def load_golden():
@@ -136,6 +139,8 @@ def cmd_three():
         if a is None or b is None or c is None:
             st[4] += 1
             continue
+        # §REVIEW-1215 R083：改動前的參考版沒有 " (budget)"／" (deadline)" 字尾，逐字比對前先做和 digest() 一樣的正規化
+        a, b, c = norm(a), norm(b), norm(c)
         st[1] += a != b
         st[2] += b != c
         st[3] += a != c
@@ -177,6 +182,7 @@ def cmd_diff(index):
     if a is None or c is None:
         print("did not finish")
         return 1
+    a, c = norm(a), norm(c)  # §REVIEW-1215 R083：同 cmd_three，先拿掉放棄原因的字尾再比
     d = list(difflib.unified_diff(a.splitlines(), c.splitlines(), "sim_ref_inline", "sim_final", lineterm="", n=2))
     print("\n".join(d) if d else "identical")
     return 1 if d else 0

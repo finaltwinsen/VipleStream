@@ -23,6 +23,9 @@ bool RandomStateInitialized = false;
 #include <mbedtls/md.h>
 #endif
 
+// §REVIEW-1215 R079：不修——長度剛好是 16 的倍數時這裡不補完整的一個 padding 區塊（標準 PKCS#7 要補），
+// ROUND_TO_PKCS7_PADDED_LEN 也照這個算。這跟上游與既有 host 的行為一致：補上去密文會多 16 bytes，等於改了
+// 上線的內容，而且所有照這個巨集配置的緩衝區都要跟著加大。只有 Gen 7 以前的 CBC 輸入加密會走到。
 static int addPkcs7PaddingInPlace(unsigned char* plaintext, int plaintextLen) {
     int paddedLength = ROUND_TO_PKCS7_PADDED_LEN(plaintextLen);
     unsigned char paddingByte = (unsigned char)(16 - (plaintextLen % 16));
@@ -64,6 +67,9 @@ bool PltEncryptMessage(PPLT_CRYPTO_CONTEXT ctx, int algorithm, int flags,
         return false;
     }
 
+    // §REVIEW-1215 R079：不修——mbedTLS 這條路第一次 CBC 呼叫沒帶 CIPHER_FLAG_RESET_IV 時不會套用呼叫端的 IV
+    //（OpenSSL 那條路第一次初始化就帶 IV；解密那邊同理）。所有出貨的建置都用 OpenSSL（USE_MBEDTLS 預設關閉），
+    // 這段沒有任何建置編得到，改了密文會變、卻沒有辦法對著 host 驗證。真的要啟用 mbedTLS 時再一起修、一起驗。
     if (!ctx->initialized) {
         if (mbedtls_cipher_setup(&ctx->ctx, mbedtls_cipher_info_from_values(MBEDTLS_CIPHER_ID_AES, keyLength * 8, cipherMode)) != 0) {
             return false;
@@ -462,15 +468,26 @@ void PltGenerateRandomData(unsigned char* data, int length) {
             // Nothing we can really do here...
             Limelog("Seeding MbedTLS random number generator failed!\n");
             LC_ASSERT(false);
+            // §REVIEW-1215 R079：失敗時把輸出清成 0，呼叫端才不會把沒初始化的堆疊內容送上線
+            if (length > 0) {
+                memset(data, 0, (size_t)length);
+            }
             return;
         }
 
         RandomStateInitialized = true;
     }
 
-    mbedtls_ctr_drbg_random(&CtrDrbgContext, data, length);
+    // §REVIEW-1215 R079：取亂數失敗同樣清成 0（原本沒看回傳值）
+    if (mbedtls_ctr_drbg_random(&CtrDrbgContext, data, length) != 0 && length > 0) {
+        memset(data, 0, (size_t)length);
+    }
 #else
-    RAND_bytes(data, length);
+    // §REVIEW-1215 R079：RAND_bytes 失敗時緩衝區沒被寫，清成 0，呼叫端才不會把沒初始化的堆疊內容送上線。
+    //（mbedTLS 那條路首次初始化沒有同步的問題沒有處理：出貨的建置不用 mbedTLS，編不到也驗不了。）
+    if (RAND_bytes(data, length) != 1 && length > 0) {
+        memset(data, 0, (size_t)length);
+    }
 #endif
 }
 
@@ -485,8 +502,11 @@ void PltHmac256(const unsigned char* key, int keyLength,
     }
     // Single-shot HMAC; mbedtls_md_hmac is thread-safe when given
     // caller-owned temporaries like this.
-    mbedtls_md_hmac(info, key, (size_t)keyLength,
-                    data, (size_t)dataLength, out);
+    // §REVIEW-1215 R079：失敗時 out 沒被寫，清成 0（與上面 info == NULL 以及 OpenSSL 那條路一致）
+    if (mbedtls_md_hmac(info, key, (size_t)keyLength,
+                        data, (size_t)dataLength, out) != 0) {
+        memset(out, 0, 32);
+    }
 #else
     unsigned int out_len = 0;
     HMAC(EVP_sha256(), key, keyLength, data, (size_t)dataLength,

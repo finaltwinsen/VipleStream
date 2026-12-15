@@ -1023,7 +1023,8 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
 
     // This could happen in an OOM condition, but it could also mean the FEC data
     // that we fed to reed_solomon_new() is bogus, so we'll assert to get a better look.
-    LC_ASSERT(rs != NULL);
+    // §REVIEW-1215 R081：拿掉這裡的 LC_ASSERT(rs != NULL)——shard 數來自封包的 fecInfo（網路輸入），data＋parity 超過
+    // 255 時 reed_solomon_new 就回 NULL；帶 LC_DEBUG 的建置（Android 的 debug 版）assert 會直接中止。下面的 runtime 處理照舊
     if (rs == NULL) {
         ret = -3;
         goto cleanup;
@@ -3020,6 +3021,9 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         if (peekFrame == queue->currentFrameNumber) {
             // The missing shard arrived! Process it for the old frame first,
             // then all deferred packets (they belong to the next frame).
+            // §REVIEW-1215 R081：不修——這裡只比幀號就放行延後的封包，重複封包、別的 FEC block 或 FEC 驗證失敗時舊幀
+            // 其實還沒完成，會比寬限期早放棄。改成「舊幀真的前進才 flush」會改變 K.17 寬限與補包的時序；
+            // tests/vr_repair_sim 的 golden 是逐字比對這個佇列的時間軸，要重產基準並在頭盔上實跑才知道有沒有副作用
             int ret = RtpvAddPacketInternal(queue, packet, length, packetEntry);
             graceFlush(queue, true, NULL);
             return ret;

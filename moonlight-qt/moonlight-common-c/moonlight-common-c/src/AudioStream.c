@@ -349,6 +349,13 @@ static void decodeInputData(PQUEUED_AUDIO_PACKET packet) {
 
     lastSeq = rtp->sequenceNumber;
 
+    // §REVIEW-1215 R077：只有 RTP 標頭、沒有 payload 的封包（或 FEC 還原出長度 0 的區塊）當成遺失處理，
+    // 不再往下讀 rtp + 1（那裡已經是配置的尾端）。release 版原本就是拿長度 0 去解碼，結果同樣是補償一格。
+    if (packet->header.size <= (int)sizeof(*rtp)) {
+        AudioCallbacks.decodeAndPlaySample(NULL, 0);
+        return;
+    }
+
     if (AudioEncryptionEnabled) {
         // We must have room for the AES padding which may be written to the buffer
         unsigned char decryptedOpusData[ROUND_TO_PKCS7_PADDED_LEN(MAX_PACKET_SIZE)];
@@ -373,6 +380,12 @@ static void decodeInputData(PQUEUED_AUDIO_PACKET packet) {
             // 殘留封包用的是舊金鑰）。release 版本來就只是丟掉這包；上游在
             // 這裡還有 LC_ASSERT_VT(false)，debug 版會直接 abort，拿掉。
             Limelog("Failed to decrypt audio packet (sequence number: %u)\n", rtp->sequenceNumber);
+            return;
+        }
+
+        // §REVIEW-1215 R077：解密後長度是 0（整包只有 padding）時 decryptedOpusData 沒被寫過，同樣當成遺失
+        if (dataLength <= 0) {
+            AudioCallbacks.decodeAndPlaySample(NULL, 0);
             return;
         }
 

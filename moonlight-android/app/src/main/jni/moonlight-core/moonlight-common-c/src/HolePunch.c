@@ -52,6 +52,9 @@ int LiHolePunch(const char *serverAddr, unsigned short serverPort,
     char recvBuf[256];
 
     // 新連線或重試前先將殘留 port 歸零，防止未成功 punch 時殘留舊 port
+    // §REVIEW-1215 R078：不成立——這裡清的是「上一次呼叫」留下的埠。這一次沒等到 ACK 時 LocalControlPort 仍留著剛綁的埠
+    // 沒有害處：SYN 已經從這個埠送出去，NAT 的對外映射還在，ENet 沿用它反而吃得到；綁不上時 startControlStream 會退回
+    // OS 指派的埠。
     LocalControlPort = 0;
 
     if (!serverAddr || serverPort == 0 || !serverUuid || !clientUuid) {
@@ -133,6 +136,10 @@ int LiHolePunch(const char *serverAddr, unsigned short serverPort,
                res->ai_addr, (int)res->ai_addrlen);
 
         /* Wait for ACK */
+        // §REVIEW-1215 R078：不修——ACK 只比對 UUID、不看來源位址，也沒有每次嘗試的 nonce，區網上看得到 SYN 的人可以
+        // 偽造或重放。加 nonce 要改封包內容，已發佈的 server 不會帶回來；比對來源位址則會擋掉多網卡或 hairpin NAT 下
+        // server 從另一個位址回 ACK 的情況，要有實際的 NAT 環境才驗得了。偽造成功的後果只是誤判打洞成功，
+        // 之後 ENet 連不上、照一般連線失敗處理，拿不到場次金鑰。
         int n = recvfrom(sock, recvBuf, sizeof(recvBuf), 0, NULL, NULL);
         /* §REVIEW-1103：現有 server 的 ACK 只回前 38 bytes（不含 timestamp），
          * 要求完整 42 bytes 會讓打洞永遠失敗。這裡只讀到 UUID，到 timestamp 之前就夠，

@@ -79,6 +79,9 @@ void LbqSignalQueueUserWake(PLINKED_BLOCKING_QUEUE queueHead) {
 }
 
 int LbqGetItemCount(PLINKED_BLOCKING_QUEUE queueHead) {
+    // §REVIEW-1215 R079：不修——這裡不拿鎖讀 currentSize，形式上是 data race，讀到的值可能慢一拍。呼叫端
+    //（LiGetPendingAudioFrames／LiGetPendingVideoFrames）只拿它當估計值，而且可能在佇列初始化之前或銷毀之後被 app
+    // 呼叫：加鎖會去鎖一個還沒建立或已經刪掉的 mutex，比現在糟。
     return queueHead->currentSize;
 }
 
@@ -124,6 +127,8 @@ int LbqOfferQueueItem(PLINKED_BLOCKING_QUEUE queueHead, void* data, PLINKED_BLOC
     if (wasEmpty) {
         // Only call PltSignalConditionVariable() when transitioning from
         // empty -> non-empty to avoid a useless syscall for each new entry.
+        // §REVIEW-1215 R079：不成立——只在空變非空時叫醒一個等待者，多個消費者同時等才會漏叫；這個程式庫裡每個佇列
+        // 都只有一條執行緒在 LbqWaitForQueueElement。哪天有佇列要給兩條以上的執行緒等，這裡要改成每次都 signal。
         PltSignalConditionVariable(&queueHead->cond);
     }
 

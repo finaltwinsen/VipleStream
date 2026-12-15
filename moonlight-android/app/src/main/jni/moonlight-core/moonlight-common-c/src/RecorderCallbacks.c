@@ -59,7 +59,13 @@ static int recDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
         PLENTRY entry = decodeUnit->bufferList;
         while (entry != NULL) {
             if (entry->data != NULL && entry->length > 0) {
-                fwrite(entry->data, 1, entry->length, videoFile);
+                // §REVIEW-1215 R080：寫入失敗（磁碟滿等）就印一次、關檔並停止錄影，不再默默寫出殘缺的檔；串流照常
+                if (fwrite(entry->data, 1, entry->length, videoFile) != (size_t)entry->length) {
+                    Limelog("Video recording stopped: write failed\n");
+                    fclose(videoFile);
+                    videoFile = NULL;
+                    break;
+                }
             }
             entry = entry->next;
         }
@@ -109,7 +115,12 @@ static void recArCleanup(void)
 static void recArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
     if (audioFile != NULL && sampleData != NULL && sampleLength > 0) {
-        fwrite(sampleData, 1, sampleLength, audioFile);
+        // §REVIEW-1215 R080：同上，寫入失敗就停止錄音
+        if (fwrite(sampleData, 1, sampleLength, audioFile) != (size_t)sampleLength) {
+            Limelog("Audio recording stopped: write failed\n");
+            fclose(audioFile);
+            audioFile = NULL;
+        }
     }
 
     if (realArCallbacks.decodeAndPlaySample != NULL) {

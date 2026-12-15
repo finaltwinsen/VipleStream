@@ -80,6 +80,13 @@ unsigned short LiGetPortFromPortFlagIndex(int portFlagIndex)
 
 void LiStringifyPortFlags(unsigned int portFlags, const char* separator, char* outputBuffer, int outputBufferLength)
 {
+    // §REVIEW-1215 R077：沒有緩衝區就不寫；沒有對應埠的保留位（例如全 1 的 ML_TEST_RESULT_INCONCLUSIVE）先遮掉，
+    // 否則 LiGetPortFromPortFlagIndex 會在 debug 版斷言、release 版印出 "TCP 0"。
+    if (outputBuffer == NULL || outputBufferLength <= 0) {
+        return;
+    }
+    portFlags &= VALID_PORT_FLAG_MASK;
+
     // Initialize the output buffer to an empty string
     outputBuffer[0] = 0;
 
@@ -92,10 +99,16 @@ void LiStringifyPortFlags(unsigned int portFlags, const char* separator, char* o
     for (int i = 0; i < PORT_FLAGS_MAX_COUNT; i++) {
         if (portFlags & (1U << i)) {
             const char* protoStr = LiGetProtocolFromPortFlagIndex(i) == IPPROTO_UDP ? "UDP" : "TCP";
-            offset += snprintf(&outputBuffer[offset], outputBufferLength - offset, "%s%s %u",
-                               offset != 0 ? separator : "",
-                               protoStr,
-                               LiGetPortFromPortFlagIndex(i));
+            int written = snprintf(&outputBuffer[offset], outputBufferLength - offset, "%s%s %u",
+                                   offset != 0 ? separator : "",
+                                   protoStr,
+                                   LiGetPortFromPortFlagIndex(i));
+            if (written < 0) {
+                // §REVIEW-1215 R077：snprintf 失敗時不把負值加進 offset，字串在這裡收尾
+                outputBuffer[offset] = 0;
+                break;
+            }
+            offset += written;
             if (outputBufferLength - offset <= 0) {
                 // snprintf() will return the desired length if the buffer is too small,
                 // so it is possible for this calculation to be negative.

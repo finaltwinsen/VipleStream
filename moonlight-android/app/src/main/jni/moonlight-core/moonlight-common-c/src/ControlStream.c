@@ -743,6 +743,9 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
     // requestInvalidateReferenceFrames 的 §FRZ-B3 防衛之前就 SIGABRT；
     // release 版則把反轉 tuple 排進佇列、聚合後才被 §FRZ-B3 攔下改送 IDR。
     // 這裡直接改要 IDR，兩種建置行為一致，也不讓反轉 tuple 污染聚合範圍。
+    // §REVIEW-1215 R078：不修——這裡、requestInvalidateReferenceFrames 與聚合處都用一般的無號比較，幀號跨過 2^32
+    //（240 fps 要連續串流約 207 天）時合法範圍會被當成反轉而改送 IDR。改成 isBefore32 之後會把數值上 start > end 的
+    // 範圍送上線，已發佈的 server 收到這種範圍怎麼處理沒有驗過；現況的後果只是多要一張 IDR。
     if (startFrame > endFrame) {
         static uint64_t lastInvalidTupleLogMs;
         uint64_t nowMs = PltGetMillis();
@@ -764,11 +767,16 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
                 .endFrame = endFrame,
                 .invalidate = true,
             };
-            if (LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry) == LBQ_BOUND_EXCEEDED) {
+            // §REVIEW-1215 R089：收場時佇列已經 shutdown，offer 回 LBQ_INTERRUPTED 而且不接管節點，這時也要 free
+            int offerErr = LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry);
+            if (offerErr == LBQ_BOUND_EXCEEDED) {
                 // Too many invalidation tuples, so we need an IDR frame now
                 Limelog("RFI range list reached maximum size limit\n");
                 free(qfit);
                 LiRequestIdrFrame();
+            }
+            else if (offerErr != LBQ_SUCCESS) {
+                free(qfit);
             }
         }
         else {
@@ -1860,12 +1868,17 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
                 .startFrame = frameIndex,
                 .invalidate = false,
             };
-            if (LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry) == LBQ_BOUND_EXCEEDED) {
+            // §REVIEW-1215 R089：同 queueFrameInvalidationTuple，佇列 shutdown 之後 offer 不接管節點，要自己 free
+            int offerErr = LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry);
+            if (offerErr == LBQ_BOUND_EXCEEDED) {
                 // This shouldn't happen and indicates that something has gone wrong with the queue
                 LC_ASSERT(false);
                 Limelog("Couldn't queue LTR ACK because the list has reached maximum size limit\n");
                 free(qfit);
                 LiRequestIdrFrame();
+            }
+            else if (offerErr != LBQ_SUCCESS) {
+                free(qfit);
             }
         }
     }
@@ -1881,7 +1894,9 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
     PQUEUED_FRAME_FEC_STATUS queuedFecStatus = malloc(sizeof(*queuedFecStatus));
     if (queuedFecStatus != NULL) {
         queuedFecStatus->fecStatus = *fecStatus;
-        if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) == LBQ_BOUND_EXCEEDED) {
+        // §REVIEW-1215 R089：佇列滿或已經 shutdown（LBQ_INTERRUPTED）都沒被接管，一律 free 後返回，
+        // 也不往下設 fecFlushPending（那一筆不在佇列裡）
+        if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) != LBQ_SUCCESS) {
             free(queuedFecStatus);
             return;
         }
@@ -2499,6 +2514,10 @@ static bool sendMessageTcp(short ptype, short paylen, const void* payload) {
     bool ret;
 
     LC_ASSERT(AppVersionQuad[0] < 5);
+
+    // §REVIEW-1215 R078：不修——Gen 3／4 的 TCP 控制流沒有序列化（lossStats、IDR、RFI 各自寫同一個 ctlSock，
+    // 要回覆的還會各自讀）。要修得用一把鎖包住「寫出＋讀回覆」，而讀回覆是阻塞的，收場時會卡住其他要送的執行緒；
+    // 這一代的 host 已經找不到可以實測的，改了沒辦法確認沒有把它弄壞。
 
     // §REVIEW-1119：加密路徑已擋負的 paylen。這裡 short 轉成 size_t 會把 malloc 配太小，memcpy 寫過界。
     if (paylen < 0) {
@@ -3417,6 +3436,9 @@ enet_main_loop:
                 // 既有 HDR 狀態不變（BbGet 失敗會把輸出清成 0，就地寫會把模式關掉或寫成半包）。
                 // 不加鎖：LiGetHdrMetadata 可能在控制串流初始化之前或銷毀之後被呼叫，
                 // 這個檔案的 mutex 活不過那段時間。發布是整份結構賦值。
+                // §REVIEW-1215 R078／R089：不修——整份結構賦值不是不可分割的，解碼執行緒（每幀讀一次）可能在 HDR 資訊
+                // 更新的那一幀讀到新舊欄位混合的 metadata。每個欄位是獨立的 16 位元值，不會出現半個值；下一幀就是完整的
+                // 新值，setHdrMode callback 也排在發布之後才讀。改成 seqlock 要在每幀的讀取上加重試，只換掉那一幀的差異。
                 hdrOk = BbGet8(&bb, &enableByte);
                 if (hdrOk && IS_SUNSHINE()) {
                     SS_HDR_METADATA parsed;
@@ -4440,6 +4462,9 @@ static void lossStatsThreadMain(void* context) {
                                       false)) {
                 free(lossStatsPayload);
                 Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
+                // §REVIEW-1215 R078：不修——這條舊版分支（host 版本低於 7.1.415、不是 Sunshine）沒有像上面的定期 ping 分支
+                // 那樣看 enetReconnectPending／sgSendFailGrace，控制連線重連期間送失敗會直接結束整場。只有這麼舊的
+                // GFE 才走得到，沒有這種 host 可以實測；照上面的分支改寫會動到它結束場次的條件，驗不了就不動。
 #ifdef VIPLE_MPQUIC
                 if (!quicControlFallbackAvailable() && vrLinksAlive()) {
                     return;  // §VR-LINK-GRACE：多連線還活著，這則丟掉、不結束 session
@@ -5440,6 +5465,8 @@ int LiGetAudioHeartbeatClass(void) {
 }
 
 int LiGetServerAudioStatus(uint32_t* seq) {
+    // §REVIEW-1215 R089：不修——回傳的狀態可能比 seq 新一版（兩次讀之間剛好有更新），呼叫端下一輪會把同一個狀態
+    // 再報一次，不會漏報。要讓兩者同版得把寫端改成奇偶 seqlock，seq 的數值意義會變；多印一行不值得動它。
     if (seq != NULL) {
         *seq = serverAudioStatusSeq;
         VIPLE_ACQUIRE_FENCE();  // 看到新的 seq 之後讀到的狀態不會比它舊

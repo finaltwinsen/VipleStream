@@ -88,7 +88,8 @@ reed_solomon *reed_solomon_new_static(void *buf, size_t len, int ds, int ps)
 {
     reed_solomon *rs = buf;
 
-    if ((ds + ps) > DATA_SHARDS_MAX || ds <= 0 || ps <= 0)
+    // §REVIEW-1215 R077：先各自檢查上限再相加，避免 ds + ps 的 int 溢位繞過檢查後配置過小、初始化迴圈寫出界
+    if (ds <= 0 || ps <= 0 || ds > DATA_SHARDS_MAX || ps > DATA_SHARDS_MAX || (ds + ps) > DATA_SHARDS_MAX)
         return NULL;
 
     if (len < reed_solomon_bufsize(ds, ps))
@@ -130,6 +131,8 @@ void reed_solomon_release(reed_solomon *rs)
         free(rs);
 }
 
+// §REVIEW-1215 R077：不修——decode／encode 不檢查 bs <= 0、new_static 不檢查 buf == NULL：第三方原始碼，行為跟上游一致；
+// 呼叫端的 bs 來自封包長度，bs == 0 目前是不做事就回成功，加檢查會改這個回傳值
 int reed_solomon_decode(reed_solomon *rs, u8 **data, u8 *marks, int nr_shards, int bs)
 {
     if (nr_shards < rs->ts)

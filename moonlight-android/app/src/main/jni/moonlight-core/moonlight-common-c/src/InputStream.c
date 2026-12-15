@@ -602,6 +602,9 @@ static void inputSendThreadProc(void* context) {
                     if (sendResult == INPUT_SEND_WAIT_RECONNECT) {
                         // §REVIEW-1103：跳去重連等待前要清 dirty，否則 LiSendMouseMoveEvent
                         // 看到 dirty 只累加 delta、不再排封包，重連後相對滑鼠整場不動。
+                        // §REVIEW-1215 R078：不修——這一筆已經從狀態扣掉的位移（累計模式則是已經併進 RelCum 的那一筆）
+                        // 在這裡丟掉、重連後不補送。重連至少要等 500 ms，補送會讓游標在連線回來時突然跳一段早就過時的位移；
+                        // 累計模式下一次移動送出的累計值本來就含這一段。這也屬於輸入封包的送出行為，不動。
                         PltLockMutex(&batchedInputMutex);
                         currentRelativeMouseState.dirty = false;
                         PltUnlockMutex(&batchedInputMutex);

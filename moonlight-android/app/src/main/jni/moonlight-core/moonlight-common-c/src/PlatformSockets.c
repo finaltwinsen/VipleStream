@@ -604,7 +604,8 @@ int getLocalAddressByUdpConnect(const struct sockaddr_storage* targetAddr, SOCKA
     }
 
     memcpy(&connAddr, targetAddr, targetAddrLen);
-    SET_PORT(&connAddr, RtspPortNumber);
+    // §REVIEW-1215 R079：用呼叫端給的 targetPort（原本寫死全域 RtspPortNumber；唯一的呼叫端傳的就是它，行為不變）
+    SET_PORT(&connAddr, targetPort);
 
     if (connect(udpSocket, (struct sockaddr*)&connAddr, targetAddrLen) < 0) {
         int err = LastSocketError();

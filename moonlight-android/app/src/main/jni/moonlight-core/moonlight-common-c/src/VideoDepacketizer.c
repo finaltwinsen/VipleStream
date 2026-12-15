@@ -425,6 +425,8 @@ static void dropFrameStateFrom(int caller) {
     LC_ASSERT(!decodingFrame);
 
     // We're dropping frame state now
+    // §REVIEW-1215 R082：不成立——這裡會清掉 decoder 執行緒剛用 videoDepacketizerHoldForIdr 設的旗標，但不會漏掉停送：
+    // 那個要求只在 vrLossHold 的場次才設，而這一次呼叫在 vrLossHold 下一定進入等 IDR（下面的 holdForIdr／!idrFrameProcessed）
     dropStatePending = false;
 
     bool wasWaiting = waitingForIdrFrame;
@@ -1419,6 +1421,10 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             }
         }
         else if (APP_VERSION_AT_LEAST(7, 1, 415)) {
+            // §REVIEW-1215 R082：不修——VR 的 24 B（0x81）／32 B（0x82）表頭只在這個 appversion 區間解析，靠的是 server
+            // 回報的版本固定落在這裡；server 把版本改到 7.1.446 以上時 VR 表頭會被當成 41／44 B。改成「VR 場次只看
+            // 第一個位元組」是改 wire 的解析規則，已發佈的 server 與 client 都照現在的版本區間互通；server 要動
+            // 回報的版本時必須連同這裡一起改
             // [7.1.415, 7.1.446) uses 2 different header lengths based on the first byte:
             // 0x01 indicates an 8 byte header
             // 0x81 indicates a 24 byte header

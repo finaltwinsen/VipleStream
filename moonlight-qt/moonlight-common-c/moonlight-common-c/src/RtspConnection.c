@@ -537,6 +537,9 @@ Exit:
     return ret;
 }
 
+// §REVIEW-1215 R081：不修——回應的 CSeq 沒有和請求比對，加密 RTSP 的回應也只驗 GCM tag、不檢查序號遞增（同一場內
+// 的合法回應可被中間人重放或對調）。開始比對等於改握手的接受條件：已發佈的 server（含舊版與 GFE 相容路徑）回的
+// CSeq 與加密序號是否每一步都對得上，沒有逐版實測過；對不上就連不上線。要先用各版 server 抓握手記錄確認再加
 static bool transactRtspMessage(PRTSP_MESSAGE request, PRTSP_MESSAGE response, bool expectingPayload, int* error) {
     if (ConnectionInterrupted) {
         *error = -1;
@@ -799,7 +802,8 @@ static int parseOpusConfigurations(PRTSP_MESSAGE response) {
             // Parse the normal quality Opus config
             err = parseOpusConfigFromParamString(paramStart, channelCount, &NormalQualityOpusConfig);
             if (err != 0) {
-                LC_ASSERT(err == 0);
+                // §REVIEW-1215 R081：拿掉 LC_ASSERT(err == 0)——server 的 SDP 是網路輸入，格式不對照常回錯誤即可
+                //（帶 LC_DEBUG 的建置——例如 Android 的 debug 版——assert 會直接中止）
                 return err;
             }
 
@@ -828,7 +832,7 @@ static int parseOpusConfigurations(PRTSP_MESSAGE response) {
                 // Parse the high quality Opus config
                 err = parseOpusConfigFromParamString(paramStart, channelCount, &HighQualityOpusConfig);
                 if (err != 0) {
-                    LC_ASSERT(err == 0);
+                    // §REVIEW-1215 R081：同上，拿掉 LC_ASSERT(err == 0)
                     return err;
                 }
 
