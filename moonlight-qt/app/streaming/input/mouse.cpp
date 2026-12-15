@@ -365,6 +365,8 @@ void SdlInputHandler::handleXrPointer(uint16_t u16, uint16_t v16)
 
 void SdlInputHandler::handleXrButton(int button, bool pressed)
 {
+    // §REVIEW-1215 R055：呼叫端只有 session.cpp 的 XR inputSink（xrinput 只送 BUTTON_LEFT／BUTTON_RIGHT），
+    // 不是外部輸入，不需再加白名單。
     LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
 }
 
@@ -394,6 +396,7 @@ void SdlInputHandler::handleXrKey(int vk, bool down, uint8_t modifiers, uint8_t 
             return;
         }
     }
+    // §REVIEW-1215 R055：vk 只來自 XrKeyboard 表的鍵值／修飾鍵常數（不是外部輸入），短整數轉型安全。
     LiSendKeyboardEvent2((short)vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, (char)modifiers, (char)flags);
 }
 

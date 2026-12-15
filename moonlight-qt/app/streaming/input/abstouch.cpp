@@ -7,6 +7,9 @@
 
 #include <QtMath>
 
+#include <cstdint>
+#include <mutex>
+
 // How long the fingers must be stationary to start a right click
 #define LONG_PRESS_ACTIVATION_DELAY 650
 
@@ -19,13 +22,33 @@
 // How far the finger can move before it can override the double tap deadzone
 #define DOUBLE_TAP_DEAD_ZONE_DELTA 0.025f
 
-Uint32 SdlInputHandler::longPressTimerCallback(Uint32, void*)
+// §REVIEW-1215 R055：SDL 計時器回呼在背景執行緒執行，SDL_RemoveTimer 不等待已在執行的回呼。
+// 長按回呼與 FINGERUP 的放開事件用 mutex 序列化，每次啟動帶一個 token；取消／銷毀時 token
+// 失效，晚到的回呼就不會再送 RIGHT 按下蓋掉剛送出的放開事件。
+static std::mutex g_LongPressMutex;
+static uint32_t g_LongPressToken = 0;
+
+Uint32 SdlInputHandler::longPressTimerCallback(Uint32, void* param)
 {
+    const uint32_t token = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(param));
+    std::lock_guard<std::mutex> lock(g_LongPressMutex);
+    if (token == 0 || g_LongPressToken != token) {
+        return 0;
+    }
+    g_LongPressToken = 0;   // one-shot
+
     // Raise the left click and start a right click
     LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
 
     return 0;
+}
+
+void SdlInputHandler::cancelLongPressTimer()
+{
+    // §REVIEW-1215 R055：解構時讓背景回呼的 token 失效
+    std::lock_guard<std::mutex> lock(g_LongPressMutex);
+    g_LongPressToken = 0;
 }
 
 void SdlInputHandler::disableTouchFeedback()
@@ -187,6 +210,10 @@ void SdlInputHandler::emulateAbsoluteFingerEvent(SDL_TouchFingerEvent* event)
 
     if (qSqrt(qPow(event->x - m_LastTouchDownEvent.x, 2) + qPow(event->y - m_LastTouchDownEvent.y, 2)) > LONG_PRESS_ACTIVATION_DELTA) {
         // Moved too far since touch down. Cancel the long press timer.
+        {
+            std::lock_guard<std::mutex> lock(g_LongPressMutex);
+            g_LongPressToken = 0;
+        }
         SDL_RemoveTimer(m_LongPressTimer);
         m_LongPressTimer = 0;
     }
@@ -207,10 +234,16 @@ void SdlInputHandler::emulateAbsoluteFingerEvent(SDL_TouchFingerEvent* event)
         m_LastTouchDownEvent = *event;
 
         // Start/restart the long press timer
+        uint32_t token;
+        {
+            std::lock_guard<std::mutex> lock(g_LongPressMutex);
+            if (++g_LongPressToken == 0) g_LongPressToken = 1;
+            token = g_LongPressToken;
+        }
         SDL_RemoveTimer(m_LongPressTimer);
         m_LongPressTimer = SDL_AddTimer(LONG_PRESS_ACTIVATION_DELAY,
                                         longPressTimerCallback,
-                                        nullptr);
+                                        reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
 
         // Left button down on finger down
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
@@ -218,14 +251,19 @@ void SdlInputHandler::emulateAbsoluteFingerEvent(SDL_TouchFingerEvent* event)
     else if (event->type == SDL_FINGERUP) {
         m_LastTouchUpEvent = *event;
 
-        // Cancel the long press timer
-        SDL_RemoveTimer(m_LongPressTimer);
-        m_LongPressTimer = 0;
+        // Cancel the long press timer and release buttons under the same lock as the
+        // callback so a late callback cannot press RIGHT after this release
+        {
+            std::lock_guard<std::mutex> lock(g_LongPressMutex);
+            g_LongPressToken = 0;
+            SDL_RemoveTimer(m_LongPressTimer);
+            m_LongPressTimer = 0;
 
-        // Left button up on finger up
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            // Left button up on finger up
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
 
-        // Raise right button too in case we triggered a long press gesture
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+            // Raise right button too in case we triggered a long press gesture
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>    // feature 請求佇列（唯一的鎖；絕不在 hidapi 呼叫期間持有）
 
 // §SC-HID: Steam Controller raw-HID passthrough (client side)
@@ -33,6 +34,17 @@
 // 抓到卡死裝置並拒絕啟動。
 
 struct ScHidThreadCtx;   // 讀取執行緒的 context（sc_hid.cpp 內定義；由執行緒自己擁有）
+
+// §REVIEW-1215 R055：被遺棄的讀取執行緒可能在 Session 解構後才從卡住的 hidapi 呼叫醒來。
+// 以前它讀寫 this->m_running/m_gen/m_lastOp，那些欄位隨著物件一起釋放。現在把這些欄位搬進
+// 由 ScHidPassthrough 與執行緒的 ctx 共同持有（shared_ptr）的小控制區塊：執行緒醒來只讀這裡的
+// atomic 判斷停止／世代，確認仍有效之前不碰 this（執行緒的 ctx 在遺棄時漏掉，控制區塊就跟著存活）。
+struct ScHidShared {
+    std::atomic<bool> running{false};
+    std::atomic<uint32_t> gen{0};
+    std::atomic<int> lastOp{0};          // 對應 ScHidPassthrough::LastOp
+    std::atomic<Uint32> lastOpTick{0};
+};
 
 class ScHidPassthrough {
 public:
@@ -119,20 +131,17 @@ private:
     std::atomic<int> m_devCount{0};
     SDL_Thread* m_thread = nullptr;
     ScHidThreadCtx* m_threadCtx = nullptr;      // 正常 join 後 stop() 釋放；遺棄時連同執行緒一起漏掉
-    std::atomic<bool> m_running{false};
+    // §REVIEW-1215 R055：running／gen／lastOp 放在與讀取執行緒共用的控制區塊（見 ScHidShared）
+    std::shared_ptr<ScHidShared> m_ctl;
     std::atomic<bool> m_devicesGone{false};     // §SC-HOTPLUG：見 devicesGone()
     Uint32 m_hidChangeCount = 0;                // §SC-HOTPLUG：hidDevicesChanged() 的基準
     bool m_hidChangeCountValid = false;
-    // 世代：每次 prepare() +1。被遺棄的執行緒醒來後比對世代不符就退出，不碰任何成員。
-    std::atomic<uint32_t> m_gen{0};
     bool m_abandoned = false;                   // 上一場 stop() 逾時遺棄了執行緒＋handle（只供 log）
     Uint32 m_stopReqTick = 0;                   // stopNonBlocking() 第一次要求停止的時間（0 = 沒有進行中的要求）
     void stopImpl(Uint32 priorWaitMs);          // priorWaitMs：之前已經等過的時間，從 kStopJoinTimeoutMs 扣掉
 
     // 讀取執行緒目前／最後一次進入的 hidapi 呼叫（stop() 逾時時印出卡在哪一步）
     enum LastOp : int { OpIdle = 0, OpRead = 1, OpSetFeature = 2, OpGetFeature = 3 };
-    std::atomic<int> m_lastOp{OpIdle};
-    std::atomic<Uint32> m_lastOpTick{0};
 
     // §SC-HID Round 1：最近吐 gamepad state（0x42/0x45）的 slot；-1 = 尚未看到。
     // readLoop 讀寫；atomic 只是讓 log／無鎖讀者安全。
@@ -201,19 +210,20 @@ private:
     Uint32 m_lastSetTick = 0;           // 最近一次 SET 的 SDL_GetTicks()（GET op 只在 400 ms 視窗內才輪詢）
 
     // 處理一筆讀到的 input report（讀取執行緒）；回傳是否有轉發給 host
-    bool handleInputReport(int dev, uint8_t* buf, int n);
+    bool handleInputReport(int dev, uint8_t* buf, int n, ScHidShared* ctl, uint32_t gen);
     // 一次 feature 請求的完整流程（讀取執行緒；暖機與 host 請求共用）。
     // pollBudgetMs = SET 的總預算（從進入函式起算、含送 SET 的時間；硬上限）。
     // 回傳 2 = 即時回應、1 = 以快取回覆、0 = 空（空回應一律不送 host，只印 warning）。
     int runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
                           const uint8_t* query, int queryLen,
-                          Uint32 pollBudgetMs, const char* tag);
+                          Uint32 pollBudgetMs, const char* tag, ScHidShared* ctl, uint32_t gen);
     // 在 devs[] 上輪詢 GET_FEATURE(reportId) 直到拿到 type 相符的回應或逾時（讀取執行緒）。
     // 逾時檢查在 dev 迴圈內（每次 GET 前）= 硬上限；type 不符的回應累加 *stolen，
-    // 每次請求最多印 1 行（*stolen 由呼叫者每請求歸零）。stop() 進行中（m_running=false）
-    // 也提前結束。回傳 >0 = resp 已填（byte0 = reportId）並設 *respDev；0 = 逾時。
+    // 每次請求最多印 1 行（*stolen 由呼叫者每請求歸零）。stop() 進行中（running=false）
+    // 或世代不符時也提前結束。回傳 >0 = resp 已填（byte0 = reportId）並設 *respDev；0 = 逾時。
     int pollFeatureResponse(const int* devs, int ndevs, uint8_t reportId, uint8_t expectType,
-                            Uint32 timeoutMs, uint8_t* resp, int* respDev, uint32_t* stolen);
+                            Uint32 timeoutMs, uint8_t* resp, int* respDev, uint32_t* stolen,
+                            ScHidShared* ctl, uint32_t gen);
     // 印一行統計（讀取執行緒）
     void logRxStats(const char* tag);
     void resetStats();

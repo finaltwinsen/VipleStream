@@ -124,8 +124,8 @@ bool Session::testAudio(int audioConfiguration)
     IAudioRenderer* audioRenderer = createAudioRenderer(&opusConfig);
     if (audioRenderer == nullptr) {
         // §AUD-TEST-DIAG（12-03）：匿名 log 裡音訊裝置打不開時看不出是哪個裝置、錯在哪。印出 SDL 的錯誤字串
-        // （WASAPI 失敗時含 HRESULT）、輸出裝置數與預設輸出裝置名稱。名稱可能含使用者自己取的藍牙裝置名
-        // （「某某's AirPods」），以 's 結尾的字遮掉。
+        // （WASAPI 失敗時含 HRESULT）、輸出裝置數與預設輸出裝置資訊。
+        // §REVIEW-1215 R054：裝置名稱可能含使用者的姓名或自訂藍牙名，只認 's 結尾的遮罩不夠；雜湊對應的格式。
         const QString sdlErr = QString::fromUtf8(SDL_GetError());
         const bool needInit = SDL_WasInit(SDL_INIT_AUDIO) == 0;
         if (!needInit || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
@@ -134,13 +134,17 @@ bool Session::testAudio(int audioConfiguration)
             char* name = nullptr;
             SDL_AudioSpec spec;
             if (SDL_GetDefaultAudioInfo(&name, &spec, 0) == 0) {
-                QStringList words = QString::fromUtf8(name ? name : "").split(QLatin1Char(' '));
-                for (QString& w : words) {
-                    if (w.endsWith(QStringLiteral("'s")) || w.endsWith(QStringLiteral("’s"))) {
-                        w = QStringLiteral("<name>'s");
-                    }
+                // §REVIEW-1215 R054：不輸出原始裝置名稱，改印 FNV-1a 短雜湊以便區分裝置
+                const QByteArray rawName(name ? name : "");
+                quint32 hash = 2166136261u;
+                for (char ch : rawName) {
+                    hash ^= static_cast<quint8>(ch);
+                    hash *= 16777619u;
                 }
-                defName = QStringLiteral("\"%1\" %2ch %3Hz").arg(words.join(QLatin1Char(' '))).arg(spec.channels).arg(spec.freq);
+                defName = QStringLiteral("<redacted:%1> %2ch %3Hz")
+                              .arg(hash, 8, 16, QLatin1Char('0'))
+                              .arg(spec.channels)
+                              .arg(spec.freq);
                 SDL_free(name);
             }
             else {
@@ -226,6 +230,8 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
     }
 
     if (s_ActiveSession->m_AudioRenderer != nullptr) {
+        // §REVIEW-1215 R054：samplesPerFrame 由 moonlight-common-c 本地設定為 48*AudioPacketDuration
+        // （SdpGenerator.c 只會填 5 或 10 → 240／480），主機無法讓它變 0，frameSize 不會除以零
         int sampleSize = s_ActiveSession->m_AudioRenderer->getAudioBufferSampleSize();
         int frameSize = sampleSize * s_ActiveSession->m_ActiveAudioConfig.channelCount;
         int desiredBufferSize = frameSize * s_ActiveSession->m_ActiveAudioConfig.samplesPerFrame;

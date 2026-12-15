@@ -215,6 +215,10 @@ bool StreamUtils::hasFastAes()
 
 bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, SDL_Rect* safeArea)
 {
+    // §REVIEW-1215 R058：負 index 會越界讀取顯示器陣列／被 SDL 轉成無號，先拒絕
+    if (displayIndex < 0) {
+        return false;
+    }
 #ifdef Q_OS_DARWIN
 #define MAX_DISPLAYS 16
     CGDirectDisplayID displayIds[MAX_DISPLAYS];
@@ -231,6 +235,10 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
     // native on macOS using the SDL API alone. We'll talk to CoreGraphics to
     // find the correct resolution and match it in our SDL list.
     CFArrayRef modeList = CGDisplayCopyAllDisplayModes(displayIds[displayIndex], nullptr);
+    // §REVIEW-1215 R058：顯示器斷線／睡眠時可能回傳 NULL，不可直接交給 CFArray 函式
+    if (modeList == nullptr) {
+        return false;
+    }
     CFIndex count = CFArrayGetCount(modeList);
     for (CFIndex i = 0; i < count; i++) {
         auto cgMode = (CGDisplayModeRef)(CFArrayGetValueAtIndex(modeList, i));

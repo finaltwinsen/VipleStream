@@ -98,6 +98,9 @@ class Classifier
 public:
     // 影像 render thread 發布了一張。frame thread 抄錄時依序號呼叫；被跳過、沒顯示的也要給。
     // submitUs＝這張影像的 GPU 工作都送出去的時刻（和 pubUs 同一個時鐘）；0＝沒有，這一張不進「不看基準」的計數
+    // §REVIEW-1215 R073：不修——序號從頭算時 m_Ring 不清，find() 最多約 64 張可能撞到舊世代的紀錄。XrContext 重建
+    // XrVideo 時會把整個 LatchDiag 換成新的（m_LatchDiag = LatchDiag()），那條路徑沒有問題；XrVideo 內部有沒有別處
+    // 把發布序號歸零沒有查到底（要在 xrvideo.cpp 追 drainPublished 的序號來源）。後果只是診斷計數取到舊紀錄
     void onPublished(uint64_t seq, int64_t pts90, uint64_t pubUs, uint64_t submitUs = 0)
     {
         Rec& r = m_Ring[m_RingHead++ % kRing];
@@ -211,6 +214,9 @@ public:
             }
             // 否則是早到滑格的後半（上一張提早搶了前一格，這一張回到原位），不另計
         }
+        // §REVIEW-1215 R073：不修——一次位移跨過基準時沒有拆成兩段（例：晚 1 格之後一次往早 3 格，記成 catchup 3
+        // 而不是 catchup 1＋early 2；往晚的方向同理）。只影響 [VIPLE-VR-LDIAG] 的診斷計數、不影響畫面；改了這幾個
+        // 欄位的口徑，新場次的數字就不能和歷次存下來的場次 log 直接比
         else if (shift < 0) {
             if (m_Off > m_OffBase) {
                 add(m_C.catchup, -shift);

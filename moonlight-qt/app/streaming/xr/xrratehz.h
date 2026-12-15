@@ -483,6 +483,9 @@ namespace xrrate {
             // 3. 面板不是我們換的：穩定之後要求 host 跟上。半速中不跟：host 的串流是「更新率 ÷ 2」，144 Hz 半速時跟到 72 Hz
             //    會變成 36 fps（host 的下限是 45），而且 runtime 把這個程式節流成每兩格一張時，半速的 72 fps 本來就對得上；
             //    回到全速之後還不一樣才跟
+            // §REVIEW-1215 R074：不修——這一步沒有看 m_HostRefused／m_PanelUnavailable：自己切換失敗、Reverting 逾時後面板
+            // 還停在目標值時，會再向 host 送一次 Follow。它同時也是「使用者自己在頭盔上改更新率」要走的路，加條件會讓
+            // host 拒絕過一次的場次之後都不跟使用者的手動變更；多送的這一次 Follow 若又被拒，m_FollowRefusedHz 會記住那個值、不會一直重送
             if (m_Div == 1 && m_HostCapable && !sameHz(m_PanelHz, m_HostHz) && !sameHz(m_PanelHz, m_FollowRefusedHz) &&
                 nowUs - m_PanelSinceUs >= kFollowStableUs && m_PanelHz >= 60.0f &&
                 (m_SwitchUs == 0 || nowUs - m_SwitchUs >= kFollowMinGapUs)) {

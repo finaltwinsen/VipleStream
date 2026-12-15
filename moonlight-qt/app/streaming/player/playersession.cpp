@@ -149,6 +149,8 @@ void PlayerSession::start()
 void PlayerSession::requestStop()
 {
     m_Stop.store(true, std::memory_order_release);
+    // §REVIEW-1215 R056：叫停正在跑的 yt-dlp 解析（resolve() 週期檢查這個旗標），避免關閉卡在 45 秒逾時
+    WebResolver::setResolveCancel(true);
     m_Media.abort();
 }
 
@@ -168,6 +170,11 @@ void PlayerSession::post(Cmd c, double v)
 int PlayerSession::run(QString* error)
 {
     m_StartNs = steadyNowNs();
+    // §REVIEW-1215 R056：新的一場先清掉上一場／介面留下的解析取消旗標（先清再查 m_Stop，才不會蓋掉 requestStop 的取消）
+    WebResolver::setResolveCancel(false);
+    if (m_Stop.load(std::memory_order_acquire)) {
+        return 0;
+    }
 
     // ── 1. 開影片（先開：要照幀率選顯示更新率）──
     MediaOptions mo;
@@ -239,9 +246,19 @@ int PlayerSession::run(QString* error)
     const bool web = WebResolver::needsResolve(m_Config.source);
     // YouTube 偶爾給出一開就 403 的影像網址（同一支片重新解析一次就好）：網站來源開失敗時重新解析、再開一次
     for (int attempt = 0;; attempt++) {
+        // §REVIEW-1215 R056：requestStop() 之後不要再重試解析或開新連線
+        if (m_Stop.load(std::memory_order_acquire)) {
+            m_Media.close();
+            return 0;
+        }
         if (web) {
             const uint64_t r0 = steadyNowNs();
             const WebResolver::Result wr = WebResolver::resolve(m_Config.source, 45000);
+            if (m_Stop.load(std::memory_order_acquire)) {
+                // §REVIEW-1215 R056：解析被 requestStop() 取消／期間收到結束要求，直接正常結束
+                m_Media.close();
+                return 0;
+            }
             if (!wr.ok) {
                 *error = wr.error;
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] web resolve failed: %s", qPrintable(wr.error));
@@ -280,6 +297,10 @@ int PlayerSession::run(QString* error)
             break;
         }
         m_Media.close();
+        if (m_Stop.load(std::memory_order_acquire)) {
+            // §REVIEW-1215 R056：open() 是被 abort() 打斷的；close() 會把 m_Abort 清掉，要在重試前就看 m_Stop，不能再跑一輪解析
+            return 0;
+        }
         if (web && attempt == 0) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] open failed (%s): resolving the page again", err.c_str());
             continue;
@@ -287,6 +308,11 @@ int PlayerSession::run(QString* error)
         *error = QString::fromStdString(err);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] open failed: %s", err.c_str());
         return 3;
+    }
+    if (m_Stop.load(std::memory_order_acquire)) {
+        // §REVIEW-1215 R056：開檔期間收到結束要求，不繼續準備播放與 XR
+        m_Media.close();
+        return 0;
     }
     // XR 還要一兩秒才起來：先停住，起來之後才開始播（不然開頭那幾秒的幀全都晚了、聲音先跑）
     m_Media.setPaused(true);
@@ -385,6 +411,11 @@ int PlayerSession::run(QString* error)
         PlayerSession* s;
         ~ProbeStop() { s->stopProbe(); }
     } probeStop{this};
+    if (m_Stop.load(std::memory_order_acquire)) {
+        // §REVIEW-1215 R056：結束要求已到，不再起畫面分析執行緒與 XR
+        m_Media.close();
+        return 0;
+    }
     if (m_DetectPending) {
         MediaOptions po = mo;
         po.enableAudio = false;
@@ -420,6 +451,11 @@ int PlayerSession::run(QString* error)
     m_PanelState.seekable = info.seekable;
 
     // ── 2. XR ──
+    // §REVIEW-1215 R056：requestStop() 之後不建立 XR（bringUp 最多要等 15 秒）
+    if (m_Stop.load(std::memory_order_acquire)) {
+        m_Media.close();
+        return 0;
+    }
     const int preset = std::clamp(m_Config.screenPreset, 0, 2);
     if (m_Config.sharedXr != nullptr) {
         // §VR-SHELL：VR 介面的 session。螢幕先留著介面（載入中），第一張影像要交出去時才換（showVideo）
@@ -454,7 +490,20 @@ int PlayerSession::run(QString* error)
         }
         m_Xr = new XrContext(xo);
         QString xerr;
-        if (!m_Xr->bringUp(15000, &xerr)) {
+        const bool up = m_Xr->bringUp(15000, &xerr);
+        // §REVIEW-1215 R056：bringUp 期間收到結束要求就馬上收尾，不進播放迴圈
+        if (m_Stop.load(std::memory_order_acquire)) {
+            if (up) {
+                m_Xr->shutdown();
+            }
+            if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+                delete m_Xr;
+            }
+            m_Xr = nullptr;
+            m_Media.close();
+            return 0;
+        }
+        if (!up) {
             *error = QStringLiteral("XR: ") + xerr;
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] XR bring-up failed: %s", qPrintable(xerr));
             delete m_Xr;
@@ -465,7 +514,9 @@ int PlayerSession::run(QString* error)
         if (m_Xr->video() == nullptr) {
             *error = QStringLiteral("XR video path unavailable");
             m_Xr->shutdown();
-            delete m_Xr;
+            if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+                delete m_Xr;
+            }
             m_Xr = nullptr;
             m_Media.close();
             return 2;
@@ -494,6 +545,8 @@ int PlayerSession::run(QString* error)
     int lastSerial = -1;
     bool previewPending = false;
     int rc = 0;
+    // §REVIEW-1215 R056：換畫質途中（pipeline 已關）收到結束要求時，收尾沿用關閉前的位置，不可把續播位置存成 0
+    double closedAtPos = -1.0;
     m_WinStartNs = steadyNowNs();
     // --no-xr：假的 120 Hz 格點（挑影像在顯示前 27 ms）
     playersync::Grid fake;
@@ -523,7 +576,8 @@ int PlayerSession::run(QString* error)
             const bool wasPaused = m_Media.paused();
             const std::string oldUrl = mo.url;
             mo.volume = m_Media.volume();
-            if (mo.hwDecode && m_Media.info().decoder.find("v4l2m2m") == std::string::npos) {
+            // §REVIEW-1215 R056：改讀 atomic 的 usesV4l2m2m()，不要在解碼執行緒可能退軟解的同時讀 m_Info.decoder
+            if (mo.hwDecode && !m_Media.usesV4l2m2m()) {
                 // 這一場已經從硬體解碼退回軟體了（同一條串流硬體解不了）：重開時直接用軟體，不要再錯 30 張
                 mo.hwDecode = false;
             }
@@ -532,6 +586,11 @@ int PlayerSession::run(QString* error)
             updatePanel(true);
             const uint64_t r0 = steadyNowNs();
             m_Media.close();
+            if (m_Stop.load(std::memory_order_acquire)) {
+                // §REVIEW-1215 R056：換畫質重開時收到結束要求，不再開新連線（close() 已把 m_Abort 清掉）
+                closedAtPos = pos;
+                break;
+            }
             mo.url = m_WebVideo[to].url.toStdString();
             std::string err;
             bool ok = m_Media.open(mo, &err);
@@ -542,6 +601,11 @@ int PlayerSession::run(QString* error)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] quality %s failed (%s): back to %s",
                             qPrintable(m_WebVideo[to].label), err.c_str(), qPrintable(m_WebVideo[m_WebVideoIdx].label));
                 m_Media.close();
+                if (m_Stop.load(std::memory_order_acquire)) {
+                    // §REVIEW-1215 R056：第一次重開失敗期間收到結束要求，不再退回舊畫質重試
+                    closedAtPos = pos;
+                    break;
+                }
                 mo.url = oldUrl;
                 ok = m_Media.open(mo, &err);
             }
@@ -711,7 +775,7 @@ int PlayerSession::run(QString* error)
 
     // ── 4. 收尾 ──
     logWindow(steadyNowNs(), true);
-    const double pos = m_Media.position();
+    const double pos = closedAtPos >= 0.0 ? closedAtPos : m_Media.position();
     settings.setValue(hkey + QStringLiteral("/source"), m_Config.source);
     settings.setValue(hkey + QStringLiteral("/title"), m_PanelState.title);
     settings.setValue(hkey + QStringLiteral("/position"), m_Ended ? 0.0 : pos);
@@ -732,13 +796,17 @@ int PlayerSession::run(QString* error)
     }
     settings.sync();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] stopped at %.1f s (rc=%d)", pos, rc);
+    // §REVIEW-1215 R056：不修——XrVideo 可能還拿著最後一張 DRM_PRIME 幀，解碼器先釋放後它的緩衝區回呼是否安全要看
+    // FFmpeg v4l2m2m 的緩衝區生命週期；調整收尾順序沒有頭盔實測。
     m_Media.close();
     if (m_SubThread.joinable()) {
         m_SubThread.join();
     }
     if (m_Xr != nullptr && m_OwnXr) {
         m_Xr->shutdown();
-        delete m_Xr;
+        if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+            delete m_Xr;
+        }
     }
     else if (m_Xr != nullptr) {
         // §VR-SHELL：session 還給 VR 介面：收控制列、格式回平面、不再要求片子的更新率，螢幕換回介面
@@ -974,8 +1042,23 @@ void PlayerSession::handleCommands()
                         m_Media.position());
             break;
         case Cmd::Seek:
-        case Cmd::SeekRel: {
-            const double target = c.cmd == Cmd::Seek ? c.value : m_Media.position() + c.value;
+        case Cmd::SeekRel:
+        case Cmd::SeekFrac: {
+            double target;
+            if (c.cmd == Cmd::Seek) {
+                target = c.value;
+            }
+            else if (c.cmd == Cmd::SeekRel) {
+                target = m_Media.position() + c.value;
+            }
+            else {
+                // §REVIEW-1215 R056：時間軸的比例在播放器執行緒才用目前片長換算（XR 執行緒不能讀 m_Media.info()）
+                const double dur = m_Media.info().durationSec;
+                if (dur <= 0.0) {
+                    break;
+                }
+                target = c.value * dur;
+            }
             m_Media.seek(target);
             m_Ended = false;
             m_PanelState.ended = false;
@@ -1099,9 +1182,8 @@ void PlayerSession::onPanelClick(float u, float v)
     const int a = PlayerPanel::hitTest(u, v, &frac);
     switch (a) {
     case PlayerPanel::Timeline:
-        if (m_Media.info().durationSec > 0.0) {
-            post(Cmd::Seek, frac * m_Media.info().durationSec);
-        }
+        // §REVIEW-1215 R056：XR frame thread 不直接讀 m_Media.info()（開檔／換畫質會改寫）；只把比例交給播放器執行緒換算
+        post(Cmd::SeekFrac, frac);
         break;
     case PlayerPanel::Back30: post(Cmd::SeekRel, -30.0); break;
     case PlayerPanel::Back10: post(Cmd::SeekRel, -10.0); break;
@@ -1149,7 +1231,8 @@ void PlayerSession::selectSubtitle(int idx)
                 t.automatic ? ", auto" : "");
     m_SubThread = std::thread([this, url = t.url, lang = t.lang, gen]() {
         const uint64_t t0 = steadyNowNs();
-        std::vector<Cue> cues = fetchCues(url);
+        // §REVIEW-1215 R056：字幕下載可以跟著 requestStop() 的 m_Stop 一起取消
+        std::vector<Cue> cues = fetchCues(url, &m_Stop);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] subtitles %s: %d cues in %llu ms", qPrintable(lang),
                     static_cast<int>(cues.size()), static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull));
         std::lock_guard<std::mutex> lk(m_SubMutex);
@@ -1160,7 +1243,7 @@ void PlayerSession::selectSubtitle(int idx)
     });
 }
 
-std::vector<PlayerSession::Cue> PlayerSession::fetchCues(const QString& url)
+std::vector<PlayerSession::Cue> PlayerSession::fetchCues(const QString& url, const std::atomic<bool>* cancel)
 {
     // YouTube 的 json3：{"events":[{"tStartMs":…,"dDurationMs":…,"segs":[{"utf8":"…"},…]},…]}。自動字幕的事件會重疊
     // （兩行滾動），顯示時把同時有效的接起來，效果同 YouTube。用 FFmpeg 的 avio 下載（播放器本來就靠它連 https，不必另起事件迴圈）
@@ -1168,7 +1251,11 @@ std::vector<PlayerSession::Cue> PlayerSession::fetchCues(const QString& url)
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "rw_timeout", "10000000", 0);
     AVIOContext* io = nullptr;
-    const int r = avio_open2(&io, url.toUtf8().constData(), AVIO_FLAG_READ, nullptr, &opts);
+    // §REVIEW-1215 R056：requestStop() 設定 m_Stop 時用 interrupt 回呼中斷字幕下載，避免收尾 join 卡最多 10 秒
+    AVIOInterruptCB interrupt = {};
+    interrupt.callback = [](void* opaque) { return static_cast<const std::atomic<bool>*>(opaque)->load(std::memory_order_acquire) ? 1 : 0; };
+    interrupt.opaque = const_cast<std::atomic<bool>*>(cancel);
+    const int r = avio_open2(&io, url.toUtf8().constData(), AVIO_FLAG_READ, cancel != nullptr ? &interrupt : nullptr, &opts);
     av_dict_free(&opts);
     if (r < 0 || io == nullptr) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] subtitle download failed (%d)", r);
@@ -1177,6 +1264,9 @@ std::vector<PlayerSession::Cue> PlayerSession::fetchCues(const QString& url)
     QByteArray data;
     char buf[16384];
     for (;;) {
+        if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
+            break;
+        }
         const int n = avio_read(io, reinterpret_cast<unsigned char*>(buf), sizeof(buf));
         if (n <= 0 || data.size() > 32 * 1024 * 1024) {
             break;

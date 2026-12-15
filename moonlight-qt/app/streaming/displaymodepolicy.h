@@ -121,6 +121,9 @@ inline Pick pickBestMode(const Mode& desktopRaw, const Mode* modes, int count,
             const float modeAspect = (float)m.width / (float)m.height;
             const float diff = modeAspect > videoAspect ? modeAspect - videoAspect : videoAspect - modeAspect;
             const float bestDiff = bestAspect > videoAspect ? bestAspect - videoAspect : videoAspect - bestAspect;
+            // §REVIEW-1215 R092：不修——這個條件要「Hz 不低於」與「長寬比不差於」同時成立才換，結果會跟模式清單的順序有關
+            // （16:9@120 排在 16:10@144 前面時選到 120）。改成先比 Hz 會讓現有使用者的螢幕換到不同模式（多出黑邊或縮放），
+            // 要在有這種模式組合的實體螢幕上確認才能改
             if (m.refreshHz >= best.refreshHz && (bestAspect == 0.0f || diff <= bestDiff)) {
                 best = m;
                 bestAspect = modeAspect;

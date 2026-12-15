@@ -228,6 +228,15 @@ private:
     static
     Uint32 dragTimerCallback(Uint32 interval, void* param);
 
+    // §REVIEW-1215 R055：讓背景計時器回呼的 token 失效（解構時呼叫）
+    static
+    void cancelDragTimer();
+
+    static
+    void cancelLongPressTimer();
+    static
+    void invalidateMouseEmulation(int slot);
+
     SDL_Window* m_Window = nullptr;  // §REVIEW-1103：建構子沒初始化，setWindow 之前讀到的是垃圾值
     bool m_MultiController;
     // §HID-PROBE：探測發現無回應 HID 裝置 → 這場不初始化 JOYSTICK/GAMECONTROLLER
@@ -277,8 +286,6 @@ private:
     SDL_TimerID m_LeftButtonReleaseTimer;
     SDL_TimerID m_RightButtonReleaseTimer;
     SDL_TimerID m_DragTimer;
-    char m_DragButton;
-    int m_NumFingersDown;
 
     static const int k_ButtonMap[];
 };

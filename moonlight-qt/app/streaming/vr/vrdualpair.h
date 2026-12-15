@@ -36,6 +36,8 @@ inline void freeRight(void* opaque, uint8_t*)
 }
 
 // 把 right 掛到 left 上。不管成不成功 right 都歸這裡（失敗就放掉，left 當作沒有右眼）
+// §REVIEW-1215 R071：不修——「av_frame_ref／av_frame_clone 對 side data 是加參照」依賴連結到的 FFmpeg 版本。
+// 版本若改成深拷貝，後果是右眼靜默不見（不懸空、不當掉）；要確認只能在換 FFmpeg 版本時跑一次雙卡場次，看右眼有沒有畫面
 inline bool attachRight(AVFrame* left, AVFrame* right)
 {
     AVBufferRef* buf = av_buffer_create(vrDualTag(), 1, freeRight, right, AV_BUFFER_FLAG_READONLY);

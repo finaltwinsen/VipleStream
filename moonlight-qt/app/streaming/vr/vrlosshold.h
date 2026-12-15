@@ -73,6 +73,8 @@ public:
         if (!enabled()) {
             return;
         }
+        // §REVIEW-1215 R071：不修——幀號沒有做 32 位元迴繞比較（m_Last + 1 在 0xFFFFFFFF 會變 0）。同一場要連續送
+        // 2^32 張才碰得到（144 Hz 約 345 天）；改成有號差值比較會動到這個狀態機的轉移（tests/vr_loss_hold 在驗），不值得
         if (m_HaveLast && frameNumber > m_Last + 1 && !idr) {
             // 中間有張沒送進解碼器：之後解出來的參考畫面是壞的
             if (!m_Holding) {
@@ -106,6 +108,9 @@ public:
         if (!m_Holding) {
             return true;
         }
+        // §REVIEW-1215 R071：不修——恢復點那一張被解碼器吞掉時，下一張（>= m_Release）會提早放行。改成「一定要看到
+        // m_Release 那一張」會改暫停的結束條件：被吞時要多等一個恢復點或等到 kMaxHoldUs，停格會變長，要在頭盔上實看
+        // 才知道哪一種比較不礙眼；被吞的那一張另有 VrDecodeVerify 回報 LOSS，host 會再送一輪恢復
         if (m_Release >= 0 && frameNumber >= m_Release) {
             (m_ReleaseIdr ? m_Stats.releasedIdr : m_Stats.releasedWave)++;
             endHold(nowUs);

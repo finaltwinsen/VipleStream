@@ -347,8 +347,17 @@ inline bool fromHints(const Hints& h, Format* out)
         return false;
     }
     Format f;
-    if (h.haveSpherical && h.sphericalEquirect) {
+    // §REVIEW-1215 R056：原本只認等距柱狀，立方體與魚眼（含視角）會被當成形狀沒設定的平面
+    if (h.haveSpherical && h.sphericalFisheye) {
+        f.projection = Projection::Fisheye;
+        const int fov = h.fisheyeFovDeg > 0 ? h.fisheyeFovDeg : 180;
+        f.fovDeg = fov == 180 ? 0 : fov;
+    }
+    else if (h.haveSpherical && h.sphericalEquirect) {
         f.projection = h.spherical180 ? Projection::Equirect180 : Projection::Equirect360;
+    }
+    else if (h.haveSpherical && h.sphericalCube) {
+        f.projection = Projection::Eac360;
     }
     if (h.haveStereo) {
         f.stereo = h.stereo;

@@ -79,6 +79,9 @@ inline uint32_t findSecondPicture(const uint8_t* frame, uint32_t len)
 
 // 尾巴指的位置 off 是某一張影像開頭的 NAL。往回看 kRewindWindow 個位元組：最後一個 slice 之後、off 之前若還有
 // AUD／參數集／prefix SEI，右眼其實從那裡開始（見檔頭 (2)）。沒有就回 off。slice 資料裡不會出現起始碼，所以掃到的都是真的 NAL
+// §REVIEW-1215 R071：不修——右眼開頭的 AUD／參數集／prefix SEI 合計超過 4096 位元組時回溯會找不到（左眼尾端帶到右眼的
+// 參數集）。要觸發得有超過 4 KB 的前綴 NAL（很大的 prefix SEI 之類），自家 server 的編碼器沒有送這種東西的路徑；
+// 這個掃描每一張雙眼影像都跑，改成不定長回溯是改切兩眼的規則，要用真的雙卡位元流（兩張顯卡的 host）重驗
 constexpr uint32_t kRewindWindow = 4096;
 inline uint32_t rewindToPictureStart(const uint8_t* frame, uint32_t off)
 {

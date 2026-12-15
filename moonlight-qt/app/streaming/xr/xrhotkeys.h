@@ -233,6 +233,10 @@ public:
         if ((k == Kind::Gamepad) && m_LastVrMs != 0 && nowMs - m_LastVrMs < kVrShadowMs) {
             k = Kind::VrController;
         }
+        // §REVIEW-1215 R073：不修——上面被改判成 VrController 的手把事件也會刷新 m_LastVrMs，所以頭盔控制器之後
+        // 400 ms 內開始、而且間隔一直小於 400 ms 的實體手把輸入會一直被當成頭盔控制器。改成「只有原始的 VR 來源才刷新」
+        // 有反方向的風險：按住頭盔控制器的搖桿時，Steam 包的虛擬手把會連續送事件，原始的 VR 來源若只在按鍵邊緣才
+        // 通知，400 ms 後說明面板就會跳成手把那一組。兩種來源各多久通知一次要在頭盔上看 log 才知道
         if (k == Kind::VrController || k == Kind::VrPadMode) {
             m_LastVrMs = nowMs == 0 ? 1 : nowMs;
         }

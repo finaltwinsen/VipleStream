@@ -5,6 +5,9 @@
 
 #include <QtMath>
 
+#include <cstdint>
+#include <mutex>
+
 // How long the mouse button will be pressed for a tap to click gesture
 #define TAP_BUTTON_RELEASE_DELAY 100
 
@@ -13,6 +16,15 @@
 
 // How far the finger can move before it cancels a drag or tap
 #define DEAD_ZONE_DELTA 0.01f
+
+// §REVIEW-1215 R055：SDL 計時器回呼在背景執行緒執行，SDL_RemoveTimer 也不等待已在執行的回呼。
+// 回呼不能持有 SdlInputHandler*（Session 解構後會變懸空），所以拖曳狀態放在永遠存活的檔案靜態
+// 變數、以 mutex 與主執行緒同步；每次啟動把遞增的 token 編碼進 param，取消／銷毀時讓 token
+// 失效，回呼看到不符就不碰狀態也不送按鍵。
+static std::mutex g_DragTimerMutex;
+static uint32_t g_DragTimerToken = 0;
+static int g_DragFingers = 0;
+static char g_DragButton = 0;
 
 Uint32 SdlInputHandler::releaseLeftButtonTimerCallback(Uint32, void*)
 {
@@ -28,23 +40,39 @@ Uint32 SdlInputHandler::releaseRightButtonTimerCallback(Uint32, void*)
 
 Uint32 SdlInputHandler::dragTimerCallback(Uint32, void *param)
 {
-    auto me = reinterpret_cast<SdlInputHandler*>(param);
+    const uint32_t token = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(param));
+    std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+    // §REVIEW-1215 R055：已取消／已啟動新一輪（token 不符）就不動狀態、不送按鍵
+    if (token == 0 || g_DragTimerToken != token) {
+        return 0;
+    }
+    g_DragTimerToken = 0;   // one-shot
 
     // Check how many fingers are down now to decide
     // which button to hold down
-    if (me->m_NumFingersDown == 2) {
-        me->m_DragButton = BUTTON_RIGHT;
+    char button = 0;
+    if (g_DragFingers == 2) {
+        button = BUTTON_RIGHT;
     }
-    else if (me->m_NumFingersDown == 1) {
-        me->m_DragButton = BUTTON_LEFT;
+    else if (g_DragFingers == 1) {
+        button = BUTTON_LEFT;
     }
 
-    // §REVIEW-1103：0 指或 3 指以上時 m_DragButton 維持 0，原本會送出 button 0 的按下事件
-    if (me->m_DragButton != 0) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, me->m_DragButton);
+    // §REVIEW-1103：0 指或 3 指以上時維持 0，原本會送出 button 0 的按下事件
+    if (button != 0) {
+        g_DragButton = button;
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
     }
 
     return 0;
+}
+
+void SdlInputHandler::cancelDragTimer()
+{
+    // §REVIEW-1215 R055：解構時讓背景回呼的 token 失效，之後它只會看到不符而返回
+    std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+    g_DragTimerToken = 0;
+    g_DragButton = 0;
 }
 
 void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
@@ -107,16 +135,26 @@ void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
     // fingers go down
     if (event->type == SDL_FINGERDOWN &&
             (fingerIndex == 0 || fingerIndex == 1)) {
+        uint32_t token;
+        {
+            std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+            if (++g_DragTimerToken == 0) g_DragTimerToken = 1;
+            token = g_DragTimerToken;
+        }
         SDL_RemoveTimer(m_DragTimer);
         m_DragTimer = SDL_AddTimer(DRAG_ACTIVATION_DELAY,
                                    dragTimerCallback,
-                                   this);
+                                   reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
     }
 
     if (event->type == SDL_FINGERMOTION) {
         // If it's outside the deadzone delta, cancel drags and taps
         if (qSqrt(qPow(event->x - m_TouchDownEvent[fingerIndex].x, 2) +
                   qPow(event->y - m_TouchDownEvent[fingerIndex].y, 2)) > DEAD_ZONE_DELTA) {
+            {
+                std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+                g_DragTimerToken = 0;
+            }
             SDL_RemoveTimer(m_DragTimer);
             m_DragTimer = 0;
 
@@ -126,44 +164,55 @@ void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
     }
 
     if (event->type == SDL_FINGERUP) {
-        // Cancel the drag timer on finger up
-        SDL_RemoveTimer(m_DragTimer);
-        m_DragTimer = 0;
-
-        // Release any drag
-        if (m_DragButton != 0) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_DragButton);
-            m_DragButton = 0;
+        // Cancel the drag timer on finger up and release any drag while holding the
+        // same lock as the timer callback so a late callback cannot press after release
+        bool hadDrag = false;
+        {
+            std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+            g_DragTimerToken = 0;
+            SDL_RemoveTimer(m_DragTimer);
+            m_DragTimer = 0;
+            if (g_DragButton != 0) {
+                hadDrag = true;
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, g_DragButton);
+                g_DragButton = 0;
+            }
         }
-        // 2 finger tap
-        else if (event->timestamp - m_TouchDownEvent[1].timestamp < 250) {
-            // Zero timestamp of the primary finger to ensure we won't
-            // generate a left click if the primary finger comes up soon.
-            m_TouchDownEvent[0].timestamp = 0;
+        if (!hadDrag) {
+            // 2 finger tap
+            if (event->timestamp - m_TouchDownEvent[1].timestamp < 250) {
+                // Zero timestamp of the primary finger to ensure we won't
+                // generate a left click if the primary finger comes up soon.
+                m_TouchDownEvent[0].timestamp = 0;
 
-            // Press down the right mouse button
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+                // Press down the right mouse button
+                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
 
-            // Queue a timer to release it in 100 ms
-            SDL_RemoveTimer(m_RightButtonReleaseTimer);
-            m_RightButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
-                                                     releaseRightButtonTimerCallback,
-                                                     nullptr);
-        }
-        // 1 finger tap
-        else if (event->timestamp - m_TouchDownEvent[0].timestamp < 250) {
-            // Press down the left mouse button
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+                // Queue a timer to release it in 100 ms
+                SDL_RemoveTimer(m_RightButtonReleaseTimer);
+                m_RightButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
+                                                         releaseRightButtonTimerCallback,
+                                                         nullptr);
+            }
+            // 1 finger tap
+            else if (event->timestamp - m_TouchDownEvent[0].timestamp < 250) {
+                // Press down the left mouse button
+                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
 
-            // Queue a timer to release it in 100 ms
-            SDL_RemoveTimer(m_LeftButtonReleaseTimer);
-            m_LeftButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
-                                                    releaseLeftButtonTimerCallback,
-                                                    nullptr);
+                // Queue a timer to release it in 100 ms
+                SDL_RemoveTimer(m_LeftButtonReleaseTimer);
+                m_LeftButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
+                                                        releaseLeftButtonTimerCallback,
+                                                        nullptr);
+            }
         }
     }
 
-    m_NumFingersDown = SDL_GetNumTouchFingers(event->touchId);
+    const int fingers = SDL_GetNumTouchFingers(event->touchId);
+    {
+        std::lock_guard<std::mutex> lock(g_DragTimerMutex);
+        g_DragFingers = fingers;
+    }
 
     if (event->type == SDL_FINGERDOWN) {
         m_TouchDownEvent[fingerIndex] = *event;

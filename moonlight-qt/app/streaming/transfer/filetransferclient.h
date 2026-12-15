@@ -171,11 +171,6 @@ private:
     static QString downloadsDir();
 
     /**
-     * 把實際寫到 Downloads 之前先 collision-resolve。
-     */
-    static QString resolveCollision(const QString &dir, const QString &filename);
-
-    /**
      * 發 POST /transfer/result 回 server（final ack 或 listing payload）。
      */
     void postResult(const QByteArray &json);
@@ -205,6 +200,8 @@ private:
     TransferPollPolicy::UnsupportedGuard m_PollUnsupported;  ///< §LOGFIX-1212：連續不支援就停止輪詢
     QPointer<QNetworkReply> m_PollReply;
     QPointer<QNetworkReply> m_ActiveTransferReply;
+    // §REVIEW-1215 R058：用獨立布林值表示「傳輸中」，不要靠 m_ActiveToken 是否為空判斷狀態
+    bool m_ActiveTransfer = false;
     QString m_ActiveToken;
     QString m_ActiveDirection;       ///< "in" (download to client) 或 "out"
     quint64 m_ActiveTotalBytes = 0;

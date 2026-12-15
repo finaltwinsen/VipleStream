@@ -1154,6 +1154,10 @@ private:
             }
             auto file = std::make_unique<QLockFile>(QString::fromStdString(path));
             if (!file->tryLock(2000)) {
+                // §REVIEW-1215 R055：已知拿不到跨行程鎖時會照原本流程繼續（可能和另一行程的
+                // teardown／create 交錯）；不在此改成回傳忙碌或延長等待：後者會在 UI 執行緒
+                // 卡住最長十幾秒，前者要改十幾個呼叫端的重試狀態機且需在 Frame 實機驗證，
+                // 沿用手動鎖的已知限制。
                 ++depth();
                 m_Counted = true;
                 logMiss();

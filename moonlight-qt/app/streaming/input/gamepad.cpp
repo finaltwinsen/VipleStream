@@ -7,7 +7,9 @@
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 
 #include <QtMath>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 
 // How long the Start button must be pressed to toggle mouse emulation
 #define MOUSE_EMULATION_LONG_PRESS_TIME 750
@@ -20,6 +22,40 @@
 
 // Determines the maximum motion amount before allowing movement
 #define MOUSE_EMULATION_DEADZONE 2
+
+// §REVIEW-1215 R055：mouseEmulationTimerCallback 在 SDL 計時器背景執行緒執行，以前直接讀 GamepadState
+// 的 lsX/lsY/rsX/rsY（主執行緒同時寫），releaseGamepadState()/解構後還可能讀到已 memset／已釋放的
+// 記憶體。改成主執行緒把搖桿值寫進這裡的 atomic 快照，回呼只看靜態 atomic（永遠存活），不持有
+// SdlInputHandler 或 GamepadState 指標；param 編碼世代與 slot，取消時世代失效，晚到的回呼直接返回。
+static std::atomic<short> s_MouseAxes[MAX_GAMEPADS][4];
+static std::atomic<bool> s_MouseActive[MAX_GAMEPADS];
+static std::atomic<uint32_t> s_MouseGen[MAX_GAMEPADS];
+
+static void storeMouseEmulationAxes(int slot, const GamepadState* state)
+{
+    if (slot < 0 || slot >= MAX_GAMEPADS) {
+        return;
+    }
+    s_MouseAxes[slot][0].store(state->lsX, std::memory_order_relaxed);
+    s_MouseAxes[slot][1].store(state->lsY, std::memory_order_relaxed);
+    s_MouseAxes[slot][2].store(state->rsX, std::memory_order_relaxed);
+    s_MouseAxes[slot][3].store(state->rsY, std::memory_order_relaxed);
+}
+
+static uint32_t nextMouseEmulationGen(int slot)
+{
+    uint32_t gen = (s_MouseGen[slot].load(std::memory_order_relaxed) + 1) & 0xFFFFFFu;
+    if (gen == 0) {
+        gen = 1;
+    }
+    s_MouseGen[slot].store(gen, std::memory_order_relaxed);
+    return gen;
+}
+
+static uintptr_t mouseEmulationToken(int slot, uint32_t gen)
+{
+    return (static_cast<uintptr_t>(gen) << 6) | static_cast<uintptr_t>(slot + 1);
+}
 
 // Haptic capabilities (in addition to those from SDL_HapticQuery())
 #define ML_HAPTIC_GC_RUMBLE         (1U << 16)
@@ -66,6 +102,8 @@ static_assert(xrhotkeys::kPadBack == BACK_FLAG && xrhotkeys::kPadLB == LB_FLAG &
 // §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）：XR 桌面（頭盔 2D 串流）時 Back+LB+RB 再加 ↑／↓／A／Y＝螢幕放大／縮小／
 // 重新置中／開關快捷鍵說明（結束串流 Start+Back+LB+RB、效能資訊 Back+LB+RB+X 原本就有）。前綴按住／放開也通知（說明面板
 // 跟著出現）。回 true＝這一下是組合鍵，呼叫端不要把它送給 host。slot：每支手把各記各的前綴狀態（0..MAX_GAMEPADS，VR 手把模式用最後一格）
+// §REVIEW-1215 R055：不修——「前綴按住時按鍵仍送給 host」未查證；吞鍵會改變送給 host 的手把封包，
+// 關掉多手把時又被合併迴圈 OR 回來、拔手把時旗標不清，沒有實機驗過，維持原行為。
 static bool xrPadHotkey(int slot, int buttons, bool pressed, xrhotkeys::Kind kind)
 {
     if (!xrhotkeys::g_Active.load(std::memory_order_relaxed)) {
@@ -226,19 +264,32 @@ void SdlInputHandler::sendGamepadBatteryState(GamepadState* state, SDL_JoystickP
 
 Uint32 SdlInputHandler::mouseEmulationTimerCallback(Uint32 interval, void *param)
 {
-    auto gamepad = reinterpret_cast<GamepadState*>(param);
+    // §REVIEW-1215 R055：唯讀靜態 atomic 快照，不碰 GamepadState／SdlInputHandler
+    const uintptr_t token = reinterpret_cast<uintptr_t>(param);
+    const int slot = static_cast<int>(token & 0x3Fu) - 1;
+    const uint32_t gen = static_cast<uint32_t>((token >> 6) & 0xFFFFFFu);
+    if (slot < 0 || slot >= MAX_GAMEPADS ||
+        !s_MouseActive[slot].load(std::memory_order_relaxed) ||
+        s_MouseGen[slot].load(std::memory_order_relaxed) != gen) {
+        return 0;
+    }
+
+    const int lsX = s_MouseAxes[slot][0].load(std::memory_order_relaxed);
+    const int lsY = s_MouseAxes[slot][1].load(std::memory_order_relaxed);
+    const int rsX = s_MouseAxes[slot][2].load(std::memory_order_relaxed);
+    const int rsY = s_MouseAxes[slot][3].load(std::memory_order_relaxed);
 
     int rawX;
     int rawY;
 
     // Determine which analog stick is currently receiving the strongest input
-    if (abs(gamepad->lsX) + abs(gamepad->lsY) > abs(gamepad->rsX) + abs(gamepad->rsY)) {
-        rawX = gamepad->lsX;
-        rawY = -gamepad->lsY;
+    if (abs(lsX) + abs(lsY) > abs(rsX) + abs(rsY)) {
+        rawX = lsX;
+        rawY = -lsY;
     }
     else {
-        rawX = gamepad->rsX;
-        rawY = -gamepad->rsY;
+        rawX = rsX;
+        rawY = -rsY;
     }
 
     float deltaX;
@@ -254,11 +305,23 @@ Uint32 SdlInputHandler::mouseEmulationTimerCallback(Uint32 interval, void *param
     deltaX = qAbs(deltaX) > MOUSE_EMULATION_DEADZONE ? std::copysign(qAbs(deltaX) - MOUSE_EMULATION_DEADZONE, deltaX) : 0;
     deltaY = qAbs(deltaY) > MOUSE_EMULATION_DEADZONE ? std::copysign(qAbs(deltaY) - MOUSE_EMULATION_DEADZONE, deltaY) : 0;
 
-    if (deltaX != 0 || deltaY != 0) {
+    if ((deltaX != 0 || deltaY != 0) &&
+        s_MouseActive[slot].load(std::memory_order_relaxed) &&
+        s_MouseGen[slot].load(std::memory_order_relaxed) == gen) {
         LiSendMouseMoveEvent((short)deltaX, (short)deltaY);
     }
 
     return interval;
+}
+
+void SdlInputHandler::invalidateMouseEmulation(int slot)
+{
+    // §REVIEW-1215 R055：取消／釋放手把／解構時讓背景回呼的世代失效
+    if (slot < 0 || slot >= MAX_GAMEPADS) {
+        return;
+    }
+    s_MouseActive[slot].store(false, std::memory_order_relaxed);
+    nextMouseEmulationGen(slot);
 }
 
 void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
@@ -268,6 +331,7 @@ void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
     if (state == NULL) {
         return;
     }
+    const int slot = static_cast<int>(state - m_GamepadState);
 
     // Batch all pending axis motion events for this gamepad to save CPU time
     SDL_Event nextEvent;
@@ -303,6 +367,8 @@ void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
                             event->axis);
                 return;
         }
+        // §REVIEW-1215 R055：把搖桿值同步到背景計時器讀的 atomic 快照
+        storeMouseEmulationAxes(slot, state);
 
         // Check for another event to batch with
         if (SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERAXISMOTION) <= 0) {
@@ -338,6 +404,7 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
     if (state == NULL) {
         return;
     }
+    const int slot = static_cast<int>(state - m_GamepadState);
 
     if (m_SwapFaceButtons) {
         switch (event->button) {
@@ -398,6 +465,8 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         if (event->button == SDL_CONTROLLER_BUTTON_START) {
             if (SDL_GetTicks() - state->lastStartDownTime > MOUSE_EMULATION_LONG_PRESS_TIME) {
                 if (state->mouseEmulationTimer != 0) {
+                    // §REVIEW-1215 R055：先失效背景回呼世代，再移除計時器
+                    invalidateMouseEmulation(slot);
                     SDL_RemoveTimer(state->mouseEmulationTimer);
                     state->mouseEmulationTimer = 0;
 
@@ -409,7 +478,13 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                     // Send the start button up event to the host, since we won't do it below
                     sendGamepadState(state);
 
-                    state->mouseEmulationTimer = SDL_AddTimer(MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback, state);
+                    // §REVIEW-1215 R055：快照目前搖桿值並以世代／slot token 啟動背景回呼（不傳 state 指標）
+                    storeMouseEmulationAxes(slot, state);
+                    const uint32_t gen = nextMouseEmulationGen(slot);
+                    s_MouseActive[slot].store(true, std::memory_order_relaxed);
+                    state->mouseEmulationTimer = SDL_AddTimer(
+                        MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback,
+                        reinterpret_cast<void*>(mouseEmulationToken(slot, gen)));
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "Mouse emulation active");
@@ -437,7 +512,9 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
     }
 
     // §XR-HOTKEYS：XR 桌面的 Back+LB+RB+↑／↓／A／Y
-    if (xrPadHotkey(state->index, state->buttons, event->state == SDL_PRESSED, padKind(state->controller))) {
+    // §REVIEW-1215 R055：用陣列 slot（不是 state->index；單手把模式多支控制器 index 都是 0），
+    // 讓吞鍵狀態和 sendGamepadState 的遮罩用同一個格子。
+    if (xrPadHotkey(slot, state->buttons, event->state == SDL_PRESSED, padKind(state->controller))) {
         LiSendMultiControllerEvent(state->index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
         return;
     }
@@ -843,6 +920,8 @@ void SdlInputHandler::releaseGamepadState(GamepadState* state)
 {
     if (state->mouseEmulationTimer != 0) {
         Session::get()->notifyMouseEmulationMode(false);
+        // §REVIEW-1215 R055：先失效背景回呼世代，再移除計時器、memset state
+        invalidateMouseEmulation(static_cast<int>(state - m_GamepadState));
         SDL_RemoveTimer(state->mouseEmulationTimer);
     }
 
@@ -1131,7 +1210,8 @@ QString SdlInputHandler::getUnmappedGamepads()
                         ret += ", ";
                     }
 
-                    ret += name;
+                    // §REVIEW-1215 R055：SDL_JoystickNameForIndex 可回 nullptr，沿用上面 log 的防護值
+                    ret += name ? name : "<UNKNOWN>";
                 }
 
                 SDL_JoystickClose(joy);

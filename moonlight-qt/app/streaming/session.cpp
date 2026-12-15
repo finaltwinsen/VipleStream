@@ -50,6 +50,12 @@
 #include <map>
 #include <memory>
 #include <tuple>
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
@@ -894,6 +900,10 @@ struct VrTestHzState {
 };
 VrTestHzState s_VrTestHz;
 std::atomic<bool> s_VrTestHzStopped {false};
+// §REVIEW-1215 R057：SDL_RemoveTimer 不會 join 正在跑的回呼；停止／重設與回呼用同一把鎖和 generation 界定場次，
+// 舊場次的回呼即使晚到也只看得到 generation 不符，不會碰到下一場重建中的 plan。
+std::mutex s_VrTestHzMutex;
+uint32_t s_VrTestHzGeneration = 0;
 
 void vrTestHzSend(int hz, uint8_t reason)
 {
@@ -912,10 +922,13 @@ void vrTestHzSend(int hz, uint8_t reason)
                 rc == 0 ? "" : " - send failed");
 }
 
-Uint32 vrTestHzTimer(Uint32 interval, void*)
+Uint32 vrTestHzTimer(Uint32 interval, void* param)
 {
-    if (s_VrTestHzStopped.load(std::memory_order_acquire)) {
-        return 0;  // 場次結束了：不再送，計時器也停
+    const uint32_t generation = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(param));
+    std::lock_guard<std::mutex> lock(s_VrTestHzMutex);
+    if (generation != s_VrTestHzGeneration ||
+            s_VrTestHzStopped.load(std::memory_order_acquire)) {
+        return 0;  // 場次結束了（或已被下一場取代）：不再送，計時器也停
     }
     const double elapsed = (SDL_GetTicks() - s_VrTestHz.startTicks) / 1000.0;
     if (!s_VrTestHz.queried && elapsed >= 2.0) {
@@ -931,11 +944,18 @@ Uint32 vrTestHzTimer(Uint32 interval, void*)
 
 void vrTestHzStop()
 {
-    // 只設旗標、移除計時器；時間表留著（最後一次回呼可能還在跑），下一場啟動時才重填
-    if (s_VrTestHz.timer != 0) {
-        s_VrTestHzStopped.store(true, std::memory_order_release);
-        SDL_RemoveTimer(s_VrTestHz.timer);
-        s_VrTestHz.timer = 0;
+    SDL_TimerID timer = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_VrTestHzMutex);
+        if (s_VrTestHz.timer != 0) {
+            s_VrTestHzStopped.store(true, std::memory_order_release);
+            timer = s_VrTestHz.timer;
+            s_VrTestHz.timer = 0;
+            s_VrTestHzGeneration++;
+        }
+    }
+    if (timer != 0) {
+        SDL_RemoveTimer(timer);
     }
 }
 }  // namespace
@@ -1126,15 +1146,6 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
                 "Connection status update: %d",
                 connectionStatus);
 
-    if (!s_ActiveSession->m_Preferences->connectionWarnings) {
-        return;
-    }
-
-    if (s_ActiveSession->m_MouseEmulationRefCount > 0) {
-        // Don't display the overlay if mouse emulation is already using it
-        return;
-    }
-
     switch (connectionStatus)
     {
     case CONN_STATUS_POOR:
@@ -1148,6 +1159,17 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
                     "[VIPLE-NET] Connection status: OKAY — FRUC resuming normal mode");
         break;
     default:
+        return;
+    }
+
+    // §REVIEW-1215 R057：下面兩個 gate 只決定要不要畫 overlay；m_ConnectionPoor 是 FRUC 的輸入，
+    // 必須在早退之前先更新，不然關掉警告或滑鼠模擬期間網路變差／恢復都不會被補幀看到。
+    if (!s_ActiveSession->m_Preferences->connectionWarnings) {
+        return;
+    }
+
+    if (s_ActiveSession->m_MouseEmulationRefCount > 0) {
+        // Don't display the overlay if mouse emulation is already using it
         return;
     }
 
@@ -1519,7 +1541,12 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 else if (st.state == VIPLE_VR_STATE_IDLE && xrendnotice::isEndReason(st.code) && !m_VrServerErrorHandled) {
                     m_VrServerErrorHandled = true;
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", xrendnotice::logLine(st.code));
-                    emit displayLaunchError(xrendnotice::text(st.code, m_Computer->name));
+                    QString hostName;
+                    {
+                        QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057：name 會被輪詢執行緒整份換掉
+                        hostName = m_Computer->name;
+                    }
+                    emit displayLaunchError(xrendnotice::text(st.code, hostName));
                 }
             }
             break;
@@ -1592,14 +1619,15 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     }
                 };
                 if (m_XrContext != nullptr && !m_VrRscaleToasted) {
-                    m_VrRscaleToasted = true;
                     QString text;
                     if (r.appliedPct != r.nextPct) {
                         text = tr("Render scale: %1% now, %2% next time (%3)").arg(r.appliedPct).arg(r.nextPct).arg(reasonText(r.reason));
                     } else if (r.mode == 0 && r.reason != VIPLE_VR_RSCALE_REASON_NONE) {
                         text = tr("Render scale: %1% (%2)").arg(r.appliedPct).arg(reasonText(r.reason));
                     }
+                    // §REVIEW-1215 R057：沒有可顯示的文字就別鎖住，否則之後真正調整比例時不會再提示。
                     if (!text.isEmpty()) {
+                        m_VrRscaleToasted = true;
                         m_XrContext->showToast(text, 5000);
                     }
                 }
@@ -1739,7 +1767,11 @@ void Session::vrFallBackToFlat(const QString& userMessage)
 
 QString Session::vrServerErrorText(unsigned code) const
 {
-    const QString host = m_Computer->name;
+    QString host;
+    {
+        QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057：name 會被輪詢執行緒整份換掉
+        host = m_Computer->name;
+    }
     switch (code) {
     case VIPLE_VR_STATE_CODE_VRLINK_ACTIVE:
     case VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE:
@@ -1792,6 +1824,19 @@ void Session::decideVrRequest()
         return;
     }
 
+    // §REVIEW-1215 R057：以下 host 能力／名稱／relay 狀態都在寫鎖下被輪詢執行緒整份替換，先一次讀鎖內複製。
+    int hostVrCaps = 0;
+    int hostVrProto = 0;
+    QString hostName;
+    bool hostViaRelay = false;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostVrCaps = m_Computer->vipleStreamVr;
+        hostVrProto = m_Computer->vipleStreamVrProto;
+        hostName = m_Computer->name;
+        hostViaRelay = m_Computer->onlineViaRelay;
+    }
+
     // 不變式 5：XR 在 /launch 之前就不可用 → 退回平面模式，不中斷串流
 #ifndef HAVE_OPENXR
     if (!m_Preferences->vrEmulate) {
@@ -1801,23 +1846,23 @@ void Session::decideVrRequest()
         return;
     }
 #endif
-    if (!(m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_PCVR) ||
-            m_Computer->vipleStreamVrProto < VIPLE_VR_PROTO_VERSION) {
+    if (!(hostVrCaps & VIPLE_VR_SERVER_CAP_PCVR) ||
+            hostVrProto < VIPLE_VR_PROTO_VERSION) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-SESSION] host does not offer PCVR (VipleStreamVR=0x%x proto=%d) — streaming flat",
-                    m_Computer->vipleStreamVr, m_Computer->vipleStreamVrProto);
+                    hostVrCaps, hostVrProto);
         vrFallBackToFlat(tr("%1 doesn't offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.")
-                             .arg(m_Computer->name));
+                             .arg(hostName));
         return;
     }
     // 下面兩種情況在 /launch 之後才退回平面的話，平面串流會留著 VR 的形狀（2W×H@Hz、
     // 沒做 FRUC 減半），所以在套用 VR 形狀之前就擋下
-    if (m_Computer->onlineViaRelay || m_Preferences->forceRelayStream) {
+    if (hostViaRelay || m_Preferences->forceRelayStream) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-SESSION] host is reachable only via relay — VR not requested "
                     "(transport unsupported before GA), streaming flat");
         vrFallBackToFlat(tr("%1 is only reachable through the relay. VR streaming needs a direct connection.")
-                             .arg(m_Computer->name));
+                             .arg(hostName));
         return;
     }
     // §VR-AV1（2026-12-02）：以前 AV1 還沒有 VR 解碼路徑，這裡直接把「強制 AV1＋PCVR」退回平面。
@@ -1855,7 +1900,7 @@ void Session::decideVrRequest()
                 "[VIPLE-VR-SESSION] requesting PCVR (%s): eye=%dx%d hz=%d serverCaps=0x%x",
                 m_Preferences->vrEmulate ? "emulated pose" : "XR runtime",
                 m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
-                m_Computer->vipleStreamVr);
+                hostVrCaps);
 }
 
 void Session::clScHidFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
@@ -2048,6 +2093,12 @@ void Session::getDecoderInfo(SDL_Window* window,
     // (default true) 仍能保住 final value 是 true unless 真的全 HW path 都
     // explicit set false.
     isHardwareAccelerated = true;
+    // §REVIEW-1215 R057：不修——「軟體解碼仍回報硬體加速」未查證；拿掉上面的預設 true 會讓 AMD APU 這類
+    // 實際走硬解的機器在啟動時又跳「沒有硬體解碼」警告（§K.dd.probe.1 的第二道防線），維持原行為。
+    // 只補其餘輸出參數的預設值：全部探測失敗時呼叫端原本會讀到未初始化的值。
+    isFullScreenOnly = false;
+    isHdrSupported = false;
+    maxResolution = QSize(0, 0);
 
     // Since AV1 support on the host side is in its infancy, let's not consider
     // _only_ a working AV1 decoder to be acceptable and still show the warning
@@ -2763,6 +2814,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
                     m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
                     m_Preferences->enableFrameInterpolation ? "ignored" : "off");
     }
+    // §REVIEW-1215 R057：不修——這個 gate 只看 host 有沒有任何一種 4:4:4，是刻意取捨（下面註解：談不到 4:4:4 也維持全幀）；
+    // 改成依實際談到的 codec 判斷要動 /launch 前的 fps 與碼率決定，沒有實測。
     else if (m_Preferences->enableFrameInterpolation && m_Preferences->enableYUV444 && m_Computer != nullptr &&
              (hostCodecModes &
               (SCM_H264_HIGH8_444 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444 | SCM_AV1_HIGH8_444 | SCM_AV1_HIGH10_444)) != 0) {
@@ -3374,11 +3427,20 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     QString hostName;
     QString hostGfeVersion;
     bool hostSupported = false;
+    int hostCodecModes = 0;
+    int hostVrCaps = 0;
+    int hostMaxLumaPixelsHevc = 0;
+    bool hostIsNvidia = false;
     {
         QReadLocker computerLock(&m_Computer->lock);
         hostName = m_Computer->name;
         hostGfeVersion = m_Computer->gfeVersion;
         hostSupported = m_Computer->isSupportedServerVersion;
+        // §REVIEW-1215 R057：以下能力欄位會在寫鎖下被輪詢執行緒更新，先一次讀鎖內複製，後面全程用複本。
+        hostCodecModes = m_Computer->serverCodecModeSupport;
+        hostVrCaps = m_Computer->vipleStreamVr;
+        hostMaxLumaPixelsHevc = m_Computer->maxLumaPixelsHEVC;
+        hostIsNvidia = m_Computer->isNvidiaServerSoftware;
     }
     if (!hostSupported) {
         emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(hostName));
@@ -3395,7 +3457,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     }
 
     if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE) {
-        if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_PYROWAVE) == 0) {
+        if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_MASK_PYROWAVE) == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_PYROWAVE) {
                 emitLaunchWarning(tr("Your host software or GPU doesn't support encoding PyroWave."));
             }
@@ -3430,7 +3492,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     }
 
     if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
-        if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_AV1) == 0) {
+        if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_MASK_AV1) == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
                 emitLaunchWarning(tr("Your host software or GPU doesn't support encoding AV1."));
             }
@@ -3455,10 +3517,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
             // §VR-AV1-CAP：server 沒宣告 VIPLE_VR_SERVER_CAP_VR_AV1（v2.0.338 等舊版）時 VR 的 vrCodecs 不可帶 AV1，
             // 舊 server 對 AV1 一律回 400 CODEC_LIMIT 且 client 不會改送 HEVC 重試；這裡拿掉 AV1，退回舊版的 HEVC／H.264。
-            if (m_VrRequested && !(m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_VR_AV1)) {
+            if (m_VrRequested && !(hostVrCaps & VIPLE_VR_SERVER_CAP_VR_AV1)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-SESSION] host does not advertise VR AV1 (vr caps=0x%x) - keeping HEVC/H.264 for VR",
-                            (unsigned)m_Computer->vipleStreamVr);
+                            (unsigned)hostVrCaps);
                 m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
             }
             // §VR-AV1：VR 只接受 AV1 硬解；退回軟體 dav1d 在 2880x1440@90 跟不上（實測 720p 也只有約 1/3 的餘裕）。
@@ -3485,7 +3547,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     }
 
     if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
-        if (m_Computer->maxLumaPixelsHEVC == 0) {
+        if (hostMaxLumaPixelsHevc == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC) {
                 emitLaunchWarning(tr("Your host PC doesn't support encoding HEVC."));
             }
@@ -3527,7 +3589,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             emitLaunchWarning(tr("Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance."));
         }
         else {
-            if (m_Computer->maxLumaPixelsHEVC == 0 &&
+            if (hostMaxLumaPixelsHevc == 0 &&
                     getDecoderAvailability(testWindow,
                                            m_Preferences->videoDecoderSelection,
                                            VIDEO_FORMAT_H265,
@@ -3551,7 +3613,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             emitLaunchWarning(tr("This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming."));
         }
         // Check that the server GPU supports HDR
-        else if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_10BIT) == 0) {
+        else if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_MASK_10BIT) == 0) {
             emitLaunchWarning(tr("Your host PC doesn't support HDR streaming."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
         }
@@ -3559,7 +3621,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             bool displayedHdrSoftwareDecodeWarning = false;
 
             // Check that the available HDR-capable codecs on the client and server are compatible
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_PYROWAVE_MAIN10)) {
+            if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_PYROWAVE_MAIN10)) {
                 auto da = getDecoderAvailability(testWindow,
                                                  m_Preferences->videoDecoderSelection,
                                                  VIDEO_FORMAT_PYROWAVE_MAIN10,
@@ -3571,7 +3633,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                     m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_PYROWAVE_MAIN10);
                 }
             }
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_AV1_MAIN10)) {
+            if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_AV1_MAIN10)) {
                 auto da = getDecoderAvailability(testWindow,
                                                  m_Preferences->videoDecoderSelection,
                                                  VIDEO_FORMAT_AV1_MAIN10,
@@ -3589,7 +3651,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                     displayedHdrSoftwareDecodeWarning = true;
                 }
             }
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
+            if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_HEVC_MAIN10)) {
                 auto da = getDecoderAvailability(testWindow,
                                                  m_Preferences->videoDecoderSelection,
                                                  VIDEO_FORMAT_H265_MAIN10,
@@ -3611,19 +3673,19 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
         // Check for compatibility between server and client codecs
         if ((m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) && // Ignore this check if we already failed one above
-            !(m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
+            !(m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes) & VIDEO_FORMAT_MASK_10BIT)) {
             emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
         }
     }
 
     if (m_Preferences->enableYUV444) {
-        if (!(m_Computer->serverCodecModeSupport & SCM_MASK_YUV444)) {
+        if (!(hostCodecModes & SCM_MASK_YUV444)) {
             emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
         }
         else {
-            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
+            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes));
 
             if (!m_SupportedVideoFormats.isEmpty() &&
                 !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
@@ -3708,10 +3770,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     //
     // However, if we aren't using Nvidia hosting software, don't assume anything about
     // encoding capabilities by using HEVC Main 10 support. It will likely be wrong.
-    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && m_Computer->isNvidiaServerSoftware) {
+    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && hostIsNvidia) {
         // Pascal added support for 8K HEVC encoding support. Maxwell 2 could encode HEVC but only up to 4K.
         // We can't directly identify Pascal, but we can look for HEVC Main10 which was added in the same generation.
-        if (m_Computer->maxLumaPixelsHEVC == 0 || !(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
+        if (hostMaxLumaPixelsHevc == 0 || !(hostCodecModes & SCM_HEVC_MAIN10)) {
             emit displayLaunchError(tr("Your host PC's GPU doesn't support streaming video resolutions over 4K."));
             return false;
         }
@@ -3784,14 +3846,14 @@ static void wipeStdString(std::string& s)
 }
 
 // §REVIEW-1119：主迴圈結束後，clVrMessage、adaptive trigger、XR pad 的 SDL_malloc 不會再被釋放。
-// 要先把 SDL_USEREVENT 整段取完再放回其餘事件。一批 64 筆裡沒有要釋放的就停的話，前面先排了 64 筆別的事件，
-// 後面的 VR 訊息會漏掉；邊取邊放回則會一直重覆同一批。
+// §REVIEW-1215 R057：這些 SDL_USEREVENT 都屬於剛結束的場次（barrier、XR 輸入與結束、連線狀態、選檔、
+// 解碼器 frame ready 等），清理時一律丟棄；不再排回全域 SDL 佇列，免得舊事件污染下一場（例如舊 barrier
+// 把新場次的 m_FlushingWindowEventsRef 減成 -1，或舊 XR_ENDED 拆掉新 XR session）。
 // producersStillRunning：主迴圈那次排水時控制執行緒還沒停，還在 SDL_PushEvent。不設上限的話對方一直灌，
-// 這個迴圈不返回，主執行緒走不到 LiStopConnection，沒有配置的事件也會從有上限的 SDL 佇列被搬進無上限的 keep。
-// LiStopConnection 已 join 那些執行緒之後再排的那次傳 false，佇列是有限的，要排完才不會漏掉最後一批。
+// 這個迴圈不返回，主執行緒走不到 LiStopConnection。LiStopConnection 已 join 那些執行緒之後再排的那次
+// 傳 false，佇列是有限的，要排完才不會漏掉最後一批配置的 payload。
 static void freeQueuedUserPayloads(bool producersStillRunning)
 {
-    QVector<SDL_Event> keep;
     SDL_Event pending[64];
     int n = 0;
     int batches = 0;
@@ -3808,17 +3870,10 @@ static void freeQueuedUserPayloads(bool producersStillRunning)
             else if (pending[i].user.code == SDL_CODE_XR_PAD) {
                 SDL_free(pending[i].user.data1);
             }
-            else {
-                keep.append(pending[i]);
-            }
         }
         if (producersStillRunning && ++batches >= 16) {
             break;
         }
-    }
-    if (!keep.isEmpty()) {
-        SDL_PeepEvents(keep.data(), static_cast<int>(keep.size()), SDL_ADDEVENT,
-                       SDL_USEREVENT, SDL_USEREVENT);
     }
 }
 
@@ -3861,8 +3916,11 @@ static QByteArray vipleStreamIdForLog(const QString &id)
 class DeferredSessionCleanupTask : public QRunnable
 {
 public:
-    DeferredSessionCleanupTask(Session* session) :
-        m_Session(session) {}
+    // §REVIEW-1215 R057：forceServerCancel 給「/launch 已成功但串流視窗建不起來」的路徑用；
+    // 這時 m_UnexpectedTermination 還是初始的 true，不強制通知的話 host app 與 ownership 會留到看門狗逾時。
+    DeferredSessionCleanupTask(Session* session, bool forceServerCancel = false) :
+        m_Session(session),
+        m_ForceServerCancel(forceServerCancel) {}
 
 private:
     virtual ~DeferredSessionCleanupTask() override
@@ -3896,7 +3954,7 @@ private:
         // when a user pressed the quit key combo with quitAppAfter=false
         // (the default), /cancel was never sent and ownership stayed stuck
         // on the host.  See TODO.md §M.1.f.
-        bool shouldNotifyServerCancel = !m_Session->m_UnexpectedTermination;
+        bool shouldNotifyServerCancel = m_ForceServerCancel || !m_Session->m_UnexpectedTermination;
         bool shouldQuitClientApp =
                 !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
@@ -3971,8 +4029,16 @@ private:
             NvComputer* computer = m_Session->m_Computer;
             StreamingPreferences* prefs = m_Session->m_Preferences;
 
-            if (computer->onlineViaRelay && prefs &&
-                !prefs->relayUrl.isEmpty() && !computer->uuid.isEmpty()) {
+            // §REVIEW-1215 R057：清理執行緒讀 relay 狀態與 uuid 時輪詢仍在跑，先讀鎖內複製。
+            bool onlineViaRelay = false;
+            QString computerUuid;
+            {
+                QReadLocker computerLock(&computer->lock);
+                onlineViaRelay = computer->onlineViaRelay;
+                computerUuid = computer->uuid;
+            }
+            if (onlineViaRelay && prefs &&
+                !prefs->relayUrl.isEmpty() && !computerUuid.isEmpty()) {
                 // VipleStream: host is only reachable via relay — route /cancel
                 // through the relay HTTP proxy. Direct /cancel would hang
                 // for the full Qt network timeout.
@@ -3980,7 +4046,7 @@ private:
                             "[VIPLE-NAT] Sending /cancel via relay proxy");
                 QString resp = RelayLookup::httpProxy(
                     prefs->relayUrl, prefs->relayPsk,
-                    computer->uuid,
+                    computerUuid,
                     QStringLiteral("/cancel?uniqueid=0123456789ABCDEF"),
                     8000);
                 if (resp.isEmpty()) {
@@ -4034,6 +4100,7 @@ private:
     }
 
     Session* m_Session;
+    bool m_ForceServerCancel;
 };
 
 // §H.4-AUTO：把「自動（本機螢幕最佳）」換成實際串流值。
@@ -4087,13 +4154,17 @@ void Session::resolveAutoDisplayMode()
     }
 
     int hostW = 0, hostH = 0, hostHz = 0;
-    const bool hostSwitchable = !m_Computer->isNvidiaServerSoftware && m_Computer->displayModeSwitchable;
-    if (hostSwitchable) {
-        QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
-        {
-            QReadLocker computerLock(&m_Computer->lock);
+    // §REVIEW-1215 R057：isNvidiaServerSoftware／displayModeSwitchable 也在鎖下更新，和 displayModes 同一次讀鎖內複製。
+    bool hostSwitchable = false;
+    QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostSwitchable = !m_Computer->isNvidiaServerSoftware && m_Computer->displayModeSwitchable;
+        if (hostSwitchable) {
             hostModesCopy = m_Computer->displayModes;
         }
+    }
+    if (hostSwitchable) {
         for (const NvDisplayMode &mode : std::as_const(hostModesCopy)) {
             // §REVIEW-1119：負值已在 nvcomputer 拿掉。細長模式與 1 Hz／上千 Hz 仍會把自動解析度或更新率壓壞。
             if (!usableHostDisplayMode(mode.width, mode.height) ||
@@ -4101,6 +4172,8 @@ void Session::resolveAutoDisplayMode()
                 continue;
             }
             const long long area = (long long)mode.width * mode.height;
+            // §REVIEW-1215 R057：不修——host 更新率上限取面積最大模式的更新率是刻意保守（applyXrDesktopAutoFps 同）；
+            // 改成依串流解析度挑模式會改變送給 host 的 fps，沒有實測。
             if (area > (long long)hostW * hostH || (area == (long long)hostW * hostH && mode.refreshRate > hostHz)) {
                 hostW = mode.width;
                 hostH = mode.height;
@@ -4161,13 +4234,18 @@ void Session::applyXrDesktopAutoFps()
         return;
     }
     int hostHz = 0;
-    if (!m_Computer->isNvidiaServerSoftware && m_Computer->displayModeSwitchable) {
-        int hostW = 0, hostH = 0;
-        QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
-        {
-            QReadLocker computerLock(&m_Computer->lock);
+    // §REVIEW-1215 R057：同 resolveAutoDisplayMode，能力旗標與 displayModes 一起在讀鎖內複製。
+    bool hostSwitchable = false;
+    QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostSwitchable = !m_Computer->isNvidiaServerSoftware && m_Computer->displayModeSwitchable;
+        if (hostSwitchable) {
             hostModesCopy = m_Computer->displayModes;
         }
+    }
+    if (hostSwitchable) {
+        int hostW = 0, hostH = 0;
         for (const NvDisplayMode &mode : std::as_const(hostModesCopy)) {
             // §REVIEW-1119：同 resolveAutoDisplayMode，不採用細長模式與不合理的更新率。
             if (!usableHostDisplayMode(mode.width, mode.height) ||
@@ -4187,6 +4265,7 @@ void Session::applyXrDesktopAutoFps()
     }
     // 審查 11-21：早退看這一場是不是真的在補幀，不看偏好。4:4:4＋補幀偏好開著時 host 送的是全幀
     // （m_BitrateFruc 為 false），暫定的 SDL 更新率仍要換成 runtime，否則頭盔 120 Hz 會停在 60。
+    // §REVIEW-1215 R057：不修——補幀開啟時依實測更新率重算 server fps 會改變送給 host 的 fps 與碼率，沒有頭盔實測
     if (m_BitrateFruc) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-RES] auto fps (XR desktop): runtime %.2f Hz, FRUC on - keeping server fps %d",
@@ -4652,6 +4731,20 @@ bool resolveDesiredWindowDisplayMode(SDL_Window* window, int videoW, int videoH,
     desktop.refreshHz = sdlDesktop.refresh_rate;
 
     std::vector<DisplayModePolicy::Mode> modes;
+    const auto enumerateSdlModes = [&]() {
+        modes.clear();
+        const int count = SDL_GetNumDisplayModes(displayIndex);
+        for (int i = 0; i < count; i++) {
+            SDL_DisplayMode mode;
+            if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0) {
+                DisplayModePolicy::Mode entry;
+                entry.width = mode.w;
+                entry.height = mode.h;
+                entry.refreshHz = mode.refresh_rate;
+                modes.push_back(entry);
+            }
+        }
+    };
     bool usedSnapshot = false;
     DisplayModePolicy::Mode cachedDesktop;
     if (readDisplayModeSnapshot(displayIndex, &cachedDesktop, &modes)) {
@@ -4662,12 +4755,17 @@ bool resolveDesiredWindowDisplayMode(SDL_Window* window, int videoW, int videoH,
                 desktop.refreshHz = cachedDesktop.refreshHz;
             }
         }
-        else if (!s_ModeSnapshotMismatchLogged) {
-            s_ModeSnapshotMismatchLogged = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-MODESET] cached display list does not match SDL's desktop mode "
-                        "(%dx%d vs %dx%d) - using SDL's own enumeration",
-                        cachedDesktop.width, cachedDesktop.height, desktop.width, desktop.height);
+        else {
+            if (!s_ModeSnapshotMismatchLogged) {
+                s_ModeSnapshotMismatchLogged = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-MODESET] cached display list does not match SDL's desktop mode "
+                            "(%dx%d vs %dx%d) - using SDL's own enumeration",
+                            cachedDesktop.width, cachedDesktop.height, desktop.width, desktop.height);
+            }
+            // §REVIEW-1215 R057：log 說改用 SDL 列舉就要真的換掉被否決的快取清單；否則下面仍會拿快取模式
+            // 去挑，而 !usedSnapshot 又讓 SDL 清單驗證被短路，挑到不存在的模式。
+            enumerateSdlModes();
         }
     }
 
@@ -4708,18 +4806,7 @@ bool resolveDesiredWindowDisplayMode(SDL_Window* window, int videoW, int videoH,
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-MODESET] %dx%d@%d from the cached list is unknown to SDL - recomputing",
                     pick.mode.width, pick.mode.height, pick.mode.refreshHz);
-        modes.clear();
-        const int count = SDL_GetNumDisplayModes(displayIndex);
-        for (int i = 0; i < count; i++) {
-            SDL_DisplayMode mode;
-            if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0) {
-                DisplayModePolicy::Mode entry;
-                entry.width = mode.w;
-                entry.height = mode.h;
-                entry.refreshHz = mode.refresh_rate;
-                modes.push_back(entry);
-            }
-        }
+        enumerateSdlModes();
         usedSnapshot = false;
     }
     return false;
@@ -5379,6 +5466,9 @@ void Session::handleXrEnded(int reason)
     destroyXrContext();
 
     if (reason == XrContext::kEndedExit) {
+        // §REVIEW-1215 R057：不修——這裡（以及 PCVR 起不來、views 逾時、host 拒絕 VR、沒有解碼器退回平面）不提早
+        // 歸還 XR owner：歸還會讓 VR 介面當場重開 XR，runtime 這時起不來就排程結束整個程式；沒有頭盔實測，
+        // 維持到整場收尾才歸還。
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-XR] runtime ended the XR session (EXITING) - continuing in the flat window");
         requestDecoderRecreate();
@@ -5960,23 +6050,34 @@ bool Session::startConnectionAsync()
     s_VrHapticSeenCb[1].store(0);
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
-             m_Computer->currentGameId == m_App.id);
+    {
+        int currentGameId = 0;
+        {
+            QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+            currentGameId = m_Computer->currentGameId;
+        }
+        Q_ASSERT(currentGameId == 0 || currentGameId == m_App.id);
+    }
 
     setupXrDesktop();  // §VR M3a X1：/launch、relay 之前
     applyXrDesktopAutoFps();  // §H.4-AUTO：XR 桌面自動更新率＝runtime 實際值（/launch 之前）
 
     bool enableGameOptimizations;
-    if (m_Computer->isNvidiaServerSoftware) {
+    // §REVIEW-1215 R057：isNvidiaServerSoftware 與 displayModes 一起在讀鎖內複製。
+    bool hostIsNvidia = false;
+    QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostIsNvidia = m_Computer->isNvidiaServerSoftware;
+        if (hostIsNvidia) {
+            hostModesCopy = m_Computer->displayModes;
+        }
+    }
+    if (hostIsNvidia) {
         // GFE will set all settings to 720p60 if it doesn't recognize
         // the chosen resolution. Avoid that by disabling SOPS when it
         // is not streaming a supported resolution.
         enableGameOptimizations = false;
-        QVector<NvDisplayMode> hostModesCopy;  // §REVIEW-1111（第二輪）：鎖內複製再走訪
-        {
-            QReadLocker computerLock(&m_Computer->lock);
-            hostModesCopy = m_Computer->displayModes;
-        }
         for (const NvDisplayMode &mode : std::as_const(hostModesCopy)) {
             if (mode.width == m_StreamConfig.width &&
                     mode.height == m_StreamConfig.height) {
@@ -6003,7 +6104,15 @@ bool Session::startConnectionAsync()
     // Helper: launch via relay HTTP proxy. Sets rtspSessionUrl + useRelayForStream on success.
     // Returns true on success, false on failure (caller decides how to handle error).
     auto tryRelayLaunch = [&]() -> bool {
-        if (m_Preferences->relayUrl.isEmpty() || m_Computer->uuid.isEmpty()) {
+        // §REVIEW-1215 R057：uuid／currentGameId 都會被輪詢執行緒在寫鎖裡換掉，進入這個階段先讀鎖內複製。
+        QString relayUuid;
+        int relayCurrentGameId = 0;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            relayUuid = m_Computer->uuid;
+            relayCurrentGameId = m_Computer->currentGameId;
+        }
+        if (m_Preferences->relayUrl.isEmpty() || relayUuid.isEmpty()) {
             return false;
         }
 
@@ -6021,7 +6130,7 @@ bool Session::startConnectionAsync()
         memcpy(&riKeyId, m_StreamConfig.remoteInputAesIv, sizeof(riKeyId));
         riKeyId = qFromBigEndian(riKeyId);
 
-        QString verb = m_Computer->currentGameId != 0 ? "resume" : "launch";
+        QString verb = relayCurrentGameId != 0 ? "resume" : "launch";
         QString launchPath = QString("/%1?appid=%2&mode=%3x%4x%5&additionalStates=1&sops=%6"
             "&rikey=%7&rikeyid=%8&localAudioPlayMode=%9&surroundAudioInfo=%10"
             "&remoteControllersBitmap=%11&gcmap=%11&gcpersist=0&uniqueid=0123456789ABCDEF")
@@ -6053,7 +6162,7 @@ bool Session::startConnectionAsync()
         if (verb == QLatin1String("launch")) {
             QString cancelResp = RelayLookup::httpProxy(
                 m_Preferences->relayUrl, m_Preferences->relayPsk,
-                m_Computer->uuid, "/cancel", 5000);
+                relayUuid, "/cancel", 5000);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-NAT] Pre-launch /cancel sent (resp_len=%d)",
                         cancelResp.length());
@@ -6064,8 +6173,10 @@ bool Session::startConnectionAsync()
 
         QString launchResp = RelayLookup::httpProxy(
             m_Preferences->relayUrl, m_Preferences->relayPsk,
-            m_Computer->uuid, launchPath, 45000); // /launch needs 30s+ (encoder probe)
+            relayUuid, launchPath, 45000); // /launch needs 30s+ (encoder probe)
 
+        // §REVIEW-1215 R057：不修——「gamesession=0 的失敗回應被當成功」未查證；改成嚴格 XML 解析後，已發佈的
+        // server 經 relay 的回應沒有實際對過，解析一失敗就會把成功的 launch／resume 判成失敗，維持原本的寬鬆判斷。
         // /launch responds with <gamesession>... ; /resume responds with
         // <sessionUrl0>... <resume>1</resume>. Accept either.
         const bool okResponse = !launchResp.isEmpty() &&
@@ -6137,6 +6248,20 @@ bool Session::startConnectionAsync()
     } else {
     retryVrLaunch:
         try {
+            // §REVIEW-1215 R057：這個階段會經過多次網路呼叫，先一次讀鎖內複製下面會用到的 host 快照欄位。
+            int launchCurrentGameId = 0;
+            int launchVrCaps = 0;
+            bool launchIsNvidia = false;
+            bool launchMpQuic = false;
+            QString launchGpuModel;
+            {
+                QReadLocker computerLock(&m_Computer->lock);
+                launchCurrentGameId = m_Computer->currentGameId;
+                launchVrCaps = m_Computer->vipleStreamVr;
+                launchIsNvidia = m_Computer->isNvidiaServerSoftware;
+                launchMpQuic = m_Computer->isMpQuicCapable;
+                launchGpuModel = m_Computer->gpuModel;
+            }
             NvHTTP http(m_Computer);
             QString launchResponse;
             // §FLAT-ML（2026-11-18）：平面場次、host 支援、這台裝置有網卡和 host 同網段時要求多連線。
@@ -6165,7 +6290,7 @@ bool Session::startConnectionAsync()
                                       (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) ? 1 :
                                       (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H264) ? 0 : 3;
             const bool flatFrucSrvAsked = flatFrucSrvSelected && flatFrucSrvClientOk &&
-                                          (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV);
+                                          (launchVrCaps & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV);
             FlatMv::setExpected(false, -1);
             FlatMv::setRequestedButUnavailable(flatFrucSrvSelected && !flatFrucSrvAsked);
             if (flatFrucSrvSelected && !flatFrucSrvAsked) {
@@ -6175,10 +6300,10 @@ bool Session::startConnectionAsync()
                 FlatMv::setUnavailableReason(reason);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC-SRV] server-assisted interpolation selected but not available (server caps=0x%x, client backend %s, reason=%s) - the client interpolates on its own",
-                            (unsigned)m_Computer->vipleStreamVr, flatFrucSrvClientOk ? "ok" : "not on this platform",
+                            (unsigned)launchVrCaps, flatFrucSrvClientOk ? "ok" : "not on this platform",
                             FlatMv::unavailableReasonCode(reason));
             }
-            if (!m_VrRequested && (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
+            if (!m_VrRequested && (launchVrCaps & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
                 // §REVIEW-1119：activeAddress 的字串同樣會被輪詢執行緒整份換掉。先複製再解析。
                 QString activeAddrCopy;
                 {
@@ -6248,7 +6373,7 @@ bool Session::startConnectionAsync()
                     // （舊 host、往返時間超過門檻）RFI／IDR 最多晚一個幀週期。那要在 common-c 的 VideoStream.c 修（只在真的有
                     // 東西可等時才關掉推測式回報），這裡能做的只有不在連線建不起來的情況要求 hub（下面的 !activeOnLink）。
                     const bool singlePath = paired < 2 && !frameHotspot;
-                    const bool quicWanted = m_Preferences->enableMpQuic && m_Computer->isMpQuicCapable;
+                    const bool quicWanted = m_Preferences->enableMpQuic && launchMpQuic;
                     // 判斷本身在 flatmlpolicy.h（有單元測試）；各分支的理由：
                     //  - NotOnLink：這一場連的位址不在任何一張網卡的網段裡：中間隔著路由器，有 NAT 時 hub 的連線永遠不會確認
                     //    （host 退回原本的單一路徑送），要求了只會少掉 QUIC 與推測式丟幀回報。分不出有沒有 NAT，一律不要求（原本
@@ -6306,12 +6431,12 @@ bool Session::startConnectionAsync()
                 }
             }
             // [VIPLE-STARTUP]：/launch（或 /resume）送出與回來的時刻；VR 的回應要等 host 的編排器，這一段就是 host 那邊花的
-            const char* const launchVerb = m_Computer->currentGameId != 0 ? "resume" : "launch";
+            const char* const launchVerb = launchCurrentGameId != 0 ? "resume" : "launch";
             const long long launchT0Ms = startupNowMs();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s request", launchT0Ms, launchVerb);
             StartupSummary::current().mark(StartupSummary::LaunchRequest, launchT0Ms);  // §STARTUP-SUM
             http.startApp(launchVerb,
-                          m_Computer->isNvidiaServerSoftware,
+                          launchIsNvidia,
                           m_App.id, &m_StreamConfig,
                           enableGameOptimizations,
                           m_Preferences->playAudioOnHost,
@@ -6432,7 +6557,7 @@ bool Session::startConnectionAsync()
 #ifdef HAVE_OPENXR
                     // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（遊戲啟動那段原本是全黑）。文字語系看介面語系：中文＝中文詠唱＋英文小字
                     if (m_VrLaunch.offeredDualHevc() && m_XrContext != nullptr) {
-                        m_XrContext->startDualIntro(m_Computer->gpuModel, m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
+                        m_XrContext->startDualIntro(launchGpuModel, m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
                                                     m_Preferences->uiLocaleName().startsWith(QStringLiteral("zh")));
                     }
 #endif
@@ -6526,7 +6651,7 @@ bool Session::startConnectionAsync()
                     // §VR-LAUNCHER：無頭時不能以平面串流（看不到）
                     if (pcvrCannotFallBackToFlat()) {
                         emit displayLaunchError(tr("%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.")
-                                                    .arg(m_Computer->name));
+                                                    .arg(hostNameCopy));
                         return false;
                     }
                 }
@@ -6578,6 +6703,12 @@ bool Session::startConnectionAsync()
     // VipleStream: If using relay, set up RTSP TCP tunnel + UDP tunnel
     QByteArray hostnameStr;
     if (useRelayForStream) {
+        // §REVIEW-1215 R057：relay 隧道的目標 uuid 先讀鎖內複製，隧道建立期間輪詢可能換掉它。
+        QString relayHostUuid;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            relayHostUuid = m_Computer->uuid;
+        }
         // §REVIEW-1213 RELAY-PORTS：RTSP 與三個 UDP 埠原本寫死 48010／47998／47999／48000。host 改過基底埠時，RTSP 隧道被
         // host 拒絕（tcp_tunnel_open 只接受 host 自己的 RTSP 埠），UDP 也對不到。改用 host 在 /launch、/resume 回的
         // sessionUrl0 宣告的 RTSP 埠（rtspSessionUrl 到下面建好 RTSP 隧道才換成本機位址，這裡還是 host 回的原值）。
@@ -6603,7 +6734,7 @@ bool Session::startConnectionAsync()
         QVector<uint16_t> tunneledPorts{relayPorts.video, relayPorts.control, relayPorts.audio};
         m_UdpTunnel = new RelayUdpTunnel(m_Preferences->relayUrl,
                                          m_Preferences->relayPsk,
-                                         m_Computer->uuid,
+                                         relayHostUuid,
                                          tunneledPorts);
         QVector<QPair<uint16_t, uint16_t>> portMap;
         if (m_UdpTunnel->startAndWaitReady(7000)) {
@@ -6676,7 +6807,7 @@ bool Session::startConnectionAsync()
         // port strings substituted to our ephemeral local ones.
         uint16_t rtspPort = relayPorts.rtsp;  // §REVIEW-1213 RELAY-PORTS
         rtspTunnel = new RelayTcpTunnel(m_Preferences->relayUrl, m_Preferences->relayPsk,
-                                         m_Computer->uuid, rtspPort);
+                                         relayHostUuid, rtspPort);
         if (!portMap.isEmpty()) {
             auto mapCopy = portMap;
             rtspTunnel->setRelayToLocalRewriter([mapCopy](const QByteArray &in) -> QByteArray {
@@ -6710,9 +6841,21 @@ bool Session::startConnectionAsync()
                     "[VIPLE-NAT] RTSP tunneled via localhost:%d, UDP to %s",
                     localRtspPort, hostnameStr.data());
     } else {
+        QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
         hostnameStr = m_Computer->activeAddress.address().toUtf8();
     }
-    QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
+    // §REVIEW-1215 R057：這些字串／能力欄位會跟著輪詢被整份替換，SERVER_INFORMATION 要用到的先讀鎖內一次複製。
+    QByteArray siAppVersion;
+    QByteArray siGfeVersion;
+    int hostCodecModeSupport = 0;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        siAppVersion = m_Computer->appVersion.toUtf8();
+        hostCodecModeSupport = m_Computer->serverCodecModeSupport;
+        if (!m_Computer->gfeVersion.isEmpty()) {
+            siGfeVersion = m_Computer->gfeVersion.toUtf8();
+        }
+    }
 
     SERVER_INFORMATION hostInfo;
     // §REVIEW-1119：沒有 GfeVersion 或 sessionUrl0 時那兩個指標原本是堆疊上的垃圾。
@@ -6720,13 +6863,9 @@ bool Session::startConnectionAsync()
     LiInitializeServerInformation(&hostInfo);
     hostInfo.address = hostnameStr.data();
     hostInfo.serverInfoAppVersion = siAppVersion.data();
-    hostInfo.serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+    hostInfo.serverCodecModeSupport = hostCodecModeSupport;
 
     // Older GFE versions didn't have this field
-    QByteArray siGfeVersion;
-    if (!m_Computer->gfeVersion.isEmpty()) {
-        siGfeVersion = m_Computer->gfeVersion.toUtf8();
-    }
     if (!siGfeVersion.isEmpty()) {
         hostInfo.serverInfoGfeVersion = siGfeVersion.data();
     }
@@ -6781,7 +6920,12 @@ bool Session::startConnectionAsync()
                 bool videoOverQuic = false;
 #ifdef VIPLE_MPQUIC
                 // 和下面「Wire MP-QUIC preferences」的條件相同
-                videoOverQuic = m_Preferences->enableMpQuic && m_Computer->isMpQuicCapable && !m_VrRequested;
+                bool hostMpQuicForMtu = false;
+                {
+                    QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+                    hostMpQuicForMtu = m_Computer->isMpQuicCapable;
+                }
+                videoOverQuic = m_Preferences->enableMpQuic && hostMpQuicForMtu && !m_VrRequested;
 #endif
                 const char* reason;
                 if (!tailscalePeer) {
@@ -6816,7 +6960,12 @@ bool Session::startConnectionAsync()
             // 更糟的是下面 hole punch 那行會印「direct private address」，
             // 反而讓人以為是直連。這裡明講，省下重複的除錯輪迴。
             {
-                QHostAddress tgt(m_Computer->activeAddress.address());
+                QString activeAddrText;
+                {
+                    QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+                    activeAddrText = m_Computer->activeAddress.address();
+                }
+                QHostAddress tgt(activeAddrText);
                 if (tgt.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
                     tgt.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
                     tgt.isInSubnet(QHostAddress("192.168.0.0"), 16)) {
@@ -6827,7 +6976,7 @@ bool Session::startConnectionAsync()
                                 "若兩端在同一區網，請在 VPN 用戶端（如 Cloudflare "
                                 "WARP / Tailscale）把該網段排除（split tunnel），"
                                 "或串流時暫停 VPN。",
-                                qPrintable(m_Computer->activeAddress.address()));
+                                qPrintable(activeAddrText));
                 }
             }
             break;
@@ -6868,6 +7017,9 @@ bool Session::startConnectionAsync()
         stunPunch = m_Computer->stunPunchPort;
         computerUuid = m_Computer->uuid;
     }
+    // §REVIEW-1215 R057：上一場打洞留下的全局 LocalControlPort 不能帶到這一場；先無條件歸零，
+    // 只有本場真的呼叫 LiHolePunch() 才會再被設定。lookup 失敗／沒有 STUN 端點時也保持 0。
+    LocalControlPort = 0;
     if (stunIp.isEmpty()) {
         QString relayUrl = m_Preferences->relayUrl;
         QString relayPsk = m_Preferences->relayPsk;
@@ -6992,10 +7144,16 @@ bool Session::startConnectionAsync()
     }
 
 #ifdef VIPLE_MPQUIC
+    // §REVIEW-1215 R057：這個區塊有兩個使用點，先讀鎖內複製 isMpQuicCapable。
+    bool hostMpQuic = false;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostMpQuic = m_Computer->isMpQuicCapable;
+    }
     // VipleStream 2.0 §VR-LAUNCHER：PCVR 的影像強制走 RTP，VR 的實測也都在沒有 MP-QUIC 下做的——這個 session
     // 不開 QUIC，偏好設定不動（GUI 另開的 VR 子行程不帶 --no-quic，免得 session 開始時 save() 把桌面模式的
     // MP-QUIC 設定也關掉）
-    if (m_VrRequested && m_Preferences->enableMpQuic && m_Computer->isMpQuicCapable) {
+    if (m_VrRequested && m_Preferences->enableMpQuic && hostMpQuic) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SESSION] PCVR: MP-QUIC off for this session (preference unchanged)");
     }
     // §VR-MULTILINK：多連線要知道 server 的每個位址，才能替 client 的每張網卡找到同子網路的那一個。
@@ -7046,7 +7204,7 @@ bool Session::startConnectionAsync()
                     (m_StreamConfig.vrFlags & VIPLE_VR_SF_MULTILINK_SELFTEST) ? " [selftest]" : "");
     }
     // Wire MP-QUIC preferences into stream config for moonlight-common-c
-    if (m_Preferences->enableMpQuic && m_Computer->isMpQuicCapable && !m_VrRequested && !m_StreamConfig.flatMultilink) {
+    if (m_Preferences->enableMpQuic && hostMpQuic && !m_VrRequested && !m_StreamConfig.flatMultilink) {
         m_StreamConfig.useQuicTransport = 1;
         m_StreamConfig.quicPort = 48010;
         m_StreamConfig.quicScheduler = m_Preferences->mpQuicScheduler;
@@ -7176,9 +7334,14 @@ bool Session::startConnectionAsync()
                     m_VrLaunch.srvFruc ? 1 : 0, m_VrLaunch.mvHalf ? 1 : 0);
     }
     // §LAT-2D：host 宣告 <VipleStreamInput> bit 0 才送累計位移滑鼠（舊 host、上游 Sunshine 照舊可靠傳送）；--input-test-unreliable 的 A/B 量測時不用
-    LiSetRelativeMouseCumulative((m_Computer->vipleStreamInput & 1) != 0 && !m_Preferences->inputTestUnreliable);
+    int hostInputCaps = 0;
+    {
+        QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+        hostInputCaps = m_Computer->vipleStreamInput;
+    }
+    LiSetRelativeMouseCumulative((hostInputCaps & 1) != 0 && !m_Preferences->inputTestUnreliable);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-INPUT] relative mouse: %s",
-                ((m_Computer->vipleStreamInput & 1) != 0 && !m_Preferences->inputTestUnreliable) ? "cumulative (unreliable, no ACK wait)" : "reliable (legacy)");
+                ((hostInputCaps & 1) != 0 && !m_Preferences->inputTestUnreliable) ? "cumulative (unreliable, no ACK wait)" : "reliable (legacy)");
     // §RES-BITRATE：最後送出的值（前面每個改寫點各印一行 [VIPLE-RES] bitrate a -> b）
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-RES] final: stream %dx%d, host fps %d (display fps %d), bitrate %d kbps (%s%s)",
@@ -7217,21 +7380,38 @@ bool Session::startConnectionAsync()
         return false;
     }
 
+    // §REVIEW-1215 R057：連線建立後這一階段要用的位址／埠／憑證／能力／uuid 在讀鎖內一次複製，後面全用複本。
+    QString hostActiveAddress;
+    uint16_t hostActiveHttpsPort = 0;
+    QSslCertificate hostServerCert;
+    int hostVrCaps = 0;
+    QString hostUuid;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostActiveAddress = m_Computer->activeAddress.address();
+        hostActiveHttpsPort = m_Computer->activeHttpsPort;
+        hostServerCert = m_Computer->serverCert;
+        hostVrCaps = m_Computer->vipleStreamVr;
+        hostUuid = m_Computer->uuid;
+    }
+
     // §TS-PATH：host 走 Tailscale（100.64.0.0/10）時在背景監看路徑；掉到中繼就由輕到重嘗試恢復直連（直連時什麼都不做）
-    TailscalePath::start(m_Computer->activeAddress.address());
+    TailscalePath::start(hostActiveAddress);
 
     // VipleStream §N — 啟動 in-stream file transfer client。對應 server tray
     // Send/Receive 行為，每 2s 對 host /transfer/poll 拿命令、透過 OSD overlay
     // 顯示進度。FileTransferClient 內部會 spawn 自己的 QThread + Qt event loop
     // —— 因為 Session::exec() 跑 SDL main loop，主執行緒的 Qt event loop 在
     // streaming 期間整段被 starve，QTimer / QNAM 不會運作。
-    if (m_Computer && m_Computer->activeHttpsPort != 0) {
+    if (hostActiveHttpsPort != 0) {
         m_FileTransferClient = new FileTransferClient(
-            m_Computer->activeAddress.address(),
-            m_Computer->activeHttpsPort,
+            hostActiveAddress,
+            hostActiveHttpsPort,
             IdentityManager::get()->getSslConfig(),
-            m_Computer->serverCert,
+            hostServerCert,
             nullptr);  // parent nullptr — 自己跑 thread，不掛 Session 的 child tree
+        // §REVIEW-1215 R057：不修——串流中這個 queued 連線不會被處理，狀態文字不顯示（原行為）。改成串流中顯示
+        // 需要一併做收掉的時機、不蓋掉滑鼠模擬的常駐提示，是新的可見行為，沒有實測，留待另外做。
         connect(m_FileTransferClient, &FileTransferClient::statusChanged,
                 this, [this](const QString &status) {
                     m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate,
@@ -7255,8 +7435,8 @@ bool Session::startConnectionAsync()
         m_FileTransferClient->start();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-XFER] FileTransferClient started for %s:%u (worker thread)",
-                    m_Computer->activeAddress.address().toUtf8().constData(),
-                    m_Computer->activeHttpsPort);
+                    hostActiveAddress.toUtf8().constData(),
+                    hostActiveHttpsPort);
     }
 
     // §SC-HID: 連線建立後啟動 passthrough 讀取執行緒（vendor 介面已在 Session::start() prepare 好；
@@ -7267,8 +7447,10 @@ bool Session::startConnectionAsync()
     // 放在擋掃描之前：熱點停下來之後 wlanap 就不會被列進去。其他平台與不是經 VPN 的場次什麼都不做
     {
         bool viaVpn = m_ViaVpn;
-        const QHostAddress hostAddr(m_Computer->activeAddress.address());
+        const QHostAddress hostAddr(hostActiveAddress);
         if (!viaVpn && !hostAddr.isNull()) {
+            // §REVIEW-1215 R057：不修——自訂封包大小時刻意不查路徑，只補判 Tailscale 位址是已知限制（其他 VPN 下
+            // 熱點不會暫停）；改判斷條件會動到熱點啟閉的時機，沒有實測。
             // 自訂封包大小時上面不查路徑：對端是 Tailscale 位址也算（100.64.0.0/10、fd7a:115c:a1e0::/48）
             viaVpn = hostAddr.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10) ||
                      hostAddr.isInSubnet(QHostAddress(QStringLiteral("fd7a:115c:a1e0::")), 48);
@@ -7279,13 +7461,13 @@ bool Session::startConnectionAsync()
         // §HOTSPOT-FLAT（2026-11-18）：平面場次也開——host 收得了熱點資訊、而且這一場有 MP-QUIC（第二條路徑由它用）
         m_HotspotFlat = !viaVpn && !(m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) &&
                         (m_StreamConfig.useQuicTransport || m_StreamConfig.flatMultilink) &&
-                        (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT);
+                        (hostVrCaps & VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT);
         if (!viaVpn && ((m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) || m_HotspotFlat)) {
             std::string ssid, key;
             // §HOTSPOT-ADAPT 第 3 步：server 會回報熱點加入狀態時，FrameHotspot 才會依回報提早關、送 HOTSPOT_STATE
-            m_FrameHotspot.setServerReports((m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS) != 0);
+            m_FrameHotspot.setServerReports((hostVrCaps & VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS) != 0);
             if (readVrHotspotCreds(&ssid, &key)) {
-                m_FrameHotspot.openForLan(ssid, key, m_Computer->uuid.toStdString());
+                m_FrameHotspot.openForLan(ssid, key, hostUuid.toStdString());
             }
             // §REVIEW-1119：非 Linux 的 openForLan 不會清這兩串。Linux 上它會先 scrub 再 clear，這裡 size 已是 0，不會再寫。
             wipeStdString(ssid);
@@ -7322,7 +7504,7 @@ bool Session::startConnectionAsync()
         checkAndSendVrHotspotInfo();
         sendVrHotspotStateIfAny(m_FrameHotspot);  // §HOTSPOT-ADAPT
         // §VR-MIC：頭盔麥克風 → host 的 Steam Streaming Microphone
-        if ((m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_MIC) && m_Preferences->vrMic) {
+        if ((hostVrCaps & VIPLE_VR_SERVER_CAP_MIC) && m_Preferences->vrMic) {
             m_Mic = MicCapture::start([](const uint8_t* payload, int len) {
                 uint8_t tlv[2 + VIPLE_VR_MAX_CTRL_PAYLOAD];
                 if (len <= 0 || len > VIPLE_VR_MAX_CTRL_PAYLOAD) {
@@ -7336,8 +7518,8 @@ bool Session::startConnectionAsync()
         }
         else {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-MIC] not sending the microphone (%s)",
-                        !(m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_MIC) ? "host has no Steam Streaming Microphone or is too old"
-                                                                              : "turned off in settings");
+                        !(hostVrCaps & VIPLE_VR_SERVER_CAP_MIC) ? "host has no Steam Streaming Microphone or is too old"
+                                                               : "turned off in settings");
         }
         VrSyntheticMotion motion = (VrSyntheticMotion)m_Preferences->vrSyntheticMotion;
 #ifdef HAVE_OPENXR
@@ -7431,6 +7613,7 @@ bool Session::startConnectionAsync()
                     }
                     hmd = questHold->pose;
                     s->predictNs = questHold->predictNs;
+                    predict = questHold->predictNs;  // §REVIEW-1215 R057：後面合成 HMD/手/toss/puppet 的時間戳也要用同一個預測
                     s->flags = VIPLE_VR_TRK_HMD;
                     if (xr->questUserPresent() == 1) {
                         s->flags |= VIPLE_VR_TRK_PRESENCE;
@@ -7513,24 +7696,40 @@ bool Session::startConnectionAsync()
                         "; on a real XR runtime the host ignores it unless the left controller is tracked - add --vr-synthetic-hands");
         }
         m_VrTracking.start(s_VrTrackingHz > 0 ? s_VrTrackingHz : m_StreamConfig.fps, motion);
-        if (m_Preferences->vrEmulate && !m_Preferences->vrTestHz.isEmpty() && s_VrTestHz.timer == 0) {
+        if (m_Preferences->vrEmulate && !m_Preferences->vrTestHz.isEmpty()) {
             // §VR-RATE-HZ（dev）：--vr-test-hz 的時間表（格式在 commandlineparser.cpp 驗過：<Hz>@<秒>，逗號分隔）
-            s_VrTestHz = VrTestHzState();
-            const QStringList items = m_Preferences->vrTestHz.split(QLatin1Char(','), Qt::SkipEmptyParts);
-            for (const QString& item : items) {
-                const QStringList kv = item.split(QLatin1Char('@'));
-                if (kv.size() == 2) {
-                    s_VrTestHz.plan.emplace_back(kv[1].toDouble(), kv[0].toInt());
+            // §REVIEW-1215 R057：和 vrTestHzStop／回呼共用同一把鎖；重填 plan 時遞增 generation，舊場次晚到的回呼會直接退出。
+            int planSize = 0;
+            int startHz = 0;
+            bool configured = false;
+            {
+                std::lock_guard<std::mutex> lock(s_VrTestHzMutex);
+                if (s_VrTestHz.timer == 0) {
+                    s_VrTestHz = VrTestHzState();
+                    const QStringList items = m_Preferences->vrTestHz.split(QLatin1Char(','), Qt::SkipEmptyParts);
+                    for (const QString& item : items) {
+                        const QStringList kv = item.split(QLatin1Char('@'));
+                        if (kv.size() == 2) {
+                            s_VrTestHz.plan.emplace_back(kv[1].toDouble(), kv[0].toInt());
+                        }
+                    }
+                    std::sort(s_VrTestHz.plan.begin(), s_VrTestHz.plan.end());
+                    s_VrTestHz.startHz = m_StreamConfig.fps;
+                    s_VrTestHz.startTicks = SDL_GetTicks();
+                    s_VrTestHzStopped.store(false, std::memory_order_release);
+                    const uint32_t generation = ++s_VrTestHzGeneration;
+                    s_VrTestHz.timer = SDL_AddTimer(100, vrTestHzTimer,
+                                                    reinterpret_cast<void*>(static_cast<uintptr_t>(generation)));
+                    planSize = static_cast<int>(s_VrTestHz.plan.size());
+                    startHz = s_VrTestHz.startHz;
+                    configured = true;
                 }
             }
-            std::sort(s_VrTestHz.plan.begin(), s_VrTestHz.plan.end());
-            s_VrTestHz.startHz = m_StreamConfig.fps;
-            s_VrTestHz.startTicks = SDL_GetTicks();
-            s_VrTestHzStopped.store(false, std::memory_order_release);
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-HZ] dev: --vr-test-hz - %d refresh-rate change request(s) will be sent to the host (stream starts at %d Hz): %s",
-                        static_cast<int>(s_VrTestHz.plan.size()), s_VrTestHz.startHz, qUtf8Printable(m_Preferences->vrTestHz));
-            s_VrTestHz.timer = SDL_AddTimer(100, vrTestHzTimer, nullptr);
+            if (configured) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-HZ] dev: --vr-test-hz - %d refresh-rate change request(s) will be sent to the host (stream starts at %d Hz): %s",
+                            planSize, startHz, qUtf8Printable(m_Preferences->vrTestHz));
+            }
         }
 #ifdef HAVE_OPENXR
         if (m_XrPcvr && m_Preferences->vrTestHaptic && m_VrTestHapticTimer == 0) {
@@ -7565,7 +7764,7 @@ bool Session::startConnectionAsync()
     // 事後跨 session log 分析靠這行把遙測歸戶到正確的 host/session。
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-SESSION] host=%s app=%d fps=%d bitrate=%d codecs=0x%x",
-                m_Computer->activeAddress.address().toUtf8().constData(),
+                hostActiveAddress.toUtf8().constData(),
                 m_App.id,
                 m_StreamConfig.fps,
                 m_StreamConfig.bitrate,
@@ -7862,10 +8061,16 @@ void Session::exec()
 
     // We use only the computer name on macOS to match Apple conventions where the
     // app name is featured in the menu bar and the document name is in the title bar.
+    // §REVIEW-1215 R057：name 會被輪詢執行緒整份換掉，先讀鎖內複製。
+    QString computerName;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        computerName = m_Computer->name;
+    }
 #ifdef Q_OS_DARWIN
-    std::string windowName = QString(m_Computer->name).toStdString();
+    std::string windowName = computerName.toStdString();
 #else
-    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
+    std::string windowName = (computerName + " - Moonlight").toStdString();
 #endif
 
     m_Window = SDL_CreateWindow(windowName.c_str(),
@@ -7890,12 +8095,14 @@ void Session::exec()
                          "SDL_CreateWindow() failed: %s",
                          SDL_GetError());
 
+            // §REVIEW-1215 R057：/launch 已經讓 host 啟動 app，這裡失敗也要通知使用者並要求清理時送 /cancel。
+            emit displayLaunchError(tr("Failed to create the streaming window: %1").arg(QString::fromUtf8(SDL_GetError())));
             delete m_InputHandler;
             m_InputHandler = nullptr;
             destroyXrContext();  // §VR M3a X1
             releaseXrOwner();
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
-            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this, true));
             return;
         }
     }
@@ -8051,7 +8258,8 @@ void Session::exec()
 
     // §VR-LOWBATT：XR（頭盔）時才看電量
     BatteryMonitor battery(m_Preferences->vrFakeBatteryPct, m_Preferences->vrLowBatteryAtPct);
-    Uint32 batteryPollTime = 0, batteryLogTime = 0;
+    // §REVIEW-1215 R057：計時器初值用現在的 ticks，不用 0；SDL_TICKS_PASSED 在 ticks 過半圈後會把 0 當成很遠的未來。
+    Uint32 batteryPollTime = SDL_GetTicks(), batteryLogTime = 0;
     int batteryIconPct = -1;
     const void* batteryIconCtx = nullptr;  // 上一次送圖示的 XrContext
     // §VR-NETSEL：Steam Frame 的網路狀態自動選擇（解構時交還家用 Wi-Fi）
@@ -8129,6 +8337,8 @@ void Session::exec()
                 }
                 const int want = battery.low() ? br->capacity : -1;
                 // §REVIEW-1111：XR session 重建後是新的 XrContext（圖示預設不顯示），百分比沒變也要再送一次
+                // §REVIEW-1215 R057：不修——重建後的 XrContext 剛好配置在同一個位址時，圖示要等下一次百分比變化才再送；
+                // 機率低、只影響低電量圖示，改成世代編號要動 XrContext 的介面。
                 if (want != batteryIconPct || batteryIconCtx != m_XrContext) {
                     batteryIconPct = want;
                     batteryIconCtx = m_XrContext;
@@ -8144,9 +8354,12 @@ void Session::exec()
 #endif
         if ((m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) || m_HotspotFlat) {
             static Uint32 lastHotspotPollTime = 0;
+            const Uint32 hotspotNow = SDL_GetTicks();
+            const Uint32 hotspotInterval = m_FrameHotspot.waitingForHost() ? 1000 : 5000;
             // §HOTSPOT-ADAPT 第 3 步：還在等 host 時每秒一輪（host 的否定回報一秒內生效），其餘照舊每 5 秒
-            if (SDL_TICKS_PASSED(SDL_GetTicks(), lastHotspotPollTime + (m_FrameHotspot.waitingForHost() ? 1000 : 5000))) {
-                lastHotspotPollTime = SDL_GetTicks();
+            // §REVIEW-1215 R057：0 只當「還沒輪詢過」的 sentinel；拿 0 當上次時間在 ticks 過半圈後會失效。
+            if (lastHotspotPollTime == 0 || SDL_TICKS_PASSED(hotspotNow, lastHotspotPollTime + hotspotInterval)) {
+                lastHotspotPollTime = hotspotNow ? hotspotNow : 1;
                 // §HOTSPOT-REOPEN-ASYNC（第三輪審查 C35／C41／D13）：背景的「再開一次」做完了就在這裡（主迴圈）套用，
                 // 接著的 checkAndSendVrHotspotInfo 把熱點資訊送出去。還在做的期間不送熱點資訊（advertiseToHost 為否）、
                 // 也不跑 tick 與 host 回報的判斷（HOTSPOT_STATUS 留在 common-c 裡，seq 不變，做完的下一輪照樣讀得到）
@@ -8178,7 +8391,12 @@ void Session::exec()
                         // 問過 host、它現在有閒著的無線介面：這時才開熱點（背景）；開好了下一輪才送熱點資訊
                         std::string ssid, key;
                         const bool haveCreds = readVrHotspotCreds(&ssid, &key);
-                        const bool started = haveCreds && m_FrameHotspot.startReopen(ssid, key, m_Computer->uuid.toStdString());
+                        QString hotspotUuid;
+                        {
+                            QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+                            hotspotUuid = m_Computer->uuid;
+                        }
+                        const bool started = haveCreds && m_FrameHotspot.startReopen(ssid, key, hotspotUuid.toStdString());
                         wipeStdString(ssid);
                         wipeStdString(key);
                         if (!started) {
@@ -8273,7 +8491,8 @@ void Session::exec()
         }
         // §FRUC-444-NOTICE：補幀因 4:4:4 無法使用時提示 10 秒。不受「連線警告」開關影響（這是回應使用者自己開的補幀，
         // 不是連線狀態）；只避開 mouse emulation 的常駐提示
-        if (m_FrucUnavailablePending.exchange(false) && m_MouseEmulationRefCount == 0) {
+        // §REVIEW-1215 R057：先看滑鼠模擬的 gate 再消耗旗標；否則正在用同一個 overlay 時旗標會被吃掉，之後永遠不提示。
+        if (m_MouseEmulationRefCount == 0 && m_FrucUnavailablePending.exchange(false)) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC] showing 4:4:4 frame interpolation notice");
             m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, k_FrucUnavailableOverlayMsg);
             m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
@@ -9070,6 +9289,69 @@ static void sendVrHotspotStateIfAny(FrameHotspot& hotspot)
     }
 }
 
+// §REVIEW-1215 R057：hotspot.json 先用不阻塞、不跟符號連結的方式開啟並確認是一般檔再讀；
+// 原本先 QFile::open() 才檢查 size，POSIX 上遇到 FIFO 會卡住主迴圈／連線執行緒。
+static bool readHotspotJsonFile(const QString& path, QByteArray* out)
+{
+    out->clear();
+#ifdef Q_OS_UNIX
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const QByteArray encodedPath = QFile::encodeName(path);
+    const int fd = ::open(encodedPath.constData(), flags);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size <= 0 || st.st_size > 4096) {
+        ::close(fd);
+        return false;
+    }
+    const int want = static_cast<int>(st.st_size);
+    QByteArray raw(want, '\0');
+    int got = 0;
+    while (got < want) {
+        const ssize_t n = ::read(fd, raw.data() + got, static_cast<size_t>(want - got));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        got += static_cast<int>(n);
+    }
+    ::close(fd);
+    if (got != want) {
+        wipeQByteArray(raw);
+        return false;
+    }
+    *out = raw;
+    return true;
+#else
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    // §REVIEW-1119：這個檔正常只有幾百 bytes。readAll 遇到被換成大檔會一次配出整份。
+    if (file.size() <= 0 || file.size() > 4096) {
+        return false;
+    }
+    QByteArray raw = file.read(4097);
+    if (raw.isEmpty() || raw.size() > 4096) {
+        wipeQByteArray(raw);
+        return false;
+    }
+    *out = raw;
+    return true;
+#endif
+}
+
 // §FRAME-HOTSPOT-AUTO：hotspot.json 裡的 SSID 與金鑰（呼叫端用完要清掉；這裡不印任何內容）
 bool Session::readVrHotspotCreds(std::string* ssid, std::string* key)
 {
@@ -9080,19 +9362,9 @@ bool Session::readVrHotspotCreds(std::string* ssid, std::string* key)
     if (dataHome.isEmpty()) {
         return false;
     }
-    QFile file(QDir(dataHome).filePath(QStringLiteral("viplestream/hotspot.json")));
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;
-    }
-    // §REVIEW-1119：這個檔正常只有幾百 bytes。readAll 遇到被換成大檔會一次配出整份。
-    if (file.size() > 4096) {
-        return false;
-    }
-    QByteArray raw = file.read(4096);
-    const bool truncated = raw.size() == 4096 && !file.atEnd();
-    file.close();
-    if (truncated) {
-        wipeQByteArray(raw);
+    const QString hotspotPath = QDir(dataHome).filePath(QStringLiteral("viplestream/hotspot.json"));
+    QByteArray raw;
+    if (!readHotspotJsonFile(hotspotPath, &raw)) {
         return false;
     }
     const QJsonObject obj = QJsonDocument::fromJson(raw).object();
@@ -9155,24 +9427,15 @@ void Session::checkAndSendVrHotspotInfo()
     }
 
     QString hotspotPath = QDir(dataHome).filePath(QStringLiteral("viplestream/hotspot.json"));
-    QFile file(hotspotPath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-        return;
-    }
-    // §REVIEW-1119：同 readVrHotspotCreds，不要把整份檔讀進記憶體。
-    if (file.size() > 4096) {
-        return;
-    }
-
     ZQa rawJson;
-    rawJson.b = file.read(4096);
-    const bool truncated = rawJson.b.size() == 4096 && !file.atEnd();
-    file.close();
-    if (truncated || rawJson.b.isEmpty()) {
+    // §REVIEW-1215 R057：同 readVrHotspotCreds，先確認是一般檔再讀；FIFO／symlink 不阻塞、不跟隨。
+    if (!readHotspotJsonFile(hotspotPath, &rawJson.b) || rawJson.b.isEmpty()) {
         return;
     }
 
     QJsonParseError parseErr;
+    // §REVIEW-1215 R057：不修——QJsonDocument／QJsonObject／QString 內部的 SSID 與金鑰副本沒有可靠的清除方式
+    // （隱式共享、配置器不保證覆寫）；能清的原始緩衝與 TLV 已經清掉。
     QJsonDocument doc = QJsonDocument::fromJson(rawJson.b, &parseErr);
     if (doc.isNull() || !doc.isObject()) {
         return;
@@ -9195,8 +9458,13 @@ void Session::checkAndSendVrHotspotInfo()
     }
 
     VIPLE_VR_TLV_HOTSPOT_INFO info {};
+    int hostVrCaps = 0;
+    {
+        QReadLocker computerLock(&m_Computer->lock);  // §REVIEW-1215 R057
+        hostVrCaps = m_Computer->vipleStreamVr;
+    }
     // §HOTSPOT-ADAPT 第 3 步：version 2＝這個 client 認得 S2C HOTSPOT_STATUS（格式不變）。只對宣告了能力的 server 送 2
-    info.version = (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS) ? VIPLE_VR_HOTSPOT_VERSION_2 : VIPLE_VR_HOTSPOT_VERSION_1;
+    info.version = (hostVrCaps & VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS) ? VIPLE_VR_HOTSPOT_VERSION_2 : VIPLE_VR_HOTSPOT_VERSION_1;
     info.authType = static_cast<uint8_t>(authType);
     if (bandStr.contains(QStringLiteral("6G"), Qt::CaseInsensitive)) {
         info.band = VIPLE_VR_HOTSPOT_BAND_6GHZ;

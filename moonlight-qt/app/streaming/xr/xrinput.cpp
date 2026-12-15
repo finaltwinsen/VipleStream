@@ -130,6 +130,8 @@ bool intersectCylinder(const XrPosef& pose, float radius, float centralAngle, fl
     if (!(disc >= 0.0f)) {
         return false;
     }
+    // §REVIEW-1215 R073：不修——使用者走到圓柱半徑外時，下一行取到的是背面那個交點（指不到或 UV 錯）。改成取最小的
+    // 正根會改射線命中的結果，圓柱螢幕要戴著頭盔走到半徑外才驗得了；一般坐著用時原點都在圓柱內，現在的寫法是對的
     const float tt = (-b + std::sqrt(disc)) / (2.0f * a);  // 從圓柱內出發：取較遠（正）的根
     if (!(tt > 0.0f)) {
         return false;
@@ -767,6 +769,12 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
     if (!m_TestKbText.isEmpty() && !m_TestKbDone) {
         focused = true;
     }
+    // §REVIEW-1215 R073：不修——焦點切換時按鍵邊緣的四個缺口都在這個分支，全是輸入狀態機的行為，要在頭盔上從系統介面
+    // 按著鍵切回來才驗得了，改錯會變成吞掉正常的點擊：
+    // (1) 這一場第一次拿到焦點（m_WasFocused 還是 false）時不會設 m_SwallowTriggerRise，已經按著的扳機會算一次點擊；
+    // (2) 影片模式失焦時沒有把 m_PlayerWas 對齊，回來還按著的 A／B／握把／扳機會補送一次 playerButton；
+    // (3) m_SwallowTriggerRise 只有一般模式的扳機讀取會清，影片模式失焦過、離開影片後的第一下扳機會被吞；
+    // (4) 右鍵（握把／B）沒有對應的吞除，失焦時按著、回來還按著會再送一次右鍵按下
     if (!focused) {
         if (m_WasFocused) {
             releaseAll("focus lost");
@@ -915,6 +923,9 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         m_BackWas = true;
     }
     // §XR-PADMODE：2D 串流的 Xbox 手把模式。開著時不做射線滑鼠（下面整段跳過）
+    // §REVIEW-1215 R073：不修——按住兩顆選單鍵 0.35 秒已經送了 menuHeld(true)，2 秒後進手把模式從這裡提早 return，
+    // 下面送 menuHeld(false) 的那一段跑不到，說明面板會留到切回滑鼠模式。在這裡補送是改輸入事件的順序（面板在進
+    // 手把模式的瞬間收掉、手把模式裡的選單鍵是 Back），要在頭盔上實際按一次才知道面板與 Back 會不會互相干擾
     if (!playerMode && m_PadBound && !m_TestPointer && m_TestKbText.isEmpty() && updatePad(displayTime, local, nowNs)) {
         for (int h = 0; h < 2; h++) {
             m_KbToggleWas[h] = false;  // 選單鍵在手把模式是 Back：回到滑鼠模式時不要把還按著的那一下當成短按
@@ -1466,6 +1477,9 @@ bool XrInput::updatePad(XrTime displayTime, XrSpace local, uint64_t nowNs)
     if (m_PadMenuHold.step(start && back, nowNs, kPadHoldNs)) {
         setPadMode(!m_PadMode, "both menu buttons held");
     }
+    // §REVIEW-1215 R073：不修——Touch 這類只有一顆選單鍵的控制器進不了手把模式，但兩支搖桿按住 1.5 秒照樣會切方向盤
+    // 並通知 wheelToggled（設定被改寫、實際用不到）。這個函式的設計是「兩個長按不論模式開關都偵測，和 VR 串流一致」；
+    // 要不要在進不了手把模式的控制器上擋掉是產品決定，而且只有 Quest／Index 的實機驗得了
     if (m_PadWheelHold.step(clickL && clickR, nowNs, kWheelHoldNs)) {
         m_WheelOn = !m_WheelOn;
         m_Wheel = xrwheel::Wheel();

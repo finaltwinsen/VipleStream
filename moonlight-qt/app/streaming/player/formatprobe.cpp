@@ -55,35 +55,42 @@ void readHints(const AVStream* st, playerfmt::Hints* out)
 {
     const AVCodecParameters* vp = st->codecpar;
     if (const AVPacketSideData* sd = av_packet_side_data_get(vp->coded_side_data, vp->nb_coded_side_data, AV_PKT_DATA_SPHERICAL)) {
-        const AVSphericalMapping* sm = reinterpret_cast<const AVSphericalMapping*>(sd->data);
-        out->haveSpherical = true;
-        switch (sm->projection) {
-        case AV_SPHERICAL_EQUIRECTANGULAR:
-        case AV_SPHERICAL_EQUIRECTANGULAR_TILE: {
-            out->sphericalEquirect = true;
-            // 180°：左右邊界各裁掉約四分之一（Google 的 VR180 寫 bound_left＝bound_right＝0x40000000）
-            const double lr = (static_cast<double>(sm->bound_left) + static_cast<double>(sm->bound_right)) / 4294967296.0;
-            out->spherical180 = lr > 0.4;
-            break;
-        }
-        case AV_SPHERICAL_HALF_EQUIRECTANGULAR:
-            out->sphericalEquirect = true;
-            out->spherical180 = true;
-            break;
-        case AV_SPHERICAL_CUBEMAP:
-            out->sphericalCube = true;
-            break;
-        case AV_SPHERICAL_FISHEYE:
-            out->sphericalFisheye = true;
-            break;
-        default:
-            // RECTILINEAR（Apple 的平面空間影片）、PARAMETRIC_IMMERSIVE：照平面
-            out->haveSpherical = false;
-            break;
+        // §REVIEW-1215 R055：不修——不拿編譯時的 sizeof 當 side data 的下限：side data 由執行期的 libavutil 配置，
+        // 它比編譯用的標頭舊時結構較小，合法影片的中繼資料會整筆被忽略。只擋空指標。
+        if (sd->data != nullptr) {
+            const AVSphericalMapping* sm = reinterpret_cast<const AVSphericalMapping*>(sd->data);
+            out->haveSpherical = true;
+            switch (sm->projection) {
+            case AV_SPHERICAL_EQUIRECTANGULAR:
+            case AV_SPHERICAL_EQUIRECTANGULAR_TILE: {
+                out->sphericalEquirect = true;
+                // 180°：左右邊界各裁掉約四分之一（Google 的 VR180 寫 bound_left＝bound_right＝0x40000000）
+                const double lr = (static_cast<double>(sm->bound_left) + static_cast<double>(sm->bound_right)) / 4294967296.0;
+                out->spherical180 = lr > 0.4;
+                break;
+            }
+            case AV_SPHERICAL_HALF_EQUIRECTANGULAR:
+                out->sphericalEquirect = true;
+                out->spherical180 = true;
+                break;
+            case AV_SPHERICAL_CUBEMAP:
+                out->sphericalCube = true;
+                break;
+            case AV_SPHERICAL_FISHEYE:
+                out->sphericalFisheye = true;
+                break;
+            default:
+                // RECTILINEAR（Apple 的平面空間影片）、PARAMETRIC_IMMERSIVE：照平面
+                out->haveSpherical = false;
+                break;
+            }
         }
     }
     if (const AVPacketSideData* sd = av_packet_side_data_get(vp->coded_side_data, vp->nb_coded_side_data, AV_PKT_DATA_STEREO3D)) {
-        applyStereo(reinterpret_cast<const AVStereo3D*>(sd->data), out);
+        // §REVIEW-1215 R055：不修——同上，不比對 sizeof(AVStereo3D)，只擋空指標
+        if (sd->data != nullptr) {
+            applyStereo(reinterpret_cast<const AVStereo3D*>(sd->data), out);
+        }
     }
 }
 
@@ -141,12 +148,15 @@ bool probeStills(AVFormatContext* fmt, int videoStream, const Params& p, Result*
     };
     auto takeFrame = [&](AVFrame* f) {
         if (const AVFrameSideData* sd = av_frame_get_side_data(f, AV_FRAME_DATA_STEREO3D)) {
-            playerfmt::Hints h;
-            applyStereo(reinterpret_cast<const AVStereo3D*>(sd->data), &h);
-            if (h.haveStereo && h.stereo != playerfmt::Stereo::Mono) {
-                out->frameHints.haveStereo = true;
-                out->frameHints.stereo = h.stereo;
-                out->frameHints.fromSei = true;
+            // §REVIEW-1215 R055：不修——同上，不比對 sizeof(AVStereo3D)，只擋空指標
+            if (sd->data != nullptr) {
+                playerfmt::Hints h;
+                applyStereo(reinterpret_cast<const AVStereo3D*>(sd->data), &h);
+                if (h.haveStereo && h.stereo != playerfmt::Stereo::Mono) {
+                    out->frameHints.haveStereo = true;
+                    out->frameHints.stereo = h.stereo;
+                    out->frameHints.fromSei = true;
+                }
             }
         }
         const AVRational fsar = f->sample_aspect_ratio.num > 0 ? f->sample_aspect_ratio : sar;

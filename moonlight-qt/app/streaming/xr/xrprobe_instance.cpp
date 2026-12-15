@@ -616,6 +616,8 @@ void probeVulkanEnable2(XrInstance instance, XrSystemId systemId, QJsonObject& o
                              qUtf8Printable(minApi), qUtf8Printable(maxApi), qUtf8Printable(resultName(r)),
                              static_cast<int>(vkr));
         // 失敗時 runtime 不該回傳 instance；萬一回了照樣收掉
+        // §REVIEW-1215 R074：不修——XR_FAILED 時不收是刻意的：xr 呼叫失敗時輸出的 handle 內容沒有保證，拿去
+        // vkDestroyInstance 可能直接當掉；這是跑一次就結束的探測工具，漏一個 instance 到行程結束沒有後果
         if (XR_SUCCEEDED(r)) {
             destroyVkInstance(gipa, vkInstance);
         }
@@ -747,6 +749,10 @@ void probeVulkanEnable1(XrInstance instance, XrSystemId systemId, QJsonObject& o
     const VkResult vkr = createInstance(&ici, nullptr, &vkInstance);
     o[QStringLiteral("vkCreateInstance")] = static_cast<int>(vkr);
     if (vkr != VK_SUCCESS || vkInstance == VK_NULL_HANDLE) {
+        // §REVIEW-1215 R074：不修——vkCreateInstance 失敗卻留下非空 handle 時這裡不收：失敗時 *pInstance 的內容
+        // Vulkan 沒有保證（loader 可能已經把它放掉），拿去 destroy 比漏掉危險；探測工具跑一次就結束。
+        // （enable2 那一支在 xr 呼叫成功、只有 VkResult 失敗時會收，是因為那個 handle 是 runtime 明確以成功交回來的；
+        // 這裡是直接呼叫 vkCreateInstance 失敗，沒有任何一層保證它有效）
         ProbeUtil::printLine(kTag, "vulkan: minApi=%s maxApi=%s vkCreateInstance VkResult=%d (runtime instance extensions: %d)",
                              qUtf8Printable(minApi), qUtf8Printable(maxApi), static_cast<int>(vkr),
                              static_cast<int>(instExts.size()));
@@ -963,6 +969,9 @@ int xrProbeInstance(const XrProbeOptions& options, QJsonObject& out)
     ProbeUtil::printLine(kTag, "note: refresh rate, FOV and reference spaces need a session (xr-probe --session, M3a)");
 
     // ── 一定 destroy ──
+    // §REVIEW-1215 R074：不修——xrDestroyInstance 失敗不影響結束碼：結果已經寫進 JSON 的 xrDestroyInstance 欄位與 log；
+    // 結束碼是這個命令列工具的對外契約（非 0＝探測本身沒做完），探測項目都做完、只有收尾失敗的場次改回非 0，
+    // 會讓拿結束碼判斷的呼叫端把整次探測的結果丟掉
     r = xrDestroyInstance(instance);
     out[QStringLiteral("xrDestroyInstance")] = resultName(r);
     ProbeUtil::printLine(kTag, "instance: destroyed (%s)", qUtf8Printable(resultName(r)));

@@ -200,6 +200,8 @@ bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why)
                 accD = static_cast<uint8_t>(accD + pDepth[i]);
                 // §REVIEW-1127 qt_xr #11：合法 server 的量化上限是 (1 << kDepthBits) - 1 = 63；uint8 累加繞回會超過，
                 // 整幀拒收（out 是呼叫端的新 Frame，失敗時會被丟掉）
+                // §REVIEW-1215 R071：不成立——不可改成較寬的整數累加：server 的差分是 uint8 模運算（cur - prev，深度變小時
+                // 送 200 多的值），繞回是正常解碼。繞回後落在 0..63 的都是合法深度值，沒有越界，壞資料無從分辨
                 if (accD > ((1u << kDepthBits) - 1u)) {
                     return fail("depth");
                 }

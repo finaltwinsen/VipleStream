@@ -422,6 +422,8 @@ inline QImage render(const Info& info, const Timeline& tl, QImage::Format fmt = 
     static const Line kSingle = {"右眼術式　中止——改由單卡驅動", "RIGHT EYE STOPPED  ·  ONE GPU DRIVES BOTH EYES"};
     lines.push_back({kLeft, 0.3});
     lines.push_back({kRight, 1.0});
+    // §REVIEW-1215 R073：不修——台詞照固定順序排、不照時間：開眼之後才退成單卡（degradedAt > fin）時，「右眼術式 中止」
+    // 排在「開眼」上面、也不是最新高亮的那一行。只是開場動畫的字幕順序；改成依時間排序會動到版面（tests/xr_intro 有退成單卡的案例），畫出來的樣子要看圖才能確認
     if (degraded) {
         lines.push_back({kSingle, tl.degradedAt});
     }

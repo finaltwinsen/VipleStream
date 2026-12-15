@@ -84,14 +84,22 @@ static constexpr Uint32 kDevicesGoneMs = 1500;    // §SC-HOTPLUG：所有介面
 static constexpr Uint32 kStopPollStepMs = 2;      // stop() 等執行緒退出的輪詢間隔
 
 // §SC-THREAD-OWNER：讀取執行緒的 context 由執行緒自己擁有。正常 join 後由 stop() 釋放；
-// 逾時遺棄時連同 context 一起漏掉——卡在核心的執行緒醒來後只會讀 self->m_running /
-// m_gen（atomic）發現世代不符就退出，不再碰任何成員（見 readLoop 的 alive()）。
+// 逾時遺棄時連同 context 一起漏掉——卡在核心的執行緒醒來後只讀 ctx->ctl（ScHidShared，shared_ptr
+// 共同持有）的 atomic 發現停止／世代不符就退出，不再碰任何物件成員（見 readLoop 的 alive()）。
 struct ScHidThreadCtx {
     ScHidPassthrough* self;
+    std::shared_ptr<ScHidShared> ctl;   // §REVIEW-1215 R055：控制區塊由物件與執行緒共同持有
     uint32_t gen;
     std::atomic<bool> exited{false};
     bool simulateStall;   // dev-only：VIPLE_SC_HID_SIMULATE_STALL=1 → 收到 stop 後假裝卡死，驗證遺棄路徑
 };
+
+// §REVIEW-1215 R055：執行緒在阻塞的 hidapi 呼叫返回後一律先用這個確認自己仍屬本世代且未被停止，
+// 確認前只碰 ctx->ctl（shared_ptr 持有的控制區塊）與區域變數，不碰可能已被釋放的 this。
+static bool scHidAlive(const ScHidShared* ctl, uint32_t gen)
+{
+    return ctl != nullptr && ctl->running.load() && ctl->gen.load() == gen;
+}
 
 static const char* opName(uint8_t op) {
     return op == SC_OP_SET ? "SET" : (op == SC_OP_GET ? "GET" : "?");
@@ -123,7 +131,7 @@ static void hexDump(char* out, size_t outSz, const uint8_t* b, int n) {
     }
 }
 
-ScHidPassthrough::ScHidPassthrough() = default;
+ScHidPassthrough::ScHidPassthrough() : m_ctl(std::make_shared<ScHidShared>()) {}
 
 ScHidPassthrough::~ScHidPassthrough() {
     stop();
@@ -152,8 +160,8 @@ void ScHidPassthrough::resetStats() {
     m_lastSetType = 0;
     m_lastSetTick = 0;
     m_activeDev = -1;
-    m_lastOp = OpIdle;
-    m_lastOpTick = 0;
+    m_ctl->lastOp = OpIdle;
+    m_ctl->lastOpTick = 0;
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_queueHead = 0;
@@ -246,21 +254,26 @@ bool ScHidPassthrough::dequeueFeatureRequest(FeatureReq* out) {
 // 本機 Steam 常駐時 stolen 可能一連串出現，不要洗 log；總數在 Feature req 那行的 stolen=。
 int ScHidPassthrough::pollFeatureResponse(const int* devs, int ndevs, uint8_t reportId,
                                           uint8_t expectType, Uint32 timeoutMs,
-                                          uint8_t* resp, int* respDev, uint32_t* stolen) {
+                                          uint8_t* resp, int* respDev, uint32_t* stolen,
+                                          ScHidShared* ctl, uint32_t gen) {
     if (ndevs <= 0) return 0;   // 防禦：沒有候選就不進迴圈（否則 for(;;) 永不結束）
     const Uint32 t0 = SDL_GetTicks();
     for (;;) {
         for (int k = 0; k < ndevs; k++) {
-            if (!m_running || SDL_GetTicks() - t0 >= timeoutMs) {
+            if (!scHidAlive(ctl, gen) || SDL_GetTicks() - t0 >= timeoutMs) {
                 return 0;
             }
             const int d = devs[k];
             memset(resp, 0, SC_HID_WIRE_BYTES);
             resp[0] = reportId;
-            m_lastOp = OpGetFeature;
-            m_lastOpTick = SDL_GetTicks();
+            ctl->lastOp = OpGetFeature;
+            ctl->lastOpTick = SDL_GetTicks();
             const int n = SDL_hid_get_feature_report(m_devs[d], resp, SC_HID_WIRE_BYTES);
-            m_lastOp = OpIdle;
+            ctl->lastOp = OpIdle;
+            // §REVIEW-1215 R055：從阻塞的 GET 醒來先比對世代／停止；被遺棄就不碰 this
+            if (!scHidAlive(ctl, gen)) {
+                return 0;
+            }
             if (n <= 0) {
                 continue;  // err 31 = 暫存器目前是空的（正常），下一輪再讀
             }
@@ -296,7 +309,10 @@ int ScHidPassthrough::pollFeatureResponse(const int* devs, int ndevs, uint8_t re
 // 每次請求印一行 `[SC-HID] Feature req …`（空回應以 warning 印）。
 int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
                                         const uint8_t* query, int queryLen,
-                                        Uint32 pollBudgetMs, const char* tag) {
+                                        Uint32 pollBudgetMs, const char* tag,
+                                        ScHidShared* ctl, uint32_t gen) {
+    // §REVIEW-1215 R055：被遺棄／世代已換就直接退出，不碰任何成員
+    if (!scHidAlive(ctl, gen)) return 0;
     const Uint32 t0 = SDL_GetTicks();
     m_featReq++;
 
@@ -346,12 +362,14 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
         m_lastSetTick = t0;
         int sent[MAX_SC_DEVS];
         for (int k = 0; k < nc; k++) {
-            if (!m_running) break;   // stop() 進行中：不再發下一個同步 IOCTL
+            if (!scHidAlive(ctl, gen)) break;   // stop() 進行中／世代已換：不再發下一個同步 IOCTL
             const int d = cand[k];
-            m_lastOp = OpSetFeature;
-            m_lastOpTick = SDL_GetTicks();
+            ctl->lastOp = OpSetFeature;
+            ctl->lastOpTick = SDL_GetTicks();
             const int sn = SDL_hid_send_feature_report(m_devs[d], qbuf, sizeof(qbuf));
-            m_lastOp = OpIdle;
+            ctl->lastOp = OpIdle;
+            // §REVIEW-1215 R055：阻塞的 SET 返回後先確認世代／停止，再碰 this
+            if (!scHidAlive(ctl, gen)) return 0;
             if (sn < 0) {
                 // §SC-HID-LOG-RATE（2026-09-21）：控制器休眠時 host Steam 每秒 ~8.6 次
                 // feature request × 4 介面全部失敗，這一行曾佔 client log 92%（70 分鐘
@@ -379,15 +397,17 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
             const Uint32 spent = SDL_GetTicks() - t0;
             pollMs = pollBudgetMs > spent ? (pollBudgetMs - spent) : 0;
             n = pollFeatureResponse(sent, sentCount, reportId, expectType, pollMs,
-                                    resp, &respDev, &stolen);
+                                    resp, &respDev, &stolen, ctl, gen);
         }
     } else if (expectType != 0 && (t0 - m_lastSetTick) < kFeatGetWindowMs) {
         // 最近一次 SET 仍在 driver 的閘控視窗內：回應可能剛好還沒被我們讀到，短暫輪詢；
         // 視窗外（Steam 純粹重讀舊值）就不碰暫存器，免得撿走別人的回應。
         pollMs = kFeatGetPollMs < pollBudgetMs ? kFeatGetPollMs : pollBudgetMs;
         n = pollFeatureResponse(cand, nc, reportId, expectType, pollMs,
-                                resp, &respDev, &stolen);
+                                resp, &respDev, &stolen, ctl, gen);
     }
+    // §REVIEW-1215 R055：輪詢回來後先確認仍屬於本場世代；舊執行緒不再改快取／統計或送回應
+    if (!scHidAlive(ctl, gen)) return 0;
     m_featStolen += stolen;
 
     const Uint32 lat = SDL_GetTicks() - t0;
@@ -444,8 +464,8 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
     }
 
     if (result > 0) {
-        // stop() 進行中（LiStopConnection 可能已在跑）就不再往 control stream 送
-        if (m_running) {
+        // stop() 進行中（LiStopConnection 可能已在跑）或世代已換就不再往 control stream 送
+        if (scHidAlive(ctl, gen)) {
             LiSendScHidFeatureReport(seq, reportId, resp, SC_HID_WIRE_BYTES);
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -478,7 +498,7 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
 }
 
 bool ScHidPassthrough::prepare(bool quiet) {
-    if (m_running || m_devCount > 0) return isPrepared();   // 已 prepare／已在跑
+    if (m_ctl->running || m_devCount > 0) return isPrepared();   // 已 prepare／已在跑
 
     // §HID-PROBE：探測若發現 Valve（0x28DE）介面對 control transfer 無回應，下面的
     // SDL_hid_enumerate / SDL_hid_open_path 以及之後讀取執行緒的 feature 查詢
@@ -510,13 +530,13 @@ bool ScHidPassthrough::prepare(bool quiet) {
     }
 
     // 新的一場：世代 +1，上一場若有被遺棄的執行緒，醒來看到世代不符就自行退出。
-    m_gen++;
+    m_ctl->gen++;
     m_devicesGone = false;
     resetStats();   // 每場歸零（含 seen mask 與 feature 佇列）
     if (m_abandoned) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
             "[SC-HID] previous session abandoned a stuck read thread; starting a fresh generation (%u)",
-            m_gen.load());
+            m_ctl->gen.load());
         m_abandoned = false;
     }
 
@@ -610,7 +630,7 @@ bool ScHidPassthrough::prepare(bool quiet) {
 }
 
 void ScHidPassthrough::start() {
-    if (m_running) return;
+    if (m_ctl->running) return;
     if (m_devCount == 0) return;   // prepare() 沒開到裝置（已印過原因）
 
     // §SC-HID 暖機（Round 1 改為真查詢）：對實體 SC 送 SET 0x01 [0x83 GET_ATTRIBUTES_VALUES]
@@ -643,7 +663,8 @@ void ScHidPassthrough::start() {
 
     ScHidThreadCtx* ctx = new ScHidThreadCtx();
     ctx->self = this;
-    ctx->gen = m_gen.load();
+    ctx->ctl = m_ctl;   // §REVIEW-1215 R055：控制區塊由物件與執行緒共同持有
+    ctx->gen = m_ctl->gen.load();
     ctx->simulateStall = (SDL_getenv("VIPLE_SC_HID_SIMULATE_STALL") != nullptr);
     if (ctx->simulateStall) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -651,12 +672,12 @@ void ScHidPassthrough::start() {
             "stuck in a HID call when the session stops, to exercise the abandon path");
     }
     m_threadCtx = ctx;
-    m_running = true;
+    m_ctl->running = true;
     m_thread = SDL_CreateThread(readThreadFunc, "SC-HID", ctx);
     if (!m_thread) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
             "[SC-HID] Failed to create read thread: %s", SDL_GetError());
-        m_running = false;
+        m_ctl->running = false;
         m_threadCtx = nullptr;
         delete ctx;
         closeDevices();
@@ -679,7 +700,7 @@ void ScHidPassthrough::stop() {
 }
 
 bool ScHidPassthrough::stopNonBlocking() {
-    m_running = false;   // 讀取執行緒每個 hidapi 呼叫前都看它
+    m_ctl->running = false;   // 讀取執行緒每個 hidapi 呼叫前都看它
     if (m_thread && m_threadCtx && !m_threadCtx->exited.load()) {
         const Uint32 now = SDL_GetTicks();
         if (m_stopReqTick == 0) {
@@ -695,8 +716,8 @@ bool ScHidPassthrough::stopNonBlocking() {
 }
 
 void ScHidPassthrough::stopImpl(Uint32 priorWaitMs) {
-    if (m_running) {
-        m_running = false;   // 讀取執行緒每個 hidapi 呼叫前都看它；正常情況 ≤ ~150 ms 退出
+    if (m_ctl->running) {
+        m_ctl->running = false;   // 讀取執行緒每個 hidapi 呼叫前都看它；正常情況 ≤ ~150 ms 退出
     }
 
     // 沒有裝置時丟掉的 feature 請求：上一行彙總之後還沒報的補印一行（不滿 60 秒的場次，前 3 筆之後就只有這一行）
@@ -730,8 +751,8 @@ void ScHidPassthrough::stopImpl(Uint32 priorWaitMs) {
             // prepare() 從乾淨狀態開始——遺棄的執行緒醒來只會讀 m_running / m_gen 就退出。
             // 行程結束時 Windows 會等這條執行緒的 IRP 完成（可能留下殭屍到重插），
             // docs/troubleshooting.md 有寫。
-            const int stuckOp = m_lastOp.load();
-            const Uint32 stuckFor = SDL_GetTicks() - m_lastOpTick.load();
+            const int stuckOp = m_ctl->lastOp.load();
+            const Uint32 stuckFor = SDL_GetTicks() - m_ctl->lastOpTick.load();
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-HID] [SC-HID] stop(): read thread did not exit within %u ms - stuck in %s for %u ms "
                 "(the controller/Puck stopped answering); thread + %d HID handle(s) abandoned, not closed. "
@@ -760,7 +781,7 @@ void ScHidPassthrough::stopImpl(Uint32 priorWaitMs) {
 }
 
 bool ScHidPassthrough::isActive() const {
-    return m_running && m_devCount > 0;
+    return m_ctl->running && m_devCount > 0;
 }
 
 bool ScHidPassthrough::hidDevicesChanged() {
@@ -805,7 +826,7 @@ void ScHidPassthrough::forwardFeatureRequest(uint8_t reportId, uint8_t op, uint8
     // §SC-THREAD-OWNER：本函式在 common-c control stream 的 async callback 執行緒上被呼叫，
     // 只把請求排進佇列（≤ 1 ms 後由讀取執行緒代跑），絕不碰 hidapi——卡死的裝置永遠
     // 只會困住我們自己的執行緒，不會困住 common-c 的（LiStopConnection 要 join 它）。
-    if (!m_running || m_devCount == 0) {
+    if (!m_ctl->running || m_devCount == 0) {
         // 前 3 筆照印，之後每 kNoDevSummaryMs 一行彙總（原因見 sc_hid.h 的 m_noDevReq）
         const uint32_t n = m_noDevReq.fetch_add(1) + 1;
         const Uint32 now = SDL_GetTicks();
@@ -843,6 +864,8 @@ void ScHidPassthrough::forwardFeatureRequest(uint8_t reportId, uint8_t op, uint8
 // uint32 小端、buf[10..17] 左右搖桿 int16）。讀取執行緒呼叫。記下有實際輸入的時刻（說明面板依目前的輸入工具切換）；
 // XR 桌面時 View+L1+R1 再加 Menu／X／↑／↓／A／Y 是組合鍵：推事件給主迴圈，而且觸發中的報告把按鍵清掉再送 host
 // （不讓遊戲收到這組按鍵）。
+// §REVIEW-1215 R055：不修——「前綴按住時按鍵仍送給 host」未查證；吞鍵會改變送給 host 的輸入內容，
+// 而且斷線重接／拔手把時旗標收不乾淨（說明面板收不到放開、下一顆按鍵被吞），沒有實機驗過，維持原行為。
 static void scHotkeys(uint8_t* buf, int n)
 {
     if (n < 18) {
@@ -890,7 +913,10 @@ static void scHotkeys(uint8_t* buf, int n)
 }
 
 // 處理一筆讀到的 input report（讀取執行緒）。回傳 true = 已轉發給 host。
-bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
+bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n,
+                                         ScHidShared* ctl, uint32_t gen) {
+    // §REVIEW-1215 R055：被遺棄／世代已換就不進入處理，不碰任何成員也不送輸入
+    if (!scHidAlive(ctl, gen)) return false;
     const uint8_t id = buf[0];
     m_rxTotal++;
     m_devRx[dev]++;
@@ -974,6 +1000,8 @@ bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
     if (n < SC_HID_WIRE_BYTES) {
         memset(buf + n, 0, SC_HID_WIRE_BYTES - n);
     }
+    // §REVIEW-1215 R055：送出前再確認世代／停止，舊執行緒不能往已拆掉的連線送封包
+    if (!scHidAlive(ctl, gen)) return false;
     const int rc = LiSendScHidInputReport(buf, SC_HID_WIRE_BYTES);
     if (rc != 0) {
         m_rxSendErr++;
@@ -992,9 +1020,10 @@ bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
 void ScHidPassthrough::readLoop(ScHidThreadCtx* ctx) {
     uint8_t buf[SC_HID_WIRE_BYTES];
     const uint32_t myGen = ctx->gen;
-    // alive()：本場仍在跑且世代未變。stop() 遺棄本執行緒後，任何醒來的路徑都以此為準——
-    // 世代不符就一路 return，不再讀寫任何成員（新一場可能已在用同一塊記憶體）。
-    auto alive = [this, myGen]() { return m_running.load() && m_gen.load() == myGen; };
+    // §REVIEW-1215 R055：alive() 只讀 shared_ptr 共同持有的控制區塊，不經 this；
+    // stop() 遺棄本執行緒、甚至 Session 釋放本物件後，醒來的路徑仍可安全判斷並直接 return。
+    const std::shared_ptr<ScHidShared> ctl = ctx->ctl;
+    auto alive = [ctl, myGen]() { return scHidAlive(ctl.get(), myGen); };
 
     const Uint32 startTick = SDL_GetTicks();
     Uint32 lastStatsTick = startTick;   // 上次評估要不要印統計
@@ -1021,16 +1050,18 @@ void ScHidPassthrough::readLoop(ScHidThreadCtx* ctx) {
         int errCount = 0;
         for (int i = 0; i < count; i++) {
             if (!alive()) return;
-            m_lastOp = OpRead;
-            m_lastOpTick = SDL_GetTicks();
+            ctl->lastOp = OpRead;
+            ctl->lastOpTick = SDL_GetTicks();
             const int n = SDL_hid_read(m_devs[i], buf, sizeof(buf));
-            m_lastOp = OpIdle;
+            ctl->lastOp = OpIdle;
+            // §REVIEW-1215 R055：阻塞的 read 返回後先確認停止／世代，再碰 this 或送輸入
+            if (!alive()) return;
             if (n < 0) errCount++;
             if (n <= 0) {
                 continue;  // 0 = no data (non-blocking); <0 = error on this handle
             }
             lastRxTick = SDL_GetTicks();  // §REVIEW-1127 qt_stream #5
-            if (handleInputReport(i, buf, n)) {
+            if (handleInputReport(i, buf, n, ctl.get(), myGen)) {
                 forwardedAny = true;
             }
         }
@@ -1044,7 +1075,7 @@ void ScHidPassthrough::readLoop(ScHidThreadCtx* ctx) {
             FeatureReq req;
             if (alive() && dequeueFeatureRequest(&req)) {
                 runFeatureRequest(req.reportId, req.op, req.seq, req.query, req.queryLen,
-                                  req.budgetMs, req.tag);
+                                  req.budgetMs, req.tag, ctl.get(), myGen);
                 ranFeature = true;
                 if (!alive()) return;
             }
@@ -1098,13 +1129,13 @@ void ScHidPassthrough::readLoop(ScHidThreadCtx* ctx) {
         }
     }
 
-    if (m_gen.load() != myGen) return;   // 被遺棄後才醒來：什麼都別碰
+    if (ctl->gen.load() != myGen) return;   // 被遺棄後才醒來：什麼都別碰
 
     if (ctx->simulateStall) {
         // dev-only：假裝卡在核心——使用者態 Sleep 是可終止的（行程結束不會留殭屍），
         // 只用來驗證 stop() 的逾時／遺棄／下一場重新 prepare 路徑。
-        m_lastOp = OpGetFeature;
-        m_lastOpTick = SDL_GetTicks();
+        ctl->lastOp = OpGetFeature;
+        ctl->lastOpTick = SDL_GetTicks();
         for (;;) SDL_Delay(1000);
     }
 

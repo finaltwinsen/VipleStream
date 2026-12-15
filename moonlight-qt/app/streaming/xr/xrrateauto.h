@@ -175,6 +175,10 @@ namespace xrrate {
             }
             if (chained && m_AnchorValid) {
                 ++m_ChainFrames;
+                // §REVIEW-1215 R074：不修——(1) 關鍵幀的 REPEATED 雖然不記 repeatSlots，等關鍵幀的那段時間仍會在下一張
+                // 真影像的累計滑動裡算成 host 缺格；(2) dp <= 0 或 ptsPerPeriod < 1 時鏈沒有重置，之後時戳跳回來會一次記入
+                // 很多 host 格。兩個都是 host／網路重複格的歸因規則，決定降半速與試升的時機，tests/xr_rate_hz 與頭盔實測
+                // 調過；(1) 還要看 host 在等 IDR 時怎麼更新 Present 時戳（對 host 程式碼或實測 log）才知道實際差多少
                 if (repeated) {
                     if (!keyframe && arrivalUs != 0 && m_PrevArrivalUs != 0 && arrivalUs >= m_PrevArrivalUs + kRepeatArrivalMinUs) {
                         const uint32_t c = repeatSlots(periodUs, div);
@@ -510,6 +514,10 @@ namespace xrrate {
 
         // §VR-RATE-HZ：串流的更新率換了（分頻沒變）。舊更新率量到的視窗不能拿來判斷新的，切換那幾秒的重複也不算
         //（和 setDiv 清視窗的那一段同一個道理）；升降的次數、試升的等待都不動
+        // §REVIEW-1215 R074：不修——這裡（與 setExternal(true)）沒有清 m_NewWindow：rollWindow 剛結算、呼叫端還沒
+        // takeWindow 就換更新率時，下一次 takeWindow 會把舊更新率的視窗交給模式表。清掉是改模式表收視窗的時機
+        //（12-05 頭盔實測調過兩步切換的順序，見下面 m_Decision 那一段），要有「先結算、再換更新率、才 takeWindow」的
+        // 測試案例加上頭盔實跑才敢動
         void noteRateChanged(uint64_t nowUs)
         {
             addTotals(m_RunUnexpected, m_RunHeadset);
@@ -752,6 +760,9 @@ namespace xrrate {
             // 切換造成的重複會整段進 decide。改看這個視窗是不是在穩定期內開始的。
             // §RATE-HOST-CREDIT-1214：這個視窗裡先發生的短重複，host 的格數後來才到（見 closeRun）：用額度把同樣多的短重複
             // 改記成 host（頭盔端那幾格不動），剩下的額度帶到下一個視窗（上限 kHostCreditMax，寧可少算）
+            // §REVIEW-1215 R074：不修——下面只把 shortRep 搬成 hostRep，closeRun 已經加過的 m_Cur.holds 不會撤回
+            //（host 額度晚到、蓋住一段 4 格以上的重複時，holds 多算一次）。要撤回得記住每一段重複的歸因，
+            // 是改視窗統計的口徑；holds 直接決定模式表往下走，門檻是頭盔上調的，沒有機器不能動
             if (m_HostCredit > 0 && m_Cur.shortRep > m_Cur.headsetRep) {
                 const uint32_t moved = (std::min)(m_HostCredit, m_Cur.shortRep - m_Cur.headsetRep);
                 m_Cur.shortRep -= moved;

@@ -546,6 +546,10 @@ namespace xrrate {
                 }
                 return none;
             }
+            // §REVIEW-1215 R074：不修——m_Busy 時先 return，下面的切換逾時不會被檢查：執行端一直回報 busy 就永遠停在
+            // 切換中。busy 是執行端回報的，HzLadder 的等待狀態各有自己的逾時（最長 20 秒），正常不會一直 busy。
+            // 把 kFlightTimeoutUs（60 秒）的檢查搬到這之前是改狀態轉移：兩步的切換每一步都可能等到二十幾秒，
+            // 加起來離 60 秒不遠，會不會把走得慢但會成功的切換判成失敗要 tests/xr_modes 加案例與頭盔實跑才知道
             if (m_Busy) {
                 m_StepSentUs = 0;  // 執行端接手了；它做完還沒到目標（兩步的切換）就馬上送下一步
                 return none;

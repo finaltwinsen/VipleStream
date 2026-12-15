@@ -86,8 +86,9 @@ signals:
     void finished(int exitCode, const QString& error);
 
 private:
-    enum class Cmd { TogglePause, Seek, SeekRel, Volume, VolumeRel, Format, Screen, Recenter, Exit, TogglePanel, ShowPanel, DepthRel,
-                     Quality, Subtitle };
+    // §REVIEW-1215 R056：時間軸點擊改送比例（SeekFrac），由播放器執行緒用目前片長換算，XR 執行緒不再碰 m_Media.info()
+    enum class Cmd { TogglePause, Seek, SeekRel, SeekFrac, Volume, VolumeRel, Format, Screen, Recenter, Exit, TogglePanel, ShowPanel,
+                     DepthRel, Quality, Subtitle };
     struct Command {
         Cmd cmd;
         double value = 0.0;
@@ -191,7 +192,8 @@ private:
     void selectSubtitle(int idx);
     void updateSubtitle();
     void updateLabels();
-    static std::vector<Cue> fetchCues(const QString& url);
+    // §REVIEW-1215 R056：帶入取消旗標，requestStop() 時可中斷進行中的字幕下載（原本最多拖 10 秒）
+    static std::vector<Cue> fetchCues(const QString& url, const std::atomic<bool>* cancel);
     std::thread m_SubThread;         // 下載字幕（json3）
     std::mutex m_SubMutex;
     std::vector<Cue> m_Cues;         // m_SubMutex

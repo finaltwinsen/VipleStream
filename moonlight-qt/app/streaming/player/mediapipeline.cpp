@@ -228,6 +228,9 @@ MediaPipeline::~MediaPipeline()
 
 int MediaPipeline::interruptCb(void* opaque)
 {
+    // §REVIEW-1215 R056：不修——seek 不中斷進行中的網路讀取。用旗標中斷會連「上一次還在跑的 seek」一起打斷，
+    // mkv／webm 第一次 seek 讀索引被打斷後 FFmpeg 把索引標成損壞、整場不能再正常 seek；被中斷後沿用同一個
+    // AVFormatContext 也沒有實測過。要做得另外設計（只中斷 av_read_frame、不中斷 doSeek）並實機驗。
     return static_cast<MediaPipeline*>(opaque)->m_Abort.load(std::memory_order_acquire) ? 1 : 0;
 }
 
@@ -282,6 +285,10 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             in.reader->interrupt = in.fmt->interrupt_callback;
             av_dict_set(&in.reader->base, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&in.reader->base, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
+            // §REVIEW-1215 R056：不修——已知已配對端點這裡設 tls_verify=0，中間人可用自簽憑證冒充 host 並取得用戶端配對憑證；
+            // 不修的原因是 host 憑證自簽且名稱對不上 IP，要固定憑證得把 NvComputer::serverCert 經 MediaLibrary／
+            // ComputerManager 帶進 MediaOptions 並改 FFmpeg 的驗證方式，牽涉範圍外的檔案且需實機確認；替代方案是配對時
+            // 記下指紋（或把 serverCert 存給播放器），這個端點改用自訂 CA／憑證固定驗證，不再全域關閉 tls_verify
             av_dict_set(&in.reader->base, "tls_verify", "0", 0);
             av_dict_set(&in.reader->base, "rw_timeout", "15000000", 0);
             if (!in.reader->openAt(0)) {
@@ -316,6 +323,21 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     m_Opt = options;
     m_Volume.store(std::clamp(options.volume, 0.0f, 2.0f), std::memory_order_relaxed);
     avformat_network_init();
+    // §REVIEW-1215 R056：重開前把整場狀態歸零，原本 m_Fatal、m_Stats、m_ClockErrMaxMs、m_Paused 會沿用上一場
+    // §REVIEW-1215 R056：不修——m_Info（hints／title 等）不在這裡清空、沿用上一場直到被新值蓋掉：換畫質途中結束時
+    // 收尾會讀到被清空的片長，把觀看紀錄的片長存成 0
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        m_Fatal.clear();
+        m_Stats = Stats();
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_ClockMutex);
+        m_ClockErrMaxMs = 0.0f;
+    }
+    m_Paused.store(false, std::memory_order_release);
+    m_VideoHw.store(false, std::memory_order_release);
+    m_VideoV4l2m2m.store(false, std::memory_order_release);
 
     m_Inputs.push_back(new Input());
     if (!openInput(*m_Inputs[0], options.url, error)) {
@@ -501,8 +523,12 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
             continue;
         }
         m_VideoCtx = ctx;
-        m_VideoHw = m2m || mc;
-        m_Info.decoder = codec->name;
+        // §REVIEW-1215 R056：解碼執行緒退回軟解時會再呼叫這裡，不可以在執行緒還跑著時改寫 m_Info；只有 open() 期間才更新
+        m_VideoHw.store(m2m || mc, std::memory_order_release);
+        m_VideoV4l2m2m.store(m2m, std::memory_order_release);
+        if (!m_Opened) {
+            m_Info.decoder = codec->name;
+        }
         if (m2m && vp->codec_id == AV_CODEC_ID_VP9) {
             // VP9 的「超級幀」（一包裡一張隱藏的參考幀＋一張要顯示的幀，YouTube 的串流幾乎每包都是）拆成一包一張再給硬體
             // 解碼器：iris 吃整包時會多吐出隱藏的那張（時間戳和前一張相同），從片中 seek 之後還會一直出錯
@@ -649,6 +675,13 @@ void MediaPipeline::close()
     // §REVIEW-1213 H24：每一場播放的狀態全部歸零。原本 m_Serial 只在 seek() 遞增、從不歸零，重開後 demuxThread 從
     // serial＝0 送封包，解碼端拿 m_Serial（上一場 seek 過的 N）比對就全部丟掉：seek 過再換畫質，畫面停住、沒有聲音。
     // 三條執行緒都已經 join，這裡沒有人在讀
+    // §REVIEW-1215 R056：m_Fatal、m_Stats、m_ClockErrMaxMs、m_Paused 也要歸零，原本殘留上一場狀態
+    // （m_Info 不清空：close() 後、甚至重開失敗後，呼叫端還會讀 info() 例如寫片長）
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        m_Fatal.clear();
+        m_Stats = Stats();
+    }
     m_Serial.store(0);
     m_VideoInput = m_VideoStream = -1;
     m_AudioInput = m_AudioStream = -1;
@@ -659,6 +692,9 @@ void MediaPipeline::close()
         m_SeekSerial = 0;
         m_DemuxEof = false;
     }
+    m_VideoHw.store(false, std::memory_order_release);
+    m_VideoV4l2m2m.store(false, std::memory_order_release);
+    m_Paused.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(m_FrameMutex);
         m_VideoEof = false;
@@ -682,6 +718,7 @@ void MediaPipeline::close()
         m_AnchorMedia = 0.0;
         m_ClockSerial = -1;
         m_PausedAt = 0.0;
+        m_ClockErrMaxMs = 0.0f;  // §REVIEW-1215 R056：上一場的最大時鐘誤差不可留到下一場
     }
     // 關完可以再 open 一次（例：網站給的影像網址被拒，重新解析後再開）
     m_Abort.store(false, std::memory_order_release);
@@ -968,6 +1005,8 @@ void MediaPipeline::videoThread()
         }
         const uint64_t t0 = steadyNowNs();
         deliverWaitNs = 0;
+        // §REVIEW-1215 R056：不修——send／receive 連續回 EAGAIN 會不會永久卡住取決於 v4l2m2m／MediaCodec 的實際行為；
+        // 加次數或時間上限會改變退回軟解的時機，沒有實機驗過。
         auto decodeOne = [&](AVPacket* pkt) {
             bool sent = false;
             int spins = 0;
@@ -1534,11 +1573,13 @@ MediaPipeline::Stats MediaPipeline::takeStats()
 std::string MediaPipeline::describe() const
 {
     char buf[512];
+    // §REVIEW-1215 R056：m_VideoHw 改成 atomic（解碼執行緒退軟解時會寫），這裡改用 load() 讀
     std::snprintf(buf, sizeof(buf),
                   "container=%s video=%s%s%s %dbit %dx%d aspect=%.3f fps=%.3f decoder=%s%s audio=%s duration=%.1f s seekable=%d",
                   m_Info.container.c_str(), m_Info.videoCodec.c_str(), m_Info.videoProfile.empty() ? "" : "/",
                   m_Info.videoProfile.c_str(), m_Info.videoBits, m_Info.width, m_Info.height,
-                  static_cast<double>(m_Info.frameAspect), m_Info.fps, m_Info.decoder.c_str(), m_VideoHw ? "(hw)" : "(sw)",
+                  static_cast<double>(m_Info.frameAspect), m_Info.fps, m_Info.decoder.c_str(),
+                  m_VideoHw.load(std::memory_order_acquire) ? "(hw)" : "(sw)",
                   m_Info.hasAudio ? m_Info.audioCodec.c_str() : "none", m_Info.durationSec, m_Info.seekable ? 1 : 0);
     return buf;
 }

@@ -334,6 +334,9 @@ public:
     // 不可以等這一格的影像（XrVideo 那一側的 atomicPublish／notifyPublish 是關的）。pcvrSynth 的場次整場是 true
     bool pcvrSynthNow() const;
     // §VR-FOVEA-TILES：server 回的 foveaTiles／foveaRender（每塊尺寸、每眼算圖尺寸；tw＝0＝沒有分塊）
+    // §REVIEW-1215 R073：不修——四個值各自 relaxed 發布，frame thread 可能有一格讀到新舊混合的一組。一場只設一次
+    //（/launch 回覆之後），frame thread 每格重讀、下一格就是一致的；要整組一致得連讀端（xrcontext.cpp 的 setTiles 呼叫）
+    // 一起改成同一把鎖或單一快照，那個檔不在這一組，而且分塊的建立時機要頭盔實跑才驗得了
     void setPcvrFoveaTiles(int tw, int th, int rw, int rh)
     {
         m_PcvrTileH.store(th, std::memory_order_relaxed);

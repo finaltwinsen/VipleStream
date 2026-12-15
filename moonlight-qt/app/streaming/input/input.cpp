@@ -33,9 +33,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_DisabledTouchFeedback(false),
       m_LeftButtonReleaseTimer(0),
       m_RightButtonReleaseTimer(0),
-      m_DragTimer(0),
-      m_DragButton(0),
-      m_NumFingersDown(0)
+      m_DragTimer(0)
 {
     // System keys are always captured when running without a DE
     if (!WMUtils::isRunningDesktopEnvironment()) {
@@ -292,6 +290,8 @@ SdlInputHandler::~SdlInputHandler()
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
+            // §REVIEW-1215 R055：先讓背景回呼的世代失效，再移除計時器
+            invalidateMouseEmulation(i);
             SDL_RemoveTimer(m_GamepadState[i].mouseEmulationTimer);
         }
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
@@ -304,6 +304,9 @@ SdlInputHandler::~SdlInputHandler()
         }
     }
 
+    // §REVIEW-1215 R055：先失效背景計時器回呼，再移除計時器
+    cancelLongPressTimer();
+    cancelDragTimer();
     SDL_RemoveTimer(m_LongPressTimer);
     SDL_RemoveTimer(m_LeftButtonReleaseTimer);
     SDL_RemoveTimer(m_RightButtonReleaseTimer);

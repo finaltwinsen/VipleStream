@@ -209,6 +209,8 @@ namespace NetBench {
             ws.push_back(all[i]);
         }
         r.windows = static_cast<int>(ws.size());
+        // §REVIEW-1215 R071：不成立——sawHalf 含暖身視窗是照 netbench_summary.py 的口徑（它的 half 也是整份 log 任何一行
+        // 出現降半速就算，不扣暖身）；這一階從頭到尾只要掉過半速就算撐不住
         r.half = sawHalf;
         if (ws.empty()) {
             r.error = QStringLiteral("no measurement windows");

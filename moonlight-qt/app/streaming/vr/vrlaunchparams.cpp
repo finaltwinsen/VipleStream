@@ -56,6 +56,8 @@ QString VrLaunchConfig::toQuery() const
 {
     const qint64 period = periodNs > 0 ? periodNs
                                        : (refreshHz > 0 ? 1000000000LL / refreshHz : 0);
+    // §REVIEW-1215 R071：不修——vrCtrl 直接接 controller、沒有做 URL 編碼。這是 /launch 的協定字串，值目前只有固定的
+    // "touch"（沒有任何路徑從使用者或 server 資料寫入）；日後接上可變字串時要在這裡補編碼
     QString q = QStringLiteral("&vr=1") +
            "&vrEye=" + QString::number(eyeWidth) + "x" + QString::number(eyeHeight) +
            "&vrHz=" + QString::number(refreshHz) +

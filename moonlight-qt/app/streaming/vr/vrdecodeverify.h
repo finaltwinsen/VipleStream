@@ -142,6 +142,8 @@ private:
         m_SinceOutput = 0;
         m_CleanSince = 0;
         if (++m_Strikes >= kStrikesBeforeIdr) {
+            // §REVIEW-1215 R071：不修——要過 IDR 之後次數歸零是刻意的退避（IDR 沒救回來時，下一次吞幀先回報 LOSS、
+            // 不連發 IDR；連發 IDR 會讓碼率與延遲一起抖）。這是有單元測試的狀態機（tests/vr_decode_verify），不動
             m_Strikes = 0;
             m_Stats.idrRequests++;
             return Action::RequestIdr;

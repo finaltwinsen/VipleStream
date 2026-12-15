@@ -52,6 +52,10 @@ public:
     {
         std::unique_lock<std::mutex> lk(m_Mutex);
         if (m_Stopped) {
+            // §REVIEW-1215 R071：不修——stop() 進行中別的執行緒 post 會在呼叫端直接印，和背景執行緒同時呼叫 sink、
+            // 順序也可能插到佇列前面。XrContext 的 sink 是 SDL_Log（可以多執行緒呼叫），而且它是在 frame thread
+            // join 之後才呼叫 stop()，只有 frame thread 被 watchdog 分離的場次才會同時發生，代價是收尾那幾行的順序；
+            // 要保證順序就得讓 post 等 stop() 的 join 做完，多一個讓呼叫端卡住的地方
             lk.unlock();
             runTask(fn);
             return;

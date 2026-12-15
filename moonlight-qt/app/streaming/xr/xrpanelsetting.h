@@ -448,7 +448,14 @@ namespace xrrate {
             while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out->size() < 65536) {
                 out->append(buf, n);
             }
+            // §REVIEW-1215 R074：讀到一半出錯（I/O 錯誤）當成沒讀到，不把半份內容交出去——recoverStale 會把解不出來的
+            // 還原標記刪掉，暫時性的讀取錯誤不該讓還原永遠不做。超過 65536 被截斷的照舊（標記不到 200 位元組，那是壞檔）
+            const bool readError = ferror(f) != 0;
             fclose(f);
+            if (readError) {
+                out->clear();
+                return false;
+            }
             return true;
         }
 
@@ -610,6 +617,10 @@ namespace xrrate {
                 return false;
             }
             const std::string tmp = path + ".tmp";
+            // §REVIEW-1215 R074：不修——暫存檔沒有用 O_NOFOLLOW／O_EXCL，資料目錄若是別的使用者寫得進去的就有符號連結
+            // 覆寫的風險。這個目錄在使用者自己的 XDG_DATA_HOME（頭盔上是 Flatpak 沙箱的資料目錄）底下，要有別的本機使用者
+            // 寫得進這個目錄才構成威脅（O_NOFOLLOW 防的就是這個）。加 O_EXCL 會讓上次當掉留下的 .tmp 擋住之後每一次
+            // 寫標記（之後就不換面板更新率）；兩個旗標都是改檔案開啟的行為，要在頭盔的沙箱裡實跑才驗得了
             const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
             if (fd < 0) {
                 return false;

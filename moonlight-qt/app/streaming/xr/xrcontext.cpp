@@ -404,6 +404,10 @@ void XrContext::setPlayerSubtitle(const QImage& img)
 
 void XrContext::showToast(const QString& text, int durationMs)
 {
+    // §REVIEW-1215 R072：QPainter 畫字需要 QGuiApplication（同虛擬鍵盤；xr-probe 沒有），沒有就不顯示，不讓 Qt 直接 abort
+    if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr) {
+        return;
+    }
     // 深色半透明圓角底、白字置中；格式跟 swapchain 對齊，frame thread 上傳時不必轉換
     ToastFit fit;
     const QImage img = renderToastImage(text, kToastW, kToastH, shellImageFormat(), &fit);
@@ -531,6 +535,10 @@ void XrContext::setBatteryIcon(int pct)
         m_BattVisible.store(false, std::memory_order_release);
         return;
     }
+    // §REVIEW-1215 R072：同 showToast，沒有 QGuiApplication 就不畫（畫字會讓 Qt abort）
+    if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr) {
+        return;
+    }
     // 半透明深色圓角底＋紅色電池外框（剩一小格）＋百分比
     QImage img(kBattW, kBattH, shellImageFormat());
     img.fill(Qt::transparent);
@@ -609,6 +617,14 @@ QImage::Format XrContext::shellImageFormat() const
 XrContext::~XrContext()
 {
     shutdown();
+    // §REVIEW-1215 R072：frame thread 被放生（§REVIEW-1207）時它回來還可能讀 m_Screen，不刪（洩漏）。
+    // 不修——物件本身的成員照樣會解構，這裡擋不住：擁有者要先 shutdown()、frameThreadDetached() 為真就不 delete
+    //（session.cpp、xrshell.cpp 已照做；影片播放器還沒有）。bringUp() 失敗時 frame thread 還沒起來，直接 delete 沒有這個問題。
+    if (m_FrameThreadDetached.load(std::memory_order_acquire)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR-WATCHDOG] XR context destroyed while its frame thread is detached - the owner should have kept it alive");
+        return;
+    }
     delete m_Screen;
     m_Screen = nullptr;
 }
@@ -812,6 +828,10 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_Video->setSession(m_Session);  // X3：影像 render thread 用
     }
 #endif
+    // §REVIEW-1215 R072：不修——同一個物件 shutdown() 後再 bringUp() 時，m_Stats、m_LastDisplayTime、m_LastPeriod、m_PcvrTiming、
+    // m_PcvrNewFrames、m_HaveViews 等每場狀態沒有在這裡重置。現有呼叫端（Session、XrShell、PlayerSession、xr-probe）每場都 new 一個新物件，
+    // 走不到；重置 m_PcvrTiming 會動到送給 host 的 LATCH／CLIENT_TIMING，m_Stats.highestState 由事件處理寫入（session 建立途中就可能開始），重置點放錯會清掉這一場的值，
+    // 沒有頭盔驗不了。要重用物件時再補。
     m_StopRequested.store(false);
     m_Lost.store(false);
     // §REVIEW-1111（第二輪）：上一次是因為 GPU 卡住而結束的話，這兩個旗標還留著——新的 session 第一格就會被當成
@@ -844,6 +864,16 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_XrCpuUs.reserve(2048);
         m_PoseErrPosMm.reserve(2048);
         m_PoseErrRotDeg.reserve(2048);
+        // §REVIEW-1215 R072：挑影像到 xrEndFrame 之間 push 的量測 vector 也先配好（視窗結束只 clear，容量留著），開場不在那一段長大
+        m_PcvrTiming.slack1s.reserve(256);
+        m_PcvrTiming.render1s.reserve(256);
+        m_PcvrTiming.mtp1sUs.reserve(256);
+        m_PcvrTiming.mtp10sUs.reserve(2048);
+        m_LatchDiag.render1s.reserve(256);
+        m_LatchDiag.pubLag.reserve(2048);
+        m_LatchDiag.wake2latch.reserve(2048);
+        m_LatchDiag.latchPhase.reserve(2048);
+        m_LatchDiag.age10s.reserve(2048);
     }
     if (pcvrLatchFlightEffUs() > 0) {
         m_Flight.win.reserveWindow();  // 等過的那一格在 xrBeginFrame 之前記帳，那裡不可以配置記憶體
@@ -910,10 +940,16 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_KbReadyMask.store(0);
         m_KbRenderThread = std::thread(&XrContext::keyboardRenderThreadMain, this);
     }
+    // §REVIEW-1215 R072：frame thread 已經起跑、可能正在改 m_RefreshHz，在 m_StatsMutex 內抄一份再印
+    float refreshHzNow = 0.0f;
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        refreshHzNow = m_RefreshHz;
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-XR] bring-up OK in %lld ms: session begun, frame thread started (quad %ux%u fmt=%lld, refresh=%.1f Hz%s%s%s)",
                 static_cast<long long>(ms), m_Options.quadWidth, m_Options.quadHeight,
-                static_cast<long long>(m_QuadFormat), static_cast<double>(m_RefreshHz),
+                static_cast<long long>(m_QuadFormat), static_cast<double>(refreshHzNow),
                 m_Options.pcvr ? ", pcvr space=" : "", m_Options.pcvr ? qUtf8Printable(m_TrackSpaceName) : "",
                 m_Options.pcvr ? (m_TimeConv != nullptr ? " tracking=thread" : " tracking=frameloop") : "");
     return true;
@@ -1840,7 +1876,8 @@ bool XrContext::createQuadSwapchain(QString* error)
                                                  xrStruct<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
     r = xrEnumerateSwapchainImages(m_QuadSwapchain, m_QuadImageCount, &m_QuadImageCount,
                                    reinterpret_cast<XrSwapchainImageBaseHeader*>(imgs.data()));
-    if (XR_FAILED(r) || m_QuadImageCount == 0) {
+    // §REVIEW-1215 R075：第一次列舉失敗（張數留在 0）時第二次是容量 0 的查詢、會成功並回報實際張數；比配好的多就當失敗，不讀空的 imgs
+    if (XR_FAILED(r) || m_QuadImageCount == 0 || m_QuadImageCount > imgs.size()) {
         *error = QStringLiteral("xrEnumerateSwapchainImages: %1").arg(xrResultStr(m_Instance, r));
         return false;
     }
@@ -1859,7 +1896,7 @@ bool XrContext::createQuadSwapchain(QString* error)
                                                       xrStruct<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
         r = xrEnumerateSwapchainImages(m_StatusSwapchain, m_StatusImageCount, &m_StatusImageCount,
                                        reinterpret_cast<XrSwapchainImageBaseHeader*>(simgs.data()));
-        if (XR_SUCCEEDED(r) && m_StatusImageCount > 0) {
+        if (XR_SUCCEEDED(r) && m_StatusImageCount > 0 && m_StatusImageCount <= simgs.size()) {  // §REVIEW-1215 R075：同上，不讀空的 simgs
             m_StatusImages = new VkImage[m_StatusImageCount];
             for (uint32_t i = 0; i < m_StatusImageCount; i++) {
                 m_StatusImages[i] = simgs[i].image;
@@ -1887,7 +1924,7 @@ bool XrContext::createQuadSwapchain(QString* error)
                                                       xrStruct<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
         r = xrEnumerateSwapchainImages(m_PointerSwapchain, m_PointerImageCount, &m_PointerImageCount,
                                        reinterpret_cast<XrSwapchainImageBaseHeader*>(pimgs.data()));
-        if (XR_SUCCEEDED(r) && m_PointerImageCount > 0) {
+        if (XR_SUCCEEDED(r) && m_PointerImageCount > 0 && m_PointerImageCount <= pimgs.size()) {  // §REVIEW-1215 R075：同上，不讀空的 pimgs
             m_PointerImages = new VkImage[m_PointerImageCount];
             for (uint32_t i = 0; i < m_PointerImageCount; i++) {
                 m_PointerImages[i] = pimgs[i].image;
@@ -1978,7 +2015,7 @@ bool XrContext::createSolidSwapchain(uint32_t w, uint32_t h, XrSwapchain* sc, Vk
     xrEnumerateSwapchainImages(*sc, 0, count, nullptr);
     std::vector<XrSwapchainImageVulkan2KHR> imgs(*count, xrStruct<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
     r = xrEnumerateSwapchainImages(*sc, *count, count, reinterpret_cast<XrSwapchainImageBaseHeader*>(imgs.data()));
-    if (XR_FAILED(r) || *count == 0) {
+    if (XR_FAILED(r) || *count == 0 || *count > imgs.size()) {  // §REVIEW-1215 R075：同上，不讀空的 imgs
         xrDestroySwapchain(*sc);
         *sc = XR_NULL_HANDLE;
         *count = 0;
@@ -2462,6 +2499,10 @@ bool XrContext::ensureStatusLabel()
         return true;  // runtime 沿用最後 release 的影像
     }
     if (m_StatusSwapchain == XR_NULL_HANDLE || m_StatusImages == nullptr) {
+        return false;
+    }
+    // §REVIEW-1215 R072：同 showToast，沒有 QGuiApplication（xr-probe）就沒有狀態條，不讓畫字把 Qt abort 掉
+    if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr) {
         return false;
     }
     QImage img(static_cast<int>(kStatusW), static_cast<int>(kStatusH), shellImageFormat());
@@ -5150,6 +5191,8 @@ bool XrContext::nowXrTime(XrTime* out) const
 }
 
 namespace {
+// §REVIEW-1215 R072：不修——以值接收（複製一份給 nth_element 排），每秒與每 10 秒視窗到期時在 xrBeginFrame～xrEndFrame 之間
+// 配置數次。改成不配置要換成預留的暫存區（RankScan），動的是 frame thread 每格路徑上的量測碼，沒有頭盔量不出有沒有變慢或算錯。
 template <typename T>
 T pctOf(std::vector<T> v, double p)
 {
@@ -7712,12 +7755,13 @@ QJsonObject XrContext::describe() const
                                           .arg(static_cast<unsigned>(XR_VERSION_MINOR(m_ApiVersion)));
     o[QStringLiteral("enabledExtensions")] = QJsonArray::fromStringList(m_EnabledExtensions);
     o[QStringLiteral("referenceSpaces")] = QJsonArray::fromStringList(m_ReferenceSpaces);
-    o[QStringLiteral("refreshRateHz")] = static_cast<double>(m_RefreshHz);
     o[QStringLiteral("quadSwapchainFormat")] = static_cast<double>(m_QuadFormat);
     o[QStringLiteral("quadSwapchainImages")] = static_cast<int>(m_QuadImageCount);
     o[QStringLiteral("vulkanApi")] = QStringLiteral("%1.%2").arg(VK_API_VERSION_MAJOR(m_VkApiVersion)).arg(VK_API_VERSION_MINOR(m_VkApiVersion));
 
     std::lock_guard<std::mutex> lk(m_StatsMutex);
+    // §REVIEW-1215 R072：m_RefreshHz 由 frame thread 在 m_StatsMutex 內改寫（更新率變更事件），移到鎖內讀
+    o[QStringLiteral("refreshRateHz")] = static_cast<double>(m_RefreshHz);
     o[QStringLiteral("frames")] = static_cast<double>(m_Stats.frames);
     o[QStringLiteral("missed")] = static_cast<double>(m_Stats.missed);
     o[QStringLiteral("warmupMissed")] = static_cast<double>(m_Stats.warmupMissed);
@@ -7783,6 +7827,9 @@ void XrContext::shutdown()
     }
 #endif
     // §VR-RATE-HZ：這一場把面板的更新率降過 → 結束前要求回開場的值（runtime 不理會也無妨；runtime 已經失效或卡住時不碰它）
+    // §REVIEW-1215 R072：不修——frame thread 已經自己跑完（runtime 先結束 session）時這裡不送還原、還原值也清掉了。
+    // 那時 session 已經 xrEndSession，再呼叫 xrRequestDisplayRefreshRateFB 會不會被接受、會不會卡住要在頭盔上試才知道。
+    // 代價：這種結束方式下面板可能停在這一場降過的更新率，到下一個程式自己要求更新率為止。
     if (const float backHz = m_RateHzRestore.exchange(0.0f, std::memory_order_acq_rel);
         backHz > 0.0f && m_HasRefreshRate && m_Session != XR_NULL_HANDLE && !m_Lost.load() && !m_XrApiStuck.load() &&
         m_FrameThreadRunning.load(std::memory_order_acquire)) {
@@ -7854,6 +7901,9 @@ void XrContext::shutdown()
             m_FrameThread.detach();
         }
         else {
+            // §REVIEW-1215 R072：不修——相位只包 xrWaitFrame／xrBeginFrame／xrEndFrame，runtime 卡在別的呼叫（xrSyncActions、
+            // xrLocateSpace、swapchain 取圖）時相位是 0，這個 join 沒有期限。把更多呼叫納入相位會改看門狗何時判定卡住
+            //（5 秒門檻對每個呼叫是否合理要在頭盔上量，誤判會把正常串流結束掉）；join 加上限則是多一條放生路徑，同樣驗不了。
             m_FrameThread.join();
         }
     }

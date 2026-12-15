@@ -1495,6 +1495,8 @@ bool XrVideo::init(QString* error)
     if (!m_Ahb->init(m_Ctx, m_Vulkan->gpu, error)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AhbImporter init failed: %s",
                      error ? qUtf8Printable(*error) : "?");
+        // §REVIEW-1215 R075：init 中途失敗時前面建好的 render pass／command pool／fence 要收掉（AhbImporter 沒有解構子）
+        m_Ahb->destroy(m_Vulkan->gpu);
         m_Ahb.reset();
         return false;
     }
@@ -1664,6 +1666,13 @@ void XrVideo::destroy(bool gpuWedged)
 #ifdef HAVE_DRM
         m_DrmCache.abandon();    // 匯入的材質也可能還被 GPU 參照
         m_DrmCacheR.abandon();
+#endif
+#ifdef Q_OS_ANDROID
+        // §REVIEW-1215 R075：這裡提前返回，下面那段 m_Ahb 收尾走不到；只交還 AHardwareBuffer 參照（不等 GPU），Vulkan 物件照樣洩漏
+        if (m_Ahb != nullptr) {
+            m_Ahb->abandon();
+            m_Ahb.reset();
+        }
 #endif
         m_Vulkan = nullptr;
         m_Renderer = nullptr;
@@ -2157,7 +2166,8 @@ bool XrVideo::ensureSwapchain(XrSession session, int width, int height)
         xrEnumerateSwapchainImages(sc, 0, &count, nullptr);
         std::vector<XrSwapchainImageVulkan2KHR> imgs(count, xrS<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
         r = xrEnumerateSwapchainImages(sc, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(imgs.data()));
-        if (XR_FAILED(r) || count == 0) {
+        // §REVIEW-1215 R075：第一次列舉失敗（count 留在 0）時第二次是「容量 0 的查詢」，會成功並回報實際張數；張數比配好的多就當失敗，不讀空的 imgs
+        if (XR_FAILED(r) || count == 0 || count > imgs.size()) {
             xrDestroySwapchain(sc);
             continue;
         }
@@ -2322,6 +2332,8 @@ void XrVideo::burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bo
 }
 
 // dev：截一張（見 xrvideo.h 的 m_ShotName）。呼叫端在 burstCheckFlag 之前呼叫，共用它「每 60 張看一次」的節拍
+// §REVIEW-1215 R075：不修——連續傾印進行中 burstCheckFlag 不推進 m_BurstNextCheck，這裡會每張試開一次 .shot。
+// 只在帶 --xr-dump-frame 的 dev 場次、傾印期間發生（一次開檔失敗）；加上同樣的閘門會讓傾印期間截不到 .shot，改了驗測工具的行為。
 void XrVideo::shotCheckFlag()
 {
     if (m_Config.dumpPath.isEmpty() || !m_ShotName.isEmpty() || m_TotalDrawn < m_BurstNextCheck) {
@@ -3397,6 +3409,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
 
     // 第二張（§VR-SYNTH）：上半再畫一次真的、下半是合成的。做完後以同一個 seq 再發布一次——frame thread 在這張
     // 影像第二次被顯示時（半速串流的另一格）改用下半；來不及的話那一格照舊重送真的。
+    // §REVIEW-1215 R075：不修——flowOk 為假時這一張仍會 acquire／combine／release 一次（多一次整張 pass）。要省就得把 acquire
+    // 移到 renderSynth 判定之後，會改 swapchain acquire／release 的次數與第二次發布的時機，沒有頭盔驗不了補幀節拍有沒有變。
     pl_tex tex2 = nullptr;
     bool synthOk = false;
     VIPLE_VR_FRAME_META synthMeta = {};
@@ -3677,6 +3691,8 @@ bool XrVideo::current(Current* out)
 {
     std::lock_guard<std::mutex> lk(m_SwMutex);
     // §VR-REC：開了 --dump-bitstream 時記下這一格顯示的是哪一張（從發布紀錄查它的 rtpTimestamp），給離線重建用
+    // §REVIEW-1215 R075：不修——logDisplay 的 fprintf 在 m_SwMutex 內。只有帶 --dump-bitstream 的錄影場次才走到；搬到鎖外要改
+    // current() 每格路徑上的鎖範圍（三個返回點都要先抄值再解鎖），沒有頭盔驗不了，代價只是錄影場次偶爾多等一次寫檔。
     const auto logShown = [this](uint64_t seq, uint64_t newest, bool synth) {
         int64_t pts = -1;
         const uint64_t n = std::min<uint64_t>(m_PubHead, kPubRing);

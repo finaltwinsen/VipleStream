@@ -490,6 +490,8 @@ private:
 #endif
         const QJsonObject o = QJsonDocument::fromJson(raw).object();
         const qint64 t = o.value(QStringLiteral("t")).toVariant().toLongLong();
+        // §REVIEW-1215 R071：不成立——下一行的 qAbs 是刻意的 ±5 秒：擋的是離現在超過 5 秒的未來時間；5 秒內的未來
+        // （寫入端與這裡取秒的捨入、時鐘小幅回調）照樣算新鮮，收緊成 t <= now 會把剛寫好的狀態判成過期
         s.fresh = t > 0 && qAbs(QDateTime::currentSecsSinceEpoch() - t) <= 5;  // REVIEW-1111 (round 2): a timestamp in the future is not "fresh" either
         s.apStation = o.value(QStringLiteral("ap_station")).toBool();
         s.applied = o.value(QStringLiteral("applied")).toString();

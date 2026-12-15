@@ -110,6 +110,8 @@ public:
     // 用完呼叫 close()。abort() 會讓它盡快返回
     bool probeStillsFrom(const MediaOptions& options, const playerprobe::Params& params, playerprobe::Result* out, std::string* error);
     const MediaInfo& info() const { return m_Info; }
+    // §REVIEW-1215 R056：目前解碼器是不是 v4l2m2m 改用 atomic 給其他執行緒讀，避免退回軟解時改寫 m_Info.decoder 造成資料競爭
+    bool usesV4l2m2m() const { return m_VideoV4l2m2m.load(std::memory_order_acquire); }
 
     // ── 呈現端（一條執行緒）──
     // 看佇列最前面那一張：pts（秒）、序號；有下一張就一併給 pts。沒有回 false
@@ -187,7 +189,9 @@ private:
     AVBSFContext* m_VideoBsf = nullptr;  // VP9＋v4l2m2m：拆超級幀（vp9_superframe_split）
     AVCodecContext* m_AudioCtx = nullptr;
     SwrContext* m_Swr = nullptr;
-    bool m_VideoHw = false;
+    // §REVIEW-1215 R056：解碼執行緒退回軟解時會改這兩個欄位，播放執行緒也會讀（log／換畫質），改用 atomic
+    std::atomic<bool> m_VideoHw{false};
+    std::atomic<bool> m_VideoV4l2m2m{false};
     double m_VideoTb = 0.0;   // 影像串流的 time_base（秒）
     double m_AudioTb = 0.0;
 

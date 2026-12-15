@@ -175,6 +175,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         }
 
         // Only queue more samples where there are 10 frames or less in SDL's queue
+        // §REVIEW-1215 R054：m_FrameSize 來自 moonlight-common-c 固定的 samplesPerFrame（240／480）× channelCount × 4，必為正數
         lastQueuedBytes = SDL_GetQueuedAudioSize(m_AudioDevice);
         if (lastQueuedBytes / m_FrameSize <= 10) {
             queuedFresh = true;
