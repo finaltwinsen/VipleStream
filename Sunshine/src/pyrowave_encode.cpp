@@ -617,6 +617,8 @@ namespace pyrowave {
         return 0;
       }
       // Do not pass d3d_img to encode_cpu_fallback because d3d_img->data is ID3D11Texture2D*
+      // §REVIEW-1215 SV-R019：不修——zero-copy 真的失敗（格式不在對照表、handle 匯入失敗）時也走這條黑幀 fallback、回報成功，
+      // client 看到的是持續黑畫面。改成回 -1 會把「繼續送」變成「結束這一場編碼」，是對外行為的改變，PyroWave 還在實驗階段先不動。
       return impl_->encode_cpu_fallback(nullptr) ? 0 : -1;
     }
 #endif

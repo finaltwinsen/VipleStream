@@ -1676,6 +1676,8 @@ namespace proc {
       return;
     }
     std::lock_guard<std::mutex> apps_lk(_apps_mutex);  // §APPS-LOCK：整個換掉時 _apps 也跟著換
+    // §REVIEW-1215 SV-R019：不修——這個整體 move 指派會在 _app_snap_mutex／_owner_mutex 之外改寫 _app_snap 與 _owner_*，
+    // 和只拿那兩把鎖的讀取端（tray、/serverinfo）有極窄的競爭。要修得在這裡再拿兩把鎖，動到行程狀態的鎖順序，沒有實測不動。
     *this = std::move(fresh);
     publish_app_snap_();  // §REVIEW-1213 M15：快照跟著換（_app_snap_mutex 是葉子鎖，持有 _apps_mutex 時拿也不會反向）
   }
