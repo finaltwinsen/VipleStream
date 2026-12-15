@@ -62,6 +62,10 @@
     <string name="conn_starting">正在啟動</string>
     <string name="conn_error_title">連線錯誤</string>
     <string name="conn_error_msg">無法啟動</string>
+    <string name="launch_fail_host_reason">主機回覆：</string>
+    <string name="launch_fail_hint_403">主機拒絕了這次要求（403）。最常見的原因是目前的串流是另一台裝置開的：請在那台裝置或主機上結束串流後再試一次。主機訊息若提到登入或加密，請先在主機上處理。</string>
+    <string name="launch_fail_hint_503">主機現在無法開始串流（503）。常見原因：主機沒有接上或沒有開啟的螢幕、視訊編碼器或顯示卡驅動程式還沒就緒，或有另一台裝置正在串流。請檢查主機後再試一次。</string>
+    <string name="launch_fail_hint_needs_vr">這是只能用 VR 玩的遊戲。請在頭盔上以 VR 啟動，無法串流到平面螢幕。</string>
     <string name="pc_needs_login_title">電腦還沒登入 Windows</string>
     <string name="pc_needs_login_msg">要先用一般串流到登入畫面登入嗎？登入後結束串流，再開一次。</string>
     <string name="pc_needs_login_yes">用串流登入</string>

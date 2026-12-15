@@ -47,6 +47,7 @@ import com.limelight.ui.StreamPresentation;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.LaunchFailure;
 import com.limelight.utils.LogDrop;
 import com.limelight.utils.QuestSupport;
 import com.limelight.utils.ServerHelper;
@@ -193,6 +194,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean displayedFailureDialog = false;
     // §CONSOLE-LOGIN：host 拒絕訊息先到 displayMessage，對話框在 stageFailed 才畫。
     private volatile boolean hostNeedsLogin;
+    // §LOGFIX-1215 LD-010：host 用 HTTP 拒絕啟動時給的代碼與原因（連線執行緒寫，stageFailed 取走）。
+    // 只有這個旗標成立時才附 403／503 的說明：stageFailed 的 errorCode 在 native 階段是別的意思。
+    private volatile boolean launchRejected;
+    private volatile int launchRejectedCode;
+    private volatile String launchRejectedReason = "";
     private AlertDialog consoleLoginDialog;
     private boolean consoleLoginStarting;
     private boolean consoleLoginServiceBound;
@@ -4524,6 +4530,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return out.length() == 0 ? "unknown" : out.toString();
     }
 
+    // §LOGFIX-1215 LD-010：見 NvConnectionListener.launchRejected。這裡只記下來，對話框在 stageFailed 畫。
+    @Override
+    public void launchRejected(int httpCode, String hostReason) {
+        launchRejectedCode = httpCode;
+        launchRejectedReason = hostReason == null ? "" : hostReason;
+        launchRejected = true;
+    }
+
+    /** §LOGFIX-1215 LD-010：說明種類對到字串資源；0＝不附說明。手機與 Quest 兩條路共用。 */
+    public static int launchFailHintRes(LaunchFailure.Hint hint) {
+        switch (hint) {
+            case FORBIDDEN:
+                return R.string.launch_fail_hint_403;
+            case UNAVAILABLE:
+                return R.string.launch_fail_hint_503;
+            case NEEDS_VR_CLIENT:
+                return R.string.launch_fail_hint_needs_vr;
+            default:
+                return 0;
+        }
+    }
+
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
         // §LOGDROP：先記結束原因。對話框關掉之後才會 onStop → stopConnection。
@@ -4531,6 +4559,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             streamEndError = errorCode;
             streamEndStage = stage;
         }
+        // §LOGFIX-1215 LD-010：取走這次的 host 拒絕原因（下一次失敗不可沿用）。
+        final boolean rejected = launchRejected;
+        final int rejectedCode = launchRejectedCode;
+        final String rejectedReason = launchRejectedReason;
+        launchRejected = false;
         // §CONSOLE-LOGIN：host 已用 HTTP 拒絕。這時去做連接埠測試會把登入對話框拖慢，而且失敗原因不是連接埠被擋。
         if (hostNeedsLogin) {
             runOnUiThread(new Runnable() {
@@ -4564,6 +4597,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
 
                     String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage +" (error "+errorCode+")";
+
+                    // §LOGFIX-1215 LD-010：host 給的原因（英文、原樣）＋這個代碼通常代表什麼、可以怎麼做。
+                    // host 的文字只用字串相接、當純文字顯示（AlertDialog.setMessage(String) 不解析 HTML），不拿來當格式字串。
+                    if (rejected) {
+                        if (!rejectedReason.isEmpty()) {
+                            dialogText += "\n\n" + getResources().getString(R.string.launch_fail_host_reason)
+                                    + "\n" + rejectedReason;
+                        }
+                        int hintRes = launchFailHintRes(LaunchFailure.hintFor(rejectedCode, rejectedReason));
+                        if (hintRes != 0) {
+                            dialogText += "\n\n" + getResources().getString(hintRes);
+                        }
+                        LimeLog.info("[VIPLE-LAUNCH-FAIL-UI] dialog shown code=" + rejectedCode
+                                + " hasReason=" + !rejectedReason.isEmpty() + " hint=" + (hintRes != 0));
+                    }
 
                     if (portFlags != 0) {
                         dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
@@ -4830,6 +4878,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // 後面的 stageFailed 才看得到，不會先畫出一般錯誤對話框。
         if (isConsoleLoginMessage(message)) {
             hostNeedsLogin = true;
+            return;
+        }
+        // §LOGFIX-1215 LD-010：host 拒絕啟動的原因會完整寫在緊接著的失敗對話框裡，
+        // 這裡不再用 Toast 重複一次（Toast 幾秒就消失，而且蓋在對話框上）。
+        if (launchRejected) {
             return;
         }
         runOnUiThread(new Runnable() {

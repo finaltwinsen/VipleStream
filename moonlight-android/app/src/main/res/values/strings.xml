@@ -94,6 +94,11 @@
     <string name="conn_starting">Starting</string>
     <string name="conn_error_title">Connection Error</string>
     <string name="conn_error_msg">Failed to start</string>
+    <!-- §LOGFIX-1215 LD-010: shown under the stage/error line when the host rejected the launch over HTTP -->
+    <string name="launch_fail_host_reason">The host said:</string>
+    <string name="launch_fail_hint_403">The host refused this request (403). Most often the running session was started by another device: end it on that device or on the host PC, then try again. If the host message mentions signing in or encryption, fix that on the host first.</string>
+    <string name="launch_fail_hint_503">The host cannot start the stream right now (503). Common causes: no display is connected or turned on, the video encoder or GPU driver is not ready, or another device is streaming. Check the host, then try again.</string>
+    <string name="launch_fail_hint_needs_vr">This is a VR-only game. Start it in VR from a headset; it cannot be streamed to a flat screen.</string>
     <string name="pc_needs_login_title">Windows is not signed in</string>
     <string name="pc_needs_login_msg">Stream to the sign-in screen first? After you sign in, stop the stream and start again.</string>
     <string name="pc_needs_login_yes">Sign in with stream</string>

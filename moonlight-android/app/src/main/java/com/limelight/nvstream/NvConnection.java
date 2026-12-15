@@ -34,6 +34,7 @@ import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostHttpResponseException;
+import com.limelight.utils.LaunchFailure;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -925,6 +926,12 @@ public class NvConnection {
                     context.connListener.stageComplete(appName);
                 } catch (HostHttpResponseException e) {
                     e.printStackTrace();
+                    // §LOGFIX-1215 LD-010：匿名 log 裡使用者只看到「Desktop failed: 403／503」，host 給的原因沒到畫面上。
+                    // 原因來自網路，先清理（去控制字元、限長）再交給 UI；log 那一行另外遮掉別台裝置的名稱。
+                    // displayMessage 照舊要送：Game 的 §CONSOLE-LOGIN 靠它認 NEEDS_LOGIN。
+                    LimeLog.severe(LaunchFailure.logLine(e.getErrorCode(), e.getErrorMessage()));
+                    context.connListener.launchRejected(e.getErrorCode(),
+                            LaunchFailure.cleanReason(e.getErrorMessage()));
                     context.connListener.displayMessage(e.getMessage());
                     context.connListener.stageFailed(appName, 0, e.getErrorCode());
                     return;

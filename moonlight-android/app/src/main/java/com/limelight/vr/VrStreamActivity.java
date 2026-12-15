@@ -34,6 +34,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.utils.LaunchFailure;
 import com.limelight.utils.LogDrop;
 
 import java.io.ByteArrayInputStream;
@@ -1456,10 +1457,49 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         // §QUEST-VR：這一階段沒有進度畫面，也不處理輸入。
     }
 
+    // §LOGFIX-1215 LD-010：host 用 HTTP 拒絕啟動時給的代碼與原因（連線執行緒寫，stageFailed 取走）。
+    private volatile boolean launchRejected;
+    private volatile int launchRejectedCode;
+    private volatile String launchRejectedReason = "";
+
     @Override
-    public void stageFailed(String stage, int portFlags, int errorCode) {
+    public void launchRejected(int httpCode, String hostReason) {
+        launchRejectedCode = httpCode;
+        launchRejectedReason = hostReason == null ? "" : hostReason;
+        launchRejected = true;
+    }
+
+    @Override
+    public void stageFailed(final String stage, int portFlags, int errorCode) {
         LimeLog.severe("[VIPLE-QXR-ACT] stageFailed stage=" + stage
                 + " portFlags=" + portFlags + " error=" + errorCode);
+        // §LOGFIX-1215 LD-010：以前這裡不出聲就 finish，頭盔上只看到畫面退回清單，原因只在 log 裡。
+        // host 有說原因時照 onVrServerError 的做法先 Toast 再結束。Toast 只顯示前兩行，所以 host 的原因放最前面。
+        if (launchRejected) {
+            launchRejected = false;
+            final int code = launchRejectedCode;
+            final String reason = launchRejectedReason;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    // host 的文字只用字串相接、當純文字顯示，不拿來當格式字串
+                    String text = (reason.isEmpty() ? getString(R.string.conn_error_msg) + " " + stage : reason)
+                            + " (error " + code + ")";
+                    int hintRes = Game.launchFailHintRes(LaunchFailure.hintFor(code, reason));
+                    if (hintRes != 0) {
+                        text += "\n" + getString(hintRes);
+                    }
+                    LimeLog.info("[VIPLE-LAUNCH-FAIL-UI] toast shown code=" + code
+                            + " hasReason=" + !reason.isEmpty() + " hint=" + (hintRes != 0));
+                    Toast.makeText(VrStreamActivity.this, text, Toast.LENGTH_LONG).show();
+                    finish();
+                }
+            });
+            return;
+        }
         finishOnMainThread();
     }
 
