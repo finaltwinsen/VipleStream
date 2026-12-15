@@ -890,6 +890,8 @@ namespace vr {
   void session_state_t::switch_latch(latch::mode_e mode, int target_pct) {
     std::lock_guard lk {latch_mtx_};
     latch_ctl_.switch_mode(mode, target_pct);
+    // §REVIEW-1215 R029：retune_latch_period() 重建控制器要用最新的目標百分比，A/B 切到 B 後不可跳回 A
+    latch_target_pct_ = target_pct;
     // 10 s log 讀的是最近一次的結果：下一則 LATCH 進來之前先把模式換掉，v3 的狀態欄位回到等待
     latch_last_.mode = mode;
     latch_last_.phase = latch::kPhaseWait;
@@ -1167,11 +1169,40 @@ namespace vr {
     }
   }
 
+  bool try_reserve(const std::string &owner_uuid, std::chrono::steady_clock::duration ttl) {
+    std::lock_guard lk {g_active_mtx};
+    const auto now = std::chrono::steady_clock::now();
+    // §REVIEW-1215 R029：在同一個鎖內檢查 active 與未過期的其他擁有者；不可無條件覆寫 g_reserved_owner
+    if (g_active) {
+      return false;
+    }
+    if (g_reserved && now < g_reserved_until && g_reserved_owner != owner_uuid) {
+      return false;
+    }
+    g_reserved = true;
+    g_reserved_owner = owner_uuid;
+    g_reserved_until = now + ttl;
+    return true;
+  }
+
   void reserve(const std::string &owner_uuid, std::chrono::steady_clock::duration ttl) {
+    // §REVIEW-1215 R029：不修——/launch、/resume 的預約照舊無條件寫入；改成 active 時不寫，會讓同一個 client 的舊 session
+    // 收尾到新 session 建好之間沒有預約。要原子檢查的呼叫端（selftest）用 try_reserve()。
     std::lock_guard lk {g_active_mtx};
     g_reserved = true;
     g_reserved_owner = owner_uuid;
     g_reserved_until = std::chrono::steady_clock::now() + ttl;
+  }
+
+  bool clear_reservation_if(const std::string &owner_uuid) {
+    std::lock_guard lk {g_active_mtx};
+    // §REVIEW-1215 R029：只清自己的預約，避免收尾時清掉期間別人建立的預約
+    if (!g_reserved || g_reserved_owner != owner_uuid) {
+      return false;
+    }
+    g_reserved = false;
+    g_reserved_owner.clear();
+    return true;
   }
 
   void clear_reservation() {

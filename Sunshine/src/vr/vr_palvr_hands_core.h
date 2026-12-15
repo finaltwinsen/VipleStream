@@ -267,7 +267,9 @@ namespace vr::palvr_hands {
       }
     }
     if (a.aim_ok && b.aim_ok) {
-      if (std::fabs(a.yaw_deg - b.yaw_deg) >= k_aim_change_deg || std::fabs(a.pitch_deg - b.pitch_deg) >= k_aim_change_deg) {
+      // §REVIEW-1215 R029：yaw 來自 atan2，範圍 (-180, 180]；跨 ±180 的晃動要先迴繞再比
+      if (std::fabs(std::remainder(a.yaw_deg - b.yaw_deg, 360.0f)) >= k_aim_change_deg ||
+          std::fabs(a.pitch_deg - b.pitch_deg) >= k_aim_change_deg) {
         return true;
       }
     }

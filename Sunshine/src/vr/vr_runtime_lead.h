@@ -90,6 +90,8 @@ namespace vr::runtime_lead {
       int32_t last_lag_us = 0;  ///< 最近一個採用視窗的落後（夾值前）
       uint32_t pooled = 0;  ///< §RT-LEAD-HALF-1214：windows 裡由好幾秒累積成的個數
       uint32_t sparse = 0;  ///< §RT-LEAD-HALF-1214：樣本少於 k_pool_floor、整秒丟掉的秒數（不含 count＝0 的秒）
+      // §REVIEW-1215 R087：累積滿 k_pool_max_windows 仍湊不到門檻而整段丟掉的秒數，原本完全計不到。
+      uint32_t pool_dropped = 0;
       int div = 1;  ///< §RT-LEAD-HALF-1214：目前的分頻
     };
 
@@ -101,6 +103,9 @@ namespace vr::runtime_lead {
       warm_ = 0;
       ema_ = 0.0;
       have_window_ = false;
+      // §REVIEW-1215 R087：上一場分頻切換後的安定期與最近落後不可帶進新場次，否則前幾個視窗被丟、摘要印舊值。
+      settle_ = 0;
+      last_lag_ = 0;
       pool_reset();
       sum_reset();
       start_t s;
@@ -127,6 +132,7 @@ namespace vr::runtime_lead {
         return jumped;
       }
       int32_t lag_us = static_cast<int32_t>(lag_100us) * 100;
+      bool pooled = false;
       if (count < min_samples) {
         // §RT-LEAD-HALF-1214：樣本不夠的秒累積起來，湊滿門檻才當一個視窗（中位數依樣本數加權平均）
         if (count < k_pool_floor) {
@@ -134,6 +140,8 @@ namespace vr::runtime_lead {
           return jumped;
         }
         if (pool_windows_ >= k_pool_max_windows) {
+          // §REVIEW-1215 R087：累積滿仍湊不到門檻而丟棄的秒數要計入摘要，避免永遠看不出 pool 一直被重置。
+          sum_pool_dropped_ += static_cast<uint32_t>(pool_windows_);
           pool_reset();
         }
         pool_lag_sum_ += static_cast<double>(lag_us) * count;
@@ -144,7 +152,7 @@ namespace vr::runtime_lead {
         }
         lag_us = static_cast<int32_t>(std::lround(pool_lag_sum_ / static_cast<double>(pool_count_)));
         pool_reset();
-        ++sum_pooled_;
+        pooled = true;
       } else {
         pool_reset();  // 樣本夠的秒自己就是一個視窗；還沒湊滿的累積比它舊，丟掉
       }
@@ -155,6 +163,10 @@ namespace vr::runtime_lead {
       if (settle_ > 0) {
         --settle_;
         return jumped;
+      }
+      // §REVIEW-1215 R087：pooled 要在 warmup／settle 丟棄判斷之後才計數，避免摘要出現 pooled > windows。
+      if (pooled) {
+        ++sum_pooled_;
       }
       last_lag_ = lag_us;
       const int32_t x = std::clamp(last_lag_, -k_input_clamp_us, k_input_clamp_us);
@@ -190,11 +202,11 @@ namespace vr::runtime_lead {
     std::optional<summary_t> take_summary() {
       std::lock_guard lk(m_);
       // §RT-LEAD-HALF-1214：一個視窗都沒採用、但有樣本進來（被丟或正在累積）時也回，log 上才看得出為什麼停住
-      if (sum_windows_ == 0 && sum_sparse_ == 0 && pool_windows_ == 0 && sum_seen_ == 0) {
+      if (sum_windows_ == 0 && sum_sparse_ == 0 && sum_pool_dropped_ == 0 && pool_windows_ == 0 && sum_seen_ == 0) {
         return std::nullopt;
       }
       summary_t s {cur_us_, sum_min_, sum_max_, static_cast<int32_t>(std::lround(ema_)), sum_updates_, sum_windows_, last_lag_,
-                   sum_pooled_, sum_sparse_, div_};
+                   sum_pooled_, sum_sparse_, sum_pool_dropped_, div_};
       sum_reset();
       return s;
     }
@@ -206,6 +218,7 @@ namespace vr::runtime_lead {
       display_us_ = 0;
       div_ = 1;
       settle_ = 0;
+      last_lag_ = 0;  // §REVIEW-1215 R087：與 begin() 一致，重設時不可殘留上一場的最近落後。
       warm_ = 0;
       ema_ = 0.0;
       have_window_ = false;
@@ -295,6 +308,7 @@ namespace vr::runtime_lead {
       sum_windows_ = 0;
       sum_pooled_ = 0;
       sum_sparse_ = 0;
+      sum_pool_dropped_ = 0;
       sum_seen_ = 0;
     }
 
@@ -319,6 +333,7 @@ namespace vr::runtime_lead {
     int pool_windows_ = 0;
     uint32_t sum_pooled_ = 0;
     uint32_t sum_sparse_ = 0;
+    uint32_t sum_pool_dropped_ = 0;  ///< §REVIEW-1215 R087：累積滿仍湊不到門檻而丟掉的秒數
     uint32_t sum_seen_ = 0;  ///< 這 10 秒呼叫過幾次（有 CLIENT_TIMING 進來）
   };
 

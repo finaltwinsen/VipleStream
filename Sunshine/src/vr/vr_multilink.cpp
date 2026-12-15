@@ -139,7 +139,8 @@ namespace vr::multilink {
         audio_sock {io} {
     }
 
-    uint8_t id = 0;
+    // §VR-MULTILINK-HOTADD：rebuild_link（控制執行緒）與接收／送出執行緒會並行讀寫，改成 atomic（讀端一次 load 到 local）
+    std::atomic<uint8_t> id {0};
     hello_link_t desc;
     std::atomic<bool> primary {false};  // §REVIEW-1103（B040-3）：控制執行緒寫、影像執行緒讀
     udp::endpoint client_video;
@@ -383,6 +384,8 @@ namespace vr::multilink {
     }
 
     /// 正在送影像、現在還通的連線
+    // §REVIEW-1215 R027：不修——carrying() 不排除 qhold、同一顆無線電時也不限選到的那條；改了會讓停送中的連線落不到
+    // 探測分支（§VR-LINKCAP-HOLD 靠每秒一批探測量恢復），保底判斷也跟著變，要真頭盔雙連線實測才能動。
     bool carrying(const link_t &L, int64_t now_ns) const {
       return fresh(L, now_ns) && !L.probing.load(std::memory_order_relaxed) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
     }
@@ -429,7 +432,7 @@ namespace vr::multilink {
       const int n = count.load(std::memory_order_acquire);
       for (int i = 0; i < n; ++i) {
         auto &L = *links[i];
-        if (!in_radio_group(L) || (only != 0 && L.id != only) || !L.probing.load(std::memory_order_relaxed) ||
+        if (!in_radio_group(L) || (only != 0 && L.id.load(std::memory_order_relaxed) != only) || !L.probing.load(std::memory_order_relaxed) ||
             L.qhold.load(std::memory_order_relaxed)) {
           continue;
         }
@@ -445,7 +448,7 @@ namespace vr::multilink {
 
     /// primary 規則下「送影像的那一條」：設定 primary 時是主連線；同一顆無線電時是依實測選的那條
     bool chosen(const link_t &L) const {
-      return radio_mode() ? L.id == radio_pick_id.load(std::memory_order_relaxed) : L.primary.load(std::memory_order_relaxed);
+      return radio_mode() ? L.id.load(std::memory_order_relaxed) == radio_pick_id.load(std::memory_order_relaxed) : L.primary.load(std::memory_order_relaxed);
     }
 
     /**
@@ -464,7 +467,7 @@ namespace vr::multilink {
         if (!in_radio_group(L)) {
           continue;
         }
-        const bool carries = single ? (L.id == pick && fresh(L, now_ns)) : carrying(L, now_ns);
+        const bool carries = single ? (L.id.load(std::memory_order_relaxed) == pick && fresh(L, now_ns)) : carrying(L, now_ns);
         if (!carries) {
           continue;
         }
@@ -493,6 +496,8 @@ namespace vr::multilink {
         const link_t *best = nullptr;
         for (int i = 0; i < n; ++i) {
           const auto &L = *links[i];
+          // §REVIEW-1215 R027：不修——候選不排除飽和暫停或探測中的連線；排除後兩條都暫停時會選不到、退回兩條都送，
+          // 選路結果會變，要同一顆無線電的實機場次才驗得了。
           if (!in_radio_group(L) || !fresh(L, now_ns) || L.qhold.load(std::memory_order_relaxed)) {
             continue;
           }
@@ -510,11 +515,12 @@ namespace vr::multilink {
           radio_dual.reset(now_ns);  // 沒有能用的：維持兩條都送（hub 既有的保底規則處理）
           return;
         }
-        radio_pick_id.store(best->id, std::memory_order_relaxed);  // 先設選到的那條，再公開「只走一條」
-        radio_pick.reset(best->id);
+        const uint8_t best_id = best->id.load(std::memory_order_relaxed);
+        radio_pick_id.store(best_id, std::memory_order_relaxed);  // 先設選到的那條，再公開「只走一條」
+        radio_pick.reset(best_id);
         radio_single.store(true, std::memory_order_relaxed);
-        promote_radio_links(now_ns, best->id);
-        BOOST_LOG(info) << "[VIPLE-VR-LINK] shared radio fallback: video on link " << (int) best->id << " only (" << res.reason << ')' << detail;
+        promote_radio_links(now_ns, best_id);
+        BOOST_LOG(info) << "[VIPLE-VR-LINK] shared radio fallback: video on link " << (int) best_id << " only (" << res.reason << ')' << detail;
       } else {
         radio_single.store(false, std::memory_order_relaxed);
         promote_radio_links(now_ns);
@@ -584,7 +590,7 @@ namespace vr::multilink {
           continue;
         }
         radio_link_stat_t s;
-        s.id = L.id;
+        s.id = L.id.load(std::memory_order_relaxed);
         s.usable = fresh(L, now_ns) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
         if (uniq >= 20) {
           s.uplink_pct = (int) std::min<uint64_t>(100, (d_data[(size_t) i] + d_dup[(size_t) i]) * 100 / uniq);
@@ -610,7 +616,7 @@ namespace vr::multilink {
       }
       for (int i = 0; i < n; ++i) {
         auto &L = *links[i];
-        if (L.id == res.pick && L.probing.load(std::memory_order_relaxed)) {
+        if (L.id.load(std::memory_order_relaxed) == res.pick && L.probing.load(std::memory_order_relaxed)) {
           // 自動模式下這條原本在探測：直接轉成送影像（同一顆無線電只會有它在送）
           // §VR-LINKCAP-HOLD：同一顆無線電時政策不停送（只有一條在送）；選路選到它就解除，免得兩邊對不上
           L.qhold.store(false, std::memory_order_relaxed);
@@ -885,6 +891,11 @@ namespace vr::multilink {
         return false;
       }
 
+      // §REVIEW-1215 R027：id／desc／dedicated 都在 io 執行緒、arm 之前就改好，不讓接收鏈與其他執行緒在重綁途中讀到舊值；
+      // 原本由控制執行緒在 reset_link_sockets 返回後才寫，和已 arm 的接收鏈構成 data race。
+      L.id.store(h.id, std::memory_order_relaxed);
+      L.desc = h;
+      L.dedicated.store((h.flags & VIPLE_VR_LINK_F_DEDICATED) != 0, std::memory_order_relaxed);
       // 重設這條連線的狀態：舊的確認、佇列與統計都不能帶到新的路徑上
       L.last_confirmed_ns.store(0, std::memory_order_relaxed);
       L.last_ping_ns.store(0, std::memory_order_relaxed);
@@ -983,9 +994,6 @@ namespace vr::multilink {
         return false;
       }
 
-      L.id = h.id;
-      L.desc = h;
-      L.dedicated.store((h.flags & VIPLE_VR_LINK_F_DEDICATED) != 0, std::memory_order_relaxed);
       L.epoch = h.epoch;
       ++L.rebinds;
       L.tx = std::thread {[this, &L] {
@@ -1017,6 +1025,8 @@ namespace vr::multilink {
 
       const int64_t now_ns = to_ns(clock::now());
       if (hdr.type == VIPLE_VR_LINK_T_PING) {
+        // §REVIEW-1215 R027：不修——PING 是明文、沒有 MAC（只檢查來源端點與 magic）；加驗證要改 PING 版面與旗標位元，
+        // 是跨 server／Qt／Android 的協定改動，舊 client 會被拒。
         L.rx_ping.fetch_add(1, std::memory_order_relaxed);
         L.last_ping_ns.store(now_ns, std::memory_order_relaxed);
         if (n >= sizeof(hdr) + sizeof(VIPLE_VR_LINK_PING)) {
@@ -1127,7 +1137,7 @@ namespace vr::multilink {
             // 往返時間短，用這條規則驗 §VR-REPAIR-RTT 會高估補包趕得上的機率
             auto payload = std::make_shared<std::string>((const char *) plaintext.data() + 2, plaintext.size() - 2);
             auto timer = std::make_shared<asio::steady_timer>(io, std::chrono::milliseconds {delay_ms});
-            timer->async_wait([this, id = L.id, payload, timer](const boost::system::error_code &tec) {
+            timer->async_wait([this, id = L.id.load(std::memory_order_relaxed), payload, timer](const boost::system::error_code &tec) {
               if (tec || stop.load(std::memory_order_relaxed)) {
                 return;
               }
@@ -1136,7 +1146,7 @@ namespace vr::multilink {
             return;
           }
         }
-        if (on_c2s && on_c2s(L.id, ptype, std::string_view {(const char *) plaintext.data() + 2, plaintext.size() - 2})) {
+        if (on_c2s && on_c2s(L.id.load(std::memory_order_relaxed), ptype, std::string_view {(const char *) plaintext.data() + 2, plaintext.size() - 2})) {
           L.trk_first.fetch_add(1, std::memory_order_relaxed);
         }
         return;
@@ -1657,7 +1667,7 @@ namespace vr::multilink {
       link_t *existing = nullptr;
       const int n = m.count.load(std::memory_order_acquire);
       for (int i = 0; i < n; ++i) {
-        if (m.links[i]->id == h.id) {
+        if (m.links[i]->id.load(std::memory_order_relaxed) == h.id) {
           existing = m.links[i].get();
         }
       }
@@ -1715,7 +1725,7 @@ namespace vr::multilink {
           }
         }
         existing->primary = prim;
-        if (!m.rebuild_link(*existing, h, existing->id)) {
+        if (!m.rebuild_link(*existing, h, existing->id.load(std::memory_order_relaxed))) {
           out.push_back(r);
           continue;
         }
@@ -1744,7 +1754,7 @@ namespace vr::multilink {
           out.push_back(r);
           continue;
         }
-        const uint8_t old_id = victim->id;
+        const uint8_t old_id = victim->id.load(std::memory_order_relaxed);
         bool prim = h.client_addr == primary_client_addr;
         for (int i = 0; i < n; ++i) {
           if (m.links[i].get() != victim && m.links[i]->primary) {
@@ -1769,7 +1779,7 @@ namespace vr::multilink {
 
       try {
         auto L = std::make_unique<link_t>(m.io);
-        L->id = h.id;
+        L->id.store(h.id, std::memory_order_relaxed);
         L->desc = h;
         L->dedicated.store((h.flags & VIPLE_VR_LINK_F_DEDICATED) != 0, std::memory_order_relaxed);
         L->epoch = h.epoch;
@@ -1843,7 +1853,7 @@ namespace vr::multilink {
       const int n = m.count.load(std::memory_order_acquire);
       for (const auto &h : links) {
         for (int i = 0; i < n; ++i) {
-          if (m.links[i]->id == h.id) {
+          if (m.links[i]->id.load(std::memory_order_relaxed) == h.id) {
             m.links[i]->radio.store(h.radio, std::memory_order_relaxed);
           }
         }
@@ -1961,7 +1971,7 @@ namespace vr::multilink {
       if (!m.alive(L, now_ns) || m.opt.fault.blocked(L.id, now_ns / 1'000'000)) {
         continue;
       }
-      hdr.linkId = L.id;
+      hdr.linkId = L.id.load(std::memory_order_relaxed);
       std::memcpy(pkt.data(), &hdr, sizeof(hdr));
       boost::system::error_code ec;
       {
@@ -2055,7 +2065,7 @@ namespace vr::multilink {
       bool chunk_sent_any = false;
       for (int i = 0; i < active_count; ++i) {
         auto &L = *active_links[i];
-        hdr.linkId = L.id;
+        hdr.linkId = L.id.load(std::memory_order_relaxed);
         std::memcpy(pkt.data(), &hdr, sizeof(hdr));
         boost::system::error_code ec;
         {
@@ -2784,6 +2794,8 @@ namespace vr::multilink {
         return false;
       }
       // 停送＝退回 auto 原本的探測（同飽和偵測退回探測的那幾步；gate 本體只能在 io 執行緒碰，用 gate_reset 交給它）
+      // §REVIEW-1215 R027：不修——qhold 與 probing 分開寫，和放行那一邊交錯時可能短暫 qhold=true／probing=false；
+      // 改成 CAS 會動到放行、盲目放行與停送三處的狀態機，政策下一拍（約 0.5 秒）會再寫一次，要實機驗才能動。
       L.qhold.store(true, std::memory_order_relaxed);
       L.gate_reset.store(true, std::memory_order_relaxed);
       L.fast_probes.store((int) kProbeFastCount, std::memory_order_relaxed);

@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 // lib includes
 #include <nlohmann/json.hpp>
@@ -108,15 +109,57 @@ namespace vr::dualgpu {
     return m;
   }
 
-  /// 讀檔。檔案不存在＝空的紀錄、回 true
-  inline bool load_state(const std::filesystem::path &path, failures_t *out, std::string *err = nullptr) {
+  /// 讀檔。檔案不存在＝空的紀錄、回 true；內容壞掉或開檔失敗回 false（*out 空的；io_error 指出是否為開檔／讀取失敗）
+  inline bool load_state(const std::filesystem::path &path, failures_t *out, std::string *err = nullptr, bool *io_error = nullptr) {
+    if (io_error) {
+      *io_error = false;
+    }
     out->clear();
+    // §REVIEW-1215 R026：先用 exists 區分「檔案不存在」和「檔案存在但開不起來」（權限、鎖檔、目錄）
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+      if (err) {
+        *err = "cannot check " + path.string() + ": " + ec.message();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
+    if (!exists) {
+      return true;
+    }
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+      if (err) {
+        *err = "not a regular file: " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
     std::ifstream f(path);
     if (!f) {
-      return true;
+      if (err) {
+        *err = "cannot open " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
     }
     std::stringstream ss;
     ss << f.rdbuf();
+    if (f.bad()) {
+      if (err) {
+        *err = "read failed: " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
     return parse_state(ss.str(), out, err);
   }
 
@@ -182,8 +225,15 @@ namespace vr::dualgpu {
     std::lock_guard lk(state_mutex());
     failures_t s;
     std::string perr;
-    if (!load_state(path, &s, &perr)) {
-      // 壞掉的檔案：從頭來（舊內容不可能再被讀懂）
+    bool io_error = false;
+    if (!load_state(path, &s, &perr, &io_error)) {
+      // §REVIEW-1215 R026：開檔失敗不可當成空紀錄覆寫；只有內容壞掉才從頭來
+      if (io_error) {
+        if (err) {
+          *err = perr;
+        }
+        return false;
+      }
       s.clear();
     }
     record_failure(s, appid, reason, server_version, now);

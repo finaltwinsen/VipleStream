@@ -99,7 +99,8 @@ namespace vr::dual_tiles {
    */
   inline crop_t source_crop(int org_x, int org_y, int tile_w, int tile_h, int render_w, int render_h, int src_w, int src_h) {
     crop_t c;
-    if (tile_w <= 0 || tile_h <= 0 || render_w <= 0 || render_h <= 0 || src_w <= 0 || src_h <= 0) {
+    // §REVIEW-1215 R026：來源邊長至少 2，避免縮放分支 std::clamp 下限大於上限
+    if (tile_w <= 0 || tile_h <= 0 || render_w <= 0 || render_h <= 0 || src_w < 2 || src_h < 2) {
       return c;
     }
     if (src_w == render_w && src_h == render_h) {
@@ -111,10 +112,11 @@ namespace vr::dual_tiles {
     }
     const double sx = static_cast<double>(src_w) / render_w;
     const double sy = static_cast<double>(src_h) / render_h;
-    c.w = std::clamp(static_cast<int>(std::lround(tile_w * sx)), 2, src_w);
-    c.h = std::clamp(static_cast<int>(std::lround(tile_h * sy)), 2, src_h);
-    c.x = std::clamp(static_cast<int>(std::lround(org_x * sx)), 0, src_w - c.w);
-    c.y = std::clamp(static_cast<int>(std::lround(org_y * sy)), 0, src_h - c.h);
+    // §REVIEW-1215 R026：先在 double 夾在合法範圍再四捨五入轉 int，避免 lround 結果超出 int 範圍
+    c.w = static_cast<int>(std::lround(std::clamp(tile_w * sx, 2.0, static_cast<double>(src_w))));
+    c.h = static_cast<int>(std::lround(std::clamp(tile_h * sy, 2.0, static_cast<double>(src_h))));
+    c.x = static_cast<int>(std::lround(std::clamp(org_x * sx, 0.0, static_cast<double>(src_w - c.w))));
+    c.y = static_cast<int>(std::lround(std::clamp(org_y * sy, 0.0, static_cast<double>(src_h - c.h))));
     return c;
   }
 

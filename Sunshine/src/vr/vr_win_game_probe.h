@@ -731,6 +731,7 @@ namespace vr::win_game_probe {
         }
       }
     }
+    // §REVIEW-1215 R030：不修——已知 has_openvr／has_openxr 只要安裝目錄任何位置有 loader DLL 就成立（子目錄也算）；這是保守策略且與 2c 一致，維持原樣
     const bool has_openvr = openvr_under_exe || openvr_anywhere;
     const bool has_openxr = openxr_under_exe || openxr_anywhere;
     const bool openxr = opts.openxr_hint || (!has_openvr && has_openxr);

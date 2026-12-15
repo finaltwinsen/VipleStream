@@ -590,7 +590,10 @@ namespace vr::selftest {
     if (vr::busy_for(k_reservation_owner)) {
       return refuse(rc_session_active, "vr-busy", "a VR session or reservation of another client exists");
     }
-    vr::reserve(k_reservation_owner, k_reservation_ttl);
+    // §REVIEW-1215 R029：busy_for 與預約之間有空窗，改用同一次鎖內檢查＋寫入的 try_reserve
+    if (!vr::try_reserve(k_reservation_owner, k_reservation_ttl)) {
+      return refuse(rc_session_active, "vr-busy", "a VR session or reservation of another client exists");
+    }
 
     // keeper：每 100 ms 轉發外部 abort、檢查是否被串流 session 搶先、檢查整體上限（§F.5：3 h）；每秒續期預約
     std::atomic<bool> stop {false};
@@ -622,7 +625,11 @@ namespace vr::selftest {
           stop.store(true);
         }
         if (now - last_renew >= 1s) {
-          vr::reserve(k_reservation_owner, k_reservation_ttl);
+          // §REVIEW-1215 R029：只續期自己的預約；被真實 session（set_active 已清預約）或別人搶先時不可覆寫
+          if (!vr::try_reserve(k_reservation_owner, k_reservation_ttl) && !stop.load()) {
+            stop_reason.store(2);
+            stop.store(true);
+          }
           last_renew = now;
         }
       }
@@ -674,7 +681,8 @@ namespace vr::selftest {
     }
     keeper_cv.notify_all();
     keeper.join();
-    vr::clear_reservation();
+    // §REVIEW-1215 R029：只清自己的預約，避免收尾時清掉期間別人建立的預約
+    vr::clear_reservation_if(k_reservation_owner);
 
     res.pass = r.passed();
     res.fail = r.failed();

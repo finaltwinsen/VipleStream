@@ -127,6 +127,8 @@ namespace vr::padmode {
     void reset() {
       valid = false;
       angle = 0.0f;
+      // §REVIEW-1215 R028：不修——reset() 不清 axis_x／axis_z；清掉會讓追蹤短暫中斷後兩手上下擺時算出 ±90 度。
+      // 非有限座標已在 step() 入口擋掉，axis 不會變成 NaN。
     }
 
     /**
@@ -134,14 +136,28 @@ namespace vr::padmode {
      * @return 展開後的角度（弧度）；nullopt＝目前算不出來
      */
     std::optional<float> step(const float l[3], const float r[3], bool both_tracked) {
-      if (!both_tracked) {
+      if (!both_tracked || !l || !r) {
+        reset();
+        return std::nullopt;
+      }
+      // §REVIEW-1215 R028：0x5506 的座標直接 memcpy 進來的不可信值，非有限值不可進入下面的比較與 atan2
+      if (!std::isfinite(l[0]) || !std::isfinite(l[1]) || !std::isfinite(l[2]) ||
+          !std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2])) {
         reset();
         return std::nullopt;
       }
       const float vx = r[0] - l[0];
       const float vy = r[1] - l[1];
       const float vz = r[2] - l[2];
+      if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) {
+        reset();
+        return std::nullopt;
+      }
       const float h = std::sqrt(vx * vx + vz * vz);
+      if (!std::isfinite(h)) {
+        reset();
+        return std::nullopt;
+      }
       if (std::sqrt(h * h + vy * vy) < k_min_span_m) {
         if (valid) {
           return angle;
@@ -157,6 +173,10 @@ namespace vr::padmode {
       }
       const float along = vx * axis_x + vz * axis_z;
       const float raw = -std::atan2(vy, along);  // 右手往下＝右轉＝正
+      if (!std::isfinite(along) || !std::isfinite(raw)) {
+        reset();
+        return std::nullopt;
+      }
       if (!valid) {
         angle = raw;
         valid = true;
@@ -181,6 +201,10 @@ namespace vr::padmode {
 
   /// 方向盤角度 → 左搖桿 X。range_deg＝左打到底到右打到底的總角度
   inline int16_t wheel_to_stick(float angle_rad, int range_deg) {
+    // §REVIEW-1215 R028：非有限角度送進 lround 是未定義行為，直接回置中
+    if (!std::isfinite(angle_rad)) {
+      return 0;
+    }
     const float half = static_cast<float>(range_deg > 0 ? range_deg : VIPLE_VR_WHEEL_RANGE_DEFAULT_DEG) * 0.5f * wheel_t::k_pi / 180.0f;
     float v = angle_rad / half;
     v = v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);

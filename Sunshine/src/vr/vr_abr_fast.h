@@ -652,6 +652,7 @@ namespace vr::abr {
         current_target_kbps_(std::max(1, configured_kbps)) {}
 
     void set_configured_kbps(int configured_kbps) {
+      // §REVIEW-1215 R025：只往下夾是既有介面契約；呼叫端每輪都會再呼叫 set_cap_kbps，用新的 configured 重算上限。
       if (configured_kbps > 0) {
         configured_kbps_ = configured_kbps;
         if (cap_kbps_ > configured_kbps_) {
@@ -934,6 +935,7 @@ namespace vr::abr {
         if (rtt_min_ms < (far_peer_ ? k_wan_enter_rtt_far_ms : k_wan_enter_rtt_ms) || !(far_peer_ || now - remote_seen_ >= k_wan_confirm)) {
           return;
         }
+        // §REVIEW-1215 R025：不修——進出外地規則時不清塞車點與停留時間；清掉會改變重新探頂的速度（調校過），要外地實測才能動。
         remote_ = true;
         lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS
         lan_ramp_proven_kbps_ = 0;  // §VR-ABR-UNDERUSE-1214
@@ -1058,6 +1060,7 @@ namespace vr::abr {
     }
     /// 上界（kbps，0＝這一場還沒出過事）、從哪個碼率開始慢慢試探、現在試探的速度（每秒 %）、出過幾次事、探頂是不是結束了
     int wan_trouble_kbps() const { return remote_ ? wan_trouble_kbps_ : 0; }
+    // §REVIEW-1215 R025：max(k_wan_low_kbps, ...) 是刻意設計：15 Mbps 以下不限速，到 15 Mbps 起才照 slow-ceil 慢慢試探。
     int wan_trouble_near_kbps() const { return std::max(k_wan_low_kbps, static_cast<int>(k_wan_trouble_near * wan_trouble_kbps_)); }
     double wan_trouble_probe_pct(steady::time_point now) const { return 100.0 * trouble_probe_rate(now); }
     int wan_troubles() const { return wan_troubles_; }
@@ -1100,6 +1103,7 @@ namespace vr::abr {
     /// §VR-ABR-WAN-HITCH：最近 8 秒每秒幾張（沒有樣本＝0）、判定成線路本來就有的量、現在是不是擋著回升
     double hitch_rate() const { return std::max(0.0, hitch_rate_); }
     double hitch_base() const { return hitch_base_; }
+    // §REVIEW-1215 R025：不修——回報中斷後沿用舊的 block 狀態；加新鮮度期限會改變擋回升與試刀的時機，要外地實測才能動。
     bool hitch_blocks(steady::time_point) const { return remote_ && hitch_block_since_ != steady::time_point {}; }
     /// 最近一次 loss-feel 試驗降前／降後的每秒次數（給呼叫端印 log；沒有量到＝−1）
     double hitch_trial_pre() const { return hitch_pre_; }
@@ -1809,6 +1813,7 @@ namespace vr::abr {
     }
 
     /// LOSS 封包丟失回報（丟包分類處理）
+    // §REVIEW-1215 R025：不修——單張 LOSS 不進丟包分類；計入會改變 persistent 門檻與 loss-rate 的觸發頻率（調校過），要實測才能動。
     void on_loss(uint32_t lost_frames, steady::time_point now) {
       if (lost_frames >= 1) {
         wan_disturb_at_ = now;  // §VR-ABR-WAN-LOSS（只有外地規則會讀）
@@ -1831,6 +1836,7 @@ namespace vr::abr {
     }
 
     /// 送影像連線 dropBlock 回報（算 3 權重）
+    // §REVIEW-1215 R025：不修——dropBlock／delivery-low 的隨機丟包只加計數、不進 loss-rate；併入會改變降碼頻率，要實測才能動。
     void on_drop_block(steady::time_point now) {
       if (is_congested(now)) {
         trigger_cut(severity_e::fast, "drop-block+delay", now);

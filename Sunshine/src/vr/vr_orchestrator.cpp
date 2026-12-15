@@ -208,8 +208,8 @@ namespace vr::orchestrator {
 #endif
 
     // §VR-HOST-ACTION（docs/specs/vr_host_action.md）：Steam 在主機桌面等使用者處理時的 HOLD。
-    // g_hold_mtx 是葉節點鎖：拿著它時不拿別的鎖，也不在拿著 g_mtx 時拿它（HTTP 執行緒的查詢／取消、stop()、start()
-    // 與編排執行緒都會碰）。
+    // g_hold_mtx 是葉節點鎖：拿著它時不拿別的鎖。§REVIEW-1215 R028：start() 要把 HOLD 接上與 job 排入做成同一件事，
+    // 允許先拿 g_mtx 再拿 g_hold_mtx；任何地方都不可以反過來（HTTP 執行緒的查詢／取消、stop()、編排執行緒都會碰）。
     std::mutex g_hold_mtx;
     host_action::hold_t g_hold;
     /// Windows：HOLD 被取消或逾時（run_session 已返回）——閒置關 SteamVR 不必再等
@@ -1594,7 +1594,8 @@ namespace vr::orchestrator {
             expect.LowPart = id.creation_low;
             expect.HighPart = id.creation_high;
             const bool have_expect = id.creation_low != 0 || id.creation_high != 0;
-            const bool creation_ok = !have_expect || (times_ok && got.QuadPart == expect.QuadPart);
+            // §REVIEW-1215 R028：拿不到建立時間就不握 handle、不收場殺行程（和上面註解一致，避免 PID 重複使用時殺錯行程）
+            const bool creation_ok = have_expect && times_ok && got.QuadPart == expect.QuadPart;
             const bool alive = WaitForSingleObject(opened, 0) == WAIT_TIMEOUT;
             if (!alive || !creation_ok) {
               BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: not holding pid=" << id.pid
@@ -3887,6 +3888,8 @@ namespace vr::orchestrator {
         quit = platform::vrserver_pid() == 0;
       }
       if (!quit) {
+        // §REVIEW-1215 R028：不修——最後一次檢查到送出結束要求之間，新場次仍可能排進來而用到正在關的 SteamVR；
+        // 用旗標擋住 start() 會讓這時候的啟動要求等到 SteamVR 關完（最長約 10 秒）之後回 busy，比現在重新帶起來更差。
         g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
         const auto q = platform::quit_steamvr(false);
         quit = q == platform::quit_e::exited || q == platform::quit_e::killed || q == platform::quit_e::not_running;
@@ -4117,13 +4120,14 @@ namespace vr::orchestrator {
       maintenance_win_oddeye_guard();
 #endif
       // §REVIEW-1111：用現在的狀態判斷，而且新的 job 已經排進來（start() 把狀態改成 PRECHECK）就不要蓋回 IDLE
+      // §REVIEW-1215 R028：判斷與寫入必須在同一次 g_mtx 臨界區內，否則中間排進來的 start() 設的 PRECHECK 會被蓋掉
       {
-        std::unique_lock lk(g_mtx);
+        const bool gp = platform::guard_pending();
+        std::lock_guard lk(g_mtx);
         const auto now_st = cur();
         const bool stale = g_pending.has_value() || now_st != st;
-        lk.unlock();
-        if (!stale && (st == state_e::error || (st == state_e::restore_pending && !platform::guard_pending()))) {
-          set_state(platform::guard_pending() ? state_e::restore_pending : state_e::idle);
+        if (!stale && (st == state_e::error || (st == state_e::restore_pending && !gp))) {
+          set_state(gp ? state_e::restore_pending : state_e::idle);
         }
       }
     }
@@ -4388,32 +4392,34 @@ namespace vr::orchestrator {
       }
       g_quit = false;
       g_running = true;
-      g_thread = std::thread(thread_main);
-    }
-    // §VR-COMPAT：舊的一卡一眼失敗紀錄（vr_dualgpu_state.json）併進相容性紀錄（只讀寫 server 自己的設定目錄）
-    ::vr::compat::migrate_legacy_records();
+      // §REVIEW-1215 R028：啟動時的 guard 還原必須在 g_thread 建立之前做完，否則會和 thread_main 第一次 maintenance
+      // 同時還原同一份檔案與登錄值（兩邊都先檢查 pending 再還原，沒有共用鎖）
+      // §VR-COMPAT：舊的一卡一眼失敗紀錄（vr_dualgpu_state.json）併進相容性紀錄（只讀寫 server 自己的設定目錄）
+      ::vr::compat::migrate_legacy_records();
 #if defined(__linux__)
-    // §VR-GUARD：上一次 server 沒走到收場（被 kill、當機）留下的切換，照「內容仍是我們寫的才還原」補還原
-    {
-      const platf::linux_vr::guard_paths_t paths = linux_guard_paths();
-      if (platf::linux_vr::guard_pending(paths)) {
-        const auto r = platf::linux_vr::guard_restore(paths);
-        BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous session's files " << (r.ok ? "ok" : "incomplete: " + r.error);
+      // §VR-GUARD：上一次 server 沒走到收場（被 kill、當機）留下的切換，照「內容仍是我們寫的才還原」補還原
+      {
+        const platf::linux_vr::guard_paths_t paths = linux_guard_paths();
+        if (platf::linux_vr::guard_pending(paths)) {
+          const auto r = platf::linux_vr::guard_restore(paths);
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous session's files " << (r.ok ? "ok" : "incomplete: " + r.error);
+        }
       }
-    }
 #endif
 #ifdef _WIN32
-    // §VR-WIN-RUNTIME：上一次 runtime 路徑的場次沒走到收場（server 當機、被 kill）留下的切換（HKLM ActiveRuntime、使用者的
-    // vrpath、遊戲旁的 DXVK），照「仍是我們寫的才還原」補還原。不看 vr_windows_runtime_path：開過、當機、之後關掉設定也要還原
-    {
-      const auto ops = platf::win_vr::make_system_guard_ops();
-      const platf::win_vr::oddeye_guard_paths_t paths = platf::win_vr::oddeye_guard_system_paths();
-      if (platf::win_vr::oddeye_guard_pending(*ops, paths)) {
-        const auto r = platf::win_vr::oddeye_guard_restore(*ops, paths);
-        BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous Windows runtime session's switch " << (r.ok ? "ok" : "incomplete: " + r.error);
+      // §VR-WIN-RUNTIME：上一次 runtime 路徑的場次沒走到收場（server 當機、被 kill）留下的切換（HKLM ActiveRuntime、使用者的
+      // vrpath、遊戲旁的 DXVK），照「仍是我們寫的才還原」補還原。不看 vr_windows_runtime_path：開過、當機、之後關掉設定也要還原
+      {
+        const auto ops = platf::win_vr::make_system_guard_ops();
+        const platf::win_vr::oddeye_guard_paths_t paths = platf::win_vr::oddeye_guard_system_paths();
+        if (platf::win_vr::oddeye_guard_pending(*ops, paths)) {
+          const auto r = platf::win_vr::oddeye_guard_restore(*ops, paths);
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous Windows runtime session's switch " << (r.ok ? "ok" : "incomplete: " + r.error);
+        }
       }
-    }
 #endif
+      g_thread = std::thread(thread_main);
+    }
     // 放掉 g_mtx 才設：不在自己的鎖裡去拿 bridge 的鎖
     bridge::set_event_sink(on_bridge_event);
   }
@@ -4463,7 +4469,8 @@ namespace vr::orchestrator {
           }
           return false;
         case host_action::start_gate_e::attach:
-          g_hold.attach(neg.owner_uuid, app.app_id);
+          // §REVIEW-1215 R028：這裡只記下可以接，還不能 attach()（會把 HOLD 改成 none）。等確定排得進 job 才消耗，
+          // 中途 decide_start 回 busy／等待逾時或伺服器正在關閉時 HOLD 仍然留著等頭盔重試
           hold_attach = true;
           break;
       }
@@ -4471,18 +4478,28 @@ namespace vr::orchestrator {
     // 上一個 HOLD 結束時要求的「立刻關 SteamVR」只給那一次的收場用，不帶到這一場的結束
     g_hold_release_now.store(false);
     if (hold_attach) {
-      BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset is back for \"" << app.name << "\"";
       g_end_code.store(0);
 #if defined(__linux__)
       // Linux：編排執行緒停在 run_linux_session 的等待裡（runtime 已經連上），hold_tick() 取走接上的要求後進 ACTIVE。
       // 遊戲照最初那一次的參數在跑（IPC 已經下發），參數和這次 /launch 不同時只能記下來
       {
         std::lock_guard lk(g_mtx);
+        if (!g_running || g_quit) {
+          return false;
+        }
+        // §REVIEW-1215 R028：確認還在跑且要接受這次啟動才接上 HOLD（g_mtx -> g_hold_mtx 的唯一合法順序）
+        {
+          std::lock_guard hl(g_hold_mtx);
+          if (!g_hold.attach(neg.owner_uuid, app.app_id)) {
+            return false;
+          }
+        }
         if (g_cur_params && (g_cur_params->eye_width != neg.params.eye_width || g_cur_params->eye_height != neg.params.eye_height || g_cur_params->hz != neg.params.hz)) {
           BOOST_LOG(warning) << "[VIPLE-VR-HOLD] attach: the game keeps running at " << g_cur_params->eye_width << 'x' << g_cur_params->eye_height << '@'
                              << g_cur_params->hz << " (this launch asked for " << neg.params.eye_width << 'x' << neg.params.eye_height << '@' << neg.params.hz << ")";
         }
       }
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset is back for \"" << app.name << "\"";
       // 新的串流一連上就會收到目前的 STATE：先改掉 HOLD 時的 code 24
       publish(VIPLE_VR_STATE_ORCHESTRATING, progress_of(state_e::launch_app), VIPLE_VR_STATE_CODE_NONE);
       g_cv.notify_all();
@@ -4531,6 +4548,16 @@ namespace vr::orchestrator {
         }
         break;
       }
+      // §REVIEW-1215 R028：確定要排入這一筆 job 才消耗 ready 的 HOLD；attach() 檢查失敗就不排 job（HOLD 沒有被改動）
+      if (hold_attach) {
+        std::lock_guard hl(g_hold_mtx);
+        if (!g_hold.attach(neg.owner_uuid, app.app_id)) {
+          return false;
+        }
+      }
+      if (hold_attach) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset is back for \"" << app.name << "\"";
+      }
       g_pending = job_t {neg, app, force};
       g_pending->hold_attach = hold_attach;
       // §PREWARM：PRECHECK 只沿用呼叫端自己那一次 prewarm() 探測出來的環境。不可以改記「當下最新的序號」：
@@ -4570,23 +4597,26 @@ namespace vr::orchestrator {
         return;
       }
     }
-    const auto s = cur();
-    if (s == state_e::idle || s == state_e::restore_pending) {
-      return;
-    }
-    BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop reason=" << (reason == stop_reason_e::user_ended ? "user-ended" : reason == stop_reason_e::terminated ? "terminated" :
-                                                           reason == stop_reason_e::selftest   ? "selftest" :
-                                                                                                 "shutdown")
-                    << " state=" << state_name(s);
-    ::vr::rscale::end_session();
+    // §REVIEW-1215 R028：cur() 的讀取、idle/restore_pending 的早期返回與 g_pending 的取消要在同一次 g_mtx 內，
+    // 否則剛排入 job 的 start() 會被讀到舊狀態的 stop() 漏掉
+    state_e s {};
     {
       std::lock_guard lk(g_mtx);
+      s = cur();
+      if ((s == state_e::idle || s == state_e::restore_pending) && !g_pending) {
+        return;
+      }
       g_stop_req = true;
       if (g_pending) {
         g_aborted_pending.push_back(std::move(*g_pending));
         g_pending.reset();
       }
     }
+    BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop reason=" << (reason == stop_reason_e::user_ended ? "user-ended" : reason == stop_reason_e::terminated ? "terminated" :
+                                                           reason == stop_reason_e::selftest   ? "selftest" :
+                                                                                                 "shutdown")
+                    << " state=" << state_name(s);
+    ::vr::rscale::end_session();
     if (s == state_e::error) {
       g_error_until_ms.store(0);
     }

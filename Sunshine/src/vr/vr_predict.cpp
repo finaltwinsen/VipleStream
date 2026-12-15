@@ -195,6 +195,7 @@ namespace vr::predict {
     std::lock_guard lk(g_mtx);
     g_sum_at = {};
     g_period_us = period_us;
+    // §REVIEW-1215 R029：不修——不照 CLIENT_TIMING 的顯示週期把本場學到的值改鍵；改鍵後同一個不送 vrDispHz 的 client 下一場查不到自己學到的值
     g_display_us = display_period_us != 0 ? display_period_us : period_us;
     g_min_samples = min_samples_for(period_us);
     g_warm = 0;

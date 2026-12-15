@@ -321,6 +321,8 @@ namespace vr::multilink {
         return;
       }
       const uint64_t dtx = tx_pkts - tx0;
+      // §REVIEW-1215 R027：不修——client 重建影像管線讓 rxPkts 歸零時這一秒會算成 100%；判重置的容許量沒有實測依據，
+      // 定太小會把補包多收的封包當成重置（送達率變成不知道），要兩端實測才能動。recover_gate_t 的 drx 同理。
       const uint32_t drx = client_rx_pkts - rx0;  // 32 bit 繞回也正確
       pct = dtx >= 500 ? (int) std::min<uint64_t>(100, (uint64_t) drx * 100 / dtx) : -1;
       tx0 = tx_pkts;

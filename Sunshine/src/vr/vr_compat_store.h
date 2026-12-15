@@ -26,6 +26,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
 
 // lib includes
 #include <nlohmann/json.hpp>
@@ -246,15 +247,57 @@ namespace vr::compat {
     return m;
   }
 
-  /// 讀檔。檔案不存在＝空的紀錄、回 true；壞掉回 false（*out 空的）
-  inline bool load_store(const std::filesystem::path &path, records_t *out, std::string *err = nullptr) {
+  /// 讀檔。檔案不存在＝空的紀錄、回 true；壞掉或開檔失敗回 false（*out 空的；io_error 指出是否為開檔／讀取失敗）
+  inline bool load_store(const std::filesystem::path &path, records_t *out, std::string *err = nullptr, bool *io_error = nullptr) {
+    if (io_error) {
+      *io_error = false;
+    }
     out->clear();
+    // §REVIEW-1215 R026：先用 exists 區分「檔案不存在」和「檔案存在但開不起來」（權限、鎖檔、目錄）
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+      if (err) {
+        *err = "cannot check " + path.string() + ": " + ec.message();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
+    if (!exists) {
+      return true;
+    }
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+      if (err) {
+        *err = "not a regular file: " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
     std::ifstream f(path, std::ios::binary);
     if (!f) {
-      return true;
+      if (err) {
+        *err = "cannot open " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
     }
     std::stringstream ss;
     ss << f.rdbuf();
+    if (f.bad()) {
+      if (err) {
+        *err = "read failed: " + path.string();
+      }
+      if (io_error) {
+        *io_error = true;
+      }
+      return false;
+    }
     return parse_store(ss.str(), out, err);
   }
 
@@ -308,14 +351,26 @@ namespace vr::compat {
     }
     ::vr::dualgpu::failures_t old;
     std::string perr;
-    if (!::vr::dualgpu::load_state(legacy, &old, &perr)) {
+    bool legacy_io_error = false;
+    if (!::vr::dualgpu::load_state(legacy, &old, &perr, &legacy_io_error)) {
+      // §REVIEW-1215 R026：舊檔讀不到（權限／鎖檔）時保留原檔並回報錯誤，不可當成空資料改名
+      if (legacy_io_error) {
+        m.error = perr.empty() ? "cannot read " + legacy.string() : perr;
+        return m;
+      }
       old.clear();  // 壞掉的舊檔：沒東西可併，照樣改名（不要每次啟動都再讀一次）
     }
     const std::filesystem::path path = dir / kStoreFile;
     records_t recs;
     std::string err;
-    if (!load_store(path, &recs, &err)) {
-      recs.clear();  // 新檔壞掉：從舊檔重建
+    bool store_io_error = false;
+    if (!load_store(path, &recs, &err, &store_io_error)) {
+      // §REVIEW-1215 R026：新檔讀不到時不覆寫、不改名舊檔；只有內容壞掉才從舊檔重建
+      if (store_io_error) {
+        m.error = err.empty() ? "cannot read " + path.string() : err;
+        return m;
+      }
+      recs.clear();
     }
     m.records = migrate_legacy(recs, old);
     if (m.records > 0 && !save_store(path, recs, &err)) {
@@ -363,7 +418,16 @@ namespace vr::compat {
     }
     std::lock_guard lk(store_mutex());
     records_t recs;
-    if (!load_store(path, &recs)) {
+    std::string lerr;
+    bool io_error = false;
+    if (!load_store(path, &recs, &lerr, &io_error)) {
+      // §REVIEW-1215 R026：開檔失敗不可當成空紀錄寫回（會抹掉其他遊戲）；只有內容壞掉才從頭開始
+      if (io_error) {
+        if (err) {
+          *err = lerr;
+        }
+        return false;
+      }
       recs.clear();
     }
     fn(recs[appid]);

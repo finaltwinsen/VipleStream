@@ -52,6 +52,11 @@ namespace vr::compat {
     consist_status_e g_consist_last = consist_status_e::ok;
     double g_consist_last_ratio = 0.0;
     double g_consist_last_corr = 0.0;
+    // §REVIEW-1215 R026：場次代號（reset 時遞增）；排隊／背景工作寫回前要比對，避免舊場次污染新場次
+    std::atomic<uint64_t> g_dual_epoch {0};
+    // §REVIEW-1215 R026：regular 比對的 future 由 g_regular_mtx 保護，任何執行緒都可呼叫 note_dual_thumbs()
+    std::mutex g_regular_mtx;
+    std::future<void> g_regular_job;
 
     // §DUAL-CONSIST-BURST（2026-12-14）：開場逐幀抽樣。每對都要比（不能像 2 秒那條「上一個還在跑就跳過」），
     // 所以排進一條背景執行緒依序做；佇列滿（64 對）就跳過並計數。結果只進 g_burst，不碰 g_consist。
@@ -60,6 +65,7 @@ namespace vr::compat {
       uint64_t tick = 0;
       int64_t t_ms = 0;
       bool summary = false;  ///< 窗口結束：印摘要
+      uint64_t epoch = 0;  ///< §REVIEW-1215 R026：建立時的場次代號
     };
     std::mutex g_burst_mtx;
     std::condition_variable g_burst_cv;
@@ -313,14 +319,12 @@ namespace vr::compat {
       return;
     }
     std::string err;
-    std::string prev_source;
     double stored_fps = 0.0;
     std::string stored_source;
     const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
       if (!name.empty()) {
         r.name = name;
       }
-      prev_source = r.single_source;
       note_single_baseline(r, buildid, fps, target_fps, source, unix_now());
       stored_fps = r.single_fps;
       stored_source = r.single_source;
@@ -329,7 +333,8 @@ namespace vr::compat {
       BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] could not save single-GPU baseline appid=" << appid << ": " << err;
       return;
     }
-    if (prev_source == "runtime" && source != "runtime") {
+    // §REVIEW-1215 R026：照寫入後的實際來源判斷，換 build 清掉舊 runtime 時就不會印出相反的「忽略」log
+    if (stored_source == "runtime" && source != "runtime") {
       BOOST_LOG(info) << "[VIPLE-VR-COMPAT] single-GPU baseline kept from runtime (" << stored_fps << " fps); ignoring " << source << " (" << fps
                       << " fps) appid=" << appid;
     } else {
@@ -427,8 +432,15 @@ namespace vr::compat {
           j = std::move(g_burst_q.front());
           g_burst_q.pop_front();
         }
+        // §REVIEW-1215 R026：reset 之後才被取出的舊場次工作直接丟棄
+        if (j.epoch != g_dual_epoch.load(std::memory_order_acquire)) {
+          continue;
+        }
         if (j.summary) {
           std::lock_guard lk(g_burst_mtx);
+          if (j.epoch != g_dual_epoch.load(std::memory_order_acquire)) {
+            continue;
+          }
           if (g_burst.samples && !g_burst.reported) {
             g_burst.reported = true;
             BOOST_LOG(info) << format_burst_summary(g_burst, 20.0);
@@ -438,10 +450,6 @@ namespace vr::compat {
         const consist_limits_t lim = dual_consist_limits();
         const consist_compare_t cmp = compare_thumbs(j.l, j.r, lim);
         eye_jump_t jump;
-        {
-          std::lock_guard lk(g_burst_mtx);
-          jump = g_burst_jump.push(j.l, j.r, j.tick);  // §DUAL-CONSIST-JUMP
-        }
         consist_sample_t s;
         s.now_ms = j.t_ms;
         s.ok = cmp.status == consist_status_e::ok;
@@ -453,6 +461,10 @@ namespace vr::compat {
         s.mean_r = cmp.mean_r;
         s.status = cmp.status;
         std::lock_guard lk(g_burst_mtx);
+        if (j.epoch != g_dual_epoch.load(std::memory_order_acquire)) {
+          continue;  // §REVIEW-1215 R026：比對期間已 reset，舊場次結果丟棄
+        }
+        jump = g_burst_jump.push(j.l, j.r, j.tick);  // §DUAL-CONSIST-JUMP
         if (g_burst.reported) {
           continue;  // 已經印過摘要（新的場次會 reset）
         }
@@ -490,12 +502,15 @@ namespace vr::compat {
   }  // namespace
 
   void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms, uint64_t tick, bool regular, bool burst) {
+    // §REVIEW-1215 R026：整次呼叫共用同一個場次代號，reset 之後才完成的工作會被丟棄
+    const uint64_t epoch = g_dual_epoch.load(std::memory_order_acquire);
     if (burst) {
       burst_job_t j;
       j.l = left;
       j.r = right;
       j.tick = tick;
       j.t_ms = steady_ms();
+      j.epoch = epoch;
       burst_push(std::move(j));
     } else {
       bool want_summary = false;
@@ -506,6 +521,7 @@ namespace vr::compat {
       if (want_summary) {
         burst_job_t j;
         j.summary = true;
+        j.epoch = epoch;
         burst_push(std::move(j));
       }
     }
@@ -513,62 +529,78 @@ namespace vr::compat {
       return;
     }
     // 比對（21 個水平位移的相關係數）放到背景執行緒，不佔轉換／編碼那條執行緒；上一個還在跑就跳過這一組
-    static std::future<void> job;
-    if (job.valid() && job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+    // §REVIEW-1215 R026：future 改由 g_regular_mtx 保護，get() 與背景工作都包 try/catch，任何執行緒可安全呼叫
+    std::lock_guard lk(g_regular_mtx);
+    if (g_regular_job.valid() && g_regular_job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
       return;
     }
-    if (job.valid()) {
-      job.get();
+    if (g_regular_job.valid()) {
+      try {
+        g_regular_job.get();
+      } catch (...) {
+        // 上一組背景工作失敗：忽略，不影響這一組
+      }
     }
     try {
-      job = std::async(std::launch::async, [left, right, thumb_ms] {
-      const consist_limits_t lim = dual_consist_limits();
-      const consist_compare_t cmp = compare_thumbs(left, right, lim);
-      consist_sample_t s;
-      s.now_ms = steady_ms();
-      s.ok = cmp.status == consist_status_e::ok;
-      s.ratio = cmp.ratio;
-      s.corr = cmp.corr;
-      s.corr_raw = cmp.corr_raw;
-      s.block_corr = cmp.block_corr;
-      s.block_corr_p50 = cmp.block_corr_p50;
-      s.block_valid = cmp.block_valid;
-      s.grad_corr = cmp.grad_corr;
-      s.grad_valid = cmp.grad_valid;
-      s.shift = cmp.shift;
-      s.mean_l = cmp.mean_l;
-      s.mean_r = cmp.mean_r;
-      s.status = cmp.status;
-      s.thumb_ms = thumb_ms;
+      g_regular_job = std::async(std::launch::async, [left, right, thumb_ms, epoch] {
+        try {
+          const consist_limits_t lim = dual_consist_limits();
+          const consist_compare_t cmp = compare_thumbs(left, right, lim);
+          consist_sample_t s;
+          s.now_ms = steady_ms();
+          s.ok = cmp.status == consist_status_e::ok;
+          s.ratio = cmp.ratio;
+          s.corr = cmp.corr;
+          s.corr_raw = cmp.corr_raw;
+          s.block_corr = cmp.block_corr;
+          s.block_corr_p50 = cmp.block_corr_p50;
+          s.block_valid = cmp.block_valid;
+          s.grad_corr = cmp.grad_corr;
+          s.grad_valid = cmp.grad_valid;
+          s.shift = cmp.shift;
+          s.mean_l = cmp.mean_l;
+          s.mean_r = cmp.mean_r;
+          s.status = cmp.status;
+          s.thumb_ms = thumb_ms;
 
-      std::lock_guard lk(g_consist_mtx);
-      g_consist_available = true;
-      g_consist_last = cmp.status;
-      g_consist_last_ratio = cmp.ratio;
-      g_consist_last_corr = cmp.corr;
-      const consist_tick_t t = g_consist.on_sample(s, lim);
-      if (!s.ok) {
-        BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
-      } else if (::config::vr.dual_consist_log_samples) {
-        BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
-      } else {
-        BOOST_LOG(debug) << format_consist_sample(s, t.bad_streak);
-      }
-      if (t.log_warning) {
-        BOOST_LOG(warning) << format_consist_warning(s, t.bad_streak, g_consist.warnings);
-      }
-      if (t.log_summary) {
-        BOOST_LOG(info) << format_consist_summary(t.window, g_consist.warnings);
-      }
-    });
+          std::lock_guard lk(g_consist_mtx);
+          // §REVIEW-1215 R026：reset 之後舊場次的結果不可寫進新場次
+          if (epoch != g_dual_epoch.load(std::memory_order_acquire)) {
+            return;
+          }
+          g_consist_available = true;
+          g_consist_last = cmp.status;
+          g_consist_last_ratio = cmp.ratio;
+          g_consist_last_corr = cmp.corr;
+          const consist_tick_t t = g_consist.on_sample(s, lim);
+          if (!s.ok) {
+            BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
+          } else if (::config::vr.dual_consist_log_samples) {
+            BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
+          } else {
+            BOOST_LOG(debug) << format_consist_sample(s, t.bad_streak);
+          }
+          if (t.log_warning) {
+            BOOST_LOG(warning) << format_consist_warning(s, t.bad_streak, g_consist.warnings);
+          }
+          if (t.log_summary) {
+            BOOST_LOG(info) << format_consist_summary(t.window, g_consist.warnings);
+          }
+        } catch (...) {
+          // 背景比對／記錄例外不可存進 future，避免下次呼叫未捕捉重拋
+        }
+      });
     } catch (...) {
       // 背景工作建立失敗（資源不足）：這一組就跳過，不影響串流
     }
   }
 
   void reset_dual_consist() {
+    // §REVIEW-1215 R026：遞增場次代號並清空 burst 佇列，讓舊場次排隊／執行中的工作不能寫進新場次
+    g_dual_epoch.fetch_add(1, std::memory_order_acq_rel);
     {
       std::lock_guard bl(g_burst_mtx);  // §DUAL-CONSIST-BURST：新場次重新統計開場
+      g_burst_q.clear();
       g_burst = consist_burst_stats_t {};
       g_burst_t0_ms = -1;
       g_burst_jump.reset();

@@ -558,7 +558,17 @@ namespace vr::clk {
     // skew 修正（|skew| ≤ 1000 ppm，修正量 ≤ q0/1000；double 的相對誤差 1e-16 遠小於 1 個單位）
     const double skew = std::isfinite(skew_ppm) ? std::clamp(skew_ppm, -kSkewClampPpm, kSkewClampPpm) : 0.0;
     const double corr = (double) q0 * skew * 1e-6;
-    return (uint64_t) ((int64_t) q0 + (int64_t) std::llround(corr));
+    // §REVIEW-1215 R026：q0 可達 INT64_MAX，正 skew 相加會超過有號範圍（UB）；改用無號加減並檢查溢位
+    const long long corr_ticks = std::llround(corr);
+    if (corr_ticks < 0) {
+      const uint64_t dec = static_cast<uint64_t>(-(corr_ticks + 1)) + 1u;
+      return dec >= q0 ? 0 : q0 - dec;
+    }
+    const uint64_t add = static_cast<uint64_t>(corr_ticks);
+    if (q0 > std::numeric_limits<uint64_t>::max() - add) {
+      return 0;
+    }
+    return q0 + add;
   }
 
   pacing_params_t pacing_controller_t::params() const {

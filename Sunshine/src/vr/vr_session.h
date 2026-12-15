@@ -910,8 +910,16 @@ namespace vr {
    * @brief /launch（或 /resume）接受 VR 之後、RTSP 建立 session 之前的預約：這段期間其他
    *        client 也要收到 VR_BUSY。預約在 set_active() 或逾時後失效。
    */
+  /// §REVIEW-1215 R029：同一個鎖內檢查 active 與既有未過期預約後才寫入；成功回 true。
+  bool try_reserve(const std::string &owner_uuid, std::chrono::steady_clock::duration ttl);
+
+  /// 相容舊呼叫端：改走 try_reserve()，不再覆寫其他擁有者的預約
   void reserve(const std::string &owner_uuid, std::chrono::steady_clock::duration ttl);
 
+  /// 只有目前的預約屬於 owner_uuid 時才清除（一般收尾請用這個）
+  bool clear_reservation_if(const std::string &owner_uuid);
+
+  /// 強制清除預約（/cancel 等管理操作；一般收尾請用 clear_reservation_if）
   void clear_reservation();
 
   /**

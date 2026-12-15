@@ -365,6 +365,7 @@ namespace vr::rscale {
       if (good) {
         bad_windows_ = 0;
         ++good_windows_;
+        // §REVIEW-1215 R029：不修——試升只在遇到好視窗時確認；改成觀察期一到就確認，會改變跨到期點的壞視窗是 revert 還是一般降階（調校過的狀態機，沒有實機資料）
         if (probe_ && now_ns - probe_at_ns_ >= cfg_.probe_ns) {
           // 試升撐過了觀察期：確認成功，下一次試升的等待回到基準
           probe_ = false;

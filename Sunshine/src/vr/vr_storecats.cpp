@@ -16,14 +16,25 @@
 #include "vr_storecats.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <thread>
+
+#ifdef _WIN32
+  // 不帶進舊的 winsock.h：後面 curl 會引入 winsock2.h
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#endif
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -49,6 +60,43 @@ namespace vr::storecats {
     /// 逐款等逾時、逐款印警告、10 分鐘後全部重來，log 會被洗掉
     int64_t g_background_hold_until = 0;
     constexpr int64_t k_background_hold_s = 1800;
+
+    /// §REVIEW-1215 R029：背景 worker 不再 detached；宣告在可變靜態物件之後，解構時先停 worker 並 join，
+    /// 避免 worker 在 g_mtx／g_db 被靜態解構之後才醒來存取已釋放的記憶體。
+    struct worker_lifecycle_t {
+      std::thread thread;
+      std::condition_variable cv;
+      std::atomic<bool> stop {false};
+
+      ~worker_lifecycle_t() {
+        {
+          std::lock_guard lk(g_mtx);
+          stop.store(true);
+        }
+        cv.notify_all();
+        if (thread.joinable()) {
+          thread.join();
+        }
+      }
+    } g_lifecycle;
+
+    bool replace_file(const std::filesystem::path &tmp, const std::filesystem::path &p, std::error_code &ec) {
+#ifdef _WIN32
+      if (::MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ec.clear();
+        return true;
+      }
+      ec = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+      return false;
+#else
+      std::filesystem::rename(tmp, p, ec);
+      return !ec;
+#endif
+    }
+
+    int curl_abort_on_shutdown(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+      return g_lifecycle.stop.load() ? 1 : 0;
+    }
 
     int64_t unix_now() {
       return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -84,17 +132,24 @@ namespace vr::storecats {
 
     void save_locked() {
       const auto p = db_path();
-      const auto tmp = p.string() + ".tmp";
+      auto tmp = p;
+      tmp += ".tmp";
       {
         std::ofstream f(tmp, std::ios::trunc);
         if (!f) {
-          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot write " << tmp;
+          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot write " << tmp.string();
           return;
         }
         f << g_db.dump(2);
+        // §REVIEW-1215 R029：檢查寫入／flush 狀態，磁碟滿時不可把不完整的 .tmp 換成正式檔
+        f.flush();
+        if (!f) {
+          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot write " << tmp.string();
+          return;
+        }
       }
       std::error_code ec;
-      std::filesystem::rename(tmp, p, ec);
+      replace_file(tmp, p, ec);
       if (ec) {
         BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot replace " << p.string() << ": " << ec.message();
       }
@@ -145,6 +200,8 @@ namespace vr::storecats {
       curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
       curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
       curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+      curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+      curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_abort_on_shutdown);
       curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
       curl_easy_setopt(curl, CURLOPT_USERAGENT, "VipleStream-Server");
       curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
@@ -216,6 +273,10 @@ namespace vr::storecats {
         bool from_background = false;
         {
           std::lock_guard lk(g_mtx);
+          if (g_lifecycle.stop.load()) {
+            g_worker_running = false;
+            return;
+          }
           if (g_queue.empty() && g_queue_bg.empty()) {
             // 跟 enqueue 同一把鎖，所以這裡看到兩條都空就不會漏掉剛排進來的：對方拿到鎖時 g_worker_running 已經是 false，
             // 會自己再開一條執行緒
@@ -234,7 +295,14 @@ namespace vr::storecats {
         }
         if (appid.empty()) {
           // 只剩不急的、而且間隔還沒到：短睡一下再看（中途排進來的一般查詢最多晚 100 ms）
-          std::this_thread::sleep_for(std::chrono::milliseconds {100});
+          std::unique_lock lk(g_mtx);
+          g_lifecycle.cv.wait_for(lk, std::chrono::milliseconds {100}, [] {
+            return g_lifecycle.stop.load();
+          });
+          if (g_lifecycle.stop.load()) {
+            g_worker_running = false;
+            return;
+          }
           continue;
         }
 
@@ -248,6 +316,10 @@ namespace vr::storecats {
         }
 
         std::lock_guard lk(g_mtx);
+        if (g_lifecycle.stop.load()) {
+          g_worker_running = false;
+          return;
+        }
         g_inflight.erase(appid);
         if (!fetched && from_background) {
           // 不急的那一條：這一款失敗就把剩下的一起放掉，過一陣子由維護迴圈重新排
@@ -310,7 +382,11 @@ namespace vr::storecats {
       if (!g_worker_running) {
         g_worker_running = true;
         try {
-          std::thread(worker).detach();
+          // §REVIEW-1215 R029：上一條 worker 正常結束後留下 joinable thread，先 join 再開新的
+          if (g_lifecycle.thread.joinable()) {
+            g_lifecycle.thread.join();
+          }
+          g_lifecycle.thread = std::thread(worker);
         } catch (const std::exception &e) {
           // 建不出執行緒時不要把 appid 留在佇列裡、又標成已經有人在查
           g_worker_running = false;

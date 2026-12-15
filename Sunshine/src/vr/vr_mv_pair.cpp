@@ -11,6 +11,10 @@
 namespace vr::mv_pair {
 
   namespace {
+    /// §REVIEW-1215 R028：SHM 是遊戲行程寫入的不可信區塊；時間戳限制在 0 到 2^62 之間，
+    /// 後續兩個時間戳相減才不會有 signed overflow（QPC 實務上遠小於這個上限）。
+    constexpr int64_t k_max_qpc = int64_t {1} << 62;
+
     /// ABI 1 的允許旗標。ABI 2 才加上 VRMV_F_FRAME_SEQ；其他未知旗標兩個版本都拒絕。
     uint32_t allowed_flags_for(uint32_t abi_version) noexcept {
       uint32_t flags = VRMV_F_LEFT_VALID | VRMV_F_RIGHT_VALID | VRMV_F_HAS_DEPTH | VRMV_F_RESET | VRMV_F_DEPTH_INVERTED;
@@ -85,6 +89,12 @@ namespace vr::mv_pair {
     if (!std::isfinite(d.mv_scale[0]) || !std::isfinite(d.mv_scale[1]) || !std::isfinite(d.depth_ref)) {
       return false;
     }
+    // §REVIEW-1215 R028：只拒絕負值／極端大小的時間戳。0 照舊接受（既有工具與測試資料會填 0），不改 SHM 的收件條件
+    if (d.game_present_qpc < 0 || d.game_present_qpc > k_max_qpc ||
+        d.gpu_done_qpc < 0 || d.gpu_done_qpc > k_max_qpc ||
+        d.publish_qpc < 0 || d.publish_qpc > k_max_qpc) {
+      return false;
+    }
     return true;
   }
 
@@ -112,10 +122,12 @@ namespace vr::mv_pair {
     //   SteamVR 合成時拿的是「GPU 已做完的最新一張遊戲幀」，所以候選＝gpu_done_qpc ≤ driver Present 的那些，
     //   取 mv_frame_id 最大的一筆。它若已經配過（合成器重送同一張）＝already_used，不重送 MV。
     //   年齡上限 max(6·T_vsync, 50 ms)：外掛停了很久之後剩下的舊資料不拿來配。
-    const int64_t max_age_qpc = std::max<int64_t>(6 * vsync, qpf / 20);
+    const int64_t six_vsync = vsync <= k_max_qpc / 6 ? 6 * vsync : k_max_qpc;
+    const int64_t max_age_qpc = std::max<int64_t>(six_vsync, qpf / 20);
 
     const vrmv_desc_t *best = nullptr;
     size_t best_i = 0;
+    int64_t best_age_qpc = 0;
     bool any = false;
     bool any_not_done = false;
     bool any_too_old = false;
@@ -129,13 +141,17 @@ namespace vr::mv_pair {
         any_not_done = true;  // Present 時這一幀的 GPU 還沒做完：不可能是被合成的那張
         continue;
       }
-      if (driver_present_qpc - c.game_present_qpc > max_age_qpc) {
+      // §REVIEW-1215 R028：差值用無號算再轉回來（結果與有號減法相同，不可信的值也不會 signed overflow）。
+      // 候選的篩選條件照舊：不另外排除時間戳為 0 或晚於 Present 的候選，配對結果不變。
+      const int64_t age_qpc = static_cast<int64_t>(static_cast<uint64_t>(driver_present_qpc) - static_cast<uint64_t>(c.game_present_qpc));
+      if (age_qpc > max_age_qpc) {
         any_too_old = true;
         continue;
       }
       if (!best || c.mv_frame_id > best->mv_frame_id) {
         best = &c;
         best_i = i;
+        best_age_qpc = age_qpc;
       }
     }
 
@@ -152,7 +168,7 @@ namespace vr::mv_pair {
         res.hit = true;
         res.index = best_i;
         res.matched = *best;
-        res.delta_qpc = driver_present_qpc - best->game_present_qpc;
+        res.delta_qpc = best_age_qpc;  // §REVIEW-1215 R028：沿用上面用無號差值算出的年齡，不再做一次有號減法
       }
     } else if (any_too_old) {
       res.miss_reason = miss_reason_e::too_old;
@@ -245,7 +261,8 @@ namespace vr::mv_pair {
       out.result.hit = true;
       out.result.index = best_i;
       out.result.matched = *best;
-      out.result.delta_qpc = anchor_qpc - best->game_present_qpc;
+      // §REVIEW-1215 R028：用無號差值再轉回來，數值與原本的有號減法相同，不可信 SHM 值也不會 signed overflow
+      out.result.delta_qpc = static_cast<int64_t>(static_cast<uint64_t>(anchor_qpc) - static_cast<uint64_t>(best->game_present_qpc));
       out.result.miss_reason = miss_reason_e::none;
       out.result.k_step = compute_k_step(best->mv_frame_id, last_matched_mv_frame_id);
       return out;
@@ -261,6 +278,9 @@ namespace vr::mv_pair {
     return out;
   }
 
+  // §REVIEW-1215 R028：已知這些 seqlock 讀取用非 atomic 的 memcpy 讀共享記憶體（形式上是 C++ data race）；
+  // 不修的原因是 ABI 已凍結且刻意依賴 x64 TSO＋volatile seq＋編譯器屏障，改成 atomic 要改外掛與 SHM 版面。
+  // 建置沒有開 TSan（Windows server 用 MinGW 時 LTO 也關閉）；是否會在其他最佳化下被重排仍列未決。
   size_t shm_snapshot_descs(
     const vrmv_shm_t *shm,
     uint64_t expected_generation,

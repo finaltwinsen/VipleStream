@@ -31,7 +31,7 @@ namespace vr::xid {
       return out;
     }
 
-    /// "00000000:01:00.0"／"0000:01:00.0"／"01:00.0" → "1:00.0"：去掉網域（PCI domain 對兩張家用卡都是 0），bus 去掉前導 0
+    /// "00000000:01:00.0"／"0001:01:00.0"／"01:00.0" → "1:00.0" 或 "1:1:00.0"：非零網域保留並去掉前導 0，bus 去掉前導 0
     inline std::string normalize_pci(std::string_view raw) {
       std::string s = trimmed_lower(raw);
       if (s.empty()) {
@@ -62,6 +62,26 @@ namespace vr::xid {
       if (n != 2 && n != 3) {
         return {};
       }
+      // §REVIEW-1215 R087：非零 PCI domain 的 bus 編號可以重複，不能忽略；網域必須是 1～8 位十六進位（NVML 8 位、CUDA 4 位），
+      // 零網域照舊省略前綴以維持既有正規化格式。
+      std::string_view domain;
+      if (n == 3) {
+        domain = parts[0];
+        if (domain.empty() || domain.size() > 8) {
+          return {};
+        }
+        for (const char c : domain) {
+          if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return {};
+          }
+        }
+        while (domain.size() > 1 && domain.front() == '0') {
+          domain.remove_prefix(1);
+        }
+        if (domain == "0") {
+          domain = {};
+        }
+      }
       std::string_view bus = n == 3 ? parts[1] : parts[0];
       const std::string_view devfn = n == 3 ? parts[2] : parts[1];
       if (bus.empty() || bus.size() > 2) {
@@ -72,14 +92,34 @@ namespace vr::xid {
           return {};
         }
       }
-      const auto dot = devfn.find('.');
+      // §REVIEW-1215 R087：device.function 只能有一個小數點、前後都要是十六進位（原版只檢查有沒有點，畸形輸入會被當合法）。
+      size_t dot = std::string_view::npos;
+      for (size_t i = 0; i < devfn.size(); ++i) {
+        const char c = devfn[i];
+        if (c == '.') {
+          if (dot != std::string_view::npos) {
+            return {};
+          }
+          dot = i;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+          return {};
+        }
+      }
       if (dot == std::string_view::npos || dot == 0 || dot + 1 >= devfn.size()) {
         return {};
       }
       while (bus.size() > 1 && bus.front() == '0') {
         bus.remove_prefix(1);
       }
-      return std::string(bus) + ":" + std::string(devfn);
+      std::string out;
+      if (!domain.empty()) {
+        out.append(domain);
+        out.push_back(':');
+      }
+      out.append(bus);
+      out.push_back(':');
+      out.append(devfn);
+      return out;
     }
   }  // namespace detail
 

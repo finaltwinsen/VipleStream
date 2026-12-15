@@ -60,6 +60,9 @@ namespace vr::latch {
     constexpr int k_ab_seconds_min = 20;
     constexpr int k_ab_seconds_max = 600;
 
+    // §REVIEW-1215 R027：不修——burst_ppm 不在這裡夾到 bridge 的 ±5000；夾了會讓 |burst_ppm - ppm| 不等於 step_ppm
+    // （test_vr_latch 的既有斷言），步進時間也跟著變，要實機量相位才能動。
+
     /// §VR-LATCH-V3：在結果上標「上一步量不到結果」（kEvalVoid）；cmd_us＝那一步要求的移動量
     result_t with_void_eval(result_t r, double cmd_us) {
       r.eval_valid = true;

@@ -11,7 +11,13 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <system_error>
+
+#ifdef _WIN32
+  #include <windows.h>
+#endif
 
 // lib includes
 #include <boost/property_tree/json_parser.hpp>
@@ -85,6 +91,20 @@ namespace vr::rscale {
       return std::clamp(pct, k_min_pct, base);
     }
 
+    bool replace_file(const fs::path &tmp, const fs::path &path, std::error_code &ec) {
+#ifdef _WIN32
+      if (::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ec.clear();
+        return true;
+      }
+      ec = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+      return false;
+#else
+      fs::rename(tmp, path, ec);
+      return !ec;
+#endif
+    }
+
     void load_locked() {
       if (g.loaded) {
         return;
@@ -152,12 +172,24 @@ namespace vr::rscale {
         apps.push_back(std::make_pair(key, child));
       }
       root.add_child("apps", apps);
-      const std::string tmp = path + ".tmp";
+      const fs::path p {path};
+      fs::path tmp = p;
+      tmp += ".tmp";
       try {
-        pt::write_json(tmp, root);
+        {
+          std::ofstream f(tmp, std::ios::trunc);
+          if (!f) {
+            throw std::runtime_error("cannot write " + tmp.string());
+          }
+          pt::write_json(f, root);
+          f.flush();
+          if (!f) {
+            throw std::runtime_error("write failed: " + tmp.string());
+          }
+        }
+        // §REVIEW-1215 R029：直接原子替換，不可先 remove 舊檔再 rename（中間失敗或當機就失去整份記憶檔）
         std::error_code ec;
-        fs::remove(path, ec);  // Windows 的 rename 不覆蓋既有檔
-        fs::rename(tmp, path, ec);
+        replace_file(tmp, p, ec);
         if (ec) {
           BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << ec.message();
         } else {

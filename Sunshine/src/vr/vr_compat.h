@@ -245,11 +245,14 @@ namespace vr::compat {
     if (r.single_source == "runtime" && source != "runtime") {
       return;
     }
+    // §REVIEW-1215 R026：只有舊格式（原來源為空）或同來源缺少樣本時才回填舊 single_fps，
+    // 來源由 steamvr 換成 runtime 時不可把舊來源的數值貼上新的來源標籤
+    const bool source_changed = !r.single_source.empty() && r.single_source != source;
     if (r.single_source != source) {
       r.single_samples.clear();
       r.single_source = source;
     }
-    if (r.single_samples.empty() && std::isfinite(r.single_fps) && r.single_fps > 0.0) {
+    if (!source_changed && r.single_samples.empty() && std::isfinite(r.single_fps) && r.single_fps > 0.0) {
       r.single_samples.push_back({r.single_fps, r.single_target_fps, r.single_fps_time});
     }
     const double clean_target = (std::isfinite(target_fps) && target_fps > 0.0) ? target_fps : 0.0;

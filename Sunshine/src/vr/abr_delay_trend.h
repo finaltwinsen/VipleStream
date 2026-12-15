@@ -105,7 +105,8 @@ namespace vr::abr {
 
     /// 接收 RTT 樣本（rtt_ms <= 0 忽略）
     void on_rtt(double rtt_ms, steady::time_point now) {
-      if (rtt_ms <= 0.0) return;
+      // §REVIEW-1215 R025：先擋 NaN／Inf，否則會通過 <= 0 檢查進入排序與 EWMA 並污染狀態。
+      if (!(rtt_ms > 0.0) || !std::isfinite(rtt_ms)) return;
 
       // 1. EWMA 平滑（第一筆直接等於 rtt）
       if (samples_.empty()) {
@@ -217,7 +218,9 @@ namespace vr::abr {
           gamma_ms_ += dt_ms * k * diff;
         }
         // 動態下限結合網路環境實測抖動，避免高抖動網路 γ 衰退過度產生誤判
-        double min_gamma = std::max(k_trend_gamma_min_ms, jitter_ms_ * k_trend_gamma_jitter_factor);
+        // §REVIEW-1215 R025：jitter 大時下限可能超過上限，先夾到上限再進 std::clamp（否則違反 lo <= hi）。
+        const double min_gamma = std::min(std::max(k_trend_gamma_min_ms, jitter_ms_ * k_trend_gamma_jitter_factor),
+                                          k_trend_gamma_max_ms);
         gamma_ms_ = std::clamp(gamma_ms_, min_gamma, k_trend_gamma_max_ms);
       }
       has_prev_sample_ = true;
