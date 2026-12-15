@@ -127,7 +127,8 @@
   其中約 66 條修掉、其餘留 `§REVIEW-1215 SV-<批>：不修——理由`（十組修正各由另一個代理獨立審過；修法動到 VR 丟包記帳、自動更新檢查、VR 狀態發布、SteamVR driver、兩處 QML 的又改回原樣）。
   - 比較值得知道的修正：媒體庫刪除與搬移遇到 Windows junction 不再走進目標把內容刪掉；絕對座標滑鼠快速連點左鍵後右鍵長按失效；檔案上傳收尾時寫入失敗不再回報成功；Web UI 儲存應用程式時索引超出範圍不再假裝成功；擷取後端的邏輯尺寸成員沒有初值；KMS 擷取的 fd 不再被子行程繼承。
   - 已驗：Windows server／client 與 Android 建置、Linux x64 容器與頭盔 arm64 建置；server 單元測試 93 個測試檔 1652 項、狀態檔 e2e 36 項、安全性 e2e 19 項；Qt 純邏輯測試與 common-c 兩個模擬程式；host 部署後 Windows client 與 Pixel 9 各兩場串流正常。
-  - 沒驗（程式已改）：Linux 實機的 KMS／portal 擷取與 EGL 設定檢查；雙卡 layer 的 `MapMem` 長度與 shader 銷毀；Linux 可攜版更新切換失敗的分支；QUIC 憑證產生失敗時的清理；relay UDP 隧道握手改在累積緩衝區找結尾；媒體庫 junction 的處理只靠讀程式碼。
+  - 12-16 補驗：Vulkan 補幀渲染器在開發機暫時切過去跑（2.1.15 與 2.1.16 各一輪），一般 60 fps、補幀模式真實幀與補幀各九百多張、沒有 shader 或初始化錯誤；Web UI 編輯應用程式（合法索引 200、超出範圍 400、不寫檔）與已配對 client 取封面（200）加進安全性 e2e（26 項）；手機串流時送點擊與滑動，主機沒有尺寸錯誤的警告。
+  - 沒驗（程式已改）：Linux 實機的 KMS／portal 擷取與 EGL 設定檢查；媒體庫 junction 的處理（只讀過程式碼，沒有實際刪除或搬移）；RIFE 與 pyramid 的 shader 修改（預設不啟用的選項，沒跑到）；絕對座標滑鼠快速連點後的右鍵長按；檔案上傳收尾寫入失敗的回應；雙卡 layer 的 `MapMem` 長度與 shader 銷毀；Linux 可攜版更新切換失敗的分支；QUIC 憑證產生失敗時的清理；relay UDP 隧道握手改在累積緩衝區找結尾；媒體庫 junction 的處理只靠讀程式碼。
   - 順手修了一個落後的測試建置：`vr_loss_hold_sim` 在 Linux 少連數學函式庫（12-05 起就建不起來）。`tests/vr_preflight` 的 `check` 一項從 12-07 起連結失敗（缺 `VrHostHold`、`BrowserAllowlist`、`HostActionFlow` 的替身），還沒修。
   - 第二意見當初沒有產出報告的 4 批（R019、R035、R067、R089）補跑中，跑完要再比一次。
   - 看過但修法看起來正確、等頭盔場次驗過再收：SteamVR driver 的 `half_to_float` 次正規數、重連後 `server_stale` 歸零。
@@ -144,7 +145,7 @@
     - common-c：錯誤路徑上的釋放、空的音訊封包、`quicSendOnPath` 的序號配發移進鎖內；要跑一場會走 QUIC 送輸入的場次確認 host 的 `[VIPLE-INPUT-*]` 沒有遺失或亂序。`tests/vr_repair_sim`、`vr_loss_hold_sim` 的 `run_tests.sh` 還沒重跑。
     - 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾：要在沒有快取的主機上看一次。
     - `tools/logdrop/Code.gs` 改了要重新部署 Apps Script 才生效。
-  - 12-15 手機第一次配對失敗一次（PIN 已送達主機，下一步連線逾時）：當時主機剛結束另一場串流、正在還原顯示模式，手機隨後把三台主機同時判成離線。Android 的配對程式沒有改動、server 的配對在端到端測試通過，但沒有重現也沒有排除。
+  - 測試手機連主機間歇逾時（12-15～16 共三次：配對第二步、兩次起串流）：做過對照，冷啟動 app 起串流六次、同時從手機 shell 每秒獨立連主機——app 逾時的三次 shell 探測同一時間也連不上，shell 全通的三次 app 零失敗；app 完全停止時量也會掉。是手機與主機之間的網路，不是 app。
   - 既有問題（不是這一批造成）：Android 15 以上啟動時警告三個原生程式庫沒有對齊 16 KB 分頁（`libviple-openxr.so`、`libmoonlight-core.so`、`libopenxr_loader.so`），上架會被要求處理；`LogRedactor` 沒有遮 `rikey` 的規則。
   - 審查工具與登記簿移到 `scripts/review/`（本機）：登記簿 5374 筆，其中 700 筆是不修或不成立；下次審查的提示會自動附上各批檔案的已知項目。
 - [ ] **全盤審查的 medium／low 修正：伺服器 36 批（12-15，§REVIEW-1215 R001～R033、R086～R088）**：
