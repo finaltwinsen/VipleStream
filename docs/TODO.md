@@ -123,12 +123,12 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
-- [ ] **匿名 log 五項修正（12-15，§LOGFIX-1215；三個平台都建置通過、單元測試通過，實機還沒驗）**：
-  - LD-005 server 啟動途中被停掉不再當成當機：要在 host 驗「啟動中停服務 → 下次啟動印 `exit verdict kind=stop-requested … upload=0`」、換主控台工作階段、自我更新三種；Linux 沒有包裝程式，分不出原因的會以 `startup-interrupted` 上傳。
+- [ ] **匿名 log 五項修正（12-15，§LOGFIX-1215；三個平台都建置通過、單元測試通過；12-15 在 host 與頭盔無人驗過一部分，剩下的見各項）**：
+  - LD-005 server 啟動途中被停掉不再當成當機：host 已驗：啟動後 40 ms、0.45 秒、編碼器探測中三個時間點停服務，下一輪都判 `kind=stop-requested … upload=no`，正常停再啟沒有 unclean 行。還沒驗：換主控台工作階段、自我更新。探測中被停時 server 約 5.6 秒後才結束（探測跑完還註冊 mDNS、跑 UPnP），可以再縮短。Linux 沒有包裝程式，分不出原因的會以 `startup-interrupted` 上傳。
   - LD-010 Android 啟動失敗顯示主機給的原因：對話框（手機、眼鏡）與 Quest 的提示沒在實機看過；Quest 沉浸模式下 Toast 看不看得到要確認。
   - LD-042 Qt 版 Android（Quest）寫 log 檔＋背景被收掉不算當機：Android 那一支還沒編過（要 `build-quest.sh`），`applicationStateChanged` 在 VR 沉浸模式的實際行為沒驗。
   - LD-040 輸入停頓看門狗改判定（原本多數是誤報）＋`[VIPLE-INPUT-WAKE] late=`：要實際串流一場看新的行，並從下一批匿名 log 的 `late=` 判斷 SDL 有沒有真的漏叫。
-  - LD-038／LD-007 音訊：主機每 2 秒送狀態（0x5512）、client 印 `[VIPLE-AUDIO-HB] class=`、擷取遇錯自動重建。要驗：有聲音＝`ok`、靜止桌面＝`silent` 且不再警告、舊 client（2.1.1）連新主機不斷線、Linux 主機重啟音訊服務後能恢復。「佇列卡住時自救」沒做，等新狀態的外部資料。
+  - LD-038／LD-007 音訊：主機每 2 秒送狀態（0x5512）、client 印 `[VIPLE-AUDIO-HB] class=`、擷取遇錯自動重建。頭盔已驗（多連線＋ENet）：有聲音＝`ok`、靜止桌面＝`silent`、裝舊 client 連新主機兩場都正常。還沒驗（頭盔走不到 QUIC，要用 Windows 或 Linux client）：QUIC 上的 `lost` 分類（頭盔的 `clientRecv` 是 n/a）、靜音時 `[VIPLE-AUDIO-RX]` 不再警告、已發佈的 2.1.1 client 連新主機、Linux 主機重啟音訊服務後能恢復。「佇列卡住時自救」沒做，等新狀態的外部資料。
 - [ ] **每週第三方弱點檢查（third-party-osv）第一次排程就失敗**（12-15，7ac268ef）：雲端沒有 `Sunshine/package-lock.json`（不入 git），腳本直接丟例外。已改成工作流程先產生鎖定檔；本機用重新解析的鎖定檔跑過（結束碼 0、沒有不在基準裡的新項目）。**push 之後要手動觸發一次 workflow 確認變綠**。
 
 - [ ] **§VR-POSE-FB／§VR-STAMP-EARLY 雙卡開場物件閃到別處**（12-14 使用者回報：Tiny Flock 讀取畫面的羊偶爾閃到別的位置，
