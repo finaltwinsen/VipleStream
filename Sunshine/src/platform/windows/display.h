@@ -569,6 +569,7 @@ namespace platf::dxgi {
     /// §VR-COMPAT：每約 1 秒非同步取樣 8 列亮度（0–255），用 DO_NOT_WAIT 讀回，不拖慢擷取／編碼路徑
     bool luma_full_range_ = false;
     bool luma_pending_ = false;
+    uint32_t luma_seq_ = 0;  ///< 第幾次取樣：每次看不同的幾列（vr::compat::luma_row）
     bool luma_disabled_ = false;
     std::chrono::steady_clock::time_point next_luma_time_ {};
     texture2d_t luma_staging_;

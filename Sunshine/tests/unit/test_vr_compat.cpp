@@ -168,6 +168,31 @@ TEST(VrCompatLadder, PerfFailuresBlockedOnlyWhenPerfFallbackEnabled) {
 
 // ── 結果怎麼記 ────────────────────────────────────────────────────────────
 
+// §DUAL-NVK：layer 不認得引擎（原生 Vulkan）的失敗只在記下它的那個 server 版本擋著
+TEST(VrCompatLadder, UnsupportedEngineFailureRetriesOnANewServerVersion) {
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::dual, "100", "layer stopped splitting the eyes: unsupported feature (engine not supported: device #1 engine='Unity')",
+                   "dual_degraded", "2.1.19", 10);
+  vc::ladder_ctx_t ctx;
+  ctx.record = &r;
+  ctx.buildid = "100";
+  ctx.server_version = "2.1.19";
+  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);  // 同一版：照擋
+  ctx.server_version = "2.1.20";
+  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::dual);
+  ctx.server_version.clear();  // 不知道現在的版本：照紀錄擋
+  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
+
+  // 別的原因（原生 Vulkan 分眼試過但接不上）不因為換版就重試
+  ctx.server_version = "2.1.20";
+  r.failed[vc::step_e::dual].reason = "layer stopped splitting the eyes: unsupported feature (native Vulkan: no capture trigger on the XR swapchain)";
+  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
+  // 別的檢查項目也不放行
+  r.failed[vc::step_e::dual].reason = "engine not supported";
+  r.failed[vc::step_e::dual].check = "dual_overheat";
+  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
+}
+
 TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
   vc::game_record_t r;
   vc::note_failure(r, vc::step_e::runtime, "100", "no frames", "no_first_frame", "v1", 10);
@@ -329,6 +354,26 @@ TEST(VrCompatHealth, BlackFramesNeedLumaAndALongWindow) {
   EXPECT_TRUE(vc::luma_dark(0, true));
   EXPECT_TRUE(vc::luma_dark(16, true));
   EXPECT_FALSE(vc::luma_dark(17, true));
+}
+
+// 12-16 Tilt Brush：黑場景只有兩支手把（2160 高裡約 60 列），固定 8 列一直沒看到。換列之後 20 次內一定要看到
+TEST(VrCompatHealth, LumaRowsSweepTheWholePicture) {
+  for (const int height : {2160, 1440, 1832, 2161}) {
+    for (int top = 0; top + 60 <= height; top += 7) {
+      bool seen = false;
+      for (uint32_t seq = 0; seq < 20 && !seen; ++seq) {
+        for (int i = 0; i < 8; ++i) {
+          const int row = vc::luma_row(i, 8, height, seq);
+          ASSERT_GE(row, 0);
+          ASSERT_LT(row, height);
+          seen = seen || (row >= top && row < top + 60);
+        }
+      }
+      EXPECT_TRUE(seen) << "height=" << height << " top=" << top;
+    }
+  }
+  EXPECT_EQ(vc::luma_row(0, 0, 100, 1), 0);
+  EXPECT_EQ(vc::luma_row(3, 8, 4, 9), 1);
 }
 
 TEST(VrCompatHealth, BlackFramesAccumulateOnlyWhenFpsHealthy) {

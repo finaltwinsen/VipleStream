@@ -714,6 +714,18 @@ namespace vr::compat {
     return max_y <= (full_range ? lim.dark_luma_full : lim.dark_luma_limited);
   }
 
+  /// 亮度取樣的第 i 列（共 rows 列、等距）。seq＝第幾次取樣：每次整組往下移黃金比例的距離，十幾次就沒有大空隙。
+  /// 固定同樣幾列時，2160 高的畫面每 270 列才看一列，只有兩支手把的黑場景可以 120 秒都沒看到亮點而被判成全黑（12-16 Tilt Brush）。
+  inline int luma_row(int i, int rows, int height, uint32_t seq) {
+    if (rows <= 0 || height <= 0) {
+      return 0;
+    }
+    const int64_t band = std::max<int64_t>(1, height / rows);
+    const int64_t shift = static_cast<int64_t>(static_cast<double>(seq % 4096u) * 0.6180339887 * static_cast<double>(band)) % band;
+    const int64_t base = static_cast<int64_t>(i) * height / rows;
+    return static_cast<int>(std::clamp<int64_t>(base + (band / 2 + shift) % band, 0, height - 1));
+  }
+
   /// §VR-COMPAT：從 BGRA8 取樣列計算平均與最大亮度（BT.709 Y，0–255），與 Linux nvenc_cuda.cpp 的 sample_luma 語意一致：
   /// 每列每 4 個像素取一點並計算算術平均與最大值；無效輸入回 {-1, -1}。
   inline luma_sample_t sample_bgra_luma(const uint8_t *data, size_t row_pitch, int width, int rows, bool full_range = false) {

@@ -9,6 +9,7 @@
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/vr/vr_compat_health.h"  // luma_row（只依賴標準函式庫）
 #include "src/vr/vr_dual_tiles.h"
 
 // standard includes
@@ -608,6 +609,7 @@ namespace platf::linux_vr {
 
     // §VR-COMPAT：亮度取樣的節流與暫存列（只在 convert 那條執行緒用）
     std::chrono::steady_clock::time_point next_luma_time {};
+    uint32_t luma_seq = 0;  ///< 第幾次取樣：每次看不同的幾列（vr::compat::luma_row）
     std::vector<uint8_t> luma_row;
 
     // §VR-DUAL-CONSIST：兩眼一致性縮圖。只在呼叫端帶 consist_seq（同一幀兩眼共用）時取，不再各自計時。
@@ -728,7 +730,7 @@ namespace platf::linux_vr {
       uint64_t count = 0;
       int max_y = 0;
       for (int i = 0; i < kRows; ++i) {
-        const size_t row = (static_cast<size_t>(2 * i + 1) * params.height) / (2 * kRows);
+        const size_t row = static_cast<size_t>(::vr::compat::luma_row(i, kRows, static_cast<int>(params.height), luma_seq));
         if (cu.cuMemcpyDtoHAsync(luma_row.data(), y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS || cu.cuStreamSynchronize(stream) != CUDA_SUCCESS) {
           return {};
         }
@@ -742,6 +744,7 @@ namespace platf::linux_vr {
       if (count == 0) {
         return {};
       }
+      ++luma_seq;
       return {static_cast<int>(sum / count), max_y};
     }
 

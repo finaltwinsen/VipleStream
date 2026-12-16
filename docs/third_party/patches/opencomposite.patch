@@ -19,6 +19,8 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
   0005  IVRRenderModels：不認得的模型名稱、元件名稱對不上、緩衝區太小，原本都中止遊戲；改成跟 SteamVR 一樣回錯誤碼、0 或需要的長度
         （舊的 SteamVR Unity 外掛會把我們回傳的 ANSI 名稱當成 UTF-16 再傳回來，變成亂碼）
   0006  SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle：原本讀空指標當掉；改成天空盒略過、overlay 當成清除
+  0007  對遊戲的 D3D11 immediate context 開多執行緒保護，多步驟的繪圖整段鎖住：遊戲可以在主執行緒呼叫 SetOverlayTexture、同時在
+        繪圖執行緒用同一個 context（SteamVR 用共享貼圖，不碰它），原本會把 DXVK 的命令區塊弄壞（GRIP 進關時當掉）
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
@@ -65,10 +67,10 @@ index a49444a..8931cba 100644
  	if (peError) {
  		*peError = VRInitError_None;
 diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
-index 2ed44d2..0722d66 100644
+index 2ed44d2..4097295 100644
 --- a/OpenOVR/Compositor/dx11compositor.cpp
 +++ b/OpenOVR/Compositor/dx11compositor.cpp
-@@ -30,12 +30,52 @@ psIn vs_fs(uint vI : SV_VERTEXID)
+@@ -30,12 +30,76 @@ psIn vs_fs(uint vI : SV_VERTEXID)
  	return output;
  }
  
@@ -118,10 +120,46 @@ index 2ed44d2..0722d66 100644
 +	}
 +}
 +
++namespace {
++// VipleStream: holds the application's immediate context for a sequence of calls. Must not span any xr* call: the runtime takes
++// its own lock first and then uses the context, so taking them in the other order could deadlock.
++class ContextLock {
++public:
++	explicit ContextLock(ID3D11Multithread* mt)
++	    : mt(mt)
++	{
++		if (mt)
++			mt->Enter();
++	}
++	~ContextLock()
++	{
++		if (mt)
++			mt->Leave();
++	}
++	ContextLock(const ContextLock&) = delete;
++	ContextLock& operator=(const ContextLock&) = delete;
++
++private:
++	ID3D11Multithread* mt;
++};
++} // namespace
++
  static void XTrace(LPCSTR lpszFormat, ...)
  {
  	va_list args;
-@@ -109,6 +149,9 @@ DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
+@@ -105,10 +169,21 @@ DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
+ 	initial->GetDevice(&device);
+ 	device->GetImmediateContext(&context);
+ 
++	// VipleStream: SteamVR shares textures with its compositor process, so applications may call SetOverlayTexture from the game
++	// thread while their render thread is using the context (GRIP's loading screen). We copy with the application's context, and
++	// without this the two threads corrupt it.
++	if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11Multithread), (void**)&multithread)) && multithread) {
++		if (!multithread->SetMultithreadProtected(TRUE))
++			OOVR_LOG("Enabled multithread protection on the application's D3D11 context");
++	}
++
+ 	// Shaders for inverting copy
  	ID3DBlob* fs_vert_shader_blob = d3d_compile_shader(fs_shader_code, "vs_fs", "vs_5_0");
  	ID3DBlob* fs_pixel_shader_blob = d3d_compile_shader(fs_shader_code, "ps_fs", "ps_5_0");
  	OOVR_FAILED_DX_ABORT(device->CreateVertexShader(fs_vert_shader_blob->GetBufferPointer(), fs_vert_shader_blob->GetBufferSize(), nullptr, &fs_vshader));
@@ -131,7 +169,7 @@ index 2ed44d2..0722d66 100644
  	OOVR_FAILED_DX_ABORT(device->CreatePixelShader(fs_pixel_shader_blob->GetBufferPointer(), fs_pixel_shader_blob->GetBufferSize(), nullptr, &fs_pshader));
  
  	// Create a texture sampler state description.
-@@ -143,10 +186,148 @@ DX11Compositor::~DX11Compositor()
+@@ -143,10 +218,152 @@ DX11Compositor::~DX11Compositor()
  
  	resolvedMSAATextures.clear();
  
@@ -144,6 +182,8 @@ index 2ed44d2..0722d66 100644
 +		fs_pshader->Release();
 +	if (quad_sampleState)
 +		quad_sampleState->Release();
++	if (multithread)
++		multithread->Release();
 +
  	context->Release();
  	device->Release();
@@ -173,6 +213,8 @@ index 2ed44d2..0722d66 100644
 +		logged = true;
 +		return;
 +	}
++
++	ContextLock lock(multithread);
 +
 +	// Overlays are submitted in the middle of the application's rendering, so put back everything we touch
 +	ID3D11RenderTargetView* oldTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
@@ -280,7 +322,7 @@ index 2ed44d2..0722d66 100644
  void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube)
  {
  	XrSwapchainCreateInfo& desc = createInfo;
-@@ -169,6 +350,12 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+@@ -169,6 +386,12 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
  		srcDesc.Height = srcDesc.Width = std::min(srcDesc.Height, srcDesc.Width);
  	}
  
@@ -293,7 +335,7 @@ index 2ed44d2..0722d66 100644
  	bool usable = chain == NULL ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
  
  	if (!usable) {
-@@ -201,7 +388,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+@@ -201,7 +424,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
  
  		// Figure out what format we need to use
  		DxgiFormatInfo info = {};
@@ -304,7 +346,7 @@ index 2ed44d2..0722d66 100644
  			OOVR_ABORTF("Unknown (by OC) DXGI texture format %d", srcDesc.Format);
  		}
  		bool useLinearFormat;
-@@ -258,7 +447,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+@@ -258,7 +483,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
  		swapchain_rtvs.resize(imageCount, nullptr);
  
  		for (uint32_t i = 0; i < imageCount; i++) {
@@ -315,7 +357,7 @@ index 2ed44d2..0722d66 100644
  		}
  
  		if (srcDesc.SampleDesc.Count > 1) {
-@@ -325,8 +516,13 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
+@@ -325,8 +552,14 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
  	sourceRegion.front = 0;
  	sourceRegion.back = 1;
  
@@ -327,14 +369,24 @@ index 2ed44d2..0722d66 100644
  	// Bounds describe an inverted image so copy texture using pixel shader inverting on copy
 -	if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
 +	else if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
++		ContextLock lock(multithread);
  		auto* src = (ID3D11Texture2D*)texture->handle;
  
  		OOVR_FAILED_DX_ABORT(device->CreateShaderResourceView(src, nullptr, &quad_texture_view));
 diff --git a/OpenOVR/Compositor/dx11compositor.h b/OpenOVR/Compositor/dx11compositor.h
-index 1f8fa64..ac307aa 100644
+index 1f8fa64..d9185d1 100644
 --- a/OpenOVR/Compositor/dx11compositor.h
 +++ b/OpenOVR/Compositor/dx11compositor.h
-@@ -19,6 +19,9 @@ public:
+@@ -2,6 +2,8 @@
+ 
+ #include "dxcompositor.h"
+ 
++#include <d3d11_4.h> // ID3D11Multithread
++
+ class DX11Compositor : public Compositor {
+ public:
+ 	DX11Compositor(ID3D11Texture2D* td);
+@@ -19,16 +21,21 @@ public:
  protected:
  	void CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube);
  
@@ -344,7 +396,11 @@ index 1f8fa64..ac307aa 100644
  	void ThrowIfFailed(HRESULT test);
  
  	bool CheckChainCompatible(D3D11_TEXTURE2D_DESC& inputDesc, vr::EColorSpace colourSpace);
-@@ -29,6 +32,7 @@ protected:
+ 
+ 	ID3D11Device* device = nullptr;
+ 	ID3D11DeviceContext* context = nullptr;
++	ID3D11Multithread* multithread = nullptr;
+ 
  	ID3D11ShaderResourceView* quad_texture_view;
  	ID3D11SamplerState* quad_sampleState;
  	ID3D11VertexShader* fs_vshader;

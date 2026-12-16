@@ -790,10 +790,11 @@ namespace platf::dxgi {
       }
     }
     for (int i = 0; i < kLumaRows; ++i) {
-      const UINT row = static_cast<UINT>((static_cast<size_t>(2 * i + 1) * static_cast<size_t>(height)) / (2 * kLumaRows));
+      const UINT row = static_cast<UINT>(::vr::compat::luma_row(i, kLumaRows, height, luma_seq_));
       const D3D11_BOX box {0, row, 0, static_cast<UINT>(width), row + 1, 1};
       device_ctx->CopySubresourceRegion(luma_staging_.get(), 0, 0, static_cast<UINT>(i), 0, src, 0, &box);
     }
+    ++luma_seq_;
     luma_pending_ = true;
   }
 

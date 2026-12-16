@@ -3606,10 +3606,66 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
   `[VIPLE-VR-DUAL] 放棄分眼：XR swapchain 已建立、行程裡沒有任何裝置建第二張卡（<原因>），交回 runtime 擷取`、
   `[VIPLE-VR-DUAL] reported dual-declined to the server (<原因>)[ - send failed]`；host 端對應
   `[VIPLE-VR-DUAL] layer pid=<n> cannot split the eyes for this game: unsupported feature (…) - the first GPU now renders both eyes`（warning），場次以單卡繼續。
+- 原生 Vulkan 引擎的分眼（§DUAL-NVK）：見下面「原生 Vulkan 引擎的分眼」一節。DXVK 的遊戲不會有任何 `[VIPLE-DUAL-NVK]`，有就是隔離壞了。
 - `代理影像這一次嘗試沒成（裝置 #<n> 第 <1|2> 張卡）：<步驟> VkResult=<n> …`：代理影像建不起來的那一步；呼叫端會換用途再試，整個行程最多 24 行。
 - host 端的 `layer pid=<n> stopped splitting the eyes mid-session: <原因> …`＝場次途中才停止分眼（另一種情況）。
 - 試一款新遊戲的設定不必重建 server：場次的執行目錄（`$XDG_RUNTIME_DIR/viple-vr/`）放 `dual-test.conf`，寫 `layer_extra = KEY=VALUE;KEY=VALUE`，host 印
   `[VIPLE-VR-DUAL] development override from dual-test.conf appended to the layer profile (<n> bytes)`（warning）。用完刪掉。
+
+**§DUAL-NVK：原生 Vulkan 引擎的分眼（2026-12-16；雙卡 layer，遊戲行程的 layer log，前綴 `[VIPLE-MIRROR] <pid>`）**
+```
+[VIPLE-DUAL-NVK] exts engine='<引擎>' nvk=<0|1> enabled=<n> external_memory=<0|1> B缺擴充=[…] B缺功能=[<sType>#<第幾個> …]
+[VIPLE-DUAL-NVK] rp <id> subpass=<n> viewMask=<…> a<i>=f<格式> load=<n> store=<n> layout <initial>→<final> | s<k> color=… resolve=… depth=<n>[ depth-resolve=<n>]
+[VIPLE-DUAL-NVK] begin tick=<n> cb=<id>[(次級)] rp=<id> fb=<id> contents=<n> <W>x<H> L<層數>[ IMAGELESS] side=<0|1|2> split=<0|1> a<i>=<影像>(<W>x<H> f<格式> s<取樣數> L<層數>@<起始層>+<view 層數>[ XR][ 眼陣列])
+[VIPLE-DUAL-NVK] sec-begin tick=<n> cb=<id> rp=<id> fb=<id> flags=0x<n> query=<0|1> B錄=<0|1> side=<0|1|2> split=<0|1>[ 不分：<原因>]
+[VIPLE-DUAL-NVK] 次級 command buffer 連續 300 次都是錄一次執行一次：開始分眼
+[VIPLE-DUAL-NVK] 次級 command buffer 會重複執行（cb=<id>，之前 <n> 次都只執行一次）：沒標 ONE_TIME_SUBMIT 的次級從此不分眼
+[VIPLE-DUAL-NVK] 次級 command buffer 在 query 期間執行：宣告會在 query 裡執行的次級從此不分眼
+[VIPLE-DUAL-NVK] 次級不符 tick=<n> cb=<id> one=<0～7> side=<n>／主 side=<n> split=<0|1> 執行第 <n> 次：<原因>；這一幀不送
+[VIPLE-DUAL-NVK] 次級 command buffer <n> 幀裡有 <n> 幀錄製時與執行時的決定不符：次級從此不分眼（兩張卡都畫兩眼）
+[VIPLE-DUAL-NVK] second GPU synchronization2 feature: added|already on|driver does not report it
+[VIPLE-DUAL-NVK] submit tick=<n> cb=<n> XR 層遮罩=<0～3>
+[VIPLE-DUAL-NVK] memreq image|buffer <id> <W>x<H> L<n> fmt=<n> A=<大小>/<對齊>/<型別遮罩> B=<大小>/<對齊>/<型別遮罩> → 回報 <大小>/<對齊>/<型別遮罩>
+[VIPLE-DUAL-NVK] alloc size=<n> type=<n> dedicated=<0|1>[ HOST-IMPORT（第二張卡不同步）][ IMPORT] pNext=<sType,…>
+[VIPLE-DUAL-NVK] pipe-pnext sType=<…>
+[VIPLE-DUAL-NVK] stat <秒>s 幀=<n> nvk=<0|1> 每幀：傳統RP= 畫XR的RP= 提交= 碰XR的提交= 同幀擷取後又畫XR= 次級CB= 次級FB為NULL= RP內query= B沒begin= 多subpass= viewMask非0= host匯入= 次級單眼= 次級不符= 次級等B= | 擷取 觸發=<累計> 送出=<累計>
+[VIPLE-DUAL-NVK] bind-fail image|buffer <id> B 需求 size= align= types=；offset=，B 那塊 有|沒有 size= type=
+[VIPLE-DUAL-NVK] give-up：<原因>（已擷取 <n> 幀）→ 第一張卡送兩眼 | 交回 runtime 單卡擷取
+[VIPLE-DUAL-NVK] 一幀都沒擷取成功（觸發 <n> 次、連上 <n> 次、連不上 <n> 次、環建立失敗 <n> 次）：<原因>；交回 runtime 擷取
+[VIPLE-DUAL-NVK] reported dual-declined to the server (<原因類別>: <原因>)[ - send failed]
+```
+- 什麼時候有：遊戲自己用 Vulkan（instance 的 engine 名稱不是空的、也不是 `DXVK`，例 `Unity`），而且這一場有分眼設定。`nvk=0`＝只印診斷、單卡直通；
+  layer 設定帶 `VIPLE_MIRROR_MP_ENGINE=<引擎>` 而且和 engine 相同時 `nvk=1`，真的建第二張卡分眼。設定放 host 的 `dual-test.conf`（`layer_extra`）就可以試。
+- 上限：`rp` 40、`begin`＋`sec-begin`＋`submit` 合計 600、`次級不符` 20、`memreq` 影像 40、buffer 10（第二張卡需求較大、或寬 1024 以上的才印）、`alloc` 60（host 匯入另外多 20）、`pipe-pnext` 20 種。
+  `stat` 每 5 秒一行，分母是 `eye_state` 的 `frame_tick`（單卡直通時也會走）；`幀=0`＝這段時間沒有 XR 幀，後面的數字是總數。
+- `begin`／`sec-begin`／`submit` 逐筆：沒設 `VIPLE_MIRROR_MPLOG` 時記 tick 300 與 3000 起各 3 幀；設了 `<起>:<幀數>` 就照它（這裡的單位是 tick）。單卡直通時 runtime
+  自己的擷取也在同一個裝置上畫，會混在裡面（4320 寬的並排目標）。
+- `碰XR的提交` 大於 1、或 `同幀擷取後又畫XR` 大於 0＝一幀分好幾筆送出，第一筆湊齊就擷取會抓到畫到一半的畫面，要先做「等 xrReleaseSwapchainImage 才擷取」。
+  `次級CB`＝每幀執行的次級 command buffer；`次級單眼`＝其中真的有 draw 只畫一眼的條數（分眼成功時大於 0；陰影等非立體的那幾條本來就是 0）；
+  `次級FB為NULL` 大於 0 的那些查不到畫到哪裡，兩張卡都畫兩眼（`nvk=0` 的場次後兩項照樣有，`次級單眼` 一定是 0）。
+- 次級 command buffer 的分眼：錄製開始時就要決定，執行時再核對。`次級不符`＝錄的時候分了、執行時第二張卡沒執行它或目標已經不可分眼，那一幀兩眼都不送
+  （同時有 `[VIPLE-DUAL-TAINT]`）。剛認定眼睛陣列或換場景時偶爾一兩筆正常，穩定要是 0；600 幀裡 8 幀不符（不含第二張卡沒執行的情形）次級就整場不再分眼。
+  和 dynamic rendering 混用的次級（自己 vkCmdBeginRendering，或繼承的是 dynamic rendering）一律不分眼。
+  `次級等B`＝同一次錄製再執行時，第二張卡還在跑上一次、只好停下來等的次數；每次都重錄的引擎一定是 0，不是 0 就是每幀都在等第二張卡。
+  `sec-begin` 的 `flags`：1＝ONE_TIME_SUBMIT、2＝RENDER_PASS_CONTINUE、4＝SIMULTANEOUS_USE；沒有 1 的要等「連續 300 次…開始分眼」那一行之後才分。
+  `host匯入`／`HOST-IMPORT`＝程式用 host 指標匯入記憶體，第二張卡那一份內容不會更新，出現就是缺口。
+- `second GPU synchronization2 feature`：建第二張卡時一行。`added`＝程式沒開、layer 替第二張卡補上；`driver does not report it`＝沒有補，照樣試著送。
+- `rp` 的 `depth-resolve=<n>`：render pass 把 MSAA 深度 resolve 到那個附件。它被非分眼的用途讀過時，會有一行 `MVS：影像 … 不可分眼（深度 resolve 到不可分眼的影像）`，
+  畫進那張 MSAA 深度的繪圖之後兩張卡都畫兩眼（畫面正確、沒有加速）。
+- `memreq` 的 B 全 0＝這個裝置沒有第二張卡，或已經放棄分眼（不再合併，交回 runtime 的擷取環才會拿到第一張卡自己的大小）。型別遮罩變少＝那個型別換算到第二張卡之後這張影像不能用。
+- `give-up`：還沒擷取成功過就交回 runtime（狀態變 `layer state declined`，runtime 印 `layer_capture=0：layer 在 session 開始後回報不分眼`）；擷取成功過就走原本的
+  「停用分眼」，第一張卡送兩眼。投影層出現後 1500 幀沒有任何觸發、或第一次觸發後 180 幀擷取環建不起來、900 幀都沒送出一張，也會交回 runtime；
+  在那之前已經被一般的「停用分眼」停掉（`layer state degraded`）的也照同樣的條件判斷，所以 `degraded` 之後再出現 `declined` 是正常的退路。
+- 原因類別是 `unsupported feature` 時 server 記成這款遊戲分不了眼（`failed.dual`）；`capture connection failed`＝layer 連不上擷取端，server 只印
+  `[VIPLE-VR-IPC] … layer report state=…`，不記失敗。記下的原因含 `engine not supported` 的，換了 server 版本會再試一次。
+- 驗收分眼看 `MVS-SPLIT` 的「立體RP 裡的 draw 分眼」，不要看「立體RP 分眼」（沒有單眼版 pipeline 時那個數字也會大於 0）。
+- `MVS：第 <n> 幀的 XR swapchain 兩張卡各兩層存了 <n>／4 張到 <目錄>`（`VIPLE_MIRROR_MVS_EYEDUMP=<目錄>:<起始幀>:<幀數>`，目錄可以帶磁碟代號）；
+  寫不進去時每張另有一行 `MVS：傾印檔開不了 <路徑>（errno=…）`。
+
+**§VR-STAMP-FRAME（OpenXR runtime 的 5 秒統計行，2026-12-16）**
+- `frames=… early_stamps=<累計> stamp_mismatch=<累計>`：`early_stamps`＝layer 擷取時在 `xrReleaseSwapchainImage` 提早蓋章的幀數，應該和幀數一起增加
+  （不增加＝查不到這一幀的 `xrLocateViews`，改在 `xrEndFrame` 蓋）。`stamp_mismatch`＝提早蓋章用的顯示時間和 `xrEndFrame` 交出來的不同，要是 0；前 5 次另有一行
+  `提早蓋章的顯示時間和 xrEndFrame 不同（第 <n> 次，tick=<n>，差 <f> ms）`。不是 0 時頭盔上轉頭會抖。
 
 **§VR-GAME-TIMER（Windows 的 OpenXR runtime，遊戲行程；`%LOCALAPPDATA%\VipleStream\viple-vr` 的 log）**
 ```
@@ -3630,6 +3686,23 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 ```
 - 遊戲第一次問活動範圍時印（值變了再印）。數字來自頭盔 `/launch` 帶的 `vrPlayArea`（client 的 `[VIPLE-XR] STAGE play area bounds: … m`）。照活動範圍擺場地的遊戲
   （The Thrill of the Fight）場地不對時先看這一行有沒有、數字對不對。
+
+**§DUAL-XFB（一卡一眼的 layer：transform feedback，D3D11 的 stream output；layer.log）**
+```
+[VIPLE-DUAL-XFB] begin skip_rp=<n> mp_side=<0|1|2> mp_tag=<n> rp_eye=<0|1> w=<W> h=<H> mode=direct|proxy counters=<n> append=<n> pre_rt=<n> unused_attachments=<0|1>   ← 前 12 次
+[VIPLE-DUAL-XFB] per frame: begins=<f> proxy=<f> append=<f> | total begins=<n> lost=<n>                                             ← 跟著 MP-STAT，每 5 秒
+[VIPLE-DUAL-XFB] begin inside a single-pass stereo render pass: both GPUs draw both eyes while it is active                         ← 前 4 次
+[VIPLE-DUAL-XFB] lost: <原因> (skip_rp=<n> b_rp=<0|1> proxy=<0|1> mp_side=<n> <W>x<H>)
+```
+- 兩張卡各自算一份完整的輸出，不再因此停分眼。沒用到的遊戲不會有這些行。
+- `mode=proxy`＝那一層繪圖第二張卡原本不畫（左眼、旁觀鏡頭、第一幀），臨時開一層沒有附件的繪圖層只算輸出；`unused_attachments=0` 時只有沒有附件格式的 pipeline 能這樣做。
+- `append`＝counter 上次結束後沒有用 `vkCmdUpdateBuffer` 重設（接續寫入，含同一幀暫停後再繼續；用別的方式重設的也會算進來）。
+- `pre_rt`＝頂點側（fragment 以外的圖形 stage）看得到幾張 render target。0＝輸出不受任何畫面影響。
+- `lost` 要是 0：第二張卡做不到就一定停分眼，後面緊接 `停用分眼 … vkCmdBeginTransformFeedbackEXT`，真正的原因看 `lost:` 這一行；那一幀的
+  `[VIPLE-DUAL-TAINT]` 原因是「transform feedback 沒在 B 做」。
+- `lost:` 的原因開頭是「頂點側取樣…」＝算輸出用的影像在第二張卡上不對：`是空 descriptor`／`還沒配置`＝B 從沒畫過；`是空的或舊的`＝最近一次寫入只在第一張卡做；
+  `左眼專用的影像`＝同上，而且那張只屬於左眼（輸出如果也只給左眼用其實無害，確定後可以放寬）；
+  `兩眼分在兩張卡上`＝並排的眼睛 RT、同尺寸的深度或眼睛陣列，每張卡只有自己那一眼是對的。
 
 **§VR-DUAL-INTRO（頭盔 client，2.0.491）**：一卡一眼場次的過場畫面「異色瞳驅動 ODD-EYE DRIVE」（`streaming/xr/xrintro.h`）。
 ```
