@@ -1489,11 +1489,15 @@ namespace nvhttp {
 
     int pair_status = 0;
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+      tailscale_path::keep_direct(net::addr_to_normalized_string(request->remote_endpoint().address()));  // §TS-ALWAYS
       auto args = request->parse_query_string();
       auto clientID = args.find("uniqueid"s);
 
       if (clientID != std::end(args)) {
         pair_status = 1;
+      }
+      if (get_arg(args, "vipleactive", "0") == "1") {
+        media_share::keep_awake(5);  // §HOST-ASLEEP：有人正在這台主機的選單裡操作，不要在他挑遊戲時睡著
       }
     }
 
@@ -3723,7 +3727,14 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  /// 影片模式的每個請求：別讓主機因為閒置而睡眠，Tailscale 掉到中繼就打洞
+  void media_activity(const req_https_t &request) {
+    media_share::keep_awake();
+    tailscale_path::keep_direct(net::addr_to_normalized_string(request->remote_endpoint().address()));
+  }
+
   void media_roots(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
     pt::ptree tree;
     tree.put("root.<xmlattr>.status_code", 200);
@@ -3740,6 +3751,7 @@ namespace nvhttp {
   }
 
   void media_list(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
     pt::ptree tree;
     auto args = request->parse_query_string();
@@ -3771,6 +3783,7 @@ namespace nvhttp {
   }
 
   void media_file(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     // 一次最多回這麼多（206 的範圍可能比要求的短，Content-Range 照實際的寫；client 一段一段要，見頭盔端的
     // mediapipeline.cpp 的 RangeReader）。整段先讀進記憶體再交給 SimpleWeb 的一般寫法：
     //   - SimpleWeb 的回應是先寫進緩衝區、處理完才送，一次送整個檔案會把整支影片放進記憶體；
@@ -3869,6 +3882,7 @@ namespace nvhttp {
   // §VR-PLAYER-THUMB（2026-10-23）：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
   // 拿不到縮圖回 404（client 顯示預設圖示）。舊 server 沒有這個端點也是 404，client 一樣處理
   void media_thumb(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     auto args = request->parse_query_string();
     int root = -1;
     try {
@@ -4004,6 +4018,7 @@ namespace nvhttp {
   }
 
   void media_op(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
     const auto args = request->parse_query_string();
     if (!media_has_arg(args, "op")) {
@@ -4059,6 +4074,7 @@ namespace nvhttp {
   }
 
   void media_opstatus(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
     const auto args = request->parse_query_string();
     if (!media_has_arg(args, "id")) {

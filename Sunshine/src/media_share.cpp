@@ -188,6 +188,83 @@ namespace media_share {
     return !roots().empty();
   }
 
+#ifdef _WIN32
+  namespace {
+    // §MEDIA-AWAKE：行程活著就一直在，不做清理（收站時行程結束，系統會自動收回電源要求）
+    struct awake_t {
+      std::mutex mu;
+      HANDLE request = nullptr;
+      PTP_TIMER timer = nullptr;
+      bool held = false;
+      std::chrono::steady_clock::time_point until {};
+    };
+    awake_t &awake() {
+      static awake_t *a = new awake_t;
+      return *a;
+    }
+
+    void awake_arm(awake_t &a, std::chrono::milliseconds in) {
+      ULARGE_INTEGER due;
+      due.QuadPart = (ULONGLONG) (-(LONGLONG) std::max<std::int64_t>(in.count(), 1000) * 10000);  // 負值＝從現在起算，單位 100 ns
+      FILETIME ft {due.LowPart, due.HighPart};
+      SetThreadpoolTimer(a.timer, &ft, 0, 1000);
+    }
+
+    void CALLBACK awake_expire(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) {
+      auto &a = awake();
+      std::lock_guard lk(a.mu);
+      if (!a.held) {
+        return;
+      }
+      // 期間又有請求：時間往後延了，重新計時
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(a.until - std::chrono::steady_clock::now());
+      if (left.count() > 0) {
+        awake_arm(a, left);
+        return;
+      }
+      PowerClearRequest(a.request, PowerRequestSystemRequired);
+      a.held = false;
+      BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake released: nobody is using the menus or videos any more"sv;
+    }
+  }  // namespace
+
+  void keep_awake(int minutes) {
+    auto &a = awake();
+    std::lock_guard lk(a.mu);
+    // 只往後延：看影片留的 10 分鐘不可以被選單的 5 分鐘縮短
+    a.until = std::max(a.until, std::chrono::steady_clock::now() + std::chrono::minutes(minutes));
+    if (a.held) {
+      return;
+    }
+    if (!a.request) {
+      static wchar_t reason[] = L"VipleStream video playback";
+      REASON_CONTEXT rc {};
+      rc.Version = POWER_REQUEST_CONTEXT_VERSION;
+      rc.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+      rc.Reason.SimpleReasonString = reason;
+      const HANDLE h = PowerCreateRequest(&rc);
+      a.request = h == INVALID_HANDLE_VALUE ? nullptr : h;
+    }
+    if (!a.timer) {
+      a.timer = CreateThreadpoolTimer(awake_expire, nullptr, nullptr);
+    }
+    if (!a.request || !a.timer || !PowerSetRequest(a.request, PowerRequestSystemRequired)) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        BOOST_LOG(warning) << "[VIPLE-MEDIA] keep-awake unavailable: "sv << GetLastError();
+      }
+      return;
+    }
+    a.held = true;
+    awake_arm(a, std::chrono::minutes(minutes));
+    BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake on: the system will not sleep from being idle while a client uses the menus or videos"sv;
+  }
+#else
+  void keep_awake(int) {
+  }
+#endif
+
   bool resolve(int root, const std::string &relative, fs::path *out, std::string *error) {
     if (!safe_relative(relative)) {
       *error = "bad path";

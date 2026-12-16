@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -838,10 +839,10 @@ namespace tailscale_path {
     }
 
     /// 有效期內的那一筆：-1 不知道（沒有、過期、不是這個對象）、0 直連、1 中繼
-    int hint_path(const std::string &ip) {
+    int hint_path(const std::string &ip, std::chrono::seconds age = k_hint_age) {
       auto &h = hint();
       std::lock_guard lk(h.mu);
-      if (h.path < 0 || h.ip != ip || steady::now() - h.at > k_hint_age) {
+      if (h.path < 0 || h.ip != ip || steady::now() - h.at > age) {
         return -1;
       }
       return h.path;
@@ -1117,7 +1118,25 @@ namespace tailscale_path {
       return find_peer(*parsed, s.ip);
     }
 
-    void punch_once(std::shared_ptr<engine> eng, std::string ip) {
+    // §TS-ALWAYS：keep_direct 的節奏（每個對象一筆，最多記 16 個）
+    struct keep_t {
+      ts_retry::Schedule relay;
+      std::int64_t next_ms = 0;  ///< 這個時刻之前不做
+      std::int64_t last_ms = 0;  ///< 最近一次有請求（淘汰用）
+    };
+    struct keep_map_t {
+      std::mutex mu;
+      std::map<std::string, keep_t> peers;
+    };
+    keep_map_t &keep_map() {
+      static keep_map_t m;
+      return m;
+    }
+    constexpr std::int64_t k_keep_direct_ms = 20000;
+    constexpr std::size_t k_keep_peers_max = 16;
+
+    /// quiet：keep_direct 叫的。已經直連、或對方不在清單裡就不印（每 20 秒一次會洗 log）
+    void punch_once(std::shared_ptr<engine> eng, std::string ip, bool quiet) {
       const std::uint64_t gen = 0;  // punch 引擎的代號不變
       if (!alive(*eng, gen)) {
         return;
@@ -1153,16 +1172,21 @@ namespace tailscale_path {
       }
       if (!obs || !obs->found) {
         note_hint(s.ip, -1);
-        BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": peer not in status, nothing done"sv;
+        if (!quiet) {
+          BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": peer not in status, nothing done"sv;
+        }
         return;
       }
       if (obs->direct) {
         note_hint(s.ip, 0);
-        BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": already direct cur="sv << obs->cur;
+        if (!quiet) {
+          BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": already direct cur="sv << obs->cur;
+        }
         return;
       }
       note_hint(s.ip, obs->rate_path());
-      BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << " (asked by the paired client, no session yet): on relay region="sv
+      BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip
+                      << (quiet ? " (a paired client is active, no session)"sv : " (asked by the paired client, no session yet)"sv) << ": on relay region="sv
                       << (obs->relay.empty() ? "?" : obs->relay.c_str()) << ", restun + ping"sv;
       if (!s.privilege_blocked && !do_restun(s)) {
         return;
@@ -1222,7 +1246,7 @@ namespace tailscale_path {
     return "unavailable";
   }
 
-  punch_reply_t request_punch(const std::string &client_ip) {
+  static punch_reply_t request_punch_impl(const std::string &client_ip, bool quiet) {
     punch_reply_t reply;
     const auto ip = tailscale_cgnat_ipv4(client_ip);
     if (!ip) {
@@ -1259,9 +1283,9 @@ namespace tailscale_path {
       } else {
         auto done = std::make_shared<std::atomic<bool>>(false);
         try {
-          std::thread worker([eng, ip = *ip, done]() {
+          std::thread worker([eng, ip = *ip, done, quiet]() {
             try {
-              punch_once(eng, ip);
+              punch_once(eng, ip, quiet);
             } catch (const std::exception &e) {
               if (log_ok(*eng)) {
                 BOOST_LOG(error) << "[VIPLE-TS-PATH] punch failed: "sv << e.what();
@@ -1279,6 +1303,51 @@ namespace tailscale_path {
     }
     join_threads(finished);
     return reply;
+  }
+
+  punch_reply_t request_punch(const std::string &client_ip) {
+    return request_punch_impl(client_ip, false);
+  }
+
+  void keep_direct(const std::string &client_ip) {
+    const auto ip = tailscale_cgnat_ipv4(client_ip);
+    if (!ip) {
+      return;
+    }
+    const auto now = now_ms();
+    auto &m = keep_map();
+    {
+      std::lock_guard lk(m.mu);
+      if (m.peers.size() >= k_keep_peers_max && !m.peers.contains(*ip)) {
+        m.peers.erase(std::min_element(m.peers.begin(), m.peers.end(), [](const auto &a, const auto &b) {
+          return a.second.last_ms < b.second.last_ms;
+        }));
+      }
+      auto &k = m.peers[*ip];
+      k.last_ms = now;
+      if (now < k.next_ms) {
+        return;
+      }
+      // 上一輪看到的路徑決定這一輪之後多久再來。中繼：照 ts_retry 的間隔；直連或不知道：20 秒看一次
+      //（有效期要比最長的打洞間隔 60 秒久，不然每次都當成剛掉到中繼、從最密的節奏重來）
+      if (hint_path(*ip, 120s) == 1) {
+        k.relay.relay_seen(now);
+        k.next_ms = now + std::max<std::int64_t>(k.relay.next_delay_ms(now), ts_retry::kFastIntervalMs);
+      } else {
+        k.relay.reset();
+        k.next_ms = now + k_keep_direct_ms;
+      }
+    }
+    const auto r = request_punch_impl(client_ip, true).result;
+    if (r != punch_e::started) {
+      return;
+    }
+    // 剛從直連掉到中繼：這一輪做完才知道。先把下一次提前到 5 秒後，讓它依結果決定節奏
+    std::lock_guard lk(m.mu);
+    auto it = m.peers.find(*ip);
+    if (it != m.peers.end() && !it->second.relay.active() && hint_path(*ip) < 0) {
+      it->second.next_ms = now + 5000;
+    }
   }
 
   std::uint64_t on_session_start(const std::string &client_ip) {

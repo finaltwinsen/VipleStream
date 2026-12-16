@@ -48,4 +48,9 @@ namespace tailscale_path {
   punch_reply_t request_punch(const std::string &client_ip);
   const char *punch_name(punch_e result);
 
+  /// §TS-ALWAYS：已配對的 client 每次送請求來都可以呼叫（主機清單每 3 秒問一次狀態、影片模式一直要資料）。
+  /// 自己管節奏：直連時每 20 秒看一次狀態；中繼時照 ts_retry 的間隔打洞（前 30 秒每 3 秒、之後 10 秒、5 分鐘後 60 秒）。
+  /// 有場次在監看這個對象、不是 Tailscale 位址就什麼都不做。立刻返回，可以從任何執行緒呼叫。
+  void keep_direct(const std::string &client_ip);
+
 }  // namespace tailscale_path
