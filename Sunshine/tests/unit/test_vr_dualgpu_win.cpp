@@ -9,6 +9,7 @@
 // standard includes
 #include <filesystem>
 #include <set>
+#include <sstream>
 #include <string>
 
 // local imports
@@ -323,13 +324,27 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(ett);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(ett));
 
-  // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫（494150 僅限 Linux、488310 跨平台）
+  // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫（494150 兩個平台各列一筆、設定不同）
   const auto verified_sel = dg::select_layer_profile(494150, true, true, dg::platform_e::linux_os);
   EXPECT_NE(verified_sel.listed, nullptr);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_auto);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_smoke);
   EXPECT_EQ(verified_sel.layer_profile, dg::layer_profile(494150, dg::platform_e::linux_os));
-  EXPECT_EQ(dg::find(494150, dg::platform_e::windows), nullptr);
+  // 12-16 起 Windows 另列一筆：要與真頭盔測試時用的自動設定檔一致（設定相同、順序不拘）
+  auto lines = [](const std::string &text) {
+    std::set<std::string> out;
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) {
+      if (!l.empty()) out.insert(l);
+    }
+    return out;
+  };
+  for (const uint32_t appid : {494150u, 2899670u, 846470u, 2059670u}) {
+    const auto w = dg::select_layer_profile(appid, true, true, dg::platform_e::windows);
+    ASSERT_NE(w.listed, nullptr) << appid;
+    EXPECT_TRUE(w.win_dxvk_d3d11_smoke) << appid;
+    EXPECT_EQ(lines(w.layer_profile), lines(dg::win_dxvk_trial_profile())) << appid;
+  }
 
   const auto ett_sel = dg::select_layer_profile(488310, true, true);
   EXPECT_NE(ett_sel.listed, nullptr);
@@ -594,22 +609,12 @@ TEST(VrDualGpuModes, ClassifyUnavailableReasonFromDecide) {
 }
 
 TEST(VrDualGpuProfiles, PlatformSpecificWhitelist) {
-  // 跨平台（both）：Eleven Table Tennis、PowerBeatsVR、Toy Trains、Tiny Flock、All-In-One Sports VR、Pixel Dungeon VR、Dance Dash
-  for (const uint32_t appid : {488310u, 810500u, 2494440u, 3133010u, 1514840u, 3063750u, 2005050u}) {
+  // 跨平台（both）：Eleven Table Tennis、PowerBeatsVR、Toy Trains、Tiny Flock、All-In-One Sports VR、Pixel Dungeon VR、Dance Dash；
+  // 12-16 起 Windows 也列：The Thrill of the Fight、Sword Trip、Moss、Moss: Book II
+  for (const uint32_t appid : {488310u, 810500u, 2494440u, 3133010u, 1514840u, 3063750u, 2005050u, 494150u, 2899670u, 846470u, 2059670u}) {
     EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
     EXPECT_NE(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
     EXPECT_NE(dg::find(appid), nullptr) << appid;
-  }
-
-  // 僅限 Linux：The Thrill of the Fight、Sword Trip、Moss、Moss: Book II
-  for (const uint32_t appid : {494150u, 2899670u, 846470u, 2059670u}) {
-    EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
-    EXPECT_EQ(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
-#ifdef _WIN32
-    EXPECT_EQ(dg::find(appid), nullptr) << appid;
-#else
-    EXPECT_NE(dg::find(appid), nullptr) << appid;
-#endif
   }
 
   // 僅限 Windows：DeoVR Classic - VR Video Player

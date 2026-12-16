@@ -88,7 +88,7 @@ namespace vr::dualgpu {
      "VIPLE_MIRROR_SKIP_OTHER_EYE_PRE=1\n"},
     // 單一 render pass 畫兩眼（multiview 立體繪圖）：MVS=2 認單眼版才分。顯示記憶體三項還沒在這款驗過，明確關掉
     // （layer 的這三項沒設時預設是開）
-    // 僅限 Linux：Windows 這條路 OpenComposite 會中止
+    // Windows 另列一筆（下面 12-16 那段），設定不同
     {494150, "The Thrill of the Fight", "emulated", platform_e::linux_os,
      "VIPLE_MIRROR_BDA_DIFF=ignore\n"
      "VIPLE_MIRROR_MVS=2\n"
@@ -101,15 +101,15 @@ namespace vr::dualgpu {
     {810500, "PowerBeatsVR", "smoke", platform_e::both, kTrialLayer},
     {2494440, "Toy Trains", "smoke", platform_e::both, kTrialLayer},
     {3133010, "Tiny Flock", "smoke", platform_e::both, kTrialLayer},
-    // 僅限 Linux：Windows 上遊戲 13 秒後自己結束
-    {2899670, "Sword Trip", "smoke", platform_e::linux_os, kTrialLayer},
+    // Windows 12-16 起（原本開場當掉：runtime 沒列 D3D12 擴充，OVRPlugin 初始化失敗）
+    {2899670, "Sword Trip", "smoke", platform_e::both, kTrialLayer},
     // ── 12-10 遊戲庫全測（CachyOS 兩張 GTX 1660 Ti、模擬頭盔每眼 2160@144、選單畫面；Windows host 真頭盔）加入 ──
     // 都用保守設定（kTrialLayer）；Windows 的 DXVK D3D11 遊戲在 smoke 等級另外疊 kWinDxvkTrialLayer（select_layer_profile）。
     // Moss／Moss: Book II（Unreal，兩眼並排、instanced stereo，§SBS-ISR 起才分得開）：12-08 拿掉的原因是測試主機兩次整機斷電，
     // 後來查明是那台的電源（450 W、兩張卡共用一條分岔供電線、同時滿載的瞬間功耗），與遊戲無關；12-10 Linux 雙卡分眼 93%／85%、
-    // 先前的逐像素核對 0 差異。僅限 Linux：Windows 2.0.566 起畫面正確，但兩張卡沒有分工（notSplitting）、fps 很低，所以仍只限 Linux
-    {846470, "Moss", "smoke", platform_e::linux_os, kTrialLayer},
-    {2059670, "Moss: Book II", "smoke", platform_e::linux_os, kTrialLayer},
+    // 先前的逐像素核對 0 差異。Windows 12-16 起：分眼與 NVAPI 重複載入驅動都修好，見下面
+    {846470, "Moss", "smoke", platform_e::both, kTrialLayer},
+    {2059670, "Moss: Book II", "smoke", platform_e::both, kTrialLayer},
     // All-In-One Sports VR 分眼 95%～96%、Pixel Dungeon VR 98%（Linux 與 Windows 都跑過）
     {1514840, "All-In-One Sports VR", "smoke", platform_e::both, kTrialLayer},
     {3063750, "Pixel Dungeon VR", "smoke", platform_e::both, kTrialLayer},
@@ -122,6 +122,11 @@ namespace vr::dualgpu {
     // Hellsweeper VR：vrmanifest 同時登記 /VR 與 /openxr，Windows 2.0.569 起照 vrmanifest 走 /openxr；
     // Linux 雙卡分眼 83.0%（模擬頭盔），Windows 83.1%（真頭盔），兩邊畫面都正確
     {1341490, "Hellsweeper VR", "smoke", platform_e::both, kTrialLayer},
+    // ── 12-16 Windows host（5060 Ti＋1660 Ti）真頭盔 144 Hz、無人操作、各 5 分鐘、三個檢查點換畫面，2.1.19 ──
+    // 整場雙卡、兩眼一致：Moss 分眼 95%、120 fps；Moss: Book II 71%、88 fps；Sword Trip 81%、120 fps；The Thrill of the Fight 91%、144 fps；
+    // The Light Brigade 99%、108 fps；All-In-One Sports VR 96%、140 fps；Eleven Table Tennis 62%、142 fps。
+    // 沒列 Arizona Sunshine Remake（2897700）：畫面正確、分眼 70%，但 60 fps 比 SteamVR 單卡（109）慢，瓶頸在 1660 Ti；等兩張相同的卡再測
+    {494150, "The Thrill of the Fight", "smoke", platform_e::windows, kTrialLayer},
   };
 
   /// 這個設定檔是否適用於指定平台（預設為目前編譯的平台）
