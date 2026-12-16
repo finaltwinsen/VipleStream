@@ -75,6 +75,14 @@ namespace vr::dualgpu {
     "VIPLE_MIRROR_VRAM_LAZY=1\n"
     "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
 
+  /// 直接用 Vulkan 畫的 Unity 遊戲（不經 DXVK）：保守設定之外要指定引擎名稱，layer 才會啟用原生 Vulkan 的分眼（§DUAL-NVK）
+  inline constexpr const char *kNativeVulkanUnityLayer =
+    "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
+    "VIPLE_MIRROR_VRAM_LAZY=0\n"
+    "VIPLE_MIRROR_VRAM_MINHEAP=1\n"
+    "VIPLE_MIRROR_SPECTATOR_HZ=0\n"
+    "VIPLE_MIRROR_MP_ENGINE=Unity\n";
+
   inline constexpr profile_t kProfiles[] = {
     // DXVK／D3D11、經 xrizer。12-06 真頭盔區網配戴；12-07 顯示記憶體三項（第二張卡省約 400 MB）兩眼逐像素 0 差異
     // 12-09 另一眼的前置繪圖層（左眼的深度 prepass、陰影圖、螢幕空間陰影，每幀 3 層 18 draw）不在第二張卡畫：
@@ -127,6 +135,11 @@ namespace vr::dualgpu {
     // The Light Brigade 99%、108 fps；All-In-One Sports VR 96%、140 fps；Eleven Table Tennis 62%、142 fps。
     // 沒列 Arizona Sunshine Remake（2897700）：畫面正確、分眼 70%，但 60 fps 比 SteamVR 單卡（109）慢，瓶頸在 1660 Ti；等兩張相同的卡再測
     {494150, "The Thrill of the Fight", "smoke", platform_e::windows, kTrialLayer},
+    // 12-17 原生 Vulkan 的 Unity：Windows（5060 Ti＋1660 Ti，真頭盔）在關卡裡跑了 4 分鐘，144 fps、分眼 87% 以上、兩眼一致；
+    // 與 SteamVR 單卡的畫面一致。Linux（兩張 1660 Ti，模擬頭盔）開頭畫面 5 分鐘 144 fps、分眼 87%
+    {2482940, "Little Nightmares VR: Altered Echoes", "smoke", platform_e::both, kNativeVulkanUnityLayer},
+    // The Forest：用到 transform feedback（§DUAL-XFB，2.1.20 起第二張卡也補做）。主選單 144 fps、分眼 84% 以上，Linux 跑滿 5 分鐘
+    {242760, "The Forest", "smoke", platform_e::both, kTrialLayer},
   };
 
   /// 這個設定檔是否適用於指定平台（預設為目前編譯的平台）

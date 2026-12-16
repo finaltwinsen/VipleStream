@@ -324,13 +324,14 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(ett);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(ett));
 
-  // 原生 Vulkan 的 Little Nightmares VR：在遊戲表、還不在一卡一眼白名單，試用時拿保守設定（BDA_DIFF 不放寬、不延後配置）
+  // 原生 Vulkan 的 Little Nightmares VR：在遊戲表，也在一卡一眼白名單
   const auto lnvr = wr::resolve_game(2482940, {}, true);
   ASSERT_TRUE(lnvr);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(lnvr));
-  EXPECT_EQ(dg::find(2482940, dg::platform_e::windows), nullptr);
-  EXPECT_EQ(dg::find(2482940, dg::platform_e::linux_os), nullptr);
-  EXPECT_EQ(dg::select_layer_profile(2482940, true, lnvr.game()->dxvk).layer_profile, dg::trial_profile());
+  // 12-17 起在白名單：原生 Vulkan 的分眼要靠設定檔指定引擎名稱，少了就整場兩張卡都畫兩眼
+  ASSERT_NE(dg::find(2482940, dg::platform_e::windows), nullptr);
+  ASSERT_NE(dg::find(2482940, dg::platform_e::linux_os), nullptr);
+  EXPECT_NE(dg::select_layer_profile(2482940, true, lnvr.game()->dxvk).layer_profile.find("VIPLE_MIRROR_MP_ENGINE=Unity"), std::string::npos);
 
   // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫（494150 兩個平台各列一筆、設定不同）
   const auto verified_sel = dg::select_layer_profile(494150, true, true, dg::platform_e::linux_os);
