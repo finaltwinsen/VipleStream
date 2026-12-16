@@ -140,6 +140,9 @@ namespace vr::dualgpu {
     {2482940, "Little Nightmares VR: Altered Echoes", "smoke", platform_e::both, kNativeVulkanUnityLayer},
     // The Forest：用到 transform feedback（§DUAL-XFB，2.1.20 起第二張卡也補做）。主選單 144 fps、分眼 84% 以上，Linux 跑滿 5 分鐘
     {242760, "The Forest", "smoke", platform_e::both, kTrialLayer},
+    // Arizona Sunshine Remake：只列 Linux。12-17 兩張 1660 Ti（模擬頭盔）各 5 分鐘：雙卡 78 fps、分眼 70%，單卡 41 fps。
+    // Windows（5060 Ti＋1660 Ti）雙卡 60 fps 比 SteamVR 單卡 109 慢，見上
+    {2897700, "Arizona Sunshine Remake", "smoke", platform_e::linux_os, kTrialLayer},
   };
 
   /// 這個設定檔是否適用於指定平台（預設為目前編譯的平台）
@@ -179,6 +182,9 @@ namespace vr::dualgpu {
     // 12-16：每幀 191 筆 draw 只有 4 筆分到單眼（左眼=2 右眼=2 其他=187，both=187）、分眼 1～2%，50 fps、兩張卡都沒滿；
     // 12-10（模擬頭盔）單卡 87.4 fps、雙卡 66.8 fps。兩個平台的 layer 是同一套判斷
     {898580, "Premium Bowling", platform_e::both, "it renders both eyes through intermediate textures the layer cannot attribute to an eye, so two cards are slower than one"},
+    // 同一種畫法（中間貼圖）。12-17 Windows 真頭盔 5 分鐘：畫面正確、142 fps，但每幀 182 筆 draw 有 180 筆兩張卡都畫（分眼 1%），
+    // 1660 Ti 白忙 47%、75 W；SteamVR 單卡本來就有 141.5 fps
+    {327140, "Tilt Brush", platform_e::both, "it renders both eyes through intermediate textures the layer cannot attribute to an eye, so the second card adds no speed"},
     // 12-16 真頭盔：Windows（5060 Ti＋1660 Ti）分眼 39%、1660 Ti 95%，17～22 fps，SteamVR 單卡 67 fps；右眼偏暗、少了陰影（一致性檢查每次都抓到，
     // 兩眼平均 46／17）。更早一場第二張卡的 6 GB 用完、擷取環建不起來。CachyOS（兩張 1660 Ti）分眼 11%、17 fps
     {805550, "Assetto Corsa Competizione", platform_e::both, "most of its passes run on both cards, the second card runs short of memory and the right eye loses shadows"},

@@ -169,11 +169,12 @@
   停住之後不會再試。想法：全部救得回來、停住超過約 20 秒時往上試一小步，次數沒有增加就記成線路本來就有的。
 - [ ] **CachyOS 核心當機（12-16 13:34:11）**：雙卡場次收場、無線網卡從熱點切回原本連線後不到 1 秒，`BUG: unable to handle page fault`，整台停住、沒有堆疊。
   只發生一次；要留得住堆疊得開 pstore 或 kdump（要管理權限）。
-- [ ] **一卡一眼遊戲庫全測與相容修正（2.1.18～2.1.23，12-16～17）**：真頭盔 144 Hz、無人操作，Windows host 26 款、CachyOS 22 款。修正後在 host 重測：
+- [ ] **一卡一眼遊戲庫全測與相容修正（2.1.18～2.1.24，12-16～17）**：真頭盔 144 Hz、無人操作，Windows host 26 款、CachyOS 22 款。修正後在 host 重測：
   - 修好並驗過：Eleven Table Tennis 只送一半的幀；Sword Trip、The Forest、Little Nightmares VR 開場當掉；The Thrill of the Fight 開場中止；Moss 兩款、GRIP、Arizona Sunshine Remake 不分眼；
     Unreal 遊戲只有 20～30 fps（§NVAPI-PIN，Moss: Book II 20→92 fps）；The Forest 與 Tilt Brush 上下顛倒（§RECT-FLIP）；The Light Brigade 載入時被誤判停幀；兩眼一致性的誤報。
-  - CachyOS 2.1.21／2.1.22（模擬頭盔 2160@144，各 2 分鐘）：Eleven Table Tennis、All-In-One Sports VR、Hellsweeper VR、The Forest、Arizona Sunshine Remake、GRIP
-    整場雙卡、兩眼一致；The Forest 在 Linux 上下顛倒是另一種寫法（xrizer 把 fov 上下對調），也修好。
+  - **兩個平台的白名單各 16 款，都跑滿 5 分鐘、整場雙卡、兩眼一致**（數字在 `docs/dual_gpu.zh-TW.md`）。CachyOS 全程模擬頭盔；host 多數真頭盔，
+    4 款因頭盔外網不穩改用模擬頭盔。多數停在開場或選單，沒進關卡。
+  - 還差實機：頭盔回到家用區網後的配戴感受，以及各款進到關卡裡的幀率。
   - GRIP 進關當掉：遊戲在兩條執行緒同時用 D3D11 context（SetOverlayTexture），OpenComposite 加鎖。雙卡 36～48 fps 比單卡 70 慢，瓶頸在 CPU，不列白名單。
   - 沒驗：Premium Bowling 的 OpenComposite 中止修正（這款已列為不適合雙卡，走不到那條路）；
     Windows 上 runtime 縮放擷取時的亮度（實際格式是 UNORM，原本當 sRGB 會偏亮）。
@@ -181,6 +182,8 @@
   - **原生 Vulkan 的 Unity 遊戲分眼（§DUAL-NVK，2.1.22）**：Little Nightmares VR 在 5060 Ti＋1660 Ti 分眼 87%、144 fps、兩眼一致，進到關卡
     並與 SteamVR 單卡的畫面對過；兩張 1660 Ti（Linux）5 分鐘 144 fps。2.1.23 起在白名單。傳統 render pass 帶 multiview viewMask 的遊戲仍是兩張卡都畫兩眼。
   - **transform feedback（§DUAL-XFB，2.1.20）**：The Forest、Tilt Brush 不再退回單卡；第二張卡的命令沒有疊 validation layer 檢查過。
+  - 已知誤判：Dance Dash 在真頭盔上兩眼一致性會報 `bad`／`warn`（structure），截圖兩眼都正確——地板是重複的六角格，視差讓圖案對不齊。只寫 log、不退單卡。
+  - 還沒做：先畫進中間貼圖、最後才貼到眼睛貼圖的遊戲（Premium Bowling、Tilt Brush）分不開兩眼，現在列為不適合雙卡；要能從最後那筆貼圖往回推中間貼圖的眼別。
   - 還沒做：Assetto Corsa Competizione 的右眼少陰影；擷取環在遊戲貼圖之後才配置，第二張卡記憶體用完時建不起來，server 只看到沒有第一幀；
     runtime 這條路失敗時 server 不會在同一場退到 SteamVR；遊戲有待更新時 `/launch` 幾秒內就失敗，沒有等 Steam 更新。
 - **§ENC-REBUILD-CARRY＋QuickSync 回升少重建（2.1.17）** — Intel 內顯主機經 VPN 串流，丟包後畫面反覆全黑：QuickSync 每次改碼率都重建

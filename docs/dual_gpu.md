@@ -43,47 +43,52 @@ On the host, the VR page of the web settings has:
 
 ## Games we have tested
 
-Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies), an emulated headset, 2160×2160 per eye at 144 Hz, game menu screens (2026-12-10, the whole game library). **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti with a real headset. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
+Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Pixel Dungeon VR, Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
 
 ### On the list: "Automatic" uses two cards
 
-"Automatic" uses 10 games on a Windows host and 13 on a Linux host. "List" says where a game is on the list.
+"Automatic" uses 16 games on a Windows host and 16 on a Linux host. "List" says where a game is on the list; fps is the average number of frames per second the host sent.
 
-| Game | Steam app | List | Checked how | Linux | Windows ("On") |
-|---|---|---|---|---|---|
-| Eleven Table Tennis | 488310 | Both | Played on the headset | Two cards | Two cards |
-| PowerBeatsVR | 810500 | Both | Smoke test | Two cards | Two cards |
-| Toy Trains | 2494440 | Both | Smoke test | Two cards | Two cards |
-| Tiny Flock | 3133010 | Both | Smoke test | Two cards | Two cards |
-| All-In-One Sports VR | 1514840 | Both | Smoke test | Two cards | Two cards |
-| Pixel Dungeon VR | 3063750 | Both | Smoke test | Two cards | Two cards |
-| Dance Dash | 2005050 | Both | Smoke test | Two cards | Two cards |
-| The Light Brigade: Definitive Edition | 1579880 | Both | Smoke test | Two cards | Two cards |
-| Hellsweeper VR | 1341490 | Both | Smoke test | Two cards | Two cards |
-| The Thrill of the Fight | 494150 | Linux only | Emulated headset, both eyes compared pixel by pixel | Two cards | Not on the list: OpenComposite aborts on VipleStream's runtime, so it runs through SteamVR |
-| Sword Trip | 2899670 | Linux only | Smoke test | Two cards | Not on the list: on two cards the game closes by itself within seconds, and the next launch runs through SteamVR |
-| Moss | 846470 | Linux only | Smoke test | Two cards | Not on the list: the picture is right from 2.0.566, but the two cards do not split the work, so it runs slowly |
-| Moss: Book II | 2059670 | Linux only | Smoke test | Two cards | Not on the list: same as Moss |
-| DeoVR Classic - VR Video Player | 837380 | Windows only | Smoke test | Not tested | Two cards |
+| Game | Steam app | List | Linux, two cards | Windows, two cards ("On") |
+|---|---|---|---|---|
+| Eleven Table Tennis | 488310 | Both | 142 fps | 142 fps |
+| PowerBeatsVR | 810500 | Both | 137 fps | 142 fps |
+| Toy Trains | 2494440 | Both | 141 fps | 141 fps |
+| Tiny Flock | 3133010 | Both | 144 fps | 142 fps |
+| All-In-One Sports VR | 1514840 | Both | 140 fps | 140 fps |
+| Pixel Dungeon VR | 3063750 | Both | 141 fps | 143 fps |
+| Dance Dash | 2005050 | Both | 138 fps | 127 fps |
+| The Light Brigade: Definitive Edition | 1579880 | Both | 140 fps | 108 fps |
+| Hellsweeper VR | 1341490 | Both | 137 fps | 143 fps |
+| The Thrill of the Fight | 494150 | Both | 139 fps | 144 fps |
+| Sword Trip | 2899670 | Both | 143 fps | 120 fps |
+| Moss | 846470 | Both | 130 fps | 120 fps |
+| Moss: Book II | 2059670 | Both | 106 fps | 88 fps |
+| Little Nightmares VR: Altered Echoes | 2482940 | Both | 144 fps | 144 fps |
+| The Forest | 242760 | Both | 144 fps | 143 fps |
+| Arizona Sunshine Remake | 2897700 | Linux only | 78 fps (one card: 41) | Not on the list: 60 fps, slower than the faster card alone (109) |
+| DeoVR Classic - VR Video Player | 837380 | Windows only | Not tested | 140 fps |
 
-"Checked how" is how the game got on the list. A smoke test means a few minutes in the game's menus with both cards producing frames, no dropped frames and no GPU errors (an emulated headset on Linux, a real headset on Windows); the picture was only checked by eye. A game that is not on the list for a system can still be tried there with "On".
+In these runs each eye stayed on its own card from start to finish, both eyes matched, and the screenshots were also checked by eye. Most runs stayed on the game's opening or menu screen, so frame rates can be lower inside a level; Little Nightmares VR was also tested inside a level on Windows, and Eleven Table Tennis has been played on the headset. A game that is not on the list for a system can still be tried there with "On".
 
-### Tested, not on the list: choose "On"
+### Tested, not on the list
+
+Games marked "not suited to two cards" use one card even with "On". The others can be tried with "On".
 
 | Game | Steam app | Linux | Windows ("On") |
 |---|---|---|---|
-| Arizona Sunshine Remake | 2897700 | Judged slower or not shared, so it goes back to one card | Splits, but slower than one card on the weaker card: not worth it |
-| Tilt Brush | 327140 | Not tested | Goes back to one card partway through |
-| Half-Life: Alyx | 546560 | Does not run on a Linux host | Not supported: always SteamVR on one card |
-| HITMAN World of Assassination | 1659040 | Does not run on a Linux host | Has to be switched to VR inside the game; the test did not get into VR |
-| The Forest | 242760 | The picture is upside down (to be fixed) | Runs through SteamVR; with "On" there was no picture on two cards or on one card with VipleStream's runtime |
-| GRIP: Combat Racing | 396900 | Not tested | Runs on two cards, but the cards do not split the work |
-| Assetto Corsa Competizione | 805550 | Not tested | Runs on two cards, but the right eye is clearly darker than the left |
+| Tilt Brush | 327140 | Not suited to two cards (see right) | Not suited to two cards: the picture is right, but both cards draw almost everything twice, so it uses one card |
+| Premium Bowling | 898580 | Not suited to two cards: 87 fps on one card, 67 on two | Not suited to two cards, so it uses one card |
+| Assetto Corsa Competizione | 805550 | Not suited to two cards: 17 fps | Not suited to two cards: the right eye loses shadows, and it is slower than one card |
+| GRIP: Combat Racing | 396900 | About 48 fps on two cards (short test only) | Runs on two cards, but at 36–48 fps it is slower than one card (70) |
+| Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not supported: always SteamVR on one card |
+| Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so it always uses SteamVR on one card |
+| HITMAN World of Assassination | 1659040 | Cannot start in VR on a Linux host | Has to be switched to VR inside the game; the test did not get into VR |
 | Assetto Corsa | 244210 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
-| CarX Drift Racing Online | 635260 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
+| CarX Drift Racing Online | 635260 | No VR picture in the test | Has to be switched to VR inside the game; the test did not get into VR |
 | PixARK | 593600 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 
-"Two cards" means the game ran with each eye on its own card and the picture looked right in our checks. It does not mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. With a pair like that, keep "Automatic" (which does not use it), or choose "Off" for games that get slower. Half-Life: Alyx and HITMAN do not start on a Linux host and there is no SteamVR to fall back to there.
+Two cards do not always mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. With a pair like that, keep "Automatic" (which does not use it), or choose "Off" for games that get slower.
 
 ## Measured frame rates
 

@@ -43,47 +43,52 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 
 ## 我們測過的遊戲
 
-測試主機：**Linux** 是兩張 GeForce GTX 1660 Ti（同型號，適用「自動」），用模擬頭盔、每眼 2160×2160、144 Hz，在遊戲選單畫面測（2026-12-10，整個遊戲庫）；**Windows** 是一張 GeForce RTX 5060 Ti 加一張 GeForce GTX 1660 Ti，用真頭盔。Windows 這兩張卡速度差很多，「自動」不會用，所以下面 Windows 的結果都是選「啟用」跑的，清單上的遊戲也一樣。
+2026-12-16～17 用 2.1.19～2.1.23 開發版重測，每款跑 5 分鐘、中途轉頭換畫面，每眼 2160×2160、144 Hz。測試主機：**Linux** 是兩張 GeForce GTX 1660 Ti（同型號，適用「自動」），用模擬頭盔；**Windows** 是一張 GeForce RTX 5060 Ti 加一張 GeForce GTX 1660 Ti，多數用真頭盔，Pixel Dungeon VR、Dance Dash、Tiny Flock 與 DeoVR 用模擬頭盔。Windows 這兩張卡速度差很多，「自動」不會用，所以下面 Windows 的結果都是選「啟用」跑的，清單上的遊戲也一樣。
 
 ### 在清單上：「自動」會用兩張卡
 
-「自動」在 Windows 主機用 10 款、在 Linux 主機用 13 款。「清單」欄是這款遊戲在哪個系統的清單上。
+「自動」在 Windows 主機與 Linux 主機各用 16 款。「清單」欄是這款遊戲在哪個系統的清單上；fps 是主機平均每秒送出的幀數。
 
-| 遊戲 | Steam 程式編號 | 清單 | 驗證方式 | Linux | Windows（「啟用」） |
-|---|---|---|---|---|---|
-| Eleven Table Tennis | 488310 | 兩個系統 | 戴頭盔實際玩過 | 雙卡 | 雙卡 |
-| PowerBeatsVR | 810500 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| Toy Trains | 2494440 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| Tiny Flock | 3133010 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| All-In-One Sports VR | 1514840 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| Pixel Dungeon VR | 3063750 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| Dance Dash | 2005050 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| The Light Brigade: Definitive Edition | 1579880 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| Hellsweeper VR | 1341490 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
-| The Thrill of the Fight | 494150 | 只有 Linux | 模擬頭盔，兩眼畫面逐像素比對 | 雙卡 | 不在清單：OpenComposite 在 VipleStream 的 runtime 上會中止，改經 SteamVR |
-| 劍途（Sword Trip） | 2899670 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：雙卡時遊戲幾秒後自己結束，下一次啟動改走 SteamVR |
-| Moss | 846470 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：2.0.566 起畫面正確，但兩張卡沒有分工，跑得很慢 |
-| Moss: Book II | 2059670 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：同 Moss |
-| DeoVR Classic - VR Video Player | 837380 | 只有 Windows | 冒煙測試 | 未測 | 雙卡 |
+| 遊戲 | Steam 程式編號 | 清單 | Linux 雙卡 | Windows 雙卡（「啟用」） |
+|---|---|---|---|---|
+| Eleven Table Tennis | 488310 | 兩個系統 | 142 fps | 142 fps |
+| PowerBeatsVR | 810500 | 兩個系統 | 137 fps | 142 fps |
+| Toy Trains | 2494440 | 兩個系統 | 141 fps | 141 fps |
+| Tiny Flock | 3133010 | 兩個系統 | 144 fps | 142 fps |
+| All-In-One Sports VR | 1514840 | 兩個系統 | 140 fps | 140 fps |
+| Pixel Dungeon VR | 3063750 | 兩個系統 | 141 fps | 143 fps |
+| Dance Dash | 2005050 | 兩個系統 | 138 fps | 127 fps |
+| The Light Brigade: Definitive Edition | 1579880 | 兩個系統 | 140 fps | 108 fps |
+| Hellsweeper VR | 1341490 | 兩個系統 | 137 fps | 143 fps |
+| The Thrill of the Fight | 494150 | 兩個系統 | 139 fps | 144 fps |
+| 劍途（Sword Trip） | 2899670 | 兩個系統 | 143 fps | 120 fps |
+| Moss | 846470 | 兩個系統 | 130 fps | 120 fps |
+| Moss: Book II | 2059670 | 兩個系統 | 106 fps | 88 fps |
+| Little Nightmares VR: Altered Echoes | 2482940 | 兩個系統 | 144 fps | 144 fps |
+| The Forest | 242760 | 兩個系統 | 144 fps | 143 fps |
+| Arizona Sunshine Remake | 2897700 | 只有 Linux | 78 fps（單卡 41） | 不在清單：60 fps，比較快的那張卡單獨跑（109）慢 |
+| DeoVR Classic - VR Video Player | 837380 | 只有 Windows | 未測 | 140 fps |
 
-「驗證方式」是這款遊戲進清單的依據。冒煙測試是指：在遊戲選單跑幾分鐘，兩張卡都有出幀、沒有掉幀、沒有顯示卡錯誤（Linux 用模擬頭盔、Windows 用真頭盔），畫面只用目視檢查。不在某個系統清單上的遊戲，在那個系統上仍可以選「啟用」來試。
+這些場次從頭到尾都是每隻眼睛各用一張卡，兩眼畫面一致，截圖也用目視檢查過。大多停在遊戲的開場或選單畫面，進到關卡裡幀數可能較低；Little Nightmares VR 在 Windows 另外進到關卡裡測過，Eleven Table Tennis 有人戴著頭盔實際玩過。不在某個系統清單上的遊戲，在那個系統上仍可以選「啟用」來試。
 
-### 測過、不在清單上：要選「啟用」
+### 測過、不在清單上
+
+標「不適合雙卡」的遊戲，選「啟用」也只用一張卡。其他的可以選「啟用」來試。
 
 | 遊戲 | Steam 程式編號 | Linux | Windows（「啟用」） |
 |---|---|---|---|
-| Arizona Sunshine Remake | 2897700 | 雙卡會被判定退回一張卡 | 分得開，但在較弱的那張卡上比一張卡慢，不划算 |
-| Tilt Brush | 327140 | 未測 | 中途改回一張卡 |
-| Half-Life: Alyx | 546560 | Linux 主機跑不起來 | 不支援，一律經 SteamVR 用一張卡 |
-| HITMAN World of Assassination | 1659040 | Linux 主機跑不起來 | 要在遊戲裡切到 VR；測試時沒進到 VR |
-| The Forest | 242760 | 畫面上下顛倒（之後處理） | 經 SteamVR 正常；選「啟用」時雙卡與我們 runtime 的單卡都沒有畫面 |
-| GRIP: Combat Racing | 396900 | 未測 | 能用雙卡跑，但兩張卡沒有分工 |
-| Assetto Corsa Competizione | 805550 | 未測 | 能用雙卡跑，但右眼明顯比左眼暗 |
+| Tilt Brush | 327140 | 不適合雙卡（同右） | 不適合雙卡：畫面正確，但兩張卡幾乎全部重複畫，改用一張卡 |
+| Premium Bowling | 898580 | 不適合雙卡：單卡 87 fps、雙卡 67 fps | 不適合雙卡，改用一張卡 |
+| Assetto Corsa Competizione | 805550 | 不適合雙卡：17 fps | 不適合雙卡：右眼少了陰影，而且比一張卡慢 |
+| GRIP: Combat Racing | 396900 | 雙卡約 48 fps（只短暫測過） | 能用雙卡跑，但 36～48 fps 比一張卡（70）慢 |
+| Half-Life: Alyx | 546560 | 分不開，改回一張卡，約 25 fps | 不支援，一律經 SteamVR 用一張卡 |
+| Rise of the Tomb Raider | 391220 | 未測 | 不經 SteamVR 時遊戲會自己結束，所以一律經 SteamVR 用一張卡 |
+| HITMAN World of Assassination | 1659040 | Linux 主機上進不了 VR | 要在遊戲裡切到 VR；測試時沒進到 VR |
 | Assetto Corsa | 244210 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |
-| CarX Drift Racing Online | 635260 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |
+| CarX Drift Racing Online | 635260 | 測試時沒有 VR 畫面 | 要在遊戲裡切到 VR；測試時沒進到 VR |
 | PixARK | 593600 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |
 
-「雙卡」是指遊戲以每隻眼睛各用一張卡的方式跑起來，我們檢查時畫面看起來正確，不代表幀數比較高：速度由較慢的那張卡決定，所以兩張卡速度差很多時，遊戲用兩張卡可能比只用較快那張還慢，Arizona Sunshine Remake 在我們的 Windows 主機上就是這樣。這種組合請維持「自動」（它不會用這種組合），或對變慢的遊戲選「關閉」。Half-Life: Alyx 與 HITMAN 在 Linux 主機上跑不起來，而且 Linux 沒有 SteamVR 可以退。
+雙卡不代表幀數一定比較高：速度由較慢的那張卡決定，所以兩張卡速度差很多時，遊戲用兩張卡可能比只用較快那張還慢，Arizona Sunshine Remake 在我們的 Windows 主機上就是這樣。這種組合請維持「自動」（它不會用這種組合），或對變慢的遊戲選「關閉」。
 
 ## 實測幀數
 
