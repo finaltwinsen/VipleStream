@@ -90,7 +90,7 @@ struct PresentProbe {
 constexpr int kGenMax = 400, kHitMax = 1024;
 struct DevState {
   std::atomic<uint64_t> hit_n[kHitMax] {};  // 各呼叫點的次數
-  PFN_vkVoidFunction fn2a[16] {}, fn2b[16] {};  // 手寫包裝用的進入點（A、B）
+  PFN_vkVoidFunction fn2a[24] {}, fn2b[24] {};  // 手寫包裝用的進入點（A、B）
   HMap gen_obj[3];  // 產生的包裝管理的物件：buffer view、event、ycbcr conversion
   PFN_vkVoidFunction gen_fa[kGenMax] {}, gen_fb[kGenMax] {};
   uint64_t gen_pnext_drop = 0, bda_same = 0, bda_diff = 0, bda_retry = 0, bda_alloc_fail = 0, bda_img_skip = 0, lost_right = 0;
@@ -154,6 +154,11 @@ struct DevState {
   PFN_vkResetQueryPool q_reset_b = nullptr;
   uint64_t q_segs = 0, q_clip = 0, q_noclip = 0, q_pending = 0, q_waits = 0, q_timeout = 0, q_copies = 0, q_gpu_copy = 0, q_b_none = 0, q_lost = 0;
   std::vector<uint64_t> q_seq;  // 每個格子最後一次隨哪一筆提交送出
+  // transform feedback（viple_layer_xfb.inc）
+  HMap playout_sets;       // pipeline layout → 有幾個 descriptor set
+  HMap xfb_pipes;          // graphics pipeline → 代用繪圖層要知道的事（見 xfb_note_pipe）
+  std::unordered_set<uint64_t> xfb_ctrs;  // End 寫過、之後還沒被 vkCmdUpdateBuffer 重設的 counter（統計接續寫入用）
+  int8_t xfb_feats = -1;   // 第二張卡開了哪些功能：位元 0 transformFeedback、位元 1 dynamicRenderingUnusedAttachments（-1＝還沒看）
   std::unordered_set<uint64_t> buf_ind;  // 可以當間接繪製參數的 buffer
   std::vector<std::pair<uint32_t, uint32_t>> eye_extra;
   std::atomic<bool> in_submit {false};  // 抄 CPU 資料途中會放掉鎖：送出仍然一筆一筆來

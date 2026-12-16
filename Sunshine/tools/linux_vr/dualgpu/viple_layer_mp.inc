@@ -215,6 +215,7 @@ void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayer
         c->mp_sc = K(dst);
         if (se >= 0) c->mp_sc_e[se] = K(dst);
         c->mp_sc_mask |= (uint8_t) (1u << eye);
+        if (g.nvk_log) c->nvk_sc |= (uint8_t) (1u << eye);
       }
     }
   } else if (g_mp.prop && (id->second.mp_tag == 1 || id->second.mp_tag == 2) && is->second.w == id->second.w && is->second.h == id->second.h) {
@@ -274,7 +275,8 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
   c->mp_eye_side = false;
   c->mp_draws = 0;
   if (mp_mode() <= 0 || !info) return;
-  if (mvs_on()) mvs_rp(c, info);
+  const bool sec = c->nvk_sec;  // 次級 command buffer 重做同一層的判斷（viple_layer_nvk.inc）：只要眼別，觸發、證據與統計由主 command buffer 那一次負責
+  if (!sec && mvs_on()) mvs_rp(c, info);
   HotLock lk(g.mu);
   MvsAt at[12];
   int n = 0;
@@ -304,7 +306,7 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
   }
   // 一次畫兩眼：這一層是不是兩眼一起畫進眼睛陣列（mvs_split）；直接以 XR swapchain 為目標的繪圖也是一幀的結尾
   mvs_rp_decide(c, info, at, n);
-  if (g_mp.mode > 0)
+  if (g_mp.mode > 0 && !sec)
     for (int i = 0; i < n; i++) {
       if (!at[i].depth && at[i].im->layers == 2 && mp_is_sc(at[i].key)) {
         c->mp_sc = at[i].key;
@@ -330,13 +332,14 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
     if (t == 0 && at[i].im->layers == 1)
       if (const int se = mp_sc_eye(at[i].key); se >= 0) t = se + 1, layer_tag = true;  // 每眼一個 swapchain
     if (t != 1 && t != 2) continue;
-    if (at[i].resolve && at[i].of >= 0 && at[at[i].of].im->layers == 1) mp_evidence(at[at[i].of].key, *at[at[i].of].im, t);  // (b) 這張中間貼圖這一次是哪一眼
+    if (!sec && at[i].resolve && at[i].of >= 0 && at[at[i].of].im->layers == 1) mp_evidence(at[at[i].of].key, *at[at[i].of].im, t);  // (b) 這張中間貼圖這一次是哪一眼
     if (!tag) tag = t;
     else if (tag != t) conflict = true;
   }
   if (conflict) tag = 0;
   // (c) 都不是：看 color 是不是「之後會被 resolve 到某一眼」的中間貼圖，用它的紀錄猜
-  if (!tag && !conflict) {
+  // 次級不猜：它可能比前一次 resolve 更早錄，猜到的和主 command buffer 開始這一層時不一定相同
+  if (!tag && !conflict && !sec) {
     for (int i = 0; i < n; i++) {
       if (at[i].depth || at[i].resolve || at[i].im->layers > 1 || mp_is_sc(at[i].key)) continue;
       int p = mp_predict(*at[i].im);
@@ -354,7 +357,7 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
     c->rp_eye = side != 2;  // occlusion query 在只有第二張卡畫的時候要在第二張卡上算
   }
   c->mp_tag = (int8_t) tag;
-  if (layer_tag && tag) g_mvs.s[tag == 1 ? 4 : 5].fetch_add(1, std::memory_order_relaxed);
+  if (layer_tag && tag && !sec) g_mvs.s[tag == 1 ? 4 : 5].fetch_add(1, std::memory_order_relaxed);
   if (mp_logging()) {
     char b[700];
     int o = snprintf(b, sizeof b, "MP f=%llu #%u RP cb=%llx area=%ux%u layers=%u viewMask=%x flags=%x eye=%s side=%d", (unsigned long long) g_mp.frame.load(), g_mp.seq++, (unsigned long long) K(c), info->renderArea.extent.width,
@@ -457,6 +460,7 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk, MpCapResetKind kind = MpCapResetK
   if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
   g.cap_sock = g.cap_sock2 = -1;
   g.cap_ready = false;
+  if (g.nvk) g_nvk_sock.store(false, std::memory_order_release);
   for (int k = 0; k < 3; k++) g.slot_state[k] = 0, g.ack_mask[k] = 0;
   for (auto &c : g.capq) c.live = false, c.skip = true;
   g.cap_epoch++;
@@ -525,6 +529,7 @@ void mp_note_ring_fail(const char *where, int eye, bool on_b, uint32_t w, uint32
   const uint64_t now = now_ns();
   if (!g_mp.ring_fail_t0) g_mp.ring_fail_t0 = now;
   g_mp.ring_fails++;
+  if (g.nvk) g_nvk_ring_fail.fetch_add(1, std::memory_order_relaxed);
   // 前 60 秒每 1 秒重試，之後每 5 秒重試直到成功或場次結束
   const uint64_t delay_ns = (now - g_mp.ring_fail_t0 < 60000000000ull) ? 1000000000ull : 5000000000ull;
   g_mp.ring_retry_at = now + delay_ns;
@@ -706,6 +711,7 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
       g.cap_sock = g.cap_sock2 = -1;
       const uint64_t retry_delay_ns = mp_reconnect_retry_delay_ns(g_mp.cap_reset_kind, g_mp.connect_attempts);
       g_mp.reconnect_at = retry_delay_ns ? now + retry_delay_ns : 0ull;
+      if (g.nvk) g_nvk_conn_fail.fetch_add(1, std::memory_order_relaxed);
       if (g_mp.connect_fails++ % 20 == 0)
         logfmt("多 pass：連不上 %s（第 %llu 次；%s，這次已試 %u 次，%llu ms 後再試），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails,
           mp_cap_connect_reason_name(g_mp.cap_reset_kind, g_mp.connects), g_mp.connect_attempts, (unsigned long long) (retry_delay_ns / 1000000ull));
@@ -717,6 +723,7 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
     g_mp.reconnect_at = 0;
     g_mp.connect_attempts = 0;
     g_mp.connects++;
+    if (g.nvk) g_nvk_conn_ok.fetch_add(1, std::memory_order_relaxed), g_nvk_sock.store(true, std::memory_order_release);
     logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；%s；左＝第一張卡、右＝%s）", (unsigned long long) g_mp.connects, g.cap_epoch,
       mp_cap_connect_reason_name(g_mp.cap_reset_kind, g_mp.connects - 1),
       g.cap_eye1_on_a ? "也是第一張卡（已停分眼）" : "第二張卡");
@@ -830,6 +837,7 @@ void mp_stats_tick() {
   vs_stats();
   vrs_stats((double) df);
   ep_stats((double) df);
+  xfb_stats((double) df);
   if (rptime_cfg()) rptime_poll(false);
 #if defined(_WIN32)
   {
@@ -918,7 +926,12 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       std::this_thread::sleep_for(std::chrono::milliseconds(wd_selftest_ms));
     }
   }
-  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || g.b_failed) return;
+  if (g.nvk) {
+    g_nvk_trig.fetch_add(1, std::memory_order_relaxed);
+    if (g_nvk_stop.load(std::memory_order_acquire)) return;  // runtime 要接手擷取，這邊不可以再連
+  }
+  // nvk：第二張卡壞掉之後已經停分眼的，照樣由第一張卡送兩眼
+  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || (g.b_failed && !(g.nvk && g.split_off))) return;
   if (mp_dev_fault()) return;
   // §VR-DUALGPU B5：停分眼之後擷取不停，改第一張卡送兩眼（原本這裡跟著停，頭盔畫面就斷了）
   if (g.split_off && !g.cap_eye1_on_a) mp_degrade_capture(lk);
@@ -966,13 +979,16 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   const uint32_t cap_w = eye_w[0], cap_h = eye_h[0];
   if (per_eye && g_mp.caps == 0) logfmt("多 pass：每眼一個 XR swapchain（左 %llx、右 %llx），各卡從自己那一眼的 swapchain 擷取", (unsigned long long) src_key[0], (unsigned long long) src_key[1]);
   const Img &im = ims[0];  // 格式（兩眼相同）
-  if (g_mvs.eyedump_n && !per_eye) mvs_eyedump(queue, im, sc, im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout);
+  if (g_mvs.eyedump_n && !per_eye) mvs_eyedump(queue, im, sc, nvk_src_layout(im));
   const bool bgra = im.format == VK_FORMAT_B8G8R8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_SRGB;
   const bool rgba = im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_R8G8B8A8_SRGB;
   const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
   map_eye();
   const uint64_t tick = (g.eye && g.eye->frame_tick) ? g.eye->frame_tick : g.present_calls;
-  if (tick == g_mp.last_tick) return;  // 同一幀又複製了一次
+  if (tick == g_mp.last_tick) {  // 同一幀又複製了一次
+    if (g.nvk_log) nvk_stat(kNvkDup, 1);  // 不是 0：擷取到的可能是畫到一半的畫面
+    return;
+  }
   const MpRingAction act = mp_ensure_ring(lk, cap_w, cap_h, ring_fmt, ims[0].format, ims[1].format, tick);
   if (!g.cap_ready || act == MpRingAction::Skip) return;
   // §DUAL-TAINT（2026-12-14）：這一幀送出的 command buffer 裡，B 讀到沒有內容的影像（見 viple_layer_vsave.inc）。
@@ -1077,7 +1093,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     }
   }
   VkImageLayout lays[2];
-  for (int e = 0; e < 2; e++) lays[e] = ims[e].sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? ims[e].sub_layout : ims[e].layout;
+  for (int e = 0; e < 2; e++) lays[e] = nvk_src_layout(ims[e]);
   const VkImageLayout lay = lays[0];
   const bool use_raw_copy = (act == MpRingAction::Copy) && (bgra || rgba);
   const VkFilter blit_filter = (act == MpRingAction::BlitScale) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -1122,6 +1138,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   }
   cf->left_copied = cf->right_copied = true;
   g_mp.caps++;
+  if (g.nvk) g_nvk_caps.fetch_add(1, std::memory_order_relaxed);
   if (g_mp.verify) {
     s1_parse_dump();
     const int ref = g_mp.verify == 2 ? 0 : 1;  // 兩眼都畫的那張卡上「另一眼」

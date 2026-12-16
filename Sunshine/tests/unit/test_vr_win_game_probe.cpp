@@ -766,6 +766,19 @@ TEST(VrWinGameProbe, ResolveGamePolicyAndFilesystemWrapper) {
   EXPECT_TRUE(ett.from_table);
   EXPECT_STREQ(ett.game()->exe_stem, "pong_waves_vr");
 
+  // Little Nightmares VR（OpenXR＋Vulkan）：表上有，先於 probe 的拒絕規則；不放 DXVK、不放 OpenComposite
+  const auto lnvr = wr::resolve_game(2482940, base, true, [](const fs::path &) -> gp::result_t {
+    ADD_FAILURE() << "probe must not run for a game on the table";
+    return {};
+  });
+  ASSERT_TRUE(lnvr);
+  EXPECT_TRUE(lnvr.from_table);
+  EXPECT_FALSE(lnvr.probed);
+  EXPECT_FALSE(lnvr.game()->dxvk);
+  EXPECT_TRUE(lnvr.game()->openxr_native);
+  EXPECT_TRUE(wr::dxvk_log_names(*lnvr.game()).empty());
+  EXPECT_FALSE(wr::is_auto_dxvk_d3d11(lnvr));
+
   // allow_auto=true：從目錄建自動設定檔，複製／移動後指標仍有效
   wr::resolved_game_t resolved = wr::resolve_game(999999, base, true);
   wr::resolved_game_t moved = std::move(resolved);

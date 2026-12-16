@@ -46,6 +46,8 @@ namespace vos {
   using Handle = int;
   inline constexpr VkExternalMemoryHandleTypeFlagBits kExtMemType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
   /// driver_leaf()／ptr_in_lib() 用來認「這個進入點在哪個模組」的檔名片段
+  inline constexpr const char *kExternalMemoryExt = "VK_KHR_external_memory_fd";  // 匯出記憶體的擴充（擷取環）
+  inline constexpr int kImportMemoryStype = (int) VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
   inline constexpr const char *kLayerLibFrag = "libVkLayer_viple_dualgpu";
   inline constexpr const char *kLoaderLibFrag = "libvulkan.so";
 

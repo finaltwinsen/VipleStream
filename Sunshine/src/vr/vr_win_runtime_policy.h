@@ -117,6 +117,9 @@ namespace vr::win_runtime {
     // Unity、OpenVR、D3D11。12-08 host 經 Steam＋DXVK＋OpenComposite＋viple_openxr.dll 實測出畫面（temp/agents/1208/w3/FINDINGS.md）；
     // exe 是安裝目錄下的 pong_waves_vr.exe
     {488310, "Eleven Table Tennis", true, false, "", "pong_waves_vr"},
+    // Unity、OpenXR 原生、Vulkan。12-16 host 單卡經 viple_openxr.dll 實測 143～144 fps。自動探測把「OpenXR＋Vulkan」一律拒絕
+    //（別的遊戲沒驗過），所以列在這裡：不放 DXVK、不放 OpenComposite。這裡只管走不走 runtime，一卡一眼另看白名單
+    {2482940, "Little Nightmares VR", false, false, "", "Little Nightmares VR", true},
   };
 
   /// 已知無法走 Windows runtime 路徑的遊戲拒絕清單（appid → 理由），resolve_game 遇到直接回 reject_reason

@@ -68,6 +68,8 @@ namespace vos {
 
   using Handle = HANDLE;
   inline constexpr VkExternalMemoryHandleTypeFlagBits kExtMemType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+  inline constexpr const char *kExternalMemoryExt = "VK_KHR_external_memory_win32";  // 匯出記憶體的擴充（擷取環）
+  inline constexpr int kImportMemoryStype = 1000073000;  // VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR（要 vulkan_win32.h 才有名字）
   inline constexpr const char *kLayerLibFrag = "vklayer_viple_dualgpu";
   inline constexpr const char *kLoaderLibFrag = "vulkan-1.dll";
 

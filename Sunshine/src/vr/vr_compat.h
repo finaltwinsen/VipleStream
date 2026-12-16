@@ -303,6 +303,13 @@ namespace vr::compat {
     bool perf_fallback = false;  ///< false＝不讓先前記下的 dual_slower／dual_not_splitting 擋掉 dual
   };
 
+  /// 一卡一眼的失敗是「layer 不認得這個引擎」（原生 Vulkan 的遊戲，layer 回報 engine not supported）、而且是別的 server 版本記下的：
+  /// 能不能分眼取決於隨 server 附的 layer，換了版本就再試一次；同一版不重試（每次都會再失敗一次）
+  inline bool engine_failure_outdated(const step_result_t &f, const std::string &server_version) {
+    return f.check == "dual_degraded" && f.reason.find("engine not supported") != std::string::npos && !server_version.empty() &&
+           !f.server_version.empty() && f.server_version != server_version;
+  }
+
   /// 這一步被紀錄擋下（*why 放原因）。換了 build 一律不擋（再試一次）
   inline bool step_blocked(const ladder_ctx_t &ctx, step_e s, std::string *why) {
     auto say = [&](std::string w) {
@@ -322,6 +329,8 @@ namespace vr::compat {
     if (const auto it = r.failed.find(s); it != r.failed.end()) {
       if (s == step_e::dual && !ctx.perf_fallback && is_perf_check(it->second.check)) {
         // 開發期間關閉效能退回時，先前記下的 dual_slower／dual_not_splitting 不擋 dual，讓雙顯卡可持續測試與最佳化
+      } else if (s == step_e::dual && engine_failure_outdated(it->second, ctx.server_version)) {
+        // 換了 server 版本（layer 也跟著換）：再試一次
       } else {
         return say(std::string(step_name(s)) + " failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
       }

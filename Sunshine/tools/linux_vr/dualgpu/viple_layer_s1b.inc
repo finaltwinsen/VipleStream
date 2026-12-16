@@ -1320,6 +1320,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       logfmt("第 1b 階段：GPU B vkQueueSubmit2 失敗 %d", (int) rb);
       s1b_fence_put(true, fb);
       g.b_failed = true;
+      if (g.nvk) nvk_give_up("vkQueueSubmit2 failed on the second GPU");  // 沒有別的地方會回報，擷取也就停了
     } else {
       me->fb = fb;
       g.submits_b++;

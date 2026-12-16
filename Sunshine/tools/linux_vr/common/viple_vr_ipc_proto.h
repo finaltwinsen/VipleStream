@@ -68,6 +68,7 @@ namespace viple_vr_ipc {
     StereoUnknown = 3,  ///< 立體繪圖認不出來（保留：目前認不出時兩張卡都畫，不停分眼）
     VerifyMismatch = 4,  ///< 線上逐像素核對不符（保留：線上核對還沒做）
     DevInjected = 5,  ///< 開發用的故障注入（VIPLE_MIRROR_DEV_FAULT=degrade:<秒>）
+    CaptureUnreachable = 6,  ///< layer 連不上擷取端：不是遊戲分不了眼，搭 DualDeclined 時 server 只記 log、不記失敗
   };
 
   inline const char *degrade_reason_name(uint32_t r) {
@@ -77,6 +78,7 @@ namespace viple_vr_ipc {
       case DegradeReason::StereoUnknown: return "stereo rendering not recognised";
       case DegradeReason::VerifyMismatch: return "pixel check mismatch";
       case DegradeReason::DevInjected: return "development fault injection";
+      case DegradeReason::CaptureUnreachable: return "capture connection failed";
       default: return "unknown";
     }
   }

@@ -79,7 +79,7 @@ void boost_b_extensions() {
   if (en(g.phys_b, nullptr, &n, nullptr) != VK_SUCCESS || !n) return;
   std::vector<VkExtensionProperties> props(n);
   if (en(g.phys_b, nullptr, &n, props.data()) != VK_SUCCESS) return;
-  const char *want[] = {
+  std::vector<const char *> want {
     "VK_KHR_synchronization2",
     "VK_KHR_dynamic_rendering",
     "VK_KHR_copy_commands2",
@@ -87,6 +87,7 @@ void boost_b_extensions() {
     "VK_EXT_extended_dynamic_state2",
     "VK_EXT_extended_dynamic_state3",
   };
+  if (g.nvk) want.push_back(vos::kExternalMemoryExt);  // 匯出擷取環用；DXVK 自己會開，原生的引擎不一定
   int added = 0;
   for (const char *w : want) {
     bool has = false;
@@ -357,6 +358,12 @@ void *filter_pipe_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &st
       case VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO: sz = sizeof(VkRenderingInputAttachmentIndexInfo); break;
       case VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD: sz = sizeof(VkAttachmentSampleCountInfoAMD); break;
       case VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO: break;  // 只是回報編譯時間，第二張卡不需要
+      case VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR:
+        if (g.nvk) {  // 照值複製：少了它第二張卡的著色密度會不同
+          sz = sizeof(VkPipelineFragmentShadingRateStateCreateInfoKHR);
+          break;
+        }
+        [[fallthrough]];
       default:
         miss("vkCreateGraphicsPipelines.pNext");
         if (g.missed["vkCreateGraphicsPipelines.pNext"] <= 4) logfmt("pipeline pNext 略過 sType=%d", (int) n->sType);
@@ -999,6 +1006,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     c->rp_layers = info->layerCount ? info->layerCount : 1;
     c->rp_view_mask = info->viewMask;
     c->rp_ncol = 0;
+    c->rp_ncol_all = info->pColorAttachments ? info->colorAttachmentCount : 0;
     c->rp_has_depth = false;
     c->rp_has_stencil = false;
     c->rp_draws = 0;
@@ -1064,6 +1072,8 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     }
   }
   if (c && info) mp_begin_rp(c, info);
+  // 原生 Vulkan 的次級 command buffer：自己開的繪圖層錄完可能重複執行、繼承 dynamic rendering 的次級不知道這一層分不分眼，都沒有核對的路
+  if (g.nvk && c && info && (c->is_secondary || (info->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT))) nvk_unsplit(c);
   if (c && c->rp_eye && g_mp.mode == 1 && g_mp.sbs.load(std::memory_order_relaxed)) cs_split_on_eye_rp();
   if (rptime_cfg() && c) {
     rptime_flush_disp(c, 0);
@@ -1134,6 +1144,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
       c->b_rp = true;
     }
   }
+  if (c && info && g.dev_b) xfb_note_rp(info, rp_do_b && (c->mp_side != 0 || c->q_active > 0));  // 只屬於左眼的層 B 就算 begin 了也不畫
   if (rptime_cfg() && !rp_do_b && c && info && g.A.cmd_begin_rendering) rptime_rp_begin(c, info, true, false);
   if (c && info && c->mvs_vma && g.A.cmd_begin_rendering) {
     VkRenderingInfo ai = *info;
@@ -1545,6 +1556,7 @@ VKAPI_ATTR void VKAPI_CALL CmdUpdateBuf(VkCommandBuffer cb, VkBuffer dst, VkDevi
     if (b) g.B.cmd_update_buf(c->b, b, off, sz, data);
   }
   s1b_add(cb, dst, off, sz, OWN_BOTH);
+  xfb_ctr_reset(dst, off, sz);
   if (g.A.cmd_update_buf) g.A.cmd_update_buf(cb, dst, off, sz, data);
 }
 
@@ -1572,6 +1584,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColor(VkCommandBuffer cb, VkImage img, VkImag
     if (it != g.images.end() && it->second.b) g.B.cmd_clear_color(c->b, it->second.b, layout, color, n, ranges);
     else miss("vkCmdClearColorImage");
     ep_clear(c, img, n, ranges);
+    xfb_note_clear(img, n, ranges);
   }
   note_clear_img(img);
   img_cleared(img, n, ranges);
@@ -1583,7 +1596,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearAtt(VkCommandBuffer cb, uint32_t na, const Vk
   std::lock_guard lk(g.mu);
   hit("vkCmdClearAttachments");
   Cb *c = cb_of(cb);
-  if (c && c->b_recording && c->skip_rp == 0 && g.B.cmd_clear_att) g.B.cmd_clear_att(c->b, na, atts, nr, rects);
+  if (c && c->b_recording && c->skip_rp == 0 && !c->xfb_rp && g.B.cmd_clear_att) g.B.cmd_clear_att(c->b, na, atts, nr, rects);
   if (g.A.cmd_clear_att) g.A.cmd_clear_att(cb, na, atts, nr, rects);
 }
 
@@ -1762,6 +1775,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkS
   hit("vkQueueSubmit2");
   init_split();
   if (!g.A.queue_submit2 && g.next_gdpa && devA()) g.A.queue_submit2 = (PFN_vkQueueSubmit2) g.next_gdpa(devA(), "vkQueueSubmit2");
+  if (g.nvk_log && n && si) nvk_on_submit(lk, n, si);
   if (!g.split_viewport || !n || !si) {
     if (g.out_local && fence) s1b_note_empty(queue, 0, nullptr, fence);  // 只帶 fence：代表這條 queue 之前的都做完
     lk.unlock();

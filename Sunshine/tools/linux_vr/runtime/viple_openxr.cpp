@@ -585,14 +585,23 @@ namespace {
     uint64_t frames_waited = 0, frames_ended = 0;
     // §VR-FRUC-SRV（Linux）：最近一次 xrLocateViews 給遊戲的頭部姿態。xrEndFrame 用同一個 displayTime 對到它，
     // 蓋章的就是遊戲這一幀真的拿去算圖的那顆，不是 EndFrame 當下又讀到的新姿態。
-    bool located = false;
-    XrTime located_time = 0;
-    XrPosef located_head = kIdentity;
-    uint32_t located_sample = 0;
-    // §VR-STAMP-EARLY（2026-12-15）：xrWaitFrame 給的 predictedDisplayTime，以及這一幀是否已在 release 時先蓋過章
-    XrTime waited_display_time = 0;
+    // §VR-STAMP-FRAME（2026-12-16）：以 displayTime 為鍵留最近 4 筆，不只留最後一次。多執行緒的原生 OpenXR 引擎（Unity）主執行緒
+    // 已經替第 N+1 幀呼叫 xrLocateViews 時，繪圖執行緒才 release 第 N 幀；只看「最近一次」會把 N+1 的姿態蓋到第 N 幀上（轉頭時抖動）。
+    struct LocatedHead {
+      XrTime time = 0;  // 0＝空格
+      XrPosef head = kIdentity;
+      uint32_t sample = 0;
+    };
+    LocatedHead located_ring[4];
+    uint32_t located_next = 0;
+    // §VR-STAMP-EARLY（2026-12-15）：xrWaitFrame 給的 predictedDisplayTime（依序排隊），以及這一幀是否已在 release 時先蓋過章。
+    // 第 N+1 幀的 xrWaitFrame 可能早於第 N 幀的 xrBeginFrame 完成，所以 BeginFrame 依呼叫順序取最舊的一個，不取「最近一次」
+    std::deque<XrTime> waited_times;
+    XrTime begun_display_time = 0;  // 目前這一幀（最近一次 xrBeginFrame）的顯示時間
     uint64_t early_stamp_seq = 0;
+    XrTime early_stamp_time = 0;  // 那次提早蓋章用的顯示時間
     uint64_t early_stamps = 0;
+    uint64_t stamp_mismatch = 0;  // 提早蓋章用的顯示時間和 xrEndFrame 交出來的不同（該是 0；不是 0 代表幀對錯了）
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
     // 停頓診斷：一幀裡各個呼叫的時刻（單調時鐘）。兩次 xrEndFrame 相隔超過 1.6 個週期就印一行，看得出時間花在哪一段。
@@ -603,7 +612,8 @@ namespace {
     uint32_t swapchain_count = 0;
     uint32_t color_swapchain_count = 0;
     uint64_t frame_seq = 0;  // 寫進 eye_state.frame_tick，與合成程式的 tick 對齊
-    uint64_t layer_requery_from = 0;  // §DUAL-ABANDON：第一個顏色 swapchain 建立時的 frame_seq（§VR-DUAL-LATEDECLINE 的重問從這裡起算）
+    uint64_t layer_requery_from = 0;  // §DUAL-ABANDON：第一個顏色 swapchain 建立時的 frame_seq（§VR-DUAL-LATEDECLINE 的重問從這裡起算）；投影層第一次出現時往後移一次
+    bool proj_seen = false;  // 投影層引用過顏色 swapchain（layer_requery_from 已經往後移過）
     // 動作系統
     bool attached = false;
     XrPath profile = XR_NULL_PATH;  // attach 時選中的互動設定檔（touch 或 simple）；沒有可用的就是 0
@@ -1764,6 +1774,27 @@ namespace {
     return XR_SUCCESS;
   }
 
+  // §VR-STAMP-FRAME：記下／查出某個顯示時間給過遊戲的頭部姿態。同一個時間再問一次就更新同一格。呼叫端持有 inst->m
+  void note_located_locked(Session *s, XrTime t, const XrPosef &head, uint32_t sample) {
+    if (t == 0) return;
+    Session::LocatedHead *slot = nullptr;
+    for (auto &e : s->located_ring) {
+      if (e.time == t) slot = &e;
+    }
+    if (!slot) {
+      slot = &s->located_ring[s->located_next];
+      s->located_next = (s->located_next + 1) % (uint32_t) std::size(s->located_ring);
+    }
+    *slot = {t, head, sample};
+  }
+  const Session::LocatedHead *find_located_locked(const Session *s, XrTime t) {
+    if (t == 0) return nullptr;
+    for (const auto &e : s->located_ring) {
+      if (e.time == t) return &e;
+    }
+    return nullptr;
+  }
+
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrLocateViews(XrSession session, const XrViewLocateInfo *li, XrViewState *vs, uint32_t cap, uint32_t *count, XrView *views) {
     CHECK_SESSION(session);
     if (!count) return XR_ERROR_VALIDATION_FAILURE;
@@ -1784,10 +1815,7 @@ namespace {
     {
       uint32_t sample_id = 0;
       const XrPosef hw = head_located(s, li->displayTime, trk, &sample_id).pose;
-      s->located = true;
-      s->located_time = li->displayTime;
-      s->located_head = hw;
-      s->located_sample = sample_id;
+      note_located_locked(s, li->displayTime, hw, sample_id);
       const Located B = space_located(bs, li->displayTime, trk);
       if (B.valid) head = pmul(pinv(B.pose), hw);
     }
@@ -2104,13 +2132,15 @@ namespace {
     // 遊戲可能很久之後才呼叫 xrEndFrame（xrizer 在下一次 WaitGetPoses 才結束這一幀；讀取畫面時主執行緒常卡幾十 ms）。
     // 以前戳記只在 xrEndFrame 寫，server 先收到影像就對不到這一幀的算圖姿態，只能送 POSE_FALLBACK（原點），頭盔上那一張
     // 被擺到原點：開場讀取畫面的羊一閃到別的位置（12-14 使用者回報的錯位）。
-    // 這裡在第一次 release（這一幀已經 BeginFrame、也已經 LocateViews 過同一個顯示時刻）先蓋章；xrEndFrame 看到已經蓋過就不重蓋，
-    // server 先後讀到的都是同一顆。
-    if (s->inst->cfg.layer_capture && s->frame_begun && s->frame_seq != 0 && s->early_stamp_seq != s->frame_seq && s->located &&
-        s->located_time == s->waited_display_time) {
-      publish_stamp(s->frame_seq, s->located_head, s->located_sample);
-      s->early_stamp_seq = s->frame_seq;
-      s->early_stamps++;
+    // 這裡在第一次 release（這一幀已經 BeginFrame、也已經 LocateViews 過這一幀的顯示時刻）先蓋章；xrEndFrame 看到已經蓋過就不重蓋，
+    // server 先後讀到的都是同一顆。查不到這一幀自己的姿態就不提早蓋，留給 xrEndFrame。
+    if (s->inst->cfg.layer_capture && s->frame_begun && s->frame_seq != 0 && s->early_stamp_seq != s->frame_seq) {
+      if (const Session::LocatedHead *lh = find_located_locked(s, s->begun_display_time)) {
+        publish_stamp(s->frame_seq, lh->head, lh->sample);
+        s->early_stamp_seq = s->frame_seq;
+        s->early_stamp_time = lh->time;
+        s->early_stamps++;
+      }
     }
     // 一卡一眼：左眼 release 之後，下一批繪圖是右眼。不看 present 次數。
     if (sc->eye_role == 0) eye_set(1);
@@ -2141,7 +2171,8 @@ namespace {
       std::lock_guard lk(inst->m);
       s->ft_wait_out = mono_ns();
       fs->predictedDisplayTime = target + period;
-      s->waited_display_time = fs->predictedDisplayTime;  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
+      s->waited_times.push_back(fs->predictedDisplayTime);  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
+      if (s->waited_times.size() > 4) s->waited_times.pop_front();
       fs->predictedDisplayPeriod = period;
       fs->shouldRender = XR_TRUE;
     }
@@ -2154,6 +2185,10 @@ namespace {
     std::lock_guard lk(inst->m);
     const bool discarded = s->frame_begun;
     s->frame_begun = true;
+    if (!s->waited_times.empty()) {  // §VR-STAMP-FRAME：這一幀的顯示時間在這裡定下來，之後別的執行緒再 WaitFrame 也不影響
+      s->begun_display_time = s->waited_times.front();
+      s->waited_times.pop_front();
+    }
     s->ft_begin = mono_ns();
     s->capture.on_begin_frame();
     if (!discarded) {
@@ -2173,6 +2208,8 @@ namespace {
     const int64_t end_in = mono_ns();
     s->frame_begun = false;
     s->frames_ended++;
+    // §VR-STAMP-FRAME：WaitFrame 沒有配到 BeginFrame（程式跳過一幀）時佇列會一直落後一格；已經交出去的顯示時間以前的都不會再用到
+    while (!s->waited_times.empty() && s->waited_times.front() <= fe->displayTime) s->waited_times.pop_front();
 
     // §REVIEW-1215 R032：這是每幀熱路徑；追蹤共享區整幀只讀一次，供投影層／平面層／蓋章共用，
     // 不再每個 eye／quad 各自鎖 mutex 並 memcpy 整份 TrackShm。
@@ -2200,17 +2237,35 @@ namespace {
           // 兩個 view 用同一個 swapchain（xrizer：一個兩層的 swapchain）＝兩眼共用；否則這個 view 就是它的眼別
           const int role = (p->viewCount >= 2 && p->views[0].subImage.swapchain == p->views[1].subImage.swapchain) ? 2 : (int) v;
           eye_add_proj(sc->images, kSwapchainImages, role);
+          if (!s->proj_seen) {
+            // 載入很久才送投影層的遊戲：從第一個顏色 swapchain 起算的 2700 幀這時可能已經過了，layer 卻要看到投影層之後才判得出
+            // 擷取接不接得上（原生 Vulkan 的分眼），所以從這裡再給一次完整的重問視窗（只移一次）
+            s->proj_seen = true;
+            s->layer_requery_from = s->frame_seq;
+          }
           logf("投影層用的 swapchain #%u 已記進 eye_state（一卡一眼的 layer 只把這些當成眼睛的畫面；眼別 %s）", sc->id, role == 2 ? "兩眼共用" : (role == 0 ? "左" : "右"));
         }
         eyes[v].image = sc->images[sc->last_released];
         eyes[v].format = sc->vk_format;
         eyes[v].image_format = sc->vk_image_format;
         eyes[v].layout = swapchain_layout(sc, (uint32_t) sc->last_released);
-        eyes[v].rect = p->views[v].subImage.imageRect;
+        // §RECT-FLIP：「這一眼要翻轉」有兩種寫法——OpenComposite 給負的 imageRect；xrizer 照規範把 fov 的上下（左右）邊界對調
+        //（XrFovf：angleDown > angleUp＝內容要上下翻）。都換成負的 rect，擷取端只認一種；兩種同時出現就是翻兩次＝不翻。
+        XrRect2Di vr = p->views[v].subImage.imageRect;
+        XrFovf vf = p->views[v].fov;
+        if (vf.angleDown > vf.angleUp) {
+          std::swap(vf.angleDown, vf.angleUp);
+          vr.offset.y += vr.extent.height, vr.extent.height = -vr.extent.height;
+        }
+        if (vf.angleLeft > vf.angleRight) {
+          std::swap(vf.angleLeft, vf.angleRight);
+          vr.offset.x += vr.extent.width, vr.extent.width = -vr.extent.width;
+        }
+        eyes[v].rect = vr;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
         eye_valid[v] = true;
         const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime, trk), p->views[v].pose) : p->views[v].pose;
-        view_proj[v] = mmul(proj_matrix(p->views[v].fov), pose_matrix(pinv(eye_world)));
+        view_proj[v] = mmul(proj_matrix(vf), pose_matrix(pinv(eye_world)));  // 平面層疊在翻正之後的眼圖上
       }
       if (eye_valid[0] || eye_valid[1]) eye_set_proj_views(eyes, eye_valid);
       have_proj = true;
@@ -2267,8 +2322,11 @@ namespace {
     const uint64_t stamp_tick = inst->cfg.layer_capture ? s->frame_seq : s->capture.next_tick();
     if (inst->cfg.layer_capture && s->early_stamp_seq == stamp_tick) {
       // §VR-STAMP-EARLY：release 時已經蓋過這一幀（server 可能已經讀走），不再改
-    } else if (s->located && s->located_time == fe->displayTime) {
-      publish_stamp(stamp_tick, s->located_head, s->located_sample);
+      if (s->early_stamp_time != fe->displayTime && ++s->stamp_mismatch <= 5)
+        logf("提早蓋章的顯示時間和 xrEndFrame 不同（第 %llu 次，tick=%llu，差 %.2f ms）：這一幀的姿態可能配錯", (unsigned long long) s->stamp_mismatch,
+          (unsigned long long) stamp_tick, (double) (fe->displayTime - s->early_stamp_time) / 1e6);
+    } else if (const Session::LocatedHead *lh = find_located_locked(s, fe->displayTime)) {
+      publish_stamp(stamp_tick, lh->head, lh->sample);
     } else {
       uint32_t sample_id = 0;
       const XrPosef stamped = head_located(s, fe->displayTime, trk, &sample_id).pose;
@@ -2341,9 +2399,9 @@ namespace {
       s->last_stat_ns = now;
     } else if (now - s->last_stat_ns >= 5000000000ll) {
       const double fps = (double) (s->frames_ended - s->last_stat_frames) * 1e9 / (double) (now - s->last_stat_ns);
-      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu", (unsigned long long) s->frames_ended, fps, fe->layerCount,
+      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu stamp_mismatch=%llu", (unsigned long long) s->frames_ended, fps, fe->layerCount,
         s->capture.stats().c_str(), (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6,
-        (unsigned long long) s->early_stamps);
+        (unsigned long long) s->early_stamps, (unsigned long long) s->stamp_mismatch);
       s->hitches_stat = s->hitches;
       s->last_stat_ns = now;
       s->last_stat_frames = s->frames_ended;

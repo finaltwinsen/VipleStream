@@ -25,7 +25,7 @@
 // 已知限制：
 //   - 每張卡上「另一眼」那一層的內容是舊的或空的；讀它的東西（桌面鏡像、CPU 讀回）會不對，不影響兩眼的輸出。
 //   - 兩眼共用、但長得像眼睛陣列的 2 層 color 陣列（例如兩層各放一個 cascade、被主繪圖取樣）會被誤認；用 VIPLE_MIRROR_MP_VERIFY 核對擋。
-//   - 傳統 render pass（不是 dynamic rendering）不分眼。
+//   - 傳統 render pass（不是 dynamic rendering）只有原生 Vulkan 引擎那條路（viple_layer_nvk.inc）分眼。
 //   - 單眼版 pipeline 是同步多編兩條，第一次用到新 pipeline 時比較慢。
 
 void mvs_mark(uint64_t key, Img &im, const char *why) {
@@ -192,6 +192,10 @@ bool mvs_clone_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &store
       case VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO: sz = sizeof(VkRenderingInputAttachmentIndexInfo); break;
       case VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD: sz = sizeof(VkAttachmentSampleCountInfoAMD); break;
       case VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO: continue;
+      case VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR:
+        if (!g.nvk) return false;
+        sz = sizeof(VkPipelineFragmentShadingRateStateCreateInfoKHR);
+        break;
       default: return false;
     }
     store.emplace_back(sz);
@@ -206,8 +210,10 @@ bool mvs_clone_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &store
 }
 
 // ci：應用程式給的；bi：第二張卡用的那一份（handle 已換好；第二張卡沒有鏡像時是 nullptr）。不可以拿著 g.mu（編譯很慢）。
-void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreateInfo &ci, const VkGraphicsPipelineCreateInfo *bi, uint32_t pf) {
-  if (ci.renderPass) return;
+void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreateInfo &ci, const VkGraphicsPipelineCreateInfo *bi, uint32_t pf, int64_t rp_vm) {
+  // rp_vm：傳統 render pass 的 pipeline 所屬 subpass 的 viewMask（nvk_pipe_vm；-1＝不知道或不是原生 Vulkan 那條路）。
+  // 0 才建：multiview 的 render pass 把 viewMask 定死在物件裡，換不成單眼
+  if (ci.renderPass && rp_vm != 0) return;
   // pipeline library（或由 library 組成的 pipeline）：看不到完整的建立參數，建不出單眼版。instancing 的那一筆照原樣畫就好；
   // multiview 的繪圖卻是整層改 viewMask，裡面出現沒有單眼版的 pipeline 會對不上（那一筆只能不畫）。
   // 所以應用程式一用到 pipeline library，multiview 的分眼就整個關掉（查核時補的；之前要等到那一筆 draw 才發現、已經少畫一筆）。
@@ -217,6 +223,7 @@ void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreate
     if (n->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) vm = ((const VkPipelineRenderingCreateInfo *) n)->viewMask;
     if (n->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) lib = true;
   }
+  if (ci.renderPass) vm = 0;  // 有 render pass 時 VkPipelineRenderingCreateInfo 不算數
   if (lib) {
     if (g_mvs.mv_ok.exchange(false)) logf("MVS：應用程式用了 pipeline library（建不出單眼版）；multiview 的分眼從此關閉，instancing 的那幾筆照原樣畫");
     return;
@@ -375,7 +382,7 @@ void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
   c->mvs_undec = undec && !any_eye && !bad;
   const bool inst = info->viewMask == 0 && info->layerCount == 2, mv = info->viewMask == 3;
   if (bad) {
-    if ((inst || mv) && all_full) g_mvs.s[8].fetch_add(1, std::memory_order_relaxed);
+    if ((inst || mv) && all_full && !c->nvk_sec) g_mvs.s[8].fetch_add(1, std::memory_order_relaxed);
     return;
   }
   if (!any_eye) return;
@@ -391,7 +398,7 @@ void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
     return;
   }
   if ((mv && !g_mvs.mv_ok.load()) || !c->b_recording || !c->b_ok || g.split_off || g.b_failed) {
-    g_mvs.s[1].fetch_add(1, std::memory_order_relaxed);
+    if (!c->nvk_sec) g_mvs.s[1].fetch_add(1, std::memory_order_relaxed);
     return;
   }
   c->mvs_split = true;
@@ -399,7 +406,7 @@ void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
     c->mvs_vma = g_mp.verify == 1 ? 0 : 1;
     c->mvs_vmb = g_mp.verify == 2 ? 0 : 2;
   }
-  g_mvs.s[0].fetch_add(1, std::memory_order_relaxed);
+  if (!c->nvk_sec) g_mvs.s[0].fetch_add(1, std::memory_order_relaxed);  // 次級：同一層由主 command buffer 算過
 }
 
 // 非分眼的用途：2 層深度陣列（由深度取樣規則記的，或還沒認的候選）從此不可分／不再是候選
@@ -567,6 +574,7 @@ bool mvs_draw_state(Cb *c) {
       }
     }
     g_mvs.s[want ? 2 : 3].fetch_add(1, std::memory_order_relaxed);
+    if (g.nvk && c->is_secondary) c->nvk_one |= want;  // 執行時要核對（nvk_exec_sec）
   }
   if (c->mvs_tgt) {
     const uint64_t f = g_mp.frame.load(std::memory_order_relaxed);
@@ -673,9 +681,9 @@ void mvs_split_stats(double frames) {
 
 // VIPLE_MIRROR_MVS_EYEDUMP=<目錄>:<起始幀>:<幀數>：那幾幀把兩張卡上 XR swapchain 的兩層各自讀回存檔
 //（f<幀>_A0／A1＝第一張卡的第 0／1 層，B0／B1＝第二張卡）。分眼時只有 A0 與 B1 是對的。同步寫檔，只給測試用。
-void mvs_dump_layer(VkQueue queue, bool on_b, uint32_t layer, const Img &im, uint64_t sc, VkImageLayout lay, const char *path) {
+bool mvs_dump_layer(VkQueue queue, bool on_b, uint32_t layer, const Img &im, uint64_t sc, VkImageLayout lay, const char *path) {
   const VkDeviceSize bytes = (VkDeviceSize) im.w * im.h * 4;
-  if (!split_ensure_pool(on_b) || !split_ensure_buf(on_b, bytes)) return;
+  if (!split_ensure_pool(on_b) || !split_ensure_buf(on_b, bytes)) return false;
   Disp &d = own_disp(on_b);
   VkDevice dev = on_b ? g.dev_b : devA();
   VkCommandBuffer cb = on_b ? g.split_cb_b : g.split_cb_a;
@@ -683,12 +691,12 @@ void mvs_dump_layer(VkQueue queue, bool on_b, uint32_t layer, const Img &im, uin
   VkBuffer buf = on_b ? g.split_buf_b : g.split_buf_a;
   void *ptr = on_b ? g.split_ptr_b : g.split_ptr_a;
   VkImage src = on_b ? im.b : as_h<VkImage>(sc);
-  if (!src || !d.cmd_barrier || !d.cmd_i2b) return;
+  if (!src || !d.cmd_barrier || !d.cmd_i2b) return false;
   if (d.reset_fences) d.reset_fences(dev, 1, &fen);
   if (d.reset_cb) d.reset_cb(cb, 0);
   VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (d.begin_cb(cb, &bi) != VK_SUCCESS) return;
+  if (d.begin_cb(cb, &bi) != VK_SUCCESS) return false;
   const VkImageLayout sl = lay == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : lay;
   VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
   b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -708,23 +716,28 @@ void mvs_dump_layer(VkQueue queue, bool on_b, uint32_t layer, const Img &im, uin
   b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
   d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
   d.end_cb(cb);
-  if (s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen) != VK_SUCCESS) return;
-  if (d.wait_fences(dev, 1, &fen, VK_TRUE, split_wait_ns()) != VK_SUCCESS) return;
-  if (FILE *f = fopen(path, "wb")) {
-    fwrite(ptr, 1, (size_t) bytes, f);
-    fclose(f);
+  if (s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen) != VK_SUCCESS) return false;
+  if (d.wait_fences(dev, 1, &fen, VK_TRUE, split_wait_ns()) != VK_SUCCESS) return false;
+  FILE *f = fopen(path, "wb");
+  if (!f) {
+    const int e = errno;
+    logfmt("MVS：傾印檔開不了 %s（errno=%d %s）", path, e, strerror(e));
+    return false;
   }
+  const bool ok = fwrite(ptr, 1, (size_t) bytes, f) == (size_t) bytes;
+  return fclose(f) == 0 && ok;
 }
 void mvs_eyedump(VkQueue queue, const Img &im, uint64_t sc, VkImageLayout lay) {
   if (!g_mvs.eyedump_n) return;
   const uint64_t f = g_mp.frame.load();
   if (f < g_mvs.eyedump_from || f >= g_mvs.eyedump_from + g_mvs.eyedump_n) return;
   vos::make_dir(g_mvs.eyedump_dir.c_str());
+  int n = 0;
   for (int on_b = 0; on_b < 2; on_b++)
     for (uint32_t l = 0; l < 2; l++) {
       char path[600];
       snprintf(path, sizeof path, "%s/f%06llu_%c%u.raw", g_mvs.eyedump_dir.c_str(), (unsigned long long) f, on_b ? 'B' : 'A', l);
-      mvs_dump_layer(queue, on_b != 0, l, im, sc, lay, path);
+      n += mvs_dump_layer(queue, on_b != 0, l, im, sc, lay, path) ? 1 : 0;
     }
-  logfmt("MVS：第 %llu 幀的 XR swapchain 兩張卡各兩層已存到 %s（%ux%u）", (unsigned long long) f, g_mvs.eyedump_dir.c_str(), im.w, im.h);
+  logfmt("MVS：第 %llu 幀的 XR swapchain 兩張卡各兩層存了 %d／4 張到 %s（%ux%u）", (unsigned long long) f, n, g_mvs.eyedump_dir.c_str(), im.w, im.h);
 }

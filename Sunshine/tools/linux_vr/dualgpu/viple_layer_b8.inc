@@ -434,6 +434,13 @@ bool make_proxy_image(bool on_b, const State::SwapInf &s, VkImageUsageFlags usag
   ci.tiling = VK_IMAGE_TILING_OPTIMAL;
   ci.usage = usage;
   ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkImageFormatListCreateInfo fl {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+  if (s.mut) {  // 真的 swapchain 影像帶這兩個旗標時，應用程式會對它建不同格式的 view，代理也要能建
+    ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    fl.viewFormatCount = (uint32_t) s.mut_fmts.size();
+    fl.pViewFormats = s.mut_fmts.data();
+    if (!s.mut_fmts.empty()) ci.pNext = &fl;
+  }
   VkImage im = VK_NULL_HANDLE;
   const VkResult cr = d.create_image(dev, &ci, nullptr, &im);
   if (cr != VK_SUCCESS) {
@@ -564,6 +571,14 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchain(VkDevice dev, const VkSwapchainCr
   s.h = ci->imageExtent.height;
   s.layers = ci->imageArrayLayers ? ci->imageArrayLayers : 1;
   s.usage = ci->imageUsage;
+  if (g.nvk && (ci->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)) {
+    s.mut = true;
+    for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext)
+      if (n->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) {
+        auto *l = (const VkImageFormatListCreateInfo *) n;
+        s.mut_fmts.assign(l->pViewFormats, l->pViewFormats + l->viewFormatCount);
+      }
+  }
   s.live = true;
   s.passthrough = !g.split_viewport;
   if (g.split_viewport) logfmt("swapchain %ux%u fmt=%d usage=0x%x，分眼時 GetImages 改回代理", s.w, s.h, (int) s.format, s.usage);

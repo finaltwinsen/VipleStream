@@ -125,9 +125,108 @@ void note_dual_abandon(int devno, const char *engine, const char *why) {
   g_dual_abandon.store(true, std::memory_order_release);
 }
 
+// §DUAL-NVK（2026-12-16）：原生 Vulkan 引擎（VIPLE_MIRROR_MP_ENGINE 指定的，例：Unity）分眼。擷取的觸發靠 render pass 的目標認出
+// XR swapchain，認不出來就一幀都不會擷取，而第二張卡已經建好、上面的 §DUAL-ABANDON 不會成立。這裡給「一幀都還沒擷取成功」的退路：
+// 把狀態改成 DualDeclined，runtime 重問時接手自己擷取。已經擷取成功過的走 split_disable（第一張卡送兩眼），兩條路不能混用——
+// runtime 只在 DualDeclined 接手，split_disable 之後的擷取又靠這時壞掉的那個觸發。
+// 這幾個是行程層級的：runtime 來問時不在任何裝置的情境裡。DXVK 裝置從來不會動到它們。
+std::atomic<bool> g_nvk_b {false};  // 有原生 Vulkan 的分眼裝置建好第二張卡
+std::atomic<uint64_t> g_nvk_trig {0}, g_nvk_caps {0};  // 擷取被觸發／真的送出的次數
+std::atomic<uint32_t> g_nvk_conn_ok {0}, g_nvk_conn_fail {0}, g_nvk_ring_fail {0};
+std::atomic<bool> g_nvk_sock {false};  // layer 手上還有擷取連線：runtime 接手之前要先關掉，同一眼不可以有兩條
+std::atomic<bool> g_nvk_stop {false};  // 決定退回單卡：裝置在下一次送出時關連線、停分眼
+std::atomic<bool> g_nvk_declined {false};  // 已經回過 DualDeclined，之後一直回
+std::string g_nvk_why;  // g_dual_abandon_mu 保護（下一個也是）
+uint32_t g_nvk_reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported;
+
+void nvk_request_stop(const char *why, uint32_t reason) {
+  std::lock_guard lk(g_dual_abandon_mu);
+  if (g_nvk_stop.load(std::memory_order_acquire)) return;
+  g_nvk_why = why;
+  g_nvk_reason = reason;
+  g_nvk_stop.store(true, std::memory_order_release);
+}
+
+// 告訴 server 這一場雙卡沒成。只有 Unsupported 會被記成這款遊戲分不了眼
+void nvk_report_declined(uint32_t reason, const char *why) {
+  static std::atomic<bool> sent {false};
+  if (sent.exchange(true)) return;
+  const LayerCfg &c = layer_cfg();
+  if (c.fd < 0) return;
+  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_layer_report(viple_vr_ipc::LayerState::DualDeclined, (viple_vr_ipc::DegradeReason) reason, (uint32_t) getpid(), why);
+  const ssize_t n = vos::conn_send_nb(c.fd, &m, sizeof m);
+  logfmt("[VIPLE-DUAL-NVK] reported dual-declined to the server (%s: %s)%s", viple_vr_ipc::degrade_reason_name(reason), why, n == (ssize_t) sizeof m ? "" : " - send failed");
+}
+
+// s：一般的狀態。還沒擷取成功就被一般的 split_disable 停掉（DualDegraded）的也要往下判斷：之後由第一張卡送兩眼，靠的是同一個觸發
+// 與連線，那邊壞的話一樣整場零幀，而 runtime 只在 DualDeclined 接手。投影層第一次出現之後等 1500 格（144 Hz 約 10 秒）還沒有任何觸發＝這款遊戲接不上：
+// 開場常先交一陣子還沒畫東西的幀，180 格會在真的開始畫之前就放棄（12-16 Little Nightmares VR）。環建不起來等 180 格；觸發了卻沒有畫面（連不上、
+// 找不到影子…）多給一些時間（連線每 0.5 秒重試一次）。都落在 runtime 的重問視窗內（投影層出現後 2700 幀、每 45 幀問一次）
+uint32_t nvk_state_for_runtime(uint32_t s) {
+  if (g_nvk_declined.load(std::memory_order_acquire)) return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+  if (s != (uint32_t) viple_vr_ipc::LayerState::DualReady && s != (uint32_t) viple_vr_ipc::LayerState::DualDegraded) return s;
+  if (!g_nvk_stop.load(std::memory_order_acquire)) {
+    if (g_nvk_caps.load(std::memory_order_relaxed)) return s;
+    static std::atomic<VipleEyeState *> eye_p {nullptr};
+    static std::atomic<uint64_t> t0 {0};
+    VipleEyeState *eye = eye_p.load(std::memory_order_acquire);
+    if (!eye) {
+      const char *how = "";
+      void *p = vos::eye_state_map(sizeof(VipleEyeState), &how);
+      if (!p) return s;
+      if (((VipleEyeState *) p)->magic != kVipleEyeMagic) {
+        vos::eye_state_unmap(p, sizeof(VipleEyeState));
+        return s;
+      }
+      eye = (VipleEyeState *) p;
+      eye_p.store(eye, std::memory_order_release);
+    }
+    // Linux 的 eye_state 是共用檔，會留著上一個行程的旗標：pid 一定要比
+    if (!(__atomic_load_n(&eye->flags, __ATOMIC_ACQUIRE) & kVipleEyeFlagProj) || eye->pid != (uint32_t) getpid()) return s;
+    const uint64_t t = __atomic_load_n(&eye->frame_tick, __ATOMIC_ACQUIRE);
+    uint64_t b = t0.load(std::memory_order_relaxed);
+    if (!b || t < b) t0.store(b = t ? t : 1, std::memory_order_relaxed);  // 第一次看到投影層，或同一個行程開了新的 session
+    const uint64_t dt = t > b ? t - b : 0;
+    const uint64_t trig = g_nvk_trig.load(std::memory_order_relaxed);
+    const bool conn = g_nvk_conn_ok.load(std::memory_order_relaxed) != 0;
+    static std::atomic<uint64_t> t1 {0};  // 第一次看到觸發的 tick：「觸發了卻沒有畫面」從這裡起算
+    uint64_t b1 = t1.load(std::memory_order_relaxed);
+    if (trig && (!b1 || t < b1)) t1.store(b1 = t ? t : 1, std::memory_order_relaxed);
+    const uint64_t dt1 = trig && t > b1 ? t - b1 : 0;
+    char w[96];
+    if (dt >= 1500 && !trig) {
+      nvk_request_stop("native Vulkan: no capture trigger on the XR swapchain", (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
+    } else if (dt1 >= 180 && !conn && g_nvk_ring_fail.load(std::memory_order_relaxed) && !g_nvk_conn_fail.load(std::memory_order_relaxed)) {
+      // 試過連線就代表環建成過（前幾次失敗、重試成功）：問題在連線，不可以記成這款遊戲分不了眼，留給下面的 900 格判斷
+      nvk_request_stop("native Vulkan: capture ring cannot be created", (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
+    } else if (dt1 >= 900) {
+      const bool unreach = !conn && g_nvk_conn_fail.load(std::memory_order_relaxed) != 0;
+      snprintf(w, sizeof w, unreach ? "native Vulkan: capture connection failed %llu times" : "native Vulkan: %llu capture triggers, no frame sent",
+        (unsigned long long) (unreach ? g_nvk_conn_fail.load(std::memory_order_relaxed) : trig));
+      nvk_request_stop(w, (uint32_t) (unreach ? viple_vr_ipc::DegradeReason::CaptureUnreachable : viple_vr_ipc::DegradeReason::Unsupported));
+    } else return s;
+  }
+  // 連線還開著：等裝置在下一次送出時關掉再交給 runtime（下一次重問；裝置一直沒有送出就不等了）
+  static std::atomic<uint32_t> waited {0};
+  if (g_nvk_sock.load(std::memory_order_acquire) && waited.fetch_add(1) < 3) return s;
+  if (g_nvk_declined.exchange(true)) return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+  std::string why;
+  uint32_t reason;
+  {
+    std::lock_guard lk(g_dual_abandon_mu);
+    why = g_nvk_why, reason = g_nvk_reason;
+  }
+  set_dual_state(viple_vr_ipc::LayerState::DualDeclined, why.c_str());
+  logfmt("[VIPLE-DUAL-NVK] 一幀都沒擷取成功（觸發 %llu 次、連上 %u 次、連不上 %u 次、環建立失敗 %u 次）：%s；交回 runtime 擷取", (unsigned long long) g_nvk_trig.load(),
+    g_nvk_conn_ok.load(), g_nvk_conn_fail.load(), g_nvk_ring_fail.load(), why.c_str());
+  nvk_report_declined(reason, why.c_str());
+  return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+}
+
 // runtime 問狀態（viple_dualgpu_layer_state()）時呼叫：不在任何裝置的情境裡，不可以用 g
 uint32_t dual_state_for_runtime() {
   const uint32_t s = g_dual_state.load(std::memory_order_acquire);
+  if (g_nvk_b.load(std::memory_order_acquire)) return nvk_state_for_runtime(s);
   if (g_dual_b_begun.load(std::memory_order_acquire) || !g_dual_abandon.load(std::memory_order_acquire)) return s;
   if (s != (uint32_t) viple_vr_ipc::LayerState::DualReady) return s;
   // 判定過一次之後，別的裝置（例如晚到的暫時裝置）在 vkCreateDevice 又設回 DualReady 也照回不分眼

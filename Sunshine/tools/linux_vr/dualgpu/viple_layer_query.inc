@@ -82,7 +82,8 @@ void s2b_cb_drop(Cb *c) {
 }
 
 void s2b_seg_begin(Cb *c, QActive &a) {
-  if (a.slot >= 0 || !c->rp_eye || !c->inside_rp || !c->b_recording || !c->b_rp || !c->b_ok || g.verify || g.split_off || g.b_failed) return;
+  // 代用繪圖層（xfb_rp）沒有深度附件，在裡面算的樣本數不對
+  if (a.slot >= 0 || c->xfb_rp || !c->rp_eye || !c->inside_rp || !c->b_recording || !c->b_rp || !c->b_ok || g.verify || g.split_off || g.b_failed) return;
   auto f = fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery");
   if (!f.b || (a.slot = s2b_slot()) < 0) {
     if (g.q_b_none++ == 0) logf("第二張卡開不了 occlusion query，這段只算第一張卡");
@@ -109,6 +110,7 @@ VKAPI_ATTR void VKAPI_CALL BeginQuery(VkCommandBuffer cb, VkQueryPool qp, uint32
   std::lock_guard lk(g.mu);
   hit("vkCmdBeginQuery");
   if (Cb *c = cb_of(cb)) {
+    if (g.nvk_log && c->nvk_rp) nvk_stat(kNvkQuery, 1);
     auto it = g.qps.find(K(qp));
     if (it != g.qps.end() && !it->second.slots.empty()) {
       c->aq.push_back({qp, q, fl, -1});

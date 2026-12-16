@@ -25,9 +25,12 @@ void mvs_env() {
   if (e && e[0]) on = (e[0] == '1' || e[0] == '2') ? 1 : 0, split = e[0] == '2' ? 1 : 0;
   if (mp_mode() != 1) split = 0;
   if (const char *x = vcfg("VIPLE_MIRROR_MVS_EYEDUMP")) {
-    char dir[512] = "";
+    // 從右邊找兩個冒號：Windows 的目錄帶磁碟代號（D:/…），從左邊切會斷在那裡；不帶磁碟代號的話會落在遊戲所在的磁碟
+    const std::string s = x;
+    const size_t c2 = s.rfind(':'), c1 = c2 == std::string::npos || c2 == 0 ? std::string::npos : s.rfind(':', c2 - 1);
     unsigned long long a = 0, b = 0;
-    if (sscanf(x, "%511[^:]:%llu:%llu", dir, &a, &b) == 3) g_mvs.eyedump_dir = dir, g_mvs.eyedump_from = a, g_mvs.eyedump_n = b;
+    if (c1 != std::string::npos && c1 > 0 && sscanf(s.c_str() + c1, ":%llu:%llu", &a, &b) == 2) g_mvs.eyedump_dir = s.substr(0, c1), g_mvs.eyedump_from = a, g_mvs.eyedump_n = b;
+    else if (x[0]) logfmt("MVS：VIPLE_MIRROR_MVS_EYEDUMP=%s 看不懂（要 <目錄>:<起始幀>:<幀數>），不傾印", x);
   }
   g_mvs.split = split;
   g_mvs.on = on;

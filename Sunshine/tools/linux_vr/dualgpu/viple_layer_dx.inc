@@ -120,7 +120,8 @@ struct GenTx {
 // §VR-DUALGPU B5：多 pass 的擷取不停，改成第一張卡送兩眼（mp_present 看到 split_off 就把右眼的擷取環搬到第一張卡），
 // 並回報 server（DualDegraded）：server 記失敗紀錄、通知頭盔。
 // 主機記憶體的影子留著（應用程式手上的指標不能換）。
-void split_disable(const char *why, uint32_t reason) {
+// report＝false：不回報「中途停分眼」，狀態由呼叫端另外處理（viple_layer_nvk.inc：還沒擷取成功過，要交回 runtime）
+void split_disable(const char *why, uint32_t reason, bool report) {
   if (g.split_off || !g.split_viewport) return;
   std::lock_guard lk(g.mu);
   if (g.split_off) return;
@@ -133,7 +134,7 @@ void split_disable(const char *why, uint32_t reason) {
   g.split_off = true;
   g.split_off_why = why;
   logfmt("停用分眼：應用程式用到第二張卡做不到一致結果的功能 %s，這個裝置退成單卡直通（程式照跑）", why);
-  report_degraded(reason, why);
+  if (report) report_degraded(reason, why);
 }
 
 // ---------------------------------------------------------------- descriptor
@@ -246,8 +247,13 @@ void update_sets_b(uint32_t nw, const VkWriteDescriptorSet *writes, uint32_t nc,
     t.ok = true;
     VkWriteDescriptorSet w = writes[i];
     gtx(t, w);
-    if (t.ok) ws.push_back(w);
-    else miss("vkUpdateDescriptorSets.write");
+    if (t.ok) {
+      ws.push_back(w);
+      if (auto *ph = set_rec(writes[i].dstSet)->vs_php; ph && !ph->empty()) {  // 這幾格在 B 上不再是空 descriptor
+        const uint32_t k0 = w.dstBinding * 4096 + w.dstArrayElement;
+        std::erase_if(*ph, [&](uint32_t k) { return k >= k0 && k < k0 + w.descriptorCount; });
+      }
+    } else miss("vkUpdateDescriptorSets.write");
   }
   std::vector<VkCopyDescriptorSet> cs;
   for (uint32_t i = 0; i < nc; i++) {
@@ -255,8 +261,21 @@ void update_sets_b(uint32_t nw, const VkWriteDescriptorSet *writes, uint32_t nc,
     VkCopyDescriptorSet c = copies[i];
     c.srcSet = t.h(c.srcSet);
     c.dstSet = t.h(c.dstSet);
-    if (t.ok) cs.push_back(c);
-    else miss("vkUpdateDescriptorSets.copy");
+    if (t.ok) {
+      cs.push_back(c);
+      auto *sp = set_rec(copies[i].srcSet)->vs_php;
+      auto *&dp = set_rec(copies[i].dstSet)->vs_php;
+      if ((sp && !sp->empty()) || (dp && !dp->empty())) {  // 空 descriptor 也跟著搬
+        const uint32_t k0 = c.srcBinding * 4096 + c.srcArrayElement, d0 = c.dstBinding * 4096 + c.dstArrayElement;
+        std::vector<uint32_t> mv;
+        if (sp)
+          for (uint32_t k : *sp)
+            if (k >= k0 && k < k0 + c.descriptorCount) mv.push_back(k - k0 + d0);
+        if (!dp) dp = new std::vector<uint32_t>;
+        std::erase_if(*dp, [&](uint32_t k) { return k >= d0 && k < d0 + c.descriptorCount; });
+        dp->insert(dp->end(), mv.begin(), mv.end());
+      }
+    } else miss("vkUpdateDescriptorSets.copy");
   }
   if (!ws.empty() || !cs.empty()) g.B.update_sets(g.dev_b, (uint32_t) ws.size(), ws.data(), (uint32_t) cs.size(), cs.data());
 }
@@ -459,6 +478,8 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
   Cb *c = cb_of(cb);
   if (rptime_cfg() && c) rptime_exec_cmds(c, n, cbs);
   std::vector<VkCommandBuffer> bs;
+  // 原生 Vulkan：第二張卡這一層沒有 begin 時，次級的內容會在 render pass 外執行（見 CmdBeginRP 的 Xid 31），不送
+  const bool b_go = c && c->b_recording && f.b && !(g.nvk && c->skip_rp > 0);
   for (uint32_t i = 0; i < n; i++) {
     Cb *s = cb_of(cbs[i]);
     if (auto w = g.s1b_cbw.find(K(cbs[i])); w != g.s1b_cbw.end() && !w->second.empty()) {
@@ -477,8 +498,14 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
     int slot = s->cur >= 0 ? s->cur : s->sent_slot;
     if (slot < 0 || slot >= s->ring_n || s->ring_st[slot] == 1) {
       miss("vkCmdExecuteCommands.slot");
+      if (g.nvk_log) nvk_exec_sec(c, s, false);
       continue;
     }
+    if (g.nvk && b_go && !nvk_sec_idle(s, slot)) {  // 第二張卡等不到：這一條不送
+      nvk_exec_sec(c, s, false);
+      continue;
+    }
+    if (g.nvk_log) nvk_exec_sec(c, s, b_go);
     bs.push_back(s->ring[slot]);
     c->exec.push_back({K(cbs[i]), slot});
     s->ring_st[slot] = 4;
@@ -487,7 +514,8 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
     s->b = VK_NULL_HANDLE;
     s->cur = -1;
   }
-  if (c && c->b_recording && !bs.empty() && f.b) bq_drain(), f.b(c->b, (uint32_t) bs.size(), bs.data());
+  if (g.nvk_log) nvk_stat(kNvkSecondary, n);
+  if (b_go && !bs.empty()) bq_drain(), f.b(c->b, (uint32_t) bs.size(), bs.data());
   f.a(cb, n, cbs);
 }
 
@@ -508,6 +536,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCPool(VkDevice dev, VkCommandPool pool, VkCo
         for (int i = 0; i < c.ring_n; i++)
           if (c.ring_st[i] == 1 || c.ring_st[i] == 2) c.ring_st[i] = 0;
         c.b = VK_NULL_HANDLE;
+        exec_unref(c);
         c.cur = c.sent_slot = -1;
         c.b_recording = false;
       }
@@ -546,6 +575,7 @@ VKAPI_ATTR VkResult VKAPI_CALL SetDbgName(VkDevice dev, const VkDebugUtilsObject
   auto f = (PFN_vkSetDebugUtilsObjectNameEXT) g.next_gdpa(dev, "vkSetDebugUtilsObjectNameEXT");
   return f ? f(dev, ni) : VK_SUCCESS;
 }
+#include "viple_layer_xfb.inc"
 #include "viple_gen_fn.inc"
 
 void gen_destroy_b(VkDevice db) {
@@ -563,6 +593,10 @@ struct HookDx {
   PFN_vkVoidFunction fn;
 };
 const HookDx kDxHooks[] = {
+    {"vkGetImageMemoryRequirements2", (PFN_vkVoidFunction) Ent<ImgReq2>::call},  // 不是 nvk 就直接往下（viple_layer_nvk.inc）
+    {"vkGetImageMemoryRequirements2KHR", (PFN_vkVoidFunction) Ent<ImgReq2>::call},
+    {"vkGetBufferMemoryRequirements2", (PFN_vkVoidFunction) Ent<BufReq2>::call},
+    {"vkGetBufferMemoryRequirements2KHR", (PFN_vkVoidFunction) Ent<BufReq2>::call},
     {"vkCreateDescriptorUpdateTemplate", (PFN_vkVoidFunction) Ent<CreateTmpl>::call},
     {"vkCreateDescriptorUpdateTemplateKHR", (PFN_vkVoidFunction) Ent<CreateTmpl>::call},
     {"vkDestroyDescriptorUpdateTemplate", (PFN_vkVoidFunction) Ent<DestroyTmpl>::call},
@@ -585,6 +619,11 @@ const HookDx kDxHooks[] = {
     {"vkGetBufferDeviceAddressEXT", (PFN_vkVoidFunction) Ent<GetBda>::call},
     {"vkCmdBeginQuery", (PFN_vkVoidFunction) Ent<BeginQuery>::call},
     {"vkCmdEndQuery", (PFN_vkVoidFunction) Ent<EndQuery>::call},
+    {"vkCmdBindTransformFeedbackBuffersEXT", (PFN_vkVoidFunction) Ent<CmdBindXfb>::call},
+    {"vkCmdBeginTransformFeedbackEXT", (PFN_vkVoidFunction) Ent<CmdBeginXfb>::call},
+    {"vkCmdEndTransformFeedbackEXT", (PFN_vkVoidFunction) Ent<CmdEndXfb>::call},
+    {"vkCmdBeginQueryIndexedEXT", (PFN_vkVoidFunction) Ent<BeginQueryIdx>::call},
+    {"vkCmdEndQueryIndexedEXT", (PFN_vkVoidFunction) Ent<EndQueryIdx>::call},
     {"vkCmdBeginRenderPass2", (PFN_vkVoidFunction) Ent<BeginRP2>::call},
     {"vkCmdBeginRenderPass2KHR", (PFN_vkVoidFunction) Ent<BeginRP2>::call},
     {"vkCmdEndRenderPass2", (PFN_vkVoidFunction) Ent<EndRP2>::call},

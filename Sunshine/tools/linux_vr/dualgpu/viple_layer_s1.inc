@@ -161,10 +161,12 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
     return true;
   }
   if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
+  if (g.nvk && !c->aq.empty()) side = 2;  // 傳統 render pass 不在第二張卡開 occlusion query 段，第一張卡要畫整張樣本數才完整
   // VERIFY=A：A 畫整張、B 只畫右半；VERIFY=B：B 畫整張、A 只畫左半
   *to_a = side != 1 || g.verify == 1;
   if (c->bneed) bind_flush(c, *to_a, c->b_recording && c->b_ok && c->skip_rp == 0 && (side != 0 || g.verify == 2));
   const bool b_can = c->b_recording && c->b_ok && c->skip_rp == 0;  // 綁定失敗會讓 b_ok 變成 false，所以在 flush 之後才看
+  if (c->xfb_on && !b_can) c->xfb_miss = "進行中有 draw 沒辦法在第二張卡錄";  // viple_layer_xfb.inc
   // occlusion query 期間跨中線的 draw：每張卡只畫自己那一半，兩邊的樣本數相加才不會重複算。
   // §SBS-ISR：instanced stereo 的 draw 也夾（b_can 要在 flush 之後才準：B 錄不了就不夾，A 照畫整張）
   // VERIFY=A（g.verify==1）：A 畫整張當參考、只夾 B；VERIFY=B：只夾 A
@@ -180,10 +182,13 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
       }
     }
   }
-  const bool clip = isr_clip || (!c->aq.empty() && c->rp_eye && side == 2 && s2b_clip(c));
+  // 只屬於一眼的繪圖層不夾：那裡 side==2 是 transform feedback 要兩張卡都算，夾成半邊那一眼的畫面會缺一半（樣本數偏大＝偏向看得到）
+  const bool xfb_one = c->xfb_on && c->mp_side != 2;
+  const bool clip = isr_clip || (!c->aq.empty() && c->rp_eye && side == 2 && !xfb_one && s2b_clip(c));
   if (c->clip_dirty && !clip) s2b_unclip(c);
   if (side == 1 && !b_can && g.lost_right++ < 4) logf("右眼的 draw 沒辦法在第二張卡錄（狀態不完整），這一筆右眼會缺");
   *to_b = b_can && (side != 0 || g.verify == 2);
+  if (g.nvk && side != 2 && c->is_secondary) c->nvk_one |= 4;  // 執行時要核對（nvk_exec_sec）
   if (g_mp.mode > 0) {
     c->mp_draws++;
     g_mp.n_side[*to_a && *to_b ? 2 : (*to_b ? 1 : 0)]++;

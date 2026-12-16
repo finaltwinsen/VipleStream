@@ -334,6 +334,14 @@ void ep_bind(Cb *c, const BindRec &r) {
   if (!ep_active() || !c || r.kind != 0) return;
   EpFr *cur = ep_fr(c->ep_cur);
   if (!g_ep.n_open && !cur) return;
+  if (c->xfb_rp) {
+    // transform feedback 的代用繪圖層：B 沒有附件，fragment 取樣的不算讀；頂點側看得到的影像會影響輸出，照樣算
+    for (uint32_t i = 0; i < r.n && i < 8 && r.first + i < c->xfb_sets; i++) {
+      if (!r.sets[i]) continue;
+      set_pre_imgs(*set_rec(r.sets[i]), [&](uint64_t img) { ep_read_key(c, img, "transform feedback 的頂點側取樣"); });
+    }
+    return;
+  }
   if (c->skip_rp > 0 || c->ep_cur == kEpSkipCtx || (r.bp == VK_PIPELINE_BIND_POINT_GRAPHICS && r.vs_seq != c->vs_seq)) return;
   for (uint32_t i = 0; i < r.n && i < 8; i++) {
     if (!r.sets[i]) continue;

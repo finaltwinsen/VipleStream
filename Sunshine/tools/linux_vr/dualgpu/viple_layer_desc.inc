@@ -177,6 +177,7 @@ bool set_build(SetRec &r, int card) {
       if (!r.px->b || !r.dsl->b) return miss("vkAllocateDescriptorSets"), false;
       r.b = r.px->b->take();
       *r.b = VK_NULL_HANDLE;
+      if (r.vs_php) r.vs_php->clear();
       r.px->used = alloc = true;
     }
     r.used = true;
@@ -228,6 +229,20 @@ void set_arena_imgs(SetRec &r, std::vector<uint32_t> &seen, F fn, bool with_dep 
         if (v && (st || (v->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || (with_dep && dep))) fn(key, st, v->ref(), dep);
       }
     });
+}
+// set 裡光柵化之前的 stage 看得到的影像（render target 類）。fn(影像鍵)
+template <class F>
+void set_pre_imgs(SetRec &s, F fn) {
+  if (!s.px || !s.dsl || s.dsl->pre_img.empty()) return;
+  const auto &pre = s.dsl->pre_img;
+  auto see = [&](uint32_t key, uint64_t img) {
+    if (std::find(pre.begin(), pre.end(), key / 4096u) != pre.end()) fn(img);
+  };
+  std::vector<uint32_t> seen;
+  set_arena_imgs(s, seen, [&](uint32_t key, bool, const ImgSub &x, bool) { see(key, x.img); }, true);
+  if (s.imgs)
+    for (auto &e : *s.imgs)
+      if (std::find(seen.begin(), seen.end(), e.key) == seen.end()) see(e.key, e.sub.img);
 }
 // 走訪 set 裡值得記的影像（storage image、取樣的 color attachment）。fn(是不是 storage, 影像子範圍)
 void set_each_img(VkDescriptorSet s, const std::function<void(bool, const ImgSub &)> &fn) {
@@ -316,6 +331,7 @@ void set_init(SetRec *r, DPoolX *px, DslX *d) {
   r->used = false;
   r->full = true;
   r->vs_phn = 0;
+  if (r->vs_php) r->vs_php->clear();
   if (r->imgs) r->imgs->clear();
 }
 
@@ -488,6 +504,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDSL(VkDevice dev, const VkDescriptorSetLayo
     auto &b = ci->pBindings[i];
     const int t = pool_tslot(b.descriptorType);
     if (t < 0 || !b.descriptorCount) continue;
+    if (desc_is_img(b.descriptorType) && (b.stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS & ~(VkShaderStageFlags) VK_SHADER_STAGE_FRAGMENT_BIT)) d->pre_img.push_back(b.binding);
     uint32_t k = 0;
     while (k < d->n && d->cnt[k].t != t) k++;
     if (k == d->n) d->cnt[d->n++] = {t, 0};
@@ -693,6 +710,10 @@ void bind_emit(Cb *c, const BindRec &r, bool on_b) {
     if (!r.sets[i]) continue;
     ok = set_build(*set_rec(r.sets[i]), 1);
     if (ok && !vs_ph_ctx()) vs_ph_hit(*set_rec(r.sets[i]));
+    // 頂點側看得到的影像在 B 上是空的或舊的：B 算出來的 transform feedback 輸出會和 A 不同（viple_layer_xfb.inc）。
+    // 已經被後面的綁定蓋掉的不看：這裡會把欠著的綁定全部補送，舊的也在裡面
+    if (ok && c->xfb_on && r.first + i < c->xfb_sets && r.first + i < 8 && c->gsets[r.first + i] == r.sets[i])
+      if (const char *why = xfb_set_bad(*set_rec(r.sets[i]), nullptr)) c->xfb_miss = why;
     bs[i] = set_rec(r.sets[i])->b;
   }
   vs_bind_ctx(nullptr, nullptr);
@@ -716,9 +737,12 @@ void bind_flush(Cb *c, bool a, bool b) {
   uint8_t left = 0;
   for (uint32_t i = 0; i < c->nbind; i++) {
     BindRec &r = c->binds[c->bord[i]];
-    if (r.need & m & 1) bind_emit(c, r, false);
-    if (r.need & m & 2) bind_emit(c, r, true);
-    r.need &= (uint8_t) ~m;
+    uint8_t k = m;
+    // transform feedback 的代用繪圖層會放空 descriptor：compute 用的 set 留著，之後 dispatch 要用時才照正常的方式編（快滿時照舊全送）
+    if (c->xfb_rp && !r.kind && c->nbind < 16 && (r.v2 ? !(r.stages & VK_SHADER_STAGE_ALL_GRAPHICS) : r.bp == VK_PIPELINE_BIND_POINT_COMPUTE)) k &= 1;
+    if (r.need & k & 1) bind_emit(c, r, false);
+    if (r.need & k & 2) bind_emit(c, r, true);
+    r.need &= (uint8_t) ~k;
     left |= r.need;
   }
   c->bneed = left;

@@ -129,7 +129,8 @@ for c in root.find('commands'):
         continue
     cmds[c.find('proto/name').text] = c
 
-DRAW = {'vkCmdDrawIndirect', 'vkCmdDrawIndexedIndirect', 'vkCmdDrawIndirectCount', 'vkCmdDrawIndexedIndirectCount', 'vkCmdDrawMultiEXT', 'vkCmdDrawMultiIndexedEXT'}
+DRAW = {'vkCmdDrawIndirect', 'vkCmdDrawIndexedIndirect', 'vkCmdDrawIndirectCount', 'vkCmdDrawIndexedIndirectCount', 'vkCmdDrawMultiEXT', 'vkCmdDrawMultiIndexedEXT',
+        'vkCmdDrawIndirectByteCountEXT'}
 DISP = {'vkCmdDispatchIndirect', 'vkCmdDispatchBase'}
 CREATE = {'vkCreateBufferView': 'g.gen_obj[0]', 'vkCreateEvent': 'g.gen_obj[1]', 'vkCreateSamplerYcbcrConversion': 'g.gen_obj[2]', 'vkCreateRenderPass2': 'g.rps'}
 DESTROY = {'vkDestroyBufferView': 'g.gen_obj[0]', 'vkDestroyEvent': 'g.gen_obj[1]', 'vkDestroySamplerYcbcrConversion': 'g.gen_obj[2]'}
@@ -144,7 +145,6 @@ MORE = {'vkCmdSetDeviceMask', 'vkCmdDispatchBase', 'vkCmdSetRenderingAttachmentL
         'vkCmdPushConstants2', 'vkCmdPushDescriptorSet'}
 DISABLE = {'vkCmdBindDescriptorBufferEmbeddedSamplers2EXT', 'vkCmdBindDescriptorBufferEmbeddedSamplersEXT', 'vkCmdBindDescriptorBuffersEXT', 'vkCmdBindResourceHeapEXT', 'vkCmdBindSamplerHeapEXT',
            'vkCmdPushDataEXT', 'vkCmdSetDescriptorBufferOffsets2EXT', 'vkCmdSetDescriptorBufferOffsetsEXT',
-           'vkCmdBeginTransformFeedbackEXT', 'vkCmdEndTransformFeedbackEXT', 'vkCmdBindTransformFeedbackBuffersEXT', 'vkCmdDrawIndirectByteCountEXT', 'vkCmdBeginQueryIndexedEXT', 'vkCmdEndQueryIndexedEXT',
            'vkQueueBindSparse', 'vkCopyMemoryToImage', 'vkCopyImageToMemory', 'vkCopyImageToImage', 'vkTransitionImageLayout', 'vkGetDescriptorEXT',
            'vkWriteResourceDescriptorsEXT', 'vkWriteSamplerDescriptorsEXT', 'vkGetImageViewHandleNVX', 'vkGetImageViewAddressNVX',
            'vkCmdBeginConditionalRenderingEXT', 'vkCmdEndConditionalRenderingEXT'}
@@ -231,6 +231,7 @@ for name, c in cmds.items():
         visit(ps[1].type)
         b += ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  ensure_b();', '  VkResult r = %s(%s);' % (A, call),
               '  if (r == VK_SUCCESS) { obj_new(3, K(*%s)); cs_note_bv(K(*%s), %s); }' % (out, out, ci) if name == 'vkCreateBufferView' else '',
+              '  if (r == VK_SUCCESS && g.nvk_log) nvk_note_rp2(K(*%s), %s);' % (out, ci) if name == 'vkCreateRenderPass2' else '',  # 原生 Vulkan 引擎：記下 render pass 的內容（viple_layer_nvk.inc）
               '  if (r == VK_SUCCESS && g.dev_b) {', '    GenTx t;', '    %s bh = VK_NULL_HANDLE;' % ps[3].type, '    auto *bi = t.arr(%s, 1);' % ci, '    auto f = %s;' % B,
               '    if (t.ok && f && f(g.dev_b, bi, nullptr, &bh) == VK_SUCCESS) %s[K(*%s)] = K(bh);' % (CREATE[name], out), '    else miss("%s");' % name, '  }', '  return r;']
     elif name in DESTROY:

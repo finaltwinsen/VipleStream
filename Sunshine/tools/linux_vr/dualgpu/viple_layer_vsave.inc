@@ -93,18 +93,19 @@ thread_local Cb *t_vs_c = nullptr;  // 這條執行緒最近在錄的 command bu
 // §DUAL-TAINT（2026-12-14）：B 這一幀會讀到沒有內容（或不完整）的影像。開場時這類事件集中出現（旁觀鏡頭判斷的影像其實是
 // 陰影圖、延後配置的 RT 第一次被讀、clear 補不到），那一幀右眼畫成別的樣子，兩眼對不上。記在正在錄的 command buffer 上，
 // 送出時收集、擷取時決定這一幀要不要送（VIPLE_MIRROR_TAINT_DROP，預設開：兩眼都不送，server 沿用上一對）。
-enum : uint32_t { kTaintRevoke = 1, kTaintReadEmpty = 2, kTaintLoadFirst = 4, kTaintClrLost = 8, kTaintMatFail = 16, kTaintXferSkip = 32, kTaintWarm = 64 };
+enum : uint32_t { kTaintRevoke = 1, kTaintReadEmpty = 2, kTaintLoadFirst = 4, kTaintClrLost = 8, kTaintMatFail = 16, kTaintXferSkip = 32, kTaintWarm = 64, kTaintXfb = 128 };
 thread_local bool t_vs_write = false;  // vs_need 這次是要整張寫（copy 的目的）：不算讀到空內容
 void vs_taint(Cb *c, uint32_t why) {
   Cb *w = c ? c : t_vs_c;
   if (w && w->b_recording) w->vs_taint |= why;
   else g_vs_taint_glob.fetch_or(why, std::memory_order_relaxed);
 }
+void vs_taint_xfb(Cb *c) { vs_taint(c, kTaintXfb); }
 std::string vs_taint_names(uint32_t t) {
   static const char *n[] = {"旁觀鏡頭影像改回兩張卡（這次讀到空的）", "延後配置的影像第一次被讀", "第一次當 attachment 就 LOAD", "clear 沒補到", "B 配置失敗", "copy 來源在 B 上沒內容",
-    "第一幀 B 不畫"};
+    "第一幀 B 不畫", "transform feedback 沒在 B 做"};
   std::string o;
-  for (int i = 0; i < 7; i++)
+  for (int i = 0; i < 8; i++)
     if (t & (1u << i)) o += o.empty() ? n[i] : std::string("、") + n[i];
   return o;
 }
@@ -175,6 +176,7 @@ bool vs_aonly(const Img &im) {
 
 // AllocMem：影像專屬的記憶體要不要在 B 先不配。回 true＝已登記延後（B 上這張影像沒有記憶體，Img::b 先藏起來）
 bool vs_defer_alloc(uint64_t img_key, VkDeviceSize sz, uint32_t ty) {
+  if (g.nvk) return false;  // 延後配置補做 layout／clear 只接在 dynamic rendering 上
   if (mp_mode() != 1 || !g.out_local || g.split_off || !g.dev_b || !vs_no_replay()) return false;
   const bool lazy = vs_lazy_on(), spec = vs_spec_on();
   if (!lazy && !spec) return false;
@@ -330,7 +332,10 @@ bool vs_materialize(uint64_t key, const char *why) { return vs_materialize(key, 
 bool vs_need(uint64_t key, Img &im, const char *why, Cb *c, VkImageLayout lay) {
   if (im.vs != 1) return im.b != VK_NULL_HANDLE;
   // §DUAL-TAINT：B 要讀（不是整張寫、也不是當 attachment）一張 B 上從沒畫過的影像：這一幀 B 讀到空內容
-  if (!t_vs_write && strcmp(why, "attachment") != 0) vs_taint(c, im.vs_spec && !im.vs_need ? kTaintRevoke : kTaintReadEmpty);
+  if (!t_vs_write && strcmp(why, "attachment") != 0) {
+    vs_taint(c, im.vs_spec && !im.vs_need ? kTaintRevoke : kTaintReadEmpty);
+    im.b_old = true;  // 這裡配出來的是空的，等 B 自己畫過才算有內容
+  }
   if (im.vs_spec && !im.vs_need) {
     im.vs_need = true;
     g_vs.revoke++;
@@ -399,6 +404,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearDS(VkCommandBuffer cb, VkImage image, VkImage
   if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && vs_clear(image, nullptr, v)) {
     ep_clear(c, image, n, ranges);
+    xfb_note_clear(image, n, ranges);
     auto it = g.images.find(K(image));
     if (it == g.images.end() || !it->second.b || !f.b || !v) b_state_bad(c, "vkCmdClearDepthStencilImage");
     else if (n <= 4) {  // 編進第二張卡的錄製佇列（參數照值複製）
@@ -425,6 +431,7 @@ bool vs_need_view(const View &v, const char *why) {
 bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why);
 bool vs_xfer(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why) {
   const bool r = vs_xfer0(c, src, dst, dst_layout, why);
+  xfb_note_xfer(src, dst, r);
   if (r) ep_xfer(c, src, dst);  // B 照做的 copy：讀了 §EP-SKIP 追蹤中的輸出（viple_layer_ep.inc）
   return r;
 }
@@ -515,8 +522,9 @@ bool vs_null_ok() {
 // B 不畫的繪圖層（左眼、旁觀鏡頭）裡綁的 set 不會被 B 的 draw 送出，會一直留到下一個 B 要畫的 draw 才一起送；
 // 那時它們多半已經被那一層自己的綁定蓋掉，沒蓋掉的也不一定用得到。這種 set 裡 B 上還沒配置的影像放空 descriptor，
 // 不當成 B 要讀（不配置、不改回兩張卡都畫），並記在 set 上；之後 B 要畫的繪圖層又綁到同一個 set 時才當成 B 要讀。
+// transform feedback 的代用繪圖層（xfb_rp）也算：那一層 B 沒有附件，畫面用的取樣結果沒有人看，不可以因此配置影像、把旁觀鏡頭改回兩張卡都畫。
 void vs_bind_ctx(Cb *c, const BindRec *r) {
-  t_vs_left = c && r && !g.vs_lazy.empty() && (c->skip_rp > 0 || (r->bp == VK_PIPELINE_BIND_POINT_GRAPHICS && r->vs_seq != c->vs_seq));
+  t_vs_left = c && r && !g.vs_lazy.empty() && (c->skip_rp > 0 || c->xfb_rp || (r->bp == VK_PIPELINE_BIND_POINT_GRAPHICS && r->vs_seq != c->vs_seq));
 }
 bool vs_ph_ctx() { return (t_vs_left || t_vs_settle) && vs_null_ok(); }
 // 真的要畫的綁定用到放過空 descriptor 的 set：那些影像 B 要讀，改回兩張卡都畫（這一次 B 讀到空 descriptor）
@@ -532,12 +540,14 @@ void vs_ph_hit(SetRec &r) {
 }
 // 延後寫入的 descriptor 段落要編給 B 之前：取樣到的影像在 B 上配置好；留下來的綁定則放空 descriptor（記在 set 上）
 void vs_desc_seg(SetRec &r, const uint64_t *A, uint32_t sg) {
-  if (g.vs_lazy.empty()) return;
+  if (g.vs_lazy.empty() && !(r.vs_php && !r.vs_php->empty())) return;
   const bool ph = vs_ph_ctx();
   seg_each(A, sg, [&](const DescRaw &x, const uint64_t *q) {
     if (!desc_is_img(x.type)) return;
     for (uint32_t i = 0; i < x.count; i++) {
       const uint64_t v = q[i * 3 + 1];
+      const uint32_t key = x.binding * 4096u + x.elem + i;
+      if (r.vs_php && !r.vs_php->empty()) std::erase(*r.vs_php, key);  // 這一格改寫了：是不是空的重新看
       if (!v) continue;
       View *vw = g.views.get(v);
       if (!vw || vw->b) continue;
@@ -546,6 +556,10 @@ void vs_desc_seg(SetRec &r, const uint64_t *A, uint32_t sg) {
       if (ph) {
         if (r.vs_phn < 4) r.vs_ph[r.vs_phn] = it->first;
         if (r.vs_phn < 255) r.vs_phn++;
+        if (r.dsl && std::find(r.dsl->pre_img.begin(), r.dsl->pre_img.end(), x.binding) != r.dsl->pre_img.end()) {
+          if (!r.vs_php) r.vs_php = new std::vector<uint32_t>;
+          r.vs_php->push_back(key);
+        }
         g_vs.ph_n++;
       } else vs_need(it->first, it->second, "descriptor 取樣", nullptr, VK_IMAGE_LAYOUT_UNDEFINED);
     }
@@ -672,7 +686,7 @@ void vs_rp_need(Cb *c, const VkRenderingInfo *info) {
   const int n = vs_rp_atts(info, at, 12);
   for (int i = 0; i < n; i++) {
     if (at[i].im->vs != 1) continue;
-    if (at[i].load) vs_taint(c, kTaintLoadFirst);  // §DUAL-TAINT
+    if (at[i].load) vs_taint(c, kTaintLoadFirst), at[i].im->b_old = true;  // §DUAL-TAINT
     if (at[i].load && g_vs.load_first++ < 8)
       logfmt("[VIPLE-VRAM] 影像 %llx %ux%u 在 B 第一次用就要 LOAD（B 上沒有之前的內容，和以前 B 沒畫過時一樣）", (unsigned long long) at[i].key, at[i].im->w, at[i].im->h);
     vs_need(at[i].key, *at[i].im, "attachment", c, at[i].lay);
