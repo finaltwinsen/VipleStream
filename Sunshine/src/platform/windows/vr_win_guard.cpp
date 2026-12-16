@@ -164,7 +164,9 @@ namespace platf::win_vr {
   std::string oddeye_dxvk_conf(bool hide_nvidia_gpu) {
     // DXVK 預設把 NVIDIA 偽裝成 AMD（避免遊戲以為有 NVAPI）；桌球看到 AMD 會走別的路徑、球桌變白（12-08 host 實測）
     return std::string("# Placed by VipleStream for a VR session; removed when the session ends.\n") +
-           "dxgi.hideNvidiaGpu = " + (hide_nvidia_gpu ? "True" : "False") + "\n";
+           "dxgi.hideNvidiaGpu = " + (hide_nvidia_gpu ? "True" : "False") + "\n" +
+           // 桌面上的鏡像視窗不等螢幕更新：頭盔的節拍由 runtime 給，遊戲若把 Present 設成垂直同步，會被主機螢幕拖慢
+           "dxgi.syncInterval = 0\n";
   }
 
   namespace {

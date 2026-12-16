@@ -389,6 +389,7 @@ namespace {
     XrSwapchainCreateInfo ci;
     VkImage images[kSwapchainImages] {};
     VkDeviceMemory mems[kSwapchainImages] {};
+    VkFormat vk_image_format = VK_FORMAT_UNDEFINED;  // D3D11：DXVK 建影像時實際用的格式（sRGB 的 swapchain 底下是 UNORM）；UNDEFINED＝同 vk_format
     VkFormat vk_format = VK_FORMAT_UNDEFINED;  // 影像的 Vulkan 格式（Vulkan binding＝ci.format；D3D11 binding 由 DXGI 格式換算）
     bool depth = false;
 #if defined(_WIN32)
@@ -602,6 +603,7 @@ namespace {
     uint32_t swapchain_count = 0;
     uint32_t color_swapchain_count = 0;
     uint64_t frame_seq = 0;  // 寫進 eye_state.frame_tick，與合成程式的 tick 對齊
+    uint64_t layer_requery_from = 0;  // §DUAL-ABANDON：第一個顏色 swapchain 建立時的 frame_seq（§VR-DUAL-LATEDECLINE 的重問從這裡起算）
     // 動作系統
     bool attached = false;
     XrPath profile = XR_NULL_PATH;  // attach 時選中的互動設定檔（touch 或 simple）；沒有可用的就是 0
@@ -1000,8 +1002,11 @@ namespace {
   // ---------------------------------------------------------------- instance
 
 #if defined(_WIN32)
-  const char *const kExtensions[] = {"XR_KHR_vulkan_enable", "XR_KHR_D3D11_enable", "XR_KHR_win32_convert_performance_counter_time"};
-  const uint32_t kExtensionVersions[] = {8, XR_KHR_D3D11_enable_SPEC_VERSION, XR_KHR_win32_convert_performance_counter_time_SPEC_VERSION};
+  // XR_KHR_D3D12_enable 只是列出來，這個 runtime 不接 D3D12（要圖形需求或開場次時回錯誤）。Meta 的 OVRPlugin 在載入時固定用
+  // vulkan＋D3D11＋D3D12 三個擴充試建一次 instance，少一個就失敗，而它沒處理這個失敗：函式表留空，之後攔到的 xrPollEvent
+  // 呼叫空指標，遊戲開場就當掉（12-16 的 Sword Trip）。SteamVR 三個都有列。
+  const char *const kExtensions[] = {"XR_KHR_vulkan_enable", "XR_KHR_D3D11_enable", "XR_KHR_win32_convert_performance_counter_time", "XR_KHR_D3D12_enable"};
+  const uint32_t kExtensionVersions[] = {8, XR_KHR_D3D11_enable_SPEC_VERSION, XR_KHR_win32_convert_performance_counter_time_SPEC_VERSION, 9};
 #else
   const char *const kExtensions[] = {"XR_KHR_vulkan_enable", "XR_KHR_convert_timespec_time"};
   const uint32_t kExtensionVersions[] = {8, 1};
@@ -1354,6 +1359,13 @@ namespace {
     return XR_SUCCESS;
   }
 
+  // 見 kExtensions：擴充有列、實際不支援。第三個參數是 XrGraphicsRequirementsD3D12KHR *，不碰它，也就不必引入 d3d12.h
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetD3D12GraphicsRequirementsKHR(XrInstance instance, XrSystemId, void *) {
+    CHECK_INSTANCE(instance);
+    logf("xrGetD3D12GraphicsRequirementsKHR: 這個 runtime 不支援 D3D12 的場次 -> XR_ERROR_SYSTEM_INVALID");
+    return XR_ERROR_SYSTEM_INVALID;
+  }
+
   // DXGI 格式 → 建貼圖用的格式與擷取用的 Vulkan 格式。有 sRGB／線性兩種 view 的格式建成 TYPELESS（Windows 上 runtime 的
   // 慣例，hello_xr 等程式建 RTV／SRV 時都會指定格式；OpenComposite 只用 CopySubresourceRegion），擷取的平面層才能用 UNORM view 取樣。
   struct DxgiFormatInfo {
@@ -1408,6 +1420,16 @@ namespace {
 #endif
     }
 #if defined(_WIN32)
+    // 只有真的要開場次的遊戲才做；暫時建 instance 查資料的程式不動
+    static std::once_flag timing_once;
+    std::call_once(timing_once, [] { logf("[VIPLE-XR-TIMER] process timer resolution: %s", plat::set_vr_process_timing()); });
+    // §NVAPI-PIN：見 pin_module_when_loaded()。讀取中可能還沒開始呼叫 NVAPI，所以找 5 分鐘
+    static std::once_flag nvapi_once;
+    std::call_once(nvapi_once, [] {
+      std::thread([] {
+        if (plat::pin_module_when_loaded(L"nvwgf2umx.dll", 300000)) logf("[VIPLE-XR-NVAPI] nvwgf2umx.dll is loaded on demand by NVAPI; keeping it loaded");
+      }).detach();
+    });
     if (gb && gd) {
       logf("xrCreateSession: 同時帶了 Vulkan 與 D3D11 graphics binding");
       return XR_ERROR_VALIDATION_FAILURE;
@@ -1876,6 +1898,7 @@ namespace {
         return XR_ERROR_RUNTIME_FAILURE;
       }
       vk_reported = (int) vci.format;
+      sc->vk_image_format = vci.format;
     }
     logf("xrCreateSwapchain(D3D11) dxgi=%lld create=%d bind=0x%x -> DXVK VkImage format=%d layout=%d（擷取用 vk=%d）", (long long) ci->format, (int) td.Format, td.BindFlags,
       vk_reported, (int) first_layout, (int) fi->vk);
@@ -1905,6 +1928,7 @@ namespace {
         sc->eye_role = sc->depth ? -1 : (int) s->color_swapchain_count++;
         s->swapchains.push_back(sc);
         if (g_eye && sc->eye_role >= 0) __atomic_store_n(&g_eye->color_swapchains, s->color_swapchain_count, __ATOMIC_RELEASE);
+        if (sc->eye_role == 0) s->layer_requery_from = s->frame_seq;  // §DUAL-ABANDON：只看這一場的第一個顏色 swapchain
         if (sc->eye_role >= 0) eye_add_images(sc->images, kSwapchainImages, ci->width, ci->height, ci->arraySize ? ci->arraySize : 1, (uint32_t) sc->vk_format, inst->cfg.layer_capture);
       }
       logf("xrCreateSwapchain #%u %ux%u fmt=%lld xrUsage=0x%llx array=%u samples=%u mips=%u", sc->id, ci->width, ci->height,
@@ -1983,6 +2007,7 @@ namespace {
       sc->eye_role = is_depth(ci->format) ? -1 : (int) s->color_swapchain_count++;
       s->swapchains.push_back(sc);
       if (g_eye && sc->eye_role >= 0) __atomic_store_n(&g_eye->color_swapchains, s->color_swapchain_count, __ATOMIC_RELEASE);
+      if (sc->eye_role == 0) s->layer_requery_from = s->frame_seq;  // §DUAL-ABANDON：只看這一場的第一個顏色 swapchain
       if (sc->eye_role >= 0) eye_add_images(sc->images, kSwapchainImages, ci->width, ci->height, ci->arraySize ? ci->arraySize : 1, (uint32_t) ci->format, inst->cfg.layer_capture);
     }
     logf("xrCreateSwapchain #%u %ux%u fmt=%lld xrUsage=0x%llx array=%u samples=%u mips=%u", sc->id, ci->width, ci->height,
@@ -2179,6 +2204,7 @@ namespace {
         }
         eyes[v].image = sc->images[sc->last_released];
         eyes[v].format = sc->vk_format;
+        eyes[v].image_format = sc->vk_image_format;
         eyes[v].layout = swapchain_layout(sc, (uint32_t) sc->last_released);
         eyes[v].rect = p->views[v].subImage.imageRect;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
@@ -2222,7 +2248,9 @@ namespace {
     // §VR-DUAL-LATEDECLINE（2026-12-08）：layer 的第二張卡常在 xrCreateSession 問過狀態之後才建，建不起來時 runtime
     // 已經決定交給 layer 擷取、自己不擷取 → 整場零幀。開場 30 秒內每 45 幀重問一次，layer 說不分眼就改回自己擷取並排。
     // （Windows 的 query_dual_layer 每次都會多一個 DLL 參照，所以只在開場問有限次數。）
-    if (inst->cfg.ipc && inst->cfg.layer_capture && s->frame_seq % 45 == 0 && s->frame_seq <= 45ull * 60ull) {
+    // §DUAL-ABANDON（2026-12-16）：layer 要等顏色 swapchain 建好才判得出「沒有任何裝置建第二張卡」（原生 Vulkan 的遊戲），
+    // 而遊戲可能載入很久才建 swapchain（frame_seq 在 xrBeginFrame 就會走），所以 30 秒的視窗改從第一個顏色 swapchain 建立時起算（之後的 overlay swapchain 不重開視窗）。
+    if (inst->cfg.ipc && inst->cfg.layer_capture && s->frame_seq % 45 == 0 && s->frame_seq <= s->layer_requery_from + 45ull * 60ull) {
       uint32_t queried = (uint32_t) viple_vr_ipc::LayerState::Unknown;
       viple_vr_ipc::query_dual_layer(&queried);
       const uint32_t ls = queried != (uint32_t) viple_vr_ipc::LayerState::Unknown ? queried : g_layer_state.load(std::memory_order_acquire);
@@ -2795,6 +2823,7 @@ namespace {
     E(xrGetVulkanInstanceExtensionsKHR), E(xrGetVulkanDeviceExtensionsKHR), E(xrGetVulkanGraphicsDeviceKHR), E(xrGetVulkanGraphicsRequirementsKHR),
 #if defined(_WIN32)
     E(xrConvertWin32PerformanceCounterToTimeKHR), E(xrConvertTimeToWin32PerformanceCounterKHR), E(xrGetD3D11GraphicsRequirementsKHR),
+    E(xrGetD3D12GraphicsRequirementsKHR),
 #else
     E(xrConvertTimespecTimeToTimeKHR), E(xrConvertTimeToTimespecTimeKHR),
 #endif

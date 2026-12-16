@@ -1442,6 +1442,11 @@ namespace {
     // §DUAL-TAINT：擷取時「B 這一幀用到沒同步的內容」的統計
     uint32_t taint_carry = 0, taint_logs = 0, taint_run = 0;  // taint_run：連續不送了幾幀
     uint64_t taint_n = 0, taint_drop = 0;
+    // 12-16：不送的比例上限。這個機制是替「偶發的一兩幀」設計的；某款遊戲穩定地一直踩到（判斷有誤、或它本來就這樣畫）時，
+    // 繼續丟只會讓送出幀率掉一截。每 kTaintWin 張擷取幀算一次，連續兩段都不送超過 kTaintWinMax 張才整場改成只記 log
+    //（開場與換場景時短暫連續踩到是正常的，只看一段會把之後的保護也關掉）。
+    uint32_t taint_win_frames = 0, taint_win_drops = 0, taint_bad_wins = 0;
+    bool taint_off = false;
   };
   MpGlobal g_mp;
   // §DUAL-TAINT（2026-12-14）：B 這一幀讀到沒有內容的影像（延後配置、旁觀鏡頭改回、clear 沒補到…）。
@@ -2518,21 +2523,28 @@ namespace {
       return;
     }
     if (g.dev_b || g.b_failed || g.creating_b) return;
+    // 第一張卡的函式表一定要先載好：下面任何一條「不建第二張卡」返回之後，hook 都靠 g.A 往下呼叫，表是空的就一律回
+    // VK_ERROR_INITIALIZATION_FAILED。原本要等應用程式第一次 vkGetDeviceQueue 才會補載，而 Steam 疊加層在 vkCreateDevice 裡就先建自己的
+    // sampler／layout，失敗後它存的下一層 vkCreateSwapchainKHR 是空的，遊戲建視窗 swapchain 時當掉（12-16 的 Little Nightmares VR）
+    if (g.dev_a) load_a_disp(g.dev_a);
     // 多 pass 立體：只有遊戲的繪圖裝置（DXVK）要第二張卡。xrizer 為了問 runtime 而開的暫時裝置開完就關，
     // 在遊戲裝置已經在第二張卡上錄製的同時開關另一個第二張卡的裝置，啟動時會卡死在驅動裡。
     const char *mp_eng = vcfg("VIPLE_MIRROR_MP_ENGINE");  // 測試程式用：另外指定一個要建第二張卡的 engine 名稱
     if (mp_mode() && g.engine != "DXVK" && !(mp_eng && g.engine == mp_eng)) {
       g.b_failed = true;
       logfmt("裝置 #%d：不是遊戲的繪圖裝置（engine='%s'），不建 GPU B、單卡直通", g.devno, g.engine.c_str());
+      note_dual_abandon(g.devno, g.engine.c_str(), "engine not supported");  // §DUAL-ABANDON：runtime 來問狀態時再判斷要不要放棄分眼
       return;
     }
     if (!g.layer_create || !g.phys_b || !g.instance) {
       g.b_failed = true;
       logf("無法建 GPU B：沒有 pfnLayerCreateDevice 或第二張卡");
+      note_dual_abandon(g.devno, g.engine.c_str(), "no layer device factory or second GPU");  // §DUAL-ABANDON
       return;
     }
     g.creating_b = true;
     t_creating_b = true;
+    g_dual_b_begun.store(true, std::memory_order_release);  // §DUAL-ABANDON：這個行程有裝置要第二張卡，之後別的裝置直通不算放棄分眼
     logfmt("裝置 #%d：GPU B 開始建立", g.devno);
     float prio = g.qprio.empty() ? 1.f : g.qprio[0];
     if (g.qprio.empty()) g.qprio.push_back(prio);
@@ -6460,9 +6472,10 @@ extern "C" {
     return GetDeviceProcAddr(dev, name);
   }
 
-  // §VR-DUALGPU：OpenXR runtime 在 xrCreateSession 問（viple_vr_ipc::query_dual_layer）
+  // §VR-DUALGPU：OpenXR runtime 在 xrCreateSession 問（viple_vr_ipc::query_dual_layer），開場 30 秒內每 45 幀再問一次
+  // §DUAL-ABANDON：宣告過 DualReady、但沒有任何裝置建第二張卡時，在這裡改回 DualDeclined（見 viple_layer_cfg.inc）
   VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_layer_state(void) {
-    return g_dual_state.load(std::memory_order_acquire);
+    return dual_state_for_runtime();
   }
 
   VIPLE_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {

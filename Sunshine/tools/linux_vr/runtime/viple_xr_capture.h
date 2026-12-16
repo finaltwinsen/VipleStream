@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -38,6 +39,10 @@ namespace viple_xr {
     XrRect2Di rect {};
     uint32_t array_index = 0;
     VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  ///< 影像平常所在的 layout（複製前後都回到這裡）
+    /// 影像建立時的格式。D3D11 的 sRGB swapchain 底下其實是 UNORM（DXGI 的 TYPELESS），blit 看的是這個格式：
+    /// 當成 sRGB 先 blit 進 sRGB 暫存圖會多編碼一次、畫面偏亮。UNDEFINED＝與 format 相同
+    VkFormat image_format = VK_FORMAT_UNDEFINED;
+    VkFormat blit_format() const { return image_format != VK_FORMAT_UNDEFINED ? image_format : format; }
   };
 
   // 要疊到眼圖上的平面層（OpenXR quad layer）
@@ -180,8 +185,11 @@ namespace viple_xr {
     void on_end_frame(const EyeSource eyes[2], const std::vector<QuadDraw> &quads_in, int64_t display_time_ns) {
       tick_++;
       if (!enabled_ || !eyes[0].image || !eyes[1].image) return;
-      const uint32_t ew = (uint32_t) eyes[0].rect.extent.width, eh = (uint32_t) eyes[0].rect.extent.height;
-      if (ew == 0 || eh == 0 || eyes[1].rect.extent.width != (int32_t) ew || eyes[1].rect.extent.height != (int32_t) eh) return;
+      // §RECT-FLIP（2026-12-16）：負的寬或高＝這個方向要翻轉（OpenComposite、xrizer 用它表示上下顛倒的貼圖；The Forest、Tilt Brush）。
+      // 尺寸取絕對值；翻轉靠 blit 的起訖座標對調，所以這種幀一定走 blit
+      const uint32_t ew = (uint32_t) std::abs(eyes[0].rect.extent.width), eh = (uint32_t) std::abs(eyes[0].rect.extent.height);
+      if (ew == 0 || eh == 0 || std::abs(eyes[1].rect.extent.width) != (int32_t) ew || std::abs(eyes[1].rect.extent.height) != (int32_t) eh) return;
+      const bool flip = eyes[0].rect.extent.width < 0 || eyes[0].rect.extent.height < 0 || eyes[1].rect.extent.width < 0 || eyes[1].rect.extent.height < 0;
       // §REVIEW-1215 R032：不修——非 8 位元的投影層（runtime 自己公告的 R16G16B16A16_SFLOAT、A2B10G10R10）照舊走 blit 轉進擷取環；
       // 非整數格式之間的 vkCmdBlitImage 合法，改成略過擷取會讓選這兩種格式的遊戲整場沒有畫面
       const VkFormat dst_fmt = is_bgra8(eyes[0].format) ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
@@ -223,7 +231,7 @@ namespace viple_xr {
         }
         if (act == MpRingAction::BlitScale) {
           lk.unlock();
-          const bool tmp_ok = ensure_scale_tmp(eyes[0].format, eyes[1].format, dst_fmt);
+          const bool tmp_ok = ensure_scale_tmp(eyes[0].blit_format(), eyes[1].blit_format(), dst_fmt);
           lk.lock();
           if (!tmp_ok) return;
           if (!scaling_) {
@@ -297,6 +305,18 @@ namespace viple_xr {
         ring_policy_.reset_pending();
         scaling_ = false;
       }
+      if (flip && !scaling_) {
+        lk.unlock();
+        const bool tmp_ok = ensure_scale_tmp(eyes[0].blit_format(), eyes[1].blit_format(), dst_fmt);
+        lk.lock();
+        if (!tmp_ok) return;
+        if (!flip_noted_) {
+          flip_noted_ = true;
+          char buf[160];
+          snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 遊戲送來的畫面要翻轉（imageRect %dx%d），擷取時轉正", eyes[0].rect.extent.width, eyes[0].rect.extent.height);
+          note(buf);
+        }
+      }
       if (!ring_sent_) {
         if (!send_init()) {
           drop_connection_locked("送 InitMsg 失敗");
@@ -321,7 +341,7 @@ namespace viple_xr {
       lk.unlock();
 
       const bool same_class = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format);
-      const bool exact = (!scaling_ && (int32_t) eye_width_ == ew && (int32_t) height_ == eh);
+      const bool exact = (!scaling_ && !flip && (int32_t) eye_width_ == ew && (int32_t) height_ == eh);
       // §REVIEW-1215 R032：copy 不做通道轉換。右眼 swapchain 的 BGRA／RGBA 排列若與左眼（決定 dst_fmt）不同，
       // 右眼必須走 blit（由 Vulkan 做通道轉換），不能原樣 vkCmdCopyImage。
       const bool eye_bgra[2] = {is_bgra8(eyes[0].format), is_bgra8(eyes[1].format)};
@@ -351,7 +371,7 @@ namespace viple_xr {
           vkCmdCopyImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         } else {
           // 縮放模式或來源格式要轉換：縮／放大到環的每眼區域，線性濾波（縮小不閃爍）
-          const VkImage tmp = scaling_ ? scale_tmp_img_[e] : VK_NULL_HANDLE;
+          const VkImage tmp = (scaling_ || flip) ? scale_tmp_img_[e] : VK_NULL_HANDLE;
           VkImage blit_dst = ring_[slot];
           VkImageLayout blit_dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
           int32_t dx = (int32_t) (e * eye_width_);
@@ -1037,6 +1057,7 @@ namespace viple_xr {
     VkFormat format_ = VK_FORMAT_UNDEFINED;
     ring_policy_t ring_policy_;             ///< §VR-XR-RING：尺寸穩定 30 幀才重建（同 layer 2.0.569）
     bool scaling_ = false;                  ///< 這幾幀是縮放進現有的環
+    bool flip_noted_ = false;               ///< §RECT-FLIP：已經記過 log
     uint64_t scale_frames_ = 0, scale_win_ = 0;
     uint32_t scale_enters_ = 0;
     int64_t scale_log_ns_ = 0;

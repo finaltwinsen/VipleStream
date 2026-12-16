@@ -99,6 +99,69 @@ void set_dual_state(viple_vr_ipc::LayerState s, const char *why) {
   if (prev != (uint32_t) s) logfmt("[VIPLE-VR-DUAL] layer state %s (%s)", name, why);
 }
 
+// §DUAL-ABANDON（2026-12-16）：vkCreateDevice 只要有分眼設定與第二張卡就先宣告 DualReady，但裝置之後可能決定不建第二張卡
+//（多 pass 模式只替 DXVK 的繪圖裝置建；Unity／Source2 的原生 Vulkan 裝置直通）。這時狀態沒有改回來，runtime 把擷取交給 layer、
+// layer 又沒有第二張卡可擷取 → 整場零幀，server 等滿 120 秒才退回單卡（12-16 Little Nightmares VR、Half-Life: Alyx）。
+// 判斷不能放在「某個裝置放棄」的當下：xrizer 為了問 runtime 開的暫時裝置（engine=''）會比遊戲的 DXVK 裝置早出現，
+// 那時就改成不分眼會讓後面真正的裝置失去機會。改成 runtime 來問狀態時才判斷：XR 的顏色 swapchain 已經在這個行程建好
+//（eye_state 的 kVipleEyeFlagImages＋pid），而整個行程還沒有任何裝置開始建第二張卡，才算放棄。
+// 本來能分眼的遊戲不受影響：runtime 建 swapchain 影像的 vkCreateImage 會經過 layer 的 CreateImage→ensure_b()，
+// 旗標出現之前遊戲裝置一定已經開始建第二張卡（g_dual_b_begun）。
+std::atomic<bool> g_dual_b_begun {false};  // 行程裡有裝置開始建第二張卡（只增不減）
+std::atomic<bool> g_dual_abandon {false};  // 有裝置決定不建第二張卡（只是候選，還不算放棄）
+std::atomic<bool> g_dual_abandoned {false};  // 已判定放棄分眼（之後沒有裝置開始建第二張卡就一直回 DualDeclined）
+std::mutex g_dual_abandon_mu;
+std::string g_dual_abandon_why;  // 給 log 與 server 的原因；g_dual_abandon_mu 保護
+
+// 裝置決定不建第二張卡時記一筆（ensure_b()）。engine 名稱非空的優先留（暫時裝置是空字串，遊戲裝置才有名字）
+void note_dual_abandon(int devno, const char *engine, const char *why) {
+  std::lock_guard lk(g_dual_abandon_mu);
+  const bool named = engine && engine[0];
+  if (g_dual_abandon_why.empty() || named) {
+    char b[160];
+    snprintf(b, sizeof b, "%s: device #%d engine='%s'", why, devno, engine ? engine : "");
+    g_dual_abandon_why = b;
+  }
+  g_dual_abandon.store(true, std::memory_order_release);
+}
+
+// runtime 問狀態（viple_dualgpu_layer_state()）時呼叫：不在任何裝置的情境裡，不可以用 g
+uint32_t dual_state_for_runtime() {
+  const uint32_t s = g_dual_state.load(std::memory_order_acquire);
+  if (g_dual_b_begun.load(std::memory_order_acquire) || !g_dual_abandon.load(std::memory_order_acquire)) return s;
+  if (s != (uint32_t) viple_vr_ipc::LayerState::DualReady) return s;
+  // 判定過一次之後，別的裝置（例如晚到的暫時裝置）在 vkCreateDevice 又設回 DualReady 也照回不分眼
+  if (g_dual_abandoned.load(std::memory_order_acquire)) return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+  std::lock_guard lk(g_dual_abandon_mu);
+  if (g_dual_abandoned.load(std::memory_order_acquire)) return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+  static VipleEyeState *eye = nullptr;  // 行程層級的映射（每個裝置的 g.eye 這裡拿不到）；g_dual_abandon_mu 保護
+  if (!eye) {
+    const char *how = "";
+    void *p = vos::eye_state_map(sizeof(VipleEyeState), &how);
+    if (!p) return s;
+    if (((VipleEyeState *) p)->magic != kVipleEyeMagic) {
+      vos::eye_state_unmap(p, sizeof(VipleEyeState));
+      return s;
+    }
+    eye = (VipleEyeState *) p;
+  }
+  // Linux 的 eye_state 是共用檔，會留著上一個行程的旗標：pid 一定要比
+  if (!(__atomic_load_n(&eye->flags, __ATOMIC_ACQUIRE) & kVipleEyeFlagImages) || eye->pid != (uint32_t) getpid()) return s;
+  if (g_dual_b_begun.load(std::memory_order_acquire)) return s;
+  g_dual_abandoned.store(true, std::memory_order_release);
+  set_dual_state(viple_vr_ipc::LayerState::DualDeclined, g_dual_abandon_why.c_str());
+  logfmt("[VIPLE-VR-DUAL] 放棄分眼：XR swapchain 已建立、行程裡沒有任何裝置建第二張卡（%s），交回 runtime 擷取", g_dual_abandon_why.c_str());
+  // 讓 server 知道這一場雙卡沒成（舊版 server 對 DualDeclined 只記一行 log）。每個行程只會走到這裡一次
+  const LayerCfg &c = layer_cfg();
+  if (c.fd >= 0) {
+    const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_layer_report(viple_vr_ipc::LayerState::DualDeclined, viple_vr_ipc::DegradeReason::Unsupported, (uint32_t) getpid(),
+      g_dual_abandon_why.c_str());
+    const ssize_t n = vos::conn_send_nb(c.fd, &m, sizeof m);
+    logfmt("[VIPLE-VR-DUAL] reported dual-declined to the server (%s)%s", g_dual_abandon_why.c_str(), n == (ssize_t) sizeof m ? "" : " - send failed");
+  }
+  return (uint32_t) viple_vr_ipc::LayerState::DualDeclined;
+}
+
 // §VR-DUALGPU B5：場次中途停分眼 → 在握手留著的控制連線上回報 server（server 記失敗紀錄、通知頭盔）。
 // 每個行程只報一次；沒有 server 連線（開發腳本、環境變數設定）只記 log
 void report_degraded(uint32_t reason, const char *detail) {

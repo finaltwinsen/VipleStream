@@ -392,6 +392,7 @@ TEST(VrWinGuardPure, LayerManifestMirrorsLinux) {
 TEST(VrWinGuardPure, DxvkConf) {
   EXPECT_NE(oddeye_dxvk_conf(false).find("dxgi.hideNvidiaGpu = False\n"), std::string::npos);
   EXPECT_NE(oddeye_dxvk_conf(true).find("dxgi.hideNvidiaGpu = True\n"), std::string::npos);
+  EXPECT_NE(oddeye_dxvk_conf(true).find("\ndxgi.syncInterval = 0\n"), std::string::npos);
 }
 
 // ── 完整流程 ─────────────────────────────────────────────────────────────

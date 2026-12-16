@@ -411,7 +411,19 @@ bool alloc_dev_image(bool on_b, VkImage img, VkDeviceMemory *mem) {
 bool make_proxy_image(bool on_b, const State::SwapInf &s, VkImageUsageFlags usage, VkImage *img, VkDeviceMemory *mem) {
   Disp &d = own_disp(on_b);
   VkDevice dev = on_b ? g.dev_b : devA();
-  if (!d.create_image || !dev || !s.w || !s.h) return false;
+  // 12-16：失敗時印出原因（之前只有一行「代理影像建立失敗」，查不出是哪一步；呼叫端會換 usage 再試一次，所以寫「這一次嘗試」）。
+  // 整個行程最多 24 行，swapchain 反覆重建不洗版
+  static std::atomic<uint32_t> fail_logs {0};
+  auto why = [&](const char *step, int vr) {
+    if (fail_logs.fetch_add(1, std::memory_order_relaxed) >= 24) return;
+    // memtypes：這張卡的記憶體類型數。第一張卡的 mem_a 要到第二張卡建好才填，直通的裝置上是 0（找不到記憶體類型）
+    logfmt("代理影像這一次嘗試沒成（裝置 #%d 第 %d 張卡）：%s VkResult=%d fmt=%d usage=0x%x layers=%u %ux%u（dispatch=%d dev=%d memtypes=%u）", g.devno, on_b ? 2 : 1, step, vr,
+      (int) s.format, (unsigned) usage, (unsigned) (s.layers ? s.layers : 1), s.w, s.h, d.create_image ? 1 : 0, dev ? 1 : 0, (unsigned) (on_b ? g.mem_b : g.mem_a).memoryTypeCount);
+  };
+  if (!d.create_image || !dev || !s.w || !s.h) {
+    why("dispatch 表沒載入、沒有裝置或尺寸是 0", 0);
+    return false;
+  }
   VkImageCreateInfo ci {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ci.imageType = VK_IMAGE_TYPE_2D;
   ci.format = s.format;
@@ -423,8 +435,14 @@ bool make_proxy_image(bool on_b, const State::SwapInf &s, VkImageUsageFlags usag
   ci.usage = usage;
   ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImage im = VK_NULL_HANDLE;
-  if (d.create_image(dev, &ci, nullptr, &im) != VK_SUCCESS) return false;
+  const VkResult cr = d.create_image(dev, &ci, nullptr, &im);
+  if (cr != VK_SUCCESS) {
+    why("vkCreateImage", (int) cr);
+    return false;
+  }
   if (!alloc_dev_image(on_b, im, mem)) {
+    // alloc_dev_image 沒有回傳 VkResult：dispatch 缺、找不到記憶體類型（mem_a／mem_b 要第二張卡建好才填）、配置或綁定失敗
+    why("配置或綁定記憶體（alloc_dev_image）", 0);
     if (d.destroy_image) d.destroy_image(dev, im, nullptr);
     return false;
   }
@@ -709,7 +727,8 @@ VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImages(VkDevice dev, VkSwapchainKHR s
     if (!fill_swap_proxies(s)) {
       free_swap_proxies(s);
       s.passthrough = true;
-      logf("代理影像建立失敗，swapchain 改走原本的影像");
+      logfmt("代理影像建立失敗，swapchain 改走原本的影像（裝置 #%d engine='%s' %u 張 %ux%u fmt=%d usage=0x%x layers=%u dev_b=%d b_failed=%d）", g.devno, g.engine.c_str(), n, s.w, s.h,
+        (int) s.format, (unsigned) s.usage, (unsigned) s.layers, g.dev_b ? 1 : 0, (int) g.b_failed);
       return g.A.get_swap_imgs(dev, swap, count, imgs);
     }
     logfmt("swapchain 代理 %u 張 %ux%u fmt=%d", n, s.w, s.h, (int) s.format);

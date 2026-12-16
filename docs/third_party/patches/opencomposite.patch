@@ -14,11 +14,31 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
         - IVRCompositor::SubmitWithArrayIndex：依標頭簽章解讀成「pTexture 是一張 texture array、索引是 slice」，
           改成交給 Submit、由 compositor 依眼別取 slice（上游是取 &pTexture[索引]）。Eleven Table Tennis 沒有呼叫這個方法，
           這段沒有實際執行驗證過
+  0004  BC1／BC2／BC3／BC7 壓縮貼圖（有的遊戲拿來當 overlay）：XR swapchain 與 render target 都不能是壓縮格式，原本建 swapchain 失敗就中止
+        遊戲。改成建 RGBA8 的 swapchain、用著色器畫進去，畫完把遊戲的 D3D11 狀態還原
+  0005  IVRRenderModels：不認得的模型名稱、元件名稱對不上、緩衝區太小，原本都中止遊戲；改成跟 SteamVR 一樣回錯誤碼、0 或需要的長度
+        （舊的 SteamVR Unity 外掛會把我們回傳的 ANSI 名稱當成 UTF-16 再傳回來，變成亂碼）
+  0006  SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle：原本讀空指標當掉；改成天空盒略過、overlay 當成清除
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
 產物 bin/vrclient_x64.dll。沒有 ATL 的 Build Tools 需要一個只含 CComPtr／CComQIPtr 的 atlbase.h 替身（建置環境的檔案，不是 OpenComposite 的修改）。
 
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 3e246d9..221291f 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -564,6 +564,10 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+ {
+ 	// Needed for rFactor2 loading screens
+ 	if (unTextureCount && pTextures) {
++		// VipleStream: The Forest sets an override whose textures are all null while it loads; there is nothing to show
++		if (!pTextures->handle)
++			return 0;
++
+ 		CheckOrInitCompositors(pTextures);
+ 
+ 		if (!sessionActive || !usingApplicationGraphicsAPI)
 diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
 index a49444a..8931cba 100644
 --- a/OCOVR/openvr_api.cpp
@@ -45,16 +65,81 @@ index a49444a..8931cba 100644
  	if (peError) {
  		*peError = VRInitError_None;
 diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
-index 2ed44d2..3fe1eb5 100644
+index 2ed44d2..0722d66 100644
 --- a/OpenOVR/Compositor/dx11compositor.cpp
 +++ b/OpenOVR/Compositor/dx11compositor.cpp
-@@ -143,6 +143,14 @@ DX11Compositor::~DX11Compositor()
+@@ -30,12 +30,52 @@ psIn vs_fs(uint vI : SV_VERTEXID)
+ 	return output;
+ }
+ 
++psIn vs_fs_upright(uint vI : SV_VERTEXID)
++{
++	psIn output;
++	output.tex = float2(vI&1,vI>>1);
++	output.pos = float4((output.tex.x-0.5f)*2,-(output.tex.y-0.5f)*2,0,1);
++	return output;
++}
++
+ float4 ps_fs(psIn inputPS) : SV_TARGET
+ {
+ 	float4 textureColor = shaderTexture.Sample(SampleType, inputPS.tex);
+ 	return textureColor;
+ })_";
+ 
++// VipleStream: block-compressed colour textures (some games submit them as overlays). They can be neither an XR swapchain
++// nor a render target, so they are drawn into an RGBA8 swapchain instead of copied. outView is the format to sample with.
++static bool IsBlockCompressedColour(DXGI_FORMAT format, DXGI_FORMAT& outView, bool& outSrgb)
++{
++	outSrgb = false;
++	outView = format;
++	switch (format) {
++	case DXGI_FORMAT_BC1_UNORM_SRGB:
++	case DXGI_FORMAT_BC2_UNORM_SRGB:
++	case DXGI_FORMAT_BC3_UNORM_SRGB:
++	case DXGI_FORMAT_BC7_UNORM_SRGB:
++		outSrgb = true;
++		return true;
++	case DXGI_FORMAT_BC1_UNORM:
++	case DXGI_FORMAT_BC2_UNORM:
++	case DXGI_FORMAT_BC3_UNORM:
++	case DXGI_FORMAT_BC7_UNORM:
++		return true;
++	case DXGI_FORMAT_BC2_TYPELESS:
++		outView = DXGI_FORMAT_BC2_UNORM;
++		return true;
++	case DXGI_FORMAT_BC3_TYPELESS:
++		outView = DXGI_FORMAT_BC3_UNORM;
++		return true;
++	case DXGI_FORMAT_BC7_TYPELESS:
++		outView = DXGI_FORMAT_BC7_UNORM;
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static void XTrace(LPCSTR lpszFormat, ...)
+ {
+ 	va_list args;
+@@ -109,6 +149,9 @@ DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
+ 	ID3DBlob* fs_vert_shader_blob = d3d_compile_shader(fs_shader_code, "vs_fs", "vs_5_0");
+ 	ID3DBlob* fs_pixel_shader_blob = d3d_compile_shader(fs_shader_code, "ps_fs", "ps_5_0");
+ 	OOVR_FAILED_DX_ABORT(device->CreateVertexShader(fs_vert_shader_blob->GetBufferPointer(), fs_vert_shader_blob->GetBufferSize(), nullptr, &fs_vshader));
++	ID3DBlob* fs_upright_shader_blob = d3d_compile_shader(fs_shader_code, "vs_fs_upright", "vs_5_0");
++	OOVR_FAILED_DX_ABORT(device->CreateVertexShader(fs_upright_shader_blob->GetBufferPointer(), fs_upright_shader_blob->GetBufferSize(), nullptr, &fs_vshader_upright));
++	fs_upright_shader_blob->Release();
+ 	OOVR_FAILED_DX_ABORT(device->CreatePixelShader(fs_pixel_shader_blob->GetBufferPointer(), fs_pixel_shader_blob->GetBufferSize(), nullptr, &fs_pshader));
+ 
+ 	// Create a texture sampler state description.
+@@ -143,10 +186,148 @@ DX11Compositor::~DX11Compositor()
  
  	resolvedMSAATextures.clear();
  
 +	// Each of these holds a reference on the device, so not releasing them leaks the application's device
 +	if (fs_vshader)
 +		fs_vshader->Release();
++	if (fs_vshader_upright)
++		fs_vshader_upright->Release();
 +	if (fs_pshader)
 +		fs_pshader->Release();
 +	if (quad_sampleState)
@@ -63,6 +148,210 @@ index 2ed44d2..3fe1eb5 100644
  	context->Release();
  	device->Release();
  }
+ 
++void DX11Compositor::DrawToSwapchain(ID3D11Texture2D* src, DXGI_FORMAT viewFormat, ID3D11RenderTargetView* target, bool flip)
++{
++	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
++	viewDesc.Format = viewFormat;
++	viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
++	viewDesc.Texture2D.MipLevels = 1;
++	D3D11_TEXTURE2D_DESC srcDesc;
++	src->GetDesc(&srcDesc);
++	if (srcDesc.ArraySize > 1) {
++		viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
++		viewDesc.Texture2DArray.MostDetailedMip = 0;
++		viewDesc.Texture2DArray.MipLevels = 1;
++		viewDesc.Texture2DArray.FirstArraySlice = 0;
++		viewDesc.Texture2DArray.ArraySize = 1;
++	}
++	ID3D11ShaderResourceView* view = nullptr;
++	HRESULT hr = device->CreateShaderResourceView(src, &viewDesc, &view);
++	if (FAILED(hr) || !view) {
++		static bool logged = false;
++		if (!logged)
++			OOVR_LOGF("Cannot sample a compressed texture (format %d, hr 0x%08x), leaving it blank", viewFormat, (unsigned)hr);
++		logged = true;
++		return;
++	}
++
++	// Overlays are submitted in the middle of the application's rendering, so put back everything we touch
++	ID3D11RenderTargetView* oldTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
++	ID3D11DepthStencilView* oldDepth = nullptr;
++	context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldTargets, &oldDepth);
++	ID3D11BlendState* oldBlend = nullptr;
++	float oldFactor[4] = {};
++	UINT oldMask = 0;
++	context->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
++	ID3D11DepthStencilState* oldDepthState = nullptr;
++	UINT oldStencil = 0;
++	context->OMGetDepthStencilState(&oldDepthState, &oldStencil);
++	ID3D11RasterizerState* oldRaster = nullptr;
++	context->RSGetState(&oldRaster);
++	UINT oldViewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
++	D3D11_VIEWPORT oldViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
++	context->RSGetViewports(&oldViewportCount, oldViewports);
++	ID3D11VertexShader* oldVs = nullptr;
++	ID3D11PixelShader* oldPs = nullptr;
++	ID3D11GeometryShader* oldGs = nullptr;
++	ID3D11HullShader* oldHs = nullptr;
++	ID3D11DomainShader* oldDs = nullptr;
++	ID3D11ClassInstance *vsInst[256], *psInst[256], *gsInst[256], *hsInst[256], *dsInst[256];
++	UINT vsCount = 256, psCount = 256, gsCount = 256, hsCount = 256, dsCount = 256;
++	context->VSGetShader(&oldVs, vsInst, &vsCount);
++	context->PSGetShader(&oldPs, psInst, &psCount);
++	context->GSGetShader(&oldGs, gsInst, &gsCount);
++	context->HSGetShader(&oldHs, hsInst, &hsCount);
++	context->DSGetShader(&oldDs, dsInst, &dsCount);
++	ID3D11ShaderResourceView* oldView = nullptr;
++	context->PSGetShaderResources(0, 1, &oldView);
++	ID3D11SamplerState* oldSampler = nullptr;
++	context->PSGetSamplers(0, 1, &oldSampler);
++	D3D11_PRIMITIVE_TOPOLOGY oldTopology;
++	context->IAGetPrimitiveTopology(&oldTopology);
++	ID3D11InputLayout* oldLayout = nullptr;
++	context->IAGetInputLayout(&oldLayout);
++
++	D3D11_VIEWPORT viewport = {};
++	viewport.Width = (float)createInfo.width;
++	viewport.Height = (float)createInfo.height;
++	viewport.MaxDepth = 1.0f;
++	context->OMSetRenderTargets(1, &target, nullptr);
++	context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
++	context->OMSetDepthStencilState(nullptr, 0);
++	context->RSSetState(nullptr);
++	context->RSSetViewports(1, &viewport);
++	context->IASetInputLayout(nullptr);
++	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++	context->VSSetShader(flip ? fs_vshader : fs_vshader_upright, nullptr, 0);
++	context->PSSetShader(fs_pshader, nullptr, 0);
++	context->GSSetShader(nullptr, nullptr, 0);
++	context->HSSetShader(nullptr, nullptr, 0);
++	context->DSSetShader(nullptr, nullptr, 0);
++	context->PSSetShaderResources(0, 1, &view);
++	context->PSSetSamplers(0, 1, &quad_sampleState);
++	context->Draw(4, 0);
++
++	context->IASetPrimitiveTopology(oldTopology);
++	context->IASetInputLayout(oldLayout);
++	context->PSSetSamplers(0, 1, &oldSampler);
++	context->PSSetShaderResources(0, 1, &oldView);
++	context->VSSetShader(oldVs, vsInst, vsCount);
++	context->PSSetShader(oldPs, psInst, psCount);
++	context->GSSetShader(oldGs, gsInst, gsCount);
++	context->HSSetShader(oldHs, hsInst, hsCount);
++	context->DSSetShader(oldDs, dsInst, dsCount);
++	context->RSSetViewports(oldViewportCount, oldViewportCount ? oldViewports : nullptr);
++	context->RSSetState(oldRaster);
++	context->OMSetDepthStencilState(oldDepthState, oldStencil);
++	context->OMSetBlendState(oldBlend, oldFactor, oldMask);
++	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldTargets, oldDepth);
++
++	auto drop = [](IUnknown* p) {
++		if (p)
++			p->Release();
++	};
++	for (auto* t : oldTargets)
++		drop(t);
++	for (UINT i = 0; i < vsCount; i++)
++		drop(vsInst[i]);
++	for (UINT i = 0; i < psCount; i++)
++		drop(psInst[i]);
++	for (UINT i = 0; i < gsCount; i++)
++		drop(gsInst[i]);
++	for (UINT i = 0; i < hsCount; i++)
++		drop(hsInst[i]);
++	for (UINT i = 0; i < dsCount; i++)
++		drop(dsInst[i]);
++	drop(oldDepth);
++	drop(oldBlend);
++	drop(oldDepthState);
++	drop(oldRaster);
++	drop(oldVs);
++	drop(oldPs);
++	drop(oldGs);
++	drop(oldHs);
++	drop(oldDs);
++	drop(oldView);
++	drop(oldSampler);
++	drop(oldLayout);
++	drop(view);
++}
++
+ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube)
+ {
+ 	XrSwapchainCreateInfo& desc = createInfo;
+@@ -169,6 +350,12 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		srcDesc.Height = srcDesc.Width = std::min(srcDesc.Height, srcDesc.Width);
+ 	}
+ 
++	DXGI_FORMAT compressedView;
++	bool compressedSrgb;
++	const bool compressed = !cube && IsBlockCompressedColour(srcDesc.Format, compressedView, compressedSrgb);
++	if (compressed)
++		srcDesc.MipLevels = 1; // only the top level is drawn
++
+ 	bool usable = chain == NULL ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
+ 
+ 	if (!usable) {
+@@ -201,7 +388,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 
+ 		// Figure out what format we need to use
+ 		DxgiFormatInfo info = {};
+-		if (!GetFormatInfo(srcDesc.Format, info)) {
++		if (compressed) {
++			info = DxgiFormatInfo{ DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, 32, 8, 4 };
++		} else if (!GetFormatInfo(srcDesc.Format, info)) {
+ 			OOVR_ABORTF("Unknown (by OC) DXGI texture format %d", srcDesc.Format);
+ 		}
+ 		bool useLinearFormat;
+@@ -258,7 +447,9 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		swapchain_rtvs.resize(imageCount, nullptr);
+ 
+ 		for (uint32_t i = 0; i < imageCount; i++) {
+-			swapchain_rtvs[i] = d3d_make_rtv(device, (XrBaseInStructure&)imagesHandles[i], type);
++			// Compressed sources: encode on write only if sampling decodes, so the stored values stay those of the source
++			const DXGI_FORMAT rtvType = !compressed ? type : (compressedSrgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
++			swapchain_rtvs[i] = d3d_make_rtv(device, (XrBaseInStructure&)imagesHandles[i], rtvType);
+ 		}
+ 
+ 		if (srcDesc.SampleDesc.Count > 1) {
+@@ -325,8 +516,13 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
+ 	sourceRegion.front = 0;
+ 	sourceRegion.back = 1;
+ 
++	DXGI_FORMAT compressedView;
++	bool compressedSrgb;
++	if (IsBlockCompressedColour(srcDesc.Format, compressedView, compressedSrgb)) {
++		DrawToSwapchain(src, compressedView, swapchain_rtvs[currentIndex], bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders());
++	}
+ 	// Bounds describe an inverted image so copy texture using pixel shader inverting on copy
+-	if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
++	else if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
+ 		auto* src = (ID3D11Texture2D*)texture->handle;
+ 
+ 		OOVR_FAILED_DX_ABORT(device->CreateShaderResourceView(src, nullptr, &quad_texture_view));
+diff --git a/OpenOVR/Compositor/dx11compositor.h b/OpenOVR/Compositor/dx11compositor.h
+index 1f8fa64..ac307aa 100644
+--- a/OpenOVR/Compositor/dx11compositor.h
++++ b/OpenOVR/Compositor/dx11compositor.h
+@@ -19,6 +19,9 @@ public:
+ protected:
+ 	void CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube);
+ 
++	/** Draws a texture that cannot be copied into the swapchain (VipleStream: block-compressed overlays) */
++	void DrawToSwapchain(ID3D11Texture2D* src, DXGI_FORMAT viewFormat, ID3D11RenderTargetView* target, bool flip);
++
+ 	void ThrowIfFailed(HRESULT test);
+ 
+ 	bool CheckChainCompatible(D3D11_TEXTURE2D_DESC& inputDesc, vr::EColorSpace colourSpace);
+@@ -29,6 +32,7 @@ protected:
+ 	ID3D11ShaderResourceView* quad_texture_view;
+ 	ID3D11SamplerState* quad_sampleState;
+ 	ID3D11VertexShader* fs_vshader;
++	ID3D11VertexShader* fs_vshader_upright = nullptr;
+ 	ID3D11PixelShader* fs_pshader;
+ 
+ 	std::vector<XrSwapchainImageD3D11KHR> imagesHandles;
 diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
 index da173a8..408d1e9 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.cpp
@@ -124,7 +413,7 @@ index 458cc6a..b699b4d 100644
  	 * compositor to show the grid until Submit is called again. */
  	void ClearLastSubmittedFrame();
 diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
-index f095f4e..88cf6fd 100644
+index f095f4e..b56237c 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.cpp
 +++ b/OpenOVR/Reimpl/BaseOverlay.cpp
 @@ -202,6 +202,36 @@ EVROverlayError BaseOverlay::CreateOverlay(const char* pchOverlayKey, const char
@@ -164,6 +453,18 @@ index f095f4e..88cf6fd 100644
  EVROverlayError BaseOverlay::DestroyOverlay(VROverlayHandle_t ulOverlayHandle)
  {
  	USEH();
+@@ -725,6 +755,11 @@ EVROverlayError BaseOverlay::ClearOverlayCursorPositionOverride(VROverlayHandle_
+ EVROverlayError BaseOverlay::SetOverlayTexture(VROverlayHandle_t ulOverlayHandle, const Texture_t* pTexture)
+ {
+ 	USEH();
++
++	// VipleStream: a null texture shows nothing, the same as clearing it
++	if (!pTexture || !pTexture->handle)
++		return ClearOverlayTexture(ulOverlayHandle);
++
+ 	overlay->texture = *pTexture;
+ 
+ 	BackendManager::Instance().OnOverlayTexture(pTexture);
 diff --git a/OpenOVR/Reimpl/BaseOverlay.h b/OpenOVR/Reimpl/BaseOverlay.h
 index cb01dba..258f934 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.h
@@ -183,6 +484,80 @@ index cb01dba..258f934 100644
  	/** Destroys the specified overlay. When an application calls VR_Shutdown all overlays created by that app are
  	 * automatically destroyed. */
  	vr::EVROverlayError DestroyOverlay(vr::VROverlayHandle_t ulOverlayHandle);
+diff --git a/OpenOVR/Reimpl/BaseRenderModels.cpp b/OpenOVR/Reimpl/BaseRenderModels.cpp
+index f19f598..1b32ed4 100644
+--- a/OpenOVR/Reimpl/BaseRenderModels.cpp
++++ b/OpenOVR/Reimpl/BaseRenderModels.cpp
+@@ -192,9 +192,9 @@ EVRRenderModelError BaseRenderModels::LoadRenderModel_Async(const char* pchRende
+ 		// no model for the HMD
+ 		return VRRenderModelError_NotSupported;
+ 	} else {
+-		string err = "Unknown render model name: " + string(pchRenderModelName);
+-		OOVR_ABORT(err.c_str());
+-		return VRRenderModelError_None;
++		// VipleStream: SteamVR reports an error for names it does not know instead of ending the application
++		OOVR_LOGF("Unknown render model name: %s", pchRenderModelName);
++		return VRRenderModelError_InvalidModel;
+ 	}
+ 
+ 	std::istringstream res = std::istringstream(loadResource(rid));
+@@ -439,9 +439,13 @@ uint32_t BaseRenderModels::GetComponentName(const char* pchRenderModelName, uint
+ 	    && name != "{indexcontroller}valve_controller_knu_1_0_left"
+ 	    && name != "{indexcontroller}valve_controller_knu_1_0_right"
+ 	    && name != "vive_tracker") {
+-		string err = "Unknown render model name: " + string(pchRenderModelName);
+-		OOVR_ABORT(err.c_str());
+-		return VRRenderModelError_None;
++		// VipleStream: no components for names we do not know, as SteamVR does. Old SteamVR Unity plugins hand our own
++		// ANSI names back as if they were UTF-16, so these arrive garbled.
++		static bool logged = false;
++		if (!logged)
++			OOVR_LOG("Component query for an unknown render model name, returning 0");
++		logged = true;
++		return 0;
+ 	}
+ 
+ 	// Only the first component exists
+@@ -452,7 +456,7 @@ uint32_t BaseRenderModels::GetComponentName(const char* pchRenderModelName, uint
+ 	if (pchComponentName) {
+ 		// +1 for NULL
+ 		if (unComponentNameLen < name.length() + 1) {
+-			OOVR_ABORT("unComponentNameLen too small!");
++			return (uint32_t)name.length() + 1; // VipleStream: report the size needed, as the interface documents
+ 		}
+ 
+ 		// TODO should we allow too small buffers?
+@@ -482,19 +486,24 @@ uint32_t BaseRenderModels::GetComponentRenderModelName(const char* pchRenderMode
+ 	    && name != "{indexcontroller}valve_controller_knu_1_0_left"
+ 	    && name != "{indexcontroller}valve_controller_knu_1_0_right"
+ 	    && name != "vive_tracker") {
+-		string err = "Unknown render model name: " + string(pchRenderModelName);
+-		OOVR_ABORT(err.c_str());
+-		return VRRenderModelError_None;
++		// VipleStream: no components for names we do not know, as SteamVR does. Old SteamVR Unity plugins hand our own
++		// ANSI names back as if they were UTF-16, so these arrive garbled.
++		static bool logged = false;
++		if (!logged)
++			OOVR_LOG("Component query for an unknown render model name, returning 0");
++		logged = true;
++		return 0;
+ 	}
+ 
+-	if (name != pchComponentName) {
+-		OOVR_ABORT("pchRenderModelName and pchComponentName mismatch");
++	// VipleStream: the only component carries the model's own name; anything else has no render model
++	if (!pchComponentName || name != pchComponentName) {
++		return 0;
+ 	}
+ 
+ 	if (componentModelName) {
+ 		// +1 for NULL
+ 		if (componentModelNameLen < name.length() + 1) {
+-			OOVR_ABORT("componentModelNameLen too small!");
++			return (uint32_t)name.length() + 1; // VipleStream: report the size needed, as the interface documents
+ 		}
+ 
+ 		// TODO should we allow too small buffers?
 diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
 index 60b5264..74b4920 100644
 --- a/OpenOVR/Reimpl/BaseSystem.cpp

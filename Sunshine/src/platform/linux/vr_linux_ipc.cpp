@@ -287,11 +287,14 @@ namespace platf::linux_vr {
         st.last_split = std::move(ls);
         return;
       }
-      if (r.state != (uint32_t) ipc::LayerState::DualDegraded) {
+      // §DUAL-ABANDON（2026-12-16）：layer 宣告過能分眼、之後發現沒有任何裝置會用第二張卡（原生 Vulkan 的遊戲），擷取已經交回
+      // runtime（並排、單卡）。和中途停止分眼同一個結果：記 failed.dual、場次照走、通知頭盔，不重開遊戲
+      const bool abandoned = r.state == (uint32_t) ipc::LayerState::DualDeclined && r.reason == (uint32_t) ipc::DegradeReason::Unsupported;
+      if (r.state != (uint32_t) ipc::LayerState::DualDegraded && !abandoned) {
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " layer report state=" << r.state << " (" << detail << ")";
         return;
       }
-      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] layer pid=" << r.pid << " stopped splitting the eyes mid-session: " << ipc::degrade_reason_name(r.reason)
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] layer pid=" << r.pid << (abandoned ? " cannot split the eyes for this game: " : " stopped splitting the eyes mid-session: ") << ipc::degrade_reason_name(r.reason)
                          << " (" << detail << ") - the first GPU now renders both eyes";
       std::lock_guard lk(mu);
       ++st.layer_degraded;

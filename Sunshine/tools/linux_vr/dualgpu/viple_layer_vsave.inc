@@ -435,7 +435,12 @@ bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const c
     // 來源在 B 上從沒畫過（內容是空的）：拷過去沒有意義。目的在 B 上有用而來源是旁觀鏡頭的話，旁觀鏡頭改回兩張卡都畫
     const bool dst_live = dst && (id == g.images.end() || (id->second.vs != 1 && !vs_b_dead(id->second)));
     Img &s = is->second;
-    if (dst_live) vs_taint(c, kTaintXferSkip);  // §DUAL-TAINT：B 上目的那張少了這次 copy 的內容
+    // §DUAL-TAINT：B 上目的那張少了這次 copy 的內容。
+    // 12-16：左眼專用貼圖拷進 XR swapchain 不算——第二張卡只擷取右眼，swapchain 的左眼那一層在 B 上有沒有內容不影響輸出。
+    // Eleven Table Tennis 有兩組眼睛貼圖輪替，其中一組的左眼在 B 上一直延後沒配，每隔一幀踩到這裡，一半的幀整對不送
+    // （遊戲 99 fps、送出 50）。
+    const bool left_to_sc = s.mp_tag == 1 && s.layers == 1 && dst && mp_is_sc(K(dst));
+    if (dst_live && !left_to_sc) vs_taint(c, kTaintXferSkip);
     if (dst_live && s.vs_spec && !s.vs_need) {
       s.vs_need = true;
       g_vs.revoke++;

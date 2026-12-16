@@ -142,6 +142,40 @@ namespace viple_xr::plat {
     return 0;
   }
 
+  /// §VR-GAME-TIMER：遊戲的視窗在主機桌面上常常看不到（被蓋住、沒有焦點），Windows 11 會不理這種行程的計時器解析度要求，
+  /// Sleep(1) 退回 15.6 ms 一格。遊戲經 SteamVR 跑時由它的 client 處理，我們的 runtime 取代了它，要自己做：提高解析度、
+  /// 要求系統照辦，並關掉這個行程的省電限速。只影響這個行程，結束就沒了。回傳給 log 用的結果字串。
+  inline const char *set_vr_process_timing() {
+    HMODULE mm = LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    using BeginFn = UINT(WINAPI *)(UINT);
+    const auto begin = mm ? reinterpret_cast<BeginFn>(reinterpret_cast<void *>(GetProcAddress(mm, "timeBeginPeriod"))) : nullptr;
+    const bool timer = begin && begin(1) == 0;
+    PROCESS_POWER_THROTTLING_STATE st {};
+    st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | 0x4u /* IGNORE_TIMER_RESOLUTION，Windows 11 才有 */;
+    st.StateMask = 0;
+    bool honored = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof st) != 0;
+    if (!honored) {
+      st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;  // Windows 10 不認得上面那個旗標，也不需要
+      SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof st);
+    }
+    return timer ? (honored ? "1 ms, always honored" : "1 ms") : (honored ? "timeBeginPeriod failed, throttling off" : "unchanged");
+  }
+
+  /// §NVAPI-PIN（2026-12-16）：遊戲跑在 DXVK 上時行程裡沒有原生 D3D11 裝置，NVIDIA 的 D3D11 驅動（nvwgf2umx.dll）沒有人留著。
+  /// Unreal 每幀呼叫好幾次 NVAPI，NVAPI 每次都把它整個載入、用完卸載，一次約 16 ms：Moss、GRIP、Assetto Corsa Competizione
+  /// 因此只剩 20～33 fps、兩張卡都閒著（堆疊取樣 12 次有 5 次停在載入它）。第一次看到它被載入就釘住，之後的載入只是參照加一。
+  /// 沒有用 NVAPI 的遊戲不會載入它：找 limit_ms 就放棄。在自己的執行緒呼叫；釘住回 true。
+  inline bool pin_module_when_loaded(const wchar_t *name, uint32_t limit_ms) {
+    const ULONGLONG end = GetTickCount64() + limit_ms;
+    while (GetTickCount64() < end) {
+      HMODULE h = nullptr;
+      if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, name, &h) && h) return true;
+      Sleep(2);
+    }
+    return false;
+  }
+
   /// 對應 Linux 的 -z nodelete：OpenXR loader 在 xrDestroyInstance 會 FreeLibrary runtime，但 log 寫入執行緒、
   /// 停頓看門狗是 detached 執行緒，程式碼被卸載後它們一醒來就當掉。釘住包含 addr 的模組，到行程結束都不卸載。
   inline void pin_module(const void *addr) {
