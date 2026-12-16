@@ -483,3 +483,410 @@ TEST(VrDualConsist, OneEyeJumpOnlyWhenOneEyeOutlier) {
   b.note_jump(11);
   EXPECT_NE(vr::compat::format_burst_summary(b, 20.0).find("one_eye_jumps=1 jump_ticks=11"), std::string::npos);
 }
+
+// ── §DUAL-CONSIST-FOV（2026-12-16）：以場次 FOV 的無限遠視差為中心搜尋、暗場、亮度差、太平、停格 ──────────
+
+namespace {
+
+  /// 不週期的寬畫面（X 可以超出 0..63）：1 px 細紋＋4×4 方塊。左右眼各取不同的橫向起點＝整張平移。
+  uint8_t wide_px(int X, int y, uint32_t seed) {
+    const uint32_t ux = static_cast<uint32_t>(X + 1000);
+    const uint32_t fine = hash_u32(ux, static_cast<uint32_t>(y), seed) % 150u;
+    const uint32_t block = hash_u32(ux / 4u, static_cast<uint32_t>(y / 4), seed + 77u) % 90u;
+    return static_cast<uint8_t>(std::min(255, 30 + static_cast<int>(fine) + static_cast<int>(block)));
+  }
+
+  thumb_t wide(int offset, uint32_t seed) {
+    thumb_t t {};
+    for (int y = 0; y < vr::compat::kThumbEdge; ++y) {
+      for (int x = 0; x < vr::compat::kThumbEdge; ++x) {
+        t[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + x] = wide_px(x + offset, y, seed);
+      }
+    }
+    return t;
+  }
+
+  /// 鋸齒紋理 base＋(x+2y)%mod。mod 是 32 或 64 時每一列的 64 個 x 剛好把每個餘數走過整數次，
+  /// 所以整張的平均恰好是 base＋(mod−1)/2（32→＋15.5、64→＋31.5），不必實測。
+  thumb_t saw(int base, int mod) {
+    thumb_t t {};
+    for (int y = 0; y < vr::compat::kThumbEdge; ++y) {
+      for (int x = 0; x < vr::compat::kThumbEdge; ++x) {
+        t[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + x] = static_cast<uint8_t>(base + (x + 2 * y) % mod);
+      }
+    }
+    return t;
+  }
+
+  thumb_t flat_thumb(uint8_t v) {
+    thumb_t t {};
+    t.fill(v);
+    return t;
+  }
+
+  thumb_t ramp_thumb(int phase) {
+    thumb_t t {};
+    for (int y = 0; y < vr::compat::kThumbEdge; ++y) {
+      for (int x = 0; x < vr::compat::kThumbEdge; ++x) {
+        t[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + x] = static_cast<uint8_t>((x * 3 + y + phase) & 0xff);
+      }
+    }
+    return t;
+  }
+
+  vr::compat::consist_limits_t centered_limits(int center) {
+    vr::compat::consist_limits_t lim;
+    lim.shift_centered = true;
+    lim.shift_center = center;
+    return lim;
+  }
+
+}  // namespace
+
+TEST(VrDualConsist, InfinityShiftFromFov) {
+  // 2.1.16 實測那顆頭盔（tan×10000；左眼 left,right,up,down、右眼同順序）：
+  // 18806/(18806+13490)=0.5823、13418/(13418+18947)=0.4146，差 0.1677×64=10.73 → −11
+  int center = 99;
+  EXPECT_TRUE(vr::compat::infinity_shift_from_fov({18806, 13490, 12975, 19646, 13418, 18947, 13227, 19220}, center));
+  EXPECT_EQ(center, -11);
+  // OpenXR 慣例（left／down 為負）結果一樣
+  center = 99;
+  EXPECT_TRUE(vr::compat::infinity_shift_from_fov({-18806, 13490, 12975, -19646, -13418, 18947, 13227, -19220}, center));
+  EXPECT_EQ(center, -11);
+  // 對稱 FOV：0
+  center = 99;
+  EXPECT_TRUE(vr::compat::infinity_shift_from_fov({10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000}, center));
+  EXPECT_EQ(center, 0);
+  // 沒有 FOV：不採用
+  EXPECT_FALSE(vr::compat::infinity_shift_from_fov({0, 0, 0, 0, 0, 0, 0, 0}, center));
+  EXPECT_FALSE(vr::compat::infinity_shift_from_fov({18806, 13490, 0, 0, 0, 0, 0, 0}, center));
+}
+
+TEST(VrDualConsist, ShiftWindowFollowsCenter) {
+  int lo = 0, hi = 0;
+  vr::compat::consist_shift_window(vr::compat::consist_limits_t {}, lo, hi);  // 沒有 FOV：舊的 ±10
+  EXPECT_EQ(lo, -10);
+  EXPECT_EQ(hi, 10);
+  auto lim = centered_limits(-11);
+  vr::compat::consist_shift_window(lim, lo, hi);  // [中心−6, 中心+2]
+  EXPECT_EQ(lo, -17);
+  EXPECT_EQ(hi, -9);
+  vr::compat::consist_shift_window(centered_limits(0), lo, hi);  // 對稱 FOV
+  EXPECT_EQ(lo, -6);
+  EXPECT_EQ(hi, 2);
+  lim.shift_keep_range = true;  // 注視點變形／分塊：與 ±10 取聯集
+  vr::compat::consist_shift_window(lim, lo, hi);
+  EXPECT_EQ(lo, -17);
+  EXPECT_EQ(hi, 10);
+}
+
+TEST(VrDualConsist, InfinityDisparityCenteredIsOk) {
+  // 右眼內容整張左移 11 px（不對稱視錐的無限遠視差）。中心 −11 時剛好對齊：重疊區除了最右一欄以外逐像素相同。
+  const auto l = wide(0, 5);
+  const auto r = wide(11, 5);
+  const auto c = vr::compat::compare_thumbs(l, r, centered_limits(-11));
+  EXPECT_EQ(c.status, vr::compat::consist_status_e::ok);
+  EXPECT_EQ(c.shift, -11);
+  EXPECT_EQ(c.shift_lo, -17);
+  EXPECT_EQ(c.shift_hi, -9);
+  EXPECT_EQ(c.edge, 0);
+  EXPECT_GT(c.corr, 0.95);
+  EXPECT_TRUE(c.grad_valid);
+  EXPECT_GT(c.grad_corr, 0.20);
+  // 舊的 ±10 搜尋對不到 −11：最佳位移被夾在近物端邊界（差 1 px 的相關比差 2 px 以上的高）
+  const auto old = vr::compat::compare_thumbs(l, r);
+  EXPECT_EQ(old.shift, -10);
+  EXPECT_EQ(old.edge, -1);
+}
+
+TEST(VrDualConsist, FarBackgroundWithNearObjectIsOk) {
+  // 遠景 −11，中間一個 8×8 的近物 −15（比梯度區塊的 ±3 還多 1 px）。近物在左眼落在 x=36..43、對齊後的右眼落在
+  // x=32..39，加上低通與梯度往外擴的 3 px，最多弄壞兩個 16×16 區塊（x=16 與 x=32 那兩塊的 y=16 列）。
+  // 梯度區塊取第 25 百分位（12 個有效區塊取第 3 低）容得下兩塊；整體最佳位移仍是遠景的 −11。
+  auto l = wide(0, 5);
+  auto r = wide(11, 5);
+  for (int y = 20; y < 28; ++y) {
+    for (int x = 36; x < 44; ++x) {
+      const uint8_t v = static_cast<uint8_t>(20 + hash_u32(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 4242u) % 200u);
+      l[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + x] = v;
+      r[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + (x - 15)] = v;
+    }
+  }
+  const auto c = vr::compat::compare_thumbs(l, r, centered_limits(-11));
+  EXPECT_EQ(c.status, vr::compat::consist_status_e::ok);
+  EXPECT_EQ(c.shift, -11);
+  EXPECT_GT(c.corr, 0.80);
+  EXPECT_TRUE(c.grad_valid);
+  EXPECT_GT(c.grad_corr, 0.20);
+}
+
+TEST(VrDualConsist, DarkTexturedSceneIsOk) {
+  // Moss：兩眼平均 25／21，剛好跨在全黑門檻 24 兩側。兩眼都 ≤40＝暗場，只看整體相關。
+  const auto c = vr::compat::compare_thumbs(saw(9, 32), saw(5, 32));  // 平均 24.5／20.5
+  EXPECT_EQ(c.mean_l, 25);
+  EXPECT_EQ(c.mean_r, 21);
+  EXPECT_FALSE(c.black_l);
+  EXPECT_TRUE(c.black_r);
+  EXPECT_TRUE(c.dark);
+  EXPECT_EQ(c.status, vr::compat::consist_status_e::ok);
+}
+
+TEST(VrDualConsist, BlackEyeInDarkSceneIsStillCaught) {
+  // 暗場（左眼平均 30、有紋理）裡右眼整片 16：不到「一眼全黑」的條件（另一眼要 >40），由單色抓到
+  const auto c1 = vr::compat::compare_thumbs(saw(14, 32), flat_thumb(16));  // 左眼平均 29.5
+  EXPECT_EQ(c1.mean_l, 30);
+  EXPECT_EQ(c1.status, vr::compat::consist_status_e::one_eye_uniform);
+  // 亮場（左眼平均 120）裡右眼整片 16：一眼全黑
+  const auto c2 = vr::compat::compare_thumbs(saw(88, 64), flat_thumb(16));  // 左眼平均 119.5
+  EXPECT_EQ(c2.mean_l, 120);
+  EXPECT_EQ(c2.status, vr::compat::consist_status_e::one_eye_black);
+}
+
+TEST(VrDualConsist, SmallMeanDifferenceIsNotRatio) {
+  // Toy Trains 的 72／61：比值 0.846 低於 0.85，但只差 11 階，不判
+  const auto c1 = vr::compat::compare_thumbs(saw(56, 32), saw(45, 32));  // 平均 71.5／60.5
+  EXPECT_EQ(c1.mean_l, 72);
+  EXPECT_EQ(c1.mean_r, 61);
+  EXPECT_LT(c1.ratio, 0.85);
+  EXPECT_EQ(c1.status, vr::compat::consist_status_e::ok);
+  // Pistol Beats 的 38／47：比值 1.24 高於 1/0.85，只差 9 階，不判
+  const auto c2 = vr::compat::compare_thumbs(saw(22, 32), saw(31, 32));  // 平均 37.5／46.5
+  EXPECT_EQ(c2.mean_l, 38);
+  EXPECT_EQ(c2.mean_r, 47);
+  EXPECT_GT(c2.ratio, 1.0 / 0.85);
+  EXPECT_FALSE(c2.dark);
+  EXPECT_EQ(c2.status, vr::compat::consist_status_e::ok);
+}
+
+TEST(VrDualConsist, ClearlyDarkerEyeIsStillRatio) {
+  // ACC 的 51／27：差 24 階、比值 0.52，仍然要抓到（右眼 26.5 >24，不會先落到全黑）
+  const auto c = vr::compat::compare_thumbs(saw(35, 32), saw(11, 32));  // 平均 50.5／26.5
+  EXPECT_EQ(c.mean_l, 51);
+  EXPECT_EQ(c.mean_r, 27);
+  EXPECT_EQ(c.status, vr::compat::consist_status_e::ratio);
+}
+
+TEST(VrDualConsist, FlippedOrUnrelatedEyeIsStructure) {
+  // 上下顛倒：同一張的列序反過來，除了正中間那一列以外都對不上
+  const auto l = hf_pattern(11);
+  thumb_t flipped {};
+  for (int y = 0; y < vr::compat::kThumbEdge; ++y) {
+    for (int x = 0; x < vr::compat::kThumbEdge; ++x) {
+      flipped[static_cast<std::size_t>(y) * vr::compat::kThumbEdge + x] = l[static_cast<std::size_t>(vr::compat::kThumbEdge - 1 - y) * vr::compat::kThumbEdge + x];
+    }
+  }
+  for (const auto &lim : {vr::compat::consist_limits_t {}, centered_limits(-11)}) {
+    const auto c1 = vr::compat::compare_thumbs(l, flipped, lim);
+    EXPECT_EQ(c1.status, vr::compat::consist_status_e::structure);
+    EXPECT_LT(c1.corr, 0.50);
+    // 兩眼內容無關（錯張）
+    const auto c2 = vr::compat::compare_thumbs(l, hf_pattern(29), lim);
+    EXPECT_EQ(c2.status, vr::compat::consist_status_e::structure);
+    EXPECT_LT(c2.corr, 0.50);
+  }
+}
+
+TEST(VrDualConsist, JudgeRules) {
+  using vr::compat::consist_status_e;
+  vr::compat::consist_metrics_t m;
+  // 桌球的 bad 樣本：corr 0.64、grad 0.06、最佳位移貼近物端邊界 → 不確定；不貼邊界或貼遠端 → structure
+  m.mean_l = 152;
+  m.mean_r = 150;
+  m.std_l = m.std_r = 30;
+  m.corr = 0.64;
+  m.grad_valid = true;
+  m.grad_corr = 0.06;
+  m.edge = -1;
+  EXPECT_EQ(vr::compat::judge_consist(m).status, consist_status_e::unsure);
+  m.edge = 0;
+  EXPECT_EQ(vr::compat::judge_consist(m).status, consist_status_e::structure);
+  m.edge = 1;
+  EXPECT_EQ(vr::compat::judge_consist(m).status, consist_status_e::structure);
+  // 整體相關不過：貼邊界也算 structure
+  m.edge = -1;
+  m.corr = 0.43;
+  EXPECT_EQ(vr::compat::judge_consist(m).status, consist_status_e::structure);
+  // 梯度有效區塊不夠：不判梯度
+  m.corr = 0.64;
+  m.edge = 0;
+  m.grad_valid = false;
+  EXPECT_EQ(vr::compat::judge_consist(m).status, consist_status_e::ok);
+
+  // 暗場（Moss 25／21、corr 0.64、grad 0.19）：不判全黑、比值、梯度
+  vr::compat::consist_metrics_t d;
+  d.mean_l = 25;
+  d.mean_r = 21;
+  d.std_l = d.std_r = 10;
+  d.corr = 0.64;
+  d.grad_valid = true;
+  d.grad_corr = 0.19;
+  auto v = vr::compat::judge_consist(d);
+  EXPECT_TRUE(v.dark);
+  EXPECT_EQ(v.status, consist_status_e::ok);
+  d.corr = 0.30;  // 暗場仍然判整體相關
+  EXPECT_EQ(vr::compat::judge_consist(d).status, consist_status_e::structure);
+  // 一眼全黑：一眼 ≤24 而且另一眼 >40
+  d.corr = 0.64;
+  d.mean_l = 20;
+  d.mean_r = 41;
+  EXPECT_EQ(vr::compat::judge_consist(d).status, consist_status_e::one_eye_black);
+  d.mean_r = 40;
+  EXPECT_EQ(vr::compat::judge_consist(d).status, consist_status_e::ok);
+
+  // 太平：兩眼低通標準差都小於 6 才不判；只有一眼平仍然判
+  vr::compat::consist_metrics_t f;
+  f.mean_l = f.mean_r = 100;
+  f.std_l = 3;
+  f.std_r = 4;
+  f.corr = 0.10;
+  v = vr::compat::judge_consist(f);
+  EXPECT_TRUE(v.flat);
+  EXPECT_EQ(v.status, consist_status_e::ok);
+  f.std_r = 30;
+  EXPECT_EQ(vr::compat::judge_consist(f).status, consist_status_e::structure);
+
+  // 亮度比：差 ≥12 階才判
+  vr::compat::consist_metrics_t b;
+  b.std_l = b.std_r = 30;
+  b.corr = 0.90;
+  b.mean_l = 72;
+  b.mean_r = 61;
+  EXPECT_EQ(vr::compat::judge_consist(b).status, consist_status_e::ok);
+  b.mean_l = 51;
+  b.mean_r = 27;
+  EXPECT_EQ(vr::compat::judge_consist(b).status, consist_status_e::ratio);
+}
+
+TEST(VrDualConsist, UnsureIsNotBadAndKeepsStreak) {
+  vr::compat::consist_compare_t cmp;
+  cmp.status = vr::compat::consist_status_e::unsure;
+  const auto unsure = vr::compat::consist_sample_from(cmp, 0);
+  EXPECT_TRUE(unsure.ok);
+  EXPECT_TRUE(unsure.unsure);
+  EXPECT_FALSE(vr::compat::consist_status_is_bad(vr::compat::consist_status_e::unsure));
+  EXPECT_TRUE(vr::compat::consist_status_is_bad(vr::compat::consist_status_e::one_eye_frozen));
+
+  vr::compat::consist_limits_t lim;
+  lim.warn_after = 5;
+  // 只有不確定的樣本：不算不一致
+  vr::compat::consist_tracker_t only;
+  for (int i = 0; i < 8; i++) {
+    EXPECT_FALSE(only.on_sample(unsure, lim).log_warning);
+  }
+  EXPECT_FALSE(only.any_bad);
+  EXPECT_EQ(only.bad_samples, 0u);
+  EXPECT_EQ(only.unsure_samples, 8u);
+  EXPECT_STREQ(vr::compat::consist_outcome_name(only.any_warning, only.any_bad), "ok");
+
+  // 不確定的樣本夾在不一致中間：不加也不清連續計數（4 次不一致＋1 次不確定＋第 5 次不一致＝警告）
+  vr::compat::consist_sample_t bad;
+  bad.ok = false;
+  bad.status = vr::compat::consist_status_e::structure;
+  vr::compat::consist_tracker_t t;
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(t.on_sample(bad, lim).log_warning);
+  }
+  const auto mid = t.on_sample(unsure, lim);
+  EXPECT_FALSE(mid.log_warning);
+  EXPECT_EQ(mid.bad_streak, 4u);
+  EXPECT_TRUE(t.on_sample(bad, lim).log_warning);
+  EXPECT_EQ(t.bad_samples, 5u);
+  // 一次真的一致就清掉
+  EXPECT_EQ(t.on_sample(vr::compat::consist_sample_t {}, lim).bad_streak, 0u);
+}
+
+TEST(VrDualConsist, OneEyeFrozenForThreeSamples) {
+  const auto still = pattern();
+  // 右眼連續 3 個樣本完全相同、左眼每次都在變：第 3 個樣本回報右眼停格
+  vr::compat::eye_freeze_tracker_t tr;
+  EXPECT_FALSE(tr.push(ramp_thumb(0), still).found);
+  EXPECT_FALSE(tr.push(ramp_thumb(40), still).found);
+  const auto fz = tr.push(ramp_thumb(80), still);
+  ASSERT_TRUE(fz.found);
+  EXPECT_EQ(fz.eye, 1);
+  EXPECT_GE(fz.other_prev, 2.0);
+  // 繼續停格就繼續回報；右眼恢復之後不再回報
+  EXPECT_TRUE(tr.push(ramp_thumb(120), still).found);
+  EXPECT_FALSE(tr.push(ramp_thumb(160), ramp_thumb(160)).found);
+  // 左眼停格
+  vr::compat::eye_freeze_tracker_t left;
+  left.push(still, ramp_thumb(0));
+  left.push(still, ramp_thumb(40));
+  const auto fl = left.push(still, ramp_thumb(80));
+  ASSERT_TRUE(fl.found);
+  EXPECT_EQ(fl.eye, 0);
+  // 兩眼都沒變（靜止畫面）、兩眼都在變：不算
+  vr::compat::eye_freeze_tracker_t both;
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(both.push(still, still).found);
+  }
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(both.push(ramp_thumb(i * 40), ramp_thumb(i * 40)).found);
+  }
+  // 另一眼只有很小的變化（平均絕對差 1，不到 2）：不算
+  vr::compat::eye_freeze_tracker_t tiny;
+  tiny.push(flat_thumb(100), still);
+  tiny.push(flat_thumb(101), still);
+  EXPECT_FALSE(tiny.push(flat_thumb(100), still).found);
+
+  // 套到樣本上：原本一致 → one_eye_frozen（算不一致）；原本已經有別的原因 → 原因不變，只記哪一眼
+  vr::compat::consist_sample_t s;
+  vr::compat::consist_apply_freeze(s, fz);
+  EXPECT_FALSE(s.ok);
+  EXPECT_EQ(s.status, vr::compat::consist_status_e::one_eye_frozen);
+  EXPECT_EQ(s.frozen_eye, 1);
+  vr::compat::consist_sample_t r;
+  r.ok = false;
+  r.status = vr::compat::consist_status_e::ratio;
+  vr::compat::consist_apply_freeze(r, fz);
+  EXPECT_EQ(r.status, vr::compat::consist_status_e::ratio);
+  EXPECT_EQ(r.frozen_eye, 1);
+  EXPECT_STREQ(vr::compat::consist_status_name(s.status), "one_eye_frozen");
+}
+
+TEST(VrDualConsist, SampleLogCarriesOfflineFields) {
+  vr::compat::consist_sample_t s;
+  s.status = vr::compat::consist_status_e::unsure;
+  s.unsure = true;
+  s.shift = -17;
+  s.std_l = 12.25;
+  s.std_r = 4.5;
+  s.edge = -1;
+  s.shift_lo = -17;
+  s.shift_hi = -9;
+  s.grad_blocks = 12;
+  const std::string line = vr::compat::format_consist_sample(s, 0);
+  EXPECT_NE(line.find("sample: unsure "), std::string::npos) << line;
+  EXPECT_NE(line.find(" edge=near win=-17..-9 gblk=12 frozen=-"), std::string::npos) << line;
+  EXPECT_NE(line.find(" std=12."), std::string::npos) << line;
+  s.frozen_eye = 1;
+  s.edge = 0;
+  EXPECT_NE(vr::compat::format_consist_sample(s, 0).find(" edge=- win=-17..-9 gblk=12 frozen=R"), std::string::npos);
+}
+
+// 12-16 The Thrill of the Fight（真頭盔，shift=-13）：畫面邊緣的白色看板只有右眼看得到，整張平均差 1.36 倍，重疊範圍一樣亮
+TEST(VrDualConsist, BrightObjectOutsideTheOverlapIsNotABrightnessFault) {
+  vr::compat::consist_limits_t lim;
+  lim.shift_centered = true;
+  lim.shift_center = -11;
+  const thumb_t wide = pattern(0, 0.5);
+  thumb_t l {}, r {};
+  constexpr int kShift = -13;
+  const int edge = vr::compat::kThumbEdge;
+  for (int y = 0; y < edge; ++y) {
+    for (int x = 0; x < edge; ++x) {
+      l[static_cast<std::size_t>(y * edge + x)] = wide[static_cast<std::size_t>(y * edge + x)];
+      const int src = x - kShift;  // 右眼 x 對左眼 x+13；超出左眼的部分是看板
+      r[static_cast<std::size_t>(y * edge + x)] = src < edge ? wide[static_cast<std::size_t>(y * edge + src)] : 235;
+    }
+  }
+  const auto ok = vr::compat::compare_thumbs(l, r, lim);
+  EXPECT_GT(ok.ratio, 1.0 / 0.85);
+  EXPECT_EQ(ok.shift, kShift);
+  EXPECT_EQ(ok.status, vr::compat::consist_status_e::ok);
+  // 同一個場景、左眼真的偏暗：重疊範圍也差，照樣要抓到
+  for (auto &v : l) {
+    v = static_cast<uint8_t>(v * 6 / 10);
+  }
+  EXPECT_EQ(vr::compat::compare_thumbs(l, r, lim).status, vr::compat::consist_status_e::ratio);
+}

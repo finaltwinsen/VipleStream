@@ -16,6 +16,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -139,6 +140,79 @@ namespace vr::dualgpu {
       }
     }
     return nullptr;
+  }
+
+  // ── 兩份「不要試」的清單（2026-12-16，CachyOS 真頭盔實測 2.1.16）───────────────────────
+  //
+  // 白名單是「驗過、可以自動開」；下面兩份是「驗過、確定不行」。寫法照白名單：appid、名稱、適用平台、原因（英文，會進 log
+  // 與 decide() 的 reason）。拿掉一款之前要有新的實測（layer 或遊戲更新後重跑）。
+
+  struct excluded_t {
+    uint32_t steam_appid;
+    const char *name;
+    platform_e platforms;
+    const char *why;  ///< 一句英文，不可含 classify_unavailable_reason() 拿來認其他類別的字（"NVIDIA GPU"、"different GPUs" 等）
+  };
+
+  /// 「不適合雙卡」：遊戲本身跑得起來，但 layer 分不開兩眼，雙卡只會更慢。client 選「啟用」（強制）也不走雙卡
+  /// （vr_dualgpu_decision.h 的 decide()；開發開關 vr_dual_eye 不受限，改 layer 的人要能拿它重現）。
+  inline constexpr excluded_t kDualUnsuitable[] = {
+    // Unity 多 pass：場景先畫進中間貼圖，再用一筆 draw 貼到眼睛貼圖（不是 resolve），layer 認不出中間貼圖的眼別。
+    // 12-16：每幀 191 筆 draw 只有 4 筆分到單眼（左眼=2 右眼=2 其他=187，both=187）、分眼 1～2%，50 fps、兩張卡都沒滿；
+    // 12-10（模擬頭盔）單卡 87.4 fps、雙卡 66.8 fps。兩個平台的 layer 是同一套判斷
+    {898580, "Premium Bowling", platform_e::both, "it renders both eyes through intermediate textures the layer cannot attribute to an eye, so two cards are slower than one"},
+    // 12-16 真頭盔：Windows（5060 Ti＋1660 Ti）分眼 39%、1660 Ti 95%，17～22 fps，SteamVR 單卡 67 fps；右眼偏暗、少了陰影（一致性檢查每次都抓到，
+    // 兩眼平均 46／17）。更早一場第二張卡的 6 GB 用完、擷取環建不起來。CachyOS（兩張 1660 Ti）分眼 11%、17 fps
+    {805550, "Assetto Corsa Competizione", platform_e::both, "most of its passes run on both cards, the second card runs short of memory and the right eye loses shadows"},
+
+    // 12-10 與 12-16（兩次）都一樣：Windows 上經 DXVK＋OpenComposite 開，遊戲從頭到尾沒有呼叫自己的 VR_Init，30 秒後自己結束（沒有當掉）。
+    // SteamVR 單卡正常（72 fps）。原因沒查到；列在這裡讓「啟用」也直接走 SteamVR，不要每次都開不起來
+    {391220, "Rise of the Tomb Raider", platform_e::windows, "it quits before starting VR when it does not run through SteamVR"},
+  };
+
+  /// 「這個平台無法以 VR 啟動」：開場前檢查（PRECHECK）就回報不支援，不讓頭盔等到逾時。
+  /// 目前只有 Linux 的場次（vr_orchestrator.cpp 的 linux_attempt）會查；Windows 另有 SteamVR 那條路，還沒有這種案例。
+  inline constexpr excluded_t kVrUnlaunchable[] = {
+    // 12-10（單卡）與 12-16（雙卡）都一樣：Steam 以 steam://launch/1659040/VR 開，遊戲以平面模式起來（D3D12／vkd3d），
+    // 行程裡從頭到尾沒有載入 OpenVR（沒有 xrizer 初始化、沒有 xrCreateInstance），等滿 90 秒逾時。要在遊戲裡切到 VR
+    {1659040, "HITMAN World of Assassination", platform_e::linux_os, "it starts in flat-screen mode under Proton and never loads OpenVR"},
+  };
+
+  namespace detail {
+    template<std::size_t N>
+    inline const excluded_t *find_excluded(const excluded_t (&list)[N], uint32_t steam_appid, platform_e platform) {
+      if (steam_appid == 0) {
+        return nullptr;
+      }
+      for (const excluded_t &e : list) {
+        if (e.steam_appid == steam_appid && (e.platforms & platform) != platform_e::none) {
+          return &e;
+        }
+      }
+      return nullptr;
+    }
+  }  // namespace detail
+
+  /// 這款遊戲在指定平台是否列為「不適合雙卡」；不在清單回 nullptr
+  inline const excluded_t *find_dual_unsuitable(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
+    return detail::find_excluded(kDualUnsuitable, steam_appid, platform);
+  }
+
+  /// 這款遊戲在指定平台是否列為「無法以 VR 啟動」；不在清單回 nullptr
+  inline const excluded_t *find_vr_unlaunchable(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
+    return detail::find_excluded(kVrUnlaunchable, steam_appid, platform);
+  }
+
+  /// decide() 的 reason 與 log 用。開頭的固定字串是 classify_unavailable_reason() 認的（對到「這款遊戲不支援」）
+  inline constexpr const char *kDualUnsuitablePrefix = "this game is not suited to one GPU per eye";
+
+  inline std::string dual_unsuitable_reason(const excluded_t &e) {
+    return std::string(kDualUnsuitablePrefix) + " (" + e.name + ": " + e.why + ")";
+  }
+
+  /// PRECHECK 回報與 STATE ERROR 的原因字串
+  inline std::string vr_unlaunchable_reason(const excluded_t &e) {
+    return std::string(e.name) + " cannot start in VR on this host: " + e.why;
   }
 
   /// 「不在清單也試用」：共同設定＋保守設定（kTrialLayer，定義在白名單前面）

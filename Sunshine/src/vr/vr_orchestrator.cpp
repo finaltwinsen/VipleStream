@@ -1021,6 +1021,9 @@ namespace vr::orchestrator {
       bool healthy = false;  ///< 已經記過可用
       bool active_failed = false;  ///< 接上之後的判斷已經失敗過（只處理一次）
       bool floor_noted = false;  ///< 最底那一步的「沒有幀／全黑」已經記過 log
+      ::vr::compat::submit_track_t submit_track;  ///< 遊戲有沒有在交幀（runtime 戳記的 tick 有沒有前進）
+      bool stall_noted = false;  ///< 最底那一步的停幀（frames_stalled）已經記過；幀回來就清掉
+      bool stall_pause_logged = false;  ///< 這一段停幀已經印過「還在等」；幀回來就清掉
       uint64_t split_seen = 0;  ///< 收過幾則 layer 的分眼統計（SplitStats）
       ::vr::compat::split_judge_t split_judge;
       bool split_suspect_logged = false;
@@ -1055,6 +1058,9 @@ namespace vr::orchestrator {
         healthy = false;
         active_failed = false;
         floor_noted = false;
+        submit_track = {};
+        stall_noted = false;
+        stall_pause_logged = false;
         split_seen = 0;
         split_judge = {};
         split_suspect_logged = false;
@@ -1343,13 +1349,45 @@ namespace vr::orchestrator {
         o.split_reports = split_seen;
         o.split_good = split_judge.good_seen;
         o.floor = floor();
+        // §VR-COMPAT（2026-12-16）：遊戲有沒有在交幀。讀不到戳記（回 0）或這一次還沒看過它前進＝不知道（-1），
+        // 停幀就照「遊戲自己沒交幀」的門檻（一卡一眼 30 秒、最底一階 120 秒）
+        {
+          const submit_obs_t so = submit_step(submit_track, now_ms, platf::linux_vr::latest_stamp_tick(), lim);
+          o.submit_age_ms = so.age_ms;
+          o.submit_run_ms = so.run_ms;
+        }
 
-        if (healthy) {
-          if (const verdict_t sv = judge_frames_stalled(o, lim); sv.kind == verdict_e::failed) {
+        // 停幀：healthy 之前之後都判。failed＝收掉這一次；note＝最底一階、遊戲還活著，只記一筆不收場
+        {
+          const verdict_t sv = judge_frames_stalled(o, lim);
+          if (sv.kind == verdict_e::failed) {
             active_failed = true;
             record(sv.check, sv.reason, sv.dual_only ? std::optional<step_e>(step_e::dual) : std::nullopt);
             return sv;
           }
+          const stall_view_t st = frames_stall_view(o, lim);
+          const bool paused = frames_paused(o, lim);  // 遊戲結束後幀齡只會變大：不會誤印「幀回來了」
+          if (sv.kind == verdict_e::note && !stall_noted) {
+            stall_noted = true;
+            record(sv.check, sv.reason);
+            BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << sv.reason << " (step " << step_name(effective())
+                               << " is the last one here and the game is still running - not ending the session)";
+          } else if (paused && game_alive && sv.kind == verdict_e::pending && !stall_pause_logged) {
+            stall_pause_logged = true;
+            BOOST_LOG(info) << "[VIPLE-VR-COMPAT] frames paused appid=" << appid << " step=" << step_name(effective()) << " for " << st.paused_ms / 1000
+                            << " s (game submitting=" << (o.submit_age_ms < 0 ? "unknown" : st.submitting ? "yes" : "no") << ") - waiting up to "
+                            << st.limit_ms / 1000 << " s";
+          } else if (!paused && (stall_noted || stall_pause_logged)) {
+            BOOST_LOG(info) << "[VIPLE-VR-COMPAT] frames resumed appid=" << appid << " step=" << step_name(effective());
+            if (stall_noted && healthy) {
+              // 最底一階停滿門檻時記過一筆失敗；幀回來了（只是載入很久），把「可用」記回去
+              record_ok(appid, name, effective(), buildid);
+            }
+            stall_noted = false;
+            stall_pause_logged = false;
+          }
+        }
+        if (healthy) {
           return out;
         }
         const luma_state_t ls = luma_state();
@@ -1650,7 +1688,7 @@ namespace vr::orchestrator {
      * 只有 /launch 協商成 runtime 路徑（job.neg.win_runtime，vr/vr_win_runtime_policy.h）才會走到這裡；不開 SteamVR、不部署 driver。
      * PRECHECK（主控台有人、沒鎖定、SteamVR 沒在跑、隨附檔在、找得到遊戲、遊戲還沒開著）→ GUARD（vr_win_guard：HKLM ActiveRuntime、
      * 使用者的 openvrpaths.vrpath、遊戲旁的 DXVK；M1 不放 layer）→ ARM（控制 pipe）→ LAUNCH_APP（`steam://launch/<appid>/VR`，
-     * 等遊戲裡的 runtime 送 Hello，上限 90 秒）→ ACTIVE（遊戲的 runtime 連線與遊戲行程都消失＝這一場結束）→
+     * 等遊戲裡的 runtime 送 Hello，上限是遊戲本體出現後 90 秒、總共 180 秒（§VR-WAIT-BUDGET））→ ACTIVE（遊戲的 runtime 連線與遊戲行程都消失＝這一場結束）→
      * 收場（結束遊戲行程、disarm、都結束了才還原守護）。
      * 協商之後才發現條件不成立（例：SteamVR 被開起來了）就讓這一場失敗，不中途改走 SteamVR（RTSP 已經照 runtime 路徑建了 display）。
      * §VR-WIN-DUAL（M2）：協商成一卡一眼（job.neg.dual_eye）時照 run_linux_session：白名單或試用的 layer 設定經控制 pipe 下發
@@ -1910,7 +1948,8 @@ namespace vr::orchestrator {
         if (compat.running_dual_layer()) {
           lvr::layer_split_t ls;
           if (lvr::ipc_layer_split(&ls) > 0) {
-            outcome.data.split_permille = ls.split_permille;
+            // 並排（SBS）遊戲的分眼算在 one-GPU 那一欄：取兩者大的（12-16 GRIP 實際 73.9% 卻記成 0%）
+            outcome.data.split_permille = ::vr::compat::effective_split_permille(ls.split_permille, ls.one_gpu_permille);
           }
         }
         const auto st0 = steady::now();
@@ -1970,7 +2009,11 @@ namespace vr::orchestrator {
         finish("launch failed");
         return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "launch " + url + " failed (no console user?)");
       }
-      constexpr auto k_wait_runtime = 90s;
+      // §VR-WAIT-BUDGET（2026-12-16）：原本固定 90 秒、從送出起算；改成遊戲行程出現之後 90 秒、從送出起算總上限 180 秒
+      // （vr_compat_health.h 的 wait_limits_t；數字來自 Linux 的實測，Windows 沿用同一組）。Windows 照安裝目錄找行程，
+      // 找到的就是遊戲本體（沒有 Steam 的啟動外殼），所以用第一次看到遊戲行程的時刻
+      const ::vr::compat::wait_limits_t wait_lim {};
+      std::optional<steady::time_point> game_main_t0;
       constexpr auto k_exit_grace = 5s;
       constexpr auto k_steam_busy_max = std::chrono::minutes(20);
       t0 = steady::now();
@@ -2023,6 +2066,9 @@ namespace vr::orchestrator {
                             << " ms: " << wvr::describe_procs(procs);
           }
           if (running_now) {
+            if (!game_main_t0) {
+              game_main_t0 = now;
+            }
             game_seen = true;
             gone_since.reset();
           } else if (game_seen) {
@@ -2047,8 +2093,17 @@ namespace vr::orchestrator {
         if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
           wait_t0 = now;
         }
-        if (now - wait_t0 >= k_wait_runtime) {
-          break;
+        {
+          const auto ms_since = [&](steady::time_point from) {
+            return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
+          };
+          const auto expiry = ::vr::compat::wait_runtime_expiry(ms_since(wait_t0), game_main_t0 ? ms_since(*game_main_t0) : -1, wait_lim);
+          if (expiry != ::vr::compat::wait_expiry_e::none) {
+            BOOST_LOG(warning) << "[VIPLE-VR-ORCH] wait-runtime limit reached: " << ::vr::compat::wait_expiry_name(expiry)
+                               << " sinceLaunchMs=" << ms_since(wait_t0) << " sinceGameMs=" << (game_main_t0 ? ms_since(*game_main_t0) : -1)
+                               << " (limits " << wait_lim.after_game_ms << '/' << wait_lim.total_ms << ")";
+            break;
+          }
         }
         std::unique_lock lk(g_mtx);
         g_cv.wait_for(lk, 200ms);
@@ -2289,7 +2344,7 @@ namespace vr::orchestrator {
      * @brief §VR-LINUX-GAME：Linux 的一場 VR（取代原本「停在 ACTIVE 等 stop」的短路）。
      *
      * PRECHECK（有圖形工作階段、找得到 steam）→ GUARD（部署＋切換設定檔）→ ARM（控制 socket）→
-     * LAUNCH_APP（`steam steam://rungameid/<appid>`，接著等遊戲裡的 runtime 送 Hello，上限 90 秒）→ ACTIVE（遊戲行程
+     * LAUNCH_APP（`steam steam://rungameid/<appid>`，接著等遊戲裡的 runtime 送 Hello，上限是遊戲本體出現後 90 秒、總共 180 秒（§VR-WAIT-BUDGET））→ ACTIVE（遊戲行程
      * 全部消失＝這一場結束）→ 收場（結束遊戲行程，都消失後才還原設定檔）。
      * 沒有 Steam appid 的 app（"Linux VR Capture"）不開遊戲：直接 ACTIVE 等 stop，和原本一樣。
      * 遊戲一律由 Steam 開（雲端存檔、遊玩時數、DRM 照常；§VR-OVERLAY-OFF：場次期間不載 Steam overlay 的 Vulkan layer），
@@ -2339,6 +2394,15 @@ namespace vr::orchestrator {
       bool pre_running = false;
       std::vector<lvr::game_proc_t> pre_running_procs;  // §REVIEW-1213 M24：開場前就在跑的（收場不替使用者關）
       if (launch) {
+        // 「這個平台無法以 VR 啟動」清單（vr_dualgpu_profiles.h 的 kVrUnlaunchable，2026-12-16）：開遊戲之前就回報，
+        // 不讓頭盔等到 wait-runtime 逾時。還沒切設定、沒 arm、沒開遊戲，所以不必收場；也不寫相容紀錄（不是哪一階的錯）
+        if (const ::vr::dualgpu::excluded_t *bad = ::vr::dualgpu::find_vr_unlaunchable(appid)) {
+          const std::string why = ::vr::dualgpu::vr_unlaunchable_reason(*bad);
+          step("precheck", false, why, t0);
+          BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] not launching appid=" << appid << ": " << why << " (on the cannot-start-in-VR list for this platform)";
+          outcome.add_check("vr_unlaunchable");
+          return fail(VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED, why);
+        }
         const char *wl = std::getenv("WAYLAND_DISPLAY");
         const char *dpy = std::getenv("DISPLAY");
         if (!lvr::has_graphical_session(wl, dpy)) {
@@ -2437,7 +2501,8 @@ namespace vr::orchestrator {
           if (compat.running_dual_layer()) {
             lvr::layer_split_t ls;
             if (lvr::ipc_layer_split(&ls) > 0) {
-              outcome.data.split_permille = ls.split_permille;
+              // 並排（SBS）遊戲的分眼算在 one-GPU 那一欄：取兩者大的（12-16 GRIP 實際 73.9% 卻記成 0%）
+              outcome.data.split_permille = ::vr::compat::effective_split_permille(ls.split_permille, ls.one_gpu_permille);
             }
           }
           const auto st0 = steady::now();
@@ -2512,9 +2577,15 @@ namespace vr::orchestrator {
         }
 
         // 上限含 Proton 第一次建前綴（數十秒）。遊戲起來過又全部消失 5 秒＝它沒接上就結束了，不必等滿
-        constexpr auto k_wait_runtime = 90s;
+        // §VR-WAIT-BUDGET（2026-12-16）：原本固定 90 秒、從送出起算；改成遊戲本體出現之後 90 秒、從送出起算總上限 180 秒
+        // （數字與依據在 vr_compat_health.h 的 wait_limits_t）。Linux 掃到的行程最先出現的是 Steam 的啟動外殼，
+        // 所以「遊戲本體」＝第一個不是外殼、也不是 Proton／wine 輔助行程的（launch_helper_comm）
+        const ::vr::compat::wait_limits_t wait_lim {};
+        ::vr::compat::wait_expiry_e wait_expiry = ::vr::compat::wait_expiry_e::none;
         constexpr auto k_exit_grace = 5s;
         t0 = steady::now();
+        // 開場前就開著的遊戲（pre_running）：本體早就在了，照舊從送出起算
+        std::optional<steady::time_point> game_main_t0 = pre_running ? std::optional<steady::time_point>(t0) : std::nullopt;
         bool connected = false;
         bool game_seen = pre_running;
         bool running_now = pre_running;
@@ -2641,6 +2712,18 @@ namespace vr::orchestrator {
               BOOST_LOG(info) << "[VIPLE-VR-ORCH] game processes appeared after "
                               << std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count() << " ms: " << lvr::describe_procs(procs);
             }
+            if (running_now && !game_main_t0) {
+              for (const auto &gp : procs) {
+                if (!gp.supervisor && !::vr::compat::launch_helper_comm(gp.comm)) {
+                  game_main_t0 = now;
+                  BOOST_LOG(info) << "[VIPLE-VR-ORCH] game main process appeared after "
+                                  << std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count() << " ms: " << gp.comm << '(' << gp.pid
+                                  << ") - waiting up to " << wait_lim.after_game_ms / 1000 << " s from here for its VR runtime (" << wait_lim.total_ms / 1000
+                                  << " s in total)";
+                  break;
+                }
+              }
+            }
             if (running_now) {
               game_seen = true;
               gone_since.reset();
@@ -2663,8 +2746,18 @@ namespace vr::orchestrator {
           if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
             wait_t0 = now;
           }
-          if (!holding && now - wait_t0 >= k_wait_runtime) {
-            break;
+          // wait_t0 會被 Steam 自己在忙與 HOLD 接回往後推：兩個上限都從它起算（處理著色器好幾分鐘的場次不會被總上限砍掉）
+          if (!holding) {
+            const auto ms_since = [&](steady::time_point from) {
+              return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
+            };
+            wait_expiry = ::vr::compat::wait_runtime_expiry(ms_since(wait_t0), game_main_t0 ? ms_since(*game_main_t0) : -1, wait_lim);
+            if (wait_expiry != ::vr::compat::wait_expiry_e::none) {
+              BOOST_LOG(warning) << "[VIPLE-VR-ORCH] wait-runtime limit reached: " << ::vr::compat::wait_expiry_name(wait_expiry)
+                                 << " sinceLaunchMs=" << ms_since(wait_t0) << " sinceGameMs=" << (game_main_t0 ? ms_since(*game_main_t0) : -1)
+                                 << " (limits " << wait_lim.after_game_ms << '/' << wait_lim.total_ms << ")";
+              break;
+            }
           }
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
@@ -2700,9 +2793,18 @@ namespace vr::orchestrator {
             if (!compat.shim.unknown_list().empty()) {
               why += " (xrizer lacks " + compat.shim.unknown_list() + ")";
             }
-            const char *chk = f == lvr::wait_fail_e::game_exited ? "game_exited" : "hello_timeout";
+            const bool timed_out = f != lvr::wait_fail_e::game_exited;
+            const char *chk = timed_out ? "hello_timeout" : "game_exited";
             const auto route = ::vr::compat::route_compat_failure(compat.effective(), chk);
-            compat.record(chk, why, route.record_step);
+            // §VR-WAIT-BUDGET：逾時當下遊戲還活著、而且這筆會記在最底一階（Linux 的 runtime）時不寫相容紀錄——
+            // 一次慢啟動不該讓下一場跳過一卡一眼（依據在 hello_timeout_recordable）。outcome 照樣記這項檢查
+            if (timed_out && !::vr::compat::hello_timeout_recordable(running_now, ::vr::compat::is_floor(route.record_step, true))) {
+              outcome.add_check(chk);
+              BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << chk << " appid=" << appid << " not recorded: the game was still running when the wait ended ("
+                                 << why << ") - the next launch tries the same step again";
+            } else {
+              compat.record(chk, why, route.record_step);
+            }
             return fail_compat(lvr::wait_failure_code(f), why, route.relaunch_one_gpu, false);
           }
           return fail(lvr::wait_failure_code(f), lvr::wait_failure_name(f));

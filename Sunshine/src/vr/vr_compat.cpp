@@ -26,6 +26,7 @@
 #include "src/platform/common.h"
 #include "vr_compat_host.h"
 #include "vr_compat_store.h"
+#include "vr_orchestrator.h"  // §DUAL-CONSIST-FOV：場次 FOV（current_params）
 #if defined(_WIN32)
   #include "src/platform/windows/vr_win_user.h"
 #elif defined(__linux__)
@@ -74,6 +75,12 @@ namespace vr::compat {
     std::deque<burst_job_t> &g_burst_q = *new std::deque<burst_job_t>;
     bool g_burst_thr = false;
     consist_burst_stats_t g_burst;
+    eye_freeze_tracker_t g_consist_freeze;  ///< §DUAL-CONSIST-FOV：一眼停格（只餵 2 秒一次的樣本；持 g_consist_mtx）
+    // §DUAL-CONSIST-FOV：場次 FOV 換算出來的位移中心，每個場次代號查一次（查到才記；查不到下次再問）
+    std::mutex g_consist_fov_mtx;
+    uint64_t g_consist_fov_epoch = ~0ull;
+    int g_consist_fov_center = 0;
+    bool g_consist_fov_linear = true;
     eye_jump_tracker_t g_burst_jump;  ///< §DUAL-CONSIST-JUMP：只在 burst_worker 執行緒用（reset 時持 g_burst_mtx）
     int64_t g_burst_t0_ms = -1;
 
@@ -423,6 +430,57 @@ namespace vr::compat {
   }
 
   namespace {
+    /// §DUAL-CONSIST-FOV：比對用的門檻＝dual_consist_limits()＋這一場的位移中心（由場次 FOV 算無限遠視差）。
+    /// 拿不到 FOV（沒有場次、FOV 全 0）時 shift_centered 維持 false，搜尋範圍照舊 ±shift_range。
+    /// 會拿編排器的鎖：只能在沒有持 g_consist_mtx／g_burst_mtx 的地方呼叫，也不可以從 reset_dual_consist() 呼叫。
+    consist_limits_t session_consist_limits(uint64_t epoch) {
+      consist_limits_t lim = dual_consist_limits();
+      int center = 0;
+      bool linear = true;
+      bool have = false;
+      {
+        std::lock_guard lk(g_consist_fov_mtx);
+        if (g_consist_fov_epoch == epoch) {
+          center = g_consist_fov_center;
+          linear = g_consist_fov_linear;
+          have = true;
+        }
+      }
+      if (!have) {
+        const auto params = ::vr::orchestrator::current_params();
+        if (params && infinity_shift_from_fov(params->fov, center)) {
+          // 注視點變形或分塊時縮圖不是整眼的線性畫面，FOV 換算的中心只當參考：與舊的 ±shift_range 取聯集
+          linear = params->fovea == 100 && params->tile_w <= 0;
+          have = true;
+          bool first = false;
+          {
+            std::lock_guard lk(g_consist_fov_mtx);
+            first = g_consist_fov_epoch != epoch;
+            g_consist_fov_epoch = epoch;
+            g_consist_fov_center = center;
+            g_consist_fov_linear = linear;
+          }
+          if (first) {
+            consist_limits_t shown = lim;
+            shown.shift_centered = true;
+            shown.shift_center = center;
+            shown.shift_keep_range = !linear;
+            int lo = 0;
+            int hi = 0;
+            consist_shift_window(shown, lo, hi);
+            BOOST_LOG(info) << "[VIPLE-DUAL-CONSIST] shift window: center=" << center << " search=" << lo << ".." << hi
+                            << (linear ? " (from session FOV)" : " (from session FOV, foveated/tiled: union with the default range)");
+          }
+        }
+      }
+      if (have) {
+        lim.shift_centered = true;
+        lim.shift_center = center;
+        lim.shift_keep_range = !linear;
+      }
+      return lim;
+    }
+
     void burst_worker() {
       for (;;) {
         burst_job_t j;
@@ -449,19 +507,10 @@ namespace vr::compat {
           }
           continue;
         }
-        const consist_limits_t lim = dual_consist_limits();
+        const consist_limits_t lim = session_consist_limits(j.epoch);  // §DUAL-CONSIST-FOV
         const consist_compare_t cmp = compare_thumbs(j.l, j.r, lim);
         eye_jump_t jump;
-        consist_sample_t s;
-        s.now_ms = j.t_ms;
-        s.ok = cmp.status == consist_status_e::ok;
-        s.ratio = cmp.ratio;
-        s.corr = cmp.corr;
-        s.grad_corr = cmp.grad_corr;
-        s.shift = cmp.shift;
-        s.mean_l = cmp.mean_l;
-        s.mean_r = cmp.mean_r;
-        s.status = cmp.status;
+        const consist_sample_t s = consist_sample_from(cmp, j.t_ms);  // unsure 不算不一致
         std::lock_guard lk(g_burst_mtx);
         if (j.epoch != g_dual_epoch.load(std::memory_order_acquire)) {
           continue;  // §REVIEW-1215 R026：比對期間已 reset，舊場次結果丟棄
@@ -546,36 +595,23 @@ namespace vr::compat {
     try {
       g_regular_job = std::async(std::launch::async, [left, right, thumb_ms, epoch] {
         try {
-          const consist_limits_t lim = dual_consist_limits();
+          const consist_limits_t lim = session_consist_limits(epoch);  // §DUAL-CONSIST-FOV
           const consist_compare_t cmp = compare_thumbs(left, right, lim);
-          consist_sample_t s;
-          s.now_ms = steady_ms();
-          s.ok = cmp.status == consist_status_e::ok;
-          s.ratio = cmp.ratio;
-          s.corr = cmp.corr;
-          s.corr_raw = cmp.corr_raw;
-          s.block_corr = cmp.block_corr;
-          s.block_corr_p50 = cmp.block_corr_p50;
-          s.block_valid = cmp.block_valid;
-          s.grad_corr = cmp.grad_corr;
-          s.grad_valid = cmp.grad_valid;
-          s.shift = cmp.shift;
-          s.mean_l = cmp.mean_l;
-          s.mean_r = cmp.mean_r;
-          s.status = cmp.status;
-          s.thumb_ms = thumb_ms;
+          consist_sample_t s = consist_sample_from(cmp, steady_ms(), thumb_ms);
 
           std::lock_guard lk(g_consist_mtx);
           // §REVIEW-1215 R026：reset 之後舊場次的結果不可寫進新場次
           if (epoch != g_dual_epoch.load(std::memory_order_acquire)) {
             return;
           }
+          // §DUAL-CONSIST-FOV：一眼停格（連續 3 個樣本完全相同、另一眼有變化）；沒有別的原因時狀態改成 one_eye_frozen
+          consist_apply_freeze(s, g_consist_freeze.push(left, right));
           g_consist_available = true;
-          g_consist_last = cmp.status;
+          g_consist_last = s.status;
           g_consist_last_ratio = cmp.ratio;
           g_consist_last_corr = cmp.corr;
           const consist_tick_t t = g_consist.on_sample(s, lim);
-          if (!s.ok) {
+          if (!s.ok || s.unsure) {  // §DUAL-CONSIST-FOV：不確定的樣本也印在 info（離線重算要用）
             BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
           } else if (::config::vr.dual_consist_log_samples) {
             BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
@@ -609,6 +645,7 @@ namespace vr::compat {
     }
     std::lock_guard lk(g_consist_mtx);
     g_consist.reset();
+    g_consist_freeze.reset();
     g_consist_available = false;
     g_consist_last = consist_status_e::ok;
     g_consist_last_ratio = 0.0;

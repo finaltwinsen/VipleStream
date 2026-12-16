@@ -10,6 +10,7 @@
  *   - 遊戲：在白名單（vr/vr_dualgpu_profiles.h），或設定開了「不在清單也試用」。
  * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
  * §VR-DUALGPU B5：本機失敗紀錄（vr_dualgpu_state.json）裡的遊戲一律單卡，不論在不在白名單。
+ * 「不適合雙卡」清單（2026-12-16，vr_dualgpu_profiles.h 的 kDualUnsuitable）：清單裡的遊戲不走一卡一眼，client 選「啟用」也一樣。
  * §VR-COMPAT（2026-12-09）：failed_before 改由相容性階梯（vr_compat.h 的 step_blocked）填：同一個 build 的一卡一眼或單卡
  * runtime 失敗過才算；遊戲更新（buildid 變了）就再試一次。協商時先以 failed_before=false 問「可不可用」，再交給階梯挑。
  */
@@ -23,6 +24,9 @@
 
 // lib includes
 #include <moonlight-common-c/src/VipleVr.h>
+
+// local includes
+#include "src/vr/vr_dualgpu_profiles.h"  // 「不適合雙卡」清單（kDualUnsuitable）
 
 namespace vr::dualgpu {
 
@@ -351,6 +355,11 @@ namespace vr::dualgpu {
     if (in.steam_appid == 0) {
       return {false, "not a Steam game"};
     }
+    // 「不適合雙卡」清單（2026-12-16）：client 選「啟用」（強制）、設定開了「不在清單也試用」也不走雙卡。放在失敗紀錄之前，
+    // 原因才會是清單而不是某一次的失敗。上面的開發開關 vr_dual_eye 不受限（改 layer 的人要能重現）
+    if (const excluded_t *bad = find_dual_unsuitable(in.steam_appid, in.linux_host ? platform_e::linux_os : platform_e::windows)) {
+      return {false, dual_unsuitable_reason(*bad)};
+    }
     if (in.failed_before) {
       return {false, "one GPU per eye failed for this game before (" + (in.failed_reason.empty() ? std::string("no reason recorded") : in.failed_reason) +
                        "); clear it on the web UI's VR tab to try again"};
@@ -389,6 +398,7 @@ namespace vr::dualgpu {
     }
     // 3：這款遊戲不支援（反作弊、只用 D3D12、拒絕清單、不是 Steam 遊戲、無自動設定檔等）
     if (reason == "not a Steam game" ||
+        reason.find(kDualUnsuitablePrefix) != std::string_view::npos ||
         reason == "game is not on the one-GPU-per-eye list" ||
         reason.find("the app has no Steam appid") != std::string_view::npos ||
         reason.find("the shortcut is marked direct") != std::string_view::npos ||

@@ -353,7 +353,9 @@ TEST(VrCompatHealth, BlackFramesAccumulateOnlyWhenFpsHealthy) {
   EXPECT_EQ(vc::judge_black_step(j, {216000, true, true, 60.0}), -1);
 }
 
-TEST(VrCompatHealth, FramesStalledTriggersOnSingleAndDualEvenOnFloor) {
+// 12-16 改規格（原測試名 FramesStalledTriggersOnSingleAndDualEvenOnFloor，斷言是「一律 10 秒、最底一階也收場」）：
+// 遊戲載入時自己不交幀會被 10 秒門檻誤收（All-In-One Sports VR、GRIP、Arizona Sunshine），門檻改成依情況分三種
+TEST(VrCompatHealth, FramesStalledUsesLoadingGraceUnlessCaptureSideFault) {
   // 還沒收到任何幀時不判 frames_stalled（交給 no_first_frame）
   {
     vc::active_obs_t o;
@@ -361,30 +363,77 @@ TEST(VrCompatHealth, FramesStalledTriggersOnSingleAndDualEvenOnFloor) {
     EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
     EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
   }
-  // 單卡／已是最後一階（floor=true）：有幀後連續 10 秒沒有新幀 → 判 frames_stalled 並收場
+  // 最底一階（單卡）、不知道遊戲有沒有在交幀：10 秒、38 秒（Arizona 的正常載入）都不判；滿 120 秒記一筆但不收場
   {
     vc::active_obs_t o;
-    o.since_hello_ms = 15000;
-    o.streamed_ms = 0;
-    o.any_frame_age_ms = 9999;
+    o.since_hello_ms = 200000;
+    o.streamed_ms = 30000;
     o.floor = true;
-    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
     o.any_frame_age_ms = 10000;
-    const auto v = vc::evaluate_active(o);
+    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 停幀中也不記 healthy
+    EXPECT_TRUE(vc::frames_paused(o));
+    o.any_frame_age_ms = 37900;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = 119999;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = 120000;
+    const auto v = vc::judge_frames_stalled(o);
+    EXPECT_EQ(v.kind, vc::verdict_e::note);
+    EXPECT_EQ(v.check, "frames_stalled");
+    EXPECT_FALSE(v.end_session);
+    EXPECT_FALSE(v.dual_only);
+    // 遊戲行程已經不在：不判（那是收場）
+    o.game_alive = false;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+  }
+  // 最底一階、遊戲確定沒在交幀（戳記 15 秒沒前進）：一樣等到 120 秒
+  {
+    vc::active_obs_t o;
+    o.streamed_ms = 30000;
+    o.floor = true;
+    o.any_frame_age_ms = 15000;
+    o.submit_age_ms = 15000;
+    o.submit_run_ms = 0;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+  }
+  // 最底一階、遊戲整段都在交幀而擷取沒有幀：擷取真的壞了，照舊 10 秒收場
+  {
+    vc::active_obs_t o;
+    o.streamed_ms = 30000;
+    o.floor = true;
+    o.submit_age_ms = 800;
+    o.submit_run_ms = 12000;
+    o.any_frame_age_ms = 9999;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = 10000;
+    const auto v = vc::judge_frames_stalled(o);
     EXPECT_EQ(v.kind, vc::verdict_e::failed);
     EXPECT_EQ(v.check, "frames_stalled");
     EXPECT_TRUE(v.end_session);
     EXPECT_FALSE(v.dual_only);
+    EXPECT_NE(v.reason.find("while the game kept submitting"), std::string::npos) << v.reason;
+    // 載入剛結束的那一瞬間（戳記先到、擷取幀還沒到）：戳記才剛開始前進，不算「整段都在交幀」
+    o.submit_age_ms = 0;
+    o.submit_run_ms = 0;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+    // 戳記停了（最近 3 秒沒有前進）：遊戲沒在交幀
+    o.submit_age_ms = 3001;
+    o.submit_run_ms = 0;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
   }
-  // 一卡一眼兩眼各自檢查（Premium Bowling 兩眼送出 1 對幀後停住）：滿 10 秒退單卡（dual_only=true）
+  // 一卡一眼、兩眼一起停：10 秒不判（AIO 冷啟動 11.6 秒、GRIP 8.2 秒的載入），滿 30 秒退單卡（dual_only=true）
   {
     vc::active_obs_t o;
-    o.since_hello_ms = 15000;
-    o.streamed_ms = 0;
+    o.since_hello_ms = 60000;
+    o.streamed_ms = 20000;
     o.dual_layer = true;
-    o.any_frame_age_ms = 10000;
-    o.eye0_frame_age_ms = 10000;
-    o.eye1_frame_age_ms = 10000;
+    o.any_frame_age_ms = 11600;
+    o.eye0_frame_age_ms = 11600;
+    o.eye1_frame_age_ms = 11600;
+    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = 29999;
+    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = 30000;
     const auto v = vc::evaluate_active(o);
     EXPECT_EQ(v.kind, vc::verdict_e::failed);
     EXPECT_EQ(v.check, "frames_stalled");
@@ -392,7 +441,24 @@ TEST(VrCompatHealth, FramesStalledTriggersOnSingleAndDualEvenOnFloor) {
     EXPECT_TRUE(v.dual_only);
     EXPECT_NE(v.reason.find("both eyes"), std::string::npos);
   }
-  // 一卡一眼僅左眼停住、右眼還在送時也抓得到
+  // 一卡一眼、兩眼一起停但遊戲整段都在交幀（Premium Bowling 那種兩眼接上後就停）：10 秒退單卡
+  {
+    vc::active_obs_t o;
+    o.streamed_ms = 0;
+    o.dual_layer = true;
+    o.any_frame_age_ms = 10000;
+    o.eye0_frame_age_ms = 10000;
+    o.eye1_frame_age_ms = 10000;
+    o.submit_age_ms = 500;
+    o.submit_run_ms = 10500;
+    const auto v = vc::evaluate_active(o);
+    EXPECT_EQ(v.kind, vc::verdict_e::failed);
+    EXPECT_EQ(v.check, "frames_stalled");
+    EXPECT_TRUE(v.end_session);
+    EXPECT_TRUE(v.dual_only);
+    EXPECT_NE(v.reason.find("both eyes"), std::string::npos);
+  }
+  // 一卡一眼僅左眼停住、右眼還在送：不是遊戲在載入，照舊 10 秒抓到（不必知道遊戲有沒有交幀）
   {
     vc::active_obs_t o;
     o.since_hello_ms = 40000;
@@ -406,6 +472,23 @@ TEST(VrCompatHealth, FramesStalledTriggersOnSingleAndDualEvenOnFloor) {
     EXPECT_EQ(v.check, "frames_stalled");
     EXPECT_TRUE(v.dual_only);
     EXPECT_NE(v.reason.find("left eye"), std::string::npos);
+    const auto view = vc::frames_stall_view(o);
+    EXPECT_TRUE(view.capture_side);
+    EXPECT_EQ(view.limit_ms, 10000);
+  }
+  // 中間那一階（Windows 的單卡 runtime：不是一卡一眼、也不是最底）：維持原本的 10 秒收場
+  {
+    vc::active_obs_t o;
+    o.since_hello_ms = 15000;
+    o.streamed_ms = 0;
+    o.any_frame_age_ms = 9999;
+    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = 10000;
+    const auto v = vc::evaluate_active(o);
+    EXPECT_EQ(v.kind, vc::verdict_e::failed);
+    EXPECT_EQ(v.check, "frames_stalled");
+    EXPECT_TRUE(v.end_session);
+    EXPECT_FALSE(v.dual_only);
   }
   // 遊戲已結束時不誤判
   {
@@ -415,6 +498,138 @@ TEST(VrCompatHealth, FramesStalledTriggersOnSingleAndDualEvenOnFloor) {
     o.any_frame_age_ms = 15000;
     EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
   }
+}
+
+TEST(VrCompatHealth, StallViewPicksTheLimitForTheStep) {
+  vc::active_obs_t o;
+  o.any_frame_age_ms = 12000;
+  // 最底一階
+  o.floor = true;
+  EXPECT_EQ(vc::frames_stall_view(o).limit_ms, 120000);
+  EXPECT_FALSE(vc::frames_stall_view(o).capture_side);
+  EXPECT_EQ(vc::frames_stall_view(o).paused_ms, 12000);
+  // 一卡一眼
+  o.floor = false;
+  o.dual_layer = true;
+  o.eye0_frame_age_ms = 12500;
+  o.eye1_frame_age_ms = 12000;
+  EXPECT_EQ(vc::frames_stall_view(o).limit_ms, 30000);
+  EXPECT_EQ(vc::frames_stall_view(o).paused_ms, 12500);
+  // 遊戲整段都在交幀 → 擷取端的問題，短門檻
+  o.submit_age_ms = 1000;
+  o.submit_run_ms = 11000;
+  const auto v = vc::frames_stall_view(o);
+  EXPECT_TRUE(v.submitting);
+  EXPECT_TRUE(v.capture_side);
+  EXPECT_EQ(v.limit_ms, 10000);
+  EXPECT_TRUE(v.eye0);
+  EXPECT_TRUE(v.eye1);
+  // 幀沒有停：不算暫停
+  vc::active_obs_t ok;
+  ok.any_frame_age_ms = 40;
+  EXPECT_FALSE(vc::frames_paused(ok));
+  EXPECT_FALSE(vc::frames_paused(vc::active_obs_t {}));
+}
+
+TEST(VrCompatHealth, SubmitTrackFollowsTheRuntimeStamp) {
+  vc::submit_track_t t;
+  // 沒有戳記（0）：不知道
+  auto o = vc::submit_step(t, 1000, 0);
+  EXPECT_EQ(o.age_ms, -1);
+  EXPECT_EQ(o.run_ms, -1);
+  // 第一次讀到的值只當基準（可能是上一次嘗試留下的）
+  o = vc::submit_step(t, 2000, 500);
+  EXPECT_EQ(o.age_ms, -1);
+  o = vc::submit_step(t, 3000, 500);
+  EXPECT_EQ(o.age_ms, -1);
+  // 值變了＝交幀；每秒都在變＝連續前進
+  o = vc::submit_step(t, 4000, 590);
+  EXPECT_EQ(o.age_ms, 0);
+  EXPECT_EQ(o.run_ms, 0);
+  for (int i = 1; i <= 12; ++i) {
+    o = vc::submit_step(t, 4000 + i * 1000, 590 + (uint64_t) i * 90);
+  }
+  EXPECT_EQ(o.age_ms, 0);
+  EXPECT_EQ(o.run_ms, 12000);
+  // 讀到一半（0）那一次略過，不算中斷
+  o = vc::submit_step(t, 17000, 0);
+  EXPECT_EQ(o.age_ms, 1000);
+  EXPECT_EQ(o.run_ms, 12000);
+  // 遊戲停止交幀（載入）：超過 3 秒就不算「還在交幀」
+  o = vc::submit_step(t, 20000, 590 + 12 * 90);
+  EXPECT_EQ(o.age_ms, 4000);
+  EXPECT_EQ(o.run_ms, 0);
+  // 載入結束：重新起算連續前進的長度
+  o = vc::submit_step(t, 60000, 5000);
+  EXPECT_EQ(o.age_ms, 0);
+  EXPECT_EQ(o.run_ms, 0);
+  o = vc::submit_step(t, 61000, 5090);
+  EXPECT_EQ(o.run_ms, 1000);
+}
+
+// ── 等 runtime 的上限（§VR-WAIT-BUDGET）──────────────────────────────────
+
+TEST(VrCompatWait, BudgetCountsFromTheGameMainProcess) {
+  using e = vc::wait_expiry_e;
+  // 遊戲本體還沒出現：照舊從送出起算 90 秒
+  EXPECT_EQ(vc::wait_runtime_expiry(89999, -1), e::none);
+  EXPECT_EQ(vc::wait_runtime_expiry(90000, -1), e::after_game);
+  // 12-16 Hellsweeper：本體 36 秒才出現，送出後 90.1 秒時遊戲才初始化 54 秒 → 還不算逾時
+  EXPECT_EQ(vc::wait_runtime_expiry(90100, 54100), e::none);
+  // 本體出現後滿 90 秒
+  EXPECT_EQ(vc::wait_runtime_expiry(125999, 89999), e::none);
+  EXPECT_EQ(vc::wait_runtime_expiry(126000, 90000), e::after_game);
+  // 總上限 180 秒：本體很晚才出現也會收場
+  EXPECT_EQ(vc::wait_runtime_expiry(179999, 60000), e::none);
+  EXPECT_EQ(vc::wait_runtime_expiry(180000, 60000), e::total);
+  // 送出時刻被延後（Steam 在處理著色器、HOLD 接回）、本體更早就在：照延後的時刻算
+  EXPECT_EQ(vc::wait_runtime_expiry(5000, 400000), e::none);
+  EXPECT_EQ(vc::wait_runtime_expiry(90000, 400000), e::after_game);
+  EXPECT_STREQ(vc::wait_expiry_name(e::total), "total");
+  EXPECT_STREQ(vc::wait_expiry_name(e::after_game), "after-game");
+}
+
+TEST(VrCompatWait, LaunchHelperCommsAreNotTheGame) {
+  // 12-16 CachyOS 各場送出後 1～3 秒掃到的（都不是遊戲本體）
+  for (const char *comm : {"reaper", "pressure-vessel", "x86_64-linux-gn", "i386-linux-gnu-", "_v2-entry-point", "steam-launch-wr"}) {
+    EXPECT_TRUE(vc::launch_helper_comm(comm)) << comm;
+  }
+  // Proton／wine 的輔助行程（comm 最多 15 字元，長名字被截斷）
+  for (const char *comm : {"python3", "proton", "wineserver", "wine64-preloade", "winedevice.exe", "explorer.exe", "services.exe", "steam.exe",
+                           "iscriptevaluato", "srt-bwrap", "pv-adverb", "explorer.exe\n", ""}) {
+    EXPECT_TRUE(vc::launch_helper_comm(comm)) << comm;
+  }
+  // 遊戲本體
+  for (const char *comm : {"HellsweeperVR.e", "ArizonaSunshine", "HITMAN3.exe", "Bowling.exe", "GRIP-Win64-Ship", "ElevenTableTenn\n"}) {
+    EXPECT_FALSE(vc::launch_helper_comm(comm)) << comm;
+  }
+}
+
+TEST(VrCompatWait, SlowStartWithTheGameAliveIsNotRecordedAtTheFloor) {
+  // Linux：hello_timeout 記在 runtime（最底）。逾時時遊戲還活著＝可能只是慢，不記
+  EXPECT_FALSE(vc::hello_timeout_recordable(true, vc::is_floor(vc::step_e::runtime, true)));
+  // 遊戲已經不在了：照記
+  EXPECT_TRUE(vc::hello_timeout_recordable(false, vc::is_floor(vc::step_e::runtime, true)));
+  // Windows：runtime 底下還有 SteamVR，記了下一場才會改走那條路
+  EXPECT_TRUE(vc::hello_timeout_recordable(true, vc::is_floor(vc::step_e::runtime, false)));
+  EXPECT_TRUE(vc::hello_timeout_recordable(false, vc::is_floor(vc::step_e::runtime, false)));
+}
+
+TEST(VrCompatSplit, EffectiveSplitTakesTheLargerShare) {
+  // 12-16 GRIP（UE4 兩眼並排）：split=0% one-GPU=73.9%
+  EXPECT_EQ(vc::effective_split_permille(0, 739), 739u);
+  // multiview（每個 draw 兩張卡都送、各畫一眼）：split 高、one-GPU 低
+  EXPECT_EQ(vc::effective_split_permille(950, 20), 950u);
+  // Premium Bowling：兩個都很低
+  EXPECT_EQ(vc::effective_split_permille(20, 10), 20u);
+  EXPECT_EQ(vc::effective_split_permille(0, 0), 0u);
+  EXPECT_EQ(vc::effective_split_permille(1200, 5000), 1000u);  // 夾在 1000
+  // judge_split 的結果與看有效比例一致：並排遊戲不算沒分眼
+  vc::split_judge_t j;
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(vc::judge_split(j, {20000 + i * 5000, 0, 739, 3298}), vc::split_verdict_e::splitting);
+  }
+  EXPECT_TRUE(j.good_seen);
 }
 
 TEST(VrCompatHealth, FloorStepRespectsBlackFrameRule) {

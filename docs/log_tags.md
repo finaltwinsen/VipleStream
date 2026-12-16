@@ -1123,6 +1123,62 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
   server 這行在 sunshine.log 保持 `[VIPLE-VR-BUILDID]`。driver 同一句經 `[VIPLE-VR-DRV]` 轉進 sunshine.log 時，內文的 `[` 改成 `(`，
   所以是 `[VIPLE-VR-DRV] (VIPLE-VR-BUILDID] mismatch …`。vrserver.txt 仍是帶括號的原文。grep `VIPLE-VR-BUILDID` 兩種檔都找得到。
 
+### `[VIPLE-DUAL-CONSIST]`（server，一卡一眼的兩眼一致性檢查，§VR-DUAL-CONSIST）
+`Sunshine/src/vr/vr_dual_consist.h`（純邏輯）、`Sunshine/src/vr/vr_compat.cpp`（取樣進來之後的比對與 log）
+
+server 每 2 秒把左右眼各縮成 64×64 灰階比一次；場次開頭 20 秒另外逐幀比（`opening` 開頭的行，只統計、不進判定）。
+**只記錄，不會退回單卡**；結果進 `[VIPLE-VR-COMPAT] outcome` 的 `consist=`（`ok`／`warn`＝零星不一致／`bad`＝曾連續 N 次）。
+
+```
+[VIPLE-DUAL-CONSIST] shift window: center=-11 search=-17..-9 (from session FOV)
+[VIPLE-DUAL-CONSIST] sample: <狀態> ratio=0.98 corr=0.64 grad=0.06 shift=-11 mean=152/150 blk=0.25 blk50=0.45 streak=0 thumb=0.31ms std=41.2/40.8 edge=- win=-17..-9 gblk=12 frozen=-
+[VIPLE-DUAL-CONSIST] 10s: samples=5 ok=5 bad=0 ratio=… corr=… grad=… blk=… shift=-11..-11 thumb=…ms warnings=0 unsure=1
+[VIPLE-DUAL-CONSIST] warning: the eyes disagree for 5 samples in a row (reason=… …; recording only, not falling back)
+[VIPLE-DUAL-CONSIST] opening: tick=… t=+…ms <狀態> ratio=… corr=… grad=… shift=… mean=…/… std=…/… edge=…
+[VIPLE-DUAL-CONSIST] opening summary: 20s pairs=… bad=… (black=… uniform=… ratio=… structure=…) … one_eye_jumps=… jump_ticks=…
+[VIPLE-DUAL-CONSIST] opening one-eye jump: tick=… eye=L|R mad prev/next/skip=… other eye prev/next=…
+```
+
+`sample` 行：不一致的樣本一律印（info）；一致的樣本只有 `vr_dual_consist_log_samples=enabled` 才印在 info，否則是 debug。
+
+| 欄位 | 意義 |
+|---|---|
+| `ratio` | 右眼平均亮度／左眼平均亮度 |
+| `corr` | 2×2 低通後、最佳水平位移下的整體相關係數 |
+| `grad` | 4×4 低通後梯度的 16×16 區塊相關（每塊在最佳位移 ±3 內各自對齊）的第 25 百分位 |
+| `shift` | 最佳位移（左眼 x 對右眼 x+shift；負值＝右眼的內容在左邊，視差越大越負） |
+| `mean` | 左／右眼平均亮度（limited range，黑＝16） |
+| `blk`、`blk50` | 強度區塊相關的 p25、p50（只記錄，不參與判定） |
+| `streak` | 目前連續不一致的次數（`unsure` 不加也不清） |
+| `std` | 左／右眼 2×2 低通後的標準差（2026-12-16 起） |
+| `edge` | 最佳位移是否貼在搜尋範圍邊界：`near`＝近物端（最負的一端）、`far`、`-`（2026-12-16 起） |
+| `win` | 這次搜尋的位移範圍（2026-12-16 起） |
+| `gblk` | 梯度的有效區塊數；不到 4 塊不判梯度（2026-12-16 起） |
+| `frozen` | 一眼停格：`L`／`R`／`-`（2026-12-16 起） |
+
+**位移搜尋範圍（§DUAL-CONSIST-FOV，2026-12-16）**：頭盔視錐不對稱時，無限遠的點在兩眼縮圖上本來就有位移
+（Steam Frame 約 −11 px；每眼的橫向位置是 `tanLeft/(tanLeft+tanRight)`，兩眼相減乘 64）。有場次 FOV 時搜尋
+`[center−6, center+2]`，每場第一次比對印一行 `shift window:`；對稱 FOV 的 center 是 0。這一場有注視點變形或分塊
+（縮圖不是整眼的線性畫面）時，與舊的 ±10 取聯集（行尾 `foveated/tiled: union with the default range`）。
+拿不到 FOV 時不印這一行，範圍是舊的 ±10（`win=-10..10`）。
+
+**狀態與判定順序**（`judge_consist()`；門檻在 `consist_limits_t`）：
+
+| 狀態 | 條件 | 算不一致 |
+|---|---|---|
+| `ok` | 兩眼平均都 ≤24（載入畫面）；兩眼都是單色；或以下都沒中 | 否 |
+| `one_eye_black` | 一眼平均 ≤24，而且另一眼 >40 | 是 |
+| `one_eye_uniform` | 只有一眼是單色（最大−最小 ≤3）。暗場裡一眼純黑由這一條抓 | 是 |
+| `ratio` | 不是暗場、兩眼平均差 ≥12 階，而且比值 <`vr_dual_consist_min_ratio`（0.85）或 >1/0.85 | 是 |
+| `structure` | `corr` <`vr_dual_consist_min_corr`（0.50）；或不是暗場、`gblk` ≥4、`grad` <0.20 而且 `edge` 不是 `near` | 是 |
+| `unsure` | `corr` 過、只有 `grad` 不過，而且 `edge=near`（多半是位移還沒對齊）。不算不一致，也不清 `streak` | 否 |
+| `one_eye_frozen` | 一眼連續 3 個樣本（約 4 秒）完全相同，另一眼兩次的平均絕對差都 ≥2.0；原本沒有其他原因時才改成這個狀態 | 是 |
+
+- 暗場＝兩眼平均都 ≤40：只判 `corr`，不判全黑、亮度比、梯度。
+- 太平＝兩眼的 `std` 都 <6：`corr` 與 `grad` 都不判（回 `ok`）。只有一眼平仍然照判。
+- 開場逐幀的行沒有 `one_eye_frozen`（逐幀時一眼重複一幀是正常的）；`opening summary` 的括號只列 black／uniform／ratio／structure。
+- 離線重算：`mean`、`std`、`corr`、`grad`、`gblk`、`edge` 就是 `judge_consist()` 的全部輸入（「是否單色」除外：log 沒有印最大−最小，只能從 `one_eye_uniform` 的狀態看）。
+
 ## 5c. Steam Frame 探測與執行環境（2.0 §SF，M2a 起）
 
 探測動作（`xr-probe`、`v4l2-probe`、`decode-bench`）的用法、選項、結束碼與 JSON 見
@@ -3510,16 +3566,63 @@ client:
 - 有多個啟動選項（SteamVR 模式／Oculus 模式）的遊戲不再跳 `ShowLaunchOption`。第二行＝Steam 的 console_log 6 秒內沒有這款遊戲的任何 `GameAction`、遊戲行程也沒出現，
   補送舊的網址。兩種都沒反應時最常見的原因是主機桌面上還開著同一款遊戲上一次沒回答的對話框（Steam 不接受新的啟動）。
 
+**§VR-WAIT-BUDGET／停幀寬限／兩份清單（host，2026-12-16，2.1.16 真頭盔實測後）**
+```
+[VIPLE-VR-ORCH] game main process appeared after <ms> ms: <comm>(<pid>) - waiting up to 90 s from here for its VR runtime (180 s in total)
+[VIPLE-VR-ORCH] wait-runtime limit reached: <after-game|total> sinceLaunchMs=<n> sinceGameMs=<n|-1> (limits 90000/180000)        (warning)
+[VIPLE-VR-COMPAT] hello_timeout appid=<id> not recorded: the game was still running when the wait ended (…) - the next launch tries the same step again   (warning)
+[VIPLE-VR-COMPAT] frames paused appid=<id> step=<dual|runtime> for <n> s (game submitting=<yes|no|unknown>) - waiting up to <30|120> s
+[VIPLE-VR-COMPAT] frames resumed appid=<id> step=<dual|runtime>
+[VIPLE-VR-COMPAT] captured frames stalled (<n> s without a new frame) (step runtime is the last one here and the game is still running - not ending the session)   (warning)
+[VIPLE-VR-COMPAT] not launching appid=<id>: <name> cannot start in VR on this host: … (on the cannot-start-in-VR list for this platform)   (warning)
+[VIPLE-VR-DUAL] decision single appid=<id> reason=this game is not suited to one GPU per eye (<name>: …)
+```
+- `game main process appeared`：等 runtime 的 90 秒改從遊戲本體出現起算（Linux＝第一個不是 Steam 啟動外殼、也不是 Proton／wine 輔助行程的；
+  Windows 照安裝目錄找到的就是本體，不印這一行）。更早那行 `game processes appeared` 掃到的通常只是 `reaper`、`pressure-vessel` 這些外殼。
+- `wait-runtime limit reached`：`after-game`＝本體出現後滿 90 秒（本體一直沒出現時＝送出啟動後 90 秒）；`total`＝送出啟動後滿 180 秒。
+  `sinceLaunchMs` 從「最近一次延後」起算（Steam 自己在忙、HOLD 接回都會延後）。接著照舊是 `step=wait-runtime result=fail`。
+- `hello_timeout … not recorded`（只有 Linux）：逾時當下遊戲行程還在，不寫相容紀錄（一次慢啟動不讓下一場跳過一卡一眼）；outcome 的 `checks` 仍有 `hello_timeout`。
+- `frames paused`／`frames resumed`：擷取幀停了 10 秒以上但還沒到門檻（遊戲在載入）。門檻：一卡一眼兩眼一起停 30 秒才退單卡、最底一階 120 秒；
+  `game submitting=yes`（runtime 的戳記還在前進＝遊戲有交幀、擷取沒有幀）或一卡一眼只有一眼停，維持 10 秒並直接判 `frames_stalled`，
+  原因字串結尾是 `while the game kept submitting)`。
+- `… is the last one here and the game is still running - not ending the session`：最底一階停滿 120 秒，記一筆 `frames_stalled` 但不結束整場；幀回來會印 `frames resumed` 並把紀錄記回可用。
+- `not launching appid`：遊戲在「這個平台無法以 VR 啟動」清單（`vr_dualgpu_profiles.h` 的 `kVrUnlaunchable`），PRECHECK 就以 STATE ERROR code 27 結束，
+  同時有 `step=precheck result=fail`；outcome 的 `checks` 是 `vr_unlaunchable`。
+- `not suited to one GPU per eye`：遊戲在「不適合雙卡」清單（`kDualUnsuitable`），client 選「啟用」也走單卡；頭盔收到 NOTICE 7 reason=3（這款遊戲不支援）。
+- outcome 行的 `split=` 從這一版起是 `max(split, one-GPU)`（兩眼並排的遊戲分眼算在 one-GPU 那一欄）。
+
 **一卡一眼的雙卡 layer（遊戲行程的 stderr；Steam 開的遊戲在 `journalctl --user`，前綴 `[VIPLE-MIRROR] <pid>`）**
 ```
-多 pass：影像 <id> <W>x<H> fmt=<n> 是兩眼並排的貼圖（兩層都從它複製、寬高比是眼睛的兩倍）；眼睛 RT 尺寸定為 <W>x<H>，畫進這個尺寸的繪圖層照 viewport 分眼
-MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> 猜=<n> 採用=<n> 猜錯=<n> | 送卡 A=<n> B=<n> both=<n> cap sent=<n> drops=<n> busy=<n> full=<n> connects=<n> disconnects=<n> b_lag_max=<n>
+多 pass：影像 <id> <W>x<H> fmt=<n> 是兩眼並排的貼圖（兩眼都從它複製，寬高比是眼睛的兩倍或 imageRect 各取一半）；眼睛 RT 尺寸定為 <W>x<H>，畫進這個尺寸的繪圖層照 viewport 分眼
+MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> 猜=<n> 採用=<n> 猜錯=<n> | 送卡 A=<n> B=<n> both=<n> cap sent=<n> drops=<n> busy=<n> full=<n> connects=<n> disconnects=<n> b_lag_max=<n> … taint_drop=<n>[(off)]
 ```
 - 第一行（並排）：Unreal 這類把兩眼並排畫在同一張貼圖的遊戲。沒有這一行、而 `多 pass：影像 … 左眼 → 右眼`／`右眼 → 左眼` 一直交替出現＝並排沒認出來，兩眼會缺畫面。
 - `MP-STAT` 每 5 秒一行，是逐款驗證看的主要數字：`fps` 要等於頭盔的更新率、`猜錯`／`drops`／`busy`／`full` 要是 0。`送卡 A／B`＝只送一張卡的 draw（分眼有效的部分），
   `both`＝兩張卡都畫的。
+- `taint_drop`＝因為「第二張卡這一幀用到沒同步的內容」而整對不送的幀數（累計）。穩定增加時送出的幀率會比遊戲低；`(off)`＝連續兩段各 120 張裡都
+  超過 12 張，這一場改成照送、只記 log，同時會有一行
+  `[VIPLE-DUAL-TAINT] 連續兩段各 120 張擷取幀裡不送都超過 12 張：這款遊戲穩定地踩到，之後整場改成照送、只記 log`。
+- 原生 Vulkan 的遊戲不分眼（§DUAL-ABANDON，2026-12-16）：layer 宣告過能分眼、之後發現沒有任何裝置會用第二張卡，就把擷取交回 runtime：
+  `[VIPLE-VR-DUAL] 放棄分眼：XR swapchain 已建立、行程裡沒有任何裝置建第二張卡（<原因>），交回 runtime 擷取`、
+  `[VIPLE-VR-DUAL] reported dual-declined to the server (<原因>)[ - send failed]`；host 端對應
+  `[VIPLE-VR-DUAL] layer pid=<n> cannot split the eyes for this game: unsupported feature (…) - the first GPU now renders both eyes`（warning），場次以單卡繼續。
+- `代理影像這一次嘗試沒成（裝置 #<n> 第 <1|2> 張卡）：<步驟> VkResult=<n> …`：代理影像建不起來的那一步；呼叫端會換用途再試，整個行程最多 24 行。
+- host 端的 `layer pid=<n> stopped splitting the eyes mid-session: <原因> …`＝場次途中才停止分眼（另一種情況）。
 - 試一款新遊戲的設定不必重建 server：場次的執行目錄（`$XDG_RUNTIME_DIR/viple-vr/`）放 `dual-test.conf`，寫 `layer_extra = KEY=VALUE;KEY=VALUE`，host 印
   `[VIPLE-VR-DUAL] development override from dual-test.conf appended to the layer profile (<n> bytes)`（warning）。用完刪掉。
+
+**§VR-GAME-TIMER（Windows 的 OpenXR runtime，遊戲行程；`%LOCALAPPDATA%\VipleStream\viple-vr` 的 log）**
+```
+[VIPLE-XR-TIMER] process timer resolution: 1 ms, always honored | 1 ms | timeBeginPeriod failed, throttling off | unchanged
+[VIPLE-XR-RT] xrGetD3D12GraphicsRequirementsKHR: 這個 runtime 不支援 D3D12 的場次 -> XR_ERROR_SYSTEM_INVALID
+```
+- 第一行在第一次 `xrCreateSession` 印一次。Windows 11 對看不到視窗的行程會忽略計時器解析度的要求，`1 ms, always honored` 表示已要求照辦；
+  只有 `1 ms` 是 Windows 10。
+- `[VIPLE-XR-NVAPI] nvwgf2umx.dll is loaded on demand by NVAPI; keeping it loaded`：遊戲在 DXVK 上呼叫 NVAPI（Unreal 每幀都會），已把 NVIDIA 的
+  D3D11 驅動留在記憶體，之後不再每次重新載入（沒有這一行而且幀距是 16 ms 的倍數、兩張卡都閒著時先查這裡）。
+- `[VIPLE-XR-CAP] 遊戲送來的畫面要翻轉（imageRect <w>x<h>），擷取時轉正`：負的寬或高＝上下（左右）顛倒的貼圖（The Forest、Tilt Brush）；
+  一卡一眼由 layer 擷取時是 `多 pass：擷取 … （blit翻轉）`。
+- 第二行：runtime 列出 `XR_KHR_D3D12_enable` 只是為了讓 Meta 的 OVRPlugin 能初始化；真的要用 D3D12 開場次的遊戲會拿到這個錯誤。
 
 **§VR-PLAYAREA-LINUX（Linux 的 OpenXR runtime，遊戲行程的 stderr）**
 ```

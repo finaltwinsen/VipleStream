@@ -46,11 +46,104 @@ namespace vr::compat {
     return game_seen && !pre_running && guarded;
   }
 
+  // ── 等 runtime 的上限（§VR-WAIT-BUDGET，2026-12-16）──────────────────────
+  //
+  // 原本固定 90 秒、從送出 steam://launch 起算。12-16 真頭盔實測（CachyOS，2.1.16）Hellsweeper VR：Steam 送出後 25 秒才出現
+  // 第一個 wine 行程、36 秒遊戲本體才起來，遊戲自己初始化到第一次碰 OpenVR 又要 21～60 秒（12-10 四場：21、21、55、60 秒），
+  // 90.1 秒逾時時遊戲還在初始化。Steam 帶起遊戲的時間各場 4～37 秒不等，與遊戲無關，不該算在遊戲頭上。
+  // 改成：遊戲本體出現之後給 after_game_ms；還沒出現時照舊從送出起算 after_game_ms（Steam 根本沒開遊戲，不必多等）；
+  // 另設從送出起算的總上限 total_ms（一直不接上的遊戲仍會收場）。
+  // 呼叫端的「送出」時刻沿用會被 Steam 自己在忙（著色器、雲端同步）與 HOLD 接回往後推的那一個，兩個上限都跟著延後。
+
+  struct wait_limits_t {
+    /// 遊戲本體出現後等 runtime 接上的上限：12-10／12-16 Hellsweeper 的遊戲初始化最久 60 秒，留 1.5 倍
+    int64_t after_game_ms = 90000;
+    /// 從送出啟動起算的總上限：12-16 各場 Steam 帶起遊戲最久 37 秒（不含 Steam 自己在忙的時間，那段另外延後）＋上面的 90 秒
+    /// ＝127 秒，取 180 秒；也是「沒有分辨出遊戲本體」時的退路上限的兩倍
+    int64_t total_ms = 180000;
+  };
+
+  enum class wait_expiry_e : uint8_t {
+    none,
+    after_game,  ///< 遊戲本體出現（或還沒出現時：送出啟動）之後滿 after_game_ms
+    total,  ///< 從送出啟動起算滿 total_ms
+  };
+
+  /// since_launch_ms＝送出啟動（或最近一次延後）到現在；since_game_ms＝遊戲本體出現到現在（-1＝還沒出現）。
+  /// 遊戲本體比「最近一次延後」還早出現時（since_game_ms > since_launch_ms）照延後的時刻算。
+  inline wait_expiry_e wait_runtime_expiry(int64_t since_launch_ms, int64_t since_game_ms, const wait_limits_t &lim = {}) {
+    if (since_launch_ms >= lim.total_ms) {
+      return wait_expiry_e::total;
+    }
+    const int64_t base = since_game_ms >= 0 ? std::min(since_launch_ms, since_game_ms) : since_launch_ms;
+    return base >= lim.after_game_ms ? wait_expiry_e::after_game : wait_expiry_e::none;
+  }
+
+  inline const char *wait_expiry_name(wait_expiry_e e) {
+    switch (e) {
+      case wait_expiry_e::after_game:
+        return "after-game";
+      case wait_expiry_e::total:
+        return "total";
+      case wait_expiry_e::none:
+        return "none";
+    }
+    return "none";
+  }
+
+  /// §VR-WAIT-BUDGET：/proc/<pid>/comm（最多 15 字元，可帶結尾換行）是不是遊戲本體起來之前的啟動輔助行程
+  /// （Proton 的 python 腳本、wine 的常駐行程、Proton 版 Steam 用戶端）。Linux 掃到的「這款遊戲的行程」最早出現的是
+  /// Steam 的啟動外殼，不能拿它當遊戲本體：12-16 Hellsweeper 送出後 3 秒掃到的是
+  /// `reaper pressure-vessel x86_64-linux-gn`（其他場還有 `_v2-entry-point`、`i386-linux-gnu-`），wine 25 秒才起來。
+  /// 認錯的後果都只是退回舊行為：把輔助行程當成本體＝提早起算；把本體當成輔助＝照送出時刻起算。
+  inline bool launch_helper_comm(std::string_view comm) {
+    while (!comm.empty() && (comm.back() == '\n' || comm.back() == '\r' || comm.back() == ' ')) {
+      comm.remove_suffix(1);
+    }
+    if (comm.empty()) {
+      return true;
+    }
+    for (const std::string_view prefix : {"python", "wine", "pressure-vessel", "pv-", "steam-runtime-", "srt-", "x86_64-linux-", "i386-linux-"}) {
+      if (comm.substr(0, prefix.size()) == prefix) {
+        return true;
+      }
+    }
+    for (const std::string_view name : {"proton", "sh", "bash", "reaper", "bwrap", "steam-launch-wrapper", "_v2-entry-point", "explorer.exe", "services.exe",
+                                        "plugplay.exe", "svchost.exe", "rpcss.exe", "steam.exe", "start.exe", "conhost.exe", "tabtip.exe", "xalia.exe",
+                                        "iscriptevaluator.exe", "gameoverlayui", "ldconfig", "localedef", "gamemoderun", "mangohud"}) {
+      // comm 最多 15 字元：長名字只比前 15 個
+      if (comm == name.substr(0, 15)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// §VR-WAIT-BUDGET：等 runtime 逾時（hello_timeout）要不要寫進相容紀錄。逾時當下遊戲還活著、而且這筆會記在最底一階時不記：
+  /// 最底一階下一場照樣會用（沒有別的路），記了只會讓上面的一卡一眼被跳過——一次慢啟動不該有這個後果
+  /// （12-16 Hellsweeper：逾時時遊戲還在初始化）。記的那一階底下還有別的路（Windows 的 runtime，下面是 SteamVR）照舊要記，
+  /// 下一場才會改走那條路。
+  inline bool hello_timeout_recordable(bool game_running_now, bool record_step_is_floor) {
+    return !(game_running_now && record_step_is_floor);
+  }
+
   // ── 接上之後（ACTIVE）的判斷 ────────────────────────────────────────────
 
   struct limits_t {
     int64_t first_frame_ms = 120000;  ///< runtime 接上之後這麼久都沒有擷取的幀（Proton 第一次編著色器、大遊戲載入要很久）
-    int64_t frames_stalled_ms = 10000;  ///< ACTIVE 且已有幀之後，任一眼連續這麼久沒有新幀（毫秒）
+    /// ACTIVE 且已有幀之後連續這麼久沒有新幀（毫秒）。12-16 起只用在看得出是擷取端的問題時：一卡一眼只有一眼停、
+    /// 或遊戲確定還在交幀（runtime 的戳記在前進）而擷取沒有幀。其餘（遊戲自己沒交幀、或分不出來）用下面兩個
+    int64_t frames_stalled_ms = 10000;
+    /// 一卡一眼、兩眼一起停而遊戲沒在交幀（載入）：這麼久才退回單卡。12-16 真頭盔實測單卡的載入停頓：All-In-One Sports VR
+    /// 4.4 秒（12-10 冷啟動 11.6 秒）、GRIP 進賽道 8.2 秒、Arizona Sunshine 14.2 秒；10 秒門檻把 AIO 與 GRIP 的雙卡都誤收。
+    /// 30 秒蓋得住 AIO 與 GRIP（最久 11.6 秒的 2.5 倍），又比 12-10 Premium Bowling 那種「兩眼接上後就停」等的 130 秒短得多
+    int64_t frames_idle_dual_ms = 30000;
+    /// 最底一階（沒有更低的可以退）、遊戲沒在交幀：這麼久才記一筆，而且遊戲還活著就不結束整場。12-10 Arizona Sunshine 單卡
+    /// 正常載入就有 14.2 與 37.9 秒不交幀（之後 60～100 fps 正常），12-16 被 10 秒門檻結束整場。取 120 秒（37.9 秒的 3 倍，
+    /// 與 first_frame_ms／black_ms 一致）
+    int64_t frames_idle_floor_ms = 120000;
+    /// 最近這麼久內看過 runtime 戳記前進＝遊戲現在還在交幀（編排器每秒看一次，留 3 次）
+    int64_t submit_fresh_ms = 3000;
     int64_t healthy_ms = 20000;  ///< 幀連續送了這麼久＝這一步可用（記 ok）
     int64_t black_ms = 120000;  ///< 送幀之後全黑這麼久（載入畫面常是黑的，要夠長）
     double black_min_fps = 15.0;  ///< 幀率低於這個（慢的載入畫面）不累計全黑時間
@@ -83,6 +176,9 @@ namespace vr::compat {
     int64_t any_frame_age_ms = -1;  ///< 任何一眼最近一幀距今多久（毫秒；-1＝還沒有）
     int64_t eye0_frame_age_ms = -1;  ///< 一卡一眼左眼最近一幀距今多久（毫秒；-1＝還沒有）
     int64_t eye1_frame_age_ms = -1;  ///< 一卡一眼右眼最近一幀距今多久（毫秒；-1＝還沒有）
+    /// 遊戲最近一次交幀（runtime 在 xrEndFrame／release 蓋的戳記前進）距今多久（-1＝不知道：沒有戳記、或這一次還沒看過它前進）
+    int64_t submit_age_ms = -1;
+    int64_t submit_run_ms = -1;  ///< 戳記已經連續前進多久（中斷超過 submit_fresh_ms 就重算；-1＝不知道）
     // 亮度（擷取端的取樣；沒接上時 luma_available=false，這一項不判斷）
     bool luma_available = false;
     bool luma_bright_seen = false;  ///< 看過不黑的幀
@@ -113,32 +209,118 @@ namespace vr::compat {
     bool dual_only = false;  ///< 只是一卡一眼的錯（退單卡）
   };
 
-  /// §VR-COMPAT：ACTIVE 且已有幀之後，任一眼（一卡一眼時兩眼各自）連續 frames_stalled_ms 沒有新幀 → 判 frames_stalled。
-  /// 一卡一眼時記 failed.dual 並同次退單卡；單卡或已是最後一階時也記失敗、結束這一次並通知 client。
+  // ── 遊戲有沒有在交幀（runtime 的戳記）──────────────────────────────────
+  //
+  // 擷取幀的幀齡只看得到「server 沒收到幀」，分不出是遊戲在載入（自己沒交幀）還是擷取壞了。runtime 每次 xrEndFrame
+  // （一卡一眼由 layer 擷取時在 release）都會蓋一筆戳記，編排器每秒讀一次最新那筆的 tick：值有變＝遊戲在交幀。
+
+  struct submit_track_t {
+    uint64_t last_tick = 0;  ///< 上一次讀到的 tick（0＝還沒有基準）
+    int64_t last_change_ms = -1;  ///< 最近一次看到 tick 改變的時刻（-1＝這一次嘗試還沒看過）
+    int64_t run_start_ms = -1;  ///< 這一段連續前進從哪個時刻開始
+  };
+
+  struct submit_obs_t {
+    int64_t age_ms = -1;
+    int64_t run_ms = -1;
+  };
+
+  /// 每次輪詢呼叫一次。tick＝runtime 最新戳記的 tick（0＝沒有戳記或讀到一半，這一次略過）。第一次讀到的值只當基準
+  /// （可能是上一次嘗試留下的），之後值有變才算交幀。
+  inline submit_obs_t submit_step(submit_track_t &t, int64_t now_ms, uint64_t tick, const limits_t &lim = {}) {
+    if (tick != 0) {
+      if (t.last_tick == 0) {
+        t.last_tick = tick;
+      } else if (tick != t.last_tick) {
+        t.last_tick = tick;
+        if (t.last_change_ms < 0 || now_ms - t.last_change_ms > lim.submit_fresh_ms) {
+          t.run_start_ms = now_ms;
+        }
+        t.last_change_ms = now_ms;
+      }
+    }
+    submit_obs_t o;
+    if (t.last_change_ms >= 0) {
+      o.age_ms = std::max<int64_t>(0, now_ms - t.last_change_ms);
+      o.run_ms = o.age_ms <= lim.submit_fresh_ms ? std::max<int64_t>(0, t.last_change_ms - t.run_start_ms) : 0;
+    }
+    return o;
+  }
+
+  /// 停幀的現況：停了多久、這次適用哪個門檻、看起來是不是擷取端的問題
+  struct stall_view_t {
+    int64_t paused_ms = -1;  ///< 最久沒有新幀的那一條串流停了多久（-1＝還沒有幀）
+    int64_t limit_ms = 0;  ///< 這次適用的門檻
+    bool capture_side = false;  ///< 只有一眼停、或遊戲確定還在交幀：不是遊戲在載入
+    bool submitting = false;  ///< 遊戲確定還在交幀
+    bool eye0 = false;  ///< 左眼已達門檻（只有一卡一眼）
+    bool eye1 = false;
+    bool any = false;  ///< 任何模式的串流已達門檻
+  };
+
+  inline stall_view_t frames_stall_view(const active_obs_t &o, const limits_t &lim = {}) {
+    stall_view_t s;
+    const int64_t quick = lim.frames_stalled_ms;
+    // 遊戲自己沒交幀（或分不出來）時的門檻：一卡一眼 30 秒、最底一階 120 秒。中間那一階（Windows 的單卡 runtime，下面還有
+    // SteamVR）12-16 沒有實測資料，維持 quick
+    const int64_t idle = std::max(quick, o.dual_layer ? lim.frames_idle_dual_ms : (o.floor ? lim.frames_idle_floor_ms : quick));
+    // 戳記連續前進了至少 quick、而且最近還在前進：遊戲整段停幀期間都在交幀。只看「最近有一筆」不夠——載入結束的那一瞬間
+    // 戳記比擷取幀早幾毫秒到，會被看成「有交幀、沒有擷取」
+    s.submitting = o.submit_age_ms >= 0 && o.submit_age_ms <= lim.submit_fresh_ms && o.submit_run_ms >= quick;
+    auto fresh = [&](int64_t age) {
+      return age >= 0 && age < quick;
+    };
+    // 遊戲沒交幀時兩眼一起停；一眼停、另一眼還在出幀＝第二張卡或那一條擷取的問題
+    const bool one_sided = o.dual_layer && ((o.eye0_frame_age_ms >= quick && fresh(o.eye1_frame_age_ms)) ||
+                                            (o.eye1_frame_age_ms >= quick && fresh(o.eye0_frame_age_ms)));
+    s.capture_side = one_sided || s.submitting;
+    s.limit_ms = s.capture_side ? quick : idle;
+    s.paused_ms = o.any_frame_age_ms;
+    if (o.dual_layer) {
+      s.paused_ms = std::max({s.paused_ms, o.eye0_frame_age_ms, o.eye1_frame_age_ms});
+      s.eye0 = o.eye0_frame_age_ms >= s.limit_ms;
+      s.eye1 = o.eye1_frame_age_ms >= s.limit_ms;
+    }
+    s.any = o.any_frame_age_ms >= s.limit_ms;
+    return s;
+  }
+
+  /// 幀現在停著（任何一條串流滿 frames_stalled_ms 沒有新幀）：不論門檻到了沒，這段期間不可記成 healthy
+  inline bool frames_paused(const active_obs_t &o, const limits_t &lim = {}) {
+    return lim.frames_stalled_ms > 0 && frames_stall_view(o, lim).paused_ms >= lim.frames_stalled_ms;
+  }
+
+  /// §VR-COMPAT：ACTIVE 且已有幀之後沒有新幀 → 判 frames_stalled。門檻分三種（12-16 起，依據見 limits_t）：
+  ///   - 看得出是擷取端的問題（一卡一眼只有一眼停、或遊戲確定還在交幀）：frames_stalled_ms（10 秒），照舊 failed＋收場；
+  ///   - 一卡一眼、兩眼一起停而遊戲沒在交幀（或分不出來）：frames_idle_dual_ms（30 秒），記 failed.dual 並同次退單卡；
+  ///   - 最底一階、遊戲沒在交幀（或分不出來）：frames_idle_floor_ms（120 秒）才記一筆（note），遊戲還活著就不結束整場
+  ///     ——沒有別的路可退，結束只會讓載入重來（照 no_first_frame／black_frames 在最底一階的慣例）。
+  /// 遊戲行程已經不在時不判（那是收場）。
   inline verdict_t judge_frames_stalled(const active_obs_t &o, const limits_t &lim = {}) {
     verdict_t v;
     if (!o.game_alive || lim.frames_stalled_ms <= 0) {
       return v;
     }
-    const bool eye0_stalled = o.dual_layer && o.eye0_frame_age_ms >= lim.frames_stalled_ms;
-    const bool eye1_stalled = o.dual_layer && o.eye1_frame_age_ms >= lim.frames_stalled_ms;
-    const bool any_stalled = o.any_frame_age_ms >= lim.frames_stalled_ms;
-    if (!eye0_stalled && !eye1_stalled && !any_stalled) {
+    const stall_view_t s = frames_stall_view(o, lim);
+    if (!s.eye0 && !s.eye1 && !s.any) {
       return v;
     }
-    v.kind = verdict_e::failed;
+    // 最底一階而且不是擷取端的問題：只記、不收場（要改成滿 120 秒也收場，把這一行改成 false）
+    const bool keep_session = o.floor && !s.capture_side;
+    v.kind = keep_session ? verdict_e::note : verdict_e::failed;
     v.check = "frames_stalled";
-    v.end_session = true;
+    v.end_session = !keep_session;
     v.dual_only = o.dual_layer;
-    if (eye0_stalled && eye1_stalled) {
-      const int64_t s = std::min(o.eye0_frame_age_ms, o.eye1_frame_age_ms) / 1000;
-      v.reason = "captured frames stalled on both eyes (" + std::to_string(s) + " s without a new frame)";
-    } else if (eye0_stalled) {
-      v.reason = "captured frames stalled on the left eye (" + std::to_string(o.eye0_frame_age_ms / 1000) + " s without a new frame)";
-    } else if (eye1_stalled) {
-      v.reason = "captured frames stalled on the right eye (" + std::to_string(o.eye1_frame_age_ms / 1000) + " s without a new frame)";
+    const char *tail = s.submitting ? " s without a new frame while the game kept submitting)" : " s without a new frame)";
+    if (s.eye0 && s.eye1) {
+      const int64_t secs = std::min(o.eye0_frame_age_ms, o.eye1_frame_age_ms) / 1000;
+      v.reason = "captured frames stalled on both eyes (" + std::to_string(secs) + tail;
+    } else if (s.eye0) {
+      v.reason = "captured frames stalled on the left eye (" + std::to_string(o.eye0_frame_age_ms / 1000) + tail;
+    } else if (s.eye1) {
+      v.reason = "captured frames stalled on the right eye (" + std::to_string(o.eye1_frame_age_ms / 1000) + tail;
     } else {
-      v.reason = "captured frames stalled (" + std::to_string(o.any_frame_age_ms / 1000) + " s without a new frame)";
+      v.reason = "captured frames stalled (" + std::to_string(o.any_frame_age_ms / 1000) + tail;
     }
     return v;
   }
@@ -245,7 +427,8 @@ namespace vr::compat {
     const uint64_t need_split_reports = std::max<uint32_t>(1, lim.split_good_windows);
     const bool split_ok = !lim.perf_fallback || (o.split_reports > 0 ? (o.split_good && o.split_reports >= need_split_reports) : o.since_hello_ms >= lim.split_legacy_ms);
     const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
-    if (frames_ok && luma_ok && dual_ok) {
+    // 幀正停著（載入中，還沒到 frames_stalled 的門檻）：先不記可用，等幀回來再說
+    if (frames_ok && luma_ok && dual_ok && !frames_paused(o, lim)) {
       v.kind = verdict_e::healthy;
       v.check = "healthy";
       v.reason = "frames for " + std::to_string(o.streamed_ms / 1000) + " s" + (o.dual_layer ? " from both GPUs" : "");
@@ -406,13 +589,20 @@ namespace vr::compat {
     not_splitting,  ///< 判定：退單卡
   };
 
+  /// §VR-COMPAT（2026-12-16）：有效分眼比例＝「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」取大的。
+  /// 兩眼並排（SBS）的遊戲照 viewport 分眼，layer 的 split 分子不含這種 draw：12-16 GRIP（UE4 並排）實際 one-GPU=73.9%、
+  /// A=1213 B=1226 both=859，卻以 split=0% 記進 outcome。判斷（judge_split）本來就是兩者任一過門檻，等價於看這個值。
+  inline uint32_t effective_split_permille(uint32_t split_permille, uint32_t one_gpu_permille) {
+    return std::min<uint32_t>(std::max(split_permille, one_gpu_permille), 1000u);
+  }
+
   inline split_verdict_e judge_split(split_judge_t &j, const split_sample_t &s, const limits_t &lim = {}) {
     if (s.since_active_ms < lim.split_warmup_ms || s.draws_per_frame < lim.split_min_draws) {
       j.good_streak = 0;
       j.good_seen = false;
       return split_verdict_e::ignored;
     }
-    if (s.split_permille >= lim.split_min_permille || s.one_gpu_permille >= lim.split_min_permille) {
+    if (effective_split_permille(s.split_permille, s.one_gpu_permille) >= lim.split_min_permille) {
       j.bad_since_ms = -1;
       j.bad_last_ms = -1;
       if (s.draws_per_frame >= lim.split_good_min_draws) {
