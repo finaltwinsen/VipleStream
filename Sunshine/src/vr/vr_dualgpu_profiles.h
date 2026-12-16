@@ -106,7 +106,7 @@ namespace vr::dualgpu {
     // ── 以下 12-08 冒煙測試（模擬頭盔、每眼 1440@90、各 5 分鐘），都是 DXVK／D3D11 經 xrizer ──
     // Moss 兩款 12-08 曾因測試主機整機斷線拿掉，查明原因後重新加入，見下面 12-10 那段
     // Unity：立體繪圖一次畫兩眼，layer 改寫出單眼版（MVS 統計：立體繪圖層全部分眼）
-    {810500, "PowerBeatsVR", "smoke", platform_e::both, kTrialLayer},
+    {810500, "PowerBeatsVR", "smoke", platform_e::linux_os, kTrialLayer},
     {2494440, "Toy Trains", "smoke", platform_e::both, kTrialLayer},
     {3133010, "Tiny Flock", "smoke", platform_e::both, kTrialLayer},
     // Windows 12-16 起（原本開場當掉：runtime 沒列 D3D12 擴充，OVRPlugin 初始化失敗）
@@ -120,7 +120,7 @@ namespace vr::dualgpu {
     {2059670, "Moss: Book II", "smoke", platform_e::both, kTrialLayer},
     // All-In-One Sports VR 分眼 95%～96%、Pixel Dungeon VR 98%（Linux 與 Windows 都跑過）
     {1514840, "All-In-One Sports VR", "smoke", platform_e::both, kTrialLayer},
-    {3063750, "Pixel Dungeon VR", "smoke", platform_e::both, kTrialLayer},
+    {3063750, "Pixel Dungeon VR", "smoke", platform_e::linux_os, kTrialLayer},
     // Dance Dash 分眼約 55%（Linux 與 Windows）
     {2005050, "Dance Dash", "smoke", platform_e::both, kTrialLayer},
     // 僅限 Windows：DeoVR 99.6%（Windows 已驗過，Linux 沒測）
@@ -188,6 +188,13 @@ namespace vr::dualgpu {
     // 12-16 真頭盔：Windows（5060 Ti＋1660 Ti）分眼 39%、1660 Ti 95%，17～22 fps，SteamVR 單卡 67 fps；右眼偏暗、少了陰影（一致性檢查每次都抓到，
     // 兩眼平均 46／17）。更早一場第二張卡的 6 GB 用完、擷取環建不起來。CachyOS（兩張 1660 Ti）分眼 11%、17 fps
     {805550, "Assetto Corsa Competizione", platform_e::both, "most of its passes run on both cards, the second card runs short of memory and the right eye loses shadows"},
+
+    // 12-17 使用者回報、host 實測：遊戲裡的影片（Unity VideoPlayer，另一個 D3D11 裝置解碼、共用貼圖交過來）在 Windows 的 DXVK 上
+    // 兩眼都不見，SteamVR 單卡正常。DXVK 開共用貼圖要靠 Wine 專用的介面，原生 Windows 沒有。Pixel Dungeon 的教學看板是空的、
+    // 指到有預覽影片的選項時選項消失；PowerBeatsVR 用同一套（layer log 看得到 8 支影片），沒有逐一比對畫面。
+    // Linux（Proton）沒有這個問題。DXVK 補好之後重測再放回白名單
+    {3063750, "Pixel Dungeon VR", platform_e::windows, "its in-game videos are missing when it does not run through SteamVR"},
+    {810500, "PowerBeatsVR", platform_e::windows, "its in-game videos are missing when it does not run through SteamVR"},
 
     // 12-10 與 12-16（兩次）都一樣：Windows 上經 DXVK＋OpenComposite 開，遊戲從頭到尾沒有呼叫自己的 VR_Init，30 秒後自己結束（沒有當掉）。
     // SteamVR 單卡正常（72 fps）。原因沒查到；列在這裡讓「啟用」也直接走 SteamVR，不要每次都開不起來

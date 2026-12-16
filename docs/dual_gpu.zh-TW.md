@@ -43,20 +43,20 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 
 ## 我們測過的遊戲
 
-2026-12-16～17 用 2.1.19～2.1.23 開發版重測，每款跑 5 分鐘、中途轉頭換畫面，每眼 2160×2160、144 Hz。測試主機：**Linux** 是兩張 GeForce GTX 1660 Ti（同型號，適用「自動」），用模擬頭盔；**Windows** 是一張 GeForce RTX 5060 Ti 加一張 GeForce GTX 1660 Ti，多數用真頭盔，Pixel Dungeon VR、Dance Dash、Tiny Flock 與 DeoVR 用模擬頭盔。Windows 這兩張卡速度差很多，「自動」不會用，所以下面 Windows 的結果都是選「啟用」跑的，清單上的遊戲也一樣。
+2026-12-16～17 用 2.1.19～2.1.23 開發版重測，每款跑 5 分鐘、中途轉頭換畫面，每眼 2160×2160、144 Hz。測試主機：**Linux** 是兩張 GeForce GTX 1660 Ti（同型號，適用「自動」），用模擬頭盔；**Windows** 是一張 GeForce RTX 5060 Ti 加一張 GeForce GTX 1660 Ti，多數用真頭盔，Dance Dash、Tiny Flock 與 DeoVR 用模擬頭盔。Windows 這兩張卡速度差很多，「自動」不會用，所以下面 Windows 的結果都是選「啟用」跑的，清單上的遊戲也一樣。
 
 ### 在清單上：「自動」會用兩張卡
 
-「自動」在 Windows 主機與 Linux 主機各用 16 款。「清單」欄是這款遊戲在哪個系統的清單上；fps 是主機平均每秒送出的幀數。
+「自動」在 Windows 主機用 14 款、在 Linux 主機用 16 款。「清單」欄是這款遊戲在哪個系統的清單上；fps 是主機平均每秒送出的幀數。
 
 | 遊戲 | Steam 程式編號 | 清單 | Linux 雙卡 | Windows 雙卡（「啟用」） |
 |---|---|---|---|---|
 | Eleven Table Tennis | 488310 | 兩個系統 | 142 fps | 142 fps |
-| PowerBeatsVR | 810500 | 兩個系統 | 137 fps | 142 fps |
+| PowerBeatsVR | 810500 | 只有 Linux | 137 fps | 不適合雙卡：遊戲裡的影片不會顯示，改用一張卡 |
 | Toy Trains | 2494440 | 兩個系統 | 141 fps | 141 fps |
 | Tiny Flock | 3133010 | 兩個系統 | 144 fps | 142 fps |
 | All-In-One Sports VR | 1514840 | 兩個系統 | 140 fps | 140 fps |
-| Pixel Dungeon VR | 3063750 | 兩個系統 | 141 fps | 143 fps |
+| Pixel Dungeon VR | 3063750 | 只有 Linux | 141 fps | 不適合雙卡：遊戲裡的影片不會顯示，改用一張卡 |
 | Dance Dash | 2005050 | 兩個系統 | 138 fps | 127 fps |
 | The Light Brigade: Definitive Edition | 1579880 | 兩個系統 | 140 fps | 108 fps |
 | Hellsweeper VR | 1341490 | 兩個系統 | 137 fps | 143 fps |

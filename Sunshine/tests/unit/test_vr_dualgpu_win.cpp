@@ -362,8 +362,8 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
 }
 
 TEST(VrDualGpuWin, WinDxvkD3d11SmokeProfileOverlaysAggressiveLayer) {
-  // PowerBeatsVR（810500，smoke）：Windows DXVK D3D11 改用 kWinDxvkTrialLayer 疊在原設定上
-  for (const uint32_t appid : {810500u, 2494440u}) {
+  // Toy Trains（2494440，smoke）：Windows DXVK D3D11 改用 kWinDxvkTrialLayer 疊在原設定上
+  for (const uint32_t appid : {3133010u, 2494440u}) {
     const auto win_smoke = dg::select_layer_profile(appid, false, true);
     ASSERT_NE(win_smoke.listed, nullptr);
     EXPECT_FALSE(win_smoke.win_dxvk_d3d11_auto);
@@ -618,12 +618,20 @@ TEST(VrDualGpuModes, ClassifyUnavailableReasonFromDecide) {
 }
 
 TEST(VrDualGpuProfiles, PlatformSpecificWhitelist) {
-  // 跨平台（both）：Eleven Table Tennis、PowerBeatsVR、Toy Trains、Tiny Flock、All-In-One Sports VR、Pixel Dungeon VR、Dance Dash；
+  // 跨平台（both）：Eleven Table Tennis、Toy Trains、Tiny Flock、All-In-One Sports VR、Dance Dash；
   // 12-16 起 Windows 也列：The Thrill of the Fight、Sword Trip、Moss、Moss: Book II
-  for (const uint32_t appid : {488310u, 810500u, 2494440u, 3133010u, 1514840u, 3063750u, 2005050u, 494150u, 2899670u, 846470u, 2059670u}) {
+  for (const uint32_t appid : {488310u, 2494440u, 3133010u, 1514840u, 2005050u, 494150u, 2899670u, 846470u, 2059670u}) {
     EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
     EXPECT_NE(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
     EXPECT_NE(dg::find(appid), nullptr) << appid;
+  }
+
+  // 僅限 Linux：Pixel Dungeon VR、PowerBeatsVR（12-17：Windows 的 DXVK 放不出遊戲裡的影片）；Windows 上連「啟用」都走單卡
+  for (const uint32_t appid : {3063750u, 810500u}) {
+    EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
+    EXPECT_EQ(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
+    EXPECT_NE(dg::find_dual_unsuitable(appid, dg::platform_e::windows), nullptr) << appid;
+    EXPECT_EQ(dg::find_dual_unsuitable(appid, dg::platform_e::linux_os), nullptr) << appid;
   }
 
   // 僅限 Windows：DeoVR Classic - VR Video Player

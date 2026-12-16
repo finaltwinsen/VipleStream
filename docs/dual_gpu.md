@@ -43,20 +43,20 @@ On the host, the VR page of the web settings has:
 
 ## Games we have tested
 
-Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Pixel Dungeon VR, Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
+Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
 
 ### On the list: "Automatic" uses two cards
 
-"Automatic" uses 16 games on a Windows host and 16 on a Linux host. "List" says where a game is on the list; fps is the average number of frames per second the host sent.
+"Automatic" uses 14 games on a Windows host and 16 on a Linux host. "List" says where a game is on the list; fps is the average number of frames per second the host sent.
 
 | Game | Steam app | List | Linux, two cards | Windows, two cards ("On") |
 |---|---|---|---|---|
 | Eleven Table Tennis | 488310 | Both | 142 fps | 142 fps |
-| PowerBeatsVR | 810500 | Both | 137 fps | 142 fps |
+| PowerBeatsVR | 810500 | Linux only | 137 fps | Not suited to two cards: its in-game videos do not show, so it uses one card |
 | Toy Trains | 2494440 | Both | 141 fps | 141 fps |
 | Tiny Flock | 3133010 | Both | 144 fps | 142 fps |
 | All-In-One Sports VR | 1514840 | Both | 140 fps | 140 fps |
-| Pixel Dungeon VR | 3063750 | Both | 141 fps | 143 fps |
+| Pixel Dungeon VR | 3063750 | Linux only | 141 fps | Not suited to two cards: its in-game videos do not show, so it uses one card |
 | Dance Dash | 2005050 | Both | 138 fps | 127 fps |
 | The Light Brigade: Definitive Edition | 1579880 | Both | 140 fps | 108 fps |
 | Hellsweeper VR | 1341490 | Both | 137 fps | 143 fps |
