@@ -4,6 +4,7 @@
 #include "nvpairingmanager.h"
 #include "identitymanager.h"
 #include "relaylookup.h"
+#include "uiactivity.h"     // §HOST-ASLEEP
 #include "settings/streamingpreferences.h"
 
 #include <Limelight.h>
@@ -181,8 +182,16 @@ private:
                     http.setHttpsPort(learned == 0 ? DEFAULT_HTTPS_PORT : learned);
                 }
                 httpsAttempt = true;
+                // §HOST-ASLEEP：使用者正在翻這台主機的遊戲清單或影片時告訴主機，主機才不會翻到一半閒置睡著。
+                // 舊的 server 會忽略這個參數。只加在配對過的 HTTPS 這一次
+                const bool userActive = UiActivity::activeFor(hostUuid);
+                if (userActive != m_UserActiveSent) {
+                    m_UserActiveSent = userActive;
+                    qInfo().noquote() << "[VIPLE-UI-HOST] user activity hint" << (userActive ? "on" : "off") << "host=" + hostName;
+                }
                 serverInfo = http.openConnectionToString(
-                    http.m_BaseUrlHttps, QStringLiteral("serverinfo"), QString(), 2000, NvHTTP::NVLL_NONE);
+                    http.m_BaseUrlHttps, QStringLiteral("serverinfo"),
+                    userActive ? QStringLiteral("vipleactive=1") : QString(), 2000, NvHTTP::NVLL_NONE);
                 if (serverInfo.size() > (1 << 20)) {
                     return false;
                 }
@@ -722,6 +731,7 @@ private:
     StreamingPreferences* m_Prefs;       // VipleStream §K.X — for autoWakeOnLan gating
     ComputerManager* m_Manager;          // §VR-LAUNCHER：app 清單模式與世代號
     std::atomic<bool> m_AppListRefresh {false};
+    bool m_UserActiveSent = false;       // §HOST-ASLEEP：上一次輪詢有沒有帶 vipleactive=1（只給 log；只在輪詢執行緒存取）
     qint64 m_LanProbeAtMs = 0;           // §LAN-PREF：上次探區網位址的時間（只在輪詢執行緒存取）
     // §REVIEW-1127 qt_ui #4：relay lookup 的快取與 relay-only 時 /serverinfo proxy 的間隔（只在輪詢執行緒存取）
     static constexpr qint64 kRelayLookupCacheOkMs = 30000;
@@ -1206,6 +1216,32 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 
     // Save updates to this host
     saveHost(computer);
+}
+
+bool ComputerManager::markHostUnreachable(NvComputer* computer)
+{
+    // 已刪除的主機不必處理（物件到 ~ComputerManager 才釋放）
+    if (computer == nullptr || !isKnownHost(computer)) {
+        return true;
+    }
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->state == NvComputer::CS_ONLINE && computer->onlineViaRelay) {
+            return false;
+        }
+        if (computer->state == NvComputer::CS_OFFLINE) {
+            return true;
+        }
+        computer->state = NvComputer::CS_OFFLINE;
+    }
+    // 主機其實還在的話，下一輪輪詢（最多 3 秒）會把它標回上線
+    handleComputerStateChanged(computer);
+    return true;
+}
+
+void ComputerManager::setOpenHost(const QString& uuid)
+{
+    UiActivity::setOpenHost(uuid);
 }
 
 void ComputerManager::setVrAppLists(bool vr)

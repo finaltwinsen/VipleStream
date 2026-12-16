@@ -481,46 +481,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="92"/>
+        <location filename="../gui/appmodel.cpp" line="97"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 אינו מציע הזרמת VR. נדרש VipleStream Server 2.0 ומעלה עם PCVR מופעל.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="96"/>
+        <location filename="../gui/appmodel.cpp" line="101"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>ניתן להגיע אל %1 רק דרך הממסר. הזרמת VR דורשת חיבור ישיר.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="100"/>
+        <location filename="../gui/appmodel.cpp" line="105"/>
         <source>%1 is offline.</source>
         <translation>%1 אינו מקוון.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="901"/>
-        <location filename="../gui/appmodel.cpp" line="909"/>
-        <location filename="../gui/appmodel.cpp" line="918"/>
-        <location filename="../gui/appmodel.cpp" line="932"/>
-        <location filename="../gui/appmodel.cpp" line="1062"/>
+        <location filename="../gui/appmodel.cpp" line="997"/>
+        <location filename="../gui/appmodel.cpp" line="1005"/>
+        <location filename="../gui/appmodel.cpp" line="1014"/>
+        <location filename="../gui/appmodel.cpp" line="1028"/>
+        <location filename="../gui/appmodel.cpp" line="1168"/>
         <source>Switch cancelled</source>
         <translation>המעבר בוטל</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="965"/>
+        <location filename="../gui/appmodel.cpp" line="1069"/>
         <source>No host selected</source>
         <translation>לא נבחר מחשב מארח</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="1001"/>
+        <location filename="../gui/appmodel.cpp" line="1105"/>
         <source>Server returned no task id</source>
         <translation>השרת לא החזיר מזהה משימה</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="922"/>
+        <location filename="../gui/appmodel.cpp" line="1018"/>
         <source>Switch task disappeared on host</source>
         <translation>משימת ההחלפה נעלמה במחשב המארח</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="957"/>
+        <location filename="../gui/appmodel.cpp" line="1061"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>תם הזמן להחלפה (יותר מ-150 שניות בלי שהשרת הגיע למצב סופי)</translation>
     </message>
@@ -528,88 +528,98 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
-        <location filename="../gui/AppView.qml" line="689"/>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="143"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>בודק את המצב של %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="368"/>
+        <source>That app is no longer available on this host.</source>
+        <translation>האפליקציה הזו כבר לא זמינה במחשב המארח הזה.</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="507"/>
+        <location filename="../gui/AppView.qml" line="845"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>LIBRARY</source>
         <translation>ספרייה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="362"/>
+        <location filename="../gui/AppView.qml" line="517"/>
         <source>HOST</source>
         <translation>מארח</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="518"/>
         <source>TITLES</source>
         <translation>כותרים</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>● SESSION ACTIVE</source>
         <translation>● הפעלה פעילה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>IDLE</source>
         <translation>במנוחה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="531"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>הקישו על הכותר הראשי להפעלה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="377"/>
+        <location filename="../gui/AppView.qml" line="532"/>
         <source>NO TITLES</source>
         <translation>אין כותרים</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="397"/>
+        <location filename="../gui/AppView.qml" line="553"/>
         <source>FEATURED</source>
         <translation>מומלץ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="417"/>
+        <location filename="../gui/AppView.qml" line="573"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>בחרו כותר להפעלה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="441"/>
+        <location filename="../gui/AppView.qml" line="597"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>הפעלה · ו · הזרמה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="583"/>
-        <location filename="../gui/AppView.qml" line="701"/>
-        <location filename="../gui/AppView.qml" line="771"/>
+        <location filename="../gui/AppView.qml" line="739"/>
+        <location filename="../gui/AppView.qml" line="857"/>
+        <location filename="../gui/AppView.qml" line="927"/>
         <source>Video</source>
         <translation>וידאו</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="623"/>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="779"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Resume Game</source>
         <translation>חזרה למשחק</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="652"/>
-        <location filename="../gui/AppView.qml" line="1065"/>
+        <location filename="../gui/AppView.qml" line="808"/>
+        <location filename="../gui/AppView.qml" line="1221"/>
         <source>Quit Game</source>
         <translation>יציאה מהמשחק</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="734"/>
+        <location filename="../gui/AppView.qml" line="890"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="799"/>
+        <location filename="../gui/AppView.qml" line="955"/>
         <source>PLAYING</source>
         <translation>משחק כעת</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="836"/>
+        <location filename="../gui/AppView.qml" line="992"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
@@ -618,97 +628,97 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</sou
 הפעילו אותו ב-VR ממשקפי VR (Steam Frame או Meta Quest) עם VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Launch Game</source>
         <translation>הפעלת משחק</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1228"/>
         <source>Direct Launch</source>
         <translation>הפעלה ישירה</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1076"/>
+        <location filename="../gui/AppView.qml" line="1232"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>הפעלת אפליקציה זו מיידית כאשר נבחר מחשב מארח זה, עוקף את עמוד בחירת אפליקציות.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1084"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Hide Game</source>
         <translation>הסתר משחק</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>הסתרת משחק זה מרשת האפליקציות. כדי לגשת למשחקים מוסתרים, לחצו לחיצה ימנית על המחשב המארח ובחרו %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>View All Apps</source>
         <translation>הצגת כל האפליקציות</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>EMPTY</source>
         <translation>ריק</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1114"/>
+        <location filename="../gui/AppView.qml" line="1270"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>נראה שאין במחשב זה אפליקציות, או שחלק מהאפליקציות מוסתרות</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1132"/>
+        <location filename="../gui/AppView.qml" line="1287"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>האם אתם בטוחים שברצונכם לצאת מ-%1? כל התקדמות שלא נשמרה תאבד.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1172"/>
+        <location filename="../gui/AppView.qml" line="1333"/>
         <source>How do you want to play?</source>
         <translation>איך תרצו לשחק?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1232"/>
+        <location filename="../gui/AppView.qml" line="1391"/>
         <source>Play in VR</source>
         <translation>ניגון ב-VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1243"/>
+        <location filename="../gui/AppView.qml" line="1402"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>הזרמת המשחק לאוזניות כאפליקציית VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1253"/>
+        <location filename="../gui/AppView.qml" line="1412"/>
         <source>Play on virtual screen</source>
         <translation>הפעלה על מסך וירטואלי</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1264"/>
+        <location filename="../gui/AppView.qml" line="1423"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>הצגת המשחק על המסך הווירטואלי של האוזניות</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1279"/>
+        <location filename="../gui/AppView.qml" line="1437"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 משתמש כעת במחשב מארח זה. האם להשתלט על ההפעלה? ההפעלה שלו תנותק.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1345"/>
+        <location filename="../gui/AppView.qml" line="1504"/>
         <source>STEAM PROFILE</source>
         <translation>חשבון STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1370"/>
+        <location filename="../gui/AppView.qml" line="1531"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>לחשבון Steam הזה אין סיסמה שמורה במחשב המארח. היכנסו פעם אחת במחשב המארח לפני המעבר אליו.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1674"/>
         <source>Switching Steam account…</source>
         <translation>מחליף חשבון Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1522"/>
+        <location filename="../gui/AppView.qml" line="1687"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -862,63 +872,91 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>DesktopLaunchSegue</name>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="30"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="36"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="179"/>
         <source>Connecting to %1...</source>
         <translation>מתחבר אל %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="121"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="106"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="330"/>
+        <source>%1 is no longer in the host list.</source>
+        <translation>%1 כבר לא ברשימת המחשבים המארחים.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="155"/>
+        <source>%1 is no longer paired with this device.</source>
+        <translation>%1 כבר לא מצומד למכשיר הזה.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="162"/>
         <source>%1 went offline.</source>
         <translation>%1 עבר למצב לא מקוון.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="157"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>לא ניתן היה לטעון את רשימת האפליקציות מ-%1.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="160"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
         <source>Loading app list...</source>
         <translation>טוען רשימת אפליקציות...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="187"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="262"/>
         <source>another app</source>
         <translation>אפליקציה אחרת</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="283"/>
+        <source>That app is no longer available on %1.</source>
+        <translation>האפליקציה הזו כבר לא זמינה ב-%1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="305"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="405"/>
+        <source>Desktop is no longer available on %1.</source>
+        <translation>Desktop כבר לא זמין ב-%1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="344"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>ל-%1 אין אפליקציה בשם Desktop, ולכן מוצגת רשימת האפליקציות במקום.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="271"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="383"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="524"/>
         <source>Cancel</source>
         <translation>ביטול</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="284"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 משתמש כעת במחשב מארח זה. האם להשתלט על ההפעלה? ההפעלה שלו תנותק.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="302"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="421"/>
         <source>%1 is already running on %2</source>
         <translation>%1 כבר פועל ב-%2</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="362"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="467"/>
+        <source>%1 is no longer in the app list.</source>
+        <translation>%1 כבר לא ברשימת האפליקציות.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="490"/>
         <source>Resume %1</source>
         <translation>המשך %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="373"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="502"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>צא מ-%1 ושדר את שולחן העבודה</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="384"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="513"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>כל התקדמות שלא נשמרה ב-%1 תאבד.</translation>
     </message>
@@ -926,77 +964,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="256"/>
         <source>File transfer: nothing to cancel</source>
         <translation>העברת קבצים: אין מה לבטל</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="274"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="859"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="930"/>
         <source>File transfer cancelled</source>
         <translation>העברת הקובץ בוטלה</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="541"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>מקבל קובץ: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="566"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>מקבל קובץ: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Received: %1 → Downloads</source>
         <translation>התקבל: %1 → הורדות</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="773"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>בחר קובץ במכשיר הזה לשליחה למארח…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="807"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — בחירת קובץ לשליחה למארח</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="862"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>בחירת קובץ לשליחה אינה זמינה ב-VR</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="865"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>אין בורר קבצים זמין במכשיר הזה (התקן את zenity או kdialog)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="868"/>
         <source>File picker failed (%1)</source>
         <translation>בורר הקבצים נכשל (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="688"/>
         <source>Sending: %1 (0%)</source>
         <translation>שולח: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704"/>
         <source>Sending: %1 (%2%)</source>
         <translation>שולח: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="723"/>
         <source>Sent: %1</source>
         <translation>נשלח: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="663"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="879"/>
         <source>Send failed: %1 (%2)</source>
         <translation>השליחה נכשלה: %1 (%2)</translation>
     </message>
@@ -1047,17 +1085,17 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>המחשב אינו מקוון.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="417"/>
+        <location filename="../backend/medialibrary.cpp" line="419"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>מחשב זה אינו משתף את הסרטונים שלו. עדכנו את VipleStream Server במחשב זה, וודאו ש-media_share אינו מושבת בתצורה שלו.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="464"/>
+        <location filename="../backend/medialibrary.cpp" line="468"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>לא ניתן להגיע למחשב. ודאו ש-VipleStream Server פועל.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="465"/>
+        <location filename="../backend/medialibrary.cpp" line="469"/>
         <source>Could not read this folder from the PC.</source>
         <translation>לא ניתן לקרוא תיקייה זו מהמחשב.</translation>
     </message>
@@ -1065,7 +1103,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>NvHTTP</name>
     <message>
-        <location filename="../backend/nvhttp.cpp" line="438"/>
+        <location filename="../backend/nvhttp.cpp" line="459"/>
         <source>Missing audio capture device. Reinstalling GeForce Experience should resolve this error.</source>
         <translation>חסר התקן לכידת שמע. התקנה מחדש של GeForce Experience אמורה לפתור שגיאה זו.</translation>
     </message>
@@ -1073,268 +1111,280 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="29"/>
+        <location filename="../gui/PcView.qml" line="31"/>
         <source>Computers</source>
         <translation>Hosts</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="219"/>
+        <location filename="../gui/PcView.qml" line="267"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>לא ניתן להתחבר למחשב שצוין.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="273"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>לחצו על כפתור העזרה לפתרונות אפשריים.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="256"/>
+        <location filename="../gui/PcView.qml" line="305"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>גילוי מחשבים אוטומטי מושבת. הוסיפו את המחשב שלכם ידנית.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="255"/>
+        <location filename="../gui/PcView.qml" line="304"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>מחפש מחשבים מארחים תואמים ברשת המקומית...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="222"/>
+        <location filename="../gui/PcView.qml" line="270"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>חיבור האינטרנט של מחשב זה חוסם את VipleStream. ייתכן שהזרמה דרך האינטרנט לא תעבוד בזמן החיבור לרשת זו.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="346"/>
+        <location filename="../gui/PcView.qml" line="401"/>
         <source>HOSTS</source>
         <translation>מארחים</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="354"/>
+        <location filename="../gui/PcView.qml" line="409"/>
         <source>LOCAL NETWORK</source>
         <translation>רשת מקומית</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS ON</source>
         <translation>MDNS פעיל</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS OFF</source>
         <translation>MDNS כבוי</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="366"/>
+        <location filename="../gui/PcView.qml" line="421"/>
         <source>FOUND</source>
         <translation>נמצאו</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="369"/>
+        <location filename="../gui/PcView.qml" line="424"/>
         <source>READY TO LAUNCH</source>
         <translation>מוכן להפעלה</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="370"/>
+        <location filename="../gui/PcView.qml" line="425"/>
         <source>NO PAIRED HOST</source>
         <translation>אין מארח מצומד</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="392"/>
+        <location filename="../gui/PcView.qml" line="447"/>
         <source>FEATURED</source>
         <translation>מומלץ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="414"/>
+        <location filename="../gui/PcView.qml" line="469"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>בחרו מארח להתחברות</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="439"/>
+        <location filename="../gui/PcView.qml" line="494"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>הזרמה · עדכון · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="525"/>
+        <location filename="../gui/PcView.qml" line="580"/>
         <source>OFFLINE</source>
         <translation>לא מקוון</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="526"/>
+        <location filename="../gui/PcView.qml" line="581"/>
         <source>UNPAIRED</source>
         <translation>לא מצומד</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="527"/>
+        <location filename="../gui/PcView.qml" line="582"/>
         <source>READY</source>
         <translation>מוכן</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="641"/>
         <source>MULTI-LINK</source>
         <translation>ריבוי חיבורים</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="743"/>
+        <location filename="../gui/PcView.qml" line="803"/>
+        <location filename="../gui/PcView.qml" line="1145"/>
         <source>Wake PC</source>
         <translation>הערת המחשב</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="749"/>
+        <location filename="../gui/PcView.qml" line="809"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Wake-on-LAN אוטומטי: מופעל</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="750"/>
+        <location filename="../gui/PcView.qml" line="810"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Wake-on-LAN אוטומטי: כבוי</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="770"/>
+        <location filename="../gui/PcView.qml" line="830"/>
         <source>Test Network</source>
         <translation>בדיקת רשת</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="785"/>
+        <location filename="../gui/PcView.qml" line="845"/>
         <source>Desktop mode</source>
         <translation>מצב שולחן עבודה</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>לחיצה על המחשב הזה מתחילה מיד לשדר את שולחן העבודה שלו, בלי להציג את רשימת האפליקציות. השתמשו ב-%1 כדי לבחור אפליקציה אחרת.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="802"/>
+        <location filename="../gui/PcView.qml" line="862"/>
         <source>Rename PC</source>
         <translation>שינוי שם המחשב</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="811"/>
+        <location filename="../gui/PcView.qml" line="871"/>
         <source>Delete PC</source>
         <translation>מחיקת המחשב</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="820"/>
+        <location filename="../gui/PcView.qml" line="880"/>
         <source>View Details</source>
         <translation>הצגת פרטים</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="163"/>
+        <location filename="../gui/PcView.qml" line="211"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>גרסת GeForce Experience ב-%1 אינה נתמכת בגרסה זו של VipleStream. יש לעדכן את VipleStream כדי להזרים מ-%1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="974"/>
+        <location filename="../gui/PcView.qml" line="1044"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>לא ניתן להגיע אל %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="977"/>
+        <location filename="../gui/PcView.qml" line="1047"/>
         <source>Checking %1&apos;s status...</source>
         <translation>בודק את המצב של %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="988"/>
+        <location filename="../gui/PcView.qml" line="1058"/>
+        <location filename="../gui/PcView.qml" line="1135"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 לא מקוון. ודאו שהוא דלוק ומחובר לרשת.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="993"/>
+        <location filename="../gui/PcView.qml" line="1063"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>%1 לא התחבר לאחר בקשת ההערה.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="996"/>
+        <location filename="../gui/PcView.qml" line="1066"/>
         <source>Waking %1...</source>
         <translation>מעיר את %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1134"/>
+        <source>%1 is offline. It may have gone to sleep.</source>
+        <translation>%1 לא מקוון. ייתכן שהוא עבר למצב שינה.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1160"/>
+        <source>Close</source>
+        <translation>סגירה</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>PAIRING</source>
         <translation>צימוד</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>STEP 02 / 03</source>
         <translation>שלב 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1072"/>
+        <location filename="../gui/PcView.qml" line="1225"/>
         <source>Enter PIN on host</source>
         <translation>הזינו את ה-PIN במחשב המארח</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1112"/>
+        <location filename="../gui/PcView.qml" line="1265"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>אם במחשב המארח פועל VipleStream-Server, היכנסו לממשק האינטרנט של VipleStream-Server כדי להזין את ה-PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1134"/>
+        <location filename="../gui/PcView.qml" line="1288"/>
         <source>WAITING FOR HOST</source>
         <translation>ממתין למחשב המארח</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream בודק את חיבור הרשת שלך כדי לקבוע אם יציאות נדרשות חסומות.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1174"/>
+        <location filename="../gui/PcView.qml" line="1328"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>לא ניתן היה לבצע את בדיקת הרשת כי אף אחד משרתי בדיקת החיבור של VipleStream לא היה נגיש ממחשב זה. בדקו את חיבור האינטרנט או נסו שוב מאוחר יותר.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>נראה שרשת זו אינה חוסמת את VipleStream. אם עדיין יש בעיות בהתחברות, בדקו את הגדרות חומת האש של המחשב.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>אם אתם מנסים להזרים דרך האינטרנט, התקינו את כלי האירוח באינטרנט של VipleStream-Server במחשב המשחקים והפעילו את בודק ההזרמה באינטרנט המצורף כדי לבדוק את חיבור האינטרנט של מחשב המשחקים.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>נראה שחיבור הרשת הנוכחי של המחשב שלך חוסם את VipleStream. ייתכן שהזרמה דרך האינטרנט לא תעבוד בזמן החיבור לרשת זו.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>This may take a few seconds…</source>
         <translation>זה עשוי לקחת כמה שניות…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>The following network ports were blocked:</source>
         <translation>יציאות הרשת הבאות נחסמו:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>PC Status: %1</source>
         <translation>מצב המחשב: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Online</source>
         <translation>מקוון</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Offline</source>
         <translation>לא מקוון</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="733"/>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="789"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>View All Apps</source>
         <translation>הצגת כל האפליקציות</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1150"/>
+        <location filename="../gui/PcView.qml" line="1304"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>האם אתם בטוחים שברצונכם להסיר את &apos;%1&apos;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1194"/>
+        <location filename="../gui/PcView.qml" line="1348"/>
         <source>Enter the new name for this PC:</source>
         <translation>הזינו שם חדש למחשב זה:</translation>
     </message>
@@ -1342,28 +1392,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1378"/>
+        <location filename="../backend/computermanager.cpp" line="1510"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>ה-PIN מהמחשב לא תאם. נסו שוב.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1388"/>
+        <location filename="../backend/computermanager.cpp" line="1520"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>לא ניתן לבצע צימוד בזמן שהפעלה קודמת עדיין רצה במחשב המארח. צאו מכל משחק פועל או הפעילו מחדש את המחשב המארח, ואז נסו לבצע צימוד שוב.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1367"/>
-        <location filename="../backend/computermanager.cpp" line="1391"/>
+        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1523"/>
         <source>Pairing failed. Please try again.</source>
         <translation>הצימוד נכשל. נסו שוב.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1396"/>
+        <location filename="../backend/computermanager.cpp" line="1528"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>ניסיון צימוד אחר כבר מתבצע.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1410"/>
+        <location filename="../backend/computermanager.cpp" line="1542"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience החזיר שגיאה: %1</translation>
     </message>
@@ -1371,7 +1421,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1641"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>המשחק הפועל לא הופעל ממחשב זה. יש לצאת מהמשחק במחשב המארח ידנית או להשתמש בהתקן שהפעיל את המשחק במקור.</translation>
     </message>
@@ -1386,7 +1436,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../cli/pair.cpp" line="109"/>
         <location filename="../cli/quitstream.cpp" line="79"/>
-        <location filename="../cli/startstream.cpp" line="135"/>
+        <location filename="../cli/startstream.cpp" line="144"/>
         <source>Failed to connect to %1</source>
         <translation>ההתחברות אל %1 נכשלה</translation>
     </message>
@@ -1397,23 +1447,23 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="100"/>
-        <location filename="../cli/startstream.cpp" line="102"/>
+        <location filename="../cli/startstream.cpp" line="110"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before streaming.</source>
         <translation>המחשב %1 לא צומד. פתחו את Moonlight לביצוע צימוד לפני ההזרמה.</translation>
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="114"/>
-        <location filename="../cli/startstream.cpp" line="128"/>
+        <location filename="../cli/startstream.cpp" line="137"/>
         <source>Quitting app failed, reason: %1</source>
         <translation>היציאה מהאפליקציה נכשלה, סיבה: %1</translation>
     </message>
     <message>
-        <location filename="../cli/startstream.cpp" line="139"/>
+        <location filename="../cli/startstream.cpp" line="148"/>
         <source>Failed to find application %1</source>
         <translation>האפליקציה %1 לא נמצאה</translation>
     </message>
     <message>
-        <location filename="../cli/listapps.cpp" line="122"/>
+        <location filename="../cli/listapps.cpp" line="140"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before retrieving games list.</source>
         <translation>המחשב %1 לא צומד. פתחו את Moonlight לביצוע צימוד לפני אחזור רשימת המשחקים.</translation>
     </message>
@@ -1421,27 +1471,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2342"/>
         <source>&amp;Yes</source>
         <translation>&amp;כן</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2343"/>
         <source>&amp;No</source>
         <translation>&amp;לא</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2293"/>
+        <location filename="../main.cpp" line="2344"/>
         <source>OK</source>
         <translation>אישור</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2294"/>
+        <location filename="../main.cpp" line="2345"/>
         <source>Help</source>
         <translation>עזרה</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2295"/>
+        <location filename="../main.cpp" line="2346"/>
         <source>Cancel</source>
         <translation>ביטול</translation>
     </message>
@@ -1497,47 +1547,47 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>צרף יומן אחרון (העלאה אנונימית לדיווח זה בלבד)</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="282"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="285"/>
         <source>Scan this QR code with your phone to open the pre-filled GitHub issue page, or use Copy URL.</source>
         <translation>סרוק את קוד ה-QR עם הטלפון כדי לפתוח את דף ה-GitHub המוכן, או השתמש בהעתקת כתובת.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="291"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="294"/>
         <source>QR code uses a compact summary (version + log code) due to URL length limits. Use Copy URL for full details.</source>
         <translation>עקב מגבלת אורך כתובת, קוד ה-QR כולל רק גרסה וקוד יומן. השתמש בהעתקת כתובת לפרטים מלאים.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="300"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="303"/>
         <source>URL copied to clipboard.</source>
         <translation>הכתובת הועתקה ללוח.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copied!</source>
         <translation>הועתק!</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copy URL</source>
         <translation>העתק כתובת</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="327"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="330"/>
         <source>Close</source>
         <translation>סגירה</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="341"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="344"/>
         <source>Upload log &amp; open GitHub</source>
         <translation>העלה יומן ופתח GitHub</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="342"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="345"/>
         <source>Open GitHub Issue</source>
         <translation>פתח פנייה ב-GitHub</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="343"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="346"/>
         <source>Upload log &amp; refresh QR</source>
         <translation>העלה יומן ורענן QR</translation>
     </message>
@@ -1555,298 +1605,298 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="877"/>
+        <location filename="../streaming/session.cpp" line="1066"/>
         <source>No video received from host.</source>
         <translation>לא התקבל וידאו מהמחשב המארח.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="878"/>
+        <location filename="../streaming/session.cpp" line="1067"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>בדקו את חומת האש ואת כללי העברת היציאות עבור היציאות: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="883"/>
+        <location filename="../streaming/session.cpp" line="1072"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>חיבור הרשת שלך אינו מתפקד היטב. הקטינו את קצב הסיביות של הווידאו או נסו חיבור מהיר יותר.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="889"/>
+        <location filename="../streaming/session.cpp" line="1078"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>משהו השתבש במחשב המארח בעת התחלת ההזרמה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="890"/>
+        <location filename="../streaming/session.cpp" line="1079"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>ודאו שאין תוכן מוגן DRM פתוח במחשב המארח. אפשר גם לנסות להפעיל מחדש את המחשב המארח.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="895"/>
+        <location filename="../streaming/session.cpp" line="1084"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>המחשב המארח דיווח על שגיאת קידוד וידאו חמורה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="896"/>
+        <location filename="../streaming/session.cpp" line="1085"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>נסו להשבית את מצב HDR, לשנות את רזולוציית ההזרמה, או לשנות את רזולוציית התצוגה של המחשב המארח.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="903"/>
+        <location filename="../streaming/session.cpp" line="1092"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>חיבור הבקרה לשרת נותק — ייתכן שזו הפרעת רשת רגעית או שהשרת אינו מקוון. אפשר לנסות להמשיך את ההזרמה (resume) מאוחר יותר</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="912"/>
+        <location filename="../streaming/session.cpp" line="1101"/>
         <source>Connection terminated</source>
         <translation>החיבור נותק</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="913"/>
+        <location filename="../streaming/session.cpp" line="1102"/>
         <source>Error code: %1</source>
         <translation>קוד שגיאה: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3446"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>גרסת GeForce Experience ב-%1 אינה נתמכת בגרסה זו של Moonlight. יש לעדכן את Moonlight כדי להזרים מ-%1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3221"/>
+        <location filename="../streaming/session.cpp" line="3452"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>הבחירה להפעיל מצב עכבר לשולחן עבודה מרוחק עלולה לגרום לבעיות במשחקים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3225"/>
+        <location filename="../streaming/session.cpp" line="3456"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>בחירת ההגדרה לכפיית פענוח תוכנה עלולה לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3321"/>
+        <location filename="../streaming/session.cpp" line="3552"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>המחשב המארח אינו תומך בקידוד HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3570"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>נעשה שימוש בפענוח תוכנה עקב הבחירה לכפות HEVC ללא תמיכת GPU. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3266"/>
+        <location filename="../streaming/session.cpp" line="3497"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>תוכנת המארח או ה-GPU אינם תומכים בקידוד AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3284"/>
+        <location filename="../streaming/session.cpp" line="3515"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>נעשה שימוש בפענוח תוכנה עקב הבחירה לכפות AV1 ללא תמיכת GPU. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3386"/>
+        <location filename="../streaming/session.cpp" line="3617"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>המחשב המארח אינו תומך בהזרמת HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3609"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR אינו נתמך עם קודק H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3413"/>
+        <location filename="../streaming/session.cpp" line="3644"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>ה-GPU של מחשב זה אינו תומך בפענוח AV1 Main10 להזרמת HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3613"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>ה-GPU של מחשב זה אינו תומך בפענוח HEVC או AV1 של 10 סיביות להזרמת HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3446"/>
+        <location filename="../streaming/session.cpp" line="3677"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>המחשב המארח ומחשב הלקוח אינם תומכים באותם קודקי וידאו של HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550"/>
+        <location filename="../streaming/session.cpp" line="3781"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>רזולוציות וידאו מעל 4K אינן נתמכות בקודק H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6397"/>
+        <location filename="../streaming/session.cpp" line="6698"/>
         <source>Host returned error: %1</source>
         <translation>המחשב המארח החזיר שגיאה: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3589"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>נעשה שימוש בפענוח תוכנה עקב הבחירה לכפות H.264 ללא תמיכת GPU. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1218"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>המשחק הזה לא משתמש בבקרי VR - עברנו למצב בקר Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1222"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>Xbox controller mode: on</source>
         <translation>מצב בקר Xbox: פועל</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1226"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>מצב בקר Xbox: כבוי (בקרי VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1230"/>
+        <location filename="../streaming/session.cpp" line="1421"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>מצב בקר Xbox אינו זמין: התקינו את ViGEmBus במחשב המארח</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1233"/>
+        <location filename="../streaming/session.cpp" line="1424"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>המיקרופון אינו זמין במחשב המארח: התקן &quot;Steam Streaming Microphone&quot; של Steam לא נמצא</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1577"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>משקפיים אחרים משתמשים ב-SteamVR ב-%1 (לדוגמה Steam Link). נתקו אותם ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1579"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>משחק VR כבר פועל ב-%1 ללא VipleStream. צאו ממנו ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1581"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>יש להפעיל מחדש את SteamVR ב-%1, אבל משחק VR עדיין פועל שם. צאו קודם מהמשחק (יציאה מהמשחק ברשימת האפליקציות) ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1785"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR ב-%1 הופעל במצב בטוח וחסם את מנהל ההתקן של VipleStream. הפעילו מחדש את SteamVR במחשב המארח ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1586"/>
+        <location filename="../streaming/session.cpp" line="1787"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR אינו מותקן ב-%1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1588"/>
+        <location filename="../streaming/session.cpp" line="1789"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam אינו מחובר ב-%1. התחברו ל-Steam במחשב המארח (לדוגמה במצב שולחן עבודה) ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1590"/>
+        <location filename="../streaming/session.cpp" line="1791"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>אף משתמש אינו מחובר ל-Windows ב-%1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1592"/>
+        <location filename="../streaming/session.cpp" line="1793"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 נמצא במסך הכניסה או הנעילה של Windows. התחברו במחשב המארח ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1595"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR ב-%1 לא הופעל בזמן. נסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1613"/>
+        <location filename="../streaming/session.cpp" line="1814"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 לא הצליח להפעיל VR (שגיאה %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1640"/>
+        <location filename="../streaming/session.cpp" line="1854"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 אינו מציע הזרמת VR. נדרש VipleStream Server 2.0 ומעלה עם PCVR מופעל.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1650"/>
-        <location filename="../streaming/session.cpp" line="5953"/>
+        <location filename="../streaming/session.cpp" line="1864"/>
+        <location filename="../streaming/session.cpp" line="6240"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>ניתן להגיע אל %1 רק דרך הממסר. הזרמת VR דורשת חיבור ישיר.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2360"/>
+        <location filename="../streaming/session.cpp" line="2580"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>אתחול מערכת המשנה של הווידאו נכשל: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2481"/>
+        <location filename="../streaming/session.cpp" line="2701"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>יצירת חלון לבדיקת פענוח חומרה נכשלה: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2668"/>
+        <location filename="../streaming/session.cpp" line="2890"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>קצב פריימים לא תקין להזרמה (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3173"/>
+        <location filename="../streaming/session.cpp" line="3395"/>
         <source>Failed to initialize video decoder.</source>
         <translation>אתחול מפענח הווידאו נכשל.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2766"/>
+        <location filename="../streaming/session.cpp" line="2988"/>
         <source>Failed to generate input encryption key.</source>
         <translation>יצירת מפתח ההצפנה של הקלט נכשלה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1432"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>שני כרטיסי המסך משתמשים בכתובות זיכרון שונות</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1435"/>
         <source>test injection</source>
         <translation>הזרקת בדיקה</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1439"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>זה לא עבד עם המשחק הזה; המשחק מופעל מחדש על כרטיס גרפיקה אחד</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1251"/>
+        <location filename="../streaming/session.cpp" line="1442"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>המשחק השתמש בתכונה שכרטיס המסך השני לא יכול לשקף</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1254"/>
+        <location filename="../streaming/session.cpp" line="1445"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>האצת VR עם שני כרטיסים גרפיים: כבויה (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1278"/>
+        <location filename="../streaming/session.cpp" line="1469"/>
         <source>it is disabled on the host</source>
         <translation>האפשרות מושבתת במחשב המארח</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1281"/>
+        <location filename="../streaming/session.cpp" line="1472"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>במחשב המארח אין כרטיס NVIDIA GPU שני שמיש</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1284"/>
+        <location filename="../streaming/session.cpp" line="1475"/>
         <source>this game is not supported</source>
         <translation>המשחק הזה אינו נתמך</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1287"/>
+        <location filename="../streaming/session.cpp" line="1478"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>המשחק הזה נכשל בעבר (נקה בכרטיסיית VR במחשב המארח)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>host requirements are not met this session</source>
         <translation>דרישות המחשב המארח אינן מתקיימות בהפעלה הזו</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1293"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>unavailable on the host</source>
         <translation>לא זמין במחשב המארח</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1487"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>האצת VR דו-כרטיסית מופעלת, אבל ההפעלה הזו משתמשת בכרטיס GPU אחד: %1</translation>
     </message>
@@ -1861,234 +1911,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>המשחק ב-%1 לא נסגר כראוי, ולכן הוא נסגר עבורך וההזרמה הסתיימה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1408"/>
+        <location filename="../streaming/session.cpp" line="1604"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: נשמר מהסשן הקודם</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1410"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: המחשב המארח מדד פריימים שאבדו</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1412"/>
+        <location filename="../streaming/session.cpp" line="1608"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: למחשב המארח שוב יש מרווח</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1414"/>
+        <location filename="../streaming/session.cpp" line="1610"/>
         <source>auto: already at the minimum</source>
         <translation>auto: כבר במינימום</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1416"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: מוגבל על ידי המקסימום שהוגדר</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1418"/>
+        <location filename="../streaming/session.cpp" line="1614"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: הקנה המידה הגבוה יותר לא נשמר</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1420"/>
+        <location filename="../streaming/session.cpp" line="1616"/>
         <source>fixed by the host setting</source>
         <translation>נקבע לפי הגדרת המחשב המארח</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1429"/>
+        <location filename="../streaming/session.cpp" line="1624"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>קנה מידה של עיבוד: %1% כעת, %2% בפעם הבאה (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1431"/>
+        <location filename="../streaming/session.cpp" line="1626"/>
         <source>Render scale: %1% (%2)</source>
         <translation>קנה מידה של עיבוד: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1598"/>
+        <location filename="../streaming/session.cpp" line="1799"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam ב-%1 ממתין שתשיבו לחלון במחשב המארח (למשל הסכם רישיון). השיבו במחשב המארח ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1602"/>
+        <location filename="../streaming/session.cpp" line="1803"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>האצת VR עם שני כרטיסים גרפיים נכשלה בכרטיס הגרפי השני ב-%1, ולכן השידור הזה הסתיים. בפעם הבאה המשחק הזה ישתמש בכרטיס גרפי אחד.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="1807"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>המשחק הזה לא הופעל כראוי עם סביבת ההרצה של VipleStream VR ב-%1. המחשב המארח זכר זאת וישתמש בפעם הבאה במצב תואם יותר. הפעל את המשחק שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1610"/>
+        <location filename="../streaming/session.cpp" line="1811"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>המשחק הזה משתמש בתכונות OpenVR שסביבת ההרצה של VipleStream VR ב-%1 עדיין לא תומכת בהן. הפרטים מופיעים בממשק האינטרנט של המחשב המארח, בכרטיסיית VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3065"/>
+        <location filename="../streaming/session.cpp" line="3287"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>למכשיר זה אין מפענח וידאו 8-bit של AV1, HEVC או H.264 להזרמת VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3231"/>
+        <location filename="../streaming/session.cpp" line="3462"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>תוכנת המארח או ה-GPU אינם תומכים בקידוד PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3473"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>ה-GPU של הלקוח אינו תומך בפענוח PyroWave עם Vulkan 1.3. חוזרים ל-HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3256"/>
+        <location filename="../streaming/session.cpp" line="3487"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave זקוק לקצב סיביות גבוה בהרבה משל קודקים אחרים ומיועד לרשת מקומית קווית. בקצב של %1 Mbps התמונה תהיה מטושטשת: העלו את קצב הסיביות ל-%2 Mbps לפחות, או הגדירו את קודק הווידאו לאוטומטי.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3368"/>
+        <location filename="../streaming/session.cpp" line="3599"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>המחשב המארח ומחשב הלקוח אינם תומכים באותם קודקי וידאו. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3371"/>
+        <location filename="../streaming/session.cpp" line="3602"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>ה-GPU של הלקוח אינו תומך בפענוח H.264. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3401"/>
+        <location filename="../streaming/session.cpp" line="3632"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>ה-GPU של מחשב זה אינו תומך בפענוח PyroWave Main10 להזרמת HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3419"/>
-        <location filename="../streaming/session.cpp" line="3437"/>
+        <location filename="../streaming/session.cpp" line="3650"/>
+        <location filename="../streaming/session.cpp" line="3668"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>נעשה שימוש בפענוח תוכנה עקב הבחירה לכפות HDR ללא תמיכת GPU. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3431"/>
+        <location filename="../streaming/session.cpp" line="3662"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>ה-GPU של מחשב זה אינו תומך בפענוח HEVC Main10 להזרמת HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3453"/>
+        <location filename="../streaming/session.cpp" line="3684"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>המחשב המארח אינו תומך בהזרמת YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3461"/>
+        <location filename="../streaming/session.cpp" line="3692"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>המחשב המארח אינו תומך בהזרמת YUV 4:4:4 עבור קודק הווידאו שנבחר.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3476"/>
+        <location filename="../streaming/session.cpp" line="3707"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>נעשה שימוש בפענוח תוכנה עקב הבחירה לכפות YUV 4:4:4 ללא תמיכת GPU. הדבר עלול לגרום לביצועי הזרמה ירודים.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3482"/>
+        <location filename="../streaming/session.cpp" line="3713"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>ה-GPU של מחשב זה אינו תומך בפענוח YUV 4:4:4 עבור קודק הווידאו שנבחר.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3491"/>
+        <location filename="../streaming/session.cpp" line="3722"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>נדרש GeForce Experience 3.0 ומעלה להזרמת 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3509"/>
+        <location filename="../streaming/session.cpp" line="3740"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>הגדרת שמע הסראונד שנבחרה אינה נתמכת בהתקן השמע הנוכחי.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3515"/>
+        <location filename="../streaming/session.cpp" line="3746"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>פתיחת התקן השמע נכשלה. השמע לא יהיה זמין בהפעלה זו.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3524"/>
+        <location filename="../streaming/session.cpp" line="3755"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>התקן HID אינו מגיב (%1). קלט בקר משחק והעברת Steam Controller מושבתים בהפעלה זו. נתקו וחברו מחדש את ההתקן, ואז התחילו את ההזרמה שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3528"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>בקר משחק מחובר אינו ממופה ולא יהיה שמיש. בקרו בעזרה של Moonlight כדי לפתור זאת.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3546"/>
+        <location filename="../streaming/session.cpp" line="3777"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>ה-GPU של המחשב המארח אינו תומך בהזרמת רזולוציות וידאו מעל 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3564"/>
+        <location filename="../streaming/session.cpp" line="3795"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>לא ניתן לכפות פענוח חומרה כי ה-GPU של מחשב זה חסר תמיכה בפענוח חומרה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3567"/>
+        <location filename="../streaming/session.cpp" line="3798"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>בחירת הקודק והגדרת כפיית פענוח החומרה אינן תואמות. ה-GPU של מחשב זה אינו תומך בפענוח הקודק שנבחר.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5190"/>
+        <location filename="../streaming/session.cpp" line="5446"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>סביבת הריצה של XR %1 לאחר שהפעלת ה-VR התחילה, ולכן ההזרמה הסתיימה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>exited</source>
         <translation>יצאה</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>stopped responding or was lost</source>
         <translation>הפסיקה להגיב או אבדה</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5434"/>
+        <location filename="../streaming/session.cpp" line="5693"/>
         <source>Screen size: %1% (largest)</source>
         <translation>גודל המסך: %1% (הגדול ביותר)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5435"/>
+        <location filename="../streaming/session.cpp" line="5694"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>גודל המסך: %1% (הקטן ביותר)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5436"/>
+        <location filename="../streaming/session.cpp" line="5695"/>
         <source>Screen size: %1%</source>
         <translation>גודל המסך: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5657"/>
+        <location filename="../streaming/session.cpp" line="5916"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>לא ניתן להפעיל VR במשקפיים אלה (%1). ודאו ש-SteamVR פועל ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5666"/>
+        <location filename="../streaming/session.cpp" line="5925"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>סביבת הריצה של ה-VR במשקפיים לא הגיבה בזמן. ודאו ש-SteamVR פועל ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5958"/>
+        <location filename="../streaming/session.cpp" line="6245"/>
         <source>Failed to launch via relay proxy</source>
         <translation>ההפעלה דרך שרת הממסר נכשלה</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6352"/>
+        <location filename="../streaming/session.cpp" line="6653"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 לא התחיל הפעלת VR. ודאו ש-PCVR מופעל במחשב המארח ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6364"/>
-        <location filename="../streaming/session.cpp" line="6371"/>
+        <location filename="../streaming/session.cpp" line="6665"/>
+        <location filename="../streaming/session.cpp" line="6672"/>
         <source>Connection to host failed</source>
         <translation>החיבור למחשב המארח נכשל</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6390"/>
+        <location filename="../streaming/session.cpp" line="6691"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2097,58 +2147,63 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 הפעילו אותו ב-VR ממשקפי VR (Steam Frame או Meta Quest) עם VipleStream. אם אתם כבר במשקפי ה-VR, פתחו מחדש את רשימת האפליקציות של המחשב המארח (ייתכן שהיא לא עדכנית) ובחרו &quot;ניגון ב-VR&quot;.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7894"/>
+        <location filename="../streaming/session.cpp" line="8099"/>
+        <source>Failed to create the streaming window: %1</source>
+        <translation>יצירת חלון הסטרימינג נכשלה: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="8278"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>האצת VR דו-כרטיסית מופעלת, אבל המכשיר הזה לא יכול לפענח שני זרמים בו-זמנית</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8043"/>
+        <location filename="../streaming/session.cpp" line="8437"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>האצת VR דו-כרטיסית מופעלת, אבל המחשב המארח לא ציין סיבה (ייתכן שהמארח ישן מדי)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8137"/>
+        <location filename="../streaming/session.cpp" line="8532"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>אחרי שתשיבו לחלון של Steam, תחזרו אוטומטית ל-VR. כדי לבטל, סיימו את השידור הזה.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8316"/>
+        <location filename="../streaming/session.cpp" line="8743"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>הגה: כבוי (הסטיק השמאלי מנווט)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8317"/>
+        <location filename="../streaming/session.cpp" line="8744"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>הגה: פועל - סובבו את שני הבקרים כמו הגה</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8318"/>
+        <location filename="../streaming/session.cpp" line="8745"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>הגה: פועל (פועל ב: מצב בקר Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8338"/>
+        <location filename="../streaming/session.cpp" line="8765"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>מצב בקר Xbox: פועל (החזיקו את שני לחצני התפריט כדי לחזור)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8339"/>
+        <location filename="../streaming/session.cpp" line="8766"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>מצב בקר Xbox: כבוי (מצביע לייזר)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8605"/>
+        <location filename="../streaming/session.cpp" line="9032"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>לא ניתן לאתחל את מפענח הווידאו. בדקו את הגדרות ההזרמה ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8502"/>
-        <location filename="../streaming/session.cpp" line="8600"/>
+        <location filename="../streaming/session.cpp" line="8929"/>
+        <location filename="../streaming/session.cpp" line="9027"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>מפענח הווידאו בחומרה לא הצליח להקצות זיכרון. הפעילו מחדש את המכשיר ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2478"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2523"/>
         <source>Waiting for video from the host</source>
         <translation>ממתין לווידאו מהמחשב המארח</translation>
     </message>
@@ -3621,87 +3676,87 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="83"/>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Download and install VipleStream %1?</source>
         <translation>להוריד ולהתקין את VipleStream %1?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="86"/>
+        <location filename="../gui/UpdateDialog.qml" line="97"/>
         <source>Working…</source>
         <translation>עובד…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="89"/>
+        <location filename="../gui/UpdateDialog.qml" line="100"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 זמין.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <location filename="../gui/UpdateDialog.qml" line="103"/>
         <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
         <translation>תוכנית ההתקנה של Android פתוחה. אשרו שם כדי לסיים את העדכון ל-VipleStream %1.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="94"/>
+        <location filename="../gui/UpdateDialog.qml" line="105"/>
         <source>Update failed</source>
         <translation>העדכון נכשל</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="106"/>
+        <location filename="../gui/UpdateDialog.qml" line="117"/>
         <source>Loading release notes…</source>
         <translation>טוען את הערות הגרסה…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="107"/>
+        <location filename="../gui/UpdateDialog.qml" line="118"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>לא ניתן לטעון את הערות הגרסה.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <location filename="../gui/UpdateDialog.qml" line="157"/>
         <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
         <translation>VipleStream יוריד את ה-APK החדש, יאמת אותו ויפתח את תוכנית ההתקנה של Android. אשרו שם כדי לסיים את העדכון.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="146"/>
+        <location filename="../gui/UpdateDialog.qml" line="158"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>VipleStream ייסגר ויופעל מחדש אוטומטית לאחר החלת העדכון. ב-Windows ייתכן שתתבקשו לאשר UAC אם הוא מותקן ב-Program Files.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="182"/>
+        <location filename="../gui/UpdateDialog.qml" line="194"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="184"/>
+        <location filename="../gui/UpdateDialog.qml" line="196"/>
         <source>Connecting…</source>
         <translation>מתחבר…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="207"/>
+        <location filename="../gui/UpdateDialog.qml" line="219"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>לחצו על &apos;פתיחת דף הגרסה&apos; כדי להוריד ידנית.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="227"/>
+        <location filename="../gui/UpdateDialog.qml" line="239"/>
         <source>Yes</source>
         <translation>כן</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="242"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>No</source>
         <translation>לא</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="254"/>
+        <location filename="../gui/UpdateDialog.qml" line="266"/>
         <source>Cancel</source>
         <translation>ביטול</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="267"/>
+        <location filename="../gui/UpdateDialog.qml" line="279"/>
         <source>Open release page</source>
         <translation>פתיחת דף הגרסה</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="305"/>
+        <location filename="../gui/UpdateDialog.qml" line="317"/>
         <source>Close</source>
         <translation>סגירה</translation>
     </message>
@@ -3891,42 +3946,42 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1 לא ניתן לפתוח בדפדפן המובנה. רק דפי הכניסה של YouTube ו-Google מותרים.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="103"/>
+        <location filename="../gui/VideoBrowser.qml" line="106"/>
         <source>Could not start the video player.</source>
         <translation>לא ניתן להפעיל את נגן הווידאו.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="150"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Back</source>
         <translation>הקודם</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="151"/>
+        <location filename="../gui/VideoBrowser.qml" line="154"/>
         <source>Forward</source>
         <translation>הבא</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Stop</source>
         <translation>עצירה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Reload</source>
         <translation>טעינה מחדש</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="153"/>
+        <location filename="../gui/VideoBrowser.qml" line="156"/>
         <source>Home</source>
         <translation>בית</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="159"/>
+        <location filename="../gui/VideoBrowser.qml" line="162"/>
         <source>Search or type a web address</source>
         <translation>חפשו או הקלידו כתובת אינטרנט</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="164"/>
+        <location filename="../gui/VideoBrowser.qml" line="167"/>
         <source>Play in VR</source>
         <translation>ניגון ב-VR</translation>
     </message>
@@ -3934,364 +3989,364 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VideoView</name>
     <message>
-        <location filename="../gui/VideoView.qml" line="19"/>
+        <location filename="../gui/VideoView.qml" line="20"/>
         <source>Videos</source>
         <translation>סרטונים</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="213"/>
+        <location filename="../gui/VideoView.qml" line="216"/>
         <source>Selected to move: %1</source>
         <translation>נבחר להעברה: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="215"/>
+        <location filename="../gui/VideoView.qml" line="218"/>
         <source>Copied: %1</source>
         <translation>הועתק: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>This folder is read-only.</source>
         <translation>תיקייה זו היא לקריאה בלבד.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>That item was not found.</source>
         <translation>הפריט לא נמצא.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>That name cannot be used.</source>
         <translation>לא ניתן להשתמש בשם זה.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>That file operation is not valid.</source>
         <translation>פעולת הקובץ אינה חוקית.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
         <source>An item with that name already exists.</source>
         <translation>פריט בשם זה כבר קיים.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335"/>
+        <location filename="../gui/VideoView.qml" line="338"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>לא ניתן להעתיק או להעביר תיקייה לתוך עצמה.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>A file operation is already in progress.</source>
         <translation>פעולת קובץ כבר מתבצעת.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
         <source>Not enough free space.</source>
         <translation>אין מספיק שטח פנוי.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338"/>
+        <location filename="../gui/VideoView.qml" line="341"/>
         <source>Cancelled.</source>
         <translation>בוטל.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341"/>
-        <location filename="../gui/VideoView.qml" line="342"/>
         <location filename="../gui/VideoView.qml" line="344"/>
+        <location filename="../gui/VideoView.qml" line="345"/>
+        <location filename="../gui/VideoView.qml" line="347"/>
         <source>The file operation failed.</source>
         <translation>פעולת הקובץ נכשלה.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="353"/>
+        <location filename="../gui/VideoView.qml" line="356"/>
         <source>Could not start the video player.</source>
         <translation>לא ניתן להפעיל את נגן הווידאו.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="628"/>
+        <location filename="../gui/VideoView.qml" line="685"/>
         <source>Nothing found.</source>
         <translation>לא נמצא דבר.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Drive</source>
         <translation>כונן</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Shared folder</source>
         <translation>תיקייה משותפת</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="658"/>
+        <location filename="../gui/VideoView.qml" line="715"/>
         <source>This folder has no videos.</source>
         <translation>אין סרטונים בתיקייה זו.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>Helper: %1</source>
         <translation>כלי עזר: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>not installed</source>
         <translation>לא מותקן</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="691"/>
+        <location filename="../gui/VideoView.qml" line="748"/>
         <source>This headset</source>
         <translation>המשקפיים האלה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="692"/>
+        <location filename="../gui/VideoView.qml" line="749"/>
         <source>PC</source>
         <translation>מחשב</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="700"/>
+        <location filename="../gui/VideoView.qml" line="757"/>
         <source>Link</source>
         <translation>קישור</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="745"/>
+        <location filename="../gui/VideoView.qml" line="804"/>
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>VipleStream צריך הרשאה לקרוא סרטונים בתיקיות Movies ו-Download.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
+        <location filename="../gui/VideoView.qml" line="807"/>
         <source>Allow access to videos</source>
         <translation>לאפשר גישה לסרטונים</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="771"/>
+        <location filename="../gui/VideoView.qml" line="830"/>
         <source>Up</source>
         <translation>למעלה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="787"/>
+        <location filename="../gui/VideoView.qml" line="846"/>
         <source>Choose a folder</source>
         <translation>בחירת תיקייה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
-        <location filename="../gui/VideoView.qml" line="998"/>
-        <location filename="../gui/VideoView.qml" line="1465"/>
+        <location filename="../gui/VideoView.qml" line="854"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
+        <location filename="../gui/VideoView.qml" line="1558"/>
         <source>New folder</source>
         <translation>תיקייה חדשה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="805"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1067"/>
         <source>Paste</source>
         <translation>הדבק</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="822"/>
-        <location filename="../gui/VideoView.qml" line="1062"/>
+        <location filename="../gui/VideoView.qml" line="881"/>
+        <location filename="../gui/VideoView.qml" line="1148"/>
         <source>Clear</source>
         <translation>נקה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="915"/>
+        <location filename="../gui/VideoView.qml" line="974"/>
         <source>No videos here.</source>
         <translation>אין כאן סרטונים.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="930"/>
+        <location filename="../gui/VideoView.qml" line="989"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>בחרו מחשב כדי לעיין בתיקיות הווידאו המשותפות שלו</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Online</source>
         <translation>מקוון</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Offline</source>
         <translation>לא מקוון</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="966"/>
+        <location filename="../gui/VideoView.qml" line="1025"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>אין מחשבים מצומדים. בצעו קודם צימוד למחשב במצב שולחן עבודה או במצב VR.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="982"/>
+        <location filename="../gui/VideoView.qml" line="1041"/>
         <source>All PCs</source>
         <translation>כל המחשבים</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="987"/>
+        <location filename="../gui/VideoView.qml" line="1046"/>
         <source>Up one level</source>
         <translation>רמה אחת למעלה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="992"/>
+        <location filename="../gui/VideoView.qml" line="1051"/>
         <source>Refresh</source>
         <translation>רענון</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
         <source>DISK</source>
         <translation>כונן</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1364"/>
+        <location filename="../gui/VideoView.qml" line="1457"/>
         <source>Cancel</source>
         <translation>ביטול</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>עין דג 180° 3D (זה לצד זה)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 2D</source>
         <translation>עין דג 180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1384"/>
+        <location filename="../gui/VideoView.qml" line="1477"/>
         <source>Detect from the picture</source>
         <translation>זיהוי מתוך התמונה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>תצוגת רשימה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>Grid view</source>
         <translation>תצוגת רשת</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1418"/>
+        <location filename="../gui/VideoView.qml" line="1511"/>
         <source>Copy</source>
         <translation>העתק</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1427"/>
+        <location filename="../gui/VideoView.qml" line="1520"/>
         <source>Move</source>
         <translation>העבר</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1436"/>
+        <location filename="../gui/VideoView.qml" line="1529"/>
         <source>Delete</source>
         <translation>מחק</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1451"/>
+        <location filename="../gui/VideoView.qml" line="1544"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>למחוק את &quot;%1&quot; לצמיתות?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1453"/>
+        <location filename="../gui/VideoView.qml" line="1546"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>תיקייה זו וכל מה שבתוכה, כולל קבצים שאינם וידאו, יימחקו לצמיתות.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1475"/>
+        <location filename="../gui/VideoView.qml" line="1568"/>
         <source>Folder name</source>
         <translation>שם התיקייה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="868"/>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
-        <location filename="../gui/VideoView.qml" line="1258"/>
+        <location filename="../gui/VideoView.qml" line="927"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
+        <location filename="../gui/VideoView.qml" line="1348"/>
         <source>VID</source>
         <translation>וידאו</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1213"/>
+        <location filename="../gui/VideoView.qml" line="1299"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>חיפוש ב-YouTube (נסו &quot;360 video&quot; או &quot;VR180&quot;)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1219"/>
+        <location filename="../gui/VideoView.qml" line="1306"/>
         <source>Search</source>
         <translation>חיפוש</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1223"/>
+        <location filename="../gui/VideoView.qml" line="1313"/>
         <source>Searching…</source>
         <translation>מחפש…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1285"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>Update</source>
         <translation>עדכון</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1288"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Updating the YouTube helper…</source>
         <translation>מעדכן את כלי העזר של YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1300"/>
+        <location filename="../gui/VideoView.qml" line="1392"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>הדביקו קישור: דף וידאו (YouTube ואתרים רבים אחרים) או קובץ וידאו או זרם (MP4,‏ MKV,‏ WebM,‏ HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1314"/>
+        <location filename="../gui/VideoView.qml" line="1407"/>
         <source>Play</source>
         <translation>ניגון</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1466"/>
         <source>Picture format</source>
         <translation>פורמט תמונה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>Auto</source>
         <translation>אוטומטי</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D side-by-side</source>
         <translation>3D זה לצד זה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D top-bottom</source>
         <translation>3D למעלה-למטה</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (זה לצד זה)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (למעלה-למטה)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (זה לצד זה)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° cubemap ‏(YouTube EAC)</translation>
     </message>
@@ -4314,22 +4369,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>לא ניתן להתחיל את הזרמת ה-VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="975"/>
+        <location filename="../backend/vrlauncher.cpp" line="977"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>נגן הווידאו נעצר באופן בלתי צפוי.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="978"/>
+        <location filename="../backend/vrlauncher.cpp" line="980"/>
         <source>Could not start VR for the video player.</source>
         <translation>לא ניתן להפעיל VR עבור נגן הווידאו.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="981"/>
+        <location filename="../backend/vrlauncher.cpp" line="983"/>
         <source>Could not play this video.</source>
         <translation>לא ניתן לנגן סרטון זה.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="984"/>
+        <location filename="../backend/vrlauncher.cpp" line="986"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>נגן הווידאו הסתיים עם שגיאה (קוד %1).</translation>
     </message>
@@ -4372,168 +4427,168 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrNetBenchRunner</name>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Adapter only</source>
         <translation>מתאם בלבד</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Home Wi-Fi + adapter</source>
         <translation>Wi-Fi ביתי + מתאם</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="94"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="110"/>
         <source>no result</source>
         <translation>אין תוצאה</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>headset limit</source>
         <translation>מגבלת המשקפיים</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
         <source>dropped to half rate</source>
         <translation>ירד לחצי קצב</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>not smooth</source>
         <translation>לא חלק</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="138"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="318"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="154"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="336"/>
         <source>The network test is not available here.</source>
         <translation>בדיקת הרשת אינה זמינה כאן.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="142"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="158"/>
         <source>Stop the current stream first.</source>
         <translation>עצרו תחילה את ההזרמה הנוכחית.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="156"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="172"/>
         <source>No VR-capable host is online. Turn on the host PC and try again.</source>
         <translation>אין מחשב מארח תומך VR שמחובר כעת. הפעילו את המחשב המארח ונסו שוב.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="161"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="179"/>
         <source>The headset network helper is not running. Reinstall VipleStream with the Steam Frame installer script.</source>
         <translation>כלי העזר לרשת של המשקפיים אינו פועל. התקינו מחדש את VipleStream באמצעות סקריפט ההתקנה של Steam Frame.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="165"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="183"/>
         <source>The streaming adapter is not connected, so there is nothing to compare.</source>
         <translation>מתאם ההזרמה אינו מחובר, לכן אין מה להשוות.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="169"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="187"/>
         <source>The host has no address on the streaming adapter&apos;s network.</source>
         <translation>למחשב המארח אין כתובת ברשת של מתאם ההזרמה.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="199"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="314"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="378"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="217"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="396"/>
         <source>Cancelled.</source>
         <translation>בוטל.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="202"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="220"/>
         <source>Cancelling after this step...</source>
         <translation>מבטל לאחר שלב זה...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Pausing the headset&apos;s home Wi-Fi...</source>
         <translation>משהה את ה-Wi-Fi הביתי של המשקפיים...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Reconnecting the headset&apos;s home Wi-Fi...</source>
         <translation>מחבר מחדש את ה-Wi-Fi הביתי של המשקפיים...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="243"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="261"/>
         <source>Home Wi-Fi paused; waiting for the adapter link to settle...</source>
         <translation>ה-Wi-Fi הביתי הושהה; ממתין להתייצבות החיבור למתאם...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>Could not pause the headset&apos;s home Wi-Fi (%1).</source>
         <translation>לא ניתן להשהות את ה-Wi-Fi הביתי של המשקפיים (%1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>no answer from the helper</source>
         <translation>אין תשובה מכלי העזר</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="256"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="274"/>
         <source>Home Wi-Fi reconnected; waiting for the network to settle...</source>
         <translation>ה-Wi-Fi הביתי חובר מחדש; ממתין להתייצבות הרשת...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="259"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="277"/>
         <source>The headset&apos;s home Wi-Fi did not reconnect (state: %1).</source>
         <translation>ה-Wi-Fi הביתי של המשקפיים לא התחבר מחדש (מצב: %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="283"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="301"/>
         <source>The streaming adapter dropped out during the test, so no choice was saved. Try again.</source>
         <translation>מתאם ההזרמה נותק במהלך הבדיקה, ולכן לא נשמרה בחירה. נסו שוב.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="293"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="327"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="311"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="345"/>
         <source>Could not start the test stream.</source>
         <translation>לא ניתן להתחיל את הזרמת הבדיקה.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>adapter only</source>
         <translation>מתאם בלבד</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
         <source>home Wi-Fi + adapter</source>
         <translation>Wi-Fi ביתי + מתאם</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="333"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="351"/>
         <source>Testing %1: %2 x %2 per eye at 144 Hz (step %3 of up to %4)...</source>
         <translation>בודק %1: %2 x %2 לכל עין ב-144 Hz (שלב %3 מתוך עד %4)...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="374"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="392"/>
         <source>The test stream did not run: %1</source>
         <translation>הזרמת הבדיקה לא פעלה: %1</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="426"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="444"/>
         <source>Use adapter only: the headset pauses home Wi-Fi while you play VR here (smoothest: %1 per eye with adapter only, %2 with home Wi-Fi).</source>
         <translation>השתמש במתאם בלבד: המשקפיים משהים את ה-Wi-Fi הביתי בזמן משחק ב-VR כאן (החלק ביותר: %1 לכל עין עם מתאם בלבד, %2 עם Wi-Fi ביתי).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="428"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="446"/>
         <source>Keep home Wi-Fi: adapter only was not clearly better here (smoothest: %1 per eye with home Wi-Fi, %2 with adapter only).</source>
         <translation>השאר את ה-Wi-Fi הביתי: מתאם בלבד לא היה עדיף באופן מובהק כאן (החלק ביותר: %1 לכל עין עם Wi-Fi ביתי, %2 עם מתאם בלבד).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="431"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="449"/>
         <source>The highest step was limited by the headset itself, not the network.</source>
         <translation>השלב הגבוה ביותר הוגבל על ידי המשקפיים עצמם, ולא על ידי הרשת.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>keep home Wi-Fi</source>
         <translation>השארת ה-Wi-Fi הביתי</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="435"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="453"/>
         <source>Network test finished.</source>
         <translation>בדיקת הרשת הסתיימה.</translation>
     </message>
@@ -4652,40 +4707,42 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>WebResolver</name>
     <message>
-        <location filename="../backend/webresolver.cpp" line="394"/>
+        <location filename="../backend/webresolver.cpp" line="398"/>
         <source>The web video helper (yt-dlp) is not installed. Use Update to download it.</source>
         <translation>כלי העזר לווידאו מהאינטרנט (yt-dlp) אינו מותקן. השתמשו ב&quot;עדכון&quot; כדי להוריד אותו.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="427"/>
+        <location filename="../backend/webresolver.cpp" line="431"/>
         <source>Search failed.</source>
         <translation>החיפוש נכשל.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="454"/>
+        <location filename="../backend/webresolver.cpp" line="462"/>
         <source>Could not get the checksum list.</source>
         <translation>לא ניתן לקבל את רשימת סכומי הביקורת.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="462"/>
+        <location filename="../backend/webresolver.cpp" line="472"/>
         <source>Download failed.</source>
         <translation>ההורדה נכשלה.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="466"/>
+        <location filename="../backend/webresolver.cpp" line="476"/>
         <source>The download did not match its checksum.</source>
         <translation>ההורדה לא תאמה לסכום הביקורת שלה.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="473"/>
-        <location filename="../backend/webresolver.cpp" line="481"/>
-        <location filename="../backend/webresolver.cpp" line="486"/>
-        <location filename="../backend/webresolver.cpp" line="493"/>
+        <location filename="../backend/webresolver.cpp" line="484"/>
+        <location filename="../backend/webresolver.cpp" line="492"/>
+        <location filename="../backend/webresolver.cpp" line="498"/>
+        <location filename="../backend/webresolver.cpp" line="504"/>
+        <location filename="../backend/webresolver.cpp" line="509"/>
+        <location filename="../backend/webresolver.cpp" line="516"/>
         <source>Could not save the update.</source>
         <translation>לא ניתן לשמור את העדכון.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="501"/>
+        <location filename="../backend/webresolver.cpp" line="524"/>
         <source>Updated to %1.</source>
         <translation>עודכן ל-%1.</translation>
     </message>
@@ -4933,12 +4990,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <location filename="../backend/xrshell.cpp" line="1038"/>
         <source>Could not start the stream.</source>
         <translation>לא ניתן להתחיל את ההזרמה.</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <location filename="../backend/xrshell.cpp" line="1064"/>
         <source>Another app (&apos;%1&apos;) is running on the host.</source>
         <translation>אפליקציה אחרת (&quot;%1&quot;) פועלת במחשב המארח.</translation>
     </message>
@@ -4946,12 +5003,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="920"/>
+        <location filename="../streaming/player/playersession.cpp" line="990"/>
         <source>Picture format: %1 (detected)</source>
         <translation>פורמט תמונה: %1 (זוהה)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="921"/>
+        <location filename="../streaming/player/playersession.cpp" line="991"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>פורמט תמונה: %1? לא בטוח - לחצן הפורמט מחליף ל-%2</translation>
     </message>

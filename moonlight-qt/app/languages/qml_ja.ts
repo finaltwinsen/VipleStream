@@ -481,46 +481,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="92"/>
+        <location filename="../gui/appmodel.cpp" line="97"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1はVRストリーミングに対応していません。PCVRを有効にしたVipleStream Server 2.0以降が必要です。</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="96"/>
+        <location filename="../gui/appmodel.cpp" line="101"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1には中継経由でしか接続できません。VRストリーミングには直接接続が必要です。</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="100"/>
+        <location filename="../gui/appmodel.cpp" line="105"/>
         <source>%1 is offline.</source>
         <translation>%1はオフラインです。</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="901"/>
-        <location filename="../gui/appmodel.cpp" line="909"/>
-        <location filename="../gui/appmodel.cpp" line="918"/>
-        <location filename="../gui/appmodel.cpp" line="932"/>
-        <location filename="../gui/appmodel.cpp" line="1062"/>
+        <location filename="../gui/appmodel.cpp" line="997"/>
+        <location filename="../gui/appmodel.cpp" line="1005"/>
+        <location filename="../gui/appmodel.cpp" line="1014"/>
+        <location filename="../gui/appmodel.cpp" line="1028"/>
+        <location filename="../gui/appmodel.cpp" line="1168"/>
         <source>Switch cancelled</source>
         <translation>切り替えをキャンセルしました</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="965"/>
+        <location filename="../gui/appmodel.cpp" line="1069"/>
         <source>No host selected</source>
         <translation>ホストが選択されていません</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="1001"/>
+        <location filename="../gui/appmodel.cpp" line="1105"/>
         <source>Server returned no task id</source>
         <translation>サーバーからタスクIDが返されませんでした</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="922"/>
+        <location filename="../gui/appmodel.cpp" line="1018"/>
         <source>Switch task disappeared on host</source>
         <translation>切り替えタスクがホスト上で見つからなくなりました</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="957"/>
+        <location filename="../gui/appmodel.cpp" line="1061"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>切り替えがタイムアウトしました（150秒以上サーバーが完了状態になりませんでした）</translation>
     </message>
@@ -528,88 +528,98 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
-        <location filename="../gui/AppView.qml" line="689"/>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="143"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>%1 の状態を確認しています...</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="368"/>
+        <source>That app is no longer available on this host.</source>
+        <translation>そのアプリはこのホストで利用できなくなりました。</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="507"/>
+        <location filename="../gui/AppView.qml" line="845"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>LIBRARY</source>
         <translation>ライブラリ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="362"/>
+        <location filename="../gui/AppView.qml" line="517"/>
         <source>HOST</source>
         <translation>ホスト</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="518"/>
         <source>TITLES</source>
         <translation>タイトル</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>● SESSION ACTIVE</source>
         <translation>● セッション中</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>IDLE</source>
         <translation>待機中</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="531"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>メインのタイトルをタップして起動</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="377"/>
+        <location filename="../gui/AppView.qml" line="532"/>
         <source>NO TITLES</source>
         <translation>タイトルなし</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="397"/>
+        <location filename="../gui/AppView.qml" line="553"/>
         <source>FEATURED</source>
         <translation>注目</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="417"/>
+        <location filename="../gui/AppView.qml" line="573"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>起動するタイトルを選択</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="441"/>
+        <location filename="../gui/AppView.qml" line="597"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>起動 · して · ストリーミング</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="583"/>
-        <location filename="../gui/AppView.qml" line="701"/>
-        <location filename="../gui/AppView.qml" line="771"/>
+        <location filename="../gui/AppView.qml" line="739"/>
+        <location filename="../gui/AppView.qml" line="857"/>
+        <location filename="../gui/AppView.qml" line="927"/>
         <source>Video</source>
         <translation>ビデオ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="623"/>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="779"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Resume Game</source>
         <translation>ゲームを再開</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="652"/>
-        <location filename="../gui/AppView.qml" line="1065"/>
+        <location filename="../gui/AppView.qml" line="808"/>
+        <location filename="../gui/AppView.qml" line="1221"/>
         <source>Quit Game</source>
         <translation>ゲームを終了</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="734"/>
+        <location filename="../gui/AppView.qml" line="890"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="799"/>
+        <location filename="../gui/AppView.qml" line="955"/>
         <source>PLAYING</source>
         <translation>プレイ中</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="836"/>
+        <location filename="../gui/AppView.qml" line="992"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
@@ -618,97 +628,97 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</sou
 ヘッドセット（Steam Frame または Meta Quest）のVipleStreamからVRで起動してください。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Launch Game</source>
         <translation>ゲームを起動</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1228"/>
         <source>Direct Launch</source>
         <translation>ダイレクト起動</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1076"/>
+        <location filename="../gui/AppView.qml" line="1232"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>ホストが選択された際、アプリ選択画面をスキップして直接このアプリを起動する。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1084"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Hide Game</source>
         <translation>ゲームを非表示</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>アプリ画面からこのゲームを非表示にする。非表示のゲームにアクセスするには、ホストを右クリックして%1を選択してください。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>View All Apps</source>
         <translation>すべてのアプリを表示</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>EMPTY</source>
         <translation>空</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1114"/>
+        <location filename="../gui/AppView.qml" line="1270"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>このコンピュータにはアプリケーションがないか、一部のアプリケーションが非表示になっているようです</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1132"/>
+        <location filename="../gui/AppView.qml" line="1287"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>本当に%1を終了しますか？未セーブの進行状況はすべて失われます。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1172"/>
+        <location filename="../gui/AppView.qml" line="1333"/>
         <source>How do you want to play?</source>
         <translation>どのようにプレイしますか？</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1232"/>
+        <location filename="../gui/AppView.qml" line="1391"/>
         <source>Play in VR</source>
         <translation>VRでプレイ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1243"/>
+        <location filename="../gui/AppView.qml" line="1402"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>このゲームをVRアプリとしてヘッドセットにストリーミング</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1253"/>
+        <location filename="../gui/AppView.qml" line="1412"/>
         <source>Play on virtual screen</source>
         <translation>仮想スクリーンでプレイ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1264"/>
+        <location filename="../gui/AppView.qml" line="1423"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>ヘッドセットの仮想スクリーンにゲームを表示</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1279"/>
+        <location filename="../gui/AppView.qml" line="1437"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1が現在このホストを使用しています。セッションを引き継ぎますか？相手のセッションは切断されます。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1345"/>
+        <location filename="../gui/AppView.qml" line="1504"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM アカウント</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1370"/>
+        <location filename="../gui/AppView.qml" line="1531"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>このSteamアカウントはホストにパスワードが保存されていません。切り替える前に、ホストで一度サインインしてください。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1674"/>
         <source>Switching Steam account…</source>
         <translation>Steamアカウントを切り替えています…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1522"/>
+        <location filename="../gui/AppView.qml" line="1687"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -862,63 +872,91 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>DesktopLaunchSegue</name>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="30"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="36"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="179"/>
         <source>Connecting to %1...</source>
         <translation>%1 に接続しています...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="121"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="106"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="330"/>
+        <source>%1 is no longer in the host list.</source>
+        <translation>%1 はホスト一覧にありません。</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="155"/>
+        <source>%1 is no longer paired with this device.</source>
+        <translation>%1 はこのデバイスとペアリングされていません。</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="162"/>
         <source>%1 went offline.</source>
         <translation>%1 がオフラインになりました。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="157"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>%1 からアプリ一覧を読み込めませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="160"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
         <source>Loading app list...</source>
         <translation>アプリ一覧をロードしています...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="187"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="262"/>
         <source>another app</source>
         <translation>別のアプリ</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="283"/>
+        <source>That app is no longer available on %1.</source>
+        <translation>そのアプリは %1 で利用できなくなりました。</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="305"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="405"/>
+        <source>Desktop is no longer available on %1.</source>
+        <translation>Desktop は %1 で利用できなくなりました。</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="344"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>%1 には Desktop という名前のアプリがないため、代わりにアプリ一覧を表示します。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="271"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="383"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="524"/>
         <source>Cancel</source>
         <translation>キャンセル</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="284"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1が現在このホストを使用しています。セッションを引き継ぎますか？相手のセッションは切断されます。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="302"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="421"/>
         <source>%1 is already running on %2</source>
         <translation>%1 は既に %2 で実行中です</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="362"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="467"/>
+        <source>%1 is no longer in the app list.</source>
+        <translation>%1 はアプリ一覧にありません。</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="490"/>
         <source>Resume %1</source>
         <translation>%1 を再開</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="373"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="502"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>%1 を終了してデスクトップを配信</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="384"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="513"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>%1 の保存されていない進行状況は失われます。</translation>
     </message>
@@ -926,77 +964,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="256"/>
         <source>File transfer: nothing to cancel</source>
         <translation>ファイル転送: キャンセルするものはありません</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="274"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="859"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="930"/>
         <source>File transfer cancelled</source>
         <translation>ファイル転送をキャンセルしました</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="541"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>ファイルを受信中: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="566"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>ファイルを受信中: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Received: %1 → Downloads</source>
         <translation>受信完了: %1 → ダウンロード</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="773"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>このデバイスからホストへ送信するファイルを選択してください…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="807"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — ホストへ送信するファイルを選択</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="862"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>VRでは送信するファイルを選択できません</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="865"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>このデバイスにはファイル選択ダイアログがありません（zenityまたはkdialogをインストールしてください）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="868"/>
         <source>File picker failed (%1)</source>
         <translation>ファイル選択に失敗しました（%1）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="688"/>
         <source>Sending: %1 (0%)</source>
         <translation>送信中: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704"/>
         <source>Sending: %1 (%2%)</source>
         <translation>送信中: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="723"/>
         <source>Sent: %1</source>
         <translation>送信完了: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="663"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="879"/>
         <source>Send failed: %1 (%2)</source>
         <translation>送信失敗: %1 (%2)</translation>
     </message>
@@ -1047,17 +1085,17 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>PCがオンラインではありません。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="417"/>
+        <location filename="../backend/medialibrary.cpp" line="419"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>このPCは動画を共有していません。そのPCのVipleStream Serverをアップデートし、設定でmedia_shareが無効になっていないか確認してください。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="464"/>
+        <location filename="../backend/medialibrary.cpp" line="468"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>PCに接続できませんでした。VipleStream Serverが実行中であることを確認してください。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="465"/>
+        <location filename="../backend/medialibrary.cpp" line="469"/>
         <source>Could not read this folder from the PC.</source>
         <translation>PCからこのフォルダを読み込めませんでした。</translation>
     </message>
@@ -1065,7 +1103,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>NvHTTP</name>
     <message>
-        <location filename="../backend/nvhttp.cpp" line="438"/>
+        <location filename="../backend/nvhttp.cpp" line="459"/>
         <source>Missing audio capture device. Reinstalling GeForce Experience should resolve this error.</source>
         <translation>オーディオキャプチャーデバイスがありません。GeForce Experienceを再インストールすることでこのエラーが解決されます。</translation>
     </message>
@@ -1073,268 +1111,280 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="29"/>
+        <location filename="../gui/PcView.qml" line="31"/>
         <source>Computers</source>
         <translation>コンピュータ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="219"/>
+        <location filename="../gui/PcView.qml" line="267"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>指定したPCに接続できません。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="273"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>ヘルプボタンをクリックすると、可能な解決方法が表示されます。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="256"/>
+        <location filename="../gui/PcView.qml" line="305"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>PCの自動検出が無効になっています。手動でPCを追加してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="255"/>
+        <location filename="../gui/PcView.qml" line="304"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>接続できるホストをローカルネットワーク上探しています...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="222"/>
+        <location filename="../gui/PcView.qml" line="270"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>このPCのインターネット接続がVipleStreamをブロックしています。このネットワークに接続している間は、インターネット経由のストリーミングが動作しない可能性があります。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="346"/>
+        <location filename="../gui/PcView.qml" line="401"/>
         <source>HOSTS</source>
         <translation>ホスト</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="354"/>
+        <location filename="../gui/PcView.qml" line="409"/>
         <source>LOCAL NETWORK</source>
         <translation>ローカルネットワーク</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS ON</source>
         <translation>MDNS オン</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS OFF</source>
         <translation>MDNS オフ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="366"/>
+        <location filename="../gui/PcView.qml" line="421"/>
         <source>FOUND</source>
         <translation>検出</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="369"/>
+        <location filename="../gui/PcView.qml" line="424"/>
         <source>READY TO LAUNCH</source>
         <translation>起動準備完了</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="370"/>
+        <location filename="../gui/PcView.qml" line="425"/>
         <source>NO PAIRED HOST</source>
         <translation>ペアリング済みのホストなし</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="392"/>
+        <location filename="../gui/PcView.qml" line="447"/>
         <source>FEATURED</source>
         <translation>注目</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="414"/>
+        <location filename="../gui/PcView.qml" line="469"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>接続するホストを選択</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="439"/>
+        <location filename="../gui/PcView.qml" line="494"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>ストリーム · パッチ · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="525"/>
+        <location filename="../gui/PcView.qml" line="580"/>
         <source>OFFLINE</source>
         <translation>オフライン</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="526"/>
+        <location filename="../gui/PcView.qml" line="581"/>
         <source>UNPAIRED</source>
         <translation>未ペアリング</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="527"/>
+        <location filename="../gui/PcView.qml" line="582"/>
         <source>READY</source>
         <translation>準備完了</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="641"/>
         <source>MULTI-LINK</source>
         <translation>マルチリンク</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="743"/>
+        <location filename="../gui/PcView.qml" line="803"/>
+        <location filename="../gui/PcView.qml" line="1145"/>
         <source>Wake PC</source>
         <translation>PCを起動</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="749"/>
+        <location filename="../gui/PcView.qml" line="809"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>自動Wake-on-LAN: オン</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="750"/>
+        <location filename="../gui/PcView.qml" line="810"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>自動Wake-on-LAN: オフ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="770"/>
+        <location filename="../gui/PcView.qml" line="830"/>
         <source>Test Network</source>
         <translation>ネットワークをテスト</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="785"/>
+        <location filename="../gui/PcView.qml" line="845"/>
         <source>Desktop mode</source>
         <translation>デスクトップモード</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>この PC をクリックすると、アプリ一覧を表示せずにすぐそのデスクトップの配信を開始します。別のアプリを選ぶには %1 を使用してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="802"/>
+        <location filename="../gui/PcView.qml" line="862"/>
         <source>Rename PC</source>
         <translation>PCの名前を変更</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="811"/>
+        <location filename="../gui/PcView.qml" line="871"/>
         <source>Delete PC</source>
         <translation>PCを削除</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="820"/>
+        <location filename="../gui/PcView.qml" line="880"/>
         <source>View Details</source>
         <translation>詳細表示</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="163"/>
+        <location filename="../gui/PcView.qml" line="211"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>%1のGeForce Experienceのバージョンは、このビルドのVipleStreamではサポートされていません。%1からストリーミングするにはVipleStreamをアップデートする必要があります。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="974"/>
+        <location filename="../gui/PcView.qml" line="1044"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>%1 に接続できませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="977"/>
+        <location filename="../gui/PcView.qml" line="1047"/>
         <source>Checking %1&apos;s status...</source>
         <translation>%1 の状態を確認しています...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="988"/>
+        <location filename="../gui/PcView.qml" line="1058"/>
+        <location filename="../gui/PcView.qml" line="1135"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 はオフラインです。電源が入っていてネットワークに接続されていることを確認してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="993"/>
+        <location filename="../gui/PcView.qml" line="1063"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>ウェイク要求後も %1 がオンラインになりませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="996"/>
+        <location filename="../gui/PcView.qml" line="1066"/>
         <source>Waking %1...</source>
         <translation>%1 を起動しています...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1134"/>
+        <source>%1 is offline. It may have gone to sleep.</source>
+        <translation>%1 はオフラインです。スリープ状態になった可能性があります。</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1160"/>
+        <source>Close</source>
+        <translation>閉じる</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>PAIRING</source>
         <translation>ペアリング</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>STEP 02 / 03</source>
         <translation>ステップ 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1072"/>
+        <location filename="../gui/PcView.qml" line="1225"/>
         <source>Enter PIN on host</source>
         <translation>ホストでPINを入力</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1112"/>
+        <location filename="../gui/PcView.qml" line="1265"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>ホストPCでVipleStream-Serverを実行している場合は、VipleStream-ServerのWeb UIを開いてPINを入力してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1134"/>
+        <location filename="../gui/PcView.qml" line="1288"/>
         <source>WAITING FOR HOST</source>
         <translation>ホストを待っています</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStreamは必要なポートがブロックされていないかを調べるため、ネットワーク接続をテストしています。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1174"/>
+        <location filename="../gui/PcView.qml" line="1328"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>このPCからVipleStreamの接続テストサーバーにいずれも到達できなかったため、ネットワークテストを実行できませんでした。インターネット接続を確認するか、しばらくしてから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>このネットワークはVipleStreamをブロックしていないようです。それでも接続に問題がある場合は、PCのファイアウォール設定を確認してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>インターネット経由でストリーミングする場合は、ゲーミングPCにVipleStream-Server Internet Hosting Toolをインストールし、付属のInternet Streaming Testerを実行してゲーミングPCのインターネット接続を確認してください。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>お使いのPCの現在のネットワーク接続がVipleStreamをブロックしているようです。このネットワークに接続している間は、インターネット経由のストリーミングが動作しない可能性があります。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>This may take a few seconds…</source>
         <translation>これには数秒かかることがあります…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>The following network ports were blocked:</source>
         <translation>次のネットワークポートがブロックされました:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>PC Status: %1</source>
         <translation>PCステータス: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Online</source>
         <translation>オンライン</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Offline</source>
         <translation>オフライン</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="733"/>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="789"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>View All Apps</source>
         <translation>すべてのアプリを表示</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1150"/>
+        <location filename="../gui/PcView.qml" line="1304"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>本当に &apos;%1&apos; を削除しますか？</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1194"/>
+        <location filename="../gui/PcView.qml" line="1348"/>
         <source>Enter the new name for this PC:</source>
         <translation>このPCの新しい名前を入力してください:</translation>
     </message>
@@ -1342,28 +1392,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1378"/>
+        <location filename="../backend/computermanager.cpp" line="1510"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>PCからのPINが一致しませんでした。再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1388"/>
+        <location filename="../backend/computermanager.cpp" line="1520"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>ホストPCで前回のセッションが実行している間はペアリングできません。実行中のゲームを終了するか、ホストPCを再起動した後に再度ペアリングしてください。</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1367"/>
-        <location filename="../backend/computermanager.cpp" line="1391"/>
+        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1523"/>
         <source>Pairing failed. Please try again.</source>
         <translation>ペアリングが失敗しました。再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1396"/>
+        <location filename="../backend/computermanager.cpp" line="1528"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>別のペアリング試行がすでに試行中です。</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1410"/>
+        <location filename="../backend/computermanager.cpp" line="1542"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experienceがエラーを返しました: %1</translation>
     </message>
@@ -1371,7 +1421,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1641"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>実行中のゲームはこのPCで開始されたものではありません。ホストPCでゲームを手動で終了するか、最初にゲームを開始したデバイスを使用する必要があります。</translation>
     </message>
@@ -1386,7 +1436,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../cli/pair.cpp" line="109"/>
         <location filename="../cli/quitstream.cpp" line="79"/>
-        <location filename="../cli/startstream.cpp" line="135"/>
+        <location filename="../cli/startstream.cpp" line="144"/>
         <source>Failed to connect to %1</source>
         <translation>%1への接続に失敗</translation>
     </message>
@@ -1397,23 +1447,23 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="100"/>
-        <location filename="../cli/startstream.cpp" line="102"/>
+        <location filename="../cli/startstream.cpp" line="110"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before streaming.</source>
         <translation>コンピュータ %1はペアリングされていません。ストリーミングを開始する前にMoonlightを開いてペアリングをしてください。</translation>
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="114"/>
-        <location filename="../cli/startstream.cpp" line="128"/>
+        <location filename="../cli/startstream.cpp" line="137"/>
         <source>Quitting app failed, reason: %1</source>
         <translation>アプリの終了に失敗、理由: %1</translation>
     </message>
     <message>
-        <location filename="../cli/startstream.cpp" line="139"/>
+        <location filename="../cli/startstream.cpp" line="148"/>
         <source>Failed to find application %1</source>
         <translation>アプリケーション%1の検出に失敗</translation>
     </message>
     <message>
-        <location filename="../cli/listapps.cpp" line="122"/>
+        <location filename="../cli/listapps.cpp" line="140"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before retrieving games list.</source>
         <translation>コンピュータ %1 はペアされてません。ゲームリストを再取得する前にMoonlightwを開けてください。</translation>
     </message>
@@ -1421,27 +1471,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2342"/>
         <source>&amp;Yes</source>
         <translation>はい(&amp;Y)</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2343"/>
         <source>&amp;No</source>
         <translation>いいえ(&amp;N)</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2293"/>
+        <location filename="../main.cpp" line="2344"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2294"/>
+        <location filename="../main.cpp" line="2345"/>
         <source>Help</source>
         <translation>ヘルプ</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2295"/>
+        <location filename="../main.cpp" line="2346"/>
         <source>Cancel</source>
         <translation>キャンセル</translation>
     </message>
@@ -1497,47 +1547,47 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>最近のログを添付（今回のみ匿名アップロード）</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="282"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="285"/>
         <source>Scan this QR code with your phone to open the pre-filled GitHub issue page, or use Copy URL.</source>
         <translation>スマートフォンでこの QR コードを読み取って入力済みの GitHub Issue ページを開くか、「URL をコピー」を使用してください。</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="291"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="294"/>
         <source>QR code uses a compact summary (version + log code) due to URL length limits. Use Copy URL for full details.</source>
         <translation>URL 長の制限により、QR コードはバージョンとログコードのみを含みます。詳細は「URL をコピー」を使用してください。</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="300"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="303"/>
         <source>URL copied to clipboard.</source>
         <translation>URL をクリップボードにコピーしました。</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copied!</source>
         <translation>コピーしました！</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copy URL</source>
         <translation>URL をコピー</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="327"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="330"/>
         <source>Close</source>
         <translation>閉じる</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="341"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="344"/>
         <source>Upload log &amp; open GitHub</source>
         <translation>ログを送信して GitHub を開く</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="342"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="345"/>
         <source>Open GitHub Issue</source>
         <translation>GitHub Issue を開く</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="343"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="346"/>
         <source>Upload log &amp; refresh QR</source>
         <translation>ログを送信して QR を更新</translation>
     </message>
@@ -1555,298 +1605,298 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="877"/>
+        <location filename="../streaming/session.cpp" line="1066"/>
         <source>No video received from host.</source>
         <translation>ホストから映像を受信していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="878"/>
+        <location filename="../streaming/session.cpp" line="1067"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>ファイアウォールと次のポートのポートフォワーディングルールを確認してください: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="883"/>
+        <location filename="../streaming/session.cpp" line="1072"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>ネットワーク接続がうまくいっていません。ビデオビットレートの設定を下げるか、より高速な回線を使用してください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="889"/>
+        <location filename="../streaming/session.cpp" line="1078"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>ストリーミングを開始する際に、ホストPCで何か問題が発生しました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="890"/>
+        <location filename="../streaming/session.cpp" line="1079"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>ホストPCでDRM保護コンテンツを開いていないことを確認してください。また、ホストPCの再起動もお試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="895"/>
+        <location filename="../streaming/session.cpp" line="1084"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>ホーストのPCが再起不能なビデオエンコードエラーを起こしました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="896"/>
+        <location filename="../streaming/session.cpp" line="1085"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>HDRモードを無効にしたり、ストリーミング解像度を変更したり、ホストPCのディスプレイ解像度を変更したりしてみてください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="903"/>
+        <location filename="../streaming/session.cpp" line="1092"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>サーバーとの制御接続が切断されました。ネットワークの一時的な切断か、サーバーがオフラインになった可能性があります。しばらくしてからストリーミングの再開（resume）をお試しください</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="912"/>
+        <location filename="../streaming/session.cpp" line="1101"/>
         <source>Connection terminated</source>
         <translation>接続が終了しました</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="913"/>
+        <location filename="../streaming/session.cpp" line="1102"/>
         <source>Error code: %1</source>
         <translation>エラーコード: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3446"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1のGeForce Experienceのバージョンは、このビルドのMoonlightではサポートされていません。%1からストリーミングするには、Moonlightをアップデートする必要があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3221"/>
+        <location filename="../streaming/session.cpp" line="3452"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>リモートデスクトップマウスモードを有効にすると、ゲームで問題が発生する場合があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3225"/>
+        <location filename="../streaming/session.cpp" line="3456"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>ソフトウェアデコードを強制する設定になっていると、ストリーミングのパフォーマンスが低下する場合があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3321"/>
+        <location filename="../streaming/session.cpp" line="3552"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>ホストPCがHEVCエンコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3570"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>GPUをサポートしていないHEVCを強制する設定を選択したため、ソフトウェアデコーディングを使用しています。これによってストリーミングパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3266"/>
+        <location filename="../streaming/session.cpp" line="3497"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>ホストソフトウェアまたはGPUがAV1エンコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3284"/>
+        <location filename="../streaming/session.cpp" line="3515"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPUサポートなしでAV1を強制する選択をしたため、ソフトウェアデコーディングを使用しています。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3386"/>
+        <location filename="../streaming/session.cpp" line="3617"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>ホストPCがHDRストリーミングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3609"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDRはH.264コーデックでは対応していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3413"/>
+        <location filename="../streaming/session.cpp" line="3644"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>このPCのGPUはHDRストリーミング用のAV1 Main10デコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3613"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>このPCのGPUはHDRストリーミング用の10ビットHEVCまたはAV1デコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3446"/>
+        <location filename="../streaming/session.cpp" line="3677"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>ホストPCとクライアントPCが同じHDRビデオコーデックをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550"/>
+        <location filename="../streaming/session.cpp" line="3781"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>4Kを超えるビデオ解像度はH.264コーデックではサポートされていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6397"/>
+        <location filename="../streaming/session.cpp" line="6698"/>
         <source>Host returned error: %1</source>
         <translation>ホストがエラーを返しました：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3589"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPUサポートなしでH.264を強制する選択をしたため、ソフトウェアデコーディングを使用しています。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1218"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>このゲームはVRコントローラーを使用しないため、Xboxコントローラーモードに切り替えました</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1222"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>Xbox controller mode: on</source>
         <translation>Xboxコントローラーモード: オン</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1226"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xboxコントローラーモード: オフ（VRコントローラー）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1230"/>
+        <location filename="../streaming/session.cpp" line="1421"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xboxコントローラーモードは利用できません: ホストにViGEmBusをインストールしてください</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1233"/>
+        <location filename="../streaming/session.cpp" line="1424"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>ホストでマイクが利用できません: Steam の「Steam Streaming Microphone」デバイスが見つかりませんでした</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1577"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1で別のヘッドセットがSteamVRを使用しています（例: Steam Link）。切断してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1579"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1でVipleStreamを使わずにVRゲームがすでに実行されています。終了してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1581"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1のSteamVRを再起動する必要がありますが、VRゲームがまだ実行中です。先にゲームを終了してから（アプリ一覧の「ゲームを終了」）、再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1785"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1のSteamVRがセーフモードで起動し、VipleStreamドライバーをブロックしました。ホストでSteamVRを再起動してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1586"/>
+        <location filename="../streaming/session.cpp" line="1787"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1にSteamVRがインストールされていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1588"/>
+        <location filename="../streaming/session.cpp" line="1789"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1でSteamにサインインしていません。ホストでSteamにサインインしてから（例: デスクトップモードで）、再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1590"/>
+        <location filename="../streaming/session.cpp" line="1791"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1で誰もWindowsにサインインしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1592"/>
+        <location filename="../streaming/session.cpp" line="1793"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1はWindowsのサインイン画面またはロック画面になっています。ホストでサインインしてから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1595"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1のSteamVRが時間内に起動しませんでした。再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1613"/>
+        <location filename="../streaming/session.cpp" line="1814"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1でVRを開始できませんでした（エラー %2）。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1640"/>
+        <location filename="../streaming/session.cpp" line="1854"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1はVRストリーミングに対応していません。PCVRを有効にしたVipleStream Server 2.0以降が必要です。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1650"/>
-        <location filename="../streaming/session.cpp" line="5953"/>
+        <location filename="../streaming/session.cpp" line="1864"/>
+        <location filename="../streaming/session.cpp" line="6240"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1には中継経由でしか接続できません。VRストリーミングには直接接続が必要です。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2360"/>
+        <location filename="../streaming/session.cpp" line="2580"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>ビデオサブシステムの初期化に失敗しました: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2481"/>
+        <location filename="../streaming/session.cpp" line="2701"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>ハードウェアデコードテスト用のウィンドウの作成に失敗しました: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2668"/>
+        <location filename="../streaming/session.cpp" line="2890"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>ストリームのフレームレートが無効です (%1 FPS)。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3173"/>
+        <location filename="../streaming/session.cpp" line="3395"/>
         <source>Failed to initialize video decoder.</source>
         <translation>ビデオデコーダーの初期化に失敗しました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2766"/>
+        <location filename="../streaming/session.cpp" line="2988"/>
         <source>Failed to generate input encryption key.</source>
         <translation>入力の暗号化キーの生成に失敗しました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1432"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>2 枚のグラフィックカードのメモリアドレスが異なります</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1435"/>
         <source>test injection</source>
         <translation>テスト注入</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1439"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>このゲームでは動作しなかったため、1枚のグラフィックスカードでゲームを再起動しています</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1251"/>
+        <location filename="../streaming/session.cpp" line="1442"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>ゲームが 2 枚目のグラフィックカードで再現できない機能を使用しました</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1254"/>
+        <location filename="../streaming/session.cpp" line="1445"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>デュアルGPU VRアクセラレーション: オフ（%1）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1278"/>
+        <location filename="../streaming/session.cpp" line="1469"/>
         <source>it is disabled on the host</source>
         <translation>ホストで無効になっています</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1281"/>
+        <location filename="../streaming/session.cpp" line="1472"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>ホストに使用可能な2枚目のNVIDIA GPUがありません</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1284"/>
+        <location filename="../streaming/session.cpp" line="1475"/>
         <source>this game is not supported</source>
         <translation>このゲームはサポートされていません</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1287"/>
+        <location filename="../streaming/session.cpp" line="1478"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>このゲームは以前に失敗しました（ホストのVRタブでクリアしてください）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>host requirements are not met this session</source>
         <translation>このセッションではホストの要件を満たしていません</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1293"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>unavailable on the host</source>
         <translation>ホストで利用できません</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1487"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>デュアルGPU VRアクセラレーションはオンですが、このセッションは1枚のGPUを使用しています: %1</translation>
     </message>
@@ -1861,234 +1911,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1のゲームが正しく終了しなかったため、自動的に終了させ、ストリームを終了しました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1408"/>
+        <location filename="../streaming/session.cpp" line="1604"/>
         <source>auto: kept from the previous session</source>
         <translation>自動: 前回のセッションから維持</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1410"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
         <source>auto: the host measured dropped frames</source>
         <translation>自動: ホストがフレーム落ちを検出</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1412"/>
+        <location filename="../streaming/session.cpp" line="1608"/>
         <source>auto: the host had headroom again</source>
         <translation>自動: ホストに再び余裕ができた</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1414"/>
+        <location filename="../streaming/session.cpp" line="1610"/>
         <source>auto: already at the minimum</source>
         <translation>自動: すでに最小値</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1416"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>auto: limited by the configured maximum</source>
         <translation>自動: 設定された最大値で制限</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1418"/>
+        <location filename="../streaming/session.cpp" line="1614"/>
         <source>auto: the higher scale did not hold</source>
         <translation>自動: より高いスケールは維持できなかった</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1420"/>
+        <location filename="../streaming/session.cpp" line="1616"/>
         <source>fixed by the host setting</source>
         <translation>ホストの設定で固定</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1429"/>
+        <location filename="../streaming/session.cpp" line="1624"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>レンダースケール: 現在 %1%、次回 %2%（%3）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1431"/>
+        <location filename="../streaming/session.cpp" line="1626"/>
         <source>Render scale: %1% (%2)</source>
         <translation>レンダースケール: %1%（%2）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1598"/>
+        <location filename="../streaming/session.cpp" line="1799"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 の Steam が、ホスト上のダイアログ（使用許諾契約など）への応答を待っています。ホストで操作してから、もう一度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1602"/>
+        <location filename="../streaming/session.cpp" line="1803"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>%1 でデュアルGPU VRアクセラレーションが 2 枚目のグラフィックスカードで失敗したため、このセッションは終了しました。次回このゲームは 1 枚のグラフィックスカードを使用します。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="1807"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>%1では、このゲームはVipleStream VR runtimeで正しく起動しませんでした。ホストはこれを記憶しており、次回はより互換性の高いモードを使用します。ゲームを再度起動してください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1610"/>
+        <location filename="../streaming/session.cpp" line="1811"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>このゲームは、%1のVipleStream VR runtimeがまだサポートしていないOpenVR機能を使用しています。詳細はホストのWeb UIのVRタブにあります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3065"/>
+        <location filename="../streaming/session.cpp" line="3287"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>この端末には、VRストリーミング用の8ビット AV1、HEVC、H.264 のビデオデコーダーがありません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3231"/>
+        <location filename="../streaming/session.cpp" line="3462"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>ホストソフトウェアまたはGPUがPyroWaveエンコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3473"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>クライアントの GPU は Vulkan 1.3 による PyroWave のデコードに対応していません。HEVC/H.264 に切り替えます。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3256"/>
+        <location filename="../streaming/session.cpp" line="3487"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave は他のコーデックよりはるかに高いビットレートを必要とし、有線 LAN 向けです。%1 Mbps では映像がぼやけます。ビットレートを少なくとも %2 Mbps に上げるか、ビデオコーデックを「自動」に設定してください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3368"/>
+        <location filename="../streaming/session.cpp" line="3599"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>ホストPCとクライアントPCが同じビデオコーデックをサポートしていません。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3371"/>
+        <location filename="../streaming/session.cpp" line="3602"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>クライアントのGPUがH.264デコーディングをサポートしていません。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3401"/>
+        <location filename="../streaming/session.cpp" line="3632"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>このPCのGPUはHDRストリーミング用のPyroWave Main10デコーディングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3419"/>
-        <location filename="../streaming/session.cpp" line="3437"/>
+        <location filename="../streaming/session.cpp" line="3650"/>
+        <location filename="../streaming/session.cpp" line="3668"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>GPUサポートなしでHDRを強制する選択をしたため、ソフトウェアデコーディングを使用しています。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3431"/>
+        <location filename="../streaming/session.cpp" line="3662"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>このPCのGPUはHDRストリーミングのHEVC Main10デコーディングに対応していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3453"/>
+        <location filename="../streaming/session.cpp" line="3684"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>ホストPCがYUV 4:4:4ストリーミングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3461"/>
+        <location filename="../streaming/session.cpp" line="3692"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>ホストPCが選択されたビデオコーデックでのYUV 4:4:4ストリーミングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3476"/>
+        <location filename="../streaming/session.cpp" line="3707"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPUサポートなしでYUV 4:4:4を強制する選択をしたため、ソフトウェアデコーディングを使用しています。これによりストリーミングのパフォーマンスが低下する可能性があります。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3482"/>
+        <location filename="../streaming/session.cpp" line="3713"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>このPCのGPUは選択されたビデオコーデックでのYUV 4:4:4ストリーミングをサポートしていません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3491"/>
+        <location filename="../streaming/session.cpp" line="3722"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4KストリーミングにはGeForce Experience 3.0以降が必要です。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3509"/>
+        <location filename="../streaming/session.cpp" line="3740"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>選択したサラウンド音声設定は現在のオーディオデバイスに対応していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3515"/>
+        <location filename="../streaming/session.cpp" line="3746"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>オーディオデバイスのオープンに失敗しました。このセッションでは音声は利用できません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3524"/>
+        <location filename="../streaming/session.cpp" line="3755"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HIDデバイスが応答しません（%1）。このセッションではゲームパッド入力とSteam Controllerのパススルーが無効になります。デバイスを抜き差ししてから、もう一度ストリームを開始してください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3528"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>接続されたゲームパッドはマッピングされていないため、使用できません。この問題を解決するには、Moonlightのヘルプをご覧ください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3546"/>
+        <location filename="../streaming/session.cpp" line="3777"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>ホストPCのGPUは4Kを超えるビデオ解像度でのストリーミングに対応していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3564"/>
+        <location filename="../streaming/session.cpp" line="3795"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>このPCのGPUはハードウェアデコードに対応していないため、ハードウェアデコードを強制するという選択を満たすことができません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3567"/>
+        <location filename="../streaming/session.cpp" line="3798"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>選択したコーデックとハードウェアデコードを強制する設定には互換性がありません。このPCのGPUは、選択したコーデックのデコードに対応していません。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5190"/>
+        <location filename="../streaming/session.cpp" line="5446"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VRセッション開始後にXRランタイム%1ため、ストリームを終了しました。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>exited</source>
         <translation>が終了した</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>stopped responding or was lost</source>
         <translation>が応答しなくなったか失われた</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5434"/>
+        <location filename="../streaming/session.cpp" line="5693"/>
         <source>Screen size: %1% (largest)</source>
         <translation>スクリーンサイズ: %1%（最大）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5435"/>
+        <location filename="../streaming/session.cpp" line="5694"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>スクリーンサイズ: %1%（最小）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5436"/>
+        <location filename="../streaming/session.cpp" line="5695"/>
         <source>Screen size: %1%</source>
         <translation>スクリーンサイズ: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5657"/>
+        <location filename="../streaming/session.cpp" line="5916"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>このヘッドセットでVRを開始できませんでした（%1）。SteamVRが実行中であることを確認してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5666"/>
+        <location filename="../streaming/session.cpp" line="5925"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>ヘッドセットのVRランタイムが時間内に応答しませんでした。SteamVRが実行中であることを確認してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5958"/>
+        <location filename="../streaming/session.cpp" line="6245"/>
         <source>Failed to launch via relay proxy</source>
         <translation>中継プロキシ経由での起動に失敗しました</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6352"/>
+        <location filename="../streaming/session.cpp" line="6653"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1でVRセッションが開始されませんでした。ホストでPCVRが有効になっていることを確認してから再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6364"/>
-        <location filename="../streaming/session.cpp" line="6371"/>
+        <location filename="../streaming/session.cpp" line="6665"/>
+        <location filename="../streaming/session.cpp" line="6672"/>
         <source>Connection to host failed</source>
         <translation>ホストへの接続に失敗しました</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6390"/>
+        <location filename="../streaming/session.cpp" line="6691"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2097,58 +2147,63 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 ヘッドセット（Steam Frame または Meta Quest）のVipleStreamからVRで起動してください。すでにヘッドセットを使用している場合は、ホストのアプリ一覧を開き直し（古い可能性があります）、「VRでプレイ」を選んでください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7894"/>
+        <location filename="../streaming/session.cpp" line="8099"/>
+        <source>Failed to create the streaming window: %1</source>
+        <translation>ストリーミングウィンドウを作成できませんでした: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="8278"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>デュアルGPU VRアクセラレーションはオンですが、このデバイスは2つのストリームを同時にデコードできません</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8043"/>
+        <location filename="../streaming/session.cpp" line="8437"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>デュアルGPU VRアクセラレーションはオンですが、ホストから理由が返されませんでした（ホストが古い可能性があります）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8137"/>
+        <location filename="../streaming/session.cpp" line="8532"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Steam のダイアログに応答すると、自動的に VR に戻ります。キャンセルするには、このストリームを終了してください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8316"/>
+        <location filename="../streaming/session.cpp" line="8743"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>ステアリングホイール: オフ（左スティックでステアリング操作）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8317"/>
+        <location filename="../streaming/session.cpp" line="8744"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>ステアリングホイール: オン - 両方のコントローラーをハンドルのように回す</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8318"/>
+        <location filename="../streaming/session.cpp" line="8745"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>ステアリングホイール: オン（Xboxコントローラーモードで動作）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8338"/>
+        <location filename="../streaming/session.cpp" line="8765"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xboxコントローラーモード: オン（両方のメニューボタンを長押しすると戻ります）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8339"/>
+        <location filename="../streaming/session.cpp" line="8766"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xboxコントローラーモード: オフ（レーザーポインター）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8605"/>
+        <location filename="../streaming/session.cpp" line="9032"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>ビデオデコーダを初期化できませんでした。ストリーミングの設定を確認して再度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8502"/>
-        <location filename="../streaming/session.cpp" line="8600"/>
+        <location filename="../streaming/session.cpp" line="8929"/>
+        <location filename="../streaming/session.cpp" line="9027"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>ハードウェアビデオデコーダがメモリを確保できませんでした。このデバイスを再起動してから、もう一度お試しください。</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2478"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2523"/>
         <source>Waiting for video from the host</source>
         <translation>ホストからの映像を待っています</translation>
     </message>
@@ -3621,87 +3676,87 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="83"/>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Download and install VipleStream %1?</source>
         <translation>VipleStream %1をダウンロードしてインストールしますか？</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="86"/>
+        <location filename="../gui/UpdateDialog.qml" line="97"/>
         <source>Working…</source>
         <translation>処理中…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="89"/>
+        <location filename="../gui/UpdateDialog.qml" line="100"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1が利用可能です。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <location filename="../gui/UpdateDialog.qml" line="103"/>
         <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
         <translation>Androidインストーラーが開いています。そちらで確定するとVipleStream %1への更新が完了します。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="94"/>
+        <location filename="../gui/UpdateDialog.qml" line="105"/>
         <source>Update failed</source>
         <translation>アップデートに失敗しました</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="106"/>
+        <location filename="../gui/UpdateDialog.qml" line="117"/>
         <source>Loading release notes…</source>
         <translation>リリースノートを読み込み中…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="107"/>
+        <location filename="../gui/UpdateDialog.qml" line="118"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>リリースノートを読み込めませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <location filename="../gui/UpdateDialog.qml" line="157"/>
         <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
         <translation>VipleStreamは新しいAPKをダウンロードして検証し、Androidインストーラーを開きます。そちらで確定すると更新が完了します。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="146"/>
+        <location filename="../gui/UpdateDialog.qml" line="158"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>アップデートの適用後、VipleStreamは自動的に終了して再起動します。WindowsでProgram Filesにインストールしている場合は、UACの確認が表示されることがあります。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="182"/>
+        <location filename="../gui/UpdateDialog.qml" line="194"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="184"/>
+        <location filename="../gui/UpdateDialog.qml" line="196"/>
         <source>Connecting…</source>
         <translation>接続中…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="207"/>
+        <location filename="../gui/UpdateDialog.qml" line="219"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>手動でダウンロードするには「リリースページを開く」をクリックしてください。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="227"/>
+        <location filename="../gui/UpdateDialog.qml" line="239"/>
         <source>Yes</source>
         <translation>はい</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="242"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>No</source>
         <translation>いいえ</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="254"/>
+        <location filename="../gui/UpdateDialog.qml" line="266"/>
         <source>Cancel</source>
         <translation>キャンセル</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="267"/>
+        <location filename="../gui/UpdateDialog.qml" line="279"/>
         <source>Open release page</source>
         <translation>リリースページを開く</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="305"/>
+        <location filename="../gui/UpdateDialog.qml" line="317"/>
         <source>Close</source>
         <translation>閉じる</translation>
     </message>
@@ -3891,42 +3946,42 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1は内蔵ブラウザで開けません。開けるのはYouTubeとGoogleのログインページのみです。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="103"/>
+        <location filename="../gui/VideoBrowser.qml" line="106"/>
         <source>Could not start the video player.</source>
         <translation>動画プレーヤーを起動できませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="150"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Back</source>
         <translation>戻る</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="151"/>
+        <location filename="../gui/VideoBrowser.qml" line="154"/>
         <source>Forward</source>
         <translation>進む</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Stop</source>
         <translation>停止</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Reload</source>
         <translation>再読み込み</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="153"/>
+        <location filename="../gui/VideoBrowser.qml" line="156"/>
         <source>Home</source>
         <translation>ホーム</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="159"/>
+        <location filename="../gui/VideoBrowser.qml" line="162"/>
         <source>Search or type a web address</source>
         <translation>検索またはWebアドレスを入力</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="164"/>
+        <location filename="../gui/VideoBrowser.qml" line="167"/>
         <source>Play in VR</source>
         <translation>VRで再生</translation>
     </message>
@@ -3934,364 +3989,364 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VideoView</name>
     <message>
-        <location filename="../gui/VideoView.qml" line="19"/>
+        <location filename="../gui/VideoView.qml" line="20"/>
         <source>Videos</source>
         <translation>ビデオ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="213"/>
+        <location filename="../gui/VideoView.qml" line="216"/>
         <source>Selected to move: %1</source>
         <translation>移動対象: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="215"/>
+        <location filename="../gui/VideoView.qml" line="218"/>
         <source>Copied: %1</source>
         <translation>コピー済み: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>This folder is read-only.</source>
         <translation>このフォルダーは読み取り専用です。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>That item was not found.</source>
         <translation>その項目は見つかりませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>That name cannot be used.</source>
         <translation>その名前は使用できません。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>That file operation is not valid.</source>
         <translation>そのファイル操作は無効です。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
         <source>An item with that name already exists.</source>
         <translation>同じ名前の項目が既に存在します。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335"/>
+        <location filename="../gui/VideoView.qml" line="338"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>フォルダーを自身の中にコピーまたは移動することはできません。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>A file operation is already in progress.</source>
         <translation>ファイル操作が既に実行中です。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
         <source>Not enough free space.</source>
         <translation>空き容量が不足しています。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338"/>
+        <location filename="../gui/VideoView.qml" line="341"/>
         <source>Cancelled.</source>
         <translation>キャンセルしました。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341"/>
-        <location filename="../gui/VideoView.qml" line="342"/>
         <location filename="../gui/VideoView.qml" line="344"/>
+        <location filename="../gui/VideoView.qml" line="345"/>
+        <location filename="../gui/VideoView.qml" line="347"/>
         <source>The file operation failed.</source>
         <translation>ファイル操作に失敗しました。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="353"/>
+        <location filename="../gui/VideoView.qml" line="356"/>
         <source>Could not start the video player.</source>
         <translation>動画プレーヤーを起動できませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="628"/>
+        <location filename="../gui/VideoView.qml" line="685"/>
         <source>Nothing found.</source>
         <translation>見つかりませんでした。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Drive</source>
         <translation>ドライブ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Shared folder</source>
         <translation>共有フォルダ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="658"/>
+        <location filename="../gui/VideoView.qml" line="715"/>
         <source>This folder has no videos.</source>
         <translation>このフォルダには動画がありません。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>Helper: %1</source>
         <translation>ヘルパー: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>not installed</source>
         <translation>未インストール</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="691"/>
+        <location filename="../gui/VideoView.qml" line="748"/>
         <source>This headset</source>
         <translation>このヘッドセット</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="692"/>
+        <location filename="../gui/VideoView.qml" line="749"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="700"/>
+        <location filename="../gui/VideoView.qml" line="757"/>
         <source>Link</source>
         <translation>リンク</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="745"/>
+        <location filename="../gui/VideoView.qml" line="804"/>
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>MoviesとDownloadのビデオを読み取るには、VipleStreamに権限が必要です。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
+        <location filename="../gui/VideoView.qml" line="807"/>
         <source>Allow access to videos</source>
         <translation>ビデオへのアクセスを許可</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="771"/>
+        <location filename="../gui/VideoView.qml" line="830"/>
         <source>Up</source>
         <translation>上へ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="787"/>
+        <location filename="../gui/VideoView.qml" line="846"/>
         <source>Choose a folder</source>
         <translation>フォルダを選択</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
-        <location filename="../gui/VideoView.qml" line="998"/>
-        <location filename="../gui/VideoView.qml" line="1465"/>
+        <location filename="../gui/VideoView.qml" line="854"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
+        <location filename="../gui/VideoView.qml" line="1558"/>
         <source>New folder</source>
         <translation>新しいフォルダー</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="805"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1067"/>
         <source>Paste</source>
         <translation>貼り付け</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="822"/>
-        <location filename="../gui/VideoView.qml" line="1062"/>
+        <location filename="../gui/VideoView.qml" line="881"/>
+        <location filename="../gui/VideoView.qml" line="1148"/>
         <source>Clear</source>
         <translation>クリア</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="915"/>
+        <location filename="../gui/VideoView.qml" line="974"/>
         <source>No videos here.</source>
         <translation>ここには動画がありません。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="930"/>
+        <location filename="../gui/VideoView.qml" line="989"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>共有動画フォルダを参照するPCを選択してください</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Online</source>
         <translation>オンライン</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Offline</source>
         <translation>オフライン</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="966"/>
+        <location filename="../gui/VideoView.qml" line="1025"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>ペアリング済みのPCがありません。先にデスクトップモードまたはVRモードでPCをペアリングしてください。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="982"/>
+        <location filename="../gui/VideoView.qml" line="1041"/>
         <source>All PCs</source>
         <translation>すべてのPC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="987"/>
+        <location filename="../gui/VideoView.qml" line="1046"/>
         <source>Up one level</source>
         <translation>1つ上の階層へ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="992"/>
+        <location filename="../gui/VideoView.qml" line="1051"/>
         <source>Refresh</source>
         <translation>更新</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
         <source>DISK</source>
         <translation>ディスク</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1364"/>
+        <location filename="../gui/VideoView.qml" line="1457"/>
         <source>Cancel</source>
         <translation>キャンセル</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° 魚眼 3D（サイドバイサイド）</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 2D</source>
         <translation>180° 魚眼 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1384"/>
+        <location filename="../gui/VideoView.qml" line="1477"/>
         <source>Detect from the picture</source>
         <translation>映像から検出</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>リスト表示</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>Grid view</source>
         <translation>グリッド表示</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1418"/>
+        <location filename="../gui/VideoView.qml" line="1511"/>
         <source>Copy</source>
         <translation>コピー</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1427"/>
+        <location filename="../gui/VideoView.qml" line="1520"/>
         <source>Move</source>
         <translation>移動</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1436"/>
+        <location filename="../gui/VideoView.qml" line="1529"/>
         <source>Delete</source>
         <translation>削除</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1451"/>
+        <location filename="../gui/VideoView.qml" line="1544"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>&quot;%1&quot; を完全に削除しますか？</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1453"/>
+        <location filename="../gui/VideoView.qml" line="1546"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>このフォルダーとその中のすべての項目（動画以外のファイルを含む）が完全に削除されます。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1475"/>
+        <location filename="../gui/VideoView.qml" line="1568"/>
         <source>Folder name</source>
         <translation>フォルダー名</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="868"/>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
-        <location filename="../gui/VideoView.qml" line="1258"/>
+        <location filename="../gui/VideoView.qml" line="927"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
+        <location filename="../gui/VideoView.qml" line="1348"/>
         <source>VID</source>
         <translation>動画</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1213"/>
+        <location filename="../gui/VideoView.qml" line="1299"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>YouTubeを検索（「360 video」や「VR180」などで試してください）</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1219"/>
+        <location filename="../gui/VideoView.qml" line="1306"/>
         <source>Search</source>
         <translation>検索</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1223"/>
+        <location filename="../gui/VideoView.qml" line="1313"/>
         <source>Searching…</source>
         <translation>検索中…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1285"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>Update</source>
         <translation>アップデート</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1288"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Updating the YouTube helper…</source>
         <translation>YouTubeヘルパーをアップデートしています…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1300"/>
+        <location filename="../gui/VideoView.qml" line="1392"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>リンクを貼り付け: 動画ページ（YouTubeやその他多くのサイト）、または動画ファイル・ストリーム（MP4、MKV、WebM、HLS .m3u8）。</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1314"/>
+        <location filename="../gui/VideoView.qml" line="1407"/>
         <source>Play</source>
         <translation>再生</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1466"/>
         <source>Picture format</source>
         <translation>映像形式</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>Auto</source>
         <translation>自動</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D side-by-side</source>
         <translation>3D サイドバイサイド</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D top-bottom</source>
         <translation>3D トップアンドボトム</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D（サイドバイサイド）</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D（トップアンドボトム）</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D（サイドバイサイド）</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° キューブマップ（YouTube EAC）</translation>
     </message>
@@ -4314,22 +4369,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>VRストリームを開始できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="975"/>
+        <location filename="../backend/vrlauncher.cpp" line="977"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>動画プレーヤーが予期せず停止しました。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="978"/>
+        <location filename="../backend/vrlauncher.cpp" line="980"/>
         <source>Could not start VR for the video player.</source>
         <translation>動画プレーヤー用のVRを開始できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="981"/>
+        <location filename="../backend/vrlauncher.cpp" line="983"/>
         <source>Could not play this video.</source>
         <translation>この動画を再生できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="984"/>
+        <location filename="../backend/vrlauncher.cpp" line="986"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>動画プレーヤーがエラーで終了しました（コード %1）。</translation>
     </message>
@@ -4372,168 +4427,168 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrNetBenchRunner</name>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Adapter only</source>
         <translation>アダプターのみ</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Home Wi-Fi + adapter</source>
         <translation>自宅のWi-Fi + アダプター</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="94"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="110"/>
         <source>no result</source>
         <translation>結果なし</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>headset limit</source>
         <translation>ヘッドセットの上限</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
         <source>dropped to half rate</source>
         <translation>半分のレートに低下</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>not smooth</source>
         <translation>スムーズでない</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="138"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="318"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="154"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="336"/>
         <source>The network test is not available here.</source>
         <translation>ここではネットワークテストを利用できません。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="142"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="158"/>
         <source>Stop the current stream first.</source>
         <translation>先に現在のストリームを停止してください。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="156"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="172"/>
         <source>No VR-capable host is online. Turn on the host PC and try again.</source>
         <translation>VR対応のホストがオンラインではありません。ホストPCの電源を入れてからもう一度お試しください。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="161"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="179"/>
         <source>The headset network helper is not running. Reinstall VipleStream with the Steam Frame installer script.</source>
         <translation>ヘッドセットのネットワークヘルパーが動作していません。Steam FrameのインストーラースクリプトでVipleStreamを再インストールしてください。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="165"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="183"/>
         <source>The streaming adapter is not connected, so there is nothing to compare.</source>
         <translation>ストリーミングアダプターが接続されていないため、比較できません。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="169"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="187"/>
         <source>The host has no address on the streaming adapter&apos;s network.</source>
         <translation>ストリーミングアダプターのネットワーク上にホストのアドレスがありません。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="199"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="314"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="378"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="217"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="396"/>
         <source>Cancelled.</source>
         <translation>キャンセルしました。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="202"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="220"/>
         <source>Cancelling after this step...</source>
         <translation>このステップの後にキャンセルしています...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Pausing the headset&apos;s home Wi-Fi...</source>
         <translation>ヘッドセットの自宅Wi-Fiを一時停止しています...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Reconnecting the headset&apos;s home Wi-Fi...</source>
         <translation>ヘッドセットの自宅Wi-Fiに再接続しています...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="243"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="261"/>
         <source>Home Wi-Fi paused; waiting for the adapter link to settle...</source>
         <translation>自宅のWi-Fiを一時停止しました。アダプターの接続が安定するのを待っています...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>Could not pause the headset&apos;s home Wi-Fi (%1).</source>
         <translation>ヘッドセットの自宅Wi-Fiを一時停止できませんでした (%1)。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>no answer from the helper</source>
         <translation>ヘルパーから応答がありません</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="256"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="274"/>
         <source>Home Wi-Fi reconnected; waiting for the network to settle...</source>
         <translation>自宅のWi-Fiに再接続しました。ネットワークが安定するのを待っています...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="259"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="277"/>
         <source>The headset&apos;s home Wi-Fi did not reconnect (state: %1).</source>
         <translation>ヘッドセットの自宅Wi-Fiに再接続できませんでした (状態: %1)。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="283"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="301"/>
         <source>The streaming adapter dropped out during the test, so no choice was saved. Try again.</source>
         <translation>テスト中にストリーミングアダプターが切断されたため、選択は保存されませんでした。もう一度お試しください。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="293"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="327"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="311"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="345"/>
         <source>Could not start the test stream.</source>
         <translation>テストストリームを開始できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>adapter only</source>
         <translation>アダプターのみ</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
         <source>home Wi-Fi + adapter</source>
         <translation>自宅のWi-Fi + アダプター</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="333"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="351"/>
         <source>Testing %1: %2 x %2 per eye at 144 Hz (step %3 of up to %4)...</source>
         <translation>%1をテスト中: 片目 %2 x %2 / 144 Hz (ステップ %3 / 最大 %4)...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="374"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="392"/>
         <source>The test stream did not run: %1</source>
         <translation>テストストリームが実行されませんでした: %1</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="426"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="444"/>
         <source>Use adapter only: the headset pauses home Wi-Fi while you play VR here (smoothest: %1 per eye with adapter only, %2 with home Wi-Fi).</source>
         <translation>アダプターのみを使用: ここでVRをプレイする間、ヘッドセットは自宅のWi-Fiを一時停止します (スムーズな上限: アダプターのみで片目 %1、自宅のWi-Fiありで %2)。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="428"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="446"/>
         <source>Keep home Wi-Fi: adapter only was not clearly better here (smoothest: %1 per eye with home Wi-Fi, %2 with adapter only).</source>
         <translation>自宅のWi-Fiを維持: ここではアダプターのみによる明確な改善が見られませんでした (スムーズな上限: 自宅のWi-Fiありで片目 %1、アダプターのみで %2)。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="431"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="449"/>
         <source>The highest step was limited by the headset itself, not the network.</source>
         <translation>最高ステップの上限はネットワークではなくヘッドセット自体の限界によるものです。</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>keep home Wi-Fi</source>
         <translation>自宅のWi-Fiを維持</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="435"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="453"/>
         <source>Network test finished.</source>
         <translation>ネットワークテストが完了しました。</translation>
     </message>
@@ -4652,40 +4707,42 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>WebResolver</name>
     <message>
-        <location filename="../backend/webresolver.cpp" line="394"/>
+        <location filename="../backend/webresolver.cpp" line="398"/>
         <source>The web video helper (yt-dlp) is not installed. Use Update to download it.</source>
         <translation>Web動画ヘルパー（yt-dlp）がインストールされていません。「アップデート」でダウンロードしてください。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="427"/>
+        <location filename="../backend/webresolver.cpp" line="431"/>
         <source>Search failed.</source>
         <translation>検索に失敗しました。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="454"/>
+        <location filename="../backend/webresolver.cpp" line="462"/>
         <source>Could not get the checksum list.</source>
         <translation>チェックサム一覧を取得できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="462"/>
+        <location filename="../backend/webresolver.cpp" line="472"/>
         <source>Download failed.</source>
         <translation>ダウンロードに失敗しました。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="466"/>
+        <location filename="../backend/webresolver.cpp" line="476"/>
         <source>The download did not match its checksum.</source>
         <translation>ダウンロードしたファイルがチェックサムと一致しませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="473"/>
-        <location filename="../backend/webresolver.cpp" line="481"/>
-        <location filename="../backend/webresolver.cpp" line="486"/>
-        <location filename="../backend/webresolver.cpp" line="493"/>
+        <location filename="../backend/webresolver.cpp" line="484"/>
+        <location filename="../backend/webresolver.cpp" line="492"/>
+        <location filename="../backend/webresolver.cpp" line="498"/>
+        <location filename="../backend/webresolver.cpp" line="504"/>
+        <location filename="../backend/webresolver.cpp" line="509"/>
+        <location filename="../backend/webresolver.cpp" line="516"/>
         <source>Could not save the update.</source>
         <translation>アップデートを保存できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="501"/>
+        <location filename="../backend/webresolver.cpp" line="524"/>
         <source>Updated to %1.</source>
         <translation>%1にアップデートしました。</translation>
     </message>
@@ -4933,12 +4990,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <location filename="../backend/xrshell.cpp" line="1038"/>
         <source>Could not start the stream.</source>
         <translation>ストリームを開始できませんでした。</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <location filename="../backend/xrshell.cpp" line="1064"/>
         <source>Another app (&apos;%1&apos;) is running on the host.</source>
         <translation>ホストで別のアプリ（「%1」）が実行中です。</translation>
     </message>
@@ -4946,12 +5003,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="920"/>
+        <location filename="../streaming/player/playersession.cpp" line="990"/>
         <source>Picture format: %1 (detected)</source>
         <translation>映像フォーマット: %1（検出済み）</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="921"/>
+        <location filename="../streaming/player/playersession.cpp" line="991"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>映像フォーマット: %1？ 不明 - フォーマットボタンで%2に切り替わります</translation>
     </message>

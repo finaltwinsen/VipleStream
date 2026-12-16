@@ -481,46 +481,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="92"/>
+        <location filename="../gui/appmodel.cpp" line="97"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nesiūlo VR transliacijos. Reikia VipleStream Server 2.0 ar naujesnės versijos su įjungtu PCVR.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="96"/>
+        <location filename="../gui/appmodel.cpp" line="101"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 pasiekiamas tik per relę. VR transliacijai reikia tiesioginio ryšio.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="100"/>
+        <location filename="../gui/appmodel.cpp" line="105"/>
         <source>%1 is offline.</source>
         <translation>%1 neprisijungęs.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="901"/>
-        <location filename="../gui/appmodel.cpp" line="909"/>
-        <location filename="../gui/appmodel.cpp" line="918"/>
-        <location filename="../gui/appmodel.cpp" line="932"/>
-        <location filename="../gui/appmodel.cpp" line="1062"/>
+        <location filename="../gui/appmodel.cpp" line="997"/>
+        <location filename="../gui/appmodel.cpp" line="1005"/>
+        <location filename="../gui/appmodel.cpp" line="1014"/>
+        <location filename="../gui/appmodel.cpp" line="1028"/>
+        <location filename="../gui/appmodel.cpp" line="1168"/>
         <source>Switch cancelled</source>
         <translation>Perjungimas atšauktas</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="965"/>
+        <location filename="../gui/appmodel.cpp" line="1069"/>
         <source>No host selected</source>
         <translation>Nepasirinktas pagrindinis kompiuteris</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="1001"/>
+        <location filename="../gui/appmodel.cpp" line="1105"/>
         <source>Server returned no task id</source>
         <translation>Serveris negrąžino užduoties ID</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="922"/>
+        <location filename="../gui/appmodel.cpp" line="1018"/>
         <source>Switch task disappeared on host</source>
         <translation>Perjungimo užduotis pagrindiniame kompiuteryje dingo</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="957"/>
+        <location filename="../gui/appmodel.cpp" line="1061"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>Baigėsi perjungimo laikas (&gt;150 s serveris nepasiekė galutinės būsenos)</translation>
     </message>
@@ -528,88 +528,98 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
-        <location filename="../gui/AppView.qml" line="689"/>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="143"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>Tikrinama %1 būsena...</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="368"/>
+        <source>That app is no longer available on this host.</source>
+        <translation>Ši programėlė nebepasiekiama šiame kompiuteryje.</translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="507"/>
+        <location filename="../gui/AppView.qml" line="845"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>LIBRARY</source>
         <translation>BIBLIOTEKA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="362"/>
+        <location filename="../gui/AppView.qml" line="517"/>
         <source>HOST</source>
         <translation>KOMPIUTERIS</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="518"/>
         <source>TITLES</source>
         <translation>PAVADINIMAI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>● SESSION ACTIVE</source>
         <translation>● SESIJA AKTYVI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="373"/>
+        <location filename="../gui/AppView.qml" line="528"/>
         <source>IDLE</source>
         <translation>NEAKTYVUS</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="531"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>BAKSTELĖKITE PAGRINDINĘ KORTELĘ, KAD PALEISTUMĖTE</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="377"/>
+        <location filename="../gui/AppView.qml" line="532"/>
         <source>NO TITLES</source>
         <translation>NĖRA PAVADINIMŲ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="397"/>
+        <location filename="../gui/AppView.qml" line="553"/>
         <source>FEATURED</source>
         <translation>REKOMENDUOJAMA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="417"/>
+        <location filename="../gui/AppView.qml" line="573"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>PASIRINKITE, KĄ PALEISTI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="441"/>
+        <location filename="../gui/AppView.qml" line="597"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>PALEISTI · IR · TRANSLIUOTI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="583"/>
-        <location filename="../gui/AppView.qml" line="701"/>
-        <location filename="../gui/AppView.qml" line="771"/>
+        <location filename="../gui/AppView.qml" line="739"/>
+        <location filename="../gui/AppView.qml" line="857"/>
+        <location filename="../gui/AppView.qml" line="927"/>
         <source>Video</source>
         <translation>Vaizdo įrašai</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="623"/>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="779"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Resume Game</source>
         <translation>Tęsti Žaidimą</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="652"/>
-        <location filename="../gui/AppView.qml" line="1065"/>
+        <location filename="../gui/AppView.qml" line="808"/>
+        <location filename="../gui/AppView.qml" line="1221"/>
         <source>Quit Game</source>
         <translation>Išeiti Iš Žaidimo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="734"/>
+        <location filename="../gui/AppView.qml" line="890"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="799"/>
+        <location filename="../gui/AppView.qml" line="955"/>
         <source>PLAYING</source>
         <translation>ŽAIDŽIAMA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="836"/>
+        <location filename="../gui/AppView.qml" line="992"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</source>
@@ -618,97 +628,97 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream.</sou
 Paleiskite jį VR režimu iš ausinių (Steam Frame arba Meta Quest) su VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1061"/>
+        <location filename="../gui/AppView.qml" line="1217"/>
         <source>Launch Game</source>
         <translation>Paleisti Žaidimą</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1228"/>
         <source>Direct Launch</source>
         <translation>Tiesioginis Paleidimas</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1076"/>
+        <location filename="../gui/AppView.qml" line="1232"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Paleisti šią programėlę iškart po host&apos;o pasirinkimo, praleidžiant programėlės pasirinkimo ekraną.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1084"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Hide Game</source>
         <translation>Paslėpti Žaidimą</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Paslėpti šį žaidimą iš programėlių sąrašo. Norint pasiekti paslėptus žaidimus, spustelėkite dešiniuoju pelės mygtuku ant host&apos;o ir pasirinkite %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1088"/>
+        <location filename="../gui/AppView.qml" line="1244"/>
         <source>View All Apps</source>
         <translation>Peržiūrėti Visas Programėles</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1104"/>
+        <location filename="../gui/AppView.qml" line="1260"/>
         <source>EMPTY</source>
         <translation>TUŠČIA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1114"/>
+        <location filename="../gui/AppView.qml" line="1270"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Atrodo, šiame kompiuteryje nėra programėlių arba kai kurios programėlės paslėptos</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1132"/>
+        <location filename="../gui/AppView.qml" line="1287"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Ar tikrai norite palikti %1? Neišsaugotas progresas bus prarastas.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1172"/>
+        <location filename="../gui/AppView.qml" line="1333"/>
         <source>How do you want to play?</source>
         <translation>Kaip norite žaisti?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1232"/>
+        <location filename="../gui/AppView.qml" line="1391"/>
         <source>Play in VR</source>
         <translation>Leisti VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1243"/>
+        <location filename="../gui/AppView.qml" line="1402"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Transliuoti šį žaidimą į ausines kaip VR programą</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1253"/>
+        <location filename="../gui/AppView.qml" line="1412"/>
         <source>Play on virtual screen</source>
         <translation>Žaisti virtualiame ekrane</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1264"/>
+        <location filename="../gui/AppView.qml" line="1423"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Rodyti žaidimą ausinių virtualiame ekrane</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1279"/>
+        <location filename="../gui/AppView.qml" line="1437"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 šiuo metu naudoja šį pagrindinį kompiuterį. Ar norite perimti sesiją? Jo sesija bus atjungta.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1345"/>
+        <location filename="../gui/AppView.qml" line="1504"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM PASKYRA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1370"/>
+        <location filename="../gui/AppView.qml" line="1531"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Ši Steam paskyra nėra išsaugojusi slaptažodžio pagrindiniame kompiuteryje. Prieš perjungdami į ją, vieną kartą prisijunkite pagrindiniame kompiuteryje.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1509"/>
+        <location filename="../gui/AppView.qml" line="1674"/>
         <source>Switching Steam account…</source>
         <translation>Keičiama Steam paskyra…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1522"/>
+        <location filename="../gui/AppView.qml" line="1687"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -862,63 +872,91 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>DesktopLaunchSegue</name>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="30"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="36"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="179"/>
         <source>Connecting to %1...</source>
         <translation>Jungiamasi prie %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="121"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="106"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="330"/>
+        <source>%1 is no longer in the host list.</source>
+        <translation>%1 nebėra kompiuterių sąraše.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="155"/>
+        <source>%1 is no longer paired with this device.</source>
+        <translation>%1 nebėra susietas su šiuo įrenginiu.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="162"/>
         <source>%1 went offline.</source>
         <translation>%1 atsijungė.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="157"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>Nepavyko įkelti programėlių sąrašo iš %1.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="160"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
         <source>Loading app list...</source>
         <translation>Kraunamas programėlių sąrašas...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="187"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="262"/>
         <source>another app</source>
         <translation>kita programėlė</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="232"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="283"/>
+        <source>That app is no longer available on %1.</source>
+        <translation>Ši programėlė nebepasiekiama %1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="305"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="405"/>
+        <source>Desktop is no longer available on %1.</source>
+        <translation>Desktop nebepasiekiama %1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="344"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>%1 neturi programėlės pavadinimu Desktop, todėl vietoj jos rodomas programėlių sąrašas.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="271"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="383"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="524"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="284"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="395"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 šiuo metu naudoja šį pagrindinį kompiuterį. Ar norite perimti sesiją? Jo sesija bus atjungta.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="302"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="421"/>
         <source>%1 is already running on %2</source>
         <translation>%1 jau veikia %2</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="362"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="467"/>
+        <source>%1 is no longer in the app list.</source>
+        <translation>%1 nebėra programėlių sąraše.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="490"/>
         <source>Resume %1</source>
         <translation>Tęsti %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="373"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="502"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>Uždaryti %1 ir transliuoti darbalaukį</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="384"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="513"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>Bet kokia neišsaugota %1 eiga bus prarasta.</translation>
     </message>
@@ -926,77 +964,77 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="256"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Failų perdavimas: nėra ką atšaukti</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="274"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="859"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="930"/>
         <source>File transfer cancelled</source>
         <translation>Failų perdavimas atšauktas</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="541"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Gaunamas failas: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="566"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Gaunamas failas: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Received: %1 → Downloads</source>
         <translation>Gauta: %1 → Atsisiuntimai</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="773"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>Pasirinkite šiame įrenginyje failą, kurį norite siųsti į pagrindinį kompiuterį…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="807"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Pasirinkite failą, kurį siųsti į pagrindinį kompiuterį</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="862"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>Failo siuntimui pasirinkti VR režimu negalima</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="865"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>Šiame įrenginyje nėra failų pasirinkimo dialogo (įdiekite zenity arba kdialog)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="868"/>
         <source>File picker failed (%1)</source>
         <translation>Failų pasirinkimo dialoge įvyko klaida (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="688"/>
         <source>Sending: %1 (0%)</source>
         <translation>Siunčiama: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Siunčiama: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="723"/>
         <source>Sent: %1</source>
         <translation>Išsiųsta: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="663"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="879"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Siuntimas nepavyko: %1 (%2)</translation>
     </message>
@@ -1047,17 +1085,17 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Kompiuteris neprisijungęs.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="417"/>
+        <location filename="../backend/medialibrary.cpp" line="419"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>Šis kompiuteris nebendrina savo vaizdo įrašų. Atnaujinkite VipleStream Server tame kompiuteryje ir patikrinkite, ar jo konfigūracijoje neišjungtas media_share.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="464"/>
+        <location filename="../backend/medialibrary.cpp" line="468"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>Nepavyko pasiekti kompiuterio. Įsitikinkite, kad VipleStream Server veikia.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="465"/>
+        <location filename="../backend/medialibrary.cpp" line="469"/>
         <source>Could not read this folder from the PC.</source>
         <translation>Nepavyko nuskaityti šio aplanko iš kompiuterio.</translation>
     </message>
@@ -1065,7 +1103,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>NvHTTP</name>
     <message>
-        <location filename="../backend/nvhttp.cpp" line="438"/>
+        <location filename="../backend/nvhttp.cpp" line="459"/>
         <source>Missing audio capture device. Reinstalling GeForce Experience should resolve this error.</source>
         <translation>Trūksta garso įrašymo įrenginio. Pabandykite iš naujo parsiųsti GeForce Experience.</translation>
     </message>
@@ -1073,268 +1111,280 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="29"/>
+        <location filename="../gui/PcView.qml" line="31"/>
         <source>Computers</source>
         <translation>Kompiuteriai</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="219"/>
+        <location filename="../gui/PcView.qml" line="267"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Nepavyko prisijungti prie šio kompiuterio.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="273"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Paspauskite Pagalbos mygtuką, kad surasti galimus problemos sprendimus.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="256"/>
+        <location filename="../gui/PcView.qml" line="305"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>Automatiškas kompiuterio aptikimas išjungtas. Pridėkite savo kompiuterį rankiniu būdu.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="255"/>
+        <location filename="../gui/PcView.qml" line="304"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Ieškome suderinamus kompiuterius jūsų vietiniame tinkle...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="222"/>
+        <location filename="../gui/PcView.qml" line="270"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Šio kompiuterio interneto ryšys blokuoja VipleStream. Prisijungus prie šio tinklo transliacija per internetą gali neveikti.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="346"/>
+        <location filename="../gui/PcView.qml" line="401"/>
         <source>HOSTS</source>
         <translation>KOMPIUTERIAI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="354"/>
+        <location filename="../gui/PcView.qml" line="409"/>
         <source>LOCAL NETWORK</source>
         <translation>VIETINIS TINKLAS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS ON</source>
         <translation>MDNS ĮJ.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="364"/>
+        <location filename="../gui/PcView.qml" line="419"/>
         <source>MDNS OFF</source>
         <translation>MDNS IŠJ.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="366"/>
+        <location filename="../gui/PcView.qml" line="421"/>
         <source>FOUND</source>
         <translation>RASTA</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="369"/>
+        <location filename="../gui/PcView.qml" line="424"/>
         <source>READY TO LAUNCH</source>
         <translation>PASIRUOŠĘ PALEISTI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="370"/>
+        <location filename="../gui/PcView.qml" line="425"/>
         <source>NO PAIRED HOST</source>
         <translation>NĖRA SUSIETO KOMPIUTERIO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="392"/>
+        <location filename="../gui/PcView.qml" line="447"/>
         <source>FEATURED</source>
         <translation>REKOMENDUOJAMA</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="414"/>
+        <location filename="../gui/PcView.qml" line="469"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>PASIRINKITE KOMPIUTERĮ PRISIJUNGIMUI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="439"/>
+        <location filename="../gui/PcView.qml" line="494"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>TRANSLIACIJA · PATAISA · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="525"/>
+        <location filename="../gui/PcView.qml" line="580"/>
         <source>OFFLINE</source>
         <translation>NEPRISIJUNGĘS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="526"/>
+        <location filename="../gui/PcView.qml" line="581"/>
         <source>UNPAIRED</source>
         <translation>NESUSIETAS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="527"/>
+        <location filename="../gui/PcView.qml" line="582"/>
         <source>READY</source>
         <translation>PASIRUOŠĘS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="641"/>
         <source>MULTI-LINK</source>
         <translation>KELI RYŠIAI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="743"/>
+        <location filename="../gui/PcView.qml" line="803"/>
+        <location filename="../gui/PcView.qml" line="1145"/>
         <source>Wake PC</source>
         <translation>Pažadinti kompiuterį</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="749"/>
+        <location filename="../gui/PcView.qml" line="809"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Automatinis Wake-on-LAN: ĮJUNGTA</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="750"/>
+        <location filename="../gui/PcView.qml" line="810"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Automatinis Wake-on-LAN: IŠJUNGTA</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="770"/>
+        <location filename="../gui/PcView.qml" line="830"/>
         <source>Test Network</source>
         <translation>Patikrinti tinklą</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="785"/>
+        <location filename="../gui/PcView.qml" line="845"/>
         <source>Desktop mode</source>
         <translation>Darbalaukio režimas</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>Paspaudus šį kompiuterį iš karto pradedama transliuoti jo darbalaukį, nerodant programėlių sąrašo. Naudokite %1, kad pasirinktumėte kitą programėlę.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="802"/>
+        <location filename="../gui/PcView.qml" line="862"/>
         <source>Rename PC</source>
         <translation>Pervadinti kompiuterį</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="811"/>
+        <location filename="../gui/PcView.qml" line="871"/>
         <source>Delete PC</source>
         <translation>Ištrinti kompiuterį</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="820"/>
+        <location filename="../gui/PcView.qml" line="880"/>
         <source>View Details</source>
         <translation>Peržiūrėti detales</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="163"/>
+        <location filename="../gui/PcView.qml" line="211"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>Ši VipleStream versija nepalaiko %1 įdiegtos GeForce Experience versijos. Norėdami transliuoti iš %1, turite atnaujinti VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="974"/>
+        <location filename="../gui/PcView.qml" line="1044"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>Nepavyko pasiekti %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="977"/>
+        <location filename="../gui/PcView.qml" line="1047"/>
         <source>Checking %1&apos;s status...</source>
         <translation>Tikrinama %1 būsena...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="988"/>
+        <location filename="../gui/PcView.qml" line="1058"/>
+        <location filename="../gui/PcView.qml" line="1135"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 neprisijungęs. Įsitikinkite, kad jis įjungtas ir prijungtas prie tinklo.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="993"/>
+        <location filename="../gui/PcView.qml" line="1063"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>%1 neprisijungė po pažadinimo užklausos.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="996"/>
+        <location filename="../gui/PcView.qml" line="1066"/>
         <source>Waking %1...</source>
         <translation>Žadinamas %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1134"/>
+        <source>%1 is offline. It may have gone to sleep.</source>
+        <translation>%1 neprisijungęs. Galbūt jis užmigo.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1160"/>
+        <source>Close</source>
+        <translation>Uždaryti</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>PAIRING</source>
         <translation>SUSIEJIMAS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1063"/>
+        <location filename="../gui/PcView.qml" line="1216"/>
         <source>STEP 02 / 03</source>
         <translation>2 / 3 ŽINGSNIS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1072"/>
+        <location filename="../gui/PcView.qml" line="1225"/>
         <source>Enter PIN on host</source>
         <translation>Įveskite PIN pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1112"/>
+        <location filename="../gui/PcView.qml" line="1265"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Jei pagrindiniame kompiuteryje veikia VipleStream-Server, atidarykite VipleStream-Server žiniatinklio sąsają ir įveskite PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1134"/>
+        <location filename="../gui/PcView.qml" line="1288"/>
         <source>WAITING FOR HOST</source>
         <translation>LAUKIAMA KOMPIUTERIO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream tikrina jūsų tinklo ryšį, kad nustatytų, ar neužblokuoti reikalingi prievadai.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1174"/>
+        <location filename="../gui/PcView.qml" line="1328"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Tinklo patikrinimo atlikti nepavyko, nes iš šio kompiuterio nepasiekiamas nė vienas VipleStream ryšio tikrinimo serveris. Patikrinkite interneto ryšį arba bandykite vėliau.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Atrodo, šis tinklas neblokuoja VipleStream. Jei vis tiek nepavyksta prisijungti, patikrinkite kompiuterio užkardos nustatymus.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1178"/>
+        <location filename="../gui/PcView.qml" line="1332"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Jei bandote transliuoti per internetą, žaidimų kompiuteryje įdiekite VipleStream-Server Internet Hosting Tool ir paleiskite kartu pateiktą Internet Streaming Tester, kad patikrintumėte žaidimų kompiuterio interneto ryšį.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Atrodo, dabartinis jūsų kompiuterio tinklo ryšys blokuoja VipleStream. Prisijungus prie šio tinklo transliacija per internetą gali neveikti.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1167"/>
+        <location filename="../gui/PcView.qml" line="1321"/>
         <source>This may take a few seconds…</source>
         <translation>Tai gali šiek tiek užtrukti…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1182"/>
+        <location filename="../gui/PcView.qml" line="1336"/>
         <source>The following network ports were blocked:</source>
         <translation>Užblokuoti šie tinklo prievadai:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>PC Status: %1</source>
         <translation>Kompiuterio statusas: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Online</source>
         <translation>Online</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="728"/>
+        <location filename="../gui/PcView.qml" line="784"/>
         <source>Offline</source>
         <translation>Offline</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="733"/>
-        <location filename="../gui/PcView.qml" line="795"/>
+        <location filename="../gui/PcView.qml" line="789"/>
+        <location filename="../gui/PcView.qml" line="855"/>
         <source>View All Apps</source>
         <translation>Peržiūrėti visas programėles</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1150"/>
+        <location filename="../gui/PcView.qml" line="1304"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Ar tikrai norite ištrinti &apos;%1&apos;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1194"/>
+        <location filename="../gui/PcView.qml" line="1348"/>
         <source>Enter the new name for this PC:</source>
         <translation>Įveskite šio kompiuterio naują pavadinima:</translation>
     </message>
@@ -1342,28 +1392,28 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1378"/>
+        <location filename="../backend/computermanager.cpp" line="1510"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>PIN kodas iš kompiuterio nesutapo. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1388"/>
+        <location filename="../backend/computermanager.cpp" line="1520"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Negalite susieti, kol praeita sesija vis dar įjungta host kompiuteryje. Išeikite iš visų žaidimų ar paleiskitė kompiuterį iš naujo, po to bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1367"/>
-        <location filename="../backend/computermanager.cpp" line="1391"/>
+        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1523"/>
         <source>Pairing failed. Please try again.</source>
         <translation>Susiejimas nepavyko. Prašome pabandyti dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1396"/>
+        <location filename="../backend/computermanager.cpp" line="1528"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>Jau vyksta kitas susiejimas.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1410"/>
+        <location filename="../backend/computermanager.cpp" line="1542"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience klaida: %1</translation>
     </message>
@@ -1371,7 +1421,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1499"/>
+        <location filename="../backend/computermanager.cpp" line="1641"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Žaidimas nebuvo paleistas šituo kompiuteriu. Turite išeiti iš žaidimo rankiniu būdų arba naudojant prietaisą, kuris paleido šį žaidimą.</translation>
     </message>
@@ -1386,7 +1436,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
     <message>
         <location filename="../cli/pair.cpp" line="109"/>
         <location filename="../cli/quitstream.cpp" line="79"/>
-        <location filename="../cli/startstream.cpp" line="135"/>
+        <location filename="../cli/startstream.cpp" line="144"/>
         <source>Failed to connect to %1</source>
         <translation>Nepavyko prisijungti prie %1</translation>
     </message>
@@ -1397,23 +1447,23 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="100"/>
-        <location filename="../cli/startstream.cpp" line="102"/>
+        <location filename="../cli/startstream.cpp" line="110"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before streaming.</source>
         <translation>%1 dar nebuvo susietas. Prašome atidaryti Moonlight, kad susieti prieš transliuojant.</translation>
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="114"/>
-        <location filename="../cli/startstream.cpp" line="128"/>
+        <location filename="../cli/startstream.cpp" line="137"/>
         <source>Quitting app failed, reason: %1</source>
         <translation>Nepavyko išeiti iš programėles, priežastis: %1</translation>
     </message>
     <message>
-        <location filename="../cli/startstream.cpp" line="139"/>
+        <location filename="../cli/startstream.cpp" line="148"/>
         <source>Failed to find application %1</source>
         <translation>Nepavyko surasti programą %1</translation>
     </message>
     <message>
-        <location filename="../cli/listapps.cpp" line="122"/>
+        <location filename="../cli/listapps.cpp" line="140"/>
         <source>Computer %1 has not been paired. Please open Moonlight to pair before retrieving games list.</source>
         <translation>%1 dar nebuvo susietas. Prašome atidaryti Moonlight, kad susieti prieš atidarant žaidimų sąrašą.</translation>
     </message>
@@ -1421,27 +1471,27 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2342"/>
         <source>&amp;Yes</source>
         <translation>&amp;Taip</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2343"/>
         <source>&amp;No</source>
         <translation>&amp;Ne</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2293"/>
+        <location filename="../main.cpp" line="2344"/>
         <source>OK</source>
         <translation>Gerai</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2294"/>
+        <location filename="../main.cpp" line="2345"/>
         <source>Help</source>
         <translation>Pagalba</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2295"/>
+        <location filename="../main.cpp" line="2346"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
@@ -1497,47 +1547,47 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Pridėti naujausią žurnalą (anoniminis įkėlimas tik šiam pranešimui)</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="282"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="285"/>
         <source>Scan this QR code with your phone to open the pre-filled GitHub issue page, or use Copy URL.</source>
         <translation>Nuskaitykite šį QR kodą telefonu, kad atidarytumėte užpildytą GitHub puslapį, arba naudokite Kopijuoti URL.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="291"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="294"/>
         <source>QR code uses a compact summary (version + log code) due to URL length limits. Use Copy URL for full details.</source>
         <translation>Dėl URL ilgio ribojimo QR kode yra tik versija ir žurnalo kodas. Naudokite Kopijuoti URL išsamesnei informacijai.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="300"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="303"/>
         <source>URL copied to clipboard.</source>
         <translation>URL nukopijuotas į iškarpinę.</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copied!</source>
         <translation>Nukopijuota!</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="312"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="315"/>
         <source>Copy URL</source>
         <translation>Kopijuoti URL</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="327"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="330"/>
         <source>Close</source>
         <translation>Uždaryti</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="341"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="344"/>
         <source>Upload log &amp; open GitHub</source>
         <translation>Įkelti žurnalą ir atidaryti GitHub</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="342"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="345"/>
         <source>Open GitHub Issue</source>
         <translation>Atidaryti GitHub problemą</translation>
     </message>
     <message>
-        <location filename="../gui/ReportProblemDialog.qml" line="343"/>
+        <location filename="../gui/ReportProblemDialog.qml" line="346"/>
         <source>Upload log &amp; refresh QR</source>
         <translation>Įkelti žurnalą ir atnaujinti QR</translation>
     </message>
@@ -1555,298 +1605,298 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="877"/>
+        <location filename="../streaming/session.cpp" line="1066"/>
         <source>No video received from host.</source>
         <translation>Video negautas iš kompiuterio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="878"/>
+        <location filename="../streaming/session.cpp" line="1067"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Patikrinkite prievadų persiuntimo taisykles ir Firewall prievadui(ams): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="883"/>
+        <location filename="../streaming/session.cpp" line="1072"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Jūsų tinklo ryšys neveikia gerai. Sumažinkite vaizdo kokybę (Bitrate) arba pabandykite greitesnį tinklą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="889"/>
+        <location filename="../streaming/session.cpp" line="1078"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>kažkas nutiko ne taip jūsų host kompiuteryje pradedant transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="890"/>
+        <location filename="../streaming/session.cpp" line="1079"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Įsitikinkite, kad šiuo metu jūsų host kompiuteryje neatidarytas joks DRM apsaugotas tūrinys. Taip pat galite pabandyti paleisti kompiuterį iš naujo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="895"/>
+        <location filename="../streaming/session.cpp" line="1084"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Host kompiuteris pranešė apie vaizdo kodavimo klaidą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="896"/>
+        <location filename="../streaming/session.cpp" line="1085"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Pabandykite išjungti HDR režimą, pakeisti transliacijos kokybę arba pagrindinio kompiuterio ekrano skiriamąją gebą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="903"/>
+        <location filename="../streaming/session.cpp" line="1092"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Nutrūko valdymo ryšys su serveriu — galbūt trumpam dingo tinklas arba serveris neprisijungęs. Vėliau galite bandyti tęsti transliaciją (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="912"/>
+        <location filename="../streaming/session.cpp" line="1101"/>
         <source>Connection terminated</source>
         <translation>Ryšys nutrauktas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="913"/>
+        <location filename="../streaming/session.cpp" line="1102"/>
         <source>Error code: %1</source>
         <translation>Klaidos kodas: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3446"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Jūsų Moonlight nepalaiko %1 GeForce Experience versijos. Norėdami transliuoti iš %1, turite atnaujinti Moonlight.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3221"/>
+        <location filename="../streaming/session.cpp" line="3452"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Jūsų pasirinkimas įjungti nuotolinio darbastalio pėlę gali sukelti problemų žaidimuose.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3225"/>
+        <location filename="../streaming/session.cpp" line="3456"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Jūsų pasirinktas priverstinis programinis dekodavimas gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3321"/>
+        <location filename="../streaming/session.cpp" line="3552"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HEVC kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3570"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HEVC be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3266"/>
+        <location filename="../streaming/session.cpp" line="3497"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko AV1 kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3284"/>
+        <location filename="../streaming/session.cpp" line="3515"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį AV1 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3386"/>
+        <location filename="../streaming/session.cpp" line="3617"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HDR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3609"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>Naudojant H.264 kodeką HDR nepalaikomas.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3413"/>
+        <location filename="../streaming/session.cpp" line="3644"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko AV1 Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3613"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko 10 bitų HEVC ar AV1 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3446"/>
+        <location filename="../streaming/session.cpp" line="3677"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių HDR vaizdo kodekų.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550"/>
+        <location filename="../streaming/session.cpp" line="3781"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 kodekas nepalaiko didesnės nei 4K raiškos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6397"/>
+        <location filename="../streaming/session.cpp" line="6698"/>
         <source>Host returned error: %1</source>
         <translation>Pagrindinis kompiuteris grąžino klaidą: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3589"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį H.264 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1218"/>
+        <location filename="../streaming/session.cpp" line="1409"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Šis žaidimas nenaudoja VR valdiklių – perjungta į Xbox valdiklio režimą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1222"/>
+        <location filename="../streaming/session.cpp" line="1413"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox valdiklio režimas: įjungtas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1226"/>
+        <location filename="../streaming/session.cpp" line="1417"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox valdiklio režimas: išjungtas (VR valdikliai)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1230"/>
+        <location filename="../streaming/session.cpp" line="1421"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox valdiklio režimas nepasiekiamas: įdiekite ViGEmBus pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1233"/>
+        <location filename="../streaming/session.cpp" line="1424"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofonas nepasiekiamas pagrindiniame kompiuteryje: „Steam“ įrenginys „Steam Streaming Microphone“ nerastas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1577"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Kitas šalmas naudoja SteamVR kompiuteryje %1 (pavyzdžiui, Steam Link). Atjunkite jį ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1579"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Kompiuteryje %1 jau veikia VR žaidimas be VipleStream. Išeikite iš jo ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1581"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR kompiuteryje %1 turi būti paleistas iš naujo, bet ten vis dar veikia VR žaidimas. Pirmiausia išeikite iš žaidimo (programėlių sąraše „Išeiti Iš Žaidimo“) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1785"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR kompiuteryje %1 paleistas saugiuoju režimu ir užblokavo VipleStream tvarkyklę. Iš naujo paleiskite SteamVR pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1586"/>
+        <location filename="../streaming/session.cpp" line="1787"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>Kompiuteryje %1 neįdiegta SteamVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1588"/>
+        <location filename="../streaming/session.cpp" line="1789"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Kompiuteryje %1 neprisijungta prie Steam. Prisijunkite prie Steam pagrindiniame kompiuteryje (pavyzdžiui, darbalaukio režimu) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1590"/>
+        <location filename="../streaming/session.cpp" line="1791"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Kompiuteryje %1 niekas neprisijungęs prie Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1592"/>
+        <location filename="../streaming/session.cpp" line="1793"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 rodo Windows prisijungimo arba užrakinimo ekraną. Prisijunkite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1595"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR kompiuteryje %1 laiku nepasileido. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1613"/>
+        <location filename="../streaming/session.cpp" line="1814"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 nepavyko paleisti VR (klaida %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1640"/>
+        <location filename="../streaming/session.cpp" line="1854"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nesiūlo VR transliacijos. Reikia VipleStream Server 2.0 ar naujesnės versijos su įjungtu PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1650"/>
-        <location filename="../streaming/session.cpp" line="5953"/>
+        <location filename="../streaming/session.cpp" line="1864"/>
+        <location filename="../streaming/session.cpp" line="6240"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 pasiekiamas tik per relę. VR transliacijai reikia tiesioginio ryšio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2360"/>
+        <location filename="../streaming/session.cpp" line="2580"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nepavyko inicializuoti vaizdo posistemės: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2481"/>
+        <location filename="../streaming/session.cpp" line="2701"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nepavyko sukurti lango aparatinio dekodavimo testui: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2668"/>
+        <location filename="../streaming/session.cpp" line="2890"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Netinkamas transliacijos kadrų dažnis (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3173"/>
+        <location filename="../streaming/session.cpp" line="3395"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Nepavyko inicializuoti vaizdo dekoderio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2766"/>
+        <location filename="../streaming/session.cpp" line="2988"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Nepavyko sugeneruoti įvesties šifravimo rakto.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1241"/>
+        <location filename="../streaming/session.cpp" line="1432"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>dvi vaizdo plokštės naudoja skirtingus atminties adresus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1435"/>
         <source>test injection</source>
         <translation>bandomoji injekcija</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1439"/>
         <source>it did not work with this game; restarting the game on one graphics card</source>
         <translation>jis neveikė su šiuo žaidimu; žaidimas paleidžiamas iš naujo vienoje vaizdo plokštėje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1251"/>
+        <location filename="../streaming/session.cpp" line="1442"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>žaidimas panaudojo funkciją, kurios antroji vaizdo plokštė negali atkartoti</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1254"/>
+        <location filename="../streaming/session.cpp" line="1445"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Vienas GPU kiekvienai akiai: išjungta (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1278"/>
+        <location filename="../streaming/session.cpp" line="1469"/>
         <source>it is disabled on the host</source>
         <translation>jis išjungtas pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1281"/>
+        <location filename="../streaming/session.cpp" line="1472"/>
         <source>the host lacks a second usable NVIDIA GPU</source>
         <translation>pagrindiniame kompiuteryje nėra antro tinkamo naudoti NVIDIA GPU</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1284"/>
+        <location filename="../streaming/session.cpp" line="1475"/>
         <source>this game is not supported</source>
         <translation>šis žaidimas nepalaikomas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1287"/>
+        <location filename="../streaming/session.cpp" line="1478"/>
         <source>this game failed before (clear in host VR tab)</source>
         <translation>šis žaidimas jau anksčiau nepavyko (išvalykite pagrindinio kompiuterio VR skirtuke)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>host requirements are not met this session</source>
         <translation>šioje sesijoje pagrindinio kompiuterio reikalavimai netenkinami</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1293"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>unavailable on the host</source>
         <translation>nepasiekiama pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1487"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Dviejų GPU VR spartinimas įjungtas, tačiau ši sesija naudoja vieną GPU: %1</translation>
     </message>
@@ -1861,234 +1911,234 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Žaidimas kompiuteryje %1 tinkamai neužsidarė, todėl jis buvo uždarytas už jus ir transliacija baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1408"/>
+        <location filename="../streaming/session.cpp" line="1604"/>
         <source>auto: kept from the previous session</source>
         <translation>automatiškai: išlaikyta iš ankstesnės sesijos</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1410"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
         <source>auto: the host measured dropped frames</source>
         <translation>automatiškai: kompiuteris išmatavo praleistus kadrus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1412"/>
+        <location filename="../streaming/session.cpp" line="1608"/>
         <source>auto: the host had headroom again</source>
         <translation>automatiškai: kompiuteris vėl turi rezervo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1414"/>
+        <location filename="../streaming/session.cpp" line="1610"/>
         <source>auto: already at the minimum</source>
         <translation>automatiškai: jau minimume</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1416"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>auto: limited by the configured maximum</source>
         <translation>automatiškai: apribota nustatytu maksimumu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1418"/>
+        <location filename="../streaming/session.cpp" line="1614"/>
         <source>auto: the higher scale did not hold</source>
         <translation>automatiškai: aukštesnis mastelis neišsilaikė</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1420"/>
+        <location filename="../streaming/session.cpp" line="1616"/>
         <source>fixed by the host setting</source>
         <translation>nustatyta kompiuterio nustatymu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1429"/>
+        <location filename="../streaming/session.cpp" line="1624"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Atvaizdavimo mastelis: dabar %1%, kitą kartą %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1431"/>
+        <location filename="../streaming/session.cpp" line="1626"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Atvaizdavimo mastelis: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1598"/>
+        <location filename="../streaming/session.cpp" line="1799"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam kompiuteryje %1 laukia, kol atsakysite į dialogo langą pagrindiniame kompiuteryje (pavyzdžiui, licencijos sutartį). Atsakykite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1602"/>
+        <location filename="../streaming/session.cpp" line="1803"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Režimas „Vienas GPU kiekvienai akiai“ kompiuteryje %1 nepavyko antrojoje vaizdo plokštėje, todėl šis seansas baigtas. Kitą kartą šis žaidimas naudos vieną vaizdo plokštę.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="1807"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Šis žaidimas tinkamai nepaleistas naudojant VipleStream VR vykdymo aplinką %1. Pagrindinis kompiuteris tai įsiminė ir kitą kartą naudos suderinamesnį režimą. Paleiskite žaidimą dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1610"/>
+        <location filename="../streaming/session.cpp" line="1811"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Šis žaidimas naudoja OpenVR funkcijas, kurių VipleStream VR vykdymo aplinka %1 dar nepalaiko. Išsami informacija pateikta pagrindinio kompiuterio žiniatinklio sąsajoje, VR skirtuke.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3065"/>
+        <location filename="../streaming/session.cpp" line="3287"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Šis įrenginys neturi 8 bitų AV1, HEVC ar H.264 vaizdo dekoderio VR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3231"/>
+        <location filename="../streaming/session.cpp" line="3462"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko PyroWave kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3473"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Jūsų kliento GPU nepalaiko PyroWave dekodavimo per Vulkan 1.3. Naudojamas HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3256"/>
+        <location filename="../streaming/session.cpp" line="3487"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave reikia daug didesnės bitų spartos nei kitiems kodekams ir jis skirtas laidiniam vietiniam tinklui. Esant %1 Mbps, vaizdas bus neryškus: padidinkite bitų spartą bent iki %2 Mbps arba nustatykite vaizdo kodeką į „Automatinis“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3368"/>
+        <location filename="../streaming/session.cpp" line="3599"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių vaizdo kodekų. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3371"/>
+        <location filename="../streaming/session.cpp" line="3602"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Kliento GPU nepalaiko H.264 dekodavimo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3401"/>
+        <location filename="../streaming/session.cpp" line="3632"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko PyroWave Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3419"/>
-        <location filename="../streaming/session.cpp" line="3437"/>
+        <location filename="../streaming/session.cpp" line="3650"/>
+        <location filename="../streaming/session.cpp" line="3668"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HDR be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3431"/>
+        <location filename="../streaming/session.cpp" line="3662"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko HEVC Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3453"/>
+        <location filename="../streaming/session.cpp" line="3684"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3461"/>
+        <location filename="../streaming/session.cpp" line="3692"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3476"/>
+        <location filename="../streaming/session.cpp" line="3707"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį YUV 4:4:4 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3482"/>
+        <location filename="../streaming/session.cpp" line="3713"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Šio kompiuterio GPU nepalaiko YUV 4:4:4 dekodavimo pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3491"/>
+        <location filename="../streaming/session.cpp" line="3722"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K transliacijai reikia GeForce Experience 3.0 ar naujesnės versijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3509"/>
+        <location filename="../streaming/session.cpp" line="3740"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Dabartinis garso įrenginys nepalaiko jūsų pasirinkto erdvinio garso nustatymo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3515"/>
+        <location filename="../streaming/session.cpp" line="3746"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nepavyko atidaryti garso įrenginio. Šios sesijos metu garso nebus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3524"/>
+        <location filename="../streaming/session.cpp" line="3755"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID įrenginys nereaguoja (%1). Šiai sesijai valdiklio įvestis ir Steam Controller persiuntimas išjungti. Atjunkite ir vėl prijunkite įrenginį, tada vėl pradėkite transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3528"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Prijungtas valdiklis neturi konfigūracijos ir negalės būti naudojamas. Sprendimo ieškokite Moonlight pagalboje.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3546"/>
+        <location filename="../streaming/session.cpp" line="3777"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Pagrindinio kompiuterio GPU nepalaiko didesnės nei 4K raiškos transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3564"/>
+        <location filename="../streaming/session.cpp" line="3795"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Priverstinio aparatinio dekodavimo įvykdyti negalima, nes šio kompiuterio GPU nepalaiko aparatinio dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3567"/>
+        <location filename="../streaming/session.cpp" line="3798"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Jūsų pasirinktas kodekas ir priverstinis aparatinis dekodavimas nesuderinami. Šio kompiuterio GPU nepalaiko pasirinkto kodeko dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5190"/>
+        <location filename="../streaming/session.cpp" line="5446"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Prasidėjus VR sesijai XR vykdymo aplinka %1, todėl transliacija baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>exited</source>
         <translation>baigė darbą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5191"/>
+        <location filename="../streaming/session.cpp" line="5447"/>
         <source>stopped responding or was lost</source>
         <translation>nustojo reaguoti arba buvo prarasta</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5434"/>
+        <location filename="../streaming/session.cpp" line="5693"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekrano dydis: %1% (didžiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5435"/>
+        <location filename="../streaming/session.cpp" line="5694"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekrano dydis: %1% (mažiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5436"/>
+        <location filename="../streaming/session.cpp" line="5695"/>
         <source>Screen size: %1%</source>
         <translation>Ekrano dydis: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5657"/>
+        <location filename="../streaming/session.cpp" line="5916"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Nepavyko paleisti VR šiame šalme (%1). Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5666"/>
+        <location filename="../streaming/session.cpp" line="5925"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Šalmo VR vykdymo aplinka laiku neatsakė. Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5958"/>
+        <location filename="../streaming/session.cpp" line="6245"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Nepavyko paleisti per relės tarpinį serverį</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6352"/>
+        <location filename="../streaming/session.cpp" line="6653"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 nepradėjo VR sesijos. Įsitikinkite, kad pagrindiniame kompiuteryje įjungtas PCVR, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6364"/>
-        <location filename="../streaming/session.cpp" line="6371"/>
+        <location filename="../streaming/session.cpp" line="6665"/>
+        <location filename="../streaming/session.cpp" line="6672"/>
         <source>Connection to host failed</source>
         <translation>Nepavyko prisijungti prie pagrindinio kompiuterio</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6390"/>
+        <location filename="../streaming/session.cpp" line="6691"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2097,58 +2147,63 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Paleiskite jį VR režimu iš ausinių (Steam Frame arba Meta Quest) su VipleStream. Jei jau esate su ausinėmis, iš naujo atidarykite pagrindinio kompiuterio programėlių sąrašą (jis gali būti pasenęs) ir pasirinkite „Leisti VR“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7894"/>
+        <location filename="../streaming/session.cpp" line="8099"/>
+        <source>Failed to create the streaming window: %1</source>
+        <translation>Nepavyko sukurti transliacijos lango: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="8278"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>Dviejų GPU VR spartinimas įjungtas, tačiau šis įrenginys negali vienu metu dekoduoti dviejų srautų</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8043"/>
+        <location filename="../streaming/session.cpp" line="8437"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Dviejų GPU VR spartinimas įjungtas, tačiau pagrindinis kompiuteris nenurodė priežasties (pagrindinio kompiuterio programinė įranga gali būti per sena)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8137"/>
+        <location filename="../streaming/session.cpp" line="8532"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Atsakius į Steam dialogo langą, automatiškai grįšite į VR. Norėdami atšaukti, baikite šį srautą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8316"/>
+        <location filename="../streaming/session.cpp" line="8743"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Vairas: išjungtas (vairuoja kairioji svirtelė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8317"/>
+        <location filename="../streaming/session.cpp" line="8744"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Vairas: įjungtas - sukite abu valdiklius kaip vairą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8318"/>
+        <location filename="../streaming/session.cpp" line="8745"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Vairas: įjungtas (veikia: Xbox valdiklio režimas)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8338"/>
+        <location filename="../streaming/session.cpp" line="8765"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox valdiklio režimas: įjungtas (norėdami grįžti, laikykite abu meniu mygtukus)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8339"/>
+        <location filename="../streaming/session.cpp" line="8766"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox valdiklio režimas: išjungtas (lazerio rodyklė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8605"/>
+        <location filename="../streaming/session.cpp" line="9032"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nepavyko inicijuoti vaizdo dekoderio. Patikrinkite transliacijos nustatymus ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8502"/>
-        <location filename="../streaming/session.cpp" line="8600"/>
+        <location filename="../streaming/session.cpp" line="8929"/>
+        <location filename="../streaming/session.cpp" line="9027"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Aparatinis vaizdo dekoderis negalėjo paskirti atminties. Paleiskite šį įrenginį iš naujo ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2478"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2523"/>
         <source>Waiting for video from the host</source>
         <translation>Laukiama vaizdo iš pagrindinio kompiuterio</translation>
     </message>
@@ -3621,87 +3676,87 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="83"/>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Download and install VipleStream %1?</source>
         <translation>Atsisiųsti ir įdiegti VipleStream %1?</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="86"/>
+        <location filename="../gui/UpdateDialog.qml" line="97"/>
         <source>Working…</source>
         <translation>Vykdoma…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="89"/>
+        <location filename="../gui/UpdateDialog.qml" line="100"/>
         <source>VipleStream %1 is available.</source>
         <translation>Galima VipleStream %1.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <location filename="../gui/UpdateDialog.qml" line="103"/>
         <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
         <translation>Atidaryta Android diegimo programa. Patvirtinkite joje, kad baigtumėte naujinimą į VipleStream %1.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="94"/>
+        <location filename="../gui/UpdateDialog.qml" line="105"/>
         <source>Update failed</source>
         <translation>Atnaujinti nepavyko</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="106"/>
+        <location filename="../gui/UpdateDialog.qml" line="117"/>
         <source>Loading release notes…</source>
         <translation>Įkeliamos leidimo pastabos…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="107"/>
+        <location filename="../gui/UpdateDialog.qml" line="118"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>Nepavyko įkelti leidimo pastabų.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <location filename="../gui/UpdateDialog.qml" line="157"/>
         <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
         <translation>VipleStream atsisiųs naują APK, jį patikrins ir atidarys Android diegimo programą. Patvirtinkite joje, kad baigtumėte naujinimą.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="146"/>
+        <location filename="../gui/UpdateDialog.qml" line="158"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>Pritaikius atnaujinimą VipleStream užsidarys ir automatiškai pasileis iš naujo. Windows sistemoje, jei įdiegta į Program Files, gali pasirodyti UAC užklausa.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="182"/>
+        <location filename="../gui/UpdateDialog.qml" line="194"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="184"/>
+        <location filename="../gui/UpdateDialog.qml" line="196"/>
         <source>Connecting…</source>
         <translation>Jungiamasi…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="207"/>
+        <location filename="../gui/UpdateDialog.qml" line="219"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>Spustelėkite „Atidaryti leidimo puslapį“, kad atsisiųstumėte rankiniu būdu.</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="227"/>
+        <location filename="../gui/UpdateDialog.qml" line="239"/>
         <source>Yes</source>
         <translation>Taip</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="242"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>No</source>
         <translation>Ne</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="254"/>
+        <location filename="../gui/UpdateDialog.qml" line="266"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="267"/>
+        <location filename="../gui/UpdateDialog.qml" line="279"/>
         <source>Open release page</source>
         <translation>Atidaryti leidimo puslapį</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="305"/>
+        <location filename="../gui/UpdateDialog.qml" line="317"/>
         <source>Close</source>
         <translation>Uždaryti</translation>
     </message>
@@ -3891,42 +3946,42 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
         <translation>%1 negalima atidaryti įtaisytąja naršykle. Leidžiami tik YouTube ir Google prisijungimo puslapiai.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="103"/>
+        <location filename="../gui/VideoBrowser.qml" line="106"/>
         <source>Could not start the video player.</source>
         <translation>Nepavyko paleisti vaizdo grotuvo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="150"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Back</source>
         <translation>Atgal</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="151"/>
+        <location filename="../gui/VideoBrowser.qml" line="154"/>
         <source>Forward</source>
         <translation>Pirmyn</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Stop</source>
         <translation>Stabdyti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="152"/>
+        <location filename="../gui/VideoBrowser.qml" line="155"/>
         <source>Reload</source>
         <translation>Įkelti iš naujo</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="153"/>
+        <location filename="../gui/VideoBrowser.qml" line="156"/>
         <source>Home</source>
         <translation>Pradžia</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="159"/>
+        <location filename="../gui/VideoBrowser.qml" line="162"/>
         <source>Search or type a web address</source>
         <translation>Ieškokite arba įveskite žiniatinklio adresą</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="164"/>
+        <location filename="../gui/VideoBrowser.qml" line="167"/>
         <source>Play in VR</source>
         <translation>Leisti VR</translation>
     </message>
@@ -3934,364 +3989,364 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>VideoView</name>
     <message>
-        <location filename="../gui/VideoView.qml" line="19"/>
+        <location filename="../gui/VideoView.qml" line="20"/>
         <source>Videos</source>
         <translation>Vaizdo įrašai</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="213"/>
+        <location filename="../gui/VideoView.qml" line="216"/>
         <source>Selected to move: %1</source>
         <translation>Pažymėta perkėlimui: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="215"/>
+        <location filename="../gui/VideoView.qml" line="218"/>
         <source>Copied: %1</source>
         <translation>Nukopijuota: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>This folder is read-only.</source>
         <translation>Šis aplankas yra tik skaitomas.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="331"/>
+        <location filename="../gui/VideoView.qml" line="334"/>
         <source>That item was not found.</source>
         <translation>Elementas nerastas.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="332"/>
+        <location filename="../gui/VideoView.qml" line="335"/>
         <source>That name cannot be used.</source>
         <translation>Šio pavadinimo naudoti negalima.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
         <source>That file operation is not valid.</source>
         <translation>Ši failų operacija negalioja.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
         <source>An item with that name already exists.</source>
         <translation>Elementas tokiu pavadinimu jau yra.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335"/>
+        <location filename="../gui/VideoView.qml" line="338"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Aplanko negalima nukopijuoti ar perkelti į patį save.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>A file operation is already in progress.</source>
         <translation>Failų operacija jau vykdoma.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="340"/>
         <source>Not enough free space.</source>
         <translation>Nepakanka laisvos vietos.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338"/>
+        <location filename="../gui/VideoView.qml" line="341"/>
         <source>Cancelled.</source>
         <translation>Atšaukta.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341"/>
-        <location filename="../gui/VideoView.qml" line="342"/>
         <location filename="../gui/VideoView.qml" line="344"/>
+        <location filename="../gui/VideoView.qml" line="345"/>
+        <location filename="../gui/VideoView.qml" line="347"/>
         <source>The file operation failed.</source>
         <translation>Failų operacija nepavyko.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="353"/>
+        <location filename="../gui/VideoView.qml" line="356"/>
         <source>Could not start the video player.</source>
         <translation>Nepavyko paleisti vaizdo grotuvo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="628"/>
+        <location filename="../gui/VideoView.qml" line="685"/>
         <source>Nothing found.</source>
         <translation>Nieko nerasta.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Drive</source>
         <translation>Diskas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="642"/>
+        <location filename="../gui/VideoView.qml" line="699"/>
         <source>Shared folder</source>
         <translation>Bendrinamas aplankas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="658"/>
+        <location filename="../gui/VideoView.qml" line="715"/>
         <source>This folder has no videos.</source>
         <translation>Šiame aplanke nėra vaizdo įrašų.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>Helper: %1</source>
         <translation>Pagalbinė programa: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="671"/>
-        <location filename="../gui/VideoView.qml" line="1205"/>
+        <location filename="../gui/VideoView.qml" line="728"/>
+        <location filename="../gui/VideoView.qml" line="1291"/>
         <source>not installed</source>
         <translation>neįdiegta</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="691"/>
+        <location filename="../gui/VideoView.qml" line="748"/>
         <source>This headset</source>
         <translation>Šis šalmas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="692"/>
+        <location filename="../gui/VideoView.qml" line="749"/>
         <source>PC</source>
         <translation>Kompiuteris</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="700"/>
+        <location filename="../gui/VideoView.qml" line="757"/>
         <source>Link</source>
         <translation>Nuoroda</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="745"/>
+        <location filename="../gui/VideoView.qml" line="804"/>
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>VipleStream reikia leidimo skaityti vaizdo įrašus aplankuose Movies ir Download.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
+        <location filename="../gui/VideoView.qml" line="807"/>
         <source>Allow access to videos</source>
         <translation>Leisti pasiekti vaizdo įrašus</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="771"/>
+        <location filename="../gui/VideoView.qml" line="830"/>
         <source>Up</source>
         <translation>Aukštyn</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="787"/>
+        <location filename="../gui/VideoView.qml" line="846"/>
         <source>Choose a folder</source>
         <translation>Pasirinkite aplanką</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
-        <location filename="../gui/VideoView.qml" line="998"/>
-        <location filename="../gui/VideoView.qml" line="1465"/>
+        <location filename="../gui/VideoView.qml" line="854"/>
+        <location filename="../gui/VideoView.qml" line="1057"/>
+        <location filename="../gui/VideoView.qml" line="1558"/>
         <source>New folder</source>
         <translation>Naujas aplankas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="805"/>
-        <location filename="../gui/VideoView.qml" line="1008"/>
+        <location filename="../gui/VideoView.qml" line="864"/>
+        <location filename="../gui/VideoView.qml" line="1067"/>
         <source>Paste</source>
         <translation>Įklijuoti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="822"/>
-        <location filename="../gui/VideoView.qml" line="1062"/>
+        <location filename="../gui/VideoView.qml" line="881"/>
+        <location filename="../gui/VideoView.qml" line="1148"/>
         <source>Clear</source>
         <translation>Išvalyti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="915"/>
+        <location filename="../gui/VideoView.qml" line="974"/>
         <source>No videos here.</source>
         <translation>Čia nėra vaizdo įrašų.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="930"/>
+        <location filename="../gui/VideoView.qml" line="989"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Pasirinkite kompiuterį, kad naršytumėte jo bendrinamus vaizdo įrašų aplankus</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Online</source>
         <translation>Online</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="954"/>
+        <location filename="../gui/VideoView.qml" line="1013"/>
         <source>Offline</source>
         <translation>Offline</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="966"/>
+        <location filename="../gui/VideoView.qml" line="1025"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Nėra susietų kompiuterių. Pirmiausia susiekite kompiuterį darbalaukio arba VR režimu.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="982"/>
+        <location filename="../gui/VideoView.qml" line="1041"/>
         <source>All PCs</source>
         <translation>Visi kompiuteriai</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="987"/>
+        <location filename="../gui/VideoView.qml" line="1046"/>
         <source>Up one level</source>
         <translation>Vienu lygiu aukščiau</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="992"/>
+        <location filename="../gui/VideoView.qml" line="1051"/>
         <source>Refresh</source>
         <translation>Atnaujinti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
         <source>DISK</source>
         <translation>DISKAS</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1364"/>
+        <location filename="../gui/VideoView.qml" line="1457"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° žuvies akies 3D (greta)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>180° fisheye 2D</source>
         <translation>180° žuvies akies 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1384"/>
+        <location filename="../gui/VideoView.qml" line="1477"/>
         <source>Detect from the picture</source>
         <translation>Aptikti iš vaizdo</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>Sąrašo rodinys</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1400"/>
+        <location filename="../gui/VideoView.qml" line="1493"/>
         <source>Grid view</source>
         <translation>Tinklelio rodinys</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1418"/>
+        <location filename="../gui/VideoView.qml" line="1511"/>
         <source>Copy</source>
         <translation>Kopijuoti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1427"/>
+        <location filename="../gui/VideoView.qml" line="1520"/>
         <source>Move</source>
         <translation>Perkelti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1436"/>
+        <location filename="../gui/VideoView.qml" line="1529"/>
         <source>Delete</source>
         <translation>Ištrinti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1451"/>
+        <location filename="../gui/VideoView.qml" line="1544"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>Ištrinti &quot;%1&quot; visam laikui?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1453"/>
+        <location filename="../gui/VideoView.qml" line="1546"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Šis aplankas ir viskas jame, įskaitant failus, kurie nėra vaizdo įrašai, bus ištrinti visam laikui.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1475"/>
+        <location filename="../gui/VideoView.qml" line="1568"/>
         <source>Folder name</source>
         <translation>Aplanko pavadinimas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="868"/>
-        <location filename="../gui/VideoView.qml" line="1091"/>
-        <location filename="../gui/VideoView.qml" line="1104"/>
-        <location filename="../gui/VideoView.qml" line="1258"/>
+        <location filename="../gui/VideoView.qml" line="927"/>
+        <location filename="../gui/VideoView.qml" line="1177"/>
+        <location filename="../gui/VideoView.qml" line="1190"/>
+        <location filename="../gui/VideoView.qml" line="1348"/>
         <source>VID</source>
         <translation>VAIZDO ĮRAŠAS</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1213"/>
+        <location filename="../gui/VideoView.qml" line="1299"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>Ieškoti YouTube (pabandykite „360 video“ arba „VR180“)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1219"/>
+        <location filename="../gui/VideoView.qml" line="1306"/>
         <source>Search</source>
         <translation>Ieškoti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1223"/>
+        <location filename="../gui/VideoView.qml" line="1313"/>
         <source>Searching…</source>
         <translation>Ieškoma…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1285"/>
+        <location filename="../gui/VideoView.qml" line="1377"/>
         <source>Update</source>
         <translation>Atnaujinti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1288"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Updating the YouTube helper…</source>
         <translation>Atnaujinama YouTube pagalbinė programa…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1300"/>
+        <location filename="../gui/VideoView.qml" line="1392"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Įklijuokite nuorodą: vaizdo įrašo puslapį (YouTube ir daugelis kitų svetainių) arba vaizdo failą ar srautą (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1314"/>
+        <location filename="../gui/VideoView.qml" line="1407"/>
         <source>Play</source>
         <translation>Leisti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1373"/>
+        <location filename="../gui/VideoView.qml" line="1466"/>
         <source>Picture format</source>
         <translation>Vaizdo formatas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>Auto</source>
         <translation>Automatiškai</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D side-by-side</source>
         <translation>3D greta (side-by-side)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>3D top-bottom</source>
         <translation>3D viršus–apačia</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377"/>
+        <location filename="../gui/VideoView.qml" line="1470"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (greta)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (viršus–apačia)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1378"/>
+        <location filename="../gui/VideoView.qml" line="1471"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (greta)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1379"/>
+        <location filename="../gui/VideoView.qml" line="1472"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° kubinis žemėlapis (YouTube EAC)</translation>
     </message>
@@ -4314,22 +4369,22 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
         <translation>Nepavyko pradėti VR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="975"/>
+        <location filename="../backend/vrlauncher.cpp" line="977"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Vaizdo grotuvas netikėtai sustojo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="978"/>
+        <location filename="../backend/vrlauncher.cpp" line="980"/>
         <source>Could not start VR for the video player.</source>
         <translation>Nepavyko paleisti VR vaizdo grotuvui.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="981"/>
+        <location filename="../backend/vrlauncher.cpp" line="983"/>
         <source>Could not play this video.</source>
         <translation>Nepavyko paleisti šio vaizdo įrašo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="984"/>
+        <location filename="../backend/vrlauncher.cpp" line="986"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Vaizdo grotuvas baigė darbą su klaida (kodas %1).</translation>
     </message>
@@ -4372,168 +4427,168 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>VrNetBenchRunner</name>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Adapter only</source>
         <translation>Tik adapteris</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="86"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="102"/>
         <source>Home Wi-Fi + adapter</source>
         <translation>Namų „Wi-Fi“ + adapteris</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="94"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="110"/>
         <source>no result</source>
         <translation>nėra rezultato</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>headset limit</source>
         <translation>šalmo riba</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="97"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="113"/>
         <source>dropped to half rate</source>
         <translation>nukrito iki pusės dažnio</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="100"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="116"/>
         <source>not smooth</source>
         <translation>nesklandu</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="138"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="318"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="154"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="336"/>
         <source>The network test is not available here.</source>
         <translation>Tinklo testas čia neprieinamas.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="142"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="158"/>
         <source>Stop the current stream first.</source>
         <translation>Pirmiausia sustabdykite dabartinę transliaciją.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="156"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="172"/>
         <source>No VR-capable host is online. Turn on the host PC and try again.</source>
         <translation>Nėra prisijungusio VR palaikančio pagrindinio kompiuterio. Įjunkite pagrindinį kompiuterį ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="161"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="179"/>
         <source>The headset network helper is not running. Reinstall VipleStream with the Steam Frame installer script.</source>
         <translation>Šalmo tinklo pagalbinė programa neveikia. Iš naujo įdiekite VipleStream naudodami Steam Frame diegimo scenarijų.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="165"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="183"/>
         <source>The streaming adapter is not connected, so there is nothing to compare.</source>
         <translation>Transliacijos adapteris neprijungtas, todėl nėra ko palyginti.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="169"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="187"/>
         <source>The host has no address on the streaming adapter&apos;s network.</source>
         <translation>Pagrindinis kompiuteris neturi adreso transliacijos adapterio tinkle.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="199"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="314"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="378"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="217"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="396"/>
         <source>Cancelled.</source>
         <translation>Atšaukta.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="202"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="220"/>
         <source>Cancelling after this step...</source>
         <translation>Atšaukiama po šio žingsnio...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Pausing the headset&apos;s home Wi-Fi...</source>
         <translation>Pristabdomas šalmo namų „Wi-Fi“...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="218"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="236"/>
         <source>Reconnecting the headset&apos;s home Wi-Fi...</source>
         <translation>Iš naujo prijungiamas šalmo namų „Wi-Fi“...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="243"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="261"/>
         <source>Home Wi-Fi paused; waiting for the adapter link to settle...</source>
         <translation>Namų „Wi-Fi“ pristabdytas; laukiama, kol nusistovės adapterio ryšys...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>Could not pause the headset&apos;s home Wi-Fi (%1).</source>
         <translation>Nepavyko pristabdyti šalmo namų „Wi-Fi“ (%1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="246"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="264"/>
         <source>no answer from the helper</source>
         <translation>nėra atsakymo iš pagalbinės programos</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="256"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="274"/>
         <source>Home Wi-Fi reconnected; waiting for the network to settle...</source>
         <translation>Namų „Wi-Fi“ vėl prijungtas; laukiama, kol nusistovės tinklas...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="259"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="277"/>
         <source>The headset&apos;s home Wi-Fi did not reconnect (state: %1).</source>
         <translation>Šalmo namų „Wi-Fi“ vėl neprisijungė (būsena: %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="283"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="301"/>
         <source>The streaming adapter dropped out during the test, so no choice was saved. Try again.</source>
         <translation>Testo metu transliacijos adapteris atsijungė, todėl pasirinkimas nebuvo išsaugotas. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="293"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="327"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="311"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="345"/>
         <source>Could not start the test stream.</source>
         <translation>Nepavyko pradėti bandomosios transliacijos.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>adapter only</source>
         <translation>tik adapteris</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="332"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="350"/>
         <source>home Wi-Fi + adapter</source>
         <translation>namų „Wi-Fi“ + adapteris</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="333"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="351"/>
         <source>Testing %1: %2 x %2 per eye at 144 Hz (step %3 of up to %4)...</source>
         <translation>Tikrinama (%1): %2 x %2 vienai akiai 144 Hz dažniu (%3 žingsnis iš %4)...</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="374"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="392"/>
         <source>The test stream did not run: %1</source>
         <translation>Bandomoji transliacija nepaleista: %1</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="426"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="444"/>
         <source>Use adapter only: the headset pauses home Wi-Fi while you play VR here (smoothest: %1 per eye with adapter only, %2 with home Wi-Fi).</source>
         <translation>Naudoti tik adapterį: žaidžiant VR šioje vietoje šalmas pristabdo namų „Wi-Fi“ (sklandžiausia: %1 vienai akiai tik su adapteriu, %2 su namų „Wi-Fi“).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="428"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="446"/>
         <source>Keep home Wi-Fi: adapter only was not clearly better here (smoothest: %1 per eye with home Wi-Fi, %2 with adapter only).</source>
         <translation>Palikti namų „Wi-Fi“: čia režimas tik su adapteriu nebuvo aiškiai geresnis (sklandžiausia: %1 vienai akiai su namų „Wi-Fi“, %2 tik su adapteriu).</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="431"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="449"/>
         <source>The highest step was limited by the headset itself, not the network.</source>
         <translation>Aukščiausią žingsnį apribojo pats šalmas, o ne tinklas.</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="434"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="452"/>
         <source>keep home Wi-Fi</source>
         <translation>palikti namų „Wi-Fi“</translation>
     </message>
     <message>
-        <location filename="../backend/vrnetbenchrunner.cpp" line="435"/>
+        <location filename="../backend/vrnetbenchrunner.cpp" line="453"/>
         <source>Network test finished.</source>
         <translation>Tinklo testas baigtas.</translation>
     </message>
@@ -4652,40 +4707,42 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>WebResolver</name>
     <message>
-        <location filename="../backend/webresolver.cpp" line="394"/>
+        <location filename="../backend/webresolver.cpp" line="398"/>
         <source>The web video helper (yt-dlp) is not installed. Use Update to download it.</source>
         <translation>Žiniatinklio vaizdo įrašų pagalbinė programa (yt-dlp) neįdiegta. Atsisiųskite ją mygtuku „Atnaujinti“.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="427"/>
+        <location filename="../backend/webresolver.cpp" line="431"/>
         <source>Search failed.</source>
         <translation>Paieška nepavyko.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="454"/>
+        <location filename="../backend/webresolver.cpp" line="462"/>
         <source>Could not get the checksum list.</source>
         <translation>Nepavyko gauti kontrolinių sumų sąrašo.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="462"/>
+        <location filename="../backend/webresolver.cpp" line="472"/>
         <source>Download failed.</source>
         <translation>Atsisiųsti nepavyko.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="466"/>
+        <location filename="../backend/webresolver.cpp" line="476"/>
         <source>The download did not match its checksum.</source>
         <translation>Atsisiųstas failas neatitiko kontrolinės sumos.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="473"/>
-        <location filename="../backend/webresolver.cpp" line="481"/>
-        <location filename="../backend/webresolver.cpp" line="486"/>
-        <location filename="../backend/webresolver.cpp" line="493"/>
+        <location filename="../backend/webresolver.cpp" line="484"/>
+        <location filename="../backend/webresolver.cpp" line="492"/>
+        <location filename="../backend/webresolver.cpp" line="498"/>
+        <location filename="../backend/webresolver.cpp" line="504"/>
+        <location filename="../backend/webresolver.cpp" line="509"/>
+        <location filename="../backend/webresolver.cpp" line="516"/>
         <source>Could not save the update.</source>
         <translation>Nepavyko išsaugoti atnaujinimo.</translation>
     </message>
     <message>
-        <location filename="../backend/webresolver.cpp" line="501"/>
+        <location filename="../backend/webresolver.cpp" line="524"/>
         <source>Updated to %1.</source>
         <translation>Atnaujinta į %1.</translation>
     </message>
@@ -4933,12 +4990,12 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <location filename="../backend/xrshell.cpp" line="1038"/>
         <source>Could not start the stream.</source>
         <translation>Nepavyko pradėti transliacijos.</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <location filename="../backend/xrshell.cpp" line="1064"/>
         <source>Another app (&apos;%1&apos;) is running on the host.</source>
         <translation>Pagrindiniame kompiuteryje veikia kita programėlė („%1“).</translation>
     </message>
@@ -4946,12 +5003,12 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="920"/>
+        <location filename="../streaming/player/playersession.cpp" line="990"/>
         <source>Picture format: %1 (detected)</source>
         <translation>Vaizdo formatas: %1 (aptiktas)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="921"/>
+        <location filename="../streaming/player/playersession.cpp" line="991"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>Vaizdo formatas: %1? Neaišku – mygtukas Formatas perjungia į %2</translation>
     </message>

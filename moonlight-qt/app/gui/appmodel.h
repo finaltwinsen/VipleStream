@@ -67,6 +67,8 @@ public:
     Q_INVOKABLE int desktopAppIndex() const;
     // §UI-DESKTOP-MODE：清單裡 app id 的列號。沒有回 -1
     Q_INVOKABLE int indexForAppId(int appId) const;
+    // §HOST-ASLEEP：第幾列的 app id（indexForAppId 的反向）。超出範圍回 0
+    Q_INVOKABLE int appIdAt(int index) const;
     // §UI-DESKTOP-MODE：目前清單有幾個 app（QML 端不經 rowCount 的預設參數）
     Q_INVOKABLE int appCount() const;
 
@@ -82,6 +84,14 @@ public:
     Q_INVOKABLE QString getLocalUniqueId();
 
     Q_INVOKABLE void quitRunningApp();
+
+    // ── §HOST-ASLEEP（2026-12-17）：主機會閒置睡著 ──
+    Q_INVOKABLE QString hostUuid() const;
+    // 這台主機現在還能不能用：0＝可以、1＝離線、2＝已經解除配對。頁面被別的頁蓋住時收不到 computerLost，回來要自己問
+    Q_INVOKABLE int hostLostState() const;
+    // 開串流前確認主機還有回應（主機剛睡著時輪詢還沒發現，/launch 會等 120 秒才失敗）。在背景執行緒做一次 TCP 連線，
+    // 有回應時只多一趟往返；沒回應最多約 4 秒。結果經 hostCheckFinished(回傳的編號, …)。回傳 0＝不必確認，直接開
+    Q_INVOKABLE int checkHostResponding();
 
     Q_INVOKABLE void setAppHidden(int appIndex, bool hidden);
 
@@ -140,7 +150,11 @@ private slots:
     void handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl image);
 
 signals:
-    void computerLost();
+    // offline：true＝離線，false＝解除配對（§HOST-ASLEEP：解除配對不能說成離線）
+    void computerLost(bool offline);
+
+    // §HOST-ASLEEP：checkHostResponding() 的結果。responding＝false 時主機已經標成離線
+    void hostCheckFinished(int token, bool responding);
 
     // VipleStream H.4: emitted when m_Computer->isVipleStreamPeer flips
     // (typically false → true after the first /serverinfo poll completes).
@@ -157,6 +171,8 @@ signals:
 
 private:
     QString launchChoiceKey(int appId) const;
+
+    void hostCheckDone(int token, const NvAddress& checked, bool responding, qint64 elapsedMs);  // §HOST-ASLEEP
 
     void updateAppList(QVector<NvApp> newList);
 

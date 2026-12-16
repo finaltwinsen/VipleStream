@@ -15,7 +15,19 @@ ListModel {
     property int quitCalls: 0
     property var sessions: []
 
-    signal computerLost()
+    signal computerLost(bool offline)
+
+    // §HOST-ASLEEP：開串流前的確認。hostCheckNeeded＝false 時回 0（不必確認）；否則回編號，由測試發 hostCheckFinished
+    property bool hostCheckNeeded: false
+    property int hostChecks: 0
+    signal hostCheckFinished(int token, bool responding)
+    function checkHostResponding() {
+        if (!hostCheckNeeded) {
+            return 0
+        }
+        hostChecks++
+        return hostChecks
+    }
 
     function initialize(computerManager, computerIndex, showHiddenGames) {
         initializeCalls++
@@ -48,6 +60,7 @@ ListModel {
         }
         return -1
     }
+    function appIdAt(index) { return (index >= 0 && index < count) ? get(index).appid : 0 }
     function getRunningAppId() { return runningAppId }
     function getRunningAppName() { return runningAppName }
     function getSessionOwnerUuid() { return ownerUuid }

@@ -22,6 +22,10 @@ Item {
     // PcView 給的：在 PcView 的 context 建下一頁。不能用這一頁的 Qt.createComponent——這一頁換掉後會被銷毀，
     // 在這裡建的頁面 context 跟著失效（StreamSegue 的 Loader 會「Object or context destroyed during incubation」，串流不會開始）
     property var pageFactory: null
+    // §HOST-ASLEEP：PcView 給的：在主機清單上說明這台主機離線並問要不要喚醒；沒給就用 showError
+    property var showOffline: null
+    property var pendingAction: null    // 等主機回應之後要做的事（開串流、結束舊 app）
+    property int hostCheckToken: 0
     property var showToast: null        // PcView 給的：在別頁上顯示提示（理由同上）
 
     property AppModel appModel: null
@@ -106,6 +110,7 @@ Item {
         // showHiddenGames=true：使用者把 Desktop 藏起來了也照樣找得到
         appModel.initialize(ComputerManager, managerIndex, true)
         appModel.computerLost.connect(onComputerLost)
+        appModel.hostCheckFinished.connect(onHostCheckFinished)
         log("start apps=" + appModel.appCount())
         pollTimer.start()
         // 不要在 onActivated 裡直接 replace（StackView 還在完成這次 push）
@@ -125,22 +130,70 @@ Item {
             finished = true
             log("cancelled (left the page)")
         }
+        pendingAction = null
         if (appModel) {
             appModel.computerLost.disconnect(onComputerLost)
+            appModel.hostCheckFinished.disconnect(onHostCheckFinished)
         }
         if (!keepAlive) {
             Qt.callLater(function() { segue.destroy() })
         }
     }
 
-    function onComputerLost() {
+    function onComputerLost(offline) {
         if (finished) {
             return
         }
         finished = true
         pollTimer.stop()
-        log("host lost while connecting")
-        fail(qsTr("%1 went offline.").arg(hostName))
+        log("host lost while connecting offline=" + offline)
+        if (offline) {
+            goOffline()
+        }
+        else {
+            // §HOST-ASLEEP：解除配對原本也說成離線
+            fail(qsTr("%1 is no longer paired with this device.").arg(hostName))
+        }
+    }
+
+    // §HOST-ASLEEP：回到主機清單，由它說明並問要不要喚醒
+    function goOffline() {
+        if (!showOffline) {
+            fail(qsTr("%1 went offline.").arg(hostName))
+            return
+        }
+        var sink = showOffline
+        var uuid = hostUuid
+        stackView.pop()
+        sink(uuid)
+    }
+
+    // §HOST-ASLEEP：開串流（或先結束舊 app）之前確認主機有回應，理由見 AppView.launchWhenHostAwake
+    function whenHostAwake(fn) {
+        var token = appModel.checkHostResponding()
+        if (token === 0) {
+            fn()
+            return
+        }
+        if (stageText === "") {
+            stageText = qsTr("Connecting to %1...").arg(hostName)
+        }
+        pendingAction = fn
+        hostCheckToken = token
+    }
+
+    function onHostCheckFinished(token, responding) {
+        if (token !== hostCheckToken || !pendingAction) {
+            return   // 已經離開這一頁
+        }
+        var fn = pendingAction
+        pendingAction = null
+        if (responding) {
+            fn()
+            return
+        }
+        log("host did not answer before launch")
+        goOffline()
     }
 
     function fail(text) {
@@ -217,6 +270,14 @@ Item {
     }
 
     function startStream(idx, isResume, takeover) {
+        // 等待期間清單可能重排：記 app id，回來再反查列號
+        var appId = appModel.appIdAt(idx)
+        whenHostAwake(function() {
+            startStreamNow(appModel.indexForAppId(appId), isResume, takeover)
+        })
+    }
+
+    function startStreamNow(idx, isResume, takeover) {
         if (idx < 0 || idx >= appModel.appCount()) {
             log("launch aborted: app no longer in list")
             fail(qsTr("That app is no longer available on %1.").arg(hostName))
@@ -233,6 +294,10 @@ Item {
     }
 
     function quitThenStream(runningName) {
+        whenHostAwake(function() { quitThenStreamNow(runningName) })
+    }
+
+    function quitThenStreamNow(runningName) {
         // §REVIEW-1215 R051：當下重找 Desktop 的列號，不沿用對話框開啟時的 desktopIndex
         var idx = appModel.desktopAppIndex()
         if (idx < 0 || idx >= appModel.appCount()) {

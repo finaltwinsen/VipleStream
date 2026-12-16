@@ -2,6 +2,7 @@
 
 #include "playersession.h"
 
+#include "backend/hostwake.h"  // §HOST-ASLEEP
 #include "backend/identitymanager.h"
 #include "backend/medialibrary.h"
 #include "backend/webresolver.h"
@@ -216,6 +217,7 @@ int PlayerSession::run(QString* error)
         }
         mo.tlsCertFile = tlsCert.toStdString();
         mo.tlsKeyFile = tlsKey.toStdString();
+        mo.wakeHost = HostWake::senderFor(QUrl(m_Config.source));  // §HOST-ASLEEP
     }
     struct TlsCleanup {
         QString cert, key;

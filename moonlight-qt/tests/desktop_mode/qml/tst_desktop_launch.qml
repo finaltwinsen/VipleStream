@@ -48,6 +48,7 @@ Item {
     property var pages: []
     property var errors: []
     property var toasts: []
+    property var offlineHosts: []   // §HOST-ASLEEP：交給主機清單說明「離線、要不要喚醒」的主機
 
     function pageFactory(url, props) {
         pages.push({"url": url, "props": props})
@@ -64,12 +65,14 @@ Item {
             root.pages = []
             root.errors = []
             root.toasts = []
+            root.offlineHosts = []
             stackView.push(bottomPage, {}, StackView.Immediate)
             segue = segueComponent.createObject(stackView, {
                 "computerIndex": 0, "hostUuid": "uuid-1", "hostName": "Host",
                 "pageFactory": root.pageFactory,
                 "showError": function(t) { root.errors.push(t) },
-                "showToast": function(p, t) { root.toasts.push(t) }
+                "showToast": function(p, t) { root.toasts.push(t) },
+                "showOffline": function(u) { root.offlineHosts.push(u) }
             })
             verify(segue)
         }
@@ -239,12 +242,51 @@ Item {
             compare(root.toasts.length, 1)
         }
 
-        function test_9_host_lost_shows_error_and_goes_back() {
+        function test_9_host_offline_goes_back_and_offers_to_wake() {
             start()
             wait(300)
-            segue.appModel.computerLost()
+            segue.appModel.computerLost(true)
             tryCompare(stackView, "depth", 1, 2000)
-            compare(root.errors.length, 1)
+            compare(root.offlineHosts, ["uuid-1"])
+            compare(root.errors.length, 0)
+            compare(root.pages.length, 0)
+        }
+
+        function test_9b_unpaired_is_not_called_offline() {
+            start()
+            wait(300)
+            segue.appModel.computerLost(false)
+            tryCompare(stackView, "depth", 1, 2000)
+            compare(root.offlineHosts.length, 0)
+            compare(root.errors, ["Host is no longer paired with this device."])
+        }
+
+        function test_9c_streams_only_after_the_host_answers() {
+            start()
+            segue.appModel.hostCheckNeeded = true
+            var model = segue.appModel
+            addApp("Desktop", 1)
+            tryCompare(model, "hostChecks", 1, 2000)
+            wait(200)
+            compare(root.pages.length, 0)
+            // 等待期間清單重排：要照 app id 開，不是照當時的列號
+            model.insert(0, {"name": "Other", "appid": 5, "source": ""})
+            model.hostCheckFinished(1, true)
+            compare(root.pages.length, 1)
+            compare(root.pages[0].props.appName, "Desktop")
+        }
+
+        function test_9d_no_answer_before_launch_offers_to_wake() {
+            start()
+            segue.appModel.hostCheckNeeded = true
+            var model = segue.appModel
+            addApp("Desktop", 1)
+            tryCompare(model, "hostChecks", 1, 2000)
+            // 真的 AppModel 會先把主機標成離線（computerLost），再發結果
+            model.computerLost(true)
+            model.hostCheckFinished(1, false)
+            tryCompare(stackView, "depth", 1, 2000)
+            compare(root.offlineHosts, ["uuid-1"])
             compare(root.pages.length, 0)
         }
 

@@ -46,7 +46,8 @@ CenteredGridView {
     // Bound by the busy overlay's `visible`.
     property bool steamSwitchInProgress: false
 
-    function computerLost()
+    // offline：true＝離線、false＝解除配對（§HOST-ASLEEP）
+    function computerLost(offline)
     {
         if (appGrid.steamSwitchInProgress) {
             // Host is *probably* coming back in a moment — Sunshine's
@@ -58,7 +59,89 @@ CenteredGridView {
             console.log("[H.4] computerLost ignored — switch in progress")
             return
         }
+        leaveForLostHost(offline === true)
+    }
+
+    // ── §HOST-ASLEEP（2026-12-17）：主機會閒置睡著 ──
+    // 回到主機清單；離線的話由主機清單說明，並問要不要喚醒（原本直接彈回去，什麼都沒說）
+    function leaveForLostHost(offline) {
+        var uuid = appModel.hostUuid()
+        var apps = {"showHidden": showHiddenGames}
+        // 這一頁的對話框掛在視窗的 Overlay 上，不會跟著頁面離開
+        hostCheckDialog.close()
+        quitAppDialog.close()
+        playChoiceDialog.close()
+        takeoverDialog.close()
+        vrInfoDialog.close()
         stackView.pop()
+        var page = stackView.currentItem
+        if (offline && page && page.showHostOffline) {
+            page.showHostOffline(uuid, apps, "app-list")
+        }
+    }
+
+    property var pendingLaunch: null      // 等主機回應之後要做的事（開串流的函式）
+    property int hostCheckToken: 0
+
+    // 真的要開串流之前先確認主機有回應：主機剛睡著時輪詢還沒發現，/launch 會等 120 秒才失敗。
+    // 有回應時只多一趟往返；沒回應時 AppModel 把主機標成離線，走上面 computerLost 的流程，不送 /launch
+    function launchWhenHostAwake(fn) {
+        if (pendingLaunch) {
+            return   // 上一次按下去的還在確認
+        }
+        var token = appModel.checkHostResponding()
+        if (token === 0) {
+            fn()
+            return
+        }
+        pendingLaunch = fn
+        hostCheckToken = token
+        hostCheckDelay.restart()
+    }
+
+    function cancelPendingLaunch() {
+        pendingLaunch = null
+        hostCheckToken = 0
+        hostCheckDelay.stop()
+        hostCheckDialog.close()
+    }
+
+    Connections {
+        target: appModel
+        function onHostCheckFinished(token, responding) {
+            if (token !== appGrid.hostCheckToken || !appGrid.pendingLaunch) {
+                return
+            }
+            var fn = appGrid.pendingLaunch
+            appGrid.cancelPendingLaunch()
+            if (responding) {
+                fn()
+            }
+            else if (appGrid.activated) {
+                // 平常標成離線的那一刻就已經離開這一頁了（離開時 pendingLaunch 會清掉）。走到這裡是主機本來就標成離線
+                appGrid.computerLost(true)
+            }
+        }
+    }
+
+    Timer {
+        id: hostCheckDelay
+        // 平常幾十毫秒就有結果，不要閃一下對話框
+        interval: 400
+        onTriggered: {
+            if (appGrid.pendingLaunch) {
+                hostCheckDialog.open()
+            }
+        }
+    }
+
+    NavigableMessageDialog {
+        id: hostCheckDialog
+        closePolicy: Popup.CloseOnEscape
+        standardButtons: Dialog.Cancel
+        showSpinner: true
+        text: qsTr("Checking %1's status...").arg(appGrid.objectName)
+        onRejected: appGrid.cancelPendingLaunch()
     }
 
     Component.onCompleted: {
@@ -91,6 +174,19 @@ CenteredGridView {
         appModel.computerLost.connect(computerLost)
         activated = true
 
+        // §HOST-ASLEEP：被影片頁、設定頁或串流蓋住的時候收不到 computerLost，回來時補查一次
+        var lost = appModel.hostLostState()
+        if (lost !== 0) {
+            // 不要在 onActivated 裡直接 pop（StackView 還在完成這次轉場）
+            Qt.callLater(function() {
+                if (appGrid.activated && appModel.hostLostState() !== 0) {
+                    appGrid.computerLost(appModel.hostLostState() === 1)
+                }
+            })
+            return
+        }
+        ComputerManager.setOpenHost(appModel.hostUuid())
+
         // Highlight the first item if a gamepad is connected
         if (currentIndex === -1 && SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
             currentIndex = 0
@@ -114,6 +210,9 @@ CenteredGridView {
     StackView.onDeactivating: {
         appModel.computerLost.disconnect(computerLost)
         activated = false
+        // §HOST-ASLEEP
+        cancelPendingLaunch()
+        ComputerManager.setOpenHost("")
         // §UI-MENU-1201：換頁（串流、返回）時關掉開著的選單，回來時不會殘留
         closeOpenMenu("page-hidden")
     }
@@ -284,6 +383,21 @@ CenteredGridView {
         if (item && item.launchOrResumeSelectedApp) {
             item.launchOrResumeSelectedApp(quitExisting, takeover, playVr)
         }
+    }
+
+    // 在這個行程裡開平面串流。以 appId 反查目前列號（§REVIEW-1215 R051）
+    function pushStream(appId, takeover, isResume) {
+        var idx = resolveAppIndexOrWarn(appId)
+        if (idx < 0) {
+            return
+        }
+        var component = Qt.createComponent("StreamSegue.qml")
+        var segue = component.createObject(stackView, {
+                                               "appName": appModel.nameAt(idx),
+                                               "session": appModel.createSessionForApp(idx, takeover),
+                                               "isResume": isResume
+                                           })
+        stackView.push(segue)
     }
 
     // VideoView 的型別不要寫在這一頁（QML 測試沒有把它放進型別表）。外殼有 openVideoPage 就用，否則直接 push 網址
@@ -951,18 +1065,20 @@ CenteredGridView {
             }
 
             // VipleStream 2.0 §VR-LAUNCHER：子行程串流（用主機目前的位址；名稱可能重複）
+            // §HOST-ASLEEP：先確認主機有回應。等待期間清單可能重排、這一格可能被回收，需要的值先抄下來
+            var appId = model.appid
+            var appName = model.name
+            var take = takeover || false
             if (appGrid.streamInChild()) {
-                appGrid.vrLaunchFn(model.name, takeover || false, wantVr, model.appid)()
+                appGrid.launchWhenHostAwake(function() {
+                    appGrid.vrLaunchFn(appName, take, wantVr, appId)()
+                })
                 return
             }
 
-            var component = Qt.createComponent("StreamSegue.qml")
-            var segue = component.createObject(stackView, {
-                                                   "appName": model.name,
-                                                   "session": appModel.createSessionForApp(index, takeover || false),
-                                                   "isResume": runningId === model.appid
-                                               })
-            stackView.push(segue)
+            appGrid.launchWhenHostAwake(function() {
+                appGrid.pushStream(appId, take, runningId === appId)
+            })
         }
 
         // §UI-MENU-1201：長按開選單之後放開，ItemDelegate 仍會送一次 clicked；那一次不能當成「啟動遊戲」
@@ -1197,7 +1313,8 @@ CenteredGridView {
             stackView.push(component.createObject(stackView, params))
         }
 
-        onAccepted: quitApp()
+        // §HOST-ASLEEP：主機睡著時 /cancel 也要等 30 秒才失敗，一樣先確認
+        onAccepted: appGrid.launchWhenHostAwake(quitApp)
     }
 
     // §VR-LAUNCHER：這台主機不能開 VR 串流的原因（純 VR 的遊戲）。可選的遊戲不走這裡，改開虛擬螢幕
@@ -1322,24 +1439,20 @@ CenteredGridView {
 
         onAccepted: {
             // §VR-LAUNCHER：子行程帶 --takeover。融合清單把按下時選的 VR／虛擬螢幕一起帶去
+            var appId = targetAppId
             if (appGrid.streamInChild()) {
-                appGrid.vrLaunchFn(targetAppName, true, playVr, targetAppId)()
+                var appName = targetAppName
+                var vr = playVr
+                appGrid.launchWhenHostAwake(function() {
+                    appGrid.vrLaunchFn(appName, true, vr, appId)()
+                })
                 return
             }
 
             // 以 takeover=true 重新呼叫 launch
-            // §REVIEW-1215 R051：以 appId 反查目前列號，清單重排後才不會接管／啟動錯的 App
-            var idx = appGrid.resolveAppIndexOrWarn(targetAppId)
-            if (idx < 0) {
-                return
-            }
-            var component = Qt.createComponent("StreamSegue.qml")
-            var segue = component.createObject(stackView, {
-                                                   "appName": appModel.nameAt(idx),
-                                                   "session": appModel.createSessionForApp(idx, true),
-                                                   "isResume": false
-                                               })
-            stackView.push(segue)
+            appGrid.launchWhenHostAwake(function() {
+                appGrid.pushStream(appId, true, false)
+            })
         }
     }
 

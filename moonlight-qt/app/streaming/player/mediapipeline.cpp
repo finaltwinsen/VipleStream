@@ -95,6 +95,11 @@ uint64_t steadyNowNs()
 struct RangeReader {
     static constexpr int64_t kChunk = 8ll * 1024 * 1024;  // 同 server 的 k_max_chunk
     static constexpr std::chrono::seconds kRetryFor {30};
+    // §HOST-ASLEEP：送了喚醒封包之後從那一刻起改撐這麼久（主機從睡眠醒來到連得上約 35～40 秒）
+    static constexpr std::chrono::seconds kRetryAfterWake {60};
+    // 讀到一半卡這麼久才斷，也當成主機可能睡著了（睡著的主機不會把連線關掉，要等 rw_timeout）。
+    // 馬上斷的多半是 server 關連線，重開一段就好
+    static constexpr std::chrono::seconds kStallBeforeWake {5};
     std::string url;
     AVDictionary* base = nullptr;   // 每一段都用的選項（憑證、逾時…）
     AVIOInterruptCB interrupt = {};
@@ -102,6 +107,27 @@ struct RangeReader {
     int64_t pos = 0;                // 下一個要讀的位置
     int64_t subEnd = 0;             // 這一段的結尾（不含）
     int64_t size = -1;
+    std::function<bool()> wakeHost; // §HOST-ASLEEP：見 MediaOptions::wakeHost
+    bool wakeAsked = false;         // 這一次中斷已經叫過了；再讀到資料才重設（一次中斷只叫一次）
+    int openError = 0;
+
+    // host 有回 HTTP 狀態碼＝它醒著，檔案的問題喚醒也沒用
+    static bool hostAnswered(int e)
+    {
+        return e == AVERROR_HTTP_BAD_REQUEST || e == AVERROR_HTTP_UNAUTHORIZED || e == AVERROR_HTTP_FORBIDDEN ||
+               e == AVERROR_HTTP_NOT_FOUND || e == AVERROR_HTTP_OTHER_4XX || e == AVERROR_HTTP_SERVER_ERROR;
+    }
+
+    void askWake(std::chrono::steady_clock::time_point* giveUp)
+    {
+        if (wakeAsked || !wakeHost || interrupted()) {
+            return;
+        }
+        wakeAsked = true;
+        if (wakeHost()) {
+            *giveUp = std::max(*giveUp, std::chrono::steady_clock::now() + kRetryAfterWake);
+        }
+    }
 
     bool interrupted() const
     {
@@ -124,6 +150,7 @@ struct RangeReader {
         av_dict_set_int(&o, "end_offset", end, 0);
         const int e = avio_open2(&sub, url.c_str(), AVIO_FLAG_READ, &interrupt, &o);
         av_dict_free(&o);
+        openError = e;
         if (e < 0) {
             sub = nullptr;
             return false;
@@ -143,7 +170,8 @@ struct RangeReader {
         RangeReader* r = static_cast<RangeReader*>(opaque);
         // 網路斷一下（頭盔 Wi-Fi 換基地台實測斷 13 秒）不要讓影片壞掉：開不了就每秒再試，最多撐 kRetryFor；
         // 使用者結束或 seek 時 interrupt 會讓這裡馬上返回
-        const auto giveUp = std::chrono::steady_clock::now() + kRetryFor;
+        // §HOST-ASLEEP：主機睡著了的話送一次喚醒封包，並且多等一下（askWake）
+        auto giveUp = std::chrono::steady_clock::now() + kRetryFor;
         for (int attempt = 0;; attempt++) {
             if (r->size > 0 && r->pos >= r->size) {
                 return AVERROR_EOF;
@@ -160,9 +188,13 @@ struct RangeReader {
             }
             if (r->sub == nullptr || r->pos >= r->subEnd) {
                 if (!r->openAt(r->pos)) {
+                    if (!hostAnswered(r->openError)) {
+                        r->askWake(&giveUp);
+                    }
                     if (attempt == 1) {
+                        const auto left = std::chrono::duration_cast<std::chrono::seconds>(giveUp - std::chrono::steady_clock::now());
                         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] lost the PC's shared folder at %lld, retrying for up to %d s",
-                                    static_cast<long long>(r->pos), static_cast<int>(kRetryFor.count()));
+                                    static_cast<long long>(r->pos), static_cast<int>(std::max<int64_t>(left.count(), 0)));
                     }
                     continue;
                 }
@@ -171,10 +203,15 @@ struct RangeReader {
                 }
             }
             const int want = static_cast<int>(std::min<int64_t>(n, r->subEnd - r->pos));
+            const auto readStart = std::chrono::steady_clock::now();
             const int got = avio_read_partial(r->sub, buf, want);
             if (got > 0) {
                 r->pos += got;
+                r->wakeAsked = false;
                 return got;
+            }
+            if (std::chrono::steady_clock::now() - readStart >= kStallBeforeWake) {
+                r->askWake(&giveUp);
             }
             avio_closep(&r->sub);  // 這一段斷了或讀完了：下一圈從目前位置再開一段
         }
@@ -283,6 +320,7 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             in.reader = new RangeReader();
             in.reader->url = url;
             in.reader->interrupt = in.fmt->interrupt_callback;
+            in.reader->wakeHost = m_Opt.wakeHost;  // §HOST-ASLEEP
             av_dict_set(&in.reader->base, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&in.reader->base, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
             // §REVIEW-1215 R056：不修——已知已配對端點這裡設 tls_verify=0，中間人可用自簽憑證冒充 host 並取得用戶端配對憑證；

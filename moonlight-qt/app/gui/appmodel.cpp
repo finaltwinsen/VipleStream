@@ -8,13 +8,17 @@
 // VipleStream H.4 v1.2.119: poll-loop in requestSteamSwitch needs these.
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMetaObject>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QSettings>
+#include <QTcpSocket>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
@@ -101,6 +105,89 @@ QString AppModel::vrUnavailableReason()
         return tr("%1 is offline.").arg(m_Computer->name);
     }
     return QString();
+}
+
+int AppModel::appIdAt(int index) const
+{
+    return index >= 0 && index < m_VisibleApps.count() ? m_VisibleApps.at(index).id : 0;
+}
+
+QString AppModel::hostUuid() const
+{
+    QReadLocker lock(&m_Computer->lock);
+    return m_Computer->uuid;
+}
+
+int AppModel::hostLostState() const
+{
+    QReadLocker lock(&m_Computer->lock);
+    if (m_Computer->state == NvComputer::CS_OFFLINE) {
+        return 1;
+    }
+    return m_Computer->pairState == NvComputer::PS_NOT_PAIRED ? 2 : 0;
+}
+
+int AppModel::checkHostResponding()
+{
+    NvAddress address;
+    uint16_t port = 0;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        // 只能走 relay 的主機本來就直連不到
+        if (m_Computer->onlineViaRelay || m_Computer->activeAddress.isNull()) {
+            return 0;
+        }
+        address = m_Computer->activeAddress;
+        port = m_Computer->activeHttpsPort != 0 ? m_Computer->activeHttpsPort : address.port();
+    }
+
+    static int s_LastToken = 0;
+    const int token = ++s_LastToken;
+    QPointer<AppModel> self(this);
+    QThreadPool::globalInstance()->start([self, token, address, port]() {
+        // 只做 TCP 連線，不做 TLS 與 /serverinfo：睡著的主機連 SYN 都不會回，這樣就分得出來，而且只花一趟往返
+        QElapsedTimer total;
+        total.start();
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+            QElapsedTimer thisTry;
+            thisTry.start();
+            QTcpSocket socket;
+            socket.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));  // 同 NvHTTP
+            socket.connectToHost(address.address(), port);
+            ok = socket.waitForConnected(2000);
+            socket.abort();
+            if (!ok && attempt == 0 && thisTry.elapsed() < 700) {
+                // 馬上就失敗（換基地台的瞬間沒有路由）：隔一下再試，不要兩次都落在同一個空檔
+                QThread::msleep(700);
+            }
+        }
+        const qint64 elapsedMs = total.elapsed();
+        QMetaObject::invokeMethod(qApp, [self, token, address, ok, elapsedMs]() {
+            if (self) {
+                self->hostCheckDone(token, address, ok, elapsedMs);
+            }
+        }, Qt::QueuedConnection);
+    });
+    return token;
+}
+
+void AppModel::hostCheckDone(int token, const NvAddress& checked, bool responding, qint64 elapsedMs)
+{
+    QString name;
+    bool moved;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        name = m_Computer->name;
+        // 確認的這幾秒裡輪詢換到別的位址（回到區網、離開區網）：剛剛試的已經不是要連的那一個
+        moved = m_Computer->state == NvComputer::CS_ONLINE && !(m_Computer->activeAddress == checked);
+    }
+    qInfo().noquote() << "[VIPLE-UI-HOST] check before launch host=" + name << (responding ? "answered" : "no answer")
+                      << "ms=" + QString::number(elapsedMs) << (!responding && moved ? "(address changed meanwhile)" : "");
+    if (!responding && (moved || !m_ComputerManager->markHostUnreachable(m_Computer))) {
+        responding = true;
+    }
+    emit hostCheckFinished(token, responding);
 }
 
 int AppModel::getRunningAppId()
@@ -689,7 +776,7 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // signal the UI so we can go back to the PC view.
     if (state == NvComputer::CS_OFFLINE ||
             pairState == NvComputer::PS_NOT_PAIRED) {
-        emit computerLost();
+        emit computerLost(state == NvComputer::CS_OFFLINE);
         return;
     }
 

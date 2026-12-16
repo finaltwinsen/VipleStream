@@ -54,6 +54,9 @@ struct MediaOptions {
     // V3：host 的媒體端點用配對憑證（client 端 TLS 憑證與私鑰檔）
     std::string tlsCertFile;
     std::string tlsKeyFile;
+    // §HOST-ASLEEP：host 分享的檔案讀到一半連不上（可能睡著了）時呼叫，送喚醒封包。回傳 true＝送了，重試久一點。
+    // 空＝沒辦法喚醒。從讀取執行緒呼叫，不可卡住
+    std::function<bool()> wakeHost;
 };
 
 struct MediaInfo {

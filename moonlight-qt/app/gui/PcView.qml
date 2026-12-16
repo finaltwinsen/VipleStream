@@ -55,6 +55,7 @@ CenteredGridView {
         // §UI-MENU-1201：換頁（進 App 清單、設定、串流）時把開著的選單關掉，回來時不會殘留
         closeOpenMenu("page-hidden")
         hostWaitDialog.cancelWait("page-hidden")
+        hostOfflineDialog.close()
     }
 
     // ── §UI-MENU-1201：右鍵選單的開關集中在這裡 ───────────────────────────────────────────
@@ -100,13 +101,17 @@ CenteredGridView {
         return !VrLauncher.available && !VrLauncher.shellActive && !VrLauncher.vrMode
     }
 
-    function pushAppView(st, showHidden) {
+    // listOnly（§HOST-ASLEEP）：只回到清單，不要自動開直接啟動的 app
+    function pushAppView(st, showHidden, listOnly) {
         var component = Qt.createComponent("AppView.qml")
         // §UI-HIDE-SELF：主機頁的序號要換成 ComputerManager 的序號（AppModel 用完整清單）
         // hostClickMs：雙擊主機時第二下不要在 App 清單上開 app（見 AppView.clickTooSoon）
         var props = {"computerIndex": st.managerIndex, "objectName": st.name, "hostClickMs": Date.now()}
         if (showHidden) {
             props.showHiddenGames = true
+        }
+        if (listOnly) {
+            props.showGames = true
         }
         var appView = component.createObject(stackView, props)
         stackView.push(appView)
@@ -144,6 +149,8 @@ CenteredGridView {
                                                "hostStateFn": function(u) { return computerModel.hostState(u) },
                                                "pageFactory": createPage,
                                                "showToast": showToast,
+                                               // §HOST-ASLEEP：喚醒後照平常點主機的流程（桌面模式＝接著開桌面）
+                                               "showOffline": function(u) { showHostOffline(u, null, "desktop-launch") },
                                                "showError": function(text) {
                                                    errorDialog.text = text
                                                    errorDialog.helpText = ""
@@ -152,6 +159,35 @@ CenteredGridView {
                                            })
         // 不跑轉場動畫：轉場那 200 ms 沒有意義，而且連線畫面本來就是過場
         stackView.push(segue, StackView.Immediate)
+    }
+
+    // §HOST-ASLEEP（2026-12-17）：使用者在這台主機的頁面（遊戲清單、影片頁、桌面模式的連線畫面）時它離線了。那一頁先
+    // 回到主機清單，再呼叫這裡說明並問要不要喚醒。不自動喚醒：頭盔放著不管時，主機會一睡著就被叫醒、永遠睡不了。
+    // returnToApps：非 null＝喚醒後回到遊戲清單（{showHidden}）；null＝照平常點主機的流程
+    function showHostOffline(uuid, returnToApps, why) {
+        var st = computerModel.hostState(uuid)
+        if (!st.found) {
+            return
+        }
+        console.warn("[VIPLE-UI-HOST] host went offline host=" + st.name + " on=" + why + " wakeable=" + st.wakeable)
+        hostOfflineDialog.uuid = uuid
+        hostOfflineDialog.hostName = st.name
+        hostOfflineDialog.wakeable = st.wakeable
+        hostOfflineDialog.returnToApps = returnToApps
+        hostOfflineDialog.open()
+    }
+
+    // §HOST-ASLEEP：喚醒之後回到那台的遊戲清單。不走 activateHost：桌面模式會直接開串流，遊戲清單也會自動開直接啟動的
+    // app——使用者是在清單上被打斷的，要回到清單自己選
+    function returnToAppList(uuid, returnToApps) {
+        var st = computerModel.hostState(uuid)
+        if (st.found && st.online && st.paired && st.serverSupported) {
+            console.warn("[VIPLE-UI-HOST] back to the app list host=" + st.name)
+            pushAppView(st, returnToApps.showHidden === true, true)
+        }
+        else {
+            activateHost(uuid, "after-wait")
+        }
     }
 
     // 點主機卡片（滑鼠左鍵、觸控、Enter、手把 A、橫幅）一律走這裡。不會打開右鍵選單
@@ -933,11 +969,13 @@ CenteredGridView {
         property bool waiting: false
         property bool woke: false
         property double startMs: 0
+        property var returnToApps: null   // §HOST-ASLEEP：見 showHostOffline()
         readonly property int unknownTimeoutMs: 15000
         readonly property int wakeTimeoutMs: 120000
 
-        function startWait(hostUuid, st) {
+        function startWait(hostUuid, st, backToApps) {
             uuid = hostUuid
+            returnToApps = backToApps || null
             hostName = st.name
             woke = false
             startMs = Date.now()
@@ -990,7 +1028,15 @@ CenteredGridView {
                     close()
                 }
                 var id = uuid
-                Qt.callLater(function() { pcGrid.activateHost(id, "after-wait") })
+                var apps = returnToApps
+                Qt.callLater(function() {
+                    if (apps) {
+                        pcGrid.returnToAppList(id, apps)
+                    }
+                    else {
+                        pcGrid.activateHost(id, "after-wait")
+                    }
+                })
                 return
             }
             if (st.statusUnknown) {
@@ -1034,6 +1080,89 @@ CenteredGridView {
                 if (hostWaitDialog.waiting) {
                     hostWaitDialog.update(computerModel.hostState(hostWaitDialog.uuid))
                 }
+            }
+        }
+    }
+
+    // §HOST-ASLEEP：主機離線的說明（見 showHostOffline）。自己放按鈕：NavigableMessageDialog 只有系統的標準按鈕，沒有「喚醒」。
+    // 雷射點按鈕、方向鍵與 A 跟 AppView 的 playChoiceDialog 同一套；B／Esc 關閉，點外面不關（雷射很容易點到外面）
+    NavigableDialog {
+        id: hostOfflineDialog
+        closePolicy: Popup.CloseOnEscape
+        focus: true
+
+        property string uuid: ""
+        property string hostName: ""
+        property bool wakeable: false
+        property var returnToApps: null
+        property bool chosen: false
+
+        function wake() {
+            // Return 與 Button 的預設啟動可能各送一次 clicked，只收第一次
+            if (chosen) {
+                return
+            }
+            chosen = true
+            var id = uuid
+            var apps = returnToApps
+            close()
+            Qt.callLater(function() {
+                var st = computerModel.hostState(id)
+                if (st.found) {
+                    // 這段時間主機已經自己上線的話，startWait 會馬上繼續、不送喚醒封包
+                    hostWaitDialog.startWait(id, st, apps)
+                }
+            })
+        }
+
+        onOpened: {
+            chosen = false
+            var button = wakeable ? offlineWakeButton : offlineCloseButton
+            // 上次關閉時就有焦點的話，forceActiveFocus() 不會重畫焦點框。先放掉再給
+            button.focus = false
+            button.forceActiveFocus(Qt.TabFocus)
+        }
+
+        ColumnLayout {
+            spacing: 12
+
+            Label {
+                Layout.maximumWidth: 480
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText   // 主機名稱來自網路
+                text: hostOfflineDialog.wakeable
+                      ? qsTr("%1 is offline. It may have gone to sleep.").arg(hostOfflineDialog.hostName)
+                      : qsTr("%1 is offline. Make sure it is turned on and connected to the network.").arg(hostOfflineDialog.hostName)
+            }
+
+            Button {
+                id: offlineWakeButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                Layout.minimumWidth: 320
+                visible: hostOfflineDialog.wakeable
+                focusPolicy: Qt.TabFocus
+                text: qsTr("Wake PC")
+                KeyNavigation.down: offlineCloseButton
+                KeyNavigation.right: offlineCloseButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: hostOfflineDialog.wake()
+            }
+
+            Button {
+                id: offlineCloseButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                Layout.minimumWidth: 320
+                focusPolicy: Qt.TabFocus
+                flat: hostOfflineDialog.wakeable
+                text: qsTr("Close")
+                KeyNavigation.up: offlineWakeButton
+                KeyNavigation.left: offlineWakeButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: hostOfflineDialog.close()
             }
         }
     }

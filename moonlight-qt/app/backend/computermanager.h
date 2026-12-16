@@ -293,6 +293,14 @@ public:
     // Safe to call with a uuid that has no active thread (no-op).
     void notifyExplicitWake(const QString& uuid);
 
+    // §HOST-ASLEEP：開串流前的確認連不上這台（AppModel::checkHostResponding）。輪詢最多要再等十幾秒才會發現，這裡先標成
+    // 離線並通知介面：不標的話，喚醒流程看到的還是「上線」，不送喚醒封包、馬上彈回遊戲清單。
+    // 回傳 false＝這段時間已經改走 relay，不算連不上
+    bool markHostUnreachable(NvComputer* computer);
+
+    // §HOST-ASLEEP：目前打開的是這台主機的遊戲清單或影片頁（空字串＝沒有）。見 uiactivity.h
+    Q_INVOKABLE void setOpenHost(const QString& uuid);
+
 signals:
     void computerStateChanged(NvComputer* computer);
 

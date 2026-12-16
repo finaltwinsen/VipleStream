@@ -420,6 +420,56 @@ Item {
         target: ComputerManager
         function onComputerStateChanged() {
             videoView.refreshHosts()
+            videoView.leaveIfHostOffline()
+        }
+    }
+
+    // §HOST-ASLEEP（2026-12-17）：鎖定的主機離線（多半是閒置睡著了）。跟遊戲清單一樣回到主機清單說明、問要不要喚醒；
+    // 原本停在打不開的檔案清單上，只有點下去才看到錯誤。只在正在看這台的分頁時做：本機檔案、YouTube 分頁用不到它。
+    // 播放中不做：那時由播放器自己送喚醒封包（streaming/player），輪詢也停著
+    function leaveIfHostOffline() {
+        if (!hostScoped || !scopedOpened || VrLauncher.running || tabs.currentIndex !== tabPc
+                || videoView.StackView.status !== StackView.Active || hostOnline(scopedHostUuid) !== false) {
+            return
+        }
+        hostRequest++
+        deleteFileDialog.close()
+        newFolderDialog.close()
+        fileMenu.close()
+        var uuid = scopedHostUuid
+        var view = videoView.StackView.view
+        view.pop(null)   // 跳過底下那台主機的遊戲清單，直接到主機清單
+        var page = view.currentItem
+        if (page && page.showHostOffline) {
+            page.showHostOffline(uuid, {"showHidden": false}, "video")
+        }
+    }
+
+    // true／false；不在清單裡（解除配對、刪除）回 undefined
+    function hostOnline(uuid) {
+        for (var i = 0; i < hostsModel.count; i++) {
+            if (hostsModel.get(i).hostIdx === uuid) {
+                return hostsModel.get(i).online
+            }
+        }
+        return undefined
+    }
+
+    // §HOST-ASLEEP：在 PC 分頁看某台主機的檔案時，讓主機知道有人在用（見 backend/uiactivity.h）
+    function updateOpenHost() {
+        if (videoView.StackView.status === StackView.Active) {
+            ComputerManager.setOpenHost(tabs.currentIndex === tabPc ? hostIndex : "")
+        }
+    }
+    onHostIndexChanged: updateOpenHost()
+
+    Connections {
+        target: VrLauncher
+        function onRunningChanged() {
+            if (!VrLauncher.running) {
+                videoView.refreshHosts()
+                videoView.leaveIfHostOffline()
+            }
         }
     }
 
@@ -542,16 +592,20 @@ Item {
             }
             hostEntryList.forceActiveFocus(Qt.TabFocus)
             SdlGamepadKeyNavigation.setScrollMode(true)
+            updateOpenHost()
+            Qt.callLater(leaveIfHostOffline)   // 被設定頁蓋住時離線的
             return
         }
         var t = VrLauncher.devVideoTab >= 0 ? VrLauncher.devVideoTab : viewSettings.tab
         tabs.currentIndex = t >= 0 && t < tabs.count ? t : tabHeadset
         tabs.forceActiveFocus(Qt.TabFocus)
         SdlGamepadKeyNavigation.setScrollMode(true)
+        updateOpenHost()
     }
 
     StackView.onDeactivating: {
         SdlGamepadKeyNavigation.setScrollMode(false)
+        ComputerManager.setOpenHost("")   // §HOST-ASLEEP
     }
 
     // 手把的搖桿上下／LB／RB（SdlGamepadKeyNavigation 的捲動模式）：捲目前這個分頁看得到的清單（瀏覽器分頁＝捲網頁）。
@@ -712,6 +766,8 @@ Item {
                 if (VrLauncher.devVideoTab < 0 && !videoView.hostScoped) {
                     viewSettings.tab = currentIndex
                 }
+                videoView.updateOpenHost()
+                Qt.callLater(videoView.leaveIfHostOffline)   // §HOST-ASLEEP：在別的分頁時主機睡著了
             }
             Keys.onDownPressed: {
                 if (tabs.currentIndex === videoView.tabYouTube && browserLoader.item) {

@@ -9,6 +9,7 @@
 
 #include "settings/mappingmanager.h"
 #include "backend/hidprobe.h"   // §HID-PROBE
+#include "backend/uiactivity.h" // §HOST-ASLEEP
 
 // §HID-PROBE：enable() 因 SDL_InitSubSystem 失敗而放棄時記一筆，讓 getConnectedGamepads()
 // 的「未 enable 就呼叫」斷言只對真正的程式錯誤觸發（審查建議）。本類別是 QML 單例。
@@ -22,6 +23,7 @@ static constexpr Uint32 EXTERNAL_SCROLL_HOLD_MS = 300;
 void SdlGamepadKeyNavigation::noteExternalScroll()
 {
     s_ExternalScrollTicks = SDL_GetTicks();
+    UiActivity::noteInput();  // §HOST-ASLEEP：VR 介面直接改 contentY，沒有 Qt 事件可以看
 }
 
 // §PERF-1113 A31：見標頭的 setSuppressed()
@@ -302,6 +304,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
                 // §UI-SCROLL：LB 往上、RB 往下捲大半頁（只在按下那一刻、只在 Tab 導覽模式）
                 if ((m_UiNavMode || m_ScrollMode) && type == QEvent::Type::KeyPress) {
+                    UiActivity::noteInput();  // §HOST-ASLEEP：捲動不會變成 Qt 事件
                     emit scrollRequested(event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ?
                                              SCROLL_BUTTON_PAGES : -SCROLL_BUTTON_PAGES);
                 }
@@ -441,6 +444,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         }
 
         if (pages > 0.0) {
+            UiActivity::noteInput();  // §HOST-ASLEEP
             emit scrollRequested(scrollAxis > 0 ? pages : -pages);
         }
     }

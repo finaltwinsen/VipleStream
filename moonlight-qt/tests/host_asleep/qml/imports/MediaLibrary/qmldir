@@ -1,0 +1,2 @@
+module MediaLibrary
+singleton MediaLibrary 1.0 MediaLibrary.qml

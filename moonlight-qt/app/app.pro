@@ -331,6 +331,8 @@ SOURCES += \
     backend/nvhttp.cpp \
     backend/nvpairingmanager.cpp \
     backend/computermanager.cpp \
+    backend/uiactivity.cpp \
+    backend/hostwake.cpp \
     backend/logdrop.cpp \
     backend/logredactor.cpp \
     backend/boxartmanager.cpp \
@@ -454,6 +456,9 @@ HEADERS += \
     backend/nvhttp.h \
     backend/nvpairingmanager.h \
     backend/computermanager.h \
+    backend/uiactivity.h \
+    backend/pointeractivitygate.h \
+    backend/hostwake.h \
     backend/logdrop.h \
     backend/logdrop_policy.h \
     backend/logdrop_exitmark.h \
