@@ -46,6 +46,7 @@ extern "C" {
 #include "video.h"
 #include "video_probe_cache_2d.h"
 #include "pyrowave_encode.h"
+#include "qsv_rebuild_policy.h"
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_loss_idr_gate.h"
 #include "vr/vr_bridge.h"
@@ -3193,7 +3194,8 @@ namespace video {
     void *channel_data,
     int *qsv_rebuild_kbps = nullptr,
     int *applied_kbps = nullptr,
-    fps_change_state_t *fps_state = nullptr
+    fps_change_state_t *fps_state = nullptr,
+    std::shared_ptr<platf::img_t> *carry_img = nullptr
   ) {
     // §QSV-ABR：上一輪因為碼率改變而重建時，用那個碼率建立，不要回到 session 起始碼率又被調降一次。
     if (qsv_rebuild_kbps && *qsv_rebuild_kbps > 0) {
@@ -3359,6 +3361,18 @@ namespace video {
       if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
         return;
       }
+    }
+    // §ENC-REBUILD-CARRY（2026-12-16）：同一個顯示器上重建編碼器（QuickSync 改碼率、§FPS-CHANGE 改幀率）時擷取沒有重來，
+    // 桌面靜止就不會有新影像，新的編碼器會一直重編上面那張全黑的佔位圖，到畫面有變化才恢復——client 看到的是整個畫面黑掉。
+    // 實測：Intel UHD 主機經 VPN 串流，丟包後 ABR 連續調碼率，一分鐘重建 25 次，畫面反覆變黑。
+    // 所以把上一個編碼器最後編的那張影像帶過來先放進去；顯示器重新初始化時外層會清掉（舊顯示器的影像不能再用）。
+    if (carry_img && *carry_img) {
+      if (session->convert(**carry_img)) {
+        BOOST_LOG(warning) << "[VIPLE-ENC-CARRY] could not reuse the last captured image for the rebuilt encoder";
+        carry_img->reset();
+        return;
+      }
+      BOOST_LOG(info) << "[VIPLE-ENC-CARRY] rebuilt encoder starts from the last captured image";
     }
 
     // §FPS-CHANGE（2026-12-14）：桌面串流中途收到 0x5504。原本 framerateX100 > 0（Android 一律送）時只改了 config.framerate 與
@@ -3949,7 +3963,8 @@ namespace video {
         }
       }
       // §QSV-ABR：到時間就用最後一個待套用的碼率重建（離開 encode_run，外層迴圈會照 *qsv_rebuild_kbps 建新的編碼器）
-      if (qsv_pending_kbps > 0 && std::chrono::steady_clock::now() - encoder_created_at >= std::chrono::seconds {2}) {
+      // 12-16：回升改成夠大一步才重建（qsv_rebuild_policy.h），不再每一步都重建。
+      if (qsv_rebuild::due(config.bitrate, qsv_pending_kbps, (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - encoder_created_at).count())) {
         *qsv_rebuild_kbps = qsv_pending_kbps;
         BOOST_LOG(info) << "[VIPLE-ABR] quicksync: rebuilding the encoder at " << qsv_pending_kbps << " kbps";
         return;
@@ -4100,6 +4115,9 @@ namespace video {
           }
           frame_timestamp = img->frame_timestamp;
           vr_repeated = false;
+          if (carry_img && !disp->is_event_driven()) {
+            *carry_img = img;  // §ENC-REBUILD-CARRY：編碼器重建時從這一張接著（只給輪詢式的桌面擷取）
+          }
           if (config.captureSource == 1 || config.captureSource == 2) {
             vr_last_img_meta = img->vr;  // §C.4：display_vr_t／display_palvr_t 帶來的 renderPose／epoch
           }
@@ -4774,10 +4792,12 @@ namespace video {
     int qsv_rebuild_kbps = 0;  // §QSV-ABR：QuickSync 因碼率改變而重建時，下一個編碼器用的碼率
     int applied_kbps = 0;  // §REVIEW-1204：最後一次真的套用的碼率（0＝還沒改過），編碼器重建時沿用
     fps_change_state_t fps_state;  // §FPS-CHANGE：0x5504 改過的幀率，編碼器重建／顯示器 reinit 時沿用
+    std::shared_ptr<platf::img_t> carry_img;  // §ENC-REBUILD-CARRY：上一個編碼器最後編的影像（同一個顯示器上重建時沿用）
 
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
       if (ref->reinit_event.peek()) {
+        carry_img.reset();  // §ENC-REBUILD-CARRY：顯示器要重建，舊影像不能留（擷取端在等所有影像放手）
         std::this_thread::sleep_for(20ms);
         continue;
       }
@@ -4832,8 +4852,12 @@ namespace video {
         channel_data,
         &qsv_rebuild_kbps,
         &applied_kbps,
-        &fps_state
+        &fps_state,
+        &carry_img
       );
+      if (ref->reinit_event.peek()) {
+        carry_img.reset();
+      }
       if (shutdown_event->peek() || !images->running()) {
         break;
       }
