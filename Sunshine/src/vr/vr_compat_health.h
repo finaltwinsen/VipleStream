@@ -247,6 +247,33 @@ namespace vr::compat {
     return o;
   }
 
+  // ── 有沒有人在串流 ──────────────────────────────────────────────────────
+  //
+  // 沒有串流場次時（client 斷線、等它接回來）server 不收幀，幀齡會一直變大而遊戲照樣在交幀，看起來跟擷取壞掉一模一樣。
+  // 12-17 Little Nightmares VR：頭盔的網路斷線，10 秒後遊戲被關掉，還記成一卡一眼失敗。沒有場次時一律不判，
+  // 接回來之後停幀時間從接回來那一刻算起。
+
+  struct watch_track_t {
+    int64_t since_ms = -1;  ///< 現在這一段「有場次」從哪個時刻開始（-1＝現在沒有）
+  };
+
+  /// 每次輪詢呼叫一次。回傳已經連續有場次多久（毫秒）；現在沒有場次回 -1
+  inline int64_t watch_step(watch_track_t &t, int64_t now_ms, bool streaming) {
+    if (!streaming) {
+      t.since_ms = -1;
+      return -1;
+    }
+    if (t.since_ms < 0) {
+      t.since_ms = now_ms;
+    }
+    return std::max<int64_t>(0, now_ms - t.since_ms);
+  }
+
+  /// 幀齡最多只算「有場次」的這一段；沒有場次回 -1（不判）。-1（還沒有幀）照舊
+  inline int64_t watched_age(int64_t age_ms, int64_t watched_ms) {
+    return watched_ms < 0 ? -1 : std::min(age_ms, watched_ms);
+  }
+
   /// 停幀的現況：停了多久、這次適用哪個門檻、看起來是不是擷取端的問題
   struct stall_view_t {
     int64_t paused_ms = -1;  ///< 最久沒有新幀的那一條串流停了多久（-1＝還沒有幀）

@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <utility>
 
 // lib includes
@@ -48,6 +49,7 @@ namespace stream {
   bool peer_address_is_far(const std::string &address);
 
   namespace session {
+    extern std::atomic_uint running_sessions;  ///< 正在跑的場次數（2D 與 VR 都算）；只讀，定義在 stream.cpp
     enum class state_e : int {
       STOPPED,  ///< The session is stopped
       STOPPING,  ///< The session is stopping

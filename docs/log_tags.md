@@ -3573,6 +3573,8 @@ client:
 [VIPLE-VR-COMPAT] hello_timeout appid=<id> not recorded: the game was still running when the wait ended (…) - the next launch tries the same step again   (warning)
 [VIPLE-VR-COMPAT] frames paused appid=<id> step=<dual|runtime> for <n> s (game submitting=<yes|no|unknown>) - waiting up to <30|120> s
 [VIPLE-VR-COMPAT] frames resumed appid=<id> step=<dual|runtime>
+[VIPLE-VR-COMPAT] no stream session appid=<id> - frame checks paused until a client is back
+[VIPLE-VR-COMPAT] stream session is back appid=<id> - frame checks resumed
 [VIPLE-VR-COMPAT] captured frames stalled (<n> s without a new frame) (step runtime is the last one here and the game is still running - not ending the session)   (warning)
 [VIPLE-VR-COMPAT] not launching appid=<id>: <name> cannot start in VR on this host: … (on the cannot-start-in-VR list for this platform)   (warning)
 [VIPLE-VR-DUAL] decision single appid=<id> reason=this game is not suited to one GPU per eye (<name>: …)

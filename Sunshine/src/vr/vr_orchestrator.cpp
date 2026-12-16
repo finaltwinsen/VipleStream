@@ -24,6 +24,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"  // §PALVR-DESKTOP-RESTORE：rtsp_stream::session_count()
+#include "src/stream.h"  // 健康檢查：現在有沒有場次（running_sessions）
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
@@ -1021,6 +1022,9 @@ namespace vr::orchestrator {
       bool healthy = false;  ///< 已經記過可用
       bool active_failed = false;  ///< 接上之後的判斷已經失敗過（只處理一次）
       bool floor_noted = false;  ///< 最底那一步的「沒有幀／全黑」已經記過 log
+      ::vr::compat::watch_track_t watch_track;  ///< 現在有沒有人在串流（沒有就不判停幀）
+      int64_t watched_ms = -1;  ///< 已經連續有場次多久（-1＝現在沒有）
+      bool unwatched_logged = false;
       ::vr::compat::submit_track_t submit_track;  ///< 遊戲有沒有在交幀（runtime 戳記的 tick 有沒有前進）
       bool stall_noted = false;  ///< 最底那一步的停幀（frames_stalled）已經記過；幀回來就清掉
       bool stall_pause_logged = false;  ///< 這一段停幀已經印過「還在等」；幀回來就清掉
@@ -1058,6 +1062,9 @@ namespace vr::orchestrator {
         healthy = false;
         active_failed = false;
         floor_noted = false;
+        watch_track = {};
+        watched_ms = -1;
+        unwatched_logged = false;
         submit_track = {};
         stall_noted = false;
         stall_pause_logged = false;
@@ -1334,16 +1341,30 @@ namespace vr::orchestrator {
         black_fps_prev_ms = now_ms;
         black_fps_prev_frames = pushed_now.frames;
 
+        // 不用 rtsp_stream::session_count()：它會順便 join 結束的場次，可能反過來等這條執行緒
+        watched_ms = watch_step(watch_track, now_ms, stream::session::running_sessions.load(std::memory_order_relaxed) > 0);
+        if (watched_ms < 0) {
+          if (!unwatched_logged && game_alive) {
+            unwatched_logged = true;
+            BOOST_LOG(info) << "[VIPLE-VR-COMPAT] no stream session appid=" << appid << " - frame checks paused until a client is back";
+          }
+          return out;
+        }
+        if (unwatched_logged) {
+          unwatched_logged = false;
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] stream session is back appid=" << appid << " - frame checks resumed";
+        }
+
         active_obs_t o;
-        o.since_hello_ms = now_ms;
+        o.since_hello_ms = watched_age(now_ms, watched_ms);
         o.game_alive = game_alive;
         o.streamed_ms = platf::linux_vr::capture_any_streamed_ms();
-        o.any_frame_age_ms = platf::linux_vr::capture_any_frame_age_ms();
+        o.any_frame_age_ms = watched_age(platf::linux_vr::capture_any_frame_age_ms(), watched_ms);
         o.dual_layer = running_dual_layer();
         o.dual_degraded = dual_degraded;
         if (o.dual_layer) {
-          o.eye0_frame_age_ms = platf::linux_vr::capture_frame_age_ms(0);
-          o.eye1_frame_age_ms = platf::linux_vr::capture_frame_age_ms(1);
+          o.eye0_frame_age_ms = watched_age(platf::linux_vr::capture_frame_age_ms(0), watched_ms);
+          o.eye1_frame_age_ms = watched_age(platf::linux_vr::capture_frame_age_ms(1), watched_ms);
         }
         o.eye1_streamed_ms = platf::linux_vr::capture_streamed_ms(1);
         o.split_reports = split_seen;
@@ -2237,8 +2258,10 @@ namespace vr::orchestrator {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
           // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
-          const int64_t age = compat.running_dual_layer() ? lvr::capture_frame_age_ms(1) : -1;
-          if (compat.running_dual_layer() && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
+          // 沒有人在串流時兩條都停（watched_age 回 -1，不判）
+          const int64_t age = compat.running_dual_layer() ? ::vr::compat::watched_age(lvr::capture_frame_age_ms(1), compat.watched_ms) : -1;
+          if (compat.running_dual_layer() &&
+              ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), ::vr::compat::watched_age(lvr::capture_frame_age_ms(0), compat.watched_ms))) {
             gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
             break;
           }
@@ -2875,8 +2898,10 @@ namespace vr::orchestrator {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
           // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
-          const int64_t age = compat.running_dual_layer() ? lvr::capture_frame_age_ms(1) : -1;
-          if (compat.running_dual_layer() && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
+          // 沒有人在串流時兩條都停（watched_age 回 -1，不判）
+          const int64_t age = compat.running_dual_layer() ? ::vr::compat::watched_age(lvr::capture_frame_age_ms(1), compat.watched_ms) : -1;
+          if (compat.running_dual_layer() &&
+              ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), ::vr::compat::watched_age(lvr::capture_frame_age_ms(0), compat.watched_ms))) {
             gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
             break;
           }

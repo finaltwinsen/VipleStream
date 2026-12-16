@@ -545,6 +545,29 @@ TEST(VrCompatHealth, FramesStalledUsesLoadingGraceUnlessCaptureSideFault) {
   }
 }
 
+// 12-17：頭盔斷線後 server 不收幀、遊戲照樣交幀，10 秒後被當成擷取壞掉、關掉遊戲
+TEST(VrCompatHealth, NoStallVerdictWhileNobodyIsStreaming) {
+  vc::watch_track_t t;
+  EXPECT_EQ(vc::watch_step(t, 1000, true), 0);
+  EXPECT_EQ(vc::watch_step(t, 61000, true), 60000);
+  EXPECT_EQ(vc::watch_step(t, 62000, false), -1);
+  EXPECT_EQ(vc::watched_age(10000, -1), -1);
+
+  vc::active_obs_t o;
+  o.dual_layer = true;
+  o.streamed_ms = 60000;
+  o.submit_age_ms = 100;
+  o.submit_run_ms = 90000;
+  // 斷線 35 秒後接回來：停幀時間從接回來算，剛接上不判；接上之後真的 10 秒沒幀才判
+  for (const auto &[now, want] : {std::pair {97000, vc::verdict_e::pending}, std::pair {106000, vc::verdict_e::pending}, std::pair {107000, vc::verdict_e::failed}}) {
+    const int64_t w = vc::watch_step(t, now, true);
+    const int64_t age = vc::watched_age(now - 62000, w);
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = age;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, want) << now;
+  }
+  EXPECT_EQ(vc::watched_age(-1, 5000), -1);  // 還沒有幀
+}
+
 TEST(VrCompatHealth, StallViewPicksTheLimitForTheStep) {
   vc::active_obs_t o;
   o.any_frame_age_ms = 12000;
