@@ -405,12 +405,17 @@ namespace {
     uint32_t ep_w = 0;                         // §EP-SKIP：B 上目前的內容是哪一個候選繪圖層寫的（EpFr id；0＝不追蹤，見 viple_layer_ep.inc）
     bool eye_scratch = false;                  // §SBS-CS-SPLIT：左右串寫在同一區的暫存圖（本卡自用、不同步）
     uint64_t cs_writer_pipe = 0;               // §SBS-CS-SPLIT：最近寫入這張暫存圖的 compute pipeline
+    bool ext = false;                          // §DUAL-SHARED：綁的是從別的裝置匯入的記憶體，內容由 viple_layer_shared.inc 從 A 補給 B
+    bool shr_data = false, shr_lay = false;    // §DUAL-SHARED：B 那一份有真的內容；至少轉過 layout（可能只清成透明黑）
+    bool shr_own = false;                      // §DUAL-SHARED：這個裝置自己寫過它，B 有照做（可能只是一部分）
+    uint64_t shr_wf = 0, shr_wns = 0, shr_f = 0, shr_ns = 0, shr_rf = 0;  // §DUAL-SHARED：自己最近整張寫它的幀＋1 與時間、最近一次補的幀＋1 與時間、最近一次讀的幀＋1
   };
   struct View {
     VkImageView b = VK_NULL_HANDLE;
     VkImage image = VK_NULL_HANDLE;
     VkImageUsageFlags usage = 0;  // 影像的 usage（認出 color attachment 用，免得再查一次表）
     uint32_t mip = 0, nm = 1, base = 0, n = 1;
+    bool ext = false;  // Img::ext
     ImgSub ref() const { return {K(image), mip, nm, base, n}; }
   };
   struct RpRec;
@@ -452,6 +457,7 @@ namespace {
     bool wp = false;         // 影子有髒頁追蹤（見 viple_layer_dirty.inc）
     VkDeviceSize map_off = 0, map_size = 0;
     bool host = false, coherent = false, mapped = false;
+    bool ext = false;        // §DUAL-SHARED：從別的裝置匯入的
     int pin = 0;             // 有執行緒正在抄這塊、途中會放掉鎖：不可以釋放
     uint32_t type_b = UINT32_MAX;  // B 那塊的記憶體型別（綁定前核對用，viple_layer_nvk.inc）
   };
@@ -616,6 +622,7 @@ namespace {
     VkDescriptorSet csets[8] {};               // compute 綁定點上每個 set 編號目前綁的 set
     std::vector<std::pair<uint64_t, int>> exec;  // 這條裡面執行過的次級 command buffer（應用程式 CB, 影子槽）
     std::vector<uint64_t> push_imgs;           // push descriptor 目前取樣的影像
+    std::vector<std::pair<uint64_t, uint8_t>> shr_rd;  // §DUAL-SHARED：B 會讀、會寫的匯入影像與旗標 kShr*（到下一次 Begin 才清，不重錄再送也要補）
     VkDescriptorSet gsets[8] {};               // 圖形綁定點上每個 set 編號目前綁的 set
     std::vector<std::pair<uint64_t, VkImageLayout>> lays;  // 這條執行完各影像的 layout（送出時才套用）
     bool has_pipe = false;
@@ -743,6 +750,7 @@ namespace {
     bool full = true;          // arena 裡有這個 set 的全部內容（可以從頭重建一個）
     uint8_t vs_phn = 0;        // 編給 B 時放了空 descriptor 代替的影像（B 上還沒配置、當時不是 B 要畫）；之後 B 真的要畫時改回兩張卡都畫
     uint64_t vs_ph[4] {};
+    std::vector<std::pair<uint32_t, uint64_t>> *shr = nullptr;  // §DUAL-SHARED：哪一格（binding×4096＋elem）是匯入影像
     std::vector<uint32_t> *vs_php = nullptr;  // B 那一份現在是空 descriptor、而且光柵化之前的 stage 看得到的格子（binding×4096＋elem）；改寫成有內容的就拿掉
   };
   struct BPool {  // 第二張卡上的 descriptor pool 與它的 set 的格子；整組換掉、等第二張卡做完再重設
@@ -913,6 +921,8 @@ namespace {
 
     HMap buffers, shaders, samplers, dsls, playouts, rps, pipes, cpools, queues;
     std::unordered_map<uint64_t, Img> images;
+    std::atomic<int> shr_n {0};  // §DUAL-SHARED：目前有幾張匯入影像；0＝所有掛點直接跳過（viple_layer_shared.inc）
+    struct ShrDev *shr = nullptr;
     std::unordered_map<uint64_t, VsLazy> vs_lazy;  // 應用程式的影像 → B 上延後配置的資料
     HMapT<View> views;
     HMapT<DslX *> dslx;        // 應用程式的 descriptor set layout
@@ -1616,6 +1626,20 @@ namespace {
   bool vs_rp(Cb *c, const VkRenderingInfo *info);
   void vs_rp_need(Cb *c, const VkRenderingInfo *info);
   void vs_stats();
+  // §DUAL-SHARED 從別的裝置匯入的影像（viple_layer_shared.inc）
+  inline bool shr_any() { return g.shr_n.load(std::memory_order_relaxed) > 0; }
+  void shr_bind_img(uint64_t key, Img &im);
+  void shr_image_gone();
+  void shr_note(Cb *c, uint64_t key, uint8_t fl);
+  void shr_note_xfer(Cb *c, VkImage src, VkImage dst);
+  void shr_note_push(Cb *c);
+  void shr_note_rp(Cb *c, const VkRenderingInfo *info);
+  void shr_desc_seg(SetRec &r, const uint64_t *A, uint32_t sg, bool fresh);
+  void shr_desc_now(uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *cp);
+  void shr_bind(Cb *c, const BindRec &r);
+  uint32_t shr_sync(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, bool wait_first);
+  void shr_orphan();
+  void shr_destroy();
   // §EP-SKIP 另一眼的前置繪圖層不在 B 畫（viple_layer_ep.inc）
   bool ep_rp(Cb *c, const VkRenderingInfo *info, bool vs_skip);
   void ep_end_rp(Cb *c);
@@ -1648,7 +1672,7 @@ namespace {
   void nvk_rp_no_b(Cb *c, bool dead);
   void nvk_rp_end(Cb *c);
   void nvk_unsplit(Cb *c);
-  void nvk_note_old(const Cb *c, const VkRect2D &area, bool on_b);
+  void nvk_note_old(Cb *c, const VkRect2D &area, bool on_b);
   void nvk_sec_begin(Cb *c, const VkCommandBufferBeginInfo *bi);
   bool nvk_sec_idle(const Cb *s, int slot);
   void nvk_exec_sec(Cb *c, Cb *s, bool b_run);
@@ -3363,6 +3387,7 @@ namespace {
       }
       if (g.dev_b) {
         if (g.B.device_wait) g.B.device_wait(g.dev_b);
+        shr_destroy();  // §DUAL-SHARED：B 做完了（背景執行緒一定會觸發它在等的 timeline），物件還在
         if (g.layer_destroy && g.B.destroy_device) {
           VkDevice db = g.dev_b;
           PFN_vkDestroyDevice db_fn = g.B.destroy_device;
@@ -3611,6 +3636,7 @@ namespace {
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
     if (it != g.images.end() && it->second.eye_scratch) cs_scratch_gone(it->second);
+    if (it != g.images.end() && it->second.ext) shr_image_gone();  // §DUAL-SHARED
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
     if (it != g.images.end() && it->second.layers == 2 && (it->second.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
       g_mvs.n_depc.fetch_sub(1, std::memory_order_relaxed);
@@ -3633,6 +3659,7 @@ namespace {
       const auto &r = ci->subresourceRange;
       const bool vol = im->second.depth > 1 && ci->viewType == VK_IMAGE_VIEW_TYPE_3D;
       v.usage = im->second.usage;
+      v.ext = im->second.ext;
       v.mip = r.baseMipLevel, v.nm = r.levelCount;
       v.base = vol ? 0 : r.baseArrayLayer;
       v.n = vol ? VK_REMAINING_ARRAY_LAYERS : r.layerCount;
@@ -4174,7 +4201,7 @@ namespace {
       } else if (n->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO) {
         e.has_flags = true;
         e.flags = *(const VkMemoryAllocateFlagsInfo *) n;
-      } else if (n->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) {
+      } else if ((int) n->sType == vos::kImportMemoryStype) {  // Linux 是 fd、Windows 是 win32 handle
         e.import = true;
       } else if (n->sType != VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && n->sType != VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO) {
         miss("vkAllocateMemory.pNext");
@@ -4223,14 +4250,17 @@ namespace {
     if (ex.import) {
       // 匯入的記憶體（2026-12-08 Pixel Dungeon VR：同一個行程裡另一個 VkDevice 匯出、繪圖裝置匯入的 1920x1080 fmt=44 影像，
       // 每塊 8847360 位元組；那個裝置做什麼用的沒有查證）：
-      // FD 是第一張卡的記憶體，第二張卡匯入不了。以前第二張卡這裡什麼都不配，綁在它上面的影像／buffer 在第二張卡上沒有記憶體，
+      // handle 指的是第一張卡的記憶體，第二張卡匯入不了。以前第二張卡這裡什麼都不配，綁在它上面的影像／buffer 在第二張卡上沒有記憶體，
       // 第二張卡一用到就 MMU fault（2026-12-08 Xid 13「Graphics SM Warp Exception: MMU Fault」，server 記失敗、之後一律單卡）。
-      // 改成第二張卡配一塊同樣大小的一般記憶體（下面照常配置；匯入的 pNext 本來就不會轉給第二張卡）：第二張卡不再存取無效位址，
-      // 代價是這塊的內容在第二張卡上不同步（另一個裝置寫進去的東西不會出現在第二張卡這一份；選單截圖兩眼看不出差異）。
-      miss("vkAllocateMemory.import_fd");
+      // 改成第二張卡配一塊同樣大小的一般記憶體（下面照常配置；匯入的 pNext 本來就不會轉給第二張卡）：第二張卡不再存取無效位址。
+      // 內容（2026-12-17 §DUAL-SHARED）：那個裝置是解碼影片的，繪圖裝置取樣這些影像；第二張卡這一份沒有人寫，右眼的影片是空的。
+      // 綁在上面的影像記成 Img::ext，第二張卡每次要讀之前由 viple_layer_shared.inc 從第一張卡經主機記憶體補過來。
+      // 匯入的 buffer 不補（還沒看到有人用）。匯入的記憶體不延後配置（下面的 vs_defer_alloc）：延後的話 copy 會整筆跳過。
+      miss("vkAllocateMemory.import");
+      m.ext = true;
       static std::atomic<int> n_imp {0};
       if (n_imp.fetch_add(1) < 8)
-        logfmt("看到 ImportMemoryFd（%llu 位元組）：第二張卡匯入不了，改配一塊一般記憶體讓綁定有效，內容在第二張卡上不同步", (unsigned long long) ci->allocationSize);
+        logfmt("[VIPLE-DUAL-SHARED] imported memory dev#%d size=%llu sType=%d: the second GPU gets plain memory of its own", g.devno, (unsigned long long) ci->allocationSize, vos::kImportMemoryStype);
     }
     if (g.B.alloc_mem && g.dev_b && !nvk_b_dead()) {
       uint32_t bits = 0xFFFFFFFFu;
@@ -4266,7 +4296,7 @@ namespace {
       if (ty == UINT32_MAX) {
         miss("vkAllocateMemory.type");
         if (g.nvk) nvk_give_up("no matching memory type on the second GPU");
-      } else if (ded_img_a && ex.ded.image && !ex.ded.buffer && !ex.has_exp && vs_defer_alloc(ded_img_a, sz, ty)) {
+      } else if (ded_img_a && ex.ded.image && !ex.ded.buffer && !ex.has_exp && !ex.import && vs_defer_alloc(ded_img_a, sz, ty)) {
         // render target 的專屬記憶體：B 上等第一次要用才配（viple_layer_vsave.inc）
       } else {
         void *pn = nullptr;
@@ -4542,7 +4572,7 @@ namespace {
         if (g.B.bind_img(g.dev_b, ii->second.b, it->second.b, off) != VK_SUCCESS) {
           miss("vkBindImageMemory");
           if (g.nvk) nvk_give_up("vkBindImageMemory failed on the second GPU");
-        }
+        } else if (it->second.ext) shr_bind_img(K(img), ii->second);  // §DUAL-SHARED
       }
     }
     return r;
@@ -4683,6 +4713,7 @@ namespace {
       c->mp_side = 2;
       c->mp_eye_side = false;
       c->push_imgs.clear();
+      c->shr_rd.clear();
       c->lays.clear();
       for (auto &x : c->gsets) x = VK_NULL_HANDLE;
       c->b_recording = false;
@@ -6441,6 +6472,7 @@ namespace {
 #include "viple_layer_ep.inc"
 #include "viple_layer_rptime.inc"
 #include "viple_layer_nvk.inc"  // §DUAL-NVK：原生 Vulkan 引擎的分眼
+#include "viple_layer_shared.inc"  // §DUAL-SHARED：從別的裝置匯入的影像
 #include "viple_layer_wd.inc"  // §DUAL-WD：卡住看門狗
 
   struct Hook {

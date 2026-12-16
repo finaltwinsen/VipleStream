@@ -1145,6 +1145,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     }
   }
   if (c && info && g.dev_b) xfb_note_rp(info, rp_do_b && (c->mp_side != 0 || c->q_active > 0));  // 只屬於左眼的層 B 就算 begin 了也不畫
+  if (rp_do_b && shr_any() && (c->mp_side != 0 || c->q_active > 0)) shr_note_rp(c, info);  // §DUAL-SHARED：這個裝置自己畫進匯入的影像
   if (rptime_cfg() && !rp_do_b && c && info && g.A.cmd_begin_rendering) rptime_rp_begin(c, info, true, false);
   if (c && info && c->mvs_vma && g.A.cmd_begin_rendering) {
     VkRenderingInfo ai = *info;

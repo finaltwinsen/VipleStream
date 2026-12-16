@@ -432,6 +432,7 @@ bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const c
 bool vs_xfer(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why) {
   const bool r = vs_xfer0(c, src, dst, dst_layout, why);
   xfb_note_xfer(src, dst, r);
+  if (r && shr_any()) shr_note_xfer(c, src, dst);  // §DUAL-SHARED（viple_layer_shared.inc）
   if (r) ep_xfer(c, src, dst);  // B 照做的 copy：讀了 §EP-SKIP 追蹤中的輸出（viple_layer_ep.inc）
   return r;
 }

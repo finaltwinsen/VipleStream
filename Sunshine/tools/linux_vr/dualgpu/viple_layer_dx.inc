@@ -356,6 +356,7 @@ void note_push_imgs(VkCommandBuffer cb, uint32_t n, const VkWriteDescriptorSet *
     }
   }
   ep_push(c);  // §EP-SKIP（viple_layer_ep.inc）
+  if (shr_any()) shr_note_push(c);  // §DUAL-SHARED
   c->cs_gsets_dirty = true;
 }
 VKAPI_ATTR void VKAPI_CALL PushSet2(VkCommandBuffer cb, const VkPushDescriptorSetInfo *info) {
@@ -495,6 +496,7 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
       c->nvp = nv;
     }
     c->qops.insert(c->qops.end(), s->qops.begin(), s->qops.end());
+    for (auto &x : s->shr_rd) shr_note(c, x.first, x.second);  // §DUAL-SHARED
     int slot = s->cur >= 0 ? s->cur : s->sent_slot;
     if (slot < 0 || slot >= s->ring_n || s->ring_st[slot] == 1) {
       miss("vkCmdExecuteCommands.slot");

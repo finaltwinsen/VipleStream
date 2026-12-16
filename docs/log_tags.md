@@ -454,6 +454,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-QLOG] §S.19 cooldown armed f=N (K.14 pending\|skipped)` / `IDR-REQ` / `IDR-EMIT` / `IDR-SUPPRESS` | **host** `video.cpp` encode_run | IDR cooldown 閘門：`armed` 標示本 encoder 生命期起點（`K.14 skipped: rebuilt encoder`＝顯示拓樸切換後重建）；client 要 IDR 卻只見 SUPPRESS、無 EMIT 就是 §S.19-INIT-FIX 修掉的永久凍結型態。`IDR-EMIT f=1 (opening, cooldown not started)`＝session 開場 host 自己要的那一張，不啟動冷卻（§IDR-OPEN，2026-11-14）；`§K.14` 第 16 幀的重送同樣不重設冷卻。開場之後 client 的第一個 `IDR-REQ` 應該緊接同一幀的 `IDR-EMIT … (cooldown OK)`。**2.0.245 起（§IDR-FAST）桌面 session 不再丟請求**：平常最短間隔 250 ms、10 秒內送滿 3 張後 1500 ms，落在間隔內的印 `IDR-DEFER …`、到期印 `IDR-EMIT … (deferred request)`；壅塞提示另印 `IDR-GAP congestion hint on|off`（§P2）。`IDR-SUPPRESS` 只剩 VR session 會印。細節見第 4 節「2D 丟包後的恢復」 |
 | `[VIPLE-UPDATE]` | **host** `self_update.cpp` / `system_tray.cpp` | §SELF-UPDATE 常駐圖示兩段式「Check for updates...」→「Install update vX」與 CLI `--check-update`／`--self-update [--force] [package]`：`latest via HEAD: X`（github.com 302 取 tag，免 API 配額）／`falling back to API`／`up to date`／`update available: A → B`／`downloaded … bytes`／`sha256 verified`（GitHub asset digest，拿不到就拒裝）／`updater launched (pid N) … service=1`（Windows：PowerShell 腳本在 `<install>/config/update`，停 service→rename .old→覆蓋→啟 service，失敗回滾；細節在 `config/self_update.log`）／`sudo path rc=` `pkexec path rc=`（Linux：apt-get install .deb；細節在 `~/.config/sunshine/self_update.log`）／`self-update completed: now running X` 或 `last self-update failed: …`（重啟後讀 result 檔）。**§UPDATE-NOTES-TRAY（2.0.252）**：常駐圖示的「有新版」通知多一行這一版的標題——每個新版號在一個行程裡只多查一次 `releases/tags/v<ver>`（逾時 10 秒；查失敗也算查過，不重查，保住匿名 API 配額），依 web 設定頁的語系（`locale` 以 `zh` 開頭取中文段）在 release notes 的 `# 繁體中文` 分隔行切段、取該段第一個 `## ` 標題（沒有分隔行就用唯一的那段，選定那段沒標題就退回另一段），截到 120 字元、通知內文放不下就不接：`release notes summary for vX (zh\|en): …\|<none>`／`release notes for vX not available (…)`；查詢期間按「Install update」會回 `Still finishing the update check. Try again in a moment.`。**Linux 更新授權（2.0.252）**：.deb 附固定路徑的 helper `<prefix>/libexec/viplestream-server/self-update` 與 polkit 政策 `<datadir>/polkit-1/actions/app.viplestream.server.self-update.policy`（action `app.viplestream.server.self-update`，三種情境都是 `auth_admin`），pkexec 的授權對話框顯示看得懂的說明；helper 必須是 root 擁有、group／other 不可寫才用，否則退回寫到使用者目錄的內嵌腳本：`installer: helper …\|embedded script …`。prefix 不是 `/usr` 時政策檔不生效（pkexec 顯示預設提示）；FreeBSD、AppImage、Flatpak 不用 helper。**自我更新強化**：Windows 提權前先重驗腳本與 zip 的 sha256；提權的子行程不直接執行 `%LOCALAPPDATA%` 的腳本，改跑寫在命令列的開機程式，把腳本複製到 `<install>\config\update\elevated-*`（只有 Admin/SYSTEM 可寫）驗過雜湊才執行複本（不符結束碼 6、無法複製 7）；zip 不在 `config\update` 底下時同樣先複製再驗；逾時只有 `phase=starting` 會結束腳本，`replacing` 之後留著並寫 `self_update.timeout`；服務 `ImagePath` 指到自己的 `tools\viplestream-svc.exe` 時補成加引號的形式 |
 | `[VIPLE-UI-NAV]` | `gui/sdlgamepadkeynavigation.cpp` | 介面（不是串流中）的手把導覽，§UI-SCROLL（2026-10-11）。每次啟用手把導覽（啟動、串流或 VR 子行程結束回到介面）各印一行：`enabled: N gamepad(s): <名稱…>` = 介面行程看到的手把；`polling started (window has focus)` = 視窗拿到焦點、開始輪詢（沒有這一行＝視窗沒有焦點，手把在介面裡不會有反應）；`first gamepad input: button N (uiNav=0\|1)` = 第一個按鍵進來了（`uiNav=1`＝設定頁的 Tab 導覽模式）；`right stick scroll in use (axis=N)` = 第一次用右搖桿捲設定頁。另有 `gamepad added: <名稱> (now N)` = 啟用之後才接上的手把。使用者回報「手把在介面裡沒反應」時，先看有沒有前兩行、手把的名稱是什麼。影片模式選片頁（捲動模式）另印 `10s input: wheel=N keys=N clicks=N`：雷射指標模式實測只有 clicks，搖桿到不了視窗。`gamepad navigation not started: this process has no window to navigate`（每個行程最多一行，2026-11-14）＝頭盔 VR 介面（`--vr-shell`）與 Qt 用 offscreen 的串流子行程不開介面的手把導覽，這些行程不會有 `enabled: …`；串流本身的手把（`SdlInputHandler`）不受影響 |
+| `[VIPLE-UI-HOST]` | `gui/PcView.qml`、`gui/appmodel.cpp`、`backend/computermanager.cpp`、`backend/hostwake.cpp` | 介面與主機的上下線、喚醒。點主機：`activate host=… via=… online=…`；等它上線：`waking host=…`、`host online after wait host=… woke=… ms=…`、`wait gave up …`、`wait cancelled … reason=…`。**§HOST-ASLEEP（2026-12-17，主機閒置睡著）**：`host went offline host=… on=app-list\|video\|desktop-launch wakeable=…` ＝ 在那台的頁面上發現它離線，回到主機清單並開「離線、要不要喚醒」的對話框（不會自動喚醒）；`back to the app list host=…` ＝ 喚醒後回到遊戲清單；`check before launch host=… answered\|no answer ms=N` ＝ 開串流前的 TCP 確認（沒回應約 4 秒、不送 `/launch`；接著就會有 `host went offline`）；`user activity hint on\|off host=…` ＝ 對這台的 `/serverinfo` 輪詢開始／停止帶 `vipleactive=1`（頁面開著而且 60 秒內有輸入；主機端對應 `[VIPLE-MEDIA] keep-awake`），頭盔放著卻一直沒有 `off` 就是把抖動當成輸入了；`video: the PC stopped answering, waking host=…` ＝ 播影片時連不上，播放器送了喚醒封包（之後重試 60 秒，看 `[VIPLE-PLAYER] reconnected …`）；`video: no wake-up available for this PC (<原因>)` ＝ 這支影片的主機沒辦法喚醒（不在存檔清單、位址分不出是哪一台、沒有 MAC） |
 | `[VIPLE-HID]` | `backend/hidprobe.cpp` + 四個閘控點（`gamepad.cpp` getUnmappedGamepads / `sdlgamepadkeynavigation.cpp` enable / `input.cpp` SdlInputHandler ctor / `sc_hid.cpp` prepare） | 啟動前與每場開始前的 HID 探測（§HID-PROBE，2026-09-19 Puck 卡死事故）。`probe (startup\|refresh) OK: N HID interface(s) responded in X ms (slowest VID:PID Y ms, limit 1000 ms)` = 正常；`UNRESPONSIVE <name> vid= pid= stuck_at=<CreateFile\|HidD_GetAttributes\|HidD_GetProductString\|enumeration> path=` = 該裝置無回應 → 手把偵測、手把 UI 導覽、串流手把與 SC-HID 停用，各閘控點各印一行 `skipped/refused`；重插裝置後下一次 refresh（開串流／回 UI）自動恢復，不必重啟。**刻意比 SDL 保守**：對所有 HID 介面查字串，卡死的普通鍵鼠也會觸發。`(simulated via VIPLE_HID_PROBE_SIMULATE_HANG, dev-only)` = 測試注入（`VID:PID` 直接注入；`VID:PID:stall` 對實體介面真的卡在字串查詢；`enumerate:stall` 整個列舉逾時），不是真故障 |
 | `[VIPLE-CTRL]` | `ControlStream.c`（common-c，Q／A 兩份相同） | 控制通道的防衛，四種行都代表防衛生效（拒送、改送 IDR 或忽略），不是崩潰。**§F2**（`sendMessageEnet` 加密分支）：`§F2 payload too large (ptype=0x%04x len=%d) — limit 251, dropped (count=N)` ＝ 明文超過 256 B stack buffer（payload 上限 251 B）被拒送、回傳 false；前 10 次都印、之後每 1000 次一筆。現有呼叫端都是固定長度（最大是 input 132 B），**1.5.x 正常 log 不該出現**；出現代表有新呼叫端（2.0 VR 送出 API）組出超長封包。**§F1-DBG-ASSERT**（幀號狀態倒帶，三行都改送 IDR）：`Invalid frame loss range (%u to %u) — requesting IDR frame instead`（`queueFrameInvalidationTuple`，每秒最多 1 筆）、`Non-monotonic RFI ranges (start %u, last end %u) — requesting IDR frame instead`（`referenceFrameControlFunc` 聚合時）、`connectionSawFrame: stale frame=%u (lastSeen=%u) — ignored`（倒退幀號不計入統計，每秒最多 1 筆）。這三行與 `[VIPLE-DEPACK] notifyFrameLost: stale` 同時出現＝§FRZ-WATCHDOG 哨兵重置後採納了 failback 殘留的 stale 幀；舊版 Android（debug native、assert 生效）會在這裡 SIGABRT 閃退 |
 | `[VIPLE-MPQUIC] §M01-C …` | `ControlStream.c`（common-c，Q／A 兩份相同） | §M01-C ENet 斷線後的重連。以前 §Q-ENET-RECONNECT 只在找到有線網卡時才重連，只有 Wi-Fi 的裝置（手機、筆電）斷線後永遠不重連、120 秒後放棄輸入。現在改看「到 host 的路由是否可用」：`route to host available (local=…)` / `route to host lost` / `route to host now via local=… (was …) — backoff reset`（換了出口介面就重設退避）；`host rejected ENet reconnect (stale peer?)` 是 host 端舊 peer 還在，會繼續重試；重連後約 5 秒印 `ENet healthy rtt=…`（或 `NOT healthy`）。`ENet still down after 120 s … input via QUIC datagram (unreliable), still retrying` 代表輸入暫時走 QUIC datagram、不保證送達；`QUIC transport dead while ENet down — terminating` 是兩條都斷、結束連線 |
@@ -2615,7 +2616,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 [VIPLE-PLAYER] reached the end (<s> s) / stopped at <s> s (rc=<n>) / XR session ended (lost|exit)
 [VIPLE-PLAYER] open failed (<原因>): resolving the page again           ← 網站來源開不了（YouTube 偶發 403）：重新解析再開一次
 [VIPLE-PLAYER] screen <S|M|L> depth <+n> (<m>, <deg>)                   ← 搖桿上下調遠近（平面＝距離、180°／360°＝每眼外轉）
-[VIPLE-PLAYER] lost the PC's shared folder at <offset>, retrying for up to 30 s / reconnected to the PC's shared folder after <n> tries   ← 網路斷一下
+[VIPLE-PLAYER] lost the PC's shared folder at <offset>, retrying for up to <n> s / reconnected to the PC's shared folder after <n> tries   ← 網路斷一下或主機睡著；平常撐 30 秒，送了喚醒封包（`[VIPLE-UI-HOST] video: …`）後從那一刻起 60 秒。印的是剩下幾秒
 [VIPLE-PLAYER] browser play in VR: page=<網址> videoSrc=<網頁 video 的網址前 80 字>   ← 內建瀏覽器按下「Play in VR」（GUI 行程，Qt Warning）
 [VIPLE-PLAYER] browser load status=<0 開始|2 成功|3 失敗> <網址>[ error=…] / browser render process terminated: …
 [VIPLE-PLAYER] dev video page: tab=… / dev grab … / dev: opening PC …    ← --dev-video（無人驗測）
@@ -2656,6 +2657,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-MEDIA] serving root=<n> size=<bytes>           ← 某個檔案第一次從頭讀（之後的範圍請求不印）
+[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）或在選單裡操作（/serverinfo 帶 vipleactive=1，留 5 分鐘）時擋住閒置睡眠；`powercfg /requests` 看得到
 [VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、或不是檔案
 [VIPLE-MEDIA] thumb denied root=<n> (<原因>) / thumb unavailable root=<n>: <原因>   ← §VR-PLAYER-THUMB：縮圖的路徑不對，或系統拿不到縮圖（Windows Shell／Linux 快取與 ffmpeg 都沒有）；成功的只在 debug 等級印耗時
 [VIPLE-MEDIA] op=<mkdir|delete|copy|move> root=<n> [droot=<n>] result=<ok|cancelled|busy|exists|read-only|not found|bad name|bad request|into itself|no space|failed: …>
@@ -3021,6 +3023,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 [VIPLE-TS-PATH] restun -> <結果> exit=<碼>                                        ← host
 [VIPLE-TS-PATH] ping <ip> -> <via DERP|via endpoint|no direct|…> exit=<碼>         ← host
 [VIPLE-TS-PATH] peer <ip> relay -> direct after <N>s cur=<位址>                    ← host：打通了
+[VIPLE-TS-PATH] punch for <ip> (a paired client is active, no session): on relay region=<區域>, restun + ping   ← host（§TS-ALWAYS，2.1.25）：沒有串流時，已配對的 client 開著主機清單或在看影片就會做；直連時每 20 秒看一次、不印
 [VIPLE-TS-PATH] relay: peer <ip> [host=<名稱> ]CurAddr empty relay=<區域>[ peer-relay=<位址>]   ← client：每一段連續中繼的第一輪
 [VIPLE-TS-PATH] restun (relay <N> s) -> <結果>                                    ← client
 [VIPLE-TS-PATH] disco ping <ip> (relay <N> s) -> <結果>                           ← client
@@ -3705,6 +3708,34 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 - `lost:` 的原因開頭是「頂點側取樣…」＝算輸出用的影像在第二張卡上不對：`是空 descriptor`／`還沒配置`＝B 從沒畫過；`是空的或舊的`＝最近一次寫入只在第一張卡做；
   `左眼專用的影像`＝同上，而且那張只屬於左眼（輸出如果也只給左眼用其實無害，確定後可以放寬）；
   `兩眼分在兩張卡上`＝並排的眼睛 RT、同尺寸的深度或眼睛陣列，每張卡只有自己那一眼是對的。
+
+**§DUAL-SHARED（一卡一眼的 layer：從同一個行程另一個 VkDevice 匯入的影像，例如遊戲裡的影片；layer.log，2026-12-17）**
+```
+[VIPLE-DUAL-SHARED] imported memory dev#<n> size=<位元組> sType=<1000074000＝fd|1000073000＝win32>: the second GPU gets plain memory of its own   ← 前 8 次
+[VIPLE-DUAL-SHARED] imported image <handle> dev#<n> <W>x<H> fmt=<n> usage=0x<n> mips=<n> layers=<n> sync=<0|1>                                   ← 前 16 張
+[VIPLE-DUAL-SHARED] enabled: dev#<n> reads images imported from another device; the second GPU gets their content through host memory (<f> MB in <n> part(s) in the first submit)   ← 每個裝置第一次（MB 是第一段的大小）
+[VIPLE-DUAL-SHARED] dev#<n> images=<n> reads/s=<f> copies/s=<f> MB/s=<f> hold_ms avg=<f> max=<f> timeouts=<n> cleared=<n> staging_MB=<n> budget_MB=<n> waits=<n> skip=<原因:次數,…|->     ← 每 5 秒，這段時間有讀到才印
+[VIPLE-DUAL-SHARED] not copied: image <handle> <W>x<H> fmt=<n> samples=<n> reason=<原因>[ (the second GPU keeps its last content)| (transparent black on the second GPU)]   ← 每個裝置前 12 次
+[VIPLE-DUAL-SHARED] no timeline semaphore on the second GPU: imported images stay transparent black there
+[VIPLE-DUAL-SHARED] vkQueueSubmit2 for the readback failed on the first GPU: <VkResult>
+[VIPLE-DUAL-SHARED] vkQueueSubmit2 for the upload failed on the second GPU: <VkResult>                                                            ← 第二張卡當成失敗
+[VIPLE-DUAL-SHARED] dev#<n> readback not finished after <ms> ms (result=<VkResult>[, waiting for a timeline semaphore]): <n> image(s) go black on the second GPU until the next read, first <handle> <W>x<H>   ← 前 16 次
+[VIPLE-DUAL-SHARED] part <i> of <n> not copied: reason=<原因>                                                                                      ← 一定要補的搬不了
+[VIPLE-DUAL-SHARED] waiting for a staging buffer failed on the second GPU: <VkResult>
+```
+- 匯入的 handle 指的是第一張卡的記憶體，第二張卡匯入不了。第二張卡要讀之前，同一筆提交先由第一張卡拷到主機、再上傳，所以右眼和左眼看到的是同一張，不會晚一幀。
+- 沒有 `imported memory`＝這個程式沒有匯入，整套不啟動。Windows 的遊戲目前沒有看過這一行（推測是 DXVK 開不了另一個裝置的共用貼圖，看 `*_d3d11.log` 的 `OpenSharedResource: Failed`）。
+- 有 `imported image … sync=1` 但沒有 `enabled`＝匯入了但第二張卡從來沒有讀到，或讀的方式沒有攔到（一次綁超過 8 個 set、帶 pNext 的綁定、resolve）。
+- `images`＝目前活著的匯入影像；`reads/s`＝第二張卡讀到的次數（每筆提交每張算一次）；`copies/s`、`MB/s`＝真的搬的（1080p RGBA 一張 8.3 MB，兩張卡各走一次 PCIe）。
+- `hold_ms`＝第二張卡那一筆提交最多因此晚開始多久（第一張卡做完前面的工作＋拷貝＋CPU 抄寫）。每幀都搬、而且 `avg` 有好幾毫秒時，會吃到第二張卡的幀時間。
+- `timeouts`（累計）要是 0：第一張卡太久沒做完，填透明黑、照樣放行，下一次讀再補。一般的上限是 10 秒（不超過 `VIPLE_MIRROR_WAIT_MS` 的三分之一）；在等一顆還沒觸發的 timeline（例如 `ID3D11Fence`）時是 250 ms，
+  連續 3 次之後這種提交先不搬（`wait-order`），隔 10 秒再試，不行就加倍、最多 320 秒。`cleared`（累計）＝第一次讀到時搬不了、先清成透明黑的次數；清過的不算有內容，之後每次讀都再試。
+- `budget_MB`＝連續每幀都在讀的影像，一幀的額度。平常 144；第二張卡落後到擋住遊戲時自動縮小（最低 24），沒事再慢慢放大。第一次補、copy／blit 的來源、不是每幀在讀的不受它限制。
+- `waits`＝這 5 秒裡為了等暫存（每張卡 288 MB、16 段）停下送出的次數。進場景時有幾次是正常的，一直有代表搬太多。
+- `skip` 的原因：`same-frame`＝同一幀 5 ms 內重複讀，不再搬（正常）；`own-write`＝這個裝置自己剛整張重畫過，兩張卡都有；`eye-split`＝自己畫的、兩眼分在兩張卡；
+  `format`＝深度、多平面、多重取樣、3D 或 usage 沒有 transfer；`budget`＝超過額度，沿用上一次的內容，最久沒補的先補；`busy`＝暫存都還在用；
+  `wait-order`＝等還沒觸發的 timeline 連續逾時過、帶 keyed mutex，或一次送多批而且等待搬不到最前面；`error`＝建物件或送出失敗。
+- `VIPLE_MIRROR_SHARED_SYNC=0` 關掉（`sync=0`，第二張卡那一份沒有內容）。
 
 **§VR-DUAL-INTRO（頭盔 client，2.0.491）**：一卡一眼場次的過場畫面「異色瞳驅動 ODD-EYE DRIVE」（`streaming/xr/xrintro.h`）。
 ```

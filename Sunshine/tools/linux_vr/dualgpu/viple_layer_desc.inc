@@ -116,6 +116,7 @@ void set_apply_a(SetRec &r, uint32_t sg, bool chk) {
 
 // 把一段寫入編給第二張卡：handle 在這裡換好，配置與寫入由錄製第二張卡的執行緒做。sg=0＝只配置
 void set_apply_b(SetRec &r, uint32_t sg, bool alloc) {
+  if (sg && shr_any()) shr_desc_seg(r, r.px->arena.p, sg, alloc);  // §DUAL-SHARED
   if (sg) vs_desc_seg(r, r.px->arena.p, sg);  // 取樣到 B 上延後配置的影像：先配好，或放空 descriptor（viple_layer_vsave.inc）
   const bool ph = vs_ph_ctx();
   const uint64_t *src = sg ? r.px->arena.p + sg : nullptr;
@@ -332,6 +333,7 @@ void set_init(SetRec *r, DPoolX *px, DslX *d) {
   r->full = true;
   r->vs_phn = 0;
   if (r->vs_php) r->vs_php->clear();
+  if (r->shr) r->shr->clear();
   if (r->imgs) r->imgs->clear();
 }
 
@@ -481,6 +483,7 @@ VKAPI_ATTR void VKAPI_CALL UpdateSets(VkDevice dev, uint32_t nw, const VkWriteDe
     g.dpool_eager++;
   }
   for (uint32_t i = 0; i < nw; i++) note_desc_images(writes[i]), cs_note_desc_bufs(writes[i]);
+  if (shr_any()) shr_desc_now(nw, writes, nc, copies);  // §DUAL-SHARED
   bq_drain();
   update_sets_b(nw, writes, nc, copies);
   std::vector<VkWriteDescriptorSet> ws(writes, writes + nw);
@@ -717,6 +720,7 @@ void bind_emit(Cb *c, const BindRec &r, bool on_b) {
     bs[i] = set_rec(r.sets[i])->b;
   }
   vs_bind_ctx(nullptr, nullptr);
+  if (ok && shr_any()) shr_bind(c, r);  // §DUAL-SHARED：B 要讀匯入的影像，送出時先補內容
   if (ok) ep_bind(c, r);  // §EP-SKIP：B 要畫的繪圖層綁了追蹤中的輸出＝B 讀（viple_layer_ep.inc）
   if (!ok) {
     b_state_bad(c, "descriptor set");

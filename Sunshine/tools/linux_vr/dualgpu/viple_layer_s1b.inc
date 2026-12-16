@@ -1141,6 +1141,24 @@ bool s1b_wait_first(uint32_t n, const VkSubmitInfo2 *si) {
   return hit_it;
 }
 
+// 應用程式的 queue 在 B 上對應的那一條；還沒對應過就現在取
+VkQueue s1b_map_queue(VkQueue queue) {
+  VkQueue qb = VK_NULL_HANDLE;
+  auto qit = g.queues.find(K(queue));
+  if (qit != g.queues.end()) qb = as_h<VkQueue>(qit->second);
+  if (!qb && g.B.get_queue && g.dev_b) {
+    uint32_t qfam_app = g.qfam_a;
+    auto qfit = g.qfam_of.find(K(queue));
+    if (qfit != g.qfam_of.end()) qfam_app = qfit->second;
+    uint32_t famb = map_fam_b(qfam_app);
+    uint32_t bidx = idx_of_queue(queue);
+    if (famb < g.qprops_b.size() && bidx >= g.qprops_b[famb].queueCount) bidx = 0;
+    g.B.get_queue(g.dev_b, famb, bidx, &qb);
+    if (qb) g.queues[K(queue)] = K(qb);
+  }
+  return qb;
+}
+
 VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence) {
   resolve_b_entrypoints();
   prof_thread();
@@ -1156,7 +1174,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   if (!g.s1b_inval_a && g.next_gdpa && devA()) g.s1b_inval_a = (PFN_vkInvalidateMappedMemoryRanges) g.next_gdpa(devA(), "vkInvalidateMappedMemoryRanges");
   if (!g.s1b_inval_b) g.s1b_inval_b = g.B.inval_mem;
   if (!g.s1b_sem_val && g.next_gdpa) g.s1b_sem_val = (PFN_vkGetSemaphoreCounterValue) g.next_gdpa(devA(), "vkGetSemaphoreCounterValue");
-  if (s1b_wait_first(n, si)) bsync = false;
+  const bool wait_first = s1b_wait_first(n, si);
+  if (wait_first) bsync = false;
   uint32_t ncb = 0;
   for (uint32_t i = 0; i < n; i++) {
     if (si[i].commandBufferInfoCount && !si[i].pCommandBufferInfos) {
@@ -1181,6 +1200,9 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     State *st;
     ~SubmitDone() { st->in_submit.store(false); }
   } submit_done {t_dev};
+  // §DUAL-SHARED：B 這一筆會讀的匯入影像先補（viple_layer_shared.inc）。要在套用 layout 之前，而且這裡放掉鎖還不會露出半成品
+  const bool shr = shr_any();
+  const uint32_t shr_moved = shr ? shr_sync(queue, n, si, wait_first) : 0;
   // §LOCK-PRESCAN（Windows）：髒頁先在鎖外掃（見 copy_all_host 前的說明）。這一筆送出的狀態還沒開始建，放鎖不會露出半成品；
   // 這裡之後到 copy_all_host 之間若又放鎖（例如 s1b_resend 等 fence），新映射的記憶體不在清單裡，抄的時候照舊在鎖裡掃
   WpPreSet prescan;
@@ -1271,6 +1293,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       asub[i].pSignalSemaphoreInfos = nullptr;
     }
   }
+  for (uint32_t i = 0; i < shr_moved; i++) asub[i].waitSemaphoreInfoCount = 0, asub[i].pWaitSemaphoreInfos = nullptr;  // §DUAL-SHARED 的讀出帶走了
   uint64_t ts_a0 = now_ns();
   VkResult ra = g.A.queue_submit2(queue, n, asub.data(), fa);
   uint64_t ts_a1 = now_ns(), ts_b0 = ts_a1, ts_b1 = ts_a1;
@@ -1281,24 +1304,13 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     me->rp_a.clear();
     me->rp_b.clear();
     me->sent = me->a_done = me->b_done = me->a_synced = me->b_synced = true;
+    if (shr) shr_orphan();
     return ra;
   }
   me->fa = fa;
   g.submits_a++;
   // B
-  VkQueue qb = VK_NULL_HANDLE;
-  auto qit = g.queues.find(K(queue));
-  if (qit != g.queues.end()) qb = as_h<VkQueue>(qit->second);
-  if (!qb && g.B.get_queue && g.dev_b) {
-    uint32_t qfam_app = g.qfam_a;
-    auto qfit = g.qfam_of.find(K(queue));
-    if (qfit != g.qfam_of.end()) qfam_app = qfit->second;
-    uint32_t famb = map_fam_b(qfam_app);
-    uint32_t bidx = idx_of_queue(queue);
-    if (famb < g.qprops_b.size() && bidx >= g.qprops_b[famb].queueCount) bidx = 0;
-    g.B.get_queue(g.dev_b, famb, bidx, &qb);
-    if (qb) g.queues[K(queue)] = K(qb);
-  }
+  const VkQueue qb = s1b_map_queue(queue);
   if (!binfs.empty() && qb && !g.b_failed && !g.split_off && g.B.queue_submit2) {
     VkFence fb = s1b_fence_get(true);
     VkSubmitInfo2 bsi {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
@@ -1307,11 +1319,11 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     std::vector<VkSemaphoreSubmitInfo> bw;
     VkSemaphoreSubmitInfo bsg {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (s1b_xqueue(qb, bw, bsg)) {
-      bsi.waitSemaphoreInfoCount = (uint32_t) bw.size();
-      bsi.pWaitSemaphoreInfos = bw.empty() ? nullptr : bw.data();
       bsi.signalSemaphoreInfoCount = 1;
       bsi.pSignalSemaphoreInfos = &bsg;
     }
+    bsi.waitSemaphoreInfoCount = (uint32_t) bw.size();
+    bsi.pWaitSemaphoreInfos = bw.empty() ? nullptr : bw.data();
     vrs_flush(queue, qb);  // 異色瞳不對稱：等著的密度附件先建好（只做一次；關著時直接回）
     ts_b0 = now_ns();
     VkResult rb = g.B.queue_submit2(qb, 1, &bsi, fb);
@@ -1327,6 +1339,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     }
   }
   if (!me->fb) {
+    if (shr) shr_orphan();
     me->b_done = true;
     me->rp_b.clear();
     s1b_retire_slots(*me);

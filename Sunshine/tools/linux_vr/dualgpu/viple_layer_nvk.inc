@@ -412,7 +412,7 @@ void nvk_unsplit(Cb *c) {
 
 // 這一層寫到的附件在第二張卡上跟不跟得上（Img::b_old，transform feedback 的頂點側取樣要看）。
 // 不用 nvk_decide 合成的那一份：它不分唯讀深度，也沒有深度 resolve 的目標
-void nvk_note_old(const Cb *c, const VkRect2D &area, bool on_b) {
+void nvk_note_old(Cb *c, const VkRect2D &area, bool on_b) {
   auto r = g.nvk_rp.find(c->nvk_rp);
   auto f = g.fbs.find(c->nvk_fb);
   if (r == g.nvk_rp.end() || f == g.fbs.end()) return;
@@ -440,6 +440,7 @@ void nvk_note_old(const Cb *c, const VkRect2D &area, bool on_b) {
   info.colorAttachmentCount = (uint32_t) w.size();
   info.pColorAttachments = w.data();
   xfb_note_rp(&info, on_b);
+  if (on_b && shr_any()) shr_note_rp(c, &info);  // §DUAL-SHARED
 }
 
 // 用 render pass 的紀錄與 framebuffer 的 view 合成等價的 VkRenderingInfo，決定這一層的眼別
