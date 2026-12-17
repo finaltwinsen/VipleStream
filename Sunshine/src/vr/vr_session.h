@@ -214,6 +214,11 @@ namespace vr {
     /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=on 且也提了兩路解碼，但這一場沒走成一卡一眼時的原因代碼
     /// （VIPLE_VR_DUAL_UNAVAIL_*）；nullopt＝不送 NOTICE 7（client 不是 on、已走成一卡一眼、或 client 沒提兩路解碼）
     std::optional<uint8_t> dual_gpu_unavailable_reason;
+    /// §VR-HUD（2026-12-17）：這一場用一張卡的原因（VIPLE_VR_DUAL_UNAVAIL_*），三種模式（自動／啟用／關閉）都填；
+    /// 走成一卡一眼時是 0。每秒的 STATS 帶給頭盔的「串流狀態」面板（VIPLE_VR_TLV_STATS.gpuReason）
+    uint8_t gpu_reason = 0;
+    /// §VR-HUD：注視點協商的結果（VIPLE_VR_FOVEA_*）；要求了卻沒做時說得出原因（STATS.foveaState）
+    uint8_t fovea_state = 0;
 
     /// §VR-FOVEA-TILES：每眼兩塊影像（上排全視野、下排注視點）
     bool tiles() const {

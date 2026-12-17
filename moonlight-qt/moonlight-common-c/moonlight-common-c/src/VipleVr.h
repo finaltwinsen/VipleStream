@@ -55,6 +55,10 @@ extern "C" {
 #define VIPLE_VR_SERVER_CAP_MIC             0x100 // §VR-MIC：收頭盔麥克風（C2S MIC），寫進 host 的虛擬麥克風（<VipleStreamVR> 是十進位整數，放得下）
 #define VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV   0x1000 // §FLAT-FRUC-SRV：平面串流 server 協力補幀（/launch 帶 flatFrucSrv=1，回應 <VipleStreamFlatFrucSrv>1；向量以 SEI 接在影像尾端）
 #define VIPLE_VR_SERVER_CAP_VR_AV1          0x2000 // §VR-AV1：VR 場次的 vrCodecs 收 AV1（v2.0.338 的 server 對 AV1 回 400 CODEC_LIMIT；沒這個位元時 client 只送 HEVC／H.264）
+// §VR-AV1-DEFAULT（2026-12-17，2.1.28）：跟上面同一件事，但只有「丟幀後停送到關鍵幀、核對解碼輸出」都做了的 client 認得這一位
+//（2.1.28 起；那兩件事 2.1.1 起就有，位元是這一版才分開）。2.0.417 的頭盔認得 0x2000 卻沒有那兩件事，AV1 丟一張之後畫面可能一路花下去，
+// 所以主機預設只宣告這一位；設定明寫 vr_av1 = enabled 時兩位都宣告。client 看到任一位就可以送 AV1
+#define VIPLE_VR_SERVER_CAP_VR_AV1_HOLD     0x4000
 
 // /launch 的 vrCaps（十六進位）
 #define VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA  0x01
@@ -405,6 +409,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-COMPAT（2026-12-09）：NOTICE 6 的 reason 0x80 起是 host 自己的判斷（不是 layer 回報的 DegradeReason）。
 // 0x80＝一卡一眼在這款遊戲起不來，host 在同一次啟動裡結束遊戲、改用單卡重開（頭盔繼續等）
 #define VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU 0x80
+// §DUAL-RULES（2026-12-17，2.1.28）：同樣是結束遊戲、改一張卡重開，但說得出原因。舊 client 不認得，顯示成它的預設那句
+#define VIPLE_VR_DUAL_NOTICE_SECOND_GPU       0x81  // 第二張顯示卡出錯（驅動回報錯誤、編碼器開不起來、它那一眼停了）
+#define VIPLE_VR_DUAL_NOTICE_NO_PICTURE       0x82  // 用兩張卡時沒有畫面（一直沒有第一張幀，或一直全黑）
 // §VR-DUALGPU（2026-12-10）：client 選「啟用」（vrDualGpu=on）但這一場協商改用單卡。payload {u8 code, u8 reason}
 #define VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE 7
 #define VIPLE_VR_DUAL_UNAVAIL_OTHER            0  // 其他原因
@@ -413,6 +420,14 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED 3  // 這款遊戲不支援（反作弊、只用 D3D12、拒絕清單、不是 Steam 遊戲、無自動設定檔等）
 #define VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE    4  // 這款遊戲這個版本先前用雙顯卡出過問題（主機網頁的 VR 分頁可清除紀錄）
 #define VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION   5  // 主機這次無法使用（隨附檔不在、使用者自己開著 SteamVR、編碼格式等 runtime 路徑條件不成立）
+// §DUAL-RULES（2026-12-17，2.1.28）：原本併在 2、3、5 裡的原因分開講。舊 client 不認得，顯示成「主機無法使用」。
+// NOTICE 7 只在 client 選「啟用」時送；STATS.gpuReason（§VR-HUD）三種模式都用這一組，所以有「自動」才會出現的原因
+#define VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR    6  // 使用者自己在主機上開著 SteamVR：先關掉它
+#define VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT        7  // 遊戲有反作弊：不把雙顯示卡需要的檔案放進遊戲
+#define VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API     8  // 遊戲的繪圖方式做不到（只有 Direct3D 12、自己帶了 D3D11 的檔案、不是 Steam 遊戲…）
+#define VIPLE_VR_DUAL_UNAVAIL_PAIR             9  // 只有「自動」：兩張卡差太多或連接太窄，用兩張不會比較好；選「啟用」照用
+#define VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER  10  // client 沒提「HEVC 的一幀兩張」（硬體解不了，或使用者鎖了別的格式）
+#define VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF      11  // client 的設定是「關閉」
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀
@@ -695,7 +710,7 @@ typedef struct _VIPLE_VR_TLV_HAPTIC {
 
 // 1 Hz server 統計。欄位只往後加；client 依 len 讀得到多少算多少。
 // 計數欄位一律是 session 開始以來的**累計值**（STATS 走 UNSEQUENCED，掉一筆也不會
-// 漏算），client 以相鄰兩筆的差算區間值；clk* 是當下的量測值。
+// 漏算），client 以相鄰兩筆的差算區間值；clk* 與 staleCount 之後的欄位是當下的值。
 typedef struct _VIPLE_VR_TLV_STATS {
     uint32_t poseRx;          // 收到的 tracking 樣本數
     uint32_t poseOutOfOrder;  // sampleId 倒退或重複
@@ -707,7 +722,36 @@ typedef struct _VIPLE_VR_TLV_STATS {
     int32_t  clkOffsetUs;     // M1b：server 時鐘 − client 時鐘
     uint32_t clkOffsetJitterUs;
     uint32_t staleCount;
+    // §VR-HUD（2026-12-17，2.1.28 起）：頭盔「串流狀態」面板要的主機端數字，都是當下的值。舊 server 只送前 40 B，
+    // client 依 len 判斷有沒有；0（splitPermille 是 0xFFFF）＝不知道，面板就不顯示那一項，不猜
+    uint16_t renderW;         // 遊戲實際用來畫每一眼的像素（不是建議值；statusFlags 沒有 RENDER_MEASURED 時是建議值）
+    uint16_t renderH;
+    uint32_t targetKbps;      // 碼率控制器現在的目標
+    uint16_t qpX10;           // 編碼器最近的平均 QP ×10，AV1 已換成 H.26x 的 0～51
+    uint16_t splitPermille;   // 一卡一眼：只送一張卡畫的繪圖佔全部的千分比；0xFFFF＝不知道或不是一卡一眼
+    uint8_t  gpuState;        // VIPLE_VR_GPU_*
+    uint8_t  gpuReason;       // gpuState＝ONE：VIPLE_VR_DUAL_UNAVAIL_*；＝DUAL_STOPPED：NOTICE 6 的 reason；其餘 0
+    uint8_t  foveaState;      // VIPLE_VR_FOVEA_*
+    uint8_t  statusFlags;     // VIPLE_VR_STATUS_F_*
 } VIPLE_VR_TLV_STATS;
+
+// STATS 前 40 B 是 2.1.27 以前就有的；len 到不了這裡就沒有 §VR-HUD 的欄位
+#define VIPLE_VR_STATS_LEN_V1            40
+// STATS.gpuState
+#define VIPLE_VR_GPU_UNKNOWN             0  // 不知道（不是 PCVR 場次、還沒開始）
+#define VIPLE_VR_GPU_ONE                 1  // 一張顯示卡畫兩眼
+#define VIPLE_VR_GPU_DUAL                2  // 一張顯示卡畫一眼
+#define VIPLE_VR_GPU_DUAL_STOPPED        3  // 這一場開始時用兩張，中途改成一張（畫面不斷的那種，或重開遊戲的那種）
+// STATS.foveaState
+#define VIPLE_VR_FOVEA_UNKNOWN           0
+#define VIPLE_VR_FOVEA_OFF_BY_CLIENT     1  // client 沒有要求（設定是關閉）
+#define VIPLE_VR_FOVEA_TILES             2  // 開：每眼兩塊影像（全視野＋注視點）
+#define VIPLE_VR_FOVEA_CURVE             3  // 開：一塊影像，中央放大
+#define VIPLE_VR_FOVEA_OFF_RENDER        4  // 要求了但沒做：遊戲的渲染解析度沒有比串流大，中央放大不會更清楚
+#define VIPLE_VR_FOVEA_OFF_HOST          5  // 要求了但沒做：主機在這個模式還不支援
+#define VIPLE_VR_FOVEA_OFF_CLIENT_OLD    6  // 要求了但沒做：這個 client 版本不懂需要的排法
+// STATS.statusFlags
+#define VIPLE_VR_STATUS_F_RENDER_MEASURED 0x01  // renderW／renderH 是從遊戲交出來的影像量到的；沒有這一位＝只是給遊戲的建議值
 
 // ── §VR-MULTILINK（2026-10-06）：多連線 ─────────────────────────────
 //
@@ -930,7 +974,7 @@ VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_REFRESH_START) == 6, tlv_refresh_6);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_CLIENT_TIMING) == 44, tlv_client_timing_44);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_STATE) == 4, tlv_state_4);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_HAPTIC) == 28, tlv_haptic_28);
-VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_STATS) == 40, tlv_stats_40);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_STATS) == 56, tlv_stats_56);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RSCALE) == 8, tlv_rscale_8);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_DESC) == 14, link_desc_14);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_PORTS) == 6, link_ports_6);
