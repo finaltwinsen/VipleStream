@@ -5,6 +5,7 @@
 #include "settings/mappingmanager.h"
 #include "backend/hidprobe.h"   // §HID-PROBE
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
+#include "streaming/xr/xrstatuslogic.h"  // §VR-HUD
 
 #include <QtMath>
 #include <atomic>
@@ -543,9 +544,14 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected stats toggle gamepad combo");
 
-        // Toggle the stats overlay
-        Session::get()->getOverlayManager().setOverlayState(Overlay::OverlayDebug,
-                                                            !Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug));
+        if (xrstatus::g_PanelActive.load(std::memory_order_relaxed)) {
+            Session::get()->vrStatusToggle("gamepad");  // §VR-HUD：頭盔裡看不到效能浮層，改成開關「串流狀態」面板
+        }
+        else {
+            // Toggle the stats overlay
+            Session::get()->getOverlayManager().setOverlayState(Overlay::OverlayDebug,
+                                                                !Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug));
+        }
 
         // Clear buttons down on this gamepad
         LiSendMultiControllerEvent(state->index, m_GamepadMask,

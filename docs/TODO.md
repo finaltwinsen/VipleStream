@@ -63,10 +63,6 @@
   - §FRAME-HOTSPOT-LAN-IDLE（頭盔 2.0.483：host 不會連熱點就暫停熱點）還沒有實際場次驗過；它應該讓連 Linux host 的丟張大幅減少。
   驗：頭盔連 Linux host 每眼 2160 全速，`[VIPLE-VR-HOTSPOT] … paused for this session` 出現、`[VIPLE-VR-LOSS] 10s` 的 lossEvents 明顯少於
   12-08 的每 10 秒 2～5 次、`recover avg` 在 30 ms 內；使用者不再感覺到停頓。
-- **§VR-AV1 單卡 VR 預設改用 AV1（Windows 主機）** — 使用者 12-14 決定單卡用 AV1，但正式版仍預設關（開發開關 `vr_av1`），別人用不到。
-  原因是頭盔的 AV1 解碼器丟一張之後要等關鍵幀才恢復；「停送到關鍵幀」（`vr_av1_recovery = idr_hold`）無人場次 7 次丟幀全部恢復，
-  12-14 配戴回報的定格（最長 318 ms）已改（§VR-AV1-IDR-FAST、§VR-AV1-IDR-QUALITY）。剩：使用者配戴單卡桌球確認不再定格、畫質可以，
-  之後把 `vr_av1` 預設打開。顯示卡沒有 AV1 編碼器、頭盔沒有硬體解碼、雙卡、Linux 主機照舊 HEVC。換編碼格式或恢復機制時，丟幀注入是必驗項目。
 
 ## B. 要寫程式
 
@@ -152,6 +148,24 @@
 
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
+### 2.1.28 三項功能（12-17，程式已合併，差實機）
+
+- [ ] **雙顯卡「啟用＝強制」（§DUAL-RULES）**：三份遊戲名單、速度判斷、單卡基準、過熱退回、`vr_dual_gpu_try_unlisted`／`vr_compat_perf_fallback`／`vr_compat_record_baseline` 都拿掉。
+  「啟用」只因做不到（不到兩張 NVIDIA、任一張沒有 HEVC 編碼器、頭盔解不了、主機關掉、反作弊、只用 D3D12／自帶 D3D11、使用者自己開著 SteamVR）、遊戲根本跑不起來（同一個 server 版本內）、或這一場偵測到真的故障才用一張；
+  「自動」另外要兩張卡合適，而且在 `kDualVerifyActs` 打開之前只給有已知設定的遊戲。兩眼一起停改 120 秒。驗：「啟用」＋沒有已知設定的遊戲有 `decision dual … code=0`；
+  帶著舊的過熱／速度紀錄升級仍用兩張；dual-test.conf `fail_open = 4` 走「先都開在第一張卡→改一張重開」；`vr_dual_gpu_dev_fault = gpu:20` 改一張重開且下一場仍兩張；Linux /resume 沿用。
+- [ ] **第二張卡故障時第一張卡當場接手（§DUAL-BFAIL）**：CachyOS 兩張實體卡用注入驗過（blost／bhang／balloc，0.03～0.14 秒接手、0 錯幀）。第二張卡的 Xid 先等 6 秒讓 layer 接手。
+  驗：正式安裝的 server 設 `vr_dual_gpu_dev_fault = blost:30`（另有 bhang、balloc、badeye、stale），頭盔畫面不斷、NOTICE 6 帶原因 7～9；Windows 實機。`stopcmd`（server 送停分眼命令）的呼叫點還沒接。
+- [ ] **執行中核對第二張卡（§DUAL-VERIFY）**：第一張卡短暫也畫右眼，同一幀比；只記 log（`kDualVerifyActs=false`）。
+  剩：(1) 各款遊戲收資料確認沒有誤判再調門檻（`viple_layer_verify.h`）；(2) badeye／stale 注入在 host 與 CachyOS 各驗；(3) **要使用者決定**：只出現在右眼的東西（兩張卡各自算的粒子、只畫在右眼的 HUD）一定判成兩眼不同，算不算要改回一張；
+  (4) 通過後 `kDualVerifyActs=true`，同時改 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly；(5) 原生 Vulkan 引擎還不能核對、只驗得到右眼；(6) 吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍，兩次後定期核對自動停。
+  server 端還沒接：左右眼比對報 bad 時送 `VerifyNow`、`SecondWrong` 時設 STATS 的 `EYES_DIFFER`。
+- [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
+  驗（要 host）：`av1 mode=auto`、舊頭盔 HEVC、雙顯卡改回 `codec=hevc;dual=1`。Quest 版要用 `build-quest.sh` 編一次（ffmpeg.cpp 新用 `av_jni_get_java_vm`）。
+- [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）。剩：server 端填 STATS 新欄位（hudsrv，沒做前主機端的數字是空的）、30 語系翻譯後重跑 `xr-status-preview`、真頭盔確認位置與可讀性。
+- [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 3.1.1-viple1 已寫好、開發機小程式全過，**預設關閉**。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
+- **還沒做（第二階段）**：DXVK log 偵測＋代碼 26 自動改走 SteamVR（winshare）；網頁 VR 分頁三態與 20 語系、`docs/dual_gpu*` 與 `vr_compat_ladder.md` 改寫（webdocs）；server 填 STATS（hudsrv）；新介面字串的 30 語系翻譯；影片自動調整畫質（`temp/agents/1218/media_quality_spec.md`）。
+
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 
 - [ ] **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）**：補包次數擋著回升 20 秒、沒有救不回的幀，就一步 ×1.2 往上試；撞到容量或掉幀退回，間隔加倍（40→80→160 秒，掉幀最多 10 分鐘）。模型從 10 Mbps 起 75 秒到容量八成五。驗：頭盔經 VPN 跑桌球雙卡 144 Hz 5 分鐘以上，host log 有 `ramp reason=hitch-try`、`hitch try passed`，碼率回到線路容量附近。模型參數是假設的。
@@ -188,7 +202,6 @@
   - GRIP 進關當掉：遊戲在兩條執行緒同時用 D3D11 context（SetOverlayTexture），OpenComposite 加鎖。雙卡 36～48 fps 比單卡 70 慢，瓶頸在 CPU，不列白名單。
   - 沒驗：Premium Bowling 的 OpenComposite 中止修正（這款已列為不適合雙卡，走不到那條路）；
     Windows 上 runtime 縮放擷取時的亮度（實際格式是 UNORM，原本當 sRGB 會偏亮）。
-  - 不適合雙卡（`kDualUnsuitable`，選「啟用」也走單卡）：Premium Bowling、Assetto Corsa Competizione、Rise of the Tomb Raider（Windows）。
   - **原生 Vulkan 的 Unity 遊戲分眼（§DUAL-NVK，2.1.22）**：Little Nightmares VR 在 5060 Ti＋1660 Ti 分眼 87%、144 fps、兩眼一致，進到關卡
     並與 SteamVR 單卡的畫面對過；兩張 1660 Ti（Linux）5 分鐘 144 fps。2.1.23 起在白名單。傳統 render pass 帶 multiview viewMask 的遊戲仍是兩張卡都畫兩眼。
   - **transform feedback（§DUAL-XFB，2.1.20）**：The Forest、Tilt Brush 不再退回單卡；第二張卡的命令沒有疊 validation layer 檢查過。
@@ -528,8 +541,6 @@
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
 - **頭盔虛擬鍵盤記住位置；開發用無人場次不寫進 host 學到的預測時間** — 後者目前靠重啟 server 清掉。
-- **Tilt Brush 從「不適合雙卡」移除或補測** — 依據只有 Windows：一張 5060 Ti 已經頂到 144 Hz，量不出雙卡有沒有幫助；Linux 沒測過卻一起列入。
-  畫面正確、速度沒有變慢，使用者選「啟用」應該照做。Assetto Corsa Competizione 在 Linux 也缺單卡對照。
 - **VR 的 AV1 之後可評估** — 參考幀失效交給 NVENC（不必送關鍵幀的恢復幀）、解碼器長時間沒進展時重建解碼器。
 
 ## 程式註解裡提到的舊章節

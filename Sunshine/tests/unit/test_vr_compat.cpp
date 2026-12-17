@@ -105,7 +105,7 @@ TEST(VrCompatLadder, NewBuildRetriesTheBestStepOnce) {
   EXPECT_EQ(c.step, vc::step_e::dual);
   EXPECT_TRUE(c.retry_new_build);
   // 這一次 dual 又失敗：寫回紀錄時舊 build 的結果清掉，只剩這一次的
-  vc::note_failure(r, vc::step_e::dual, "101", "layer declined", "dual_degraded", "2.0.528", 50);
+  vc::note_failure(r, vc::step_e::dual, "101", "layer declined", "dual_degraded", "v", 50);
   EXPECT_EQ(r.buildid, "101");
   EXPECT_EQ(r.prev_buildid, "100");
   EXPECT_EQ(r.failed.size(), 1u);
@@ -143,54 +143,158 @@ TEST(VrCompatLadder, ScanVerdictBlocksTheRuntimeStepsForThatBuildAndVersion) {
   EXPECT_TRUE(cl.floor_forced);
 }
 
-TEST(VrCompatLadder, PerfFailuresBlockedOnlyWhenPerfFallbackEnabled) {
-  for (const char *chk : {"dual_slower", "dual_not_splitting"}) {
+TEST(VrCompatLadder, StepBlockedMatrix) {
+  // §DUAL-RULES：每一種檢查 × 「啟用／自動」× 同一個／換了 server 版本。1＝擋下一卡一眼
+  struct row_t {
+    const char *check;
+    vc::step_e step;
+    bool on_same, on_newer, auto_same, auto_newer;
+  };
+
+  const row_t rows[] = {
+    // 一律不算
+    {"dual_slower", vc::step_e::dual, 0, 0, 0, 0},
+    {"dual_not_splitting", vc::step_e::dual, 0, 0, 0, 0},
+    {"dual_overheat", vc::step_e::dual, 0, 0, 0, 0},
+    {"legacy", vc::step_e::dual, 0, 0, 0, 0},
+    // 遊戲根本跑不起來：「啟用」只在同一個 server 版本擋
+    {"shim", vc::step_e::runtime, 1, 0, 1, 1},
+    {"shim_scan", vc::step_e::runtime, 1, 0, 1, 1},
+    {"hello_timeout", vc::step_e::runtime, 1, 0, 1, 1},
+    {"game_exited", vc::step_e::dual, 1, 0, 1, 1},
+    {"game_exited", vc::step_e::runtime, 1, 0, 1, 1},
+    // 其他：「啟用」每場重試，「自動」略過
+    {"second_gpu", vc::step_e::dual, 0, 0, 1, 1},
+    {"frames_stalled", vc::step_e::dual, 0, 0, 1, 1},
+    {"no_first_frame", vc::step_e::dual, 0, 0, 1, 1},
+    {"black_frames", vc::step_e::dual, 0, 0, 1, 1},
+    {"black_frames", vc::step_e::runtime, 0, 0, 1, 1},
+    {"dual_not_split", vc::step_e::dual, 0, 0, 1, 1},
+    {"dual_degraded", vc::step_e::dual, 0, 0, 1, 0},  // layer 跟著 server 換版：自動也再試一次
+    {"game_exited_early", vc::step_e::dual, 0, 0, 0, 0},  // 一次不算（連續兩次見下一個測試）
+  };
+  for (const row_t &row : rows) {
     vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::dual, "100", "perf", chk, "2.0.551", 10);
-    // 預設停用 vr_compat_perf_fallback：先前記下的效能失敗不擋 dual
-    vc::ladder_ctx_t ctx_off {&r, "100", "2.0.552", false};
-    EXPECT_FALSE(vc::step_blocked(ctx_off, vc::step_e::dual, nullptr)) << chk;
-    EXPECT_EQ(vc::choose(windows_all(), ctx_off).step, vc::step_e::dual) << chk;
-    // 啟用後照舊擋 dual
-    vc::ladder_ctx_t ctx_on {&r, "100", "2.0.552", true};
-    EXPECT_TRUE(vc::step_blocked(ctx_on, vc::step_e::dual, nullptr)) << chk;
-    EXPECT_EQ(vc::choose(windows_all(), ctx_on).step, vc::step_e::runtime) << chk;
+    vc::note_failure(r, row.step, "100", "reason", row.check, "2.1.28", 10);
+    for (const bool on : {true, false}) {
+      for (const bool newer : {false, true}) {
+        const vc::ladder_ctx_t ctx {&r, "100", newer ? "2.1.29" : "2.1.28", on};
+        const bool want = on ? (newer ? row.on_newer : row.on_same) : (newer ? row.auto_newer : row.auto_same);
+        std::string why;
+        vc::blocked_by_e by = vc::blocked_by_e::none;
+        EXPECT_EQ(vc::step_blocked(ctx, vc::step_e::dual, &why, &by), want) << row.check << " on=" << on << " newer=" << newer;
+        EXPECT_EQ(by, want ? vc::blocked_by_e::failure : vc::blocked_by_e::none) << row.check;
+        EXPECT_EQ(why.empty(), !want) << row.check;
+        // 換了遊戲 build：一律再試
+        EXPECT_FALSE(vc::step_blocked({&r, "101", "2.1.28", on}, vc::step_e::dual, nullptr)) << row.check;
+      }
+    }
   }
-  // 安全性／正確性失敗即使停用 perf_fallback 仍照常擋住 dual
-  for (const char *chk : {"dual_overheat", "dual_degraded", "second_gpu"}) {
-    vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::dual, "100", "safety", chk, "2.0.552", 10);
-    vc::ladder_ctx_t ctx_off {&r, "100", "2.0.552", false};
-    EXPECT_TRUE(vc::step_blocked(ctx_off, vc::step_e::dual, nullptr)) << chk;
-    EXPECT_EQ(vc::choose(windows_all(), ctx_off).step, vc::step_e::runtime) << chk;
+  // 「啟用」只放寬一卡一眼；單卡那一步照紀錄（Windows 靠它改走 SteamVR）
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::runtime, "100", "black", "black_frames", "2.1.28", 10);
+  EXPECT_TRUE(vc::step_blocked({&r, "100", "2.1.28", true}, vc::step_e::runtime, nullptr));
+}
+
+TEST(VrCompatLadder, EarlyExitNeedsTwoInARowAndNoEarlierSuccess) {
+  auto blocked = [](const vc::game_record_t &r, bool on) {
+    return vc::step_blocked({&r, "100", "2.1.28", on}, vc::step_e::dual, nullptr);
+  };
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 10);
+  EXPECT_FALSE(blocked(r, false));
+  vc::note_failure(r, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 20);
+  EXPECT_TRUE(blocked(r, false));
+  EXPECT_FALSE(blocked(r, true));  // 「啟用」不擋
+  // 中間成功過一次：重新算，而且之後再多次都不擋（同一個 build）
+  vc::note_ok(r, vc::step_e::dual, "100", "2.1.28", 30);
+  for (int i = 0; i < 3; ++i) {
+    vc::note_failure(r, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 40 + i);
   }
+  EXPECT_TRUE(r.dual_ok_once);
+  EXPECT_FALSE(blocked(r, false));
+  // 遊戲更新：成功過的記號屬於舊 build，一起清掉
+  vc::note_failure(r, vc::step_e::dual, "101", "left", "game_exited_early", "2.1.28", 50);
+  EXPECT_FALSE(r.dual_ok_once);
+  EXPECT_EQ(r.failed.at(vc::step_e::dual).count, 1u);
+  // 換了一種失敗就從頭算，不會把「別的失敗一次＋提早結束一次」當成連續兩次
+  vc::game_record_t m;
+  vc::note_failure(m, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 10);
+  vc::note_failure(m, vc::step_e::dual, "100", "xid", "second_gpu", "2.1.28", 20);
+  EXPECT_EQ(m.failed.at(vc::step_e::dual).count, 1u);
+  EXPECT_TRUE(blocked(m, false));
+  // 說得出原因的失敗不會被一次提早結束蓋掉（「啟用」重試時使用者自己退出）
+  vc::note_failure(m, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 30);
+  EXPECT_EQ(m.failed.at(vc::step_e::dual).check, "second_gpu");
+  EXPECT_TRUE(blocked(m, false));
+}
+
+TEST(VrCompatLadder, EarlyExitReplacesAFailureThatNoLongerBlocks) {
+  // 舊版 server 記的 dual_degraded 換版之後不再擋「自動」；之後遊戲每場提早結束，要照樣算得到「連續兩次」
+  auto blocked = [](const vc::game_record_t &r, bool on) {
+    return vc::step_blocked({&r, "100", "2.1.28", on}, vc::step_e::dual, nullptr);
+  };
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::dual, "100", "layer stopped", "dual_degraded", "2.1.27", 10);
+  EXPECT_FALSE(blocked(r, false));
+  vc::note_failure(r, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 20);
+  EXPECT_EQ(r.failed.at(vc::step_e::dual).check, "game_exited_early");
+  EXPECT_EQ(r.failed.at(vc::step_e::dual).count, 1u);
+  EXPECT_FALSE(blocked(r, false));
+  vc::note_failure(r, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 30);
+  EXPECT_EQ(r.failed.at(vc::step_e::dual).count, 2u);
+  EXPECT_TRUE(blocked(r, false));
+  EXPECT_FALSE(blocked(r, true));
+  // 同一版的 dual_degraded 還擋著：不會被提早結束蓋掉
+  vc::game_record_t s;
+  vc::note_failure(s, vc::step_e::dual, "100", "layer stopped", "dual_degraded", "2.1.28", 10);
+  vc::note_failure(s, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 20);
+  EXPECT_EQ(s.failed.at(vc::step_e::dual).check, "dual_degraded");
+  EXPECT_TRUE(blocked(s, false));
+  // runtime 那一步照舊：說得出原因的失敗留著，不管哪一版記的
+  vc::game_record_t t;
+  vc::note_failure(t, vc::step_e::runtime, "100", "black", "black_frames", "2.1.27", 10);
+  vc::note_failure(t, vc::step_e::runtime, "100", "left", "game_exited_early", "2.1.28", 20);
+  EXPECT_EQ(t.failed.at(vc::step_e::runtime).check, "black_frames");
+}
+
+TEST(VrCompatLadder, InjectedFailuresAreRecognisedByTheirReason) {
+  // dual-test.conf 的 fail_open 不在設定檔裡，靠原因裡的這一句不留紀錄（跟 display_linux_vr.cpp 的字串一致）
+  EXPECT_TRUE(vc::failure_injected("second GPU failed: the encoder on the second GPU could not be opened after 4 attempts (development fault injection: dual-test.conf fail_open)"));
+  EXPECT_FALSE(vc::failure_injected("second GPU failed: the encoder on the second GPU could not be opened after 4 attempts"));
+}
+
+TEST(VrCompatLadder, EncoderFailureNeverEndsAnAttemptWhileTheLaunchIsInFlight) {
+  using phase = vc::attempt_phase_e;
+  // 還沒送出：不要送，直接改一張卡
+  EXPECT_TRUE(vc::encoder_failure_ends_attempt(phase::before_launch));
+  // 送出了、還沒接上：收了也結束不了遊戲，第二次會撞上第一次的啟動
+  EXPECT_FALSE(vc::encoder_failure_ends_attempt(phase::wait_runtime));
+  EXPECT_FALSE(vc::encoder_failure_ends_attempt(phase::wait_runtime, true));
+  // 接上了：收得掉
+  EXPECT_TRUE(vc::encoder_failure_ends_attempt(phase::active));
+  // 遊戲本來就開著：改一張卡重開也接不上，照一般流程回報
+  EXPECT_FALSE(vc::encoder_failure_ends_attempt(phase::before_launch, true));
 }
 
 // ── 結果怎麼記 ────────────────────────────────────────────────────────────
 
-// §DUAL-NVK：layer 不認得引擎（原生 Vulkan）的失敗只在記下它的那個 server 版本擋著
-TEST(VrCompatLadder, UnsupportedEngineFailureRetriesOnANewServerVersion) {
-  vc::game_record_t r;
-  vc::note_failure(r, vc::step_e::dual, "100", "layer stopped splitting the eyes: unsupported feature (engine not supported: device #1 engine='Unity')",
-                   "dual_degraded", "2.1.19", 10);
-  vc::ladder_ctx_t ctx;
-  ctx.record = &r;
-  ctx.buildid = "100";
-  ctx.server_version = "2.1.19";
-  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);  // 同一版：照擋
-  ctx.server_version = "2.1.20";
-  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::dual);
-  ctx.server_version.clear();  // 不知道現在的版本：照紀錄擋
-  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
-
-  // 別的原因（原生 Vulkan 分眼試過但接不上）不因為換版就重試
-  ctx.server_version = "2.1.20";
-  r.failed[vc::step_e::dual].reason = "layer stopped splitting the eyes: unsupported feature (native Vulkan: no capture trigger on the XR swapchain)";
-  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
-  // 別的檢查項目也不放行
-  r.failed[vc::step_e::dual].reason = "engine not supported";
-  r.failed[vc::step_e::dual].check = "dual_overheat";
-  EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
+// layer 中途停分眼的失敗只在記下它的那個 server 版本擋著（layer 隨 server 更新）
+TEST(VrCompatLadder, DegradedFailureRetriesOnANewServerVersion) {
+  for (const char *reason : {"layer stopped splitting the eyes: unsupported feature (engine not supported: device #1 engine='Unity')",
+                             "layer stopped splitting the eyes: unsupported feature (vkCmdBindTransformFeedbackBuffersEXT)"}) {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", reason, "dual_degraded", "2.1.19", 10);
+    vc::ladder_ctx_t ctx;
+    ctx.record = &r;
+    ctx.buildid = "100";
+    ctx.server_version = "2.1.19";
+    EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);  // 同一版：照擋
+    ctx.server_version = "2.1.20";
+    EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::dual);
+    ctx.server_version.clear();  // 不知道現在的版本：照紀錄擋
+    EXPECT_EQ(vc::choose(windows_all(), ctx).step, vc::step_e::runtime);
+  }
 }
 
 TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
@@ -256,14 +360,14 @@ TEST(VrCompatRecord, LowerStepDoesNotDowngradeLastOkUnlessHigherStepFailed) {
   EXPECT_EQ(*up.last_ok, vc::step_e::steamvr);
 }
 
-TEST(VrCompatRecord, MigratedRecordAdoptsTheFirstBuildWithoutReset) {
+TEST(VrCompatRecord, RecordWithoutABuildAdoptsTheFirstOneWithoutReset) {
   vc::game_record_t r;
-  r.failed[vc::step_e::dual].reason = "legacy";
+  r.failed[vc::step_e::dual].reason = "no build recorded";
   EXPECT_FALSE(vc::adopt_build(r, "777"));
   EXPECT_EQ(r.buildid, "777");
   EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);
   vc::note_ok(r, vc::step_e::runtime, "777", "v", 1);
-  EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);  // 移轉來的失敗留到遊戲更新或網頁清除
+  EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);  // 沒有 build 號的失敗留到遊戲更新或網頁清除
   EXPECT_TRUE(vc::adopt_build(r, "778"));
   EXPECT_TRUE(r.failed.empty());
   EXPECT_EQ(r.prev_buildid, "777");
@@ -466,7 +570,7 @@ TEST(VrCompatHealth, FramesStalledUsesLoadingGraceUnlessCaptureSideFault) {
     o.submit_run_ms = 0;
     EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
   }
-  // 一卡一眼、兩眼一起停：10 秒不判（AIO 冷啟動 11.6 秒、GRIP 8.2 秒的載入），滿 30 秒退單卡（dual_only=true）
+  // 一卡一眼、兩眼一起停：10 秒不判（AIO 冷啟動 11.6 秒、GRIP 8.2 秒的載入），滿 120 秒退單卡（dual_only=true）
   {
     vc::active_obs_t o;
     o.since_hello_ms = 60000;
@@ -476,15 +580,26 @@ TEST(VrCompatHealth, FramesStalledUsesLoadingGraceUnlessCaptureSideFault) {
     o.eye0_frame_age_ms = 11600;
     o.eye1_frame_age_ms = 11600;
     EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
-    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = 29999;
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = 38000;  // 單卡量過最長的載入 37.9 秒
     EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
-    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = 30000;
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = vc::kBothEyesIdleMs - 1;
+    EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+    o.any_frame_age_ms = o.eye0_frame_age_ms = o.eye1_frame_age_ms = vc::kBothEyesIdleMs;
     const auto v = vc::evaluate_active(o);
     EXPECT_EQ(v.kind, vc::verdict_e::failed);
     EXPECT_EQ(v.check, "frames_stalled");
     EXPECT_TRUE(v.end_session);
     EXPECT_TRUE(v.dual_only);
     EXPECT_NE(v.reason.find("both eyes"), std::string::npos);
+    EXPECT_EQ(v.stall_side, vc::stall_side_e::both);
+    EXPECT_EQ(vc::relaunch_notice_reason(v.check, v.stall_side), VIPLE_VR_DUAL_NOTICE_NO_PICTURE);
+    // 兩眼差幾毫秒停：10 秒附近不可以看成「只有一眼停」；到 120 秒時一樣是兩眼
+    o.eye0_frame_age_ms = 10003;
+    o.eye1_frame_age_ms = o.any_frame_age_ms = 9998;
+    EXPECT_EQ(vc::judge_frames_stalled(o).kind, vc::verdict_e::pending);
+    o.eye0_frame_age_ms = vc::kBothEyesIdleMs + 3;
+    o.eye1_frame_age_ms = o.any_frame_age_ms = vc::kBothEyesIdleMs - 2;
+    EXPECT_EQ(vc::judge_frames_stalled(o).stall_side, vc::stall_side_e::both);
   }
   // 一卡一眼、兩眼一起停但遊戲整段都在交幀（Premium Bowling 那種兩眼接上後就停）：10 秒退單卡
   {
@@ -517,6 +632,7 @@ TEST(VrCompatHealth, FramesStalledUsesLoadingGraceUnlessCaptureSideFault) {
     EXPECT_EQ(v.check, "frames_stalled");
     EXPECT_TRUE(v.dual_only);
     EXPECT_NE(v.reason.find("left eye"), std::string::npos);
+    EXPECT_EQ(v.stall_side, vc::stall_side_e::left);
     const auto view = vc::frames_stall_view(o);
     EXPECT_TRUE(view.capture_side);
     EXPECT_EQ(view.limit_ms, 10000);
@@ -581,7 +697,7 @@ TEST(VrCompatHealth, StallViewPicksTheLimitForTheStep) {
   o.dual_layer = true;
   o.eye0_frame_age_ms = 12500;
   o.eye1_frame_age_ms = 12000;
-  EXPECT_EQ(vc::frames_stall_view(o).limit_ms, 30000);
+  EXPECT_EQ(vc::frames_stall_view(o).limit_ms, vc::kBothEyesIdleMs);
   EXPECT_EQ(vc::frames_stall_view(o).paused_ms, 12500);
   // 遊戲整段都在交幀 → 擷取端的問題，短門檻
   o.submit_age_ms = 1000;
@@ -697,7 +813,6 @@ TEST(VrCompatSplit, EffectiveSplitTakesTheLargerShare) {
   for (int i = 0; i < 4; ++i) {
     EXPECT_EQ(vc::judge_split(j, {20000 + i * 5000, 0, 739, 3298}), vc::split_verdict_e::splitting);
   }
-  EXPECT_TRUE(j.good_seen);
 }
 
 TEST(VrCompatHealth, FloorStepRespectsBlackFrameRule) {
@@ -772,14 +887,12 @@ TEST(VrCompatHealth, SampleBgraLumaMeanMaxAndThreshold) {
   EXPECT_EQ(vc::sample_bgra_luma(buf.data(), 16, kW, kH).mean, -1);
 }
 
-TEST(VrCompatHealth, DualStepRequiresNonBlackFramesAndStopsOnDegradedOrOverheat) {
+TEST(VrCompatHealth, DualStepRequiresNonBlackFramesAndStopsOnDegraded) {
   vc::active_obs_t o;
   o.since_hello_ms = 35000;
   o.streamed_ms = 30000;
   o.dual_layer = true;
   o.eye1_streamed_ms = 30000;
-  o.split_reports = 3;
-  o.split_good = true;
   // 全黑串流（Tilt Brush 等）不得判 dual healthy，滿 120 秒記 black_frames
   o.luma_available = true;
   o.luma_bright_seen = false;
@@ -796,20 +909,9 @@ TEST(VrCompatHealth, DualStepRequiresNonBlackFramesAndStopsOnDegradedOrOverheat)
   o.dual_degraded = true;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
 
-  // 未降級時回報 dual_overheat_reason → dual_overheat（同次啟動退單卡）
   o.dual_degraded = false;
-  o.dual_overheat_reason.clear();
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  o.dual_overheat_reason = "the second GPU overheated: temp=90 C >= trigger 90 C for 10 s";
-  v = vc::evaluate_active(o);
-  EXPECT_EQ(v.kind, vc::verdict_e::failed);
-  EXPECT_EQ(v.check, "dual_overheat");
-  EXPECT_TRUE(v.end_session);
-  EXPECT_TRUE(v.dual_only);
-
-  // 已降級或單卡時不檢查 dual_overheat
-  o.dual_degraded = true;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  // 單卡
   o.dual_degraded = false;
   o.dual_layer = false;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
@@ -827,21 +929,18 @@ TEST(VrCompatOverheat, Follows1660TiLimitsAndIgnoresNormalRegulation) {
   vc::overheat_judge_t j;
   for (int64_t t = 0; t <= 30000; t += 1000) {
     const auto v = vc::judge_overheat(j, {t, t % 2000 == 0 ? 85 : 89, std::nullopt}, tl);
-    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+    EXPECT_FALSE(v.hot);
   }
 
   // 達 90 °C 連續滿 10 秒才觸發
   for (int64_t t = 31000; t <= 40000; t += 1000) {
     const auto v = vc::judge_overheat(j, {t, 90, std::nullopt}, tl);
-    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+    EXPECT_FALSE(v.hot);
   }
   const auto v = vc::judge_overheat(j, {41000, 91, std::nullopt}, tl);
-  EXPECT_EQ(v.kind, vc::verdict_e::failed);
-  EXPECT_EQ(v.check, "dual_overheat");
-  EXPECT_TRUE(v.end_session);
-  EXPECT_TRUE(v.dual_only);
-  EXPECT_NE(v.reason.find("91 C"), std::string::npos);
-  EXPECT_NE(v.reason.find("trigger 90 C"), std::string::npos);
+  EXPECT_TRUE(v.hot);
+  EXPECT_NE(v.detail.find("91 C"), std::string::npos);
+  EXPECT_NE(v.detail.find("trigger 90 C"), std::string::npos);
 }
 
 TEST(VrCompatOverheat, MissingThresholdsFallbackAndClamp) {
@@ -877,17 +976,29 @@ TEST(VrCompatOverheat, RequiresTenSecondsSustainedAndResetsOnDrop) {
 
   // 90 °C 維持 9 秒（1000..10000 ms）不夠久
   for (int64_t t = 1000; t <= 10000; t += 1000) {
-    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).kind, vc::verdict_e::pending);
+    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).hot, false);
   }
   // 掉回 89 °C：計時歸零
-  EXPECT_EQ(vc::judge_overheat(j, {11000, 89, std::nullopt}, tl).kind, vc::verdict_e::pending);
+  EXPECT_EQ(vc::judge_overheat(j, {11000, 89, std::nullopt}, tl).hot, false);
   // 再從 90 °C 開始：9 秒仍不夠，滿 10 秒才過熱
   for (int64_t t = 12000; t <= 21000; t += 1000) {
-    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).kind, vc::verdict_e::pending);
+    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).hot, false);
   }
   const auto v = vc::judge_overheat(j, {22000, 90, std::nullopt}, tl);
-  EXPECT_EQ(v.kind, vc::verdict_e::failed);
-  EXPECT_EQ(v.check, "dual_overheat");
+  EXPECT_TRUE(v.hot);
+  // 每場只報一次「開始」與一次「恢復」（只寫 log，不改回一張卡）
+  EXPECT_TRUE(v.started);
+  EXPECT_FALSE(v.recovered);
+  EXPECT_FALSE(vc::judge_overheat(j, {23000, 91, std::nullopt}, tl).started);
+  const auto cool = vc::judge_overheat(j, {24000, 80, std::nullopt}, tl);
+  EXPECT_FALSE(cool.hot);
+  EXPECT_TRUE(cool.recovered);
+  EXPECT_FALSE(vc::judge_overheat(j, {25000, 80, std::nullopt}, tl).recovered);
+  vc::judge_overheat(j, {26000, 92, std::nullopt}, tl);
+  const auto again = vc::judge_overheat(j, {36000, 92, std::nullopt}, tl);
+  EXPECT_TRUE(again.hot);
+  EXPECT_FALSE(again.started);
+  EXPECT_FALSE(vc::judge_overheat(j, {37000, 80, std::nullopt}, tl).recovered);
 }
 
 TEST(VrCompatOverheat, IgnoresSwThermalSlowdownAndTriggersOnHwSlowdown) {
@@ -900,26 +1011,23 @@ TEST(VrCompatOverheat, IgnoresSwThermalSlowdownAndTriggersOnHwSlowdown) {
   // 僅 SW thermal slowdown（於 target 附近調控），連續 30 秒也不算過熱
   for (int64_t t = 0; t <= 30000; t += 1000) {
     const auto v = vc::judge_overheat(j, {t, 86, vc::kNvmlThrottleSwThermalSlowdown}, tl);
-    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+    EXPECT_FALSE(v.hot);
   }
 
   // HW thermal slowdown 少於 10 秒不觸發，中斷後歸零
   for (int64_t t = 31000; t <= 40000; t += 1000) {
-    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwThermalSlowdown}, tl).kind, vc::verdict_e::pending);
+    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwThermalSlowdown}, tl).hot, false);
   }
-  EXPECT_EQ(vc::judge_overheat(j, {41000, 86, vc::kNvmlThrottleSwThermalSlowdown}, tl).kind, vc::verdict_e::pending);
+  EXPECT_EQ(vc::judge_overheat(j, {41000, 86, vc::kNvmlThrottleSwThermalSlowdown}, tl).hot, false);
 
   // HW slowdown 連續 >= 10 秒（即使溫度仍低於 90 °C）獨立觸發
   for (int64_t t = 42000; t <= 51000; t += 1000) {
-    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwSlowdown}, tl).kind, vc::verdict_e::pending);
+    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwSlowdown}, tl).hot, false);
   }
   const auto v = vc::judge_overheat(j, {52000, 87, vc::kNvmlThrottleHwSlowdown | vc::kNvmlThrottleHwThermalSlowdown}, tl);
-  EXPECT_EQ(v.kind, vc::verdict_e::failed);
-  EXPECT_EQ(v.check, "dual_overheat");
-  EXPECT_TRUE(v.end_session);
-  EXPECT_TRUE(v.dual_only);
-  EXPECT_NE(v.reason.find("HW_THERMAL_SLOWDOWN|HW_SLOWDOWN"), std::string::npos);
-  EXPECT_NE(v.reason.find("temp=87 C"), std::string::npos);
+  EXPECT_TRUE(v.hot);
+  EXPECT_NE(v.detail.find("HW_THERMAL_SLOWDOWN|HW_SLOWDOWN"), std::string::npos);
+  EXPECT_NE(v.detail.find("temp=87 C"), std::string::npos);
 }
 
 TEST(VrCompatHealth, DualNeedsTheSecondGpuToStream) {
@@ -958,51 +1066,42 @@ namespace {
   }
 }  // namespace
 
-TEST(VrCompatSplit, EttNotClassifyingTheEyesFallsBackAfterWarmup) {
+TEST(VrCompatSplit, EttNotClassifyingTheEyesIsReportedAfterWarmup) {
   // 12-09 host：左眼=0 右眼=0、每個 draw 兩張卡都送（只送一張卡的 draw＝0）
   vc::split_judge_t j;
   EXPECT_EQ(vc::judge_split(j, sample(5000, 0, 0)), vc::split_verdict_e::ignored);  // 暖機中
   EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(15000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::not_splitting);
-  EXPECT_FALSE(j.good_seen);
 }
 
 TEST(VrCompatSplit, SplittingResetsAndMultiviewCounts) {
   vc::split_judge_t j;
   EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0)), vc::split_verdict_e::suspect);
-  // 有分眼的視窗：會重置壞統計，但單一視窗尚不足以確認 works step=dual
+  // 有分眼的視窗：重置壞統計
   EXPECT_EQ(vc::judge_split(j, sample(15000, 600, 550)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(j.good_seen);
   EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(25000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(30000, 0, 0)), vc::split_verdict_e::not_splitting);
-  EXPECT_FALSE(j.good_seen);
-  // multiview：每個 draw 都送兩張卡（只送一張卡＝0），連續 3 則分到單眼比例高才確認
+  // multiview：每個 draw 都送兩張卡（只送一張卡＝0），分到單眼比例高就算有分
   vc::split_judge_t m;
   EXPECT_EQ(vc::judge_split(m, sample(10000, 900, 0)), vc::split_verdict_e::splitting);
   EXPECT_EQ(vc::judge_split(m, sample(15000, 900, 0)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(m.good_seen);
   EXPECT_EQ(vc::judge_split(m, sample(20000, 900, 0)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(m.good_seen);
   // 只送一張卡的比例高（第二張卡有省到）也算
   vc::split_judge_t a;
   EXPECT_EQ(vc::judge_split(a, sample(10000, 0, 400)), vc::split_verdict_e::splitting);
   EXPECT_EQ(vc::judge_split(a, sample(15000, 0, 400)), vc::split_verdict_e::splitting);
   EXPECT_EQ(vc::judge_split(a, sample(20000, 0, 400)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(a.good_seen);
 }
 
 TEST(VrCompatSplit, RealHostSamplesHealthyAndNonEyeOnly) {
   // 12-09 host h1b_dual.log（健康分眼）：L=1 R=1 mvs=63 A=85 B=1 both=73 draws/frame=159
-  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 200 連過 3 則後確認有分眼
+  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 200 算有分眼
   vc::split_judge_t healthy;
   EXPECT_EQ(vc::judge_split(healthy, sample(10000, 406, 13, 159)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(healthy.good_seen);
   EXPECT_EQ(vc::judge_split(healthy, sample(15000, 406, 13, 159)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(healthy.good_seen);
   EXPECT_EQ(vc::judge_split(healthy, sample(20000, 406, 13, 159)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(healthy.good_seen);
 
   // Round 3 實測健康遊戲皆 >= 200‰（20%）：PowerBeats 32.2%、Tiny Flock 33%、ETT 40%、Toy Trains 45%、AIO 96%、DeoVR 99.6%
   for (const uint32_t pm : {322u, 330u, 400u, 450u, 960u, 996u}) {
@@ -1029,7 +1128,6 @@ TEST(VrCompatSplit, RealHostSamplesHealthyAndNonEyeOnly) {
   EXPECT_EQ(vc::judge_split(broken, sample(10000, 0, 0, 159)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(broken, sample(15000, 0, 0, 159)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(broken, sample(20000, 0, 0, 159)), vc::split_verdict_e::not_splitting);
-  EXPECT_FALSE(broken.good_seen);
 }
 
 TEST(VrCompatSplit, FewDrawsDoNotCount) {
@@ -1038,153 +1136,22 @@ TEST(VrCompatSplit, FewDrawsDoNotCount) {
   for (int64_t t = 10000; t <= 60000; t += 5000) {
     EXPECT_EQ(vc::judge_split(j, sample(t, 0, 0, 8)), vc::split_verdict_e::ignored);
   }
-  EXPECT_FALSE(j.good_seen);
   EXPECT_EQ(j.bad_since_ms, -1);
 }
 
-TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenPerfFallbackEnabled) {
-  vc::limits_t lim_on;
-  lim_on.perf_fallback = true;
+TEST(VrCompatSplit, LowShareIsNotAReasonToLeaveDual) {
+  // 分工比例低只寫 log：可用的判斷只看兩張卡都有幀、畫面不黑、沒有降級
+  vc::split_judge_t j;
+  vc::judge_split(j, sample(10000, 0, 0));
+  EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::not_splitting);
   vc::active_obs_t o;
   o.since_hello_ms = 25000;
   o.streamed_ms = 24000;
   o.dual_layer = true;
   o.eye1_streamed_ms = 23000;
-  o.split_reports = 3;
-  o.split_good = false;
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);  // 啟用 perf_fallback 時沒證實有分眼：不記可用
-  // 預設停用 perf_fallback：只要兩張卡都有幀與正常亮度即可記 works step=dual，不受分眼門檻阻擋
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  o.eye1_streamed_ms = 19000;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 第二張卡還沒滿 20 秒仍不能記可用
-  o.eye1_streamed_ms = 23000;
-
-  o.split_reports = 2;
-  o.split_good = true;
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);  // 統計則數不足 N=3：不記可用
-  o.split_reports = 3;
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::healthy);
-  // 舊 layer（不送統計）：啟用 perf_fallback 時 30 秒後照以前；停用時 20 秒兩張卡都有幀即 healthy
-  o.split_reports = 0;
-  o.split_good = false;
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  o.since_hello_ms = 31000;
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::healthy);
-}
-
-TEST(VrCompatSplit, ArizonaLoadingWindowsConfirmThenNotSplitting) {
-  // 門檻降到 split_min_draws (20)：3 個 32 draw／60% 視窗會先確認分眼（記 works），接著進真實場景 180 draw／10% 持續後判 not_splitting
-  vc::split_judge_t j;
-  EXPECT_EQ(vc::judge_split(j, sample(5000, 0, 0, 8)), vc::split_verdict_e::ignored);
-  EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0, 9)), vc::split_verdict_e::ignored);
-  EXPECT_EQ(vc::judge_split(j, sample(15000, 475, 0, 16)), vc::split_verdict_e::ignored);  // 低於 20 draw 仍不算
-  EXPECT_EQ(vc::judge_split(j, sample(20000, 600, 0, 32)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(j.good_seen);
-  EXPECT_EQ(j.good_streak, 1u);
-  EXPECT_EQ(vc::judge_split(j, sample(25000, 600, 0, 32)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(j.good_seen);
-  EXPECT_EQ(j.good_streak, 2u);
-  EXPECT_EQ(vc::judge_split(j, sample(30000, 600, 0, 32)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(j.good_seen);
-  EXPECT_EQ(j.good_streak, 3u);
-
-  vc::active_obs_t o;
-  o.since_hello_ms = 30000;
-  o.streamed_ms = 25000;
-  o.dual_layer = true;
-  o.eye1_streamed_ms = 25000;
-  o.split_reports = 6;
-  o.split_good = j.good_seen;
-
-  vc::limits_t lim_on;
-  lim_on.perf_fallback = true;
-  // 先確認分眼時記 works step=dual
-  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::healthy);
-
-  vc::game_record_t rec;
-  vc::note_ok(rec, vc::step_e::dual, "100", "2.1.1", 10);
-  ASSERT_TRUE(rec.last_ok.has_value());
-  EXPECT_EQ(*rec.last_ok, vc::step_e::dual);
-
-  // 進真正場景後 180 draws/frame、10% 持續：先清除 good_seen，持續後判 not_splitting 並記失敗、退單卡
-  EXPECT_EQ(vc::judge_split(j, sample(35000, 100, 0, 180)), vc::split_verdict_e::suspect);
-  EXPECT_FALSE(j.good_seen);
-  EXPECT_EQ(j.good_streak, 0u);
-  EXPECT_EQ(vc::judge_split(j, sample(40000, 100, 0, 180)), vc::split_verdict_e::suspect);
-  const auto last_sv = vc::judge_split(j, sample(45000, 100, 0, 180));
-  EXPECT_EQ(last_sv, vc::split_verdict_e::not_splitting);
-  EXPECT_FALSE(j.good_seen);
-
-  // 停用 perf_fallback：仍產出 check 供 log 記錄，但不失敗也不退單卡
-  const auto v_off = vc::evaluate_split_verdict(last_sv, 100, 0, "eyeOne=0 nonEyeOne=0");
-  EXPECT_EQ(v_off.kind, vc::verdict_e::pending);
-  EXPECT_EQ(v_off.check, "dual_not_splitting");
-  EXPECT_FALSE(v_off.end_session);
-
-  // 啟用 perf_fallback：判失敗退單卡，且記失敗時清掉先前的 last_ok=dual
-  const auto v_on = vc::evaluate_split_verdict(last_sv, 100, 0, "eyeOne=0 nonEyeOne=0", lim_on);
-  EXPECT_EQ(v_on.kind, vc::verdict_e::failed);
-  EXPECT_EQ(v_on.check, "dual_not_splitting");
-  EXPECT_TRUE(v_on.end_session);
-  EXPECT_TRUE(v_on.dual_only);
-  vc::note_failure(rec, vc::step_e::dual, "100", v_on.reason, v_on.check, "2.1.1", 20);
-  EXPECT_FALSE(rec.last_ok.has_value());
-  EXPECT_EQ(rec.failed.count(vc::step_e::dual), 1u);
-
-  // 低 draw 選單（例：The Thrill of the Fight 26 draws/frame）連續 3 則即可確認分眼
-  vc::split_judge_t totf;
-  EXPECT_EQ(vc::judge_split(totf, sample(10000, 884, 400, 26)), vc::split_verdict_e::splitting);
-  EXPECT_EQ(vc::judge_split(totf, sample(15000, 884, 400, 26)), vc::split_verdict_e::splitting);
-  EXPECT_EQ(vc::judge_split(totf, sample(20000, 884, 400, 26)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(totf.good_seen);
-}
-
-TEST(VrCompatSplit, EttHealthyRequiresThreeConsecutiveHighDrawWindowsWithNoSuspect) {
-  // ETT 健康序列（~150 draws、40%）：暖機後須連續 3 則（~15 秒）才算 good
-  vc::split_judge_t j;
-  EXPECT_EQ(vc::judge_split(j, sample(5000, 400, 0, 150)), vc::split_verdict_e::ignored);
-  EXPECT_EQ(vc::judge_split(j, sample(10000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(j.good_seen);
-  EXPECT_EQ(vc::judge_split(j, sample(15000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(j.good_seen);
-  EXPECT_EQ(vc::judge_split(j, sample(20000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(j.good_seen);
-
-  vc::active_obs_t o;
-  o.since_hello_ms = 25000;
-  o.streamed_ms = 24000;
-  o.dual_layer = true;
-  o.eye1_streamed_ms = 22000;
-  o.split_reports = 4;
-  o.split_good = j.good_seen;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-
-  // 中間穿插一則 suspect 會重置連續計數；即使已滿 3 則後遇到 suspect 也會清除確認旗標
-  vc::split_judge_t s;
-  EXPECT_EQ(vc::judge_split(s, sample(10000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_EQ(vc::judge_split(s, sample(15000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_EQ(vc::judge_split(s, sample(20000, 100, 0, 180)), vc::split_verdict_e::suspect);
-  EXPECT_FALSE(s.good_seen);
-  EXPECT_EQ(s.good_streak, 0u);
-  EXPECT_EQ(vc::judge_split(s, sample(25000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_EQ(vc::judge_split(s, sample(30000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(s.good_seen);
-  EXPECT_EQ(vc::judge_split(s, sample(35000, 400, 0, 150)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(s.good_seen);
-  // 確認後若尚未記錄 healthy 前又掉回 suspect，good_seen 重置
-  EXPECT_EQ(vc::judge_split(s, sample(40000, 100, 0, 180)), vc::split_verdict_e::suspect);
-  EXPECT_FALSE(s.good_seen);
-
-  // limits_t 覆寫視窗數與 draw 下限
-  vc::limits_t lim;
-  lim.split_good_windows = 2;
-  lim.split_good_min_draws = 30;
-  vc::split_judge_t custom;
-  EXPECT_EQ(vc::judge_split(custom, sample(10000, 600, 0, 32), lim), vc::split_verdict_e::splitting);
-  EXPECT_FALSE(custom.good_seen);
-  EXPECT_EQ(vc::judge_split(custom, sample(15000, 600, 0, 32), lim), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(custom.good_seen);
+  o.eye1_streamed_ms = 19000;  // 第二張卡還沒滿 20 秒
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
 }
 
 // ── 轉換層 log ────────────────────────────────────────────────────────────
@@ -1326,163 +1293,28 @@ TEST(VrCompatNvmlUuid, ParseNvmlUuidString) {
   EXPECT_FALSE(platf::linux_vr::parse_nvml_uuid("GPU-zzzzzzzz-89ab-cdef-0123-456789abcdef", u));
 }
 
-// ── 單卡基準與 dual_slower ─────────────────────────────────────────────────
+// ── 改一張卡重開 ───────────────────────────────────────────────────────────
 
-TEST(VrCompatBaseline, KeepsMaxOfLastThreePrefersRuntimeAndResetsOnNewBuild) {
-  vc::game_record_t r;
-  // 先有 steamvr 基準
-  vc::note_single_baseline(r, "100", 62.0, 90.0, "steamvr", 10);
-  EXPECT_TRUE(vc::has_single_baseline(r, "100"));
-  EXPECT_DOUBLE_EQ(r.single_fps, 62.0);
-  EXPECT_EQ(r.single_source, "steamvr");
-
-  // runtime 基準會取代不同路徑的 steamvr 基準
-  vc::note_single_baseline(r, "100", 70.0, 144.0, "runtime", 20);
-  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
-  EXPECT_DOUBLE_EQ(r.single_target_fps, 144.0);
-  EXPECT_EQ(r.single_fps_time, 20);
-  EXPECT_EQ(r.single_source, "runtime");
-
-  // 已有 runtime 基準時忽略 steamvr
-  vc::note_single_baseline(r, "100", 95.0, 144.0, "steamvr", 25);
-  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
-  EXPECT_EQ(r.single_source, "runtime");
-
-  // 保留最近 3 筆的最大值：70 -> 65 -> 68 => 70；再加 66 => 最近 3 筆 [65, 68, 66] => 68
-  vc::note_single_baseline(r, "100", 65.0, 144.0, "runtime", 30);
-  vc::note_single_baseline(r, "100", 68.0, 144.0, "runtime", 40);
-  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
-  vc::note_single_baseline(r, "100", 66.0, 144.0, "runtime", 50);
-  EXPECT_EQ(r.single_samples.size(), 3u);
-  EXPECT_DOUBLE_EQ(r.single_fps, 68.0);
-  EXPECT_EQ(r.single_fps_time, 40);
-
-  // 換了 build 後舊基準不算有效，寫新結果時清除
-  EXPECT_FALSE(vc::has_single_baseline(r, "101"));
-  vc::note_ok(r, vc::step_e::runtime, "101", "2.0.600", 60);
-  EXPECT_DOUBLE_EQ(r.single_fps, 0.0);
-  EXPECT_EQ(r.single_fps_time, 0);
-  EXPECT_TRUE(r.single_source.empty());
-  EXPECT_TRUE(r.single_samples.empty());
-}
-
-TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
-  vc::limits_t lim_on;
-  lim_on.perf_fallback = true;
-
-  // Arizona-like：雙卡 42 fps vs 單卡 70 fps
-  // 預設停用 perf_fallback：照常測得 slower=true 並記 log，但不退單卡（fallback=false）
-  {
-    const vc::dual_speed_input_t in {42.0, 70.0, 144.0, 144.0};
-    const auto v_off = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v_off.has_baseline);
-    EXPECT_TRUE(v_off.slower);
-    EXPECT_FALSE(v_off.fallback);
-    EXPECT_EQ(v_off.reason, "dual 42.0 fps vs single 70.0 fps");
-    EXPECT_EQ(vc::format_dual_vs_single(in, v_off), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> would fall back (perf fallback disabled)");
-
-    // 啟用 perf_fallback：維持既有退單卡行為
-    const auto v_on = vc::judge_dual_speed(in, lim_on);
-    EXPECT_TRUE(v_on.has_baseline);
-    EXPECT_TRUE(v_on.slower);
-    EXPECT_TRUE(v_on.fallback);
-    EXPECT_EQ(v_on.reason, "dual 42.0 fps vs single 70.0 fps");
-    EXPECT_EQ(vc::format_dual_vs_single(in, v_on), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> fallback");
-  }
-  // ETT-like：雙卡 144 fps vs 單卡 144 fps、更新率 144 Hz（同頂更新率上限 → keep）
-  {
-    const vc::dual_speed_input_t in {144.0, 144.0, 144.0, 144.0};
-    const auto v = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v.has_baseline);
-    EXPECT_FALSE(v.slower);
-    EXPECT_FALSE(v.fallback);
-    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=144.0 single=144.0 (cap 144) -> keep");
-  }
-  // 兩者皆在目標更新率 3% 內（即使單卡略高於 144，雙卡 140 亦在 144*0.97=139.68 以上 → keep）
-  {
-    const vc::dual_speed_input_t in {140.0, 148.0, 144.0, 144.0};
-    const auto v = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v.has_baseline);
-    EXPECT_FALSE(v.slower);
-    EXPECT_FALSE(v.fallback);
-  }
-  // 沒有單卡基準 → keep
-  {
-    const vc::dual_speed_input_t in {42.0, 0.0, 144.0, 0.0};
-    const auto v = vc::judge_dual_speed(in);
-    EXPECT_FALSE(v.has_baseline);
-    EXPECT_FALSE(v.slower);
-    EXPECT_FALSE(v.fallback);
-  }
-  // 單卡在更新率上限（144）但雙卡低於它（120 < 144*0.95 且不在 144*0.97 內）
-  {
-    const vc::dual_speed_input_t in {120.0, 144.0, 144.0, 144.0};
-    const auto v_off = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v_off.has_baseline);
-    EXPECT_TRUE(v_off.slower);
-    EXPECT_FALSE(v_off.fallback);
-    EXPECT_EQ(vc::format_dual_vs_single(in, v_off), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> would fall back (perf fallback disabled)");
-
-    const auto v_on = vc::judge_dual_speed(in, lim_on);
-    EXPECT_TRUE(v_on.has_baseline);
-    EXPECT_TRUE(v_on.slower);
-    EXPECT_TRUE(v_on.fallback);
-    EXPECT_EQ(v_on.reason, "dual 120.0 fps vs single 144.0 fps");
-    EXPECT_EQ(vc::format_dual_vs_single(in, v_on), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> fallback");
-  }
-}
-
-// §VR-DUALGPU（2026-12-10）：vr_compat_perf_fallback＝auto｜enabled｜disabled，以及 client on 對效能／安全紀錄的處理
-TEST(VrCompatLadder, PerfFallbackThreeModesAndWinAutoLadder) {
-  // auto：client auto 開效能退回，client on 關效能退回；enabled／disabled 強制覆蓋
-  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, false));
-  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true));
-  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::enabled, false));
-  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::enabled, true));
-  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::disabled, false));
-  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::disabled, true));
-
-  // on 模式（perf_fallback=false）不被效能類紀錄（dual_slower／dual_not_splitting）擋，
-  // 但安全類（dual_degraded／dual_overheat／shim／game_exited／hello_timeout）照擋
-  for (const char *perf_chk : {"dual_slower", "dual_not_splitting"}) {
-    vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::dual, "100", "slow", perf_chk, "2.1.1", 10);
-    // client auto（perf_fallback=true）：擋 dual
-    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, false)}).step,
-              vc::step_e::runtime)
-      << perf_chk;
-    // client on（perf_fallback=false）：不擋 dual
-    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
-              vc::step_e::dual)
-      << perf_chk;
-  }
-
-  for (const char *safety_chk : {"dual_degraded", "dual_overheat", "game_exited", "game_exited_early", "hello_timeout", "frames_stalled"}) {
-    EXPECT_FALSE(vc::is_perf_check(safety_chk)) << safety_chk;
-    vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::dual, "100", "safety", safety_chk, "2.1.1", 10);
-    // client on 照擋
-    EXPECT_NE(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
-              vc::step_e::dual)
-      << safety_chk;
-  }
-  {
-    vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::runtime, "100", "shim panic", "shim", "2.1.1", 10);
-    // shim 記在 runtime，dual 建在 runtime 上，client on 一樣照擋 dual
-    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
-              vc::step_e::steamvr);
-  }
-
-  // Windows vr_windows_runtime_path = auto 下的階梯：runtime 不單獨成為第一階，dual 不可用或被擋時直接走 SteamVR
+TEST(VrCompatLadder, WindowsAutoGoesStraightToSteamVr) {
+  // vr_windows_runtime_path = auto：runtime 不單獨成為第一階，dual 不可用或被擋時直接走 SteamVR
   const auto win_auto_avail = avail(true, false, true);
   EXPECT_EQ(vc::choose(win_auto_avail, {}).step, vc::step_e::dual);
   EXPECT_EQ(vc::choose(avail(false, false, true), {}).step, vc::step_e::steamvr);
-  {
-    vc::game_record_t r;
-    vc::note_failure(r, vc::step_e::dual, "100", "overheat", "dual_overheat", "2.1.1", 10);
-    EXPECT_EQ(vc::choose(win_auto_avail, {&r, "100", "2.1.1", false}).step, vc::step_e::steamvr);
-  }
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::dual, "100", "black", "black_frames", "2.1.1", 10);
+  EXPECT_EQ(vc::choose(win_auto_avail, {&r, "100", "2.1.1", false}).step, vc::step_e::steamvr);
+  EXPECT_EQ(vc::choose(win_auto_avail, {&r, "100", "2.1.1", true}).step, vc::step_e::dual);  // 「啟用」每場重試
+}
+
+TEST(VrCompatLadder, RelaunchNoticeSaysWhatWentWrong) {
+  using side = vc::stall_side_e;
+  EXPECT_EQ(vc::relaunch_notice_reason("second_gpu"), VIPLE_VR_DUAL_NOTICE_SECOND_GPU);
+  EXPECT_EQ(vc::relaunch_notice_reason("frames_stalled", side::right), VIPLE_VR_DUAL_NOTICE_SECOND_GPU);
+  EXPECT_EQ(vc::relaunch_notice_reason("frames_stalled", side::both), VIPLE_VR_DUAL_NOTICE_NO_PICTURE);
+  EXPECT_EQ(vc::relaunch_notice_reason("no_first_frame"), VIPLE_VR_DUAL_NOTICE_NO_PICTURE);
+  EXPECT_EQ(vc::relaunch_notice_reason("black_frames"), VIPLE_VR_DUAL_NOTICE_NO_PICTURE);
+  EXPECT_EQ(vc::relaunch_notice_reason("frames_stalled", side::left), VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU);
+  EXPECT_EQ(vc::relaunch_notice_reason("some_future_check"), VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU);
 }
 
 TEST(VrCompatLadder, FailureRouteSkipsOneGpuRelaunchForHelloTimeoutAndShim) {
@@ -1502,8 +1334,8 @@ TEST(VrCompatLadder, FailureRouteSkipsOneGpuRelaunchForHelloTimeoutAndShim) {
     EXPECT_EQ(rr.record_step, vc::step_e::runtime) << chk;
     EXPECT_FALSE(rr.relaunch_one_gpu) << chk;
   }
-  // dual 階段發生的其餘問題（frames_stalled、no_first_frame、black_frames、second_gpu、dual_overheat 等）才記 dual 並同次退單卡
-  for (const char *chk : {"frames_stalled", "no_first_frame", "black_frames", "second_gpu", "dual_overheat"}) {
+  // dual 階段發生的其餘問題（frames_stalled、no_first_frame、black_frames、second_gpu 等）才記 dual 並同次退單卡
+  for (const char *chk : {"frames_stalled", "no_first_frame", "black_frames", "second_gpu"}) {
     const auto r = vc::route_compat_failure(vc::step_e::dual, chk);
     EXPECT_EQ(r.record_step, vc::step_e::dual) << chk;
     EXPECT_TRUE(r.relaunch_one_gpu) << chk;

@@ -495,7 +495,7 @@ SDL 視窗：有 Wayland 時照常建立；沒有時用 SDL offscreen driver（�
 
 | 項目 | 設計 | 位置 |
 |---|---|---|
-| codec | HEVC 優先（level 5.2）。H.264 保底只接受「72 Hz」或「每眼 1440²」這類在 level 5.2 內的組合（C27），server 協商時驗證寬度、MaxMBPS、MaxLumaSr。AV1 要等 L1 | `/launch` 協商 |
+| codec | 一張卡：AV1 優先（2.1.28 起的預設；Windows 主機、NVENC 有 AV1、client 有硬體解碼），不行就 HEVC。雙顯卡（一卡一眼）與 Linux 主機：HEVC（level 5.2）。H.264 保底只接受「72 Hz」或「每眼 1440²」這類在 level 5.2 內的組合（C27），server 協商時驗證寬度、MaxMBPS、MaxLumaSr。AV1 走 `av1_v4l2m2m`，沒有等 L1（`docs/steam_frame_client.md` §VR-AV1） | `/launch` 協商 |
 | **恢復協定（取代草案的「intra-refresh 優先」）** | vrProfile 下**強制** `enableIntraRefresh=1`（需要 `NV_ENC_CAPS_SUPPORT_INTRA_REFRESH`，不依賴 client 的 SDP），H.264/HEVC/AV1 都接上。`intraRefreshCnt = N`（Sunshine config `vr_intra_refresh_frames`，預設 8）。`intraRefreshPeriod` 當作慢速安全網（`vr_intra_refresh_safety_ms`，預設 2000 ms）。收到 0x5507/09 LOSS 時，下一幀設 `forceIntraRefreshWithFrameCnt=N`，同時送 0x5508/06 `REFRESH_START{startFrame, N}`（ch 0x07 unseq ×2），這一波的最後一幀標 `vrFlags.b7 refreshDone`。wave 進行中，`lastLost < waveStart` 的 LOSS 直接吸收；更晚的 LOSS 會重啟 wave。encoder 不支援 IR 時，協商回 `recovery=idr`，G-rc 改用 IDR 門檻。在 <host> 上驗證 forced IR 和 4 slices 並存時的實際 slice 行為 | `SS/nvenc/nvenc_base.cpp`、`SS/video.cpp`、`SS/stream.cpp` |
 | IDR | 只在起播、decoder reset、改解析度時送。**VR 另設 `kVrIdrCooldownMs=300`**；桌面的 1500 ms（§S.19）不動，改成具名常數。每次 VR IDR 記 `[VIPLE-VR-ENC] idr reason=` | `SS/video.cpp:2196` 一帶 |
 | ABR | 傳 `isDecrease && !vrProfile`，VR 降碼不 reset、不 IDR | `SS/video.cpp:2276` |

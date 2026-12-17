@@ -344,7 +344,7 @@ namespace platf::win_vr {
   }  // namespace
 
   wr::resolved_game_t resolve_game(uint32_t steam_appid, const fs::path &install_dir, bool allow_auto) {
-    if (wr::find_game(steam_appid) != nullptr || wr::find_rejected_game(steam_appid) != nullptr) {
+    if (wr::find_game(steam_appid) != nullptr) {
       return wr::resolve_game(steam_appid, {}, false, nullptr);
     }
     if (!allow_auto || steam_appid == 0) {
@@ -364,9 +364,11 @@ namespace platf::win_vr {
     if (dir.empty()) {
       out.probed = true;
       out.reject_reason = "Steam install folder not found";
+      out.reject_code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
     } else if (!::vr::platform::win_user::local_drive_path(dir.wstring())) {
       out.probed = true;
       out.reject_reason = "install folder is not on a local drive";
+      out.reject_code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
     } else {
       auto safe_read = [&](std::string_view rel, size_t max_bytes, std::string &bytes) -> bool {
         const fs::path p = dir / path_from_u8(std::string(rel));
@@ -443,49 +445,16 @@ namespace platf::win_vr {
     return dw::parse_dev_override(text);
   }
 
-  void fill_gpu_pair_inputs(::vr::dualgpu::decision_inputs_t &di) {
+  ::vr::dualgpu::pair_state_t query_gpu_pair() {
     namespace dw = ::vr::dualgpu::win;
-    if (!di.windows_runtime_host || !di.client_dual || !di.pcvr || !di.hevc || di.dev_switch || !di.auto_enabled ||
-        di.client_mode == ::vr::dualgpu::client_mode_e::off) {
-      return;
-    }
     const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
-    bool gpus_ok = probe.ok;
-    std::string gpus_why = probe.why;
-    if (di.client_mode == ::vr::dualgpu::client_mode_e::on) {
-      const auto rel = ::vr::dualgpu::relax_pair_for_on(probe.nvml, probe.gpus.size(), gpus_ok, gpus_why);
-      gpus_ok = rel.ok;
-      gpus_why = rel.why;
-    }
-    const dw::dev_override_t ov = read_dual_override();
-    const dw::pair_result_t pr = dw::apply_pair_override(ov, probe.gpus.size(), gpus_ok, gpus_why);
-    di.gpus_ok = pr.ok;
-    di.gpus_why = pr.why;
+    ::vr::dualgpu::pair_state_t pair = probe.pair;
+    const dw::pair_result_t pr = dw::apply_pair_override(read_dual_override(), probe.gpus.size(), pair.suitable, pair.why);
     if (pr.overridden) {
+      pair = {true, true, pr.why};
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << pr.why;
     }
-  }
-
-  void fill_dual_inputs(::vr::dualgpu::decision_inputs_t &di, bool mode_enabled, bool direct_shortcut) {
-    if (!mode_enabled || !di.client_dual || !di.pcvr || !di.hevc || di.client_mode == ::vr::dualgpu::client_mode_e::off) {
-      return;
-    }
-    // 平台：以一卡一眼的條件（HEVC、隨附檔含 layer）問 runtime 路徑收不收這一場
-    wr::decision_inputs_t wi;
-    wi.mode_enabled = true;
-    wi.pcvr = di.pcvr;
-    wi.steam_appid = di.steam_appid;
-    wi.direct_shortcut = direct_shortcut;
-    wi.hevc = true;
-    wi.dual_eye = true;
-    const bool allow_auto = wr::allow_auto_profile(di.listed, di.try_unlisted, di.client_mode == ::vr::dualgpu::client_mode_e::on);
-    const wr::resolved_game_t resolved = resolve_game(di.steam_appid, {}, allow_auto);
-    wi.game = resolved.game();
-    wi.game_why = resolved.reject_reason;
-    const wr::decision_t wd = runtime_decide(wi);
-    di.windows_runtime_host = wd.use;
-    di.platform_why = wd.use ? std::string() : wd.reason;
-    fill_gpu_pair_inputs(di);
+    return pair;
   }
 
   int av1_on_runtime_gpu(std::string *why) {

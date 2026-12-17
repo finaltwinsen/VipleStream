@@ -8,6 +8,7 @@
  *   - vrDual=1（§VR-DUAL-EYE，選填）：client 只在 vrCodecs 是 HEVC 時才帶，意思是「HEVC 解得了一幀兩張」。
  *   - vrDualCodecs=<遮罩>（§VR-DUAL-OFFER，選填，新）：vrCodecs 選了別的格式（AV1）時另外提「這些格式我也解得了，而且
  *     解得了一幀兩張」。目前只認 HEVC（0x02），其他位元略過（以後的 client 加了別的位元，這版 server 不會回 400）。
+ *     解得了一幀兩張的 client 一定也解得了一幀一張，所以它同時是「AV1 這次不能用」時的退路（§VR-AV1-DEFAULT）。
  *
  * 為什麼另開 vrDualCodecs，而不是把 vrCodecs 改成 AV1|HEVC 再帶 vrDual=1：舊 server 只看 vrCodecs 與 vrDual。另開一個鍵時，
  * 舊 server 收到的 vrCodecs、vrDual 跟以前一字不差（不認得的鍵直接略過），選格式的結果一定跟以前一樣；改 vrCodecs 的話，
@@ -15,8 +16,10 @@
  *
  * server 的選擇：
  *   1. first_choice：照 vrCodecs 挑（PyroWave、AV1、HEVC、H.264 的順序，跟改版前的 vr_negotiate 一樣）。
- *      vrDualCodecs 不參與這一步：client 只提了「一卡一眼的話用 HEVC」，不是「AV1 不行就 HEVC」。
- *   2. switch_to_hevc：第一步選了 AV1、client 提了 HEVC 的一幀兩張（dual_mask）、server 有 HEVC，而且改成 HEVC 這一場
+ *   2. fallback_choice（§VR-AV1-DEFAULT，2026-12-17）：第一步沒有共同格式、而 client 要的是 AV1、又以 vrDualCodecs 提了 HEVC、
+ *      server 有 HEVC → 用 HEVC，不回 400。AV1 變成預設之後，「client 手上的 /serverinfo 是舊的、這次 AV1 卻不能用」
+ *      （換了編碼卡、驅動問題讓 AV1 探測失敗、剛把 AV1 關掉）每個人都可能碰到，回 400 的話 client 不會重試、整場開不起來。
+ *   3. switch_to_hevc：第一步選了 AV1、client 提了 HEVC 的一幀兩張（dual_mask）、server 有 HEVC，而且改成 HEVC 這一場
  *      就會一卡一眼（呼叫端以「假設是 HEVC」問過 vr_dualgpu_decision.h 的 decide()）→ 改用 HEVC。
  *      GTX 1660 Ti 這類卡沒有 AV1 編碼器，一卡一眼一律 HEVC。
  * 回應照舊是 <VipleStreamVRSession> 的 codec=…;dual=1：新 client 看到 codec 跟自己送的 vrCodecs 不同就照它重設解碼格式。
@@ -38,7 +41,7 @@ namespace vr::codec_offer {
     bool hevc = false;
   };
 
-  /// 照 vrCodecs 挑格式，回傳 VIPLE_VR_CODEC_* 的一位；0＝沒有共同格式（呼叫端回 400 CODEC_LIMIT）。
+  /// 照 vrCodecs 挑格式，回傳 VIPLE_VR_CODEC_* 的一位；0＝沒有共同格式（呼叫端接著問 fallback_choice，再沒有才回 400 CODEC_LIMIT）。
   /// H.264 不看 server：每台 server 都編得了 H.264（跟改版前一樣）
   inline uint32_t first_choice(uint32_t codecs, const server_codecs_t &server) {
     if ((codecs & VIPLE_VR_CODEC_PYROWAVE) && server.pyrowave) {
@@ -52,6 +55,15 @@ namespace vr::codec_offer {
     }
     if (codecs & VIPLE_VR_CODEC_H264) {
       return VIPLE_VR_CODEC_H264;
+    }
+    return 0;
+  }
+
+  /// first_choice 回 0 時的退路：client 要 AV1、AV1 這次不能用、而 client 以 vrDualCodecs 提了 HEVC、server 有 HEVC → HEVC。
+  /// 其他情況回 0（呼叫端回 400）。2.1.1 起的 client 看到回應的 codec=hevc 就在 RTSP 之前換解碼格式，有沒有 dual=1 都一樣
+  inline uint32_t fallback_choice(uint32_t codecs, uint32_t dual_codecs, const server_codecs_t &server) {
+    if ((codecs & VIPLE_VR_CODEC_AV1) && !server.av1 && (dual_codecs & VIPLE_VR_CODEC_HEVC) && server.hevc) {
+      return VIPLE_VR_CODEC_HEVC;
     }
     return 0;
   }

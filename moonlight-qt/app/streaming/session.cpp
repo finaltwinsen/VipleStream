@@ -45,7 +45,9 @@
 #include "SDL_compat.h"
 #include "utils.h"
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
+#include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL：VrDecStallStats
 #include "streaming/xr/xrendnotice.h"  // §VR-GAME-STUCK-NOTIFY：IDLE 帶的結束原因（23／28）
+#include "streaming/xr/xrstatuspanel.h"  // §VR-HUD：「串流狀態」面板（不依賴 OpenXR）
 
 #include <map>
 #include <memory>
@@ -849,12 +851,15 @@ static constexpr int kVrMsgQueueMax = 256;
 // §XFER-PICK（2026-12-07）：檔案傳輸要在 client 端跳選檔視窗（data1＝1 開／0 關）。FileTransferClient 的 worker 推過來，
 // 主執行緒放開／恢復滑鼠擷取，並把串流視窗交給選檔視窗當父視窗
 #define SDL_CODE_XFER_PICKER 120
+// §VR-HUD：頭盔控制器按了「開關串流狀態面板」（XR frame thread 推）
+#define SDL_CODE_XR_STATUS 121
 
 #include <openssl/rand.h>
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 #include <QSettings>
 #include <algorithm>
 #include <QNetworkInterface>  // §FLAT-ML
+#include <QUdpSocket>  // §VR-HUD：到主機走哪一張網卡
 #include <cmath>
 
 #include <QtEndian>
@@ -1384,6 +1389,73 @@ static const char* vrRscaleReasonName(uint8_t reason)
 void xrHelpSetRenderPct(int pct);
 #endif
 
+// ── §VR-HUD（2026-12-17）：VR 場次的「串流狀態」面板 ──
+// 規則與判讀在 xr/xrstatuslogic.h、文字與貼圖在 xr/xrstatuspanel.cpp；這裡只負責收集與交給 XrContext。都在主執行緒。
+// 模擬頭盔（--vr-emulate）沒有 XrContext、沒有面板，[VIPLE-VR-HUD] 照印，無人也能對主機送來的值
+namespace {
+struct VrStatusState {
+    xrstatus::HostInfo host;                       // 最近一則 STATS
+    int hzTargetKbps = 0;                          // S2C_HZ 帶的目標碼率（STATS 沒有新欄位的主機用）
+    int rscalePct = 0;                             // S2C_RSCALE 的建議算圖比例；0＝沒收過
+    int stoppedReason = xrstatus::kReasonNone;     // NOTICE 6
+    int unavailReason = xrstatus::kReasonNone;     // NOTICE 7
+    int hotspotBand = 0;                           // 熱點資訊裡的頻段
+    bool hostActive = false;                       // 主機說遊戲接上了
+    uint64_t framesAtActive = 0;                   // 那一刻已經換上幾張（之前的是黑幀）
+    uint32_t firstFrameMs = 0;
+    xrstatus::ChangeTracker changes;
+    xrstatus::Visibility vis;
+    xrstatus::State cur;
+    bool haveSample = false;
+    bool resample = false;                         // 狀態剛變（收到通知）：不等下一秒
+    uint32_t lastTickMs = 0;
+    uint32_t lastSampleMs = 0;
+    uint32_t lastFpsMs = 0;
+    uint32_t lastLogMs = 0;
+    uint32_t lastLinkMs = 0;
+    uint64_t lastFrames = 0;
+    int panelHz = 0;
+    xrstatus::Link localLink = xrstatus::Link::Unknown;
+    const void* ctx = nullptr;                     // 面板的貼圖交給了哪一個 XrContext
+    bool sentVisible = false;
+    bool drawn = false;                            // 目前的內容（cur＋marks）已經畫過、交出去了
+    uint32_t drawnMarks = 0;
+};
+VrStatusState s_VrStatus;
+
+// 到 hostAddress 的路走的是無線還是有線。分不出來回 Unknown（面板就不寫），不猜
+xrstatus::Link probeLocalLink(const QString& hostAddress)
+{
+    QUdpSocket probe;  // UDP 的 connect 只查路由表，不送封包
+    probe.connectToHost(hostAddress, 9);
+    const QHostAddress local = probe.localAddress();
+    if (local.isNull() || local.isLoopback()) {
+        return xrstatus::Link::Unknown;
+    }
+    for (const QNetworkInterface& nif : QNetworkInterface::allInterfaces()) {
+        for (const QNetworkAddressEntry& e : nif.addressEntries()) {
+            if (!e.ip().isEqual(local)) {
+                continue;
+            }
+#ifdef Q_OS_LINUX
+            // Qt 靠 wireless extensions 分辨，Wi-Fi 7 的驅動已經不支援、會被當成有線；看 sysfs
+            const QString sys = QStringLiteral("/sys/class/net/") + nif.name();
+            if (QFile::exists(sys + QStringLiteral("/phy80211")) || QFile::exists(sys + QStringLiteral("/wireless"))) {
+                return xrstatus::Link::Wifi;
+            }
+            return QFile::exists(sys + QStringLiteral("/device")) && nif.type() == QNetworkInterface::Ethernet ? xrstatus::Link::Wired
+                                                                                                               : xrstatus::Link::Unknown;
+#else
+            return nif.type() == QNetworkInterface::Wifi       ? xrstatus::Link::Wifi
+                   : nif.type() == QNetworkInterface::Ethernet ? xrstatus::Link::Wired
+                                                               : xrstatus::Link::Unknown;
+#endif
+        }
+    }
+    return xrstatus::Link::Unknown;
+}
+}  // namespace
+
 void Session::handleVrMessage(const uint8_t* tlv, int length)
 {
     int off = 0;
@@ -1426,23 +1498,11 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 case VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED: {
                     // §VR-DUALGPU B5：host 的一卡一眼中途停了，第一張卡改畫兩眼（畫面不斷）；下一場這款遊戲用單卡
                     const unsigned reason = len >= 2 ? payload[1] : 0;
-                    QString why;
-                    switch (reason) {
-                    case 2:
-                        why = tr("the two graphics cards use different memory addresses");
-                        break;
-                    case 5:
-                        why = tr("test injection");
-                        break;
-                    case VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU:
-                        // §VR-COMPAT：一卡一眼在這款遊戲起不來，host 在同一次啟動裡改用單卡重開（繼續等）
-                        why = tr("it did not work with this game; restarting the game on one graphics card");
-                        break;
-                    default:
-                        why = tr("the game used a feature the second graphics card cannot mirror");
-                        break;
-                    }
-                    text = tr("Dual-GPU VR acceleration: turned off (%1)").arg(why);
+                    s_VrStatus.stoppedReason = static_cast<int>(reason);  // §VR-HUD：提示過了就不見，面板一直看得到
+                    s_VrStatus.resample = true;
+                    // 原因的文字和面板共用（xrstatuspanel.cpp）；重開遊戲的那幾種（0x80 起）句子裡就有說
+                    text = tr("Dual-GPU VR acceleration: turned off (%1)").arg(xrstatus::dualStoppedReason(static_cast<int>(reason)).toast);
+                    toastMs = reason >= VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU ? 5000 : 4000;
 #ifdef HAVE_OPENXR
                     if (m_XrContext != nullptr) {
                         m_XrContext->dualIntroDegraded();  // §VR-DUAL-INTRO：過場還在播的話右眼闔上、不播同調
@@ -1460,31 +1520,16 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VR-DUAL] host chose single GPU despite Dual-GPU VR=On (reason=%u)",
                                 reason);
+                    s_VrStatus.unavailReason = static_cast<int>(reason);  // §VR-HUD
+                    s_VrStatus.resample = true;
                     if (m_VrLaunch.dualGpuMode != 1) {
-                        break;
+                        break;  // 「自動」「關閉」只用一張卡是正常的：不跳提示，面板看得到
                     }
-                    QString why;
-                    switch (reason) {
-                    case VIPLE_VR_DUAL_UNAVAIL_DISABLED:
-                        why = tr("it is disabled on the host");
-                        break;
-                    case VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU:
-                        why = tr("the host lacks a second usable NVIDIA GPU");
-                        break;
-                    case VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED:
-                        why = tr("this game is not supported");
-                        break;
-                    case VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE:
-                        why = tr("this game failed before (clear in host VR tab)");
-                        break;
-                    case VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION:
-                        why = tr("host requirements are not met this session");
-                        break;
-                    default:
-                        why = tr("unavailable on the host");
-                        break;
+                    if (reason == VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER && !m_VrLaunch.offeredDualHevc()) {
+                        break;  // 我們自己沒提：exec() 開頭已經用同一句說過
                     }
-                    text = tr("Dual-GPU VR acceleration is on, but this session uses one GPU: %1").arg(why);
+                    text = tr("Dual-GPU VR acceleration is on, but this session uses one GPU: %1")
+                               .arg(xrstatus::dualUnavailableReason(static_cast<int>(reason), xrstatus::DualMode::On).toast);
                     toastMs = 5000;
                     break;
                 }
@@ -1506,6 +1551,13 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-SESSION] server state=%u progress=%u code=%u",
                             st.state, st.progress, st.code);
+                // §VR-HUD：之後換上的新影像才是遊戲畫面（編排期間主機照送黑幀）
+                if ((st.state == VIPLE_VR_STATE_HMD_ACTIVE || st.state == VIPLE_VR_STATE_STUB_ECHO) && !s_VrStatus.hostActive) {
+                    s_VrStatus.hostActive = true;
+#ifdef HAVE_OPENXR
+                    s_VrStatus.framesAtActive = m_XrContext != nullptr ? m_XrContext->pcvrNewFrames() : 0;
+#endif
+                }
 #ifdef HAVE_OPENXR
                 // §VR-DUAL-INTRO：遊戲接上了（host 的編排器進 ACTIVE）→ 過場收尾（沒在播就只記時刻）
                 if (st.state == VIPLE_VR_STATE_HMD_ACTIVE && m_XrContext != nullptr) {
@@ -1567,6 +1619,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
             if (len >= sizeof(VIPLE_VR_TLV_HZ_STATUS)) {
                 VIPLE_VR_TLV_HZ_STATUS hs;
                 memcpy(&hs, payload, sizeof(hs));
+                s_VrStatus.hzTargetKbps = static_cast<int>((std::min<uint32_t>)(hs.targetKbps, 10000000u));  // §VR-HUD
 #ifdef HAVE_OPENXR
                 if (m_XrContext != nullptr) {
                     m_XrContext->onPcvrHzStatus(hs.hzX10, hs.seq, hs.result, hs.flags, hs.div, hs.qpX10, hs.targetKbps);
@@ -1593,6 +1646,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 m_VrRscaleBase = r.basePct;
                 m_VrRscaleMode = r.mode;
                 m_VrRscaleReason = r.reason;
+                s_VrStatus.rscalePct = r.appliedPct;  // §VR-HUD
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-RSCALE] server applied=%u%% next=%u%% base=%u%% mode=%s reason=%s",
                             r.appliedPct, r.nextPct, r.basePct, r.mode == 0 ? "auto" : "fixed", vrRscaleReasonName(r.reason));
@@ -1642,6 +1696,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
             memset(&st, 0, sizeof(st));
             memcpy(&st, payload, (size_t)len < sizeof(st) ? (size_t)len : sizeof(st));
             m_VrServerStatsLatest = st;
+            s_VrStatus.host = xrstatus::parseStats(payload, len);  // §VR-HUD：新欄位要看 len 與每一欄自己的「不知道」
             m_VrServerStatsCount++;
             const uint32_t now = SDL_GetTicks();
             if (m_VrServerStatsLastLogMs == 0) {
@@ -1818,6 +1873,7 @@ QString Session::vrServerErrorText(unsigned code) const
 void Session::decideVrRequest()
 {
     m_VrRequested = false;
+    vrStatusReset();  // §VR-HUD
     VrDualEye::setActive(false);  // §VR-DUAL-EYE：/launch 的回應確認了才打開
     VrLossHold::setWaveFrames(0);  // §VR-LOSS-HOLD-SHOW：同上，/launch 回應之後才設
     if (m_Preferences->displayTarget != StreamingPreferences::DT_PCVR) {
@@ -2514,6 +2570,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // §VR-DUAL-OFFER：同上，只給這一場（下面鎖定格式時才會設）
     m_VrDualHevcFormat = 0;
     m_VrDualHevcPropsValid = false;
+    m_VrForcedAv1HevcFormat = 0;
+    VrDecStallStats::beginSession();  // §VR-DEC-STALL：整場的卡住次數，解碼器中途重建不歸零
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -3311,7 +3369,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 // §VR-DUAL-OFFER（2026-12-09）：一卡一眼只能用 HEVC（GTX 1660 Ti 這類卡沒有 AV1 編碼器）。vrCodecs 照舊只帶 AV1、
                 // 不帶 vrDual（舊 host 看到的跟以前一樣），另外以 vrDualCodecs 提「HEVC 也解得了一幀兩張」；host 判定一卡一眼時
                 // 回 codec=hevc;dual=1，連線前再把格式換成 HEVC（startConnectionAsync）。條件跟 HEVC 那一支相同：驗證後的清單
-                // 還有 HEVC（host 有 HEVC、使用者沒有強制 AV1），而且這個尺寸的 HEVC 是硬體解碼。VCC_AUTO 時 initialize() 已經
+                // 還有 HEVC（host 有 HEVC、使用者沒有強制 AV1；強制 AV1 但雙顯卡選「啟用」時用 validateLaunch 先記下的那個），
+                // 而且這個尺寸的 HEVC 是硬體解碼。VCC_AUTO 時 initialize() 已經
                 // 用同一個尺寸探過 HEVC（快取命中）；強制硬體解碼時照 HEVC 那一支的規則直接算數，探測只為了記下解碼器屬性
                 int hevcFormat = 0;
                 for (const int fmt : std::as_const(m_SupportedVideoFormats)) {
@@ -3319,6 +3378,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
                         hevcFormat = fmt;
                         break;
                     }
+                }
+                if (hevcFormat == 0 && m_VrForcedAv1HevcFormat != 0) {
+                    hevcFormat = m_VrForcedAv1HevcFormat;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] AV1 is forced, but dual GPU is set to enabled and needs HEVC - offering HEVC as well");
                 }
                 bool hevcHw = false;
                 if (hevcFormat != 0) {
@@ -3515,9 +3579,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                 emitLaunchWarning(tr("Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance."));
             }
 
-            // §VR-AV1-CAP：server 沒宣告 VIPLE_VR_SERVER_CAP_VR_AV1（v2.0.338 等舊版）時 VR 的 vrCodecs 不可帶 AV1，
-            // 舊 server 對 AV1 一律回 400 CODEC_LIMIT 且 client 不會改送 HEVC 重試；這裡拿掉 AV1，退回舊版的 HEVC／H.264。
-            if (m_VrRequested && !(hostVrCaps & VIPLE_VR_SERVER_CAP_VR_AV1)) {
+            // §VR-AV1-CAP：server 沒宣告收 VR 的 AV1（v2.0.338 等舊版、雙態設定沒開的 2.1.27、Linux 主機、編碼卡沒有 AV1）時
+            // VR 的 vrCodecs 不可帶 AV1，舊 server 對 AV1 一律回 400 CODEC_LIMIT 且 client 不會改送 HEVC 重試；這裡拿掉 AV1，
+            // 退回 HEVC／H.264。§VR-AV1-DEFAULT：VIPLE_VR_SERVER_CAP_VR_AV1 與 …_VR_AV1_HOLD 任一個有就可以用。
+            if (m_VrRequested && !VrCodecOffer::hostTakesVrAv1((uint32_t)hostVrCaps)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-SESSION] host does not advertise VR AV1 (vr caps=0x%x) - keeping HEVC/H.264 for VR",
                             (unsigned)hostVrCaps);
@@ -3537,10 +3602,48 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                                 vrAv1DA == DecoderAvailability::None ? "no decoder" : "software only");
                     m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
                 }
+                // §VR-AV1-DEFAULT：要 10-bit（--vr-10bit）的人要的是 HEVC Main10；host 的 AV1 一律 8-bit，AV1 排在前面會靜靜
+                // 變成 8-bit。HEVC Main10 拿得到就拿掉 AV1（強制 AV1 時也一樣：這一場明講了要 10-bit），拿不到就留著並講清楚
+                else if (wants10Bit(m_Preferences)) {
+                    const bool inList = (m_SupportedVideoFormats & VIDEO_FORMAT_H265_MAIN10) != 0;
+                    const bool hostMain10 = hostMaxLumaPixelsHevc != 0 && (hostCodecModes & SCM_HEVC_MAIN10) != 0;
+                    bool main10Hw = false;
+                    if (inList && hostMain10) {
+                        const DecoderAvailability main10DA = getDecoderAvailability(testWindow, m_Preferences->videoDecoderSelection,
+                                                                                    VIDEO_FORMAT_H265_MAIN10,
+                                                                                    m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps);
+                        // 使用者強制硬體解碼時，探測成功就算硬體（同下面 vrDualCodecs 那一支的規則）
+                        main10Hw = main10DA == DecoderAvailability::Hardware ||
+                                   (main10DA != DecoderAvailability::None &&
+                                    m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE);
+                    }
+                    if (VrCodecOffer::dropAv1ForTenBit(true, inList, hostMain10, main10Hw)) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-SESSION] 10-bit VR needs HEVC Main10 (AV1 VR streams are 8-bit) - using HEVC instead of AV1");
+                        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
+                    }
+                    else {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-SESSION] 10-bit VR was requested, but HEVC Main10 is not available (in list=%d host=%d hardware decode=%d) - AV1 streams 8-bit",
+                                    inList ? 1 : 0, hostMain10 ? 1 : 0, main10Hw ? 1 : 0);
+                    }
+                }
             }
 
             if ((m_SupportedVideoFormats & VIDEO_FORMAT_MASK_AV1) &&
                 m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
+                // §VR-AV1-DEFAULT：雙顯卡選「啟用」是強制的，而雙顯卡只能用 HEVC。拿掉 HEVC 之前先記下 host 編得出的 HEVC 格式，
+                // 鎖定格式時照樣以 vrDualCodecs 提（host 判定兩張卡成立就回 HEVC；不成立照使用者選的 AV1）
+                if (m_VrRequested && hostMaxLumaPixelsHevc != 0 &&
+                        VrCodecOffer::offerHevcDespiteForcedAv1(m_Preferences->vrDualGpuMode)) {
+                    const int hostFormats = m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes);
+                    for (const int fmt : std::as_const(m_SupportedVideoFormats)) {
+                        if (fmt & hostFormats & VIDEO_FORMAT_MASK_H265) {
+                            m_VrForcedAv1HevcFormat = fmt;
+                            break;
+                        }
+                    }
+                }
                 m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_AV1);
             }
         }
@@ -5352,6 +5455,15 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         ev.user.data1 = (void*)(intptr_t)reason;
         SDL_PushEvent(&ev);
     };
+    if (xo.pcvr) {
+        // §VR-HUD：同一手按住選單鍵＋按下搖桿 1 秒＝開關「串流狀態」面板（frame thread 呼叫，只推事件）
+        xo.inputSink.statusToggle = []() {
+            SDL_Event ev = {};
+            ev.type = SDL_USEREVENT;
+            ev.user.code = SDL_CODE_XR_STATUS;
+            SDL_PushEvent(&ev);
+        };
+    }
     if (!xo.pcvr) {
         // §XR-SCREEN-SIZE／§XR-HOTKEYS（2026-12-01）：按住選單鍵＋搖桿上下＝螢幕大小、＋按下搖桿＝快捷鍵說明；
         // 按住選單鍵 0.35 秒＝說明面板出現（frame thread 呼叫，只推事件）
@@ -5370,6 +5482,10 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     }
     if (!xo.pcvr) {
         xrHelpStart(isRebuild);  // §XR-HOTKEYS：首次與重建都要（重建後要重新套用大小與說明面板）
+    }
+    else {
+        s_VrStatus.ctx = nullptr;  // §VR-HUD：新的 XrContext，貼圖要重新交一次
+        xrstatus::g_PanelActive.store(true, std::memory_order_relaxed);
     }
     return true;
 #else
@@ -5861,6 +5977,200 @@ void Session::xrHelpTick()
 #endif
 }
 
+void Session::vrStatusReset()
+{
+    const QString mode = QSettings().value(QLatin1String(xrstatus::kPrefKey)).toString();
+    s_VrStatus = VrStatusState();
+    s_VrStatus.vis = xrstatus::Visibility(xrstatus::modeFromString(mode.toStdString()));
+    xrstatus::live().reset();
+}
+
+void Session::vrStatusToggle(const char* source)
+{
+    const bool pinned = s_VrStatus.vis.toggle();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HUD] panel %s by %s (this session only)", pinned ? "pinned" : "hidden", source);
+    vrStatusTick();
+}
+
+void Session::vrStatusTick()
+{
+    if (!(m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) || !m_VrSession.valid || NetBench::config().active()) {
+        return;
+    }
+    VrStatusState& v = s_VrStatus;
+    const uint32_t now = SDL_GetTicks();
+    const int dtMs = v.lastTickMs != 0 ? static_cast<int>(now - v.lastTickMs) : 0;
+    v.lastTickMs = now != 0 ? now : 1;
+
+    uint64_t frames = 0;
+    bool blocked = false;
+#ifdef HAVE_OPENXR
+    if (m_XrContext != nullptr) {
+        frames = m_XrContext->pcvrNewFrames();
+        blocked = !m_XrContext->statusPanelAllowed();
+    }
+#endif
+    if (frames > 0 && v.firstFrameMs == 0) {
+        v.firstFrameMs = now != 0 ? now : 1;
+    }
+
+    uint32_t changed = 0;
+    // 主迴圈沒有事件時約 1 秒醒一次：門檻略小於 1 秒，不會變成兩秒才收一次
+    if (!v.haveSample || v.resample || now - v.lastSampleMs >= 950) {
+        v.lastSampleMs = now;
+        v.resample = false;
+        xrstatus::State s;
+        // 影像
+        const QString codec = m_VrSession.codec == QLatin1String("hevc")       ? QStringLiteral("HEVC")
+                              : m_VrSession.codec == QLatin1String("av1")      ? QStringLiteral("AV1")
+                              : m_VrSession.codec == QLatin1String("h264")     ? QStringLiteral("H.264")
+                              : m_VrSession.codec == QLatin1String("pyrowave") ? QStringLiteral("PyroWave")
+                                                                               : m_VrSession.codec.toUpper();
+        qstrncpy(s.codec, codec.toLatin1().constData(), sizeof(s.codec));
+        xrstatus::Live::Xr x;
+        xrstatus::Live::Decoder d;
+        xrstatus::live().read(xrstatus::Live::steadyMs(), &x, &d);
+        if (x.valid) {
+            // 更新率會在場次中變（§VR-RATE-HZ 換面板、§VR-RATE-AUTO 半速），看這一刻量到的，不是 /launch 的值
+            v.panelHz = xrstatus::snapHz(v.panelHz, x.panelHz, m_VrLaunch.displayHz > 0 ? m_VrLaunch.displayHz : m_VrLaunch.refreshHz);
+            s.streamHz = x.div > 1 ? (v.panelHz + x.div / 2) / x.div : v.panelHz;
+            s.halfRate = x.div > 1;
+            s.synth = x.synth;
+            s.latencyMs = x.latencyUs > 0 ? static_cast<int>((x.latencyUs + 500) / 1000) : -1;
+        }
+        else if (v.haveSample) {
+            s.streamHz = v.cur.streamHz;
+            s.halfRate = v.cur.halfRate;
+            s.synth = v.cur.synth;
+        }
+        else if (!m_XrPcvr) {
+            s.streamHz = m_VrSession.refreshHz;  // 模擬頭盔：沒有面板可量
+        }
+        if (m_XrPcvr) {
+            // 頭盔真正換上新影像的張數。收到通知提早收集時間隔太短，沿用上一個值
+            const uint32_t fpsMs = now - v.lastFpsMs;
+            s.shownFps = v.cur.shownFps;
+            if (v.lastFpsMs == 0 || fpsMs >= 900) {
+                if (v.lastFpsMs != 0 && frames >= v.lastFrames) {
+                    s.shownFps = static_cast<int>(((frames - v.lastFrames) * 1000 + fpsMs / 2) / fpsMs);
+                    // 收集的時刻與顯示格不同步，每秒會差一張：不要寫成 145 / 144
+                    if (std::abs(s.shownFps - s.streamHz) <= 1) {
+                        s.shownFps = s.streamHz;
+                    }
+                }
+                v.lastFpsMs = now != 0 ? now : 1;
+                v.lastFrames = frames;
+            }
+        }
+        // 解析度
+        s.tiles = m_VrSession.tileW > 0;
+        s.eyeW = s.tiles ? m_VrSession.tileW : m_VrSession.packedWidth / 2;
+        s.eyeH = s.tiles ? m_VrSession.tileH : m_VrSession.packedHeight;
+        if (v.host.renderW > 0) {
+            s.renderW = v.host.renderW;
+            s.renderH = v.host.renderH;
+            s.renderMeasured = v.host.renderMeasured;
+        }
+        else if (s.tiles) {
+            s.renderW = m_VrSession.tileRenderW;  // 協商時主機要遊戲用的尺寸
+            s.renderH = m_VrSession.tileRenderH;
+        }
+        else if (v.rscalePct > 0) {
+            s.renderW = s.eyeW * v.rscalePct / 100;  // §VR-RSCALE-AUTO 的比例＝每眼算圖尺寸／串流尺寸
+            s.renderH = s.eyeH * v.rscalePct / 100;
+        }
+        // 注視點、顯示卡
+        xrstatus::mergeFovea(s, v.host, m_VrLaunch.fovea > 100,
+                             m_VrSession.tileW > 0 || m_VrSession.fovea > 100 || m_VrSession.foveaInsetU0 > 0);
+        s.gpuMode = static_cast<xrstatus::DualMode>(qBound(0, m_VrLaunch.dualGpuMode, 2));
+        xrstatus::mergeGpu(s, v.host, m_VrSession.dualEye, m_VrLaunch.offeredDualHevc(), v.stoppedReason, v.unavailReason);
+        // 連線
+        s.recvMbps = d.valid ? static_cast<int>(d.recvMbps + 0.5) : -1;
+        const int targetKbps = v.host.targetKbps > 0 ? v.host.targetKbps : v.hzTargetKbps;
+        s.targetMbps = targetKbps > 0 ? (targetKbps + 500) / 1000 : -1;
+        s.dropped10s = static_cast<int>((std::min<uint32_t>)(d.dropped10s, 99999u));
+        s.decoderStalls = xrstatus::live().decoderStalls();
+        QString hostAddress;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            hostAddress = m_Computer->activeAddress.address();
+        }
+        if (LiVrLinkOnDedicated() == 1) {
+            s.link = xrstatus::Link::Hotspot;
+            s.hotspotBand = v.hotspotBand;
+        }
+        else if (TailscalePath::isTailscaleAddress(hostAddress)) {
+            const int path = TailscalePath::pathState();
+            s.link = path == 1 ? xrstatus::Link::TailscaleDirect : path == 2 ? xrstatus::Link::TailscaleRelay : xrstatus::Link::Unknown;
+        }
+        else if (m_ViaVpn) {
+            s.link = xrstatus::Link::Vpn;
+        }
+        else {
+            if (v.lastLinkMs == 0 || now - v.lastLinkMs >= 5000) {
+                v.lastLinkMs = now != 0 ? now : 1;
+                v.localLink = probeLocalLink(hostAddress);
+            }
+            s.link = v.localLink;
+        }
+        changed = v.changes.update(s);
+        v.cur = s;
+        v.haveSample = true;
+        v.drawn = false;
+    }
+
+    // 「真正的遊戲畫面」＝主機說遊戲接上了、之後又換上了新影像。很舊的主機不送那則狀態：有影像 60 秒之後就當作是
+    const bool gameShown = v.hostActive ? frames > v.framesAtActive : (v.firstFrameMs != 0 && now - v.firstFrameMs > 60000);
+    const bool visible = v.vis.tick(dtMs, gameShown, blocked, changed);
+
+    const auto log = [&v](const char* prefix) {
+        const bool panel = xrstatus::g_PanelActive.load(std::memory_order_relaxed);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HUD] %s%s | panel=%s mode=%s", prefix, xrstatus::logFields(v.cur).c_str(),
+                    !panel ? "none" : v.vis.visible() ? "shown" : "hidden", xrstatus::modeName(v.vis.mode()));
+    };
+    if (changed != 0) {
+        static const char* const kRows[xrstatus::kRowCount] = {"video", "resolution", "foveation", "graphics cards", "connection"};
+        std::string what;
+        for (int r = 0; r < xrstatus::kRowCount; r++) {
+            if (changed & (1u << r)) {
+                what += (what.empty() ? "" : ", ") + std::string(kRows[r]);
+            }
+        }
+        log(("changed (" + what + "): ").c_str());
+        v.lastLogMs = now;
+    }
+    else if (now - v.lastLogMs >= 10000) {
+        log("");
+        v.lastLogMs = now;
+    }
+
+#ifdef HAVE_OPENXR
+    if (m_XrContext == nullptr) {
+        return;
+    }
+    if (v.ctx != m_XrContext) {
+        v.ctx = m_XrContext;
+        v.sentVisible = false;
+        v.drawn = false;
+    }
+    // 看不到的時候不畫；--xr-dump-frame（dev）的場次一直畫，.shot 的合成圖才有最新的內容。
+    // 沒有 QGuiApplication 就不畫（畫字會讓 Qt 直接 abort，同 XrContext::showToast）
+    QImage img;
+    if ((visible || !m_Preferences->xrDumpFramePath.isEmpty()) && (!v.drawn || v.drawnMarks != v.vis.marks()) &&
+        qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr) {
+        v.drawn = true;
+        v.drawnMarks = v.vis.marks();
+        img = xrstatus::renderPanel(v.cur, v.drawnMarks);
+    }
+    if (!img.isNull() || visible != v.sentVisible) {
+        m_XrContext->setStatusPanel(img, visible);
+        v.sentVisible = visible;
+    }
+#else
+    Q_UNUSED(visible);
+#endif
+}
+
 void Session::destroyXrContext()
 {
     // M4a R2（dev）：--vr-test-haptic 的注入計時器要在 XrContext 拆除前移除
@@ -5876,6 +6186,7 @@ void Session::destroyXrContext()
     m_XrRebuildGeneration++;
 #ifdef HAVE_OPENXR
     xrhotkeys::g_Active.store(false, std::memory_order_relaxed);  // §XR-HOTKEYS：不在 XR 桌面就不攔組合鍵
+    xrstatus::g_PanelActive.store(false, std::memory_order_relaxed);  // §VR-HUD
     if (m_XrContext != nullptr) {
         // M4a R1：tracking 送出執行緒的樣本來源會呼叫 m_XrContext->sampleHmd，拆之前先停
         m_VrTracking.stop();
@@ -8260,11 +8571,12 @@ void Session::exec()
         if (!m_VrLaunch.offeredDualHevc()) {
             m_VrDualUnavailableNoticed = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-DUAL] Dual-GPU VR is on, but this device cannot decode two streams at once");
+                        "[VIPLE-VR-DUAL] Dual-GPU VR is on, but this session did not offer two HEVC streams (decoder or codec setting)");
 #ifdef HAVE_OPENXR
             if (m_XrContext != nullptr) {
                 m_XrContext->showToast(
-                    tr("Dual-GPU VR acceleration is on, but this device cannot decode two streams at once"),
+                    tr("Dual-GPU VR acceleration is on, but this session uses one GPU: %1")
+                        .arg(xrstatus::dualUnavailableReason(VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER, xrstatus::DualMode::On).toast),
                     5000);
             }
 #endif
@@ -8412,8 +8724,8 @@ void Session::exec()
             }
         }
         if (dualUnavailableFallbackPending) {
-            if (m_VrDualUnavailableNoticed) {
-                dualUnavailableFallbackPending = false;
+            if (m_VrDualUnavailableNoticed || s_VrStatus.host.gpuState != VIPLE_VR_GPU_UNKNOWN) {
+                dualUnavailableFallbackPending = false;  // §VR-HUD：STATS 說得出現況的主機不算「沒有說明」，面板看得到原因
             }
             else if (SDL_TICKS_PASSED(SDL_GetTicks(), dualUnavailableFallbackTime)) {
                 dualUnavailableFallbackPending = false;
@@ -8499,6 +8811,7 @@ void Session::exec()
         }
         // §XR-HOTKEYS：XR 桌面的說明面板（輸入工具判斷、自動收起）。沒有事件時主迴圈最多 1 秒醒一次，夠用
         xrHelpTick();
+        vrStatusTick();  // §VR-HUD：VR 場次的「串流狀態」面板（同上，最多 1 秒一次就夠）
         // §VR-HOST-ACTION：頭盔 VR 介面為了主機上的 Steam 對話框開的 XR 桌面（--vr-host-action）。
         // waiting＝提示使用者：開頭顯示 6 秒、之後每 30 秒再提醒 4 秒（提示跟著頭，一直掛著會擋到要點的對話框）；
         // ready＝在 stderr 印記號通知 VR 介面、結束這一場，由介面對同一款遊戲重開 VR
@@ -8720,6 +9033,9 @@ void Session::exec()
                 break;
             case SDL_CODE_XR_ENDED:
                 handleXrEnded((int)(intptr_t)event.user.data1);
+                break;
+            case SDL_CODE_XR_STATUS:
+                vrStatusToggle("controller");  // §VR-HUD
                 break;
             case SDL_CODE_XR_WHEEL: {
                 // §VR-WHEEL：快捷鍵切換 → 記進設定（下一場沿用）並在頭盔裡提示
@@ -9464,6 +9780,7 @@ void Session::checkAndSendVrHotspotInfo()
     } else {
         info.band = VIPLE_VR_HOTSPOT_BAND_6GHZ;
     }
+    s_VrStatus.hotspotBand = bandStr.isEmpty() ? 0 : info.band;  // §VR-HUD：沒寫頻段時上面是用猜的，面板不猜
     info.channel = static_cast<uint8_t>(channel);
     info.ssidLen = static_cast<uint8_t>(ssidBytes.b.size());
     info.keyLen = static_cast<uint8_t>(keyBytes.b.size());

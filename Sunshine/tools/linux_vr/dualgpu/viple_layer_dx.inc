@@ -120,20 +120,26 @@ struct GenTx {
 // §VR-DUALGPU B5：多 pass 的擷取不停，改成第一張卡送兩眼（mp_present 看到 split_off 就把右眼的擷取環搬到第一張卡），
 // 並回報 server（DualDegraded）：server 記失敗紀錄、通知頭盔。
 // 主機記憶體的影子留著（應用程式手上的指標不能換）。
+// §DUAL-BFAIL：第二張卡壞掉的（b_dead）不等它——它手上的讀回拿不到了，影子裡留第一張卡的內容。
 // report＝false：不回報「中途停分眼」，狀態由呼叫端另外處理（viple_layer_nvk.inc：還沒擷取成功過，要交回 runtime）
 void split_disable(const char *why, uint32_t reason, bool report) {
   if (g.split_off || !g.split_viewport) return;
   std::lock_guard lk(g.mu);
   if (g.split_off) return;
+  char fw[96];
+  if (b_fault_info(fw, &reason)) why = fw;  // §DUAL-BFAIL：第二張卡先壞了，叫到這裡的那個原因是它的結果（等的途中才壞的不算）
   // 先把已經送出、屬於第二張卡的讀回收完，之後整張都在第一張卡：屬主表裡「只有一張卡對」的標記全部作廢，
   // 否則之後的 copy 會把舊標記傳下去，CPU 讀到第二張卡的舊資料。
-  s1b_drain_b();
+  if (!b_dead()) s1b_drain_b();  // 等的途中才發現它卡住也會在 3 秒內回來
+  if (b_dead()) b_cut();
   for (auto &om : g.own)
     for (auto &seg : om.second)
       if (seg.second.o == OWN_A || seg.second.o == OWN_B) seg.second.o = OWN_BOTH;
   g.split_off = true;
   g.split_off_why = why;
-  logfmt("停用分眼：應用程式用到第二張卡做不到一致結果的功能 %s，這個裝置退成單卡直通（程式照跑）", why);
+  g_mp.frame_old = true;  // §DUAL-BFAIL：正在組的這一幀，前面可能已經送出過只有左眼的 command buffer
+  g_mp.stop_gate.arm(now_ns());
+  logfmt("停用分眼：%s，這個裝置退成單卡直通（程式照跑）", why);
   if (report) report_degraded(reason, why);
 }
 
@@ -197,6 +203,7 @@ PFN_vkVoidFunction gen_a(int i) {
   return f;
 }
 PFN_vkVoidFunction gen_b(int i) {
+  if (g.b_gone) return nullptr;  // §DUAL-BFAIL：呼叫端都會看是不是空的
   PFN_vkVoidFunction &f = g.gen_fb[i];
   for (int k = 0; !f && g.dev_b && g.B.gdpa && k < 3 && kGenNames[i][k]; k++) f = g.B.gdpa(g.dev_b, kGenNames[i][k]);
   if (!f && g.dev_b && driver_leaf(gen_a(i))) f = gen_a(i);  // 同一個驅動的進入點，兩張卡共用
@@ -429,7 +436,7 @@ VKAPI_ATTR VkDeviceAddress VKAPI_CALL GetBda(VkDevice dev, const VkBufferDeviceA
   hit("vkGetBufferDeviceAddress");
   auto f = fn2<PFN_vkGetBufferDeviceAddress>(1, "vkGetBufferDeviceAddress", "vkGetBufferDeviceAddressKHR");
   VkDeviceAddress a = f.a ? f.a(dev, info) : 0;
-  if (!g.dev_b || g.split_off) return a;
+  if (!g.dev_b || g.split_off || b_unused()) return a;  // §DUAL-BFAIL：第二張卡壞了就不會再有它的位址，比了一定不同
   auto it = g.buffers.find(K(info->buffer));
   VkDeviceAddress b = 0;
   if (it != g.buffers.end() && it->second && f.b) {
@@ -490,6 +497,7 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
     }
     if (!s || !c) continue;
     if (s->has_draw) c->has_draw = true;
+    if ((s->has_draw && !s->pv_a) || s->pv_old) c->pv_old = true;  // §DUAL-VERIFY：次級看它自己錄的當時
     if (s->has_draw && !c->att_pend.empty()) {  // 次級的 draw 兩張卡都畫，範圍不知道：當成整個 render area
       uint32_t nv = std::exchange(c->nvp, 0u);
       img_draw_mark(c, 2);
@@ -497,6 +505,7 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
     }
     c->qops.insert(c->qops.end(), s->qops.begin(), s->qops.end());
     for (auto &x : s->shr_rd) shr_note(c, x.first, x.second);  // §DUAL-SHARED
+    c->old_split = c->old_split || s->old_split;  // §DUAL-BFAIL：次級可能更早錄、一直重複執行
     int slot = s->cur >= 0 ? s->cur : s->sent_slot;
     if (slot < 0 || slot >= s->ring_n || s->ring_st[slot] == 1) {
       miss("vkCmdExecuteCommands.slot");

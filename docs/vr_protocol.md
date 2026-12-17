@@ -78,7 +78,11 @@
    `&vrDualCodecs=<十進位遮罩>`（目前只會是 `2`＝HEVC）：「這些格式也解得了，而且解得了一幀兩張」。舊 server 不認得這個鍵、略過，
    收到的 `vrCodecs`／`vrDual` 跟以前一字不差，一定回 `codec=av1`。新 server 先照 `vrCodecs` 挑（PyroWave、AV1、HEVC、H.264），
    挑到 AV1、而改成 HEVC 這一場就會一卡一眼時改回 `codec=hevc;dual=1`（`/resume` 接回一卡一眼的那一場也一樣）；不會一卡一眼就照舊
-   `codec=av1`。`vrDualCodecs` 不當成 AV1 的退路（`vrCodecs` 都不行時照舊 400 `CODEC_LIMIT`），不認得的位元略過（不回 400）。
+   `codec=av1`。不認得的位元略過（不回 400）。
+   **§VR-AV1-DEFAULT（2026-12-17，2.1.28）**：`vrDualCodecs` 也是「AV1 這次不能用」的退路。client 照較早的 `/serverinfo` 選了 AV1、
+   server 這次卻給不了（換了編碼卡、AV1 探測失敗、AV1 剛被關掉）時，有 HEVC 就回 `codec=hevc`（會不會 `dual=1` 照一般規則判斷），
+   不回 400；client 沒帶 `vrDualCodecs`、或 server 也沒有 HEVC 時才照舊 400 `CODEC_LIMIT`（2.1.27 以前的 server 一律 400）。
+   使用者在 client 強制 AV1 時平常不帶 `vrDualCodecs`；雙顯卡 VR 加速選「啟用」時照樣帶（雙顯卡只能用 HEVC，「啟用」優先）。
    client 看到回應的 `codec` 不是 `vrCodecs` 裡的、而是 `vrDualCodecs` 提的 HEVC 時，在 RTSP 之前把格式換成 HEVC
    （`moonlight-qt/app/streaming/vr/vrcodecoffer.h`、`Sunshine/src/vr/vr_codec_offer.h`）。
    `/resume` 沿用進行中那次編排的尺寸；進行中是分塊而 client 沒帶 `0x80` 時回 503 `VR_BUSY`。
@@ -408,8 +412,8 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
   恢復點送進 decoder 之後，還有送進去的幀被吞（後面的幀出來了、它沒有），或連續 12 張一張都沒出來，就以
   `reason=DECODE_ERROR` 再報一次 LOSS（host 再給一個恢復點）；同一個恢復點只報一次，連續 3 個恢復點都沒用就直接要 IDR。
   丟幀之後、恢復點之前被吞的幀是預期內的（HEVC 每次丟幀 1 張），不算。協定沒有新增訊息。
-- **§VR-AV1-LOSS：`lossHold=1`（2026-12-04，開發中）**：只在 host 設了 `vr_av1 = enabled`、`vr_av1_recovery = idr_hold`
-  的 AV1 場次出現。`<VipleStreamVRSession>` 多一項 `lossHold=1`，client 據此設 `VIPLE_VR_SF_LOSS_HOLD`（0x20，只在本機用）。
+- **§VR-AV1-LOSS：`lossHold=1`（2026-12-04；2.1.28 起一張卡的 VR 預設用 AV1，所以是常態）**：協商成 AV1、
+  `recovery=intra`，而且 host 的 `vr_av1_recovery = idr_hold`（預設）的場次出現。`<VipleStreamVRSession>` 多一項 `lossHold=1`，client 據此設 `VIPLE_VR_SF_LOSS_HOLD`（0x20，只在本機用）。
   LOSS 的回報、重送、逾時完全照上面的協定（每條連線各送一份、host 丟幀時調高 FEC 都保留），差別只在 depacketizer：
   第一張 IDR 之後只要丟幀（網路掉幀、傳輸層通知救不回來、`LiReportVrLoss` 回報的解碼錯誤），之後收齊的幀一律扣下、
   不送進 decoder，直到一張 IDR 到達；停送期間又丟幀（丟的可能就是那張 IDR）再回報一次 LOSS。host 對 AV1 場次的 LOSS
@@ -423,8 +427,8 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
 - decoder 吞幀時，`m_FrameInfoQueue` 依 pts 跳過較早的項目並補計 `m_FramesOut`，維持既有的佇列不變式。
 - VR session 關閉 FRUC。renderer 端以 `LiGetVrFlags()` 判斷，不改偏好設定。
 
-**client 退回平面**：relay 路徑、偏好強制 AV1 這兩種在套用 VR 串流形狀之前就判斷（事後才退回，平面
-串流會留著 2W×H@Hz 的 VR 形狀）。
+**client 退回平面**：relay 路徑在套用 VR 串流形狀之前就判斷（事後才退回，平面串流會留著 2W×H@Hz 的 VR 形狀）。
+偏好強制 AV1 不會退回平面（2.0.393 起）：裝置沒有 AV1 硬體解碼，或 host 沒有宣告收 VR 的 AV1 時，改用 HEVC 照樣進 VR。
 
 **M1a 的 client CLI**（值不寫入 QSettings）：
 - `--display-target window|pcvr`、`--vr-emulate`、`--vr-synthetic-motion still|sine|yaw30`（dev 另有 `tilt30yaw`、`fast`）、

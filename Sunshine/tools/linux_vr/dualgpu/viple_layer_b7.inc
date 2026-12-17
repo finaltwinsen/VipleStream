@@ -1776,7 +1776,11 @@ VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkS
   hit("vkQueueSubmit2");
   init_split();
   if (!g.A.queue_submit2 && g.next_gdpa && devA()) g.A.queue_submit2 = (PFN_vkQueueSubmit2) g.next_gdpa(devA(), "vkQueueSubmit2");
-  if (g.nvk_log && n && si) nvk_on_submit(lk, n, si);
+  if (g.out_local) {
+    mp_dev_fault(false);
+    b_fault_service();  // §DUAL-BFAIL：第二張卡壞了就在這裡停分眼、回報。載入畫面沒有擷取幀，等 mp_present 的話這段時間還會一直送給它
+  }
+  if (g.nvk_log && n && si) nvk_on_submit(lk, n, si);  // 排在後面：原生 Vulkan 的放棄分眼由它執行
   if (!g.split_viewport || !n || !si) {
     if (g.out_local && fence) s1b_note_empty(queue, 0, nullptr, fence);  // 只帶 fence：代表這條 queue 之前的都做完
     lk.unlock();

@@ -271,6 +271,10 @@ private:
     void xrHelpStart(bool isRebuild);
     void xrHelpTick();
     void xrHelpNoteEvent(const SDL_Event& ev);
+    // §VR-HUD（2026-12-17）：VR 場次的「串流狀態」面板（main thread；狀態在 session.cpp 的 s_VrStatus，理由同上）
+    void vrStatusReset();                    // 新的一場（/launch 之前）
+    void vrStatusTick();                     // 主迴圈每圈：每秒收集一次、決定顯示與收起、每 10 秒一行 [VIPLE-VR-HUD]
+    void vrStatusToggle(const char* source); // 快捷鍵：看得到就收起來，看不到就一直顯示（只管這一場）
 
     // §N.6 (v1.4.103) — in-session cancel current file transfer (Ctrl+Alt+Shift+T).
     // Web UI 重新整理 / 等 stream 結束已可中止 transfer; 本 method 提供 keystroke
@@ -329,7 +333,11 @@ private:
     // §VR-DUAL-OFFER（2026-12-09）：VR 鎖定 AV1、又以 vrDualCodecs 提了 HEVC 的一幀兩張時，記下要換過去的 HEVC 格式與它的
     // 解碼器屬性（initialize() 在主執行緒探測時記；host 回 codec=hevc 時連線執行緒在 LiStartConnection 之前套用）。
     // 格式 0＝沒提；屬性沒探到時 m_VrDualHevcPropsValid 是 false，換格式時沿用 AV1 那一份
+    // §VR-AV1-DEFAULT（2026-12-17）：host 在「AV1 這次不能用」時也會回 codec=hevc（沒有 dual=1），同一條路
     int m_VrDualHevcFormat = 0;
+    // §VR-AV1-DEFAULT：使用者強制 AV1、而雙顯卡選「啟用」時，validateLaunch 把 HEVC 從清單拿掉之前先記下的 HEVC 格式
+    // （host 編得出的第一個；0＝沒有或不適用）。只給 vrDualCodecs 用，不會讓單卡的場次改用 HEVC
+    int m_VrForcedAv1HevcFormat = 0;
     ProbedDecoderProps m_VrDualHevcProps {};
     bool m_VrDualHevcPropsValid = false;
 

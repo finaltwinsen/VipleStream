@@ -34,12 +34,11 @@ namespace {
     in.client_dual = true;
     in.pcvr = true;
     in.hevc = true;
-    in.linux_host = true;
-    in.auto_enabled = true;
-    in.gpus_ok = true;
+    in.platform_ok = true;
+    in.gpus_usable = in.gpus_suitable = true;
     in.gpus_why = "two GeForce GTX 1660 Ti";
     in.steam_appid = appid;
-    in.listed = find(appid) != nullptr;
+    in.known_game = find(appid) != nullptr;
     return in;
   }
 }  // namespace
@@ -60,25 +59,23 @@ TEST(DualGpu, PairRules) {
 }
 
 TEST(DualGpu, Decision) {
-  // 三個條件都成立
+  // 規則矩陣在 tests/unit/test_vr_dualgpu_exclude.cpp；這裡只核對這支小專案編到的那一份
   EXPECT_TRUE(decide(ready(488310)).dual);
-  // 白名單外：預設不試、開了試用才試
+  // 「自動」、沒有已知設定：偵測還不會動作時不用，會動作之後就用；「啟用」都用
   decision_inputs_t un = ready(123456);
   EXPECT_FALSE(decide(un).dual);
-  un.try_unlisted = true;
+  un.auto_all_games = true;
   EXPECT_TRUE(decide(un).dual);
-  // 不是 Steam 遊戲
-  EXPECT_FALSE(decide(ready(0)).dual);
-  // 設定關掉
-  decision_inputs_t off = ready(488310);
-  off.auto_enabled = false;
-  EXPECT_FALSE(decide(off).dual);
-  // 雙卡不成立：原因照實轉出
+  un.auto_all_games = false;
+  un.client_mode = client_mode_e::on;
+  EXPECT_TRUE(decide(un).dual);
+  // 顯示卡不能用：原因照實轉出
   decision_inputs_t one = ready(488310);
-  one.gpus_ok = false;
+  one.gpus_usable = one.gpus_suitable = false;
   one.gpus_why = "only 1 NVIDIA GPU";
   EXPECT_FALSE(decide(one).dual);
-  EXPECT_EQ(decide(one).reason, "only 1 NVIDIA GPU");
+  EXPECT_EQ(decide(one).code, VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU);
+  EXPECT_EQ(decide(one).reason_text, "only 1 NVIDIA GPU");
   // client 不支援、不是 PCVR、不是 HEVC：一律單路，開發開關也救不了
   for (int k = 0; k < 3; ++k) {
     decision_inputs_t in = ready(488310);
@@ -89,15 +86,9 @@ TEST(DualGpu, Decision) {
     EXPECT_FALSE(decide(in).dual) << k;
   }
   // 開發開關：其他條件不看（Windows 驗 client 的兩路解碼）
-  decision_inputs_t dev = ready(0);
-  dev.linux_host = false;
-  dev.gpus_ok = false;
-  dev.dev_switch = true;
+  decision_inputs_t dev;
+  dev.client_dual = dev.pcvr = dev.hevc = dev.dev_switch = true;
   EXPECT_TRUE(decide(dev).dual);
-  // Windows 主機自動判斷：還沒做
-  decision_inputs_t win = ready(488310);
-  win.linux_host = false;
-  EXPECT_FALSE(decide(win).dual);
 }
 
 TEST(DualGpu, TrialProfileIsConservative) {
@@ -111,9 +102,12 @@ TEST(DualGpu, TrialProfileIsConservative) {
 
 TEST(DualGpu, ProbeSmoke) {
   const platf::linux_vr::dual_gpu_probe_t p = platf::linux_vr::probe_dual_gpu();
-  std::cout << "nvml=" << p.nvml << " gpus=" << p.gpus.size() << " ok=" << p.ok << " why=" << p.why << "\n";
+  std::cout << "nvml=" << p.nvml << " gpus=" << p.gpus.size() << " ok=" << p.ok << " usable=" << p.pair.usable << " why=" << p.why << "\n";
+  EXPECT_EQ(p.ok, p.pair.suitable);
+  EXPECT_FALSE(p.pair.suitable && !p.pair.usable);
   for (const auto &g : p.gpus) {
-    std::cout << "  " << g.name << " " << (g.vram_bytes >> 20) << " MiB cores=" << g.cores << " clock=" << g.max_clock_mhz << "\n";
+    std::cout << "  " << g.name << " " << (g.vram_bytes >> 20) << " MiB cores=" << g.cores << " clock=" << g.max_clock_mhz
+              << " hevc=" << (g.hevc_encoder == hevc_enc_e::yes ? "yes" : g.hevc_encoder == hevc_enc_e::no ? "no" : "unknown") << "\n";
   }
   // 第二次在 30 秒內走快取
   EXPECT_EQ(platf::linux_vr::probe_dual_gpu().gpus.size(), p.gpus.size());
@@ -125,17 +119,11 @@ TEST(DualGpu, FailedBeforeForcesSingle) {
   decision_inputs_t in = ready(488310);
   ASSERT_TRUE(decide(in).dual);
   in.failed_before = true;
-  in.failed_reason = "Xid 79 on GPU 1, server 2.0.464";
+  in.failed_reason = "dual failed before on build 100: Xid 79 on GPU 1";
   const decision_t d = decide(in);
   EXPECT_FALSE(d.dual);
-  EXPECT_NE(d.reason.find("failed for this game before"), std::string::npos);
-  EXPECT_NE(d.reason.find("Xid 79"), std::string::npos);
-  // 試用的遊戲一樣
-  decision_inputs_t t = ready(123456);
-  t.try_unlisted = true;
-  ASSERT_TRUE(decide(t).dual);
-  t.failed_before = true;
-  EXPECT_FALSE(decide(t).dual);
+  EXPECT_EQ(d.code, VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
+  EXPECT_NE(d.reason_text.find("Xid 79"), std::string::npos);
   // 開發開關照舊直接成立（Windows 驗 client 用）
   in.dev_switch = true;
   EXPECT_TRUE(decide(in).dual);
@@ -217,6 +205,11 @@ TEST(DualGpuState, DevFault) {
   EXPECT_EQ(st.kind, dev_fault_t::kind_e::stall);
   EXPECT_EQ(st.after_s, 10);
   EXPECT_EQ(dev_fault_layer_line(st), "VIPLE_MIRROR_DEV_FAULT=stall:10\n");
+  // §DUAL-VERIFY：兩種「畫錯」的注入都由 layer 做
+  EXPECT_EQ(parse_dev_fault("badeye:20").kind, dev_fault_t::kind_e::badeye);
+  EXPECT_EQ(dev_fault_layer_line(parse_dev_fault("badeye:20")), "VIPLE_MIRROR_DEV_FAULT=badeye:20\n");
+  EXPECT_EQ(parse_dev_fault("stale").kind, dev_fault_t::kind_e::stale);
+  EXPECT_EQ(dev_fault_layer_line(parse_dev_fault("stale")), "VIPLE_MIRROR_DEV_FAULT=stale:10\n");
   const dev_fault_t g = parse_dev_fault("gpu:30");
   EXPECT_EQ(g.kind, dev_fault_t::kind_e::gpu);
   EXPECT_TRUE(dev_fault_layer_line(g).empty());  // server 自己模擬，不下發給 layer
@@ -231,12 +224,11 @@ TEST(DualGpuState, CaptureStall) {
   EXPECT_TRUE(capture_stalled(true, 2000, 8000, 499));
   EXPECT_FALSE(capture_stalled(true, 3000, 1000, 10));  // 剛接上的載入畫面停送（12-07 實機的誤判）
   EXPECT_FALSE(capture_stalled(false, 5000, 60000, 10));  // 遊戲不在＝正常收場，不是第二張卡的錯
-  // 兩眼一起停＝遊戲中途的載入畫面：30 秒內不算
-  EXPECT_FALSE(capture_stalled(true, 5000, 60000, 4990));
-  EXPECT_FALSE(capture_stalled(true, 29999, 60000, 29990));
-  EXPECT_FALSE(capture_stalled(true, 5000, 60000, -1));
-  // 兩眼都停 30 秒＝第二張卡卡死、遊戲整個等在它身上
-  EXPECT_TRUE(capture_stalled(true, 30000, 60000, 29990));
+  // 兩眼一起停不在這裡判（vr_compat_health.h 的 judge_frames_stalled，120 秒）：多久都不算第二張卡出錯
+  for (const int64_t age : {5000, 30000, 119999, 600000}) {
+    EXPECT_FALSE(capture_stalled(true, age, 60000, age - 10)) << age;
+    EXPECT_FALSE(capture_stalled(true, age, 60000, -1)) << age;
+  }
 }
 
 TEST(DualGpu, XidWatchSmoke) {

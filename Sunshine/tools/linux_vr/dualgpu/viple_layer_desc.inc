@@ -614,6 +614,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetDPool(VkDevice dev, VkDescriptorPool pool, V
   x->refill();
   for (auto p : x->over) g.A.destroy_dpool(dev, p, nullptr);
   x->over.clear();
+  if (g.b_gone) x->b = nullptr, x->used = false;  // §DUAL-BFAIL：B 可能還在讀這些 set，整個 pool 留著不動
   if (x->used && x->b && f.b) {
     bool busy = false;
     for (auto &s : g.s1b_subs) busy = busy || !s.b_done;

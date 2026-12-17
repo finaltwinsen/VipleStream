@@ -1,0 +1,131 @@
+/**
+ * @file src/vr/vr_dualgpu_negotiate.h
+ * @brief §DUAL-RULES（2026-12-17）/launch、/resume 協商時「這一場用一張還是兩張卡」的整段判斷：蒐集輸入的順序、失敗紀錄、
+ *        Windows 的 runtime 路徑，最後交給 vr_dualgpu_decision.h 的 decide()。不依賴 server 全域狀態（系統查詢由呼叫端以函式
+ *        提供），單元測試直接打（tests/unit/test_vr_dualgpu_exclude.cpp、test_vr_dualgpu_win.cpp）。
+ *
+ * 為什麼獨立成一個檔：AV1 的預判（「改成 HEVC 會不會用兩張卡」）與正式判斷原本在 nvhttp.cpp 各組一份輸入，兩份不一致時
+ * 「啟用」會停在 AV1 單卡。現在兩處都呼叫 evaluate()，只差 hevc 這個參數。
+ */
+#pragma once
+
+// standard includes
+#include <functional>
+#include <string>
+
+// local includes
+#include "src/vr/vr_compat.h"
+#include "src/vr/vr_dualgpu_decision.h"
+#include "src/vr/vr_win_runtime_policy.h"
+
+namespace vr::dualgpu {
+
+  struct negotiate_env_t {
+    /// 協商一開始就知道的：client、設定、遊戲。hevc、gpus_*、failed_*、platform_* 由 evaluate() 填
+    decision_inputs_t base;
+    bool linux_host = false;
+    ::vr::compat::ladder_ctx_t records;  ///< 這款遊戲的相容性紀錄（client_on 由 evaluate() 照 base.client_mode 填）
+    /// 查兩張卡（NVML）。只有前面的條件都成立才呼叫
+    std::function<pair_state_t()> query_gpus;
+    /// Windows：以一卡一眼的條件問 runtime 路徑收不收這一場（會讀遊戲資料夾）。只有其他條件都成立才呼叫
+    std::function<::vr::win_runtime::decision_t(bool hevc)> query_runtime;
+  };
+
+  struct negotiate_result_t {
+    decision_t decision;
+    ::vr::win_runtime::decision_t runtime;  ///< Windows：query_runtime 的結果；沒問過時 use=false、reason 說明為什麼沒問
+  };
+
+  namespace detail {
+    /// 顯示卡要不要查：排在它前面的條件都成立才查（要載驅動）。排在後面的（有沒有已知設定、失敗紀錄）不影響要不要查，
+    /// 不然沒查的結果會被 decide() 說成「沒有兩張卡」
+    inline bool should_query_gpus(decision_inputs_t in) {
+      in.gpus_usable = in.gpus_suitable = in.known_game = in.platform_ok = true;
+      in.failed_before = false;
+      return decide(in).dual;
+    }
+
+    /// 平台要不要問：其他條件都成立才問（要讀遊戲資料夾）
+    inline bool should_query_runtime(decision_inputs_t in) {
+      in.platform_ok = true;
+      return decide(in).dual;
+    }
+  }  // namespace detail
+
+  /// 假設這一場編成 hevc（false＝別的格式）時的判斷
+  inline negotiate_result_t evaluate(const negotiate_env_t &env, bool hevc) {
+    negotiate_result_t r;
+    decision_inputs_t in = env.base;
+    in.hevc = hevc;
+    {
+      ::vr::compat::ladder_ctx_t ctx = env.records;
+      ctx.client_on = in.client_mode == client_mode_e::on;
+      ::vr::compat::blocked_by_e by = ::vr::compat::blocked_by_e::none;
+      std::string why;
+      if (::vr::compat::step_blocked(ctx, ::vr::compat::step_e::dual, &why, &by)) {
+        in.failed_before = true;
+        in.failed_code = by == ::vr::compat::blocked_by_e::interfaces ? VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED : VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE;
+        in.failed_reason = by == ::vr::compat::blocked_by_e::interfaces ? why : why + "; clear it on the web UI's VR tab to try again";
+      }
+    }
+    if (!in.dev_switch && env.query_gpus && detail::should_query_gpus(in)) {
+      const pair_state_t pair = env.query_gpus();
+      in.gpus_usable = pair.usable;
+      in.gpus_suitable = pair.suitable;
+      in.gpus_why = pair.why;
+    }
+    if (env.linux_host) {
+      in.platform_ok = true;
+    } else if (env.query_runtime && detail::should_query_runtime(in)) {
+      // 開發開關 vr_dual_eye 也問：它成立時一卡一眼不看平台，但走不走 runtime 路徑照樣要知道
+      r.runtime = env.query_runtime(hevc);
+      in.platform_ok = r.runtime.use;
+      in.platform_code = r.runtime.code;
+      in.platform_why = r.runtime.reason;
+    }
+    r.decision = decide(in);
+    if (!env.linux_host && !r.runtime.use && r.runtime.reason.empty()) {
+      r.runtime.code = r.decision.code;
+      r.runtime.reason = "dual-GPU VR does not apply: " + r.decision.reason_text;
+    }
+    return r;
+  }
+
+  /// 協商先選了 AV1：改成 HEVC 這一場會不會用兩張卡（Linux 的 VR 擷取本來就不收 AV1）。
+  /// 只有開發開關成立、runtime 路徑不收的不算（那是 SteamVR 路徑同一張卡編兩次的開發用途，維持原本的格式）
+  inline bool dual_if_hevc(const negotiate_env_t &env, const negotiate_result_t &assumed_hevc) {
+    return assumed_hevc.decision.dual && (env.linux_host || assumed_hevc.runtime.use);
+  }
+
+  /// 進行中那一場當初的決定（/resume 照它，不重新判斷）
+  struct running_t {
+    bool dual = false;
+    uint8_t code = 0;  ///< negotiated_t::gpu_reason
+  };
+
+  /// /resume：遊戲裡的 layer 已經照當初的決定分眼或沒分，改判會讓兩邊對不上（單路的擷取會忽略右眼那條連線）。
+  /// 當初是兩張卡而這次的 client 解不了時只能送一路（warn＝要記警告：畫面是 layer 交出的其中一眼）
+  inline decision_t resume_decision(const running_t &running, const decision_inputs_t &base, bool hevc, bool *warn) {
+    if (warn) {
+      *warn = false;
+    }
+    if (running.dual) {
+      if (base.client_dual && base.pcvr && hevc) {
+        return {true, 0, "/resume keeps the running session's one GPU per eye"};
+      }
+      if (warn) {
+        *warn = true;
+      }
+      return {false, static_cast<uint8_t>(base.client_dual ? VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION : VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER),
+              "/resume of a one-GPU-per-eye session, but this request cannot take two pictures per frame in HEVC"};
+    }
+    uint8_t code = running.code;
+    if (base.client_mode == client_mode_e::off) {
+      code = VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF;
+    } else if (code == VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF) {
+      code = VIPLE_VR_DUAL_UNAVAIL_OTHER;  // 開場時是「關閉」、接回來時已經改了：原因是這一場早就照一張卡開始了
+    }
+    return {false, code, "/resume keeps the running session's one picture per frame"};
+  }
+
+}  // namespace vr::dualgpu

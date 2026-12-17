@@ -164,6 +164,7 @@ namespace vr::orchestrator {
     std::optional<launch_params_t> g_cur_params;
     bool g_cur_win_runtime = false;  ///< §VR-WIN-RUNTIME：最近一次 start() 的 negotiated_t::win_runtime（g_mtx 下）
     bool g_cur_dual_eye = false;  ///< §VR-WIN-DUAL：最近一次 start() 的 negotiated_t::dual_eye（g_mtx 下）
+    uint8_t g_cur_gpu_reason = 0;  ///< §DUAL-RULES：最近一次 start() 的 negotiated_t::gpu_reason（g_mtx 下）
     // §PREWARM（三個都在 g_mtx 下讀寫）：prewarm() 設要求、把序號加一並回傳給呼叫端；編排執行緒探測完存進
     // g_prewarm_done；PRECHECK 只在序號對得上「呼叫端交給 start() 的那一個」時沿用，用過就清
     bool g_prewarm_req = false;
@@ -188,6 +189,12 @@ namespace vr::orchestrator {
     std::atomic<uint16_t> g_end_code {0};
     /// §VR-DUALGPU B5：一卡一眼中途停了的通知（seq<<8 | reason），stream.cpp 輪詢
     std::atomic<uint32_t> g_dual_notice {0};
+
+    /// 只在編排執行緒呼叫：排一則「這一場改成一張卡」的通知（NOTICE 6 的 reason）
+    void push_dual_notice(uint8_t reason) {
+      const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
+      g_dual_notice.store((seq << 8) | reason);
+    }
     std::atomic<int64_t> g_error_until_ms {0};
     steady::time_point g_state_since = steady::now();
     /// §REVIEW-1103（B041-1）：編排執行緒取到新 job 時設 true，idle_quit_steamvr 看到就把等待計時歸零。
@@ -862,6 +869,7 @@ namespace vr::orchestrator {
       bool compat = false;  ///< 能歸咎於這一步（已經記進相容性紀錄；下一場或下一次嘗試換下一步）
       bool dual_only = false;  ///< 只是一卡一眼的錯：同一次啟動可以拿掉 layer、單卡重開
       bool shim = false;  ///< 轉換層不支援這款遊戲（單卡也不會好）
+      uint8_t notice = VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU;  ///< §DUAL-RULES：改一張卡重開時，頭盔顯示哪一句（NOTICE 6）
     };
 
     struct attempt_opts_t {
@@ -893,7 +901,7 @@ namespace vr::orchestrator {
         if (data.first == ::vr::compat::step_e::steamvr) {
           data.shim = ::vr::compat::shim_e::native;
         } else {
-          const auto rg = platf::win_vr::resolve_game(appid, {}, ::vr::win_runtime::allow_auto_profile(::vr::dualgpu::find(appid) != nullptr, job.neg.allow_unlisted_profile, false));
+          const auto rg = platf::win_vr::resolve_game(appid, {}, true);  // 協商已經決定走這條路，遊戲一定解析得出來
           const auto *g = rg.game();
           data.shim = (g && g->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
         }
@@ -956,9 +964,17 @@ namespace vr::orchestrator {
       }
     };
 
+    /// §DUAL-RULES：下一次啟動會不會換一條路走。失敗紀錄不一定擋下一場（「啟用」每場重試；故障注入不記），不會換的時候不可以
+    /// 告訴頭盔「下次會改用較相容的方式」
+    bool next_launch_changes_path(const job_t &job) {
+      const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+      const bool client_on = job.neg.params.dual_gpu == dual_gpu_req_e::on;
+      return ::vr::compat::step_blocked(::vr::compat::lookup(appid).ctx(client_on), job.neg.dual_eye ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime, nullptr);
+    }
+
     /// 這一場：先照協商試一次；一卡一眼的錯而且還沒被要求停 → 同一次啟動裡拿掉 layer 再試一次（頭盔繼續等，STATE 維持
     /// ORCHESTRATING；舊 client 看到的只是進度又走一遍）。最後還是失敗才送 STATE ERROR：能歸咎於這一步、而且下一場有別的路
-    /// （Windows：SteamVR）時用 COMPAT_NEXT_MODE；轉換層不支援、沒有別的路（Linux）時用 COMPAT_UNSUPPORTED
+    /// （Windows：SteamVR，而且紀錄真的會讓下一場換路）時用 COMPAT_NEXT_MODE；轉換層不支援、沒有別的路（Linux）時用 COMPAT_UNSUPPORTED
     template<class Attempt>
     void run_with_ladder(const job_t &job, bool linux_host, outcome_tracker_t &outcome, Attempt &&attempt) {
       attempt_opts_t opts;
@@ -966,8 +982,7 @@ namespace vr::orchestrator {
       if (r.failed && r.compat && r.dual_only && job.neg.dual_eye && !stop_requested()) {
         BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] fallback in the same launch: dual -> runtime (one GPU, no layer) after: " << r.why;
         outcome.fell_back = true;
-        const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
-        g_dual_notice.store((seq << 8) | VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU);
+        push_dual_notice(r.notice);
         opts.no_layer = true;
         opts.index = 1;
         // 第一次的遊戲剛被結束：Steam 還認為它在關（§STEAM-RELAUNCH）時送的啟動會被放棄，Linux 還留著行程時第二次會當成
@@ -1001,7 +1016,7 @@ namespace vr::orchestrator {
       if (r.compat) {
         if (r.shim && linux_host) {
           code = VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED;
-        } else if (!linux_host) {
+        } else if (!linux_host && next_launch_changes_path(job)) {
           code = VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE;  // Windows：下一場這款遊戲走 SteamVR
         }
       }
@@ -1040,16 +1055,6 @@ namespace vr::orchestrator {
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
-      double target_fps = 0.0;
-      double baseline_single_fps = 0.0;
-      double baseline_target_fps = 0.0;
-      bool fps_win_started = false;
-      uint64_t fps_win_frames0 = 0;
-      int64_t fps_win_span0_ms = -1;
-      bool dual_speed_checked = false;
-      bool gpu_baseline_ineligible = false;
-      std::string gpu_baseline_ineligible_why;
-      bool perf_fallback = false;
 
       void begin(const job_t &job, uint32_t id, bool on_linux, bool dual_with_layer, const std::string &build, outcome_tracker_t *out = nullptr) {
         appid = id;
@@ -1077,28 +1082,8 @@ namespace vr::orchestrator {
         black_judge = {};
         black_fps_prev_ms = -1;
         black_fps_prev_frames = 0;
-        target_fps = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
-        baseline_single_fps = 0.0;
-        baseline_target_fps = 0.0;
-        fps_win_started = false;
-        fps_win_frames0 = 0;
-        fps_win_span0_ms = -1;
-        dual_speed_checked = false;
-        gpu_baseline_ineligible = false;
-        gpu_baseline_ineligible_why.clear();
-        perf_fallback = job.neg.perf_fallback;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
-        if (appid != 0) {
-          const ::vr::compat::lookup_t l = ::vr::compat::lookup(appid);
-          if (l.has_record && ::vr::compat::has_single_baseline(l.record, buildid)) {
-            baseline_single_fps = l.record.single_fps;
-            baseline_target_fps = l.record.single_target_fps;
-            if (outcome) {
-              outcome->data.single_fps = baseline_single_fps;
-            }
-          }
-        }
         if (outcome) {
           if (!buildid.empty()) {
             outcome->data.build = buildid;
@@ -1119,6 +1104,14 @@ namespace vr::orchestrator {
       void record(const std::string &check, const std::string &reason, std::optional<::vr::compat::step_e> which = std::nullopt) {
         if (outcome) {
           outcome->add_check(check);
+        }
+        if (!config::vr.dual_gpu_dev_fault.empty() || ::vr::compat::failure_injected(reason)) {
+          // §DUAL-RULES：開發用的故障注入不可以留下影響之後場次的紀錄。看設定字串有沒有值，不看解析出來的種類：
+          // layer 端另有這裡不認得的種類。dual-test.conf 的 fail_open 不在設定裡，靠原因裡的那一句認
+          BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] failure not recorded appid=" << appid << " check=" << check
+                             << ": development fault injection is configured ("
+                             << (config::vr.dual_gpu_dev_fault.empty() ? std::string("dual-test.conf") : config::vr.dual_gpu_dev_fault) << ") reason=" << reason;
+          return;
         }
         ::vr::compat::record_failure(appid, name, which ? *which : effective(), buildid, check, reason);
       }
@@ -1191,36 +1184,6 @@ namespace vr::orchestrator {
         active_t0 = steady::now();
       }
 
-      /// 遊戲還在跑時查一次 GPU 是否鎖時脈或限功耗，免得收場後 GPU 閒置清掉節流原因
-      void check_gpu_eligibility_now() {
-        if (step != ::vr::compat::step_e::runtime || gpu_baseline_ineligible || !config::vr.compat_record_baseline) {
-          return;
-        }
-        uint8_t uuid[16] {};
-        const bool have_uuid = platf::linux_vr::capture_first_gpu_uuid(uuid);
-        const auto elig = platf::linux_vr::check_baseline_gpu_eligibility(have_uuid ? uuid : nullptr);
-        if (!elig.eligible) {
-          gpu_baseline_ineligible = true;
-          gpu_baseline_ineligible_why = elig.why;
-        }
-      }
-
-      /// 單卡 runtime 場次記過 works 且有持續平均幀率時寫入基準
-      void maybe_record_baseline(const outcome_tracker_t &out) const {
-        if (appid == 0 || !healthy || step != ::vr::compat::step_e::runtime || !out.data.mean_fps) {
-          return;
-        }
-        if (!config::vr.compat_record_baseline) {
-          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << appid << ": vr_compat_record_baseline is disabled";
-          return;
-        }
-        if (gpu_baseline_ineligible) {
-          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << appid << ": " << gpu_baseline_ineligible_why;
-          return;
-        }
-        ::vr::compat::record_baseline(appid, name, buildid, *out.data.mean_fps, target_fps, "runtime");
-      }
-
       /// ACTIVE 期間每秒一次。回 failed＝這一次要收場（已經記進紀錄）
       ::vr::compat::verdict_t tick(bool game_alive, const std::optional<platf::linux_vr::gpu_thermal_reading_t> &eye1_thermal = std::nullopt) {
         using namespace ::vr::compat;
@@ -1241,16 +1204,12 @@ namespace vr::orchestrator {
         if (active_failed) {
           return out;
         }
-        limits_t lim {};
-        lim.perf_fallback = perf_fallback;
+        const limits_t lim {};
         // 只看 VR 場次：平面場次不收 VR 擷取的幀，算進去會把它當成擷取壞掉。
         // 不用 rtsp_stream::session_count()：它會順便 join 結束的場次，可能反過來等這條執行緒
         watched_ms = watch_step(watch_track, std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count(), ::vr::active() != nullptr);
-        if (watched_ms < 0) {
-          fps_win_started = false;  // 量到一半斷線：空檔會算進平均幀率，接回來之後重新量
-        }
-        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 依設定退單卡或僅記 log
-        // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須檢查）
+        // §DUAL-RULES：分工比例低（兩張卡重複畫）與第二張卡過熱都只寫 log，不改回一張卡：畫面是對的，要不要繼續用由使用者決定
+        //（分工比例在頭盔的狀態面板看得到），散熱由主機自己處理
         if (running_dual_layer()) {
           platf::linux_vr::layer_split_t ls;
           if (const uint64_t n = platf::linux_vr::ipc_layer_split(&ls); n > split_seen) {
@@ -1266,16 +1225,10 @@ namespace vr::orchestrator {
               BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] dual may not be splitting: split=" << ls.split_permille / 10.0 << "% one-GPU=" << ls.one_gpu_permille / 10.0
                                  << "% (" << ls.detail << ") - watching";
             }
-            const verdict_t sv_act = evaluate_split_verdict(sv, ls.split_permille, ls.one_gpu_permille, ls.detail, lim);
-            if (sv_act.kind == verdict_e::failed) {
-              BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << sv_act.reason << " - both GPUs render both eyes; falling back to one GPU";
-              record("dual_not_splitting", sv_act.reason, step_e::dual);
-              active_failed = true;
-              return sv_act;
-            }
-            if (sv_act.check == "dual_not_splitting" && !split_not_splitting_logged) {
+            if (sv == split_verdict_e::not_splitting && !split_not_splitting_logged) {
               split_not_splitting_logged = true;
-              BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << sv_act.reason << " - would fall back (perf fallback disabled)";
+              BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << ls.split_permille / 10 << "% of draws for one eye, "
+                                 << ls.one_gpu_permille / 10 << "% on one GPU (" << ls.detail << ") - both GPUs draw most of the picture; keeping two GPUs";
             }
           }
           if (game_alive && eye1_thermal) {
@@ -1288,52 +1241,12 @@ namespace vr::orchestrator {
             ts.now_ms = now_ms;
             ts.temp_c = eye1_thermal->temp_c;
             ts.throttle_reasons = eye1_thermal->throttle_reasons;
-            const verdict_t tv = judge_overheat(overheat_judge, ts, eye1_thermal->limits, lim);
-            if (tv.kind == verdict_e::failed) {
-              BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << tv.check << " appid=" << appid << ": " << tv.reason << " - falling back to one GPU";
-              record(tv.check, tv.reason, step_e::dual);
-              active_failed = true;
-              return tv;
+            const overheat_obs_t ho = judge_overheat(overheat_judge, ts, eye1_thermal->limits, lim);
+            if (ho.started) {
+              BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] second GPU hot appid=" << appid << ": " << ho.detail << " - keeping two GPUs (measurement only)";
             }
-          }
-          // §VR-COMPAT（dual_slower）：量測持續擷取平均幀率並與同 build 單卡基準比對；
-          // 啟用 perf_fallback 時須先確認分眼且有壞分眼時重置窗口；停用時照舊量測並記 log，但不退單卡也不記失敗
-          const int64_t since_active_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
-          const bool split_accepted = split_seen > 0 ? split_judge.good_seen : (since_active_ms >= lim.split_legacy_ms);
-          const bool speed_ready = lim.perf_fallback ? split_accepted : (since_active_ms >= lim.healthy_ms);
-          if (baseline_single_fps > 0.0 && !dual_speed_checked && game_alive && watched_ms >= 0) {
-            if (lim.perf_fallback && split_seen > 0 && split_judge.bad_since_ms >= 0) {
-              fps_win_started = false;
-            } else {
-              const auto pushed = platf::linux_vr::capture_pushed_stats();
-              if (!fps_win_started) {
-                if (speed_ready && pushed.frames > 0 && pushed.span_ms >= 0) {
-                  fps_win_started = true;
-                  fps_win_frames0 = pushed.frames;
-                  fps_win_span0_ms = pushed.span_ms;
-                }
-              } else if (pushed.frames > fps_win_frames0 && pushed.span_ms > fps_win_span0_ms) {
-                const uint64_t df = pushed.frames - fps_win_frames0;
-                const int64_t dms = pushed.span_ms - fps_win_span0_ms;
-                if (dms >= lim.dual_slower_window_ms && df >= 2) {
-                  dual_speed_checked = true;
-                  const double dual_fps = static_cast<double>(df) / (static_cast<double>(dms) / 1000.0);
-                  const dual_speed_input_t si {dual_fps, baseline_single_fps, target_fps, baseline_target_fps};
-                  const dual_speed_verdict_t sv = judge_dual_speed(si, lim);
-                  BOOST_LOG(info) << format_dual_vs_single(si, sv);
-                  if (sv.fallback) {
-                    BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual_slower appid=" << appid << ": " << sv.reason << " - falling back to one GPU";
-                    record("dual_slower", sv.reason, step_e::dual);
-                    active_failed = true;
-                    out.kind = verdict_e::failed;
-                    out.check = "dual_slower";
-                    out.reason = sv.reason;
-                    out.end_session = true;
-                    out.dual_only = true;
-                    return out;
-                  }
-                }
-              }
+            if (ho.recovered) {
+              BOOST_LOG(info) << "[VIPLE-VR-COMPAT] second GPU cooled down appid=" << appid;
             }
           }
         }
@@ -1371,11 +1284,9 @@ namespace vr::orchestrator {
           o.eye1_frame_age_ms = watched_age(platf::linux_vr::capture_frame_age_ms(1), watched_ms);
         }
         o.eye1_streamed_ms = platf::linux_vr::capture_streamed_ms(1);
-        o.split_reports = split_seen;
-        o.split_good = split_judge.good_seen;
         o.floor = floor();
         // §VR-COMPAT（2026-12-16）：遊戲有沒有在交幀。讀不到戳記（回 0）或這一次還沒看過它前進＝不知道（-1），
-        // 停幀就照「遊戲自己沒交幀」的門檻（一卡一眼 30 秒、最底一階 120 秒）
+        // 停幀就照「遊戲自己沒交幀」的門檻（120 秒）
         {
           const submit_obs_t so = submit_step(submit_track, now_ms, platf::linux_vr::latest_stamp_tick(), lim);
           o.submit_age_ms = so.age_ms;
@@ -1423,7 +1334,6 @@ namespace vr::orchestrator {
         switch (v.kind) {
           case verdict_e::healthy:
             healthy = true;
-            check_gpu_eligibility_now();
             if (outcome) {
               outcome->healthy = true;
               outcome->data.final = effective();
@@ -1439,6 +1349,7 @@ namespace vr::orchestrator {
                 outcome->data.split_permille.reset();
               }
               record(v.check, v.reason, step_e::dual);
+              push_dual_notice((uint8_t) viple_vr_ipc::DegradeReason::Unknown);  // 畫面不斷、由第一張卡出：頭盔要知道實際只有一張卡
             } else if (!floor_noted) {
               // 最底那一步沒有幀、全黑：只記 log 一次（沒有別的路可走，不收場；之後幀來了照樣記可用）
               floor_noted = true;
@@ -1459,6 +1370,31 @@ namespace vr::orchestrator {
         return out;
       }
     };
+
+    /// 第二張卡出錯（Xid、它那一眼的擷取停了、編碼器開不起來）：記紀錄，同一次啟動改一張卡重開
+    template<class FailCompat>
+    attempt_result_t fail_second_gpu(compat_track_t &compat, const std::string &why, FailCompat &&fail_compat) {
+      compat.record("second_gpu", "second GPU failed: " + why, ::vr::compat::step_e::dual);
+      attempt_result_t r = fail_compat(VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED, "one GPU per eye failed on the second GPU: " + why, true, false);
+      r.notice = ::vr::compat::relaunch_notice_reason("second_gpu");
+      return r;
+    }
+
+    /// 第二張卡的編碼器開不起來、而且這個階段該收掉這一次（什麼時候該收見 encoder_failure_ends_attempt）。
+    /// 只給有放 layer 的那一次用：旗標留到下一場，改一張卡重開的那一次看到它是正常的
+    bool encoder_failure_ends(::vr::compat::attempt_phase_e phase, bool pre_running, std::string *why) {
+      return ::vr::compat::encoder_failure_ends_attempt(phase, pre_running) && platf::linux_vr::dual_encoder_failure(why);
+    }
+
+    /// 等 runtime 的期間編碼器失敗：先不收，印一次說明在等什麼
+    void note_encoder_failure_while_waiting(bool *noted) {
+      std::string why;
+      if (*noted || !platf::linux_vr::dual_encoder_failure(&why)) {
+        return;
+      }
+      *noted = true;
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << why << " - the launch is already on its way; switching to one GPU once the game connects";
+    }
 #endif
 
 #if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
@@ -1716,10 +1652,10 @@ namespace vr::orchestrator {
      * 等遊戲裡的 runtime 送 Hello，上限是遊戲本體出現後 90 秒、總共 180 秒（§VR-WAIT-BUDGET））→ ACTIVE（遊戲的 runtime 連線與遊戲行程都消失＝這一場結束）→
      * 收場（結束遊戲行程、disarm、都結束了才還原守護）。
      * 協商之後才發現條件不成立（例：SteamVR 被開起來了）就讓這一場失敗，不中途改走 SteamVR（RTSP 已經照 runtime 路徑建了 display）。
-     * §VR-WIN-DUAL（M2）：協商成一卡一眼（job.neg.dual_eye）時照 run_linux_session：白名單或試用的 layer 設定經控制 pipe 下發
+     * §VR-WIN-DUAL（M2）：協商成一卡一眼（job.neg.dual_eye）時照 run_linux_session：已知或試用的 layer 設定經控制 pipe 下發
      * （Session 之後的 LayerProfile）、守護多登錄 HKLM implicit layer、layer 兩張卡各自擷取（vxr1x2 兩條擷取連線）、
      * display 依每條連線 InitMsg 的 UUID 選 CUDA 裝置各開一個 NVENC；ACTIVE 期間看 layer 停分眼、Xid、第二條擷取沒幀，
-     * 出錯記失敗紀錄（vr_dualgpu_state.json，下一場這款遊戲單卡）並結束這一場。
+     * 出錯記相容性紀錄並結束這一次嘗試。
      * 還沒做：主機桌面的 Steam 對話框（HOLD）、頭盔斷線後接回執行中的遊戲。
      * §VR-COMPAT（docs/specs/vr_compat_ladder.md）：這是一次嘗試（run_with_ladder 呼叫）。失敗不直接送 STATE ERROR，而是回
      * attempt_result_t；能歸咎於這一步的（轉換層不支援、遊戲沒接上 runtime 就結束、接上之後沒有幀、第二張卡出錯）先記進相容性紀錄。
@@ -1756,10 +1692,9 @@ namespace vr::orchestrator {
         return r;
       };
       const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
-      // §VR-WIN-AUTO：表上沒有的遊戲，白名單／vr_dual_gpu_try_unlisted／client on 時用自動設定檔（跟 /launch 協商同一個探測快取）；
-      // resolved 持有自動設定檔的字串，整個 attempt 期間 game 指標都有效
-      const bool win_allow_auto = wrt::allow_auto_profile(::vr::dualgpu::find(appid) != nullptr, job.neg.allow_unlisted_profile, false);
-      const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, win_allow_auto);
+      // §VR-WIN-AUTO：表上沒有的遊戲用自動設定檔（跟 /launch 協商同一個探測快取）。協商已經決定這一場走 runtime 路徑，這裡不再判斷
+      // 「可不可以探測」，免得兩邊不一致變成開不了遊戲；resolved 持有自動設定檔的字串，整個 attempt 期間 game 指標都有效
+      const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, true);
       const wrt::game_t *game = resolved_game.game();
       outcome.data.shim = (game && game->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
       auto t0 = steady::now();
@@ -1830,16 +1765,16 @@ namespace vr::orchestrator {
         step("precheck", false, "SteamVR is running", t0);
         return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
       }
-      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。白名單已驗證（worn／emulated）的遊戲維持原本設定；
-      // Windows DXVK D3D11 路徑上白名單 smoke 等級與「不在清單也試用」的自動設定檔改用／疊加 kWinDxvkTrialLayer；
-      // 純 Vulkan 或未知 API 維持保守設定；都沒有（只有開發開關 vr_dual_eye 成立）＝不放 layer，runtime 自己擷取並排、display 切成兩眼
+      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。已驗證（worn／emulated）的遊戲用自己的設定；
+      // Windows DXVK D3D11 路徑上 smoke 等級與沒有已知設定的遊戲改用／疊加 kWinDxvkTrialLayer；純 Vulkan 或未知 API 用保守設定；
+      // 只有開發開關 vr_dual_eye 成立、又沒有已知設定＝不放 layer，runtime 自己擷取並排、display 切成兩眼
       // §VR-COMPAT：opts.no_layer＝同一次啟動裡退單卡：串流形狀照協商（dual_stream），但不放 layer（dual＝false）
       const bool dual_stream = job.neg.dual_eye;
       const bool dual = dual_stream && !opts.no_layer;
       std::string layer_profile;
       if (dual) {
         const bool win_dxvk_d3d11 = wrt::is_auto_dxvk_d3d11(resolved_game) || (resolved_game.from_table && game->dxvk);
-        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, job.neg.allow_unlisted_profile, win_dxvk_d3d11);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, job.neg.dual_dev_only, win_dxvk_d3d11);
         layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
@@ -1858,7 +1793,7 @@ namespace vr::orchestrator {
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << appid << ": "
                         << (!sel.description.empty() ? sel.description :
-                                                       std::string("not on the list - no layer, the runtime captures both eyes side by side"));
+                                                       std::string("development switch vr_dual_eye without known settings - no layer, the runtime captures both eyes side by side"));
       }
       const bool want_layer = dual && !layer_profile.empty();
       const wrt::assets_result_t assets = wvr::find_runtime_assets(game->dxvk, want_layer, !game->openxr_native);
@@ -1952,7 +1887,7 @@ namespace vr::orchestrator {
       }
       ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
       // 單卡（M1）：runtime 自己擷取並排。一卡一眼：layer（載入了的話）分眼、兩張卡各自擷取；設定在 Session 之後的 LayerProfile。
-      // 沒有 layer（不在清單、§VR-COMPAT 的單卡重試）時 runtime 在 xrCreateSession 看到 layer 沒載入，自己擷取並排
+      // 沒有 layer（§VR-COMPAT 的單卡重試、只有開發開關成立）時 runtime 在 xrCreateSession 看到 layer 沒載入，自己擷取並排
       ipc.layer_mode = dual_stream ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
       ipc.layer_capture = dual_stream;
       ipc.layer_profile = layer_profile;
@@ -1966,7 +1901,6 @@ namespace vr::orchestrator {
 
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
-        compat.check_gpu_eligibility_now();
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
         outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
         const auto pushed = lvr::capture_pushed_stats();
@@ -2008,6 +1942,12 @@ namespace vr::orchestrator {
       if (stop_requested()) {
         finish("stopped before launch");
         return {};
+      }
+      if (std::string encoder_fail; dual && encoder_failure_ends(::vr::compat::attempt_phase_e::before_launch, false, &encoder_fail)) {
+        step("launch-app", false, "not sent: " + encoder_fail, t0);
+        const attempt_result_t failed = fail_second_gpu(compat, encoder_fail, fail_compat);
+        finish("second GPU encoder failed before launch");
+        return failed;
       }
       // 監看 Steam console_log：遇到 AppError／Failed 就早點結束並回報正確原因，不必等滿 90 秒
       host_watch_t watch;
@@ -2055,11 +1995,15 @@ namespace vr::orchestrator {
       std::optional<steady::time_point> gone_since;
       std::optional<steady::time_point> steamvr_since;
       std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT：OpenComposite 放棄了（不必等滿 90 秒）
+      bool encoder_fail_noted = false;
       while (!stop_requested()) {
         if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
           connected = true;
           watch.end();
           break;
+        }
+        if (dual) {
+          note_encoder_failure_while_waiting(&encoder_fail_noted);
         }
         if (::vr::compat::shim_verdict_t sv; compat.shim.poll(&sv)) {
           shim_fail = sv;
@@ -2151,8 +2095,9 @@ namespace vr::orchestrator {
           step("wait-runtime", false, "stop requested while waiting (" + why + ")", t0);
           finish("stopped while waiting (game started SteamVR)");
           quit_game_steamvr();
-          const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited_early");
-          compat.record("game_exited_early", why, route.record_step);
+          // 還沒接上 runtime 就走掉了，跟 game_exited 是同一種（「啟用」也要擋下一場，不然每次都在主機開出 SteamVR）
+          const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited");
+          compat.record("game_exited", why, route.record_step);
           return {};
         }
         step("wait-runtime", false, "stop requested while waiting", t0);
@@ -2170,9 +2115,9 @@ namespace vr::orchestrator {
         step("wait-runtime", false, why, t0);
         finish("game started SteamVR");
         quit_game_steamvr();
-        const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited_early");
-        compat.record("game_exited_early", why, route.record_step);
-        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, why, route.relaunch_one_gpu, false);
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited");  // 同上
+        compat.record("game_exited", why, route.record_step);
+        return fail_compat(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, why, route.relaunch_one_gpu, false);
       }
       if (!connected) {
         // 卡在 OpenComposite 的對話框、或走了別的 runtime 的遊戲，finish 會照安裝目錄把它結束
@@ -2216,6 +2161,10 @@ namespace vr::orchestrator {
       lvr::temp_watch_t temp_watch;
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
+      // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
+      // 就照中途停分眼處理、場次照走；6 秒（layer 判斷卡住 3 秒＋重連與開編碼器）還沒有回報才結束這一次、改一張卡重開
+      std::string xid_pending;
+      steady::time_point xid_at {};
       std::optional<::vr::compat::verdict_t> compat_fail;
       if (dual) {
         lvr::reset_capture_frames();  // 上一場留下的時刻不算
@@ -2239,12 +2188,25 @@ namespace vr::orchestrator {
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
             compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
-            const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
-            g_dual_notice.store((seq << 8) | (ld.reason & 0xffu));
+            push_dual_notice((uint8_t) (ld.reason & 0xffu));
+            if (!xid_pending.empty()) {
+              BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
+              xid_pending.clear();
+            }
           }
           lvr::xid_event_t xe;
-          while (gpu_failure.empty() && xid_watch.poll(&xe)) {
-            gpu_failure = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
+          while (gpu_failure.empty() && xid_pending.empty() && xid_watch.poll(&xe)) {
+            xid_pending = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
+            if (!xid_pending.empty()) {
+              xid_at = steady::now();
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << xid_pending << " on the second GPU - waiting up to 6 s for the layer to move both eyes to the first GPU";
+            }
+          }
+          if (gpu_failure.empty() && !xid_pending.empty() && steady::now() - xid_at >= 6s) {
+            gpu_failure = xid_pending + " (the layer did not take over within 6 s)";
+          }
+          if (gpu_failure.empty()) {
+            encoder_failure_ends(::vr::compat::attempt_phase_e::active, false, &gpu_failure);  // 第二張卡的編碼器開不起來：串流先由第一張卡撐著，這裡改一張卡重開
           }
           if (gpu_failure.empty() && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
             gpu_failure = "simulated Xid on GPU 1 (development fault injection)";
@@ -2262,7 +2224,7 @@ namespace vr::orchestrator {
         if (alive) {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
-          // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
+          // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停由 compat.tick() 的停幀判斷處理）
           // 沒有人在串流時兩條都停（watched_age 回 -1，不判）
           const int64_t age = compat.running_dual_layer() ? ::vr::compat::watched_age(lvr::capture_frame_age_ms(1), compat.watched_ms) : -1;
           if (compat.running_dual_layer() &&
@@ -2280,7 +2242,7 @@ namespace vr::orchestrator {
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
           eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);
         }
-        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、OpenComposite 放棄）
+        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、停幀、layer 有沒有分眼、OpenComposite 放棄）
         if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_thermal); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
@@ -2290,17 +2252,22 @@ namespace vr::orchestrator {
       xid_watch.stop();
       if (!gpu_failure.empty()) {
         BOOST_LOG(error) << "[VIPLE-VR-DUAL] one GPU per eye failed on the second GPU: " << gpu_failure << " - ending this attempt";
-        compat.record("second_gpu", "second GPU failed: " + gpu_failure, ::vr::compat::step_e::dual);
+        const attempt_result_t failed = fail_second_gpu(compat, gpu_failure, fail_compat);  // 先記紀錄再收場：收場可能卡在驅動裡
         finish("second GPU failed");
-        return fail_compat(VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED, "one GPU per eye failed on the second GPU: " + gpu_failure, true, false);
+        return failed;
       }
       if (compat_fail) {
         BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << compat_fail->check << ": " << compat_fail->reason << " - ending this attempt";
         finish("health check failed");
-        // 一卡一眼那一次的錯（轉換層除外）同一次啟動裡可以退單卡再試；單卡的錯下一場換 SteamVR
+        // 一卡一眼那一次的錯（轉換層除外）同一次啟動裡可以退單卡再試；單卡的錯下一場換 SteamVR（紀錄擋得住時，見 run_with_ladder）
         const bool shim = compat_fail->check == "shim";
         const auto route = ::vr::compat::route_compat_failure(compat.effective(), compat_fail->check);
-        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, compat_fail->reason, route.relaunch_one_gpu, shim);
+        const uint16_t code = shim                   ? VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE :
+                              route.relaunch_one_gpu ? VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED :
+                                                       VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
+        attempt_result_t failed = fail_compat(code, compat_fail->reason, route.relaunch_one_gpu, shim);
+        failed.notice = ::vr::compat::relaunch_notice_reason(compat_fail->check, compat_fail->stall_side);
+        return failed;
       }
       const auto early_exit = ::vr::compat::judge_early_exit(game_gone, compat.healthy, stop_requested());
       if (early_exit.kind == ::vr::compat::verdict_e::failed) {
@@ -2308,13 +2275,12 @@ namespace vr::orchestrator {
         const auto route = ::vr::compat::route_compat_failure(compat.effective(), early_exit.check);
         compat.record(early_exit.check, early_exit.reason, route.record_step);
         finish("game exited early");
-        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, early_exit.reason, route.relaunch_one_gpu, false);
+        return fail_compat(VIPLE_VR_STATE_CODE_GAME_CRASHED, early_exit.reason, route.relaunch_one_gpu, false);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
       }
       finish(game_gone ? "game exited" : "session stopped");
-      compat.maybe_record_baseline(outcome);
       return {};
     }
 
@@ -2422,15 +2388,6 @@ namespace vr::orchestrator {
       bool pre_running = false;
       std::vector<lvr::game_proc_t> pre_running_procs;  // §REVIEW-1213 M24：開場前就在跑的（收場不替使用者關）
       if (launch) {
-        // 「這個平台無法以 VR 啟動」清單（vr_dualgpu_profiles.h 的 kVrUnlaunchable，2026-12-16）：開遊戲之前就回報，
-        // 不讓頭盔等到 wait-runtime 逾時。還沒切設定、沒 arm、沒開遊戲，所以不必收場；也不寫相容紀錄（不是哪一階的錯）
-        if (const ::vr::dualgpu::excluded_t *bad = ::vr::dualgpu::find_vr_unlaunchable(appid)) {
-          const std::string why = ::vr::dualgpu::vr_unlaunchable_reason(*bad);
-          step("precheck", false, why, t0);
-          BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] not launching appid=" << appid << ": " << why << " (on the cannot-start-in-VR list for this platform)";
-          outcome.add_check("vr_unlaunchable");
-          return fail(VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED, why);
-        }
         const char *wl = std::getenv("WAYLAND_DISPLAY");
         const char *dpy = std::getenv("DISPLAY");
         if (!lvr::has_graphical_session(wl, dpy)) {
@@ -2470,11 +2427,11 @@ namespace vr::orchestrator {
       // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
       ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
       ipc.layer_capture = job.neg.dual_eye;
-      // §VR-DUALGPU：layer 只認這一場的遊戲；設定照白名單（不在清單＝沒有設定＝layer 不分眼，runtime 自己擷取並排）
+      // §VR-DUALGPU：layer 只認這一場的遊戲；設定照 vr_dualgpu_profiles.h（沒有已知設定的遊戲用試用設定）
       // §VR-COMPAT：同一次啟動裡退單卡（opts.no_layer）＝沒有設定、不部署 layer，runtime 自己擷取並排
       ipc.steam_appid = appid;
       if (job.neg.dual_eye && !opts.no_layer) {
-        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(ipc.steam_appid, job.neg.allow_unlisted_profile, false);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(ipc.steam_appid, job.neg.dual_dev_only, false);
         ipc.layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
@@ -2492,7 +2449,7 @@ namespace vr::orchestrator {
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
                         << (!sel.description.empty() ? sel.description :
-                                                       std::string("not on the list - the layer will not split"));
+                                                       std::string("development switch vr_dual_eye without known settings - the layer will not split"));
       }
       set_state(state_e::guard);
       t0 = steady::now();
@@ -2523,7 +2480,6 @@ namespace vr::orchestrator {
       // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
       auto finish = [&](const char *why) {
         if (launch) {
-          compat.check_gpu_eligibility_now();
           const int64_t streamed_ms = lvr::capture_any_streamed_ms();
           outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
           const auto pushed = lvr::capture_pushed_stats();
@@ -2581,6 +2537,13 @@ namespace vr::orchestrator {
         if (stop_requested()) {
           finish("stopped before launch");
           return {};
+        }
+        if (std::string encoder_fail;
+            job.neg.dual_eye && !opts.no_layer && encoder_failure_ends(::vr::compat::attempt_phase_e::before_launch, pre_running, &encoder_fail)) {
+          step("launch-app", false, "not sent: " + encoder_fail, t0);
+          const attempt_result_t failed = fail_second_gpu(compat, encoder_fail, fail_compat);
+          finish("second GPU encoder failed before launch");
+          return failed;
         }
         // §VR-HOST-ACTION：送出啟動之前記下 console_log 的結尾，之後只讀這一次啟動寫的行
         host_watch_t watch;
@@ -2641,6 +2604,7 @@ namespace vr::orchestrator {
         std::optional<steady::time_point> answered_at;
         auto wait_t0 = t0;
         std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT
+        bool encoder_fail_noted = false;
         std::string steam_launch_err;
         for (;;) {
           if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
@@ -2680,6 +2644,9 @@ namespace vr::orchestrator {
           }
           // §VR-COMPAT：xrizer 放棄了、或遊戲要它沒有的核心介面：不必等滿 90 秒（HOLD 中不看：遊戲還沒起來）
           if (!connected && !holding) {
+            if (job.neg.dual_eye && !opts.no_layer) {
+              note_encoder_failure_while_waiting(&encoder_fail_noted);
+            }
             if (::vr::compat::shim_verdict_t sv; compat.shim.poll(&sv)) {
               shim_fail = sv;
               break;
@@ -2859,6 +2826,10 @@ namespace vr::orchestrator {
       lvr::temp_watch_t temp_watch;
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
+      // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
+      // 就照中途停分眼處理、場次照走；6 秒（layer 判斷卡住 3 秒＋重連與開編碼器）還沒有回報才結束這一次、改一張卡重開
+      std::string xid_pending;
+      steady::time_point xid_at {};
       std::optional<::vr::compat::verdict_t> compat_fail;
       if (dual) {
         lvr::reset_capture_frames();  // 上一場留下的時刻不算
@@ -2882,12 +2853,25 @@ namespace vr::orchestrator {
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
             compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
-            const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
-            g_dual_notice.store((seq << 8) | (ld.reason & 0xffu));
+            push_dual_notice((uint8_t) (ld.reason & 0xffu));
+            if (!xid_pending.empty()) {
+              BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
+              xid_pending.clear();
+            }
           }
           lvr::xid_event_t xe;
-          while (gpu_failure.empty() && xid_watch.poll(&xe)) {
-            gpu_failure = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
+          while (gpu_failure.empty() && xid_pending.empty() && xid_watch.poll(&xe)) {
+            xid_pending = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
+            if (!xid_pending.empty()) {
+              xid_at = steady::now();
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << xid_pending << " on the second GPU - waiting up to 6 s for the layer to move both eyes to the first GPU";
+            }
+          }
+          if (gpu_failure.empty() && !xid_pending.empty() && steady::now() - xid_at >= 6s) {
+            gpu_failure = xid_pending + " (the layer did not take over within 6 s)";
+          }
+          if (gpu_failure.empty()) {
+            encoder_failure_ends(::vr::compat::attempt_phase_e::active, false, &gpu_failure);  // 第二張卡的編碼器開不起來：串流先由第一張卡撐著，這裡改一張卡重開
           }
           if (gpu_failure.empty() && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
             gpu_failure = "simulated Xid on GPU 1 (development fault injection)";
@@ -2904,7 +2888,7 @@ namespace vr::orchestrator {
         if (alive) {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
-          // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
+          // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停由 compat.tick() 的停幀判斷處理）
           // 沒有人在串流時兩條都停（watched_age 回 -1，不判）
           const int64_t age = compat.running_dual_layer() ? ::vr::compat::watched_age(lvr::capture_frame_age_ms(1), compat.watched_ms) : -1;
           if (compat.running_dual_layer() &&
@@ -2922,7 +2906,7 @@ namespace vr::orchestrator {
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
           eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);
         }
-        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、xrizer 放棄）
+        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、停幀、layer 有沒有分眼、xrizer 放棄）
         if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_thermal); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
@@ -2932,9 +2916,9 @@ namespace vr::orchestrator {
       xid_watch.stop();
       if (!gpu_failure.empty()) {
         BOOST_LOG(error) << "[VIPLE-VR-DUAL] one GPU per eye failed on the second GPU: " << gpu_failure << " - ending this attempt";
-        compat.record("second_gpu", "second GPU failed: " + gpu_failure, ::vr::compat::step_e::dual);
+        const attempt_result_t failed = fail_second_gpu(compat, gpu_failure, fail_compat);  // 先記紀錄再收場：收場可能卡在驅動裡
         finish("second GPU failed");
-        return fail_compat(VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED, "one GPU per eye failed on the second GPU: " + gpu_failure, true, false);
+        return failed;
       }
       if (compat_fail) {
         BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << compat_fail->check << ": " << compat_fail->reason << " - ending this attempt";
@@ -2944,7 +2928,9 @@ namespace vr::orchestrator {
         const uint16_t code = shim                   ? VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED :
                               route.relaunch_one_gpu ? VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED :
                                                        VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
-        return fail_compat(code, compat_fail->reason, route.relaunch_one_gpu, shim);
+        attempt_result_t failed = fail_compat(code, compat_fail->reason, route.relaunch_one_gpu, shim);
+        failed.notice = ::vr::compat::relaunch_notice_reason(compat_fail->check, compat_fail->stall_side);
+        return failed;
       }
       const auto early_exit = ::vr::compat::judge_early_exit(game_gone, compat.healthy, stop_requested());
       if (early_exit.kind == ::vr::compat::verdict_e::failed) {
@@ -2958,7 +2944,6 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";
       }
       finish(game_gone ? "game exited" : "session stopped");
-      compat.maybe_record_baseline(outcome);
       return {};
     }
 
@@ -3621,27 +3606,9 @@ namespace vr::orchestrator {
       if (!compat_buildid.empty()) {
         outcome.data.build = compat_buildid;
       }
-      if (compat_appid != 0) {
-        const ::vr::compat::lookup_t compat_l = ::vr::compat::lookup(compat_appid);
-        if (compat_l.has_record && ::vr::compat::has_single_baseline(compat_l.record, compat_buildid)) {
-          outcome.data.single_fps = compat_l.record.single_fps;
-        }
-      }
       ::vr::compat::reset_luma();
       bool compat_ok = false;
       bool steamvr_black_noted = false;
-      bool steamvr_gpu_ineligible = false;
-      std::string steamvr_gpu_ineligible_why;
-      auto check_steamvr_gpu_elig = [&]() {
-        if (steamvr_gpu_ineligible || !config::vr.compat_record_baseline) {
-          return;
-        }
-        const auto elig = platf::linux_vr::check_baseline_gpu_eligibility(nullptr);
-        if (!elig.eligible) {
-          steamvr_gpu_ineligible = true;
-          steamvr_gpu_ineligible_why = elig.why;
-        }
-      };
       std::optional<steady::time_point> steamvr_ok_since;
       ::vr::compat::black_judge_t steamvr_black_judge;
       std::optional<steady::time_point> steamvr_stream_t0;
@@ -3649,29 +3616,6 @@ namespace vr::orchestrator {
       double steamvr_fps_sum = 0.0;
       uint64_t steamvr_fps_n = 0;
       steady::time_point steamvr_fps_last {};
-      struct steamvr_baseline_guard_t {
-        std::function<void()> fn;
-        ~steamvr_baseline_guard_t() {
-          if (fn) {
-            fn();
-          }
-        }
-      } steamvr_baseline_guard {[&]() {
-        if (compat_appid == 0 || !compat_ok || !outcome.data.mean_fps) {
-          return;
-        }
-        if (!config::vr.compat_record_baseline) {
-          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << compat_appid << ": vr_compat_record_baseline is disabled";
-          return;
-        }
-        check_steamvr_gpu_elig();
-        if (steamvr_gpu_ineligible) {
-          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << compat_appid << ": " << steamvr_gpu_ineligible_why;
-          return;
-        }
-        const double target_hz = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
-        ::vr::compat::record_baseline(compat_appid, job.app.name, compat_buildid, *outcome.data.mean_fps, target_hz, "steamvr");
-      }};
       // §VR-HOST-ACTION：HOLD 期間 stop() 不設停止要求（頭盔離開去開桌面串流），這個迴圈照跑、等遊戲接上 SteamVR
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
@@ -3735,7 +3679,6 @@ namespace vr::orchestrator {
                 const ::vr::compat::verdict_t v = ::vr::compat::evaluate_active(obs);
                 if (v.kind == ::vr::compat::verdict_e::healthy) {
                   compat_ok = true;
-                  check_steamvr_gpu_elig();
                   outcome.healthy = true;
                   ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
                 } else if (v.kind == ::vr::compat::verdict_e::note && !steamvr_black_noted) {
@@ -4529,8 +4472,8 @@ namespace vr::orchestrator {
       g_running = true;
       // §REVIEW-1215 R028：啟動時的 guard 還原必須在 g_thread 建立之前做完，否則會和 thread_main 第一次 maintenance
       // 同時還原同一份檔案與登錄值（兩邊都先檢查 pending 再還原，沒有共用鎖）
-      // §VR-COMPAT：舊的一卡一眼失敗紀錄（vr_dualgpu_state.json）併進相容性紀錄（只讀寫 server 自己的設定目錄）
-      ::vr::compat::migrate_legacy_records();
+      // §VR-COMPAT：最早的一卡一眼失敗紀錄（vr_dualgpu_state.json）改名留作備份（只讀寫 server 自己的設定目錄）
+      ::vr::compat::retire_legacy_records();
 #if defined(__linux__)
       // §VR-GUARD：上一次 server 沒走到收場（被 kill、當機）留下的切換，照「內容仍是我們寫的才還原」補還原
       {
@@ -4701,6 +4644,11 @@ namespace vr::orchestrator {
       g_cur_params = neg.params;
       g_cur_win_runtime = neg.win_runtime;
       g_cur_dual_eye = neg.dual_eye;
+      g_cur_gpu_reason = neg.gpu_reason;
+      // §DUAL-RULES：編碼器的失敗旗標屬於一場。這時頭盔還沒連 RTSP、這一場的編碼器還沒開，清掉的一定是上一場的
+#if defined(__linux__) || defined(_WIN32)
+      platf::linux_vr::reset_dual_encoder_failure();
+#endif
       g_stop_req = false;
       g_end_code.store(0);  // §VR-GAME-CRASH：上一場的結束原因不帶到這一場
       // 從這裡起 active() 為 true（PRECHECK 由執行緒記轉換 log）
@@ -4820,12 +4768,12 @@ namespace vr::orchestrator {
     return g_cur_win_runtime;
   }
 
-  std::optional<win_runtime_state_t> current_win_runtime_state() {
+  std::optional<session_path_t> current_session_path() {
     std::lock_guard lk(g_mtx);
     if (!g_in_session && !g_pending) {
       return std::nullopt;
     }
-    return win_runtime_state_t {g_cur_win_runtime, g_cur_dual_eye};
+    return session_path_t {g_cur_win_runtime, g_cur_dual_eye, g_cur_gpu_reason};
   }
 
   void kick() {

@@ -42,6 +42,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -59,6 +60,8 @@
 #include "../runtime/viple_eye_state.h"
 #include "viple_dual_proto.h"
 #include "viple_layer_ring_policy.h"
+#include "viple_layer_bfail.h"
+#include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
 #include "../runtime/viple_xr_proto.h"
 #include "../common/viple_vr_ipc.h"
 
@@ -522,6 +525,10 @@ namespace {
     bool nvk_sec = false;      // 次級：錄製開始時用繼承的 render pass／framebuffer 判斷過眼別
     uint8_t nvk_one = 0;       // 次級裡有只畫一眼的 draw：bit0／bit1 第一／第二張卡用了單眼版 pipeline、bit2 整筆只送一張卡
     uint32_t nvk_nexec = 0;    // 這次錄製的內容被執行過幾次
+    // §DUAL-VERIFY（viple_layer_verify.inc）
+    bool pv_a = false;    // 開始錄的時候正在核對：整條的右眼第一張卡也畫（等於單條的 VERIFY=A；第二張卡照常）
+    bool pv_old = false;  // 裡面有右眼只給第二張卡的工作（切換前錄的次級 command buffer、compute）：這一幀不能比
+    uint32_t pv_n = 0;    // 開發用注入：右眼的第幾筆 draw
     // 一次畫兩眼的分眼（viple_layer_mvx.inc）
     bool mvs_split = false;   // 這一層繪圖是「兩眼一起畫進眼睛陣列」：每張卡只留自己那一眼
     bool mvs_tgt = false;     // 這一層繪圖的目標是眼睛陣列（整張或單層）：它取樣的 2 層陣列也算眼睛陣列
@@ -608,6 +615,7 @@ namespace {
     bool q_sent = false;
     bool clip_dirty = false, sc_wc = false;    // query 期間夾過 scissor，下一次 draw 要還原；應用程式用哪一種函式設 scissor
     bool rp_eye = false;                       // 這一層繪圖的目標是眼睛 RT
+    bool old_split = false;                    // §DUAL-BFAIL：開始錄的時候還在分眼（第一張卡那一份可能只有左眼）
     bool is_secondary = false;                 // 次級 command buffer（不參與逐幀 compute 分眼學習／改寫）
     bool cs_gsets_dirty = false;               // 圖形 descriptor set／push descriptor 異動，待 draw 檢查是否讀到暫存圖或監看 buffer
     std::vector<ImgSub> att_pend;              // 這一層繪圖要寫、目前不是預設屬主的影像
@@ -873,6 +881,15 @@ namespace {
     bool logged_ext = false;
     bool creating_b = false;
     bool b_failed = false;
+    // §DUAL-BFAIL 第二張卡中途壞掉（viple_layer_bfail.inc）。b_failed 另外也代表「這個裝置沒有建過第二張卡」，所以分開記
+    std::atomic<int> b_fault {0};  // BFault；只會往上升，立的時候不必拿 g.mu
+    bool b_fault_done = false;     // 已經轉成停分眼
+    bool b_gone = false;           // 已切斷：g.B 的驅動函式都換成空的，它的物件留到行程結束
+    std::mutex b_fault_mu;         // 保護下面兩個
+    char b_fault_why[96] {};
+    uint32_t b_fault_rsn = 0;
+    uint32_t b_refused = 0;        // 立旗標之後還想送給 B、被 b_submit2 擋下的筆數（拿著 g.mu）
+    VkSemaphore b_inject_sem = VK_NULL_HANDLE;  // 開發用注入 bhang：永遠不觸發
     int app_devices = 0;
 
     VkPhysicalDevice phys_a = VK_NULL_HANDLE, phys_b = VK_NULL_HANDLE;
@@ -923,6 +940,9 @@ namespace {
     std::unordered_map<uint64_t, Img> images;
     std::atomic<int> shr_n {0};  // §DUAL-SHARED：目前有幾張匯入影像；0＝所有掛點直接跳過（viple_layer_shared.inc）
     struct ShrDev *shr = nullptr;
+    // §DUAL-VERIFY（viple_layer_verify.inc）：pv_on＝現在開始錄的 command buffer 第一張卡也畫右眼；pv_dirty＝上一次擷取之後送出過切換前錄的。拿著 mu 才讀寫
+    struct PvDev *pv = nullptr;
+    bool pv_on = false, pv_dirty = false;
     std::unordered_map<uint64_t, VsLazy> vs_lazy;  // 應用程式的影像 → B 上延後配置的資料
     HMapT<View> views;
     HMapT<DslX *> dslx;        // 應用程式的 descriptor set layout
@@ -1097,6 +1117,8 @@ namespace {
   thread_local State *t_dev = &g_none;  // 這條執行緒目前在處理哪個裝置
 #define g (*t_dev)
 #include "viple_layer_reg.inc"
+  /// §DUAL-BFAIL：給沒有 t_dev 的背景執行緒看（State 從不釋放）
+  inline bool st_b_dead(const State *st) { return b_fault_dead((BFault) st->b_fault.load(std::memory_order_acquire)); }
   thread_local bool t_creating_b = false;
 
   // 擷取環的第 e 眼在不在第二張卡上：平常右眼（e＝1）在第二張卡；§VR-DUALGPU B5 停分眼之後兩眼都在第一張卡
@@ -1524,6 +1546,13 @@ namespace {
     //（開場與換場景時短暫連續踩到是正常的，只看一段會把之後的保護也關掉）。
     uint32_t taint_win_frames = 0, taint_win_drops = 0, taint_bad_wins = 0;
     bool taint_off = false;
+    // §DUAL-BFAIL
+    std::atomic<int> inject {0};  // 開發用注入正在作用的種類（DevFault；0＝沒有）
+    SplitStopGate stop_gate;      // 停分眼之後，第一張卡完整畫過一幀兩眼才送
+    bool frame_old = false;       // 這一幀送出過停分眼之前開始錄的 command buffer（拿著 g.mu 才讀寫）
+    // §DUAL-VERIFY：server 要求立刻核對一次（LayerCmd::VerifyNow 的序號；0＝沒有）。核對那邊讀了要清掉
+    std::atomic<uint32_t> verify_req {0};
+    uint32_t pv_win_frames = 0;  // 這個 MP-STAT 視窗裡有幾幀在核對
   };
   MpGlobal g_mp;
   // §DUAL-TAINT（2026-12-14）：B 這一幀讀到沒有內容的影像（延後配置、旁觀鏡頭改回、clear 沒補到…）。
@@ -1536,6 +1565,15 @@ namespace {
   void mp_begin_rp(Cb *c, const VkRenderingInfo *info);
   void mp_end_rp(Cb *c);
   void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]);
+  // §DUAL-VERIFY（viple_layer_verify.inc）
+  std::atomic<int> g_pv_fault {0};  // 開發用注入：0 沒有、1 badeye、2 stale
+  bool pv_fault_hit(Cb *c);
+  void pv_frame();
+  void pv_frame_taint();
+  void pv_capture(VkQueue queue, const Img *ims, const uint64_t *key, const uint32_t *layer, const VkImageLayout *lays, const int32_t *sx, const int32_t *sy, uint32_t w, uint32_t h);
+  void pv_stop();
+  void pv_drop(bool on_b, VkDevice dev);
+  void pv_free();
 
   // ---------------------------------------------------------------- 一次繪製畫兩眼的偵查（viple_layer_mvs.inc，只記錄）
   struct MvsGlobal {
@@ -1656,6 +1694,20 @@ namespace {
   void nvk_stat(int i, uint64_t n);
   void nvk_give_up(const char *why, uint32_t reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
   bool nvk_b_dead();
+  // §DUAL-BFAIL 第二張卡中途壞掉（viple_layer_bfail.inc）
+  BFault b_fault_now();
+  bool b_dead();
+  bool b_unused();
+  bool b_fault_info(char (&why)[96], uint32_t *reason);
+  bool b_inject_alloc();
+  void b_inject_release();
+  void b_fault_raise(BFault k, const char *where, int vr);
+  void b_fault_raise_result(const char *where, VkResult r);
+  VkResult b_wait_fence(VkFence f, VkFence fa, const std::atomic<bool> *a_flag = nullptr, bool judge = true);
+  VkResult b_submit2(VkQueue qb, const VkSubmitInfo2 &si, VkFence fence, bool app);
+  void b_cut();
+  void b_fault_service();
+  bool mp_dev_fault(bool capture);
   void nvk_enable_sync2(VkDeviceCreateInfo &ci, VkPhysicalDeviceSynchronization2Features &f);
   void nvk_log_exts();
   void nvk_log_pipe(const void *pnext);
@@ -2438,6 +2490,7 @@ namespace {
   // pre：這一塊鎖外掃好的結果；own：呼叫端就是做鎖外掃描的那一筆送出（busy 是它自己加的，不必退回整段比對）
   void copy_one_mem(Mem &m, const char *why, WpPre *pre = nullptr, bool own = false) {
     if (!m.mapped || !m.ptr_a || !m.ptr_b || m.map_size == 0) return;
+    if (!m.shadow && g.b_gone) return;  // 應用程式直接寫在 A 的映射上，沒有東西要抄
     if (m.shadow && g.out_local) {
       s1b_copy_mem(m, pre, own);  // 第 1b 階段：只送 CPU 改過、而且不是 GPU 正在寫的範圍
       return;
@@ -2958,6 +3011,11 @@ namespace {
       std::lock_guard lk(g_reg_mu);
       g_insts.erase(disp_key(inst));
     }
+    if (in.keep) {
+      // §DUAL-BFAIL：第二張卡壞掉、裝置留著沒關。這時銷毀 instance，驅動會去收那個裝置：實測不是等它做完等到永遠，就是當在驅動裡
+      logf("[VIPLE-DUAL-BFAIL] 底下還有第二張卡壞掉後留著的裝置：instance 也留到行程結束");
+      return;
+    }
     auto next = in.gipa ? (PFN_vkDestroyInstance) in.gipa(inst, "vkDestroyInstance") : nullptr;
     if (next) next(inst, alloc);
   }
@@ -3352,6 +3410,7 @@ namespace {
     if (t_dev != &g_none) {
       wd_unregister();  // §DUAL-WD：看門狗不再讀這個裝置（下面開始拆）
       if (g.out_local) s1b_stop_workers();
+      pv_stop();  // §DUAL-VERIFY：背景執行緒要在拿 g.mu 之前停
       std::lock_guard lk(g.mu);
       if (g.dev_b || g.present_calls) {
         prof_dump();
@@ -3385,7 +3444,17 @@ namespace {
             if (!g.cap_scale_tmp[e].on_b) drop_scale_tmp_eye(e, dev);
         }
       }
-      if (g.dev_b) {
+      if (g.dev_b && g.b_gone) {
+        // §DUAL-BFAIL：B 卡住或遺失過。它的裝置與物件留到行程結束：關它可能要等它做完，遊戲會卡在結束的地方
+        shr_destroy();
+        b_inject_release();
+        g.dev_b = VK_NULL_HANDLE;
+        {
+          std::lock_guard rk(g_reg_mu);
+          if (auto it = g_insts.find(disp_key(g.instance)); it != g_insts.end()) it->second.keep = true;
+        }
+        logfmt("裝置 #%d 結束：第二張卡中途壞掉過，它的裝置不關、留到行程結束", g.devno);
+      } else if (g.dev_b) {
         if (g.B.device_wait) g.B.device_wait(g.dev_b);
         shr_destroy();  // §DUAL-SHARED：B 做完了（背景執行緒一定會觸發它在等的 timeline），物件還在
         if (g.layer_destroy && g.B.destroy_device) {
@@ -3401,6 +3470,7 @@ namespace {
         rptime_destroy_dev(0);
       }
       cs_split_destroy();
+      pv_free();
       spec_destroy_all();
       void *key = disp_key(dev);
       std::lock_guard rk(g_reg_mu);
@@ -3549,7 +3619,7 @@ namespace {
     if (r == VK_SUCCESS && g.B.create_buffer && g.dev_b) {
       VkBuffer bh = VK_NULL_HANDLE;
       VkResult br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
-      if (br != VK_SUCCESS && addr && !vs_no_replay()) {
+      if (br != VK_SUCCESS && addr && !vs_no_replay() && !b_unused()) {
         // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻可能還留在錄製佇列、延後銷毀或背景釋放執行緒裡：全部清空再要一次
         const VkResult br0 = br;
         const uint64_t tr0 = now_ns();
@@ -3666,7 +3736,7 @@ namespace {
       // 分眼看「整張 2 層」是比 n == 2：寫成 REMAINING 的換算成實際層數，不然永遠認不出來
       if (g.nvk && !vol && v.n == VK_REMAINING_ARRAY_LAYERS && im->second.layers > v.base) v.n = im->second.layers - v.base;
     }
-    if (g.B.create_view && g.dev_b && !nvk_b_dead() && !vs_view_defer(K(*out), ci)) {  // 影像在 B 上延後配置：view 等配置時再建
+    if (g.B.create_view && g.dev_b && !b_unused() && !vs_view_defer(K(*out), ci)) {  // 影像在 B 上延後配置：view 等配置時再建
       VkImageViewCreateInfo bi = *ci;
       auto it = g.images.find(K(ci->image));
       if (it == g.images.end() || !it->second.b) miss("vkCreateImageView.image");
@@ -3969,7 +4039,7 @@ namespace {
       if (v[i].ok && v[i].r == VK_SUCCESS && v[i].bp) g.pipes[K(out[i])] = K(v[i].bp);
       else {
         miss("vkCreateComputePipelines");
-        logfmt("GPU B 建 compute pipeline 失敗 VkResult=%d", (int) v[i].r);
+        if (!b_unused()) logfmt("GPU B 建 compute pipeline 失敗 VkResult=%d", (int) v[i].r);
       }
     }
     return r;
@@ -4262,7 +4332,7 @@ namespace {
       if (n_imp.fetch_add(1) < 8)
         logfmt("[VIPLE-DUAL-SHARED] imported memory dev#%d size=%llu sType=%d: the second GPU gets plain memory of its own", g.devno, (unsigned long long) ci->allocationSize, vos::kImportMemoryStype);
     }
-    if (g.B.alloc_mem && g.dev_b && !nvk_b_dead()) {
+    if (g.B.alloc_mem && g.dev_b && !b_unused()) {
       uint32_t bits = 0xFFFFFFFFu;
       VkDeviceSize sz = ci->allocationSize;
       const uint64_t ded_img_a = ex.has_ded && ex.ded.image ? K(ex.ded.image) : 0;  // 專屬配置的影像（應用程式的 handle）
@@ -4359,10 +4429,10 @@ namespace {
             logfmt("AllocMem B：size=%llu type=%u ded=%d img=%p buf=%p exp=%d handleTypes=0x%x flags=%d/0x%x replay=0x%llx img_skip=%llu", (unsigned long long) sz, ty, ex.has_ded ? 1 : 0, (void *) ex.ded.image, (void *) ex.ded.buffer,
               ex.has_exp ? 1 : 0, ex.has_exp ? (unsigned) ex.exp.handleTypes : 0u, ex.has_flags ? 1 : 0, ex.has_flags ? (unsigned) ex.flags.flags : 0u, (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) g.bda_img_skip);
         }
-        VkResult br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+        VkResult br = b_inject_alloc() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
         if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) {
           slow_free_flush(2000);
-          br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+          if (!b_inject_alloc()) br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
         }
         if (br != VK_SUCCESS && moc.opaqueCaptureAddress) {
           // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻可能還留在錄製佇列、延後銷毀或背景執行緒裡：全部清空再要一次
@@ -4389,7 +4459,9 @@ namespace {
           m.b = VK_NULL_HANDLE;
           miss("vkAllocateMemory");
           logfmt("GPU B 配置記憶體失敗 %d（%llu 位元組，型別 %u）", (int) br, (unsigned long long) sz, ty);
-          if (g.nvk) nvk_give_up("memory allocation on the second GPU failed");
+          // §DUAL-BFAIL：綁在這塊上面的影像在 B 上沒有記憶體，右眼會缺東西、B 一用到就 MMU fault。
+          // 這裡拿著鎖、可能錄到一半，只立旗標；下一次送出的開頭停分眼，這段時間錄的不會再送給 B
+          b_fault_raise(br == VK_ERROR_DEVICE_LOST ? BFault::Lost : BFault::NoMemory, "vkAllocateMemory", (int) br);
         } else m.size = sz, m.type_b = ty;
       }
     }
@@ -4442,12 +4514,15 @@ namespace {
           g.own.erase(K(h));
           // 第二張卡可能還在用：照原本的順序排進延後佇列（比它早進佇列的 buffer／image 輪到時當場銷毀），輪到時只轉交給背景執行緒
           if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm] {
-            slow_free_post([fn, un, d, b, b_mapped, tm] {
+            slow_free_post([fn, un, d, b, b_mapped, tm, st = t_dev] {
+              // §DUAL-BFAIL：這裡拿的是切斷之前的函式。B 卡住之後再叫可能就不回來，而這條執行緒全行程共用，第一張卡的釋放也會跟著排不到
+              if (st_b_dead(st)) return;
               // 先解除映射、隔兩幀再釋放：驅動做這兩件事各自會讓別的呼叫等，分開就不會疊成超過一幀
               const uint64_t a0 = tm ? now_ns() : 0;
               if (b_mapped && un) {
                 un(d, b);
                 slow_free_pause(30000);
+                if (st_b_dead(st)) return;
               }
               const uint64_t a1 = tm ? now_ns() : 0;
               fn(d, b, nullptr);
@@ -4682,6 +4757,7 @@ namespace {
       }
       note_tick(c->tick);
       c->has_draw = false;
+      c->pv_a = g.pv_on, c->pv_old = false, c->pv_n = 0;  // §DUAL-VERIFY：整條用開始錄時的值
       c->vs_taint = 0;  // §DUAL-TAINT
       c->color = VK_NULL_HANDLE;
       c->qpool = VK_NULL_HANDLE;
@@ -4763,6 +4839,7 @@ namespace {
       init_split();
       // 左眼不錄影子，除非是 viewport 分眼（同一張 RT，兩張卡都要錄）。
       // 應用程式這時還拿著同一條 CB，右眼要等左眼 fence 才錄得到。
+      c->old_split = g.split_viewport && g.dev_b && !g.split_off;
       if (!g.split_viewport && c->eye == 0) {
         g.skip_b_begin++;
       } else if (r == VK_SUCCESS && g.B.begin_cb && c->ring_n > 0 && !g.split_off && !g.b_failed) {
@@ -6462,6 +6539,7 @@ namespace {
 #include "viple_layer_b7.inc"
 #include "viple_layer_s1.inc"
 #include "viple_layer_s1b.inc"
+#include "viple_layer_bfail.inc"  // §DUAL-BFAIL：第二張卡中途壞掉
 #include "viple_layer_dx.inc"
 #include "viple_layer_cs.inc"
 #include "viple_layer_mp.inc"
@@ -6474,6 +6552,7 @@ namespace {
 #include "viple_layer_nvk.inc"  // §DUAL-NVK：原生 Vulkan 引擎的分眼
 #include "viple_layer_shared.inc"  // §DUAL-SHARED：從別的裝置匯入的影像
 #include "viple_layer_wd.inc"  // §DUAL-WD：卡住看門狗
+#include "viple_layer_verify.inc"  // §DUAL-VERIFY：執行中核對第二張卡畫的右眼
 
   struct Hook {
     const char *name;

@@ -8,7 +8,7 @@
 //   - 跨中線的 draw：query 期間每張卡用 scissor 夾成自己那一半，才不會兩邊都算到同一個像素。
 //     應用程式沒有動態 scissor 時夾不了，兩邊都算（結果偏大＝偏向看得到），計數 q_noclip。
 //   - 重設、格子、拷貝先記在 command buffer 上，送出時依序套用；應用程式還沒送出新的重設之前，讀到的仍是上一次的結果。
-// 限制：驗證模式（VERIFY）不加第二張卡的樣本；眼睛深度縮小後再測的 query，右半的深度在第一張卡上不完整，偏向看得到。
+// 限制：驗證模式（VERIFY、§DUAL-VERIFY 核對中的 command buffer）第一張卡兩眼都畫、樣本數已經完整，不加第二張卡的樣本；眼睛深度縮小後再測的 query，右半的深度在第一張卡上不完整，偏向看得到。
 
 constexpr uint32_t kQPool = 4096;
 
@@ -83,7 +83,7 @@ void s2b_cb_drop(Cb *c) {
 
 void s2b_seg_begin(Cb *c, QActive &a) {
   // 代用繪圖層（xfb_rp）沒有深度附件，在裡面算的樣本數不對
-  if (a.slot >= 0 || c->xfb_rp || !c->rp_eye || !c->inside_rp || !c->b_recording || !c->b_rp || !c->b_ok || g.verify || g.split_off || g.b_failed) return;
+  if (a.slot >= 0 || c->xfb_rp || !c->rp_eye || !c->inside_rp || !c->b_recording || !c->b_rp || !c->b_ok || g.verify || c->pv_a || g.split_off || g.b_failed) return;
   auto f = fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery");
   if (!f.b || (a.slot = s2b_slot()) < 0) {
     if (g.q_b_none++ == 0) logf("第二張卡開不了 occlusion query，這段只算第一張卡");
@@ -264,6 +264,8 @@ VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp
     if (!ok && wait) {
       g.q_waits++;
       while (!ok && now_ns() - t0 < split_wait_ns()) {
+        // 等久了就改成等 fence：B 卡住時由它判斷（§DUAL-BFAIL），切斷之後 s2b_sum 會當成沒有結果、離開這裡
+        if (now_ns() - t0 > 20000000ull && g.mu.depth == 1) s1b_wait_oldest_unlocked();
         lk.unlock();
         usleep(50);
         lk.lock();

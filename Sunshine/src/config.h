@@ -485,31 +485,23 @@ namespace config {
     /// 用來在單一網卡上模擬鏈路空檔。空字串＝關閉。
     std::string multilink_fault;
 
-    /// §VR-AV1-LOSS（2026-12-04）開發用：vr_av1 = disabled（預設）｜enabled。enabled 時 server 才宣告 VR 的 AV1、
-    /// 也才接受 AV1 的 VR 場次；預設關，頭盔的 AV1 丟幀恢復在真頭盔驗過之前 VR 一律 HEVC（或 H.264）。
-    bool av1 = false;
-    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
+    /// §VR-AV1-DEFAULT（2026-12-17）：vr_av1 = auto（預設）｜enabled｜disabled。一張卡的 VR 預設用 AV1（Windows 主機、NVENC
+    /// 有 AV1、client 有硬體解碼）；雙顯卡與 Linux 主機照舊 HEVC。auto 只對丟幀後會停送的 client（2.1.28 起）宣告，
+    /// enabled 連舊 client 也宣告。要改回 HEVC：client 的「影像編碼」、主機網頁的「AV1 Support」，或這裡寫 disabled。
+    /// 條件與宣告的位元在 vr/vr_av1_policy.h。
+    ::vr::av1_mode_e av1 = ::vr::av1_mode_default;
+    /// 調校用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
     ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_default;
 
     /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段
     /// 位元流、接在同一幀裡送（格式見 VipleVr.h）。Linux：兩張顯示卡各畫、各編一隻眼；Windows：同一張卡編兩次，只用來驗 client。
     bool dual_eye = false;
-    /// §VR-DUALGPU（2026-12-07）：vr_dual_gpu = auto（預設）｜disabled。auto＝Linux 主機有兩張夠用的 NVIDIA 卡、遊戲在
-    /// 一卡一眼白名單（vr/vr_dualgpu_profiles.h）、client 支援兩路解碼時，自動每眼一張卡。判斷在 vr/vr_dualgpu_decision.h。
+    /// §VR-DUALGPU（2026-12-07）：vr_dual_gpu = auto（預設）｜disabled。auto＝照頭盔選的模式（自動｜啟用｜關閉）；
+    /// disabled＝頭盔選「啟用」也只用一張卡。規則在 vr/vr_dualgpu_decision.h。
     bool dual_gpu_auto = true;
-    /// §VR-DUALGPU：vr_dual_gpu_try_unlisted = disabled（預設）｜enabled。enabled＝白名單外的遊戲也試一卡一眼（保守設定）
-    bool dual_gpu_try_unlisted = false;
-    /// §VR-DUALGPU B5 開發用：vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>｜gpu:<秒>（預設空＝不注入）。
+    /// §VR-DUALGPU B5 開發用：vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>｜badeye:<秒>｜stale:<秒>｜gpu:<秒>（預設空＝不注入）。
     /// 驗一卡一眼的退路（vr/vr_dualgpu_state.h 的 parse_dev_fault）；正式使用不要設
     std::string dual_gpu_dev_fault;
-    /// §VR-COMPAT（dual_slower）：vr_compat_record_baseline = enabled（預設）｜disabled。
-    /// 是否從單卡場次紀錄基準幀率供雙卡比較；手動鎖定時脈或限制功耗的測試主機可設為 disabled。
-    bool compat_record_baseline = true;
-    /// §VR-COMPAT：vr_compat_perf_fallback = auto（預設）｜enabled｜disabled。
-    /// auto＝照 client 模式（auto 開、on 關）；enabled／disabled＝強制（給開發測試）。
-    /// 啟用時，效能相關檢查（dual_slower 與 layer 分眼統計 dual_not_splitting）會記 failed.dual、退回單卡並擋下
-    /// 同一 build 的雙卡；停用時只測只記 log。安全性／正確性檢查無論如何皆照常運作。
-    ::vr::compat::perf_fallback_mode_e compat_perf_fallback = ::vr::compat::perf_fallback_mode_e::automatic;
     /// §VR-DUAL-CONSIST（2026-12-12）：兩眼一致性檢查的門檻（見 vr/vr_dual_consist.h；預設值由 CachyOS 白名單遊戲的
     /// 一卡一眼正常場次分布訂）。min_ratio＝右／左平均亮度比下限（上限是倒數）；min_corr＝容許水平位移後的相關係數下限；
     /// warn_after＝連續幾次不一致才印警告（約 2 秒一次）。

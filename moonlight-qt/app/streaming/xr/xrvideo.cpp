@@ -2234,7 +2234,7 @@ bool XrVideo::ensureSwapchain(XrSession session, int width, int height)
     return false;
 }
 
-QImage XrVideo::readbackTexture(pl_tex tex, bool forceRgba)
+QImage XrVideo::readbackTexture(pl_tex tex, bool forceRgba, int maxEdge)
 {
     // §REVIEW-1119：沉浸模式的 dump 材質是另外建的 UNORM8。沿用平面 swapchain 的 m_Mode／m_ViewFormat 會整張跳過，或把 RGBA 當成 BGRA。
     if ((!forceRgba && m_Mode == TargetMode::Float16Linear) || !tex->params.host_readable) {
@@ -2256,8 +2256,11 @@ QImage XrVideo::readbackTexture(pl_tex tex, bool forceRgba)
     const bool bgra = !forceRgba && m_ViewFormat == VK_FORMAT_B8G8R8A8_UNORM;
     // Format_ARGB32 在 little-endian 記憶體中就是 B,G,R,A
     QImage img(buf.data(), w, h, w * 4, bgra ? QImage::Format_ARGB32 : QImage::Format_RGBA8888);
+    if (maxEdge <= 0) {
+        return img.copy();  // 原尺寸（.shot 的左眼合成圖）
+    }
     // copy()：img 借用的是 buf（區域變數），尺寸沒變時 scaled() 可能直接共用同一塊資料
-    return img.scaled(QSize(1280, 1280), Qt::KeepAspectRatio, Qt::SmoothTransformation).copy();
+    return img.scaled(QSize(maxEdge, maxEdge), Qt::KeepAspectRatio, Qt::SmoothTransformation).copy();
 }
 
 void XrVideo::saveDump(const QImage& img, const QString& path, int srcW, int srcH)
@@ -2362,7 +2365,7 @@ void XrVideo::shotCheckFlag()
     m_ShotName = name.isEmpty() ? QStringLiteral("x") : name;
 }
 
-void XrVideo::shotSaveIfPending(pl_tex tex)
+void XrVideo::shotSaveIfPending(pl_tex tex, int eyeH)
 {
     if (m_ShotName.isEmpty() || tex == nullptr) {
         return;
@@ -2373,9 +2376,17 @@ void XrVideo::shotSaveIfPending(pl_tex tex)
     if (dot > sep) {
         p.truncate(dot);
     }
-    p += QStringLiteral("-shot-") + m_ShotName + QStringLiteral(".png");
+    p += QStringLiteral("-shot-") + m_ShotName;
+    const QString base = p;
+    p += QStringLiteral(".png");
     dumpTexture(tex, p);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] shot: %s (%dx%d)", qUtf8Printable(p), tex->params.w, tex->params.h);
+    if (m_Config.shotLeftEye && eyeH > 0) {
+        const QImage full = readbackTexture(tex, false, 0);
+        if (!full.isNull()) {
+            m_Config.shotLeftEye(full.copy(0, 0, full.width() / 2, std::min(eyeH, full.height())), base + QStringLiteral("-status.png"));
+        }
+    }
     m_ShotName.clear();
 }
 
@@ -2991,7 +3002,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         shotCheckFlag();
         burstCheckFlag(m_Config.synth && !tiles);
         if (r2) {
-            shotSaveIfPending(tex2);  // 必須在 finishGpu／release 之前
+            shotSaveIfPending(tex2, frameH);  // 必須在 finishGpu／release 之前
         }
         if (r2 && synthOk && m_BurstLeft > 0) {
             burstWrite(tex2, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
@@ -3240,7 +3251,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     shotCheckFlag();
     burstCheckFlag(m_Config.synth && !tiles);
     if (rendered) {
-        shotSaveIfPending(tex);  // 必須在 hold 之前（同下面的 dumpTexture）
+        shotSaveIfPending(tex, frameH);  // 必須在 hold 之前（同下面的 dumpTexture）
     }
     if (rendered && !m_Config.synth && m_BurstLeft > 0) {
         burstWrite(tex, false, frame->pts, true);  // 不補幀：同一張顯示兩次（必須在 hold 之前）

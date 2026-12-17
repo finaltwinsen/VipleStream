@@ -10,6 +10,47 @@
     },
     "license_sha256": "8221f636c9298344a6a98a4aa38c15b616d62126d2b0cf40ddc0ba50a57f1f3c"
   },
+  "dxvk_viple": {
+    "version": "3.1.1-viple1",
+    "patch": "docs/third_party/patches/dxvk.patch",
+    "source": {
+      "file": "dxvk-b1a1c99ab52b.tar.gz",
+      "url": "https://github.com/doitsujin/dxvk/archive/b1a1c99ab52b687cf950d62c88bc2fa316b41663.tar.gz",
+      "sha256": "6aec835e60bc1af6102556a99f8e962068701b6051aaaffa5aa4c2aecc9aa4c3"
+    },
+    "submodules": {
+      "include/spirv": {
+        "file": "spirv-headers-04f10f650d51.tar.gz",
+        "url": "https://github.com/KhronosGroup/SPIRV-Headers/archive/04f10f650d514df88b76d25e83db360142c7b174.tar.gz",
+        "sha256": "1b220e3eec1714f0451b0e3652979bd280edf10893f617837b88e6359a804ded"
+      },
+      "include/vulkan": {
+        "file": "vulkan-headers-8864cdc896bb.tar.gz",
+        "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/8864cdc896bbc2a9b6eb36b3218fc9ef57908d77.tar.gz",
+        "sha256": "35824117f649befc664a12622bc801eddbba036ac03d906db400ee1c1e7903e9"
+      },
+      "subprojects/libdisplay-info": {
+        "file": "libdisplay-info-275e6459c7ab.tar.gz",
+        "url": "https://github.com/doitsujin/libdisplay-info/archive/275e6459c7ab1ddd4b125f28d0440716e4888078.tar.gz",
+        "sha256": "c83c3e600f90a3ac98932e9259de62ad8ad3a65dd5efb1d2abcb1e4d1c8f494a"
+      },
+      "subprojects/dxbc-spirv": {
+        "file": "dxbc-spirv-bf14419e5fa7.tar.gz",
+        "url": "https://github.com/doitsujin/dxbc-spirv/archive/bf14419e5fa7eacb817b7b632f03cb61d61bbad7.tar.gz",
+        "sha256": "7a2bd35d2a2186f5f77137c00302b0d9364ac01017e8ae41e30f61850d7cc2f4"
+      },
+      "subprojects/dxbc-spirv/submodules/spirv_headers": {
+        "file": "spirv-headers-c8ad050fcb29.tar.gz",
+        "url": "https://github.com/KhronosGroup/SPIRV-Headers/archive/c8ad050fcb29e42a2f57d9f59e97488f465c436d.tar.gz",
+        "sha256": "5b6f38b430f1c68c7395c570053403da14eb4cecc7fcb4040e7a5248c2f63874"
+      }
+    },
+    "meson": {
+      "file": "meson-1.9.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/9c/07/b48592d325cb86682829f05216e4efb2dc881762b8f1bafb48b57442307a/meson-1.9.1-py3-none-any.whl",
+      "sha256": "f824ab770c041a202f532f69e114c971918ed2daff7ea56583d80642564598d0"
+    }
+  },
   "opencomposite": {
     "upstream": "https://gitlab.com/znixian/OpenOVR.git",
     "commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",

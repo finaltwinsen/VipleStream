@@ -1,16 +1,89 @@
 /**
  * @file src/vr/vr_av1_policy.h
- * @brief §VR-AV1-LOSS：VR 場次用不用 AV1、AV1 丟幀後怎麼恢復的判斷（純函式，方便單元測試）。
+ * @brief §VR-AV1-DEFAULT／§VR-AV1-LOSS：VR 場次用不用 AV1、AV1 丟幀後怎麼恢復的判斷（純函式，方便單元測試）。
  *
- * 背景：頭盔的 AV1 硬體解碼器在 VR 場次丟一張之後畫面一路花到結束（2026-12-03 配戴），2.0.417 因此不再宣告
- * VR 的 AV1。要重新開放，得先在真頭盔上比較幾種恢復方式；這裡的開關只給那個對照實驗用，預設關閉時
- * 行為和 2.0.417 對新版 client 完全相同，對硬送 AV1 的舊開發版 client 則改走 HEVC（比 2.0.417 更保守）。
+ * 現況（2026-12-17，2.1.28）：一張卡的 VR 預設用 AV1（vr_av1 = auto），條件見 av1_allowed()。雙顯卡與 Linux 主機照舊 HEVC。
+ * 要改回 HEVC 有三個地方：client 的「影像編碼」選 HEVC、主機網頁的「AV1 Support」選停用、設定檔寫 vr_av1 = disabled。
+ *
+ * 背景：頭盔的 AV1 硬體解碼器在 VR 場次丟一張之後畫面一路花到結束（2026-12-03 配戴），2.0.417 因此不再宣告 VR 的 AV1。
+ * 之後 client 補了「丟幀後停送到關鍵幀」與「核對解碼輸出」（2.1.1），主機補了關鍵幀的最小間隔與 VBV（2.1.27），
+ * 12-14 配戴 16 分鐘丟包造成的停頓最長 45 ms。沒有那兩件事的舊 client（2.0.417）認得的是 VIPLE_VR_SERVER_CAP_VR_AV1，
+ * 所以預設只宣告 VIPLE_VR_SERVER_CAP_VR_AV1_HOLD，舊 client 照舊走 HEVC。
  */
 #pragma once
 
+// standard includes
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+// lib includes
+// config.h 也 include 這個檔，而有幾個目標（logging.cpp 等）沒有 moonlight-common-c 的路徑：只用得到列舉時不需要 VipleVr.h
+#if __has_include(<moonlight-common-c/src/VipleVr.h>)
+  #include <moonlight-common-c/src/VipleVr.h>
+  #define VIPLE_AV1_POLICY_HAS_WIRE 1
+#endif
+
 namespace vr {
   /**
-   * @brief AV1 的 VR 場次丟幀後的恢復方式（設定鍵 vr_av1_recovery，只在 vr_av1 = enabled 時有意義）。
+   * @brief 設定鍵 vr_av1。automatic 與 enabled 都接受 AV1 的 VR 場次，差別只在宣告哪些能力位元（av1_server_caps）。
+   */
+  enum class av1_mode_e {
+    automatic,  ///< 只讓丟幀後會停送的 client（2.1.28 起）用 AV1
+    enabled,  ///< 另外宣告舊位元：2.0.417～2.1.27 的 client 也會用 AV1（2.0.417 丟一張之後畫面可能一路花）
+    disabled,  ///< VR 一律 HEVC（或 H.264）
+  };
+
+  /// 設定鍵沒寫或寫錯時用的值
+  constexpr av1_mode_e av1_mode_default = av1_mode_e::automatic;
+
+  constexpr const char *av1_mode_name(av1_mode_e mode) {
+    switch (mode) {
+      case av1_mode_e::automatic:
+        return "auto";
+      case av1_mode_e::enabled:
+        return "enabled";
+      case av1_mode_e::disabled:
+        return "disabled";
+    }
+    return "auto";
+  }
+
+  /**
+   * @brief 設定檔的字串換成 av1_mode_e；不認得回 nullopt（呼叫端警告並用預設值）。
+   *
+   * 2.1.27 以前這個鍵是開／關兩態，收得下 true／yes／on／1 等寫法、不分大小寫、也收整個值加引號（config.cpp 的 bool_strict_f）。
+   * 那些寫法照舊認得，既有的設定檔不必改。
+   */
+  inline std::optional<av1_mode_e> av1_mode_from_string(std::string_view raw) {
+    if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') {
+      raw = raw.substr(1, raw.size() - 2);
+    }
+    std::string val {raw};
+    for (char &ch : val) {
+      if (ch >= 'A' && ch <= 'Z') {
+        ch = (char) (ch - 'A' + 'a');
+      }
+    }
+    if (val == "auto") {
+      return av1_mode_e::automatic;
+    }
+    for (const char *on : {"enabled", "enable", "true", "yes", "on", "1"}) {
+      if (val == on) {
+        return av1_mode_e::enabled;
+      }
+    }
+    for (const char *off : {"disabled", "disable", "false", "no", "off", "0"}) {
+      if (val == off) {
+        return av1_mode_e::disabled;
+      }
+    }
+    return std::nullopt;
+  }
+
+  /**
+   * @brief AV1 的 VR 場次丟幀後的恢復方式（設定鍵 vr_av1_recovery，只影響 AV1 的 VR 場次）。
    */
   enum class av1_recovery_e {
     idr_wait,  ///< 協商成 recovery=idr：client 丟幀後不再把後面的幀送進解碼器，等 IDR
@@ -20,7 +93,7 @@ namespace vr {
   };
 
   /// 設定鍵沒寫或寫錯時用的值。無人場次 7 次丟幀全部恢復、頭盔解碼器 0 張被吞的是 idr_hold（2026-12-04）；
-  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡。VR 的 AV1 本身仍由 vr_av1 關著
+  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡
   constexpr av1_recovery_e av1_recovery_default = av1_recovery_e::idr_hold;
 
   constexpr const char *av1_recovery_name(av1_recovery_e policy) {
@@ -49,13 +122,31 @@ namespace vr {
 
   /**
    * @brief VR 能不能用 AV1。/serverinfo 的能力位元與協商共用這一個條件，兩邊不會說不一樣的話。
-   * @param config_enabled 設定鍵 vr_av1。
-   * @param active_av1_mode 這次編碼器探測的結果（>= 2 才是可用）。
+   * @param mode 設定鍵 vr_av1。
+   * @param active_av1_mode 這次編碼器探測的結果（>= 2 才是可用；主機網頁的 AV1 Support 選停用時是 1）。
+   * @param encoder_is_nvenc 探測選到的編碼器是 NVENC（呼叫端傳 video::active_encoder_is_nvenc()）。AV1 的 CBR 校準、VBV、
+   *        QP 訊號與隨選 intra refresh 都只在 NVENC 那條路徑；AMD／Intel 的 AV1 在 VR 沒驗過，照舊 HEVC，明寫 enabled 也一樣。
    * @param capture_supports_av1 這個平台的 VR 擷取收不收 AV1（呼叫端傳 av1_capture_supported）。
    */
-  constexpr bool av1_allowed(bool config_enabled, int active_av1_mode, bool capture_supports_av1) {
-    return config_enabled && capture_supports_av1 && active_av1_mode >= 2;
+  constexpr bool av1_allowed(av1_mode_e mode, int active_av1_mode, bool encoder_is_nvenc, bool capture_supports_av1) {
+    return mode != av1_mode_e::disabled && capture_supports_av1 && encoder_is_nvenc && active_av1_mode >= 2;
   }
+
+#ifdef VIPLE_AV1_POLICY_HAS_WIRE
+  /**
+   * @brief /serverinfo 要宣告的 VR AV1 能力位元（VIPLE_VR_SERVER_CAP_VR_AV1*；0＝不宣告）。
+   * @param allowed av1_allowed() 的結果。
+   *
+   * 舊位元（0x2000）只在使用者明寫 enabled 時宣告：2.0.417 的頭盔認得它，卻沒有「丟幀後停送到關鍵幀」，
+   * 主機自動更新、頭盔沒更新時會回到「丟一張之後畫面一路花」。
+   */
+  constexpr uint32_t av1_server_caps(av1_mode_e mode, bool allowed) {
+    if (!allowed) {
+      return 0;
+    }
+    return VIPLE_VR_SERVER_CAP_VR_AV1_HOLD | (mode == av1_mode_e::enabled ? VIPLE_VR_SERVER_CAP_VR_AV1 : 0);
+  }
+#endif
 
   /**
    * @brief 這一場要不要用 intra refresh 波恢復（false＝LOSS 走 IDR，client 也照 recovery=idr 的規則停送）。

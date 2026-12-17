@@ -272,6 +272,7 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
   }
   VsLazy &e = le->second;
   auto mm = e.bound ? g.mems.find(e.mem) : g.mems.end();
+  if (b_unused()) return false;  // §DUAL-BFAIL：第二張卡不再用了
   if (!e.bound || mm == g.mems.end() || !g.B.alloc_mem || !g.B.bind_img) {
     if (g_vs.mat_fail++ < 8) logfmt("[VIPLE-VRAM] 影像 %llx 要在 B 配置（%s）但還沒綁記憶體或找不到那塊記憶體，B 上這次不用它", (unsigned long long) key, why);
     return false;
@@ -284,10 +285,10 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
   ai.memoryTypeIndex = e.type;
   VkDeviceMemory mb = VK_NULL_HANDLE;
   const uint64_t t0 = now_ns();
-  VkResult br = g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
+  VkResult br = b_inject_alloc() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
   if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) {
     slow_free_flush(2000);
-    br = g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
+    if (!b_inject_alloc()) br = g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
   }
   if (br == VK_SUCCESS && g.B.bind_img(g.dev_b, e.b, mb, e.off) != VK_SUCCESS) {
     if (g.B.free_mem) g.B.free_mem(g.dev_b, mb, nullptr);
@@ -295,6 +296,8 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
   }
   if (br != VK_SUCCESS) {
     vs_taint(nullptr, kTaintMatFail);  // §DUAL-TAINT
+    // §DUAL-BFAIL：這張影像右眼要用卻配不出來，之後每一幀都會缺。這裡只拿著內層鎖：立旗標，下一次送出停分眼
+    b_fault_raise(br == VK_ERROR_DEVICE_LOST ? BFault::Lost : BFault::NoMemory, "vkAllocateMemory (deferred image)", (int) br);
     if (g_vs.mat_fail++ < 8) logfmt("[VIPLE-VRAM] 影像 %llx 在 B 配置失敗 %d（%.1f MB，%s），B 上這次不用它", (unsigned long long) key, (int) br, (double) e.size / 1048576.0, why);
     return false;
   }

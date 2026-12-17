@@ -17,11 +17,16 @@
  *  - 冷卻期內（避免解碼器長期偏慢時變成連續要關鍵幀）。
  *  - 後面沒有堆積（沒有東西可以丟；例如網路空檔之後一次到很多張是排在解碼器「之前」，解碼器自己沒有卡住）。
  *
- * 只在解碼執行緒使用，不加鎖。時間一律是微秒（同一個單調時鐘）。
+ * VrDecStall 只在解碼執行緒使用，不加鎖。時間一律是微秒（同一個單調時鐘）。
+ *
+ * VrDecStallStats（§VR-AV1-DEFAULT，2026-12-17）：這一場卡了幾次、最近一次多久前。卡住的根因在頭盔的解碼器、這裡處理不了，
+ * 而 AV1 現在是一張卡的 VR 的預設，所以要讓使用者看得到（頭盔的「串流狀態」面板）。VrDecStall 跟著解碼執行緒走，
+ * 解碼器中途重建就歸零，因此另外記一份整場的，任何執行緒都可以讀。
  */
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 
 class VrDecStall {
 public:
@@ -110,4 +115,70 @@ private:
     int m_Width = 0;
     int m_Height = 0;
     uint32_t m_Triggers = 0;
+};
+
+/// 整場的解碼器卡住統計。一次＝VrDecStall 判定要丟掉堆積的那一次（沒有輸出超過門檻、後面堆著至少 kMinBacklog 張；
+/// 暖機期、關鍵幀、冷卻期內的不算），也就是 log 的 `[VIPLE-VR-LOSS] decoder stall: no output for …`。
+/// 寫入很少（卡住才寫），讀取約每秒一次，用一把鎖就好；now 由呼叫端傳同一個時鐘（client 用 LiGetMicroseconds()）
+class VrDecStallStats {
+public:
+    struct Snapshot {
+        bool monitored = false;    ///< 這一場的解碼器有在偵測（VR＋AV1＋v4l2m2m，也就是頭盔）；false 時 count 的 0 不代表「沒卡」
+        uint32_t count = 0;        ///< 這一場卡了幾次
+        uint32_t lastMs = 0;       ///< 最近一次卡了多久（毫秒）
+        uint32_t longestMs = 0;    ///< 最長的一次（毫秒）
+        uint64_t sinceLastUs = 0;  ///< 最近一次結束到現在多久（count 是 0 時沒有意義，填 0）
+    };
+
+    /// 新的一場（Session::initialize()）。解碼器中途重建不要呼叫
+    static void beginSession()
+    {
+        std::lock_guard<std::mutex> lock(s_Lock);
+        s_Monitored = false;
+        s_Count = 0;
+        s_LastMs = 0;
+        s_LongestMs = 0;
+        s_LastAtUs = 0;
+    }
+
+    /// 解碼執行緒開始時：這個解碼器有沒有在偵測
+    static void setMonitored(bool monitored)
+    {
+        std::lock_guard<std::mutex> lock(s_Lock);
+        s_Monitored = monitored;
+    }
+
+    /// 卡住一次（nowUs＝恢復輸出的時刻）；回傳這一場的累計次數
+    static uint32_t note(uint64_t nowUs, uint64_t stallUs)
+    {
+        std::lock_guard<std::mutex> lock(s_Lock);
+        s_Count++;
+        s_LastAtUs = nowUs;
+        s_LastMs = (uint32_t)(stallUs / 1000);
+        if (s_LastMs > s_LongestMs) {
+            s_LongestMs = s_LastMs;
+        }
+        return s_Count;
+    }
+
+    /// 任何執行緒都可以呼叫
+    static Snapshot read(uint64_t nowUs)
+    {
+        std::lock_guard<std::mutex> lock(s_Lock);
+        Snapshot s;
+        s.monitored = s_Monitored;
+        s.count = s_Count;
+        s.lastMs = s_LastMs;
+        s.longestMs = s_LongestMs;
+        s.sinceLastUs = s_Count != 0 && nowUs > s_LastAtUs ? nowUs - s_LastAtUs : 0;
+        return s;
+    }
+
+private:
+    static inline std::mutex s_Lock;
+    static inline bool s_Monitored = false;
+    static inline uint32_t s_Count = 0;
+    static inline uint32_t s_LastMs = 0;
+    static inline uint32_t s_LongestMs = 0;
+    static inline uint64_t s_LastAtUs = 0;
 };

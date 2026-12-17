@@ -20,8 +20,9 @@ namespace platf::linux_vr {
   struct dual_gpu_probe_t {
     bool nvml = false;  ///< 載得到 NVML
     std::vector<::vr::dualgpu::gpu_info_t> gpus;  ///< 依 NVML 的編號
-    bool ok = false;  ///< 前兩張符合 pair_ok()
+    bool ok = false;  ///< 前兩張能用而且合適（pair.suitable）：「自動」會不會用兩張卡
     std::string why;
+    ::vr::dualgpu::pair_state_t pair;  ///< 能不能用（硬性，「啟用」只看這個）與合不合適
   };
 
   /// 探一次（約幾十毫秒）；結果快取 30 秒
@@ -98,7 +99,7 @@ namespace platf::linux_vr {
   }
 
   /**
-   * @brief §VR-COMPAT（dual_overheat）：一卡一眼場次期間讀取第二張 NVIDIA GPU 的溫度、節流狀態與開局門檻（°C）。
+   * @brief §VR-COMPAT：一卡一眼場次期間讀取第二張 NVIDIA GPU 的溫度、節流狀態與開局門檻（°C）。
    *        載不到 NVML 或不足 2 張卡時 start() 回 false，之後 read_second_gpu() 一律回 nullopt（跳過過熱檢查）。
    */
   struct gpu_thermal_reading_t {
@@ -129,14 +130,5 @@ namespace platf::linux_vr {
     struct impl_t;
     impl_t *impl_ = nullptr;
   };
-
-  /// §VR-COMPAT：檢查跑這一場的 GPU（uuid16 非空且非全 0 時只查該張；否則查全部 NVIDIA GPU）
-  /// 是否被鎖時脈或限功耗低於預設（dev/test 環境）；NVML 不可用時回 eligible=true。
-  struct gpu_baseline_eligibility_t {
-    bool eligible = true;
-    std::string why;
-  };
-
-  gpu_baseline_eligibility_t check_baseline_gpu_eligibility(const uint8_t uuid16[16] = nullptr);
 
 }  // namespace platf::linux_vr

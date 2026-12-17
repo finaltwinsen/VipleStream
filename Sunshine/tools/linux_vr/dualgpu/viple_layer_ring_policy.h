@@ -19,6 +19,7 @@ inline constexpr uint64_t kMpCapReconnectDelayNs = 500000000ull;
 enum class MpCapResetKind : uint8_t {
   Disconnect = 0,
   PlannedRebuild = 1,
+  SplitStop = 2,  ///< §DUAL-BFAIL：停分眼，右眼的擷取搬到第一張卡（兩條連線都是自己關的，不是對方斷線）
 };
 
 struct MpCapResetPolicy {
@@ -30,10 +31,11 @@ struct MpCapResetPolicy {
  * @brief 決定重置雙卡擷取連線後的重連延遲與是否計入斷線次數。
  *
  * 計畫內重建擷取環時不沿用 0.5 秒延遲（下一幀立即重連），也不計入斷線；
- * 實際斷線或停分眼退化則維持 0.5 秒重連延遲並計入斷線次數。
+ * 停分眼（SplitStop）同樣是自己關的連線，
+ * 每等一刻頭盔就多停一刻，也立即重連；實際斷線才維持 0.5 秒重連延遲並計入斷線次數。
  */
 inline constexpr MpCapResetPolicy mp_cap_reset_policy(MpCapResetKind kind) {
-  if (kind == MpCapResetKind::PlannedRebuild) {
+  if (kind != MpCapResetKind::Disconnect) {
     return {0ull, false};
   }
   return {kMpCapReconnectDelayNs, true};
@@ -50,7 +52,7 @@ inline constexpr uint32_t kMpPlannedRebuildImmediateRetries = 3u;
  * @param failed_attempts 這次重置以來已經失敗幾次（0＝還沒試過）
  */
 inline constexpr uint64_t mp_reconnect_retry_delay_ns(MpCapResetKind kind, uint32_t failed_attempts) {
-  if (kind == MpCapResetKind::PlannedRebuild && failed_attempts <= kMpPlannedRebuildImmediateRetries) {
+  if (kind != MpCapResetKind::Disconnect && failed_attempts <= kMpPlannedRebuildImmediateRetries) {
     return 0ull;
   }
   return kMpCapReconnectDelayNs;
@@ -66,7 +68,7 @@ inline constexpr const char *mp_cap_connect_reason_name(MpCapResetKind kind, uin
   if (connects_before == 0) {
     return "首次連線";
   }
-  return kind == MpCapResetKind::PlannedRebuild ? "計畫內重建" : "斷線後重連";
+  return kind == MpCapResetKind::PlannedRebuild ? "計畫內重建" : kind == MpCapResetKind::SplitStop ? "停分眼後重連" : "斷線後重連";
 }
 
 inline constexpr uint32_t kMpScaleLeaveFrames = 30u;

@@ -15,6 +15,7 @@
 // local imports
 #include <src/vr/vr_compat.h>
 #include <src/vr/vr_dualgpu_decision.h>
+#include <src/vr/vr_dualgpu_negotiate.h>
 #include <src/vr/vr_dualgpu_profiles.h>
 #include <src/vr/vr_dualgpu_win.h>
 #include <src/vr/vr_win_runtime_policy.h>
@@ -37,17 +38,15 @@ namespace {
   const dg::gpu_info_t k5060 = gpu("NVIDIA GeForce RTX 5060 Ti", 16, 4608, 3090);
   const dg::gpu_info_t k1660 = gpu("NVIDIA GeForce GTX 1660 Ti", 6, 1536, 2100);
 
-  /// Windows 主機、runtime 路徑收得了一卡一眼、白名單遊戲；雙卡那兩項由各測試填
+  /// Windows 主機、runtime 路徑收得了一卡一眼、「自動」；雙卡那幾項由各測試填
   dg::decision_inputs_t windows_ready(uint32_t appid) {
     dg::decision_inputs_t in;
     in.client_dual = true;
     in.pcvr = true;
     in.hevc = true;
-    in.linux_host = false;
-    in.windows_runtime_host = true;
-    in.auto_enabled = true;
+    in.platform_ok = true;
     in.steam_appid = appid;
-    in.listed = dg::find(appid) != nullptr;
+    in.known_game = dg::find(appid, dg::platform_e::windows) != nullptr;
     return in;
   }
 
@@ -146,74 +145,36 @@ TEST(VrDualGpuWin, OverrideLeavesAGoodPairAlone) {
 // ── Windows 主機的一卡一眼判斷（同一個 decide()）──────────────────────────
 
 TEST(VrDualGpuWin, DecideOnWindowsRuntimeHost) {
-  // host 原樣：雙卡不成立 → 單卡，原因照實轉出
+  // host 原樣：兩張卡差太多，自動不用、原因照實轉出；啟用照用
   dg::decision_inputs_t in = windows_ready(488310);
-  in.gpus_ok = dg::pair_ok(k5060, k1660, &in.gpus_why);
+  in.gpus_usable = true;
+  in.gpus_suitable = dg::pair_ok(k5060, k1660, &in.gpus_why);
   auto d = dg::decide(in);
   EXPECT_FALSE(d.dual);
-  EXPECT_NE(d.reason.find("too different"), std::string::npos) << d.reason;
-  // 開發覆寫之後：一卡一眼
-  const auto r = dw::apply_pair_override(dw::dev_override_t {true, true}, 2, in.gpus_ok, in.gpus_why);
-  in.gpus_ok = r.ok;
+  EXPECT_EQ(d.code, VIPLE_VR_DUAL_UNAVAIL_PAIR);
+  EXPECT_NE(d.reason_text.find("too different"), std::string::npos) << d.reason_text;
+  in.client_mode = dg::client_mode_e::on;
+  EXPECT_TRUE(dg::decide(in).dual);
+  // 開發覆寫之後：自動也用
+  in.client_mode = dg::client_mode_e::automatic;
+  const auto r = dw::apply_pair_override(dw::dev_override_t {true, true}, 2, in.gpus_suitable, in.gpus_why);
+  in.gpus_suitable = r.ok;
   in.gpus_why = r.why;
   d = dg::decide(in);
-  EXPECT_TRUE(d.dual) << d.reason;
-  EXPECT_NE(d.reason.find("on the list"), std::string::npos) << d.reason;
+  EXPECT_TRUE(d.dual) << d.reason_text;
+  EXPECT_NE(d.reason_text.find("known settings"), std::string::npos) << d.reason_text;
 }
 
 TEST(VrDualGpuWin, DecideNeedsTheRuntimePath) {
   dg::decision_inputs_t in = windows_ready(488310);
-  in.gpus_ok = true;
-  in.windows_runtime_host = false;
+  in.gpus_usable = in.gpus_suitable = true;
+  in.platform_ok = false;
   in.platform_why = "SteamVR is running (not switching the OpenXR/OpenVR runtime under it)";
+  in.platform_code = VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR;
   const auto d = dg::decide(in);
   EXPECT_FALSE(d.dual);
-  EXPECT_NE(d.reason.find("vr_windows_runtime_path"), std::string::npos) << d.reason;
-  EXPECT_NE(d.reason.find("SteamVR is running"), std::string::npos) << d.reason;
-}
-
-TEST(VrDualGpuWin, DecideAppliesTheLinuxRulesOnWindows) {
-  // 白名單外：預設不試、開了試用才試
-  dg::decision_inputs_t un = windows_ready(123456);
-  un.gpus_ok = true;
-  EXPECT_FALSE(dg::decide(un).dual);
-  un.try_unlisted = true;
-  EXPECT_TRUE(dg::decide(un).dual);
-  // 失敗紀錄：一律單卡
-  dg::decision_inputs_t failed = windows_ready(488310);
-  failed.gpus_ok = true;
-  failed.failed_before = true;
-  failed.failed_reason = "second GPU failed: Xid 79 on GPU 1";
-  EXPECT_FALSE(dg::decide(failed).dual);
-  EXPECT_NE(dg::decide(failed).reason.find("Xid 79"), std::string::npos);
-  // vr_dual_gpu = disabled
-  dg::decision_inputs_t off = windows_ready(488310);
-  off.gpus_ok = true;
-  off.auto_enabled = false;
-  EXPECT_FALSE(dg::decide(off).dual);
-  // 不是 HEVC（AV1）：不會一卡一眼
-  dg::decision_inputs_t av1 = windows_ready(488310);
-  av1.gpus_ok = true;
-  av1.hevc = false;
-  EXPECT_FALSE(dg::decide(av1).dual);
-  EXPECT_NE(dg::decide(av1).reason.find("HEVC"), std::string::npos);
-  // 不是 Steam 遊戲
-  dg::decision_inputs_t no_app = windows_ready(0);
-  no_app.gpus_ok = true;
-  EXPECT_FALSE(dg::decide(no_app).dual);
-}
-
-TEST(VrDualGpuWin, LinuxInputsUnchanged) {
-  // Linux 主機不填新欄位：結果跟以前一樣（windows_runtime_host 預設 false 不影響 linux_host=true）
-  dg::decision_inputs_t in = windows_ready(488310);
-  in.linux_host = true;
-  in.windows_runtime_host = false;
-  in.gpus_ok = true;
-  in.gpus_why = "two GeForce GTX 1660 Ti";
-  EXPECT_TRUE(dg::decide(in).dual);
-  // 兩個都不成立：單卡
-  in.linux_host = false;
-  EXPECT_FALSE(dg::decide(in).dual);
+  EXPECT_EQ(d.code, VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR);
+  EXPECT_NE(d.reason_text.find("SteamVR is running"), std::string::npos) << d.reason_text;
 }
 
 // ── 一卡一眼的編碼格式 ────────────────────────────────────────────────
@@ -281,7 +242,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(dxvk_d3d11);
   EXPECT_TRUE(wr::is_auto_dxvk_d3d11(dxvk_d3d11));
 
-  const auto win_sel = dg::select_layer_profile(999999, true, wr::is_auto_dxvk_d3d11(dxvk_d3d11));
+  const auto win_sel = dg::select_layer_profile(999999, false, wr::is_auto_dxvk_d3d11(dxvk_d3d11));
   EXPECT_TRUE(win_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(win_sel.listed, nullptr);
   EXPECT_EQ(win_sel.layer_profile, dg::win_dxvk_trial_profile());
@@ -297,7 +258,7 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   });
   ASSERT_TRUE(vulkan_game);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(vulkan_game));
-  const auto vk_sel = dg::select_layer_profile(999998, true, wr::is_auto_dxvk_d3d11(vulkan_game));
+  const auto vk_sel = dg::select_layer_profile(999998, false, wr::is_auto_dxvk_d3d11(vulkan_game));
   EXPECT_FALSE(vk_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(vk_sel.layer_profile, dg::trial_profile());
   EXPECT_EQ(vk_sel.layer_profile.find("VIPLE_MIRROR_BDA_DIFF=ignore"), std::string::npos);
@@ -305,6 +266,9 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_VRAM_LAZY=0\n"), std::string::npos);
   EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_VRAM_MINHEAP=1\n"), std::string::npos);
   EXPECT_NE(vk_sel.description.find("conservative"), std::string::npos);
+  // 沒有已知設定的原生 Vulkan Unity 遊戲：要指定引擎名稱，layer 才會建第二張卡（DXVK 的遊戲不看這個鍵）
+  EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_MP_ENGINE=Unity\n"), std::string::npos);
+  EXPECT_EQ(win_sel.layer_profile.find("VIPLE_MIRROR_MP_ENGINE"), std::string::npos);
 
   // unknown API（dxvk=true, api=unknown）：維持保守設定
   wr::resolved_game_t unknown_api = wr::resolve_game(999997, L"C:\\Games\\UnkGame", true, [](const std::filesystem::path &) {
@@ -313,8 +277,8 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(unknown_api);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(unknown_api));
 
-  // Linux 白名單外遊戲（win_dxvk_d3d11_auto=false）：維持保守設定
-  const auto linux_sel = dg::select_layer_profile(999999, true, false);
+  // Linux 沒有已知設定的遊戲（win_dxvk_d3d11_auto=false）：維持保守設定
+  const auto linux_sel = dg::select_layer_profile(999999, false, false);
   EXPECT_FALSE(linux_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(linux_sel.layer_profile, dg::trial_profile());
   EXPECT_NE(linux_sel.description.find("conservative"), std::string::npos);
@@ -393,228 +357,38 @@ TEST(VrDualGpuWin, WinDxvkD3d11SmokeProfileOverlaysAggressiveLayer) {
   EXPECT_EQ(merged.find("VIPLE_MIRROR_VRAM_SPECTATOR=0"), std::string::npos);
 }
 
-// ── 三種模式 × Linux／Windows × 白名單／非白名單 × GPU 配對 ──────────────
+// ── Windows 平台拒絕的代碼（規則矩陣在 test_vr_dualgpu_exclude.cpp）────────
 
-TEST(VrDualGpuModes, ThreeModesMatrixLinuxAndWindows) {
-  const dg::gpu_info_t k1660b = gpu("NVIDIA GeForce GTX 1660 Ti", 6, 1536, 2100);
-  std::string good_why;
-  ASSERT_TRUE(dg::pair_ok(k1660, k1660b, &good_why));
-  std::string mismatch_why;
-  ASSERT_FALSE(dg::pair_ok(k5060, k1660, &mismatch_why));
-
-  enum class gpu_case_e { suitable_pair, mismatched_pair, single_nvidia };
-
-  auto eval = [&](bool is_linux, dg::client_mode_e mode, bool listed, gpu_case_e gpu_case, bool server_auto_enabled = true,
-                  wr::mode_e win_rt_mode = wr::mode_e::automatic) {
-    dg::decision_inputs_t in;
-    in.client_dual = true;
-    in.client_mode = mode;
-    in.pcvr = true;
-    in.hevc = true;
-    in.auto_enabled = server_auto_enabled;
-    in.steam_appid = listed ? 488310u : 999999u;
-    in.listed = listed;
-    if (is_linux) {
-      in.linux_host = true;
-    } else {
-      // Windows：runtime_decide（auto／enabled 下都先檢查可不可用；disabled 下不可用）
-      wr::decision_inputs_t wi = runtime_ok();
-      wi.mode_enabled = (win_rt_mode != wr::mode_e::disabled);
-      wi.steam_appid = in.steam_appid;
-      wi.dual_eye = true;
-      wr::game_t dummy_unlisted {999999, "Unlisted", true, false, "", "game"};
-      wi.game = listed ? wr::find_game(488310) : (wr::allow_auto_profile(false, false, mode == dg::client_mode_e::on) ? &dummy_unlisted : nullptr);
-      const auto wd = wr::decide(wi);
-      in.windows_runtime_host = wd.use;
-      in.platform_why = wd.reason;
-    }
-
-    const bool nvml_ok = true;
-    const size_t n_gpus = (gpu_case == gpu_case_e::single_nvidia) ? 1u : 2u;
-    bool probe_ok = (gpu_case == gpu_case_e::suitable_pair);
-    std::string probe_why = (gpu_case == gpu_case_e::suitable_pair) ? good_why :
-                            (gpu_case == gpu_case_e::mismatched_pair) ? mismatch_why : "only 1 NVIDIA GPU";
-    if (mode == dg::client_mode_e::on) {
-      const auto rel = dg::relax_pair_for_on(nvml_ok, n_gpus, probe_ok, probe_why);
-      probe_ok = rel.ok;
-      probe_why = rel.why;
-    }
-    in.gpus_ok = probe_ok;
-    in.gpus_why = probe_why;
-    return dg::decide(in);
+TEST(VrDualGpuModes, RuntimeRefusalsCarryTheirOwnCode) {
+  auto code_of = [](auto &&change) {
+    auto in = runtime_ok();
+    in.dual_eye = true;
+    change(in);
+    const auto d = wr::decide(in);
+    EXPECT_FALSE(d.use);
+    EXPECT_FALSE(d.reason.empty());
+    return (int) d.code;
   };
-
-  for (const bool is_linux : {true, false}) {
-    // off：任何條件都不走一卡一眼，理由明確
-    for (const bool listed : {true, false}) {
-      for (const auto gc : {gpu_case_e::suitable_pair, gpu_case_e::mismatched_pair, gpu_case_e::single_nvidia}) {
-        const auto d = eval(is_linux, dg::client_mode_e::off, listed, gc);
-        EXPECT_FALSE(d.dual) << is_linux << " " << listed;
-        EXPECT_EQ(d.reason, "client turned dual-GPU VR off");
-      }
-    }
-
-    // auto：只有白名單＋合適配對才開
-    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::suitable_pair).dual);
-    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, false, gpu_case_e::suitable_pair).dual);
-    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::mismatched_pair).dual);
-    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::single_nvidia).dual);
-
-    // on：白名單外與不合適配對（兩張 NVIDIA 但比例不符）都允許，但只有一張 NVIDIA（例：內顯＋獨顯）仍拒絕
-    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::suitable_pair).dual);
-    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::suitable_pair).dual);
-    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::mismatched_pair).dual);
-    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::mismatched_pair).dual);
-    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::single_nvidia).dual);
-    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::single_nvidia).dual);
-
-    // server vr_dual_gpu = disabled 蓋過 client on
-    const auto srv_off = eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::suitable_pair, false);
-    EXPECT_FALSE(srv_off.dual);
-    EXPECT_EQ(srv_off.reason, "vr_dual_gpu is disabled");
+  EXPECT_EQ(code_of([](auto &in) { in.mode_enabled = false; }), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
+  EXPECT_EQ(code_of([](auto &in) { in.direct_shortcut = true; }), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
+  EXPECT_EQ(code_of([](auto &in) { in.pcvr = false; }), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  EXPECT_EQ(code_of([](auto &in) { in.bench = true; }), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  EXPECT_EQ(code_of([](auto &in) { in.steam_appid = 0; }), VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API);
+  EXPECT_EQ(code_of([](auto &in) { in.hevc = false; in.av1 = true; in.av1_gpu = 1; }), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  EXPECT_EQ(code_of([](auto &in) { in.assets_ok = false; }), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  EXPECT_EQ(code_of([](auto &in) { in.ptx_ok = false; }), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  EXPECT_EQ(code_of([](auto &in) { in.steamvr_running = true; }), VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR);
+  // 遊戲探測的拒絕：代碼由探測結果帶過來
+  for (const uint8_t code : {VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT, VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API}) {
+    const auto rg = wr::resolve_game(999999, L"C:\\Games\\X", true, [code](const std::filesystem::path &) {
+      return vr::win_game_probe::detail::rejected(code, "refused");
+    });
+    EXPECT_FALSE(rg);
+    EXPECT_EQ(code_of([&](auto &in) { in.steam_appid = 999999; in.game = rg.game(); in.game_why = rg.reject_reason; in.game_code = rg.reject_code; }), code);
+    const wr::resolved_game_t copy = rg;  // 複製也要帶著
+    EXPECT_EQ(copy.reject_code, code);
   }
-
-  // Windows vr_windows_runtime_path = disabled 時，client on 也沒有一卡一眼
-  const auto win_rt_off = eval(false, dg::client_mode_e::on, true, gpu_case_e::suitable_pair, true, wr::mode_e::disabled);
-  EXPECT_FALSE(win_rt_off.dual);
-  EXPECT_NE(win_rt_off.reason.find("disabled"), std::string::npos);
-
-  // Windows vr_windows_runtime_path = auto 只在一卡一眼時成立，單卡照舊走 SteamVR
-  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::automatic,
-                                     eval(false, dg::client_mode_e::on, false, gpu_case_e::mismatched_pair).dual, true, true, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic,
-                                      eval(false, dg::client_mode_e::automatic, false, gpu_case_e::suitable_pair).dual, true, true, false));
-  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic,
-                                      eval(false, dg::client_mode_e::off, true, gpu_case_e::suitable_pair).dual, true, true, false));
-}
-
-// ── client 選 on 但沒走成一卡一眼的原因分類（NOTICE 7）──────────────────────
-
-TEST(VrDualGpuModes, ClassifyUnavailableReasonFromDecide) {
-  auto base_on = []() {
-    dg::decision_inputs_t in;
-    in.client_dual = true;
-    in.client_mode = dg::client_mode_e::on;
-    in.pcvr = true;
-    in.hevc = true;
-    in.linux_host = true;
-    in.gpus_ok = true;
-    in.gpus_why = "two GeForce GTX 1660 Ti";
-    in.auto_enabled = true;
-    in.steam_appid = 488310;
-    in.listed = true;
-    return in;
-  };
-
-  // 1：主機關閉了雙顯卡 VR 加速（vr_dual_gpu=disabled 或 Windows vr_windows_runtime_path=disabled）
-  {
-    auto in = base_on();
-    in.auto_enabled = false;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
-  }
-  {
-    auto in = base_on();
-    in.linux_host = false;
-    in.windows_runtime_host = false;
-    auto wi = runtime_ok();
-    wi.mode_enabled = false;
-    in.platform_why = wr::decide(wi).reason;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
-  }
-
-  // 2：主機沒有兩張可用的 NVIDIA 顯示卡
-  for (const char *why : {"only 1 NVIDIA GPU", "NVIDIA driver library (libnvidia-ml.so.1) not available",
-                          "NVML did not initialise", "a GPU has less than 4 GiB of video memory (A, B)",
-                          "GPUs too different (A, B, speed ratio 0.38)", ""}) {
-    auto in = base_on();
-    in.gpus_ok = false;
-    in.gpus_why = why;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU) << why;
-  }
-
-  // 3：遊戲不支援（非 Steam、拒絕清單、反作弊、D3D12、OpenVR 介面缺漏、不在清單等）
-  {
-    auto in = base_on();
-    in.steam_appid = 0;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
-  }
-  for (const char *gwhy : {"Source 2 does not use DXVK D3D11", "anti-cheat", "D3D12", "game ships its own d3d11/dxgi"}) {
-    auto in = base_on();
-    in.linux_host = false;
-    in.windows_runtime_host = false;
-    auto wi = runtime_ok();
-    wi.game = nullptr;
-    wi.game_why = gwhy;
-    in.platform_why = wr::decide(wi).reason;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED) << gwhy;
-  }
-  {
-    auto in = base_on();
-    in.linux_host = false;
-    in.windows_runtime_host = false;
-    auto wi = runtime_ok();
-    wi.direct_shortcut = true;
-    in.platform_why = wr::decide(wi).reason;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
-  }
-  {
-    vr::compat::game_record_t rec;
-    rec.buildid = "100";
-    rec.scan = {"100", "2.0.560", "unsupported", "IVRSystem_026", 1};
-    std::string why;
-    ASSERT_TRUE(vr::compat::step_blocked({&rec, "100", "2.0.560", false}, vr::compat::step_e::dual, &why));
-    EXPECT_EQ(dg::classify_unavailable_reason(why), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
-    // 經 decide() 包裝在 failed_before 裡的介面掃描不支援仍分類成 3
-    auto in = base_on();
-    in.failed_before = true;
-    in.failed_reason = why;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
-  }
-
-  // 4：這款遊戲這個版本先前用雙顯卡出過問題（內文含 "GPU" 字樣也不誤判成 2）
-  {
-    auto in = base_on();
-    in.failed_before = true;
-    in.failed_reason = "second GPU failed: Xid 79 on GPU 1";
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
-  }
-  {
-    vr::compat::game_record_t rec;
-    vr::compat::note_failure(rec, vr::compat::step_e::dual, "100", "second GPU failed", "second_gpu", "2.0.560", 10);
-    std::string why;
-    ASSERT_TRUE(vr::compat::step_blocked({&rec, "100", "2.0.560", false}, vr::compat::step_e::dual, &why));
-    EXPECT_EQ(dg::classify_unavailable_reason(why), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
-  }
-
-  // 5：主機這次無法使用（隨附檔不在、SteamVR 執行中、編碼格式、非 PCVR 等）
-  {
-    auto in = base_on();
-    in.hevc = false;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
-  }
-  {
-    auto in = base_on();
-    in.pcvr = false;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
-  }
-  for (auto mutate : {
-         +[](wr::decision_inputs_t &wi) { wi.assets_ok = false; wi.assets_why = "missing vr\\VkLayer_viple_dualgpu.dll"; },
-         +[](wr::decision_inputs_t &wi) { wi.ptx_ok = false; },
-         +[](wr::decision_inputs_t &wi) { wi.steamvr_running = true; },
-         +[](wr::decision_inputs_t &wi) { wi.hevc = false; wi.av1 = true; wi.av1_gpu = 1; wi.dual_eye = true; },
-       }) {
-    auto in = base_on();
-    in.linux_host = false;
-    in.windows_runtime_host = false;
-    auto wi = runtime_ok();
-    mutate(wi);
-    in.platform_why = wr::decide(wi).reason;
-    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
-  }
-
-  // 0：其他
-  EXPECT_EQ(dg::classify_unavailable_reason(""), VIPLE_VR_DUAL_UNAVAIL_OTHER);
-  EXPECT_EQ(dg::classify_unavailable_reason("some unknown reason"), VIPLE_VR_DUAL_UNAVAIL_OTHER);
+  EXPECT_EQ(wr::decide(runtime_ok()).code, 0);
 }
 
 TEST(VrDualGpuProfiles, PlatformSpecificWhitelist) {
@@ -626,12 +400,10 @@ TEST(VrDualGpuProfiles, PlatformSpecificWhitelist) {
     EXPECT_NE(dg::find(appid), nullptr) << appid;
   }
 
-  // 僅限 Linux：Pixel Dungeon VR、PowerBeatsVR（12-17：Windows 的 DXVK 放不出遊戲裡的影片）；Windows 上連「啟用」都走單卡
+  // 只有 Linux 有已知設定：Pixel Dungeon VR、PowerBeatsVR（12-17：Windows 的 DXVK 放不出遊戲裡的影片）；Windows 選「啟用」照樣用兩張
   for (const uint32_t appid : {3063750u, 810500u}) {
     EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
     EXPECT_EQ(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
-    EXPECT_NE(dg::find_dual_unsuitable(appid, dg::platform_e::windows), nullptr) << appid;
-    EXPECT_EQ(dg::find_dual_unsuitable(appid, dg::platform_e::linux_os), nullptr) << appid;
   }
 
   // 僅限 Windows：DeoVR Classic - VR Video Player

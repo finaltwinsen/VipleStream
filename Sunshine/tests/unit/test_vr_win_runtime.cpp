@@ -264,19 +264,16 @@ TEST(VrWinRuntime, DecideAutoRejectReason) {
   EXPECT_NE(d.reason.find("D3D12"), std::string::npos) << d.reason;
 }
 
-TEST(VrWinRuntime, DecideRejectsHalfLifeAlyx) {
-  const auto rg = wr::resolve_game(546560, L"C:\\Steam\\Half-Life Alyx", true);
-  EXPECT_FALSE(rg);
-  EXPECT_NE(rg.reject_reason.find("Source 2"), std::string::npos) << rg.reject_reason;
-
+TEST(VrWinRuntime, NoGameIsRejectedByAppid) {
+  // §DUAL-RULES：原本寫死拒絕的 Half-Life: Alyx 照一般遊戲探測；起不來由啟動後的偵測處理
+  const auto rg = wr::resolve_game(546560, L"C:\\Steam\\Half-Life Alyx", true, [](const std::filesystem::path &) {
+    return vr::win_game_probe::result_t {true, "ok", "game/bin/win64", "hlvr", "d3d11", true, true, false};
+  });
+  ASSERT_TRUE(rg);
   auto in = good_inputs();
   in.steam_appid = 546560;
   in.game = rg.game();
-  in.game_why = rg.reject_reason;
-  const auto d = wr::decide(in);
-  EXPECT_FALSE(d.use);
-  EXPECT_NE(d.reason.find("Source 2"), std::string::npos) << d.reason;
-  EXPECT_NE(d.reason.find("DXVK D3D11"), std::string::npos) << d.reason;
+  EXPECT_TRUE(wr::decide(in).use);
 }
 
 TEST(VrWinRuntime, IdleSteamVrStartedByUsDoesNotBlockRuntime) {
@@ -324,13 +321,7 @@ TEST(VrWinRuntime, IdleSteamVrStartedByUsDoesNotBlockRuntime) {
   }
 }
 
-TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpuAndAllowAutoProfile) {
-  // allow_auto_profile：白名單遊戲、try_unlisted 或 client 選 on 其一成立即允許自動探測
-  EXPECT_FALSE(wr::allow_auto_profile(false, false, false));
-  EXPECT_TRUE(wr::allow_auto_profile(true, false, false));
-  EXPECT_TRUE(wr::allow_auto_profile(false, true, false));
-  EXPECT_TRUE(wr::allow_auto_profile(false, false, true));
-
+TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpu) {
   // runtime_step_avail：auto 時不單獨選為第一階；enabled 看 single_rt；disabled 不可用
   const wr::decision_t single_ok {true, "ok"};
   const wr::decision_t single_no {false, "no assets"};

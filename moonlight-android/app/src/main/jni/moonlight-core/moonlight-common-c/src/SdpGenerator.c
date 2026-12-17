@@ -383,6 +383,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
             // VipleStream §ABR: tell server whether client wants adaptive bitrate
             snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.autoAdjustBitrate);
             err |= addAttributeString(&optionHead, "x-ml-video.autoAdjustBitrate", payloadStr);
+
+            // VipleStream §RELAY-WS-RATE：說明見 STREAM_CONFIGURATION.tunnelMaxBitrateKbps
+            if (StreamConfig.tunnelMaxBitrateKbps > 0) {
+                snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.tunnelMaxBitrateKbps);
+                err |= addAttributeString(&optionHead, "x-ml-video.tunnelMaxBitrateKbps", payloadStr);
+            }
         }
     }
     else {

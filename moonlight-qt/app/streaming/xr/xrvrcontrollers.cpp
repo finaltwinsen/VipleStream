@@ -786,6 +786,16 @@ void XrVrControllers::updateButtons(bool focused, uint64_t syncDoneNs)
         }
     }
 
+    // §VR-HUD 快捷鍵：同一手按住選單鍵＋按下搖桿 1 秒＝開關「串流狀態」面板（做法同方向盤：按著的鍵照樣送給遊戲）。
+    // 看的是遮罩之後的按鍵，鍵盤開著或沒有焦點時自然不成立
+    for (int h = 0; h < 2; h++) {
+        const bool held = m_StatusToggled && focused && !m_TestInput && xrstatus::toggleHeld(next[h].buttons, next[1 - h].buttons);
+        if (m_StatusCombo[h].step(held, nowNs)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HUD] hotkey (menu+stick click, %s hand)", handName(h));
+            m_StatusToggled();
+        }
+    }
+
     // edges 只在 frame thread 累加（takeStatsLine 也在 frame thread 歸零），直接以 next 覆蓋
     // （姿態欄位也只有 frame thread 的 updateGripPose 會寫，next 裡的就是目前的值）
     const uint64_t doneNs = syncDoneNs != 0 ? steadyNowNs() : 0;

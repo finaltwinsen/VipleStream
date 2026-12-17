@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -213,6 +214,7 @@ namespace platf::linux_vr {
       uint32_t role = 0;
       bool this_game = false;
       bool helper = false;  ///< Hello 帶 kHelloHelperProcess
+      bool dual_layer = false;  ///< 這一場遊戲的 layer、而且拿到的模式不是 Off：命令只送給它
     };
 
     struct GameProc {
@@ -231,6 +233,9 @@ namespace platf::linux_vr {
     mutable std::mutex mu;
     Stats st;
     std::string err;
+    // §DUAL-BFAIL／§DUAL-VERIFY：要送給 layer 的命令。誰都可以排（持有 mu），只有控制連線的執行緒送
+    std::deque<ipc::LayerCommand> outbox;
+    uint32_t command_seq = 0;
 
     static constexpr size_t kMaxClients = 16;
     static constexpr size_t kMaxProcs = 16;
@@ -277,9 +282,24 @@ namespace platf::linux_vr {
         st.last_split = std::move(ls);
         return;
       }
+      if (r.state == (uint32_t) ipc::LayerState::VerifyResult) {
+        layer_verify_t lv;
+        lv.pid = r.pid != 0 ? r.pid : (uint32_t) c.conn.peer_pid;
+        ipc::verify_result_fields(r, &lv.outcome, &lv.worst_block, &lv.bad_permille, &lv.frames);
+        lv.detail = detail;
+        BOOST_LOG(info) << "[VIPLE-DUAL-VERIFY] layer pid=" << lv.pid << " result=" << ipc::verify_outcome_name(lv.outcome) << " worst_block=" << lv.worst_block
+                        << " bad_blocks=" << lv.bad_permille / 10.0 << "% frames=" << lv.frames << (detail.empty() ? "" : " (" + detail + ")");
+        std::lock_guard lk(mu);
+        ++st.layer_verify;
+        st.last_verify = std::move(lv);
+        return;
+      }
       // §DUAL-ABANDON（2026-12-16）：layer 宣告過能分眼、之後發現沒有任何裝置會用第二張卡（原生 Vulkan 的遊戲），擷取已經交回
       // runtime（並排、單卡）。和中途停止分眼同一個結果：記 failed.dual、場次照走、通知頭盔，不重開遊戲
-      const bool abandoned = r.state == (uint32_t) ipc::LayerState::DualDeclined && r.reason == (uint32_t) ipc::DegradeReason::Unsupported;
+      const bool abandoned = r.state == (uint32_t) ipc::LayerState::DualDeclined &&
+                             (r.reason == (uint32_t) ipc::DegradeReason::Unsupported ||
+                              // §DUAL-BFAIL：第一個擷取幀之前第二張卡就壞了；注入的也算，不然頭盔收不到通知
+                              r.reason == (uint32_t) ipc::DegradeReason::DevInjected || ipc::degrade_reason_second_gpu(r.reason));
       if (r.state != (uint32_t) ipc::LayerState::DualDegraded && !abandoned) {
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.conn.peer_pid << " layer report state=" << r.state << " (" << detail << ")";
         return;
@@ -410,6 +430,7 @@ namespace platf::linux_vr {
       // §REVIEW-1215 R019：不修——遊戲行程不一定帶 SteamAppId（經啟動器或子行程起來的會回報 0），把 0 排除會讓真正的遊戲
       // 不算這一場的 runtime，場次被誤判成遊戲已結束；無關的 OpenXR 程式撐住場次只在使用者另外開一個時才發生。
       c.this_game = session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid;
+      c.dual_layer = hello.role == (uint32_t) ipc::Role::Layer && c.this_game && s.layer_mode != (uint32_t) ipc::LayerMode::Off;
       {
         std::lock_guard lk(mu);
         ++st.sessions_sent;
@@ -433,6 +454,52 @@ namespace platf::linux_vr {
       return true;
     }
 
+    // 送一則不帶 handle 的訊息，最多等 timeout_ms。ipc::send_msg 的寫入沒有時限：對方一直不讀（舊版 layer 握手之後從不讀）、
+    // 緩衝又滿了時會把這條執行緒卡住，之後的 Hello 都沒人回
+    static bool send_small(ipc::Conn &c, const void *bytes, size_t size, int timeout_ms) {
+      ipc::HandleFrame f {};
+      f.magic = ipc::kHandleFrameMagic;
+      f.mode = (uint16_t) ipc::HandleMode::None;
+      f.payload_bytes = (uint32_t) size;
+      std::vector<unsigned char> msg(sizeof(f) + size);
+      std::memcpy(msg.data(), &f, sizeof(f));
+      std::memcpy(msg.data() + sizeof(f), bytes, size);
+      DWORD done = 0;
+      return ipc::win32_detail::io(c.pipe, true, msg.data(), (DWORD) msg.size(), &done, timeout_ms) && done == msg.size();
+    }
+
+    void flush_commands() {
+      std::deque<ipc::LayerCommand> out;
+      {
+        std::lock_guard lk(mu);
+        out.swap(outbox);
+      }
+      for (const ipc::LayerCommand &m : out) {
+        uint64_t sent = 0;
+        for (Client &c : clients) {
+          if (!c.dual_layer) {
+            continue;
+          }
+          if (send_small(c.conn, &m, sizeof(m), 100)) {
+            ++sent;
+          } else {
+            // 對方沒在讀（舊版 layer；64 KB 的緩衝塞滿了）或剛好斷線：連線的收尾照舊由讀的那邊做。
+            // 之後不再送給它：每一則都要等滿時限，累積起來別的連線的 Hello 會等太久
+            BOOST_LOG(warning) << "[VIPLE-VR-IPC] layer command seq=" << m.seq << " to pid=" << c.conn.peer_pid << " failed: " << ipc::last_error_str()
+                               << "; no further commands to this connection";
+            c.dual_layer = false;
+          }
+        }
+        {
+          std::lock_guard lk(mu);
+          st.commands_sent += sent;
+          st.commands_dropped += sent == 0 ? 1 : 0;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-IPC] layer command seq=" << m.seq << " cmd=" << m.cmd << " reason=" << ipc::degrade_reason_name(m.reason) << " ("
+                        << ipc::field_str(m.detail, sizeof(m.detail)) << ") -> " << sent << " layer(s)" << (sent == 0 ? ": no layer of this game is connected, dropped" : "");
+      }
+    }
+
     void thread_main() {
       while (!quit.load()) {
         for (size_t k = clients.size(); k-- > 0;) {
@@ -442,6 +509,7 @@ namespace platf::linux_vr {
             clients.erase(clients.begin() + (std::ptrdiff_t) k);
           }
         }
+        flush_commands();  // 這個迴圈最慢 100 ms 一圈（accept_pipe 的等待），命令的延遲就是這麼多
         ipc::Conn c;
         std::string e;
         if (!ipc::accept_pipe(listener, c, 100, &e)) {
@@ -530,6 +598,27 @@ namespace platf::linux_vr {
   ControlServer::Stats ControlServer::stats() const {
     std::lock_guard lk(impl_->mu);
     return impl_->st;
+  }
+
+  uint32_t ControlServer::send_layer_command(ipc::LayerCmd cmd, ipc::DegradeReason reason, const std::string &detail) {
+    if (!running()) {
+      return 0;
+    }
+    uint32_t seq;
+    {
+      std::lock_guard lk(impl_->mu);
+      if (impl_->outbox.size() >= kMaxQueuedCommands) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] layer command queue is full, dropping cmd=" << (uint32_t) cmd;
+        ++impl_->st.commands_dropped;
+        return 0;
+      }
+      if (++impl_->command_seq == 0) {
+        ++impl_->command_seq;
+      }
+      seq = impl_->command_seq;
+      impl_->outbox.push_back(ipc::make_layer_command(cmd, reason, seq, detail.c_str()));
+    }
+    return seq;
   }
 
   std::string ControlServer::last_error() const {
@@ -629,7 +718,8 @@ namespace platf::linux_vr {
     delete g_server;
     g_server = nullptr;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] disarmed sessions_sent=" << st.sessions_sent << " rejected=" << st.rejected_uid << " version_mismatch=" << st.version_mismatch
-                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos << " layer_degraded=" << st.layer_degraded;
+                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos << " layer_degraded=" << st.layer_degraded
+                    << " layer_verify=" << st.layer_verify << " layer_commands=" << st.commands_sent;
   }
 
   bool ipc_armed() {
@@ -665,6 +755,26 @@ namespace platf::linux_vr {
       *last = st.last_split;
     }
     return st.layer_split;
+  }
+
+  uint64_t ipc_layer_verify(layer_verify_t *last) {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      if (last) {
+        *last = {};
+      }
+      return 0;
+    }
+    const auto st = g_server->stats();
+    if (last) {
+      *last = st.last_verify;
+    }
+    return st.layer_verify;
+  }
+
+  uint32_t ipc_send_layer_command(ipc::LayerCmd cmd, ipc::DegradeReason reason, const std::string &detail) {
+    std::lock_guard lk(g_arm_mu);
+    return g_server ? g_server->send_layer_command(cmd, reason, detail) : 0;
   }
 
   uint64_t ipc_layer_degraded(layer_degraded_t *last) {

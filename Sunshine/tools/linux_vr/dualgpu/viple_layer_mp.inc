@@ -11,6 +11,7 @@
 // 擷取：兩眼都複製進 swapchain 的那一筆提交之後，第一張卡把 swapchain 第 0 層、第二張卡把第 1 層各自複製到
 // 自己的擷取環（各一條 VXR1 連線，帶 device_uuid 與眼別）。tick 用 eye_state 的 frame_tick（runtime 蓋章用同一個值）。
 // 連線斷了（client 斷線時 server 會拆掉 socket）或一開始就連不上：每 0.5 秒試一次，連上重送 InitMsg 與記憶體 FD。
+// 停分眼（第二張卡壞掉、server 要求…）時立即重連，右眼也從第一張卡送（mp_degrade_capture、viple_layer_bfail.inc）。
 //
 // 每眼一個 swapchain（§VR-DUALGPU-WIN 2026-12-08）：OpenComposite（Windows 的 OpenVR→OpenXR）與每眼各開一個 swapchain 的
 // OpenXR 程式，兩眼各複製進「自己那個只有一層的 swapchain」的第 0 層，看層數分不出左右。runtime 在投影層第一次用到 swapchain 時
@@ -351,7 +352,8 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
   }
   if (g_mp.mode == 1 && tag) {
     int side = tag - 1;
-    if ((g_mp.verify == 1 && tag == 2) || (g_mp.verify == 2 && tag == 1)) side = 2;  // 核對：這張卡另一眼也畫
+    const int vf = c->pv_a ? 1 : g_mp.verify;  // §DUAL-VERIFY：執行中核對＝這條 command buffer 的 VERIFY=A
+    if ((vf == 1 && tag == 2) || (vf == 2 && tag == 1)) side = 2;  // 核對：這張卡另一眼也畫
     c->mp_side = (int8_t) side;
     c->mp_eye_side = side != 2;
     c->rp_eye = side != 2;  // occlusion query 在只有第二張卡畫的時候要在第二張卡上算
@@ -475,7 +477,7 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk, MpCapResetKind kind = MpCapResetK
     logfmt("多 pass：擷取連線中斷（第 %llu 次），之後每 0.5 秒重連一次；下一個 epoch=%u", (unsigned long long) g_mp.disconnects, g.cap_epoch);
   } else {
     g_mp.reconnect_at = pol.reconnect_delay_ns ? (now + pol.reconnect_delay_ns) : 0ull;
-    logfmt("多 pass：擷取環換尺寸，重新連線（epoch=%u）", g.cap_epoch);
+    logfmt("多 pass：%s，重新連線（epoch=%u）", kind == MpCapResetKind::SplitStop ? "停分眼，右眼的擷取搬到第一張卡" : "擷取環換尺寸", g.cap_epoch);
   }
   {
     std::lock_guard ck(g.s1b_cmu);
@@ -682,6 +684,9 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
         if (!make_export_image(cap_on_b(e), w, h, ring_fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
           drop_cap_ring_slots();
           mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, ring_fmt, s, fail);
+          // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）
+          if (cap_on_b(e) && !g.nvk && (fail.res == VK_ERROR_OUT_OF_DEVICE_MEMORY || fail.res == VK_ERROR_OUT_OF_HOST_MEMORY || fail.res == VK_ERROR_DEVICE_LOST))
+            b_fault_raise_result("capture images", fail.res);
           return MpRingAction::Skip;
         }
       }
@@ -732,70 +737,133 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
 }
 
 // §VR-DUALGPU B5：分眼中途停了（split_off）。第一張卡已經兩眼都畫，XR swapchain 兩層在第一張卡上都是對的：
-// 收掉兩條擷取連線（新 epoch），右眼的擷取環改建在第一張卡，0.5 秒後重連時右眼的 InitMsg 帶第一張卡的 uuid，
+// 收掉兩條擷取連線（新 epoch），右眼的擷取環改建在第一張卡、立即重連，右眼的 InitMsg 帶第一張卡的 uuid，
 // server 把右眼的編碼器搬到第一張卡（display_linux_vr.cpp 的 apply_eye）。第二張卡上的舊環與命令放掉，第二張卡之後閒著。
-void mp_degrade_capture(std::unique_lock<DevMu> &lk) {
-  mp_cap_reset(lk);  // 等還在路上的拷貝做完、關掉連線
-  Disp &db = own_disp(true);
-  for (int s = 0; s < 3; s++) {
-    if (g.s1b_capfen[1][s] && db.destroy_fence) db.destroy_fence(g.dev_b, g.s1b_capfen[1][s], nullptr);
-    if (g.cap_img[1][s] && db.destroy_image) db.destroy_image(g.dev_b, g.cap_img[1][s], nullptr);
-    if (g.cap_mem[1][s]) vos::export_forget(g.dev_b, g.cap_mem[1][s]);  // Windows：關掉匯出時留著的 NT handle
-    if (g.cap_mem[1][s] && db.free_mem) db.free_mem(g.dev_b, g.cap_mem[1][s], nullptr);
-    g.s1b_capfen[1][s] = VK_NULL_HANDLE;
-    g.s1b_capcb[1][s] = VK_NULL_HANDLE;  // 屬於第二張卡的 command pool，隨 pool 一起放
-    g.cap_img[1][s] = VK_NULL_HANDLE;
-    g.cap_mem[1][s] = VK_NULL_HANDLE;
-    g.cap_size[1][s] = 0;
-    g.cap_layout[1][s] = VK_IMAGE_LAYOUT_UNDEFINED;
-  }
-  g.cap_eye1_on_a = true;
-  if (g.cap_scale_tmp[1].on_b) drop_scale_tmp_eye(1);
-  if (g_mp.ring_made) {
-    ExportImgFail fail {};
-    for (int s = 0; s < 3; s++) {
-      if (!make_export_image(false, g.cap_w, g.cap_h, g.cap_fmt, &g.cap_img[1][s], &g.cap_mem[1][s], &g.cap_size[1][s], &fail)) {
-        mp_note_ring_fail("多 pass：停分眼後在第一張卡建右眼擷取環失敗", 1, false, g.cap_w, g.cap_h, g.cap_fmt, s, fail);
-        drop_cap_ring_slots();
-        g_mp.ring_made = false;
-        return;
-      }
+// §DUAL-BFAIL：第二張卡壞掉的（b_gone），它的環不銷毀（own_disp(true) 的函式都換成空的了），留到行程結束。
+// 回 false＝還有拷貝沒做完（擷取執行緒手上還拿著舊的 fence），下一幀再換
+bool mp_degrade_capture(std::unique_lock<DevMu> &lk) {
+  mp_cap_reset(lk, MpCapResetKind::SplitStop);  // 等還在路上的拷貝做完、關掉連線
+  {
+    std::lock_guard ck(g.s1b_cmu);
+    if (!g.s1b_cjobs[0].empty() || !g.s1b_cjobs[1].empty() || g.s1b_cbusy[0] || g.s1b_cbusy[1]) {
+      logf("多 pass：停分眼時還有擷取的拷貝沒做完，下一幀再換到第一張卡");
+      return false;
     }
   }
-  logfmt("多 pass：已停分眼（%s），右眼擷取改由第一張卡送；0.5 秒後重連", g.split_off_why.c_str());
+  // 兩眼的環都換新的，不沿用左眼那三張：server 可能還在讀舊連線上最後一張（CUDA 轉換中），立即重連之後接著寫同一張會蓋掉它讀到一半的內容
+  // （小程式實測抓到左眼出現後面某一幀的畫面；以前隔 0.5 秒才重連，碰不到）。server 手上有自己匯入的那一份，這邊釋放不影響它。
+  // 釋放很慢（一張幾毫秒），交給背景執行緒；新的環由 mp_ensure_ring 在這一幀建好、連上
+  for (int e = 0; e < 2; e++) {
+    const bool on_b = e == 1;
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    for (int s = 0; s < 3; s++) {
+      if (g.cap_mem[e][s]) vos::export_forget(dev, g.cap_mem[e][s]);  // Windows：關掉匯出時留著的 NT handle
+      if (!on_b || !g.b_gone)
+        slow_free_post([di = d.destroy_image, fm = d.free_mem, dev, img = g.cap_img[e][s], mem = g.cap_mem[e][s], on_b, st = t_dev] {
+          if (on_b && st_b_dead(st)) return;  // 排隊的時候才壞：不要再碰它
+          if (img && di) di(dev, img, nullptr);
+          if (mem && fm) fm(dev, mem, nullptr);
+        });
+      g.cap_img[e][s] = VK_NULL_HANDLE;
+      g.cap_mem[e][s] = VK_NULL_HANDLE;
+      g.cap_size[e][s] = 0;
+      g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+  }
+  for (int s = 0; s < 3; s++) {  // 右眼的 command buffer 與 fence 改在第一張卡建（s1b_cap_res）
+    if (g.s1b_capfen[1][s] && own_disp(true).destroy_fence) own_disp(true).destroy_fence(g.dev_b, g.s1b_capfen[1][s], nullptr);
+    g.s1b_capfen[1][s] = VK_NULL_HANDLE;
+    g.s1b_capcb[1][s] = VK_NULL_HANDLE;  // 屬於第二張卡的 command pool，隨 pool 一起放
+  }
+  drop_scale_tmp();
+  g.cap_eye1_on_a = true;
+  g_mp.ring_made = false;
+  g_mp.ring_retry_at = 0;
+  logfmt("多 pass：已停分眼（%s），右眼擷取改由第一張卡送，立即重連", g.split_off_why.c_str());
+  return true;
 }
 
 // 開發用的故障注入（server 的 vr_dual_gpu_dev_fault 經設定下發成 VIPLE_MIRROR_DEV_FAULT）：
-//   degrade:<秒>  分眼開始後 <秒> 秒自己停分眼；stall:<秒>  之後不再送擷取幀（server 的「2 秒沒有幀」後備判斷）
+//   degrade:<秒>  第一個擷取幀之後 <秒> 秒自己停分眼；stall:<秒>  之後不再送擷取幀（server 的「2 秒沒有幀」後備判斷）
+//   blost:<秒>    第二張卡的提交與等待從那時起都回 VK_ERROR_DEVICE_LOST；bhang:<秒>  第二張卡有一筆永遠做不完；
+//   badeye:<秒>   之後第二張卡的右眼每 3 筆 draw 少 1 筆（§DUAL-VERIFY 要抓得到）
+//   stale:<秒>    之後核對時第一張卡的右眼每 3 筆 draw 少 1 筆（第二張卡是對的，§DUAL-VERIFY 不可以判成第二張卡畫錯）
+//   balloc:<秒>   在第二張卡配置記憶體都失敗（§DUAL-BFAIL，驗「不等第二張卡、第一張卡當場接手」）
+// capture＝false：送出的開頭叫的，只有過了時間 0.2 秒還沒有擷取幀來開始（停在載入畫面）才由它開始：一般情況要從擷取那邊開始，
+// 才會走到「左眼的拷貝已經送出、右眼那張卡才壞」。第一個擷取幀之前不算時間，只有在擷取的那個裝置算數。
 // 回 true＝這一幀不擷取
-bool mp_dev_fault() {
-  static int kind = -1;
-  static uint64_t after_ns = 0, t0 = 0;
-  static bool logged = false;
-  if (kind < 0) {
-    kind = 0;
-    if (const char *e = vcfg("VIPLE_MIRROR_DEV_FAULT"); e && e[0]) {
-      const char *colon = std::strchr(e, ':');
-      const int secs = colon ? atoi(colon + 1) : 10;
-      if (std::strncmp(e, "degrade", 7) == 0) kind = 1;
-      else if (std::strncmp(e, "stall", 5) == 0) kind = 2;
-      after_ns = (uint64_t) (secs < 0 ? 0 : secs) * 1000000000ull;
-      if (kind) logfmt("[VIPLE-VR-DUAL] 開發用故障注入：%s，分眼開始後 %d 秒", kind == 1 ? "停分眼" : "停送擷取幀", secs);
-    }
-  }
-  if (!kind) return false;
+bool mp_dev_fault(bool capture) {
+  static const DevFaultCfg cfg = [] {
+    const DevFaultCfg c = dev_fault_parse(vcfg("VIPLE_MIRROR_DEV_FAULT"));
+    if (c.kind != DevFault::None) logfmt("[VIPLE-VR-DUAL] 開發用故障注入：%s，分眼開始後 %u 秒", dev_fault_name(c.kind), c.secs);
+    return c;
+  }();
+  static std::atomic<uint64_t> t0 {0};
+  static std::atomic<bool> logged {false};
+  if (cfg.kind == DevFault::None || (!capture && !g.s1b_cthr)) return false;
   const uint64_t now = now_ns();
-  if (!t0) t0 = now;
-  if (now - t0 < after_ns) return false;
-  if (kind == 1) {
-    if (!g.split_off) split_disable("development fault injection (VIPLE_MIRROR_DEV_FAULT)", (uint32_t) viple_vr_ipc::DegradeReason::DevInjected);
+  uint64_t from = t0.load(std::memory_order_relaxed);
+  if (!from) {
+    if (!capture) return false;
+    t0.store(from = now, std::memory_order_relaxed);
+  }
+  if (now < from + cfg.secs * 1000000000ull + (capture || logged.load(std::memory_order_relaxed) ? 0ull : 200000000ull)) return false;
+  if (cfg.kind == DevFault::Badeye || cfg.kind == DevFault::Stale) {  // §DUAL-VERIFY 的注入：只改核對看到的內容，不停分眼
+    if (g_pv_fault.exchange(cfg.kind == DevFault::Badeye ? 1 : 2, std::memory_order_relaxed) == 0) logfmt("[VIPLE-VR-DUAL] 開發用故障注入開始：%s", dev_fault_name(cfg.kind));
     return false;
   }
-  if (!logged) {
-    logged = true;
-    logf("[VIPLE-VR-DUAL] 開發用故障注入：停送擷取幀");
+  if (!logged.exchange(true)) {
+    logfmt("[VIPLE-VR-DUAL] 開發用故障注入開始：%s", dev_fault_name(cfg.kind));
+    if (cfg.kind != DevFault::Stall) g_mp.inject.store((int) cfg.kind);  // 從這裡起回報的原因都是 DevInjected
   }
-  return true;
+  if (cfg.kind == DevFault::Degrade && !g.split_off) split_disable("development fault injection (VIPLE_MIRROR_DEV_FAULT)", (uint32_t) viple_vr_ipc::DegradeReason::DevInjected);
+  return cfg.kind == DevFault::Stall;
+}
+
+// server → layer 的命令（§DUAL-BFAIL／§DUAL-VERIFY）：握手留著的那條控制連線，每個擷取幀不等待地讀一次。
+// 只有 mp_present 讀它（送出那條執行緒，拿著 g.mu）；對方關了、壞掉的訊息都只影響這裡，不影響遊戲
+void mp_poll_commands() {
+  static std::atomic<bool> closed {false};
+  static std::atomic<int> bad_logs {0};
+  static std::mutex one;  // 同一個行程有兩個裝置都在擷取時，一條連線仍然只有一條執行緒在讀
+  const int fd = layer_cfg().fd;
+  if (fd < 0 || closed.load(std::memory_order_relaxed)) return;
+  std::unique_lock ol(one, std::try_to_lock);
+  if (!ol) return;
+  for (int i = 0; i < 8; i++) {  // 一幀最多看幾則：對方一直塞也不會把這一幀拖住
+    alignas(8) unsigned char buf[512];
+    const ssize_t n = vos::conn_recv_nb(fd, buf, sizeof buf);
+    if (n == 0) {
+      if (!closed.exchange(true)) logf("[VIPLE-VR-DUAL] server 關了控制連線，之後不再收命令");
+      return;
+    }
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+      if (errno == EMSGSIZE) {  // Windows：比緩衝大的一則，傳輸層已經整則丟掉
+        if (bad_logs.fetch_add(1) < 8) logf("[VIPLE-VR-DUAL] server 的訊息太長，略過");
+        continue;
+      }
+      if (!closed.exchange(true)) logfmt("[VIPLE-VR-DUAL] 控制連線讀取失敗 errno=%d，之後不再收命令", errno);
+      return;
+    }
+    viple_vr_ipc::LayerCommand m {};
+    viple_vr_ipc::Decode why;
+    const LayerCmdAct act = layer_cmd_parse(buf, (size_t) n, m, &why);
+    if (act == LayerCmdAct::Bad) {
+      if (bad_logs.fetch_add(1) < 8) logfmt("[VIPLE-VR-DUAL] server 的訊息解不開（%s，%zd bytes），略過", viple_vr_ipc::decode_name(why), n);
+      continue;
+    }
+    const std::string detail = viple_vr_ipc::field_str(m.detail, sizeof m.detail);
+    if (act == LayerCmdAct::Unknown) {
+      if (bad_logs.fetch_add(1) < 8) logfmt("[VIPLE-VR-DUAL] 不認得的命令 cmd=%u seq=%u，略過", m.cmd, m.seq);
+      continue;
+    }
+    logfmt("[VIPLE-VR-DUAL] server command %s seq=%u reason=%s%s%s", act == LayerCmdAct::StopSplit ? "stop-split" : "verify-now", m.seq, viple_vr_ipc::degrade_reason_name(m.reason),
+      detail.empty() ? "" : " ", detail.c_str());
+    if (act == LayerCmdAct::VerifyNow) g_mp.verify_req.store(m.seq ? m.seq : 1u, std::memory_order_release);
+    else if (!g.split_off) split_disable(("requested by the server" + (detail.empty() ? std::string() : ": " + detail)).c_str(), m.reason);
+  }
 }
 
 void mp_stats_tick() {
@@ -830,8 +898,12 @@ void mp_stats_tick() {
     char detail[96];  // 線上的 LayerReport::detail 固定 96 bytes（viple_vr_ipc_proto.h:177），不要加大；多的 " cs=NNN" 約 6 字，放得下
     std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f half=%.0f cs=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
       df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, half / d, cs_half / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
-    report_split_stats(eye[0] + eye[1] + mvs_split + half + cs_half, eye[0] + eye[1] + eye[2] + cs_half, eye_one + cs_half, side[0] + side[1] + side[2] + cs_half, (double) df, detail);
+    // §DUAL-VERIFY：核對中的幀兩張卡都畫右眼。一個視窗裡超過四分之一是這種幀時比例不代表平常，這一則不送
+    //（server 拿它判斷「這款遊戲有沒有真的分眼」）
+    if (g_mp.pv_win_frames * 4ull <= df)
+      report_split_stats(eye[0] + eye[1] + mvs_split + half + cs_half, eye[0] + eye[1] + eye[2] + cs_half, eye_one + cs_half, side[0] + side[1] + side[2] + cs_half, (double) df, detail);
   }
+  g_mp.pv_win_frames = 0;
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);
   vs_stats();
@@ -913,6 +985,7 @@ void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkIma
 void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]) {
   cs_split_end_frame();
   g_mp.frame.fetch_add(1);
+  if (g.pv_on) g_mp.pv_win_frames++;
   mp_stats_tick();
   {
     // §DUAL-WD 自測：設定 VIPLE_MIRROR_WD_SELFTEST=<毫秒> 時，第 300 個擷取幀在持有 g.mu 的情況下睡這麼久（只一次），
@@ -926,16 +999,24 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       std::this_thread::sleep_for(std::chrono::milliseconds(wd_selftest_ms));
     }
   }
+  mp_poll_commands();
+  b_fault_service();  // §DUAL-BFAIL：這一筆送出時才發現的（送出的開頭已經叫過一次）
   if (g.nvk) {
     g_nvk_trig.fetch_add(1, std::memory_order_relaxed);
     if (g_nvk_stop.load(std::memory_order_acquire)) return;  // runtime 要接手擷取，這邊不可以再連
   }
-  // nvk：第二張卡壞掉之後已經停分眼的，照樣由第一張卡送兩眼
-  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || (g.b_failed && !(g.nvk && g.split_off))) return;
-  if (mp_dev_fault()) return;
-  // §VR-DUALGPU B5：停分眼之後擷取不停，改第一張卡送兩眼（原本這裡跟著停，頭盔畫面就斷了）
-  if (g.split_off && !g.cap_eye1_on_a) mp_degrade_capture(lk);
+  // 第二張卡壞掉之後已經停分眼的，照樣由第一張卡送兩眼
+  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || (g.b_failed && !g.split_off)) return;
+  if (mp_dev_fault(true)) return;
+  pv_frame();  // §DUAL-VERIFY：收結果、決定要不要核對（可能在這裡停分眼，所以排在決定右眼從哪張卡送之前）
+  // §DUAL-BFAIL：等 B 追上的時候最容易發現它壞了，所以排在決定「要不要把右眼搬過來」之前；已經壞了就不可以照分眼的樣子往下送半對
   s1b_backpressure(lk);
+  b_fault_service();
+  if (b_fault_now() != BFault::None && !g.split_off) return;  // 原生 Vulkan：下一次送出才停分眼（nvk_on_submit）
+  // §DUAL-BFAIL：停分眼之前就開始錄的 command buffer，第一張卡那一份可能只有左眼：有這種的幀不送（下面環建好、連上之後才擋，server 先準備）
+  const bool gate_hold = g_mp.stop_gate.hold(std::exchange(g_mp.frame_old, false), now_ns());
+  // §VR-DUALGPU B5：停分眼之後擷取不停，改第一張卡送兩眼（原本這裡跟著停，頭盔畫面就斷了）
+  if (g.split_off && !g.cap_eye1_on_a && !mp_degrade_capture(lk)) return;
   if (g_mp.cap_broken.load()) mp_cap_reset(lk);
   // 兩眼的來源：兩層 swapchain 的第 0／1 層，或每眼一個 swapchain 各自的第 0 層
   const bool per_eye = eye_sc && eye_sc[0] && eye_sc[1];
@@ -944,7 +1025,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   Img ims[2];
   for (int e = 0; e < 2; e++) {
     auto is = g.images.find(src_key[e]);
-    if (is == g.images.end() || !is->second.b || is->second.layers < (per_eye ? 1u : 2u)) {
+    if (is == g.images.end() || (!is->second.b && cap_on_b(e)) || is->second.layers < (per_eye ? 1u : 2u)) {
       miss(per_eye ? "多 pass 擷取找不到這一眼 XR swapchain 的影子" : "多 pass 擷取找不到 XR swapchain 的影子");
       return;
     }
@@ -991,6 +1072,14 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   }
   const MpRingAction act = mp_ensure_ring(lk, cap_w, cap_h, ring_fmt, ims[0].format, ims[1].format, tick);
   if (!g.cap_ready || act == MpRingAction::Skip) return;
+  if (gate_hold) {
+    g_mp.last_tick = tick;  // 同一幀再複製一次也不送
+    return;
+  }
+  if (std::exchange(g_mp.stop_gate.report, false))
+    logfmt("[VIPLE-DUAL-BFAIL] 第一張卡接手：停分眼之後 %.0f ms、擋掉 %u 幀，送出第一對兩眼都由第一張卡畫的畫面 tick=%llu；壞掉之後擋下 %u 筆要送第二張卡的%s",
+      (double) (now_ns() - g_mp.stop_gate.t0) / 1e6, g_mp.stop_gate.held, (unsigned long long) tick, g.b_refused,
+      g_mp.stop_gate.timed_out ? "（等到上限：有 command buffer 一直沒有重錄，右眼可能不完整）" : "");
   // §DUAL-TAINT（2026-12-14）：這一幀送出的 command buffer 裡，B 讀到沒有內容的影像（見 viple_layer_vsave.inc）。
   // 右眼會畫成別的樣子（陰影圖是空的、RT 沒內容），兩眼對不上：整對不送，server 與頭盔沿用上一對（兩眼同進退）。
   // 不知道屬於哪一條 command buffer 的（g_vs_taint_glob）這一幀與下一幀都算。
@@ -999,6 +1088,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     const uint32_t t = tg | ts | g_mp.taint_carry;
     g_mp.taint_carry = tg;
     if (!t) g_mp.taint_run = 0;
+    else pv_frame_taint();  // §DUAL-VERIFY：B 這一幀本來就不對，不拿來比
     constexpr uint32_t kTaintWin = 120, kTaintWinMax = 12;
     if (++g_mp.taint_win_frames >= kTaintWin) {
       g_mp.taint_bad_wins = g_mp.taint_win_drops > kTaintWinMax ? g_mp.taint_bad_wins + 1 : 0;
@@ -1030,6 +1120,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       ExportImgFail fail {};
       if (!mp_ensure_scale_tmp(lk, e, tmp_fmt, &fail)) {
         mp_note_scale_leave("縮放暫存圖建立失敗");
+        if (cap_on_b(e) && !g.nvk && (fail.res == VK_ERROR_OUT_OF_DEVICE_MEMORY || fail.res == VK_ERROR_OUT_OF_HOST_MEMORY)) b_fault_raise_result("scaling image", fail.res);  // §DUAL-BFAIL
         g_mp.skip_frames++;
         const uint64_t now = now_ns();
         if (!g_mp.scale_tmp_log_ns || now - g_mp.scale_tmp_log_ns >= 10000000000ull) {
@@ -1062,6 +1153,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       drain_acks();
     }
   }
+  if (b_fault_now() != BFault::None && !g.split_off) return;  // §DUAL-BFAIL：上面等槽時放過鎖，途中才壞的。下一次送出停分眼
   g_mp.last_tick = tick;
   State::CapFrame *cf = s1b_cap_claim(tick);
   if (!cf) {
@@ -1105,7 +1197,13 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     (unsigned long long) tick, (unsigned long long) src_key[0], im.w, im.h,
     src_x[0], src_y[0], cap_w, cap_h, src_layer[0], src_x[1], src_y[1], cap_w, cap_h, src_layer[1],
     (int) im.format, (int) lay, g.cap_w, g.cap_h, (int) g.cap_fmt, flip[0] || flip[1] ? "blit翻轉" : use_raw_copy ? "原樣複製" : (act == MpRingAction::BlitScale ? "blit縮放" : "blit"));
-  for (int e = 0; e < 2; e++) {
+  auto drop_slot = [&] {  // 兩眼都還沒送出去：這一格可以馬上還
+    g.slot_state[s] = 0;
+    cf->skip = true;
+    cf->live = false;
+    note_cap_drop(tick);
+  };
+  for (int e = 0; e < 2; e++) {  // 兩眼都錄好才送：錄到一半出錯時，另一眼不會已經在跑
     bool on_b = cap_on_b(e);  // §VR-DUALGPU B5：停分眼之後兩眼都從第一張卡的 XR swapchain 拷
     Disp &d = own_disp(on_b);
     VkDevice dev = on_b ? g.dev_b : devA();
@@ -1117,28 +1215,43 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (VkResult rb = d.begin_cb(cb, &bi); rb != VK_SUCCESS) {
       logfmt("多 pass：擷取的 command buffer begin 失敗 eye=%d slot=%u %d", e, s, (int) rb);
+      drop_slot();
       return;
     }
     const VkImage scale_tmp = (tmp_fmt != VK_FORMAT_UNDEFINED) ? g.cap_scale_tmp[e].img : VK_NULL_HANDLE;
     mp_record_eye(on_b, cb, on_b ? ims[e].b : as_h<VkImage>(src_key[e]), src_layer[e], lays[e], src_x[e], src_y[e], cap_w, cap_h, g.cap_img[e][s], g.cap_layout[e][s], g.cap_w, g.cap_h, use_raw_copy, blit_filter, scale_tmp, flip[e]);
-    g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
     if (VkResult re = d.end_cb(cb); re != VK_SUCCESS) {
       logfmt("多 pass：擷取的 command buffer end 失敗 eye=%d slot=%u %d", e, s, (int) re);
+      drop_slot();
       return;
     }
-    VkResult r = s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen);
-    if (r != VK_SUCCESS) {
+  }
+  for (int e = 0; e < 2; e++) {
+    const bool on_b = cap_on_b(e);
+    if (const VkResult r = s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, g.s1b_capcb[e][s], g.s1b_capfen[e][s]); r != VK_SUCCESS) {
       logfmt("多 pass：擷取提交失敗 eye=%d %d", e, (int) r);
-      g.slot_state[s] = 0;
-      cf->skip = true;
-      cf->live = false;
-      note_cap_drop(tick);
+      if (e == 0) {
+        drop_slot();
+        return;
+      }
+      // §DUAL-BFAIL：左眼那一份已經在第一張卡上跑。照樣交給背景執行緒等它做完（右眼先記成失敗，s1b_cap_finish 收到左眼才還這一格、整對不送）。
+      // 以前直接還：接著停分眼要換新的環，佇列是空的就以為沒有拷貝在跑，第一張卡還在寫的影像就被放掉了
+      cf->left_copied = true;
+      cf->right_done = true;
+      cf->t_sub[1] = -1;
+      {
+        std::lock_guard ck(g.s1b_cmu);
+        g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s], cap_on_b(0)});
+      }
+      g.s1b_ccv.notify_all();
       return;
     }
+    g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
   }
   cf->left_copied = cf->right_copied = true;
   g_mp.caps++;
   if (g.nvk) g_nvk_caps.fetch_add(1, std::memory_order_relaxed);
+  pv_capture(queue, ims, src_key, src_layer, lays, src_x, src_y, cap_w, cap_h);  // §DUAL-VERIFY
   if (g_mp.verify) {
     s1_parse_dump();
     const int ref = g_mp.verify == 2 ? 0 : 1;  // 兩眼都畫的那張卡上「另一眼」
@@ -1147,8 +1260,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   }
   {
     std::lock_guard ck(g.s1b_cmu);
-    g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s]});
-    g.s1b_cjobs[1].push_back({tick, s, g.s1b_capfen[1][s]});
+    for (int e = 0; e < 2; e++) g.s1b_cjobs[e].push_back({tick, s, g.s1b_capfen[e][s], cap_on_b(e)});
   }
   g.s1b_ccv.notify_all();
 }

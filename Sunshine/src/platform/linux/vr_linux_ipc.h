@@ -99,6 +99,27 @@ namespace platf::linux_vr {
   /// 這一次 arm 以來收到幾則屬於這一場遊戲的 DualDegraded（沒有 arm＝0）；*last 放最後一則（可為 nullptr）
   uint64_t ipc_layer_degraded(layer_degraded_t *last = nullptr);
 
+  /// §DUAL-VERIFY：layer 核對一次「兩張卡各畫一份右眼」的結果（viple_vr_ipc::LayerState::VerifyResult）
+  struct layer_verify_t {
+    uint32_t pid = 0;
+    uint32_t outcome = 0;  ///< viple_vr_ipc::VerifyOutcome
+    uint32_t worst_block = 0;  ///< 最不一樣那一塊的平均差（0～255）
+    uint32_t bad_permille = 0;  ///< 不一樣的塊佔全部的千分比
+    uint32_t frames = 0;  ///< 這次核對用了幾幀
+    std::string detail;
+  };
+
+  /// 這一次 arm 以來收到幾則這一場遊戲的 VerifyResult（沒有 arm＝0；舊 layer 不送）；*last 放最後一則（可為 nullptr）
+  uint64_t ipc_layer_verify(layer_verify_t *last = nullptr);
+
+  /// §DUAL-BFAIL／§DUAL-VERIFY：送一個命令給這一場遊戲的 layer（任何執行緒都可以叫；只排進佇列，不等、不阻塞，由控制連線的執行緒送）。
+  /// 回傳序號（1 起）；0＝沒有 arm 或佇列滿了，沒有排進去。送的當下沒有這一場遊戲的 layer 連著就丟掉、記一行 log
+  /// （之後才連上的 layer 不補送，要的話再送一次）。layer 每個擷取幀才讀一次：遊戲停在載入畫面、沒有交幀時，命令留在連線的緩衝裡，
+  /// 等下一個擷取幀才執行；已經連上、還沒開始分眼的也一樣，在第一個擷取幀執行。
+  /// StopSplit 的結果看 ipc_layer_degraded()、VerifyNow 的看 ipc_layer_verify()；舊 layer 收到不會有反應
+  uint32_t ipc_send_layer_command(viple_vr_ipc::LayerCmd cmd, viple_vr_ipc::DegradeReason reason = viple_vr_ipc::DegradeReason::Unknown,
+    const std::string &detail = {});
+
   /// §VR-COMPAT：layer 每個 MP-STAT 視窗（約 5 秒）報的分眼統計（viple_vr_ipc::LayerState::SplitStats）
   struct layer_split_t {
     uint32_t split_permille = 0;  ///< 分到單眼的 draw 佔全部的千分比
@@ -182,6 +203,12 @@ namespace platf::linux_vr {
       /// §VR-COMPAT：SplitStats 則數與最後一則
       uint64_t layer_split = 0;
       layer_split_t last_split;
+      /// §DUAL-VERIFY：VerifyResult 則數與最後一則
+      uint64_t layer_verify = 0;
+      layer_verify_t last_verify;
+      /// 命令：送出去的（每個 layer 算一次）、沒有 layer 可送或送不出去而丟掉的
+      uint64_t commands_sent = 0;
+      uint64_t commands_dropped = 0;
     };
 
     ControlServer();
@@ -193,6 +220,9 @@ namespace platf::linux_vr {
     void stop();
     bool running() const;
     Stats stats() const;
+    /// 見 ipc_send_layer_command()
+    uint32_t send_layer_command(viple_vr_ipc::LayerCmd cmd, viple_vr_ipc::DegradeReason reason, const std::string &detail);
+    static constexpr size_t kMaxQueuedCommands = 32;
     std::string last_error() const;
 #if defined(_WIN32)
     /// §VR-WIN-RUNTIME：見 ipc_live_runtimes()／ipc_terminate_runtimes()

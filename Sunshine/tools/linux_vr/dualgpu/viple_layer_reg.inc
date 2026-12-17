@@ -11,6 +11,7 @@ struct InstInfo {
   PFN_vkLayerDestroyDevice destroy = nullptr;
   std::string app, engine;
   bool has_surf_maint1 = false;
+  bool keep = false;  // §DUAL-BFAIL：底下還有留到行程結束的第二張卡裝置，不可以往下銷毀
 };
 std::mutex g_reg_mu;
 std::unordered_map<void *, InstInfo> g_insts;

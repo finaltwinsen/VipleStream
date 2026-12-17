@@ -403,7 +403,9 @@ void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
   }
   c->mvs_split = true;
   if (mv) {
-    c->mvs_vma = g_mp.verify == 1 ? 0 : 1;
+    // §DUAL-VERIFY：核對中的 command buffer 第一張卡照原樣兩眼都畫（等於 VERIFY=A）。stale 注入時每 3 層有一層（從第一層起）仍只畫左眼
+    const bool a_both = g_mp.verify == 1 || (c->pv_a && !(g_pv_fault.load(std::memory_order_relaxed) == 2 && c->pv_n++ % 3 == 0));
+    c->mvs_vma = a_both ? 0 : 1;
     c->mvs_vmb = g_mp.verify == 2 ? 0 : 2;
   }
   if (!c->nvk_sec) g_mvs.s[0].fetch_add(1, std::memory_order_relaxed);  // 次級：同一層由主 command buffer 算過
@@ -569,7 +571,8 @@ bool mvs_draw_state(Cb *c) {
     } else if (c->mvs_pk == 1 && c->b_recording && c->b_ok && c->skip_rp == 0 && !g.split_off && !g.b_failed) {
       if (c->q_active > 0 || !c->aq.empty()) g_mvs.s[7].fetch_add(1, std::memory_order_relaxed);
       else {
-        if (c->mvs_pa && g_mp.verify != 1) want |= 1;
+        const bool a_both = g_mp.verify == 1 || (c->pv_a && !(g_pv_fault.load(std::memory_order_relaxed) == 2 && pv_fault_hit(c)));  // §DUAL-VERIFY
+        if (c->mvs_pa && !a_both) want |= 1;
         if (c->mvs_pb && g_mp.verify != 2) want |= 2;
       }
     }

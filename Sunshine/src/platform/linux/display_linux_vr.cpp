@@ -809,6 +809,10 @@ namespace platf::linux_vr {
       return dual;
     }
 
+    // §DUAL-RULES：第二張卡開不起編碼器的原因（空＝沒有），編排器輪詢（dual_encoder_failure）
+    std::mutex g_encoder_failure_mu;
+    std::string g_encoder_failure;
+
     // 測試用的開關檔：擷取 socket 同一個目錄下的 dual-test.conf（那個目錄是 0700，只有自己能寫）。
     // 沒有這個檔就全部關閉。每行「key = value」：
     //   force = 1         client 沒協商 dual 也照樣送兩段（舊 client 解不了，只用來在主機端存檔驗證）
@@ -1086,6 +1090,12 @@ namespace platf::linux_vr {
         }
         if (!e.enc.is_open() || spec.cuda_device != e.device_index) {
           const int from = e.device_index;
+          if (index == 1 && new_mode == DualMode::Pair && e.enc.is_open() && dual_encoder_failure(nullptr)) {
+            // §DUAL-RULES：第二張卡的編碼器已經確定開不起來，編排器正要改一張卡重開：不要為了搬過去把還能用的這一個關掉，
+            // 不然這段期間每一幀都編失敗、一直重建。來源當作沒匯入，兩眼停在上一張
+            close_fds(spec.fds);
+            return;
+          }
           if (!open_eye(index, spec.cuda_device)) {
             close_fds(spec.fds);
             return;
@@ -1731,6 +1741,7 @@ namespace platf::linux_vr {
             self->note_capture_ended();
           }
         } capture_end_notice {this};
+        capture_started_.store(true);
         if (!server_) {
           server_ = std::make_shared<CaptureServer>();
           CaptureServer::Options options;
@@ -1899,17 +1910,29 @@ namespace platf::linux_vr {
       // §VR-DUAL-EYE：兩個編碼器，各是單眼尺寸、碼率各半。一開始開在目前來源所在的卡；還沒有來源時
       // 左眼開第 0 張、右眼開第 1 張（只有一張卡就都開在同一張）。之後來源在哪張卡，編碼器就地搬過去。
       // §VR-CAP-RETRY：Linux 上兩眼編碼器開一次失敗不再直接結束串流（上一個場次的 NVENC session 可能還沒拆完），
-      // 在 VR 場次中（ipc 已 arm）有限次退避重試。等待在編碼執行緒上：串流收場的訊號在 video.cpp，這裡拿不到，
+      // 在 VR 場次中有限次退避重試。等待在編碼執行緒上：串流收場的訊號在 video.cpp，這裡拿不到，
       // 只能靠場次世代號（ipc_disarm／下一場 ipc_arm）與擷取執行緒結束（capture() 返回）叫醒，所以總等待壓在約 1.75 秒。
-      // 不在場次中（編碼器探測）照舊只開一次。Windows 照舊只開一次（ipc 的場次世代號只有 Linux 有）。
+      // 不在場次中（編碼器探測）照舊只開一次。「在場次中」看擷取有沒有在跑，不能只看 ipc 有沒有 arm：實際的場次裡編碼器比
+      // ARM 早開好（12-16 兩台主機的 log：早 0.2～2.4 秒），只看 arm 的話開場這一次從來不會重試。
+      // §DUAL-RULES（2026-12-17）：Windows 也重試。重試用完、而且是第二張卡那一個開不起來時，不再讓整場串流停掉：兩個編碼器都開在
+      // 第一張卡，並通知編排器結束遊戲、改一張卡重開（重開之後兩眼的畫面本來就都在第一張卡上）。這中間遊戲還照兩張卡畫，
+      // 右眼的擷取環在第二張卡，編不了：頭盔停在上一張或等待畫面，直到重開。
       std::unique_ptr<linux_vr_dual_device_t> open_dual_device(const video::config_t &config) {
         if (width <= 0 || height <= 0 || (width % 4) != 0 || (height % 2) != 0) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] packed size " << width << "x" << height << " cannot be split into two even-sized eyes";
           return nullptr;
         }
+        // 已經知道第二張卡開不起來（這一場稍早試過）：直接都開在第一張卡，不要每次重建都再等一輪重試
+        const bool second_gpu_bad = dual_encoder_failure(nullptr);
+        // 0＝開始時還沒 arm：等待期間不看場次有沒有收（接著的 arm 會改世代號，不是收場），只看擷取有沒有停
+        uint64_t session_epoch = 0;
+        if (ipc_armed()) {
 #if !defined(_WIN32)
-        const bool retry = ipc_armed();
-        const uint64_t session_epoch = ipc_session_epoch();
+          session_epoch = ipc_session_epoch();
+#else
+          session_epoch = 1;  // Windows 的 ipc 沒有場次世代號，等待期間直接看 ipc_armed()
+#endif
+        }
         uint32_t failures = 0;
         for (;;) {
           std::unique_ptr<linux_vr_dual_device_t> device;
@@ -1917,8 +1940,9 @@ namespace platf::linux_vr {
             ++forced_open_failures_;
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf fail_open: treating encoder open " << forced_open_failures_ << '/'
                                << dual_test_.fail_open << " as failed";
+            open_failed_eye_ = 1;  // 假裝的一律算第二張卡那一個，才驗得到改一張卡重開
           } else {
-            device = open_dual_device_once(config);
+            device = open_dual_device_once(config, second_gpu_bad);
           }
           if (device) {
             if (failures > 0) {
@@ -1927,11 +1951,28 @@ namespace platf::linux_vr {
             return device;
           }
           failures++;
-          if (!retry || !viple_vr::dual_capture_open_retry_should_continue(failures)) {
-            if (retry) {
-              BOOST_LOG(error) << "[VIPLE-VR-DUAL] could not open the two encoders after " << failures << " attempts; ending this stream";
-            }
+          if (session_epoch == 0 && !wait_capture_started()) {
             return nullptr;
+          }
+          if (!viple_vr::dual_capture_open_retry_should_continue(failures)) {
+            BOOST_LOG(error) << "[VIPLE-VR-DUAL] could not open the two encoders after " << failures << " attempts; trying both on the first GPU";
+            device = open_dual_device_once(config, true);
+            if (!device) {
+              BOOST_LOG(error) << "[VIPLE-VR-DUAL] the first GPU cannot open both encoders either; ending this stream";
+              return nullptr;
+            }
+            if (open_failed_eye_ != 1) {
+              // 開不起來的是第一張卡那一個，現在又好了（編碼器暫時被占用）：不是第二張卡的錯，不記、不重開。
+              // 右眼等擷取環來了照常搬去第二張卡（apply_eye）
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] the encoder on the first GPU works again; keeping two GPUs";
+              return device;
+            }
+            std::lock_guard lock(g_encoder_failure_mu);
+            g_encoder_failure = "the encoder on the second GPU could not be opened after " + std::to_string(failures) + " attempts";
+            if (forced_open_failures_ > 0) {
+              g_encoder_failure += " (development fault injection: dual-test.conf fail_open)";  // 這一句讓相容紀錄不記（failure_injected）
+            }
+            return device;
           }
           const uint64_t delay_ms = viple_vr::dual_capture_open_retry_delay_ms(failures);
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] opening the two encoders failed (attempt " << failures << '/' << viple_vr::kDualCaptureOpenMaxAttempts
@@ -1945,14 +1986,20 @@ namespace platf::linux_vr {
             return nullptr;
           }
         }
-#else
-        return open_dual_device_once(config);
-#endif
       }
 
-#if !defined(_WIN32)
+      // capture() 開始跑了沒。真的串流裡，編碼執行緒一拿到 display 就開編碼器，擷取執行緒還在配影像、晚一點才進 capture()；
+      // 第一次失敗剛好落在這段空檔時不可以當成編碼器探測而整場停掉，所以沒開始就等一下再看。探測失敗時最多多花這 200 ms
+      bool wait_capture_started() {
+        for (int i = 0; i < 20 && !capture_started_.load(); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return capture_started_.load();
+      }
+
       // §VR-CAP-RETRY：重試之間的等待。等 delay_ms，切成 kRetryWaitSliceMs 一片；回傳收場原因（nullptr＝等滿了，可以再試）。
-      //   - VR 場次結束：ipc 的場次世代號變了（條件變數，disarm 時立刻叫醒）；
+      // session_epoch＝0 時不看場次（還沒 arm）。
+      //   - VR 場次結束：Linux 是 ipc 的場次世代號變了（條件變數，disarm 時立刻叫醒）；Windows 每片看一次 ipc_armed()；
       //   - 擷取執行緒結束：capture() 返回時設的旗標（每片檢查一次）；
       //   - 串流收場：只有擷取執行緒自己看得到（push(nullptr, false) 回 false），所以只在傳了 push 時檢查。
       const char *wait_retry_or_end(uint64_t session_epoch, uint64_t delay_ms, const push_captured_image_cb_t *push) {
@@ -1969,19 +2016,30 @@ namespace platf::linux_vr {
             return nullptr;
           }
           const auto slice = std::min<std::chrono::steady_clock::duration>(deadline - now, std::chrono::milliseconds(viple_vr::kRetryWaitSliceMs));
+          if (session_epoch == 0) {
+            std::this_thread::sleep_for(slice);
+            continue;
+          }
+#if !defined(_WIN32)
           if (ipc_wait_session_change(session_epoch, std::chrono::duration_cast<std::chrono::milliseconds>(slice) + std::chrono::milliseconds(1))) {
             return "VR session ended";
           }
+#else
+          std::this_thread::sleep_for(slice);
+          if (!ipc_armed()) {
+            return "VR session ended";
+          }
+#endif
         }
       }
-#endif
 
       // capture() 返回（任何原因）時通知還在重試開編碼器的編碼執行緒（它每 50 ms 看一次）
       void note_capture_ended() {
         capture_ended_.store(true);
       }
 
-      std::unique_ptr<linux_vr_dual_device_t> open_dual_device_once(const video::config_t &config) {
+      // both_on_first：右眼也開在左眼那張卡（第二張卡的編碼器開不起來時的退路）
+      std::unique_ptr<linux_vr_dual_device_t> open_dual_device_once(const video::config_t &config, bool both_on_first = false) {
         auto device = std::make_unique<linux_vr_dual_device_t>();
         device->test = dual_test_;
         device->ptx = ptx_beside_executable();
@@ -2026,9 +2084,13 @@ namespace platf::linux_vr {
             }
           }
         }
+        if (both_on_first) {
+          want[1] = want[0];
+        }
         for (int i = 0; i < 2; ++i) {
           device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
           if (!device->open_eye(i, want[i])) {
+            open_failed_eye_ = i;
             return nullptr;
           }
         }
@@ -2800,7 +2862,9 @@ namespace platf::linux_vr {
       bool dual_ = false;
       DualTest dual_test_;
       int forced_open_failures_ = 0;  ///< §VR-CAP-RETRY：dual-test.conf fail_open 已經假裝失敗幾次
+      int open_failed_eye_ = -1;  ///< §DUAL-RULES：最近一次開兩眼編碼器是哪一眼失敗（只有編碼執行緒用）
       std::atomic<bool> capture_ended_ {false};  ///< §VR-CAP-RETRY：capture() 已經返回
+      std::atomic<bool> capture_started_ {false};  ///< §DUAL-RULES：capture() 跑過＝這是真的串流，不是編碼器探測
       DualConn dual_conn_[kMaxConns];
       DualMode dual_mode_ = DualMode::Pattern;
       int dual_src_[2] = {-1, -1};  ///< 左、右眼的來源連線（Sbs、Mono 時兩個相同）
@@ -2849,6 +2913,22 @@ namespace platf::linux_vr {
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] display " << config.width << "x" << config.height
                     << " fps=" << config.framerate << " kbps=" << config.bitrate;
     return std::make_shared<display_linux_vr_t>(config);
+  }
+
+  bool dual_encoder_failure(std::string *why) {
+    std::lock_guard lock(g_encoder_failure_mu);
+    if (g_encoder_failure.empty()) {
+      return false;
+    }
+    if (why) {
+      *why = g_encoder_failure;
+    }
+    return true;
+  }
+
+  void reset_dual_encoder_failure() {
+    std::lock_guard lock(g_encoder_failure_mu);
+    g_encoder_failure.clear();
   }
 
   bool is_linux_vr_display(const display_t &disp) {

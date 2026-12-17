@@ -671,6 +671,20 @@ void bq_start() {  // 第一次在第二張卡錄製時呼叫（持有鎖）
 }
 void bq_stop() {
   if (!g.bq) return;
+  if (g.bq_on && g.b_gone) {
+    // §DUAL-BFAIL：B 壞掉時 worker 也可能卡在驅動裡，收場不可以無限等。等不到就把執行緒與佇列留給行程結束
+    const uint64_t pos = bq_pos(), t0 = now_ns();
+    { std::lock_guard ql(g.bq->mu); g.bq->publish(); }
+    while (g.bq->tail.load(std::memory_order_acquire) < pos && now_ns() - t0 < 2000000000ull) usleep(1000);
+    if (g.bq->tail.load(std::memory_order_acquire) < pos) {
+      logf("[VIPLE-DUAL-BFAIL] 收場：第二張卡的錄製執行緒 2 秒沒有做完，留給行程結束");
+      g.bq->th.detach();
+      g.bq_on = false;
+      g.B = g.Br;
+      g.bq = nullptr;
+      return;
+    }
+  }
   if (g.bq_on) g.bq->wait(bq_pos());
   g.bq->quit = 1;
   vos::futex_wake((int *) &g.bq->sleeping);

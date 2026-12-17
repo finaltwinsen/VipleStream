@@ -175,6 +175,6 @@ TEST(VrCompatOutcome, ComputeMeanFps) {
   o.pair = vc::pair_e::single;
   EXPECT_NE(vc::format_outcome(o).find("fps=144.0"), std::string::npos);
 
-  o.single_fps = 70.24;
-  EXPECT_NE(vc::format_outcome(o).find(" pair=single single=70.2"), std::string::npos);
+  // §DUAL-RULES：不再記單卡基準幀率
+  EXPECT_EQ(vc::format_outcome(o).find(" single="), std::string::npos);
 }

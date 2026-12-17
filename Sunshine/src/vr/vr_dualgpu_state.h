@@ -11,8 +11,8 @@
  * 這個檔只用標準函式庫與 nlohmann::json，不碰 log：server 與 tests/linux_vr 都直接 include。
  *
  * §VR-COMPAT（2026-12-09）：失敗紀錄改由相容性紀錄 vr_compat_state.json 管（vr_compat_store.h，以 appid＋Steam buildid 記
- * 每一步的結果）。server 啟動時把這個舊檔併過去並改名成 .migrated；server 不再寫這個檔。下面的讀寫函式留給移轉（load_state）
- * 與既有的測試；故障注入與第二條擷取停送的判斷照舊在這裡。
+ * 每一步的結果）。server 啟動時把這個舊檔改名成 .migrated（§DUAL-RULES 起內容不再併過去），不再讀寫它；下面的讀寫函式只剩
+ * 既有的測試在用。故障注入與第二條擷取停送的判斷照舊在這裡。
  */
 #pragma once
 
@@ -268,6 +268,10 @@ namespace vr::dualgpu {
   // ── 開發用的故障注入（sunshine.conf 的 vr_dual_gpu_dev_fault；正式使用不要設）────────
   //   degrade:<秒>  layer 分眼開始後 <秒> 秒自己停分眼（驗「畫面不斷、兩條擷取都轉到第一張卡」）
   //   stall:<秒>    layer 分眼開始後 <秒> 秒停止送擷取幀（驗「擷取連線 2 秒沒有幀」的後備判斷）
+  //   badeye:<秒>   分眼開始後 <秒> 秒起，第二張卡的右眼每 3 筆 draw 少 1 筆（驗 §DUAL-VERIFY 抓得到第二張卡畫錯、畫面不斷）
+  //   stale:<秒>    分眼開始後 <秒> 秒起，核對時第一張卡的右眼每 3 筆 draw 少 1 筆（頭盔的畫面不受影響；驗不會誤判成第二張卡畫錯）
+  //   blost:<秒>    §DUAL-BFAIL：第二張卡的提交與等待從那時起都回裝置遺失（驗「不等第二張卡、第一張卡當場接手」）
+  //   bhang:<秒>    §DUAL-BFAIL：第二張卡有一筆永遠做不完；balloc:<秒>  在第二張卡配置記憶體都失敗
   //   gpu:<秒>      server 在 ACTIVE 之後 <秒> 秒當成第二張卡收到一個 Xid（不真的讓驅動出錯）
 
   struct dev_fault_t {
@@ -275,6 +279,11 @@ namespace vr::dualgpu {
       none,
       degrade,
       stall,
+      badeye,
+      stale,
+      blost,
+      bhang,
+      balloc,
       gpu,
     } kind = kind_e::none;
 
@@ -299,6 +308,16 @@ namespace vr::dualgpu {
       f.kind = dev_fault_t::kind_e::degrade;
     } else if (name == "stall") {
       f.kind = dev_fault_t::kind_e::stall;
+    } else if (name == "badeye") {
+      f.kind = dev_fault_t::kind_e::badeye;
+    } else if (name == "stale") {
+      f.kind = dev_fault_t::kind_e::stale;
+    } else if (name == "blost") {
+      f.kind = dev_fault_t::kind_e::blost;
+    } else if (name == "bhang") {
+      f.kind = dev_fault_t::kind_e::bhang;
+    } else if (name == "balloc") {
+      f.kind = dev_fault_t::kind_e::balloc;
     } else if (name == "gpu") {
       f.kind = dev_fault_t::kind_e::gpu;
     } else {
@@ -308,13 +327,23 @@ namespace vr::dualgpu {
     return f;
   }
 
-  /// layer 那一邊的注入（degrade／stall）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>
+  /// layer 那一邊的注入（degrade／stall／badeye／stale／blost／bhang／balloc）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>
   inline std::string dev_fault_layer_line(const dev_fault_t &f) {
     if (f.kind == dev_fault_t::kind_e::degrade) {
       return "VIPLE_MIRROR_DEV_FAULT=degrade:" + std::to_string(f.after_s) + "\n";
     }
     if (f.kind == dev_fault_t::kind_e::stall) {
       return "VIPLE_MIRROR_DEV_FAULT=stall:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::badeye) {
+      return "VIPLE_MIRROR_DEV_FAULT=badeye:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::stale) {
+      return "VIPLE_MIRROR_DEV_FAULT=stale:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::blost || f.kind == dev_fault_t::kind_e::bhang || f.kind == dev_fault_t::kind_e::balloc) {
+      const char *n = f.kind == dev_fault_t::kind_e::blost ? "blost" : f.kind == dev_fault_t::kind_e::bhang ? "bhang" : "balloc";
+      return std::string("VIPLE_MIRROR_DEV_FAULT=") + n + ':' + std::to_string(f.after_s) + "\n";
     }
     return {};
   }
@@ -329,17 +358,14 @@ namespace vr::dualgpu {
   /// 另一眼（第一張卡）最近一幀在這個時間內才算「還在送」
   inline constexpr int64_t kCaptureOtherFreshMs = 500;
 
-  /// 遊戲行程還在、這一眼已經穩定送了 8 秒以上、已經超過 2 秒沒有新的幀，而且另一眼還在送 → true。
+  /// 遊戲行程還在、這一眼已經穩定送了 8 秒以上、已經超過 2 秒沒有新的幀，而且另一眼還在送 → true（第二張卡那一眼單獨停了）。
   /// age_ms 是 capture_frame_age_ms()、streamed_ms 是 capture_streamed_ms()（-1＝還沒收到過）；
-  /// other_age_ms 是第一張卡那一眼的 capture_frame_age_ms()。兩眼一起停（遊戲中途的載入畫面、遊戲自己暫停送幀）
-  /// 是遊戲的行為，不是第二張卡卡住，不能記成失敗（記了下一場這款遊戲就只用一張卡）。
-  /// 但第二張卡卡死時遊戲常整個等在它的 fence 上、兩眼一起停：兩眼都停超過這麼久就還是當成第二張卡出錯
-  /// （正常的載入畫面停送遠短於此；真的卡這麼久，這一場也已經沒法玩）
-  inline constexpr int64_t kCaptureBothStallMs = 30000;
+  /// other_age_ms 是第一張卡那一眼的 capture_frame_age_ms()。兩眼一起停不在這裡判：多半是遊戲在載入，分不出是不是第二張卡的錯，
+  /// 由 vr_compat_health.h 的 judge_frames_stalled() 以 kBothEyesIdleMs 判一次（§DUAL-RULES；原本這裡另有一個 30 秒，
+  /// 兩處各判一次，而且會把遊戲自己停住記成第二張卡出錯）。
   inline bool capture_stalled(bool game_alive, int64_t age_ms, int64_t streamed_ms, int64_t other_age_ms) {
     const bool other_alive = other_age_ms >= 0 && other_age_ms < kCaptureOtherFreshMs;
-    const int64_t limit = other_alive ? kCaptureStallMs : kCaptureBothStallMs;
-    return game_alive && streamed_ms >= kCaptureWarmupMs && age_ms >= limit;
+    return game_alive && other_alive && streamed_ms >= kCaptureWarmupMs && age_ms >= kCaptureStallMs;
   }
 
 }  // namespace vr::dualgpu

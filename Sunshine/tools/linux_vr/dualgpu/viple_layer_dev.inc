@@ -74,6 +74,7 @@ struct S1bCapJob {
   uint64_t tick;
   uint32_t slot;
   VkFence fen;
+  bool on_b;  // fence 是哪張卡的（送出當時的；停分眼之後右眼也在第一張卡）
 };
 
 struct HalfSnap {

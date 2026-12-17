@@ -207,10 +207,8 @@ namespace vr {
     /// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走「我們的 OpenXR runtime＋CUDA 編碼」，不經 SteamVR（只在 host 內部用，不上線）。
     /// /launch 協商時決定一次（vr/vr_win_runtime_policy.h），RTSP 選 display 與編排器選流程都讀這個值。Linux 永遠是 false
     bool win_runtime = false;
-    /// §VR-COMPAT（2026-12-10）：這一場協商出來的「依效能退回單卡」開關（vr_compat_perf_fallback 與 client vrDualGpu 合併結果）
-    bool perf_fallback = false;
-    /// §VR-DUALGPU（2026-12-10）：這一場允許不在清單／kGames 的遊戲嘗試（vr_dual_gpu_try_unlisted 或 client vrDualGpu=on）
-    bool allow_unlisted_profile = false;
+    /// 只有開發開關 vr_dual_eye 讓 dual_eye 成立（client 沒有選「啟用」）：沒有已知設定的遊戲不放 layer（select_layer_profile 的 known_only）
+    bool dual_dev_only = false;
     /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=on 且也提了兩路解碼，但這一場沒走成一卡一眼時的原因代碼
     /// （VIPLE_VR_DUAL_UNAVAIL_*）；nullopt＝不送 NOTICE 7（client 不是 on、已走成一卡一眼、或 client 沒提兩路解碼）
     std::optional<uint8_t> dual_gpu_unavailable_reason;

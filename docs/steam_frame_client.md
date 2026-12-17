@@ -808,7 +808,7 @@ bash ~/frame-poc-collect.sh --with-app-probes --samples ~/samples
 | 項目 | 結果 |
 |---|---|
 | 平台 | SteamOS 0.3.0（variant vr）、kernel 6.18 aarch64、帳號 `steamos`（群組 video、render、input）；Turnip Adreno 750（Mesa 26.x）；gamescope 3.16.28，socket `gamescope-0`；面板 4320×2160，SteamVR 預設 120 Hz（另有 108／96／90／80／72） |
-| PoC-0 | **通過**。iris stateful 解碼器 `/dev/video-dec0`（→ video22），沙箱內（`--device=all`）可用。H.264（到 level 6.0）、HEVC、VP9；**沒有 AV1**（L1 的 AV1 選項在 Frame 上不存在；2026-12-02 更新：SteamOS 0.5.11／kernel 7.2 起已列 `AV01`，見 §VR-AV1）。capture 格式 NV12、NV21、Q08C（UBWC）、AB24。編碼器在 `/dev/video-enc0` |
+| PoC-0 | **通過**。iris stateful 解碼器 `/dev/video-dec0`（→ video22），沙箱內（`--device=all`）可用。H.264（到 level 6.0）、HEVC、VP9；**沒有 AV1**（L1 的 AV1 選項在 Frame 上不存在；2026-12-02 更新：SteamOS 0.5.11／kernel 7.2 起已列 `AV01`，2.1.28 起一張卡的 VR 預設就用它，見 §VR-AV1）。capture 格式 NV12、NV21、Q08C（UBWC）、AB24。編碼器在 `/dev/video-enc0` |
 | decode-bench（`hevc_v4l2m2m`，`--fps 90`） | 輸出 DRM_PRIME、線性 NV12（modifier 0）。VR 3456×1728：p50 4.50、p95 4.96、**p99 5.60 ms**、0 錯誤、`ptsMismatch=0`（G-rc 門檻 < 11 ms；靜態桌面樣本）。1080p：p99 約 3.2 ms。軟體解碼 3456×1728 只有 49 fps，PCVR 一定要硬解 |
 | v4l2-probe header-test | H.264／HEVC `out=immediate`，首幀約 1.6–1.8 ms，EXPBUF 可用 |
 | iris 對破損的反應（PoC-3b 一部分） | 掉參考幀、送破損幀、連發 IDR（最密 0.2 s）、扣住 8/10 張 capture buffer：iris 只把受影響的幀標 `errFlag`、繼續出幀，**從不卡住**。唯一會卡的是參數集改變的 IDR（§7.5） |
@@ -2225,7 +2225,16 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 
 **AV1 硬體解碼（§VR-AV1，2026-12-02）**
 
-> **2.0.415 起 VR 停用 AV1**：丟一張救不回來的畫面之後，頭盔的 AV1 解碼器恢復不了，畫面會一直花到場次結束（`docs/TODO.md` §VR-AV1-LOSS）。這一節記錄的是 AV1 解碼與碼率的量測，重新啟用前 VR 一律用 HEVC；下面寫「VR 優先 AV1」的地方都以這一段為準。
+> **2.1.28 起一張卡的 VR 預設用 AV1（§VR-AV1-DEFAULT）**：Windows 主機、負責編碼的是有 AV1 編碼器的 NVIDIA 卡、頭盔 client 是
+> 2.1.28 以後。雙顯卡（一卡一眼）、Linux 主機、AMD／Intel 編碼的主機照舊 HEVC。要改回 HEVC：client 的「影像編碼」選 HEVC、
+> 主機網頁的「AV1 Support」選停用，或設定檔 `vr_av1 = disabled`（條件在 `Sunshine/src/vr/vr_av1_policy.h`）。
+>
+> 2.0.415～2.1.27 的 VR 預設不用 AV1：丟一張救不回來的畫面之後，頭盔的 AV1 解碼器恢復不了，畫面會一直花到場次結束。之後
+> client 在丟幀後停送到關鍵幀並核對解碼輸出、主機縮短關鍵幀的間隔，12-14 配戴 16 分鐘丟包造成的停頓最長 45 ms。
+>
+> 還沒解決的是頭盔的 AV1 解碼器偶爾自己卡約 200 ms（合計約 41.5 分鐘 12 次，HEVC 約 53 分鐘 0 次，跟丟包無關），根因還沒查。
+> client 會丟掉堆積直接等關鍵幀，並把這一場的次數記在 `VrDecStallStats`（`moonlight-qt/app/streaming/vr/vrdecstall.h`；
+> log 是 `[VIPLE-VR-LOSS] decoder stall: no output for …`）。
 
 - **平台事實**：頭盔 2026-12-02 更新到 SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）之後，iris 解碼器
   `/dev/video-dec0` 的 OUTPUT 格式多了 `AV01`（stateful、Main、level 6.1、capture NV12/Q08C/P010/Q10C）；
@@ -2245,6 +2254,7 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
   SVT-AV1 的一般 B-frame 串流有零星 driver decode error；VR 走 NVENC 的 low-delay P，不受影響。
 - **client/server 行為**：VR 的「自動」在頭盔有 AV1 硬解時優先 AV1，沒有就 HEVC（再沒有才 H.264）；AV1 只接受硬解，
   不讓 2880x1440@90 落到軟體。舊 client／舊 server 的 `vrCodecs` 沒有 AV1 位元，協商照舊走 HEVC。
+  開了 VR 10-bit（`--vr-10bit`，頭盔以外的 client）而且拿得到 HEVC Main10 時不用 AV1：主機的 AV1 一律 8-bit。
 - **同解析度解碼對照（2880x1440@90、low-delay P、同一段 testsrc2）**：HEVC `hevc_v4l2m2m` p50 1.44／p95 1.77／p99 5.57 ms；
   AV1 `av1_v4l2m2m` p50 1.97／p95 2.41／p99 5.05 ms。兩者都遠低於 90 Hz 的 11.1 ms 預算；AV1 的 p50 約慢 0.5 ms，
   樣本由不同編碼器產生，只當量級參考。

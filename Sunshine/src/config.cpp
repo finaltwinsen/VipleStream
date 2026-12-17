@@ -213,21 +213,6 @@ namespace config {
       return true;
     }
 
-    // §VR-COMPAT：vr_compat_perf_fallback＝auto（預設）｜enabled｜disabled
-    ::vr::compat::perf_fallback_mode_e compat_perf_fallback_from_view(const std::string_view value, const std::string_view key) {
-      if (value == "auto"sv) {
-        return ::vr::compat::perf_fallback_mode_e::automatic;
-      }
-      if (value == "enabled"sv) {
-        return ::vr::compat::perf_fallback_mode_e::enabled;
-      }
-      if (value == "disabled"sv) {
-        return ::vr::compat::perf_fallback_mode_e::disabled;
-      }
-      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: auto, enabled, disabled. Falling back to 'auto'", key, value));
-      return ::vr::compat::perf_fallback_mode_e::automatic;
-    }
-
     vr_t::multilink_e multilink_from_view(const std::string_view value, const std::string_view key) {
       if (value == "disabled"sv) {
         return vr_t::multilink_e::disabled;
@@ -315,6 +300,15 @@ namespace config {
       }
       warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: auto, disabled. Falling back to 'auto'", key, value));
       return vr_t::game_mv_e::automatic;
+    }
+
+    /// §VR-AV1-DEFAULT：vr_av1＝auto｜enabled｜disabled（舊設定檔的 true／yes／on／1 等寫法照舊認得；值寫錯警告並用 auto）
+    ::vr::av1_mode_e av1_mode_from_view(const std::string_view value, const std::string_view key) {
+      if (const auto mode = ::vr::av1_mode_from_string(value)) {
+        return *mode;
+      }
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: auto, enabled, disabled. Falling back to '{}'", key, value, ::vr::av1_mode_name(::vr::av1_mode_default)));
+      return ::vr::av1_mode_default;
     }
 
     /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜wave（值寫錯警告並用預設的 idr_hold）
@@ -1846,15 +1840,11 @@ namespace config {
     vr_opt::int_strict_f(vars, "vr_edge_hold_ms", vr.edge_hold_ms, 4, 30, true);  // §VR-EDGE-HOLD（0＝關）
     generic_f(vars, "vr_multilink", vr.multilink, vr_opt::multilink_from_view);
     string_f(vars, "vr_multilink_fault", vr.multilink_fault);
-    // §VR-AV1-LOSS：開發用，預設關（見 vr/vr_av1_policy.h）
-    vr_opt::bool_strict_f(vars, "vr_av1", vr.av1);
+    generic_f(vars, "vr_av1", vr.av1, vr_opt::av1_mode_from_view);  // §VR-AV1-DEFAULT：預設 auto（見 vr/vr_av1_policy.h）
     generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
     vr_opt::bool_strict_f(vars, "vr_dual_eye", vr.dual_eye);  // §VR-DUAL-EYE：開發用，預設關
     generic_f(vars, "vr_dual_gpu", vr.dual_gpu_auto, vr_opt::dual_gpu_from_view);  // §VR-DUALGPU：預設 auto
-    vr_opt::bool_strict_f(vars, "vr_dual_gpu_try_unlisted", vr.dual_gpu_try_unlisted);  // §VR-DUALGPU：預設關
     string_f(vars, "vr_dual_gpu_dev_fault", vr.dual_gpu_dev_fault);  // §VR-DUALGPU B5：開發用，預設空
-    vr_opt::bool_strict_f(vars, "vr_compat_record_baseline", vr.compat_record_baseline);  // §VR-COMPAT：預設開
-    generic_f(vars, "vr_compat_perf_fallback", vr.compat_perf_fallback, vr_opt::compat_perf_fallback_from_view);  // §VR-COMPAT：預設 auto
     // §VR-DUAL-CONSIST：兩眼一致性檢查的門檻（預設值見 vr/vr_dual_consist.h）
     double_f(vars, "vr_dual_consist_min_ratio", vr.dual_consist_min_ratio);
     double_f(vars, "vr_dual_consist_min_corr", vr.dual_consist_min_corr);

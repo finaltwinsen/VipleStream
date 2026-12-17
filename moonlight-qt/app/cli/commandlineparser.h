@@ -21,6 +21,8 @@ public:
         FrucOfflineRequested,
         // VipleStream — 頭盔提示框圖片離線預覽（dev-only）。
         XrToastPreviewRequested,
+        // VipleStream — 頭盔「串流狀態」面板離線預覽（dev-only）。
+        XrStatusPreviewRequested,
         // VipleStream 2.0 §SF-PROBE（M2a）— Steam Frame 探測動作。main.cpp 在
         // QGuiApplication 之前就以 QCoreApplication 派發（見 earlyProbeAction），
         // 一般（QGuiApplication）路徑不會看到這三個值。
@@ -215,6 +217,19 @@ public:
 private:
     QString m_OutPath;
     QString m_Text;
+};
+
+// 開發用（dev-only）：把頭盔「串流狀態」面板（§VR-HUD）的各種狀態 × 每一個語系畫成 PNG，並回報有沒有放不下的。
+// 用法：viplestream xr-status-preview <輸出目錄>。結束碼：0 全部放得下、1 有放不下的、2 讀檔或存檔失敗
+class XrStatusPreviewCommandLineParser
+{
+public:
+    void parse(const QStringList &args);
+
+    QString outDir() const { return m_OutDir; }
+
+private:
+    QString m_OutDir;
 };
 
 // VipleStream 2.0 §SF-PROBE（M2a）— Steam Frame 探測動作的命令列（dev）。

@@ -2311,6 +2311,7 @@
       "paths": [
         "Sunshine/tools/win_vr/vr_pkg_pins.json",
         "Sunshine/tools/win_vr/Stage-VipleVrRuntime.ps1",
+        "Sunshine/tools/win_vr/dxvk/Build-Dxvk.ps1",
         "Sunshine/cmake/compile_definitions/windows.cmake",
         "Sunshine/src/vr/vr_win_runtime_policy.h"
       ],
@@ -2322,7 +2323,7 @@
       "match": {
         "status": "release asset (unmodified upstream x64 DLLs)"
       },
-      "provenance": "GitHub release tarball＋SHA256 固定於 vr_pkg_pins.json（40565b4a…e608）；vr/dxvk/ 附 zlib LICENSE 與 SOURCE.txt",
+      "provenance": "GitHub release tarball＋SHA256 固定於 vr_pkg_pins.json（40565b4a…e608）；vr/dxvk/ 附 zlib LICENSE 與 SOURCE.txt。CMake 選項 VIPLE_DXVK_SELF_BUILD=ON（預設 OFF）時改用 Build-Dxvk.ps1 從同一個 commit＋dxvk.patch 建置的 3.1.1-viple1，來源與 5 個子模組、meson 的 SHA256 在 pins 的 dxvk_viple",
       "license": "Zlib",
       "runs_on": [
         "server-win"
@@ -2342,7 +2343,11 @@
           }
         ]
       },
-      "purl": "pkg:github/doitsujin/dxvk@v3.1.1"
+      "purl": "pkg:github/doitsujin/dxvk@v3.1.1",
+      "delta": {
+        "patch": "docs/third_party/patches/dxvk.patch",
+        "summary": "只在 VIPLE_DXVK_SELF_BUILD=ON 的套件裡。原生 Windows 上讓同一個行程的另一個 D3D11 裝置開得了共用貼圖：行程內的對照表（KMT 與 NT handle）、行程內的 keyed mutex、匯入失敗時回錯誤而不當掉；版本字串 3.1.1-viple1"
+      }
     },
     {
       "id": "headset-openxr-loader",

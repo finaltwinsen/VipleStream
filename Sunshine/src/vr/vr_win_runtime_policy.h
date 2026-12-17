@@ -11,10 +11,10 @@
  *
  * ── 遊戲表與自動設定檔（resolve_game）──
  *   - kGames 是人工覆寫表（find_game 只查這張表），表上有寫一律優先。
- *   - 不在表上的遊戲，只有 vr_dual_gpu_try_unlisted = enabled（allow_auto=true）時才由 Steam 安裝目錄自動探測設定檔
+ *   - 不在表上的遊戲，這一場真的會用到這條路時（allow_auto=true，見 vr_dualgpu_negotiate.h）才由 Steam 安裝目錄自動探測設定檔
  *     （vr_win_game_probe.h）：找實際 exe 目錄／主檔名（搭配 Steam appinfo.vdf 或 Unity／Unreal／OpenVR／OpenXR）、
  *     掃 PE 匯入表判繪圖 API（D3D12 拒絕、Vulkan-only 免 DXVK、D3D11／未知放 DXVK 且 hide_nvidia_gpu=false）、
- *     擋下反作弊與遊戲自帶的 d3d11／dxgi／dxvk.conf、支援 OpenXR 原生遊戲（不需 OpenComposite，純 Vulkan 暫拒）。
+ *     擋下反作弊與遊戲自帶的 d3d11／dxgi／dxvk.conf、支援 OpenXR 原生遊戲（不需 OpenComposite；純 Vulkan 的也不放 DXVK）。
  *     失敗時透過相容性階梯（docs/specs/vr_compat_ladder.md）以 (appid, buildid) 記錄並退回 SteamVR。
  *
  * 編碼格式（§VR-WIN-AV1，2026-12-09）：8-bit HEVC，或協商成 AV1 且編碼卡（runtime 預設交給遊戲的那張）的 NVENC 有 AV1 時出 AV1。
@@ -95,11 +95,6 @@ namespace vr::win_runtime {
     return std::nullopt;
   }
 
-  /// resolve_game 的 allow_auto：遊戲在一卡一眼白名單、vr_dual_gpu_try_unlisted 開著、或 client 選了 on 時成立
-  inline bool allow_auto_profile(bool dual_listed, bool try_unlisted, bool client_on) {
-    return dual_listed || try_unlisted || client_on;
-  }
-
   // ── 遊戲表 ───────────────────────────────────────────────────────────────
 
   /// runtime 的 D3D11 只接 DXVK：D3D11／OpenVR 的遊戲一定要 dxvk=true。不在表上的遊戲不走這條路（照舊 SteamVR）。
@@ -117,34 +112,9 @@ namespace vr::win_runtime {
     // Unity、OpenVR、D3D11。12-08 host 經 Steam＋DXVK＋OpenComposite＋viple_openxr.dll 實測出畫面（temp/agents/1208/w3/FINDINGS.md）；
     // exe 是安裝目錄下的 pong_waves_vr.exe
     {488310, "Eleven Table Tennis", true, false, "", "pong_waves_vr"},
-    // Unity、OpenXR 原生、Vulkan。12-16 host 單卡經 viple_openxr.dll 實測 143～144 fps。自動探測把「OpenXR＋Vulkan」一律拒絕
-    //（別的遊戲沒驗過），所以列在這裡：不放 DXVK、不放 OpenComposite。這裡只管走不走 runtime，一卡一眼另看白名單
+    // Unity、OpenXR 原生、Vulkan。12-16 host 單卡經 viple_openxr.dll 實測 143～144 fps。不放 DXVK、不放 OpenComposite
     {2482940, "Little Nightmares VR", false, false, "", "Little Nightmares VR", true},
   };
-
-  /// 已知無法走 Windows runtime 路徑的遊戲拒絕清單（appid → 理由），resolve_game 遇到直接回 reject_reason
-  struct rejected_game_t {
-    uint32_t steam_appid;
-    const char *name;
-    const char *reason;
-  };
-
-  inline constexpr rejected_game_t kRejectedGames[] = {
-    // Half-Life: Alyx：Source 2 不用我們放的 DXVK D3D11（OpenComposite 中止，XR_ERROR_GRAPHICS_DEVICE_INVALID）；之後可研究 -vulkan
-    {546560, "Half-Life: Alyx", "Source 2 does not use DXVK D3D11"},
-  };
-
-  inline const rejected_game_t *find_rejected_game(uint32_t steam_appid) {
-    if (steam_appid == 0) {
-      return nullptr;
-    }
-    for (const rejected_game_t &r : kRejectedGames) {
-      if (r.steam_appid == steam_appid) {
-        return &r;
-      }
-    }
-    return nullptr;
-  }
 
   /// DXVK 在 exe 旁寫的兩個 log 的檔名（DXVK_LOG_PATH 沒設時寫在工作目錄，Steam 開的遊戲＝exe 所在目錄）。
   /// 不用 DXVK 或沒填 exe_stem 的遊戲回空。exe_stem 含路徑字元時也回空（防表寫錯）
@@ -188,6 +158,7 @@ namespace vr::win_runtime {
     bool openvr = true;
     bool openxr = false;
     std::string reject_reason;  ///< probe 拒絕或沒建檔的原因（空＝沒有）
+    uint8_t reject_code = 0;  ///< 同上，給頭盔看的代碼（VIPLE_VR_DUAL_UNAVAIL_*）
 
     resolved_game_t() = default;
 
@@ -212,6 +183,7 @@ namespace vr::win_runtime {
         openvr = o.openvr;
         openxr = o.openxr;
         reject_reason = o.reject_reason;
+        reject_code = o.reject_code;
         rebind();
       }
       return *this;
@@ -230,6 +202,7 @@ namespace vr::win_runtime {
         openvr = o.openvr;
         openxr = o.openxr;
         reject_reason = std::move(o.reject_reason);
+        reject_code = o.reject_code;
         rebind();
       }
       return *this;
@@ -257,17 +230,12 @@ namespace vr::win_runtime {
 
   using probe_fn = std::function<win_game_probe::result_t(const std::filesystem::path &)>;
 
-  /// 先查人工覆寫表 kGames 與拒絕清單 kRejectedGames；都不在且 allow_auto=true 時，用 probe 從 Steam 安裝目錄建自動設定檔。
+  /// 先查人工覆寫表 kGames；不在表上且 allow_auto=true 時，用 probe 從 Steam 安裝目錄建自動設定檔。
   inline resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto, const probe_fn &probe) {
     resolved_game_t out;
     if (const game_t *g = find_game(steam_appid)) {
       out.table = g;
       out.from_table = true;
-      return out;
-    }
-    if (const rejected_game_t *rej = find_rejected_game(steam_appid)) {
-      out.name = rej->name ? rej->name : "";
-      out.reject_reason = rej->reason ? rej->reason : "excluded from Windows runtime path";
       return out;
     }
     if (!allow_auto || steam_appid == 0 || install_dir.empty() || !probe) {
@@ -280,6 +248,7 @@ namespace vr::win_runtime {
     out.openxr = pr.openxr;
     if (!pr.ok) {
       out.reject_reason = pr.reason;
+      out.reject_code = pr.code;
       return out;
     }
     out.name = pr.exe_stem;
@@ -677,7 +646,7 @@ namespace vr::win_runtime {
       case wait_fail_e::game_exited:
         return "the game exited before its runtime connected";
       case wait_fail_e::runtime_not_connected:
-        return "the game is running but the runtime did not connect";
+        return "the game opened but did not enter VR; it may need to be operated on the host desktop first";
     }
     return "?";
   }
@@ -697,6 +666,7 @@ namespace vr::win_runtime {
     bool dual_eye = false;  ///< §VR-WIN-DUAL：一卡一眼（要 HEVC；隨附檔要含 layer，assets_ok 由呼叫端以 want_layer 查）
     const game_t *game = nullptr;  ///< find_game(steam_appid) 或 resolve_game(...)
     std::string game_why;  ///< 自動設定檔被拒時的原因（空＝照舊未列在遊戲表）
+    uint8_t game_code = 0;  ///< 同上的代碼（resolved_game_t::reject_code）
     bool assets_ok = false;
     std::string assets_why;
     bool ptx_ok = false;
@@ -715,62 +685,76 @@ namespace vr::win_runtime {
   struct decision_t {
     bool use = false;
     std::string reason;  ///< 不走時的原因；走的時候是 "ok"
+    uint8_t code = 0;  ///< 不走時給頭盔看的代碼（VIPLE_VR_DUAL_UNAVAIL_*）
   };
 
   inline decision_t decide(const decision_inputs_t &in) {
     decision_t d;
     if (!in.mode_enabled) {
       d.reason = "vr_windows_runtime_path is disabled";
+      d.code = VIPLE_VR_DUAL_UNAVAIL_DISABLED;
       return d;
     }
     if (!in.pcvr) {
       d.reason = "not a PCVR session";
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       return d;
     }
     if (in.bench) {
       d.reason = "network test session";
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       return d;
     }
     if (in.steam_appid == 0) {
       d.reason = "the app has no Steam appid";
+      d.code = VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API;
       return d;
     }
     if (in.direct_shortcut) {
       d.reason = "the shortcut is marked direct";
+      d.code = VIPLE_VR_DUAL_UNAVAIL_DISABLED;
       return d;
     }
     if (!in.game) {
       if (!in.game_why.empty()) {
         d.reason = "appid " + std::to_string(in.steam_appid) + " cannot use automatic Windows runtime profile (" + in.game_why + ")";
+        d.code = in.game_code;
       } else {
         d.reason = "appid " + std::to_string(in.steam_appid) + " is not in the Windows runtime game list";
+        d.code = VIPLE_VR_DUAL_UNAVAIL_OTHER;
       }
       return d;
     }
     if (!in.hevc && !in.av1) {
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = "the negotiated codec is neither HEVC nor AV1 (the CUDA encoder outputs 8-bit HEVC or AV1)";
       return d;
     }
     if (in.dual_eye && !in.hevc) {
       // §VR-WIN-DUAL：兩張卡各一個 NVENC，要兩張都編得了的格式；第二張（例：GTX 1660 Ti）沒有 AV1
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = "one GPU per eye needs HEVC (each GPU runs its own encoder and the second GPU may have no AV1)";
       return d;
     }
     if (in.av1 && in.av1_gpu != 1) {
       // 照舊走 SteamVR（D3D11 那條路自己的 AV1）。查不到也當沒有：寧可走已知可行的路
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = in.av1_gpu == 0 ? std::string("AV1 negotiated but the encoding GPU's NVENC has no AV1") :
                                    "AV1 negotiated but the encoding GPU's AV1 support is unknown (" + (in.av1_gpu_why.empty() ? std::string("not checked") : in.av1_gpu_why) + ")";
       return d;
     }
     if (!in.assets_ok) {
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = "runtime files beside the server: " + (in.assets_why.empty() ? std::string("not found") : in.assets_why);
       return d;
     }
     if (!in.ptx_ok) {
+      d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = "vr_bgra_to_nv12.ptx not found beside the server";
       return d;
     }
     if (steamvr_blocks_runtime(in)) {
+      d.code = VIPLE_VR_DUAL_UNAVAIL_CLOSE_STEAMVR;
       d.reason = in.steamvr_active_session ?
                    "SteamVR is running with an active VipleStream session (not switching the OpenXR/OpenVR runtime under it)" :
                    "SteamVR is running (not switching the OpenXR/OpenVR runtime under it)";

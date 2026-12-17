@@ -32,6 +32,8 @@ bool nvk_b_dead() { return g.nvk && (g.split_off || g.nvk_give || g_nvk_stop.loa
 // 第二張卡接不上：記下原因，在下一次送出時處理（這裡常在拿著鎖、錄到一半的地方，不適合當場等第二張卡做完）
 void nvk_give_up(const char *why, uint32_t reason) {
   if (!g.nvk || g.split_off || g.nvk_give) return;
+  char fw[96];
+  if (b_fault_info(fw, &reason)) why = fw;  // §DUAL-BFAIL：只有第一次的原因算數，第二張卡先壞了就要是它
   g.nvk_give = true;
   g.nvk_give_why = why;
   g.nvk_give_reason = reason;
@@ -252,7 +254,7 @@ VkDeviceSize nvk_ded_size_a(VkDevice dev, const VkMemoryAllocateInfo *ci) {
 
 // 綁到第二張卡之前核對。不合就放棄分眼、不綁：沒有記憶體或綁錯的影像，第二張卡一用到就是 MMU fault
 bool nvk_bind_ok(bool image, uint64_t key, const Mem *m, VkDeviceSize off) {
-  if (nvk_b_dead()) return false;
+  if (b_unused()) return false;  // §DUAL-BFAIL：配置失敗過的也不綁，由下一次送出停分眼
   VkMemoryRequirements r;
   if (!nvk_req_b(image, key, &r)) return true;  // 第二張卡沒有這個物件：呼叫端本來就不會綁
   const bool has = m && m->b;

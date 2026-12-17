@@ -73,7 +73,16 @@ namespace viple_vr_ipc {
     VerifyMismatch = 4,  ///< 兩張卡畫同一幀的右眼不一樣，而且是第二張卡畫錯（§DUAL-VERIFY，見 VerifyOutcome）
     DevInjected = 5,  ///< 開發用的故障注入（VIPLE_MIRROR_DEV_FAULT=degrade:<秒>）
     CaptureUnreachable = 6,  ///< layer 連不上擷取端：不是遊戲分不了眼，搭 DualDeclined 時 server 只記 log、不記失敗
+    // §DUAL-BFAIL（2026-12-17）：第二張卡自己出的錯，不是遊戲用到什麼功能。值要小於 0x80（NOTICE 6 的 0x80 起是 host 自己的判斷）
+    SecondGpuNoMemory = 7,  ///< 在第二張卡配置記憶體失敗
+    SecondGpuFailed = 8,  ///< 第二張卡的提交或等待回錯誤（VK_ERROR_DEVICE_LOST 等）
+    SecondGpuStalled = 9,  ///< 第二張卡一直沒做完已送出的工作（卡住）
   };
+
+  /// 原因是不是第二張卡自己出錯
+  inline constexpr bool degrade_reason_second_gpu(uint32_t r) {
+    return r >= (uint32_t) DegradeReason::SecondGpuNoMemory && r <= (uint32_t) DegradeReason::SecondGpuStalled;
+  }
 
   inline const char *degrade_reason_name(uint32_t r) {
     switch ((DegradeReason) r) {
@@ -83,6 +92,9 @@ namespace viple_vr_ipc {
       case DegradeReason::VerifyMismatch: return "pixel check mismatch";
       case DegradeReason::DevInjected: return "development fault injection";
       case DegradeReason::CaptureUnreachable: return "capture connection failed";
+      case DegradeReason::SecondGpuNoMemory: return "the second GPU is out of memory";
+      case DegradeReason::SecondGpuFailed: return "the second GPU reported an error";
+      case DegradeReason::SecondGpuStalled: return "the second GPU stopped responding";
       default: return "unknown";
     }
   }

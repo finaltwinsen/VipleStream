@@ -196,6 +196,33 @@ void testPipelinedDecoder()
     CHECK(d.stallUs == 120000, "stallUs=%llu (from the previous output)", (unsigned long long)d.stallUs);
 }
 
+// 整場的統計：解碼器重建不歸零、新的一場才歸零；「多久前」用呼叫端的時鐘
+void testSessionStats()
+{
+    VrDecStallStats::beginSession();
+    VrDecStallStats::Snapshot s = VrDecStallStats::read(123456);
+    CHECK(!s.monitored && s.count == 0 && s.sinceLastUs == 0, "a new session starts empty");
+
+    VrDecStallStats::setMonitored(true);
+    s = VrDecStallStats::read(123456);
+    CHECK(s.monitored && s.count == 0 && s.sinceLastUs == 0, "monitored, no stall yet");
+
+    CHECK(VrDecStallStats::note(10000000, 204000) == 1, "first stall");
+    s = VrDecStallStats::read(13000000);
+    CHECK(s.count == 1 && s.lastMs == 204 && s.longestMs == 204 && s.sinceLastUs == 3000000, "count=%u last=%u since=%llu",
+          s.count, s.lastMs, (unsigned long long)s.sinceLastUs);
+
+    VrDecStallStats::setMonitored(true);  // 解碼器中途重建：執行緒重新開始，次數留著
+    CHECK(VrDecStallStats::note(20000000, 60000) == 2, "second stall after a decoder rebuild");
+    s = VrDecStallStats::read(20000000);
+    CHECK(s.count == 2 && s.lastMs == 60 && s.longestMs == 204 && s.sinceLastUs == 0, "last and longest are separate");
+    CHECK(VrDecStallStats::read(19999999).sinceLastUs == 0, "a reader slightly behind must not wrap around");
+
+    VrDecStallStats::beginSession();
+    s = VrDecStallStats::read(30000000);
+    CHECK(!s.monitored && s.count == 0 && s.longestMs == 0, "the next session starts over");
+}
+
 }  // namespace
 
 int main()
@@ -209,6 +236,7 @@ int main()
     testDisabled();
     testNetworkGapNotAStall();
     testPipelinedDecoder();
+    testSessionStats();
     if (g_Fail != 0) {
         std::printf("vr_dec_stall: %d check(s) failed\n", g_Fail);
         return 1;

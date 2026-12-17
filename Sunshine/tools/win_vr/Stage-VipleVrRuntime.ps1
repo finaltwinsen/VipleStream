@@ -621,10 +621,24 @@ if (Test-Path -LiteralPath $ptxSrc) {
 }
 
 # 5. DXVK：驗 sha256 並複製（不剝、不簽）
+# §VR-DXVK-SHARE：有 build.json＝自己建的（CMake 的 VIPLE_DXVK_SELF_BUILD=ON），雜湊對照 build.json、輸入對照 pins 與 patch；
+# 沒有＝官方預建檔，雜湊對照 pins
 $dxvkSrcDir = Join-Path $buildVrDir 'dxvk'
 $dxvkDstDir = Join-Path $OutDir 'dxvk'
 New-Item -ItemType Directory -Force -Path $dxvkDstDir | Out-Null
 $dxvkOk = $true
+$dxvkBuild = $null
+$dxvkBuildJson = Join-Path $dxvkSrcDir 'build.json'
+if (Test-Path -LiteralPath $dxvkBuildJson) {
+    $dxvkBuild = Get-Content -LiteralPath $dxvkBuildJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    $dxvkPatch = Join-Path $RepoRoot ($pins.dxvk_viple.patch.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $dxvkPatch)) { Fail "找不到 patch：$dxvkPatch" }
+    $dxvkPatchLf = [System.IO.File]::ReadAllText($dxvkPatch) -replace "`r`n", "`n"
+    $dxvkPatchSha = Get-BytesSha256Hex ([System.Text.Encoding]::UTF8.GetBytes($dxvkPatchLf))
+    if ($dxvkBuild.version -ne $pins.dxvk_viple.version -or $dxvkBuild.source -ne $pins.dxvk_viple.source.sha256 -or $dxvkBuild.patch -ne $dxvkPatchSha) {
+        Fail '自建的 DXVK 和目前的 pins／dxvk.patch 對不上，請重跑建置'
+    }
+}
 foreach ($dllName in @('d3d11.dll', 'dxgi.dll')) {
     $src = Join-Path $dxvkSrcDir $dllName
     if (-not (Test-Path -LiteralPath $src)) {
@@ -632,14 +646,16 @@ foreach ($dllName in @('d3d11.dll', 'dxgi.dll')) {
         $dxvkOk = $false
         continue
     }
-    $wantSha = $pins.dxvk.files."x64/$dllName"
+    $wantSha = if ($dxvkBuild) { $dxvkBuild.files.$dllName } else { $pins.dxvk.files."x64/$dllName" }
     $gotSha = Get-Sha256Hex $src
     if ($gotSha -ne $wantSha) {
         Fail "DXVK $dllName sha256 不符：預期 $wantSha，實際 $gotSha"
     }
+    if ($dxvkBuild) { Test-NoLocalPaths $src "dxvk/$dllName" }
     Copy-Item -LiteralPath $src -Destination (Join-Path $dxvkDstDir $dllName) -Force
 }
-if ($dxvkOk) { Say "DXVK $($pins.dxvk.version) OK (d3d11.dll, dxgi.dll)" }
+$dxvkShown = if ($dxvkBuild) { "$($dxvkBuild.version) (built from source)" } else { "$($pins.dxvk.version) (official release)" }
+if ($dxvkOk) { Say "DXVK $dxvkShown OK (d3d11.dll, dxgi.dll)" }
 
 # 6. OpenComposite：建置或取快取、驗 PE 與路徑、複製授權
 $ocScript = Join-Path $PSScriptRoot 'opencomposite\Build-OpenComposite.ps1'
@@ -682,6 +698,24 @@ Copy-Item -LiteralPath $gplSrc -Destination (Join-Path $OutDir 'LICENSE') -Force
 $noticesSrc = Join-Path $PSScriptRoot 'licenses\THIRD_PARTY_NOTICES.md'
 if (-not (Test-Path -LiteralPath $noticesSrc)) { Fail "找不到 $noticesSrc" }
 Copy-Item -LiteralPath $noticesSrc -Destination (Join-Path $OutDir 'THIRD_PARTY_NOTICES.md') -Force
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+if ($dxvkBuild) {
+    # zlib 授權要求改過的版本要標明；說明檔寫的是官方檔的情形，這裡換成自建的說法
+    $noticesDst = Join-Path $OutDir 'THIRD_PARTY_NOTICES.md'
+    $noticesText = [System.IO.File]::ReadAllText($noticesDst, [System.Text.Encoding]::UTF8)
+    foreach ($pair in @(
+            @('(unmodified official release binaries)', "(modified by VipleStream and built from source, version ``$($dxvkBuild.version)``; not the original DXVK)"),
+            @('- **License:** zlib/libpng (`dxvk\LICENSE`)', '- **License:** zlib/libpng (`dxvk\LICENSE`); statically linked `dxbc-spirv` (`dxvk\LICENSE-dxbc-spirv`) and `libdisplay-info` (`dxvk\LICENSE-libdisplay-info`)'))) {
+        if (-not $noticesText.Contains($pair[0])) { Fail "THIRD_PARTY_NOTICES.md 找不到要改寫的 DXVK 說明：$($pair[0])" }
+        $noticesText = $noticesText.Replace($pair[0], $pair[1])
+    }
+    [System.IO.File]::WriteAllText($noticesDst, $noticesText, $utf8NoBom)
+    foreach ($lf in @('LICENSE-dxbc-spirv', 'LICENSE-libdisplay-info')) {
+        $src = Join-Path $dxvkSrcDir $lf
+        if (-not (Test-Path -LiteralPath $src)) { Fail "自建的 DXVK 缺少授權檔：$src" }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $dxvkDstDir $lf) -Force
+    }
+}
 
 $dxvkLicSrc = Join-Path $PSScriptRoot 'licenses\DXVK-LICENSE.txt'
 if (-not (Test-Path -LiteralPath $dxvkLicSrc)) { Fail "找不到 $dxvkLicSrc" }
@@ -700,7 +734,19 @@ sha256 of release archive: $($pins.dxvk.sha256)
 Binaries (d3d11.dll, dxgi.dll) are unmodified from the official x64 release archive.
 Packaged with VipleStream Server $ExpectVersion
 "@
-$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+if ($dxvkBuild) {
+    $dxvkSourceTxt = @"
+DXVK $($dxvkBuild.version) - Direct3D 11 over Vulkan
+This is an altered version of DXVK $($pins.dxvk.version), modified by VipleStream. It is not the original software; do not report problems with it to the DXVK project.
+License: zlib/libpng (full text in LICENSE; statically linked components in LICENSE-dxbc-spirv and LICENSE-libdisplay-info)
+Upstream project: https://github.com/doitsujin/dxvk (tag v$($pins.dxvk.version), commit $($pins.dxvk.tag_commit))
+Source archive: $($pins.dxvk_viple.source.url)
+sha256 of source archive: $($pins.dxvk_viple.source.sha256)
+Our changes in VipleStream repo: $($pins.dxvk_viple.patch) (at tag v$ExpectVersion), sha256 $($dxvkBuild.patch)
+Build script: Sunshine/tools/win_vr/dxvk/Build-Dxvk.ps1 ($($dxvkBuild.tools.gcc))
+Packaged with VipleStream Server $ExpectVersion
+"@
+}
 [System.IO.File]::WriteAllText((Join-Path $dxvkDstDir 'SOURCE.txt'), ($dxvkSourceTxt -replace "`r`n", "`n"), $utf8NoBom)
 
 $ocDstRoot = Join-Path $OutDir 'opencomposite'

@@ -26,6 +26,7 @@
 #ifdef HAVE_OPENXR
 
 #include "xrinput.h"  // §VR-KBD：XrRay（射線與 quad 求交）、XrKeyboard（版面）
+#include "xrstatuslogic.h"  // §VR-HUD：開關面板的組合鍵（純邏輯）
 
 #include <openxr/openxr.h>
 
@@ -84,6 +85,8 @@ public:
     // §VR-WHEEL：方向盤模式。wire＝input[0].reserved 的值（VIPLE_VR_WHEEL_ON | 轉向範圍/10，0＝關）；
     // toggled：兩支搖桿同時按住 1.5 秒切換時呼叫（frame thread），空＝不偵測快捷鍵
     void setWheel(uint8_t wire, std::function<void(bool on)> toggled);
+    // §VR-HUD：同一手按住選單鍵＋按下搖桿 1 秒時呼叫（frame thread），空＝不偵測
+    void setStatusToggle(std::function<void()> toggled) { m_StatusToggled = std::move(toggled); }
 
     // ── §VR-KBD：虛擬鍵盤 ──
     // key：按鍵事件（Win32 VK、Limelight MODIFIER_*、LiSendKeyboardEvent2 的 flags，frame thread 呼叫）；空＝沒有鍵盤。
@@ -165,6 +168,8 @@ private:
     std::function<void(bool)> m_WheelToggled;
     uint64_t m_WheelComboStartNs = 0;   // frame thread
     bool m_WheelComboFired = false;
+    std::function<void()> m_StatusToggled;   // §VR-HUD
+    xrstatus::HoldOnce m_StatusCombo[2];     // frame thread
     XrInstance m_Instance = XR_NULL_HANDLE;
     XrSession m_Session = XR_NULL_HANDLE;
     XrPath m_Hands[2] = {XR_NULL_PATH, XR_NULL_PATH};

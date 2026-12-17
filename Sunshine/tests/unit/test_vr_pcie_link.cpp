@@ -339,16 +339,17 @@ TEST(VrPcieLink, PairUnknownLinkIsNotRejected) {
   EXPECT_DOUBLE_EQ(dg::effective_pcie_bw_gbps(a), 0.0);
 }
 
-TEST(VrPcieLink, ClientOnDoesNotRelaxPcieLimit) {
-  // client 的「On」放寬的是卡種／記憶體這種偏好；PCIe 鏈路是實體限制，不能繞過
+TEST(VrPcieLink, NarrowLinkIsUsableButNotSuitable) {
+  // §DUAL-RULES：門檻是估計值，窄的鏈路只讓「自動」不用；「啟用」只看能不能用
   const dg::gpu_info_t a = gpu_with_link("NVIDIA GeForce GTX 1660 Ti", 2, 4);  // Gen2 x4 ≈ 2.0
   const dg::gpu_info_t b = gpu_with_link("NVIDIA GeForce GTX 1660 Ti", 3, 8);
   std::string why;
-  EXPECT_FALSE(dg::pair_ok(a, b, &why));
-  const auto relaxed = dg::relax_pair_for_on(/*nvml_ok=*/true, /*gpu_count=*/2, /*probe_ok=*/false, why);
-  EXPECT_FALSE(relaxed.ok);
-  EXPECT_FALSE(relaxed.relaxed);
-  EXPECT_NE(relaxed.why.find("PCIe link too narrow"), std::string::npos);
+  const bool ok = dg::pair_ok(a, b, &why);
+  EXPECT_FALSE(ok);
+  const auto pair = dg::evaluate_pair(true, &a, &b, ok, why);
+  EXPECT_TRUE(pair.usable);
+  EXPECT_FALSE(pair.suitable);
+  EXPECT_NE(pair.why.find("PCIe link too narrow"), std::string::npos);
 }
 
 TEST(VrPcieLink, ChipsetNoteInWhy) {

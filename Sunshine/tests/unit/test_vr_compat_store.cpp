@@ -112,116 +112,59 @@ TEST(VrCompatStore, FileUpdateFindClear) {
   EXPECT_TRUE(vc::find_record(p, 488310, nullptr));
 }
 
-TEST(VrCompatStore, MigrateLegacyRecords) {
-  ::vr::dualgpu::failures_t legacy;
-  ::vr::dualgpu::record_failure(legacy, 488310, "second GPU failed: Xid 79", "2.0.464", 100);
-  ::vr::dualgpu::record_failure(legacy, 488310, "second GPU failed: Xid 79", "2.0.464", 200);
-  ::vr::dualgpu::record_failure(legacy, 494150, "", "2.0.470", 300);
+TEST(VrCompatStore, IgnoredFailuresAreDroppedOnLoad) {
+  // §DUAL-RULES：升級上來的主機帶著舊的紀錄檔。這幾種一讀到就丟掉，其他的留著；舊的單卡基準欄位略過
+  const char *old_json = R"json({"version":1,"games":{
+    "1":{"name":"a","buildid":"100","last_ok":"runtime","failed":{"dual":{"reason":"the second GPU overheated (85 C >= 85 C)","check":"dual_overheat","server_version":"2.0.545","time":1,"count":1}}},
+    "2":{"name":"b","buildid":"100","failed":{"dual":{"reason":"dual 42.0 fps vs single 70.0 fps","check":"dual_slower","server_version":"2.1.1","time":1,"count":3}},
+         "single_fps":70.0,"single_fps_time":5,"single_target_fps":144.0,"single_source":"runtime","single_samples":[{"fps":70.0,"time":5}]},
+    "3":{"name":"c","buildid":"100","failed":{"dual":{"reason":"x","check":"dual_not_splitting","server_version":"2.1.1","time":1,"count":1}}},
+    "4":{"name":"d","buildid":"","failed":{"dual":{"reason":"old","check":"legacy","server_version":"2.0.464","time":1,"count":2}}},
+    "5":{"name":"e","buildid":"100","failed":{"dual":{"reason":"layer stopped splitting the eyes: development fault injection (VIPLE_MIRROR_DEV_FAULT)","check":"dual_degraded","server_version":"2.1.27","time":1,"count":1}}},
+    "6":{"name":"f","buildid":"100","last_ok":"dual","failed":{"runtime":{"reason":"xrizer gave up","check":"shim","server_version":"2.1.27","time":1,"count":1}}}}})json";
   vc::records_t recs;
-  // 新檔已經有一款比較新的 dual 結果：留新的，次數取大的
-  vc::note_failure(recs[494150], vc::step_e::dual, "9", "newer reason", "second_gpu", "2.0.528", 900);
-  // 舊檔 dual 失敗清掉 last_ok 時，時間與版號也一併清掉
-  vc::note_ok(recs[488310], vc::step_e::dual, "", "2.0.528", 50);
-  EXPECT_EQ(vc::migrate_legacy(recs, legacy), 2);
-  const auto &a = recs.at(488310);
-  EXPECT_FALSE(a.last_ok.has_value());
-  EXPECT_TRUE(a.last_ok_version.empty());
-  EXPECT_EQ(a.last_ok_time, 0);
-  EXPECT_EQ(a.buildid, "");  // 舊紀錄不知道是哪個 build
-  ASSERT_EQ(a.failed.count(vc::step_e::dual), 1u);
-  EXPECT_EQ(a.failed.at(vc::step_e::dual).count, 2u);
-  EXPECT_EQ(a.failed.at(vc::step_e::dual).check, "legacy");
-  EXPECT_EQ(a.failed.at(vc::step_e::dual).server_version, "2.0.464");
-  const auto &b = recs.at(494150);
-  EXPECT_EQ(b.failed.at(vc::step_e::dual).reason, "newer reason");
-  EXPECT_EQ(b.buildid, "9");
-  // 移轉來的失敗擋下一卡一眼，直到遊戲換 build
-  const vc::ladder_ctx_t ctx {&a, "", "v"};
-  EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
-}
-
-TEST(VrCompatStore, MigrateLegacyFileOnceAndKeepBackup) {
-  temp_dir_t t;
-  const fs::path legacy = t.dir / ::vr::dualgpu::kStateFile;
   std::string err;
-  ASSERT_TRUE(::vr::dualgpu::store_failure(legacy, 488310, "layer stopped splitting the eyes", "2.0.464", 100, &err)) << err;
-  {
-    std::lock_guard lk(vc::store_mutex());
-    const auto m = vc::migrate_legacy_file_locked(t.dir);
-    EXPECT_TRUE(m.done) << m.error;
-    EXPECT_EQ(m.records, 1);
+  ASSERT_TRUE(vc::parse_store(old_json, &recs, &err)) << err;
+  ASSERT_EQ(recs.size(), 6u);
+  for (const uint32_t id : {1u, 2u, 3u, 4u, 5u}) {
+    EXPECT_TRUE(recs.at(id).failed.empty()) << id;
   }
-  EXPECT_FALSE(fs::exists(legacy));
-  fs::path backup = legacy;
-  backup += ".migrated";
-  EXPECT_TRUE(fs::exists(backup));
-  vc::game_record_t r;
-  ASSERT_TRUE(vc::find_record(t.dir / vc::kStoreFile, 488310, &r));
-  EXPECT_EQ(r.failed.at(vc::step_e::dual).reason, "layer stopped splitting the eyes");
-  const std::string after_first = read(t.dir / vc::kStoreFile);
-  {
-    // 再跑一次：沒有舊檔、不做事
-    std::lock_guard lk(vc::store_mutex());
-    const auto m = vc::migrate_legacy_file_locked(t.dir);
-    EXPECT_FALSE(m.done);
-    EXPECT_TRUE(m.error.empty());
+  EXPECT_EQ(recs.at(6).failed.at(vc::step_e::runtime).check, "shim");
+  EXPECT_TRUE(recs.at(6).dual_ok_once);  // 舊檔沒有這個欄位：最近可用的是 dual＝成功過
+  EXPECT_FALSE(recs.at(1).dual_ok_once);
+  // 下一次寫檔就不在檔案裡了
+  const std::string out = vc::store_json(recs).dump();
+  for (const char *gone : {"single_", "dual_slower", "dual_overheat", "legacy", "fault injection"}) {
+    EXPECT_EQ(out.find(gone), std::string::npos) << gone;
   }
-  EXPECT_EQ(read(t.dir / vc::kStoreFile), after_first);
-  // 降版的 server 又寫了舊檔：再併一次（不重複計數同一筆的時間較舊的內容）
-  ASSERT_TRUE(::vr::dualgpu::store_failure(legacy, 488310, "again", "2.0.465", 200, &err)) << err;
-  {
-    std::lock_guard lk(vc::store_mutex());
-    EXPECT_TRUE(vc::migrate_legacy_file_locked(t.dir).done);
-  }
-  ASSERT_TRUE(vc::find_record(t.dir / vc::kStoreFile, 488310, &r));
-  EXPECT_EQ(r.failed.at(vc::step_e::dual).reason, "again");
-  EXPECT_EQ(r.failed.at(vc::step_e::dual).count, 1u);  // 舊檔被改名後重寫，裡面只有一次
 }
 
-TEST(VrCompatStore, MigrateCorruptLegacyFile) {
-  temp_dir_t t;
-  write(t.dir / ::vr::dualgpu::kStateFile, "not json at all");
-  std::lock_guard lk(vc::store_mutex());
-  const auto m = vc::migrate_legacy_file_locked(t.dir);
-  EXPECT_TRUE(m.done);  // 壞掉的舊檔照樣改名（不要每次啟動都再讀）
-  EXPECT_EQ(m.records, 0);
-  EXPECT_FALSE(fs::exists(t.dir / ::vr::dualgpu::kStateFile));
-  EXPECT_FALSE(fs::exists(t.dir / vc::kStoreFile));  // 沒東西可併：不建新檔
-}
-
-TEST(VrCompatStore, BaselineRoundTripAndBackwardCompat) {
-  // 舊檔沒有 single_fps 等欄位：仍可正常載入，single_fps 為 0
-  {
-    const char *old_json = R"({"version":1,"games":{"488310":{"name":"ETT","buildid":"100","prev_buildid":"","last_ok":"runtime","last_ok_version":"2.0.528","last_ok_time":10,"failed":{}}}})";
-    vc::records_t recs;
-    std::string err;
-    ASSERT_TRUE(vc::parse_store(old_json, &recs, &err)) << err;
-    ASSERT_EQ(recs.count(488310), 1u);
-    EXPECT_DOUBLE_EQ(recs.at(488310).single_fps, 0.0);
-    EXPECT_EQ(recs.at(488310).single_fps_time, 0);
-    EXPECT_FALSE(vc::has_single_baseline(recs.at(488310), "100"));
-  }
-
-  // 新欄位讀寫往返：含 single_fps、single_fps_time、single_target_fps、single_source、single_samples
+TEST(VrCompatStore, DualOkOnceRoundTrip) {
   temp_dir_t t;
   const fs::path p = t.dir / vc::kStoreFile;
   std::string err;
-  ASSERT_TRUE(vc::update_record(p, 342180, [](vc::game_record_t &g) {
-    g.name = "Arizona Sunshine";
-    vc::note_ok(g, vc::step_e::runtime, "999", "2.0.600", 100);
-    vc::note_single_baseline(g, "999", 68.5, 144.0, "runtime", 110);
-    vc::note_single_baseline(g, "999", 70.0, 144.0, "runtime", 120);
+  ASSERT_TRUE(vc::update_record(p, 7, [](vc::game_record_t &g) {
+    vc::note_ok(g, vc::step_e::dual, "100", "2.1.28", 10);
+    vc::note_failure(g, vc::step_e::dual, "100", "left", "game_exited_early", "2.1.28", 20);  // 清掉 last_ok
   }, &err)) << err;
-
   vc::game_record_t back;
-  ASSERT_TRUE(vc::find_record(p, 342180, &back));
-  EXPECT_EQ(back.name, "Arizona Sunshine");
-  EXPECT_EQ(back.buildid, "999");
-  EXPECT_DOUBLE_EQ(back.single_fps, 70.0);
-  EXPECT_EQ(back.single_fps_time, 120);
-  EXPECT_DOUBLE_EQ(back.single_target_fps, 144.0);
-  EXPECT_EQ(back.single_source, "runtime");
-  ASSERT_EQ(back.single_samples.size(), 2u);
-  EXPECT_DOUBLE_EQ(back.single_samples[0].fps, 68.5);
-  EXPECT_DOUBLE_EQ(back.single_samples[1].fps, 70.0);
+  ASSERT_TRUE(vc::find_record(p, 7, &back));
+  EXPECT_FALSE(back.last_ok.has_value());
+  EXPECT_TRUE(back.dual_ok_once);
+}
+
+TEST(VrCompatStore, LegacyFileIsRetiredNotMerged) {
+  temp_dir_t t;
+  const fs::path legacy = t.dir / ::vr::dualgpu::kStateFile;
+  fs::path backup = legacy;
+  backup += ".migrated";
+  EXPECT_FALSE(vc::retire_legacy_file(t.dir).done);  // 沒有舊檔：不做事
+  for (const char *content : {R"({"488310":{"result":"failed","reason":"x","server_version":"2.0.464","time":100,"count":1}})", "not json at all"}) {
+    write(legacy, content);
+    const auto m = vc::retire_legacy_file(t.dir);
+    EXPECT_TRUE(m.done) << m.error;
+    EXPECT_FALSE(fs::exists(legacy));
+    EXPECT_EQ(read(backup), content);
+    EXPECT_FALSE(fs::exists(t.dir / vc::kStoreFile));  // 不併進相容性紀錄
+  }
 }

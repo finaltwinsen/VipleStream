@@ -351,7 +351,7 @@ bool shr_job_stage(ShrDev &d, ShrJob &j, VkDeviceSize need) {
 // 只在送出的最前面叫（這一筆的狀態還沒開始建，in_submit 擋著別的送出），放掉鎖不會露出半成品；影像要等拿到之後再查。
 // 回 nullptr 時 why 是原因
 ShrJob *shr_job_get(ShrDev &d, VkDeviceSize need, bool must, int &why) {
-  for (int guard = 0; guard < 4096 && !g.split_off && !g.b_failed; guard++) {
+  for (int guard = 0; guard < 4096 && !g.split_off && !g.b_failed && b_fault_now() == BFault::None; guard++) {
     ShrJob *best = nullptr, *old = nullptr;
     for (auto &j : d.job) {
       if (!shr_job_idle(j)) {
@@ -366,10 +366,11 @@ ShrJob *shr_job_get(ShrDev &d, VkDeviceSize need, bool must, int &why) {
     if (!must) return why = kShrBusy, nullptr;
     d.st_waits++;
     const VkFence f = old->fb_used ? old->fb : VK_NULL_HANDLE;
+    const std::atomic<bool> *done = &old->done;  // B 這一段排在背景執行緒（等第一張卡）後面：它做完之前不算 B 的時間
     const bool un = g.mu.depth == 1;
     if (un) g.mu.unlock();
     VkResult r = VK_SUCCESS;
-    if (f) r = own_disp(true).wait_fences(g.dev_b, 1, &f, VK_TRUE, split_wait_ns());
+    if (f) r = b_wait_fence(f, VK_NULL_HANDLE, done);
     if (!f || old->fa_used) usleep(500);  // B 做完而 A 還沒（背景執行緒逾時過）：隔一下再看
     if (un) g.mu.lock_outer();
     if (r != VK_SUCCESS) {
@@ -684,6 +685,7 @@ bool shr_record(ShrDev &d, ShrJob &j, const ShrSeg &sg, const std::vector<ShrWan
 
 // 把一段送到兩張卡。waits：應用程式的等待，由 A 的第一段帶走
 bool shr_send(ShrDev &d, ShrJob &j, VkQueue queue, VkQueue qb, const std::vector<VkSemaphoreSubmitInfo> &waits, bool ext_wait) {
+  if (b_fault_now() != BFault::None) return false;  // §DUAL-BFAIL：A 的讀出也不必送了
   j.ord = ++d.ord;
   if (j.bytes) {
     VkCommandBufferSubmitInfo ci {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
@@ -731,10 +733,8 @@ bool shr_send(ShrDev &d, ShrJob &j, VkQueue queue, VkQueue qb, const std::vector
   }
   s.waitSemaphoreInfoCount = (uint32_t) bw.size();
   s.pWaitSemaphoreInfos = bw.empty() ? nullptr : bw.data();
-  if (const VkResult r = own_disp(true).queue_submit2(qb, 1, &s, j.fb); r != VK_SUCCESS) {
+  if (const VkResult r = b_submit2(qb, s, j.fb, false); r != VK_SUCCESS) {  // §DUAL-BFAIL：旗標立起來，第一張卡接手
     logfmt("[VIPLE-DUAL-SHARED] vkQueueSubmit2 for the upload failed on the second GPU: %d", (int) r);
-    g.b_failed = true;
-    if (g.nvk) nvk_give_up("vkQueueSubmit2 failed on the second GPU");
     return false;
   }
   return j.fb_used = true;
@@ -742,16 +742,16 @@ bool shr_send(ShrDev &d, ShrJob &j, VkQueue queue, VkQueue qb, const std::vector
 
 // 應用程式那一筆最後沒有送給 B（沒有東西可畫、送出失敗）：沒有 fence 代表補的那幾段，這裡直接等完，B 的影像之後才可以銷毀
 void shr_orphan() {
-  if (!g.shr || !g.shr->sent || g.b_failed) return;  // B 已經失敗：fence 可能永遠不會觸發
+  if (!g.shr || !g.shr->sent || g.b_failed || b_dead()) return;  // B 已經失敗：fence 可能永遠不會觸發
   for (auto &j : g.shr->job)
-    if (j.fb_used && own_disp(true).wait_fences) own_disp(true).wait_fences(g.dev_b, 1, &j.fb, VK_TRUE, split_wait_ns());
+    if (j.fb_used) b_wait_fence(j.fb, VK_NULL_HANDLE, &j.done);
 }
 
 // 送出的最前面叫（layout 還沒套用、這一筆的狀態還沒開始建）：B 會讀到的匯入影像先補好。
 // wait_first：s1b_wait_first 的結果。回傳前面幾批的等待已經由 A 的第一段帶走，呼叫端要從那幾批拿掉
 uint32_t shr_sync(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, bool wait_first) {
   shr_stat();
-  if (g.split_off || g.b_failed) return shr_release_idle(), 0;  // 不再送 B：暫存還回去
+  if (g.split_off || g.b_failed || b_fault_now() != BFault::None) return shr_release_idle(), 0;  // 不再送 B：暫存還回去
   bool any = false;
   for (uint32_t s = 0; s < n && !any; s++)
     for (uint32_t i = 0; i < si[s].commandBufferInfoCount && !any; i++)

@@ -12,6 +12,7 @@
 #include "streaming/vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
+#include "streaming/xr/xrstatuslogic.h"  // §VR-HUD：每秒數字給頭盔的狀態面板（不依賴 OpenXR）
 #include "bitstreamdump.h"
 #include "flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "utils.h"
@@ -115,6 +116,7 @@ std::atomic<double> g_VkFrucChainMs{0.0};
 
 #ifdef Q_OS_ANDROID
 extern "C" {
+#include <libavcodec/jni.h>
 #include <libavcodec/mediacodec.h>
 }
 #endif
@@ -1757,6 +1759,20 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         QString::fromUtf8(m_VideoDecoderCtx->codec->name).contains(QStringLiteral("mediacodec"));
 #else
     const bool skipAndroidAv1MediacodecTest = false;
+#endif
+#ifdef Q_OS_ANDROID
+    // §VR-AV1-DEFAULT：跳過測試解碼之後，「開得起來」就等於「有硬體解碼」，所以開起來的必須真的是硬體。
+    // isHardwareAccelerated() 在這裡分不出來（FFmpeg 的 *_mediacodec 一律標 AV_CODEC_CAP_HARDWARE）。分得出來的是 FFmpeg 自己：
+    // 有 JavaVM 時它從 MediaCodecList 挑、略過 MediaCodecInfo.isSoftwareOnly() 的（mediacodec_wrapper.c 的
+    // ff_AMediaCodecList_getCodecNameByType；Java 版 client 的 MediaCodecHelper 也是這個判斷），沒有硬體的就開不起來、
+    // 走不到這裡。JavaVM 沒登記成功時它改用 NDK 的 createDecoderByType，可能拿到系統內附的軟體 AV1 解碼器而且看不出來
+    // → 當成沒有硬體，不提 AV1（VR 用 HEVC）
+    if (skipAndroidAv1MediacodecTest && av_jni_get_java_vm(nullptr) == nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-QUEST-XR] no JavaVM registered with FFmpeg: cannot tell whether %s is a hardware decoder - not using AV1",
+                    m_VideoDecoderCtx->codec->name);
+        return false;
+    }
 #endif
     if (skipFFmpegTestPacket) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -4527,6 +4543,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
     decStall.configure(m_VrTracker != nullptr && m_VideoDecoderCtx != nullptr && m_VideoDecoderCtx->codec != nullptr &&
                            strcmp(m_VideoDecoderCtx->codec->name, "av1_v4l2m2m") == 0,
                        m_StreamFps > 0 ? (uint32_t)m_StreamFps : 0u);
+    if (m_VrTracker != nullptr) {
+        VrDecStallStats::setMonitored(decStall.enabled());
+    }
 
     // §PERF-1113：解碼執行緒原本是一般優先權，一張影像從解出到交給 renderer 要經過它；被別的執行緒擋住一個排程片段
     // 就是一張晚到的影像。硬體解碼時這條執行緒只做「送封包、取幀、交出去」的短工作，比照 PacerRender 要求 HIGH。
@@ -4983,6 +5002,8 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         // §VR-DEC-STALL：輸出核對這一步已經報過（吞幀）就不重報；沒有就報後面堆著的那幾張。
                         // 下一張送出時回 DR_NEED_IDR，堆積整批丟掉
                         const bool alreadyReported = m_VrVerify.stats().lossReports != lossReportsBefore || m_VrNeedIdr;
+                        // 次數用整場的（狀態面板讀的是同一份）：decStall 自己的計數在解碼器重建後會歸零
+                        const uint32_t stallsThisSession = VrDecStallStats::note(receivedAtUs, stallDecision.stallUs);
                         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-VR-LOSS] decoder stall: no output for %llu ms (threshold %llu ms) until frame %d, "
                                     "%d frames queued behind it — %s, dropping them and waiting for a keyframe (#%u)",
@@ -4990,11 +5011,12 @@ void FFmpegVideoDecoder::decoderThreadProc()
                                     (unsigned long long)(stallDecision.thresholdUs / 1000),
                                     stallFrame, stallPending,
                                     alreadyReported ? "LOSS already reported" : "reporting LOSS",
-                                    decStall.triggers());
+                                    stallsThisSession);
                         if (!alreadyReported) {
                             LiReportVrLoss((uint32_t)stallFrame + 1, (uint32_t)(stallFrame + stallPending),
                                            VIPLE_VR_LOSS_DECODE_ERROR);
                         }
+                        xrstatus::live().noteDecoderStall();  // §VR-HUD
                         decStallFlushPending = true;
                     }
                     if (pollStats) {
@@ -6041,8 +6063,18 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             }
         }
 
+        // §VR-HUD：給頭盔「串流狀態」面板的實收碼率與掉幀
+        if (isVrSession()) {
+            xrstatus::live().publishDecoder(m_BwTracker.GetAverageMbps(), m_ActiveWndVideoStats.networkDroppedFrames, xrstatus::Live::steadyMs());
+        }
+
         // Update overlay stats if it's enabled
-        if (Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug)) {
+        // §VR-HUD：影像交給 XR 時效能浮層沒有畫面（XrRenderer 不畫 overlay），不要每秒白組那一長串文字
+        bool overlayHasPicture = true;
+#ifdef HAVE_XR_VIDEO
+        overlayHasPicture = dynamic_cast<XrRenderer*>(m_FrontendRenderer) == nullptr;
+#endif
+        if (overlayHasPicture && Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug)) {
             VIDEO_STATS lastTwoWndStats = {};
             addVideoStats(m_LastWndVideoStats, lastTwoWndStats);
             addVideoStats(m_ActiveWndVideoStats, lastTwoWndStats);

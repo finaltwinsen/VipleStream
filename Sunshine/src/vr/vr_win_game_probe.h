@@ -24,6 +24,9 @@
 #include <unordered_set>
 #include <vector>
 
+// lib includes
+#include <moonlight-common-c/src/VipleVr.h>  // 拒絕原因的代碼（VIPLE_VR_DUAL_UNAVAIL_*）
+
 namespace vr::win_game_probe {
 
   inline constexpr size_t kMaxPeBytes = 128u << 20;  ///< 單一 PE 檔讀取上限（128 MiB）
@@ -369,9 +372,20 @@ namespace vr::win_game_probe {
     bool dxvk = false;
     bool openvr = false;
     bool openxr = false;
+    uint8_t code = 0;  ///< ok=false 時給頭盔看的原因（VIPLE_VR_DUAL_UNAVAIL_*）
   };
 
   namespace detail {
+
+    inline result_t rejected(uint8_t code, std::string reason, std::string api = {}, bool openvr = false, bool openxr = false) {
+      result_t r;
+      r.reason = std::move(reason);
+      r.api = std::move(api);
+      r.openvr = openvr;
+      r.openxr = openxr;
+      r.code = code;
+      return r;
+    }
 
     inline bool is_anticheat_segment(std::string_view seg) {
       return seg.starts_with("easyanticheat") ||
@@ -486,7 +500,7 @@ namespace vr::win_game_probe {
         const std::string_view seg(lower.data() + pos, slash - pos);
         const bool is_leaf_file = !e.is_dir && slash == lower.size();
         if (is_leaf_file ? detail::is_anticheat_filename(seg) : detail::is_anticheat_segment(seg)) {
-          return {false, "anti-cheat", {}, {}, {}, false, false, false};
+          return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT, "anti-cheat");
         }
         pos = slash + 1;
       }
@@ -581,7 +595,7 @@ namespace vr::win_game_probe {
           if (!in_binaries_win64 && has_engine_dir) {
             auto unreal = find_unreal_candidates(f.dir_lower);
             if (unreal.size() > 1) {
-              return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false, false};
+              return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "ambiguous Unreal layout (multiple shipping exe candidates)");
             }
             if (unreal.size() == 1) {
               candidates.push_back(std::move(unreal[0]));
@@ -666,7 +680,7 @@ namespace vr::win_game_probe {
         candidates = std::move(shallow);
       }
       if (candidates.size() > 1) {
-        return {false, "ambiguous Unity layout (multiple exe candidates)", {}, {}, {}, false, false, false};
+        return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "ambiguous Unity layout (multiple exe candidates)");
       }
     }
 
@@ -674,7 +688,7 @@ namespace vr::win_game_probe {
     if (candidates.empty()) {
       candidates = find_unreal_candidates("");
       if (candidates.size() > 1) {
-        return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false, false};
+        return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "ambiguous Unreal layout (multiple shipping exe candidates)");
       }
     }
 
@@ -704,10 +718,10 @@ namespace vr::win_game_probe {
         }
       }
       if (candidates.size() > 1) {
-        return {false, "ambiguous layout (multiple exe candidates)", {}, {}, {}, false, false, false};
+        return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "ambiguous layout (multiple exe candidates)");
       }
       if (candidates.empty()) {
-        return {false, "no game exe found", {}, {}, {}, false, false, false};
+        return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "no game exe found");
       }
     }
 
@@ -787,7 +801,7 @@ namespace vr::win_game_probe {
     }
 
     if (has_d3d12 && !has_d3d11) {
-      return {false, "D3D12", {}, {}, "d3d12", false, openvr, openxr};
+      return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "D3D12", "d3d12", openvr, openxr);
     }
 
     std::string api;
@@ -805,16 +819,15 @@ namespace vr::win_game_probe {
       dxvk = true;
     }
 
-    if (openxr && api == "vulkan") {
-      return {false, "runtime lacks XR_KHR_vulkan_enable2", {}, {}, api, false, openvr, openxr};
-    }
+    // OpenXR＋純 Vulkan：照探測結果建設定檔（不放 DXVK）。原本預防性地拒絕，理由是 runtime 沒有 XR_KHR_vulkan_enable2；
+    // runtime 有 XR_KHR_vulkan_enable，這種遊戲實測跑得起來（Little Nightmares VR）。真的起不來由啟動後的偵測處理（§DUAL-RULES）
 
     // 5. 遊戲 exe 旁如果已經自帶 d3d11.dll／dxgi.dll／dxvk.conf，絕不覆蓋
     if (dxvk) {
       if (const auto it = files_in_dir.find(chosen.dir_lower); it != files_in_dir.end()) {
         for (const file_info_t *f : it->second) {
           if (f->name_lower == "d3d11.dll" || f->name_lower == "dxgi.dll" || f->name_lower == "dxvk.conf") {
-            return {false, "game ships its own d3d11/dxgi", {}, {}, api, false, openvr, openxr};
+            return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "game ships its own d3d11/dxgi", api, openvr, openxr);
           }
         }
       }
@@ -840,12 +853,12 @@ namespace vr::win_game_probe {
   /// read_bytes 未提供時以 std::ifstream 讀檔（供純測試與非特權環境用；Windows server 端應傳入安全讀檔回呼）。
   inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes, const probe_opts_t &opts) {
     if (install_dir.empty()) {
-      return {false, "game install folder unknown", {}, {}, {}, false, false, false};
+      return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "game install folder unknown");
     }
     std::error_code ec;
     const auto st = std::filesystem::symlink_status(install_dir, ec);
     if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_directory(st)) {
-      return {false, "game install folder unavailable", {}, {}, {}, false, false, false};
+      return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "game install folder unavailable");
     }
     std::vector<dir_entry_t> entries;
     int seen = 0;

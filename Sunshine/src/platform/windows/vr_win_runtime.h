@@ -6,7 +6,7 @@
  *   - 協商時的判斷（runtime_decide）：補上隨附檔在不在、PTX 在不在、SteamVR 有沒有在跑，再交給純函式 decide()
  *   - 編排器要的：遊戲的 Steam 安裝目錄、主控台工作階段裡「映像在遊戲安裝目錄底下」的行程（找、結束）
  *   - CUDA 暖機猜測：runtime 預設交給遊戲的那張卡（第一張硬體 DXGI adapter）是哪個 CUDA 裝置
- *   - §VR-WIN-DUAL（M2）：一卡一眼在 Windows 的平台與雙卡條件（fill_dual_inputs）、開發覆寫檔（read_dual_override）
+ *   - §VR-WIN-DUAL（M2）：一卡一眼在 Windows 的平台與雙卡條件（query_gpu_pair）、開發覆寫檔（read_dual_override）
  * 控制與擷取 pipe 的 server 端在 vr_win_ipc.cpp／vr_win_capture.cpp（實作 src/platform/linux/vr_linux_ipc.h、vr_linux_capture.h）。
  */
 #pragma once
@@ -42,7 +42,7 @@ namespace platf::win_vr {
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查
   ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in);
 
-  /// 解析遊戲設定檔：先查人工覆寫表 kGames；不在表上且 allow_auto=true（vr_dual_gpu_try_unlisted）時從 Steam 安裝目錄
+  /// 解析遊戲設定檔：先查人工覆寫表 kGames；不在表上且 allow_auto=true 時從 Steam 安裝目錄
   /// 自動探測（install_dir 為空時由 scan_cached 取得；讀 PE 檔經 read_console_user_file 防 reparse point）。
   /// 結果短暫快取，避免單次協商重複探測與寫 log。
   ::vr::win_runtime::resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto);
@@ -51,13 +51,9 @@ namespace platf::win_vr {
   /// 只讀 server 自己的 protected 設定目錄（跟 display_linux_vr.cpp 的 read_dual_test 同一個檔），不讀環境變數。沒有檔＝全關
   ::vr::dualgpu::win::dev_override_t read_dual_override();
 
-  /// §VR-WIN-DUAL：協商時補上一卡一眼在 Windows 要看的雙卡條件（gpus_ok／gpus_why：NVML 看兩張卡，
-  /// client 選 on 時放寬成兩張 NVIDIA 即可，最後套開發覆寫 force_gpu_pair）。
-  /// 呼叫端未開 runtime 路徑、client／PCVR／HEVC／client_mode=off／vr_dual_gpu=disabled 時不查 NVML
-  void fill_gpu_pair_inputs(::vr::dualgpu::decision_inputs_t &di);
-
-  /// §VR-WIN-DUAL：協商時補上一卡一眼在 Windows 要看的兩項（windows_runtime_host 與 gpus_ok）
-  void fill_dual_inputs(::vr::dualgpu::decision_inputs_t &di, bool mode_enabled, bool direct_shortcut);
+  /// §VR-WIN-DUAL：協商時查這台主機的兩張卡（NVML，再套開發覆寫 force_gpu_pair）。前面的條件都成立才會被問到
+  ///（vr_dualgpu_negotiate.h 的 evaluate()）
+  ::vr::dualgpu::pair_state_t query_gpu_pair();
 
   /// SteamVR（vrserver.exe）在主控台工作階段跑著
   bool steamvr_running();

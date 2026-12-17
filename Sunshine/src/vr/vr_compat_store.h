@@ -1,24 +1,24 @@
 /**
  * @file src/vr/vr_compat_store.h
- * @brief §VR-COMPAT（2026-12-09）相容性紀錄 vr_compat_state.json 的讀寫與舊紀錄移轉。只用標準函式庫與 nlohmann::json、
+ * @brief §VR-COMPAT（2026-12-09）相容性紀錄 vr_compat_state.json 的讀寫。只用標準函式庫與 nlohmann::json、
  *        不碰 log：server 與單元測試（tests/unit/test_vr_compat_store.cpp）直接 include。模型與規則在 vr_compat.h。
  *
  * 檔案（server 設定目錄，跟 vr_dualgpu_state.json、vr_padmode.json 同一層）：
  *   {"version": 1,
  *    "games": {"<appid>": {"name": "...", "buildid": "...", "prev_buildid": "...",
  *                          "last_ok": "runtime", "last_ok_version": "2.0.528", "last_ok_time": <unix 秒>,
+ *                          "dual_ok_once": true,
  *                          "failed": {"dual": {"reason": "...", "check": "second_gpu", "server_version": "...", "time": ..., "count": 1}},
  *                          "scan": {"buildid": "...", "server_version": "...", "verdict": "unsupported", "detail": "...", "time": ...}}}}
- * 移轉：舊的一卡一眼失敗紀錄 vr_dualgpu_state.json（vr_dualgpu_state.h）每一筆變成 failed.dual，buildid 留空（不知道是哪個
- * build；第一次記結果時蓋上，之後遊戲更新才再試）。移轉完把舊檔改名成 .migrated（留作備份；降版的 server 讀不到它＝
- * 那些遊戲會再試一次一卡一眼）。兩個檔都在時（降版又升版）把舊檔的併進來，不蓋掉新檔已有的較新結果。
+ * 讀檔時丟掉一律不算的失敗（failure_ignored()：速度、過熱、重複畫、故障注入、legacy），下一次寫檔就從檔案裡消失；舊版寫的
+ * 單卡基準幀率（single_*）也不再讀。
+ * 舊的一卡一眼失敗紀錄 vr_dualgpu_state.json（vr_dualgpu_state.h）：§DUAL-RULES 起不再併進來（不知道是哪個 build、哪一種失敗，
+ * 拿它擋使用者的選擇沒有依據），只把舊檔改名成 .migrated 留作備份。
  * 網頁清除＝刪掉整款遊戲的紀錄（或全部）。
  */
 #pragma once
 
 // standard includes
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -67,14 +67,6 @@ namespace vr::compat {
       }
       const uint64_t v = o[key].get<uint64_t>();
       return v > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(v);
-    }
-
-    inline double f64(const nlohmann::json &o, const char *key) {
-      if (!o.is_object() || !o.contains(key) || !o[key].is_number()) {
-        return 0.0;
-      }
-      const double v = o[key].get<double>();
-      return (std::isfinite(v) && v >= 0.0) ? v : 0.0;
     }
 
     inline bool appid_key(const std::string &k, uint32_t *id) {
@@ -126,6 +118,9 @@ namespace vr::compat {
           sr.server_version = str(f.value(), "server_version");
           sr.time = i64(f.value(), "time");
           sr.count = u32(f.value(), "count");
+          if (failure_ignored(sr)) {
+            continue;
+          }
           r.failed[*s] = std::move(sr);
         }
       }
@@ -137,30 +132,8 @@ namespace vr::compat {
         r.scan.detail = str(s, "detail");
         r.scan.time = i64(s, "time");
       }
-      r.single_fps = f64(g, "single_fps");
-      r.single_fps_time = i64(g, "single_fps_time");
-      r.single_target_fps = f64(g, "single_target_fps");
-      {
-        const std::string src = str(g, "single_source");
-        if (src == "runtime" || src == "steamvr") {
-          r.single_source = src;
-        }
-      }
-      if (g.contains("single_samples") && g["single_samples"].is_array()) {
-        for (const auto &item : g["single_samples"]) {
-          if (!item.is_object()) {
-            continue;
-          }
-          const double fps = f64(item, "fps");
-          if (fps <= 0.0) {
-            continue;
-          }
-          r.single_samples.push_back({fps, f64(item, "target_fps"), i64(item, "time")});
-        }
-        if (r.single_samples.size() > kMaxBaselineSamples) {
-          r.single_samples.erase(r.single_samples.begin(), r.single_samples.end() - static_cast<std::ptrdiff_t>(kMaxBaselineSamples));
-        }
-      }
+      // 這個欄位之前的檔案沒有它：最近可用的那一步就是 dual 時當作成功過
+      r.dual_ok_once = r.last_ok == step_e::dual || (g.contains("dual_ok_once") && g["dual_ok_once"].is_boolean() && g["dual_ok_once"].get<bool>());
       (*out)[id] = std::move(r);
     }
     return true;
@@ -181,63 +154,12 @@ namespace vr::compat {
       if (!r.scan.verdict.empty()) {
         g["scan"] = {{"buildid", r.scan.buildid}, {"server_version", r.scan.server_version}, {"verdict", r.scan.verdict}, {"detail", r.scan.detail}, {"time", r.scan.time}};
       }
-      if (std::isfinite(r.single_fps) && r.single_fps > 0.0) {
-        g["single_fps"] = r.single_fps;
-        g["single_fps_time"] = r.single_fps_time;
-        if (std::isfinite(r.single_target_fps) && r.single_target_fps > 0.0) {
-          g["single_target_fps"] = r.single_target_fps;
-        }
-        if (!r.single_source.empty()) {
-          g["single_source"] = r.single_source;
-        }
-        if (!r.single_samples.empty()) {
-          nlohmann::json samples = nlohmann::json::array();
-          for (const auto &sp : r.single_samples) {
-            if (!std::isfinite(sp.fps) || sp.fps <= 0.0) {
-              continue;
-            }
-            nlohmann::json sj = {{"fps", sp.fps}, {"time", sp.time}};
-            if (std::isfinite(sp.target_fps) && sp.target_fps > 0.0) {
-              sj["target_fps"] = sp.target_fps;
-            }
-            samples.push_back(std::move(sj));
-          }
-          if (!samples.empty()) {
-            g["single_samples"] = std::move(samples);
-          }
-        }
+      if (r.dual_ok_once) {
+        g["dual_ok_once"] = true;
       }
       games[std::to_string(id)] = std::move(g);
     }
     return {{"version", kStoreVersion}, {"games", std::move(games)}};
-  }
-
-  /// 舊的一卡一眼失敗紀錄併進來：每一筆變成 failed.dual。這款遊戲已經有 dual 的結果時，留時間較新的那一筆
-  /// （次數取兩者較大）；buildid 不動（舊紀錄不知道是哪個 build）。回傳併進了幾筆
-  inline int migrate_legacy(records_t &recs, const ::vr::dualgpu::failures_t &legacy) {
-    int n = 0;
-    for (const auto &[id, f] : legacy) {
-      if (id == 0) {
-        continue;
-      }
-      game_record_t &r = recs[id];
-      step_result_t &d = r.failed[step_e::dual];
-      const bool newer = f.time >= d.time;
-      if (newer) {
-        d.reason = f.reason.empty() ? std::string("one GPU per eye failed (record from an older server)") : f.reason;
-        d.check = d.check.empty() ? std::string("legacy") : d.check;
-        d.server_version = f.server_version;
-        d.time = f.time;
-      }
-      d.count = std::max(d.count, f.count);
-      if (r.last_ok == step_e::dual) {
-        r.last_ok.reset();
-        r.last_ok_version.clear();
-        r.last_ok_time = 0;
-      }
-      ++n;
-    }
-    return n;
   }
 
   // ── 檔案（整個行程一把鎖；每次都重讀：網頁清除或手改之後立刻生效）──────────
@@ -335,47 +257,17 @@ namespace vr::compat {
   }
 
   struct migrate_result_t {
-    bool done = false;  ///< 有舊檔、而且併進來並改名了
-    int records = 0;
+    bool done = false;  ///< 有舊檔、而且改名了
     std::string error;
   };
 
-  /// dir 底下有舊的 vr_dualgpu_state.json 就併進 vr_compat_state.json 並把舊檔改名成 .migrated。可以重複呼叫（沒有舊檔就不做事）。
-  /// 呼叫端要先拿 store_mutex()
-  inline migrate_result_t migrate_legacy_file_locked(const std::filesystem::path &dir) {
+  /// dir 底下有舊的 vr_dualgpu_state.json 就改名成 .migrated（內容不併，見檔頭）。可以重複呼叫（沒有舊檔就不做事）
+  inline migrate_result_t retire_legacy_file(const std::filesystem::path &dir) {
     migrate_result_t m;
     const std::filesystem::path legacy = dir / ::vr::dualgpu::kStateFile;
     std::error_code ec;
     if (!std::filesystem::exists(legacy, ec)) {
       return m;
-    }
-    ::vr::dualgpu::failures_t old;
-    std::string perr;
-    bool legacy_io_error = false;
-    if (!::vr::dualgpu::load_state(legacy, &old, &perr, &legacy_io_error)) {
-      // §REVIEW-1215 R026：舊檔讀不到（權限／鎖檔）時保留原檔並回報錯誤，不可當成空資料改名
-      if (legacy_io_error) {
-        m.error = perr.empty() ? "cannot read " + legacy.string() : perr;
-        return m;
-      }
-      old.clear();  // 壞掉的舊檔：沒東西可併，照樣改名（不要每次啟動都再讀一次）
-    }
-    const std::filesystem::path path = dir / kStoreFile;
-    records_t recs;
-    std::string err;
-    bool store_io_error = false;
-    if (!load_store(path, &recs, &err, &store_io_error)) {
-      // §REVIEW-1215 R026：新檔讀不到時不覆寫、不改名舊檔；只有內容壞掉才從舊檔重建
-      if (store_io_error) {
-        m.error = err.empty() ? "cannot read " + path.string() : err;
-        return m;
-      }
-      recs.clear();
-    }
-    m.records = migrate_legacy(recs, old);
-    if (m.records > 0 && !save_store(path, recs, &err)) {
-      m.error = err;
-      return m;  // 沒寫成：舊檔留著，下次再試
     }
     std::filesystem::path backup = legacy;
     backup += ".migrated";

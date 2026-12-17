@@ -40,10 +40,19 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
   （`Sunshine/src/vr/vr_dualgpu_profiles.h`）裡這款遊戲的設定。擷取也改連 server 給的 abstract 名稱（容器裡也連得到）。
   連不上 server（開發腳本）時照舊讀 `VIPLE_MIRROR_*` 環境變數。
 - layer 匯出 `viple_dualgpu_layer_state()`，OpenXR runtime 在 xrCreateSession 問它分眼是否成立，不成立就自己擷取並排。
-- 中途停分眼（§VR-DUALGPU B5）：第一張卡改畫兩眼，多 pass 的兩條擷取連線重連、右眼也從第一張卡送（server 把右眼的
-  編碼器搬到第一張卡），畫面不斷；layer 在控制連線送 `LayerReport{DualDegraded, reason}`，server 記失敗紀錄（下一場這款
-  遊戲單卡）並通知頭盔。開發用注入：server 的 `vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>` 下發成
-  `VIPLE_MIRROR_DEV_FAULT`（stall＝停送擷取幀，驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）。
+- 中途停分眼（§VR-DUALGPU B5）：第一張卡改畫兩眼，多 pass 的兩條擷取連線換新的擷取環立即重連、右眼也從第一張卡送（server 把
+  右眼的編碼器搬到第一張卡），畫面不斷；停之前就開始錄的 command buffer 在第一張卡上只有左眼，含有它們的幀不送（通常 1～2 幀；擋過 10 幀而且滿 0.5 秒還有才放行）。
+  layer 在控制連線送 `LayerReport{DualDegraded, reason}`，server 通知頭盔並決定要不要記失敗紀錄。
+- 第二張卡自己壞掉（§DUAL-BFAIL 2026-12-17，`viple_layer_bfail.h`／`viple_layer_bfail.inc`）：配置失敗、提交或等待回錯誤、同一筆在
+  第一張卡做完 3 秒後還沒做完（卡住），都走上面的停分眼。後兩種不等第二張卡、也不再呼叫它的驅動（函式表換成立刻返回的空函式），
+  它的物件、裝置與 instance 留到行程結束。卡在驅動呼叫裡面的救不了，要等驅動的逾時機制。
+  發現之後就不再送東西給第二張卡（包括配置失敗：綁在那塊記憶體上的影像一用到就是 MMU fault），下一次送出的開頭就停分眼並回報，
+  載入畫面沒有交 XR 幀時也一樣。
+- server 可以命令 layer（`LayerCommand`，每個擷取幀不等待地讀一次）：`StopSplit` 停分眼；`VerifyNow` 記在 `g_mp.verify_req`。
+- 開發用注入 `VIPLE_MIRROR_DEV_FAULT=<種類>:<秒>`（server 的 `vr_dual_gpu_dev_fault` 下發）：`degrade` 自己停分眼、`stall` 停送擷取幀
+  （驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）、`blost` 第二張卡裝置遺失、`bhang` 第二張卡卡住、`balloc` 第二張卡配置失敗。
+  注入過的場次回報的原因一律是 `DevInjected`。
+- 兩張實體卡的驗證小程式：`../../../tests/linux_vr/layer_fail_it.sh <layer 輸出目錄>`（不用遊戲、不碰常駐的 server）。
 - 尚未完成：線上逐像素核對（試用遊戲）。
 
 ## 不對稱：弱卡那隻眼只降周邊的著色密度（開發中，預設關）

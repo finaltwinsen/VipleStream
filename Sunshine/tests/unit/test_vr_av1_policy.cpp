@@ -1,31 +1,83 @@
 /**
  * @file tests/unit/test_vr_av1_policy.cpp
- * @brief §VR-AV1-LOSS：VR 用不用 AV1、AV1 丟幀後怎麼恢復的判斷（src/vr/vr_av1_policy.h）。
+ * @brief §VR-AV1-DEFAULT／§VR-AV1-LOSS：VR 用不用 AV1、AV1 丟幀後怎麼恢復的判斷（src/vr/vr_av1_policy.h）。
  */
 #include "../tests_common.h"
 
 #include <src/vr/vr_av1_policy.h>
 
+using vr::av1_mode_e;
 using vr::av1_recovery_e;
 
-TEST(VrAv1PolicyTest, OffByDefaultMeansNoAv1ForVr) {
-  // 已發佈的行為：開關沒開，編碼器再怎麼支援 AV1 也不提供給 VR
-  EXPECT_FALSE(vr::av1_allowed(false, 0, true));
-  EXPECT_FALSE(vr::av1_allowed(false, 2, true));
-  EXPECT_FALSE(vr::av1_allowed(false, 3, true));
+namespace {
+  constexpr uint32_t kOldCap = VIPLE_VR_SERVER_CAP_VR_AV1;
+  constexpr uint32_t kHoldCap = VIPLE_VR_SERVER_CAP_VR_AV1_HOLD;
+  constexpr av1_mode_e kModes[] = {av1_mode_e::automatic, av1_mode_e::enabled, av1_mode_e::disabled};
+}  // namespace
+
+// 使用者的決定（2026-12-17）：一張卡的 VR 預設用 AV1。預設值被改回去時這裡要失敗
+TEST(VrAv1PolicyTest, AutoIsTheDefaultAndUsesAv1) {
+  EXPECT_EQ(vr::av1_mode_default, av1_mode_e::automatic);
+  EXPECT_TRUE(vr::av1_allowed(vr::av1_mode_default, 2, true, true));
+  EXPECT_TRUE(vr::av1_allowed(vr::av1_mode_default, 3, true, true));
+  // 預設只宣告新位元：2.0.417 的頭盔認得舊位元卻不會停送
+  EXPECT_EQ(vr::av1_server_caps(vr::av1_mode_default, true), kHoldCap);
 }
 
-TEST(VrAv1PolicyTest, EnabledStillNeedsAWorkingEncoder) {
-  EXPECT_FALSE(vr::av1_allowed(true, 0, true));
-  EXPECT_FALSE(vr::av1_allowed(true, 1, true));
-  EXPECT_TRUE(vr::av1_allowed(true, 2, true));
-  EXPECT_TRUE(vr::av1_allowed(true, 3, true));
+// 每一種組合：設定 × 編碼器探測結果 × 是不是 NVENC × 擷取收不收
+TEST(VrAv1PolicyTest, EveryCombination) {
+  for (const auto mode : kModes) {
+    for (const int av1_mode : {0, 1, 2, 3}) {
+      for (const bool nvenc : {false, true}) {
+        for (const bool capture : {false, true}) {
+          const bool expected = mode != av1_mode_e::disabled && av1_mode >= 2 && nvenc && capture;
+          const bool allowed = vr::av1_allowed(mode, av1_mode, nvenc, capture);
+          EXPECT_EQ(allowed, expected) << vr::av1_mode_name(mode) << " av1_mode=" << av1_mode << " nvenc=" << nvenc << " capture=" << capture;
+          const uint32_t caps = vr::av1_server_caps(mode, allowed);
+          EXPECT_EQ((caps & kHoldCap) != 0, expected);
+          // 舊位元只在明寫 enabled 時
+          EXPECT_EQ((caps & kOldCap) != 0, expected && mode == av1_mode_e::enabled);
+          EXPECT_EQ(caps & ~(kOldCap | kHoldCap), 0u);
+        }
+      }
+    }
+  }
+}
+
+TEST(VrAv1PolicyTest, Caps) {
+  EXPECT_EQ(kOldCap, 0x2000u);
+  EXPECT_EQ(kHoldCap, 0x4000u);
+  EXPECT_EQ(vr::av1_server_caps(av1_mode_e::automatic, true), 0x4000u);
+  EXPECT_EQ(vr::av1_server_caps(av1_mode_e::enabled, true), 0x6000u);
+  for (const auto mode : kModes) {
+    EXPECT_EQ(vr::av1_server_caps(mode, false), 0u);
+  }
+}
+
+// 2.1.27 以前 vr_av1 是開／關兩態：舊設定檔的每一種寫法都要照舊認得
+TEST(VrAv1PolicyTest, ModeFromString) {
+  EXPECT_EQ(vr::av1_mode_from_string("auto"), av1_mode_e::automatic);
+  EXPECT_EQ(vr::av1_mode_from_string("Auto"), av1_mode_e::automatic);
+  for (const char *on : {"enabled", "enable", "true", "yes", "on", "1", "Enabled", "TRUE", "\"enabled\"", "\"1\""}) {
+    EXPECT_EQ(vr::av1_mode_from_string(on), av1_mode_e::enabled) << on;
+  }
+  for (const char *off : {"disabled", "disable", "false", "no", "off", "0", "Disabled", "OFF", "\"disabled\""}) {
+    EXPECT_EQ(vr::av1_mode_from_string(off), av1_mode_e::disabled) << off;
+  }
+  for (const char *bad : {"", "\"", "\"\"", "2", "10", "disabled1", "automatic", "av1", " auto"}) {
+    EXPECT_FALSE(vr::av1_mode_from_string(bad).has_value()) << bad;
+  }
+}
+
+TEST(VrAv1PolicyTest, ModeNamesRoundTrip) {
+  for (const auto mode : kModes) {
+    EXPECT_EQ(vr::av1_mode_from_string(vr::av1_mode_name(mode)), mode);
+  }
 }
 
 TEST(VrAv1PolicyTest, NeverOfferedWhereTheVrCaptureCannotTakeAv1) {
-  // Linux 的 VR 擷取只收 H.264 與 HEVC：開關開了、顯示卡也編得出 AV1，一樣不宣告、不協商
-  EXPECT_FALSE(vr::av1_allowed(true, 2, false));
-  EXPECT_FALSE(vr::av1_allowed(true, 3, false));
+  // Linux 的 VR 擷取只收 H.264 與 HEVC：設定明寫 enabled、顯示卡也編得出 AV1，一樣不宣告、不協商
+  EXPECT_FALSE(vr::av1_allowed(av1_mode_e::enabled, 3, true, false));
 #ifdef _WIN32
   EXPECT_TRUE(vr::av1_capture_supported);
 #else
@@ -87,14 +139,13 @@ TEST(VrAv1PolicyTest, WaveIsTheOldBehaviourKeptForComparison) {
 }
 
 // 設定鍵沒寫時用 idr_hold：協商成 AV1 而且雙方都支援 intra 恢復的場次會帶 lossHold=1。
-// VR 的 AV1 本身仍要 vr_av1 = enabled 才會協商出來（av1_allowed），所以預設設定下的 HEVC 場次不受影響
+// HEVC 的場次（雙顯卡、Linux 主機、使用者選了 HEVC）不受影響
 TEST(VrAv1PolicyTest, DefaultRecoveryHoldsFramesUntilTheKeyFrame) {
   EXPECT_EQ(vr::av1_recovery_default, av1_recovery_e::idr_hold);
   EXPECT_TRUE(vr::loss_hold_for(true, true, vr::av1_recovery_default));
   EXPECT_TRUE(vr::loss_wave_needs_idr(true, vr::av1_recovery_default));
   EXPECT_FALSE(vr::loss_hold_for(false, true, vr::av1_recovery_default));
   EXPECT_FALSE(vr::loss_wave_needs_idr(false, vr::av1_recovery_default));
-  EXPECT_FALSE(vr::av1_allowed(false, 3, true));
 }
 
 TEST(VrAv1PolicyTest, Names) {

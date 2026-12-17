@@ -22,14 +22,18 @@ namespace {
   constexpr uint32_t kAv1 = VIPLE_VR_CODEC_AV1;
   constexpr uint32_t kPyro = VIPLE_VR_CODEC_PYROWAVE;
 
-  /// 整條選擇：first_choice、再看要不要為了一卡一眼改 HEVC（nvhttp.cpp 的 vr_negotiate 照這個順序呼叫）
+  /// 整條選擇：first_choice、沒有共同格式時的退路、再看要不要為了一卡一眼改 HEVC（nvhttp.cpp 的 vr_negotiate 照這個順序呼叫）
   uint32_t pick(uint32_t codecs, bool dual, uint32_t dual_codecs, co::server_codecs_t server, bool dual_if_hevc) {
-    const uint32_t first = co::first_choice(codecs, server);
+    uint32_t first = co::first_choice(codecs, server);
+    if (first == 0) {
+      first = co::fallback_choice(codecs, dual_codecs, server);
+    }
     return co::switch_to_hevc(first, co::dual_mask(codecs, dual, dual_codecs), server.hevc, dual_if_hevc) ? kHevc : first;
   }
 
   const co::server_codecs_t kAll {true, true, true};
-  const co::server_codecs_t kNoAv1 {false, false, true};  // Linux、或 vr_av1 沒開的 Windows
+  const co::server_codecs_t kNoAv1 {false, false, true};  // Linux、vr_av1 = disabled、編碼卡沒有 AV1、不是 NVENC
+  const co::server_codecs_t kH264Only {false, false, false};
   const co::server_codecs_t kNoHevc {false, true, false};
 
   using query_map_t = std::map<std::string, std::string, std::less<>>;
@@ -56,7 +60,7 @@ TEST(VrCodecOfferTest, FirstChoiceKeepsTheOldOrder) {
   EXPECT_EQ(co::first_choice(kAv1 | kHevc | kH264, kAll), kAv1);
   EXPECT_EQ(co::first_choice(kAv1 | kHevc | kH264, kNoAv1), kHevc);
   EXPECT_EQ(co::first_choice(kHevc | kH264, {false, false, false}), kH264);
-  EXPECT_EQ(co::first_choice(kAv1, kNoAv1), 0u);  // 沒有共同格式＝400 CODEC_LIMIT（跟以前一樣）
+  EXPECT_EQ(co::first_choice(kAv1, kNoAv1), 0u);  // 沒有共同格式：再問 fallback_choice
   EXPECT_EQ(co::first_choice(kHevc, {false, true, false}), 0u);
   EXPECT_EQ(co::first_choice(0, kAll), 0u);
 }
@@ -78,9 +82,22 @@ TEST(VrCodecOfferTest, NewClientNewServer) {
   EXPECT_EQ(pick(kAv1, false, kHevc, kAll, true), kHevc);  // 一卡一眼 → HEVC
   EXPECT_EQ(pick(kAv1, false, kHevc, kAll, false), kAv1);  // 不會一卡一眼 → 照舊 AV1 單卡
   EXPECT_EQ(pick(kAv1, false, kHevc, kNoHevc, true), kAv1);  // server 沒有 HEVC
-  // vr_av1 關著（或 Linux）：client 本來就不會送 AV1（server 沒宣告 VR_AV1）。萬一送了也跟以前一樣沒有共同格式，
-  // vrDualCodecs 不拿來當 AV1 的退路
-  EXPECT_EQ(pick(kAv1, false, kHevc, kNoAv1, true), 0u);
+  // §VR-AV1-DEFAULT：client 照較早的 /serverinfo 選了 AV1、這次卻不能用：改用它以 vrDualCodecs 提的 HEVC，不回 400。
+  // 會不會一卡一眼由後面的判斷決定，這裡都是 HEVC
+  EXPECT_EQ(pick(kAv1, false, kHevc, kNoAv1, false), kHevc);
+  EXPECT_EQ(pick(kAv1, false, kHevc, kNoAv1, true), kHevc);
+}
+
+// AV1 不能用時的退路只有一種情況：client 要 AV1、以 vrDualCodecs 提了 HEVC、server 有 HEVC
+TEST(VrCodecOfferTest, FallbackChoice) {
+  EXPECT_EQ(co::fallback_choice(kAv1, kHevc, kNoAv1), kHevc);
+  EXPECT_EQ(co::fallback_choice(kAv1, kHevc | 0x100, kNoAv1), kHevc);  // 不認得的位元略過
+  EXPECT_EQ(co::fallback_choice(kAv1, 0, kNoAv1), 0u);  // client 沒提（Quest、舊 client）：照舊 400
+  EXPECT_EQ(co::fallback_choice(kAv1, kAv1, kNoAv1), 0u);
+  EXPECT_EQ(co::fallback_choice(kAv1, kHevc, kH264Only), 0u);  // server 也沒有 HEVC
+  EXPECT_EQ(co::fallback_choice(kAv1, kHevc, kAll), 0u);  // AV1 能用就輪不到退路
+  EXPECT_EQ(co::fallback_choice(kPyro, kHevc, kNoAv1), 0u);  // 要的不是 AV1
+  EXPECT_EQ(co::fallback_choice(0, kHevc, kNoAv1), 0u);
 }
 
 // 舊 client 對新 server：選擇跟改版前一樣

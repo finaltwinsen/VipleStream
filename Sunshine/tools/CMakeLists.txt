@@ -5,6 +5,7 @@ project(sunshine_tools)
 include_directories(
         "${CMAKE_SOURCE_DIR}"
         "${FFMPEG_INCLUDE_DIRS}"  # this is included only for logging
+        "${CMAKE_SOURCE_DIR}/third-party"  # config.h 經 vr 的標頭用到 moonlight-common-c/src/VipleVr.h
 )
 
 set(TOOL_SOURCES

@@ -513,6 +513,30 @@ if(NOT MSVC AND EXISTS "${VIPLE_VR_PINS_FILE}")
         message(WARNING "§VR-WIN-PKG: bash, windres, python3, or Vulkan SDK not found; skipping VkLayer_viple_dualgpu.dll")
     endif()
 
+    # §VR-DXVK-SHARE：ON＝自己從原始碼建的 DXVK（docs/third_party/patches/dxvk.patch：同一個行程內開得了共用貼圖，Unity 遊戲裡的影片才看得到）；
+    # OFF（預設）＝官方預建檔。兩種都放在 ${VIPLE_VR_PKG_DIR}/dxvk/，自建的多一個 build.json，Stage-VipleVrRuntime.ps1 靠它分辨。
+    option(VIPLE_DXVK_SELF_BUILD "Build the bundled DXVK from source with docs/third_party/patches/dxvk.patch" OFF)
+    if(VIPLE_DXVK_SELF_BUILD)
+        find_program(VIPLE_VR_POWERSHELL NAMES powershell HINTS "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0")
+        if(NOT VIPLE_VR_POWERSHELL)
+            message(FATAL_ERROR "§VR-DXVK-SHARE: VIPLE_DXVK_SELF_BUILD=ON but powershell was not found")
+        endif()
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PKG_DIR}/dxvk/d3d11.dll" "${VIPLE_VR_PKG_DIR}/dxvk/dxgi.dll" "${VIPLE_VR_PKG_DIR}/dxvk/build.json"
+                COMMAND "${VIPLE_VR_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
+                        -File "${CMAKE_SOURCE_DIR}/tools/win_vr/dxvk/Build-Dxvk.ps1"
+                        -SunshineDir "${CMAKE_SOURCE_DIR}"
+                        -CacheDir "${CMAKE_BINARY_DIR}/_deps/dxvk-viple"
+                        -OutDir "${VIPLE_VR_PKG_DIR}/dxvk"
+                DEPENDS "${CMAKE_SOURCE_DIR}/tools/win_vr/dxvk/Build-Dxvk.ps1"
+                        "${VIPLE_VR_PINS_FILE}"
+                        "${_viple_repo_root}/docs/third_party/patches/dxvk.patch"
+                COMMENT "Building patched DXVK (vr/dxvk)"
+                VERBATIM)
+        list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/dxvk/d3d11.dll" "${VIPLE_VR_PKG_DIR}/dxvk/dxgi.dll")
+    else()
+    # 從自建切回官方檔時，留下的 build.json 會讓 Stage 以為還是自建的
+    file(REMOVE "${VIPLE_VR_PKG_DIR}/dxvk/build.json")
     # DXVK 預建 DLL：下載官方 tarball 並驗 sha256（支援 -DVIPLE_DXVK_TARBALL=<離線路徑>）
     set(VIPLE_DXVK_TARBALL "" CACHE FILEPATH "Pre-downloaded DXVK release tarball (offline builds)")
     set(_viple_dxvk_tarball "${CMAKE_BINARY_DIR}/_deps/dxvk-${_viple_dxvk_ver}.tar.gz")
@@ -566,6 +590,7 @@ if(NOT MSVC AND EXISTS "${VIPLE_VR_PINS_FILE}")
     else()
         message(WARNING "§VR-WIN-PKG: DXVK ${_viple_dxvk_ver} not available; skipping vr/dxvk")
     endif()
+    endif()  # VIPLE_DXVK_SELF_BUILD
 
     if(_viple_vr_pkg_outputs)
         add_custom_target(viple_vr_pkg DEPENDS ${_viple_vr_pkg_outputs})

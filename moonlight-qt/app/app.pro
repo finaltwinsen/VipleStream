@@ -408,6 +408,7 @@ SOURCES += \
     streaming/video/bitstreamdump.cpp \
     streaming/video/v4l2/v4l2caps.cpp \
     streaming/xr/toastimage.cpp \
+    streaming/xr/xrstatuspanel.cpp \
     streaming/xr/xrruntimejson.cpp
 
 HEADERS += \
@@ -431,6 +432,8 @@ HEADERS += \
     streaming/xr/xrasynclog.h \
     streaming/xr/toastimage.h \
     streaming/xr/xrendnotice.h \
+    streaming/xr/xrstatuslogic.h \
+    streaming/xr/xrstatuspanel.h \
     streaming/xr/xrruntimejson.h
 
 # 上面幾個檔在 Linux 會 dlopen（Vulkan loader、OpenXR runtime 的診斷）。glibc 2.34 起

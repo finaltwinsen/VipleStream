@@ -17,13 +17,33 @@ using VrCodecOffer::ReplyAction;
 
 int main()
 {
+    // ── §VR-AV1-DEFAULT：host 收不收 AV1 ──
+    CHECK(VIPLE_VR_SERVER_CAP_VR_AV1 == 0x2000 && VIPLE_VR_SERVER_CAP_VR_AV1_HOLD == 0x4000, "capability bits");
+    CHECK(VrCodecOffer::hostTakesVrAv1(0x4000), "2.1.28 host, default: only the new bit");
+    CHECK(VrCodecOffer::hostTakesVrAv1(0x2000), "2.1.1-2.1.27 host with vr_av1 = enabled: only the old bit");
+    CHECK(VrCodecOffer::hostTakesVrAv1(0x6000), "2.1.28 host with vr_av1 = enabled: both bits");
+    CHECK(!VrCodecOffer::hostTakesVrAv1(0), "no VR caps");
+    CHECK(!VrCodecOffer::hostTakesVrAv1(0x1FFF) && !VrCodecOffer::hostTakesVrAv1(0x8000), "other bits do not count");
+
+    // ── 要 10-bit 時 AV1（8-bit）讓給 HEVC Main10 ──
+    CHECK(VrCodecOffer::dropAv1ForTenBit(true, true, true, true), "10-bit wanted and HEVC Main10 available -> drop AV1");
+    CHECK(!VrCodecOffer::dropAv1ForTenBit(false, true, true, true), "8-bit session keeps AV1");
+    CHECK(!VrCodecOffer::dropAv1ForTenBit(true, false, true, true), "HEVC Main10 not in the list -> keep AV1");
+    CHECK(!VrCodecOffer::dropAv1ForTenBit(true, true, false, true), "host cannot encode HEVC Main10 -> keep AV1");
+    CHECK(!VrCodecOffer::dropAv1ForTenBit(true, true, true, false), "HEVC Main10 only in software -> keep AV1");
+
+    // ── 強制 AV1＋雙顯卡「啟用」 ──
+    CHECK(VrCodecOffer::offerHevcDespiteForcedAv1(1), "dual GPU enabled wins over a forced AV1");
+    CHECK(!VrCodecOffer::offerHevcDespiteForcedAv1(0), "dual GPU automatic: forced AV1 stays alone");
+    CHECK(!VrCodecOffer::offerHevcDespiteForcedAv1(2), "dual GPU off: forced AV1 stays alone");
+
     // ── 什麼時候提 vrDualCodecs ──
     CHECK(VrCodecOffer::dualCodecsBesideAv1(VIDEO_FORMAT_AV1_MAIN8, VIDEO_FORMAT_H265, true) == VIPLE_VR_CODEC_HEVC,
           "AV1 locked, HEVC left and hardware -> offer HEVC");
     CHECK(VrCodecOffer::dualCodecsBesideAv1(VIDEO_FORMAT_AV1_MAIN8, VIDEO_FORMAT_H265, false) == 0,
           "HEVC only in software -> no offer");
     CHECK(VrCodecOffer::dualCodecsBesideAv1(VIDEO_FORMAT_AV1_MAIN8, 0, true) == 0,
-          "no HEVC left (host without HEVC, or AV1 forced) -> no offer");
+          "no HEVC left (host without HEVC, or AV1 forced and dual GPU not set to enabled) -> no offer");
     CHECK(VrCodecOffer::dualCodecsBesideAv1(VIDEO_FORMAT_H265, VIDEO_FORMAT_H265, true) == 0,
           "HEVC locked: the old vrDual=1 path, no vrDualCodecs");
     CHECK(VrCodecOffer::dualCodecsBesideAv1(VIDEO_FORMAT_H264, VIDEO_FORMAT_H265, true) == 0, "H.264 locked -> no offer");
@@ -38,7 +58,7 @@ int main()
     const uint32_t h264 = VIPLE_VR_CODEC_H264;
     // 舊 host（不認得 vrDualCodecs）一定回 vrCodecs 裡的格式
     CHECK(VrCodecOffer::actionForReply(av1, hevc, "av1", VIDEO_FORMAT_H265) == ReplyAction::Keep, "old host: av1 -> keep");
-    // 新 host 一卡一眼
+    // 新 host 一卡一眼，或 AV1 這次不能用（2.1.28 起；沒有 dual=1，處理相同）
     CHECK(VrCodecOffer::actionForReply(av1, hevc, "hevc", VIDEO_FORMAT_H265) == ReplyAction::Switch, "new host: hevc -> switch");
     CHECK(VrCodecOffer::actionForReply(av1, hevc, "hevc", 0) == ReplyAction::Mismatch, "no HEVC format recorded -> cannot switch");
     CHECK(VrCodecOffer::actionForReply(av1, 0, "hevc", VIDEO_FORMAT_H265) == ReplyAction::Mismatch, "hevc without our offer -> mismatch");

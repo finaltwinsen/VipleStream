@@ -162,15 +162,18 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   }
   if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
   if (g.nvk && !c->aq.empty()) side = 2;  // 傳統 render pass 不在第二張卡開 occlusion query 段，第一張卡要畫整張樣本數才完整
-  // VERIFY=A：A 畫整張、B 只畫右半；VERIFY=B：B 畫整張、A 只畫左半
-  *to_a = side != 1 || g.verify == 1;
-  if (c->bneed) bind_flush(c, *to_a, c->b_recording && c->b_ok && c->skip_rp == 0 && (side != 0 || g.verify == 2));
+  // VERIFY=A：A 畫整張、B 只畫右半；VERIFY=B：B 畫整張、A 只畫左半。§DUAL-VERIFY 核對中的 command buffer 等於 VERIFY=A
+  const int vf = c->pv_a ? 1 : g.verify;
+  *to_a = side != 1 || vf == 1;
+  if (c->bneed) bind_flush(c, *to_a, c->b_recording && c->b_ok && c->skip_rp == 0 && (side != 0 || vf == 2));
   const bool b_can = c->b_recording && c->b_ok && c->skip_rp == 0;  // 綁定失敗會讓 b_ok 變成 false，所以在 flush 之後才看
   if (c->xfb_on && !b_can) c->xfb_miss = "進行中有 draw 沒辦法在第二張卡錄";  // viple_layer_xfb.inc
   // occlusion query 期間跨中線的 draw：每張卡只畫自己那一半，兩邊的樣本數相加才不會重複算。
   // §SBS-ISR：instanced stereo 的 draw 也夾（b_can 要在 flush 之後才準：B 錄不了就不夾，A 照畫整張）
-  // VERIFY=A（g.verify==1）：A 畫整張當參考、只夾 B；VERIFY=B：只夾 A
-  const bool isr_clip = isr && b_can && s2b_clip_halves(c, g.verify == 1 ? 2 : (g.verify == 2 ? 1 : 3));
+  // VERIFY=A（vf==1）：A 畫整張當參考、只夾 B；VERIFY=B：只夾 A
+  const int pvf = g_pv_fault.load(std::memory_order_relaxed);  // 開發用注入（viple_layer_verify.inc）
+  const bool pv_stale_isr = pvf == 2 && isr && c->pv_a && pv_fault_hit(c);  // stale：一筆畫兩眼的，第一張卡仍夾成左半，只少右眼那一半
+  const bool isr_clip = isr && b_can && s2b_clip_halves(c, pv_stale_isr ? 3 : (vf == 1 ? 2 : (vf == 2 ? 1 : 3)));
   if (isr_clip) {
     if (g_mp.sbs_isr_logs.load(std::memory_order_relaxed) < 8) {
       const uint32_t idx = g_mp.sbs_isr_logs.fetch_add(1, std::memory_order_relaxed);
@@ -187,7 +190,12 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   const bool clip = isr_clip || (!c->aq.empty() && c->rp_eye && side == 2 && !xfb_one && s2b_clip(c));
   if (c->clip_dirty && !clip) s2b_unclip(c);
   if (side == 1 && !b_can && g.lost_right++ < 4) logf("右眼的 draw 沒辦法在第二張卡錄（狀態不完整），這一筆右眼會缺");
-  *to_b = b_can && (side != 0 || g.verify == 2);
+  *to_b = b_can && (side != 0 || vf == 2);
+  if (pvf) {
+    const bool right = side == 1 || c->mp_tag == 2;  // 只畫右眼的 draw
+    if (pvf == 1 && *to_b && (right || isr || c->mvs_split) && pv_fault_hit(c)) *to_b = false;
+    else if (pvf == 2 && *to_a && right && c->pv_a && pv_fault_hit(c)) *to_a = false;
+  }
   if (g.nvk && side != 2 && c->is_secondary) c->nvk_one |= 4;  // 執行時要核對（nvk_exec_sec）
   if (g_mp.mode > 0) {
     c->mp_draws++;
@@ -270,6 +278,7 @@ VkResult s1_submit_one(bool on_b, VkQueue q, VkCommandBuffer cb, VkFence fen) {
     VkSubmitInfo2 si {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
+    if (on_b && g.out_local) return b_submit2(q, si, fen, false);  // §DUAL-BFAIL
     return d.queue_submit2(q, 1, &si, fen);
   }
   if (!d.queue_submit) return VK_ERROR_EXTENSION_NOT_PRESENT;

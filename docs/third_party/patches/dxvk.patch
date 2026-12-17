@@ -1,0 +1,1314 @@
+DXVK 本地修改（§VR-DXVK-SHARE；相對 https://github.com/doitsujin/dxvk 的 v3.1.1，commit b1a1c99ab52b687cf950d62c88bc2fa316b41663）。
+zlib 授權；改過的版本依授權標明：版本字串 3.1.1-viple1、兩個 DLL 的版本資源 Comments。用 git apply 套用；開頭這段說明會被 git apply 略過。
+
+問題：原生 Windows 上 OpenSharedResource／OpenSharedResource1 一定失敗，連同一個行程自己的另一個 D3D11 裝置也開不了。
+      DXVK 靠 Wine 專用的做法把貼圖描述寫進共用資源，Windows 沒有對應的機制。Unity 的影片由第二個裝置解碼、用共用貼圖交給
+      繪圖裝置，所以遊戲裡的影片整塊不見；有的遊戲直接結束。上游說明不打算在 Windows 處理（#5257、#5967）。
+
+  0001  行程內的對照表（新檔 src/util/util_local_share.h／.cpp）：GetSharedHandle／CreateSharedHandle 回傳時登記，
+        OpenSharedResource／OpenSharedResource1 先查表、查不到才走上游的流程。KMT handle 比數值，NT handle 用 CompareObjectHandles
+        比物件（遊戲可能自己複製過）。一筆資料由匯出與開啟的貼圖共同持有，最後一張消失就移除（KMT 數值會被系統重用）。
+        別張顯示卡的裝置不給開。Wine（找得到 wine_get_version）完全不用這張表，0001～0003 都不生效
+  0002  行程內的 keyed mutex：上游的做法要能匯出 timeline semaphore，NVIDIA 在 Windows 的 KMT 型別不支援，開啟端的 AcquireSync 又會
+        直接回成功，等於沒有互斥。改成純 CPU 的狀態；ReleaseSync 本來就會等 GPU 用完貼圖，不需要 GPU 端的同步。
+        逾時、重複取得、沒有持有就釋放、持有者被銷毀（WAIT_ABANDONED）的回傳值都對照過系統的 D3D11
+  0003  沒有 keyed mutex 的共用貼圖：匯出的裝置呼叫 Flush 時，如果真的有別的裝置開著它的貼圖，就等 GPU 做完再返回
+        （最多 50 ms，連續逾時三次就不再等；有 swapchain 的裝置只等到指令送出，不讓遊戲的主裝置等 GPU）。
+        「開著」跟著開啟端的貼圖走（DxvkLocalShareReader），關掉就不再等；之後再開啟時由開啟的那一刻等 GPU。
+        沒有這一步時 Flush 之後馬上讀，約兩成讀到上一張。只涵蓋匯出端寫、開啟端讀的方向；反過來要靠 mutex 或等查詢
+  0004  vkGetMemoryWin32HandleKHR 對同一塊記憶體的 NT handle 只能要一次：NVIDIA 在 Windows 每次都回同一個數值，上游先關掉一次、
+        之後再要到的就是失效的 handle。改成由配置物件保管、其他地方一律複製（Wine 也走這裡，結果不變）
+  0005  匯入失敗時回錯誤碼（原本會讀空指標當掉）；驅動不支援匯入時也回錯誤，不給一張內容永遠是空的貼圖
+  0006  meson.build：版本字串改用專案版本，不跑 git describe（原始碼解在別的 repo 底下時會抓到那個 repo 的 tag）
+
+不處理：跨行程的共用貼圖（照舊失敗，log 訊息不變）、ID3D11Fence 的共用、所有貼圖都銷毀後只剩 NT handle 的情形。
+「D3D11: Failed to write shared resource info for a texture」每張匯出的貼圖還是會印一行，表示別的行程開不了，不影響行程內的共用；
+成功時印「D3D11: Opened shared texture in-process: …」，失敗時印「D3D11Device::OpenSharedResourceGeneric: …」（和上游同一個開頭）。
+
+建置：Sunshine/tools/win_vr/dxvk/Build-Dxvk.ps1。驗證用的小程式：Sunshine/tools/win_vr/dxvk/test/。
+
+diff --git a/meson.build b/meson.build
+index 4964301..c851aea 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1,4 +1,4 @@
+-project('dxvk', ['c', 'cpp'], version : '3.1.1', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
++project('dxvk', ['c', 'cpp'], version : '3.1.1-viple1', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
+ 
+ pkg = import('pkgconfig')
+ cpu_family = target_machine.cpu_family()
+@@ -36,7 +36,8 @@ if get_option('build_id')
+   ]
+ endif
+ 
+-dxvk_include_dirs = ['./include']
++# VipleStream: '.' is for version.h and buildenv.h in the build directory
++dxvk_include_dirs = ['./include', '.']
+ if fs.is_dir('./include/vulkan/include')
+   dxvk_include_dirs += ['./include/vulkan/include']
+ elif not cpp.check_header('vulkan/vulkan.h')
+@@ -206,8 +207,10 @@ glsl_generator = generator(
+   arguments : glsl_args,
+ )
+ 
+-dxvk_version = vcs_tag(
+-  command: ['git', 'describe', '--dirty=+'],
++# VipleStream: the sources are not in a git checkout of their own, so
++# 'git describe' would pick up the tags of whatever repository they are in.
++dxvk_version = configure_file(
++  configuration : { 'VCS_TAG' : 'v' + meson.project_version() },
+   input:  'version.h.in',
+   output: 'version.h',
+ )
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 2120f71..8b13336 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -18,6 +18,7 @@ namespace dxvk {
+   : D3D11CommonContext<D3D11ImmediateContext>(pParent, Device, 0, DxvkCsChunkFlag::SingleUse),
+     m_csThread(Device, Device->createContext()),
+     m_submissionFence(new sync::CallbackFence()),
++    m_localShareDevice(std::make_shared<DxvkLocalShareDevice>(m_submissionFence)),
+     m_flushTracker(GetMaxFlushType(pParent, Device)),
+     m_stagingBufferFence(new sync::Fence(0)),
+     m_multithread(this, false, pParent->GetOptions()->enableContextLock),
+@@ -1093,14 +1094,22 @@ namespace dxvk {
+           GpuFlushType                FlushType,
+           HANDLE                      hEvent,
+           BOOL                        Synchronize) {
+-    bool synchronizeSubmission = Synchronize && m_parent->Is11on12Device();
++    // Another device uses a texture that we share without a keyed mutex
++    bool synchronizeShare = Synchronize && m_localShareDevice->hasOpened();
++
++    bool synchronizeSubmission = Synchronize && (m_parent->Is11on12Device() || synchronizeShare);
+ 
+     if (synchronizeSubmission)
+       m_submitStatus.result = VK_NOT_READY;
+ 
+     // Exit early if there's nothing to do
+-    if (!GetPendingCsChunks() && !hEvent)
++    if (!GetPendingCsChunks() && !hEvent) {
++      // Commands may have been flushed implicitly earlier
++      if (synchronizeShare && m_localShareDevice->canWaitForGpu())
++        m_localShareDevice->waitForGpu();
++
+       return;
++    }
+ 
+     m_hasPendingUnresolvedPass = false;
+ 
+@@ -1142,6 +1151,11 @@ namespace dxvk {
+     if (synchronizeSubmission)
+       m_device->waitForSubmission(&m_submitStatus);
+ 
++    m_localShareDevice->notifyFlush(submissionId);
++
++    if (synchronizeShare && m_localShareDevice->canWaitForGpu())
++      m_localShareDevice->waitForGpu();
++
+     // Free local staging buffer so that we don't
+     // end up with a persistent allocation
+     ResetStagingBuffer();
+diff --git a/src/d3d11/d3d11_context_imm.h b/src/d3d11/d3d11_context_imm.h
+index e5beec2..d5aabc7 100644
+--- a/src/d3d11/d3d11_context_imm.h
++++ b/src/d3d11/d3d11_context_imm.h
+@@ -89,6 +89,10 @@ namespace dxvk {
+     void SynchronizeCsThread(
+             uint64_t                          SequenceNumber);
+ 
++    const std::shared_ptr<DxvkLocalShareDevice>& GetLocalShareDevice() const {
++      return m_localShareDevice;
++    }
++
+     D3D10Multithread& GetMultithread() {
+         return m_multithread;
+     }
+@@ -120,6 +124,7 @@ namespace dxvk {
+     uint32_t                m_mappedImageCount = 0u;
+ 
+     Rc<sync::CallbackFence> m_submissionFence;
++    std::shared_ptr<DxvkLocalShareDevice> m_localShareDevice;
+     uint64_t                m_submissionId = 0ull;
+     DxvkSubmitStatus        m_submitStatus;
+ 
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 97df7a0..ca5949c 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1450,6 +1450,12 @@ namespace dxvk {
+     if (ppResource == nullptr)
+       return S_FALSE;
+ 
++    // Upstream code paths depend on Wine, look for textures of this process first
++    HRESULT hr = OpenLocalSharedResource(hResource, false, ReturnedInterface, ppResource);
++
++    if (hr != S_FALSE)
++      return hr;
++
+     union d3dkmt_desc d3dkmt;
+ 
+     D3DKMT_QUERYRESOURCEINFO query = { };
+@@ -1537,6 +1543,12 @@ namespace dxvk {
+     if (ppResource == nullptr)
+       return S_FALSE;
+ 
++    // Upstream code paths depend on Wine, look for textures of this process first
++    HRESULT hr = OpenLocalSharedResource(hResource, true, ReturnedInterface, ppResource);
++
++    if (hr != S_FALSE)
++      return hr;
++
+     union d3dkmt_desc d3dkmt;
+ 
+     D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE query = { };
+@@ -2566,6 +2578,70 @@ namespace dxvk {
+   }
+ 
+ 
++  HRESULT D3D11Device::OpenLocalSharedResource(
++          HANDLE      hResource,
++          bool        IsNtHandle,
++          REFIID      ReturnedInterface,
++          void**      ppResource) {
++    auto share = DxvkLocalShare::find(hResource, IsNtHandle);
++
++    if (!share)
++      return S_FALSE;
++
++    // Memory cannot be imported on a different GPU, and trying
++    // to do so anyway may not fail in a well-defined way
++    if (!share->isSameAdapter(m_dxvkDevice->properties().vk11.deviceUUID)) {
++      Logger::warn("D3D11Device::OpenLocalSharedResource: Texture belongs to a different adapter");
++      return S_FALSE;
++    }
++
++    const auto& metadata = share->getMetadata();
++
++    D3D11_COMMON_TEXTURE_DESC desc = { };
++    desc.Width          = metadata.Width;
++    desc.Height         = metadata.Height;
++    desc.Depth          = 1;
++    desc.MipLevels      = metadata.MipLevels;
++    desc.ArraySize      = metadata.ArraySize;
++    desc.Format         = metadata.Format;
++    desc.SampleDesc     = metadata.SampleDesc;
++    desc.Usage          = metadata.Usage;
++    desc.BindFlags      = metadata.BindFlags;
++    desc.CPUAccessFlags = metadata.CPUAccessFlags;
++    desc.MiscFlags      = metadata.MiscFlags;
++    desc.TextureLayout  = metadata.TextureLayout;
++
++    try {
++      const Com<D3D11Texture2D> texture = new D3D11Texture2D(this, &desc, nullptr,
++        IsNtHandle ? share->getNtHandle() : share->getKmtHandle());
++
++      auto common = texture->GetCommonTexture();
++
++      // Never hand out a texture that silently uses its own memory
++      if (!common->GetImage()->isShared())
++        throw DxvkError("Image format or usage cannot be imported");
++
++      if (share->getKeyedMutex())
++        common->GetImage()->setKeyedMutex(new DxvkKeyedMutex(share->getKeyedMutex()));
++
++      auto reader = share->createReader(m_context->GetLocalShareDevice());
++
++      if (share->markOpened()) {
++        Logger::info(str::format("D3D11: Opened shared texture in-process: ",
++          desc.Width, "x", desc.Height, " ", desc.Format,
++          IsNtHandle ? " nt" : " kmt", share->getKeyedMutex() ? " mutex" : ""));
++      }
++
++      common->SetLocalShare(std::move(share), std::move(reader));
++      return texture->QueryInterface(ReturnedInterface, ppResource);
++    } catch (const DxvkError& e) {
++      // Same prefix as upstream so that there is only one message to look for
++      Logger::err(str::format("D3D11Device::OpenSharedResourceGeneric: Failed to import texture in-process: ", e.message()));
++      return E_INVALIDARG;
++    }
++  }
++
++
+   template<bool IsKmtHandle>
+   HRESULT D3D11Device::OpenSharedResourceGeneric(
+           HANDLE      hResource,
+diff --git a/src/d3d11/d3d11_device.h b/src/d3d11/d3d11_device.h
+index 0b90bc7..dc81d30 100644
+--- a/src/d3d11/d3d11_device.h
++++ b/src/d3d11/d3d11_device.h
+@@ -551,6 +551,16 @@ namespace dxvk {
+             VkImageType             Type,
+             VkImageCreateFlags      Flags) const;
+ 
++    /**
++     * \brief Opens a texture that was shared by this process
++     * \returns \c S_FALSE if the handle is not known
++     */
++    HRESULT OpenLocalSharedResource(
++            HANDLE      hResource,
++            bool        IsNtHandle,
++            REFIID      ReturnedInterface,
++            void**      ppResource);
++
+     template<bool IsKmtHandle>
+     HRESULT OpenSharedResourceGeneric(
+             HANDLE      hResource,
+diff --git a/src/d3d11/d3d11_resource.cpp b/src/d3d11/d3d11_resource.cpp
+index 8f2bc99..f7857bf 100644
+--- a/src/d3d11/d3d11_resource.cpp
++++ b/src/d3d11/d3d11_resource.cpp
+@@ -232,9 +232,17 @@ namespace dxvk {
+       return S_OK;
+     }
+ 
++    const auto& localShare = texture->GetLocalShare();
++
++    if (localShare && (*pSharedHandle = localShare->getKmtHandle()))
++      return S_OK;
++
+     D3DKMT_HANDLE global = texture->GetImage()->storage()->kmtGlobal();
+     if (global) {
+       *pSharedHandle = reinterpret_cast<HANDLE>(global);
++
++      if (localShare)
++        DxvkLocalShare::registerKmtHandle(localShare, *pSharedHandle);
+       return S_OK;
+     }
+ 
+@@ -246,6 +254,9 @@ namespace dxvk {
+       return E_INVALIDARG;
+ 
+     *pSharedHandle = kmtHandle;
++
++    if (localShare)
++      DxvkLocalShare::registerKmtHandle(localShare, kmtHandle);
+     return S_OK;
+   }
+ 
+@@ -301,6 +312,29 @@ namespace dxvk {
+         !(texture->Desc()->MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+       return E_INVALIDARG;
+ 
++    const auto& localShare = texture->GetLocalShare();
++
++    if (localShare) {
++      // Opening the texture requires the handle that Vulkan exported, so keep
++      // one of our own. The app always receives a duplicate, which refers to
++      // the same object regardless of how often this is being called.
++      HANDLE local = localShare->getNtHandle();
++
++      if (!local) {
++        local = texture->GetImage()->sharedHandle();
++
++        if (local == INVALID_HANDLE_VALUE)
++          return E_INVALIDARG;
++
++        DxvkLocalShare::registerNtHandle(localShare, local);
++      }
++
++      if (!lpName) {
++        return ::DuplicateHandle(::GetCurrentProcess(), local, ::GetCurrentProcess(), pHandle,
++          0, pAttributes && pAttributes->bInheritHandle, DUPLICATE_SAME_ACCESS) ? S_OK : E_INVALIDARG;
++      }
++    }
++
+     OBJECT_ATTRIBUTES attr = { };
+     attr.Length = sizeof(attr);
+     attr.SecurityDescriptor = const_cast<SECURITY_ATTRIBUTES*>(pAttributes);
+@@ -323,7 +357,17 @@ namespace dxvk {
+ 
+     D3DKMT_HANDLE local = texture->GetImage()->storage()->kmtLocal();
+     auto keyedMutex = texture->GetImage()->getKeyedMutex();
+-    if (keyedMutex) {
++    if (localShare) {
++      // Named handles are created by the kernel and refer to a different object
++      if (!D3DKMTShareObjects(1, &local, &attr, dwAccess, pHandle)) {
++        HANDLE alias = nullptr;
++
++        if (::DuplicateHandle(::GetCurrentProcess(), *pHandle,
++            ::GetCurrentProcess(), &alias, 0, FALSE, DUPLICATE_SAME_ACCESS))
++          DxvkLocalShare::registerNtHandle(localShare, alias);
++        return S_OK;
++      }
++    } else if (keyedMutex) {
+       D3DKMT_HANDLE handles[] = {local, keyedMutex->kmtLocal(), keyedMutex->getSyncObject()->kmtLocal()};
+       if (!D3DKMTShareObjects(3, handles, &attr, dwAccess, pHandle))
+         return S_OK;
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 49bf2f6..6fed7cc 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -70,6 +70,8 @@ namespace dxvk {
+     m_desc(*pDesc),
+     m_device(pDevice->GetDXVKDevice()),
+     m_frameLatencyCap(pDevice->GetOptions()->maxFrameLatency) {
++    pDevice->GetContext()->GetLocalShareDevice()->notifyPresenter();
++
+     CreateFrameLatencyEvent();
+     CreatePresenter();
+     CreateBackBuffers();
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+index 2da6f5c..bf0e9fc 100644
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -248,7 +248,15 @@ namespace dxvk {
+       m_mapPtr = m_image->mapPtr(0);
+ 
+     if (imageInfo.sharing.mode == DxvkSharedHandleMode::Export) {
+-      if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
++      bool useLocalShare = DxvkLocalShare::isEnabled() && m_image->isShared()
++        && m_dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D;
++
++      std::shared_ptr<DxvkLocalKeyedMutex> localMutex;
++
++      if (useLocalShare && (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) {
++        localMutex = std::make_shared<DxvkLocalKeyedMutex>();
++        m_image->setKeyedMutex(new DxvkKeyedMutex(localMutex));
++      } else if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
+         try {
+           Rc<DxvkKeyedMutex> mutex = new DxvkKeyedMutex(m_device->GetDXVKDevice(), 0, !!(m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE));
+           m_image->setKeyedMutex(std::move(mutex));
+@@ -258,6 +266,12 @@ namespace dxvk {
+       }
+ 
+       ExportImageInfo();
++
++      if (useLocalShare) {
++        m_localShare = std::make_shared<DxvkLocalShare>(GetSharedMetadata(),
++          m_device->GetDXVKDevice()->properties().vk11.deviceUUID,
++          std::move(localMutex), m_device->GetContext()->GetLocalShareDevice());
++      }
+     }
+   }
+   
+@@ -805,8 +819,19 @@ namespace dxvk {
+     else
+       hSharedHandle = openKmtHandle( m_image->sharedHandle() );
+ 
+-    DxvkSharedTextureMetadata metadata;
++    DxvkSharedTextureMetadata metadata = GetSharedMetadata();
++
++    if (hSharedHandle == INVALID_HANDLE_VALUE || !setSharedMetadata(hSharedHandle, &metadata, sizeof(metadata))) {
++      Logger::warn("D3D11: Failed to write shared resource info for a texture");
++    }
+ 
++    if (hSharedHandle != INVALID_HANDLE_VALUE)
++      CloseHandle(hSharedHandle);
++  }
++  
++  
++  DxvkSharedTextureMetadata D3D11CommonTexture::GetSharedMetadata() const {
++    DxvkSharedTextureMetadata metadata;
+     metadata.Width          = m_desc.Width;
+     metadata.Height         = m_desc.Height;
+     metadata.MipLevels      = m_desc.MipLevels;
+@@ -818,16 +843,10 @@ namespace dxvk {
+     metadata.CPUAccessFlags = m_desc.CPUAccessFlags;
+     metadata.MiscFlags      = m_desc.MiscFlags;
+     metadata.TextureLayout  = m_desc.TextureLayout;
++    return metadata;
++  }
+ 
+-    if (hSharedHandle == INVALID_HANDLE_VALUE || !setSharedMetadata(hSharedHandle, &metadata, sizeof(metadata))) {
+-      Logger::warn("D3D11: Failed to write shared resource info for a texture");
+-    }
+ 
+-    if (hSharedHandle != INVALID_HANDLE_VALUE)
+-      CloseHandle(hSharedHandle);
+-  }
+-  
+-  
+   BOOL D3D11CommonTexture::IsR32UavCompatibleFormat(
+           DXGI_FORMAT           Format) {
+     return Format == DXGI_FORMAT_R8G8B8A8_TYPELESS
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+index 589603c..cdeded7 100644
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -12,6 +12,8 @@
+ #include "d3d11_on_12.h"
+ #include "d3d11_resource.h"
+ 
++#include "../util/util_local_share.h"
++
+ namespace dxvk {
+   
+   class D3D11Device;
+@@ -118,6 +120,29 @@ namespace dxvk {
+       return &m_desc;
+     }
+ 
++    /**
++     * \brief In-process sharing information
++     *
++     * Only used on native Windows. \c nullptr if the
++     * texture is not shared or cannot be shared.
++     */
++    const std::shared_ptr<DxvkLocalShare>& GetLocalShare() const {
++      return m_localShare;
++    }
++
++    /**
++     * \brief Attaches texture to an existing share
++     *
++     * Must be called before the texture is returned to the
++     * application if it was opened from a handle of this process.
++     */
++    void SetLocalShare(
++            std::shared_ptr<DxvkLocalShare>         share,
++            std::unique_ptr<DxvkLocalShareReader>   reader) {
++      m_localShare = std::move(share);
++      m_localShareReader = std::move(reader);
++    }
++
+     /**
+      * \brief Retrieves D3D11 texture type
+      * \returns D3D11 resource dimension
+@@ -588,6 +613,9 @@ namespace dxvk {
+ 
+     void*                         m_mapPtr = nullptr;
+ 
++    std::shared_ptr<DxvkLocalShare> m_localShare;
++    std::unique_ptr<DxvkLocalShareReader> m_localShareReader;
++
+     void CreateMappedBuffer(
+             UINT                  Subresource);
+     
+@@ -612,6 +640,8 @@ namespace dxvk {
+ 
+     void ExportImageInfo();
+ 
++    DxvkSharedTextureMetadata GetSharedMetadata() const;
++
+     static BOOL IsR32UavCompatibleFormat(
+             DXGI_FORMAT           Format);
+ 
+diff --git a/src/d3d11/version.rc b/src/d3d11/version.rc
+index 060ef7b..911b99c 100644
+--- a/src/d3d11/version.rc
++++ b/src/d3d11/version.rc
+@@ -15,6 +15,7 @@ BEGIN
+     BLOCK "080904b0"
+     BEGIN
+       VALUE "CompanyName",      "DXVK"
++      VALUE "Comments",         "DXVK 3.1.1-viple1, modified by VipleStream. This is not the original DXVK."
+       VALUE "FileDescription",  "Direct3D 11 Runtime"
+       VALUE "FileVersion",      "10.0.17763.1 (WinBuild.160101.0800)"
+       VALUE "InternalName",     "D3D11.dll"
+diff --git a/src/dxgi/version.rc b/src/dxgi/version.rc
+index 9461d71..7894489 100644
+--- a/src/dxgi/version.rc
++++ b/src/dxgi/version.rc
+@@ -15,6 +15,7 @@ BEGIN
+     BLOCK "080904b0"
+     BEGIN
+       VALUE "CompanyName",      "DXVK"
++      VALUE "Comments",         "DXVK 3.1.1-viple1, modified by VipleStream. This is not the original DXVK."
+       VALUE "FileDescription",  "DirectX Graphics Infrastructure"
+       VALUE "FileVersion",      "10.0.17763.1 (WinBuild.160101.0800)"
+       VALUE "InternalName",     "dxgi.dll"
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 3b5b739..3b3287b 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -2,6 +2,8 @@
+ 
+ #include "dxvk_device.h"
+ 
++#include "../util/util_local_share.h"
++
+ namespace dxvk {
+   
+   DxvkKeyedMutex::DxvkKeyedMutex(
+@@ -42,8 +44,18 @@ namespace dxvk {
+       Logger::err("DxvkKeyedMutex::DxvkKeyedMutex: No fence provided");
+   }
+ 
++
++  DxvkKeyedMutex::DxvkKeyedMutex(
++            std::shared_ptr<DxvkLocalKeyedMutex> local)
++  : m_local(std::move(local)) {
++
++  }
++
+     
+   DxvkKeyedMutex::~DxvkKeyedMutex() {
++    if (m_local && m_owned.load(std::memory_order_acquire))
++      m_local->abandon();
++
+     if (m_kmtLocal) {
+       D3DKMT_DESTROYKEYEDMUTEX destroy = { };
+       destroy.hKeyedMutex = m_kmtLocal;
+@@ -56,6 +68,15 @@ namespace dxvk {
+     if (m_owned.load(std::memory_order_acquire))
+       return DXGI_ERROR_INVALID_CALL;
+ 
++    if (m_local) {
++      HRESULT hr = m_local->acquire(key, milliseconds);
++
++      if (hr == S_OK)
++        m_owned.store(true, std::memory_order_release);
++
++      return hr;
++    }
++
+     LARGE_INTEGER timeout = { };
+     D3DKMT_ACQUIREKEYEDMUTEX acquire = { };
+     acquire.hKeyedMutex = m_kmtLocal;
+@@ -90,6 +111,12 @@ namespace dxvk {
+     if (!m_owned.load(std::memory_order_acquire))
+       return DXGI_ERROR_INVALID_CALL;
+ 
++    if (m_local) {
++      m_owned.store(false, std::memory_order_release);
++      m_local->release(key);
++      return S_OK;
++    }
++
+     VkSemaphoreSignalInfo info = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+     info.semaphore = m_fence->handle();
+     info.value = m_fenceValue + 1;
+@@ -157,7 +184,26 @@ namespace dxvk {
+     m_globalLayout = (m_info.sharing.mode != DxvkSharedHandleMode::Import)
+       ? m_info.initialLayout : m_info.layout;
+ 
+-    assignStorage(allocateStorage());
++    if (m_info.sharing.mode != DxvkSharedHandleMode::Import) {
++      assignStorage(allocateStorage());
++      return;
++    }
++
++    // Importing can fail for reasons that are out of our control, e.g. if the
++    // exporting texture has been destroyed. Make sure to report that as an error
++    // rather than running into a null pointer, and don't leave a dangling pointer
++    // in the allocator since the destructor will not run.
++    try {
++      Rc<DxvkResourceAllocation> storage = allocateStorage();
++
++      if (!storage)
++        throw DxvkError("DxvkImage: Failed to import shared memory");
++
++      assignStorage(std::move(storage));
++    } catch (const DxvkError&) {
++      m_allocator->unregisterResource(this);
++      throw;
++    }
+   }
+ 
+ 
+@@ -205,6 +251,16 @@ namespace dxvk {
+       return INVALID_HANDLE_VALUE;
+ 
+ #ifdef _WIN32
++    if (HANDLE ntHandle = m_storage->ntHandle()) {
++      if (!::DuplicateHandle(::GetCurrentProcess(), ntHandle,
++          ::GetCurrentProcess(), &handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
++        Logger::warn("DxvkImage::sharedHandle: Failed to duplicate shared handle for image");
++        return INVALID_HANDLE_VALUE;
++      }
++
++      return handle;
++    }
++
+     DxvkResourceMemoryInfo memoryInfo = m_storage->getMemoryInfo();
+ 
+     VkMemoryGetWin32HandleInfoKHR handleInfo = { VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR };
+@@ -334,7 +390,12 @@ namespace dxvk {
+     allocationInfo.resourceCookie = cookie();
+     allocationInfo.properties = m_properties;
+     allocationInfo.mode = mode;
+-    allocationInfo.handleType = m_info.sharing.type;
++
++    // Memory that was imported in-process cannot be exported again, and doing so
++    // anyway may return a handle that belongs to the exporting image. Both images
++    // use the handle from the share table instead, so nothing else needs it.
++    if (m_info.sharing.mode != DxvkSharedHandleMode::Import || !DxvkLocalShare::isEnabled())
++      allocationInfo.handleType = m_info.sharing.type;
+ 
+     if (m_info.transient)
+       allocationInfo.mode.set(DxvkAllocationMode::NoDedicated);
+diff --git a/src/dxvk/dxvk_image.h b/src/dxvk/dxvk_image.h
+index 5dac215..d6bdf40 100644
+--- a/src/dxvk/dxvk_image.h
++++ b/src/dxvk/dxvk_image.h
+@@ -9,6 +9,8 @@
+ 
+ namespace dxvk {
+ 
++  class DxvkLocalKeyedMutex;
++
+   /**
+    * \brief Image create info
+    * 
+@@ -356,6 +358,15 @@ namespace dxvk {
+             Rc<DxvkFence>&& fence,
+             D3DKMT_HANDLE   kmtLocal,
+             D3DKMT_HANDLE   kmtGlobal);
++
++    /**
++     * \brief Creates a keyed mutex for a texture shared within the process
++     *
++     * Every texture has its own object that tracks whether it owns the mutex,
++     * the state is common to all of them. Does not use any kernel objects.
++     */
++    explicit DxvkKeyedMutex(
++            std::shared_ptr<DxvkLocalKeyedMutex> local);
+     
+     ~DxvkKeyedMutex();
+     
+@@ -410,6 +421,8 @@ namespace dxvk {
+     uint64_t                    m_fenceValue = 0;
+     std::atomic<bool>           m_owned = { false };
+ 
++    std::shared_ptr<DxvkLocalKeyedMutex> m_local;
++
+   };
+ 
+   /**
+@@ -709,6 +722,17 @@ namespace dxvk {
+       return m_storage;
+     }
+ 
++    /**
++     * \brief Checks whether the image memory is shared
++     *
++     * If the driver cannot share an image with the requested properties,
++     * the image will be backed by regular memory that nobody else can see.
++     * \returns \c true if the memory was really exported or imported
++     */
++    bool isShared() const {
++      return m_shared;
++    }
++
+     /**
+      * \brief Retrieves current keyed mutex
+      * \returns Keyed mutex guarding this image
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index fc18044..ecd6cca 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -286,6 +286,11 @@ namespace dxvk {
+       D3DKMTDestroyAllocation(&destroy);
+     }
+ 
++#ifdef _WIN32
++    if (unlikely(m_ntHandle))
++      ::CloseHandle(m_ntHandle);
++#endif
++
+     if (m_buffer) {
+       if (unlikely(m_bufferViews))
+         delete m_bufferViews;
+@@ -392,7 +397,8 @@ namespace dxvk {
+           D3DKMTDestroySynchronizationObject(&destroy_sync);
+         }
+       }
+-      CloseHandle(sharedHandle);
++
++      m_ntHandle = sharedHandle;
+     }
+ #else
+     Logger::warn("DxvkResourceAllocation::initKmtHandles: Not implemented on this platform");
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+index a8e4486..d516d86 100644
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -573,6 +573,19 @@ namespace dxvk {
+       return m_kmtGlobal;
+     }
+ 
++    /**
++     * \brief NT handle of shared memory
++     *
++     * Vulkan only allows exporting the NT handle of a memory object once. The
++     * NVIDIA driver on Windows returns the same handle value again if this is
++     * done repeatedly, even if that handle has been closed in the meantime, so
++     * the allocation keeps ownership and everyone else must duplicate it.
++     * \returns \c nullptr if resource is not shared with NT handle
++     */
++    HANDLE ntHandle() const {
++      return m_ntHandle;
++    }
++
+     /**
+      * \brief Queries memory info
+      * \returns Memory info
+@@ -669,6 +682,7 @@ namespace dxvk {
+     DxvkResourceImageViewMap*   m_imageViews = nullptr;
+     D3DKMT_HANDLE               m_kmtLocal = 0;
+     D3DKMT_HANDLE               m_kmtGlobal = 0;
++    HANDLE                      m_ntHandle = nullptr;
+ 
+     DxvkSparsePageTable*        m_sparsePageTable = nullptr;
+ 
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 53b0431..e1bfcdc 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -5,6 +5,7 @@ util_src = files([
+   'util_file.cpp',
+   'util_flush.cpp',
+   'util_gdi.cpp',
++  'util_local_share.cpp',
+   'util_luid.cpp',
+   'util_matrix.cpp',
+   'util_shared_res.cpp',
+diff --git a/src/util/util_local_share.cpp b/src/util/util_local_share.cpp
+new file mode 100644
+index 0000000..c464220
+--- /dev/null
++++ b/src/util/util_local_share.cpp
+@@ -0,0 +1,282 @@
++// Added by VipleStream, not part of upstream DXVK. See header.
++
++#include <cstring>
++#include <unordered_map>
++
++#include "util_local_share.h"
++#include "util_time.h"
++
++#include "./log/log.h"
++
++namespace dxvk {
++
++  namespace {
++
++    struct LocalShareTable {
++      dxvk::mutex                                               mutex;
++      std::unordered_map<HANDLE, std::weak_ptr<DxvkLocalShare>> kmt;
++      std::vector<std::weak_ptr<DxvkLocalShare>>                nt;
++    };
++
++    LocalShareTable& getTable() {
++      // Never destroyed, textures may outlive static objects when the process exits
++      static LocalShareTable* s_table = new LocalShareTable();
++      return *s_table;
++    }
++
++    bool isSameObject(HANDLE a, HANDLE b) {
++#ifdef _WIN32
++      using PFN = BOOL (WINAPI *)(HANDLE, HANDLE);
++
++      static const auto s_compare = reinterpret_cast<PFN>(::GetProcAddress(
++        ::GetModuleHandleA("kernelbase.dll"), "CompareObjectHandles"));
++
++      return a == b || (s_compare && s_compare(a, b));
++#else
++      return a == b;
++#endif
++    }
++
++  }
++
++
++  HRESULT DxvkLocalKeyedMutex::acquire(UINT64 key, DWORD milliseconds) {
++    std::unique_lock lock(m_mutex);
++
++    auto start = dxvk::high_resolution_clock::now();
++
++    while (!m_abandoned && (m_owned || m_key != key)) {
++      if (milliseconds == INFINITE) {
++        m_cond.wait(lock);
++      } else {
++        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
++          dxvk::high_resolution_clock::now() - start);
++
++        if (elapsed.count() >= int64_t(milliseconds))
++          return WAIT_TIMEOUT;
++
++        m_cond.wait_for(lock, std::chrono::milliseconds(milliseconds) - elapsed);
++      }
++    }
++
++    if (m_abandoned)
++      return WAIT_ABANDONED;
++
++    m_owned = true;
++    return S_OK;
++  }
++
++
++  void DxvkLocalKeyedMutex::release(UINT64 key) {
++    std::unique_lock lock(m_mutex);
++    m_key = key;
++    m_owned = false;
++    m_cond.notify_all();
++  }
++
++
++  void DxvkLocalKeyedMutex::abandon() {
++    std::unique_lock lock(m_mutex);
++    m_abandoned = true;
++    m_cond.notify_all();
++  }
++
++
++  void DxvkLocalShareDevice::waitForGpu() {
++    constexpr uint32_t MaxTimeouts = 3u;
++    constexpr auto Timeout = std::chrono::milliseconds(50);
++
++    uint64_t submissionId = m_submissionId.load(std::memory_order_acquire);
++
++    if (submissionId <= m_fence->value() || m_timeouts.load() >= MaxTimeouts)
++      return;
++
++    // May outlive this function if the wait times out
++    struct WaitState {
++      dxvk::mutex               mutex;
++      dxvk::condition_variable  cond;
++      bool                      done = false;
++    };
++
++    auto state = std::make_shared<WaitState>();
++
++    m_fence->setCallback(submissionId, [state] {
++      std::unique_lock lock(state->mutex);
++      state->done = true;
++      state->cond.notify_all();
++    });
++
++    std::unique_lock lock(state->mutex);
++    auto start = dxvk::high_resolution_clock::now();
++
++    while (!state->done) {
++      auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
++        dxvk::high_resolution_clock::now() - start);
++
++      if (elapsed >= Timeout) {
++        if (m_timeouts.fetch_add(1u) + 1u == MaxTimeouts)
++          Logger::warn("D3D11: Shared textures: GPU did not finish in time, no longer waiting on Flush");
++        return;
++      }
++
++      state->cond.wait_for(lock, Timeout - elapsed);
++    }
++
++    m_timeouts.store(0u);
++  }
++
++
++  DxvkLocalShare::DxvkLocalShare(
++    const DxvkSharedTextureMetadata&            metadata,
++    const uint8_t                               (&adapterUuid)[16],
++          std::shared_ptr<DxvkLocalKeyedMutex>  keyedMutex,
++          std::shared_ptr<DxvkLocalShareDevice> exporter)
++  : m_metadata(metadata),
++    m_keyedMutex(std::move(keyedMutex)),
++    m_exporter(std::move(exporter)) {
++    std::memcpy(m_adapterUuid, adapterUuid, sizeof(m_adapterUuid));
++  }
++
++
++  DxvkLocalShare::~DxvkLocalShare() {
++    auto& table = getTable();
++
++    { std::unique_lock lock(table.mutex);
++
++      // Another texture may already have registered a recycled
++      // handle value, so only remove entries that are dead
++      auto entry = table.kmt.find(m_kmtHandle);
++
++      if (entry != table.kmt.end() && entry->second.expired())
++        table.kmt.erase(entry);
++
++      for (size_t i = 0; i < table.nt.size(); ) {
++        if (table.nt[i].expired()) {
++          table.nt[i] = std::move(table.nt.back());
++          table.nt.pop_back();
++        } else {
++          i += 1;
++        }
++      }
++    }
++
++    for (HANDLE handle : m_ntHandles)
++      ::CloseHandle(handle);
++  }
++
++
++  std::unique_ptr<DxvkLocalShareReader> DxvkLocalShare::createReader(
++    const std::shared_ptr<DxvkLocalShareDevice>& opener) const {
++    if (m_keyedMutex || opener == m_exporter)
++      return nullptr;
++
++    // Count first, so that any flush from here on waits by itself
++    auto reader = std::make_unique<DxvkLocalShareReader>(m_exporter);
++    m_exporter->waitForGpu();
++    return reader;
++  }
++
++
++  bool DxvkLocalShare::markOpened() {
++    return !m_opened.exchange(true);
++  }
++
++
++  bool DxvkLocalShare::isEnabled() {
++#ifdef _WIN32
++    static const bool s_enabled = !::GetProcAddress(
++      ::GetModuleHandleA("ntdll.dll"), "wine_get_version");
++
++    return s_enabled;
++#else
++    return false;
++#endif
++  }
++
++
++  std::shared_ptr<DxvkLocalShare> DxvkLocalShare::find(HANDLE handle, bool isNtHandle) {
++    if (!isEnabled() || !handle)
++      return nullptr;
++
++    auto& table = getTable();
++
++    // Releasing the last reference runs the destructor, which locks
++    // the table. Keep the references around until it is unlocked.
++    std::vector<std::shared_ptr<DxvkLocalShare>> shares;
++
++    { std::unique_lock lock(table.mutex);
++
++      if (!isNtHandle) {
++        auto entry = table.kmt.find(handle);
++        return entry != table.kmt.end() ? entry->second.lock() : nullptr;
++      }
++
++      shares.reserve(table.nt.size());
++
++      for (const auto& e : table.nt) {
++        auto share = e.lock();
++
++        if (share)
++          shares.push_back(std::move(share));
++      }
++    }
++
++    for (const auto& share : shares) {
++      std::vector<HANDLE> handles;
++
++      { std::unique_lock lock(table.mutex);
++        handles = share->m_ntHandles;
++      }
++
++      for (HANDLE h : handles) {
++        if (isSameObject(h, handle))
++          return share;
++      }
++    }
++
++    return nullptr;
++  }
++
++
++  void DxvkLocalShare::registerKmtHandle(
++    const std::shared_ptr<DxvkLocalShare>&      share,
++          HANDLE                                handle) {
++    auto& table = getTable();
++
++    std::unique_lock lock(table.mutex);
++    share->m_kmtHandle = handle;
++    table.kmt[handle] = share;
++  }
++
++
++  void DxvkLocalShare::registerNtHandle(
++    const std::shared_ptr<DxvkLocalShare>&      share,
++          HANDLE                                handle) {
++    auto& table = getTable();
++
++    std::unique_lock lock(table.mutex);
++
++    if (share->m_ntHandles.empty())
++      table.nt.push_back(share);
++
++    share->m_ntHandles.push_back(handle);
++  }
++
++
++  HANDLE DxvkLocalShare::getKmtHandle() const {
++    std::unique_lock lock(getTable().mutex);
++    return m_kmtHandle;
++  }
++
++
++  HANDLE DxvkLocalShare::getNtHandle() const {
++    std::unique_lock lock(getTable().mutex);
++    return m_ntHandles.empty() ? nullptr : m_ntHandles.front();
++  }
++
++
++  bool DxvkLocalShare::isSameAdapter(const uint8_t (&adapterUuid)[16]) const {
++    return !std::memcmp(m_adapterUuid, adapterUuid, sizeof(m_adapterUuid));
++  }
++
++}
+diff --git a/src/util/util_local_share.h b/src/util/util_local_share.h
+new file mode 100644
+index 0000000..d9ba2bc
+--- /dev/null
++++ b/src/util/util_local_share.h
+@@ -0,0 +1,264 @@
++#pragma once
++
++// Added by VipleStream, not part of upstream DXVK.
++//
++// Wine lets user mode attach a texture description to a shared resource, and
++// DXVK relies on that to open shared textures. Native Windows has no equivalent,
++// so there OpenSharedResource always failed, even when both D3D11 devices live
++// in the same process (game engines decode video on a second device and share the
++// frames this way). This keeps the missing information in a process-wide table:
++// the exporting texture registers the handle it hands out, and opening a handle
++// looks it up before trying the upstream code paths.
++//
++// Handles coming from another process are not in the table and take the upstream
++// paths unchanged. On Wine the table is never used.
++
++#include <atomic>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "util_shared_res.h"
++
++#include "thread.h"
++
++#include "./sync/sync_signal.h"
++
++namespace dxvk {
++
++  /**
++   * \brief In-process keyed mutex state
++   *
++   * Shared by every texture that refers to the same resource. D3D11 releases a
++   * keyed mutex only after the GPU is done with the texture (see ReleaseSync),
++   * so no GPU-side synchronization is required here.
++   */
++  class DxvkLocalKeyedMutex {
++
++  public:
++
++    /**
++     * \brief Waits until the mutex has been released with the given key
++     *
++     * \returns \c S_OK when acquired, \c WAIT_TIMEOUT on timeout, or
++     *    \c WAIT_ABANDONED if an owner was destroyed without releasing.
++     */
++    HRESULT acquire(UINT64 key, DWORD milliseconds);
++
++    void release(UINT64 key);
++
++    void abandon();
++
++  private:
++
++    dxvk::mutex               m_mutex;
++    dxvk::condition_variable  m_cond;
++
++    UINT64                    m_key       = 0u;
++    bool                      m_owned     = false;
++    bool                      m_abandoned = false;
++
++  };
++
++
++  /**
++   * \brief Sharing state of a D3D11 device
++   *
++   * Textures without a keyed mutex are not synchronized in any way by DXVK,
++   * but applications get away with just calling Flush after writing such a
++   * texture before they use it on another device. To not hand out old images,
++   * Flush has to wait if, and only if, another device has a texture opened.
++   */
++  class DxvkLocalShareDevice {
++
++  public:
++
++    explicit DxvkLocalShareDevice(Rc<sync::CallbackFence> fence)
++    : m_fence(std::move(fence)) { }
++
++    /**
++     * \brief Sets latest submission that was explicitly or implicitly flushed
++     */
++    void notifyFlush(uint64_t submissionId) {
++      m_submissionId.store(submissionId, std::memory_order_release);
++    }
++
++    /**
++     * \brief Marks device as one that presents images
++     */
++    void notifyPresenter() {
++      m_hasPresenter.store(true, std::memory_order_relaxed);
++    }
++
++    /**
++     * \brief Number of textures that other devices currently have opened
++     */
++    void addOpened(int32_t count) {
++      m_opened.fetch_add(count);
++    }
++
++    bool hasOpened() const {
++      return m_opened.load(std::memory_order_acquire) != 0;
++    }
++
++    /**
++     * \brief Checks whether flushing may wait for the GPU
++     *
++     * The main device of a game should never lose time waiting for the GPU,
++     * so that one only waits until the commands have been submitted.
++     */
++    bool canWaitForGpu() const {
++      return !m_hasPresenter.load(std::memory_order_relaxed);
++    }
++
++    /**
++     * \brief Waits until flushed commands have finished on the GPU
++     *
++     * Gives up after a short time, since the commands themselves may be
++     * waiting for something that the calling thread is about to do.
++     */
++    void waitForGpu();
++
++  private:
++
++    Rc<sync::CallbackFence>   m_fence;
++    std::atomic<uint64_t>     m_submissionId  = { 0u };
++    std::atomic<int32_t>      m_opened        = { 0 };
++    std::atomic<uint32_t>     m_timeouts      = { 0u };
++    std::atomic<bool>         m_hasPresenter  = { false };
++
++  };
++
++
++  /**
++   * \brief Texture opened on a device other than the exporting one
++   *
++   * Owned by the opened texture, not by the share: the exporting texture keeps
++   * the share alive, so counting there would make the exporting device wait on
++   * every Flush and Present even after everyone else has closed the texture.
++   */
++  class DxvkLocalShareReader {
++
++  public:
++
++    explicit DxvkLocalShareReader(std::shared_ptr<DxvkLocalShareDevice> exporter)
++    : m_exporter(std::move(exporter)) {
++      m_exporter->addOpened(1);
++    }
++
++    ~DxvkLocalShareReader() {
++      m_exporter->addOpened(-1);
++    }
++
++    DxvkLocalShareReader             (const DxvkLocalShareReader&) = delete;
++    DxvkLocalShareReader& operator = (const DxvkLocalShareReader&) = delete;
++
++  private:
++
++    std::shared_ptr<DxvkLocalShareDevice> m_exporter;
++
++  };
++
++
++  /**
++   * \brief Texture shared within the process
++   *
++   * Owned by the exporting texture as well as all textures opened from it, so
++   * that the entry goes away together with the last one of them. That matters
++   * because the system reuses the numeric value of D3DKMT handles.
++   */
++  class DxvkLocalShare {
++
++  public:
++
++    DxvkLocalShare(
++      const DxvkSharedTextureMetadata&            metadata,
++      const uint8_t                               (&adapterUuid)[16],
++            std::shared_ptr<DxvkLocalKeyedMutex>  keyedMutex,
++            std::shared_ptr<DxvkLocalShareDevice> exporter);
++
++    ~DxvkLocalShare();
++
++    DxvkLocalShare             (const DxvkLocalShare&) = delete;
++    DxvkLocalShare& operator = (const DxvkLocalShare&) = delete;
++
++    /**
++     * \brief Checks whether in-process sharing is needed
++     * \returns \c true on native Windows, \c false on Wine
++     */
++    static bool isEnabled();
++
++    /**
++     * \brief Looks up a handle
++     *
++     * NT handles are compared by the object they refer to, since
++     * the app may have duplicated the handle that it got from us.
++     * \returns The entry, or \c nullptr if the handle is not ours
++     */
++    static std::shared_ptr<DxvkLocalShare> find(HANDLE handle, bool isNtHandle);
++
++    /**
++     * \brief Registers the D3DKMT handle of a texture
++     */
++    static void registerKmtHandle(
++      const std::shared_ptr<DxvkLocalShare>&      share,
++            HANDLE                                handle);
++
++    /**
++     * \brief Registers the NT handle of a texture
++     *
++     * Takes ownership of the handle. The first handle is the one
++     * that Vulkan exported and is used to import the memory again,
++     * further ones are only used to recognize named handles.
++     */
++    static void registerNtHandle(
++      const std::shared_ptr<DxvkLocalShare>&      share,
++            HANDLE                                handle);
++
++    HANDLE getKmtHandle() const;
++
++    HANDLE getNtHandle() const;
++
++    const DxvkSharedTextureMetadata& getMetadata() const {
++      return m_metadata;
++    }
++
++    const std::shared_ptr<DxvkLocalKeyedMutex>& getKeyedMutex() const {
++      return m_keyedMutex;
++    }
++
++    bool isSameAdapter(const uint8_t (&adapterUuid)[16]) const;
++
++    /**
++     * \brief Makes the exporting device wait on Flush
++     *
++     * Applies for as long as the returned object exists. This also
++     * waits for commands that the exporting device has flushed before.
++     * \param [in] opener The device that opens the texture
++     * \returns \c nullptr if there is no need to wait, i.e. if there is
++     *    a keyed mutex or if the exporting device itself opens the texture
++     */
++    std::unique_ptr<DxvkLocalShareReader> createReader(
++      const std::shared_ptr<DxvkLocalShareDevice>& opener) const;
++
++    /**
++     * \brief Marks share as opened
++     * \returns \c true the first time, used to only log once
++     */
++    bool markOpened();
++
++  private:
++
++    DxvkSharedTextureMetadata             m_metadata;
++    uint8_t                               m_adapterUuid[16];
++    std::shared_ptr<DxvkLocalKeyedMutex>  m_keyedMutex;
++
++    HANDLE                                m_kmtHandle = nullptr;
++    std::vector<HANDLE>                   m_ntHandles;
++
++    std::shared_ptr<DxvkLocalShareDevice> m_exporter;
++    std::atomic<bool>                     m_opened = { false };
++
++  };
++
++}

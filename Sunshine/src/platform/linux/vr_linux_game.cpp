@@ -487,7 +487,7 @@ namespace platf::linux_vr {
       case wait_fail_e::guard_not_switched:
         return "the game is running but the OpenXR/OpenVR settings were not switched to VipleStream";
       case wait_fail_e::runtime_not_connected:
-        return "the game is running but never connected to the VipleStream runtime (native Linux game, or the runtime did not load)";
+        return "the game opened but did not enter VR; it may need to be operated on the host desktop first";
     }
     return "?";
   }

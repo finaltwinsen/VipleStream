@@ -449,6 +449,9 @@ namespace video {
 
   /// §RELAY-WS-RATE：目前的編碼器改碼率要整個重建（QuickSync，見 qsv_rebuild_policy.h）
   bool bitrate_change_rebuilds_encoder();
+  /// §VR-AV1-DEFAULT：目前選用的編碼器是 NVENC。跟 last_encoder_probe_supported_vr_intra_refresh 不同：那個旗標在 VR 探測後
+  /// 還要 VR 形狀驗過才是 true，這裡只問「是哪一種編碼器」，/serverinfo 與協商問到的意思一樣
+  bool active_encoder_is_nvenc();
   extern int active_av1_mode;
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1

@@ -144,6 +144,23 @@ build_sunshine.cmd --allow-incomplete-vr   :: 開發過渡用：缺 VR 工具鏈
 
 Windows VR 加速隨附檔（`vr\`，含 `viple_openxr.dll`／`.json`、`VkLayer_viple_dualgpu.dll`、`vr_bgra_to_nv12.ptx`、OpenComposite `/MT` 版 `vrclient_x64.dll`、DXVK 3.1.1 與授權／雜湊清單）由 `Sunshine\tools\win_vr\Stage-VipleVrRuntime.ps1` 收集、剝除除錯符號與驗證，預設缺任何一件即失敗；若要產出 OpenComposite GPL-3.0 對應原始碼壓縮檔上傳至永久 tag，執行 `Sunshine\tools\win_vr\opencomposite\Export-OpenCompositeSource.ps1`。
 
+**DXVK 有兩種來源**（§VR-DXVK-SHARE）。預設是官方 3.1.1 預建檔；CMake 選項 `-DVIPLE_DXVK_SELF_BUILD=ON` 改成自己從同一份原始碼
+加 `docs/third_party/patches/dxvk.patch` 建的 `3.1.1-viple1`。差別是原生 Windows 上，同一個行程的另一個 D3D11 裝置開得了共用貼圖，
+Unity 遊戲裡的影片才看得到。建置腳本是 `Sunshine\tools\win_vr\dxvk\Build-Dxvk.ps1`：
+
+- 來源、子模組與 meson 的網址和 sha256 都在 `vr_pkg_pins.json` 的 `dxvk_viple`。meson 裝在快取目錄裡的 venv，不動系統的 Python 與 MSYS2。
+- 另外需要 MSYS2 ucrt64 的 `gcc`、`ninja`、`glslang`，以及 Windows 版 Python 3.8 以上。
+- 第一次約 6～8 分鐘（`-Jobs 4`），結果依輸入雜湊快取在 `build_mingw\_deps\dxvk-viple\<雜湊>\`；輸入與工具鏈相同時，
+  在不同目錄建出來的 DLL 逐位元組相同。
+  同一個目錄的 `debug\` 留著沒有剝除符號的 DLL，追當機時用。
+- 編譯器版本算在雜湊裡，但增量建置只在腳本、pins 或 patch 變動時才會呼叫這支腳本：MSYS2 更新 GCC 後要用新的編譯器重建，
+  先刪掉 `build_mingw\vr\dxvk\build.json`（或清掉 `build_mingw`）再建置。
+- `d3d11.dll` 與 `dxgi.dll` 一定要同一次建出來，不可以和官方檔混用。
+- 不支援跨行程的共用貼圖（例如遊戲內嵌的瀏覽器）：那種情形照舊失敗，log 訊息也和官方檔相同。
+- 建完用 `bash Sunshine/tools/win_vr/dxvk/test/run_share_test.sh <DLL 目錄>` 驗證（要 NVIDIA 卡；不開視窗）。官方檔在這個測試裡每一項共用都會失敗。
+- 改 patch：在解開的原始碼裡改完用 `git diff` 重產，保留檔頭的說明。行為有變時要把 patch 裡 `meson.build` 與兩個 `version.rc` 的
+  `-vipleN` 加一，並同步改 pins 的 `version`（著色器快取與遊戲 log 都用這個字串分辨版本）。
+
 打包前會檢查 SC-HID driver（`Sunshine\src\platform\windows\sc_hid_driver\`）：5 個檔案
 （`.dll`／`.inf`／`.cat`／`.cer`／`Install-VipleSCHid.ps1`）缺一個、或 DLL 比原始碼舊，
 就直接失敗，不會出半包。修法是在**系統管理員** PowerShell 跑同目錄的
@@ -495,7 +512,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
-| 升級 Windows VR 第三方隨附檔（DXVK／OpenComposite／OpenXR 標頭） | 只改 `Sunshine/tools/win_vr/vr_pkg_pins.json` 與 `docs/third_party/inventory.json`；若改 OpenComposite 上游或 patch，同步以 `Export-OpenCompositeSource.ps1` 重產對應原始碼包（`-OutFile` 的檔名加上版號，例如 `opencomposite-cff07db75c48-source-2.1.27.tar.gz`）並上傳對應 tag；舊的包對應舊版 server，保留不刪，tag 說明寫明哪個包對應哪一版 |
+| 升級 Windows VR 第三方隨附檔（DXVK／OpenComposite／OpenXR 標頭） | 只改 `Sunshine/tools/win_vr/vr_pkg_pins.json` 與 `docs/third_party/inventory.json`；DXVK 升版時 `dxvk` 與 `dxvk_viple` 兩段要一起改、`dxvk.patch` 要重新對過；若改 OpenComposite 上游或 patch，同步以 `Export-OpenCompositeSource.ps1` 重產對應原始碼包（`-OutFile` 的檔名加上版號，例如 `opencomposite-cff07db75c48-source-2.1.27.tar.gz`）並上傳對應 tag；舊的包對應舊版 server，保留不刪，tag 說明寫明哪個包對應哪一版 |
 | 新的子專案要同步版號 | `build-tools\version.ps1` 的 `Propagate-Version` 新增 block，並更新 `docs/versioning.md` §2 的表格 |
 | 新的建置目標（如 iOS） | 建立 `build_ios.cmd`，呼叫 `build-tools\version.ps1 propagate` + 實際建置 |
 | Linux AppImage／`.deb` 的內容 | `moonlight-qt/scripts/build-appimage-native.sh`（linuxdeploy 參數）／`Sunshine/cmake/packaging/linux.cmake` |

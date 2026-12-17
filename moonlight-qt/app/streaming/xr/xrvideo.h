@@ -72,6 +72,9 @@ public:
     struct Config {
         QString dumpPath;          // dev：第 dumpAfterFrames 幀讀回存 PNG（最長邊 ≤ 1280）
         int dumpAfterFrames = 300;
+        // §VR-HUD（dev，.shot）：另外把左眼那一半原尺寸交出去（影像 render thread 呼叫），XrContext 把「串流狀態」面板
+        // 照位置投影上去存檔。空＝不做
+        std::function<void(const QImage& leftEye, const QString& path)> shotLeftEye;
         // dev：第一幀進來 20 s 後丟掉接下來 testStallMs 毫秒的幀（驗 stale 1 s／5 s 轉換），0＝不用
         int testStallMs = 0;
         // M4a R4（PCVR）：沒有 0x81 render pose 的幀在 acquire 之前就丟掉。OpenXR layer 參照整個
@@ -483,7 +486,7 @@ private:
     void dumpTexture(pl_tex tex, const QString& path);
     // dev（--xr-dump-frame）：把 tex 讀回成縮過的影像（最長邊 ≤ 1280；失敗回空的影像）；saveDump 存檔並印一行。
     // 分成兩步是為了 §VR-SYNTH：第一次發布的那一張要在 hold 之前讀回，等確定這一幀有合成影像才存。
-    QImage readbackTexture(pl_tex tex, bool forceRgba = false);
+    QImage readbackTexture(pl_tex tex, bool forceRgba = false, int maxEdge = 1280);
     void saveDump(const QImage& img, const QString& path, int srcW, int srcH);
     // dev（--xr-dump-frame，補幀開著時）：把這一張估位移用到的東西也存下來——上一張與這一張的 1/8 縮圖（PNG）和位移場
     // （原始資料：寬×高×4 個 float16，xy＝剩餘位移（UV，上一張的位置 − 這一張的位置）、z＝這一格過濾時怎麼處理的
@@ -809,7 +812,7 @@ private:
     // （最長邊 1280）。無人場次搭配 --vr-puppet：送按鍵 → 截一張看遊戲走到哪個畫面。檢查的時機跟 .burst 同一拍
     QString m_ShotName;                // render thread：等著存的那一張的名稱（空＝沒有）
     void shotCheckFlag();
-    void shotSaveIfPending(pl_tex tex);
+    void shotSaveIfPending(pl_tex tex, int eyeH);  // eyeH＝兩眼並排那一排的高度（左眼＝左上角 寬／2 × eyeH）
     void burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bool abExtra = false, bool hold = false);
     pl_tex m_FlowU = nullptr;             // §SYNTH-FOV-FOLD：m_Flow 換成均勻空間單位（renderSynth 的合成讀這張）
     // dev 快速連續傾印（burstFlush）：每張的左眼小圖先留在 GPU，錄滿再一次讀回

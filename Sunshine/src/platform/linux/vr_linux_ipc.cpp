@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -210,18 +211,23 @@ namespace platf::linux_vr {
       pid_t pid = 0;
       uint32_t role = 0;  ///< Hello.role（握手之後才有）
       bool this_game = false;  ///< Hello 的 SteamAppId 對得上這一場（或任一邊是 0）
+      bool dual_layer = false;  ///< 這一場遊戲的 layer、而且拿到的模式不是 Off：命令只送給它
     };
 
     Options opt;
     ipc_session_t session;
     uint32_t generation = 0;
     int listen_fd = -1;
-    int wake[2] = {-1, -1};  ///< stop() 叫醒 poll
+    int wake[2] = {-1, -1};  ///< stop() 與排了命令時叫醒 poll
+    std::atomic<bool> quit {false};
     std::vector<Client> clients;
     std::thread thread;
     mutable std::mutex mu;
     Stats st;
     std::string err;
+    // §DUAL-BFAIL／§DUAL-VERIFY：要送給 layer 的命令。誰都可以排（持有 mu），只有控制連線的執行緒送
+    std::deque<ipc::LayerCommand> outbox;
+    uint32_t command_seq = 0;
 
     static constexpr size_t kMaxClients = 16;
 
@@ -287,9 +293,24 @@ namespace platf::linux_vr {
         st.last_split = std::move(ls);
         return;
       }
+      if (r.state == (uint32_t) ipc::LayerState::VerifyResult) {
+        layer_verify_t lv;
+        lv.pid = r.pid != 0 ? r.pid : (uint32_t) c.pid;
+        ipc::verify_result_fields(r, &lv.outcome, &lv.worst_block, &lv.bad_permille, &lv.frames);
+        lv.detail = detail;
+        BOOST_LOG(info) << "[VIPLE-DUAL-VERIFY] layer pid=" << lv.pid << " result=" << ipc::verify_outcome_name(lv.outcome) << " worst_block=" << lv.worst_block
+                        << " bad_blocks=" << lv.bad_permille / 10.0 << "% frames=" << lv.frames << (detail.empty() ? "" : " (" + detail + ")");
+        std::lock_guard lk(mu);
+        ++st.layer_verify;
+        st.last_verify = std::move(lv);
+        return;
+      }
       // §DUAL-ABANDON（2026-12-16）：layer 宣告過能分眼、之後發現沒有任何裝置會用第二張卡（原生 Vulkan 的遊戲），擷取已經交回
       // runtime（並排、單卡）。和中途停止分眼同一個結果：記 failed.dual、場次照走、通知頭盔，不重開遊戲
-      const bool abandoned = r.state == (uint32_t) ipc::LayerState::DualDeclined && r.reason == (uint32_t) ipc::DegradeReason::Unsupported;
+      const bool abandoned = r.state == (uint32_t) ipc::LayerState::DualDeclined &&
+                             (r.reason == (uint32_t) ipc::DegradeReason::Unsupported ||
+                              // §DUAL-BFAIL：第一個擷取幀之前第二張卡就壞了；注入的也算，不然頭盔收不到通知
+                              r.reason == (uint32_t) ipc::DegradeReason::DevInjected || ipc::degrade_reason_second_gpu(r.reason));
       if (r.state != (uint32_t) ipc::LayerState::DualDegraded && !abandoned) {
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " layer report state=" << r.state << " (" << detail << ")";
         return;
@@ -389,6 +410,7 @@ namespace platf::linux_vr {
       c.greeted = true;
       c.role = hello.role;
       c.this_game = session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid;
+      c.dual_layer = hello.role == (uint32_t) ipc::Role::Layer && c.this_game && s.layer_mode != (uint32_t) ipc::LayerMode::Off;
       {
         std::lock_guard lk(mu);
         ++st.sessions_sent;
@@ -409,6 +431,36 @@ namespace platf::linux_vr {
       return true;
     }
 
+    // 連線在 accept 時就設成非阻塞，送不出去立刻回來
+    void flush_commands() {
+      std::deque<ipc::LayerCommand> out;
+      {
+        std::lock_guard lk(mu);
+        out.swap(outbox);
+      }
+      for (const ipc::LayerCommand &m : out) {
+        uint64_t sent = 0;
+        for (Client &c : clients) {
+          if (!c.dual_layer) {
+            continue;
+          }
+          if (ipc::send_msg(c.fd, &m, sizeof(m), nullptr, 0)) {
+            ++sent;
+          } else {
+            // 對方沒在讀（舊版 layer）或剛好斷線：這一則對它就算了，連線的收尾照舊由讀的那邊做
+            BOOST_LOG(warning) << "[VIPLE-VR-IPC] layer command seq=" << m.seq << " to pid=" << c.pid << " failed: " << std::strerror(errno);
+          }
+        }
+        {
+          std::lock_guard lk(mu);
+          st.commands_sent += sent;
+          st.commands_dropped += sent == 0 ? 1 : 0;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-IPC] layer command seq=" << m.seq << " cmd=" << m.cmd << " reason=" << ipc::degrade_reason_name(m.reason) << " ("
+                        << ipc::field_str(m.detail, sizeof(m.detail)) << ") -> " << sent << " layer(s)" << (sent == 0 ? ": no layer of this game is connected, dropped" : "");
+      }
+    }
+
     void thread_main() {
       std::vector<pollfd> pfds;
       while (true) {
@@ -422,7 +474,11 @@ namespace platf::linux_vr {
         if (r < 0 && errno != EINTR) {
           return;
         }
-        if (pfds[0].revents) {
+        if (pfds[0].revents & POLLIN) {
+          char drain[64];
+          (void) !::read(wake[0], drain, sizeof(drain));
+        }
+        if (quit.load() || (pfds[0].revents & (POLLERR | POLLNVAL))) {
           return;  // stop()
         }
         // 先處理既有連線（從後往前，刪掉不影響前面的索引）
@@ -444,6 +500,7 @@ namespace platf::linux_vr {
         if (pfds[1].revents & POLLIN) {
           on_accept();
         }
+        flush_commands();
       }
     }
   };
@@ -485,12 +542,13 @@ namespace platf::linux_vr {
       ::close(fd);
       return false;
     }
-    if (::pipe2(impl_->wake, O_CLOEXEC) != 0) {
+    if (::pipe2(impl_->wake, O_CLOEXEC | O_NONBLOCK) != 0) {
       impl_->err = std::string("pipe: ") + std::strerror(errno);
       ::close(fd);
       return false;
     }
     impl_->listen_fd = fd;
+    impl_->quit = false;
     impl_->thread = std::thread([this] {
       impl_->thread_main();
     });
@@ -501,6 +559,7 @@ namespace platf::linux_vr {
     if (!impl_ || !impl_->thread.joinable()) {
       return;
     }
+    impl_->quit = true;
     const char b = 1;
     (void) !::write(impl_->wake[1], &b, 1);
     impl_->thread.join();
@@ -521,6 +580,30 @@ namespace platf::linux_vr {
   ControlServer::Stats ControlServer::stats() const {
     std::lock_guard lk(impl_->mu);
     return impl_->st;
+  }
+
+  uint32_t ControlServer::send_layer_command(ipc::LayerCmd cmd, ipc::DegradeReason reason, const std::string &detail) {
+    if (!running()) {
+      return 0;
+    }
+    uint32_t seq;
+    {
+      std::lock_guard lk(impl_->mu);
+      if (impl_->outbox.size() >= kMaxQueuedCommands) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] layer command queue is full, dropping cmd=" << (uint32_t) cmd;
+        ++impl_->st.commands_dropped;
+        return 0;
+      }
+      if (++impl_->command_seq == 0) {
+        ++impl_->command_seq;
+      }
+      seq = impl_->command_seq;
+      impl_->outbox.push_back(ipc::make_layer_command(cmd, reason, seq, detail.c_str()));
+    }
+    // 叫醒控制連線的執行緒。pipe 滿了（同時排了很多）也沒關係：它本來就醒著，而且每 200 ms 會自己看一次
+    const char b = 2;
+    (void) !::write(impl_->wake[1], &b, 1);
+    return seq;
   }
 
   std::string ControlServer::last_error() const {
@@ -607,7 +690,8 @@ namespace platf::linux_vr {
     delete g_server;
     g_server = nullptr;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] disarmed sessions_sent=" << st.sessions_sent << " rejected_uid=" << st.rejected_uid << " version_mismatch=" << st.version_mismatch
-                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos << " layer_degraded=" << st.layer_degraded;
+                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos << " layer_degraded=" << st.layer_degraded
+                    << " layer_verify=" << st.layer_verify << " layer_commands=" << st.commands_sent;
   }
 
   bool ipc_armed() {
@@ -643,6 +727,26 @@ namespace platf::linux_vr {
       *last = st.last_split;
     }
     return st.layer_split;
+  }
+
+  uint64_t ipc_layer_verify(layer_verify_t *last) {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      if (last) {
+        *last = {};
+      }
+      return 0;
+    }
+    const auto st = g_server->stats();
+    if (last) {
+      *last = st.last_verify;
+    }
+    return st.layer_verify;
+  }
+
+  uint32_t ipc_send_layer_command(ipc::LayerCmd cmd, ipc::DegradeReason reason, const std::string &detail) {
+    std::lock_guard lk(g_arm_mu);
+    return g_server ? g_server->send_layer_command(cmd, reason, detail) : 0;
   }
 
   uint64_t ipc_layer_degraded(layer_degraded_t *last) {

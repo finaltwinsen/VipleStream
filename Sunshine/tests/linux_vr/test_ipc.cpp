@@ -23,6 +23,7 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -779,6 +780,175 @@ TEST(IpcHandshake, LayerReportsDegradedOnlyForThisGame) {
   close(other);
   close(rt);
   server.stop();
+}
+
+// ── §DUAL-BFAIL／§DUAL-VERIFY：server → layer 的命令、核對結果 ─────────────
+
+TEST(IpcProto, LayerCommandRoundTrip) {
+  const ipc::LayerCommand m = ipc::make_layer_command(ipc::LayerCmd::StopSplit, ipc::DegradeReason::VerifyMismatch, 9, "right eye differs");
+  ipc::LayerCommand out {};
+  ASSERT_EQ(ipc::decode_layer_command(&m, sizeof m, out), ipc::Decode::Ok);
+  EXPECT_EQ(out.cmd, (uint32_t) ipc::LayerCmd::StopSplit);
+  EXPECT_EQ(out.reason, (uint32_t) ipc::DegradeReason::VerifyMismatch);
+  EXPECT_EQ(out.seq, 9u);
+  EXPECT_EQ(ipc::field_str(out.detail, sizeof out.detail), "right eye differs");
+  EXPECT_EQ(ipc::decode_layer_command(&m, sizeof m - 1, out), ipc::Decode::BadSize);
+  EXPECT_EQ(ipc::decode_layer_command(&m, 3, out), ipc::Decode::TooShort);
+  const ipc::LayerCommand l = ipc::make_layer_command(ipc::LayerCmd::VerifyNow, ipc::DegradeReason::Unknown, 1, std::string(300, 'x').c_str());
+  EXPECT_EQ(ipc::field_str(l.detail, sizeof l.detail).size(), sizeof l.detail - 1);
+}
+
+TEST(IpcProto, VerifyResultRoundTrip) {
+  const ipc::LayerReport m = ipc::make_verify_result(42, ipc::VerifyOutcome::SecondWrong, 300, 1200, 70000, "periodic");
+  ipc::LayerReport out {};
+  ASSERT_EQ(ipc::decode_layer_report(&m, sizeof m, out), ipc::Decode::Ok);
+  EXPECT_EQ(out.state, (uint32_t) ipc::LayerState::VerifyResult);
+  uint32_t o = 0, w = 0, b = 0, f = 0;
+  ipc::verify_result_fields(out, &o, &w, &b, &f);
+  EXPECT_EQ(o, (uint32_t) ipc::VerifyOutcome::SecondWrong);
+  EXPECT_EQ(w, 255u);  // 超出欄位的夾到上限
+  EXPECT_EQ(b, 1000u);
+  EXPECT_EQ(f, 65535u);
+  EXPECT_STREQ(ipc::verify_outcome_name(o), "second GPU wrong");
+}
+
+namespace {
+  // 一場有遊戲 appid、有 layer 設定的場次，與接上它的 client
+  struct CommandFixture {
+    Regions regions;
+    std::string name = unique_name("cmd");
+    ControlServer server;
+
+    CommandFixture() {
+      ipc_session_t s = sample_session();
+      s.steam_appid = 488310;
+      s.layer_profile = "VIPLE_MIRROR_SPLIT=viewport\n";
+      EXPECT_TRUE(server.start(options_for(name, regions), s, 6)) << server.last_error();
+    }
+
+    int greet(ipc::Role role, uint32_t appid) {
+      const int fd = ipc::connect_abstract(name, getuid());
+      EXPECT_GE(fd, 0);
+      ipc::HandshakeResult r = ipc::handshake(fd, ipc::make_hello(role, 7, appid, ""));
+      EXPECT_TRUE(r.ok) << r.error;
+      for (int f : r.region_fd) {
+        if (f >= 0) close(f);
+      }
+      return fd;
+    }
+
+    // 等一則命令；ms 內沒有回 false
+    static bool next(int fd, ipc::LayerCommand &out, int ms) {
+      pollfd p {fd, POLLIN, 0};
+      if (poll(&p, 1, ms) != 1) return false;
+      unsigned char buf[512];
+      const ssize_t n = recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+      return n > 0 && ipc::decode_layer_command(buf, (size_t) n, out) == ipc::Decode::Ok;
+    }
+
+    void wait_handshakes(uint64_t n) {
+      for (int i = 0; i < 200 && server.stats().sessions_sent < n; i++) std::this_thread::sleep_for(10ms);
+    }
+  };
+}  // namespace
+
+TEST(IpcHandshake, CommandsReachOnlyThisGamesLayer) {
+  CommandFixture f;
+  const int game = f.greet(ipc::Role::Layer, 488310), other = f.greet(ipc::Role::Layer, 999), rt = f.greet(ipc::Role::Runtime, 488310), tool = f.greet(ipc::Role::Tool, 488310);
+  f.wait_handshakes(4);
+  const auto t0 = std::chrono::steady_clock::now();
+  const uint32_t a = f.server.send_layer_command(ipc::LayerCmd::StopSplit, ipc::DegradeReason::DevInjected, "dev fault");
+  const uint32_t b = f.server.send_layer_command(ipc::LayerCmd::VerifyNow, ipc::DegradeReason::Unknown, {});
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 50ms);  // 只排進佇列
+  EXPECT_EQ(a, 1u);
+  EXPECT_EQ(b, 2u);
+  ipc::LayerCommand m {};
+  ASSERT_TRUE(CommandFixture::next(game, m, 1000));
+  EXPECT_EQ(m.cmd, (uint32_t) ipc::LayerCmd::StopSplit);
+  EXPECT_EQ(m.reason, (uint32_t) ipc::DegradeReason::DevInjected);
+  EXPECT_EQ(m.seq, a);
+  EXPECT_EQ(ipc::field_str(m.detail, sizeof m.detail), "dev fault");
+  ASSERT_TRUE(CommandFixture::next(game, m, 1000));  // 照排的順序
+  EXPECT_EQ(m.cmd, (uint32_t) ipc::LayerCmd::VerifyNow);
+  EXPECT_EQ(m.seq, b);
+  EXPECT_FALSE(CommandFixture::next(other, m, 50));
+  EXPECT_FALSE(CommandFixture::next(rt, m, 50));
+  EXPECT_FALSE(CommandFixture::next(tool, m, 50));
+  EXPECT_EQ(f.server.stats().commands_sent, 2u);
+  EXPECT_EQ(f.server.stats().commands_dropped, 0u);
+  for (int fd : {game, other, rt, tool}) close(fd);
+}
+
+TEST(IpcHandshake, CommandsNeverBlockTheServer) {
+  CommandFixture f;
+  // 沒有 layer 連著：丟掉
+  EXPECT_NE(f.server.send_layer_command(ipc::LayerCmd::VerifyNow, ipc::DegradeReason::Unknown, {}), 0u);
+  for (int i = 0; i < 100 && f.server.stats().commands_dropped == 0; i++) std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(f.server.stats().commands_dropped, 1u);
+  // 舊版 layer：握手之後從不讀。送到緩衝滿為止，server 照樣回別人的 Hello、照樣收得到它的回報
+  const int old_layer = f.greet(ipc::Role::Layer, 488310);
+  f.wait_handshakes(1);
+  for (int i = 0; i < 3000; i++) {
+    f.server.send_layer_command(ipc::LayerCmd::VerifyNow, ipc::DegradeReason::Unknown, "spam");
+    if (i % 16 == 0) std::this_thread::sleep_for(1ms);
+  }
+  const int late = f.greet(ipc::Role::Layer, 488310);
+  const ipc::LayerReport rep = ipc::make_layer_report(ipc::LayerState::DualDegraded, ipc::DegradeReason::SecondGpuFailed, 7, "x");
+  ASSERT_TRUE(ipc::send_msg(old_layer, &rep, sizeof rep, nullptr, 0));
+  for (int i = 0; i < 200 && f.server.stats().layer_degraded == 0; i++) std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(f.server.stats().layer_degraded, 1u);
+  EXPECT_EQ(f.server.stats().last_degraded.reason, (uint32_t) ipc::DegradeReason::SecondGpuFailed);
+  // 對方在送的途中斷線也沒事
+  close(old_layer);
+  EXPECT_NE(f.server.send_layer_command(ipc::LayerCmd::StopSplit, ipc::DegradeReason::DevInjected, {}), 0u);
+  ipc::LayerCommand m {};
+  bool got_stop = false;
+  for (int i = 0; i < 200 && !got_stop && CommandFixture::next(late, m, 1000); i++) got_stop = m.cmd == (uint32_t) ipc::LayerCmd::StopSplit;
+  EXPECT_TRUE(got_stop);
+  close(late);
+  f.server.stop();
+  EXPECT_EQ(f.server.send_layer_command(ipc::LayerCmd::VerifyNow, ipc::DegradeReason::Unknown, {}), 0u);  // 收掉之後排不進去
+}
+
+TEST(IpcHandshake, VerifyResultsAreCounted) {
+  CommandFixture f;
+  const int game = f.greet(ipc::Role::Layer, 488310), other = f.greet(ipc::Role::Layer, 999);
+  const ipc::LayerReport m = ipc::make_verify_result(55, ipc::VerifyOutcome::FirstStale, 31, 47, 240, "requested");
+  ASSERT_TRUE(ipc::send_msg(other, &m, sizeof m, nullptr, 0));  // 別的程式：不算
+  ASSERT_TRUE(ipc::send_msg(game, &m, sizeof m - 8, nullptr, 0));  // 半則：不算、連線照舊
+  ASSERT_TRUE(ipc::send_msg(game, &m, sizeof m, nullptr, 0));
+  for (int i = 0; i < 200 && f.server.stats().layer_verify == 0; i++) std::this_thread::sleep_for(10ms);
+  const auto st = f.server.stats();
+  EXPECT_EQ(st.layer_verify, 1u);
+  EXPECT_EQ(st.last_verify.pid, 55u);
+  EXPECT_EQ(st.last_verify.outcome, (uint32_t) ipc::VerifyOutcome::FirstStale);
+  EXPECT_EQ(st.last_verify.worst_block, 31u);
+  EXPECT_EQ(st.last_verify.bad_permille, 47u);
+  EXPECT_EQ(st.last_verify.frames, 240u);
+  EXPECT_EQ(st.last_verify.detail, "requested");
+  EXPECT_EQ(st.layer_degraded, 0u);  // 核對結果不是停分眼
+  close(game);
+  close(other);
+}
+
+TEST(IpcHandshake, DeclinedBecauseTheSecondGpuFailedCountsAsDegraded) {
+  CommandFixture f;
+  const int game = f.greet(ipc::Role::Layer, 488310);
+  // 連不上擷取端的 DualDeclined 不算（不是第二張卡的錯），第二張卡出錯的算
+  const ipc::LayerReport net = ipc::make_layer_report(ipc::LayerState::DualDeclined, ipc::DegradeReason::CaptureUnreachable, 7, "");
+  const ipc::LayerReport gpu = ipc::make_layer_report(ipc::LayerState::DualDeclined, ipc::DegradeReason::SecondGpuNoMemory, 7, "vkAllocateMemory");
+  ASSERT_TRUE(ipc::send_msg(game, &net, sizeof net, nullptr, 0));
+  ASSERT_TRUE(ipc::send_msg(game, &gpu, sizeof gpu, nullptr, 0));
+  for (int i = 0; i < 200 && f.server.stats().layer_degraded == 0; i++) std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(f.server.stats().layer_degraded, 1u);
+  EXPECT_EQ(f.server.stats().last_degraded.reason, (uint32_t) ipc::DegradeReason::SecondGpuNoMemory);
+  // 開發用注入在第一個擷取幀之前就發生的（例：balloc:0）：一樣算，原因照樣是 DevInjected
+  const ipc::LayerReport dev = ipc::make_layer_report(ipc::LayerState::DualDeclined, ipc::DegradeReason::DevInjected, 7, "injected");
+  ASSERT_TRUE(ipc::send_msg(game, &dev, sizeof dev, nullptr, 0));
+  for (int i = 0; i < 200 && f.server.stats().layer_degraded < 2; i++) std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(f.server.stats().layer_degraded, 2u);
+  EXPECT_EQ(f.server.stats().last_degraded.reason, (uint32_t) ipc::DegradeReason::DevInjected);
+  close(game);
 }
 
 TEST(IpcCaptureClock, EyeFrameAge) {

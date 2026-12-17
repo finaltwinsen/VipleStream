@@ -108,6 +108,10 @@ typedef struct _STREAM_CONFIGURATION {
     // 1 = enabled (default), 0 = fixed bitrate.
     int autoAdjustBitrate;
 
+    // VipleStream §RELAY-WS-RATE：>0＝client 到中繼這一段走 WebSocket。bitrate 這時只是起跑值，這個才是使用者要的碼率（kbps），
+    // host 照實測從起跑值往上調、最多到這裡。舊 host 不認得這個屬性，整場停在 bitrate。0＝不送。
+    int tunnelMaxBitrateKbps;
+
     // VipleStream 2.0 §VR：VIPLE_VR_SF_* 旗標。只有 client 在 /launch 帶了
     // vr=1、而且 server 回應了 <VipleStreamVRSession> 時才可以設（不變式 1）；
     // 0 代表一般 session，common-c 的行為與桌面完全相同。

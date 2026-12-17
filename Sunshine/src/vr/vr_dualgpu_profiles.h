@@ -1,6 +1,10 @@
 /**
  * @file src/vr/vr_dualgpu_profiles.h
- * @brief §VR-DUALGPU 一卡一眼的遊戲白名單與每款遊戲的 layer 設定（server 在握手時下發給雙卡 layer）。
+ * @brief §VR-DUALGPU 一卡一眼：已知的每款遊戲 layer 設定（server 在握手時下發給雙卡 layer）。
+ *
+ * §DUAL-RULES（2026-12-17）：這張表只是「已知的設定」，不是准入條件。client 選「啟用」時任何遊戲都用兩張卡（不在表上的用
+ * trial_profile()）；「自動」在偵測還不會動作時（viple_vr_ipc::kDualVerifyActs＝false）才只給表上的遊戲，見 vr_dualgpu_decision.h。
+ * 原本另有「不適合雙卡」與「無法以 VR 啟動」兩份寫死的清單，使用者要求拿掉：程式只能因為偵測到真的有問題才改回一張卡。
  *
  * 設定是 layer 認得的 KEY=VALUE（鍵名＝開發用的 VIPLE_MIRROR_* 環境變數名稱，見 tools/linux_vr/dualgpu/README.md）。
  * 正式場次 layer 只照 server 給的這份設定，不讀環境變數（Steam 開的遊戲也收不到環境變數）。
@@ -8,7 +12,7 @@
  * 加一款遊戲之前要做到：開發用的逐像素核對（VIPLE_MIRROR_MP_VERIFY）兩眼 0 差異、5 分鐘端到端沒有掉幀與顯示卡錯誤；
  * 只在模擬頭盔驗過的標 verified="emulated"，真頭盔配戴過的標 "worn"。
  * verified="smoke"（2026-12-08）：只做過冒煙測試——模擬頭盔跑 5 分鐘，layer 回報 dual-ready、兩張卡各自穩定出幀、沒有掉幀與
- * 顯示卡錯誤，兩眼畫面抽樣目視正確；沒有做逐像素核對。這一級一律用「不在清單也試用」那組保守設定（kTrialLayer：記憶體位址
+ * 顯示卡錯誤，兩眼畫面抽樣目視正確；沒有做逐像素核對。這一級一律用沒有已知設定的遊戲那組保守設定（kTrialLayer：記憶體位址
  * 兩張卡要一致、顯示記憶體只開 MINHEAP），不開任何靠遊戲特性的節省。做過逐像素核對再升成 emulated、調設定。
  * 顯示記憶體三項（SPECTATOR／LAZY／MINHEAP）只在驗過的遊戲開：LAZY 會讓兩張卡的記憶體位址不同步，只能和 BDA_DIFF=ignore 一起用。
  * layer 裡這三項沒設時預設是開（BDA_DIFF 不是 ignore 時 layer 自己關掉 SPECTATOR／LAZY），所以沒驗過的遊戲要明確寫 =0。
@@ -59,14 +63,14 @@ namespace vr::dualgpu {
     "VIPLE_MIRROR_PROTO=vxr1x2\n"
     "VIPLE_MIRROR_MP=1\n";
 
-  /// 「不在清單也試用」與 verified="smoke" 的遊戲共用的保守設定：記憶體位址兩張卡要一致（BDA_DIFF 不設＝嚴格）、
+  /// 沒有已知設定與 verified="smoke" 的遊戲共用的保守設定：記憶體位址兩張卡要一致（BDA_DIFF 不設＝嚴格）、
   /// 顯示記憶體只開「回報較小的那張」，多 pass 的眼別要連續猜對才分（MP=1 本來的行為），立體繪圖認不出單眼版就兩張卡都畫
   inline constexpr const char *kTrialLayer =
     "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
     "VIPLE_MIRROR_VRAM_LAZY=0\n"
     "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
 
-  /// 「不在清單也試用」Windows DXVK D3D11 自動設定檔專用（vr_win_game_probe 的 dxvk=true、api=d3d11）：
+  /// 沒有已知設定的遊戲、Windows DXVK D3D11 自動設定檔專用（vr_win_game_probe 的 dxvk=true、api=d3d11）：
   /// DXVK D3D11 取得 buffer 位址不會交給 GPU 使用，因此設 BDA_DIFF=ignore 避免兩張卡位址差異誤退階，
   /// 並開啟 SPECTATOR 與 LAZY 省下第二張卡工作與顯示記憶體；其餘（MINHEAP 等）照保守設定
   inline constexpr const char *kWinDxvkTrialLayer =
@@ -150,7 +154,7 @@ namespace vr::dualgpu {
     return (p.platforms & platform) != platform_e::none;
   }
 
-  /// 白名單裡的這款遊戲（依目前編譯平台或指定平台過濾）；不在清單或不適用回 nullptr
+  /// 這款遊戲的已知設定（依目前編譯平台或指定平台過濾）；沒有或不適用回 nullptr
   inline const profile_t *find(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
     if (steam_appid == 0) {
       return nullptr;
@@ -163,95 +167,15 @@ namespace vr::dualgpu {
     return nullptr;
   }
 
-  // ── 兩份「不要試」的清單（2026-12-16，CachyOS 真頭盔實測 2.1.16）───────────────────────
-  //
-  // 白名單是「驗過、可以自動開」；下面兩份是「驗過、確定不行」。寫法照白名單：appid、名稱、適用平台、原因（英文，會進 log
-  // 與 decide() 的 reason）。拿掉一款之前要有新的實測（layer 或遊戲更新後重跑）。
-
-  struct excluded_t {
-    uint32_t steam_appid;
-    const char *name;
-    platform_e platforms;
-    const char *why;  ///< 一句英文，不可含 classify_unavailable_reason() 拿來認其他類別的字（"NVIDIA GPU"、"different GPUs" 等）
-  };
-
-  /// 「不適合雙卡」：遊戲本身跑得起來，但 layer 分不開兩眼，雙卡只會更慢。client 選「啟用」（強制）也不走雙卡
-  /// （vr_dualgpu_decision.h 的 decide()；開發開關 vr_dual_eye 不受限，改 layer 的人要能拿它重現）。
-  inline constexpr excluded_t kDualUnsuitable[] = {
-    // Unity 多 pass：場景先畫進中間貼圖，再用一筆 draw 貼到眼睛貼圖（不是 resolve），layer 認不出中間貼圖的眼別。
-    // 12-16：每幀 191 筆 draw 只有 4 筆分到單眼（左眼=2 右眼=2 其他=187，both=187）、分眼 1～2%，50 fps、兩張卡都沒滿；
-    // 12-10（模擬頭盔）單卡 87.4 fps、雙卡 66.8 fps。兩個平台的 layer 是同一套判斷
-    {898580, "Premium Bowling", platform_e::both, "it renders both eyes through intermediate textures the layer cannot attribute to an eye, so two cards are slower than one"},
-    // 同一種畫法（中間貼圖）。12-17 Windows 真頭盔 5 分鐘：畫面正確、142 fps，但每幀 182 筆 draw 有 180 筆兩張卡都畫（分眼 1%），
-    // 1660 Ti 白忙 47%、75 W；SteamVR 單卡本來就有 141.5 fps
-    {327140, "Tilt Brush", platform_e::both, "it renders both eyes through intermediate textures the layer cannot attribute to an eye, so the second card adds no speed"},
-    // 12-16 真頭盔：Windows（5060 Ti＋1660 Ti）分眼 39%、1660 Ti 95%，17～22 fps，SteamVR 單卡 67 fps；右眼偏暗、少了陰影（一致性檢查每次都抓到，
-    // 兩眼平均 46／17）。更早一場第二張卡的 6 GB 用完、擷取環建不起來。CachyOS（兩張 1660 Ti）分眼 11%、17 fps
-    {805550, "Assetto Corsa Competizione", platform_e::both, "most of its passes run on both cards, the second card runs short of memory and the right eye loses shadows"},
-
-    // 12-17 使用者回報、host 實測：遊戲裡的影片（Unity VideoPlayer，另一個 D3D11 裝置解碼、共用貼圖交過來）在 Windows 的 DXVK 上
-    // 兩眼都不見，SteamVR 單卡正常。DXVK 開共用貼圖要靠 Wine 專用的介面，原生 Windows 沒有。Pixel Dungeon 的教學看板是空的、
-    // 指到有預覽影片的選項時選項消失；PowerBeatsVR 用同一套（layer log 看得到 8 支影片），沒有逐一比對畫面。
-    // Linux（Proton）沒有這個問題。DXVK 補好之後重測再放回白名單
-    {3063750, "Pixel Dungeon VR", platform_e::windows, "its in-game videos are missing when it does not run through SteamVR"},
-    {810500, "PowerBeatsVR", platform_e::windows, "its in-game videos are missing when it does not run through SteamVR"},
-
-    // 12-10 與 12-16（兩次）都一樣：Windows 上經 DXVK＋OpenComposite 開，遊戲從頭到尾沒有呼叫自己的 VR_Init，30 秒後自己結束（沒有當掉）。
-    // SteamVR 單卡正常（72 fps）。原因沒查到；列在這裡讓「啟用」也直接走 SteamVR，不要每次都開不起來
-    {391220, "Rise of the Tomb Raider", platform_e::windows, "it quits before starting VR when it does not run through SteamVR"},
-  };
-
-  /// 「這個平台無法以 VR 啟動」：開場前檢查（PRECHECK）就回報不支援，不讓頭盔等到逾時。
-  /// 目前只有 Linux 的場次（vr_orchestrator.cpp 的 linux_attempt）會查；Windows 另有 SteamVR 那條路，還沒有這種案例。
-  inline constexpr excluded_t kVrUnlaunchable[] = {
-    // 12-10（單卡）與 12-16（雙卡）都一樣：Steam 以 steam://launch/1659040/VR 開，遊戲以平面模式起來（D3D12／vkd3d），
-    // 行程裡從頭到尾沒有載入 OpenVR（沒有 xrizer 初始化、沒有 xrCreateInstance），等滿 90 秒逾時。要在遊戲裡切到 VR
-    {1659040, "HITMAN World of Assassination", platform_e::linux_os, "it starts in flat-screen mode under Proton and never loads OpenVR"},
-  };
-
-  namespace detail {
-    template<std::size_t N>
-    inline const excluded_t *find_excluded(const excluded_t (&list)[N], uint32_t steam_appid, platform_e platform) {
-      if (steam_appid == 0) {
-        return nullptr;
-      }
-      for (const excluded_t &e : list) {
-        if (e.steam_appid == steam_appid && (e.platforms & platform) != platform_e::none) {
-          return &e;
-        }
-      }
-      return nullptr;
-    }
-  }  // namespace detail
-
-  /// 這款遊戲在指定平台是否列為「不適合雙卡」；不在清單回 nullptr
-  inline const excluded_t *find_dual_unsuitable(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
-    return detail::find_excluded(kDualUnsuitable, steam_appid, platform);
-  }
-
-  /// 這款遊戲在指定平台是否列為「無法以 VR 啟動」；不在清單回 nullptr
-  inline const excluded_t *find_vr_unlaunchable(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
-    return detail::find_excluded(kVrUnlaunchable, steam_appid, platform);
-  }
-
-  /// decide() 的 reason 與 log 用。開頭的固定字串是 classify_unavailable_reason() 認的（對到「這款遊戲不支援」）
-  inline constexpr const char *kDualUnsuitablePrefix = "this game is not suited to one GPU per eye";
-
-  inline std::string dual_unsuitable_reason(const excluded_t &e) {
-    return std::string(kDualUnsuitablePrefix) + " (" + e.name + ": " + e.why + ")";
-  }
-
-  /// PRECHECK 回報與 STATE ERROR 的原因字串
-  inline std::string vr_unlaunchable_reason(const excluded_t &e) {
-    return std::string(e.name) + " cannot start in VR on this host: " + e.why;
-  }
-
-  /// 「不在清單也試用」：共同設定＋保守設定（kTrialLayer，定義在白名單前面）
+  /// 沒有已知設定的遊戲：共同設定＋保守設定（kTrialLayer）。
+  /// VIPLE_MIRROR_MP_ENGINE=Unity（§DUAL-NVK）：直接用 Vulkan 畫的 Unity 遊戲要指定引擎名稱，layer 才會建第二張卡，沒有這行
+  /// 選「啟用」也一定分不了眼。對 DXVK 的遊戲沒有影響：layer 看這個鍵的兩個地方（ensure_b、vkCreateDevice）都先要引擎名稱
+  /// 不等於 "DXVK"。真的接不上時 layer 有「一幀都沒擷取成功就退回」的路（DualDeclined），畫面不會不見。
   inline std::string trial_profile() {
-    return std::string(kCommonLayer) + kTrialLayer;
+    return std::string(kCommonLayer) + kTrialLayer + "VIPLE_MIRROR_MP_ENGINE=Unity\n";
   }
 
-  /// 「不在清單也試用」Windows DXVK D3D11 自動設定檔：共同設定＋較積極設定（kWinDxvkTrialLayer）
+  /// 沒有已知設定的 Windows DXVK D3D11 遊戲：共同設定＋較積極設定（kWinDxvkTrialLayer）
   inline std::string win_dxvk_trial_profile() {
     return std::string(kCommonLayer) + kWinDxvkTrialLayer;
   }
@@ -312,9 +236,11 @@ namespace vr::dualgpu {
     }
   }  // namespace detail
 
-  /// 依白名單、不在清單試用旗標與是否為 Windows DXVK D3D11 路徑，選出下發給 layer 的設定與 log 描述。
+  /// 依已知設定與是否為 Windows DXVK D3D11 路徑，選出下發給 layer 的設定與 log 描述；沒有已知設定的遊戲用試用設定。
   /// Windows DXVK D3D11 上 verified="smoke" 的遊戲改以 kWinDxvkTrialLayer 疊在原本設定上；"worn"／"emulated" 維持原樣。
-  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11 = false, platform_e platform = kCurrentPlatform) {
+  /// known_only＝只有開發開關 vr_dual_eye 讓這一場成立時帶 true：沒有已知設定就回空的（不放 layer，runtime 自己擷取並排），
+  /// 那個開關是拿來驗兩路編碼與 client 的，不是要分眼。
+  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool known_only, bool win_dxvk_d3d11 = false, platform_e platform = kCurrentPlatform) {
     selected_profile_t out;
     out.listed = find(steam_appid, platform);
     if (out.listed) {
@@ -329,21 +255,21 @@ namespace vr::dualgpu {
       }
       return out;
     }
-    if (steam_appid != 0 && try_unlisted) {
+    if (steam_appid != 0 && !known_only) {
       if (win_dxvk_d3d11) {
         out.win_dxvk_d3d11_auto = true;
         out.layer_profile = win_dxvk_trial_profile();
-        out.description = "not on the list - trying Windows DXVK D3D11 auto profile (BDA_DIFF=ignore, VRAM_SPECTATOR=1, VRAM_LAZY=1, VRAM_MINHEAP=1)";
+        out.description = "no known settings - trying Windows DXVK D3D11 auto profile (BDA_DIFF=ignore, VRAM_SPECTATOR=1, VRAM_LAZY=1, VRAM_MINHEAP=1)";
       } else {
         out.layer_profile = trial_profile();
-        out.description = "not on the list - trying with conservative settings";
+        out.description = "no known settings - trying with conservative settings";
       }
       return out;
     }
     return out;
   }
 
-  /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。不在白名單（或非指定平台）回空字串。
+  /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。沒有已知設定（或非指定平台）回空字串。
   inline std::string layer_profile(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
     const profile_t *p = find(steam_appid, platform);
     if (!p) {

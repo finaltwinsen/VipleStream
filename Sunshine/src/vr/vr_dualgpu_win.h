@@ -4,18 +4,17 @@
  *        覆寫雙卡條件、一卡一眼時的編碼格式。不依賴 Boost、Windows API 與 server 全域狀態，單元測試直接打
  *        （tests/unit/test_vr_dualgpu_win.cpp）。
  *
- * Windows 的一卡一眼跟 Linux 用同一套規則（vr_dualgpu_decision.h 的 decide()：client、PCVR、HEVC、平台、vr_dual_gpu、
- * 兩張卡夠不夠（pair_ok）、Steam 遊戲、失敗紀錄、白名單或 vr_dual_gpu_try_unlisted），差別只在「平台」：
+ * Windows 的一卡一眼跟 Linux 用同一套規則（vr_dualgpu_decision.h 的 decide()），差別只在「平台」：
  * Windows 要這一場走得了「我們的 runtime＋CUDA 編碼」那條路（vr_win_runtime_policy.h，設定鍵 vr_windows_runtime_path），
- * 而且以一卡一眼的條件（HEVC、隨附檔多了 layer）判斷，結果放在 decision_inputs_t::windows_runtime_host。
+ * 而且以一卡一眼的條件（HEVC、隨附檔多了 layer）判斷，結果放在 decision_inputs_t::platform_ok。
  *
  * ── 開發覆寫（照 Linux 的 dual-test.conf）──
  * Windows server 以 SYSTEM 跑，只讀自己 protected 設定目錄裡的 <install>\config\vr\dual-test.conf
  * （display_linux_vr.cpp 的 read_dual_test 讀同一個檔；不讀環境變數、不讀使用者寫得到的地方）。這裡只多一個鍵：
- *   force_gpu_pair = 1   兩張卡（甚至只有一張）不符合 pair_ok() 也當成可以一卡一眼。量測與開發用：host 是
- *                        RTX 5060 Ti＋GTX 1660 Ti，實測 r＝0.38，pair_ok 用 NVML 的核心數×最高時脈估的比值也低於門檻 0.5（門檻不改）。
+ *   force_gpu_pair = 1   兩張卡（甚至只有一張）不符合 pair_ok() 也當成可以一卡一眼，「自動」也一樣。量測與開發用
+ *                        （「啟用」本來就不看 pair_ok()；只有一張卡時才需要它）。
  *                        檔案要是 ASCII／無 BOM 的 UTF-8（PS 5.1 請用 Set-Content -Encoding ascii）：BOM 會讓第一行的鍵對不上。
- *                        其他條件（client、HEVC、runtime 路徑、白名單、失敗紀錄）照常判斷；只有一張卡時要另外以
+ *                        其他條件（client、HEVC、runtime 路徑、失敗紀錄）照常判斷；只有一張卡時要另外以
  *                        layer_extra 讓 layer 在同一張卡上分眼，否則 layer 找不到第二張卡、不分眼。
  * 檔案其他的鍵（force、dump、layer_extra…）由 read_dual_test 解析，這裡略過；文法一樣：每行「key = value」，# 開頭是註解。
  *

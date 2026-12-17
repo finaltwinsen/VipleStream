@@ -64,6 +64,7 @@
 #include "xrmodes.h"       // §VR-MODES：自動場次在模式表上移動（header-only，不依賴 OpenXR）
 #include "xrsynthguard.h"  // §VR-MODES：沒有補幀可顯示的格分原因（BareBy；header-only，只用標準函式庫）
 #include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
+#include "xrstatuslogic.h"  // §VR-HUD：「串流狀態」面板的版面與每秒快照（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
 class XrVideo;
@@ -423,6 +424,11 @@ public:
     static constexpr int kBattH = 112;
     void setBatteryIcon(int pct);
 
+    // §VR-HUD：左上角的「串流狀態」面板（只有 PCVR；任何執行緒）。img＝xrstatus::renderPanel 的貼圖（空的＝沿用上一張）
+    void setStatusPanel(const QImage& img, bool visible);
+    // 這一刻面板畫得出來嗎：session 有焦點、過場沒在播、虛擬鍵盤沒開（frame thread 每格更新，任何執行緒讀）
+    bool statusPanelAllowed() const { return m_HudAllowed.load(std::memory_order_relaxed); }
+
     // ── §VR-SHELL（頭盔 VR 介面）──
     // 任何執行緒：介面畫面（Options.shellWidth×shellHeight；格式用 shellImageFormat() 才不會在 frame thread 轉換）。
     // 圖換了 frame thread 下一格上傳
@@ -654,6 +660,18 @@ private:
     uint32_t m_BattImageCount = 0;
     VkImage* m_BattImages = nullptr;
     bool m_BattUploaded = false;                // frame thread
+    // §VR-HUD
+    std::mutex m_HudMutex;
+    QImage m_HudImg;                            // m_HudMutex
+    bool m_HudDirty = false;                    // m_HudMutex
+    std::atomic<bool> m_HudVisible{false};
+    std::atomic<bool> m_HudAllowed{false};      // 見 statusPanelAllowed()
+    XrSwapchain m_HudSwapchain = XR_NULL_HANDLE;
+    uint32_t m_HudImageCount = 0;
+    VkImage* m_HudImages = nullptr;
+    bool m_HudUploaded = false;                 // frame thread
+    void saveStatusShot(const QImage& leftEye, const QString& path);  // dev（.shot）
+    int m_HudUploadRetries = 0;                 // frame thread
     // §VR-SHELL
     std::mutex m_ShellMutex;
     QImage m_ShellImg;                          // m_ShellMutex

@@ -262,7 +262,7 @@ void s2b_submit_ops(S1bSub &sub, Cb *c);
 void s2b_resend(Cb *c);
 // 查完成、讀回、回收（不等待）。會刪掉佇列開頭做完的提交：走訪 g.s1b_subs 的途中不可以呼叫。
 void s1b_run_dead() {
-  if (g.s1b_dead.empty()) return;
+  if (g.s1b_dead.empty() || g.b_gone) return;
   uint64_t lim = UINT64_MAX;  // 最舊一筆 B 還沒做完的提交
   for (auto &s : g.s1b_subs)
     if (!s.b_done) {
@@ -277,6 +277,7 @@ void s1b_run_dead() {
 }
 
 void s1b_poll() {
+  if (b_dead()) b_cut();  // §DUAL-BFAIL：拿得到外層鎖的第一個地方就切斷
   for (auto &s : g.s1b_subs) {
     if (!s.sent) continue;
     if (!s.a_done) {
@@ -286,7 +287,11 @@ void s1b_poll() {
     if (s.a_done && !s.rp_a.empty()) rptime_enqueue_done(0, s.frame, s.rp_a);
     if (!s.b_done) {
       if (!s.fb) s.b_done = true;
-      else if (g.B.fence_status && g.B.fence_status(g.dev_b, s.fb) == VK_SUCCESS) s.b_done = true;
+      else if (g.B.fence_status) {
+        const VkResult r = g.B.fence_status(g.dev_b, s.fb);
+        if (r == VK_SUCCESS) s.b_done = true;
+        else if (r != VK_NOT_READY) b_fault_raise_result("vkGetFenceStatus", r);  // 不處理的話這一筆永遠「還沒好」；下一次 poll 切斷
+      }
       if (s.b_done) s1b_retire_slots(s);
     }
     if (s.b_done && !s.rp_b.empty()) rptime_enqueue_done(1, s.frame, s.rp_b);
@@ -313,8 +318,17 @@ void s1b_poll() {
   if (rptime_cfg()) rptime_poll(false);
 }
 
+// 呼叫端一直持有 g.mu。照順序從最舊的一筆等起：B 有沒有進度是一筆一筆算的（b_wait_fence），直接等後面那一筆會把前面排隊的時間也算進去
 bool s1b_wait_fb(VkFence f, const char *why) {
-  VkResult r = g.B.wait_fences ? g.B.wait_fences(g.dev_b, 1, &f, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
+  VkResult r = VK_SUCCESS;
+  bool hit_f = false;
+  for (auto &s : g.s1b_subs) {
+    if (s.b_done || !s.fb) continue;
+    r = b_wait_fence(s.fb, s.fa);
+    hit_f = s.fb == f;
+    if (r != VK_SUCCESS || hit_f) break;
+  }
+  if (r == VK_SUCCESS && !hit_f) r = b_wait_fence(f, VK_NULL_HANDLE);
   if (r == VK_SUCCESS) return true;
   g.s1b_wait_to++;
   if (g.s1b_wait_to <= 8) logfmt("等 B 失敗（%s）%d", why, (int) r);
@@ -327,16 +341,34 @@ bool s1b_wb_match(const S1bSub &s, int which) {
   if (which == WB_ALL) return true;
   return s.seen && (which == WB_SEEN || s.has_b_ranges);
 }
+// 最舊一筆 B 還沒做完的：放掉鎖等它（深度 1）。沒有就回 VK_SUCCESS
+VkResult s1b_wait_oldest_unlocked() {
+  S1bSub *o = nullptr;
+  for (auto &s : g.s1b_subs)
+    if (!s.b_done && s.fb) {
+      o = &s;
+      break;
+    }
+  if (!o) return VK_SUCCESS;
+  const VkFence f = o->fb, fa = o->fa;
+  o->pin++;  // 放掉鎖之後別的執行緒會呼叫 s1b_poll：這筆不可以被回收，fence 才不會在等待中被重設
+  const bool inner = g.mu.has_inner;
+  g.mu.unlock();
+  const VkResult r = b_wait_fence(f, fa);
+  if (inner) g.mu.lock();
+  else g.mu.lock_outer();
+  o->pin--;  // deque 只在兩端增刪，被 pin 的元素不會搬動也不會刪掉，指標仍有效
+  s1b_poll();
+  return r;
+}
 // 等 B 做完：全部／應用程式已確認 A 做完的／其中帶有「屬於 B 的讀回」的。全程持有 g.mu，走訪途中佇列不會變。
 void s1b_wait_b(int which, std::vector<double> *ms) {
   uint64_t t0 = now_ns();
-  bool waited = false;
-  for (auto &s : g.s1b_subs) {
-    if (!s1b_wb_match(s, which)) continue;
-    s1b_wait_fb(s.fb, "已確認的提交");
-    waited = true;
-  }
-  if (waited && ms) ms->push_back((now_ns() - t0) / 1e6);
+  VkFence last = VK_NULL_HANDLE;
+  for (auto &s : g.s1b_subs)
+    if (s1b_wb_match(s, which)) last = s.fb;
+  if (last) s1b_wait_fb(last, "已確認的提交");  // 從最舊的依序等到它，前面的都包含在內
+  if (last && ms) ms->push_back((now_ns() - t0) / 1e6);
   s1b_poll();
 }
 
@@ -376,28 +408,16 @@ void s1b_observe(S1bPts need) {
   }
   s1b_poll();
   // 其中屬於 B 的讀回要等 B 做完同一筆提交才交給應用程式。等的時候放掉鎖，錄製與送出才不會跟著停。
-  for (int guard = 0; guard < 256; guard++) {
-    S1bSub *o = nullptr;
-    for (auto &s : g.s1b_subs)
-      if (s1b_wb_match(s, WB_SEEN_RB)) {
-        o = &s;
-        break;
-      }
-    if (!o) break;
+  for (int guard = 0; guard < 4096; guard++) {
+    bool any = false;
+    for (auto &s : g.s1b_subs) any = any || s1b_wb_match(s, WB_SEEN_RB);
+    if (!any) break;
     if (!guard) g.s1b_rb_b_waits++;
     if (g.mu.depth != 1) {
       s1b_wait_b(WB_SEEN_RB, nullptr);
       break;
     }
-    VkFence f = o->fb;
-    o->pin++;
-    const bool inner = g.mu.has_inner;
-    g.mu.unlock();
-    VkResult r = g.B.wait_fences(g.dev_b, 1, &f, VK_TRUE, split_wait_ns());
-    if (inner) g.mu.lock();
-    else g.mu.lock_outer();
-    o->pin--;
-    s1b_poll();
+    const VkResult r = s1b_wait_oldest_unlocked();  // 從最舊的等起，輪到那一筆為止
     if (r != VK_SUCCESS) {
       g.s1b_wait_to++;
       break;
@@ -459,7 +479,7 @@ void s1b_free_shadow(Mem &m) {
 bool s1b_ensure_shadow(Mem &m, VkMemoryMapFlags fl = 0, VkResult *res = nullptr) {
   if (m.shadow) return true;
   VkDeviceMemory h = as_h<VkDeviceMemory>(m.key);
-  if (!m.host || !m.b || !g.B.map_mem || !g.A.map_mem || !m.size_a) return false;
+  if (!m.host || !m.b || g.b_gone || !g.B.map_mem || !g.A.map_mem || !m.size_a) return false;
   void *pa = nullptr, *pb = nullptr;
   VkResult r = g.A.map_mem(devA(), h, 0, VK_WHOLE_SIZE, fl, &pa);
   if (r != VK_SUCCESS) {
@@ -542,7 +562,7 @@ void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   auto put = [&](uint64_t p, uint64_t q) {  // 先定格到 last，再從 last 寫進兩張卡（影子可能同時被別的執行緒改）
     memcpy(ls + p, sh + p, (size_t) (q - p));
     memcpy(pa + p, ls + p, (size_t) (q - p));
-    memcpy(pb + p, ls + p, (size_t) (q - p));
+    if (!g.b_gone) memcpy(pb + p, ls + p, (size_t) (q - p));
     wrote += q - p;
   };
   std::vector<std::pair<uint64_t, uint64_t>> rgs;  // 要比對的範圍：有髒頁追蹤就只看寫過的頁
@@ -630,6 +650,7 @@ void s1b_drain_b() {
 }
 // B 上的銷毀延後到 B 做完目前已送出的提交；A 上照常立刻銷毀。順序和呼叫順序相同。
 void s1b_defer(std::function<void()> f) {
+  if (g.b_gone) return;  // §DUAL-BFAIL：B 的物件留到行程結束
   const uint64_t pos = bq_pos();  // 另一條執行緒還沒錄完的也算在用
   if (!g.out_local || (g.s1b_subs.empty() && g.s1b_dead.empty() && bq_passed(pos))) {
     f();
@@ -780,20 +801,10 @@ void s1b_backpressure(std::unique_lock<DevMu> &lk) {
     uint64_t t0 = now_ns();
     g.s1b_bp_waits++;
     while (lag > lim) {
-      S1bSub *o = nullptr;
-      for (auto &s : g.s1b_subs)
-        if (!s.b_done && s.fb) {
-          o = &s;
-          break;
-        }
-      if (!o) break;
-      VkFence f = o->fb;
-      o->pin++;  // 放掉鎖之後別的執行緒會呼叫 s1b_poll：這筆不可以被回收，fence 才不會在等待中被重設
-      lk.unlock();
-      VkResult r = g.B.wait_fences ? g.B.wait_fences(g.dev_b, 1, &f, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
-      lk.lock();
-      o->pin--;  // deque 只在兩端增刪，被 pin 的元素不會搬動也不會刪掉，指標仍有效
-      s1b_poll();
+      bool any = false;
+      for (auto &s : g.s1b_subs) any = any || (!s.b_done && s.fb);
+      if (!any) break;
+      const VkResult r = s1b_wait_oldest_unlocked();
       if (r != VK_SUCCESS) {
         logfmt("背壓：等 B 失敗 %d", (int) r);
         break;
@@ -852,11 +863,10 @@ void s1b_cap_worker(int e) {
       g.s1b_cjobs[e].pop_front();
       g.s1b_cbusy[e] = 1;
     }
-    // §VR-DUALGPU B5：停分眼之後右眼的擷取也在第一張卡（切換前 mp_cap_reset 已等這裡的工作做完）
-    const bool on_b = cap_on_b(e);
-    Disp &d = on_b ? g.B : g.A;
-    VkDevice dev = on_b ? g.dev_b : devA();
-    VkResult r = d.wait_fences ? d.wait_fences(dev, 1, &j.fen, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
+    // §VR-DUALGPU B5：停分眼之後右眼的擷取也在第一張卡。哪一張卡照送出當時記的，不看現在（§DUAL-BFAIL：B 壞掉時不等這裡就切過去）。
+    // 不在這裡判斷 B 卡住：這條拷貝前面還排著遊戲的工作，送出那邊知道得比較清楚；旗標一立這裡 50 ms 內就回來
+    VkResult r = j.on_b ? b_wait_fence(j.fen, VK_NULL_HANDLE, nullptr, false) :
+                 g.A.wait_fences ? g.A.wait_fences(devA(), 1, &j.fen, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
     uint64_t t = now_ns();
     {
       std::lock_guard lk(g.mu);
@@ -931,7 +941,7 @@ VkQueue s1b_queue_b(VkQueue queue) {
 }
 
 void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
-  if (!g.out_local || !g.present_src || !g.dev_b || g.b_failed || g.split_off) return;
+  if (!g.out_local || !g.present_src || !g.dev_b || g.b_failed || g.split_off || b_fault_now() != BFault::None) return;
   auto is = g.images.find(K(g.present_src));
   if (is == g.images.end() || !is->second.b) {
     miss("擷取找不到並排 RT 的影子");
@@ -1022,8 +1032,8 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
   if (tick > 90) g.s1_cap_ms.push_back((now_ns() - t0) / 1e6);  // 非同步：只是錄製＋送出的 CPU 時間
   {
     std::lock_guard ck(g.s1b_cmu);
-    g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s]});
-    g.s1b_cjobs[1].push_back({tick, s, g.s1b_capfen[1][s]});
+    g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s], false});
+    g.s1b_cjobs[1].push_back({tick, s, g.s1b_capfen[1][s], true});
   }
   g.s1b_ccv.notify_all();
   (void) lk;
@@ -1032,6 +1042,11 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
 // 擷取背景工作都做完（收場用）
 void s1b_cap_drain(std::unique_lock<DevMu> *lk) {
   if (!g.s1b_cthr) return;
+  struct CutDead {  // §DUAL-BFAIL：B 一壞，背景執行緒不等它的拷貝做完就回來，佇列空了不代表 B 用完了。呼叫端接著會放環與暫存圖：先切斷，B 的就不會真的放
+    ~CutDead() {
+      if (b_dead()) b_cut();
+    }
+  } cut_dead;
   for (int i = 0; i < 400; i++) {
     bool empty;
     {
@@ -1207,6 +1222,10 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   // 這裡之後到 copy_all_host 之間若又放鎖（例如 s1b_resend 等 fence），新映射的記憶體不在清單裡，抄的時候照舊在鎖裡掃
   WpPreSet prescan;
   s1b_prescan(prescan);
+  if (b_fault_now() != BFault::None) {  // §DUAL-BFAIL：從 QueueSubmit2 到這裡放過幾次鎖（等錄製、等別的送出、等暫存），途中才壞的。再往下就開始建這一筆的狀態了
+    b_fault_service();
+    g.mu.drop_inner();
+  }
   S1bSub sub;
   sub.seq = ++g.s1b_seq;
   sub.q = K(queue);
@@ -1223,6 +1242,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       Cb *c = cb_of(app);
       if (c && c->has_draw) has_eye_draw = true;
       if (!c) continue;
+      if (c->old_split && g.split_off) g_mp.frame_old = true;  // §DUAL-BFAIL：停分眼之前開始錄的，A 那一份可能只有左眼
+      if (g.pv_on && ((c->has_draw && !c->pv_a) || c->pv_old)) g.pv_dirty = true;  // §DUAL-VERIFY：切換之前錄的，這一幀不能比
       if (c->vs_taint) g_vs_taint_sub.fetch_or(c->vs_taint, std::memory_order_relaxed), c->vs_taint = 0;  // §DUAL-TAINT
       if (rptime_cfg()) rptime_collect_cb(c, 0, sub.rp_a);
       if (c->mp_sc_mask) {  // 這一筆把畫面複製進 XR swapchain：兩層（或每眼一個 swapchain 的兩眼）都到齊就是一幀的結尾
@@ -1311,7 +1332,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   g.submits_a++;
   // B
   const VkQueue qb = s1b_map_queue(queue);
-  if (!binfs.empty() && qb && !g.b_failed && !g.split_off && g.B.queue_submit2) {
+  if (!binfs.empty() && qb && !g.b_failed && !g.split_off && g.B.queue_submit2 && b_fault_now() == BFault::None) {
     VkFence fb = s1b_fence_get(true);
     VkSubmitInfo2 bsi {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     bsi.commandBufferInfoCount = (uint32_t) binfs.size();
@@ -1326,13 +1347,10 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     bsi.pWaitSemaphoreInfos = bw.empty() ? nullptr : bw.data();
     vrs_flush(queue, qb);  // 異色瞳不對稱：等著的密度附件先建好（只做一次；關著時直接回）
     ts_b0 = now_ns();
-    VkResult rb = g.B.queue_submit2(qb, 1, &bsi, fb);
+    VkResult rb = b_submit2(qb, bsi, fb, true);  // 失敗時立旗標：下面的 s1b_poll 切斷、mp_present 或下一次送出停分眼（§DUAL-BFAIL）
     ts_b1 = now_ns();
     if (rb != VK_SUCCESS) {
-      logfmt("第 1b 階段：GPU B vkQueueSubmit2 失敗 %d", (int) rb);
-      s1b_fence_put(true, fb);
-      g.b_failed = true;
-      if (g.nvk) nvk_give_up("vkQueueSubmit2 failed on the second GPU");  // 沒有別的地方會回報，擷取也就停了
+      logfmt("第 1b 階段：GPU B vkQueueSubmit2 失敗 %d", (int) rb);  // fb 不還回池子：有沒有排進去不一定
     } else {
       me->fb = fb;
       g.submits_b++;
@@ -1341,6 +1359,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   if (!me->fb) {
     if (shr) shr_orphan();
     me->b_done = true;
+    if (b_fault_now() != BFault::None) me->b_synced = true;  // §DUAL-BFAIL：B 沒做這一筆，它那邊是舊內容，不讀回
     me->rp_b.clear();
     s1b_retire_slots(*me);
   }
@@ -1361,7 +1380,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     VkResult wa = g.A.wait_fences ? g.A.wait_fences(devA(), 1, &fa, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
     uint64_t tw1 = now_ns();
     VkResult wb = VK_SUCCESS;
-    if (me->fb && g.B.wait_fences) wb = g.B.wait_fences(g.dev_b, 1, &me->fb, VK_TRUE, split_wait_ns());
+    if (me->fb) wb = b_wait_fence(me->fb, fa);
     uint64_t tw2 = now_ns();
     if (tw2 - tw0 > 50000000ull) {
       timespec rt;
@@ -1372,7 +1391,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     if (wb != VK_SUCCESS) {
       g.b_lost_n++;
       if (g.b_lost_n <= 4) logfmt("等 B 失敗 %d（停用 GPU B）", (int) wb);
-      g.b_failed = true;
+      b_fault_raise(BFault::Hung, "vkWaitForFences (synchronous mode)", (int) wb);
     }
     s1b_poll();
     VkSubmitInfo2 empty {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
@@ -1504,7 +1523,7 @@ void s1b_drain_all(std::unique_lock<DevMu> *lk) {
   if (!g.out_local) return;
   for (auto &s : g.s1b_subs) {
     if (!s.a_done && s.fa && g.A.wait_fences) g.A.wait_fences(devA(), 1, &s.fa, VK_TRUE, split_wait_ns());
-    if (!s.b_done && s.fb && g.B.wait_fences) g.B.wait_fences(g.dev_b, 1, &s.fb, VK_TRUE, split_wait_ns());
+    if (!s.b_done && s.fb) b_wait_fence(s.fb, s.fa);
   }
   s1b_poll();
   s1b_cap_drain(lk);
@@ -1526,6 +1545,7 @@ void s1b_reset_dev() {
     if (!s.a_done && s.fa && g.A.wait_fences) g.A.wait_fences(devA(), 1, &s.fa, VK_TRUE, split_wait_ns());
     if (!s.b_done && s.fb) s1b_wait_fb(s.fb, "關裝置");
   }
+  if (b_dead()) b_cut();  // §DUAL-BFAIL：收場時才發現 B 不回應：下面的銷毀一樣不做
   for (auto &s : g.s1b_subs) s.b_done = true;  // 上面已經等過
   if (rptime_cfg()) {
     for (auto &s : g.s1b_subs) {
@@ -1551,6 +1571,7 @@ void s1b_reset_dev() {
   g.s1b_fence.clear();
   g.s1b_qlast.clear();
   g.s1b_sem.clear();
+  pv_drop(false, devA());  // §DUAL-VERIFY：第一張卡上的縮圖資源
   for (int k = 0; k < 3; k++) {
     g.s1b_capcb[0][k] = VK_NULL_HANDLE;
     g.s1b_capfen[0][k] = VK_NULL_HANDLE;
@@ -1623,6 +1644,7 @@ std::vector<std::string> s1b_stats_lines() {
 // 關裝置：把 B 上這個 layer 建的物件全部銷毀（呼叫端已等 B 閒置）。順序：先用到別人的、再被用的。
 void destroy_b_objects(VkDevice db) {
   if (g.rptime) rptime_destroy_dev(1);
+  pv_drop(true, db);  // §DUAL-VERIFY
   Disp &d = g.B;
   auto each = [&](auto &m, auto fn, auto tag) {
     using T = decltype(tag);

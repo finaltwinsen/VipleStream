@@ -14,18 +14,20 @@
  * 那一次的結果寫回紀錄時把舊 build 的結果清掉（舊 build 號留在 prev_buildid）。紀錄沒有 build 號（從舊的一卡一眼
  * 失敗紀錄移轉過來的）時，第一次記結果只蓋上 build 號、不清紀錄：移轉來的失敗維持到下一次遊戲更新或網頁清除。
  * 每一步都被擋的話還是選最底的那一步（不能因為紀錄就不開遊戲）。
+ *
+ * §DUAL-RULES（2026-12-17）：紀錄擋不擋一卡一眼看 client 的模式（step_blocked()）。「啟用」是使用者的選擇，只有「遊戲根本跑不起來、
+ * 同一次啟動又退不回來」的紀錄才擋，而且只在記下它的那個 server 版本；其他失敗每場重試，再犯由當場的偵測處理。「自動」照舊用紀錄
+ * 略過。速度、過熱、兩張卡重複畫、開發用故障注入與來源不明的舊紀錄一律不算（failure_ignored()，讀檔時就丟掉）。
  */
 #pragma once
 
 // standard includes
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 // local includes
 #include "src/platform/windows/vdf_parser.h"  // header-only、平台無關（Linux 的 Steam 掃描也用它）
@@ -134,15 +136,6 @@ namespace vr::compat {
     int64_t time = 0;
   };
 
-  inline constexpr std::size_t kMaxBaselineSamples = 3;
-
-  /// §VR-COMPAT：單卡基準平均幀率取樣（近期最多 3 筆取最大值）
-  struct fps_sample_t {
-    double fps = 0.0;
-    double target_fps = 0.0;  ///< 該場協商的顯示更新率／目標幀率（Hz；0＝未知）
-    int64_t time = 0;  ///< unix 秒
-  };
-
   struct game_record_t {
     std::string name;  ///< 給網頁看（可空）
     std::string buildid;  ///< 下面的結果屬於哪一個 build；空＝不知道（移轉來的、或讀不到 appmanifest）
@@ -152,12 +145,8 @@ namespace vr::compat {
     int64_t last_ok_time = 0;
     std::map<step_e, step_result_t> failed;
     scan_t scan;
-    // §VR-COMPAT（dual_slower）：同一 build 的單卡基準幀率（供雙卡比較是否真的較快）
-    double single_fps = 0.0;  ///< 近期最多 kMaxBaselineSamples 筆的最大平均幀率（<= 0＝尚無基準）
-    int64_t single_fps_time = 0;  ///< 對應基準的紀錄時間（unix 秒）
-    double single_target_fps = 0.0;  ///< 該基準場次協商的更新率（Hz；0＝未知）
-    std::string single_source;  ///< "runtime" 或 "steamvr"（優先採用 runtime）
-    std::vector<fps_sample_t> single_samples;
+    /// 這個 build 用兩張卡成功過（last_ok 只留一步、而且失敗就清掉，答不出「有沒有成功過」）：遊戲自己提早結束時用它判斷
+    bool dual_ok_once = false;
   };
 
   using records_t = std::map<uint32_t, game_record_t>;
@@ -185,11 +174,7 @@ namespace vr::compat {
     r.last_ok.reset();
     r.last_ok_version.clear();
     r.last_ok_time = 0;
-    r.single_fps = 0.0;
-    r.single_fps_time = 0;
-    r.single_target_fps = 0.0;
-    r.single_source.clear();
-    r.single_samples.clear();
+    r.dual_ok_once = false;
     return true;
   }
 
@@ -198,15 +183,53 @@ namespace vr::compat {
     return static_cast<uint8_t>(a) < static_cast<uint8_t>(b);
   }
 
+  inline constexpr std::string_view kCheckEarlyExit = "game_exited_early";
+
+  /// 開發用故障注入造成的失敗：產生原因字串的地方（layer、模擬的 Xid、dual-test.conf 的 fail_open）都帶這一句
+  inline bool failure_injected(std::string_view reason) {
+    return reason.find("development fault injection") != std::string_view::npos;
+  }
+
+  /// 這種紀錄一律不算（讀檔時丟掉，見 vr_compat_store.h 的 parse_store）：
+  ///   - dual_slower、dual_not_splitting、dual_overheat：速度、分工比例、溫度不是「分眼有問題」，現在只記 log；
+  ///   - legacy：從最早的一卡一眼失敗紀錄移轉來的，不知道是哪個 build、哪一種失敗；
+  ///   - 開發用的故障注入（layer 的 DevInjected 與 server 模擬的 Xid，原因裡都有同一句）。
+  inline bool failure_ignored(const step_result_t &f) {
+    return f.check == "dual_slower" || f.check == "dual_not_splitting" || f.check == "dual_overheat" || f.check == "legacy" ||
+           failure_injected(f.reason);
+  }
+
+  /// 失敗紀錄 f（記在 dual 或 runtime）擋不擋「自動」的一卡一眼
+  inline bool blocks_auto_dual(const game_record_t &r, const step_result_t &f, const std::string &server_version) {
+    if (f.check == kCheckEarlyExit) {
+      // 遊戲自己提早結束，分不出是分眼的問題還是使用者自己退出：連續兩次、而且從來沒有用兩張卡成功過才算
+      return f.count >= 2 && !r.dual_ok_once;
+    }
+    if (f.check == "dual_degraded") {
+      // 能不能分眼取決於隨 server 附的 layer：換了版本就再試一次，同一版不重試
+      return server_version.empty() || f.server_version.empty() || f.server_version == server_version;
+    }
+    return true;
+  }
+
   inline void note_failure(game_record_t &r, step_e s, const std::string &buildid, const std::string &reason, const std::string &check,
                            const std::string &server_version, int64_t now) {
     adopt_build(r, buildid);
-    step_result_t &f = r.failed[s];
-    f.reason = reason;
-    f.check = check;
-    f.server_version = server_version;
-    f.time = now;
-    f.count = f.count + 1;
+    const auto prev = r.failed.find(s);
+    // 遊戲自己提早結束分不出原因（使用者自己退出也算）：不蓋掉這一步已經記著的、說得出原因的失敗。
+    // 那一筆現在要還擋得住「自動」才留著：已經失效的（舊 server 版本的 dual_degraded）留著的話，提早結束永遠記不進去、
+    // 次數也不累計，「自動」就每一場都再試一次、每一場都開不起來
+    const bool keep_prev = check == kCheckEarlyExit && prev != r.failed.end() && prev->second.check != kCheckEarlyExit && !failure_ignored(prev->second) &&
+                           (s != step_e::dual || blocks_auto_dual(r, prev->second, server_version));
+    if (!keep_prev) {
+      step_result_t &f = r.failed[s];
+      // count＝同一種失敗連續幾次（換一種就從頭算）：「連續兩次提早結束」靠它
+      f.count = f.check == check ? f.count + 1 : 1;
+      f.reason = reason;
+      f.check = check;
+      f.server_version = server_version;
+      f.time = now;
+    }
     // dual 建在 runtime 之上：runtime 失敗過時，原本記為 dual 的 last_ok 一併清掉
     if (r.last_ok == s || (s == step_e::runtime && r.last_ok == step_e::dual)) {
       r.last_ok.reset();
@@ -218,6 +241,9 @@ namespace vr::compat {
   inline void note_ok(game_record_t &r, step_e s, const std::string &buildid, const std::string &server_version, int64_t now) {
     adopt_build(r, buildid);
     r.failed.erase(s);
+    if (s == step_e::dual) {
+      r.dual_ok_once = true;
+    }
     // 保留同一 build 已知可用的較高階步驟，除非那一步之後失敗過
     if (r.last_ok && step_better(*r.last_ok, s) && r.failed.find(*r.last_ok) == r.failed.end()) {
       return;
@@ -227,97 +253,41 @@ namespace vr::compat {
     r.last_ok_time = now;
   }
 
-  /// 這個 build 是否有有效的單卡基準平均幀率
-  inline bool has_single_baseline(const game_record_t &r, const std::string &buildid) {
-    return !new_build(r, buildid) && std::isfinite(r.single_fps) && r.single_fps > 0.0;
-  }
-
-  /// §VR-COMPAT：記一筆單卡平均幀率基準（依 buildid 保存；保留近期最多 3 筆的最大值）。
-  /// source 為 "runtime" 或 "steamvr"；已有 runtime 基準時不接受 steamvr 覆寫，runtime 來時則取代先前的 steamvr 基準。
-  inline void note_single_baseline(game_record_t &r, const std::string &buildid, double fps, double target_fps, const std::string &source, int64_t now) {
-    if (!std::isfinite(fps) || fps <= 0.0) {
-      return;
-    }
-    if (source != "runtime" && source != "steamvr") {
-      return;
-    }
-    adopt_build(r, buildid);
-    if (r.single_source == "runtime" && source != "runtime") {
-      return;
-    }
-    // §REVIEW-1215 R026：只有舊格式（原來源為空）或同來源缺少樣本時才回填舊 single_fps，
-    // 來源由 steamvr 換成 runtime 時不可把舊來源的數值貼上新的來源標籤
-    const bool source_changed = !r.single_source.empty() && r.single_source != source;
-    if (r.single_source != source) {
-      r.single_samples.clear();
-      r.single_source = source;
-    }
-    if (!source_changed && r.single_samples.empty() && std::isfinite(r.single_fps) && r.single_fps > 0.0) {
-      r.single_samples.push_back({r.single_fps, r.single_target_fps, r.single_fps_time});
-    }
-    const double clean_target = (std::isfinite(target_fps) && target_fps > 0.0) ? target_fps : 0.0;
-    r.single_samples.push_back({fps, clean_target, now});
-    while (r.single_samples.size() > kMaxBaselineSamples) {
-      r.single_samples.erase(r.single_samples.begin());
-    }
-    auto best = r.single_samples.begin();
-    for (auto it = r.single_samples.begin(); it != r.single_samples.end(); ++it) {
-      if (it->fps >= best->fps) {
-        best = it;
-      }
-    }
-    r.single_fps = best->fps;
-    r.single_target_fps = best->target_fps;
-    r.single_fps_time = best->time;
-  }
-
   // ── 這一場從哪一步開始 ─────────────────────────────────────────────────
-
-  inline bool is_perf_check(std::string_view check) {
-    return check == "dual_slower" || check == "dual_not_splitting";
-  }
-
-  /// §VR-COMPAT（2026-12-10）：vr_compat_perf_fallback＝auto（預設）｜enabled｜disabled
-  enum class perf_fallback_mode_e : uint8_t {
-    automatic,  ///< 照 client 模式（auto 開、on 關）
-    enabled,
-    disabled,
-  };
-
-  inline bool resolve_perf_fallback(perf_fallback_mode_e mode, bool client_on) {
-    switch (mode) {
-      case perf_fallback_mode_e::enabled:
-        return true;
-      case perf_fallback_mode_e::disabled:
-        return false;
-      case perf_fallback_mode_e::automatic:
-        return !client_on;
-    }
-    return !client_on;
-  }
 
   struct ladder_ctx_t {
     const game_record_t *record = nullptr;  ///< 沒有紀錄＝nullptr
     std::string buildid;  ///< 現在的 build（不知道＝空：照紀錄原樣）
     std::string server_version;  ///< 掃描結果要同一個 server 版號才算（隨附的轉換層跟著版號）
-    bool perf_fallback = false;  ///< false＝不讓先前記下的 dual_slower／dual_not_splitting 擋掉 dual
+    bool client_on = false;  ///< client 選「啟用」（只影響 dual 這一步）
   };
 
-  /// 一卡一眼的失敗是「layer 不認得這個引擎」（原生 Vulkan 的遊戲，layer 回報 engine not supported）、而且是別的 server 版本記下的：
-  /// 能不能分眼取決於隨 server 附的 layer，換了版本就再試一次；同一版不重試（每次都會再失敗一次）
-  inline bool engine_failure_outdated(const step_result_t &f, const std::string &server_version) {
-    return f.check == "dual_degraded" && f.reason.find("engine not supported") != std::string::npos && !server_version.empty() &&
-           !f.server_version.empty() && f.server_version != server_version;
+  /// 「啟用」也擋的失敗：遊戲根本跑不起來、同一次啟動又退不回單卡（route_compat_failure 不重開的那幾種）。
+  /// 不擋的話每一場都開不起來；Windows 靠這筆紀錄改走 SteamVR。game_exited_early（接上之後才結束）不在裡面
+  inline bool blocks_client_on(std::string_view check) {
+    return check == "shim" || check == "shim_scan" || check == "hello_timeout" || check == "game_exited";
   }
 
-  /// 這一步被紀錄擋下（*why 放原因）。換了 build 一律不擋（再試一次）
-  inline bool step_blocked(const ladder_ctx_t &ctx, step_e s, std::string *why) {
-    auto say = [&](std::string w) {
+  enum class blocked_by_e : uint8_t {
+    none,
+    failure,  ///< 這個 build 先前失敗過
+    interfaces,  ///< 轉換層沒有遊戲要的介面（開場前的掃描）：這款遊戲不支援
+  };
+
+  /// 這一步被紀錄擋下（*why 放原因、*by 放種類）。換了 build 一律不擋（再試一次）。純函式；「啟用／自動」在 ctx.client_on
+  inline bool step_blocked(const ladder_ctx_t &ctx, step_e s, std::string *why, blocked_by_e *by = nullptr) {
+    auto say = [&](std::string w, blocked_by_e b = blocked_by_e::failure) {
       if (why) {
         *why = std::move(w);
       }
+      if (by) {
+        *by = b;
+      }
       return true;
     };
+    if (by) {
+      *by = blocked_by_e::none;
+    }
     if (!ctx.record) {
       return false;
     }
@@ -326,25 +296,35 @@ namespace vr::compat {
       return false;
     }
     const std::string build = r.buildid.empty() ? std::string("unknown build") : "build " + r.buildid;
-    if (const auto it = r.failed.find(s); it != r.failed.end()) {
-      if (s == step_e::dual && !ctx.perf_fallback && is_perf_check(it->second.check)) {
-        // 開發期間關閉效能退回時，先前記下的 dual_slower／dual_not_splitting 不擋 dual，讓雙顯卡可持續測試與最佳化
-      } else if (s == step_e::dual && engine_failure_outdated(it->second, ctx.server_version)) {
-        // 換了 server 版本（layer 也跟著換）：再試一次
-      } else {
-        return say(std::string(step_name(s)) + " failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+    auto reason_of = [](const step_result_t &f) {
+      return f.reason.empty() ? std::string("no reason recorded") : f.reason;
+    };
+    auto blocks = [&](const step_result_t &f) {
+      if (failure_ignored(f)) {
+        return false;
       }
+      if (s != step_e::dual) {
+        return true;
+      }
+      if (ctx.client_on) {
+        // 版本要剛好是記下它的那一版：更新 server（連同 runtime、轉換層、layer）之後自動再試一次
+        return blocks_client_on(f.check) && f.server_version == ctx.server_version;
+      }
+      return blocks_auto_dual(r, f, ctx.server_version);
+    };
+    if (const auto it = r.failed.find(s); it != r.failed.end() && blocks(it->second)) {
+      return say(std::string(step_name(s)) + " failed before on " + build + ": " + reason_of(it->second));
     }
     if (s == step_e::dual) {
       // 一卡一眼跑在同一套 runtime／轉換層上：單卡的 runtime 都不行，分眼也不會行
-      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end()) {
-        return say("the runtime path it builds on failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end() && blocks(it->second)) {
+        return say("the runtime path it builds on failed before on " + build + ": " + reason_of(it->second));
       }
     }
     if (s != step_e::steamvr && r.scan.verdict == "unsupported" && !ctx.server_version.empty() && r.scan.server_version == ctx.server_version) {
       const std::string &cur = ctx.buildid.empty() ? r.buildid : ctx.buildid;
       if (!cur.empty() && r.scan.buildid == cur) {
-        return say("the game uses OpenVR interfaces the shipped translation layer lacks (" + r.scan.detail + ")");
+        return say("the game uses OpenVR interfaces the shipped translation layer lacks (" + r.scan.detail + ")", blocked_by_e::interfaces);
       }
     }
     return false;

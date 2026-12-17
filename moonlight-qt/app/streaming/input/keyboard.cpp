@@ -3,6 +3,7 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
+#include "streaming/xr/xrstatuslogic.h"  // §VR-HUD
 
 #define VK_0 0x30
 #define VK_A 0x41
@@ -53,6 +54,11 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
     case KeyComboToggleStatsOverlay:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected stats toggle combo");
+
+        if (xrstatus::g_PanelActive.load(std::memory_order_relaxed)) {
+            Session::get()->vrStatusToggle("keyboard");  // §VR-HUD：頭盔裡看不到效能浮層，改成開關「串流狀態」面板
+            break;
+        }
 
         // Toggle the stats overlay
         Session::get()->getOverlayManager().setOverlayState(Overlay::OverlayDebug,

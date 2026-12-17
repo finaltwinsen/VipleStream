@@ -36,7 +36,16 @@
 #include <string>
 #include <string_view>
 
+// lib includes
+#include <moonlight-common-c/src/VipleVr.h>
+
 namespace vr::compat {
+
+  /// §DUAL-RULES（2026-12-17）：一卡一眼、兩眼一起停而遊戲沒在交幀，這麼久才改一張卡重開（兩種模式都是）。實測載入最長停 23.3 秒
+  ///（Arizona Sunshine Remake，雙卡）、單卡 37.9 秒，原本的 30 秒會把慢載入誤收。也不能只記 log 不處理：第二張卡卡死時 layer 拿著鎖
+  /// 等它、遊戲的執行緒交不了幀，外表就是「遊戲沒交幀」，頭盔會一直停在那一張。取 120 秒（最長的 3 倍）。
+  /// 「兩眼一起停」只有 judge_frames_stalled() 判；vr_dualgpu_state.h 的 capture_stalled() 只看第二張卡那一眼單獨停。
+  inline constexpr int64_t kBothEyesIdleMs = 120000;
 
   // ── 等 runtime 的失敗算不算這一步的錯 ───────────────────────────────────
 
@@ -127,6 +136,31 @@ namespace vr::compat {
     return !(game_running_now && record_step_is_floor);
   }
 
+  // ── 第二張卡的編碼器開不起來：什麼時候收掉這一次、改一張卡重開 ────────
+
+  enum class attempt_phase_e : uint8_t {
+    before_launch,  ///< 還沒送出 steam://
+    wait_runtime,  ///< 送出了，遊戲還沒接上 runtime
+    active,  ///< 遊戲接上了
+  };
+
+  /// §DUAL-RULES：編碼器在頭盔一連上就開，失敗常常比遊戲行程出現還早好幾秒。送出啟動之後、遊戲接上之前不可以收：那時沒有行程可以
+  /// 結束，Steam 那一次啟動照樣進行，第二次會撞上它（同一款遊戲開兩份、當成開場前就開著、讀到已經還原的設定而帶起 SteamVR），
+  /// 還會留下「啟用」也擋的 game_exited 紀錄。所以只在兩個時機收：還沒送出就不要送；接上之後 finish() 才真的結束得了遊戲。
+  /// 等待期間串流由第一張卡的編碼器撐著；遊戲一直沒接上就照一般的逾時處理。
+  /// pre_running（Linux）＝開場前遊戲就開著：它接不上這一場，改一張卡重開也一樣，不為了編碼器多等一輪。
+  inline bool encoder_failure_ends_attempt(attempt_phase_e phase, bool pre_running = false) {
+    switch (phase) {
+      case attempt_phase_e::before_launch:
+        return !pre_running;
+      case attempt_phase_e::wait_runtime:
+        return false;
+      case attempt_phase_e::active:
+        return true;
+    }
+    return false;
+  }
+
   // ── 接上之後（ACTIVE）的判斷 ────────────────────────────────────────────
 
   struct limits_t {
@@ -134,10 +168,8 @@ namespace vr::compat {
     /// ACTIVE 且已有幀之後連續這麼久沒有新幀（毫秒）。12-16 起只用在看得出是擷取端的問題時：一卡一眼只有一眼停、
     /// 或遊戲確定還在交幀（runtime 的戳記在前進）而擷取沒有幀。其餘（遊戲自己沒交幀、或分不出來）用下面兩個
     int64_t frames_stalled_ms = 10000;
-    /// 一卡一眼、兩眼一起停而遊戲沒在交幀（載入）：這麼久才退回單卡。12-16 真頭盔實測單卡的載入停頓：All-In-One Sports VR
-    /// 4.4 秒（12-10 冷啟動 11.6 秒）、GRIP 進賽道 8.2 秒、Arizona Sunshine 14.2 秒；10 秒門檻把 AIO 與 GRIP 的雙卡都誤收。
-    /// 30 秒蓋得住 AIO 與 GRIP（最久 11.6 秒的 2.5 倍），又比 12-10 Premium Bowling 那種「兩眼接上後就停」等的 130 秒短得多
-    int64_t frames_idle_dual_ms = 30000;
+    /// 一卡一眼、兩眼一起停而遊戲沒在交幀（載入）：這麼久才退回單卡（見 kBothEyesIdleMs）
+    int64_t frames_idle_dual_ms = kBothEyesIdleMs;
     /// 最底一階（沒有更低的可以退）、遊戲沒在交幀：這麼久才記一筆，而且遊戲還活著就不結束整場。12-10 Arizona Sunshine 單卡
     /// 正常載入就有 14.2 與 37.9 秒不交幀（之後 60～100 fps 正常），12-16 被 10 秒門檻結束整場。取 120 秒（37.9 秒的 3 倍，
     /// 與 first_frame_ms／black_ms 一致）
@@ -154,19 +186,11 @@ namespace vr::compat {
     int dual_overheat_min_c = 80;  ///< 觸發溫度下限（°C）
     int dual_overheat_max_c = 95;  ///< 觸發溫度上限（°C）
     int64_t dual_overheat_sustain_ms = 10000;  ///< 過熱或硬體降頻須連續維持這麼久才觸發（毫秒）
-    // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼
+    // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼（只記 log）
     int64_t split_warmup_ms = 10000;  ///< 進 ACTIVE 之後這段時間的統計不算（剛開始的載入）
     int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
     uint32_t split_min_permille = 200;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 20%＝沒分眼
     uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
-    uint32_t split_good_windows = 3;  ///< 記 works step=dual 前，至少要連續幾則「有分眼」且 draw 夠高的視窗
-    uint32_t split_good_min_draws = 20;  ///< 確認分眼統計的每幀 draw 下限（與 split_min_draws 一致；低於 20 的載入畫面不算）
-    int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
-    // §VR-COMPAT 雙卡效能比較（dual_slower）：分眼確認後量一段持續平均幀率，與同 build 單卡基準比較
-    int64_t dual_slower_window_ms = 20000;  ///< 確認分眼後量測的窗口長度（毫秒）
-    double dual_slower_min_ratio = 0.95;  ///< dual_fps < single_fps * 0.95 視為較慢
-    double dual_slower_cap_ratio = 0.97;  ///< 達目標更新率 * 0.97（差距 <= 3%）視為頂到更新率上限
-    bool perf_fallback = false;  ///< 是否啟用依效能自動退回單卡（vr_compat_perf_fallback；預設關：只測只記 log，不退回也不擋 works step=dual）
   };
 
   struct active_obs_t {
@@ -187,9 +211,6 @@ namespace vr::compat {
     bool dual_layer = false;  ///< 這一次有放 layer、期待它分眼
     bool dual_degraded = false;  ///< layer 已回報 DualDegraded（不得再判為 dual 可用）
     int64_t eye1_streamed_ms = -1;  ///< 第二張卡那一眼的配對幀送了多久（-1＝從沒有）
-    std::string dual_overheat_reason;  ///< 過熱或硬體熱節流判定原因（由 judge_overheat() 填入；非空即退單卡）
-    uint64_t split_reports = 0;  ///< 收過幾則 layer 的分眼統計（舊 layer＝0）
-    bool split_good = false;  ///< 暖機之後看過「有分眼」的統計（split_judge_t::good_seen）
     std::string gpu_failure;  ///< Xid、第二條擷取停送（既有的判斷）
     bool floor = false;  ///< 這一步已經是最底：沒有幀、全黑都只記 log、不收場（沒有別的路可走）
   };
@@ -201,13 +222,33 @@ namespace vr::compat {
     failed,  ///< 記失敗；end_session＝收掉這一次（有下一步就換下一步）
   };
 
+  /// 停幀的是哪一眼（一卡一眼才有；左眼＝第一張卡、右眼＝第二張卡）
+  enum class stall_side_e : uint8_t {
+    none,
+    left,
+    right,
+    both,
+  };
+
   struct verdict_t {
     verdict_e kind = verdict_e::pending;
     std::string check;
     std::string reason;
     bool end_session = false;
     bool dual_only = false;  ///< 只是一卡一眼的錯（退單卡）
+    stall_side_e stall_side = stall_side_e::none;  ///< frames_stalled：哪一眼停了
   };
+
+  /// §DUAL-RULES：改用一張卡重開時，NOTICE 6 的 reason（頭盔顯示的那一句）。說不出是哪一種時用原本那句
+  inline uint8_t relaunch_notice_reason(std::string_view check, stall_side_e side = stall_side_e::none) {
+    if (check == "second_gpu" || (check == "frames_stalled" && side == stall_side_e::right)) {
+      return VIPLE_VR_DUAL_NOTICE_SECOND_GPU;
+    }
+    if (check == "no_first_frame" || check == "black_frames" || (check == "frames_stalled" && side == stall_side_e::both)) {
+      return VIPLE_VR_DUAL_NOTICE_NO_PICTURE;
+    }
+    return VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU;
+  }
 
   // ── 遊戲有沒有在交幀（runtime 的戳記）──────────────────────────────────
   //
@@ -288,14 +329,16 @@ namespace vr::compat {
   inline stall_view_t frames_stall_view(const active_obs_t &o, const limits_t &lim = {}) {
     stall_view_t s;
     const int64_t quick = lim.frames_stalled_ms;
-    // 遊戲自己沒交幀（或分不出來）時的門檻：一卡一眼 30 秒、最底一階 120 秒。中間那一階（Windows 的單卡 runtime，下面還有
+    // 遊戲自己沒交幀（或分不出來）時的門檻：一卡一眼與最底一階都是 120 秒。中間那一階（Windows 的單卡 runtime，下面還有
     // SteamVR）12-16 沒有實測資料，維持 quick
     const int64_t idle = std::max(quick, o.dual_layer ? lim.frames_idle_dual_ms : (o.floor ? lim.frames_idle_floor_ms : quick));
     // 戳記連續前進了至少 quick、而且最近還在前進：遊戲整段停幀期間都在交幀。只看「最近有一筆」不夠——載入結束的那一瞬間
     // 戳記比擷取幀早幾毫秒到，會被看成「有交幀、沒有擷取」
     s.submitting = o.submit_age_ms >= 0 && o.submit_age_ms <= lim.submit_fresh_ms && o.submit_run_ms >= quick;
+    // 「還在出幀」＝最近 submit_fresh_ms 內有幀。不可以拿 quick 當界線：兩眼一起停時兩邊的幀齡差幾毫秒，取樣剛好落在
+    // 「一眼滿 10 秒、另一眼差一點」就會看成只有一眼停，把正常的載入收掉
     auto fresh = [&](int64_t age) {
-      return age >= 0 && age < quick;
+      return age >= 0 && age < lim.submit_fresh_ms;
     };
     // 遊戲沒交幀時兩眼一起停；一眼停、另一眼還在出幀＝第二張卡或那一條擷取的問題
     const bool one_sided = o.dual_layer && ((o.eye0_frame_age_ms >= quick && fresh(o.eye1_frame_age_ms)) ||
@@ -307,6 +350,9 @@ namespace vr::compat {
       s.paused_ms = std::max({s.paused_ms, o.eye0_frame_age_ms, o.eye1_frame_age_ms});
       s.eye0 = o.eye0_frame_age_ms >= s.limit_ms;
       s.eye1 = o.eye1_frame_age_ms >= s.limit_ms;
+      if ((s.eye0 || s.eye1) && !one_sided && o.eye0_frame_age_ms >= 0 && o.eye1_frame_age_ms >= 0) {
+        s.eye0 = s.eye1 = true;  // 兩眼一起停，只是其中一眼先到門檻
+      }
     }
     s.any = o.any_frame_age_ms >= s.limit_ms;
     return s;
@@ -319,7 +365,7 @@ namespace vr::compat {
 
   /// §VR-COMPAT：ACTIVE 且已有幀之後沒有新幀 → 判 frames_stalled。門檻分三種（12-16 起，依據見 limits_t）：
   ///   - 看得出是擷取端的問題（一卡一眼只有一眼停、或遊戲確定還在交幀）：frames_stalled_ms（10 秒），照舊 failed＋收場；
-  ///   - 一卡一眼、兩眼一起停而遊戲沒在交幀（或分不出來）：frames_idle_dual_ms（30 秒），記 failed.dual 並同次退單卡；
+  ///   - 一卡一眼、兩眼一起停而遊戲沒在交幀（或分不出來）：frames_idle_dual_ms（120 秒），記 failed.dual 並同次退單卡；
   ///   - 最底一階、遊戲沒在交幀（或分不出來）：frames_idle_floor_ms（120 秒）才記一筆（note），遊戲還活著就不結束整場
   ///     ——沒有別的路可退，結束只會讓載入重來（照 no_first_frame／black_frames 在最底一階的慣例）。
   /// 遊戲行程已經不在時不判（那是收場）。
@@ -338,6 +384,7 @@ namespace vr::compat {
     v.check = "frames_stalled";
     v.end_session = !keep_session;
     v.dual_only = o.dual_layer;
+    v.stall_side = s.eye0 && s.eye1 ? stall_side_e::both : s.eye0 ? stall_side_e::left : s.eye1 ? stall_side_e::right : stall_side_e::none;
     const char *tail = s.submitting ? " s without a new frame while the game kept submitting)" : " s without a new frame)";
     if (s.eye0 && s.eye1) {
       const int64_t secs = std::min(o.eye0_frame_age_ms, o.eye1_frame_age_ms) / 1000;
@@ -385,7 +432,7 @@ namespace vr::compat {
   }
 
   /// §VR-COMPAT：遊戲在通過健康檢查（works）之前就自己結束（不是使用者／client 停止）。
-  /// 記這一階的失敗（check = "game_exited_early"，屬於安全類），同一次啟動不重試。
+  /// 記這一階的失敗（check = "game_exited_early"），同一次啟動不重試；擋不擋下一場看 vr_compat.h 的 blocks_auto_dual()。
   inline verdict_t judge_early_exit(bool game_gone, bool healthy, bool stop_requested) {
     verdict_t v;
     if (!game_gone || healthy || stop_requested) {
@@ -412,14 +459,6 @@ namespace vr::compat {
     }
     if (!o.game_alive) {
       return v;  // 遊戲自己結束是收場，不是判斷
-    }
-    if (o.dual_layer && !o.dual_degraded && !o.dual_overheat_reason.empty()) {
-      v.kind = verdict_e::failed;
-      v.check = "dual_overheat";
-      v.reason = o.dual_overheat_reason;
-      v.end_session = true;
-      v.dual_only = true;
-      return v;
     }
     const bool has_any_frame = o.streamed_ms >= 0 || o.any_frame_age_ms >= 0 || (o.dual_layer && (o.eye0_frame_age_ms >= 0 || o.eye1_frame_age_ms >= 0));
     if (!has_any_frame) {
@@ -450,10 +489,8 @@ namespace vr::compat {
     }
     const bool frames_ok = o.streamed_ms >= lim.healthy_ms;
     const bool luma_ok = !o.luma_available || o.luma_bright_seen;
-    // 一卡一眼：不能已降級、第二張卡要有幀；啟用 perf_fallback 時才要求分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
-    const uint64_t need_split_reports = std::max<uint32_t>(1, lim.split_good_windows);
-    const bool split_ok = !lim.perf_fallback || (o.split_reports > 0 ? (o.split_good && o.split_reports >= need_split_reports) : o.since_hello_ms >= lim.split_legacy_ms);
-    const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
+    // 一卡一眼：不能已降級、第二張卡要有幀。分工比例高低不影響「可用」（畫面是對的，只是第二張卡幫得多或少）
+    const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms);
     // 幀正停著（載入中，還沒到 frames_stalled 的門檻）：先不記可用，等幀回來再說
     if (frames_ok && luma_ok && dual_ok && !frames_paused(o, lim)) {
       v.kind = verdict_e::healthy;
@@ -464,6 +501,8 @@ namespace vr::compat {
   }
 
   // ── 一卡一眼第二張卡過熱與硬體熱節流（NVML）────────────────────────────
+  //
+  // §DUAL-RULES：只量測、寫 log，不改回一張卡、不記紀錄——散熱由主機自己處理（顯示卡有自己的降頻與斷電保護）。
 
   /// NVML 時脈事件／節流原因位元（nvmlClocksEventReason* 與舊名 nvmlClocksThrottleReason* 位元值相同）。
   /// 只看硬體熱節流與硬體降頻；SW thermal slowdown 是顯示卡在 target 溫度附近的正常調控，不計入過熱。
@@ -508,15 +547,26 @@ namespace vr::compat {
   struct overheat_judge_t {
     int64_t temp_since_ms = -1;  ///< 連續達到觸發溫度的起始時間（-1＝目前沒有）
     int64_t hw_throttle_since_ms = -1;  ///< 連續出現 HW thermal/HW slowdown 的起始時間（-1＝目前沒有）
+    bool hot = false;  ///< 目前判為過熱
+    bool start_logged = false;  ///< 這一場報過「開始」
+    bool end_logged = false;  ///< 這一場報過「恢復」
   };
 
-  /// 評估第二張卡的溫度與節流狀態：溫度 >= trigger 連續 >= 10 s，或 HW thermal／HW slowdown 連續 >= 10 s，即判 dual_overheat
-  inline verdict_t judge_overheat(
+  struct overheat_obs_t {
+    bool hot = false;  ///< 溫度或硬體降頻已經連續 dual_overheat_sustain_ms
+    bool started = false;  ///< 這一場第一次變熱（只報一次）
+    bool recovered = false;  ///< 這一場第一次恢復（只報一次）
+    std::string detail;  ///< hot 時的說明
+  };
+
+  /// 評估第二張卡的溫度與節流狀態：溫度 >= trigger 連續 >= 10 s，或 HW thermal／HW slowdown 連續 >= 10 s，即算過熱
+  inline overheat_obs_t judge_overheat(
     overheat_judge_t &j,
     const gpu_thermal_sample_t &s,
     const gpu_thermal_limits_t &tl,
     const limits_t &lim = {}
   ) {
+    overheat_obs_t out;
     const int trigger = dual_overheat_trigger_c(tl, lim);
     const bool temp_hot = s.temp_c && *s.temp_c >= trigger;
     if (temp_hot) {
@@ -543,8 +593,15 @@ namespace vr::compat {
     const bool thr_fired = hw_throttled && thr_dur_ms >= lim.dual_overheat_sustain_ms;
 
     if (!temp_fired && !thr_fired) {
-      return {};
+      out.recovered = j.hot && !j.end_logged;
+      j.end_logged = j.end_logged || out.recovered;
+      j.hot = false;
+      return out;
     }
+    out.hot = true;
+    out.started = !j.start_logged;
+    j.start_logged = true;
+    j.hot = true;
 
     auto throttle_desc = [](uint64_t bits) -> std::string {
       std::string out;
@@ -560,31 +617,25 @@ namespace vr::compat {
       return out;
     };
 
-    verdict_t v;
-    v.kind = verdict_e::failed;
-    v.check = "dual_overheat";
-    v.end_session = true;
-    v.dual_only = true;
     if (temp_fired) {
-      v.reason = "the second GPU overheated: temp=" + std::to_string(*s.temp_c) + " C >= trigger " + std::to_string(trigger) + " C for " +
+      out.detail = "the second GPU overheated: temp=" + std::to_string(*s.temp_c) + " C >= trigger " + std::to_string(trigger) + " C for " +
                  std::to_string(temp_dur_ms / 1000) + " s";
       if (hw_throttled) {
-        v.reason += " (throttle=" + throttle_desc(hw_bits) + ")";
+        out.detail += " (throttle=" + throttle_desc(hw_bits) + ")";
       }
     } else {
-      v.reason = "the second GPU hit " + throttle_desc(hw_bits) + " for " + std::to_string(thr_dur_ms / 1000) + " s";
+      out.detail = "the second GPU hit " + throttle_desc(hw_bits) + " for " + std::to_string(thr_dur_ms / 1000) + " s";
       if (s.temp_c) {
-        v.reason += " (temp=" + std::to_string(*s.temp_c) + " C, trigger=" + std::to_string(trigger) + " C)";
+        out.detail += " (temp=" + std::to_string(*s.temp_c) + " C, trigger=" + std::to_string(trigger) + " C)";
       }
     }
-    return v;
+    return out;
   }
 
   // ── 一卡一眼有沒有真的分眼（layer 的 SplitStats）────────────────────────
   //
-  // 這個判斷只做「完全沒分眼」的快速篩檢（draw-count share 是篩檢條件，不是效能指標）：
-  // 實測像 Arizona Sunshine 雖然分眼比例可達 74%，但因第二張卡較弱，雙卡仍跑得比單卡慢；實際有沒有比單卡快由下面的
-  // dual_slower（持續幀率比較）把關，兩者互補。
+  // §DUAL-RULES（2026-12-17）：兩種模式都只寫 log——畫面是對的，只是第二張卡沒幫上忙，要不要繼續用由使用者決定
+  //（頭盔的狀態面板會顯示分工比例）。判定「可用」也不看它。
   //
   // 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列（MP-STAT 左眼=0 右眼=0、
   // 每個 draw 兩張卡都送）：第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤。
@@ -605,15 +656,13 @@ namespace vr::compat {
   struct split_judge_t {
     int64_t bad_since_ms = -1;  ///< 第一則「沒分眼」的時刻（-1＝目前不是）
     int64_t bad_last_ms = -1;
-    uint32_t good_streak = 0;  ///< 連續「有分眼且每幀 draw >= split_good_min_draws」的視窗數
-    bool good_seen = false;  ///< 暖機之後連續看過 N 則有效分眼統計，且期間沒有 suspect／低 draw 視窗
   };
 
   enum class split_verdict_e : uint8_t {
     ignored,  ///< 暖機中、或這個視窗 draw 太少
     splitting,
     suspect,  ///< 沒分眼，但還不夠久
-    not_splitting,  ///< 判定：退單卡
+    not_splitting,  ///< 判定：兩張卡重複畫（只記 log）
   };
 
   /// §VR-COMPAT（2026-12-16）：有效分眼比例＝「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」取大的。
@@ -625,110 +674,18 @@ namespace vr::compat {
 
   inline split_verdict_e judge_split(split_judge_t &j, const split_sample_t &s, const limits_t &lim = {}) {
     if (s.since_active_ms < lim.split_warmup_ms || s.draws_per_frame < lim.split_min_draws) {
-      j.good_streak = 0;
-      j.good_seen = false;
       return split_verdict_e::ignored;
     }
     if (effective_split_permille(s.split_permille, s.one_gpu_permille) >= lim.split_min_permille) {
       j.bad_since_ms = -1;
       j.bad_last_ms = -1;
-      if (s.draws_per_frame >= lim.split_good_min_draws) {
-        ++j.good_streak;
-        if (j.good_streak >= std::max<uint32_t>(1, lim.split_good_windows)) {
-          j.good_seen = true;
-        }
-      } else {
-        // 介於 split_min_draws 與 split_good_min_draws 之間（例：載入畫面 32 draws）：
-        // 照舊重置沒分眼計時（維持既有 not_splitting 判斷），但不算進確認分眼
-        j.good_streak = 0;
-        j.good_seen = false;
-      }
       return split_verdict_e::splitting;
     }
-    j.good_streak = 0;
-    j.good_seen = false;
     if (j.bad_since_ms < 0) {
       j.bad_since_ms = s.since_active_ms;
     }
     j.bad_last_ms = s.since_active_ms;
     return j.bad_last_ms - j.bad_since_ms >= lim.split_sustain_ms ? split_verdict_e::not_splitting : split_verdict_e::suspect;
-  }
-
-  /// §VR-COMPAT：依 perf_fallback 設定決定 judge_split() 回報 not_splitting 時是否真的退回單卡。
-  /// perf_fallback 關閉時回 pending 並帶上 check="dual_not_splitting" 與原因（供記 log），不記失敗也不結束場次。
-  inline verdict_t evaluate_split_verdict(split_verdict_e sv, uint32_t split_permille, uint32_t one_gpu_permille, std::string_view detail,
-                                          const limits_t &lim = {}) {
-    verdict_t v;
-    if (sv != split_verdict_e::not_splitting) {
-      return v;
-    }
-    v.check = "dual_not_splitting";
-    v.reason = "the layer is not splitting the eyes: " + std::to_string(split_permille / 10) + "% of draws for one eye, " +
-               std::to_string(one_gpu_permille / 10) + "% on one GPU (" + std::string(detail) + ")";
-    v.dual_only = true;
-    if (lim.perf_fallback) {
-      v.kind = verdict_e::failed;
-      v.end_session = true;
-    }
-    return v;
-  }
-
-  // ── 雙卡持續幀率與單卡基準比較（dual_slower）─────────────────────────────
-
-  struct dual_speed_input_t {
-    double dual_fps = 0.0;  ///< 分眼確認後持續窗口量到的雙卡平均幀率
-    double single_fps = 0.0;  ///< 同一 build 的單卡基準幀率（<= 0＝沒有基準）
-    double target_fps = 0.0;  ///< 這一場協商的顯示更新率／目標幀率（Hz；0＝未知）
-    double single_target_fps = 0.0;  ///< 單卡基準那一場的目標更新率（Hz；0＝未知）
-  };
-
-  struct dual_speed_verdict_t {
-    bool has_baseline = false;
-    bool slower = false;  ///< true＝雙卡顯著比單卡慢且非同在更新率上限
-    bool fallback = false;  ///< true＝實際應退單卡（slower && lim.perf_fallback）
-    double cap_fps = 0.0;  ///< 供 log 印出的 (cap …)
-    std::string reason;  ///< "dual X fps vs single Y fps"
-  };
-
-  /// §VR-COMPAT（dual_slower）：比對雙卡與單卡基準平均幀率。
-  /// 無單卡基準→保留；若兩者皆達目標更新率 97% 以上（或雙卡已達本場更新率上限），視為同頂更新率上限、不判較慢；
-  /// 否則 dual_fps < single_fps * 0.95 時判 slower，且僅在 perf_fallback 啟用時設 fallback = true。
-  inline dual_speed_verdict_t judge_dual_speed(const dual_speed_input_t &in, const limits_t &lim = {}) {
-    dual_speed_verdict_t v;
-    if (!std::isfinite(in.single_fps) || in.single_fps <= 0.0) {
-      return v;
-    }
-    v.has_baseline = true;
-    const double cur_cap = (std::isfinite(in.target_fps) && in.target_fps > 0.0) ? in.target_fps : 0.0;
-    const double base_cap = (std::isfinite(in.single_target_fps) && in.single_target_fps > 0.0) ? in.single_target_fps : 0.0;
-    v.cap_fps = cur_cap > 0.0 ? cur_cap : base_cap;
-    if (!std::isfinite(in.dual_fps) || in.dual_fps <= 0.0) {
-      return v;
-    }
-    const bool dual_at_cur_cap = cur_cap > 0.0 && in.dual_fps >= cur_cap * lim.dual_slower_cap_ratio;
-    const bool both_at_cap = v.cap_fps > 0.0 && in.dual_fps >= v.cap_fps * lim.dual_slower_cap_ratio &&
-                             in.single_fps >= v.cap_fps * lim.dual_slower_cap_ratio;
-    if (!dual_at_cur_cap && !both_at_cap && in.dual_fps < in.single_fps * lim.dual_slower_min_ratio) {
-      v.slower = true;
-      v.fallback = lim.perf_fallback;
-      char buf[128] {};
-      std::snprintf(buf, sizeof(buf), "dual %.1f fps vs single %.1f fps", in.dual_fps, in.single_fps);
-      v.reason = buf;
-    }
-    return v;
-  }
-
-  inline std::string format_dual_vs_single(const dual_speed_input_t &in, const dual_speed_verdict_t &v) {
-    char dbuf[32] {}, sbuf[32] {}, cbuf[32] {};
-    std::snprintf(dbuf, sizeof(dbuf), "%.1f", std::isfinite(in.dual_fps) ? in.dual_fps : 0.0);
-    std::snprintf(sbuf, sizeof(sbuf), "%.1f", std::isfinite(in.single_fps) ? in.single_fps : 0.0);
-    if (v.cap_fps > 0.0) {
-      std::snprintf(cbuf, sizeof(cbuf), "%.0f", v.cap_fps);
-    } else {
-      std::snprintf(cbuf, sizeof(cbuf), "-");
-    }
-    const char *action = !v.slower ? "keep" : (v.fallback ? "fallback" : "would fall back (perf fallback disabled)");
-    return std::string("[VIPLE-VR-COMPAT] dual vs single: dual=") + dbuf + " single=" + sbuf + " (cap " + cbuf + ") -> " + action;
   }
 
   struct luma_sample_t {

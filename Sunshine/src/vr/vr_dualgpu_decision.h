@@ -2,17 +2,18 @@
  * @file src/vr/vr_dualgpu_decision.h
  * @brief §VR-DUALGPU（2026-12-07）這一場要不要一卡一眼：平台、雙卡、遊戲三個條件（加上 client 支援與編碼格式）。純函式。
  *
- * 使用者的要求（12-06）：「只要平台、雙同卡、遊戲，三個條件符合就可以啟用」。12-07 放寬「同卡」為「兩張 NVIDIA、效能相近」：
- *   - 平台：Linux 主機；或 Windows 主機而且這一場走得了「我們的 runtime＋CUDA 編碼」那條路（§VR-WIN-DUAL，異色瞳 Windows M2，
- *     設定鍵 vr_windows_runtime_path；條件與開發覆寫見 vr_dualgpu_win.h）。
- *   - 雙卡：兩張 NVIDIA、每張至少 4 GiB 顯示記憶體、效能相近（同型號，或核心數×最高時脈的比值 ≥ 0.5；較慢那張決定幀率，
- *     差太多就不如單卡）。遊戲看到的顯示記憶體由 layer 取兩張的較小值（VIPLE_MIRROR_VRAM_MINHEAP）。
- *   - 遊戲：在白名單（vr/vr_dualgpu_profiles.h），或設定開了「不在清單也試用」。
+ * §DUAL-RULES（2026-12-17，使用者：「不能寫死名單，速度判斷也要拿掉，讓使用者自己去決定」「偵測到分眼有問題才可以跳回單卡，
+ * 否則『啟用』就是強制使用」）。條件分成兩種：
+ *   - 做不到（三種模式都是一張卡）：不是 PCVR／沒有 Steam appid；client 沒提 HEVC 的一幀兩張；主機設定停用；NVIDIA 卡少於兩張；
+ *     任一張沒有 HEVC 編碼器；Windows 的 runtime 路徑收不了這一場（隨附檔、使用者自己開著 SteamVR、反作弊、繪圖方式，見
+ *     vr_win_runtime_policy.h）。
+ *   - 不合適（只擋「自動」，「啟用」照用、log 寫一行）：兩張卡型號差太多、顯示記憶體少、PCIe 窄（pair_ok()）。
+ * 遊戲不看名單。「自動」對所有遊戲開放的前提是偵測真的會動作（auto_all_games＝viple_vr_ipc::kDualVerifyActs）；在那之前只給
+ * 有已知設定的遊戲（vr_dualgpu_profiles.h）。「啟用」不受那個常數影響。
+ * 每個「一張卡」都帶 VIPLE_VR_DUAL_UNAVAIL_* 代碼（NOTICE 7 與 STATS.gpuReason 直接用），不再拿英文字串反推。
  * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
- * §VR-DUALGPU B5：本機失敗紀錄（vr_dualgpu_state.json）裡的遊戲一律單卡，不論在不在白名單。
- * 「不適合雙卡」清單（2026-12-16，vr_dualgpu_profiles.h 的 kDualUnsuitable）：清單裡的遊戲不走一卡一眼，client 選「啟用」也一樣。
- * §VR-COMPAT（2026-12-09）：failed_before 改由相容性階梯（vr_compat.h 的 step_blocked）填：同一個 build 的一卡一眼或單卡
- * runtime 失敗過才算；遊戲更新（buildid 變了）就再試一次。協商時先以 failed_before=false 問「可不可用」，再交給階梯挑。
+ * 失敗紀錄（failed_before）由相容性階梯（vr_compat.h 的 step_blocked）填，「啟用」與「自動」擋的種類不同。
+ * 組輸入與 /resume 在 vr_dualgpu_negotiate.h。
  */
 #pragma once
 
@@ -20,13 +21,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
-#include <string_view>
+#include <utility>
 
 // lib includes
 #include <moonlight-common-c/src/VipleVr.h>
-
-// local includes
-#include "src/vr/vr_dualgpu_profiles.h"  // 「不適合雙卡」清單（kDualUnsuitable）
 
 namespace vr::dualgpu {
 
@@ -90,6 +88,19 @@ namespace vr::dualgpu {
     return per_lane_gbps * static_cast<double>(width);
   }
 
+  /// §DUAL-RULES：這張卡有沒有 HEVC 編碼器（NVML 的 nvmlDeviceGetEncoderCapacity）。查不到一律 unknown＝照用
+  enum class hevc_enc_e : uint8_t {
+    unknown = 0,
+    no,
+    yes,
+  };
+
+  /// NVML 的回傳碼 → 有沒有 HEVC 編碼器。只有 NOT_SUPPORTED（3）才當沒有；其他錯誤（函式太舊、忙、逾時）都是不知道。
+  /// 成功時不看容量的數值：0 可能只是別的程式正在用滿它
+  inline hevc_enc_e hevc_encoder_from_nvml(int nvml_return) {
+    return nvml_return == 0 ? hevc_enc_e::yes : nvml_return == 3 ? hevc_enc_e::no : hevc_enc_e::unknown;
+  }
+
   struct gpu_info_t {
     std::string name;
     uint64_t vram_bytes = 0;
@@ -103,6 +114,7 @@ namespace vr::dualgpu {
     uint32_t pcie_narrowest_width = 0;  ///< 路徑上最窄一段的最高寬度（0＝未知）
     chipset_e pcie_chipset = chipset_e::unknown;  ///< 是否經過晶片組或 PCIe switch
     double pcie_bw_gbps = 0.0;  ///< 最窄段換算成大約的單向頻寬（GB/s；0＝未知）
+    hevc_enc_e hevc_encoder = hevc_enc_e::unknown;  ///< 有沒有 HEVC 編碼器
   };
 
   inline constexpr uint64_t kMinVramBytes = 4ull << 30;
@@ -184,7 +196,7 @@ namespace vr::dualgpu {
     return std::string(buf);
   }
 
-  /// 兩張卡夠不夠一卡一眼。*why 放原因（成立時是描述）
+  /// 兩張卡合不合適（「自動」的條件；「啟用」不看，見檔頭）。*why 放原因（成立時是描述）
   inline bool pair_ok(const gpu_info_t &a, const gpu_info_t &b, std::string *why) {
     auto say = [&](std::string s) {
       if (why) {
@@ -273,171 +285,108 @@ namespace vr::dualgpu {
     return "auto";
   }
 
-  struct pair_relax_result_t {
-    bool ok = false;
-    std::string why;
-    bool relaxed = false;
+  /// 這台主機的兩張卡：能不能用（硬性）與合不合適（只給「自動」看）
+  struct pair_state_t {
+    bool usable = false;  ///< 至少兩張 NVIDIA 卡，前兩張都沒有查到「沒有 HEVC 編碼器」
+    bool suitable = false;  ///< usable 而且 pair_ok()
+    std::string why;  ///< 不能用或不合適的原因；都成立時是描述
   };
 
-  /// client 選 "on" 時放寬 GPU 配對條件：只要有兩張可用的 NVIDIA 卡（NVML 找得到 ≥ 2 張），
-  /// 速度或記憶體比例不符也允許；只有 0 或 1 張 NVIDIA 卡（例如內顯＋一張 NVIDIA 獨顯）仍然不允許
-  inline pair_relax_result_t relax_pair_for_on(bool nvml_ok, size_t gpu_count, bool probe_ok, const std::string &probe_why) {
-    pair_relax_result_t r {probe_ok, probe_why, false};
-    if (probe_ok) {
+  /// nvml_ok＝載得到驅動的 NVML；a、b＝前兩張卡（不足兩張時給 nullptr）；pair_is_ok／pair_why＝pair_ok() 的結果（或「只有 N 張」）
+  inline pair_state_t evaluate_pair(bool nvml_ok, const gpu_info_t *a, const gpu_info_t *b, bool pair_is_ok, const std::string &pair_why) {
+    pair_state_t r;
+    r.why = pair_why;
+    if (!nvml_ok || !a || !b) {
+      if (r.why.empty()) {
+        r.why = "no usable pair of GPUs";
+      }
       return r;
     }
-    if (!nvml_ok || gpu_count < 2) {
-      return r;
+    for (const gpu_info_t *g : {a, b}) {
+      if (g->hevc_encoder == hevc_enc_e::no) {
+        r.why = (g->name.empty() ? std::string("a GPU") : g->name) + " has no HEVC encoder (each GPU encodes the eye it renders)";
+        return r;
+      }
     }
-    // §VR-PCIE-LINK：PCIe 鏈路頻寬是實體限制，不是「卡種不同」那種可以放寬的偏好；client 選 On 也不繞過
-    if (probe_why.find("PCIe link too narrow") != std::string::npos) {
-      return r;
-    }
-    r.ok = true;
-    r.relaxed = true;
-    r.why = "client enabled dual-GPU VR (allowing mismatched NVIDIA GPUs: " +
-            (probe_why.empty() ? std::string("pair check did not pass") : probe_why) + ")";
+    r.usable = true;
+    r.suitable = pair_is_ok;
     return r;
   }
 
   struct decision_inputs_t {
-    bool client_dual = false;  ///< client 帶了 vrDual（解得了兩路）
+    bool client_dual = false;  ///< client 解得了 HEVC 的一幀兩張
     client_mode_e client_mode = client_mode_e::automatic;  ///< client 帶的 vrDualGpu（auto｜on｜off）
     bool pcvr = false;
     bool hevc = false;
     bool dev_switch = false;  ///< vr_dual_eye = enabled（開發用）
-    bool linux_host = false;
-    /// §VR-WIN-DUAL：Windows 主機、這一場以一卡一眼的條件走得了 runtime 路徑（vr_win_runtime_policy.h 的 decide()，HEVC＋layer）
-    bool windows_runtime_host = false;
-    std::string platform_why;  ///< windows_runtime_host 不成立的原因（log 用）
-    bool auto_enabled = true;  ///< vr_dual_gpu = auto
-    bool try_unlisted = false;  ///< vr_dual_gpu_try_unlisted
-    bool gpus_ok = false;  ///< pair_ok() 的結果
-    std::string gpus_why;
+    std::string host_disabled;  ///< 主機設定關掉了這個功能：放那個設定的說明；空＝沒關
     uint32_t steam_appid = 0;
-    bool listed = false;  ///< 在白名單
-    /// §VR-DUALGPU B5：這款遊戲在本機的失敗紀錄裡（vr_dualgpu_state.h）＝一律單卡，網頁清除之後才再試
-    bool failed_before = false;
+    bool gpus_usable = false;  ///< pair_state_t::usable
+    bool gpus_suitable = false;  ///< pair_state_t::suitable（只擋「自動」）
+    std::string gpus_why;
+    bool auto_all_games = false;  ///< 「自動」對所有遊戲開放（viple_vr_ipc::kDualVerifyActs）
+    bool known_game = false;  ///< 有已知的 layer 設定（vr_dualgpu_profiles.h）
+    bool failed_before = false;  ///< 失敗紀錄在這個模式下擋著（vr_compat.h 的 step_blocked）
+    uint8_t failed_code = VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE;
     std::string failed_reason;
+    bool platform_ok = false;  ///< Linux 主機；或 Windows 的 runtime 路徑收得了這一場（vr_win_runtime_policy.h 的 decide()）
+    uint8_t platform_code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
+    std::string platform_why;
   };
 
   struct decision_t {
     bool dual = false;
-    std::string reason;
+    uint8_t code = VIPLE_VR_DUAL_UNAVAIL_OTHER;  ///< dual＝false 時的原因（VIPLE_VR_DUAL_UNAVAIL_*）；dual＝true 時是 0
+    std::string reason_text;  ///< log 用
   };
 
+  /// 順序：便宜的、說得最準的在前，要讀遊戲檔案的平台條件放最後（單卡主機不會為了這個判斷去讀遊戲資料夾）
   inline decision_t decide(const decision_inputs_t &in) {
+    auto single = [](uint8_t code, std::string why) {
+      return decision_t {false, code, std::move(why)};
+    };
     if (!in.pcvr) {
-      return {false, "not a PC VR session"};
+      return single(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "not a PC VR session");
     }
     if (in.client_mode == client_mode_e::off) {
-      return {false, "client turned dual-GPU VR off"};
+      return single(VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF, "client turned dual-GPU VR off");
     }
     if (!in.client_dual) {
-      return {false, "client does not decode two pictures per frame"};
+      return single(VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER, "client does not decode two pictures per frame in HEVC");
     }
     if (!in.hevc) {
-      return {false, "needs HEVC"};
+      return single(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "needs HEVC");
     }
     if (in.dev_switch) {
-      return {true, "development switch vr_dual_eye is on"};
+      return {true, 0, "development switch vr_dual_eye is on"};
     }
-    if (!in.auto_enabled) {
-      return {false, "vr_dual_gpu is disabled"};
-    }
-    if (!in.linux_host && !in.windows_runtime_host) {
-      return {false, "one GPU per eye needs Linux, or the Windows runtime path (vr_windows_runtime_path)" +
-                       (in.platform_why.empty() ? std::string() : " which this session cannot use: " + in.platform_why)};
-    }
-    if (!in.gpus_ok) {
-      return {false, in.gpus_why.empty() ? std::string("no usable pair of GPUs") : in.gpus_why};
+    if (!in.host_disabled.empty()) {
+      return single(VIPLE_VR_DUAL_UNAVAIL_DISABLED, in.host_disabled);
     }
     if (in.steam_appid == 0) {
-      return {false, "not a Steam game"};
+      return single(VIPLE_VR_DUAL_UNAVAIL_GRAPHICS_API, "not a Steam game");
     }
-    // 「不適合雙卡」清單（2026-12-16）：client 選「啟用」（強制）、設定開了「不在清單也試用」也不走雙卡。放在失敗紀錄之前，
-    // 原因才會是清單而不是某一次的失敗。上面的開發開關 vr_dual_eye 不受限（改 layer 的人要能重現）
-    if (const excluded_t *bad = find_dual_unsuitable(in.steam_appid, in.linux_host ? platform_e::linux_os : platform_e::windows)) {
-      return {false, dual_unsuitable_reason(*bad)};
+    if (!in.gpus_usable) {
+      return single(VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU, in.gpus_why.empty() ? std::string("no usable pair of GPUs") : in.gpus_why);
+    }
+    const bool on = in.client_mode == client_mode_e::on;
+    if (!on && !in.gpus_suitable) {
+      return single(VIPLE_VR_DUAL_UNAVAIL_PAIR, in.gpus_why.empty() ? std::string("the two GPUs are not a suitable pair") : in.gpus_why);
+    }
+    if (!on && !in.auto_all_games && !in.known_game) {
+      return single(VIPLE_VR_DUAL_UNAVAIL_OTHER, "automatic only uses two GPUs for games with known settings; choose On to use them for this game");
     }
     if (in.failed_before) {
-      return {false, "one GPU per eye failed for this game before (" + (in.failed_reason.empty() ? std::string("no reason recorded") : in.failed_reason) +
-                       "); clear it on the web UI's VR tab to try again"};
+      return single(in.failed_code, in.failed_reason.empty() ? std::string("one GPU per eye failed for this game before") : in.failed_reason);
     }
-    if (in.listed) {
-      return {true, "game is on the list; " + in.gpus_why};
+    if (!in.platform_ok) {
+      return single(in.platform_code, in.platform_why.empty() ? std::string("this host cannot run the session through the VipleStream runtime") : in.platform_why);
     }
-    if (in.try_unlisted || in.client_mode == client_mode_e::on) {
-      return {true, (in.client_mode == client_mode_e::on && !in.try_unlisted ?
-                       "client enabled dual-GPU VR for unlisted game; " : "trying a game that is not on the list; ") +
-                      in.gpus_why};
+    if (on && !in.gpus_suitable) {
+      // 不合適不是做不到：使用者選了「啟用」就照用，只在 log 留一行
+      return {true, 0, "client asked for two GPUs; using a pair that automatic would not (" + in.gpus_why + ")"};
     }
-    return {false, "game is not on the one-GPU-per-eye list"};
-  }
-
-  /// §VR-DUALGPU（2026-12-10）：把沒走成一卡一眼的原因（decide() 或相容性階梯的 reason 字串）
-  /// 分類成 NOTICE 7 的 reason 代碼（VIPLE_VR_DUAL_UNAVAIL_*）。純函式。
-  inline uint8_t classify_unavailable_reason(std::string_view reason) {
-    if (reason.empty()) {
-      return VIPLE_VR_DUAL_UNAVAIL_OTHER;
-    }
-    // 1：主機關閉了雙顯卡 VR 加速（vr_dual_gpu=disabled 或 Windows 的 vr_windows_runtime_path=disabled）
-    if (reason.find("vr_dual_gpu is disabled") != std::string_view::npos ||
-        reason.find("vr_windows_runtime_path is disabled") != std::string_view::npos) {
-      return VIPLE_VR_DUAL_UNAVAIL_DISABLED;
-    }
-    // 3（介面掃描不支援）：先於失敗紀錄比對，避免 wrapped reason 被判成 4
-    if (reason.find("uses OpenVR interfaces the shipped translation layer lacks") != std::string_view::npos) {
-      return VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED;
-    }
-    // 4：先於 GPU／遊戲／runtime 子字串比對，避免失敗紀錄本身的 reason 文字誤中其他類別
-    if (reason.find("failed for this game before") != std::string_view::npos ||
-        reason.find("failed before on ") != std::string_view::npos ||
-        reason.starts_with("the compatibility ladder chose ")) {
-      return VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE;
-    }
-    // 3：這款遊戲不支援（反作弊、只用 D3D12、拒絕清單、不是 Steam 遊戲、無自動設定檔等）
-    if (reason == "not a Steam game" ||
-        reason.find(kDualUnsuitablePrefix) != std::string_view::npos ||
-        reason == "game is not on the one-GPU-per-eye list" ||
-        reason.find("the app has no Steam appid") != std::string_view::npos ||
-        reason.find("the shortcut is marked direct") != std::string_view::npos ||
-        reason.find("cannot use automatic Windows runtime profile") != std::string_view::npos ||
-        reason.find("is not in the Windows runtime game list") != std::string_view::npos) {
-      return VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED;
-    }
-    // 2：主機沒有兩張可用的 NVIDIA 顯示卡
-    if (reason == "no usable pair of GPUs" ||
-        reason.find("NVIDIA GPU") != std::string_view::npos ||
-        reason.find("NVIDIA driver library") != std::string_view::npos ||
-        reason.find("NVML did not initialise") != std::string_view::npos ||
-        reason.find("less than 4 GiB of video memory") != std::string_view::npos ||
-        reason.find("different GPUs") != std::string_view::npos ||
-        reason.find("GPUs too different") != std::string_view::npos ||
-        reason.find("PCIe link too narrow") != std::string_view::npos ||
-        reason.find("pair check did not pass") != std::string_view::npos) {
-      return VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU;
-    }
-    // 5：主機這次無法使用（隨附檔不在、使用者自己開著 SteamVR、編碼格式、非 PCVR 等 runtime 路徑條件不成立）
-    if (reason == "not a PC VR session" ||
-        reason == "not a PCVR session" ||
-        reason == "network test session" ||
-        reason == "needs HEVC" ||
-        reason.find("one GPU per eye needs Linux, or the Windows runtime path") != std::string_view::npos ||
-        reason.find("one GPU per eye needs the runtime path") != std::string_view::npos ||
-        reason.find("one GPU per eye needs HEVC") != std::string_view::npos ||
-        reason.find("neither HEVC nor AV1") != std::string_view::npos ||
-        reason.find("AV1 negotiated but") != std::string_view::npos ||
-        reason.find("runtime files beside the server") != std::string_view::npos ||
-        reason.find("vr_bgra_to_nv12.ptx not found") != std::string_view::npos ||
-        reason.find("SteamVR is running") != std::string_view::npos) {
-      return VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
-    }
-    return VIPLE_VR_DUAL_UNAVAIL_OTHER;
-  }
-
-  inline uint8_t classify_unavailable_reason(const decision_t &d) {
-    return classify_unavailable_reason(d.reason);
+    return {true, 0, std::string(on ? "client asked for two GPUs" : in.known_game ? "automatic, game has known settings" : "automatic") + "; " + in.gpus_why};
   }
 
 }  // namespace vr::dualgpu

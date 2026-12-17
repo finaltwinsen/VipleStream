@@ -3875,3 +3875,86 @@ client：
 - 改寫 §VIDEO-SEND-DEADLINE 那一節：「VR 不限期（照舊等到送得出去），這一段不出現。」改成「2.1.28 起 VR 的單一路徑也有同樣的期限（原本不限期，出口塞住時會卡住所有場次共用的影像執行緒）。」
 
 - 這一批也有改既有段落的說明（§VR-ABR-WAN-HITCH 的 `block=hitch` 改成先看證據再決定往上或往下試；§BCAST-GUARD、§VIDEO-SEND-DEADLINE 2.1.28 起 VR 的單一路徑也有送出期限；`[VIPLE-RES] final` 經中繼 WebSocket 時結尾改成 `[, relay start, limit N]`；client 的 `[VIPLE-NAT] capping bitrate … for WS tunnel` 改成 `WebSocket carrier to the relay - starting at N kbps…`），以本節為準。
+
+## 2.1.28 三項功能（2026-12-17）
+
+### §DUAL-RULES（雙顯卡判斷）
+
+- 改（約 3579 行）：`[VIPLE-VR-COMPAT] frames paused appid=<id> step=<dual|runtime> for <n> s (game submitting=<yes|no|unknown>) - waiting up to <10|120> s`（一卡一眼兩眼同停原本 30 秒，現在 120 秒）
+- 刪（約 3584、3585 行）：`not launching appid=<id>: … (on the cannot-start-in-VR list for this platform)` 與 `reason=this game is not suited to one GPU per eye (…)`；outcome 的 `checks=vr_unlaunchable` 與行尾的 `single=<fps>` 也不再出現
+- 改：`[VIPLE-VR-DUAL] client mode=<auto|on|off>`（拿掉 perf_fallback=）
+- 改：`[VIPLE-VR-DUAL] decision <dual|single> appid=<id> code=<0–11> reason=<…>`，code 是 VipleVr.h 的 VIPLE_VR_DUAL_UNAVAIL_*（兩張卡時是 0）；/resume 時 reason 以 `/resume keeps the running session's …` 開頭
+- 改（約 3777 行）：AV1 單卡的場次，`decision single` 的 reason 現在是「改成 HEVC 也用不成兩張卡」的真正原因，不再是 needs HEVC（client 沒提 HEVC 一幀兩張時是 code=10）
+- 改：`[VIPLE-VR-DUAL] GPUs: <n> NVIDIA, one GPU per eye <possible|only when the headset chooses On|not possible> (<原因>)`
+- 改：`[VIPLE-VR-DUAL] layer profile for appid=<id>: no known settings - trying …`（原本是 not on the list - …）
+- 新：`[VIPLE-VR-COMPAT] second GPU hot appid=<id>: <溫度或降頻> - keeping two GPUs (measurement only)`（warning，每場最多一次）與 `[VIPLE-VR-COMPAT] second GPU cooled down appid=<id>`（每場最多一次）；取代 dual_overheat 的退回
+- 改：`[VIPLE-VR-COMPAT] dual not splitting appid=<id>: <n>% of draws for one eye, <n>% on one GPU (…) - both GPUs draw most of the picture; keeping two GPUs`（warning，每場一次，只記錄）
+- 刪：`[VIPLE-VR-COMPAT] dual vs single: …`、`single-GPU baseline …`、`skipping single-GPU baseline …`、`dual_slower …`
+- 新：`[VIPLE-VR-COMPAT] failure not recorded appid=<id> check=<…>: development fault injection is configured (<設定值>) reason=<…>`（warning）
+- 新：`[VIPLE-VR-COMPAT] old one-GPU-per-eye failure records (vr_dualgpu_state.json) are no longer used; kept as vr_dualgpu_state.json.migrated`（只有第一次啟動而且有舊檔時）；取代 `migrated <n> … record(s)`
+- 新：`[VIPLE-VR-DUAL] could not open the two encoders after <n> attempts; trying both on the first GPU`（error），接著 `one GPU per eye failed on the second GPU: the encoder on the second GPU could not be opened after <n> attempts` 或 `step=wait-runtime result=fail reason=the encoder on the second GPU …`，再改一張卡重開
+- 改：等 runtime 逾時而遊戲還在跑：`the game opened but did not enter VR; it may need to be operated on the host desktop first`（兩個平台同一句）
+
+### §DUAL-BFAIL（第二張卡故障接手）
+
+- **§DUAL-BFAIL（一卡一眼的 layer：第二張卡中途壞掉、第一張卡當場接手；layer.log，2026-12-17）**
+- [VIPLE-DUAL-BFAIL] [injected, ]second GPU out of memory|not responding|device error: <在哪裡> (VkResult <n>) → 第一張卡接手兩眼[（不等第二張卡）]   ← 發現第二張卡出錯；injected＝開發用注入
+- [VIPLE-DUAL-BFAIL] 第二張卡切斷：<n> 筆還沒做完的提交不等、不讀回；延後的 <n> 筆銷毀不做，它的物件留到行程結束   ← 只有卡住或回錯誤時
+- 停用分眼：<原因>，這個裝置退成單卡直通（程式照跑）   ← 所有停分眼都有（原本的字改短）
+- [VIPLE-DUAL-BFAIL] 第一張卡接手：停分眼之後 <ms> ms、擋掉 <n> 幀，送出第一對兩眼都由第一張卡畫的畫面 tick=<n>[（等到上限：有 command buffer 一直沒有重錄，右眼可能不完整）]   ← 通常幾十毫秒、1～3 幀；出現「等到上限」要查
+- [VIPLE-DUAL-BFAIL] 底下還有第二張卡壞掉後留著的裝置：instance 也留到行程結束   ← 遊戲關 instance 時
+- [VIPLE-DUAL-BFAIL] 收場：第二張卡的錄製執行緒 2 秒沒有做完，留給行程結束
+- 多 pass：停分眼，右眼的擷取搬到第一張卡，重新連線（epoch=<n>）   ← 取代停分眼時的「擷取連線中斷」，不再等 0.5 秒
+- [VIPLE-WD] … 等 b_fence <秒> s   ← 看門狗：那條執行緒在等第二張卡做完，滿 3 秒會自己放出來
+- [VIPLE-VR-DUAL] server command stop-split|verify-now seq=<n> reason=<原因> [<說明>]   ← layer 收到 server 的命令
+- [VIPLE-VR-DUAL] 不認得的命令 cmd=<n> seq=<n>，略過 / server 的訊息解不開（<原因>，<n> bytes），略過 / server 關了控制連線，之後不再收命令   ← 合計前 8 次
+- [VIPLE-VR-DUAL] 開發用故障注入：停分眼|停送擷取幀|第二張卡裝置遺失|第二張卡卡住|第二張卡配置失敗，分眼開始後 <秒> 秒；到時間另有一行「開發用故障注入開始」
+- [VIPLE-VR-IPC] layer command seq=<n> cmd=<1 核對|2 停分眼> reason=<原因> (<說明>) -> <n> layer(s)[: no layer of this game is connected, dropped]   ← sunshine.log
+- [VIPLE-VR-IPC] layer command seq=<n> to pid=<n> failed: <錯誤>[; no further commands to this connection]   ← sunshine.log，對方沒在讀或剛斷線
+- [VIPLE-DUAL-VERIFY] layer pid=<n> result=same|converged|second GPU wrong|first GPU stale|unsure|not possible worst_block=<0～255> bad_blocks=<n>% frames=<n> (<說明>)   ← sunshine.log，一次核對的結果
+- `[VIPLE-VR-DUAL] layer pid=… stopped splitting the eyes mid-session: <原因>` 新增原因：the second GPU is out of memory（7）、the second GPU reported an error（8）、the second GPU stopped responding（9）
+- [VIPLE-VR-IPC] disarmed … 行尾多 layer_verify=<n> layer_commands=<n>
+
+### §DUAL-VERIFY（執行中核對）
+
+- | `[VIPLE-DUAL-VERIFY]` | 雙卡 layer（viple_layer_verify.inc；server 收到結果也用這個標籤） | 執行中核對第二張卡畫的右眼。每次核對一行：`#<第幾次> why=start／scene／periodic／server／retry（有 server 要求時帶 seq=）: <結論>`。結論：`same`、`converged`（第一張卡追上後相同）、`second GPU wrong`（第二張卡畫錯）、`first GPU stale`（第一張卡缺內容，不是分眼的錯）、`unsure`、`not possible`。`at`＝從第幾個擷取幀開始，`frames`＝打開幾幀，`compared`＝比了幾幀，`worst`＝最差一塊的平均差（0～255），`bad`＝不同的塊數／256，`luma`＝兩張卡的平均亮度，`like-left A=／B=`＝裁判認為哪張卡比較像左眼的次數，`extra`＝多花的毫秒，`ratio`＝核對期間的平均幀間隔 ÷ 平常，`next`＝下一步 |
+- | `[VIPLE-DUAL-VERIFY] second-GPU check on／off` | 雙卡 layer | 這一場會不會核對；off 後面是原因（native Vulkan engine、reduced shading density on the second GPU、this picture format cannot be scaled、no memory…、VIPLE_MIRROR_VERIFY_SCHED 關掉） |
+- | `[VIPLE-DUAL-VERIFY] session summary` | 雙卡 layer | 關裝置時印各結論的次數與總共多花的毫秒。遊戲被直接結束時不會有這一行，要看逐次的行 |
+- | `[VIPLE-VR-DUAL] 開發用故障注入：badeye／stale 開始` | 雙卡 layer | `vr_dual_gpu_dev_fault = badeye:<秒>`（第二張卡的右眼每 3 筆 draw 少 1 筆）或 `stale:<秒>`（核對時第一張卡的右眼每 3 筆少 1 筆）生效。之後的核對行尾帶 `fault injected` |
+
+### §VR-DXVK-SHARE（自建 DXVK，遊戲旁的 d3d11.log）
+
+- 這次沒有新增 server／client 的 `[VIPLE-…]` 標籤。以下三行寫在遊戲 exe 旁的 DXVK log，可放進 §VR-DXVK-SHARE 的說明
+- `D3D11: Opened shared texture in-process: <寬>x<高> <DXGI 格式編號> kmt|nt [mutex]`｜`<exe>_d3d11.log`｜自建 DXVK 在同一個行程內開成功一張共用貼圖，每張只印第一次
+- `D3D11Device::OpenSharedResourceGeneric: Failed to import texture in-process: …`｜`<exe>_d3d11.log`｜對照表裡有、但匯入失敗
+- `D3D11: Shared textures: GPU did not finish in time, no longer waiting on Flush`｜`<exe>_d3d11.log`｜Flush 等 GPU 連續三次超過 50 ms，這個裝置之後不再等
+
+### §VR-HUD（頭盔串流狀態面板）
+
+- #### `[VIPLE-VR-HUD]` —— 頭盔的「串流狀態」面板（§VR-HUD，2026-12-17，client）
+- 每 10 秒一行，內容和面板相同：`[VIPLE-VR-HUD] video=<編碼> fps=<實際>/<設定> half=0|1 synth=0|1 | eye=WxH[(x2 tiles)] render=WxH(measured|suggested) | fovea=off|on|not-active [reason=<VIPLE_VR_FOVEA_*>] | gpu=one|two|changed-to-one setting=auto|on|off [reason=<代碼>] [split=<%>] [EYES-DIFFER] | recv=<Mbps> target=<Mbps> Mbps latency=<ms> ms link=hotspot[-6GHz]|wifi|wired|tailscale-direct|tailscale-relay|vpn|? dropped10s=<張> decoderStalls=<次> | panel=shown|hidden|none mode=auto|on|off`。`?`＝不知道（舊主機沒有送、或還沒量到）。fps 的實際值是頭盔每秒真正換上的新影像。reason：gpu=one 時是 VIPLE_VR_DUAL_UNAVAIL_*，gpu=changed-to-one 時是 NOTICE 6 的 reason。panel=none＝沒有 XR（--vr-emulate）。
+- 有狀態改變時立刻多一行：`[VIPLE-VR-HUD] changed (video, graphics cards): …`（後面同上；列名為 video／resolution／foveation／graphics cards／connection）。連線種類要連續 3 秒不同、渲染解析度要差超過一成並連續 5 秒才算。
+- `[VIPLE-VR-HUD] hotkey (menu+stick click, L|R hand)`、`[VIPLE-VR-HUD] panel pinned|hidden by controller|keyboard|gamepad (this session only)`：按鍵開關面板。
+- `[VIPLE-VR-HUD] shot: <路徑> (WxH, panel shown|not shown in the headset right now) ok|FAILED`、`shot: no panel picture yet`：dev 的 .shot 另存的左眼＋面板合成圖。
+
+### §VR-AV1-DEFAULT
+
+- 改（docs/log_tags.md 832～835 行）：
+[VIPLE-VR-SESSION] av1 mode=auto policy=idr_hold recovery=intra lossHold=1
+                                                                                    ← §VR-AV1-DEFAULT：只有協商成 AV1 的場次才印（2.1.28 起一張卡的 VR 預設就是）；mode＝vr_av1 的值（auto／enabled），policy＝vr_av1_recovery 的值；idr_wait、idr_feed、idr_hold、wave 的說明照舊
+- 加（同一段）：
+[VIPLE-VR-SESSION] codec HEVC instead of AV1: AV1 is not available for this session (mode=<auto|enabled|disabled> av1_mode=<0-3> nvenc=<0|1>; HEVC offered by vrDualCodecs)
+                                                                                    ← §VR-AV1-DEFAULT（server）：client 選了 AV1、這次卻不能用，改用它另外提的 HEVC（以前回 400 CODEC_LIMIT、整場開不起來）
+- 加（client）：
+[VIPLE-VR-SESSION] 10-bit VR needs HEVC Main10 (AV1 VR streams are 8-bit) - using HEVC instead of AV1
+- 加（client，warning）：
+[VIPLE-VR-SESSION] 10-bit VR was requested, but HEVC Main10 is not available (in list=<0|1> host=<0|1> hardware decode=<0|1>) - AV1 streams 8-bit
+- 加（client，放在 offer=… beside AV1 前面）：
+[VIPLE-VR-DUAL] AV1 is forced, but dual GPU is set to enabled and needs HEVC - offering HEVC as well
+- 加（Quest client，warning）：
+[VIPLE-QUEST-XR] no JavaVM registered with FFmpeg: cannot tell whether <decoder> is a hardware decoder - not using AV1
+- 改（798 行 decoder stall: no output for … (#<n>) 的說明）：#<n> 改成整場累計（解碼器中途重建不歸零），和 VrDecStallStats::read() 的 count 相同
+- 改（3257 行）：「`[VIPLE-VR-SESSION] av1 policy=`」改成「`[VIPLE-VR-SESSION] av1 mode=… policy=`」
+- 改（3776 行附近）：補一句「2.1.28 起 host 在 AV1 這次不能用時也會回 codec=hevc（可能沒有 dual=1），client 一樣印 switching 那一行」
+
+- 主線另加：`[VIPLE-VR-DUAL] <Xid> on the second GPU - waiting up to 6 s for the layer to move both eyes to the first GPU`、`after <Xid> the layer moved both eyes to the first GPU - keeping the session`（§DUAL-BFAIL：第二張卡 Xid 先等 layer 接手，6 秒沒接手才收場，失敗原因結尾帶 `(the layer did not take over within 6 s)`）。

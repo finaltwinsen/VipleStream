@@ -45,6 +45,7 @@ namespace platf::linux_vr {
 
     constexpr int NVML_SUCCESS = 0;
     constexpr int NVML_CLOCK_GRAPHICS = 0;
+    constexpr int NVML_ENCODER_QUERY_HEVC = 1;  ///< nvmlEncoderType_t：H264=0、HEVC=1、AV1=2
 
     struct nvml_t {
       void *lib = nullptr;
@@ -56,6 +57,7 @@ namespace platf::linux_vr {
       nvmlReturn_t (*memory)(nvmlDevice_t, nvmlMemory_t *) = nullptr;
       nvmlReturn_t (*max_clock)(nvmlDevice_t, int, unsigned int *) = nullptr;
       nvmlReturn_t (*cores)(nvmlDevice_t, unsigned int *) = nullptr;  ///< 較新的驅動才有
+      nvmlReturn_t (*encoder_capacity)(nvmlDevice_t, int, unsigned int *) = nullptr;  ///< §DUAL-RULES：有沒有 HEVC 編碼器
       nvmlReturn_t (*pci_info)(nvmlDevice_t, nvmlPciInfo_t *) = nullptr;
       nvmlReturn_t (*cur_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
       nvmlReturn_t (*max_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
@@ -75,6 +77,7 @@ namespace platf::linux_vr {
         memory = (decltype(memory)) dlsym(lib, "nvmlDeviceGetMemoryInfo");
         max_clock = (decltype(max_clock)) dlsym(lib, "nvmlDeviceGetMaxClockInfo");
         cores = (decltype(cores)) dlsym(lib, "nvmlDeviceGetNumGpuCores");
+        encoder_capacity = (decltype(encoder_capacity)) dlsym(lib, "nvmlDeviceGetEncoderCapacity");
         pci_info = (decltype(pci_info)) dlsym(lib, "nvmlDeviceGetPciInfo_v3");
         if (!pci_info) {
           pci_info = (decltype(pci_info)) dlsym(lib, "nvmlDeviceGetPciInfo_v2");
@@ -98,10 +101,12 @@ namespace platf::linux_vr {
       nvml_t n;
       if (!n.load()) {
         r.why = "NVIDIA driver library (libnvidia-ml.so.1) not available";
+        r.pair.why = r.why;
         return r;
       }
       if (n.init() != NVML_SUCCESS) {
         r.why = "NVML did not initialise";
+        r.pair.why = r.why;
         return r;
       }
       r.nvml = true;
@@ -128,6 +133,9 @@ namespace platf::linux_vr {
           v = 0;
           if (n.cores && n.cores(d, &v) == NVML_SUCCESS) {
             g.cores = v;
+          }
+          if (n.encoder_capacity) {
+            g.hevc_encoder = ::vr::dualgpu::hevc_encoder_from_nvml(n.encoder_capacity(d, NVML_ENCODER_QUERY_HEVC, &v));
           }
           // §VR-PCIE-LINK：優先走 /sys/bus/pci/devices/<BDF> 沿 parent 爬整條拓撲，NVML 作為補齊
           unsigned int nv_cur_gen = 0;
@@ -176,13 +184,17 @@ namespace platf::linux_vr {
       n.shutdown();
       if (r.gpus.size() < 2) {
         r.why = "only " + std::to_string(r.gpus.size()) + " NVIDIA GPU";
+        r.pair = ::vr::dualgpu::evaluate_pair(true, nullptr, nullptr, false, r.why);
         return r;
       }
       // layer 的第二張卡＝遊戲用的那張以外的另一張；三張以上時先只看前兩張（第一版只驗過兩張的主機）
-      r.ok = ::vr::dualgpu::pair_ok(r.gpus[0], r.gpus[1], &r.why);
+      const bool suitable = ::vr::dualgpu::pair_ok(r.gpus[0], r.gpus[1], &r.why);
+      r.pair = ::vr::dualgpu::evaluate_pair(true, &r.gpus[0], &r.gpus[1], suitable, r.why);
       if (r.gpus.size() > 2) {
-        r.why += " (" + std::to_string(r.gpus.size()) + " NVIDIA GPUs; only the first two are considered)";
+        r.pair.why += " (" + std::to_string(r.gpus.size()) + " NVIDIA GPUs; only the first two are considered)";
       }
+      r.ok = r.pair.suitable;
+      r.why = r.pair.why;
       return r;
     }
   }  // namespace
@@ -401,7 +413,7 @@ namespace platf::linux_vr {
       for (const auto &g : cached.gpus) {
         BOOST_LOG(info) << ::vr::dualgpu::format_pcie_log_line(g);
       }
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : "not possible")
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : cached.pair.usable ? "only when the headset chooses On" : "not possible")
                       << " (" << cached.why << ")";
     }
     return cached;
@@ -551,103 +563,6 @@ namespace platf::linux_vr {
       }
     }
     return out;
-  }
-
-  gpu_baseline_eligibility_t check_baseline_gpu_eligibility(const uint8_t uuid16[16]) {
-    gpu_baseline_eligibility_t res;
-    void *lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) {
-      return res;
-    }
-    auto close_lib = [&]() {
-      dlclose(lib);
-    };
-    auto init = (nvmlReturn_t(*)()) dlsym(lib, "nvmlInit_v2");
-    auto shutdown = (nvmlReturn_t(*)()) dlsym(lib, "nvmlShutdown");
-    auto count = (nvmlReturn_t(*)(unsigned int *)) dlsym(lib, "nvmlDeviceGetCount_v2");
-    auto handle = (nvmlReturn_t(*)(unsigned int, nvmlDevice_t *)) dlsym(lib, "nvmlDeviceGetHandleByIndex_v2");
-    if (!init || !shutdown || !count || !handle || init() != NVML_SUCCESS) {
-      close_lib();
-      return res;
-    }
-    auto get_uuid = (nvmlReturn_t(*)(nvmlDevice_t, char *, unsigned int)) dlsym(lib, "nvmlDeviceGetUUID");
-    auto get_pl = (nvmlReturn_t(*)(nvmlDevice_t, unsigned int *)) dlsym(lib, "nvmlDeviceGetPowerManagementLimit");
-    auto get_def_pl = (nvmlReturn_t(*)(nvmlDevice_t, unsigned int *)) dlsym(lib, "nvmlDeviceGetPowerManagementDefaultLimit");
-    auto get_app_clk = (nvmlReturn_t(*)(nvmlDevice_t, int, unsigned int *)) dlsym(lib, "nvmlDeviceGetApplicationsClock");
-    auto get_def_clk = (nvmlReturn_t(*)(nvmlDevice_t, int, unsigned int *)) dlsym(lib, "nvmlDeviceGetDefaultApplicationsClock");
-    auto get_reasons = (nvmlReturn_t(*)(nvmlDevice_t, unsigned long long *)) dlsym(lib, "nvmlDeviceGetCurrentClocksEventReasons");
-    if (!get_reasons) {
-      get_reasons = (nvmlReturn_t(*)(nvmlDevice_t, unsigned long long *)) dlsym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons");
-    }
-
-    bool want_uuid = false;
-    if (uuid16 != nullptr) {
-      for (int i = 0; i < 16; ++i) {
-        if (uuid16[i] != 0) {
-          want_uuid = true;
-          break;
-        }
-      }
-    }
-
-    constexpr int kNvmlClockMem = 2;
-    constexpr unsigned long long kAppsClockThrottleBit = 0x0000000000000002ull;
-
-    unsigned int n = 0;
-    if (count(&n) == NVML_SUCCESS) {
-      for (unsigned int i = 0; i < n && i < 8; ++i) {
-        nvmlDevice_t d = nullptr;
-        if (handle(i, &d) != NVML_SUCCESS || !d) {
-          continue;
-        }
-        if (want_uuid) {
-          char ubuf[96] = {};
-          uint8_t du[16] {};
-          if (!get_uuid || get_uuid(d, ubuf, sizeof(ubuf)) != NVML_SUCCESS || !parse_nvml_uuid(ubuf, du) ||
-              std::memcmp(du, uuid16, 16) != 0) {
-            continue;
-          }
-        }
-        unsigned int lim_mw = 0;
-        unsigned int def_mw = 0;
-        if (get_pl && get_def_pl && get_pl(d, &lim_mw) == NVML_SUCCESS && get_def_pl(d, &def_mw) == NVML_SUCCESS &&
-            def_mw > 0 && lim_mw > 0 && lim_mw + 1000 < def_mw) {
-          res.eligible = false;
-          res.why = "power limit " + std::to_string(lim_mw / 1000) + " W < default " + std::to_string(def_mw / 1000) + " W";
-          break;
-        }
-        if (get_app_clk && get_def_clk) {
-          for (const int clk_type : {NVML_CLOCK_GRAPHICS, kNvmlClockMem}) {
-            unsigned int app = 0;
-            unsigned int def = 0;
-            if (get_app_clk(d, clk_type, &app) == NVML_SUCCESS && get_def_clk(d, clk_type, &def) == NVML_SUCCESS &&
-                def > 0 && app > 0 && app < def) {
-              res.eligible = false;
-              res.why = std::string(clk_type == NVML_CLOCK_GRAPHICS ? "graphics" : "memory") + " applications clock " +
-                        std::to_string(app) + " MHz < default " + std::to_string(def) + " MHz";
-              break;
-            }
-          }
-          if (!res.eligible) {
-            break;
-          }
-        }
-        if (get_reasons) {
-          unsigned long long reasons = 0;
-          if (get_reasons(d, &reasons) == NVML_SUCCESS && (reasons & kAppsClockThrottleBit) != 0ull) {
-            res.eligible = false;
-            res.why = "GPU clocks locked or limited by applications clock setting";
-            break;
-          }
-        }
-        if (want_uuid) {
-          break;
-        }
-      }
-    }
-    shutdown();
-    close_lib();
-    return res;
   }
 
   // §XID-ATTRIB：右眼編碼器那張卡的 PCI 位址。右眼編碼器跟著右眼的擷取環走（layer 送來的 device UUID），

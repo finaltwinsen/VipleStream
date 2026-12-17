@@ -666,11 +666,12 @@ int cs_dispatch_route(Cb *c, uint8_t kind, uint32_t gx, uint32_t gy, uint32_t gz
     } else if (st->bad_pipes.count(K(c->cs_pipe))) {
       eye = 2;
     } else {
-      const int ref = g.verify ? g.verify : g_mp.verify;
+      const int ref = c->pv_a ? 1 : (g.verify ? g.verify : g_mp.verify);  // §DUAL-VERIFY：核對中第一張卡兩串都做
       if ((eye == 0 && ref == 2) || (eye == 1 && ref == 1)) eye = 2;
     }
   }
   if (from_cs_split) *from_cs_split = (eye == 0 || eye == 1);
+  if (eye == 1) c->pv_old = true;  // §DUAL-VERIFY：第一張卡沒做右眼這一串
   return eye;
 }
 
@@ -972,7 +973,7 @@ void cs_split_end_frame() {
 
 // 回傳 0／1＝只屬於這一眼、2＝兩張卡都做。呼叫端拿著兩層鎖
 int cs_eye(Cb *c, uint32_t gx) {
-  if (!g.cseye || !g.out_local || g.verify || g.split_off || !c->b_recording || !c->b_ok || c->q_active > 0) return 2;
+  if (!g.cseye || !g.out_local || g.verify || c->pv_a || g.split_off || !c->b_recording || !c->b_ok || c->q_active > 0) return 2;
   auto pi = g.cs_pipes.find(K(c->cs_pipe));
   if (pi == g.cs_pipes.end() || !pi->second.lx || pi->second.dead) return 2;
   CsPipe &p = pi->second;
@@ -1052,5 +1053,6 @@ int cs_eye(Cb *c, uint32_t gx) {
   int e = side(cur[p.cand[0]]);
   for (uint32_t i : p.cand)
     if (side(cur[i]) != e) return 2;
+  if (e == 1) c->pv_old = true;  // §DUAL-VERIFY
   return e;
 }

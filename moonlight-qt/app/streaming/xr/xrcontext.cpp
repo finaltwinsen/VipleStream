@@ -2,6 +2,7 @@
 
 #include "xrcontext.h"
 #include "toastimage.h"
+#include "xrstatuspanel.h"  // §VR-HUD：.shot 的合成圖
 #include "xrhotkeyspanel.h"
 #include "backend/sfenv.h"  // §XR-HMD-WAIT：isSteamFrame()
 #include "xrdesktopscreen.h"
@@ -577,6 +578,50 @@ void XrContext::setBatteryIcon(int pct)
     m_BattVisible.store(true, std::memory_order_release);
 }
 
+void XrContext::setStatusPanel(const QImage& img, bool visible)
+{
+    if (!img.isNull()) {
+        // 面板是預乘 ARGB32；swapchain 是 RGBA 時在這裡（呼叫端的執行緒）先換好，frame thread 上傳時就不必轉換
+        const QImage ready = shellImageFormat() == QImage::Format_RGBA8888 ? img.convertToFormat(QImage::Format_RGBA8888_Premultiplied) : img;
+        std::lock_guard<std::mutex> lk(m_HudMutex);
+        m_HudImg = ready;
+        m_HudDirty = true;
+    }
+    m_HudVisible.store(visible, std::memory_order_release);
+}
+
+// dev（.shot）：頭盔合成之後的畫面抓不到，所以把最近一張面板照它的位置投影到左眼影像上，看得出內容、大小與擋到哪裡
+//（不含合成器的重投影）。影像 render thread 呼叫
+void XrContext::saveStatusShot(const QImage& leftEye, const QString& path)
+{
+    QImage panel;
+    {
+        std::lock_guard<std::mutex> lk(m_HudMutex);
+        panel = m_HudImg;
+    }
+    XrFovf fov;
+    XrPosef eye;
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        if (!m_HaveEyeToHead) {
+            return;
+        }
+        fov = m_Fov[0];
+        eye = m_EyeToHead[0];
+    }
+    if (panel.isNull()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HUD] shot: no panel picture yet");
+        return;
+    }
+    const float tans[4] = {std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp), std::tan(fov.angleDown)};
+    const float pos[3] = {eye.position.x, eye.position.y, eye.position.z};
+    const float quat[4] = {eye.orientation.x, eye.orientation.y, eye.orientation.z, eye.orientation.w};
+    const QImage out = xrstatus::composeOnEye(leftEye, panel, tans, pos, quat).scaled(QSize(1920, 1920), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HUD] shot: %s (%dx%d, panel %s in the headset right now) %s", qUtf8Printable(path), out.width(),
+                out.height(), m_HudVisible.load(std::memory_order_relaxed) && statusPanelAllowed() ? "shown" : "not shown",
+                out.save(path, "PNG") ? "ok" : "FAILED");
+}
+
 XrContext::DisplayTiming XrContext::displayTiming() const
 {
     std::lock_guard<std::mutex> lk(m_TimingMutex);
@@ -749,6 +794,9 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         // X2：影像路徑失敗不影響 session（XrRenderer 會看到 video()==nullptr 而退回平面）
         XrVideo::Config vc;
         vc.dumpPath = m_Options.dumpFramePath;
+        if (m_Options.pcvr && !m_Options.dumpFramePath.isEmpty()) {
+            vc.shotLeftEye = [this](const QImage& leftEye, const QString& path) { saveStatusShot(leftEye, path); };  // §VR-HUD（dev）
+        }
         vc.dumpAfterFrames = m_Options.dumpAfterFrames;
         vc.testStallMs = m_Options.testStallMs;
         vc.requireMeta = m_Options.pcvr;  // M4a R4：PCVR 不發布無 render pose 的影像
@@ -1958,6 +2006,9 @@ bool XrContext::createQuadSwapchain(QString* error)
     if (m_Options.pcvr) {
         createSolidSwapchain(static_cast<uint32_t>(XrIntro::kWidth), static_cast<uint32_t>(XrIntro::kHeight), &m_IntroSwapchain, &m_IntroImages,
                              &m_IntroImageCount, "dual-GPU intro");
+        // §VR-HUD：「串流狀態」面板。建不起來只是看不到面板（每 10 秒的 [VIPLE-VR-HUD] 照印）
+        createSolidSwapchain(static_cast<uint32_t>(xrstatus::kImageW), static_cast<uint32_t>(xrstatus::kImageH), &m_HudSwapchain, &m_HudImages,
+                             &m_HudImageCount, "stream status");
     }
 
     // 虛擬鍵盤：貼圖（尺寸同 XrKeyboard）＋hover／按下高亮。建不起來只是沒有鍵盤，其他照常
@@ -2038,6 +2089,7 @@ bool XrContext::createActions(QString* error)
         // M4a R2：PCVR 的控制器（grip pose、按鍵、haptic）→ 0x5506
         m_VrCtl = new XrVrControllers(m_Options.testVrInput, m_Options.inputSink.exitCombo);
         m_VrCtl->setWheel(m_Options.vrWheel, m_Options.inputSink.wheelToggled);  // §VR-WHEEL
+        m_VrCtl->setStatusToggle(m_Options.inputSink.statusToggle);             // §VR-HUD
         // §VR-KBD：沒有 QGuiApplication（xr-probe）就畫不了鍵盤貼圖，不開這個功能
         if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr) {
             m_VrCtl->setKeyboard(m_Options.inputSink.key, m_Options.testKeyboardText);
@@ -2648,7 +2700,7 @@ bool XrContext::uploadImage(XrSwapchain sc, VkImage* images, uint32_t count, con
     // §REVIEW-1215 SV-R072：不修——直線 alpha 的圖（shellImageFormat() 畫的提示、電量、過場、快捷鍵說明）搭配只設
     // BLEND_TEXTURE_SOURCE_ALPHA 的圖層，照規格會被當成預乘，半透明邊緣可能偏亮。改成一律預乘或加 UNPREMULTIPLIED_ALPHA
     // 都會改變所有半透明圖層的合成結果，目標 runtime 有沒有照旗標處理要戴頭盔看過才知道，沒有機器
-    const bool srcPremul = src.format() == QImage::Format_ARGB32_Premultiplied;
+    const bool srcPremul = src.format() == QImage::Format_ARGB32_Premultiplied || src.format() == QImage::Format_RGBA8888_Premultiplied;  // 後者：§VR-HUD
     const QImage img = src.convertToFormat(bgra ? (srcPremul ? QImage::Format_ARGB32_Premultiplied : QImage::Format_ARGB32)
                                                  : (srcPremul ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888));
     const uint32_t w = static_cast<uint32_t>(img.width());
@@ -3534,6 +3586,7 @@ void XrContext::frameThreadMain()
         XrCompositionLayerQuad toastLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-PADMODE
         XrCompositionLayerQuad introLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-DUAL-INTRO
         XrCompositionLayerQuad battLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-LOWBATT
+        XrCompositionLayerQuad hudLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-HUD
         // §XR-HUD-ORDER（2026-11-13）：合成層是照送出的順序疊的（後送的在上面），不看遠近。PCVR 的影像在這之前就送了，
         // 提示與低電量圖示可以馬上接在後面；2D 串流、影片、介面的螢幕是後面才送的 quad，這兩層要等螢幕、鍵盤、指標
         // 都送完再接，不然整片被螢幕蓋住（2D 的手把模式提示就是這樣看不到）。
@@ -3827,8 +3880,55 @@ void XrContext::frameThreadMain()
                 }
             }
         }
+        // §VR-HUD：「串流狀態」面板——跟著頭（view space），左上角（和右上角的電量圖示對稱，見 xrstatuslogic.h 的版面）。
+        // 系統畫面蓋著（不是 FOCUSED）、過場還在播、虛擬鍵盤開著時不疊；主執行緒看 statusPanelAllowed()，那段時間不扣顯示秒數。
+        // 排在提示之前：萬一重疊，短暫的提示在上面
+        if (m_Options.pcvr) {
+            const bool allowed = fs.shouldRender && m_State.load() == XR_SESSION_STATE_FOCUSED && !m_IntroRunning.load(std::memory_order_acquire) &&
+                                 (m_VrCtl == nullptr || !m_VrCtl->keyboardOpen());
+            m_HudAllowed.store(allowed, std::memory_order_relaxed);
+            if (allowed && m_HudSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE &&
+                m_HudVisible.load(std::memory_order_acquire) && layerCount < 9) {
+                QImage img;
+                {
+                    std::lock_guard<std::mutex> lk(m_HudMutex);
+                    if (m_HudDirty) {
+                        img = m_HudImg;
+                        m_HudDirty = false;
+                    }
+                }
+                if (!img.isNull() && img.width() == xrstatus::kImageW && img.height() == xrstatus::kImageH) {
+                    // 同低電量圖示：上傳失敗就下一格再試，最多 30 次
+                    if (uploadImage(m_HudSwapchain, m_HudImages, m_HudImageCount, img)) {
+                        m_HudUploaded = true;
+                        m_HudUploadRetries = 0;
+                    }
+                    else if (++m_HudUploadRetries <= 30) {
+                        std::lock_guard<std::mutex> lk(m_HudMutex);
+                        m_HudDirty = true;
+                    }
+                    else {
+                        m_HudUploadRetries = 0;
+                    }
+                }
+                if (m_HudUploaded) {
+                    hudLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                    hudLayer.space = m_ViewSpace;
+                    hudLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    hudLayer.subImage.swapchain = m_HudSwapchain;
+                    hudLayer.subImage.imageRect.offset = {0, 0};
+                    hudLayer.subImage.imageRect.extent = {xrstatus::kImageW, xrstatus::kImageH};
+                    hudLayer.subImage.imageArrayIndex = 0;
+                    hudLayer.pose.orientation.w = 1.0f;
+                    hudLayer.pose.position = {xrstatus::kPosX, xrstatus::kPosY, xrstatus::kPosZ};
+                    hudLayer.size = {xrstatus::kWidthM, xrstatus::kHeightM};
+                    layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudLayer);
+                }
+            }
+        }
         // §VR-PADMODE：PCVR 提示——跟著頭（view space），正前方 1 m、往下 0.18 m、寬 0.62 m，蓋在遊戲畫面上
-        if (fs.shouldRender && m_ToastSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE && layerCount < 9) {
+        // （§VR-HUD：提示、電量、鍵盤的圖層門檻都比原本多 1，留給前面的狀態面板；陣列與 runtime 的上限是 16）
+        if (fs.shouldRender && m_ToastSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE && layerCount < 10) {
             const int64_t until = m_ToastUntilMs.load(std::memory_order_acquire);
             const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -3878,7 +3978,7 @@ void XrContext::frameThreadMain()
         }
         // §VR-LOWBATT：低電量圖示——跟著頭（view space），前方 1 m、右 0.30 m、上 0.22 m，寬 0.13 m（約 7.4°）
         if (fs.shouldRender && m_BattSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE &&
-            m_BattVisible.load(std::memory_order_acquire) && layerCount < 9) {
+            m_BattVisible.load(std::memory_order_acquire) && layerCount < 10) {
             QImage img;
             {
                 std::lock_guard<std::mutex> lk(m_BattMutex);
@@ -4276,7 +4376,7 @@ void XrContext::frameThreadMain()
             if (!m_VrCtl->keyboardOpen()) {
                 m_VrKbPlaced = false;
             }
-            else if (fs.shouldRender && m_KbSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE && layerCount < 9) {
+            else if (fs.shouldRender && m_KbSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE && layerCount < 10) {
                 const XrKeyboard& kb = m_VrCtl->keyboard();
                 if (!m_VrKbPlaced) {
                     XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
@@ -4343,7 +4443,7 @@ void XrContext::frameThreadMain()
                     }
                 }
             }
-            if (kbShown && m_VrCtl->keyboardOpen() && layerCount < 10) {
+            if (kbShown && m_VrCtl->keyboardOpen() && layerCount < 11) {
                 // 白條：平常白色，指著或拖動中換成按鍵按下的顏色
                 const int barState = m_VrCtl->keyboardBarState();
                 if (!m_PointerReady && m_PointerSwapchain != XR_NULL_HANDLE && m_PointerImages != nullptr) {
@@ -4371,7 +4471,7 @@ void XrContext::frameThreadMain()
                 // 高亮：射線指著的鍵（按住時換色），貼在鍵盤面前 2 mm；指標：命中點上的小方塊
                 bool hiPressed = false;
                 const int hover = m_VrCtl->keyboardHover(&hiPressed);
-                if (hover >= 0 && layerCount < 11) {
+                if (hover >= 0 && layerCount < 12) {
                     XrSwapchain hsc = hiPressed ? m_KbPressSwapchain : m_KbHoverSwapchain;
                     const bool ready = hiPressed
                                            ? ensureSolidQuad(m_KbPressSwapchain, m_KbPressImages, m_KbPressImageCount, &m_KbPressReady,
@@ -4400,7 +4500,7 @@ void XrContext::frameThreadMain()
                 if (!m_PointerReady && m_PointerSwapchain != XR_NULL_HANDLE && m_PointerImages != nullptr) {
                     ensureSolidQuad(m_PointerSwapchain, m_PointerImages, m_PointerImageCount, &m_PointerReady, 1.0f, 1.0f, 1.0f);
                 }
-                if (m_PointerReady && m_VrCtl->keyboardPointer(&pp) && layerCount < 12) {
+                if (m_PointerReady && m_VrCtl->keyboardPointer(&pp) && layerCount < 13) {
                     vrKbPointer.layerFlags = 0;
                     vrKbPointer.space = m_TrackSpace;
                     vrKbPointer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -6246,6 +6346,18 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
             }
         }
         pcvrTrackPhaseStep(t.mtp1sUs, periodNs);
+        {
+            // §VR-HUD：把這一秒算好的值發布給狀態面板（主執行緒讀）。用上面那一次算出來的，不可以再呼叫一次
+            // VrDecodeTiming::take——它會清空樣本，送給 host 的 CLIENT_TIMING 就少了一秒
+            xrstatus::Live::Xr x;
+            x.panelHz = periodNs > 0 ? static_cast<float>(1e9 / static_cast<double>(periodNs)) : 0.0f;
+            x.div = (std::max)(1, m_PcvrStreamDiv.load(std::memory_order_relaxed));
+#ifdef HAVE_XR_VIDEO
+            x.synth = m_Video != nullptr && m_Video->synthOn();
+#endif
+            x.latencyUs = static_cast<uint32_t>(ct.mtpP50_100us) * 100u;
+            xrstatus::live().publishXr(x, nowNs / 1000000ull);
+        }
         t.slack1s.clear();
         t.render1s.clear();
         t.mtp1sUs.clear();
@@ -8103,6 +8215,20 @@ void XrContext::destroyAll()
     m_IntroImageCount = 0;
     m_IntroUploaded = false;
     m_IntroPlaced = false;
+    if (m_HudSwapchain != XR_NULL_HANDLE) {
+        xrDestroySwapchain(m_HudSwapchain);
+        m_HudSwapchain = XR_NULL_HANDLE;
+    }
+    delete[] m_HudImages;
+    m_HudImages = nullptr;
+    m_HudImageCount = 0;
+    m_HudUploaded = false;
+    m_HudAllowed.store(false, std::memory_order_relaxed);
+    {
+        // 重建後（X5）要重新上傳：把最後一張標成待上傳（同快捷鍵說明）
+        std::lock_guard<std::mutex> lk(m_HudMutex);
+        m_HudDirty = !m_HudImg.isNull();
+    }
     if (m_BattSwapchain != XR_NULL_HANDLE) {
         xrDestroySwapchain(m_BattSwapchain);
         m_BattSwapchain = XR_NULL_HANDLE;

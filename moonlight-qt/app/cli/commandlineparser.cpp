@@ -280,6 +280,7 @@ const ActionEntry k_Actions[] = {
     {"list",         GlobalCommandLineParser::ListRequested,        false},
     {"fruc-offline",     GlobalCommandLineParser::FrucOfflineRequested,    false},
     {"xr-toast-preview", GlobalCommandLineParser::XrToastPreviewRequested, false},
+    {"xr-status-preview", GlobalCommandLineParser::XrStatusPreviewRequested, false},
     {"xr-probe",     GlobalCommandLineParser::XrProbeRequested,     true},
     {"v4l2-probe",   GlobalCommandLineParser::V4l2ProbeRequested,   true},
     {"decode-bench", GlobalCommandLineParser::DecodeBenchRequested, true},
@@ -399,6 +400,7 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         "  pair            Pair a new host\n"
         "  fruc-offline    Offline FRUC quality measurement (dev-only)\n"
         "  xr-toast-preview  Render a headset toast image to PNG (dev-only)\n"
+        "  xr-status-preview  Render the headset stream status panel in every language to PNG (dev-only)\n"
         "  xr-probe        Probe the OpenXR runtime (Steam Frame bring-up)\n"
         "  v4l2-probe      Probe V4L2 stateful video decoders (Steam Frame bring-up)\n"
         "  decode-bench    Benchmark a video decoder on a recorded bitstream (dev)\n"
@@ -880,9 +882,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            {"on", "off"});
     parser.addToggleOption("vr-half-rate", "PCVR: run the game and the stream at half the headset refresh rate (the headset still displays at full rate)");
     parser.addToggleOption("vr-rate-auto", "PCVR at full rate: drop to half rate automatically while the network is unstable and go back when it recovers (default on)");
-    parser.addChoiceOption("vr-dual-gpu", "PCVR: dual-GPU VR acceleration (auto = known-working games with a suitable GPU pair, "
-                           "on = use whenever possible including untested games and mismatched NVIDIA GPUs, "
-                           "off = always use one GPU; this run only, the saved setting is not changed)",
+    parser.addChoiceOption("vr-dual-gpu", "PCVR: dual-GPU VR acceleration (auto = use both GPUs when the host has two suitable "
+                           "ones and go back to one only when a problem is detected, on = always use both and change to one only if the game "
+                           "cannot run with two or the picture is found to be wrong, off = always use one GPU; this run only, the saved "
+                           "setting is not changed)",
                            {"auto", "on", "off"});
     parser.addToggleOption("vr-synth", "PCVR with --vr-half-rate: show a motion-extrapolated frame on the display refreshes that have no new stream frame");
     parser.addChoiceOption("vr-game-mv", "PCVR with --vr-synth: use the game's own motion vectors and depth for the extrapolated frame when the host "
@@ -1990,6 +1993,32 @@ void XrToastPreviewCommandLineParser::parse(const QStringList &args)
     if (m_OutPath.isEmpty()) {
         parser.showError("Usage: xr-toast-preview <out.png> <text>");
     }
+}
+
+void XrStatusPreviewCommandLineParser::parse(const QStringList &args)
+{
+    CommandLineParser parser;
+    parser.setupCommonOptions();
+    parser.setApplicationDescription(
+        "\n"
+        "Render the headset stream status panel (several states x every language) to PNG and report texts that do not fit (dev-only)."
+    );
+    parser.addPositionalArgument("xr-status-preview", "render the headset stream status panel to PNG");
+    parser.addPositionalArgument("out_dir", "output directory (created if missing)", "<out_dir>");
+
+    if (!parser.parse(args)) {
+        parser.showError(parser.errorText());
+    }
+
+    parser.handleUnknownOptions();
+    parser.handleHelpAndVersionOptions();
+
+    const QStringList posArgs = parser.positionalArguments();
+    if (posArgs.length() < 2 || posArgs.at(1).isEmpty()) {
+        parser.showError("Usage: xr-status-preview <out_dir>");
+    }
+    rejectExtraPositionals(parser, 2);
+    m_OutDir = posArgs.at(1);
 }
 
 // §SF-PROBE（M2a）：--json 的共用處理（相對路徑以目前目錄解析成絕對路徑，結尾印的就是實際位置）。

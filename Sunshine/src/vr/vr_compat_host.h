@@ -31,8 +31,8 @@ namespace vr::compat {
   /// 這個 server 的版號（PROJECT_VERSION；沒有＝空）
   std::string server_version();
 
-  /// 舊的一卡一眼失敗紀錄（vr_dualgpu_state.json）併進來；server 啟動時呼叫一次（重複呼叫無害）
-  void migrate_legacy_records();
+  /// 最早的一卡一眼失敗紀錄（vr_dualgpu_state.json）不再使用：改名留作備份。server 啟動時呼叫一次（重複呼叫無害）
+  void retire_legacy_records();
 
   // ── buildid ──────────────────────────────────────────────────────────────
 
@@ -49,8 +49,9 @@ namespace vr::compat {
     std::string buildid;  ///< cached_buildid()
     std::string server_version;
 
-    ladder_ctx_t ctx(bool perf_fallback = false) const {
-      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version, perf_fallback};
+    /// client_on＝client 的雙顯卡設定是「啟用」
+    ladder_ctx_t ctx(bool client_on) const {
+      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version, client_on};
     }
   };
 
@@ -63,7 +64,6 @@ namespace vr::compat {
 
   void record_failure(uint32_t appid, const std::string &name, step_e step, const std::string &buildid, const std::string &check, const std::string &reason);
   void record_ok(uint32_t appid, const std::string &name, step_e step, const std::string &buildid);
-  void record_baseline(uint32_t appid, const std::string &name, const std::string &buildid, double fps, double target_fps, const std::string &source);
   void record_scan(uint32_t appid, const std::string &buildid, const iface_verdict_t &v);
 
   // ── 擷取端的亮度取樣 ─────────────────────────────────────────────────────

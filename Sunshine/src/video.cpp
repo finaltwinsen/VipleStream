@@ -1405,6 +1405,13 @@ namespace video {
     return encoder && std::string_view(encoder->name) == "quicksync"sv;
   }
 
+  bool active_encoder_is_nvenc() {
+#ifndef __APPLE__
+    return chosen_encoder == &nvenc;
+#else
+    return false;
+#endif
+  }
   int active_av1_mode;
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
@@ -3877,8 +3884,9 @@ namespace video {
         if (auto wave_frames = vr_refresh_events->pop(0ms)) {
           const int frames = std::clamp(*wave_frames, 1, 255);
           // §VR-AV1-LOSS（2026-12-03）：頭盔上 AV1 的 VR 場次靠 intra refresh 波恢復不了（12-03 配戴，畫面一路花到結束），
-          // 所以 AV1 的 LOSS 用 IDR 當恢復點，照樣套下面的 VR cooldown。開發用設定 vr_av1_recovery = wave 可以退回用波，
-          // 只給真頭盔的對照實驗（vr/vr_av1_policy.h）。
+          // 所以 AV1 的 LOSS 用 IDR 當恢復點，照樣套下面的 VR cooldown。一張卡的 VR 現在預設就是 AV1（§VR-AV1-DEFAULT），
+          // 靠的就是這一條加上 client 在 IDR 到之前停送。調校用設定 vr_av1_recovery = wave 可以退回用波（已知會壞，只當對照）；
+          // 要整個改回 HEVC 是 client 的「影像編碼」、主機網頁的「AV1 Support」或 vr_av1 = disabled（vr/vr_av1_policy.h）。
           // 政策用這一場協商時的值（client 的 recovery 與 lossHold 也是那時定的），不重讀全域設定
           const bool wave_needs_idr = ::vr::loss_wave_needs_idr(config.videoFormat == 2, vr_state->negotiated().av1_recovery);
           // §VR-RFI（2026-12-08）：這一場協商成「作廢參考」——下一張改參考丟張之前那張，一張就是恢復點（長度 1 的 wave）。
@@ -5006,6 +5014,12 @@ namespace video {
       if ((shape.codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED]) {
         return 1;
       }
+      // §VR-AV1-DEFAULT：client 只帶了 AV1（一般的 VR 場次就是這樣），而這台編碼器這次沒有 AV1 → 協商會退回 client 以 vrDualCodecs
+      // 提的 HEVC（vr_codec_offer.h 的 fallback_choice），所以照 HEVC 驗。原本落到 H.264：每眼 2160 超過 H.264 的 level 5.2、
+      // 形狀驗不過，那一場的 HEVC 會連 intra refresh 恢復一起失去。client 沒提 HEVC 時協商回 400，驗哪一種都不影響
+      if ((shape.codec_mask & 0x5) == 0x4 && encoder.hevc[encoder_t::PASSED]) {
+        return 1;
+      }
       return 0;
     }
 
@@ -5595,8 +5609,9 @@ namespace video {
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
-    // VR 也用 AV1：頭盔 0.5.11（kernel 7.2）的 iris 已列 AV01 stateful，client 只在硬解可用時才送 AV1；
-    // 編碼器不支援時 active_av1_mode 會在下面被降成 1，協商自然退回 HEVC。
+    // VR 也用 AV1（§VR-AV1-DEFAULT：一張卡的 VR 預設就是 AV1，vr/vr_av1_policy.h）：頭盔 0.5.11（kernel 7.2）的 iris 已列
+    // AV01 stateful，client 只在硬解可用時才送 AV1；編碼器不支援時 active_av1_mode 會在下面被降成 1，/serverinfo 不宣告、
+    // 協商退回 HEVC。av1_mode（主機網頁的 AV1 Support）選停用時這裡就是 1，VR 也跟著不用 AV1。
     active_av1_mode = config::video.av1_mode;
     last_encoder_probe_supported_ref_frames_invalidation = false;
     last_encoder_probe_supported_vr_intra_refresh = false;

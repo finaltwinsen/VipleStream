@@ -132,14 +132,16 @@ namespace vr::orchestrator {
   /// /resume 照這個值，不重新判斷（判斷裡有會變的狀態，重算可能跟進行中的編排器不同路）
   std::optional<bool> current_win_runtime();
 
-  /// §VR-WIN-DUAL（異色瞳 Windows M2）：同上，另帶那一場是不是一卡一眼（negotiated_t::dual_eye）。/resume 接回 runtime 路徑的
-  /// 場次時，路與一卡一眼都照它（遊戲裡的 layer 已經照當初的設定分眼）
-  struct win_runtime_state_t {
-    bool runtime = false;
+  /// 排著或正在跑的那一場當初協商的結果；沒有場次回 nullopt。/resume 照它，不重新判斷（§VR-WIN-DUAL、§DUAL-RULES：Linux 也是）：
+  /// 遊戲裡的 layer 已經照當初的設定分眼或沒分，失敗紀錄與顯示卡的狀態可能已經變了。中途改成一張卡重開的場次 dual_eye 仍是 true
+  ///（串流的形狀沒變，兩眼都由第一張卡畫）
+  struct session_path_t {
+    bool win_runtime = false;  ///< negotiated_t::win_runtime（Linux 永遠是 false）
     bool dual_eye = false;
+    uint8_t gpu_reason = 0;  ///< negotiated_t::gpu_reason
   };
 
-  std::optional<win_runtime_state_t> current_win_runtime_state();
+  std::optional<session_path_t> current_session_path();
 
   /// 立刻跑一次維護（guard 還原、環境與衝突探測）；selftest 與登入事件用
   void kick();

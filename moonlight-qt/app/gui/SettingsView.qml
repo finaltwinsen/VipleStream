@@ -569,7 +569,37 @@ Flickable {
 
                 Label {
                     width: parent.width
-                    text: qsTr("Automatic uses one GPU per eye when the host has two suitable graphics cards and the game is known to work, switching back to one GPU if it is slower or hits an issue. On uses it whenever possible (including untested games and mismatched cards) and only switches back on errors; Off always uses one GPU.")
+                    text: qsTr("Automatic uses both graphics cards, one for each eye, when the host has two suitable ones, and goes back to one only when it detects a problem. On always uses both and changes to one only if the game cannot run with two or the picture is found to be wrong; the reason is shown in the headset. Off always uses one graphics card.")
+                    font.pointSize: 10
+                    opacity: 0.75
+                    wrapMode: Text.Wrap
+                }
+
+                // §VR-HUD（2026-12-17）：頭盔左上角的「串流狀態」面板。串流是另一個行程，讀的是存下來的值
+                //（xrScreenSettings 的 xrstatuspanel，見 streaming/xr/xrstatuslogic.h 的 kPrefKey）
+                Label {
+                    width: parent.width
+                    text: qsTr("Stream status panel")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    id: vrStatusPanelComboBox
+                    property var modes: ["auto", "on", "off"]
+                    model: [qsTr("Automatic"), qsTr("Always show"), qsTr("Off")]
+                    Component.onCompleted: {
+                        currentIndex = Math.max(0, modes.indexOf(xrScreenSettings.xrstatuspanel))
+                        recalculateWidth()
+                    }
+                    onActivated: {
+                        xrScreenSettings.xrstatuspanel = modes[currentIndex]
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    text: qsTr("Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.")
                     font.pointSize: 10
                     opacity: 0.75
                     wrapMode: Text.Wrap
@@ -787,6 +817,7 @@ Flickable {
             id: xrScreenSettings
             property int xrscreenscale: 100
             property int xrhotkeyhelp: 0
+            property string xrstatuspanel: "auto"  // §VR-HUD：auto／on／off（VR 區的「串流狀態」）
         }
 
         GroupBox {

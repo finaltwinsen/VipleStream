@@ -294,6 +294,14 @@ void report_split_stats(uint64_t split_draws, uint64_t eye_draws, uint64_t one_g
   vos::conn_send_nb(c.fd, &m, sizeof m);
 }
 
+// §DUAL-VERIFY（2026-12-17）：一次「兩張卡各畫一份右眼」核對的結果（viple_layer_verify.inc）。舊 server 只記一行 log
+void report_verify(viple_vr_ipc::VerifyOutcome outcome, uint32_t worst_block, uint32_t bad_permille, uint32_t frames, const char *detail) {
+  const LayerCfg &c = layer_cfg();
+  if (c.fd < 0) return;
+  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_verify_result((uint32_t) getpid(), outcome, worst_block, bad_permille, frames, detail);
+  if (vos::conn_send_nb(c.fd, &m, sizeof m) != (ssize_t) sizeof m) logf("[VIPLE-DUAL-VERIFY] could not send the result to the server");
+}
+
 void log_cfg_once() {
   static std::atomic<bool> done {false};
   if (done.exchange(true)) return;

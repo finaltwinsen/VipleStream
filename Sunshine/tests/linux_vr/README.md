@@ -19,6 +19,13 @@
 - §VR-IPC（`test_ipc.cpp`）：控制協定編解碼、握手（版本不符、uid、fd 數）、memfd 封印與傳遞、abstract 擷取 socket、runtime 的擷取轉接。
   只用 abstract socket 與 memfd；`RuntimeClientRealName` 在同一個帳號有 server 正在 VR 場次時自動跳過
 
+- §DUAL-BFAIL（`test_bfail.cpp`）：第二張卡中途壞掉時 layer 的決策（等多久算卡住、停分眼之後哪幾幀不送、立即重連、命令與注入的解析）
+
+`layer_fail_it.sh <layer 輸出目錄> [情境…]` 是 §DUAL-BFAIL 的實機小程式，`build.sh` 不會跑它：用兩張實體卡與真的 layer，注入
+第二張卡裝置遺失／卡住／配置失敗、server 命令停分眼，逐像素核對送出的每一張影像，並量畫面停了多久。另有三組變化：第一張卡吃滿（`_busy`）、
+停分眼前後每幀停 650 ms（`_hitch`）、壞在載入畫面（`_load`：只送出、不交 XR 幀，要在那段時間內就回報 server）。不開視窗、不用遊戲；
+跑在私有的 network namespace，不會碰到同一個帳號的常駐 server。每個情境約 9 秒。
+
 整合測試的外部程式路徑預設是空的。三個都有值才會跑，否則跳過並印出指定方式：
 
 - 環境變數（只有 `build.sh` 會讀）：`VIPLE_SYNTH`、`VIPLE_XR_RUNTIME_A`、`VIPLE_XR_RUNTIME_B`

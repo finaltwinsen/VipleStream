@@ -76,6 +76,7 @@
 #include "cli/v4l2probe.h"
 #include "cli/xrprobe.h"
 #include "streaming/xr/toastimage.h"
+#include "streaming/xr/xrstatuspanel.h"
 #ifdef HAVE_VR_PLAYER
 #include "streaming/player/playersession.h"  // §VR-PLAYER
 #endif
@@ -1308,7 +1309,8 @@ int main(int argc, char *argv[])
             bool anyAction = isInfoOnly || isCliMode || s_ProbeAction != nullptr;
             for (int i = 1; i < argc && !anyAction; i++) {
                 anyAction = strcmp(argv[i], "fruc-offline") == 0
-                            || strcmp(argv[i], "xr-toast-preview") == 0;
+                            || strcmp(argv[i], "xr-toast-preview") == 0
+                            || strcmp(argv[i], "xr-status-preview") == 0;
             }
             s_GuiStart = !anyAction;
         }
@@ -2308,6 +2310,7 @@ int main(int argc, char *argv[])
     switch (commandLineParserResult) {
     case GlobalCommandLineParser::ListRequested:
     case GlobalCommandLineParser::XrToastPreviewRequested:
+    case GlobalCommandLineParser::XrStatusPreviewRequested:
         // Don't log to the console since it will jumble the command output
         s_SuppressVerboseOutput = true;
         break;
@@ -2818,6 +2821,14 @@ int main(int argc, char *argv[])
             printf("font=%d lines=%d fits=%d\n", fit.fontPx, fit.lines, fit.fits ? 1 : 0);
             fflush(stdout);
             std::_Exit(0);
+        }
+    case GlobalCommandLineParser::XrStatusPreviewRequested:
+        {
+            // 開發用（dev-only）：同上，要在 QGuiApplication 與內建字型載入之後
+            XrStatusPreviewCommandLineParser statusParser;
+            statusParser.parse(app.arguments());
+            const int bad = xrstatus::runPreview(statusParser.outDir(), QStringLiteral(":/languages"));
+            std::_Exit(bad < 0 ? 2 : bad > 0 ? 1 : 0);
         }
     case GlobalCommandLineParser::PlayRequested:
         {

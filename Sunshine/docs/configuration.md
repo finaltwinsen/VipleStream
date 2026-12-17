@@ -2380,9 +2380,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
             mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
             the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
             and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
-            have no AV1 encoder); when the client offers both AV1 and HEVC and one GPU per eye applies, HEVC is chosen.
-            Current clients offer a single codec and ask for two pictures per frame only with HEVC, so with
-            `vr_av1` enabled a client that decodes AV1 gets one GPU.
+            have no AV1 encoder); a client that picked AV1 offers HEVC as well, and HEVC is chosen when one GPU per
+            eye applies.
             For development, `force_gpu_pair = 1` in `config\vr\dual-test.conf` of the server installation treats the
             cards as usable even when they are too different in speed.
             @note{Windows only.}
@@ -3869,26 +3868,42 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Development only, Windows hosts only: let VR sessions use AV1. While this is off (the default) the host
-            does not offer AV1 for VR and VR sessions use HEVC or H.264; flat streams are not affected. A Linux host
-            never offers AV1 for VR, whatever this is set to. It exists to compare ways of
-            recovering from a lost frame on the headset's AV1 decoder, see
-            [vr_av1_recovery](#vr_av1_recovery).
-            @note{Leave it off outside of testing: with AV1 the picture on the headset can stay broken after a
-            lost frame.}
+            Whether VR sessions on one graphics card may use AV1. AV1 is used when the host runs Windows, the graphics
+            card that encodes is an NVIDIA card with an AV1 encoder, and the client decodes AV1 in hardware; otherwise
+            the session uses HEVC or H.264. Sessions that use one GPU per eye always use HEVC, a Linux host never
+            offers AV1 for VR, and flat streams are not affected, whatever this is set to.
+            <br><br>
+            You normally do not need this option. To use HEVC for VR, choose HEVC as the video codec in the client, or
+            turn off AV1 Support on the host's Advanced tab. `true`, `yes`, `on`, `1` and their opposites are accepted
+            as well, as before version 2.1.28.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            auto
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            vr_av1 = enabled
+            vr_av1 = disabled
             @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>auto</td>
+        <td>Offer AV1 to clients that stop feeding their decoder after a lost frame until the next key frame arrives
+            (version 2.1.28 and later). Older clients use HEVC.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Offer AV1 to older clients as well. On a headset that still runs version 2.0.417 the picture can stay
+            broken after a lost frame.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Never use AV1 for VR.</td>
     </tr>
 </table>
 
@@ -3898,8 +3913,8 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Development only, used with [vr_av1](#vr_av1): how an AV1 VR session recovers after a frame that
-            could not be repaired.
+            A tuning option for VR sessions that use AV1 (see [vr_av1](#vr_av1)): how the session recovers after a
+            frame that could not be repaired. Leave it at the default.
         </td>
     </tr>
     <tr>
