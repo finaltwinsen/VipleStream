@@ -2,7 +2,7 @@
 
 [English](install.md) · **繁體中文**
 
-[VipleStream README](../README.zh-TW.md) 的一部分。哪個檔案裝在哪台機器、各平台的一般安裝方式、被防毒軟體移走時怎麼辦，以及手動安裝。
+[VipleStream README](../README.zh-TW.md) 的一部分。哪個檔案裝在哪台機器、各平台的一般安裝方式，以及手動安裝。
 
 ## 元件
 
@@ -64,18 +64,6 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
 用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新；2.1.27 起它一定要有金鑰與 TLS 才會啟動（見[從外面連回家](usage.zh-TW.md#從外面連回家)）。
-
-<a id="antivirus-zh"></a>
-### Windows 上被防毒軟體移走時
-
-Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 判成惡意程式。這些都是機器學習的判定（名稱結尾是 `!ml`，例如 `Trojan:Win32/Bearfoos.A!ml`），只針對某一版的某一個檔，而且都是誤判。常見的狀況是 VipleStream 突然開不起來，或捷徑指到的檔案不見了。遇到時：
-
-1. **重新安裝最新版。** 從[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 下載 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`，直接裝在原本的位置上。判定只針對某一版，新版通常不受影響。已配對的電腦與設定存在 Windows 使用者設定檔裡，不在安裝資料夾，會保留。
-2. **先確認檔案是我們發佈的**，再決定要不要放行。release 頁面上每個檔案都有 `sha256`；在 PowerShell 用 `Get-FileHash .\VipleStream-Client-X.Y.Z-windows-x64-setup.exe` 比對。只使用這個 repo 的 release 頁面提供的檔案。
-3. **被移走的就是最新版時**，開啟「**Windows 安全性 → 病毒與威脅防護 → 保護歷程記錄**」，點那一筆，選「**動作 → 還原**」（檔案只是被擋下、沒有被移走時選「**允許在裝置上**」）。第 2 步比對相符才這樣做。不要關閉防毒軟體。
-4. **告訴我們。** 開一個 [issue](https://github.com/finaltwinsen/VipleStream/issues)，附上偵測名稱、檔名、VipleStream 版號與 SHA-256。也可以到 <https://www.microsoft.com/wdsi/filesubmission> 向 Microsoft 回報誤判；每一筆回報都有助於讓所有人的判定解除。
-
-其他防毒軟體也可能這樣對待新的、沒有簽章的程式；處理方式相同，改用該軟體的隔離區與誤判回報。
 
 ### Steam Frame 頭盔
 

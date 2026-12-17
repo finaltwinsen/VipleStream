@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](install.zh-TW.md)
 
-Part of the [VipleStream README](../README.md). Which file goes on which machine, the normal install for each platform, what to do when antivirus removes it, and installing by hand.
+Part of the [VipleStream README](../README.md). Which file goes on which machine, the normal install for each platform, and installing by hand.
 
 ## Components
 
@@ -64,18 +64,6 @@ From 2.1.1 the server keeps the extra permission that screen capture needs only 
 Clients update themselves by default: on Windows and Linux (the `.deb` and the AppImage) they download, verify and install a new version when they start (never during a stream; the `.deb` asks for an administrator password to install it); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
 
 Update the clients together with the host. From 2.1.1 a host only accepts requests that come through a relay server when they are signed by a paired client, so older clients can still see the host through a relay but cannot start a stream. If you run your own relay server, update `relay_server.py` too; from 2.1.27 it only starts with a key and TLS (see [Playing from outside](usage.md#playing-from-outside)).
-
-<a id="antivirus-en"></a>
-### If antivirus removes VipleStream on Windows
-
-The Windows builds are not code-signed yet, and Microsoft Defender has a few times flagged `VipleStream.exe` as malware some time after a self-update. These were machine-learning verdicts (the name ends in `!ml`, for example `Trojan:Win32/Bearfoos.A!ml`) on one file of one version, and they have been false positives. The usual sign is that VipleStream no longer starts, or its shortcut points to a file that is gone. If that happens:
-
-1. **Install the latest release again.** Download `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest) and run it over the old install. A verdict applies to one version; a newer build is normally not affected. Paired PCs and settings are kept: they live in your Windows user profile, not in the install folder.
-2. **Check that the file is ours** before you allow anything. The release page shows a `sha256` for every file; compare it with `Get-FileHash .\VipleStream-Client-X.Y.Z-windows-x64-setup.exe` in PowerShell. Only use files from this repository's release page.
-3. **If the newest release is the one being removed**, open **Windows Security → Virus & threat protection → Protection history**, select the entry, and choose **Actions → Restore** (or **Allow on device** if the file was blocked but not removed). Do this only after step 2 matched. Do not turn antivirus off.
-4. **Tell us.** Open an [issue](https://github.com/finaltwinsen/VipleStream/issues) with the detection name, the file name, the VipleStream version and the SHA-256. You can also report the file to Microsoft as incorrectly detected at <https://www.microsoft.com/wdsi/filesubmission>; each report helps the verdict get cleared for everyone.
-
-Other antivirus products can do the same to new, unsigned programs; the same steps apply, using that product's quarantine and false-positive report.
 
 ### Steam Frame headset
 

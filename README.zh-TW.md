@@ -21,15 +21,11 @@
 2. **配對**：用戶端會顯示 4 位數 PIN，配對一次之後選程式就能玩：[使用](docs/usage.zh-TW.md)。
 3. **在 Steam Frame 上**，VipleStream 會開在自己的 VR 介面裡：[Steam Frame 使用說明](docs/steam_frame_usage.zh-TW.md)。
 
-## 被防毒軟體移走時
-
-Windows 版目前還沒有程式碼簽章，Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 誤判成惡意程式；這時 VipleStream 會開不起來，或捷徑指到的檔案不見了。先重新安裝最新版；要從隔離區還原，一定先確認檔案的 SHA-256 跟發佈頁相符，也不要關閉防毒軟體。完整步驟：[Windows 上被防毒軟體移走時](docs/install.zh-TW.md#antivirus-zh)。
-
 ## 文件
 
 | 文件 | 內容 |
 |---|---|
-| [安裝](docs/install.zh-TW.md) | 元件與檔名、Windows 與 Linux 主機、用戶端、Steam Frame 頭盔、防毒軟體誤判、手動安裝 |
+| [安裝](docs/install.zh-TW.md) | 元件與檔名、Windows 與 Linux 主機、用戶端、Steam Frame 頭盔、手動安裝 |
 | [使用](docs/usage.zh-TW.md) | 配對、串流、結束串流、從外面連回家（Tailscale 或中繼伺服器） |
 | [Steam Frame 使用說明](docs/steam_frame_usage.zh-TW.md) | 各種項目點下去會怎樣、影片、Xbox 手把模式、VR 捷徑、方向盤、虛擬鍵盤、VR 設定 |
 | [雙顯卡 VR 加速](docs/dual_gpu.zh-TW.md) | 有兩張 NVIDIA 顯示卡的 Windows 與 Linux 主機，每隻眼睛各用一張卡：三種模式、主機需要什麼、測過的遊戲、實測幀數 |
