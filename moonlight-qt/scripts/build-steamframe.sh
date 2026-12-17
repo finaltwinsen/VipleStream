@@ -332,6 +332,25 @@ add_missing()
 	done
 }
 
+# release 用的 SDK／BaseApp 要和來源（Flathub）目前的版本一致。2026-12-17：樹莓派的 SDK 與 BaseApp 一個多月沒更新，
+# 2.1.27 第一次建出來的內建瀏覽器核心（Chromium 安全修補）比上一版還舊。查不到遠端（離線）只警告。$1 = ref//branch
+check_ref_current()
+{
+	local ref=$1 have remote now="" scope
+	have=$(flatpak info --arch="$ARCH" --show-commit "$ref" 2>/dev/null)
+	remote=$(flatpak info --arch="$ARCH" --show-origin "$ref" 2>/dev/null)
+	# 同名的 remote 可能 user 與 system 各有一個，不指定時 flatpak 會要求選擇
+	for scope in --user --system; do
+		now=$(timeout 60 flatpak remote-info $scope --arch="$ARCH" --show-commit "${remote:-flathub}" "$ref" 2>/dev/null) && [ -n "$now" ] && break
+	done
+	if [ -z "$have" ] || [ -z "$now" ]; then
+		log "WARN: 查不到 $ref ($ARCH) 在 ${remote:-flathub} 上的版本，沒有確認是不是最新"
+	elif [ "$have" != "$now" ]; then
+		add_missing "$ref ($ARCH) 不是最新（本機 ${have:0:12}，${remote:-flathub} ${now:0:12}）" \
+			"flatpak update -y --arch=$ARCH $ref"
+	fi
+}
+
 # $1 = full（完整建置）| download（只下載：runtime、binfmt 缺了只警告）
 #    | smoke（--smoke-only：不需要 flatpak-builder 與 SDK，只要 flatpak、Platform runtime、binfmt）
 preflight()
@@ -376,6 +395,8 @@ preflight()
 						"flatpak remote-add --user --if-not-exists flathub $FLATHUB_REPO_URL" \
 						"flatpak install --user -y --arch=$ARCH flathub$want"
 				fi
+			elif [ "$mode" = "full" ] && [ "$FLAVOR" = "release" ]; then
+				check_ref_current "$ref//$KDE_BRANCH"
 			fi
 		done
 	fi
