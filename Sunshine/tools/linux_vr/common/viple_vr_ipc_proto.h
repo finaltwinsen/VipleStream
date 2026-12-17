@@ -399,6 +399,13 @@ namespace viple_vr_ipc {
     if (draws_per_frame) *draws_per_frame = m.reserved;
   }
 
+  /// §DUAL-VERIFY 的總開關，server 與 layer 共用這一個常數：
+  ///   false＝核對照做，但只記 log 並在頭盔的狀態面板提示；不停分眼。「自動」也只對有已知設定的遊戲用兩張卡。
+  ///   true ＝連續判定第二張卡畫錯時，當場改由第一張卡畫兩眼；「自動」對所有遊戲開放（偵測得到問題才可以開放）。
+  /// 誤判一次就是把使用者強制要用的兩張卡關掉，而且這一場切不回來，所以要先在兩張實體卡上驗過才改成 true：
+  /// 注入的錯每次都抓得到、「第一張卡缺東西」的注入不會誤判、各款遊戲連續跑不會誤判
+  inline constexpr bool kDualVerifyActs = false;
+
   /// 一次核對的結論。只有 SecondWrong 代表分眼真的有問題：兩張卡不一樣時，也可能是平常沒畫右眼的第一張卡缺東西
   enum class VerifyOutcome : uint32_t {
     Unknown = 0,

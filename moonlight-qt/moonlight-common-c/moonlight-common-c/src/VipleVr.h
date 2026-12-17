@@ -752,6 +752,7 @@ typedef struct _VIPLE_VR_TLV_STATS {
 #define VIPLE_VR_FOVEA_OFF_CLIENT_OLD    6  // 要求了但沒做：這個 client 版本不懂需要的排法
 // STATS.statusFlags
 #define VIPLE_VR_STATUS_F_RENDER_MEASURED 0x01  // renderW／renderH 是從遊戲交出來的影像量到的；沒有這一位＝只是給遊戲的建議值
+#define VIPLE_VR_STATUS_F_EYES_DIFFER     0x02  // §DUAL-VERIFY：核對到第二張卡畫的右眼不對，但這一場沒有因此改成一張卡（只提示）
 
 // ── §VR-MULTILINK（2026-10-06）：多連線 ─────────────────────────────
 //
