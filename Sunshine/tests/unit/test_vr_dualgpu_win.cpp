@@ -207,6 +207,9 @@ TEST(VrDualGpuWin, RuntimePathTakesDualOnlyInHevc) {
 }
 
 TEST(VrDualGpuWin, RuntimePathDualNeedsTheLayerFile) {
+#ifndef _WIN32
+  GTEST_SKIP() << "Windows path semantics: other platforms do not treat a backslash as a separator";
+#endif
   // 隨附檔查找：一卡一眼要 layer（want_layer），單卡不必
   const std::filesystem::path exe = L"C:\\Program Files\\VipleStream-Server";
   const std::wstring v = (exe / L"vr").wstring();

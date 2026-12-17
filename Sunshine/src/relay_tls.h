@@ -57,7 +57,10 @@
   #undef OCSP_RESPONSE
 #else
   #include <fcntl.h>
+  #include <csignal>
+  #include <ctime>
   #include <poll.h>
+  #include <pthread.h>
   #include <sys/socket.h>
   #include <unistd.h>
 #endif
@@ -78,6 +81,54 @@ namespace relay_tls {
 
   /// log 出口：warn=true 是警告，其餘是一般訊息。訊息本身不含 relay 的主機名稱（呼叫端給 label）。
   using log_fn = std::function<void(bool warn, const std::string &msg)>;
+
+  /**
+   * §RELAY-SIGPIPE：OpenSSL 用 write() 寫 socket，不帶 MSG_NOSIGNAL。對方已經關線時，寫入會送出 SIGPIPE，
+   * 而 server 沒有忽略這個訊號（預設動作是結束整個行程）：relay 在握手或傳輸中斷線就會讓 Linux 的 server 消失。
+   * 每次呼叫 SSL_* 的期間在這條執行緒擋下 SIGPIPE，結束時把擋下來的收掉再還原，寫入改成回 EPIPE 走一般的錯誤處理。
+   * 不改整個行程的設定，主機啟動的遊戲等子行程照舊。Windows 沒有 SIGPIPE。
+   */
+  class sigpipe_guard_t {
+  public:
+#ifdef _WIN32
+    sigpipe_guard_t() {}
+#else
+    sigpipe_guard_t() {
+      sigset_t pipe_set;
+      sigemptyset(&pipe_set);
+      sigaddset(&pipe_set, SIGPIPE);
+      sigset_t pending;
+      sigemptyset(&pending);
+      // 本來就有一個在等（不是這段期間產生的）：不收掉它，原樣留給原本的處理
+      _was_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+      _blocked = pthread_sigmask(SIG_BLOCK, &pipe_set, &_old) == 0;
+    }
+
+    ~sigpipe_guard_t() {
+      if (!_blocked) {
+        return;
+      }
+      if (!_was_pending) {
+        sigset_t pipe_set;
+        sigemptyset(&pipe_set);
+        sigaddset(&pipe_set, SIGPIPE);
+        const timespec zero {0, 0};
+        while (sigtimedwait(&pipe_set, nullptr, &zero) == SIGPIPE) {
+        }
+      }
+      pthread_sigmask(SIG_SETMASK, &_old, nullptr);
+    }
+
+  private:
+    sigset_t _old {};
+    bool _blocked = false;
+    bool _was_pending = false;
+#endif
+
+  public:
+    sigpipe_guard_t(const sigpipe_guard_t &) = delete;
+    sigpipe_guard_t &operator=(const sigpipe_guard_t &) = delete;
+  };
 
   // ============================================================
   // 釘選檔
@@ -440,6 +491,7 @@ namespace relay_tls {
 
     /// TLS 握手＋憑證驗證。socket 這時還是阻塞的（逾時用呼叫端設的 SO_RCVTIMEO）；成功後改成非阻塞。
     bool handshake(const options_t &opt) {
+      const sigpipe_guard_t no_sigpipe;
       auto say = [&](bool warn, const std::string &msg) {
         if (opt.log) {
           opt.log(warn, msg);
@@ -552,6 +604,7 @@ namespace relay_tls {
 
     /// 送完整個緩衝區才回來（回 len）；失敗回 ≤0。內部排隊，可以多條執行緒呼叫。
     int send(const void *data, int len) {
+      const sigpipe_guard_t no_sigpipe;
       std::lock_guard<std::mutex> writer(_write_mtx);
       std::unique_lock<std::mutex> lock(_ssl_mtx);
       // 讀的那邊剛才因為「有一筆寫到一半」在等：先讓它讀一輪，連續送的時候才不會把它餓死
@@ -590,6 +643,7 @@ namespace relay_tls {
 
     /// 收到資料回 >0；對方正常關閉回 0；逾時或錯誤回 -1（用 last_recv_timed_out() 分辨）。只能一條執行緒呼叫。
     int recv(void *buf, int len) {
+      const sigpipe_guard_t no_sigpipe;  // SSL_read 也會寫（KeyUpdate 的回應、警示）
       _recv_timed_out = false;
       const auto deadline = std::chrono::steady_clock::now() +
                             std::chrono::milliseconds(_recv_timeout_ms.load(std::memory_order_relaxed));
@@ -665,6 +719,7 @@ namespace relay_tls {
 
     /// 送 close_notify 並釋放 TLS 狀態（不關 socket）。之後 send／recv 都回 -1。
     void close() {
+      const sigpipe_guard_t no_sigpipe;  // SSL_shutdown 會送 close_notify
       std::lock_guard<std::mutex> lock(_ssl_mtx);
       if (_ssl) {
         ERR_clear_error();

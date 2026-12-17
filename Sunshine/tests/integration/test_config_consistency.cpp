@@ -436,8 +436,7 @@ protected:
     "vr_intra_refresh_frames",
     "vr_intra_refresh_safety_ms",
 
-    // vr_multilink*：多連線（每張網卡一條 UDP）的開關、補包與測試用的故障注入
-    "vr_multilink",
+    // vr_multilink_*：多連線（每張網卡一條 UDP）的補包與測試用的故障注入（開關 vr_multilink 在設定頁的 Network 分頁）
     "vr_multilink_ctrl",
     "vr_multilink_fault",
     "vr_multilink_hotadd",
@@ -469,10 +468,19 @@ protected:
     // （同一台機器另開測試用 server 時才要改）
     "vr_linux_capture",
     "vr_linux_capture_socket",
-    // §VR-AV1-DEFAULT：vr_av1 預設 auto（一張卡的 VR 用 AV1）。一般使用者要改回 HEVC 已經有兩個開關（client 的影像編碼、
-    // 主機網頁的 AV1 Support），這裡只留給除錯用；vr_av1_recovery 是丟幀恢復方式的調校值
-    "vr_av1",
+    // vr_av1_recovery：AV1 丟幀恢復方式的調校值（開關 vr_av1 在設定頁的 VR 分頁）
     "vr_av1_recovery",
+    // §VR-DUALGPU：vr_dual_gpu_dev_fault 是驗退路用的故障注入；vr_dual_consist_* 是兩眼一致性檢查的門檻，
+    // 預設值由實測分布訂，調錯只會多印或少印警告（開關 vr_dual_gpu 在設定頁的 VR 分頁）
+    "vr_dual_gpu_dev_fault",
+    "vr_dual_consist_min_ratio",
+    "vr_dual_consist_min_corr",
+    "vr_dual_consist_warn_after",
+    "vr_dual_consist_log_samples",
+    // linux_virtual_display：Linux 虛擬螢幕，實驗功能，說明在 docs/linux_virtual_display.md
+    "linux_virtual_display",
+    // sc_hid_auto_install：Steam Controller 轉發驅動自動安裝，安裝程式有勾選項，設定頁不重複
+    "sc_hid_auto_install",
     // §VR-DUAL-EYE：一張顯示卡畫一隻眼的開發開關，預設關
     "vr_dual_eye",
     // nvenc_split_encode：NVENC 分割編碼，實驗選項，預設 disabled

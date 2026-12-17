@@ -317,6 +317,11 @@ namespace {
       dir = std::filesystem::temp_directory_path() / name;
       std::filesystem::create_directories(dir);
       pin_file = dir / "relay_tls_pins.txt";
+      // §REVIEW-1215 R020 的「本行程內曾經系統信任」記在全域集合；每個測試都是新的開始，不能沿用前一個測試留下的
+      {
+        std::lock_guard<std::mutex> lock(relay_tls::pin_mutex());
+        relay_tls::system_verified_keys().clear();
+      }
       ca = make_identity("Viple Test CA", "", nullptr, true);
     }
 
@@ -427,10 +432,12 @@ namespace {
     EXPECT_EQ(relay_tls::evaluate("relay.test:443", false, true, kFpA, {}), verdict_e::reject_no_store);
     // 系統信任的不需要釘選檔
     EXPECT_EQ(relay_tls::evaluate("relay.test:443", true, true, kFpA, {}), verdict_e::trusted);
+    // 上面那行讓 relay.test:443 在這個行程裡記成系統信任過（§REVIEW-1215 R020），之後它驗不過一律是降級；
+    // 下面換一個鍵，才測得到「沒有地方釘選」這條路
     // 釘選檔寫不進去（路徑是一個目錄）也一樣拒絕
-    EXPECT_EQ(relay_tls::evaluate("relay.test:443", false, true, kFpA, dir), verdict_e::reject_no_store);
+    EXPECT_EQ(relay_tls::evaluate("self.test:443", false, true, kFpA, dir), verdict_e::reject_no_store);
     // 指紋不是 64 個十六進位字元（算不出來）也拒絕
-    EXPECT_EQ(relay_tls::evaluate("relay.test:443", false, true, "", pin_file), verdict_e::reject_no_store);
+    EXPECT_EQ(relay_tls::evaluate("self.test:443", false, true, "", pin_file), verdict_e::reject_no_store);
   }
 
   TEST_F(RelayTls, PinFileIgnoresBrokenLines) {

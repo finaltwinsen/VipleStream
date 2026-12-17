@@ -2238,6 +2238,41 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### vr_hotspot_borrow_wifi
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            When a Steam Frame opens its hotspot for a VR session and this host has no idle Wi-Fi adapter, use the adapter that is
+            connected to another network as the dedicated second link, as long as the client reaches this host over a different
+            connection (for example wired). The adapter is reconnected to its original network when the stream ends.
+            @note{Linux only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_hotspot_borrow_wifi = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>enabled</td>
+        <td>Borrow a connected adapter when no idle one is available.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Only use idle Wi-Fi adapters.</td>
+    </tr>
+</table>
+
 ## VR (VipleStream 2.0)
 
 ### vr_pcvr
@@ -2347,61 +2382,6 @@ editing the `conf` file in a text editor. Use the examples as reference.
         <td>Example</td>
         <td colspan="2">@code{}
             vr_linux_capture_socket = /run/user/1000/viple-vr-test/capture.sock
-            @endcode</td>
-    </tr>
-</table>
-
-### vr_windows_runtime_path
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            `auto` (the default) uses this path only for one GPU per eye sessions; `enabled` also uses it with one
-            GPU; `disabled` never uses it. On this path PCVR sessions run without SteamVR: Steam starts the game with the VipleStream OpenXR runtime (D3D11/OpenVR games through DXVK
-            and OpenComposite), the runtime hands its frames to the server over a named pipe, and the server
-            encodes them with CUDA and NVENC (8-bit HEVC, or AV1 when the session negotiates AV1 and the GPU the
-            game renders on has an AV1 encoder). The server switches the OpenXR active runtime, the user's
-            OpenVR path registry and the DXVK files next to the game for the session and restores them afterwards
-            (DXVK's own log files written next to the game during the session are removed too).
-            The runtime files must be in the `vr` folder of the server installation (`viple_openxr.json`,
-            `viple_openxr.dll`, `opencomposite\bin\vrclient_x64.dll`, `dxvk\d3d11.dll`, `dxvk\dxgi.dll`) and
-            `vr_bgra_to_nv12.ptx` beside the server. When any condition is not met (the files are missing,
-            SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game uses anti-cheat or only
-            Direct3D 12, ships its own `d3d11.dll` or `dxgi.dll`, or its executable cannot be found) the session uses SteamVR
-            as before.
-            <br><br>
-            One GPU per eye: on this path the server also uses two NVIDIA graphics cards, one per eye, under the same
-            rules as a Linux host (`vr_dual_gpu` and the headset's dual-GPU setting). With the headset on On, two cards
-            are used for any game and any two NVIDIA cards with an HEVC encoder; with Automatic the two cards also have to
-            suit each other (video memory, speed, PCIe link) and, for now, the game has to be one the host has known
-            settings for. Either way the session goes back to one GPU only when the host cannot do it or detects a real
-            problem (the second card fails, there is no picture, the game cannot be split), never because of frame rate or
-            card temperature. Compatibility records: every PCVR launch starts with the best available mode (one GPU per
-            eye, then one GPU on this path, then SteamVR) and checks it (the game connects to the runtime, frames arrive,
-            the translation layer does not give up). A mode that fails is remembered for that game's Steam build; with
-            Automatic it is skipped next time, with On two cards are tried again at every launch unless the game could not
-            start at all with this server version. One GPU per eye that fails falls back to one GPU within the same launch,
-            while this path falls back to SteamVR at the next launch. A game update tries the best mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
-            the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
-            and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
-            have no AV1 encoder); a client that picked AV1 offers HEVC as well, and HEVC is chosen when one GPU per
-            eye applies.
-            For development, `force_gpu_pair = 1` in `config\vr\dual-test.conf` of the server installation treats the
-            cards as usable even when they are too different in speed.
-            @note{Windows only.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            auto
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            vr_windows_runtime_path = enabled
             @endcode</td>
     </tr>
 </table>
@@ -3867,6 +3847,61 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### vr_windows_runtime_path
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            `auto` (the default) uses this path only for one GPU per eye sessions; `enabled` also uses it with one
+            GPU; `disabled` never uses it. On this path PCVR sessions run without SteamVR: Steam starts the game with the VipleStream OpenXR runtime (D3D11/OpenVR games through DXVK
+            and OpenComposite), the runtime hands its frames to the server over a named pipe, and the server
+            encodes them with CUDA and NVENC (8-bit HEVC, or AV1 when the session negotiates AV1 and the GPU the
+            game renders on has an AV1 encoder). The server switches the OpenXR active runtime, the user's
+            OpenVR path registry and the DXVK files next to the game for the session and restores them afterwards
+            (DXVK's own log files written next to the game during the session are removed too).
+            The runtime files must be in the `vr` folder of the server installation (`viple_openxr.json`,
+            `viple_openxr.dll`, `opencomposite\bin\vrclient_x64.dll`, `dxvk\d3d11.dll`, `dxvk\dxgi.dll`) and
+            `vr_bgra_to_nv12.ptx` beside the server. When any condition is not met (the files are missing,
+            SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game uses anti-cheat or only
+            Direct3D 12, ships its own `d3d11.dll` or `dxgi.dll`, or its executable cannot be found) the session uses SteamVR
+            as before.
+            <br><br>
+            One GPU per eye: on this path the server also uses two NVIDIA graphics cards, one per eye, under the same
+            rules as a Linux host (`vr_dual_gpu` and the headset's dual-GPU setting). With the headset on On, two cards
+            are used for any game and any two NVIDIA cards with an HEVC encoder; with Automatic the two cards also have to
+            suit each other (video memory, speed, PCIe link) and, for now, the game has to be one the host has known
+            settings for. Either way the session goes back to one GPU only when the host cannot do it or detects a real
+            problem (the second card fails, there is no picture, the game cannot be split), never because of frame rate or
+            card temperature. Compatibility records: every PCVR launch starts with the best available mode (one GPU per
+            eye, then one GPU on this path, then SteamVR) and checks it (the game connects to the runtime, frames arrive,
+            the translation layer does not give up). A mode that fails is remembered for that game's Steam build; with
+            Automatic it is skipped next time, with On two cards are tried again at every launch unless the game could not
+            start at all with this server version. One GPU per eye that fails falls back to one GPU within the same launch,
+            while this path falls back to SteamVR at the next launch. A game update tries the best mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
+            the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
+            and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
+            have no AV1 encoder); a client that picked AV1 offers HEVC as well, and HEVC is chosen when one GPU per
+            eye applies.
+            For development, `force_gpu_pair = 1` in `config\vr\dual-test.conf` of the server installation treats the
+            cards as usable even when they are too different in speed.
+            @note{Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            auto
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_windows_runtime_path = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### vr_av1
 
 <table>
@@ -3954,6 +3989,163 @@ not matter). Any other value is reported in the log as an invalid value and the 
         <td>wave</td>
         <td>The host sends an intra refresh wave, as it does for HEVC. Known to leave the picture broken on the
             headset; kept as the baseline of the comparison.</td>
+    </tr>
+</table>
+
+### vr_dual_gpu
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Dual-GPU VR acceleration: with two NVIDIA graphics cards (Windows or Linux), each eye can be drawn and encoded on
+            its own card. The headset's dual-GPU setting (Automatic, On, Off) decides; this option only lets the host turn the
+            feature off. With the headset on On two cards are always used, and one card only when this host cannot do it, the
+            game cannot run with two, or a real problem is detected during the session (the second card fails or there is no
+            picture). Automatic works like On, but also needs two well-matched cards and, for now, a game with known settings,
+            and skips games that failed with two cards before. Frame rate, work split and card temperature never switch a session
+            to one card. See `vr_windows_runtime_path` for the Windows conditions.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            auto
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_gpu = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>auto</td>
+        <td>Follow the headset's setting.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Every VR session uses one graphics card, even when the headset chooses On.</td>
+    </tr>
+</table>
+
+### vr_dual_gpu_dev_fault
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: inject a fault into a dual-GPU session to test the fallbacks, as `kind:seconds` (seconds after the
+            session starts). Kinds: `degrade`, `stall`, `badeye`, `stale`, `blost`, `bhang`, `balloc`, `stopcmd`, `gpu`.
+            Leave empty in normal use.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_gpu_dev_fault = blost:20
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_dual_consist_min_ratio
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Dual-GPU sessions compare the two eyes about every two seconds. A sample counts as different when the right eye's
+            average brightness divided by the left eye's is below this value or above its inverse.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0.85
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_consist_min_ratio = 0.8
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_dual_consist_min_corr
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Dual-GPU two-eye check: a sample also counts as different when the correlation of the two eyes (low-passed, at the
+            best horizontal shift) is below this value.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0.50
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_consist_min_corr = 0.4
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_dual_consist_warn_after
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Dual-GPU two-eye check: how many different samples in a row print a warning to the log (1 to 60).
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            5
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_consist_warn_after = 10
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_dual_consist_log_samples
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: log every two-eye check sample instead of a summary every 10 seconds and the warnings.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_consist_log_samples = enabled
+            @endcode</td>
     </tr>
 </table>
 

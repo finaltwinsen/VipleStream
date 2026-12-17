@@ -62,6 +62,16 @@
 
 using namespace std::literals;
 
+namespace {
+  // §RELAY-SIGPIPE：對方已經關線時寫 socket 會送 SIGPIPE，server 沒有忽略它（預設動作是結束行程）。
+  // 這個檔案裡直接寫 TCP socket 的地方都帶 MSG_NOSIGNAL，改成回 EPIPE；TLS 那邊見 relay_tls.h 的 sigpipe_guard_t。
+#ifdef _WIN32
+  constexpr int kSendNoSigpipe = 0;
+#else
+  constexpr int kSendNoSigpipe = MSG_NOSIGNAL;
+#endif
+}  // namespace
+
 namespace relay {
 
   static constexpr int RECONNECT_INTERVAL_SEC = 30;
@@ -244,7 +254,7 @@ namespace relay {
       const char *p = (const char *)data;
       int remaining = len;
       while (remaining > 0) {
-        int n = ::send(_sock, p, remaining, 0);
+        int n = ::send(_sock, p, remaining, kSendNoSigpipe);
         if (n <= 0) return (remaining == len) ? n : (len - remaining);
         p += n;
         remaining -= n;
@@ -1323,7 +1333,7 @@ namespace relay {
                   httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
                 }
                 httpReq += "Connection: close\r\n\r\n";
-                ::send(localSock, httpReq.c_str(), (int)httpReq.size(), 0);
+                ::send(localSock, httpReq.c_str(), (int)httpReq.size(), kSendNoSigpipe);
                 char buf[65536];
                 std::string rawResp;
                 int n;
@@ -1660,7 +1670,7 @@ namespace relay {
                       BIO_free_all(bio);
 
                       if (decodedLen > 0) {
-                        ::send(tunnelSock, decoded, decodedLen, 0);
+                        ::send(tunnelSock, decoded, decodedLen, kSendNoSigpipe);
                         tunnelActivity = true;
                         BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
                                         << " WS→TCP: " << decodedLen << " bytes";

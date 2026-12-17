@@ -110,6 +110,11 @@ set(SUNSHINE_SOURCES
 # remove main.cpp from the list of sources
 list(REMOVE_ITEM SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 
+# vr_mv_pair.cpp 是純邏輯，但只列在 Windows 的平台來源裡；其他平台的測試要自己帶上，test_vr_mv_pair 才連得起來
+if (NOT WIN32)
+    list(APPEND SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/vr/vr_mv_pair.cpp)
+endif ()
+
 add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
         ${SUNSHINE_SOURCES})

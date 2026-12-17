@@ -174,6 +174,10 @@
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
   `docs/third_party/patches/sunshine-simple-web-server.patch` 已從上游 546895a 重新產生（含 `set_timeout`），套回上游與目前檔案逐位元一致。
+- [ ] **relay 斷線不再讓 Linux server 被 SIGPIPE 結束（§RELAY-SIGPIPE，2.1.29）**：TLS 的 SSL_* 呼叫期間擋下該執行緒的 SIGPIPE、`relay.cpp` 直接寫 TCP 的三處帶 `MSG_NOSIGNAL`。
+  合併後在 CachyOS 容器跑完整 Sunshine 單元測試才發現（`RelayTls.PlainTcpPeerFailsHandshake` 讓整個測試程式結束）；同一輪也修了 Linux 測試連不起來（`vr_mv_pair.cpp`）、
+  RelayTls 測試互相干擾、Windows 路徑語意的測試在 Linux 改成略過、設定一致性（補文件、豁免清單、VR 分頁順序）。現在 2342 過，只剩容器沒有顯示裝置的軟體編碼器那項。
+  剩：Linux host 經 relay 連線時 relay 中途斷線，server 留著、重連得上。
 
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 

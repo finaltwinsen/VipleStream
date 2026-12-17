@@ -89,6 +89,9 @@ TEST(VrWinRuntime, DxvkLogNames) {
 }
 
 TEST(VrWinRuntime, GameExeDir) {
+#ifndef _WIN32
+  GTEST_SKIP() << "Windows path semantics: other platforms do not treat a backslash as a separator";
+#endif
   const fs::path install = L"D:\\Steam\\steamapps\\common\\Game";
   wr::game_t g {1, "x", true, false, "", "x"};
   EXPECT_EQ(wr::game_exe_dir(install, g), install);
@@ -109,6 +112,9 @@ TEST(VrWinRuntime, GameExeDir) {
 }
 
 TEST(VrWinRuntime, FindAssetsAllPresent) {
+#ifndef _WIN32
+  GTEST_SKIP() << "Windows path semantics: other platforms do not treat a backslash as a separator";
+#endif
   const auto r = wr::find_assets(kExe, true, true, fake_fs(full_set()));
   ASSERT_TRUE(r.ok) << r.why;
   EXPECT_EQ(r.assets.runtime_json, kExe / L"vr" / L"viple_openxr.json");
@@ -118,6 +124,9 @@ TEST(VrWinRuntime, FindAssetsAllPresent) {
 }
 
 TEST(VrWinRuntime, FindAssetsOptionalParts) {
+#ifndef _WIN32
+  GTEST_SKIP() << "Windows path semantics: other platforms do not treat a backslash as a separator";
+#endif
   auto files = full_set();
   files.erase((kExe / L"vr" / L"dxvk" / L"d3d11.dll").wstring());
   files.erase((kExe / L"vr" / L"VkLayer_viple_dualgpu.dll").wstring());
@@ -138,6 +147,9 @@ TEST(VrWinRuntime, FindAssetsOptionalParts) {
 }
 
 TEST(VrWinRuntime, FindAssetsSkipsOpenCompositeForOpenXrNative) {
+#ifndef _WIN32
+  GTEST_SKIP() << "Windows path semantics: other platforms do not treat a backslash as a separator";
+#endif
   auto files = full_set();
   files.erase((kExe / L"vr" / L"opencomposite" / L"bin" / L"vrclient_x64.dll").wstring());
   // 一般 OpenVR 遊戲缺 vrclient_x64.dll 會失敗
