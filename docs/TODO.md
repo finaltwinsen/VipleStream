@@ -164,13 +164,13 @@
 - [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
   驗（要 host）：`av1 mode=auto`、舊頭盔 HEVC、雙顯卡改回 `codec=hevc;dual=1`。Quest 版要用 `build-quest.sh` 編一次（ffmpeg.cpp 新用 `av_jni_get_java_vm`）。
 - [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）；2.1.29 server 每秒填 STATS（渲染解析度：runtime 路徑看擷取、Windows SteamVR 路徑由 driver 量場景層；分工比例、碼率、QP、注視點、顯示卡狀態），server 每 10 秒一行 `[VIPLE-VR-HUD] server`。
-  剩：CachyOS 與 host 看 client 的 `[VIPLE-VR-HUD]` 數字都有值、30 語系翻譯後重跑 `xr-status-preview`、真頭盔確認位置與可讀性。
+  12-18 CachyOS 2.1.29：render 實測、分工、碼率目標都有值（模擬頭盔沒有 XR，幀數與延遲照設計顯示「?」）；30 語系翻譯完成，`xr-status-preview` 30×26 狀態全部放得下。剩：host、真頭盔確認位置與可讀性。
 - [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 3.1.1-viple1 已寫好、開發機小程式全過，**預設關閉**。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
 - [ ] **DXVK log 偵測＋代碼 26 自動改走 SteamVR（§VR-DXVK，2.1.29）**：讀遊戲旁 `<exe>_d3d11.log` 的新增部分，同一行程匯出與開啟共用貼圖都失敗才成立；「自動」還沒記成可用就結束這次、回 26，頭盔自動重開一次（`[VIPLE-VR-COMPAT-RETRY]`）；「啟用」照用兩張、送 NOTICE 8 提示影片看不到；換了 DXVK 版本舊紀錄失效。
   剩（要 host）：Pixel Dungeon、PowerBeats、Tomb Raider、CarX 的整套流程；layer 當第二個偵測來源（可後做）。
 - [ ] **網頁 VR 分頁三態＋退役設定鍵（§CFG-RETIRED，2.1.29）**：網頁顯示「自動會用／只有選啟用才用／做不到」與原因、Windows 的 `vr_av1` 下拉；舊設定檔的 `vr_dual_gpu_try_unlisted` 等三個鍵改印一行 `[VIPLE-CFG-RETIRED]` info，網頁存一次設定就從設定檔消失。
   待驗：CachyOS 啟動 log、網頁存設定後設定檔；host 與 CachyOS 各開一次 VR 分頁。
-- **還沒做**：新介面字串的 30 語系翻譯；影片自動調整畫質（緩衝不到 10 秒就降畫質）。
+- **還沒做**：影片自動調整畫質（緩衝不到 10 秒就降畫質）。
 
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 
