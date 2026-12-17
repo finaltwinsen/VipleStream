@@ -15,7 +15,8 @@
 //   server → 遊戲行程：Session{status, 場次參數, layer 模式, region_mask} ＋ SCM_RIGHTS 帶 region_mask 裡每個 region 的 memfd（照編號由小到大）
 //   （只給 layer／工具）Session.flags 有 kSessionLayerProfile 時，緊接著再送一則 LayerProfile：這一場這款遊戲的 layer 設定
 //   （每行 KEY=VALUE，鍵名就是開發用的 VIPLE_MIRROR_* 環境變數名稱）。舊版 layer 不認得這個旗標，不讀第二則也不受影響。
-//   之後連線保持開著（server 以此知道 runtime 還活著）。layer 之後在同一條連線上送 LayerReport（中途停分眼，§VR-DUALGPU B5）。
+//   之後連線保持開著（server 以此知道 runtime 還活著）。layer 之後在同一條連線上送 LayerReport（中途停分眼，§VR-DUALGPU B5），
+//   server 在同一條連線上送 LayerCommand（§DUAL-VERIFY：要求核對、要求停分眼）。
 // 誰是這一場的遊戲：場次期間 layer 以 implicit layer 載進使用者每一個 Vulkan 程式。Session.steam_appid 不是 0 時，
 //   Hello.steam_appid 對不上的 layer 一律拿到 layer_mode=Off（直通、不建第二張卡）。
 // 版本：Header 的 magic、version 兩欄永遠不搬家。version 不同＝不相容：server 回 status=VersionMismatch（不帶 fd）並記 log，
@@ -58,6 +59,9 @@ namespace viple_vr_ipc {
     /// layer → server（握手之後、同一條連線）：分眼狀態改變。§VR-DUALGPU B5 目前只送 DualDegraded（中途停分眼）。
     /// 舊版 server 收到只記一行 log，不影響連線
     LayerReport = 4,
+    /// server → layer（握手之後、同一條連線；§DUAL-VERIFY 2026-12-17）：要 layer 做一件事，見 LayerCommand。
+    /// 舊版 layer 握手之後從不讀這條連線，送了也不影響（每則 64 bytes、一場頂多幾十則，塞不滿緩衝）；kVersion 不變
+    LayerCommand = 5,
   };
 
   /// LayerReport.reason：layer 為什麼中途停分眼（server 記進失敗紀錄、client 顯示原因）
@@ -66,7 +70,7 @@ namespace viple_vr_ipc {
     Unsupported = 1,  ///< 遊戲用到第二張卡做不到一致結果的功能（例：結果給 GPU 用的 query、指定映射位址）
     AddressDiffers = 2,  ///< 兩張卡的記憶體位址（buffer device address）不同
     StereoUnknown = 3,  ///< 立體繪圖認不出來（保留：目前認不出時兩張卡都畫，不停分眼）
-    VerifyMismatch = 4,  ///< 線上逐像素核對不符（保留：線上核對還沒做）
+    VerifyMismatch = 4,  ///< 兩張卡畫同一幀的右眼不一樣，而且是第二張卡畫錯（§DUAL-VERIFY，見 VerifyOutcome）
     DevInjected = 5,  ///< 開發用的故障注入（VIPLE_MIRROR_DEV_FAULT=degrade:<秒>）
     CaptureUnreachable = 6,  ///< layer 連不上擷取端：不是遊戲分不了眼，搭 DualDeclined 時 server 只記 log、不記失敗
   };
@@ -180,6 +184,25 @@ namespace viple_vr_ipc {
   };
 
   static_assert(sizeof(LayerReport) == 128, "LayerReport 是 128 bytes");
+
+  /// LayerCommand.cmd
+  enum class LayerCmd : uint32_t {
+    None = 0,
+    VerifyNow = 1,  ///< 現在核對一次：第一張卡也畫右眼，跟第二張卡同一幀的右眼比。結果用 LayerState::VerifyResult 回
+    StopSplit = 2,  ///< 停分眼、第一張卡接手兩眼（畫面不斷）。reason＝DegradeReason；結果用 LayerState::DualDegraded 回
+  };
+
+  /// server → layer（見 MsgType::LayerCommand）
+  struct LayerCommand {
+    Header h;
+    uint32_t cmd;  ///< LayerCmd（不認得的略過、記一行 log）
+    uint32_t reason;  ///< StopSplit：DegradeReason；其餘 0
+    uint32_t seq;  ///< server 的序號（1 起）
+    uint32_t reserved;
+    char detail[32];  ///< 給 log 的說明，不保證有結尾的 NUL
+  };
+
+  static_assert(sizeof(LayerCommand) == 64, "LayerCommand 是 64 bytes");
   static_assert(sizeof(Header) == 16, "Header 是 16 bytes，magic／version 的位置永遠不變");
   static_assert(offsetof(Header, version) == 4, "version 的偏移永遠不變");
   static_assert(sizeof(Hello) == 64, "Hello 是 64 bytes");
@@ -339,6 +362,8 @@ namespace viple_vr_ipc {
     /// 報一次「draw 真的有沒有分到單眼」（欄位的意義見 make_split_stats）。server 看它判斷一卡一眼名義上成立、實際上兩張卡都在
     /// 畫兩眼（例：認不出眼睛陣列，每個 draw 都送兩張卡）。版面不變、kVersion 不變；舊 server 只記一行 log
     SplitStats = 4,
+    /// §DUAL-VERIFY（2026-12-17）：只走 LayerReport。一次「兩張卡各畫一份右眼」核對的結果（欄位見 make_verify_result）
+    VerifyResult = 5,
   };
 
   inline LayerReport make_layer_report(LayerState state, DegradeReason reason, uint32_t pid, const char *detail) {
@@ -372,6 +397,62 @@ namespace viple_vr_ipc {
     if (split_permille) *split_permille = s > 1000 ? 1000u : s;
     if (one_gpu_permille) *one_gpu_permille = o > 1000 ? 1000u : o;
     if (draws_per_frame) *draws_per_frame = m.reserved;
+  }
+
+  /// 一次核對的結論。只有 SecondWrong 代表分眼真的有問題：兩張卡不一樣時，也可能是平常沒畫右眼的第一張卡缺東西
+  enum class VerifyOutcome : uint32_t {
+    Unknown = 0,
+    Same = 1,  ///< 兩張卡畫的右眼一樣
+    Converged = 2,  ///< 一開始不一樣，第一張卡追上之後就一樣（TAA 的歷史、自動曝光）
+    SecondWrong = 3,  ///< 追不上，而且第二張卡那份明顯比較不像左眼：第二張卡畫錯
+    FirstStale = 4,  ///< 追不上，但第一張卡那份比較不像左眼：是第一張卡缺內容，不是分眼的錯
+    Unsure = 5,  ///< 追不上，分不出誰對：只記 log
+    NotPossible = 6,  ///< 這款遊戲或這個時候沒辦法核對
+  };
+
+  inline const char *verify_outcome_name(uint32_t o) {
+    switch ((VerifyOutcome) o) {
+      case VerifyOutcome::Same: return "same";
+      case VerifyOutcome::Converged: return "converged";
+      case VerifyOutcome::SecondWrong: return "second GPU wrong";
+      case VerifyOutcome::FirstStale: return "first GPU stale";
+      case VerifyOutcome::Unsure: return "unsure";
+      case VerifyOutcome::NotPossible: return "not possible";
+      default: return "unknown";
+    }
+  }
+
+  /// §DUAL-VERIFY：VerifyResult 的欄位。reason 低 16 位＝VerifyOutcome、高 16 位＝最不一樣那一塊的平均差（0～255）；
+  /// reserved 低 16 位＝不一樣的塊佔全部的千分比、高 16 位＝這次核對用了幾幀；detail＝給 log 的數字
+  inline LayerReport make_verify_result(uint32_t pid, VerifyOutcome outcome, uint32_t worst_block, uint32_t bad_permille, uint32_t frames, const char *detail) {
+    LayerReport m = make_layer_report(LayerState::VerifyResult, DegradeReason::Unknown, pid, detail);
+    m.reason = ((uint32_t) outcome & 0xffffu) | ((worst_block > 255 ? 255u : worst_block) << 16);
+    m.reserved = (bad_permille > 1000 ? 1000u : bad_permille) | ((frames > 65535 ? 65535u : frames) << 16);
+    return m;
+  }
+
+  inline void verify_result_fields(const LayerReport &m, uint32_t *outcome, uint32_t *worst_block, uint32_t *bad_permille, uint32_t *frames) {
+    if (outcome) *outcome = m.reason & 0xffffu;
+    if (worst_block) *worst_block = m.reason >> 16;
+    if (bad_permille) *bad_permille = m.reserved & 0xffffu;
+    if (frames) *frames = m.reserved >> 16;
+  }
+
+  inline LayerCommand make_layer_command(LayerCmd cmd, DegradeReason reason, uint32_t seq, const char *detail) {
+    LayerCommand m {};
+    m.h = make_header(MsgType::LayerCommand, sizeof(LayerCommand));
+    m.cmd = (uint32_t) cmd;
+    m.reason = (uint32_t) reason;
+    m.seq = seq;
+    copy_str(m.detail, sizeof(m.detail), detail);
+    return m;
+  }
+
+  inline Decode decode_layer_command(const void *bytes, size_t size, LayerCommand &out, uint16_t *peer_version = nullptr) {
+    const Decode d = decode_header(bytes, size, MsgType::LayerCommand, sizeof(LayerCommand), peer_version);
+    if (d != Decode::Ok) return d;
+    std::memcpy(&out, bytes, sizeof(out));
+    return Decode::Ok;
   }
 
   struct LayerInfo {

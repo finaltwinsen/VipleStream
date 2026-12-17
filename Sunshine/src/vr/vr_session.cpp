@@ -1115,6 +1115,7 @@ namespace vr {
       st.clkOffsetJitterUs = 0xFFFFFFFFu;
     }
     st.staleCount = 0;
+    st.splitPermille = 0xFFFF;  // §VR-HUD：0 是「分工 0%」，不知道要寫 0xFFFF；其餘新欄位的 0 就是不知道
     queue_s2c(make_tlv(VIPLE_VR_S2C_STATS, &st, sizeof(st)), false);
   }
 
