@@ -13,7 +13,6 @@
 | **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64（Ubuntu 26.04 以上） | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z-android-arm.apk`（`com.piinsta`） | 側載 |
-| **VipleStream for Quest** | — | Meta Quest 3／3S | `VipleStream-Quest-X.Y.Z-android-arm64.apk`（`io.github.finaltwinsen.viplestream.quest`） | 側載 |
 | **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 個人 Flatpak |
 | **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
 
@@ -32,7 +31,7 @@
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
 1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。要轉發 Steam Controller 的話，請保持勾選 Steam Controller 轉發驅動：2.1.1 起 server 不會再自己安裝它（之後要補裝，可以再執行一次安裝程式、在安裝資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`，或設定 `sc_hid_auto_install = enabled`）。
-2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
+2. 在主機上開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。2.1.26 起，第一組帳密只能在主機本機建立，不能從其他裝置設定。沒有螢幕的主機，在安裝資料夾用系統管理員 PowerShell 執行一次 `.\viplestream-server.exe --creds <帳號> <密碼>`，再重新啟動服務。
 
 選用項目：
 
@@ -49,7 +48,7 @@ Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時�
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 ```
 
-安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
+安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`；2.1.26 起，第一組帳密只能在主機本機建立，或以執行 server 的使用者身分執行 `viplestream-server --creds <帳號> <密碼>`（之後重新啟動 server）。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
 
 2.1.1 起，server 只在擷取畫面的執行緒保留擷取需要的額外權限；安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
@@ -60,12 +59,11 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 | Windows | 執行 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`。 |
 | Linux x64（Ubuntu 26.04 以上） | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z-android-arm.apk` 並允許安裝（或用 `adb install -r`）。 |
-| Meta Quest 3／3S | 側載 `VipleStream-Quest-X.Y.Z-android-arm64.apk`，見[下方](#quest-zh)。 |
 | Steam Frame | 一個檔案，見下方。 |
 
 用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
-用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新。
+用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新；2.1.26 起它一定要有金鑰與 TLS 才會啟動（見[從外面連回家](usage.zh-TW.md#從外面連回家)）。
 
 <a id="antivirus-zh"></a>
 ### Windows 上被防毒軟體移走時
@@ -92,36 +90,6 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
 不要只用 `flatpak install` 裝 `.flatpak`。那樣只能用虛擬螢幕：Flatpak 一定會把程式放進獨立的行程 ID 沙盒，頭盔的 SteamVR 無法跟沙盒裡的程式合作，VipleStream 就會停用 VR 與影片。安裝程式會加一個啟動器，只拿掉這一項隔離（Flatpak 其他隔離不變），並開放 SteamVR 的存取。
 
 **更新：** 自動更新。安裝程式會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就用同樣方式執行新版的 `.run`。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --uninstall`，再從 Steam 收藏庫刪掉捷徑。
-
-<a id="quest-zh"></a>
-### Meta Quest 3／3S 頭盔（側載安裝）
-
-Quest 版是一個獨立的 app：`VipleStream-Quest-X.Y.Z-android-arm64.apk`，套件名稱
-`io.github.finaltwinsen.viplestream.quest`。它跟手機版（`com.piinsta`）的套件名稱不同，
-可以並存、資料各自獨立；兩者用同一把 release keystore 簽章，之後的 Quest 新版可以直接
-覆蓋升級 Quest 上的 app。
-
-1. **開啟開發人員模式。** 在手機的 Meta Horizon app 開 **選單 → 裝置**，選你的頭盔，進
-   **頭盔設定 → 開發人員模式**，打開它。頭盔要求重開就重開。
-2. **用 adb 安裝。** 頭盔用 USB 接到電腦，在頭盔裡允許 **USB 偵錯**，然後：
-   ```bash
-   adb install -r VipleStream-Quest-X.Y.Z-android-arm64.apk
-   ```
-   已經配對過無線 adb 的話也可以用（`adb connect <頭盔 IP>:5555`）。
-3. **或用 SideQuest 安裝。** 開 SideQuest，頭盔接 USB 並允許偵錯，把 APK 拖進 SideQuest
-   視窗（或按工具列的 **Install APK**）。
-4. **在頭盔裡開啟。** 頭盔的 **收藏庫** 打開搜尋／篩選，選 **未知的來源**（Unknown
-   Sources），啟動 **VipleStream**。它會直接進 VR 介面，接著就能配對主機、開 PC VR，
-   跟 Steam Frame 一樣。
-
-**更新：** 有新版時 VR 介面會顯示更新提示。按 **更新** 之後，app 會從 GitHub 下載
-`VipleStream-Quest-X.Y.Z-android-arm64.apk`、用 release 提供的 SHA-256 驗證，再叫出
-Android 的安裝程式讓你確認。第一次要允許 VipleStream 安裝未知的應用程式。app 不會
-偷偷安裝，也不會自行解除安裝舊版。
-
-如果頭盔上現在是開發用的 **debug** 版，不要直接拿 release APK 覆蓋：簽章不同，
-`adb install -r` 會失敗。要換成 release 版得先解除安裝 debug 版，配對資料也會一起
-清掉；什麼時候換由你決定。
 
 <a id="manual-zh"></a>
 ### 手動安裝

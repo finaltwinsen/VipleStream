@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](steam_frame_usage.zh-TW.md)
 
-Part of the [VipleStream README](../README.md). Installing on the headset is in the README; building and debugging the headset client is in [`steam_frame_client.md`](steam_frame_client.md).
+Part of the [VipleStream README](../README.md). Installing on the headset is in [Install](install.md#steam-frame-headset); building and debugging the headset client is in [`steam_frame_client.md`](steam_frame_client.md).
 
 VipleStream opens in its own VR interface (laser pointer: trigger = click, grip = right click, B = back). There is no mode to pick: choose a host and you get one list with its games, **Desktop**, **SteamVR Home** and a **Video** tile. What you pick decides how it opens.
 
@@ -12,6 +12,8 @@ VipleStream opens in its own VR interface (laser pointer: trigger = click, grip 
 | A game that works both flat and in VR | Asks once, **Play in VR** or **Play on virtual screen**, and remembers the answer for that game. |
 | Any other game, or **Desktop** | Opens on a large virtual screen. |
 | **Video** | Flat, 3D side-by-side / top-bottom, 180° and 360° videos from the headset, a URL, folders shared by a paired PC (turn off with `media_share = disabled`), or YouTube through the built-in browser's **Play in VR**. Built-in file manager: new folder, copy, move and delete on the headset and, when the PC allows it (`media_write = enabled`), in the shared folders (drives shared with `media_dirs = *` stay read-only). |
+
+**When the host has gone to sleep (2.1.26+):** VipleStream says that it is offline and offers **Wake PC**; once the host is awake you are back in its game list. Wake-on-LAN has to be enabled on the host. A Windows host does not go to sleep while you watch its videos or browse its games.
 
 **Video controls:** A play/pause · B exit · trigger control bar · grip recentre · stick left/right ±10 s · stick up/down nearer/farther.
 
@@ -23,10 +25,11 @@ VipleStream opens in its own VR interface (laser pointer: trigger = click, grip 
 
 **Virtual keyboard and flat-screen streams (2.0.175+):** in a VR stream, hold **menu + grip on one hand for 1 second** to open a keyboard in front of you; point and pull the trigger to type on the host, and drag the white bar under it to move it. While it is open, controller buttons are not sent to the game. In a flat-screen stream on the headset the same two gestures as in VR work: both menu buttons for 2 seconds turns the controllers into an Xbox controller instead of a laser mouse, both thumbsticks for 1.5 seconds switches the steering wheel. Some racing games need their own input setting changed first (Assetto Corsa Competizione: Options → Controls → Driving control → gamepad). The **?** button in the toolbar lists every shortcut.
 
-**VR settings (2.0.122):**
-- **Sharper where you look (foveated streaming)** — Off / Small / Medium / Large. Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). Small is the default and draws the least headset power; a larger size keeps more detail away from where you look, at the cost of bandwidth, power and a little delay. Needs a 2.0.122 host.
+**VR settings:** from 2.1.26, VR runs at the headset's highest refresh rate (up to 144 Hz) by default.
+- **Sharper where you look (foveated streaming)** — Off / Small / Medium / Large. Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). Small is the default and draws the least headset power; a larger size keeps more detail away from where you look, at the cost of bandwidth, power and a little delay. From 2.1.26 a Windows host skips it when the game does not render more detail than the stream can carry, because it would only make the picture blurrier. Needs a 2.0.122 host.
 - **Frame rate** — Automatic (half rate while the network is unstable, back to full by itself), Full, Half, or Half with synthesized in-between frames.
-- **Dual-GPU VR acceleration (2.1.1)** — Automatic / On / Off. On a host with two NVIDIA cards, each eye is rendered and encoded on its own card: Automatic for the games on the list when the cards suit, On also for other games and cards of different speed, Off never. See [Dual-GPU VR acceleration](dual_gpu.md).
+- **Dual-GPU VR acceleration (2.1.1)** — Automatic / On / Off. On a host with two NVIDIA cards, each eye is rendered and encoded on its own card: Automatic for the games on the list when the cards suit, On also for other games and cards of different speed (games known not to suit two cards still use one), Off never. See [Dual-GPU VR acceleration](dual_gpu.md).
+- **Headset network during VR** — with the streaming adapter plugged in, the picture is sent over home Wi-Fi and the adapter at the same time (2.1.26+), and a link that gets bad is paused by itself. *Use the network test result* (default), *Always keep home Wi-Fi*, or *Pause home Wi-Fi while streaming* to use the adapter only.
 - **Test network** — streams a fixed clip from the host at rising resolutions, three ladders at 144 Hz (home Wi-Fi plus the adapter, adapter only, then home Wi-Fi plus the adapter again), and remembers whether to keep home Wi-Fi or use the adapter only. The host needs a test clip (`vr_netbench_clip`); none is shipped.
 - **Send the headset microphone to the PC** — your voice arrives on the host's *Steam Streaming Microphone* device; select it in the game or voice chat app.
 - **Recentre** — a SteamVR recentre (hold the Steam button) also re-places the VipleStream panels; in the VipleStream interface, hold the menu button for 1 second.

@@ -16,7 +16,7 @@ On the Steam Frame: **Settings → VR Streaming (Steam Frame) → Dual-GPU VR ac
 | Mode | What it does |
 |---|---|
 | **Automatic** (default) | Uses two cards when the host has two suitable cards and the game is on the list below. Goes back to one card if two cards turn out slower than one, do not really share the work, or run into a problem. |
-| **On** | Uses two cards whenever the host can, also for games that are not on the list and for two cards of different speed. Goes back to one card only on errors. If a session still has to use one card, the headset says why. |
+| **On** | Uses two cards whenever the host can, also for games that are not on the list and for two cards of different speed. Games marked "not suited to two cards" below still use one card. Goes back to one card only on errors. If a session still has to use one card, the headset says why. |
 | **Off** | Always one card. |
 
 On the host, the VR page of the web settings has:
@@ -27,17 +27,18 @@ On the host, the VR page of the web settings has:
 
 ## What it needs
 
-- **Two NVIDIA cards.** For "Automatic" each needs at least 4 GB of video memory, and the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock). "On" accepts any two NVIDIA cards. An integrated GPU plus one NVIDIA card does not count.
+- **Two NVIDIA cards.** For "Automatic" each needs at least 4 GB of video memory, and the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock). "On" accepts any two NVIDIA cards. From 2.1.26 each card also needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4); below that, two cards are not used, not even with "On". The VR page of the host's web settings shows the link of each card. An integrated GPU plus one NVIDIA card does not count.
 - **A VR game started through Steam**, streamed as HEVC (the default for VR).
 - **The Steam Frame** with the 2.1.1 client or newer.
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
-- **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games and Direct3D 11 games that use OpenXR directly. Games with anti-cheat, games that only use Direct3D 12, games that ship their own `d3d11.dll` or `dxgi.dll`, and Half-Life: Alyx always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
+- **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and from 2.1.26 Little Nightmares VR, which draws with Vulkan itself. Games with anti-cheat, games that only use Direct3D 12, games that ship their own `d3d11.dll` or `dxgi.dll`, and Half-Life: Alyx always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
 
 ## When it goes back to one card
 
 - **During a launch.** If the second card fails or gets too hot, or the game does not start or show a picture on two cards, the host closes the game and starts it again on one card in the same launch; the headset tells you. If the game stops splitting partway through, the first card takes over both eyes and the picture carries on.
 - **Slower than one card ("Automatic" only).** The host compares the frame rate on two cards with the one-card frame rate it has recorded for the same version of the game, and goes back to one card when two cards are slower or the work is not really shared. Until it has a one-card frame rate for that version, it keeps two cards.
 - **Windows, the game cannot run on VipleStream's runtime.** That launch ends with a message; start the game again and it runs through SteamVR.
+- **Not when the headset drops out (2.1.26+).** If the connection to the headset breaks, the game keeps running on two cards; reconnect within 60 seconds and you are back in the same game.
 - **It remembers.** The result is kept for each game and Steam build. The next launch skips what failed (on Windows, a game that failed on two cards then runs through SteamVR), and after the game updates the host tries the best way once more.
 - **Clearing.** The VR page of the host's web settings lists these games under **VR game compatibility**, with what works and what failed. **Clear** lets one game try every way again; **Clear all** does it for every game.
 
@@ -83,7 +84,7 @@ Games marked "not suited to two cards" use one card even with "On". The others c
 | GRIP: Combat Racing | 396900 | About 48 fps on two cards (short test only) | Runs on two cards, but at 36–48 fps it is slower than one card (70) |
 | Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not supported: always SteamVR on one card |
 | Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so it always uses SteamVR on one card |
-| HITMAN World of Assassination | 1659040 | Cannot start in VR on a Linux host | Has to be switched to VR inside the game; the test did not get into VR |
+| HITMAN World of Assassination | 1659040 | Cannot start in VR on a Linux host | First waits on the host's desktop for Enter and for you to accept the privacy policy, which the headset does not show; after that it has to be switched to VR inside the game, which we have not tested |
 | Assetto Corsa | 244210 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 | CarX Drift Racing Online | 635260 | No VR picture in the test | Has to be switched to VR inside the game; the test did not get into VR |
 | PixARK | 593600 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
@@ -107,7 +108,7 @@ With one card the same card also encodes both eyes, and the stream did not keep 
 - Moss and Moss: Book II, which draw both eyes into one side-by-side picture, now split across the two cards as well. On an emulated headset: Moss about 72 fps on one card and 102–107 on two; Moss: Book II about 62 on one card and about 107 on two (2026-12-09 and 12-10).
 - In sessions on two cards, the game's own window on the host desktop, which nobody in the headset sees, is refreshed 30 times a second instead of at the game's frame rate: about 9% more frames in Toy Trains (125 → 136.5 fps) and 11% in Moss: Book II (96 → 107 fps).
 
-Test hosts, for reference. Linux: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, local network; the 2026-12-08 table with server 2.0.492 and headset client 2.0.493, the later numbers and the game tests with development builds of 2.1.1. Windows: GeForce RTX 5060 Ti and GeForce GTX 1660 Ti, development builds of 2.1.1, a real headset on the local network.
+Test hosts, for reference. Linux: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, local network; the 2026-12-08 table with server 2.0.492 and headset client 2.0.493, the later numbers in this section with development builds of 2.1.1. Windows: GeForce RTX 5060 Ti and GeForce GTX 1660 Ti, local network. The builds and headsets used for the game tests are given under [Games we have tested](#games-we-have-tested).
 
 ## What the host changes during a session
 

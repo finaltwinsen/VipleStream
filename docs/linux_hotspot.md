@@ -9,14 +9,14 @@ Steam Frame 頭盔可以一邊連家用 Wi-Fi、一邊開 6 GHz 熱點。host �
   插上就是一張普通的 Wi-Fi 網卡（可以連 6 GHz）。不必另外裝驅動。
 - 其他無線網卡也可以，條件是：
   - 支援熱點所在的頻段。頭盔熱點預設是 6 GHz，要 Wi-Fi 6E 以上的網卡（例如 Intel AX200 **沒有** 6 GHz，連不上；AX210 有）；
-  - 閒著，或者（2.1.14 起，§HOTSPOT-BORROW）連著別的網路但 client 不走這張卡——見第 2 節「借用」。
+  - 閒著，或者（2.1.26 起，§HOTSPOT-BORROW）連著別的網路但 client 不走這張卡——見第 2 節「借用」。
 
 ## 2. 什麼時候會做、做了什麼
 
 - 條件：`vr_hotspot_autoconnect`（網頁設定，預設開）＋頭盔在這一場送了熱點資訊（VR 場次，或宣告 HOTSPOT_FLAT 的平面場次）
   ＋client 不是經 Tailscale 從外面連進來。不加環境變數、不另設開關。
 - 挑網卡：「閒著」的無線網卡（NetworkManager 的 `DISCONNECTED`）優先；同時有好幾張時 Valve 適配器優先。有線網卡不動。
-- **借用（§HOTSPOT-BORROW，2.1.14 起，網頁設定「借用已連線的 Wi-Fi 網卡加入頭盔熱點」＝`vr_hotspot_borrow_wifi`，預設開）**：
+- **借用（§HOTSPOT-BORROW，2.1.26 起，網頁設定「借用已連線的 Wi-Fi 網卡加入頭盔熱點」＝`vr_hotspot_borrow_wifi`，預設開）**：
   沒有閒著的無線網卡時，**連著別的網路的那張也拿來用**（例如原本連家用 Wi-Fi 的 wlan0），條件是：
   - 這一場 client 的路徑**不在這張卡上**：server 在 `/launch`、`/resume` 記下 client 連進來的本機位址與 client 位址，
     借用前找出「那個本機位址所在的網卡」與「路由到 client 的出口網卡」，這張卡是其中之一就**絕對不借**；
@@ -68,7 +68,7 @@ Steam Frame 頭盔可以一邊連家用 Wi-Fi、一邊開 6 GHz 熱點。host �
 `[VIPLE-VR-HOTSPOT] NetworkManager does not allow this server to add and activate a connection ...`，回報 `UNSUPPORTED`，場次照常單路。
 server 程式本身**不會**改 polkit 或 sudo 設定。
 
-**.deb 會自動裝規則（2.1.14 起，使用者決定）**：套件把規則放在資源目錄（.deb 是 `/usr/share/sunshine/polkit/50-viplestream-server-hotspot.rules`），
+**.deb 會自動裝規則（2.1.26 起，使用者決定）**：套件把規則放在資源目錄（.deb 是 `/usr/share/sunshine/polkit/50-viplestream-server-hotspot.rules`），
 postinst 複製到 `/etc/polkit-1/rules.d/50-viplestream-server-hotspot.rules`，移除套件（`remove`／`purge`；升級不算）時 postrm 刪掉
 （只刪帶 `VIPLESTREAM-PKG-HOTSPOT` 標記的這一份，不碰使用者自己寫的規則）。範圍只限 server 的 system unit
 （`viplestream-server-kms.service`、`viplestream-server.service`）與 NetworkManager 的兩個動作，不看使用者名稱：

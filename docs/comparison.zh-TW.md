@@ -11,9 +11,9 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **原始碼／授權** | 開源 GPL-3.0、自架 | 封閉、需要 Steam 帳號 | 開源 GPL-3.0 |
 | **主機系統** | Windows（2D＋VR）、Linux（2D；VR 自 2.1.1 起） | 2D：Windows、macOS、Linux<br>串流到 Steam Frame 的 VR：Windows（桌機 Linux 官方說「尚未完整支援」） | Windows、Linux、macOS 15 以上 |
 | **用戶端** | Windows、Linux x64、Android 9 以上、Steam Frame | Steam Link app：Windows、macOS、Linux、Android（含電視）、iOS／Apple TV／Vision Pro、樹莓派、Meta Quest；Steam Frame | 平台很多（含 iOS、Apple TV、Chromebook、樹莓派） |
-| **Steam Frame 的 PC VR** | ✓ 自帶 SteamVR driver | ✓ | — |
+| **Steam Frame 的 PC VR** | ✓ Windows 主機：自帶 SteamVR driver；Linux 主機（2.1.1 起）：自帶 OpenXR runtime | ✓ | — |
 | **眼動注視點編碼** | ✓ | ✓ | — |
-| **雙顯卡 VR 加速** | ✓ Windows 與 Linux 主機有兩張 NVIDIA 顯示卡時，每隻眼睛各用一張卡算圖與編碼。兩張卡同型號或速度相近時，「自動」對[清單上的遊戲](dual_gpu.zh-TW.md)使用；「啟用」也會試其他遊戲與速度不同的兩張卡。2.1.1 起 | — | — |
+| **雙顯卡 VR 加速** | ✓ Windows 與 Linux 主機有兩張 NVIDIA 顯示卡時，每隻眼睛各用一張卡算圖與編碼。兩張卡同型號或速度相近時，「自動」對[清單上的遊戲](dual_gpu.zh-TW.md)使用；「啟用」也會試其他遊戲與速度不同的兩張卡，已知不適合兩張卡的遊戲除外。2.1.1 起 | — | — |
 | **串流任何程式或整個桌面** | ✓ | ✓ | ✓ |
 | **外網免轉送連接埠、免 VPN** | ✓ 中繼＋UDP 打洞，認得 Tailscale | ✓ 2D（遠端暢玩）；VR 只在家用網路（官方沒有外網 VR） | 要轉送連接埠、UPnP 或 VPN |
 | **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 主機、電腦版與 Steam Frame 用戶端），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
