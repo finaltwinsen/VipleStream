@@ -31,7 +31,7 @@
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
 1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。要轉發 Steam Controller 的話，請保持勾選 Steam Controller 轉發驅動：2.1.1 起 server 不會再自己安裝它（之後要補裝，可以再執行一次安裝程式、在安裝資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`，或設定 `sc_hid_auto_install = enabled`）。
-2. 在主機上開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。2.1.26 起，第一組帳密只能在主機本機建立，不能從其他裝置設定。沒有螢幕的主機，在安裝資料夾用系統管理員 PowerShell 執行一次 `.\viplestream-server.exe --creds <帳號> <密碼>`，再重新啟動服務。
+2. 在主機上開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。2.1.27 起，第一組帳密只能在主機本機建立，不能從其他裝置設定。沒有螢幕的主機，在安裝資料夾用系統管理員 PowerShell 執行一次 `.\viplestream-server.exe --creds <帳號> <密碼>`，再重新啟動服務。
 
 選用項目：
 
@@ -48,7 +48,7 @@ Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時�
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 ```
 
-安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`；2.1.26 起，第一組帳密只能在主機本機建立，或以執行 server 的使用者身分執行 `viplestream-server --creds <帳號> <密碼>`（之後重新啟動 server）。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
+安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`；2.1.27 起，第一組帳密只能在主機本機建立，或以執行 server 的使用者身分執行 `viplestream-server --creds <帳號> <密碼>`（之後重新啟動 server）。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
 
 2.1.1 起，server 只在擷取畫面的執行緒保留擷取需要的額外權限；安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
@@ -63,7 +63,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
-用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新；2.1.26 起它一定要有金鑰與 TLS 才會啟動（見[從外面連回家](usage.zh-TW.md#從外面連回家)）。
+用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新；2.1.27 起它一定要有金鑰與 TLS 才會啟動（見[從外面連回家](usage.zh-TW.md#從外面連回家)）。
 
 <a id="antivirus-zh"></a>
 ### Windows 上被防毒軟體移走時

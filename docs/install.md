@@ -31,7 +31,7 @@ The **host** is the PC that runs your games; every device you play on is a **cli
 Windows 10/11 with an NVIDIA, AMD or Intel GPU that has a hardware video encoder.
 
 1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Keep the Steam Controller driver ticked if you will forward a Steam Controller: from 2.1.1 the server no longer installs it by itself (run the installer again, run `.\Install-VipleSCHid.ps1` from the install folder in an Administrator PowerShell, or set `sc_hid_auto_install = enabled`).
-2. On the host itself, open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login. From 2.1.26 the first login can only be created on the host computer, not from another device. For a host without a screen, run `.\viplestream-server.exe --creds <user> <password>` once from the install folder in an Administrator PowerShell, then restart the service.
+2. On the host itself, open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login. From 2.1.27 the first login can only be created on the host computer, not from another device. For a host without a screen, run `.\viplestream-server.exe --creds <user> <password>` once from the install folder in an Administrator PowerShell, then restart the service.
 
 Optional extras:
 
@@ -48,7 +48,7 @@ Ubuntu 26.04 x64. Flat streaming, and from 2.1.1 PC VR to the Steam Frame when t
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 ```
 
-The package enables a systemd user service for the installing user, and enables lingering; the unit is tied to the graphical session, so the server starts once that user is logged into a desktop session. The Web UI is at `https://localhost:47990`; from 2.1.26 the first login can only be created on the host itself, or with `viplestream-server --creds <user> <password>`, run as the user the server runs as (restart the server afterwards). On a headless GNOME/Wayland host, set `capture = kms`.
+The package enables a systemd user service for the installing user, and enables lingering; the unit is tied to the graphical session, so the server starts once that user is logged into a desktop session. The Web UI is at `https://localhost:47990`; from 2.1.27 the first login can only be created on the host itself, or with `viplestream-server --creds <user> <password>`, run as the user the server runs as (restart the server afterwards). On a headless GNOME/Wayland host, set `capture = kms`.
 
 From 2.1.1 the server keeps the extra permission that screen capture needs only on its capture thread; the package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
 
@@ -63,7 +63,7 @@ From 2.1.1 the server keeps the extra permission that screen capture needs only 
 
 Clients update themselves by default: on Windows and Linux (the `.deb` and the AppImage) they download, verify and install a new version when they start (never during a stream; the `.deb` asks for an administrator password to install it); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
 
-Update the clients together with the host. From 2.1.1 a host only accepts requests that come through a relay server when they are signed by a paired client, so older clients can still see the host through a relay but cannot start a stream. If you run your own relay server, update `relay_server.py` too; from 2.1.26 it only starts with a key and TLS (see [Playing from outside](usage.md#playing-from-outside)).
+Update the clients together with the host. From 2.1.1 a host only accepts requests that come through a relay server when they are signed by a paired client, so older clients can still see the host through a relay but cannot start a stream. If you run your own relay server, update `relay_server.py` too; from 2.1.27 it only starts with a key and TLS (see [Playing from outside](usage.md#playing-from-outside)).
 
 <a id="antivirus-en"></a>
 ### If antivirus removes VipleStream on Windows
