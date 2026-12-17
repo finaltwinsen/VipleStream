@@ -173,7 +173,7 @@
 - [ ] **影片自動調整畫質（§MEDIA-QUALITY／§MEDIA-XCODE，2.1.29）**：client 緩衝加大到約 2 分鐘（暫停照樣下載）、「畫質：自動／原始畫質」；自動在緩衝不到 10 秒且往下掉時改播主機轉檔串流（實測速度 × 0.8），夠快再換回原檔；原始畫質提示「先暫停約 X 分鐘就能一路看完」。
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
-  `docs/third_party/patches/sunshine-simple-web-server.patch` 已跟程式對不上（這次之前就過時，這次又加了 `set_timeout`），要從上游 546895a 重新產生。
+  `docs/third_party/patches/sunshine-simple-web-server.patch` 已從上游 546895a 重新產生（含 `set_timeout`），套回上游與目前檔案逐位元一致。
 
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 
