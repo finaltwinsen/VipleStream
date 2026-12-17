@@ -487,7 +487,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
-| 升級 Windows VR 第三方隨附檔（DXVK／OpenComposite／OpenXR 標頭） | 只改 `Sunshine/tools/win_vr/vr_pkg_pins.json` 與 `docs/third_party/inventory.json`；若改 OpenComposite 上游或 patch，同步以 `Export-OpenCompositeSource.ps1` 重產對應原始碼包並上傳對應 tag |
+| 升級 Windows VR 第三方隨附檔（DXVK／OpenComposite／OpenXR 標頭） | 只改 `Sunshine/tools/win_vr/vr_pkg_pins.json` 與 `docs/third_party/inventory.json`；若改 OpenComposite 上游或 patch，同步以 `Export-OpenCompositeSource.ps1` 重產對應原始碼包（`-OutFile` 的檔名加上版號，例如 `opencomposite-cff07db75c48-source-2.1.27.tar.gz`）並上傳對應 tag；舊的包對應舊版 server，保留不刪，tag 說明寫明哪個包對應哪一版 |
 | 新的子專案要同步版號 | `build-tools\version.ps1` 的 `Propagate-Version` 新增 block，並更新 `docs/versioning.md` §2 的表格 |
 | 新的建置目標（如 iOS） | 建立 `build_ios.cmd`，呼叫 `build-tools\version.ps1 propagate` + 實際建置 |
 | Linux AppImage／`.deb` 的內容 | `moonlight-qt/scripts/build-appimage-native.sh`（linuxdeploy 參數）／`Sunshine/cmake/packaging/linux.cmake` |
