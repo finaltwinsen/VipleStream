@@ -2195,7 +2195,8 @@ namespace quic_server {
         picoquic_tp_max_datagram_frame_size, 65535);
     picoquic_set_default_multipath_option(_quic, 1);
     // §HOTSPOT-FLAT：預設的 initial_max_path_id 是 2（client 最多開 3 個 path ID）。頭盔在家時 wlan0 一條、Tailscale 介面
-    // 兩條就用完，熱點那條被擋（client 端 PATH_ID_BLOCKED）。提高到 4；下面的路徑統計陣列是 8 格
+    // 兩條就用完，熱點那條被擋（client 端 PATH_ID_BLOCKED）。提高到 4；下面的路徑統計陣列是 8 格。
+    // 這個值和 client 的 QUIC_INITIAL_MAX_PATH_ID（QuicTransport.c，§Q-PATH-BUDGET）必須相同
     picoquic_set_default_tp_value(_quic, picoquic_tp_initial_max_path_id, 4);
 
     // §M.2 (2026-06-16) — 設定 QUIC idle timeout。未設定時 picoquic 預設

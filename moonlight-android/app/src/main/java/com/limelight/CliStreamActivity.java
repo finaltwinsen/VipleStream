@@ -126,6 +126,11 @@ public class CliStreamActivity extends Activity {
             showError("CLI: no paired computer found for host '" + host + "'");
             return;
         }
+        // 資料庫裡沒有 activeAddress（平常由清單頁輪詢填）。指定的位址對得到就用它：從外面連回家時，
+        // 照預設順序會先挑到家裡的區網位址而連不上
+        if (computer.activeAddress == null) {
+            computer.activeAddress = findAddressByHost(computer, host);
+        }
 
         if (computer.serverCert == null) {
             showError("CLI: computer '" + computer.name + "' has no server certificate (not paired?)");
@@ -390,6 +395,14 @@ public class CliStreamActivity extends Activity {
             }
         }
         return dbManager.getComputerByName(host);
+    }
+
+    private static ComputerDetails.AddressTuple findAddressByHost(ComputerDetails c, String host) {
+        ComputerDetails.AddressTuple[] known = {c.localAddress, c.remoteAddress, c.manualAddress, c.ipv6Address};
+        for (ComputerDetails.AddressTuple addr : known) {
+            if (addr != null && host.equals(addr.address)) return addr;
+        }
+        return null;
     }
 
     private boolean matchesHost(ComputerDetails c, String host) {

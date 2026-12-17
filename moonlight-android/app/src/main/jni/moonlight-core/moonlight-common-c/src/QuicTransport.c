@@ -47,6 +47,22 @@
 #define RECOVERY_POLL_INTERVAL_S 10       // §Q.path-recovery: seconds between recovery checks
 #define RECOVERY_INITIAL_DELAY_S 30       // §Q.path-recovery: let Phase B finish before first check
 
+// §Q-PATH-BUDGET：每條連線最多建幾條新路徑。picoquic 處理「MAX_PATH_ID 已被確認」時少跳過 frame type，
+// 框裡的值等於 0x19（RETIRE_CONNECTION_ID 的 type）就會把 path 0 正在用的 CID 釋放掉，之後主路徑的 ACK 對方全部解不開，
+// 影像停約 30 秒。值＝已刪除的路徑數＋initial_max_path_id，所以第 21 次刪除必中。我們的 picoquic 已修，但對端可能是
+// 舊版、Android 連結的是較早的預編檔，所以 client 這裡把路徑數壓在碰不到的範圍。改 QUIC_INITIAL_MAX_PATH_ID 時
+// quic_server.cpp 的同一個設定要一起改（兩端的值都跟著刪除數走）
+#define QUIC_INITIAL_MAX_PATH_ID 4
+#define QUIC_MAX_NEW_PATHS (0x19 - QUIC_INITIAL_MAX_PATH_ID - 1)
+
+// §Q-DEAD-IF：反覆建不起來的網卡要退避。這條連線裡從沒收到過封包的：10、20、40、80、160 秒後各再試一次，之後停到
+// 網卡或位址改變；曾經通過的：第一次馬上重建，之後 10、20、40、60 秒，不停用
+#define DEAD_IF_RETRY_BASE_S  10
+#define DEAD_IF_MAX_TRIES     5
+#define DEAD_IF_LIVE_MAX_S    60
+#define DEAD_IF_FORGET_S      300   // 隔這麼久才又斷一次，當成新的事件重新計數
+#define QUIC_MAX_DEAD_IFS     16
+
 // §Q-MP-STANDBY: 延遲路徑降級閾值。
 // 如果新路徑的 ICMP RTT（Phase B 階段測得）超過 path 0 的 RTT 加
 // 此閾值，path_available callback 不會把它升級為 available，而是
@@ -278,6 +294,20 @@ typedef struct _QUIC_TRANSPORT_CTX {
     // initial cnx path created by create_cnx; subsequent probes get
     // ids 1, 2, 3... in the order they're probed.
     uint64_t nextPicoquicPathId;
+    bool pathBudgetLogged;   // §Q-PATH-BUDGET：用完時每條連線只記一行
+
+    // §Q-DEAD-IF：各（網卡＋本機位址＋peer）建路徑失敗的紀錄。只有復原執行緒讀寫（quicConnect 在它啟動前清空）
+    struct {
+        int ifIndex;
+        struct sockaddr_storage localAddr;
+        struct sockaddr_storage peer;
+        int lastDeadId;        // 已經計過的那條 subflow
+        int fails;
+        bool everRecv;         // 這條連線裡這張網卡收到過封包
+        uint64_t lastDeathUs;
+        uint64_t nextTryUs;    // UINT64_MAX＝停到網卡或位址改變
+    } deadIfs[QUIC_MAX_DEAD_IFS];
+    int deadIfCount;
 
     // §Q-MP-FAILBACK: failover 時記錄被升級的 standby subflow slot index。
     // -1 = 沒有 failover 進行中。當原 primary（slot 0）恢復時，用此
@@ -793,7 +823,7 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     picoquic_set_default_multipath_option(g_ctx.quic, 1);
     // §HOTSPOT-FLAT：picoquic 開多路徑時把 initial_max_path_id 設成 2（最多 3 個 path ID）。頭盔在家時 wlan0 一條、
     // Tailscale 介面兩條就用完，熱點那條落得 PATH_ID_BLOCKED（1088）。兩端都提高到 4；對端是舊版時仍是它的 2
-    picoquic_set_default_tp_value(g_ctx.quic, picoquic_tp_initial_max_path_id, 4);
+    picoquic_set_default_tp_value(g_ctx.quic, picoquic_tp_initial_max_path_id, QUIC_INITIAL_MAX_PATH_ID);
     // §Q-MP-FIX 2026-05-24: 必須啟用 path callbacks，否則
     // picoquic_callback_path_available / path_suspended / path_deleted
     // 永遠不會觸發。picoquic 預設 are_path_callbacks_enabled=0。
@@ -884,6 +914,8 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     // Path 0 (the initial cnx path) belongs to the first subflow that we
     // bind via quicAddSubflow — we account for that in nextPicoquicPathId.
     g_ctx.nextPicoquicPathId = 0;
+    g_ctx.pathBudgetLogged = false;
+    g_ctx.deadIfCount = 0;
     g_ctx.lastHealthCheck = currentTime;
     g_ctx.lastStatsUpdate = currentTime;
     g_ctx.lastPathRecheck = currentTime;  // 避免 IO thread 立刻觸發重掃，
@@ -1103,7 +1135,7 @@ int quicServerStart(unsigned short port, const char* certPath,
     picoquic_set_default_multipath_option(g_ctx.quic, 1);
     // §HOTSPOT-FLAT：picoquic 開多路徑時把 initial_max_path_id 設成 2（最多 3 個 path ID）。頭盔在家時 wlan0 一條、
     // Tailscale 介面兩條就用完，熱點那條落得 PATH_ID_BLOCKED（1088）。兩端都提高到 4；對端是舊版時仍是它的 2
-    picoquic_set_default_tp_value(g_ctx.quic, picoquic_tp_initial_max_path_id, 4);
+    picoquic_set_default_tp_value(g_ctx.quic, picoquic_tp_initial_max_path_id, QUIC_INITIAL_MAX_PATH_ID);
     picoquic_enable_path_callbacks_default(g_ctx.quic, 1);
     quicApplyCongestionAlgo(g_ctx.quic);
 
@@ -1454,6 +1486,26 @@ static bool quicLinuxIfHasRoute(const char* ifname, uint32_t peerNet) {
 }
 #endif
 
+// §Q-PATH-BUDGET：這條連線的新路徑額度用完了沒有。只計成功建立的路徑（nextPicoquicPathId）。
+// path 0 已經刪掉的連線不設限：會被誤放的只有 path 0 的 CID，那時兩端都已經清掉它了
+static bool quicPathBudgetSpent(void) {
+    bool path0Alive = false;
+    if (g_ctx.subflowCount == 0 || g_ctx.nextPicoquicPathId < QUIC_MAX_NEW_PATHS)
+        return false;
+    for (int i = 0; i < g_ctx.subflowCount; i++) {
+        if (g_ctx.subflows[i].picoquicPathId == 0 && !g_ctx.subflows[i].picoquicDeleted)
+            path0Alive = true;
+    }
+    if (!path0Alive)
+        return false;
+    if (!g_ctx.pathBudgetLogged) {
+        g_ctx.pathBudgetLogged = true;
+        Limelog("[VIPLE-MPQUIC] §Q-PATH-BUDGET: %d extra paths used on this connection; "
+                "no new backup paths while the first path is alive\n", QUIC_MAX_NEW_PATHS);
+    }
+    return true;
+}
+
 int quicAddSubflowEx(int interfaceIndex,
                      const char* interfaceName,
                      int interfaceType,
@@ -1466,6 +1518,8 @@ int quicAddSubflowEx(int interfaceIndex,
     unsigned int icmpRtt = 0;  // §Q-MP-STANDBY: 記錄 ICMP RTT 供 standby 判斷
 
     if (!g_ctx.cnx)
+        return -1;
+    if (quicPathBudgetSpent())
         return -1;
 
     // §Q.link-local: WiFi enabled 但未連接 AP 時，Windows 分配 APIPA
@@ -1691,6 +1745,13 @@ int quicAddSubflowEx(int interfaceIndex,
     // 和 IO thread 互斥。
     PltLockMutex(&g_ctx.picoquicMutex);
 
+    // 上面的探測在鎖外，期間可能有別的執行緒用掉最後的額度
+    if (quicPathBudgetSpent()) {
+        PltUnlockMutex(&g_ctx.picoquicMutex);
+        closeSocket(sock);
+        return -1;
+    }
+
     sf = &g_ctx.subflows[slotIdx];
     memset(sf, 0, sizeof(*sf));
     sf->id = g_ctx.nextSubflowId++;
@@ -1726,6 +1787,7 @@ int quicAddSubflowEx(int interfaceIndex,
             // 不到封包。標回 deleted＋INVALID_SOCKET，slot 保持可回收。
             sf->sock = INVALID_SOCKET;
             sf->picoquicDeleted = true;
+            sf->peerUsedLen = 0;  // §Q-DEAD-IF：沒有真的建成，不要被記成一次路徑死亡
             PltUnlockMutex(&g_ctx.picoquicMutex);
             return -1;
         }
@@ -3213,6 +3275,111 @@ static bool quicSamePeer(const struct sockaddr_storage* a, const struct sockaddr
     return false;
 }
 
+// 只比位址、不比埠（subflow 的本機位址可能帶埠，網卡列舉的沒有）
+static bool quicSameIp(const struct sockaddr_storage* a, const struct sockaddr_storage* b) {
+    if (a->ss_family != b->ss_family)
+        return false;
+    if (a->ss_family == AF_INET)
+        return ((const struct sockaddr_in*)a)->sin_addr.s_addr == ((const struct sockaddr_in*)b)->sin_addr.s_addr;
+    if (a->ss_family == AF_INET6)
+        return memcmp(&((const struct sockaddr_in6*)a)->sin6_addr, &((const struct sockaddr_in6*)b)->sin6_addr, 16) == 0;
+    return false;
+}
+
+// §Q-DEAD-IF：把這一輪看到的死路徑記到帳上，每個（網卡＋本機位址＋peer）一筆。要在建立任何新路徑之前整批做完：
+// 建立時會回收死 slot，晚一步就看不到那次失敗。例：手機同時有行動網路與 Tailscale、主機位址是 100.x 時，行動網路有
+// 預設路由但到不了主機，原本每 10 秒建一條、2.5 秒後死一條
+static void quicNoteDeadPaths(void) {
+    uint64_t now = picoquic_current_time();
+
+    PltLockMutex(&g_ctx.picoquicMutex);
+    for (int s = 0; s < g_ctx.subflowCount; s++) {
+        const QUIC_SUBFLOW* sf = &g_ctx.subflows[s];
+        if (!sf->picoquicDeleted || sf->peerUsedLen == 0)
+            continue;
+        // 同一組可能有好幾個死 slot：只用編號最大的那個計次，收過包的記號則全部合計
+        bool newest = true, recv = sf->pktsRecv > 0;
+        for (int j = 0; j < g_ctx.subflowCount; j++) {
+            const QUIC_SUBFLOW* o = &g_ctx.subflows[j];
+            if (j == s || !o->picoquicDeleted || o->interfaceIndex != sf->interfaceIndex ||
+                !quicSamePeer(&o->peerUsed, &sf->peerUsed) || !quicSameIp(&o->localAddr, &sf->localAddr))
+                continue;
+            if (o->id > sf->id)
+                newest = false;
+            if (o->pktsRecv > 0)
+                recv = true;
+        }
+        if (!newest)
+            continue;
+
+        int e = 0, oldest = 0;
+        for (; e < g_ctx.deadIfCount; e++) {
+            if (g_ctx.deadIfs[e].ifIndex == sf->interfaceIndex &&
+                quicSamePeer(&g_ctx.deadIfs[e].peer, &sf->peerUsed) &&
+                quicSameIp(&g_ctx.deadIfs[e].localAddr, &sf->localAddr))
+                break;
+            if (g_ctx.deadIfs[e].lastDeathUs < g_ctx.deadIfs[oldest].lastDeathUs)
+                oldest = e;
+        }
+        if (e == g_ctx.deadIfCount) {
+            if (g_ctx.deadIfCount < QUIC_MAX_DEAD_IFS)
+                g_ctx.deadIfCount++;
+            else
+                e = oldest;
+            memset(&g_ctx.deadIfs[e], 0, sizeof(g_ctx.deadIfs[e]));
+            g_ctx.deadIfs[e].ifIndex = sf->interfaceIndex;
+            g_ctx.deadIfs[e].localAddr = sf->localAddr;
+            g_ctx.deadIfs[e].peer = sf->peerUsed;
+            g_ctx.deadIfs[e].lastDeadId = -1;
+        }
+        if (recv)
+            g_ctx.deadIfs[e].everRecv = true;
+        if (sf->id <= g_ctx.deadIfs[e].lastDeadId)
+            continue;
+
+        if (g_ctx.deadIfs[e].lastDeathUs != 0 &&
+            now - g_ctx.deadIfs[e].lastDeathUs > (uint64_t)DEAD_IF_FORGET_S * 1000000)
+            g_ctx.deadIfs[e].fails = 0;
+        g_ctx.deadIfs[e].lastDeadId = sf->id;
+        g_ctx.deadIfs[e].lastDeathUs = now;
+        g_ctx.deadIfs[e].fails++;
+
+        int fails = g_ctx.deadIfs[e].fails;
+        int wait;
+        if (g_ctx.deadIfs[e].everRecv)
+            wait = fails < 2 ? 0 : (fails > 4 ? DEAD_IF_LIVE_MAX_S : DEAD_IF_RETRY_BASE_S << (fails - 2));
+        else
+            wait = fails > DEAD_IF_MAX_TRIES ? -1 : DEAD_IF_RETRY_BASE_S << (fails - 1);
+        g_ctx.deadIfs[e].nextTryUs = wait < 0 ? UINT64_MAX : now + (uint64_t)wait * 1000000;
+        // Limelog 是沒有大括號的 if 巨集，這裡的大括號不能省
+        if (wait < 0) {
+            Limelog("[VIPLE-MPQUIC] §Q-DEAD-IF: if %d '%s' never reached the host in %d tries; "
+                    "waiting for a network change\n", sf->interfaceIndex, sf->name, fails);
+        } else if (wait > 0) {
+            Limelog("[VIPLE-MPQUIC] §Q-DEAD-IF: if %d '%s' path died (%d in a row, received=%s); "
+                    "next try in %d s\n", sf->interfaceIndex, sf->name, fails,
+                    g_ctx.deadIfs[e].everRecv ? "yes" : "no", wait);
+        }
+    }
+    PltUnlockMutex(&g_ctx.picoquicMutex);
+}
+
+// 重新給機會：清計次與等待，保留 lastDeadId（舊的死 slot 不會被重算）與 everRecv
+static void quicResetDeadIf(int e) {
+    g_ctx.deadIfs[e].fails = 0;
+    g_ctx.deadIfs[e].nextTryUs = 0;
+}
+
+static bool quicDeadIfShouldWait(const LC_NET_INTERFACE* iface, const struct sockaddr_storage* peer) {
+    for (int e = 0; e < g_ctx.deadIfCount; e++) {
+        if (g_ctx.deadIfs[e].ifIndex == iface->index &&
+            quicSamePeer(&g_ctx.deadIfs[e].peer, peer) &&
+            quicSameIp(&g_ctx.deadIfs[e].localAddr, &iface->addr))
+            return picoquic_current_time() < g_ctx.deadIfs[e].nextTryUs;
+    }
+    return false;
+}
+
 static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
     if (!g_ctx.cnx)
         return;
@@ -3228,10 +3395,28 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
     // 比較目前介面集合與上一輪——若有新增或消失，清空拒絕快取
     // （網路拓撲變化可能讓之前不通的介面變通）
     {
-        static int lastIfFingerprint = 0;
-        int fp = ifCount;
-        for (int i = 0; i < ifCount; i++)
-            fp = fp * 31 + interfaces[i].index;
+        static uint32_t lastIfFingerprint = 0;
+        // 只算會拿來建路徑的網卡：不相干的虛擬網卡來來去去，不該讓不通的那張一直重新計數
+        uint32_t fp = 1;
+        for (int i = 0; i < ifCount; i++) {
+            if (interfaces[i].up && interfaces[i].family == serverFamily &&
+                interfaces[i].type != LC_NETIF_TYPE_LOOPBACK &&
+                interfaces[i].type != LC_NETIF_TYPE_VIRTUAL &&
+                interfaces[i].type != LC_NETIF_TYPE_UNKNOWN)
+                fp = fp * 31 + (uint32_t)interfaces[i].index;
+        }
+
+        quicNoteDeadPaths();
+        for (int e = 0; e < g_ctx.deadIfCount; e++) {
+            bool present = false;
+            for (int i = 0; i < ifCount && !present; i++)
+                present = interfaces[i].up && interfaces[i].index == g_ctx.deadIfs[e].ifIndex &&
+                          quicSameIp(&interfaces[i].addr, &g_ctx.deadIfs[e].localAddr);
+            // 網卡或位址不見了（回來時馬上試），或網路環境變了
+            if (!present || (lastIfFingerprint != 0 && fp != lastIfFingerprint))
+                quicResetDeadIf(e);
+        }
+
         if (fp != lastIfFingerprint) {
             if (lastIfFingerprint != 0 && *rejectedCount > 0) {
                 Limelog("[VIPLE-MPQUIC] §Q.path-recovery: interface set changed, "
@@ -3376,6 +3561,12 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         PltUnlockMutex(&g_ctx.picoquicMutex);
     }
 
+    // §Q-PATH-BUDGET：以下都是建立新路徑。上面的存活檢查與復活不花額度，額度用完也要照跑
+    if (quicPathBudgetSpent())
+        return;
+
+    // 正在等待重試的 alt 路徑所在的網卡：主迴圈這一輪要跳過，否則會回收掉那個死 slot，之後就不知道要重建它
+    int altWait[QUIC_MAX_SUBFLOWS], altWaitCount = 0;
     // §Q-RECOVER-ALT-PEER (ultrareview #4)：Phase B 會在跟 server 不同子網路
     // 的網卡上建「網卡 → alt peer」路徑（手機行動網路、USB 共享走 Tailscale／
     // WAN 位址）。下面的主迴圈只會往 primary／on-link peer 重建，而且同網卡上
@@ -3434,6 +3625,10 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             }
             if (covered)
                 continue;
+            if (quicDeadIfShouldWait(&interfaces[ii], &alt[k].peer)) {
+                altWait[altWaitCount++] = alt[k].ifIndex;
+                continue;
+            }
             int ret = quicAddSubflowEx(interfaces[ii].index, interfaces[ii].name,
                                        interfaces[ii].type, &interfaces[ii].addr,
                                        interfaces[ii].addrLen, &alt[k].peer, alt[k].len);
@@ -3466,6 +3661,11 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         }
         if (alreadyActive)
             continue;
+        bool waiting = false;
+        for (int k = 0; k < altWaitCount; k++)
+            waiting |= altWait[k] == interfaces[i].index;
+        if (waiting)
+            continue;
 
         // 跳過已知不可達的介面
         bool rejected = false;
@@ -3478,14 +3678,17 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
         if (rejected)
             continue;
 
-        Limelog("[VIPLE-MPQUIC] §Q.path-recovery: probing if %d '%s' (%s)\n",
-                interfaces[i].index, interfaces[i].name,
-                lcNetIfTypeName(interfaces[i].type));
-
         // §MP-ONLINK：同子網路的 alt peer 才是這張網卡的對稱對象，復原也用它。
         SOCKADDR_LEN olLen = 0;
         const struct sockaddr_storage* ol = quicGetAltPeer(
             quicOnLinkAltPeerIndex(&interfaces[i].addr, interfaces[i].prefixLen), &olLen);
+
+        if (quicDeadIfShouldWait(&interfaces[i], ol ? ol : &g_ctx.peerAddr))
+            continue;
+
+        Limelog("[VIPLE-MPQUIC] §Q.path-recovery: probing if %d '%s' (%s)\n",
+                interfaces[i].index, interfaces[i].name,
+                lcNetIfTypeName(interfaces[i].type));
 
         int ret = quicAddSubflowEx(
             interfaces[i].index,
