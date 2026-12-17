@@ -749,6 +749,11 @@ namespace vrdrv {
     d.max_layer_count = status_.max_layer_count.load(std::memory_order_relaxed);
     d.scene_pid = status_.scene_pid.load(std::memory_order_relaxed);
     {
+      const uint32_t wh = status_.scene_render_wh.load(std::memory_order_relaxed);
+      d.scene_render_w = wh >> 16;
+      d.scene_render_h = wh & 0xFFFFu;
+    }
+    {
       std::lock_guard<std::mutex> lk(status_mtx_);
       std::memcpy(d.other_hmd_system, other_hmd_system_, sizeof(d.other_hmd_system));
       d.act_refresh_mhz = activated_.refresh_mhz;

@@ -492,6 +492,10 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(warning) << message;
   }
   config::deferred_config_warnings.clear();
+  for (const auto &message : config::deferred_config_notes) {
+    BOOST_LOG(info) << message;  // §CFG-RETIRED
+  }
+  config::deferred_config_notes.clear();
 
   if (!config::sunshine.cmd.name.empty()) {
     auto fn = cmd_to_func.find(config::sunshine.cmd.name);

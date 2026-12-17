@@ -155,16 +155,22 @@
   「自動」另外要兩張卡合適，而且在 `kDualVerifyActs` 打開之前只給有已知設定的遊戲。兩眼一起停改 120 秒。驗：「啟用」＋沒有已知設定的遊戲有 `decision dual … code=0`；
   帶著舊的過熱／速度紀錄升級仍用兩張；dual-test.conf `fail_open = 4` 走「先都開在第一張卡→改一張重開」；`vr_dual_gpu_dev_fault = gpu:20` 改一張重開且下一場仍兩張；Linux /resume 沿用。
 - [ ] **第二張卡故障時第一張卡當場接手（§DUAL-BFAIL）**：CachyOS 兩張實體卡用注入驗過（blost／bhang／balloc，0.03～0.14 秒接手、0 錯幀）。第二張卡的 Xid 先等 6 秒讓 layer 接手。
-  驗：正式安裝的 server 設 `vr_dual_gpu_dev_fault = blost:30`（另有 bhang、balloc、badeye、stale），頭盔畫面不斷、NOTICE 6 帶原因 7～9；Windows 實機。`stopcmd`（server 送停分眼命令）的呼叫點還沒接。
+  12-18 CachyOS 正式安裝的 server＋模擬頭盔（桌球）：blost、bhang 都在 0.3 秒內由第一張卡接手、場次不斷、沒留紀錄；`gpu:20` 改一張卡重開成功（NOTICE 0x81）。
+  balloc 在遊戲穩定後不會再配置，2 分半的場次沒觸發（要換場景才驗得到）；模擬 Xid 直接走重開、不經 6 秒等待（設計如此，真的 Xid 才等）。剩：Windows 實機、`stopcmd` 注入（呼叫點 2.1.29 已接）、頭盔上看 NOTICE 6 原因 7～9 的文字。
 - [ ] **執行中核對第二張卡（§DUAL-VERIFY）**：第一張卡短暫也畫右眼，同一幀比；只記 log（`kDualVerifyActs=false`）。
   剩：(1) 各款遊戲收資料確認沒有誤判再調門檻（`viple_layer_verify.h`）；(2) badeye／stale 注入在 host 與 CachyOS 各驗；(3) **要使用者決定**：只出現在右眼的東西（兩張卡各自算的粒子、只畫在右眼的 HUD）一定判成兩眼不同，算不算要改回一張；
   (4) 通過後 `kDualVerifyActs=true`，同時改 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly；(5) 原生 Vulkan 引擎還不能核對、只驗得到右眼；(6) 吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍，兩次後定期核對自動停。
-  server 端還沒接：左右眼比對報 bad 時送 `VerifyNow`、`SecondWrong` 時設 STATS 的 `EYES_DIFFER`。
+  2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 要重驗。
 - [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
   驗（要 host）：`av1 mode=auto`、舊頭盔 HEVC、雙顯卡改回 `codec=hevc;dual=1`。Quest 版要用 `build-quest.sh` 編一次（ffmpeg.cpp 新用 `av_jni_get_java_vm`）。
-- [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）。剩：server 端填 STATS 新欄位（hudsrv，沒做前主機端的數字是空的）、30 語系翻譯後重跑 `xr-status-preview`、真頭盔確認位置與可讀性。
+- [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）；2.1.29 server 每秒填 STATS（渲染解析度：runtime 路徑看擷取、Windows SteamVR 路徑由 driver 量場景層；分工比例、碼率、QP、注視點、顯示卡狀態），server 每 10 秒一行 `[VIPLE-VR-HUD] server`。
+  剩：CachyOS 與 host 看 client 的 `[VIPLE-VR-HUD]` 數字都有值、30 語系翻譯後重跑 `xr-status-preview`、真頭盔確認位置與可讀性。
 - [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 3.1.1-viple1 已寫好、開發機小程式全過，**預設關閉**。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
-- **還沒做（第二階段）**：DXVK log 偵測＋代碼 26 自動改走 SteamVR（winshare）；網頁 VR 分頁三態與 20 語系、`docs/dual_gpu*` 與 `vr_compat_ladder.md` 改寫（webdocs）；server 填 STATS（hudsrv）；新介面字串的 30 語系翻譯；影片自動調整畫質（`temp/agents/1218/media_quality_spec.md`）。
+- [ ] **DXVK log 偵測＋代碼 26 自動改走 SteamVR（§VR-DXVK，2.1.29）**：讀遊戲旁 `<exe>_d3d11.log` 的新增部分，同一行程匯出與開啟共用貼圖都失敗才成立；「自動」還沒記成可用就結束這次、回 26，頭盔自動重開一次（`[VIPLE-VR-COMPAT-RETRY]`）；「啟用」照用兩張、送 NOTICE 8 提示影片看不到；換了 DXVK 版本舊紀錄失效。
+  剩（要 host）：Pixel Dungeon、PowerBeats、Tomb Raider、CarX 的整套流程；layer 當第二個偵測來源（可後做）。
+- [ ] **網頁 VR 分頁三態＋退役設定鍵（§CFG-RETIRED，2.1.29）**：網頁顯示「自動會用／只有選啟用才用／做不到」與原因、Windows 的 `vr_av1` 下拉；舊設定檔的 `vr_dual_gpu_try_unlisted` 等三個鍵改印一行 `[VIPLE-CFG-RETIRED]` info，網頁存一次設定就從設定檔消失。
+  待驗：CachyOS 啟動 log、網頁存設定後設定檔；host 與 CachyOS 各開一次 VR 分頁。
+- **還沒做**：新介面字串的 30 語系翻譯；影片自動調整畫質（緩衝不到 10 秒就降畫質）。
 
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 

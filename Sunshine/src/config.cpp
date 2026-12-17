@@ -24,6 +24,7 @@
 
 // local includes
 #include "config.h"
+#include "config_retired.h"  // §CFG-RETIRED：已經拿掉的設定鍵
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "logging.h"
@@ -2035,6 +2036,13 @@ namespace config {
       apply_flags(it->second.c_str());
 
       vars.erase(it);
+    }
+
+    // §CFG-RETIRED：已經拿掉的設定鍵（config_retired.h）不算拼錯：舊設定檔留著那一行很正常，每次啟動都印 warning
+    // 會讓人以為設定寫錯。拿掉它、印一行 info（同樣要等 log sink 好了才補寫，見 deferred_config_notes）。
+    for (auto &line : retired::take(vars)) {
+      BOOST_LOG(info) << line;
+      deferred_config_notes.push_back(std::move(line));
     }
 
     // VipleStream §CFG.defer: 這是「key 整個拼錯」的警告，與上面「值拼錯」是同一個陷阱的兩面。

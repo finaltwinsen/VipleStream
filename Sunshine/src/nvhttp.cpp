@@ -77,6 +77,7 @@
 #include "vr/vr_dualgpu_negotiate.h"  // §VR-DUALGPU、§DUAL-RULES
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：已知的 layer 設定
 #include "vr/vr_dual_tiles.h"  // §VR-DUAL-TILES
+#include "vr/vr_hud.h"  // §VR-HUD：注視點結果（STATS.foveaState）
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
@@ -2545,6 +2546,7 @@ namespace nvhttp {
     // §VR-SINGLE-TILES：單卡分塊目前只有 Linux 打開（最後一個參數）。Windows 的 runtime 路徑是同一份編碼器與 display，改成 true 就會做，
     // 等在 Windows 實機驗過再開
     const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps, linux_host);
+    const int fovea_asked = neg->params.fovea;  // §VR-HUD：協商前要求的中央密度（下面會被改成實際做的）
     if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
       BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
     }
@@ -2663,6 +2665,28 @@ namespace nvhttp {
           }
         }
       }
+    }
+
+    // §VR-HUD：注視點最後的結果與原因（STATS.foveaState）。協商全部結束之後從結果推一次，不在每個分支各設；
+    // /resume 沿用進行中那一場的值（driver 的注視點在編排開始時就定了，這裡的 params 已經是照抄的值）
+    if (running && running->fovea_state != VIPLE_VR_FOVEA_UNKNOWN) {
+      neg->fovea_state = running->fovea_state;
+    } else {
+      ::vr::hud::fovea_in_t fi;
+      fi.pcvr = neg->pcvr;
+      fi.asked_pct = std::max(params.fovea, fovea_asked);
+      fi.plan_fovea_allowed = fovea_plan.fovea_allowed;
+      fi.plan_tiles_only = fovea_plan.tiles_only;
+      fi.plan_client_cannot_show = fovea_plan.client_cannot_show;
+      fi.host_tiles_off = config::vr.fovea_tiles <= 0;
+      fi.client_tiles_off = neg->params.fovea_tiles_req == 0;
+      fi.tiles_on = neg->tiles();
+      fi.final_pct = neg->params.fovea;
+      neg->fovea_state = ::vr::hud::fovea_state_of(fi);
+    }
+    if (neg->pcvr) {
+      BOOST_LOG(info) << "[VIPLE-VR-HUD] foveation "sv << ::vr::hud::fovea_state_name(neg->fovea_state) << " (client asked "sv << std::max(params.fovea, fovea_asked)
+                      << "%"sv << (running ? ", kept from the running session"sv : ""sv) << ')';
     }
 
     BOOST_LOG(info) << "[VIPLE-VR-SESSION] accepted "sv << (is_resume ? "/resume"sv : "/launch"sv)
@@ -2910,6 +2934,7 @@ namespace nvhttp {
     const bool pcvr_mode = config::vr.pcvr == config::vr_t::pcvr_e::enabled;
     std::optional<::vr::orchestrator::app_ref_t> vr_app;
     std::optional<video::vr_probe_scope> vr_scope;
+    bool palvr_fovea_off = false;  // §VR-HUD：§PALVR-DIRECT 把 client 要的注視點關掉了（協商看到的是 100）
     if (pcvr_mode && vr_params) {
 #ifdef _WIN32
       // §REVIEW-1213 M13：VR 忙碌與擁有權的拒絕先判斷（與下面正式檢查同一套條件），會被拒絕就不接回主控台
@@ -2935,6 +2960,7 @@ namespace nvhttp {
         BOOST_LOG(info) << "[VIPLE-PALVR] direct app: foveation off (client asked "sv << vr_params->fovea << "%)"sv;
         vr_params->fovea = 100;
         vr_params->fovea_tiles_req = 0;
+        palvr_fovea_off = true;
       }
     } else if (pcvr_mode && !vr_params) {
       const auto a = find_app(appid);
@@ -3123,6 +3149,12 @@ namespace nvhttp {
       if (!launch_session->vr) {
         return;
       }
+      // §VR-HUD：直接提交的遊戲是主機把注視點關掉的，不是 client 沒要求
+      if (palvr_fovea_off && launch_session->vr->pcvr) {
+        auto n = std::make_shared<::vr::negotiated_t>(*launch_session->vr);
+        n->fovea_state = VIPLE_VR_FOVEA_OFF_HOST;
+        launch_session->vr = n;
+      }
       // §VR-NETBENCH：「VR Network Test」標成 bench（RTSP 據此改用片段擷取）
       if (const auto a = find_app(appid); a && a->vr_bench && launch_session->vr->pcvr) {
         auto n = std::make_shared<::vr::negotiated_t>(*launch_session->vr);
@@ -3133,6 +3165,9 @@ namespace nvhttp {
         }
         // §VR-FOVEA-TILES：片段是一般的左右並排影像，不分塊（網路測試的 client 本來就不要求注視點，這裡只是保險）
         n->params.tile_w = n->params.tile_h = n->params.tile_render_w = n->params.tile_render_h = 0;
+        if (n->fovea_state == VIPLE_VR_FOVEA_TILES || n->fovea_state == VIPLE_VR_FOVEA_CURVE) {
+          n->fovea_state = VIPLE_VR_FOVEA_OFF_HOST;  // §VR-HUD：片段沒有注視點
+        }
         launch_session->vr = n;
         BOOST_LOG(info) << "[VIPLE-VR-NETBENCH] /launch: network test session " << n->params.eye_width << 'x' << n->params.eye_height << '@'
                         << n->params.hz << " (no SteamVR; playing the clip)";
@@ -3499,6 +3534,9 @@ namespace nvhttp {
           n->gpu_reason = VIPLE_VR_DUAL_UNAVAIL_OTHER;  // 沒有遊戲：不要說成「遊戲的繪圖方式做不到」
         }
         n->params.tile_w = n->params.tile_h = n->params.tile_render_w = n->params.tile_render_h = 0;
+        if (n->fovea_state == VIPLE_VR_FOVEA_TILES || n->fovea_state == VIPLE_VR_FOVEA_CURVE) {
+          n->fovea_state = VIPLE_VR_FOVEA_OFF_HOST;  // §VR-HUD：片段沒有注視點
+        }
         launch_session->vr = n;
         BOOST_LOG(info) << "[VIPLE-VR-NETBENCH] /resume: network test session " << n->params.eye_width << 'x' << n->params.eye_height << '@'
                         << n->params.hz << " (no SteamVR; playing the clip)";

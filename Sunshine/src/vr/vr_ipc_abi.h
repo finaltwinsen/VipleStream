@@ -349,7 +349,12 @@ typedef struct vripc_driver_status_t { /* 寫入方：driver；server 整份複�
   uint64_t drop_unknown_layer; /* SubmitLayer 的 handle 不在 swap set map、或超過 16 層 */
   uint32_t max_layer_count; /* 目前看過的最大 layer 數 */
   uint32_t scene_pid; /* §VR-PADMODE：SteamVR 目前的場景程式 PID（VREvent_SceneApplicationChanged）；0＝沒有（舊 driver 恆為 0，原 reserved0） */
-  uint64_t reserved1[2];
+  /* §VR-HUD（2026-12-18，原 reserved1[0]；結構大小與 ABI 版號不變，舊 driver 恆為 0）：遊戲交的場景層每眼實際用到的像素＝
+   * 貼圖寬高 × bounds 的範圍。遊戲交的貼圖常比用到的大（12-14：貼圖 3240、多數時間只用約 1513），只看貼圖或建議值都不對。
+   * 只算 SteamVR 回報的場景程式（scene_pid）交的那一層；server 檢查範圍後才採用（頭盔「串流狀態」面板的渲染解析度） */
+  uint32_t scene_render_w;
+  uint32_t scene_render_h;
+  uint64_t reserved1;
 } vripc_driver_status_t;
 
 typedef struct vripc_session_config_t { /* 寫入方：server，WELCOME 前寫一次，同一 generation 內不變 */
@@ -593,6 +598,7 @@ VRIPC_STATIC_ASSERT(sizeof(vripc_shm_header_t) == 64, "header");
 VRIPC_STATIC_ASSERT(sizeof(vripc_driver_status_t) == 192, "driver_status");
 VRIPC_STATIC_ASSERT(offsetof(vripc_driver_status_t, act_refresh_mhz) == 128, "driver_status.act");
 VRIPC_STATIC_ASSERT(offsetof(vripc_driver_status_t, other_hmd_system) == 112, "driver_status.other");
+VRIPC_STATIC_ASSERT(offsetof(vripc_driver_status_t, scene_render_w) == 176, "driver_status.scene_render");
 VRIPC_STATIC_ASSERT(sizeof(vripc_session_config_t) == 512, "config");
 VRIPC_STATIC_ASSERT(offsetof(vripc_session_config_t, audio_endpoint_id) == 160, "config.audio");
 VRIPC_STATIC_ASSERT(offsetof(vripc_session_config_t, vsync_to_photons_us) == 416, "config.v2p");

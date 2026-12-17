@@ -870,8 +870,11 @@ Page {
                 font.pointSize: 26
                 font.bold: true
                 color: "#D4FF3A"
-                text: VrLauncher.launchingApp !== "" ? qsTr("Starting %1...").arg(VrLauncher.launchingApp)
-                                                    : qsTr("Starting the stream...")
+                // §VR-COMPAT-RETRY：主機回代碼 26 之後自動重開的那一次，說明為什麼又在啟動
+                text: VrLauncher.launchingRetry && VrLauncher.launchingApp !== ""
+                      ? qsTr("Reopening %1 in a more compatible mode...").arg(VrLauncher.launchingApp)
+                      : VrLauncher.launchingApp !== "" ? qsTr("Starting %1...").arg(VrLauncher.launchingApp)
+                                                       : qsTr("Starting the stream...")
             }
             Label {
                 width: parent.width

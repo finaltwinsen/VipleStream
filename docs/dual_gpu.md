@@ -4,7 +4,7 @@
 
 Part of the [VipleStream README](../README.md).
 
-A Windows or Linux host with two NVIDIA graphics cards can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own. Not every game splits cleanly, so the host checks every session and goes back to one card when two cards do not work or do not help. When a session starts on two cards, the headset shows the ODD-EYE DRIVE intro instead of a black screen.
+A Windows or Linux host with two NVIDIA graphics cards can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own. The headset's setting decides whether two cards are used; the host goes back to one card only when it cannot do it or detects that two cards do not work in that session. When a session starts on two cards, the headset shows the ODD-EYE DRIVE intro instead of a black screen.
 
 - **Linux host:** comes with PC VR from a Linux host (2.1.1+).
 - **Windows host (2.1.1+, on by default):** a session on two cards runs the game on VipleStream's own OpenXR runtime instead of SteamVR: OpenVR games go through OpenComposite, Direct3D 11 games through DXVK. The server installs these parts (VipleStream's OpenXR runtime, the dual-GPU Vulkan layer, OpenComposite, DXVK and a CUDA colour-conversion kernel) in the `vr` folder of its install directory, with their licenses in `vr\LICENSE` and `vr\THIRD_PARTY_NOTICES.md`. A Windows host with one card, and every session that does not use two cards, goes through SteamVR as before.
@@ -15,49 +15,50 @@ On the Steam Frame: **Settings → VR Streaming (Steam Frame) → Dual-GPU VR ac
 
 | Mode | What it does |
 |---|---|
-| **Automatic** (default) | Uses two cards when the host has two suitable cards and the game is on the list below. Goes back to one card if two cards turn out slower than one, do not really share the work, or run into a problem. |
-| **On** | Uses two cards whenever the host can, also for games that are not on the list and for two cards of different speed. Games marked "not suited to two cards" below still use one card. Goes back to one card only on errors. If a session still has to use one card, the headset says why. |
+| **Automatic** (default) | Uses two cards when the host has two cards that suit each other. For now it does this only for games the host has known settings for (see below). Skips games that failed on two cards before. |
+| **On** | Always uses two cards, with any game and with any two NVIDIA cards. Uses one card only if the host cannot do it (see [What it needs](#what-it-needs)), the game cannot run on two cards, or a real problem is detected during the session; the headset says why. |
 | **Off** | Always one card. |
+
+In "Automatic" and "On", a session goes back to one card only when the host detects a real problem: the second card fails, there is no picture, or the game cannot be split. Frame rate, how the work is split and card temperature never do; the headset's stream status panel shows them, so you can choose "Off" for a game that runs slower on two cards.
 
 On the host, the VR page of the web settings has:
 
 - **Dual-GPU VR acceleration**: "Automatic (recommended)" or "Disabled" (`vr_dual_gpu`). "Disabled" turns it off for every client, whatever the headset is set to.
-- **Try games that are not on the list** (`vr_dual_gpu_try_unlisted`): "Automatic" then also tries games that are not on the list (the cards still have to be suitable).
-- Whether this host can do it, and the reason if it cannot.
+- Whether this host can do it: "Automatic" uses two cards; two cards are used only when the headset chooses "On" (with the reason, for example cards that differ too much in speed); or it is not possible (with the reason).
 
 ## What it needs
 
-- **Two NVIDIA cards.** For "Automatic" each needs at least 4 GB of video memory, and the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock). "On" accepts any two NVIDIA cards. From 2.1.27 each card also needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4); below that, two cards are not used, not even with "On". The VR page of the host's web settings shows the link of each card. An integrated GPU plus one NVIDIA card does not count.
-- **A VR game started through Steam**, streamed as HEVC (the default for VR).
+- **Two NVIDIA cards, each with an HEVC encoder.** "On" accepts any two such cards. For "Automatic" the two also have to suit each other: each needs at least 4 GB of video memory, the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock), and each needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4). The VR page of the host's web settings shows the link of each card and flags a narrower one as possibly slow. An integrated GPU plus one NVIDIA card does not count.
+- **A VR game started through Steam.** Two-card sessions are streamed as HEVC. From 2.1.28 a one-card session uses AV1 when the card and the headset support it, and the host switches to HEVC by itself when it uses two cards.
 - **The Steam Frame** with the 2.1.1 client or newer.
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
-- **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and from 2.1.27 Little Nightmares VR, which draws with Vulkan itself. Games with anti-cheat, games that only use Direct3D 12, games that ship their own `d3d11.dll` or `dxgi.dll`, and Half-Life: Alyx always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
+- **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and games that draw with Vulkan themselves, such as Little Nightmares VR (from 2.1.28 this includes OpenXR games). Games with anti-cheat, games that only use Direct3D 12, and games that ship their own `d3d11.dll` or `dxgi.dll` always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
 
 ## When it goes back to one card
 
-- **During a launch.** If the second card fails or gets too hot, or the game does not start or show a picture on two cards, the host closes the game and starts it again on one card in the same launch; the headset tells you. If the game stops splitting partway through, the first card takes over both eyes and the picture carries on.
-- **Slower than one card ("Automatic" only).** The host compares the frame rate on two cards with the one-card frame rate it has recorded for the same version of the game, and goes back to one card when two cards are slower or the work is not really shared. Until it has a one-card frame rate for that version, it keeps two cards.
+- **During a launch.** If the second card fails, or the game shows no picture on two cards, the host closes the game and starts it again on one card in the same launch; the headset tells you why. If the second card fails partway through, or the game stops splitting, the first card takes over both eyes at once and the picture carries on.
+- **Not because of speed or heat (2.1.28+).** The host does not switch to one card because two cards are slower, share the work unevenly or run hot. The headset's stream status panel shows whether one or two cards are in use, and how the work is split.
 - **Windows, the game cannot run on VipleStream's runtime.** That launch ends with a message; start the game again and it runs through SteamVR.
 - **Not when the headset drops out (2.1.27+).** If the connection to the headset breaks, the game keeps running on two cards; reconnect within 60 seconds and you are back in the same game.
-- **It remembers.** The result is kept for each game and Steam build. The next launch skips what failed (on Windows, a game that failed on two cards then runs through SteamVR), and after the game updates the host tries the best way once more.
+- **It remembers.** The result is kept for each game and Steam build. With "Automatic" the next launch skips what failed (on Windows, a game that failed on two cards then runs through SteamVR). With "On" the host tries two cards again at every launch, unless the game could not start at all on two cards with this version of the server. After the game updates, the host tries the best way once more.
 - **Clearing.** The VR page of the host's web settings lists these games under **VR game compatibility**, with what works and what failed. **Clear** lets one game try every way again; **Clear all** does it for every game.
 
 ## Games we have tested
 
-Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
+Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On".
 
-### On the list: "Automatic" uses two cards
+### Games with known settings: "Automatic" uses two cards
 
-"Automatic" uses 14 games on a Windows host and 16 on a Linux host. "List" says where a game is on the list; fps is the average number of frames per second the host sent.
+For now "Automatic" uses two cards only for games the host has known settings for: 14 games on a Windows host and 16 on a Linux host. "Known settings" says on which system; fps is the average number of frames per second the host sent.
 
-| Game | Steam app | List | Linux, two cards | Windows, two cards ("On") |
+| Game | Steam app | Known settings | Linux, two cards | Windows, two cards ("On") |
 |---|---|---|---|---|
 | Eleven Table Tennis | 488310 | Both | 142 fps | 142 fps |
-| PowerBeatsVR | 810500 | Linux only | 137 fps | Not suited to two cards: its in-game videos do not show, so it uses one card |
+| PowerBeatsVR | 810500 | Linux only | 137 fps | Uses two cards, but its in-game videos do not show |
 | Toy Trains | 2494440 | Both | 141 fps | 141 fps |
 | Tiny Flock | 3133010 | Both | 144 fps | 142 fps |
 | All-In-One Sports VR | 1514840 | Both | 140 fps | 140 fps |
-| Pixel Dungeon VR | 3063750 | Linux only | 141 fps | Not suited to two cards: its in-game videos do not show, so it uses one card |
+| Pixel Dungeon VR | 3063750 | Linux only | 141 fps | Uses two cards, but its in-game videos do not show |
 | Dance Dash | 2005050 | Both | 138 fps | 127 fps |
 | The Light Brigade: Definitive Edition | 1579880 | Both | 140 fps | 108 fps |
 | Hellsweeper VR | 1341490 | Both | 137 fps | 143 fps |
@@ -67,29 +68,29 @@ Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five
 | Moss: Book II | 2059670 | Both | 106 fps | 88 fps |
 | Little Nightmares VR: Altered Echoes | 2482940 | Both | 144 fps | 144 fps |
 | The Forest | 242760 | Both | 144 fps | 143 fps |
-| Arizona Sunshine Remake | 2897700 | Linux only | 78 fps (one card: 41) | Not on the list: 60 fps, slower than the faster card alone (109) |
+| Arizona Sunshine Remake | 2897700 | Linux only | 78 fps (one card: 41) | 60 fps, slower than the faster card alone (109) |
 | DeoVR Classic - VR Video Player | 837380 | Windows only | Not tested | 140 fps |
 
-In these runs each eye stayed on its own card from start to finish, both eyes matched, and the screenshots were also checked by eye. Most runs stayed on the game's opening or menu screen, so frame rates can be lower inside a level; Little Nightmares VR was also tested inside a level on Windows, and Eleven Table Tennis has been played on the headset. A game that is not on the list for a system can still be tried there with "On".
+In these runs each eye stayed on its own card from start to finish, both eyes matched, and the screenshots were also checked by eye. Most runs stayed on the game's opening or menu screen, so frame rates can be lower inside a level; Little Nightmares VR was also tested inside a level on Windows, and Eleven Table Tennis has been played on the headset. With "On", a game without known settings on a system uses two cards there too.
 
-### Tested, not on the list
+### Other games we tested
 
-Games marked "not suited to two cards" use one card even with "On". The others can be tried with "On".
+These results are only for reference: the host does not look at them. With "On" each of these games uses two cards unless the host detects a problem in that session.
 
 | Game | Steam app | Linux | Windows ("On") |
 |---|---|---|---|
-| Tilt Brush | 327140 | Not suited to two cards (see right) | Not suited to two cards: the picture is right, but both cards draw almost everything twice, so it uses one card |
-| Premium Bowling | 898580 | Not suited to two cards: 87 fps on one card, 67 on two | Not suited to two cards, so it uses one card |
-| Assetto Corsa Competizione | 805550 | Not suited to two cards: 17 fps | Not suited to two cards: the right eye loses shadows, and it is slower than one card |
+| Tilt Brush | 327140 | Same as Windows | The picture is right, but both cards draw almost everything, so two cards hardly help (the work split shown in the headset stays low) |
+| Premium Bowling | 898580 | 87 fps on one card, 67 on two | Tested on one card only |
+| Assetto Corsa Competizione | 805550 | 17 fps on two cards | The right eye loses shadows, and it is slower than one card |
 | GRIP: Combat Racing | 396900 | About 48 fps on two cards (short test only) | Runs on two cards, but at 36–48 fps it is slower than one card (70) |
-| Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not supported: always SteamVR on one card |
-| Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so it always uses SteamVR on one card |
-| HITMAN World of Assassination | 1659040 | Cannot start in VR on a Linux host | First waits on the host's desktop for Enter and for you to accept the privacy policy, which the headset does not show; after that it has to be switched to VR inside the game, which we have not tested |
+| Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not tested on two cards (earlier versions always ran it through SteamVR on one card) |
+| Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so the host runs it through SteamVR on one card |
+| HITMAN World of Assassination | 1659040 | Does not enter VR by itself; the host reports that the game opened but did not enter VR | First waits on the host's desktop for Enter and for you to accept the privacy policy, which the headset does not show; after that it has to be switched to VR inside the game, which we have not tested |
 | Assetto Corsa | 244210 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 | CarX Drift Racing Online | 635260 | No VR picture in the test | Has to be switched to VR inside the game; the test did not get into VR |
 | PixARK | 593600 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 
-Two cards do not always mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. With a pair like that, keep "Automatic" (which does not use it), or choose "Off" for games that get slower.
+Two cards do not always mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. The host does not switch cards because of speed, so with a pair like that keep "Automatic" (which does not use such a pair), or choose "Off" while you play a game that gets slower.
 
 ## Measured frame rates
 

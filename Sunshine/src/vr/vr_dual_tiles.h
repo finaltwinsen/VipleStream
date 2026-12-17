@@ -47,6 +47,7 @@ namespace vr::dual_tiles {
     bool fovea_allowed = true;  ///< false：fovea 改成 100、gaze_fovea 關（不變形、不分塊）
     bool tiles_allowed = true;  ///< false：不算分塊
     bool tiles_only = false;  ///< true：只能分塊（分塊不成立就整個關掉注視點，不退回變形曲線）
+    bool client_cannot_show = false;  ///< §VR-HUD：fovea_allowed 是 false 的原因是 client 畫不出這一場的分塊排法（頭盔要說「請更新」，不是主機不支援）
     const char *why = "";
   };
 
@@ -73,6 +74,7 @@ namespace vr::dual_tiles {
     }
     if (!client_shows(dual, caps)) {
       p.fovea_allowed = p.tiles_allowed = false;
+      p.client_cannot_show = true;
       p.why = dual ? "the client cannot show foveation tiles with two pictures per frame" : "the client cannot show foveation tiles";
       return p;
     }

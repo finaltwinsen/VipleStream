@@ -272,6 +272,8 @@ namespace vr::dualgpu {
   //   stale:<秒>    分眼開始後 <秒> 秒起，核對時第一張卡的右眼每 3 筆 draw 少 1 筆（頭盔的畫面不受影響；驗不會誤判成第二張卡畫錯）
   //   blost:<秒>    §DUAL-BFAIL：第二張卡的提交與等待從那時起都回裝置遺失（驗「不等第二張卡、第一張卡當場接手」）
   //   bhang:<秒>    §DUAL-BFAIL：第二張卡有一筆永遠做不完；balloc:<秒>  在第二張卡配置記憶體都失敗
+  //   stopcmd:<秒>  §DUAL-BFAIL：server 在 ACTIVE 之後 <秒> 秒送 StopSplit（原因 DevInjected）給 layer（驗 server 要求停分眼的整條路；
+  //                 layer 那邊不用設定，dev_fault_layer_line 回空字串）
   //   gpu:<秒>      server 在 ACTIVE 之後 <秒> 秒當成第二張卡收到一個 Xid（不真的讓驅動出錯）
 
   struct dev_fault_t {
@@ -285,6 +287,7 @@ namespace vr::dualgpu {
       bhang,
       balloc,
       gpu,
+      stopcmd,
     } kind = kind_e::none;
 
     int after_s = 0;
@@ -320,6 +323,8 @@ namespace vr::dualgpu {
       f.kind = dev_fault_t::kind_e::balloc;
     } else if (name == "gpu") {
       f.kind = dev_fault_t::kind_e::gpu;
+    } else if (name == "stopcmd") {
+      f.kind = dev_fault_t::kind_e::stopcmd;
     } else {
       return f;
     }
@@ -327,7 +332,8 @@ namespace vr::dualgpu {
     return f;
   }
 
-  /// layer 那一邊的注入（degrade／stall／badeye／stale／blost／bhang／balloc）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>
+  /// layer 那一邊的注入（degrade／stall／badeye／stale／blost／bhang／balloc）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>。
+  /// gpu 與 stopcmd 由 server 自己做，回空字串
   inline std::string dev_fault_layer_line(const dev_fault_t &f) {
     if (f.kind == dev_fault_t::kind_e::degrade) {
       return "VIPLE_MIRROR_DEV_FAULT=degrade:" + std::to_string(f.after_s) + "\n";

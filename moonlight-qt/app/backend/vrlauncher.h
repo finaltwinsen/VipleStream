@@ -9,6 +9,7 @@
 #include <functional>
 
 #include "vrhosthold.h"
+#include "vrcompatretry.h"
 
 class VrPreflightCheck;
 
@@ -41,6 +42,8 @@ class VrLauncher : public QObject
     // 頭盔 VR 介面用它馬上蓋上「啟動中」，不然要等好幾秒才知道有沒有按到，還會重複點
     Q_PROPERTY(bool launching READ launching NOTIFY launchingChanged)
     Q_PROPERTY(QString launchingApp READ launchingApp NOTIFY launchingChanged)
+    // §VR-COMPAT-RETRY：這一次「啟動中」是主機回代碼 26 之後自動重開的（遮罩改說「改用較相容的方式重新開啟」）
+    Q_PROPERTY(bool launchingRetry READ launchingRetry NOTIFY launchingChanged)
     // §VR-PLAYER：這個建置有影片模式，而且在 Frame 上（available）
     Q_PROPERTY(bool playerAvailable READ playerAvailable CONSTANT)
     // §VR-SHELL：頭盔 VR 介面在跑（桌面模式也改開 XR 桌面子行程，不在這個程式裡開平面視窗串流）
@@ -87,6 +90,7 @@ public:
     bool streamRunning() const;
     bool launching() const { return m_Launching; }
     QString launchingApp() const { return m_LaunchingApp; }
+    bool launchingRetry() const { return m_Launching && m_CompatRetrying; }
     // §VR-SHELL：一般啟動時預設開頭盔 VR 介面（Frame 上、VR 沒有被 PID 沙盒停用）。main() 在建立 QML engine 之前呼叫
     static bool vrShellByDefault();
 
@@ -235,6 +239,8 @@ private:
     // §VR-HOST-ACTION：HostActionFlow 要開主機桌面／重開 VR（backend/hostactionflow.h）
     void hostActionOpenDesktop();
     void hostActionRelaunchVr(const QString& appName);
+    // §VR-COMPAT-RETRY：主機回代碼 26 之後對同一台主機、同一款遊戲自動重開一次
+    void compatRetryRelaunch(const QString& appName);
     // 開子行程（VR 串流與影片模式共用）；what 只給 log
     bool startChild(const QStringList& args, const QString& what);
     // 影片模式的結束碼 → 給使用者看的錯誤（空＝正常結束）
@@ -265,6 +271,10 @@ private:
     bool m_ChildHostAction = false;      // VR 子行程印了 kChildHostActionMarker
     bool m_ChildIsHostActionDesktop = false;  // 目前（或剛結束）的子行程是為了 HOLD 開的桌面
     bool m_NextVrHostAction = false;     // 下一個 VR 子行程帶 --vr-host-action（從 HOLD 回 VR）
+    // §VR-COMPAT-RETRY：VR 子行程印了 vrcompatretry::kChildMarker（主機回代碼 26）；每次點遊戲最多自動重開一次
+    bool m_ChildCompatNextMode = false;
+    vrcompatretry::Gate m_CompatRetry;
+    bool m_CompatRetrying = false;       // 正在自動重開（launch() 不重設閘門、遮罩換句子）
 
     // §VR-PREFLIGHT：檢查通過之後要開的那一場
     VrPreflightCheck* m_Preflight = nullptr;

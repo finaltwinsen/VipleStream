@@ -30,6 +30,7 @@
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
 #include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
 #include "vr_game_exit.h"  // §VR-GAME-STUCK-NOTIFY：k_state_code_stuck
+#include "vr_hud.h"  // §VR-HUD：狀態面板的現況值（分工比例、右眼提示）
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orch_gate.h"  // §VR-RELAUNCH
 #include "vr_orchestrator.h"
@@ -165,6 +166,7 @@ namespace vr::orchestrator {
     bool g_cur_win_runtime = false;  ///< §VR-WIN-RUNTIME：最近一次 start() 的 negotiated_t::win_runtime（g_mtx 下）
     bool g_cur_dual_eye = false;  ///< §VR-WIN-DUAL：最近一次 start() 的 negotiated_t::dual_eye（g_mtx 下）
     uint8_t g_cur_gpu_reason = 0;  ///< §DUAL-RULES：最近一次 start() 的 negotiated_t::gpu_reason（g_mtx 下）
+    uint8_t g_cur_fovea_state = 0;  ///< §VR-HUD：最近一次 start() 的 negotiated_t::fovea_state（g_mtx 下；/resume 沿用）
     // §PREWARM（三個都在 g_mtx 下讀寫）：prewarm() 設要求、把序號加一並回傳給呼叫端；編排執行緒探測完存進
     // g_prewarm_done；PRECHECK 只在序號對得上「呼叫端交給 start() 的那一個」時沿用，用過就清
     bool g_prewarm_req = false;
@@ -189,6 +191,9 @@ namespace vr::orchestrator {
     std::atomic<uint16_t> g_end_code {0};
     /// §VR-DUALGPU B5：一卡一眼中途停了的通知（seq<<8 | reason），stream.cpp 輪詢
     std::atomic<uint32_t> g_dual_notice {0};
+
+    /// §VR-DXVK：「啟用」時影片顯示不出來的通知（只有 seq），stream.cpp 輪詢
+    std::atomic<uint32_t> g_video_notice {0};
 
     /// 只在編排執行緒呼叫：排一則「這一場改成一張卡」的通知（NOTICE 6 的 reason）
     void push_dual_notice(uint8_t reason) {
@@ -1122,8 +1127,9 @@ namespace vr::orchestrator {
 
       /// §VR-COMPAT：layer 中途回報 DualDegraded（之後兩條串流皆來自 GPU A）。
       /// 記下 failed.dual（check=dual_degraded），絕不再為這次啟動記 works step=dual；若繼續健康執行則記 works step=runtime。
-      void note_dual_degraded(const std::string &reason) {
-        record("dual_degraded", reason, ::vr::compat::step_e::dual);
+      /// degrade_reason＝layer 回報的 viple_vr_ipc::DegradeReason：第二張卡自己出錯（7／8／9）記成 second_gpu，跟「分不了眼」分開
+      void note_dual_degraded(const std::string &reason, uint32_t degrade_reason = 0) {
+        record(std::string(::vr::compat::degrade_check(degrade_reason)), reason, ::vr::compat::step_e::dual);
         if (!dual_degraded) {
           dual_degraded = true;
           healthy = false;
@@ -1380,6 +1386,57 @@ namespace vr::orchestrator {
       return r;
     }
 
+    /// 一卡一眼場次的迴圈裡，退路以外每一輪（約 200 ms）要做的事；Windows runtime 路徑與 Linux 共用，各加一行呼叫：
+    ///   - §DUAL-BFAIL 開發用注入 stopcmd：到時間送一次 StopSplit（原因 DevInjected），結果照既有的 ipc_layer_degraded() 那條路處理；
+    ///   - §DUAL-VERIFY：兩眼一致性（§VR-DUAL-CONSIST）變成 bad（連續不一致）的那一刻要 layer 核對一次，不是每個樣本都送；
+    ///   - §DUAL-VERIFY／§VR-HUD：核對連續兩次「第二張卡畫錯」→ 頭盔的狀態面板提示右眼可能不正確，Same／Converged 清掉。
+    ///     kDualVerifyActs 打開之前只提示：照使用者的選擇繼續用兩張，不留失敗紀錄（注入的場次也一樣不會有紀錄）；
+    ///   - §VR-HUD：layer 回報的分工比例交給狀態面板。
+    struct dual_side_tasks_t {
+      bool stopcmd_sent = false;
+      ::vr::hud::consist_verify_t consist;
+      ::vr::hud::eyes_differ_t eyes;
+      uint64_t verify_seen = 0;
+      uint64_t split_seen = 0;
+
+      /// splitting＝layer 還在分眼（compat_track_t::running_dual_layer()）
+      void tick(const ::vr::dualgpu::dev_fault_t &fault, steady::time_point active_t0, bool splitting) {
+        if (!stopcmd_sent && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::stopcmd && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
+          stopcmd_sent = true;
+          const uint32_t seq = platf::linux_vr::ipc_send_layer_command(viple_vr_ipc::LayerCmd::StopSplit, viple_vr_ipc::DegradeReason::DevInjected, "dev fault");
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: asked the layer to stop splitting (seq=" << seq << ")";
+        }
+        if (splitting) {
+          const ::vr::compat::consist_state_t cs = ::vr::compat::dual_consist_state();
+          if (consist.want_verify(cs.warnings)) {
+            const uint32_t seq = platf::linux_vr::ipc_send_layer_command(viple_vr_ipc::LayerCmd::VerifyNow, viple_vr_ipc::DegradeReason::Unknown, "two-eye check went bad");
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] two-eye check went bad (" << cs.warnings << " time(s) this session) - asked the layer to check the second GPU (seq=" << seq << ")";
+          }
+        }
+        platf::linux_vr::layer_verify_t lv;
+        if (const uint64_t n = platf::linux_vr::ipc_layer_verify(&lv); n > verify_seen) {
+          verify_seen = n;
+          if (eyes.on_result(lv.outcome)) {
+            ::vr::hud::live::eyes_differ.store(eyes.flag, std::memory_order_relaxed);
+            if (eyes.flag) {
+              BOOST_LOG(warning) << "[VIPLE-VR-HUD] the second GPU drew the right eye wrong in two checks in a row - the headset shows a hint; keeping two GPUs";
+            } else {
+              BOOST_LOG(info) << "[VIPLE-VR-HUD] the right eye checked out again - hint cleared";
+            }
+          }
+        }
+        if (!splitting) {
+          ::vr::hud::live::split_permille.store(-1, std::memory_order_relaxed);
+          return;
+        }
+        platf::linux_vr::layer_split_t ls;
+        if (const uint64_t n = platf::linux_vr::ipc_layer_split(&ls); n > split_seen) {
+          split_seen = n;
+          ::vr::hud::live::split_permille.store((int32_t) ::vr::compat::effective_split_permille(ls.split_permille, ls.one_gpu_permille), std::memory_order_relaxed);
+        }
+      }
+    };
+
     /// 第二張卡的編碼器開不起來、而且這個階段該收掉這一次（什麼時候該收見 encoder_failure_ends_attempt）。
     /// 只給有放 layer 的那一次用：旗標留到下一場，改一張卡重開的那一次看到它是正常的
     bool encoder_failure_ends(::vr::compat::attempt_phase_e phase, bool pre_running, std::string *why) {
@@ -1395,6 +1452,80 @@ namespace vr::orchestrator {
       *noted = true;
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << why << " - the launch is already on its way; switching to one GPU once the game connects";
     }
+#endif
+
+#if defined(_WIN32)
+    /// §VR-DXVK（2026-12-18）：Windows 的 runtime 路徑上，DXVK 在原生 Windows 開不了同一個行程裡另一個 D3D11 裝置分享的貼圖
+    /// （Unity 的影片兩眼都是空的、Tomb Raider 直接結束）。看遊戲 exe 旁的 <exe>_d3d11.log（判定在 vr_compat_health.h）：
+    ///   - 「自動」、還沒記成可用：記在 runtime（單卡重開是同一份 DXVK，沒有用）、結束這一次，下一場走 SteamVR；
+    ///   - 「自動」、已經記成可用：只記紀錄，這一場照走、下一場再換；
+    ///   - 「啟用」（而且這一場真的用兩張卡）：照使用者的選擇不退、不記，只提示頭盔影片顯示不出來。
+    /// 呼叫點只有 begin／wait_poll／hint／tick／after_finish 各一行（windows_runtime_attempt）
+    struct dxvk_share_task_t {
+      ::vr::compat::dxvk_watch_t watch;
+      bool acted = false;  ///< 已經處理過（每一次嘗試只處理一次）
+
+      void begin(const std::filesystem::path &exe_dir, const std::vector<std::wstring> &log_names) {
+        acted = false;
+        watch.begin(log_names.empty() || exe_dir.empty() ? std::filesystem::path() : exe_dir / log_names.front());
+      }
+
+      /// 等 runtime 期間：只數，不處理（遊戲還沒接上，結束時併進原因）
+      void wait_poll() {
+        watch.poll(nullptr);
+      }
+
+      std::string hint(std::string why) const {
+        return ::vr::compat::with_d3d11_share_hint(std::move(why), watch.counts());
+      }
+
+      /// ACTIVE 期間每圈呼叫（watch 自己限每秒一次）。回傳要不要結束這一次（已經記進紀錄）
+      template<class Compat>
+      std::optional<::vr::compat::verdict_t> tick(Compat &compat, bool client_on_dual) {
+        if (acted || !watch.poll(nullptr)) {
+          return std::nullopt;
+        }
+        return act(compat, client_on_dual, false);
+      }
+
+      /// 正常收場（finish 之後；finish 已在 guard 刪檔前做了最後一次讀取）：最後才看到的只記紀錄
+      template<class Compat>
+      void after_finish(Compat &compat, bool client_on_dual) {
+        if (!acted) {
+          act(compat, client_on_dual, true);
+        }
+      }
+
+    private:
+      template<class Compat>
+      std::optional<::vr::compat::verdict_t> act(Compat &compat, bool client_on_dual, bool ended) {
+        using namespace ::vr::compat;
+        const dxvk_share_counts_t &c = watch.counts();
+        const share_action_e a = d3d11_share_action(d3d11_share_failed(c), client_on_dual, compat.healthy || ended);
+        if (a == share_action_e::none) {
+          return std::nullopt;
+        }
+        acted = true;
+        const std::string reason = d3d11_share_reason(c);
+        if (a == share_action_e::warn_only) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DXVK] " << reason << " - Dual-GPU VR is On, keeping two GPUs and telling the headset";
+          g_video_notice.fetch_add(1);
+          return std::nullopt;
+        }
+        compat.record(std::string(kCheckD3d11Share), reason, step_e::runtime);
+        if (a == share_action_e::record_only) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DXVK] " << reason << " - recorded; this game uses SteamVR from the next launch";
+          return std::nullopt;
+        }
+        BOOST_LOG(warning) << "[VIPLE-VR-DXVK] " << reason << " - ending this attempt; the next launch uses SteamVR";
+        verdict_t v;
+        v.kind = verdict_e::failed;
+        v.check = std::string(kCheckD3d11Share);
+        v.reason = reason;
+        v.end_session = true;
+        return v;
+      }
+    };
 #endif
 
 #if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
@@ -1899,6 +2030,8 @@ namespace vr::orchestrator {
       step("arm", armed, armed ? ""s : "control pipe not available"s, t0);
       lvr::set_tracking_open(true);
 
+      dxvk_share_task_t dxvk_share;  // §VR-DXVK：遊戲旁 DXVK 的 log（開不了共用貼圖＝影片顯示不出來）
+      const bool client_on_dual = dual && job.neg.params.dual_gpu == dual_gpu_req_e::on;
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
@@ -1923,6 +2056,7 @@ namespace vr::orchestrator {
              st0);
         lvr::set_tracking_open(false);
         lvr::ipc_disarm();
+        dxvk_share.watch.final_read();  // §VR-DXVK：guard 會刪掉這一場的 DXVK log，刪之前再讀最後一次
         // 結束不了的行程（例：卡在驅動裡）不再等：它早就載入了；留著切換只會讓使用者下一個遊戲跑錯 runtime
         const wvr::oddeye_guard_result_t rr = wvr::oddeye_guard_restore(*ops, gpaths);
         for (const auto &item : rr.items) {
@@ -1959,6 +2093,7 @@ namespace vr::orchestrator {
       if (!game->openxr_native) {
         compat.shim.begin();  // §VR-COMPAT：送出啟動之前記下 OpenComposite log 的狀態，之後只看這一次寫的
       }
+      dxvk_share.begin(exe_dir, wrt::dxvk_log_names(*game));  // §VR-DXVK：同上，DXVK 的 log（不用 DXVK 的遊戲沒有作用）
       // PRECHECK 已確認 SteamVR 沒在跑；啟動遊戲前再記一次，避免誤關這段空檔才由使用者手動開起的 SteamVR
       const bool steamvr_before_launch = wvr::steamvr_running();
       auto quit_game_steamvr = [&]() {
@@ -2009,6 +2144,7 @@ namespace vr::orchestrator {
           shim_fail = sv;
           break;
         }
+        dxvk_share.wait_poll();
         for (const auto &ev : watch.poll()) {
           if (ev.kind == host_action::event_t::kind_e::launch_failed) {
             steam_launch_err = ev.task;
@@ -2132,7 +2268,7 @@ namespace vr::orchestrator {
                                                                                                      VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
         // §VR-COMPAT：遊戲起來了卻沒接上（或接上之前就結束）＝這一步的錯；遊戲從沒出現（Steam 等使用者或逾時）不算
         if (::vr::compat::wait_failure_attributable(game_seen, false, true)) {
-          std::string why = base_why;
+          std::string why = dxvk_share.hint(base_why);  // §VR-DXVK：Tomb Raider 那種開不了共用貼圖就自己結束的，原因裡寫出來
           if (!compat.shim.unknown_list().empty()) {
             why += " (OpenComposite lacks " + compat.shim.unknown_list() + ")";
           }
@@ -2166,6 +2302,7 @@ namespace vr::orchestrator {
       std::string xid_pending;
       steady::time_point xid_at {};
       std::optional<::vr::compat::verdict_t> compat_fail;
+      dual_side_tasks_t dual_tasks;  // stopcmd 注入、兩眼不一致時要求核對、狀態面板的分工比例與右眼提示
       if (dual) {
         lvr::reset_capture_frames();  // 上一場留下的時刻不算
         std::string why;
@@ -2187,13 +2324,14 @@ namespace vr::orchestrator {
           lvr::layer_degraded_t ld;
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
-            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
+            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"), ld.reason);
             push_dual_notice((uint8_t) (ld.reason & 0xffu));
             if (!xid_pending.empty()) {
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
               xid_pending.clear();
             }
           }
+          dual_tasks.tick(fault, active_t0, compat.running_dual_layer());
           lvr::xid_event_t xe;
           while (gpu_failure.empty() && xid_pending.empty() && xid_watch.poll(&xe)) {
             xid_pending = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
@@ -2247,6 +2385,10 @@ namespace vr::orchestrator {
           compat_fail = v;
           break;
         }
+        if (auto v = dxvk_share.tick(compat, client_on_dual)) {
+          compat_fail = std::move(v);
+          break;
+        }
       }
       temp_watch.stop();
       xid_watch.stop();
@@ -2281,6 +2423,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
       }
       finish(game_gone ? "game exited" : "session stopped");
+      dxvk_share.after_finish(compat, client_on_dual);  // §VR-DXVK：最後一次讀才看到的，只記紀錄（下一場再換）
       return {};
     }
 
@@ -2831,6 +2974,7 @@ namespace vr::orchestrator {
       std::string xid_pending;
       steady::time_point xid_at {};
       std::optional<::vr::compat::verdict_t> compat_fail;
+      dual_side_tasks_t dual_tasks;  // stopcmd 注入、兩眼不一致時要求核對、狀態面板的分工比例與右眼提示
       if (dual) {
         lvr::reset_capture_frames();  // 上一場留下的時刻不算
         std::string why;
@@ -2852,13 +2996,14 @@ namespace vr::orchestrator {
           lvr::layer_degraded_t ld;
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
-            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
+            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"), ld.reason);
             push_dual_notice((uint8_t) (ld.reason & 0xffu));
             if (!xid_pending.empty()) {
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
               xid_pending.clear();
             }
           }
+          dual_tasks.tick(fault, active_t0, compat.running_dual_layer());
           lvr::xid_event_t xe;
           while (gpu_failure.empty() && xid_pending.empty() && xid_watch.poll(&xe)) {
             xid_pending = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
@@ -4645,6 +4790,12 @@ namespace vr::orchestrator {
       g_cur_win_runtime = neg.win_runtime;
       g_cur_dual_eye = neg.dual_eye;
       g_cur_gpu_reason = neg.gpu_reason;
+      g_cur_fovea_state = neg.fovea_state;
+      // §VR-HUD：狀態面板的現況值（擷取的每眼大小、driver 量到的渲染大小、分工比例、右眼提示）屬於一場。
+      // 接回 HOLD 中的遊戲時遊戲沒有重開、擷取環不會重送，留著原本的值
+      if (!hold_attach) {
+        ::vr::hud::live::reset();
+      }
       // §DUAL-RULES：編碼器的失敗旗標屬於一場。這時頭盔還沒連 RTSP、這一場的編碼器還沒開，清掉的一定是上一場的
 #if defined(__linux__) || defined(_WIN32)
       platf::linux_vr::reset_dual_encoder_failure();
@@ -4734,6 +4885,10 @@ namespace vr::orchestrator {
     return {v >> 8, static_cast<uint8_t>(v & 0xff)};
   }
 
+  uint32_t video_notice_seq() {
+    return g_video_notice.load();
+  }
+
   bool active() {
     const auto s = static_cast<uint8_t>(cur());
     if (s >= 1 && s <= 13) {
@@ -4773,7 +4928,7 @@ namespace vr::orchestrator {
     if (!g_in_session && !g_pending) {
       return std::nullopt;
     }
-    return session_path_t {g_cur_win_runtime, g_cur_dual_eye, g_cur_gpu_reason};
+    return session_path_t {g_cur_win_runtime, g_cur_dual_eye, g_cur_gpu_reason, g_cur_fovea_state};
   }
 
   void kick() {

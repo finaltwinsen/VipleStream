@@ -36,8 +36,9 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
 - 在 CachyOS 雙 GTX 1660 Ti 上，用 Eleven Table Tennis（DXVK／D3D11，經 xrizer）由真頭盔配戴驗過：
   每眼 2160@72 兩眼都和單卡逐像素一致。
 - 設定由 server 在握手時下發（`viple_layer_cfg.inc`、`../common/viple_vr_ipc.h` 的 LayerProfile）：VR 場次期間 layer 連上
-  server 的 abstract 控制 socket，送自己的 SteamAppId；不是這一場的遊戲一律直通，是的話照白名單
-  （`Sunshine/src/vr/vr_dualgpu_profiles.h`）裡這款遊戲的設定。擷取也改連 server 給的 abstract 名稱（容器裡也連得到）。
+  server 的 abstract 控制 socket，送自己的 SteamAppId；不是這一場的遊戲一律直通，是的話照這款遊戲的已知設定
+  （`Sunshine/src/vr/vr_dualgpu_profiles.h` 的 `kProfiles`）；沒有已知設定的遊戲用保守的共同設定。這張表只是設定，不決定能不能用兩張卡
+  （§DUAL-RULES，2.1.28）。擷取也改連 server 給的 abstract 名稱（容器裡也連得到）。
   連不上 server（開發腳本）時照舊讀 `VIPLE_MIRROR_*` 環境變數。
 - layer 匯出 `viple_dualgpu_layer_state()`，OpenXR runtime 在 xrCreateSession 問它分眼是否成立，不成立就自己擷取並排。
 - 中途停分眼（§VR-DUALGPU B5）：第一張卡改畫兩眼，多 pass 的兩條擷取連線換新的擷取環立即重連、右眼也從第一張卡送（server 把
@@ -50,10 +51,17 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
   載入畫面沒有交 XR 幀時也一樣。
 - server 可以命令 layer（`LayerCommand`，每個擷取幀不等待地讀一次）：`StopSplit` 停分眼；`VerifyNow` 記在 `g_mp.verify_req`。
 - 開發用注入 `VIPLE_MIRROR_DEV_FAULT=<種類>:<秒>`（server 的 `vr_dual_gpu_dev_fault` 下發）：`degrade` 自己停分眼、`stall` 停送擷取幀
-  （驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）、`blost` 第二張卡裝置遺失、`bhang` 第二張卡卡住、`balloc` 第二張卡配置失敗。
-  注入過的場次回報的原因一律是 `DevInjected`。
+  （驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）、`blost` 第二張卡裝置遺失、`bhang` 第二張卡卡住、`balloc` 第二張卡配置失敗、
+  `badeye` 第二張卡的右眼每 3 筆 draw 少 1 筆（驗 §DUAL-VERIFY 抓得到）、`stale` 核對時第一張卡的右眼每 3 筆少 1 筆（驗不會誤判）。
+  注入過的場次回報的原因一律是 `DevInjected`，server 不留下影響之後場次的失敗紀錄。
+  `vr_dual_gpu_dev_fault` 的完整清單：`degrade:<秒>`｜`stall:<秒>`｜`badeye:<秒>`｜`stale:<秒>`｜`blost:<秒>`｜`bhang:<秒>`｜`balloc:<秒>`
+  （以上下發給 layer）、`gpu:<秒>`（server 當成第二張卡收到 Xid）、`stopcmd:<秒>`（server 送 `StopSplit` 命令給 layer，驗命令那條路）。
 - 兩張實體卡的驗證小程式：`../../../tests/linux_vr/layer_fail_it.sh <layer 輸出目錄>`（不用遊戲、不碰常駐的 server）。
-- 尚未完成：線上逐像素核對（試用遊戲）。
+- 執行中核對第二張卡畫得對不對（§DUAL-VERIFY）：A 短暫也畫右眼，同一幀和 B 那份縮成 256×256 分塊比；A 追不上時用左眼當裁判。
+  規則與門檻在 `viple_layer_verify.h`（單元測試 `tests/unit/test_vr_dual_verify.cpp`），Vulkan 部分在 `viple_layer_verify.inc`。
+  有內容後 8 秒、換場景、每 3～10 分鐘、server 要求時各一次；連續兩輪判 B 畫錯才算確定。`kDualVerifyActs=false` 時只記 log。
+  直接用 Vulkan 的引擎還不能核對。開發用：`VIPLE_MIRROR_VERIFY_SCHED`（0＝關；開場:定期:第二輪:換場景，毫秒）、注入 `badeye`／`stale`；
+  實體卡驗證 `tests/linux_vr/dual_verify/dual_verify.sh`。
 
 ## 不對稱：弱卡那隻眼只降周邊的著色密度（開發中，預設關）
 
@@ -75,7 +83,7 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   （眼睛是 8× MSAA）的 `2x2`、`4x4` 周邊實際都是 1×2，`2x1` 那一圈也是 1×2。
 - log：`[VIPLE-VR-DUAL] asym-vrs ...`（開了沒有、裝置支援的密度、附件建好沒有、每幀掛了幾個繪圖層）。
 
-## 另一眼的前置繪圖層不在第二張卡畫（`VIPLE_MIRROR_SKIP_OTHER_EYE_PRE`，預設關；白名單裡桌球開）
+## 另一眼的前置繪圖層不在第二張卡畫（`VIPLE_MIRROR_SKIP_OTHER_EYE_PRE`，預設關；桌球的已知設定開）
 
 多 pass 遊戲每一眼前面常有自己的前置繪圖層（深度 prepass、陰影圖、螢幕空間陰影）。它們沒有眼別，所以兩張卡都畫，但左眼那一組
 只給左眼的場景層用，B 白畫了。程式在 `viple_layer_ep.inc`。

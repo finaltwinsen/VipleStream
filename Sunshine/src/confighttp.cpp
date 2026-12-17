@@ -40,6 +40,7 @@
 
 // local includes
 #include "config.h"
+#include "config_retired.h"  // §CFG-RETIRED：讀寫設定時略過已經拿掉的鍵
 #include "confighttp.h"
 #include "crypto.h"
 #include "csrf_origin.h"  // §REVIEW-1213 H28
@@ -61,7 +62,9 @@
 #include "utility.h"
 #include "uuid.h"
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
-#include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：設定頁的一卡一眼狀態
+#include "vr/vr_dualgpu_decision.h"  // §DUAL-RULES：pair_state_t（設定頁的三種狀態）
+#include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：相容紀錄的遊戲名稱（find）
+#include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §DUAL-RULES：kDualVerifyActs（「自動」對不對所有遊戲開放）
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性紀錄（取代一卡一眼的失敗紀錄）
 #include "vr/vr_compat_store.h"
 #if defined(__linux__) || defined(_WIN32)
@@ -1324,6 +1327,8 @@ namespace confighttp {
     output_tree["version"] = PROJECT_VERSION;
 
     auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
+    // §CFG-RETIRED：已經拿掉的設定鍵不回給網頁；網頁存設定時就不會再寫回去，舊的那一行從設定檔消失
+    (void) config::retired::take(vars);
 
     for (auto &[name, value] : vars) {
       output_tree[name] = std::move(value);
@@ -1389,6 +1394,10 @@ namespace confighttp {
       nlohmann::json input_tree = nlohmann::json::parse(ss);
       for (const auto &[k, v] : input_tree.items()) {
         if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
+          continue;
+        }
+        // §CFG-RETIRED：已經拿掉的設定鍵不寫進設定檔（舊網頁或其他工具送來的也一樣）
+        if (config::retired::find(k) != nullptr) {
           continue;
         }
 
@@ -2203,8 +2212,8 @@ namespace confighttp {
   }
 
   /**
-   * @brief §VR-DUALGPU（2026-12-07）：一卡一眼的狀態（給設定頁 VR 分頁顯示）：這台主機的顯示卡、雙卡條件成不成立與原因、
-   *        白名單遊戲。唯讀。Windows 還沒有一卡一眼，回 platform_supported=false。
+   * @brief §VR-DUALGPU（2026-12-07）：一卡一眼的狀態（給設定頁 VR 分頁顯示）：這台主機的顯示卡、兩張卡是「自動會用」、
+   *        「只有選啟用才用」還是「做不到」與原因（§DUAL-RULES，2.1.28），以及相容性紀錄。唯讀。
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
@@ -2241,6 +2250,16 @@ namespace confighttp {
       };
     };
 #endif
+    // §DUAL-RULES（2.1.28）：網頁顯示三種狀態，跟協商用同一份判斷（vr_dualgpu_decision.h 的 pair_state_t）：
+    //   auto＝兩張卡能用而且合適，「自動」會用；on_only＝能用但不合適（型號、效能比、顯示記憶體、PCIe），只有頭盔選「啟用」才用；
+    //   none＝做不到（不到兩張 NVIDIA 卡、某張沒有 HEVC 編碼器、Windows 關掉了 runtime 路徑）。原因都放 pair_why（英文，來自探測）。
+    //   auto_all_games＝「自動」是否對所有遊戲開放（viple_vr_ipc::kDualVerifyActs）；false 時只給有已知設定的遊戲。
+    // 遊戲清單（kProfiles）不再回：它只是已知的 layer 設定，不決定能不能用。gpus_ok／reason 留給舊網頁，意思是「自動會不會用」。
+    output_tree["auto_all_games"] = viple_vr_ipc::kDualVerifyActs;
+    auto put_pair = [&](const ::vr::dualgpu::pair_state_t &pair) {
+      output_tree["pair_state"] = pair.suitable ? "auto" : pair.usable ? "on_only" : "none";
+      output_tree["pair_why"] = pair.why;
+    };
 #if defined(__linux__)
     output_tree["platform_supported"] = true;
     const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
@@ -2251,21 +2270,26 @@ namespace confighttp {
     output_tree["gpus"] = std::move(gpus);
     output_tree["gpus_ok"] = probe.ok;
     output_tree["reason"] = probe.why;
+    put_pair(probe.pair);
 #elif defined(_WIN32)
-    // §VR-WIN-DUAL（異色瞳 Windows M2）：Windows 的一卡一眼只在 runtime 路徑上（vr_windows_runtime_path != disabled）；關著時跟以前一樣
+    // §VR-WIN-DUAL（異色瞳 Windows M2）：Windows 的一卡一眼只在 runtime 路徑上（vr_windows_runtime_path != disabled）。
+    // 關著時照樣顯示這一區，狀態是「做不到」並說明原因（win_runtime_disabled），不再整區藏起來
     const bool win_rt_allowed = config::vr.windows_runtime_path != ::vr::win_runtime::mode_e::disabled;
-    output_tree["platform_supported"] = win_rt_allowed;
+    output_tree["platform_supported"] = true;
+    output_tree["win_runtime_disabled"] = !win_rt_allowed;
     nlohmann::json gpus = nlohmann::json::array();
+    const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
+    for (const auto &g : probe.gpus) {
+      gpus.push_back(build_gpu_json(g));
+    }
     if (win_rt_allowed) {
-      const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
-      for (const auto &g : probe.gpus) {
-        gpus.push_back(build_gpu_json(g));
-      }
       output_tree["gpus_ok"] = probe.ok;
       output_tree["reason"] = probe.why;
+      put_pair(probe.pair);
     } else {
       output_tree["gpus_ok"] = false;
       output_tree["reason"] = "";
+      put_pair({});
     }
     output_tree["gpus"] = std::move(gpus);
 #else
@@ -2273,15 +2297,8 @@ namespace confighttp {
     output_tree["gpus"] = nlohmann::json::array();
     output_tree["gpus_ok"] = false;
     output_tree["reason"] = "";
+    put_pair({});
 #endif
-    nlohmann::json games = nlohmann::json::array();
-    for (const auto &p : ::vr::dualgpu::kProfiles) {
-      if (!::vr::dualgpu::supports_platform(p)) {
-        continue;
-      }
-      games.push_back({{"appid", p.steam_appid}, {"name", p.name}, {"verified", p.verified}});
-    }
-    output_tree["games"] = std::move(games);
     // §VR-COMPAT：相容性紀錄（取代 §VR-DUALGPU B5 的一卡一眼失敗紀錄，舊檔已移轉）。failures 照舊只列一卡一眼失敗過的
     // （給舊的網頁）；compat 列每一款有紀錄的遊戲：各步驟的失敗、最近可用的步驟、build、開場前的介面掃描
     nlohmann::json failures = nlohmann::json::array();

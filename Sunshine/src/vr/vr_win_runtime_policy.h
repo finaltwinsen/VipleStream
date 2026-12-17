@@ -4,10 +4,10 @@
  *        純邏輯——設定鍵解析、遊戲表（與自動設定檔）、隨附檔位置、這一場要不要走這條路。不依賴 Boost、Windows API 與
  *        server 全域狀態，單元測試直接打（tests/unit/test_vr_win_runtime.cpp、test_vr_win_game_probe.cpp）。
  *
- * 這條路（設定鍵 vr_windows_runtime_path = enabled 才會考慮）：Steam 開的遊戲載入 viple_openxr.dll（D3D11／OpenVR 的遊戲經
+ * 這條路（設定鍵 vr_windows_runtime_path：auto 只給一卡一眼、enabled 單卡也走）：Steam 開的遊戲載入 viple_openxr.dll（D3D11／OpenVR 的遊戲經
  * DXVK＋OpenComposite），runtime 經 named pipe 連上 server（控制＋擷取），server 把擷取的 OPAQUE_WIN32 影像匯入 CUDA、
  * PTX 轉 NV12、NVENC 編碼（跟 Linux 同一份 display_linux_vr.cpp／nvenc_cuda.cpp）。不經 SteamVR 與我們的 SteamVR driver。
- * 預設 disabled：Windows server 照舊走 SteamVR driver（display_vr_t）。
+ * 預設 auto：只有一卡一眼的場次走這條路，其他照舊走 SteamVR driver（display_vr_t）。
  *
  * ── 遊戲表與自動設定檔（resolve_game）──
  *   - kGames 是人工覆寫表（find_game 只查這張表），表上有寫一律優先。

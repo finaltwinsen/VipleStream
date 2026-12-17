@@ -2357,8 +2357,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            In development. When enabled, PCVR sessions of the games on the Windows runtime list run without
-            SteamVR: Steam starts the game with the VipleStream OpenXR runtime (D3D11/OpenVR games through DXVK
+            `auto` (the default) uses this path only for one GPU per eye sessions; `enabled` also uses it with one
+            GPU; `disabled` never uses it. On this path PCVR sessions run without SteamVR: Steam starts the game with the VipleStream OpenXR runtime (D3D11/OpenVR games through DXVK
             and OpenComposite), the runtime hands its frames to the server over a named pipe, and the server
             encodes them with CUDA and NVENC (8-bit HEVC, or AV1 when the session negotiates AV1 and the GPU the
             game renders on has an AV1 encoder). The server switches the OpenXR active runtime, the user's
@@ -2367,17 +2367,22 @@ editing the `conf` file in a text editor. Use the examples as reference.
             The runtime files must be in the `vr` folder of the server installation (`viple_openxr.json`,
             `viple_openxr.dll`, `opencomposite\bin\vrclient_x64.dll`, `dxvk\d3d11.dll`, `dxvk\dxgi.dll`) and
             `vr_bgra_to_nv12.ptx` beside the server. When any condition is not met (the files are missing,
-            SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game is not on the list) the
-            session uses SteamVR as before.
+            SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game uses anti-cheat or only
+            Direct3D 12, ships its own `d3d11.dll` or `dxgi.dll`, or its executable cannot be found) the session uses SteamVR
+            as before.
             <br><br>
             One GPU per eye: on this path the server also uses two NVIDIA graphics cards, one per eye, under the same
-            rules as a Linux host (`vr_dual_gpu`, `vr_dual_gpu_try_unlisted`, the list of games, the two cards being
-            close enough in speed, the local compatibility records). Compatibility records: every PCVR launch starts with
-            the best available mode (one GPU per eye, then one GPU on this path, then SteamVR) and checks it (the game
-            connects to the runtime, frames arrive, the translation layer does not give up). A mode that fails is
-            remembered for that game's Steam build and skipped next time; one GPU per eye that fails falls back to one GPU
-            within the same launch, while this path falls back to SteamVR at the next launch. A game update tries the best
-            mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
+            rules as a Linux host (`vr_dual_gpu` and the headset's dual-GPU setting). With the headset on On, two cards
+            are used for any game and any two NVIDIA cards with an HEVC encoder; with Automatic the two cards also have to
+            suit each other (video memory, speed, PCIe link) and, for now, the game has to be one the host has known
+            settings for. Either way the session goes back to one GPU only when the host cannot do it or detects a real
+            problem (the second card fails, there is no picture, the game cannot be split), never because of frame rate or
+            card temperature. Compatibility records: every PCVR launch starts with the best available mode (one GPU per
+            eye, then one GPU on this path, then SteamVR) and checks it (the game connects to the runtime, frames arrive,
+            the translation layer does not give up). A mode that fails is remembered for that game's Steam build; with
+            Automatic it is skipped next time, with On two cards are tried again at every launch unless the game could not
+            start at all with this server version. One GPU per eye that fails falls back to one GPU within the same launch,
+            while this path falls back to SteamVR at the next launch. A game update tries the best mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
             the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
             and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
             have no AV1 encoder); a client that picked AV1 offers HEVC as well, and HEVC is chosen when one GPU per
@@ -2390,7 +2395,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            auto
             @endcode</td>
     </tr>
     <tr>

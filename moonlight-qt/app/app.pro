@@ -527,6 +527,7 @@ HEADERS += \
     backend/hidprobe.h \
     backend/vrlauncher.h \
     backend/vrchildend.h \
+    backend/vrcompatretry.h \
     backend/xrappkeyenv.h \
     backend/vrnetbenchrunner.h \
     backend/tailscalepath.h \

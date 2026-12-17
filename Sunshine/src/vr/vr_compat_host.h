@@ -48,10 +48,11 @@ namespace vr::compat {
     game_record_t record;
     std::string buildid;  ///< cached_buildid()
     std::string server_version;
+    std::string dxvk;  ///< §VR-DXVK：dxvk_id()
 
     /// client_on＝client 的雙顯卡設定是「啟用」
     ladder_ctx_t ctx(bool client_on) const {
-      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version, client_on};
+      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version, client_on, dxvk};
     }
   };
 
@@ -126,6 +127,39 @@ namespace vr::compat {
     bool on_ = false;
     bool reported_ = false;
     std::string unknown_;
+  };
+
+  // ── DXVK 的 log（§VR-DXVK；編排執行緒）──────────────────────────────────
+
+  /// 隨附 DXVK 的識別（vr\dxvk\SOURCE.txt 第一行的版本，例：3.1.1-viple1）。Windows 以外、或讀不到時回空
+  std::string dxvk_id();
+
+  /// 監看這一次啟動的 <exe>_d3d11.log（DXVK 寫在遊戲 exe 旁）。begin() 在送出啟動之前呼叫（記下目前的長度，之前的不算）；
+  /// poll() 最多每秒讀一次、從上次的位置接著讀（每次最多 1 MiB，檔案變短＝遊戲重開、重寫了，從頭讀、次數歸零）；
+  /// final_read() 在收場、guard 刪檔之前再讀一次。log 只記次數，不抄內容。Windows 以外沒有作用
+  class dxvk_watch_t {
+  public:
+    void begin(const std::filesystem::path &log_path);
+    /// 次數變了回 true（*c 放目前的累計）
+    bool poll(dxvk_share_counts_t *c);
+    /// 收場前最後讀一次（不受每秒的限制）；之後就不再讀
+    void final_read();
+    const dxvk_share_counts_t &counts() const {
+      return counts_;
+    }
+    bool on() const {
+      return on_;
+    }
+
+  private:
+    bool read_new();
+
+    std::filesystem::path path_;
+    uint64_t offset_ = 0;
+    std::string partial_;  ///< 上次讀到斷在行中的尾巴
+    dxvk_share_counts_t counts_ {};
+    int64_t last_poll_ms_ = 0;
+    bool on_ = false;
   };
 
   // ── 開場前的介面掃描（編排執行緒；讀使用者可寫的遊戲檔案）───────────────

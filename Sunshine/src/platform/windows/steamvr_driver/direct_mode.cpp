@@ -1001,6 +1001,19 @@ namespace vrdrv {
     if (layer_count_ > 0) {
       stat_last_l0_ = layers_[0];
       stat_have_l0_ = true;
+      // §VR-HUD：遊戲實際用來畫每一眼的像素＝貼圖寬高 × bounds 範圍（遊戲常配比用到的大的貼圖，動態解析度時範圍每幀變）。
+      // 只算 SteamVR 說的場景程式交的那一層：vrcompositor 自己重畫、儀表板的不算。server 那邊取最近 1 秒並加 5% 遲滯
+      uint32_t idx = 0;
+      const swapset_t *src = find_locked(layers_[0].tex[0], idx);
+      const uint32_t scene = st.scene_pid.load(std::memory_order_relaxed);
+      if (src != nullptr && scene != 0 && src->pid == scene) {
+        const float *b = layers_[0].bounds[0];
+        const float fu = std::fabs(b[2] - b[0]);
+        const float fv = std::fabs(b[3] - b[1]);
+        const uint32_t w = std::isfinite(fu) ? (uint32_t) std::lround(std::clamp(fu, 0.0f, 1.0f) * (float) src->width) : 0u;
+        const uint32_t h = std::isfinite(fv) ? (uint32_t) std::lround(std::clamp(fv, 0.0f, 1.0f) * (float) src->height) : 0u;
+        st.scene_render_wh.store(w > 0 && h > 0 && w <= 0xFFFFu && h <= 0xFFFFu ? (w << 16) | h : 0u, std::memory_order_relaxed);
+      }
     }
     layer_count_ = 0;
 

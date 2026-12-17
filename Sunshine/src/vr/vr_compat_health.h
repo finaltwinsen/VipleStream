@@ -876,6 +876,110 @@ namespace vr::compat {
     return v;
   }
 
+  // ── DXVK 的 log（§VR-DXVK，Windows 的 runtime 路徑）─────────────────────
+  //
+  // 原生 Windows 上 DXVK 開不了同一個行程裡另一個 D3D11 裝置的共用貼圖（Unity 的影片、Tomb Raider）：DXVK 自己會在
+  // <exe>_d3d11.log 寫出來，但畫面照樣出、只是影片那塊是空的，其他檢查都看不到（12-16～17 host 的 layer log 與 CarX 的 d3d11.log）。
+  // 拿掉 layer 單卡重開救不了（遊戲旁放的是同一份 DXVK），所以這項跟 shim 一樣記在 runtime、下一場走 SteamVR。
+
+  inline constexpr std::string_view kCheckD3d11Share = "d3d11_share";
+
+  struct dxvk_share_counts_t {
+    uint32_t open_failed = 0;  ///< 「D3D11Device::OpenSharedResourceGeneric:」：開別人分享的貼圖失敗（KMT 與 NT 最後都落在這一行）
+    uint32_t export_failed = 0;  ///< 「D3D11: Failed to write shared resource info」：分享出去的貼圖寫不進描述
+    uint32_t opened_ok = 0;  ///< 「D3D11: Opened shared texture in-process:」：補過的 DXVK 在行程內開成功（正面證據，只記數）
+  };
+
+  /// 數 DXVK log 新增的內容。只數完整的行（斷在行中的尾巴不數），回傳用掉的位元組數：呼叫端把剩下的接到下一次讀到的前面
+  inline size_t parse_dxvk_share_log(std::string_view text, dxvk_share_counts_t &c) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+      const size_t nl = text.find('\n', pos);
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      const std::string_view line = text.substr(pos, nl - pos);
+      pos = nl + 1;
+      if (line.find("D3D11Device::OpenSharedResourceGeneric:") != std::string_view::npos) {
+        ++c.open_failed;
+      } else if (line.find("D3D11: Failed to write shared resource info") != std::string_view::npos) {
+        ++c.export_failed;
+      } else if (line.find("D3D11: Opened shared texture in-process:") != std::string_view::npos) {
+        ++c.opened_ok;
+      }
+    }
+    return pos;
+  }
+
+  /// 同一個行程裡分享出去的寫不進描述、開別人的也開不了，兩種都有才算。只有開不了的可能是別的程式給的 handle，只記 log
+  inline bool d3d11_share_failed(const dxvk_share_counts_t &c) {
+    return c.open_failed > 0 && c.export_failed > 0;
+  }
+
+  enum class share_action_e : uint8_t {
+    none,
+    end_now,  ///< 「自動」、還沒記成可用：記在 runtime、結束這一次、送 COMPAT_NEXT_MODE（下一場走 SteamVR）
+    record_only,  ///< 「自動」、已經記成可用（玩了一陣子才出現）：只記紀錄，這一場照走，下一場再換
+    warn_only,  ///< 「啟用」：使用者選了一律用兩張卡，畫面只是少了影片——不退、不記，只提示頭盔
+  };
+
+  /// d3d11_share 成立時怎麼處理（純函式）。client_on＝client 的雙顯卡設定是「啟用」；recorded_ok＝這一場已經記成可用
+  inline share_action_e d3d11_share_action(bool failed, bool client_on, bool recorded_ok) {
+    if (!failed) {
+      return share_action_e::none;
+    }
+    if (client_on) {
+      return share_action_e::warn_only;
+    }
+    return recorded_ok ? share_action_e::record_only : share_action_e::end_now;
+  }
+
+  /// 失敗原因（紀錄與網頁用；只有次數，不抄 log 內容）
+  inline std::string d3d11_share_reason(const dxvk_share_counts_t &c) {
+    return "DXVK could not share textures between the game's D3D11 devices (export failed " + std::to_string(c.export_failed) + ", open failed " +
+           std::to_string(c.open_failed) + "): videos in the game would be blank";
+  }
+
+  /// 遊戲在接上 runtime 之前就自己結束時，把這個訊號併進原因（Tomb Raider：開不了共用貼圖就自己結束）
+  inline std::string with_d3d11_share_hint(std::string why, const dxvk_share_counts_t &c) {
+    if (d3d11_share_failed(c)) {
+      why += " (DXVK could not open a texture shared by another D3D11 device: export failed " + std::to_string(c.export_failed) + ", open failed " +
+             std::to_string(c.open_failed) + ")";
+    }
+    return why;
+  }
+
+  /// 隨附 DXVK 的識別：vr\dxvk\SOURCE.txt 第一行的第二個字（「DXVK 3.1.1-viple1 - Direct3D 11 over Vulkan」→「3.1.1-viple1」）。
+  /// 只收版本號會用到的字元、最長 32；讀不出來回空（＝不知道，紀錄照舊）
+  inline std::string dxvk_id_from_source(std::string_view text) {
+    std::string_view line = text.substr(0, text.find('\n'));
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF && static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+      line.remove_prefix(3);  // UTF-8 BOM
+    }
+    const auto ws = [](char ch) {
+      return ch == ' ' || ch == '\t' || ch == '\r';
+    };
+    size_t i = 0;
+    while (i < line.size() && ws(line[i])) {
+      ++i;
+    }
+    while (i < line.size() && !ws(line[i])) {
+      ++i;  // 第一個字（DXVK）
+    }
+    while (i < line.size() && ws(line[i])) {
+      ++i;
+    }
+    std::string id;
+    while (i < line.size() && !ws(line[i])) {
+      const char ch = line[i++];
+      if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == '_' || ch == '+') || id.size() >= 32) {
+        return {};
+      }
+      id.push_back(ch);
+    }
+    return id;
+  }
+
   // ── 開場前的介面掃描 ─────────────────────────────────────────────────────
 
   using iface_map_t = std::map<std::string, std::set<int>>;

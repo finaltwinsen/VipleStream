@@ -120,6 +120,10 @@ namespace vr::orchestrator {
 
   dual_notice_t dual_notice();
 
+  /// §VR-DXVK：「啟用」一律用兩張卡，但這款遊戲的影片在雙顯卡加速下顯示不出來（DXVK 開不了共用貼圖）。stream.cpp 看到 seq 變了
+  /// 就送 NOTICE VIPLE_VR_NOTICE_GAME_VIDEO_BLANK 給頭盔（0＝這個 server 還沒發生過）
+  uint32_t video_notice_seq();
+
   /// running() 用：狀態 1–13，或 ERROR 的前 10 s
   bool active();
 
@@ -139,6 +143,7 @@ namespace vr::orchestrator {
     bool win_runtime = false;  ///< negotiated_t::win_runtime（Linux 永遠是 false）
     bool dual_eye = false;
     uint8_t gpu_reason = 0;  ///< negotiated_t::gpu_reason
+    uint8_t fovea_state = 0;  ///< §VR-HUD：negotiated_t::fovea_state（/resume 沿用進行中的值：driver 的注視點在編排開始時就定了）
   };
 
   std::optional<session_path_t> current_session_path();

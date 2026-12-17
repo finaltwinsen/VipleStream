@@ -323,6 +323,52 @@ namespace vr {
         return rd_e::ok;
       }
 
+      /// §VR-DXVK：read_file_checked 的「從 offset 起讀」版本（呼叫端決定身分）。檔案比 offset 短＝被重寫，從頭讀
+      rd_e read_file_range_checked(const fs::path &p, uint64_t offset, size_t cap, std::string &out, uint64_t &file_size, bool &restarted) {
+        out.clear();
+        file_size = 0;
+        restarted = false;
+        handle_t h {CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+        if (!h) {
+          const DWORD e = GetLastError();
+          return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? rd_e::missing : rd_e::io;
+        }
+        if (is_reparse(h.h)) {
+          return rd_e::reparse;
+        }
+        if (!same_path(final_path(h.h), p)) {
+          return rd_e::path;
+        }
+        LARGE_INTEGER size {};
+        if (!GetFileSizeEx(h.h, &size) || size.QuadPart < 0) {
+          return rd_e::io;
+        }
+        file_size = static_cast<uint64_t>(size.QuadPart);
+        if (offset > file_size) {
+          offset = 0;
+          restarted = true;
+        }
+        LARGE_INTEGER off;
+        off.QuadPart = static_cast<LONGLONG>(offset);
+        if (!SetFilePointerEx(h.h, off, nullptr, FILE_BEGIN)) {
+          return rd_e::io;
+        }
+        out.resize(static_cast<size_t>(std::min<uint64_t>(file_size - offset, cap)));
+        size_t got = 0;
+        while (got < out.size()) {
+          DWORD n = 0;
+          if (!ReadFile(h.h, out.data() + got, static_cast<DWORD>(std::min<size_t>(out.size() - got, 1u << 20)), &n, nullptr)) {
+            return rd_e::io;
+          }
+          if (n == 0) {
+            break;
+          }
+          got += n;
+        }
+        out.resize(got);
+        return rd_e::ok;
+      }
+
       /// 有使用者時在模擬身分下讀，沒有時以 SYSTEM 讀
       rd_e read_user_file(const fs::path &p, size_t cap, bool tail_mode, std::string &out) {
         rd_e r = rd_e::io;
@@ -2057,6 +2103,35 @@ namespace vr {
 
       read_e read_console_user_file_tail(const fs::path &p, size_t cap, std::string &out) {
         return read_console_user_file_mode(p, cap, true, out);
+      }
+
+      read_e read_console_user_file_from(const fs::path &p, uint64_t offset, size_t cap, std::string &out, uint64_t *file_size, bool *restarted) {
+        rd_e r = rd_e::io;
+        uint64_t size = 0;
+        bool again = false;
+        if (!as_user([&]() {
+              r = read_file_range_checked(p, offset, cap, out, size, again);
+            },
+                     true)) {
+          r = rd_e::io;
+        }
+        if (file_size) {
+          *file_size = size;
+        }
+        if (restarted) {
+          *restarted = again;
+        }
+        switch (r) {
+          case rd_e::ok:
+            return read_e::ok;
+          case rd_e::missing:
+            return read_e::missing;
+          case rd_e::reparse:
+          case rd_e::path:
+            return read_e::unsafe;
+          default:
+            return read_e::io;
+        }
       }
 
       static read_e read_console_user_file_mode(const fs::path &p, size_t cap, bool tail_mode, std::string &out) {

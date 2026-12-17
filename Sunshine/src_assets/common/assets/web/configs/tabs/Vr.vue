@@ -8,7 +8,7 @@ const props = defineProps({
 })
 const config = ref(props.config)
 
-// §VR-DUALGPU：一卡一眼的狀態（顯示卡、條件、白名單、失敗紀錄）
+// §VR-DUALGPU：一卡一眼的狀態（顯示卡、三種狀態與原因、相容紀錄）
 const dualGpu = ref(null)
 const clearing = ref(false)
 function loadDualGpu() {
@@ -91,7 +91,18 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_windows_runtime_path_desc') }}</div>
     </div>
-    <!-- §VR-DUALGPU：一卡一眼（Linux／Windows 雙 NVIDIA） -->
+    <!-- §VR-AV1-DEFAULT（Windows）：一張卡的 VR 用 AV1（雙顯卡與 Linux 主機照舊 HEVC，所以只在 Windows 顯示） -->
+    <div class="mb-3" v-if="platform === 'windows'">
+      <label for="vr_av1" class="form-label">{{ $t('config.vr_av1') }}</label>
+      <select id="vr_av1" class="form-select" v-model="config.vr_av1">
+        <option value="auto">{{ $t('config.vr_av1_auto') }}</option>
+        <option value="enabled">{{ $t('config.vr_av1_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_av1_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_av1_desc') }}</div>
+    </div>
+    <!-- §VR-DUALGPU：一卡一眼（Linux／Windows 雙 NVIDIA）。§DUAL-RULES（2.1.28）：這台主機是「自動會用」「只有頭盔選啟用才用」
+         還是「做不到」，資料來自 /api/vr-dualgpu 的 pair_state（跟協商同一份判斷）；不再列遊戲清單 -->
     <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
       <label for="vr_dual_gpu" class="form-label">{{ $t('config.vr_dual_gpu') }}</label>
       <select id="vr_dual_gpu" class="form-select" v-model="config.vr_dual_gpu">
@@ -100,8 +111,14 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_dual_gpu_desc') }}</div>
       <div class="form-text">
-        <span v-if="dualGpu.gpus_ok">{{ $t('config.vr_dual_gpu_ready', { reason: dualGpu.reason }) }}</span>
-        <span v-else>{{ $t('config.vr_dual_gpu_not_ready', { reason: dualGpu.reason }) }}</span>
+        <span v-if="config.vr_dual_gpu === 'disabled'">{{ $t('config.vr_dual_gpu_state_host_off') }}</span>
+        <span v-else-if="dualGpu.win_runtime_disabled">{{ $t('config.vr_dual_gpu_state_win_runtime_off') }}</span>
+        <template v-else-if="dualGpu.pair_state === 'auto'">
+          <span class="text-success">{{ $t('config.vr_dual_gpu_state_auto', { reason: dualGpu.pair_why }) }}</span>
+          <span v-if="!dualGpu.auto_all_games"> {{ $t('config.vr_dual_gpu_state_auto_known_games') }}</span>
+        </template>
+        <span v-else-if="dualGpu.pair_state === 'on_only'" class="text-warning">{{ $t('config.vr_dual_gpu_state_on_only', { reason: dualGpu.pair_why }) }}</span>
+        <span v-else>{{ $t('config.vr_dual_gpu_state_none', { reason: dualGpu.pair_why || dualGpu.reason }) }}</span>
       </div>
       <div class="form-text" v-if="dualGpu.gpus && dualGpu.gpus.length">
         {{ $t('config.vr_dual_gpu_pcie_links') }}
@@ -120,8 +137,9 @@ function failureTime(t) {
                 chipset: $t('config.vr_dual_gpu_pcie_chipset_' + (gpu.pcie_chipset || 'unknown'))
               }) }}
               —
-              <span :class="gpu.pcie_ok ? 'text-success' : 'text-danger'">
-                {{ gpu.pcie_ok ? $t('config.vr_dual_gpu_pcie_ok') : $t('config.vr_dual_gpu_pcie_narrow', { min_bw: Number(dualGpu.pcie_min_bw_gbps || 5).toFixed(1) }) }}
+              <!-- 頻寬窄只讓「自動」不用（兩張卡不合適），「啟用」照用：寫成提示，不是錯誤 -->
+              <span :class="gpu.pcie_ok ? 'text-success' : 'text-warning'">
+                {{ gpu.pcie_ok ? $t('config.vr_dual_gpu_pcie_ok') : $t('config.vr_dual_gpu_pcie_narrow', { min_bw: Number(dualGpu.pcie_min_bw_gbps || 3).toFixed(1) }) }}
               </span>
             </template>
             <template v-else>
@@ -130,40 +148,7 @@ function failureTime(t) {
           </li>
         </ul>
       </div>
-      <div class="form-text" v-if="dualGpu.games && dualGpu.games.length">
-        {{ $t('config.vr_dual_gpu_games') }}
-        <ul class="mb-0">
-          <li v-for="g in dualGpu.games" :key="g.appid">{{ g.name }} ({{ g.appid }})</li>
-        </ul>
-      </div>
       <!-- §VR-DUALGPU B5 的失敗清單併進下面的相容性紀錄（§VR-COMPAT） -->
-    </div>
-    <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
-      <label for="vr_dual_gpu_try_unlisted" class="form-label">{{ $t('config.vr_dual_gpu_try_unlisted') }}</label>
-      <select id="vr_dual_gpu_try_unlisted" class="form-select" v-model="config.vr_dual_gpu_try_unlisted">
-        <option value="disabled">{{ $t('config.vr_dual_gpu_try_unlisted_disabled') }}</option>
-        <option value="enabled">{{ $t('config.vr_dual_gpu_try_unlisted_enabled') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.vr_dual_gpu_try_unlisted_desc') }}</div>
-    </div>
-    <!-- §VR-COMPAT：是否從單卡場次紀錄基準幀率供雙卡比較 -->
-    <div class="mb-3">
-      <label for="vr_compat_record_baseline" class="form-label">{{ $t('config.vr_compat_record_baseline') }}</label>
-      <select id="vr_compat_record_baseline" class="form-select" v-model="config.vr_compat_record_baseline">
-        <option value="enabled">{{ $t('config.vr_compat_record_baseline_enabled') }}</option>
-        <option value="disabled">{{ $t('config.vr_compat_record_baseline_disabled') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.vr_compat_record_baseline_desc') }}</div>
-    </div>
-    <!-- §VR-COMPAT：雙顯卡效能不足或沒分眼時是否自動退回單卡（auto＝依頭盔模式，enabled／disabled＝強制） -->
-    <div class="mb-3">
-      <label for="vr_compat_perf_fallback" class="form-label">{{ $t('config.vr_compat_perf_fallback') }}</label>
-      <select id="vr_compat_perf_fallback" class="form-select" v-model="config.vr_compat_perf_fallback">
-        <option value="auto">{{ $t('config.vr_compat_perf_fallback_auto') }}</option>
-        <option value="enabled">{{ $t('config.vr_compat_perf_fallback_enabled') }}</option>
-        <option value="disabled">{{ $t('config.vr_compat_perf_fallback_disabled') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.vr_compat_perf_fallback_desc') }}</div>
     </div>
     <!-- §VR-COMPAT：相容性紀錄（每款遊戲、每個 build：哪一種方式失敗過、哪一種可用），單筆或全部清除。單卡主機也顯示 -->
     <div class="mb-3" v-if="dualGpu && dualGpu.compat && dualGpu.compat.length">

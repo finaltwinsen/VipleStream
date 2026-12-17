@@ -52,6 +52,8 @@ namespace config {
   // 不變條件：只在啟動時的主執行緒（config::parse -> apply_config）寫入，補播後清空，
   // 因此不需要加鎖。日後若讓 Web UI 執行緒也呼叫 apply_config，這裡要改成有鎖的容器。
   inline std::vector<std::string> deferred_config_warnings;
+  /// §CFG-RETIRED：同上，但補寫成 info（已經拿掉的設定鍵：不是錯，只說明它沒有作用了）。不變條件同上
+  inline std::vector<std::string> deferred_config_notes;
 
   struct video_t {
     // ffmpeg params
@@ -499,7 +501,8 @@ namespace config {
     /// §VR-DUALGPU（2026-12-07）：vr_dual_gpu = auto（預設）｜disabled。auto＝照頭盔選的模式（自動｜啟用｜關閉）；
     /// disabled＝頭盔選「啟用」也只用一張卡。規則在 vr/vr_dualgpu_decision.h。
     bool dual_gpu_auto = true;
-    /// §VR-DUALGPU B5 開發用：vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>｜badeye:<秒>｜stale:<秒>｜gpu:<秒>（預設空＝不注入）。
+    /// §VR-DUALGPU B5 開發用：vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>｜badeye:<秒>｜stale:<秒>｜blost:<秒>｜bhang:<秒>｜
+    /// balloc:<秒>｜stopcmd:<秒>｜gpu:<秒>（預設空＝不注入）。
     /// 驗一卡一眼的退路（vr/vr_dualgpu_state.h 的 parse_dev_fault）；正式使用不要設
     std::string dual_gpu_dev_fault;
     /// §VR-DUAL-CONSIST（2026-12-12）：兩眼一致性檢查的門檻（見 vr/vr_dual_consist.h；預設值由 CachyOS 白名單遊戲的

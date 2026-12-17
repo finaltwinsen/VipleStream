@@ -107,7 +107,8 @@ namespace vr::compat {
   /// 其餘於 dual 步驟發生的失敗才記在 dual 並允許同次退單卡。
   inline failure_route_t route_compat_failure(step_e current_step, std::string_view check) {
     failure_route_t r;
-    if (check == "shim" || check == "shim_scan" || check == "hello_timeout") {
+    // §VR-DXVK：d3d11_share（DXVK 開不了共用貼圖）也一樣：單卡重開用的是遊戲旁同一份 DXVK，重開沒有用
+    if (check == "shim" || check == "shim_scan" || check == "hello_timeout" || check == "d3d11_share") {
       r.record_step = step_e::runtime;
       r.relaunch_one_gpu = false;
       return r;
@@ -125,6 +126,8 @@ namespace vr::compat {
     std::string server_version;
     int64_t time = 0;  ///< 最近一次（unix 秒）
     uint32_t count = 0;
+    /// §VR-DXVK：記下時隨附的 DXVK 識別（vr\dxvk\SOURCE.txt 的版本，例：3.1.1-viple1）；只有 d3d11_share 帶。換了 DXVK 就不算（dxvk_stale）
+    std::string dxvk;
   };
 
   /// 開場前的 OpenVR 介面掃描結果（vr_compat_health.h 的 compare_ifaces），以 (buildid, server 版號) 為準
@@ -188,6 +191,14 @@ namespace vr::compat {
   /// 開發用故障注入造成的失敗：產生原因字串的地方（layer、模擬的 Xid、dual-test.conf 的 fail_open）都帶這一句
   inline bool failure_injected(std::string_view reason) {
     return reason.find("development fault injection") != std::string_view::npos;
+  }
+
+  /// §DUAL-BFAIL：layer 中途停分眼（DualDegraded）要記成哪一種。DegradeReason 7／8／9（viple_vr_ipc::degrade_reason_second_gpu：
+  /// 第二張卡記憶體不足、回錯誤、卡住）是第二張卡自己出錯，和 Xid 同一類（second_gpu），不是「這款遊戲分不了眼」——後者
+  /// （Unsupported、記憶體位址不同…）記 dual_degraded，換了 server 版本就再試。DevInjected（5）的原因字串帶
+  /// 「development fault injection」，record() 不會寫進紀錄
+  inline std::string_view degrade_check(uint32_t degrade_reason) {
+    return degrade_reason >= 7 && degrade_reason <= 9 ? std::string_view("second_gpu") : std::string_view("dual_degraded");
   }
 
   /// 這種紀錄一律不算（讀檔時丟掉，見 vr_compat_store.h 的 parse_store）：
@@ -260,7 +271,14 @@ namespace vr::compat {
     std::string buildid;  ///< 現在的 build（不知道＝空：照紀錄原樣）
     std::string server_version;  ///< 掃描結果要同一個 server 版號才算（隨附的轉換層跟著版號）
     bool client_on = false;  ///< client 選「啟用」（只影響 dual 這一步）
+    std::string dxvk;  ///< §VR-DXVK：現在隨附的 DXVK 識別（空＝不知道：照紀錄原樣）
   };
+
+  /// §VR-DXVK：這筆 d3d11_share 是舊的 DXVK 記的（換了 DXVK 就再試一次，例：補過共用貼圖的版本）。
+  /// 現在的不知道時照紀錄原樣；紀錄沒有帶識別（還沒有這個欄位時記的）而現在知道＝當成換過
+  inline bool dxvk_stale(const step_result_t &f, const std::string &current) {
+    return f.check == "d3d11_share" && !current.empty() && f.dxvk != current;
+  }
 
   /// 「啟用」也擋的失敗：遊戲根本跑不起來、同一次啟動又退不回單卡（route_compat_failure 不重開的那幾種）。
   /// 不擋的話每一場都開不起來；Windows 靠這筆紀錄改走 SteamVR。game_exited_early（接上之後才結束）不在裡面
@@ -299,8 +317,9 @@ namespace vr::compat {
     auto reason_of = [](const step_result_t &f) {
       return f.reason.empty() ? std::string("no reason recorded") : f.reason;
     };
+    // 這一步與「dual 連帶 runtime」兩個分支都經過這裡：換了 DXVK 的 d3d11_share 兩邊都不擋
     auto blocks = [&](const step_result_t &f) {
-      if (failure_ignored(f)) {
+      if (failure_ignored(f) || dxvk_stale(f, ctx.dxvk)) {
         return false;
       }
       if (s != step_e::dual) {

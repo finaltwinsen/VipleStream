@@ -262,6 +262,7 @@ namespace vr::compat {
       return l;
     }
     l.buildid = cached_buildid(appid);
+    l.dxvk = dxvk_id();  // §VR-DXVK：換了 DXVK 的 d3d11_share 紀錄不擋
     l.has_record = find_record(store_path(), appid, &l.record);
     return l;
   }
@@ -290,6 +291,7 @@ namespace vr::compat {
       return;
     }
     const std::string ver = server_version();
+    const std::string dxvk = check == kCheckD3d11Share ? dxvk_id() : std::string();
     std::string err;
     bool reset = false;
     const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
@@ -298,6 +300,11 @@ namespace vr::compat {
       }
       reset = new_build(r, buildid);
       note_failure(r, step, buildid, reason, check, ver, unix_now());
+      if (check == kCheckD3d11Share) {
+        if (const auto it = r.failed.find(step); it != r.failed.end()) {
+          it->second.dxvk = dxvk;  // §VR-DXVK：換了 DXVK 就自動失效（dxvk_stale）
+        }
+      }
     }, &err);
     BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] failure recorded appid=" << appid << " step=" << step_name(step) << " build=" << (buildid.empty() ? "?"s : buildid)
                        << " check=" << check << " reason=" << reason << (reset ? " (new build: earlier results cleared)" : "")
@@ -707,6 +714,110 @@ namespace vr::compat {
       }
     }
     return false;
+  }
+
+  // ── DXVK 的 log（§VR-DXVK）──────────────────────────────────────────────
+
+  std::string dxvk_id() {
+#if defined(_WIN32)
+    namespace wu = ::vr::platform::win_user;
+    const fs::path p = wu::server_install_dir() / L"vr" / L"dxvk" / L"SOURCE.txt";
+    std::string text;
+    if (wu::read_console_user_file(p, 64u * 1024u, text) != wu::read_e::ok) {
+      return {};
+    }
+    return dxvk_id_from_source(text);
+#else
+    return {};
+#endif
+  }
+
+  namespace {
+    constexpr size_t kDxvkReadCap = 1u << 20;  ///< 每次最多讀 1 MiB（遊戲的 log 可到十幾 MB；沒讀完的下一秒接著讀）
+  }  // namespace
+
+  void dxvk_watch_t::begin(const fs::path &log_path) {
+    path_ = log_path;
+    partial_.clear();
+    counts_ = {};
+    offset_ = 0;
+    last_poll_ms_ = 0;
+    on_ = !log_path.empty();
+#if defined(_WIN32)
+    if (on_) {
+      // 送出啟動前的長度：之前留下的內容不算這一次（遊戲啟動時 DXVK 會重寫檔案，那時長度變短、從頭讀）
+      namespace wu = ::vr::platform::win_user;
+      std::string ignored;
+      uint64_t size = 0;
+      bool restarted = false;
+      if (wu::read_console_user_file_from(log_path, UINT64_MAX, 0, ignored, &size, &restarted) == wu::read_e::ok) {
+        offset_ = size;
+      }
+    }
+#else
+    on_ = false;
+#endif
+  }
+
+  bool dxvk_watch_t::read_new() {
+#if defined(_WIN32)
+    namespace wu = ::vr::platform::win_user;
+    std::string text;
+    uint64_t size = 0;
+    bool restarted = false;
+    if (wu::read_console_user_file_from(path_, offset_, kDxvkReadCap, text, &size, &restarted) != wu::read_e::ok) {
+      return false;  // 還沒有檔案、或不安全：不讀
+    }
+    const dxvk_share_counts_t before = counts_;
+    if (restarted) {
+      // 檔案變短＝重寫了（遊戲重開）：換了一個行程，次數從頭算
+      partial_.clear();
+      counts_ = {};
+      offset_ = 0;
+    }
+    offset_ += text.size();
+    std::string buf = std::move(partial_);
+    buf += text;
+    const size_t used = parse_dxvk_share_log(buf, counts_);
+    partial_ = buf.substr(used);
+    if (partial_.size() > 64u * 1024u) {
+      partial_.clear();  // 沒有換行的超長內容不累積
+    }
+    return before.open_failed != counts_.open_failed || before.export_failed != counts_.export_failed || before.opened_ok != counts_.opened_ok;
+#else
+    return false;
+#endif
+  }
+
+  bool dxvk_watch_t::poll(dxvk_share_counts_t *c) {
+    if (!on_) {
+      return false;
+    }
+    const int64_t now = steady_ms();
+    if (now - last_poll_ms_ < 1000) {
+      return false;
+    }
+    last_poll_ms_ = now;
+    const bool changed = read_new();
+    if (changed) {
+      BOOST_LOG(info) << "[VIPLE-VR-DXVK] shared textures: export failed=" << counts_.export_failed << " open failed=" << counts_.open_failed
+                      << " opened in-process=" << counts_.opened_ok;
+    }
+    if (c) {
+      *c = counts_;
+    }
+    return changed;
+  }
+
+  void dxvk_watch_t::final_read() {
+    if (!on_) {
+      return;
+    }
+    if (read_new()) {
+      BOOST_LOG(info) << "[VIPLE-VR-DXVK] shared textures at the end: export failed=" << counts_.export_failed << " open failed=" << counts_.open_failed
+                      << " opened in-process=" << counts_.opened_ok;
+    }
+    on_ = false;
   }
 
   // ── 介面掃描 ───────────────────────────────────────────────────────────

@@ -28,40 +28,55 @@ Linux 與 Windows server 共用同一套規則。
 | 2 | `runtime`（單卡、我們的 runtime） | 一定可用（**最底一步**） | `vr_windows_runtime_path`（預設 `auto`）：`auto` 時不單獨選為第一階，只當 `dual` 同一次啟動退回用；`enabled` 時依 `vr_win_runtime_policy.h` 的 `decide()`（遊戲表 `kGames` 或自動設定檔、隨附檔…）；`disabled` 時不可用 |
 | 3 | `steamvr`（傳統 SteamVR 路徑） | 沒有 | 一定可用（**最底一步**） |
 
-### Client 三種模式（`vrDualGpu`）與 `vr_windows_runtime_path`
+### 三種模式（client 的 `vrDualGpu`）與主機設定（§DUAL-RULES，2.1.28）
 
-client 設定頁（Settings → VR Streaming）提供「Dual-GPU VR acceleration」（`Automatic` / `On` / `Off`，預設 `Automatic`），`/launch` 帶 `vrDualGpu=auto|on|off`（舊 client／Android 不帶＝`auto`）：
+client 設定頁（Settings → VR Streaming）的「Dual-GPU VR acceleration」：`Automatic`／`On`／`Off`（預設 `Automatic`），`/launch` 帶
+`vrDualGpu=auto|on|off`（舊 client／Android 不帶＝`auto`）。下表是唯一的準則（程式：`vr_dualgpu_decision.h` 的 `decide()`、
+`vr_compat.h` 的 `step_blocked()`）：
 
-- **`off`**：不走一卡一眼（理由 `"client turned dual-GPU VR off"`）。
-- **`auto`**：照既有規則（白名單或 `vr_dual_gpu_try_unlisted`、`pair_ok`、相容紀錄），且這一場在 `vr_compat_perf_fallback = auto` 時**啟用效能退回**（`dual_slower`、`dual_not_splitting` 會記失敗並退回單卡）。
-- **`on`**：白名單外的遊戲也試（等同 `vr_dual_gpu_try_unlisted`）；GPU 配對放寬為只要有兩張可用的 NVIDIA 卡（NVML ≥ 2 張），速度或記憶體比例不符也允許（僅一張 NVIDIA 卡如內顯＋獨顯仍不允許；CUDA／NVENC 硬性條件照舊）；相容紀錄只被安全類失敗（`dual_degraded`、`dual_overheat`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`frames_stalled`、`black_frames`、`second_gpu`、`dual_not_split`）擋下、不被效能類（`dual_slower`、`dual_not_splitting`）擋；這一場在 `vr_compat_perf_fallback = auto` 時**關閉效能退回**。協商改用單卡時，server 於 VR 通道建好後送出 `VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE`（NOTICE 7，帶原因代碼 0–5），頭盔顯示提示；若本機不支援兩路解碼或 10 秒內未收到 NOTICE 7（舊版主機），由 client 自行提示。
+| 情況 | 自動 | 啟用 | 關閉 |
+|---|---|---|---|
+| 做不到：不是 PCVR／網路測試／沒有 Steam appid；client 沒提 HEVC 一幀兩張；主機設定停用；NVIDIA 卡少於兩張；任一張卡沒有 HEVC 編碼器；Windows 隨附檔不齊、使用者自己開著 SteamVR、反作弊、只用 D3D12、自帶 D3D11 檔、分不出執行檔 | 一張＋原因 | 一張＋原因 | 一張 |
+| 兩張卡不合適（型號、效能比、顯示記憶體、PCIe 頻寬，`pair_ok()`） | 一張＋原因 `PAIR` | **照用兩張**，log 記一行 | — |
+| 遊戲有沒有已知設定（`kProfiles`） | `kDualVerifyActs = false` 時只給有已知設定的遊戲（原因 `OTHER`）；`true` 時不看（見第 6 節） | 不看 | — |
+| 速度比一張卡慢、分工比例低、第二張卡過熱 | **不退**，只記 log（頭盔狀態面板顯示分工比例） | 同左 | — |
+| 這一場偵測到真的有問題：第二張卡出錯、那一眼沒有畫面、兩眼一起停滿 120 秒、layer 回報做不到 | 改一張＋原因 | 改一張＋原因 | — |
+| 核對到第二張卡畫的右眼不對（§DUAL-VERIFY） | `kDualVerifyActs = false`：只記 log，狀態面板顯示「右眼可能不正確」；`true`：改一張 | 同左 | — |
+| 之前失敗過、遊戲根本跑不起來（`shim`、`shim_scan`、`hello_timeout`、接上 runtime 之前就結束的 `game_exited`） | 跳過 | 跳過（只在記下它的那個 server 版本；更新 server 自動再試一次） | — |
+| 之前失敗過、其他種類 | 跳過（`dual_degraded` 換 server 版本就失效；`game_exited_early` 要同一個 build 連續兩次、而且從沒用兩張卡成功過） | **每場重試**，再犯由當場的偵測處理 | — |
+
+- 每個「一張卡」都帶 `VIPLE_VR_DUAL_UNAVAIL_*` 代碼。`neg->gpu_reason` 三種模式都填（兩張卡時 0），經 STATS 給頭盔的串流狀態面板；
+  client 選「啟用」而協商成一張卡時另送 NOTICE 7（`VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE`），頭盔顯示原因。
+- `kProfiles` 只是已知的 layer 設定（`select_layer_profile()`），不是准入條件；沒有任何依遊戲名稱拒絕的清單。
 - **server 總開關優先**：`vr_dual_gpu = disabled` 優先於 client（client 選 `on` 也不走）。
+- 2.1.28 拿掉的設定鍵 `vr_dual_gpu_try_unlisted`、`vr_compat_record_baseline`、`vr_compat_perf_fallback`：舊設定檔留著時只在啟動印一行
+  `[VIPLE-CFG-RETIRED]`（info），網頁存一次設定就會從檔案清掉（`Sunshine/src/config_retired.h`）。
 - **Windows `vr_windows_runtime_path = auto|enabled|disabled`（預設 `auto`）**：
   - `auto`：協商時先檢查這款遊戲是否走得了 runtime 路徑（隨附檔、SteamVR 非使用者自開、HEVC、`resolve_game`），再做一卡一眼判斷；只有這一場會走一卡一眼時 `neg->win_runtime` 才成立，單卡場次照舊走 SteamVR。相容階梯裡單卡 `runtime` 步驟不單獨選為第一階（只作 `dual -> runtime` 同一次啟動的退回用）；一卡一眼不可用或被紀錄擋下時直接走 SteamVR。
   - `enabled`：遊戲可用時一律走 runtime 路徑（含單卡）。
   - `disabled`：永不走 runtime 路徑（Windows 也就沒有一卡一眼）。
-- **`resolve_game` 的 `allow_auto`**：遊戲在一卡一眼白名單 `kProfiles`、`vr_dual_gpu_try_unlisted = enabled`、或 client 選 `on` 時成立。
 
 ### Windows 自動遊戲設定檔（`vr_win_game_probe.h`／`vr_win_runtime_policy.h`）
 
 Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在表上的遊戲可由 `resolve_game()` 自動從 Steam 安裝目錄探測建立設定檔，讓相容性階梯能嘗試 `dual`／`runtime`（失敗同樣依 `(appid, buildid)` 記下並退回 `steamvr`）：
 
-- **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）；其次查 `kRejectedGames` 拒絕清單（目前含 Half-Life: Alyx `546560`，理由：`Source 2 does not use DXVK D3D11`，遇見即直接拒絕、不跑探測也不走 runtime／雙卡）。不在兩表上的遊戲在「在一卡一眼白名單 `kProfiles`」、「`vr_dual_gpu_try_unlisted = enabled`」或「client 選 `on`」時自動探測。
-- **一卡一眼 layer 設定（Windows DXVK D3D11）**：走 Windows runtime 路徑且為 DXVK D3D11（`is_auto_dxvk_d3d11()` 或 `kGames` 標 `dxvk=true`）時，白名單外遊戲與白名單 `verified="smoke"` 的遊戲皆以 `kWinDxvkTrialLayer`（`VIPLE_MIRROR_BDA_DIFF=ignore`、`VIPLE_MIRROR_VRAM_SPECTATOR=1`、`VIPLE_MIRROR_VRAM_LAZY=1`、`VIPLE_MIRROR_VRAM_MINHEAP=1`）疊加於原設定上（衝突鍵以 `kWinDxvkTrialLayer` 為準），避免 DXVK D3D11 因兩張卡 BDA 位址不同偶發退階並減輕第二張卡負擔；`verified="worn"`／`"emulated"`、純 Vulkan、`unknown` API 與 Linux 皆維持原本設定。
+- **優先順序與時機**：`kGames` 維持人工覆寫（有寫一律優先）。不在表上的遊戲，這一場真的會用到 runtime 路徑時才自動探測；「自動」先確認有兩張合適的卡再探測，單卡主機不會為了判斷每次去讀遊戲檔案。沒有任何依遊戲名稱拒絕的清單。
+- **一卡一眼 layer 設定（Windows DXVK D3D11）**：走 Windows runtime 路徑且為 DXVK D3D11（`is_auto_dxvk_d3d11()` 或 `kGames` 標 `dxvk=true`）時，沒有已知設定的遊戲與 `kProfiles` 裡 `verified="smoke"` 的遊戲皆以 `kWinDxvkTrialLayer`（`VIPLE_MIRROR_BDA_DIFF=ignore`、`VIPLE_MIRROR_VRAM_SPECTATOR=1`、`VIPLE_MIRROR_VRAM_LAZY=1`、`VIPLE_MIRROR_VRAM_MINHEAP=1`）疊加於原設定上（衝突鍵以 `kWinDxvkTrialLayer` 為準），避免 DXVK D3D11 因兩張卡 BDA 位址不同偶發退階並減輕第二張卡負擔；`verified="worn"`／`"emulated"`、純 Vulkan、`unknown` API 與 Linux 皆維持原本設定。
 - **找遊戲執行檔目錄與主檔名**：
   - 優先以 `steam_appinfo`（`appcache\appinfo.vdf` v28／v29，僅取指定 appid 且全程邊界檢查）篩選 `oslist` 為空或含 `windows`、`osarch` 為空或 `64` 的 `config/launch` 項，依 `type` 優先序 `openxr > vr > 空`（空僅於唯一一項時採用）選出 `preferred_exe` 直接比對清單；`type=openxr` 同步設 OpenXR 提示。
   - 讀不到 appinfo 時退回目錄結構規則：
     - Unity：同時含 `UnityPlayer.dll` 與 `<X>_Data` 資料夾的目錄 → `<X>.exe`；多候選時先排除路徑含 `desktop`／`nonvr`／`flat` 的，再取最淺一層。
     - Unreal：`<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe` 或 `-Win64-Test.exe`（忽略根目錄 bootstrap 啟動器）。
     - 其他：含 `openvr_api.dll`（或 `openxr_loader.dll`）且恰好只有一個非 helper（略過 `UnityCrashHandler*`、`CrashReportClient*`、`UE4PrereqSetup*`、`vc_redist*`、`vconsole*`、`*cfg`、`dxsetup`、`*setup*`／`*install*`）`.exe` 的目錄。找不到或超過一個候選則不建檔。
-- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan（無 `d3d11`／`d3d12`）→ OpenVR 不放 DXVK、OpenXR 原生暫拒（`runtime lacks XR_KHR_vulkan_enable2`）；僅匯入 `opengl32.dll` 不當作 OpenGL 依據，Unity 除純 Vulkan／D3D12 外一律報 `d3d11`、其餘 `d3d11` 或未知均放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
+- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan（無 `d3d11`／`d3d12`）→ 不放 DXVK，OpenVR 與 OpenXR 原生都照探測結果建設定檔（OpenXR＋純 Vulkan 原本預防性拒絕，2.1.28 起放行，跑不起來由健康檢查處理）；僅匯入 `opengl32.dll` 不當作 OpenGL 依據，Unity 除純 Vulkan／D3D12 外一律報 `d3d11`、其餘 `d3d11` 或未知均放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
 - **OpenVR／OpenXR 與防護**：僅見 `openxr_loader.dll` 而無 `openvr_api.dll`（或 appinfo `type=openxr`）→ 設 `openxr=true`、`openvr=false`（`game_t::openxr_native=true`），不檢查／複製 OpenComposite（不切換 `openvrpaths.vrpath`、不跑 OpenVR 介面掃描與 shim log 監看，outcome `shim=-`）。目錄內出現反作弊標記（`EasyAntiCheat/`、`BattlEye/`、`EAC*.exe/dll`、`vgk`、`nProtect` 等）→ 拒絕（`anti-cheat`）。需放 DXVK 時若 exe 旁已自帶 `d3d11.dll`／`dxgi.dll`／`dxvk.conf` → 拒絕（`game ships its own d3d11/dxgi`），絕不覆蓋。
 - **log**：`[VIPLE-VR-WINRT] auto profile appid=… exe=… sub=… api=… dxvk=… openvr=… openxr=…`（只記相對路徑）或 `[VIPLE-VR-WINRT] no auto profile appid=…: <reason>`。
 
 規則（`vr_compat.h` 的 `choose()`）：
 
 - 從最好的可用步驟往下，挑第一個沒被紀錄擋下的。
-- 被擋＝這個 build 在這一步失敗過（效能在這一場關閉時——`vr_compat_perf_fallback = disabled` 或 `vr_compat_perf_fallback = auto` 搭配 client `on`——先前記下的 `dual_slower`／`dual_not_splitting` 不擋 `dual`）；`dual` 另外在 `runtime` 失敗過時也擋（同一套 runtime 與轉換層）；
+- 被擋＝這個 build 在這一步失敗過，而且這種失敗在這一場的模式下會擋（`dual` 這一步的規則見上面的表；`step_blocked()` 把「啟用／自動」當輸入）；
+  速度、過熱、兩張卡重複畫、`legacy`、開發用故障注入的紀錄一律不算。`dual` 另外在 `runtime` 失敗過時也擋（同一套 runtime 與轉換層，規則同上）；
   非 `steamvr` 的步驟在「開場前介面掃描判 unsupported、而且掃描的 build 與 server 版號都對得上」時也擋。
 - 每一步都被擋還是用最底那一步（不能因為紀錄就不開遊戲），log 標 `floor`。
 - 遊戲換了 build（快取裡現在的 buildid 跟紀錄的不同）：一律不擋，從最好的那一步再試一次；那一次的結果寫回紀錄時，
@@ -85,31 +100,23 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `game_exited_early` | 遊戲接上 runtime 後、尚未通過健康檢查（`works`）前就自己結束（非使用者或 client 結束） | 這一步（安全類，同次啟動不重試） | 是 |
 | `hello_timeout` | 遊戲在跑，90 秒內 runtime 沒送 Hello | `runtime`（不從 `dual` 同次退單卡） | 是 |
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
-| `frames_stalled` | 進 ACTIVE 且該眼（一卡一眼時兩眼各自）已有幀之後，連續 10 秒沒有新幀 | `dual`（一卡一眼）／`runtime`（單卡） | 是（一卡一眼同次啟動退單卡；單卡或最底一步也結束並通知 client） |
+| `frames_stalled` | 進 ACTIVE 且已有幀之後沒有新幀。看得出是擷取端的問題（一卡一眼只有一眼停、或遊戲還在交幀而擷取沒有幀）：10 秒；一卡一眼兩眼一起停而遊戲沒交幀（載入）：120 秒；最底一階遊戲沒交幀：120 秒 | `dual`（一卡一眼）／`runtime`（單卡） | 是（一卡一眼同次啟動退單卡，兩眼一起停時 NOTICE 6 reason `0x82`；最底一階遊戲沒交幀只記、不收場） |
 | `black_frames` | 有亮度取樣時：在幀率 ≥ 15 fps 的期間累計全黑滿 120 秒（低於 15 fps 的慢載入畫面不累計） | 這一步 | 不是最底才收（最底只記 log） |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
-| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒（快速「完全沒分眼」篩檢，不代表實際效能）。**僅在這一場啟用效能退回（`vr_compat_perf_fallback = enabled` 或 `auto` 搭配 client `auto`）時記失敗並退回**；關閉時只記 log（`- would fall back (perf fallback disabled)`），不記失敗也不阻擋 `works` | `dual`（僅啟用效能退回時） | 僅啟用效能退回時（同一次啟動裡退單卡） |
-| `dual_slower` | 持續擷取平均幀率（20 秒窗口）比對同 build 單卡基準，若 `dual_fps < single_fps × 0.95`（排除兩者皆在目標更新率 3% 內的頂上限情況）。**僅在這一場啟用效能退回時記失敗並退回**；關閉時照樣量測並記 log（`-> would fall back (perf fallback disabled)`），不記失敗也不退回 | `dual`（僅啟用效能退回時） | 僅啟用效能退回時（同一次啟動裡退單卡） |
-| `dual_overheat` | 一卡一眼期間，NVML 依該第二張卡開局讀到的門檻計出觸發溫度（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`），溫度達觸發值連續 ≥ 10 秒，或 NVML 時脈事件／節流旗標出現 `HW_THERMAL_SLOWDOWN`／`HW_SLOWDOWN` 連續 ≥ 10 秒（單純 `SW_THERMAL_SLOWDOWN` 屬 target 調控，不觸發；讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
-| `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
-| `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
-| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送；啟用效能退回且 layer 有送分眼統計時須另等連續 3 則（約 15 秒）每幀 draw ≥ 20 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀、且未發生 `frames_stalled` | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
+| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒 | 不歸咎（只記 log，每場一次） | 否 |
+| `dual_overheat` | 一卡一眼期間第二張卡溫度達觸發值（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`）或硬體降頻連續 ≥ 10 秒 | 不歸咎：只當量測，每場最多一行「開始」與一行「恢復」（散熱是主機自己的課題） | 否 |
+| `dual_degraded` | layer 中途停分眼（既有的 DualDegraded；第二張卡記憶體不足、出錯、沒回應時第一張卡當場接手兩眼，§DUAL-BFAIL） | `dual`（「自動」在同一個 server 版本內略過；「啟用」每場重試） | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
+| `second_gpu` | Xid、第二條擷取停送、兩個編碼器重試用完還開不起來（既有的判斷） | `dual` | 是（同一次啟動裡退單卡，NOTICE 6 reason `0x81`） |
+| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送）、有亮度取樣時看過不黑的幀、且未發生 `frames_stalled`；分眼統計不再是條件 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
 
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
 runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、使用者自己的 SteamVR 在跑（若為 VipleStream 上一場留下、無活躍場次的閒置 SteamVR，協商時不擋 runtime 路徑，由 runtime precheck 請它退出並等最多 20 秒）、控制 socket／pipe 綁不上、隨附檔缺。
 
-### 一卡一眼名義上成立、其實沒分眼（`dual_not_splitting`）與效能比較（`dual_slower`）
+### 一卡一眼名義上成立、其實沒分眼（`dual_not_splitting`，只記 log）
 
-draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼」的快速篩檢，不是效能指標：例如 Arizona Sunshine 分眼比例可達 74%，但因第二張卡較弱，雙卡仍比單卡慢。因此分眼通過後還須由 `dual_slower` 依實際幀率把關：
-
-- **開關與模式（`vr_compat_perf_fallback = auto|enabled|disabled`，預設 `auto`）**：`auto` 依 client 的 `vrDualGpu` 決定（client `auto` 時啟用效能退回、client `on` 時停用效能退回）；`enabled` 與 `disabled` 強制覆蓋（供開發測試，可在網頁 VR 分頁調整）。停用時：
-  - `dual_slower` 仍會在進 ACTIVE 滿 20 秒後量測 20 秒並記 `[VIPLE-VR-COMPAT] dual vs single: … -> would fall back (perf fallback disabled)`（或 `-> keep`），但**不記 `failed.dual`、不退單卡**。
-  - `dual_not_splitting`／`dual may not be splitting` 仍會記 log（`split stats` 亦照舊每 5 秒印出），但**不記 `failed.dual`、不退單卡、也不阻擋 `works step=dual`**（`works step=dual` 只須雙卡都有幀、亮度正常且未降級即可）。
-  - 單卡基準紀錄（`vr_compat_record_baseline`）維持正常蒐集（僅為資料），但 `disabled` 時不依它觸發退階。
-  - 安全與正確性檢查（`dual_degraded`、`dual_overheat`、`black_frames`、`second_gpu`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`dual_not_split`）無論是否啟用皆照常運作。
-- **單卡基準（依 `(appid, buildid)`）**：`runtime`（單卡、我們的 runtime）記下 `works` 且有持續平均幀率（`outcome.mean_fps`）時，將該場的 `single_fps`、`single_fps_time`、目標更新率 `single_target_fps` 與來源 `single_source`（`"runtime"`）存進 `vr_compat_state.json`，保留近期最多 3 筆取最大值；換 build 時隨舊結果一併清除。`steamvr` 也可提供基準，但標記來源為 `"steamvr"` 且不覆寫已有的 `"runtime"` 基準。
-- **測試主機防護**：NVML 若測得跑該場次的 GPU 被限功耗低於預設（`PowerManagementLimit < PowerManagementDefaultLimit`）、Applications Clock 低於預設或處於 `ApplicationsClocksSetting` 節流（鎖時脈），則不寫入基準；另提供設定鍵 `vr_compat_record_baseline = enabled|disabled`（預設 `enabled`）讓測試主機關閉基準紀錄。
-- **比較與退回**：雙卡場次在確認條件成立後（`vr_compat_perf_fallback = enabled` 時須先過 `split_judge.good_seen`；`disabled` 時進 ACTIVE 滿 20 秒即可），以擷取側推幀計數（`capture_pushed_stats()`）量測 20 秒持續平均幀率，每場記一次 `[VIPLE-VR-COMPAT] dual vs single: dual=… single=… (cap …) -> keep|fallback|would fall back (perf fallback disabled)`。無基準時不動（保留雙卡）；有基準且 `dual_fps < single_fps × 0.95`（排除雙卡已達本場更新率 97% 以上或兩者同在更新率 3% 內的情況）時，若 `vr_compat_perf_fallback = enabled` 才記 `failed.dual`（check `dual_slower`，reason `"dual X fps vs single Y fps"`）並在同一次啟動裡退回單卡。
+draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼」的快速篩檢，不是畫面有問題：兩張卡都畫整張時畫面照樣正確，
+只是吃不到第二張卡的好處。2.1.28 起兩種模式都只記 log，分工比例顯示在頭盔的串流狀態面板，要不要用兩張卡由使用者決定。
+原本拿雙卡幀率比單卡基準的 `dual_slower`、單卡基準的記錄與它的設定鍵，2.1.28 整組拿掉。
 
 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列——MP-STAT 左眼=0 右眼=0、每個 draw
 兩張卡都送。第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤、第二張卡也照樣送幀。
@@ -130,9 +137,8 @@ draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼�
   只看「逐眼只送一張卡」會誤判，要靠「分到單眼」高；並排（SBS）遊戲分到單眼為 0，則靠「逐眼只送一張卡」高來證實第二張卡有省到眼別工作。
   非眼別原因只送 A 卡的 draw（如 12-09 實例裡眼睛未認出但仍因旁觀／前置跳過送出約半數 draw 給 A）不計入高 16 位，因此不會誤判成有分眼。
   每幀 draw 少於 20 的視窗（載入、黑畫面）不算好也不算壞。第一則可疑記 `[VIPLE-VR-COMPAT] dual may not be splitting`，
-  判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`；僅在 `vr_compat_perf_fallback = enabled` 時記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`）、
-  結束這一次、同一次啟動裡拿掉 layer 單卡重開，且 layer 有送統計時須等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 20 且有分眼的統計證實後才記「可用」（與 `split_min_draws` 一致；若進到真正場景後分眼不足仍會觸發 `dual_not_splitting` 記失敗並退回）。`vr_compat_perf_fallback = disabled`（預設）時僅記 warning log（`- would fall back (perf fallback disabled)`），不記失敗、不退單卡也不阻擋 `works step=dual`。
-  以 5 秒一則來算，從進 ACTIVE 到退單卡約 20 秒（第 10、15、20 秒三則都壞）。
+  判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=… - both GPUs draw most of the picture; keeping two GPUs`（warning，每場一次）。
+  兩種模式都只記 log：不記失敗、不退單卡、也不擋 `works step=dual`。
 
 「第一張幀」用新的 `note_capture_any()`：擷取 server（`vr_linux_capture.cpp`、`vr_win_capture.cpp`）每收下一張幀就記，
 任何模式都算（既有的 `note_capture_frame()` 只在一卡一眼配對模式記）。
@@ -174,12 +180,15 @@ OpenComposite 不記不認得的介面，所以 Windows 主要靠開場前的介
 client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面（`DualMode::Pattern`），client 停在 loading，
 直到 HMD_ACTIVE 或 ERROR。所以：
 
-- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`、`no_first_frame`／`frames_stalled`／`black_frames` 發生在
+- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`——含兩個編碼器重試用完還開不起來——、`no_first_frame`／`frames_stalled`／`black_frames` 發生在
   dual 那一次；`hello_timeout` 與 `shim` 跟一卡一眼無關，直接記在 `runtime` 並結束；`game_exited`／`game_exited_early` 記在當下這一步且同一次啟動不重試，避免遊戲被開兩次）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
+  「自動」與「啟用」都一樣：這些是這一場真的出了問題。速度、分工比例、溫度不會走到這裡。
   串流形狀照協商（兩段位元流、HEVC），runtime 在 xrCreateSession 看到 layer 沒載入就自己擷取並排，display 走 `DualMode::Sbs`
   切成兩眼——跟開發開關 `vr_dual_eye` 不放 layer 的那條路相同。STATE 回到 ORCHESTRATING 從 PRECHECK 再走一遍（舊 client 只看到
-  進度又走一次）；另外送 NOTICE 6（`VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED`），reason `0x80`（`VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU`），
-  新 client 顯示「雙顯卡 VR 加速這款遊戲不行，改用一張顯示卡重開遊戲」，舊 client 顯示既有的「雙顯卡 VR 加速：已關閉」。
+  進度又走一次）；另外送 NOTICE 6（`VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED`），reason 依檢查種類：第二張卡出錯送 `0x81`
+  （`VIPLE_VR_DUAL_NOTICE_SECOND_GPU`）、沒有畫面送 `0x82`（`VIPLE_VR_DUAL_NOTICE_NO_PICTURE`），其他 `0x80`（`VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU`）；
+  新 client 在頭盔顯示原因並留在串流狀態面板，舊 client 顯示既有的「雙顯卡 VR 加速：已關閉」。
+  layer 中途停分眼（`dual_degraded`）不重開：第二張卡出錯（原因 7／8／9）時第一張卡當場接手兩眼（§DUAL-BFAIL），NOTICE 6 照送 layer 的原因。
   一次啟動最多重試一次。重試前先等上一個遊戲真的走了（Windows：`proc::steam_game_closing()` 不再成立；Linux：遊戲行程都沒了；
   最多 30 秒、可被停止），再多等 3 秒讓 Steam 收完，否則 Steam 會放棄這次啟動、或第二次被當成「開場前就開著」。
   這取代 12-06 的「不自動以單卡重開」。
@@ -211,23 +220,29 @@ Android（Quest）client 沒改：新代碼照「一般錯誤」顯示。
                       "scan": {"buildid": "16754321", "server_version": "2.0.528", "verdict": "ok", "detail": "", "time": 1765248000}}}}
 ```
 
-移轉（server 啟動時，`migrate_legacy_records()`）：舊的 `vr_dualgpu_state.json` 每一筆變成 `failed.dual`（`check`＝`legacy`），
-`buildid` 留空；第一次記結果時蓋上當時的 build 號、不清紀錄，所以移轉來的失敗維持到遊戲更新或網頁清除（跟以前「清除之前一律單卡」
-一樣）。移轉完舊檔改名成 `vr_dualgpu_state.json.migrated`。兩個檔都在（降版的 server 又寫了舊檔）時把舊檔的併進來：同一款遊戲的
-`dual` 留時間較新的那筆、次數取大的。降版的 server 讀不到改名後的舊檔＝那些遊戲會再試一次一卡一眼。
-`vr_dualgpu_state.h` 的讀寫函式留給移轉與既有測試，server 不再寫舊檔。
+舊的 `vr_dualgpu_state.json`（12-09 以前的一卡一眼失敗紀錄）2.1.28 起不再移轉：來源不明的 `legacy` 紀錄一律不算。server 第一次啟動
+看到舊檔時改名成 `vr_dualgpu_state.json.migrated` 並印一行 `old one-GPU-per-eye failure records … are no longer used`；
+之前移轉進來的 `check=legacy` 紀錄讀檔時就丟掉。`vr_dualgpu_state.h` 的舊讀寫函式只剩測試在用。
 
-網頁 VR 分頁：新的「VR 遊戲相容性」區塊列出每一款有紀錄的遊戲（build、可用的步驟、各步驟失敗原因與次數、介面掃描結果、
-「遊戲已更新、下次會再試」），單筆或全部清除。單卡主機也顯示。API：`GET /api/vr-dualgpu`（多了 `compat` 欄位，`failures`
-照舊列一卡一眼失敗過的）＝`GET /api/vr-compat`；`POST /api/vr-dualgpu/clear`＝`POST /api/vr-compat/clear`（清整款遊戲的紀錄）。
-新字串只加了 en 與 zh_TW，其他語系先顯示英文。
+讀檔時一律丟掉（`vr_compat.h` 的 `failure_ignored()`）：`dual_slower`、`dual_not_splitting`、`dual_overheat`、`legacy`、開發用故障注入
+（原因裡有 `development fault injection`）。舊版留下的單卡基準欄位（`single_*`）讀到就略過。
 
-## 6. `vr_dual_gpu_try_unlisted` 的預設值
+網頁 VR 分頁：「VR 遊戲相容性」區塊列出每一款有紀錄的遊戲（build、可用的步驟、各步驟失敗原因與次數、介面掃描結果、
+「遊戲已更新、下次會再試」），單筆或全部清除。單卡主機也顯示。雙顯卡區塊（2.1.28）顯示這台主機是「自動會用」「只有頭盔選『啟用』才用」
+還是「做不到」與原因，PCIe 頻寬低於門檻時提示「可能較慢」，不再列遊戲清單。API：`GET /api/vr-dualgpu`（`pair_state`＝`auto`｜`on_only`｜`none`、
+`pair_why`、`auto_all_games`；Windows 另有 `win_runtime_disabled`；`compat` 欄位列相容紀錄，`failures` 照舊列一卡一眼失敗過的；
+`gpus_ok`／`reason` 留給舊網頁，意思是「自動會不會用」）＝`GET /api/vr-compat`；`POST /api/vr-dualgpu/clear`＝`POST /api/vr-compat/clear`
+（清整款遊戲的紀錄）。字串 20 個語系都有。
 
-目前仍是 disabled，這次沒改。建議改成預設 enabled：不在清單的遊戲失敗時，同一次啟動裡就退回單卡（使用者多等一次遊戲啟動），
-紀錄擋住之後的每一場，遊戲更新才再試一次——風險從「使用者看到壞掉的一隻眼、要自己去關設定」變成「第一次啟動慢一點」。
-還要先確認的：一隻眼畫面錯但沒觸發任何檢查（layer 照樣分眼、幀照樣送）時抓不到，這種情況現在只能靠使用者回報或亮度取樣接上之後
-的部分改善；在那之前，改預設前最好在兩台主機各跑一輪清單外的遊戲（見測試計畫）。
+## 6. 「自動」對所有遊戲開放（`kDualVerifyActs`）
+
+2.1.28 起沒有任何寫死的遊戲名單。「啟用」本來就對每一款遊戲用兩張卡；「自動」要等偵測真的會動作才對所有遊戲開放：
+`viple_vr_ipc::kDualVerifyActs`（`Sunshine/tools/linux_vr/common/viple_vr_ipc_proto.h`，server 與 layer 共用）。
+
+- `false`（現在）：§DUAL-VERIFY 照樣核對第二張卡畫的右眼，但只記 log、在頭盔狀態面板顯示「右眼可能不正確」，不停分眼；
+  「自動」只給有已知設定（`kProfiles`）的遊戲，其他遊戲協商回一張卡、原因代碼 `OTHER`（「自動只用在有已知設定的遊戲；選『啟用』就會用」）。
+- `true`：連續判定第二張卡畫錯時當場改由第一張卡畫兩眼；「自動」的准入只剩兩張卡合不合適與失敗紀錄。
+  要先在兩張實體卡上驗過核對不會誤判才改（同時改 `test_vr_dualgpu_exclude.cpp` 的 `ShippedSwitchStillRecordsOnly`）。
 
 ## 7. 硬體測試計畫（還沒執行）
 
@@ -236,13 +251,14 @@ Android（Quest）client 沒改：新代碼照「一般錯誤」顯示。
 
 CachyOS（雙 1660 Ti，Linux server）：
 
-1. 移轉：放一份舊的 `vr_dualgpu_state.json`（含 Eleven Table Tennis）→ 重啟 server → log 有 `migrated 1`、舊檔變 `.migrated`、
-   網頁列出 dual 失敗（check legacy）；開 ETT → 協商 `choice=runtime`（dual 被擋）、遊戲單卡正常、20 秒後 `works step=runtime`
-   並蓋上 build 號。網頁清除 → 下一場 `choice=dual`。
+1. 舊紀錄：放一份舊的 `vr_dualgpu_state.json`（含 Eleven Table Tennis）→ 重啟 server → log 有
+   `old one-GPU-per-eye failure records (vr_dualgpu_state.json) are no longer used`、舊檔變 `.migrated`、網頁沒有這筆失敗；
+   開 ETT → 協商 `choice=dual`。
 2. 同一次啟動退單卡：`vr_dual_gpu_dev_fault=gpu:20` 開 ETT → 20 秒後 `second_gpu` → `fallback in the same launch: dual -> runtime`
-   → 頭盔沒有斷、遊戲重開成單卡、`works step=runtime`；client log 有 NOTICE reason=128。下一場 `choice=runtime`。
-   同樣用 `stall:20`、`degrade:20` 各一次（degrade 只記 dual 失敗、不重開）。
-3. layer 沒分眼：`vr_dual_gpu_try_unlisted=enabled`，挑一款清單外、layer 會 DualDeclined 的遊戲 → 30 秒後 `dual_not_split`，
+   → 頭盔沒有斷、遊戲重開成單卡、`works step=runtime`；client log 有 NOTICE reason=129（SECOND_GPU）。注入造成的失敗不寫紀錄
+   （`failure not recorded … development fault injection is configured`），下一場照樣 `choice=dual`。
+   同樣用 `stall:20`、`degrade:20` 各一次（degrade 不重開，layer 當場由第一張卡接手兩眼）。
+3. layer 沒分眼：client 選「啟用」，挑一款沒有已知設定、layer 會 DualDeclined 的遊戲 → 30 秒後 `dual_not_split`，
    之後 `works step=runtime`，畫面不斷。
 4. xrizer 不認得的介面：挑一款已知 xrizer v0.6 不支援的舊 OpenVR 遊戲（或暫時換一個刪掉某個 IVRSystem 版本的 xrizer 建置），
    確認 `~/.local/state/xrizer/xrizer.txt` 的實際內容、server 在幾秒內以 `shim` 結束並給 COMPAT_UNSUPPORTED（27），
@@ -257,9 +273,8 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 1. runtime 路徑正常：ETT 單卡 → `works step=runtime`；M2 一卡一眼（`force_gpu_pair`）→ `works step=dual`。
 2. 沒分眼（12-09 的實例）：ETT 新版＋OpenComposite 跑一卡一眼（含旁觀鏡頭／前置跳過讓 `A≈84`）→ layer log 有 MP-STAT 左眼=0 右眼=0；
    server log 每 5 秒一行 `split stats: split=0% one-GPU=0%`（括號內 `detail` 顯示 `eyeOne=0 nonEyeOne=84` 等）、約第 10 秒 `dual may not be splitting`、
-   約第 20 秒 `dual not splitting` → 遊戲重開成單卡（`attempt 2, one GPU without the layer`）→ fps 回到單卡水準、1660 Ti 不再滿載（`nvidia-smi`）；
-   網頁紀錄 dual 失敗（check dual_not_splitting），下一場協商 `choice=runtime`。對照：分得開的 build（或 Linux 上已驗證的遊戲）統計是 split 高、
-   不會觸發，20 多秒後 `works step=dual`。
+   約第 20 秒 `dual not splitting … keeping two GPUs`（每場一次）→ 遊戲**不重開**、不記失敗、20 多秒後照樣 `works step=dual`；頭盔狀態面板的分工比例很低。
+   對照：分得開的 build（或 Linux 上已驗證的遊戲）統計是 split 高、不印 `dual not splitting`。
 3. 同一次啟動退單卡：M2 下 `vr_dual_gpu_dev_fault=gpu:20` → 同 CachyOS 2，確認 Windows 的 HKLM implicit layer 在重試前已撤掉、
    重試那一次 `layer=none`、畫面由 runtime 並排擷取正常。
 4. 下一場換 SteamVR：讓 runtime 路徑起不來（例：暫時把 DXVK 的 d3d11.dll 換成壞檔，遊戲接上前就結束）→ `game_exited`
@@ -276,13 +291,13 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 每一次 PCVR 遊戲 `/launch`（含同一次啟動裡的退階重開；SteamVR、runtime、dual 三階皆涵蓋）結束時，編排器（`vr_orchestrator.cpp` 的 `outcome_tracker_t`）只寫一行（格式與字元白名單過濾在 `vr_compat_outcome.h`）：
 
 ```text
-[VIPLE-VR-COMPAT] outcome appid=<n> build=<id|?> os=<win|linux> shim=<opencomposite|xrizer|native|-> first=<step> final=<step> result=<ok|fallback|failed|aborted> checks=<check[,check…]|-> streamed=<秒> fps=<平均|-> split=<千分比|-> gpus=<1|2> pair=<dual|single|-> [single=<基準>]
+[VIPLE-VR-COMPAT] outcome appid=<n> build=<id|?> os=<win|linux> shim=<opencomposite|xrizer|native|-> first=<step> final=<step> result=<ok|fallback|failed|aborted> checks=<check[,check…]|-> streamed=<秒> fps=<平均|-> split=<千分比|-> gpus=<1|2> pair=<dual|single|->
 ```
 
 - `first`／`final`：這次啟動最初選的與最後落點的階梯步驟（`dual`／`runtime`／`steamvr`）。
 - `result`：`ok`＝`final` 記成可用；`fallback`＝同次啟動有退階且最後可用；`failed`＝最後一階仍失敗；`aborted`＝判定前就結束（使用者／client 停止或 server 關閉）。
 - `checks`：啟動期間發生的失敗健康檢查名稱（去重、依發生順序、最多 6 個，無則 `-`）。
-- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。若此 build 已有單卡基準則附加 `single=<基準>`。
+- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。
 - `consist`：§VR-DUAL-CONSIST 的兩眼一致性（只有 `final=dual` 且場次中有取樣時才有）：`ok`＝全部一致、`warn`＝零星不一致、`bad`＝曾有連續 N 次不一致（`checks` 會同時帶 `dual_inconsistent`）。先只記錄、不自動退回單卡，門檻 `vr_dual_consist_min_ratio`／`vr_dual_consist_min_corr`／`vr_dual_consist_warn_after` 在 `sunshine.conf`。
 - 隱私：不含路徑、使用者名稱、主機名稱、遊戲名稱或自由文字；`build` 僅留數字、`checks` 僅留 `[a-z0-9_-]`。
 - 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[:<consist>][,…]`（依出現順序、最多 8 筆；consist 只有一卡一眼場次才有）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。

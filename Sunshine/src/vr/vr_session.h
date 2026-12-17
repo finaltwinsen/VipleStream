@@ -38,6 +38,7 @@
 // local includes
 #include "vr_av1_policy.h"
 #include "vr_clock.h"
+#include "vr_hud.h"  // §VR-HUD：STATS 後面那 16 bytes
 #include "vr_latch.h"
 #include "vr_latch_coherence.h"
 #include "vr_mv_half.h"  // §VR-MV-HALF
@@ -768,8 +769,8 @@ namespace vr {
       }
     }
 
-    /// 1 Hz STATS（unsequenced）；所有計數欄位都是累計值
-    void queue_stats();
+    /// 1 Hz STATS（unsequenced）；所有計數欄位都是累計值。hud＝§VR-HUD 的欄位（stream.cpp 每秒組，見 vr/vr_hud.h；預設全部「不知道」）
+    void queue_stats(const ::vr::hud::fields_t &hud = {});
 
     std::vector<s2c_msg_t> drain_s2c();
 

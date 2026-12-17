@@ -361,8 +361,25 @@ void VrLauncher::hostActionRelaunchVr(const QString& appName)
     }
 }
 
+void VrLauncher::compatRetryRelaunch(const QString& appName)
+{
+    // 和 hostActionRelaunchVr 同一條路（往返時間檢查、啟動中遮罩）；主機已經記下這款遊戲改走 SteamVR，第二次協商會選它
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-COMPAT-RETRY] the host switched this game to a more compatible mode - starting it again: app=\"%s\"",
+                qPrintable(logSafe(appName)));
+    setVrMode(true);
+    m_CompatRetrying = true;
+    if (!launch(m_LastVrAddress, m_LastVrProbeHost, m_LastVrProbePort, appName, false)) {
+        m_CompatRetrying = false;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-COMPAT-RETRY] could not start the VR stream again");
+        emit finished(-1, tr(vrchildend::sourceText(vrchildend::Kind::VrStream, vrchildend::End::StartFailed)));
+    }
+}
+
 void VrLauncher::setLaunching(bool on, const QString& app, const char* why)
 {
+    if (!on) {
+        m_CompatRetrying = false;  // §VR-COMPAT-RETRY：子行程接手、結束或取消了
+    }
     if (on == m_Launching && app == m_LaunchingApp) {
         return;
     }
@@ -667,6 +684,9 @@ bool VrLauncher::launch(const QString& hostAddress, const QString& probeHost, in
     m_PendingAddress = hostAddress;
     m_PendingApp = appName;
     m_PendingTakeover = takeover;
+    if (!m_CompatRetrying) {
+        m_CompatRetry.userLaunch();  // §VR-COMPAT-RETRY：使用者自己點的，重新給一次自動重開的機會
+    }
     // §VR-HOST-ACTION：這一場若被主機上的 Steam 對話框擋下，桌面與重開 VR 都對這台主機。HTTPS 位址是 AppModel::vrLaunchTarget()
     // 剛設的（QML 開 VR 前一定先呼叫它）
     m_LastVrAddress = hostAddress;
@@ -1016,6 +1036,11 @@ void VrLauncher::onStderr()
             m_ChildHostAction = true;
             continue;
         }
+        if (line == QLatin1String(vrcompatretry::kChildMarker)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] child: the host will use a more compatible mode for this game");
+            m_ChildCompatNextMode = true;
+            continue;
+        }
         if (line == QLatin1String(VrHostHold::kChildReadyMarker)) {
             if (m_ChildIsHostActionDesktop) {
                 HostActionFlow::get()->noteReady();
@@ -1069,9 +1094,16 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
     // 只在 VR 介面裡做（桌面要開 XR 虛擬螢幕子行程）；沒有介面時照原本顯示子行程的說明
     const bool hostAction = !m_ChildIsPlayer && !m_ChildIsDesktop && m_ChildHostAction && s_ChildHook;
     const bool hostActionDesktopEnded = m_ChildIsHostActionDesktop;
+    // §VR-COMPAT-RETRY：主機回代碼 26（下一次改走 SteamVR）：不是錯誤，自動對同一款遊戲重開。每次點遊戲最多一次，第二次才顯示錯誤
+    const bool compatRetry = !m_ChildIsPlayer && !m_ChildIsDesktop && !hostAction && m_ChildCompatNextMode && s_ChildHook &&
+                             !m_LastVrAddress.isEmpty() && !m_LastVrApp.isEmpty() && m_CompatRetry.take();
+    if (m_ChildCompatNextMode && !compatRetry) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-COMPAT-RETRY] not starting it again (already retried once for this launch, or no VR shell)");
+    }
     m_ChildHostAction = false;
     m_ChildIsHostActionDesktop = false;
-    if (hostAction) {
+    m_ChildCompatNextMode = false;
+    if (hostAction || compatRetry) {
         error.clear();
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] stream process finished exit=%d status=%d%s%s%s",
@@ -1091,5 +1123,9 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
     }
     else if (hostActionDesktopEnded) {
         QTimer::singleShot(0, this, []() { HostActionFlow::get()->desktopEnded(); });
+    }
+    else if (compatRetry) {
+        const QString app = m_LastVrApp;
+        QTimer::singleShot(0, this, [this, app]() { compatRetryRelaunch(app); });
     }
 }

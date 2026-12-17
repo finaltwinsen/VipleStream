@@ -26,6 +26,7 @@
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
 #include "backend/logdrop.h"    // §LOGDROP
 #include "backend/vrhosthold.h" // §VR-HOST-ACTION
+#include "backend/vrcompatretry.h" // §VR-COMPAT-RETRY
 #include <cstdio>
 #include <QCryptographicHash>
 #include <QRandomGenerator>
@@ -121,6 +122,8 @@
 // 正常處理全被印成 "with user input pending"，又沒有堆疊可查，是純誤報。所以非 Windows 不開 watchdog 執行緒
 // （節拍與相位照樣更新，只是兩次 atomic 寫入，沒有人讀）。
 #include <atomic>
+
+
 namespace {
 std::atomic<uint32_t> s_LoopBeat {0};
 std::atomic<int32_t>  s_LoopPhase {-2};   // -3 迴圈開頭（等待之前的輪詢）, -2 未啟動, -1 wait, >=0 事件
@@ -1513,6 +1516,14 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                                 reason);
                     break;
                 }
+                case VIPLE_VR_NOTICE_GAME_VIDEO_BLANK:
+                    // §VR-DXVK（2026-12-18）：選了「啟用」，這款遊戲的影片在雙顯卡加速下顯示不出來（主機的 DXVK 開不了共用貼圖）。
+                    // 照使用者的選擇繼續用兩張卡，只說明怎麼看得到影片
+                    text = tr("Videos in this game can't be shown while Dual-GPU VR acceleration is On. "
+                              "To watch them, set Dual-GPU VR acceleration to Auto or Off.");
+                    toastMs = 6000;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DXVK] host: videos in this game are blank with two GPUs (Dual-GPU VR is On)");
+                    break;
                 case VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE: {
                     // §VR-DUALGPU（2026-12-10）：client 選「啟用」但這一場協商改用單卡
                     m_VrDualUnavailableNoticed = true;
@@ -1580,6 +1591,14 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                             fprintf(stderr, "%s\n", VrHostHold::kChildHostActionMarker);
                             fflush(stderr);
                         }
+                    }
+                    // §VR-COMPAT-RETRY：主機記下了這款遊戲改走 SteamVR。頭盔 VR 介面開的子行程印記號（同樣要在 "Stream error:" 之前），
+                    // 介面看到就自動對同一款遊戲再開一次（每次點遊戲最多一次，backend/vrcompatretry.h）
+                    if (st.code == VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE && VrHostHold::shellChild()) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-COMPAT-RETRY] the host will use a more compatible mode for this game - telling the VR shell");
+                        fprintf(stderr, "%s\n", vrcompatretry::kChildMarker);
+                        fflush(stderr);
                     }
                     emit displayLaunchError(vrServerErrorText(st.code));
                     SDL_Event quit = {};
@@ -1854,13 +1873,18 @@ QString Session::vrServerErrorText(unsigned code) const
         return tr("Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). "
                   "Respond to it on the host, then try again.").arg(host);
     case VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED:
-        // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場
-        return tr("Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. "
-                  "Next time this game will use one graphics card.").arg(host);
+        // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場。§DUAL-RULES（2.1.28）：下一場用幾張卡看使用者的設定
+        //（「啟用」每場都再用兩張），不可以說「下次會用一張」
+        return tr("Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.").arg(host);
     case VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE:
-        // §VR-COMPAT：這款遊戲用 host 自己的 VR runtime 起不來；host 記下來了，下一次啟動改用較相容的方式（Windows：SteamVR）
+        // §VR-COMPAT：這款遊戲用 host 自己的 VR runtime 起不來；host 記下來了，下一次啟動改用較相容的方式（Windows：SteamVR）。
+        // 頭盔 VR 介面會自動重開一次（§VR-COMPAT-RETRY），看到這句的是命令列，或自動重開之後又失敗。
+        // HITMAN 那種「遊戲開了、卻一直沒有進入 VR」常是遊戲在主機桌面上等人操作（啟動器、選單），補一句說明
         return tr("This game did not start correctly with the VipleStream VR runtime on %1. "
-                  "The host remembered this and will use a more compatible mode next time. Start the game again.").arg(host);
+                  "The host remembered this and will use a more compatible mode next time. Start the game again.").arg(host) +
+               QStringLiteral("\n\n") +
+               tr("If the game opened on the host but never switched to VR, it may be waiting for input on the host's desktop "
+                  "(for example a launcher or a menu). Check it in desktop mode, then start the game again.");
     case VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED:
         // §VR-COMPAT：遊戲要的 OpenVR 介面，host 隨附的轉換層沒有，也沒有別的方式可退
         return tr("This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. "

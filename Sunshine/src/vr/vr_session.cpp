@@ -1093,7 +1093,7 @@ namespace vr {
     queue_s2c(make_tlv(VIPLE_VR_S2C_STATE, &st, sizeof(st)), true);
   }
 
-  void session_state_t::queue_stats() {
+  void session_state_t::queue_stats(const ::vr::hud::fields_t &hud) {
     // 所有計數欄位都是 session 開始以來的累計值（VipleVr.h：STATS 走 UNSEQUENCED，
     // 掉一筆也不會漏算，client 自行取差分）。
     // clkOffsetUs／clkOffsetJitterUs（§M1b S1-12）：offset 是兩台機器單調時鐘的原點差，遠超過
@@ -1115,7 +1115,7 @@ namespace vr {
       st.clkOffsetJitterUs = 0xFFFFFFFFu;
     }
     st.staleCount = 0;
-    st.splitPermille = 0xFFFF;  // §VR-HUD：0 是「分工 0%」，不知道要寫 0xFFFF；其餘新欄位的 0 就是不知道
+    ::vr::hud::apply(st, hud);  // §VR-HUD：0 是不知道；splitPermille 的「不知道」是 0xFFFF（fields_t 的預設值就是全部不知道）
     queue_s2c(make_tlv(VIPLE_VR_S2C_STATS, &st, sizeof(st)), false);
   }
 

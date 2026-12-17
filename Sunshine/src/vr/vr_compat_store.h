@@ -118,6 +118,7 @@ namespace vr::compat {
           sr.server_version = str(f.value(), "server_version");
           sr.time = i64(f.value(), "time");
           sr.count = u32(f.value(), "count");
+          sr.dxvk = str(f.value(), "dxvk");  // §VR-DXVK（2.1.28）：舊檔沒有＝空
           if (failure_ignored(sr)) {
             continue;
           }
@@ -149,6 +150,9 @@ namespace vr::compat {
       nlohmann::json failed = nlohmann::json::object();
       for (const auto &[s, f] : r.failed) {
         failed[step_name(s)] = {{"reason", f.reason}, {"check", f.check}, {"server_version", f.server_version}, {"time", f.time}, {"count", f.count}};
+        if (!f.dxvk.empty()) {
+          failed[step_name(s)]["dxvk"] = f.dxvk;  // §VR-DXVK：只有 d3d11_share 帶
+        }
       }
       g["failed"] = std::move(failed);
       if (!r.scan.verdict.empty()) {

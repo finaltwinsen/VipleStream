@@ -428,6 +428,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_DUAL_UNAVAIL_PAIR             9  // 只有「自動」：兩張卡差太多或連接太窄，用兩張不會比較好；選「啟用」照用
 #define VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER  10  // client 沒提「HEVC 的一幀兩張」（硬體解不了，或使用者鎖了別的格式）
 #define VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF      11  // client 的設定是「關閉」
+// §VR-DXVK-SHARE（2026-12-18，2.1.28）：「啟用」時這款遊戲的影片在雙顯卡加速下顯示不出來（DXVK 開不了另一個裝置的共用貼圖）。
+// payload {u8 code}。舊 client 不認得，不顯示
+#define VIPLE_VR_NOTICE_GAME_VIDEO_BLANK 8
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀

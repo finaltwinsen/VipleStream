@@ -39,6 +39,7 @@
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
+#include "src/vr/vr_hud.h"  // §VR-HUD：遊戲實際交出來的每眼大小（狀態面板的渲染解析度）
 #include "tools/linux_vr/common/viple_vr_retry_policy.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
   #include "src/platform/linux/vr_fruc_mv_vk.h"
@@ -2246,6 +2247,8 @@ namespace platf::linux_vr {
             shared_ring().layout = static_cast<int>(ring.layout);
             shared_ring().split = ring.split;
             shared_ring().pending = true;
+            // §VR-HUD：擷取環照遊戲用到的範圍建，就是實際的渲染解析度（單卡是兩眼並排，取一眼）
+            ::vr::hud::live::capture_eye_wh.store(::vr::hud::live::pack(ring.split.stereo ? ring.split.left_w : ring.msg.width, ring.msg.height), std::memory_order_relaxed);
             shared_ring().size_ok = true;
           } else {
             close_fds(event.fds);
@@ -2465,6 +2468,11 @@ namespace platf::linux_vr {
                 event.fds[i] = kNoOsHandle;
               }
               const ConnRole role = role_of(ring);
+              // §VR-HUD：一卡一眼每條連線是一眼一張（並排的那種取一眼）；左眼或並排的那條就代表渲染解析度
+              if (role == ConnRole::Left || role == ConnRole::Sbs) {
+                ::vr::hud::live::capture_eye_wh.store(::vr::hud::live::pack(role == ConnRole::Sbs && ring.split.stereo ? ring.split.left_w : ring.msg.width, ring.msg.height),
+                                                      std::memory_order_relaxed);
+              }
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] capture conn=" << conn
                               << " role=" << (role == ConnRole::Sbs ? "sbs" : role == ConnRole::Left ? "left" : "right")
                               << " " << ring.msg.width << "x" << ring.msg.height

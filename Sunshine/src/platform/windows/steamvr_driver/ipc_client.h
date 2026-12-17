@@ -150,6 +150,8 @@ namespace vrdrv {
     std::atomic<uint64_t> drop_unknown_layer {0};
     std::atomic<uint32_t> max_layer_count {0};
     std::atomic<uint32_t> scene_pid {0};  ///< §VR-PADMODE：VREvent_SceneApplicationChanged 的新 PID
+    /// §VR-HUD：場景程式交的那一層每眼實際用到的大小（w<<16|h；0＝還沒有），Present 每幀更新
+    std::atomic<uint32_t> scene_render_wh {0};
   };
 
   // HMD 已 Activate 的不可變參數（K20）。

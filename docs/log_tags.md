@@ -3958,3 +3958,12 @@ client：
 - 改（3776 行附近）：補一句「2.1.28 起 host 在 AV1 這次不能用時也會回 codec=hevc（可能沒有 dual=1），client 一樣印 switching 那一行」
 
 - 主線另加：`[VIPLE-VR-DUAL] <Xid> on the second GPU - waiting up to 6 s for the layer to move both eyes to the first GPU`、`after <Xid> the layer moved both eyes to the first GPU - keeping the session`（§DUAL-BFAIL：第二張卡 Xid 先等 layer 接手，6 秒沒接手才收場，失敗原因結尾帶 `(the layer did not take over within 6 s)`）。
+
+## 2.1.29 第二階段（2026-12-18）
+
+- `[VIPLE-VR-HUD] server …`（server，§VR-HUD）：每 10 秒一行，送給頭盔的 STATS 內容：`render=WxH(measured|suggested) | fovea=… | gpu=… reason=N split=x.y% [EYES-DIFFER] | target=… kbps qp=…`。另有 `foveation <狀態> (client asked N%[, kept from the running session])`，以及右眼提示（EYES-DIFFER）設定與清除各一行。measured＝實際量到的渲染解析度（runtime 路徑看擷取、SteamVR 路徑由 driver 量場景層），suggested＝沒量到、填建議值。
+- `[VIPLE-VR-DUAL] two-eye check went bad (...) - asked the layer to check the second GPU (seq=<n>)`：左右眼比對的不一致次數增加，請 layer 做一次 §DUAL-VERIFY 核對（每次變壞只送一次）。
+- `[VIPLE-VR-DUAL] development fault injection: asked the layer to stop splitting (seq=<n>)`：`vr_dual_gpu_dev_fault = stopcmd:<秒>`。
+- `[VIPLE-VR-DXVK] shared textures: export failed=<n> open failed=<n> opened in-process=<n>`（server，§VR-DXVK）：遊戲旁 `<exe>_d3d11.log` 的共用貼圖次數，次數變了才印，收場另印一行 `at the end`；只寫次數、不抄 log 內容。兩種失敗都至少一次才判成「影片會不見」，之後一行寫處理結果：`ending this attempt`（自動、還沒記成可用：回代碼 26，下一次走 SteamVR）、`recorded`（自動、已記成可用：這場照走）、`keeping two GPUs`（啟用：照用兩張、送 NOTICE 8）。`NOTICE game-video-blank`：送出 NOTICE 8。
+- `[VIPLE-VR-COMPAT-RETRY]`（client）：收到代碼 26 時通知 VR 介面、對同一台主機同一款遊戲自動重開一次、或因為這次點遊戲已重開過而不再重開。
+- `[VIPLE-CFG-RETIRED] config: option [<鍵>] is no longer used since <版本> (<原因>); ignoring it. Saving the settings in the web UI removes it from the config file`（server，info，§CFG-RETIRED）：舊設定檔留著已拿掉的設定鍵，每次啟動每個鍵一行，取代原本的 `Unrecognized configurable option` 警告。目前：`vr_dual_gpu_try_unlisted`、`vr_compat_record_baseline`、`vr_compat_perf_fallback`（2.1.28 拿掉）。

@@ -1102,8 +1102,14 @@ namespace stream {
       net::peer_t statePeer = nullptr;  // STATE 已送給這個 peer（§Q-ENET-RECONNECT 換 peer 後重送）
       uint64_t stateSeq = UINT64_MAX;  // M1b V5：pcvr 最近一次送出的編排器快照 seq
       uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
+      uint32_t videoNoticeSeq = UINT32_MAX;  // §VR-DXVK：看過的「影片顯示不出來」通知 seq（同上）
       uint32_t dualNoticeSeq = UINT32_MAX;  // §VR-DUALGPU B5：看過的一卡一眼通知 seq（UINT32_MAX＝還沒看過；第一次只記下、不送舊的）
       bool dualUnavailableSent = false;  // §VR-DUALGPU：client 選 on 卻改用單卡的 NOTICE 7 是否已送出
+      // §VR-HUD：這一場中途改成一張卡了（看到編排器的 NOTICE 6）與當時的原因；STATS.gpuState 從此是 DUAL_STOPPED
+      bool hudDualStopped = false;
+      uint8_t hudStopReason = 0;
+      ::vr::hud::render_hold_t hudRender;  // 渲染解析度的 5% 遲滯
+      std::chrono::steady_clock::time_point hudLogAt {};  // 上一次印 [VIPLE-VR-HUD] 的時間（10 秒一行）
       std::chrono::steady_clock::time_point lastRscalePersist {};  // §VR-RSCALE-AUTO：上一次寫檔的時間
       std::chrono::steady_clock::time_point lastStats {};  // 上次排 STATS 的時間（1 Hz）
       std::chrono::steady_clock::time_point lastLog {};  // 上次印 10 秒統計的時間
@@ -3887,6 +3893,53 @@ namespace stream {
     vr_state.queue_hz_status(result, seq, ::vr::refresh::capable(vr_refresh_ctx(vr_state)), sig.avg_qp_x100, sig.codec, target, first_frame, reliable);
   }
 
+  /// §VR-HUD：每秒 STATS 後面那 16 bytes（頭盔「串流狀態」面板要的主機端數字；規則見 vr/vr_hud.h）。每 10 秒一行 [VIPLE-VR-HUD]
+  static ::vr::hud::fields_t vr_hud_fields(session_t *session, ::vr::session_state_t &vr_state, std::chrono::steady_clock::time_point now) {
+    auto &ctl = session->vrCtrl;
+    const auto &neg = vr_state.negotiated();
+    ::vr::hud::stats_in_t in;
+    in.gpu.pcvr = neg.pcvr;
+#if defined(__linux__)
+    constexpr bool own_runtime_host = true;
+#else
+    constexpr bool own_runtime_host = false;
+#endif
+    // 兩張卡各畫一眼：Linux 與 Windows runtime 路徑的 dual_eye。Windows SteamVR 的 dual_eye 是開發用的雙影像，同一張卡編兩次
+    in.gpu.two_gpus = neg.dual_eye && (own_runtime_host || neg.win_runtime);
+    in.gpu.gpu_reason = neg.gpu_reason;
+    in.gpu.stopped = ctl.hudDualStopped;
+    in.gpu.stop_reason = ctl.hudStopReason;
+    in.split_permille = ::vr::hud::live::split_permille.load(std::memory_order_relaxed);
+    in.eyes_differ = ::vr::hud::live::eyes_differ.load(std::memory_order_relaxed);
+    // 碼率目標與 QP：和 S2C_HZ（vr_refresh_status）同一個來源
+    in.target_kbps = session->video.configuredBitrateKbps;
+    if (session->video.vrAbrFast) {
+      std::lock_guard<std::mutex> lk(session->video.abrMutex);
+      in.target_kbps = session->video.vrAbrFast->applied_kbps();
+    }
+    in.avg_qp_x100 = abr_signals::read(abr_running_sessions()).avg_qp_x100;
+    in.fovea_state = neg.fovea_state;
+    // 渲染解析度：我們的 runtime 擷取到的每眼大小 > SteamVR driver 量到的場景層大小 > 建議值（分塊協商的算圖尺寸、或 driver 回給遊戲的比例）
+    const uint32_t cap = ::vr::hud::live::capture_eye_wh.load(std::memory_order_relaxed);
+    const uint32_t drv = ::vr::hud::live::driver_render_wh.load(std::memory_order_relaxed);
+    uint32_t sugg_w = 0, sugg_h = 0;
+    if (neg.tiles()) {
+      sugg_w = (uint32_t) std::max(0, neg.params.tile_render_w);
+      sugg_h = (uint32_t) std::max(0, neg.params.tile_render_h);
+    } else if (const auto rs = ::vr::rscale::snapshot(); rs.active && neg.params.eye_width > 0) {
+      sugg_w = ((uint32_t) neg.params.eye_width * rs.applied_pct / 100u) & ~1u;  // 和 driver 的 GetRecommendedRenderTargetSize 同一條式子
+      sugg_h = ((uint32_t) neg.params.eye_height * rs.applied_pct / 100u) & ~1u;
+    }
+    in.render = ctl.hudRender.update(::vr::hud::pick_render(::vr::hud::live::unpack_w(cap), ::vr::hud::live::unpack_h(cap), ::vr::hud::live::unpack_w(drv),
+                                                            ::vr::hud::live::unpack_h(drv), sugg_w, sugg_h));
+    const ::vr::hud::fields_t f = ::vr::hud::compose(in);
+    if (neg.pcvr && (ctl.hudLogAt == std::chrono::steady_clock::time_point {} || now - ctl.hudLogAt >= std::chrono::seconds(10))) {
+      ctl.hudLogAt = now;
+      BOOST_LOG(info) << "[VIPLE-VR-HUD] " << ::vr::hud::format_log(f) << " (session=" << ::vr::log_guid(neg.guid) << ')';
+    }
+    return f;
+  }
+
   /// host 的更新率換好了（driver 已回報）：跟著週期走的東西一起換
   static void vr_refresh_applied(session_t *session, ::vr::session_state_t &vr_state, int from_hz_x10) {
     auto &ctl = session->vrCtrl;
@@ -4048,8 +4101,19 @@ namespace stream {
         ctl.dualNoticeSeq = dn.seq;
       } else if (dn.seq != ctl.dualNoticeSeq) {
         ctl.dualNoticeSeq = dn.seq;
+        ctl.hudDualStopped = true;
+        ctl.hudStopReason = dn.reason;
         vr_state.queue_notice(VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED, dn.reason);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] NOTICE dual-degraded reason=" << (int) dn.reason << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
+      }
+      // §VR-DXVK：「啟用」時這款遊戲的影片在雙顯卡加速下顯示不出來（編排器看到 DXVK 開不了共用貼圖）。第一次只記下 seq
+      const uint32_t vn = ::vr::orchestrator::video_notice_seq();
+      if (ctl.videoNoticeSeq == UINT32_MAX) {
+        ctl.videoNoticeSeq = vn;
+      } else if (vn != ctl.videoNoticeSeq) {
+        ctl.videoNoticeSeq = vn;
+        vr_state.queue_notice(VIPLE_VR_NOTICE_GAME_VIDEO_BLANK, 0);
+        BOOST_LOG(info) << "[VIPLE-VR-DXVK] NOTICE game-video-blank (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       }
     }
 
@@ -4075,7 +4139,7 @@ namespace stream {
     if (now - ctl.lastStats >= 1s) {
       ctl.lastStats = now;
       vr_publish_quic_rtt(session, vr_state);  // §M1b S1-12：時鐘對映的 RTT 來源（STATS 的 clkOffset 會用到）
-      vr_state.queue_stats();
+      vr_state.queue_stats(vr_hud_fields(session, vr_state, now));
       // §VR-LATCH-V3：同場 A/B（vr_latch_ab；預設關）。每隔 latchAbSeconds 秒在 A（設定檔）與 B 之間切換一次；
       // 控制器的積分留著，樣本重來。場與場之間的差異比要量的效果大，所以比較要在同一場裡交替。
       if (ctl.latchAbSeconds > 0) {

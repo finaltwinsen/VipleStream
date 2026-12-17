@@ -48,6 +48,10 @@ namespace vr::platform::win_user {
   /// §VR-COMPAT：同上，但檔案超過 cap 時只讀尾端 cap 位元組（log 檔用）
   read_e read_console_user_file_tail(const std::filesystem::path &p, size_t cap, std::string &out);
 
+  /// §VR-DXVK：同上的安全檢查，從 offset 起讀最多 cap 位元組（會一直變長的 log 接著讀，不必每次整份讀）。
+  /// *file_size＝檔案目前長度；檔案比 offset 短（被重寫）就從頭讀，*restarted＝true
+  read_e read_console_user_file_from(const std::filesystem::path &p, uint64_t offset, size_t cap, std::string &out, uint64_t *file_size, bool *restarted);
+
   /// server 執行檔所在目錄
   std::filesystem::path server_install_dir();
 

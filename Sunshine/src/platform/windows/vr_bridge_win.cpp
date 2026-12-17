@@ -57,6 +57,7 @@
 #include "src/vr/viple_build_id.h"  // §VRDUAL-7A
 #include "src/vr/vr_edge_hold.h"
 #include "src/vr/vr_echo_handoff.h"
+#include "src/vr/vr_hud.h"  // §VR-HUD：driver 量到的渲染解析度
 #include "src/vr/vr_render_scale.h"  // §VR-RSCALE-AUTO
 // §VR-WIN-RUNTIME：runtime 路徑的場次把追蹤寫進 §VR-IPC 的共享區、從共享區讀震動（跟 Linux 同一份 linux_vr_pose.cpp）
 #include "src/platform/linux/linux_vr_pose.h"
@@ -3079,6 +3080,8 @@ namespace vr::bridge {
         }
         status_.ring_corrupt = c.ring_corrupt;
       }
+      // §VR-HUD：driver 量到的場景層每眼大小（同使用者可控，只當參考：範圍不合理就當成不知道；舊 driver 恆為 0）
+      ::vr::hud::live::driver_render_wh.store(::vr::hud::live::pack(d.scene_render_w, d.scene_render_h), std::memory_order_relaxed);
 
       // §VR-IPC-1126（2026-11-26）：連開兩場時 map／送 STATE 會先寫一筆心跳，ipc 執行緒接著可能卡在開貼圖。
       // 看到屬於這一代的心跳、之後又看到更新的一筆，才算已建立；建立前不以 stale 判 hung，從 welcome 起最多 15 秒。完全沒有心跳仍是 3 秒。
