@@ -1,0 +1,391 @@
+// VipleStream §MEDIA-QUALITY（2026-12-18）— 影片播放器：連線太慢時自動降畫質、夠快時升回原檔（純邏輯）。
+//
+// 背景：主機分享的影片直接用 HTTP Range 抓原檔，原本只領先 10 秒。使用者的情況是 12.7 Mbps 的片、實收 4.5～6.9 Mbps，
+// 10 秒後就卡住、也沒有說明。使用者定案（2026-12-17）：
+//   - 緩衝上限加大到約 2 分鐘（queueBudget），暫停時繼續下載；一開始照樣馬上播。
+//   - 畫質選項：自動（預設）／原始畫質。原始畫質一律不轉檔，但顯示「先緩衝約 X 分鐘就能一路看完」（bufferAdvice）。
+//   - 自動降畫質的主規則是「緩衝不到 10 秒」，另有四條輔助規則（Controller::step 的註解逐條對照）：
+//       1. 剛開始播、剛跳轉（緩衝本來就空）：不看 10 秒，看這段時間實際的下載速度；量了至少 3 秒或 2 MB、
+//          而且速度 < 需要的 × 1.0 就直接降。
+//       2. 緩衝不到 10 秒而且正在往下掉才降；正在回升不降。
+//       3. 剩下的片長在目前的緩衝＋下載速度下看得完就不降。
+//       4. 升回原檔：緩衝 > 60 秒，而且速度 ≥ 原檔需要的 × 1.3 持續 30 秒以上；升回之後又掉到要降（升回失敗），
+//          下次要等的時間加倍，上限 10 分鐘。
+//   - 降下去的碼率＝實測速度 × 0.8；之後還是不到 10 秒（而且在掉）就再降一級。
+//
+// header-only，只用標準函式庫（不依賴 Qt／FFmpeg／SDL）。測試在 moonlight-qt/tests/player_quality/。
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <string>
+
+namespace playerquality {
+
+enum class Mode {
+    Auto,      // 預設：緩衝加大＋連線不夠時轉檔降畫質（主機能轉檔時）
+    Original,  // 一律原檔：緩衝加大＋「先緩衝約 X 分鐘」的提示
+};
+
+// ── 緩衝的上限（秒與位元組）──
+
+constexpr double kQueueGoalSec = 120.0;                  // 一般播放領先約 2 分鐘
+constexpr double kMinQueueBytes = 64.0 * 1024 * 1024;    // 原本的上限，碼率低的片也至少這麼多
+constexpr double kMaxQueueBytes = 512.0 * 1024 * 1024;   // 一般播放最多佔這麼多記憶體（2 分鐘 × 34 Mbps）
+constexpr double kMaxWaitBytes = 1024.0 * 1024 * 1024;   // 原始畫質、使用者選「等」（暫停）時最多存這麼多
+constexpr double kByteMargin = 1.25;                     // 碼率會變：位元組上限多留兩成五
+
+struct Budget {
+    double sec = 0.0;    // 領先播放位置最多幾秒
+    double bytes = 0.0;  // 封包佇列最多幾個位元組
+};
+
+// needMbps＝影片需要的速率（0＝還不知道，用最低的位元組上限）；wantSec＝想存幾秒；maxBytes＝記憶體上限
+inline Budget queueBudget(double needMbps, double wantSec, double maxBytes = kMaxQueueBytes)
+{
+    Budget b;
+    b.sec = std::max(wantSec, 1.0);
+    if (!(needMbps > 0.0)) {
+        b.bytes = kMinQueueBytes;
+        return b;
+    }
+    const double bytesPerSec = needMbps * 1e6 / 8.0 * kByteMargin;
+    b.bytes = std::clamp(b.sec * bytesPerSec, kMinQueueBytes, std::max(maxBytes, kMinQueueBytes));
+    b.sec = std::min(b.sec, b.bytes / bytesPerSec);  // 記憶體裝不下那麼多秒：秒數跟著縮
+    return b;
+}
+
+// ── 原始畫質的提示：先緩衝多久就能一路看完 ──
+
+constexpr double kAdviceMargin = 0.9;      // 速度打九折
+constexpr double kAdviceMinWaitSec = 20.0;  // 要等不到這麼久就不提示（存一下就好，原本的停下來存已經處理）
+
+struct Advice {
+    bool show = false;
+    bool feasible = false;  // true：存 waitSec 秒就能一路看完；false：記憶體裝不下，存滿（capSec）可以連續播 playSec 秒
+    double waitSec = 0.0;
+    double neededBufferSec = 0.0;  // 看完需要先存幾秒影片（呼叫端在使用者選等的時候把緩衝上限放寬到這麼多）
+    double playSec = 0.0;
+};
+
+// remainSec＝到片尾還有幾秒；bufferSec＝已經存了幾秒；rxMbps＝下載速度；needMbps＝影片需要；maxBytes＝存得下的位元組
+inline Advice bufferAdvice(double remainSec, double bufferSec, double rxMbps, double needMbps, double maxBytes = kMaxWaitBytes)
+{
+    Advice a;
+    if (!(remainSec > 0.0) || !(rxMbps > 0.0) || !(needMbps > 0.0)) {
+        return a;
+    }
+    const double r = rxMbps * kAdviceMargin;
+    if (r >= needMbps) {
+        return a;
+    }
+    // 還要下載 (remain − buffer) × need 個 Mbit，從現在到播完（等 W 秒＋播 remain 秒）都在下載：r × (W + remain)
+    const double left = std::max(remainSec - bufferSec, 0.0);
+    a.waitSec = std::max(left * needMbps / r - remainSec, 0.0);
+    if (a.waitSec < kAdviceMinWaitSec) {
+        return a;
+    }
+    a.show = true;
+    a.neededBufferSec = bufferSec + a.waitSec * r / needMbps;
+    const double capSec = maxBytes * 8.0 / (needMbps * 1e6 * kByteMargin);
+    a.feasible = a.neededBufferSec <= capSec;
+    // 存滿 capSec 之後連續播多久：每播一秒少 (1 − r/need) 秒
+    a.playSec = a.feasible ? remainSec : std::min(remainSec, capSec / (1.0 - r / needMbps));
+    return a;
+}
+
+// ── 轉檔的輸出 ──
+
+constexpr int kMinKbps = 600;
+constexpr int kMinHeight = 360;
+
+// 依碼率選輸出高度（0＝原高）：每 Mbps 大約配多少像素（HEVC、30 fps 時 1080p 約 4 Mbps），H.264 少三成、AV1 多一成五，
+// 幀率越高每張分到的越少
+inline int heightFor(int kbps, int srcWidth, int srcHeight, double fps, const std::string& codec)
+{
+    if (srcWidth <= 0 || srcHeight <= 0 || kbps <= 0) {
+        return 0;
+    }
+    double perMbps = 520000.0;
+    if (codec == "h264") {
+        perMbps *= 0.7;
+    }
+    else if (codec == "av1") {
+        perMbps *= 1.15;
+    }
+    const double f = fps > 1.0 ? std::clamp(fps, 24.0, 120.0) : 30.0;
+    const double pixels = kbps / 1000.0 * perMbps * 30.0 / f;
+    const double scale = std::sqrt(pixels / (static_cast<double>(srcWidth) * srcHeight));
+    if (scale >= 1.0) {
+        return 0;
+    }
+    int h = static_cast<int>(srcHeight * scale) / 8 * 8;
+    h = std::max(h, std::min(kMinHeight, srcHeight));
+    return h >= srcHeight ? 0 : h;
+}
+
+// 主機能轉的格式（"hevc,av1,h264"）裡挑一個：硬體解碼最穩的 HEVC 優先（頭盔的 AV1 是軟解），其次 H.264、AV1。都沒有回空
+inline std::string pickCodec(const std::string& offered)
+{
+    auto has = [&offered](const char* c) {
+        const std::string want(c);
+        size_t start = 0;
+        while (start <= offered.size()) {
+            size_t end = offered.find(',', start);
+            if (end == std::string::npos) {
+                end = offered.size();
+            }
+            std::string item = offered.substr(start, end - start);
+            item.erase(0, item.find_first_not_of(" \t"));
+            item.erase(item.find_last_not_of(" \t") + 1);
+            if (item == want) {
+                return true;
+            }
+            start = end + 1;
+        }
+        return false;
+    };
+    for (const char* c : {"hevc", "h264", "av1"}) {
+        if (has(c)) {
+            return c;
+        }
+    }
+    return std::string();
+}
+
+// ── 決策 ──
+
+constexpr double kLowBufferSec = 10.0;        // 主規則：緩衝不到這麼多
+constexpr double kFreshMinSec = 3.0;          // 規則 1：至少量這麼久
+constexpr double kFreshMinBytes = 2.0 * 1024 * 1024;  // 或這麼多
+constexpr double kFreshSpeedRatio = 1.0;
+constexpr double kTrendSec = 4.0;             // 規則 2：跟這麼久以前比
+constexpr double kTrendDropSec = 0.3;         // 少了這麼多才算在掉（量測有抖動）
+constexpr double kDownFactor = 0.8;           // 降到實測速度的八成
+constexpr double kStepFactor = 0.75;          // 再降一級：目前碼率的這麼多
+constexpr double kUpBufferSec = 60.0;         // 規則 4
+constexpr double kUpSpeedRatio = 1.3;
+constexpr double kUpHoldSec = 30.0;           // 條件要連續成立這麼久；升回失敗加倍
+constexpr double kUpHoldMaxSec = 600.0;
+constexpr double kUpTrialSec = 600.0;         // 升回之後這麼久內又要降＝升回失敗；撐過了等待時間恢復成 kUpHoldSec
+constexpr double kEndSkipSec = 15.0;          // 剩不到這麼多不換來源（換一次要先緩衝幾秒，划不來）
+constexpr double kFailBackoffSec = 30.0;      // 轉檔開不起來（主機忙）：先等這麼久再試，每次加倍
+constexpr double kFailBackoffMaxSec = 600.0;
+
+struct Sample {
+    double nowSec = 0.0;
+    bool paused = false;
+    bool holding = false;          // 播放器停下來存（playerbuffer::Gate）
+    double bufferSec = 0.0;        // 目前來源領先播放位置幾秒
+    bool queueFull = false;        // 緩衝已經到上限（再多也存不下）或讀到片尾
+    double rxMbps = -1.0;          // 最近的下載速度；負的＝還量不出來
+    double freshMbps = -1.0;       // 從開始（跳轉、換來源）到現在的平均下載速度；負的＝還量不出來
+    double freshSec = 0.0;         // 平均速度量了多久（真的在讀的時間）
+    double freshBytes = 0.0;
+    double originalMbps = 0.0;     // 原檔需要的速率（0＝不知道）
+    double remainSec = 0.0;        // 到片尾還有幾秒（0＝不知道）
+};
+
+enum class Action { Stay, Down, Up };
+
+enum class Reason {
+    None,
+    StartTooSlow,    // 規則 1
+    LowAndFalling,   // 主規則＋規則 2
+    Stalled,         // 已經停下來存，而且速度不夠（規則 2 的極端情形：緩衝在存、不是自己回升）
+    FastAgain,       // 規則 4
+};
+
+inline const char* reasonName(Reason r)
+{
+    switch (r) {
+    case Reason::None: return "none";
+    case Reason::StartTooSlow: return "start-too-slow";
+    case Reason::LowAndFalling: return "low-and-falling";
+    case Reason::Stalled: return "stalled-too-slow";
+    case Reason::FastAgain: return "fast-again";
+    }
+    return "?";
+}
+
+struct Decision {
+    Action action = Action::Stay;
+    int kbps = 0;            // Down：轉檔的碼率；Up：0（原檔）
+    Reason reason = Reason::None;
+    double needMbps = 0.0;   // 目前來源需要的速率（log 用）
+};
+
+class Controller
+{
+public:
+    void reset(Mode mode, bool transcodeOk)
+    {
+        *this = Controller();
+        m_Mode = mode;
+        m_TranscodeOk = transcodeOk;
+    }
+    void setTranscodeOk(bool ok) { m_TranscodeOk = ok; }
+    bool transcodeOk() const { return m_TranscodeOk; }
+    Mode mode() const { return m_Mode; }
+    int activeKbps() const { return m_ActiveKbps; }  // 0＝原檔
+    double upHoldSec() const { return m_UpHoldSec; }
+
+    // 開始播、跳轉、換了來源之後：緩衝本來就是空的（規則 1 的期間）
+    void restart(double nowSec)
+    {
+        m_Fresh = true;
+        m_History.clear();
+        m_UpOkSince = -1.0;
+        m_RestartSec = nowSec;
+    }
+
+    // 呼叫端照決定換好來源（或換不成）之後告訴我。kbps＝0 是原檔
+    void switched(double nowSec, int kbps)
+    {
+        const bool wasOriginal = m_ActiveKbps == 0;
+        m_ActiveKbps = kbps;
+        if (kbps == 0 && !wasOriginal) {
+            m_UpAtSec = nowSec;  // 升回原檔：開始試用期
+        }
+        restart(nowSec);
+    }
+    // 不是照決定換的（轉檔中跳轉重開、轉檔串流斷了退回原檔）：只更新目前的來源，不算升回
+    void forced(double nowSec, int kbps)
+    {
+        m_ActiveKbps = kbps;
+        restart(nowSec);
+    }
+    // 轉檔開不起來（主機忙、逾時）：一段時間內不再試，每次加倍
+    void switchFailed(double nowSec)
+    {
+        m_FailBackoffSec = m_FailBackoffSec > 0.0 ? std::min(m_FailBackoffSec * 2.0, kFailBackoffMaxSec) : kFailBackoffSec;
+        m_RetryAtSec = nowSec + m_FailBackoffSec;
+        m_History.clear();
+    }
+
+    Decision step(const Sample& s)
+    {
+        Decision d;
+        d.needMbps = m_ActiveKbps > 0 ? m_ActiveKbps / 1000.0 : s.originalMbps;
+        const double need = d.needMbps;
+        if (m_Mode != Mode::Auto || !m_TranscodeOk) {
+            return d;
+        }
+        if (s.paused) {
+            // 暫停中緩衝只會長，看不出連線夠不夠；回來之後重新看趨勢
+            m_History.clear();
+            m_UpOkSince = -1.0;
+            return d;
+        }
+        // 撐過試用期：升回算成功，下次的等待時間恢復
+        if (m_UpAtSec >= 0.0 && s.nowSec - m_UpAtSec >= kUpTrialSec) {
+            m_UpAtSec = -1.0;
+            m_UpHoldSec = kUpHoldSec;
+        }
+        m_History.push_back({s.nowSec, s.bufferSec});
+        while (m_History.size() > 2 && m_History[1].t <= s.nowSec - kTrendSec) {
+            m_History.pop_front();
+        }
+        if (m_Fresh && s.bufferSec >= kLowBufferSec) {
+            m_Fresh = false;  // 存到 10 秒了：之後照主規則
+        }
+        if (s.nowSec < m_RetryAtSec) {
+            return d;
+        }
+
+        // ── 往下 ──
+        // 規則 3：剩下的看得完就不降（剩很短時也不換：換一次要先緩衝幾秒）
+        const bool nearEnd = s.remainSec > 0.0 && s.remainSec <= kEndSkipSec;
+        const bool canFinish = s.remainSec > 0.0 && need > 0.0 &&
+                               ((s.queueFull && s.bufferSec + 0.5 >= s.remainSec) ||
+                                s.bufferSec + std::max(s.rxMbps, 0.0) * kAdviceMargin / need * s.remainSec >= s.remainSec);
+        if (need > 0.0 && !nearEnd && !canFinish) {
+            Reason why = Reason::None;
+            double speed = -1.0;
+            const bool measured = s.freshSec >= kFreshMinSec || s.freshBytes >= kFreshMinBytes;
+            if (m_Fresh && measured && s.freshMbps >= 0.0 && s.freshMbps < need * kFreshSpeedRatio) {
+                // 規則 1：緩衝本來就空，看這段時間的平均下載速度
+                why = Reason::StartTooSlow;
+                speed = s.freshMbps;
+            }
+            else if (s.holding && s.rxMbps >= 0.0 && s.rxMbps < need && measured) {
+                // 已經停下來存：緩衝在長是因為停著，不是自己回升（平均速度還夠、最近的不夠）
+                why = Reason::Stalled;
+                speed = s.rxMbps;
+            }
+            else if (s.bufferSec < kLowBufferSec && !s.queueFull && falling()) {
+                // 主規則＋規則 2：不到 10 秒而且在掉
+                why = Reason::LowAndFalling;
+                speed = s.rxMbps >= 0.0 ? s.rxMbps : s.freshMbps;
+            }
+            if (why != Reason::None && speed >= 0.0) {
+                int kbps = static_cast<int>(speed * kDownFactor * 1000.0);
+                if (m_ActiveKbps > 0) {
+                    kbps = std::min(kbps, static_cast<int>(m_ActiveKbps * kStepFactor));  // 再降一級
+                }
+                else if (s.originalMbps > 0.0) {
+                    kbps = std::min(kbps, static_cast<int>(s.originalMbps * kDownFactor * 1000.0));  // 一定要比原檔低
+                }
+                kbps = std::max(kbps, kMinKbps);
+                if (m_ActiveKbps == 0 || kbps < m_ActiveKbps) {
+                    if (m_UpAtSec >= 0.0 && m_ActiveKbps == 0) {
+                        // 規則 4 的後半：升回之後又要降＝升回失敗，下次等更久
+                        m_UpHoldSec = std::min(m_UpHoldSec * 2.0, kUpHoldMaxSec);
+                        m_UpAtSec = -1.0;
+                    }
+                    d.action = Action::Down;
+                    d.kbps = kbps;
+                    d.reason = why;
+                    return d;
+                }
+            }
+        }
+
+        // ── 往上（規則 4）──
+        if (m_ActiveKbps > 0 && s.originalMbps > 0.0) {
+            const bool ok = s.bufferSec > kUpBufferSec && s.rxMbps >= s.originalMbps * kUpSpeedRatio;
+            if (!ok) {
+                m_UpOkSince = -1.0;
+            }
+            else if (m_UpOkSince < 0.0) {
+                m_UpOkSince = s.nowSec;
+            }
+            else if (s.nowSec - m_UpOkSince >= m_UpHoldSec) {
+                d.action = Action::Up;
+                d.reason = Reason::FastAgain;
+                return d;
+            }
+        }
+        return d;
+    }
+
+private:
+    struct Point {
+        double t;
+        double buffer;
+    };
+    bool falling() const
+    {
+        if (m_History.size() < 2 || m_History.back().t - m_History.front().t < kTrendSec * 0.75) {
+            return false;
+        }
+        return m_History.back().buffer < m_History.front().buffer - kTrendDropSec;
+    }
+
+    Mode m_Mode = Mode::Auto;
+    bool m_TranscodeOk = false;
+    int m_ActiveKbps = 0;
+    bool m_Fresh = true;
+    double m_RestartSec = 0.0;
+    std::deque<Point> m_History;
+    double m_UpOkSince = -1.0;
+    double m_UpHoldSec = kUpHoldSec;
+    double m_UpAtSec = -1.0;
+    double m_RetryAtSec = -1.0;
+    double m_FailBackoffSec = 0.0;
+};
+
+}  // namespace playerquality

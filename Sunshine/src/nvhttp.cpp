@@ -12,6 +12,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -47,6 +48,7 @@
 #include "file_handler.h"
 #include "file_transfer.h"
 #include "media_share.h"  // §VR-PLAYER（V3）
+#include "media_xcode.h"  // §MEDIA-XCODE
 #include "globals.h"
 #include "httpcommon.h"
 #include "logging.h"
@@ -3747,6 +3749,10 @@ namespace nvhttp {
       node.put("Writable", media_share::root_writable(r) ? 1 : 0);
       tree.add_child("root.Folder", node);
     }
+    // §MEDIA-XCODE：這台主機能即時轉檔成哪些格式（探測結果；不能轉檔時沒有這個元素，舊 client 忽略）
+    if (const auto t = media_xcode::capabilities(); !t.empty()) {
+      tree.put("root.Transcode", t);
+    }
     media_xml_reply(response, tree);
   }
 
@@ -3942,6 +3948,155 @@ namespace nvhttp {
       auto &pool = thumb_worker_pool();
       std::lock_guard lk(pool.mutex);
       pool.entries.push_back({std::move(worker), std::move(done)});
+    }
+  }
+
+  namespace {
+    /**
+     * §MEDIA-XCODE：轉檔串流的送出端。轉檔執行緒每讀到一段就包成一個 chunk、send() 之後等它送完才讀下一段：
+     * 記憶體只有一段，client 不讀時轉檔器的管線也會塞住而停下來。每送完一段就把連線計時器重設成
+     * k_idle_timeout_sec，client 那麼久都沒讀走資料時計時器關掉連線、send 失敗，轉檔執行緒就結束子行程。
+     */
+    class media_stream_writer_t: public media_xcode::writer_t {
+    public:
+      explicit media_stream_writer_t(resp_https_t response):
+          response_(std::move(response)),
+          st_(std::make_shared<state_t>()) {}
+
+      ~media_stream_writer_t() override {
+        response_.reset();
+      }
+
+      void begin(double actual_start) override {
+        SimpleWeb::CaseInsensitiveMultimap h;
+        h.emplace("Content-Type", "video/x-matroska");
+        h.emplace("Transfer-Encoding", "chunked");
+        h.emplace("Cache-Control", "no-store");
+        h.emplace("X-Viple-Start", media_xcode::logic::format_seconds(actual_start));
+        response_->close_connection_after_response = true;
+        response_->write(SimpleWeb::StatusCode::success_ok, h);  // 狀態行與表頭；跟第一段一起送
+      }
+
+      void fail(int status, const std::string &) override {
+        response_->close_connection_after_response = true;
+        response_->write(status == 503 ? SimpleWeb::StatusCode::server_error_service_unavailable : SimpleWeb::StatusCode::server_error_internal_server_error);
+        response_.reset();
+      }
+
+      bool write(const char *data, std::size_t n) override {
+        if (n == 0) {
+          return true;  // 長度 0 的 chunk 是結尾，不能拿來送一般資料
+        }
+        *response_ << media_xcode::logic::chunk_header(n);
+        response_->write(data, static_cast<std::streamsize>(n));
+        *response_ << "\r\n";
+        return flush();
+      }
+
+      void finish() override {
+        *response_ << "0\r\n\r\n";
+        flush();
+        response_.reset();
+      }
+
+      std::string error() const override {
+        std::lock_guard lk(st_->m);
+        return st_->error.empty() ? "client closed"s : st_->error;
+      }
+
+      void abort() override {
+        std::lock_guard lk(st_->m);
+        st_->aborted = true;
+        if (st_->error.empty()) {
+          st_->error = "aborted";
+        }
+        st_->cv.notify_all();
+      }
+
+    private:
+      struct state_t {
+        mutable std::mutex m;
+        std::condition_variable cv;
+        bool pending = false;
+        bool failed = false;
+        bool aborted = false;
+        std::string error;
+      };
+
+      bool flush() {
+        {
+          std::lock_guard lk(st_->m);
+          if (st_->failed || st_->aborted) {
+            return false;
+          }
+          st_->pending = true;
+        }
+        response_->set_timeout(media_xcode::k_idle_timeout_sec);
+        auto st = st_;
+        response_->send([st](const SimpleWeb::error_code &ec) {
+          std::lock_guard lk(st->m);
+          st->pending = false;
+          if (ec) {
+            st->failed = true;
+            if (st->error.empty()) {
+              // 計時器關掉連線（client 太久沒讀）也是這裡；分不出來時兩個都寫
+              st->error = "client closed or idle: " + ec.message();
+            }
+          }
+          st->cv.notify_all();
+        });
+        std::unique_lock lk(st_->m);
+        // 計時器會在 k_idle_timeout_sec 關掉連線；這裡多等一點當保險（伺服器停止時回呼可能永遠不來）
+        const bool ok = st_->cv.wait_for(lk, std::chrono::seconds(media_xcode::k_idle_timeout_sec + 15), [&]() {
+          return !st_->pending || st_->aborted;
+        });
+        if (!ok && st_->error.empty()) {
+          st_->error = "idle timeout";
+        }
+        return ok && !st_->failed && !st_->aborted;
+      }
+
+      resp_https_t response_;
+      std::shared_ptr<state_t> st_;
+    };
+  }  // namespace
+
+  // §MEDIA-XCODE（2026-12-18）：轉檔串流。路徑檢查同 media_file；參數見 media_xcode_logic.h 的 parse_request。
+  // 回應是 chunked 的 Matroska（不支援 Range；跳轉就重新要一條，start 帶新的起點），X-Viple-Start 是實際起點秒。
+  // 400 參數不對、404 不在分享內、409 別的 client 已經用滿、503 轉檔器不能用（沒有、還在探測、沒有登入的使用者、全部編碼器失敗）。
+  void media_stream(resp_https_t response, req_https_t request) {
+    media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
+    auto args = request->parse_query_string();
+    int root = -1;
+    try {
+      root = std::stoi(get_arg(args, "root"));
+    } catch (...) {
+      root = -1;
+    }
+    const auto rel = get_arg(args, "path", "");
+    std::filesystem::path p;
+    std::string err;
+    std::error_code ec;
+    if (!media_share::resolve(root, rel, &p, &err) || !std::filesystem::is_regular_file(p, ec)) {
+      BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
+    media_xcode::logic::request_t req;
+    if (!media_xcode::logic::parse_request(get_arg(args, "start", ""), get_arg(args, "kbps", ""), get_arg(args, "height", ""), get_arg(args, "codec", ""), &req, &err)) {
+      BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] bad request: "sv << err;
+      response->write(SimpleWeb::StatusCode::client_error_bad_request, err);
+      return;
+    }
+    auto uuid = caller_uuid_for(request);
+    if (uuid.empty()) {
+      uuid = "<unknown>";
+    }
+    const int status = media_xcode::start_stream(uuid, p, req, std::make_unique<media_stream_writer_t>(response));
+    if (status == 409) {
+      response->write(SimpleWeb::StatusCode::client_error_conflict);
+    } else if (status != 0) {
+      response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
     }
   }
 
@@ -5701,6 +5856,7 @@ namespace nvhttp {
     https_server.resource["^/viple/media/list$"]["GET"] = media_list;
     https_server.resource["^/viple/media/file$"]["GET"] = media_file;
     https_server.resource["^/viple/media/thumb$"]["GET"] = media_thumb;  // §VR-PLAYER-THUMB
+    https_server.resource["^/viple/media/stream$"]["GET"] = media_stream;  // §MEDIA-XCODE
     https_server.resource["^/viple/media/op$"]["GET"] = media_op;
     https_server.resource["^/viple/media/opstatus$"]["GET"] = media_opstatus;
     https_server.resource["^/viple/media/opcancel$"]["GET"] = media_opcancel;
@@ -5864,6 +6020,10 @@ namespace nvhttp {
         return;
       }
     };
+    // §MEDIA-XCODE：在背景探測轉檔器（沒開影片分享就不探測，第一次 /viple/media/roots 時才做）
+    if (media_share::enabled()) {
+      media_xcode::start_probe();
+    }
     std::thread ssl {accept_and_run, &https_server};
     std::thread tcp {accept_and_run, &http_server};
 
@@ -5877,6 +6037,7 @@ namespace nvhttp {
     tcp.join();
     // §REVIEW-1215 R005：在 HTTPS server 解構之前等所有縮圖 worker 結束，確保 response 的 deleter 不會用到已銷毀的 server
     reap_thumb_workers(true);
+    media_xcode::shutdown();  // §MEDIA-XCODE：轉檔執行緒持有的回應物件同理
   }
 
   bool erase_all_clients() {

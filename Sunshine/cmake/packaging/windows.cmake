@@ -10,6 +10,16 @@ if(VIPLE_VR_PTX)
     install(FILES "${VIPLE_VR_PTX}" DESTINATION "." COMPONENT application)
 endif()
 
+# §MEDIA-XCODE：影片轉檔用的精簡 FFmpeg（LGPL，獨立子行程）。由 tools/media_ffmpeg/build_viple_ffmpeg.sh 事先建到
+# VIPLE_MEDIA_FFMPEG_DIR（MSYS2 UCRT64；release 建置腳本負責呼叫）；沒有就不裝，server 的轉檔功能自動停用。
+set(VIPLE_MEDIA_FFMPEG_DIR "${CMAKE_BINARY_DIR}/media_ffmpeg" CACHE PATH "Directory with the prebuilt viple-ffmpeg.exe, LICENSE.txt and SOURCE.txt")
+if(EXISTS "${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg.exe")
+    install(FILES "${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg.exe" "${VIPLE_MEDIA_FFMPEG_DIR}/LICENSE.txt" "${VIPLE_MEDIA_FFMPEG_DIR}/SOURCE.txt"
+            DESTINATION "media" COMPONENT application)
+else()
+    message(WARNING "§MEDIA-XCODE: ${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg.exe not found; the package will not include the video transcoder")
+endif()
+
 # ARM64: include minhook-detours DLL (shared library for ARM64)
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64" AND DEFINED _MINHOOK_DLL)
     install(FILES "${_MINHOOK_DLL}" DESTINATION "." COMPONENT application)

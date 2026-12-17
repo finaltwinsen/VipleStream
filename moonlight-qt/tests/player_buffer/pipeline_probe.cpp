@@ -10,6 +10,7 @@
 //                      [--cert 憑證 --key 私鑰]（https＋配對憑證那條讀取路徑）[--no-audio] [--quiet]
 //                      [--jump 內容第幾秒:時間戳多了幾秒]（jump_both.mkv：內容第 20 秒起時間戳多 67 秒）
 //                      [--trace]（每一張晚了或丟掉的影像各印一行）
+//                      [--live 片長]（§MEDIA-QUALITY：當成主機轉檔的串流：不跳轉、時間戳從 0 開始的要加上 --start）
 // 最後一行是 RESULT …，給腳本比對。
 #include "streaming/player/mediapipeline.h"
 #include "streaming/player/playersync.h"
@@ -258,6 +259,7 @@ int main(int argc, char** argv)
         else if (a == "--cert") { mo.tlsCertFile = v; i++; }
         else if (a == "--key") { mo.tlsKeyFile = v; i++; }
         else if (a == "--no-audio") { mo.enableAudio = false; }
+        else if (a == "--live") { mo.liveStream = true; mo.durationHintSec = std::atof(v); i++; }  // §MEDIA-QUALITY：當成主機轉檔的串流（片長）
         else if (a == "--quiet") { g_Quiet = true; }
         else if (a == "--trace") { trace = true; }
         else if (a == "--jump" && colon != nullptr) {

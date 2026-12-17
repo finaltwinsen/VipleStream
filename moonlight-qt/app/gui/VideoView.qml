@@ -33,10 +33,12 @@ Item {
         property string lastPlayed: ""
     }
     // §VR-PLAYER-DETECT：播放器讀 player/autoDetect（預設開）
+    // §MEDIA-QUALITY：player/quality＝auto（連線不夠時主機轉成較低碼率，夠了換回原檔）／original（一律原檔）
     Settings {
         id: detectSettings
         category: "player"
         property bool autoDetect: true
+        property string quality: "auto"
     }
     // 分頁順序（TabBar 與 StackLayout 一致；--dev-video 的分頁號碼也照這個）
     readonly property int tabHeadset: 0
@@ -1478,6 +1480,19 @@ Item {
                 visible: formatBox.currentIndex === 0
                 checked: detectSettings.autoDetect
                 onToggled: detectSettings.autoDetect = checked
+            }
+            // §MEDIA-QUALITY（2026-12-18）：畫質。自動＝電腦分享的影片在連線不夠快時改播電腦轉成的較低碼率，夠快了換回原檔；
+            // 原始畫質＝一律原檔，連線不夠時說明先暫停存多久就能一路看完
+            Label { text: qsTr("Quality") }
+            ComboBox {
+                id: qualityBox
+                Layout.preferredWidth: 220
+                model: [qsTr("Auto"), qsTr("Original quality")]
+                currentIndex: detectSettings.quality === "original" ? 1 : 0
+                onActivated: function(index) { detectSettings.quality = index === 1 ? "original" : "auto" }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.")
             }
             Label {
                 id: errorLabel

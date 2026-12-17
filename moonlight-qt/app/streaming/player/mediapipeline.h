@@ -9,6 +9,8 @@
 //     沒有聲音時以 steady 時鐘為準。開頭與每次 seek 之後，聲音等到第一張影像解出來才開始（不然開頭的影像全都晚了）。
 //   - §VR-PLAYER-BUF：來源來得比播放慢時，停下來存夠了再繼續（playerbuffer.h）。呈現端每一圈呼叫 pumpBuffering()，
 //     用 bufferStatus() 把進度與兩個速率顯示出來。
+//   - §MEDIA-QUALITY（2026-12-18）：讀取領先播放位置約 2 分鐘（playerquality::queueBudget，記憶體上限依碼率算），暫停時照樣讀。
+//     主機轉檔的串流（MediaOptions::liveStream）只開一條連線、不能跳轉，時間戳照原檔的時間軸（見 .cpp 的 m_TsOffsetSec）。
 //
 // 序號（serial）：每次 seek 加一。佇列裡的封包與幀都帶序號，舊序號的東西一律丟掉（做法同 ffplay）。
 //
@@ -67,6 +69,11 @@ struct MediaOptions {
     // §HOST-ASLEEP：host 分享的檔案讀到一半連不上（可能睡著了）時呼叫，送喚醒封包。回傳 true＝送了，重試久一點。
     // 空＝沒辦法喚醒。從讀取執行緒呼叫，不可卡住
     std::function<bool()> wakeHost;
+    // §MEDIA-QUALITY：主機轉檔的串流（/viple/media/stream）。一條連線從頭讀到尾、不支援 Range 與跳轉；斷了就是斷了
+    // （呼叫端換回原檔或重開一條）。時間戳可能從 startSec 開始、也可能從 0 開始，兩種都換算成原檔的時間
+    bool liveStream = false;
+    bool startPaused = false;       // 開好之後先停著（換來源時預先緩衝；聲音裝置開著但不出聲）
+    double durationHintSec = 0.0;   // 容器沒寫片長時用這個（轉檔的串流）
 };
 
 struct MediaInfo {
@@ -111,6 +118,18 @@ public:
         double needMbps = 0.0;       // 影片需要的速率（取樣時；0＝不知道）
     };
 
+    // §MEDIA-QUALITY：給 playerquality::Controller 的數字（呈現端，pumpBuffering() 之後取）
+    struct QualityInputs {
+        double aheadSec = 0.0;       // 領先播放位置幾秒
+        bool holding = false;
+        bool queueFull = false;      // 佇列到上限、讀到片尾、或 setReadUntil() 叫停了
+        double rxMbps = -1.0;
+        double needMbps = 0.0;
+        double freshMbps = -1.0;     // 從開檔／跳轉到現在的平均下載速度
+        double freshSec = 0.0;
+        double freshBytes = 0.0;
+    };
+
     MediaPipeline();
     ~MediaPipeline();
     MediaPipeline(const MediaPipeline&) = delete;
@@ -151,6 +170,17 @@ public:
     void setLinkShared(bool shared);
     // 佇列裡有幾秒影像（任何執行緒；封包沒有寫長度的檔是 0）
     double queuedVideoSec() const;
+    // §MEDIA-QUALITY：讀取最多領先幾秒、佔多少記憶體（實際的上限依量到的碼率換算，playerquality::queueBudget）。呈現端
+    void setQueueGoal(double sec, double maxBytes);
+    // §MEDIA-QUALITY：讀到影片的第 sec 秒就不再讀（換來源時把線路讓給新來源）；NaN＝取消。任何執行緒
+    void setReadUntil(double sec);
+    QualityInputs qualityInputs() const;
+    // §MEDIA-QUALITY：這個序號的第一張影像已經解出來了（預先緩衝的來源可以接上了）
+    bool firstFrameReady() const;
+    // §MEDIA-QUALITY：open() 失敗時 FFmpeg 的錯誤碼（AVERROR_HTTP_NOT_FOUND 等；0＝沒有）
+    int openAvError() const { return m_OpenAvError; }
+    // §VR-PLAYER-PIN：開檔時驗過的是 tlsPins 的第幾組（-1＝沒有驗、或不是主機分享的檔）
+    int pinUsed() const { return m_PinUsed; }
 
     // ── 控制 ──
     void setPaused(bool paused);
@@ -242,6 +272,12 @@ private:
     // §VR-PLAYER-BUF：讀到哪裡（影片時間，秒；NaN＝這個序號還沒讀到）與兩個速率。都在 m_PktMutex 之下
     bool m_DemuxFull = false;              // 佇列滿了，demux 停著
     double m_QueueLimitSec = playerbuffer::kQueueSec;
+    // §MEDIA-QUALITY：位元組與包數的上限（照 m_QueueLimitSec 與碼率換算，pumpBuffering 更新）；m_ReadUntilSec＝NaN 是沒有叫停
+    int64_t m_QueueLimitBytes = 64ll * 1024 * 1024;
+    size_t m_MaxVideoPackets = 2000;
+    size_t m_MaxAudioPackets = 4000;
+    double m_ReadUntilSec = playerbuffer::kUnknown;
+    double m_TsOffsetSec = playerbuffer::kUnknown;  // 轉檔串流：時間戳要加幾秒（NaN＝還沒看到第一包）
     playerbuffer::RateMeter m_Rate;
     double m_VideoFirstSec = playerbuffer::kUnknown;  // 第一包影像
     double m_VideoEndSec = playerbuffer::kUnknown;    // 影像讀到這裡（解碼時間：在它之前的都解得出來）
@@ -254,6 +290,10 @@ private:
     playerbuffer::Gate m_Gate;             // 只在呈現端執行緒
     int m_HoldSerial = 0;                  // 只在呈現端執行緒：停下來的是哪個序號
     bool m_LinkShared = false;             // 只在呈現端執行緒
+    double m_QueueGoalSec = 120.0;         // 只在呈現端執行緒（§MEDIA-QUALITY）
+    double m_QueueMaxBytes = 512.0 * 1024 * 1024;
+    int m_OpenAvError = 0;
+    int m_PinUsed = -1;
     uint64_t m_LinkSharedEndNs = 0;        // 只在呈現端執行緒：分享到什麼時候為止（0＝沒有分享過）
     std::atomic<bool> m_Hold{false};       // 停下來存：聲音不放、時鐘不走（在 m_AudioMutex 之下改）
 
@@ -300,5 +340,10 @@ private:
 };
 
 uint64_t steadyNowNs();
+
+// §MEDIA-QUALITY：向主機的分享端點要一份小文件（/viple/media/roots 的 XML），用 o 的配對憑證、tlsPins 的第 pin 組驗主機
+// （-1＝不驗，同原檔的規則）。最多讀 maxBytes；abort 設了就盡快返回。成功回 true；失敗時 *avError 是 FFmpeg 的錯誤碼
+bool fetchHostText(const MediaOptions& o, const std::string& url, int pin, size_t maxBytes, const std::atomic<bool>* abort,
+                   std::string* body, int* avError);
 
 }  // namespace player

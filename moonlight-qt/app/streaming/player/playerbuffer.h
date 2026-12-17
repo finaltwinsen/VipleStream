@@ -63,6 +63,7 @@ public:
         m_Rx.clear();
         m_RxFromSec = busySec(nowNs);
         m_LastMediaSec = kUnknown;
+        m_FreshBytes = 0.0;
     }
 
     // 停下來不讀（佇列滿了、讀完了）／又開始讀
@@ -86,6 +87,7 @@ public:
             m_Rx.push_back({t, 0.0});
         }
         m_Rx.back().bytes += bytes;
+        m_FreshBytes += bytes;
         while (m_Rx.size() > 1 && m_Rx.front().t < t - kRxWindowSec - kRxBinSec) {
             m_Rx.pop_front();
         }
@@ -125,6 +127,16 @@ public:
         return sec >= 1.0 ? mbits / sec : 0.0;
     }
 
+    // §MEDIA-QUALITY：從這一場開始（或跳轉）到現在，收了多少、真的在讀的時間多久、平均多快（負的＝還不到 1 秒）。
+    // 剛開始播、剛跳轉時緩衝本來就是空的，看這個判斷連線夠不夠（playerquality 的規則 1）
+    double freshBytes() const { return m_FreshBytes; }
+    double freshSec(uint64_t nowNs) const { return std::max(busySec(nowNs) - m_RxFromSec, 0.0); }
+    double freshMbps(uint64_t nowNs) const
+    {
+        const double sec = freshSec(nowNs);
+        return sec >= kRxMinSec ? m_FreshBytes * 8.0 / sec / 1e6 : -1.0;
+    }
+
     // 目前收到的速率（Mbps）；負的＝量得還不夠久
     double rxMbps(uint64_t nowNs) const
     {
@@ -156,6 +168,7 @@ private:
     bool m_Reading = false;
     std::deque<Bin> m_Rx;
     double m_RxFromSec = 0.0;
+    double m_FreshBytes = 0.0;
     std::deque<Bin> m_Need;
     Bin m_Bin;
     double m_NeedSec = 0.0, m_NeedBytes = 0.0;

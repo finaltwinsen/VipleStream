@@ -4230,6 +4230,146 @@
         ]
       },
       "purl": "pkg:github/Supreeeme/xrizer@v0.6"
+    },
+    {
+      "id": "media-viple-ffmpeg",
+      "name": "viple-ffmpeg（影片轉檔用的精簡 FFmpeg，server 隨附）",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "Sunshine/tools/media_ffmpeg/pins.sh",
+        "Sunshine/tools/media_ffmpeg/build_viple_ffmpeg.sh",
+        "Sunshine/cmake/packaging/windows.cmake",
+        "Sunshine/cmake/packaging/linux.cmake",
+        "Sunshine/src/media_xcode.cpp"
+      ],
+      "upstream": {
+        "url": "https://github.com/FFmpeg/FFmpeg",
+        "source": "https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz"
+      },
+      "version": "n9.0.3",
+      "match": {
+        "status": "release tarball（未修改），自己建置"
+      },
+      "provenance": "ffmpeg.org release tarball＋SHA256（pins.sh：ca9648b3…aa7da）；build_viple_ffmpeg.sh 從原始碼建置（Windows：MSYS2 UCRT64 完全靜態；Linux：Ubuntu 26.04 容器，glibc／libva 動態）。安裝在 Windows `<install>\\media\\`、Linux `lib/viplestream/media/`，旁邊附 LICENSE.txt（LGPL-2.1 全文與各相依授權）與 SOURCE.txt（來源網址、SHA256、configure 參數）",
+      "license": "LGPL-2.1-or-later",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "影片模式的即時轉檔（§MEDIA-XCODE）：已配對 client 要求時，解析分享資料夾裡任意來源的影片檔；以登入使用者身分（不是 SYSTEM）在獨立子行程執行",
+      "notes": "configure 不加 --enable-gpl／--enable-nonfree／--enable-version3，建置腳本檢查 configure 回報的授權必須是 LGPL 2.1+。只開 mov、matroska、avi、mpegts、mpegps、flv、asf、ogg demuxer 與 file／pipe protocol，不開網路與會再去開其他檔案的 demuxer（hls、concat 等）；執行時另帶 -protocol_whitelist file 與 -format_whitelist。標頭只用於編譯：nv-codec-headers 12.1.14.0（MIT）、AMF headers 1.5.3（MIT），也以 SHA256 鎖定。Linux 沒有隨附檔或它不能用時，server 退用系統的 /usr/bin/ffmpeg（發行版套件，授權由發行版決定）。",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/FFmpeg/FFmpeg",
+              "tag": "n9.0.3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "media-svt-av1",
+      "name": "SVT-AV1（viple-ffmpeg 的軟體 AV1 編碼器，靜態連結）",
+      "kind": "fetchcontent",
+      "paths": [
+        "Sunshine/tools/media_ffmpeg/pins.sh",
+        "Sunshine/tools/media_ffmpeg/build_viple_ffmpeg.sh"
+      ],
+      "upstream": {
+        "url": "https://gitlab.com/AOMediaCodec/SVT-AV1"
+      },
+      "version": "v3.1.2",
+      "match": {
+        "status": "release archive（未修改）"
+      },
+      "provenance": "GitLab archive＋SHA256（pins.sh：d0d73bfe…6ecb1）",
+      "license": "BSD-3-Clause-Clear＋AOMedia Patent License 1.0",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "只編碼 viple-ffmpeg 解出來的畫面；與 viple-ffmpeg 同一個子行程",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://gitlab.com/AOMediaCodec/SVT-AV1",
+              "tag": "v3.1.2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "media-dav1d",
+      "name": "dav1d（viple-ffmpeg 的 AV1 軟體解碼，靜態連結）",
+      "kind": "fetchcontent",
+      "paths": [
+        "Sunshine/tools/media_ffmpeg/pins.sh",
+        "Sunshine/tools/media_ffmpeg/build_viple_ffmpeg.sh"
+      ],
+      "upstream": {
+        "url": "https://code.videolan.org/videolan/dav1d"
+      },
+      "version": "1.5.3",
+      "match": {
+        "status": "release archive（未修改）"
+      },
+      "provenance": "VideoLAN GitLab archive＋SHA256（pins.sh：cbe212b0…13686）",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "影片模式的即時轉檔（§MEDIA-XCODE）：已配對 client 要求時，解析分享資料夾裡任意來源的影片檔；以登入使用者身分（不是 SYSTEM）在獨立子行程執行",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://code.videolan.org/videolan/dav1d",
+              "tag": "1.5.3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "media-libvpl",
+      "name": "Intel libvpl dispatcher（viple-ffmpeg 的 QSV，Windows 靜態連結）",
+      "kind": "fetchcontent",
+      "paths": [
+        "Sunshine/tools/media_ffmpeg/pins.sh",
+        "Sunshine/tools/media_ffmpeg/build_viple_ffmpeg.sh"
+      ],
+      "upstream": {
+        "url": "https://github.com/intel/libvpl"
+      },
+      "version": "v2.16.0",
+      "match": {
+        "status": "release archive（未修改）"
+      },
+      "provenance": "GitHub tag archive＋SHA256（pins.sh：d6093193…f633b6）",
+      "license": "MIT",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 1,
+      "tier_reason": "載入 Intel 顯示卡驅動的 QSV runtime；與 viple-ffmpeg 同一個子行程",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/intel/libvpl",
+              "tag": "v2.16.0"
+            }
+          }
+        ]
+      }
     }
   ]
 }

@@ -11,8 +11,13 @@
 //
 // 連線比影片需要的慢時（§VR-PLAYER-BUF，playerbuffer.h）：停下來存，影像下緣顯示原因（需要與收到的速率）與進度。
 //
+// §MEDIA-QUALITY（2026-12-18）：主機分享的影片，連線不夠快時改播主機轉檔的串流（碼率較低），夠快了再換回原檔
+// （playerquality.h 決定、這裡換來源）。換來源時新的來源先在另一個 MediaPipeline 預先緩衝，舊的播到交接點才換，畫面不停。
+// 原始畫質（設定 player/quality＝original）或主機不能轉檔時，只在連線不夠時說明「先暫停存約 X 分鐘就能一路看完」。
+//
 // log：[VIPLE-PLAYER]（開檔、格式、每 10 秒一行：位置、交出／丟掉／晚了、每張佔幾格的分布、時鐘誤差、緩衝、解碼）、
-// [VIPLE-PLAYER-BUF]（停下來存、續播、畫面上的說明、音軌的缺口）。
+// [VIPLE-PLAYER-BUF]（停下來存、續播、畫面上的說明、音軌的缺口）、[VIPLE-MEDIA-QUALITY]（每次決定換來源：緩衝、速度、需要的碼率、
+// 決定與原因；換好、換不成、提示）。
 
 #pragma once
 
@@ -32,6 +37,7 @@
 #include "formatprobe.h"  // §VR-PLAYER-DETECT
 #include "playerformat.h"
 #include "playerpanel.h"
+#include "playerquality.h"  // §MEDIA-QUALITY
 #include "playersync.h"
 
 class XrContext;
@@ -120,7 +126,10 @@ private:
     std::atomic<bool> m_VideoShown{false};  // §VR-SHELL：已經把螢幕從介面換成影像（第一張要交出去的時候才換，載入時介面還在）
     void showVideo();
     bool xrLayoutLive() const;
-    MediaPipeline m_Media;
+    // §MEDIA-QUALITY：兩個 MediaPipeline 輪流用——m_Media 是正在播的，換來源時另一個先開好、緩衝夠了再交換。
+    // m_Media 只在播放器執行緒換（開始播之後）；其他執行緒要停的時候兩個都 abort（requestStop）
+    MediaPipeline m_MediaSlots[2];
+    MediaPipeline* m_Media = &m_MediaSlots[0];
 
     std::mutex m_CmdMutex;
     std::deque<Command> m_Cmds;
@@ -218,6 +227,50 @@ private:
     QString m_SubShown;              // 目前顯示的字幕文字（播放器執行緒）
     uint64_t m_SubCheckedNs = 0;
     bool m_SubDumped = false;
+
+    // ── §MEDIA-QUALITY：自動降畫質（只在播放器執行緒）──
+    struct SourceChoice {
+        int kbps = 0;          // 0＝原檔
+        int height = 0;        // 轉檔的輸出高度（0＝原高）
+        std::string codec;
+    };
+    MediaOptions m_BaseOpts;            // 原檔的開檔設定（開成功之後存下來）
+    bool m_HostShare = false;           // 主機分享的檔（才有轉檔）
+    playerquality::Controller m_Quality;
+    std::string m_TranscodeCodec;       // 要主機轉成的格式；空＝主機不能轉
+    SourceChoice m_Active;
+    double m_OrigNeedMbps = 0.0;        // 原檔需要的速率（播原檔時量的；之前用容器寫的平均）
+    int m_OrigWidth = 0, m_OrigHeight = 0;
+    double m_OrigFps = 0.0;
+    double m_DurationSec = 0.0;
+    uint64_t m_QualityTickNs = 0;
+    // 換來源：另一個 MediaPipeline 在背景開（開檔會卡住，不能在呈現迴圈裡做）
+    MediaPipeline* m_Standby = nullptr;
+    std::thread m_StandbyThread;
+    std::atomic<int> m_StandbyState{0};  // 0 沒有、1 開檔中、2 開好了、3 開不了
+    std::string m_StandbyErr;            // m_StandbyState 變成 3 之後才讀
+    int m_StandbyAvErr = 0;
+    SourceChoice m_Next;
+    double m_SwitchAtSec = 0.0;          // 交接點（影片時間）
+    uint64_t m_SwitchStartNs = 0;
+    double m_SeekReopenTo = -1.0;        // 轉檔中跳轉：串流不能跳，從新位置重開一條（呈現迴圈做）
+    QString m_QualityFatal;              // 換來源失敗、原檔也開不回來（呈現迴圈結束這一場）
+    double m_QualityFatalPos = -1.0;     // 那時播到哪裡（記住續播位置用）
+    // 原始畫質的提示（先存多久就能一路看完）
+    bool m_AdviceShown = false;
+    bool m_AdviceWaiting = false;        // 提示之後使用者暫停了＝選了等：緩衝上限放寬到看完需要的
+    playerquality::Advice m_Advice;
+    void fetchTranscodeCaps();
+    std::string transcodeUrl(const SourceChoice& c, double startSec) const;
+    MediaOptions optionsFor(const SourceChoice& c, double startSec, bool startPaused) const;
+    bool pumpQuality();                  // 回傳 true＝換了來源（呈現迴圈要重設鎖相）
+    void startSwitch(const SourceChoice& to, double atSec);
+    void cancelSwitch(const char* why);
+    void finishStandby(bool ok);
+    bool reopenAt(const SourceChoice& c, double atSec, QString* error);
+    void pumpAdvice(double nowSec, const MediaPipeline::QualityInputs& q, double posSec);
+    void showQualityToast(const SourceChoice& c);
+    bool showWaitNotice();
 };
 
 }  // namespace player

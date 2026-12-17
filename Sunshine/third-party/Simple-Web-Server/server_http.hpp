@@ -154,6 +154,20 @@ namespace SimpleWeb {
           send_from_queue();
       }
 
+      /// VipleStream §MEDIA-XCODE: restart the connection timer (closes the connection when it expires; 0 = no timer).
+      /// The timer normally runs once from the request, so a long streamed response (send() in parts) would be cut
+      /// after timeout_content; the caller restarts it after each part that was sent, so it only fires when the
+      /// client stops reading. Safe to call from any thread.
+      void set_timeout(long seconds) noexcept {
+        auto self = this->shared_from_this();
+        post(session->connection->write_strand, [self, seconds] {
+          auto lock = self->session->connection->handler_runner->continue_lock();
+          if(!lock)
+            return;
+          self->session->connection->set_timeout(seconds);
+        });
+      }
+
       /// Write directly to stream buffer using std::ostream::write.
       void write(const char_type *ptr, std::streamsize n) {
         std::ostream::write(ptr, n);

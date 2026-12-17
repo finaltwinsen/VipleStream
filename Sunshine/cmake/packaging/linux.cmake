@@ -20,6 +20,17 @@ if(VIPLE_VR_PKG_DIR)
     install(DIRECTORY "${VIPLE_VR_PKG_DIR}/" DESTINATION "lib/viplestream/vr" USE_SOURCE_PERMISSIONS OPTIONAL)
 endif()
 
+# §MEDIA-XCODE：影片轉檔用的精簡 FFmpeg（LGPL，獨立子行程）裝到 lib/viplestream/media/（server 從
+# <bin>/../lib/viplestream/media 找，見 src/media_xcode.cpp）。由 tools/media_ffmpeg/build_viple_ffmpeg.sh 事先建到
+# VIPLE_MEDIA_FFMPEG_DIR；沒有就不裝，server 改用系統的 /usr/bin/ffmpeg（探測能用才用）。
+set(VIPLE_MEDIA_FFMPEG_DIR "${CMAKE_BINARY_DIR}/media_ffmpeg" CACHE PATH "Directory with the prebuilt viple-ffmpeg, LICENSE.txt and SOURCE.txt")
+if(EXISTS "${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg")
+    install(PROGRAMS "${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg" DESTINATION "lib/viplestream/media")
+    install(FILES "${VIPLE_MEDIA_FFMPEG_DIR}/LICENSE.txt" "${VIPLE_MEDIA_FFMPEG_DIR}/SOURCE.txt" DESTINATION "lib/viplestream/media")
+else()
+    message(WARNING "§MEDIA-XCODE: ${VIPLE_MEDIA_FFMPEG_DIR}/viple-ffmpeg not found; the package will not include the video transcoder")
+endif()
+
 # 可攜版跟 AppImage 一樣，udev／modules-load／systemd unit 範本放進資源目錄，由 install.sh 再裝到系統。
 if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK} OR ${SUNSHINE_BUILD_PORTABLE})
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"

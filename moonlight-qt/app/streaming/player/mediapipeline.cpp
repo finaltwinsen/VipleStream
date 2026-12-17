@@ -3,6 +3,7 @@
 #include "mediapipeline.h"
 #include "certscope.h"    // §VR-PLAYER（V3）：憑證只給通過檢查的那一個端點
 #include "formatprobe.h"  // §VR-PLAYER-DETECT
+#include "playerquality.h"  // §MEDIA-QUALITY
 
 #include <SDL.h>
 
@@ -33,11 +34,14 @@ namespace {
 // 聲音環狀緩衝：0.5 秒（48 kHz 立體聲）。太大會讓 seek／暫停後的聲音晚到，太小在網路抖一下就斷
 constexpr size_t kRingFrames = 24000;
 constexpr int kOutRate = 48000;
-// 封包佇列：領先播放位置最多 m_QueueLimitSec 秒（playerbuffer::kQueueSec，停下來存過之後放寬）、這麼多位元組（兩條合計）、
-// 這麼多包
-constexpr int64_t kMaxQueueBytes = 64ll * 1024 * 1024;
-constexpr size_t kMaxVideoPackets = 2000;
-constexpr size_t kMaxAudioPackets = 4000;
+// 封包佇列：領先播放位置最多 m_QueueLimitSec 秒、m_QueueLimitBytes 位元組（兩條合計）、m_MaxVideoPackets／m_MaxAudioPackets 包。
+// §MEDIA-QUALITY（2026-12-18）：原本固定 10 秒、64 MB、2000／4000 包，12.7 Mbps 的片在 5.7 Mbps 的連線上 10 秒就卡住。
+// 現在照 playerquality::queueBudget 約 2 分鐘（記憶體上限依量到的碼率換算），包數跟著秒數與幀率放大（下面的最少值）
+constexpr size_t kMinVideoPackets = 2000;
+constexpr size_t kMinAudioPackets = 4000;
+constexpr double kAudioPacketsPerSec = 100.0;  // 10 ms 一包的編碼也裝得下
+// §MEDIA-QUALITY：轉檔的串流不能重連（重連就是從頭再轉一次），斷線只等這麼久就交給呼叫端（換回原檔或重開一條）
+constexpr uint64_t kLiveRetryNs = 3000000000ull;
 // v4l2m2m 的 capture buffer：參考幀（HEVC／VP9 最多 8～16，實際片源多半 ≤ 6）＋幀佇列＋呈現端與 XrVideo 手上的
 constexpr int kCaptureBuffers = 6 + MediaPipeline::kMaxFrames + 4;
 // 連續這麼多次讀取錯誤（重連也救不回來）就放棄
@@ -97,6 +101,44 @@ uint64_t steadyNowNs()
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+bool fetchHostText(const MediaOptions& o, const std::string& url, int pin, size_t maxBytes, const std::atomic<bool>* abort,
+                   std::string* body, int* avError)
+{
+    AVDictionary* opts = nullptr;
+    av_dict_set(&opts, "rw_timeout", "5000000", 0);
+    av_dict_set(&opts, "cert_file", o.tlsCertFile.c_str(), 0);
+    av_dict_set(&opts, "key_file", o.tlsKeyFile.c_str(), 0);
+    if (pin >= 0 && static_cast<size_t>(pin) < o.tlsPins.size()) {
+        av_dict_set(&opts, "tls_verify", "1", 0);
+        av_dict_set(&opts, "ca_file", o.tlsPins[static_cast<size_t>(pin)].caFile.c_str(), 0);
+        av_dict_set(&opts, "verifyhost", o.tlsPins[static_cast<size_t>(pin)].verifyHost.c_str(), 0);
+    }
+    else {
+        av_dict_set(&opts, "tls_verify", "0", 0);
+    }
+    AVIOInterruptCB cb = {};
+    cb.callback = [](void* opaque) { return static_cast<const std::atomic<bool>*>(opaque)->load(std::memory_order_acquire) ? 1 : 0; };
+    cb.opaque = const_cast<std::atomic<bool>*>(abort);
+    AVIOContext* io = nullptr;
+    const int e = avio_open2(&io, url.c_str(), AVIO_FLAG_READ, abort != nullptr ? &cb : nullptr, &opts);
+    av_dict_free(&opts);
+    *avError = e < 0 ? e : 0;
+    if (e < 0 || io == nullptr) {
+        return false;
+    }
+    body->clear();
+    char buf[4096];
+    for (;;) {
+        const int n = avio_read(io, reinterpret_cast<unsigned char*>(buf), sizeof(buf));
+        if (n <= 0 || body->size() > maxBytes) {
+            break;
+        }
+        body->append(buf, static_cast<size_t>(n));
+    }
+    avio_closep(&io);
+    return true;
+}
+
 // §VR-PLAYER（V3）：host 分享的檔案。不交給 FFmpeg 的 http 自己處理續傳：server 每次最多回 8 MB，FFmpeg 把比要求短
 // 的 206 當成連線中斷、用遞增的延遲重連，seek 時又會卡在沒讀完的舊連線上（2026-10-19 builder 實測 seek 要 5～10 秒或卡死）。
 // 這裡自己當 AVIOContext：每一段明確要求「offset 到 offset＋8 MB」（http 的 offset／end_offset 選項，一段一條連線），
@@ -119,6 +161,7 @@ struct RangeReader {
     std::function<bool()> wakeHost; // §HOST-ASLEEP：見 MediaOptions::wakeHost
     bool wakeAsked = false;         // 這一次中斷已經叫過了；再讀到資料才重設（一次中斷只叫一次）
     int openError = 0;
+    int pinUsed = -1;               // §MEDIA-QUALITY：驗過的是第幾組（轉檔的串流沿用同一組）
 
     // host 有回 HTTP 狀態碼＝它醒著，檔案的問題喚醒也沒用
     static bool hostAnswered(int e)
@@ -186,6 +229,7 @@ struct RangeReader {
             av_dict_set(&base, "ca_file", pins[i].caFile.c_str(), 0);
             av_dict_set(&base, "verifyhost", pins[i].verifyHost.c_str(), 0);
             if (openAt(0)) {
+                pinUsed = static_cast<int>(i);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC proved it holds its saved certificate (%d of %d)",
                             static_cast<int>(i) + 1, static_cast<int>(pins.size()));
                 return true;
@@ -355,7 +399,25 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-PLAYER] this input is not on the paired PC's endpoint; not presenting the client certificate to it");
         }
-        if (certHere) {
+        if (certHere && m_Opt.liveStream) {
+            // §MEDIA-QUALITY：主機轉檔的串流。一條連線讀到底（不要 Range、不要自動重連：重連＝主機從頭再轉一次）。
+            // 主機用 tlsPins 的第一組驗（呼叫端只給原檔驗過的那一組）；沒有就不驗，同原檔的規則
+            av_dict_set(&opts, "reconnect", "0", 0);
+            av_dict_set(&opts, "reconnect_streamed", "0", 0);
+            av_dict_set(&opts, "reconnect_on_network_error", "0", 0);
+            av_dict_set(&opts, "seekable", "0", 0);
+            av_dict_set(&opts, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
+            av_dict_set(&opts, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
+            if (m_Opt.tlsPins.empty()) {
+                av_dict_set(&opts, "tls_verify", "0", 0);
+            }
+            else {
+                av_dict_set(&opts, "tls_verify", "1", 0);
+                av_dict_set(&opts, "ca_file", m_Opt.tlsPins[0].caFile.c_str(), 0);
+                av_dict_set(&opts, "verifyhost", m_Opt.tlsPins[0].verifyHost.c_str(), 0);
+            }
+        }
+        else if (certHere) {
             // host 的分享端點（V3）：server 用配對憑證驗我們，我們用配對時存下來的主機憑證驗它（§VR-PLAYER-PIN，openFirst）。
             // 讀取走 RangeReader（見上面）
             in.reader = new RangeReader();
@@ -366,9 +428,11 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             av_dict_set(&in.reader->base, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
             av_dict_set(&in.reader->base, "rw_timeout", "15000000", 0);
             if (!in.reader->openFirst(m_Opt.tlsPins)) {
+                m_OpenAvError = in.reader->openError;
                 *error = "cannot connect to the PC's shared folder";
                 return false;
             }
+            m_PinUsed = in.reader->pinUsed;
             const int kBuf = 256 * 1024;
             in.pb = avio_alloc_context(static_cast<unsigned char*>(av_malloc(kBuf)), kBuf, 0, in.reader, &RangeReader::read,
                                        nullptr, &RangeReader::seek);
@@ -381,6 +445,7 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
     av_dict_free(&opts);
     if (e < 0) {
         in.fmt = nullptr;  // avformat_open_input 失敗時已經釋放
+        m_OpenAvError = e;  // §MEDIA-QUALITY：轉檔端點的 404／409／503 要分得出來
         *error = "cannot open the video (" + avErr(e) + ")";
         return false;
     }
@@ -410,9 +475,11 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
         std::lock_guard<std::mutex> lk(m_ClockMutex);
         m_ClockErrMaxMs = 0.0f;
     }
-    m_Paused.store(false, std::memory_order_release);
+    m_Paused.store(options.startPaused, std::memory_order_release);  // §MEDIA-QUALITY：預先緩衝的來源一開始就停著
     m_VideoHw.store(false, std::memory_order_release);
     m_VideoV4l2m2m.store(false, std::memory_order_release);
+    m_OpenAvError = 0;
+    m_PinUsed = -1;
 
     m_Network = isNetworkUrl(options.url);
     m_Inputs.push_back(new Input());
@@ -472,7 +539,10 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     const AVPixFmtDescriptor* pd = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(vp->format));
     m_Info.videoBits = pd != nullptr ? pd->comp[0].depth : 8;
     m_Info.durationSec = fmt0->duration > 0 ? static_cast<double>(fmt0->duration) / AV_TIME_BASE : 0.0;
-    m_Info.seekable = m_Info.durationSec > 0.0 && (fmt0->pb == nullptr || (fmt0->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0 ||
+    if (options.durationHintSec > 0.0 && (options.liveStream || m_Info.durationSec <= 0.0)) {
+        m_Info.durationSec = options.durationHintSec;  // §MEDIA-QUALITY：轉檔串流的片長照原檔（邊轉邊寫的 Matroska 沒有片長）
+    }
+    m_Info.seekable = !options.liveStream && m_Info.durationSec > 0.0 && (fmt0->pb == nullptr || (fmt0->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0 ||
                                                    std::strcmp(m_Info.container.c_str(), "hls") == 0);
     const AVDictionaryEntry* t = av_dict_get(fmt0->metadata, "title", nullptr, 0);
     if (t != nullptr && t->value != nullptr) {
@@ -513,6 +583,14 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
         m_DropBefore = m_SeekTarget;
         m_DropSerial = 0;
         m_AudioDropBefore = m_SeekTarget;
+        m_AudioDropSerial = 0;
+    }
+    else if (options.liveStream && options.startSec > 0.0) {
+        // §MEDIA-QUALITY：轉檔串流本來就從 startSec 開始，不必跳轉；起點之前的幀（主機從關鍵幀開始轉的話）丟掉，接得剛好
+        m_PausedAt = options.startSec;
+        m_DropBefore = options.startSec;
+        m_DropSerial = 0;
+        m_AudioDropBefore = options.startSec;
         m_AudioDropSerial = 0;
     }
 
@@ -777,6 +855,11 @@ void MediaPipeline::close()
         m_DemuxEof = false;
         resetReadMarksLocked();
         m_QueueLimitSec = playerbuffer::kQueueSec;
+        m_QueueLimitBytes = static_cast<int64_t>(playerquality::kMinQueueBytes);
+        m_MaxVideoPackets = kMinVideoPackets;
+        m_MaxAudioPackets = kMinAudioPackets;
+        m_ReadUntilSec = playerbuffer::kUnknown;
+        m_TsOffsetSec = playerbuffer::kUnknown;
         m_Rate = playerbuffer::RateMeter();
     }
     m_Gate.reset();
@@ -936,10 +1019,13 @@ void MediaPipeline::demuxThread()
                     return true;
                 }
                 const int64_t bytes = m_VideoQ.bytes + m_AudioQ.bytes;
-                const bool videoFull = m_VideoQ.durationSec > m_QueueLimitSec || m_VideoQ.q.size() > kMaxVideoPackets;
-                const bool audioFull = !m_Info.hasAudio || m_AudioQ.durationSec > m_QueueLimitSec || m_AudioQ.q.size() > kMaxAudioPackets;
+                const bool videoFull = m_VideoQ.durationSec > m_QueueLimitSec || m_VideoQ.q.size() > m_MaxVideoPackets;
+                const bool audioFull = !m_Info.hasAudio || m_AudioQ.durationSec > m_QueueLimitSec || m_AudioQ.q.size() > m_MaxAudioPackets;
+                // §MEDIA-QUALITY：換來源時舊的讀到交接點就停，線路讓給新來源
+                const bool until = std::isfinite(m_ReadUntilSec) && m_VideoEndSec >= m_ReadUntilSec &&
+                                   (!m_Info.hasAudio || m_AudioEndSec >= m_ReadUntilSec || m_AudioDone);
                 // 兩條都滿、或位元組超過上限才等；只有一條滿時繼續讀（另一條可能很稀疏）
-                return !(bytes > kMaxQueueBytes || (videoFull && audioFull));
+                return !(until || bytes > m_QueueLimitBytes || (videoFull && audioFull));
             };
             if (!ready()) {
                 // §VR-PLAYER-BUF：停下來不讀的時間不算進「收到多快」；閘門看到滿了就不再等
@@ -993,7 +1079,8 @@ void MediaPipeline::demuxThread()
             if (!eof) {
                 in.readErrors++;
                 const bool lost = m_Network && ioFailed();
-                if (lost ? steadyNowNs() - in.lastOkNs < kNetRetryNs : in.readErrors < kMaxReadErrors) {
+                const uint64_t retryNs = m_Opt.liveStream ? kLiveRetryNs : kNetRetryNs;
+                if (lost ? steadyNowNs() - in.lastOkNs < retryNs : in.readErrors < kMaxReadErrors) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(lost ? 250 : 50));
                     if (lost) {
                         avio_feof(pb);  // 出過錯之後 FFmpeg 不會自己再讀，這裡才會真的重試
@@ -1029,6 +1116,28 @@ void MediaPipeline::demuxThread()
             m_Stats.demuxBytes += static_cast<uint64_t>(pkt->size);
         }
         const AVStream* st = in.fmt->streams[pkt->stream_index];
+        if (m_Opt.liveStream) {
+            // §MEDIA-QUALITY：轉檔串流的時間戳可能從 0 開始（主機沒有保留原檔的時間）。第一包就比要求的起點早 1 秒以上＝從 0 開始，
+            // 之後每一包都加上起點，影音時鐘、字幕、時間軸、記住的位置才都照原檔的時間軸。
+            // §MEDIA-QUALITY 註：介面也允許主機用回應標頭 X-Viple-Start 告知實際起點，但 FFmpeg 的 http 讀不到自訂的回應標頭；
+            // 這裡把起點當成要求的 startSec（主機做精準跳轉時兩者相同）
+            const int64_t raw = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
+            if (std::isnan(m_TsOffsetSec) && raw != AV_NOPTS_VALUE) {
+                const double firstSec = static_cast<double>(raw) * av_q2d(st->time_base);
+                m_TsOffsetSec = m_Opt.startSec > 1.0 && firstSec < m_Opt.startSec - 1.0 ? m_Opt.startSec : 0.0;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] stream starts at %.2f s (asked %.2f s): offset %.2f s",
+                            firstSec, m_Opt.startSec, m_TsOffsetSec);
+            }
+            if (m_TsOffsetSec > 0.0) {
+                const int64_t off = av_rescale_q(static_cast<int64_t>(m_TsOffsetSec * AV_TIME_BASE), AVRational{1, AV_TIME_BASE}, st->time_base);
+                if (pkt->pts != AV_NOPTS_VALUE) {
+                    pkt->pts += off;
+                }
+                if (pkt->dts != AV_NOPTS_VALUE) {
+                    pkt->dts += off;
+                }
+            }
+        }
         const int64_t ts = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
         if (ts != AV_NOPTS_VALUE) {
             in.lastUs = av_rescale_q(ts, st->time_base, AVRational{1, 1000000});
@@ -1750,6 +1859,50 @@ double MediaPipeline::queuedVideoSec() const
     return m_VideoQ.durationSec;
 }
 
+void MediaPipeline::setQueueGoal(double sec, double maxBytes)
+{
+    m_QueueGoalSec = sec;
+    m_QueueMaxBytes = maxBytes;
+}
+
+void MediaPipeline::setReadUntil(double sec)
+{
+    {
+        std::lock_guard<std::mutex> lk(m_PktMutex);
+        m_ReadUntilSec = sec;
+    }
+    m_DemuxCv.notify_all();
+}
+
+MediaPipeline::QualityInputs MediaPipeline::qualityInputs() const
+{
+    QualityInputs q;
+    const playerbuffer::Status& s = m_Gate.status();
+    q.aheadSec = s.aheadSec;
+    q.holding = s.holding;
+    const uint64_t now = steadyNowNs();
+    std::lock_guard<std::mutex> lk(m_PktMutex);
+    q.queueFull = m_DemuxFull || m_DemuxEof || (m_VideoDone && (!m_Info.hasAudio || m_AudioDone));
+    q.rxMbps = m_Rate.rxMbps(now);
+    q.needMbps = m_Rate.needMbps();
+    q.freshMbps = m_Rate.freshMbps(now);
+    q.freshSec = m_Rate.freshSec(now);
+    q.freshBytes = m_Rate.freshBytes();
+    return q;
+}
+
+bool MediaPipeline::firstFrameReady() const
+{
+    std::lock_guard<std::mutex> lk(m_FrameMutex);
+    const int cur = m_Serial.load();
+    for (const FrameItem& f : m_Frames) {
+        if (f.serial == cur) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void MediaPipeline::pumpBuffering()
 {
     playerbuffer::GateInput in;
@@ -1786,10 +1939,27 @@ void MediaPipeline::pumpBuffering()
         in.needMbps = m_Rate.needMbps();
         in.rxMbps = m_Rate.rxMbps(in.nowNs);
     }
+    // §MEDIA-QUALITY：上限照量到的碼率重算（約 2 分鐘、記憶體上限）；放寬了要叫醒停著的讀取
+    {
+        const playerquality::Budget b = playerquality::queueBudget(in.needMbps, m_QueueGoalSec, m_QueueMaxBytes);
+        const double fps = m_Info.fps > 1.0 ? m_Info.fps : 30.0;
+        bool raised = false;
+        {
+            std::lock_guard<std::mutex> lk(m_PktMutex);
+            raised = b.sec > m_QueueLimitSec || static_cast<int64_t>(b.bytes) > m_QueueLimitBytes;
+            m_QueueLimitSec = b.sec;
+            m_QueueLimitBytes = static_cast<int64_t>(b.bytes);
+            m_MaxVideoPackets = std::max(kMinVideoPackets, static_cast<size_t>(b.sec * fps * 1.25) + 100);
+            m_MaxAudioPackets = std::max(kMinAudioPackets, static_cast<size_t>(b.sec * kAudioPacketsPerSec * 1.25) + 200);
+        }
+        if (raised) {
+            m_DemuxCv.notify_all();
+        }
+    }
     // 佇列裝得下幾秒（位元組與包數的上限；留一成，滿了之前就到得了）
-    in.capacitySec = m_Info.fps > 1.0 ? 0.9 * static_cast<double>(kMaxVideoPackets) / m_Info.fps : 0.0;
+    in.capacitySec = m_Info.fps > 1.0 ? 0.9 * static_cast<double>(m_MaxVideoPackets) / m_Info.fps : 0.0;
     if (in.needMbps > 0.0) {
-        const double bySize = 0.9 * static_cast<double>(kMaxQueueBytes) * 8.0 / (in.needMbps * 1e6);
+        const double bySize = 0.9 * static_cast<double>(m_QueueLimitBytes) * 8.0 / (in.needMbps * 1e6);
         in.capacitySec = in.capacitySec > 0.0 ? std::min(in.capacitySec, bySize) : bySize;
     }
     const playerbuffer::Status before = m_Gate.status();
@@ -1814,11 +1984,7 @@ void MediaPipeline::pumpBuffering()
                 m_ClockRunning = false;
             }
         }
-        {
-            std::lock_guard<std::mutex> lk(m_PktMutex);
-            m_QueueLimitSec = playerbuffer::kLongQueueSec;  // 這個來源會斷：之後有機會就多存一點
-        }
-        m_DemuxCv.notify_all();
+        // §MEDIA-QUALITY：原本這裡把上限從 10 秒放寬到 40 秒；現在平常就約 2 分鐘（上面的 queueBudget），不必再放寬
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-PLAYER-BUF] hold #%d at %.2f s: ahead=%.2f s target=%.1f s need=%.1f Mbps rx=%.1f Mbps%s", s.holds, in.positionSec,
                     s.aheadSec, s.targetSec, s.needMbps, s.rxMbps, s.slow ? " (source too slow)" : "");

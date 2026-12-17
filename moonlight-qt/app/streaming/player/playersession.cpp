@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 extern "C" {
@@ -178,7 +179,9 @@ void PlayerSession::requestStop()
     m_Stop.store(true, std::memory_order_release);
     // §REVIEW-1215 R056：叫停正在跑的 yt-dlp 解析（resolve() 週期檢查這個旗標），避免關閉卡在 45 秒逾時
     WebResolver::setResolveCancel(true);
-    m_Media.abort();
+    // §MEDIA-QUALITY：換來源時兩個都在用（另一個可能正在背景開檔），兩個都要中斷
+    m_MediaSlots[0].abort();
+    m_MediaSlots[1].abort();
 }
 
 void PlayerSession::threadMain()
@@ -322,7 +325,7 @@ int PlayerSession::run(QString* error)
     for (int attempt = 0;; attempt++) {
         // §REVIEW-1215 R056：requestStop() 之後不要再重試解析或開新連線
         if (m_Stop.load(std::memory_order_acquire)) {
-            m_Media.close();
+            m_Media->close();
             return 0;
         }
         if (web) {
@@ -330,7 +333,7 @@ int PlayerSession::run(QString* error)
             const WebResolver::Result wr = WebResolver::resolve(m_Config.source, 45000);
             if (m_Stop.load(std::memory_order_acquire)) {
                 // §REVIEW-1215 R056：解析被 requestStop() 取消／期間收到結束要求，直接正常結束
-                m_Media.close();
+                m_Media->close();
                 return 0;
             }
             if (!wr.ok) {
@@ -367,10 +370,10 @@ int PlayerSession::run(QString* error)
                         wr.projection.isEmpty() ? "none" : qPrintable(wr.projection));
         }
         std::string err;
-        if (m_Media.open(mo, &err)) {
+        if (m_Media->open(mo, &err)) {
             break;
         }
-        m_Media.close();
+        m_Media->close();
         if (m_Stop.load(std::memory_order_acquire)) {
             // §REVIEW-1215 R056：open() 是被 abort() 打斷的；close() 會把 m_Abort 清掉，要在重試前就看 m_Stop，不能再跑一輪解析
             return 0;
@@ -389,15 +392,36 @@ int PlayerSession::run(QString* error)
     }
     if (m_Stop.load(std::memory_order_acquire)) {
         // §REVIEW-1215 R056：開檔期間收到結束要求，不繼續準備播放與 XR
-        m_Media.close();
+        m_Media->close();
         return 0;
     }
     // XR 還要一兩秒才起來：先停住，起來之後才開始播（不然開頭那幾秒的幀全都晚了、聲音先跑）
-    m_Media.setPaused(true);
-    const MediaInfo& info = m_Media.info();
+    m_Media->setPaused(true);
+    const MediaInfo& info = m_Media->info();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] opened in %llu ms: %s start=%.1f s",
-                static_cast<unsigned long long>((steadyNowNs() - m_StartNs) / 1000000ull), m_Media.describe().c_str(),
+                static_cast<unsigned long long>((steadyNowNs() - m_StartNs) / 1000000ull), m_Media->describe().c_str(),
                 mo.startSec);
+    // §MEDIA-QUALITY：畫質選項（影片模式選片頁的「畫質」，player/quality：auto／original）。主機分享的檔才有轉檔
+    {
+        const bool original = settings.value(QStringLiteral("player/quality"), QStringLiteral("auto")).toString() == QLatin1String("original");
+        m_Quality.reset(original ? playerquality::Mode::Original : playerquality::Mode::Auto, false);
+        m_BaseOpts = mo;
+        if (m_Media->pinUsed() >= 0 && static_cast<size_t>(m_Media->pinUsed()) < m_BaseOpts.tlsPins.size()) {
+            // §VR-PLAYER-PIN：之後的連線（轉檔串流、換回原檔）只用剛才驗過的那一組
+            m_BaseOpts.tlsPins = {m_BaseOpts.tlsPins[static_cast<size_t>(m_Media->pinUsed())]};
+        }
+        m_HostShare = certAllowed && !web;
+        m_OrigWidth = info.width;
+        m_OrigHeight = info.height;
+        m_OrigFps = info.fps;
+        m_DurationSec = info.durationSec;
+        if (m_HostShare && !original && info.durationSec > 0.0) {
+            fetchTranscodeCaps();
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] mode=%s host-share=%d transcode=%s queue=%.0f s",
+                    original ? "original" : "auto", m_HostShare ? 1 : 0, m_TranscodeCodec.empty() ? "no" : m_TranscodeCodec.c_str(),
+                    playerquality::kQueueGoalSec);
+    }
 
     // 遠近：這支片上次調的
     m_Depth = std::clamp(settings.value(hkey + QStringLiteral("/depth"), 0).toInt(), -kDepthMax, kDepthMax);
@@ -491,7 +515,7 @@ int PlayerSession::run(QString* error)
     } probeStop{this};
     if (m_Stop.load(std::memory_order_acquire)) {
         // §REVIEW-1215 R056：結束要求已到，不再起畫面分析執行緒與 XR
-        m_Media.close();
+        m_Media->close();
         return 0;
     }
     if (m_DetectPending) {
@@ -507,7 +531,7 @@ int PlayerSession::run(QString* error)
                 // 等 pollDetect() 放行。還在帶起 XR（還沒開始播）時沒有人呼叫它，自己看存了多少：這段時間本來就夠判斷完，
                 // 第一張影像出來就是對的格式
                 while (!m_ProbeCv.wait_for(lk, std::chrono::milliseconds(50), [this] { return m_ProbeGo || m_ProbeCancel; })) {
-                    if (!m_Playing.load() && m_Media.queuedVideoSec() >= playerbuffer::kSpareSec) {
+                    if (!m_Playing.load() && m_Media->queuedVideoSec() >= playerbuffer::kSpareSec) {
                         m_ProbeGo = true;
                     }
                 }
@@ -544,7 +568,7 @@ int PlayerSession::run(QString* error)
     // ── 2. XR ──
     // §REVIEW-1215 R056：requestStop() 之後不建立 XR（bringUp 最多要等 15 秒）
     if (m_Stop.load(std::memory_order_acquire)) {
-        m_Media.close();
+        m_Media->close();
         return 0;
     }
     const int preset = std::clamp(m_Config.screenPreset, 0, 2);
@@ -555,7 +579,7 @@ int PlayerSession::run(QString* error)
         if (!m_Xr->isRunning() || m_Xr->video() == nullptr) {
             *error = QStringLiteral("XR video path unavailable");
             m_Xr = nullptr;
-            m_Media.close();
+            m_Media->close();
             return 2;
         }
         m_Xr->setPreferredRefreshHz(preferredHzFor(info.fps));
@@ -591,7 +615,7 @@ int PlayerSession::run(QString* error)
                 delete m_Xr;
             }
             m_Xr = nullptr;
-            m_Media.close();
+            m_Media->close();
             return 0;
         }
         if (!up) {
@@ -599,7 +623,7 @@ int PlayerSession::run(QString* error)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] XR bring-up failed: %s", qPrintable(xerr));
             delete m_Xr;
             m_Xr = nullptr;
-            m_Media.close();
+            m_Media->close();
             return 2;
         }
         if (m_Xr->video() == nullptr) {
@@ -609,13 +633,14 @@ int PlayerSession::run(QString* error)
                 delete m_Xr;
             }
             m_Xr = nullptr;
-            m_Media.close();
+            m_Media->close();
             return 2;
         }
     }
     applyFormat();
     applyScreen();  // 套用這支片記住的遠近（也設好控制列上的標籤）
-    m_Media.setPaused(false);
+    m_Media->setPaused(false);
+    m_Quality.restart(static_cast<double>(steadyNowNs() - m_StartNs) / 1e9);  // §MEDIA-QUALITY：緩衝從空的開始
     m_PanelShownNs = steadyNowNs();
     m_LastInteractNs.store(m_PanelShownNs);
     // 字幕：上次在 VR 裡選過某個語言，這支片有就直接開（同 YouTube 記住字幕語言）
@@ -657,20 +682,40 @@ int PlayerSession::run(QString* error)
         }
         handleCommands();
         pollDetect();  // §VR-PLAYER-DETECT
-        m_Media.pumpBuffering();  // §VR-PLAYER-BUF
+        m_Media->pumpBuffering();  // §VR-PLAYER-BUF
         if (m_Stop.load()) {
             break;
+        }
+        // §MEDIA-QUALITY：自動降畫質／升回原檔、轉檔中的跳轉、原始畫質的提示
+        if (pumpQuality()) {
+            if (m_QualityFatalPos >= 0.0) {
+                closedAtPos = m_QualityFatalPos;  // 重開到一半收到結束要求、或開不回來：續播位置用關之前的
+            }
+            if (!m_QualityFatal.isEmpty()) {
+                *error = m_QualityFatal;
+                rc = 3;
+                break;
+            }
+            if (m_QualityFatalPos >= 0.0) {
+                break;
+            }
+            lock.reset();
+            lastSerial = -1;
+            m_LastSlotAbs = INT64_MIN;
+            applyFormat();
+            updatePanel(true);
+            continue;
         }
         if (m_ReopenTo >= 0) {
             // 換畫質：只換影像那一條（聲音同一條網址），從目前位置接著播。重開這段（約 1 秒）頭盔裡停在最後一張
             const int to = m_ReopenTo;
             m_ReopenTo = -1;
-            const double pos = m_Media.position();
-            const bool wasPaused = m_Media.paused();
+            const double pos = m_Media->position();
+            const bool wasPaused = m_Media->paused();
             const std::string oldUrl = mo.url;
-            mo.volume = m_Media.volume();
+            mo.volume = m_Media->volume();
             // §REVIEW-1215 R056：改讀 atomic 的 usesV4l2m2m()，不要在解碼執行緒可能退軟解的同時讀 m_Info.decoder
-            if (mo.hwDecode && !m_Media.usesV4l2m2m()) {
+            if (mo.hwDecode && !m_Media->usesV4l2m2m()) {
                 // 這一場已經從硬體解碼退回軟體了（同一條串流硬體解不了）：重開時直接用軟體，不要再錯 30 張
                 mo.hwDecode = false;
             }
@@ -678,7 +723,7 @@ int PlayerSession::run(QString* error)
             m_PanelState.buffering = true;
             updatePanel(true);
             const uint64_t r0 = steadyNowNs();
-            m_Media.close();
+            m_Media->close();
             if (m_Stop.load(std::memory_order_acquire)) {
                 // §REVIEW-1215 R056：換畫質重開時收到結束要求，不再開新連線（close() 已把 m_Abort 清掉）
                 closedAtPos = pos;
@@ -686,21 +731,21 @@ int PlayerSession::run(QString* error)
             }
             mo.url = m_WebVideo[to].url.toStdString();
             std::string err;
-            bool ok = m_Media.open(mo, &err);
+            bool ok = m_Media->open(mo, &err);
             if (ok) {
                 m_WebVideoIdx = to;
             }
             else {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] quality %s failed (%s): back to %s",
                             qPrintable(m_WebVideo[to].label), err.c_str(), qPrintable(m_WebVideo[m_WebVideoIdx].label));
-                m_Media.close();
+                m_Media->close();
                 if (m_Stop.load(std::memory_order_acquire)) {
                     // §REVIEW-1215 R056：第一次重開失敗期間收到結束要求，不再退回舊畫質重試
                     closedAtPos = pos;
                     break;
                 }
                 mo.url = oldUrl;
-                ok = m_Media.open(mo, &err);
+                ok = m_Media->open(mo, &err);
             }
             if (!ok) {
                 *error = QString::fromStdString(err);
@@ -708,7 +753,7 @@ int PlayerSession::run(QString* error)
                 rc = 3;
                 break;
             }
-            m_Media.setPaused(wasPaused);
+            m_Media->setPaused(wasPaused);
             lock.reset();
             lastSerial = -1;
             m_LastSlotAbs = INT64_MIN;
@@ -716,7 +761,7 @@ int PlayerSession::run(QString* error)
             updateLabels();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] quality -> %s at %.1f s in %llu ms: %s",
                         qPrintable(m_WebVideo[m_WebVideoIdx].label), pos,
-                        static_cast<unsigned long long>((steadyNowNs() - r0) / 1000000ull), m_Media.describe().c_str());
+                        static_cast<unsigned long long>((steadyNowNs() - r0) / 1000000ull), m_Media->describe().c_str());
             updatePanel(true);
             continue;
         }
@@ -726,17 +771,17 @@ int PlayerSession::run(QString* error)
             rc = m_Xr->isLost() ? 4 : 0;
             break;
         }
-        const std::string fatal = m_Media.fatalError();
+        const std::string fatal = m_Media->fatalError();
         if (!fatal.empty()) {
-            *error = m_Media.connectionLost() ? tr("The connection was lost.") : QString::fromStdString(fatal);
+            *error = m_Media->connectionLost() ? tr("The connection was lost.") : QString::fromStdString(fatal);
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] %s", fatal.c_str());
             rc = 3;
             break;
         }
-        if (!m_Ended && m_Media.finished()) {
+        if (!m_Ended && m_Media->finished()) {
             m_Ended = true;
             m_PanelState.ended = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] reached the end (%.1f s)", m_Media.position());
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] reached the end (%.1f s)", m_Media->position());
             if (m_Xr == nullptr) {
                 break;
             }
@@ -771,9 +816,9 @@ int PlayerSession::run(QString* error)
         double pts = 0.0, npts = 0.0;
         int serial = 0;
         bool haveNext = false;
-        if (!m_Media.peekVideo(&pts, &serial, &haveNext, &npts)) {
+        if (!m_Media->peekVideo(&pts, &serial, &haveNext, &npts)) {
             // §REVIEW-1103：播完（沒有新影格會來）時睡久一點；seek 會 notify 立刻醒來。
-            m_Media.waitVideo(m_Media.finished() ? 20 : 4);
+            m_Media->waitVideo(m_Media->finished() ? 20 : 4);
             continue;
         }
         if (serial != lastSerial) {
@@ -782,11 +827,11 @@ int PlayerSession::run(QString* error)
             m_LastSlotAbs = INT64_MIN;
             previewPending = true;
         }
-        if (m_Media.paused() || (previewPending && m_Media.bufferStatus().holding)) {
+        if (m_Media->paused() || (previewPending && m_Media->bufferStatus().holding)) {
             // 暫停中 seek，或跳轉之後第一張還沒顯示就停下來存：把新位置的第一張顯示出來，之後停住
             if (previewPending) {
                 previewPending = false;
-                AVFrame* f = m_Media.takeVideo();
+                AVFrame* f = m_Media->takeVideo();
                 if (m_Xr != nullptr && f != nullptr) {
                     showVideo();
                     m_Xr->video()->submit(f);
@@ -798,17 +843,17 @@ int PlayerSession::run(QString* error)
             continue;
         }
         uint64_t td = 0, ntd = 0;
-        if (!m_Media.mediaToSteady(pts, &td)) {
+        if (!m_Media->mediaToSteady(pts, &td)) {
             // 時鐘還沒開始（開頭、seek 之後等聲音）或斷音緩衝中
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
-        if (haveNext && !m_Media.mediaToSteady(npts, &ntd)) {
+        if (haveNext && !m_Media->mediaToSteady(npts, &ntd)) {
             haveNext = false;
         }
-        if (!m_Media.info().hasAudio && td + static_cast<uint64_t>(kVideoOnlyRebaseSec * 1e9) < now) {
+        if (!m_Media->info().hasAudio && td + static_cast<uint64_t>(kVideoOnlyRebaseSec * 1e9) < now) {
             // 沒有聲音的片落後太多（網路卡住過）：時鐘對齊到這一張，不要一路丟幀
-            m_Media.rebaseVideoClock(pts, now + 3 * g.periodNs + g.aheadNs());
+            m_Media->rebaseVideoClock(pts, now + 3 * g.periodNs + g.aheadNs());
             lock.reset();
             continue;
         }
@@ -821,12 +866,12 @@ int PlayerSession::run(QString* error)
             continue;
         }
         if (a == playersync::Action::Drop) {
-            m_Media.dropVideo();
+            m_Media->dropVideo();
             m_Dropped++;
             continue;
         }
         const playersync::Plan p = playersync::plan(g, td, now, playersync::kRenderBudgetNs, &lock, pts);
-        AVFrame* f = m_Media.takeVideo();
+        AVFrame* f = m_Media->takeVideo();
         if (f == nullptr) {
             continue;
         }
@@ -867,8 +912,9 @@ int PlayerSession::run(QString* error)
     }
 
     // ── 4. 收尾 ──
+    cancelSwitch("stop");  // §MEDIA-QUALITY：還在背景開的來源收掉
     logWindow(steadyNowNs(), true);
-    const double pos = closedAtPos >= 0.0 ? closedAtPos : m_Media.position();
+    const double pos = closedAtPos >= 0.0 ? closedAtPos : m_Media->position();
     settings.setValue(hkey + QStringLiteral("/source"), m_Config.source);
     settings.setValue(hkey + QStringLiteral("/title"), m_PanelState.title);
     settings.setValue(hkey + QStringLiteral("/position"), m_Ended ? 0.0 : pos);
@@ -891,7 +937,7 @@ int PlayerSession::run(QString* error)
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] stopped at %.1f s (rc=%d)", pos, rc);
     // §REVIEW-1215 R056：不修——XrVideo 可能還拿著最後一張 DRM_PRIME 幀，解碼器先釋放後它的緩衝區回呼是否安全要看
     // FFmpeg v4l2m2m 的緩衝區生命週期；調整收尾順序沒有頭盔實測。
-    m_Media.close();
+    m_Media->close();
     if (m_SubThread.joinable()) {
         m_SubThread.join();
     }
@@ -986,7 +1032,7 @@ void PlayerSession::applyFormat()
 {
     if (xrLayoutLive()) {
         // §VR-PLAYER-DETECT：魚眼的投影代碼帶視角（1000＋度數，playerfmt::layoutCode）
-        m_Xr->setPlayerLayout(playerfmt::layoutCode(m_Format), static_cast<int>(m_Format.stereo), m_Media.info().frameAspect);
+        m_Xr->setPlayerLayout(playerfmt::layoutCode(m_Format), static_cast<int>(m_Format.stereo), m_Media->info().frameAspect);
     }
     m_PanelState.formatLabel = formatLabel(m_Format);
 }
@@ -1016,14 +1062,14 @@ void PlayerSession::pollDetect()
         const double waited = static_cast<double>(steadyNowNs() - m_ProbeWaitNs) / 1e9;
         {
             std::lock_guard<std::mutex> lk(m_ProbeMutex);
-            m_ProbeGo = m_ProbeGo || playerbuffer::linkToSpare(m_Media.bufferStatus(), waited);
+            m_ProbeGo = m_ProbeGo || playerbuffer::linkToSpare(m_Media->bufferStatus(), waited);
             if (!m_ProbeGo) {
                 return;
             }
         }
         m_ProbeCv.notify_all();
         m_ProbeWaitNs = 0;
-        m_Media.setLinkShared(true);
+        m_Media->setLinkShared(true);
         return;
     }
     playerprobe::Result r;
@@ -1039,7 +1085,7 @@ void PlayerSession::pollDetect()
         err = m_ProbeErr;
     }
     m_DetectPending = false;
-    m_Media.setLinkShared(false);
+    m_Media->setLinkShared(false);
     if (m_ProbeThread.joinable()) {
         m_ProbeThread.join();
     }
@@ -1148,9 +1194,9 @@ void PlayerSession::handleCommands()
         const uint64_t now = steadyNowNs();
         switch (c.cmd) {
         case Cmd::TogglePause:
-            m_Media.setPaused(!m_Media.paused());
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] %s at %.1f s", m_Media.paused() ? "pause" : "play",
-                        m_Media.position());
+            m_Media->setPaused(!m_Media->paused());
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] %s at %.1f s", m_Media->paused() ? "pause" : "play",
+                        m_Media->position());
             break;
         case Cmd::Seek:
         case Cmd::SeekRel:
@@ -1160,17 +1206,25 @@ void PlayerSession::handleCommands()
                 target = c.value;
             }
             else if (c.cmd == Cmd::SeekRel) {
-                target = m_Media.position() + c.value;
+                target = m_Media->position() + c.value;
             }
             else {
-                // §REVIEW-1215 R056：時間軸的比例在播放器執行緒才用目前片長換算（XR 執行緒不能讀 m_Media.info()）
-                const double dur = m_Media.info().durationSec;
+                // §REVIEW-1215 R056：時間軸的比例在播放器執行緒才用目前片長換算（XR 執行緒不能讀 m_Media->info()）
+                const double dur = m_Media->info().durationSec;
                 if (dur <= 0.0) {
                     break;
                 }
                 target = c.value * dur;
             }
-            m_Media.seek(target);
+            // §MEDIA-QUALITY：轉檔的串流不能跳轉，從新位置重開一條（呈現迴圈做）；換來源到一半就先取消
+            cancelSwitch("seek");
+            if (m_Active.kbps > 0) {
+                m_SeekReopenTo = std::max(0.0, m_DurationSec > 0.0 ? std::min(target, m_DurationSec - 0.5) : target);
+            }
+            else {
+                m_Media->seek(target);
+                m_Quality.restart(static_cast<double>(now - m_StartNs) / 1e9);
+            }
             m_Ended = false;
             m_PanelState.ended = false;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] seek to %.1f s", std::max(0.0, target));
@@ -1178,8 +1232,8 @@ void PlayerSession::handleCommands()
         }
         case Cmd::Volume:
         case Cmd::VolumeRel: {
-            const float v = c.cmd == Cmd::Volume ? static_cast<float>(c.value) : m_Media.volume() + static_cast<float>(c.value);
-            m_Media.setVolume(std::round(std::clamp(v, 0.0f, 2.0f) * 20.0f) / 20.0f);
+            const float v = c.cmd == Cmd::Volume ? static_cast<float>(c.value) : m_Media->volume() + static_cast<float>(c.value);
+            m_Media->setVolume(std::round(std::clamp(v, 0.0f, 2.0f) * 20.0f) / 20.0f);
             break;
         }
         case Cmd::Format: {
@@ -1293,7 +1347,7 @@ void PlayerSession::onPanelClick(float u, float v)
     const int a = PlayerPanel::hitTest(u, v, &frac);
     switch (a) {
     case PlayerPanel::Timeline:
-        // §REVIEW-1215 R056：XR frame thread 不直接讀 m_Media.info()（開檔／換畫質會改寫）；只把比例交給播放器執行緒換算
+        // §REVIEW-1215 R056：XR frame thread 不直接讀 m_Media->info()（開檔／換畫質會改寫）；只把比例交給播放器執行緒換算
         post(Cmd::SeekFrac, frac);
         break;
     case PlayerPanel::Back30: post(Cmd::SeekRel, -30.0); break;
@@ -1431,15 +1485,18 @@ void PlayerSession::updateSubtitle()
         return;
     }
     m_SubCheckedNs = now;
-    if (m_Xr != nullptr && m_Media.bufferStatus().notice) {
-        showBufferNotice(m_Media.bufferStatus(), now);
+    if (m_Xr != nullptr && m_Media->bufferStatus().notice) {
+        showBufferNotice(m_Media->bufferStatus(), now);
         return;
+    }
+    if (m_Xr != nullptr && showWaitNotice()) {
+        return;  // §MEDIA-QUALITY：原始畫質、使用者暫停在等：存了多少
     }
     m_NoticeText.clear();
     m_NoticeLogged = false;
     QString text;
     if (m_SubIdx >= 0 && m_Xr != nullptr) {
-        const double t = m_Media.position();
+        const double t = m_Media->position();
         std::lock_guard<std::mutex> lk(m_SubMutex);
         if (m_CuesGen == m_SubGen) {
             // 同時有效的最多取最後兩段（自動字幕是兩行滾動）
@@ -1525,11 +1582,11 @@ void PlayerSession::updatePanel(bool force)
 {
     const uint64_t now = steadyNowNs();
     const uint64_t lastInteract = m_LastInteractNs.load(std::memory_order_relaxed);
-    if (m_PanelVisible && !m_Media.paused() && !m_Ended && now - std::max(lastInteract, m_PanelShownNs) > kPanelAutoHideNs) {
+    if (m_PanelVisible && !m_Media->paused() && !m_Ended && now - std::max(lastInteract, m_PanelShownNs) > kPanelAutoHideNs) {
         m_PanelVisible = false;
         force = true;
     }
-    if (m_Media.paused() && !m_PanelVisible) {
+    if (m_Media->paused() && !m_PanelVisible) {
         m_PanelVisible = true;
         force = true;
     }
@@ -1542,12 +1599,12 @@ void PlayerSession::updatePanel(bool force)
         return;
     }
     m_PanelDrawnNs = now;
-    m_PanelState.positionSec = m_Media.position();
-    m_PanelState.paused = m_Media.paused();
-    m_PanelState.volume = m_Media.volume();
+    m_PanelState.positionSec = m_Media->position();
+    m_PanelState.paused = m_Media->paused();
+    m_PanelState.volume = m_Media->volume();
     uint64_t dummy = 0;
-    m_PanelState.buffering = !m_PanelState.paused && !m_Ended && !m_Media.mediaToSteady(m_PanelState.positionSec, &dummy);
-    m_PanelState.bufferText = m_Media.bufferStatus().progress >= 0.0 ? bufferLabel(m_Media.bufferStatus()) : QString();
+    m_PanelState.buffering = !m_PanelState.paused && !m_Ended && !m_Media->mediaToSteady(m_PanelState.positionSec, &dummy);
+    m_PanelState.bufferText = m_Media->bufferStatus().progress >= 0.0 ? bufferLabel(m_Media->bufferStatus()) : QString();
     m_PanelState.hover = hover;
     m_PanelState.hoverTimeline = hoverTl;
     const QImage img = m_PanelVisible ? PlayerPanel::render(m_PanelState) : QImage();
@@ -1564,7 +1621,7 @@ void PlayerSession::updatePanel(bool force)
 
 void PlayerSession::logWindow(uint64_t nowNs, bool final)
 {
-    const MediaPipeline::Stats s = m_Media.takeStats();
+    const MediaPipeline::Stats s = m_Media->takeStats();
     const double winSec = static_cast<double>(nowNs - m_WinStartNs) / 1e9;
     XrContext::DisplayTiming dt;
     if (m_Xr != nullptr) {
@@ -1574,8 +1631,8 @@ void PlayerSession::logWindow(uint64_t nowNs, bool final)
                 "[VIPLE-PLAYER] %s pos=%.1f/%.1f %s submitted=%u (%.2f fps) dropped=%u late=%u preview=%u "
                 "slots(0,1..6,7+)=%u,%u,%u,%u,%u,%u,%u,%u leadMin=%.1f ms | decoded=%u decErr=%u decMax=%u us seekDrop=%u | "
                 "clkErr=%.1f ms underrun=%u buffered=%.1f s fq=%d rx=%.1f Mbps | hz=%.2f%s | need=%.1f Mbps holds=%u (%.1f s)",
-                final ? "final" : "10s", m_Media.position(), m_Media.info().durationSec,
-                m_Media.paused() ? "paused" : (m_Ended ? "ended" : "playing"), m_Submitted,
+                final ? "final" : "10s", m_Media->position(), m_Media->info().durationSec,
+                m_Media->paused() ? "paused" : (m_Ended ? "ended" : "playing"), m_Submitted,
                 winSec > 0.0 ? m_Submitted / winSec : 0.0, m_Dropped, m_Late, m_Previews, m_SlotHist[0], m_SlotHist[1],
                 m_SlotHist[2], m_SlotHist[3], m_SlotHist[4], m_SlotHist[5], m_SlotHist[6], m_SlotHist[7],
                 m_LeadMinMs < 1e8f ? static_cast<double>(m_LeadMinMs) : 0.0, s.decoded, s.decodeErrors, s.decodeUsMax,
@@ -1611,7 +1668,7 @@ void PlayerSession::runTestScript(double elapsedSec)
         const QString val = cmd.section(QLatin1Char('='), 1);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] dev test: %s", qPrintable(cmd));
         if (name == QLatin1String("pause") || name == QLatin1String("play")) {
-            if (m_Media.paused() != (name == QLatin1String("pause"))) {
+            if (m_Media->paused() != (name == QLatin1String("pause"))) {
                 post(Cmd::TogglePause);
             }
         }
@@ -1656,6 +1713,442 @@ void PlayerSession::runTestScript(double elapsedSec)
             post(Cmd::Exit);
         }
     }
+}
+
+// ── §MEDIA-QUALITY：自動降畫質（2026-12-18，見 playerquality.h）──
+
+namespace {
+
+constexpr double kStandbyReadySec = 2.0;               // 新來源存到這麼多秒才接（或它已經讀完、佇列滿了）
+constexpr uint64_t kStandbyTimeoutNs = 25000000000ull;  // 這麼久還沒準備好就放棄這一次（主機轉不動）
+constexpr double kUpLeadSec = 10.0;                    // 升回原檔：交接點在目前位置之後這麼多秒（轉檔的緩衝有 60 秒以上）
+constexpr uint64_t kQualityTickNs = 250000000ull;
+constexpr int kQualityToastMs = 5000;
+constexpr int kAdviceToastMs = 10000;
+
+const char* sourceName(int kbps)
+{
+    static thread_local char buf[32];
+    if (kbps <= 0) {
+        return "original";
+    }
+    std::snprintf(buf, sizeof(buf), "%d kbps", kbps);
+    return buf;
+}
+
+// 轉檔端點回這些＝這台主機這一場都不能轉（404：舊主機或檔案不在分享內；5xx：轉檔器不能用）；409＝正忙，等一下再試
+bool transcodeGone(int avErr)
+{
+    return avErr == AVERROR_HTTP_NOT_FOUND || avErr == AVERROR_HTTP_SERVER_ERROR || avErr == AVERROR_HTTP_FORBIDDEN ||
+           avErr == AVERROR_HTTP_UNAUTHORIZED || avErr == AVERROR_HTTP_BAD_REQUEST;
+}
+
+}  // namespace
+
+void PlayerSession::fetchTranscodeCaps()
+{
+    // 主機能轉什麼寫在 /viple/media/roots 的 <Transcode>（逗號分隔）；沒有這個元素＝舊主機或沒附轉檔器，只有原始畫質
+    QUrl u(m_Config.source);
+    u.setPath(QStringLiteral("/viple/media/roots"));
+    u.setQuery(QString());
+    std::string body;
+    int avErr = 0;
+    const uint64_t t0 = steadyNowNs();
+    if (!fetchHostText(m_BaseOpts, u.toString(QUrl::FullyEncoded).toStdString(), m_BaseOpts.tlsPins.empty() ? -1 : 0, 256 * 1024,
+                       &m_Stop, &body, &avErr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] cannot ask the PC what it can transcode (%d): original quality only",
+                    avErr);
+        return;
+    }
+    std::string offered;
+    const size_t a = body.find("<Transcode>");
+    const size_t b = body.find("</Transcode>");
+    if (a != std::string::npos && b != std::string::npos && b > a) {
+        offered = body.substr(a + 11, b - a - 11);
+    }
+    m_TranscodeCodec = playerquality::pickCodec(offered);
+    m_Quality.setTranscodeOk(!m_TranscodeCodec.empty());
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the PC transcodes '%s' -> using %s (asked in %llu ms)", offered.c_str(),
+                m_TranscodeCodec.empty() ? "none" : m_TranscodeCodec.c_str(),
+                static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull));
+}
+
+std::string PlayerSession::transcodeUrl(const SourceChoice& c, double startSec) const
+{
+    // 同 /viple/media/file 的 root 與 path（照原樣帶過去），加上起點、碼率、輸出高度、格式
+    QUrl u(m_Config.source);
+    const QString query = u.query(QUrl::FullyEncoded) + QStringLiteral("&start=%1&kbps=%2&height=%3&codec=%4")
+                                                          .arg(QString::number(std::max(startSec, 0.0), 'f', 3))
+                                                          .arg(c.kbps)
+                                                          .arg(c.height)
+                                                          .arg(QString::fromStdString(c.codec));
+    u.setPath(QStringLiteral("/viple/media/stream"));
+    u.setQuery(query, QUrl::StrictMode);
+    return u.toString(QUrl::FullyEncoded).toStdString();
+}
+
+MediaOptions PlayerSession::optionsFor(const SourceChoice& c, double startSec, bool startPaused) const
+{
+    MediaOptions o = m_BaseOpts;
+    o.startSec = startSec;
+    o.startPaused = startPaused;
+    o.volume = m_Media->volume();
+    if (c.kbps > 0) {
+        o.url = transcodeUrl(c, startSec);
+        o.audioUrl.clear();
+        o.liveStream = true;
+        o.durationHintSec = m_DurationSec;
+    }
+    return o;
+}
+
+void PlayerSession::startSwitch(const SourceChoice& to, double atSec)
+{
+    m_Standby = m_Media == &m_MediaSlots[0] ? &m_MediaSlots[1] : &m_MediaSlots[0];
+    m_Next = to;
+    m_SwitchAtSec = atSec;
+    m_SwitchStartNs = steadyNowNs();
+    // 舊的讀到交接點之後一點就停，線路讓給新的（它在交接點之前的都已經讀好了）
+    m_Media->setReadUntil(atSec + 1.0);
+    m_StandbyState.store(1, std::memory_order_release);
+    const MediaOptions o = optionsFor(to, atSec, true);
+    MediaPipeline* sb = m_Standby;
+    m_StandbyThread = std::thread([this, sb, o]() {
+        std::string err;
+        const bool ok = sb->open(o, &err);
+        m_StandbyErr = err;
+        m_StandbyAvErr = sb->openAvError();
+        m_StandbyState.store(ok ? 2 : 3, std::memory_order_release);
+    });
+}
+
+void PlayerSession::cancelSwitch(const char* why)
+{
+    if (m_Standby == nullptr) {
+        return;
+    }
+    m_Standby->abort();
+    if (m_StandbyThread.joinable()) {
+        m_StandbyThread.join();
+    }
+    m_Standby->close();
+    m_Standby = nullptr;
+    m_StandbyState.store(0, std::memory_order_release);
+    m_Media->setReadUntil(playerbuffer::kUnknown);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switch to %s cancelled (%s)", sourceName(m_Next.kbps), why);
+}
+
+void PlayerSession::finishStandby(bool ok)
+{
+    if (m_StandbyThread.joinable()) {
+        m_StandbyThread.join();
+    }
+    const uint64_t nowNs = steadyNowNs();
+    const double nowSec = static_cast<double>(nowNs - m_StartNs) / 1e9;
+    if (!ok) {
+        const int e = m_StandbyAvErr;
+        m_Standby->abort();
+        m_Standby->close();
+        m_Standby = nullptr;
+        m_StandbyState.store(0, std::memory_order_release);
+        m_Media->setReadUntil(playerbuffer::kUnknown);
+        if (m_Next.kbps > 0 && transcodeGone(e)) {
+            m_Quality.setTranscodeOk(false);
+        }
+        else {
+            m_Quality.switchFailed(nowSec);
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switch to %s failed after %llu ms (%s, %d)%s", sourceName(m_Next.kbps),
+                    static_cast<unsigned long long>((nowNs - m_SwitchStartNs) / 1000000ull), m_StandbyErr.c_str(), e,
+                    m_Quality.transcodeOk() ? ": trying again later" : ": the PC cannot transcode, original quality from now on");
+        return;
+    }
+    // 交接：舊的播到交接點了，新的已經存好一段。關舊的、放開新的（它開好時就停著，第一張影像與聲音都在交接點）
+    MediaPipeline* old = m_Media;
+    const bool paused = old->paused();
+    const float vol = old->volume();
+    const double pos = old->position();
+    old->close();
+    m_Media = m_Standby;
+    m_Standby = nullptr;
+    m_StandbyState.store(0, std::memory_order_release);
+    m_Media->setVolume(vol);
+    m_Media->setPaused(paused);
+    m_Active = m_Next;
+    m_Quality.switched(nowSec, m_Active.kbps);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switched to %s%s at %.2f s (handover point %.2f s, ready in %llu ms): %s",
+                sourceName(m_Active.kbps), m_Active.kbps > 0 ? (" " + m_Active.codec + " h=" + std::to_string(m_Active.height)).c_str() : "",
+                pos, m_SwitchAtSec, static_cast<unsigned long long>((nowNs - m_SwitchStartNs) / 1000000ull), m_Media->describe().c_str());
+    showQualityToast(m_Active);
+}
+
+bool PlayerSession::reopenAt(const SourceChoice& c, double atSec, QString* error)
+{
+    // 不能無縫的情況（轉檔中跳轉、轉檔串流斷了）：關掉重開，同 Web 換畫質的做法
+    const bool paused = m_Media->paused();
+    const float vol = m_Media->volume();
+    MediaOptions o = optionsFor(c, atSec, paused);
+    m_PanelState.buffering = true;
+    updatePanel(true);
+    const uint64_t t0 = steadyNowNs();
+    m_Media->close();
+    if (m_Stop.load(std::memory_order_acquire)) {
+        m_QualityFatalPos = atSec;
+        return false;
+    }
+    SourceChoice got = c;
+    std::string err;
+    bool ok = m_Media->open(o, &err);
+    if (!ok && c.kbps > 0) {
+        const int e = m_Media->openAvError();
+        m_Media->close();
+        if (m_Stop.load(std::memory_order_acquire)) {
+            m_QualityFatalPos = atSec;
+            return false;
+        }
+        if (transcodeGone(e)) {
+            m_Quality.setTranscodeOk(false);
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] reopening %s failed (%s, %d): back to the original",
+                    sourceName(c.kbps), err.c_str(), e);
+        got = SourceChoice();
+        o = optionsFor(got, atSec, paused);
+        ok = m_Media->open(o, &err);
+    }
+    if (!ok) {
+        m_Media->close();
+        m_QualityFatalPos = atSec;
+        if (!m_Stop.load(std::memory_order_acquire)) {
+            *error = QString::fromStdString(err);
+        }
+        return false;
+    }
+    m_Media->setVolume(vol);
+    const double nowSec = static_cast<double>(steadyNowNs() - m_StartNs) / 1e9;
+    m_Quality.forced(nowSec, got.kbps);
+    const bool changed = got.kbps != m_Active.kbps;
+    m_Active = got;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] reopened %s at %.1f s in %llu ms: %s", sourceName(got.kbps), atSec,
+                static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull), m_Media->describe().c_str());
+    if (changed) {
+        showQualityToast(got);
+    }
+    return true;
+}
+
+bool PlayerSession::pumpQuality()
+{
+    const uint64_t nowNs = steadyNowNs();
+    const double nowSec = static_cast<double>(nowNs - m_StartNs) / 1e9;
+
+    // 1. 轉檔中跳轉：從新位置重開一條
+    if (m_SeekReopenTo >= 0.0) {
+        const double to = m_SeekReopenTo;
+        m_SeekReopenTo = -1.0;
+        QString err;
+        if (!reopenAt(m_Active, to, &err)) {
+            m_QualityFatal = err;
+        }
+        return true;
+    }
+    // 2. 正在播的轉檔串流斷了、或還沒到片尾就結束了（主機把它關掉）：從目前位置換回原檔，之後退避
+    if (m_Active.kbps > 0 && m_Standby == nullptr) {
+        const double pos = m_Media->position();
+        const bool broken = !m_Media->fatalError().empty();
+        const bool early = m_Media->finished() && m_DurationSec > 0.0 && pos < m_DurationSec - 2.0;
+        if (broken || early) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the transcoded stream %s at %.1f s (%s): back to the original",
+                        broken ? "broke" : "ended early", pos, broken ? m_Media->fatalError().c_str() : "eof");
+            QString err;
+            if (!reopenAt(SourceChoice(), pos, &err)) {
+                m_QualityFatal = err;
+                return true;
+            }
+            m_Quality.switchFailed(nowSec);
+            return true;
+        }
+    }
+    // 3. 換來源進行中：新的準備好、舊的也播到交接點了才換
+    if (m_Standby != nullptr) {
+        const int st = m_StandbyState.load(std::memory_order_acquire);
+        if (st == 3) {
+            finishStandby(false);
+            return false;
+        }
+        if (st == 2) {
+            m_Standby->pumpBuffering();
+            const MediaPipeline::QualityInputs sq = m_Standby->qualityInputs();
+            const bool ready = m_Standby->firstFrameReady() && (sq.aheadSec >= kStandbyReadySec || sq.queueFull);
+            const MediaPipeline::QualityInputs oq = m_Media->qualityInputs();
+            const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() || (oq.aheadSec < 0.1 && oq.queueFull);
+            if (ready && oldAtPoint) {
+                finishStandby(true);
+                return true;
+            }
+        }
+        if (nowNs - m_SwitchStartNs > kStandbyTimeoutNs) {
+            m_Standby->abort();
+            if (m_StandbyThread.joinable()) {
+                m_StandbyThread.join();
+            }
+            m_StandbyErr = "not ready in time";
+            m_StandbyAvErr = 0;
+            finishStandby(false);
+        }
+        return false;
+    }
+
+    // 4. 決定（每 250 ms）
+    if (nowNs - m_QualityTickNs < kQualityTickNs || m_Ended) {
+        return false;
+    }
+    m_QualityTickNs = nowNs;
+    const MediaPipeline::QualityInputs q = m_Media->qualityInputs();
+    const double pos = m_Media->position();
+    if (m_Active.kbps == 0 && q.needMbps > 0.0) {
+        m_OrigNeedMbps = q.needMbps;
+    }
+    pumpAdvice(nowSec, q, pos);
+    if (!m_HostShare) {
+        return false;
+    }
+    playerquality::Sample s;
+    s.nowSec = nowSec;
+    s.paused = m_Media->paused();
+    s.holding = q.holding;
+    s.bufferSec = q.aheadSec;
+    s.queueFull = q.queueFull;
+    s.rxMbps = q.rxMbps;
+    s.freshMbps = q.freshMbps;
+    s.freshSec = q.freshSec;
+    s.freshBytes = q.freshBytes;
+    s.originalMbps = m_OrigNeedMbps;
+    s.remainSec = m_DurationSec > 0.0 ? std::max(m_DurationSec - pos, 0.01) : 0.0;
+    const playerquality::Decision dd = m_Quality.step(s);
+    if (dd.action == playerquality::Action::Stay) {
+        return false;
+    }
+    SourceChoice to;
+    double at = pos;
+    if (dd.action == playerquality::Action::Down) {
+        to.kbps = dd.kbps;
+        to.codec = m_TranscodeCodec;
+        to.height = playerquality::heightFor(dd.kbps, m_OrigWidth, m_OrigHeight, m_OrigFps, m_TranscodeCodec);
+        at = pos + std::max(q.aheadSec - 1.0, 0.0);  // 舊的已經存好的播完再接（不丟內容）
+    }
+    else {
+        at = pos + std::min(kUpLeadSec, std::max(q.aheadSec - 2.0, 0.0));
+    }
+    if (m_DurationSec > 0.0) {
+        at = std::max(pos, std::min(at, m_DurationSec - 1.0));
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-MEDIA-QUALITY] %s: buffer=%.1f s rx=%.1f Mbps avg=%.1f Mbps (%.1f s) need=%.1f Mbps original=%.1f Mbps -> %s "
+                "h=%d at %.1f s (%s)",
+                dd.action == playerquality::Action::Down ? "down" : "up", q.aheadSec, q.rxMbps, q.freshMbps, q.freshSec, dd.needMbps,
+                m_OrigNeedMbps, sourceName(to.kbps), to.height, at, playerquality::reasonName(dd.reason));
+    startSwitch(to, at);
+    return false;
+}
+
+void PlayerSession::pumpAdvice(double nowSec, const MediaPipeline::QualityInputs& q, double posSec)
+{
+    // 原始畫質、或主機不能轉檔：連線比影片慢時說明先暫停存多久就能一路看完；使用者暫停＝選了等，緩衝上限放寬
+    (void)nowSec;
+    const bool autoTranscode = m_Quality.mode() == playerquality::Mode::Auto && m_Quality.transcodeOk();
+    const bool network = m_Config.source.contains(QLatin1String("://")) && !QUrl(m_Config.source).isLocalFile();
+    if (autoTranscode || !network || m_DurationSec <= 0.0 || m_Ended) {
+        return;
+    }
+    const double need = m_Active.kbps > 0 ? m_Active.kbps / 1000.0 : q.needMbps;
+    const bool measured = q.freshSec >= playerquality::kFreshMinSec && q.rxMbps >= 0.0;
+    const double remain = std::max(m_DurationSec - posSec, 0.0);
+    const bool paused = m_Media->paused();
+    if (!m_AdviceShown) {
+        if (!measured || paused) {
+            return;
+        }
+        m_Advice = playerquality::bufferAdvice(remain, q.aheadSec, q.rxMbps, need);
+        if (!m_Advice.show) {
+            return;
+        }
+        m_AdviceShown = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-MEDIA-QUALITY] advice: need=%.1f Mbps rx=%.1f Mbps remain=%.0f s buffer=%.1f s -> wait %.0f s (%s, plays %.0f s)",
+                    need, q.rxMbps, remain, q.aheadSec, m_Advice.waitSec, m_Advice.feasible ? "fits" : "too big to hold",
+                    m_Advice.playSec);
+        if (m_Xr != nullptr) {
+            const int mins = std::max(1, static_cast<int>(std::ceil((m_Advice.feasible ? m_Advice.waitSec : m_Advice.playSec) / 60.0)));
+            m_Xr->showToast(m_Advice.feasible
+                                ? tr("The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to "
+                                     "the end without stopping, or keep watching.")
+                                      .arg(q.rxMbps, 0, 'f', 1)
+                                      .arg(need, 0, 'f', 1)
+                                      .arg(mins)
+                                : tr("The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about "
+                                     "%3 min without stopping.")
+                                      .arg(q.rxMbps, 0, 'f', 1)
+                                      .arg(need, 0, 'f', 1)
+                                      .arg(mins),
+                            kAdviceToastMs);
+        }
+        return;
+    }
+    if (paused && !m_AdviceWaiting) {
+        m_AdviceWaiting = true;
+        m_Media->setQueueGoal(remain + 5.0, playerquality::kMaxWaitBytes);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] paused after the advice: buffering up to %.0f s (memory cap %.0f MB)",
+                    remain + 5.0, playerquality::kMaxWaitBytes / 1048576.0);
+    }
+    if (m_AdviceWaiting && paused && measured) {
+        m_Advice = playerquality::bufferAdvice(remain, q.aheadSec, q.rxMbps, need);  // 存夠了 show 會變成 false
+    }
+}
+
+bool PlayerSession::showWaitNotice()
+{
+    if (!m_AdviceWaiting || !m_Media->paused()) {
+        return false;
+    }
+    const MediaPipeline::QualityInputs q = m_Media->qualityInputs();
+    QString text;
+    double progress = 1.0;
+    if (!m_Advice.show) {
+        text = tr("Buffered enough to play to the end without stopping.");
+    }
+    else if (m_Advice.feasible) {
+        text = tr("Buffering so it plays to the end without stopping: about %1 min left")
+                   .arg(std::max(1, static_cast<int>(std::ceil(m_Advice.waitSec / 60.0))));
+        progress = m_Advice.neededBufferSec > 0.0 ? q.aheadSec / m_Advice.neededBufferSec : 0.0;
+    }
+    else {
+        const double need = m_Active.kbps > 0 ? m_Active.kbps / 1000.0 : q.needMbps;
+        const double cap = playerquality::queueBudget(need, m_DurationSec, playerquality::kMaxWaitBytes).sec;
+        text = tr("Buffering as much as fits: then it plays about %1 min without stopping")
+                   .arg(std::max(1, static_cast<int>(std::ceil(m_Advice.playSec / 60.0))));
+        progress = cap > 0.0 ? q.aheadSec / cap : 0.0;
+        if (q.queueFull) {
+            progress = 1.0;
+        }
+    }
+    progress = std::clamp(progress, 0.0, 1.0);
+    const QString label = tr("Buffering %1%").arg(std::clamp(static_cast<int>(progress * 100.0), 0, 100));
+    const QString key = text + QLatin1Char('\n') + label;
+    if (key != m_SubShown) {
+        m_SubShown = key;
+        m_Xr->setPlayerSubtitle(PlayerPanel::renderNotice(text, label, progress, XrContext::kSubW, XrContext::kSubH));
+    }
+    return true;
+}
+
+void PlayerSession::showQualityToast(const SourceChoice& c)
+{
+    if (m_Xr == nullptr) {
+        return;
+    }
+    m_Xr->showToast(c.kbps > 0 ? tr("Lowered to %1 Mbps to suit the connection").arg(c.kbps / 1000.0, 0, 'f', 1)
+                               : tr("Back to the original quality"),
+                    kQualityToastMs);
 }
 
 }  // namespace player
