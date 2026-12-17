@@ -167,6 +167,20 @@ TEST(VrHud, ConsistVerifyOnlyWhenItTurnsBad) {
   EXPECT_TRUE(c.want_verify(1));
 }
 
+TEST(VrHud, ConsistVerifyMixedBadSamples) {
+  // §DUAL-VERIFY-MIXED：好壞交錯、沒有 warning，10 個樣本裡 3 個 bad 也要核對，60 秒內不重送
+  hud::consist_verify_t c;
+  EXPECT_FALSE(c.want_verify(0, 5, 2, 0.0));
+  EXPECT_TRUE(c.want_verify(0, 10, 4, 10.0));
+  EXPECT_FALSE(c.want_verify(0, 20, 8, 20.0));  // 離上次不到 60 秒
+  EXPECT_TRUE(c.want_verify(0, 30, 12, 75.0));
+  EXPECT_FALSE(c.want_verify(0, 40, 13, 140.0));  // 這 10 個只有 1 個 bad
+  // 偶爾一個 bad 不送
+  hud::consist_verify_t d;
+  EXPECT_FALSE(d.want_verify(0, 10, 2, 100.0));
+  EXPECT_FALSE(d.want_verify(0, 20, 4, 200.0));
+}
+
 TEST(VrHud, Compose) {
   hud::stats_in_t in;
   in.gpu.pcvr = true;

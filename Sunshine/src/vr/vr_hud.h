@@ -215,14 +215,40 @@ namespace vr::hud {
   /// 不可以每個樣本都送（layer 自己也有節流，但 server 這邊只在狀態變成 bad 的那一刻送）
   struct consist_verify_t {
     uint32_t seen = 0;
+    // §DUAL-VERIFY-MIXED（2026-12-18）：「連續 5 個樣本不一致」才算 warning，但第二張卡畫錯的地方若只在部分
+    // 畫面（badeye 注入：每 3 筆 draw 少 1 筆），兩眼比對是好壞交錯（每 10 秒 2～3 個 bad），warning 永遠不會出現。
+    // 所以另外看最近 10 個樣本裡 bad 的比例：≥ 30% 也請 layer 核對，兩次請求至少隔 60 秒（layer 自己另有節流）。
+    static constexpr uint32_t kWindowSamples = 10;
+    static constexpr uint32_t kWindowBadMin = 3;
+    static constexpr double kMinGapSec = 60.0;
+    uint32_t win_samples0 = 0;
+    uint32_t win_bad0 = 0;
+    double last_sent_sec = -1e9;
+    const char *why = "";  ///< 最近一次回 true 的原因（給 log）
 
-    bool want_verify(uint32_t warnings) {
+    /// samples／bad_samples＝這一場累計的樣本數與 bad 數；now_sec＝單調時間（秒）
+    bool want_verify(uint32_t warnings, uint32_t samples = 0, uint32_t bad_samples = 0, double now_sec = 0.0) {
+      if (warnings < seen || samples < win_samples0 || bad_samples < win_bad0) {
+        seen = warnings;  // 換了一場（重新計數）
+        win_samples0 = samples;
+        win_bad0 = bad_samples;
+        last_sent_sec = -1e9;
+      }
       if (warnings > seen) {
         seen = warnings;
+        last_sent_sec = now_sec;
+        why = "several bad samples in a row";
         return true;
       }
-      if (warnings < seen) {
-        seen = warnings;  // 換了一場（重新計數）
+      if (samples - win_samples0 >= kWindowSamples) {
+        const uint32_t bad = bad_samples - win_bad0;
+        win_samples0 = samples;
+        win_bad0 = bad_samples;
+        if (bad >= kWindowBadMin && now_sec - last_sent_sec >= kMinGapSec) {
+          last_sent_sec = now_sec;
+          why = "many bad samples mixed with good ones";
+          return true;
+        }
       }
       return false;
     }

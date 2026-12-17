@@ -160,7 +160,7 @@
 - [ ] **執行中核對第二張卡（§DUAL-VERIFY）**：第一張卡短暫也畫右眼，同一幀比；只記 log（`kDualVerifyActs=false`）。
   剩：(1) 各款遊戲收資料確認沒有誤判再調門檻（`viple_layer_verify.h`）；(2) badeye／stale 注入在 host 與 CachyOS 各驗；(3) **要使用者決定**：只出現在右眼的東西（兩張卡各自算的粒子、只畫在右眼的 HUD）一定判成兩眼不同，算不算要改回一張；
   (4) 通過後 `kDualVerifyActs=true`，同時改 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly；(5) 原生 Vulkan 引擎還不能核對、只驗得到右眼；(6) 吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍，兩次後定期核對自動停。
-  2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 要重驗。
+  2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 第一版只在「連續 5 個不一致」才送，好壞交錯仍抓不到，已改成最近 10 個樣本 3 個 bad 也送（§DUAL-VERIFY-MIXED），要再驗。stopcmd 注入 12-18 驗過（0.01 秒停分眼、沒留紀錄）。
 - [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
   驗（要 host）：`av1 mode=auto`、舊頭盔 HEVC、雙顯卡改回 `codec=hevc;dual=1`。Quest 版要用 `build-quest.sh` 編一次（ffmpeg.cpp 新用 `av_jni_get_java_vm`）。
 - [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）；2.1.29 server 每秒填 STATS（渲染解析度：runtime 路徑看擷取、Windows SteamVR 路徑由 driver 量場景層；分工比例、碼率、QP、注視點、顯示卡狀態），server 每 10 秒一行 `[VIPLE-VR-HUD] server`。

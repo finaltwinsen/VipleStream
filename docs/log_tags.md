@@ -3962,7 +3962,7 @@ client：
 ## 2.1.29 第二階段（2026-12-18）
 
 - `[VIPLE-VR-HUD] server …`（server，§VR-HUD）：每 10 秒一行，送給頭盔的 STATS 內容：`render=WxH(measured|suggested) | fovea=… | gpu=… reason=N split=x.y% [EYES-DIFFER] | target=… kbps qp=…`。另有 `foveation <狀態> (client asked N%[, kept from the running session])`，以及右眼提示（EYES-DIFFER）設定與清除各一行。measured＝實際量到的渲染解析度（runtime 路徑看擷取、SteamVR 路徑由 driver 量場景層），suggested＝沒量到、填建議值。
-- `[VIPLE-VR-DUAL] two-eye check went bad (...) - asked the layer to check the second GPU (seq=<n>)`：左右眼比對的不一致次數增加，請 layer 做一次 §DUAL-VERIFY 核對（每次變壞只送一次）。
+- `[VIPLE-VR-DUAL] two-eye check went bad (<原因>; <n> warning(s), <bad>/<樣本> bad samples this session) - asked the layer to check the second GPU (seq=<n>)`：請 layer 做一次 §DUAL-VERIFY 核對。原因 `several bad samples in a row`＝連續不一致的 warning 增加；`many bad samples mixed with good ones`＝最近 10 個樣本有 3 個以上 bad（好壞交錯時 warning 不會出現，§DUAL-VERIFY-MIXED），兩次至少隔 60 秒。
 - `[VIPLE-VR-DUAL] development fault injection: asked the layer to stop splitting (seq=<n>)`：`vr_dual_gpu_dev_fault = stopcmd:<秒>`。
 - `[VIPLE-VR-DXVK] shared textures: export failed=<n> open failed=<n> opened in-process=<n>`（server，§VR-DXVK）：遊戲旁 `<exe>_d3d11.log` 的共用貼圖次數，次數變了才印，收場另印一行 `at the end`；只寫次數、不抄 log 內容。兩種失敗都至少一次才判成「影片會不見」，之後一行寫處理結果：`ending this attempt`（自動、還沒記成可用：回代碼 26，下一次走 SteamVR）、`recorded`（自動、已記成可用：這場照走）、`keeping two GPUs`（啟用：照用兩張、送 NOTICE 8）。`NOTICE game-video-blank`：送出 NOTICE 8。
 - `[VIPLE-VR-COMPAT-RETRY]`（client）：收到代碼 26 時通知 VR 介面、對同一台主機同一款遊戲自動重開一次、或因為這次點遊戲已重開過而不再重開。

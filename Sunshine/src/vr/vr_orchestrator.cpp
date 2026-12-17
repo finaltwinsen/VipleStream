@@ -1408,9 +1408,10 @@ namespace vr::orchestrator {
         }
         if (splitting) {
           const ::vr::compat::consist_state_t cs = ::vr::compat::dual_consist_state();
-          if (consist.want_verify(cs.warnings)) {
+          const double now_sec = std::chrono::duration<double>(steady::now().time_since_epoch()).count();
+          if (consist.want_verify(cs.warnings, cs.samples, cs.bad_samples, now_sec)) {
             const uint32_t seq = platf::linux_vr::ipc_send_layer_command(viple_vr_ipc::LayerCmd::VerifyNow, viple_vr_ipc::DegradeReason::Unknown, "two-eye check went bad");
-            BOOST_LOG(info) << "[VIPLE-VR-DUAL] two-eye check went bad (" << cs.warnings << " time(s) this session) - asked the layer to check the second GPU (seq=" << seq << ")";
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] two-eye check went bad (" << consist.why << "; " << cs.warnings << " warning(s), " << cs.bad_samples << "/" << cs.samples << " bad samples this session) - asked the layer to check the second GPU (seq=" << seq << ")";
           }
         }
         platf::linux_vr::layer_verify_t lv;
