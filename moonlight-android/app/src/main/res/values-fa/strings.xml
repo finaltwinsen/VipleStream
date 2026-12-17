@@ -93,6 +93,10 @@
     <string name="conn_starting">در حال شروع</string>
     <string name="conn_error_title">خطای اتصال</string>
     <string name="conn_error_msg">شروع ناموفق بود</string>
+    <string name="launch_fail_host_reason">پاسخ میزبان:</string>
+    <string name="launch_fail_hint_403">میزبان این درخواست را رد کرد (403). در بیشتر موارد، نشست در حال اجرا را دستگاه دیگری شروع کرده است: آن را در همان دستگاه یا روی میزبان پایان دهید و دوباره تلاش کنید. اگر پیام میزبان به ورود یا رمزگذاری اشاره دارد، ابتدا آن را روی میزبان برطرف کنید.</string>
+    <string name="launch_fail_hint_503">میزبان در حال حاضر نمی‌تواند پخش را شروع کند (503). دلایل رایج: هیچ نمایشگری متصل یا روشن نیست، رمزگذار ویدئو یا درایور GPU آماده نیست، یا دستگاه دیگری در حال پخش است. میزبان را بررسی کنید و دوباره تلاش کنید.</string>
+    <string name="launch_fail_hint_needs_vr">این بازی فقط مخصوص VR است. آن را از طریق هدست در VR اجرا کنید؛ پخش آن روی صفحه تخت ممکن نیست.</string>
     <string name="conn_terminated_title">اتصال قطع شد</string>
     <string name="conn_terminated_msg">اتصال قطع شد.</string>
     <string name="error_code_prefix">کد خطا:</string>

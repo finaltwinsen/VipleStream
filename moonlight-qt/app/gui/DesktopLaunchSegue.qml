@@ -119,6 +119,9 @@ Item {
 
     StackView.onDeactivating: {
         toolBar.visible = true
+        // 離開的轉場動畫（約 200 ms）期間「主機有回應」的結果還是會到：先清掉，不然已經取消了還會開串流、把主機清單換掉
+        pendingAction = null
+        hostCheckToken = 0
     }
 
     StackView.onRemoved: {

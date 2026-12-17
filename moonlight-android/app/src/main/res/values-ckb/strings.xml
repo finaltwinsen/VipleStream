@@ -89,6 +89,10 @@
     <string name="conn_starting">دەستپێدەکات</string>
     <string name="conn_error_title">هەڵەی پەیوەندی</string>
     <string name="conn_error_msg">دەستپێکردن سەرکەوتوو نەبوو</string>
+    <string name="launch_fail_host_reason">هۆست وەڵامی دایەوە:</string>
+    <string name="launch_fail_hint_403">هۆست ئەم داواکارییەی ڕەتکردەوە (403). زۆرجار هۆکارەکەی ئەوەیە کە دانیشتنی ئێستا لە ئامێرێکی ترەوە دەستی پێکردووە: لەو ئامێرە یان لەسەر هۆست کۆتایی پێبهێنە، پاشان دووبارە هەوڵبدەرەوە. ئەگەر پەیامی هۆست باسی چوونەژوورەوە یان کۆدکردنی کرد، سەرەتا ئەوە لەسەر هۆست چارەسەر بکە.</string>
+    <string name="launch_fail_hint_503">هۆست لە ئێستادا ناتوانێت پەخش دەستپێبکات (503). هۆکارە باوەکان: هیچ شاشەیەک پەیوەست نەکراوە یان دانەگیرساوە، ئینکۆدەری ڤیدیۆ یان درایڤەری GPU ئامادە نییە، یان ئامێرێکی تر پەخش دەکات. هۆست بپشکنە، پاشان دووبارە هەوڵبدەرەوە.</string>
+    <string name="launch_fail_hint_needs_vr">ئەم یارییە تەنها بۆ VR ـە. لە هێدسێتێکەوە لە VR دەستیپێبکە؛ ناتوانرێت بۆ شاشەیەکی ئاسایی پەخش بکرێت.</string>
     <string name="conn_terminated_title">پەیوەندی کۆتایی پێهات</string>
     <string name="conn_terminated_msg">پەیوەندییەکە کۆتایی پێهێنرا.</string>
     <string name="error_code_prefix">کۆدی هەڵە:</string>

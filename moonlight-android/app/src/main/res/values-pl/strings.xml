@@ -172,6 +172,10 @@
 \n
 \nUpewnij się, że na komputerze hosta nie masz otwartej żadnej zawartości zabezpieczonej DRM. Możesz także spróbować ponownie uruchomić komputer hosta.</string>
     <string name="conn_error_msg">Nie udało się uruchomić</string>
+    <string name="launch_fail_host_reason">Odpowiedź hosta:</string>
+    <string name="launch_fail_hint_403">Host odrzucił to żądanie (403). Najczęściej trwająca sesja została uruchomiona przez inne urządzenie: zakończ ją na tym urządzeniu lub na hoście, a potem spróbuj ponownie. Jeśli komunikat hosta wspomina o logowaniu lub szyfrowaniu, najpierw rozwiąż ten problem na hoście.</string>
+    <string name="launch_fail_hint_503">Host nie może teraz uruchomić strumienia (503). Typowe przyczyny: żaden ekran nie jest podłączony lub włączony, koder wideo lub sterownik GPU nie jest gotowy albo inne urządzenie przesyła strumień. Sprawdź hosta, a potem spróbuj ponownie.</string>
+    <string name="launch_fail_hint_needs_vr">To gra tylko dla VR. Uruchom ją w VR z zestawu VR; nie można jej przesyłać strumieniowo na płaski ekran.</string>
     <string name="conn_terminated_msg">Połączenie zostało przerwane.</string>
     <string name="perf_overlay_renderingfps">Liczba klatek na sekundę renderowania: %1$.2f FPS</string>
     <string name="applist_refresh_error_title">Błąd</string>

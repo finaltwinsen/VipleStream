@@ -44,6 +44,10 @@
     <string name="conn_starting">Iniciando</string>
     <string name="conn_error_title">Error de conexión</string>
     <string name="conn_error_msg">Fallo al iniciar</string>
+    <string name="launch_fail_host_reason">Respuesta del host:</string>
+    <string name="launch_fail_hint_403">El host rechazó esta solicitud (403). Lo más habitual es que otro dispositivo haya iniciado la sesión en curso: ciérrala en ese dispositivo o en el host y vuelve a intentarlo. Si el mensaje del host menciona el inicio de sesión o el cifrado, soluciónalo primero en el host.</string>
+    <string name="launch_fail_hint_503">El host no puede iniciar la transmisión en este momento (503). Causas habituales: no hay ninguna pantalla conectada o encendida, el codificador de vídeo o el controlador de la GPU no está listo, u otro dispositivo está transmitiendo. Comprueba el host y vuelve a intentarlo.</string>
+    <string name="launch_fail_hint_needs_vr">Este juego es solo para VR. Inícialo en VR desde un visor; no se puede transmitir a una pantalla plana.</string>
     <string name="conn_terminated_title">Conexión finalizada</string>
     <string name="conn_terminated_msg">La conexión ha finalizado.</string>
     <!-- General strings -->

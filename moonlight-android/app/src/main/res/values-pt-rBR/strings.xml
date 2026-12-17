@@ -20,6 +20,10 @@
     <string name="title_checkbox_mouse_nav_buttons">Habilitar os botões de voltar e avançar do mouse</string>
     <string name="addpc_fail">Não foi possível conectar ao computador especificado. Certifique-se de que as portas necessárias sejam permitidas pelo firewall.</string>
     <string name="conn_error_msg">Falha ao iniciar</string>
+    <string name="launch_fail_host_reason">Resposta do host:</string>
+    <string name="launch_fail_hint_403">O host recusou esta solicitação (403). Na maioria das vezes, a sessão em andamento foi iniciada por outro dispositivo: encerre-a nesse dispositivo ou no host e tente novamente. Se a mensagem do host mencionar login ou criptografia, resolva isso primeiro no host.</string>
+    <string name="launch_fail_hint_503">O host não pode iniciar a transmissão agora (503). Causas comuns: nenhuma tela está conectada ou ligada, o codificador de vídeo ou o driver da GPU não está pronto, ou outro dispositivo está transmitindo. Verifique o host e tente novamente.</string>
+    <string name="launch_fail_hint_needs_vr">Este jogo é exclusivo de VR. Inicie-o em VR a partir de um headset; ele não pode ser transmitido para uma tela plana.</string>
     <string name="ip_hint">Endereço de IP do PC GeForce</string>
     <string name="searching_pc">Procurando por PCs rodando o GameStream...
 \n

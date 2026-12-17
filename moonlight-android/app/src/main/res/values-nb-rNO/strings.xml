@@ -103,6 +103,10 @@
     <string name="conn_terminated_msg">Tilkoblingen ble avsluttet</string>
     <string name="conn_terminated_title">Tilkobling avsluttet</string>
     <string name="conn_error_msg">Klarte ikke å starte</string>
+    <string name="launch_fail_host_reason">Svar fra verten:</string>
+    <string name="launch_fail_hint_403">Verten avviste denne forespørselen (403). Som oftest ble den pågående økten startet av en annen enhet: avslutt den på den enheten eller på verten, og prøv igjen. Hvis meldingen fra verten nevner pålogging eller kryptering, må du først ordne det på verten.</string>
+    <string name="launch_fail_hint_503">Verten kan ikke starte strømmen akkurat nå (503). Vanlige årsaker: ingen skjerm er tilkoblet eller slått på, videokoderen eller GPU-driveren er ikke klar, eller en annen enhet strømmer. Kontroller verten, og prøv igjen.</string>
+    <string name="launch_fail_hint_needs_vr">Dette spillet er bare for VR. Start det i VR fra et headset; det kan ikke strømmes til en flat skjerm.</string>
     <string name="conn_error_title">Tilkoblingsfeil</string>
     <string name="conn_metered">Advarsel: Din aktive nettverkstilknytning er kvotebasert.</string>
     <string name="conn_establishing_msg">Starter tilkobling</string>

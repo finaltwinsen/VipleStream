@@ -131,6 +131,10 @@
     <string name="conn_terminated_msg">A kapcsolat megszakadt</string>
     <string name="conn_terminated_title">A kapcsolat megszűnt</string>
     <string name="conn_error_msg">Nem sikerült elindítani</string>
+    <string name="launch_fail_host_reason">A gazdagép válasza:</string>
+    <string name="launch_fail_hint_403">A gazdagép elutasította ezt a kérést (403). Ennek leggyakoribb oka, hogy a futó munkamenetet egy másik eszköz indította: zárd be azon az eszközön vagy a gazdagépen, majd próbáld újra. Ha a gazdagép üzenete bejelentkezést vagy titkosítást említ, először azt oldd meg a gazdagépen.</string>
+    <string name="launch_fail_hint_503">A gazdagép most nem tudja elindítani a streamet (503). Gyakori okok: nincs csatlakoztatott vagy bekapcsolt kijelző, a videokódoló vagy a GPU illesztőprogramja nem áll készen, vagy egy másik eszköz streamel. Ellenőrizd a gazdagépet, majd próbáld újra.</string>
+    <string name="launch_fail_hint_needs_vr">Ez a játék csak VR-ben játszható. Indítsd el VR-ben egy headsetről; sík képernyőre nem streamelhető.</string>
     <string name="conn_client_latency_hw">hardveres dekóder késleltetése:</string>
     <string name="conn_client_latency">Átlagos keret dekódolási késés:</string>
     <string name="conn_metered">Figyelem: Az aktív hálózati kapcsolatod mérésre került!</string>

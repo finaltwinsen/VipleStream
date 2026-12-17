@@ -76,6 +76,10 @@
     <string name="conn_starting">Starten</string>
     <string name="conn_error_title">Verbindungsfehler</string>
     <string name="conn_error_msg">Start fehlgeschlagen</string>
+    <string name="launch_fail_host_reason">Antwort des Hosts:</string>
+    <string name="launch_fail_hint_403">Der Host hat diese Anfrage abgelehnt (403). Meist wurde die laufende Sitzung von einem anderen Gerät gestartet: Beende sie auf diesem Gerät oder auf dem Host und versuche es dann erneut. Wenn die Meldung des Hosts eine Anmeldung oder Verschlüsselung erwähnt, behebe das zuerst auf dem Host.</string>
+    <string name="launch_fail_hint_503">Der Host kann den Stream gerade nicht starten (503). Häufige Ursachen: Es ist kein Bildschirm angeschlossen oder eingeschaltet, der Video-Encoder oder Grafiktreiber ist nicht bereit, oder ein anderes Gerät streamt gerade. Überprüfe den Host und versuche es dann erneut.</string>
+    <string name="launch_fail_hint_needs_vr">Dies ist ein reines VR-Spiel. Starte es in VR über ein Headset; es kann nicht auf einen flachen Bildschirm gestreamt werden.</string>
     <string name="conn_terminated_title">Verbindung beendet</string>
     <string name="conn_terminated_msg">Die Verbindung wurde beendet</string>
     <!-- General strings -->

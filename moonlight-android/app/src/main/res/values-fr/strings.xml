@@ -72,6 +72,10 @@
     <string name="conn_starting">Démarrage</string>
     <string name="conn_error_title">Erreur de connexion</string>
     <string name="conn_error_msg">Impossible de démarrer</string>
+    <string name="launch_fail_host_reason">Réponse de l\'hôte :</string>
+    <string name="launch_fail_hint_403">L\'hôte a refusé cette demande (403). Le plus souvent, la session en cours a été lancée par un autre appareil : fermez-la sur cet appareil ou sur l\'hôte, puis réessayez. Si le message de l\'hôte mentionne l\'ouverture de session ou le chiffrement, réglez d\'abord ce problème sur l\'hôte.</string>
+    <string name="launch_fail_hint_503">L\'hôte ne peut pas démarrer le stream pour le moment (503). Causes fréquentes : aucun écran n\'est connecté ou allumé, l\'encodeur vidéo ou le pilote du GPU n\'est pas prêt, ou un autre appareil est en cours de streaming. Vérifiez l\'hôte, puis réessayez.</string>
+    <string name="launch_fail_hint_needs_vr">Ce jeu est exclusivement VR. Lancez-le en VR depuis un casque ; il ne peut pas être streamé vers un écran plat.</string>
     <string name="conn_terminated_title">Connexion interrompue</string>
     <string name="conn_terminated_msg">La connexion a été interrompue.</string>
     <!-- General strings -->

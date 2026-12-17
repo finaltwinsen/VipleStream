@@ -57,6 +57,10 @@
     <string name="conn_starting">启动中</string>
     <string name="conn_error_title"> 连接错误 </string>
     <string name="conn_error_msg"> 启动失败 </string>
+    <string name="launch_fail_host_reason">电脑返回的信息：</string>
+    <string name="launch_fail_hint_403">电脑拒绝了这次请求（403）。最常见的原因是当前的串流由另一台设备发起：请在那台设备或电脑上结束串流，然后重试。如果电脑返回的信息提到登录或加密，请先在电脑上处理。</string>
+    <string name="launch_fail_hint_503">电脑现在无法开始串流（503）。常见原因：没有连接或没有开启显示器、视频编码器或显卡驱动尚未就绪，或者另一台设备正在串流。请检查电脑后重试。</string>
+    <string name="launch_fail_hint_needs_vr">这是 VR 专用游戏。请在头显上以 VR 启动，无法串流到平面屏幕。</string>
     <string name="conn_terminated_title"> 连接终结 </string>
     <string name="conn_terminated_msg">连接已被终结.</string>
     <!-- General strings -->

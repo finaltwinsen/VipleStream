@@ -54,6 +54,10 @@
     <string name="conn_starting">Memulai</string>
     <string name="conn_error_title">Koneksi eror</string>
     <string name="conn_error_msg">Gagal untuk memulai</string>
+    <string name="launch_fail_host_reason">Respons host:</string>
+    <string name="launch_fail_hint_403">Host menolak permintaan ini (403). Penyebab paling umum: sesi yang sedang berjalan dimulai oleh perangkat lain. Akhiri sesi itu di perangkat tersebut atau di host, lalu coba lagi. Jika pesan dari host menyebutkan proses masuk atau enkripsi, atasi dahulu di host.</string>
+    <string name="launch_fail_hint_503">Host tidak dapat memulai streaming saat ini (503). Penyebab umum: tidak ada layar yang terhubung atau menyala, encoder video atau driver GPU belum siap, atau perangkat lain sedang melakukan streaming. Periksa host, lalu coba lagi.</string>
+    <string name="launch_fail_hint_needs_vr">Ini adalah game khusus VR. Mulai dalam VR dari headset; game ini tidak dapat di-streaming ke layar datar.</string>
     <string name="conn_terminated_title">Koneksi dihentikan</string>
     <string name="conn_terminated_msg">Koneksi telah terhenti</string>
     <string name="ip_hint">Alamat IP komputer GeForce</string>

@@ -3576,6 +3576,13 @@ namespace video {
     const bool qsv_rebuild_mode = qsv_rebuild_kbps != nullptr && std::string_view(encoder.name) == "quicksync"sv;
     const auto encoder_created_at = std::chrono::steady_clock::now();
     int qsv_pending_kbps = 0;
+    // 還沒輪到重建就因為別的原因離開（改解析度、改幀率）：把待套用的碼率交給下一個編碼器。控制端已經當成套用了，
+    // 不帶出去的話會一直停在舊碼率
+    const auto qsv_keep_pending = util::fail_guard([&]() {
+      if (qsv_rebuild_mode && qsv_pending_kbps > 0) {
+        *qsv_rebuild_kbps = qsv_pending_kbps;
+      }
+    });
     // §REVIEW-1119：回傳編碼器有沒有真的套用。NVENC 重設失敗時呼叫端不可以把 last_applied_bitrate_kbps 往前推，
     // 否則之後的升降方向（要不要 IDR）會拿一個沒生效的值來比。
     // §ENC-KBPS（2026-11-26）：只有 NVENC 建立時會 abr_signals::reset()，AVCodec／PyroWave 場次的 enc=、平均 QP、

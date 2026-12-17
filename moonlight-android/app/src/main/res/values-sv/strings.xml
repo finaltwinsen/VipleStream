@@ -58,6 +58,10 @@
     <string name="conn_starting">Börjar</string>
     <string name="conn_error_title">Fogningsfel</string>
     <string name="conn_error_msg">Misslyckades att börja</string>
+    <string name="launch_fail_host_reason">Svar från värden:</string>
+    <string name="launch_fail_hint_403">Värden nekade den här begäran (403). Oftast startades den pågående sessionen av en annan enhet: avsluta den på den enheten eller på värden och försök igen. Om meddelandet från värden nämner inloggning eller kryptering åtgärdar du det på värden först.</string>
+    <string name="launch_fail_hint_503">Värden kan inte starta strömmen just nu (503). Vanliga orsaker: ingen skärm är ansluten eller påslagen, videokodaren eller GPU-drivrutinen är inte redo, eller så strömmar en annan enhet. Kontrollera värden och försök igen.</string>
+    <string name="launch_fail_hint_needs_vr">Det här spelet är bara för VR. Starta det i VR från ett headset; det kan inte strömmas till en platt skärm.</string>
     <string name="conn_terminated_title">Fogning förstörd</string>
     <string name="conn_terminated_msg">Förbindelsen avbröts.</string>
     <string name="yes">Ja</string>

@@ -3,6 +3,10 @@
     <string name="conn_establishing_title">Připojování</string>
     <string name="conn_metered">Varování: Vaše aktivní připojení je měřené!</string>
     <string name="conn_error_msg">Spouštění se nezdařilo</string>
+    <string name="launch_fail_host_reason">Odpověď hostitele:</string>
+    <string name="launch_fail_hint_403">Hostitel tento požadavek odmítl (403). Nejčastěji běžící relaci spustilo jiné zařízení: ukončete ji na něm nebo přímo na hostiteli a zkuste to znovu. Pokud zpráva hostitele zmiňuje přihlášení nebo šifrování, vyřešte to nejprve na hostiteli.</string>
+    <string name="launch_fail_hint_503">Hostitel teď nemůže stream spustit (503). Časté příčiny: není připojen nebo zapnut žádný displej, kodér videa nebo ovladač GPU není připraven, nebo streamuje jiné zařízení. Zkontrolujte hostitele a zkuste to znovu.</string>
+    <string name="launch_fail_hint_needs_vr">Tato hra je jen pro VR. Spusťte ji ve VR z headsetu; na plochý displej ji streamovat nelze.</string>
     <string name="conn_client_latency_hw">zpoždění hardwarového dekodéru:</string>
     <string name="conn_terminated_title">Spojení ukončeno</string>
     <string name="resolution_prefix_native_fullscreen">Nativní celá obrazovka</string>

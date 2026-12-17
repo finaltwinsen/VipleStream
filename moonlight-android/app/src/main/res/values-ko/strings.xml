@@ -49,6 +49,10 @@
     <string name="conn_starting">시작 중</string>
     <string name="conn_error_title">연결 오류</string>
     <string name="conn_error_msg">시작 실패</string>
+    <string name="launch_fail_host_reason">호스트 응답:</string>
+    <string name="launch_fail_hint_403">호스트가 이 요청을 거부했습니다(403). 대부분 현재 세션을 다른 장치에서 시작한 경우입니다. 해당 장치나 호스트에서 세션을 종료한 후 다시 시도하세요. 호스트 메시지에 로그인이나 암호화에 관한 내용이 있으면 먼저 호스트에서 해결하세요.</string>
+    <string name="launch_fail_hint_503">호스트가 지금 스트리밍을 시작할 수 없습니다(503). 일반적인 원인: 디스플레이가 연결되어 있지 않거나 꺼져 있음, 비디오 인코더 또는 GPU 드라이버가 준비되지 않음, 다른 장치가 스트리밍 중임. 호스트를 확인한 후 다시 시도하세요.</string>
+    <string name="launch_fail_hint_needs_vr">VR 전용 게임입니다. 헤드셋에서 VR로 시작하세요. 평면 화면으로는 스트리밍할 수 없습니다.</string>
     <string name="conn_terminated_title">연결 종료 됨</string>
     <string name="conn_terminated_msg">연결이 종료되었습니다</string>
     <!-- General strings -->

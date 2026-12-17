@@ -87,6 +87,10 @@
     <string name="conn_establishing_title">Установяване на връзка</string>
     <string name="conn_establishing_msg">Стартиране на връзка</string>
     <string name="conn_error_msg">Неуспешно стартиране</string>
+    <string name="launch_fail_host_reason">Хостът отговори:</string>
+    <string name="launch_fail_hint_403">Хостът отказа тази заявка (403). Най-често текущата сесия е стартирана от друго устройство: прекратете я на него или на самия хост и опитайте отново. Ако в съобщението от хоста се споменава вписване или шифроване, първо отстранете проблема на хоста.</string>
+    <string name="launch_fail_hint_503">Хостът не може да започне стрийма в момента (503). Чести причини: няма свързан или включен дисплей, видеокодерът или драйверът на видеокартата не е готов или друго устройство стриймва. Проверете хоста и опитайте отново.</string>
+    <string name="launch_fail_hint_needs_vr">Тази игра е само за VR. Стартирайте я във VR от шлем; тя не може да се стриймва на плосък екран.</string>
     <string name="conn_terminated_msg">Връзката беше прекратена</string>
     <string name="conn_error_title">Грешка при свързване</string>
     <string name="no">Не</string>

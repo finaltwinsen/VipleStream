@@ -839,10 +839,10 @@ namespace tailscale_path {
     }
 
     /// 有效期內的那一筆：-1 不知道（沒有、過期、不是這個對象）、0 直連、1 中繼
-    int hint_path(const std::string &ip, std::chrono::seconds age = k_hint_age) {
+    int hint_path(const std::string &ip) {
       auto &h = hint();
       std::lock_guard lk(h.mu);
-      if (h.path < 0 || h.ip != ip || steady::now() - h.at > age) {
+      if (h.path < 0 || h.ip != ip || steady::now() - h.at > k_hint_age) {
         return -1;
       }
       return h.path;
@@ -1121,6 +1121,8 @@ namespace tailscale_path {
     // §TS-ALWAYS：keep_direct 的節奏（每個對象一筆，最多記 16 個）
     struct keep_t {
       ts_retry::Schedule relay;
+      int path = -1;  ///< 上一輪看到的：-1 不知道、0 直連、1 不是直連（DERP 或 peer relay）。每個對象各記各的
+      bool first = true;  ///< 還沒做過第一輪
       std::int64_t next_ms = 0;  ///< 這個時刻之前不做
       std::int64_t last_ms = 0;  ///< 最近一次有請求（淘汰用）
     };
@@ -1131,6 +1133,14 @@ namespace tailscale_path {
     keep_map_t &keep_map() {
       static keep_map_t m;
       return m;
+    }
+    /// punch_once 做完一輪後記下看到的路徑（只更新 keep_direct 正在管的對象）
+    void note_keep(const std::string &ip, int path) {
+      auto &m = keep_map();
+      std::lock_guard lk(m.mu);
+      if (auto it = m.peers.find(ip); it != m.peers.end()) {
+        it->second.path = path;
+      }
     }
     constexpr std::int64_t k_keep_direct_ms = 20000;
     constexpr std::size_t k_keep_peers_max = 16;
@@ -1172,6 +1182,7 @@ namespace tailscale_path {
       }
       if (!obs || !obs->found) {
         note_hint(s.ip, -1);
+        note_keep(s.ip, -1);
         if (!quiet) {
           BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": peer not in status, nothing done"sv;
         }
@@ -1179,12 +1190,14 @@ namespace tailscale_path {
       }
       if (obs->direct) {
         note_hint(s.ip, 0);
+        note_keep(s.ip, 0);
         if (!quiet) {
           BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": already direct cur="sv << obs->cur;
         }
         return;
       }
       note_hint(s.ip, obs->rate_path());
+      note_keep(s.ip, 1);
       BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip
                       << (quiet ? " (a paired client is active, no session)"sv : " (asked by the paired client, no session yet)"sv) << ": on relay region="sv
                       << (obs->relay.empty() ? "?" : obs->relay.c_str()) << ", restun + ping"sv;
@@ -1204,6 +1217,7 @@ namespace tailscale_path {
         return;
       }
       note_hint(s.ip, obs->rate_path());
+      note_keep(s.ip, obs->direct ? 0 : 1);
       if (obs->direct) {
         BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": relay -> direct cur="sv << obs->cur;
       }
@@ -1328,25 +1342,23 @@ namespace tailscale_path {
       if (now < k.next_ms) {
         return;
       }
-      // 上一輪看到的路徑決定這一輪之後多久再來。中繼：照 ts_retry 的間隔；直連或不知道：20 秒看一次
-      //（有效期要比最長的打洞間隔 60 秒久，不然每次都當成剛掉到中繼、從最密的節奏重來）
-      if (hint_path(*ip, 120s) == 1) {
+      // 上一輪看到的路徑決定這一輪之後多久再來。不是直連：照 ts_retry 的間隔；直連或不知道：20 秒看一次
+      if (k.path == 1) {
         k.relay.relay_seen(now);
         k.next_ms = now + std::max<std::int64_t>(k.relay.next_delay_ms(now), ts_retry::kFastIntervalMs);
       } else {
         k.relay.reset();
-        k.next_ms = now + k_keep_direct_ms;
+        // 第一輪做完才知道路徑：5 秒後再來一次，讓它依結果決定節奏
+        k.next_ms = now + (k.first ? 5000 : k_keep_direct_ms);
+        k.first = false;
       }
     }
-    const auto r = request_punch_impl(client_ip, true).result;
-    if (r != punch_e::started) {
-      return;
-    }
-    // 剛從直連掉到中繼：這一輪做完才知道。先把下一次提前到 5 秒後，讓它依結果決定節奏
-    std::lock_guard lk(m.mu);
-    auto it = m.peers.find(*ip);
-    if (it != m.peers.end() && !it->second.relay.active() && hint_path(*ip) < 0) {
-      it->second.next_ms = now + 5000;
+    if (request_punch_impl(client_ip, true).result == punch_e::busy) {
+      // 正在忙別的對象：這一輪沒做到，3 秒後再試，不要等滿一個間隔
+      std::lock_guard lk(m.mu);
+      if (auto it = m.peers.find(*ip); it != m.peers.end()) {
+        it->second.next_ms = now + ts_retry::kFastIntervalMs;
+      }
     }
   }
 

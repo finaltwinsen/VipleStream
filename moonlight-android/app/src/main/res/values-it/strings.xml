@@ -56,6 +56,10 @@
     <string name="conn_starting">Avvio in corso</string>
     <string name="conn_error_title">Errore connessione</string>
     <string name="conn_error_msg">Avvio fallito</string>
+    <string name="launch_fail_host_reason">Risposta dell\'host:</string>
+    <string name="launch_fail_hint_403">L\'host ha rifiutato questa richiesta (403). Nella maggior parte dei casi la sessione in corso è stata avviata da un altro dispositivo: chiudila su quel dispositivo o sull\'host, poi riprova. Se il messaggio dell\'host menziona l\'accesso o la crittografia, risolvi prima il problema sull\'host.</string>
+    <string name="launch_fail_hint_503">L\'host non può avviare lo streaming in questo momento (503). Cause comuni: nessuno schermo è collegato o acceso, il codificatore video o il driver della GPU non è pronto, oppure un altro dispositivo sta eseguendo lo streaming. Controlla l\'host, poi riprova.</string>
+    <string name="launch_fail_hint_needs_vr">Questo è un gioco solo VR. Avvialo in VR da un visore; non è possibile eseguirne lo streaming su uno schermo piatto.</string>
     <string name="conn_terminated_title">Connessione interrotta</string>
     <string name="conn_terminated_msg">La connessione è stata interrotta</string>
     <!-- General strings -->

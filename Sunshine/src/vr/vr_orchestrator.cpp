@@ -24,7 +24,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"  // §PALVR-DESKTOP-RESTORE：rtsp_stream::session_count()
-#include "src/stream.h"  // 健康檢查：現在有沒有場次（running_sessions）
+#include "src/vr/vr_session.h"  // 健康檢查：現在有沒有 VR 場次（active）
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
@@ -1243,6 +1243,12 @@ namespace vr::orchestrator {
         }
         limits_t lim {};
         lim.perf_fallback = perf_fallback;
+        // 只看 VR 場次：平面場次不收 VR 擷取的幀，算進去會把它當成擷取壞掉。
+        // 不用 rtsp_stream::session_count()：它會順便 join 結束的場次，可能反過來等這條執行緒
+        watched_ms = watch_step(watch_track, std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count(), ::vr::active() != nullptr);
+        if (watched_ms < 0) {
+          fps_win_started = false;  // 量到一半斷線：空檔會算進平均幀率，接回來之後重新量
+        }
         // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 依設定退單卡或僅記 log
         // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須檢查）
         if (running_dual_layer()) {
@@ -1295,7 +1301,7 @@ namespace vr::orchestrator {
           const int64_t since_active_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
           const bool split_accepted = split_seen > 0 ? split_judge.good_seen : (since_active_ms >= lim.split_legacy_ms);
           const bool speed_ready = lim.perf_fallback ? split_accepted : (since_active_ms >= lim.healthy_ms);
-          if (baseline_single_fps > 0.0 && !dual_speed_checked && game_alive) {
+          if (baseline_single_fps > 0.0 && !dual_speed_checked && game_alive && watched_ms >= 0) {
             if (lim.perf_fallback && split_seen > 0 && split_judge.bad_since_ms >= 0) {
               fps_win_started = false;
             } else {
@@ -1341,8 +1347,6 @@ namespace vr::orchestrator {
         black_fps_prev_ms = now_ms;
         black_fps_prev_frames = pushed_now.frames;
 
-        // 不用 rtsp_stream::session_count()：它會順便 join 結束的場次，可能反過來等這條執行緒
-        watched_ms = watch_step(watch_track, now_ms, stream::session::running_sessions.load(std::memory_order_relaxed) > 0);
         if (watched_ms < 0) {
           if (!unwatched_logged && game_alive) {
             unwatched_logged = true;

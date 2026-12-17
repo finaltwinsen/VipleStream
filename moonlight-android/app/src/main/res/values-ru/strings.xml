@@ -51,6 +51,10 @@
     <string name="conn_starting">Запуск</string>
     <string name="conn_error_title">Ошибка соединения</string>
     <string name="conn_error_msg">Запуск не удался</string>
+    <string name="launch_fail_host_reason">Ответ хоста:</string>
+    <string name="launch_fail_hint_403">Хост отклонил этот запрос (403). Чаще всего текущий сеанс запущен с другого устройства: завершите его на том устройстве или на хосте и повторите попытку. Если в сообщении хоста упоминается вход в систему или шифрование, сначала устраните проблему на хосте.</string>
+    <string name="launch_fail_hint_503">Хост сейчас не может начать трансляцию (503). Частые причины: не подключён или не включён экран, не готов видеокодер или драйвер GPU либо трансляцию ведёт другое устройство. Проверьте хост и повторите попытку.</string>
+    <string name="launch_fail_hint_needs_vr">Эта игра только для VR. Запустите её в VR со шлема: транслировать её на плоский экран нельзя.</string>
     <string name="conn_terminated_title">Соединение прекращено</string>
     <string name="conn_terminated_msg">Подключение было прервано</string>
     <!-- General strings -->

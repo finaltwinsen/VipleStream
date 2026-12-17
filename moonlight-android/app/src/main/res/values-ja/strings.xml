@@ -40,6 +40,10 @@
     <string name="conn_starting">開始</string>
     <string name="conn_error_title">接続エラー</string>
     <string name="conn_error_msg">開始できません</string>
+    <string name="launch_fail_host_reason">ホストからの応答：</string>
+    <string name="launch_fail_hint_403">ホストがこの要求を拒否しました（403）。多くの場合、実行中のセッションは別のデバイスから開始されたものです。そのデバイスまたはホストでセッションを終了してから、もう一度お試しください。ホストのメッセージにサインインや暗号化に関する記載がある場合は、先にホスト側で対処してください。</string>
+    <string name="launch_fail_hint_503">ホストは現在ストリーミングを開始できません（503）。よくある原因：ディスプレイが接続されていないか電源が入っていない、ビデオエンコーダーまたはGPUドライバーの準備ができていない、別のデバイスがストリーミング中である。ホストを確認してから、もう一度お試しください。</string>
+    <string name="launch_fail_hint_needs_vr">これはVR専用ゲームです。ヘッドセットからVRで起動してください。平面画面にはストリーミングできません。</string>
     <string name="conn_terminated_title">接続を終了</string>
     <string name="conn_terminated_msg">接続は終了しました</string>
     <!-- General strings -->

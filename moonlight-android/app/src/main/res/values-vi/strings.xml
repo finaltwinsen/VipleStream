@@ -122,6 +122,10 @@
     <string name="conn_terminated_msg">Kết nối đã bị chấm dứt</string>
     <string name="conn_terminated_title">Kết nối bị chấm dứt</string>
     <string name="conn_error_msg">Bắt đầu thất bại</string>
+    <string name="launch_fail_host_reason">Phản hồi từ máy chủ:</string>
+    <string name="launch_fail_hint_403">Máy chủ đã từ chối yêu cầu này (403). Thường là do phiên đang chạy được bắt đầu từ một thiết bị khác: hãy kết thúc phiên đó trên thiết bị ấy hoặc trên máy chủ rồi thử lại. Nếu thông báo của máy chủ nhắc đến việc đăng nhập hoặc mã hóa, hãy khắc phục trên máy chủ trước.</string>
+    <string name="launch_fail_hint_503">Máy chủ hiện không thể bắt đầu stream (503). Nguyên nhân thường gặp: không có màn hình nào được kết nối hoặc đang bật, bộ mã hóa video hoặc driver GPU chưa sẵn sàng, hoặc một thiết bị khác đang stream. Hãy kiểm tra máy chủ rồi thử lại.</string>
+    <string name="launch_fail_hint_needs_vr">Đây là trò chơi chỉ dành cho VR. Hãy khởi động trò chơi trong VR từ kính VR; không thể stream lên màn hình phẳng.</string>
     <string name="conn_error_title">Lỗi kết nối</string>
     <string name="conn_starting">Đang bắt đầu</string>
     <string name="conn_hardware_latency">Độ trễ giải mã phần cứng trung bình:</string>

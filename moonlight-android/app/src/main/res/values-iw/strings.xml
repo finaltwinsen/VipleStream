@@ -106,6 +106,10 @@
     <string name="delete_pc_msg">אתה בטוח שאתה רוצה להסיר מחשב זה\?</string>
     <string name="conn_client_latency_hw">מהירות פענוח חומרתי:</string>
     <string name="conn_error_msg">נכשל להפעיל</string>
+    <string name="launch_fail_host_reason">תשובת המארח:</string>
+    <string name="launch_fail_hint_403">המארח דחה את הבקשה הזו (403). לרוב הסיבה היא שההפעלה הנוכחית התחילה ממכשיר אחר: סיים אותה באותו מכשיר או במארח ונסה שוב. אם הודעת המארח מזכירה כניסה או הצפנה, טפל בכך תחילה במארח.</string>
+    <string name="launch_fail_hint_503">המארח לא יכול להתחיל את השידור כרגע (503). סיבות נפוצות: אין מסך מחובר או דולק, מקודד הווידאו או מנהל ההתקן של כרטיס המסך אינו מוכן, או שמכשיר אחר משדר. בדוק את המארח ונסה שוב.</string>
+    <string name="launch_fail_hint_needs_vr">זהו משחק VR בלבד. הפעל אותו ב-VR מקסדה; אי אפשר לשדר אותו למסך שטוח.</string>
     <string name="searching_pc">מחפש מחשבים ברשת המקומית שלך...
 \n
 \nוודא שסאנשיין או GeForce Experience פועלים.</string>

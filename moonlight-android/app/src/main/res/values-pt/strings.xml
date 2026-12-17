@@ -53,6 +53,10 @@
     <string name="conn_client_latency">Latência média de decodificação de quadros:</string>
     <string name="conn_client_latency_hw">latência do decodificador de hardware:</string>
     <string name="conn_error_msg">Falha ao iniciar</string>
+    <string name="launch_fail_host_reason">Resposta do anfitrião:</string>
+    <string name="launch_fail_hint_403">O anfitrião recusou este pedido (403). Na maioria das vezes, a sessão em curso foi iniciada por outro dispositivo: termine-a nesse dispositivo ou no anfitrião e tente novamente. Se a mensagem do anfitrião mencionar o início de sessão ou a encriptação, resolva isso primeiro no anfitrião.</string>
+    <string name="launch_fail_hint_503">O anfitrião não consegue iniciar a transmissão neste momento (503). Causas comuns: nenhum ecrã está ligado ou ativo, o codificador de vídeo ou o controlador da GPU não está pronto, ou outro dispositivo está a transmitir. Verifique o anfitrião e tente novamente.</string>
+    <string name="launch_fail_hint_needs_vr">Este jogo é exclusivo de VR. Inicie-o em VR a partir de um headset; não pode ser transmitido para um ecrã plano.</string>
     <string name="conn_terminated_title">Conexão Encerrada</string>
     <string name="conn_terminated_msg">A conexão foi encerrada</string>
     <string name="ip_hint">Endereço de IP do PC GeForce</string>

@@ -10,6 +10,10 @@
     <string name="conn_error_title">Bağlantı Hatası</string>
     <string name="conn_starting">Başlatılıyor</string>
     <string name="conn_error_msg">Başlatma başarısız</string>
+    <string name="launch_fail_host_reason">Ana bilgisayarın yanıtı:</string>
+    <string name="launch_fail_hint_403">Ana bilgisayar bu isteği reddetti (403). Çoğunlukla çalışan oturum başka bir cihazdan başlatılmıştır: oturumu o cihazda veya ana bilgisayarda sonlandırıp yeniden deneyin. Ana bilgisayarın iletisinde oturum açma veya şifrelemeden söz ediliyorsa önce bunu ana bilgisayarda düzeltin.</string>
+    <string name="launch_fail_hint_503">Ana bilgisayar şu anda akışı başlatamıyor (503). Yaygın nedenler: bağlı veya açık bir ekran yok, video kodlayıcı veya GPU sürücüsü hazır değil ya da başka bir cihaz akış yapıyor. Ana bilgisayarı kontrol edip yeniden deneyin.</string>
+    <string name="launch_fail_hint_needs_vr">Bu oyun yalnızca VR içindir. Oyunu bir VR başlığından VR\'da başlatın; düz ekrana akışı yapılamaz.</string>
     <string name="summary_audio_config_list">Ev-sinema sistemleri için 5.1 yada 7.1 surround sesi etkinleştir</string>
     <string name="title_checkbox_host_audio">Sesleri bilgisayarda çal</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>

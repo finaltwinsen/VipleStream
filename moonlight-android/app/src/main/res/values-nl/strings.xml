@@ -44,6 +44,10 @@
     <string name="conn_starting">Starten</string>
     <string name="conn_error_title">Verbindingsprobleem</string>
     <string name="conn_error_msg">Starten mislukt</string>
+    <string name="launch_fail_host_reason">Antwoord van de host:</string>
+    <string name="launch_fail_hint_403">De host heeft dit verzoek geweigerd (403). Meestal is de actieve sessie door een ander apparaat gestart: beëindig deze op dat apparaat of op de host en probeer het opnieuw. Als het bericht van de host over aanmelden of versleuteling gaat, los dat dan eerst op de host op.</string>
+    <string name="launch_fail_hint_503">De host kan de stream nu niet starten (503). Veelvoorkomende oorzaken: er is geen scherm aangesloten of ingeschakeld, de video-encoder of het GPU-stuurprogramma is niet gereed, of een ander apparaat is aan het streamen. Controleer de host en probeer het opnieuw.</string>
+    <string name="launch_fail_hint_needs_vr">Deze game is alleen voor VR. Start hem in VR vanaf een headset; hij kan niet naar een plat scherm worden gestreamd.</string>
     <string name="conn_terminated_title">Verbinding beëindigd</string>
     <string name="conn_terminated_msg">De verbinding is beëindigd</string>
     <!-- General strings -->

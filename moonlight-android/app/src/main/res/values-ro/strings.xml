@@ -60,6 +60,10 @@
     <string name="conn_starting">Se pornește</string>
     <string name="conn_error_title">Eroare la conectare</string>
     <string name="conn_error_msg">Pornirea a eșuat</string>
+    <string name="launch_fail_host_reason">Răspunsul gazdei:</string>
+    <string name="launch_fail_hint_403">Gazda a refuzat această solicitare (403). De cele mai multe ori, sesiunea în curs a fost pornită de alt dispozitiv: încheie-o pe acel dispozitiv sau pe gazdă, apoi încearcă din nou. Dacă mesajul gazdei menționează autentificarea sau criptarea, rezolvă mai întâi problema pe gazdă.</string>
+    <string name="launch_fail_hint_503">Gazda nu poate porni fluxul în acest moment (503). Cauze frecvente: niciun ecran nu este conectat sau pornit, codorul video sau driverul GPU nu este pregătit ori alt dispozitiv transmite. Verifică gazda, apoi încearcă din nou.</string>
+    <string name="launch_fail_hint_needs_vr">Acesta este un joc doar pentru VR. Pornește-l în VR de pe o cască; nu poate fi transmis pe un ecran plat.</string>
     <string name="conn_terminated_title">Conexiunea închisă</string>
     <string name="conn_terminated_msg">Conexiunea a fost terminată</string>
     <!-- General strings -->
