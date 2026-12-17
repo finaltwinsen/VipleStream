@@ -2512,7 +2512,7 @@ Flickable {
                     id: relayUrlField
                     width: parent.width
                     font.pointSize: 11
-                    placeholderText: qsTr("Relay URL (e.g. ws://relay.example.com:9999)")
+                    placeholderText: qsTr("Relay URL (e.g. wss://relay.example.com)")
                     text: StreamingPreferences.relayUrl
                     onEditingFinished: {
                         StreamingPreferences.relayUrl = text

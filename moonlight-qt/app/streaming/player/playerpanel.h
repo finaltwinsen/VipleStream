@@ -41,6 +41,7 @@ public:
         bool seekable = true;
         bool paused = false;
         bool buffering = false;
+        QString bufferText;    // 緩衝的進度（已翻譯，例如 "Buffering 35%"）；空＝只寫 buffering
         bool ended = false;
         float volume = 1.0f;
         QString formatLabel;   // 例如 "2D"、"3D SBS"、"360°"
@@ -54,6 +55,9 @@ public:
     static QImage render(const State& s);
     // 字幕：透明底、文字置中靠下、後面一塊半透明黑底（最多 3 行，太長的換行、再多的截掉）。w×h＝XrContext::kSubW×kSubH
     static QImage renderSubtitle(const QString& text, int w, int h);
+    // §VR-PLAYER-BUF：停下來存的時候蓋在字幕的位置。text＝說明（空＝沒有），label＝進度的文字、progress＝0..1（負的＝沒有進度條）。
+    // 說明太長時換行、再縮小字級（各語言長短差很多）
+    static QImage renderNotice(const QString& text, const QString& label, double progress, int w, int h);
     // u、v＝控制列上的位置（0..1，左上原點）。回傳按鈕；時間軸回 Timeline 並給 *seekFrac
     static int hitTest(float u, float v, float* seekFrac);
     static QString formatTime(double sec);

@@ -113,7 +113,7 @@
  *       靠這一條判成有效的那一刀，「降後又量到一樣的比例」不算判錯（比例本來就不會變），只要次數仍然比降前少。
  *     * 比例與次數都沒有少＝真的跟碼率無關（固定時間間隔的短斷訊）：照舊撤銷，並把降後的次數記成線路本來就有的，
  *       門檻往上加這麼多（跟缺包比例那一個一起衰減），不會一直擋著。
- *     * 擋了 20 秒（擋之前碼率剛加過是 90 秒）還沒緩和，也照 loss-feel 試一刀。
+ *     * 擋了 20 秒還沒緩和，也照 loss-feel 試一刀（2026-12-17 起先看證據決定往下還是往上試，見 §VR-ABR-WAN-CLIMB）。
  *     * 審查補的三條（次數每 8～12 秒只有二三十次，起伏約兩成，一次判定約有三成機率判錯；模擬見單元測試的 Noisy 兩個）：
  *       - 次數到門檻的一半（每秒 1.25 次，扣掉線路本來就有的）回升就放慢到每秒 0.5%：原本每秒兩成，8 秒的統計跟不上，
  *         一解除就衝過頭。
@@ -191,6 +191,29 @@
  *       由 75 Mbps 一刀一刀降到 2 Mbps，在 2 Mbps 照樣每 30 秒一刀（丟包跟碼率無關）。
  *     * 丟包刀的防振盪上限（applied × 0.85）也不壓到保底以下。回升速度不改：丟包刀停在保底，塞車點也就不會被記到保底以下，
  *       延遲刀之後照原本「塞車點八成以下乘法、以上加法」的規則（12-06 那場延遲刀之後的塞車點都在 35～75 Mbps）。
+ *   - §VR-ABR-WAN-CLIMB（2026-12-17）：12-16 頭盔經 VPN 直連（往返 25～45 ms）的雙卡桌球，影像一張沒少，碼率最後 90 秒卻固定在
+ *     保底 10 Mbps（block=hitch）：每秒約 12 張要等補包，全部補得回來。「次數跟碼率無關」原本只在往下試一刀時判定，而次數與缺包
+ *     比例十秒上下就有一兩成的起伏：每秒固定 12 次的模型裡，將近四成的試驗被判成有效、留在降後的碼率，一刀一刀走到保底；到了
+ *     保底降不滿一成，試都不試，就再也出不來。次數真的跟碼率成正比的線路（12-05 晚）要留在低碼率，所以不能直接放行。外地規則下改成：
+ *     * 證據：最近 60 秒各個碼率的次數一起看（hitch_history），「跟碼率無關」與「跟碼率成正比」哪個說得通（hitch_evidence_t）。
+ *     * 次數擋著 20 秒就試。看起來有關、或看不出來但擋之前碼率才剛加過：照原本的規則往下試一刀（不再等 90 秒，停在同一個碼率
+ *       多等看不出更多；只因為次數而試的那一刀也只看次數）。看起來無關或看不出來：這 20 秒沒有救不回的幀，就往上試一步。
+ *       貼著保底降不下去時一律往上試。
+ *     * 一步 ×1.2、至少 10 秒（前 2 秒不算、看 8 秒，分不出來最多看 16 秒），途中碼率固定（block=hitch-try）。次數沒有變多就接著
+ *       下一步；證據夠強（約 7.4 比 1）就記成線路本來就有的，之後只看次數有沒有比試之前多三成五。變多就退回：還沒記之前退回
+ *       這一輪的起點，記了之後退回上一階。補包量（§RATE-UNIFIED 的 repair）不擋往上試，只看這一步有沒有比試之前多 3 個百分點。
+ *     * 撞到容量（塞車降碼、佇列一直不消）或救不回的幀：退回上一階。失敗一次，再試到那附近的間隔加倍（40 → 80 → 160 秒；
+ *       掉了幀的最多到 10 分鐘）、步幅也減半（最小 5%）。容量掉很多再恢復時，離失敗點還遠的部分不等、照 ×1.2 走。
+ *     * 試過的碼率以下次數不擋一般回升（塞車降下來之後要回得去）。次數多的線路撞到容量之後停在那裡等下一次試：原本的規則放行之後
+ *       每秒 0.5%，約每半分鐘再撞一次。
+ *     * 上界（§VR-ABR-WAN-CEIL、CEIL2）、體感的上限與其他擋著回升的原因都照舊：一步不跨過上界的七成與上界本身，到了之後步幅是
+ *       slow-ceil／slow-over 同樣時間會加的量。
+ *     流體模型（24 個種子、次數有卜瓦松起伏）：
+ *     - 每秒 12 次、影像容量 42 Mbps、從 10 Mbps 起 5 分鐘：平均 24.9 → 36.8 Mbps，到容量的八成五中位 60 秒（原本多數種子到不了）。
+ *     - 次數跟碼率成正比的線路：長時間停的碼率幾乎不變（11.6 → 12.0 Mbps）。
+ *     - 超過 34 Mbps 就一次掉一串、沒有先排隊的線路，20 分鐘：平均 19.3 → 27.4 Mbps，斷訊 2.1 → 6.0 次（同一條線路完全沒有補包時
+ *       是 30 次）——要知道送得動多少就得碰到它，所以掉了幀的失敗間隔拉得最長。
+ *     區網規則下這些都不做。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -512,6 +535,26 @@ namespace vr::abr {
   constexpr double k_wan_feel_band_climb = 1.05;                              ///< 第二刀降前至少是第一刀降後的這個倍數（中間真的爬回去過；降後慢爬幾 % 不算）
   constexpr auto k_wan_held_window = std::chrono::seconds(60);                ///< 撐住多久才算「撐住過」（上界下修不低於它）
   constexpr auto k_wan_held_keep = std::chrono::minutes(5);                   ///< 撐住過的碼率多久沒再撐住就不算「最近」
+  // §VR-ABR-WAN-CLIMB（2026-12-17，規則見檔頭）
+  constexpr auto k_wan_climb_wait = std::chrono::seconds(20);                 ///< 次數擋著回升這麼久、這段時間沒有救不回的幀，就往上試一步
+  constexpr auto k_wan_climb_wait_max = std::chrono::seconds(160);            ///< 同一點再失敗間隔就加倍，最多到這裡
+  constexpr auto k_wan_climb_wait_max_lost = std::chrono::seconds(600);       ///< 失敗時掉了幀（看得到的停頓，不只是排隊一下）：最多到這裡
+  constexpr double k_wan_climb_step = 1.20;                                   ///< 一步的倍數（一步至少 10 秒：同 slow-guard 的「10 秒最多 1.22 倍」）
+  constexpr double k_wan_climb_step_min = 1.05;                               ///< 撞到容量之後步幅減半，最小到這裡
+  constexpr double k_wan_climb_step_small = 1.15;                             ///< 比這小的一步，次數該多出來的量比起伏還小：明顯偏向有關才算失敗
+  constexpr auto k_wan_climb_settle = std::chrono::seconds(2);                ///< 每一步前這段時間的次數不算（還有舊碼率的）
+  constexpr auto k_wan_climb_obs = std::chrono::seconds(8);                   ///< 每一步至少看這麼久
+  constexpr auto k_wan_climb_obs_max = std::chrono::seconds(16);              ///< 分不出來就繼續看，最多這麼久
+  constexpr auto k_wan_climb_ref = std::chrono::seconds(60);                  ///< 往哪邊試、試之前的參考值都看最近這麼久（每秒 2.7 次時約 150 次，起伏不到一成）
+  constexpr double k_wan_climb_lean = 0.5;                                    ///< score 偏這麼多（約 1.65 比 1）就決定往哪邊試；不到就是看不出來
+  constexpr double k_wan_climb_related = 1.0;                                 ///< hitch_evidence_t::score 到這裡不必再看＝次數跟著碼率變多（約 2.7 比 1）
+  constexpr double k_wan_climb_sure = 2.0;                                    ///< score 到這麼負（約 7.4 比 1）才記成線路本來就有的；記了之後要反過來這麼正才推翻
+  constexpr double k_wan_climb_jump = 1.35;                                   ///< 這一階的次數比參考值多這麼多、而且超過起伏＝從這一階起變差
+  constexpr double k_wan_climb_jump_sigma = 2.5;
+  constexpr int k_wan_climb_lost_max = 2;                                     ///< 一步裡救不回的事件到這麼多次就退回（一次掉三張以上直接算到）
+  constexpr auto k_wan_climb_lost_gap = std::chrono::milliseconds(500);       ///< 同一張幀的 FEC status 與 LOSS 回報差不多同時到，這麼近算同一次
+  constexpr double k_wan_climb_near_fail = 0.90;                              ///< 下一步到上次失敗點的這個比例以上才要等加長的間隔
+  constexpr auto k_wan_climb_own_keep = std::chrono::minutes(5);              ///< 記的次數多久沒再確認就作廢
 
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
@@ -635,6 +678,35 @@ namespace vr::abr {
     steady::time_point taken_back_at_ {};       ///< 最近一次照「塞車升高」退回
     steady::time_point no_take_back_until_ {};  ///< 這之前不照「塞車升高」退回
     int take_back_misses_ = 0;
+  };
+
+  /**
+   * @brief §VR-ABR-WAN-CLIMB：每秒要等補包或救不回的幀數，跟碼率有沒有關係。
+   *
+   * 一筆＝一段時間的次數，和那段時間的碼率是起點的幾倍。比的是兩個預測：次數跟碼率無關（每秒一樣多），或跟碼率成正比
+   * （12-05 晚那條線路）。把總次數當成已知，兩個預測只差「這些次數怎麼分配到各段時間」，所以不必先知道線路每秒有幾次。
+   * 單獨比「加之前」與「加之後」各 10 秒分不出來：加兩成應該多兩成，而每秒 12 次的 10 秒本身就有一成的起伏。
+   * 每多爬一階，兩個預測就差得更遠，證據累積得越快。
+   */
+  struct hitch_evidence_t {
+    void add(int frames, double secs, double ratio) {
+      frames_ += frames;
+      secs_ += secs;
+      frames_log_ += frames * std::log(ratio);
+      ratio_secs_ += ratio * secs;
+    }
+    /// 兩個預測的對數似然差：> 0＝比較像跟碼率成正比，< 0＝比較像跟碼率無關（每差 1 是 2.7 倍的把握）
+    double score() const {
+      return secs_ > 0.0 && ratio_secs_ > 0.0 ? frames_log_ - frames_ * std::log(ratio_secs_ / secs_) : 0.0;
+    }
+    double per_s() const { return secs_ > 0.0 ? frames_ / secs_ : 0.0; }
+    double secs() const { return secs_; }
+
+  private:
+    double frames_ = 0.0;
+    double secs_ = 0.0;
+    double frames_log_ = 0.0;  ///< 次數 × ln(倍數) 的和
+    double ratio_secs_ = 0.0;  ///< 秒數 × 倍數的和
   };
 
   class fast_controller_t {
@@ -1013,9 +1085,21 @@ namespace vr::abr {
       if (!remote_ || frames < 0 || window_ms <= 0 || net_switch_active(now)) {
         return;
       }
-      hitch_.push_back({now, static_cast<int>(std::min<long long>(window_ms, 5000)), frames});
-      while (!hitch_.empty() && now - hitch_.front().at > k_wan_feel_trial) {
+      const int ms = static_cast<int>(std::min<long long>(window_ms, 5000));
+      const auto begin = now - std::chrono::milliseconds(ms);
+      if (hitch_level_kbps_ <= 0 || std::abs(applied_kbps_ - hitch_level_kbps_) > 0.05 * hitch_level_kbps_) {
+        hitch_level_kbps_ = applied_kbps_;  // §VR-ABR-WAN-CLIMB：換了碼率（慢慢加的幾 % 不算），之後 2 秒的次數還有舊碼率的
+        hitch_level_at_ = begin;
+      }
+      const bool settled = begin >= hitch_level_at_ + k_wan_climb_settle;
+      hitch_.push_back({now, ms, frames, applied_kbps_, settled});
+      while (!hitch_.empty() && now - hitch_.front().at > k_wan_climb_ref) {  // 下面各個視窗都有指定長度；留久一點只給 hitch_history 用
         hitch_.pop_front();
+      }
+      if (climb_to_kbps_ > 0 && settled && applied_kbps_ == climb_to_kbps_) {
+        climb_frames_ += frames;
+        climb_secs_ += ms / 1000.0;
+        climb_ev_.add(frames, ms / 1000.0, static_cast<double>(applied_kbps_) / climb_from_kbps_);
       }
       hitch_rate_ = hitch_mean(now, std::chrono::seconds(0), k_wan_feel_window);
       if (hitch_base_at_ != steady::time_point {} && now > hitch_base_at_) {
@@ -1042,7 +1126,13 @@ namespace vr::abr {
       }
     }
     /// §VR-ABR-WAN-CEIL：串流每秒實際送出幾幀（更新率 ÷ 分頻）。0＝不知道（照 144 算）
-    void set_stream_fps(int fps) { stream_fps_ = std::max(0, fps); }
+    void set_stream_fps(int fps) {
+      fps = std::max(0, fps);
+      if (fps != stream_fps_) {
+        climb_forget_counts();  // §VR-ABR-WAN-CLIMB：全速／半速切換後每秒的次數不能和之前的比
+      }
+      stream_fps_ = fps;
+    }
     int stream_fps() const { return stream_fps_; }
     /// 每秒幾張要等補包或救不回就放慢回升（依幀率換算）、現在是不是放慢中
     double hitch_slow_per_s() const {
@@ -1057,6 +1147,7 @@ namespace vr::abr {
         return;
       }
       note_wan_trouble(applied_kbps, false, now);
+      note_unrecovered(true, now);
     }
     /// 上界（kbps，0＝這一場還沒出過事）、從哪個碼率開始慢慢試探、現在試探的速度（每秒 %）、出過幾次事、探頂是不是結束了
     int wan_trouble_kbps() const { return remote_ ? wan_trouble_kbps_ : 0; }
@@ -1108,6 +1199,58 @@ namespace vr::abr {
     /// 最近一次 loss-feel 試驗降前／降後的每秒次數（給呼叫端印 log；沒有量到＝−1）
     double hitch_trial_pre() const { return hitch_pre_; }
     double hitch_trial_post() const { return hitch_post_; }
+
+    /// §VR-ABR-WAN-CLIMB：往上試的一步有了結果（給呼叫端印一行 log）
+    struct climb_event_t {
+      const char *result = "";  ///< passed／more（次數變多；before 與 after 差不多時是補包量變多）／lost（救不回的幀）／queue（排隊或塞車降碼）／cut（其他降碼）／no-data
+      int from_kbps = 0;        ///< 這一步從哪裡
+      int to_kbps = 0;          ///< 試到哪裡
+      double before = 0.0;      ///< 試之前每秒幾張要等補包或救不回
+      double after = 0.0;       ///< 這一步裡每秒幾張（−1＝還沒量到就結束了）
+      double score = 0.0;       ///< hitch_evidence_t::score
+      bool own = false;         ///< 已經記成線路本來就有的次數
+      int retry_s = 0;          ///< 失敗：至少隔多久才再試到這附近
+    };
+    std::optional<climb_event_t> take_climb_event() { return std::exchange(climb_event_, std::nullopt); }
+    int climb_to_kbps() const { return climb_to_kbps_; }        ///< 正在試的碼率（0＝沒有在試）
+    int climb_ok_kbps() const { return climb_ok_kbps_; }        ///< 試過、次數沒有變多的碼率：在它以下次數不擋一般回升（0＝沒有）
+    int climb_fail_kbps() const { return climb_fail_kbps_; }    ///< 上次試失敗的碼率（0＝沒有）
+    int climb_wait_s() const { return static_cast<int>(climb_wait_.count()); }  ///< 再試到失敗點附近要隔多久
+    /// 次數擋著、卻沒有在往上試的原因（給 10 秒行：block= 的 hitch 會蓋掉排在它後面的）。-＝次數沒有擋著；try＝正在試；trial＝為體感往下試的
+    /// 途中；lost＝最近有救不回的幀；queue＝在排隊；cap＝已經在上限；down＝次數像是碼率造成的、會往下試；backoff＝等加長的間隔（或上界以上
+    /// 慢慢走）；wait＝還沒擋滿 20 秒或參考值還不夠；其餘同 block=
+    const char *climb_idle_reason(steady::time_point now) const {
+      if (climb_to_kbps_ > 0) {
+        return "try";
+      }
+      if (std::strcmp(ramp_block_reason(now), "hitch") != 0) {
+        return "-";
+      }
+      if (feel_trial_ != feel_e::none) {
+        return "trial";
+      }
+      if (wan_lost_recently(now)) {
+        return "lost";
+      }
+      if (wan_queue_evidence(now)) {
+        return "queue";
+      }
+      if (const char *other = block_reason(now, false); std::strcmp(other, "none") != 0) {
+        return other;
+      }
+      const int to = climb_next_kbps(now);
+      if (to <= applied_kbps_) {
+        return "cap";
+      }
+      if (climb_goes_down(now)) {
+        return "down";
+      }
+      return climb_must_wait(to, now) || !climb_spaced(to, now) ? "backoff" : "wait";
+    }
+    int climb_passes() const { return climb_passes_; }
+    int climb_fails() const { return climb_fails_; }
+    /// 記成線路本來就有的每秒次數（0＝還沒有，或太久沒再確認）
+    double climb_own(steady::time_point now) const { return climb_known(now) ? climb_own_ : 0.0; }
 
     /// §VR-ABR-WAN-FEEL：最近 8 秒的缺包比例（%）、判定成線路本來就有的量（%）、往返時間中位數比最低值高多少（ms）、降過／撤銷過幾次
     double feel_loss_pct() const { return feel_loss_pct_; }
@@ -1285,7 +1428,11 @@ namespace vr::abr {
       return last_qp_x100_ <= qp_saturated_x100(now);
     }
 
-    const char *ramp_block_reason(steady::time_point now) const {
+    const char *ramp_block_reason(steady::time_point now) const { return block_reason(now, true); }
+
+    /// with_repairs＝false：補包造成的兩個（次數、補包量）以外還有沒有別的原因擋著（§VR-ABR-WAN-CLIMB 往上試之前要看。
+    /// 補包跟碼率有沒有關係正是要試的，補包量那一條自己判要 25～90 秒、之後加倍，不可以再擋一次）
+    const char *block_reason(steady::time_point now, bool with_repairs) const {
       const auto &t = owd_active(now) ? owd_trend_ : trend_;
       // §VR-ABR-WAN：趨勢門檻在抖動大的外地線路上常擋住回升，改看常駐佇列
       const bool wan = remote_ && owd_active(now);
@@ -1310,14 +1457,18 @@ namespace vr::abr {
       }
       // §VR-ABR-WAN-HITCH：每秒要等補包或救不回的幀已經夠多，再加碼只會更多。這一條的保底只看固定的 10 Mbps
       // （同 loss-feel）：「確認過送得動的一半」是容量的說法，為了次數一刀一刀降下來的碼率不可以被它拉回去
-      if (hitch_blocks(now) && !(below && applied_kbps_ < wan_loss_floor_kbps(now, true))) {
+      // §VR-ABR-WAN-CLIMB：試的途中碼率要固定，次數才比得出來；試過沒有變多的碼率以下不擋（塞車降下來之後要回得去）
+      if (with_repairs && climb_to_kbps_ > 0) {
+        return "hitch-try";
+      }
+      if (with_repairs && climb_holds(now) && applied_kbps_ >= climb_ok_kbps_ && !(below && applied_kbps_ < wan_loss_floor_kbps(now, true))) {
         return "hitch";
       }
       if (!below && decode_tight_until_ != steady::time_point{} && now <= decode_tight_until_) {
         return "decode";
       }
       // §RATE-UNIFIED：補包量大。quality-trim 收下來的碼率往回補不擋（回到剛才送得動的碼率）
-      if (!below && repair_tight(now) && trim_origin_kbps_ <= applied_kbps_) {
+      if (with_repairs && !below && repair_tight(now) && trim_origin_kbps_ <= applied_kbps_) {
         return "repair";
       }
       if (quality_saturated(now)) {
@@ -1561,6 +1712,7 @@ namespace vr::abr {
       if (until > net_switch_until_) {
         net_switch_until_ = until;
       }
+      climb_forget_counts();  // §VR-ABR-WAN-CLIMB：次數也是舊網路的
       lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS：確認過的碼率是舊網路的
       lan_ramp_proven_kbps_ = 0;  // §VR-ABR-UNDERUSE-1214
     }
@@ -1781,6 +1933,7 @@ namespace vr::abr {
     void on_fec_failed(int n, steady::time_point now) {
       if (n <= 0) return;
       wan_disturb_at_ = now;  // §VR-ABR-WAN-LOSS（只有外地規則會讀）
+      note_unrecovered(false, now);
       clean_old_fec_fails(now);
       fec_fails_.push_back({n, now});
       int total = 0;
@@ -1817,6 +1970,7 @@ namespace vr::abr {
     void on_loss(uint32_t lost_frames, steady::time_point now) {
       if (lost_frames >= 1) {
         wan_disturb_at_ = now;  // §VR-ABR-WAN-LOSS（只有外地規則會讀）
+        note_unrecovered(lost_frames >= 3, now);
       }
       if (lost_frames >= 2) {
         if (is_congested(now)) {
@@ -1942,6 +2096,11 @@ namespace vr::abr {
       // 1'''. §VR-ABR-WAN-FEEL：試驗到期的判定、或新的一刀（區網規則下恆為空）
       if (auto feel = feel_tick(now)) {
         return feel;
+      }
+
+      // §VR-ABR-WAN-CLIMB：次數擋著回升時往上試一步、或判定進行中的那一步（區網規則下恆為空）
+      if (auto climb = climb_tick(now)) {
+        return climb;
       }
 
       // 1a. §ABR-LOSSRATE-VERIFY：丟包率降碼的試驗到期 -> 判定有沒有效，沒效就撤銷
@@ -2250,6 +2409,7 @@ namespace vr::abr {
       hitch_block_since_ = hitch_base_at_ = {};
       hitch_unrelated_run_ = 0;
       hitch_slow_ = false;
+      climb_reset();
     }
 
     /// §VR-ABR-WAN-CEIL：上界與「探頂結束」作廢（換路、回到區網規則）
@@ -2402,6 +2562,12 @@ namespace vr::abr {
       return std::nullopt;
     }
 
+    /// 為體感試的那一刀降到哪裡。loss＝缺包或次數觸發的：沒有排隊證據時最低只到保底（§VR-ABR-WAN-LOSS）
+    int feel_target(bool loss, steady::time_point now) const {
+      const int target = std::max({floor_kbps(), k_wan_feel_min_kbps, static_cast<int>(std::lround(applied_kbps_ * k_wan_feel_step))});
+      return loss && !wan_queue_evidence(now) ? std::max(target, wan_loss_floor_kbps(now, true)) : target;
+    }
+
     /// 試驗到期的判定與新的一刀。回傳要套用的碼率
     std::optional<int> feel_tick(steady::time_point now) {
       if (!remote_) {
@@ -2416,7 +2582,9 @@ namespace vr::abr {
         hitch_post_ = kind == feel_e::loss ? hitch_mean(now, std::chrono::seconds(0), k_wan_feel_trial - k_wan_feel_settle) : -1.0;
         const bool fewer = kind == feel_e::loss && hitch_pre_ >= k_wan_hitch_min_per_s && hitch_post_ >= 0.0 &&
                            hitch_post_ <= k_wan_hitch_effective * hitch_pre_;
-        const bool better = kind == feel_e::loss ? (post <= k_wan_feel_effective * feel_pre_ || fewer) :
+        // §VR-ABR-WAN-CLIMB：只因為次數才試的那一刀只看次數。缺包比例本來就低（0.3% 上下）時，它自己的起伏就常超過一成五
+        const bool less = kind == feel_e::loss && !feel_by_hitch_ && post <= k_wan_feel_effective * feel_pre_;
+        const bool better = kind == feel_e::loss ? (less || fewer) :
                                                    (post <= k_wan_feel_effective_rtt * feel_pre_ || post < k_wan_feel_rtt_exit_ms);
         feel_post_ = post;
         if (kind == feel_e::loss) {
@@ -2438,7 +2606,7 @@ namespace vr::abr {
             feel_kept_pre_ = feel_pre_;
             feel_kept_until_ = now + k_wan_feel_ref_keep;
             // 靠次數判成有效的：之後看「次數有沒有回到降前」，不看比例（比例本來就不會變）
-            feel_kept_hitch_pre_ = fewer && !(post <= k_wan_feel_effective * feel_pre_) ? hitch_pre_ : -1.0;
+            feel_kept_hitch_pre_ = fewer && !less ? hitch_pre_ : -1.0;
             if (fewer) {
               hitch_base_ = 0.0;  // 次數跟著碼率少了＝跟碼率有關：之前記成線路本來就有的作廢
               hitch_unrelated_run_ = 0;
@@ -2446,6 +2614,9 @@ namespace vr::abr {
           }
           if (feel_event_ > 0) {
             note_feel_band(feel_pre_kbps_, feel_cap_kbps_, now);  // §VR-ABR-WAN-CEIL2：同一個碼率帶第二次有效的體感刀記進上界
+            // §VR-ABR-WAN-CLIMB：降了有用＝往上試出來的結論不算數，也不要再把碼率帶回去
+            climb_own_ = 0.0;
+            climb_ok_kbps_ = 0;
           }
         } else {
           ++feel_reverts_;
@@ -2480,6 +2651,7 @@ namespace vr::abr {
         return std::nullopt;
       }
       feel_e why = feel_e::none;
+      bool by_hitch = false;
       double pre = 0.0;
       int lowest = applied_kbps_;  // 最近 8 秒套用過的最低碼率（含視窗起點當下生效的那一筆）
       for (auto it = applied_hist_.rbegin(); it != applied_hist_.rend(); ++it) {
@@ -2497,10 +2669,13 @@ namespace vr::abr {
         const bool stuck = feel_block_since_ != steady::time_point {} && feel_loss_pct_ >= hold &&
                            now - feel_block_since_ >= (feel_block_related_ ? k_wan_feel_stuck_related : k_wan_feel_stuck);
         // §VR-ABR-WAN-HITCH：次數偏高擋著回升這麼久也沒緩和，同樣試一刀（判定看比例與次數）
+        // §VR-ABR-WAN-CLIMB：次數看起來跟碼率無關、或接下來會往上試的時候不往下試。擋之前碼率剛加過也只等 20 秒（原本 90 秒）：
+        // 要往哪邊由 hitch_lean 決定，停在同一個碼率多等看不出更多，只是多頓
         const bool stuck_hitch = hitch_block_since_ != steady::time_point {} && hitch_rate_ >= hitch_base_ + k_wan_hitch_hold_per_s &&
-                                 now - hitch_block_since_ >= (hitch_block_related_ ? k_wan_feel_stuck_related : k_wan_feel_stuck);
+                                 now - hitch_block_since_ >= k_wan_feel_stuck && !climb_instead(now);
         if (sustained || stuck || stuck_hitch) {
           why = feel_e::loss;
+          by_hitch = !sustained && !stuck;
           pre = std::max(feel_slow_pct_, feel_loss_pct_);
         }
       }
@@ -2532,21 +2707,19 @@ namespace vr::abr {
         feel_next_ = now + k_wan_feel_gap;
         return feel_restore(feel_kept_from_kbps_, "loss-feel-revert", now);
       }
-      int target = std::max({floor_kbps(), k_wan_feel_min_kbps, static_cast<int>(std::lround(applied_kbps_ * k_wan_feel_step))});
-      if (why == feel_e::loss && !wan_queue_evidence(now)) {
-        // §VR-ABR-WAN-LOSS：缺包偏高但沒有在排隊，最低只到保底。已經貼著保底（降不到一成）就不試這一刀：
-        // 降那一點點量不出差別，還會把上限壓在保底 60 秒
-        target = std::max(target, wan_loss_floor_kbps(now, true));
-        if (target > k_wan_loss_feel_step_min * applied_kbps_) {
-          feel_learn_at_floor(now);
-          return std::nullopt;
-        }
+      const int target = feel_target(why == feel_e::loss, now);
+      // §VR-ABR-WAN-LOSS：缺包偏高但沒有在排隊，最低只到保底。已經貼著保底（降不到一成）就不試這一刀：
+      // 降那一點點量不出差別，還會把上限壓在保底 60 秒
+      if (why == feel_e::loss && !wan_queue_evidence(now) && target > k_wan_loss_feel_step_min * applied_kbps_) {
+        feel_learn_at_floor(now);
+        return std::nullopt;
       }
       if (why == feel_e::none || target >= applied_kbps_) {
         return std::nullopt;
       }
       feel_trial_ = why;
       feel_trial_at_ = now;
+      feel_by_hitch_ = by_hitch;
       feel_pre_ = pre;
       feel_pre_kbps_ = applied_kbps_;
       feel_pre_send_kbps_ = last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window ? send_kbps_ : 0;
@@ -2557,6 +2730,7 @@ namespace vr::abr {
       hitch_post_ = -1.0;
       hitch_block_since_ = {};
       ++feel_cuts_;
+      climb_on_cut(false, target, now);  // §VR-ABR-WAN-CLIMB：試的途中缺包或往返時間變差＝這一步失敗
       wan_probe_done_ = true;  // §VR-ABR-WAN-CEIL：為了體感降過＝開場的探頂結束，之後超過確認過的碼率只能慢慢加
       last_cut_time_ = now;    // §ABR-RESTORE-STABLE：降碼前的值不算穩定值
       trim_origin_kbps_ = 0;
@@ -2564,6 +2738,317 @@ namespace vr::abr {
       current_target_kbps_ = target;
       last_reason_ = why == feel_e::loss ? "loss-feel" : "rtt-feel";
       return target;
+    }
+
+    // ---- §VR-ABR-WAN-CLIMB ----
+    static constexpr double climb_s(std::chrono::seconds d) { return static_cast<double>(d.count()); }
+
+    /// 記的次數還算不算數。現在量到的明顯比它多（三成五以上、而且超過起伏）也不算：線路變了，要重新試
+    bool climb_known(steady::time_point now) const {
+      if (climb_own_ <= 0.0 || now - climb_own_at_ > k_wan_climb_own_keep) {
+        return false;
+      }
+      const double expect = climb_own_ * climb_s(k_wan_feel_window);
+      return climb_to_kbps_ > 0 || hitch_rate_ * climb_s(k_wan_feel_window) <= expect + std::max((k_wan_climb_jump - 1.0) * expect, 3.0 * std::sqrt(expect));
+    }
+
+    /// 最近 k_wan_climb_ref 的次數與當時的碼率（換碼率後 2 秒的不算）。往下試、往上試、塞車降碼前後的都一起看
+    hitch_evidence_t hitch_history() const {
+      hitch_evidence_t ev;
+      for (const auto &h : hitch_) {
+        if (h.settled) {
+          ev.add(h.frames, h.ms / 1000.0, static_cast<double>(h.kbps) / std::max(1, hitch_.back().kbps));
+        }
+      }
+      return ev;
+    }
+
+    /// 次數看起來跟碼率有關（+1：往下試）、無關（−1：往上試），或看不出來（0：例如一直停在同一個碼率）
+    int hitch_lean(steady::time_point now) const {
+      if (climb_known(now)) {
+        return -1;
+      }
+      const double s = hitch_history().score();
+      return s > k_wan_climb_lean ? 1 : s < -k_wan_climb_lean ? -1 : 0;
+    }
+
+    /// 次數擋著一般回升：原本的規則在擋，或是次數多的線路撞到容量之後（照一般回升每半分鐘會再撞一次，改由往上試、間隔加倍）
+    bool climb_holds(steady::time_point now) const {
+      return hitch_blocks(now) || (remote_ && climb_full_kbps_ > 0 && hitch_rate_ >= k_wan_hitch_hold_per_s);
+    }
+
+    /// 其他規則在這個碼率允許的回升速度（每秒的比例）：到了上界（§VR-ABR-WAN-CEIL）的七成照 slow-ceil、上界以上照 slow-over；
+    /// 為了缺包比例或往返時間降過的碼率附近照 slow-feel（靠次數判的那一種不管，要重新判的就是它）。都不在裡面回 1
+    double climb_speed(steady::time_point now) const {
+      double speed = 1.0;
+      if (wan_trouble_kbps_ > 0 && applied_kbps_ >= wan_trouble_near_kbps()) {
+        speed = trouble_probe_rate(now);
+        if (wan_trouble_kbps_ >= k_wan_low_kbps && applied_kbps_ >= wan_trouble_kbps_) {
+          speed = std::min(speed, trouble_over_rate(now));
+        }
+      }
+      if (feel_ref_kbps_ > 0 && now < feel_ref_until_ && feel_kept_hitch_pre_ < 0.0 && applied_kbps_ >= 0.95 * k_wan_feel_step * feel_ref_kbps_) {
+        speed = std::min(speed, k_wan_slow_rate);
+      }
+      return speed;
+    }
+
+    /// 下一步加到多少（kbps；不比現在高＝沒有地方可以加）。一步不跨過上界的七成與上界本身（同 ramp-clean），到了之後步幅是
+    /// 那裡的速度走一步（10 秒）的量。減半的步幅只在快到上次送不動的碼率時用
+    int climb_next_kbps(steady::time_point now) const {
+      const bool near_full = climb_full_kbps_ > 0 && k_wan_climb_step * applied_kbps_ >= k_wan_climb_near_fail * climb_full_kbps_;
+      const double ratio = std::clamp(1.0 + climb_speed(now) * climb_s(k_wan_climb_settle + k_wan_climb_obs), k_wan_climb_step_min,
+                                      near_full ? climb_ratio_ : k_wan_climb_step);
+      int to = std::min(effective_cap_kbps(now), static_cast<int>(std::lround(applied_kbps_ * ratio)));
+      if (wan_trouble_kbps_ > 0) {
+        const int soft = wan_trouble_near_kbps();
+        to = applied_kbps_ < soft ? std::min(to, soft) : to;
+        to = wan_trouble_kbps_ >= k_wan_low_kbps && applied_kbps_ < wan_trouble_kbps_ ? std::min(to, wan_trouble_kbps_) : to;
+      }
+      return to;
+    }
+
+    /// 允許的速度慢到一步要走更久時（上界以上每秒 0.1%，最小的一步 5% 要 50 秒），離上一步夠久了沒有
+    bool climb_spaced(int to_kbps, steady::time_point now) const {
+      return climb_at_ == steady::time_point {} ||
+             std::chrono::duration<double>(now - climb_at_).count() * climb_speed(now) * applied_kbps_ >= to_kbps - applied_kbps_;
+    }
+
+    /// 除了「等多久」以外，往上試的條件都成立：次數是唯一擋著回升的原因、最近沒有救不回的幀、沒有在排隊、還有地方可以加
+    bool climb_possible(steady::time_point now) const {
+      return climb_holds(now) && !wan_lost_recently(now) && !wan_queue_evidence(now) && std::strcmp(block_reason(now, false), "none") == 0 &&
+             climb_next_kbps(now) > applied_kbps_;
+    }
+    bool wan_lost_recently(steady::time_point now) const { return wan_lost_at_ != steady::time_point {} && now - wan_lost_at_ < k_wan_climb_wait; }
+
+    /// 不做「次數擋太久就降一刀試」：正在往上試、次數看起來跟碼率無關，或看不出來但接下來會往上試（擋之前碼率剛加過的話
+    /// 多半就是加碼造成的，還是先往下試）
+    bool climb_instead(steady::time_point now) const {
+      if (climb_to_kbps_ > 0) {
+        return true;
+      }
+      const int lean = hitch_lean(now);
+      return lean < 0 || (lean == 0 && !hitch_block_related_ && climb_possible(now));
+    }
+
+    /// 次數像是碼率造成的、而且降得下去：照原本的規則往下試，不往上試。貼著保底降不下去時（以前就一直停在這裡）、或原本的規則
+    /// 已經放行而不會再往下試時，不管像不像都往上試
+    bool climb_goes_down(steady::time_point now) const {
+      return hitch_blocks(now) && applied_kbps_ > k_wan_feel_min_kbps && feel_target(true, now) <= k_wan_loss_feel_step_min * applied_kbps_ &&
+             !climb_instead(now);
+    }
+
+    std::optional<int> climb_tick(steady::time_point now) {
+      if (!remote_) {
+        return std::nullopt;
+      }
+      return climb_to_kbps_ > 0 ? climb_judge(now) : climb_start(now);
+    }
+
+    std::optional<int> climb_start(steady::time_point now) {
+      if (std::strcmp(ramp_block_reason(now), "hitch") != 0 || feel_trial_ != feel_e::none || pending_target_.has_value() ||
+          state_ == fast_state_e::cut || now < hold_until_ || now < wan_settle_until_ || net_switch_active(now) ||
+          now - std::max(hitch_block_since_, climb_rest_since_) < k_wan_climb_wait || !climb_possible(now)) {
+        return std::nullopt;
+      }
+      const int to = climb_next_kbps(now);
+      if (climb_goes_down(now) || climb_must_wait(to, now) || !climb_spaced(to, now)) {
+        return std::nullopt;
+      }
+      // 這 10 秒內碼率才加過（撤銷一刀還回兩成、斷訊後拉回）：接著再試就是十秒內加將近一半
+      if (std::any_of(applied_hist_.begin(), applied_hist_.end(), [&](const auto &h) { return h.second < k_wan_feel_steady * applied_kbps_; })) {
+        return std::nullopt;
+      }
+      const auto history = hitch_history();
+      if (history.secs() < climb_s(k_wan_climb_obs) || now - hitch_.back().at > std::chrono::seconds(2)) {
+        return std::nullopt;
+      }
+      climb_ev_ = history;
+      climb_ref_ = history.per_s();
+      climb_ref_repair_pct_ = repair_mean_pct_;
+      climb_from_kbps_ = applied_kbps_;
+      return climb_step(to, now);
+    }
+
+    std::optional<int> climb_step(int to_kbps, steady::time_point now) {
+      climb_prev_kbps_ = applied_kbps_;
+      climb_to_kbps_ = to_kbps;
+      climb_at_ = now;
+      climb_frames_ = climb_lost_ = 0;
+      climb_secs_ = 0.0;
+      applied_kbps_ = to_kbps;
+      current_target_kbps_ = to_kbps;
+      last_reason_ = "hitch-try";
+      return to_kbps;
+    }
+
+    /// 到上次失敗的碼率附近要等加長的間隔；離它還遠（容量掉很多之後恢復、或換了一個點）不必等
+    bool climb_must_wait(int to_kbps, steady::time_point now) const {
+      return climb_fail_kbps_ > 0 && to_kbps >= k_wan_climb_near_fail * climb_fail_kbps_ && now - climb_fail_at_ < climb_wait_;
+    }
+
+    /// 進行中的那一步：還看不出來就繼續看，通過就接著下一步，失敗就退回
+    std::optional<int> climb_judge(steady::time_point now) {
+      if (applied_kbps_ != climb_to_kbps_) {  // 上限或別的規則改了碼率：這一步沒有量完，不算通過也不算失敗
+        climb_to_kbps_ = 0;
+        climb_rest_since_ = now;
+        return std::nullopt;
+      }
+      if (climb_lost_ >= k_wan_climb_lost_max) {
+        return climb_back("lost", now);
+      }
+      if (climb_secs_ < climb_s(k_wan_climb_obs)) {
+        // 一直沒有次數的回報：不可以停在沒驗過的碼率
+        return now - climb_at_ > k_wan_climb_settle + k_wan_climb_obs_max ? climb_back("no-data", now) : std::nullopt;
+      }
+      if (wan_queue_evidence(now)) {
+        // 單向延遲偏高但還不到塞車那一刀（18 ms）：外地線路自己也會晃，過一下會消的不算
+        return climb_secs_ >= climb_s(k_wan_climb_obs_max) ? climb_back("queue", now) : std::nullopt;
+      }
+      const double expect = climb_ref_ * climb_secs_;
+      // 次數突然多很多，或補包量比試之前多出「再往上多出來」的那個量（同 on_repair_load 停止回升的門檻）
+      const bool jump = (climb_frames_ >= k_wan_climb_jump * expect && climb_frames_ > expect + k_wan_climb_jump_sigma * std::sqrt(expect)) ||
+                        repair_mean_pct_ >= climb_ref_repair_pct_ + k_fast_repair_tight_pct;
+      const bool known = climb_known(now);
+      const bool fine_step = climb_to_kbps_ < k_wan_climb_step_small * climb_prev_kbps_;
+      const double score = climb_ev_.score();
+      if (!jump && !known && !fine_step && score > 0.0 && score < k_wan_climb_related && climb_secs_ < climb_s(k_wan_climb_obs_max)) {
+        return std::nullopt;  // 還分不出來，繼續看
+      }
+      if (jump || score > (known ? k_wan_climb_sure : fine_step ? k_wan_climb_related : 0.0)) {
+        return climb_back("more", now);
+      }
+      ++climb_passes_;
+      climb_ok_kbps_ = climb_to_kbps_;
+      hitch_block_related_ = false;  // 加了也沒有變多：「擋之前碼率剛加過，多半是加碼造成的」這個猜測不再算數
+      if (known || score <= -k_wan_climb_sure) {
+        climb_own_ = climb_ev_.per_s();
+        climb_own_at_ = now;
+      }
+      if (climb_ok_kbps_ >= std::max(climb_fail_kbps_, climb_full_kbps_)) {
+        climb_forget_failure();  // 過了上次失敗的點：線路變好了（次數判失敗的點過了、送不動的點還沒到，步幅先不恢復）
+      }
+      climb_note_event("passed", true, now);
+      climb_to_kbps_ = 0;
+      climb_rest_since_ = now;
+      const int next = climb_next_kbps(now);
+      if (next > applied_kbps_ && !climb_must_wait(next, now) && climb_spaced(next, now) && !net_switch_active(now) &&
+          std::strcmp(block_reason(now, false), "none") == 0) {
+        return climb_step(next, now);
+      }
+      return std::nullopt;
+    }
+
+    /// 這一步失敗：退回上一階。次數從起點就比較像跟碼率成正比（還沒確認過無關）時退回起點
+    std::optional<int> climb_back(const char *why, steady::time_point now) {
+      int back = climb_prev_kbps_;
+      const bool more = std::strcmp(why, "more") == 0;
+      const bool full = std::strcmp(why, "queue") == 0 || std::strcmp(why, "lost") == 0;
+      if (more && !climb_known(now)) {
+        back = climb_from_kbps_;
+        hitch_base_ = 0.0;  // 跟碼率有關：之前往下試判成無關的也不算數（同 fewer 那一段）
+        hitch_unrelated_run_ = 0;
+      }
+      climb_note_failure(climb_to_kbps_, full, std::strcmp(why, "lost") == 0, now);
+      climb_note_event(why, false, now);
+      if (more) {
+        climb_own_ = 0.0;
+      } else if (climb_own_ > 0.0) {
+        climb_own_at_ = now;  // 失敗的原因不是次數：記的次數照算
+      }
+      climb_ok_kbps_ = back;
+      climb_to_kbps_ = 0;
+      climb_rest_since_ = now;
+      feel_next_ = std::max<steady::time_point>(feel_next_, now + k_wan_climb_settle + k_wan_feel_window);  // 接著要往下試的話，降前的量要是這個碼率的
+      applied_kbps_ = std::min(back, effective_cap_kbps(now));
+      current_target_kbps_ = applied_kbps_;
+      last_reason_ = "hitch-try-back";
+      return applied_kbps_;
+    }
+
+    /// 記下失敗的碼率，下次隔更久。full＝送不動（排隊或救不回）：步幅也減半，下次超過容量的量就少一半。lost＝掉了幀
+    void climb_note_failure(int at_kbps, bool full, bool lost, steady::time_point now) {
+      if (climb_fail_kbps_ > 0 && (at_kbps < k_wan_trouble_same_lo * climb_fail_kbps_ || at_kbps > k_wan_trouble_same_hi * climb_fail_kbps_)) {
+        climb_forget_failure();  // 換了一個點：重新起算
+      }
+      climb_fail_kbps_ = at_kbps;
+      climb_fail_at_ = now;
+      climb_wait_ = std::max(climb_wait_, std::min<std::chrono::seconds>(climb_wait_ * 2, lost ? k_wan_climb_wait_max_lost : k_wan_climb_wait_max));
+      if (full) {
+        climb_full_kbps_ = at_kbps;
+        climb_ratio_ = std::max(k_wan_climb_step_min, 1.0 + (climb_ratio_ - 1.0) / 2.0);
+      }
+      ++climb_fails_;
+    }
+    void climb_forget_failure() {
+      climb_fail_kbps_ = 0;
+      climb_fail_at_ = {};
+      climb_wait_ = k_wan_climb_wait;
+      climb_full_kbps_ = 0;
+      climb_ratio_ = k_wan_climb_step;
+    }
+
+    /// passed 由呼叫端直接帶：不用 strcmp 比字面字串（inline 之後 g++ -O2 會報 -Wstring-compare）
+    void climb_note_event(const char *result, bool passed, steady::time_point now) {
+      climb_event_ = climb_event_t {result, climb_prev_kbps_, climb_to_kbps_, climb_ref_, climb_secs_ > 0.0 ? climb_frames_ / climb_secs_ : -1.0,
+                                    climb_ev_.score(), climb_known(now), passed ? 0 : climb_wait_s()};
+    }
+
+    /// 外地規則下降了一刀。capacity＝有排隊的證據（講的是容量）
+    void climb_on_cut(bool capacity, int target_kbps, steady::time_point now) {
+      const bool trying = climb_to_kbps_ > 0;
+      if (trying) {
+        const bool lost = !capacity && climb_lost_ > 0;  // 超過容量就一次掉一串、沒有先排隊的線路（12-06 的幾場）
+        climb_note_failure(climb_to_kbps_, capacity || lost, lost, now);
+        climb_note_event(capacity ? "queue" : lost ? "lost" : "cut", false, now);
+        climb_ok_kbps_ = climb_prev_kbps_;
+        climb_to_kbps_ = 0;
+        climb_rest_since_ = now;
+        if (climb_own_ > 0.0) {
+          climb_own_at_ = now;
+        }
+        return;
+      }
+      if (!capacity) {
+        return;
+      }
+      // 沒有在試的時候撞到容量（容量掉了，或原本的規則放行之後加上去的）：同樣算失敗，之後由往上試接手。同一次塞車的後續刀不重複算；
+      // 固定保底以下不管（那裡次數本來就不擋回升，照原本的規則找容量）
+      if (hitch_rate_ >= k_wan_hitch_hold_per_s && applied_kbps_ > k_wan_loss_floor_kbps &&
+          (climb_fail_at_ == steady::time_point {} || now - climb_fail_at_ > k_fast_congest_episode)) {
+        climb_note_failure(applied_kbps_, true, false, now);
+      }
+      climb_ok_kbps_ = climb_ok_kbps_ > 0 ? std::min(climb_ok_kbps_, target_kbps) : 0;  // 試過的碼率現在送不動
+      climb_rest_since_ = now;
+    }
+
+    /// 有幀救不回來（outage＝一次三張以上）
+    void note_unrecovered(bool outage, steady::time_point now) {
+      if (!remote_) {
+        return;
+      }
+      if (climb_to_kbps_ > 0 && (outage || now - wan_lost_at_ >= k_wan_climb_lost_gap)) {
+        climb_lost_ += outage ? k_wan_climb_lost_max : 1;
+      }
+      wan_lost_at_ = now;
+    }
+
+    /// 次數不能和之前的比了（幀率或網路變了）：進行中的那一步不算，參考值重新量
+    void climb_forget_counts() {
+      for (auto &h : hitch_) {
+        h.settled = false;  // 次數本身照舊算進原本的規則，只是不拿來比
+      }
+      hitch_level_kbps_ = 0;
+      climb_to_kbps_ = 0;
+      climb_own_ = 0.0;
+    }
+
+    void climb_reset() {
+      climb_forget_counts();
+      climb_forget_failure();
+      climb_ok_kbps_ = 0;
+      climb_rest_since_ = climb_at_ = wan_lost_at_ = {};
+      climb_event_.reset();
     }
 
     /// §VR-ABR-WAN-LOSS：已經在保底（不能再降一刀試），缺包偏高擋著回升這麼久也沒緩和＝這條線路在這個碼率就有這麼多。
@@ -2779,6 +3264,10 @@ namespace vr::abr {
         // 這一步最多到那個碼率，下一步起就是限速後的速度
         if (const int slow_from = wan_slow_from_kbps(last_tick_); slow_from > 0 && applied_kbps_ + step > slow_from) {
           step = slow_from - applied_kbps_;
+        }
+        // §VR-ABR-WAN-CLIMB：次數擋著時，一般回升只到試過的碼率為止，再往上要一步一步試
+        if (climb_ok_kbps_ > applied_kbps_ && applied_kbps_ + step > climb_ok_kbps_ && climb_holds(last_tick_)) {
+          step = climb_ok_kbps_ - applied_kbps_;
         }
         return step;
       }
@@ -3299,6 +3788,9 @@ namespace vr::abr {
         wan_settle_ = k_wan_settle + std::chrono::milliseconds(std::clamp(static_cast<int>(trend_.base_ms() + 4.0 * queue_ms), 0, 1000));
         wan_settle_until_ = now + std::chrono::seconds(2);  // 真正套用時（tick）才起算；這裡先擋住，免得還沒套用又排一刀
       }
+      if (remote_) {
+        climb_on_cut(!local_reason && loss_floor == 0, new_target, now);  // §VR-ABR-WAN-CLIMB
+      }
 
       const int eff_cap = effective_cap_kbps(now);
       const int eff_floor = std::max(floor_kbps(), std::min(loss_floor, eff_cap));  // §VR-ABR-WAN-LOSS（區網 loss_floor 恆為 0）
@@ -3522,6 +4014,7 @@ namespace vr::abr {
     std::chrono::seconds feel_rtt_wait_ = k_wan_feel_rtt_cut;
     feel_e feel_trial_ = feel_e::none;          ///< 進行中的試驗是哪一條觸發的
     steady::time_point feel_trial_at_ {};
+    bool feel_by_hitch_ = false;                ///< 這一刀只因為次數偏高而試（缺包比例沒有到門檻）
     double feel_pre_ = 0.0;                     ///< 降前的量（% 或 ms）
     double feel_post_ = 0.0;
     int feel_pre_kbps_ = 0;
@@ -3545,17 +4038,45 @@ namespace vr::abr {
       steady::time_point at;
       int ms;      ///< 這個視窗多長
       int frames;  ///< 要等補包或救不回的幀數
+      int kbps;      ///< 當時的碼率
+      bool settled;  ///< 換碼率已經過了 k_wan_climb_settle（次數全是這個碼率的）
     };
-    std::deque<hitch_t> hitch_;                 ///< 最近 k_wan_feel_trial 的各個視窗
+    std::deque<hitch_t> hitch_;                 ///< 最近 k_wan_climb_ref 的各個視窗
     double hitch_rate_ = 0.0;                   ///< 最近 k_wan_feel_window 每秒幾張（沒有樣本＝−1）
     double hitch_base_ = 0.0;                   ///< 判定跟碼率無關的次數（門檻往上加這麼多；慢慢衰減）
     steady::time_point hitch_base_at_ {};
     steady::time_point hitch_block_since_ {};   ///< 從什麼時候起偏高（空＝沒有）
-    bool hitch_block_related_ = false;
+    bool hitch_block_related_ = false;          ///< 擋之前 10 秒內碼率剛往上加過（還沒有證據時先往下試）
     double hitch_pre_ = -1.0;                   ///< 進行中／最近一次 loss-feel 試驗降前的次數（−1＝沒有量到）
     double hitch_post_ = -1.0;
     double feel_kept_hitch_pre_ = -1.0;         ///< 上一刀是靠次數判成有效的：降前的次數（−1＝不是）
     int hitch_unrelated_run_ = 0;               ///< 連續幾次試驗判成「次數跟碼率無關」
+    // §VR-ABR-WAN-CLIMB
+    int climb_to_kbps_ = 0;                     ///< 正在試的碼率（0＝沒有在試）
+    int climb_prev_kbps_ = 0;                   ///< 這一步之前的碼率
+    int climb_from_kbps_ = 0;                   ///< 這一輪從哪裡開始（參考值在這裡量的）
+    steady::time_point climb_at_ {};            ///< 這一步開始的時刻
+    int climb_frames_ = 0;                      ///< 這一步安定之後的次數與秒數
+    double climb_secs_ = 0.0;
+    int climb_lost_ = 0;                        ///< 這一步裡救不回的事件數
+    hitch_evidence_t climb_ev_;                 ///< 這一輪（參考值＋每一步）的證據
+    double climb_ref_ = 0.0;                    ///< 參考值（每秒幾次）
+    double climb_ref_repair_pct_ = 0.0;         ///< 試之前的補包量（佔影像封包的 %）
+    double climb_own_ = 0.0;                    ///< 記成線路本來就有的每秒次數（0＝沒有）
+    steady::time_point climb_own_at_ {};
+    int climb_ok_kbps_ = 0;                     ///< 試過、次數沒有變多的碼率（0＝沒有）
+    int climb_fail_kbps_ = 0;                   ///< 上次失敗的碼率（0＝沒有）
+    steady::time_point climb_fail_at_ {};
+    std::chrono::seconds climb_wait_ = k_wan_climb_wait;
+    int climb_full_kbps_ = 0;                   ///< 上次送不動的碼率（0＝沒有）；過了它步幅才恢復
+    double climb_ratio_ = k_wan_climb_step;
+    steady::time_point climb_rest_since_ {};    ///< 上一輪結束、或上次因為塞車降碼的時刻（之後要再等 k_wan_climb_wait）
+    int hitch_level_kbps_ = 0;                  ///< 最近一次換到的碼率與時刻（之後 2 秒的次數不拿來比）
+    steady::time_point hitch_level_at_ {};
+    steady::time_point wan_lost_at_ {};         ///< 最近一次有幀救不回來
+    int climb_passes_ = 0;
+    int climb_fails_ = 0;
+    std::optional<climb_event_t> climb_event_;
     // §VR-ABR-WAN-CEIL
     bool hitch_slow_ = false;                   ///< 次數到了放慢的門檻（有遲滯）
     int stream_fps_ = 0;                        ///< 每秒實際送出的幀數（0＝不知道）

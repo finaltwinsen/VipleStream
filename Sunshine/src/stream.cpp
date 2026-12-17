@@ -50,6 +50,7 @@ extern "C" {
 #include "bcast_guard.h"
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
+#include "control_replay_window.h"
 #include "send_deadline.h"
 #include "relay.h"
 #include "rtsp.h"
@@ -58,7 +59,7 @@ extern "C" {
 #include "system_tray.h"
 #include "tailscale_path.h"
 #include "tailscale_relay_rate.h"
-#include "relay_tunnel_rate.h"  // §REVIEW-1214 RELAY-WS-RATE
+#include "relay_tunnel_rate.h"  // §RELAY-WS-RATE
 #include "thread_safe.h"
 #include "tunnel_session.h"
 #include "udp_tunnel.h"
@@ -640,7 +641,7 @@ namespace stream {
   };
 #endif
 
-  struct session_t {
+  struct session_t: std::enable_shared_from_this<session_t> {  // §BCAST-KEEPALIVE：join 逾時時把擁有權交給廣播閘門
     config_t config;
 
     safe::mail_t mail;
@@ -706,6 +707,19 @@ namespace stream {
       // VipleStream §ABR: accumulated FEC loss stats from SS_FRAME_FEC_PTYPE
       std::atomic<int> fecLossAccum{0};
       std::atomic<int> fecFrameAccum{0};
+      // §RELAY-WS-RATE：經 relay 的 WebSocket 時的碼率控制（規則在 relay_tunnel_rate.h）。到 relayLogBytes 為止都握 abrMutex；
+      // relayVideoBytes 與 relayPicture* 影像執行緒寫、控制執行緒讀；relayFec（fec_e）反過來
+      relay_tunnel_rate::controller_t relayRate;
+      std::shared_ptr<void> relayRateEvent;  // 持有碼率事件：編碼執行緒訂閱之前，沒人持有的事件會連同值一起消失
+      std::chrono::steady_clock::time_point relayTickAt {};
+      std::chrono::steady_clock::time_point relayLogAt {};
+      std::uint64_t relayLogBytes {0};
+      net::peer_t relayPeer {nullptr};  // 只在控制執行緒存取：用來看控制連線有沒有換過
+      std::atomic<std::uint64_t> relayVideoBytes {0};
+      std::atomic<std::uint64_t> relayPictureBytes {0};  // 其中有新畫面的幀（不含 §ENC-DUP 的重複幀）
+      std::atomic<std::uint64_t> relayPictureFrames {0};
+      std::atomic<int> relayFec {0};
+
       // §FRZ-GAP-CLAMP 2026-07-17：同窗口實際送出的 video shard 數。
       // client 的 §FRZ-GAP-FEC synthetic status 在 RTP 佇列重置後可能
       // 虛報數萬 missing（07-17 事故：watchdog reset → frameNumber=1
@@ -965,6 +979,10 @@ namespace stream {
       // 會撕裂 IV / EVP 內部狀態 → 'Failed to verify tag' →
       // session::stop() 誤殺整條串流。
       std::mutex decryptMutex;
+      // §CTRL-REPLAY（R022）：解密成功過的 seq（規則與重現順序在 control_replay_window.h）。每場一份、整場不重設：
+      // client 的 seq 跨 ENet 重連與 QUIC 接著數。兩個都由 decryptMutex 保護
+      ::ctrl_replay::window_t replayWindow;
+      ::ctrl_replay::drop_log_t replayLog;
 
       // §F4 2026-09-23：這個 session 要求的控制迴圈逾時
       // （controlBroadcastThread 每輪 enet_host_service 的等待上限）。
@@ -1144,8 +1162,12 @@ namespace stream {
     bcast_guard::stall_log_t bcastKeyLog;  // 「恢復後要關鍵幀」的 log 限頻（借用同一個彙總）
     std::chrono::steady_clock::time_point bcastStaleUntil {};  // 卡住結束後這段時間內丟掉過舊的幀
     uint32_t bcastStaleDropped = 0;  // 這個 stale 視窗內丟了幾幀（只給 log）
-    // §VIDEO-SEND-DEADLINE（2026-12-06）：2D 單一路徑送出到期限、剩下沒送的幀數（上一行 [VIPLE-BCAST-STALL] 之後；只給 log）
+    // §VIDEO-SEND-DEADLINE（2026-12-06）：單一路徑送出到期限、剩下沒送的幀數（上一行 [VIPLE-BCAST-STALL] 之後；只給 log）
     uint32_t bcastCutFrames = 0;
+    // §VR-SEND-DEADLINE（R022）：VR 的幀被截斷之後由誰要恢復（規則在 bcast_guard.h）。只在 videoBroadcastThread 存取
+    bcast_guard::vr_cut_recovery_t bcastVrCut;
+    // client 最近一次要求恢復（LOSS、RFI、IDR）的時刻（steady µs；0＝沒有過）。收訊息的執行緒寫、videoBroadcastThread 讀
+    std::atomic<long long> clientRecoveryAskUs {0};
     // §K.5 diag：每場一份（原本是整個程式共用的 static，第二場以後看不到 FOUND／NULL）。只在 videoBroadcastThread 存取
     send_deadline::state_log_t k5VideoLog;
 
@@ -1359,6 +1381,11 @@ namespace stream {
       rtsp_stream::launch_session_clear(session_p->launch_session_id);
 
       session_p->control.peer = peer;
+      if (session_p->control.was_connected) {
+        // §INPUT-RECONNECT-RELEASE（SV-R078）：這一場的控制連線是重連的（斷線後接回，或上面的接手）。斷線期間的「放開」
+        // 排在 client 的舊連線裡一起丟掉了，host 上那些鍵會一直按著。新連線的訊息從這裡之後才會進來，順序由輸入佇列保證
+        input::release_lost_inputs(session_p->input);
+      }
 
       // Use the local address from the control connection as the source address
       // for other communications to the client. This is necessary to ensure
@@ -2836,10 +2863,18 @@ namespace stream {
     }
   }
 
+  /// §VR-SEND-DEADLINE：client 要求恢復畫面（LOSS、RFI、IDR 都算）。任何執行緒
+  static void note_client_recovery_ask(session_t *session) {
+    session->clientRecoveryAskUs.store(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+      std::memory_order_relaxed);
+  }
+
   /**
    * @brief 處理一筆 0x5507/09 LOSS（control 執行緒、QUIC IO 執行緒，或 §VR-LINK-CTRL 的連線接收執行緒）。
    */
   static void vr_handle_loss(session_t *session, ::vr::session_state_t &vr_state, const VIPLE_VR_TLV_LOSS &rx) {
+    note_client_recovery_ask(session);
     // §VR-LOSS-SANE（2026-12-05）：掉的幀不可能比已經編到的還新。client 把別的資料當成影像讀出亂數幀號時，會報出幾十億張，
     // 夾成 10 萬張仍然被當成長斷訊、碼率一路砍到底。log 照印 client 送來的原始值
     VIPLE_VR_TLV_LOSS loss = rx;
@@ -4341,7 +4376,8 @@ namespace stream {
                         << '/' << session->video.vrLinkCap.counted() << '/' << session->video.vrLinkCap.clean_s() << '/' << session->video.vrLinkCap.need_s() << 's'
                         << " floor=" << f.floor_kbps()
                         << " state=" << f.state_str()
-                        // block=：擋著回升的原因；沒有被擋但被放慢時是 slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）／slow-over（§VR-ABR-WAN-CEIL2）
+                        // block=：擋著回升的原因（hitch-try＝§VR-ABR-WAN-CLIMB 往上試的途中，碼率固定）；沒有被擋但被放慢時是
+                        // slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）／slow-over（§VR-ABR-WAN-CEIL2）
                         << " block=" << (std::strcmp(f.ramp_block_reason(now), "none") == 0 ? f.ramp_limit_reason(now) : f.ramp_block_reason(now))
                         << " qpGate=" << f.qp_saturated_x100(now) / 100 << '/' << f.qp_trim_x100(now) / 100 << (f.link_roomy(now) ? "(roomy)" : "")
                         << " randomLoss=" << f.random_losses()
@@ -4366,6 +4402,11 @@ namespace stream {
                         // §VR-ABR-WAN-CEIL2：ceilOver＝上界以上現在每秒可以加的 %／最近撐住 60 秒以上的碼率（上界往下修不低於它，0＝沒有）／
                         // 同一個碼率帶累積兩次體感刀、記進上界的次數
                         << (f.remote() ? std::format(" ceilOver={:.2f}%/held{}/feel{}", f.wan_trouble_over_pct(now), f.wan_held(now), f.wan_feel_troubles()) :
+                                         std::string {})
+                        // §VR-ABR-WAN-CLIMB：climb＝次數擋著卻沒有在往上試的原因（block= 是 hitch 時看這裡，意思見 climb_idle_reason）／試過、次數
+                        // 沒有變多的碼率（在它以下次數不擋回升）／記成線路本來就有的每秒次數／上次失敗的碼率@再試到它附近要隔幾秒／通過-失敗的次數
+                        << (f.remote() ? std::format(" climb={}/ok{}/own{:.1f}/fail{}@{}s/{}-{}", f.climb_idle_reason(now), f.climb_ok_kbps(), f.climb_own(now),
+                                                     f.climb_fail_kbps(), f.climb_wait_s(), f.climb_passes(), f.climb_fails()) :
                                          std::string {})
                         // §VR-ABR-WAN-LOSS：沒有排隊證據的降碼最低到哪裡（kbps；後面的 q＝現在有排隊的證據）／已經在保底以下而沒降的次數／
                         // 在保底把缺包記成線路本來就有的次數／確認過送得動的碼率／解碼負載回報因為同時有丟包而不採用的次數
@@ -4590,7 +4631,7 @@ namespace stream {
     }
     std::lock_guard<std::mutex> lk(session->video.abrMutex);
     const int maxBr = session->video.configuredBitrateKbps;
-    if (maxBr <= 0 || !session->video.autoAdjustBitrate) {
+    if (maxBr <= 0 || !session->video.autoAdjustBitrate || session->video.relayRate.active()) {  // §RELAY-WS-RATE：由那邊決定
       return;
     }
     session->video.abrIdrReq++;
@@ -4698,40 +4739,167 @@ namespace stream {
     }
   }
 
-  // §REVIEW-1214 RELAY-WS-RATE：host 自己經 relay 的 WebSocket 送（udp_tunnel_mode=ws，或 UDP 送失敗退回）時把碼率壓到
-  // WebSocket 撐得住的上限（規則與原因見 relay_tunnel_rate.h）。每一輪都檢查：隧道是場次開始後才非同步建好、也可能中途
-  // 退回 WebSocket。沒開自動碼率的場次也壓。呼叫端持有 video.abrMutex（tunnel_mtx 只在 get_tunnel 裡短暫持有）。
+  // §RELAY-WS-RATE：host 或 client 任一段經 relay 的 WebSocket 時，平面場次的碼率照實測調（規則與原因在 relay_tunnel_rate.h）。
+  // 這裡只有接線：開始、每 20 ms 取樣、client 回報的缺包、套用與 log。
   static bool relay_ws_carrier(session_t *session) {
     const auto tun = session->get_tunnel();
     return tun && tun->carrier() == udp_tunnel::Carrier::WS_RELAY;
   }
 
-  static void relay_ws_rate_locked(session_t *session, bool ws) {
-    const int cfg = session->video.configuredBitrateKbps;
-    const int applied = session->video.adaptiveBitrateKbps.load();
-    const int to = relay_tunnel_rate::lower_to_kbps(ws, applied, cfg);
-    if (to <= 0) {
+  /// 把控制器決定的碼率交給編碼器。呼叫端持有 video.abrMutex
+  static void relay_rate_apply_locked(session_t *session) {
+    auto &v = session->video;
+    const int kbps = v.relayRate.kbps();
+    v.targetBitrateKbps.store(kbps);
+    v.adaptiveBitrateKbps.store(kbps);
+    auto ev = session->mail->event<int>(mail::bitrate_change);
+    v.relayRateEvent = ev;
+    ev->raise(kbps);
+  }
+
+  /// 開始（或載體中途變了重新開始）。呼叫端持有 video.abrMutex
+  static void relay_rate_begin_locked(session_t *session, const relay_tunnel_rate::legs_t &legs, std::chrono::steady_clock::time_point now) {
+    auto &v = session->video;
+    int limit = v.configuredBitrateKbps;
+    if (limit <= 0 || !legs.any()) {
       return;
     }
-    session->video.targetBitrateKbps.store(to);
-    session->video.adaptiveBitrateKbps.store(to);
-    session->mail->event<int>(mail::bitrate_change)->raise(to);
-    if (session->video.vrAbrFast) {
-      session->video.vrAbrFast->set_applied_kbps(to, std::chrono::steady_clock::now());
+    if (config::video.max_bitrate > 0) {
+      limit = std::min(limit, config::video.max_bitrate);  // host 自己設的上限
     }
-    BOOST_LOG(info) << "[VIPLE-NAT] host sends over the relay WebSocket: bitrate " << (applied > 0 ? applied : cfg) << " -> " << to
-                    << " kbps (capped while the tunnel carrier is WS)";
+    int start = legs.client_ws && session->config.relayStartKbps > 0 ? session->config.relayStartKbps : relay_tunnel_rate::k_start_kbps;
+    if (const int applied = v.adaptiveBitrateKbps.load(); applied > 0) {
+      start = std::min(start, applied);  // 中途換成 WebSocket：已經更低就從更低的開始
+    }
+    const bool pinned = ::video::bitrate_change_rebuilds_encoder();
+    v.relayRate.begin(legs, {.ceiling_kbps = limit, .start_kbps = start, .fixed = !v.autoAdjustBitrate, .pinned = pinned, .fps = session->config.monitor.framerate}, now);
+    v.relayFec.store((int) v.relayRate.fec(now), std::memory_order_relaxed);
+    const auto tun = session->get_tunnel();
+    v.relayLogAt = now;
+    v.relayLogBytes = tun ? tun->tx_bytes() : 0;
+    relay_rate_apply_locked(session);
+    // 控制迴圈平常 150 ms 一輪，佇列從開始長到丟封包只有 250 ms：這種場次縮短取樣間隔
+    session->control.loopTimeout.store(relay_tunnel_rate::k_tick);
+    BOOST_LOG(info) << "[VIPLE-RELAY-RATE] start: host->relay " << (legs.host_ws ? "WebSocket" : "UDP") << ", relay->client "
+                    << (legs.client_ws ? "WebSocket" : "UDP (or an older client)") << ", " << v.relayRate.kbps() << " kbps, limit "
+                    << limit << " kbps ("
+                    << (pinned              ? "this encoder has to be rebuilt to change the bitrate: staying at the start value" :
+                        v.autoAdjustBitrate ? "adaptive" :
+                                              "fixed bitrate: climbs faster, still drops on congestion")
+                    << ')';
+  }
+
+  /// 控制器有動作就套用並記一行。呼叫端持有 video.abrMutex
+  static void relay_rate_event_locked(session_t *session, relay_tunnel_rate::event_e ev, int before, int lost) {
+    if (ev == relay_tunnel_rate::event_e::none) {
+      return;
+    }
+    const auto &rc = session->video.relayRate;
+    if (rc.kbps() != before) {
+      relay_rate_apply_locked(session);
+    }
+    BOOST_LOG(info) << "[VIPLE-RELAY-RATE] " << relay_tunnel_rate::event_name(ev) << ' ' << before << " -> " << rc.kbps() << " kbps (rtt "
+                    << rc.rtt_base_ms() << '+' << rc.delay_ms() << " ms" << (lost > 0 ? std::format(", client lost {}", lost) : std::string {})
+                    << ", congested at " << rc.point_kbps() << ", limit " << rc.ceiling_kbps() << ')';
+  }
+
+  /// client 回報的缺包交給控制器。回傳 true＝這一場的碼率由它決定，一般的 AIMD 不要再跑。呼叫端持有 video.abrMutex
+  static bool relay_rate_feedback_locked(session_t *session, int lossCount, long long elapsedMs) {
+    auto &rc = session->video.relayRate;
+    if (!rc.active()) {
+      return false;
+    }
+    if (elapsedMs > 0) {
+      const int before = rc.kbps();
+      const auto ev = rc.on_client_loss(lossCount, std::chrono::steady_clock::now());
+      relay_rate_event_locked(session, ev, before, lossCount);
+    }
+    return true;
+  }
+
+  /// 控制迴圈每一輪呼叫（只在控制執行緒：讀 ENet peer）。不經 relay 的場次馬上返回。
+  /// 隧道一場只建一次，載體只會從 UDP 退到 WebSocket、不會換回來（tunnel_session.cpp），所以沒有「停用」這條路
+  static void relay_rate_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    if (session->vr || (config::stream.relay_url.empty() && !session->config.clientRelayWs)) {
+      return;
+    }
+    const auto tun = session->get_tunnel();
+    relay_tunnel_rate::legs_t legs;
+    legs.host_ws = tun && tun->carrier() == udp_tunnel::Carrier::WS_RELAY;
+    legs.client_ws = session->config.clientRelayWs;
+    if (!legs.any()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lk(session->video.abrMutex);
+    auto &v = session->video;
+    auto &rc = v.relayRate;
+    if (!(rc.legs() == legs)) {
+      relay_rate_begin_locked(session, legs, now);  // 隧道比場次晚建好，或 host 的 UDP 送失敗退回 WebSocket
+    }
+    if (session->control.peer != v.relayPeer) {
+      v.relayPeer = session->control.peer;
+      rc.on_new_connection();
+      if (v.relayPeer) {
+        enet_peer_ping_interval(v.relayPeer, relay_tunnel_rate::k_ping_ms);
+      }
+    }
+    // 控制迴圈收到封包就提早醒來（輸入多的時候每秒數百次），取樣間隔照 k_tick
+    if (now - v.relayTickAt < relay_tunnel_rate::k_tick - std::chrono::milliseconds(5)) {
+      return;
+    }
+    v.relayTickAt = now;
+
+    relay_tunnel_rate::sample_t smp;
+    std::size_t queued = 0;
+    if (legs.host_ws) {
+      const auto b = relay::tunnel_backlog();
+      smp.queue_valid = true;
+      smp.oldest_ms = (int) std::chrono::duration_cast<std::chrono::milliseconds>(b.oldest).count();
+      smp.dropped = b.dropped;
+      queued = b.bytes;
+    }
+    smp.tunnel_bytes = tun ? tun->tx_bytes() : 0;
+    smp.video_bytes = v.relayVideoBytes.load(std::memory_order_relaxed);
+    smp.picture_bytes = v.relayPictureBytes.load(std::memory_order_relaxed);
+    smp.picture_frames = v.relayPictureFrames.load(std::memory_order_relaxed);
+    if (v.relayPeer && v.relayPeer->lastReceiveTime != 0) {
+      smp.rtt_valid = true;
+      smp.rtt_ms = (int) v.relayPeer->roundTripTime;
+      smp.rtt_ack = v.relayPeer->lastReceiveTime;
+      smp.rtt_age_ms = (int) (enet_time_get() - v.relayPeer->lastReceiveTime);
+    }
+    const int before = rc.kbps();
+    const auto ev = rc.tick(smp, now);
+    v.relayFec.store((int) rc.fec(now), std::memory_order_relaxed);
+    relay_rate_event_locked(session, ev, before, 0);
+
+    if (const auto span = std::chrono::duration_cast<std::chrono::milliseconds>(now - v.relayLogAt).count(); span >= 10000) {
+      const auto st = rc.take_stats();
+      static constexpr const char *k_fec[] = {"as usual", "1 parity", "off"};
+      BOOST_LOG(info) << "[VIPLE-RELAY-RATE] " << span / 1000 << "s: " << rc.kbps() << " kbps (limit " << rc.ceiling_kbps() << ", congested at "
+                      << rc.point_kbps() << "), encoder used " << st.used_pct << "% ("
+                      << (st.fill_pct > 0 ? std::format("{} new pictures/s at {}% of a frame's share", st.picture_fps, st.fill_pct) : std::string {"no new pictures, or the capture does not timestamp them"})
+                      << ", " << st.light_rounds << " rounds too light to raise), tunnel sent " << (smp.tunnel_bytes - v.relayLogBytes) * 8 / (std::uint64_t) span << " kbps, queue max "
+                      << st.oldest_max_ms << " ms (now " << queued / 1024 << " KB) dropped " << st.host_dropped << ", client lost " << st.client_lost
+                      << ", rtt " << rc.rtt_base_ms() << "+max " << st.delay_max_ms << " ms, cuts " << st.cuts << " (" << st.deep_cuts
+                      << " to the floor), fec " << k_fec[std::clamp((int) rc.fec(now), 0, 2)];
+      v.relayLogAt = now;
+      v.relayLogBytes = smp.tunnel_bytes;
+    }
   }
 
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src) {
     ts_relay_rate_locked(session, false);  // §TS-RELAY-RATE
-    const bool relayWs = relay_ws_carrier(session);  // §REVIEW-1214 RELAY-WS-RATE
-    relay_ws_rate_locked(session, relayWs);
+    if (relay_rate_feedback_locked(session, lossCount, elapsedMs)) {
+      return;  // §RELAY-WS-RATE：固定碼率的場次也是（下面沒開自動碼率就返回）
+    }
     int maxBr = session->video.configuredBitrateKbps;
     if (maxBr <= 0 || !session->video.autoAdjustBitrate) {
       return;
     }
-    maxBr = relay_tunnel_rate::cap_kbps(relayWs, maxBr);  // §REVIEW-1214 RELAY-WS-RATE
+    if (session->vr && relay_ws_carrier(session)) {
+      maxBr = std::min(maxBr, relay_tunnel_rate::k_vr_cap_kbps);  // §RELAY-WS-RATE：VR 不走 relay，這裡只是防線
+    }
     // §TS-RELAY-RATE：VR 在中繼期間的上限（平面與不在中繼上時原樣傳回）
     maxBr = ts_relay_rate::cap_kbps((bool) session->vr, tailscale_path::on_relay(session->tsPathGen), maxBr,
                                     session->video.vrAbrFast ? session->video.vrAbrFast->floor_kbps() : abr_floor_kbps_for(maxBr));
@@ -5058,6 +5226,15 @@ namespace stream {
                         << std::format(", line's own loss={:.2f}%", f.feel_base_pct())
                         // §VR-ABR-WAN-HITCH：每秒要等補包或救不回的幀，降前／降後（−1＝沒有量到）
                         << std::format(", hitches/s before={:.1f} after={:.1f} own={:.1f}", f.hitch_trial_pre(), f.hitch_trial_post(), f.hitch_base());
+      }
+      if (const auto climb = session->video.vrAbrFast->take_climb_event()) {
+        // §VR-ABR-WAN-CLIMB：補包次數擋著回升時往上試的一步有了結果。passed＝次數沒有變多（接著下一步時另有一行 ramp reason=hitch-try）；
+        // more＝次數變多（before 與 after 差不多時是補包量多了 3 個百分點）、lost＝有救不回的幀、queue＝排隊或塞車降碼、cut＝其他
+        // 降碼，都會退回。score＜0＝次數看起來跟碼率無關
+        BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] hitch try " << climb->result << ": " << climb->from_kbps << " -> " << climb->to_kbps
+                        << std::format(" kbps, hitches/s before={:.1f} after={:.1f} score={:.1f}", climb->before, climb->after, climb->score)
+                        << (climb->own ? " (the line's own)" : "")
+                        << (climb->retry_s > 0 ? std::format(", next try near it in {} s", climb->retry_s) : std::string {});
       }
       if (fastTarget.has_value()) {
         target = *fastTarget;
@@ -6122,6 +6299,7 @@ namespace stream {
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
+      note_client_recovery_ask(session);
       abr_on_idr_request(session, "enet");  // §P2：壅塞中的 IDR 請求先降碼，下面那張 IDR 用降過的碼率編
       session->video.idr_events->raise(true);
     });
@@ -6472,6 +6650,7 @@ namespace stream {
       // 審查 11-20 第三輪 C05：開了 RFI 的 client（HEVC／AV1 的硬體解碼，Windows 2D 的預設組合）掉包時只送這一則、不送
       // IDX_REQUEST_IDR_FRAME，一樣代表「畫面已經壞掉」。§P2 的壅塞中緊急降碼也要看到它；內部已經擋掉 VR、沒開自動碼率、
       // L0／L1、RTT 不夠長、排空中與 3 秒冷卻，乾淨網路上行為不變。（RFI 做不到退回的 IDR 仍不經 L3 的長間隔，那在 video.cpp）
+      note_client_recovery_ask(session);
       abr_on_idr_request(session, "rfi");
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
@@ -6547,14 +6726,27 @@ namespace stream {
       std::string_view tagged_cipher {(char *) header->payload(), (size_t) tagged_cipher_length};
 
       std::vector<uint8_t> plaintext;
-      bool decryptFailed;
+      bool decryptFailed = false;
+      // §CTRL-REPLAY（R022）：同一段密文再送一次 GCM 照樣驗得過，所以記住解密成功過的 seq，看過的與比視窗還舊的丟掉
+      //（亂序照收：ENet 各 channel、QUIC 的輸入 flow、重傳都會晚到）。只對 V2 加密做：舊式加密只有 seq 的低 8 位元進 IV，
+      // 高位元可以亂改，視窗會被推走。只丟這一則、不收場次——否則重放一則就能結束整場串流。
+      const bool replayGuard = (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) != 0;
+      auto replay = ::ctrl_replay::verdict_e::fresh;
+      ::ctrl_replay::drop_report_t replayDrop;
+      std::uint32_t replayNewest = 0;
       {
-        // §REVIEW-1215 R022：已知 同場內擷取的 IDX_ENCRYPTED 可用相同 seq 重放；不修的根因 金鑰每場不同、影響僅同場重複輸入，且上游協定無序號規則，加視窗要處理 ENet／QUIC 亂序（做錯會丟正常輸入），需協定層決定。
         // §S11-DECRYPT-LOCK-FIX (review batch 2)：序列化 ENet / QUIC 兩條
         // 路徑的 control 解密。GCM 的 IV 完全由 packet seq 決定（per-packet
         // 獨立），序列化即正確、無順序問題；鎖只包 IV 構造 + decrypt，
         // 後續 dispatch（input::passthrough / server->call）在鎖外。
         std::lock_guard<std::mutex> lk(session->control.decryptMutex);
+        if (replayGuard) {
+          replay = session->control.replayWindow.check(seq);
+          if (replay != ::ctrl_replay::verdict_e::fresh) {
+            replayDrop = session->control.replayLog.note(std::chrono::steady_clock::now());
+            replayNewest = session->control.replayWindow.newest();
+          }
+        }
         auto &cipher = session->control.cipher;
         auto &iv = session->control.incoming_iv;
         if (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) {
@@ -6577,7 +6769,23 @@ namespace stream {
           iv[0] = (std::uint8_t) seq;
         }
 
-        decryptFailed = cipher.decrypt(tagged_cipher, plaintext, &iv) != 0;
+        if (replay == ::ctrl_replay::verdict_e::fresh) {
+          decryptFailed = cipher.decrypt(tagged_cipher, plaintext, &iv) != 0;
+          if (replayGuard && !decryptFailed) {
+            session->control.replayWindow.mark(seq);  // 驗過才記：沒有金鑰的人推不動視窗
+          }
+        }
+      }
+      if (replay != ::ctrl_replay::verdict_e::fresh) {
+        if (replayDrop.log) {
+          BOOST_LOG(warning) << "[VIPLE-CTRL-REPLAY] dropped "sv << replayDrop.count
+                             << " control packet(s) since the last line: "sv << ::ctrl_replay::name(replay)
+                             << " seq="sv << seq << " newest="sv << replayNewest
+                             << " via="sv << (t_ctrl_via_quic ? "quic"sv : "enet"sv)
+                             << " total="sv << replayDrop.total
+                             << " id="sv << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str());
+        }
+        return;
       }
       if (decryptFailed) {
         // something went wrong :(
@@ -6620,7 +6828,7 @@ namespace stream {
         }
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
         note_input_arrival();  // §LAT-2D
-        input::passthrough(session->input, std::move(plaintext));
+        input::passthrough(session->input, std::move(plaintext), t_ctrl_via_quic);
       } else {
         server->call(type, session, next_payload, true);
       }
@@ -6873,6 +7081,7 @@ namespace stream {
           // §BCAST-GUARD：沒有多連線的 2D 場次也進來（只看影像執行緒的送出卡住；沒卡過就是兩個原子讀取後返回）
           if (!session->vr) {
             abr_local_tick(session, now);
+            relay_rate_tick(session, now);  // §RELAY-WS-RATE
           }
 
           // §F4：只計入沒被移除的 session（STOPPING 的已在上面 continue）。
@@ -7104,6 +7313,7 @@ namespace stream {
         BOOST_LOG(info)
             << "[VIPLE-MPQUIC] §Q-IDR-VIA-QUIC: received IDR "
             << "request from client via QUIC stream #0";
+        note_client_recovery_ask(session);
         abr_on_idr_request(session, "quic");  // §P2（這裡握著 gate->mtx，鎖序 gate→abr 與下面的 FEC status 分支相同）
         session->video.idr_events->raise(true);
       }
@@ -7747,6 +7957,17 @@ namespace stream {
       // VipleStream: use adaptive FEC if active, otherwise config default
       auto fecPercentage = session->video.adaptiveFecPercentage.load();
       if (fecPercentage == 0) fecPercentage = config::stream.fec_percentage;
+      // §RELAY-WS-RATE：WebSocket（TCP）那一段不會掉單一封包，parity 只是佔頻寬（低碼率時佔一半）。怎麼送由控制器決定
+      int minFecPackets = session->config.minRequiredFecPackets;
+      if (const int mode = session->video.relayFec.load(std::memory_order_relaxed); mode != (int) relay_tunnel_rate::fec_e::unchanged) {
+        fecPercentage = mode == (int) relay_tunnel_rate::fec_e::off ? 0 : config::stream.fec_percentage;
+        minFecPackets = std::min(minFecPackets, 1);
+      }
+      session->video.relayVideoBytes.fetch_add(payload.size(), std::memory_order_relaxed);
+      if (packet->frame_timestamp) {  // 重複幀沒有時間戳（下面送出時才補上）
+        session->video.relayPictureBytes.fetch_add(payload.size(), std::memory_order_relaxed);
+        session->video.relayPictureFrames.fetch_add(1, std::memory_order_relaxed);
+      }
 
       // VipleStream 2.0 §VR：M1a 的 VR 視訊強制走 RTP/UDP（docs/vr_architecture.md §3.5；
       // QUIC 只當 control／tracking 的 fallback）。下面的 QUIC FEC clamp 與 use_quic 都要
@@ -8093,9 +8314,9 @@ namespace stream {
         long long frameStallMs = 0;
         // §VIDEO-SEND-DEADLINE（2026-12-06）：單一路徑送出有期限——這一幀等送出緩衝的總時間
         // 上限 max(100 ms, 約 2 個幀週期)（規則在 send_deadline.h）。用完就不送這一幀剩下的部分、之後要關鍵幀。
-        // §REVIEW-1215 R022：不修——VR 的退路維持不限期（核對結果：既有決策）；套用期限會讓 VR 在出口卡住時截斷影像幀，而 VR 這條路
-        // 截斷後不會要關鍵幀（下面的 on_frame_sent 只給平面串流），畫面會壞到 client 自己發現為止。要改得連同關鍵幀規則一起設計並實測。
-        ::send_deadline::frame_budget_t sendBudget(::send_deadline::frame_budget(session->config.monitor.framerate), !session->vr);
+        // §VR-SEND-DEADLINE（R022）：VR 的退路也一樣有期限（原本不限期，出口塞住時卡住所有場次共用的這條執行緒、收場等不到它）。
+        // VR 截斷之後的恢復主要靠 client 回報，主機只保底（bcast_guard.h 的 vr_cut_recovery_t）
+        ::send_deadline::frame_budget_t sendBudget(::send_deadline::frame_budget(session->config.monitor.framerate));
 
         // Pre-resolve tunnel ports (constant for this session)
         const uint16_t tunnel_video_server_port = use_tunnel ? net::map_port(VIDEO_STREAM_PORT) : 0;
@@ -8146,7 +8367,7 @@ namespace stream {
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
           // §PERF-R3（2026-11-26）：拿參考（本執行緒重複使用的緩衝），只在這一個 block 的送出期間使用，下一次 encode() 前就用完
-          auto &shards = fec::encode(fecEncoder, current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          auto &shards = fec::encode(fecEncoder, current_payload, blocksize, fecPercentage, minFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto videoPeer = peer_snapshot(session, socket_e::video);
@@ -8342,7 +8563,7 @@ namespace stream {
                 session->video.bcastSendSinceUs.store(
                   std::max<long long>(1, std::chrono::duration_cast<std::chrono::microseconds>(sendT0.time_since_epoch()).count()),
                   std::memory_order_relaxed);
-                // §VIDEO-SEND-DEADLINE：socket 是非阻塞的（start_broadcast），等多久由期限決定（VR 不限期）
+                // §VIDEO-SEND-DEADLINE：socket 是非阻塞的（start_broadcast），等多久由期限決定
                 const auto sendDeadline = sendBudget.deadline(sendT0);
                 auto sendResult = platf::send_batch_until(batch_info, sendDeadline);
                 if (sendResult == platf::send_wait_e::failed) {
@@ -8440,7 +8661,11 @@ namespace stream {
               if (session->bcastCutFrames < UINT32_MAX) {
                 ++session->bcastCutFrames;
               }
-              session->bcastKey.mark();
+              if (session->vr) {
+                session->bcastVrCut.note_cut(doneNow);
+              } else {
+                session->bcastKey.mark();
+              }
             }
             if (const auto r = session->bcastStallLog.note(frameStallMs, doneNow); r.log) {
               BOOST_LOG(warning) << "[VIPLE-BCAST-STALL] video send on the single path blocked " << r.max_ms << " ms (" << r.count
@@ -8448,8 +8673,8 @@ namespace stream {
                                  << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat")
                                  << "): local egress cannot drain"
                                  << (session->vr ? "" : ", reported to bitrate control, frames queued > 300 ms dropped for 1 s")
-                                 << (session->vr ? "" : "; " + std::to_string(session->bcastCutFrames) + " frame(s) cut at the send deadline (" +
-                                                          std::to_string(::send_deadline::frame_budget(session->config.monitor.framerate).count()) + " ms/frame)");
+                                 << "; " << session->bcastCutFrames << " frame(s) cut at the send deadline ("
+                                 << ::send_deadline::frame_budget(session->config.monitor.framerate).count() << " ms/frame)";
               session->bcastCutFrames = 0;
             }
             long long prev = session->video.bcastStallMs.load(std::memory_order_relaxed);
@@ -8473,9 +8698,17 @@ namespace stream {
             if (const auto r = session->bcastStallLog.flush(doneNow); r.log) {
               BOOST_LOG(info) << "[VIPLE-BCAST-STALL] send unblocked: " << r.count << " stall(s) >= " << ::bcast_guard::k_stall.count()
                               << " ms since the last line, longest " << r.max_ms << " ms ("
-                              << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat") << ")"
-                              << (session->vr ? "" : "; " + std::to_string(session->bcastCutFrames) + " frame(s) cut at the send deadline");
+                              << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat") << "); "
+                              << session->bcastCutFrames << " frame(s) cut at the send deadline";
               session->bcastCutFrames = 0;
+            }
+            if (session->vr && session->bcastVrCut.pending()) {
+              const auto asked_at = std::chrono::steady_clock::time_point {std::chrono::microseconds {session->clientRecoveryAskUs.load(std::memory_order_relaxed)}};
+              if (session->bcastVrCut.on_frame_sent(packet->is_idr(), asked_at, doneNow)) {
+                session->video.idr_events->raise(true);
+                BOOST_LOG(info) << "[VIPLE-BCAST-STALL] vr: the client has not asked for a recovery within " << ::bcast_guard::k_vr_recovery_wait.count()
+                                << " ms after frames were cut; keyframe requested (frame " << packet->frame_index() << ")";
+              }
             }
             if (!session->vr && session->bcastKey.on_frame_sent(packet->is_idr(), doneNow)) {
               session->video.idr_events->raise(true);
@@ -9362,10 +9595,12 @@ namespace stream {
       session.audioThread.join();
       // §REVIEW-1213 H9：影像／音訊執行緒都結束，不會再有這一場的新封包；撤除廣播閘門並等廣播執行緒手上那一包做完。
       // 之後佇列裡剩下的這一場封包都會被丟掉，不再碰 session_t。等待有上限（整個 join 有 10 秒看門狗）。
-      // §REVIEW-1215 R022：不修——VR 單一路徑的送出不限期（見 videoBroadcastThread 的 frame_budget），出口卡住超過 3 秒時
-      // 這裡逾時仍繼續，是 §REVIEW-1213 H9 的既有取捨。
-      if (!g_bcastGates.close(&session, 3s)) {
-        BOOST_LOG(warning) << "[VIPLE-BCAST-GATE] a broadcast thread was still sending a packet of this session after 3 s; continuing"sv;
+      // §BCAST-KEEPALIVE（R022、R086）：單一路徑的送出都有期限（VR 也是），正常等不到 3 秒。真的逾時（卡在隧道、log 的磁碟…）
+      // 照樣往下收，但場次物件改由閘門持有到那一包做完，不會一收完就釋放（重現順序在 bcast_session_gate.h）。
+      const bool bcast_done = g_bcastGates.close(&session, 3s, session.weak_from_this().lock());
+      if (!bcast_done) {
+        BOOST_LOG(warning) << "[VIPLE-BCAST-GATE] a broadcast thread was still sending a packet of this session after 3 s; "
+                              "continuing, the session object is kept until that packet is done"sv;
       }
       // §VR-MULTILINK：影像與音訊執行緒（唯一的送出來源）都結束之後，才停掉各連線的執行緒
       if (session.vrLinks) {
@@ -9491,6 +9726,16 @@ namespace stream {
           dead = std::move(session.tunnel);
         }
         dead.reset();  // 在鎖外解構（stop() 會碰 relay 的鎖）
+      }
+
+      if (!bcast_done && session.broadcast_ref) {
+        // §BCAST-KEEPALIVE：這個場次物件之後可能在廣播執行緒上解構。broadcast 的參照不能留到那時候——它若是最後一個，
+        // 就會在廣播執行緒上 end_broadcast()，等於自己 join 自己。在這裡放掉：還有別場就只是減計數；是最後一場就由這條
+        // 執行緒等廣播執行緒結束。那段等待原本是呼叫端放掉最後一個參照時做的，不在上面的 10 秒看門狗之內，所以先解除——
+        // 不然出口一直不通時（例如隧道的送出還沒有期限），會從慢慢收完變成整個服務被看門狗結束
+        task_pool.cancel(force_kill);
+        fg.disable();  // 工作是用位址認的，取消過的不可以再取消一次（位址可能已經給了別的延遲工作）
+        session.broadcast_ref.release();
       }
 
       // If this is the last session, invoke the platform callbacks
@@ -9788,6 +10033,17 @@ namespace stream {
           BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] client asked for a fixed bitrate; enabling adaptive bitrate for VR (vr_abr_fast)";
           session.video.autoAdjustBitrate = true;
         }
+      }
+
+      // §RELAY-WS-RATE：經 relay 的 WebSocket 就從低碼率起跑（隧道多半在上面的 maybe_start_tunnel 就建好了；晚到的由控制迴圈接手）。
+      // 編碼器照起跑值還是照上限建立由 video.cpp 決定（startKbps 的說明）
+      if (!session.vr) {
+        std::lock_guard<std::mutex> lk(session.video.abrMutex);
+        relay_tunnel_rate::legs_t legs;
+        legs.host_ws = relay_ws_carrier(&session);
+        legs.client_ws = session.config.clientRelayWs;
+        relay_rate_begin_locked(&session, legs, std::chrono::steady_clock::now());
+        session.config.monitor.startKbps = session.video.relayRate.active() ? session.video.relayRate.kbps() : 0;
       }
 
       // §STREAM-ID：先寫開始時刻，再放進控制迴圈（mutex 發布給控制執行緒）。第一筆 alive 在 60 秒。

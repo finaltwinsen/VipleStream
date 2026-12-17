@@ -185,7 +185,11 @@ public:
     int getOriginalFps() const { return m_OriginalFps; }
 
     // VipleStream §ABR: expose stream config for overlay
-    int getConfiguredBitrateKbps() const { return m_StreamConfig.bitrate; }
+    // §RELAY-WS-RATE：經中繼的 WebSocket 時 bitrate 只是起跑值，疊層要顯示使用者設定的碼率
+    int getConfiguredBitrateKbps() const
+    {
+        return m_StreamConfig.tunnelMaxBitrateKbps > 0 ? m_StreamConfig.tunnelMaxBitrateKbps : m_StreamConfig.bitrate;
+    }
     bool getAutoAdjustBitrate() const { return m_StreamConfig.autoAdjustBitrate != 0; }
 
     void flushWindowEvents();
@@ -526,8 +530,8 @@ private:
     bool m_BitrateFollowsDefault = false;  // 一場判定一次：碼率跟著預設值（使用者沒自訂、CLI 沒帶 --bitrate）
     bool m_BitrateYuv444 = false;          // 預設碼率要不要算 4:4:4（這一場談不到 4:4:4 時改 false）
     bool m_BitrateFruc = false;            // 預設碼率要不要算補幀（initialize 的補幀分支定案；VR／4:4:4 全幀／補幀關閉＝false）
-    int m_BitrateCapKbps = 0;              // 傳輸上限（WS 隧道），0＝沒有
-    int m_BitrateVrKbps = 0;               // PCVR 自己決定的碼率（>0 時不重算，只套上限；晚退回平面也沿用）
+    bool m_RelayOverWebSocket = false;     // §RELAY-WS-RATE：這一場 client 到中繼走 WebSocket（送起跑值＋上限）
+    int m_BitrateVrKbps = 0;               // PCVR 自己決定的碼率（>0 時不重算；晚退回平面也沿用）
 
     // §M.2: 使用者確認接管被他人佔用的 session
     bool m_Takeover;

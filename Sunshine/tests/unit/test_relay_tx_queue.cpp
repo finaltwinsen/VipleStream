@@ -121,6 +121,52 @@ namespace {
     EXPECT_EQ(q.bytes(), 0u);
   }
 
+  // §RELAY-WS-RATE：碼率控制看的積壓。送出執行緒卡在 send 裡時，取出去的那一批也要算（佇列本身可能是空的）
+  TEST(RelayTxQueue, BacklogIncludesTheBatchBeingSent) {
+    relay_txq::limits_t lim;
+    lim.max_batch_bytes = 3000;
+    relay_txq::queue_t q(lim);
+    const auto t0 = clock::now();
+    EXPECT_EQ(q.backlog(t0).bytes, 0u);
+    EXPECT_EQ(q.backlog(t0).oldest, clock::duration::zero());
+    const auto b = bytes(1400, 1);
+    for (int i = 0; i < 4; ++i) {
+      q.push(b.data(), b.size(), t0 + milliseconds(i * 10));
+    }
+    EXPECT_EQ(q.backlog(t0 + milliseconds(50)).bytes, 5600u);
+    EXPECT_EQ(q.backlog(t0 + milliseconds(50)).oldest, milliseconds(50));
+
+    std::vector<relay_txq::item_t> out;
+    EXPECT_EQ(q.take(t0 + milliseconds(50), out), 2u);
+    // 卡在 send 裡：等待時間繼續長
+    EXPECT_EQ(q.backlog(t0 + milliseconds(120)).bytes, 5600u);
+    EXPECT_EQ(q.backlog(t0 + milliseconds(120)).oldest, milliseconds(120));
+    q.recycle(out);
+    // 送完了：剩佇列裡的兩個，最舊的是 t0+20
+    EXPECT_EQ(q.backlog(t0 + milliseconds(120)).bytes, 2800u);
+    EXPECT_EQ(q.backlog(t0 + milliseconds(120)).oldest, milliseconds(100));
+    EXPECT_EQ(q.backlog(t0).oldest, clock::duration::zero());  // 入列時刻比取樣還新（不同執行緒取的時刻）
+  }
+
+  TEST(RelayTxQueue, BacklogCountsCongestionDropsOnly) {
+    relay_txq::limits_t lim;
+    lim.max_bytes = 1000;
+    lim.max_age = milliseconds(250);
+    relay_txq::queue_t q(lim);
+    const auto t0 = clock::now();
+    const auto b = bytes(600, 1);
+    q.push(b.data(), b.size(), t0);
+    q.push(b.data(), b.size(), t0);  // 滿了
+    EXPECT_EQ(q.backlog(t0).dropped, 1u);
+    std::vector<relay_txq::item_t> out;
+    EXPECT_EQ(q.take(t0 + milliseconds(300), out), 0u);  // 排太久
+    EXPECT_EQ(q.backlog(t0).dropped, 2u);
+    EXPECT_EQ(q.backlog(t0 + milliseconds(400)).oldest, clock::duration::zero());  // 沒有東西在送
+    q.push(b.data(), b.size(), t0);
+    q.clear();  // 斷線清掉的不算塞車
+    EXPECT_EQ(q.backlog(t0).dropped, 2u);
+  }
+
   // 原本的問題：三條執行緒（影像、音訊、控制）同時送，搶不到送出鎖就丟。佇列版本在沒有真的塞住時一個都不能丟，
   // 而且同一條執行緒送的順序要保持。
   TEST(RelayTxQueue, ConcurrentProducersLoseNothing) {

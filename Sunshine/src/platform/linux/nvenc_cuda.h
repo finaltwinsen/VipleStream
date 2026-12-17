@@ -30,6 +30,7 @@
 // vr::compat 定義成 platf::linux_vr::vr::compat；#pragma once 之後讓 vr_compat_host.h
 // 找不到全域的 thumb_t／consist_status_e。暫時移到 namespace 外（內容未改）。
 #include "src/vr/vr_dual_consist.h"
+#include "src/vr/vr_dual_tiles.h"  // §VR-SINGLE-TILES：eye_spans_t（只依賴標準函式庫與 VipleVr.h）
 
 namespace platf::linux_vr {
 
@@ -266,6 +267,16 @@ namespace platf::linux_vr {
     // 分塊時的 convert_slot：org＝注視點那塊的左上角（算圖座標）。沒設分塊時等同 convert_slot。
     // consist_seq 非 0 時，這一張轉完順便抓兩眼一致性縮圖（同一個序號兩眼都要取）。
     ConvertResult convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out = nullptr, uint64_t consist_seq = 0);
+
+    // §VR-SINGLE-TILES（2026-12-17）：單卡一個編碼器編整張分塊。編碼尺寸必須是 (2·tile_w)×(2·tile_h)、tile_w 與 tile_h 都是偶數：
+    // 上排左右眼的全視野、下排左右眼的注視點（四塊照 vr/vr_dual_tiles.h 的 packed_blits）。open() 之後呼叫，import_ring／
+    // release_ring 不會清掉；tile_w=0 取消。舊 PTX 沒有 bgra_to_nv12_tile_v2 時回 false。
+    // 跟 set_tiles()（一卡一眼，每個編碼器只編一隻眼）二選一，後設的那個生效。
+    bool set_packed_tiles(uint32_t tile_w, uint32_t tile_h, uint32_t render_w, uint32_t render_h);
+
+    // 設了 set_packed_tiles() 之後的 convert_slot：一次把兩眼的四塊都轉進同一張 NV12 並同步。
+    // spans＝兩眼在來源影像裡的範圍（每次帶，因為換擷取環時會變）；org＝兩眼注視點那塊的左上角（算圖座標）。
+    ConvertResult convert_slot_packed_tiles(int slot, const ::vr::dual_tiles::eye_spans_t &spans, const int org[2][2], TileCrop crop_out[2] = nullptr);
 
     // §VR-DUAL-PIPE（2026-12-09）：多一塊 NV12（各自向 NVENC 註冊），讓「轉下一張」跟「編這一張」可以同時進行。
     // 開啟之後：convert_slot*() 寫後面那塊，encode_copied()／fill_nv12() 用前面那塊，swap_nv12() 交換兩塊。

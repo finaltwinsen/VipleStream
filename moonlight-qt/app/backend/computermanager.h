@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvcomputer.h"
+#include "taskgate.h"
 #include "settings/streamingpreferences.h"
 #include "settings/compatfetcher.h"
 
@@ -20,6 +21,7 @@
 #include <QWaitCondition>
 
 #include <atomic>
+#include <memory>
 
 class ComputerManager;
 
@@ -250,6 +252,9 @@ public:
 
     void addNewHost(NvAddress address, bool mdns, QString name = QString(), NvAddress mdnsIpv6Address = NvAddress());
 
+    // §CM-TASK-GATE：等 mDNS 找到的主機處理完，最多等 timeoutMs。main() 在 app.exec() 之後呼叫，理由寫在那裡
+    static void waitForMdnsTasks(int timeoutMs);
+
     QString generatePinString();
 
     // §REVIEW-1213 U401#1：token 原樣帶回 pairingCompleted，讓 GUI 分得出是哪一次配對的結果
@@ -337,6 +342,10 @@ private:
     QMap<QString, NvComputer*> m_KnownHosts;
     QVector<NvComputer*> m_DeletedHosts;  // §REVIEW-1213 H8：已刪除、等解構才釋放（m_Lock 保護）
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
+    // §CM-TASK-GATE：已刪除的主機留下的輪詢 entry（m_Lock 保護）。DeferredHostDeletionTask 開始時領走；解構時還沒被領走的由解構子收
+    QVector<ComputerPollingEntry*> m_DeletedPollEntries;
+    // §CM-TASK-GATE：執行緒池上的工作碰這個物件、或碰它管的 NvComputer 之前都要先過這道門，規則見 taskgate.h
+    const std::shared_ptr<TaskGate> m_TaskGate = std::make_shared<TaskGate>();
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;
     QMdnsEngine::Browser* m_MdnsBrowser;

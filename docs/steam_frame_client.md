@@ -391,7 +391,7 @@ bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --extract <目錄>  # 只解�
 
 `.run` 是一段 bash 標頭、一行標記、再接 tar.gz（裡面是 `install-steamframe.sh` 與該版 `.flatpak`）。執行時先用標頭裡建置時算好的 sha256 核對標記之後的 payload，不符就中止；通過才解到暫存目錄，呼叫裡面的安裝腳本，並把解出來的 `.flatpak` 接在參數後面。結束碼跟安裝腳本一樣。只用 bash、coreutils、tar、sha256sum（頭盔上沒有 makeself）。
 
-**備援（2.0.2 起的兩個檔）**：release 仍附 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 與安裝腳本。安裝腳本的正規名是 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`（repo 裡的 `install-steamframe.sh` 改名）。已安裝的自動更新先找正規名 `.run`，沒有才找舊名 `.run`；兩個都沒有才退回下載這兩個檔，安裝腳本同樣先正規名。手動：
+**備援（2.0.2 起的兩個檔）**：release 仍附 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 與安裝腳本。安裝腳本的檔名是 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`（repo 裡的 `install-steamframe.sh` 改名）。已安裝的自動更新先找 `.run`，沒有才退回下載這兩個檔。手動：
 
 ```bash
 bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh [VipleStream-Client-X.Y.Z-linux-arm64.flatpak]
@@ -399,7 +399,7 @@ bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh [VipleStream-Client-X.Y
 
 沒給 bundle 時，腳本在自己旁邊與目前目錄找版號最新的 `.flatpak`。
 
-頭盔上的 `viplestream-update.timer`（開機 10 分鐘後、之後每 6 小時）看到新版時：先找正規名 `.run`，沒有才找舊名 `.run`；有就只下載那個檔、用 GitHub 的 sha256 驗證，在 VipleStream 沒開著時執行 `bash <下載的 .run>`（`--no-steam` 看 `~/.local/share/viplestream-frame/no-steam`）。兩個 `.run` 都沒有才下載上面兩個檔。設定頁「App updates」的 `updatemode`：0 不檢查、1 只通知、2 才安裝（預設 2）。
+頭盔上的 `viplestream-update.timer`（開機 10 分鐘後、之後每 6 小時）看到新版時：有 `.run` 就只下載那個檔、用 GitHub 的 sha256 驗證，在 VipleStream 沒開著時執行 `bash <下載的 .run>`（`--no-steam` 看 `~/.local/share/viplestream-frame/no-steam`）。沒有 `.run` 才下載上面兩個檔。設定頁「App updates」的 `updatemode`：0 不檢查、1 只通知、2 才安裝（預設 2）。
 
 開發時可把 release JSON 換成自己的網址（只這次、不讀環境變數；`updatemode` 仍是 0 就不會打網路）。只接受 `http://127.0.0.1`、`http://localhost` 或 `https`：
 
@@ -3138,6 +3138,11 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
   `/viple/media/opstatus?id=`、`/viple/media/opcancel?id=`，只有配對過的 client 憑證進得來；
   路徑正規化後確認還在分享資料夾之內。檔案每次最多回 8 MB 的 206 範圍（SimpleWeb 會把整個回應先放進記憶體），FFmpeg
   讀完一段會在同一條連線要下一段。頭盔端用配對憑證開這個網址（寫在 app 自己的快取資料夾，播完刪掉）。
+  反過來也驗主機（§VR-PLAYER-PIN，2.1.28 起；之前完全不驗）：FFmpeg 的 `ca_file` 只放配對時存下來的那張主機憑證、
+  `verifyhost` 填憑證自己的名稱，沒有那把私鑰的機器連不上。憑證來自存檔的主機清單（位址比對）與端點記錄
+  （`player/certpins/`，瀏覽或開播時更新），兩邊都沒有就不連；一次只給 FFmpeg 一張，因為主機憑證的主旨都一樣，OpenSSL 遇到
+  兩張只拿第一張去驗。使用者自己換過主機憑證、FFmpeg 又驗不了的（Quest 的 OpenSSL 不收別人簽發的）照舊不驗，
+  log 寫 `[VIPLE-PLAYER-PIN] the PC is NOT verified`。測試：`moonlight-qt/tests/player_pin/run.sh`（GnuTLS、OpenSSL 各一次）。
   網路斷一下（頭盔 Wi-Fi 換基地台實測斷 13 秒）時，播放器每秒重開這一段、最多 30 秒（log `lost the PC's shared folder`／
   `reconnected`）。server 端：`nvhttp.h` 的 `~SunshineHTTPS()` 原本做阻塞式 TLS shutdown，等對方回 close_notify；對方無聲消失
   （沒有 FIN、沒有 RST）時會在 HTTPS 唯一的 io 執行緒永遠等下去，47984 上所有請求都不再回應（2026-10-20 本機實測、host 重現）。

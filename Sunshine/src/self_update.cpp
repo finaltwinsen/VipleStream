@@ -109,8 +109,7 @@ namespace self_update {
     }
 #endif
 
-    // 還沒看到 asset 名單時的預期檔名（正規名）。Windows 在名單裡沒有正規名時，
-    // apply_asset_fields 才改用舊的 .zip，並把下面組出來的網址一起換掉。
+    // 還沒看到 asset 名單時的預期檔名。
     // Linux 可攜版預期 .tar.zst；dpkg 安裝仍預期 .deb。兩種檔名不互相回退。
     std::string asset_name_for(const std::string &version) {
 #ifdef _WIN32
@@ -675,7 +674,6 @@ namespace self_update {
         if (!name.empty()) names.push_back(name);
       }
 #ifdef _WIN32
-      // Windows 先正規名 …-windows-x64.zip，名單裡沒有才用舊的 .zip。
       const std::string chosen = choose_server_asset_name(true, rel.version, names);
 #else
       // 可攜版只認 .tar.zst，dpkg 安裝只認 .deb，不互相回退。
@@ -2256,8 +2254,8 @@ catch {
     const auto cmp = compare_versions(cur, latest->version);
     std::cout << "current " << cur << "; latest " << latest->version << " (" << latest->page_url << ")" << std::endl;
     if (cmp && *cmp < 0) {
-      // 檔名過渡期：query_latest 只知道版號，網址是用「預期檔名」組的，release 實際放的可能是另一個名字。
-      // 印之前先看 asset 名單（查不到就照印預期網址，這裡只是顯示，真正安裝時會再查一次）。
+      // query_latest 只知道版號，網址是用預期檔名組的。印之前先看 asset 名單，用 GitHub 回報的下載網址
+      // （查不到就照印預期網址，這裡只是顯示，真正安裝時會再查一次）。
       if (base.empty()) {
         std::string detail_err;
         fetch_asset_details(*latest, &detail_err);

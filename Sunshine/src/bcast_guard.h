@@ -13,6 +13,7 @@
  *   2. stall_log_t：單次送出超過 k_stall 的彙總與限頻（[VIPLE-BCAST-STALL]）。
  *   3. keyframe_gate_t：丟過幀（或送出卡過）之後，下一個真的送出去的非 IDR 幀要一次關鍵幀，限頻。
  *   4. ctrl_loss_grace_t（§CTRL-PING-GRACE）：控制連線逾時時，client 的 PING 還在進來就保留場次一段有上限的時間。
+ *   5. vr_cut_recovery_t（§VR-SEND-DEADLINE）：VR 場次的幀在單一路徑上到期限被截斷之後，恢復由誰要、什麼時候要。
  */
 #pragma once
 
@@ -50,6 +51,9 @@ namespace bcast_guard {
   constexpr std::chrono::milliseconds k_max_frame_age {300};
   /// 只在卡住結束後這段時間內做上面的年齡檢查：平常不看年齡，避免擷取時戳的換算偏差把正常的幀全丟掉
   constexpr std::chrono::milliseconds k_stale_window {1000};
+  /// §VR-SEND-DEADLINE：截斷之後第一張送得出去的幀起，等 client 自己要求恢復等這麼久，等不到主機才要一張 IDR。
+  /// client 要等那一張幀到了才看得出前面少了東西，而它前面還排著送出緩衝裡最多 1 MB 的舊資料（10 Mbps 時約 0.8 秒）
+  constexpr std::chrono::milliseconds k_vr_recovery_wait {1000};
 
   enum class route_e {
     links,  ///< 走多連線
@@ -311,6 +315,65 @@ namespace bcast_guard {
     bool pending_ = false;
     bool raised_ = false;
     steady::time_point last_raise_ {};
+  };
+
+  /**
+   * @brief §VR-SEND-DEADLINE（R022）：VR 的幀在單一路徑上被截斷之後的關鍵幀規則。影像執行緒用；不是執行緒安全的。
+   *
+   * 對 client 來說，截斷的幀就是一張掉了尾巴的幀，和網路掉包一樣：下一張幀一到，depacketizer 就回報 LOSS（或要 RFI／IDR），
+   * 主機照既有的規則開恢復波、作廢參考或送 IDR（vr_session.h 的 on_loss、video.cpp 的冷卻）。所以主要靠 client，
+   * 主機不像 2D 那樣搶先要：
+   *   - 搶先開的恢復波幫不上忙。REFRESH_START 走控制連線，影像還排在送出緩衝裡；它先到的話 client 還不知道掉了東西，
+   *     會當成過期丟掉，之後再回報時那一波可能已經過去了，反而多等一輪；
+   *   - 出口還塞著就要 IDR，IDR 自己也會被截斷。
+   * 主機只保底：截斷之後第一張送得出去的幀起 k_vr_recovery_wait 內，client 一次恢復都沒有要過（回報掉了、或 client 沒發現），
+   * 就要一張 IDR——client 收到 IDR 就算恢復，不需要 REFRESH_START。畫面最多壞這麼久，不會壞到 client 自己發現為止。
+   */
+  class vr_cut_recovery_t {
+  public:
+    /// 一張幀到期限、剩下的沒送
+    void note_cut(steady::time_point now) {
+      pending_ = true;
+      sending_ = false;
+      cut_at_ = now;
+    }
+
+    /**
+     * @brief 一張幀完整送出（中間沒有卡住）之後呼叫。
+     * @param is_idr 這張是 IDR
+     * @param client_asked_at client 最近一次要求恢復（LOSS、RFI、IDR）的時刻；沒有過就傳預設值
+     * @return true＝呼叫端現在要 raise IDR
+     */
+    bool on_frame_sent(bool is_idr, steady::time_point client_asked_at, steady::time_point now) {
+      if (!pending_) {
+        return false;
+      }
+      // client 在截斷之後要過恢復：那次恢復一定編在截斷的幀之後，涵蓋得到
+      if (is_idr || (client_asked_at != steady::time_point {} && client_asked_at >= cut_at_)) {
+        pending_ = false;
+        return false;
+      }
+      if (!sending_ || now < sending_since_) {  // 時間倒退：重新起算
+        sending_ = true;
+        sending_since_ = now;
+        return false;
+      }
+      if (now - sending_since_ < k_vr_recovery_wait) {
+        return false;
+      }
+      pending_ = false;
+      return true;
+    }
+
+    bool pending() const {
+      return pending_;
+    }
+
+  private:
+    bool pending_ = false;
+    bool sending_ = false;  ///< 截斷之後已經有幀送得出去
+    steady::time_point cut_at_ {};
+    steady::time_point sending_since_ {};
   };
 
 }  // namespace bcast_guard

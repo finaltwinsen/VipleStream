@@ -10,6 +10,7 @@
 #endif
 #include "vkfruc.h"
 #include "vkfruc-aftermath.h"
+#include "srvwarp_layout.h"  // §FLAT-FRUC-SRV — warp shader 的 mode 與信心不足時重複哪一張
 #include "path.h"  // §J.3.e.X Path β — Path::getDataFilePath / getCacheFileInfo for RIFE model + pipeline cache
 #include "modelfetcher.h"  // §SLIM 2026-05-23 — ensureRifeModelDir shared with NCNN backend (lazy flownet.bin fetch)
 #include "settings/streamingpreferences.h"
@@ -2195,7 +2196,22 @@ bool VkFrucRenderer::createOpticalFlowSession(uint32_t width, uint32_t height)
             destroyOpticalFlowSession();
             return false;
         }
-        m_NvOfTimelineValue = 0;
+        m_NvOfTimeline.reset();
+        // §NVOF-TIMELINE：光流執行失敗時由 worker 補 signal。補不了的話失敗一次就會永久卡住，所以沒有這兩個函式就不用 NVOF
+        m_NvOfWaitSemaphores = (PFN_vkWaitSemaphores)getDevPaOf(m_Device, "vkWaitSemaphores");
+        if (!m_NvOfWaitSemaphores) {
+            m_NvOfWaitSemaphores = (PFN_vkWaitSemaphores)getDevPaOf(m_Device, "vkWaitSemaphoresKHR");
+        }
+        m_NvOfSignalSemaphore = (PFN_vkSignalSemaphore)getDevPaOf(m_Device, "vkSignalSemaphore");
+        if (!m_NvOfSignalSemaphore) {
+            m_NvOfSignalSemaphore = (PFN_vkSignalSemaphore)getDevPaOf(m_Device, "vkSignalSemaphoreKHR");
+        }
+        if (!m_NvOfWaitSemaphores || !m_NvOfSignalSemaphore) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-NVOF] timeline semaphore host functions missing - NVOF disabled");
+            destroyOpticalFlowSession();
+            return false;
+        }
     }
     // Flow staging buffer: receives vkCmdCopyImageToBuffer of m_NvOfFlowImage.
     // Size = flowW × flowH × 4 bytes (R16G16 = 2 × int16 = 4 B).
@@ -2941,7 +2957,7 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
 // §J.3.e.2.i.55 (v1.4.120) — Option E: NVOF skip throttling.
 // 每 N 幀只 1 幀跑 NVOF (default N=2, env VIPLE_VKFRUC_NVOF_EVERY_N_FRAMES).
 // 整合 4 個 gate: m_NvOfReady, worker in-flight (race guard v1.4.119), throttle
-// counter (Option E), first-frame init exception (timelineValue==0 必須跑 partA
+// counter (Option E), first-frame init exception (還沒交出去過工作時必須跑 partA
 // copy init barrier UNDEFINED→GENERAL).
 // 3 個 partA NvOf copy site (path D / HW chain / single-cmd, 互斥) 都呼叫此
 // helper, counter 每 frame 在 1 個 site 加 1, throttle 行為一致.
@@ -2971,8 +2987,8 @@ bool VkFrucRenderer::computeNvOfActiveThisFrame()
     }
     return m_NvOfReady.load() &&
            (m_NvOfWorkerInFlight.load(std::memory_order_acquire) == 0
-            || m_NvOfTimelineValue == 0) &&
-           (tickThisFrame || m_NvOfTimelineValue == 0);
+            || !m_NvOfTimeline.everHandedOff()) &&
+           (tickThisFrame || !m_NvOfTimeline.everHandedOff());
 }
 
 // §J.3.e.2.i.54 (v1.4.119) — Bounded queue (drop-when-busy). 上一筆還在 in-flight
@@ -2980,20 +2996,54 @@ bool VkFrucRenderer::computeNvOfActiveThisFrame()
 // NvOf copy 跟 worker SDK call 跨 QF race (worker 還在讀 image, partA 又寫).
 // Caller (render thread) 應該在 push 前先檢查 m_NvOfWorkerInFlight.load()==0,
 // 並依結果 skip 整個 NVOF flow (含 partA 的 NvOf copy); 這裡也保留雙重 guard.
-void VkFrucRenderer::nvOfWorkerSubmit(uint64_t inSig, uint64_t outSig,
+bool VkFrucRenderer::nvOfWorkerSubmit(const NvOfTimeline::Ticket& ticket,
                                        void* curr, void* prev, void* flow)
 {
     {
         std::lock_guard<std::mutex> lk(m_NvOfWorkerMutex);
         if (m_NvOfWorkerInFlight.load(std::memory_order_acquire) != 0) {
             m_NvOfProfDroppedCount.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         }
-        m_NvOfWorkerQueue.push({inSig, outSig, curr, prev, flow});
+        m_NvOfWorkerQueue.push({ticket, curr, prev, flow});
         m_NvOfWorkerInFlight.store(1, std::memory_order_release);
     }
     m_NvOfWorkerCv.notify_one();
+    return true;
 }
+
+namespace {
+// §NVOF-TIMELINE：releaseAfterFailure() 要的三個動作，接到真的 timeline semaphore
+struct NvOfTimelineHost {
+    VkDevice                 device;
+    VkSemaphore              semaphore;
+    PFN_vkWaitSemaphores     pfnWait;
+    PFN_vkSignalSemaphore    pfnSignal;
+    const std::atomic<bool>& stop;
+
+    NvOfTimeline::Wait waitValue(uint64_t value, uint64_t timeoutNs)
+    {
+        VkSemaphoreWaitInfo wi = {};
+        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &semaphore;
+        wi.pValues = &value;
+        const VkResult vr = pfnWait(device, &wi, timeoutNs);
+        return vr == VK_SUCCESS ? NvOfTimeline::Wait::Reached
+             : vr == VK_TIMEOUT ? NvOfTimeline::Wait::TimedOut
+                                : NvOfTimeline::Wait::Error;
+    }
+    bool signalValue(uint64_t value)
+    {
+        VkSemaphoreSignalInfo si = {};
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+        si.semaphore = semaphore;
+        si.value = value;
+        return pfnSignal(device, &si) == VK_SUCCESS;
+    }
+    bool stopRequested() const { return stop.load(); }
+};
+} // namespace
 
 void VkFrucRenderer::nvOfWorkerLoop()
 {
@@ -3019,10 +3069,10 @@ void VkFrucRenderer::nvOfWorkerLoop()
         // Outside lock — actual SDK call.
         NV_OF_SYNC_VK waitSync = {};
         waitSync.semaphore = m_NvOfTimelineSem;
-        waitSync.value     = req.inSigVal;
+        waitSync.value     = req.ticket.in;
         NV_OF_SYNC_VK signalSync = {};
         signalSync.semaphore = m_NvOfTimelineSem;
-        signalSync.value     = req.outSigVal;
+        signalSync.value     = req.ticket.out;
         NV_OF_EXECUTE_INPUT_PARAMS_VK ofIn = {};
         ofIn.inputFrame      = (NvOFGPUBufferHandle)req.capturedCurr;
         ofIn.referenceFrame  = (NvOFGPUBufferHandle)req.capturedPrev;
@@ -3038,13 +3088,25 @@ void VkFrucRenderer::nvOfWorkerLoop()
             m_NvOfProfDispatchCount.fetch_add(1, std::memory_order_relaxed);
             m_NvOfProfConsecFails.store(0, std::memory_order_relaxed);
         } else {
-            // §REVIEW-1215 R067：不修——失敗時這裡沒有補 signal outSigVal，而 render thread 送單後已經把 m_NvOfTimelineValue
-            // 推到 outSigVal，下一幀單一 cmd 的 dual submit 會等這個值。SDK 失敗時自己有沒有 signal 無從得知（不開源），
-            // 也沒看過實際失敗的紀錄；要修得改兩個執行緒之間的交接（成功後才推進，或失敗時由這裡補 signal），
-            // 屬於每幀路徑的同步改動，要能讓 nvOFExecuteVk 失敗的 NVIDIA 實機才驗得了。
-            // 報告說的「in-flight 時丟單」不成立：computeNvOfActiveThisFrame() 在 in-flight 時就不會送單。
+            // §NVOF-TIMELINE（§REVIEW-1215 R067）：繪製執行緒送單後，下一幀的 submit 就在 GPU 上等 ticket.out。執行失敗時
+            // 沒有人 signal，那個 submit 永遠不會跑，輪回同一個 slot 的 vkWaitForFences 也不會返回。這裡補上 signal
+            // （順序與理由見 nvof_timeline.h）；那一幀用的是上一次的光流。成功的路徑沒有改。
+            NvOfTimelineHost host{m_Device, m_NvOfTimelineSem, m_NvOfWaitSemaphores,
+                                  m_NvOfSignalSemaphore, m_NvOfWorkerStop};
+            const NvOfTimeline::Release rel = NvOfTimeline::releaseAfterFailure(host, req.ticket);
+            if (rel == NvOfTimeline::Release::Failed || rel == NvOfTimeline::Release::Stopped) {
+                // 補不上（裝置遺失）或正在結束：之後的 submit 不要再等這個 timeline
+                m_NvOfReady.store(false);
+            }
             m_NvOfProfFailCount.fetch_add(1, std::memory_order_relaxed);
             uint64_t newConsec = m_NvOfProfConsecFails.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (newConsec <= 3) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-NVOF] nvOFExecuteVk failed (status=%d, V_in=%llu V_out=%llu): timeline %s, "
+                    "using the previous flow", (int)s,
+                    (unsigned long long)req.ticket.in, (unsigned long long)req.ticket.out,
+                    NvOfTimeline::releaseName(rel));
+            }
             if (newConsec >= 30 && m_NvOfReady.load()) {
                 m_NvOfReady.store(false);
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -3056,6 +3118,7 @@ void VkFrucRenderer::nvOfWorkerLoop()
         // §J.3.e.2.i.54 (v1.4.119) — clear in-flight only AFTER SDK call returns.
         // 這是 render thread 用來判斷可不可以 push 下一筆 + 可不可以 partA 寫
         // NvOfInputCurr 的依據; 必須等 SDK call 真的回來才能 release.
+        // §NVOF-TIMELINE：失敗時也要等補完 signal 才放行, 否則下一個 marker 可能先到.
         m_NvOfWorkerInFlight.store(0, std::memory_order_release);
     }
 }
@@ -3777,27 +3840,121 @@ bool VkFrucRenderer::createSwapchain()
     return true;
 }
 
+// §SWAPCHAIN-WATCH：重建會銷毀整個 renderer，退避次數要跨實例記
+static SwapchainWatch::Backoff s_SwapchainBackoff;
+
+// swapchain 或 surface 已經不能用、重建才會好的結果。裝置遺失、記憶體不足不在內（照舊只記錄）
+static bool isSwapchainStale(int vr)
+{
+    return vr == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_ERROR_SURFACE_LOST_KHR
+        || vr == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
+}
+
+// 視窗最小化時（Windows）surface 是 0×0，這時建不出 swapchain
+bool VkFrucRenderer::isSurfaceHidden() const
+{
+    auto pfnGetSurfCaps = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)
+        m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    VkSurfaceCapabilitiesKHR caps = {};
+    // 查不到（surface 已遺失）不算隱藏，那正是要重建的情況
+    return pfnGetSurfCaps
+        && pfnGetSurfCaps(m_PhysicalDevice, m_Surface, &caps) == VK_SUCCESS
+        && (caps.currentExtent.width == 0 || caps.currentExtent.height == 0);
+}
+
+// §SWAPCHAIN-WATCH（§REVIEW-1215 R067）：第一張 acquire 就回 OUT_OF_DATE／SURFACE_LOST 而視窗大小沒變時，原本三條路徑都只
+// return，session 也只在視窗大小或所在螢幕改變時重建（這支 renderer 沒有覆寫 notifyWindowChanged()），畫面就一直停著。
+// 什麼時候由這裡請 session 重建、最小化時怎麼等、怎麼不和 session 自己的重建重複，規則與理由見 swapchain_watch.h。
+void VkFrucRenderer::checkSwapchainFailure(const char* where, int vr)
+{
+    const uint64_t now = SDL_GetTicks64();
+    switch (m_SwapchainWatch.onFailure(isSurfaceHidden(), now, s_SwapchainBackoff)) {
+    case SwapchainWatch::Event::Failing:
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-SWAPCHAIN] %s returned %d: swapchain (%ux%u) no longer matches the window; "
+                    "recreating the renderer if it stays this way for %llu ms",
+                    where, vr, m_SwapchainExtent.width, m_SwapchainExtent.height,
+                    (unsigned long long)s_SwapchainBackoff.graceMs(now, false));
+        break;
+    case SwapchainWatch::Event::Hidden:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-SWAPCHAIN] %s returned %d: window is minimized (surface 0x0), waiting until it is visible",
+                    where, vr);
+        break;
+    case SwapchainWatch::Event::Recreate: {
+        SDL_Event event = {};
+        event.type = SDL_RENDER_DEVICE_RESET;
+        if (SDL_PushEvent(&event) != 1) {
+            m_SwapchainWatch.requestFailed();  // 事件佇列滿了，下一幀再試
+            break;
+        }
+        s_SwapchainBackoff.noteRecreate(now);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-SWAPCHAIN] %s returned %d: unusable for %llu ms (%u attempts), recreating the renderer "
+                    "(recent recreations: %u)",
+                    where, vr, (unsigned long long)m_SwapchainWatch.failingForMs(now), m_SwapchainWatch.failures(),
+                    s_SwapchainBackoff.streakAt(now));
+        break;
+    }
+    case SwapchainWatch::Event::Nothing:
+    case SwapchainWatch::Event::Recovered:
+        break;
+    }
+}
+
+void VkFrucRenderer::noteAcquireFailure(const char* where, VkResult vr)
+{
+    if (isSwapchainStale(vr)) {
+        checkSwapchainFailure(where, (int)vr);
+        return;
+    }
+    // 裝置遺失這類錯誤之後每一幀都會失敗，不要每幀寫一行
+    const uint64_t n = m_AcquireErrors++;
+    if (n < 3 || n % 600 == 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-VKFRUC] %s: vkAcquireNextImageKHR failed (%d) (#%llu)",
+                     where, (int)vr, (unsigned long long)(n + 1));
+    }
+}
+
+void VkFrucRenderer::notePresentResult(const char* where, VkResult vr)
+{
+    if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
+        if (m_SwapchainWatch.onPresented() == SwapchainWatch::Event::Recovered) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VKFRUC-SWAPCHAIN] swapchain works again, no recreation needed");
+        }
+    } else if (isSwapchainStale(vr)) {
+        checkSwapchainFailure(where, (int)vr);
+    }
+}
+
+bool VkFrucRenderer::swapchainUnusable()
+{
+    if (!m_SwapchainWatch.abandoned()) return false;
+    if (!m_SwapchainWatch.requested()) {
+        checkSwapchainFailure("abandoned swapchain", 0);  // 放棄時視窗看不到：看得到了才請求重建
+    }
+    return true;
+}
+
 // §REVIEW-1213 H20：雙張／三張 acquire 的後一張失敗時，前面已取得的 image 沒畫過（layout 不對）不能直接 present，
 // acquire semaphore 也已 signaled。這支 renderer 沒有就地重建 swapchain 的路徑，所以標記放棄、只推一次
 // SDL_RENDER_DEVICE_RESET 讓 session 整個重建 decoder／renderer（銷毀 swapchain 時已取得的 image 一併歸還）。
-// §REVIEW-1215 R067：不修——(1) acquire 成功後的其他失敗分支（建 view、record、Begin／End、submit 失敗，含 async 鏈的
+// §SWAPCHAIN-WATCH：剛好在最小化的那一刻發生時要等視窗回來再請求，不然新的 swapchain 是 0×0、建不起來。
+// §REVIEW-1215 R067：不修——acquire 成功後的其他失敗分支（建 view、record、Begin／End、submit 失敗，含 async 鏈的
 // 「demote 後下一幀退回單一 cmd」）沒有歸還已取得的 image，也沒有走這支函式。那些分支本意是下一幀繼續畫，接上這裡
 // 就變成整個 renderer 重建（改了 swapchain 重建的時機），而且散在三條渲染路徑、每一處的 frame lock 與 cmd buffer
-// 狀態都不同，沒辦法注入這些失敗來驗。(2) 第一張 acquire 回 OUT_OF_DATE／SURFACE_LOST 時三條路徑都只 return、不推
-// 重設事件：這支 renderer 沒有覆寫 notifyWindowChanged()（基底類別回 false），視窗大小改變時 session 會重建整個
-// decoder／renderer，所以「縮放後永遠凍結」不成立；大小沒變卻 OUT_OF_DATE 或 surface lost 的情況則沒有人處理。
-// 在這裡再推重設會和 session 的重建重複，要在各平台實際拖拉、最小化、切換顯示器看 log 才能定，Linux 這次驗不到。
+// 狀態都不同，沒辦法注入這些失敗來驗。
 void VkFrucRenderer::abandonSwapchainAfterPartialAcquire(const char* where, int vr)
 {
-    if (m_SwapchainAbandoned) return;
-    m_SwapchainAbandoned = true;
+    if (m_SwapchainWatch.abandoned()) return;
+    m_SwapchainWatch.abandon();
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "[VIPLE-VKFRUC] %s acquire failed (%d) after an earlier image was acquired - "
-                 "recreating the renderer",
+                 "the renderer has to be recreated",
                  where, vr);
-    SDL_Event event = {};
-    event.type = SDL_RENDER_DEVICE_RESET;
-    SDL_PushEvent(&event);
+    checkSwapchainFailure(where, vr);
 }
 
 void VkFrucRenderer::destroySwapchain()
@@ -8565,7 +8722,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     // §K.3 — 取得 swapchain image（dual: 兩張；single: 一張）。
     uint32_t imgIdxA = 0, imgIdxB = 0, imgIdx = 0;
     // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
-    if (m_SwapchainAbandoned) {
+    if (swapchainUnusable()) {
         m_RtPfn.EndCommandBuffer(cmd);
         return;
     }
@@ -8575,8 +8732,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
                                                     VK_NULL_HANDLE, &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             m_RtPfn.EndCommandBuffer(cmd);
-            if (log) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                  "[VIPLE-VAAPI-VK] K.3 AcquireNextImage(A) failed %d", (int)vrA);
+            noteAcquireFailure("VAAPI dual imgA", vrA);
             return;
         }
         VkResult vrB = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
@@ -8596,6 +8752,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
                                                     VK_NULL_HANDLE, &imgIdx);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             m_RtPfn.EndCommandBuffer(cmd);
+            noteAcquireFailure("VAAPI single", vrA);
             return;
         }
         imgIdxA = imgIdx;
@@ -8776,6 +8933,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VAAPI-VK] K.3 extrap present(extrap) returned %d", (int)vrA2);
                 }
+                notePresentResult("VAAPI extrap present", vrA2);
             }
         } else {
             {
@@ -8789,6 +8947,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VAAPI-VK] K.3 dual present(real) returned %d", (int)vrB);
                 }
+                notePresentResult("VAAPI dual present", vrB);
             }
         }
     } else {
@@ -8830,6 +8989,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VAAPI-VK] K.3 single present returned %d", (int)vrP);
             }
+            notePresentResult("VAAPI single present", vrP);
         }
     }
 
@@ -11093,11 +11253,16 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.gridH > 0 && f.srcW > 0 && f.srcH > 0 &&
              (size_t)f.gridW * (size_t)f.gridH <= m_SrvFieldMaxCells;
         if (use && ok && lowConf) {
-            // §REVIEW-1215 R067：不修——下面固定設 2（重複上一張），外推模式照這行註解應該重複「這一張」（shader 的 mode 3），
-            // 但全檔沒有任何地方設 3。改了會換掉外推模式低信心時顯示的那一張（補幀輸出），要在主機協力補幀的外推模式下
-            // 看畫面才能確認 mode 3 的語意與效果。
-            // 信心不足：重複上一張（內插）／這一張（外推），不照錯的向量拉畫面
-            m_SrvRepeat = 2;
+            // §FLAT-FRUC-SRV-AUTO：信心不足時重複上一張（內插）／這一張（外推），不照錯的向量拉畫面。
+            // 外推（低延遲）先顯示真幀再顯示補幀，原本固定重複上一張，快速轉視角時畫面會倒退一張（§REVIEW-1215 R067）。
+            m_SrvRepeat = (int)SrvWarp::repeatMode(m_SrvExtrap);
+            static std::atomic<bool> s_repeatLogged{false};
+            if (!s_repeatLogged.exchange(true)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] low-confidence vectors: repeating the %s frame (Vulkan, %s)",
+                            m_SrvRepeat == (int)SrvWarp::kModeRepeatCurrent ? "current" : "previous",
+                            m_SrvExtrap ? "extrapolate" : "interpolate");
+            }
             m_SrvFieldMapped[slot][0] = 0.0f;
             m_SrvFieldMapped[slot][1] = 0.0f;
             m_SrvCurGridW = 1;
@@ -11355,7 +11520,7 @@ bool VkFrucRenderer::createRifeNativeResources(int width, int height)
         QString::fromLatin1("rife_vkfruc_path_b_pipe.cache"))
         .absoluteFilePath();
     // β.2 — VkFrucRenderer 用 kFrucFramesInFlight (=2) 個 cmd buf ring.
-    // 對齊 RifeNativeExecutor 的 per-slot descPool 數量，這樣 runInferenceGpu
+    // 對齊 RifeNativeExecutor 的 per-slot descPool 數量，這樣 beginFrame
     // 拿到 slotIdx 就能 reset 對應的 pool（前一個 cmd 已經 retire 過 fence wait）.
     opts.numFrameSlots = (int)kFrucFramesInFlight;
 
@@ -11668,6 +11833,10 @@ bool VkFrucRenderer::runRifeNativeStage(VkCommandBuffer cmd,
     if (m_RifeDownPrev == VK_NULL_HANDLE
         || m_RifeDownCurr == VK_NULL_HANDLE
         || m_RifeDownInterp == VK_NULL_HANDLE) return false;
+
+    // §RIFE-FRAME（§REVIEW-1215 R064）：這個 slot 的 descriptor pool 每幀在這裡重設一次（slot 的 fence 已等過）。
+    // 3 倍與被動模式下面會在同一個 cmd 推論兩次，推論函式自己重設的話第一次綁的 set 會失效。
+    if (!m_RifeNative->beginFrame(slotIdx)) return false;
 
     // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標
     auto pfnCmdPipelineBarrier = m_FrameFns.CmdPipelineBarrier;
@@ -12075,6 +12244,8 @@ bool VkFrucRenderer::recordRifeInferOnCompute(VkCommandBuffer cmd,
     };
 
     // DUAL midpoint only — TRIPLE gated out of phase2BActive in v1.4.56.
+    // §RIFE-FRAME：這條路徑每幀只推論這一次，一樣由呼叫端重設 descriptor pool
+    if (!m_RifeNative->beginFrame(slotIdx)) return false;
     if (!m_RifeNative->runInferenceGpuFlow(cmd, slotIdx,
             m_RifeDownPrev, m_RifeDownCurr, 0.5f,
             m_RifeFlowOutBuf, m_RifeMaskOutBuf)) {
@@ -12971,7 +13142,8 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             firstInterpDirect ? 0.0f : 0.5f,
             0.05f,
             { m_SrvCurCellPx, m_SrvCurCellPxY },
-            m_SrvRepeat ? (uint32_t)m_SrvRepeat : ((m_SrvExtrap || firstInterpDirect) ? 1u : 0u)
+            m_SrvRepeat ? (uint32_t)m_SrvRepeat
+                        : ((m_SrvExtrap || firstInterpDirect) ? SrvWarp::kModeExtrap : SrvWarp::kModeInterp)
         };
         static_assert(sizeof(pcSrv) == 36, "SrvAssistWarp push constant size must match buildPipeline");
         pfnCmdPushConst(cmd, m_SrvWarpPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -13027,7 +13199,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
 
     if (!rifeHandled) {
     // §B-NVOF Phase 4d 2026-05-06 — when NV optical flow chain is ready and
-    // we have at least 1 prior OF execute (m_NvOfTimelineValue > 0), replace
+    // we have at least 1 prior OF execute (m_NvOfTimeline.everHandedOff()), replace
     // block-matching Stage 1+2 with HW OF result consumption:
     //   1) vkCmdCopyImageToBuffer m_NvOfFlowImage → m_NvOfFlowStaging
     //   2) format converter compute (SFIXED5 → Q1 + 2×2 average) writes
@@ -13039,7 +13211,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     const bool useNvOf = m_NvOfReady
         && m_FrucNvOfConvertPipeline != VK_NULL_HANDLE
         && m_FrucNvOfConvertDescSet  != VK_NULL_HANDLE
-        && m_NvOfTimelineValue > 0;
+        && m_NvOfTimeline.everHandedOff();
 
     if (useNvOf) {
         const uint32_t flowW = width  / m_NvOfGridSize;
@@ -13730,7 +13902,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
 
         uint32_t imgIdx = 0;
-        if (m_SwapchainAbandoned) return;  // §REVIEW-1213 H20：等 SDL_RENDER_DEVICE_RESET 重建，不再碰 acquire semaphore
+        if (swapchainUnusable()) return;  // §REVIEW-1213 H20：等 SDL_RENDER_DEVICE_RESET 重建，不再碰 acquire semaphore
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdx);
@@ -14046,7 +14218,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     uint32_t imgIdxC = 0;
     VkResult vr;
     // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
-    if (m_SwapchainAbandoned) {
+    if (swapchainUnusable()) {
         m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
         return;
     }
@@ -14055,8 +14227,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC] dual: acquire interp imgA failed (%d)", (int)vrA);
+            noteAcquireFailure("HW dual imgA", vrA);
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
             return;
         }
@@ -14087,8 +14258,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                                           m_SlotAcquireSem[slot][0],
                                           VK_NULL_HANDLE, &imgIdxB);
         if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC] vkAcquireNextImageKHR failed (%d)", (int)vr);
+            noteAcquireFailure("HW single", vr);
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
             return;
         }
@@ -14240,7 +14410,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             VkImageMemoryBarrier ofImgBars[2] = {};
             int ofBarCount = 0;
             for (VkImage img : {m_NvOfInputCurr, m_NvOfInputPrev}) {
-                if (m_NvOfTimelineValue == 0) {
+                if (!m_NvOfTimeline.everHandedOff()) {
                     auto& b = ofImgBars[ofBarCount++];
                     b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                     b.srcAccessMask       = 0;
@@ -14897,12 +15067,11 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
             }
             if (frameNumP2B > 0) {
-                const uint64_t inSigVal  = m_NvOfTimelineValue + 1;
-                const uint64_t outSigVal = inSigVal + 1;
+                const NvOfTimeline::Ticket ticket = m_NvOfTimeline.next();
                 VkTimelineSemaphoreSubmitInfo tsMark = {};
                 tsMark.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
                 tsMark.signalSemaphoreValueCount = 1;
-                tsMark.pSignalSemaphoreValues    = &inSigVal;
+                tsMark.pSignalSemaphoreValues    = &ticket.in;
                 VkSubmitInfo siMark = {};
                 siMark.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
                 siMark.pNext                = &tsMark;
@@ -14915,18 +15084,20 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                     vrMark = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &siMark, VK_NULL_HANDLE);
                 }
                 if (vrMark == VK_SUCCESS) {
+                    m_NvOfTimeline.markerSubmitted(ticket);
                     // §J.3.e.2.i.53 (v1.4.118) — Phase 2B path: dispatch to worker
                     // thread (off render thread to消 1-15ms SDK CPU latency).
-                    nvOfWorkerSubmit(inSigVal, outSigVal,
-                                     m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow);
-                    m_NvOfTimelineValue = outSigVal;
-                    std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-                    std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-                    std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-                    // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
-                    std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
-                    std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
-                    std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
+                    if (nvOfWorkerSubmit(ticket,
+                                         m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow)) {
+                        m_NvOfTimeline.handedOff(ticket);
+                        std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
+                        std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
+                        std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
+                        // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
+                        std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
+                        std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
+                        std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
+                    }
                 } else {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.10 Phase 2B marker "
@@ -14969,6 +15140,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B present(real) returned %d", (int)vrPB);
             }
+            notePresentResult("HW phase2B present", vrPB);
         }
 
         // AVFrame state already updated + unlocked in Path D copy submit
@@ -15219,7 +15391,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             VkImageMemoryBarrier ofImgBarsHW[2] = {};
             int ofBarCountHW = 0;
             for (VkImage img : {m_NvOfInputCurr, m_NvOfInputPrev}) {
-                if (m_NvOfTimelineValue == 0) {
+                if (!m_NvOfTimeline.everHandedOff()) {
                     auto& b = ofImgBarsHW[ofBarCountHW++];
                     b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                     b.srcAccessMask       = 0;
@@ -15493,16 +15665,14 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // 仍在跑上一筆 (in-flight=1), partA 已 skip NvOf copy, marker 也跟著
         // skip → Block B 的 nvOfMarkerOk_E=false → push+swap 也 skip. 三 site
         // 一致 skip = worker 讀的 NvOfInputCurr 不會被 partA 寫 = no race.
-        uint64_t nvOfInSigVal_E  = 0;
-        uint64_t nvOfOutSigVal_E = 0;
+        NvOfTimeline::Ticket nvOfTicket_E;
         bool     nvOfMarkerOk_E  = false;
         if (m_NvOfActiveThisFrame && m_NvOfFuncList && m_NvOfFrameCountFCAH > 0) {
-            nvOfInSigVal_E  = m_NvOfTimelineValue + 1;
-            nvOfOutSigVal_E = nvOfInSigVal_E + 1;
+            nvOfTicket_E = m_NvOfTimeline.next();
             VkTimelineSemaphoreSubmitInfo tsMarkE = {};
             tsMarkE.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
             tsMarkE.signalSemaphoreValueCount = 1;
-            tsMarkE.pSignalSemaphoreValues    = &nvOfInSigVal_E;
+            tsMarkE.pSignalSemaphoreValues    = &nvOfTicket_E.in;
             VkSubmitInfo siMarkE = {};
             siMarkE.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             siMarkE.pNext                = &tsMarkE;
@@ -15515,7 +15685,11 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 vrMarkE = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &siMarkE, VK_NULL_HANDLE);
             }
             nvOfMarkerOk_E = (vrMarkE == VK_SUCCESS);
-            if (!nvOfMarkerOk_E) {
+            if (nvOfMarkerOk_E) {
+                // §NVOF-TIMELINE：馬上記下 V_in 已經用掉。下面 cmpCmd／partC 送出失敗會提早返回、走不到 Block B，
+                // 之前下一幀會再 signal 同一個值
+                m_NvOfTimeline.markerSubmitted(nvOfTicket_E);
+            } else {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.51 early marker submit failed vr=%d "
                     "(本幀 skip NVOF execute, 下幀 chain 讀 stale flow)",
@@ -15654,7 +15828,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // kickoff, Phase B). Marker submit 已在 Block A (post-partA), 這裡只
         // 剩 SDK call. SDK 1-15ms 變動 CPU cost 留在 critical path 尾, 不阻塞
         // partA / cmpCmd / partC submit. Frame 0 走原 init swap; Frame 1+ 用
-        // Block A 已捕獲的 inSigVal_E / outSigVal_E 跟 marker 配對.
+        // Block A 已捕獲的 nvOfTicket_E 跟 marker 配對.
         if (m_NvOfReady && m_NvOfFuncList) {
             const uint32_t frameNumFCAH = m_NvOfFrameCountFCAH++;
             if (frameNumFCAH == 0) {
@@ -15667,18 +15841,19 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 // Capture handle values NOW (before optimistic swap below) →
                 // push to worker → 樂觀 swap. Worker calls SDK off render thread,
                 // 消除 1-15ms SDK CPU latency from render critical path.
-                // SDK 失敗時 worker 自己 demote m_NvOfReady; chain 下幀讀 stale
+                // SDK 失敗時 worker 自己補 signal 並 demote m_NvOfReady; chain 下幀讀 stale
                 // flow (1-frame artifact) 但 timeline values 仍 monotonic.
-                nvOfWorkerSubmit(nvOfInSigVal_E, nvOfOutSigVal_E,
-                                 m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow);
-                m_NvOfTimelineValue = nvOfOutSigVal_E;
-                std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-                std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-                std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-                // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
-                std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
-                std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
-                std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
+                if (nvOfWorkerSubmit(nvOfTicket_E,
+                                     m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow)) {
+                    m_NvOfTimeline.handedOff(nvOfTicket_E);
+                    std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
+                    std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
+                    std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
+                    // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
+                    std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
+                    std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
+                    std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
+                }
             }
             // else: Block A marker fail → skip this frame's NVOF execute.
             // Chain 下幀讀 m_NvOfFlowImagePrev 仍是上次成功的 flow data (stale 1 frame).
@@ -15734,6 +15909,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                         "[VIPLE-VKFRUC-FRUC-ASYNC] HW %s: present(real) returned %d",
                         triplePresentThisFrame ? "triple" : "dual", (int)vrPBH);
                 }
+                notePresentResult("HW async present", vrPBH);
             }
         } else {
             VkPresentInfoKHR pi = {};
@@ -15752,6 +15928,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC-FRUC-ASYNC] HW single: present returned %d", (int)vrPH);
             }
+            notePresentResult("HW async single present", vrPH);
         }
 
         return;  // 跳過下方 single-cmd path.
@@ -15962,7 +16139,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             VkImageMemoryBarrier ofImgBars[2] = {};
             int ofBarCount = 0;
             for (VkImage img : {m_NvOfInputCurr, m_NvOfInputPrev}) {
-                if (m_NvOfTimelineValue == 0) {
+                if (!m_NvOfTimeline.everHandedOff()) {
                     auto& b = ofImgBars[ofBarCount++];
                     b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                     b.srcAccessMask       = 0;
@@ -16343,14 +16520,15 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     if (dualPresentThisFrame) {
         // §B2 2026-05-06 — TRIPLE adds 4th wait sem (interp_2 acquire) +
         // 4th signal sem (interp_2 swapchain renderDone).  DUAL stays at 3.
-        // §B-NVOF Phase 7B 2026-05-06 — when m_NvOfTimelineValue > 0 (= last
-        // frame's OF V_out signaled), add wait sem on m_NvOfTimelineSem so
+        // §B-NVOF Phase 7B 2026-05-06 — when m_NvOfTimeline.waitValue() > 0 (= last
+        // frame's OF V_out), add wait sem on m_NvOfTimelineSem so
         // this frame's vkCmdCopyImage to (now-swapped) input image waits for
         // last frame's OF to finish reading it.  Replaces CPU vkWaitSemaphores
         // in nvOF kick-off block (saves ~3-5 ms/frame block-on-CPU).
         // §REVIEW-1215 R067：不修——NVOF 的 timeline 等待全檔只有這一處；單張 present 與 async partC 的 submit 沒有等，
         // 鏈可能讀到上一幀還沒寫完的 flow。補等待會讓那兩條路徑每幀多等 OF queue（延遲與節拍都會變），要量測後才能決定。
-        bool waitNvOf = m_NvOfReady && m_NvOfTimelineValue > 0;
+        // §NVOF-TIMELINE：這裡等的值一定會到——成功由 SDK signal，失敗由 worker 補。
+        bool waitNvOf = m_NvOfReady && m_NvOfTimeline.everHandedOff();
         VkSemaphore          waitSems[5]   = {};
         VkPipelineStageFlags waitMasks[5]  = {};
         uint64_t             waitVals[5]   = {};
@@ -16384,7 +16562,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         if (waitNvOf) {
             waitSems[wIdx]  = m_NvOfTimelineSem;
             waitMasks[wIdx] = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            waitVals[wIdx]  = m_NvOfTimelineValue; wIdx++;
+            waitVals[wIdx]  = m_NvOfTimeline.waitValue(); wIdx++;
         }
         const int kWaitCount = wIdx;
         // §J.3.e.2.i.10f Path D — drop vkf->sem[0] signal from signalSems
@@ -16507,7 +16685,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         // garbage from prev → undefined HW behaviour.  Use the first frame
         // just to populate curr; on swap, that becomes prev for frame 1+.
         // §REVIEW-1215 R067：不修——(1) 這個計數器（與 P2B、async 路徑各自的那一個）是 thread_local、不隨 renderer 重建歸零，
-        // 重建後的第一幀不會走「只交換」的保護；(2) 第一幀只交換、不設 m_NvOfTimelineValue，所以第二幀的初始化 barrier 仍以
+        // 重建後的第一幀不會走「只交換」的保護；(2) 第一幀只交換、不動 m_NvOfTimeline，所以第二幀的初始化 barrier 仍以
         // oldLayout=UNDEFINED 轉換已寫過的 Prev（規格允許丟內容）。兩者都只影響 NVOF 啟動後頭一兩幀的光流品質，
         // 要改得動三條路徑每幀的 NVOF 交換與 barrier 條件，需要 NVIDIA 實機比對光流輸出才驗得了。
         static thread_local uint32_t s_NvOfFrameCount = 0;
@@ -16519,13 +16697,12 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
         }
         if (frameNum > 0) {
-        const uint64_t inSigVal = m_NvOfTimelineValue + 1;
-        const uint64_t outSigVal = inSigVal + 1;
+        const NvOfTimeline::Ticket ticket = m_NvOfTimeline.next();
         // 1) graphics-queue marker submit signaling V_in.
         VkTimelineSemaphoreSubmitInfo tsMark = {};
         tsMark.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
         tsMark.signalSemaphoreValueCount = 1;
-        tsMark.pSignalSemaphoreValues    = &inSigVal;
+        tsMark.pSignalSemaphoreValues    = &ticket.in;
         VkSubmitInfo siMark = {};
         siMark.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         siMark.pNext                = &tsMark;
@@ -16538,11 +16715,12 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             vrMark = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &siMark, VK_NULL_HANDLE);
         }
         if (vrMark == VK_SUCCESS) {
+            m_NvOfTimeline.markerSubmitted(ticket);
             // §J.3.e.2.i.53 (v1.4.118) — Single-cmd (sync chain) path: dispatch
             // SDK call to worker thread (off render thread). Render thread does
             // optimistic swap below.
-            nvOfWorkerSubmit(inSigVal, outSigVal,
-                             m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow);
+            if (nvOfWorkerSubmit(ticket,
+                                 m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow)) {
             // Periodic log: don't spam every frame; first frame + every ~5s.
             static std::atomic<int> s_ofExecLogCount{0};
             int n = s_ofExecLogCount.fetch_add(1, std::memory_order_relaxed);
@@ -16551,13 +16729,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                             "[VIPLE-VKFRUC-NVOF] nvOFExecuteVk dispatched #%d "
                             "(V_in=%llu V_out=%llu, single-cmd path, async to worker)",
                             n,
-                            (unsigned long long)inSigVal,
-                            (unsigned long long)outSigVal);
+                            (unsigned long long)ticket.in,
+                            (unsigned long long)ticket.out);
             }
-            m_NvOfTimelineValue = outSigVal;
+            m_NvOfTimeline.handedOff(ticket);
             // §B-NVOF Phase 7B 2026-05-06 — async cross-queue. Sync via timeline
-            // sem in NEXT frame's main submit wait list (= m_NvOfTimelineValue).
-            // §J.3.e.2.i.53 (v1.4.118) — 樂觀 swap, SDK 失敗 worker thread 自行
+            // sem in NEXT frame's main submit wait list (= m_NvOfTimeline.waitValue()).
+            // §J.3.e.2.i.53 (v1.4.118) — 樂觀 swap, SDK 失敗 worker thread 自行補 signal 並
             // demote m_NvOfReady, chain 下幀讀 stale flow (1-frame artifact).
             std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
             std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
@@ -16566,6 +16744,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
             std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
             std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
+            }  // end if (nvOfWorkerSubmit)
         } else {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-NVOF] marker QueueSubmit failed vr=%d", (int)vrMark);
@@ -16637,6 +16816,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC] extrap: present(extrap) returned %d", (int)vr);
             }
+            notePresentResult("HW extrap present", vr);
         } else {
             {
                 std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
@@ -16675,6 +16855,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                             "[VIPLE-VKFRUC] %s: present(real) returned %d",
                             triplePresentThisFrame ? "triple" : "dual", (int)vr);
             }
+            notePresentResult("HW dual present", vr);
         }
         if (firstFrame) {
             if (triplePresentThisFrame) {
@@ -16703,6 +16884,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC] vkQueuePresentKHR returned %d", (int)vr);
         }
+        notePresentResult("HW single present", vr);
         if (firstFrame) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC] frame#0 vkQueuePresentKHR OK — first frame complete");
@@ -17071,7 +17253,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     uint32_t imgIdxA = 0;  // interp slot (only used in dual mode)
     uint32_t imgIdxB = 0;  // real frame slot (always)
     // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
-    if (m_SwapchainAbandoned) {
+    if (swapchainUnusable()) {
         return;
     }
     if (dualPresentThisFrame) {
@@ -17079,8 +17261,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC-SW] dual: acquire interp imgA failed (%d)", (int)vrA);
+            noteAcquireFailure("SW dual imgA", vrA);
             return;
         }
         VkResult vrB = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
@@ -17097,8 +17278,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxB);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "[VIPLE-VKFRUC-SW] vkAcquireNextImageKHR failed (%d)", (int)vrA);
+            noteAcquireFailure("SW single", vrA);
             return;
         }
     }
@@ -17614,6 +17794,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-FRUC-ASYNC] dual: present(real) returned %d", (int)vrPB);
                 }
+                notePresentResult("SW async present", vrPB);
             }
         } else {
             VkPresentInfoKHR pi = {};
@@ -17632,6 +17813,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC-FRUC-ASYNC] single: present returned %d", (int)vrP);
             }
+            notePresentResult("SW async single present", vrP);
         }
 
         return;  // 跳過下方 single-cmd path.
@@ -18094,6 +18276,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VKFRUC-SW] extrap: present(extrap) returned %d", (int)vrA2);
                 }
+                notePresentResult("SW extrap present", vrA2);
             }
         } else {
             {
@@ -18107,6 +18290,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VKFRUC-SW] dual: present(real) returned %d", (int)vrB);
                 }
+                notePresentResult("SW dual present", vrB);
             }
         }
         if (firstFrame) {
@@ -18174,6 +18358,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-SW] vkQueuePresentKHR returned %d", (int)vr);
         }
+        notePresentResult("SW single present", vr);
         if (firstFrame) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-SW] frame#%llu OK — upload+render+present complete",

@@ -49,25 +49,42 @@ int matchScore(const NvComputer& host, const QString& address, int httpsPort)
     return best;
 }
 
-}  // namespace
-
-std::function<bool()> HostWake::senderFor(const QUrl& url)
+// 位址（與埠）最符合的那幾台；一樣符合的都回
+QVector<std::shared_ptr<NvComputer>> bestMatches(const QUrl& url)
 {
-    std::shared_ptr<NvComputer> found;
+    QVector<std::shared_ptr<NvComputer>> out;
     int bestScore = 0;
-    bool ambiguous = false;
     for (const auto& host : savedHosts()) {
         const int score = matchScore(*host, url.host(), url.port(443));
         if (score > bestScore) {
             bestScore = score;
-            found = host;
-            ambiguous = false;
+            out.clear();
         }
-        else if (score > 0 && score == bestScore) {
-            // 兩台共用同一個公網位址：分不出是哪一台，不要叫醒別台
-            ambiguous = true;
+        if (score > 0 && score == bestScore) {
+            out.append(host);
         }
     }
+    return out;
+}
+
+}  // namespace
+
+QList<QSslCertificate> HostWake::certificatesFor(const QUrl& url)
+{
+    QList<QSslCertificate> out;
+    for (const auto& host : bestMatches(url)) {
+        if (!host->serverCert.isNull()) {
+            out.append(host->serverCert);
+        }
+    }
+    return out;
+}
+
+std::function<bool()> HostWake::senderFor(const QUrl& url)
+{
+    const auto matches = bestMatches(url);
+    const std::shared_ptr<NvComputer> found = matches.isEmpty() ? nullptr : matches.first();
+    const bool ambiguous = matches.size() > 1;  // 兩台共用同一個公網位址：分不出是哪一台，不要叫醒別台
     if (!found || ambiguous || found->macAddress.size() != 6) {
         qInfo() << "[VIPLE-UI-HOST] video: no wake-up available for this PC"
                 << (!found ? "(not in the saved host list)" : ambiguous ? "(more than one saved host has this address)"

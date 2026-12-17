@@ -121,6 +121,89 @@ TEST(BcastSessionGate, CloseTimesOutButStillCloses) {
   bc.join();
 }
 
+namespace {
+  /// 代替 session_t：解構時記下來、之後再碰到就看得出是用到已釋放的物件
+  struct fake_session_t {
+    std::atomic<bool> *freed;
+    std::atomic<int> touched {0};
+    explicit fake_session_t(std::atomic<bool> *f):
+        freed(f) {
+    }
+    ~fake_session_t() {
+      freed->store(true);
+    }
+  };
+}  // namespace
+
+// §BCAST-KEEPALIVE（R086）的重現順序：廣播執行緒卡在這一場的送出裡 → join 等到逾時、照樣收完 → 呼叫端放掉最後一個參照
+// → 送出返回、廣播執行緒接著用這個場次。沒有把擁有權交給閘門（改之前的用法）時，場次在第三步就被釋放了
+TEST(BcastSessionGate, ReproTimedOutCloseFreesSessionInUse) {
+  for (const bool hand_over : {false, true}) {
+    bcast_gate::registry_t r;
+    std::atomic<bool> freed {false};
+    auto session = std::make_shared<fake_session_t>(&freed);
+    auto *const raw = session.get();  // 封包裡帶的就是這個裸指標
+    r.open(raw);
+
+    std::atomic<bool> in_send {false};
+    std::atomic<bool> egress_open {false};
+    std::atomic<bool> freed_when_send_returned {false};
+    std::thread bc([&]() {
+      const auto h = r.enter(raw);
+      ASSERT_TRUE(h);
+      in_send = true;
+      while (!egress_open) {  // 出口塞住，送出不返回
+        std::this_thread::sleep_for(1ms);
+      }
+      freed_when_send_returned = freed.load();
+      if (!freed_when_send_returned) {
+        raw->touched++;  // session->video.xxx = …
+      }
+    });
+    while (!in_send) {
+      std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_FALSE(r.close(raw, 20ms, hand_over ? session : nullptr));
+    session.reset();  // rtsp.cpp 把 slot 移出清單
+    egress_open = true;
+    bc.join();
+
+    EXPECT_EQ(freed_when_send_returned.load(), !hand_over) << (hand_over ? "交了擁有權：送出返回時場次還在" : "沒交：送出返回時場次已經釋放");
+    EXPECT_TRUE(freed.load()) << "那一包做完之後要釋放，不能一直留著";
+  }
+}
+
+// 等到了就不留擁有權：呼叫端放手的當下就釋放，和以前一樣
+TEST(BcastSessionGate, CloseInTimeDoesNotKeepOwner) {
+  bcast_gate::registry_t r;
+  std::atomic<bool> freed {false};
+  auto session = std::make_shared<fake_session_t>(&freed);
+  r.open(session.get());
+  EXPECT_TRUE(r.close(session.get(), 100ms, session));
+  EXPECT_EQ(session.use_count(), 1);
+  session.reset();
+  EXPECT_TRUE(freed.load());
+}
+
+// 影像與音訊兩條廣播執行緒都還拿著通行證：要等最後一條放掉才釋放
+TEST(BcastSessionGate, OwnerLivesUntilLastHoldIsGone) {
+  bcast_gate::registry_t r;
+  std::atomic<bool> freed {false};
+  auto session = std::make_shared<fake_session_t>(&freed);
+  r.open(session.get());
+  auto video = r.enter(session.get());
+  auto audio = r.enter(session.get());
+  std::thread([&]() {  // close 取獨佔鎖，不能和持有共享鎖的同一條執行緒
+    EXPECT_FALSE(r.close(session.get(), 10ms, session));
+  }).join();
+  session.reset();
+  EXPECT_FALSE(freed.load());
+  video = {};
+  EXPECT_FALSE(freed.load());
+  audio = {};
+  EXPECT_TRUE(freed.load());
+}
+
 // 拿到閘門之後、上鎖之前被 close：上鎖後看到已關閉，回空通行證（不會碰已收場的 session）
 TEST(BcastSessionGate, ClosedWhileWaitingForLock) {
   bcast_gate::registry_t r;

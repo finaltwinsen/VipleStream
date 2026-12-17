@@ -5,8 +5,10 @@
 
 #include "streaming/player/playerformat.h"
 #include "backend/computermanager.h"
+#include "backend/hostwake.h"  // §VR-PLAYER-PIN：存檔主機的憑證
 #include "backend/nvhttp.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -388,7 +390,7 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
                                                                 NvHTTP::NVLL_ERROR);
                 NvHTTP::verifyResponseStatus(xml);
                 // §REVIEW-1118B：host 接受了配對憑證。先記下端點，「最近播放」裡這台主機的舊網址才播得起來
-                rememberCertEndpoint(http.httpsBaseUrl());
+                rememberCertEndpoint(http.httpsBaseUrl(), http.serverCert());
                 QXmlStreamReader r(xml);
                 QVariantMap cur;
                 while (!r.atEnd()) {
@@ -477,6 +479,13 @@ namespace {
 const QString kCertEndpointsKey = QStringLiteral("player/certendpoints");
 const int kCertEndpointsMax = 32;
 
+// §VR-PLAYER-PIN：端點（主機:埠）用過的主機憑證存在哪裡。端點裡有冒號，IPv6 還有中括號，取雜湊當鍵
+QString certPinKey(const QString& endpoint)
+{
+    return QStringLiteral("player/certpins/") +
+           QString::fromLatin1(QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
 QString certEndpointOf(const QUrl& url)
 {
     if (url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0 || url.host().isEmpty()) {
@@ -486,7 +495,7 @@ QString certEndpointOf(const QUrl& url)
 }
 }
 
-void MediaLibrary::rememberCertEndpoint(const QUrl& httpsBase)
+void MediaLibrary::rememberCertEndpoint(const QUrl& httpsBase, const QSslCertificate& serverCert)
 {
     const QString ep = certEndpointOf(httpsBase);
     if (ep.isEmpty()) {
@@ -502,12 +511,17 @@ void MediaLibrary::rememberCertEndpoint(const QUrl& httpsBase)
         known = settings.value(kCertEndpointsKey).toStringList();
         loaded = true;
     }
+    // §VR-PLAYER-PIN：主機重新配對過憑證就換了，端點一樣也要更新
+    if (!serverCert.isNull() && settings.value(certPinKey(ep)).toByteArray() != serverCert.toPem()) {
+        settings.setValue(certPinKey(ep), serverCert.toPem());
+    }
     if (!known.isEmpty() && known.last() == ep) {
         return;
     }
     known.removeAll(ep);
     known.append(ep);
     while (known.size() > kCertEndpointsMax) {
+        settings.remove(certPinKey(known.first()));
         known.removeFirst();
     }
     settings.setValue(kCertEndpointsKey, known);
@@ -520,6 +534,18 @@ bool MediaLibrary::isCertEndpoint(const QUrl& url)
         return false;
     }
     return QSettings().value(kCertEndpointsKey).toStringList().contains(ep);
+}
+
+QList<QSslCertificate> MediaLibrary::hostCertificates(const QUrl& url)
+{
+    // 存檔的主機在前：重新配對過之後那裡才是新的。端點記下的在後：主機已經從清單刪掉、或它的位址對不上存檔時還找得到；
+    // 2.1.27 以前記下的端點沒有憑證，只能靠前者
+    QList<QSslCertificate> out = HostWake::certificatesFor(url);
+    const QSslCertificate recorded(QSettings().value(certPinKey(certEndpointOf(url))).toByteArray());
+    if (!recorded.isNull() && !out.contains(recorded)) {
+        out.append(recorded);
+    }
+    return out;
 }
 
 // §REVIEW-1104：host 參數改收 uuid
@@ -544,7 +570,7 @@ QString MediaLibrary::hostFileUrl(ComputerManager* cm, const QString& host, int 
     NvHTTP http(address, httpsPort, serverCert);
     QUrl url = http.httpsBaseUrl();
     if (paired) {
-        rememberCertEndpoint(url);  // §REVIEW-1118B
+        rememberCertEndpoint(url, serverCert);  // §REVIEW-1118B
     }
     url.setPath(QStringLiteral("/viple/media/file"));
     url.setQuery(QStringLiteral("root=%1&path=%2").arg(root).arg(QString::fromLatin1(QUrl::toPercentEncoding(path))),

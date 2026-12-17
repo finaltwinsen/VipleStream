@@ -7908,8 +7908,9 @@ struct RifeNativeExecutor::Impl {
     // §J.3.e.X Path β.2 — per-frame-slot descriptor pools.  Empty when
     // numFrameSlots <= 1 (synchronous runInference path uses state.descPool
     // exclusively).  When > 1, runInferenceGpu(slotIdx) swaps state.descPool
-    // to slotDescPools[slotIdx % size()] and resets it; caller's fence wait
-    // guarantees safety of the reset.  state.descPool stays as the original
+    // to slotDescPools[slotIdx % size()]; beginFrame(slotIdx) resets it once
+    // per frame (caller's fence wait guarantees safety of the reset).
+    // state.descPool stays as the original
     // synchronous pool (kept for runInference compatibility — never freed
     // mid-flight by the GPU path).
     std::vector<VkDescriptorPool>   slotDescPools;
@@ -8321,6 +8322,20 @@ static bool recordIn2Timestep(ExecState& st, VkCommandBuffer cmd, const GpuBuffe
     return false;
 }
 
+// §RIFE-FRAME：一幀只重設一次，理由見標頭
+bool RifeNativeExecutor::beginFrame(uint32_t slotIdx)
+{
+    if (!m_impl || !m_impl->initialized) return false;
+    if (m_impl->slotDescPools.empty()) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+            "[VIPLE-RIFE-VK] beginFrame requires InitOptions::numFrameSlots>1");
+        return false;
+    }
+    const uint32_t slot = slotIdx % (uint32_t)m_impl->slotDescPools.size();
+    m_impl->pfnResetDP(m_impl->state.device, m_impl->slotDescPools[slot], 0);
+    return true;
+}
+
 // §J.3.e.X Path β.2 — GPU-resident inference: record dispatches into
 // caller's cmd buffer instead of running our own submit/fence-wait cycle.
 // Used by VkFrucRenderer::runRifeNativeStage to fold RIFE inference into
@@ -8363,15 +8378,11 @@ bool RifeNativeExecutor::runInferenceGpu(void* cmdRaw,
 
     auto& st = m_impl->state;
 
-    // β.2 per-slot descPool: swap state.descPool to this slot's pool, reset
-    // (safe — caller's slot fence wait guarantees the previous cmd buffer
-    // referencing this slot's descSets has retired).  Other slots' pools
-    // are untouched, so cmd buffers for those slots stay valid.
-    // §REVIEW-1215 R064：不修——同一個 cmd、同一個 slot 連呼叫兩次時第二次重設會讓第一次的 set 失效；
-    // 這裡看不到幀邊界，以累計用量推測會在 cmd 中途重設且不重建，要由呼叫端每幀明確重設一次才修得對
+    // β.2 per-slot descPool: swap state.descPool to this slot's pool.
+    // Other slots' pools are untouched, so cmd buffers for those slots stay
+    // valid.  §RIFE-FRAME：這裡不重設 pool，由呼叫端每幀用 beginFrame() 重設一次（同一個 cmd 可能推論兩次）。
     VkDescriptorPool savedDescPool = st.descPool;
     st.descPool = m_impl->slotDescPools[slot];
-    m_impl->pfnResetDP(st.device, st.descPool, 0);
 
     auto in0It = st.buffers.blobs.find(QStringLiteral("in0"));
     auto in1It = st.buffers.blobs.find(QStringLiteral("in1"));
@@ -8509,11 +8520,10 @@ bool RifeNativeExecutor::runInferenceGpuFlow(void* cmdRaw,
     const uint32_t slot = slotIdx % (uint32_t)m_impl->slotDescPools.size();
     auto& st = m_impl->state;
 
-    // §REVIEW-1215 R064：不修——TRIPLE 在同一個 cmd、同一個 slot 連呼叫兩次，第二次重設會讓第一次的 set 失效；
-    // 理由同 runInferenceGpu（要由呼叫端每幀明確重設一次才修得對，以累計用量推測幀邊界會在 cmd 中途重設且不重建）
+    // §RIFE-FRAME：這裡不重設 pool。TRIPLE 在同一個 cmd、同一個 slot 連呼叫兩次，重設會讓第一次已綁定的 set 失效；
+    // 由呼叫端每幀用 beginFrame() 重設一次。
     VkDescriptorPool savedDescPool = st.descPool;
     st.descPool = m_impl->slotDescPools[slot];
-    m_impl->pfnResetDP(st.device, st.descPool, 0);
 
     // Find blob buffers we need.  in0/in1/in2 for input seeding;
     // tensor "714" for flow, "727" for mask, on the way out.

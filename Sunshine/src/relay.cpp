@@ -800,6 +800,11 @@ namespace relay {
     return true;
   }
 
+  relay_txq::backlog_t tunnel_backlog() {
+    std::lock_guard<std::mutex> l(g_txq_mtx);
+    return g_txq.backlog(relay_txq::clock::now());
+  }
+
   void set_tunnel_binary_handler(std::function<void(const uint8_t *, size_t)> cb) {
     std::unique_lock<std::shared_mutex> l(g_tunnel_handler_mtx);  // §REVIEW-1103：等執行中的呼叫結束
     g_tunnel_binary_handler = std::move(cb);

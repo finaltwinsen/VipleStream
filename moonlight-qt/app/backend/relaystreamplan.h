@@ -1,5 +1,5 @@
 #pragma once
-// §REVIEW-1213 RELAY-PORTS／RELAY-CAP：經中繼串流時要用的埠與碼率上限（純邏輯，不依賴 Qt，單元測試在
+// §REVIEW-1213 RELAY-PORTS／§RELAY-WS-RATE：經中繼串流時要用的埠與碼率（純邏輯，不依賴 Qt，單元測試在
 // moonlight-qt/tests/relay_stream_plan/）。
 //
 // 埠：client 經中繼時原本把 RTSP 埠寫死 48010、UDP 埠寫死 47998／47999／48000。host 改過基底埠（sunshine.conf 的 port）時
@@ -7,8 +7,9 @@
 // host 在 /launch 與 /resume 回的 sessionUrl0（rtspenc://<位址>:<埠>）裡宣告了自己的 RTSP 埠；Sunshine 的各埠都是同一個
 // 基底加固定位移（RTSP＝基底＋21、視訊＋9、控制＋10、音訊＋11），所以從 RTSP 埠推回基底就得到另外三個。
 //
-// 碼率：原本只要中繼隧道建好就把碼率壓到 1500 kbps（「WS 隧道撐不住高碼率」），但 client 走 UDP 中繼時也照壓——
-// 影像只剩 1.5 Mbps，整場 30～45 fps。只有 client 實際走 WebSocket 時才壓。
+// 碼率：client 到中繼這一段走 WebSocket（TCP）時，塞車不會掉封包、是整段排隊再整批丟，撐得住多少要看那條線。以前整場固定壓在
+// 1500 kbps；現在那只是起跑值，host 照實測的排隊時間與丟包往上調到使用者要的碼率（Sunshine/src/relay_tunnel_rate.h）。
+// 舊的 host 不認得上限、只看起跑值，整場停在 1500，跟以前一樣。走 UDP 時只送使用者要的碼率，交給一般的自適應碼率。
 
 #include <cstdint>
 #include <string>
@@ -22,7 +23,7 @@ constexpr int kVideoOffset = 9;
 constexpr int kControlOffset = 10;
 constexpr int kAudioOffset = 11;
 
-constexpr int kWsTunnelBitrateCapKbps = 1500;
+constexpr int kWsTunnelStartKbps = 1500;  // 與 host 的 relay_tunnel_rate::k_start_kbps 一致
 
 struct Ports {
     uint16_t rtsp = 0;
@@ -94,10 +95,18 @@ inline Ports portsFromSessionUrl(const std::string &url)
     return portsFromRtspPort(parseSessionUrlPort(url));
 }
 
-// 經中繼時的碼率上限（kbps）；0＝不設上限。
-inline int tunnelBitrateCapKbps(bool clientUsesUdpCarrier)
+// 這一場送給 host 的碼率（kbps）
+struct TunnelBitrate {
+    int sdpKbps = 0;  // configuredBitrateKbps：走 WebSocket 時是起跑值
+    int maxKbps = 0;  // tunnelMaxBitrateKbps：使用者要的碼率；0＝不送（client 到中繼不是走 WebSocket）
+};
+
+inline TunnelBitrate tunnelBitrate(bool clientUsesWebSocket, int wantedKbps)
 {
-    return clientUsesUdpCarrier ? 0 : kWsTunnelBitrateCapKbps;
+    if (!clientUsesWebSocket) {
+        return {wantedKbps, 0};
+    }
+    return {wantedKbps < kWsTunnelStartKbps ? wantedKbps : kWsTunnelStartKbps, wantedKbps};
 }
 
 }  // namespace RelayStreamPlan

@@ -1399,6 +1399,12 @@ namespace video {
   bool hevc_10bit_supported() {
     return chosen_encoder && chosen_encoder->hevc[encoder_t::PASSED] && chosen_encoder->hevc[encoder_t::DYNAMIC_RANGE];
   }
+
+  bool bitrate_change_rebuilds_encoder() {
+    const auto *const encoder = chosen_encoder;  // 控制執行緒也會問；重新探測時它會暫時變空
+    return encoder && std::string_view(encoder->name) == "quicksync"sv;
+  }
+
   int active_av1_mode;
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
@@ -4890,6 +4896,10 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
+    // §RELAY-WS-RATE：不是 NVENC 就照起跑值建立（理由見 config_t::startKbps）
+    if (config.startKbps > 0 && config.startKbps < config.bitrate && std::string_view(chosen_encoder->name) != "nvenc"sv) {
+      config.bitrate = config.startKbps;
+    }
     if (chosen_encoder->flags & PARALLEL_ENCODING) {
       capture_async(std::move(mail), config, channel_data);
     } else {

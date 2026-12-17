@@ -350,3 +350,81 @@ TEST(BcastGuardKeyframe, Gate) {
   EXPECT_FALSE(g.pending());
   EXPECT_FALSE(g.on_frame_sent(false, t0 + 5s));
 }
+
+// ── §VR-SEND-DEADLINE（R022）：VR 的幀被截斷之後的恢復規則 ────────────────
+
+// 沒截斷過：永遠不要
+TEST(BcastGuardVrCut, NoCutNoRequest) {
+  bg::vr_cut_recovery_t c;
+  for (int i = 0; i < 1000; ++i) {
+    EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + i * 11ms));
+  }
+}
+
+// 正常情況：出口通了，client 收到下一張幀就回報 LOSS，主機照既有規則恢復 → 主機這邊不再多要一張 IDR
+TEST(BcastGuardVrCut, ClientAsksFirst) {
+  bg::vr_cut_recovery_t c;
+  c.note_cut(t0);
+  c.note_cut(t0 + 100ms);
+  EXPECT_TRUE(c.pending());
+  EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + 200ms));
+  const auto asked = t0 + 260ms;  // 一趟往返之後 LOSS 到了
+  EXPECT_FALSE(c.on_frame_sent(false, asked, t0 + 270ms));
+  EXPECT_FALSE(c.pending());
+  for (int i = 0; i < 500; ++i) {
+    EXPECT_FALSE(c.on_frame_sent(false, asked, t0 + 300ms + i * 11ms));
+  }
+}
+
+// 截斷之前的要求不算數：那次恢復編在截斷的幀之前，涵蓋不到
+TEST(BcastGuardVrCut, EarlierRequestDoesNotCount) {
+  bg::vr_cut_recovery_t c;
+  const auto asked = t0 + 5s;
+  c.note_cut(t0 + 6s);
+  EXPECT_FALSE(c.on_frame_sent(false, asked, t0 + 7s));
+  EXPECT_TRUE(c.pending());
+  EXPECT_TRUE(c.on_frame_sent(false, asked, t0 + 7s + bg::k_vr_recovery_wait));
+}
+
+// client 一直沒有要求（回報掉了、或沒發現）：截斷之後第一張送得出去的幀起滿 1 秒，主機要一次，而且只要一次
+TEST(BcastGuardVrCut, HostAsksOnceWhenClientStaysSilent) {
+  bg::vr_cut_recovery_t c;
+  c.note_cut(t0);
+  const auto first_ok = t0 + 3s;  // 出口塞了三秒才通
+  EXPECT_FALSE(c.on_frame_sent(false, {}, first_ok)) << "從第一張送得出去的幀起算，不是從截斷起算";
+  EXPECT_FALSE(c.on_frame_sent(false, {}, first_ok + bg::k_vr_recovery_wait - 1ms));
+  EXPECT_TRUE(c.on_frame_sent(false, {}, first_ok + bg::k_vr_recovery_wait));
+  EXPECT_FALSE(c.pending());
+  EXPECT_FALSE(c.on_frame_sent(false, {}, first_ok + 60s));
+}
+
+// 卡卡停停：每次截斷都重新等，出口還不通的時候不會要 IDR（IDR 自己也會被截斷）
+TEST(BcastGuardVrCut, RepeatedCutsRestartTheWait) {
+  bg::vr_cut_recovery_t c;
+  auto now = t0;
+  for (int i = 0; i < 20; ++i) {
+    c.note_cut(now);
+    EXPECT_FALSE(c.on_frame_sent(false, {}, now + 10ms));
+    EXPECT_FALSE(c.on_frame_sent(false, {}, now + 900ms));
+    now += 950ms;
+  }
+  EXPECT_TRUE(c.pending());
+}
+
+// IDR 完整送出去了就是恢復：不再要
+TEST(BcastGuardVrCut, IdrClears) {
+  bg::vr_cut_recovery_t c;
+  c.note_cut(t0);
+  EXPECT_FALSE(c.on_frame_sent(true, {}, t0 + 50ms));
+  EXPECT_FALSE(c.pending());
+  EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + 10s));
+}
+
+// 時間倒退：重新起算，不會提早要、也不會卡住
+TEST(BcastGuardVrCut, ClockRewind) {
+  bg::vr_cut_recovery_t c;
+  c.note_cut(t0 + 100s);
+  EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + 101s));
+  EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + 50s));
+  EXPECT_TRUE(c.on_frame_sent(false, {}, t0 + 50s + bg::k_vr_recovery_wait));
+}

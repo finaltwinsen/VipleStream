@@ -2551,12 +2551,12 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #endif
-    // §VR-DUAL-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 只有一卡一眼的雙編碼器會分塊；
-    // Windows 照舊（一般場次 driver 做、一卡一眼不做）
+    // §VR-DUAL-TILES、§VR-SINGLE-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 由我們自己的編碼器
+    // 分塊（一卡一眼與單卡都是）；Windows 照舊（一般場次 driver 做、一卡一眼只有 runtime 路徑做）
     uint32_t fovea_caps = params.caps;
 #if defined(__linux__)
     constexpr bool linux_host = true;
-    if (neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
+    if (!::vr::dual_tiles::client_shows(neg->dual_eye, fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
       // 開發機的模擬頭盔不宣告分塊、也不帶 vrFovea：一併補上（小檔位、200%），主機端才走得到分塊
       fovea_caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES | VIPLE_VR_CLIENT_CAP_DUAL_TILES;
       neg->params.caps = fovea_caps;
@@ -2566,7 +2566,8 @@ namespace nvhttp {
       if (neg->params.fovea_tiles_req < 0) {
         neg->params.fovea_tiles_req = 1;
       }
-      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles"sv
+                         << (neg->dual_eye ? " with two pictures"sv : ""sv) << " (it may draw them wrong)"sv;
     }
 #else
     [[maybe_unused]] constexpr bool linux_host = false;  // §VR-WIN-DUAL：分塊的放大改看 cuda_capture_host
@@ -2587,12 +2588,14 @@ namespace nvhttp {
   #endif
 #endif
 #ifdef _WIN32
-    // §VR-WIN-RUNTIME：runtime 路徑沒有 driver 做注視點，單一 CUDA 編碼器也不分塊——跟 Linux 的單一編碼器一樣整個不做
+    // §VR-WIN-RUNTIME：runtime 路徑沒有 driver 做注視點，由 CUDA 編碼器自己分塊（一卡一眼）
     const bool cuda_capture_host = neg->win_runtime;
 #else
     const bool cuda_capture_host = linux_host;
 #endif
-    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps);
+    // §VR-SINGLE-TILES：單卡分塊目前只有 Linux 打開（最後一個參數）。Windows 的 runtime 路徑是同一份編碼器與 display，改成 true 就會做，
+    // 等在 Windows 實機驗過再開
+    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps, linux_host);
     if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
       BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
     }
@@ -2661,9 +2664,13 @@ namespace nvhttp {
         }
       }
     }
-    // §VR-DUAL-TILES：這條路只會分塊（Linux 的一卡一眼）。分塊不成立（算圖不夠大、檔位關著）就整個不做注視點，
-    // 不退回變形曲線（雙編碼器不做變形）
+    // §VR-DUAL-TILES、§VR-SINGLE-TILES：我們自己的編碼器只會分塊。分塊不成立（算圖不夠大、檔位關著）就整個不做注視點，
+    // 不退回變形曲線（這條路不做變形）——同 §VR-FOVEA-SANE-1214：算圖沒有比串流大就編整張
     if (!is_resume && fovea_plan.tiles_only && !neg->tiles()) {
+      if (neg->pcvr && !neg->dual_eye && fovea_plan.tiles_allowed && neg->params.fovea > 100) {  // 一卡一眼下面有自己的一行
+        BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: this session's encoder only does tiles and they do not apply (tiles off, or the render is below 1.25x the stream; "sv
+                        << "render scale "sv << (render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width)) << "%) - sending whole pictures"sv;
+      }
       neg->params.fovea = 100;
       neg->gaze_fovea = false;
     }
@@ -5235,9 +5242,8 @@ namespace nvhttp {
     void abort_file(const char *reason) {
       if (opened) {
         out.close();
-        std::error_code rm_ec;
         if (t) {
-          std::filesystem::remove(t->local_path, rm_ec);
+          file_transfer::manager::discard_received(*t);  // §XFER-AS-USER：用資料夾主人的身分刪
         }
         opened = false;
       }
@@ -5326,6 +5332,11 @@ namespace nvhttp {
           file_transfer::manager::instance().finalize(st->token, false, "bad_filename");
           st->done = true;
           return st;
+        case file_transfer::pick_bind_result::no_folder:  // §XFER-AS-USER
+          st->fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"no_folder"})", "500_no_folder (pick)");
+          file_transfer::manager::instance().finalize(st->token, false, "no_folder");
+          st->done = true;
+          return st;
       }
       // 重新取快照：local_path／total_bytes 剛決定
       t = file_transfer::manager::instance().get_transfer(st->token);
@@ -5345,12 +5356,10 @@ namespace nvhttp {
     // §REVIEW-1127 web_sec #12：沒宣告大小（資料夾先壓 zip 再傳，事先不知道大小）時原本沒有上限。
     // 改用目的地磁碟的剩餘空間減 1 GB 當上限；有宣告大小的照舊用宣告值。查不到剩餘空間就維持原本行為。
     if (t->total_bytes == 0) {
-      std::error_code sp_ec;
-      const auto sp = std::filesystem::space(std::filesystem::path(t->local_path).parent_path(), sp_ec);
       constexpr std::uint64_t k_reserve = 1ULL << 30;
-      if (!sp_ec) {
+      if (const auto space = file_transfer::manager::receive_space(*t)) {
         // 剩餘不到 2 GB 時改成「最多用掉一半」，小磁碟不至於完全不能傳
-        const auto avail = static_cast<std::uint64_t>(sp.available);
+        const auto avail = *space;
         st->undeclared_cap = std::max<std::uint64_t>(avail > 2 * k_reserve ? avail - k_reserve : avail / 2, 1);
       }
     }
@@ -5443,8 +5452,7 @@ namespace nvhttp {
       // §REVIEW-1215 SV-R005：ofstream 有緩衝，最後一段要到 flush／close 才真的寫進磁碟；這裡失敗（磁碟滿、寫入錯誤）
       // 原本沒人看，截短的檔會被標成完成。比照 blob_upload_write 的 500_write_failed 出口：刪檔、標失敗、回 500。
       if (st->out.fail()) {
-        std::error_code rm_ec;
-        std::filesystem::remove(st->t->local_path, rm_ec);
+        file_transfer::manager::discard_received(*st->t);
         file_transfer::manager::instance().finalize(st->token, false, "write_failed");
         st->done = true;
         response->write(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})");
@@ -5453,8 +5461,7 @@ namespace nvhttp {
       }
       // §REVIEW-1103：寫完才發現已取消（例如最後一個 chunk 期間）→ 不算完成，刪檔
       if (file_transfer::manager::instance().is_canceled(st->token)) {
-        std::error_code rm_ec;
-        std::filesystem::remove(st->t->local_path, rm_ec);
+        file_transfer::manager::discard_received(*st->t);
         file_transfer::manager::instance().finalize(st->token, false, "canceled");
         st->done = true;
         response->write(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})");
@@ -5464,8 +5471,7 @@ namespace nvhttp {
       // §REVIEW-1205 U005#2：有宣告大小、收到的卻比較少（連線提早結束、本體是空的）原本照樣標成完成，目的檔
       // 已經被截短，兩端都顯示成功。比宣告多的在寫入時就擋掉了；沒宣告大小（total_bytes＝0）的維持原樣。
       if (st->t->total_bytes > 0 && st->total != st->t->total_bytes) {
-        std::error_code rm_ec;
-        std::filesystem::remove(st->t->local_path, rm_ec);
+        file_transfer::manager::discard_received(*st->t);
         file_transfer::manager::instance().finalize(st->token, false, "short");
         st->done = true;
         response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"short"})");

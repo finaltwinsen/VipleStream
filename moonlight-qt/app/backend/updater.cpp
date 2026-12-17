@@ -380,12 +380,7 @@ void Updater::cancel()
 
 UpdateAssetRules::ReleasePlan Updater::selectAssetForPlatform(const QJsonObject& release)
 {
-    // Asset 命名規則（v1.5.276 範例；3.0.0 起六件）：
-    //   VipleStream-Client-1.5.276.zip                     ← Windows x64（自動安裝）
-    //   VipleStream-Client-1.5.276-debug.zip               ← 略過（PDB 包）
-    //   VipleStream-Client-1.5.276-linux-x64.AppImage      ← Linux x64（自動安裝）
-    //   VipleStream-Client-X.Y.Z-linux-arm64.flatpak/.zip  ← Linux arm64（只通知）
-    //   VipleStream-Server-... / VipleStream-Android-...   ← 略過
+    // Asset 命名規則在 updateassetrules.h 的檔頭。
     // §F9：決策全部在 updateassetrules.h 的 planRelease（精確錨定＋建置架構＋
     // 版號）。asset 版號比對的是這份 JSON 的 tag_name，不是 startUpdate 收到的
     // m_Version——UI 的版號是啟動時（或快取）查到的，可能已經過時。

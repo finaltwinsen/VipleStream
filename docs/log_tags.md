@@ -3797,3 +3797,81 @@ client：
 - 經 relay 的請求：client 先拿一份沒簽章的 `/serverinfo`（精簡版，帶一次性的 `VipleRelayNonce`），再用配對金鑰簽下一個請求。
   `not_paired`／`client_disabled`＝那張憑證沒配對或被停用；`replayed`＝同一個 nonce 用了第二次；`expired`＝拿到 nonce 之後超過 120 秒才送。
 - `[VIPLE-HTTP-LIMIT]`：同一個來源位址最多 16 條（web UI 32 條）、全部最多 64 條同時連線；loopback 不算每位址的上限。正常使用不會出現。
+
+## 2.1.28 第一批（2026-12-17）
+
+各組合併時的 log 說明，依功能分段；格式與欄位照原作者的描述。
+
+### §VR-ABR-WAN-CLIMB（外地 VR 碼率爬回來）
+
+- 新增一節（接在 §VR-ABR-WAN-CEIL2 那一節後面）：### 2026-12-17 新增：§VR-ABR-WAN-CLIMB（外地場：補包次數擋住回升時往上試）。說明：只在外地規則（remote）的 PCVR 場次有；區網場次這些欄位與行不出現、決定和以前相同。沒有新 tag。
+```
+[VIPLE-VR-ABR-FAST] 10s: … ceilOver=… climb=<原因>/ok<kbps>/own<n>/fail<kbps>@<s>s/<通過>-<失敗> lossFloor=…
+[VIPLE-VR-ABR-FAST] ramp reason=hitch-try from=A to=B …   ／   cut reason=hitch-try-back from=B to=A …
+[VIPLE-VR-ABR-FAST] hitch try <passed|more|lost|queue|cut|no-data>: A -> B kbps, hitches/s before=<p> after=<q> score=<s>[ (the line's own)][, next try near it in N s]
+```
+- `block=hitch-try`（新值）：正在往上試的一步，碼率固定、不做一般回升。`block=hitch` 照舊表示次數擋著；擋了 20 秒、這段時間沒有救不回的幀，就會往上試（看起來跟碼率有關時改成往下試一刀）。
+- `climb=` 的第一段：次數擋著卻沒有在往上試的原因。`-`＝次數沒有擋著；`try`＝正在試；`trial`＝為體感往下試的途中；`lost`＝20 秒內有救不回的幀；`queue`＝在排隊；`cap`＝已經在上限；`down`＝次數像是碼率造成的，會往下試；`backoff`＝等加長的間隔（或上界以上照 slow-over 慢慢走）；`wait`＝還沒擋滿 20 秒或參考值還不夠；其餘同 `block=`（例如 `decode`、`quality`、`loss`）。
+- `climb=` 其餘幾段：`ok<kbps>`＝試過、次數沒有變多的碼率，在它以下次數不擋一般回升（一般回升照舊每秒 0.5%，只到它為止）；`own<n>`＝記成線路本來就有的每秒次數（5 分鐘沒再確認就作廢，0＝沒有）；`fail<kbps>@<s>s`＝上次失敗的碼率、再試到它附近要隔幾秒（40→80→160，掉了幀的最多 600）；`<通過>-<失敗>`＝這一場的步數。
+- `hitch try …`（新的一行，每一步有結果時印）：`passed`＝次數沒有變多，接著下一步時另有一行 `ramp reason=hitch-try`；`more`＝次數變多（before 與 after 差不多時是補包量多了 3 個百分點）；`lost`＝救不回的幀；`queue`＝排隊或塞車降碼；`cut`＝其他降碼。除了 passed，其餘都會退回上一階，還沒記成線路本來就有的 more 則退回這一輪的起點。`score` 小於 0＝次數看起來跟碼率無關（每差 1 是 2.7 倍的把握，−2 約 7.4 比 1 就記成線路本來就有的）。
+- 更正 §VR-ABR-WAN-HITCH 那一節的「`block=hitch`：…擋了 20 秒仍然沒緩和（擋之前碼率剛加過的話是 90 秒），會照 loss-feel 的做法試降一刀」，改成：「擋了 20 秒仍然沒緩和：2026-12-17 起先看最近 60 秒的證據，次數像是碼率造成的就照 loss-feel 試降一刀（不再等 90 秒，而且只因為次數才試的那一刀只看次數判定），看起來無關或看不出來就往上試（§VR-ABR-WAN-CLIMB）。缺包比例那一條仍是擋之前碼率剛加過時等 90 秒。」
+
+### §VR-PLAYER-BUF（影片模式緩衝）
+
+### `[VIPLE-PLAYER-BUF]` —— 影片模式的緩衝與音軌缺口（§VR-PLAYER-BUF，2026-12-17）
+[VIPLE-PLAYER-BUF] hold #<第幾次> at <影片秒> s: ahead=<s> s target=<s> s need=<Mbps> rx=<Mbps>[ (source too slow)]   ← 停下來存：還剩幾秒、要存到幾秒、影片需要的與收到的速率
+[VIPLE-PLAYER-BUF] resume at <影片秒> s after <停了幾秒> s: ahead=<s> s of <目標> s need=<Mbps> rx=<Mbps>[ (queue full or end of file)]   ← 續播
+[VIPLE-PLAYER-BUF] on screen: connection too slow, need=<Mbps> rx=<Mbps>[ (waiting for the first picture)]   ← 畫面上出現「連線太慢」的說明（一次停頓只印一次；括號＝跳轉後還在等第一張影像）
+[VIPLE-PLAYER-BUF] no audio from <秒> to <秒> s: playing silence   ← 音訊時間戳有 0.5 秒以上的缺口，補同樣長的靜音
+[VIPLE-PLAYER-BUF] the video jumps there too: skipping ahead to <秒> s   ← 影像與聲音一起跳了 10 秒以上（接起來的錄影），時間直接接過去
+[VIPLE-PLAYER-BUF] the audio track has nothing after <秒> s yet (video read to <秒> s[, queue full]): playing silence   ← 影像已經讀到很後面、這一段沒有聲音（例如音軌比影像早結束）
+[VIPLE-PLAYER] 10s … | hz=<Hz>[ (approx)] | need=<Mbps> holds=<n> (<s> s)   ← 10 秒行尾新增：影片需要的速率、這個視窗續播過幾次與一共停多久（還停著的不算）
+[VIPLE-PLAYER] the connection to the PC was lost / the connection to the video was lost (<原因>)   ← 從最後讀到資料起重試 60 秒以上仍不通，播放器以 rc=3 結束，續播位置保留
+[VIPLE-PLAYER-DETECT] picture analysis starts after <秒> s   ← 判斷 VR 格式的第二條連線開始抓畫面（先讓播放存 4 秒、或連線快一倍以上、或等滿 20 秒）
+
+### §VR-SINGLE-TILES（Linux 單卡注視點分塊）
+
+- 加在「`[VIPLE-VR-FOVEA]` 每眼兩塊影像（§VR-FOVEA-TILES）」那一節：- server `[VIPLE-VR-FOVEA] single encoder tiles: <tw>x<th> per tile, encodes <W>x<H> (full views on top, gaze tiles below; render <rw>x<rh> per eye, gaze=<0|1>)`（§VR-SINGLE-TILES，Linux 單卡）：擷取端建立時印，出現＝這一場由單一編碼器分塊。換顯示卡重建時會再印一次。
+- server `[VIPLE-VR-FOVEA] single encoder tiles: render <w>x<h> per eye for foveation tiles (stream <w>x<h>, tile <w>x<h>)`：交給遊戲的建議算圖尺寸（一卡一眼是 `[VIPLE-VR-DUAL] render …`）。
+- server `[VIPLE-VR-FOVEA] single encoder tiles: capture <W>x<H>, left eye x=<n> w=<n>, right eye x=<n> w=<n>[ (one eye only: both eyes show it)]`：匯入擷取環時印，兩眼各在原圖的哪一段。
+- server `[VIPLE-VR-FOVEA] single encoder tiles: the game renders <w>x<h> per eye, not the negotiated <rw>x<rh>; gaze tile scaled from a <w>x<h> crop`（warning，每場一次）：遊戲沒照建議的尺寸算圖，注視點那塊不是原生 1:1。
+- server `[VIPLE-VR-FOVEA] single encoder tiles unavailable on device <n>: <原因>`（error）：設不了分塊（例如舊的 PTX），編碼器當作開不起來。
+- server `[VIPLE-VR-FOVEA] foveation off: this session's encoder only does tiles and they do not apply (…; render scale <N>%) - sending whole pictures`（Linux 單卡）：client 要注視點，但分塊關著或算圖不到串流的 1.25 倍，這一場編整張。
+- server `[VIPLE-VR-FOVEA] foveation off: the client cannot show foveation tiles (client asked <N>%)`（Linux 單卡）：client 沒宣告懂分塊（0x80），編整張。
+- server `[VIPLE-VR-GAZE] single encoder tiles: originL=(x,y) originR=(x,y) of <rw>x<rh> tile <tw>x<th> gaze=<0|1> valid=… stale=… moves=… clamped=…`：Linux 單卡每 10 秒一行，欄位同一卡一眼的 `dual tiles:`。
+
+### §RELAY-WS-RATE（中繼 WebSocket 碼率）
+
+- 建議放在「### `[VIPLE-RES]` / `[VIPLE-NAT]` / `[VIPLE-FRUC]`（啟動階段）」附近，新增一節：### `[VIPLE-RELAY-RATE]`（host，§RELAY-WS-RATE，2026-12-17）
+- `[VIPLE-RELAY-RATE] start: host->relay WebSocket|UDP, relay->client WebSocket|UDP (or an older client), N kbps, limit M kbps (adaptive|fixed bitrate: climbs faster, still drops on congestion|this encoder has to be rebuilt to change the bitrate: staying at the start value)`：經中繼、至少一段走 WebSocket 的平面場次開始照實測調碼率。N＝起跑值，M＝使用者的碼率（編碼器的份額）。隧道晚建好，或 host 的 UDP 送失敗退回 WebSocket 時會再印一次。最後一種括號是 QuickSync 主機，整場停在 N。
+- `[VIPLE-RELAY-RATE] <事件> A -> B kbps (rtt 基準+多出來 ms[, client lost N], congested at P, limit M)`：碼率變動。事件：`climb` 一輪乾淨加 25%；`probe` 在塞車點附近往上試 6%；`resume` 排空後回到量到的容量的 85%；`cut-delay` 往返時間變長；`cut-stuck` 小降之後還在排；`cut-queue`／`cut-drop` host 自己的送出佇列卡住／已經丟；`cut-loss` client 回報缺包；`rebase` 線路變遠、重新取基準。`congested at 0`＝還沒塞過。
+- `[VIPLE-RELAY-RATE] 10s: N kbps (limit M, congested at P), tunnel sent T kbps, queue max Q ms (now K KB) dropped D, client lost L, rtt 基準+max X ms, cuts C (F to the floor), fec as usual|1 parity|off`：每 10 秒一行。`tunnel sent` 含 FEC、聲音與控制；`dropped` 只算 host 自己的佇列；`client lost` 已扣掉那些。健康的場次 dropped 與 client lost 都是 0。
+- 改寫第 50 行的 `[VIPLE-RES] final` 格式：結尾 `[, capped]` 改成 `[, relay start, limit N]`（經中繼的 WebSocket：K 是起跑值，N 是使用者要的碼率；`[VIPLE-RES] bitrate A -> B` 那一行同樣）。
+- client `[VIPLE-NAT] WebSocket carrier to the relay - starting at N kbps, the host adjusts it up to M kbps (an older host stays at the start value)`：取代 `[VIPLE-NAT] capping bitrate A -> B kbps for WS tunnel`。
+- 已移除：host 的 `[VIPLE-NAT] host sends over the relay WebSocket: bitrate A -> B kbps (capped while the tunnel carrier is WS)`（改由 `[VIPLE-RELAY-RATE]` 取代）。
+
+### §VR-PLAYER-PIN、§CM-TASK-GATE
+
+| `[VIPLE-PLAYER-PIN]` | `streaming/player/playersession.cpp`、`streaming/player/mediapipeline.cpp` | 影片模式讀主機分享的檔案時固定驗證主機憑證（§VR-PLAYER-PIN，2.1.28）。`the PC proved it holds its saved certificate (<第幾張> of <幾張>)` ＝ 驗過；播放與畫面分析各開一次，會有兩行。`the PC did not prove it holds its saved certificate, or the connection broke (tried N)` ＝ 對方不是配對的那一台，或握手途中斷線，影片不開。`no saved certificate for this PC; not connecting to it` ＝ 電腦已從清單刪除、端點也沒有記錄。`this device's clock is outside the validity period of the PC's certificate` ＝ 裝置或主機的時鐘不對，接著一定驗不過。`the PC is NOT verified for this video: <原因>` ＝ 主機換過自己的憑證而 FFmpeg 驗不了，照舊不驗 |
+| `[VIPLE-CM-TASK]` | `backend/computermanager.cpp` | 背景的加入電腦／配對工作做完時，電腦清單（`ComputerManager`）已經收掉（§CM-TASK-GATE，2.1.28；以前這裡會當掉）。`the computer list was closed, dropping the result for <位址>` ＝ 命令列 `list`／`pair` 結束或關程式時正常會有。`pairing finished after the computer list was closed - the certificate is not saved` ＝ 配對在關程式的途中才完成，憑證沒存到，要重新配對 |
+
+### 補幀 renderer（§SWAPCHAIN-WATCH、§NVOF-TIMELINE、§FRUC-VIDEO-RECT）
+
+| `[VIPLE-VKFRUC-SWAPCHAIN] <位置> returned N: swapchain (WxH) no longer matches the window; …`、`… window is minimized (surface 0x0), waiting until it is visible`、`… unusable for N ms (K attempts), recreating the renderer (recent recreations: R)`、`swapchain works again, no recreation needed` | client `vkfruc.cpp`、`swapchain_watch.h` | §SWAPCHAIN-WATCH：acquire 或 present 回報 swapchain／surface 已失效。持續 500 ms 才請 session 重建 renderer（短時間內重複時拉長為 1／3／10 秒），最小化時等看得到再算。縮放視窗時出現第一種後面接 `works again` 或 session 自己的重建是正常的；一直重複 `recreating` 才是問題 |
+| `[VIPLE-VKFRUC-NVOF] nvOFExecuteVk failed (status=N, V_in=… V_out=…): timeline signaled from the host\|already signaled by the SDK\|stopping\|could not signal, using the previous flow` | client `vkfruc.cpp`、`nvof_timeline.h` | §NVOF-TIMELINE：NVIDIA 光流執行失敗（連續失敗的前 3 次才寫），`timeline` 後面是下一幀要等的值由誰補上。`could not signal` 通常是裝置遺失，之後停用光流。正常串流不該出現 |
+| `[VIPLE-VKFRUC-NVOF] timeline semaphore host functions missing - NVOF disabled` | client `vkfruc.cpp` | §NVOF-TIMELINE：驅動沒有 `vkWaitSemaphores`／`vkSignalSemaphore`，光流失敗時補不了 signal，所以不啟用光流 |
+| `[VIPLE-FRUC-SRV] low-confidence vectors: repeating the current\|previous frame (Vulkan\|D3D11, extrapolate\|interpolate)` | client `vkfruc.cpp`、`d3d11va.cpp` | 主機協力補幀第一次遇到信心不足的向量（快速轉視角、轉場），這一張改成重複真幀；每次執行只寫一次。低延遲模式（extrapolate）要是 `current`，內插要是 `previous` |
+| `[VIPLE-FRUC-SRV] video area in the WxH interpolation texture: x,y - x,y (window WxH, stream WxH)` | client `d3d11va.cpp` | §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍（視窗比例跟串流不同時四周是黑邊），向量以這個範圍換算；範圍改變時才寫 |
+| `[VIPLE-VKFRUC] <位置>: vkAcquireNextImageKHR failed (N) (#M)` | client `vkfruc.cpp` | 拿不到 swapchain image，而且不是 swapchain 失效（例如裝置遺失）。前 3 次與之後每 600 次寫一行；取代原本各路徑的 `acquire interp imgA failed`、`K.3 AcquireNextImage(A) failed` |
+
+### 主機端（重放保護、重連放開按鍵、送出期限、收檔身分）
+
+| `[VIPLE-CTRL-REPLAY]` | **host** `stream.cpp`（規則 `control_replay_window.h`） | 加密控制訊息重放或過舊而被丟掉（warning）：`dropped <n> control packet(s) since the last line: replayed\|stale seq=<序號> newest=<最大序號> via=enet\|quic total=<這一場累計> id=<stream id>`。第一次馬上印，之後每 10 秒最多一行。只丟那一則，場次不會因此結束；只有 V2 加密的 client 有這道檢查。**一般場次不該出現**：`replayed`＝同一則來了兩次；`stale`＝比最新的舊 65,536 則以上，出現代表視窗不夠大或 client 的序號亂掉 |
+| `[VIPLE-INPUT]`（重連放開） | **host** `input.cpp`（規則 `held_inputs.h`） | `control reconnect: released keys=<n> buttons=<n> pads=<n> contacts=true\|false rawPad=true\|false`：控制連線重連或被同一個 client 接手，放開這一場斷線前經舊連線按著的輸入。每次重連印一行，全是 0 表示當時沒按著東西；斷線期間經 QUIC 按下的不算在內。場次第一次連線不印 |
+| `[VIPLE-BCAST-GATE]` | **host** `stream.cpp` | `a broadcast thread was still sending a packet of this session after 3 s; continuing, the session object is kept until that packet is done`（warning）：收場時廣播執行緒還卡在這一場的送出裡。單一路徑的送出都有期限，正常不會出現；出現時先看隧道（relay）或 log 磁碟有沒有卡住 |
+| `[VIPLE-BCAST-STALL]`（VR） | **host** `stream.cpp` | 新增一行：`vr: the client has not asked for a recovery within 1000 ms after frames were cut; keyframe requested (frame <idx>)`——VR 的幀被截斷、出口恢復 1 秒後 client 還沒要求恢復，主機補要一張 IDR。client 正常回報 LOSS 時不會出現 |
+| `[VIPLE-XFER]`（host 收檔） | **host** `file_transfer.cpp` | `pick_upload bound … as=signed-in user\|self`：用誰的身分寫檔。Windows 服務有人登入時應該是 `signed-in user`。失敗時 `open_for_receive failed: <路徑> as=… err=<Windows 錯誤碼或 errno>\|(could not act as that user)`；`err=5` 是那個使用者沒有寫入權限，`err=80` 是同名檔剛好冒出來。另有 `bind_pick_target: cannot use the Downloads folder …`、`could not delete the partial file …` |
+- 改寫 §BCAST-GUARD 那一節：`blocked` 與 `send unblocked` 兩行 2.1.28 起 VR 也會帶 `; <n> frame(s) cut at the send deadline`；段末「VR 只印這一行，不降、不要關鍵幀」改成「VR 不在主機端降碼；被截斷的幀由 client 回報後恢復，1 秒內沒有回報時主機補要一張 IDR」
+- 改寫 §VIDEO-SEND-DEADLINE 那一節：「VR 不限期（照舊等到送得出去），這一段不出現。」改成「2.1.28 起 VR 的單一路徑也有同樣的期限（原本不限期，出口塞住時會卡住所有場次共用的影像執行緒）。」
+
+- 這一批也有改既有段落的說明（§VR-ABR-WAN-HITCH 的 `block=hitch` 改成先看證據再決定往上或往下試；§BCAST-GUARD、§VIDEO-SEND-DEADLINE 2.1.28 起 VR 的單一路徑也有送出期限；`[VIPLE-RES] final` 經中繼 WebSocket 時結尾改成 `[, relay start, limit N]`；client 的 `[VIPLE-NAT] capping bitrate … for WS tunnel` 改成 `WebSocket carrier to the relay - starting at N kbps…`），以本節為準。

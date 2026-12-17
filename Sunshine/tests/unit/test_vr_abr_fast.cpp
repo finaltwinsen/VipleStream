@@ -5,7 +5,9 @@
 #include "../tests_common.h"
 
 #include <cmath>
+#include <functional>
 #include <random>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -4913,6 +4915,604 @@ TEST_F(VrAbrFastTest, UnderuseIsInertUnderWanRules) {
   ASSERT_TRUE(l.c.remote());
   EXPECT_EQ(l.c.lan_proven_kbps(l.t + 10s), 0);
   EXPECT_EQ(l.c.lan_proven_ramps(), 0);
+}
+
+// ---- §VR-ABR-WAN-CLIMB（12-16 頭盔經 VPN 直連的桌球：每秒約 12 張要等補包、全部補得回來，碼率最後 90 秒固定在 10 Mbps）----
+namespace {
+  /// 一條外地線路：往返 25～45 ms、沒有排隊時單向延遲持平；cap(秒)＝影像碼率的容量，超過就排隊（最深 120 ms，再多就丟、變成
+  /// 救不回的幀）；hitch(碼率)＝每秒幾張要等補包（全部補得回來），每張缺 pieces(碼率) 片（補包量＝佔影像封包的比例，碼率越低越高）。
+  /// seed＝0 時次數固定不抖，其餘是卜瓦松（亂數同 noisy_rng_t）。
+  /// 每 100 ms 一筆往返時間與單向延遲、每 500 ms 一次收送速率、缺包、補包量、次數與 tick，同 stream.cpp 的節奏
+  struct climb_line_t {
+    fast::fast_controller_t c {150000};
+    fast::steady::time_point t0;
+    fast::steady::time_point t;
+    std::function<double(double)> cap;
+    std::function<double(int)> hitch;
+    std::function<double(int)> pieces = [](int) { return 2.0; };
+    unsigned seed;
+    noisy_rng_t g;
+    int session_cap = 75000;
+    double loss_pct = 0.3;
+    double queue_ms = 0.0;
+    double carry = 0.0;
+    double sent = 0.0;
+    double recv = 0.0;
+    double dropped = 0.0;
+    int lost = 0;                   ///< 救不回的幀
+    double spike_s = 0.0;           ///< 佇列超過 20 ms 的時間
+    std::vector<int> curve;         ///< 每 5 秒的碼率
+    struct step_t {
+      double at;
+      int from;
+      int to;
+    };
+    std::vector<step_t> steps;      ///< 往上試的每一步
+    struct end_t {
+      double at;
+      fast::fast_controller_t::climb_event_t e;
+    };
+    std::vector<end_t> ends;        ///< 每一步的結果
+
+    climb_line_t(fast::steady::time_point start, unsigned seed_, std::function<double(double)> cap_, std::function<double(int)> hitch_, int start_kbps = 10000):
+        t0(start),
+        t(start),
+        cap(std::move(cap_)),
+        hitch(std::move(hitch_)),
+        seed(seed_),
+        g {0x9E3779B97F4A7C15ULL * (seed_ + 1)} {
+      c.set_far_peer(true);
+      c.set_applied_kbps(start_kbps);
+      c.set_cap_kbps(session_cap);
+      c.on_rtt(25, t);
+      c.update_remote(25, t);
+      c.tick(t);
+      c.set_stream_fps(144);
+    }
+
+    double now_s() const { return std::chrono::duration<double>(t - t0).count(); }
+
+    void run(double secs) {
+      for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+        t += 100ms;
+        const double room = cap(now_s());
+        const double kbps = c.applied_kbps();
+        double backlog = queue_ms * room / 1000.0 + kbps * 0.1;
+        const double out = std::min(backlog, room * 0.1);
+        backlog -= out;
+        const double drop = std::max(0.0, backlog - 120.0 * room / 1000.0);
+        queue_ms = (backlog - drop) / room * 1000.0;
+        sent += kbps * 0.1;
+        recv += out;
+        dropped += drop;
+        spike_s += queue_ms > 20.0 ? 0.1 : 0.0;
+        const int n = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(t - t0).count() / 100);
+        c.on_rtt(25 + (n * 7) % 21 + static_cast<int>(queue_ms), t);  // 25～45 ms，跟碼率無關
+        for (int k = 0; k < 3; ++k) {
+          c.on_owd(10020.0 + queue_ms, t);
+        }
+        c.set_cap_kbps(session_cap);
+        c.update_remote(25, t);
+        if (n % 5 == 0) {
+          c.on_rates(static_cast<int>(recv * 2 * 1.2), static_cast<int>(sent * 2 * 1.2), t, 72, 72);
+          c.on_wan_loss(loss_pct, 500, t);
+          const double mean = hitch(c.applied_kbps()) * 0.5;
+          int frames = seed > 0 ? g.poisson(mean) : static_cast<int>(carry += mean);
+          carry -= seed > 0 ? 0.0 : frames;
+          const double packets = kbps * 125.0 / 1392.0 * 0.5;  // 這 500 ms 的影像封包；太少時 stream.cpp 留到下一輪
+          c.on_repair_load(packets >= 200.0 ? 100.0 * frames * pieces(c.applied_kbps()) / packets : -1.0, t);
+          c.on_wan_hitch(frames, 500, t);
+          if (dropped > 0.0) {
+            const int f = std::max(1, static_cast<int>(72.0 * dropped / sent));
+            lost += f;
+            if (f > 2) {
+              c.on_wan_outage(c.applied_kbps(), t);
+            }
+            c.on_loss(f, t);
+          }
+          sent = recv = dropped = 0.0;
+        }
+        if (n % 5 == 0 || c.remote_cut_pending()) {
+          const int before = c.applied_kbps();
+          if (const auto got = c.tick(t)) {
+            c.set_applied_kbps(*got, t);
+            if (std::strcmp(c.last_reason(), "hitch-try") == 0 && *got > before) {
+              steps.push_back({now_s(), before, *got});
+            }
+          }
+          if (const auto e = c.take_climb_event()) {
+            ends.push_back({now_s(), *e});
+          }
+        }
+        if (n % 50 == 0) {
+          curve.push_back(c.applied_kbps());
+        }
+      }
+    }
+
+    /// 停在保底（10 Mbps）被次數擋著：先把上限壓在那裡 10 秒，次數的統計滿了再放開。那一場最後 90 秒的樣子
+    void settle_at_floor() {
+      session_cap = fast::k_wan_loss_floor_kbps;
+      run(10.0);
+      session_cap = 75000;
+      c.set_cap_kbps(session_cap);
+    }
+
+    /// 從現在起多久到 kbps（秒；到不了回 −1）
+    double time_to(int kbps, double limit) {
+      const double from = now_s();
+      while (now_s() - from < limit) {
+        run(0.5);
+        if (c.applied_kbps() >= kbps) {
+          return now_s() - from;
+        }
+      }
+      return -1.0;
+    }
+
+    /// 曲線（Mbps，every 秒一點），給測試報告看
+    std::string curve_text(int every) const {
+      std::string s;
+      for (std::size_t i = static_cast<std::size_t>(every / 5 - 1); i < curve.size(); i += static_cast<std::size_t>(every / 5)) {
+        const std::string v = std::to_string((curve[i] + 50) / 100);
+        s += (s.empty() ? "" : " ") + v.substr(0, v.size() - 1) + "." + v.back();
+      }
+      return s;
+    }
+  };
+  const auto k_hitch_1216 = [](int) { return 12.0; };
+  const auto k_room = [](double kbps) { return [kbps](double) { return kbps; }; };
+}  // namespace
+
+// 證據：次數跟碼率無關＝負、成正比＝正；只有一個碼率時看不出來。線路每秒有幾次不影響方向，只影響把握多大
+TEST(HitchEvidence, ScoreTellsFlatFromProportional) {
+  for (const double per_s : {3.0, 12.0}) {
+    fast::hitch_evidence_t one, flat, prop;
+    one.add(static_cast<int>(per_s * 20), 20.0, 1.0);
+    EXPECT_DOUBLE_EQ(one.score(), 0.0);
+    flat = prop = one;
+    flat.add(static_cast<int>(per_s * 8), 8.0, 1.2);
+    prop.add(static_cast<int>(std::lround(per_s * 8 * 1.2)), 8.0, 1.2);
+    EXPECT_LT(flat.score(), 0.0);
+    EXPECT_GT(prop.score(), 0.0);
+    const double after_one_step = flat.score();
+    flat.add(static_cast<int>(per_s * 8), 8.0, 1.44);  // 多爬一階，把握大很多
+    EXPECT_LT(flat.score(), 3.0 * after_one_step);
+    EXPECT_NEAR(flat.per_s(), per_s, 0.01);
+  }
+}
+
+// 驗收 (1)：每秒固定 12 次、全部補得回來、容量 42 Mbps。停在 10 Mbps 之後 2 分鐘內要到容量附近（原本永遠停在 10 Mbps）。
+// 到了之後撞一次容量就停在下面等，不會每半分鐘撞一次
+TEST_F(VrAbrFastTest, WanClimbLeavesTheFloorWhenEveryHitchIsRepaired) {
+  climb_line_t l(t0, 0, k_room(42000), k_hitch_1216);
+  l.settle_at_floor();
+  ASSERT_EQ(l.c.applied_kbps(), 10000);
+  ASSERT_STREQ(l.c.ramp_block_reason(l.t), "hitch");
+  const double to_room = l.time_to(35700, 300.0);  // 容量的八成五
+  EXPECT_GT(to_room, 0.0);
+  EXPECT_LE(to_room, 120.0);
+  EXPECT_GT(l.c.climb_own(l.t), 11.0);  // 記成線路本來就有的
+  for (std::size_t i = 0; i < l.steps.size(); ++i) {  // 一步最多兩成、至少隔 10 秒（同 slow-guard 的「10 秒最多 1.22 倍」）
+    EXPECT_LE(l.steps[i].to, std::lround(1.2 * l.steps[i].from)) << i;
+    EXPECT_GE(i == 0 ? 10.0 : l.steps[i].at - l.steps[i - 1].at, 9.9) << i;
+  }
+  EXPECT_EQ(l.lost, 0);
+  EXPECT_EQ(l.c.feel_cuts(), 0);
+  l.run(300.0 - l.now_s());
+  EXPECT_GE(l.c.applied_kbps(), 36000);
+  EXPECT_LE(l.c.cuts(), 4);
+  RecordProperty("curve_10s_mbps", l.curve_text(10));
+  RecordProperty("seconds_to_85_percent", std::to_string(to_room));
+
+  // 每張缺幾片決定補包量（10 Mbps 時 1.3～8%）。多到一開始就擋著回升（repair）時也一樣要上得去：那一條自己判要 25～90 秒，
+  // block= 又只看得到 hitch
+  for (const double n : {1.0, 3.0, 4.0, 6.0}) {
+    climb_line_t p(t0, 0, k_room(42000), k_hitch_1216);
+    p.pieces = [n](int) { return n; };
+    p.settle_at_floor();
+    EXPECT_EQ(p.c.repair_tight(p.t), n >= 3.0) << n;
+    const double s = p.time_to(35700, 300.0);
+    EXPECT_GT(s, 0.0) << n;
+    EXPECT_LE(s, 120.0) << n;
+  }
+
+  // 次數有卜瓦松起伏（一次判定本來就有機率判錯）：多數種子 2 分鐘內到，其餘隔久一點再試也要上得去
+  int in_time = 0;
+  for (unsigned seed = 1; seed <= 12; ++seed) {
+    climb_line_t n(t0, seed, k_room(42000), k_hitch_1216);
+    n.settle_at_floor();
+    const double s = n.time_to(35700, 400.0);
+    EXPECT_GT(s, 0.0) << "seed " << seed;
+    in_time += s > 0.0 && s <= 120.0;
+    EXPECT_EQ(n.lost, 0) << "seed " << seed;
+  }
+  EXPECT_GE(in_time, 8);
+  RecordProperty("noisy_seeds_within_120s_of_12", in_time);
+}
+
+// 同一件事的另一種來路：不是一開始就在 10 Mbps，而是被一刀一刀判成有效的體感刀帶下來的（次數先跟著碼率走，之後線路變成固定每秒 12 次）。
+// 這時最後一刀的 60 秒上限、降後慢慢加（slow-feel）都還在；上限一過就要開始往上爬
+TEST_F(VrAbrFastTest, WanClimbAlsoLeavesTheFloorAfterTheFeelCutsBroughtItDown) {
+  double flat_from = 1e9;
+  climb_line_t l(t0, 0, k_room(42000), [](int) { return 0.0; }, 148988);
+  l.hitch = [&l, &flat_from](int kbps) { return l.now_s() < flat_from ? 1.2 * kbps / 1000.0 : 12.0; };
+  int cuts = 0;
+  while (l.c.applied_kbps() > 10000) {
+    l.run(0.5);
+    cuts = l.c.feel_cuts();
+    ASSERT_LT(l.now_s(), 300.0);
+  }
+  EXPECT_GE(cuts, 3);
+  EXPECT_EQ(l.c.climb_passes(), 0);  // 次數真的跟著碼率走的時候沒有被往上帶
+  flat_from = l.now_s();
+  const double to_room = l.time_to(35700, 400.0);
+  EXPECT_GT(to_room, 0.0);
+  EXPECT_LE(to_room, 180.0);
+  RecordProperty("curve_10s_mbps", l.curve_text(10));
+  RecordProperty("reached_floor_at_s", std::to_string(static_cast<int>(flat_from)));
+  RecordProperty("seconds_from_floor_to_85_percent", std::to_string(static_cast<int>(to_room)));
+}
+
+// 驗收 (2)：容量真的只有 12 Mbps。試到容量以上就退回，同一點附近的間隔一次比一次長、步幅變小，碼率不來回跳；
+// 撞容量的次數比沒有補包的同一條線路（照原本的規則每十幾秒探一次）少得多
+TEST_F(VrAbrFastTest, WanClimbBacksOffWhenTheCapacityIsReallyThatLow) {
+  climb_line_t l(t0, 0, k_room(12000), k_hitch_1216);
+  l.settle_at_floor();
+  l.run(600.0);
+  std::vector<double> failed;
+  int biggest_late = 0;
+  for (const auto &e : l.ends) {
+    if (std::strcmp(e.e.result, "passed") != 0) {
+      EXPECT_STREQ(e.e.result, "queue");
+      failed.push_back(e.at);
+    }
+  }
+  ASSERT_GE(failed.size(), 3u);
+  EXPECT_LE(failed.size(), 7u);  // 10 分鐘
+  double last_gap = 0.0;
+  for (std::size_t i = 1; i < failed.size(); ++i) {
+    const double gap = failed[i] - failed[i - 1];
+    EXPECT_GE(gap, 40.0) << i;
+    EXPECT_GE(gap, 0.9 * last_gap) << i;  // 只會變長（到 160 秒為止）
+    last_gap = gap;
+  }
+  EXPECT_GE(last_gap, 155.0);
+  for (const auto &s : l.steps) {
+    if (s.at > 120.0) {
+      biggest_late = std::max(biggest_late, s.to);
+    }
+  }
+  EXPECT_LE(biggest_late, 13000);  // 後面幾次只超過容量一點點
+  for (std::size_t i = 12; i < l.curve.size(); ++i) {  // 1 分鐘之後
+    EXPECT_GE(l.curve[i], 10000) << i;
+    EXPECT_LE(l.curve[i], 12800) << i;
+  }
+  RecordProperty("curve_20s_mbps", l.curve_text(20));
+  RecordProperty("failed_at_s", [&] {
+    std::string s;
+    for (const double f : failed) {
+      s += (s.empty() ? "" : " ") + std::to_string(static_cast<int>(f));
+    }
+    return s;
+  }());
+
+  climb_line_t clean(t0, 0, k_room(12000), [](int) { return 0.0; });
+  clean.run(610.0);
+  EXPECT_LE(l.c.cuts() * 4, clean.c.cuts());
+  EXPECT_LT(l.spike_s, clean.spike_s);
+  RecordProperty("cuts_vs_clean_line", std::to_string(l.c.cuts()) + " vs " + std::to_string(clean.c.cuts()));
+}
+
+// 驗收 (3)：中途容量從 40 掉到 8 Mbps 一分鐘再恢復。恢復之後自己爬回來，而且不比沒有補包的同一條線路慢多少（兩邊都受上界的規則管：
+// 到出過事的碼率七成之後慢慢試探）。原本恢復之後停在 10 Mbps
+TEST_F(VrAbrFastTest, WanClimbComesBackAfterTheCapacityReturns) {
+  const auto room = [](double s) { return s < 250.0 ? 40000.0 : s < 310.0 ? 8000.0 : 40000.0; };
+  const auto run = [&](std::function<double(int)> hitch) {
+    climb_line_t l(t0, 0, room, std::move(hitch));
+    l.settle_at_floor();
+    EXPECT_GT(l.time_to(34000, 240.0), 0.0);
+    l.run(310.0 - l.now_s());
+    EXPECT_LE(l.c.applied_kbps(), 9000);  // 塞車期間照原本的規則降到容量
+    const double to_25 = l.time_to(25000, 600.0);
+    const double to_34 = to_25 + l.time_to(34000, 600.0);
+    EXPECT_GT(to_25, 0.0);
+    l.run(900.0 - l.now_s());
+    EXPECT_GE(l.c.applied_kbps(), 34000);
+    return std::tuple {to_25, to_34, l.curve_text(20), l.c.cuts()};
+  };
+  const auto [to_25, to_34, curve, cuts] = run(k_hitch_1216);
+  const auto [clean_25, clean_34, clean_curve, clean_cuts] = run([](int) { return 0.0; });
+  EXPECT_LE(to_25, 120.0);
+  EXPECT_LE(to_25, clean_25 + 45.0);
+  EXPECT_LE(to_34, clean_34 + 60.0);
+  EXPECT_LE(cuts, clean_cuts);
+  RecordProperty("curve_20s_mbps", curve);
+  RecordProperty("curve_20s_mbps_clean_line", clean_curve);
+  RecordProperty("seconds_to_25_and_34_mbps", std::to_string(static_cast<int>(to_25)) + "/" + std::to_string(static_cast<int>(to_34)) + " (clean line " +
+                                                std::to_string(static_cast<int>(clean_25)) + "/" + std::to_string(static_cast<int>(clean_34)) + ")");
+}
+
+// 12-05 晚的線路：次數跟碼率成正比。在保底往上試會看出來、退回原本的碼率，間隔加倍；不算塞車降碼，也不算體感試驗的撤銷
+// （stream.cpp 的單連線上限看降碼次數判斷線路出事）
+TEST_F(VrAbrFastTest, WanClimbGoesBackWhenHitchesFollowTheBitrate) {
+  climb_line_t l(t0, 0, k_room(60000), hitch_1205);
+  l.settle_at_floor();
+  l.run(600.0);
+  ASSERT_GE(l.ends.size(), 2u);
+  for (const auto &e : l.ends) {
+    EXPECT_STREQ(e.e.result, "more") << e.at;
+    EXPECT_GT(e.e.score, 0.0);
+    EXPECT_FALSE(e.e.own);
+  }
+  EXPECT_LE(l.ends.size(), 6u);  // 40、80、160 秒……
+  for (const int kbps : l.curve) {
+    EXPECT_LE(kbps, 12000);
+  }
+  EXPECT_EQ(l.c.climb_wait_s(), 160);
+  EXPECT_EQ(l.c.climb_passes(), 0);
+  EXPECT_EQ(l.c.cuts(), 0);
+  EXPECT_EQ(l.c.feel_reverts(), 0);
+
+  // 從上面下來的時候，往上試也不可以把它留在高處：有起伏的 8 個種子，10 分鐘後半的平均仍在低檔
+  double mean = 0.0;
+  for (unsigned seed = 1; seed <= 8; ++seed) {
+    climb_line_t n(t0, seed, k_room(90000), hitch_1205, 148988);
+    n.run(600.0);
+    double sum = 0.0;
+    for (std::size_t i = 60; i < n.curve.size(); ++i) {
+      sum += n.curve[i] / static_cast<double>(n.curve.size() - 60);
+    }
+    mean += sum / 8.0;
+  }
+  EXPECT_LT(mean, 15000.0);
+}
+
+// 有救不回的幀時不往上試；試的途中又救不回就退回，下次步幅小一半
+TEST_F(VrAbrFastTest, WanClimbWaitsForAQuietSpellAndStopsOnLostFrames) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.settle_at_floor();
+  for (int i = 0; i < 6; ++i) {  // 每 15 秒有一張救不回：一直不試
+    l.c.on_loss(1, l.t);
+    l.run(15.0);
+  }
+  EXPECT_TRUE(l.steps.empty());
+  EXPECT_EQ(l.c.applied_kbps(), 10000);
+  l.run(6.0);  // 安靜滿 20 秒
+  ASSERT_EQ(l.steps.size(), 1u);
+  EXPECT_EQ(l.steps[0].to, 12000);
+  EXPECT_STREQ(l.c.ramp_block_reason(l.t), "hitch-try");
+  l.c.on_loss(1, l.t);  // 一張可能只是碰巧
+  l.run(1.0);
+  EXPECT_EQ(l.c.applied_kbps(), 12000);
+  l.c.on_fec_failed(1, l.t);  // 第二張
+  l.run(0.5);
+  EXPECT_EQ(l.c.applied_kbps(), 10000);
+  ASSERT_EQ(l.ends.size(), 1u);
+  EXPECT_STREQ(l.ends[0].e.result, "lost");
+  EXPECT_EQ(l.ends[0].e.retry_s, 40);
+  l.run(60.0);
+  ASSERT_GE(l.steps.size(), 2u);
+  EXPECT_GE(l.steps[1].at - l.ends[0].at, 39.5);
+  EXPECT_EQ(l.steps[1].to, 11000);
+}
+
+// 試過的碼率以下走一般回升：次數還是多，所以仍是每秒 0.5%（§VR-ABR-WAN-CEIL：記成線路本來就有的也一樣），而且只到試過的碼率為止；
+// 再往上才是一步一步試
+TEST_F(VrAbrFastTest, WanClimbBelowATriedRateUsesTheOrdinarySlowRamp) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.settle_at_floor();
+  ASSERT_GT(l.time_to(24000, 120.0), 0.0);
+  const int tried = l.c.climb_ok_kbps();
+  ASSERT_EQ(tried, 20736);
+  l.session_cap = 12000;  // 上限暫時壓低（例如換成單連線）
+  l.run(3.0);
+  ASSERT_EQ(l.c.applied_kbps(), 12000);
+  EXPECT_EQ(l.c.climb_to_kbps(), 0);
+  EXPECT_EQ(l.c.climb_fails(), 0);  // 不是線路不行，不算失敗
+  l.session_cap = 75000;
+  const std::size_t steps = l.steps.size();
+  const double back = l.time_to(tried, 300.0);
+  EXPECT_GE(back, 0.9 * std::log(tried / 12000.0) / std::log(1.005));
+  EXPECT_EQ(l.c.applied_kbps(), tried);
+  EXPECT_EQ(l.steps.size(), steps);
+  EXPECT_STREQ(l.c.ramp_block_reason(l.t), "hitch");
+  l.run(25.0);
+  EXPECT_GT(l.steps.size(), steps);
+  EXPECT_EQ(l.steps[steps].from, tried);
+}
+
+// 超過某個碼率就一次掉一串、沒有先排隊的線路（12-06 的幾場）：每試一次就是一次看得到的停頓，同一點的間隔一路加倍到 10 分鐘
+TEST_F(VrAbrFastTest, WanClimbWaitsLongerWhenATryCostsLostFrames) {
+  climb_line_t l(t0, 0, k_room(90000), k_hitch_1216);
+  l.settle_at_floor();
+  std::vector<double> broke;
+  double over_s = 0.0;
+  while (l.now_s() < 2400.0) {
+    l.run(0.5);
+    over_s = l.c.applied_kbps() > 22000 ? over_s + 0.5 : 0.0;
+    if (over_s >= 1.5) {
+      broke.push_back(l.now_s());
+      l.c.on_wan_outage(l.c.applied_kbps(), l.t);
+      l.c.on_loss(13, l.t);
+      over_s = 0.0;
+    }
+  }
+  ASSERT_GE(broke.size(), 4u);
+  EXPECT_LE(broke.size(), 8u);  // 40 分鐘
+  for (std::size_t i = 2; i < broke.size(); ++i) {
+    EXPECT_GE(broke[i] - broke[i - 1], 0.95 * (broke[i - 1] - broke[i - 2])) << i;
+  }
+  EXPECT_EQ(l.c.climb_wait_s(), 600);
+  EXPECT_GE(l.c.applied_kbps(), 18000);  // 停在下面，不是回到保底
+  for (const auto &e : l.ends) {
+    EXPECT_TRUE(std::strcmp(e.e.result, "passed") == 0 || std::strcmp(e.e.result, "lost") == 0) << e.at << " " << e.e.result;
+  }
+  RecordProperty("curve_60s_mbps", l.curve_text(60));
+  RecordProperty("broke_at_s", [&] {
+    std::string s;
+    for (const double b : broke) {
+      s += (s.empty() ? "" : " ") + std::to_string(static_cast<int>(b));
+    }
+    return s;
+  }());
+}
+
+// 補包量不擋往上試，但是加一階就多出 3 個百分點（次數沒有變多、每張缺的片數變多）＝這一步失敗
+TEST_F(VrAbrFastTest, WanClimbGoesBackWhenTheRepairLoadJumps) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.pieces = [](int kbps) { return kbps > 11000 ? 8.0 : 2.0; };
+  l.settle_at_floor();
+  while (l.ends.empty()) {
+    l.run(0.5);
+    ASSERT_LT(l.now_s(), 60.0);
+  }
+  EXPECT_STREQ(l.ends[0].e.result, "more");
+  EXPECT_NEAR(l.ends[0].e.after, 12.0, 0.5);  // 次數真的沒有變多
+  EXPECT_EQ(l.c.applied_kbps(), 10000);
+}
+
+// 10 秒行的 climb=：次數擋著、卻沒有在往上試的時候要說得出原因（block= 只看得到 hitch）
+TEST_F(VrAbrFastTest, WanClimbSaysWhyItIsNotClimbing) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.settle_at_floor();
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "wait");
+  l.c.on_loss(1, l.t);
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "lost");
+  l.session_cap = 10000;
+  l.run(21.0);
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "cap");
+  EXPECT_TRUE(l.steps.empty());
+  l.session_cap = 75000;
+  l.run(1.0);
+  ASSERT_EQ(l.steps.size(), 1u);
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "try");
+  l.c.on_wan_outage(l.c.applied_kbps(), l.t);  // 失敗一次
+  l.run(0.5);
+  ASSERT_EQ(l.c.applied_kbps(), 10000);
+  l.run(25.0);
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "backoff");
+  l.hitch = [](int) { return 0.0; };
+  l.run(10.0);
+  EXPECT_STREQ(l.c.climb_idle_reason(l.t), "-");
+
+  // 次數跟著碼率走的線路：往下試（trial），之後看得出來還要再往下（down）
+  climb_line_t p(t0, 0, k_room(90000), [](int kbps) { return 0.4 * kbps / 1000.0; }, 148988);
+  bool trial = false, down = false;
+  while (p.now_s() < 90.0) {
+    p.run(0.5);
+    const std::string why = p.c.climb_idle_reason(p.t);
+    trial |= why == "trial";
+    down |= why == "down";
+    EXPECT_NE(why, "try") << p.now_s();
+  }
+  EXPECT_TRUE(trial);
+  EXPECT_TRUE(down);
+}
+
+// 上界（§VR-ABR-WAN-CEIL、CEIL2）照舊：一步不跨過它的七成與它本身，七成以上一步加的量照 slow-ceil、上界以上照 slow-over
+TEST_F(VrAbrFastTest, WanClimbRespectsWhereThisSessionBroke) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.settle_at_floor();
+  l.c.on_wan_outage(24000, l.t);
+  const double broke = l.now_s();
+  ASSERT_EQ(l.c.wan_trouble_kbps(), 24000);
+  const int soft = l.c.wan_trouble_near_kbps();
+  ASSERT_EQ(soft, 16800);
+  l.run(600.0);
+  int at_soft = 0, at_ceiling = 0;
+  for (std::size_t i = 0; i < l.steps.size(); ++i) {
+    const auto &s = l.steps[i];
+    EXPECT_FALSE(s.from < soft && s.to > soft) << s.from << " -> " << s.to;
+    EXPECT_FALSE(s.from < 24000 && s.to > 24000) << s.from << " -> " << s.to;
+    at_soft += s.to == soft;
+    at_ceiling += s.to == 24000;
+    if (s.from >= soft && s.at - broke < 60.0) {
+      EXPECT_LE(s.to, std::lround(s.from * 1.05)) << s.at;  // 每秒 0.5%，一步 10 秒
+    }
+    if (s.from >= 24000 && s.at - broke < 300.0) {
+      EXPECT_LE(s.to, std::lround(s.from * 1.05)) << s.at;
+      EXPECT_GE(s.at - l.steps[i - 1].at, 49.0) << s.at;  // 每秒 0.1%
+    }
+  }
+  EXPECT_EQ(at_soft, 1);
+  EXPECT_EQ(at_ceiling, 1);
+  EXPECT_GT(l.c.applied_kbps(), 24000);  // 慢，但是上得去
+}
+
+// 上限（單連線上限、體感的 60 秒上限）照舊夾著；換路、換幀率、換網路時進行中的那一步不算，也不算失敗
+TEST_F(VrAbrFastTest, WanClimbStaysUnderTheCapAndForgetsOnPathOrRateChanges) {
+  climb_line_t l(t0, 0, k_room(60000), k_hitch_1216);
+  l.settle_at_floor();
+  l.session_cap = 13000;
+  l.run(120.0);
+  EXPECT_EQ(l.c.applied_kbps(), 13000);
+  for (const auto &s : l.steps) {
+    EXPECT_LE(s.to, 13000);
+  }
+
+  for (int how = 0; how < 3; ++how) {
+    climb_line_t m(t0, 0, k_room(60000), k_hitch_1216);
+    m.settle_at_floor();
+    while (m.c.climb_to_kbps() == 0) {
+      m.run(0.5);
+      ASSERT_LT(m.now_s(), 60.0);
+    }
+    if (how == 0) {
+      m.c.on_path_upgraded(m.t);
+    } else if (how == 1) {
+      m.c.set_stream_fps(72);
+    } else {
+      m.c.begin_net_switch(1000, m.t);
+    }
+    EXPECT_EQ(m.c.climb_to_kbps(), 0) << how;
+    EXPECT_EQ(m.c.climb_fails(), 0) << how;
+    EXPECT_EQ(m.c.climb_own(m.t), 0.0) << how;
+    m.run(120.0);
+    EXPECT_GE(m.c.applied_kbps(), 30000) << how;  // 重新量、重新爬
+  }
+}
+
+// 區網規則：次數、斷訊、幀率都交進去，控制器的每一步都和沒有交的一樣（含延遲刀、丟包、快爬）
+TEST_F(VrAbrFastTest, WanClimbIsInertUnderLanRules) {
+  fast::fast_controller_t a(150000), b(150000);
+  for (auto *c : {&a, &b}) {
+    c->set_cap_kbps(75000);
+    c->set_applied_kbps(75000);
+  }
+  noisy_rng_t g {12345};
+  int changes = 0;
+  for (int i = 0; i < 6000; ++i) {
+    const auto t = t0 + i * 100ms;
+    const bool jam = i % 1500 > 900 && i % 1500 < 960;
+    const int rtt = 2 + static_cast<int>(3 * g.uniform()) + (jam ? (i % 1500 - 900) * 4 : 0);
+    const bool lose = g.uniform() < 0.01;
+    const int lost = 1 + static_cast<int>(13 * g.uniform());
+    b.on_wan_hitch(6, 500, t);
+    b.set_stream_fps(i % 2000 < 1000 ? 144 : 72);
+    for (auto *c : {&a, &b}) {
+      c->on_rtt(rtt, t);
+      c->update_remote(2, t);
+      if (i % 5 == 0) {
+        const int send = static_cast<int>(c->applied_kbps() * 1.2);
+        c->on_rates(jam ? send * 8 / 10 : send, send, t, 72, 72);
+      }
+      if (lose) {
+        c->on_loss(lost, t);
+      }
+    }
+    if (lose && lost > 2) {
+      b.on_wan_outage(b.applied_kbps(), t);
+    }
+    const auto ra = a.tick(t), rb = b.tick(t);
+    ASSERT_EQ(ra, rb) << i;
+    ASSERT_EQ(a.applied_kbps(), b.applied_kbps()) << i;
+    changes += ra.has_value();
+  }
+  EXPECT_FALSE(b.remote());
+  EXPECT_GT(changes, 50);  // 真的有在升降，不是整場不動
+  EXPECT_GT(a.cuts(), 3);
+  EXPECT_EQ(b.climb_passes() + b.climb_fails() + b.climb_to_kbps() + b.climb_ok_kbps(), 0);
 }
 
 // §VR-LINUX-QP：一卡一眼兩台編碼器的平均 QP 取較差的那一個；一邊沒有時用另一邊

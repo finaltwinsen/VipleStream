@@ -68,8 +68,11 @@
    **§VR-DUAL-TILES（2026-12-07）：一卡一眼＋分塊**。client 另帶 `0x100`（`VIPLE_VR_CLIENT_CAP_DUAL_TILES`，要和 `0x80` 一起）時，
    Linux server 協商出 `dual=1` 也照上面的條件分塊：每張卡編自己那一眼的一欄（`tw×(2·th)`，上全視野、下注視點），
    兩段照 `VIPLE_VR_DUAL_*` 的格式接在同一幀；client 左眼畫左半、右眼畫右半就拼回上面的 packed。遊戲照 `foveaRender` 算圖。
-   沒帶 `0x100` 的 client 拿到 `dual=1` 時沒有注視點（跟以前一樣）。Linux 不是一卡一眼的場次不協商注視點（單一編碼器不做），
-   Windows 的一卡一眼（開發用）也不做。
+   沒帶 `0x100` 的 client 拿到 `dual=1` 時沒有注視點（跟以前一樣）。Windows 走 SteamVR 的一卡一眼（開發用）不做。
+   **§VR-SINGLE-TILES（2026-12-17）：Linux 單卡**。不是一卡一眼的場次由同一個編碼器把兩眼的四塊排成上面那張 packed；回應欄位、0x82 幀標頭與
+   版面都和 Windows 單卡相同，只看 `0x80`，client 不用分辨主機。遊戲照 `foveaRender` 算圖。Linux 不做變形曲線：client 沒帶 `0x80`、
+   或算圖不到 1.25 倍的 `vrEye`（`vr_render_scale_pct` 預設 100 時就是這樣）時，回應沒有任何注視點欄位、送整張。
+   Windows 走自己 runtime 的單卡（`vr_windows_runtime_path=enabled`）還不協商分塊。
    **§VR-DUAL-OFFER（2026-12-09）：AV1 的場次另外提 HEVC 的一卡一眼**。一卡一眼（`dual=1`）只用 HEVC（GTX 16 系列沒有 AV1 編碼器）。
    舊 client 只在 `vrCodecs` 是 HEVC 時帶 `&vrDual=1`。新 client 選了 AV1 時 `vrCodecs` 照舊只帶 AV1、不帶 `vrDual`，另帶選填
    `&vrDualCodecs=<十進位遮罩>`（目前只會是 `2`＝HEVC）：「這些格式也解得了，而且解得了一幀兩張」。舊 server 不認得這個鍵、略過，

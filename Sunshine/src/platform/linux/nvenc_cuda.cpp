@@ -585,11 +585,12 @@ namespace platf::linux_vr {
     bool kernel_v2 = false;  ///< §VR-COLOR-RANGE：kernel 是 bgra_to_nv12_v2（多一個 full 參數）
     uint32_t rect_x = 0;
     uint32_t rect_w = 0;  ///< 0＝整張
-    CUfunction kernel_tile = nullptr;  ///< §VR-DUAL-TILES：bgra_to_nv12_tile_v2，set_tiles 時才取
+    CUfunction kernel_tile = nullptr;  ///< §VR-DUAL-TILES：bgra_to_nv12_tile_v2，第一次設分塊時才取
     uint32_t tile_w = 0;  ///< 0＝不分塊
     uint32_t tile_h = 0;
     uint32_t tile_render_w = 0;
     uint32_t tile_render_h = 0;
+    bool tile_packed = false;  ///< §VR-SINGLE-TILES：分塊是整張（兩眼四塊）；false＝§VR-DUAL-TILES 只有一隻眼的兩塊
     std::string ptx;
     CUdeviceptr nv12 = 0;
     size_t pitch = 0;
@@ -746,6 +747,28 @@ namespace platf::linux_vr {
       }
       ++luma_seq;
       return {static_cast<int>(sum / count), max_y};
+    }
+
+    // 分塊用的 kernel（§VR-DUAL-TILES、§VR-SINGLE-TILES 共用）。舊的 PTX 沒有這個入口時回 false
+    bool ensure_tile_kernel(const char *who) {
+      if (!kernel_v2) {
+        set_error(std::string(who) + ": old PTX (no _v2 entries)");
+        return false;
+      }
+      if (kernel_tile != nullptr) {
+        return true;
+      }
+      if (!push()) {
+        return false;
+      }
+      const CUresult found = cuda_api().cuModuleGetFunction(&kernel_tile, module, "bgra_to_nv12_tile_v2");
+      pop();
+      if (found != CUDA_SUCCESS) {
+        kernel_tile = nullptr;
+        set_error("PTX has no bgra_to_nv12_tile_v2");
+        return false;
+      }
+      return true;
     }
 
     // §VR-DUAL-CONSIST：抓 16 條等距的 Y 列（各 params.width bytes，2160 時約 35 KB）回 CPU，組成 64×64 縮圖。
@@ -1736,6 +1759,7 @@ namespace platf::linux_vr {
   bool NvencCuda::set_tiles(uint32_t tile_w, uint32_t tile_h, uint32_t render_w, uint32_t render_h) {
     if (tile_w == 0) {
       impl_->tile_w = impl_->tile_h = impl_->tile_render_w = impl_->tile_render_h = 0;
+      impl_->tile_packed = false;
       return true;
     }
     if (impl_->ctx == nullptr || impl_->module == nullptr) {
@@ -1746,26 +1770,37 @@ namespace platf::linux_vr {
       impl_->set_error("set_tiles: the encoder is not tile_w x 2*tile_h");
       return false;
     }
-    if (!impl_->kernel_v2) {
-      impl_->set_error("set_tiles: old PTX (no _v2 entries)");
+    if (!impl_->ensure_tile_kernel("set_tiles")) {
       return false;
-    }
-    if (impl_->kernel_tile == nullptr) {
-      if (!impl_->push()) {
-        return false;
-      }
-      const CUresult found = cuda_api().cuModuleGetFunction(&impl_->kernel_tile, impl_->module, "bgra_to_nv12_tile_v2");
-      impl_->pop();
-      if (found != CUDA_SUCCESS) {
-        impl_->kernel_tile = nullptr;
-        impl_->set_error("PTX has no bgra_to_nv12_tile_v2");
-        return false;
-      }
     }
     impl_->tile_w = tile_w;
     impl_->tile_h = tile_h;
     impl_->tile_render_w = render_w;
     impl_->tile_render_h = render_h;
+    impl_->tile_packed = false;
+    return true;
+  }
+
+  bool NvencCuda::set_packed_tiles(uint32_t tile_w, uint32_t tile_h, uint32_t render_w, uint32_t render_h) {
+    if (tile_w == 0) {
+      return set_tiles(0, 0, 0, 0);
+    }
+    if (impl_->ctx == nullptr || impl_->module == nullptr) {
+      impl_->set_error("set_packed_tiles before open");
+      return false;
+    }
+    if (tile_w * 2 != impl_->params.width || tile_h * 2 != impl_->params.height || (tile_w % 2) != 0 || (tile_h % 2) != 0 || render_w == 0 || render_h == 0) {
+      impl_->set_error("set_packed_tiles: the encoder is not 2*tile_w x 2*tile_h with even tiles");
+      return false;
+    }
+    if (!impl_->ensure_tile_kernel("set_packed_tiles")) {
+      return false;
+    }
+    impl_->tile_w = tile_w;
+    impl_->tile_h = tile_h;
+    impl_->tile_render_w = render_w;
+    impl_->tile_render_h = render_h;
+    impl_->tile_packed = true;
     return true;
   }
 
@@ -1777,6 +1812,12 @@ namespace platf::linux_vr {
     ConvertResult result;
     if (impl_->tile_w == 0 || impl_->kernel_tile == nullptr) {
       return convert_slot(slot, consist_seq);
+    }
+    if (impl_->tile_packed) {
+      // 編碼尺寸是兩眼四塊的整張，這裡只會寫一隻眼的兩塊
+      result.error = "convert_slot_tiles: this encoder packs both eyes (use convert_slot_packed_tiles)";
+      impl_->store_error(result.error);
+      return result;
     }
     if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0) {
       result.error = "convert_slot_tiles: slot is not imported";
@@ -1855,6 +1896,92 @@ namespace platf::linux_vr {
       result.error = "bgra_to_nv12_tile_v2 launch or sync failed";
       impl_->store_error(result.error);
       return result;
+    }
+    result.ok = true;
+    return result;
+  }
+
+  ConvertResult NvencCuda::convert_slot_packed_tiles(int slot, const ::vr::dual_tiles::eye_spans_t &spans, const int org[2][2], TileCrop crop_out[2]) {
+    ConvertResult result;
+    auto refuse = [&](const char *why) {
+      result.error = std::string("convert_slot_packed_tiles: ") + why;
+      impl_->store_error(result.error);
+      return result;
+    };
+    if (!impl_->tile_packed || impl_->tile_w == 0 || impl_->kernel_tile == nullptr) {
+      return refuse("set_packed_tiles first");
+    }
+    if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0) {
+      return refuse("slot is not imported");
+    }
+    const int src_w = static_cast<int>(impl_->src_width);
+    const int src_h = static_cast<int>(impl_->src_height);
+    for (const auto &eye : spans.eye) {
+      if (eye.x < 0 || eye.w <= 0 || eye.w > src_w || eye.x > src_w - eye.w) {
+        return refuse("eye range outside the source image");
+      }
+    }
+    const ::vr::dual_tiles::packed_blits_t blits = ::vr::dual_tiles::packed_blits(spans, src_h, static_cast<int>(impl_->tile_w), static_cast<int>(impl_->tile_h), static_cast<int>(impl_->tile_render_w), static_cast<int>(impl_->tile_render_h), org);
+    if (!blits.ok) {
+      return refuse("empty source");
+    }
+    if (crop_out != nullptr) {
+      for (int e = 0; e < 2; ++e) {
+        crop_out[e].x = blits.gaze[e].src.x - spans.eye[e].x;
+        crop_out[e].y = blits.gaze[e].src.y;
+        crop_out[e].w = blits.gaze[e].src.w;
+        crop_out[e].h = blits.gaze[e].src.h;
+        crop_out[e].src_w = spans.eye[e].w;
+        crop_out[e].src_h = src_h;
+      }
+    }
+    if (!impl_->push()) {
+      result.error = last_error();
+      return result;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    CUsurfObject surf = impl_->slots[slot].surf;
+    const CUdeviceptr y_base = impl_->nv12_at(impl_->back);  // §VR-DUAL-PIPE：有兩塊時寫後面那塊
+    const CUdeviceptr uv_base = y_base + impl_->pitch * impl_->params.height;
+    int pitch = static_cast<int>(impl_->pitch);
+    int bgr = impl_->source_bgr ? 1 : 0;
+    int full = impl_->params.full_range ? 1 : 0;
+    CudaApi &cu = cuda_api();
+    const ::vr::dual_tiles::blit_t *order[4] = {&blits.full[0], &blits.full[1], &blits.gaze[0], &blits.gaze[1]};
+    CUresult launched = CUDA_SUCCESS;
+    for (const ::vr::dual_tiles::blit_t *b : order) {
+      // 同一個 kernel（一卡一眼那支）：它寫 y_plane[列·pitch＋欄]、uv_plane[(列/2)·pitch＋欄]，欄從 0 到傳進去的寬。
+      // 兩個平面的起點各往右移 dst.x 就落在右半欄——NV12 的 UV 兩欄共用一組兩個 byte，dst.x 是偶數時位移的 byte 數跟 Y 一樣——不用改 PTX
+      CUdeviceptr y_plane = y_base + static_cast<CUdeviceptr>(b->dst.x);
+      CUdeviceptr uv_plane = uv_base + static_cast<CUdeviceptr>(b->dst.x);
+      int dst_w = b->dst.w;
+      int dst_y0 = b->dst.y;
+      int dst_h = b->dst.h;
+      int rect_x = b->src.x;
+      int rect_y = b->src.y;
+      int rect_w = b->src.w;
+      int rect_h = b->src.h;
+      void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &dst_w, &dst_y0, &dst_h, &rect_x, &rect_y, &rect_w, &rect_h, &bgr, &full};
+      const unsigned grid_x = (static_cast<unsigned>(dst_w) / 2u + 15u) / 16u;
+      const unsigned grid_y = (static_cast<unsigned>(dst_h) / 2u + 15u) / 16u;
+      launched = cu.cuLaunchKernel(impl_->kernel_tile, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, args, nullptr);
+      if (launched != CUDA_SUCCESS) {
+        break;
+      }
+    }
+    // 中途送不出去也要等：已經送出的那幾塊還在讀這個 slot，返回之後呼叫端就會把它還給遊戲
+    const CUresult synced = cu.cuStreamSynchronize(impl_->stream);
+    const bool done = launched == CUDA_SUCCESS && synced == CUDA_SUCCESS;
+    result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (done) {
+      const Impl::LumaSample luma = impl_->sample_luma(y_base);  // 不計入 convert_ms
+      result.luma = luma.mean;
+      result.luma_max = luma.max;
+      result.luma_full_range = impl_->params.full_range;
+    }
+    impl_->pop();
+    if (!done) {
+      return refuse("launch or sync failed");
     }
     result.ok = true;
     return result;
@@ -2155,6 +2282,7 @@ namespace platf::linux_vr {
     impl_->rect_w = 0;
     impl_->kernel_tile = nullptr;
     impl_->tile_w = impl_->tile_h = impl_->tile_render_w = impl_->tile_render_h = 0;
+    impl_->tile_packed = false;
     if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {
       cu.cuStreamDestroy(impl_->stream);
       impl_->stream = nullptr;

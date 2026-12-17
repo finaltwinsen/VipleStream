@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Android 發行檔名選檔。沒有接上 JUnit（這個模組的 gradle 還沒有 testImplementation），
  * 所以用 main 直接跑：javac 這支與 ReleaseAssetNames.java 後 java 這支。
- * 舊名、正規名、兩者都有、多餘字尾被拒。
+ * 只收現在的檔名；舊短檔名（§RELEASE-NAMES，2.1.28 起）與多餘字尾都被拒。
  */
 public class ReleaseAssetNamesTest {
     private static int checks;
@@ -31,8 +31,7 @@ public class ReleaseAssetNamesTest {
         );
 
         check("names", canonical.equals(ReleaseAssetNames.canonicalApk(ver)));
-        check("legacy name", legacy.equals(ReleaseAssetNames.legacyApk(ver)));
-        check("only old", legacy.equals(ReleaseAssetNames.chooseApk(ver, Collections.singletonList(legacy))));
+        check("only old", ReleaseAssetNames.chooseApk(ver, Collections.singletonList(legacy)) == null);
         check("only canonical", canonical.equals(ReleaseAssetNames.chooseApk(ver, Collections.singletonList(canonical))));
         check("both canonical first", canonical.equals(ReleaseAssetNames.chooseApk(ver, Arrays.asList(canonical, legacy))));
         check("both old first", canonical.equals(ReleaseAssetNames.chooseApk(ver, Arrays.asList(legacy, canonical))));
@@ -47,7 +46,7 @@ public class ReleaseAssetNamesTest {
 
         List<String> evilThenOld = new java.util.ArrayList<>(evil);
         evilThenOld.add(legacy);
-        check("evil then old", legacy.equals(ReleaseAssetNames.chooseApk(ver, evilThenOld)));
+        check("evil then old", ReleaseAssetNames.chooseApk(ver, evilThenOld) == null);
 
         if (failures != 0) {
             System.out.println("FAIL " + failures + "/" + checks);

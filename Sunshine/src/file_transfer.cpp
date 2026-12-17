@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 
 // Windows 平台 RPC headers（被 shlobj.h 拉進來）會 `#define uuid_t UUID`，
@@ -20,7 +21,8 @@
   #define WIN32_LEAN_AND_MEAN
   #include <shlobj.h>
   #include <windows.h>
-  #include <wtsapi32.h>
+
+  #include "platform/windows/misc.h"  // platf::retrieve_users_token / impersonate_current_user
   #ifdef uuid_t
     #undef uuid_t
   #endif
@@ -92,8 +94,9 @@ namespace file_transfer {
      */
     std::filesystem::path resolve_collision(const std::filesystem::path &dir,
                                             const std::string &filename) {
+      std::error_code ec;  // 查不到（沒有權限、磁碟離線）就當作不存在，留給開檔去失敗
       std::filesystem::path target = dir / filename;
-      if (!std::filesystem::exists(target)) {
+      if (!std::filesystem::exists(target, ec)) {
         return target;
       }
       std::filesystem::path stem = target.stem();
@@ -101,12 +104,116 @@ namespace file_transfer {
       for (int i = 1; i < 1000; ++i) {
         std::filesystem::path candidate =
             dir / (stem.string() + "-" + std::to_string(i) + ext.string());
-        if (!std::filesystem::exists(candidate)) {
+        if (!std::filesystem::exists(candidate, ec)) {
           return candidate;
         }
       }
       // Pathological：1000 個都撞名，加 UUID 後綴保證唯一
       return dir / (stem.string() + "-" + uuid_util::uuid_t::generate().string() + ext.string());
+    }
+
+    /// 收檔的資料夾與它的主人
+    struct receive_folder_t {
+      std::filesystem::path path;
+      folder_owner_t owner;
+    };
+
+    /// §XFER-AS-USER（R002）：用資料夾主人的身分做檔案動作，規則與重現順序在 xfer_as_user.h
+    template<class Fn>
+    bool as_owner(const folder_owner_t &owner, Fn &&fn) {
+      return xfer_as_user::act(
+        owner,
+        [](const std::shared_ptr<void> &token, auto &&body) {
+#ifdef _WIN32
+          return !platf::impersonate_current_user(token.get(), body);
+#else
+          (void) token;  // 只有 Windows 服務會有別人的資料夾
+          (void) body;
+          return false;
+#endif
+        },
+        std::forward<Fn>(fn)
+      );
+    }
+
+    /**
+     * 建一個新檔並開成串流。同名的已經存在就失敗：名字是剛剛挑的、當時還不存在，這中間冒出來的檔案或連結不可以截斷。
+     * 在 as_owner 裡呼叫，所以不寫 log，錯誤碼（Windows＝GetLastError，其他＝errno；0＝成功）交給呼叫端印。
+     */
+    unsigned long create_new_file(const std::filesystem::path &path, std::ofstream &out) {
+#ifdef _WIN32
+      // MinGW 的 libstdc++ 用寬字元路徑開檔時不認得 std::ios::noreplace（一律失敗、errno 是 0），所以先以 CREATE_NEW 佔住名字；
+      // 不給 FILE_SHARE_DELETE，開成串流之前沒有人能把它換掉
+      const HANDLE placed = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (placed == INVALID_HANDLE_VALUE) {
+        return GetLastError();
+      }
+      out.open(path, std::ios::binary | std::ios::trunc);
+      const unsigned long err = out.is_open() ? 0 : ERROR_OPEN_FAILED;
+      CloseHandle(placed);
+      if (err) {
+        DeleteFileW(path.c_str());  // 沒開成就不要留一個空檔
+      }
+      return err;
+#else
+  #ifdef __cpp_lib_ios_noreplace
+      constexpr auto mode = std::ios::binary | std::ios::noreplace;  // 不可以再加 trunc：libstdc++ 沒有這個組合，會一律失敗
+  #else
+      constexpr auto mode = std::ios::binary | std::ios::trunc;
+  #endif
+      errno = 0;
+      out.open(path, mode);
+      return out.is_open() ? 0 : errno ? errno : EIO;
+#endif
+    }
+
+    /**
+     * 找收檔的資料夾。Sunshine 以 LocalSystem 服務跑時要放互動使用者的 Downloads（服務自己的在 systemprofile 底下，
+     * 使用者看不到）；沒有人登入、或查不到時才退回服務自己的（那裡一般使用者動不了，用服務的身分寫沒有問題）。
+     */
+    receive_folder_t receive_folder() {
+#ifdef _WIN32
+      const auto known_folder = [](HANDLE token, DWORD flags) {
+        std::filesystem::path out;
+        PWSTR path_w = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, flags, token, &path_w))) {
+          out = std::filesystem::path(std::wstring(path_w));
+        }
+        CoTaskMemFree(path_w);
+        return out;
+      };
+      if (platf::is_running_as_system()) {
+        if (HANDLE token = platf::retrieve_users_token(false)) {
+          folder_owner_t owner {true, std::shared_ptr<void> {token, [](void *h) {
+                                                               CloseHandle(h);
+                                                             }}};
+          // DONT_VERIFY：這裡是服務的身分，只問位置。位置是使用者自己設的，不可以由服務去檢查或建立——
+          // 可能指向受保護的地方；在網路磁碟上時服務也連不到，檢查只會失敗、退回服務自己的資料夾
+          if (auto path = known_folder(token, KF_FLAG_DONT_VERIFY); !path.empty()) {
+            return {std::move(path), std::move(owner)};
+          }
+          BOOST_LOG(warning) << "[VIPLE-XFER] could not look up the signed-in user's Downloads folder";
+        }
+      }
+      if (auto path = known_folder(nullptr, KF_FLAG_CREATE); !path.empty()) {
+        return {std::move(path), {}};
+      }
+      if (const char *up = std::getenv("USERPROFILE")) {
+        return {std::filesystem::path(up) / "Downloads", {}};
+      }
+      return {};  // 原本最後退到 C:\Downloads：磁碟根目錄下任何人都能先建好一個連結，服務不可以寫進去
+#else
+      // Linux：XDG_DOWNLOAD_DIR 不一定存在，fallback HOME/Downloads
+      if (const char *xdg = std::getenv("XDG_DOWNLOAD_DIR")) {
+        if (*xdg) {
+          return {std::filesystem::path(xdg), {}};
+        }
+      }
+      if (const char *home = std::getenv("HOME")) {
+        return {std::filesystem::path(home) / "Downloads", {}};
+      }
+      return {std::filesystem::path("/tmp"), {}};
+#endif
     }
 
   }  // namespace
@@ -125,59 +232,7 @@ namespace file_transfer {
   }
 
   std::filesystem::path manager::downloads_dir() {
-#ifdef _WIN32
-    // Sunshine 以 LocalSystem service 跑，process token 是 SYSTEM。
-    // 直接 SHGetKnownFolderPath(nullptr) 會回 `C:\Windows\system32\config\
-    // systemprofile\Downloads` — 互動用戶看不到。先抓 active console session
-    // 的 user token，用它的 context 查 Downloads（user-visible 路徑）。
-    // 失敗時 fallback 到 SYSTEM profile（總比寫不出來好）。
-    auto try_active_user = [](std::filesystem::path &out) -> bool {
-      DWORD session_id = WTSGetActiveConsoleSessionId();
-      if (session_id == 0xFFFFFFFF) return false;
-      HANDLE user_tok = nullptr;
-      if (!WTSQueryUserToken(session_id, &user_tok)) {
-        BOOST_LOG(warning) << "[VIPLE-XFER] WTSQueryUserToken failed (need SYSTEM "
-                              "or sufficient priv): err=" << GetLastError();
-        return false;
-      }
-      PWSTR path_w = nullptr;
-      bool ok = false;
-      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_CREATE, user_tok, &path_w))) {
-        out = std::filesystem::path(std::wstring(path_w));
-        CoTaskMemFree(path_w);
-        ok = true;
-      }
-      CloseHandle(user_tok);
-      return ok;
-    };
-
-    std::filesystem::path p;
-    if (try_active_user(p)) {
-      return p;
-    }
-    PWSTR path_w = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_CREATE, nullptr, &path_w))) {
-      std::wstring ws = path_w;
-      CoTaskMemFree(path_w);
-      return std::filesystem::path(ws);
-    }
-    // 最終 fallback：%USERPROFILE%\Downloads / 寫 C:\Downloads
-    if (const char *up = std::getenv("USERPROFILE")) {
-      return std::filesystem::path(up) / "Downloads";
-    }
-    return std::filesystem::path("C:/Downloads");
-#else
-    // Linux：XDG_DOWNLOAD_DIR 不一定存在，fallback HOME/Downloads
-    if (const char *xdg = std::getenv("XDG_DOWNLOAD_DIR")) {
-      if (*xdg) {
-        return std::filesystem::path(xdg);
-      }
-    }
-    if (const char *home = std::getenv("HOME")) {
-      return std::filesystem::path(home) / "Downloads";
-    }
-    return std::filesystem::path("/tmp");
-#endif
+    return receive_folder().path;
   }
 
   namespace {
@@ -304,10 +359,19 @@ namespace file_transfer {
       BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: rejected filename '" << raw_filename << "'";
       return pick_bind_result::bad_filename;
     }
-    auto dir = downloads_dir();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    auto target = resolve_collision(dir, sanitized);
+    // §XFER-AS-USER（R002）：資料夾是誰的就用誰的身分建立與檢查，之後開檔、刪檔也用同一個
+    auto folder = receive_folder();
+    std::filesystem::path target;
+    if (folder.path.empty() || !as_owner(folder.owner, [&]() {
+          std::error_code ec;
+          std::filesystem::create_directories(folder.path, ec);
+          target = resolve_collision(folder.path, sanitized);
+        })) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: cannot use the Downloads folder"
+                         << (folder.path.empty() ? " (not found)" : folder.owner.signed_in_user ? " as the signed-in user" : "");
+      return pick_bind_result::no_folder;
+    }
+    t.owner = folder.owner;
     t.local_path = target;
     t.display_name = target.filename().string();
     t.total_bytes = size;
@@ -321,7 +385,8 @@ namespace file_transfer {
       *out_target = target;
     }
     BOOST_LOG(info) << "[VIPLE-XFER] pick_upload bound token=" << token.substr(0, 8) << "... target="
-                    << target.string() << " size=" << size << (swept ? " (revived after sweep)" : "");
+                    << target.string() << " size=" << size << " as=" << (t.owner.signed_in_user ? "signed-in user" : "self")
+                    << (swept ? " (revived after sweep)" : "");
     return pick_bind_result::ok;
   }
 
@@ -333,6 +398,7 @@ namespace file_transfer {
       if (it != m_active.end() && (it->second->st == state::pending || it->second->st == state::running)) {
         it->second->cancel_flag.store(true);
         it->second->st = state::canceled;
+        it->second->owner.token.reset();
         BOOST_LOG(info) << "[VIPLE-XFER] cancel flagged token=" << token;
       }
       command cmd;
@@ -387,6 +453,7 @@ namespace file_transfer {
     snap.pick_mode = it->second->pick_mode;
     snap.pick_bound = it->second->pick_bound;
     snap.client_uuid = it->second->client_uuid;
+    snap.owner = it->second->owner;
     return snap;
   }
 
@@ -430,6 +497,7 @@ namespace file_transfer {
 
   bool manager::open_for_receive(const std::string &token, std::ofstream &out_stream) {
     std::shared_ptr<transfer> t;
+    folder_owner_t owner;
     {
       std::lock_guard lk {m_mutex};
       auto it = m_active.find(token);
@@ -453,14 +521,17 @@ namespace file_transfer {
       }
       t->st = state::running;
       t->error_msg.clear();
+      owner = t->owner;
     }
-    // §REVIEW-1215 SV-R002：不修——Windows 服務以 SYSTEM 身分在登入使用者的 Downloads（使用者可改指向、可換成 junction）建檔，
-    // 沒有防連結。要改成以該使用者身分建檔（ImpersonateLoggedOnUser）或 CreateFileW＋reparse 檢查再包成串流：
-    // 開檔方式整個換掉，Downloads 在網路磁碟、OneDrive 重新導向、使用者 ACL 較嚴的環境會從寫得進去變成失敗，
-    // 要在服務模式的 Windows 主機上把這幾種環境實際傳一次才知道，這裡沒辦法建置與執行。前提是攻擊者已有本機帳號與已配對的 client。
-    out_stream.open(t->local_path, std::ios::binary | std::ios::trunc);
-    if (!out_stream.is_open()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_receive failed: " << t->local_path.string();
+    // §XFER-AS-USER（R002）：用資料夾主人的身分開檔（為什麼見 xfer_as_user.h）。存取權只在開檔時檢查，開好之後照常寫
+    unsigned long open_err = 0;
+    const bool acted = as_owner(owner, [&]() {
+      open_err = create_new_file(t->local_path, out_stream);
+    });
+    if (!acted || !out_stream.is_open()) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_receive failed: " << t->local_path.string()
+                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+                         << (acted ? " err=" + std::to_string(open_err) : std::string(" (could not act as that user)"));
       finalize(token, false, "open failed");
       return false;
     }
@@ -471,6 +542,36 @@ namespace file_transfer {
       }
     }
     return true;
+  }
+
+  void manager::discard_received(const transfer_snapshot &t) {
+    if (t.dir != direction::from_client || t.local_path.empty()) {
+      return;
+    }
+    std::error_code ec;
+    if (!as_owner(t.owner, [&]() {
+          std::filesystem::remove(t.local_path, ec);
+        })) {
+      ec = std::make_error_code(std::errc::permission_denied);
+    }
+    if (ec) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] could not delete the partial file " << t.local_path.string() << ": " << ec.message();
+    }
+  }
+
+  std::optional<std::uint64_t> manager::receive_space(const transfer_snapshot &t) {
+    std::error_code ec;
+    std::filesystem::space_info space {};
+    // 結尾要有分隔符號：Windows 的 libstdc++ 查的是「去掉最後一段」的路徑，不加就查到上一層——
+    // 下載資料夾連到別的磁碟時會查錯磁碟
+    const auto folder = t.local_path.parent_path() / "";
+    if (!as_owner(t.owner, [&]() {
+          space = std::filesystem::space(folder, ec);
+        }) ||
+        ec) {
+      return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(space.available);
   }
 
   void manager::set_client_progress(const std::string &token, std::uint64_t bytes_done) {
@@ -533,6 +634,7 @@ namespace file_transfer {
       log_done = t->bytes_done;
       log_total = t->total_bytes;
       log_err = t->error_msg;
+      t->owner.token.reset();  // §XFER-AS-USER：m_active 不會清，權杖不可以跟著留到服務結束
     }
     BOOST_LOG(info) << "[VIPLE-XFER] finalize token=" << token
                     << " success=" << success
@@ -583,6 +685,7 @@ namespace file_transfer {
         t->cancel_flag.store(true);
         t->st = state::canceled;
         t->error_msg = reason;
+        t->owner.token.reset();
         BOOST_LOG(info) << "[VIPLE-XFER] abort_all token=" << tok << " reason=" << reason;
       }
     }

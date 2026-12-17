@@ -1,4 +1,4 @@
-// §REVIEW-1213 RELAY-PORTS／RELAY-CAP：backend/relaystreamplan.h 的單元測試（純邏輯，不依賴 Qt／SDL）。
+// §REVIEW-1213 RELAY-PORTS／§RELAY-WS-RATE：backend/relaystreamplan.h 的單元測試（純邏輯，不依賴 Qt／SDL）。
 //   pwsh moonlight-qt\tests\relay_stream_plan\run_tests.ps1
 #include "../../app/backend/relaystreamplan.h"
 
@@ -60,18 +60,27 @@ static void testPorts()
     CHECK(p.fromHost && p.rtsp == 65535 && p.audio == 65525);
 }
 
-static void testCap()
+static void testTunnelBitrate()
 {
     using namespace RelayStreamPlan;
-    CHECK(tunnelBitrateCapKbps(false) == 1500);
-    CHECK(tunnelBitrateCapKbps(true) == 0);
+    // 走 UDP：只送使用者要的碼率
+    TunnelBitrate b = tunnelBitrate(false, 20000);
+    CHECK(b.sdpKbps == 20000 && b.maxKbps == 0);
+    // 走 WebSocket：起跑值（舊 host 當成上限，跟以前一樣是 1500）＋使用者要的碼率
+    b = tunnelBitrate(true, 20000);
+    CHECK(b.sdpKbps == 1500 && b.maxKbps == 20000);
+    // 使用者要的本來就比較低：照他的，仍然告訴 host 這一段是 WebSocket
+    b = tunnelBitrate(true, 1000);
+    CHECK(b.sdpKbps == 1000 && b.maxKbps == 1000);
+    b = tunnelBitrate(true, kWsTunnelStartKbps);
+    CHECK(b.sdpKbps == 1500 && b.maxKbps == 1500);
 }
 
 int main()
 {
     testParse();
     testPorts();
-    testCap();
+    testTunnelBitrate();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

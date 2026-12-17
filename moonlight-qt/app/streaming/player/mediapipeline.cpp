@@ -33,20 +33,29 @@ namespace {
 // 聲音環狀緩衝：0.5 秒（48 kHz 立體聲）。太大會讓 seek／暫停後的聲音晚到，太小在網路抖一下就斷
 constexpr size_t kRingFrames = 24000;
 constexpr int kOutRate = 48000;
-// 封包佇列：領先播放位置最多這麼多秒、或這麼多位元組（兩條合計）
-constexpr double kMaxQueueSec = 10.0;
+// 封包佇列：領先播放位置最多 m_QueueLimitSec 秒（playerbuffer::kQueueSec，停下來存過之後放寬）、這麼多位元組（兩條合計）、
+// 這麼多包
 constexpr int64_t kMaxQueueBytes = 64ll * 1024 * 1024;
+constexpr size_t kMaxVideoPackets = 2000;
+constexpr size_t kMaxAudioPackets = 4000;
 // v4l2m2m 的 capture buffer：參考幀（HEVC／VP9 最多 8～16，實際片源多半 ≤ 6）＋幀佇列＋呈現端與 XrVideo 手上的
 constexpr int kCaptureBuffers = 6 + MediaPipeline::kMaxFrames + 4;
 // 連續這麼多次讀取錯誤（重連也救不回來）就放棄
 constexpr int kMaxReadErrors = 40;
+// 網址斷線：從最後一次讀到資料算起試這麼久才放棄（這段時間畫面上說明連線的狀況；使用者隨時可以離開）
+constexpr uint64_t kNetRetryNs = 60000000000ull;
 // 連續這麼多個封包解碼出錯就重開影像解碼器
 constexpr int kMaxDecodeErrRun = 30;
 // 聲音時鐘的平滑：每次回呼修正差距的這個比例；差距超過這麼多秒就直接對齊
 constexpr double kClockGain = 0.05;
 constexpr double kClockResetSec = 0.06;
-// 聲音的時間和環狀緩衝寫入端差超過這麼多就補靜音或丟掉重疊（比一個 AAC 幀 21 ms 大）
-constexpr double kAudioGapSec = 0.03;
+// 補靜音一次寫這麼多（0.1 秒）：聲音一到、或發現影像也跳了，馬上就接得過去
+constexpr int64_t kSilenceChunk = kOutRate / 10;
+// 聲音的封包用完時，每隔這麼久看一次是不是這一段本來就沒有聲音；環狀緩衝剩不到 kHoleFillBelow 才補
+constexpr int kHolePollMs = 50;
+constexpr size_t kHoleFillBelow = kOutRate / 5;
+// 缺口這麼長才記 log
+constexpr double kGapLogSec = 0.5;
 
 std::string avErr(int e)
 {
@@ -165,6 +174,37 @@ struct RangeReader {
         return true;
     }
 
+    // §VR-PLAYER-PIN：第一次連線，順便決定用哪一張主機憑證驗；之後每一段都沿用同一張（寫進 base）
+    bool openFirst(const std::vector<MediaOptions::TlsPin>& pins)
+    {
+        if (pins.empty()) {
+            av_dict_set(&base, "tls_verify", "0", 0);
+            return openAt(0);
+        }
+        av_dict_set(&base, "tls_verify", "1", 0);
+        for (size_t i = 0; i < pins.size() && !interrupted(); i++) {
+            av_dict_set(&base, "ca_file", pins[i].caFile.c_str(), 0);
+            av_dict_set(&base, "verifyhost", pins[i].verifyHost.c_str(), 0);
+            if (openAt(0)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC proved it holds its saved certificate (%d of %d)",
+                            static_cast<int>(i) + 1, static_cast<int>(pins.size()));
+                return true;
+            }
+            if (openError != AVERROR(EIO)) {
+                break;  // 憑證驗不過回的是 EIO；連不上（逾時、拒絕連線）換一張也一樣，不要再等一輪
+            }
+        }
+        if (openError == AVERROR(EIO)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER-PIN] the PC did not prove it holds its saved certificate, or the connection broke (tried %d)",
+                        static_cast<int>(pins.size()));
+        }
+        else if (!interrupted()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] cannot open the PC's shared file: %s", avErr(openError).c_str());
+        }
+        return false;
+    }
+
     static int read(void* opaque, uint8_t* buf, int n)
     {
         RangeReader* r = static_cast<RangeReader*>(opaque);
@@ -242,6 +282,7 @@ struct MediaPipeline::Input {
     bool eof = false;
     int64_t lastUs = INT64_MIN;  // 最近讀到的封包時間（兩條輸入時，先讀落後的那一條）
     int readErrors = 0;
+    uint64_t lastOkNs = 0;       // 最近一次讀到封包（或跳轉、佇列滿了停完）的時刻
     RangeReader* reader = nullptr;  // §VR-PLAYER（V3）：自己的分段讀取（host 分享的檔案）
     AVIOContext* pb = nullptr;
 };
@@ -315,21 +356,16 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
                         "[VIPLE-PLAYER] this input is not on the paired PC's endpoint; not presenting the client certificate to it");
         }
         if (certHere) {
-            // host 的分享端點（V3）：server 用配對憑證驗我們；server 自己的憑證是自簽的（名稱也對不上 IP），FFmpeg 9 預設
-            // 會驗它而失敗，所以只有這種連線不驗（一般 https 網址照樣驗）。讀取走 RangeReader（見上面）
+            // host 的分享端點（V3）：server 用配對憑證驗我們，我們用配對時存下來的主機憑證驗它（§VR-PLAYER-PIN，openFirst）。
+            // 讀取走 RangeReader（見上面）
             in.reader = new RangeReader();
             in.reader->url = url;
             in.reader->interrupt = in.fmt->interrupt_callback;
             in.reader->wakeHost = m_Opt.wakeHost;  // §HOST-ASLEEP
             av_dict_set(&in.reader->base, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&in.reader->base, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
-            // §REVIEW-1215 R056：不修——已知已配對端點這裡設 tls_verify=0，中間人可用自簽憑證冒充 host 並取得用戶端配對憑證；
-            // 不修的原因是 host 憑證自簽且名稱對不上 IP，要固定憑證得把 NvComputer::serverCert 經 MediaLibrary／
-            // ComputerManager 帶進 MediaOptions 並改 FFmpeg 的驗證方式，牽涉範圍外的檔案且需實機確認；替代方案是配對時
-            // 記下指紋（或把 serverCert 存給播放器），這個端點改用自訂 CA／憑證固定驗證，不再全域關閉 tls_verify
-            av_dict_set(&in.reader->base, "tls_verify", "0", 0);
             av_dict_set(&in.reader->base, "rw_timeout", "15000000", 0);
-            if (!in.reader->openAt(0)) {
+            if (!in.reader->openFirst(m_Opt.tlsPins)) {
                 *error = "cannot connect to the PC's shared folder";
                 return false;
             }
@@ -367,6 +403,7 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     {
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_Fatal.clear();
+        m_ConnectionLost.store(false);
         m_Stats = Stats();
     }
     {
@@ -377,6 +414,7 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
     m_VideoHw.store(false, std::memory_order_release);
     m_VideoV4l2m2m.store(false, std::memory_order_release);
 
+    m_Network = isNetworkUrl(options.url);
     m_Inputs.push_back(new Input());
     if (!openInput(*m_Inputs[0], options.url, error)) {
         return false;
@@ -477,6 +515,13 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
         m_AudioDropBefore = m_SeekTarget;
         m_AudioDropSerial = 0;
     }
+
+    // §VR-PLAYER-BUF：容器寫的平均碼率（檔案大小 ÷ 片長；兩條輸入加起來），讀到的還不夠多時當成影片需要的速率
+    double averageMbps = 0.0;
+    for (const Input* in : m_Inputs) {
+        averageMbps += in->fmt->bit_rate > 0 ? static_cast<double>(in->fmt->bit_rate) / 1e6 : 0.0;
+    }
+    m_Rate.reset(averageMbps, steadyNowNs());
 
     m_Opened = true;
     m_DemuxThread = std::thread([this] { demuxThread(); });
@@ -718,6 +763,7 @@ void MediaPipeline::close()
     {
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_Fatal.clear();
+        m_ConnectionLost.store(false);
         m_Stats = Stats();
     }
     m_Serial.store(0);
@@ -729,13 +775,21 @@ void MediaPipeline::close()
         m_SeekTarget = 0.0;
         m_SeekSerial = 0;
         m_DemuxEof = false;
+        resetReadMarksLocked();
+        m_QueueLimitSec = playerbuffer::kQueueSec;
+        m_Rate = playerbuffer::RateMeter();
     }
+    m_Gate.reset();
+    m_Hold.store(false);
+    m_LinkShared = false;
+    m_LinkSharedEndNs = 0;
     m_VideoHw.store(false, std::memory_order_release);
     m_VideoV4l2m2m.store(false, std::memory_order_release);
     m_Paused.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(m_FrameMutex);
         m_VideoEof = false;
+        m_DecodedEndSec = playerbuffer::kUnknown;
         m_DropBefore = -1.0;
         m_DropSerial = -1;
     }
@@ -769,6 +823,7 @@ void MediaPipeline::pushPacket(PacketQueue& pq, AVPacket* pkt, int serial, doubl
     PacketItem it;
     it.pkt = pkt;
     it.serial = serial;
+    it.durSec = durSec;
     pq.q.push_back(it);
     if (pkt != nullptr) {
         pq.bytes += pkt->size;
@@ -776,23 +831,39 @@ void MediaPipeline::pushPacket(PacketQueue& pq, AVPacket* pkt, int serial, doubl
     }
 }
 
-bool MediaPipeline::popPacket(PacketQueue& pq, PacketItem* out, std::condition_variable& cv)
+MediaPipeline::Pop MediaPipeline::popPacket(PacketQueue& pq, PacketItem* out, std::condition_variable& cv, int timeoutMs)
 {
     std::unique_lock<std::mutex> lk(m_PktMutex);
-    cv.wait(lk, [&] { return m_Abort.load() || !pq.q.empty(); });
+    const auto ready = [&] { return m_Abort.load() || !pq.q.empty(); };
+    const bool done = &pq == &m_VideoQ ? m_VideoDone : m_AudioDone;
+    if (timeoutMs > 0 && !done) {
+        if (!cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), ready)) {
+            return Pop::Timeout;
+        }
+    }
+    else {
+        cv.wait(lk, ready);
+    }
     if (m_Abort.load()) {
-        return false;
+        return Pop::Abort;
     }
     *out = pq.q.front();
     pq.q.pop_front();
     if (out->pkt != nullptr) {
         pq.bytes -= out->pkt->size;
-        const double tb = &pq == &m_VideoQ ? m_VideoTb : m_AudioTb;
-        pq.durationSec = std::max(0.0, pq.durationSec - (out->pkt->duration > 0 ? out->pkt->duration * tb : 0.0));
+        pq.durationSec = std::max(0.0, pq.durationSec - out->durSec);
     }
     lk.unlock();
     m_DemuxCv.notify_one();
-    return true;
+    return Pop::Item;
+}
+
+void MediaPipeline::resetReadMarksLocked()
+{
+    m_DemuxFull = false;
+    m_VideoFirstSec = m_VideoEndSec = m_AudioEndSec = playerbuffer::kUnknown;
+    m_VideoJumpFrom = m_VideoJumpTo = playerbuffer::kUnknown;
+    m_VideoDone = m_AudioDone = false;
 }
 
 void MediaPipeline::doSeek(double sec, int serial)
@@ -800,6 +871,9 @@ void MediaPipeline::doSeek(double sec, int serial)
     const int64_t ts = static_cast<int64_t>(sec * AV_TIME_BASE);
     const uint64_t t0 = steadyNowNs();
     for (Input* in : m_Inputs) {
+        if (in->fmt->pb != nullptr) {
+            in->fmt->pb->error = 0;  // 跳轉之前的讀取錯誤不算（見 demuxThread 分辨片尾與斷線的地方）
+        }
         // 往前找關鍵幀（max_ts＝目標），之後精準 seek 把目標之前的幀丟掉
         const int e = avformat_seek_file(in->fmt, -1, INT64_MIN, ts, ts, 0);
         if (e < 0) {
@@ -808,6 +882,7 @@ void MediaPipeline::doSeek(double sec, int serial)
         in->eof = false;
         in->lastUs = INT64_MIN;
         in->readErrors = 0;
+        in->lastOkNs = steadyNowNs();
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] seek to %.2f s: demuxer seek took %llu ms", sec,
                 static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull));
@@ -823,6 +898,8 @@ void MediaPipeline::doSeek(double sec, int serial)
             m_AudioQ.q.push_back(flush);
         }
         m_DemuxEof = false;
+        resetReadMarksLocked();
+        m_Rate.restart(steadyNowNs());
     }
     m_PktCv.notify_all();
 }
@@ -831,6 +908,9 @@ void MediaPipeline::demuxThread()
 {
     int serial = 0;
     AVPacket* pkt = av_packet_alloc();
+    for (Input* in : m_Inputs) {
+        in->lastOkNs = steadyNowNs();
+    }
     while (!m_Abort.load()) {
         // seek 要求
         bool doIt = false;
@@ -851,16 +931,28 @@ void MediaPipeline::demuxThread()
         // 佇列滿了就等（或等 seek）
         {
             std::unique_lock<std::mutex> lk(m_PktMutex);
-            m_DemuxCv.wait(lk, [&] {
+            const auto ready = [&] {
                 if (m_Abort.load() || m_SeekReq) {
                     return true;
                 }
                 const int64_t bytes = m_VideoQ.bytes + m_AudioQ.bytes;
-                const bool videoFull = m_VideoQ.durationSec > kMaxQueueSec || m_VideoQ.q.size() > 2000;
-                const bool audioFull = !m_Info.hasAudio || m_AudioQ.durationSec > kMaxQueueSec || m_AudioQ.q.size() > 4000;
+                const bool videoFull = m_VideoQ.durationSec > m_QueueLimitSec || m_VideoQ.q.size() > kMaxVideoPackets;
+                const bool audioFull = !m_Info.hasAudio || m_AudioQ.durationSec > m_QueueLimitSec || m_AudioQ.q.size() > kMaxAudioPackets;
                 // 兩條都滿、或位元組超過上限才等；只有一條滿時繼續讀（另一條可能很稀疏）
                 return !(bytes > kMaxQueueBytes || (videoFull && audioFull));
-            });
+            };
+            if (!ready()) {
+                // §VR-PLAYER-BUF：停下來不讀的時間不算進「收到多快」；閘門看到滿了就不再等
+                m_DemuxFull = true;
+                m_Rate.idle(steadyNowNs());
+                m_DemuxCv.wait(lk, ready);
+                m_Rate.busy(steadyNowNs());
+                m_DemuxFull = false;
+                // 停著不讀（例如暫停好幾分鐘）不是斷線：斷線重試的 60 秒從現在起算
+                for (Input* in : m_Inputs) {
+                    in->lastOkNs = steadyNowNs();
+                }
+            }
             if (m_Abort.load()) {
                 break;
             }
@@ -882,36 +974,56 @@ void MediaPipeline::demuxThread()
             // 全部讀完：等 seek 或結束
             std::unique_lock<std::mutex> lk(m_PktMutex);
             m_DemuxEof = true;
+            m_Rate.idle(steadyNowNs());
             m_DemuxCv.wait(lk, [&] { return m_Abort.load() || m_SeekReq; });
+            m_Rate.busy(steadyNowNs());
             continue;
         }
         Input& in = *m_Inputs[static_cast<size_t>(pick)];
         const int r = av_read_frame(in.fmt, pkt);
+        AVIOContext* pb = in.fmt->pb;
         if (r < 0) {
             if (m_Abort.load()) {
                 break;
             }
-            const bool eof = r == AVERROR_EOF || (in.fmt->pb != nullptr && avio_feof(in.fmt->pb));
-            if (!eof && ++in.readErrors < kMaxReadErrors) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                continue;
-            }
+            // 讀不到不一定是片尾：連線斷了、讀取層放棄時 avio_feof() 一樣回 true。原本都當成片尾，斷線久了就停在最後一張、
+            // 沒有任何說明；現在回報成錯誤，播放器會說明原因並記住播到哪裡
+            const auto ioFailed = [pb] { return pb != nullptr && pb->eof_reached != 0 && pb->error < 0 && pb->error != AVERROR_EOF; };
+            const bool eof = !ioFailed() && (r == AVERROR_EOF || (pb != nullptr && avio_feof(pb))) && !ioFailed();
             if (!eof) {
+                in.readErrors++;
+                const bool lost = m_Network && ioFailed();
+                if (lost ? steadyNowNs() - in.lastOkNs < kNetRetryNs : in.readErrors < kMaxReadErrors) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(lost ? 250 : 50));
+                    if (lost) {
+                        avio_feof(pb);  // 出過錯之後 FFmpeg 不會自己再讀，這裡才會真的重試
+                    }
+                    continue;
+                }
+                m_ConnectionLost.store(lost, std::memory_order_release);
                 std::lock_guard<std::mutex> lk(m_StatsMutex);
-                m_Fatal = "reading the video failed (" + avErr(r) + ")";
+                m_Fatal = !lost                  ? "reading the video failed (" + avErr(r) + ")"
+                          : in.reader != nullptr ? std::string("the connection to the PC was lost")
+                                                 : "the connection to the video was lost (" + avErr(pb->error) + ")";
             }
             in.eof = true;
             std::lock_guard<std::mutex> lk(m_PktMutex);
             if (pick == m_VideoInput) {
                 pushPacket(m_VideoQ, nullptr, serial, 0.0);
+                m_VideoDone = true;
             }
             if (pick == m_AudioInput) {
                 pushPacket(m_AudioQ, nullptr, serial, 0.0);
+                m_AudioDone = true;
             }
             m_PktCv.notify_all();
             continue;
         }
         in.readErrors = 0;
+        in.lastOkNs = steadyNowNs();
+        if (pb != nullptr && pb->eof_reached == 0) {
+            pb->error = 0;  // 斷過又接上了。FFmpeg 不會清，留著的話之後真的到片尾會被當成斷線
+        }
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_Stats.demuxBytes += static_cast<uint64_t>(pkt->size);
@@ -923,13 +1035,21 @@ void MediaPipeline::demuxThread()
         }
         const bool isVideo = pick == m_VideoInput && pkt->stream_index == m_VideoStream;
         const bool isAudio = pick == m_AudioInput && pkt->stream_index == m_AudioStream;
+        const double tb = av_q2d(st->time_base);
+        const double tsSec = ts != AV_NOPTS_VALUE ? static_cast<double>(ts) * tb : playerbuffer::kUnknown;
+        const double ptsSec = pkt->pts != AV_NOPTS_VALUE ? static_cast<double>(pkt->pts) * tb : tsSec;
+        {
+            // §VR-PLAYER-BUF：沒有要播的軌也算，一樣要下載
+            std::lock_guard<std::mutex> lk(m_PktMutex);
+            m_Rate.add(steadyNowNs(), pkt->size, isVideo ? tsSec : playerbuffer::kUnknown);
+        }
         if (!isVideo && !isAudio) {
             av_packet_unref(pkt);
             continue;
         }
         AVPacket* copy = av_packet_alloc();
         av_packet_move_ref(copy, pkt);
-        const double dur = copy->duration > 0 ? copy->duration * av_q2d(st->time_base) : 0.0;
+        const double dur = copy->duration > 0 ? copy->duration * tb : 0.0;
         {
             std::lock_guard<std::mutex> lk(m_PktMutex);
             if (m_SeekReq) {
@@ -937,6 +1057,20 @@ void MediaPipeline::demuxThread()
                 continue;
             }
             pushPacket(isVideo ? m_VideoQ : m_AudioQ, copy, serial, dur);
+            // §VR-PLAYER-BUF：讀到哪裡（fmax 略過 NaN＝第一包）
+            if (isVideo) {
+                if (std::isnan(m_VideoFirstSec)) {
+                    m_VideoFirstSec = ptsSec;
+                }
+                if (tsSec - m_VideoEndSec > playerbuffer::kJumpSec) {
+                    m_VideoJumpFrom = m_VideoEndSec;
+                    m_VideoJumpTo = tsSec;
+                }
+                m_VideoEndSec = std::fmax(m_VideoEndSec, tsSec + dur);
+            }
+            else {
+                m_AudioEndSec = std::fmax(m_AudioEndSec, ptsSec + dur);
+            }
         }
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
@@ -966,6 +1100,7 @@ void MediaPipeline::videoThread()
         }
         double pts = ts != AV_NOPTS_VALUE ? ts * m_VideoTb : (lastPts >= 0.0 ? lastPts + frameDur : 0.0);
         lastPts = pts;
+        const double showSec = src->duration > 0 ? static_cast<double>(src->duration) * m_VideoTb : frameDur;
         {
             std::unique_lock<std::mutex> lk(m_FrameMutex);
             if (m_DropSerial == cur && pts < m_DropBefore - frameDur * 0.5) {
@@ -990,6 +1125,7 @@ void MediaPipeline::videoThread()
             it.pts = pts;
             it.serial = cur;
             m_Frames.push_back(it);
+            m_DecodedEndSec = pts + showSec;
         }
         {
             std::lock_guard<std::mutex> sl(m_StatsMutex);
@@ -1000,7 +1136,7 @@ void MediaPipeline::videoThread()
     };
     while (!m_Abort.load()) {
         PacketItem it;
-        if (!popPacket(m_VideoQ, &it, m_PktCv)) {
+        if (popPacket(m_VideoQ, &it, m_PktCv) != Pop::Item) {
             break;
         }
         if (it.serial != m_Serial.load()) {
@@ -1141,67 +1277,172 @@ void MediaPipeline::audioThread()
     std::vector<float> buf;
     AVChannelLayout swrIn = {};
     int swrInFmt = -1, swrInRate = 0;
-    auto writeRing = [&](const float* data, int frames, double pts) {
-        int off = 0;
-        while (off < frames && !m_Abort.load()) {
+    bool inHole = false;  // 正在用靜音補沒有聲音的一段（只為了 log 印一次）
+    // 寫進環狀緩衝（data＝nullptr 是靜音），滿了就等播放端騰出空間。回傳 false＝跳轉了或要結束
+    auto put = [&](const float* data, int64_t frames, double pts) {
+        for (int64_t off = 0; off < frames;) {
             std::unique_lock<std::mutex> lk(m_AudioMutex);
-            if (m_Serial.load() != cur) {
-                return;
+            m_AudioSpaceCv.wait(lk, [&] { return m_Abort.load() || m_RingFill < kRingFrames || m_Serial.load() != cur; });
+            if (m_Abort.load() || m_Serial.load() != cur) {
+                return false;
             }
             if (m_RingSerial != cur) {
+                // 這個序號的第一批
                 m_RingSerial = cur;
                 m_RingRead = 0;
                 m_RingFill = 0;
-                m_RingReadPts = pts + off / static_cast<double>(kOutRate);
+                m_RingReadPts = pts + static_cast<double>(off) / kOutRate;
             }
-            else if (off == 0) {
-                // 跟環狀緩衝的寫入端對時間：中間少了一段（解碼錯誤、來源本身有空隙）就補靜音，重疊就丟掉重疊的部分。
-                // 不這樣做的話時鐘會一直以為聲音還連續，影像和聲音從此差一截
-                const double writePts = m_RingReadPts + static_cast<double>(m_RingFill) / kOutRate;
-                const double gap = pts - writePts;
-                // §REVIEW-1215 SV-R056：不修——靜音要「一次塞得下」才補：間隙 ≥ 0.5 秒（環狀緩衝只有 kRingFrames）或緩衝接近滿時
-                // 什麼都不做，m_RingReadPts 從此少了那段間隙，影音偏移留到下一次 seek。改成分批補靜音或清緩衝重設時鐘都會
-                // 動到影音同步的節拍（補多久、何時硬對齊、大跳躍的上限），要拿時間戳有缺口的檔案實際播放聽過看過才能定，
-                // 這一輪不能執行程式
-                if (gap > kAudioGapSec && gap < 2.0 && m_RingFill + static_cast<size_t>(gap * kOutRate) < kRingFrames) {
-                    const size_t silence = static_cast<size_t>(gap * kOutRate);
-                    size_t w = (m_RingRead + m_RingFill) % kRingFrames;
-                    for (size_t i = 0; i < silence; i++) {
-                        m_Ring[w * 2] = 0.0f;
-                        m_Ring[w * 2 + 1] = 0.0f;
-                        w = (w + 1) % kRingFrames;
-                    }
-                    m_RingFill += silence;
-                }
-                else if (gap < -kAudioGapSec) {
-                    const int skip = std::min(frames, static_cast<int>(-gap * kOutRate));
-                    off = skip;
-                    if (off >= frames) {
-                        return;
-                    }
-                }
-            }
-            m_AudioSpaceCv.wait(lk, [&] { return m_Abort.load() || m_RingFill < kRingFrames || m_Serial.load() != cur; });
-            if (m_Abort.load() || m_Serial.load() != cur) {
-                return;
-            }
-            const size_t space = kRingFrames - m_RingFill;
-            const size_t n = std::min(space, static_cast<size_t>(frames - off));
+            const size_t n = std::min(kRingFrames - m_RingFill, static_cast<size_t>(frames - off));
             size_t w = (m_RingRead + m_RingFill) % kRingFrames;
             for (size_t i = 0; i < n; i++) {
-                m_Ring[w * 2] = data[(off + i) * 2];
-                m_Ring[w * 2 + 1] = data[(off + i) * 2 + 1];
+                const size_t at = (static_cast<size_t>(off) + i) * 2;
+                m_Ring[w * 2] = data != nullptr ? data[at] : 0.0f;
+                m_Ring[w * 2 + 1] = data != nullptr ? data[at + 1] : 0.0f;
                 w = (w + 1) % kRingFrames;
             }
             m_RingFill += n;
-            off += static_cast<int>(n);
+            off += static_cast<int64_t>(n);
+        }
+        return true;
+    };
+    // 聲音已經寫到影片的第幾秒。這個序號還沒寫過時（first）是「從哪裡開始播」，見 playerbuffer::firstAudioSec()（還不知道＝NaN）
+    auto writeSec = [&](bool* first) -> double {
+        double target = playerbuffer::kUnknown;
+        {
+            std::lock_guard<std::mutex> lk(m_AudioMutex);
+            *first = m_RingSerial != cur;
+            if (!*first) {
+                return m_RingReadPts + static_cast<double>(m_RingFill) / kOutRate;
+            }
+            if (m_AudioDropSerial == cur) {
+                target = m_AudioDropBefore;
+            }
+        }
+        std::lock_guard<std::mutex> lk(m_PktMutex);
+        return playerbuffer::firstAudioSec(target, m_VideoFirstSec, m_VideoJumpFrom, m_VideoJumpTo);
+    };
+    // 影片時間 from 到 to 沒有聲音：補靜音，影像照常往前走。影像在同一個地方也跳了（接起來的錄影），那一段沒有內容：
+    // 把已經寫進去的放完，時間直接接到 to，時鐘由下一次回呼對齊。first＝這是這個序號的第一批：影像可能要到比 from 晚的地方
+    // 才開始（起始時間不是 0 的 .ts、跳轉落在目標之後），在那之前一樣沒有內容，不可以補。
+    // 影像那一包可能比聲音晚讀到，所以兩種都是每補一小段看一次
+    auto fillGap = [&](double from, double to, int64_t frames, bool first) {
+        bool logged = to - from < kGapLogSec;
+        for (int64_t done = 0; done < frames;) {
+            double videoFirst, jumpFrom, jumpTo;
+            {
+                std::lock_guard<std::mutex> lk(m_PktMutex);
+                videoFirst = m_VideoFirstSec;
+                jumpFrom = m_VideoJumpFrom;
+                jumpTo = m_VideoJumpTo;
+            }
+            if (first) {
+                const double start = std::min(to, playerbuffer::firstAudioSec(from, videoFirst, jumpFrom, jumpTo));
+                const int64_t at = start >= to ? frames : std::min(frames, static_cast<int64_t>((start - from) * kOutRate));
+                if (at > done) {
+                    std::lock_guard<std::mutex> lk(m_AudioMutex);
+                    if (m_Abort.load() || m_Serial.load() != cur) {
+                        return false;
+                    }
+                    // 到這裡為止寫進去的都是靜音：丟掉，下一次 put() 重新當成第一批
+                    m_RingRead = 0;
+                    m_RingFill = 0;
+                    m_RingSerial = -1;
+                    done = at;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] the video has nothing from %.2f s either: starting at %.2f s", from, start);
+                    continue;
+                }
+            }
+            if (playerbuffer::bothJumped(from, to, jumpFrom, jumpTo)) {
+                std::unique_lock<std::mutex> lk(m_AudioMutex);
+                m_AudioSpaceCv.wait(lk, [&] { return m_Abort.load() || m_RingFill == 0 || m_Serial.load() != cur; });
+                if (m_Abort.load() || m_Serial.load() != cur) {
+                    return false;
+                }
+                m_RingReadPts = to;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] the video jumps there too: skipping ahead to %.2f s", to);
+                return true;
+            }
+            if (!logged) {
+                logged = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] no audio from %.2f to %.2f s: playing silence",
+                            from + static_cast<double>(done) / kOutRate, to);
+            }
+            const int64_t n = std::min(frames - done, kSilenceChunk);
+            if (!put(nullptr, n, from + static_cast<double>(done) / kOutRate)) {
+                return false;
+            }
+            done += n;
+        }
+        return true;
+    };
+    // 跟已經寫到的地方對時間：中間少了一段（解碼錯誤、來源本身有空隙、聲音比影像晚開始）就補靜音，重疊就丟掉重疊的部分。
+    // 不這樣做的話時鐘會一直以為聲音還連續，影像和聲音從此差一截
+    auto writeAudio = [&](const float* data, int frames, double pts) {
+        bool first = false;
+        const double at = writeSec(&first);
+        int64_t skip = 0;
+        // 第一批比開始播的地方早（或不知道從哪裡開始）：照聲音的時間
+        if (!first || at < pts) {
+            const playerbuffer::AudioPlan plan = playerbuffer::planAudio(at, pts, kOutRate);
+            if (plan.step == playerbuffer::AudioStep::Silence && !fillGap(at, pts, plan.frames, first)) {
+                return;
+            }
+            if (plan.step == playerbuffer::AudioStep::Trim) {
+                skip = std::min<int64_t>(frames, plan.frames);
+            }
+        }
+        if (skip < frames) {
+            put(data + skip * 2, frames - skip, pts + static_cast<double>(skip) / kOutRate);
+        }
+    };
+    // 聲音的封包用完了。如果是這一段本來就沒有聲音（音軌比影像早結束、中間很長一段沒有），邊播邊補靜音；
+    // 還沒讀到的話什麼都不做，由 pumpBuffering() 停下來等
+    auto fillHole = [&]() {
+        const int serial = m_Serial.load();
+        double videoRead = playerbuffer::kUnknown;
+        bool full = false;
+        {
+            std::lock_guard<std::mutex> lk(m_PktMutex);
+            if (!m_AudioQ.q.empty() || m_AudioDone) {
+                return;
+            }
+            videoRead = m_AudioInput == m_VideoInput ? m_VideoEndSec : playerbuffer::kUnknown;
+            full = m_DemuxFull;
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_AudioMutex);
+            if (!m_StartGate || m_RingFill >= kHoleFillBelow || m_Serial.load() != serial) {
+                return;
+            }
+            // seek() 先換序號、最後才關閘門：這時看到的閘門與目標還是上一個序號的，不可以拿來當新序號的起點
+            if (serial != 0 && m_AudioDropSerial != serial) {
+                return;
+            }
+        }
+        cur = serial;  // 開頭就沒有聲音的話，還沒有哪一包帶過序號
+        bool first = false;
+        const double at = writeSec(&first);
+        if (std::isfinite(at) && playerbuffer::audioHole(at, videoRead, full)) {
+            if (!inHole) {
+                inHole = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] the audio track has nothing after %.2f s yet (video read to %.2f s%s): playing silence",
+                            at, videoRead, full ? ", queue full" : "");
+            }
+            put(nullptr, kSilenceChunk, at);
         }
     };
     while (!m_Abort.load()) {
         PacketItem it;
-        if (!popPacket(m_AudioQ, &it, m_PktCv)) {
+        const Pop got = popPacket(m_AudioQ, &it, m_PktCv, kHolePollMs);
+        if (got == Pop::Abort) {
             break;
         }
+        if (got == Pop::Timeout) {
+            fillHole();
+            continue;
+        }
+        inHole = false;
         if (it.serial != m_Serial.load()) {
             av_packet_free(&it.pkt);
             continue;
@@ -1275,7 +1516,7 @@ void MediaPipeline::audioThread()
                 }
             }
             if (skip < got) {
-                writeRing(buf.data() + static_cast<size_t>(skip) * 2, got - skip, pts + skip / static_cast<double>(kOutRate));
+                writeAudio(buf.data() + static_cast<size_t>(skip) * 2, got - skip, pts + skip / static_cast<double>(kOutRate));
             }
         }
     }
@@ -1295,14 +1536,15 @@ void MediaPipeline::audioCallback(float* out, int samples)
     const uint64_t latencyNs = static_cast<uint64_t>(m_DevBufferFrames) * 1000000000ull / kOutRate * 2;
     const float vol = m_Volume.load(std::memory_order_relaxed);
     const int serial = m_Serial.load();
-    bool anchor = false, stopClock = false;
+    bool anchor = false, stopClock = false, freeRun = false;
     double anchorPts = 0.0;
     int n = 0;
     {
         std::lock_guard<std::mutex> lk(m_AudioMutex);
-        const bool play = !m_Paused.load() && m_StartGate && m_RingSerial == serial;
+        // 聲音已經全部放完（m_AudioEof）也要進來：影像可能還有，時鐘要有人推
+        const bool play = !m_Paused.load() && !m_Hold.load() && m_StartGate && (m_RingSerial == serial || m_AudioEof);
         if (play) {
-            n = static_cast<int>(std::min(m_RingFill, static_cast<size_t>(samples)));
+            n = m_RingSerial == serial ? static_cast<int>(std::min(m_RingFill, static_cast<size_t>(samples))) : 0;
             anchorPts = m_RingReadPts;
             for (int i = 0; i < n; i++) {
                 out[i * 2] = m_Ring[m_RingRead * 2] * vol;
@@ -1314,7 +1556,10 @@ void MediaPipeline::audioCallback(float* out, int samples)
             if (n > 0) {
                 anchor = true;
             }
-            else if (!m_AudioEof) {
+            else if (m_AudioEof) {
+                freeRun = true;    // 聲音比影像早結束：停住過（暫停、停下來存、跳到聲音結束之後）的時鐘從停的地方自己走
+            }
+            else {
                 stopClock = true;  // 沒有聲音可放（網路卡住）：時鐘停住，影像跟著等
             }
             if (n < samples && !m_AudioEof) {
@@ -1330,10 +1575,18 @@ void MediaPipeline::audioCallback(float* out, int samples)
     if (n > 0) {
         m_AudioSpaceCv.notify_one();
     }
-    if (anchor || stopClock) {
+    if (anchor || stopClock || freeRun) {
         std::lock_guard<std::mutex> lk(m_ClockMutex);
-        if (anchor && m_Paused.load()) {
-            // 這一批是在暫停之前拿的：不要把 setPaused() 剛停住的時鐘又打開（下一次回呼就會輸出靜音）
+        if ((anchor || freeRun) && (m_Paused.load() || m_Hold.load())) {
+            // 這一批是在暫停（或停下來存）之前拿的：不要把剛停住的時鐘又打開（下一次回呼就會輸出靜音）
+        }
+        else if (freeRun) {
+            if (!m_ClockRunning || m_ClockSerial != serial) {
+                m_AnchorMedia = m_PausedAt;
+                m_AnchorSteadyNs = now;
+                m_ClockRunning = true;
+                m_ClockSerial = serial;
+            }
         }
         else if (anchor) {
             // 回呼的時刻有抖動（音訊伺服器一次拿一批），每次都硬對齊的話時鐘會前後跳幾毫秒、影像跟著偶爾多一格或少一格。
@@ -1386,7 +1639,7 @@ void MediaPipeline::openStartGateIfReady()
             opened = true;
         }
     }
-    if (opened && !m_Info.hasAudio && !m_Paused.load()) {
+    if (opened && !m_Info.hasAudio && !m_Paused.load() && !m_Hold.load()) {
         // 沒有聲音的片：時鐘從現在起算，第一張 50 ms 之後出現（沒有幀、影像已經結束時從 seek 的目標起算）
         std::lock_guard<std::mutex> lk(m_ClockMutex);
         if (m_Serial.load() == serial) {
@@ -1479,8 +1732,126 @@ void MediaPipeline::rebaseVideoClock(double pts, uint64_t steadyNs)
     std::lock_guard<std::mutex> lk(m_ClockMutex);
     m_AnchorSteadyNs = steadyNs;
     m_AnchorMedia = pts;
-    m_ClockRunning = !m_Paused.load();
+    m_ClockRunning = !m_Paused.load() && !m_Hold.load();
     m_ClockSerial = m_Serial.load();
+}
+
+void MediaPipeline::setLinkShared(bool shared)
+{
+    if (m_LinkShared && !shared) {
+        m_LinkSharedEndNs = steadyNowNs();
+    }
+    m_LinkShared = shared;
+}
+
+double MediaPipeline::queuedVideoSec() const
+{
+    std::lock_guard<std::mutex> lk(m_PktMutex);
+    return m_VideoQ.durationSec;
+}
+
+void MediaPipeline::pumpBuffering()
+{
+    playerbuffer::GateInput in;
+    in.nowNs = steadyNowNs();
+    in.serial = m_Serial.load();
+    in.paused = m_Paused.load();
+    in.positionSec = position();
+    in.durationSec = m_Info.durationSec;
+    in.network = m_Network;
+    if (m_LinkShared) {
+        in.linkShare = 0.5;
+    }
+    else if (m_LinkSharedEndNs != 0) {
+        // 剛結束：量速率的視窗裡還有一段是分享的時候
+        in.linkShare = std::min(1.0, 0.5 + 0.5 * static_cast<double>(in.nowNs - m_LinkSharedEndNs) / 1e9 / playerbuffer::kRxWindowSec);
+    }
+    in.deviceSec = m_Info.hasAudio ? 2.0 * m_DevBufferFrames / kOutRate : 0.0;  // 同 audioCallback 的 latencyNs
+    {
+        std::lock_guard<std::mutex> lk(m_ClockMutex);
+        in.started = m_ClockSerial == in.serial;
+    }
+    double decodedEnd = playerbuffer::kUnknown;
+    {
+        std::lock_guard<std::mutex> lk(m_FrameMutex);
+        decodedEnd = m_DecodedEndSec;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_PktMutex);
+        in.videoDry = playerbuffer::videoDry(m_VideoQ.q.empty(), m_VideoDone, decodedEnd, in.positionSec,
+                                             m_AudioInput == m_VideoInput ? m_AudioEndSec : playerbuffer::kUnknown);
+        in.coveredSec = playerbuffer::coveredSec(m_VideoEndSec, m_VideoDone, m_Info.hasAudio, m_AudioEndSec, m_AudioDone,
+                                                 m_AudioInput == m_VideoInput);
+        in.noMore = m_DemuxFull || m_DemuxEof || (m_VideoDone && (!m_Info.hasAudio || m_AudioDone));
+        in.needMbps = m_Rate.needMbps();
+        in.rxMbps = m_Rate.rxMbps(in.nowNs);
+    }
+    // 佇列裝得下幾秒（位元組與包數的上限；留一成，滿了之前就到得了）
+    in.capacitySec = m_Info.fps > 1.0 ? 0.9 * static_cast<double>(kMaxVideoPackets) / m_Info.fps : 0.0;
+    if (in.needMbps > 0.0) {
+        const double bySize = 0.9 * static_cast<double>(kMaxQueueBytes) * 8.0 / (in.needMbps * 1e6);
+        in.capacitySec = in.capacitySec > 0.0 ? std::min(in.capacitySec, bySize) : bySize;
+    }
+    const playerbuffer::Status before = m_Gate.status();
+    m_Gate.step(in);
+    const playerbuffer::Status& s = m_Gate.status();
+    if (s.holding == before.holding) {
+        return;
+    }
+    if (s.holding) {
+        m_HoldSerial = in.serial;
+        {
+            std::lock_guard<std::mutex> lk(m_AudioMutex);
+            if (m_Serial.load() != in.serial) {
+                return;  // 剛跳轉：新的序號由它自己的第一張影像開始，下一圈閘門也會跟著歸零
+            }
+            m_Hold.store(true);
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_ClockMutex);
+            if (m_ClockRunning && m_ClockSerial == in.serial) {
+                m_PausedAt = std::max(0.0, m_AnchorMedia + static_cast<double>(static_cast<int64_t>(in.nowNs - m_AnchorSteadyNs)) / 1e9);
+                m_ClockRunning = false;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_PktMutex);
+            m_QueueLimitSec = playerbuffer::kLongQueueSec;  // 這個來源會斷：之後有機會就多存一點
+        }
+        m_DemuxCv.notify_all();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-PLAYER-BUF] hold #%d at %.2f s: ahead=%.2f s target=%.1f s need=%.1f Mbps rx=%.1f Mbps%s", s.holds, in.positionSec,
+                    s.aheadSec, s.targetSec, s.needMbps, s.rxMbps, s.slow ? " (source too slow)" : "");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        m_Stats.holds++;
+        m_Stats.holdSec += before.heldSec;
+    }
+    if (m_HoldSerial != in.serial) {
+        return;  // 停著的時候跳轉：seek() 已經放開了
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_AudioMutex);
+        if (m_Serial.load() != in.serial) {
+            return;
+        }
+        m_Hold.store(false);
+    }
+    if (!m_Info.hasAudio) {
+        // 有聲音時由下一次音訊回呼重新對時；沒有聲音就從停住的那一點接著走
+        std::lock_guard<std::mutex> lk(m_ClockMutex);
+        if (!m_Paused.load() && !m_ClockRunning && m_ClockSerial == in.serial) {
+            m_AnchorSteadyNs = steadyNowNs();
+            m_AnchorMedia = m_PausedAt;
+            m_ClockRunning = true;
+        }
+    }
+    m_FrameCv.notify_all();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] resume at %.2f s after %.1f s: ahead=%.1f s of %.1f s need=%.1f Mbps rx=%.1f Mbps%s",
+                in.positionSec, before.heldSec, s.aheadSec, before.targetSec, s.needMbps, s.rxMbps,
+                in.noMore ? " (queue full or end of file)" : "");
 }
 
 // ── 控制 ──
@@ -1497,8 +1868,8 @@ void MediaPipeline::setPaused(bool paused)
         }
         m_ClockRunning = false;
     }
-    else if (!m_Info.hasAudio) {
-        // 有聲音時由下一次音訊回呼重新對時；沒有聲音就從停住的那一點接著走
+    else if (!m_Info.hasAudio && !m_Hold.load()) {
+        // 有聲音時由下一次音訊回呼重新對時；沒有聲音就從停住的那一點接著走（停下來存的話，存夠了由 pumpBuffering() 接著走）
         m_AnchorSteadyNs = steadyNowNs();
         m_AnchorMedia = m_PausedAt;
         m_ClockRunning = true;
@@ -1521,6 +1892,7 @@ void MediaPipeline::seek(double sec)
         m_SeekSerial = serial;
         m_VideoQ.clear();
         m_AudioQ.clear();
+        resetReadMarksLocked();
     }
     {
         std::lock_guard<std::mutex> lk(m_FrameMutex);
@@ -1529,6 +1901,7 @@ void MediaPipeline::seek(double sec)
         }
         m_Frames.clear();
         m_VideoEof = false;
+        m_DecodedEndSec = playerbuffer::kUnknown;
         m_DropBefore = sec;
         m_DropSerial = serial;
     }
@@ -1539,6 +1912,7 @@ void MediaPipeline::seek(double sec)
         m_RingSerial = -1;
         m_StartGate = false;
         m_AudioEof = false;
+        m_Hold.store(false);  // §VR-PLAYER-BUF：跳轉不等，第一張影像解出來就播
         m_AudioDropBefore = sec;
         m_AudioDropSerial = serial;
     }
@@ -1599,6 +1973,7 @@ MediaPipeline::Stats MediaPipeline::takeStats()
     {
         std::lock_guard<std::mutex> lk(m_PktMutex);
         s.bufferedSec = m_Info.hasAudio ? std::min(m_VideoQ.durationSec, m_AudioQ.durationSec) : m_VideoQ.durationSec;
+        s.needMbps = m_Rate.needMbps();
     }
     {
         std::lock_guard<std::mutex> lk(m_FrameMutex);

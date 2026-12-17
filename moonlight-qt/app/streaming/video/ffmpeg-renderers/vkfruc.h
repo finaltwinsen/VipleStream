@@ -31,6 +31,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "nvof_timeline.h"    // §NVOF-TIMELINE：光流 timeline 值在兩條執行緒之間的交接
+#include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
@@ -327,18 +329,21 @@ private:
     //     for the optical-flow queue (queueFamilyIndex = m_OpticalFlowQueueFamily).
     //     Used to record vkCmdCopyImage prev/curr-input copies + nvOFExecuteVk +
     //     vkCmdCopyImageToBuffer flow→staging in one OF-queue submit per frame.
-    //   m_NvOfTimelineSem / m_NvOfTimelineValue: timeline semaphore that
+    //   m_NvOfTimelineSem / m_NvOfTimeline: timeline semaphore that
     //     paces graphics→OF→graphics handoff.  Per-frame value increments by 2
     //     (one for "graphics finished writing inputs", one for "OF finished
     //     writing flow"). Replaces ad-hoc binary semaphores so we don't have
-    //     to track sem reuse.
+    //     to track sem reuse.  §NVOF-TIMELINE：值由 Ledger 管（只在繪製執行緒用），
+    //     worker 失敗時用 m_NvOfWaitSemaphores／m_NvOfSignalSemaphore 補 signal.
     //   m_NvOfFlowStaging / Mem: storage buffer that receives flow image via
     //     vkCmdCopyImageToBuffer; format converter compute shader (Phase 5)
     //     reads it as raw int16x2 (Q10.5) and writes Q1 to m_FrucMvFilteredBuf.
     VkCommandPool   m_NvOfCmdPool        = VK_NULL_HANDLE;
     VkCommandBuffer m_NvOfCmdBuf         = VK_NULL_HANDLE;
     VkSemaphore     m_NvOfTimelineSem    = VK_NULL_HANDLE;
-    uint64_t        m_NvOfTimelineValue  = 0;
+    NvOfTimeline::Ledger    m_NvOfTimeline;
+    PFN_vkWaitSemaphores    m_NvOfWaitSemaphores   = nullptr;
+    PFN_vkSignalSemaphore   m_NvOfSignalSemaphore  = nullptr;
     VkBuffer        m_NvOfFlowStaging    = VK_NULL_HANDLE;
     VkDeviceMemory  m_NvOfFlowStagingMem = VK_NULL_HANDLE;
     // §J.3.e.2.i.51 (v1.4.116) — NVOF frame counter for split early-kickoff
@@ -375,12 +380,12 @@ private:
     // 阻塞. Render thread push request 後立刻 return; worker pop + 呼叫
     // SDK + 更新 prof counters + 30-consec fail demote m_NvOfReady.
     // Render thread 在 push 後做 "樂觀 swap" (假設 SDK 會成功): swap
-    // handles + 進 m_NvOfTimelineValue. SDK 失敗時下幀 chain 讀 stale
-    // flow (1 frame visual artifact), 但 timeline sig 仍 monotonic 不破.
+    // handles + 進 m_NvOfTimeline. SDK 失敗時下幀 chain 讀 stale
+    // flow (1 frame visual artifact), timeline 值由 worker 補 signal
+    // (§NVOF-TIMELINE), 下一幀的 submit 才等得到.
     // Worker drains queue + joins 必須在 NVOF resources destroy 之前.
     struct NvOfRequest {
-        uint64_t inSigVal;
-        uint64_t outSigVal;
+        NvOfTimeline::Ticket ticket;
         void*    capturedCurr;       // NvOFGPUBufferHandle (opaque)
         void*    capturedPrev;
         void*    capturedFlow;
@@ -419,7 +424,8 @@ private:
     void nvOfWorkerLoop();
     void nvOfWorkerStart();
     void nvOfWorkerStop();
-    void nvOfWorkerSubmit(uint64_t inSig, uint64_t outSig,
+    // 回傳 worker 有沒有接單；沒接單時 ticket.out 沒有人會 signal，呼叫端不可以拿去等
+    bool nvOfWorkerSubmit(const NvOfTimeline::Ticket& ticket,
                           void* curr, void* prev, void* flow);
 
     // §B-DUMP — definitions live below kFrucFramesInFlight (line ~600).
@@ -1099,8 +1105,18 @@ private:
     // （swapchain 少一張），對應的 acquire semaphore 也停在 signaled，同 slot 下一次 acquire 違反
     // VUID-vkAcquireNextImageKHR-semaphore-01286。這支 renderer 沒有重建 swapchain 的路徑，改成
     // 推一次 SDL_RENDER_DEVICE_RESET 整個重建；在那之前所有 acquire 都跳過，不再碰這組 semaphore。
-    bool            m_SwapchainAbandoned = false;
+    // §SWAPCHAIN-WATCH：第一張就拿不到、或 present 回報失效而視窗大小沒變時，也由這裡決定何時重建。
+    SwapchainWatch::Watch m_SwapchainWatch;
+    uint64_t        m_AcquireErrors = 0;  // 不是 swapchain 失效的 acquire 失敗次數（log 限流用，只在繪製執行緒）
     void abandonSwapchainAfterPartialAcquire(const char* where, int vr);
+    // 第一張 acquire 就失敗（還沒拿到任何 image）
+    void noteAcquireFailure(const char* where, VkResult vr);
+    // 每幀最後一次 vkQueuePresentKHR 的結果
+    void notePresentResult(const char* where, VkResult vr);
+    // 這一幀不能再用這個 swapchain 就回 true（等 session 重建，順便看現在能不能請求）
+    bool swapchainUnusable();
+    void checkSwapchainFailure(const char* where, int vr);
+    bool isSurfaceHidden() const;
     VkSemaphore     m_SlotRenderDoneSem[kFrucFramesInFlight][2]  = {};
     VkFence         m_SlotInFlightFence[kFrucFramesInFlight]     = {};
     // §K.3 — per-slot VAAPI import cache，在下次同 slot fence wait 後釋放。
@@ -1912,7 +1928,7 @@ private:
     bool                  m_SrvAssistRequested = false;
     bool                  m_SrvAssistActive    = false;
     bool                  m_SrvExtrap          = false;
-    int                   m_SrvRepeat          = 0;  // §FLAT-FRUC-SRV-AUTO：0 正常、2 重複上一張、3 重複這一張（轉場）
+    int                   m_SrvRepeat          = 0;  // §FLAT-FRUC-SRV-AUTO：0 正常；信心不足時是 SrvWarp::repeatMode()（內插 2、外推 3）
     bool                  m_SrvWantFallbackLog = false;
     VkShaderModule        m_SrvWarpShaderMod   = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;

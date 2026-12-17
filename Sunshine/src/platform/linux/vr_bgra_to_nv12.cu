@@ -225,6 +225,8 @@ extern "C" __attribute__((global)) void bgra_to_nv12_rect_v2(
 
 // §VR-DUAL-TILES：輸出的一段列 [dst_y0, dst_y0 + dst_h)（寬是整張輸出 width）＝來源範圍 (src_x, src_y, src_width, src_height) 鋪滿。
 // 一卡一眼＋分塊時每張卡呼叫兩次：上半是整張算圖縮小（全視野）、下半是注視點的原生裁切（大小相同就逐像素讀）。
+// §VR-SINGLE-TILES：單卡一張影像呼叫四次；右半欄由呼叫端把 y_plane、uv_plane 都往右移偶數個 byte、width 傳一塊的寬
+// （nvenc_cuda.cpp 的 convert_slot_packed_tiles）。所以這裡只能用 width 當「這一塊」的寬，不能當整張輸出的寬。
 extern "C" __attribute__((global)) void bgra_to_nv12_tile_v2(
   viple_u64 surf,
   viple_u8 *y_plane,

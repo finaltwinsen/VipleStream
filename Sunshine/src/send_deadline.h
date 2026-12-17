@@ -10,7 +10,8 @@
  * 2.0.441 的 §BCAST-GUARD 只讓平面多連線場次不退回阻塞路徑；這裡讓單一路徑本身有期限：
  *   1. wait_for()：平台送出函式把「到期限還剩多久」換成 poll 的逾時（ms）。期限 = forever 時和以前一樣一直等。
  *   2. frame_budget_t：一幀在單一路徑上「等送出緩衝」的總時間上限。用完就不再送這一幀剩下的部分，
- *      呼叫端記 STALL、要關鍵幀（沿用 §BCAST-GUARD）。
+ *      呼叫端記 STALL、要關鍵幀（沿用 §BCAST-GUARD）。2026-12-17 起 VR 場次也有期限（R022）：原本不限期，出口塞住時
+ *      所有場次共用的影像執行緒就卡在那一場，收場也等不到它（截斷後的恢復規則見 bcast_guard.h 的 vr_cut_recovery_t）。
  *   3. state_log_t：§K.5 diag 的「第一次＋狀態轉變才印」，每場一份（原本是整個程式共用的 static，第二場以後看不到）。
  */
 #pragma once
@@ -84,19 +85,14 @@ namespace send_deadline {
   /**
    * @brief 一幀在單一路徑上的送出期限。影像執行緒每幀一個；不是執行緒安全的。
    * 每次送出前用 deadline(now) 取這一次的期限，送完用 note(花了多久) 累計。
-   * 不限期（VR：不動行為）時 deadline() 一律 k_forever。
    */
   class frame_budget_t {
   public:
-    frame_budget_t(std::chrono::milliseconds budget, bool limited):
-        budget_(budget),
-        limited_(limited) {
+    explicit frame_budget_t(std::chrono::milliseconds budget):
+        budget_(budget) {
     }
 
     steady::time_point deadline(steady::time_point now) const {
-      if (!limited_) {
-        return k_forever;
-      }
       if (used_ >= budget_) {
         return now;  // 已用完：送一次、不等
       }
@@ -112,9 +108,7 @@ namespace send_deadline {
 
     /// 這一幀已經送不出去、剩下的不送了（呼叫端在送出函式回報逾時後呼叫）
     void cut() {
-      if (limited_) {
-        cut_ = true;
-      }
+      cut_ = true;
     }
 
     bool is_cut() const {
@@ -125,13 +119,8 @@ namespace send_deadline {
       return std::chrono::duration_cast<std::chrono::milliseconds>(used_).count();
     }
 
-    bool limited() const {
-      return limited_;
-    }
-
   private:
     steady::duration budget_;
-    bool limited_;
     steady::duration used_ {};
     bool cut_ = false;
   };

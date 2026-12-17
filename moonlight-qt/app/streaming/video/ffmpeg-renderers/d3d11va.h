@@ -19,6 +19,7 @@ extern "C" {
 #include <wrl/client.h>
 #include <wrl/wrappers/corewrappers.h>
 
+#include "srvwarp_layout.h"  // §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 class D3D11VARenderer : public IFFmpegRenderer
@@ -136,6 +137,8 @@ private:
 
     std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, PixelShaders::_COUNT> m_VideoPixelShaders;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_VideoVertexBuffer;
+    // §FRUC-VIDEO-RECT：m_VideoVertexBuffer 畫影片的範圍（NDC）。視窗比例跟串流不同時四周有黑邊，主機協力補幀的向量要對齊它
+    SDL_FRect m_VideoNdcRect = {-1.0f, -1.0f, 2.0f, 2.0f};
 
     // Only valid if !m_BindDecoderOutputTextures
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_VideoTexture;
@@ -158,6 +161,7 @@ private:
     int m_SrvFramesSeen = 0;
     uint64_t m_SrvInitTimeMs = 0;
     bool m_SrvGotAnyVector = false;
+    SrvWarp::Rect m_SrvLoggedRect;  // §FRUC-VIDEO-RECT：上次寫進 log 的影片範圍（變了才寫）
     // §REVIEW-1215 R059：server 協力後端退回 Generic 失敗後，到這個時間（SDL_GetTicks64）前不再重試
     uint64_t m_SrvFallbackRetryAtMs = 0;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）

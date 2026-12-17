@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QList>
+#include <QSslCertificate>
 #include <QUrl>
 
 #include <functional>
@@ -14,4 +16,7 @@ namespace HostWake
 // 那個函式任何執行緒都能呼叫、不會卡住（實際送在 thread pool）；60 秒內重複呼叫只送一次（播放與畫面分析各有一條連線）。
 // 回傳 true＝已經送了，值得多等一下
 std::function<bool()> senderFor(const QUrl& url);
+
+// §VR-PLAYER-PIN：同一份存檔清單裡，位址最符合這個網址的主機在配對時存下來的憑證。兩台共用同一個位址時分不出來，會回兩張
+QList<QSslCertificate> certificatesFor(const QUrl& url);
 }

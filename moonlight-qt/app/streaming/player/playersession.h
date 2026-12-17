@@ -9,7 +9,10 @@
 // 控制：控制器的選單鍵切換控制列；扳機點螢幕也是；控制列上的按鈕與時間軸用射線點；搖桿左右＝後退／前進 10 秒
 // （按住每 0.5 秒再跳一次）、上下＝音量。播放中 5 秒沒動控制列就自動收起，暫停時一直顯示。
 //
-// log：[VIPLE-PLAYER]（開檔、格式、每 10 秒一行：位置、交出／丟掉／晚了、每張佔幾格的分布、時鐘誤差、緩衝、解碼）。
+// 連線比影片需要的慢時（§VR-PLAYER-BUF，playerbuffer.h）：停下來存，影像下緣顯示原因（需要與收到的速率）與進度。
+//
+// log：[VIPLE-PLAYER]（開檔、格式、每 10 秒一行：位置、交出／丟掉／晚了、每張佔幾格的分布、時鐘誤差、緩衝、解碼）、
+// [VIPLE-PLAYER-BUF]（停下來存、續播、畫面上的說明、音軌的缺口）。
 
 #pragma once
 
@@ -18,6 +21,7 @@
 #include <QString>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -141,6 +145,12 @@ private:
     bool m_ProbeOk = false;                         // m_ProbeMutex
     std::string m_ProbeErr;                         // m_ProbeMutex
     playerprobe::Result m_ProbeResult;              // m_ProbeMutex
+    // §VR-PLAYER-BUF：抓畫面的連線等播放存夠了才開始（playerbuffer::linkToSpare），不跟剛開始播搶線路
+    std::condition_variable m_ProbeCv;
+    bool m_ProbeGo = false;                         // m_ProbeMutex
+    bool m_ProbeCancel = false;                     // m_ProbeMutex
+    uint64_t m_ProbeWaitNs = 0;                     // 播放器執行緒：從什麼時候開始等（0＝還沒、或已經開始抓了）
+    std::atomic<bool> m_Playing{false};             // 進了呈現迴圈（之後由 pollDetect() 決定什麼時候抓）
     void stopProbe();
     bool m_PanelVisible = true;
     uint64_t m_PanelShownNs = 0;     // 最近一次互動（自動收起從這裡算）
@@ -191,6 +201,12 @@ private:
     int m_SubIdx = -1;               // -1＝關
     void selectSubtitle(int idx);
     void updateSubtitle();
+    // §VR-PLAYER-BUF：說明與進度畫在字幕的位置（停下來存的時候字幕不會動，不會打架）
+    void showBufferNotice(const playerbuffer::Status& b, uint64_t nowNs);
+    static QString bufferLabel(const playerbuffer::Status& b);
+    QString m_NoticeText;            // 目前的說明；空＝沒有在顯示，或不是連線太慢
+    uint64_t m_NoticeNs = 0;         // 上次換數字的時刻
+    bool m_NoticeLogged = false;     // 這一次顯示記過 log 了
     void updateLabels();
     // §REVIEW-1215 R056：帶入取消旗標，requestStop() 時可中斷進行中的字幕下載（原本最多拖 10 秒）
     static std::vector<Cue> fetchCues(const QString& url, const std::atomic<bool>* cancel);

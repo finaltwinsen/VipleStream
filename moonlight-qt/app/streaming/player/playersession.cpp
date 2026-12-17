@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR-PLAYER — 見 playersession.h。
 
 #include "playersession.h"
+#include "certscope.h"  // §VR-PLAYER-PIN
 
 #include "backend/hostwake.h"  // §HOST-ASLEEP
 #include "backend/identitymanager.h"
@@ -21,6 +22,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QSslCertificate>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUrl>
@@ -29,8 +31,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 extern "C" {
+#include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavutil/dict.h>
 #include <libavutil/frame.h>
@@ -127,6 +131,28 @@ QString folderKey(const QString& source)
            QString::fromLatin1(QCryptographicHash::hash(folder.toUtf8(), QCryptographicHash::Sha1).toHex().left(16)) + QStringLiteral("/format");
 }
 
+// §VR-PLAYER-PIN：certscope.h 不依賴 Qt，判斷要用的幾項先抄出來
+playercert::HostCert hostCertOf(const QSslCertificate& cert)
+{
+    playercert::HostCert c;
+    c.pem = cert.toPem().toStdString();
+    const QStringList commonNames = cert.subjectInfo(QSslCertificate::CommonName);
+    for (const QString& cn : commonNames) {
+        c.commonNames.push_back(cn.toStdString());
+    }
+    const auto altNames = cert.subjectAlternativeNames();
+    for (auto it = altNames.begin(); it != altNames.end(); ++it) {
+        if (it.key() == QSsl::DnsEntry) {
+            c.dnsNames.push_back(it.value().toStdString());
+        }
+        else {
+            c.otherAltNames = true;
+        }
+    }
+    c.selfSigned = cert.isSelfSigned();
+    return c;
+}
+
 }  // namespace
 
 PlayerSession::PlayerSession(const Config& config, QObject* parent) : QObject(parent), m_Config(config) {}
@@ -196,6 +222,35 @@ int PlayerSession::run(QString* error)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-PLAYER] source looks like a host share but its host is not a known paired PC; not presenting the client certificate");
     }
+    // §VR-PLAYER-PIN：反過來，我們也要確定連到的是那一台。拿配對時存下來的主機憑證去驗（原本完全不驗，同一個網路上的人可以
+    // 冒充主機，看到檔案路徑、塞任意內容給解碼器）。同一個端點可能對到不只一張，照順序試
+    QStringList pinFiles;
+    bool pinClockOff = false;
+    playercert::PinPlan pinPlan;
+    if (certAllowed) {
+        const QList<QSslCertificate> hostCerts = MediaLibrary::hostCertificates(QUrl(m_Config.source));
+        if (hostCerts.isEmpty()) {
+            // 記得這個端點、卻一張憑證都沒有：電腦已經從清單刪掉。分不出對方是誰，就不連
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] no saved certificate for this PC; not connecting to it");
+            *error = QStringLiteral("this PC is no longer in the computer list; add it again to play its videos");
+            return 3;
+        }
+        std::vector<playercert::HostCert> certs;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        for (const QSslCertificate& cert : hostCerts) {
+            certs.push_back(hostCertOf(cert));
+            pinClockOff = pinClockOff || now < cert.effectiveDate() || now > cert.expiryDate();
+        }
+        pinPlan = playercert::planPins(certs, std::strstr(avformat_configuration(), "--enable-gnutls") != nullptr);
+        if (pinPlan.pins.empty()) {
+            // 使用者自己換過主機憑證、而且是 FFmpeg 驗不了的那種。照原本的方式播（串流本身不受影響，那邊是自己比對憑證）
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC is NOT verified for this video: %s", pinPlan.reason.c_str());
+        }
+        if (pinClockOff) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER-PIN] this device's clock is outside the validity period of the PC's certificate");
+        }
+    }
     if (certAllowed) {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
         QDir().mkpath(dir);
@@ -217,18 +272,35 @@ int PlayerSession::run(QString* error)
         }
         mo.tlsCertFile = tlsCert.toStdString();
         mo.tlsKeyFile = tlsKey.toStdString();
+        for (const playercert::Pin& pin : pinPlan.pins) {
+            const QString path = dir + QStringLiteral("/player-host-cert-%1.pem").arg(pinFiles.size());
+            if (!writePrivate(path, QByteArray::fromStdString(pin.pem))) {
+                // 寫不出來就不要退回不驗；把已經寫的收掉
+                for (const QString& f : pinFiles + QStringList {path, tlsCert, tlsKey}) {
+                    QFile::remove(f);
+                }
+                *error = QStringLiteral("could not prepare the PC's certificate");
+                return 3;
+            }
+            pinFiles.append(path);
+            mo.tlsPins.push_back({path.toStdString(), pin.verifyHost});
+        }
         mo.wakeHost = HostWake::senderFor(QUrl(m_Config.source));  // §HOST-ASLEEP
     }
     struct TlsCleanup {
         QString cert, key;
+        QStringList pins;
         ~TlsCleanup()
         {
             if (!cert.isEmpty()) {
                 QFile::remove(cert);
                 QFile::remove(key);
             }
+            for (const QString& pin : pins) {
+                QFile::remove(pin);
+            }
         }
-    } tlsCleanup{tlsCert, tlsKey};
+    } tlsCleanup{tlsCert, tlsKey, pinFiles};
     // 從上次停下的地方繼續（沒指定起點、而且上次沒播完）
     QSettings settings;
     const QString hkey = historyKey(m_Config.source);
@@ -308,6 +380,10 @@ int PlayerSession::run(QString* error)
             continue;
         }
         *error = QString::fromStdString(err);
+        if (pinClockOff && !mo.tlsPins.empty()) {
+            // §VR-PLAYER-PIN：時鐘不對時憑證一定驗不過，光說「連不上」使用者找不到原因
+            *error += QStringLiteral(" - check the date and time on this device and on the PC");
+        }
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] open failed: %s", err.c_str());
         return 3;
     }
@@ -423,12 +499,25 @@ int PlayerSession::run(QString* error)
         po.enableAudio = false;
         po.audioUrl.clear();
         po.startSec = 0.0;
-        m_ProbeThread = std::thread([this, po]() {
+        m_ProbeWaitNs = steadyNowNs();
+        m_ProbeThread = std::thread([this, po, waitFrom = m_ProbeWaitNs]() {
             player::MediaPipeline probe;
             {
-                std::lock_guard<std::mutex> lk(m_ProbeMutex);
+                std::unique_lock<std::mutex> lk(m_ProbeMutex);
+                // 等 pollDetect() 放行。還在帶起 XR（還沒開始播）時沒有人呼叫它，自己看存了多少：這段時間本來就夠判斷完，
+                // 第一張影像出來就是對的格式
+                while (!m_ProbeCv.wait_for(lk, std::chrono::milliseconds(50), [this] { return m_ProbeGo || m_ProbeCancel; })) {
+                    if (!m_Playing.load() && m_Media.queuedVideoSec() >= playerbuffer::kSpareSec) {
+                        m_ProbeGo = true;
+                    }
+                }
+                if (m_ProbeCancel) {
+                    return;
+                }
                 m_ProbeMedia = &probe;
             }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] picture analysis starts after %.1f s",
+                        static_cast<double>(steadyNowNs() - waitFrom) / 1e9);
             playerprobe::Params pp;
             playerprobe::Result r;
             std::string err;
@@ -543,6 +632,7 @@ int PlayerSession::run(QString* error)
     updatePanel(true);
 
     // ── 3. 呈現迴圈 ──
+    m_Playing.store(true);
     playersync::Lock lock;
     int lastSerial = -1;
     bool previewPending = false;
@@ -567,6 +657,7 @@ int PlayerSession::run(QString* error)
         }
         handleCommands();
         pollDetect();  // §VR-PLAYER-DETECT
+        m_Media.pumpBuffering();  // §VR-PLAYER-BUF
         if (m_Stop.load()) {
             break;
         }
@@ -637,7 +728,7 @@ int PlayerSession::run(QString* error)
         }
         const std::string fatal = m_Media.fatalError();
         if (!fatal.empty()) {
-            *error = QString::fromStdString(fatal);
+            *error = m_Media.connectionLost() ? tr("The connection was lost.") : QString::fromStdString(fatal);
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] %s", fatal.c_str());
             rc = 3;
             break;
@@ -691,8 +782,8 @@ int PlayerSession::run(QString* error)
             m_LastSlotAbs = INT64_MIN;
             previewPending = true;
         }
-        if (m_Media.paused()) {
-            // 暫停中 seek：把新位置的第一張顯示出來，之後停住
+        if (m_Media.paused() || (previewPending && m_Media.bufferStatus().holding)) {
+            // 暫停中 seek，或跳轉之後第一張還沒顯示就停下來存：把新位置的第一張顯示出來，之後停住
             if (previewPending) {
                 previewPending = false;
                 AVFrame* f = m_Media.takeVideo();
@@ -904,10 +995,12 @@ void PlayerSession::stopProbe()
 {
     {
         std::lock_guard<std::mutex> lk(m_ProbeMutex);
+        m_ProbeCancel = true;
         if (m_ProbeMedia != nullptr) {
             m_ProbeMedia->abort();
         }
     }
+    m_ProbeCv.notify_all();
     if (m_ProbeThread.joinable()) {
         m_ProbeThread.join();
     }
@@ -916,6 +1009,21 @@ void PlayerSession::stopProbe()
 void PlayerSession::pollDetect()
 {
     if (!m_DetectPending) {
+        return;
+    }
+    if (m_ProbeWaitNs != 0) {
+        // §VR-PLAYER-BUF：播放存夠了才開始抓
+        const double waited = static_cast<double>(steadyNowNs() - m_ProbeWaitNs) / 1e9;
+        {
+            std::lock_guard<std::mutex> lk(m_ProbeMutex);
+            m_ProbeGo = m_ProbeGo || playerbuffer::linkToSpare(m_Media.bufferStatus(), waited);
+            if (!m_ProbeGo) {
+                return;
+            }
+        }
+        m_ProbeCv.notify_all();
+        m_ProbeWaitNs = 0;
+        m_Media.setLinkShared(true);
         return;
     }
     playerprobe::Result r;
@@ -931,6 +1039,7 @@ void PlayerSession::pollDetect()
         err = m_ProbeErr;
     }
     m_DetectPending = false;
+    m_Media.setLinkShared(false);
     if (m_ProbeThread.joinable()) {
         m_ProbeThread.join();
     }
@@ -1322,6 +1431,12 @@ void PlayerSession::updateSubtitle()
         return;
     }
     m_SubCheckedNs = now;
+    if (m_Xr != nullptr && m_Media.bufferStatus().notice) {
+        showBufferNotice(m_Media.bufferStatus(), now);
+        return;
+    }
+    m_NoticeText.clear();
+    m_NoticeLogged = false;
     QString text;
     if (m_SubIdx >= 0 && m_Xr != nullptr) {
         const double t = m_Media.position();
@@ -1356,6 +1471,35 @@ void PlayerSession::updateSubtitle()
     if (m_Xr != nullptr) {
         m_Xr->setPlayerSubtitle(img);
     }
+}
+
+void PlayerSession::showBufferNotice(const playerbuffer::Status& b, uint64_t nowNs)
+{
+    if (m_NoticeText.isEmpty() || nowNs - m_NoticeNs >= 1000000000ull) {
+        // 數字一秒換一次，一直跳看不清楚
+        m_NoticeNs = nowNs;
+        m_NoticeText = b.slow ? tr("Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps")
+                                    .arg(b.needMbps, 0, 'f', 1)
+                                    .arg(b.rxMbps, 0, 'f', 1)
+                              : QString();
+        if (b.slow && !m_NoticeLogged) {
+            m_NoticeLogged = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-BUF] on screen: connection too slow, need=%.1f rx=%.1f Mbps%s",
+                        b.needMbps, b.rxMbps, b.holding ? "" : " (waiting for the first picture)");
+        }
+    }
+    const QString label = b.progress >= 0.0 ? bufferLabel(b) : QString();
+    const QString key = m_NoticeText + QLatin1Char('\n') + label;
+    if (key == m_SubShown) {
+        return;
+    }
+    m_SubShown = key;
+    m_Xr->setPlayerSubtitle(PlayerPanel::renderNotice(m_NoticeText, label, b.progress, XrContext::kSubW, XrContext::kSubH));
+}
+
+QString PlayerSession::bufferLabel(const playerbuffer::Status& b)
+{
+    return tr("Buffering %1%").arg(std::clamp(static_cast<int>(b.progress * 100.0), 0, 99));
 }
 
 void PlayerSession::onStick(float x, float y)
@@ -1403,6 +1547,7 @@ void PlayerSession::updatePanel(bool force)
     m_PanelState.volume = m_Media.volume();
     uint64_t dummy = 0;
     m_PanelState.buffering = !m_PanelState.paused && !m_Ended && !m_Media.mediaToSteady(m_PanelState.positionSec, &dummy);
+    m_PanelState.bufferText = m_Media.bufferStatus().progress >= 0.0 ? bufferLabel(m_Media.bufferStatus()) : QString();
     m_PanelState.hover = hover;
     m_PanelState.hoverTimeline = hoverTl;
     const QImage img = m_PanelVisible ? PlayerPanel::render(m_PanelState) : QImage();
@@ -1428,7 +1573,7 @@ void PlayerSession::logWindow(uint64_t nowNs, bool final)
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-PLAYER] %s pos=%.1f/%.1f %s submitted=%u (%.2f fps) dropped=%u late=%u preview=%u "
                 "slots(0,1..6,7+)=%u,%u,%u,%u,%u,%u,%u,%u leadMin=%.1f ms | decoded=%u decErr=%u decMax=%u us seekDrop=%u | "
-                "clkErr=%.1f ms underrun=%u buffered=%.1f s fq=%d rx=%.1f Mbps | hz=%.2f%s",
+                "clkErr=%.1f ms underrun=%u buffered=%.1f s fq=%d rx=%.1f Mbps | hz=%.2f%s | need=%.1f Mbps holds=%u (%.1f s)",
                 final ? "final" : "10s", m_Media.position(), m_Media.info().durationSec,
                 m_Media.paused() ? "paused" : (m_Ended ? "ended" : "playing"), m_Submitted,
                 winSec > 0.0 ? m_Submitted / winSec : 0.0, m_Dropped, m_Late, m_Previews, m_SlotHist[0], m_SlotHist[1],
@@ -1436,7 +1581,8 @@ void PlayerSession::logWindow(uint64_t nowNs, bool final)
                 m_LeadMinMs < 1e8f ? static_cast<double>(m_LeadMinMs) : 0.0, s.decoded, s.decodeErrors, s.decodeUsMax,
                 s.seekDropped, static_cast<double>(s.clockErrMaxMs), s.audioUnderruns, s.bufferedSec, s.frameQueue,
                 winSec > 0.0 ? static_cast<double>(s.demuxBytes) * 8.0 / winSec / 1e6 : 0.0,
-                dt.periodNs > 0 ? 1e9 / static_cast<double>(dt.periodNs) : 0.0, dt.periodNs > 0 && !dt.exact ? " (approx)" : "");
+                dt.periodNs > 0 ? 1e9 / static_cast<double>(dt.periodNs) : 0.0, dt.periodNs > 0 && !dt.exact ? " (approx)" : "",
+                s.needMbps, s.holds, s.holdSec);
     m_WinStartNs = nowNs;
     m_Submitted = m_Dropped = m_Late = m_Previews = 0;
     std::fill(std::begin(m_SlotHist), std::end(m_SlotHist), 0u);

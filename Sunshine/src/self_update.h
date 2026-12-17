@@ -60,9 +60,8 @@ namespace self_update {
     std::string summary;       ///< §UPDATE-NOTES-TRAY：release 內文的標題行（依介面語系）；空字串＝沒有／拿不到
   };
 
-  /// 還沒看到 asset 名單時的預期檔名。Windows 是正規名
-  /// `VipleStream-Server-<version>-windows-x64.zip`；Linux 是
-  /// `VipleStream-Server-<version>-linux-x64.deb`（這個名字沒有舊名）。
+  /// 本平台的發行檔名。Windows 是 `VipleStream-Server-<version>-windows-x64.zip`，
+  /// Linux 是 `VipleStream-Server-<version>-linux-x64.deb`。
   inline std::string preferred_server_asset_name(bool windows, const std::string &version) {
     if (windows) {
       return "VipleStream-Server-" + version + "-windows-x64.zip";
@@ -70,28 +69,16 @@ namespace self_update {
     return "VipleStream-Server-" + version + "-linux-x64.deb";
   }
 
-  /// Windows 的舊檔名 `VipleStream-Server-<version>.zip`。Linux 回傳空字串。
-  /// 已發佈的 v2.0.338 只認這個名字。舊名比對留到「只上傳正規名的那一版」已發佈之後的再下一版
-  /// （docs/building.md §3.1）。這一版 release 兩個名字都會在。
-  inline std::string legacy_server_asset_name(bool windows, const std::string &version) {
-    if (!windows) return {};
-    return "VipleStream-Server-" + version + ".zip";
-  }
-
-  /// 在 asset 名稱裡選一個。比對是整串相等、大小寫敏感，多一段字（`-debug`、`-evil`）對不上。
-  /// Windows 先正規名，名單裡沒有才用舊名，不看陣列順序。Linux 只認 `.deb`。沒有符合的回傳空字串。
+  /// 在 asset 名稱裡找本平台的那一個。比對是整串相等、大小寫敏感，多一段字（`-debug`、`-evil`）對不上，
+  /// 也不看陣列順序。沒有符合的回傳空字串。
+  /// §RELEASE-NAMES：Windows 的舊短檔名 `VipleStream-Server-<version>.zip` 2.1.28 起不再比對。這裡選的都是 GitHub 上
+  /// 最新的 release，2.1.1 起只有現在的檔名；已安裝的舊版 host 用的是它自己那一版的規則（docs/building.md §3.1）。
   inline std::string choose_server_asset_name(bool windows, const std::string &version,
                                               const std::vector<std::string> &names) {
-    const std::string preferred = preferred_server_asset_name(windows, version);
-    const std::string legacy = legacy_server_asset_name(windows, version);
-    bool have_preferred = false;
-    bool have_legacy = false;
+    const std::string want = preferred_server_asset_name(windows, version);
     for (const auto &name : names) {
-      if (name == preferred) have_preferred = true;
-      else if (!legacy.empty() && name == legacy) have_legacy = true;
+      if (name == want) return want;
     }
-    if (have_preferred) return preferred;
-    if (have_legacy) return legacy;
     return {};
   }
 
@@ -248,6 +235,8 @@ namespace self_update {
 
   /// 從本機發行套件檔名解析版號（支援 `-windows-x64.zip`、舊名 `.zip`、`-linux-x64.deb`、`-linux-x64.tar.zst`）。
   /// 檔名格式或版號不合法回傳空字串。
+  /// §RELEASE-NAMES：這裡的舊名要留著。它只給 `--self-update <本機檔案>` 用，檔案是下指令的人自己準備的；退回 2.0.417
+  /// 以前的版本時手上就是那個檔名，解析不到會變成版號不明，「新增或移除程式」也不會跟著改。
   inline std::string parse_server_package_version(const std::string &filename) {
     static constexpr const char kPrefix[] = "VipleStream-Server-";
     static constexpr std::size_t kPrefixLen = sizeof(kPrefix) - 1;

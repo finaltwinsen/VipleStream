@@ -80,7 +80,7 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 | server | `platform/linux/flat_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/flat_mv_*.comp` | **Linux server（2.0.395）** 自己的 Vulkan 1.1 compute 裝置（不綁 NVIDIA）。六段 GLSL 對齊 `flat_mv_cs.hlsl`（L4 起、16 或 32 px、`flat_mv_wire` v1）。`flat_mv_pack.comp` 另綁 L1，與 Windows 一樣在中位數之後重評分（§6.9；CachyOS 已安裝的 2.0.395 二進位還沒含這段）。優先把擷取 dmabuf 匯入後取樣；匯入失敗或沒有 fd 時，把 BGRA CPU 像素上傳（`path=dmabuf`／`path=upload`）。submit 與編碼重疊，`take()` 等 fence。沒有 Vulkan 裝置就不宣告能力位元 |
 | server | `platform/linux/portalgrab.cpp`、`video.cpp` | 沒編 `SUNSHINE_BUILD_CUDA` 時 portal 不優先要 DMA-BUF（軟體 sws 只讀 `img->data`，空指標會讓整路沒有畫面）。DMA-BUF 若已被 `MAP_BUFFERS` 對到可讀位址，另留一份 CPU 複本，fd 仍給 Vulkan。軟體編碼裝置換掉原本的 encode device 時，要複製 `flat_mv_*`，否則協商成功但 `codec` 仍是 −1、向量不算 |
 | client | `streaming/video/flatmvstore.{h,cpp}` | 解碼執行緒剝 SEI、解碼、以 rtpTimestamp 為鍵交給繪製端；統計與浮層文字 |
-| client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推 |
+| client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`srvwarp_layout.h`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推。視窗比例跟串流不同時補幀貼圖含黑邊，向量、網格原點與取樣範圍以影片的矩形換算（測試 `moonlight-qt/tests/srvfruc_warp`、`tests/fruc_rules`） |
 | client | `d3d11va.cpp` | 後端選擇、每張取向量（檢查幀號連續）、外推時先顯示真幀再顯示外推幀 |
 | client | `streaming/video/ffmpeg-renderers/vkfruc.{h,cpp}` | **Linux（2.0.382；2.0.384 修硬解）** Vulkan 1.1 compute 後端：`kVkFrucSrvWarpShaderGlsl`（1:1 移植 D3D11 HLSL）、8-bit 上傳、內插與外推、`[VIPLE-FRUC-SRV] client 10s` 統計；2.0.384 起優先走 FFmpeg Vulkan 硬解，失敗才退回 CPU 上傳 |
 | client | `streaming/video/ffmpeg.cpp`、`session.cpp` | **Linux（2.0.382；2.0.384 修硬解）** 路由到 VkFrucRenderer；server 協力優先 Vulkan 硬解，失敗才退回 CPU＋8-bit 上傳（2.0.382 的 QueueSubmit2 空指標已修）；無向量／主機不支援時退回 Generic 並寫原因 |

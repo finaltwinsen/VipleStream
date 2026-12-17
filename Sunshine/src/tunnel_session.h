@@ -67,6 +67,13 @@ namespace tunnel_session {
     udp_tunnel::Carrier carrier() const { return _carrier.load(); }
 
     /**
+     * §RELAY-WS-RATE: cumulative bytes handed to either carrier (tunnel
+     * header included). The relay bitrate control compares it with the round
+     * trip time to measure what the path carries.
+     */
+    std::uint64_t tx_bytes() const { return _tx_bytes.load(std::memory_order_relaxed); }
+
+    /**
      * Bind to an allocated relay flow and open the chosen carrier.
      *
      *   AUTO / UDP_TUNNEL → try to open a UDP socket to
@@ -131,6 +138,7 @@ namespace tunnel_session {
 
     udp_tunnel::Flow _flow;
     std::atomic<udp_tunnel::Carrier> _carrier{udp_tunnel::Carrier::NONE};
+    std::atomic<std::uint64_t> _tx_bytes{0};  // §RELAY-WS-RATE
 
     // UDP-relay carrier state. Only populated when a UDP socket to
     // the relay succeeds; the WS carrier needs no local state beyond

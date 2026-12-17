@@ -1,4 +1,4 @@
-# §REVIEW-1213 經中繼串流的埠與碼率上限（backend/relaystreamplan.h）的單元測試。
+# §REVIEW-1213／§RELAY-WS-RATE 經中繼串流的埠與碼率（backend/relaystreamplan.h）的單元測試。
 #
 # 用法（在任何目錄都可以）：
 #   pwsh moonlight-qt\tests\relay_stream_plan\run_tests.ps1

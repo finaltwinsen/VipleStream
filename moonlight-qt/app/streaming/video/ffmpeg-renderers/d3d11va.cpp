@@ -1362,8 +1362,24 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         if (!m_SrvFruc) {
             return;
         }
+        // §FRUC-VIDEO-RECT：補幀貼圖跟視窗一樣含黑邊（影片等比置中畫進去），向量只涵蓋影片的部分。renderVideo() 剛用這個
+        // 範圍畫完這一張，直接由它換算，縮放、網格原點與取樣範圍都以它為準。
+        const SrvWarp::Rect videoRect = SrvWarp::videoRectFromNdc(m_VideoNdcRect.x, m_VideoNdcRect.y,
+                                                                 m_VideoNdcRect.w, m_VideoNdcRect.h,
+                                                                 m_FrucTextureWidth, m_FrucTextureHeight);
         if (use) {
-            m_SrvFruc->setRepeatMode(0);  // 預設照向量位移；信心不足的那一張再改成重複
+            m_SrvFruc->setRepeat(false);  // 預設照向量位移；信心不足的那一張再改成重複
+            m_SrvFruc->setVideoRect(videoRect);
+            if (videoRect.left != m_SrvLoggedRect.left || videoRect.top != m_SrvLoggedRect.top ||
+                    videoRect.right != m_SrvLoggedRect.right || videoRect.bottom != m_SrvLoggedRect.bottom) {
+                m_SrvLoggedRect = videoRect;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] video area in the %dx%d interpolation texture: %.1f,%.1f - %.1f,%.1f "
+                            "(window %dx%d, stream %dx%d)",
+                            m_FrucTextureWidth, m_FrucTextureHeight,
+                            videoRect.left, videoRect.top, videoRect.right, videoRect.bottom,
+                            m_DisplayWidth, m_DisplayHeight, frame->width, frame->height);
+            }
         }
         FlatMv::Field f;
         const bool got = frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
@@ -1376,22 +1392,28 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             lowConf = (f.flags & flat_mv_wire::k_flag_low_confidence) != 0;
             ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.srcW > 0 && f.srcH > 0;
             if (use && ok && lowConf) {
-                // §FLAT-FRUC-SRV-AUTO：信心不足（快甩／轉場）時重複上一張，比錯位移好
-                m_SrvFruc->setRepeatMode(2);
+                // §FLAT-FRUC-SRV-AUTO：信心不足（快甩／轉場）時重複上一張（內插）／這一張（外推），比錯位移好。
+                // §REVIEW-1215 R067：這裡原本固定要求重複上一張；外推時 SrvAssistFRUC 兩張輸入都綁這一張，所以顯示出來
+                // 剛好沒有倒退，但那是碰巧，改成明確指定。
+                m_SrvFruc->setRepeat(true);
                 m_SrvFruc->setField(nullptr, 0, 0, 0);
+                static std::atomic<bool> s_RepeatLogged{false};
+                if (!s_RepeatLogged.exchange(true)) {
+                    const bool extrap = m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-FRUC-SRV] low-confidence vectors: repeating the %s frame (D3D11, %s)",
+                                extrap ? "current" : "previous", extrap ? "extrapolate" : "interpolate");
+                }
             }
             else if (use && ok) {
-                // §REVIEW-1215 R059：不修——黑邊（非等比視窗）下向量與格距沒有乘上影片佔比；只縮比例而不補
-                // 網格原點位移會讓整張向量場錯位（warp shader 的網格原點固定在貼圖左上角），要連 shader 與常數緩衝一起改並實測畫面
-                // 向量是 server 擷取解析度的像素：換算到 FRUC 貼圖（串流解析度，可能不同）
-                const float sx = (float)m_FrucTextureWidth / (float)f.srcW;
-                const float sy = (float)m_FrucTextureHeight / (float)f.srcH;
+                // 向量是 server 擷取解析度的像素：換算到補幀貼圖上的影片範圍（不是整張貼圖，四周可能是黑邊）。
+                // §REVIEW-1203 #4：兩軸分開換算（補幀貼圖可能被夾成和擷取不同的長寬比）
+                const SrvWarp::Scale scale = SrvWarp::fieldScale(videoRect, f.srcW, f.srcH);
                 for (size_t i = 0; i + 1 < f.xy.size(); i += 2) {
-                    f.xy[i] *= sx;
-                    f.xy[i + 1] *= sy;
+                    f.xy[i] *= scale.x;
+                    f.xy[i + 1] *= scale.y;
                 }
-                // §REVIEW-1203 #4：格寬兩軸分開換算（補幀貼圖可能被夾成和擷取不同的長寬比）
-                m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * sx, f.cell * sy);
+                m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * scale.x, f.cell * scale.y);
             }
             else if (use && (f.flags & 0x01)) {
                 ok = true;  // 靜止：零向量本來就對（算「用向量」，因為結果正確）
@@ -2027,6 +2049,7 @@ void D3D11VARenderer::bindVideoVertexBuffer(bool frameChanged, AVFrame* frame)
         }
         else {
             m_VideoVertexBuffer = std::move(newVertexBuffer);
+            m_VideoNdcRect = renderRect;  // §FRUC-VIDEO-RECT：跟實際在用的頂點緩衝一起換，兩邊才一致
         }
     }
 

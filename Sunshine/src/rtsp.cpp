@@ -1299,6 +1299,7 @@ namespace rtsp_stream {
     args.try_emplace("x-nv-aqos.qosTrafficType"sv, "4"sv);
     args.try_emplace("x-ml-video.configuredBitrateKbps"sv, "0"sv);
     args.try_emplace("x-ml-video.autoAdjustBitrate"sv, "1"sv);
+    args.try_emplace("x-ml-video.tunnelMaxBitrateKbps"sv, "0"sv);  // §RELAY-WS-RATE
     args.try_emplace("x-ss-general.encryptionEnabled"sv, "0"sv);
     args.try_emplace("x-ss-video[0].chromaSamplingType"sv, "0"sv);
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
@@ -1307,6 +1308,7 @@ namespace rtsp_stream {
     stream::config_t config;
 
     std::int64_t configuredBitrateKbps;
+    std::int64_t tunnelMaxBitrateKbps;
     config.audio.flags[audio::config_t::HOST_AUDIO] = session.host_audio;
     try {
       config.audio.channels = (int) util::from_view(args.at("x-nv-audio.surround.numChannels"sv));
@@ -1345,6 +1347,7 @@ namespace rtsp_stream {
 
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));
       config.autoAdjustBitrate = util::from_view(args.at("x-ml-video.autoAdjustBitrate"sv)) != 0;
+      tunnelMaxBitrateKbps = util::from_view(args.at("x-ml-video.tunnelMaxBitrateKbps"sv));
     } catch (std::out_of_range &) {
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
       return;
@@ -1446,12 +1449,6 @@ namespace rtsp_stream {
     if (configuredBitrateKbps) {
       BOOST_LOG(debug) << "Client configured bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
 
-      // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
-      // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
-      if (config::stream.fec_percentage <= 80) {
-        configuredBitrateKbps /= 100.f / (100 - config::stream.fec_percentage);
-      }
-
       // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
       // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
       auto audioBitrateAdjustment = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
@@ -1463,15 +1460,31 @@ namespace rtsp_stream {
         const bool peer_far = !peer_ec && stream::peer_address_is_far(peer.address().to_string());
         audioBitrateAdjustment = audio_remote_rate::bitrate(true, audioBitrateAdjustment * 1000, peer_far) / 1000;
       }
-      configuredBitrateKbps -= std::min((std::int64_t) audioBitrateAdjustment, configuredBitrateKbps / 5);
+      const auto video_share = [&](std::int64_t kbps) {
+        // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
+        // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
+        if (config::stream.fec_percentage <= 80) {
+          kbps /= 100.f / (100 - config::stream.fec_percentage);
+        }
+        kbps -= std::min((std::int64_t) audioBitrateAdjustment, kbps / 5);
 
-      // Reduce it by another 500Kbps to account for A/V packet overhead and control data
-      // traffic (capped at 10% reduction).
-      configuredBitrateKbps -= std::min((std::int64_t) 500, configuredBitrateKbps / 10);
+        // Reduce it by another 500Kbps to account for A/V packet overhead and control data
+        // traffic (capped at 10% reduction).
+        kbps -= std::min((std::int64_t) 500, kbps / 10);
+        // §REVIEW-1204 U083#1：上面檢查過的上下限在這裡又被 client 給的值覆寫，再夾一次
+        return (int) std::clamp<std::int64_t>(kbps, 1, 2000000);
+      };
 
-      BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
-      // §REVIEW-1204 U083#1：上面檢查過的上下限在這裡又被 client 給的值覆寫，再夾一次
-      config.monitor.bitrate = (int) std::clamp<std::int64_t>(configuredBitrateKbps, 1, 2000000);
+      config.monitor.bitrate = video_share(configuredBitrateKbps);
+      BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << config.monitor.bitrate << " Kbps"sv;
+
+      // §RELAY-WS-RATE：client 到 relay 的那一段走 WebSocket。configuredBitrateKbps 是起跑值（舊 host 只認得它、當成上限），
+      // tunnelMaxBitrateKbps 才是使用者要的碼率：從起跑值開始，之後由 stream.cpp 照實測往上調
+      if (tunnelMaxBitrateKbps > 0) {
+        config.clientRelayWs = true;
+        config.relayStartKbps = config.monitor.bitrate;
+        config.monitor.bitrate = std::max(config.monitor.bitrate, video_share(tunnelMaxBitrateKbps));
+      }
     }
 
     BOOST_LOG(info) << "[VIPLE-DIAG] RTSP ANNOUNCE: client requested videoFormat=" << config.monitor.videoFormat
@@ -1611,8 +1624,9 @@ namespace rtsp_stream {
           config.monitor.vrPeriphQpDelta = config::vr.fovea_periph_qp;
           config.monitor.vrPeriphRows = neg.packed_height() / 2;
         }
-        // §VR-DUAL-TILES：一卡一眼＋分塊。每張卡的編碼器自己縮全視野、裁注視點（platform/linux/display_linux_vr.cpp）
-        if (neg.dual_eye && neg.tiles()) {
+        // 分塊由我們自己的 CUDA 編碼器縮全視野、裁注視點的場次要知道每塊多大（platform/linux/display_linux_vr.cpp）：
+        // §VR-DUAL-TILES 一卡一眼、§VR-SINGLE-TILES 單卡。Windows 走 SteamVR 的場次由 driver 排好分塊，那個 display 不看這幾個欄位
+        if (neg.tiles()) {
           config.monitor.vrTileW = neg.params.tile_w;
           config.monitor.vrTileH = neg.params.tile_h;
           config.monitor.vrTileRenderW = neg.params.tile_render_w;

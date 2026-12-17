@@ -2968,6 +2968,9 @@ int main(int argc, char *argv[])
     // Give worker tasks time to properly exit. Fixes PendingQuitTask
     // sometimes freezing and blocking process exit.
     QThreadPool::globalInstance()->waitForDone(30000);
+    // §CM-TASK-GATE：mDNS 找到的主機在另一個執行緒池處理，一樣要在 app 還在的時候等。app 解構之後 Qt 不再派送事件，正在連主機的
+    // 工作連自己的 5 秒逾時都等不到，~QThreadPool（app 的子物件）就永遠等下去，行程結束不了
+    ComputerManager::waitForMdnsTasks(30000);
 
     // Restore the default logger for all libraries before shutting down ours
 #if SDL_VERSION_ATLEAST(3, 0, 0)

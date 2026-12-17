@@ -1,6 +1,8 @@
 /**
  * @file src/vr/vr_dual_tiles.h
- * @brief §VR-DUAL-TILES（2026-12-07）：一卡一眼（§VR-DUAL-EYE）＋注視點分塊（§VR-FOVEA-TILES）並用。純函式，可離線測試。
+ * @brief 注視點分塊（§VR-FOVEA-TILES）由我們自己的 CUDA 編碼器裁切時的純邏輯，可離線測試：
+ *        §VR-DUAL-TILES（2026-12-07）一卡一眼（§VR-DUAL-EYE）時每張卡編自己那一眼；
+ *        §VR-SINGLE-TILES（2026-12-17）單卡時一個編碼器編整張。
  *
  * 12-06 雙卡桌球場次：雙影像在協商時把注視點整個關掉，每眼只有 1440 全畫面；host 單卡同一款遊戲是算圖 2160、
  * 全視野縮 1440＋注視點原生 1440 裁切，視線中心的像素密度差約 1.5 倍。使用者 12-07：「做，一卡一眼加上注視點分塊」。
@@ -10,9 +12,12 @@
  * client 把左眼那段畫在左半、右眼那段畫在右半，拼起來剛好就是單卡分塊的 packed 版面，之後照分塊的方式顯示。
  * 注視點那塊的左上角（算圖像素）照舊放在 0x82 幀標頭（兩眼各一組）。
  *
- * 平台：只有 Linux 的雙卡路徑做（display_linux_vr.cpp 的雙編碼器自己裁切）。Linux 的單一編碼器路徑沒有注視點（不變形、不分塊），
- * 所以 Linux 不是一卡一眼時也不協商注視點（以前會協商出 fovea／分塊，影像卻沒有照做）。Windows 照舊：一般場次由 driver 做，
- * 一卡一眼（開發用的 vr_dual_eye）不做注視點。
+ * §VR-SINGLE-TILES：單卡（沒有一卡一眼）時同一個編碼器編整張 packed，四塊都直接從擷取環的並排影像轉（packed_blits）。
+ * 以前這條路只會把整張並排影像縮放到編碼尺寸，所以協商時把注視點整個關掉；Windows 單卡由 driver 排的版面一模一樣，client 不用改。
+ *
+ * 平台：由我們自己的 CUDA 編碼器擷取與編碼的場次（display_linux_vr.cpp）：Linux 的單卡與一卡一眼、Windows runtime 路徑的一卡一眼。
+ * 這條路只會分塊、不做變形曲線：分塊不成立（client 不懂、算圖不夠大）就整個不做注視點，編整張。
+ * Windows 走 SteamVR 的場次照舊由 driver 做，一卡一眼（開發用的 vr_dual_eye）不做注視點。
  */
 #pragma once
 
@@ -32,6 +37,11 @@ namespace vr::dual_tiles {
     return (caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) != 0 && (caps & VIPLE_VR_CLIENT_CAP_DUAL_TILES) != 0;
   }
 
+  /// client 畫得出這一場的分塊嗎：單卡懂分塊就行（跟 Windows 單卡同一個版面）；一卡一眼另外要懂「每眼一段」的排法
+  inline bool client_shows(bool dual, uint32_t caps) {
+    return dual ? client_ok(caps) : (caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) != 0;
+  }
+
   /// 協商時注視點能做到哪裡（nvhttp.cpp 的 vr_negotiate 照這個走）
   struct plan_t {
     bool fovea_allowed = true;  ///< false：fovea 改成 100、gaze_fovea 關（不變形、不分塊）
@@ -40,9 +50,14 @@ namespace vr::dual_tiles {
     const char *why = "";
   };
 
-  inline plan_t plan(bool linux_host, bool dual, uint32_t caps) {
+  /**
+   * @param cuda_host 這一場由我們自己的 CUDA 編碼器擷取與編碼：Linux 主機、Windows 的 runtime 路徑（nvhttp.cpp 的 cuda_capture_host）
+   * @param single_tiles 單卡（一個編碼器編整張）也分塊，§VR-SINGLE-TILES。Linux 傳 true。Windows 的 runtime 路徑跑的是同一份
+   *        程式，但單卡分塊還沒在 Windows 實機驗過，先傳 false＝照舊編整張
+   */
+  inline plan_t plan(bool cuda_host, bool dual, uint32_t caps, bool single_tiles) {
     plan_t p;
-    if (!linux_host) {
+    if (!cuda_host) {
       if (dual) {
         // Windows 的一卡一眼只在開發時用（vr_dual_eye），driver 照舊合成整張再切兩半，不做注視點
         p.fovea_allowed = p.tiles_allowed = false;
@@ -51,17 +66,17 @@ namespace vr::dual_tiles {
       return p;
     }
     p.tiles_only = true;
-    if (!dual) {
+    if (!dual && !single_tiles) {
       p.fovea_allowed = p.tiles_allowed = false;
-      p.why = "the single-encoder Linux capture does not foveate";
+      p.why = "the single encoder of this path sends whole pictures";
       return p;
     }
-    if (!client_ok(caps)) {
+    if (!client_shows(dual, caps)) {
       p.fovea_allowed = p.tiles_allowed = false;
-      p.why = "the client cannot show foveation tiles with two pictures per frame";
+      p.why = dual ? "the client cannot show foveation tiles with two pictures per frame" : "the client cannot show foveation tiles";
       return p;
     }
-    p.why = "each GPU encodes its eye's full view and gaze tile";
+    p.why = dual ? "each GPU encodes its eye's full view and gaze tile" : "one encoder packs both eyes' full views and gaze tiles";
     return p;
   }
 
@@ -118,6 +133,77 @@ namespace vr::dual_tiles {
     c.x = static_cast<int>(std::lround(std::clamp(org_x * sx, 0.0, static_cast<double>(src_w - c.w))));
     c.y = static_cast<int>(std::lround(std::clamp(org_y * sy, 0.0, static_cast<double>(src_h - c.h))));
     return c;
+  }
+
+  /// 0x82 幀標頭放注視點那塊左上角的值：算圖像素 ÷ 65535。stream.cpp 乘 65535 四捨五入成 u16，線上就是原本的像素座標
+  inline float header_coord(int px) {
+    return static_cast<float>(px) / 65535.0f;
+  }
+
+  // ── §VR-SINGLE-TILES：單卡一個編碼器編整張分塊 ─────────────────────────────────────────────────
+
+  /// 一隻眼在擷取影像裡的橫向範圍（高度是整張）
+  struct eye_span_t {
+    int x = 0;
+    int w = 0;
+  };
+
+  struct eye_spans_t {
+    eye_span_t eye[2];  ///< 0 左、1 右
+  };
+
+  /**
+   * @brief 擷取環的切眼（vr_linux_capture.h 的 EyeSplit）→ 兩眼各自的來源範圍。stereo＝左右眼都在這張影像裡。
+   * 環裡只有一隻眼（一卡一眼的 layer 還在分眼、串流卻改成單卡）時兩眼都取整張：沒有立體，但每眼的全視野與注視點都在對的位置
+   * （同一卡一眼的 Mono）。直接對半切的話，兩眼會各看到同一隻眼的半張。
+   */
+  inline eye_spans_t eye_spans(bool stereo, int left_x, int left_w, int right_x, int right_w, int src_w) {
+    eye_spans_t s;
+    if (stereo && left_w > 0 && right_w > 0) {
+      s.eye[0] = {left_x, left_w};
+      s.eye[1] = {right_x, right_w};
+    } else {
+      s.eye[0] = s.eye[1] = {0, src_w};
+    }
+    return s;
+  }
+
+  /// 單卡分塊的一塊：來源影像裡的 src 鋪滿編碼影像裡的 dst
+  struct blit_t {
+    crop_t src;
+    crop_t dst;
+  };
+
+  struct packed_blits_t {
+    bool ok = false;
+    blit_t full[2];  ///< 每眼的全視野（上排）：這隻眼整張縮到一塊
+    blit_t gaze[2];  ///< 每眼的注視點（下排）：原生裁切
+  };
+
+  /**
+   * @brief 單卡分塊要做的四塊（packed＝2·tile_w × 2·tile_h）。NvencCuda::convert_slot_packed_tiles 照這裡的結果轉。
+   * org 同 source_crop：兩眼注視點那塊的左上角，協商的算圖座標。
+   *  - NV12 的 UV 一格管 2×2 個像素，目的矩形的起點與大小都要是偶數：tile_w 或 tile_h 是奇數就不做（協商出來的是 32 的倍數）。
+   *  - 來源矩形一定落在自己那一眼的範圍內（視線貼邊、來源寬是奇數時也一樣），不會裁到另一眼。
+   */
+  inline packed_blits_t packed_blits(const eye_spans_t &spans, int src_h, int tile_w, int tile_h, int render_w, int render_h, const int org[2][2]) {
+    packed_blits_t b;
+    if (tile_w <= 0 || tile_h <= 0 || (tile_w % 2) != 0 || (tile_h % 2) != 0) {
+      return b;
+    }
+    for (int e = 0; e < 2; ++e) {
+      const eye_span_t &s = spans.eye[e];
+      const crop_t c = source_crop(org[e][0], org[e][1], tile_w, tile_h, render_w, render_h, s.w, src_h);
+      if (c.w <= 0 || c.h <= 0) {
+        return b;
+      }
+      b.full[e].src = {s.x, 0, s.w, src_h};
+      b.full[e].dst = {e * tile_w, 0, tile_w, tile_h};
+      b.gaze[e].src = {s.x + c.x, c.y, c.w, c.h};
+      b.gaze[e].dst = {e * tile_w, tile_h, tile_w, tile_h};
+    }
+    b.ok = true;
+    return b;
   }
 
   struct origin_t {

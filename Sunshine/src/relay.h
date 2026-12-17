@@ -21,6 +21,7 @@
 #include <string>
 
 #include "platform/common.h"
+#include "relay_tx_queue.h"
 #include "udp_tunnel.h"
 
 namespace relay {
@@ -59,6 +60,13 @@ namespace relay {
    * relay is not currently connected. Thread-safe.
    */
   bool send_tunnel_binary(const uint8_t *data, size_t len);
+
+  /**
+   * §RELAY-WS-RATE: what the WebSocket carrier has not handed to the OS yet,
+   * including the batch a blocked send() is still holding. Read-only (does not
+   * touch the 10-second statistics). Thread-safe.
+   */
+  relay_txq::backlog_t tunnel_backlog();
 
   /**
    * Register a callback invoked for every inbound WS binary frame.

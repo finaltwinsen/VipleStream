@@ -78,6 +78,18 @@ namespace relay_txq {
     return d;
   }
 
+  /**
+   * @brief §RELAY-WS-RATE：這一刻還沒交給系統的量（碼率控制每 20 ms 取樣一次，只讀）。
+   *
+   * 為什麼不用 relay.cpp 的 max_wait：它只在取出一批時更新，送出執行緒卡在 send 裡的那段時間不會動——正好是塞住的時候；
+   * 而且每 10 秒印完統計就歸零。這裡把正在 send 的那一批也算進來，卡住時 oldest 會一直長。
+   */
+  struct backlog_t {
+    std::size_t bytes = 0;  ///< 佇列裡的＋正在 send、系統還沒全部收下的那一批
+    clock::duration oldest {};  ///< 其中最舊的那一個等了多久；沒有積壓＝0
+    std::uint64_t dropped = 0;  ///< 累計：因為塞住而丟的封包（overflow＋expired；斷線清掉的不算塞車）
+  };
+
   struct item_t {
     std::vector<std::uint8_t> data;
     clock::time_point t {};
@@ -144,6 +156,9 @@ namespace relay_txq {
       if (!_q.empty() && oldest_wait) {
         *oldest_wait = now - _q.front().t;
       }
+      if (!_q.empty()) {
+        _inflight_t = _q.front().t;
+      }
       while (!_q.empty()) {
         const std::size_t len = _q.front().data.size();
         if (n > 0 && batch + len > _lim.max_batch_bytes) {
@@ -155,11 +170,13 @@ namespace relay_txq {
         _q.pop_front();
         ++n;
       }
+      _inflight_bytes = batch;
       return n;
     }
 
     /// 送完的項目還回來，緩衝區留著給下一次 push 用（省每個封包一次配置）
     void recycle(std::vector<item_t> &done) {
+      _inflight_bytes = 0;
       for (auto &it : done) {
         if (_pool.size() < k_pool_max) {
           it.data.clear();
@@ -167,6 +184,22 @@ namespace relay_txq {
         }
       }
       done.clear();
+    }
+
+    /// 這一刻的積壓（規則見 backlog_t）
+    backlog_t backlog(clock::time_point now) const {
+      backlog_t b;
+      b.bytes = _bytes + _inflight_bytes;
+      if (_inflight_bytes > 0) {
+        b.oldest = now - _inflight_t;  // 正在送的那一批一定比佇列裡的舊
+      } else if (!_q.empty()) {
+        b.oldest = now - _q.front().t;
+      }
+      if (b.oldest < clock::duration::zero()) {
+        b.oldest = clock::duration::zero();
+      }
+      b.dropped = _c.overflow + _c.expired;
+      return b;
     }
 
     /// 連線斷了：排著的都作廢（記 cleared），回傳清掉幾個
@@ -194,6 +227,8 @@ namespace relay_txq {
     limits_t _lim;
     std::deque<item_t> _q;
     std::size_t _bytes = 0;
+    std::size_t _inflight_bytes = 0;  ///< 已經取出、還沒 recycle 的那一批
+    clock::time_point _inflight_t {};  ///< 那一批裡最舊的入列時刻
     counters_t _c;
     std::vector<std::vector<std::uint8_t>> _pool;
   };

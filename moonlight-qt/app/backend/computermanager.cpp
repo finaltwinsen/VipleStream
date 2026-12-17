@@ -804,9 +804,11 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
 ComputerManager::~ComputerManager()
 {
-    // §REVIEW-1215 R046：不修——解構時不等執行緒池上的背景任務（PendingAddTask 等）。等待一定要有上限（配對在等 PIN、
-    // main 對全域池也只等 30 秒），而有上限就得把計數與關閉旗標搬出本物件、任務才不會在逾時後碰已釋放的 manager；
-    // 這要改任務與 manager 的擁有關係，沒有建置與實機驗不了。
+    // §CM-TASK-GATE：先關門，執行緒池上還在跑的工作（PendingAddTask 等）之後就碰不到這個物件與主機物件。這裡只等已經在門裡的
+    // 那幾行（它們不連網路），不等工作做完；配對可能在等 PIN、STUN 要好幾秒，那些都在門外。
+    // 一定要排第一：門裡的工作會用到下面要拆的東西（m_Lock、延遲存檔的執行緒）。（原 §REVIEW-1215 R046 的不修項目）
+    m_TaskGate->close();
+
     // Stop the delayed flush thread before acquiring the lock in write mode
     // to avoid deadlocking with a flush that needs the lock in read mode.
     {
@@ -848,6 +850,11 @@ ComputerManager::~ComputerManager()
     for (ComputerPollingEntry* entry : std::as_const(m_PollEntries)) {
         delete entry;
     }
+    // §CM-TASK-GATE：剛刪除的主機，收尾的工作還沒輪到就關門了。它的輪詢執行緒還握著下面要釋放的 NvComputer
+    for (ComputerPollingEntry* entry : std::as_const(m_DeletedPollEntries)) {
+        delete entry;
+    }
+    m_DeletedPollEntries.clear();
 
     // Destroy all NvComputer objects now that polling is halted
     for (NvComputer* computer : std::as_const(m_KnownHosts)) {
@@ -1343,12 +1350,24 @@ class DeferredHostDeletionTask : public QRunnable
 {
 public:
     DeferredHostDeletionTask(ComputerManager* cm, NvComputer* computer, ComputerPollingEntry* pollingEntry)
-        : m_Computer(computer),
+        : m_Gate(cm->m_TaskGate),
+          m_Computer(computer),
           m_ComputerManager(cm),
           m_PollingEntry(pollingEntry) {}
 
     void run()
     {
+        // §CM-TASK-GATE：整段都在門裡。下面會等輪詢執行緒結束（最多等它手上那次網路逾時），但 manager 解構時本來就要
+        // 等同一條執行緒（它握著主機物件），不是多等的
+        const TaskGate::Scope scope(m_Gate);
+        if (!scope) {
+            return;  // 輪詢 entry 還在 m_DeletedPollEntries，由 ~ComputerManager 收
+        }
+        {
+            QWriteLocker lock(&m_ComputerManager->m_Lock);
+            m_ComputerManager->m_DeletedPollEntries.removeOne(m_PollingEntry);
+        }
+
         // §REVIEW-1213 H8：m_KnownHosts 與 m_PollEntries 已經在 deleteHost()（GUI 執行緒）同步摘掉了，
         // 這裡只做會阻塞的部分：存檔、停輪詢執行緒、刪封面快取
 
@@ -1378,6 +1397,7 @@ public:
     }
 
 private:
+    const std::shared_ptr<TaskGate> m_Gate;
     NvComputer* m_Computer;
     ComputerManager* m_ComputerManager;
     ComputerPollingEntry* m_PollingEntry;
@@ -1409,6 +1429,7 @@ void ComputerManager::deleteHost(NvComputer* computer)
         if (pollingEntry != nullptr) {
             // 先叫輪詢執行緒停手，worker 再等它結束
             pollingEntry->interrupt();
+            m_DeletedPollEntries.append(pollingEntry);  // §CM-TASK-GATE
         }
         m_DeletedHosts.append(computer);
     }
@@ -1467,7 +1488,8 @@ class PendingPairingTask : public QObject, public QRunnable
 
 public:
     PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin, int token)
-        : m_ComputerManager(computerManager),
+        : m_Gate(computerManager->m_TaskGate),
+          m_ComputerManager(computerManager),
           m_Computer(computer),
           m_Pin(pin)
     {
@@ -1484,14 +1506,17 @@ signals:
 private:
     void run()
     {
-        // §REVIEW-1119：NvHTTP 建構時會複製 serverCert。和輪詢的寫入同時發生是資料競爭。
-        QReadLocker initLock(&m_Computer->lock);
-        NvPairingManager pairingManager(m_Computer);
-        initLock.unlock();
-
+        std::unique_ptr<NvPairingManager> pairingManager;
         QString appVersion;
         {
-            QReadLocker lock(&m_Computer->lock);
+            // §CM-TASK-GATE：需要的欄位在門裡一次拿完。配對本身（等使用者輸入 PIN）在門外，只用 pairingManager 自己的那份
+            const TaskGate::Scope scope(m_Gate);
+            if (!scope) {
+                return;
+            }
+            // §REVIEW-1119：NvHTTP 建構時會複製 serverCert。和輪詢的寫入同時發生是資料競爭。
+            QReadLocker initLock(&m_Computer->lock);
+            pairingManager = std::make_unique<NvPairingManager>(m_Computer);
             appVersion = m_Computer->appVersion;
         }
         // §REVIEW-1119：沒有 <appversion> 時 parseQuad 回空的 QVector，pair() 的 .at(0) 會越界。
@@ -1503,7 +1528,7 @@ private:
         try {
            // §REVIEW-1119：pair() 成功時會在這條背景執行緒直接改傳入的憑證。輪詢同時拿讀鎖複製它。
            QSslCertificate serverCert;
-           NvPairingManager::PairState result = pairingManager.pair(appVersion, m_Pin, serverCert);
+           NvPairingManager::PairState result = pairingManager->pair(appVersion, m_Pin, serverCert);
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
@@ -1513,6 +1538,10 @@ private:
                {
                    int runningGame = 0;
                    {
+                       const TaskGate::Scope scope(m_Gate);
+                       if (!scope) {
+                           return;
+                       }
                        QReadLocker lock(&m_Computer->lock);
                        runningGame = m_Computer->currentGameId;
                    }
@@ -1529,11 +1558,18 @@ private:
                break;
            case NvPairingManager::PairState::PAIRED:
                {
-                   QWriteLocker lock(&m_Computer->lock);
-                   m_Computer->serverCert = serverCert;
+                   const TaskGate::Scope scope(m_Gate);
+                   if (!scope) {
+                       qWarning() << "[VIPLE-CM-TASK] pairing finished after the computer list was closed - the certificate is not saved";
+                       return;
+                   }
+                   {
+                       QWriteLocker lock(&m_Computer->lock);
+                       m_Computer->serverCert = serverCert;
+                   }
+                   // Persist the newly pinned server certificate for this host
+                   m_ComputerManager->saveHost(m_Computer);
                }
-               // Persist the newly pinned server certificate for this host
-               m_ComputerManager->saveHost(m_Computer);
 
                emit pairingCompleted(m_Computer, nullptr);
                break;
@@ -1545,7 +1581,8 @@ private:
         }
     }
 
-    ComputerManager* m_ComputerManager;
+    const std::shared_ptr<TaskGate> m_Gate;
+    ComputerManager* m_ComputerManager;  // 這兩個只能在 TaskGate::Scope 裡解參考
     NvComputer* m_Computer;
     QString m_Pin;
 };
@@ -1564,7 +1601,8 @@ class PendingQuitTask : public QObject, public QRunnable
 
 public:
     PendingQuitTask(ComputerManager* computerManager, NvComputer* computer)
-        : m_Computer(computer)
+        : m_Gate(computerManager->m_TaskGate),
+          m_Computer(computer)
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::quitAppCompleted);
@@ -1589,6 +1627,10 @@ private:
         QString hostUuid;
         QString hostName;
         {
+            const TaskGate::Scope scope(m_Gate);  // §CM-TASK-GATE
+            if (!scope) {
+                return;
+            }
             QReadLocker lock(&m_Computer->lock);
             address = m_Computer->activeAddress;
             httpsPort = m_Computer->activeHttpsPort;
@@ -1627,14 +1669,17 @@ private:
             // currentGameId 已經被輪詢更新成 0——原本什麼都不做，而 handleComputerStateChanged 只在狀態有變時才
             // 被呼叫，「結束 XXX...」就永遠轉下去（使用者只能關掉程式）。
             {
+                const TaskGate::Scope scope(m_Gate);
+                if (!scope) {
+                    return;
+                }
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->currentGameId = 0;
             }
             emit computerStateChanged(m_Computer);
         } catch (const GfeHttpResponseException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
+            if (!clearPendingQuit()) {
+                return;
             }
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
@@ -1645,15 +1690,27 @@ private:
                 emit quitAppFailed(e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
+            if (!clearPendingQuit()) {
+                return;
             }
             emit quitAppFailed(e.toQString());
         }
     }
 
-    NvComputer* m_Computer;
+    // 回 false＝manager 已經收掉，主機物件跟著沒了（§CM-TASK-GATE）
+    bool clearPendingQuit()
+    {
+        const TaskGate::Scope scope(m_Gate);
+        if (!scope) {
+            return false;
+        }
+        QWriteLocker lock(&m_Computer->lock);
+        m_Computer->pendingQuit = false;
+        return true;
+    }
+
+    const std::shared_ptr<TaskGate> m_Gate;
+    NvComputer* m_Computer;  // 只能在 TaskGate::Scope 裡解參考
 };
 
 void ComputerManager::quitRunningApp(NvComputer* computer)
@@ -1730,13 +1787,19 @@ QThreadPool* mdnsAddPool()
 }
 }
 
+void ComputerManager::waitForMdnsTasks(int timeoutMs)
+{
+    mdnsAddPool()->waitForDone(timeoutMs);
+}
+
 class PendingAddTask : public QObject, public QRunnable
 {
     Q_OBJECT
 
 public:
     PendingAddTask(ComputerManager* computerManager, QString name, NvAddress address, NvAddress mdnsIpv6Address, bool mdns)
-        : m_ComputerManager(computerManager),
+        : m_Gate(computerManager->m_TaskGate),
+          m_ComputerManager(computerManager),
           m_Name(name),
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
@@ -1807,8 +1870,18 @@ private:
         } catch (...) {
             if (!m_Mdns) {
                 unsigned int portTestResult;
+                bool detectNetworkBlocking;
+                {
+                    // §CM-TASK-GATE：連線逾時要好幾秒，等到的時候 manager 可能已經收掉（list 用名稱找主機時就是這樣）
+                    const TaskGate::Scope scope(m_Gate);
+                    if (!scope) {
+                        logManagerGone();
+                        return QString();
+                    }
+                    detectNetworkBlocking = m_ComputerManager->m_Prefs->detectNetworkBlocking;
+                }
 
-                if (m_ComputerManager->m_Prefs->detectNetworkBlocking) {
+                if (detectNetworkBlocking) {
                     // We failed to connect to the specified PC. Let's test to make sure this network
                     // isn't blocking Moonlight, so we can tell the user about it.
                     portTestResult = LiTestClientConnectivity("qt.conntest.moonlight-stream.org", 443,
@@ -1824,8 +1897,18 @@ private:
         }
     }
 
+    // §CM-TASK-GATE：結果沒有人要了，丟掉
+    void logManagerGone()
+    {
+        qInfo() << "[VIPLE-CM-TASK] the computer list was closed, dropping the result for" << m_Address.toString();
+    }
+
     void run()
     {
+        if (m_Gate->closed()) {
+            return;  // §CM-TASK-GATE：還在排隊時 manager 就收掉了，不必再連
+        }
+
         NvHTTP http(m_Address, 0, QSslCertificate());
 
         if (m_Mdns) {
@@ -1868,6 +1951,12 @@ private:
         bool verifiedWithPinnedCert = false;
         NvComputer* existingComputer;
         {
+            const TaskGate::Scope scope(m_Gate);  // §CM-TASK-GATE
+            if (!scope) {
+                logManagerGone();
+                delete newComputer;
+                return;
+            }
             QReadLocker lock(&m_ComputerManager->m_Lock);
             existingComputer = m_ComputerManager->m_KnownHosts.value(newComputer->uuid);
             if (existingComputer != nullptr) {
@@ -1980,6 +2069,14 @@ private:
                 hostAddress.isInSubnet(QHostAddress("192.168.0.0"), 16);
 
         {
+            // §CM-TASK-GATE：前面的 STUN 要好幾秒，manager 可能已經收掉
+            TaskGate::Scope scope(m_Gate);
+            if (!scope) {
+                logManagerGone();
+                delete newComputer;
+                return;
+            }
+
             // Check if this PC already exists using opportunistic read lock
             m_ComputerManager->m_Lock.lockForRead();
             NvComputer* existingComputer = m_ComputerManager->m_KnownHosts.value(newComputer->uuid);
@@ -2047,6 +2144,9 @@ private:
                     delete newComputer;
                     return;
                 }
+                // §CM-TASK-GATE：放進清單之後這個物件就歸 manager 管，manager 解構時會刪掉它。下面連外的檢查在門外做，用自己的這一份
+                const NvComputer probe(*newComputer);
+
                 // Store this in our active sets
                 m_ComputerManager->m_KnownHosts[newComputer->uuid] = newComputer;
 
@@ -2056,12 +2156,20 @@ private:
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
 
+                // §CM-TASK-GATE：離開門再連外，不要讓 manager 的解構等 STUN
+                scope.leave();
+
                 // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
                 // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
+                if (!m_Mdns && addressIsSiteLocalV4 && probe.getActiveAddressReachability() != NvComputer::RI_VPN) {
                     quint32 addr;
                     int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
                     if (err == 0) {
+                        const TaskGate::Scope again(m_Gate);
+                        if (!again) {
+                            logManagerGone();
+                            return;
+                        }
                         newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
                     }
                     else {
@@ -2080,7 +2188,8 @@ private:
         }
     }
 
-    ComputerManager* m_ComputerManager;
+    const std::shared_ptr<TaskGate> m_Gate;
+    ComputerManager* m_ComputerManager;  // 只能在 TaskGate::Scope 裡解參考（訊號只用指標值，不受限）
     QString m_Name;
     NvAddress m_Address;
     NvAddress m_MdnsIpv6Address;

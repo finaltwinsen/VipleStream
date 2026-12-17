@@ -333,19 +333,27 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 
 **經過（簡）：** v2.0.338 與更早的更新程式只認舊名；認得兩種名字的程式從 v2.0.339 起進 git，2.0.417 是兩種名字都上傳的過渡版。2026-12-08 使用者決定 2.1.1 起停產舊名。停在 v2.0.338 或更早、又沒裝過 2.0.417 的人不會自動跟上（桌面 client 會看到「沒有這個平台的安裝包」，Windows server 會說這個平台沒有套件，Android 自動模式與頭盔只寫 log），要手動裝一次（`docs/install.md` 已寫）。
 
-**程式裡的舊名比對再留一版。** 桌面 client、Windows server、Android、頭盔的更新程式先選正規名，名單裡沒有才用舊名，不看 GitHub assets 陣列的順序。2.1.1 的更新程式仍要讀得到只有舊名的 release（2.0.417 之前的每一個 release）。舊名比對要等 2.1.1 已經發佈之後的下一版才能刪；在那之前刪，新程式對上只有舊名的 release 會停住。
+**程式裡的舊名比對 2.1.28 起刪掉了（§RELEASE-NAMES）。** 去抓檔的是「已安裝的那一版」，而且只會抓比自己新的 release，所以刪掉之後影響的只有 2.1.28 以後的程式：
 
-更新程式目前的選法（兩種名字都在時先正規名）：
+| 已安裝的版本 | 它會找的檔名 | 能不能自動更新到 2.1.1 以後的版本 |
+|---|---|---|
+| v2.0.338 與更早 | 只有舊名 | Windows client／server、Android、頭盔不能，要手動裝一次（從 2.1.1 停傳舊名時就這樣，跟程式裡刪不刪無關）。Linux 的 AppImage 與 `.deb` 檔名沒改過，可以 |
+| v2.0.339～2.1.27（發佈過的是 2.0.417、2.1.1、2.1.27） | 先正規名，沒有才舊名 | 可以 |
+| 2.1.28 起 | 只有正規名 | 可以，比它新的 release 都只有正規名 |
 
-- 桌面 client，Windows x64：`VipleStream-Client-X.Y.Z-windows-x64.zip`，沒有才用 `VipleStream-Client-X.Y.Z.zip`。
+還認舊名的只剩一處：Windows server 的 `--self-update <本機檔案>` 從檔名讀版號（`self_update.h` 的 `parse_server_package_version`）。檔案是下指令的人自己準備的，退回 2.0.417 以前的版本時手上就是舊名的 zip。
+
+更新程式的選法（整串相等，不看 GitHub assets 陣列的順序）：
+
+- 桌面 client，Windows x64：只有 `VipleStream-Client-X.Y.Z-windows-x64.zip`。
 - 桌面 client，Linux AppImage（以及其他不是 deb 的 x64）：只有 `VipleStream-Client-X.Y.Z-linux-x64.AppImage`。
 - 桌面 client，裝在 `/opt/viplestream/` 的 deb：只有 `VipleStream-Client-X.Y.Z-linux-x64.deb`。
-- 桌面 client，Linux arm64：先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，沒有才 `VipleStream-SteamFrame-X.Y.Z.run`；兩個 `.run` 都沒有才通知 flatpak（檔名不變）。
-- Windows server：先 `VipleStream-Server-X.Y.Z-windows-x64.zip`，沒有才 `VipleStream-Server-X.Y.Z.zip`。預期下載網址跟著實際選到的檔名。
+- 桌面 client，Linux arm64：`VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，沒有才通知 flatpak。
+- Windows server：只有 `VipleStream-Server-X.Y.Z-windows-x64.zip`。
 - Linux server：只有 `VipleStream-Server-X.Y.Z-linux-x64.deb`。
-- Android：先 `VipleStream-Android-X.Y.Z-android-arm.apk`，沒有才 `VipleStream-Android-X.Y.Z.apk`。
+- Android：只有 `VipleStream-Android-X.Y.Z-android-arm.apk`。
 - Quest（Qt for Android）：只有 `VipleStream-Quest-X.Y.Z-android-arm64.apk`，下載後用 GitHub API 的 digest（sha256）驗證，再交給系統安裝程式。
-- 頭盔：先正規名 `.run`，沒有才舊名 `.run`。兩個都沒有才下載 flatpak（檔名不變）與安裝腳本；安裝腳本先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`，沒有才 `VipleStream-SteamFrame-Install-X.Y.Z.sh`。
+- 頭盔：`VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，沒有才下載 flatpak 與安裝腳本 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 兩個檔。
 
 產生處（2.1.1 起每一處都只產正規名，不再複製舊名）。`-debug.zip`、`-debug.apk` 不上 release，檔名維持現狀。`-unpublished` 仍只產不會被更新程式接受的名字。
 
@@ -358,9 +366,9 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 6. `scripts/make_release_extras.py`：只寫正規名的安裝腳本。Drivers zip 只讀 `VipleStream-Server-<版>-windows-x64.zip`，沒有就報錯停下（不再退回舊名）。
 7. Server `.deb` 的 cpack 可以繼續產出沒有版號的 `VipleStream-Server.deb`。上 release 前改名的那一步繼續用 `VipleStream-Server-X.Y.Z-linux-x64.deb`。Linux 四個檔名不變。
 8. `scripts/release/update_e2e.sh` 的 `pre` 必備檔檢查：2.1.12 以前看五個正規名（Server／Client zip、Android apk、`.run`、安裝腳本）；2.1.12 起再加 Quest APK（共六個），更舊的版本沒有 Quest 這一件也不會判失敗。挑檔的部分不改（本機舊的 `release\` 可能只有舊名）：它挑這一版的 Server zip、`scripts/deploy_server_to_host.ps1` 與 `scripts/deploy_server_local_elevated.ps1` 挑 Server zip，都是先正規名、沒有才舊名；它挑上一版的 Client zip 是先舊名再正規名，兩個都試，結果一樣。
-9. 自我更新挑檔（client `updateassetrules.h`、server `self_update.h`、Android `ReleaseAssetNames`、頭盔 `install-steamframe.sh`）在 2.1.1 維持先正規名、沒有才舊名，不要在 2.1.1 刪掉舊名比對（見上面「再留一版」）。
+9. 自我更新挑檔（client `updateassetrules.h`、server `self_update.h`、Android `ReleaseAssetNames`、頭盔 `install-steamframe.sh`）2.1.28 起只認正規名（見上面）。
 
-`build_*.cmd`、`build-tools/`、頂層 `scripts/` 不入 git。進 git 的是頭盔腳本、更新程式與這份文件。待辦也記在 `docs/TODO.md` 的 §RELEASE-NAMES。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。
+`build_*.cmd`、`build-tools/`、頂層 `scripts/` 不入 git。進 git 的是頭盔腳本、更新程式與這份文件。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。
 
 ## 4. 常見情境
 

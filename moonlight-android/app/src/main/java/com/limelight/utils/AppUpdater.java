@@ -767,11 +767,7 @@ public class AppUpdater {
                 return;
             }
 
-            // 先正規名，沒有才舊名。整串相等，多一段字對不上，也不看 assets 順序。
-            // 舊名比對留到「只上傳正規名的那一版」已發佈之後的再下一版（docs/building.md §3.1）。
-            // 已發佈的 v2.0.338 只認舊名，所以這一版兩個名字都會在 release 上。
-            final String canonicalAssetName = ReleaseAssetNames.canonicalApk(remoteVersion);
-            final String legacyAssetName = ReleaseAssetNames.legacyApk(remoteVersion);
+            // 整串相等，多一段字對不上，也不看 assets 順序（ReleaseAssetNames）。
             String targetAssetName = null;
             String downloadUrl = null;
             long expectedSize = -1;
@@ -804,7 +800,7 @@ public class AppUpdater {
                     || digest == null || !digest.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
                 final String reported = targetAssetName != null
                         ? targetAssetName
-                        : (canonicalAssetName + " or " + legacyAssetName);
+                        : ReleaseAssetNames.canonicalApk(remoteVersion);
                 Log.e(TAG, LOG_PREFIX + "Asset " + reported + " missing or lacks sha256 digest; refusing update.");
                 callback.onFailure("Asset missing valid sha256 digest metadata");
                 return;

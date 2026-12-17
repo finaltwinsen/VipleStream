@@ -289,6 +289,7 @@ namespace tunnel_session {
     auto &buf = util::thread_scratch<std::vector<uint8_t>, tunnel_send_buf_tag>();
     udp_tunnel::encode_packet(_flow, src_port, dst_port,
                               payload, len, buf);
+    _tx_bytes.fetch_add(buf.size(), std::memory_order_relaxed);  // §RELAY-WS-RATE
 
     if (c == udp_tunnel::Carrier::UDP_RELAY) {
       boost::system::error_code ec;

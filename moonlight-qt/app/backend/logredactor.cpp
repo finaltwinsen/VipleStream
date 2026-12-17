@@ -645,6 +645,29 @@ QString redactHomeDirNames(const QString& text)
     return out;
 }
 
+// §LOG-KEYFIELD：請求網址裡的金鑰欄位（NvHTTP 會把整個網址寫進 log）。
+//   - /launch、/resume 的 rikey（單場的 AES 金鑰）與 rikeyid（IV 的起點）。寫檔的那一端（main.cpp 的
+//     logToLoggerStream）已經先換成 REDACTED，這裡是上傳前的最後一道：使用者把錯誤訊息貼進問題回報時不經過那一段；
+//   - /pair 的握手資料：寫檔時沒有遮。clientcert 是這台裝置的用戶端憑證，每一台主機都一樣，留著等於在匿名 log 裡
+//     帶一個固定的識別碼；其餘是那一次配對的鹽、挑戰值、祕密值與簽章。
+// 欄位清單跟主機端 nvhttp.cpp 的 print_req() 一樣，兩邊要一起改。
+QString redactKeyFields(const QString& text)
+{
+    static const QRegularExpression keyField(
+            // 前面不是識別字（不要動 basalt= 這種字），或是百分號編碼的 & 與 ?（%26、%3F，最後一個字元是英數字）；
+            // 分隔符除了 =，也認 JSON 的 "rikey": "…" 與百分號編碼的 %3D。
+            // 空白只認同一行的：\s 會越過換行，欄位是空的時候就變成遮掉下一行的時間。
+            // 值到下一個 &、引號、空白或角括號為止；已經換過的 <redacted> 以 < 開頭，不會再配到
+            QStringLiteral("(?:(?<![A-Za-z0-9_])|(?<=%26)|(?<=%3F))"
+                           "((?:rikeyid|rikey|salt|clientcert|clientchallenge|serverchallengeresp|clientpairingsecret)"
+                           "\"?[ \\t]*(?:=|:|%3D)[ \\t]*\"?)"
+                           "[^\\s&\"'<>\\\\]+"),
+            QRegularExpression::CaseInsensitiveOption);
+    QString out = text;
+    out.replace(keyField, QStringLiteral("\\1<redacted>"));
+    return out;
+}
+
 } // namespace
 
 QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets)
@@ -652,8 +675,11 @@ QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets
     if (text.isNull()) {
         return QString();
     }
+    // §LOG-KEYFIELD：金鑰欄位要排第一個。名稱先遮的話，電腦名稱剛好是金鑰裡的一小段（「beef」）時值會被切開，
+    // 這裡只遮得到前半段
+    QString masked = redactKeyFields(text);
     // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
-    QString masked = redactSecrets(text, extraSecrets);
+    masked = redactSecrets(masked, extraSecrets);
     masked = redactHomeDirNames(masked);  // §REVIEW-1127 qt_ui #13
     // §REVIEW-1215 R046：先遮 email 再遮 IP，IP 網域（含 [IPv6]）的 email 才能整段換掉
     masked = redactEmails(masked);

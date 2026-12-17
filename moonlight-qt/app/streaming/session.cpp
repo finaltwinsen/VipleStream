@@ -2588,7 +2588,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_OriginalFps = m_Preferences->fps;
     m_BitrateYuv444 = m_Preferences->enableYUV444;
     m_BitrateFruc = false;  // §RES-BITRATE（C08）：下面補幀分支定案時才設
-    m_BitrateCapKbps = 0;
+    m_RelayOverWebSocket = false;
     m_BitrateVrKbps = 0;
     decideBitrateFollowsDefault();
 
@@ -2927,7 +2927,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
             m_StreamConfig.bitrate = std::clamp(vrDefault, 10000, maxKbps);
             source = "VR default";
         }
-        // §RES-BITRATE：PCVR 的碼率在這裡定案，refreshSessionBitrate 不重算（只套 WS 隧道上限）
+        // §RES-BITRATE：PCVR 的碼率在這裡定案，refreshSessionBitrate 不重算
         m_BitrateVrKbps = m_StreamConfig.bitrate;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-SESSION] bitrate %d kbps (%s; %dx%d@%d, flat setting %d kbps / flat default %d kbps ignored, ABR %s)",
@@ -4336,7 +4336,7 @@ void Session::decideBitrateFollowsDefault()
 //   PCVR（或 PCVR 晚退回平面）→ VR 段落定下的值，不重算
 //   跟著預設值              → 預設(實際串流寬高, 畫面 fps, 這一場是否真的用 4:4:4, 補幀)
 //   否則                    → 偏好值（使用者滑桿或 --bitrate），原樣
-//   最後有傳輸上限（WS 隧道）就取小
+//   最後，經中繼的 WebSocket 時換成「起跑值＋上限」兩個值（§RELAY-WS-RATE，relaystreamplan.h）
 // 畫面 fps＝補幀除 2／3 之前的 m_OriginalFps：getDefaultBitrate 自己會處理補幀。
 // 補幀用 m_BitrateFruc（這一場 host 是不是真的送半幀），不讀偏好旗標：§FRUC-444-FULLFPS 時偏好開著補幀，
 // host 卻送全幀（第二輪審查 C08）。
@@ -4358,15 +4358,14 @@ void Session::refreshSessionBitrate(const char* why)
         kbps = m_Preferences->bitrateKbps;
         source = m_Preferences->bitrateFromCli ? "--bitrate" : "user setting";
     }
-    const bool capped = m_BitrateCapKbps > 0 && kbps > m_BitrateCapKbps;
-    if (capped) {
-        kbps = m_BitrateCapKbps;
-    }
-    m_StreamConfig.bitrate = kbps;
+    const RelayStreamPlan::TunnelBitrate plan = RelayStreamPlan::tunnelBitrate(m_RelayOverWebSocket, kbps);
+    m_StreamConfig.bitrate = plan.sdpKbps;
+    m_StreamConfig.tunnelMaxBitrateKbps = plan.maxKbps;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-RES] bitrate %d -> %d kbps (%s; %dx%d@%d, yuv444=%d fruc=%d, %s%s)", before, kbps, why,
+                "[VIPLE-RES] bitrate %d -> %d kbps (%s; %dx%d@%d, yuv444=%d fruc=%d, %s%s)", before, plan.sdpKbps, why,
                 m_StreamConfig.width, m_StreamConfig.height, m_OriginalFps,
-                (int)m_BitrateYuv444, (int)m_BitrateFruc, source, capped ? ", capped" : "");
+                (int)m_BitrateYuv444, (int)m_BitrateFruc, source,
+                plan.maxKbps > 0 ? qPrintable(QString(", relay start, limit %1").arg(plan.maxKbps)) : "");
 }
 
 int Session::getStreamDisplayIndex()
@@ -6742,27 +6741,16 @@ bool Session::startConnectionAsync()
             hostnameStr = QByteArrayLiteral("127.0.0.1");
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-NAT] UDP tunnel ready — video/audio routed via relay (host=127.0.0.1)");
-            // Bandwidth cap for the tunnel path. The WS carrier goes
-            // TLS-over-TCP (often through Cloudflare Tunnel) which
-            // can't sustain high-bitrate video. At 2 Mbps server-side
-            // drops were ~0 but mouse-move bursts still exceeded the
-            // sustained pipe rate briefly, growing the TCP queue and
-            // visibly freezing the picture. 1.5 Mbps leaves enough
-            // headroom for motion-induced bitrate bursts to stay
-            // within the pipe's sustainable rate.
-            // §REVIEW-1213 RELAY-CAP：原本只要隧道建好就壓，client 走 UDP carrier 時也一樣（12-10 實測整場 1.5 Mbps、
-            // 30～45 fps）。只有 client 實際走 WebSocket 才壓；UDP 時交給一般的自適應碼率。
-            const bool udpCarrier = m_UdpTunnel->usesUdpCarrier();
-            const int tunnelCapKbps = RelayStreamPlan::tunnelBitrateCapKbps(udpCarrier);
-            if (tunnelCapKbps > 0) {
-                if (m_StreamConfig.bitrate > tunnelCapKbps) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-NAT] capping bitrate %d -> %d kbps for WS tunnel",
-                                m_StreamConfig.bitrate, tunnelCapKbps);
-                }
-                // §RES-BITRATE：上限記成成員，後面 4:4:4 回退重算時才不會把它蓋掉
-                m_BitrateCapKbps = tunnelCapKbps;
+            // §RELAY-WS-RATE：client 到中繼走 WebSocket（TLS over TCP，常經過 Cloudflare Tunnel）時撐得住多少要看那條線：
+            // 從低碼率起跑、讓 host 照實測往上調（理由見 relaystreamplan.h）。走 UDP 時交給一般的自適應碼率。
+            // §RES-BITRATE：記成成員，後面 4:4:4 回退重算時才不會把它蓋掉
+            m_RelayOverWebSocket = !m_UdpTunnel->usesUdpCarrier();
+            if (m_RelayOverWebSocket) {
                 refreshSessionBitrate("WS tunnel");
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-NAT] WebSocket carrier to the relay - starting at %d kbps, the host adjusts it up to %d kbps "
+                            "(an older host stays at the start value)",
+                            m_StreamConfig.bitrate, m_StreamConfig.tunnelMaxBitrateKbps);
             }
             else {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -6995,7 +6983,7 @@ bool Session::startConnectionAsync()
     // that value and not second guess them.
     // §RES-BITRATE：「使用者有沒有調過」改由開場判定的 m_BitrateFollowsDefault 決定（原本用值相等，寬高被 host 壓過
     // 就永遠對不上）。這裡只把 4:4:4 拿掉再推導一次；fps 用畫面 fps（m_OriginalFps），補幀看 m_BitrateFruc（4:4:4 全幀那一支維持 false）。
-    // 一定要經過 refreshSessionBitrate：WS 隧道的上限在這之前就設了，直接重算會把它蓋掉。
+    // 一定要經過 refreshSessionBitrate：WS 隧道的起跑值與上限在這之前就設了，直接重算會把它蓋掉。
     if (m_BitrateYuv444 && !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444)) {
         m_BitrateYuv444 = false;
         refreshSessionBitrate("no 4:4:4 this session");
@@ -7348,7 +7336,8 @@ bool Session::startConnectionAsync()
                 m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps, m_OriginalFps, m_StreamConfig.bitrate,
                 m_BitrateVrKbps > 0 ? "VR" :
                 (m_BitrateFollowsDefault ? "default" : (m_Preferences->bitrateFromCli ? "--bitrate" : "user setting")),
-                (m_BitrateCapKbps > 0 && m_StreamConfig.bitrate == m_BitrateCapKbps) ? ", capped" : "");
+                m_StreamConfig.tunnelMaxBitrateKbps > 0 ?
+                    qPrintable(QString(", relay start, limit %1").arg(m_StreamConfig.tunnelMaxBitrateKbps)) : "");
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);

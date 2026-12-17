@@ -1,39 +1,15 @@
 /**
  * @file tests/unit/test_relay_tunnel.cpp
- * @brief §REVIEW-1214：host 經 relay 的 WebSocket 送時的碼率上限（relay_tunnel_rate.h）與
- *        還沒有 session 接手的 relay flow 通知暫存（relay_pending_flows.h）。兩個都是純邏輯。
+ * @brief §REVIEW-1214：還沒有 session 接手的 relay flow 通知暫存（relay_pending_flows.h，純邏輯）。
  */
 #include "../tests_common.h"
 
 #include <src/relay_pending_flows.h>
-#include <src/relay_tunnel_rate.h>
 
 #include <cstdint>
 #include <string>
 
 namespace {
-  TEST(RelayTunnelRate, CapsOnlyOnWebSocket) {
-    EXPECT_EQ(relay_tunnel_rate::cap_kbps(false, 20000), 20000);
-    EXPECT_EQ(relay_tunnel_rate::cap_kbps(true, 20000), relay_tunnel_rate::k_ws_cap_kbps);
-    EXPECT_EQ(relay_tunnel_rate::cap_kbps(true, 1000), 1000);  // 本來就比上限低
-    EXPECT_EQ(relay_tunnel_rate::cap_kbps(true, 0), 0);
-    EXPECT_EQ(relay_tunnel_rate::k_ws_cap_kbps, 1500);  // 與 client 的 kWsTunnelBitrateCapKbps 一致
-  }
-
-  TEST(RelayTunnelRate, LowerOnlyWhenAboveCap) {
-    // UDP 或沒有隧道：不動
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(false, 20000, 20000), 0);
-    // WebSocket、還沒調整過（applied=0，編碼器跑設定值）：壓到上限
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 0, 20000), 1500);
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 8000, 20000), 1500);
-    // 已經在上限或更低：不動（每一輪都檢查，不可重複觸發）
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 1500, 20000), 0);
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 1200, 20000), 0);
-    // 設定值本來就低於上限
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 0, 1000), 0);
-    EXPECT_EQ(relay_tunnel_rate::lower_to_kbps(true, 0, 0), 0);
-  }
-
   struct fake_flow_t {
     std::uint16_t flow_id = 0;
     std::string tag;

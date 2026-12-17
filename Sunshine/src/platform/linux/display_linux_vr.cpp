@@ -9,6 +9,9 @@
  * §VR-DUAL-EYE（video::config_t::vrDualEye）：左右眼各一個 NvencCuda、各一段 HEVC，接在同一幀裡送
  * （格式見 VipleVr.h 的 VIPLE_VR_DUAL_*）。擷取端可以同時有兩條連線（左眼、右眼各在自己的顯示卡上），
  * 依 tick 配對。細節寫在下面「§VR-DUAL-EYE」那一段。沒有協商 dual 時走原本的單一編碼器，行為不變。
+ *
+ * 注視點分塊（vrTileW＞0，版面與規則見 src/vr/vr_dual_tiles.h）：§VR-DUAL-TILES 每張卡編自己那一眼的兩塊；
+ * §VR-SINGLE-TILES 單一編碼器把兩眼的四塊排進同一張。
  */
 #include "src/platform/linux/display_linux_vr.h"
 
@@ -95,6 +98,7 @@ namespace platf::linux_vr {
       uint32_t height = 0;
       uint32_t vk_format = 0;
       int layout = 0;
+      EyeSplit split;  ///< §VR-SINGLE-TILES：左右眼各在這張影像的哪一段
       bool pending = false;
       bool size_ok = false;
       bool slots_live = false;
@@ -274,6 +278,18 @@ namespace platf::linux_vr {
 #endif
     }
 
+    /// §VR-FOVEA-TILES：0x82 的四欄＝這張影像（NV12 裡實際編的那一張，重送上一張時也是它）的注視點左上角，算圖像素除以 65535
+    /// （stream.cpp 乘回去四捨五入就是原值）。等待畫面沒有注視點那塊：不標 foveated，client 只畫全視野。
+    /// 單卡（§VR-SINGLE-TILES）與一卡一眼（§VR-DUAL-TILES）共用。只寫進 packet：擷取時寫進 img->vr 的話，重送與等待畫面會帶著
+    /// 別張影像的位置，協力向量的估計器也會把它當成光軸中心
+    void stamp_gaze_tiles(video::vr_frame_meta_t &meta, const int org[2][2], bool pattern) {
+      meta.foveated = !pattern;
+      for (int e = 0; e < 2; ++e) {
+        meta.fovea_centre[e][0] = ::vr::dual_tiles::header_coord(org[e][0]);
+        meta.fovea_centre[e][1] = ::vr::dual_tiles::header_coord(org[e][1]);
+      }
+    }
+
     class linux_vr_img_t: public img_t {
     public:
       std::shared_ptr<CaptureServer> server;
@@ -303,7 +319,8 @@ namespace platf::linux_vr {
       int64_t t_submit_ns = 0;  ///< 兩眼裡較早的那個「佔到 slot」時刻
       int64_t t_ready_ns = 0;  ///< 兩眼裡較晚的那個「畫面寫完」時刻
       double pair_skew_ms = 0;
-      /// §VR-DUAL-TILES：擷取時依視線算好的注視點那塊左上角（算圖座標，[眼][x,y]）。have_tile_org＝false 時用正前方
+      /// 分塊（§VR-DUAL-TILES、§VR-SINGLE-TILES）：擷取時依視線算好的注視點那塊左上角（算圖座標，[眼][x,y]）。
+      /// have_tile_org＝false 時用影像正中
       int tile_org[2][2] = {{0, 0}, {0, 0}};
       bool have_tile_org = false;
 
@@ -367,6 +384,14 @@ namespace platf::linux_vr {
       uint64_t import_attempt_generation = 0;
       std::chrono::steady_clock::time_point import_retry_at {};
       int import_failures = 0;
+      // §VR-SINGLE-TILES：編碼影像是 (2·tile_w)×(2·tile_h) 的四塊（上排兩眼全視野、下排兩眼注視點）。tile_w＝0＝編整張
+      int tile_w = 0;
+      int tile_h = 0;
+      int tile_render_w = 0;
+      int tile_render_h = 0;
+      ::vr::dual_tiles::eye_spans_t tile_eyes {};  ///< 兩眼在目前匯入的擷取影像裡的範圍
+      int pic_org[2][2] = {{0, 0}, {0, 0}};  ///< NV12 裡現在那張影像的注視點左上角（算圖座標），上線的 0x82 照它填
+      bool logged_tile_scale = false;
 
       ~linux_vr_encode_device_t() override {
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -386,8 +411,11 @@ namespace platf::linux_vr {
         vr_mv_vk::cfg_t cfg;
         cfg.mode = vr_mv_mode;
         cfg.fps = vr_mv_fps;
-        cfg.tile_w = vr_mv_tile_w;
-        cfg.tile_h = vr_mv_tile_h;
+        // §VR-SINGLE-TILES：估計器讀的是擷取環（遊戲交的並排影像，沒有分塊），不是編碼影像，所以不告訴它分塊、整張都拿來估。
+        // 輸出的網格蓋滿兩眼的整個視野、單位是整張並排影像的 UV，跟 Windows 從上排（全視野）估出來的同一個意思，client 不用分。
+        // Windows 的估計器讀的是 driver 排好的分塊影像，那邊才需要 vr_mv_tile_*
+        cfg.tile_w = tile_w > 0 ? 0 : vr_mv_tile_w;
+        cfg.tile_h = tile_w > 0 ? 0 : vr_mv_tile_h;
         cfg.fovea_pct = vr_mv_fovea_pct;
         cfg.fovea_inset_u0 = vr_mv_fovea_inset_u0;
         cfg.tan_w = vr_mv_tan_w;
@@ -484,6 +512,14 @@ namespace platf::linux_vr {
           close_fds(ring.fds);
           import_retry_at = {};
           import_failures = 0;
+          if (tile_w > 0) {
+            // §VR-SINGLE-TILES：兩眼的範圍跟著這個環走
+            const EyeSplit &split = ring.split;
+            tile_eyes = ::vr::dual_tiles::eye_spans(split.stereo, static_cast<int>(split.left_x), static_cast<int>(split.left_w), static_cast<int>(split.right_x), static_cast<int>(split.right_w), static_cast<int>(ring.width));
+            BOOST_LOG(info) << "[VIPLE-VR-FOVEA] single encoder tiles: capture " << ring.width << "x" << ring.height << ", left eye x=" << tile_eyes.eye[0].x
+                            << " w=" << tile_eyes.eye[0].w << ", right eye x=" << tile_eyes.eye[1].x << " w=" << tile_eyes.eye[1].w
+                            << (split.stereo ? "" : " (one eye only: both eyes show it)");
+          }
         } else {
           imported = false;
           ring.slots_live = false;
@@ -496,6 +532,24 @@ namespace platf::linux_vr {
         return ok;
       }
 
+      /// §VR-SINGLE-TILES：兩眼的四塊一次轉完。org 回傳這一張用的注視點左上角（轉成功才由呼叫端記進 pic_org）
+      ConvertResult convert_tiles(const linux_vr_img_t &vr, int org[2][2]) {
+        for (int e = 0; e < 2; ++e) {
+          // 擷取端沒算位置（不該發生）就用影像正中
+          org[e][0] = vr.have_tile_org ? vr.tile_org[e][0] : std::max(0, (tile_render_w - tile_w) / 2);
+          org[e][1] = vr.have_tile_org ? vr.tile_org[e][1] : std::max(0, (tile_render_h - tile_h) / 2);
+        }
+        NvencCuda::TileCrop crop[2];
+        const ConvertResult converted = enc.convert_slot_packed_tiles(static_cast<int>(vr.slot), tile_eyes, org, crop);
+        if (converted.ok && !logged_tile_scale && (crop[0].src_w != tile_render_w || crop[0].src_h != tile_render_h)) {
+          // 遊戲交出的不是協商的算圖尺寸（不照建議、或自己又乘了算圖倍率）：裁切照比例換算，注視點那塊不再剛好 1:1
+          logged_tile_scale = true;
+          BOOST_LOG(warning) << "[VIPLE-VR-FOVEA] single encoder tiles: the game renders " << crop[0].src_w << "x" << crop[0].src_h << " per eye, not the negotiated "
+                             << tile_render_w << "x" << tile_render_h << "; gaze tile scaled from a " << crop[0].w << "x" << crop[0].h << " crop";
+        }
+        return converted;
+      }
+
       int convert(img_t &img) override {
         auto *vr = dynamic_cast<linux_vr_img_t *>(&img);
         const bool live = try_import();
@@ -506,13 +560,21 @@ namespace platf::linux_vr {
         if (vr != nullptr && vr->hold && live && imported && ring_current && vr_mv_mode > 0) {
           sync_mv_cfg();
           mv_.set_video_kbps(vr_mv_video_kbps);
-          const video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
+          video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
+          if (tile_w > 0) {
+            // §VR-SINGLE-TILES：估計器扣頭部轉動要用光軸的位置，fovea_centre 落在 0.05～0.95 時會被當成它（預設值 0.5＝影像正中，
+            // 左右眼的視角不對稱時不是光軸）。清成 0，改用協商的視角算出來的 vr_mv_cx_*／vr_mv_cy_*——Windows 分塊時這一欄是
+            // 很小的像素座標，走的也是這個值；client 核對向量時用的同樣是光軸
+            meta.foveated = false;
+            meta.fovea_centre[0][0] = meta.fovea_centre[0][1] = meta.fovea_centre[1][0] = meta.fovea_centre[1][1] = 0.0f;
+          }
           // §VR-MV-HALF：vr_mv_enc_div＝0＝這一張不估、不送（prepare_source 直接回 false，不碰 GPU）
           mv_prepared_ = mv_.prepare_source(vr->slot, meta, vr_mv_enc_div, meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
         }
 #endif
         if (vr != nullptr && vr->hold && live && imported && ring_current) {
-          const ConvertResult converted = enc.convert_slot(static_cast<int>(vr->slot));
+          int org[2][2] = {{0, 0}, {0, 0}};
+          const ConvertResult converted = tile_w > 0 ? convert_tiles(*vr, org) : enc.convert_slot(static_cast<int>(vr->slot));
           vr->release_slot();
 #if defined(SUNSHINE_BUILD_VULKAN)
           if (mv_prepared_) {
@@ -522,6 +584,9 @@ namespace platf::linux_vr {
           if (converted.ok) {
             pattern = false;
             last_convert_ms = converted.convert_ms;
+            if (tile_w > 0) {
+              std::memcpy(pic_org, org, sizeof(pic_org));
+            }
             if (converted.luma >= 0 && converted.luma_max >= 0) {
               // §VR-COMPAT 黑畫面檢查：約每秒一筆（NvencCuda 在 convert 同步後稀疏取樣 Y 平面）。
               ::vr::compat::note_frame_luma(converted.luma, converted.luma_max, converted.luma_full_range);
@@ -662,6 +727,9 @@ namespace platf::linux_vr {
         if (vr_meta) {
           packet->vr_meta = *vr_meta;
         }
+        if (device_->tile_w > 0) {
+          stamp_gaze_tiles(packet->vr_meta, device_->pic_org, device_->pattern);  // §VR-SINGLE-TILES
+        }
 #if defined(SUNSHINE_BUILD_VULKAN)
         // 重複幀不重算、不重送。已有遊戲內 MV 時只有 force_image 才改掛影像向量。
         // 不拿 packet.valid 當閘：向量是 convert 時用同一份 meta 算出來的，valid 只表示姿態回聲。
@@ -748,7 +816,8 @@ namespace platf::linux_vr {
     //   idr_every = N     每 N 幀要一張 IDR（驗兩眼同步）
     //   intra_every = N   每 N 幀要一次 intra refresh 波
     //   ignore_right = 1  當作右眼那條連線沒來（驗「只有一隻眼」的處理）
-    //   assume_dual_tiles = 1  協商時當作 client 懂一卡一眼＋分塊（§VR-DUAL-TILES；舊 client 畫不對，只驗主機端）
+    //   assume_dual_tiles = 1  協商時當作 client 懂這一場的分塊（§VR-DUAL-TILES 的一卡一眼、§VR-SINGLE-TILES 的單卡；
+    //                          舊 client 與模擬頭盔畫不對，只驗主機端）
     //   synthetic_gaze = 1     分塊時改用主機合成的視線（模擬頭盔沒有眼動，驗注視點那塊會不會跟著移）
     struct DualTest {
       bool present = false;
@@ -757,7 +826,7 @@ namespace platf::linux_vr {
       int idr_every = 0;
       int intra_every = 0;
       bool ignore_right = false;
-      bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES：協商時當作 client 懂一卡一眼＋分塊（display_linux_vr.h）
+      bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES、§VR-SINGLE-TILES：協商時當作 client 懂分塊（display_linux_vr.h）
       bool synthetic_gaze = false;  ///< §VR-DUAL-TILES：分塊時不看 client 的視線，改用主機自己合成的（緩慢繞圈＋每 3 秒跳一次）
       std::string layer_extra;  ///< 開發用：接在這一場 layer 設定後面的 KEY=VALUE（以 ; 分隔），試新遊戲的設定用
       bool pipeline = true;  ///< §VR-DUAL-PIPE：編這一張的同時轉下一張（pipeline=0＝照以前先轉再編，A/B 用）
@@ -1507,13 +1576,7 @@ namespace platf::linux_vr {
           packet->vr_meta = *j.vr_meta;
         }
         if (dev.tile_w > 0) {
-          // §VR-DUAL-TILES：0x82 的四欄＝這張影像（NV12 裡實際編的那一張，重送上一張時也是它）的注視點左上角，
-          // 算圖像素除以 65535（stream.cpp 乘回去四捨五入就是原值）。等待畫面沒有注視點那塊：不標 foveated，client 只畫全視野
-          packet->vr_meta.foveated = !pattern;
-          for (int e = 0; e < 2; ++e) {
-            packet->vr_meta.fovea_centre[e][0] = static_cast<float>(j.pic_org[e][0]) / 65535.0f;
-            packet->vr_meta.fovea_centre[e][1] = static_cast<float>(j.pic_org[e][1]) / 65535.0f;
-          }
+          stamp_gaze_tiles(packet->vr_meta, j.pic_org, pattern);  // §VR-DUAL-TILES
         }
         j.packets->raise(std::move(packet));
       }
@@ -1611,21 +1674,27 @@ namespace platf::linux_vr {
           shared.republish = false;
           dual_plan_ = shared.plan;
         }
-        if (dual_ && config.vrTileW > 0 && config.vrTileH > 0 &&
+        if (config.vrTileW > 0 && config.vrTileH > 0 &&
             ::vr::dual_tiles::packed_splits_into_eyes(config.width, config.height, config.vrTileW, config.vrTileH)) {
-          // §VR-DUAL-TILES：一卡一眼＋分塊（協商結果，rtsp.cpp 帶進來）
+          // 分塊（協商結果，rtsp.cpp 帶進來）：一卡一眼是 §VR-DUAL-TILES、單一編碼器是 §VR-SINGLE-TILES
           tile_w_ = config.vrTileW;
           tile_h_ = config.vrTileH;
           tile_render_w_ = config.vrTileRenderW;
           tile_render_h_ = config.vrTileRenderH;
           tile_gaze_ = config.vrTileGaze;
           std::memcpy(fov_tan_, config.vrFovTan, sizeof(fov_tan_));
-          BOOST_LOG(info) << "[VIPLE-VR-DUAL] foveation tiles: " << tile_w_ << "x" << tile_h_ << " per tile, each eye encodes "
-                          << tile_w_ << "x" << tile_h_ * 2 << " (render " << tile_render_w_ << "x" << tile_render_h_ << ", gaze="
-                          << (tile_gaze_ ? 1 : 0) << ")";
-        } else if (dual_ && config.vrTileW > 0) {
-          BOOST_LOG(error) << "[VIPLE-VR-DUAL] foveation tiles " << config.vrTileW << "x" << config.vrTileH << " do not match the packed size "
-                           << config.width << "x" << config.height << "; sending whole pictures";
+          if (dual_) {
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] foveation tiles: " << tile_w_ << "x" << tile_h_ << " per tile, each eye encodes "
+                            << tile_w_ << "x" << tile_h_ * 2 << " (render " << tile_render_w_ << "x" << tile_render_h_ << ", gaze="
+                            << (tile_gaze_ ? 1 : 0) << ")";
+          } else {
+            BOOST_LOG(info) << "[VIPLE-VR-FOVEA] single encoder tiles: " << tile_w_ << "x" << tile_h_ << " per tile, encodes "
+                            << config.width << "x" << config.height << " (full views on top, gaze tiles below; render " << tile_render_w_ << "x"
+                            << tile_render_h_ << " per eye, gaze=" << (tile_gaze_ ? 1 : 0) << ")";
+          }
+        } else if (config.vrTileW > 0) {
+          BOOST_LOG(error) << (dual_ ? "[VIPLE-VR-DUAL]" : "[VIPLE-VR-FOVEA]") << " foveation tiles " << config.vrTileW << "x" << config.vrTileH
+                           << " do not match the packed size " << config.width << "x" << config.height << "; sending whole pictures";
         }
         width = config.width;
         height = config.height;
@@ -2008,6 +2077,17 @@ namespace platf::linux_vr {
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] nvenc open failed: " << device->enc.last_error();
           return nullptr;
         }
+        if (tile_w_ > 0) {
+          // §VR-SINGLE-TILES。編碼尺寸已經是分塊的版面、client 也照分塊顯示，沒辦法退回整張：當作編碼器開不起來
+          if (!device->enc.set_packed_tiles(static_cast<uint32_t>(tile_w_), static_cast<uint32_t>(tile_h_), static_cast<uint32_t>(tile_render_w_), static_cast<uint32_t>(tile_render_h_))) {
+            BOOST_LOG(error) << "[VIPLE-VR-FOVEA] single encoder tiles unavailable on device " << device->enc.cuda_device() << ": " << device->enc.last_error();
+            return nullptr;
+          }
+          device->tile_w = tile_w_;
+          device->tile_h = tile_h_;
+          device->tile_render_w = tile_render_w_;
+          device->tile_render_h = tile_render_h_;
+        }
         device->device_index = device->enc.cuda_device();
         g_open_device.store(device->device_index);
         g_intra.store(device->enc.params().enable_intra_refresh);
@@ -2102,6 +2182,7 @@ namespace platf::linux_vr {
             shared_ring().height = ring.msg.height;
             shared_ring().vk_format = ring.msg.vk_format;
             shared_ring().layout = static_cast<int>(ring.layout);
+            shared_ring().split = ring.split;
             shared_ring().pending = true;
             shared_ring().size_ok = true;
           } else {
@@ -2156,6 +2237,11 @@ namespace platf::linux_vr {
           vr->epoch = frame.epoch;
           vr->slot = frame.slot;
           vr->hold = true;
+          if (tile_w_ > 0) {
+            // §VR-SINGLE-TILES：這一張的注視點位置在擷取時就定（要在 reset_dual() 之後，它會把 have_tile_org 清掉）
+            tile_origin(vr->tile_org);
+            vr->have_tile_org = true;
+          }
         }
         video::vr_frame_meta_t meta;
         meta.valid = false;
@@ -2606,7 +2692,7 @@ namespace platf::linux_vr {
         return pushed;
       }
 
-      // §VR-DUAL-TILES：這一幀注視點那塊的左上角（兩眼各自，算圖座標）。規則同 Windows driver 的 tile_origin_locked
+      // §VR-DUAL-TILES、§VR-SINGLE-TILES：這一幀注視點那塊的左上角（兩眼各自，算圖座標）。規則同 Windows driver 的 tile_origin_locked
       // （vr/vr_dual_tiles.h 的 gaze_follow_t）：視線有效且移動超過死區才跟、眨眼留原位、中斷超過 0.5 秒回正前方；
       // 沒協商眼動就固定正前方。每 10 秒印一行。
       void tile_origin(int org[2][2]) {
@@ -2650,7 +2736,8 @@ namespace platf::linux_vr {
         const auto wall = std::chrono::steady_clock::now();
         if (wall - gaze_log_at_ >= 10s) {
           gaze_log_at_ = wall;
-          BOOST_LOG(info) << "[VIPLE-VR-GAZE] dual tiles: originL=(" << org[0][0] << "," << org[0][1] << ") originR=(" << org[1][0] << "," << org[1][1]
+          BOOST_LOG(info) << "[VIPLE-VR-GAZE] " << (dual_ ? "dual tiles" : "single encoder tiles") << ": originL=(" << org[0][0] << "," << org[0][1]
+                          << ") originR=(" << org[1][0] << "," << org[1][1]
                           << ") of " << tile_render_w_ << "x" << tile_render_h_ << " tile " << tile_w_ << "x" << tile_h_
                           << " gaze=" << (tile_gaze_ ? 1 : 0) << " valid=" << gaze_valid_ << " stale=" << gaze_stale_
                           << " moves=" << gaze_follow_.take_moves() << " clamped=" << gaze_clamped_;
@@ -2735,7 +2822,7 @@ namespace platf::linux_vr {
       uint64_t stamp_ok_ = 0, stamp_wait_ok_ = 0, stamp_miss_ahead_ = 0, stamp_miss_behind_ = 0, stamp_miss_none_ = 0;
       uint32_t stamp_miss_logs_ = 0;
       bool logged_size_ = false;
-      // §VR-DUAL-TILES
+      // §VR-DUAL-TILES、§VR-SINGLE-TILES（協商出分塊才有值）
       int tile_w_ = 0;
       int tile_h_ = 0;
       int tile_render_w_ = 0;

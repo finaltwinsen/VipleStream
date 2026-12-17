@@ -3279,7 +3279,8 @@ not matter). Any other value is reported in the log as an invalid value and the 
             down to the streamed size. Values below 100 render smaller than the stream and are scaled up by the
             compositor: softer, but cheaper for the GPU. Example: a client streaming 1152x1152 per eye with
             `188` gets games rendered at about 2160x2160. With `vr_render_scale_auto` enabled this is the
-            maximum the automatic adjustment may use.
+            maximum the automatic adjustment may use. On a Linux host it only applies to sessions that use
+            @ref vr_fovea_tiles "foveation tiles"; other sessions render at the streamed size.
             @note{Applies to VR sessions only. Takes effect the next time SteamVR starts.}
         </td>
     </tr>
@@ -4370,17 +4371,17 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (Windows): foveation as two images per eye instead of a warped image. The stream carries,
-            for each eye, the whole view scaled down to one tile plus a same-sized tile cut at native detail from where
-            the user is looking (it follows the gaze when the client tracks the eyes, and stays straight ahead
-            otherwise). Each tile is a fraction of the per-eye stream size the client asked for: `small` (13/18, about
-            the same pixel count as an unsplit stream), `medium` (5/6) or `large` (1/1, twice the pixels). Clients from
-            2.0.122 pick the size in their own settings (Off / Small / Medium / Large) and the host follows that
-            choice; the value set here is only used for a client that does not send one. `disabled` turns the feature
-            off for every client and keeps the warped foveation.
+            VipleStream 2.0 (Windows, and Linux hosts with an NVIDIA GPU): foveation as two images per eye instead of a
+            warped image. The stream carries, for each eye, the whole view scaled down to one tile plus a same-sized
+            tile cut at native detail from where the user is looking (it follows the gaze when the client tracks the
+            eyes, and stays straight ahead otherwise). Each tile is a fraction of the per-eye stream size the client
+            asked for: `small` (13/18, about the same pixel count as an unsplit stream), `medium` (5/6) or `large`
+            (1/1, twice the pixels). Clients from 2.0.122 pick the size in their own settings (Off / Small / Medium /
+            Large) and the host follows that choice; the value set here is only used for a client that does not send
+            one. `disabled` turns the feature off for every client and keeps the warped foveation (Windows hosts).
             @note{Applies to VR sessions only. Used when the client supports it, asked for foveation, and the render
-            size (vr_render_scale_pct) is at least 1.25 times the per-eye stream size; otherwise the host falls back to
-            the warped foveation.}
+            size (vr_render_scale_pct) is at least 1.25 times the per-eye stream size; otherwise a Windows host falls
+            back to the warped foveation and a Linux host sends the whole picture without foveation.}
         </td>
     </tr>
     <tr>

@@ -16,7 +16,15 @@ namespace input {
 
   void print(void *input);
   void reset(std::shared_ptr<input_t> &input);
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data);
+  /// @param via_fallback 這一則不是從 ENet 控制連線來的，是控制連線不通時的備援（QUIC 的輸入 flow）
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, bool via_fallback = false);
+
+  /**
+   * @brief §INPUT-RECONNECT-RELEASE（SV-R078）：這一場的控制連線換了一條。放開斷線前經舊連線按著的鍵、滑鼠鍵、手把與觸控
+   *        ——client 在斷線期間放開的那幾則已經丟了，不放就一直按著（重現順序與規則在 held_inputs.h）。
+   * @details 控制執行緒在處理新連線的第一則訊息之前呼叫；動作排進輸入佇列，之前的輸入處理完才做、之後的不受影響。
+   */
+  void release_lost_inputs(std::shared_ptr<input_t> &input);
 
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init();
 

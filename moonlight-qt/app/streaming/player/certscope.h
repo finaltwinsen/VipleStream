@@ -2,14 +2,16 @@
 //
 // playersession.cpp 只檢查影像來源（MediaOptions::url）是不是媒體庫記下的已配對電腦；同一場還可以另外帶一條
 // 音訊網址（MediaOptions::audioUrl）。mediapipeline.cpp 開每一條輸入之前用這裡的 sameEndpoint() 比對：
-// 協定、主機、連接埠都和影像來源相同才出示憑證（並略過 server 自簽憑證的驗證）；指到別台的那一條照一般
-// https 連線處理，不帶憑證、照常驗證對方。
+// 協定、主機、連接埠都和影像來源相同才出示憑證；指到別台的那一條照一般 https 連線處理，不帶憑證、照常驗證對方。
+//
+// §VR-PLAYER-PIN：出示憑證的那一條也要驗主機，用配對時存下來的主機憑證（下面的 planPins）。
 //
 // 只用標準函式庫（tests/player_format/cert_scope_test.cpp 直接 include）。
 #pragma once
 
 #include <cctype>
 #include <string>
+#include <vector>
 
 namespace playercert {
 
@@ -124,6 +126,99 @@ inline bool sameEndpoint(const std::string& a, const std::string& b)
 {
     const Endpoint ea = endpointOf(a), eb = endpointOf(b);
     return ea.valid && eb.valid && ea.scheme == eb.scheme && ea.host == eb.host && ea.port == eb.port;
+}
+
+// ── §VR-PLAYER-PIN：固定驗證主機憑證 ────────────────────────────────────────────
+//
+// 主機的憑證是自己簽的，上面也沒有 IP，照一般 https 的驗法（系統信任的簽發者、名稱要和網址一樣）一定不過。改成：
+//   - 信任的簽發者只有「配對時存下來的那張主機憑證」（FFmpeg 的 ca_file）：對方要有它的私鑰才連得上；
+//   - 名稱拿憑證自己的來比（verifyhost）。FFmpeg 的 GnuTLS（頭盔）與 OpenSSL（Quest）後端都一定會比名稱，這一項只是讓它
+//     過得了，真正擋人的是上面那一條。
+// 這裡只看本機存的憑證，不看對方送什麼，所以結果不受網路上的人影響。
+
+// 從憑證讀出來、判斷要用的幾項
+struct HostCert {
+    std::string pem;
+    std::vector<std::string> commonNames;  // 主旨的 CN
+    std::vector<std::string> dnsNames;     // 替代名稱（SAN）裡的 DNS
+    bool otherAltNames = false;            // 替代名稱裡有 DNS 以外的（IP、email）
+    bool selfSigned = false;
+};
+
+// 給 FFmpeg 的一組：ca_file 的內容與 verifyhost
+struct Pin {
+    std::string pem;
+    std::string verifyHost;
+};
+
+struct PinPlan {
+    std::vector<Pin> pins;  // 照順序試，第一組驗得過的用到底。空＝驗不了
+    std::string reason;     // 空的時候為什麼（給 log）
+};
+
+// 憑證上能拿來比的名稱；沒有就回空字串。兩個後端的規則不完全一樣，只用兩邊都認的：有替代名稱時 CN 不算數；CN 只能有一個；
+// 萬用字元、看起來像 IP 的（會被當成位址去比）、不是可見 ASCII 的都不用。
+// 主機自己產生的 CN 有空白（Sunshine Gamestream Host）：GnuTLS 與 OpenSSL 3 都收；OpenSSL 4 的 SSL_set1_host 不收，
+// Quest 的相依套件升到 4 的時候這裡要重新設計
+inline std::string verifyNameOf(const HostCert& cert)
+{
+    const auto usable = [](const std::string& name) {
+        bool numeric = !name.empty() && name[0] >= '0' && name[0] <= '9';
+        for (char c : name) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u < 0x20 || u > 0x7E || c == '*' || c == ':') {
+                return false;
+            }
+            numeric = numeric && (std::isxdigit(u) != 0 || c == '.' || c == 'x' || c == 'X');
+        }
+        return !name.empty() && !numeric;
+    };
+    for (const std::string& name : cert.dnsNames) {
+        if (usable(name)) {
+            return name;
+        }
+    }
+    if (cert.dnsNames.empty() && !cert.otherAltNames && cert.commonNames.size() == 1 && usable(cert.commonNames[0])) {
+        return cert.commonNames[0];
+    }
+    return std::string();
+}
+
+// certs＝這個端點可能的主機憑證，最可靠的排前面。通常只有一張；同一個位址可能對到兩台存檔的主機、或主機重新配對過，所以
+// 不一定。不能全部放進同一個 ca_file：主機憑證的主旨都一樣，OpenSSL 只拿第一張主旨相同的去驗，其他台就過不了（3.5 實測）。
+// issuedOk＝FFmpeg 的後端肯直接信任「別人簽發的憑證本身」：GnuTLS 可以，OpenSSL 只收自簽的。
+// 一張都驗不了只會發生在使用者自己換過主機憑證；VipleStream／Sunshine 自己產生的（自簽、只有一個 CN）都驗得了
+inline PinPlan planPins(const std::vector<HostCert>& certs, bool issuedOk)
+{
+    PinPlan plan;
+    for (const HostCert& cert : certs) {
+        if (cert.pem.empty()) {
+            continue;
+        }
+        const std::string name = verifyNameOf(cert);
+        if (!cert.selfSigned && !issuedOk) {
+            plan.reason = "its certificate is issued by another certificate, which this build cannot pin";
+            continue;
+        }
+        if (name.empty()) {
+            plan.reason = "its certificate has no name that can be checked";
+            continue;
+        }
+        bool seen = false;
+        for (const Pin& pin : plan.pins) {
+            seen = seen || pin.pem == cert.pem;
+        }
+        if (!seen) {
+            plan.pins.push_back({cert.pem, name});
+        }
+    }
+    if (!plan.pins.empty()) {
+        plan.reason.clear();
+    }
+    else if (plan.reason.empty()) {
+        plan.reason = "no saved certificate";
+    }
+    return plan;
 }
 
 }  // namespace playercert

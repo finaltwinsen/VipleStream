@@ -539,7 +539,8 @@ public:
         // one descriptor pool per slot so each frame's descSets can be
         // freed independently — the caller's slot fence wait guarantees
         // the slot's prior cmd buffer has retired before reuse, which is
-        // exactly when it's safe to vkResetDescriptorPool that slot's pool.
+        // exactly when it's safe to vkResetDescriptorPool that slot's pool
+        // (beginFrame() does that, once per frame).
         // Default 1 retains the synchronous runInference() behavior.
         // VkFrucRenderer passes kFrucFramesInFlight (= 2) here.
         int        numFrameSlots = 1;
@@ -568,6 +569,15 @@ public:
                       float        timestep,
                       float*       out0Data);
 
+    // §RIFE-FRAME（§REVIEW-1215 R064）：每一幀第一次 runInferenceGpu*() 之前呼叫一次，把 slotIdx 的 descriptor pool
+    // 清空給這一幀用。呼叫端要先等過這個 slot 的 fence（上一次用這個 slot 的 command buffer 已經跑完）。
+    //
+    // 為什麼不在推論函式裡重設：3 倍補幀與被動模式會在同一個 command buffer 錄兩次推論（t=1/3、2/3）。第二次推論前
+    // 重設 pool，第一次已經綁進去的 set 就被釋放，規格規定整個 command buffer 變成無效。推論函式看不到幀的邊界，
+    // 只有呼叫端知道什麼時候換幀。
+    // pool 夠放兩次推論：v4.25-lite 不算融合省掉的，一次 322 個 set、995 個 descriptor（fp16 再加 4／8），pool 是 1000／4000。
+    bool beginFrame(uint32_t slotIdx);
+
     // §J.3.e.X Path β.2 — GPU-resident hand-off.  Records dispatches into
     // caller's already-`vkBeginCommandBuffer`'d cmd buffer; caller owns
     // submit + fence-wait.
@@ -580,8 +590,9 @@ public:
     //   out0Buf   — VkBuffer (DEVICE_LOCAL, fp32 CHW) sized
     //               outputShape().c * .h * .w * sizeof(float), TRANSFER_DST usage
     //
-    // Internal blob buffers stay resident across calls (descriptor pool reset
-    // each call so descSets re-allocate cleanly).  Returns false if executor
+    // Internal blob buffers stay resident across calls.  Descriptor sets come
+    // from the slot's pool and are NOT reset here — the caller does that once
+    // per frame with beginFrame().  Returns false if executor
     // not initialized() or any layer dispatch fails.  Does NOT call
     // vkEndCommandBuffer / vkQueueSubmit / vkWaitForFences — caller's
     // responsibility.
@@ -590,9 +601,9 @@ public:
     // don't need to leak vulkan.h into headers that pull in this one.
     //
     // slotIdx must be < InitOptions::numFrameSlots and identifies which
-    // descriptor pool to reset+allocate from.  Caller must guarantee that
+    // descriptor pool to allocate from.  Caller must guarantee that
     // any prior runInferenceGpu(slotIdx=S, ...) submission has fully
-    // retired before the next call with the same S — typically by waiting
+    // retired before the next beginFrame(S) — typically by waiting
     // the cmd buffer's in-flight fence at slot rotation time.
     bool runInferenceGpu(void* /*VkCommandBuffer*/ cmd,
                          uint32_t           slotIdx,

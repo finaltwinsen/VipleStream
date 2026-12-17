@@ -1940,9 +1940,10 @@ namespace vr::orchestrator {
       lvr::ipc_session_t ipc;
       ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
       ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
-      // §VR-WIN-DUAL（同 Linux 的 §VR-DUAL-TILES）：一卡一眼＋分塊時遊戲照協商的算圖尺寸畫，注視點那塊才有原生像素可裁
-      // （§VR-COMPAT：不放 layer 的重試照協商的串流形狀，跟開發開關 vr_dual_eye 不放 layer 的那條路一樣）
-      if (dual_stream && job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
+      // §VR-WIN-DUAL（同 Linux 的 §VR-DUAL-TILES）：分塊時遊戲照協商的算圖尺寸畫，注視點那塊才有原生像素可裁
+      // （§VR-COMPAT：不放 layer 的重試照協商的串流形狀，跟開發開關 vr_dual_eye 不放 layer 的那條路一樣）。
+      // 目前只有一卡一眼會協商出分塊；單卡（§VR-SINGLE-TILES）在 nvhttp.cpp 的 dual_tiles::plan() 還沒對 Windows 打開
+      if (job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
         ipc.eye_width = (uint32_t) job.neg.params.tile_render_w;
         ipc.eye_height = (uint32_t) job.neg.params.tile_render_h;
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] render " << ipc.eye_width << 'x' << ipc.eye_height << " per eye for foveation tiles (stream "
@@ -2455,11 +2456,13 @@ namespace vr::orchestrator {
       lvr::ipc_session_t ipc;
       ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
       ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
-      // §VR-DUAL-TILES：一卡一眼＋分塊時遊戲照協商的算圖尺寸畫（runtime 的建議尺寸），注視點那塊才有原生像素可裁
-      if (job.neg.dual_eye && job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
+      // §VR-DUAL-TILES、§VR-SINGLE-TILES：分塊時遊戲照協商的算圖尺寸畫（runtime 的建議尺寸），注視點那塊才有原生像素可裁。
+      // 單卡漏掉這一步的話，遊戲照串流尺寸算圖，注視點那塊就變成放大的裁切，比不分塊還糊
+      if (job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
         ipc.eye_width = (uint32_t) job.neg.params.tile_render_w;
         ipc.eye_height = (uint32_t) job.neg.params.tile_render_h;
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] render " << ipc.eye_width << 'x' << ipc.eye_height << " per eye for foveation tiles (stream "
+        BOOST_LOG(info) << (job.neg.dual_eye ? "[VIPLE-VR-DUAL]" : "[VIPLE-VR-FOVEA] single encoder tiles:") << " render " << ipc.eye_width << 'x'
+                        << ipc.eye_height << " per eye for foveation tiles (stream "
                         << job.neg.params.eye_width << 'x' << job.neg.params.eye_height << ", tile " << job.neg.params.tile_w << 'x'
                         << job.neg.params.tile_h << ")";
       }

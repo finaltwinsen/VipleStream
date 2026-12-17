@@ -41,6 +41,7 @@ extern "C" {
 // local includes
 #include "config.h"
 #include "globals.h"
+#include "held_inputs.h"
 #include "input.h"
 #include "logging.h"
 #include "platform/common.h"
@@ -298,9 +299,21 @@ namespace input {
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;
     platf::feedback_queue_t feedback_queue;
 
-    std::list<std::vector<uint8_t>> input_queue;
-    std::list<std::chrono::steady_clock::time_point> input_queue_ts;  // §INPUT-QUEUE-LAG 診斷：與 input_queue 同步進出
+    /// 排隊中的一則輸入。data 空的是內部標記：控制連線重連，到這裡為止按著的要放開（release_lost_inputs）。
+    /// 網路來的至少有一個標頭那麼長（passthrough 擋掉更短的），不會和標記混淆
+    struct queued_input_t {
+      std::vector<uint8_t> data;
+      std::chrono::steady_clock::time_point at;  ///< §INPUT-QUEUE-LAG 診斷：入佇列的時刻
+      held_inputs::path_e via;  ///< 從哪條路來
+    };
+
+    std::list<queued_input_t> input_queue;
     std::mutex input_queue_lock;
+
+    // §INPUT-RECONNECT-RELEASE（SV-R078）：這一場目前按著什麼（規則在 held_inputs.h）、正在處理的那一則從哪條路來。
+    // 兩個都只在輸入執行緒存取
+    held_inputs::tracker_t held;
+    held_inputs::path_e current_via = held_inputs::path_e::control;
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;
 
@@ -902,10 +915,18 @@ namespace input {
     if (button > 0 && button < mouse_press.size()) {
       if (mouse_press[button] != release) {
         // button state is already what we want
+        if (release) {
+          input->held.button(button, false, input->current_via);
+        } else {
+          input->held.button_again(button, input->current_via);
+        }
         return;
       }
 
       mouse_press[button] = !release;
+      input->held.button(button, !release, input->current_via);
+    } else if (button == BUTTON_X2) {
+      input->held.button(button, !release, input->current_via);  // mouse_press 沒有這一格，只記在這一場
     }
     /**
      * When Moonlight sends mouse input through absolute coordinates,
@@ -951,6 +972,7 @@ namespace input {
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
+      input->held.button(BUTTON_RIGHT, false, input->current_via);
 
       return;
     }
@@ -1084,7 +1106,8 @@ namespace input {
       }
     }
 
-    auto &pressed = key_press[make_kpid(keyCode, packet->flags)];
+    const auto kpid = make_kpid(keyCode, packet->flags);
+    auto &pressed = key_press[kpid];
     if (!pressed) {
       if (!release) {
         // A new key has been pressed down, we need to check for key combo's
@@ -1102,14 +1125,17 @@ namespace input {
         }
       } else {
         // Already released
+        input->held.key(kpid, false, input->current_via);
         return;
       }
     } else if (!release) {
       // Already pressed down key
+      input->held.key_again(kpid, input->current_via);
       return;
     }
 
     pressed = !release;
+    input->held.key(kpid, !release, input->current_via);
 
     // [VIPLE-DIAG] Log key events for modifier/IME debugging
     if (is_modifier(keyCode)) {
@@ -1232,6 +1258,7 @@ namespace input {
     gamepad.parked = false;
     gamepad.back_button_state = button_state_e::NONE;
     gamepad.gamepad_state = {};
+    input->held.pad_gone(packet->controllerNumber);
   }
 
   /**
@@ -1308,6 +1335,7 @@ namespace input {
     };
 
     platf::touch_update(input->client_context.get(), *abs_port, touch);
+    input->held.contact(input->current_via);
   }
 
   /**
@@ -1361,6 +1389,7 @@ namespace input {
     };
 
     platf::pen_update(input->client_context.get(), *abs_port, pen);
+    input->held.contact(input->current_via);
   }
 
   /**
@@ -1394,6 +1423,7 @@ namespace input {
     };
 
     platf::gamepad_touch(platf_input, touch);
+    input->held.pad_touch(packet->controllerNumber, input->current_via);
   }
 
   /**
@@ -1893,6 +1923,7 @@ namespace input {
       std::lock_guard<std::mutex> lk(input->sc_last_report_mutex);
       input->sc_last_real_inject_us.store(now_us, std::memory_order_relaxed);
       memcpy(input->sc_last_report, packet->data, sizeof(input->sc_last_report));
+      input->held.raw_pad(input->current_via);
     }
 
     // All 0x55000009 packets carry live SC input reports. VipleSCHidWrite injects
@@ -2036,6 +2067,7 @@ namespace input {
       gamepad.gamepad_state = {};
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
+      input->held.pad_gone(packet->controllerNumber);
       return;
     }
 
@@ -2126,6 +2158,86 @@ namespace input {
     if (active_state) {
       gamepad.seen_input = true;
     }
+    const bool off_centre = gamepad_state.buttonFlags || gamepad_state.lt || gamepad_state.rt ||
+                            gamepad_state.lsX || gamepad_state.lsY || gamepad_state.rsX || gamepad_state.rsY;
+    input->held.pad(packet->controllerNumber, off_centre, input->current_via);
+  }
+
+  /**
+   * @brief §INPUT-RECONNECT-RELEASE（SV-R078）：放開這一場在控制連線斷掉之前按著的鍵、滑鼠鍵、手把與觸控。
+   * @details client 在斷線期間放開的那幾則已經丟了（重現順序與規則在 held_inputs.h）。每一樣都照「收到那則放開」的
+   * 同一條路做，所以別台 client 正按著的、斷線期間經備援按下的都不受影響。只在輸入執行緒呼叫。
+   */
+  void release_lost_now(std::shared_ptr<input_t> &input) {
+    const auto lost = input->held.take_lost();
+
+    std::size_t keys = 0;
+    for (const auto kpid : lost.keys) {
+      const auto it = key_press.find(kpid);
+      if (it == key_press.end() || !it->second) {
+        continue;  // 別的場次已經放開了
+      }
+      // repeat_key 下一次醒來看到沒按著就自己停，不必在這裡取消（排著的可能是別的鍵）
+      it->second = false;
+      send_key_and_modifiers(vk_from_kpid(kpid), true, flags_from_kpid(kpid), 0);
+      ++keys;
+    }
+    // 組合鍵的狀態照還按著的重算：只清掉放開的那幾個會算錯左右兩顆 Shift 的情況
+    input->shortcutFlags = 0;
+    input->held.for_each_key([&](key_press_id_t kpid) {
+      update_shortcutFlags(&input->shortcutFlags, map_keycode(vk_from_kpid(kpid)), false);
+    });
+
+    std::size_t buttons = 0;
+    for (const int button : lost.buttons) {
+      if (button > 0 && button < (int) mouse_press.size()) {
+        if (!mouse_press[button]) {
+          continue;
+        }
+        mouse_press[button] = false;
+      }
+      platf::button_mouse(platf_input, button, true);
+      ++buttons;
+    }
+
+    std::size_t pads = 0;
+    for (const int slot : lost.pads) {
+      if (slot >= (int) input->gamepads.size() || input->gamepads[slot].id < 0) {
+        continue;
+      }
+      auto &gamepad = input->gamepads[slot];
+      // 長按 BACK 變 HOME 的計時也要停：BACK 已經當成放開了
+      if (gamepad.back_timeout_id) {
+        task_pool.cancel(gamepad.back_timeout_id);
+        gamepad.back_timeout_id = nullptr;
+      }
+      gamepad.back_button_state = button_state_e::NONE;
+      gamepad.gamepad_state = {};
+      platf::gamepad_update(platf_input, gamepad.id, gamepad.gamepad_state);
+      ++pads;
+    }
+    for (const int slot : lost.pad_touches) {
+      if (slot >= (int) input->gamepads.size() || input->gamepads[slot].id < 0) {
+        continue;
+      }
+      platf::gamepad_touch(platf_input, platf::gamepad_touch_t {{input->gamepads[slot].id, (std::uint8_t) slot}, LI_TOUCH_EVENT_CANCEL_ALL, 0, 0.0f, 0.0f, 0.0f});
+    }
+
+    if (lost.contacts) {
+      platf::release_client_buttons(input->client_context.get());
+    }
+
+#ifdef _WIN32
+    if (lost.raw_pad) {
+      // 虛擬 Steam Controller：閒置時會一直重放最後一筆真實報告，那一筆是斷線前的，按著的鍵會跟著重放。
+      // 清成「還沒有真實資料」，之後重放的就是中性報告；實體手把一有動作就會送新的一筆來
+      std::lock_guard<std::mutex> lk(input->sc_last_report_mutex);
+      memset(input->sc_last_report, 0, sizeof(input->sc_last_report));
+    }
+#endif
+
+    BOOST_LOG(info) << "[VIPLE-INPUT] control reconnect: released keys="sv << keys << " buttons="sv << buttons << " pads="sv << pads
+                    << " contacts="sv << (lost.contacts || !lost.pad_touches.empty()) << " rawPad="sv << lost.raw_pad;
   }
 
   enum class batch_result_e {
@@ -2428,8 +2540,7 @@ namespace input {
    * @param input The input context pointer.
    */
   void passthrough_next_message(std::shared_ptr<input_t> input) {
-    std::list<std::vector<uint8_t>> local_queue;
-    std::list<std::chrono::steady_clock::time_point> local_ts;
+    std::list<input_t::queued_input_t> local_queue;
 
     // Lock the input queue just long enough to grab all pending events.
     // This avoids all lock contention during the potentially lengthy O(N^2)
@@ -2444,7 +2555,6 @@ namespace input {
 
       // Move everything to a local queue and release the lock instantly
       local_queue = std::move(input->input_queue);
-      local_ts = std::move(input->input_queue_ts);
     }
 
     // §INPUT-QUEUE-LAG 診斷（2026-09-21 鍵鼠斷續事故）：從 control 執行緒入佇列到
@@ -2453,8 +2563,8 @@ namespace input {
     const auto q_pick_ts = std::chrono::steady_clock::now();
     int64_t q_wait_us = 0;
     const size_t batch_sz = local_queue.size();
-    if (!local_ts.empty()) {
-      q_wait_us = std::chrono::duration_cast<std::chrono::microseconds>(q_pick_ts - local_ts.front()).count();
+    if (!local_queue.empty()) {
+      q_wait_us = std::chrono::duration_cast<std::chrono::microseconds>(q_pick_ts - local_queue.front().at).count();
       const auto lagMs = q_wait_us / 1000;
       if (lagMs >= 50) {
         BOOST_LOG(info) << "[VIPLE-INPUT-QUEUE-LAG] oldest input waited " << lagMs << " ms in task_pool queue (batch of "
@@ -2465,15 +2575,23 @@ namespace input {
     // Process all events we managed to grab
     while (!local_queue.empty()) {
       // Pop off the first entry, which we will send
-      std::vector<uint8_t> entry = std::move(local_queue.front());
-      PNV_INPUT_HEADER payload = (PNV_INPUT_HEADER) entry.data();
+      auto entry = std::move(local_queue.front());
       local_queue.pop_front();
+
+      if (entry.data.empty()) {
+        release_lost_now(input);  // §INPUT-RECONNECT-RELEASE：標記之前的都處理完了，之後的是新連線的
+        continue;
+      }
+      PNV_INPUT_HEADER payload = (PNV_INPUT_HEADER) entry.data.data();
 
       // Try to batch with remaining items on the local queue
       auto i = local_queue.begin();
       while (i != local_queue.end()) {
         auto &batchable_entry = *i;  // §REVIEW-1111：原本每比一次就複製一份封包
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+        if (batchable_entry.data.empty()) {
+          break;  // 重連標記：後面的屬於新連線，不可併到前面來
+        }
+        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -2481,12 +2599,15 @@ namespace input {
           break;
         } else if (batch_result == batch_result_e::batched) {
           // Erase this entry since it was batched
+          entry.via = batchable_entry.via;  // 併完的內容是後到的那一則，來源也跟著它
           i = local_queue.erase(i);
         } else {
           // We couldn't batch this entry, but try to batch later entries.
           i++;
         }
       }
+
+      input->current_via = entry.via;
 
       // Print the final input packet
       input::print((void *) payload);
@@ -2618,8 +2739,9 @@ namespace input {
    * @brief Called on the control stream thread to queue an input message.
    * @param input The input context pointer.
    * @param input_data The input message.
+   * @param via_fallback 控制連線不通、改從備援（QUIC 的輸入 flow）來的。
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, bool via_fallback) {
     // §REVIEW-1111：後面依 magic 直接把緩衝區當成各種封包結構來讀（批次合併還會寫），卻沒有對過實際長度。
     // 空的或不到一個標頭的丟掉（空 vector 的 data() 是空指標，解參考就整個服務結束）；比最大的結構短的補零到
     // k_min_input_packet——不拒收，舊 client 送的較短封包照樣能用，只是讀不到別人的記憶體。
@@ -2646,8 +2768,18 @@ namespace input {
         }
         return;
       }
-      input->input_queue.push_back(std::move(input_data));
-      input->input_queue_ts.push_back(std::chrono::steady_clock::now());
+      input->input_queue.push_back({std::move(input_data), std::chrono::steady_clock::now(),
+                                    via_fallback ? held_inputs::path_e::fallback : held_inputs::path_e::control});
+    }
+    task_pool.push(passthrough_next_message, input);
+  }
+
+  void release_lost_inputs(std::shared_ptr<input_t> &input) {
+    {
+      // 標記排進同一條佇列：client 重連後會把斷線期間沒送出去的輸入補送過來（例如剛按下的 D），要先放開舊的、再處理那些。
+      // 另外排一個工作做不到這個順序——輸入執行緒一次會把佇列裡的全部取走。佇列滿了也要收這一筆
+      std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      input->input_queue.push_back({{}, std::chrono::steady_clock::now(), held_inputs::path_e::control});
     }
     task_pool.push(passthrough_next_message, input);
   }

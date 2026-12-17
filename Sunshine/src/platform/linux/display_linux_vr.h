@@ -40,7 +40,8 @@ namespace platf::linux_vr {
   bool encoder_supports_intra_refresh();
 
   /// §VR-DUAL-TILES（開發用）：測試開關檔 dual-test.conf 有 assume_dual_tiles = 1 時回 true＝協商時把 client 當成懂
-  /// 「一卡一眼＋分塊」（舊 client 畫不對，只用來在主機端驗證編碼與 log；同 force = 1 的用途）
+  /// 這一場的分塊：一卡一眼＋分塊，或單卡分塊（§VR-SINGLE-TILES）。舊 client 與模擬頭盔畫不對，只用來在主機端驗證編碼與 log
+  /// （同 force = 1 的用途）
   bool dual_test_assume_tiles();
 
   /// 開發用：測試開關檔 dual-test.conf 的 `layer_extra = KEY=VALUE;KEY=VALUE`，換成每行一筆、接在這一場下發給雙卡 layer 的

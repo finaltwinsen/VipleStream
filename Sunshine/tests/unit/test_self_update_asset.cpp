@@ -16,6 +16,7 @@
 namespace {
   const std::string kVer = "2.0.400";
   const std::string kWinNew = "VipleStream-Server-2.0.400-windows-x64.zip";
+  // §RELEASE-NAMES：2.0.417 以前的舊短檔名，2.1.28 起不再從 release 名單選它
   const std::string kWinOld = "VipleStream-Server-2.0.400.zip";
   const std::string kDeb = "VipleStream-Server-2.0.400-linux-x64.deb";
 
@@ -47,21 +48,17 @@ namespace {
   };
 }  // namespace
 
-TEST(ServerAssetName, PreferredAndLegacy) {
+TEST(ServerAssetName, Preferred) {
   EXPECT_EQ(self_update::preferred_server_asset_name(true, kVer), kWinNew);
-  EXPECT_EQ(self_update::legacy_server_asset_name(true, kVer), kWinOld);
   EXPECT_EQ(self_update::preferred_server_asset_name(false, kVer), kDeb);
-  EXPECT_TRUE(self_update::legacy_server_asset_name(false, kVer).empty());
   EXPECT_EQ(self_update::server_asset_download_url(kVer, kWinNew),
             "https://github.com/finaltwinsen/VipleStream/releases/download/v2.0.400/" + kWinNew);
-  EXPECT_EQ(self_update::server_asset_download_url(kVer, kWinOld),
-            "https://github.com/finaltwinsen/VipleStream/releases/download/v2.0.400/" + kWinOld);
   EXPECT_EQ(self_update::server_asset_download_url(kVer, kDeb),
             "https://github.com/finaltwinsen/VipleStream/releases/download/v2.0.400/" + kDeb);
 }
 
-TEST(ServerAssetName, WindowsOnlyOld) {
-  EXPECT_EQ(self_update::choose_server_asset_name(true, kVer, {kWinOld}), kWinOld);
+TEST(ServerAssetName, WindowsLegacyNameIsNotAccepted) {
+  EXPECT_TRUE(self_update::choose_server_asset_name(true, kVer, {kWinOld}).empty());
 }
 
 TEST(ServerAssetName, WindowsOnlyNew) {
@@ -97,7 +94,7 @@ TEST(ServerAssetName, EmptyList) {
 
 TEST(ServerAssetName, WindowsIgnoresDeb) {
   EXPECT_TRUE(self_update::choose_server_asset_name(true, kVer, {kDeb}).empty());
-  EXPECT_EQ(self_update::choose_server_asset_name(true, kVer, {kDeb, kWinOld}), kWinOld);
+  EXPECT_EQ(self_update::choose_server_asset_name(true, kVer, {kDeb, kWinNew}), kWinNew);
 }
 
 TEST(ServerAssetName, LinuxOnlyDeb) {

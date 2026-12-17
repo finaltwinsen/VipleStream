@@ -7,6 +7,8 @@
 //   - 音訊解碼執行緒：解碼後經 libswresample 轉成 48 kHz 立體聲 float，放進環狀緩衝；SDL 的音訊回呼從那裡拿。
 //   - 影音時鐘：有聲音時以聲音為準——回呼每次拿資料時記下「這一批的第一個樣本何時會被聽到、它是影片的第幾秒」；
 //     沒有聲音時以 steady 時鐘為準。開頭與每次 seek 之後，聲音等到第一張影像解出來才開始（不然開頭的影像全都晚了）。
+//   - §VR-PLAYER-BUF：來源來得比播放慢時，停下來存夠了再繼續（playerbuffer.h）。呈現端每一圈呼叫 pumpBuffering()，
+//     用 bufferStatus() 把進度與兩個速率顯示出來。
 //
 // 序號（serial）：每次 seek 加一。佇列裡的封包與幀都帶序號，舊序號的東西一律丟掉（做法同 ffplay）。
 //
@@ -25,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "playerbuffer.h"  // §VR-PLAYER-BUF
 #include "playerformat.h"
 
 struct AVFormatContext;
@@ -54,6 +57,13 @@ struct MediaOptions {
     // V3：host 的媒體端點用配對憑證（client 端 TLS 憑證與私鑰檔）
     std::string tlsCertFile;
     std::string tlsKeyFile;
+    // §VR-PLAYER-PIN：上面那個端點用這些驗主機——配對時存下來的主機憑證（PEM 檔）與憑證上的名稱，照順序試，第一組驗得過的
+    // 用到底。空＝不驗（主機換過自己的憑證而 FFmpeg 驗不了，見 certscope.h 的 planPins）
+    struct TlsPin {
+        std::string caFile;
+        std::string verifyHost;
+    };
+    std::vector<TlsPin> tlsPins;
     // §HOST-ASLEEP：host 分享的檔案讀到一半連不上（可能睡著了）時呼叫，送喚醒封包。回傳 true＝送了，重試久一點。
     // 空＝沒辦法喚醒。從讀取執行緒呼叫，不可卡住
     std::function<bool()> wakeHost;
@@ -96,6 +106,9 @@ public:
         double bufferedSec = 0.0;    // 讀取領先播放位置多少秒（取樣時）
         int frameQueue = 0;          // 取樣時的幀佇列長度
         float clockErrMaxMs = 0.0f;  // 聲音回呼量到的時刻和平滑後的時鐘差最多多少（大＝音訊回呼抖動大）
+        uint32_t holds = 0;          // §VR-PLAYER-BUF：停下來存了幾次、一共多久（續播時才算進來）
+        double holdSec = 0.0;
+        double needMbps = 0.0;       // 影片需要的速率（取樣時；0＝不知道）
     };
 
     MediaPipeline();
@@ -131,6 +144,13 @@ public:
     int serial() const { return m_Serial.load(std::memory_order_acquire); }
     // 沒有聲音的片：呈現端發現自己落後太多（例如網路卡住後）就把時鐘對齊到這一張
     void rebaseVideoClock(double pts, uint64_t steadyNs);
+    // §VR-PLAYER-BUF：決定現在要不要停下來存、存夠了沒有。每一圈呼叫一次（暫停中也要）
+    void pumpBuffering();
+    const playerbuffer::Status& bufferStatus() const { return m_Gate.status(); }
+    // 另一條連線也在用同一條線路（開片時抓畫面判斷格式）：收到的速率只有一部分
+    void setLinkShared(bool shared);
+    // 佇列裡有幾秒影像（任何執行緒；封包沒有寫長度的檔是 0）
+    double queuedVideoSec() const;
 
     // ── 控制 ──
     void setPaused(bool paused);
@@ -143,6 +163,8 @@ public:
     bool finished() const;
     // 讀取／解碼發生無法繼續的錯誤（空＝沒有）
     std::string fatalError() const;
+    // 上面那個錯誤是連線斷了太久（介面用使用者的語言說明）
+    bool connectionLost() const { return m_ConnectionLost.load(std::memory_order_acquire); }
 
     Stats takeStats();
 
@@ -155,6 +177,7 @@ private:
         AVPacket* pkt = nullptr;  // nullptr＝這一條結束（EOF）
         int serial = 0;
         bool flush = false;       // seek 之後的第一個：解碼器要先 flush
+        double durSec = 0.0;
     };
     struct PacketQueue {
         std::deque<PacketItem> q;
@@ -178,7 +201,10 @@ private:
     static void sdlAudioCallback(void* userdata, uint8_t* stream, int len);
     void audioCallback(float* out, int samples);
     void pushPacket(PacketQueue& pq, AVPacket* pkt, int serial, double durSec);
-    bool popPacket(PacketQueue& pq, PacketItem* out, std::condition_variable& cv);
+    enum class Pop { Item, Timeout, Abort };
+    // timeoutMs＞0：等這麼久還沒有封包就回 Timeout（這一條已經讀完了就照樣一直等）
+    Pop popPacket(PacketQueue& pq, PacketItem* out, std::condition_variable& cv, int timeoutMs = 0);
+    void resetReadMarksLocked();  // m_PktMutex
     void doSeek(double sec, int serial);
     void openStartGateIfReady();
     static int interruptCb(void* opaque);
@@ -213,12 +239,31 @@ private:
     int m_SeekSerial = 0;
     bool m_DemuxEof = false;
 
+    // §VR-PLAYER-BUF：讀到哪裡（影片時間，秒；NaN＝這個序號還沒讀到）與兩個速率。都在 m_PktMutex 之下
+    bool m_DemuxFull = false;              // 佇列滿了，demux 停著
+    double m_QueueLimitSec = playerbuffer::kQueueSec;
+    playerbuffer::RateMeter m_Rate;
+    double m_VideoFirstSec = playerbuffer::kUnknown;  // 第一包影像
+    double m_VideoEndSec = playerbuffer::kUnknown;    // 影像讀到這裡（解碼時間：在它之前的都解得出來）
+    double m_AudioEndSec = playerbuffer::kUnknown;
+    double m_VideoJumpFrom = playerbuffer::kUnknown;  // 影像的時間戳最近一次往前大跳（playerbuffer::kJumpSec 以上）
+    double m_VideoJumpTo = playerbuffer::kUnknown;
+    bool m_VideoDone = false;              // 這一條已經讀完（送過 EOF）
+    bool m_AudioDone = false;
+    bool m_Network = false;                // 來源是網址（open() 之後不變）
+    playerbuffer::Gate m_Gate;             // 只在呈現端執行緒
+    int m_HoldSerial = 0;                  // 只在呈現端執行緒：停下來的是哪個序號
+    bool m_LinkShared = false;             // 只在呈現端執行緒
+    uint64_t m_LinkSharedEndNs = 0;        // 只在呈現端執行緒：分享到什麼時候為止（0＝沒有分享過）
+    std::atomic<bool> m_Hold{false};       // 停下來存：聲音不放、時鐘不走（在 m_AudioMutex 之下改）
+
     // 幀佇列
     mutable std::mutex m_FrameMutex;
     std::condition_variable m_FrameCv;     // 有幀（呈現端等）
     std::condition_variable m_FrameSpaceCv;// 有空間（解碼端等）
     std::deque<FrameItem> m_Frames;
     bool m_VideoEof = false;               // 這個序號的影像已經全部解完
+    double m_DecodedEndSec = playerbuffer::kUnknown;  // §VR-PLAYER-BUF：這個序號最後解出來的那一張放到第幾秒
     double m_DropBefore = -1.0;            // seek 之後，比這個早的幀丟掉（精準 seek）
     int m_DropSerial = -1;
 
@@ -248,6 +293,7 @@ private:
     mutable std::mutex m_StatsMutex;
     Stats m_Stats;
     std::string m_Fatal;
+    std::atomic<bool> m_ConnectionLost{false};  // 在 m_Fatal 之前設
 
     std::thread m_DemuxThread, m_VideoThread, m_AudioThread;
     bool m_Opened = false;

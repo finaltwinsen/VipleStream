@@ -23,7 +23,12 @@
 #include <string>
 #include <vector>
 
+#include "xfer_as_user.h"
+
 namespace file_transfer {
+
+  /// §XFER-AS-USER（R002）：from_client 的目標資料夾是誰的（權杖只有 Windows 服務會有；關閉由 shared_ptr 負責）
+  using folder_owner_t = xfer_as_user::owner_t<std::shared_ptr<void>>;
 
   /**
    * Server → client 命令種類，序列化成 JSON 由 client 長輪詢拉取。
@@ -78,6 +83,9 @@ namespace file_transfer {
     bool pick_bound = false;   ///< 已依 client 給的檔名決定 local_path
     bool pick_acked = false;   ///< client 回報「選檔視窗已開」（kind=picking）；舊 client 不會送
     std::string client_uuid;   ///< 排命令的對象；pick 模式只接受同一台 client 的 blob
+    /// §XFER-AS-USER：決定目標時記下，之後開檔、刪檔都用同一個，傳到一半換人登入也不會拿別人的身分去動這個檔。
+    /// 收尾（finalize／cancel／abort_all）時放掉權杖；還在寫的那一條連線手上有快照的那一份
+    folder_owner_t owner;
 
     // file_transfer 的 transfer 物件透過 shared_ptr 共享，需要可 move/copy 的
     // 持有者；atomic<bool> 不可 copy，所以這個 ctor 套清單明列。
@@ -107,6 +115,7 @@ namespace file_transfer {
     bool pick_mode;            ///< §XFER-PICK
     bool pick_bound;           ///< §XFER-PICK
     std::string client_uuid;   ///< §XFER-PICK
+    folder_owner_t owner;      ///< §XFER-AS-USER
   };
 
   /// §XFER-PICK：bind_pick_target 的結果
@@ -117,6 +126,7 @@ namespace file_transfer {
     wrong_client,    ///< 不是排命令的那台 client
     not_pending,     ///< 已取消／已結束
     bad_filename,    ///< 檔名不合法（空、含路徑、保留字元）
+    no_folder,       ///< §XFER-AS-USER：找不到下載資料夾，或沒辦法用它主人的身分存取
   };
 
   /**
@@ -185,8 +195,20 @@ namespace file_transfer {
 
     /**
      * Client 推檔（POST /transfer/blob/<token>）— 開啟 ofstream 接收。
+     * §XFER-AS-USER：用目標資料夾主人的身分建一個新檔（不截斷既有的）。開好之後的寫入不必再換身分。
      */
     bool open_for_receive(const std::string &token, std::ofstream &out_stream);
+
+    /**
+     * §XFER-AS-USER：刪掉寫到一半的目標檔（取消、太大、寫入失敗、長度不符）。呼叫端要先關掉串流。
+     * 一律從這裡刪：服務用自己的身分照路徑刪的話，資料夾中途被換成連結時會刪到別處的同名檔。
+     */
+    static void discard_received(const transfer_snapshot &t);
+
+    /**
+     * 目標資料夾所在磁碟的剩餘空間（位元組），用資料夾主人的身分查。查不到回 nullopt。
+     */
+    static std::optional<std::uint64_t> receive_space(const transfer_snapshot &t);
 
     /**
      * Chunk 進度回報；達 5% 或 done 時 atomically update bytes_done。
@@ -233,7 +255,7 @@ namespace file_transfer {
 
     /**
      * 回傳 server 端 Downloads 路徑（Windows: %USERPROFILE%\Downloads；
-     * Linux: $XDG_DOWNLOAD_DIR or ~/Downloads）。建立必要時用。
+     * Linux: $XDG_DOWNLOAD_DIR or ~/Downloads）。只查位置、不建立；找不到回空路徑。
      */
     static std::filesystem::path downloads_dir();
 

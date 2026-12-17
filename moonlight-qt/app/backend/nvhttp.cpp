@@ -673,8 +673,8 @@ NvHTTP::openConnection(QUrl baseUrl,
     }
     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
         // §REVIEW-1215 R047：不修——請求網址照舊連 query 一起寫：驗測要靠它看 /launch、/resume 帶了哪些參數；
-        // 帶帳號或路徑的請求由呼叫端改用 NVLL_ERROR 不印。注意 LogRedactor 沒有遮 rikey（單場的輸入加密金鑰）的規則，
-        // 它會跟著 log 上傳；要擋應該在遮罩加規則，不是把整段 query 拿掉。
+        // 帶帳號或路徑的請求由呼叫端改用 NVLL_ERROR 不印。裡面的金鑰欄位（rikey、rikeyid 與 /pair 的握手資料）上傳前由
+        // LogRedactor 換掉（§LOG-KEYFIELD）；網址要是多帶新的機密欄位，那份清單要跟著加。
         qInfo() << "Executing request:" << url.toString();
     }
     loop.exec(QEventLoop::ExcludeUserInputEvents);

@@ -3,6 +3,7 @@
 #include "playerpanel.h"
 
 #include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -100,11 +101,13 @@ QImage PlayerPanel::render(const State& s)
         status = QStringLiteral("  (ended)");
     }
     else if (s.buffering) {
-        status = QStringLiteral("  (buffering…)");
+        status = s.bufferText.isEmpty() ? QStringLiteral("  (buffering…)") : QStringLiteral("  (%1)").arg(s.bufferText);
     }
-    const QRect timeRect(kW - kMargin - 360, 10, 360, 36);
+    // 平常留 360；進度的文字翻譯後可能比較長，讓它把片名往左擠
+    const int timeW = std::clamp(p.fontMetrics().horizontalAdvance(time + status) + 8, 360, 640);
+    const QRect timeRect(kW - kMargin - timeW, 10, timeW, 36);
     p.drawText(timeRect, Qt::AlignRight | Qt::AlignVCenter, time + status);
-    const QRect titleRect(kMargin, 10, kW - 2 * kMargin - 380, 36);
+    const QRect titleRect(kMargin, 10, kW - 2 * kMargin - timeW - 20, 36);
     p.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
                p.fontMetrics().elidedText(s.title, Qt::ElideMiddle, titleRect.width()));
 
@@ -201,6 +204,82 @@ QImage PlayerPanel::renderSubtitle(const QString& text, int w, int h)
     p.drawRoundedRect(QRectF(box), 10, 10);
     p.setPen(QColor(255, 255, 255));
     p.drawText(area, Qt::AlignHCenter | Qt::AlignBottom | Qt::TextWordWrap, shown);
+    p.end();
+    return img;
+}
+
+QImage PlayerPanel::renderNotice(const QString& text, const QString& label, double progress, int w, int h)
+{
+    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    if (text.isEmpty() && label.isEmpty()) {
+        return img;
+    }
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    constexpr int kPad = 20;
+    constexpr int kLabelPx = 28;
+    constexpr int kNoticeBarH = 12;
+    const int rowH = label.isEmpty() && progress < 0.0 ? 0 : kLabelPx + 10;  // 下面那一排：進度條＋百分比
+    const int maxTextW = w - 40 - 2 * kPad;
+    const int maxTextH = h - 2 * kPad - rowH - (rowH > 0 ? 10 : 0);
+    QFont f = p.font();
+    f.setBold(true);
+    QRect br;
+    if (!text.isEmpty()) {
+        // 先試一行（字級 38～30），放不下才換行（36 起往下縮）
+        auto fit = [&](int from, int to, int flags) {
+            for (int px = from; px >= to; px -= 2) {
+                f.setPixelSize(px);
+                p.setFont(f);
+                br = p.boundingRect(QRect(0, 0, maxTextW, 1000), Qt::AlignHCenter | flags, text);
+                if (br.width() <= maxTextW && br.height() <= maxTextH) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!fit(38, 30, Qt::TextSingleLine)) {
+            fit(36, 24, Qt::TextWordWrap);
+        }
+    }
+    const int textH = std::min(br.height(), maxTextH);
+    QFont lf = f;
+    lf.setPixelSize(kLabelPx);
+    const int labelW = label.isEmpty() ? 0 : QFontMetrics(lf, &img).horizontalAdvance(label) + 8;
+    const int barW = progress >= 0.0 ? 420 : 0;
+    const int rowW = barW + (barW > 0 && labelW > 0 ? 20 : 0) + labelW;
+    const int boxW = std::min(w, std::max(br.width(), rowW) + 2 * kPad);
+    const int boxH = std::min(h, textH + (textH > 0 && rowH > 0 ? 10 : 0) + rowH + 2 * kPad);
+    const QRect box((w - boxW) / 2, h - boxH, boxW, boxH);  // 跟字幕一樣靠下
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 190));
+    p.drawRoundedRect(QRectF(box), 14, 14);
+    if (textH > 0) {
+        p.setPen(QColor(255, 214, 102));
+        p.setFont(f);
+        p.drawText(QRect((w - maxTextW) / 2, box.top() + kPad, maxTextW, textH), Qt::AlignCenter | Qt::TextWordWrap, text);
+    }
+    if (rowH > 0) {
+        const int y = box.bottom() - kPad - rowH + 1;
+        int x = (w - rowW) / 2;
+        if (barW > 0) {
+            const QRectF bar(x, y + (rowH - kNoticeBarH) / 2.0, barW, kNoticeBarH);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(90, 90, 100));
+            p.drawRoundedRect(bar, kNoticeBarH / 2.0, kNoticeBarH / 2.0);
+            const double fill = bar.width() * std::clamp(progress, 0.0, 1.0);
+            if (fill >= kNoticeBarH) {
+                p.setBrush(QColor(60, 150, 255));
+                p.drawRoundedRect(QRectF(bar.x(), bar.y(), fill, bar.height()), kNoticeBarH / 2.0, kNoticeBarH / 2.0);
+            }
+            x += barW + 20;
+        }
+        p.setPen(QColor(240, 240, 240));
+        p.setFont(lf);
+        p.drawText(QRect(x, y, labelW, rowH), Qt::AlignLeft | Qt::AlignVCenter, label);
+    }
     p.end();
     return img;
 }

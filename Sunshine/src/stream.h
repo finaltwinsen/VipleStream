@@ -37,6 +37,11 @@ namespace stream {
 
     bool autoAdjustBitrate = true;
 
+    // §RELAY-WS-RATE：client 說它到 relay 的那一段走 WebSocket。這時 monitor.bitrate 是使用者真正要的碼率（上限），
+    // relayStartKbps 是起跑值（都已經扣掉 FEC、聲音與其他流量）
+    bool clientRelayWs = false;
+    int relayStartKbps = 0;
+
     std::optional<int> gcmap;
   };
 

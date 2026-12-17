@@ -183,6 +183,7 @@ public:
     }
 
     // §REVIEW-1104：ComputerManager 沒有 parent，直接 exit 會在 DelayedFlushThread 寫入 QSettings 前結束
+    // 這時背景可能還有加入電腦的工作在跑（§CM-TASK-GATE）：manager 解構時會把它們擋在外面，不必在這裡等
     void exitAfterFlush(int code)
     {
         ComputerManager* manager = m_ComputerManager;

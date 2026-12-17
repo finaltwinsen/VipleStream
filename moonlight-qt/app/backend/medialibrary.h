@@ -55,8 +55,11 @@ public:
     // §REVIEW-1118B：播放器只對「這個 App 自己連過的已配對電腦」出示配對用的用戶端憑證。
     // 網頁或使用者給的網址只要路徑長得像 /viple/media/file 就附憑證的話，任何網站都拿得到這張憑證。
     // 這裡記下已配對電腦的 https 端點（主機:埠，存在設定裡，播放子行程也讀得到）；播放器照這份清單決定。
-    static void rememberCertEndpoint(const QUrl& httpsBase);
+    // §VR-PLAYER-PIN：連同那時候用的主機憑證一起記
+    static void rememberCertEndpoint(const QUrl& httpsBase, const QSslCertificate& serverCert);
     static bool isCertEndpoint(const QUrl& url);
+    // §VR-PLAYER-PIN：播放器拿來驗這個端點的主機憑證，最可靠的排前面。空＝這台電腦不在清單裡、也沒有記錄（不可以連）
+    static QList<QSslCertificate> hostCertificates(const QUrl& url);
     // §VR-PLAYER-THUMB：主機分享檔案的縮圖 id（image://vthumb/<這個>，見 videothumbs.h）；主機找不到回空字串
     // stamp＝清單給的「大小_修改時間」（主機上同名檔案換掉之後換新縮圖）
     Q_INVOKABLE QString hostThumbId(ComputerManager* cm, const QString& host, int root, const QString& path, const QString& stamp) const;

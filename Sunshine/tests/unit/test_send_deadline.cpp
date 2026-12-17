@@ -71,19 +71,29 @@ TEST(SendDeadline, FrameBudgetValues) {
 
 // ── frame_budget_t ────────────────────────────────────────────────────────
 
-// 不限期（VR）：期限一律 forever、cut 無效
-TEST(SendDeadline, UnlimitedBudgetNeverExpires) {
-  sd::frame_budget_t b(100ms, false);
-  b.note(10s);
-  EXPECT_EQ(b.deadline(t0), sd::k_forever);
-  b.cut();
-  EXPECT_FALSE(b.is_cut());
-  EXPECT_FALSE(b.limited());
+// §VR-SEND-DEADLINE（R022）的重現：出口整段塞住，影像執行緒處理一張 VR 幀要多久。
+// 原本 VR 不限期（每一批都等到送得出去為止），塞多久就卡多久，所有場次都跟著停；現在每一種 VR 更新率最多 100 ms
+TEST(SendDeadline, ReproVrFrameOnBlockedEgressIsBounded) {
+  for (const int hz : {72, 90, 120, 144}) {
+    sd::frame_budget_t b(sd::frame_budget(hz));
+    auto now = t0;
+    int batches = 0;
+    // 每一批都塞滿緩衝、等到期限（平台函式回 timed_out）；一張 VR 幀大約 8 批
+    for (; batches < 8 && !b.is_cut(); ++batches) {
+      const auto until = b.deadline(now);
+      ASSERT_NE(until, sd::k_forever) << hz << " Hz";
+      b.note(until - now);
+      now = until;
+      b.cut();
+    }
+    EXPECT_EQ(batches, 1) << hz << " Hz：第一批到期限之後，剩下的不再送";
+    EXPECT_EQ(now - t0, 100ms) << hz << " Hz";
+  }
 }
 
 // 每次送出的期限＝現在＋剩下的預算；用完之後只送一次不等
 TEST(SendDeadline, BudgetIsSharedAcrossBatches) {
-  sd::frame_budget_t b(100ms, true);
+  sd::frame_budget_t b(100ms);
   EXPECT_EQ(b.deadline(t0), t0 + 100ms);
   b.note(30ms);
   EXPECT_EQ(b.deadline(t0 + 50ms), t0 + 50ms + 70ms);
@@ -96,7 +106,7 @@ TEST(SendDeadline, BudgetIsSharedAcrossBatches) {
 
 // 正常負載：每批等待是 0（送出緩衝沒滿），整幀不會用掉預算
 TEST(SendDeadline, NormalLoadNeverCuts) {
-  sd::frame_budget_t b(sd::frame_budget(120), true);
+  sd::frame_budget_t b(sd::frame_budget(120));
   for (int i = 0; i < 64; ++i) {
     b.note(50us);  // 一批交給系統的正常耗時
   }
@@ -107,7 +117,7 @@ TEST(SendDeadline, NormalLoadNeverCuts) {
 
 // 時間倒退（負的耗時）當 0；cut 之後保持
 TEST(SendDeadline, NegativeDurationIgnoredAndCutSticks) {
-  sd::frame_budget_t b(100ms, true);
+  sd::frame_budget_t b(100ms);
   b.note(-50ms);
   EXPECT_EQ(b.used_ms(), 0);
   b.cut();

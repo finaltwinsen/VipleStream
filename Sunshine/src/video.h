@@ -72,8 +72,9 @@ namespace video {
     /// §LINUX-VDISP（2026-12-07）：true＝client 串流場次的擷取（RTSP 建立的設定），false＝編碼器探測。
     /// Linux 的虛擬螢幕只為串流場次建立，探測不建（免得每次 /launch 探測都把實體螢幕關一下）。
     bool streamCapture = false;
-    /// §VR-DUAL-TILES（2026-12-07）：一卡一眼＋注視點分塊（vr/vr_dual_tiles.h）。vrTileW＞0 時每眼那段位元流是
-    /// vrTileW×(2·vrTileH)：上半全視野、下半注視點（算圖影像 vrTileRenderW×vrTileRenderH 裡的原生裁切）。
+    /// 注視點分塊由 CUDA 編碼器自己裁切（vr/vr_dual_tiles.h；只有 display_linux_vr.cpp 讀）。vrTileW＞0 時：
+    /// §VR-DUAL-TILES（2026-12-07）一卡一眼，每眼那段位元流是 vrTileW×(2·vrTileH)；§VR-SINGLE-TILES（2026-12-17）單卡，
+    /// 編碼影像是 (2·vrTileW)×(2·vrTileH)。上排全視野、下排注視點（每眼算圖影像 vrTileRenderW×vrTileRenderH 裡的原生裁切）。
     /// vrTileGaze：注視點那塊跟著視線移（協商到 gazeFovea）；vrFovTan：兩眼的視角 tan（OpenXR 慣例 left 負、right 正、up 正、down 負）
     int vrTileW = 0;
     int vrTileH = 0;
@@ -81,6 +82,10 @@ namespace video {
     int vrTileRenderH = 0;
     bool vrTileGaze = false;
     float vrFovTan[2][4] = {};
+    /// §RELAY-WS-RATE：＞0＝這一場從這個碼率起跑，bitrate 是之後可能爬到的上限（stream.cpp 另外發 bitrate_change）。
+    /// NVENC 照 bitrate 建立：level／tier 釘在建立時的碼率，照起跑值建的話之後升不上去。其他編碼器照起跑值建立：
+    /// 它們不一定能就地改碼率，照上限建等於開場就用全速塞爆那條 WebSocket
+    int startKbps = 0;
   };
 
   /**
@@ -441,6 +446,9 @@ namespace video {
   extern int active_hevc_mode;
   /// §VR-10BIT：目前選用的編碼器在最近一次探測裡通過了 HEVC 10-bit（VR 探測測的是 display_vr 來源的 10-bit SDR）
   bool hevc_10bit_supported();
+
+  /// §RELAY-WS-RATE：目前的編碼器改碼率要整個重建（QuickSync，見 qsv_rebuild_policy.h）
+  bool bitrate_change_rebuilds_encoder();
   extern int active_av1_mode;
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1

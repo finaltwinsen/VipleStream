@@ -1,5 +1,6 @@
 // VipleStream 2.0 §VR-PLAYER（V3）／§REVIEW-1118B：配對憑證只給影像來源那一個端點（streaming/player/certscope.h）。
 // mediapipeline.cpp 開每一條輸入之前用 sameEndpoint(這一條的網址, 影像來源) 決定要不要出示憑證；這裡驗那個判斷。
+// §VR-PLAYER-PIN：planPins 從存下來的主機憑證決定怎麼驗主機（實際連線的測試在 tests/player_pin/）。
 // 只用標頭，不連 FFmpeg。建置與執行：bash build.sh（結束碼＝失敗數）。
 // 網址裡的主機一律用文件保留的名稱與位址（example.com、192.0.2.0/24、2001:db8::/32）。
 #include "streaming/player/certscope.h"
@@ -88,12 +89,80 @@ void testSame()
     CHECK(!sameEndpoint("file:///a.mkv", "file:///a.mkv"));
 }
 
+// ── §VR-PLAYER-PIN ──
+
+playercert::HostCert hostCert(const char* pem, const char* cn)
+{
+    playercert::HostCert c;
+    c.pem = pem;
+    c.commonNames = {cn};
+    c.selfSigned = true;
+    return c;
+}
+
+const char* const kHostName = "Sunshine Gamestream Host";  // 主機自己產生的憑證都是這個 CN（Sunshine/src/httpcommon.cpp）
+
+void testPin()
+{
+    using playercert::planPins;
+    // 一般的主機
+    playercert::PinPlan p = planPins({hostCert("CERT-A\n", kHostName)}, false);
+    CHECK(p.pins.size() == 1 && p.pins[0].pem == "CERT-A\n" && p.pins[0].verifyHost == kHostName && p.reason.empty());
+    // 兩台主機：各自一組、維持順序（不可以併成一個檔，見 planPins 的註解）
+    p = planPins({hostCert("CERT-A\n", kHostName), hostCert("CERT-B\n", "other")}, false);
+    CHECK(p.pins.size() == 2 && p.pins[0].pem == "CERT-A\n" && p.pins[1].pem == "CERT-B\n" && p.pins[1].verifyHost == "other");
+    // 重複的只試一次（端點記下的和存檔主機的通常是同一張）
+    p = planPins({hostCert("CERT-A\n", kHostName), hostCert("CERT-A\n", kHostName)}, false);
+    CHECK(p.pins.size() == 1);
+
+    // 沒有憑證
+    p = planPins({}, false);
+    CHECK(p.pins.empty() && p.reason == "no saved certificate");
+    p = planPins({hostCert("", kHostName)}, false);
+    CHECK(p.pins.empty() && !p.reason.empty());
+
+    // 使用者自己換過主機憑證：別人簽發的，看後端收不收
+    playercert::HostCert issued = hostCert("CERT-C\n", "mypc");
+    issued.selfSigned = false;
+    p = planPins({issued}, false);
+    CHECK(p.pins.empty() && p.reason.find("issued by") != std::string::npos);
+    p = planPins({issued}, true);
+    CHECK(p.pins.size() == 1 && p.pins[0].verifyHost == "mypc");
+    p = planPins({issued, hostCert("CERT-A\n", kHostName)}, false);  // 另一張驗得了就照驗
+    CHECK(p.pins.size() == 1 && p.pins[0].pem == "CERT-A\n" && p.reason.empty());
+
+    playercert::HostCert san = hostCert("CERT-D\n", "ignored when there are alternative names");
+    san.dnsNames = {"*.example.com", "192.0.2.10", "pc.example.com"};
+    san.otherAltNames = true;
+    p = planPins({san}, false);
+    CHECK(p.pins.size() == 1 && p.pins[0].verifyHost == "pc.example.com");
+    san.dnsNames = {"*.example.com"};
+    p = planPins({san}, false);
+    CHECK(p.pins.empty() && p.reason.find("no name") != std::string::npos);
+    san.dnsNames.clear();  // 替代名稱只有 IP：CN 不算數
+    CHECK(playercert::verifyNameOf(san).empty());
+
+    playercert::HostCert two = hostCert("CERT-E\n", "one");
+    two.commonNames = {"one", "two"};
+    CHECK(playercert::verifyNameOf(two).empty());
+    for (const char* bad : {"", "192.0.2.10", "2001:db8::1", "2130706433", "0x7f000001", "host*", "tab\tname", "\xE4\xB8\xBB\xE6\xA9\x9F"}) {
+        if (!playercert::verifyNameOf(hostCert("X\n", bad)).empty()) {
+            std::printf("FAIL used as a name: \"%s\"\n", bad);
+            g_Failed++;
+        }
+    }
+    for (const char* ok : {kHostName, "mypc", "pc-1.lan", "10gbe-host", "cafe"}) {
+        CHECK(playercert::verifyNameOf(hostCert("X\n", ok)) == ok);
+    }
+}
+
 }  // namespace
 
 int main()
 {
     testParse();
     testSame();
+    testPin();
     std::printf("cert_scope_test: %d failure(s)\n", g_Failed);
     return g_Failed;
 }

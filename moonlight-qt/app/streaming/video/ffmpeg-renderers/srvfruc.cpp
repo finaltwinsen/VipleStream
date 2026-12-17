@@ -13,6 +13,7 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
     m_Device = device;
     m_Width = width;
     m_Height = height;
+    m_VideoRect = {0.0f, 0.0f, (float)width, (float)height};
 
     QByteArray cs = Path::readDataFile("d3d11_srvfruc_warp.fxc");
     if (cs.isEmpty() || FAILED(m_Device->CreateComputeShader(cs.constData(), cs.size(), nullptr, &m_CS))) {
@@ -194,7 +195,16 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
     cb->sigma = 0.05f;
     // §FLAT-FRUC-SRV-AUTO：mode 2/3＝重複（2＝內插時重複上一張、3＝外推時重複這一張）；
     // 信心不足時不照錯的向量拉畫面，體感比錯位移好（離線 flick 段 VMAF 見設計文件）。
-    cb->mode = m_RepeatMode ? (uint32_t)m_RepeatMode : (m_Mode == Mode::Extrap ? 1u : 0u);
+    cb->mode = m_RepeatMode ? (uint32_t)m_RepeatMode
+                            : (m_Mode == Mode::Extrap ? SrvWarp::kModeExtrap : SrvWarp::kModeInterp);
+    const SrvWarp::Bounds bounds = SrvWarp::sampleBounds(m_VideoRect, (int)m_Width, (int)m_Height);
+    cb->gridOrigin[0] = m_VideoRect.left;
+    cb->gridOrigin[1] = m_VideoRect.top;
+    cb->hasBars = SrvWarp::hasBars(bounds, (int)m_Width, (int)m_Height) ? 1u : 0u;
+    cb->videoBounds[0] = bounds.minX;
+    cb->videoBounds[1] = bounds.minY;
+    cb->videoBounds[2] = bounds.maxX;
+    cb->videoBounds[3] = bounds.maxY;
     ctx->Unmap(m_CB.Get(), 0);
 
     const int slot = m_TsSlot;

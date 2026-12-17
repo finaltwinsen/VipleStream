@@ -11,9 +11,11 @@
 
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #include "ifrucbackend.h"
+#include "srvwarp_layout.h"
 
 class SrvAssistFRUC : public IFRUCBackend {
 public:
@@ -30,9 +32,12 @@ public:
     // cellPxY < 0＝與 cellPxX 相同（離線工具 frucofflined3d11 的貼圖與向量同解析度）。
     // §REVIEW-1203 #4：串流時補幀貼圖與 server 擷取的長寬比可能不同，兩軸要分開換算。
     void setField(const float* xy, int gridW, int gridH, float cellPxX, float cellPxY = -1.0f);
-    /// §FLAT-FRUC-SRV-AUTO：這一張信心不足 → 不照向量位移，直接重複上一張（內插）／這一張（外推）。
-    /// mode：0＝正常、2＝重複上一張、3＝重複這一張（轉場）。
-    void setRepeat(bool repeat) { m_RepeatMode = repeat ? (m_Mode == Mode::Extrap ? 3 : 2) : 0; }
+    // §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍。視窗比例跟串流不同時貼圖上有黑邊，向量網格要從影片的左上角起算，
+    // 取樣也不能跨到黑邊。沒呼叫過＝整張貼圖都是影片（離線工具 frucofflined3d11）。
+    void setVideoRect(const SrvWarp::Rect& rect) { m_VideoRect = rect; }
+    /// §FLAT-FRUC-SRV-AUTO：這一張信心不足 → 不照向量位移，直接重複上一張（內插）／這一張（外推），理由見 SrvWarp::repeatMode()。
+    void setRepeat(bool repeat) { m_RepeatMode = repeat ? (int)SrvWarp::repeatMode(m_Mode == Mode::Extrap) : 0; }
+    // 離線工具用：直接指定 SrvWarp::kModeRepeat*（0＝正常）
     void setRepeatMode(int mode) { m_RepeatMode = mode; }
     int repeatMode() const { return m_RepeatMode; }
 
@@ -89,6 +94,7 @@ private:
     bool m_PendingValid = false;
     bool m_LastHadVectors = false;
     int m_RepeatMode = 0;
+    SrvWarp::Rect m_VideoRect;
 
     static const int TS_RING = 4;
     Microsoft::WRL::ComPtr<ID3D11Query> m_TsDisjoint[TS_RING], m_TsBegin[TS_RING], m_TsEnd[TS_RING];
@@ -96,15 +102,21 @@ private:
     int m_TsSlot = 0;
     double m_LastWarpMs = 0.0;
 
+    // 跟 d3d11_srvfruc_warp.hlsl 的 SrvFrucCB 同順序、同位移（HLSL 的 float2／float4 不可跨 16 位元組邊界）
     struct alignas(16) CB {
         uint32_t size[2];
         uint32_t gridSize[2];
         float t;
         float sigma;
-        float gridCell[2];  // §REVIEW-1203 #4：x、y 分開（HLSL 的 float2 不可跨 16 位元組邊界，所以放在 t、sigma 之後）
+        float gridCell[2];  // §REVIEW-1203 #4：x、y 分開
         uint32_t mode;
+        float gridOrigin[2];  // §FRUC-VIDEO-RECT
+        uint32_t hasBars;
+        float videoBounds[4];
     };
-    static_assert(sizeof(CB) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
+    static_assert(sizeof(CB) == 64, "SrvFrucCB layout must match d3d11_srvfruc_warp.hlsl");
+    static_assert(offsetof(CB, gridOrigin) == 36 && offsetof(CB, videoBounds) == 48,
+                  "SrvFrucCB layout must match d3d11_srvfruc_warp.hlsl");
 
     bool ensureField(int gw, int gh);
 };

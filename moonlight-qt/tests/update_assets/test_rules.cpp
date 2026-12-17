@@ -40,6 +40,7 @@ void beginCase(const char* name)
 }
 
 const char* kWinNew = "VipleStream-Client-2.0.400-windows-x64.zip";
+// §RELEASE-NAMES：2.0.417 以前的舊短檔名，2.1.28 起不再收（kWinOld、kRunOld）
 const char* kWinOld = "VipleStream-Client-2.0.400.zip";
 const char* kAppImage = "VipleStream-Client-2.0.400-linux-x64.AppImage";
 const char* kDebName = "VipleStream-Client-2.0.400-linux-x64.deb";
@@ -156,15 +157,13 @@ void expectNoMatch(const char* caseName, const Platform& platform, const QJsonOb
 }
 
 void expectClassify(const char* caseName, const char* name, const Platform& platform,
-                    AssetAction action, bool canonical)
+                    AssetAction action)
 {
     beginCase(caseName);
-    bool gotCanonical = !canonical;
     QString reason;
     const AssetAction got = classifyAsset(QString::fromLatin1(name), platform,
-                                          QStringLiteral("2.0.400"), &reason, &gotCanonical);
+                                          QStringLiteral("2.0.400"), &reason);
     CHECK(got == action);
-    CHECK(gotCanonical == canonical);
     if (action == AssetAction::Skip) {
         CHECK(!reason.isEmpty());
     }
@@ -185,29 +184,29 @@ int main()
     const Platform quest = makePlatform(Os::Android, QStringLiteral("arm64"),
                                         QStringLiteral("arm64"), Packaging::Plain);
 
-    expectClassify("classify windows canonical", kWinNew, win, AssetAction::AutoInstall, true);
-    expectClassify("classify windows legacy", kWinOld, win, AssetAction::AutoInstall, false);
-    expectClassify("classify appimage", kAppImage, app, AssetAction::AutoInstall, false);
-    expectClassify("classify deb", kDebName, deb, AssetAction::AutoInstall, false);
-    expectClassify("classify arm64 canonical run", kRunNew, arm, AssetAction::NotifyOnly, true);
-    expectClassify("classify arm64 legacy run", kRunOld, arm, AssetAction::NotifyOnly, false);
-    expectClassify("classify arm64 flatpak", kFlatpak, arm, AssetAction::NotifyOnly, false);
-    expectClassify("classify android quest apk", kQuestApk, quest, AssetAction::AutoInstall, false);
+    expectClassify("classify windows zip", kWinNew, win, AssetAction::AutoInstall);
+    expectClassify("classify windows legacy zip is not accepted", kWinOld, win, AssetAction::Skip);
+    expectClassify("classify appimage", kAppImage, app, AssetAction::AutoInstall);
+    expectClassify("classify deb", kDebName, deb, AssetAction::AutoInstall);
+    expectClassify("classify arm64 run", kRunNew, arm, AssetAction::NotifyOnly);
+    expectClassify("classify arm64 legacy run is not accepted", kRunOld, arm, AssetAction::Skip);
+    expectClassify("classify arm64 flatpak", kFlatpak, arm, AssetAction::NotifyOnly);
+    expectClassify("classify android quest apk", kQuestApk, quest, AssetAction::AutoInstall);
 
     for (const char* name : kWinEvil) {
-        expectClassify("classify windows rejects extra segment", name, win, AssetAction::Skip, false);
+        expectClassify("classify windows rejects extra segment", name, win, AssetAction::Skip);
     }
     for (const char* name : kAppEvil) {
-        expectClassify("classify appimage rejects extra segment", name, app, AssetAction::Skip, false);
+        expectClassify("classify appimage rejects extra segment", name, app, AssetAction::Skip);
     }
     for (const char* name : kDebEvil) {
-        expectClassify("classify deb rejects extra segment", name, deb, AssetAction::Skip, false);
+        expectClassify("classify deb rejects extra segment", name, deb, AssetAction::Skip);
     }
     for (const char* name : kRunEvil) {
-        expectClassify("classify arm64 rejects extra segment", name, arm, AssetAction::Skip, false);
+        expectClassify("classify arm64 rejects extra segment", name, arm, AssetAction::Skip);
     }
     for (const char* name : kQuestEvil) {
-        expectClassify("classify android rejects other APKs", name, quest, AssetAction::Skip, false);
+        expectClassify("classify android rejects other APKs", name, quest, AssetAction::Skip);
     }
 
     beginCase("install mode android arm64 installs");
@@ -217,27 +216,26 @@ int main()
                                    QStringLiteral("x86_64"), Packaging::Plain))
           == InstallMode::Unsupported);
 
-    beginCase("classify version mismatch clears canonical");
+    beginCase("classify version mismatch");
     {
-        bool canonical = true;
         QString reason;
         const AssetAction got = classifyAsset(QString::fromLatin1(kWinNew), win,
-                                              QStringLiteral("2.0.401"), &reason, &canonical);
+                                              QStringLiteral("2.0.401"), &reason);
         CHECK(got == AssetAction::Skip);
-        CHECK(canonical == false);
         CHECK(reason.contains(QLatin1String("version")));
     }
 
-    expectClassify("appimage platform skips deb", kDebName, app, AssetAction::Skip, false);
-    expectClassify("deb platform skips appimage", kAppImage, deb, AssetAction::Skip, false);
-    expectClassify("windows skips run", kRunNew, win, AssetAction::Skip, false);
-    expectClassify("arm64 skips windows zip", kWinNew, arm, AssetAction::Skip, false);
+    expectClassify("appimage platform skips deb", kDebName, app, AssetAction::Skip);
+    expectClassify("deb platform skips appimage", kAppImage, deb, AssetAction::Skip);
+    expectClassify("windows skips run", kRunNew, win, AssetAction::Skip);
+    expectClassify("arm64 skips windows zip", kWinNew, arm, AssetAction::Skip);
 
-    expectOk("windows only old", win, releaseOf({kWinOld}), kWinOld, AssetAction::AutoInstall);
-    expectOk("windows only new", win, releaseOf({kWinNew}), kWinNew, AssetAction::AutoInstall);
-    expectOk("windows both, new then old", win, releaseOf({kWinNew, kWinOld}),
+    expectNoMatch("windows only the legacy name", win, releaseOf({kWinOld}));
+    expectOk("windows only its name", win, releaseOf({kWinNew}), kWinNew, AssetAction::AutoInstall);
+    // 2.0.417 那種兩個名字都有的 release：不管順序都選現在的檔名
+    expectOk("windows both names, legacy last", win, releaseOf({kWinNew, kWinOld}),
              kWinNew, AssetAction::AutoInstall);
-    expectOk("windows both, old then new", win, releaseOf({kWinOld, kWinNew}),
+    expectOk("windows both names, legacy first", win, releaseOf({kWinOld, kWinNew}),
              kWinNew, AssetAction::AutoInstall);
     expectOk("windows evil then both", win,
              releaseOf(listed(kWinEvil, sizeof kWinEvil / sizeof kWinEvil[0], {kWinOld, kWinNew})),
@@ -252,9 +250,8 @@ int main()
         expectOk("windows old first, evil middle, new last", win, releaseOf(reversed),
                  kWinNew, AssetAction::AutoInstall);
     }
-    expectOk("windows wrong-version canonical falls through to old", win,
-             releaseOf({"VipleStream-Client-2.0.399-windows-x64.zip", kWinOld}),
-             kWinOld, AssetAction::AutoInstall);
+    expectNoMatch("windows wrong version does not fall through to the legacy name", win,
+                  releaseOf({"VipleStream-Client-2.0.399-windows-x64.zip", kWinOld}));
     expectNoMatch("windows only evil", win,
                   releaseOf(std::vector<const char*>(kWinEvil, kWinEvil + sizeof kWinEvil / sizeof kWinEvil[0])));
     expectNoMatch("windows wrong case only", win,
@@ -280,13 +277,14 @@ int main()
     expectNoMatch("deb does not take appimage or evil", deb,
                   releaseOf(listed(kDebEvil, sizeof kDebEvil / sizeof kDebEvil[0], {kAppImage})));
 
-    expectOk("arm64 only old run", arm, releaseOf({kRunOld, kFlatpak}), kRunOld, AssetAction::NotifyOnly);
-    expectOk("arm64 only new run", arm, releaseOf({kFlatpak, kRunNew}), kRunNew, AssetAction::NotifyOnly);
-    expectOk("arm64 both runs, new then old", arm, releaseOf({kRunNew, kRunOld, kFlatpak}),
+    expectOk("arm64 legacy run is ignored, flatpak is used", arm, releaseOf({kRunOld, kFlatpak}),
+             kFlatpak, AssetAction::NotifyOnly);
+    expectNoMatch("arm64 only the legacy run", arm, releaseOf({kRunOld}));
+    expectOk("arm64 run beats flatpak", arm, releaseOf({kFlatpak, kRunNew}), kRunNew, AssetAction::NotifyOnly);
+    expectOk("arm64 run beats flatpak, run first", arm, releaseOf({kRunNew, kRunOld, kFlatpak}),
              kRunNew, AssetAction::NotifyOnly);
-    expectOk("arm64 both runs, old then new", arm, releaseOf({kFlatpak, kRunOld, kRunNew}),
+    expectOk("arm64 run beats flatpak, run last", arm, releaseOf({kFlatpak, kRunOld, kRunNew}),
              kRunNew, AssetAction::NotifyOnly);
-    expectOk("arm64 run beats flatpak", arm, releaseOf({kFlatpak, kRunOld}), kRunOld, AssetAction::NotifyOnly);
     expectOk("arm64 evil run does not beat flatpak", arm,
              releaseOf(listed(kRunEvil, sizeof kRunEvil / sizeof kRunEvil[0], {kFlatpak})),
              kFlatpak, AssetAction::NotifyOnly);

@@ -3745,10 +3745,9 @@ enet_reconnect_wait:
     //    重連後，有線回來也留在 Wi-Fi，直到下次失效；server 重連時不補送任何
     //    東西（斷線期間切過 HDR，client 的 HDR 狀態會是舊的）；偵測窗口（10 s）
     //    送進 zombie peer 的 reliable 輸入（含 key-up）會遺失。
-    // §REVIEW-1215 SV-R078：不修——上面最後一項（已排進舊 peer、還沒被 ACK 的可靠輸入在 enet_peer_reset 時丟掉，key-up
-    // 掉了 host 上那個鍵就一直按著）成立。client 這邊的修法是重連後補送一輪目前的輸入狀態，會改輸入封包的內容與順序
-    //（host 會收到沒有對應 key-down 的 key-up、重複的手把狀態）；另一個修法是 host 接手舊 peer 時放開所有按鍵，那是
-    // host 的接手流程。兩個都要實際拔線重連、看 host 上按鍵有沒有放開才驗得了
+    // §INPUT-RECONNECT-RELEASE（SV-R078）：上面最後一項由 host 處理——接手重連的控制連線時，放開這一場經舊連線按著的
+    // 鍵、滑鼠鍵與手把（Sunshine/src/held_inputs.h），斷線期間經 QUIC 按下的留著。使用者從頭到尾都按著的鍵也會被放開一次，
+    // 要再按一次才會動：client 還沒有在重連後補送目前按著的狀態
     if (enetReconnectPending) {
         enetReconnecting = 1; // §Q-REMOTE Fix R.3：覆蓋整段重連期
         // 注意：這裡 *** 不 *** 立即把 enetReconnectPending 清零。
