@@ -154,6 +154,8 @@ void FileTransferClient::onWorkerStopping()
     }
     m_ActiveToken.clear();
     m_ActiveTransfer = false;
+    m_ChunkMode = false;  // §XFER-CHUNK：server 端由串流結束的 abort_all 刪暫存檔
+    m_Chunk.reset();
     if (m_Nam) {
         m_Nam->deleteLater();
         m_Nam = nullptr;
@@ -264,8 +266,18 @@ void FileTransferClient::cancelCurrent()
     if (m_ActiveTransferReply) {
         auto *p = m_ActiveTransferReply.data();
         m_ActiveTransferReply.clear();
+        if (m_ChunkMode) {
+            // §XFER-CHUNK：abort() 會同步發 finished，分段的處理函式會把它當成斷線而重試；先斷開
+            p->disconnect(this);
+        }
         p->abort();
         p->deleteLater();
+    }
+    if (m_ChunkMode) {
+        qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload canceled by user token=" << redactToken(token)
+                       << "offset=" << (m_Chunk ? m_Chunk->offset() : 0);
+        m_ChunkMode = false;
+        m_Chunk.reset();
     }
     QJsonObject obj;
     obj["kind"] = QStringLiteral("canceled");
@@ -391,6 +403,8 @@ void FileTransferClient::onPollFinished()
     cmd.token = obj.value("token").toString();
     cmd.filename = obj.value("filename").toString();
     cmd.size = static_cast<quint64>(obj.value("size").toDouble());
+    // §XFER-CHUNK：能力協商。舊 server 不帶這個欄位 → 0＝照舊整檔上傳
+    cmd.chunkSize = ChunkUpload::segmentSizeFromCommand(obj.value("chunk_size").toDouble(0));
     QString typeStr = obj.value("type").toString();
     if (typeStr == "list_dir") cmd.type = CommandType::ListDir;
     else if (typeStr == "download_to_client") cmd.type = CommandType::DownloadToClient;
@@ -742,6 +756,279 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
     });
 }
 
+// ── §XFER-CHUNK：分段上傳（2026-12-18）──────────────────────────────────────
+//
+// server 在 pick_upload 帶 chunk_size 時才走這條（舊 server 照舊整檔 POST /transfer/blob）。
+// 每段一個 POST /transfer/chunk（本體只放這一段，記憶體＝一段）；連線斷了就退避重送這一段，server 已經寫了
+// 一部分時回 409 offset_mismatch＋next，從 next 接著送。全部送完 POST /transfer/chunk/finish，server 核對長度後改名。
+// 進度、取消（cancelCurrent）、串流結束（onWorkerStopping）跟整檔上傳一樣。
+
+void FileTransferClient::startChunkedUpload(const QString &token, const QString &uploadPath,
+                                            const QString &displayName, quint64 segment)
+{
+    QFileInfo uploadInfo(uploadPath);
+    m_ActiveFile = new QFile(uploadPath);
+    if (!m_ActiveFile->open(QIODevice::ReadOnly)) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] chunked upload: open read failed";
+        qCDebug(lcXfer) << "[VIPLE-XFER] chunked upload open path=" << uploadPath;
+        delete m_ActiveFile;
+        m_ActiveFile = nullptr;
+        emit statusChanged(tr("Send failed: %1 (%2)").arg(displayName, QStringLiteral("open_read_failed")));
+        postFailed(token, QStringLiteral("open_read_failed"));
+        return;
+    }
+    const quint64 total = static_cast<quint64>(m_ActiveFile->size());
+    m_ActiveToken = token;
+    m_ActiveTransfer = true;
+    m_ActiveDirection = QStringLiteral("out");
+    m_ActiveTotalBytes = total;
+    m_ActiveBytesDone = 0;
+    m_LastProgressBucket = -1;
+    m_ChunkMode = true;
+    m_Chunk = std::make_unique<ChunkUpload::Plan>(total, segment);
+    m_ChunkName = displayName;
+    m_ChunkTimer.start();
+
+    emit statusChanged(tr("Sending: %1 (0%)").arg(displayName));
+    qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload started token=" << redactToken(token)
+                   << "size=" << total << "seg=" << segment;
+    qCDebug(lcXfer) << "[VIPLE-XFER] chunked upload name=" << displayName;
+    applyChunkStep(m_Chunk->start());
+}
+
+void FileTransferClient::applyChunkStep(const ChunkUpload::Step &step)
+{
+    if (!m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    switch (step.action) {
+    case ChunkUpload::Action::SendNext:
+        sendNextChunk();
+        break;
+    case ChunkUpload::Action::Finish:
+        sendChunkFinish();
+        break;
+    case ChunkUpload::Action::RetryAfter: {
+        qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload retry token=" << redactToken(m_ActiveToken)
+                       << "offset=" << m_Chunk->offset() << "in_ms=" << step.delayMs;
+        // 半關閉的連線不要再用
+        if (m_Nam) {
+            m_Nam->clearAccessCache();
+        }
+        const QString token = m_ActiveToken;
+        const bool finishing = m_Chunk->offset() >= m_Chunk->total() && m_Chunk->segmentsSent() > 0;
+        QTimer::singleShot(step.delayMs, this, [this, token, finishing]() {
+            // 等待期間被取消、串流結束或換了別筆：不做
+            if (!m_Started || !m_ChunkMode || !m_Chunk || m_ActiveToken != token || m_ActiveTransferReply) {
+                return;
+            }
+            if (finishing) {
+                sendChunkFinish();
+            }
+            else {
+                sendNextChunk();
+            }
+        });
+        break;
+    }
+    case ChunkUpload::Action::Fail:
+        // 重試用完或兩邊不同步：server 不知道 client 放棄了，告訴它（它會刪暫存檔；送不到的話閒置 120 秒後自己收）
+        endChunkedUpload(false, QString::fromLatin1(step.reason), true);
+        break;
+    }
+}
+
+void FileTransferClient::sendNextChunk()
+{
+    if (!m_Started || !m_Nam || !m_ChunkMode || !m_Chunk || !m_ActiveFile) {
+        return;
+    }
+    const quint64 offset = m_Chunk->offset();
+    const quint64 length = m_Chunk->nextLength();
+    // 每段都重新讀：記憶體只有一段；重送時也從檔案拿，不必留著上一段
+    if (!m_ActiveFile->seek(static_cast<qint64>(offset))) {
+        endChunkedUpload(false, QStringLiteral("read_failed"), true);
+        return;
+    }
+    const QByteArray data = m_ActiveFile->read(static_cast<qint64>(length));
+    if (static_cast<quint64>(data.size()) != length) {
+        // 檔案在傳輸中被改短了
+        qCWarning(lcXfer) << "[VIPLE-XFER] chunked upload: short read at offset" << offset
+                          << "wanted" << length << "got" << data.size();
+        endChunkedUpload(false, QStringLiteral("read_failed"), true);
+        return;
+    }
+    QString query = QStringLiteral("token=") + m_ActiveToken + QStringLiteral("&offset=") + QString::number(offset);
+    if (offset == 0) {
+        // 第一段決定 host 端的落地檔名（同整檔上傳的 §XFER-PICK）；重送時 server 已決定過會忽略
+        query += QStringLiteral("&filename=") + QString::fromLatin1(QUrl::toPercentEncoding(m_ChunkName)) +
+                 QStringLiteral("&size=") + QString::number(m_Chunk->total());
+    }
+    QNetworkRequest req = buildRequest(buildUrl(QStringLiteral("/transfer/chunk"), query));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    // 每段的逾時：這段時間內沒有任何進出就當連線斷了（整檔上傳沒有逾時，分段後一段卡住只重送這一段）
+    req.setTransferTimeout(ChunkUpload::kSegmentIdleTimeoutMs);
+#endif
+    QNetworkReply *reply = m_Nam->post(req, data);
+    m_ActiveTransferReply = reply;
+    connect(reply, &QNetworkReply::uploadProgress, this, [this, reply, offset](qint64 sent, qint64) {
+        if (reply != m_ActiveTransferReply || sent < 0) {
+            return;
+        }
+        noteChunkProgress(offset + static_cast<quint64>(sent));
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, offset, length]() {
+        onChunkReplyFinished(reply, offset, length);
+    });
+    qCDebug(lcXfer) << "[VIPLE-XFER] chunk sent offset=" << offset << "len=" << length;
+}
+
+void FileTransferClient::noteChunkProgress(quint64 bytesDone)
+{
+    m_ActiveBytesDone = bytesDone;
+    if (m_ActiveTotalBytes == 0) {
+        return;
+    }
+    const int bucket = static_cast<int>(bytesDone * 20 / m_ActiveTotalBytes);
+    if (bucket != m_LastProgressBucket && bucket >= 0) {
+        m_LastProgressBucket = bucket;
+        emit statusChanged(tr("Sending: %1 (%2%)").arg(m_ChunkName).arg(bucket * 5));
+        reportProgress(m_ActiveToken, QStringLiteral("out"), bytesDone, m_ActiveTotalBytes);
+    }
+}
+
+void FileTransferClient::onChunkReplyFinished(QNetworkReply *reply, quint64 offset, quint64 length)
+{
+    reply->deleteLater();
+    if (reply != m_ActiveTransferReply) {
+        return;  // 已經被取消或換掉
+    }
+    m_ActiveTransferReply.clear();
+    if (!m_Started || !m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QJsonObject body = QJsonDocument::fromJson(reply->readAll()).object();
+    const QString error = body.value(QStringLiteral("error")).toString();
+    const bool hasNext = body.value(QStringLiteral("next")).isDouble();
+    const quint64 next = static_cast<quint64>(body.value(QStringLiteral("next")).toDouble(0));
+    switch (ChunkUpload::classify(status, error == QStringLiteral("offset_mismatch") && hasNext,
+                                  error == QStringLiteral("busy"))) {
+    case ChunkUpload::Reply::Accepted:
+        if (!hasNext) {
+            endChunkedUpload(false, QStringLiteral("bad_next"), true);
+            return;
+        }
+        applyChunkStep(m_Chunk->onAccepted(next, length));
+        return;
+    case ChunkUpload::Reply::OffsetMismatch:
+        qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload resync token=" << redactToken(m_ActiveToken)
+                       << "offset=" << offset << "server_next=" << next;
+        applyChunkStep(m_Chunk->onOffsetMismatch(next));
+        return;
+    case ChunkUpload::Reply::Transient:
+        qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload segment failed token=" << redactToken(m_ActiveToken)
+                       << "offset=" << offset << "status=" << status << "error=" << reply->error()
+                       << (error.isEmpty() ? QString() : error);
+        applyChunkStep(m_Chunk->onTransientError());
+        return;
+    case ChunkUpload::Reply::Fatal:
+        qCWarning(lcXfer) << "[VIPLE-XFER] chunked upload rejected token=" << redactToken(m_ActiveToken)
+                          << "offset=" << offset << "status=" << status << "error=" << error;
+        // server 有回應＝它已經自己收掉這一筆，不必再回報
+        endChunkedUpload(false, error.isEmpty() ? QString::number(status) : error, false);
+        return;
+    }
+}
+
+void FileTransferClient::sendChunkFinish()
+{
+    if (!m_Started || !m_Nam || !m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    const QString query = QStringLiteral("token=") + m_ActiveToken +
+                          QStringLiteral("&size=") + QString::number(m_Chunk->offset());
+    QNetworkRequest req = buildRequest(buildUrl(QStringLiteral("/transfer/chunk/finish"), query));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    req.setTransferTimeout(ChunkUpload::kSegmentIdleTimeoutMs);
+#endif
+    QNetworkReply *reply = m_Nam->post(req, QByteArray());
+    m_ActiveTransferReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        onChunkFinishReplyFinished(reply);
+    });
+}
+
+void FileTransferClient::onChunkFinishReplyFinished(QNetworkReply *reply)
+{
+    reply->deleteLater();
+    if (reply != m_ActiveTransferReply) {
+        return;
+    }
+    m_ActiveTransferReply.clear();
+    if (!m_Started || !m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QJsonObject body = QJsonDocument::fromJson(reply->readAll()).object();
+    const QString error = body.value(QStringLiteral("error")).toString();
+    if (status == 200) {
+        endChunkedUpload(true, QString(), false);
+        return;
+    }
+    if (ChunkUpload::classify(status, false, error == QStringLiteral("busy")) == ChunkUpload::Reply::Transient) {
+        qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload finish failed token=" << redactToken(m_ActiveToken)
+                       << "status=" << status << "error=" << reply->error();
+        applyChunkStep(m_Chunk->onTransientError());
+        return;
+    }
+    qCWarning(lcXfer) << "[VIPLE-XFER] chunked upload finish rejected token=" << redactToken(m_ActiveToken)
+                      << "status=" << status << "error=" << error;
+    endChunkedUpload(false, error.isEmpty() ? QString::number(status) : error, false);
+}
+
+void FileTransferClient::endChunkedUpload(bool ok, const QString &reason, bool notifyServer)
+{
+    const QString token = m_ActiveToken;
+    const QString name = m_ChunkName;
+    const quint64 bytes = m_Chunk ? m_Chunk->offset() : 0;
+    const qint64 ms = m_ChunkTimer.isValid() ? m_ChunkTimer.elapsed() : 0;
+    if (m_ActiveFile) {
+        m_ActiveFile->close();
+        delete m_ActiveFile;
+        m_ActiveFile = nullptr;
+    }
+    if (ok) {
+        emit statusChanged(tr("Sent: %1").arg(name));
+    }
+    else {
+        emit statusChanged(tr("Send failed: %1 (%2)").arg(name, reason));
+        if (notifyServer && !token.isEmpty()) {
+            postFailed(token, reason);
+        }
+    }
+    qCInfo(lcXfer) << "[VIPLE-XFER] chunked upload finished token=" << redactToken(token)
+                   << "ok=" << ok << "bytes=" << bytes
+                   << "segs=" << (m_Chunk ? m_Chunk->segmentsSent() : 0)
+                   << "retries=" << (m_Chunk ? m_Chunk->retries() : 0)
+                   << "resyncs=" << (m_Chunk ? m_Chunk->resyncs() : 0)
+                   << "ms=" << ms
+                   << qPrintable(QStringLiteral("MBps=%1").arg(ms > 0 ? (bytes / 1048576.0) / (ms / 1000.0) : 0.0, 0, 'f', 1))
+                   << (ok ? QString() : QStringLiteral("reason=") + reason);
+    m_ChunkMode = false;
+    m_Chunk.reset();
+    m_ActiveToken.clear();
+    m_ActiveTransfer = false;
+    m_ActiveTotalBytes = 0;
+    m_ActiveBytesDone = 0;
+    m_LastProgressBucket = -1;
+    if (m_Nam) {
+        m_Nam->clearAccessCache();
+    }
+}
+
 // ── §XFER-PICK：client 端選檔（2026-12-07）──────────────────────────────────
 //
 // 流程：server 排 pick_upload → handlePickUpload（worker）回報 kind=picking、呼叫 hook(Open)
@@ -761,8 +1048,10 @@ void FileTransferClient::handlePickUpload(const PendingCommand &cmd)
         return;
     }
     m_PickToken = cmd.token;
+    m_PickChunkSize = cmd.chunkSize;
     // §REVIEW-1215 R058：遮罩 token
-    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload received token=" << redactToken(cmd.token);
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload received token=" << redactToken(cmd.token)
+                   << "chunk=" << cmd.chunkSize;
 
     // 告訴 server 選檔視窗要開了：server 把等待上限從 30 秒放寬（使用者要時間選檔）
     QJsonObject ack;
@@ -895,7 +1184,12 @@ void FileTransferClient::onPickResult(const QString &token, const QString &path,
     qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload: user chose a file token=" << redactToken(token)
                    << "size=" << fi.size();
     qCDebug(lcXfer) << "[VIPLE-XFER] pick_upload chosen name=" << name;
-    startUpload(token, fi.absoluteFilePath(), name);
+    if (m_PickChunkSize > 0) {
+        startChunkedUpload(token, fi.absoluteFilePath(), name, m_PickChunkSize);  // §XFER-CHUNK
+    }
+    else {
+        startUpload(token, fi.absoluteFilePath(), name);
+    }
 }
 
 void FileTransferClient::abortPick(bool notifyServer)

@@ -15,8 +15,10 @@
  */
 #pragma once
 
+#include "chunkuploadplan.h"
 #include "pollretrypolicy.h"
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -121,6 +123,7 @@ private:
         QString token;
         QString filename;
         quint64 size = 0;
+        quint64 chunkSize = 0;  ///< §XFER-CHUNK：pick_upload 才有；0＝server 不支援分段（舊 server）
     };
 
     /// §XFER-PICK：Windows 選檔執行緒與 worker 共用的狀態（定義在 .cpp）
@@ -159,6 +162,18 @@ private:
     void startUpload(const QString &token, const QString &uploadPath, const QString &displayName);
     /// 回報 kind=failed
     void postFailed(const QString &token, const QString &error);
+
+    // ── §XFER-CHUNK：分段上傳（server 在 pick_upload 帶 chunk_size 時才用；規則在 chunkuploadplan.h）──
+    void startChunkedUpload(const QString &token, const QString &uploadPath, const QString &displayName, quint64 segment);
+    void sendNextChunk();
+    void onChunkReplyFinished(QNetworkReply *reply, quint64 offset, quint64 length);
+    void sendChunkFinish();
+    void onChunkFinishReplyFinished(QNetworkReply *reply);
+    void applyChunkStep(const ChunkUpload::Step &step);
+    /// 結束分段上傳（成功或失敗）。notifyServer：server 沒有回應過（它不知道結果）時回報 kind=failed
+    void endChunkedUpload(bool ok, const QString &reason, bool notifyServer);
+    /// 送出中的進度（offset＋這一段已送出的）→ 5% 一格更新畫面
+    void noteChunkProgress(quint64 bytesDone);
 
     /**
      * Filename sanitize（單一檔名、無 path traversal 字元）。失敗回傳空。
@@ -214,6 +229,13 @@ private:
     // §XFER-PICK（2026-12-07）：資料夾上傳（先壓 zip）跟著 upload_from_client 一起拿掉；選檔只支援單一檔案
     PickerUiHook m_PickerUiHook;
     QString m_PickToken;             ///< 正在等使用者選檔的 token（空＝沒有）
+    quint64 m_PickChunkSize = 0;     ///< §XFER-CHUNK：這筆 pick_upload 的段大小（0＝整檔上傳）
+
+    // §XFER-CHUNK：進行中的分段上傳（m_ActiveFile＝來源檔）
+    bool m_ChunkMode = false;
+    std::unique_ptr<ChunkUpload::Plan> m_Chunk;
+    QString m_ChunkName;
+    QElapsedTimer m_ChunkTimer;
     bool m_PickUiOpen = false;       ///< 已呼叫過 hook(Open)、還沒 hook(Close)
     std::shared_ptr<PickState> m_PickState;  ///< Windows 選檔執行緒（其他平台不用）；寫入持 m_PickStateMu
     std::mutex m_PickStateMu;

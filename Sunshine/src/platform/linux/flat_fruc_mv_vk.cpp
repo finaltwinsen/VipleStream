@@ -15,6 +15,7 @@
 #include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/vk_host_mem_pick.h"
 
 #include <vulkan/vulkan.h>
 #include <drm_fourcc.h>
@@ -121,7 +122,12 @@ namespace platf::flat_mv_vk {
       VkDeviceMemory memory = VK_NULL_HANDLE;
       void *map = nullptr;
       VkDeviceSize bytes = 0;
+      bool cached = false;  ///< §FLAT-MV-READBACK-CACHED：映射的記憶體有 HOST_CACHED（CPU 讀得快）
     };
+
+    static_assert(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT == vk_host_mem::k_device_local && VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT == vk_host_mem::k_host_visible &&
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT == vk_host_mem::k_host_coherent && VK_MEMORY_PROPERTY_HOST_CACHED_BIT == vk_host_mem::k_host_cached,
+      "vk_host_mem flags must match VkMemoryPropertyFlagBits");
 
     struct imported_t {
       dev_t dev = 0;
@@ -215,7 +221,8 @@ namespace platf::flat_mv_vk {
       return true;
     }
 
-    bool make_buffer(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem_flags, bool mapped) {
+    /// readback＝GPU 寫、CPU 讀的緩衝：§FLAT-MV-READBACK-CACHED 優先挑可快取的系統記憶體（見 vk_host_mem_pick.h）
+    bool make_buffer(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem_flags, bool mapped, bool readback = false) {
       VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
       ci.size = bytes;
       ci.usage = usage;
@@ -226,13 +233,24 @@ namespace platf::flat_mv_vk {
       vkGetBufferMemoryRequirements(g.dev, out.buffer, &req);
       VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
       ai.allocationSize = std::max(req.size, bytes);
-      ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
+      ai.memoryTypeIndex = UINT32_MAX;
+      std::uint32_t type_flags[VK_MAX_MEMORY_TYPES] {};
+      for (uint32_t i = 0; i < g.mem.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; ++i) {
+        type_flags[i] = g.mem.memoryTypes[i].propertyFlags;
+      }
+      if (readback) {
+        ai.memoryTypeIndex = vk_host_mem::pick_readback(type_flags, g.mem.memoryTypeCount, req.memoryTypeBits);
+      }
+      if (ai.memoryTypeIndex == UINT32_MAX) {
+        ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
+      }
       if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
           vkBindBufferMemory(g.dev, out.buffer, out.memory, 0) != VK_SUCCESS) {
         destroy_buf(g.dev, out);
         return false;
       }
       out.bytes = bytes;
+      out.cached = vk_host_mem::is_cached(type_flags, g.mem.memoryTypeCount, ai.memoryTypeIndex);
       if (mapped && vkMapMemory(g.dev, out.memory, 0, ai.allocationSize, 0, &out.map) != VK_SUCCESS) {
         destroy_buf(g.dev, out);
         return false;
@@ -556,6 +574,9 @@ namespace platf::flat_mv_vk {
         bool readback_late = false;
         double wait_ms = 0;  // 等 fence 的時間（成本只算一次 GPU，見 fruc_srv_auto::frame_cost_ms）
         if (submitted) {
+          // §FLAT-MV-READBACK-CACHED：送出（convert() 開頭）到這裡的時間＝GPU 能跟擷取轉換、編碼並行的長度
+          st_lead_ms += std::chrono::duration<double, std::milli>(t0 - submit_at).count();
+          ++st_lead_n;
           // §FRUC-SRV-READBACK（2026-12-18）：原本在這裡最多同步等 500 ms。向量跟影像在同一個 AU 裡（client 用 AU 對幀），
           // 不能晚一張再送，所以改成「最多等預算的 40%」：GPU 在這之前做完（一般情形，編碼本身就要幾 ms，
           // NVENC 路徑的 take() 又提前到硬體編碼期間，見 video.cpp §FLAT-MV-OVERLAP）就照常讀；做不完的那張送 reset
@@ -662,6 +683,8 @@ namespace platf::flat_mv_vk {
         st_bytes += nal.size();
         const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st_cpu_ms += cpu_ms;
+        st_pack_ms += cpu_ms - wait_ms;
+        ++st_pack_n;
         const double enc_thread_ms = cpu_ms + pending_prep_ms;
         pending_prep_ms = 0;
         monitor_after_take(enc_thread_ms - wait_ms, wait_ms, interval_ms);
@@ -737,6 +760,10 @@ namespace platf::flat_mv_vk {
       fruc_srv_auto::flat_monitor_t mon;
       uint32_t st_readback_waits = 0, st_readback_late = 0;  ///< §FRUC-SRV-READBACK：10 秒內 take() 時 GPU 還沒做完／超過上限的張數
       double st_readback_wait_ms = 0;
+      /// §FLAT-MV-READBACK-CACHED：take() 裡不是等 GPU 的部分（讀回＋打包）與送出到 take() 的間隔，10 秒行的 pack_ms／lead_ms
+      double st_pack_ms = 0, st_lead_ms = 0;
+      uint32_t st_pack_n = 0, st_lead_n = 0;
+      std::chrono::steady_clock::time_point submit_at {};
       std::chrono::steady_clock::time_point auto_retry_at {}, mon_t0 {}, last_take {}, test_delay_until {};
       bool have_last_take = false;
       bool last_take_fresh = false;
@@ -1217,8 +1244,8 @@ namespace platf::flat_mv_vk {
           release_sized();
           return false;
         }
-        if (!make_buffer(gpu, q_buf, static_cast<VkDeviceSize>(gw) * gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true) ||
-            !make_buffer(gpu, cost_buf, static_cast<VkDeviceSize>(g8w) * g8h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)) {
+        if (!make_buffer(gpu, q_buf, static_cast<VkDeviceSize>(gw) * gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true) ||
+            !make_buffer(gpu, cost_buf, static_cast<VkDeviceSize>(g8w) * g8h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true)) {
           release_sized();
           return false;
         }
@@ -1227,7 +1254,8 @@ namespace platf::flat_mv_vk {
         have_prev = 0;
         images_undefined = true;
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw << 'x' << gh
-                        << " (cell "sv << cell << " px, search 1/16 grid "sv << g16w << 'x' << g16h << ", path="sv << path << ')';
+                        << " (cell "sv << cell << " px, search 1/16 grid "sv << g16w << 'x' << g16h << ", path="sv << path
+                        << ", readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv) << ')';
         return true;
       }
 
@@ -1452,6 +1480,7 @@ namespace platf::flat_mv_vk {
           return false;
         }
         submitted = true;
+        submit_at = std::chrono::steady_clock::now();
         fresh = true;
         fresh_reset = !had_prev;
         have_prev = 1;
@@ -1611,13 +1640,20 @@ namespace platf::flat_mv_vk {
                         << " path="sv << path
                         // §FRUC-SRV-READBACK：take() 時 GPU 還沒做完而等了幾張、平均等多久、超過上限改送 reset 幾張
                         << " rb_wait="sv << st_readback_waits << " rb_wait_ms="sv << (st_readback_waits ? st_readback_wait_ms / st_readback_waits : 0.0)
-                        << " rb_late="sv << st_readback_late;
+                        << " rb_late="sv << st_readback_late
+                        // §FLAT-MV-READBACK-CACHED：pack_ms＝take() 扣掉等 GPU 的時間（讀回＋MED／Exp-Golomb 打包），
+                        // lead_ms＝送出到 take() 的間隔（GPU 跟轉換、編碼並行的時間），readback＝讀回緩衝是不是可快取的記憶體
+                        << " pack_ms="sv << (st_pack_n ? st_pack_ms / st_pack_n : 0.0)
+                        << " lead_ms="sv << (st_lead_n ? st_lead_ms / st_lead_n : 0.0)
+                        << " readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv);
         stat_t0 = now;
         st_frames = st_static = st_gpu_n = st_low_conf = prep_n = 0;
         st_bytes = 0;
         st_gpu_ms = st_cpu_ms = st_zero = st_resid = prep_ms = 0;
         st_readback_waits = st_readback_late = 0;
         st_readback_wait_ms = 0;
+        st_pack_ms = st_lead_ms = 0;
+        st_pack_n = st_lead_n = 0;
       }
     };
 

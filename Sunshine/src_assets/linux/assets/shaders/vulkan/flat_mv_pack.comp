@@ -38,16 +38,56 @@ float med9(float v[9]) {
   return v[4];
 }
 
-float lv(sampler2D t, ivec2 p, ivec2 m) {
-  return texelFetch(t, clamp(p, ivec2(0), m), 0).r;
+// §FLAT-MV-GATHER（2026-12-18）：視窗代價改用 textureGather 一次取 2x2（k＝8 時取樣指令從 128 次降到 32 次）。
+// 1660 Ti 實測整條管線單張 6～8 ms，視窗代價（refine／final／pack）佔大半。
+// 取樣器是 CLAMP_TO_EDGE：2x2 的四個 texel 各自夾在邊上，取到的值跟原本 clamp(p, 0, m) 再 texelFetch 相同；
+// 加總仍照原本「先列、再由左到右」的順序，所以結果逐位元不變。座標取 2x2 的共用角 (p+1)/尺寸，離取錯格還有半個 texel。
+// textureGather 的分量：w＝(x0,y0)、z＝(x1,y0)、x＝(x0,y1)、y＝(x1,y1)。
+vec4 gather2(sampler2D t, ivec2 p, vec2 dimF) {
+  return textureGather(t, vec2(p + ivec2(1)) / dimF, 0);
 }
 
 float winCost(ivec2 lo, int k, ivec2 d, ivec2 m) {
+  // 不用陣列、全部攤開（陣列在迴圈裡會被放到 local memory）。這支只用 k＝8，k 的分支在整個 dispatch 一致、不會分歧。
+  vec2 dimF = vec2(m + ivec2(1));
   float s = 0.0;
-  for (int y = 0; y < k; ++y) {
-    for (int x = 0; x < k; ++x) {
-      ivec2 p = lo + ivec2(x, y);
-      s += abs(lv(curL, p, m) - lv(prevL, p + d, m));
+  for (int y = 0; y < k; y += 2) {
+    ivec2 p = lo + ivec2(0, y);
+    vec4 c0 = gather2(curL, p, dimF);
+    vec4 q0 = gather2(prevL, p + d, dimF);
+    vec4 c1 = gather2(curL, p + ivec2(2, 0), dimF);
+    vec4 q1 = gather2(prevL, p + d + ivec2(2, 0), dimF);
+    vec4 c2 = vec4(0.0);
+    vec4 q2 = vec4(0.0);
+    vec4 c3 = vec4(0.0);
+    vec4 q3 = vec4(0.0);
+    if (k > 4) {
+      c2 = gather2(curL, p + ivec2(4, 0), dimF);
+      q2 = gather2(prevL, p + d + ivec2(4, 0), dimF);
+    }
+    if (k > 6) {
+      c3 = gather2(curL, p + ivec2(6, 0), dimF);
+      q3 = gather2(prevL, p + d + ivec2(6, 0), dimF);
+    }
+    // 第 y 列（2x2 的上排：w、z）
+    s += abs(c0.w - q0.w);
+    if (k > 1) s += abs(c0.z - q0.z);
+    if (k > 2) s += abs(c1.w - q1.w);
+    if (k > 3) s += abs(c1.z - q1.z);
+    if (k > 4) s += abs(c2.w - q2.w);
+    if (k > 5) s += abs(c2.z - q2.z);
+    if (k > 6) s += abs(c3.w - q3.w);
+    if (k > 7) s += abs(c3.z - q3.z);
+    // 第 y＋1 列（下排：x、y）
+    if (y + 1 < k) {
+      s += abs(c0.x - q0.x);
+      if (k > 1) s += abs(c0.y - q0.y);
+      if (k > 2) s += abs(c1.x - q1.x);
+      if (k > 3) s += abs(c1.y - q1.y);
+      if (k > 4) s += abs(c2.x - q2.x);
+      if (k > 5) s += abs(c2.y - q2.y);
+      if (k > 6) s += abs(c3.x - q3.x);
+      if (k > 7) s += abs(c3.y - q3.y);
     }
   }
   return s / float(k * k);
@@ -88,7 +128,12 @@ vec2 nb1Post(ivec2 id, ivec2 gOut, int K, ivec2 gm, ivec2 whm) {
   int cell = K * 8;
   ivec2 center = id * cell + ivec2(cell / 2);
   ivec2 lo = center / 2 - ivec2(4);
-  float ownC = winCost(lo, 8, ivec2(roundEven(own / 2.0)), whm);
+  // §FLAT-MV-DEDUP：候選換算成整數位移後跟前面（自己或較早的鄰格）相同時，代價必然相同，嚴格的 < 不會換，跳過結果不變
+  ivec2 tried[9];
+  int nTried = 0;
+  tried[nTried] = ivec2(roundEven(own / 2.0));
+  ++nTried;
+  float ownC = winCost(lo, 8, tried[0], whm);
   float bestC = ownC;
   vec2 bestV = own;
   for (int n = 0; n < 8; ++n) {
@@ -99,7 +144,17 @@ vec2 nb1Post(ivec2 id, ivec2 gOut, int K, ivec2 gm, ivec2 whm) {
       continue;
     }
     vec2 candV = nb1Packed(nid, K, gm);
-    float candC = winCost(lo, 8, ivec2(roundEven(candV / 2.0)), whm);
+    ivec2 candD = ivec2(roundEven(candV / 2.0));
+    bool again = false;
+    for (int j = 0; j < nTried; ++j) {
+      again = again || all(equal(tried[j], candD));
+    }
+    if (again) {
+      continue;
+    }
+    tried[nTried] = candD;
+    ++nTried;
+    float candC = winCost(lo, 8, candD, whm);
     if (candC < bestC) {
       bestC = candC;
       bestV = candV;

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "xfer_as_user.h"
+#include "xfer_chunk.h"
 
 namespace file_transfer {
 
@@ -46,6 +47,8 @@ namespace file_transfer {
     std::string token;       ///< transfer token（cancel 也是）
     std::string filename;    ///< download_to_client：顯示名稱；pick_upload：空
     std::uint64_t size;      ///< bytes（download_to_client 才填）
+    /// §XFER-CHUNK：pick_upload 才填，server 接受分段上傳時的段大小（舊 client 不認得這個欄位，照舊整檔 POST）
+    std::uint64_t chunk_size = 0;
   };
 
   enum class direction {
@@ -87,6 +90,16 @@ namespace file_transfer {
     /// 收尾（finalize／cancel／abort_all）時放掉權杖；還在寫的那一條連線手上有快照的那一份
     folder_owner_t owner;
 
+    // §XFER-CHUNK：分段上傳（/transfer/chunk）。同一筆只能走整檔或分段其中一種，先開始的定案
+    bool chunked = false;
+    std::filesystem::path temp_path;  ///< 暫存檔（目的資料夾裡、不可猜的檔名）；收尾改名成 local_path
+    std::string pick_name;            ///< client 給的檔名（已過濾）；改名撞到別人時拿它重挑名字
+    std::shared_ptr<std::ofstream> chunk_out;  ///< 暫存檔串流；只有 chunk.in_flight 的那個請求能寫
+    xfer_chunk::progress_t chunk;
+    std::chrono::steady_clock::time_point chunk_started;
+    std::chrono::steady_clock::time_point chunk_last_activity;
+    bool chunk_cleaned = false;       ///< 暫存檔已交給某一方刪（只刪一次）
+
     // file_transfer 的 transfer 物件透過 shared_ptr 共享，需要可 move/copy 的
     // 持有者；atomic<bool> 不可 copy，所以這個 ctor 套清單明列。
     transfer():
@@ -116,6 +129,7 @@ namespace file_transfer {
     bool pick_bound;           ///< §XFER-PICK
     std::string client_uuid;   ///< §XFER-PICK
     folder_owner_t owner;      ///< §XFER-AS-USER
+    bool chunked = false;      ///< §XFER-CHUNK
   };
 
   /// §XFER-PICK：bind_pick_target 的結果
@@ -127,6 +141,45 @@ namespace file_transfer {
     not_pending,     ///< 已取消／已結束
     bad_filename,    ///< 檔名不合法（空、含路徑、保留字元）
     no_folder,       ///< §XFER-AS-USER：找不到下載資料夾，或沒辦法用它主人的身分存取
+  };
+
+  /// §XFER-CHUNK：chunk_begin 的結果
+  enum class chunk_begin_status {
+    ok,
+    not_found,
+    wrong_client,
+    wrong_mode,       ///< 不是 client→server、目標還沒決定，或已經走整檔上傳
+    gone,             ///< 已取消／已結束
+    busy,             ///< 上一段還在寫
+    offset_mismatch,  ///< 位移對不上；next 填 server 的位置
+    too_large,
+    open_failed,      ///< 暫存檔建不起來
+  };
+
+  struct chunk_begin_t {
+    chunk_begin_status status = chunk_begin_status::not_found;
+    std::uint64_t next = 0;                     ///< 目前已寫入的位元組數
+    std::shared_ptr<std::ofstream> out;         ///< ok 時：這一段要寫的串流
+    bool first = false;                         ///< 這是第一段（剛建了暫存檔）
+  };
+
+  /// §XFER-CHUNK：chunk_finish 的結果
+  enum class chunk_finish_status {
+    ok,
+    not_found,
+    wrong_client,
+    wrong_mode,
+    gone,
+    busy,
+    length_mismatch,
+    write_failed,
+    rename_failed,
+  };
+
+  struct chunk_finish_t {
+    chunk_finish_status status = chunk_finish_status::not_found;
+    std::uint64_t bytes = 0;
+    std::filesystem::path target;
   };
 
   /**
@@ -232,6 +285,33 @@ namespace file_transfer {
      */
     void finalize(const std::string &token, bool success, std::string error_msg = {});
 
+    // ── §XFER-CHUNK：分段上傳（規則在 xfer_chunk.h）────────────────────────
+    /**
+     * 開始寫一段。第一段（尚未開始的 pick 已綁定 transfer）會用資料夾主人的身分建暫存檔；
+     * declared_cap＝沒宣告大小時的上限（剩餘空間推出來的，只在第一段用）。
+     * 回 ok 時呼叫端獨佔 out，寫完一定要呼叫 chunk_end。
+     */
+    chunk_begin_t chunk_begin(const std::string &token, const std::string &client_uuid, std::uint64_t offset, std::uint64_t len, std::uint64_t declared_cap);
+
+    /**
+     * 一段結束（含連線中途斷掉）。written＝實際寫進串流的位元組數；stream_ok＝flush 之後串流仍正常。
+     * 串流壞了（磁碟滿等）整筆失敗並刪暫存檔；期間被取消的由這裡刪暫存檔。回傳新的 next。
+     */
+    std::uint64_t chunk_end(const std::string &token, std::uint64_t written, bool stream_ok);
+
+    /**
+     * 全部送完：核對長度、關檔，以不覆寫的方式改名成目的檔（撞名就重挑），成功標 done。
+     * 失敗（長度不符、寫入或改名失敗）刪暫存檔並標失敗。
+     */
+    chunk_finish_t chunk_finish(const std::string &token, const std::string &client_uuid, std::uint64_t claimed_total);
+
+    /**
+     * 兩段之間閒置超過 xfer_chunk::k_idle_timeout 的分段上傳：刪暫存檔、標失敗。
+     * 在 /transfer/poll 與 /transfer/chunk 呼叫（client 不送段了，輪詢或其他 client 的請求還是會帶到這裡；
+     * client 整個不見時串流會結束，abort_all 也會收）。
+     */
+    void sweep_chunk_idle();
+
     /**
      * Tray gating：是否有正在進行中的 transfer（避免並行）。
      *
@@ -270,6 +350,29 @@ namespace file_transfer {
     std::map<std::string, std::shared_ptr<transfer>> m_active; ///< token → transfer
 
     std::string make_token();
+
+    /// §XFER-CHUNK：要在鎖外刪的暫存檔
+    struct chunk_cleanup_t {
+      std::string token;
+      std::filesystem::path temp_path;
+      std::shared_ptr<std::ofstream> out;
+      folder_owner_t owner;
+      std::uint64_t bytes = 0;
+      std::string reason;
+    };
+
+    /**
+     * §XFER-CHUNK：持鎖呼叫。這一筆的暫存檔還沒交給別人刪、也沒有請求在寫的話，把它交出來（之後在鎖外 run_chunk_cleanups）；
+     * 有請求在寫時不動，由那個請求的 chunk_end／chunk_finish 刪。要在放掉 owner 權杖之前呼叫。
+     */
+    static void take_chunk_cleanup_locked(transfer &t, const std::string &reason, std::vector<chunk_cleanup_t> &out);
+    static void run_chunk_cleanups(std::vector<chunk_cleanup_t> &items);
+
+    /**
+     * §XFER-AS-USER＋§XFER-CHUNK：持鎖呼叫。收尾時放掉資料夾主人的權杖；分段上傳還有請求在寫時先不放，
+     * 那個請求結束時（chunk_end／chunk_finish）還要用這個身分刪暫存檔或改名。
+     */
+    static void release_owner_locked(transfer &t);
 
     /**
      * §N.5.bug (2026-05-13) — Sweep `state::pending` transfers 若 `started_at`

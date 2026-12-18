@@ -30,15 +30,69 @@ float lv(sampler2D t, ivec2 p, ivec2 m) {
   return texelFetch(t, clamp(p, ivec2(0), m), 0).r;
 }
 
-float winCost(ivec2 lo, int k, ivec2 d, ivec2 m) {
-  float s = 0.0;
-  for (int y = 0; y < k; ++y) {
-    for (int x = 0; x < k; ++x) {
-      ivec2 p = lo + ivec2(x, y);
-      s += abs(lv(curL, p, m) - lv(prevL, p + d, m));
+// §FLAT-MV-BOX（2026-12-18）：一個中心 c 的 3x3 候選位移一次算完。原本每個候選各讀 k×k 的 cur 與 prev（k＝8 時
+// 九個候選共 1152 次取樣），1660 Ti 實測（30 fps 配速）L1 這趟單張 1～2 ms；九個候選的 prev 視窗其實只是同一塊
+// (k+2)×(k+2) 錯開一格，改成逐列讀一次（cur k×k＋prev (k+2)×(k+2)，k＝8 時 164 次）、三列輪替。
+// 每個候選的累加順序仍是「先列、再由左到右」，跟原本的 winCost 一樣，所以結果逐位元相同。
+// 迴圈上限都是常數（k 只會是 5、6、8，用 x < k 擋），讓編譯器攤開、陣列留在暫存器。
+void boxCost(ivec2 lo, int k, ivec2 c, ivec2 m, inout float sb[9]) {
+  for (int j = 0; j < 9; ++j) {
+    sb[j] = 0.0;
+  }
+  ivec2 pb = lo + c - ivec2(1);
+  float r0[10];
+  float r1[10];
+  float r2[10];
+  float cr[8];
+  for (int x = 0; x < 10; ++x) {
+    r0[x] = 0.0;
+    r1[x] = 0.0;
+    r2[x] = 0.0;
+    if (x < k + 2) {
+      r0[x] = lv(prevL, pb + ivec2(x, 0), m);
+      r1[x] = lv(prevL, pb + ivec2(x, 1), m);
     }
   }
-  return s / float(k * k);
+  for (int y = 0; y < 8; ++y) {
+    if (y < k) {
+      for (int x = 0; x < 10; ++x) {
+        if (x < k + 2) {
+          r2[x] = lv(prevL, pb + ivec2(x, y + 2), m);
+        }
+      }
+      for (int x = 0; x < 8; ++x) {
+        cr[x] = 0.0;
+        if (x < k) {
+          cr[x] = lv(curL, lo + ivec2(x, y), m);
+        }
+      }
+      for (int ox = 0; ox < 3; ++ox) {
+        for (int x = 0; x < 8; ++x) {
+          if (x < k) {
+            sb[ox] += abs(cr[x] - r0[x + ox]);
+          }
+        }
+      }
+      for (int ox = 0; ox < 3; ++ox) {
+        for (int x = 0; x < 8; ++x) {
+          if (x < k) {
+            sb[3 + ox] += abs(cr[x] - r1[x + ox]);
+          }
+        }
+      }
+      for (int ox = 0; ox < 3; ++ox) {
+        for (int x = 0; x < 8; ++x) {
+          if (x < k) {
+            sb[6 + ox] += abs(cr[x] - r2[x + ox]);
+          }
+        }
+      }
+      for (int x = 0; x < 10; ++x) {
+        r0[x] = r1[x];
+        r1[x] = r2[x];
+      }
+    }
+  }
 }
 
 void main() {
@@ -60,6 +114,13 @@ void main() {
   int nbCount = (pc.flags & 1u) != 0u ? 9 : 1;
   float best = 1e9;
   ivec2 bv = ivec2(0);
+  // §FLAT-MV-DEDUP（2026-12-18）：九個鄰格的候選中心常常相同（靜止區、整片平移），原本每個鄰格都把自己 3x3 的位移
+  // 重算一次，L3／L2 兩趟各 81 個候選。中心跟前面某個鄰格相同時，九個候選的代價全部跟之前算過的一樣，
+  // 比較又是嚴格的 <，不會換掉目前的最佳值——整個跳過結果逐位元不變。部分重疊的中心照算（重算的值相同、也不會換）。
+  ivec2 seen[9];
+  int nSeen = 0;
+  float sb[9];
+  float area = float(k * k);
   for (int n = 0; n < nbCount; ++n) {
     ivec2 nb;
     if (n == 0) {
@@ -71,10 +132,20 @@ void main() {
     }
     vec2 cv = texelFetch(coarseIn, clamp(self - nb, ivec2(0), cg), 0).rg;
     ivec2 c = ivec2(roundEven(cv / float(scale)));
+    bool sameCenter = false;
+    for (int j = 0; j < nSeen; ++j) {
+      sameCenter = sameCenter || all(equal(seen[j], c));
+    }
+    if (sameCenter) {
+      continue;
+    }
+    seen[nSeen] = c;
+    ++nSeen;
+    boxCost(lo, k, c, m, sb);
     for (int oy = -1; oy <= 1; ++oy) {
       for (int ox = -1; ox <= 1; ++ox) {
         ivec2 d = c + ivec2(ox, oy);
-        float s = winCost(lo, k, d, m) + lamL * float(abs(d.x) + abs(d.y));
+        float s = sb[(oy + 1) * 3 + (ox + 1)] / area + lamL * float(abs(d.x) + abs(d.y));
         if (s < best) {
           best = s;
           bv = d;

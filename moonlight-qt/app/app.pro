@@ -502,6 +502,7 @@ HEADERS += \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
     streaming/video/overlaymanager.h \
+    streaming/transfer/chunkuploadplan.h \
     streaming/transfer/filetransferclient.h \
     streaming/transfer/pollretrypolicy.h \
     streaming/displaymodepolicy.h \

@@ -67,6 +67,7 @@
 #include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §DUAL-RULES：kDualVerifyActs（「自動」對不對所有遊戲開放）
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性紀錄（取代一卡一眼的失敗紀錄）
 #include "vr/vr_compat_store.h"
+#include "web_password.h"  // §WEB-PW-SCRYPT
 #if defined(__linux__) || defined(_WIN32)
   #include "platform/linux/vr_gpu_probe.h"  // Windows：§VR-WIN-DUAL 的實作在 platform/windows/vr_win_gpu_probe.cpp
 #endif
@@ -336,6 +337,34 @@ namespace confighttp {
     auth_fails.erase(address);
   }
 
+  // §WEB-PW-SCRYPT：Web UI 沒有 session，每個 API 請求都帶 Basic Auth；scrypt 一次一兩百毫秒、io 執行緒只有一條，
+  // 所以驗證結果要快取（鍵與失效方式見 web_password.h 的 verify_cache_t）。
+  web_password::verify_cache_t s_verify_cache;  // NOSONAR(cpp:S5421) - intentionally mutable global
+  bool s_upgrade_attempted = false;  ///< 就地升級每個行程只試一次（失敗時不要每個請求都碰檔案）
+  bool s_logged_verify_cost = false;
+  bool s_logged_unknown_format = false;
+
+  /**
+   * @brief 用目前記憶體裡的帳密驗證（不查快取、不升級）。帳號不符時照樣算 KDF，回應時間不洩漏帳號對不對。
+   */
+  web_password::verify_result_t verify_stored_creds(const std::string &username, const std::string &password, const std::string &stored_user, const std::string &stored_hash) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto res = web_password::verify(password, stored_hash, config::sunshine.salt);
+    if (!boost::iequals(username, stored_user)) {
+      res.ok = false;
+      res.needs_upgrade = false;
+    }
+    if (res.kind == web_password::kind_e::scrypt && !s_logged_verify_cost) {
+      s_logged_verify_cost = true;
+      BOOST_LOG(info) << "[VIPLE-AUTH] scrypt password check took "sv
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
+    } else if (res.kind == web_password::kind_e::unknown && !s_logged_unknown_format) {
+      s_logged_unknown_format = true;
+      BOOST_LOG(error) << "[VIPLE-AUTH] the stored Web UI password is in an unrecognized format; logins will fail until it is reset with --creds"sv;
+    }
+    return res;
+  }
+
   bool authenticate(const resp_https_t &response, const req_https_t &request) {
     auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
@@ -389,7 +418,35 @@ namespace confighttp {
     const auto username = authData.substr(0, index);
     const auto password = authData.substr(index + 1);
 
-    if (const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string(); !boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
+    // §WEB-PW-SCRYPT：先查快取（只有正確的密碼算得出命中的鍵），沒命中才跑 KDF。快取綁目前的帳密，帳密一換就全部失效。
+    const auto stored_user = config::sunshine.username;
+    const auto stored_hash = config::sunshine.password;
+    const auto now = std::chrono::steady_clock::now();
+    bool ok = false;
+    switch (s_verify_cache.lookup(username, password, stored_user, stored_hash, now)) {
+      case web_password::verify_cache_t::lookup_e::ok:
+        ok = true;
+        break;
+      case web_password::verify_cache_t::lookup_e::bad:
+        ok = false;
+        break;
+      case web_password::verify_cache_t::lookup_e::miss:
+        {
+          const auto res = verify_stored_creds(username, password, stored_user, stored_hash);
+          ok = res.ok;
+          s_verify_cache.store(username, password, stored_user, stored_hash, ok, now);
+          // 舊格式（或較弱參數）驗證成功：就地改存新格式。失敗不影響這次登入。
+          // -1（FRESH_STATE）這次執行不改動真正的狀態檔，不升級。
+          if (ok && res.needs_upgrade && !s_upgrade_attempted && !config::sunshine.flags[config::flag::FRESH_STATE]) {
+            s_upgrade_attempted = true;
+            if (http::upgrade_user_password(config::sunshine.credentials_file, stored_user, stored_hash, password) == 0) {
+              s_verify_cache.store(username, password, config::sunshine.username, config::sunshine.password, true, now);
+            }
+          }
+          break;
+        }
+    }
+    if (!ok) {
       auth_record_failure(address, rawAuth);  // §REVIEW-1127 web_sec #3
       return false;
     }
@@ -2017,8 +2074,8 @@ namespace confighttp {
       if (newUsername.empty()) {
         errors.emplace_back("Invalid Username");
       } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
+        // §WEB-PW-SCRYPT：目前的密碼一律重新驗證（不查快取），舊格式與新格式都認得
+        if (config::sunshine.username.empty() || verify_stored_creds(username, password, config::sunshine.username, config::sunshine.password).ok) {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
           } else if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) != 0) {
@@ -2033,6 +2090,7 @@ namespace confighttp {
             return;
           } else {
             http::reload_user_creds(config::sunshine.credentials_file);
+            s_verify_cache.clear();  // §WEB-PW-SCRYPT：帳密換了；快取本來就綁帳密會自動失效，這裡明確清掉
             output_tree["status"] = true;
           }
         } else {

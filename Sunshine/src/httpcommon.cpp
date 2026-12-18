@@ -43,6 +43,7 @@
 #include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
+#include "web_password.h"
 
 namespace http {
   using namespace std::literals;
@@ -105,6 +106,12 @@ namespace http {
   // §STATE-FILE（2026-12-04）：帳密和配對清單是同一個檔，讀寫都走 state_file（主檔壞了用 .bak，寫入是原子的）。
   // 原本讀不懂舊檔就放棄寫入，改密碼會永遠失敗；帳密讀不到時 Web UI 還會退回「第一次設定」。
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
+    // §WEB-PW-SCRYPT：一律寫新格式（scrypt）。KDF 約一兩百毫秒，在拿檔案鎖之前算好，不讓配對存檔等它。
+    auto hashed = web_password::make_hash(password);
+    if (hashed.empty()) {
+      BOOST_LOG(error) << "[VIPLE-AUTH] could not hash the new Web UI password (random source or KDF failed); credentials not saved"sv;
+      return -1;
+    }
     std::lock_guard<std::mutex> io(state_file::rmw_mutex());
     pt::ptree outputTree;
 
@@ -123,10 +130,12 @@ namespace http {
       BOOST_LOG(error) << "[VIPLE-STATE] the credentials file is damaged and has no usable backup; writing a new one"sv;
     }
 
+    // §WEB-PW-SCRYPT："salt" 照樣寫一個隨機值、新格式不使用：降版到舊 server 時，舊版要三個欄位都在才認得
+    // 「已設定帳密」，認得之後拿 SHA-256 的十六進位比 "$scrypt$…" 永遠不符，只會登入失敗、不會退回首次設定。
     auto salt = crypto::rand_alphabet(16);
     outputTree.put("username", username);
     outputTree.put("salt", salt);
-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+    outputTree.put("password", hashed);
     std::ostringstream text;
     std::string why;
     try {
@@ -143,6 +152,50 @@ namespace http {
     }
 
     BOOST_LOG(info) << "New credentials have been created"sv;
+    return 0;
+  }
+
+  // §WEB-PW-SCRYPT：舊格式（加鹽 SHA-256）或較弱參數驗證成功時，就地改存新格式。
+  // 在檔案鎖裡重讀一次，檔案裡的帳號與雜湊要跟這次驗證用的值一模一樣才寫：server 執行中有人用 --creds 改過檔案時，
+  // 記憶體裡還是舊帳密，這時寫回會把新設定的密碼蓋掉。KDF 在拿鎖之前算好，不讓配對存檔等這一兩百毫秒。
+  int upgrade_user_password(const std::string &file, const std::string &verified_username, const std::string &verified_stored, const std::string &password) {
+    auto hashed = web_password::make_hash(password);
+    if (hashed.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-AUTH] password format upgrade skipped: hashing failed"sv;
+      return -1;
+    }
+    std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+    const auto loaded = state_file::load(file, is_json);
+    if (loaded.from != state_file::source_e::main) {
+      // 主檔讀不到或只剩備份時不動它；登入照常，下次登入再試
+      BOOST_LOG(warning) << "[VIPLE-AUTH] password format upgrade skipped: the credentials file is not readable as-is"sv;
+      return -1;
+    }
+    pt::ptree tree;
+    try {
+      std::istringstream in(loaded.text);
+      pt::read_json(in, tree);
+      if (tree.get<std::string>("username") != verified_username || tree.get<std::string>("password") != verified_stored) {
+        BOOST_LOG(info) << "[VIPLE-AUTH] password format upgrade skipped: the credentials file changed since it was loaded"sv;
+        return 1;
+      }
+      tree.put("password", hashed);
+      std::ostringstream text;
+      pt::write_json(text, tree);
+      std::string why;
+      if (!state_file::store(file, text.str(), is_json, why)) {
+        throw std::runtime_error(why);
+      }
+      if (!why.empty()) {
+        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
+      }
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "[VIPLE-AUTH] password format upgrade failed, the old format stays valid: "sv << e.what();
+      return -1;
+    }
+    // 檔案已經是新格式；記憶體跟著換（salt 不變，新格式不使用它）
+    config::sunshine.password = std::move(hashed);
+    BOOST_LOG(info) << "[VIPLE-AUTH] stored Web UI password upgraded to scrypt"sv;
     return 0;
   }
 

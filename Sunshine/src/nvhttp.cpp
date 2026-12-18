@@ -4989,6 +4989,9 @@ namespace nvhttp {
   //   POST /transfer/blob?token=…         client→server：client 推檔
   //        §XFER-PICK：pick_upload 建的 transfer 還要帶 &filename=<檔名>&size=<位元組>，server 才決定落地檔名
   //   GET  /transfer/progress?token=…     兩端拿即時進度（給 toast / web UI）
+  //   POST /transfer/chunk?token=…&offset=…[&filename=…&size=…]   §XFER-CHUNK：client→server 分段上傳的一段
+  //   POST /transfer/chunk/finish?token=…&size=…                  §XFER-CHUNK：全部送完，核對長度後改名成目的檔
+  //        （協定在 xfer_chunk.h；只有 pick_upload 命令帶 chunk_size 時 client 才走這兩個）
   //
   // Token 是 v4-style 36-byte UUID，由 manager 統一發；不暴露給未認證對端。
 
@@ -5143,6 +5146,8 @@ namespace nvhttp {
         BOOST_LOG(info) << "[VIPLE-XFER] poll EXIT 401_unidentified ssl="sv << ssl_ptr;
         return;
       }
+      // §XFER-CHUNK：client 輪詢順便收掉閒置太久的分段上傳（client 不送了，暫存檔不可以一直留著）
+      file_transfer::manager::instance().sweep_chunk_idle();
       // 非阻塞 poll，client 自己每 2s 拉一次。
       auto cmd = file_transfer::manager::instance().poll(uuid, std::chrono::milliseconds(0));
       SimpleWeb::CaseInsensitiveMultimap headers;
@@ -5163,6 +5168,10 @@ namespace nvhttp {
       out["token"] = cmd->token;
       out["filename"] = cmd->filename;
       out["size"] = cmd->size;
+      if (cmd->chunk_size > 0) {
+        // §XFER-CHUNK：能力宣告。舊 client 不認得這個欄位，照舊整檔 POST /transfer/blob；新 client 看到才分段
+        out["chunk_size"] = cmd->chunk_size;
+      }
       response->write(SimpleWeb::StatusCode::success_ok, out.dump(), headers);
       BOOST_LOG(info) << "[VIPLE-XFER] poll EXIT 200_cmd=" << type_str
                       << " ssl="sv << ssl_ptr;
@@ -5357,6 +5366,48 @@ namespace nvhttp {
     }
   }
 
+  /// §XFER-CHUNK：上傳端點回失敗用的內容（狀態碼、JSON 本體、log 標籤）
+  struct xfer_fail_t {
+    SimpleWeb::StatusCode status;
+    std::string body;
+    std::string tag;
+  };
+
+  /**
+   * §XFER-PICK：pick_upload 建的 transfer 第一次收到本體時，依 query 的 filename／size 決定 host 端的目標。
+   * /transfer/blob（整檔）與 /transfer/chunk（分段的第一段）共用。成功回 nullopt；需要時已 finalize 失敗。
+   * tag_suffix 加在 log 標籤後面，分辨是哪個端點（" (pick)"、" (chunk)"）。
+   */
+  std::optional<xfer_fail_t> xfer_bind_pick(const std::string &token, const std::string &caller, const args_t &args, const char *tag_suffix) {
+    // §XFER-PICK：client 在自己那邊選好檔，目標檔名與大小由 query 帶來；server 只用檔名（不含路徑）、落在 host 的 Downloads
+    const auto raw_name = get_arg(args, "filename", "");
+    const auto size_str = get_arg(args, "size", "");
+    std::uint64_t size = 0;
+    if (!xfer_chunk::parse_u64(size_str, size)) {
+      file_transfer::manager::instance().finalize(token, false, "bad_size");
+      return xfer_fail_t {SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_size"})", std::string("400_bad_size") + tag_suffix};
+    }
+    const auto bind = file_transfer::manager::instance().bind_pick_target(token, caller, raw_name, size, nullptr);
+    switch (bind) {
+      case file_transfer::pick_bind_result::ok:
+      case file_transfer::pick_bind_result::not_pick:  // 另一條連線剛決定過；呼叫端照一般流程（開檔時會檢查）
+        return std::nullopt;
+      case file_transfer::pick_bind_result::not_found:
+        return xfer_fail_t {SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})", std::string("404_unknown_token") + tag_suffix};
+      case file_transfer::pick_bind_result::wrong_client:
+        return xfer_fail_t {SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", std::string("403_wrong_client") + tag_suffix};
+      case file_transfer::pick_bind_result::not_pending:
+        return xfer_fail_t {SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", std::string("410_not_pending") + tag_suffix};
+      case file_transfer::pick_bind_result::bad_filename:
+        file_transfer::manager::instance().finalize(token, false, "bad_filename");
+        return xfer_fail_t {SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_filename"})", std::string("400_bad_filename") + tag_suffix};
+      case file_transfer::pick_bind_result::no_folder:  // §XFER-AS-USER
+        file_transfer::manager::instance().finalize(token, false, "no_folder");
+        return xfer_fail_t {SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"no_folder"})", std::string("500_no_folder") + tag_suffix};
+    }
+    return std::nullopt;
+  }
+
   // §REVIEW-1213 H7：/transfer/blob 的上傳本體原本由 Simple-Web-Server 在呼叫 handler 之前整包讀進記憶體
   // （check_content 對這條路徑不設限、HTTPS 伺服器的 max_request_streambuf_size 是 SIZE_MAX），已配對的裝置帶一個
   // 很大的 Content-Length 慢慢送，主機記憶體就被吃光；正常傳一個十幾 GB 的 zip 也一樣。
@@ -5439,52 +5490,10 @@ namespace nvhttp {
       return st;
     }
     if (t->pick_mode && !t->pick_bound) {
-      // §XFER-PICK：client 在自己那邊選好檔，目標檔名與大小由 query 帶來；server 只用檔名（不含路徑）、落在 host 的 Downloads
-      const auto raw_name = get_arg(args, "filename", "");
-      const auto size_str = get_arg(args, "size", "");
-      std::uint64_t size = 0;
-      bool size_ok = !size_str.empty() && size_str.size() <= 20 &&
-                     std::all_of(size_str.begin(), size_str.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
-      if (size_ok) {
-        try {
-          size = std::stoull(size_str);
-        } catch (...) {
-          size_ok = false;
-        }
-      }
-      if (!size_ok) {
-        st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_size"})", "400_bad_size (pick)");
-        file_transfer::manager::instance().finalize(st->token, false, "bad_size");
+      if (auto f = xfer_bind_pick(st->token, xfer_caller(request), args, " (pick)")) {
+        st->fail(f->status, std::move(f->body), std::move(f->tag));
         st->done = true;
         return st;
-      }
-      const auto bind = file_transfer::manager::instance().bind_pick_target(st->token, xfer_caller(request), raw_name, size, nullptr);
-      switch (bind) {
-        case file_transfer::pick_bind_result::ok:
-        case file_transfer::pick_bind_result::not_pick:  // 另一條連線剛決定過；底下照一般流程（open_for_receive 會檢查）
-          break;
-        case file_transfer::pick_bind_result::not_found:
-          st->fail(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})", "404_unknown_token (pick)");
-          st->done = true;
-          return st;
-        case file_transfer::pick_bind_result::wrong_client:
-          st->fail(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", "403_wrong_client (pick)");
-          st->done = true;
-          return st;
-        case file_transfer::pick_bind_result::not_pending:
-          st->fail(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", "410_not_pending (pick)");
-          st->done = true;
-          return st;
-        case file_transfer::pick_bind_result::bad_filename:
-          st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_filename"})", "400_bad_filename (pick)");
-          file_transfer::manager::instance().finalize(st->token, false, "bad_filename");
-          st->done = true;
-          return st;
-        case file_transfer::pick_bind_result::no_folder:  // §XFER-AS-USER
-          st->fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"no_folder"})", "500_no_folder (pick)");
-          file_transfer::manager::instance().finalize(st->token, false, "no_folder");
-          st->done = true;
-          return st;
       }
       // 重新取快照：local_path／total_bytes 剛決定
       t = file_transfer::manager::instance().get_transfer(st->token);
@@ -5641,6 +5650,326 @@ namespace nvhttp {
       throw;
     } catch (...) {
       BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXCEPTION_unknown ssl="sv << ssl_ptr;
+      throw;
+    }
+  }
+
+  // ── §XFER-CHUNK：分段上傳（2026-12-18；協定在 xfer_chunk.h）──────────────────────────────
+  // 一段＝一個 POST /transfer/chunk。本體跟 /transfer/blob 一樣邊收邊寫（body_sink，記憶體固定在 64 KB 一塊），
+  // 寫進 manager 持有的暫存檔串流；連線中途斷掉時已寫入的照算（chunk_end），client 從回應的 next 接著送。
+  struct chunk_upload_t {
+    std::string token;
+    void *ssl_ptr = nullptr;
+    std::uint64_t offset = 0;
+    std::uint64_t len = 0;
+    std::uint64_t written = 0;
+    std::uint64_t next = 0;  ///< 失敗時回給 client 的 server 位置（offset_mismatch）
+    std::shared_ptr<std::ofstream> out;
+    bool begun = false;  ///< chunk_begin 成功、還沒 chunk_end
+    bool first = false;
+    bool failed = false;
+    /// 失敗但本體照樣收完丟掉（409 offset_mismatch／busy）：連線可以繼續用，client 也一定讀得到回應裡的 next。
+    /// 其他失敗提早停止讀本體，回應後關連線（沒讀完的本體不可以被當成下一個請求）
+    bool drain = false;
+    SimpleWeb::StatusCode fail_status = SimpleWeb::StatusCode::client_error_bad_request;
+    std::string fail_body;
+    std::string fail_tag;
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+
+    void fail(SimpleWeb::StatusCode status, std::string body, std::string tag) {
+      failed = true;
+      fail_status = status;
+      fail_body = std::move(body);
+      fail_tag = std::move(tag);
+    }
+
+    /// 結束這一段：flush 後把實際寫入的長度交給 manager（只做一次）
+    void end() {
+      if (!begun) {
+        return;
+      }
+      begun = false;
+      bool ok = true;
+      if (out) {
+        out->flush();
+        ok = out->good();
+      }
+      out.reset();  // 串流的擁有者是 manager；這裡只放掉自己這一份
+      next = file_transfer::manager::instance().chunk_end(token, written, ok);
+      if (!ok && !failed) {
+        fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
+      }
+    }
+
+    ~chunk_upload_t() {
+      // 連線中途斷掉（handler 沒有跑）：已寫的照算，暫存檔留著等 client 續傳或閒置逾時
+      end();
+    }
+  };
+
+  std::shared_ptr<chunk_upload_t> chunk_upload_prepare(const req_https_t &request) {
+    auto st = std::make_shared<chunk_upload_t>();
+    st->ssl_ptr = request ? (void *) request->native_handle() : nullptr;
+    if (proc::proc.running() <= 0) {  // 與 xfer_gate_stream 相同的條件
+      st->fail(SimpleWeb::StatusCode::client_error_conflict, R"({"error":"no_active_stream"})", "gate_blocked");
+      return st;
+    }
+    auto &mgr = file_transfer::manager::instance();
+    mgr.sweep_chunk_idle();
+    auto args = request->parse_query_string();
+    st->token = get_arg(args, "token", "");
+    if (!xfer_chunk::parse_u64(get_arg(args, "offset", ""), st->offset)) {
+      st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_offset"})", "400_bad_offset");
+      return st;
+    }
+    if (auto cl = request->header.find("Content-Length"); cl != request->header.end()) {
+      if (!xfer_chunk::parse_u64(cl->second, st->len)) {
+        st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_length"})", "400_bad_length");
+        return st;
+      }
+    }
+    const auto caller = xfer_caller(request);
+    auto t = mgr.get_transfer(st->token);
+    if (st->token.empty() || !t) {
+      st->fail(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})", "404_unknown_token");
+      return st;
+    }
+    if (t->client_uuid != caller) {
+      st->fail(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", "403_wrong_client");
+      return st;
+    }
+    if (t->dir != file_transfer::direction::from_client) {
+      st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"wrong_direction"})", "400_wrong_dir");
+      return st;
+    }
+    std::uint64_t cap = 0;
+    if (t->pick_mode && !t->pick_bound) {
+      // 第一段：決定目標（同 /transfer/blob）。只有 offset 0 可以
+      if (st->offset != 0) {
+        st->next = 0;
+        st->fail(SimpleWeb::StatusCode::client_error_conflict, R"({"error":"offset_mismatch","next":0})", "409_offset_mismatch (unbound)");
+        return st;
+      }
+      if (auto f = xfer_bind_pick(st->token, caller, args, " (chunk)")) {
+        st->fail(f->status, std::move(f->body), std::move(f->tag));
+        return st;
+      }
+      t = mgr.get_transfer(st->token);
+      if (!t || !t->pick_bound) {
+        st->fail(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})", "404_unbound (chunk)");
+        return st;
+      }
+    }
+    if (!t->chunked) {
+      // 第一段才需要：先看磁碟空間。有宣告大小就要求放得下（不放得下現在就說，不必傳到一半才失敗）；
+      // 沒宣告大小時同 /transfer/blob（§REVIEW-1127 web_sec #12）用剩餘空間減 1 GB 當上限
+      if (const auto space = file_transfer::manager::receive_space(*t)) {
+        if (t->total_bytes > 0 && t->total_bytes > *space) {
+          BOOST_LOG(warning) << "[VIPLE-XFER] chunk start: not enough disk space token="sv << xfer_log_token(st->token)
+                             << " size=" << t->total_bytes << " free=" << *space;
+          mgr.finalize(st->token, false, "no_space");
+          st->fail(SimpleWeb::StatusCode::server_error_insufficient_storage, R"({"error":"no_space"})", "507_no_space");
+          return st;
+        }
+        if (t->total_bytes == 0) {
+          constexpr std::uint64_t k_reserve = 1ULL << 30;
+          const auto avail = *space;
+          cap = std::max<std::uint64_t>(avail > 2 * k_reserve ? avail - k_reserve : avail / 2, 1);
+        }
+      }
+    }
+    auto b = mgr.chunk_begin(st->token, caller, st->offset, st->len, cap);
+    st->next = b.next;
+    switch (b.status) {
+      case file_transfer::chunk_begin_status::ok:
+        break;
+      case file_transfer::chunk_begin_status::not_found:
+        st->fail(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})", "404_unknown_token");
+        return st;
+      case file_transfer::chunk_begin_status::wrong_client:
+        st->fail(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})", "403_wrong_client");
+        return st;
+      case file_transfer::chunk_begin_status::wrong_mode:
+        st->fail(SimpleWeb::StatusCode::client_error_conflict, R"({"error":"wrong_mode"})", "409_wrong_mode");
+        return st;
+      case file_transfer::chunk_begin_status::gone:
+        st->fail(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", "410_gone");
+        return st;
+      case file_transfer::chunk_begin_status::busy:
+        st->fail(SimpleWeb::StatusCode::client_error_conflict, R"({"error":"busy"})", "409_busy");
+        st->drain = true;
+        return st;
+      case file_transfer::chunk_begin_status::offset_mismatch:
+        st->fail(SimpleWeb::StatusCode::client_error_conflict, nlohmann::json {{"error", "offset_mismatch"}, {"next", b.next}}.dump(), "409_offset_mismatch");
+        st->drain = true;
+        return st;
+      case file_transfer::chunk_begin_status::too_large:
+        // 超過宣告大小或磁碟上限：這一筆不會成功了，現在就收掉（刪暫存檔），不要等閒置逾時
+        mgr.finalize(st->token, false, "too_large");
+        st->fail(SimpleWeb::StatusCode::client_error_payload_too_large, R"({"error":"too_large"})", "413_too_large");
+        return st;
+      case file_transfer::chunk_begin_status::open_failed:
+        st->fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"open_failed"})", "500_open_failed");
+        return st;
+    }
+    st->out = std::move(b.out);
+    st->first = b.first;
+    st->begun = true;
+    return st;
+  }
+
+  // 本體的一段。回 false＝停止接收（失敗原因記在 st 裡，handler 會回）
+  bool chunk_upload_write(chunk_upload_t &st, const char *data, std::size_t n) {
+    if (st.failed || !st.begun) {
+      return st.failed && st.drain;  // 409：本體收完丟掉（上限已由 check_content 限在 16 MiB）
+    }
+    if (n == 0) {
+      return true;  // 本體開始前的空段：只用來確認 prepare 有沒有失敗
+    }
+    if (file_transfer::manager::instance().is_canceled(st.token)) {
+      st.fail(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", "410_canceled");
+      st.end();  // chunk_end 看到已取消會刪暫存檔
+      return false;
+    }
+    if (st.written + n > st.len) {  // Content-Length 已經限定了，這裡只是保險
+      st.fail(SimpleWeb::StatusCode::client_error_payload_too_large, R"({"error":"too_large"})", "413_too_large");
+      st.end();
+      return false;
+    }
+    st.out->write(data, static_cast<std::streamsize>(n));
+    if (!st.out->good()) {
+      st.fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
+      st.end();  // stream_ok＝false：整筆失敗、刪暫存檔
+      return false;
+    }
+    st.written += static_cast<std::uint64_t>(n);
+    file_transfer::manager::instance().report_progress(st.token, static_cast<std::uint64_t>(n));
+    return true;
+  }
+
+  void xfer_chunk_post(resp_https_t response, req_https_t request) {
+    void *ssl_ptr = request ? (void *) request->native_handle() : nullptr;
+    try {
+      std::shared_ptr<chunk_upload_t> st = std::static_pointer_cast<chunk_upload_t>(request->user_data);
+      if (!st) {
+        // 本體是空的（零位元組的檔只送一個空的第一段）：沒走 body_sink，在這裡準備
+        st = chunk_upload_prepare(request);
+        if (!st->failed && st->len > 0) {
+          auto &body = request->content;
+          std::vector<char> buf(64 * 1024);
+          while (body.good()) {
+            body.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            const auto n = body.gcount();
+            if (n <= 0 || !chunk_upload_write(*st, buf.data(), static_cast<std::size_t>(n))) {
+              break;
+            }
+          }
+        }
+      }
+      if (!st->failed && (request->content_aborted || st->written != st->len)) {
+        st->fail(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"aborted"})", "400_aborted");
+      }
+      st->end();
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      if (st->failed) {
+        if (!st->drain || request->content_aborted) {
+          response->close_connection_after_response = true;  // 本體可能沒讀完，這條連線不可以再讀下一個請求
+        }
+        response->write(st->fail_status, st->fail_body, headers);
+        // offset_mismatch／busy 是續傳的正常路徑，其他失敗才用 info
+        BOOST_LOG(st->fail_tag.rfind("409_", 0) == 0 ? debug : info)
+          << "[VIPLE-XFER] chunk EXIT "sv << st->fail_tag << " token="sv << xfer_log_token(st->token) << " offset="sv << st->offset
+          << " len="sv << st->len << " written="sv << st->written << " next="sv << st->next << " ssl="sv << ssl_ptr;
+        return;
+      }
+      response->write(SimpleWeb::StatusCode::success_ok, nlohmann::json {{"ok", true}, {"next", st->next}}.dump(), headers);
+      BOOST_LOG(debug) << "[VIPLE-XFER] chunk EXIT 200 token="sv << xfer_log_token(st->token) << " offset="sv << st->offset
+                       << " len="sv << st->len << " next="sv << st->next << " ms="sv
+                       << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - st->started).count();
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk EXCEPTION ssl="sv << ssl_ptr << " what="sv << e.what();
+      throw;
+    } catch (...) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk EXCEPTION_unknown ssl="sv << ssl_ptr;
+      throw;
+    }
+  }
+
+  void xfer_chunk_finish(resp_https_t response, req_https_t request) {
+    void *ssl_ptr = request ? (void *) request->native_handle() : nullptr;
+    try {
+      if (!xfer_gate_stream(response)) {
+        BOOST_LOG(info) << "[VIPLE-XFER] chunk_finish EXIT gate_blocked ssl="sv << ssl_ptr;
+        return;
+      }
+      auto args = request->parse_query_string();
+      const auto token = get_arg(args, "token", "");
+      std::uint64_t total = 0;
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      if (!xfer_chunk::parse_u64(get_arg(args, "size", ""), total)) {
+        response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_size"})", headers);
+        BOOST_LOG(info) << "[VIPLE-XFER] chunk_finish EXIT 400_bad_size token="sv << xfer_log_token(token);
+        return;
+      }
+      const auto r = file_transfer::manager::instance().chunk_finish(token, xfer_caller(request), total);
+      SimpleWeb::StatusCode status = SimpleWeb::StatusCode::success_ok;
+      std::string body;
+      const char *tag = "200_done";
+      switch (r.status) {
+        case file_transfer::chunk_finish_status::ok:
+          body = nlohmann::json {{"ok", true}, {"bytes", r.bytes}}.dump();
+          break;
+        case file_transfer::chunk_finish_status::not_found:
+          status = SimpleWeb::StatusCode::client_error_not_found;
+          body = R"({"error":"unknown_token"})";
+          tag = "404_unknown_token";
+          break;
+        case file_transfer::chunk_finish_status::wrong_client:
+          status = SimpleWeb::StatusCode::client_error_forbidden;
+          body = R"({"error":"wrong_client"})";
+          tag = "403_wrong_client";
+          break;
+        case file_transfer::chunk_finish_status::wrong_mode:
+          status = SimpleWeb::StatusCode::client_error_conflict;
+          body = R"({"error":"wrong_mode"})";
+          tag = "409_wrong_mode";
+          break;
+        case file_transfer::chunk_finish_status::gone:
+          status = SimpleWeb::StatusCode::client_error_gone;
+          body = R"({"error":"canceled"})";
+          tag = "410_gone";
+          break;
+        case file_transfer::chunk_finish_status::busy:
+          status = SimpleWeb::StatusCode::client_error_conflict;
+          body = R"({"error":"busy"})";
+          tag = "409_busy";
+          break;
+        case file_transfer::chunk_finish_status::length_mismatch:
+          status = SimpleWeb::StatusCode::client_error_bad_request;
+          body = nlohmann::json {{"error", "short"}, {"bytes", r.bytes}}.dump();
+          tag = "400_short";
+          break;
+        case file_transfer::chunk_finish_status::write_failed:
+          status = SimpleWeb::StatusCode::server_error_internal_server_error;
+          body = R"({"error":"write_failed"})";
+          tag = "500_write_failed";
+          break;
+        case file_transfer::chunk_finish_status::rename_failed:
+          status = SimpleWeb::StatusCode::server_error_internal_server_error;
+          body = R"({"error":"rename_failed"})";
+          tag = "500_rename_failed";
+          break;
+      }
+      response->write(status, body, headers);
+      BOOST_LOG(info) << "[VIPLE-XFER] chunk_finish EXIT "sv << tag << " token="sv << xfer_log_token(token)
+                      << " bytes="sv << r.bytes << " ssl="sv << ssl_ptr;
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk_finish EXCEPTION ssl="sv << ssl_ptr << " what="sv << e.what();
+      throw;
+    } catch (...) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk_finish EXCEPTION_unknown ssl="sv << ssl_ptr;
       throw;
     }
   }
@@ -5877,6 +6206,8 @@ namespace nvhttp {
     https_server.resource["^/transfer/blob$"]["GET"]     = xfer_blob_get;
     https_server.resource["^/transfer/blob$"]["POST"]    = xfer_blob_post;
     https_server.resource["^/transfer/progress$"]["GET"] = xfer_progress;
+    https_server.resource["^/transfer/chunk$"]["POST"]   = xfer_chunk_post;    // §XFER-CHUNK
+    https_server.resource["^/transfer/chunk/finish$"]["POST"] = xfer_chunk_finish;  // §XFER-CHUNK
 
     // VipleStream H.4 — Steam profiles + account switch.  Both behind
     // the standard paired-cert HTTPS auth.
@@ -5896,6 +6227,14 @@ namespace nvhttp {
     };
     // §REVIEW-1213 H7：/transfer/blob 的上傳本體邊收邊寫檔（見 blob_upload_prepare），不再整包放進記憶體
     https_server.body_sink = [](const req_https_t &request) -> std::function<bool(const char *, std::size_t)> {
+      if (request->path == "/transfer/chunk" && request->method == "POST") {
+        // §XFER-CHUNK：分段上傳的一段同樣邊收邊寫，記憶體與段大小無關
+        auto st = chunk_upload_prepare(request);
+        request->user_data = st;
+        return [st](const char *data, std::size_t n) {
+          return chunk_upload_write(*st, data, n);
+        };
+      }
       if (request->path != "/transfer/blob" || request->method != "POST") {
         return {};
       }
@@ -5908,6 +6247,10 @@ namespace nvhttp {
     https_server.check_content = [](const auto &request, unsigned long long content_length) {
       // §REVIEW-1213 H7：只有 POST /transfer/blob 走串流（body_sink），其他（含 GET /transfer/blob 帶本體）一律 1 MB 上限
       if ((request->path == "/transfer/blob" && request->method == "POST") || content_length <= 1024 * 1024) {
+        return SimpleWeb::StatusCode::unknown;
+      }
+      // §XFER-CHUNK：一段最多 xfer_chunk::k_max_segment_bytes，要帶 Content-Length（chunked 傳輸編碼時這裡拿到的是最大值，一律 413）
+      if (request->path == "/transfer/chunk" && request->method == "POST" && content_length <= xfer_chunk::k_max_segment_bytes) {
         return SimpleWeb::StatusCode::unknown;
       }
       return SimpleWeb::StatusCode::client_error_payload_too_large;

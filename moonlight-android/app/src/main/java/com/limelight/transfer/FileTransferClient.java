@@ -11,6 +11,10 @@
  * §XFER-PICK（2026-12-07）：list_dir／upload_from_client（server 列 client 的 Downloads、指定檔名取走）一律拒絕。
  * 要從這台裝置送檔給 host，server 送 pick_upload，由 Game 開系統的選檔畫面（SAF，ACTION_OPEN_DOCUMENT），
  * 使用者自己選；選到的 Uri 用 ContentResolver 串流上傳。
+ *
+ * §XFER-CHUNK（2026-12-18）：server 在 pick_upload 命令帶 chunk_size 時改成分段上傳（每段一個 POST /transfer/chunk，
+ * 斷線退避重送、server 回 409 offset_mismatch 就從它的位置接著送，最後 POST /transfer/chunk/finish）；
+ * 沒帶（舊 server）照舊整檔 POST /transfer/blob。規則在 {@link ChunkUploadPlan}。
  */
 package com.limelight.transfer;
 
@@ -155,6 +159,8 @@ public class FileTransferClient {
     private volatile boolean started = false;
     /** §XFER-PICK：正在等使用者選檔的 token（null＝沒有）。 */
     private final AtomicReference<String> pendingPickToken = new AtomicReference<>(null);
+    /** §XFER-CHUNK：等使用者選檔的那一筆的段大小（0＝server 不支援分段，整檔上傳）。同時只會有一筆在選檔。 */
+    private volatile long pendingPickChunkSize = 0;
     private volatile PickRequester pickRequester;
 
     public FileTransferClient(Context appContext, java.util.function.Supplier<OkHttpClient> clientSupplier,
@@ -433,7 +439,8 @@ public class FileTransferClient {
                 postFailed(token, "picker_required");
                 break;
             case "pick_upload":
-                handlePickUpload(token);
+                // §XFER-CHUNK：能力協商。舊 server 不帶 chunk_size → 0＝照舊整檔上傳
+                handlePickUpload(token, ChunkUploadPlan.segmentSizeFromCommand(cmd.optDouble("chunk_size", 0)));
                 break;
             case "cancel":
                 if (token.equals(activeToken.get())) {
@@ -507,7 +514,7 @@ public class FileTransferClient {
     }
 
     // ── Handler: PICK_UPLOAD（§XFER-PICK）────────────────────────────────
-    private void handlePickUpload(String token) throws JSONException {
+    private void handlePickUpload(String token, long chunkSize) throws JSONException {
         if (token.isEmpty()) {
             return;
         }
@@ -516,6 +523,7 @@ public class FileTransferClient {
             postFailed(token, "busy");
             return;
         }
+        pendingPickChunkSize = chunkSize;
         PickRequester requester = pickRequester;
         if (requester == null) {
             pendingPickToken.compareAndSet(token, null);
@@ -538,8 +546,9 @@ public class FileTransferClient {
             Log.i(TAG, "[VIPLE-XFER] pick result ignored token=" + token);
             return;
         }
-        Log.i(TAG, "[VIPLE-XFER] pick_upload: user chose a document token=" + token);
-        startTransfer(token, () -> handlePickedUpload(token, uri));
+        final long chunkSize = pendingPickChunkSize;
+        Log.i(TAG, "[VIPLE-XFER] pick_upload: user chose a document token=" + token + " chunk=" + chunkSize);
+        startTransfer(token, () -> handlePickedUpload(token, uri, chunkSize));
     }
 
     /** §XFER-PICK：選檔取消或開不了（error：cancelled／unsupported／no_picker）。 */
@@ -689,7 +698,7 @@ public class FileTransferClient {
     }
 
     // ── Handler: 使用者選的檔案上傳（§XFER-PICK，在傳輸執行緒上跑）─────────
-    private void handlePickedUpload(String token, Uri srcUri) throws Exception {
+    private void handlePickedUpload(String token, Uri srcUri, long chunkSize) throws Exception {
         ContentResolver cr = appContext.getContentResolver();
         String displayName = null;
         long size = -1;
@@ -710,6 +719,10 @@ public class FileTransferClient {
             return;
         }
         emit("Sending file: " + safeName + " (0%)");
+        if (chunkSize > 0) {
+            handleChunkedUpload(token, srcUri, safeName, size, chunkSize);  // §XFER-CHUNK
+            return;
+        }
 
         // Stream upload — OkHttp RequestBody 用 writeTo() 逐塊讀寫，不 buffer 整檔。
         // 大小不明（提供者沒給 SIZE）時送 size=0、不帶 Content-Length：server 改用剩餘磁碟空間當上限
@@ -792,6 +805,267 @@ public class FileTransferClient {
         }
         Log.i(TAG, "[VIPLE-XFER] upload finished token=" + token + " ok=" + ok + " canceled=" + canceled
                 + " size=" + fileSize);
+    }
+
+    // ── §XFER-CHUNK：分段上傳（在傳輸執行緒上跑）──────────────────────────
+    /**
+     * 每段一個 POST /transfer/chunk，記憶體只有一段（server 宣告的段大小，約 8 MiB）。這一段留在 buf 裡：
+     * 連線斷了就退避重送；server 已寫了一部分時回 409 offset_mismatch＋next，從 next 接著送（一定落在 buf 內：
+     * server 的位置只會因為我們送出的資料前進）。讀到檔尾才確定總長（部分提供者不給大小），最後 POST /transfer/chunk/finish。
+     */
+    private void handleChunkedUpload(String token, Uri srcUri, String safeName, long size, long segment) throws Exception {
+        ContentResolver cr = appContext.getContentResolver();
+        ChunkUploadPlan plan = new ChunkUploadPlan(size >= 0 ? size : -1, segment);
+        final String shortToken = token.length() > 8 ? token.substring(0, 8) + "..." : token;
+        final long declared = Math.max(size, 0);
+        Log.i(TAG, "[VIPLE-XFER] chunked upload started token=" + shortToken + " size=" + size + " seg=" + segment);
+        final long startNs = System.nanoTime();
+        boolean ok = false;
+        boolean canceled = false;
+        boolean serverKnows = false;  // server 已經回了失敗（它自己收掉了），不必再回報
+        String failReason = null;
+        byte[] buf = new byte[(int) segment];
+        long bufStart = 0;
+        int bufLen = 0;
+        int lastBucket = -1;
+        boolean finishing = false;
+        ChunkUploadPlan.Step step = new ChunkUploadPlan.Step(ChunkUploadPlan.Action.SEND_NEXT, 0, "");
+        try (InputStream in = cr.openInputStream(srcUri)) {
+            if (in == null) throw new IOException("openInputStream null");
+            loop:
+            while (true) {
+                if (isCanceled(token)) {
+                    canceled = true;
+                    break;
+                }
+                switch (step.action) {
+                    case FAIL:
+                        failReason = step.reason;
+                        break loop;
+                    case RETRY_AFTER:
+                        Log.i(TAG, "[VIPLE-XFER] chunked upload retry token=" + shortToken + " offset=" + plan.offset()
+                                + " in_ms=" + step.delayMs);
+                        if (!sleepUnlessCanceled(token, step.delayMs)) {
+                            canceled = true;
+                            break loop;
+                        }
+                        step = new ChunkUploadPlan.Step(finishing ? ChunkUploadPlan.Action.FINISH
+                                : ChunkUploadPlan.Action.SEND_NEXT, 0, "");
+                        continue;
+                    case FINISH: {
+                        finishing = true;
+                        Request req = new Request.Builder()
+                                .url(baseHttpsUrl.newBuilder().addPathSegments("transfer/chunk/finish")
+                                        .addQueryParameter("token", token)
+                                        .addQueryParameter("size", Long.toString(plan.offset()))
+                                        .build())
+                                .post(RequestBody.create(new byte[0], (MediaType) null))
+                                .build();
+                        ChunkResult r = executeChunkCall(token, req);
+                        if (r.code == 200) {
+                            ok = true;
+                            break loop;
+                        }
+                        if (ChunkUploadPlan.classify(r.code, false, "busy".equals(r.error))
+                                == ChunkUploadPlan.Reply.TRANSIENT) {
+                            step = plan.onTransientError();
+                            continue;
+                        }
+                        Log.w(TAG, "[VIPLE-XFER] chunked upload finish rejected token=" + shortToken
+                                + " status=" + r.code + " error=" + r.error);
+                        failReason = r.error.isEmpty() ? ("http_" + r.code) : r.error;
+                        serverKnows = true;
+                        break loop;
+                    }
+                    case SEND_NEXT:
+                    default: {
+                        finishing = false;
+                        long off = plan.offset();
+                        if (off == bufStart + bufLen) {
+                            // 這一段送完了，讀下一段
+                            bufStart = off;
+                            int want = (int) plan.nextLength();
+                            bufLen = readFully(in, buf, want);
+                            if (bufLen < want) {
+                                if (plan.totalKnown()) {
+                                    failReason = "read_failed";  // 檔案在傳輸中被改短了
+                                    break loop;
+                                }
+                                plan.noteEndOfData(off + bufLen);
+                                if (bufLen == 0 && off > 0) {
+                                    step = new ChunkUploadPlan.Step(ChunkUploadPlan.Action.FINISH, 0, "");
+                                    continue;
+                                }
+                            }
+                        } else if (off < bufStart || off > bufStart + bufLen) {
+                            failReason = "bad_next";
+                            break loop;
+                        }
+                        int start = (int) (off - bufStart);
+                        int len = bufLen - start;
+                        HttpUrl.Builder url = baseHttpsUrl.newBuilder().addPathSegments("transfer/chunk")
+                                .addQueryParameter("token", token)
+                                .addQueryParameter("offset", Long.toString(off));
+                        if (off == 0) {
+                            // 第一段決定 host 端的落地檔名（同整檔上傳）；重送時 server 已決定過會忽略
+                            url.addQueryParameter("filename", safeName)
+                                    .addQueryParameter("size", Long.toString(declared));
+                        }
+                        Request req = new Request.Builder()
+                                .url(url.build())
+                                .post(RequestBody.create(buf, MediaType.parse("application/octet-stream"), start, len))
+                                .build();
+                        ChunkResult r = executeChunkCall(token, req);
+                        if (r.code < 0) {
+                            canceled = true;
+                            break loop;
+                        }
+                        switch (ChunkUploadPlan.classify(r.code, "offset_mismatch".equals(r.error) && r.hasNext,
+                                "busy".equals(r.error))) {
+                            case ACCEPTED:
+                                if (!r.hasNext) {
+                                    failReason = "bad_next";
+                                    break loop;
+                                }
+                                step = plan.onAccepted(r.next, len);
+                                if (size > 0) {
+                                    int bucket = (int) (Math.min(plan.offset(), size) * 20L / size);
+                                    if (bucket != lastBucket) {
+                                        lastBucket = bucket;
+                                        emit("Sending file: " + safeName + " (" + (bucket * 5) + "%)");
+                                    }
+                                }
+                                break;
+                            case OFFSET_MISMATCH:
+                                Log.i(TAG, "[VIPLE-XFER] chunked upload resync token=" + shortToken + " offset=" + off
+                                        + " server_next=" + r.next);
+                                step = plan.onOffsetMismatch(r.next);
+                                break;
+                            case TRANSIENT:
+                                Log.i(TAG, "[VIPLE-XFER] chunked upload segment failed token=" + shortToken
+                                        + " offset=" + off + " status=" + r.code + " error=" + r.error);
+                                step = plan.onTransientError();
+                                break;
+                            case FATAL:
+                            default:
+                                Log.w(TAG, "[VIPLE-XFER] chunked upload rejected token=" + shortToken
+                                        + " offset=" + off + " status=" + r.code + " error=" + r.error);
+                                failReason = r.error.isEmpty() ? ("http_" + r.code) : r.error;
+                                serverKnows = true;
+                                break loop;
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (IOException | SecurityException e) {
+            // 來源讀不到（提供者斷線、檔案被移走、權限被收回）：走同一個收尾，畫面要顯示失敗
+            if (!isCanceled(token)) {
+                Log.w(TAG, "[VIPLE-XFER] chunked upload: reading the source failed: " + e.getMessage());
+                failReason = "read_failed";
+                ok = false;
+            }
+        }
+        if (isCanceled(token)) {
+            canceled = true;
+        }
+        long ms = (System.nanoTime() - startNs) / 1000000L;
+        if (canceled) {
+            // cancelToken 已回報 canceled 並顯示訊息；server 刪暫存檔
+        } else if (ok) {
+            emit("Sent: " + safeName);
+        } else {
+            emit("Send failed: " + safeName);
+            if (!serverKnows) {
+                // server 不知道 client 放棄了：告訴它（它會刪暫存檔；送不到的話閒置 120 秒後自己收）
+                postFailed(token, failReason != null ? failReason : "upload_failed");
+            }
+        }
+        double mbps = ms > 0 ? (plan.offset() / 1048576.0) / (ms / 1000.0) : 0.0;
+        Log.i(TAG, "[VIPLE-XFER] chunked upload finished token=" + shortToken + " ok=" + ok + " canceled=" + canceled
+                + " bytes=" + plan.offset() + " segs=" + plan.segmentsSent() + " retries=" + plan.retries()
+                + " resyncs=" + plan.resyncs() + " ms=" + ms + String.format(java.util.Locale.ROOT, " MBps=%.1f", mbps)
+                + (ok || canceled ? "" : " reason=" + failReason));
+    }
+
+    /** §XFER-CHUNK：一個分段請求的結果。code＝0：沒有 HTTP 回應（可重試）；code＜0：被取消。 */
+    private static final class ChunkResult {
+        int code;
+        String error = "";
+        boolean hasNext;
+        long next;
+    }
+
+    private ChunkResult executeChunkCall(String token, Request req) {
+        ChunkResult res = new ChunkResult();
+        // 每個請求都重新拿共用的 client：握手失敗後 poll 會換一顆新的（clientStale），重試不可以一直用壞掉的那顆。
+        // 每段的逾時：這段時間內沒有進出就當連線斷了，只重送這一段（整檔上傳時一卡住整檔重來）
+        OkHttpClient shared = clientForNewCall();
+        OkHttpClient client = shared.newBuilder()
+                .writeTimeout(ChunkUploadPlan.SEGMENT_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(ChunkUploadPlan.SEGMENT_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build();
+        Call call = client.newCall(req);
+        activeCall.set(call);
+        if (isCanceled(token)) {
+            call.cancel();
+        }
+        try (Response resp = call.execute()) {
+            res.code = resp.code();
+            ResponseBody b = resp.body();
+            String text = b != null ? b.string() : "";
+            try {
+                JSONObject j = new JSONObject(text);
+                res.error = j.optString("error", "");
+                if (j.has("next")) {
+                    res.next = j.getLong("next");
+                    res.hasNext = true;
+                }
+            } catch (JSONException ignored) {
+                // 本體不是 JSON（例如連線層的錯誤頁）：只看狀態碼
+            }
+        } catch (Exception e) {
+            if (isCanceled(token)) {
+                res.code = -1;
+            } else {
+                res.code = 0;
+                noteTlsHandshakeFailure(shared, e);
+                Log.i(TAG, "[VIPLE-XFER] chunk request failed: " + e.getMessage());
+            }
+        } finally {
+            activeCall.compareAndSet(call, null);
+        }
+        return res;
+    }
+
+    /** §XFER-CHUNK：等 ms 毫秒，期間被取消（或執行緒被中斷）就回 false */
+    private boolean sleepUnlessCanceled(String token, int ms) {
+        long end = System.nanoTime() + ms * 1000000L;
+        while (System.nanoTime() - end < 0) {
+            if (isCanceled(token)) {
+                return false;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return !isCanceled(token);
+    }
+
+    /** 讀滿 want 位元組或到檔尾，回傳實際讀到的長度 */
+    private static int readFully(InputStream in, byte[] buf, int want) throws IOException {
+        int got = 0;
+        while (got < want) {
+            int n = in.read(buf, got, want - got);
+            if (n < 0) {
+                break;
+            }
+            got += n;
+        }
+        return got;
     }
 
     private static Uri downloadsCollection() {

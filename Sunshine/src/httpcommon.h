@@ -27,6 +27,13 @@ namespace http {
   );
 
   int reload_user_creds(const std::string &file);
+
+  /**
+   * @brief §WEB-PW-SCRYPT：把剛驗證成功的舊格式密碼就地改存新格式。
+   * 檔案裡的帳號與雜湊要跟 verified_username／verified_stored 相同才寫（server 執行中檔案被 --creds 改過就跳過）。
+   * @return 0 已升級；1 檔案已變更、沒寫；-1 失敗（舊格式照樣有效）。
+   */
+  int upgrade_user_password(const std::string &file, const std::string &verified_username, const std::string &verified_stored, const std::string &password);
   bool user_creds_exist(const std::string &file);
 
   /// 是不是有效的 JSON 物件（state_file 判斷狀態檔有沒有壞掉用）

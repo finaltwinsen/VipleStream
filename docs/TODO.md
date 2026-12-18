@@ -79,9 +79,6 @@
 
 ### 主機（Sunshine）
 
-- **Linux 主機協力補幀：每張影像送出前等向量約 8 ms** — 12-18 CachyOS 實測：1660 Ti 上 1080p 向量 GPU 時間 7.9 ms（host 的 5060 Ti 是 0.6 ms），
-  Linux 經 FFmpeg 編碼、沒有 NVENC 的「編碼期間先取」，`[VIPLE-FRUC-SRV-TX]` 每 10 秒 300 張全在編碼後取、平均 8 ms，直接加在送出延遲上（改版前同步等待也一樣）。
-  方向：GPU 向量計算提早送出（擷取後立刻）或降低搜尋成本，讓編碼結束時已算完；不能把向量挪到下一張 AU（新舊 client 會對錯幀）。驗：同條件 `after_encode_ms` 降到 1 ms 以下。
 
 
 ### client 共用網路程式（moonlight-common-c，Qt 與 Android 兩份要同步）
@@ -139,6 +136,20 @@
   144 Hz 時 3.0→2.5 ms、120 Hz 以下不變；介面在視野外或 runtime 不要畫持續 1 秒就停、看得到立刻恢復並補最新一張；注視點關時用每眼 fov 算中心。
   §VR-SYNTH-AUTO（自動半速自動補幀）12-05 已做；「90 Hz 不做」不改：模式表的 90/45＋補幀那一階是刻意設計。單元測試通過。
   驗：要有 XrContext 的場次（`--vr-emulate`、`noxr` 看不到這些 log）；看 `[VIPLE-VR-LATCH-HZ]`、`[VIPLE-SHELL-VIS]`、`[VIPLE-VR-SYNTH] eye centre`。
+
+### 2.1.29 第三批（12-18 晚，程式已在）
+
+- **Linux 主機協力補幀送出前多等約 8 ms（§FLAT-MV-READBACK-CACHED、§FLAT-MV-DEDUP／BOX／GATHER）** — 成因：讀回放在不可快取的記憶體（約 2 ms）＋1660 Ti 在 P8 時脈下 refine 重複取樣（約 6 ms）。讀回改可快取記憶體、shader 跳過重複中心＋一次算 9 個候選＋textureGather，
+  輸出逐位元不變（NVIDIA 三種畫面 60 張比對）。CachyOS 實測台 `take` 6.2～7.4 → 1.8～1.9 ms。驗：CachyOS 串流看 `server motion field … readback=cached`、
+  `server 10s` 的 `pack_ms≈0.3～0.6`、`[VIPLE-FRUC-SRV-TX]` 的 `after_encode_ms` 從約 8 降到 1.5～3。12-18 CachyOS 換上後 `readback=cached`、靜態桌面 `after_encode_ms` 0.15 ms（畫面有動的那種對照還沒跑到）。剩：AMD／Intel 沒驗逐位元；VR 路徑的讀回同樣在不可快取記憶體（沒改）；
+  `pick_device` 只挑第一張獨顯；Windows HLSL 可套同樣寫法。
+- **檔案上傳改分段（§XFER-CHUNK）** — host 在 `pick_upload` 命令帶 `chunk_size`，新 client 改送 8 MiB 一段（`/transfer/chunk`、`/transfer/chunk/finish`），
+  先寫亂數暫存檔、收完不覆寫地改名；斷線從 `next` 續傳、取消／失敗／閒置 120 秒刪暫存檔。舊 client／舊 server 照舊整檔。（整檔進記憶體與 300 秒逾時 12-13 §REVIEW-1213 H7 已修。）
+  單元測試三邊通過。驗（要從 host 托盤發起、client 會跳選檔視窗，留給使用者）：上傳 3 GB 檔看 server 記憶體不漲、`[VIPLE-XFER] chunk done`；中途斷網 10～20 秒看 `resync` 後完成；Pixel 9 上傳一個檔。
+  剩：服務當掉留下的 `.viple-upload-*.part` 沒人清；client 網路整個斷掉時舊連線佔住約 300 秒，期間 client 約 31 秒就放棄。
+- **網頁密碼改 scrypt（§WEB-PW-SCRYPT）** — `$scrypt$ln=15,r=8,p=3$鹽$金鑰`，每次驗證約 230 ms，驗證結果快取 5 分鐘（每個請求都驗 Basic Auth）；
+  舊格式登入成功時就地升級，`--creds` 與網頁改密碼寫新格式；降回舊版 server 會登入失敗但不會當掉，用舊版 `--creds` 重設。單元測試 13 項通過。
+  驗（網頁帳密是使用者的，留給使用者）：下次登入後 sunshine.log 出現 `[VIPLE-AUTH] stored Web UI password upgraded to scrypt`，之後換頁不卡。發佈說明要寫降版要重設。
 
 ### 2.1.29 網路與審查修正（12-18，程式已在）
 
@@ -585,8 +596,6 @@
 
 ## F. 值得做、還沒排
 
-- **檔案上傳改分段** — 上傳數 GB 的檔會吃同樣大小的主機記憶體、超過 300 秒直接失敗；server、Qt、Android 三邊都要改（約 8 MiB 一段，
-  用能力位元讓舊 client 照舊），約 5 小時；只有已配對的裝置碰得到。
 - **Linux 平面串流降碼時的參數集** — （CUDA 部分 12-07 已完成：發佈容器帶 CUDA 12.9，平面串流走 DMA-BUF→CUDA→NVENC。）
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線：實機驗證與 client 端開關** — server 端已做（§ML-LINUX，未建置）：Linux 也宣告平面多連線、非主連線同網段時綁網卡、
@@ -596,7 +605,6 @@
   server 的第二張卡不會被用到——綁網卡只在 client 配到第二張卡的位址時才有作用。
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **封包 1024 的場次也送向量** — 非 Tailscale 的 VPN 與公網場次現在沒有主機協力補幀。
-- **網頁密碼改慢速雜湊** — 11-27 審查留下的項目；改了之後降版要重設密碼，要先想好相容做法。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
 - **頭盔虛擬鍵盤記住位置；開發用無人場次不寫進 host 學到的預測時間** — 後者目前靠重啟 server 清掉。
