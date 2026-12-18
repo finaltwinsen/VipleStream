@@ -183,6 +183,7 @@
   剩（要 host）：Pixel Dungeon、PowerBeats、Tomb Raider、CarX 的整套流程；layer 當第二個偵測來源（可後做）。
 - [ ] **網頁 VR 分頁三態＋退役設定鍵（§CFG-RETIRED，2.1.29）**：網頁顯示「自動會用／只有選啟用才用／做不到」與原因、Windows 的 `vr_av1` 下拉；舊設定檔的 `vr_dual_gpu_try_unlisted` 等三個鍵改印一行 `[VIPLE-CFG-RETIRED]` info，網頁存一次設定就從設定檔消失。
   待驗：CachyOS 啟動 log、網頁存設定後設定檔；host 與 CachyOS 各開一次 VR 分頁。
+  12-18 CachyOS 已驗啟動 log：設定檔還有 `vr_dual_gpu_try_unlisted`，每次啟動只印一行 `[VIPLE-CFG-RETIRED]` info、照常啟動；host 設定檔沒有退役鍵。網頁存設定與 VR 分頁要網頁帳密，留給使用者。
 - [ ] **影片自動調整畫質（§MEDIA-QUALITY／§MEDIA-XCODE，2.1.29）**：client 緩衝加大到約 2 分鐘（暫停照樣下載）、「畫質：自動／原始畫質」；自動在緩衝不到 10 秒且往下掉時改播主機轉檔串流（實測速度 × 0.8），夠快再換回原檔；原始畫質提示「先暫停約 X 分鐘就能一路看完」。
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
@@ -222,8 +223,10 @@
 - [ ] **Linux 單卡注視點分塊（§VR-SINGLE-TILES）**：算圖比例 125% 以上才啟動（預設 100 不分塊）。驗：CachyOS 算圖比例 150、`--vr-dual-gpu off`，log 有 `[VIPLE-VR-FOVEA] single encoder tiles: … encodes`，戴頭盔看接縫與跟隨。
 - [ ] **中繼 WebSocket 碼率依實測調整（§RELAY-WS-RATE）**：不再固定 1.5 Mbps；只用塞車模型驗過。驗：host 的 `[VIPLE-RELAY-RATE]`（climb、queue max、dropped、cuts）與 client 的停格、延遲。QuickSync 主機仍停在起跑值。
 - [ ] **client 小項**：log 遮掉配對的 salt、憑證與挑戰值（R047）；影片模式固定驗證主機憑證（§VR-PLAYER-PIN，log `[VIPLE-PLAYER-PIN] the PC proved it holds its saved certificate`）；命令列 `list`／`pair`／`quit` 結束不再當掉（§CM-TASK-GATE）；刪掉程式裡的舊發佈檔名比對（§RELEASE-NAMES）。測試：`moonlight-qt/tests/player_pin`、`tests/cli_exit`。
+  12-18 在 CachyOS 本機跑（release 容器沒有 `ip`，不往裡面加套件）：`tests/cli_exit` 的 task_gate 兩種 sanitizer 各 12 項、六個命令列結束情境全過；`tests/player_pin` 用合成的 24 MB 測試影片跑 37 項全過（同名冒充、CA 簽的冒充、時鐘不對都拒絕）。系統 FFmpeg 一種後端，頭盔的 GnuTLS 版沒單獨跑。
 - [ ] **補幀 renderer 五項（R059／R064／R067）**：低延遲模式不倒退、黑邊時向量對齊影片區域、NVIDIA 光流失敗不卡死、swapchain 失效自動重建（`[VIPLE-VKFRUC-SWAPCHAIN]`）、RIFE 三倍的 descriptor pool。差實機，RIFE 三倍要在 AMD 跑一次。
 - [ ] **主機端四項（R022／R086／SV-R078／R002）**：VR 單一路徑送出有期限（`[VIPLE-BCAST-STALL] … vr … frame(s) cut`）；控制訊息重放保護（`[VIPLE-CTRL-REPLAY]` 一般場次不該出現）；重連時放開斷線前按著的鍵（`[VIPLE-INPUT] control reconnect: released`）；服務以登入使用者身分寫上傳檔（`as=signed-in user`）。
+  12-18 host 當天約 20 場（雙卡、單卡、注入）的 log 都沒有 `[VIPLE-CTRL-REPLAY]` 與 `[VIPLE-BCAST-STALL]`（一般場次本來就不該出現）。重連放開按鍵要「按著鍵時斷線再重連」、`as=signed-in user` 要開 log 上傳（host 目前關閉），都還沒驗。
 - **順帶發現、還沒做**：
   - 控制連線重連後要補送目前按著的鍵（主機現在會放開一次）；relay 的 UDP 隧道送出沒有期限；主機送檔給 client 時以服務身分讀檔；加密控制訊息解密失敗一則就收掉整場。
   - Windows runtime 單卡也做注視點分塊（把 `dual_tiles::plan()` 最後一個參數改 `true`，等主機驗）；沒有注視點時協力補幀用錯中心（左眼約 4% 假向量）；Linux 不分塊時不吃算圖比例；CUDA 編碼器沒有周邊加粗。
