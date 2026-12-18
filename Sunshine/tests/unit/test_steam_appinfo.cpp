@@ -160,7 +160,115 @@ namespace {
     return out;
   }
 
+  /// §APPINFO-V30：一個分片（格式見 steam_appinfo.h）。build_appinfo_vdf(v29) 的每筆 VDF 原樣搬過來，前面加 20 位元組 SHA-1
+  std::string build_v30_shard(uint32_t shard, const std::vector<synth_app_t> &apps) {
+    // 同 v29：鍵是共用字串表的索引
+    vdf_writer_t shared {true, {}, {}, {}};
+    std::vector<std::string> vdfs;
+    for (const auto &app : apps) {
+      vdf_writer_t w {true, std::move(shared.strings), std::move(shared.str_idx), {}};
+      w.begin_map("appinfo");
+      w.write_int("appid", static_cast<int32_t>(app.appid));
+      w.begin_map("config");
+      w.begin_map("launch");
+      for (const auto &l : app.launches) {
+        w.begin_map(l.key);
+        w.write_str("executable", l.executable);
+        if (!l.type.empty()) {
+          w.write_str("type", l.type);
+        }
+        if (!l.oslist.empty()) {
+          w.begin_map("config");
+          w.write_str("oslist", l.oslist);
+          w.end_map();
+        }
+        w.end_map();
+      }
+      w.end_map();
+      w.end_map();
+      w.end_map();
+      w.end_map();
+      shared.strings = std::move(w.strings);
+      shared.str_idx = std::move(w.str_idx);
+      vdfs.push_back(std::string(20, '\x5a') + w.buf);
+    }
+    std::string index, strtab, data;
+    for (size_t i = 0; i < apps.size(); ++i) {
+      std::string e;
+      append_u32(e, apps[i].appid);
+      append_u32(e, static_cast<uint32_t>(data.size()));
+      append_u32(e, static_cast<uint32_t>(vdfs[i].size()));
+      append_u32(e, 64);
+      e.append(64, '\0');
+      index += e;
+      data += vdfs[i];
+    }
+    for (const std::string &str : shared.strings) {
+      append_cstr(strtab, str);
+    }
+    std::string out;
+    append_u32(out, sa::kMagicV30);
+    append_u32(out, 1);
+    append_u32(out, shard);
+    append_u32(out, 256);
+    append_u32(out, static_cast<uint32_t>(apps.size()));
+    append_u32(out, static_cast<uint32_t>(index.size()));
+    append_u32(out, static_cast<uint32_t>(shared.strings.size()));
+    append_u32(out, static_cast<uint32_t>(strtab.size()));
+    append_u32(out, static_cast<uint32_t>(data.size()));
+    append_u64(out, 0x1122334455667788ull);
+    return out + index + strtab + data;
+  }
+
 }  // namespace
+
+TEST(SteamAppinfo, ParsesV30Shard) {  // §APPINFO-V30（host 12-18：The Forest 選不到 TheForestVR.exe）
+  const std::vector<synth_app_t> apps = {
+    {373300, {{"0", "other.exe", "", "windows", "", false}}},
+    {242760,
+     {
+       {"0", "TheForest.exe", "", "windows", "", false},
+       {"1", "TheForestVR.exe", "vr", "windows", "", false},
+     }},
+  };
+  const std::string bin = build_v30_shard(0x3f, apps);
+  auto r = sa::parse_app_launches(bin, 242760);
+  ASSERT_TRUE(r.ok);
+  ASSERT_TRUE(r.found);
+  ASSERT_EQ(r.launches.size(), 2u);
+  EXPECT_EQ(sa::select_vr_launch(r.launches).executable, "TheForestVR.exe");
+  r = sa::parse_app_launches(bin, 373300);
+  EXPECT_TRUE(r.found);
+  EXPECT_EQ(r.launches.at(0).executable, "other.exe");
+  // 這一片沒有：格式正常、沒找到
+  r = sa::parse_app_launches(bin, 2005050);
+  EXPECT_TRUE(r.ok);
+  EXPECT_FALSE(r.found);
+  // 壞資料：截斷、長度欄位對不上、資料偏移越界、索引長度和筆數不符
+  EXPECT_FALSE(sa::parse_app_launches(bin.substr(0, bin.size() - 1), 242760).ok);
+  {
+    std::string bad = bin;
+    bad[44 + 80 + 8] = '\x7f';  // 第二筆的長度改大
+    bad[44 + 80 + 9] = '\x7f';
+    EXPECT_FALSE(sa::parse_app_launches(bad, 242760).ok);
+  }
+  {
+    std::string bad = bin;
+    bad[44 + 80 + 7] = '\x10';  // 第二筆的偏移超出資料段
+    EXPECT_FALSE(sa::parse_app_launches(bad, 242760).ok);
+  }
+  {
+    std::string bad = bin;
+    bad[16] = 3;  // 筆數 3、索引卻只有 2 筆的長度
+    EXPECT_FALSE(sa::parse_app_launches(bad, 242760).ok);
+  }
+  {
+    std::string bad = bin;
+    bad[12] = 0;  // 分片數 0
+    bad[13] = 0;
+    EXPECT_FALSE(sa::parse_app_launches(bad, 242760).ok);
+  }
+}
 
 TEST(SteamAppinfo, ParsesV28AndV29Samples) {
   const std::vector<synth_app_t> sample_apps = {

@@ -101,3 +101,14 @@ TEST(VrRetryPolicy, ResetPolicyStillSeparatesPlannedRebuildFromDisconnect) {
   EXPECT_EQ(rebuild.reconnect_delay_ns, 0u);
   EXPECT_FALSE(rebuild.count_disconnect);
 }
+
+TEST(VrRetryPolicy, RingOomNeedsToPersist) {  // §DUAL-BFAIL-RING（host 12-18 Hellsweeper：第一次配不到、1 秒後成功）
+  constexpr uint64_t s = 1000000000ull;
+  EXPECT_FALSE(ring_fail_is_fault(-2, 1, 0));  // 第一次
+  EXPECT_FALSE(ring_fail_is_fault(-2, 4, 12 * s));  // 夠久但次數不夠
+  EXPECT_FALSE(ring_fail_is_fault(-2, 9, 8 * s));  // 次數夠但不夠久
+  EXPECT_TRUE(ring_fail_is_fault(-2, 11, 10 * s));
+  EXPECT_TRUE(ring_fail_is_fault(-1, 11, 10 * s));
+  EXPECT_TRUE(ring_fail_is_fault(-4, 1, 0));  // 裝置掉了：當場
+  EXPECT_FALSE(ring_fail_is_fault(-3, 50, 60 * s));  // 其他錯誤不在這裡判
+}

@@ -202,12 +202,24 @@ namespace vr::compat {
   }
 
   /// 這種紀錄一律不算（讀檔時丟掉，見 vr_compat_store.h 的 parse_store）：
+  ///   - shim_reason_legacy：舊判斷把 Steam 背景行程的 OpenComposite 錯誤當成遊戲失敗（§VR-OC-APPTYPE）；
   ///   - dual_slower、dual_not_splitting、dual_overheat：速度、分工比例、溫度不是「分眼有問題」，現在只記 log；
   ///   - legacy：從最早的一卡一眼失敗紀錄移轉來的，不知道是哪個 build、哪一種失敗；
   ///   - 開發用的故障注入（layer 的 DevInjected 與 server 模擬的 Xid，原因裡都有同一句）。
+  /// §VR-OC-APPTYPE（12-18）：2.1.29 以前的判斷把 OpenComposite 共用 log 裡「別的行程被拒」當成遊戲放棄，記下的原因停在
+  /// "OpenComposite Error" 那一行（標題）。現在記失敗會連下一行的真正原因一起記（中間是 " | "），停在標題的就是舊判斷記的，
+  /// 分不出是不是 Steam 背景行程：不算，下一次再試（真的不行會記下帶原因的新紀錄）。
+  inline bool shim_reason_legacy(const step_result_t &f) {
+    if (f.check != "shim") {
+      return false;
+    }
+    const size_t at = f.reason.find("OpenComposite Error");
+    return at != std::string::npos && f.reason.find(" | ", at) == std::string::npos;
+  }
+
   inline bool failure_ignored(const step_result_t &f) {
     return f.check == "dual_slower" || f.check == "dual_not_splitting" || f.check == "dual_overheat" || f.check == "legacy" ||
-           failure_injected(f.reason);
+           failure_injected(f.reason) || shim_reason_legacy(f);
   }
 
   /// 失敗紀錄 f（記在 dual 或 runtime）擋不擋「自動」的一卡一眼

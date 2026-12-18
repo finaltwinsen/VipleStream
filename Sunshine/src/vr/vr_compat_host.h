@@ -127,6 +127,7 @@ namespace vr::compat {
     bool on_ = false;
     bool reported_ = false;
     std::string unknown_;
+    int ignored_other_ = 0;  ///< §VR-OC-APPTYPE：已經記過幾次「別的行程的中止」（每次輪詢都重讀，只在變多時記一行）
   };
 
   // ── DXVK 的 log（§VR-DXVK；編排執行緒）──────────────────────────────────

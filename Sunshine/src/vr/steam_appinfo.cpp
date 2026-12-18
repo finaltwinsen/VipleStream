@@ -16,6 +16,9 @@ namespace vr::steam_appinfo {
     inline constexpr size_t kAppEntryHeaderBytes = 60;  ///< info_state(4)+last_updated(4)+pics_token(8)+sha1(20)+change(4)+bin_sha1(20)
     inline constexpr uint32_t kMaxAppEntries = 1000000u;
     inline constexpr uint32_t kMaxStringTableEntries = 2000000u;
+    inline constexpr size_t kV30HeaderBytes = 44;
+    inline constexpr size_t kV30IndexEntryBytes = 80;
+    inline constexpr size_t kV30DataPrefixBytes = 20;  ///< 每筆資料開頭的 SHA-1
     inline constexpr size_t kMaxKeyBytes = 1024;
     inline constexpr size_t kMaxValBytes = 65536;
     inline constexpr int kMaxVdfDepth = 32;
@@ -275,12 +278,113 @@ namespace vr::steam_appinfo {
       return true;
     }
 
+    /// v30 分片的字串表：沒有開頭的計數（計數在檔頭），共 count 個 NUL 結尾字串、剛好填滿 [off, off+len)
+    bool parse_string_table_v30(std::string_view bytes, size_t off, size_t len, uint32_t count, std::vector<std::string_view> &out) {
+      if (count > kMaxStringTableEntries || static_cast<size_t>(count) > len) {
+        return false;
+      }
+      const std::string_view tbl = bytes.substr(off, len);
+      size_t pos = 0;
+      out.clear();
+      out.reserve(count);
+      for (uint32_t i = 0; i < count; ++i) {
+        std::string_view sv;
+        if (!read_cstr_view(tbl, pos, kMaxKeyBytes, sv)) {
+          return false;
+        }
+        out.push_back(sv);
+      }
+      return true;
+    }
+
+    /// 走一筆 app 的二進位 VDF，取出 config/launch（v28／v29／v30 共用）
+    bool collect_launches(std::string_view vdf, const std::vector<std::string_view> *strings, parse_result_t &res) {
+      walk_ctx_t ctx;
+      ctx.vdf = vdf;
+      ctx.strings = strings;
+      if (!walk_map(ctx, 0, vdf_stage_e::root, nullptr)) {
+        return false;
+      }
+      std::stable_sort(ctx.items.begin(), ctx.items.end(), [](const ordered_launch_t &a, const ordered_launch_t &b) {
+        if (a.order != b.order) {
+          return a.order < b.order;
+        }
+        return a.seq < b.seq;
+      });
+      res.ok = true;
+      res.found = true;
+      res.launches.reserve(ctx.items.size());
+      for (auto &it : ctx.items) {
+        res.launches.push_back(std::move(it.entry));
+      }
+      return true;
+    }
+
+    parse_result_t parse_v30_shard(std::string_view bytes, uint32_t target_appid) {
+      parse_result_t res;
+      if (bytes.size() < kV30HeaderBytes) {
+        return res;
+      }
+      uint32_t h[9] = {};
+      for (size_t i = 0; i < 9; ++i) {
+        if (!read_u32(bytes, i * 4, h[i])) {
+          return res;
+        }
+      }
+      const uint32_t shard = h[2], shard_count = h[3], n = h[4], index_bytes = h[5], n_strings = h[6], str_bytes = h[7], data_bytes = h[8];
+      if (shard_count == 0 || shard_count > 65536u || shard >= shard_count || n > kMaxAppEntries ||
+          static_cast<uint64_t>(n) * kV30IndexEntryBytes != index_bytes) {
+        return res;
+      }
+      // 三段要剛好填滿檔案（全用 64 位元算，不會溢位）
+      const uint64_t total = static_cast<uint64_t>(kV30HeaderBytes) + index_bytes + str_bytes + data_bytes;
+      if (total != bytes.size()) {
+        return res;
+      }
+      const size_t str_off = kV30HeaderBytes + index_bytes;
+      const size_t data_off = str_off + str_bytes;
+      if (target_appid == 0) {
+        res.ok = true;
+        return res;
+      }
+      for (uint32_t k = 0; k < n; ++k) {
+        const size_t e = kV30HeaderBytes + static_cast<size_t>(k) * kV30IndexEntryBytes;
+        uint32_t appid = 0, off = 0, size = 0;
+        if (!read_u32(bytes, e, appid) || !read_u32(bytes, e + 4, off) || !read_u32(bytes, e + 8, size)) {
+          return res;
+        }
+        if (appid != target_appid) {
+          continue;
+        }
+        if (off > data_bytes || size > data_bytes - off || size <= kV30DataPrefixBytes) {
+          return res;
+        }
+        std::vector<std::string_view> strings;
+        if (!parse_string_table_v30(bytes, str_off, str_bytes, n_strings, strings)) {
+          return res;
+        }
+        const std::string_view vdf = bytes.substr(data_off + off + kV30DataPrefixBytes, size - kV30DataPrefixBytes);
+        if (!collect_launches(vdf, &strings, res)) {
+          res = {};
+        }
+        return res;
+      }
+      res.ok = true;  // 格式正常、這一片沒有這個 appid
+      return res;
+    }
+
   }  // namespace
 
   parse_result_t parse_app_launches(std::string_view bytes, uint32_t target_appid) {
     parse_result_t res;
     if (bytes.size() > kMaxAppinfoBytes || bytes.size() < 8) {
       return res;
+    }
+    {
+      uint32_t m = 0;
+      if (read_u32(bytes, 0, m) && m == kMagicV30) {
+        return parse_v30_shard(bytes, target_appid);
+      }
     }
     uint32_t magic = 0;
     uint32_t universe = 0;
@@ -344,23 +448,9 @@ namespace vr::steam_appinfo {
         if (is_v29 && !parse_string_table(bytes, str_off, strings)) {
           return res;
         }
-        walk_ctx_t ctx;
-        ctx.vdf = bytes.substr(pos + kAppEntryHeaderBytes, static_cast<size_t>(size) - kAppEntryHeaderBytes);
-        ctx.strings = is_v29 ? &strings : nullptr;
-        if (!walk_map(ctx, 0, vdf_stage_e::root, nullptr)) {
-          return res;
-        }
-        std::stable_sort(ctx.items.begin(), ctx.items.end(), [](const ordered_launch_t &a, const ordered_launch_t &b) {
-          if (a.order != b.order) {
-            return a.order < b.order;
-          }
-          return a.seq < b.seq;
-        });
-        res.ok = true;
-        res.found = true;
-        res.launches.reserve(ctx.items.size());
-        for (auto &it : ctx.items) {
-          res.launches.push_back(std::move(it.entry));
+        if (!collect_launches(bytes.substr(pos + kAppEntryHeaderBytes, static_cast<size_t>(size) - kAppEntryHeaderBytes),
+                              is_v29 ? &strings : nullptr, res)) {
+          return parse_result_t {};
         }
         return res;
       }

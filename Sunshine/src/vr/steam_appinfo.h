@@ -1,6 +1,6 @@
 /**
  * @file src/vr/steam_appinfo.h
- * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）純邏輯解析器：只讀取指定 appid 的
+ * @brief Steam 二進位 appcache/appinfo.vdf（v28／v29）與分片的 appcache/appinfo/appinfo_XX.vdf（v30）純邏輯解析器：只讀取指定 appid 的
  *        config/launch 項目並挑選最合適的 VR／OpenXR 執行檔，供 Windows 自動遊戲探測使用。
  *
  * 安全性原則（外部不可信檔案）：
@@ -23,6 +23,12 @@ namespace vr::steam_appinfo {
   inline constexpr size_t kMaxAppinfoBytes = 128u << 20;  ///< appinfo.vdf 讀取上限（128 MiB）
   inline constexpr uint32_t kMagicV28 = 0x07564428u;
   inline constexpr uint32_t kMagicV29 = 0x07564429u;
+  /// §APPINFO-V30（2026-12 的 Steam 用戶端）：appinfo.vdf 換成 appcache/appinfo/ 底下 256 個分片檔
+  /// （appinfo_00.vdf～appinfo_ff.vdf）。每片：44 位元組檔頭（magic、universe、分片編號、分片數、筆數、索引位元組數、
+  /// 字串數、字串表位元組數、資料位元組數、8 位元組校驗）＋每筆 80 位元組索引（appid、資料偏移、資料長度、…）＋
+  /// 字串表（NUL 結尾）＋資料（每筆 20 位元組 SHA-1 之後接 v29 同樣的二進位 VDF）。appid 落在哪一片看不出規則，呼叫端逐片找。
+  inline constexpr uint32_t kMagicV30 = 0x0756442Au;
+  inline constexpr unsigned kV30ShardCount = 256;
 
   struct launch_entry_t {
     std::string executable;  ///< config/launch/<id>/executable（保留原字元）
@@ -42,7 +48,7 @@ namespace vr::steam_appinfo {
     bool openxr = false;     ///< 選中項目的 type 為 "openxr"
   };
 
-  /// 解析 appinfo.vdf 二進位內容，僅提取 target_appid 的 config/launch 各項。
+  /// 解析 appinfo.vdf（v28／v29）或一個 v30 分片的二進位內容，僅提取 target_appid 的 config/launch 各項。
   parse_result_t parse_app_launches(std::string_view bytes, uint32_t target_appid);
 
   /// 依規則從 launches 選取執行檔：

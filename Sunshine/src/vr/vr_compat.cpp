@@ -700,6 +700,11 @@ namespace vr::compat {
         fresh.remove_prefix(b.size);
       }
       const shim_report_t r = parse_shim_log(fresh);
+      if (r.ignored_other_process > ignored_other_) {
+        ignored_other_ = r.ignored_other_process;
+        BOOST_LOG(info) << "[VIPLE-VR-COMPAT] " << shim_name()
+                        << " refused a non-game process (unsupported apptype, e.g. a Steam background process) - not counted as the game failing";
+      }
       const shim_verdict_t sv = judge_shim(r, shim_name());
       if (!sv.unknown_list.empty() && sv.unknown_list != unknown_) {
         unknown_ = sv.unknown_list;

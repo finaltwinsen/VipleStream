@@ -1192,6 +1192,49 @@ TEST(VrCompatShim, OpenCompositeAbortAndStub) {
   EXPECT_FALSE(vc::judge_shim(r, "OpenComposite").fail);
 }
 
+TEST(VrCompatShim, OpenCompositeOtherProcessApptypeIsNotTheGame) {  // §VR-OC-APPTYPE（host 12-18 Dance Dash）
+  const char *steam =
+    "[2026-12-18 12:48:54.043] VR_InitInternal2:224\t- [once] Initializing OpenComposite - revision cff07db7\r\n"
+    "[2026-12-18 12:48:54.043] oovr_abort_raw_va:295\t- OpenComposite Error\r\n"
+    "[2026-12-18 12:48:54.043] ERR:37\t- OpenComposite DLLMain ERROR: Cannot init VR: unsupported apptype 6\r\n"
+    "[2026-12-18 12:48:54.193] XrBackend::PumpEvents:773\t- Switch to OpenXR state 3\r\n";
+  auto r = vc::parse_shim_log(steam);
+  EXPECT_FALSE(r.fatal);
+  EXPECT_EQ(r.ignored_other_process, 1);
+  EXPECT_FALSE(vc::judge_shim(r, "OpenComposite").fail);
+  // 遊戲本身（Scene／Overlay）不支援：照樣算
+  r = vc::parse_shim_log("[1] oovr_abort_raw_va:295\t- OpenComposite Error\n[1] ERR:37\t- Cannot init VR: unsupported apptype 2\n");
+  EXPECT_TRUE(r.fatal);
+  // Steam 的行程被拒之後，遊戲自己真的放棄了：照樣算
+  r = vc::parse_shim_log(std::string(steam) + "[2] oovr_abort_raw_va:295\t- Abort!\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_NE(r.fatal_line.find("Abort!"), std::string::npos);
+  // 遊戲自己的 OpenComposite Error：下一行的原因一起記
+  r = vc::parse_shim_log("[1] oovr_abort_raw_va:295\t- OpenComposite Error\n[1] ERR:37\t- Interface IVRFoo_001 not found\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_NE(r.fatal_line.find("OpenComposite Error | "), std::string::npos);
+  EXPECT_NE(r.fatal_line.find("IVRFoo_001"), std::string::npos);
+  {
+    // 舊判斷記的（停在標題）不算、新的（帶原因）照算
+    vc::step_result_t f;
+    f.check = "shim";
+    f.reason = "OpenComposite gave up: [2026-12-18 12:48:54.043] oovr_abort_raw_va:295?- OpenComposite Error?";
+    EXPECT_TRUE(vc::shim_reason_legacy(f));
+    EXPECT_TRUE(vc::failure_ignored(f));
+    f.reason = "OpenComposite gave up: " + r.fatal_line;
+    EXPECT_FALSE(vc::shim_reason_legacy(f));
+    EXPECT_FALSE(vc::failure_ignored(f));
+    f.reason = "OpenComposite gave up: [1] oovr_abort_raw:55 - Abort!";
+    EXPECT_FALSE(vc::failure_ignored(f));
+    f.check = "hello_timeout";
+    f.reason = "OpenComposite Error";
+    EXPECT_FALSE(vc::shim_reason_legacy(f));
+  }
+  // 別的錯誤後面剛好接一行 apptype：前一個錯誤不是 "OpenComposite Error"，照樣算
+  r = vc::parse_shim_log("[1] x:1\t- Hit stubbed file at a.cpp:1 func F\n[1] ERR:37\t- Cannot init VR: unsupported apptype 6\n");
+  EXPECT_TRUE(r.fatal);
+}
+
 TEST(VrCompatShim, OpenCompositeXrInitFailuresAreFatal) {
   auto r = vc::parse_shim_log("[12:00:00] DrvOpenXR::Setup:123\t- Failed to enumerate XR extensions: -13\r\n");
   EXPECT_TRUE(r.fatal);

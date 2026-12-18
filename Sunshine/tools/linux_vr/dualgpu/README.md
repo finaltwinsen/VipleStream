@@ -47,6 +47,8 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
 - 第二張卡自己壞掉（§DUAL-BFAIL 2026-12-17，`viple_layer_bfail.h`／`viple_layer_bfail.inc`）：配置失敗、提交或等待回錯誤、同一筆在
   第一張卡做完 3 秒後還沒做完（卡住），都走上面的停分眼。後兩種不等第二張卡、也不再呼叫它的驅動（函式表換成立刻返回的空函式），
   它的物件、裝置與 instance 留到行程結束。卡在驅動呼叫裡面的救不了，要等驅動的逾時機制。
+  例外（§DUAL-BFAIL-RING，12-18）：layer 自己的擷取環與縮放暫存圖配不到記憶體時會再試，要持續 10 秒、失敗 5 次才算故障
+  （`viple_layer_ring_policy.h` 的 `ring_fail_is_fault`；遊戲剛載入時常常只是瞬間吃滿）。遊戲自己的資源配不到照舊當場算（那塊資源在第二張卡上就缺了）。
   發現之後就不再送東西給第二張卡（包括配置失敗：綁在那塊記憶體上的影像一用到就是 MMU fault），下一次送出的開頭就停分眼並回報，
   載入畫面沒有交 XR 幀時也一樣。
 - server 可以命令 layer（`LayerCommand`，每個擷取幀不等待地讀一次）：`StopSplit` 停分眼；`VerifyNow` 記在 `g_mp.verify_req`。

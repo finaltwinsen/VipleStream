@@ -193,7 +193,23 @@
 - [ ] **relay 斷線不再讓 Linux server 被 SIGPIPE 結束（§RELAY-SIGPIPE，2.1.29）**：TLS 的 SSL_* 呼叫期間擋下該執行緒的 SIGPIPE、`relay.cpp` 直接寫 TCP 的三處帶 `MSG_NOSIGNAL`。
   合併後在 CachyOS 容器跑完整 Sunshine 單元測試才發現（`RelayTls.PlainTcpPeerFailsHandshake` 讓整個測試程式結束）；同一輪也修了 Linux 測試連不起來（`vr_mv_pair.cpp`）、
   RelayTls 測試互相干擾、Windows 路徑語意的測試在 Linux 改成略過、設定一致性（補文件、豁免清單、VR 分頁順序）。現在 2342 過，只剩容器沒有顯示裝置的軟體編碼器那項。
-  剩：Linux host 經 relay 連線時 relay 中途斷線，server 留著、重連得上。
+  剩：Linux host 經 relay 連線時 relay 中途斷線，server 留著、重連得上。12-18 查過：host 與 CachyOS 的 server 都沒設 `relay_url`（不走 relay），現在沒有環境可以實測；不去動使用者的 relay 設定。
+- [ ] **新版 Steam 的分片 appinfo（§APPINFO-V30，2.1.29）**：12-18 host 的 Steam 用戶端更新後，`appcache/appinfo.vdf` 換成 `appcache/appinfo/appinfo_00.vdf`～`appinfo_ff.vdf`
+  （magic 0x0756442A；44 位元組檔頭＋每筆 80 位元組索引＋字串表＋資料，每筆資料是 20 位元組 SHA-1 之後接 v29 同樣的二進位 VDF；appid 落在哪一片看不出規則）。
+  舊程式讀不到就沒有 VR 啟動設定：The Forest 被判「Unity 有多個執行檔」改一張卡（白名單原本是兩張卡 143 fps），OpenXR 遊戲（Hellsweeper、Toy Trains）的 OpenXR 標記也遺失。
+  parser 加 v30、Windows 先讀舊檔、沒有就逐片找；新 log `[VIPLE-VR-WINRT] appinfo appid=… found=… v30_shards_read=…`。單元測試 `SteamAppinfo.ParsesV30Shard`（含越界與長度不符），
+  再用 host 實際 256 片全部解析成功（The Forest 選 TheForestVR.exe、Hellsweeper 與 Toy Trains 標 OpenXR）。Linux 不讀 appinfo，不受影響。
+- [ ] **OpenComposite 共用 log 裡別的行程的錯誤不算遊戲失敗（§VR-OC-APPTYPE，2.1.29）**：Steam 的背景行程（apptype 6）也會載入 OpenComposite、被拒時在共用 log 寫
+  `OpenComposite Error`＋`Cannot init VR: unsupported apptype 6`；舊判斷當成遊戲放棄，12-18 host Dance Dash 因此 3.6 秒就以代碼 26 結束並留了失敗紀錄。
+  現在前一行是 `OpenComposite Error`、下一行是 Scene（1）／Overlay（2）以外的 apptype 就不算，另記一行 info；之後遊戲自己真的放棄照樣算。單元測試 `VrCompatShim.OpenCompositeOtherProcessApptypeIsNotTheGame`。
+- [ ] **第二張卡暫時配不到記憶體不再當場退回一張卡（§DUAL-BFAIL-RING，2.1.29）**：layer 的擷取環與縮放暫存圖在第二張卡配不到記憶體時，第一次就判故障停分眼；
+  host 12-18 Hellsweeper（遊戲這次的渲染尺寸是 2376，6 GB 的 1660 Ti 開場 26 秒瞬間吃滿）第一次 VkResult -2、1 秒後重試就成功，卻已經改成一張卡並留了紀錄。
+  照使用者的規則（只有明確故障才退回），改成持續 10 秒、失敗 5 次才算；DEVICE_LOST 照樣當場算；遊戲自己的資源配不到照舊（那塊資源在第二張卡上就缺了）。單元測試 `VrRetryPolicy.RingOomNeedsToPersist`。
+- [ ] **12-18 host 白名單逐款重跑（2.1.29，模擬頭盔、選「啟用」、每款 3 分鐘）**：Toy Trains、Tiny Flock、All-In-One Sports、Thrill of the Fight 整場兩張卡、0 掉幀，核對都是 same、沒有誤判。
+  Hellsweeper 開場 26 秒第二張卡擷取貼圖配置失敗（VkResult -2，記憶體不足）改一張卡並留紀錄（上面 §DUAL-BFAIL-RING）；The Forest、Dance Dash 分別是上面兩個問題；
+  Moss 沒連上是測試腳本的名字不對（Steam 改名成「Moss VR」），不是程式問題。修正後：The Forest 兩張卡、0 掉幀（`appinfo … v30_shards_read`）；Toy Trains 照樣兩張卡、OpenXR 標記讀回來。
+  三個修正都部署後：Hellsweeper（第二張卡連續 4 次配不到、約 4 秒後配到，沒有退回）、Dance Dash（舊判斷那筆紀錄自動不算）、Moss VR 都整場兩張卡、記下 `works step=dual`。
+  幀率是 1660 Ti 的上限：Dance Dash 約 120 fps（12-17 是 127）；Hellsweeper 這次遊戲自己選 2376 的渲染尺寸（12-17 是 1944），約 95 fps；Moss VR 大多 144。
 
 ### 2.1.28 第一批（12-17，程式已合併，差實機）
 

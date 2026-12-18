@@ -766,6 +766,7 @@ namespace vr::compat {
     std::set<std::string> unknown;  ///< 遊戲要了、轉換層沒有的介面
     bool fatal = false;  ///< 轉換層自己放棄了（abort／panic／對話框）
     std::string fatal_line;  ///< 第一行致命的訊息（已過濾成可印的 ASCII、截短）
+    int ignored_other_process = 0;  ///< §VR-OC-APPTYPE：別的行程（Steam 背景行程）的中止，不算
   };
 
   namespace detail {
@@ -822,10 +823,30 @@ namespace vr::compat {
     }
   }  // namespace detail
 
+  /// §VR-OC-APPTYPE（12-18）：OpenComposite 的 log 是所有載入它的行程共用的。Steam 自己的背景行程（watchdog＝apptype 6 等）
+  /// 也會用 VR_Init 叫它，被回「Cannot init VR: unsupported apptype N」並在前一行記「OpenComposite Error」——那不是遊戲。
+  /// 遊戲一定是 Scene（1）或 Overlay（2）；其他 apptype 的這種中止不算這一場失敗（host 實測 Dance Dash 因此被判 code 26）。
+  inline bool other_process_apptype(std::string_view line) {
+    const size_t at = line.find("unsupported apptype ");
+    if (at == std::string_view::npos) {
+      return false;
+    }
+    size_t i = at + 20;
+    int n = 0;
+    bool digit = false;
+    while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])) && n < 1000) {
+      n = n * 10 + (line[i] - '0');
+      digit = true;
+      ++i;
+    }
+    return digit && n != 1 && n != 2;
+  }
+
   /// 讀轉換層的 log（xrizer 或 OpenComposite，認得的字見檔頭）。text 是這一次啟動寫的內容（檔案的修改時間由呼叫端核對）
   inline shim_report_t parse_shim_log(std::string_view text) {
     shim_report_t r;
     size_t pos = 0;
+    bool fatal_from_oc_error = false;  // 上一行才把 fatal 設起來，而且是 "OpenComposite Error"
     while (pos < text.size()) {
       const size_t nl = text.find('\n', pos);
       const std::string_view line = text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
@@ -840,9 +861,21 @@ namespace vr::compat {
                          detail::icontains(line, "Failed to enumerate XR extensions") ||
                          detail::icontains(line, "Failed to create XR instance") ||
                          detail::icontains(line, "xrCreateInstance failed");
+      if (fatal_from_oc_error) {
+        if (other_process_apptype(line)) {  // §VR-OC-APPTYPE：是 Steam 的背景行程，不是遊戲
+          r.fatal = false;
+          r.fatal_line.clear();
+          r.ignored_other_process++;
+        } else if (!line.empty()) {
+          // "OpenComposite Error" 只是標題，真正原因在下一行：一起記，紀錄才看得出是什麼（也用來分辨舊判斷留下的紀錄，見 vr_compat.h shim_reason_legacy）
+          r.fatal_line += " | " + detail::printable(line, 200);
+        }
+      }
+      fatal_from_oc_error = false;
       if (fatal && !r.fatal) {
         r.fatal = true;
         r.fatal_line = detail::printable(line, 200);
+        fatal_from_oc_error = line.find("OpenComposite Error") != std::string_view::npos;
       }
     }
     return r;

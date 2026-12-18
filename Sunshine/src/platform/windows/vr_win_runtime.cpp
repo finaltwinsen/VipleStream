@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -321,16 +323,34 @@ namespace platf::win_vr {
       if (!scan || scan->steam_root.empty()) {
         return opts;
       }
-      const fs::path appinfo_path = path_from_u8(scan->steam_root) / L"appcache" / L"appinfo.vdf";
-      if (!::vr::platform::win_user::local_drive_path(appinfo_path.wstring())) {
+      const fs::path appcache = path_from_u8(scan->steam_root) / L"appcache";
+      if (!::vr::platform::win_user::local_drive_path(appcache.wstring())) {
         return opts;
       }
-      std::string bytes;
-      if (::vr::platform::win_user::read_console_user_file(appinfo_path, ::vr::steam_appinfo::kMaxAppinfoBytes, bytes) !=
-          ::vr::platform::win_user::read_e::ok) {
-        return opts;
+      auto parse_file = [&](const fs::path &p) {
+        std::string bytes;
+        if (::vr::platform::win_user::read_console_user_file(p, ::vr::steam_appinfo::kMaxAppinfoBytes, bytes) !=
+            ::vr::platform::win_user::read_e::ok) {
+          return ::vr::steam_appinfo::parse_result_t {};
+        }
+        return ::vr::steam_appinfo::parse_app_launches(bytes, steam_appid);
+      };
+      // 舊版用戶端：單一 appinfo.vdf；§APPINFO-V30（2026-12 起）：appinfo/appinfo_00.vdf～appinfo_ff.vdf，逐片找到為止
+      auto parsed = parse_file(appcache / L"appinfo.vdf");
+      int shards_read = 0;
+      if (!parsed.found) {
+        for (unsigned i = 0; i < ::vr::steam_appinfo::kV30ShardCount && !parsed.found; ++i) {
+          wchar_t name[32];
+          swprintf(name, std::size(name), L"appinfo_%02x.vdf", i);
+          auto r = parse_file(appcache / L"appinfo" / name);
+          shards_read++;
+          if (r.found) {
+            parsed = std::move(r);
+          }
+        }
       }
-      const auto parsed = ::vr::steam_appinfo::parse_app_launches(bytes, steam_appid);
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] appinfo appid=" << steam_appid << " found=" << (parsed.found ? 1 : 0)
+                      << " launches=" << parsed.launches.size() << " v30_shards_read=" << shards_read;
       if (!parsed.ok || parsed.launches.empty()) {
         return opts;
       }

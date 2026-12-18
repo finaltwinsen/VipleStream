@@ -3580,6 +3580,8 @@ client:
 [VIPLE-VR-COMPAT] frames resumed appid=<id> step=<dual|runtime>
 [VIPLE-VR-COMPAT] no stream session appid=<id> - frame checks paused until a client is back
 [VIPLE-VR-COMPAT] stream session is back appid=<id> - frame checks resumed
+[VIPLE-VR-COMPAT] <OpenComposite|xrizer> refused a non-game process (unsupported apptype, e.g. a Steam background process) - not counted as the game failing   (§VR-OC-APPTYPE，2.1.29)
+[VIPLE-VR-WINRT] appinfo appid=<id> found=<0|1> launches=<n> v30_shards_read=<0..256>   (§APPINFO-V30，2.1.29：0＝舊的單一 appinfo.vdf 就找到；新版 Steam 逐片找)
 [VIPLE-VR-COMPAT] captured frames stalled (<n> s without a new frame) (step runtime is the last one here and the game is still running - not ending the session)   (warning)
 [VIPLE-VR-COMPAT] not launching appid=<id>: <name> cannot start in VR on this host: … (on the cannot-start-in-VR list for this platform)   (warning)
 [VIPLE-VR-DUAL] decision single appid=<id> reason=this game is not suited to one GPU per eye (<name>: …)
@@ -3899,6 +3901,7 @@ client：
 
 - **§DUAL-BFAIL（一卡一眼的 layer：第二張卡中途壞掉、第一張卡當場接手；layer.log，2026-12-17）**
 - [VIPLE-DUAL-BFAIL] [injected, ]second GPU out of memory|not responding|device error: <在哪裡> (VkResult <n>) → 第一張卡接手兩眼[（不等第二張卡）]   ← 發現第二張卡出錯；injected＝開發用注入
+  §DUAL-BFAIL-RING（12-18）：擷取環／縮放暫存圖記憶體不足時先看「多 pass：建擷取環失敗（…第 N 次，1 秒後重試）」，持續 10 秒、失敗 5 次才出現上面這行（where＝capture images／scaling image）
 - [VIPLE-DUAL-BFAIL] 第二張卡切斷：<n> 筆還沒做完的提交不等、不讀回；延後的 <n> 筆銷毀不做，它的物件留到行程結束   ← 只有卡住或回錯誤時
 - 停用分眼：<原因>，這個裝置退成單卡直通（程式照跑）   ← 所有停分眼都有（原本的字改短）
 - [VIPLE-DUAL-BFAIL] 第一張卡接手：停分眼之後 <ms> ms、擋掉 <n> 幀，送出第一對兩眼都由第一張卡畫的畫面 tick=<n>[（等到上限：有 command buffer 一直沒有重錄，右眼可能不完整）]   ← 通常幾十毫秒、1～3 幀；出現「等到上限」要查

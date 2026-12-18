@@ -684,8 +684,9 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
         if (!make_export_image(cap_on_b(e), w, h, ring_fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
           drop_cap_ring_slots();
           mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, ring_fmt, s, fail);
-          // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）
-          if (cap_on_b(e) && !g.nvk && (fail.res == VK_ERROR_OUT_OF_DEVICE_MEMORY || fail.res == VK_ERROR_OUT_OF_HOST_MEMORY || fail.res == VK_ERROR_DEVICE_LOST))
+          // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）。
+          // §DUAL-BFAIL-RING：記憶體不足要持續 10 秒、失敗 5 次才算（遊戲載入時常常只是瞬間吃滿，1 秒後重試就配得到）
+          if (cap_on_b(e) && !g.nvk && ring_fail_is_fault((int32_t) fail.res, g_mp.ring_fails, now - g_mp.ring_fail_t0))
             b_fault_raise_result("capture images", fail.res);
           return MpRingAction::Skip;
         }
@@ -1122,9 +1123,13 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       ExportImgFail fail {};
       if (!mp_ensure_scale_tmp(lk, e, tmp_fmt, &fail)) {
         mp_note_scale_leave("縮放暫存圖建立失敗");
-        if (cap_on_b(e) && !g.nvk && (fail.res == VK_ERROR_OUT_OF_DEVICE_MEMORY || fail.res == VK_ERROR_OUT_OF_HOST_MEMORY)) b_fault_raise_result("scaling image", fail.res);  // §DUAL-BFAIL
-        g_mp.skip_frames++;
         const uint64_t now = now_ns();
+        if (cap_on_b(e) && !g.nvk) {
+          // §DUAL-BFAIL：配不到就是沒有右眼；§DUAL-BFAIL-RING：記憶體不足要持續才算（每幀都會再試）
+          if (!g_mp.scale_tmp_fails++) g_mp.scale_tmp_fail_t0 = now;
+          if (ring_fail_is_fault((int32_t) fail.res, g_mp.scale_tmp_fails, now - g_mp.scale_tmp_fail_t0)) b_fault_raise_result("scaling image", fail.res);
+        }
+        g_mp.skip_frames++;
         if (!g_mp.scale_tmp_log_ns || now - g_mp.scale_tmp_log_ns >= 10000000000ull) {
           logfmt("多 pass：略過縮放擷取（建 sRGB 暫存圖失敗 eye=%d %s %ux%u fmt=%d %s VkResult=%d；已略過 %llu 幀）",
             e, cap_on_b(e) ? "GPU-B" : "GPU-A", g.cap_w, g.cap_h, (int) tmp_fmt, fail.step, (int) fail.res, (unsigned long long) g_mp.skip_frames);
@@ -1133,6 +1138,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
         return;
       }
     }
+    g_mp.scale_tmp_fails = 0;  // 兩眼都有了
   }
   drain_acks();
   if (g_mp.cap_broken.load()) return;

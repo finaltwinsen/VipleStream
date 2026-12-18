@@ -1510,6 +1510,8 @@ namespace {
     MpScaleLog scale_log;
     uint64_t skip_frames = 0, skip_log_ns = 0;
     uint64_t scale_tmp_log_ns = 0;
+    uint32_t scale_tmp_fails = 0;  // §DUAL-BFAIL-RING：第二張卡的縮放暫存圖連續配不到幾次、從哪時開始（配到就歸零）
+    uint64_t scale_tmp_fail_t0 = 0;
     uint32_t ring_fails = 0;
     uint64_t ring_fail_t0 = 0, ring_retry_at = 0;
     std::atomic<bool> sbs {false};  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
