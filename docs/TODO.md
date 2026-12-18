@@ -75,8 +75,6 @@
 括號裡是審查批次；每項的說明在程式碼該處的 `§REVIEW-1215 <批次>：不修——` 註解。先列容易做的。
 
 **Qt client**
-- **桌面版 client 的 MP-QUIC 沒有在 2.1.27 成品上實跑** — 區網 2D 預設走多連線，只有「單一網卡＋主機支援」或 Tailscale／公網才走 MP-QUIC；
-  程式與 Android 相同、離線測試過。有配對好的第二台 Windows 主機時用 `--quic` 補一場。
 - **Quest 版：影像轉換等待逾時後，結束串流或換格式可能在 GPU 還在用時釋放資源（R075）** — Quest 正式發佈前處理；要 Quest 實機。
 
 ### 主機（Sunshine）
@@ -140,12 +138,13 @@
 ### 2.1.29 網路與審查修正（12-18，程式已在）
 
 - [ ] **ENet 控制連線檢查來源位址（§ENET-SRC-CHECK，審查 R076）**：CachyOS 單元測試（ASan／UBSan）過：冒充位址的封包 30 個全丟、合法流量照收、
-  NAT 重綁定 0.9 秒後採用、解密失敗退回原位址；12-18 Pixel 9 經 Tailscale 串流正常。剩網路回歸的拔線、換網卡、Tailscale 中繼（log `[VIPLE-CTRL-ADDR]`）。
+  NAT 重綁定 0.9 秒後採用、解密失敗退回原位址；12-18 Pixel 9 經 Tailscale 串流正常。12-18 晚 Pixel 9 串流中關 Wi-Fi 30 秒（Tailscale 改走行動網路）：ENet 3 秒後斷、5.4 秒內重新連上，是新連線不是位址改變，所以沒走到 `[VIPLE-CTRL-ADDR]`，串流沒斷。
+  剩：同一條 ENet 連線的來源位址真的改變（NAT 重綁定、Tailscale 中繼切直連）時 log `[VIPLE-CTRL-ADDR]`。
 - [ ] **MP-QUIC 由失敗紀錄重建替代路徑（§Q-RECOVER-DEADIF）**：同一張網卡往兩個替代位址的路徑輪流斷線時不再漏掉其中一條。要一場能讓替代路徑反覆斷線的多網卡場次。
 - [ ] **媒體庫跨磁碟區移動（審查 R047）**：`.lnk` 捷徑當一般檔複製、樹裡有真的符號連結或 junction 時事先拒絕並說出是哪一個。要一次 client 端跨磁碟區移動含捷徑的資料夾。
 - [ ] **QUIC 停住時提早退回 UDP（§Q-STALL-FALLBACK）**：12-18 Pixel 9 經 Tailscale、靜止桌面：host 單向擋 QUIC 入口 20 秒，host 6.2 秒、client 約 7 秒退回 UDP，
-  影像接著走 UDP；修掉 host 收包時間 8 秒才更新的誤判（§Q-STALL-RXFRESH）後 2 分鐘正常串流沒有誤判。剩：反方向（client 收不到）、桌面版 client、
-  畫面一直在動的場次；host 影像本身停 6 秒以上（換解析度、編碼器重建）時會退回 UDP，看一次實際會不會發生。
+  影像接著走 UDP；修掉 host 收包時間 8 秒才更新的誤判（§Q-STALL-RXFRESH）後 2 分鐘正常串流沒有誤判。12-18 晚桌面版 client（區網 `--quic`）：
+  只擋開發機位址時走另一條路徑正常換路、不退回；擋所有來源時 host 6.3 秒、client 再 6 秒退回，影像約 31 fps 到場次結束。Remnant 主選單畫面 2 分鐘沒有誤判。剩：反方向（client 收不到；Windows host 擋不住進行中的出口 UDP、開發機不能動防火牆）；host 影像本身停 6 秒以上（換解析度、編碼器重建）時會退回 UDP，看一次實際會不會發生。
 - 12-18 已驗、不用再排：
   §Q-VPN-ONLY-PEER（Pixel 9 不再建行動網路到 100.x 的路徑）、Android Tailscale 介面認成 VPN（`Interface: tun1 type=4`）、
   Android picoquic 預編檔重建（兩個 ABI、標頭與程式庫同版，Pixel 9 MP-QUIC 串流 2 分鐘正常）。
