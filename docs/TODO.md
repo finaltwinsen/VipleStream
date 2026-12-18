@@ -154,6 +154,7 @@
   「啟用」只因做不到（不到兩張 NVIDIA、任一張沒有 HEVC 編碼器、頭盔解不了、主機關掉、反作弊、只用 D3D12／自帶 D3D11、使用者自己開著 SteamVR）、遊戲根本跑不起來（同一個 server 版本內）、或這一場偵測到真的故障才用一張；
   「自動」另外要兩張卡合適，而且在 `kDualVerifyActs` 打開之前只給有已知設定的遊戲。兩眼一起停改 120 秒。驗：「啟用」＋沒有已知設定的遊戲有 `decision dual … code=0`；
   帶著舊的過熱／速度紀錄升級仍用兩張；dual-test.conf `fail_open = 4` 走「先都開在第一張卡→改一張重開」；`vr_dual_gpu_dev_fault = gpu:20` 改一張重開且下一場仍兩張；Linux /resume 沿用。
+  12-18 host（Windows，5060 Ti＋1660 Ti）模擬頭盔桌球 2160×2160@144：「啟用」照用兩張（`decision dual code=0`，log 註明自動模式不會選這組、速度比 0.23）、分眼 75%、144 fps、整場 0 掉幀、配對 0 丟；開場核對 `result=same`、左右眼比對 0 bad。
 - [ ] **第二張卡故障時第一張卡當場接手（§DUAL-BFAIL）**：CachyOS 兩張實體卡用注入驗過（blost／bhang／balloc，0.03～0.14 秒接手、0 錯幀）。第二張卡的 Xid 先等 6 秒讓 layer 接手。
   12-18 CachyOS 正式安裝的 server＋模擬頭盔（桌球）：blost、bhang 都在 0.3 秒內由第一張卡接手、場次不斷、沒留紀錄；`gpu:20` 改一張卡重開成功（NOTICE 0x81）。
   balloc 在遊戲穩定後不會再配置，2 分半的場次沒觸發（要換場景才驗得到）；模擬 Xid 直接走重開、不經 6 秒等待（設計如此，真的 Xid 才等）。剩：Windows 實機、`stopcmd` 注入（呼叫點 2.1.29 已接）、頭盔上看 NOTICE 6 原因 7～9 的文字。
@@ -163,6 +164,7 @@
   2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 第一版只在「連續 5 個不一致」才送，好壞交錯仍抓不到，已改成最近 10 個樣本 3 個 bad 也送（§DUAL-VERIFY-MIXED）。12-18 重驗通過：注入後約 30 秒送出核對、連續兩次判「second GPU wrong」（54.7%／47.7% 塊不同）、面板標出兩眼不同、照用兩張卡。stopcmd 注入 12-18 驗過（0.01 秒停分眼、沒留紀錄）。
 - [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
   驗（要 host）：`av1 mode=auto`、舊頭盔 HEVC、雙顯卡改回 `codec=hevc;dual=1`。Quest 版要用 `build-quest.sh` 編一次（ffmpeg.cpp 新用 `av_jni_get_java_vm`）。
+  12-18 host 已驗：雙顯卡關＋編碼自動 → `codec=av1`（av1_nvenc），144 fps、0 掉幀、面板 `video=AV1`；雙顯卡開 → `codec=hevc dual=1`。舊頭盔 HEVC 沒驗。
 - [ ] **頭盔「串流狀態」面板（§VR-HUD）**：client 完成（左上角五列、自動／一律顯示／關閉、同一手選單鍵＋按下搖桿 1 秒開關）；2.1.29 server 每秒填 STATS（渲染解析度：runtime 路徑看擷取、Windows SteamVR 路徑由 driver 量場景層；分工比例、碼率、QP、注視點、顯示卡狀態），server 每 10 秒一行 `[VIPLE-VR-HUD] server`。
   12-18 CachyOS 2.1.29：render 實測、分工、碼率目標都有值（模擬頭盔沒有 XR，幀數與延遲照設計顯示「?」）；30 語系翻譯完成，`xr-status-preview` 30×26 狀態全部放得下。剩：host、真頭盔確認位置與可讀性。
 - [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 3.1.1-viple1 已寫好、開發機小程式全過，**預設關閉**。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
@@ -173,6 +175,7 @@
 - [ ] **影片自動調整畫質（§MEDIA-QUALITY／§MEDIA-XCODE，2.1.29）**：client 緩衝加大到約 2 分鐘（暫停照樣下載）、「畫質：自動／原始畫質」；自動在緩衝不到 10 秒且往下掉時改播主機轉檔串流（實測速度 × 0.8），夠快再換回原檔；原始畫質提示「先暫停約 X 分鐘就能一路看完」。
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
+  12-18 host 使用者登入後重啟 server：`probe: binary=bundled encoders=hevc_nvenc,av1_nvenc,libsvtav1,h264_nvenc transcode=hevc,av1,h264`（以使用者身分啟動成立）；實際轉檔串流在 Windows 還沒跑。沒有使用者時的 60 秒重試只在 client 查媒體清單時才觸發（設計如此）。
   `docs/third_party/patches/sunshine-simple-web-server.patch` 已從上游 546895a 重新產生（含 `set_timeout`），套回上游與目前檔案逐位元一致。
 - [ ] **GitHub API 回 403 也能自動更新（§UPDATE-SUMS，2.1.29）**：使用者在外部 Windows 電腦用 2.1.16 更新失敗（`releases/latest` 403：VPN 共用 IP 的 API 配額被用光）。
   release 改附 `VipleStream-X.Y.Z-SHA256SUMS.txt`；桌面 client、server、Android 的 API 失敗時改下載它，用同一套選檔規則與 sha256 核對（Android 另照驗 APK 簽章；大小未知時套 512 MB 上限）。
