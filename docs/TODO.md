@@ -167,6 +167,10 @@
   凍住＝第一張卡的右眼和這次核對的第一幀比至少 2 塊在變、而且不是往第二張卡收斂（TAA 剛開始畫右眼），第二張卡跟它的第一幀一塊都沒差；上一輪懷疑凍住時，第二輪不可以前 3 幀就判一樣。
   單元測試空白、凍住（轉頭、只有對手在動、第二輪等動作）、少畫不動的東西、只有右眼的 HUD、TAA 收斂、靜止場景。
   host 12-18（模擬頭盔雙卡桌球，各 110 秒、整場 0 掉幀）：`bblank:3` 20 秒內改一張卡、`bfreeze:3` 約 70 秒（兩輪）改一張卡，都沒留紀錄；不注入照用兩張；`badeye:3` 連續兩輪判第二張卡畫錯但只記 log、照用兩張。
+  CachyOS 12-18（常駐 server 換成 f1d5a5c6 的建置，兩張 1660 Ti，模擬頭盔雙卡桌球各 110 秒）：不注入照用兩張、核對 same、0 掉幀；`bblank:3` 約 22 秒改一張卡；
+  `bfreeze:3` 兩輪後改一張卡（第一輪 converged、第二輪起判凍住）；`stale:3` 判「first GPU stale」照用兩張；都沒留紀錄。host `stale:3` 判 unsure、照用兩張。
+  stale 場次兩邊的模擬頭盔面板都顯示每 10 秒掉約 486 幀，但 server 每 10 秒照送 1440 幀、layer 的 present 是 6.94 ms，掉的是開發機上的模擬 client，不是 server（client log 被下一場蓋掉，沒有細查）。
+  （2）badeye／stale 在 host 與 CachyOS 都驗過了，這一項剩各款遊戲的誤判資料（上面的白名單重跑核對都是 same／converged，沒有誤判）。
   模擬頭盔帶 `--vr-puppet` 時頭的姿態跟 puppet 檔（預設不動），`--vr-synthetic-motion` 不會轉頭。
   2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 第一版只在「連續 5 個不一致」才送，好壞交錯仍抓不到，已改成最近 10 個樣本 3 個 bad 也送（§DUAL-VERIFY-MIXED）。12-18 重驗通過：注入後約 30 秒送出核對、連續兩次判「second GPU wrong」（54.7%／47.7% 塊不同）、面板標出兩眼不同、照用兩張卡。stopcmd 注入 12-18 驗過（0.01 秒停分眼、沒留紀錄）。
 - [ ] **一張卡的 VR 預設 AV1（§VR-AV1-DEFAULT）**：`vr_av1 = auto`，新能力位元 0x4000（2.0.417 頭盔照舊 HEVC）、只限 NVENC、AV1 臨時不能用時退 HEVC 而不是 400、`--vr-10bit` 走 HEVC Main10、強制 AV1＋雙顯卡啟用照樣提 HEVC。
