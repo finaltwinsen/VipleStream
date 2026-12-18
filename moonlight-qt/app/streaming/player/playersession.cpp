@@ -1292,6 +1292,9 @@ void PlayerSession::handleCommands()
             }
             break;
         }
+        case Cmd::Xcode:
+            m_ForceXcodeKbps = std::max(static_cast<int>(c.value), 0);
+            break;
         case Cmd::Subtitle: {
             // value < 0：換下一個（關 → 第一軌 → … → 最後一軌 → 關）；否則是清單的索引（超出＝關）
             const int n = static_cast<int>(m_WebSubs.size());
@@ -1697,6 +1700,9 @@ void PlayerSession::runTestScript(double elapsedSec)
         else if (name == QLatin1String("sub")) {
             post(Cmd::Subtitle, val.isEmpty() ? -1.0 : val.toDouble());
         }
+        else if (name == QLatin1String("xcode")) {  // (dev) 不等連線變慢，直接改播主機轉檔（kbps）或換回原檔（0）
+            post(Cmd::Xcode, val.toDouble());
+        }
         else if (name == QLatin1String("panel")) {
             post(Cmd::TogglePanel);
         }
@@ -2010,6 +2016,21 @@ bool PlayerSession::pumpQuality()
     }
     pumpAdvice(nowSec, q, pos);
     if (!m_HostShare) {
+        return false;
+    }
+    if (m_ForceXcodeKbps >= 0) {  // (dev) test-script xcode=<kbps>
+        SourceChoice to;
+        if (m_ForceXcodeKbps > 0 && !m_TranscodeCodec.empty()) {
+            to.kbps = m_ForceXcodeKbps;
+            to.codec = m_TranscodeCodec;
+            to.height = playerquality::heightFor(to.kbps, m_OrigWidth, m_OrigHeight, m_OrigFps, m_TranscodeCodec);
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] dev: test script asked for %s%s", sourceName(to.kbps),
+                    m_ForceXcodeKbps > 0 && m_TranscodeCodec.empty() ? " (the PC cannot transcode)" : "");
+        m_ForceXcodeKbps = -1;
+        if (to.kbps != m_Active.kbps) {
+            startSwitch(to, pos + std::max(q.aheadSec - 1.0, 0.0));
+        }
         return false;
     }
     playerquality::Sample s;

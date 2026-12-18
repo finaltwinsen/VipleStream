@@ -35,6 +35,16 @@ namespace viple_dual_verify {
   inline constexpr int kBadPermille = 5;  ///< 不一樣的塊佔全部的千分比到這裡＝整張不一樣
   inline constexpr float kLumaDiff = 255.0f * 0.03f;  ///< 整張平均亮度差到這裡也算不一樣
   inline constexpr float kBlankMean = 6.0f, kBlankSpread = 3.0f;  ///< 平均亮度與各塊起伏都低於這裡＝沒有內容（全黑、載入中）
+  // §DUAL-VERIFY-HARD（12-18 使用者：「只出現在右眼就是右眼算，為何要改回一張卡」）：內容不同（粒子、只畫在右眼的 HUD、少幾筆 draw）
+  // 不是停分眼的理由；只有第二張卡的右眼「沒有內容」（全黑或整片單色）或「凍住」（第一張卡的右眼有東西在動、第二張卡的一塊都沒變）才是故障。
+  // 凍住包含「第二張卡沒畫唯一會動的那個東西」：右眼看到靜止的世界、左眼看到動態，這不是「只有右眼才有的東西」。
+  // 戴著頭盔時頭一定有微動，整張都會變；12-18 host 的模擬頭盔在 --vr-emulate 下轉頭沒有反映到畫面，只有對手在動。
+  inline constexpr int kHardMinFrames = 20;  ///< 這一次核對至少比過這麼多幀，才判第二張卡空白／凍住
+  inline constexpr int kHardPermille = 900;  ///< 比過的幀（凍住看的是第一張卡有動的幀）至少這個千分比都是那樣
+  inline constexpr int kMovedBlocks = 2;  ///< 第一張卡的右眼和這次核對的第一幀比，至少這麼多塊變了＝有東西在動（遠處的對手只佔兩三塊；
+                                          ///< 待機動作很慢，和上一幀比常常不到門檻）。
+                                          ///< 不怕雜訊：正常的第二張卡畫一樣的東西，也會跟著變，「一塊都沒變」只有凍住才會發生
+  inline constexpr int kMovedDelta = 3;  ///< 一塊的平均亮度變這麼多才算變了
 
   inline constexpr int kSameStreak = 3;  ///< 連續幾幀一樣就結束
   inline constexpr int kWindow = 30;  ///< 看差異有沒有縮小的視窗（比過的幀）
@@ -109,6 +119,26 @@ namespace viple_dual_verify {
   }
 
   /// 沒有內容：整張幾乎全黑、而且各塊之間沒有起伏（暗場景裡有一盞燈就不算）
+  /// 各塊平均亮度幾乎一樣＝整片單色（不管多亮）
+  inline bool flat(const Planes &p) {
+    float lo = 255.f, hi = 0.f;
+    for (int by = 0; by < kGrid; by++)
+      for (int bx = 0; bx < kGrid; bx++) {
+        const float m = block_mean(p.y, bx, by);
+        lo = std::min(lo, m), hi = std::max(hi, m);
+      }
+    return hi - lo < kBlankSpread;
+  }
+
+  using BlockSig = std::array<uint8_t, kBlocks>;
+  /// 各塊的平均亮度（凍住的判斷：同一張卡連續兩幀比）
+  inline BlockSig block_sig(const Planes &p) {
+    BlockSig s {};
+    for (int by = 0; by < kGrid; by++)
+      for (int bx = 0; bx < kGrid; bx++) s[(size_t) by * kGrid + bx] = (uint8_t) std::lround(block_mean(p.y, bx, by));
+    return s;
+  }
+
   inline bool blank(const Planes &p) {
     float lo = 255.f, hi = 0.f;
     for (int by = 0; by < kGrid; by++)
@@ -395,6 +425,8 @@ namespace viple_dual_verify {
     uint64_t probe = 0;  ///< 哪一次核對的（上一次核對晚到的結果不可以算進這一次）
     bool ok = false;  ///< 兩張卡的縮圖都拿到了
     bool blank = false;  ///< 三張都沒有內容
+    bool b_empty = false;  ///< §DUAL-VERIFY-HARD：第二張卡的右眼整片單色，第一張卡的有內容
+    BlockSig sig_a {}, sig_b {};  ///< 兩張卡右眼各塊的平均亮度（調亮度之前）
     Diff d;
     bool refereed = false;
     Verdict v;
@@ -406,6 +438,8 @@ namespace viple_dual_verify {
     r.ok = true;
     r.blank = blank(l) && blank(ra) && blank(rb);
     if (r.blank) return r;
+    r.b_empty = flat(rb) && !flat(ra);
+    r.sig_a = block_sig(ra), r.sig_b = block_sig(rb);
     lift_dark(l, ra, rb);
     r.d = diff(ra, rb);
     if (r.d.different && n_diff++ % kRefereeEvery == 0) r.refereed = true, r.v = referee(l, ra, rb, r.d);
@@ -414,7 +448,12 @@ namespace viple_dual_verify {
 
   class Probe {
    public:
-    void start() { *this = Probe {}; }
+    /// watch_frozen：上一輪懷疑第二張卡凍住（第二輪確認）。第二張卡一直跟第一幀一樣時不可以提早判 Same／Converged，
+    /// 要等第一張卡有東西動了才看得出來（不然場景大多不動時，前 3 幀就會判一樣而結束，凍住永遠確認不了）
+    void start(bool watch_frozen = false) {
+      *this = Probe {};
+      watch_frozen_ = watch_frozen;
+    }
 
     /// 遊戲交出一幀（不管比不比得成）。captured＝這一幀有擷取給頭盔（連線中斷、擷取重建時沒有）。回 true＝這一次結束了
     bool tick(bool captured = true) {
@@ -439,7 +478,26 @@ namespace viple_dual_verify {
       gap_ = 0;
       compared_++;
       last_ = r.d;
-      if (!r.d.different) {
+      if (r.b_empty) b_empty_++;
+      bool stuck = false;  // 第一張卡離這次核對的第一幀已經有東西在動、第二張卡跟它的第一幀一塊都沒差
+      if (has_sig_) {  // 第一張卡的右眼有東西在動：第二張卡的也該跟著動，一塊都沒變＝凍住
+        int moved = 0, closer = 0;
+        bool b_same = true;
+        for (int k = 0; k < kBlocks; k++) {
+          if (std::abs((int) r.sig_a[k] - (int) first_a_[k]) >= kMovedDelta) {
+            moved++;
+            // 往第二張卡那份靠近：第一張卡剛開始畫右眼、TAA 的歷史還在收斂（第二張卡在靜止場景裡本來就不變），不是凍住
+            if (std::abs((int) r.sig_a[k] - (int) r.sig_b[k]) < std::abs((int) first_a_[k] - (int) r.sig_b[k])) closer++;
+          }
+          if (r.sig_b[k] != first_b_[k]) b_same = false;
+        }
+        if (moved >= kMovedBlocks && closer * 2 < moved) {
+          a_moved_++;
+          if (b_same) b_frozen_++, stuck = true;
+        } else if (b_same && (b_frozen_ > 0 || watch_frozen_)) stuck = true;
+      } else has_sig_ = true, first_a_ = r.sig_a, first_b_ = r.sig_b;
+      if (hard_fault()) return finish(Outcome::SecondWrong);  // §DUAL-VERIFY-HARD：空白／凍住已經確定，不必再等裁判
+      if (!r.d.different && !stuck) {  // 凍住的幀：差異小（場景大多不動）也不算「一樣」，不可以因此判 Same／Converged
         if (++same_ >= kSameStreak) return finish(ever_diff_ ? Outcome::Converged : Outcome::Same);
         // 「一樣」的幀也算進視窗：偶爾一幀不同的雜訊不可以累積成「停在高檔」
       } else {
@@ -487,6 +545,15 @@ namespace viple_dual_verify {
     int votes_a() const { return votes_a_; }
     int votes_b() const { return votes_b_; }
     float gain() const { return gain_; }
+    int b_empty() const { return b_empty_; }
+    int a_moved() const { return a_moved_; }
+    int b_frozen() const { return b_frozen_; }
+    /// §DUAL-VERIFY-HARD：第二張卡的右眼是不是明確故障（空白或凍住）。回原因（給 log），不是就回 nullptr
+    const char *hard_fault() const {
+      if (compared_ >= kHardMinFrames && b_empty_ * 1000 >= kHardPermille * compared_) return "blank";
+      if (a_moved_ >= kHardMinFrames && b_frozen_ * 1000 >= kHardPermille * a_moved_) return "frozen";
+      return nullptr;
+    }
 
    private:
     Outcome judge() const {
@@ -497,6 +564,9 @@ namespace viple_dual_verify {
       return Outcome::Unsure;
     }
     bool finish(Outcome o) {
+      // §DUAL-VERIFY-HARD：第二張卡空白或凍住時，裁判（找左眼的小塊）常分不出來（空白的那份什麼都找不到、凍住的有一半像），
+      // 但這兩種本身就說明是第二張卡錯：追不上的結論一律算 SecondWrong
+      if ((o == Outcome::Unsure || o == Outcome::FirstStale) && hard_fault()) o = Outcome::SecondWrong;
       if (!done_) done_ = true, outcome_ = o;
       return true;
     }
@@ -509,6 +579,9 @@ namespace viple_dual_verify {
     int ref_n_ = 0, ref_a_ = 0, ref_b_ = 0, ref_gain_ = 0, votes_a_ = 0, votes_b_ = 0;
     float gain_ = 1.f;
     Diff last_, worst_;
+    int b_empty_ = 0, a_moved_ = 0, b_frozen_ = 0;
+    bool has_sig_ = false, watch_frozen_ = false;
+    BlockSig first_a_ {}, first_b_ {};  ///< 這次核對比過的第一幀
   };
 
   // ── 什麼時候核對 ────────────────────────────────────────────────────

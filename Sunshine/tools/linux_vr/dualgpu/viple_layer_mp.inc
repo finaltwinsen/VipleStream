@@ -789,6 +789,7 @@ bool mp_degrade_capture(std::unique_lock<DevMu> &lk) {
 //   blost:<秒>    第二張卡的提交與等待從那時起都回 VK_ERROR_DEVICE_LOST；bhang:<秒>  第二張卡有一筆永遠做不完；
 //   badeye:<秒>   之後第二張卡的右眼每 3 筆 draw 少 1 筆（§DUAL-VERIFY 要抓得到）
 //   stale:<秒>    之後核對時第一張卡的右眼每 3 筆 draw 少 1 筆（第二張卡是對的，§DUAL-VERIFY 不可以判成第二張卡畫錯）
+//   bblank:<秒>／bfreeze:<秒>  核對看到的第二張卡右眼改成整片單色／凍在同一張（§DUAL-VERIFY-HARD；只改縮圖）
 //   balloc:<秒>   在第二張卡配置記憶體都失敗（§DUAL-BFAIL，驗「不等第二張卡、第一張卡當場接手」）
 // capture＝false：送出的開頭叫的，只有過了時間 0.2 秒還沒有擷取幀來開始（停在載入畫面）才由它開始：一般情況要從擷取那邊開始，
 // 才會走到「左眼的拷貝已經送出、右眼那張卡才壞」。第一個擷取幀之前不算時間，只有在擷取的那個裝置算數。
@@ -809,8 +810,9 @@ bool mp_dev_fault(bool capture) {
     t0.store(from = now, std::memory_order_relaxed);
   }
   if (now < from + cfg.secs * 1000000000ull + (capture || logged.load(std::memory_order_relaxed) ? 0ull : 200000000ull)) return false;
-  if (cfg.kind == DevFault::Badeye || cfg.kind == DevFault::Stale) {  // §DUAL-VERIFY 的注入：只改核對看到的內容，不停分眼
-    if (g_pv_fault.exchange(cfg.kind == DevFault::Badeye ? 1 : 2, std::memory_order_relaxed) == 0) logfmt("[VIPLE-VR-DUAL] 開發用故障注入開始：%s", dev_fault_name(cfg.kind));
+  if (cfg.kind == DevFault::Badeye || cfg.kind == DevFault::Stale || cfg.kind == DevFault::BBlank || cfg.kind == DevFault::BFreeze) {  // §DUAL-VERIFY 的注入：只改核對看到的內容
+    const int v = cfg.kind == DevFault::Badeye ? 1 : cfg.kind == DevFault::Stale ? 2 : cfg.kind == DevFault::BBlank ? 3 : 4;
+    if (g_pv_fault.exchange(v, std::memory_order_relaxed) == 0) logfmt("[VIPLE-VR-DUAL] 開發用故障注入開始：%s", dev_fault_name(cfg.kind));
     return false;
   }
   if (!logged.exchange(true)) {

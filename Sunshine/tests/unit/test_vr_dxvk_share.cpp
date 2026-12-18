@@ -192,3 +192,10 @@ TEST(VrDualSide, StopCmdInjection) {
   EXPECT_EQ(vr::dualgpu::parse_dev_fault("stopcmd").after_s, 10);
   EXPECT_EQ(vr::dualgpu::parse_dev_fault("stopcmd:x").kind, dev_fault_t::kind_e::none);
 }
+
+TEST(VrDualSide, HardFaultInjections) {  // §DUAL-VERIFY-HARD
+  using vr::dualgpu::dev_fault_t;
+  EXPECT_EQ(vr::dualgpu::parse_dev_fault("bblank:30").kind, dev_fault_t::kind_e::bblank);
+  EXPECT_EQ(vr::dualgpu::dev_fault_layer_line(vr::dualgpu::parse_dev_fault("bblank:30")), "VIPLE_MIRROR_DEV_FAULT=bblank:30\n");
+  EXPECT_EQ(vr::dualgpu::dev_fault_layer_line(vr::dualgpu::parse_dev_fault("bfreeze")), "VIPLE_MIRROR_DEV_FAULT=bfreeze:10\nVIPLE_MIRROR_VERIFY_SCHED=8000:20000:5000\n");
+}

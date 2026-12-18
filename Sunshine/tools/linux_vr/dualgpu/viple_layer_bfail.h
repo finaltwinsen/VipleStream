@@ -148,6 +148,8 @@ enum class DevFault : uint8_t {
   BAlloc,  ///< 在 B 配置記憶體一律失敗
   Badeye,  ///< §DUAL-VERIFY：第二張卡的右眼少畫一部分（核對要抓得到）
   Stale,  ///< §DUAL-VERIFY：核對時第一張卡的右眼少畫一部分（不可判成第二張卡畫錯）
+  BBlank,  ///< §DUAL-VERIFY-HARD：核對看到的第二張卡右眼是整片單色（只改縮圖）
+  BFreeze,  ///< §DUAL-VERIFY-HARD：核對看到的第二張卡右眼凍在同一張（只改縮圖）
 };
 
 struct DevFaultCfg {
@@ -171,6 +173,8 @@ inline DevFaultCfg dev_fault_parse(const char *e) {
     {"balloc", DevFault::BAlloc},
     {"badeye", DevFault::Badeye},
     {"stale", DevFault::Stale},
+    {"bblank", DevFault::BBlank},
+    {"bfreeze", DevFault::BFreeze},
   };
   for (auto &t : kTab)
     if (std::strlen(t.name) == n && std::strncmp(t.name, e, n) == 0) c.kind = t.kind;
@@ -189,6 +193,8 @@ inline constexpr const char *dev_fault_name(DevFault f) {
     case DevFault::BAlloc: return "第二張卡配置失敗";
     case DevFault::Badeye: return "第二張卡的右眼少畫一部分";
     case DevFault::Stale: return "核對時第一張卡的右眼少畫一部分";
+    case DevFault::BBlank: return "核對看到的第二張卡右眼整片單色";
+    case DevFault::BFreeze: return "核對看到的第二張卡右眼凍住";
     default: return "無";
   }
 }

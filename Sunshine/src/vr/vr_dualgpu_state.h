@@ -269,6 +269,8 @@ namespace vr::dualgpu {
   //   degrade:<秒>  layer 分眼開始後 <秒> 秒自己停分眼（驗「畫面不斷、兩條擷取都轉到第一張卡」）
   //   stall:<秒>    layer 分眼開始後 <秒> 秒停止送擷取幀（驗「擷取連線 2 秒沒有幀」的後備判斷）
   //   badeye:<秒>   分眼開始後 <秒> 秒起，第二張卡的右眼每 3 筆 draw 少 1 筆（驗 §DUAL-VERIFY 抓得到第二張卡畫錯、畫面不斷）
+  //   bblank:<秒>／bfreeze:<秒>  §DUAL-VERIFY-HARD：之後核對看到的第二張卡右眼是整片單色／凍在同一張（只改核對的縮圖，頭盔畫面不變；
+  //                 驗「明確故障才停分眼」：連續兩輪後改由第一張卡畫兩眼）
   //   stale:<秒>    分眼開始後 <秒> 秒起，核對時第一張卡的右眼每 3 筆 draw 少 1 筆（頭盔的畫面不受影響；驗不會誤判成第二張卡畫錯）
   //   blost:<秒>    §DUAL-BFAIL：第二張卡的提交與等待從那時起都回裝置遺失（驗「不等第二張卡、第一張卡當場接手」）
   //   bhang:<秒>    §DUAL-BFAIL：第二張卡有一筆永遠做不完；balloc:<秒>  在第二張卡配置記憶體都失敗
@@ -283,6 +285,8 @@ namespace vr::dualgpu {
       stall,
       badeye,
       stale,
+      bblank,
+      bfreeze,
       blost,
       bhang,
       balloc,
@@ -315,6 +319,10 @@ namespace vr::dualgpu {
       f.kind = dev_fault_t::kind_e::badeye;
     } else if (name == "stale") {
       f.kind = dev_fault_t::kind_e::stale;
+    } else if (name == "bblank") {
+      f.kind = dev_fault_t::kind_e::bblank;
+    } else if (name == "bfreeze") {
+      f.kind = dev_fault_t::kind_e::bfreeze;
     } else if (name == "blost") {
       f.kind = dev_fault_t::kind_e::blost;
     } else if (name == "bhang") {
@@ -346,6 +354,13 @@ namespace vr::dualgpu {
     }
     if (f.kind == dev_fault_t::kind_e::stale) {
       return "VIPLE_MIRROR_DEV_FAULT=stale:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::bblank) {
+      return "VIPLE_MIRROR_DEV_FAULT=bblank:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::bfreeze) {
+      // 凍住的那張是注入後第一次核對抓的，要等下一次核對才拿舊畫面比：定期核對縮成 20 秒（開場 8 秒、第二輪 5 秒）
+      return "VIPLE_MIRROR_DEV_FAULT=bfreeze:" + std::to_string(f.after_s) + "\nVIPLE_MIRROR_VERIFY_SCHED=8000:20000:5000\n";
     }
     if (f.kind == dev_fault_t::kind_e::blost || f.kind == dev_fault_t::kind_e::bhang || f.kind == dev_fault_t::kind_e::balloc) {
       const char *n = f.kind == dev_fault_t::kind_e::blost ? "blost" : f.kind == dev_fault_t::kind_e::bhang ? "bhang" : "balloc";

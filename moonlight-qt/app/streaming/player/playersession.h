@@ -98,7 +98,7 @@ signals:
 private:
     // §REVIEW-1215 R056：時間軸點擊改送比例（SeekFrac），由播放器執行緒用目前片長換算，XR 執行緒不再碰 m_Media.info()
     enum class Cmd { TogglePause, Seek, SeekRel, SeekFrac, Volume, VolumeRel, Format, Screen, Recenter, Exit, TogglePanel, ShowPanel,
-                     DepthRel, Quality, Subtitle };
+                     DepthRel, Quality, Subtitle, Xcode };
     struct Command {
         Cmd cmd;
         double value = 0.0;
@@ -206,6 +206,7 @@ private:
     QList<VideoChoice> m_WebVideo;   // 由高到低；空＝不能換
     int m_WebVideoIdx = -1;
     int m_ReopenTo = -1;             // >=0：呈現迴圈要換成這個畫質（重開影像，從目前位置接著播）
+    int m_ForceXcodeKbps = -1;       // (dev) --test-script xcode=<kbps>：>0 改播主機轉檔、0 換回原檔；-1＝沒有要求
     QList<SubTrack> m_WebSubs;
     int m_SubIdx = -1;               // -1＝關
     void selectSubtitle(int idx);

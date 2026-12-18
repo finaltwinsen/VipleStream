@@ -369,7 +369,7 @@ TEST(VrDualVerifyReferee, DarkSceneWithABlackRightEye) {
 }
 
 TEST(VrDualVerifyReferee, KnownLimitRightEyeOnlyContent) {
-  // 先天分不出來的：只有右眼才有的 HUD，第一張卡缺了。記在這裡，打開 kDualVerifyActs 之前要先決定怎麼處理
+  // 先天分不出來的：只有右眼才有的 HUD，第一張卡缺了，會判成第二張卡畫錯。12-18 使用者決定：內容不同不停分眼（§DUAL-VERIFY-HARD）
   EXPECT_EQ(frame(view(0, Random, {{120, 96, 64, 48, 0, Text, {false, false, true}}}), view(1, Random, {}), view(2, Random, {{120, 96, 64, 48, 0, Text, {false, false, true}}})).v.side, 1);
 }
 
@@ -744,4 +744,114 @@ TEST(VrDualVerifyProto, ResultCarriesTheNumbers) {
   EXPECT_EQ(w, 143u);
   EXPECT_EQ(p, 31u);
   EXPECT_EQ(f, 91u);
+}
+
+// §DUAL-VERIFY-HARD（12-18 使用者決定）：內容不同不是停分眼的理由；只有第二張卡的右眼空白或凍住才是明確故障
+namespace {
+  Paint moving_box(int i) {
+    return [i](float u, float v, Rgb &c) {
+      const float x0 = 60.f + (float) ((i * 3) % 120);
+      if (!inside(u, v, x0, 90, x0 + 40, 150)) return false;
+      const bool k = ((int) (u / 6) + (int) (v / 6)) & 1;
+      c = k ? Rgb {240, 220, 30} : Rgb {20, 30, 200};
+      return true;
+    };
+  }
+
+  /// 轉頭：整面牆跟著平移（每幀 3 個縮圖像素）
+  Paint pan(int i) {
+    return [i](float u, float v, Rgb &c) {
+      c = wall(u + 3.f * (float) i, v);
+      return true;
+    };
+  }
+
+  /// 跑完一次核對，回 Probe（看結論與 hard_fault）
+  Probe run_probe(const std::function<FrameResult(int)> &fr) {
+    Probe p;
+    p.start();
+    for (int i = 0; i < 2000 && !p.done(); i++) {
+      if (p.tick()) break;
+      p.add(fr(i));
+    }
+    return p;
+  }
+}  // namespace
+
+TEST(VrDualVerifyHard, BlankSecondEyeIsAHardFault) {
+  std::vector<uint8_t> grey((size_t) kThumb * kThumb * 4, 255);
+  for (size_t i = 0; i < grey.size(); i += 4) grey[i] = grey[i + 1] = grey[i + 2] = 90;
+  const Planes g = planes(grey);
+  const Probe p = run_probe([&](int i) {
+    return frame(planes(image(false, {moving_box(i)})), planes(image(true, {moving_box(i)})), g, i % kRefereeEvery == 0);
+  });
+  EXPECT_EQ(p.outcome(), Outcome::SecondWrong);
+  ASSERT_NE(p.hard_fault(), nullptr);
+  EXPECT_STREQ(p.hard_fault(), "blank");
+}
+
+TEST(VrDualVerifyHard, FrozenSecondEyeIsAHardFault) {
+  // 第二張卡沒畫唯一會動的東西（頭不動）：右眼是靜止的世界，也算凍住
+  const Probe only_mover = run_probe([&](int i) {
+    return frame(planes(image(false, {moving_box(i)})), planes(image(true, {moving_box(i)})), planes(image(true)), i % kRefereeEvery == 0);
+  });
+  ASSERT_NE(only_mover.hard_fault(), nullptr);
+  EXPECT_STREQ(only_mover.hard_fault(), "frozen");
+  const Planes stuck = planes(image(true, {pan(0)}));
+  const Probe p = run_probe([&](int i) {
+    return frame(planes(image(false, {pan(i)})), planes(image(true, {pan(i)})), stuck, i % kRefereeEvery == 0);
+  });
+  ASSERT_NE(p.hard_fault(), nullptr) << "outcome " << (int) p.outcome();
+  EXPECT_STREQ(p.hard_fault(), "frozen");
+  EXPECT_EQ(p.outcome(), Outcome::SecondWrong);
+}
+
+TEST(VrDualVerifyHard, ContentDifferencesAreNotHardFaults) {
+  // 第二張卡少畫一個不動的東西、或只有右眼才有的東西：都不是明確故障（場景裡有東西在動，第二張卡也跟著動）
+  const Probe missing = run_probe([&](int i) {
+    return frame(planes(image(false, {moving_box(i), video()})), planes(image(true, {moving_box(i), video()})), planes(image(true, {moving_box(i)})), i % kRefereeEvery == 0);
+  });
+  EXPECT_EQ(missing.hard_fault(), nullptr);
+  const Probe hud = run_probe([&](int i) {
+    return frame(planes(image(false, {moving_box(i)})), planes(image(true, {moving_box(i)})), planes(image(true, {moving_box(i), video()})), i % kRefereeEvery == 0);
+  });
+  EXPECT_EQ(hud.hard_fault(), nullptr);
+  // 兩張卡一樣、場景不動：沒有變化可看，也不是凍住
+  const Probe still = run_probe([&](int) { return frame(planes(image(false)), planes(image(true)), planes(image(true))); });
+  EXPECT_EQ(still.hard_fault(), nullptr);
+}
+
+TEST(VrDualVerifyHard, SecondRoundWaitsForMotionBeforeCallingItSame) {
+  // 第二輪確認凍住：前幾幀場景沒動（看起來一樣），之後對手動了、第二張卡還是同一張
+  const Planes stuck = planes(image(true, {moving_box(0)}));
+  auto fr = [&](int i) {
+    const int t = i < 5 ? 0 : i;
+    return frame(planes(image(false, {moving_box(t)})), planes(image(true, {moving_box(t)})), stuck, i % kRefereeEvery == 0);
+  };
+  Probe quick;
+  quick.start();
+  for (int i = 0; i < 2000 && !quick.done(); i++) {
+    if (quick.tick()) break;
+    quick.add(fr(i));
+  }
+  EXPECT_EQ(quick.outcome(), Outcome::Same);  // 一般的核對：前 3 幀一樣就結束
+  Probe watch;
+  watch.start(true);
+  for (int i = 0; i < 2000 && !watch.done(); i++) {
+    if (watch.tick()) break;
+    watch.add(fr(i));
+  }
+  EXPECT_EQ(watch.outcome(), Outcome::SecondWrong);
+  ASSERT_NE(watch.hard_fault(), nullptr);
+  EXPECT_STREQ(watch.hard_fault(), "frozen");
+  // 第二輪但第二張卡其實好了（跟著動）：照常判一樣
+  Probe healthy;
+  healthy.start(true);
+  for (int i = 0; i < 2000 && !healthy.done(); i++) {
+    if (healthy.tick()) break;
+    const int t = i < 5 ? 0 : i;
+    healthy.add(frame(planes(image(false, {moving_box(t)})), planes(image(true, {moving_box(t)})), planes(image(true, {moving_box(t)})), i % kRefereeEvery == 0));
+  }
+  EXPECT_EQ(healthy.hard_fault(), nullptr);
+  EXPECT_NE(healthy.outcome(), Outcome::SecondWrong);
 }

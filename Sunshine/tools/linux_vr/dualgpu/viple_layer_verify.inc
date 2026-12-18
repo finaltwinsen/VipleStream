@@ -72,10 +72,12 @@ struct PvDev {
   bool off = false;  // 這個裝置做不了（格式不能 blit、建不出資源、設定關掉）
   std::string off_why;
   uint32_t n_out[8] {};  // 各結論的次數（VerifyOutcome）
+  bool watch_frozen = false;  // §DUAL-VERIFY-HARD：上一輪懷疑第二張卡凍住，下一輪要等看得出來才下結論
   double extra_ms = 0;
 };
 
-// 開發用注入（VIPLE_MIRROR_DEV_FAULT）：1＝badeye（B 的右眼每 3 個 draw 少 1 個）、2＝stale（核對時 A 的右眼每 3 個 draw 少 1 個）
+// 開發用注入（VIPLE_MIRROR_DEV_FAULT）：1＝badeye（B 的右眼每 3 個 draw 少 1 個）、2＝stale（核對時 A 的右眼每 3 個 draw 少 1 個）、
+// 3＝bblank（核對看到的 B 右眼縮圖換成整片灰）、4＝bfreeze（B 右眼縮圖一直用注入後第一張；第一次核對抓、之後的核對拿它比）
 bool pv_fault_hit(Cb *c) { return ++c->pv_n % 3 == 0; }
 
 PvDev *pv_dev() {
@@ -246,7 +248,7 @@ void pv_drop(bool on_b, VkDevice dev) {
 
 void pv_worker() {
   PvDev &p = *g.pv;
-  vfy::Planes l, ra, rb;
+  vfy::Planes l, ra, rb, frozen;  // frozen：bfreeze 注入用
   uint64_t cur = 0;
   uint32_t n_diff = 0;
   for (;;) {
@@ -288,6 +290,13 @@ void pv_worker() {
         if (s.probe != cur) cur = s.probe, n_diff = 0;
         vfy::to_planes((const uint8_t *) s.ptr[0] + kPvThumbBytes, s.bgra, ra);
         vfy::to_planes((const uint8_t *) s.ptr[1], s.bgra, rb);
+        const int pvf = g_pv_fault.load(std::memory_order_relaxed);
+        if (pvf == 3) {
+          std::fill(rb.y.begin(), rb.y.end(), (uint8_t) 90), std::fill(rb.cb.begin(), rb.cb.end(), (uint8_t) 128), std::fill(rb.cr.begin(), rb.cr.end(), (uint8_t) 128);
+        } else if (pvf == 4) {
+          if (frozen.y.empty()) frozen = rb;
+          else rb = frozen;
+        }
         r.r = vfy::compare(l, ra, rb, n_diff);
       }
     }
@@ -478,7 +487,9 @@ void pv_finish(PvDev &p, uint64_t now) {
   const vfy::Outcome o = p.probe.outcome();
   const bool inj = g_pv_fault.load(std::memory_order_relaxed) != 0;
   const bool confirmed = p.sched.ended(now, o, p.probe.compared(), p.pace.ratio(), p.probe.interrupted());
-  const bool act = confirmed && viple_vr_ipc::kDualVerifyActs;
+  // §DUAL-VERIFY-HARD：內容不同只記 log；第二張卡的右眼空白或凍住（明確故障）才停分眼，不等 kDualVerifyActs
+  const char *hard = o == vfy::Outcome::SecondWrong ? p.probe.hard_fault() : nullptr;
+  const bool act = confirmed && (viple_vr_ipc::kDualVerifyActs || hard != nullptr);
   if (!act) g.pv_on = false;  // 要停分眼的話讓 A 繼續畫右眼，接手時沒有空窗
   p.phase = PvDev::Idle;
   p.watch_ns = now, p.watch_frame = g_mp.frame.load(std::memory_order_relaxed), p.watch_draws = g_mp.n_eye[0] + g_mp.n_eye[1] + g_mp.n_eye[2];
@@ -486,25 +497,32 @@ void pv_finish(PvDev &p, uint64_t now) {
   p.extra_ms += std::max(0.0, p.pace.extra_ms());
   const vfy::Diff &d = p.probe.shown();
   char next[48], from[40];
-  if (act) snprintf(next, sizeof next, "stop splitting");
+  if (act) snprintf(next, sizeof next, "stop splitting%s%s", hard ? ": " : "", hard ? hard : "");
   else if (confirmed) snprintf(next, sizeof next, "confirmed (log only), halted");
   else if (o == vfy::Outcome::SecondWrong) snprintf(next, sizeof next, "second round in %.0fs", p.sched.t.retry / 1e9);
   else if (p.sched.halted()) snprintf(next, sizeof next, "halted");
   else if (p.probe.interrupted()) snprintf(next, sizeof next, "again once capture is back");
   else if (p.sched.periodic_off()) snprintf(next, sizeof next, "periodic off (stutter)");
   else snprintf(next, sizeof next, "periodic %.0fs", p.sched.period() / 1e9);
+  p.watch_frozen = hard && !act && strcmp(hard, "frozen") == 0;
+  if (hard && !act) {  // 第一輪：先記下來，第二輪也一樣才停
+    const size_t n = strlen(next);
+    snprintf(next + n, sizeof next - n, " (right eye %s)", hard);
+  }
   if (p.seq) snprintf(from, sizeof from, "%s seq=%u", vfy::why_name(p.why), p.seq);
   else snprintf(from, sizeof from, "%s", vfy::why_name(p.why));
-  logfmt("[VIPLE-DUAL-VERIFY] #%llu why=%s: %s | at=%llu frames=%d compared=%d worst=%.1f bad=%d/%d luma=%.1f/%.1f gain=%.2f | like-left A=%d B=%d of %d (votes %d:%d) | extra=%.1fms ratio=%.2f base=%.1fms max=%.1fms | next: %s%s",
+  logfmt("[VIPLE-DUAL-VERIFY] #%llu why=%s: %s | at=%llu frames=%d compared=%d worst=%.1f bad=%d/%d luma=%.1f/%.1f gain=%.2f | like-left A=%d B=%d of %d (votes %d:%d) | "
+         "hard empty=%d moved=%d frozen=%d | extra=%.1fms ratio=%.2f base=%.1fms max=%.1fms | next: %s%s",
     (unsigned long long) p.id, from, viple_vr_ipc::verify_outcome_name((uint32_t) o), (unsigned long long) p.at, p.probe.frames(), p.probe.compared(), d.worst, d.bad, vfy::kBlocks, d.mean_a, d.mean_b, p.probe.gain(), p.probe.ref_a(),
-    p.probe.ref_b(), p.probe.ref_n(), p.probe.votes_a(), p.probe.votes_b(), p.pace.extra_ms(), p.pace.ratio(), p.pace.base_ms(), p.pace.worst_ms(), next, inj ? " | fault injected" : "");
+    p.probe.ref_b(), p.probe.ref_n(), p.probe.votes_a(), p.probe.votes_b(), p.probe.b_empty(), p.probe.a_moved(), p.probe.b_frozen(), p.pace.extra_ms(), p.pace.ratio(), p.pace.base_ms(), p.pace.worst_ms(), next, inj ? " | fault injected" : "");
   char det[96];
   snprintf(det, sizeof det, "%s worst=%.0f bad=%d/%d like-left A=%d B=%d extra=%.0fms%s", from, d.worst, d.bad, vfy::kBlocks, p.probe.ref_a(), p.probe.ref_b(), p.pace.extra_ms(), inj ? " injected" : "");
   report_verify(o, (uint32_t) (d.worst + 0.5f), (uint32_t) d.permille(), (uint32_t) p.probe.frames(), det);
   p.seq = 0;
   if (act) {
     char w[96];
-    snprintf(w, sizeof w, "second GPU draws the right eye wrong (worst block %.0f/255, %d of %d blocks)", d.worst, d.bad, vfy::kBlocks);
+    if (hard) snprintf(w, sizeof w, "second GPU right eye is %s (worst block %.0f/255, %d of %d blocks)", hard, d.worst, d.bad, vfy::kBlocks);
+    else snprintf(w, sizeof w, "second GPU draws the right eye wrong (worst block %.0f/255, %d of %d blocks)", d.worst, d.bad, vfy::kBlocks);
     // 注入的場次不可以留下「這款遊戲核對不符」的紀錄
     split_disable(w, (uint32_t) (inj ? viple_vr_ipc::DegradeReason::DevInjected : viple_vr_ipc::DegradeReason::VerifyMismatch));
   }
@@ -555,7 +573,7 @@ void pv_frame() {
     p.why = p.sched.poll(now);
     if (p.why == vfy::Why::None) return;
     p.sched.begun(p.why);
-    p.probe.start();
+    p.probe.start(p.watch_frozen);
     p.pace.start();
     p.id++;
     p.at = g_mp.frame.load(std::memory_order_relaxed);
@@ -563,7 +581,7 @@ void pv_frame() {
     g.pv_on = true;
   } else if (p.phase == PvDev::Run) {
     if (!p.probe.tick(captured)) return;
-    if (viple_vr_ipc::kDualVerifyActs && p.probe.outcome() == vfy::Outcome::SecondWrong) return pv_finish(p, now);  // 可能要停分眼：A 不要先停畫右眼
+    if (p.probe.outcome() == vfy::Outcome::SecondWrong && (viple_vr_ipc::kDualVerifyActs || p.probe.hard_fault())) return pv_finish(p, now);  // 可能要停分眼：A 不要先停畫右眼
     g.pv_on = false;
     p.phase = PvDev::Tail;
     p.tail = 2;  // 已經排在 GPU 上的那兩幀還是重的：算進耗時再結算
