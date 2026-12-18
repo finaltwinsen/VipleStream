@@ -500,6 +500,22 @@ bool XrShell::bringUpXr(QString* error)
     xo.onEnded = [this](int reason) {
         QMetaObject::invokeMethod(this, [this, reason]() { onXrEnded(reason); }, Qt::QueuedConnection);
     };
+    // §VR-SHELL-VIS（2026-12-18）：XR 那一側判斷介面看不看得到（xrshellvis.h），變了才轉到 GUI 執行緒。帶著這個 session 的
+    // 代號：上一個 session 排進佇列、晚到的通知不可以套到新的 session 上
+    const uint32_t visGen = ++m_XrVisGen;
+    xo.onShellVisibility = [this, visGen](bool visible, bool focused) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, visGen, visible, focused]() {
+                if (visGen == m_XrVisGen && m_Xr != nullptr) {
+                    setXrSessionState(visible, focused);
+                }
+            },
+            Qt::QueuedConnection);
+    };
+    // 新的 session 從「看得到、在前景」開始（XR 那一側也是，第一次顯示之前不回報）。上一個 session 停在看不到的話，
+    // 這裡不清掉就會一直不畫
+    setXrSessionState(true, true);
     m_Xr = new XrContext(xo);
     const uint64_t t0 = steadyNowNs();
     if (!m_Xr->bringUp(15000, error)) {
@@ -677,7 +693,8 @@ bool XrShell::startPlayer(const QString& source, const QString& format, const QS
 bool XrShell::renderBlocked() const
 {
     // §PERF-1113：介面的圖沒有地方可以顯示——自己的 XR session 關著（VR 串流子行程或桌面模式的串流拿走了），
-    // 或 runtime 說現在不必畫（setXrSessionState，目前沒有人設）。noxr（開發機離屏）一律照畫
+    // 或沒有人看得到介面（setXrSessionState：§VR-SHELL-VIS 由 XR frame thread 判斷——runtime 不要我們畫、session 不在顯示、
+    // 或面板整個在視野外，持續 1 秒以上）。noxr（開發機離屏）一律照畫
     if (m_Config.noXr) {
         return false;
     }

@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <optional>
 #include <utility>
 
 // lib includes
@@ -13,6 +14,7 @@
 // local includes
 #include "audio.h"
 #include "crypto.h"
+#include "quic_session_proof.h"
 #include "video.h"
 
 namespace stream {
@@ -43,6 +45,10 @@ namespace stream {
     int relayStartKbps = 0;
 
     std::optional<int> gcmap;
+
+    // §Q-SESSION-TOKEN（R020）：RTSP 協商了 MP-QUIC 場次證明時的期望值（rtsp.cpp 的 cmd_announce 算好）；
+    // 沒有＝舊 client 或 server 沒給 nonce，這場的 QUIC 照舊不驗證
+    std::optional<quic_session_proof::proof_t> quicSessionProof;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。

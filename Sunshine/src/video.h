@@ -281,6 +281,11 @@ namespace video {
     virtual void set_vr_mv_video_kbps(int /*kbps*/) {
     }
 
+    /// §FRUC-SRV-FPS（2026-12-18）：平面串流中途就地改了幀率（0x5504）。平面協力向量的每幀預算照新的幀率算；
+    /// 編碼器重建時新的編碼裝置本來就照新設定建，不必呼叫
+    virtual void set_flat_mv_fps(int /*fps*/) {
+    }
+
     virtual bool vr_mv_take(std::vector<uint8_t> & /*compressed*/, uint16_t & /*grid_w*/, uint16_t & /*grid_h*/, bool & /*host_off*/) {
       return false;
     }

@@ -1,5 +1,9 @@
 #include "Limelight-internal.h"
 #include "Rtsp.h"
+#ifdef VIPLE_MPQUIC
+#include "QuicTransport.h"
+#include "QuicSessionProof.h"  // §Q-SESSION-TOKEN（R020）
+#endif
 
 #define RTSP_CONNECT_TIMEOUT_SEC 10
 #define RTSP_RECEIVE_TIMEOUT_SEC 15
@@ -983,6 +987,9 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
     encryptionCtx = PltCreateCryptoContext();
     decryptionCtx = PltCreateCryptoContext();
+#ifdef VIPLE_MPQUIC
+    quicSessionProofSetNonce(NULL);  // §Q-SESSION-TOKEN：不可沿用上一場的 nonce
+#endif
 
     // HACK: In order to get GFE to respect our request for a lower audio bitrate, we must
     // fake our target address so it doesn't match any of the PC's local interfaces. It seems
@@ -1204,6 +1211,17 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
             EncryptionFeaturesRequested = 0;
         }
         EncryptionFeaturesEnabled = 0;
+
+#ifdef VIPLE_MPQUIC
+        // §Q-SESSION-TOKEN（R020）：server 給了 nonce＝它會驗 MP-QUIC 的場次證明（舊 server 沒有這一行）
+        {
+            unsigned char proofNonce[QUIC_SESSION_NONCE_LEN];
+            if (quicProofParseSdp(response.payload, proofNonce)) {
+                quicSessionProofSetNonce(proofNonce);
+                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: host offers QUIC session proof\n");
+            }
+        }
+#endif
 
         // Parse the Opus surround parameters out of the RTSP DESCRIBE response.
         ret = parseOpusConfigurations(&response);

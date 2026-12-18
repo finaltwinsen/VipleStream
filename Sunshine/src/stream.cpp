@@ -1209,6 +1209,24 @@ namespace stream {
     (type == socket_e::video ? session->video.peer : session->audio.peer) = ep;
   }
 
+#ifdef VIPLE_MPQUIC
+  /**
+   * @brief §Q-SESSION-TOKEN（R020）：場次查自己的 QUIC 連線。協商了場次證明的場次只接受驗證過的連線。
+   *
+   * listener 的 getSession 只看得到「這個 IP 上有沒有要求證明的場次」；用影像／音訊對端位址查、而那個位址跟 RTSP
+   * 位址不同時（例如 RTSP 經 relay 通道）它擋不到同 IP 先連上、沒驗證的連線，要在這裡用場次自己的條件再擋。
+   * 拆除時清自己裝的 handler（quic_f3_on_session_end）不經這裡：那時要找到的是自己裝過的那條，不管驗證狀態。
+   */
+  static std::shared_ptr<quic_server::QuicSession> quic_session_for(const session_t *session, const asio::ip::address &addr,
+                                                                     quic_server::QuicListener *listener = quic_server::g_listener) {
+    auto qs = listener->getSession(addr);
+    if (qs && !quic_session_proof::lookup_visible(session->config.quicSessionProof.has_value(), false, qs->proofVerified())) {
+      return nullptr;
+    }
+    return qs;
+  }
+#endif
+
   // VipleStream 2.0 §VR：這次 control handler 呼叫是否來自 QUIC fallback。flow 0x04 →
   // IDX_ENCRYPTED → reinject 全程在同一個 picoquic IO 執行緒上，所以用 thread_local 標記，
   // VR handler 據此把 viaQuic 計入統計。
@@ -1240,7 +1258,7 @@ namespace stream {
     if (enetAckAgeMs > 2000) {
       return;
     }
-    auto qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
+    auto qs = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
     if (!qs || !qs->isReady() || qs->readyAgeUs() < 10000000 || qs->rxAgeUs() < 6000000) {
       return;
     }
@@ -1643,7 +1661,7 @@ namespace stream {
           // 視訊 / 音訊繼續透過 QUIC 備援路徑送出。
           // 對應 client 端 §Q-ENET-GRACE（壓住 connectionTerminated 對話框）。
           if (config::stream.mpquic_enabled && quic_server::g_listener) {
-            auto quicSession = quic_server::g_listener->getSession(
+            auto quicSession = quic_session_for(session,
                 peer_snapshot(session, socket_e::video).address());
             if (quicSession && quicSession->isReady()) {
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SERVER-GRACE: ENet disconnected "
@@ -2172,9 +2190,9 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
     if (tx.viaQuic.load(std::memory_order_relaxed) && quic_server::g_listener) {
       // 跟 audioBroadcastThread 同樣的找法：先用音訊位址，查不到再用影像位址
-      auto qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::audio).address());
+      auto qs = quic_session_for(session, peer_snapshot(session, socket_e::audio).address());
       if (!qs) {
-        qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
+        qs = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
       }
       if (qs) {
         const auto qst = qs->audioQueueStats();
@@ -3036,7 +3054,7 @@ namespace stream {
     int64_t rtt_ns = -1;
 #ifdef VIPLE_MPQUIC
     if (config::stream.mpquic_enabled && quic_server::g_listener) {
-      auto quicSession = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
+      auto quicSession = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
       if (quicSession && quicSession->isReady()) {
         float best = 0;
         for (const auto &s : quicSession->getStats()) {
@@ -5390,7 +5408,7 @@ namespace stream {
     if (!localSatSrc) {
 #ifdef VIPLE_MPQUIC
       if (config::stream.mpquic_enabled && quic_server::g_listener) {
-        auto quicSession = quic_server::g_listener->getSession(
+        auto quicSession = quic_session_for(session,
             peer_snapshot(session, socket_e::video).address());
         if (quicSession) {
           staleDrops = quicSession->consumeStaleDropsForAbr();
@@ -6043,7 +6061,7 @@ namespace stream {
             << ") — requesting MP-QUIC path re-evaluation";
 #ifdef VIPLE_MPQUIC
           if (config::stream.mpquic_enabled && quic_server::g_listener) {
-            auto quicSession = quic_server::g_listener->getSession(
+            auto quicSession = quic_session_for(session,
                 peer_snapshot(session, socket_e::video).address());
             if (quicSession) {
               quicSession->requestPathReevaluation();
@@ -7087,7 +7105,7 @@ namespace stream {
             // §Q-SERVER-GRACE: QUIC 仍活著時延長 ping timeout，不 teardown。
             // QUIC connection close 後 getSession() 回 nullptr → 下輪自然 teardown。
             if (config::stream.mpquic_enabled && quic_server::g_listener) {
-              auto quicSession = quic_server::g_listener->getSession(
+              auto quicSession = quic_session_for(session,
                   peer_snapshot(session, socket_e::video).address());
               if (quicSession && quicSession->isReady()) {
                 session->pingTimeout = now + std::chrono::seconds(5);
@@ -7619,6 +7637,11 @@ namespace stream {
     }
     std::lock_guard<std::mutex> lk(quic_f3_mutex);
     quic_f3_gates.push_back(gate);
+    // §Q-SESSION-TOKEN（R020）：跟閘門同時登記、同時撤銷（quic_f3_on_session_end）。這裡在 ANNOUNCE 回 200 之前，
+    // client 要等 PLAY 之後才開 QUIC，連線到的時候一定看得到。鎖序 quic_f3_mutex → _sessionMutex 與既有一致
+    if (session.config.quicSessionProof) {
+      quic_server::g_listener->expectSessionProof(gate.get(), gate->addr, *session.config.quicSessionProof);
+    }
   }
 
   /**
@@ -7633,7 +7656,7 @@ namespace stream {
       return;  // 沒開 mpquic：不登記、不註冊，行為與舊版相同
     }
     std::lock_guard<std::mutex> lk(quic_f3_mutex);
-    auto qs = quic_server::g_listener->getSession(gate->addr);
+    auto qs = quic_session_for(&session, gate->addr);  // §Q-SESSION-TOKEN
     if (qs && quic_f3_install_locked(gate, qs)) {
       quic_f3_log_registered_locked(*gate, "session-start");
     }
@@ -7654,7 +7677,8 @@ namespace stream {
     // 由新到舊：同一 client 位址若有多條 session，最後 start 的優先。
     for (auto it = quic_f3_gates.rbegin(); it != quic_f3_gates.rend(); ++it) {
       const auto &gate = *it;
-      if (listener->getSession(gate->addr) != qs) {
+      // §Q-SESSION-TOKEN：gate 還在 registry＝gate->session 還有效（拆除先移出 registry 才清 session）
+      if (quic_session_for(gate->session, gate->addr, listener) != qs) {
         continue;
       }
       if (quic_f3_install_locked(gate, qs)) {
@@ -7719,6 +7743,7 @@ namespace stream {
       // 既有的 quic_f3_mutex → _sessionMutex 一致；呼叫端 rtsp.cpp 持有
       // _session_slots（_session_slots → quic_f3_mutex → _sessionMutex）。
       if (quic_server::g_listener) {
+        quic_server::g_listener->dropSessionProof(gate.get());  // §Q-SESSION-TOKEN：場次結束，證明作廢
         const bool superseded = session.superseded.load(std::memory_order_acquire);
         for (const auto &a : {gate->addr, peer_snapshot(&session, socket_e::video).address()}) {
           auto qs = quic_server::g_listener->getSession(a);
@@ -8124,7 +8149,7 @@ namespace stream {
       // §PERF-1113（審查 05 第 10 項）：VR 影像一律走 RTP，查到的 QUIC session 只用在第一幀那行 [VIPLE-VR-TX] 的
       // present／absent。之後每幀再查只是白拿一次 _sessionMutex（QUIC IO 執行緒 drain 時整段握著它），所以 VR 只查第一幀。
       if (config::stream.mpquic_enabled && quic_server::g_listener && (!vr_force_rtp || !session->vrTxLogged)) {
-        quicVideoSession = quic_server::g_listener->getSession(
+        quicVideoSession = quic_session_for(session,
             peer_snapshot(session, socket_e::video).address());
       }
       const bool vr_quic_present = quicVideoSession != nullptr;
@@ -9029,7 +9054,7 @@ namespace stream {
         if (config::stream.mpquic_enabled && quic_server::g_listener) {
           auto nowAq = std::chrono::steady_clock::now();
           if (nowAq - session->audio.quicCacheAt >= 100ms) {
-            session->audio.quicCache = quic_server::g_listener->getSession(
+            session->audio.quicCache = quic_session_for(session,
                 audioPeer.address());
             session->audio.quicCacheAt = nowAq;
             // §LOGFIX-1215 LD-007：音訊與影像各用自己的 peer 位址查 QUIC 連線，而略過 UDP ping（§Q-REMOTE R.1）時
@@ -9038,7 +9063,7 @@ namespace stream {
             bool viaVideoPeer = false;
             if (!session->audio.quicCache && !session->vr && !session->flatMl &&
                 audioPeer.port() == 0 && session->audio.learnedPort.load() == 0) {
-              session->audio.quicCache = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
+              session->audio.quicCache = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
               viaVideoPeer = session->audio.quicCache != nullptr;
             }
             if (viaVideoPeer != session->audio.quicViaVideoPeer) {
@@ -9596,7 +9621,7 @@ namespace stream {
     // QUIC session 存在即可確認 client reachability，不需要 UDP ping。
     bool quicAudioBypass = false;
     if (config::stream.mpquic_enabled && quic_server::g_listener) {
-      auto quicSess = quic_server::g_listener->getSession(
+      auto quicSess = quic_session_for(session,
           audioPeer.address());
       if (quicSess && quicSess->isReady()) {
         quicAudioBypass = true;

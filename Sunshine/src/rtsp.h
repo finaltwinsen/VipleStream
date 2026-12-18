@@ -6,9 +6,11 @@
 
 // standard includes
 #include <atomic>
+#include <optional>
 
 // local includes
 #include "crypto.h"
+#include "quic_session_proof.h"
 #include "thread_safe.h"
 
 namespace vr {
@@ -69,6 +71,10 @@ namespace rtsp_stream {
     // §STREAM-ID：client 在 /launch 或 /resume 帶來的編號。空字串＝沒帶，或格式不合格。
     // 不含身分、不寫進磁碟。server 沒有配對的另一端時不自己產生。
     std::string viple_stream_id;
+
+    // §Q-SESSION-TOKEN（R020）：這次 RTSP DESCRIBE 發給 client 的 nonce（a=x-viple-quic-proof）。沒有＝沒發
+    // （MP-QUIC 沒開）。只在 RTSP 執行緒讀寫；ANNOUNCE 用它和 gcm_key（rikey）算這場 QUIC 連線要出示的證明
+    std::optional<quic_session_proof::nonce_t> quic_proof_nonce;
   };
 
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);

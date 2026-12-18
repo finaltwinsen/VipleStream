@@ -376,23 +376,46 @@ namespace platf::dxgi {
     auto_cpu_ms_ = cpu_ms;
     auto_budget_ms_ = budget_ms;
     auto_load_pct_ = load_pct;
-    const int delay_s = std::min(300, 60 * (1 << std::min(2, auto_retries_)));
+    // §FRUC-SRV-AUTO-SPLIT：退避照規格 60／180／300 秒（原本 60·2^n＝60／120／240），穩定 60 秒才歸零
+    const int delay_s = (int) mon_.on_disable();
     auto_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
-    ++auto_retries_;
     BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << (int) (cpu_ms + gpu_ms)
                        << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
                        << ", load="sv << load_pct << "%, gpuType="sv << (gpu_integrated_ ? "integrated" : "discrete")
                        << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                       << ", streak="sv << mon_.retries
                        << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
   }
 
-  void flat_mv_estimator_t::monitor_after_take(double cpu_ms, double interval_ms) {
+  void flat_mv_estimator_t::reset_window() {
+    mon_cost_sum_ = mon_interval_sum_ = 0;
+    mon_cost_n_ = mon_interval_n_ = 0;
+    mon_costs_.clear();
+    mon_t0_ = std::chrono::steady_clock::now();
+  }
+
+  void flat_mv_estimator_t::set_fps(int fps) {
+    if (fps <= 0 || fps == fps_) {
+      return;
+    }
+    const double old_budget = fruc_srv_auto::budget_ms(fps_);
+    const int old_fps = fps_;
+    fps_ = fps;
+    // 舊幀率量到的這一秒（與出幀間隔）不能拿新預算判斷：窗口清掉、重新暖機。退避級數不動
+    reset_window();
+    mon_.on_rate_change();
+    have_last_take_ = false;
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server frame rate changed "sv << old_fps << " -> "sv << fps
+                    << " fps: vector budget "sv << old_budget << " -> "sv << fruc_srv_auto::budget_ms(fps) << " ms, measuring again"sv;
+  }
+
+  void flat_mv_estimator_t::monitor_after_take(double pack_ms, double wait_ms, double interval_ms) {
     const auto now = std::chrono::steady_clock::now();
     if (mon_t0_.time_since_epoch().count() == 0) {
       mon_t0_ = now;
     }
-    const double budget = 1000.0 / (double) std::max(1, fps_);
-    const double cost = cpu_ms + latest_gpu_ms_;
+    const double budget = fruc_srv_auto::budget_ms(fps_);
+    const double cost = fruc_srv_auto::frame_cost_ms(pack_ms, wait_ms, latest_gpu_ms_);
     mon_cost_sum_ += cost;
     mon_costs_.push_back((float) cost);
     ++mon_cost_n_;
@@ -403,51 +426,48 @@ namespace platf::dxgi {
     if (std::chrono::duration<double>(now - mon_t0_).count() < 1.0 || mon_cost_n_ == 0) {
       return;
     }
-    const double avg_cost = mon_cost_sum_ / (double) mon_cost_n_;
-    const double avg_int = mon_interval_n_ ? mon_interval_sum_ / (double) mon_interval_n_ : budget;
+    fruc_srv_auto::window_t w;
+    w.avg_cost_ms = mon_cost_sum_ / (double) mon_cost_n_;
+    w.have_interval = mon_interval_n_ > 0;
+    w.avg_interval_ms = w.have_interval ? mon_interval_sum_ / (double) mon_interval_n_ : budget;
+    w.budget_ms = budget;
+    const double avg_cost = w.avg_cost_ms;
+    const double avg_int = w.avg_interval_ms;
     std::vector<float> costs = mon_costs_;
     std::nth_element(costs.begin(), costs.begin() + (size_t) (costs.size() * 0.95), costs.end());
     const double p95_cost = costs[(size_t) (costs.size() * 0.95) < costs.size() ? (size_t) (costs.size() * 0.95) : costs.size() - 1];
     const int load_pct = (int) std::lround(avg_cost * 100.0 / budget);
-    ++auto_warm_secs_;
-    const bool warm = auto_warm_secs_ > 3;
-    const bool bad = warm && (avg_cost > 0.40 * budget || avg_int > 1.25 * budget);
-    if (bad) {
-      // §FLAT-FRUC-SRV-IGPU：內顯先加粗一級再觀察（16→32→64 px），不要一開始就停用。
-      // release_sized() 讓下一張用新格子重建紋理與網格；獨顯（gpu_integrated_＝false）不會進這條。
-      // 只有「成本」超支才加粗；單純主機出幀變慢（interval）加粗沒有幫助，照原本的 15 秒計數。
-      const bool cost_over_budget = avg_cost > 0.40 * budget;
-      if (cost_over_budget && flat_fruc_gpu::can_coarsen(gpu_integrated_, cell_log2_)) {
-        const int before_log2 = cell_log2_;
-        cell_log2_ = flat_fruc_gpu::coarser(cell_log2_);
-        release_sized();
-        prev_qx_.clear();
-        prev_qy_.clear();
-        prev_gw_ = prev_gh_ = 0;
-        auto_bad_secs_ = 0;
-        auto_warm_secs_ = 0;
-        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] integrated GPU: vector work over budget for "sv << (1 << before_log2)
-                           << " px cells (cost avg="sv << avg_cost << " ms p95="sv << p95_cost
-                           << " budget="sv << budget << " ms load="sv << load_pct << "%); coarsening to "sv
-                           << (1 << cell_log2_) << " px before disabling"sv;
-      } else {
-        ++auto_bad_secs_;
-        auto_good_secs_ = 0;
-        if (auto_bad_secs_ == 1 || auto_bad_secs_ % 5 == 0) {
-          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs_
-                             << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
-                             << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
-        }
-        if (auto_bad_secs_ >= 15) {
-          set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
-                       latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
-        }
-      }
+    // §FLAT-FRUC-SRV-IGPU：內顯成本超標先加粗一級再觀察（16→32→64 px），不要一開始就停用；獨顯不會走 coarsen
+    // §FRUC-SRV-AUTO-SPLIT：成本超標與來源慢分開計數、分開 log；停用只看成本（fruc_srv_auto_off.h）
+    const auto step = mon_.on_window(w, flat_fruc_gpu::can_coarsen(gpu_integrated_, cell_log2_));
+    if (step.log_source) {
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] capture source slower than target for "sv << mon_.source_slow_secs
+                      << " s: frame_interval="sv << avg_int << " ms budget="sv << budget << " ms (cost avg="sv << avg_cost
+                      << " ms load="sv << load_pct << "%); not the vector work, "sv
+                      << (fruc_srv_auto::k_source_slow_disables ? "counted toward auto-disable"sv : "not counted toward auto-disable"sv);
+    }
+    if (step.action == fruc_srv_auto::action_e::coarsen) {
+      const int before_log2 = cell_log2_;
+      cell_log2_ = flat_fruc_gpu::coarser(cell_log2_);
+      release_sized();
+      prev_qx_.clear();
+      prev_qy_.clear();
+      prev_gw_ = prev_gh_ = 0;
+      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] integrated GPU: vector work over budget for "sv << (1 << before_log2)
+                         << " px cells (cost avg="sv << avg_cost << " ms p95="sv << p95_cost
+                         << " budget="sv << budget << " ms load="sv << load_pct << "%); coarsening to "sv
+                         << (1 << cell_log2_) << " px before disabling"sv;
     } else {
-      auto_good_secs_++;
-      auto_bad_secs_ = 0;
-      if (auto_good_secs_ >= 60 && auto_retries_ > 0) {
-        auto_retries_ = 0;
+      if (step.log_cost) {
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << mon_.cost_bad_secs
+                           << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
+                           << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
+      }
+      if (step.action == fruc_srv_auto::action_e::disable) {
+        set_auto_off(step.verdict.cost_over ? flat_mv_wire::k_host_off_reason_cost : flat_mv_wire::k_host_off_reason_fps,
+                     latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
+      }
+      if (step.stable_reset) {
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
                         << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
       }
@@ -489,13 +509,12 @@ namespace platf::dxgi {
       prev_gw_ = prev_gh_ = 0;
       prev_qx_.clear();
       prev_qy_.clear();
-      auto_bad_secs_ = auto_good_secs_ = 0;
-      auto_warm_secs_ = 0;
+      mon_.on_reenable();
       mon_cost_sum_ = mon_interval_sum_ = 0;
       mon_cost_n_ = mon_interval_n_ = 0;
       mon_costs_.clear();
       mon_t0_ = t0;
-      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << auto_retries_
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << mon_.retries
                       << "): measuring again"sv;
     }
 
@@ -513,6 +532,7 @@ namespace platf::dxgi {
     h.src_w = (uint16_t) src_w_;
     h.src_h = (uint16_t) src_h_;
     bool have_field = false;
+    double wait_ms = 0;  // Map 等 GPU 做完的時間（§FLAT-MV-OVERLAP 後 take 可能在向量還沒算完時呼叫）
     if (!fresh_) {
       h.flags = flat_mv_wire::k_flag_static;
       ++st_static_;
@@ -520,7 +540,10 @@ namespace platf::dxgi {
       h.flags = flat_mv_wire::k_flag_reset;
     } else {
       D3D11_MAPPED_SUBRESOURCE m {};
-      if (SUCCEEDED(ctx_->Map(q_staging_, 0, D3D11_MAP_READ, 0, &m))) {
+      const auto tw = std::chrono::steady_clock::now();
+      const HRESULT map_hr = ctx_->Map(q_staging_, 0, D3D11_MAP_READ, 0, &m);
+      wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+      if (SUCCEEDED(map_hr)) {
         qx_.resize((size_t) gw_ * gh_);
         qy_.resize((size_t) gw_ * gh_);
         size_t zeros = 0;
@@ -610,7 +633,8 @@ namespace platf::dxgi {
     st_bytes_ += nal.size();
     const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     st_cpu_ms_ += cpu_ms;
-    monitor_after_take(cpu_ms, interval_ms);
+    st_wait_ms_ += wait_ms;
+    monitor_after_take(cpu_ms - wait_ms, wait_ms, interval_ms);
     log_stats();
     return true;
   }
@@ -627,6 +651,7 @@ namespace platf::dxgi {
                     << " bytes/frame="sv << (int) (st_bytes_ / st_frames_)
                     << " gpu_ms="sv << (st_gpu_n_ ? st_gpu_ms_ / st_gpu_n_ : 0.0)
                     << " cpu_ms="sv << st_cpu_ms_ / st_frames_
+                    << " wait_ms="sv << st_wait_ms_ / st_frames_  // §FLAT-MV-OVERLAP：cpu_ms 裡等 GPU 的部分（成本只算一次 GPU）
                     << " zero_cells="sv << (moving ? (int) (100.0 * st_zero_ / moving) : 0) << '%'
                     << " low_conf="sv << (moving ? (int) (100.0 * st_low_conf_ / moving) : 0) << '%'
                     << " resid="sv << (moving ? st_resid_ / moving : 0.0)
@@ -636,7 +661,7 @@ namespace platf::dxgi {
     stat_t0_ = now;
     st_frames_ = st_static_ = 0;
     st_bytes_ = 0;
-    st_gpu_ms_ = st_cpu_ms_ = st_zero_ = 0;
+    st_gpu_ms_ = st_cpu_ms_ = st_zero_ = st_wait_ms_ = 0;
     st_gpu_n_ = 0;
     st_low_conf_ = 0;
     st_resid_ = 0;

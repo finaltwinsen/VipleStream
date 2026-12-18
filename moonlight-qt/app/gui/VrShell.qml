@@ -74,7 +74,7 @@ Item {
     //     onVisibleChanged 停輪詢，這裡的根是 Item，原本沒有對應的處理，整場串流每 3 秒一次 HTTPS 握手照跑
     //   - VrLauncher.running：串流子行程或影片在跑（§REVIEW-1111）
     //   - unfocusedLong：XR session 不在前景超過 unfocusedTimer 的時間（頭盔取下、被儀表板蓋住）。
-    //     VrLauncher.shellFocused 目前恆為 true（XR 那一側還沒把狀態傳出來），所以這一條現在不會成立
+    //     VrLauncher.shellFocused 由 §VR-SHELL-VIS（2026-12-18）從 XR 那一側傳過來（之前恆為 true，這一條從來沒有成立過）
     property bool unfocusedLong: false
 
     function updatePolling() {
@@ -97,8 +97,9 @@ Item {
     Timer {
         id: unfocusedTimer
         // 開一下儀表板不要馬上停
-        // §REVIEW-1215 R052：VrLauncher::shellFocused 初始為 true（PERF-1113），目前沒有初始即 false 的路徑；
-        // 未來接上初始值可能是 false 的狀態回呼時，要在這裡補上啟動
+        // §REVIEW-1215 R052：VrLauncher::shellFocused 初始為 true（PERF-1113）。§VR-SHELL-VIS（2026-12-18）接上狀態回呼之後
+        // 仍然沒有「初始就是 false」的路徑：XR 那一側在 session 第一次顯示之前不回報，新的 session 也先重設成 true，
+        // 所以第一次變成 false 一定經過 onShellFocusedChanged，這個計時器在那裡啟動
         interval: 60000
         onTriggered: window.unfocusedLong = true
     }

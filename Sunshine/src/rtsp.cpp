@@ -24,6 +24,8 @@ extern "C" {
 // lib includes
 #include <boost/asio.hpp>
 #include <boost/bind.hpp>
+#include <openssl/hmac.h>  // §Q-SESSION-TOKEN
+#include <openssl/rand.h>  // §Q-SESSION-TOKEN
 
 // local includes
 #include "audio_remote_rate.h"
@@ -1062,6 +1064,22 @@ namespace rtsp_stream {
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
+#ifdef VIPLE_MPQUIC
+  /**
+   * @brief §Q-SESSION-TOKEN（R020）：這場 QUIC 連線要出示的證明＝HMAC-SHA256(rikey, 標籤 ‖ nonce)。
+   *        client 端（moonlight-common-c QuicSessionProof.h）用同一把 rikey 算同一個值。
+   */
+  static std::optional<quic_session_proof::proof_t> compute_quic_session_proof(const crypto::aes_t &rikey, const quic_session_proof::nonce_t &nonce) {
+    const auto msg = quic_session_proof::hmac_input(nonce);
+    quic_session_proof::proof_t out {};
+    unsigned int len = 0;
+    if (HMAC(EVP_sha256(), rikey.data(), (int) rikey.size(), msg.data(), msg.size(), out.data(), &len) == nullptr || len != out.size()) {
+      return std::nullopt;
+    }
+    return out;
+  }
+#endif
+
   void cmd_describe(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
     OPTION_ITEM option {};
 
@@ -1096,6 +1114,22 @@ namespace rtsp_stream {
     // Report supported and required encryption flags
     ss << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
     ss << "a=x-ss-general.encryptionRequested:" << encryption_flags_requested << std::endl;
+
+#ifdef VIPLE_MPQUIC
+    // §Q-SESSION-TOKEN（R020）：MP-QUIC 有開就發一個新的 nonce，同時當「這台 server 會驗 QUIC 場次證明」的宣告。
+    // 舊 client 不認得這一行、照舊；新 client 在 ANNOUNCE 回 x-viple-quic-proof:1 才會被要求證明。
+    // 看設定而不是 g_listener：第一個場次的 DESCRIBE 時 broadcast（連同 listener）還沒啟動
+    session.quic_proof_nonce.reset();
+    if (config::stream.mpquic_enabled) {
+      quic_session_proof::nonce_t nonce;
+      if (RAND_bytes(nonce.data(), (int) nonce.size()) == 1) {
+        session.quic_proof_nonce = nonce;
+        ss << "a="sv << quic_session_proof::kSdpAttr << ':' << quic_session_proof::nonce_sdp_value(nonce) << std::endl;
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: RAND_bytes failed - not offering a session proof"sv;
+      }
+    }
+#endif
 
     if (video::last_encoder_probe_supported_ref_frames_invalidation) {
       ss << "a=x-nv-video[0].refPicInvalidation:1"sv << std::endl;
@@ -1667,6 +1701,25 @@ namespace rtsp_stream {
                       << " encode=" << config.monitor.width << 'x' << config.monitor.height
                       << '@' << config.monitor.framerate;
     }
+
+#ifdef VIPLE_MPQUIC
+    {
+      // §Q-SESSION-TOKEN（R020）：client 收到 nonce 並宣告會送證明（a=x-viple-quic-proof:1）才要求；其餘組合照舊
+      const auto it = args.find(quic_session_proof::kSdpAttr);
+      const bool announced = it != args.end() && quic_session_proof::client_announced(it->second);
+      if (quic_session_proof::session_requires_proof(session.quic_proof_nonce.has_value(), announced, session.gcm_key.size())) {
+        config.quicSessionProof = compute_quic_session_proof(session.gcm_key, *session.quic_proof_nonce);
+        if (config.quicSessionProof) {
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client negotiated a session proof for its QUIC connection"sv;
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: computing the session proof failed - this session's QUIC stays unverified"sv;
+        }
+      } else if (session.quic_proof_nonce) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client did not negotiate a session proof (old client or QUIC off); "
+                           "its QUIC connection, if any, stays unverified"sv;
+      }
+    }
+#endif
 
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);

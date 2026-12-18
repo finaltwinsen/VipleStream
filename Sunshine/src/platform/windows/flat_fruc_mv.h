@@ -5,7 +5,8 @@
  * 流程（全部在編碼裝置自己的 immediate context、編碼執行緒上）：
  *   convert() 畫完 NV12 之後呼叫 run(擷取畫面的 SRV)：亮度金字塔 → L3 窮舉 → L2／L1 細化 → 次像素 → 3x3 中位數併格＋量化
  *   → 複製到 staging。
- *   編碼完成、封包送出前呼叫 take()：Map staging（通常 GPU 早就做完）→ MED 預測＋Exp-Golomb（flat_mv_wire.h）→ SEI NAL。
+ *   NVENC 送出這一張、還在硬體編碼時呼叫 take()（video.cpp §FLAT-MV-OVERLAP；其他編碼器在編碼完成後）：
+ *   Map staging（通常 GPU 早就做完）→ MED 預測＋Exp-Golomb（flat_mv_wire.h）→ SEI NAL，接在同一張的 AU 尾端。
  * shader：src_assets/windows/assets/shaders/directx/flat_mv_cs.hlsl（執行時編譯，跟其他轉換 shader 一樣）。
  */
 #pragma once
@@ -15,6 +16,8 @@
 #include <vector>
 
 #include <d3d11.h>
+
+#include "src/fruc_srv_auto_off.h"
 
 namespace platf::dxgi {
 
@@ -38,6 +41,10 @@ namespace platf::dxgi {
       test_delay_secs_ = test_delay_secs;
     }
 
+    /// §FRUC-SRV-FPS（2026-12-18）：串流中改了主機目標出幀率（client 0x5504，編碼器就地改、沒有重建）。
+    /// 每幀預算跟著換，量測窗與暖機重來（退避級數保留）。display_vram.cpp 的 convert() 每張呼叫，沒變就不做事。
+    void set_fps(int fps);
+
     /// 編碼裝置的 device／context。shader 編譯失敗時回傳 false，之後 run()／take() 都不做事（場次照常、client 自己退回）
     bool init(ID3D11Device *device, ID3D11DeviceContext *ctx);
 
@@ -60,9 +67,10 @@ namespace platf::dxgi {
     bool ensure_size(int src_w, int src_h);
     void release_sized();
     void log_stats();
-    void monitor_after_take(double cpu_ms, double interval_ms);
+    void monitor_after_take(double pack_ms, double wait_ms, double interval_ms);
     void emit_host_off(std::vector<uint8_t> &nal);
     void set_auto_off(uint8_t reason, double gpu_ms, double cpu_ms, double budget_ms, int load_pct);
+    void reset_window();
 
     struct level_t {
       ID3D11Texture2D *tex[2] = {};
@@ -132,6 +140,7 @@ namespace platf::dxgi {
     double st_gpu_ms_ = 0;
     uint32_t st_gpu_n_ = 0;
     double st_cpu_ms_ = 0;
+    double st_wait_ms_ = 0;  ///< §FLAT-MV-OVERLAP：take() 裡等 GPU（Map staging）的時間
     double st_zero_ = 0;
     uint32_t st_low_conf_ = 0;
     double st_resid_ = 0;
@@ -143,10 +152,8 @@ namespace platf::dxgi {
     double auto_cpu_ms_ = 0;
     double auto_budget_ms_ = 16.6667;
     int auto_load_pct_ = 0;
-    int auto_bad_secs_ = 0;
-    int auto_good_secs_ = 0;
-    int auto_warm_secs_ = 0;
-    int auto_retries_ = 0;
+    // §FRUC-SRV-AUTO-SPLIT：每秒窗口的判斷（成本超標／來源慢分開計數、退避 60／180／300）在 fruc_srv_auto_off.h
+    fruc_srv_auto::flat_monitor_t mon_;
     std::chrono::steady_clock::time_point auto_retry_at_ {};
     std::chrono::steady_clock::time_point mon_t0_ {};
     std::chrono::steady_clock::time_point last_take_ {};

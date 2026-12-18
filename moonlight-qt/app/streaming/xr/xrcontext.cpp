@@ -730,6 +730,24 @@ const char* XrContext::sessionStateName(int state)
     }
 }
 
+// §VR-SHELL-VIS（frame thread）：餵一格給 m_ShellVis，變了就印一行並通知 XrShell（onShellVisibility 只推事件，不阻塞）。
+// 介面的 session 不是 PCVR，沒有延後挑影像那種要避開的格；這一行只在狀態變的時候印，直接 SDL_LogInfo（同 [VIPLE-XR-IDLE]）
+void XrContext::shellVisUpdate(const xrshellvis::Gate::In& vin, int state)
+{
+    if (!m_ShellVis.update(vin, steadyNowNs())) {
+        return;
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-SHELL-VIS] UI panel %s (why=%s, state=%s, focused=%d, offAxis=%.0f deg, panelHalf=%.0f, viewHalf=%.0f; hidden %u times)",
+                m_ShellVis.visible() ? "visible - UI redraw resumes" : "not visible - UI redraw paused",
+                xrshellvis::whyName(m_ShellVis.why()), sessionStateName(state), m_ShellVis.focused() ? 1 : 0,
+                vin.haveAngle ? static_cast<double>(vin.offAxisDeg) : -1.0, static_cast<double>(vin.panelHalfDeg),
+                static_cast<double>(vin.viewHalfDeg), m_ShellVis.hides());
+    if (m_Options.onShellVisibility) {
+        m_Options.onShellVisibility(m_ShellVis.visible(), m_ShellVis.focused());
+    }
+}
+
 // ── bringUp ──
 
 bool XrContext::bringUp(int timeoutMs, QString* error)
@@ -777,6 +795,14 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     // 這一場才會用使用者原本的面板更新率開場。沒有標記時只是一次 stat
     if (const std::string recovered = xrrate::PanelSetting::recoverStale(); !recovered.empty()) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] %s", recovered.c_str());
+    }
+    // §VR-LATCH-HZ／§VR-SHELL-VIS：frame thread 的狀態，新的一場從頭來（frame thread 還沒起跑；下面 pcvrLatchWaitEffUs()
+    // 要讀到「還不知道更新率」＝設定值，不是上一場留下的）
+    m_DisplayHz.reset();
+    m_LatchDelayEffUs = m_Options.pcvrLatchDelayUs;
+    m_ShellVis = xrshellvis::Gate();
+    for (float& c : m_EyeCentreLogged) {
+        c = -1.0f;  // §VR-SYNTH-EYE-CENTRE：新的一場再印一次
     }
     bool ok = createInstance(&err);
     stageMs[0] = sinceMs();
@@ -3336,6 +3362,15 @@ void XrContext::frameThreadMain()
             }
         }
         if (!m_SessionBegun.load()) {
+            // §VR-SHELL-VIS：session 停了（IDLE／STOPPING 之後，例如頭盔待機）時這條迴圈不會走到下面送圖層的地方，
+            // 在這裡一樣餵「看不到」，介面才會在 1 秒後停止重畫（session 回來、第一格看得到時立刻恢復）
+            if (m_Options.onShellVisibility && m_ShellSwapchain != XR_NULL_HANDLE && m_ShellActive.load(std::memory_order_acquire)) {
+                xrshellvis::Gate::In vin;
+                vin.shouldRender = false;
+                vin.sessionVisible = false;
+                vin.focused = false;
+                shellVisUpdate(vin, static_cast<int>(m_State.load()));
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
@@ -3439,9 +3474,20 @@ void XrContext::frameThreadMain()
         }
         if (m_Options.pcvr) {
             pcvrAfterWaitFrame(fs.predictedDisplayTime, static_cast<uint64_t>(fs.predictedDisplayPeriod));
-            if (m_Options.pcvrLatchDelayUs > 0) {
+            // §VR-LATCH-HZ（2026-12-18）：延後量是 120 Hz 時的值，照穩定的顯示更新率換算（比 120 Hz 高才等比縮短；120 Hz 與更低
+            // 時就是設定值，見 xrdisplayhz.h）。更新率第一次穩定下來、或場次中途換了（§VR-RATE-HZ）時重算並印一行
+            // （StableHz 只在差超過 1％ 時才算變，一場通常只有一兩行）
+            if (m_DisplayHz.update(fs.predictedDisplayPeriod > 0 ? static_cast<uint64_t>(fs.predictedDisplayPeriod) : 0ull) &&
+                m_Options.pcvrLatchDelayUs > 0) {
+                const uint32_t eff = xrdisp::latchScaledUs(m_Options.pcvrLatchDelayUs, m_DisplayHz.hz());
+                m_AsyncLog.postf("[VIPLE-VR-LATCH-HZ] latch delay %.2f ms at %.1f Hz (setting %.2f ms is the 120 Hz value; was %.2f ms)",
+                                 eff / 1000.0, static_cast<double>(m_DisplayHz.hz()), m_Options.pcvrLatchDelayUs / 1000.0,
+                                 m_LatchDelayEffUs / 1000.0);
+                m_LatchDelayEffUs = eff;
+            }
+            if (m_LatchDelayEffUs > 0) {
                 // §VR-LATE-LATCH：晚一點才挑影像（預測顯示時間已在上面記下，不受這段等待影響）
-                std::this_thread::sleep_for(std::chrono::microseconds(m_Options.pcvrLatchDelayUs));
+                std::this_thread::sleep_for(std::chrono::microseconds(m_LatchDelayEffUs));
             }
             if (m_VrCtl != nullptr) {
                 // M4a R2：frameloop 的 grip pose（thread 模式 locate 失敗時的後備）
@@ -3463,7 +3509,7 @@ void XrContext::frameThreadMain()
             const uint32_t waitUs = pcvrLatchWaitEffUs();
             if (waitUs > 0 && fs.shouldRender && m_Video != nullptr && !pcvrSynthNow() &&
                 (m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn) && steadyNowNs() >= m_PcvrTiming.waitOffUntilNs) {
-                const uint64_t deadlineUs = wakeNs / 1000ull + m_Options.pcvrLatchDelayUs + waitUs;
+                const uint64_t deadlineUs = wakeNs / 1000ull + m_LatchDelayEffUs + waitUs;  // §VR-LATCH-HZ：換算後的延後量
                 uint64_t latestSeq = 0, latestPubUs = 0;
                 // 最新那一張已經顯示過，才有「等下一張」這回事
                 if (steadyNowNs() / 1000ull < deadlineUs && m_Video->latest(&latestSeq, &latestPubUs) &&
@@ -3665,7 +3711,29 @@ void XrContext::frameThreadMain()
                                       fovCentre(u0, d0), fovCentre(u1, d1));
             }
             else {
-                m_Video->setFoveation(1.0f, 0.5f, 0.5f, 0.5f, 0.5f);
+                // §VR-SYNTH-EYE-CENTRE（2026-12-18）：注視點關、沒有分塊（一卡一眼的雙路場次也走這裡）。不還原（a＝1，vs_unwarp
+                // 直接返回、不看中心），但補幀把頭部轉動換算成每個像素的位移時要用正前方在影像裡的位置——原本寫死 0.5，
+                // 每眼投影不對稱時整張的頭部轉動補償偏一點，補出來的那一格有小偏移。改用每眼投影真正的中心（xreyecentre.h；
+                // 視角還沒有值時仍是 0.5）。沒開補幀的場次沒有任何路徑讀這組中心，畫面不變；雙路場次現在不補幀（doSynth
+                // 要求沒有右眼那一張），值設對了但目前沒有人讀
+                const xreye::Centre c0 = xreye::fromAngles(m_Fov[0].angleLeft, m_Fov[0].angleRight, m_Fov[0].angleUp, m_Fov[0].angleDown);
+                const xreye::Centre c1 = xreye::fromAngles(m_Fov[1].angleLeft, m_Fov[1].angleRight, m_Fov[1].angleUp, m_Fov[1].angleDown);
+                m_Video->setFoveation(1.0f, c0.x, c1.x, c0.y, c1.y);
+                const float now4[4] = {c0.x, c1.x, c0.y, c1.y};
+                // 視角有值之後，值變了才印（§VR-VIEWS-LOCK 之後一場通常只有一行）
+                bool differs = false;
+                for (int i = 0; i < 4; i++) {
+                    differs = differs || std::fabs(now4[i] - m_EyeCentreLogged[i]) > 1e-4f;
+                }
+                if (differs && m_Fov[0].angleRight - m_Fov[0].angleLeft > 1e-3f && m_Fov[1].angleRight - m_Fov[1].angleLeft > 1e-3f) {
+                    for (int i = 0; i < 4; i++) {
+                        m_EyeCentreLogged[i] = now4[i];
+                    }
+                    m_AsyncLog.postf("[VIPLE-VR-SYNTH] eye centre (fovea off): L=(%.4f,%.4f) R=(%.4f,%.4f) from each eye's fov%s",
+                                     c0.x, c0.y, c1.x, c1.y,
+                                     VrDualEye::active() ? " (dual-GPU session: set, but frame synthesis does not run in dual sessions)"
+                                                         : " (used by frame synthesis when it is on)");
+                }
             }
         }
         if (m_Video != nullptr && (m_Options.pcvrSynth || m_Options.pcvrSynthAuto) && m_Fov[0].angleRight - m_Fov[0].angleLeft > 1e-3f) {
@@ -4181,6 +4249,41 @@ void XrContext::frameThreadMain()
             }
         }
 #endif
+        if (shellOn && m_Options.onShellVisibility) {
+            // §VR-SHELL-VIS（2026-12-18）：介面現在有沒有人看得到（規則與遲滯在 xrshellvis.h）。變了才通知 XrShell，
+            // 看不到時它停止重畫、看得到時立刻補畫一張最新的。影片蓋著介面（shellOn＝false）時不判斷：那段由 XrShell
+            // 自己放慢（§PERF-1113 的 kCoveredFrameNs），狀態維持進影片前的樣子
+            const int st = m_State.load();
+            xrshellvis::Gate::In vin;
+            vin.shouldRender = fs.shouldRender;
+            vin.sessionVisible = st == XR_SESSION_STATE_VISIBLE || st == XR_SESSION_STATE_FOCUSED;
+            vin.focused = st == XR_SESSION_STATE_FOCUSED;
+            if (fs.shouldRender && m_ViewSpace != XR_NULL_HANDLE && m_Screen->placed()) {
+                // 面板整個在視野外：頭的姿態每格查一次（一次 xrLocateSpace，只有介面的 session 才做）
+                XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+                const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+                if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_LocalSpace, fs.predictedDisplayTime, &loc)) &&
+                    (loc.locationFlags & need) == need) {
+                    float fx = 0.0f, fy = 0.0f, fz = -1.0f;
+                    xrshellvis::forwardOf(loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z,
+                                          loc.pose.orientation.w, &fx, &fy, &fz);
+                    const XrPosef qp = m_Screen->quadPose();
+                    const float dx = qp.position.x - loc.pose.position.x;
+                    const float dy = qp.position.y - loc.pose.position.y;
+                    const float dz = qp.position.z - loc.pose.position.z;
+                    const float off = xrshellvis::angleDeg(fx, fy, fz, dx, dy, dz);
+                    if (off >= 0.0f) {
+                        const float aspect = static_cast<float>(m_Options.shellWidth) / static_cast<float>((std::max)(1u, m_Options.shellHeight));
+                        vin.haveAngle = true;
+                        vin.offAxisDeg = off;
+                        vin.panelHalfDeg = xrshellvis::panelHalfDeg(screenW, screenW / aspect, std::sqrt(dx * dx + dy * dy + dz * dz));
+                        vin.viewHalfDeg = (std::max)(xrshellvis::viewHalfDeg(m_Fov[0].angleLeft, m_Fov[0].angleRight, m_Fov[0].angleUp, m_Fov[0].angleDown),
+                                                     xrshellvis::viewHalfDeg(m_Fov[1].angleLeft, m_Fov[1].angleRight, m_Fov[1].angleUp, m_Fov[1].angleDown));
+                    }
+                }
+            }
+            shellVisUpdate(vin, st);
+        }
         if (shellOn && fs.shouldRender) {
             // §VR-SHELL：介面畫面（不透明 quad，位置與寬同影像螢幕；高＝寬÷面板比例）
             QImage img;

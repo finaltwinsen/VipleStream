@@ -74,10 +74,6 @@
 絕大多數不修也無所謂（只留程式碼裡的 `§REVIEW-1215` 註解，下次審查不再回報）；下面幾項是確認成立、影響夠大、只是當時沒有條件修的（SV-R015、R047、R073、R076 已在 2.1.29 修掉）。
 括號裡是審查批次；每項的說明在程式碼該處的 `§REVIEW-1215 <批次>：不修——` 註解。先列容易做的。
 
-**主機**
-- **MP-QUIC listener 沒有驗證連線者身分、場次只用來源位址對應（R020）** — 要協定協商（握手帶場次 token），client、server、relay 都要改；
-  `mpquic_enabled` 預設關。
-
 **Qt client**
 - **桌面版 client 的 MP-QUIC 沒有在 2.1.27 成品上實跑** — 區網 2D 預設走多連線，只有「單一網卡＋主機支援」或 Tailscale／公網才走 MP-QUIC；
   程式與 Android 相同、離線測試過。有配對好的第二台 Windows 主機時用 `--quic` 補一場。
@@ -85,8 +81,6 @@
 
 ### 主機（Sunshine）
 
-- **主機端動態向量（等一卡一眼）** — 向量壓縮移到影像送出之後（省 0.1～0.9 ms）、Linux 讀回改非同步、改幀率後通知估計器、
-  「成本超標」與「來源比目標慢」分開記、Linux 連續停用的等待不要歸零。驗：比送出延遲；停用兩次等待 60→180 秒。
 
 ### client 共用網路程式（moonlight-common-c，Qt 與 Android 兩份要同步）
 
@@ -94,9 +88,6 @@
 ### Qt client（Windows／Linux／頭盔）
 
 
-  驗：經中繼跑 REMNANT 60 秒，fps 與丟幀接近直連。
-- **Windows 更新不再經過 PowerShell** — 未簽章的程式用 PowerShell 編碼指令覆蓋自己，疑似是被 Defender 判成木馬的原因（11-29、12-04）。
-  改成執行中的 exe 先改名，由程式自己解壓、核對 sha256、覆蓋、失敗還原。驗：`update_e2e.sh pre`；誤判有沒有消失要觀察幾版。
 - **VR 啟動的其他幾段（12-13 量測）** — 依省下秒數：
   - 介面保留 XrInstance、同行程串流直接沿用：§XR-APPKEY 之後只剩約 1.0～1.1 秒可省（保留 instance 約 0.25 秒，其餘是子行程 0.35 秒＋SteamVR 換 app 轉場 0.52 秒，要 Frame 改同一行程才拿得到；12-14 評估）。
     要整個改掉子行程模型（單一實例鎖、熱點還原、當掉隔離、action set 只能綁一次、READY→FOCUSED 判斷、跨場解碼緩衝洩漏靠行程結束清），風險高，降優先。點遊戲到能玩約 10 秒，主要卡 host 起遊戲 6.4～7 秒。
@@ -109,12 +100,6 @@
   - client 解碼器探測快取：開發機本來就只要 74～90 ms；兩次探測都有用到（AV1 串流、HEVC 給 §VR-DUAL-OFFER），跨場快取又違反
     §REVIEW-1204，要做只存硬解成功的結果、鍵含偏好，並在 Frame 上驗。serverinfo 與 XR 並行要改架構（Launcher 先建 XrContext）。
   - 另案：上一場收掉約 40 秒後再開，host 送了 steam://launch 但 46 秒遊戲都沒起來（`result=aborted`、`streamed=0`）。
-- **自動半速時自動補幀（§VR-SYNTH-AUTO，等一卡一眼）** — 補幀現在開場就定死、只看手動半速；外地自動降半速時畫面變成 60／72 Hz 的感覺。
-  拆成「備妥」與「正在用」，有遲滯；90 Hz 時不做。驗：無人桌球強制進出半速兩次，沒有黑畫面；全速對照組數字不變。
-- **挑影像的延後時間照更新率換算；VR 介面看不到時停止重畫（等一卡一眼）** — 固定值是在 120 Hz 定的，現在跑 144 Hz；介面被遮住還在耗電。
-  驗：120／144 Hz 各一場比重複幀與延遲（120 Hz 要完全不變）。
-- **注視點關著時，補幀的「正前方」用真的眼睛中心（等一卡一眼）** — 現在用固定的畫面中心，補出來的畫面有小偏移；一卡一眼的雙路場次
-  正好走這條分支（`xrcontext.cpp` 的 `setFoveation(1.0f, 0.5…)`），可能由它先做掉。驗：注視點關、補幀開的場次畫面不黑、不偏。
 
 ### Android
 
@@ -133,6 +118,24 @@
 ## C. 只差驗證（程式已在）
 
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
+
+### 2.1.29 第二批（12-18 晚，程式已在，差實機）
+- **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，
+  QUIC 握手後在 stream #0 送 HMAC(rikey, nonce)；server 驗過才把連線綁到場次、才送影像，失敗或 10 秒沒送就關（0x5150）。舊 client／舊 server 照舊、log 標 `unverified`。
+  單元測試兩端通過。驗：Pixel 9 或開發機 client 開 MP-QUIC 連 host，server log 依序出現 `negotiated`→`waiting`→`verified`；多路徑、§Q-STALL-FALLBACK、同一台重開照舊。
+  已驗（12-18）：開發機 client `--quic` 區網、Pixel 9 經 Tailscale 各一場，host 依序 `negotiated`→`waiting`→`verified`、串流正常。剩：舊 client 對新 host 的 `unverified` 路徑沒實跑。
+  剩：同一個 NAT 後兩台都通過驗證仍以 IP 為 key 互蓋（SV-R020）；host 沒給憑證指紋時證明沒有綁 TLS。
+- **主機端動態向量五項（平面）** — NVENC 在硬體編碼期間先取向量（§FLAT-MV-OVERLAP，線上格式與所在 AU 不變；AVCodec 照舊）、
+  Linux 讀回改有上限的等待（§FRUC-SRV-READBACK，等不到送 reset 並算成本）、改幀率通知估計器（§FRUC-SRV-FPS）、
+  成本超標與來源慢分開記且停用只看成本（§FRUC-SRV-AUTO-SPLIT）、退避改 60／180／300 秒並修 Linux VR 每次歸零（§FRUC-SRV-STREAK）。單元測試 13 項通過。
+  驗：sunshine.log 的 `[VIPLE-FRUC-SRV-TX] 10s:` 中 NVENC 場次 `after_encode≈0`；`flat_fruc_srv_test_delay_ms` 觸發停用兩次看 `retry in 60 s`→`180 s`；改幀率出現 `server frame rate changed`。
+  已驗（12-18，Windows host）：靜態桌面 NVENC 每 10 秒 300 張全在編碼期間取好、`after_encode=0`；診斷延遲 40 ms 時兩次停用分別 `retry in 60 s`、`180 s`，
+  來源慢另記一行不算進停用。剩：改幀率、Linux 讀回（CachyOS）、畫面一直動時的送出延遲對照。
+  沒做：VR 向量的壓縮移後與 Linux VR 讀回同步等待（要改 `display_linux_vr.cpp`）、Linux VR 改幀率通知。
+- **VR：延後挑影像照更新率換算（§VR-LATCH-HZ）、介面看不到停止重畫（§VR-SHELL-VIS）、補幀正前方用眼睛中心（§VR-SYNTH-EYE-CENTRE）** —
+  144 Hz 時 3.0→2.5 ms、120 Hz 以下不變；介面在視野外或 runtime 不要畫持續 1 秒就停、看得到立刻恢復並補最新一張；注視點關時用每眼 fov 算中心。
+  §VR-SYNTH-AUTO（自動半速自動補幀）12-05 已做；「90 Hz 不做」不改：模式表的 90/45＋補幀那一階是刻意設計。單元測試通過。
+  驗：要有 XrContext 的場次（`--vr-emulate`、`noxr` 看不到這些 log）；看 `[VIPLE-VR-LATCH-HZ]`、`[VIPLE-SHELL-VIS]`、`[VIPLE-VR-SYNTH] eye centre`。
 
 ### 2.1.29 網路與審查修正（12-18，程式已在）
 

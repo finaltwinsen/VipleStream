@@ -6,6 +6,7 @@
 #include "VrMultiLink.h"  // §Q-STALL-DGRAM
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
+#include "QuicSessionProof.h"    // §Q-SESSION-TOKEN（R020）
 
 #include <string.h>
 #include <stdlib.h>
@@ -682,6 +683,58 @@ bool quicPeerCertRejected(void)
     return s_pinRejected != 0;
 }
 
+// ── §Q-SESSION-TOKEN（R020）：場次證明 ──────────────────────
+// RTSP 執行緒寫 nonce／宣告旗標（DESCRIBE、ANNOUNCE），quicConnect 在同一條連線流程裡之後才讀，不會同時發生。
+// 送出用的訊息在 quicConnect 算好，由 IO 執行緒在 picoquic_callback_ready 送出（那時已持有 picoquicMutex）。
+static int s_proofOffered = 0;
+static int s_proofAnnounced = 0;
+static unsigned char s_proofNonce[QUIC_SESSION_NONCE_LEN];
+static int s_proofPending = 0;  // 1＝這條連線 ready 時要送
+static unsigned char s_proofMsg[QUIC_SESSION_PROOF_MSG_LEN];
+
+void quicSessionProofSetNonce(const unsigned char* nonce)
+{
+    s_proofAnnounced = 0;
+    if (nonce == NULL) {
+        s_proofOffered = 0;
+        memset(s_proofNonce, 0, sizeof(s_proofNonce));
+        return;
+    }
+    memcpy(s_proofNonce, nonce, sizeof(s_proofNonce));
+    s_proofOffered = 1;
+}
+
+bool quicSessionProofAnnounce(void)
+{
+    if (!s_proofOffered) {
+        return false;
+    }
+    s_proofAnnounced = 1;
+    return true;
+}
+
+// quicConnect 呼叫：決定這條連線要不要送證明，要的話先算好訊息（不印證明本身）
+static void quicSessionProofPrepare(void)
+{
+    s_proofPending = 0;
+    memset(s_proofMsg, 0, sizeof(s_proofMsg));
+    if (!quicProofShouldSend(s_proofOffered, s_proofAnnounced, StreamConfig.useQuicTransport)) {
+        Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: %s - QUIC connection stays unverified on the host\n",
+                s_proofOffered ? "session proof was not announced in RTSP" : "host did not offer a session proof (older host)");
+        return;
+    }
+    {
+        unsigned char input[QUIC_SESSION_PROOF_INPUT_LEN];
+        unsigned char proof[QUIC_SESSION_PROOF_LEN];
+        int inputLen = quicProofBuildHmacInput(s_proofNonce, input);
+        PltHmac256((const unsigned char*)StreamConfig.remoteInputAesKey, QUIC_SESSION_KEY_LEN, input, inputLen, proof);
+        quicProofBuildMessage(proof, s_proofMsg);
+        memset(proof, 0, sizeof(proof));
+    }
+    s_proofPending = 1;
+    Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: will present the session proof on stream #0 once the handshake completes\n");
+}
+
 // ── Lifecycle ───────────────────────────────────────────────
 
 int quicTransportInit(void) {
@@ -801,6 +854,8 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     // 驗證器根本不會被叫到；升級前在 null verifier 下拿到的 ticket（可能是冒充者發的）會直接通過
     s_pinState = quicPinParseHex(params->peerCertSha256Hex, s_pinExpected);
     ticketFile = (s_pinState == QUIC_PIN_NONE && s_ticketStorePath[0]) ? s_ticketStorePath : NULL;
+
+    quicSessionProofPrepare();  // §Q-SESSION-TOKEN
 
     // picoquic_create takes 15 args. 0-RTT support: pass a ticket_file_name
     // for picoquic to auto-load/save session tickets across runs. The actual
@@ -4625,6 +4680,19 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
         // path is never asked for outbound datagrams.
         Limelog("[VIPLE-MPQUIC] Connection ready (handshake complete)\n");
         picoquic_mark_datagram_ready(cnx, 1);
+        // §Q-SESSION-TOKEN（R020）：場次證明必須是 stream #0 的第一則。這裡在 IO 執行緒、已持有 picoquicMutex
+        // （不可呼叫 quicSendStream，會重複取鎖）；其他執行緒的 quicSendStream 要等這一輪放鎖，所以一定排在後面。
+        // 不在握手前預先排入：沒有指紋時可能用 0-RTT，early data 會被重送攻擊
+        if (s_proofPending) {
+            s_proofPending = 0;
+            if (picoquic_add_to_stream(cnx, 0, s_proofMsg, sizeof(s_proofMsg), 0) == 0) {
+                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: session proof sent on stream #0 (server certificate %s)\n",
+                        s_pinVerified ? "pinned" : "not pinned");
+            } else {
+                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: queuing the session proof failed - the host will close this QUIC connection\n");
+            }
+            memset(s_proofMsg, 0, sizeof(s_proofMsg));
+        }
         break;
 
     case picoquic_callback_close:

@@ -52,6 +52,9 @@
 #include <openxr/openxr_platform.h>
 
 #include "xrasynclog.h"    // §VR-LOGASYNC：10 s 彙總行交給另一條執行緒印（header-only）
+#include "xrdisplayhz.h"   // §VR-LATCH-HZ：穩定的顯示更新率、延後挑影像照更新率換算（header-only，不依賴 OpenXR）
+#include "xreyecentre.h"   // §VR-SYNTH-EYE-CENTRE：每眼投影的正前方在影像裡的位置（header-only，不依賴 OpenXR）
+#include "xrshellvis.h"    // §VR-SHELL-VIS：頭盔 VR 介面看不看得到（header-only，不依賴 OpenXR）
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：等不等在途的幀（header-only，不依賴 OpenXR）
 #include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
@@ -110,6 +113,9 @@ public:
         // reason：kEndedLoss（LOSS_PENDING／instance loss／SESSION_LOST／INSTANCE_LOST）或
         // kEndedExit（runtime 發起的 EXITING，例如使用者關掉 SteamVR）。
         std::function<void(int reason)> onEnded;
+        // §VR-SHELL-VIS（2026-12-18）：頭盔 VR 介面（shellWidth > 0）看不看得到、session 在不在前景變了的時候，frame thread
+        // 呼叫一次（只推事件，不可阻塞）。visible＝false：runtime 不要我們畫、或面板整個在視野外，持續 1 秒以上（見 xrshellvis.h）
+        std::function<void(bool visible, bool focused)> onShellVisibility;
         // X5（dev）失敗注入：testFailBringUp＝bringUp 直接失敗；testFailAfterSec>0＝bring-up 後 N 秒
         // 模擬 testFailKind（kEndedLoss：不經 runtime 直接當 LOSS_PENDING；kEndedExit：
         // xrRequestExitSession 後把 runtime 的正常結束當成 runtime 發起的 EXITING）
@@ -142,6 +148,7 @@ public:
         // 2026-10-08（§VR-LATE-LATCH）：PCVR 的 frame thread 在 xrWaitFrame 返回後先等這麼久，才挑最新的串流影像交給
         // runtime。我們的「算圖」只是把解碼好的影像貼上去，幾乎不花時間；runtime 卻在顯示前約 3 個週期就叫醒我們
         // （Frame 實測 predictAhead 約 26 ms）。晚一點挑，同一個顯示時刻就能用到更新的影像。0＝不等（舊行為）。
+        // §VR-LATCH-HZ（2026-12-18）：這是 120 Hz 時的值；顯示更新率比 120 Hz 高時照週期等比縮短（m_LatchDelayEffUs）
         uint32_t pcvrLatchDelayUs = 0;
         // 2026-10-08（§VR-TRACK-LOCK）：追蹤樣本的送出時刻鎖到顯示的節拍，相位依 MTP 自動找（見 pcvrTrackPhaseStep）
         bool pcvrTrackLock = false;
@@ -790,6 +797,15 @@ private:
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;
+    // §VR-LATCH-HZ（frame thread）：穩定之後的顯示更新率（PCVR 每格在延後挑影像之前餵，見 xrdisplayhz.h）；
+    // m_LatchDelayEffUs＝現在實際延後多久（設定值照更新率換算）
+    xrdisp::StableHz m_DisplayHz;
+    uint32_t m_LatchDelayEffUs = 0;
+    // §VR-SYNTH-EYE-CENTRE（frame thread）：最近一次印出的每眼中心（cxL、cxR、cyL、cyR；-1＝還沒印過）
+    float m_EyeCentreLogged[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+    // §VR-SHELL-VIS（frame thread）：介面看不看得到（變了才經 onShellVisibility 通知）
+    xrshellvis::Gate m_ShellVis;
+    void shellVisUpdate(const xrshellvis::Gate::In& vin, int state);
     xrsynth::EventGate m_GuardEv;  // §VR-SYNTH-RING：[VIPLE-VR-GUARD-EV] 每秒最多一筆（XR frame thread）
     // §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率。判斷器（HzLadder）只在 frame thread 用；
     // m_RateHzArm＝resetPcvrRate() 交過來的這一場協商更新率（0＝不用）；host 的 S2C_HZ 經 m_RateHzMsgs 交過來；
@@ -1186,13 +1202,16 @@ private:
     }
     // §VR-LATCH-WAIT：實際會等多久（µs）。設定值夾在「延後＋等待 ≤ 6.0 ms」之內；非 PCVR、補幀開著、這個平台
     // 不能用（見上）、或設了 §VR-LATCH-FLIGHT（pcvrLatchFlightUs > 0，不管它實際作不作用——兩種等待不疊加）時 0
+    // §VR-LATCH-HZ：6.0 ms 與延後量都是 120 Hz 時的值，照穩定的顯示更新率換算（xrdisplayhz.h；120 Hz 與更低時不變）。
+    // frame thread 以外（bring-up 的 log）呼叫時 m_DisplayHz 還沒有值，就是設定值
     uint32_t pcvrLatchWaitEffUs() const
     {
         if (!m_Options.pcvr || m_Options.pcvrSynth || m_Options.pcvrLatchWaitUs == 0 || m_Options.pcvrLatchFlightUs > 0) {
             return 0;
         }
-        const uint32_t room = m_Options.pcvrLatchDelayUs < 6000u ? 6000u - m_Options.pcvrLatchDelayUs : 0u;
-        const uint32_t waitUs = m_Options.pcvrLatchWaitUs < room ? m_Options.pcvrLatchWaitUs : room;
+        const float hz = m_DisplayHz.hz();
+        const uint32_t waitUs =
+            xrdisp::latchWaitRoomUs(m_Options.pcvrLatchWaitUs, xrdisp::latchScaledUs(m_Options.pcvrLatchDelayUs, hz), 6000u, hz);
         return pcvrLatchWaitSupported() ? waitUs : 0u;
     }
     void pcvrWaitGuard(uint64_t nowNs, uint64_t periodNs, uint32_t xrMissedTotal);

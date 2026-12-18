@@ -35,6 +35,7 @@
 
 #include "audio_heartbeat.h"
 #include "quic_audio_starve.h"
+#include "quic_session_proof.h"
 
 struct _reed_solomon;
 
@@ -146,6 +147,11 @@ namespace quic_server {
 
     bool isReady() const;
 
+    /// §Q-SESSION-TOKEN（R020）：這條連線出示過相符的場次證明（任何執行緒可讀）
+    bool proofVerified() const {
+      return _proofVerified.load(std::memory_order_acquire);
+    }
+
     /// §Q-STALL-FALLBACK：最後一次收到 client 任何 QUIC 封包距今多久、ready 了多久（µs；IO 執行緒每次 drain 更新，
     /// 0＝還不知道）。給控制執行緒判斷「QUIC 停了、ENet 還通」
     uint64_t rxAgeUs() const {
@@ -181,6 +187,11 @@ namespace quic_server {
 
     RecvHandler _recvHandler;
     std::vector<uint8_t> _ctrlStreamBuf;  // §Q-CTRL-FRAMING：還沒湊滿的那一則（IO 執行緒專用）
+    // §Q-SESSION-TOKEN（R020）：stream #0 開頭的場次證明是否已經判定過（有／沒有都算），以及判定前累積的位元組。
+    // 由 listener 在 _sessionMutex 內讀寫（IO 執行緒）
+    bool _proofDone = false;
+    std::vector<uint8_t> _proofBuf;
+    std::atomic<bool> _proofVerified{false};
     int purgeVideoFromPath(picoquic_path_t *p);  // §MP-PURGE／§MP-BACKUP-FLIP 共用（IO 執行緒專用）
     const void *_recvHandlerOwner = nullptr; // §F3：_recvHandler 的 owner 標記（僅比對用）
     mutable std::mutex _recvHandlerMutex; // §Q-RECVHANDLER-FIX：保護 _recvHandler / _recvHandlerOwner 跨執行緒讀寫
@@ -549,6 +560,17 @@ namespace quic_server {
     using SessionCallback = std::function<void(std::shared_ptr<QuicSession>)>;
     void setSessionCallback(SessionCallback cb);
 
+    /**
+     * §Q-SESSION-TOKEN（R020）：登記一個要求場次證明的 RTSP 場次（owner＝stream.cpp 的閘門指標，只拿來比對）。
+     * 之後從 rtspAddr 這個 IP 來的 QUIC 連線要先在 stream #0 送出相符的證明才登記成場次連線、才送影像。
+     * 證明在場次期間一直有效（client 整場只連一次 QUIC，但 server 不假設），場次結束時 dropSessionProof 撤銷。
+     * Thread-safe（取 _sessionMutex）。
+     */
+    void expectSessionProof(const void *owner,
+                            const boost::asio::ip::address &rtspAddr,
+                            const quic_session_proof::proof_t &proof);
+    void dropSessionProof(const void *owner);
+
     // Log aggregate stats for all sessions (called periodically)
     void logStats();
 
@@ -567,6 +589,14 @@ namespace quic_server {
         picoquic_call_back_event_t fin_or_event,
         void *callback_ctx, void *stream_ctx);
 
+    // §Q-SESSION-TOKEN：把驗證過（或不需要驗證）的連線登記到 _sessions（呼叫端持有 _sessionMutex；IO 執行緒）
+    void storeSessionLocked(const std::string &key, const std::string &raw,
+                            const std::shared_ptr<QuicSession> &session);
+    // §Q-SESSION-TOKEN：stream #0 的資料（先處理開頭的場次證明，其餘交給 feedControlStream；IO 執行緒）
+    void onControlStream(picoquic_cnx_t *cnx, const uint8_t *bytes, size_t length);
+    // §Q-SESSION-TOKEN：關掉等太久還沒送證明的連線（IO 執行緒）
+    void expirePendingProofs(uint64_t nowUs);
+
     picoquic_quic_t *_quic = nullptr;
     std::thread _ioThread;
     std::atomic<bool> _running{false};
@@ -576,6 +606,24 @@ namespace quic_server {
 
     std::mutex _sessionMutex;
     std::unordered_map<std::string, std::shared_ptr<QuicSession>> _sessions;
+
+    // §Q-SESSION-TOKEN（R020）：要求證明的場次（_sessionMutex 保護）
+    struct ProofExpect {
+      const void *owner;
+      std::string key;  // RTSP 對端 IP（normalizeAddrStr 之後，跟 _sessions 的 key 同格式）
+      quic_session_proof::proof_t proof;
+    };
+    std::vector<ProofExpect> _proofExpect;
+
+    // §Q-SESSION-TOKEN：握手完成、還在等證明的連線（_sessionMutex 保護；cnx 只在 IO 執行緒使用）。
+    // 這些連線不在 _sessions：getSession 找不到、不送影像，也不會擠掉同 IP 已在串流的連線
+    struct PendingProof {
+      std::shared_ptr<QuicSession> session;
+      std::string key;
+      std::string raw;
+      uint64_t readyUs;
+    };
+    std::unordered_map<picoquic_cnx_t *, PendingProof> _pendingProof;
 
     // §PERF-1113：喚醒用的 loopback UDP socket（自己連自己；IO 執行緒建立與關閉、把它放進 select 的讀取集合）。
     // -1＝沒有。_wakeMutex 包住 wake() 的 send 與 IO 執行緒的關閉，關掉之後不會有人還對舊的 handle 送

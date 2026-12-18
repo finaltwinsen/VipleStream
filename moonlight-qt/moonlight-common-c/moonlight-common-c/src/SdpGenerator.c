@@ -1,4 +1,8 @@
 #include "Limelight-internal.h"
+#ifdef VIPLE_MPQUIC
+#include "QuicTransport.h"
+#include "QuicSessionProof.h"  // §Q-SESSION-TOKEN（R020）
+#endif
 
 #define MAX_OPTION_NAME_LEN 128
 
@@ -564,6 +568,11 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
 
         snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.quicPort);
         err |= addAttributeString(&optionHead, "x-viple-mpquic-port", payloadStr);
+
+        // §Q-SESSION-TOKEN（R020）：server 在 DESCRIBE 給了 nonce 才宣告；宣告了 server 才會要求這場的 QUIC 出示證明
+        if (quicSessionProofAnnounce()) {
+            err |= addAttributeString(&optionHead, QUIC_SESSION_PROOF_SDP_ATTR, "1");
+        }
     }
 #endif
 

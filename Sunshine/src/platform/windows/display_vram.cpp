@@ -405,6 +405,7 @@ namespace platf::dxgi {
           if (flat_mv.ok()) {
             ID3D11ShaderResourceView *empty_ps = nullptr;
             device_ctx->PSSetShaderResources(0, 1, &empty_ps);
+            flat_mv.set_fps(flat_mv_fps);  // §FRUC-SRV-FPS：串流中改幀率（video.cpp 的 set_flat_mv_fps）後預算跟著換
             flat_mv.run(img_ctx.encoder_input_res.get(), img.width, img.height, img.format == DXGI_FORMAT_R16G16B16A16_FLOAT);
           }
         }

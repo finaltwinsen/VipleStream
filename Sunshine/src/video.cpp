@@ -35,6 +35,7 @@ extern "C" {
 #include "config.h"
 #include "display_device.h"
 #include "flat_fruc_gpu_policy.h"
+#include "fruc_srv_auto_off.h"
 #include "globals.h"
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "input.h"
@@ -400,6 +401,80 @@ namespace video {
     return dev.flat_mv_take(nal);
   }
 
+  /**
+   * §FLAT-MV-OVERLAP（2026-12-18）：平面向量的讀回與打包（Map／等 fence＋MED 預測＋Exp-Golomb＋SEI／OBU）原本在編碼完成、
+   * 封包交給送出端之前做，量到 0.1～0.9 ms 直接加在每一張的送出延遲上。
+   *
+   * 不能照字面「影像送出之後再送向量」：平面向量是接在同一個 AU 尾端的 SEI／OBU_PADDING，client 用它所在的 AU 對幀
+   *（flatmvstore.cpp 的 frameNumber），沒有自己的幀號。晚一張送會被套到錯的幀，舊 client 也照樣會這樣解。
+   * 相容的做法是把這段挪到硬體編碼「已送出、還沒取回位元流」的空檔：NVENC（Windows、Linux）用既有的 on_submitted。
+   * AVCodec 沒有這個空檔（見 encode_avcodec），照舊編碼完才取。線上格式、順序、所在的 AU 都不變。先取好的結果記著幀號，只交給同一張的封包；
+   * 對不上（編碼器延遲出張、這張沒編出來）就丟掉，退回原本「編碼完才取」的做法。
+   * 10 秒一行 [VIPLE-FRUC-SRV-TX]：overlapped＝在空檔取好的張數，after_encode＝還是在編碼完才取的張數，
+   * after_encode_ms＝這些張數平均多加在送出前的時間（舊版每一張都是這種）。
+   */
+  struct flat_mv_stash_t {
+    std::shared_ptr<std::vector<uint8_t>> nal;
+    int64_t frame = -1;
+    uint32_t n_early = 0;
+    uint32_t n_late = 0;
+    double early_ms = 0;
+    double late_ms = 0;
+    std::chrono::steady_clock::time_point t0 {};
+
+    void reset() {
+      nal.reset();
+      frame = -1;
+    }
+
+    /// 硬體編碼的空檔：先取這一張的向量。
+    void take_early(platf::encode_device_t &dev, int64_t frame_nr) {
+      const auto t = std::chrono::steady_clock::now();
+      auto out = std::make_shared<std::vector<uint8_t>>();
+      nal = flat_mv_take_linux(dev, *out) ? std::move(out) : nullptr;
+      frame = frame_nr;
+      early_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+      ++n_early;
+    }
+
+    /// 封包組好時：同一張先取過就直接用（可能是 nullptr＝這張不附加），沒有就照舊現在取。
+    std::shared_ptr<std::vector<uint8_t>> take_for(platf::encode_device_t &dev, int64_t frame_nr) {
+      std::shared_ptr<std::vector<uint8_t>> out;
+      if (frame == frame_nr) {
+        out = std::move(nal);
+        reset();
+      } else {
+        reset();
+        const auto t = std::chrono::steady_clock::now();
+        auto fresh = std::make_shared<std::vector<uint8_t>>();
+        if (flat_mv_take_linux(dev, *fresh)) {
+          out = std::move(fresh);
+        }
+        late_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        ++n_late;
+      }
+      log_if_due();
+      return out;
+    }
+
+    void log_if_due() {
+      const auto now = std::chrono::steady_clock::now();
+      if (t0 == std::chrono::steady_clock::time_point {}) {
+        t0 = now;
+        return;
+      }
+      if (now - t0 < 10s) {
+        return;
+      }
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV-TX] 10s: frames="sv << (n_early + n_late) << " overlapped="sv << n_early
+                      << " overlap_ms="sv << (n_early ? early_ms / n_early : 0.0) << " after_encode="sv << n_late
+                      << " after_encode_ms="sv << (n_late ? late_ms / n_late : 0.0);
+      t0 = now;
+      n_early = n_late = 0;
+      early_ms = late_ms = 0;
+    }
+  };
+
   class avcodec_encode_session_t: public encode_session_t {
   public:
     avcodec_encode_session_t() = default;
@@ -444,6 +519,7 @@ namespace video {
       sps = std::move(other.sps);
       vps = std::move(other.vps);
       spare_packet = std::move(other.spare_packet);
+      flat_mv_stash.reset();
 
       inject = other.inject;
 
@@ -516,6 +592,16 @@ namespace video {
 
     // 緩存每幀結尾 EAGAIN 產生的空封包，避免熱路徑重複 heap alloc/free
     std::unique_ptr<packet_raw_avcodec> spare_packet;
+
+    /// §FLAT-MV-OVERLAP：AVCodec 不提前取，只用它記 10 秒行的 after_encode
+    flat_mv_stash_t flat_mv_stash;
+
+    /// §FRUC-SRV-FPS：串流中就地改了幀率，向量估計器的預算跟著換（convert() 時讀 flat_mv_fps）
+    void set_flat_mv_fps(int fps) override {
+      if (device && device->flat_mv_codec >= 0 && fps > 0) {
+        device->flat_mv_fps = fps;
+      }
+    }
   };
 
   class nvenc_encode_session_t: public encode_session_t {
@@ -605,6 +691,11 @@ namespace video {
         on_submitted = [dev = device.get()]() {
           dev->vr_mv_run_staged();
         };
+      } else if (device->flat_mv_codec >= 0) {
+        // §FLAT-MV-OVERLAP：硬體編碼進行中先把平面向量讀回、打包好，不再排在編碼完成之後
+        on_submitted = [this, frame_index]() {
+          flat_mv_stash.take_early(*device, (int64_t) frame_index);
+        };
       }
       auto result = device->nvenc->encode_frame(frame_index, force_idr, force_intra_refresh_frames, on_submitted);
       // §REVIEW-1111：這一張沒有編出來時，要求的 IDR／intra refresh 留給下一張
@@ -615,10 +706,22 @@ namespace video {
       return result;
     }
 
-    /// §FLAT-FRUC-SRV
-    bool flat_mv_take(std::vector<uint8_t> &nal) {
-      return device && device->flat_mv_codec >= 0 && flat_mv_take_linux(*device, nal);
+    /// §FLAT-FRUC-SRV／§FLAT-MV-OVERLAP：這一張的向量（硬體編碼期間取好的優先）；nullptr＝不附加
+    std::shared_ptr<std::vector<uint8_t>> flat_mv_take_for(int64_t frame_nr) {
+      if (!device || device->flat_mv_codec < 0) {
+        return nullptr;
+      }
+      return flat_mv_stash.take_for(*device, frame_nr);
     }
+
+    /// §FRUC-SRV-FPS：串流中就地改了幀率，向量估計器的預算跟著換（convert() 時讀 flat_mv_fps）
+    void set_flat_mv_fps(int fps) override {
+      if (device && device->flat_mv_codec >= 0 && fps > 0) {
+        device->flat_mv_fps = fps;
+      }
+    }
+
+    flat_mv_stash_t flat_mv_stash;
 
     // VipleStream §ABR: expose for mid-stream bitrate reconfigure
     platf::nvenc_encode_device_t *get_nvenc_device() const {
@@ -2427,10 +2530,11 @@ namespace video {
         if (vr_meta) {
           packet->vr_meta = *vr_meta;
         }
-        // §FLAT-FRUC-SRV：這一張的向量
+        // §FLAT-FRUC-SRV：這一張的向量。§FLAT-MV-OVERLAP：AVCodec 不提前取——編碼器都設 async_depth＝1，
+        // avcodec_send_frame 返回前 FFmpeg 就先 receive 一次，這一張通常已編完，send 與 receive 之間沒有空檔可以藏；
+        // 另外 Windows 的 AMF／QuickSync 可能在別的執行緒用同一個 D3D11 context。仍經過 stash 只為了 10 秒行把它記成 after_encode
         if (session.device && session.device->flat_mv_codec >= 0) {
-          auto nal = std::make_shared<std::vector<uint8_t>>();
-          if (flat_mv_take_linux(*session.device, *nal)) {
+          if (auto nal = session.flat_mv_stash.take_for(*session.device, frame_nr)) {
             packet->flat_mv = std::move(nal);
           }
         }
@@ -2494,12 +2598,9 @@ namespace video {
     if (vr_meta) {
       packet->vr_meta = *vr_meta;
     }
-    // §FLAT-FRUC-SRV：這一張的向量
-    {
-      auto nal = std::make_shared<std::vector<uint8_t>>();
-      if (session.flat_mv_take(*nal)) {
-        packet->flat_mv = std::move(nal);
-      }
+    // §FLAT-FRUC-SRV：這一張的向量（§FLAT-MV-OVERLAP：通常在 NVENC 編碼期間就取好了）
+    if (auto nal = session.flat_mv_take_for(frame_nr)) {
+      packet->flat_mv = std::move(nal);
     }
     // §VR-FRUC-SRV：NVENC 路徑附掛 VR server 協力殘差 MV
     if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
@@ -3411,6 +3512,10 @@ namespace video {
           fps_state->fps = new_fps;
           fps_state->x100 = new_x100;
         }
+        // §FRUC-SRV-FPS：平面協力向量的每幀預算跟著換（跟下面建編碼裝置時同一個算法）。要重建時這一行對舊裝置無害
+        if (session) {
+          session->set_flat_mv_fps(fruc_srv_auto::session_fps(new_fps, new_x100));
+        }
       };
       // §REVIEW-1214 FPS-FALLBACK：就地改成功才算「建得起來的幀率」（rebuild 也會 commit，但那時還沒證明建得起來）
       auto mark_good = [&]() {
@@ -4004,6 +4109,8 @@ namespace video {
           if (*newFps > 0) {
             int oldFps = config.framerate;
             config.framerate = *newFps;
+            // §FRUC-SRV-FPS：事件驅動擷取的平面場次也走這裡；向量預算照新的幀率（這條路不改 framerateX100）
+            session->set_flat_mv_fps(*newFps);
 
             // Update capture timing
             double new_fps_target = (disp->is_event_driven() ? 1 : config.framerate);
@@ -4489,7 +4596,7 @@ namespace video {
         const bool igpu = disp.is_integrated_gpu();
         result->flat_mv_gpu_integrated = igpu;
         result->flat_mv_cell_log2 = flat_fruc_gpu::initial_cell_log2(igpu, config.bitrate);
-        result->flat_mv_fps = config.framerateX100 > 0 ? (config.framerateX100 + 50) / 100 : config.framerate;
+        result->flat_mv_fps = fruc_srv_auto::session_fps(config.framerate, config.framerateX100);
         // 診斷用（模擬慢主機）：只在 sunshine.conf 明確設定時生效，正式預設 0。
         result->flat_mv_test_delay_ms = config::video.flat_fruc_srv_test_delay_ms;
         result->flat_mv_test_delay_secs = config::video.flat_fruc_srv_test_delay_secs;

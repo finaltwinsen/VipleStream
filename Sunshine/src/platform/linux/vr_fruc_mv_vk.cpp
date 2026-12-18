@@ -8,6 +8,7 @@
  */
 #include "src/platform/linux/vr_fruc_mv_vk.h"
 
+#include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
 #include "src/vr/vr_mv_codec.h"
 #include "src/vr/vr_mv_ipc_abi.h"
@@ -74,16 +75,6 @@ namespace platf::vr_mv_vk {
       const double avg_resid = static_cast<double>(sum_resid_q8) / (256.0 * static_cast<double>(active_cells));
       const double avg_speed = static_cast<double>(sum_speed_q8) / (256.0 * static_cast<double>(active_cells));
       return low_ratio >= 0.35 || (avg_resid >= 0.06 && avg_speed >= 3.0);
-    }
-
-    double retry_cooldown_secs(int fail_streak) noexcept {
-      if (fail_streak <= 1) {
-        return 60.0;
-      }
-      if (fail_streak == 2) {
-        return 180.0;
-      }
-      return 300.0;
     }
 
     uint32_t div16(uint32_t v) noexcept {
@@ -471,7 +462,10 @@ namespace platf::vr_mv_vk {
       std::chrono::steady_clock::time_point prev_tp {};
       bool auto_off = false;
       bool host_off_notice = false;
-      int fail_streak = 0;
+      // §FRUC-SRV-STREAK（2026-12-18）：連續停用的級數。原本是 int fail_streak，開場 15 秒後任何一張不慢的幀就歸零
+      //（重試後第一張通常不慢），每次停用都只等 60 秒。改成 Windows（§REVIEW-1203 #44）的規則：從最近一次重試或最後一張
+      // 慢幀起連續 15 秒不慢才歸零，第二次停用等 180 秒
+      fruc_srv_auto::streak_t streak;
       std::chrono::steady_clock::time_point auto_off_until {};
       std::chrono::steady_clock::time_point slow_since {};
       std::chrono::steady_clock::time_point first_run {};
@@ -1096,22 +1090,22 @@ namespace platf::vr_mv_vk {
         const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
         const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
         if (over_budget) {
+          streak.on_slow(now);
           if (slow_since == std::chrono::steady_clock::time_point {}) {
             slow_since = now;
           } else if (std::chrono::duration<double>(now - slow_since).count() >= 15.0) {
             auto_off = true;
-            ++fail_streak;
-            const double cool = retry_cooldown_secs(fail_streak);
+            const double cool = streak.on_disable();  // §FRUC-SRV-AUTO-SPLIT：60／180／300 秒（fruc_srv_auto_off.h）
             auto_off_until = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(cool));
             host_off_notice = true;
             BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (cpu=" << cpu_ms
                                << "ms, dt=" << dt_ms << "ms, budget=" << (0.40 * interval_ms)
-                               << "ms, streak=" << fail_streak << ", cooldown=" << cool << "s)";
+                               << "ms, streak=" << streak.streak << ", cooldown=" << cool << "s)";
           }
         } else {
           slow_since = {};
-          if (fail_streak > 0 && std::chrono::duration<double>(now - first_run).count() > 15.0) {
-            fail_streak = 0;
+          if (streak.on_good(now)) {
+            BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] stable for 15 s since the last retry or slow frame; cooldown back to 60 s";
           }
         }
         cur_pair ^= 1;
@@ -1270,7 +1264,8 @@ namespace platf::vr_mv_vk {
       e.auto_off = false;
       e.slow_since = {};
       e.have_prev = false;
-      BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << e.fail_streak << ")";
+      e.streak.on_retry(now);
+      BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << e.streak.streak << ")";
     }
     if (!e.sbs) {
       if (!e.logged_layout) {

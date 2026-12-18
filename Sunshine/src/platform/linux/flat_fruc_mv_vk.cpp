@@ -12,6 +12,7 @@
 #include "graphics.h"
 #include "src/config.h"
 #include "src/flat_mv_wire.h"
+#include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 
@@ -532,14 +533,13 @@ namespace platf::flat_mv_vk {
           prev_gw = prev_gh = 0;
           prev_qx.clear();
           prev_qy.clear();
-          auto_bad_secs = auto_good_secs = 0;
-          auto_warm_secs = 0;
+          mon.on_reenable();
           pending_prep_ms = 0;
           mon_cost_sum = mon_interval_sum = 0;
           mon_cost_n = mon_interval_n = 0;
           mon_costs.clear();
           mon_t0 = t0;
-          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << auto_retries << "): measuring again"sv;
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << mon.retries << "): measuring again"sv;
         }
 
         if (test_delay_ms > 0 && (test_delay_secs <= 0 || t0 < test_delay_until)) {
@@ -553,18 +553,36 @@ namespace platf::flat_mv_vk {
         }
         frame_missed = false;
 
+        bool readback_late = false;
+        double wait_ms = 0;  // 等 fence 的時間（成本只算一次 GPU，見 fruc_srv_auto::frame_cost_ms）
         if (submitted) {
-          // §REVIEW-1215 R006：fence 逾時時 GPU 可能還在寫 q_buf／cost_buf，不能讀，也不能清掉 submitted
-          if (!wait_fence(500)) {
+          // §FRUC-SRV-READBACK（2026-12-18）：原本在這裡最多同步等 500 ms。向量跟影像在同一個 AU 裡（client 用 AU 對幀），
+          // 不能晚一張再送，所以改成「最多等預算的 40%」：GPU 在這之前做完（一般情形，編碼本身就要幾 ms，
+          // NVENC 路徑的 take() 又提前到硬體編碼期間，見 video.cpp §FLAT-MV-OVERLAP）就照常讀；做不完的那張送 reset
+          // （client 那一張不補、不會套錯幀），等待的時間照樣算進成本——一直做不完就是成本超標，15 秒後自動停用。
+          // §REVIEW-1215 R006：沒等到 fence 時 GPU 可能還在寫 q_buf／cost_buf，不能讀，也不能清掉 submitted
+          //（下一張 observe() 開頭會等它做完才重錄 command buffer）。
+          const double cap_ms = std::max(2.0, fruc_srv_auto::k_cost_ratio * fruc_srv_auto::budget_ms(fps));
+          if (vkGetFenceStatus(gpu.dev, fence) != VK_SUCCESS) {
+            ++st_readback_waits;
+            const auto tw = std::chrono::steady_clock::now();
+            const VkResult r = vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, static_cast<uint64_t>(cap_ms * 1.0e6));
+            wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+            st_readback_wait_ms += wait_ms;
+            readback_late = r != VK_SUCCESS;
+          }
+          if (readback_late) {
+            ++st_readback_late;
             if (!logged_fence_timeout) {
               logged_fence_timeout = true;
-              BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU fence wait timed out in take; skipping this frame's vectors"sv;
+              BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU vectors not ready within "sv << cap_ms
+                                 << " ms after encode; this frame carries a reset marker (counted as over budget)"sv;
             }
-            return false;
+          } else {
+            logged_fence_timeout = false;
+            read_timestamps();
+            submitted = false;
           }
-          logged_fence_timeout = false;
-          read_timestamps();
-          submitted = false;
         }
 
         flat_mv_wire::header_t h {};
@@ -579,7 +597,7 @@ namespace platf::flat_mv_vk {
         if (!fresh) {
           h.flags = flat_mv_wire::k_flag_static;
           ++st_static;
-        } else if (fresh_reset || !copy_ready) {
+        } else if (fresh_reset || !copy_ready || readback_late) {
           h.flags = flat_mv_wire::k_flag_reset;
         } else if (q_buf.map && cost_buf.map) {
           qx.resize(static_cast<size_t>(gw) * gh);
@@ -646,7 +664,7 @@ namespace platf::flat_mv_vk {
         st_cpu_ms += cpu_ms;
         const double enc_thread_ms = cpu_ms + pending_prep_ms;
         pending_prep_ms = 0;
-        monitor_after_take(enc_thread_ms, interval_ms);
+        monitor_after_take(enc_thread_ms - wait_ms, wait_ms, interval_ms);
         log_stats();
         return true;
       }
@@ -714,7 +732,11 @@ namespace platf::flat_mv_vk {
       bool auto_off = false;
       uint8_t auto_reason = 0;
       double auto_gpu_ms = 0, auto_cpu_ms = 0, auto_budget_ms = 16.6667;
-      int auto_load_pct = 0, auto_bad_secs = 0, auto_good_secs = 0, auto_warm_secs = 0, auto_retries = 0;
+      int auto_load_pct = 0;
+      // §FRUC-SRV-AUTO-SPLIT：每秒窗口的判斷（成本超標／來源慢分開計數、退避 60／180／300）在 fruc_srv_auto_off.h
+      fruc_srv_auto::flat_monitor_t mon;
+      uint32_t st_readback_waits = 0, st_readback_late = 0;  ///< §FRUC-SRV-READBACK：10 秒內 take() 時 GPU 還沒做完／超過上限的張數
+      double st_readback_wait_ms = 0;
       std::chrono::steady_clock::time_point auto_retry_at {}, mon_t0 {}, last_take {}, test_delay_until {};
       bool have_last_take = false;
       bool last_take_fresh = false;
@@ -865,6 +887,7 @@ namespace platf::flat_mv_vk {
 
       void sync_config(encode_device_t &dev) {
         if (configured) {
+          set_fps(dev.flat_mv_fps);  // §FRUC-SRV-FPS：串流中改幀率（video.cpp 的 set_flat_mv_fps）後預算跟著換
           return;
         }
         codec = dev.flat_mv_codec;
@@ -1481,22 +1504,41 @@ namespace platf::flat_mv_vk {
         auto_cpu_ms = cpu_ms;
         auto_budget_ms = budget_ms;
         auto_load_pct = load_pct;
-        const int delay_s = std::min(300, 60 * (1 << std::min(2, auto_retries)));
+        // §FRUC-SRV-AUTO-SPLIT：退避照規格 60／180／300 秒（原本 60·2^n＝60／120／240），穩定 60 秒才歸零
+        const int delay_s = static_cast<int>(mon.on_disable());
         auto_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
-        ++auto_retries;
         BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << static_cast<int>(cpu_ms + gpu_ms)
                            << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
                            << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                           << ", streak="sv << mon.retries
                            << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
       }
 
-      void monitor_after_take(double cpu_ms, double interval_ms) {
+      void set_fps(int new_fps) {
+        if (new_fps <= 0 || new_fps == fps) {
+          return;
+        }
+        const int old_fps = fps;
+        fps = new_fps;
+        // 舊幀率量到的這一秒（與出幀間隔）不能拿新預算判斷：窗口清掉、重新暖機。退避級數不動
+        mon_cost_sum = mon_interval_sum = 0;
+        mon_cost_n = mon_interval_n = 0;
+        mon_costs.clear();
+        mon_t0 = std::chrono::steady_clock::now();
+        mon.on_rate_change();
+        have_last_take = false;
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server frame rate changed "sv << old_fps << " -> "sv << new_fps
+                        << " fps: vector budget "sv << fruc_srv_auto::budget_ms(old_fps) << " -> "sv << fruc_srv_auto::budget_ms(new_fps)
+                        << " ms, measuring again"sv;
+      }
+
+      void monitor_after_take(double pack_ms, double wait_ms, double interval_ms) {
         const auto now = std::chrono::steady_clock::now();
         if (mon_t0.time_since_epoch().count() == 0) {
           mon_t0 = now;
         }
-        const double budget = 1000.0 / static_cast<double>(std::max(1, fps));
-        const double cost_now = cpu_ms + latest_gpu_ms;
+        const double budget = fruc_srv_auto::budget_ms(fps);
+        const double cost_now = fruc_srv_auto::frame_cost_ms(pack_ms, wait_ms, latest_gpu_ms);
         mon_cost_sum += cost_now;
         mon_costs.push_back(static_cast<float>(cost_now));
         ++mon_cost_n;
@@ -1507,36 +1549,38 @@ namespace platf::flat_mv_vk {
         if (std::chrono::duration<double>(now - mon_t0).count() < 1.0 || mon_cost_n == 0) {
           return;
         }
-        const double avg_cost = mon_cost_sum / static_cast<double>(mon_cost_n);
-        const double avg_int = mon_interval_n ? mon_interval_sum / static_cast<double>(mon_interval_n) : budget;
+        fruc_srv_auto::window_t w;
+        w.avg_cost_ms = mon_cost_sum / static_cast<double>(mon_cost_n);
+        w.have_interval = mon_interval_n > 0;
+        w.avg_interval_ms = w.have_interval ? mon_interval_sum / static_cast<double>(mon_interval_n) : budget;
+        w.budget_ms = budget;
+        const double avg_cost = w.avg_cost_ms;
+        const double avg_int = w.avg_interval_ms;
         std::vector<float> costs = mon_costs;
         std::nth_element(costs.begin(), costs.begin() + static_cast<size_t>(costs.size() * 0.95), costs.end());
         const size_t p95_i = static_cast<size_t>(costs.size() * 0.95) < costs.size() ? static_cast<size_t>(costs.size() * 0.95) : costs.size() - 1;
         const double p95_cost = costs[p95_i];
         const int load_pct = static_cast<int>(std::lround(avg_cost * 100.0 / budget));
-        ++auto_warm_secs;
-        const bool warm = auto_warm_secs > 3;
-        const bool bad = warm && (avg_cost > 0.40 * budget || avg_int > 1.25 * budget);
-        if (bad) {
-          ++auto_bad_secs;
-          auto_good_secs = 0;
-          if (auto_bad_secs == 1 || auto_bad_secs % 5 == 0) {
-            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs
-                               << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
-                               << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
-          }
-          if (auto_bad_secs >= 15) {
-            set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
-              latest_gpu_ms, avg_cost - latest_gpu_ms, budget, load_pct);
-          }
-        } else {
-          ++auto_good_secs;
-          auto_bad_secs = 0;
-          if (auto_good_secs >= 60 && auto_retries > 0) {
-            auto_retries = 0;
-            BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
-                            << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
-          }
+        // §FRUC-SRV-AUTO-SPLIT：成本超標與來源慢分開計數、分開 log；停用只看成本（fruc_srv_auto_off.h）。Linux 沒有內顯加粗格子
+        const auto step = mon.on_window(w, false);
+        if (step.log_source) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] capture source slower than target for "sv << mon.source_slow_secs
+                          << " s: frame_interval="sv << avg_int << " ms budget="sv << budget << " ms (cost avg="sv << avg_cost
+                          << " ms load="sv << load_pct << "%); not the vector work, "sv
+                          << (fruc_srv_auto::k_source_slow_disables ? "counted toward auto-disable"sv : "not counted toward auto-disable"sv);
+        }
+        if (step.log_cost) {
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << mon.cost_bad_secs
+                             << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
+                             << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
+        }
+        if (step.action == fruc_srv_auto::action_e::disable) {
+          set_auto_off(step.verdict.cost_over ? flat_mv_wire::k_host_off_reason_cost : flat_mv_wire::k_host_off_reason_fps,
+            latest_gpu_ms, avg_cost - latest_gpu_ms, budget, load_pct);
+        }
+        if (step.stable_reset) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
+                          << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
         }
         mon_t0 = now;
         mon_cost_sum = mon_interval_sum = 0;
@@ -1564,11 +1608,16 @@ namespace platf::flat_mv_vk {
                         << " auto_off="sv << (auto_off ? 1 : 0)
                         << " grid="sv << gw << 'x' << gh
                         << " pipe="sv << (overlapped ? "overlap"sv : "sync"sv)
-                        << " path="sv << path;
+                        << " path="sv << path
+                        // §FRUC-SRV-READBACK：take() 時 GPU 還沒做完而等了幾張、平均等多久、超過上限改送 reset 幾張
+                        << " rb_wait="sv << st_readback_waits << " rb_wait_ms="sv << (st_readback_waits ? st_readback_wait_ms / st_readback_waits : 0.0)
+                        << " rb_late="sv << st_readback_late;
         stat_t0 = now;
         st_frames = st_static = st_gpu_n = st_low_conf = prep_n = 0;
         st_bytes = 0;
         st_gpu_ms = st_cpu_ms = st_zero = st_resid = prep_ms = 0;
+        st_readback_waits = st_readback_late = 0;
+        st_readback_wait_ms = 0;
       }
     };
 
