@@ -169,7 +169,7 @@
   host 12-18（模擬頭盔雙卡桌球，各 110 秒、整場 0 掉幀）：`bblank:3` 20 秒內改一張卡、`bfreeze:3` 約 70 秒（兩輪）改一張卡，都沒留紀錄；不注入照用兩張；`badeye:3` 連續兩輪判第二張卡畫錯但只記 log、照用兩張。
   CachyOS 12-18（常駐 server 換成 f1d5a5c6 的建置，兩張 1660 Ti，模擬頭盔雙卡桌球各 110 秒）：不注入照用兩張、核對 same、0 掉幀；`bblank:3` 約 22 秒改一張卡；
   `bfreeze:3` 兩輪後改一張卡（第一輪 converged、第二輪起判凍住）；`stale:3` 判「first GPU stale」照用兩張；都沒留紀錄。host `stale:3` 判 unsure、照用兩張。
-  stale 場次兩邊的模擬頭盔面板都顯示每 10 秒掉約 486 幀，但 server 每 10 秒照送 1440 幀、layer 的 present 是 6.94 ms，掉的是開發機上的模擬 client，不是 server（client log 被下一場蓋掉，沒有細查）。
+  stale 場次兩邊的模擬頭盔面板都顯示每 10 秒掉約 486 幀，但 server 每 10 秒照送 1440 幀、layer 的 present 是 6.94 ms，掉的是開發機上的模擬 client，不是 server：14:06 起開發機另有一個用獨顯的程式（獨顯使用率約 86%），模擬 client 只解得出約 84 fps（`Video decode unit queue overflow`）。14:06 以後在開發機量的掉幀（含 Hellsweeper、Dance Dash 那幾場）都受它影響。CachyOS 常駐 server 已換成 b1129b21 的建置。
   （2）badeye／stale 在 host 與 CachyOS 都驗過了，這一項剩各款遊戲的誤判資料（上面的白名單重跑核對都是 same／converged，沒有誤判）。
   模擬頭盔帶 `--vr-puppet` 時頭的姿態跟 puppet 檔（預設不動），`--vr-synthetic-motion` 不會轉頭。
   2.1.29：左右眼比對的不一致次數增加時送一次 `VerifyNow`，連續兩次 `SecondWrong` 設 `EYES_DIFFER`（只提示、不留紀錄）。12-18 的 badeye 場次兩眼比對每 10 秒 2～3 個 bad，但 2.1.28 沒送 `VerifyNow`、定期核對 3 分鐘以後才輪到，所以沒抓到；2.1.29 第一版只在「連續 5 個不一致」才送，好壞交錯仍抓不到，已改成最近 10 個樣本 3 個 bad 也送（§DUAL-VERIFY-MIXED）。12-18 重驗通過：注入後約 30 秒送出核對、連續兩次判「second GPU wrong」（54.7%／47.7% 塊不同）、面板標出兩眼不同、照用兩張卡。stopcmd 注入 12-18 驗過（0.01 秒停分眼、沒留紀錄）。
