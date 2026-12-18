@@ -126,6 +126,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private String glRenderer;
     private boolean foreground = true;
     private PerfOverlayListener perfListener;
+    // §STATS-TOGGLE：效能浮層文字要不要產生，串流中可用 Ctrl+Alt+Shift+S 切換（Game.togglePerfOverlay）。
+    // 原本直接讀 prefs.enablePerfOverlay，開場關著的話串流中打開也只會看到空的浮層。送幀執行緒讀、UI 執行緒寫，所以用 volatile。
+    private volatile boolean perfOverlayEnabled;
 
     private static final int CR_MAX_TRIES = 10;
     private static final int CR_RECOVERY_TYPE_NONE = 0;
@@ -927,6 +930,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
     }
 
+    // §STATS-TOGGLE：串流中開關效能浮層（Game.togglePerfOverlay 呼叫）
+    public void setPerfOverlayEnabled(boolean enabled) {
+        perfOverlayEnabled = enabled;
+    }
+
     public MediaCodecDecoderRenderer(Activity activity, PreferenceConfiguration prefs,
                                      CrashListener crashListener, int consecutiveCrashCount,
                                      boolean meteredData, boolean requestedHdr,
@@ -940,6 +948,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.consecutiveCrashCount = consecutiveCrashCount;
         this.glRenderer = glRenderer;
         this.perfListener = perfListener;
+        this.perfOverlayEnabled = prefs.enablePerfOverlay;  // §STATS-TOGGLE
 
         this.activeWindowVideoStats = new VideoStats();
         this.lastWindowVideoStats = new VideoStats();
@@ -1556,6 +1565,64 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     // §FRUC-FULLFPS-ANDROID：Game 在送 /launch 前交進來。fullFps＝補幀的輸出幀率（不補幀時該向主機要的值）。
+    // §DISP-RATE-WATCH（2026-12-18）：串流中螢幕實際更新率比開場預期低（系統之後才套上限，例如小米平板 144 Hz 面板被壓在
+    // 120 Hz）時請主機降幀率，回升後恢復。規則在 DisplayRateWatch；null＝不看（外接螢幕、刻意串得比螢幕快）。
+    private volatile DisplayRateWatch displayRateWatch;
+    private volatile android.view.Display watchedDisplay;
+
+    public void setDisplayRateWatch(android.view.Display display, int hostFps, boolean interpolating) {
+        if (display == null || hostFps <= 0) {
+            displayRateWatch = null;
+            watchedDisplay = null;
+            return;
+        }
+        watchedDisplay = display;
+        displayRateWatch = new DisplayRateWatch(hostFps, interpolating);
+        LimeLog.info("[VIPLE-REFRESH] watching display rate: host " + hostFps + " fps, output "
+                + (interpolating ? 2 * hostFps : hostFps) + " fps");
+    }
+
+    // 每 10 秒（跟 [VIPLE-2D-PERF] 同一個時間點）在收包執行緒呼叫一次。
+    private void checkDisplayRate() {
+        final DisplayRateWatch watch = displayRateWatch;
+        final android.view.Display display = watchedDisplay;
+        if (watch == null || display == null) {
+            return;
+        }
+        final float displayHz;
+        try {
+            displayHz = display.getRefreshRate();
+        } catch (RuntimeException e) {
+            return;
+        }
+        final int oldFps = watch.hostFps();
+        final int newFps = watch.onSample(displayHz);
+        if (newFps <= 0 || newFps == oldFps) {
+            return;
+        }
+        LimeLog.info("[VIPLE-REFRESH] display runs at " + displayHz + " Hz for "
+                + (DisplayRateWatch.CONFIRM_SAMPLES * PerfWindowStats.DEFAULT_WINDOW_MS / 1000) + " s: host "
+                + oldFps + " -> " + newFps + " fps, output " + watch.outputFps() + " fps");
+        // 下一場開場就照這個值算（中途改不了主機的顯示器模式）；回到原本的幀率就清掉
+        float panelHz = 0f;
+        try {
+            android.view.Display.Mode mode = display.getMode();
+            panelHz = mode != null ? mode.getRefreshRate() : 0f;
+        } catch (RuntimeException ignored) {
+        }
+        if (newFps < oldFps) {
+            DisplayRateMemo.record(context, panelHz, Math.round(displayHz));
+        } else {
+            DisplayRateMemo.clear(context, panelHz);
+        }
+        refreshRate = newFps;
+        final IFrucBackend fruc = frucRenderer;
+        if (fruc != null && frucEnabled) {
+            fruc.onSourceFrameRateChanged(newFps);
+        }
+        MoonBridge.requestFpsChange(newFps);
+    }
+
     public void setFrucFullFps(int fullFps) {
         synchronized (frucFallbackLock) {
             frucFullFps = fullFps;
@@ -1626,6 +1693,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         // 主機改送全幀之後，節拍（每張 80% 週期才放行）與 overlay 的 FPS target 都跟著改
         refreshRate = fps;
+        displayRateWatch = null;  // §DISP-RATE-WATCH：補幀關了、改送全幀，開場的計算不再成立
         MoonBridge.requestFpsChange(fps);
         LimeLog.info("[VIPLE-FRUC] requested full frame rate from host: " + fps + " fps (interpolation unavailable)");
     }
@@ -2613,7 +2681,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // Flip stats windows roughly every second
         if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
-            if (prefs.enablePerfOverlay) {
+            if (perfOverlayEnabled) {  // §STATS-TOGGLE：跟著串流中的開關，不再只看偏好設定
                 // §PERF-1113：數值在這裡（送幀執行緒）取好，十來次 getString 格式化與 StringBuilder
                 // 丟到 perfReportThread 做；onPerfUpdate 本來就會再轉到 UI 執行緒。
                 final VideoStats lastTwo = new VideoStats();
@@ -2708,6 +2776,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             perfWindow.begin(currentUptimeMs);
         } else if (currentUptimeMs >= perfWindow.windowStartMs() + PerfWindowStats.DEFAULT_WINDOW_MS) {
             emit2DPerfSummary(currentUptimeMs);
+            checkDisplayRate();  // §DISP-RATE-WATCH
         }
 
         boolean csdSubmittedForThisFrame = false;

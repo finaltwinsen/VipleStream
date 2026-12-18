@@ -15,6 +15,7 @@ import com.limelight.binding.input.evdev.EvdevListener;
 import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
+import com.limelight.binding.video.DisplayRateMemo;
 import com.limelight.binding.video.FrucFailureMemo;
 import com.limelight.binding.video.FrucStartupPolicy;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
@@ -317,6 +318,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final java.util.concurrent.atomic.AtomicReference<Runnable> fileTransferHideTask =
             new java.util.concurrent.atomic.AtomicReference<>(null);
     private TextView performanceOverlayView;
+    // §STATS-TOGGLE：效能浮層目前要不要顯示（開場取偏好設定，串流中由 Ctrl+Alt+Shift+S 切換）。只在 UI 執行緒讀寫。
+    private boolean perfOverlayVisible;
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
@@ -730,8 +733,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // Check if the user has enabled performance stats overlay
+        perfOverlayVisible = prefConfig.enablePerfOverlay;  // §STATS-TOGGLE
         if (prefConfig.enablePerfOverlay) {
             performanceOverlayView.setVisibility(View.VISIBLE);
+            LimeLog.info("[VIPLE-OVERLAY] perf overlay visible=1 reason=start");
         }
 
         decoderRenderer = new MediaCodecDecoderRenderer(
@@ -908,6 +913,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // If the user requested frame pacing using a capped FPS, we will need to change our
         // desired FPS setting here in accordance with the active display refresh rate.
         int roundedRefreshRate = Math.round(displayRefreshRate);
+        // §DISP-RATE-WATCH：之前的場次看過這台螢幕在串流中被系統壓得比開場讀到的低（小米平板 144 Hz 面板實際 120），
+        // 照那次的值算；不然補幀輸出比螢幕快，一部分影像被丟而跳格。外接螢幕與 VR 模擬不套。
+        if (!vrEmulate && !externalDisplayActive) {
+            float panelHz = getWindowManager().getDefaultDisplay().getMode().getRefreshRate();
+            int capHz = DisplayRateMemo.get(this, panelHz);
+            if (capHz > 0 && capHz < roundedRefreshRate) {
+                LimeLog.info("[VIPLE-REFRESH] an earlier stream saw this display held at " + capHz + " Hz (panel "
+                        + panelHz + " Hz): using " + capHz + " Hz instead of " + roundedRefreshRate);
+                roundedRefreshRate = capHz;
+            }
+        }
         int chosenFrameRate = prefConfig.fps;
 
         // VipleStream: FRUC auto-adapt FPS to display refresh rate, then halve for server.
@@ -1005,6 +1021,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             vrLaunch.codecs = VrStreamDefaults.launchCodecMask(supportedVideoFormats);
             if (glassesVr) {
                 applyBeastFov(vrLaunch);
+            }
+        }
+
+        // §DISP-RATE-WATCH：串流中螢幕實際更新率比這裡算的輸出低就請主機降幀率。使用者刻意選了比螢幕快的幀率
+        // （不補幀、fps 高過螢幕，upstream 用來壓延遲的做法）就不管。
+        if (!vrEmulate && !externalDisplayActive) {
+            int plannedOutput = prefConfig.enableFruc ? frucOutputFps : chosenFrameRate;
+            if (plannedOutput > 0 && plannedOutput <= roundedRefreshRate + 3) {
+                decoderRenderer.setDisplayRateWatch(getWindowManager().getDefaultDisplay(), chosenFrameRate,
+                        prefConfig.enableFruc);
             }
         }
 
@@ -1249,6 +1275,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 performanceOverlayView.setVisibility(View.GONE);
+                LimeLog.info("[VIPLE-OVERLAY] perf overlay visible=0 reason=pip-enter");  // §STATS-TOGGLE
                 notificationOverlayView.setVisibility(View.GONE);
                 // VipleStream §N.5 — file transfer overlay 也 PiP hide
                 if (fileTransferOverlayView != null) {
@@ -1270,8 +1297,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     virtualController.show();
                 }
 
-                if (prefConfig.enablePerfOverlay) {
+                // §STATS-TOGGLE：照串流中切換後的狀態還原，不是開場的偏好設定
+                if (perfOverlayVisible) {
                     performanceOverlayView.setVisibility(View.VISIBLE);
+                    LimeLog.info("[VIPLE-OVERLAY] perf overlay visible=1 reason=pip-leave");
                 }
 
                 notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
@@ -1455,6 +1484,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
+        // §STATS-TOGGLE：歸零前有殘留的修飾鍵或還在等修飾鍵放開時記一行，之後組合鍵失靈時可以對照
+        if (this.modifierFlags != 0 || waitingForAllModifiersUp) {
+            LimeLog.info("[VIPLE-OVERLAY] focus=" + (hasFocus ? 1 : 0) + " clearing modifierFlags=0x"
+                    + Integer.toHexString(this.modifierFlags) + " waitingForAllModifiersUp=" + waitingForAllModifiersUp
+                    + " specialKeyCode=" + specialKeyCode);
+        }
         this.modifierFlags = 0;
 
         // With Android native pointer capture, capture is lost when focus is lost,
@@ -1896,10 +1931,45 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
         if (prefConfig.stretchVideo || aspectRatioMatch) {
+            // §ASPECT-1610：外接畫面的觸控板頁（applyPhoneTouchpadAspect）會把長寬比鎖在 streamView 上。
+            // 退回手機畫面時要清掉，否則勾了延展仍照舊比例量 view，上下（或左右）留黑邊。
+            streamView.setDesiredAspectRatio(0);
             streamView.getHolder().setFixedSize(prefConfig.width, prefConfig.height);
         } else {
             streamView.setDesiredAspectRatio((double) prefConfig.width / (double) prefConfig.height);
         }
+        streamView.requestLayout();
+        logPhoneStreamLayout("layout");
+    }
+
+    // §ASPECT-1610：手機畫面原本沒有任何 log 記延展有沒有生效。黑邊要分清楚是 view 被量小（client）
+    // 還是影像本身帶黑邊（host 擷取尺寸≠編碼尺寸），所以把延展、串流、view、視窗與面板尺寸記在同一行。
+    private void logPhoneStreamLayout(String stage) {
+        if (streamView == null || prefConfig == null) {
+            return;
+        }
+        String panel = "?";
+        try {
+            Display display = getWindowManager().getDefaultDisplay();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                panel = display.getMode().getPhysicalWidth() + "x" + display.getMode().getPhysicalHeight();
+            } else {
+                Point size = new Point();
+                display.getRealSize(size);
+                panel = size.x + "x" + size.y;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        View decor = getWindow().getDecorView();
+        boolean multiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode();
+        LimeLog.info("[VIPLE-ASPECT] " + stage
+                + " stretch=" + prefConfig.stretchVideo
+                + " stream=" + prefConfig.width + "x" + prefConfig.height
+                + " view=" + streamView.getWidth() + "x" + streamView.getHeight()
+                + " window=" + decor.getWidth() + "x" + decor.getHeight()
+                + " panel=" + panel
+                + " multiWindow=" + multiWindow
+                + " fruc=" + prefConfig.enableFruc);
     }
 
     private void applyPhoneTouchpadAspect() {
@@ -2939,6 +3009,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 (KeyboardPacket.MODIFIER_CTRL | KeyboardPacket.MODIFIER_ALT | KeyboardPacket.MODIFIER_SHIFT) &&
                 (down && nonModifierKeyCode != KeyEvent.KEYCODE_UNKNOWN)) {
             switch (androidKeyCode) {
+                // §STATS-TOGGLE：Ctrl+Alt+Shift+S 開關效能浮層（桌面版早就有，Android 原本沒做，整組按鍵會直接送到 host）。
+                // 按下當下就切換（跟桌面版一樣），不等修飾鍵全放開：放開事件若被系統吃掉，等待狀態會拖到下一個按鍵才動作。
+                // 仍記成特殊鍵，S 的放開事件照舊吃掉（host 沒收過 S 按下）。
+                case KeyEvent.KEYCODE_S:
+                    LimeLog.info("[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S) modifierFlags=0x"
+                            + Integer.toHexString(modifierFlags));
+                    togglePerfOverlay("keyboard");
+                    specialKeyCode = androidKeyCode;
+                    waitingForAllModifiersUp = true;
+                    return true;
+
                 case KeyEvent.KEYCODE_Z:
                 case KeyEvent.KEYCODE_Q:
                 case KeyEvent.KEYCODE_C:
@@ -2954,8 +3035,37 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
+        // §STATS-TOGGLE：按下 S 但三個修飾鍵沒到齊（例如某個修飾鍵的按下事件被系統或鍵盤吃掉），記一行給下次判斷。
+        // 只在 S 按下時印，不會每個按鍵都印。
+        else if (down && androidKeyCode == KeyEvent.KEYCODE_S && modifierFlags != 0) {
+            LimeLog.info("[VIPLE-OVERLAY] S pressed without full Ctrl+Alt+Shift: modifierFlags=0x"
+                    + Integer.toHexString(modifierFlags));
+        }
+
         // Not a special combo
         return false;
+    }
+
+    // §STATS-TOGGLE：串流中開關效能浮層。可能從 evdev 的輸入執行緒進來（keyboardEvent），View 操作一律轉到 UI 執行緒。
+    private void togglePerfOverlay(final String source) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                perfOverlayVisible = !perfOverlayVisible;
+                if (decoderRenderer != null) {
+                    decoderRenderer.setPerfOverlayEnabled(perfOverlayVisible);
+                }
+                if (!perfOverlayVisible) {
+                    // 清掉舊文字，下次打開不會先看到最多一秒前的數據
+                    performanceOverlayView.setText("");
+                }
+                // PiP 時浮層一律藏著，離開 PiP 時由 perfOverlayVisible 還原
+                performanceOverlayView.setVisibility(perfOverlayVisible && !isHidingOverlays ? View.VISIBLE : View.GONE);
+                LimeLog.info("[VIPLE-OVERLAY] perf overlay visible=" + (perfOverlayVisible ? 1 : 0)
+                        + " reason=toggle source=" + source + " hidingOverlays=" + isHidingOverlays
+                        + " renderer=" + (decoderRenderer != null ? 1 : 0));
+            }
+        });
     }
 
     // We cannot simply use modifierFlags for all key event processing, because
@@ -5269,6 +5379,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface changed before creation!");
         }
 
+        if (videoView == streamView && holder == streamView.getHolder()) {
+            // §ASPECT-1610：surface 的緩衝區尺寸（延展時應等於串流尺寸）與 view 實際量到的大小
+            LimeLog.info("[VIPLE-ASPECT] surface " + width + "x" + height);
+            logPhoneStreamLayout("surfaceChanged");
+        }
+
         if (!attemptedConnection) {
             attemptedConnection = true;
 
@@ -5495,7 +5611,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                performanceOverlayView.setText(text);
+                // §STATS-TOGGLE：關掉之後才到的那一筆不要再寫回去
+                if (perfOverlayVisible) {
+                    performanceOverlayView.setText(text);
+                }
             }
         });
     }

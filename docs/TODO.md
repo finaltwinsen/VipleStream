@@ -118,6 +118,17 @@
 
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
+### 2.1.29 第四批（12-18 夜，小米平板回報，程式已在）
+- **補幀跳格（§DISP-RATE-WATCH＋§FRUC-HZ-MULT）** — 平板（Android 16、144 Hz 面板）log：串流中螢幕實際 120 Hz、補幀照 144 fps 輸出；
+  host 那邊 72 fps 找不到 72 Hz 挑了 90 Hz。client 改成串流中看實際更新率、跟不上就請主機降幀率並記住給下一場；host 改挑整數倍。
+  host 已部署並驗過（36 fps → 144 Hz）。**差：平板裝 2.1.29 APK 後，第一場應看到 `host 72 -> 60`，第二場開場就是 60＋顯示器 60 的整數倍。**
+  中途降幀率時 host 的顯示器模式不會跟著換（144 Hz 配 60 fps 仍不均），只有下一場才完全對；要不要讓 host 中途也換顯示器模式另議。
+- **Ctrl+Alt+Shift+S（§STATS-TOGGLE）** — Android 原本沒有這組快捷鍵，補上（按下就切換）。使用者說「一開始可以」的部分程式碼解釋不了，
+  看新版 log 的 `[VIPLE-OVERLAY]` 判斷。
+- **勾延展仍上下留白（§ASPECT-1610）** — 程式三條畫面路徑都有遵守延展；加了 `[VIPLE-ASPECT]` 版面紀錄、外接觸控板頁留下的長寬比在
+  延展時清掉、GLES 補幀沒勾延展時只畫左下角的 viewport 修正。等新版 log 定案。遊戲下方破圖：host 擷取與編碼都是 1920x1200，
+  是遊戲自己用 1920x1080 畫（請使用者改遊戲內解析度）。
+
 ### 2.1.29 第二批（12-18 晚，程式已在，差實機）
 - **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，
   QUIC 握手後在 stream #0 送 HMAC(rikey, nonce)；server 驗過才把連線綁到場次、才送影像，失敗或 10 秒沒送就關（0x5150）。舊 client／舊 server 照舊、log 標 `unverified`。

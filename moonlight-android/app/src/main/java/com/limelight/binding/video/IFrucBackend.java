@@ -59,4 +59,10 @@ public interface IFrucBackend {
      * actually ran for a given streaming session.
      */
     String backendName();
+
+    /**
+     * §DISP-RATE-WATCH：串流中主機幀率被改掉（螢幕實際更新率比開場預期低）。輸出節拍照新的幀率算；
+     * 沒有自己節拍的後端不用處理。
+     */
+    default void onSourceFrameRateChanged(int fps) {}
 }

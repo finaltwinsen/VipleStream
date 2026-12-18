@@ -47,11 +47,11 @@ TEST(DisplayModePick, FractionalRefreshCountsAsPresent) {
 }
 
 TEST(DisplayModePick, RefreshSnapsUpToNextAvailable) {
-  // 既有行為（§H.4-SNAP）：72 → 90、30 → 60、20 → 60
+  // §FRUC-HZ-MULT：先取整數倍。72 → 144（不是 90：90 Hz 抓 72 fps 每 4 張重複一張）、30 → 60、20 → 60
   auto p = pick(vdd_modes(), 2560, 1440, 72.0);
   EXPECT_FALSE(p.resolution_changed);
   EXPECT_TRUE(p.refresh_changed);
-  EXPECT_EQ(p.hz, 90u);
+  EXPECT_EQ(p.hz, 144u);
 
   p = pick(vdd_modes(), 2560, 1440, 30.0);
   EXPECT_TRUE(p.refresh_changed);
@@ -59,6 +59,16 @@ TEST(DisplayModePick, RefreshSnapsUpToNextAvailable) {
 
   p = pick(vdd_modes(), 2560, 1440, 20.0);
   EXPECT_EQ(p.hz, 60u);
+}
+
+TEST(DisplayModePick, RefreshPrefersSmallestIntegerMultiple) {
+  // 45 → 90（不是 60）；小數要求 71.93 → 144（差 1 Hz 內算整數倍）
+  EXPECT_EQ(pick(vdd_modes(), 1920, 1080, 45.0).hz, 90u);
+  EXPECT_EQ(pick(vdd_modes(), 1920, 1080, 71.93).hz, 144u);
+  // 沒有整數倍時照舊取 ≥ 要求值的最小者：50 → 60
+  EXPECT_EQ(pick(vdd_modes(), 1920, 1080, 50.0).hz, 60u);
+  // 1280x800 只有 60 與 120：要求 40 → 120（3 倍）比 60（1.5 倍）好
+  EXPECT_EQ(pick(vdd_modes(), 1280, 800, 40.0).hz, 120u);
 }
 
 TEST(DisplayModePick, RefreshAboveTableTakesHighest) {

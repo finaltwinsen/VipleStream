@@ -3122,7 +3122,14 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 [VIPLE-REFRESH] interpolation output <fps> fps (host <fps>): present period <ns>ns; display now <Hz> Hz, panel max <Hz> Hz
 [VIPLE-REFRESH] streaming: display <Hz> Hz, interpolation output <fps> fps, measured <fps> fps          ← 每 300 張一次
 [VIPLE-REFRESH] display runs at <Hz> Hz, below the <fps> fps interpolation output: …                    ← 只印一次的警告
+[VIPLE-REFRESH] watching display rate: host <fps> fps, output <fps> fps                                ← §DISP-RATE-WATCH，開場一次
+[VIPLE-REFRESH] display runs at <Hz> Hz for 20 s: host <舊> -> <新> fps, output <fps> fps               ← 串流中螢幕比輸出慢（或回升），請主機改幀率
+[VIPLE-REFRESH] interpolation output now <fps> fps (host <fps>): present period <ns>ns                  ← 補幀節拍跟著改
+[VIPLE-REFRESH] an earlier stream saw this display held at <Hz> Hz (panel <Hz> Hz): using <Hz> Hz instead of <Hz>   ← 開場套用上次記下的上限
 ```
+§DISP-RATE-WATCH（2.1.29 起）：每 10 秒讀一次螢幕實際更新率，連續兩次低於輸出 90% 就請主機改成螢幕跟得上的幀率（補幀時是一半），
+並記在本機（依面板實體更新率分開），下一場開場就照這個值算；之後看到回升（≥ 原輸出 95%、連續兩次）就恢復並清掉。一場最多改 6 次。
+外接螢幕、VR 模擬、刻意選了比螢幕快的幀率（不補幀）不套。
 - 起因：Android 15 起系統對遊戲類 app 預設限 60 fps，串流畫面出現之前 `Display.getRefreshRate()` 在 90 Hz 面板讀到 45
   （120 Hz 讀到 60）。舊版拿這個值當上限，開補幀再砍半，只向主機要 22 fps；不開補幀時這個值也會送給主機當擷取節拍。
 - `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
@@ -3991,3 +3998,6 @@ client：
 - host（Linux）`[VIPLE-FRUC-SRV] server motion field … readback=cached|uncached`、`server 10s` 行尾 `pack_ms= lead_ms= readback=`（§FLAT-MV-READBACK-CACHED，2.1.29 起）：向量讀回放在可快取的系統記憶體（uncached＝沒挑到，退回舊做法）；pack_ms＝`take()` 扣掉等 GPU 的時間，lead_ms＝submit 到 `take()` 的間隔（GPU 能和轉換、編碼並行的時間）。shader 的 §FLAT-MV-DEDUP／§FLAT-MV-BOX／§FLAT-MV-GATHER 只減少重複取樣，輸出逐位元不變，沒有新 log。
 - host `[VIPLE-VR-MV-TX] packet size N is below the 1200 B motion vector packets, but the client declares room for them (vrCaps 0x200): sending them this session`（§MV-PKT-1024，2.1.29 起）：封包小於 1200 B 的 VR 場次，client 宣告收得下就照送向量；沒宣告維持 `… not sending them this session`。平面場次每 30 秒 `[VIPLE-FRUC-SRV] 30s tx: packetSize= frames= withVectors= avgVectorBytes= avgDataPackets= avgExtraPackets=`（帶向量的那幾張平均切幾片、向量多切幾片，不含 FEC）。
 - host `[VIPLE-ABR] linux: pinned HEVC level_idc=… tier=main|high for mid-stream reconfigure (WxH@fps, N kbps, level allows M kbps)`（§SF-PARAMSETS-AVC，2.1.29 起）：Linux 的 FFmpeg `*_nvenc` 每次改碼率都 reset＋IDR，開編碼器前照整場最高碼率明確給 level（HEVC／AV1 加 tier，AV1 印 `seq_level_idx=`），整場參數集不再隨降碼改變。`level not pinned for …`＝超出規格表交回自動；`… failed to open with an explicit level/tier …; retrying with automatic level`＝驅動不接受，改自動再開。啟動探測時每個格式也各印一行，判讀看場次開始那一行。
+- host `[VIPLE-RES] dd refresh snap: … setting display to <Hz>Hz`（§FRUC-HZ-MULT，2.1.29 起）：要求的更新率不在模式表時先挑整數倍（72 → 144、36 → 144 以外的最小倍數），沒有整數倍才取 ≥ 要求值的最小者。以前 72 會挑到 90，擷取節拍不均、補幀跳格。
+- Android `[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S)`／`perf overlay visible=0|1 reason=start|pip-enter|pip-leave|toggle …`／`S pressed without full Ctrl+Alt+Shift`／`focus=… clearing modifierFlags=…`（§STATS-TOGGLE，2.1.29 起）：Android 原本沒有這組快捷鍵，2.1.29 起跟桌面版一樣按下就切換效能浮層。
+- Android `[VIPLE-ASPECT] layout|surfaceChanged stretch= stream= view= window= panel= multiWindow= fruc=`、`[VIPLE-ASPECT] surface WxH`、`[VIPLE-ASPECT] FRUC output surface …`（§ASPECT-1610，2.1.29 起）：串流畫面的版面尺寸，用來判斷勾了延展仍有黑邊的原因。

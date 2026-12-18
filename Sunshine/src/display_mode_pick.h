@@ -33,7 +33,11 @@ namespace display_mode_pick {
     unsigned int hz = 0;  ///< 0＝沒有要求更新率（requested_hz <= 0），呼叫端不要改更新率
   };
 
-  /// 更新率：差不到 1 Hz 的算符合（59.94 對 60）；否則 ≥ 要求值的最小者；都比要求低就取最高。
+  /// 更新率：差不到 1 Hz 的算符合（59.94 對 60）；否則先取要求值整數倍（差 1 Hz 內）中最小的，
+  /// 再來才是 ≥ 要求值的最小者；都比要求低就取最高。
+  /// §FRUC-HZ-MULT（12-18）：補幀把 144 減半成 72 時，VDD 沒有 72 Hz，原本挑到 90 Hz；
+  /// 90 Hz 的桌面抓 72 fps 每 4 張就重複一張，擷取節拍本身不均，client 補出來的畫面就跳格。
+  /// 整數倍（144 Hz）時每張擷取都對到一次桌面更新。
   /// @return 0＝rates 是空的或沒有要求更新率；exact 回報表裡有沒有符合的。
   inline unsigned int pick_refresh(const std::vector<unsigned int> &rates, double requested_hz, bool &exact) {
     exact = false;
@@ -41,6 +45,7 @@ namespace display_mode_pick {
       return 0;
     }
     unsigned int best_ge = 0;
+    unsigned int best_mult = 0;
     unsigned int highest = 0;
     unsigned int nearest = 0;
     for (const auto r : rates) {
@@ -53,12 +58,19 @@ namespace display_mode_pick {
       if (static_cast<double>(r) >= requested_hz && (best_ge == 0 || r < best_ge)) {
         best_ge = r;
       }
+      const double k = std::round(static_cast<double>(r) / requested_hz);
+      if (k >= 2.0 && std::abs(static_cast<double>(r) - k * requested_hz) < 1.0 && (best_mult == 0 || r < best_mult)) {
+        best_mult = r;
+      }
       if (r > highest) {
         highest = r;
       }
     }
     if (exact) {
       return nearest;
+    }
+    if (best_mult) {
+      return best_mult;
     }
     return best_ge ? best_ge : highest;
   }

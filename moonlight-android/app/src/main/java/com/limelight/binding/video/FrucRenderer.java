@@ -41,6 +41,9 @@ public class FrucRenderer implements IFrucBackend {
     private EGLDisplay eglDisplay;
     private EGLContext eglContext;
     private EGLSurface eglSurface;
+    // §ASPECT-1610：blitToScreen 每幀查顯示 Surface 尺寸用（避免每幀配置陣列）；尺寸變了才印一行 log
+    private final int[] eglSizeQuery = new int[2];
+    private int lastBlitW = -1, lastBlitH = -1;
 
     // Input from MediaCodec
     private int oesTextureId;
@@ -155,10 +158,10 @@ public class FrucRenderer implements IFrucBackend {
     // The spike question is whether feeding the compositor explicit per-buffer
     // presentation times lets it schedule the dual swap without dropping the
     // interpolated frame, OR at least reduces the V-sync block penalty.
-    private long vsyncPeriodNs = 11_111_111L;  // 1e9 / 90
+    private volatile long vsyncPeriodNs = 11_111_111L;  // 1e9 / 90（§DISP-RATE-WATCH：串流中可能被別的執行緒改）
 
     // §FRUC-RATE：向主機要的幀率（輸出是它的兩倍）。0＝不知道，節拍沿用面板最高更新率。
-    private int sourceFps = 0;
+    private volatile int sourceFps = 0;
     // §FRUC-RATE：每 300 張印一次串流中的實際更新率；低於輸出時多印一行警告（只印一次）。
     private android.view.Display display;
     private boolean slowDisplayLogged = false;
@@ -194,6 +197,19 @@ public class FrucRenderer implements IFrucBackend {
 
     /** §FRUC-RATE：主機的出幀率，要在 initialize() 之前設。 */
     public void setSourceFrameRate(int fps) { this.sourceFps = Math.max(0, fps); }
+
+    /** §DISP-RATE-WATCH：串流中主機幀率改了，補幀輸出的節拍跟著改（輸出＝主機幀率×2）。 */
+    @Override
+    public void onSourceFrameRateChanged(int fps) {
+        if (fps <= 0) {
+            return;
+        }
+        this.sourceFps = fps;
+        this.vsyncPeriodNs = 1_000_000_000L / (2L * fps);
+        this.slowDisplayLogged = false;
+        Log.i(TAG, "[VIPLE-REFRESH] interpolation output now " + (2 * fps) + " fps (host " + fps
+                + "): present period " + vsyncPeriodNs + "ns");
+    }
 
     /**
      * §I.A1 spike: derive the per-vsync period from the Context's default
@@ -1154,7 +1170,25 @@ public class FrucRenderer implements IFrucBackend {
 
     private void blitToScreen(int texId) {
         GLES31.glBindFramebuffer(GLES31.GL_FRAMEBUFFER, 0);
-        GLES31.glViewport(0, 0, width, height);
+        // §ASPECT-1610：輸出 viewport 要用顯示 Surface 的實際尺寸，不是影片尺寸。延展時 Surface 固定成串流尺寸，
+        // 兩者相同；沒勾延展時 Surface 跟 view 一樣大（例：3200x2000），用影片尺寸只會畫在左下角一塊，其餘是舊內容。
+        // Vulkan 後端本來就用 swapchainExtent（vk_backend.c），這裡跟它對齊。
+        int outW = width;
+        int outH = height;
+        if (eglDisplay != null && eglSurface != null) {
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_WIDTH, eglSizeQuery, 0);
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_HEIGHT, eglSizeQuery, 1);
+            if (eglSizeQuery[0] > 0 && eglSizeQuery[1] > 0) {
+                outW = eglSizeQuery[0];
+                outH = eglSizeQuery[1];
+            }
+        }
+        if (outW != lastBlitW || outH != lastBlitH) {
+            lastBlitW = outW;
+            lastBlitH = outH;
+            Log.i(TAG, "[VIPLE-ASPECT] FRUC output surface " + outW + "x" + outH + " (video " + width + "x" + height + ")");
+        }
+        GLES31.glViewport(0, 0, outW, outH);
 
         GLES31.glUseProgram(blitProgram);
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
