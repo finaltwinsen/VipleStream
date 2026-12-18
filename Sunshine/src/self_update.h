@@ -233,6 +233,51 @@ namespace self_update {
     return previous_url;
   }
 
+  /// §UPDATE-SUMS（2.1.29）：GitHub API 不能用時（未登入每個對外 IP 每小時 60 次，VPN 共用 IP 常被用光而回 403）
+  /// 的 digest 來源。每個 release 附 VipleStream-X.Y.Z-SHA256SUMS.txt（sha256sum 格式），走 github.com 的下載網址，不吃 API 配額。
+  inline std::string sha256_sums_name(const std::string &version) {
+    return "VipleStream-" + version + "-SHA256SUMS.txt";
+  }
+
+  struct sum_entry_t {
+    std::string name;
+    std::string sha256;  ///< 小寫十六進位
+  };
+
+  /// 解析「<64 個小寫十六進位>  <檔名>」（檔名前可有 '*'）。只收 VipleStream- 開頭、只含 [A-Za-z0-9._+-]、不含 ".." 的檔名；
+  /// 不合格式的行略過；同一個檔名出現兩次整份不收（回空）。
+  inline std::vector<sum_entry_t> parse_sha256_sums(const std::string &text) {
+    std::vector<sum_entry_t> out;
+    if (text.size() > 64 * 1024) return {};
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+      std::size_t eol = text.find('\n', pos);
+      if (eol == std::string::npos) eol = text.size();
+      std::string line = text.substr(pos, eol - pos);
+      pos = eol + 1;
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.size() < 64 + 2 + 12) continue;
+      const std::string hex = line.substr(0, 64);
+      if (hex.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+      if (line[64] != ' ' || (line[65] != ' ' && line[65] != '*')) continue;
+      const std::string name = line.substr(66);
+      if (name.rfind("VipleStream-", 0) != 0 || name.find("..") != std::string::npos) continue;
+      bool ok = true;
+      for (unsigned char c : name) {
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '+' || c == '-')) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      for (const auto &e : out) {
+        if (e.name == name) return {};
+      }
+      out.push_back({name, hex});
+    }
+    return out;
+  }
+
   /// 從本機發行套件檔名解析版號（支援 `-windows-x64.zip`、舊名 `.zip`、`-linux-x64.deb`、`-linux-x64.tar.zst`）。
   /// 檔名格式或版號不合法回傳空字串。
   /// §RELEASE-NAMES：這裡的舊名要留著。它只給 `--self-update <本機檔案>` 用，檔案是下指令的人自己準備的；退回 2.0.417

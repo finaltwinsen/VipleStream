@@ -247,6 +247,7 @@ void Updater::startUpdate(const QString& version)
 
     m_Version       = version;
     m_Cancelled     = false;
+    m_ApiError.clear();
     m_DownloadWriteFailed = false;
     m_BytesReceived = 0;
     m_BytesTotal    = 0;
@@ -421,6 +422,10 @@ void Updater::handleAssetListFinished()
         return;
     }
     if (reply->error() != QNetworkReply::NoError) {
+        // §UPDATE-SUMS：403／429（共用 IP 的 API 配額用光）或 API 本身出問題時，改用 release 附的校驗檔
+        if (!devUpdateActive() && startSumsFallback(httpStatus, reply->errorString())) {
+            return;
+        }
         fail(tr("Failed to query release info: %1").arg(reply->errorString()));
         return;
     }
@@ -436,9 +441,66 @@ void Updater::handleAssetListFinished()
         fail(tr("Release JSON malformed: %1").arg(pe.errorString()));
         return;
     }
+    processRelease(doc.object());
+}
 
+bool Updater::startSumsFallback(int httpStatus, const QString& apiError)
+{
+    // 版號來自不吃配額的 HEAD 通道；不是純版號就不猜網址
+    if (!UpdateAssetRules::isPlainVersion(m_Version)) {
+        return false;
+    }
+    m_ApiError = apiError;
+    const QString sumsName = UpdateAssetRules::sha256SumsName(m_Version);
+    qWarning() << "[VIPLE-UPDATE] release API failed (HTTP" << httpStatus << ")" << apiError
+               << "- trying" << sumsName;
+
+    QNetworkRequest request(QUrl(UpdateAssetRules::releaseDownloadUrl(m_Version, sumsName)));
+    request.setRawHeader("User-Agent", "VipleStream-Qt-Updater/1.0");
+    request.setTransferTimeout(15000);
+    m_CurrentReply = m_Nam->get(request);
+    connect(m_CurrentReply, &QNetworkReply::readyRead, this, [this]() {
+        auto* reply = qobject_cast<QNetworkReply*>(sender());
+        if (reply && reply->bytesAvailable() > (64 * 1024)) {
+            reply->abort();
+        }
+    });
+    connect(m_CurrentReply, &QNetworkReply::finished,
+            this, &Updater::handleSumsFinished);
+    return true;
+}
+
+void Updater::handleSumsFinished()
+{
+    QNetworkReply* reply = m_CurrentReply;
+    m_CurrentReply = nullptr;
+    reply->deleteLater();
+
+    if (m_Cancelled) {
+        fail(tr("Update cancelled."));
+        return;
+    }
+    if (reply->error() != QNetworkReply::NoError) {
+        qWarning() << "[VIPLE-UPDATE]" << UpdateAssetRules::sha256SumsName(m_Version)
+                   << "failed:" << reply->errorString();
+        fail(tr("Failed to query release info: %1").arg(m_ApiError));
+        return;
+    }
+    const QJsonObject release = UpdateAssetRules::releaseFromSha256Sums(m_Version, reply->readAll());
+    if (release.isEmpty()) {
+        qWarning() << "[VIPLE-UPDATE]" << UpdateAssetRules::sha256SumsName(m_Version) << "has no usable lines";
+        fail(tr("Failed to query release info: %1").arg(m_ApiError));
+        return;
+    }
+    qDebug() << "[VIPLE-UPDATE] using" << UpdateAssetRules::sha256SumsName(m_Version)
+             << "instead of the release API";
+    processRelease(release);
+}
+
+void Updater::processRelease(const QJsonObject& release)
+{
     using UpdateAssetRules::PlanResult;
-    const UpdateAssetRules::ReleasePlan plan = selectAssetForPlatform(doc.object());
+    const UpdateAssetRules::ReleasePlan plan = selectAssetForPlatform(release);
 
     // §F9：實際要裝的版號以這次抓到的 release 為準。和 UI 傳進來的不同時
     // （常駐期間又發了新版、API 快取落後等）記一行；tag 有效且比目前新時改用

@@ -384,6 +384,10 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 7. Server `.deb` 的 cpack 可以繼續產出沒有版號的 `VipleStream-Server.deb`。上 release 前改名的那一步繼續用 `VipleStream-Server-X.Y.Z-linux-x64.deb`。Linux 四個檔名不變。
 8. `scripts/release/update_e2e.sh` 的 `pre` 必備檔檢查：2.1.12 以前看五個正規名（Server／Client zip、Android apk、`.run`、安裝腳本）；2.1.12 起再加 Quest APK（共六個），更舊的版本沒有 Quest 這一件也不會判失敗。挑檔的部分不改（本機舊的 `release\` 可能只有舊名）：它挑這一版的 Server zip、`scripts/deploy_server_to_host.ps1` 與 `scripts/deploy_server_local_elevated.ps1` 挑 Server zip，都是先正規名、沒有才舊名；它挑上一版的 Client zip 是先舊名再正規名，兩個都試，結果一樣。
 9. 自我更新挑檔（client `updateassetrules.h`、server `self_update.h`、Android `ReleaseAssetNames`、頭盔 `install-steamframe.sh`）2.1.28 起只認正規名（見上面）。
+10. 校驗檔 `VipleStream-X.Y.Z-SHA256SUMS.txt`（2.1.29 起，§UPDATE-SUMS）：`scripts/release/make_sha256sums.py X.Y.Z` 在全部檔案進 `release/` 之後產生，sha256sum 格式、檔名排序，跟其他檔一起上傳。
+    桌面 client、server、Android 的更新程式平常從 GitHub API 拿檔案清單與 sha256；API 不能用時（未登入每個對外 IP 每小時 60 次，VPN 共用 IP 常被別人用光而回 403），
+    改從 `https://github.com/finaltwinsen/VipleStream/releases/download/vX.Y.Z/` 下載這個檔（不吃 API 配額），用同一套選檔規則與 sha256 核對。版號來自同樣不吃配額的 HEAD 通道。
+    2.1.28 以前的程式沒有這條備援，遇到 403 只能等配額恢復或手動安裝。
 
 `build_*.cmd`、`build-tools/`、頂層 `scripts/` 不入 git。進 git 的是頭盔腳本、更新程式與這份文件。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。
 

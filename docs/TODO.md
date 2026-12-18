@@ -174,6 +174,10 @@
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
   `docs/third_party/patches/sunshine-simple-web-server.patch` 已從上游 546895a 重新產生（含 `set_timeout`），套回上游與目前檔案逐位元一致。
+- [ ] **GitHub API 回 403 也能自動更新（§UPDATE-SUMS，2.1.29）**：使用者在外部 Windows 電腦用 2.1.16 更新失敗（`releases/latest` 403：VPN 共用 IP 的 API 配額被用光）。
+  release 改附 `VipleStream-X.Y.Z-SHA256SUMS.txt`；桌面 client、server、Android 的 API 失敗時改下載它，用同一套選檔規則與 sha256 核對（Android 另照驗 APK 簽章；大小未知時套 512 MB 上限）。
+  純邏輯測試：client 271 項、Android 16 項、server `ServerSha256Sums`。發佈腳本 `scripts/release/make_sha256sums.py`，閘門 pre 核對與 `release/` 一致、post 核對與 API digest 一致。
+  剩：下一次發佈後在 API 被擋的環境實際更新一次（三端）；舊版（2.1.28 以前）沒有這條備援。Quest（Qt for Android）走同一份 updater.cpp。
 - [ ] **relay 斷線不再讓 Linux server 被 SIGPIPE 結束（§RELAY-SIGPIPE，2.1.29）**：TLS 的 SSL_* 呼叫期間擋下該執行緒的 SIGPIPE、`relay.cpp` 直接寫 TCP 的三處帶 `MSG_NOSIGNAL`。
   合併後在 CachyOS 容器跑完整 Sunshine 單元測試才發現（`RelayTls.PlainTcpPeerFailsHandshake` 讓整個測試程式結束）；同一輪也修了 Linux 測試連不起來（`vr_mv_pair.cpp`）、
   RelayTls 測試互相干擾、Windows 路徑語意的測試在 Linux 改成略過、設定一致性（補文件、豁免清單、VR 分頁順序）。現在 2342 過，只剩容器沒有顯示裝置的軟體編碼器那項。

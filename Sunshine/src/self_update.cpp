@@ -1777,12 +1777,65 @@ catch {
     return std::nullopt;
   }
 
+  namespace {
+    // §UPDATE-SUMS：抓 release 附的 SHA256SUMS（github.com 下載網址會轉到 GitHub 的檔案主機，只許 https）
+    std::optional<std::string> fetch_sha256_sums(const std::string &version, std::string *error) {
+      const std::string url = server_asset_download_url(version, sha256_sums_name(version));
+      CURL *curl = curl_easy_init();  // NOSONAR
+      if (!curl) {
+        if (error) *error = "curl init failed";
+        return std::nullopt;
+      }
+      std::string body;
+      curl_common(curl);
+      curl_apply_protocols(curl, url);
+      curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+      curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+      curl_easy_setopt(curl, CURLOPT_MAXFILESIZE, 64L * 1024L);
+      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_string);
+      curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+      const CURLcode rc = curl_easy_perform(curl);
+      long code = 0;
+      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+      const std::string err = curl_error_text(rc, code);
+      curl_easy_cleanup(curl);
+      if (rc != CURLE_OK || code != 200 || body.size() > 64 * 1024) {
+        if (error) *error = sha256_sums_name(version) + ": " + err;
+        return std::nullopt;
+      }
+      return body;
+    }
+  }  // namespace
+
   bool fetch_asset_details(release_info &rel, std::string *error) {
     long code = 0;
-    auto j = api_get_json(std::string(kApiBase) + "/tags/v" + rel.version, error, &code);
-    if (!j) return false;
-    remember_notes(rel.version, *j);  // §UPDATE-NOTES-TRAY：同一份 JSON 帶著內文
-    return apply_asset_fields(rel, *j, error);
+    std::string api_err;
+    if (auto j = api_get_json(std::string(kApiBase) + "/tags/v" + rel.version, &api_err, &code)) {
+      remember_notes(rel.version, *j);  // §UPDATE-NOTES-TRAY：同一份 JSON 帶著內文
+      return apply_asset_fields(rel, *j, error);
+    }
+    // §UPDATE-SUMS：API 不能用（多半是 403／429 配額用光）時改用 release 附的校驗檔。下載網址仍由檔名組成、
+    // 一樣要求 sha256；校驗檔裡沒有的檔不會被選到
+    BOOST_LOG(warning) << "[VIPLE-UPDATE] " << api_err << " - trying " << sha256_sums_name(rel.version);
+    std::string sums_err;
+    const auto text = fetch_sha256_sums(rel.version, &sums_err);
+    const auto entries = text ? parse_sha256_sums(*text) : std::vector<sum_entry_t> {};
+    if (entries.empty()) {
+      if (sums_err.empty()) sums_err = sha256_sums_name(rel.version) + ": no usable lines";
+      BOOST_LOG(warning) << "[VIPLE-UPDATE] " << sums_err;
+      if (error) *error = api_err + "; " + sums_err;
+      return false;
+    }
+    nlohmann::json release = {{"tag_name", "v" + rel.version}, {"assets", nlohmann::json::array()}};
+    for (const auto &e : entries) {
+      release["assets"].push_back({{"name", e.name},
+                                   {"browser_download_url", server_asset_download_url(rel.version, e.name)},
+                                   {"digest", "sha256:" + e.sha256}});
+    }
+    BOOST_LOG(info) << "[VIPLE-UPDATE] using " << sha256_sums_name(rel.version) << " instead of the release API";
+    return apply_asset_fields(rel, release, error);
   }
 
   std::string sha256_file(const std::filesystem::path &file) {

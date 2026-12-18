@@ -48,6 +48,25 @@ public class ReleaseAssetNamesTest {
         evilThenOld.add(legacy);
         check("evil then old", ReleaseAssetNames.chooseApk(ver, evilThenOld) == null);
 
+        // §UPDATE-SUMS
+        final String a = new String(new char[64]).replace('\0', 'a');
+        final String bb = new String(new char[64]).replace('\0', 'b');
+        check("sums name", "VipleStream-2.1.30-SHA256SUMS.txt".equals(ReleaseAssetNames.sha256SumsName("2.1.30")));
+        final List<ReleaseAssetNames.SumEntry> sums = ReleaseAssetNames.parseSha256Sums(
+                a + "  VipleStream-Android-2.1.30-android-arm.apk\r\n"
+                + bb + " *VipleStream-Client-2.1.30-windows-x64.zip\n"
+                + "garbage\n"
+                + a + "  ../evil.apk\n"
+                + a + "  VipleStream-x/../y.apk\n"
+                + new String(new char[64]).replace('\0', 'A') + "  VipleStream-Upper.apk\n");
+        check("sums parse count", sums.size() == 2);
+        check("sums parse apk", sums.size() == 2 && sums.get(0).name.equals("VipleStream-Android-2.1.30-android-arm.apk")
+                && sums.get(0).sha256.equals(a));
+        check("sums parse star", sums.size() == 2 && sums.get(1).sha256.equals(bb));
+        check("sums duplicate", ReleaseAssetNames.parseSha256Sums(
+                a + "  VipleStream-A.apk\n" + bb + "  VipleStream-A.apk\n").isEmpty());
+        check("sums null", ReleaseAssetNames.parseSha256Sums(null).isEmpty());
+
         if (failures != 0) {
             System.out.println("FAIL " + failures + "/" + checks);
             System.exit(1);

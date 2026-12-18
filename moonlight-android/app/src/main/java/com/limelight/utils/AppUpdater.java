@@ -40,6 +40,7 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -442,6 +443,49 @@ public class AppUpdater {
     }
 
     /**
+     * §UPDATE-SUMS：抓 release 附的 SHA256SUMS，組成跟 API 一樣形狀的 assets（沒有 size）。失敗回 null。
+     * 下載網址由檔名組成，只指向本 repo 的 release。
+     */
+    private static JSONArray fetchAssetsFromSha256Sums(String version) {
+        HttpURLConnection conn = null;
+        try {
+            final String base = "https://github.com/finaltwinsen/VipleStream/releases/download/v" + version + "/";
+            conn = (HttpURLConnection) new URL(base + ReleaseAssetNames.sha256SumsName(version)).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(15000);
+            conn.setInstanceFollowRedirects(true);  // github.com → GitHub 的檔案主機，同為 https
+            conn.setRequestProperty("User-Agent", "VipleStream-Android/" + BuildConfig.VERSION_NAME);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                Log.w(TAG, LOG_PREFIX + ReleaseAssetNames.sha256SumsName(version) + " returned HTTP " + conn.getResponseCode());
+                return null;
+            }
+            final List<ReleaseAssetNames.SumEntry> entries =
+                    ReleaseAssetNames.parseSha256Sums(readStreamToString(conn.getInputStream()));
+            if (entries.isEmpty()) {
+                Log.w(TAG, LOG_PREFIX + ReleaseAssetNames.sha256SumsName(version) + " has no usable lines");
+                return null;
+            }
+            final JSONArray assets = new JSONArray();
+            for (ReleaseAssetNames.SumEntry e : entries) {
+                final JSONObject a = new JSONObject();
+                a.put("name", e.name);
+                a.put("browser_download_url", base + e.name);
+                a.put("digest", "sha256:" + e.sha256);
+                assets.put(a);
+            }
+            return assets;
+        } catch (Exception e) {
+            Log.w(TAG, LOG_PREFIX + "SHA256SUMS fallback failed: " + e.getMessage());
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    /**
      * 發送 GET 請求至 Releases API（或 dev_update_url/releases/latest）取得 tag_name
      */
     private static String fetchLatestReleaseTagGet(String apiUrl) {
@@ -753,14 +797,25 @@ public class AppUpdater {
             apiConn.setRequestProperty("User-Agent", "VipleStream-Android/" + BuildConfig.VERSION_NAME);
             apiConn.setRequestProperty("Accept", "application/vnd.github.v3+json");
 
-            if (apiConn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                callback.onFailure("Release API returned HTTP " + apiConn.getResponseCode());
-                return;
+            JSONArray assets;
+            boolean fromSums = false;
+            final int apiCode = apiConn.getResponseCode();
+            if (apiCode != HttpURLConnection.HTTP_OK) {
+                // §UPDATE-SUMS：403／429（共用 IP 的 API 配額用光）或 API 本身出問題時，改用 release 附的校驗檔。
+                // 檔案大小未知：下載時套 MAX_DEV_APK_BYTES 上限，sha256 與 APK 簽章照驗。
+                assets = isDevOverride ? null : fetchAssetsFromSha256Sums(remoteVersion);
+                if (assets == null) {
+                    callback.onFailure("Release API returned HTTP " + apiCode);
+                    return;
+                }
+                fromSums = true;
+                Log.w(TAG, LOG_PREFIX + "Release API returned HTTP " + apiCode + "; using "
+                        + ReleaseAssetNames.sha256SumsName(remoteVersion));
+            } else {
+                String jsonStr = readStreamToString(apiConn.getInputStream());
+                JSONObject releaseObj = new JSONObject(jsonStr);
+                assets = releaseObj.optJSONArray("assets");
             }
-
-            String jsonStr = readStreamToString(apiConn.getInputStream());
-            JSONObject releaseObj = new JSONObject(jsonStr);
-            JSONArray assets = releaseObj.optJSONArray("assets");
 
             if (assets == null) {
                 callback.onFailure("No assets array in release metadata");
@@ -796,7 +851,7 @@ public class AppUpdater {
             }
 
             // §SECURITY：預設拒絕（Fail Closed）原則，若缺少資產或缺少有效 64 字元 sha256 digest 則拒絕更新
-            if (downloadUrl == null || (!isDevOverride && expectedSize <= 0)
+            if (downloadUrl == null || (!isDevOverride && !fromSums && expectedSize <= 0)
                     || digest == null || !digest.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
                 final String reported = targetAssetName != null
                         ? targetAssetName

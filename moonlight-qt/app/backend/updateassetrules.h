@@ -525,4 +525,69 @@ inline QString describe(const Platform& p)
              p.emulated ? QStringLiteral(", emulated") : QString());
 }
 
+// ============================================================
+// §UPDATE-SUMS（2.1.29）：GitHub API 不能用時（未登入的查詢每個對外 IP 每小時 60 次；VPN 共用 IP 時常常被別人
+// 用光而回 403）的備援。每個 release 附一個 VipleStream-X.Y.Z-SHA256SUMS.txt（sha256sum 格式：
+// 「<64 個小寫十六進位>  <檔名>」，檔名前可有 '*'）。它走 github.com 的下載網址，不吃 API 配額。
+// 版號來自不吃配額的 HEAD 通道（AutoUpdateChecker）。把它轉成跟 API 一樣形狀的 release JSON，
+// 選檔規則（planRelease）與網址檢查、sha256 核對完全沿用；校驗檔裡沒有的檔不會被選到。
+// ============================================================
+
+inline bool isPlainVersion(const QString& v)
+{
+    static const QRegularExpression re(QStringLiteral("^\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}$"));
+    return re.match(v).hasMatch();
+}
+
+inline QString sha256SumsName(const QString& version)
+{
+    return QStringLiteral("VipleStream-%1-SHA256SUMS.txt").arg(version);
+}
+
+inline QString releaseDownloadUrl(const QString& version, const QString& assetName)
+{
+    return QStringLiteral("https://github.com/finaltwinsen/VipleStream/releases/download/v%1/%2").arg(version, assetName);
+}
+
+// sums 解析不出任何一行就回空物件（呼叫端當成失敗）。檔名只收 VipleStream- 開頭、不含路徑的名字；
+// 同一個檔名出現兩次（內容不一致）整份不收。
+inline QJsonObject releaseFromSha256Sums(const QString& version, const QByteArray& sums)
+{
+    if (!isPlainVersion(version) || sums.size() > 64 * 1024) {
+        return {};
+    }
+    static const QRegularExpression line(QStringLiteral("^([0-9a-f]{64}) [ *](VipleStream-[A-Za-z0-9._+-]+)$"));
+    QJsonArray assets;
+    QStringList seen;
+    for (QByteArray raw : sums.split('\n')) {
+        if (raw.endsWith('\r')) {
+            raw.chop(1);
+        }
+        if (raw.trimmed().isEmpty()) {
+            continue;
+        }
+        const auto m = line.match(QString::fromLatin1(raw));
+        if (!m.hasMatch() || m.captured(2).contains(QLatin1String(".."))) {
+            continue;
+        }
+        const QString name = m.captured(2);
+        if (seen.contains(name)) {
+            return {};
+        }
+        seen.append(name);
+        QJsonObject a;
+        a.insert(QStringLiteral("name"), name);
+        a.insert(QStringLiteral("browser_download_url"), releaseDownloadUrl(version, name));
+        a.insert(QStringLiteral("digest"), QStringLiteral("sha256:") + m.captured(1));
+        assets.append(a);
+    }
+    if (assets.isEmpty()) {
+        return {};
+    }
+    QJsonObject release;
+    release.insert(QStringLiteral("tag_name"), QStringLiteral("v") + version);
+    release.insert(QStringLiteral("assets"), assets);
+    return release;
+}
+
 } // namespace UpdateAssetRules

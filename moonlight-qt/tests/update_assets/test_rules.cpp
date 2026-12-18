@@ -324,6 +324,46 @@ int main()
         CHECK(shouldDeleteStaleDownload("unknown.bin", day + 1, cur));
     }
 
+    // §UPDATE-SUMS：API 不能用時由 release 附的 SHA256SUMS 組出 release JSON，再走同一套選檔規則
+    {
+        const QString h1(64, QLatin1Char('a'));
+        const QString h2(64, QLatin1Char('b'));
+        const QByteArray sums = (h1 + QStringLiteral("  VipleStream-Client-2.1.30-windows-x64.zip\r\n")
+                               + h2 + QStringLiteral(" *VipleStream-Client-2.1.30-linux-x64.AppImage\n")
+                               + QStringLiteral("garbage line\n")
+                               + h1 + QStringLiteral("  ../evil.zip\n")
+                               + h2 + QStringLiteral("  VipleStream-Client-2.1.30-debug.zip\n")).toLatin1();
+        beginCase("sums: names and urls");
+        CHECK(sha256SumsName(QStringLiteral("2.1.30")) == "VipleStream-2.1.30-SHA256SUMS.txt");
+        CHECK(releaseDownloadUrl(QStringLiteral("2.1.30"), QStringLiteral("a.zip"))
+              == "https://github.com/finaltwinsen/VipleStream/releases/download/v2.1.30/a.zip");
+        beginCase("sums: parse");
+        const QJsonObject rel = releaseFromSha256Sums(QStringLiteral("2.1.30"), sums);
+        CHECK(rel.value(QLatin1String("tag_name")).toString() == "v2.1.30");
+        CHECK(rel.value(QLatin1String("assets")).toArray().size() == 3);
+        beginCase("sums: windows plan");
+        const ReleasePlan wp = planRelease(rel, win, QStringLiteral("2.1.16"));
+        CHECK(wp.result == PlanResult::Ok);
+        CHECK(wp.assetName == "VipleStream-Client-2.1.30-windows-x64.zip");
+        CHECK(wp.assetSha256 == h1);
+        CHECK(wp.assetUrl == "https://github.com/finaltwinsen/VipleStream/releases/download/v2.1.30/VipleStream-Client-2.1.30-windows-x64.zip");
+        CHECK(wp.action == AssetAction::AutoInstall);
+        beginCase("sums: appimage plan");
+        const ReleasePlan ap = planRelease(rel, app, QStringLiteral("2.1.16"));
+        CHECK(ap.result == PlanResult::Ok);
+        CHECK(ap.assetSha256 == h2);
+        beginCase("sums: rejects");
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1"), sums).isEmpty());
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1.30/../x"), sums).isEmpty());
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1.30"), QByteArray("nothing here\n")).isEmpty());
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1.30"), (h1 + QStringLiteral("  VipleStream-A.zip\n") + h2
+                                     + QStringLiteral("  VipleStream-A.zip\n")).toLatin1()).isEmpty());
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1.30"), QByteArray(70 * 1024, 'x')).isEmpty());
+        // 大寫十六進位不收（GitHub 的 digest 與 sha256sum 都是小寫）
+        CHECK(releaseFromSha256Sums(QStringLiteral("2.1.30"), (QString(64, QLatin1Char('A'))
+                                     + QStringLiteral("  VipleStream-A.zip\n")).toLatin1()).isEmpty());
+    }
+
     std::printf("update asset rules: %d checks, %d failure(s)\n", g_Checks, g_Failures);
     std::fflush(stdout);
     std::quick_exit(g_Failures == 0 ? 0 : 1);

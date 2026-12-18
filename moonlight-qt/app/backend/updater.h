@@ -84,6 +84,7 @@ signals:
 
 private slots:
     void handleAssetListFinished();
+    void handleSumsFinished();
     void handleDownloadProgress(qint64 bytesReceived, qint64 bytesTotal);
     void handleDownloadFinished();
     void handleNotesFinished();
@@ -94,6 +95,10 @@ private:
     // §F9：把 /releases/latest 的 JSON 交給 UpdateAssetRules::planRelease 決策
     // （版號取自 JSON 的 tag_name），並記 [VIPLE-UPDATE] log
     UpdateAssetRules::ReleasePlan selectAssetForPlatform(const QJsonObject& release);
+    // 拿到 release JSON（API 或校驗檔備援）之後的共用流程：選檔、檢查網址、開始下載
+    void processRelease(const QJsonObject& release);
+    // §UPDATE-SUMS：API 失敗時改抓 release 附的 SHA256SUMS。開始了回 true
+    bool startSumsFallback(int httpStatus, const QString& apiError);
     bool spawnHelperAndQuit();
 
     QNetworkAccessManager* m_Nam;
@@ -104,6 +109,7 @@ private:
     QString                m_AssetName;
     QString                m_DownloadPath;
     QString                m_AssetSha256;    // §UPDATE-DIGEST：release 回報的雜湊
+    QString                m_ApiError;       // §UPDATE-SUMS：API 失敗的原因（備援也失敗時一起顯示）
     QCryptographicHash     m_DownloadHash {QCryptographicHash::Sha256};
     QString                m_StageDir;       // 這次更新用的暫存目錄（隨機名稱、只有自己可讀寫）
     qint64                 m_BytesReceived;

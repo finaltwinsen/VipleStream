@@ -248,3 +248,32 @@ TEST(LocalPackageVersion, ParsesKnownFormatsAndRejectsInvalid) {
   EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2..0.zip").empty());
   EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566..zip").empty());
 }
+
+// §UPDATE-SUMS：API 不能用時的 digest 來源
+TEST(ServerSha256Sums, NameAndParse) {
+  EXPECT_EQ(self_update::sha256_sums_name("2.1.30"), "VipleStream-2.1.30-SHA256SUMS.txt");
+  const std::string a(64, 'a');
+  const std::string b(64, 'b');
+  const std::string text = a + "  VipleStream-Server-2.1.30-windows-x64.zip\r\n" +
+                           b + " *VipleStream-Server-2.1.30-linux-x64.deb\n" +
+                           "garbage\n" +
+                           a + "  ../evil.zip\n" +
+                           a + "  VipleStream-Server-2.1.30/../x.zip\n" +
+                           std::string(64, 'A') + "  VipleStream-Upper.zip\n" +
+                           a + "  VipleStream-has space.zip\n";
+  const auto e = self_update::parse_sha256_sums(text);
+  ASSERT_EQ(e.size(), 2u);
+  EXPECT_EQ(e[0].name, "VipleStream-Server-2.1.30-windows-x64.zip");
+  EXPECT_EQ(e[0].sha256, a);
+  EXPECT_EQ(e[1].name, "VipleStream-Server-2.1.30-linux-x64.deb");
+  EXPECT_EQ(e[1].sha256, b);
+}
+
+TEST(ServerSha256Sums, Rejects) {
+  const std::string a(64, 'a');
+  const std::string b(64, 'b');
+  EXPECT_TRUE(self_update::parse_sha256_sums("").empty());
+  EXPECT_TRUE(self_update::parse_sha256_sums(std::string(70 * 1024, 'x')).empty());
+  // 同一個檔名兩次（內容不一致）整份不收
+  EXPECT_TRUE(self_update::parse_sha256_sums(a + "  VipleStream-A.zip\n" + b + "  VipleStream-A.zip\n").empty());
+}
