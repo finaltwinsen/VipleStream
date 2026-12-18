@@ -1087,8 +1087,28 @@ enet_protocol_handle_incoming_commands (ENetHost * host, ENetEvent * event)
        
     if (peer != NULL)
     {
-       memcpy(& peer -> address, & host -> receivedPeerAddress, sizeof (host -> receivedPeerAddress));
+       /* VipleStream §ENET-SRC-CHECK (R076): the source-address check above is disabled so that NAT rebinding
+        * and a client changing networks keep the control connection. Taking the address of every datagram let
+        * anyone who guessed the peer ID redirect or break the session, so a datagram from another address is
+        * now dropped while the current address is still active, and adopted only after it has been silent for
+        * ENET_PEER_ADDRESS_REBIND_QUIET. The application can confirm (or undo) an adoption once it has
+        * authenticated a message (enet_peer_confirm_address / enet_peer_revert_address). */
+       if (! enet_address_equal (& host -> receivedPeerAddress, & peer -> address))
+       {
+          if (peer -> lastAddressReceiveTime != 0 &&
+              ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> lastAddressReceiveTime) < ENET_PEER_ADDRESS_REBIND_QUIET)
+          {
+             ++ peer -> foreignDatagramsDropped;
+             return 0;
+          }
+          memcpy (& peer -> previousAddress, & peer -> address, sizeof (peer -> address));
+          memcpy (& peer -> previousLocalAddress, & peer -> localAddress, sizeof (peer -> localAddress));
+          memcpy (& peer -> address, & host -> receivedPeerAddress, sizeof (host -> receivedPeerAddress));
+          peer -> addressAdoptedTime = host -> serviceTime != 0 ? host -> serviceTime : 1;
+          ++ peer -> addressChanges;
+       }
        memcpy(& peer -> localAddress, & host -> receivedLocalAddress, sizeof (host -> receivedLocalAddress));
+       peer -> lastAddressReceiveTime = host -> serviceTime != 0 ? host -> serviceTime : 1;
        peer -> incomingDataTotal += host -> receivedDataLength;
     }
     

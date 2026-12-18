@@ -4,6 +4,7 @@
 */
 #include <string.h>
 #define ENET_BUILDING_LIB 1
+#include "enet/time.h"
 #include "enet/enet.h"
 
 /** @defgroup peer ENet peer functions 
@@ -275,8 +276,11 @@ enet_peer_reset_outgoing_commands (ENetList * queue)
     }
 }
 
+/* VipleStream (R076 batch): peer != NULL when commands are dropped while the peer stays up, so the
+ * waiting-data count is given back (it was only ever reduced on dispatch, so dropped unreliable packets
+ * slowly filled maximumWaitingData). The reset path passes NULL: totalWaitingData is zeroed there. */
 static void
-enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startCommand, ENetListIterator endCommand, ENetIncomingCommand * excludeCommand)
+enet_peer_remove_incoming_commands (ENetPeer * peer, ENetList * queue, ENetListIterator startCommand, ENetListIterator endCommand, ENetIncomingCommand * excludeCommand)
 {
     ENetListIterator currentCommand;    
     
@@ -295,6 +299,10 @@ enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startComm
        {
           -- incomingCommand -> packet -> referenceCount;
 
+          if (peer != NULL)
+            peer -> totalWaitingData = peer -> totalWaitingData > incomingCommand -> packet -> dataLength ?
+                                         peer -> totalWaitingData - incomingCommand -> packet -> dataLength : 0;
+
           if (incomingCommand -> packet -> referenceCount == 0)
             enet_packet_destroy (incomingCommand -> packet);
        }
@@ -309,7 +317,7 @@ enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startComm
 static void
 enet_peer_reset_incoming_commands (ENetList * queue)
 {
-    enet_peer_remove_incoming_commands(queue, enet_list_begin (queue), enet_list_end (queue), NULL);
+    enet_peer_remove_incoming_commands(NULL, queue, enet_list_begin (queue), enet_list_end (queue), NULL);
 }
  
 void
@@ -429,6 +437,10 @@ enet_peer_reset (ENetPeer * peer)
     peer -> eventData = 0;
     peer -> totalWaitingData = 0;
     peer -> flags = 0;
+    peer -> lastAddressReceiveTime = 0;
+    peer -> addressAdoptedTime = 0;
+    peer -> foreignDatagramsDropped = 0;
+    peer -> addressChanges = 0;
 
     memset (peer -> unsequencedWindow, 0, sizeof (peer -> unsequencedWindow));
     
@@ -801,7 +813,7 @@ enet_peer_dispatch_incoming_unreliable_commands (ENetPeer * peer, ENetChannel * 
        droppedCommand = currentCommand;
     }
 
-    enet_peer_remove_incoming_commands (& channel -> incomingUnreliableCommands, enet_list_begin (& channel -> incomingUnreliableCommands), droppedCommand, queuedCommand);
+    enet_peer_remove_incoming_commands (peer, & channel -> incomingUnreliableCommands, enet_list_begin (& channel -> incomingUnreliableCommands), droppedCommand, queuedCommand);
 }
 
 void
@@ -1025,3 +1037,27 @@ notifyError:
 }
 
 /** @} */
+
+/** VipleStream §ENET-SRC-CHECK (R076): the application authenticated a message after an address change. */
+void
+enet_peer_confirm_address (ENetPeer * peer)
+{
+    peer -> addressAdoptedTime = 0;
+}
+
+/** VipleStream §ENET-SRC-CHECK (R076): a message failed authentication within withinMs of an address
+ *  change: go back to the previous address. The current address then has to fall silent again before
+ *  another one is adopted. Returns 1 if the address was reverted. */
+int
+enet_peer_revert_address (ENetPeer * peer, enet_uint32 withinMs)
+{
+    if (peer -> addressAdoptedTime == 0 ||
+        ENET_TIME_DIFFERENCE (peer -> host -> serviceTime, peer -> addressAdoptedTime) > withinMs)
+      return 0;
+
+    memcpy (& peer -> address, & peer -> previousAddress, sizeof (peer -> address));
+    memcpy (& peer -> localAddress, & peer -> previousLocalAddress, sizeof (peer -> localAddress));
+    peer -> addressAdoptedTime = 0;
+    peer -> lastAddressReceiveTime = peer -> host -> serviceTime != 0 ? peer -> host -> serviceTime : 1;
+    return 1;
+}

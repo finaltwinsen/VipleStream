@@ -146,6 +146,19 @@ namespace quic_server {
 
     bool isReady() const;
 
+    /// §Q-STALL-FALLBACK：最後一次收到 client 任何 QUIC 封包距今多久、ready 了多久（µs；IO 執行緒每次 drain 更新，
+    /// 0＝還不知道）。給控制執行緒判斷「QUIC 停了、ENet 還通」
+    uint64_t rxAgeUs() const {
+      const uint64_t t = _latestRxUs.load(std::memory_order_acquire);
+      const uint64_t now = picoquic_current_time();
+      return t == 0 || now <= t ? 0 : now - t;
+    }
+    uint64_t readyAgeUs() const {
+      const uint64_t t = _readySinceUs.load(std::memory_order_acquire);
+      const uint64_t now = picoquic_current_time();
+      return t == 0 || now <= t ? 0 : now - t;
+    }
+
     // Drain all pending datagrams into picoquic — MUST be called from
     // the IO thread only (picoquic is single-threaded).
     void drainPendingToQuic();
@@ -163,6 +176,8 @@ namespace quic_server {
     // 設 true、偵測到 disconnecting / callback_close / stop() 設 false；
     // 其他執行緒只讀此 atomic，不得 dereference _cnx。
     std::atomic<bool> _ready{false};
+    std::atomic<uint64_t> _latestRxUs{0};    // §Q-STALL-FALLBACK：_cnx->latest_receive_time 的快照（IO 執行緒寫）
+    std::atomic<uint64_t> _readySinceUs{0};  // §Q-STALL-FALLBACK
 
     RecvHandler _recvHandler;
     std::vector<uint8_t> _ctrlStreamBuf;  // §Q-CTRL-FRAMING：還沒湊滿的那一則（IO 執行緒專用）

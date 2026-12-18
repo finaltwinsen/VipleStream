@@ -33,8 +33,9 @@ namespace vrdrv {
             exp++;
           }
           mant &= 0x03FF;
-          // §REVIEW-1215 SV-R015：不修——次正規數的指數少 1（結果只有正確值的一半，0x0001 應為 2^-24），把 +1 改成 +2 的修法看起來正確，待頭盔場次驗過再收（SteamVR driver 的行為要頭盔場次才驗得了）。
-          f = sign | ((127 - 15 - exp + 1) << 23) | (mant << 13);
+          // §REVIEW-1215 SV-R015（12-18 修）：次正規數原本指數少 1（結果只有一半，0x0001 應為 2^-24）。
+          // 全部 65536 個值對照 vr_dual_tiles.h 的 half_to_float 逐位元一致（NaN 只比是不是 NaN）。
+          f = sign | ((127 - 15 - exp + 2) << 23) | (mant << 13);
         }
       } else if (exp == 31) {
         f = sign | 0x7F800000 | (mant << 13);

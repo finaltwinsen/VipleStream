@@ -20,7 +20,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PICOQUIC_SRC="${SCRIPT_DIR}/../../../../../../Sunshine/third-party/picoquic"
+# picoquic/ → moonlight-core → jni → main → src → app → moonlight-android → repo 根目錄（七層）
+PICOQUIC_SRC="${SCRIPT_DIR}/../../../../../../../Sunshine/third-party/picoquic"
 PICOTLS_SRC="${SCRIPT_DIR}/picotls-src"
 BUILD_ROOT="${SCRIPT_DIR}/build-tmp"
 OUTPUT_DIR="${SCRIPT_DIR}"
@@ -74,6 +75,11 @@ if [ ! -f "$OPENSSL_INCLUDE/openssl/ssl.h" ]; then
 fi
 
 # ── Build function ───────────────────────────────────────────
+# 2026-12-18：程式庫裡的除錯資訊與 __FILE__ 不要帶建置機的絕對路徑（repo 位置、NDK 安裝位置含使用者名稱）
+REPO_ROOT_NATIVE="$(cd "${SCRIPT_DIR}/../../../../../../.." && (pwd -W 2>/dev/null || pwd))"
+NDK_NATIVE="$(cd "$ANDROID_NDK_HOME" && (pwd -W 2>/dev/null || pwd))"
+PREFIX_MAP_FLAGS="-ffile-prefix-map=${REPO_ROOT_NATIVE}=. -ffile-prefix-map=${NDK_NATIVE}=ndk"
+
 build_abi() {
     local ABI=$1
     local API=$2
@@ -87,31 +93,43 @@ build_abi() {
     echo "  Building picotls..."
     cmake -S "$PICOTLS_SRC" -B "$BUILD_DIR/picotls" \
         -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+        -DCMAKE_C_FLAGS="$PREFIX_MAP_FLAGS" \
         -DANDROID_ABI="$ABI" \
         -DANDROID_PLATFORM="android-$API" \
         -DCMAKE_BUILD_TYPE=Release \
         -DOPENSSL_ROOT_DIR="$OPENSSL_INCLUDE/.." \
         -DOPENSSL_INCLUDE_DIR="$OPENSSL_INCLUDE" \
+        -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libcrypto.a" \
+        -DOPENSSL_SSL_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libssl.a" \
         -DWITH_AEGIS=OFF \
         -DWITH_FUSION=OFF \
         -DWITH_MBEDTLS=OFF \
         -DBUILD_TESTING=OFF \
         2>&1 | tail -5
 
-    cmake --build "$BUILD_DIR/picotls" --parallel 2>&1 | tail -3
+    # 只建程式庫：picotls 的 cli／測試程式用到 Android 版 OpenSSL 沒有的 PEM 函式，會讓整個建置失敗
+    cmake --build "$BUILD_DIR/picotls" --target picotls-core picotls-openssl picotls-minicrypto --parallel 2>&1 | tail -3
 
     # Build picoquic
+    # NDK 的 toolchain 把 find_library／find_path 限制在 sysroot 裡，FindPTLS 找不到剛建好的 picotls：直接給路徑
     echo "  Building picoquic..."
     cmake -S "$PICOQUIC_SRC" -B "$BUILD_DIR/picoquic" \
         -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+        -DCMAKE_C_FLAGS="$PREFIX_MAP_FLAGS" \
         -DANDROID_ABI="$ABI" \
         -DANDROID_PLATFORM="android-$API" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="$BUILD_DIR/picotls" \
         -DPTLS_INCLUDE_DIRS="$PICOTLS_SRC/include" \
         -DPTLS_LIBRARIES="$BUILD_DIR/picotls" \
+        -DPTLS_INCLUDE_DIR="$PICOTLS_SRC/include" \
+        -DPTLS_CORE_LIBRARY="$(find "$BUILD_DIR/picotls" -name libpicotls-core.a | head -1)" \
+        -DPTLS_OPENSSL_LIBRARY="$(find "$BUILD_DIR/picotls" -name libpicotls-openssl.a | head -1)" \
+        -DPTLS_MINICRYPTO_LIBRARY="$(find "$BUILD_DIR/picotls" -name libpicotls-minicrypto.a | head -1)" \
         -DOPENSSL_ROOT_DIR="$OPENSSL_INCLUDE/.." \
         -DOPENSSL_INCLUDE_DIR="$OPENSSL_INCLUDE" \
+        -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libcrypto.a" \
+        -DOPENSSL_SSL_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libssl.a" \
         -DPICOQUIC_FETCH_PTLS=OFF \
         -DWITH_OPENSSL=ON \
         -DWITH_AEGIS=OFF \
@@ -145,6 +163,17 @@ build_abi() {
 # ── Build both ABIs ──────────────────────────────────────────
 build_abi "arm64-v8a"   21
 build_abi "armeabi-v7a"  21
+
+# ── Headers ──────────────────────────────────────────────────
+# include/ 的標頭一定要跟 .a 同一份原始碼：QuicTransport.c 直接讀 picoquic_cnx_t 的欄位（picoquic_internal.h），
+# 結構對不上會讀到錯的位置。只更新 include/ 裡原本就有、而 picoquic 原始碼也有的那幾個檔。
+for h in "${OUTPUT_DIR}/include/"*.h; do
+    n=$(basename "$h")
+    if [ -f "$PICOQUIC_SRC/picoquic/$n" ]; then
+        cp "$PICOQUIC_SRC/picoquic/$n" "$h"
+        echo "    → include/$n"
+    fi
+done
 
 # ── Verify ───────────────────────────────────────────────────
 echo ""

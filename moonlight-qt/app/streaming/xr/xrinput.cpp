@@ -923,10 +923,16 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         m_BackWas = true;
     }
     // §XR-PADMODE：2D 串流的 Xbox 手把模式。開著時不做射線滑鼠（下面整段跳過）
-    // §REVIEW-1215 R073：不修——按住兩顆選單鍵 0.35 秒已經送了 menuHeld(true)，2 秒後進手把模式從這裡提早 return，
-    // 下面送 menuHeld(false) 的那一段跑不到，說明面板會留到切回滑鼠模式。在這裡補送是改輸入事件的順序（面板在進
-    // 手把模式的瞬間收掉、手把模式裡的選單鍵是 Back），要在頭盔上實際按一次才知道面板與 Back 會不會互相干擾
+    // §REVIEW-1215 R073（12-18 修）：按住兩顆選單鍵 0.35 秒已經送了 menuHeld(true)（client 自己畫的快捷鍵說明），2 秒後進手把模式
+    // 從這裡提早 return，下面送 menuHeld(false) 的那一段跑不到，說明面板會留到切回滑鼠模式。menuHeld 只開關面板、不送任何輸入給主機
+    // （手把模式的 Back 由 updatePad 自己送），所以在這裡收掉面板不會跟 Back 互相干擾
     if (!playerMode && m_PadBound && !m_TestPointer && m_TestKbText.isEmpty() && updatePad(displayTime, local, nowNs)) {
+        if (m_MenuHeldSent) {
+            m_MenuHeldSent = false;
+            if (m_Sink.menuHeld) {
+                m_Sink.menuHeld(false);
+            }
+        }
         for (int h = 0; h < 2; h++) {
             m_KbToggleWas[h] = false;  // 選單鍵在手把模式是 Back：回到滑鼠模式時不要把還按著的那一下當成短按
             m_MenuDownNs[h] = 0;

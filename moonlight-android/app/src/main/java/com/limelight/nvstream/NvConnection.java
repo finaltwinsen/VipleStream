@@ -146,13 +146,8 @@ public class NvConnection {
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
                     continue;
 
-                int transport = -1;
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
-                    transport = NetworkCapabilities.TRANSPORT_WIFI;
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
-                    transport = NetworkCapabilities.TRANSPORT_CELLULAR;
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-                    transport = NetworkCapabilities.TRANSPORT_ETHERNET;
+                // §NET-VPN-FIRST：VPN 先判（JNI 把 4 對應成 LC_NETIF_TYPE_VPN，以前從來送不到）
+                final int transport = com.limelight.binding.net.MultiNetworkAdapter.classifyTransport(caps);
                 if (transport < 0) continue;
 
                 String ifName = props.getInterfaceName();

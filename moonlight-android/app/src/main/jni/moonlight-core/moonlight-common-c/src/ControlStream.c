@@ -358,6 +358,16 @@ bool isControlGraceAvailable(void) {
 static volatile uint32_t enetRttSnap;
 static volatile uint32_t enetRttVarSnap;
 static volatile int enetRttValid;
+// §Q-STALL-FALLBACK：ENet 最近一次收到 host 的 ACK 距今多久（ms；-1＝不是連線狀態或還沒收過）。
+// 給 QUIC 的 IO 執行緒判斷「QUIC 停了但控制連線還通」，同樣只是無鎖快照
+static volatile int enetAckQuietSnap = -1;
+#endif
+
+#ifdef VIPLE_MPQUIC
+// §Q-STALL-FALLBACK：給 QuicTransport.c（IO 執行緒）讀；-1＝ENet 不在連線狀態
+int ctrlEnetAckQuietMs(void) {
+    return enetRttValid ? enetAckQuietSnap : -1;
+}
 #endif
 
 static LINKED_BLOCKING_QUEUE referenceFrameControlQueue;
@@ -662,6 +672,7 @@ int initializeControlStream(void) {
     enetReconnectPending = 0;
     enetReconnecting = 0; // §Q-REMOTE Fix R.3
     enetRttValid = 0;     // §M01-C：上一場 session 的 RTT 快照不可沿用
+    enetAckQuietSnap = -1;
     controlStreamStarted = 0;
     startupControlFailed = 0;
 #endif
@@ -702,6 +713,7 @@ void destroyControlStream(void) {
     // §REVIEW-1119：startControlStream 失敗不會走 stopControlStream。快照留著的話，
     // 銷毀之後 LiGetEstimatedRttInfo 仍回上一場的 RTT。
     enetRttValid = 0;
+    enetAckQuietSnap = -1;
 #endif
     // §REVIEW-1119：packetTypes 斷線後仍指著靜態表。LiRequestFpsChange 只看它，
     // 會在控制串流收掉之後上鎖。先清掉，這個公開 API 直接返回。
@@ -3092,9 +3104,11 @@ enet_main_loop:
                 const enet_uint32 ackQuiet = ENET_TIME_DIFFERENCE(client->serviceTime, peer->lastReceiveTime);
                 enetAckQuietMs = ackQuiet > 60000 ? 60000 : (int)ackQuiet;
             }
+            enetAckQuietSnap = enetAckQuietMs;
         }
         else {
             enetRttValid = 0;
+            enetAckQuietSnap = -1;
         }
         // §M01-C：重連 5 s 後的一次性健康檢查（值在鎖內取、log 在鎖外印）
         if (enetHealthLogAtMs != 0 && PltGetMillis() >= enetHealthLogAtMs) {
@@ -3688,6 +3702,7 @@ enet_main_loop:
                 PltLockMutex(&enetMutex);
 #ifdef VIPLE_MPQUIC
                 enetRttValid = 0; // §M01-C：peer 即將斷線，RTT 快照作廢
+                enetAckQuietSnap = -1;
 #endif
                 enet_peer_disconnect_now(peer, 0);
                 PltUnlockMutex(&enetMutex);
@@ -3767,6 +3782,7 @@ enet_reconnect_wait:
         // 銷毀舊 ENet 資源（lossStatsThread 已退出，安全）
         PltLockMutex(&enetMutex);
         enetRttValid = 0; // §M01-C：舊 peer 即將銷毀，RTT 快照作廢
+        enetAckQuietSnap = -1;
         if (peer) { enet_peer_reset(peer); peer = NULL; }
         if (client) { enet_host_destroy(client); client = NULL; }
         PltUnlockMutex(&enetMutex);
@@ -4832,6 +4848,7 @@ static void requestIdrFrameFunc(void* context) {
 int stopControlStream(void) {
 #ifdef VIPLE_MPQUIC
     enetRttValid = 0; // §M01-C：peer 即將斷線／銷毀，RTT 快照作廢
+    enetAckQuietSnap = -1;
 #endif
     stopping = true;
     LbqSignalQueueShutdown(&referenceFrameControlQueue);
@@ -4912,6 +4929,7 @@ int stopControlStream(void) {
     // §M01-C：開頭清過之後，controlReceiveThread 在被 join 前的最後一輪
     // 可能又把快照設回有效；peer 已銷毀，這裡再清一次。
     enetRttValid = 0;
+    enetAckQuietSnap = -1;
 #endif
 
     if (ctlSock != INVALID_SOCKET) {

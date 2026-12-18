@@ -657,6 +657,7 @@ namespace stream {
     // 讀寫（ping timeout 檢查 / §Q-SERVER-GRACE 延長）競態。atomic 的
     // operator= 與隱式轉換讓既有呼叫點語法零改動。
     std::atomic<std::chrono::steady_clock::time_point> pingTimeout;
+    std::chrono::steady_clock::time_point quicStallNextCheck {};  // §Q-STALL-FALLBACK（只在控制執行緒存取）
     // §CTRL-PING-GRACE（2026-12-06）：控制連線斷了、多連線不可用但 client 的 PING 還在進來時保留場次的計時。只在控制執行緒存取
     ::bcast_guard::ctrl_loss_grace_t ctrlLossGrace;
     // §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線的 2D 場次，控制連線斷掉／ping 逾時時的寬限。只在控制執行緒存取
@@ -1212,6 +1213,73 @@ namespace stream {
   // IDX_ENCRYPTED → reinject 全程在同一個 picoquic IO 執行緒上，所以用 thread_local 標記，
   // VR handler 據此把 viaQuic 計入統計。
   static thread_local bool t_ctrl_via_quic = false;
+
+  /**
+   * §Q-STALL-FALLBACK（12-18）：一個方向的 QUIC 封包停住時，picoquic 要等 30 秒的閒置逾時才放棄，這段時間影像卡在 QUIC 上。
+   * client 的控制連線（ENet，另一個埠）還在回 ACK＝網路通、只有 QUIC 死了：QUIC ready 滿 10 秒之後，6 秒沒收到 client 任何
+   * QUIC 封包（client 對影像與音訊的 ACK 一直在送）、而 ENet 2 秒內收過 ACK，就把這條 QUIC 退役，之後影像與音訊改走 UDP。
+   * client 端用同一條規則自己關掉 QUIC。ENet 也沒有 ACK＝整條網路斷了，交給原本的 ping 逾時。多連線場次（VR、平面多連線）
+   * 的影像不走 QUIC，不看。控制執行緒呼叫，每 500 ms 看一次。
+   * 已知限制：client 的 ACK 是跟著影像來的；host 自己的影像停 6 秒以上（擷取或編碼器重建拖太久）時也會退役——串流照常走 UDP，
+   * 只是這場不再用 QUIC。
+   */
+  static void quic_stall_fallback_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+#ifdef VIPLE_MPQUIC
+    if (!config::stream.mpquic_enabled || !quic_server::g_listener || session->vrLinks || session->flatMl) {
+      return;
+    }
+    if (now < session->quicStallNextCheck) {
+      return;
+    }
+    session->quicStallNextCheck = now + std::chrono::milliseconds {500};
+    auto *peer = session->control.peer;
+    if (!peer || peer->state != ENET_PEER_STATE_CONNECTED || peer->lastReceiveTime == 0) {
+      return;
+    }
+    const uint32_t enetAckAgeMs = enet_time_get() - peer->lastReceiveTime;
+    if (enetAckAgeMs > 2000) {
+      return;
+    }
+    auto qs = quic_server::g_listener->getSession(peer_snapshot(session, socket_e::video).address());
+    if (!qs || !qs->isReady() || qs->readyAgeUs() < 10000000 || qs->rxAgeUs() < 6000000) {
+      return;
+    }
+    BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-STALL-FALLBACK: no QUIC packet from the client for "sv << qs->rxAgeUs() / 1000
+                       << " ms while its ENet control connection answers (last ACK "sv << enetAckAgeMs
+                       << " ms ago) - retiring QUIC, video and audio continue over UDP"sv;
+    quic_server::g_listener->retireSession(qs);
+    session->video.idr_events->raise(true);  // UDP 那一頭從關鍵幀開始
+#else
+    (void) session;
+    (void) now;
+#endif
+  }
+
+  /**
+   * §ENET-SRC-CHECK（R076）：ENet 剛換到新的來源位址（舊位址安靜了 1 秒才換），第一則就驗不過＝那不是 client：
+   * 退回原本的位址、只丟這一則，不結束場次。否則任何猜到 peer ID 的人等連線空檔送一包就能讓串流結束。
+   * 回傳 true＝已退回（呼叫端不要結束場次）。只看 ENet 路徑（QUIC 有自己的驗證）。
+   */
+  static bool ctrl_addr_revert_on_bad_tag(session_t *session) {
+    if (t_ctrl_via_quic || !session->control.peer || !enet_peer_revert_address(session->control.peer, 10000)) {
+      return false;
+    }
+    BOOST_LOG(warning) << "[VIPLE-CTRL-ADDR] a control packet from the new address failed verification - "sv
+                       << "went back to the previous address, session kept"sv;
+    return true;
+  }
+
+  /// §ENET-SRC-CHECK（R076）：換位址之後第一則驗過的訊息＝確定是 client 換了網路
+  static void ctrl_addr_confirm(session_t *session) {
+    if (t_ctrl_via_quic || !session->control.peer || session->control.peer->addressAdoptedTime == 0) {
+      return;
+    }
+    enet_peer_confirm_address(session->control.peer);
+    TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+    BOOST_LOG(info) << "[VIPLE-CTRL-ADDR] control connection moved to "sv << addr << ':' << port
+                    << " (verified; changes="sv << session->control.peer->addressChanges
+                    << " foreign_dropped="sv << session->control.peer->foreignDatagramsDropped << ')';
+  }
 
   // §ABR-RTT-STALE（定義在 abr_sample_rtt 前）。takeover：同一個 client 接手控制連線。
   // 回傳 2D 接手維持窗的毫秒數（這次有記下舊樣本才非 0），給接手那一行印 log；斷線呼叫點用預設 false、忽略回傳值。
@@ -6753,6 +6821,9 @@ namespace stream {
         }
       }
       if (decryptFailed) {
+        if (ctrl_addr_revert_on_bad_tag(session)) {
+          return;
+        }
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -6760,6 +6831,7 @@ namespace stream {
         session::stop(*session);
         return;
       }
+      ctrl_addr_confirm(session);
 
       input::passthrough(session->input, std::move(plaintext));
     });
@@ -6852,6 +6924,9 @@ namespace stream {
         return;
       }
       if (decryptFailed) {
+        if (ctrl_addr_revert_on_bad_tag(session)) {
+          return;
+        }
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -6864,6 +6939,8 @@ namespace stream {
         session::stop(*session);
         return;
       }
+
+      ctrl_addr_confirm(session);
 
       if (plaintext.size() < sizeof(control_header_v2)) {
         BOOST_LOG(warning) << "Control: Decrypted plaintext too short for control header: "sv << plaintext.size();
@@ -7089,6 +7166,8 @@ namespace stream {
 
             // §LOGFIX-1215 LD-038／LD-007：音訊心跳（0x5512），每 2 秒
             audio_heartbeat_tick(session, now);
+
+            quic_stall_fallback_tick(session, now);  // §Q-STALL-FALLBACK
 
             // §SRV-LIMIT：平面場次才有（VR 走自己的統計）；event 只留最新一筆，送完就清
             auto &capture_status_event = session->control.capture_status_event;

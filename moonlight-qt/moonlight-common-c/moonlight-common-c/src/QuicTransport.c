@@ -3,6 +3,7 @@
 #ifdef VIPLE_MPQUIC
 
 #include "QuicTransport.h"
+#include "VrMultiLink.h"  // §Q-STALL-DGRAM
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 
@@ -273,6 +274,13 @@ typedef struct _QUIC_TRANSPORT_CTX {
 
     // Health check timing
     uint64_t lastHealthCheck;
+    // §Q-STALL-FALLBACK：這條 QUIC 連線從什麼時候開始是 ready（0＝不是）
+    uint64_t stallReadySinceUs;
+    // §Q-STALL-DGRAM：最近一次收到 QUIC datagram（影像／音訊）的時間。cnx->latest_receive_time 也會被 ACK、PING
+    // 這類控制封包更新，路徑只剩控制封包在動、媒體已經停了時看不出來（12-18 Pixel 9 經 Tailscale 實測：影像停了
+    // 50 秒都沒觸發）。IO 執行緒寫、同一條執行緒的健康檢查讀
+    uint64_t stallLastDgramUs;
+    uint64_t stallLastDiagUs;
     uint64_t lastStatsUpdate;
     uint64_t lastPathRecheck; // periodic interface re-enumeration
 
@@ -1437,6 +1445,26 @@ static unsigned int quicTcpProbeReachable(
 }
 
 // ICMP 優先（舊行為與 RTT 語意不變）；ICMP 判失敗時改用 TCP 再確認一次。
+// §Q-VPN-ONLY-PEER：Tailscale 配的位址（IPv4 的 CGNAT 段 100.64.0.0/10、IPv6 的 fd7a:115c:a1e0::/48，含 IPv4-mapped）
+static bool quicIsVpnOnlyAddr(const struct sockaddr_storage* a) {
+    if (a == NULL)
+        return false;
+    if (a->ss_family == AF_INET) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in*)a)->sin_addr;
+        return b[0] == 100 && (b[1] & 0xC0) == 64;
+    }
+    if (a->ss_family == AF_INET6) {
+        const uint8_t* b = (const uint8_t*)&((const struct sockaddr_in6*)a)->sin6_addr;
+        static const uint8_t ts6[6] = { 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0 };
+        static const uint8_t mapped[12] = { 0,0,0,0,0,0,0,0,0,0,0xff,0xff };
+        if (memcmp(b, ts6, sizeof(ts6)) == 0)
+            return true;
+        if (memcmp(b, mapped, sizeof(mapped)) == 0)
+            return b[12] == 100 && (b[13] & 0xC0) == 64;
+    }
+    return false;
+}
+
 static unsigned int quicProbeReachable(
     const struct sockaddr_storage* localAddr,
     const struct sockaddr_storage* peerAddr,
@@ -1595,6 +1623,23 @@ int quicAddSubflowEx(int interfaceIndex,
         (peerOverride && peerOverrideLen > 0) ? peerOverride : &g_ctx.peerAddr;
     SOCKADDR_LEN effPeerLen =
         (peerOverride && peerOverrideLen > 0) ? peerOverrideLen : g_ctx.peerAddrLen;
+
+    // §Q-VPN-ONLY-PEER（12-18）：第一條路徑走 VPN、目的地又是 Tailscale 的位址（100.64.0.0/10、fd7a:115c:a1e0::/48）
+    // 時，其他實體網卡到不了那個位址。Android 收不到 ICMP 回覆會當成可達，於是在行動網路上建了一條到 100.x 的
+    // 路徑（12-18 Pixel 9 經 Tailscale）：那條路徑從沒收到任何封包、統計一直停滯，§Q-DEAD-IF 每 20 秒重建一次、
+    // 消耗路徑額度。這是可達性判斷（位址只存在於 VPN 裡），不是選路偏好：這種組合不建路徑，到 host 其他位址
+    // （公網、區網）的路徑照舊
+    if (interfaceType != LC_NETIF_TYPE_VPN && g_ctx.subflowCount > 0 &&
+        g_ctx.subflows[0].type == LC_NETIF_TYPE_VPN && quicIsVpnOnlyAddr(effPeer)) {
+        static int vpnOnlyLogged = 0;
+        if (vpnOnlyLogged < 4) {
+            vpnOnlyLogged++;
+            Limelog("[VIPLE-MPQUIC] §Q-VPN-ONLY-PEER: if %d '%s' is not the VPN and the host address is only "
+                    "reachable through it; skipping path\n",
+                    interfaceIndex, interfaceName ? interfaceName : "");
+        }
+        return -1;
+    }
 
     sock = createSocket(localAddr->ss_family, SOCK_DGRAM, IPPROTO_UDP, true);
     if (sock == INVALID_SOCKET) {
@@ -2515,6 +2560,55 @@ static bool quicDynStandbyTryRecover(QUIC_SUBFLOW* sf, int i, uint64_t now) {
     return true;
 }
 
+// §Q-STALL-FALLBACK（12-18）：一個方向的 QUIC 封包停住（例：某個方向只擋了 QUIC 的埠）時，picoquic 要等 30 秒的
+// 閒置逾時才放棄，這段時間影像與輸入都卡在 QUIC 上。控制連線（ENet，另一個埠）還在收 host 的 ACK＝網路是通的、
+// 只有 QUIC 死了：QUIC 連線滿 10 秒之後，6 秒完全沒收到 QUIC 封包、而 ENet 的
+// ACK 在 2 秒內，就主動關掉 QUIC。關掉之後輸入與控制走 ENet；host 收到關閉（或自己用同一條規則判斷）就改用 UDP 送影像。
+// ENet 也收不到 ACK＝整條網路斷了，交給原本的斷線流程
+// §Q-STALL-DGRAM（12-18）：「沒收到 QUIC 封包」改成「沒收到 QUIC datagram」——見 stallLastDgramUs 的說明。
+// 實際上靠的是影像：host 在靜止畫面也照幀率送（重複幀），音訊在沒有聲音時不送。已知限制：host 的影像真的停 6 秒以上
+// （擷取或編碼器重建拖太久）而 ENet 還通時也會退回 UDP——串流照常、只是這場不再用 QUIC
+#define QUIC_STALL_ARM_US        10000000
+#define QUIC_STALL_FALLBACK_US    6000000
+#define QUIC_STALL_ENET_FRESH_MS     2000
+int ctrlEnetAckQuietMs(void);  // ControlStream.c
+
+static bool quicCheckStallFallback(uint64_t now) {
+    // 多連線場次（VR／2D §FLAT-ML）的影像不走 QUIC datagram，沒收到 datagram 不代表 QUIC 停了；server 端同樣排除
+    if (g_ctx.isServer || g_ctx.ioDead || vrmlLinkCount() > 0 ||
+        picoquic_get_cnx_state(g_ctx.cnx) != picoquic_state_ready) {
+        g_ctx.stallReadySinceUs = 0;
+        return false;
+    }
+    if (g_ctx.stallReadySinceUs == 0) {
+        g_ctx.stallReadySinceUs = now;
+        return false;
+    }
+    if (now - g_ctx.stallReadySinceUs < QUIC_STALL_ARM_US)
+        return false;
+    // 還沒收過 datagram 就從 ready 起算
+    const uint64_t lastRx = g_ctx.stallLastDgramUs != 0 ? g_ctx.stallLastDgramUs : g_ctx.stallReadySinceUs;
+    if (now <= lastRx || now - lastRx < QUIC_STALL_FALLBACK_US)
+        return false;
+    const int enetQuietMs = ctrlEnetAckQuietMs();
+    if (enetQuietMs < 0 || enetQuietMs > QUIC_STALL_ENET_FRESH_MS) {
+        // 媒體停了卻沒有退回：記下是哪個條件擋住（每 10 秒最多一行）
+        if (now - g_ctx.stallLastDiagUs > 10000000) {
+            g_ctx.stallLastDiagUs = now;
+            Limelog("[VIPLE-MPQUIC] §Q-STALL-FALLBACK: no QUIC datagram for %llu ms but the ENet control connection "
+                    "is quiet too (last ACK %d ms ago) - not falling back\n",
+                    (unsigned long long)((now - lastRx) / 1000), enetQuietMs);
+        }
+        return false;
+    }
+    Limelog("[VIPLE-MPQUIC] §Q-STALL-FALLBACK: no QUIC datagram from the host for %llu ms while the ENet control "
+            "connection is answering (last ACK %d ms ago) - closing QUIC, the stream continues over UDP\n",
+            (unsigned long long)((now - lastRx) / 1000), enetQuietMs);
+    g_ctx.stallReadySinceUs = 0;
+    picoquic_close(g_ctx.cnx, 0);
+    return true;
+}
+
 static void quicCheckPathHealth(void) {
     uint64_t now;
 
@@ -2529,6 +2623,9 @@ static void quicCheckPathHealth(void) {
     if (now - g_ctx.lastHealthCheck < HEALTH_CHECK_INTERVAL_US)
         return;
     g_ctx.lastHealthCheck = now;
+
+    if (quicCheckStallFallback(now))
+        return;
 
     // §Q-INPUT-DIAG: 每 5 秒彙總 QUIC input datagram 統計
     {
@@ -3601,6 +3698,28 @@ static void quicTryRecoverPaths(int* rejectedIfs, int* rejectedCount) {
             alt[altCount].len = sf->peerUsedLen;
             altCount++;
         }
+        // §Q-RECOVER-DEADIF（12-18）：死 slot 會被回收——同一張網卡往兩個替代位址的路徑輪流斷線時，重建 A 用掉的
+        // 正好是 B 的死 slot，B 的紀錄（peerUsed）跟著不見，之後整場不再重建。失敗紀錄 deadIfs 不跟 slot 走，
+        // 收過包的（everRecv）一律補進清單；等待時間照舊由 quicDeadIfShouldWait 決定
+        for (int e = 0; e < g_ctx.deadIfCount && altCount < QUIC_MAX_SUBFLOWS; e++) {
+            const struct sockaddr_storage* dp = &g_ctx.deadIfs[e].peer;
+            if (!g_ctx.deadIfs[e].everRecv || dp->ss_family == 0 || quicSamePeer(dp, &g_ctx.peerAddr))
+                continue;
+            bool dup = false;
+            for (int k = 0; k < altCount; k++) {
+                if (alt[k].ifIndex == g_ctx.deadIfs[e].ifIndex && quicSamePeer(&alt[k].peer, dp)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            alt[altCount].ifIndex = g_ctx.deadIfs[e].ifIndex;
+            memcpy(&alt[altCount].peer, dp, sizeof(alt[altCount].peer));
+            alt[altCount].len = dp->ss_family == AF_INET ? (SOCKADDR_LEN)sizeof(struct sockaddr_in)
+                                                          : (SOCKADDR_LEN)sizeof(struct sockaddr_in6);
+            altCount++;
+        }
         PltUnlockMutex(&g_ctx.picoquicMutex);
 
         for (int k = 0; k < altCount; k++) {
@@ -4452,6 +4571,7 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
         if (length >= QUIC_DGRAM_HEADER_SIZE) {
             PQUIC_DGRAM_HEADER hdr = (PQUIC_DGRAM_HEADER)bytes;
             unsigned char ft = hdr->flowType;
+            g_ctx.stallLastDgramUs = picoquic_current_time();  // §Q-STALL-DGRAM
             // §K.10 diag: per-flow 接收計數
             {
                 if (ft < QUIC_FLOW_COUNT) {
@@ -5043,8 +5163,22 @@ static void quicIoThreadProc(void* context) {
             }
 
             if (outSock != INVALID_SOCKET) {
-                sendto(outSock, (const char*)sendBuf, (int)sendLen, 0,
-                       (struct sockaddr*)&destAddr, destLen);
+                if (sendto(outSock, (const char*)sendBuf, (int)sendLen, 0,
+                           (struct sockaddr*)&destAddr, destLen) < 0) {
+                    // §Q-SEND-ERR（12-18）：送出失敗原本完全沒有紀錄；一個方向的 QUIC 停住時要能看出是不是本機就送不出去。
+                    // 第一次與之後每 5 秒印一行（含這段期間的失敗次數）
+                    static uint64_t sendErrLastLogUs = 0;
+                    static unsigned int sendErrCount = 0;
+                    const int sendErr = LastSocketError();
+                    const uint64_t nowErr = picoquic_current_time();
+                    sendErrCount++;
+                    if (sendErrLastLogUs == 0 || nowErr - sendErrLastLogUs > 5000000) {
+                        Limelog("[VIPLE-MPQUIC] §Q-SEND-ERR: sendto failed (error %d, len=%d, if %lu, %u failure(s) since the last line)\n",
+                                sendErr, (int)sendLen, (unsigned long)ifIndex, sendErrCount);
+                        sendErrLastLogUs = nowErr;
+                        sendErrCount = 0;
+                    }
+                }
             }
         }
 

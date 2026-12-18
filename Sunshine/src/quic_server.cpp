@@ -495,6 +495,10 @@ namespace quic_server {
       }
     }
     if (_cnx != nullptr) {  // §Q-ACCT：IO 執行緒上抄一份計數給統計執行緒
+      // §Q-STALL-RXFRESH（12-18）：收包時間每次 drain 都抄（在下面「batch 空就 return」之前）。原本只在
+      // updateStatsCache 抄，那裡每 500 次「非空」drain 才跑一次，靜止桌面約 8 秒一次，§Q-STALL-FALLBACK 的
+      // 6 秒門檻因此誤判 client 沒回應、把正常的 QUIC 收掉（12-18 主機 pktmon：client 的 QUIC 封包每秒 67 個照常到）
+      _latestRxUs.store(_cnx->latest_receive_time, std::memory_order_release);
       _acctPqSent.store(_cnx->nb_packets_sent, std::memory_order_relaxed);
       _acctPqRecv.store(_cnx->nb_packets_received, std::memory_order_relaxed);
       _acctRetx.store(_cnx->nb_retransmission_total, std::memory_order_relaxed);
@@ -2922,6 +2926,7 @@ namespace quic_server {
       auto session = std::make_shared<QuicSession>(cnx);
       // §Q-CNX-ATOMIC-FIX (review batch 2)：IO 執行緒標記 ready；sender
       // 執行緒（video/audio/stats）由此判定，不再 dereference _cnx。
+      session->_readySinceUs.store(picoquic_current_time(), std::memory_order_release);
       session->_ready.store(true, std::memory_order_release);
       picoquic_set_callback(cnx, QuicListener::picoquicCallback, listener);
 

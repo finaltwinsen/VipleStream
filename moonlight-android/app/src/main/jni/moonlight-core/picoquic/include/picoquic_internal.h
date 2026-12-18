@@ -1104,6 +1104,7 @@ typedef struct st_picoquic_path_t {
     unsigned int mtu_probe_sent : 1;
     unsigned int path_is_published : 1;
     unsigned int path_is_backup : 1;
+    unsigned int path_is_backup_locked : 1; /* Application locked this path as backup; suppress auto-promotion */
     unsigned int path_is_demoted : 1;
     unsigned int path_abandon_received : 1;
     unsigned int path_abandon_sent : 1;
@@ -1204,6 +1205,11 @@ typedef struct st_picoquic_path_t {
 
     /* MTU safety tracking */
     uint64_t nb_mtu_losses;
+    /* VipleStream §K.9-PAROLE: largest (length + checksum_overhead) ever ACKed
+     * on this path. MTU boost 的正向確認訊號：boost 後一段時間內沒有任何
+     * 大包被 ACK，代表大包在路上被黑洞（Tailscale/DERP MTU 1280），撤銷
+     * boost 交還 PMTUD。path 建立時 memset 歸零。 */
+    size_t max_acked_packet_size;
 
     /* Debug MP */
     int lost_after_delivered;
@@ -1232,7 +1238,24 @@ typedef struct st_picoquic_path_t {
     uint64_t cwin_remote;
     uint8_t ip_client_remote[16];
     uint8_t ip_client_remote_length;
-    
+
+    /* §5d VipleStream: per-path datagram queue.
+     * Datagrams queued here only leave on this path. When this queue and
+     * the cnx-level queue both hold datagrams they take turns (§DG-FAIR). */
+    picoquic_misc_frame_header_t* first_datagram;
+    picoquic_misc_frame_header_t* last_datagram;
+
+    /* VipleStream §Q-MTU-PIN: the application boosted send_mtu to 1500 and vouches for it.
+     * Loss-triggered MTU resets are skipped (nb_mtu_losses still counts, so the app can
+     * detect a real black hole and clear this flag). Without it a spurious PTO drops
+     * send_mtu to 1232 until the app re-boosts, and datagrams larger than that at the
+     * head of the queue are deleted in picoquic_format_first_datagram_frame.
+     * Kept last so every earlier member keeps its offset. */
+    uint8_t viple_mtu_pinned;
+    /* VipleStream §DG-FAIR: 1 = the cnx-level datagram queue goes first the next time both
+     * it and this path's queue hold datagrams (viple_dg_sched.h). Kept last as above. */
+    uint8_t viple_dg_cnx_turn;
+
 } picoquic_path_t;
 
 /* Crypto context. There are four such contexts:
@@ -2133,10 +2156,20 @@ uint8_t* picoquic_format_misc_frames_in_context(picoquic_cnx_t* cnx, uint8_t* by
 int picoquic_queue_misc_or_dg_frame(picoquic_cnx_t* cnx, picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, const uint8_t* bytes, size_t length, int is_pure_ack, picoquic_packet_context_enum pc);
 void picoquic_purge_misc_frames_after_ready(picoquic_cnx_t* cnx);
 void picoquic_delete_misc_or_dg(picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, picoquic_misc_frame_header_t* frame);
+/* VipleStream §AUD-Q-TRIM: 解出佇列中 datagram frame 的 payload 首位元組
+ * （VipleStream flow id），非 datagram frame（如被塞進同一佇列的
+ * handshake done）回傳 -1。 */
+int picoquic_queued_datagram_flow(const picoquic_misc_frame_header_t* frame);
+/* VipleStream §AUD-Q-TRIM: 把 cnx-level datagram 佇列中指定 flow 的
+ * frame 數修剪到 max_keep（從最舊端淘汰），回傳淘汰數。
+ * 只能在擁有 quic ctx 的執行緒呼叫。 */
+int picoquic_trim_datagram_flow(picoquic_cnx_t* cnx, uint8_t flow_id, size_t max_keep);
 void picoquic_clear_ack_ctx(picoquic_ack_context_t* ack_ctx);
 void picoquic_reset_ack_context(picoquic_ack_context_t* ack_ctx);
 int picoquic_queue_handshake_done_frame(picoquic_cnx_t* cnx);
-uint8_t* picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int is_first_in_packet, int* more_data, int* is_pure_ack);
+uint8_t* picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx,
+    picoquic_misc_frame_header_t** first_dg, picoquic_misc_frame_header_t** last_dg,
+    uint8_t* bytes, uint8_t* bytes_max, int is_first_in_packet, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_ready_datagram_frame(picoquic_cnx_t* cnx, picoquic_path_t * path_x, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, int* ret);
 uint8_t* picoquic_decode_datagram_frame_header(uint8_t* bytes, const uint8_t* bytes_max,
     uint8_t* frame_id, uint64_t* length);

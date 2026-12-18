@@ -816,6 +816,53 @@ bool isLinkLike(const QFileInfo& fi)
 #endif
 }
 
+QFileInfoList childEntries(const QString& path);
+
+// §REVIEW-1215 R047（12-18 修）：Windows 的 .lnk 捷徑是普通檔案，但 isSymLink() 對它也回 true，以前整批被當成連結略過：
+// 跨磁碟區移動資料夾時，捷徑沒被複製、刪來源時卻一起刪掉。真正的符號連結與 junction 不變（isSymbolicLink／isJunction）。
+bool isPlainShortcut(const QFileInfo& fi)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+    return fi.isShortcut() && !fi.isSymbolicLink() && !fi.isJunction();
+#else
+    Q_UNUSED(fi);
+    return false;
+#endif
+}
+
+// 捷徑本身的位元組數（不跟到目標）：開檔後的大小就是 .lnk 檔的大小
+qint64 shortcutFileSize(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        return -1;
+    }
+    return f.size();
+}
+
+// §REVIEW-1215 R047：跨磁碟區的移動是「複製再刪」，複製會略過真正的連結、刪除卻會把它清掉。
+// 動手前先找：樹裡有真正的連結就整個不搬，錯誤訊息帶上第一個連結的相對路徑。回傳空字串＝沒有。
+QString firstRealLink(const QString& root, const QString& path, std::atomic<bool>* cancel, int depth)
+{
+    if ((cancel != nullptr && cancel->load(std::memory_order_relaxed)) || depth > kMaxDepth) {
+        return QString();
+    }
+    const QFileInfo fi(path);
+    if (isLinkLike(fi) && !isPlainShortcut(fi)) {
+        return depth == 0 ? fi.fileName() : QDir(root).relativeFilePath(path);
+    }
+    if (isLinkLike(fi) || !fi.isDir()) {
+        return QString();
+    }
+    for (const QFileInfo& kid : childEntries(path)) {
+        const QString hit = firstRealLink(root, kid.absoluteFilePath(), cancel, depth + 1);
+        if (!hit.isEmpty()) {
+            return hit;
+        }
+    }
+    return QString();
+}
+
 bool entryExists(const QString& path)
 {
     const QFileInfo fi(path);
@@ -997,6 +1044,13 @@ qint64 sumSize(const QString& path, std::atomic<bool>* cancel, QString* error, i
     }
     const QFileInfo fi(path);
     if (isLinkLike(fi)) {  // §REVIEW-1215 SV-R047：junction 同符號連結，不計目標的大小（複製時也會略過）
+        if (isPlainShortcut(fi)) {  // §REVIEW-1215 R047：捷徑照普通檔複製，算它自己的大小
+            const qint64 sz = shortcutFileSize(path);
+            if (sz < 0) {
+                *error = QStringLiteral("failed: read error");
+            }
+            return sz;
+        }
         return 0;
     }
     if (!fi.exists()) {
@@ -1059,12 +1113,13 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
     }
     const QFileInfo fi(src);
     // §REVIEW-1215 SV-R047：junction 同樣略過，不把目標內容整份複製過去（之後 removeTree 也只移掉連結）
-    if (isLinkLike(fi)) {
-        // §REVIEW-1215 R047：不修——樹裡的連結照舊略過（跨磁碟區移動時也是）。改成遇到就整個失敗的話，Windows 上
-        // isSymLink() 對 .lnk 捷徑也回 true，資料夾裡有一個捷徑就搬不動，而且訊息沒說是哪個檔。
+    // §REVIEW-1215 R047（12-18 修）：.lnk 捷徑當普通檔複製（下面的檔案分支）；真正的連結照舊略過——
+    // 複製時略過不會弄丟來源，跨磁碟區的移動在呼叫端先用 firstRealLink 擋下來。
+    const bool shortcut = isPlainShortcut(fi);
+    if (isLinkLike(fi) && !shortcut) {
         return QString();
     }
-    if (!fi.exists()) {
+    if (!shortcut && !fi.exists()) {
         return QStringLiteral("not found");
     }
     const QString dstClean = QDir::cleanPath(dst);
@@ -1079,7 +1134,7 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
         return QStringLiteral("exists");
     }
 
-    if (fi.isDir()) {
+    if (!shortcut && fi.isDir()) {
         if (!QDir(QFileInfo(dstClean).absolutePath()).mkdir(QFileInfo(dstClean).fileName())) {
             if (entryExists(dstClean)) {
                 return QStringLiteral("exists");
@@ -1267,7 +1322,7 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
         return QStringLiteral("into itself");
     }
 
-    if (src.isSymLink) {
+    if (src.isSymLink && !isPlainShortcut(QFileInfo(src.path))) {
         // 複製略過連結。使用者直接選了一個連結時不能報成功卻什麼都沒產生。
         // 跨磁碟區的移動若改走「複製再刪」，複製會略過、刪除卻會把來源連結清掉。
         if (op == QLatin1String("copy")) {
@@ -1288,6 +1343,17 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
         }
         if (cancel->load(std::memory_order_relaxed)) {
             return QStringLiteral("cancelled");
+        }
+    }
+
+    if (op == QLatin1String("move")) {
+        // §REVIEW-1215 R047：改名失敗（跨磁碟區）才會走到這裡的複製再刪；樹裡有真正的連結就不搬，來源原封不動
+        const QString link = firstRealLink(src.path, src.path, cancel, 0);
+        if (cancel->load(std::memory_order_relaxed)) {
+            return QStringLiteral("cancelled");
+        }
+        if (!link.isEmpty()) {
+            return QStringLiteral("failed: cannot move a link across volumes: ") + link;
         }
     }
 

@@ -76,6 +76,20 @@ public class MultiNetworkAdapter {
     // §REVIEW-1104：宣告為 volatile 確保跨執行緒能即時看見更新
     private volatile NetworkChangeListener listener;
 
+    /**
+     * §NET-VPN-FIRST（12-18）：Android 的 VPN 網路（Tailscale 的 tun0）同時帶 TRANSPORT_VPN 和底層的 WIFI／CELLULAR，
+     * 以前先看 WIFI／CELLULAR，VPN 永遠被歸成底層那一種：MP-QUIC 以 VPN 型別判斷的備援規則在 Android 上從來不生效，
+     * Tailscale 的位址還會被當成行動網路。VPN 一律先判。回傳 -1＝不是這四種。
+     */
+    public static int classifyTransport(NetworkCapabilities caps) {
+        if (caps == null) return -1;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return NetworkCapabilities.TRANSPORT_VPN;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return NetworkCapabilities.TRANSPORT_WIFI;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return NetworkCapabilities.TRANSPORT_CELLULAR;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return NetworkCapabilities.TRANSPORT_ETHERNET;
+        return -1;
+    }
+
     public MultiNetworkAdapter(Context context) {
         connectivityManager = (ConnectivityManager)
                 context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -103,19 +117,10 @@ public class MultiNetworkAdapter {
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
                 continue;
 
-            int transport = -1;
             String name = props.getInterfaceName();
             if (name == null) name = "unknown";
 
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                transport = NetworkCapabilities.TRANSPORT_WIFI;
-            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                transport = NetworkCapabilities.TRANSPORT_CELLULAR;
-            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-                transport = NetworkCapabilities.TRANSPORT_ETHERNET;
-            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                transport = NetworkCapabilities.TRANSPORT_VPN;
-            }
+            final int transport = classifyTransport(caps);
 
             if (transport < 0)
                 continue;
@@ -181,14 +186,7 @@ public class MultiNetworkAdapter {
                 LinkProperties props = connectivityManager.getLinkProperties(network);
                 if (caps == null || props == null) return;
 
-                int transport = -1;
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
-                    transport = NetworkCapabilities.TRANSPORT_WIFI;
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
-                    transport = NetworkCapabilities.TRANSPORT_CELLULAR;
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-                    transport = NetworkCapabilities.TRANSPORT_ETHERNET;
-
+                final int transport = classifyTransport(caps);
                 if (transport < 0) return;
 
                 String name = props.getInterfaceName();

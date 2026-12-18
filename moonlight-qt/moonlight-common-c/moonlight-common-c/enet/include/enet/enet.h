@@ -230,6 +230,10 @@ enum
    ENET_PEER_TIMEOUT_MINIMUM              = 5000,
    ENET_PEER_TIMEOUT_MAXIMUM              = 30000,
    ENET_PEER_PING_INTERVAL                = 500,
+   /* VipleStream §ENET-SRC-CHECK (R076): a datagram from an address other than the peer's current one is
+    * dropped unless the current address has been silent for this long (NAT rebinding / client changed
+    * network); then the new address is adopted. */
+   ENET_PEER_ADDRESS_REBIND_QUIET         = 1000,
    ENET_PEER_UNSEQUENCED_WINDOWS          = 64,
    ENET_PEER_UNSEQUENCED_WINDOW_SIZE      = 1024,
    ENET_PEER_FREE_UNSEQUENCED_WINDOWS     = 32,
@@ -272,6 +276,13 @@ typedef struct _ENetPeer
    enet_uint8    incomingSessionID;
    ENetAddress   address;            /**< Internet address of the peer */
    ENetAddress   localAddress;
+   /* VipleStream §ENET-SRC-CHECK (R076) */
+   ENetAddress   previousAddress;          /**< address before the last adoption (for enet_peer_revert_address) */
+   ENetAddress   previousLocalAddress;
+   enet_uint32   lastAddressReceiveTime;   /**< last datagram from the current address (0 = none yet) */
+   enet_uint32   addressAdoptedTime;       /**< when a new address was adopted and not yet confirmed (0 = none) */
+   enet_uint32   foreignDatagramsDropped;  /**< datagrams dropped because they came from another address */
+   enet_uint32   addressChanges;
    void *        data;               /**< Application private data, may be freely modified */
    ENetPeerState state;
    ENetChannel * channels;
@@ -558,6 +569,8 @@ ENET_API void                enet_peer_ping (ENetPeer *);
 ENET_API void                enet_peer_ping_interval (ENetPeer *, enet_uint32);
 ENET_API void                enet_peer_timeout (ENetPeer *, enet_uint32, enet_uint32, enet_uint32);
 ENET_API void                enet_peer_reset (ENetPeer *);
+ENET_API void                enet_peer_confirm_address (ENetPeer *);
+ENET_API int                 enet_peer_revert_address (ENetPeer *, enet_uint32);
 ENET_API void                enet_peer_disconnect (ENetPeer *, enet_uint32);
 ENET_API void                enet_peer_disconnect_now (ENetPeer *, enet_uint32);
 ENET_API void                enet_peer_disconnect_later (ENetPeer *, enet_uint32);
