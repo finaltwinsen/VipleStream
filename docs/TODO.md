@@ -79,6 +79,10 @@
 
 ### 主機（Sunshine）
 
+- **Linux 主機協力補幀：每張影像送出前等向量約 8 ms** — 12-18 CachyOS 實測：1660 Ti 上 1080p 向量 GPU 時間 7.9 ms（host 的 5060 Ti 是 0.6 ms），
+  Linux 經 FFmpeg 編碼、沒有 NVENC 的「編碼期間先取」，`[VIPLE-FRUC-SRV-TX]` 每 10 秒 300 張全在編碼後取、平均 8 ms，直接加在送出延遲上（改版前同步等待也一樣）。
+  方向：GPU 向量計算提早送出（擷取後立刻）或降低搜尋成本，讓編碼結束時已算完；不能把向量挪到下一張 AU（新舊 client 會對錯幀）。驗：同條件 `after_encode_ms` 降到 1 ms 以下。
+
 
 ### client 共用網路程式（moonlight-common-c，Qt 與 Android 兩份要同步）
 
@@ -128,7 +132,8 @@
   成本超標與來源慢分開記且停用只看成本（§FRUC-SRV-AUTO-SPLIT）、退避改 60／180／300 秒並修 Linux VR 每次歸零（§FRUC-SRV-STREAK）。單元測試 13 項通過。
   驗：sunshine.log 的 `[VIPLE-FRUC-SRV-TX] 10s:` 中 NVENC 場次 `after_encode≈0`；`flat_fruc_srv_test_delay_ms` 觸發停用兩次看 `retry in 60 s`→`180 s`；改幀率出現 `server frame rate changed`。
   已驗（12-18，Windows host）：靜態桌面 NVENC 每 10 秒 300 張全在編碼期間取好、`after_encode=0`；診斷延遲 40 ms 時兩次停用分別 `retry in 60 s`、`180 s`，
-  來源慢另記一行不算進停用。剩：改幀率、Linux 讀回（CachyOS）、畫面一直動時的送出延遲對照。
+  來源慢另記一行不算進停用。Remnant 2 分鐘同樣全部提前取好（每張省約 0.12 ms）。CachyOS（1660 Ti）：有上限的等待正常，60 秒只有 1 張超過 13.3 ms 改送 reset；
+  Linux 走 FFmpeg 編碼、沒有提前取，見 B 段。剩：改幀率。
   沒做：VR 向量的壓縮移後與 Linux VR 讀回同步等待（要改 `display_linux_vr.cpp`）、Linux VR 改幀率通知。
 - **VR：延後挑影像照更新率換算（§VR-LATCH-HZ）、介面看不到停止重畫（§VR-SHELL-VIS）、補幀正前方用眼睛中心（§VR-SYNTH-EYE-CENTRE）** —
   144 Hz 時 3.0→2.5 ms、120 Hz 以下不變；介面在視野外或 runtime 不要畫持續 1 秒就停、看得到立刻恢復並補最新一張；注視點關時用每眼 fov 算中心。
