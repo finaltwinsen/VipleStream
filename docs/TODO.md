@@ -157,7 +157,8 @@
   12-18 host（Windows，5060 Ti＋1660 Ti）模擬頭盔桌球 2160×2160@144：「啟用」照用兩張（`decision dual code=0`，log 註明自動模式不會選這組、速度比 0.23）、分眼 75%、144 fps、整場 0 掉幀、配對 0 丟；開場核對 `result=same`、左右眼比對 0 bad。
 - [ ] **第二張卡故障時第一張卡當場接手（§DUAL-BFAIL）**：CachyOS 兩張實體卡用注入驗過（blost／bhang／balloc，0.03～0.14 秒接手、0 錯幀）。第二張卡的 Xid 先等 6 秒讓 layer 接手。
   12-18 CachyOS 正式安裝的 server＋模擬頭盔（桌球）：blost、bhang 都在 0.3 秒內由第一張卡接手、場次不斷、沒留紀錄；`gpu:20` 改一張卡重開成功（NOTICE 0x81）。
-  balloc 在遊戲穩定後不會再配置，2 分半的場次沒觸發（要換場景才驗得到）；模擬 Xid 直接走重開、不經 6 秒等待（設計如此，真的 Xid 才等）。剩：Windows 實機、`stopcmd` 注入（呼叫點 2.1.29 已接）、頭盔上看 NOTICE 6 原因 7～9 的文字。
+  balloc 在遊戲穩定後不會再配置，2 分半的場次沒觸發（要換場景才驗得到）；模擬 Xid 直接走重開、不經 6 秒等待（設計如此，真的 Xid 才等）。剩：頭盔上看 NOTICE 6 原因 7～9 的文字。
+  12-18 host（Windows，5060 Ti＋1660 Ti，模擬頭盔雙卡桌球、各場 0 掉幀）：`blost:30`、`bhang:30`（3 秒沒做完）由第一張卡當場接手；`stopcmd:30` 0.1 秒停分眼；`gpu:30` 改一張卡重開（NOTICE 0x81）；都沒留紀錄。
 - [ ] **執行中核對第二張卡（§DUAL-VERIFY）**：第一張卡短暫也畫右眼，同一幀比；只記 log（`kDualVerifyActs=false`）。
   剩：(1) 各款遊戲收資料確認沒有誤判再調門檻（`viple_layer_verify.h`）；(2) badeye／stale 注入在 host 與 CachyOS 各驗；(3) ~~只出現在右眼的東西算不算要改回一張~~ 12-18 使用者決定：不算（「只出現在右眼就是右眼算」），內容不同只記 log；
   (4) 通過後 `kDualVerifyActs=true`，同時改 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly；(5) 原生 Vulkan 引擎還不能核對、只驗得到右眼；(6) 吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍，兩次後定期核對自動停。
@@ -182,6 +183,7 @@
   主機附 LGPL 的 viple-ffmpeg（獨立子行程，軟體編碼用 SVT-AV1），`/viple/media/stream`，roots 回 `<Transcode>`。純邏輯測試 client 156 項、server 15 項通過；CachyOS 實測轉檔起點、字幕平移、場次上限。
   剩：頭盔實機換來源（畫面不停、影音同步、跳轉、兩個硬體解碼器同時開）；Windows 以使用者身分啟動與 QSV／AMF 實機；120 秒沒讀就斷線（暫停很久緩衝滿時）與 client 重開一起驗；Windows client 沒有影片播放器。
   `play --test-script` 新增開發用的 `xcode=<kbps>`（不等連線變慢，直接改播主機轉檔；0＝換回原檔），用來在區網上驗轉檔串流。Windows client 沒有播放器，要用 Linux client。
+  Windows 轉檔串流還沒實際播過：影片播放器只在帶 OpenXR 的 Linux 建置（頭盔的 Flatpak）裡，x64 AppImage 刻意不帶 OpenXR、Windows client 沒有播放器，開發機與 CachyOS 都播不了。
   12-18 host 使用者登入後重啟 server：`probe: binary=bundled encoders=hevc_nvenc,av1_nvenc,libsvtav1,h264_nvenc transcode=hevc,av1,h264`（以使用者身分啟動成立）；實際轉檔串流在 Windows 還沒跑。沒有使用者時的 60 秒重試只在 client 查媒體清單時才觸發（設計如此）。
   `docs/third_party/patches/sunshine-simple-web-server.patch` 已從上游 546895a 重新產生（含 `set_timeout`），套回上游與目前檔案逐位元一致。
 - [ ] **GitHub API 回 403 也能自動更新（§UPDATE-SUMS，2.1.29）**：使用者在外部 Windows 電腦用 2.1.16 更新失敗（`releases/latest` 403：VPN 共用 IP 的 API 配額被用光）。
