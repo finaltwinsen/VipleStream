@@ -11,6 +11,8 @@ VrLaunchConfig::VrLaunchConfig()
         fovTan = emuFovOverride();  // §VR-EMU-FOV（dev）
     }
     caps = VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA | VIPLE_VR_CLIENT_CAP_TRACK_THREAD;
+    // §MV-PKT-1024：common-c 的影像接收緩衝至少一個向量資料報（VideoStream.c §VR-MV-TRUNC），封包 1024 的場次也收得下
+    caps |= VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX;
 #ifdef VIPLE_MPQUIC
     // §VR-MULTILINK：common-c 的多連線靠 PlatformNetIf 列舉網卡，只有 VIPLE_MPQUIC 建置有
     caps |= VIPLE_VR_CLIENT_CAP_MULTILINK;

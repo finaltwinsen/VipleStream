@@ -36,6 +36,7 @@ extern "C" {
 #include "display_device.h"
 #include "flat_mv_wire.h"
 #include "flat_path_guard.h"
+#include "mv_packet_room.h"  // §MV-PKT-1024
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -1169,6 +1170,8 @@ namespace stream {
     bcast_guard::stall_log_t bcastKeyLog;  // 「恢復後要關鍵幀」的 log 限頻（借用同一個彙總）
     std::chrono::steady_clock::time_point bcastStaleUntil {};  // 卡住結束後這段時間內丟掉過舊的幀
     uint32_t bcastStaleDropped = 0;  // 這個 stale 視窗內丟了幾幀（只給 log）
+    // §MV-PKT-1024：§FLAT-FRUC-SRV 的送出統計（只在 videoBroadcastThread 存取）
+    ::mv_packet_room::flat_tx_stats_t flatMvTx;
     // §VIDEO-SEND-DEADLINE（2026-12-06）：單一路徑送出到期限、剩下沒送的幀數（上一行 [VIPLE-BCAST-STALL] 之後；只給 log）
     uint32_t bcastCutFrames = 0;
     // §VR-SEND-DEADLINE（R022）：VR 的幀被截斷之後由誰要恢復（規則在 bcast_guard.h）。只在 videoBroadcastThread 存取
@@ -8036,6 +8039,7 @@ namespace stream {
       // AV1 用 OBU_PADDING；client 解碼前剝掉）。只有協商成功才會有 flat_mv，舊 client 收到的位元組與以前完全相同。
       // 放在 replacements 之後、切片與 FEC 之前，所以向量跟影像一起受 FEC 保護、幀號天然對齊。
       std::vector<uint8_t> payload_with_flat_mv;
+      const std::size_t payload_before_flat_mv = payload.size();  // §MV-PKT-1024：統計向量多切幾片用
       if (packet->flat_mv && !packet->flat_mv->empty() && !session->vr) {
         if (session->config.monitor.videoFormat == 2) {
           if (flat_mv_wire::append_av1_obu((const uint8_t *) payload.data(), payload.size(), *packet->flat_mv, payload_with_flat_mv)) {
@@ -8051,6 +8055,21 @@ namespace stream {
           payload_with_flat_mv.insert(payload_with_flat_mv.end(), payload.begin(), payload.end());
           payload_with_flat_mv.insert(payload_with_flat_mv.end(), packet->flat_mv->begin(), packet->flat_mv->end());
           payload = {(char *) payload_with_flat_mv.data(), payload_with_flat_mv.size()};
+        }
+      }
+      // §MV-PKT-1024（2026-12-18）：協商了協力補幀的平面場次，每 30 秒一行送出統計（§LOGDROP-1127 的統計頻率）。向量接在 AU 尾端、
+      // 跟影像一起切片，封包大小不影響送不送，只影響多切幾片：從這一行看得出封包 1024 的場次（VPN、公網）有沒有向量、每張多幾片
+      if (!session->vr && session->config.monitor.flatFrucSrv) {
+        auto &st = session->flatMvTx;
+        const std::size_t per_packet = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
+        st.add(payload_before_flat_mv + sizeof(video_short_frame_header_t), payload.size() - payload_before_flat_mv, per_packet);
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (st.due(now_ms, 30000)) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] 30s tx: packetSize="sv << session->config.packetsize << " frames="sv << st.frames
+                          << " withVectors="sv << st.with_mv << " avgVectorBytes="sv << std::format("{:.0f}", st.avg_mv_bytes())
+                          << " avgDataPackets="sv << std::format("{:.2f}", st.avg_base_packets()) << " avgExtraPackets="sv
+                          << std::format("{:.2f}", st.avg_extra_packets()) << " (per frame with vectors, before FEC)"sv;
+          st.reset(now_ms);
         }
       }
 
@@ -10451,14 +10470,26 @@ namespace stream {
           // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來。
           opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled && platf::vr_mv_vk::available();
 #endif
-          // §VR-MV-TRUNC（2026-12-05）：動態向量的資料報最多 VIPLE_VR_MV_DGRAM_MAX（1200 B）。2.0.421 以前的 client 影像接收緩衝只有
+          // §VR-MV-TRUNC（2026-12-05）：動態向量的資料報最多 VIPLE_VR_MV_DGRAM_MAX（1200 B）。2.0.423 以前的 client 影像接收緩衝只有
           // 「影像封包大小＋16（加密時＋32）」，外地連線把封包縮到 1024 時收不下，切掉的向量封包被當成影像（亂數幀號），整場被
-          // LOSS／IDR 打爛、碼率一路砍到底。裝不下就不送向量，client 自己算光流補幀
-          if (const int mv_room = config.packetsize + 16 + ((config.encryptionFlagsEnabled & SS_ENC_VIDEO) ? 32 : 0);
-              opt.game_mv && mv_room < VIPLE_VR_MV_DGRAM_MAX) {
-            opt.game_mv = false;
-            BOOST_LOG(warning) << "[VIPLE-VR-MV-TX] client video buffer holds "sv << mv_room << " B (packet size "sv << config.packetsize
-                               << "), motion vector packets need "sv << VIPLE_VR_MV_DGRAM_MAX << " B: not sending them this session"sv;
+          // LOSS／IDR 打爛、碼率一路砍到底。裝不下就不送向量，client 自己算光流補幀。
+          // §MV-PKT-1024（2026-12-18）：2.0.424 起的 client 接收緩衝至少一個資料報，2.1.29 起在 vrCaps 宣告
+          // VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX；有宣告就照送（規則在 mv_packet_room.h）
+          if (opt.game_mv) {
+            const bool video_enc = (config.encryptionFlagsEnabled & SS_ENC_VIDEO) != 0;
+            const int mv_room = ::mv_packet_room::client_video_room(config.packetsize, video_enc);
+            const auto gate = ::mv_packet_room::vr_gate(config.packetsize, video_enc,
+                                                        (launch_session.vr->params.caps & VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) != 0,
+                                                        VIPLE_VR_MV_DGRAM_MAX);
+            if (gate == ::mv_packet_room::vr_gate_e::too_small) {
+              opt.game_mv = false;
+              BOOST_LOG(warning) << "[VIPLE-VR-MV-TX] client video buffer holds "sv << mv_room << " B (packet size "sv << config.packetsize
+                                 << "), motion vector packets need "sv << VIPLE_VR_MV_DGRAM_MAX << " B: not sending them this session"sv;
+            } else if (gate == ::mv_packet_room::vr_gate_e::client_declared) {
+              BOOST_LOG(info) << "[VIPLE-VR-MV-TX] packet size "sv << config.packetsize << " is below the "sv << VIPLE_VR_MV_DGRAM_MAX
+                              << " B motion vector packets, but the client declares room for them (vrCaps 0x"sv
+                              << std::format("{:x}", (unsigned) VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) << "): sending them this session"sv;
+            }
           }
           opt.video_uso = config::vr.multilink_uso;  // §PERF-1113：預設關
           opt.pace_spread_pct = std::max(config::vr.pace_spread_pct, 0);  // §VR-PACE：auto（−1）從「一次送完」開始，之後由 10 秒統計決定

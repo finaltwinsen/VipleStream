@@ -15,6 +15,8 @@ public class VrLaunchConfig {
     public static final int CAP_GAZE_FOVEA = 0x20;
     public static final int CAP_FOVEA_INSET = 0x40;
     public static final int CAP_FOVEA_TILES = 0x80;
+    /** §MV-PKT-1024：影像接收緩衝至少 VIPLE_VR_MV_DGRAM_MAX（common-c VideoStream.c 的 §VR-MV-TRUNC）。 */
+    public static final int CAP_MV_DGRAM_RX = 0x200;
 
     /** VipleVr.h VIPLE_VR_CODEC_* */
     public static final int CODEC_H264 = 0x01;
@@ -60,7 +62,8 @@ public class VrLaunchConfig {
         // §QUEST-VR：MULTILINK 對應 vrlaunchparams.cpp 在 VIPLE_MPQUIC 有定義時才或上的那一位。
         // 這個 Android 樹的 Android.mk 在有 picoquic 預編譯庫時會定義 VIPLE_MPQUIC。
         // 沒有那個庫的建置，呼叫端要把 CAP_MULTILINK 清掉，不然 vrCaps 會和該建置的 Qt 預設不同。
-        caps = CAP_RECOVERY_INTRA | CAP_TRACK_THREAD | CAP_MULTILINK;
+        // §MV-PKT-1024：MV_DGRAM_RX 跟 vrlaunchparams.cpp 一樣無條件宣告（兩份 common-c 的接收緩衝都已放大）。
+        caps = CAP_RECOVERY_INTRA | CAP_TRACK_THREAD | CAP_MULTILINK | CAP_MV_DGRAM_RX;
         codecs = CODEC_HEVC | CODEC_H264;
         setIpd(ipd);
     }

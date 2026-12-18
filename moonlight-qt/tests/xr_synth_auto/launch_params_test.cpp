@@ -3,6 +3,8 @@
 // 連同 app/streaming/vr/vrlaunchparams.cpp 一起編，連 Qt6Core。主機那一半的測試在 Sunshine/tests/unit/test_vr_mv_half.cpp
 #include "streaming/vr/vrlaunchparams.h"
 
+#include <Limelight.h>  // VIPLE_VR_CLIENT_CAP_*（§MV-PKT-1024）
+
 #include <cstdio>
 
 static int g_Fail = 0;
@@ -30,6 +32,17 @@ int main()
         c.srvFruc = true;  // 整場都要：只帶 vrSrvFruc
         const QString both = c.toQuery();
         CHECK(both.contains("&vrSrvFruc=1") && !both.contains("vrMvHalf"), "srvFruc wins, vrMvHalf is not sent");
+    }
+    {
+        // §MV-PKT-1024：預設就宣告接收緩衝放得下向量資料報（0x200），主機才會在封包 1024 的場次送向量
+        VrLaunchConfig c;
+        CHECK(VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX == 0x200, "MV_DGRAM_RX is 0x200");
+        CHECK((c.caps & VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) != 0, "default caps declare MV_DGRAM_RX");
+        bool ok = false;
+        const QString q = c.toQuery();
+        const int at = q.indexOf("&vrCaps=");
+        const uint32_t sent = at < 0 ? 0 : q.mid(at + 8).section('&', 0, 0).toUInt(&ok, 16);
+        CHECK(ok && (sent & VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) != 0, "vrCaps in the query carries 0x200");
     }
     const QString head = "proto=1;packed=2880x1440;hz=144;codec=hevc;layout=sbs;overscan=0;recovery=idr;irFrames=0;"
                          "transport=rtp;universeId=1447645260;session=abc;mode=pcvr;multilink=1";

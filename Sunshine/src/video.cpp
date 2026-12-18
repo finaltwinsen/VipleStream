@@ -30,6 +30,7 @@ extern "C" {
 // local includes
 #include "abr_congestion.h"
 #include "abr_signals.h"
+#include "avcodec_level_pin.h"
 #include "cap_verdict.h"
 #include "cbs.h"
 #include "config.h"
@@ -2695,6 +2696,8 @@ namespace video {
     // fallback options, we may need to allow more retries
     // to try applying each set.
     avcodec_ctx_t ctx;
+    // §SF-PARAMSETS-AVC：明確的 level／tier 被驅動拒絕過一次，就不再固定（下面 avcodec_open2 失敗時設）
+    bool level_pin_refused = false;
     for (int retries = 0; retries < 2; retries++) {
       ctx.reset(avcodec_alloc_context3(codec));
       // §REVIEW-1215 R024：OOM 時 avcodec_alloc_context3 會回 nullptr，原本直接解參考而崩潰。
@@ -2939,10 +2942,53 @@ namespace video {
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
+      // §SF-PARAMSETS-AVC：FFmpeg 的 *_nvenc 每次改碼率都 reset＋IDR，驅動在 reset 時照新碼率重選 level／tier，
+      // 參數集（VPS／SPS、AV1 sequence header）就在場次中途改變（理由與算法見 avcodec_level_pin.h）。開啟前照整場
+      // 最高碼率明確給 level 與 tier。Windows 的 NVENC 不走這裡（原生 SDK，見 nvenc_base 的 pin_level_for_reconfigure）；
+      // vaapi／vulkan 的參數集只在初始化時產生，不受改碼率影響，所以只處理 nvenc。
+      bool level_pinned = false;
+      const std::string_view codec_name = video_format.name;
+      if (!level_pin_refused && codec_name.ends_with("_nvenc") && !av_dict_get(options, "level", nullptr, 0)) {
+        const auto pin_codec = config.videoFormat == 2 ? avcodec_level_pin::codec_e::av1 :
+                               config.videoFormat == 1 ? avcodec_level_pin::codec_e::hevc :
+                                                         avcodec_level_pin::codec_e::h264;
+        const double pin_fps = config.framerateX100 > 0 ? config.framerateX100 / 100.0 : (double) config.framerate;
+        // ABR 的上限是 client 要求的碼率（config.bitrate）；max_bitrate 讓起始值較低時仍照上限算，之後往上調也成立
+        const int64_t pin_kbps = std::max<int64_t>(config.bitrate, bitrate / 1000);
+        const auto pin = avcodec_level_pin::pick(pin_codec, config.width, config.height, pin_fps, pin_kbps, config.chromaSamplingType == 1);
+        char pin_name[8];
+        avcodec_level_pin::level_name(pin_codec, pin.level, pin_name);
+        const char *pin_codec_name = config.videoFormat == 2 ? "AV1" : config.videoFormat == 1 ? "HEVC" : "H.264";
+        if (pin.ok) {
+          av_dict_set_int(&options, "level", pin.level, 0);
+          if (pin_codec != avcodec_level_pin::codec_e::h264) {
+            av_dict_set_int(&options, "tier", pin.tier, 0);
+          }
+          level_pinned = true;
+          BOOST_LOG(info) << "[VIPLE-ABR] linux: pinned " << pin_codec_name << ' ' << (pin_codec == avcodec_level_pin::codec_e::av1 ? "seq_level_idx=" : "level_idc=")
+                          << pin.level << " (" << pin_name << ')' << (pin_codec != avcodec_level_pin::codec_e::h264 ? (pin.tier ? " tier=high" : " tier=main") : "")
+                          << " for mid-stream reconfigure (" << config.width << 'x' << config.height << '@' << pin_fps << ", " << pin_kbps
+                          << " kbps, level allows " << pin.max_kbps << " kbps)";
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-ABR] linux: level not pinned for " << pin_codec_name << ' ' << config.width << 'x' << config.height << '@' << pin_fps << ", "
+                             << pin_kbps << " kbps (beyond the level table); parameter sets may change when the bitrate changes";
+        }
+      }
+
       if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
         char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
 
         av_dict_free(&options);
+
+        if (level_pinned) {
+          // 帶著明確的 level／tier 開不起來：拿掉再開一次（同一輪，不吃掉 fallback 的那一次），行為回到原本的自動選擇。
+          // 啟動探測時顯卡本來就不支援的格式（例如沒有 AV1 編碼的卡）也會走到這裡，所以只是 info；第二次也失敗就照原本的錯誤處理
+          level_pin_refused = true;
+          BOOST_LOG(info) << "[VIPLE-ABR] linux: level not pinned, [" << video_format.name << "] failed to open with an explicit level/tier ("
+                          << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, status) << "); retrying with automatic level";
+          retries--;
+          continue;
+        }
 
         if (!video_format.fallback_options.empty() && retries == 0) {
           BOOST_LOG(info)

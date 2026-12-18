@@ -74,6 +74,9 @@ extern "C" {
 // §VR-DUAL-TILES（2026-12-07）：一卡一眼（dual=1）時也懂分塊：每隻眼那段位元流是 tile_w x (2·tile_h)（上半全視野、
 // 下半注視點），兩段左右並排就是分塊的 packed 版面。沒宣告的 client 拿到 dual=1 時一律不分塊（server 會把注視點關掉）
 #define VIPLE_VR_CLIENT_CAP_DUAL_TILES      0x100
+// §MV-PKT-1024（2026-12-18）：影像 socket 的接收緩衝至少 VIPLE_VR_MV_DGRAM_MAX，不論影像封包多小（common-c 2.0.424 起就是如此，
+// 位元 2.1.29 起才宣告）。影像封包縮到 1024 的場次（VPN、公網）主機看到這一位才送 T_MV；沒宣告的 client 維持不送（§VR-MV-TRUNC）
+#define VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX     0x200
 
 // /launch 的 vrCodecs（client 能解的 codec）
 #define VIPLE_VR_CODEC_H264  0x01

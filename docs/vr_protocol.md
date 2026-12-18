@@ -69,6 +69,9 @@
    Linux server 協商出 `dual=1` 也照上面的條件分塊：每張卡編自己那一眼的一欄（`tw×(2·th)`，上全視野、下注視點），
    兩段照 `VIPLE_VR_DUAL_*` 的格式接在同一幀；client 左眼畫左半、右眼畫右半就拼回上面的 packed。遊戲照 `foveaRender` 算圖。
    沒帶 `0x100` 的 client 拿到 `dual=1` 時沒有注視點（跟以前一樣）。Windows 走 SteamVR 的一卡一眼（開發用）不做。
+   **§MV-PKT-1024（2026-12-18）：小封包場次的向量**。client 帶 `0x200`（`VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX`）＝影像 socket 的接收緩衝至少
+   `VIPLE_VR_MV_DGRAM_MAX`（1200 B），不論影像封包多小。影像封包＋16（影像加密時再＋32）小於 1200 的場次（VPN、公網的 1024），
+   server 只對帶了 `0x200` 的 client 送 T_MV（§VR-FRUC-SRV／§VR-GAME-MV）；沒帶的維持整場不送（§VR-MV-TRUNC）。2.1.29 起的 client 一律帶。
    **§VR-SINGLE-TILES（2026-12-17）：Linux 單卡**。不是一卡一眼的場次由同一個編碼器把兩眼的四塊排成上面那張 packed；回應欄位、0x82 幀標頭與
    版面都和 Windows 單卡相同，只看 `0x80`，client 不用分辨主機。遊戲照 `foveaRender` 算圖。Linux 不做變形曲線：client 沒帶 `0x80`、
    或算圖不到 1.25 倍的 `vrEye`（`vr_render_scale_pct` 預設 100 時就是這樣）時，回應沒有任何注視點欄位、送整張。

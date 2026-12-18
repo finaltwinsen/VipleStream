@@ -139,6 +139,14 @@
 
 ### 2.1.29 第三批（12-18 晚，程式已在）
 
+- **封包 1024 的場次也送 VR 向量（§MV-PKT-1024）** — 擋住的是 VR 的 §VR-MV-TRUNC（向量資料報固定 1200 B，封包 1024 時舊 client 收不下）；
+  新 client 在 vrCaps 宣告 `0x200`（接收緩衝至少 1200 B）就照送，舊 client 照舊不送。平面補幀本來就不限封包大小，只加每 30 秒的 `[VIPLE-FRUC-SRV] 30s tx:` 統計。
+  單元測試在開發機通過，Linux 沒編。驗：`--packet-size 1024` 的 VR 補幀場次看 `[VIPLE-VR-MV-TX] … client declares room for them`、client `[VIPLE-VR-GAMEMV]` 的 rx／hit＞0；
+  要在真的非 Tailscale VPN 或公網跑一次（1200 B 資料報約 1228 B 的 IP 封包，比 1024 這個保守值大，MTU 更小的路徑向量會整批丟、退回 client 自己補幀）。
+- **Linux（FFmpeg nvenc）降碼時固定 level／tier（§SF-PARAMSETS-AVC）** — FFmpeg 每次改碼率都 reset＋IDR，level 是自動選，降碼可能換 level／tier、參數集跟著變。
+  改成開編碼器前依整場最高碼率明確給 level（HEVC／AV1 加 tier），驅動拒絕就退回自動。單元測試 11 項在開發機通過，Linux 沒編沒驗。
+  驗：CachyOS 平面串流看 `[VIPLE-ABR] linux: pinned …`，`--dump-bitstream` 錄一段含降碼與回升，比對前後 IDR 的 VPS／SPS 位元組相同、實際碼率有降。
+  順帶發現沒改：vaapi 的 ABR 改碼率完全沒生效（log 照印 updated）；FFmpeg nvenc 回升也送 IDR；SPS 的 HRD 若含碼率仍可能變。
 - **Linux 主機協力補幀送出前多等約 8 ms（§FLAT-MV-READBACK-CACHED、§FLAT-MV-DEDUP／BOX／GATHER）** — 成因：讀回放在不可快取的記憶體（約 2 ms）＋1660 Ti 在 P8 時脈下 refine 重複取樣（約 6 ms）。讀回改可快取記憶體、shader 跳過重複中心＋一次算 9 個候選＋textureGather，
   輸出逐位元不變（NVIDIA 三種畫面 60 張比對）。CachyOS 實測台 `take` 6.2～7.4 → 1.8～1.9 ms。驗：CachyOS 串流看 `server motion field … readback=cached`、
   `server 10s` 的 `pack_ms≈0.3～0.6`、`[VIPLE-FRUC-SRV-TX]` 的 `after_encode_ms` 從約 8 降到 1.5～3。12-18 CachyOS 換上後 `readback=cached`、靜態桌面 `after_encode_ms` 0.15 ms（畫面有動的那種對照還沒跑到）。剩：AMD／Intel 沒驗逐位元；VR 路徑的讀回同樣在不可快取記憶體（沒改）；
@@ -596,7 +604,6 @@
 
 ## F. 值得做、還沒排
 
-- **Linux 平面串流降碼時的參數集** — （CUDA 部分 12-07 已完成：發佈容器帶 CUDA 12.9，平面串流走 DMA-BUF→CUDA→NVENC。）
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線：實機驗證與 client 端開關** — server 端已做（§ML-LINUX，未建置）：Linux 也宣告平面多連線、非主連線同網段時綁網卡、
   設定頁「網路」分頁有「多連線：自動／關閉」與網卡清單。剩：CachyOS 常駐 server 換新版後，開發機當 client 跑平面與 VR 各一場
@@ -604,7 +611,6 @@
   注意：同網段的雙網卡 client 兩條都配到 server 的 session 位址，
   server 的第二張卡不會被用到——綁網卡只在 client 配到第二張卡的位址時才有作用。
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
-- **封包 1024 的場次也送向量** — 非 Tailscale 的 VPN 與公網場次現在沒有主機協力補幀。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
 - **頭盔虛擬鍵盤記住位置；開發用無人場次不寫進 host 學到的預測時間** — 後者目前靠重啟 server 清掉。
