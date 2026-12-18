@@ -207,3 +207,45 @@ TEST(FrucSrvAutoOff, VrStreakResetsAfter15sClean) {
   EXPECT_EQ(st.streak, 0);
   EXPECT_DOUBLE_EQ(st.on_disable(), 60.0);
 }
+
+// §FRUC-SRV-SEVERE：成本整個超過一幀預算（平板實測 load 233～470%）時連續 3 秒就停，不等 15 秒。
+TEST(FrucSrvAutoOff, SevereCostDisablesAfterWarmupPlus3s) {
+  flat_monitor_t m;
+  const double b = budget_ms(72);
+  EXPECT_EQ(run_until_disable(m, win(2.5 * b, b), 30), k_warm_secs + k_severe_secs_to_disable);
+}
+
+TEST(FrucSrvAutoOff, SevereStreakNeedsConsecutiveSeconds) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  for (int i = 0; i < k_warm_secs; ++i) {
+    m.on_window(win(2.0 * b, b), false);
+  }
+  // 嚴重、普通超標、嚴重：嚴重秒數中斷，只剩 15 秒那條規則在數
+  EXPECT_NE(m.on_window(win(2.0 * b, b), false).action, action_e::disable);
+  EXPECT_NE(m.on_window(win(0.6 * b, b), false).action, action_e::disable);
+  EXPECT_NE(m.on_window(win(2.0 * b, b), false).action, action_e::disable);
+  EXPECT_NE(m.on_window(win(2.0 * b, b), false).action, action_e::disable);
+  const auto s = m.on_window(win(2.0 * b, b), false);
+  EXPECT_EQ(s.action, action_e::disable);
+  EXPECT_TRUE(s.severe);
+}
+
+TEST(FrucSrvAutoOff, SevereStreakClearedByRetry) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  ASSERT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_warm_secs + k_severe_secs_to_disable);
+  m.on_disable();
+  m.on_reenable();
+  // 重試後一樣要先暖機
+  EXPECT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_warm_secs + k_severe_secs_to_disable);
+}
+
+TEST(FrucSrvAutoOff, IntegratedGpuCoarsensBeforeSevere) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  for (int i = 0; i < k_warm_secs; ++i) {
+    m.on_window(win(2.0 * b, b), true);
+  }
+  EXPECT_EQ(m.on_window(win(2.0 * b, b), true).action, action_e::coarsen);
+}

@@ -129,6 +129,15 @@
   延展時清掉、GLES 補幀沒勾延展時只畫左下角的 viewport 修正。等新版 log 定案。遊戲下方破圖：host 擷取與編碼都是 1920x1200，
   是遊戲自己用 1920x1080 畫（請使用者改遊戲內解析度）。
 
+### 2.1.29 第五批（12-19，匿名 log 分析，程式已在）
+- **協力補幀嚴重超標快速停用（§FRUC-SRV-SEVERE）** — 平板 22:07 那場（連的不是 host／CachyOS／開發機）：協力補幀一開，主機向量成本 28～65 ms
+  （72 fps 預算 13.9 ms），主機出幀從 69 掉到 30～50 fps、主機延遲 p50 13→50～68 ms，每次要 15 秒以上才停、重試又卡約 20 秒，是「補幀跳格」的另一個來源。
+  成本超過整幀預算連續 3 秒就停（其餘照舊 15 秒）。單元測試 17 項通過。驗：`flat_fruc_srv_test_delay_ms` 設大於一幀預算，停用應在開場約 6 秒（暖機 3＋3）出現。
+  已驗（12-19，Windows host）：診斷延遲 40 ms、預算 33.3 ms（137%）時，就緒後 6.3 秒停用（`retry in 60 s`）；原本要約 18 秒。
+- **匿名 log 登記簿整理** — LD-044／LD-010 的「復發」都是誤判：前者是自己筆電的 WARP 真的走通道（MTU 1280），警告行 2.1.29 起帶介面 MTU，
+  規則只比 MTU≥1400（2.1.14 修的 PPPoE 那類）；後者是 403 session 屬於另一台（對話框已顯示原因）與連線中途切出 App。拆出 LD-046～053（多為 benign）。
+- **Android 非 Samsung 每次暫停印整串 SemWindowManager 堆疊（§LOG-SEM-QUIET）** — 改成只記一行 info。
+
 ### 2.1.29 第二批（12-18 晚，程式已在，差實機）
 - **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，
   QUIC 握手後在 stream #0 送 HMAC(rikey, nonce)；server 驗過才把連線綁到場次、才送影像，失敗或 10 秒沒送就關（0x5150）。舊 client／舊 server 照舊、log 標 `unverified`。

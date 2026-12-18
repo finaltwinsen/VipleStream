@@ -1397,6 +1397,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private static boolean semWindowManagerMissingLogged;
+
     public void setMetaKeyCaptureState(boolean enabled) {
         // This uses custom APIs present on some Samsung devices to allow capture of
         // meta key events while streaming.
@@ -1416,7 +1418,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 LimeLog.warning("SemWindowManager.getInstance() returned null");
             }
         } catch (ClassNotFoundException e) {
-            e.printStackTrace();
+            // §LOG-SEM-QUIET：非 Samsung 裝置一定沒有這個類別，每次暫停／恢復都印整串堆疊會淹掉
+            // 匿名 log 裡真正的錯誤。記一次就好。
+            if (!semWindowManagerMissingLogged) {
+                semWindowManagerMissingLogged = true;
+                LimeLog.info("[VIPLE-INPUT] SemWindowManager not present (non-Samsung); meta key capture skipped");
+            }
         } catch (NoSuchMethodException e) {
             e.printStackTrace();
         } catch (InvocationTargetException e) {

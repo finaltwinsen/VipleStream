@@ -7293,13 +7293,16 @@ bool Session::startConnectionAsync()
                     tgt.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
                     tgt.isInSubnet(QHostAddress("192.168.0.0"), 16)) {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                // §P4-TUNNEL-MTU：帶上介面 MTU，收件端才分得出「真的走通道」
+                                //（WARP 1280）跟 2.1.14 修掉的 PPPoE 誤判（≥1400）。
                                 "[VIPLE-NAT] §P4-TUNNEL 目標 %s 是私網位址，"
-                                "但路由判定要走 VPN/通道（packetSize 降為 1024）。"
+                                "但路由判定要走 VPN/通道（介面 MTU %d，packetSize %d）。"
                                 "區網串流繞經通道會同時放大延遲、抖動與丟包 —— "
                                 "若兩端在同一區網，請在 VPN 用戶端（如 Cloudflare "
                                 "WARP / Tailscale）把該網段排除（split tunnel），"
                                 "或串流時暫停 VPN。",
-                                qPrintable(activeAddrText));
+                                qPrintable(activeAddrText), reachMtu,
+                                m_StreamConfig.packetSize);
                 }
             }
             break;

@@ -27,6 +27,10 @@ namespace fruc_srv_auto {
   constexpr double k_interval_ratio = 1.25;  ///< 連續兩張新畫面的平均間隔超過預算的這個倍數＝來源慢
   constexpr int k_warm_secs = 3;  ///< 開場、重試、改幀率、加粗格子之後前幾秒不判斷（載入與切換的暫態）
   constexpr int k_bad_secs_to_disable = 15;  ///< 連續幾秒成本超標才停用
+  /// §FRUC-SRV-SEVERE（2026-12-19）：平均成本整個超過一幀預算＝主機出幀一定被拖慢（實測 72 fps 場次掉到 30～50 fps、
+  /// 主機延遲 p50 13→50～68 ms），等 15 秒太久、每次重試都卡 20 秒。這種情況連續 3 秒就停用。
+  constexpr double k_severe_ratio = 1.0;
+  constexpr int k_severe_secs_to_disable = 3;
   constexpr int k_stable_secs_to_reset = 60;  ///< 重試後連續幾秒正常才把退避歸零（平面）
   constexpr double k_vr_streak_reset_secs = 15.0;  ///< VR：從最近一次重試或最後一張慢幀起，連續幾秒不慢才把退避歸零
 
@@ -92,6 +96,7 @@ namespace fruc_srv_auto {
   struct flat_monitor_t {
     int warm_secs = 0;
     int cost_bad_secs = 0;  ///< 連續成本超標的秒數（停用只看這個）
+    int severe_secs = 0;  ///< 連續「成本超過整幀預算」的秒數（§FRUC-SRV-SEVERE）
     int source_slow_secs = 0;  ///< 連續來源慢的秒數（只記錄）
     int good_secs = 0;
     int retries = 0;  ///< 已停用幾次（退避的級數）；穩定 60 秒才歸零
@@ -103,6 +108,7 @@ namespace fruc_srv_auto {
       bool log_cost = false;  ///< 該印「成本超標 N 秒」那一行（第 1 秒與每 5 秒）
       bool log_source = false;  ///< 該印「來源慢 N 秒」那一行（第 1 秒與每 5 秒）
       bool stable_reset = false;  ///< 這一秒把退避歸零了（印「穩定 60 秒」）
+      bool severe = false;  ///< 這次停用是「成本超過整幀預算 3 秒」觸發的（§FRUC-SRV-SEVERE）
     };
 
     step_t on_window(const window_t &w, bool can_coarsen) noexcept {
@@ -122,19 +128,27 @@ namespace fruc_srv_auto {
         if (s.verdict.cost_over && can_coarsen) {
           s.action = action_e::coarsen;
           cost_bad_secs = 0;
+          severe_secs = 0;
           warm_secs = 0;
           return s;
         }
         ++cost_bad_secs;
         good_secs = 0;
-        s.log_cost = cost_bad_secs == 1 || cost_bad_secs % 5 == 0;
-        if (cost_bad_secs >= k_bad_secs_to_disable) {
+        if (w.avg_cost_ms > k_severe_ratio * w.budget_ms) {
+          ++severe_secs;
+        } else {
+          severe_secs = 0;
+        }
+        s.severe = severe_secs >= k_severe_secs_to_disable;
+        s.log_cost = cost_bad_secs == 1 || cost_bad_secs % 5 == 0 || s.severe;
+        if (cost_bad_secs >= k_bad_secs_to_disable || s.severe) {
           s.action = action_e::disable;
         }
         return s;
       }
       ++good_secs;
       cost_bad_secs = 0;
+      severe_secs = 0;
       if (good_secs >= k_stable_secs_to_reset && retries > 0) {
         retries = 0;
         s.stable_reset = true;
@@ -150,12 +164,12 @@ namespace fruc_srv_auto {
 
     /// 等待結束、重新量測：窗口與暖機重來，退避級數保留。
     void on_reenable() noexcept {
-      warm_secs = cost_bad_secs = source_slow_secs = good_secs = 0;
+      warm_secs = cost_bad_secs = source_slow_secs = good_secs = severe_secs = 0;
     }
 
     /// 串流中改了幀率（預算變了）：舊幀率量到的秒數不算，重新暖機；退避級數保留。
     void on_rate_change() noexcept {
-      warm_secs = cost_bad_secs = source_slow_secs = 0;
+      warm_secs = cost_bad_secs = source_slow_secs = severe_secs = 0;
     }
   };
 
