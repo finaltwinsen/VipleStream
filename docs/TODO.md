@@ -288,7 +288,7 @@
     - 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾：要在沒有快取的主機上看一次。
     - `tools/logdrop/Code.gs` 改了要重新部署 Apps Script 才生效。
   - 測試手機連主機間歇逾時（12-15～16 共三次：配對第二步、兩次起串流）：做過對照，冷啟動 app 起串流六次、同時從手機 shell 每秒獨立連主機——app 逾時的三次 shell 探測同一時間也連不上，shell 全通的三次 app 零失敗；app 完全停止時量也會掉。是手機與主機之間的網路，不是 app。
-  - 既有問題（不是這一批造成）：Android 15 以上啟動時警告三個原生程式庫沒有對齊 16 KB 分頁（`libviple-openxr.so`、`libmoonlight-core.so`、`libopenxr_loader.so`），上架會被要求處理。
+  - ~~既有問題：Android 15 以上警告原生程式庫沒有對齊 16 KB 分頁~~ 12-18 已處理：自己建的 `libmoonlight-core.so`、`libviple-openxr.so` 早就是 0x4000，只剩 Khronos 預編譯的 `libopenxr_loader.so`（1.1.36 是 0x1000）；loader 升到 1.1.65（LOAD 0x4000，Maven 的 sha1 核對過），新 APK 三個 arm64 程式庫都是 16 KB。Pixel 9 正式版 `install -r` 升級後正常啟動、沒有分頁警告。32 位元不在這條規定內。Quest／VITURE 實機的 OpenXR 還沒用新 loader 跑過。
   - 審查工具與登記簿移到 `scripts/review/`（本機）：登記簿 5374 筆，其中 700 筆是不修或不成立；下次審查的提示會自動附上各批檔案的已知項目。
 - [ ] **全盤審查的 medium／low 修正：伺服器 36 批（12-15，§REVIEW-1215 R001～R033、R086～R088）**：
   DeepSeek 依審查報告修、六組 Claude 逐段審 diff 後收掉回歸（約 40 項會壞的修改修對或改回原樣；沒有查證過又動到調校數值、握手、狀態機、驅動的一律不修，原處留 `§REVIEW-1215 <批>：不修——理由`）。
