@@ -327,7 +327,8 @@
     - 探測快取：虛擬螢幕還沒關時重連的那條路（B 節「主機」）、`linux adapter identity unavailable` 的各種原因、單顯卡或其他桌面環境走 KMS 擷取的機器。
     - `[VIPLE-CODEC]`：開發機 client 2.1.48 帶 `--video-codec AV1` 連 CachyOS 桌機已看到三行（`AV1 requested but the host does not offer it (host codec modes 0xf000301, AV1 bits 0x0)`、`not usable for this session; using HEVC`、`AV1 was requested, but the stream is HEVC`），串流正常。Android 那一側已建置（2.1.48 裝到 Pixel 5），實際的 log 還沒看。
       仍沒驗：選自動時一行都沒有；Android 選 AV1 時 logcat 有對應的兩行。
-    - 2.1.48 的兩項：Steam Controller 佇列加大後還沒再跑一場（要看 `qdrop=0`）；`[VIPLE-VR-RATE]` 的新文字頭盔上沒驗。
+    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，`qdrop=0` 仍沒驗（要控制器醒著：按一下 Steam 鍵再開場）；`[VIPLE-VR-RATE]` 的新文字頭盔上沒驗（頭盔已裝 2.1.48）。
+    - Steam Controller 睡著時開場（2.1.48，CachyOS 桌機 → host）：client 印 `Feature req (warm-up) … no response`、3 秒後 `No input report from any of 5 dev(s) in 3002 ms — controller asleep (press the Steam button)`，整場 `total=0`、正常結束；host 沒有啟用虛擬控制器（沒有 `client has a Steam Controller`），串流照常。仍沒驗：串流中途按 Steam 鍵叫醒後會不會接上。
     - Steam Controller 要人操作的項目、開發機（Windows client）那條：見 E 節與 D 節。
   - **新發現還沒處理的**
     - 要寫程式（都在 B 節）：KMS 擷取在螢幕與編碼器不同卡時沒有影像；探測快取補其他擷取後端；向量選卡提示跟著場次走；`pipe=` 的規格文件；
