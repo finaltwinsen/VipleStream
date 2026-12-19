@@ -547,6 +547,17 @@ public class NvConnection {
                         // §VR-LAUNCH-ERR：host 有回應但拒絕（VR_* 錯誤碼等）是 HostHttpResponseException，也是 IOException。
                         // 以前在這裡被換成「連線失敗」，使用者與 log 都看不到 host 說的原因。照原樣往上丟，由 start() 顯示訊息。
                         if (resumeEx instanceof HostHttpResponseException) {
+                            // §RESUME-STALE（LD-020）：動詞是照幾行前才問到的 serverinfo 選的，但 host 的狀態可能在這中間
+                            // 改變——例如上一場結束時背景執行緒送的 /cancel（Game 的 §M.1.f）這時才到。host 回 503
+                            // 「No running app to resume」；使用者要的是串流這個 app，所以改送 /launch 一次
+                            // （launchNotRunningApp 不會再回到這裡）。
+                            HostHttpResponseException hostEx = (HostHttpResponseException) resumeEx;
+                            if (LaunchFailure.isNoRunningAppToResume(hostEx.getErrorCode(), hostEx.getErrorMessage())) {
+                                LimeLog.warning("[VIPLE-RESUME] host has no running app (status " + hostEx.getErrorCode()
+                                        + ") but its serverinfo just reported app " + app.getAppId()
+                                        + " running - retrying as /launch");
+                                return launchNotRunningApp(h, context);
+                            }
                             LimeLog.warning("[VIPLE-VR-LAUNCH] host rejected resume: " + resumeEx.getMessage());
                             throw resumeEx;
                         }
@@ -739,6 +750,13 @@ public class NvConnection {
                 throw new IOException("Relay launch setup failed", e);
             }
         } else {
+            // §RESUME-STALE（LD-020）：經 relay 的 /resume 也可能遇到 host 已經沒有 app 在跑（回應本文在、沒有 sessionUrl0）。
+            // 同直連那一條，改送 /launch 一次（verb 換成 launch 之後不會再進這個分支）。
+            if ("resume".equals(verb) && LaunchFailure.isNoRunningAppToResumeXml(launchResp)) {
+                LimeLog.warning("[VIPLE-RESUME] host has no running app (status 503, via relay) but its serverinfo just"
+                        + " reported app " + appId + " running - retrying as /launch");
+                return tryRelayLaunch("launch", appId, ctx);
+            }
             LimeLog.info("[VIPLE-NAT] Relay " + verb + " failed (no gamesession in response)");
             throw new IOException("Relay " + verb + " failed");
         }

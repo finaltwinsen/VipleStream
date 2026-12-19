@@ -127,6 +127,50 @@ public final class LaunchFailure {
         return Hint.NONE;
     }
 
+    /** host 在 /resume 時沒有 app 在跑的回應（Sunshine nvhttp.cpp resume()）；沒有代碼，整句就是契約。 */
+    static final String NO_RUNNING_APP = "No running app to resume";
+
+    /**
+     * §RESUME-STALE（LD-020）：/resume 被拒絕的原因是不是「host 已經沒有 app 在跑」。
+     * 和 Qt 的 launcherrorpolicy.h 同一條規則：狀態碼 503，訊息去掉開頭空白後是那一整句，
+     * 後面只能是結尾或空白。是的話呼叫端改送 /launch 一次。
+     */
+    public static boolean isNoRunningAppToResume(int httpCode, String hostMessage) {
+        if (httpCode != 503 || hostMessage == null) {
+            return false;
+        }
+        int start = 0;
+        while (start < hostMessage.length() && Character.isWhitespace(hostMessage.charAt(start))) {
+            start++;
+        }
+        if (!hostMessage.startsWith(NO_RUNNING_APP, start)) {
+            return false;
+        }
+        int next = start + NO_RUNNING_APP.length();
+        return next == hostMessage.length() || Character.isWhitespace(hostMessage.charAt(next));
+    }
+
+    /**
+     * §RESUME-STALE：同一個判斷，給 relay 轉回來的原始 XML 用（狀態在 root 的 status_code／status_message 屬性；
+     * relay 那條沒有經過 NvHTTP 的解析）。只看 root 起始標籤，本文其他地方出現同一句不算。
+     */
+    public static boolean isNoRunningAppToResumeXml(String xml) {
+        if (xml == null) {
+            return false;
+        }
+        int root = xml.indexOf("<root");
+        if (root < 0) {
+            return false;
+        }
+        int end = xml.indexOf('>', root);
+        if (end < 0) {
+            return false;
+        }
+        String tag = xml.substring(root, end);
+        return tag.contains("status_code=\"503\"")
+                && tag.contains("status_message=\"" + NO_RUNNING_APP + "\"");
+    }
+
     /**
      * 產生單行 log 用字串；原因先清理、限制在 log 上限並遮掉裝置名稱與 uuid。
      */

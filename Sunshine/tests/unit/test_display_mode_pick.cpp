@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace {
+  using display_mode_pick::describe;
   using display_mode_pick::entry_t;
   using display_mode_pick::pick;
 
@@ -185,6 +186,33 @@ TEST(DisplayModePick, EmptyTableOrNoResolutionIsNotFound) {
   EXPECT_FALSE(pick({}, 1280, 720, 30.0).found);
   EXPECT_FALSE(pick(vdd_modes(), 0, 0, 30.0).found);
   EXPECT_FALSE(pick(vdd_modes(), 1280, 0, 30.0).found);
+}
+
+// §H.4-DIAG：套用失敗時 log 用的說明
+TEST(DisplayModePick, DescribeListedResolution) {
+  EXPECT_EQ(describe(vdd_modes(), 1280, 800, 60.0), "1280x800 is listed with 60/120 Hz; requested refresh rate is listed (22 modes, 6 resolutions)");
+  // 59.94 對 60 算有，跟 pick_refresh 一致
+  EXPECT_NE(describe(vdd_modes(), 1920, 1080, 59.94).find("requested refresh rate is listed"), std::string::npos);
+  EXPECT_NE(describe(vdd_modes(), 1920, 1080, 72.0).find("requested refresh rate is NOT listed"), std::string::npos);
+  // 沒有要求更新率時不提更新率有沒有
+  EXPECT_EQ(describe(vdd_modes(), 1600, 900, 0.0), "1600x900 is listed with 60 Hz (22 modes, 6 resolutions)");
+}
+
+TEST(DisplayModePick, DescribeMissingResolutionListsNearest) {
+  // 1280x720@60 不在表裡
+  EXPECT_EQ(describe(vdd_modes(), 1280, 720, 60.0, 3), "1280x720 is NOT listed; nearest by size: 1280x800@60/120, 1366x768@60, 1600x900@60 (22 modes, 6 resolutions)");
+  // 預設最多列 4 個
+  const auto text = describe(vdd_modes(), 1280, 720, 60.0);
+  EXPECT_NE(text.find("1920x1080@60/90/120/144/165/244"), std::string::npos);
+  EXPECT_EQ(text.find("2560x1440"), std::string::npos);
+}
+
+TEST(DisplayModePick, DescribeEmptyOrNoResolution) {
+  EXPECT_EQ(describe({}, 1280, 720, 60.0), "mode list is empty");
+  EXPECT_EQ(describe(vdd_modes(), 0, 0, 60.0), "no resolution requested (22 modes, 6 resolutions)");
+  // 重複的項目（同模式不同色深）不重複列
+  const std::vector<entry_t> dup {{1920, 1080, 60}, {1920, 1080, 60}, {1920, 1080, 120}};
+  EXPECT_EQ(describe(dup, 1920, 1080, 120.0), "1920x1080 is listed with 60/120 Hz; requested refresh rate is listed (3 modes, 1 resolutions)");
 }
 
 TEST(DupRetry, FirstAttemptsAreShortAndTotalIsUnchanged) {

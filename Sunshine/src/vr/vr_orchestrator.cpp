@@ -3156,6 +3156,40 @@ namespace vr::orchestrator {
 
       // 1 PRECHECK
       set_state(state_e::precheck);
+#ifdef _WIN32
+      // §LD-011（2026-12-19）：pcvr 場次不走桌面擷取（/launch 也跳過 configure_display），整場沒有任何程式碼查顯示
+      // 路徑。主機唯一的螢幕不見時（報告 BR9Q4Z），log 分不出是 /launch 之前就不見、開場幾步（啟動 SteamVR）之間
+      // 不見、還是場次中途才不見。這裡在三個時機看啟用中的路徑數，數量有變才印一行：PRECHECK（基準值）、進 ACTIVE
+      // 之前、ACTIVE 期間每 10 秒。只讀不改；放在編排執行緒、不放擷取執行緒（那邊在幀路徑上），呼叫時不持有 g_mtx。
+      // idleS＝距離主機上一次鍵鼠輸入的秒數（client 送來、由我們注入的輸入也算），用來分辨「螢幕逾時關閉」與
+      // 「有人動過主機」；取不到印 -1。
+      int display_paths_prev = -1;  // -1＝還沒看過；-2＝查詢失敗
+      steady::time_point display_paths_next {};
+      auto log_display_paths = [&display_paths_prev, &display_paths_next, session_t0](const char *phase, bool throttled) {
+        const auto now = steady::now();
+        if (throttled && now < display_paths_next) {
+          return;
+        }
+        display_paths_next = now + 10s;
+        UINT32 path_count = 0;
+        UINT32 mode_count = 0;
+        const LONG rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count);
+        const int cur = rc == ERROR_SUCCESS ? static_cast<int>(path_count) : -2;
+        if (cur == display_paths_prev) {
+          return;
+        }
+        LASTINPUTINFO lii {};
+        lii.cbSize = sizeof(lii);
+        const long long idle_s = GetLastInputInfo(&lii) ? static_cast<long long>((GetTickCount() - lii.dwTime) / 1000) : -1;
+        const auto session_s = std::chrono::duration_cast<std::chrono::seconds>(now - session_t0).count();
+        const bool lost = cur <= 0;  // 走到這裡一定是數量有變：沒有路徑或查詢失敗（含第一次就是這樣）都用 warning
+        BOOST_LOG(lost ? warning : info) << "[VIPLE-RES] vr session: active display paths " << display_paths_prev << " -> " << cur
+                                         << " phase=" << phase << " rc=" << rc << " idleS=" << idle_s << " sessionS=" << session_s
+                                         << " (-1=not sampled yet, -2=query failed)";
+        display_paths_prev = cur;
+      };
+      log_display_paths("precheck", false);
+#endif
       // §PREWARM：/launch 一通過檢查就請這條執行緒先探測過環境了（和 HTTP 執行緒上的編碼器探測並行），這裡沿用
       // 「這一次 /launch」的結果，只補查隨時會變的幾項（使用者、鎖定、session；pipe 狀態下面本來就現查）。
       // 對不上（探測還沒輪到 job 就來了、隔太久）就照舊完整探測。不可以改用 60 秒的例行快取：選到的 LUID 會寫進
@@ -3737,6 +3771,9 @@ namespace vr::orchestrator {
       }
 
       // 12 ACTIVE（13 DRIVER_LOST）
+#ifdef _WIN32
+      log_display_paths("pre-active", false);  // §LD-011：開場幾步（啟動 SteamVR、等 driver）之間有沒有變
+#endif
       set_state(state_e::active);
       g_active_vrserver_pid = platform::vrserver_pid();  // §VR-REUSE-IDLE
       if (g_active_vrserver_pid != 0) {
@@ -3773,6 +3810,9 @@ namespace vr::orchestrator {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
         }
+#ifdef _WIN32
+        log_display_paths("active", true);  // §LD-011：每 10 秒看一次，有變才印
+#endif
         if (!launch_hook_cmd.empty() && !launch_hook_exe.empty() && platform::process_running(launch_hook_exe)) {
           BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << job.app.steam_app_id << ' ' << launch_hook_exe << " is running";
           launch_hook_exe.clear();

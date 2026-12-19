@@ -6464,7 +6464,13 @@ bool Session::startConnectionAsync()
         memcpy(&riKeyId, m_StreamConfig.remoteInputAesIv, sizeof(riKeyId));
         riKeyId = qFromBigEndian(riKeyId);
 
-        QString verb = relayCurrentGameId != 0 ? "resume" : "launch";
+        // §RESUME-STALE（LD-020）：relay 這條的動詞同樣照快取的 currentGameId 選；只能走 relay 時 /serverinfo 是
+        // 12 秒才問一次（computermanager.cpp 的 kRelayProxyIntervalMs），快取比直連更容易過期。host 已經沒有 app 在跑時
+        // /resume 回 503「No running app to resume」，下面認到就改送 /launch 一次（重試時快取仍是舊值，用旗標指定動詞）。
+        bool relayResumeRetriedAsLaunch = false;
+    retryRelayAsLaunch:
+        const bool relayResumeSent = relayCurrentGameId != 0 && !relayResumeRetriedAsLaunch;
+        QString verb = relayResumeSent ? "resume" : "launch";
         QString launchPath = QString("/%1?appid=%2&mode=%3x%4x%5&additionalStates=1&sops=%6"
             "&rikey=%7&rikeyid=%8&localAudioPlayMode=%9&surroundAudioInfo=%10"
             "&remoteControllersBitmap=%11&gcmap=%11&gcpersist=0&uniqueid=0123456789ABCDEF")
@@ -6493,7 +6499,9 @@ bool Session::startConnectionAsync()
         // /cancel only terminates local state, no encoder probe.
         // §REVIEW-1215 H4：接回（resume）時不可先送 /cancel——主機會把正在跑的遊戲關掉，接著 /resume 回 503，
         // 這次連線失敗、沒存檔的進度也沒了。pre-cancel 只是為了 /launch 遇到「已有 app 在跑」。
-        if (verb == QLatin1String("launch")) {
+        // §RESUME-STALE：由 /resume 改送的 /launch 也不送——host 剛回報沒有 app 在跑，這時再 /cancel 只可能關掉
+        // 別台裝置在這中間開起來的 app。
+        if (verb == QLatin1String("launch") && !relayResumeRetriedAsLaunch) {
             QString cancelResp = RelayLookup::httpProxy(
                 m_Preferences->relayUrl, m_Preferences->relayPsk,
                 relayUuid, "/cancel", 5000);
@@ -6502,7 +6510,8 @@ bool Session::startConnectionAsync()
                         cancelResp.length());
         } else {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-NAT] Pre-launch /cancel skipped (resume)");
+                        "[VIPLE-NAT] Pre-launch /cancel skipped (%s)",
+                        relayResumeRetriedAsLaunch ? "host just reported no running app" : "resume");
         }
 
         QString launchResp = RelayLookup::httpProxy(
@@ -6528,6 +6537,29 @@ bool Session::startConnectionAsync()
                         "[VIPLE-NAT] Relay launch succeeded! RTSP URL: %s",
                         qPrintable(rtspSessionUrl));
             return true;
+        }
+
+        // §RESUME-STALE（LD-020）：host 的拒絕是 HTTP 200 的本文、狀態寫在 root 的 status_code，上面的寬鬆判斷只會把它
+        // 當成一般失敗。只在已經判定失敗、而且這次送的是 /resume 時才解析狀態（成功的判斷不動，見上面的
+        // §REVIEW-1215 R057）。relay 沒回應（空字串）時 verifyResponseStatus 丟的是 -1，不會被認成這一種。
+        if (relayResumeSent) {
+            int relayStatusCode = 200;
+            QByteArray relayStatusMessage;
+            try {
+                NvHTTP::verifyResponseStatus(launchResp);
+            } catch (const GfeHttpResponseException& e) {
+                relayStatusCode = e.getStatusCode();
+                relayStatusMessage = QByteArray(e.getStatusMessage());
+            }
+            if (LaunchErrorPolicy::classify(relayStatusCode, relayStatusMessage.constData()) ==
+                    LaunchErrorPolicy::Kind::NoRunningAppToResume) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-RESUME] host has no running app (status %d, via relay) but the cached state said app %d "
+                            "was running - retrying as /launch",
+                            relayStatusCode, relayCurrentGameId);
+                relayResumeRetriedAsLaunch = true;
+                goto retryRelayAsLaunch;
+            }
         }
 
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,

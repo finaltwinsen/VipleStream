@@ -11,7 +11,10 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <string>
 #include <vector>
 
 namespace display_mode_pick {
@@ -148,5 +151,91 @@ namespace display_mode_pick {
     // 表裡有差不到 1 Hz 的更新率時不動它（原本的行為：59.94 的要求照原值交給系統）。
     out.refresh_changed = hz != 0 && !exact;
     return out;
+  }
+
+  /**
+   * §H.4-DIAG：套用顯示模式失敗時給 log 用的一句話（英文），說明要求的模式在不在模式表裡。
+   * 光看 Windows 回的錯誤碼（ERROR_GEN_FAILURE 或 1610）分不出「模式不在表裡」與「在表裡但系統不肯設」，這兩種的處理方向完全不同。
+   *   - 解析度在表裡：列出該解析度的更新率，並說明要求的更新率有沒有（差不到 1 Hz 算有，跟 pick_refresh 一致）。
+   *   - 解析度不在表裡：列出最接近的幾個解析度與各自的更新率（寬高相對差距總和小的在前，同分面積大的在前；
+   *     只看尺寸，不像 pick() 會優先同長寬比，所以第一個不一定是 pick() 挑的那個）。
+   * @param modes         目標顯示器的模式表（同 pick()）。
+   * @param requested_hz  ≤ 0＝沒有要求更新率。
+   * @param max_nearest   解析度不在表裡時最多列幾個。
+   */
+  inline std::string describe(const std::vector<entry_t> &modes, unsigned int want_w, unsigned int want_h, double requested_hz, std::size_t max_nearest = 4) {
+    if (modes.empty()) {
+      return "mode list is empty";
+    }
+
+    struct res_t {
+      unsigned int width;
+      unsigned int height;
+      std::vector<unsigned int> rates;
+      double score;
+    };
+    std::vector<res_t> table;
+    for (const auto &m : modes) {
+      if (m.width == 0 || m.height == 0) {
+        continue;
+      }
+      auto it = std::find_if(table.begin(), table.end(), [&m](const res_t &r) {
+        return r.width == m.width && r.height == m.height;
+      });
+      if (it == table.end()) {
+        double score = 0.0;
+        if (want_w != 0 && want_h != 0) {
+          score = std::abs(static_cast<double>(m.width) - want_w) / want_w + std::abs(static_cast<double>(m.height) - want_h) / want_h;
+        }
+        table.push_back({m.width, m.height, {}, score});
+        it = table.end() - 1;
+      }
+      if (std::find(it->rates.begin(), it->rates.end(), m.hz) == it->rates.end()) {
+        it->rates.push_back(m.hz);
+      }
+    }
+
+    const auto rates_text = [](std::vector<unsigned int> rates) {
+      std::sort(rates.begin(), rates.end());
+      std::string text;
+      for (const auto r : rates) {
+        if (!text.empty()) {
+          text += '/';
+        }
+        text += std::to_string(r);
+      }
+      return text;
+    };
+
+    const std::string total = std::to_string(modes.size()) + " modes, " + std::to_string(table.size()) + " resolutions";
+    if (want_w == 0 || want_h == 0) {
+      return "no resolution requested (" + total + ")";
+    }
+
+    const std::string want = std::to_string(want_w) + "x" + std::to_string(want_h);
+    const auto have = std::find_if(table.begin(), table.end(), [&](const res_t &r) {
+      return r.width == want_w && r.height == want_h;
+    });
+    if (have != table.end()) {
+      std::string text = want + " is listed with " + rates_text(have->rates) + " Hz";
+      if (requested_hz > 0.0) {
+        bool exact = false;
+        pick_refresh(have->rates, requested_hz, exact);
+        text += exact ? "; requested refresh rate is listed" : "; requested refresh rate is NOT listed";
+      }
+      return text + " (" + total + ")";
+    }
+
+    std::stable_sort(table.begin(), table.end(), [](const res_t &a, const res_t &b) {
+      if (a.score != b.score) {
+        return a.score < b.score;
+      }
+      return static_cast<unsigned long long>(a.width) * a.height > static_cast<unsigned long long>(b.width) * b.height;
+    });
+    std::string text = want + " is NOT listed; nearest by size:";
+    for (std::size_t i = 0; i < table.size() && i < max_nearest; ++i) {
+      text += (i == 0 ? " " : ", ") + std::to_string(table[i].width) + "x" + std::to_string(table[i].height) + "@" + rates_text(table[i].rates);
+    }
+    return text + " (" + total + ")";
   }
 }  // namespace display_mode_pick

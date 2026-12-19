@@ -897,6 +897,76 @@ namespace display_device {
     // want to revert active configuration in case we have any
   }
 
+#ifdef _WIN32
+  namespace {
+    /**
+     * §H.4-DIAG：套用顯示模式失敗（libdisplaydevice 回 DisplayModePrepFailed）時印一行，說明要求的模式
+     * 在不在該裝置的模式表裡。libdisplaydevice 自己只印 Windows 的錯誤碼（實例是 ERROR_GEN_FAILURE，也可能是 1610），看不出是
+     * 「模式不在表裡」（上面 §H.4-SNAP 沒有涵蓋到：沒有指定裝置、套用前裝置還沒啟用、列舉不到模式）
+     * 還是「在表裡但系統不肯設」。只讀取狀態，不改任何設定。
+     * 第一次是在呼叫 configure_display 的執行緒上跑（這時 DD_DATA.mutex 與排程器的鎖都持有），重試才在
+     * 排程器的執行緒：只能用傳進來的 settings_iface，不可呼叫 display_device::enumerate_devices()（會鎖死）。
+     * 印出來的是實際交給 libdisplaydevice 的模式；前面有 dd mode snap／dd refresh snap 時是對齊後的值。
+     */
+    void log_mode_apply_failure(const SettingsManagerInterface &settings_iface, const SingleDisplayConfiguration &config) {
+      double requested_hz = 0.0;
+      if (config.m_refresh_rate) {
+        if (const auto *rational {std::get_if<Rational>(&*config.m_refresh_rate)}; rational) {
+          requested_hz = rational->m_denominator ? static_cast<double>(rational->m_numerator) / rational->m_denominator : 0.0;
+        } else {
+          requested_hz = std::get<double>(*config.m_refresh_rate);
+        }
+      }
+
+      // 沒有指定裝置＝設定的是主要顯示器。
+      std::string display_name;
+      bool device_found = false;
+      unsigned int want_w = config.m_resolution ? config.m_resolution->m_width : 0;
+      unsigned int want_h = config.m_resolution ? config.m_resolution->m_height : 0;
+      for (const auto &d : settings_iface.enumAvailableDevices()) {
+        const bool match = config.m_device_id.empty() ? (d.m_info && d.m_info->m_primary) : d.m_device_id == config.m_device_id;
+        if (!match) {
+          continue;
+        }
+        device_found = true;
+        display_name = d.m_display_name;
+        if (!config.m_resolution && d.m_info) {
+          // 沒有要求解析度時，libdisplaydevice 沿用目前的解析度、只換更新率。
+          want_w = d.m_info->m_resolution.m_width;
+          want_h = d.m_info->m_resolution.m_height;
+        }
+        break;
+      }
+
+      std::string detail;
+      if (!device_found) {
+        detail = "device not enumerated";
+      } else if (display_name.empty()) {
+        // 失敗後 libdisplaydevice 會把拓撲還原；裝置原本沒啟用的話這時已經又停用，查不到模式表。
+        detail = "device is not active now, mode list unavailable";
+      } else {
+        const std::wstring wname(display_name.begin(), display_name.end());  // \\.\DISPLAYn 是 ASCII
+        std::vector<display_mode_pick::entry_t> modes;
+        DEVMODEW dm {};
+        dm.dmSize = sizeof(dm);
+        for (DWORD i = 0; EnumDisplaySettingsW(wname.c_str(), i, &dm); ++i) {
+          if (dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 && dm.dmDisplayFrequency > 1 &&
+              !(dm.dmDisplayFlags & DM_INTERLACED)) {
+            modes.push_back({static_cast<unsigned int>(dm.dmPelsWidth), static_cast<unsigned int>(dm.dmPelsHeight), static_cast<unsigned int>(dm.dmDisplayFrequency)});
+          }
+          dm = {};
+          dm.dmSize = sizeof(dm);
+        }
+        detail = display_name + ": " + display_mode_pick::describe(modes, want_w, want_h, requested_hz);
+      }
+
+      BOOST_LOG(warning) << "[VIPLE-RES] dd mode apply failed: tried " << want_w << "x" << want_h << " @ " << requested_hz
+                         << "Hz (0 = not requested) on " << (config.m_device_id.empty() ? std::string {"primary display"} : config.m_device_id)
+                         << "; " << detail;
+    }
+  }  // namespace
+#endif
+
   void configure_display(const SingleDisplayConfiguration &config) {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
@@ -907,7 +977,13 @@ namespace display_device {
     DD_DATA.sm_instance->schedule([config](auto &settings_iface, auto &stop_token) {
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
-      if (settings_iface.applySettings(config) != SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+      const auto result {settings_iface.applySettings(config)};
+#ifdef _WIN32
+      if (result == SettingsManagerInterface::ApplyResult::DisplayModePrepFailed) {
+        log_mode_apply_failure(settings_iface, config);
+      }
+#endif
+      if (result != SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
         stop_token.requestStop();
       }
     },

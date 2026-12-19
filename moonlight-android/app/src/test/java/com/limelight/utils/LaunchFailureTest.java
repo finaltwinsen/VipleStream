@@ -181,6 +181,40 @@ public class LaunchFailureTest {
                 LaunchFailure.hintFor(503, "Host busy with VR_ something"));
     }
 
+    @Test
+    public void noRunningAppToResumeNeedsCodeAndWholePhrase() {
+        // §RESUME-STALE（LD-020）：和 Qt 的 launcherrorpolicy 測試同一組案例
+        Assert.assertTrue(LaunchFailure.isNoRunningAppToResume(503, "No running app to resume"));
+        Assert.assertTrue(LaunchFailure.isNoRunningAppToResume(503, " No running app to resume "));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(400, "No running app to resume"));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(503, "No running app to resume2"));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(503, null));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(503, ""));
+        // 其他 503（別台裝置的 VR、沒有編碼器）不可被當成這一種
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(503, "VR_BUSY: selftest running on this host"));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResume(503,
+                "Failed to initialize video capture/encoding. Is a display connected and turned on?"));
+    }
+
+    @Test
+    public void noRunningAppToResumeXmlLooksOnlyAtRootAttributes() {
+        // host 實際回的本文（匿名 log 裡的原文）
+        String real = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                + "<root status_code=\"503\" status_message=\"No running app to resume\"><resume>0</resume></root>";
+        Assert.assertTrue(LaunchFailure.isNoRunningAppToResumeXml(real));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(null));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(""));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(
+                "<root status_code=\"200\"><sessionUrl0>rtspenc://h:48010</sessionUrl0><resume>1</resume></root>"));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(
+                "<root status_code=\"403\" status_message=\"No running app to resume\"><resume>0</resume></root>"));
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(
+                "<root status_code=\"503\" status_message=\"VR_BUSY: x\"><resume>0</resume></root>"));
+        // 同一句出現在本文、不在 root 屬性裡不算
+        Assert.assertFalse(LaunchFailure.isNoRunningAppToResumeXml(
+                "<root status_code=\"200\"><note>status_code=\"503\" status_message=\"No running app to resume\"</note></root>"));
+    }
+
     private static String repeat(char c, int count) {
         StringBuilder sb = new StringBuilder(count);
         for (int i = 0; i < count; i++) {
