@@ -5,6 +5,9 @@
 #   pwsh moonlight-qt\tests\update_apply\run_tests.ps1
 #   pwsh moonlight-qt\tests\update_apply\run_tests.ps1 -RealZip release\VipleStream-Client-X.Y.Z-windows-x64.zip -Explorer
 #   pwsh moonlight-qt\tests\update_apply\run_tests.ps1 -NotesFile docs\releases\vX.Y.Z.md
+#   pwsh moonlight-qt\tests\update_apply\run_tests.ps1 -NotesFile docs\releases\v2.1.27.md,docs\releases\v2.1.1.md
+#   （-NotesFile 可以帶好幾份；除了 docs\releases 的檔，也可以帶存下來的 GitHub release 內文——client 讀到的是內文，
+#     兩者的語言切換列排法不同，見 test_notes.cpp 開頭）
 #
 # test_apply 不連 Qt：只編這一個檔。編兩次——一次照一般設定，一次加 WIN32_LEAN_AND_MEAN（main.cpp 就是這樣
 # include 的），確認 header 在兩種情況都編得過；兩個都會執行。
@@ -18,7 +21,7 @@ param(
     [string]$VcVars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
     [string]$OutDir = (Join-Path ([System.IO.Path]::GetTempPath()) "viple-update-apply-tests"),
     [string]$RealZip = "",
-    [string]$NotesFile = "",
+    [string[]]$NotesFile = @(),
     [switch]$Explorer
 )
 
@@ -104,7 +107,9 @@ if ((Test-Path "$QtDir\include\QtCore\qstring.h") -and (Test-Path "$QtDir\lib\Qt
     if ($rc -eq 0) {
         $savedPath = $env:PATH
         $env:PATH = "$QtDir\bin;" + $env:PATH
-        if ($NotesFile) { & "$OutDir\test_notes.exe" (Resolve-Path $NotesFile).Path } else { & "$OutDir\test_notes.exe" }
+        # 用 pwsh -File 呼叫時「a,b」會整串當成一個字串進來，自己再切一次
+        $notesArgs = @($NotesFile | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { (Resolve-Path $_).Path })
+        & "$OutDir\test_notes.exe" @notesArgs
         $rc = $LASTEXITCODE
         $env:PATH = $savedPath
     }

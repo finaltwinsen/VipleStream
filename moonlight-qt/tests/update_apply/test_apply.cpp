@@ -712,8 +712,28 @@ void testRunningImage()
     CHECK(!hasLeftovers(dir));
 }
 
+// 正式路徑等舊程式的上限是 90 秒（runFromCommandLine 傳 kWaitForAppMs；測試為了不等那麼久，另外傳短的 waitMs）。
+// 改這個數字要連同 updater.cpp 的說明、Linux 的 helper（同樣 90 秒）、docs/TODO.md 一起看。
+static_assert(kWaitForAppMs == 90u * 1000u, "the apply process waits up to 90 seconds for the old app");
+
 void testWait()
 {
+    beginCase("wait: only a process that is known to be gone counts as gone");
+    // OpenProcess 失敗：沒有這個 PID＝已經結束；沒有權限或其他錯誤＝當成還在（不更新）
+    CHECK(processGone(false, ERROR_INVALID_PARAMETER, 0));
+    CHECK(!processGone(false, ERROR_ACCESS_DENIED, 0));
+    CHECK(!processGone(false, ERROR_NOT_ENOUGH_MEMORY, 0));
+    CHECK(!processGone(false, ERROR_SUCCESS, 0));
+    CHECK(!processGone(false, ERROR_ACCESS_DENIED, WAIT_OBJECT_0));  // 沒開成時不看等待結果
+    // 開得起來：只有 WAIT_OBJECT_0 算結束
+    CHECK(processGone(true, 0, WAIT_OBJECT_0));
+    CHECK(!processGone(true, 0, WAIT_TIMEOUT));
+    CHECK(!processGone(true, 0, WAIT_FAILED));
+    CHECK(!processGone(true, 0, WAIT_ABANDONED));
+    CHECK(!processGone(true, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT));  // 開成時不看錯誤碼
+    // System 行程（PID 4）一定在：一般權限開不了（拒絕存取）、提權時開得了但不會結束，兩種都要回報「還在」
+    CHECK(!waitForProcessExit(4, 0));
+
     beginCase("wait: a process that is still running is reported as running");
     DWORD pid = 0;
     const HANDLE child = spawn(g_Self, L"--sleep 3000", &pid);
@@ -734,7 +754,15 @@ void testWait()
     makeOldInstall(dir);
     const std::wstring exe = joinPath(dir, L"VipleStream.exe");
     CHECK(CopyFileW(g_Self.c_str(), exe.c_str(), FALSE));
+    // 以前的更新留下來的暫存與備份：逾時的這一次連它們都不可以動（清理要等確定舊程式不在之後）
+    const WorkPaths stale = workPaths(dir, 777);
+    CreateDirectoryW(stale.stage.c_str(), nullptr);
+    writeFile(joinPath(stale.stage, L"half.dll"), bytesOf("staged by an earlier run"));
+    writeFile(stale.zipCopy, bytesOf("zip copy of an earlier run"));
+    CreateDirectoryW(stale.backup.c_str(), nullptr);
+    writeFile(joinPath(stale.backup, L"a.dll"), bytesOf("backup of an earlier run"));
     const auto before = snapshot(dir);
+    CHECK(before.size() == 11);  // 舊版 5 項＋exe＋留下來的 5 項（兩個資料夾、三個檔）
     const std::wstring dl = freshDir(L"viplestream-update-T1");
     const std::wstring zip = joinPath(dl, L"pkg.zip");
     writeFile(zip, makeZip(newPackage()));
@@ -753,9 +781,42 @@ void testWait()
     CHECK(!fileExists(zip));                               // 下載檔收掉
     CHECK(!fileExists(dl));
     CHECK(WaitForSingleObject(app, 0) == WAIT_TIMEOUT);
+    // 這一次沒有建立自己的暫存、zip 副本、備份（名字帶套用行程的 PID）
+    const WorkPaths mine = workPaths(dir, GetCurrentProcessId());
+    CHECK(!fileExists(mine.stage) && !fileExists(mine.zipCopy) && !fileExists(mine.backup));
+    CHECK(textOf(joinPath(stale.backup, L"a.dll")) == "backup of an earlier run");
+    // 紀錄：只有「等待」與「逾時、沒有動」兩行，沒有走到清理與套用
+    const std::string timeoutLog = textOf(joinPath(dir, kLogName));
+    CHECK(timeoutLog.find("[VIPLE-UPDATE] apply: waiting for process " + std::to_string(pid)) != std::string::npos);
+    CHECK(timeoutLog.find("did not exit in time; nothing was changed") != std::string::npos);
+    CHECK(timeoutLog.find("apply: result") == std::string::npos);
+    CHECK(timeoutLog.find("leftover") == std::string::npos);
+    CHECK(timeoutLog.find("update applied") == std::string::npos);
     WaitForSingleObject(app, 10000);
     CloseHandle(app);
     CHECK(textOf(joinPath(dir, kLogName)).find("did not exit in time") != std::string::npos);
+
+    beginCase("runApply: after a timed-out attempt the next attempt applies normally and clears the leftovers");
+    // 舊程式已經結束。逾時那次沒有留下會擋住下一次的東西：重新下載後照常套用，以前留下來的暫存也清掉。
+    // 這一次用真的行程跑（和 testWholeFlow 相同：假的程式 0.5 秒後結束，套用行程等到它結束才換檔）。
+    CreateDirectoryW(dl.c_str(), nullptr);
+    writeFile(zip, makeZip(newPackage()));
+    std::wstring sha2;
+    for (char c : shaOf(zip)) sha2.push_back(wchar_t(c));
+    const HANDLE app2 = spawn(exe, L"--fake-app " + quoteArg(zip) + L" " + quoteArg(sha2) + L" 500");
+    CHECK(app2 != nullptr);
+    WaitForSingleObject(app2, 10000);
+    CloseHandle(app2);
+    CHECK(waitForFile(joinPath(dir, L"relaunched.txt"), 20000));  // 重開的是 dir 裡那支測試程式的複本，不開視窗
+    Sleep(300);
+    CHECK(textOf(joinPath(dir, L"relaunched.txt")) == "new");
+    CHECK(textOf(joinPath(dir, L"a.dll")) == "new a");
+    CHECK(textOf(joinPath(dir, L"marker.txt")) == "new");
+    CHECK(textOf(joinPath(dir, L"keep.cfg")) == "user data that the package does not ship");
+    CHECK(!fileExists(stale.stage) && !fileExists(stale.zipCopy) && !fileExists(stale.backup));
+    CHECK(!fileExists(zip));
+    CHECK(waitUntilNoLeftovers(dir, 20000));  // 清理行程把這一次的備份也刪掉
+    CHECK(textOf(joinPath(dir, kLogName)).find("apply: result ok") != std::string::npos);
 }
 
 // 整條流程用真的行程跑：假的程式 → 套用行程（等它結束、換檔）→ 清理行程 → 重開的程式

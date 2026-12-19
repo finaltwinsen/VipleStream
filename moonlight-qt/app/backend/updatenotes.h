@@ -13,6 +13,8 @@
 // 摘要＝標題（改成粗體）＋開頭說明＋What's new 段。找不到 What's new 段就整段。
 // 選哪一段看介面語系：zh 開頭（zh_TW、zh_CN、zh_HK…）用中文段，其餘用英文段；
 // 沒有「# 繁體中文」分隔行的舊 release（只有中文）就整篇當一段，任何語系都顯示它。
+// 語言切換列與 <a id="…"></a> 錨點不進摘要。release 內文的切換連結是完整網址
+// （GitHub 的 release 頁會攔下頁內錨點，見 CLAUDE.md 2026-11-27），不是「](#…)」，要另外認（§UPDATE-NOTES-SWITCH）。
 // 只用 Qt Core，方便單獨編譯測試。
 
 #include <QRegularExpression>
@@ -44,10 +46,78 @@ inline QString pickLanguage(const QString& body, const QString& localeName)
     return en.isEmpty() ? zh : en;
 }
 
+// §UPDATE-NOTES-SWITCH：去掉行首的 <a id="…"></a>（可以連續好幾個）與它後面的空白。
+// docs/releases/vX.Y.Z.md 與部分 release 內文把它放在語言切換列前面、或單獨一行放在「# 繁體中文」前面當錨點。
+// 只認「<a id=」開頭、標籤一關就接「</a>」的寫法；其他 HTML 不動。線性掃描。
+inline QString stripLeadingAnchors(const QString& line)
+{
+    static const QLatin1String open("<a id=");
+    static const QLatin1String close("</a>");
+    qsizetype pos = 0;
+    for (;;) {
+        while (pos < line.size() && line.at(pos).isSpace()) {
+            ++pos;
+        }
+        if (!QStringView(line).mid(pos).startsWith(open)) {
+            break;
+        }
+        const qsizetype tagEnd = line.indexOf(QLatin1Char('>'), pos + open.size());
+        if (tagEnd < 0 || !QStringView(line).mid(tagEnd + 1).startsWith(close)) {
+            break;
+        }
+        pos = tagEnd + 1 + close.size();
+    }
+    return pos == 0 ? line : line.mid(pos);
+}
+
+// §UPDATE-NOTES-SWITCH：語言切換列（line 已去掉行首錨點與頭尾空白）。兩種排法，連結指到哪裡都算：
+//   **English** · [繁體中文](…)      ← 英文段
+//   [English](…) · **繁體中文**      ← 中文段
+// 規則故意窄：整行以其中一種語言開頭、以另一種結尾，兩者之間只有短的分隔符號（沒有字母或數字）。
+// 內文裡提到語言名稱或帶 # 的連結不會被當成切換列。
+inline bool isLanguageSwitchLine(const QString& line)
+{
+    static const QString zhBold = QStringLiteral("**繁體中文**");
+    static const QString zhLink = QStringLiteral("[繁體中文](");
+    static const QLatin1String enBold("**English**");
+    static const QLatin1String enLink("[English](");
+    // 兩種語言之間的分隔（「 · 」之類）
+    const auto isSeparator = [&line](qsizetype from, qsizetype to) {
+        if (to < from || to - from > 16) {
+            return false;
+        }
+        for (qsizetype i = from; i < to; ++i) {
+            if (line.at(i).isLetterOrNumber()) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (line.startsWith(enBold)) {
+        const qsizetype link = line.indexOf(zhLink, enBold.size());
+        // 連結的右括號就是行尾
+        return link >= 0 && isSeparator(enBold.size(), link)
+            && line.indexOf(QLatin1Char(')'), link + zhLink.size()) == line.size() - 1;
+    }
+    if (line.startsWith(enLink) && line.endsWith(zhBold)) {
+        const qsizetype close = line.indexOf(QLatin1Char(')'), enLink.size());
+        return close >= 0 && isSeparator(close + 1, line.size() - zhBold.size());
+    }
+    return false;
+}
+
 // §REVIEW-1119：原本用 `.*\]\(#[^)]*\).*` 濾語言列。一行裡堆很多 `](#` 又沒有右括號時，
 // 兩個 `.*` 會在介面執行緒上二次方回溯。分隔線與「](#…)」都改成線性掃描，結果與原本相同。
+// §UPDATE-NOTES-SWITCH：2026-11-27 起 release 內文的切換連結是完整網址，「](#」認不到，整行連同行首的
+// <a id="en"></a> 都留在摘要的開頭說明裡（英文介面因此看到中文連結）。另外認切換列與只有錨點的行。
 inline bool isReleaseChromeLine(const QString& line)
 {
+    const QString trimmed = line.trimmed();
+    const QString rest = stripLeadingAnchors(trimmed).trimmed();
+    // 切換列（前面有沒有錨點都算）、或整行只有錨點。錨點後面接內文的行照舊留著。
+    if (isLanguageSwitchLine(rest) || (rest.isEmpty() && !trimmed.isEmpty())) {
+        return true;
+    }
     if (line.size() >= 3) {
         bool dashes = true;
         for (int i = 0; i < line.size(); ++i) {

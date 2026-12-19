@@ -81,8 +81,12 @@
 
 - **Linux 的 FFmpeg nvenc 升碼率也送 IDR：回升在控制端合併成較少次** — FFmpeg 的 `*_nvenc` 改碼率一律重設編碼器並強制 IDR（寫死、Linux 用預編譯 FFmpeg 改不了），
   升、降各一張；Windows 原生 NVENC 預設不送。調降不能延後。12-19 一版在 `video.cpp` 留值的修補被複核擋下（控制端以為已套用的值和編碼器實際值會分開，壅塞時降碼基準偏高）。
-  做法：編碼端經 `abr_signals` 發布「改碼率會強制 IDR」旗標，`stream.cpp` 的 `run_abr_aimd` 對平面場次的回升多一層合併（距上次送出不到 2 秒不送、到 1.5 倍或滿 5 秒才送），
-  所有送出碼率事件的地方都更新「上次送出時刻」；要有「合併期間控制端調降」的測試。要會塞的線路才驗得了。根治是 Linux 平面串流改走原生 NVENC。
+  程式已寫（§NVENC-FF-RAMP，規則在 `Sunshine/src/nvenc_ff_ramp_policy.h`、測試 `test_nvenc_ff_ramp_policy`）：編碼端經 `abr_signals` 發布「改碼率會強制 IDR」旗標，
+  `stream.cpp` 的 `run_abr_aimd` 對平面場次的回升多一層合併（距上次送出不到 2 秒不送、到 1.5 倍或滿 5 秒才送；調降與頂到上限的最後一步照舊），
+  所有送出碼率事件的地方都更新「上次送出時刻」，`applied` 維持真的送出過的值。**還沒驗**：要 Linux NVIDIA 主機＋會塞的線路，看 `[VIPLE-ABR] linux nvenc: ramp held` 與回升期間的 IDR 張數；
+  回升一步變大（最多 1.5 倍）會不會更容易升過頭也要在那裡看。經 relay WebSocket 的場次與 Tailscale 中繼還原不走這層。根治是 Linux 平面串流改走原生 NVENC。
+  2.1.39 複核修正：丟包但不降碼的分支原本會把 target 收回 applied，合併時等於把好幾秒沒送出的回升整段清掉（模擬：零星掉包的 Wi-Fi 上回到上限從約 21 秒變 37～61 秒，送出次數卻沒少）；合併中改成不收回（`loss_hold_target`），旗標為假與 VR 逐位元不變。
+  單元測試 19 項＋`test_session_rules` 15 項在開發機通過；開發機 server 2.1.39 啟動沒有 `linux nvenc` 字樣（Windows 旗標為假）。Linux 建置與實機都還沒做（12-19 下午 host、CachyOS 有人在用）。
 
 
 
@@ -636,10 +640,15 @@
 
 - `test_vr_kind` 12-19 在開發機建起來跑過（9 項通過）。`test_logdrop` 在 MSVC 編不過（gtest 把巨集引數字串化，raw string 裡的 `\x` 被當成跳脫），已改寫那一行；它要整個 server 的相依，12-19 在 CachyOS 容器跑完整單元測試（2.1.35）：2456 項裡 2441 通過、14 略過、1 失敗（`EncoderTest.ValidateEncoder/software`，容器裡沒有可用的軟體編碼器，改動前就失敗）；`Logdrop*` 與 `ParamSetKeep*` 都通過。
 - 網頁：新開關能存、詢問卡、手動上傳連按兩次不卡、疑難排解頁、問題回報被擋彈出視窗時的提示、常駐圖示的回報選單。
-- 麥克風解碼在掉包 5%／10%／連掉 3 則時沒有嗡嗡聲（離線）。
+- ~~麥克風解碼在掉包 5%／10%／連掉 3 則時沒有嗡嗡聲（離線）~~ — 12-19 做完（2.1.39）：解碼與補包邏輯原樣抽到 `Sunshine/src/vr/vr_mic_decode.h`（200 組隨機序列逐取樣比對與原程式相同），
+  離線測試 `test_vr_mic_decode` 用 libopus 編合成訊號、三種掉包各 3 組：補出的格子能量最大 1.61 倍、與上一格相關最大 0.52、沒有整格靜音，**沒有嗡嗡聲**；
+  對照組（重複上一格、補靜音）會被抓到。補完後 20 ms 內回到正常誤差做不到（Opus PLC 之後要 40～100 ms 收斂），門檻改 160 ms。
+  開發機用 MSYS2 的 g++＋libopus 跑過 7 項通過（`ut_build.cmd` 的 MSVC 沒有 opus）；Linux 完整單元測試還沒跑。可能聽到斷續的是播放端緩衝見底（`[VIPLE-VR-MIC] Stats` 的 underruns），不是解碼。
 - 檔案管理跨磁碟區複製、移動、取消。
 - 桌面版問題回報：token 有遮掉、QR 掃得出來。
-- Windows client 更新：舊程式 90 秒沒結束時不覆蓋；更新視窗照介面語系顯示中文或英文摘要（假 release＋`--dev-update-url`）。
+- ~~Windows client 更新：舊程式 90 秒沒結束時不覆蓋；更新視窗照介面語系顯示摘要~~ — 12-19 做完（2.1.39）：90 秒逾時路徑讀程式碼確認不建暫存、不覆蓋、不重開，回 2 並刪掉下載檔，既有測試有涵蓋，另補逾時後再套用的案例。
+  **找到一個錯並修掉**：GitHub release 內文的語言切換列 2026-11-27 起改成完整網址，摘要過濾只認頁內錨點，切換列（有時連 `<a id>`）會留在摘要開頭；英文介面會多一行「繁體中文」連結。
+  `updatenotes.h` 補上完整網址的切換列與行首錨點；`update_apply` 測試帶三份真實 notes 跑過 PASS（拿掉修補會有 21 項失敗）。已發佈的 client 要等下一版才會帶到這個修正。
 
 ### Android 模擬器
 

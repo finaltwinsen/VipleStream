@@ -20,6 +20,9 @@ namespace abr_signals {
   /// 編碼器實際在用的目標碼率（kbps）：建立時的值，之後每次 reconfigure 成功更新；-1＝不知道（編碼器不回報）。
   /// 只給 log 用（[VIPLE-VR-ABR-FAST] 10s 的 enc=）：和控制器的 target 對不上＝決定沒有進編碼器
   inline std::atomic<int> enc_kbps {-1};
+  /// §NVENC-FF-RAMP：目前這個編碼器改碼率會不會強制一張 IDR（Linux 的 FFmpeg *_nvenc；判斷在 nvenc_ff_ramp_policy.h）。
+  /// 編碼迴圈每次開始（含編碼器重建）時寫；false＝不會或不知道。平面場次的碼率控制器用它把回升合併成較少次
+  inline std::atomic<bool> rate_change_forces_idr {false};
 
   /// AV1 的 frameAvgQP 是 qindex，不是 HEVC 的 0–51。畫質閘只認 HEVC 那把尺，所以在進 EMA 前換一次。
   /// 校準（Eleven Table Tennis、2880×1440 半速，2.0.395 預設場）：HEVC 停在閘門 QP 7.8、約 73 Mbps。
@@ -71,6 +74,7 @@ namespace abr_signals {
     avg_qp_raw_x100.store(-1, std::memory_order_relaxed);
     codec.store(codec_id, std::memory_order_relaxed);
     enc_kbps.store(kbps, std::memory_order_relaxed);
+    rate_change_forces_idr.store(false, std::memory_order_relaxed);  // 編碼迴圈在 reset() 之後自己發布
   }
 
   /// 讀的一方拿到的一組值；欄位意義同上面的全域值，-1＝不知道
@@ -79,6 +83,7 @@ namespace abr_signals {
     int avg_qp_raw_x100 = -1;
     int codec = -1;
     int enc_kbps = -1;
+    bool rate_change_forces_idr = false;  ///< false＝不會或不知道
   };
 
   /// 碼率控制器與 10 秒 log 一律從這裡讀。running_sessions＝行程內正在跑的場次數（2D 與 VR 都算）：
@@ -92,6 +97,7 @@ namespace abr_signals {
     s.avg_qp_raw_x100 = avg_qp_raw_x100.load(std::memory_order_relaxed);
     s.codec = codec.load(std::memory_order_relaxed);
     s.enc_kbps = enc_kbps.load(std::memory_order_relaxed);
+    s.rate_change_forces_idr = rate_change_forces_idr.load(std::memory_order_relaxed);
     return s;
   }
 }  // namespace abr_signals

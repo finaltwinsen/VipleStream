@@ -4007,6 +4007,9 @@ client：
 - host `[VIPLE-XFER] make_token: no secure random bytes available, transfer not queued`（Error，2.1.37 起）：取不到密碼學亂數，這次傳輸不排入。
 - Linux host `[VIPLE-FRUC-SRV] Linux Vulkan compute ready: <GPU> … pick=first-of-type|capture-drm-node|encoder-drm-node same_type=N drm=<primary>/<render> capture_hint= encoder_hint= hint_on_lower_type= hint_unmatched=`（2.1.37 起）：平面串流的運算裝置選了哪張、依據是什麼（`same_type`＝類型並列最高的裝置數；提示是 DRM 節點的 major:minor）。
 - Linux host `[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU (candidate A -> B)`（2.1.37 起）：這一場的擷取或編碼器在另一張卡，運算裝置跟著換過去。
+- Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
+- Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
+- 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
 - host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
 - host `[VIPLE-NVPREFS] undo file is open in another process (error 32), not restoring from it now`（Info）、`[VIPLE-NVPREFS] couldn't open undo file, CreateFileW error: N`（Error）（LD-019，2.1.35 起）：NVIDIA 全域設定的還原檔被另一個行程開著時不再當成「上次異常結束的殘檔打不開」；其他錯誤印出錯誤碼。
 - host `[VIPLE-RES] Windows reports no display paths …`（Warning，每 60 秒最多一行）（LD-011，2.1.35 起）：系統當下沒有任何顯示路徑（螢幕全部消失）；以前這種情況印成 `failed to query display paths and modes` 的 Error。真的查詢失敗時那行 Error 多帶 `paths=N modes=M`。

@@ -47,6 +47,7 @@ extern "C" {
 #include "abr_congestion.h"
 #include "abr_local.h"
 #include "abr_signals.h"
+#include "nvenc_ff_ramp_policy.h"
 #include "audio_heartbeat.h"
 #include "bcast_guard.h"
 #include "bcast_session_gate.h"
@@ -705,6 +706,11 @@ namespace stream {
       int configuredBitrateKbps{0};             // original client-requested bitrate
       int bitrateZeroLossStreak{0};
       bool autoAdjustBitrate{true};
+      // §NVENC-FF-RAMP：上一次送出 bitrate_change 事件的時刻（不論哪一條路送的、升或降；預設值＝這一場還沒送過）。
+      // 握 abrMutex，一律經 abr_mark_bitrate_event 寫。改碼率會強制 IDR 的編碼器（Linux 的 FFmpeg *_nvenc）用它把平面場次的
+      // 回升合併成較少次（規則在 nvenc_ff_ramp_policy.h）；abrRampHeldLogAt＝「這一輪沒送」那一行 log 的限流
+      std::chrono::steady_clock::time_point abrRateEventAt{};
+      std::chrono::steady_clock::time_point abrRampHeldLogAt{};
 
       // VipleStream §ABR: accumulated FEC loss stats from SS_FRAME_FEC_PTYPE
       std::atomic<int> fecLossAccum{0};
@@ -4761,6 +4767,12 @@ namespace stream {
     return std::min(maxBr, std::max(config::stream.abr_floor_kbps, maxBr * 8 / 100));  // floor ≤ cap
   }
 
+  /// §NVENC-FF-RAMP：每一個 raise bitrate_change 的地方，raise 之後都要呼叫（呼叫者持 abrMutex，或場次的執行緒還沒啟動）。
+  /// 沒有真的 raise 就不要呼叫——run_abr_aimd 用這個時刻決定回升要不要再等（緊急降碼後 2 秒內不回升）
+  static void abr_mark_bitrate_event(session_t *session, std::chrono::steady_clock::time_point now) {
+    session->video.abrRateEventAt = now;
+  }
+
   /// §P2：把目前壅塞等級對應的 IDR 最短間隔交給編碼迴圈（video.cpp 的 IDR 閘門）。只有 2D 呼叫；呼叫者持 abrMutex。
   /// 每輪都重寫（值裡帶寫入時刻），這一側停擺 2 秒提示就自動失效。
   /// 提示在行程內只有一份：同時超過一場 session（不論 2D 或 VR）時一律寫 0，每一場的閘門都回到原本的規則——
@@ -4813,6 +4825,7 @@ namespace stream {
       session->video.targetBitrateKbps.store(cut);
       session->video.adaptiveBitrateKbps.store(cut);
       session->mail->event<int>(mail::bitrate_change)->raise(cut);
+      abr_mark_bitrate_event(session, now);
     }
     abr_publish_idr_hint(session, now);
     BOOST_LOG(info) << "[VIPLE-ABR] cong level L" << (int) prevLevel << "->L" << (int) cong.level()
@@ -4876,6 +4889,7 @@ namespace stream {
       session->video.vrStartBitrateEvent = ev;  // 編碼執行緒訂閱之前，沒人持有的事件會連同值一起消失
     }
     ev->raise(to);
+    abr_mark_bitrate_event(session, std::chrono::steady_clock::now());
     if (session->video.vrAbrFast) {
       session->video.vrAbrFast->set_applied_kbps(to, std::chrono::steady_clock::now());
     }
@@ -4908,6 +4922,7 @@ namespace stream {
     auto ev = session->mail->event<int>(mail::bitrate_change);
     v.relayRateEvent = ev;
     ev->raise(kbps);
+    abr_mark_bitrate_event(session, std::chrono::steady_clock::now());
   }
 
   /// 開始（或載體中途變了重新開始）。呼叫端持有 video.abrMutex
@@ -5783,6 +5798,9 @@ namespace stream {
         }
     };
 
+    // §NVENC-FF-RAMP：這一場的回升是不是在合併（改碼率會強制 IDR 的編碼器、平面場次）。這一輪只讀一次，下面兩處共用
+    const bool rampMerging = !session->vr && abr_signals::read(abr_running_sessions()).rate_change_forces_idr;
+
     if (fastBitrateChanged) {
       // §VR-ABR-FAST：本輪由反應式快速降碼率控制器主導 target
       session->video.bitrateZeroLossStreak = 0;
@@ -5801,13 +5819,18 @@ namespace stream {
       // 丟包：放棄回升累積（target 收斂回 applied），按嚴重度乘法削減
       float lossPerSec = effectiveLoss * 1000.0f / std::max<long long>(elapsedMs, 1);
       int base = std::min(target, applied);
+      // §NVENC-FF-RAMP：丟包但不降的那幾種結果（零星的隨機掉包、每秒不到 3 個）原本把 target 收回 applied。沒有合併時回升每一步
+      // 早就送出、進了 applied，收回的只是不到 10% 的尾巴；合併時 target 裡是累積了幾秒還沒送的回升，每一輪零星掉包都收回的話
+      // 永遠湊不滿 1.5 倍或 5 秒，碼率會卡在降碼後的值。合併中就把還沒送的 target 留著（這一輪照樣不往上加）；
+      // 要降的結果仍然從 base（＝applied）往下。沒有合併時 holdTarget 就是 base，和以前相同
+      const int holdTarget = ::nvenc_ff_ramp::loss_hold_target(rampMerging, (bool) session->vr, applied, target);
       // VR 走到這裡＝斷訊級丟包（≥ k_outage_loss_pct；較輕的由 vrRandomLoss 擋掉）
       aimdReason = session->vr && lossPct >= vr::abr::k_outage_loss_pct ? "aimd-outage-loss" : "aimd-loss";
       // §ABR-ADAPT（2D）：丟包分類。延遲沒有上升、server 也沒有自己丟（staleDrops／QUIC 壅塞）＝無線環境的隨機掉包，
       // 降碼沒用（FEC 與 RFI 處理）：只有很重（> 30 個／秒）才小降一階，其餘維持。沒有 RTT 樣本（QUIC-only）時照舊
       const bool deskRandomLoss = !session->vr && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver;
       if (deskRandomLoss) {
-        target = lossPerSec > 30 ? base * 85 / 100 : base;
+        target = lossPerSec > 30 ? base * 85 / 100 : holdTarget;
       } else if (lossPct >= 0.0f) {
         // §VR-ABR-RATIO：VR 依丟包比例（到這裡一定 ≥ 1%）
         if (lossPct > 8.0f) {
@@ -5824,7 +5847,7 @@ namespace stream {
       } else if (lossPerSec > 3) {
         target = base * 85 / 100;  // mild → -15%
       } else {
-        target = base;  // 輕微（≤3/s）→ hold，不升不降
+        target = holdTarget;  // 輕微（≤3/s）→ hold，不升不降
       }
       // §P2：2D 這一輪同時有延遲降碼的建議時取降得多的那一個。以前丟包分支會蓋掉延遲分支：佇列塞滿後趨勢回到
       // normal、丟包被分類成隨機丟包（不降），只要每輪都有幾個丟包，延遲規則就永遠輪不到
@@ -5984,11 +6007,31 @@ namespace stream {
     // §ABR-DESK-TOPOFF（2026-11-26）：桌面回升的最後一階常不到 10%（11-25 使用者 log：7892→8308 只差 416），
     // target 已頂到上限卻永遠套不上去，整場停在上限的 95%。頂到上限時直接套用；回升不送 IDR（video.cpp），沒有代價
     const bool deskTopOff = !session->vr && target > applied && target >= maxBr;
-    if (std::abs(target - applied) > applied / 10 || vrCapMoved || fastTriggered || deskTopOff) {
+    // §NVENC-FF-RAMP：Linux 的 FFmpeg *_nvenc 每改一次碼率就是一張 IDR（video.cpp 的 apply_encoder_bitrate 有說明）。平面場次的
+    // 回升在這裡合併：距上一次送出碼率事件不到 2 秒不送；target 到 applied 的 1.5 倍、或滿 5 秒才送（nvenc_ff_ramp_policy.h）。
+    // 沒送的這一輪 applied 不動——它是「真的送出過的值」，降碼基準 min(target, applied) 與塞車點都照編碼器實際在用的值算；
+    // target 已經存好，下一輪照原本的規則繼續累積。調降、頂到上限的最後一步（deskTopOff）不擋。
+    // 旗標為假（Windows 原生 NVENC、其他編碼器、同時兩場以上）與 VR 場次時 hold_ramp 一律回 false，下面的條件和以前相同
+    const long long sinceRateEventMs = ::nvenc_ff_ramp::since_ms(session->video.abrRateEventAt, abrNow);
+    const bool rampHeld = !session->vr && target > applied &&
+                          ::nvenc_ff_ramp::hold_ramp(rampMerging, (bool) session->vr,
+                                                     applied, target, maxBr, sinceRateEventMs);
+    const bool applyWanted = std::abs(target - applied) > applied / 10 || vrCapMoved || fastTriggered || deskTopOff;
+    if (applyWanted && rampHeld) {
+      // 壓住期間每一輪（約 0.5 秒）都會走到這裡：最多 5 秒一行
+      if (::nvenc_ff_ramp::held_log_due(::nvenc_ff_ramp::since_ms(session->video.abrRampHeldLogAt, abrNow))) {
+        session->video.abrRampHeldLogAt = abrNow;
+        BOOST_LOG(info) << "[VIPLE-ABR] linux nvenc: ramp held at " << applied << " kbps (target " << target << ", last bitrate event "
+                        << sinceRateEventMs << " ms ago; sent once the target reaches " << (long long) applied * ::nvenc_ff_ramp::k_big_step_num / ::nvenc_ff_ramp::k_big_step_den
+                        << " kbps or " << ::nvenc_ff_ramp::k_settle_ms << " ms after the last event, src=" << src << ')';
+      }
+    }
+    if (applyWanted && !rampHeld) {
       session->video.adaptiveBitrateKbps.store(target);
 
       auto bitrateEvents = session->mail->event<int>(mail::bitrate_change);
       bitrateEvents->raise(target);
+      abr_mark_bitrate_event(session, abrNow);
 
       if (session->vr && session->video.vrAbrFast) {
         // 舊 AIMD 或上限把碼率降下來也要帶時刻，分步後 5 秒內的降碼才封鎖得準
@@ -10207,6 +10250,7 @@ namespace stream {
           session.video.adaptiveBitrateKbps.store(startKbps);
           session.video.targetBitrateKbps.store(startKbps);
           ev->raise(startKbps);
+          abr_mark_bitrate_event(&session, std::chrono::steady_clock::now());
           BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] ceiling " << config::vr.abr_ceiling_kbps << " kbps (encoder init), start " << startKbps
                           << " kbps (client setting)";
         }

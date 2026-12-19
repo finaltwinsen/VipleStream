@@ -44,6 +44,7 @@
 #include "src/thread_scratch.h"
 #include "src/utility.h"
 #include "src/vr/vr_mic.h"
+#include "src/vr/vr_mic_decode.h"
 #include "utf_utils.h"
 
 namespace vr::mic {
@@ -311,10 +312,8 @@ namespace vr::mic {
     HANDLE stop_event_{nullptr};
     std::thread render_thread_;
 
-    // Opus 解碼狀態（由控制執行緒 push 呼叫端獨佔存取）
-    OpusDecoder *opus_decoder_{nullptr};
-    bool seq_initialized_{false};
-    uint16_t expected_seq_{0};
+    // Opus 解碼與掉包補償（由控制執行緒 push 呼叫端獨佔存取；邏輯在 vr_mic_decode.h，有離線單元測試）
+    loss_decoder_t decoder_;
 
     // 抖動緩衝區（由 mutex_ 保護）
     std::mutex mutex_;
@@ -326,9 +325,8 @@ namespace vr::mic {
   };
 
   bool sink_impl_t::start() {
-    int opus_err = OPUS_OK;
-    opus_decoder_ = opus_decoder_create(48000, 1, &opus_err);
-    if (!opus_decoder_ || opus_err != OPUS_OK) {
+    const int opus_err = decoder_.init();
+    if (opus_err != OPUS_OK) {
       BOOST_LOG(warning) << "[VIPLE-VR-MIC] Couldn't create Opus decoder: "sv << opus_err;
       return false;
     }
@@ -450,80 +448,39 @@ namespace vr::mic {
       CloseHandle(stop_event_);
       stop_event_ = nullptr;
     }
-    if (opus_decoder_) {
-      opus_decoder_destroy(opus_decoder_);
-      opus_decoder_ = nullptr;
-    }
+    decoder_.reset_decoder();
   }
 
   void sink_impl_t::push(uint16_t seq, const uint8_t *opus, size_t len) {
-    if (!opus || len == 0 || !opus_decoder_) {
+    if (!opus || len == 0 || !decoder_.ready()) {
       return;
     }
-
-    if (!seq_initialized_) {
-      seq_initialized_ = true;
-      expected_seq_ = seq;
-    }
-
-    uint16_t gap = seq - expected_seq_;
-    if (gap > 0x8000) {
-      // 封包為舊封包或重複封包（依 uint16 算術落後於 expected），予以丟棄
-      stats_.drops.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-
-    stats_.packets.fetch_add(1, std::memory_order_relaxed);
 
     // §REVIEW-1111：重複使用同一塊（原本每 20 ms 在控制執行緒上配置、釋放約 27 KB）
     // §TLS-EXIT（2026-12-09）：改用 util::thread_scratch 避開 MinGW thread_local 解構 use-after-free（見 src/thread_scratch.h）
     struct vr_mic_decoded_tag;
     auto &decoded = util::thread_scratch<std::vector<float>, vr_mic_decoded_tag>();
     decoded.clear();
-    decoded.reserve(960 * 7);
+    decoded.reserve(kFrameSamples * 7);
 
-    auto decode_step = [this, &decoded](const uint8_t *data, size_t dlen, int fec) {
-      float pcm[960];
-      int ret = opus_decode_float(
-        opus_decoder_,
-        data,
-        static_cast<opus_int32>(dlen),
-        pcm,
-        960,
-        fec
-      );
-      if (ret > 0) {
-        decoded.insert(decoded.end(), pcm, pcm + ret);
-      } else {
-        decoded.insert(decoded.end(), 960, 0.0f);
-      }
-    };
-
-    if (gap == 0) {
-      // 序號吻合，正常解碼
-      decode_step(opus, len, 0);
-      expected_seq_ = seq + 1;
-    } else if (gap == 1) {
-      // 剛好漏掉 1 個封包：先利用當前封包的 in-band FEC 解出遺失訊框，再正常解碼當前封包
-      stats_.fec_recoveries.fetch_add(1, std::memory_order_relaxed);
-      decode_step(opus, len, 1);
-      decode_step(opus, len, 0);
-      expected_seq_ = seq + 1;
-    } else if (gap >= 2 && gap <= 10) {
-      // 漏掉 2..10 個封包：以 PLC (傳入 NULL) 填補遺失訊框（上限 5 個訊框），再解碼當前封包
-      uint16_t plc_count = std::min<uint16_t>(gap, 5);
-      stats_.plc_frames.fetch_add(plc_count, std::memory_order_relaxed);
-      for (uint16_t i = 0; i < plc_count; ++i) {
-        decode_step(nullptr, 0, 0);
-      }
-      decode_step(opus, len, 0);
-      expected_seq_ = seq + 1;
-    } else {
-      // gap > 10：差距過大，重置解碼器狀態直接重新同步，不插入 PLC
-      opus_decoder_ctl(opus_decoder_, OPUS_RESET_STATE);
-      decode_step(opus, len, 0);
-      expected_seq_ = seq + 1;
+    // 序號判斷與掉包補法（FEC／PLC／重置）見 vr_mic_decode.h 檔頭
+    const gap_plan_t plan = decoder_.push(seq, opus, len, decoded);
+    switch (plan.action) {
+      case gap_action_e::drop:
+        // 封包為舊封包或重複封包（依 uint16 算術落後於 expected），予以丟棄
+        stats_.drops.fetch_add(1, std::memory_order_relaxed);
+        return;
+      case gap_action_e::fec_then_decode:
+        stats_.fec_recoveries.fetch_add(1, std::memory_order_relaxed);
+        break;
+      case gap_action_e::plc_then_decode:
+        stats_.plc_frames.fetch_add(plan.plc_frames, std::memory_order_relaxed);
+        break;
+      case gap_action_e::decode:
+      case gap_action_e::reset_then_decode:
+        break;
     }
+    stats_.packets.fetch_add(1, std::memory_order_relaxed);
 
     {
       std::lock_guard<std::mutex> lock(mutex_);

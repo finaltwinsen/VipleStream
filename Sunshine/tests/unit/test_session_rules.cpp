@@ -121,6 +121,22 @@ TEST(AbrSignalsRead, Av1RawIsReportedForSingleSession) {
   abr_signals::reset(-1);
 }
 
+// §NVENC-FF-RAMP：「改碼率會強制 IDR」旗標——單場讀得到、兩場以上當成不會、reset() 清掉上一個編碼器的值
+TEST(AbrSignalsRead, RateChangeForcesIdrFlag) {
+  abr_signals::reset(1, 20000);
+  EXPECT_FALSE(abr_signals::read(1).rate_change_forces_idr);
+  abr_signals::rate_change_forces_idr.store(true, std::memory_order_relaxed);
+  EXPECT_TRUE(abr_signals::read(0).rate_change_forces_idr);
+  EXPECT_TRUE(abr_signals::read(1).rate_change_forces_idr);
+  for (unsigned n : {2u, 3u, 0xFFFFFFFFu}) {
+    EXPECT_FALSE(abr_signals::read(n).rate_change_forces_idr);
+  }
+  EXPECT_TRUE(abr_signals::read(1).rate_change_forces_idr);  // 全域值沒有被清掉
+  abr_signals::reset(1, 20000);  // 換了一個編碼器
+  EXPECT_FALSE(abr_signals::read(1).rate_change_forces_idr);
+  abr_signals::reset(-1);
+}
+
 // §FPS-CHANGE（2026-12-14）：0x5504 改幀率後 X100 的去留，與 Windows 擷取節拍要不要換
 TEST(SessionRulesFpsChange, IntegerX100IsDroppedWhenRateChanges) {
   // Android 開補幀：30 fps 配 X100=3000，之後要 60 → 清成 0（照整數 60 擷取）

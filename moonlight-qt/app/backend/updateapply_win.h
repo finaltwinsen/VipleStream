@@ -1038,17 +1038,29 @@ inline ApplyResult applyUpdate(const std::wstring& installDir, const std::wstrin
 
 // ───────────────────────── 行程 ─────────────────────────
 
+// 「舊程式是不是已經不在」的判斷，和行程操作分開，測試直接呼叫（moonlight-qt/tests/update_apply）。
+//   opened=false：OpenProcess 失敗，openError 是當時的 GetLastError()。沒有這個 PID＝已經結束；
+//                 其他錯誤（沒有權限等）當成還在，寧可不更新。
+//   opened=true ：waitResult 是 WaitForSingleObject 的回傳值。只有 WAIT_OBJECT_0 算結束；
+//                 逾時、等待失敗都當成還在（還在就不可以動安裝目錄）。
+inline bool processGone(bool opened, DWORD openError, DWORD waitResult)
+{
+    if (!opened) {
+        return openError == ERROR_INVALID_PARAMETER;
+    }
+    return waitResult == WAIT_OBJECT_0;
+}
+
 // true＝那個行程已經不在（或在時限內結束）。
 inline bool waitForProcessExit(DWORD pid, DWORD timeoutMs)
 {
     const HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (!h) {
-        // 沒有這個 PID＝已經結束。其他錯誤（沒有權限）當成還在，寧可不更新。
-        return GetLastError() == ERROR_INVALID_PARAMETER;
+        return processGone(false, GetLastError(), 0);
     }
     const DWORD r = WaitForSingleObject(h, timeoutMs);
     CloseHandle(h);
-    return r == WAIT_OBJECT_0;
+    return processGone(true, 0, r);
 }
 
 inline bool startProcess(const std::wstring& exe, const std::wstring& args, const std::wstring& workDir)

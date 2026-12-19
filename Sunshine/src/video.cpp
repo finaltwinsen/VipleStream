@@ -49,6 +49,7 @@ extern "C" {
 #include "video.h"
 #include "video_probe_cache_2d.h"
 #include "pyrowave_encode.h"
+#include "nvenc_ff_ramp_policy.h"
 #include "qsv_rebuild_policy.h"
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_loss_idr_gate.h"
@@ -3782,6 +3783,19 @@ namespace video {
     if (!dynamic_cast<nvenc_encode_session_t *>(session.get())) {
       abr_signals::reset(config.videoFormat, config.bitrate);
     }
+    // §NVENC-FF-RAMP：告訴控制端「這個編碼器改碼率會強制 IDR」（FFmpeg 的 *_nvenc，原因在下面 apply_encoder_bitrate 的註解）。
+    // 每個編碼器都寫一次（原生 NVENC、其他 FFmpeg 編碼器、VR 都是 false），放在上面的 reset() 之後才不會被清掉
+    {
+      const auto *const ff_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
+      const char *const ff_name = ff_session && ff_session->avcodec_ctx && ff_session->avcodec_ctx->codec ? ff_session->avcodec_ctx->codec->name : nullptr;
+      const bool forces_idr = nvenc_ff_ramp::encoder_forces_idr(ff_name != nullptr, ff_name ? std::string_view {ff_name} : std::string_view {}, config.vrProfile != 0 || config.captureSource != 0);
+      abr_signals::rate_change_forces_idr.store(forces_idr, std::memory_order_relaxed);
+      if (forces_idr) {
+        BOOST_LOG(info) << "[VIPLE-ABR] linux nvenc: " << ff_name << " forces an IDR on every bitrate change; ramp-ups are merged on the control side (sent at "
+                        << nvenc_ff_ramp::k_big_step_num << '/' << nvenc_ff_ramp::k_big_step_den << "x or after " << nvenc_ff_ramp::k_settle_ms << " ms, at least "
+                        << nvenc_ff_ramp::k_min_gap_ms << " ms apart)";
+      }
+    }
     const auto apply_encoder_bitrate = [&](int kbps, bool is_decrease) -> bool {
       const int div = std::max(1, vr_enc_div);
       const int enc_kbps = ::vr::refresh::enc_setting_kbps(kbps, config.bitrate, config.framerate * 10, vr_enc_hz_x10, div);
@@ -3808,8 +3822,9 @@ namespace video {
       // §REVIEW-1219：不修——FFmpeg 的 *_nvenc 只要 bit_rate／rc_max_rate／rc_buffer_size 有變，nvenc.c 的 reconfig_encoder()
       // 就用寫死的 resetEncoder=1、forceIDR=1 重設，沒有選項可以關，編碼器的 handle 在 FFmpeg 的私有結構裡也拿不到；Linux 連結的是
       // 預編譯的 FFmpeg，帶不了補丁。所以這條路徑升、降碼率都是一張 IDR（Windows 原生 NVENC 預設不送，見下面的 abr_cut_idr），
-      // 而且這一張是 FFmpeg 自己插的，不經 IDR 閘門。調降不能延後（壅塞時要盡快降）；回升可以在控制端合併成較少次
-      // （stream.cpp 的 run_abr_aimd，不可在這裡留值——applied 要維持「真的送出過的值」），列在 docs/TODO.md，還沒做。
+      // 而且這一張是 FFmpeg 自己插的，不經 IDR 閘門。調降不能延後（壅塞時要盡快降）；回升在控制端合併成較少次
+      // （§NVENC-FF-RAMP：上面發布 abr_signals::rate_change_forces_idr，stream.cpp 的 run_abr_aimd 照 nvenc_ff_ramp_policy.h 決定
+      // 這一輪送不送。不可在這裡留值——applied 要維持「真的送出過的值」）。
       // 要根治只能讓 Linux 平面串流改走原生 NVENC（比照 platform/linux/nvenc_cuda.cpp）。
       if (avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;
