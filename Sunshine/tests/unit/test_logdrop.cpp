@@ -170,7 +170,10 @@ TEST(LogdropRedact, OwnerNameWithSpaces) {
 // §REVIEW-1205 U075#1：Windows 使用者目錄名稱含空白。
 TEST(LogdropRedact, UserDirWithSpaces) {
   EXPECT_EQ(redacted(R"(target=C:\Users\John Doe\Downloads\a.zip)"), R"(target=C:\Users\<user>\Downloads\a.zip)");
-  EXPECT_EQ(redacted(R"(open "C:\Users\John Q Doe\AppData\x.log" failed)"), R"(open "C:\Users\<user>\AppData\x.log" failed)");
+  // 先放進變數：gtest 會把巨集引數字串化，MSVC 把 raw string 裡的 \x 當成十六進位跳脫而編不過（C2153）
+  const std::string open_in = R"(open "C:\Users\John Q Doe\AppData\x.log" failed)";
+  const std::string open_out = R"(open "C:\Users\<user>\AppData\x.log" failed)";
+  EXPECT_EQ(redacted(open_in), open_out);
   EXPECT_EQ(redacted("C:/Users/John Doe/x"), "C:/Users/<user>/x");
   EXPECT_EQ(redacted(R"(profile C:\Users\John Doe)"), R"(profile C:\Users\<user>)");
   EXPECT_EQ(redacted("profile C:\\Users\\John Doe\nnext"), "profile C:\\Users\\<user>\nnext");

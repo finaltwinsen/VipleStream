@@ -151,7 +151,8 @@
   `[VIPLE-DD] revert: saved initial|modified topology … not present now`。**存檔殘留本身沒解**：裝置永久消失時何時放棄存檔會改變「螢幕回來後要不要還原」，待決定。
   同一筆裡另一件（1280x720 套不上 VDD）可能已被 2.0.434 的解析度對齊修掉，未證實；下次要定位得在套用模式失敗時印出模式清單（還沒加）。
 - **LD-018 關閉時 10 秒沒結束被強制終止** — 定位不到單一原因，範圍縮到 VR 服務收尾與三個 join（nvhttp／confighttp／rtsp）。
-  收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。已驗（12-19，host 2.1.35）：重啟服務時處理常式四行、三個模組的 join 行、main 的九個步驟依序都有，整段 0.4 秒；Linux 的序列還沒看。
+  收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。已驗（12-19，host 2.1.35）：重啟服務時處理常式四行、三個模組的 join 行、main 的九個步驟依序都有，整段 0.4 秒。CachyOS（SIGTERM）也驗過：七個步驟齊全、0.2 秒結束；啟動途中被停的那種只有處理常式四行（走的是啟動中斷的提早返回，正常）。
+  順帶看到：CachyOS 的 server 從 systemd 啟動到印出第一行 log 固定約 5 秒（包裝腳本與 `--version` 都是瞬間），原因沒查。
 
 ### 2.1.29 第五批（12-19，匿名 log 分析，程式已在）
 - **協力補幀嚴重超標快速停用（§FRUC-SRV-SEVERE）** — 平板 22:07 那場（連的不是 host／CachyOS／開發機）：協力補幀一開，主機向量成本 28～65 ms
@@ -604,7 +605,7 @@
 
 ### 開發機（測試 server、單元測試）
 
-- `test_logdrop`、`test_vr_kind` 沒有編過：建起來跑。
+- `test_vr_kind` 12-19 在開發機建起來跑過（9 項通過）。`test_logdrop` 在 MSVC 編不過（gtest 把巨集引數字串化，raw string 裡的 `\x` 被當成跳脫），已改寫那一行；它要整個 server 的相依，12-19 在 CachyOS 容器跑完整單元測試（2.1.35）：2456 項裡 2441 通過、14 略過、1 失敗（`EncoderTest.ValidateEncoder/software`，容器裡沒有可用的軟體編碼器，改動前就失敗）；`Logdrop*` 與 `ParamSetKeep*` 都通過。
 - 網頁：新開關能存、詢問卡、手動上傳連按兩次不卡、疑難排解頁、問題回報被擋彈出視窗時的提示、常駐圖示的回報選單。
 - 麥克風解碼在掉包 5%／10%／連掉 3 則時沒有嗡嗡聲（離線）。
 - 檔案管理跨磁碟區複製、移動、取消。
@@ -671,6 +672,8 @@
   （兩條連線都 confirmed、`vr_multilink_fault` 斷一條不中斷、單網卡 client 回歸）；client（Qt、頭盔、Android）的「多連線」開關；
   注意：同網段的雙網卡 client 兩條都配到 server 的 session 位址，
   server 的第二張卡不會被用到——綁網卡只在 client 配到第二張卡的位址時才有作用。
+  12-19（CachyOS 常駐 server 2.1.34／2.1.35）：單網卡 client 回歸通過——開發機平面串流 80 秒，兩端都印 `flat (2D) session: multi-link negotiated`、server 宣告 2 個位址、2341 張丟包 0。
+  **兩條連線的場次還沒跑**：開發機在區網只有一張網卡，要用有兩張網卡的 client（頭盔，或接上 Wi-Fi 的筆電）；VR 那一場同樣沒跑。
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
