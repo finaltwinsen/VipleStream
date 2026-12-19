@@ -634,7 +634,7 @@
 - 補幀幀與真實幀放大一致。
 - 游標的 I 形、螢幕邊緣、HDR；頭盔鍵盤中英切換；改幀率路徑（無人場次觸發不了）。
 - 等待中 client 就退出時主機不留殘存啟動。
-- `build_moonlight.cmd --openxr` 建得過（2.0.440 加了 NOMINMAX，還沒實際建置）。
+- ~~`build_moonlight.cmd --openxr` 建得過~~ — 12-19 實際建置：**原本編不過**（`xrrate::PanelSetting` 只在非 Windows 定義，`xrcontext.h` 卻無條件持有）。補上 Windows 用的同介面空殼（`probe()` 一律回不可用；這條途徑本來就是在頭盔上執行 vrcmd）後 2.1.40 建置通過、0 個 `[ERROR]`、`--help` 兩次 rc=0；之後已用一般設定重建，`release\` 是一般版。OpenXR 版沒有跑過串流。
 
 ### 開發機（測試 server、單元測試）
 

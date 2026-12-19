@@ -734,4 +734,40 @@ namespace xrrate {
 
 }  // namespace xrrate
 
+#else  // _WIN32
+
+namespace xrrate {
+
+    // §VR-RATE-HZ-SETTING（2026-12-19）：Windows 的 --openxr 建置（開發用的 SteamVR null driver 路徑）沒有這條途徑——
+    // 它是在頭盔的 Linux 上執行 SteamVR 的 vrcmd 改每個程式的面板更新率。xrcontext 無條件持有這個成員，
+    // 所以這裡給同介面的空殼：probe() 一律回「不可用」，其餘都不做事，呼叫端照「沒有這條途徑」處理。
+    class PanelSetting {
+    public:
+        struct Result {
+            uint32_t ticket = 0;
+            bool ok = false;
+            float hz = 0.0f;
+            double readBack = 0.0;
+            int tookMs = 0;
+        };
+
+        bool probe(float, std::string* why)
+        {
+            if (why) {
+                *why = "not available on Windows (the panel setting path runs SteamVR's vrcmd on the headset)";
+            }
+            return false;
+        }
+        bool available() const { return false; }
+        void request(float, uint32_t) {}
+        bool takeResult(Result*) { return false; }
+        bool dirty() const { return false; }
+        double originalHz() const { return 0.0; }
+        std::string restoreWrite() { return {}; }
+        std::string restoreConfirm() { return {}; }
+        static std::string recoverStale() { return {}; }
+    };
+
+}  // namespace xrrate
+
 #endif  // !_WIN32
