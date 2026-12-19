@@ -39,6 +39,7 @@ extern "C" {
 }
 
 // local includes
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
@@ -111,6 +112,7 @@ namespace va {
   public:
     int init(int in_width, int in_height, file_t &&render_device) {
       file = std::move(render_device);
+      platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
 
       if (!gbm::create_device) {
         BOOST_LOG(warning) << "libgbm not initialized"sv;

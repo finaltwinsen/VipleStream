@@ -3805,6 +3805,12 @@ namespace video {
         BOOST_LOG(info) << "[VIPLE-ABR] quicksync: " << kbps << " kbps needs an encoder rebuild (in-place change is rejected)";
         return true;
       }
+      // §REVIEW-1219：不修——FFmpeg 的 *_nvenc 只要 bit_rate／rc_max_rate／rc_buffer_size 有變，nvenc.c 的 reconfig_encoder()
+      // 就用寫死的 resetEncoder=1、forceIDR=1 重設，沒有選項可以關，編碼器的 handle 在 FFmpeg 的私有結構裡也拿不到；Linux 連結的是
+      // 預編譯的 FFmpeg，帶不了補丁。所以這條路徑升、降碼率都是一張 IDR（Windows 原生 NVENC 預設不送，見下面的 abr_cut_idr），
+      // 而且這一張是 FFmpeg 自己插的，不經 IDR 閘門。調降不能延後（壅塞時要盡快降）；回升可以在控制端合併成較少次
+      // （stream.cpp 的 run_abr_aimd，不可在這裡留值——applied 要維持「真的送出過的值」），列在 docs/TODO.md，還沒做。
+      // 要根治只能讓 Linux 平面串流改走原生 NVENC（比照 platform/linux/nvenc_cuda.cpp）。
       if (avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;
         int64_t newBitrate = enc_kbps * 1000LL;

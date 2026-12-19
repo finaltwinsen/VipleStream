@@ -239,6 +239,76 @@ namespace file_transfer {
       return token.size() <= 8 ? token : token.substr(0, 8) + "...";
     }
 
+    /// §XFER-LEFTOVER：sweep_leftover_temps 的結果
+    struct leftover_sweep_t {
+      unsigned removed = 0;  ///< 刪掉的
+      unsigned kept = 0;  ///< 名字符合但還不夠舊、或正在用的
+      unsigned failed = 0;  ///< 刪不掉的
+      std::uintmax_t bytes = 0;  ///< 刪掉的總大小
+    };
+
+    /**
+     * §XFER-LEFTOVER（§REVIEW-1219）：清掉 dir 裡以前當掉留下的分段上傳暫存檔。只看這一層、不往下找。
+     * 會刪的條件全部成立才刪：檔名完全符合我們的暫存檔格式（xfer_chunk::is_temp_name）、是一般檔案（連結與資料夾不碰）、
+     * 不在 in_use（這個行程還在收的）裡、最後寫入時間超過 xfer_chunk::k_leftover_min_age。其他檔案一律不動。
+     * 在 as_owner 裡呼叫，所以不寫 log、全部用不丟例外的版本。
+     */
+    leftover_sweep_t sweep_leftover_temps(const std::filesystem::path &dir, const std::vector<std::string> &in_use) {
+      leftover_sweep_t r;
+      std::error_code ec;
+      std::filesystem::directory_iterator it {dir, ec};
+      const std::filesystem::directory_iterator end;
+      const auto now = std::filesystem::file_time_type::clock::now();
+      for (; !ec && it != end; it.increment(ec)) {
+        const std::filesystem::path entry = it->path();
+        // 資料夾裡大多是使用者的檔：不可以用 path::string()（Windows 上遇到字碼頁表示不了的字元會丟例外），
+        // 逐字元看原生字串；有任何非 ASCII 可見字元就不是我們的暫存檔
+        const auto native_name = entry.filename().native();
+        std::string name;
+        bool ascii = native_name.size() <= 64;
+        for (std::size_t i = 0; ascii && i < native_name.size(); ++i) {
+          const auto ch = native_name[i];
+          if (ch < 0x20 || ch > 0x7e) {
+            ascii = false;
+          } else {
+            name.push_back(static_cast<char>(ch));
+          }
+        }
+        if (!ascii || !xfer_chunk::is_temp_name(name)) {
+          continue;
+        }
+        std::error_code fec;
+        const auto st = std::filesystem::symlink_status(entry, fec);
+        if (fec || !std::filesystem::is_regular_file(st)) {
+          continue;
+        }
+        if (std::find(in_use.begin(), in_use.end(), name) != in_use.end()) {
+          ++r.kept;
+          continue;
+        }
+        const auto mtime = std::filesystem::last_write_time(entry, fec);
+        if (fec) {
+          continue;
+        }
+        if (!xfer_chunk::leftover_expired(std::chrono::duration_cast<std::chrono::seconds>(now - mtime))) {
+          ++r.kept;
+          continue;
+        }
+        auto size = std::filesystem::file_size(entry, fec);
+        if (fec) {
+          size = 0;
+          fec.clear();
+        }
+        if (std::filesystem::remove(entry, fec) && !fec) {
+          ++r.removed;
+          r.bytes += size;
+        } else {
+          ++r.failed;
+        }
+      }
+      return r;
+    }
+
     /// §XFER-CHUNK：MB/s（log 用）
     double mb_per_s(std::uint64_t bytes, std::chrono::steady_clock::duration d) {
       const double secs = std::chrono::duration<double>(d).count();
@@ -302,7 +372,16 @@ namespace file_transfer {
   }
 
   std::string manager::make_token() {
-    return uuid_util::uuid_t::generate().string();
+    // §REVIEW-1219：原本用 uuid_util::uuid_t::generate()，它只拿一個 32 位元的 random_device 值當
+    // std::default_random_engine 的種子（libstdc++ 是 minstd_rand0，狀態不到 2^31 種），整個 token 由種子決定，
+    // 實際只有約 31 位元、也不是密碼學亂數。token 是 /transfer/* 的存取憑證，改成 16 B 的 RAND_bytes。
+    // 取不到亂數時回空字串（不退回可預測的值），queue_* 會放棄這一筆。
+    const auto raw = crypto::rand(xfer_chunk::k_token_random_bytes);
+    auto token = xfer_chunk::format_token(raw);
+    if (token.empty()) {
+      BOOST_LOG(error) << "[VIPLE-XFER] make_token: no secure random bytes available, transfer not queued";
+    }
+    return token;
   }
 
   std::string manager::sanitize_filename(const std::string &raw) {
@@ -331,6 +410,9 @@ namespace file_transfer {
     }
 
     auto token = make_token();
+    if (token.empty()) {
+      return {};  // §REVIEW-1219：沒有亂數就不排這一筆（呼叫端把空字串當失敗）
+    }
     auto t = std::make_shared<transfer>();
     t->token = token;
     t->dir = direction::to_client;
@@ -365,6 +447,9 @@ namespace file_transfer {
   std::string manager::queue_pick_upload(const std::string &client_uuid) {
     // §XFER-PICK：目標檔名、大小都還不知道，等 client 選好檔、POST blob 時由 bind_pick_target 決定
     auto token = make_token();
+    if (token.empty()) {
+      return {};  // §REVIEW-1219：同 queue_send_to_client
+    }
     auto t = std::make_shared<transfer>();
     t->token = token;
     t->dir = direction::from_client;
@@ -612,6 +697,8 @@ namespace file_transfer {
       t->error_msg.clear();
       owner = t->owner;
     }
+    // §REVIEW-1219：不修——整檔上傳（舊 client）直接寫最終檔名，服務當掉會留下半個檔；它和使用者自己的檔分不出來，不可自動清。
+    // 不會被續寫（下次同名由 resolve_collision 改名）。新 client 都走分段上傳（暫存檔＋§XFER-LEFTOVER 清殘留）。
     // §XFER-AS-USER（R002）：用資料夾主人的身分開檔（為什麼見 xfer_as_user.h）。存取權只在開檔時檢查，開好之後照常寫
     unsigned long open_err = 0;
     const bool acted = as_owner(owner, [&]() {
@@ -857,6 +944,7 @@ namespace file_transfer {
     std::shared_ptr<transfer> t;
     folder_owner_t owner;
     std::filesystem::path temp;
+    std::vector<std::string> temps_in_use;  // §XFER-LEFTOVER：這個行程還在收的暫存檔名
     {
       std::lock_guard lk {m_mutex};
       auto it = m_active.find(token);
@@ -935,7 +1023,7 @@ namespace file_transfer {
       }
       // 佔住這一筆（running＋in_flight），鎖外建暫存檔。暫存檔放在目的資料夾：同一個磁碟才能原子改名。
       // 名字先算好再改狀態（rand_alphabet 失敗會丟例外，不可以留下一筆卡在 in_flight 的傳輸）
-      const auto temp_name = ".viple-upload-" + crypto::rand_alphabet(xfer_chunk::k_temp_random_len, xfer_chunk::k_temp_alphabet) + ".part";
+      const auto temp_name = std::string(xfer_chunk::k_temp_prefix) + crypto::rand_alphabet(xfer_chunk::k_temp_random_len, xfer_chunk::k_temp_alphabet) + std::string(xfer_chunk::k_temp_suffix);
       t->chunked = true;
       t->st = state::running;
       t->error_msg.clear();
@@ -946,6 +1034,12 @@ namespace file_transfer {
       t->temp_path = t->local_path.parent_path() / temp_name;
       temp = t->temp_path;
       owner = t->owner;
+      // §XFER-LEFTOVER：含這一筆自己。名字是我們產生的（純 ASCII），string() 不會丟例外
+      for (const auto &[tok, other] : m_active) {
+        if (other->chunked && !other->temp_path.empty()) {
+          temps_in_use.push_back(other->temp_path.filename().string());
+        }
+      }
     }
 
     // §XFER-AS-USER：用資料夾主人的身分建檔；名字已存在（被人搶先建了檔或連結）就失敗，不會寫進別人的東西
@@ -983,6 +1077,18 @@ namespace file_transfer {
       run_chunk_cleanups(cleanups);
       r.status = chunk_begin_status::gone;
       return r;
+    }
+    // §XFER-LEFTOVER（§REVIEW-1219）：順手清掉以前服務當掉留下的暫存檔。放在這裡是因為這時才確定有資料夾與主人的身分
+    // （服務啟動時可能還沒有人登入）；只清這次收檔的資料夾。失敗不影響這次上傳
+    {
+      leftover_sweep_t swept;
+      const bool swept_ok = as_owner(owner, [&]() {
+        swept = sweep_leftover_temps(temp.parent_path(), temps_in_use);
+      });
+      if (swept_ok && (swept.removed > 0 || swept.failed > 0)) {
+        BOOST_LOG(info) << "[VIPLE-XFER] leftover sweep removed=" << swept.removed << " bytes=" << swept.bytes
+                        << " kept=" << swept.kept << " failed=" << swept.failed;
+      }
     }
     BOOST_LOG(info) << "[VIPLE-XFER] chunk start token=" << short_token(token) << " size=" << declared
                     << " seg=" << xfer_chunk::k_segment_bytes << " temp=" << temp.filename().string()

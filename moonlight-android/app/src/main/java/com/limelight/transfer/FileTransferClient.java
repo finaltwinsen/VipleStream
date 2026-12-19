@@ -581,6 +581,8 @@ public class FileTransferClient {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
             values.put(MediaStore.Downloads.IS_PENDING, 1);
+            // §REVIEW-1219：不修——app 被強制結束時沒有任何路徑刪這筆 IS_PENDING 項目（之後怎麼處理由系統決定，repo 內驗不到）；
+            // API 28 以下直接寫最終檔名，和使用者自己的檔分不出來，不可自動清。兩種都不會被續寫（每次下載都 insert 新項目）。
         } else {
             // §REVIEW-1103：API 29 以前沒有 RELATIVE_PATH，用 DATA 指定 Download 資料夾裡的實際路徑
             @SuppressWarnings("deprecation")

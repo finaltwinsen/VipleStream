@@ -9,12 +9,14 @@
  */
 #include "flat_fruc_mv_vk.h"
 
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
 #include "src/flat_mv_wire.h"
 #include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/vk_device_pick.h"
 #include "src/vk_host_mem_pick.h"
 
 #include <vulkan/vulkan.h>
@@ -22,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -31,8 +34,14 @@
 #include <thread>
 #include <fcntl.h>
 #include <mutex>
+#include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#if defined(__FreeBSD__)
+  #include <sys/types.h>
+#else
+  #include <sys/sysmacros.h>  // §FLAT-MV-GPU-ALIGN：major()／minor()，只在這個檔用
+#endif
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
@@ -81,6 +90,15 @@ namespace platf::flat_mv_vk {
     static_assert(offsetof(pc_t, origin_x) == 48, "origin must sit at byte 48");
     static_assert(offsetof(pc_t, y_invert) == 64, "yInvert must sit at byte 64");
 
+    /// §FLAT-MV-GPU-ALIGN：一張可用的實體裝置（格式、佇列都合），順序＝Vulkan 列舉順序
+    struct cand_dev_t {
+      VkPhysicalDevice phys = VK_NULL_HANDLE;
+      uint32_t qf = 0;
+      bool timestamps = false;
+      float timestamp_period = 1.f;
+      vk_device_pick::cand_t id;
+    };
+
     struct gpu_t {
       VkInstance instance = VK_NULL_HANDLE;
       VkPhysicalDevice phys = VK_NULL_HANDLE;
@@ -92,6 +110,8 @@ namespace platf::flat_mv_vk {
       bool modifier_ok = false;
       VkPhysicalDeviceMemoryProperties mem {};
       PFN_vkGetMemoryFdPropertiesKHR get_fd_props = nullptr;
+      std::vector<cand_dev_t> cands;  // §FLAT-MV-GPU-ALIGN
+      int cur = -1;  ///< cands 裡目前建了 device 的那一張；-1＝沒有
       // §REVIEW-1203 #24：多個平面場次各有一條編碼執行緒，共用這一個 queue；Vulkan 要求 queue 由呼叫端外部同步。
       // 只鎖 vkQueueSubmit 本身，不鎖等 fence。
       std::mutex queue_mu;
@@ -283,7 +303,67 @@ namespace platf::flat_mv_vk {
       return (props.optimalTilingFeatures & need) == need;
     }
 
-    bool pick_device(gpu_t &g) {
+    /// §FLAT-MV-GPU-ALIGN：讀 VK_EXT_physical_device_drm 的節點號碼。驅動沒有這個擴充就留空（之後對不上、照原本的挑法）。
+    void read_drm_nodes(VkPhysicalDevice phys, const VkPhysicalDeviceProperties &props, vk_device_pick::cand_t &id) {
+      if (props.apiVersion < VK_API_VERSION_1_1) {
+        return;  // vkGetPhysicalDeviceProperties2 要裝置本身是 1.1
+      }
+      uint32_t en = 0;
+      if (vkEnumerateDeviceExtensionProperties(phys, nullptr, &en, nullptr) != VK_SUCCESS || !en) {
+        return;
+      }
+      std::vector<VkExtensionProperties> have(en);
+      if (const VkResult r = vkEnumerateDeviceExtensionProperties(phys, nullptr, &en, have.data()); r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        return;
+      }
+      bool has_drm = false;
+      for (uint32_t i = 0; i < en && i < have.size(); ++i) {
+        if (std::strcmp(have[i].extensionName, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME) == 0) {
+          has_drm = true;
+          break;
+        }
+      }
+      if (!has_drm) {
+        return;
+      }
+      VkPhysicalDeviceDrmPropertiesEXT drm {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+      VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      p2.pNext = &drm;
+      vkGetPhysicalDeviceProperties2(phys, &p2);
+      if (drm.hasPrimary) {
+        id.primary = vk_device_pick::node_key(static_cast<std::uint64_t>(drm.primaryMajor), static_cast<std::uint64_t>(drm.primaryMinor));
+      }
+      if (drm.hasRender) {
+        id.render = vk_device_pick::node_key(static_cast<std::uint64_t>(drm.renderMajor), static_cast<std::uint64_t>(drm.renderMinor));
+      }
+    }
+
+    /// 提示記的是 st_rdev 原值；換成跟 VK_EXT_physical_device_drm 同一種鍵（major:minor）
+    std::uint64_t hint_key(std::uint64_t rdev) {
+      if (rdev == flat_mv_hint::k_none) {
+        return vk_device_pick::k_no_node;
+      }
+      const auto dev = static_cast<dev_t>(rdev);
+      return vk_device_pick::node_key(static_cast<std::uint64_t>(major(dev)), static_cast<std::uint64_t>(minor(dev)));
+    }
+
+    std::uint64_t capture_hint_key() {
+      return hint_key(flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed));
+    }
+
+    std::uint64_t encoder_hint_key() {
+      return hint_key(flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed));
+    }
+
+    std::string node_text(std::uint64_t key) {
+      if (key == vk_device_pick::k_no_node) {
+        return "-";
+      }
+      return std::to_string(vk_device_pick::key_major(key)) + ':' + std::to_string(vk_device_pick::key_minor(key));
+    }
+
+    /// 建 instance、列出可用的裝置。不建 device。
+    bool open_instance(gpu_t &g) {
       VkApplicationInfo app {VK_STRUCTURE_TYPE_APPLICATION_INFO};
       app.pApplicationName = "sunshine-flat-mv";
       app.apiVersion = VK_API_VERSION_1_1;
@@ -316,7 +396,6 @@ namespace platf::flat_mv_vk {
       }
       std::vector<VkPhysicalDevice> devs(n);
       vkEnumeratePhysicalDevices(g.instance, &n, devs.data());
-      int best_score = -1;
       for (auto phys : devs) {
         VkPhysicalDeviceProperties props {};
         vkGetPhysicalDeviceProperties(phys, &props);
@@ -353,20 +432,51 @@ namespace platf::flat_mv_vk {
         if (q_index < 0) {
           continue;
         }
-        int score = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
-                    props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
-                                                                                  1;
-        if (score > best_score) {
-          best_score = score;
-          g.phys = phys;
-          g.qf = static_cast<uint32_t>(q_index);
-          g.timestamp_period = props.limits.timestampPeriod;
-          g.timestamps = q_ts;
-        }
+        cand_dev_t c;
+        c.phys = phys;
+        c.qf = static_cast<uint32_t>(q_index);
+        c.timestamps = q_ts;
+        c.timestamp_period = props.limits.timestampPeriod;
+        c.id.type_score = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
+                          props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                                                                                        1;
+        read_drm_nodes(phys, props, c.id);
+        g.cands.push_back(c);
       }
-      if (!g.phys) {
+      return !g.cands.empty();
+    }
+
+    /// §FLAT-MV-GPU-ALIGN：類型分數最高的裝置有好幾張時，對齊擷取／編碼所在的卡（規則在 vk_device_pick.h）
+    vk_device_pick::pick_t choose_device(const gpu_t &g) {
+      std::vector<vk_device_pick::cand_t> ids;
+      ids.reserve(g.cands.size());
+      for (const auto &c : g.cands) {
+        ids.push_back(c.id);
+      }
+      return vk_device_pick::pick(ids.data(), ids.size(), capture_hint_key(), encoder_hint_key());
+    }
+
+    void close_device(gpu_t &g) {
+      if (g.dev) {
+        vkDestroyDevice(g.dev, nullptr);
+      }
+      g.dev = VK_NULL_HANDLE;
+      g.queue = VK_NULL_HANDLE;
+      g.phys = VK_NULL_HANDLE;
+      g.get_fd_props = nullptr;
+      g.modifier_ok = false;
+      g.cur = -1;
+    }
+
+    bool open_device(gpu_t &g, const vk_device_pick::pick_t &pick) {
+      if (pick.index < 0 || pick.index >= static_cast<int>(g.cands.size())) {
         return false;
       }
+      const cand_dev_t &c = g.cands[static_cast<size_t>(pick.index)];
+      g.phys = c.phys;
+      g.qf = c.qf;
+      g.timestamp_period = c.timestamp_period;
+      g.timestamps = c.timestamps;
       uint32_t en = 0;
       vkEnumerateDeviceExtensionProperties(g.phys, nullptr, &en, nullptr);
       std::vector<VkExtensionProperties> have(en);
@@ -406,16 +516,67 @@ namespace platf::flat_mv_vk {
       dci.ppEnabledExtensionNames = enable.data();
       dci.pEnabledFeatures = &feat;
       if (vkCreateDevice(g.phys, &dci, nullptr, &g.dev) != VK_SUCCESS) {
+        g.dev = VK_NULL_HANDLE;
+        g.phys = VK_NULL_HANDLE;
         return false;
       }
+      g.cur = pick.index;
       vkGetDeviceQueue(g.dev, g.qf, 0, &g.queue);
       vkGetPhysicalDeviceMemoryProperties(g.phys, &g.mem);
       g.get_fd_props = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(g.dev, "vkGetMemoryFdPropertiesKHR"));
       VkPhysicalDeviceProperties props {};
       vkGetPhysicalDeviceProperties(g.phys, &props);
+      // §FLAT-MV-GPU-ALIGN：選了哪張、依據是什麼（pick）、同級有幾張（same_type）、這張與提示的 DRM 節點
       BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Linux Vulkan compute ready: "sv << props.deviceName
-                      << " dmabuf="sv << (g.get_fd_props ? 1 : 0) << " modifier="sv << (g.modifier_ok ? 1 : 0);
+                      << " dmabuf="sv << (g.get_fd_props ? 1 : 0) << " modifier="sv << (g.modifier_ok ? 1 : 0)
+                      << " pick="sv << vk_device_pick::why_name(pick.why) << " same_type="sv << pick.same_type
+                      << " drm="sv << node_text(c.id.primary) << '/' << node_text(c.id.render)
+                      << " capture_hint="sv << node_text(capture_hint_key())
+                      << " encoder_hint="sv << node_text(encoder_hint_key())
+                      << " hint_on_lower_type="sv << (pick.hint_other_type ? 1 : 0)
+                      << " hint_unmatched="sv << (pick.hint_unmatched ? 1 : 0);
       return true;
+    }
+
+    bool pick_device(gpu_t &g) {
+      if (!open_instance(g)) {
+        return false;
+      }
+      return open_device(g, choose_device(g));
+    }
+
+    /**
+     * §FLAT-MV-GPU-ALIGN：第一場開始、還沒有任何引擎時再對一次。
+     * 能力宣告（available()）可能比擷取與編碼裝置早，當時沒有提示、照原本的規則先建了一張；這裡提示已經有了
+     *（observe() 是從編碼裝置的 convert() 進來的），選出來不是同一張就換過去。換不成就退回原本那張。
+     * 只在還沒有引擎時呼叫（呼叫端持有 state().mu），所以沒有人在用舊的 device。行程內只對一次。
+     */
+    bool realign_device(gpu_t &g) {
+      const auto want = choose_device(g);
+      if (want.index < 0 || want.index == g.cur) {
+        if (want.same_type > 1) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device kept at first session: pick="sv << vk_device_pick::why_name(want.why)
+                          << " same_type="sv << want.same_type
+                          << " capture_hint="sv << node_text(capture_hint_key())
+                          << " encoder_hint="sv << node_text(encoder_hint_key())
+                          << " hint_on_lower_type="sv << (want.hint_other_type ? 1 : 0)
+                          << " hint_unmatched="sv << (want.hint_unmatched ? 1 : 0);
+        }
+        return g.dev != VK_NULL_HANDLE;
+      }
+      const int old = g.cur;
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device moves to the "sv << vk_device_pick::why_name(want.why)
+                      << " GPU (candidate "sv << old << " -> "sv << want.index << ')';
+      close_device(g);
+      if (open_device(g, want)) {
+        return true;
+      }
+      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan compute device on the aligned GPU failed to open; going back to the previous one"sv;
+      close_device(g);
+      auto back = want;
+      back.index = old;
+      back.why = vk_device_pick::why_e::previous;
+      return open_device(g, back);
     }
 
     struct pipe_t {
@@ -1663,7 +1824,8 @@ namespace platf::flat_mv_vk {
       std::unordered_map<encode_device_t *, std::unique_ptr<engine_t>> engines;
       std::unordered_map<encode_device_t *, bool> failed;
       std::once_flag once;
-      bool avail = false;
+      std::atomic<bool> avail {false};  // §FLAT-MV-GPU-ALIGN：第一場對齊失敗時會在 mu 底下改寫，available() 不拿鎖
+      bool aligned = false;  ///< 已做過第一場的對齊（受 mu 保護）
     };
 
     state_t &state() {
@@ -1686,6 +1848,14 @@ namespace platf::flat_mv_vk {
         return nullptr;
       }
       std::lock_guard lock(state().mu);
+      if (!state().aligned) {
+        state().aligned = true;
+        if (!realign_device(state().gpu)) {
+          state().avail = false;
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Linux Vulkan compute device lost while aligning to the capture/encoder GPU; flat server assist is off until restart"sv;
+          return nullptr;
+        }
+      }
       if (state().failed.count(&dev)) {
         return nullptr;
       }

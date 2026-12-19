@@ -35,6 +35,7 @@
 
 // local includes
 #include "cuda.h"
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
@@ -1020,6 +1021,7 @@ namespace platf {
             }
 
             this->card = std::move(card);
+            platf::flat_mv_hint::note_capture_fd(this->card.fd.el);  // §FLAT-MV-GPU-ALIGN：擷取的 dmabuf 是這張卡匯出的
             goto break_loop;
           }
         }

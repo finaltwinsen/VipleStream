@@ -26,6 +26,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace xfer_chunk {
@@ -144,5 +145,63 @@ namespace xfer_chunk {
   constexpr std::string_view k_temp_alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
   /// 暫存檔名的隨機部分長度：36^24 ≈ 2^124，別人猜不到、也就搶不了先建同名檔或連結
   constexpr std::size_t k_temp_random_len = 24;
+  /// 暫存檔名＝k_temp_prefix＋k_temp_random_len 個 k_temp_alphabet 的字元＋k_temp_suffix。建檔與清殘留都用這三個常數
+  constexpr std::string_view k_temp_prefix = ".viple-upload-";
+  constexpr std::string_view k_temp_suffix = ".part";
+
+  /**
+   * §XFER-LEFTOVER（§REVIEW-1219）：服務當掉或被強制結束時，寫到一半的暫存檔會留在收檔資料夾（最大可到整個檔的大小），
+   * 重啟後沒有人記得它（進度只在記憶體裡），所以下一次分段上傳開始時把「夠舊」的清掉。
+   * 門檻遠大於活著的暫存檔可能不被寫入的時間（兩段之間 k_idle_timeout＋HTTP 層的 300 秒），
+   * 另一個 server 行程（例如同一台機器上的第二個使用者）正在收的檔不會被誤刪。
+   */
+  constexpr std::chrono::hours k_leftover_min_age {24};
+
+  /// 是不是我們自己建的暫存檔名：前綴、長度、隨機部分的字元、後綴都要完全符合。使用者自己的檔不會剛好長這樣
+  inline bool is_temp_name(std::string_view name) {
+    if (name.size() != k_temp_prefix.size() + k_temp_random_len + k_temp_suffix.size()) {
+      return false;
+    }
+    if (name.substr(0, k_temp_prefix.size()) != k_temp_prefix || name.substr(name.size() - k_temp_suffix.size()) != k_temp_suffix) {
+      return false;
+    }
+    for (const char c : name.substr(k_temp_prefix.size(), k_temp_random_len)) {
+      if (k_temp_alphabet.find(c) == std::string_view::npos) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 殘留的暫存檔夠不夠舊。age＝現在減最後寫入時間；負值（時鐘被往回調、檔案時間在未來）一律當成不夠舊
+  inline bool leftover_expired(std::chrono::seconds age, std::chrono::seconds min_age = k_leftover_min_age) {
+    return age >= min_age;
+  }
+
+  /// §REVIEW-1219：傳輸 token 的亂數長度（位元組）。16 B＝128 位元，全部來自密碼學亂數（RAND_bytes）
+  constexpr std::size_t k_token_random_bytes = 16;
+
+  /**
+   * §REVIEW-1219：把 16 B 亂數排成 token 字串（8-4-4-4-12 的大寫十六進位，共 36 字元）。
+   * 外觀跟原本的 UUID 字串一樣：token 只由 server 產生與比對，client 當不透明字串原樣帶回，
+   * 新舊版 client 都不受影響；log 的「只留前 8 碼」遮罩也照舊。長度不是 16 B 回空字串（呼叫端當成失敗）。
+   */
+  inline std::string format_token(std::string_view raw) {
+    if (raw.size() != k_token_random_bytes) {
+      return {};
+    }
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(k_token_random_bytes * 2 + 4);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (i == 4 || i == 6 || i == 8 || i == 10) {
+        out.push_back('-');
+      }
+      const auto v = static_cast<unsigned char>(raw[i]);
+      out.push_back(hex[v >> 4]);
+      out.push_back(hex[v & 0x0F]);
+    }
+    return out;
+  }
 
 }  // namespace xfer_chunk

@@ -234,6 +234,12 @@ namespace http {
       pt::read_json(in, inputTree);
       // §REVIEW-1215 R003：先讀進區域變數，三個欄位都成功才一起換掉全域帳密；
       // 任何一個缺失或型別不對時，原本的 username/password/salt 維持整組舊值。
+      // §REVIEW-1219：不修——config::sunshine 的 username／password／salt 沒有資料競爭，不必另外加鎖或快照。
+      // (1) 寫入只有這裡與 upgrade_user_password，都在 state_file::rmw_mutex() 內；
+      // (2) confighttp io 執行緒以外，只有 nvhttp::save_state() 會讀（狀態檔壞掉要重建時），它不論從哪條執行緒進來都持有同一把鎖；
+      // (3) 其餘讀取全在 confighttp 唯一的 io 執行緒上（thread_pool_size 預設 1），啟動時那次寫入早於所有執行緒。
+      // 前提：confighttp 的 thread_pool_size 改成大於 1、或有新的執行緒要讀這三個欄位時，要改成鎖內取複本
+      // （比照 published_value.h，複本要含 salt：confighttp.cpp 的 verify_stored_creds 直接讀 config::sunshine.salt），不可直接讀。
       auto username = inputTree.get<std::string>("username");
       auto password = inputTree.get<std::string>("password");
       auto salt = inputTree.get<std::string>("salt");

@@ -62,6 +62,7 @@
 
 // local includes
 #include "display_wake.h"
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
   #include "kwin_vdisplay.h"
@@ -1516,6 +1517,10 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
     }
+    // §FLAT-MV-GPU-ALIGN：擷取與編碼裝置的 DRM 節點提示只對這一次建立的擷取有效；先清掉上一次（探測、上一場、
+    // 另一種擷取來源）留下的，之後由這一次實際建起來的擷取與編碼裝置寫入。
+    // 放在 VR 的分支之後：VR 場次不用這些提示，也不該清掉平面場次剛寫好的。
+    flat_mv_hint::reset_for_new_display();
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
     {
       // §LINUX-VDISP：KDE Plasma（KWin Wayland）上平面串流擷取虛擬螢幕；任何一步失敗都退回下面原本的來源。

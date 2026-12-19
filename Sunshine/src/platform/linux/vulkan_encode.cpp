@@ -24,6 +24,7 @@ extern "C" {
 #include <libavutil/hwcontext_vulkan.h>
 }
 
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -110,6 +111,7 @@ namespace vk {
     // Resolve render device path to Vulkan device index
     if (auto render_path = config::video.adapter_name.empty() ? "/dev/dri/renderD128" : config::video.adapter_name; render_path[0] == '/') {
       if (auto idx = find_vulkan_index_for_render_node(render_path.c_str()); !idx.empty() && av_hwdevice_ctx_create(hw_device_buf, AV_HWDEVICE_TYPE_VULKAN, idx.c_str(), nullptr, 0) >= 0) {
+        platf::flat_mv_hint::note_encoder_path(render_path.c_str());  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
         return 0;
       }
     } else {

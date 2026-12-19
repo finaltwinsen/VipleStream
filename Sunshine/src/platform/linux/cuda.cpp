@@ -21,6 +21,7 @@ extern "C" {
 
 // local includes
 #include "cuda.h"
+#include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/logging.h"
 #include "src/utility.h"
@@ -315,6 +316,7 @@ namespace cuda {
         BOOST_LOG(error) << "Couldn't open DRM FD for CUDA device: "sv << strerror_r(errno, string, sizeof(string));
         return -1;
       }
+      platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
 
       gbm.reset(gbm::create_device(file.el));
       if (!gbm) {

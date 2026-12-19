@@ -170,3 +170,85 @@ TEST(XferChunk, TempNameIsUnguessable) {
   EXPECT_GE(bits, 96.0);
   EXPECT_EQ(xc::k_temp_alphabet.size(), 36u);
 }
+
+TEST(XferChunk, TokenCarriesAllRandomBytes) {
+  // §REVIEW-1219：token 要有 128 位元的亂數，而且 16 B 每一個位元都要進到字串裡（不可以遮掉或截掉）
+  EXPECT_GE(xc::k_token_random_bytes * 8, 128u);
+
+  std::string raw;
+  for (int i = 0; i < 16; ++i) {
+    raw.push_back(static_cast<char>(i * 17));  // 00 11 22 … ff
+  }
+  EXPECT_EQ(xc::format_token(raw), "00112233-4455-6677-8899-AABBCCDDEEFF");
+
+  // 全 0 與全 1：外觀固定 36 字元、連字號在 8／13／18／23
+  const auto zeros = xc::format_token(std::string(16, '\0'));
+  const auto ones = xc::format_token(std::string(16, '\xff'));
+  EXPECT_EQ(zeros, "00000000-0000-0000-0000-000000000000");
+  EXPECT_EQ(ones, "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF");
+
+  // 任何一個位元不同，字串就不同
+  for (std::size_t byte = 0; byte < 16; ++byte) {
+    for (int bit = 0; bit < 8; ++bit) {
+      std::string flipped(16, '\0');
+      flipped[byte] = static_cast<char>(1 << bit);
+      EXPECT_NE(xc::format_token(flipped), zeros) << "byte=" << byte << " bit=" << bit;
+    }
+  }
+}
+
+TEST(XferChunk, TokenIsUrlSafeAndRejectsWrongLength) {
+  // token 會放在 query string（?token=…），只能有十六進位與連字號
+  std::string raw;
+  for (int i = 0; i < 16; ++i) {
+    raw.push_back(static_cast<char>(0xF0 - i * 13));
+  }
+  const auto token = xc::format_token(raw);
+  ASSERT_EQ(token.size(), 36u);
+  for (std::size_t i = 0; i < token.size(); ++i) {
+    const char c = token[i];
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      EXPECT_EQ(c, '-');
+    } else {
+      EXPECT_TRUE((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) << "pos=" << i;
+    }
+  }
+  // 亂數取得失敗（crypto::rand 回空字串）或長度不對：回空字串，呼叫端當成失敗、不排傳輸
+  EXPECT_TRUE(xc::format_token("").empty());
+  EXPECT_TRUE(xc::format_token(std::string(15, 'a')).empty());
+  EXPECT_TRUE(xc::format_token(std::string(17, 'a')).empty());
+}
+
+TEST(XferChunk, TempNameMatchesOnlyOurOwnFiles) {
+  // §XFER-LEFTOVER：清殘留只認得完全符合格式的檔名，使用者自己的檔一個都不可以符合
+  const std::string good = std::string(xc::k_temp_prefix) + std::string(xc::k_temp_random_len, 'a') + std::string(xc::k_temp_suffix);
+  EXPECT_TRUE(xc::is_temp_name(good));
+  EXPECT_TRUE(xc::is_temp_name(".viple-upload-0123456789abcdefghijklmn.part"));
+
+  EXPECT_FALSE(xc::is_temp_name(""));
+  EXPECT_FALSE(xc::is_temp_name("movie.mkv.part"));  // 別的程式的暫存檔
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-.part"));
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijklm.part"));  // 少一碼
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijklmno.part"));  // 多一碼
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789ABCDEFGHIJKLMN.part"));  // 大寫不是我們產生的
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijkl_n.part"));  // 不在字元表裡
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijkl/n.part"));
+  EXPECT_FALSE(xc::is_temp_name("xviple-upload-0123456789abcdefghijklmn.part"));
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijklmn.parx"));
+  EXPECT_FALSE(xc::is_temp_name(".viple-upload-0123456789abcdefghijklmn.part.txt"));
+  EXPECT_FALSE(xc::is_temp_name("a.viple-upload-0123456789abcdefghijklmn.part"));
+}
+
+TEST(XferChunk, LeftoverExpiryIsConservative) {
+  using namespace std::chrono_literals;
+  // 活著的暫存檔最久不被寫入的時間（兩段之間的閒置上限＋HTTP 層 300 秒）要遠小於清除門檻
+  EXPECT_GT(std::chrono::duration_cast<std::chrono::seconds>(xc::k_leftover_min_age), 10 * (xc::k_idle_timeout + 300s));
+
+  EXPECT_FALSE(xc::leftover_expired(0s));
+  EXPECT_FALSE(xc::leftover_expired(xc::k_idle_timeout + 300s));
+  EXPECT_FALSE(xc::leftover_expired(std::chrono::duration_cast<std::chrono::seconds>(xc::k_leftover_min_age) - 1s));
+  EXPECT_TRUE(xc::leftover_expired(std::chrono::duration_cast<std::chrono::seconds>(xc::k_leftover_min_age)));
+  EXPECT_TRUE(xc::leftover_expired(std::chrono::hours {24 * 30}));
+  EXPECT_FALSE(xc::leftover_expired(-1s));  // 時鐘被往回調：檔案時間在未來，不刪
+  EXPECT_FALSE(xc::leftover_expired(std::chrono::seconds::min()));
+}

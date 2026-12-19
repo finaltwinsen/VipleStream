@@ -492,6 +492,8 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         return;
     }
     QString dir = downloadsDir();
+    // §REVIEW-1219：不修——下載直接寫最終檔名，失敗／取消／串流結束都會刪，只有行程當掉會留下半個檔；它和使用者自己的檔
+    // 分不出來，不可在啟動時自動清。不會被續寫（NewOnly 撞名就換 -1）。要根治得改成「暫存檔收完再不覆寫改名」，另案處理。
     // §REVIEW-1215 R058：用 NewOnly 原子建立新檔（不跟隨符號連結、不截斷既有檔）；撞名或懸空連結就換下一個候選
     const QFileInfo nameInfo(safeName);
     const QString stem = nameInfo.completeBaseName();
