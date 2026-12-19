@@ -98,6 +98,10 @@ QString VrLaunchConfig::toQuery() const
                             QString::number(seatedPosMm[2]) + "," +
                             QString::number(seatedYawMdeg);
     }
+    // §VR-DEV-NOLEARN：開發用的場次才帶（server 的 format_launch_params 也放在最後；一般場次字串和以前一樣）
+    if (devMask != 0) {
+        q += "&vrDev=" + QString::number(devMask);
+    }
     return q;
 }
 

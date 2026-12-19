@@ -70,6 +70,8 @@ public:
     // 重現外地上行「幾十毫秒的空窗、空窗裡的樣本成批晚到」（host 的 §VR-STALE-COAST、§VR-EDGE-HOLD、外插上限 auto 都是為它做的），
     // 在區網也能固定重現。開場 5 秒不做。兩個都是 0＝關（預設）
     static void setUplinkGapTest(int periodMs, int gapMs);
+    // §VR-DEV-NOLEARN：上面的空窗注入有沒有開（給 /launch 的 vrDev 遮罩用）
+    static bool uplinkGapTestActive();
 
 private:
     void run();

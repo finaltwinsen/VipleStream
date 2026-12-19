@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include <src/vr/vr_dev_session.h>
 #include <src/vr/vr_fovea_profile.h>
 #include <src/vr/vr_session.h>
 
@@ -681,4 +682,25 @@ TEST(VrParamsTest, DualGpuMode) {
     ASSERT_TRUE(back.params.has_value()) << back.error;
     EXPECT_EQ(*back.params, *r.params);
   }
+}
+
+// §VR-DEV-NOLEARN（2026-12-19）：vrDev=<遮罩>（開發用無人場次）。沒帶＝0；看不懂也不回 400；有值時 round-trip
+TEST(VrParamsTest, DevSessionMask) {
+  EXPECT_EQ(parse_map(minimal_args()).params->dev_mask, 0u);
+  EXPECT_EQ(vr::format_launch_params(*parse_map(minimal_args()).params).find("vrDev"), std::string::npos);
+
+  for (const char *bad : {"", "-1", "x", "4294967296"}) {
+    auto r = parse_map(with(minimal_args(), "vrDev", bad));
+    ASSERT_TRUE(r.params.has_value()) << bad << ": " << r.error;
+    EXPECT_EQ(r.params->dev_mask, vr::dev_session::k_unparsed) << bad;
+  }
+
+  auto r = parse_map(with(minimal_args(), "vrDev", "6"));
+  ASSERT_TRUE(r.params.has_value()) << r.error;
+  EXPECT_EQ(r.params->dev_mask, vr::dev_session::k_synthetic_hmd | vr::dev_session::k_puppet);
+  const auto q = vr::format_launch_params(*r.params);
+  EXPECT_TRUE(q.ends_with("&vrDev=6")) << q;
+  auto back = parse_map(split_query(q));
+  ASSERT_TRUE(back.params.has_value()) << back.error;
+  EXPECT_EQ(*back.params, *r.params);
 }

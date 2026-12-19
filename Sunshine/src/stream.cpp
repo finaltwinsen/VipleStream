@@ -6760,7 +6760,9 @@ namespace stream {
                   BOOST_LOG(info) << "[VIPLE-VR-PREDICT] SteamVR did not apply the mid-session change (pose lag " << ms(r->lag_us) << " -> "
                                   << ms(r->lag_after_us) << " ms); keeping " << r->to_us << " us, next session starts at "
                                   << r->next_session_us << " us"
-                                  << (r->runtime_ignored ? "; second time in a row - later sessions only measure" : "; will probe again next session");
+                                  << (r->runtime_ignored ? "; second time in a row - later sessions only measure" : "; will probe again next session")
+                                  // §VR-DEV-NOLEARN：開發用無人場次不寫回（上面的數字只是這一場量到的，下一場不會用）
+                                  << (r->saved ? "" : " [VIPLE-VR-DEV-NOLEARN] not saved: dev session");
                   break;
                 case vr::predict::action_e::inconclusive:
                   // 2026-10-05：探測後的視窗不穩（遊戲載入、掉拍）：退回起始值重量，不判成「不採用」
@@ -6771,7 +6773,8 @@ namespace stream {
                 case vr::predict::action_e::learned:
                   // runtime 已知不採用中途改值：只量（舊版借用 not_honored 的訊息，看起來像又探測了一次）
                   BOOST_LOG(info) << "[VIPLE-VR-PREDICT] measured pose lag " << ms(r->lag_us) << " ms at " << r->to_us
-                                  << " us (no probe: SteamVR ignores mid-session changes); next session starts at " << r->next_session_us << " us";
+                                  << " us (no probe: SteamVR ignores mid-session changes); next session starts at " << r->next_session_us << " us"
+                                  << (r->saved ? "" : " [VIPLE-VR-DEV-NOLEARN] not saved: dev session");
                   break;
               }
             }

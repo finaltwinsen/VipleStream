@@ -392,6 +392,7 @@ SOURCES += \
     backend/qrcodegen.cpp \
     backend/qrcodeprovider.cpp \
     backend/problemreporter.cpp \
+    backend/issuesanitizer.cpp \
     wm.cpp
 
 # VipleStream 2.0 §SF-PROBE／§SF-ENV（M2a）— Steam Frame 探測動作與執行環境摘要。
@@ -511,6 +512,7 @@ HEADERS += \
     streaming/launcherrorpolicy.h \
     streaming/frucfpspolicy.h \
     streaming/vr/vrlaunchparams.h \
+    streaming/vr/vrdevsession.h \
     streaming/vr/vrsynthetic.h \
     streaming/vr/vrtracking.h \
     streaming/vr/vrframemeta.h \
@@ -545,7 +547,8 @@ HEADERS += \
     backend/vrpreflightcheck.h \
     backend/qrcodegen.h \
     backend/qrcodeprovider.h \
-    backend/problemreporter.h
+    backend/problemreporter.h \
+    backend/issuesanitizer.h
 
 # Platform-specific renderers and decoders
 ffmpeg {

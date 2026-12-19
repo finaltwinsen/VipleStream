@@ -45,6 +45,9 @@ struct VrLaunchConfig {
     // vrHz 分不出「60 Hz 的顯示器」和「120 Hz 顯示器跑半速」。0 或等於 refreshHz＝不帶 vrDispHz
     int displayHz = 0;
     bool force = false;
+    // §VR-DEV-NOLEARN（2026-12-19）：開發用的姿態／時序替代遮罩（vrdevsession.h）。0＝一般場次，不帶 vrDev；
+    // 不是 0 時帶 &vrDev=<遮罩>，host 這一場不把學到的姿態預測時間寫回（舊 host 不認得、略過）
+    uint32_t devMask = 0;
 
     // §VR-PLAYAREA（2026-10-30）：真實遊玩區與坐姿零點（未知時 0／false，不帶參數）
     int playAreaWidthMm = 0;       // 0＝未知（不帶 vrPlayArea）

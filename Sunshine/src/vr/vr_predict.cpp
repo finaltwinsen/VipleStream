@@ -66,6 +66,7 @@ namespace vr::predict {
     uint32_t g_start_us = 0;  ///< session 起始值（SteamVR 一定在用的值）
     uint32_t g_cur_us = 0;  ///< 目前送給 driver 的值
     std::vector<learned_t> g_learned;  ///< 行程內學到的值（依 host 的週期與顯示週期分開）：下一個 session 的起始值
+    bool g_persist = true;  ///< §VR-DEV-NOLEARN：目前 session 可不可以寫回 g_learned／g_runtime（開發用無人場次是 false）
     int g_warm = 0;  ///< 本 session 已丟掉的暖機視窗
     int64_t g_sum_us = 0;  ///< measure／verify／learn 的累積
     int g_n = 0;
@@ -129,8 +130,8 @@ namespace vr::predict {
 
     /// 記下目前（host 的週期, 顯示週期）學到的值
     void set_learned(uint32_t v2p_us) {
-      if (g_period_us == 0) {
-        return;
+      if (g_period_us == 0 || !g_persist) {
+        return;  // §VR-DEV-NOLEARN：開發用無人場次只在場次內調整，不寫回
       }
       if (auto *l = find_learned(g_period_us, g_display_us)) {
         l->v2p_us = v2p_us;
@@ -191,8 +192,9 @@ namespace vr::predict {
     return static_cast<uint16_t>(std::clamp<long>(std::lround(0.5e6 / period_us), k_min_samples_lo, k_min_samples_hi));
   }
 
-  start_t begin_session(uint32_t period_us, uint32_t fixed_us, uint32_t display_period_us) {
+  start_t begin_session(uint32_t period_us, uint32_t fixed_us, uint32_t display_period_us, bool persist) {
     std::lock_guard lk(g_mtx);
+    g_persist = persist;
     g_sum_at = {};
     g_period_us = period_us;
     // §REVIEW-1215 R029：不修——不照 CLIENT_TIMING 的顯示週期把本場學到的值改鍵；改鍵後同一個不送 vrDispHz 的 client 下一場查不到自己學到的值
@@ -202,7 +204,9 @@ namespace vr::predict {
     if (fixed_us > 0) {
       g_phase = phase_e::off;
       g_start_us = g_cur_us = fixed_us;
-      return {fixed_us, start_e::fixed};
+      start_t f {fixed_us, start_e::fixed};
+      f.persist = persist;
+      return f;
     }
     start_t s;
     if (const auto *l = find_learned(period_us, g_display_us)) {
@@ -221,6 +225,7 @@ namespace vr::predict {
       s = {clamp_us(static_cast<int64_t>(g_display_us) + k_default_extra_us), start_e::initial};
     }
     g_start_us = g_cur_us = s.us;
+    s.persist = persist;
     if (g_runtime == runtime_e::honored) {
       enter_track();  // 這個行程已確認 SteamVR 採用中途改值：不再探測
     } else if (g_runtime == runtime_e::ignored) {
@@ -303,8 +308,11 @@ namespace vr::predict {
           }
           const int64_t moved = static_cast<int64_t>(g_l0_us) - l1;
           if (moved * g_probe_us > 0 && std::llabs(moved) * 2 >= std::llabs(g_probe_us)) {
-            g_runtime = runtime_e::honored;
-            g_not_honored_streak = 0;
+            if (g_persist) {
+              // §VR-DEV-NOLEARN：開發用無人場次只在這一場進追蹤，不替之後的場次下「採用」的結論
+              g_runtime = runtime_e::honored;
+              g_not_honored_streak = 0;
+            }
             set_learned(g_cur_us);
             enter_track();
             g_ema_us = l1;  // 從探測後的平均開始追
@@ -312,7 +320,8 @@ namespace vr::predict {
           }
           // 不採用：退回起始值，本 session 停調；探測前後都在量「起始值下」的落後，取平均推算下一個 session。
           // 連續第二次才把整個行程當成不採用（之後只量不探測）
-          const bool ignored_now = ++g_not_honored_streak >= k_ignored_after;
+          // §VR-DEV-NOLEARN：開發用無人場次不累計「連續不採用」，也不把整個行程判成不採用
+          const bool ignored_now = g_persist && ++g_not_honored_streak >= k_ignored_after;
           if (ignored_now) {
             g_runtime = runtime_e::ignored;
           }
@@ -323,6 +332,7 @@ namespace vr::predict {
           set_learned(next);
           result_t r {action_e::not_honored, probed, g_start_us, next, g_l0_us, l1};
           r.runtime_ignored = ignored_now;
+          r.saved = g_persist;
           return r;
         }
 
@@ -335,7 +345,9 @@ namespace vr::predict {
           g_phase = phase_e::off;
           const uint32_t next = clamp_us(static_cast<int64_t>(g_start_us) + w->mean_us);
           set_learned(next);
-          return result_t {action_e::learned, g_cur_us, g_cur_us, next, w->mean_us, w->mean_us};
+          result_t r {action_e::learned, g_cur_us, g_cur_us, next, w->mean_us, w->mean_us};
+          r.saved = g_persist;
+          return r;
         }
 
       case phase_e::track:
@@ -383,7 +395,8 @@ namespace vr::predict {
       enter_measure();  // 探測沒送出去：重新量
     } else if (g_phase == phase_e::track) {
       g_ema_us += applied;
-      if (auto *l = find_learned(g_period_us, g_display_us); l && l->v2p_us == r.to_us) {
+      // §VR-DEV-NOLEARN：不寫回的場次沒有改過學到的值，也不可以在這裡改（剛好同值時會被改成 from_us）
+      if (auto *l = g_persist ? find_learned(g_period_us, g_display_us) : nullptr; l && l->v2p_us == r.to_us) {
         l->v2p_us = r.from_us;
       }
       if (g_sum_updates > 0) {
@@ -421,6 +434,7 @@ namespace vr::predict {
     g_min_samples = k_min_samples_hi;
     g_start_us = g_cur_us = 0;
     g_learned.clear();
+    g_persist = true;
     g_warm = 0;
     g_sum_us = 0;
     g_n = 0;

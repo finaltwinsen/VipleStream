@@ -18,7 +18,8 @@
  *    常數約 4 s）≥ 1 ms 時補一半、每秒最多 3 ms，並依「v2p 加 1 ms、落後減 1 ms」修正平均值。第六輪 a
  *    的第一版每 2 s 照單一視窗補 60%，預測值在 40～50 ms 間來回跳，使用者覺得畫面有一點「呼吸感」。
  *
- * 一個 session 最多偏離起始值 ±40 ms。收斂值存在行程內（服務重啟後回到預設）。設定檔
+ * 一個 session 最多偏離起始值 ±40 ms。收斂值存在行程內（服務重啟後回到預設）；client 帶 vrDev 的開發用無人場次
+ * 不寫回（§VR-DEV-NOLEARN，見 vr_dev_session.h）。設定檔
  * vr_vsync_to_photons_us > 0 時固定、不調。純模組（不碰 bridge／log），可單元測試；呼叫端負責送 driver 與記 log。
  *
  * 2026-10-05 修正（Frame 第六～八輪）：
@@ -81,11 +82,14 @@ namespace vr::predict {
     start_e source = start_e::initial;
     uint32_t from_period_us = 0;  ///< converted／same_display：來源那一筆的 host（串流）週期
     uint32_t from_display_us = 0;  ///< converted／same_display：來源那一筆的顯示週期（換算用的是這個）
+    bool persist = true;  ///< §VR-DEV-NOLEARN：false＝這一場學到的值不寫回（begin_session 的 persist）
   };
 
   /// 編排器建 session 設定時呼叫：回傳這個 session 一開始的值並重設控制狀態。period_us＝host（串流）的週期；fixed_us > 0＝固定；
   /// display_period_us＝頭盔的顯示週期（半速串流時是 period_us 的一半），0＝和 period_us 相同。
-  start_t begin_session(uint32_t period_us, uint32_t fixed_us, uint32_t display_period_us = 0);
+  /// persist＝false（§VR-DEV-NOLEARN，開發用無人場次）：起始值照常取既有的學到值，場次內照常探測與追蹤、照常送 driver，
+  /// 但不寫回學到的值，也不改「SteamVR 採不採用中途改值」的判斷（g_runtime 與連續不採用的次數）
+  start_t begin_session(uint32_t period_us, uint32_t fixed_us, uint32_t display_period_us = 0, bool persist = true);
 
   /// 跨顯示更新率換算學到的值：v' = F + (v − F)·T'/T（T＝頭盔的顯示週期，F＝k_fixed_part_us），夾在 [k_min_us, k_max_us]
   uint32_t convert_for_period(uint32_t v2p_us, uint32_t from_period_us, uint32_t to_period_us);
@@ -113,6 +117,8 @@ namespace vr::predict {
     bool quiet = false;
     bool runtime_ignored = false;  ///< not_honored：連續第二次，之後只量不探測
     int32_t spread_us = 0;  ///< inconclusive：探測後 3 個視窗的最大差
+    /// §VR-DEV-NOLEARN：false＝這一場不寫回（not_honored／learned 的 next_session_us 只是量到的值，下一場不會用）
+    bool saved = true;
   };
 
   /// 收到 CLIENT_TIMING 時呼叫（任何執行緒）。lag_100us：落後中位數（0.1 ms），count：有效樣本數

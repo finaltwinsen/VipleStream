@@ -34,6 +34,18 @@ int main()
         CHECK(both.contains("&vrSrvFruc=1") && !both.contains("vrMvHalf"), "srvFruc wins, vrMvHalf is not sent");
     }
     {
+        // §VR-DEV-NOLEARN（2026-12-19）：一般場次不帶 vrDev；開發用場次帶在最後，其他部分不變
+        VrLaunchConfig c;
+        const QString base = c.toQuery();
+        CHECK(!base.contains("vrDev"), "default query carries no vrDev");
+        c.devMask = 6;
+        const QString q = c.toQuery();
+        CHECK(q.endsWith("&vrDev=6"), "devMask -> &vrDev=<mask> at the end");
+        QString without = q;
+        without.remove("&vrDev=6");
+        CHECK(without == base, "the rest of the query is unchanged");
+    }
+    {
         // §MV-PKT-1024：預設就宣告接收緩衝放得下向量資料報（0x200），主機才會在封包 1024 的場次送向量
         VrLaunchConfig c;
         CHECK(VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX == 0x200, "MV_DGRAM_RX is 0x200");

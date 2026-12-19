@@ -2,11 +2,13 @@
 //   §STARTUP-SUM      streaming/startupsummary.h
 //   §VR-NEEDS-VR-MSG  streaming/launcherrorpolicy.h
 //   §FRUC-FPS-FLOOR   streaming/frucfpspolicy.h
+//   §VR-DEV-NOLEARN   streaming/vr/vrdevsession.h（2026-12-19）
 // 用 MSVC 直接編（見同目錄 run_tests.ps1）：
 //   pwsh moonlight-qt\tests\client_policies_1213\run_tests.ps1
 #include "../../app/streaming/startupsummary.h"
 #include "../../app/streaming/launcherrorpolicy.h"
 #include "../../app/streaming/frucfpspolicy.h"
+#include "../../app/streaming/vr/vrdevsession.h"
 
 #include <cstdio>
 #include <string>
@@ -128,11 +130,54 @@ static void testFrucFpsPolicy()
     CHECK(std::string(reasonText(Reason::DualFloorFullRate)).find("fps floor") != std::string::npos);
 }
 
+// §VR-DEV-NOLEARN：開發用無人場次的 vrDev 遮罩（位元與 Sunshine/src/vr/vr_dev_session.h 相同）
+static void testVrDevSession()
+{
+    using namespace VrDevSession;
+    // 一般場次：0（不帶 vrDev，query 跟以前一樣）
+    CHECK(mask(Flags{}) == 0u);
+    // 每個旗標各自一個位元，數值固定（host 端的測試釘同一組數字）
+    Flags f;
+    f.emulate = true;
+    CHECK(mask(f) == 0x01u);
+    f = Flags{};
+    f.syntheticHmd = true;
+    CHECK(mask(f) == 0x02u);
+    f = Flags{};
+    f.puppet = true;
+    CHECK(mask(f) == 0x04u);
+    f = Flags{};
+    f.syntheticHands = true;
+    CHECK(mask(f) == 0x08u);
+    f = Flags{};
+    f.syntheticToss = true;
+    CHECK(mask(f) == 0x10u);
+    f = Flags{};
+    f.menuAt = true;
+    CHECK(mask(f) == 0x20u);
+    f = Flags{};
+    f.uplinkGap = true;
+    CHECK(mask(f) == 0x40u);
+    f = Flags{};
+    f.testJitter = true;
+    CHECK(mask(f) == 0x80u);
+    // 真頭盔的無人場次常見組合：合成頭部姿態＋puppet
+    f = Flags{};
+    f.syntheticHmd = true;
+    f.puppet = true;
+    CHECK(mask(f) == (SyntheticHmd | Puppet));
+    CHECK(mask(f) == 6u);
+    // 全開
+    Flags all{true, true, true, true, true, true, true, true};
+    CHECK(mask(all) == 0xFFu);
+}
+
 int main()
 {
     testStartupSummary();
     testLaunchErrorPolicy();
     testFrucFpsPolicy();
+    testVrDevSession();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

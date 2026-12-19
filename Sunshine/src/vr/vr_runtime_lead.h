@@ -72,6 +72,7 @@ namespace vr::runtime_lead {
     struct start_t {
       uint32_t us = 0;
       bool learned = false;
+      bool persist = true;  ///< §VR-DEV-NOLEARN：false＝這一場調整的值不寫回（begin 的 persist）
     };
 
     struct update_t {
@@ -96,8 +97,10 @@ namespace vr::runtime_lead {
     };
 
     /// 每場開始呼叫。display_period_us＝頭盔的顯示週期（半速串流時仍是顯示週期）。回傳這一場的起點。
-    start_t begin(uint32_t display_period_us, int div = 1) {
+    /// persist＝false（§VR-DEV-NOLEARN，開發用無人場次）：起點與換分頻時照常讀既有的學到值、場次內照常調整，但不寫回
+    start_t begin(uint32_t display_period_us, int div = 1, bool persist = true) {
       std::lock_guard lk(m_);
+      persist_ = persist;
       display_us_ = display_period_us;
       div_ = div >= 2 ? 2 : 1;
       warm_ = 0;
@@ -115,6 +118,7 @@ namespace vr::runtime_lead {
       if (!s.learned) {
         s.us = clamp_us(static_cast<int64_t>(display_period_us) + k_default_extra_us);
       }
+      s.persist = persist;
       start_us_ = cur_us_ = s.us;
       sum_min_ = sum_max_ = cur_us_;
       return s;
@@ -214,6 +218,7 @@ namespace vr::runtime_lead {
     void reset_for_test() {
       std::lock_guard lk(m_);
       learned_.clear();
+      persist_ = true;
       start_us_ = cur_us_ = 0;
       display_us_ = 0;
       div_ = 1;
@@ -291,6 +296,9 @@ namespace vr::runtime_lead {
     }
 
     void set_learned(uint32_t us) {
+      if (!persist_) {
+        return;  // §VR-DEV-NOLEARN：開發用無人場次只在場次內調整，不寫回
+      }
       for (auto &l : learned_) {
         if (l.div == div_ && same_period(l.display_us, display_us_)) {
           l.lead_us = us;
@@ -314,6 +322,7 @@ namespace vr::runtime_lead {
 
     mutable std::mutex m_;
     std::vector<learned_t> learned_;
+    bool persist_ = true;  ///< §VR-DEV-NOLEARN：目前這一場可不可以寫回 learned_
     uint32_t display_us_ = 0;
     uint32_t start_us_ = 0;
     uint32_t cur_us_ = 0;
@@ -418,9 +427,9 @@ namespace vr::runtime_lead {
   inline std::atomic<uint32_t> g_lead_us {0};
   inline std::atomic<int64_t> g_period_ns {0};
 
-  /// runtime 路徑的場次開始：起點寫進 lead，回傳起點（呼叫端記 log）
-  inline tracker_t::start_t session_begin(uint32_t display_period_us, int64_t period_ns) {
-    const auto s = tracker().begin(display_period_us);
+  /// runtime 路徑的場次開始：起點寫進 lead，回傳起點（呼叫端記 log）。persist＝false：開發用無人場次（§VR-DEV-NOLEARN）
+  inline tracker_t::start_t session_begin(uint32_t display_period_us, int64_t period_ns, bool persist = true) {
+    const auto s = tracker().begin(display_period_us, 1, persist);
     g_period_ns.store(period_ns, std::memory_order_relaxed);
     g_lead_us.store(s.us, std::memory_order_relaxed);
     g_active.store(true, std::memory_order_release);

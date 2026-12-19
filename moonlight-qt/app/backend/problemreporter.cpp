@@ -1,7 +1,7 @@
 #include "problemreporter.h"
 
 #include "cli/commandlineparser.h"
-#include "logredactor.h"
+#include "issuesanitizer.h"
 #include "nvicd_pin.h"
 #include "sfenv.h"
 #include "settings/streamingpreferences.h"
@@ -15,7 +15,6 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QLocale>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSysInfo>
@@ -470,28 +469,8 @@ const QString& ProblemReporter::cachedGpuString() const
 
 QString ProblemReporter::sanitizeForIssue(const QString& text, const QStringList& extraSecrets)
 {
-    QString s = LogRedactor::redact(text, extraSecrets);
-
-    // 額外移除含帳號路徑、UUID、配對與序號等可能誤貼入描述的欄位
-    static const QRegularExpression kWinUserPath(
-        QStringLiteral("[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+(?:\\\\[^\\s]*)?"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression kUnixHomePath(
-        QStringLiteral("(?:^|\\s)(?:/home/|/Users/)[^/\\s]+(?:/[^\\s]*)?"));
-    static const QRegularExpression kUuid(
-        QStringLiteral("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"));
-    static const QRegularExpression kPinToken(
-        QStringLiteral("\\b(?:uniqueid|cert|steam_?id|serial)\\s*[:=]\\s*\\S+"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression kGithubToken(
-        QStringLiteral("\\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}\\b"));
-
-    s.replace(kWinUserPath, QStringLiteral("<path>"));
-    s.replace(kUnixHomePath, QStringLiteral(" <path>"));
-    s.replace(kUuid, QStringLiteral("<uuid>"));
-    s.replace(kPinToken, QStringLiteral("<redacted>"));
-    s.replace(kGithubToken, QStringLiteral("<token>"));
-    return s;
+    // 規則在 issuesanitizer.cpp（純函式，tests/problem_report 單獨測）
+    return IssueSanitizer::sanitize(text, extraSecrets);
 }
 
 QString ProblemReporter::encodeGithubIssueUrl(const QString& title, const QVariantMap& fields, int maxUrlLength)

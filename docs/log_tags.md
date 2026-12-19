@@ -4010,6 +4010,7 @@ client：
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
+- host／client `[VIPLE-VR-DEV-NOLEARN] …`（§VR-DEV-NOLEARN，2.1.41 起）：這一場是開發用的無人場次（client 在 /launch 帶 `vrDev=<遮罩>`），host 照常用學到的姿態預測時間，但不寫回；client 端只在真的送出 PCVR /launch 時印。
 - host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
 - host `[VIPLE-NVPREFS] undo file is open in another process (error 32), not restoring from it now`（Info）、`[VIPLE-NVPREFS] couldn't open undo file, CreateFileW error: N`（Error）（LD-019，2.1.35 起）：NVIDIA 全域設定的還原檔被另一個行程開著時不再當成「上次異常結束的殘檔打不開」；其他錯誤印出錯誤碼。
 - host `[VIPLE-RES] Windows reports no display paths …`（Warning，每 60 秒最多一行）（LD-011，2.1.35 起）：系統當下沒有任何顯示路徑（螢幕全部消失）；以前這種情況印成 `failed to query display paths and modes` 的 Error。真的查詢失敗時那行 Error 多帶 `paths=N modes=M`。

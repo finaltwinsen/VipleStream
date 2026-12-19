@@ -13,6 +13,7 @@
 #include <utility>
 
 // local includes
+#include "vr_dev_session.h"
 #include "vr_session.h"
 
 namespace vr {
@@ -376,6 +377,11 @@ namespace vr {
       }
     }
 
+    // vrDev（選填）：§VR-DEV-NOLEARN，開發用的姿態／時序替代遮罩（vr_dev_session.h）。只是提示，看不懂也不回 400
+    if (auto v = lookup("vrDev")) {
+      p.dev_mask = dev_session::parse_mask(std::string_view(*v));
+    }
+
     // §VR-PLAYAREA（選填）：vrPlayArea=<寬mm>x<深mm>
     bool play_area_ok = false;
     if (auto v = lookup("vrPlayArea")) {
@@ -442,7 +448,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -472,7 +478,9 @@ namespace vr {
       // §VR-DUAL-OFFER：有帶才多這一項（其他時候字串和以前一樣）
       p.dual_codecs != 0 ? std::format("&vrDualCodecs={}", p.dual_codecs) : std::string(),
       // §VR-DUALGPU（2026-12-10）：非預設才帶，預設（auto）字串維持和以前一樣
-      p.dual_gpu != dual_gpu_req_e::automatic ? std::format("&vrDualGpu={}", dual_gpu_req_name(p.dual_gpu)) : std::string()
+      p.dual_gpu != dual_gpu_req_e::automatic ? std::format("&vrDualGpu={}", dual_gpu_req_name(p.dual_gpu)) : std::string(),
+      // §VR-DEV-NOLEARN：開發用的場次才帶（一般場次字串和以前一樣）
+      p.dev_mask != 0 ? std::format("&vrDev={}", p.dev_mask) : std::string()
     );
   }
 

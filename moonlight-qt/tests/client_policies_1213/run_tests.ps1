@@ -1,4 +1,4 @@
-# 12-13 client 修正的單元測試（startupsummary.h、launcherrorpolicy.h、frucfpspolicy.h）。
+# 12-13 client 修正的單元測試（startupsummary.h、launcherrorpolicy.h、frucfpspolicy.h、vr/vrdevsession.h）。
 #
 # 用法（在任何目錄都可以）：
 #   pwsh moonlight-qt\tests\client_policies_1213\run_tests.ps1

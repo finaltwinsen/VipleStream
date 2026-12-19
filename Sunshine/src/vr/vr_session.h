@@ -111,6 +111,9 @@ namespace vr {
     bool mv_half = false;        ///< §VR-MV-HALF：client 帶 vrMvHalf=1（要協力向量，但只在主機把串流分頻的那一段；見 vr_mv_half.h）
     /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=auto|on|off（沒帶或看不懂＝auto）
     dual_gpu_req_e dual_gpu = dual_gpu_req_e::automatic;
+    /// §VR-DEV-NOLEARN（2026-12-19）：client 帶 vrDev=<遮罩>（開發用的姿態／時序替代，位元見 vr_dev_session.h）。
+    /// 0＝沒帶＝一般場次；不是 0 的場次不把學到的姿態預測時間寫回
+    uint32_t dev_mask = 0;
 
     bool operator==(const launch_params_t &) const = default;
   };

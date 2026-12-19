@@ -47,6 +47,7 @@
 #include "utils.h"
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL：VrDecStallStats
+#include "streaming/vr/vrdevsession.h"  // §VR-DEV-NOLEARN：/launch 的 vrDev 遮罩
 #include "streaming/xr/xrendnotice.h"  // §VR-GAME-STUCK-NOTIFY：IDLE 帶的結束原因（23／28）
 #include "streaming/xr/xrstatuspanel.h"  // §VR-HUD：「串流狀態」面板（不依賴 OpenXR）
 
@@ -1970,12 +1971,31 @@ void Session::decideVrRequest()
     m_VrLaunch.mvHalf = xrrate::SynthGate::asksHostHalfVectors(
         xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate), m_Preferences->vrSynthMode,
         m_Preferences->vrEmulate);
+    // §VR-DEV-NOLEARN（2026-12-19）：開發用的無人場次告訴 host（&vrDev=<遮罩>），host 這一場不把學到的姿態預測時間寫回
+    //（以前要重啟 server 才清得掉）。一般場次遮罩是 0、不帶這個鍵
+    {
+        VrDevSession::Flags dev;
+        dev.emulate = m_Preferences->vrEmulate;
+        dev.syntheticHmd = m_Preferences->vrSyntheticHmd;
+        dev.puppet = !m_Preferences->vrPuppetFile.isEmpty();
+        dev.syntheticHands = m_Preferences->vrSyntheticHands;
+        dev.syntheticToss = m_Preferences->vrSyntheticToss;
+        dev.menuAt = m_Preferences->vrSyntheticMenuAtSec > 0.0;
+        dev.uplinkGap = VrTrackingSender::uplinkGapTestActive();
+        dev.testJitter = !m_Preferences->vrTestJitter.isEmpty();
+        m_VrLaunch.devMask = VrDevSession::mask(dev);
+    }
 #ifdef HAVE_OPENXR
     if (!m_Preferences->vrEmulate && !setupXrPcvr()) {
         return;  // 已記原因；不變式 5（/launch 前）→ 平面
     }
 #endif
     m_VrRequested = true;
+    if (m_VrLaunch.devMask != 0) {  // §VR-DEV-NOLEARN：真的要送 PCVR 的 /launch 才印（XR 起不來退回平面時不印）
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-DEV-NOLEARN] dev session: vrDev=%u - the host keeps its learned pose prediction for later sessions",
+                    m_VrLaunch.devMask);
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VR-SESSION] requesting PCVR (%s): eye=%dx%d hz=%d serverCaps=0x%x",
                 m_Preferences->vrEmulate ? "emulated pose" : "XR runtime",

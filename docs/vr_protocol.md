@@ -98,6 +98,13 @@
    120 Hz 的值時由它換算、約多 20 ms；沒學過時是 host 週期＋30 ms、約多 16 ms），要靠串流中的調整收回來。另外那一場學到的值
    會存成「60 Hz 頭盔」的那一筆：同一個 server 行程之後開全速、而全速的值還沒學過時，起始值由它換算、會偏小約 11 ms，
    約 20 秒才追回來。`/resume` 帶的值和進行中的編排不同時沿用進行中的（log 一行）。舊 server 會略過不認得的 key。
+   選填 `&vrDev=<十進位遮罩>`（§VR-DEV-NOLEARN，2026-12-19）：這一場開了哪些開發用的姿態／時序替代（`0x01` `--vr-emulate`、
+   `0x02` `--vr-synthetic-hmd`、`0x04` `--vr-puppet`、`0x08` `--vr-synthetic-hands`、`0x10` `--vr-synthetic-toss`、
+   `0x20` `--vr-synthetic-menu-at`、`0x40` `--vr-synthetic-uplink-gap`、`0x80` `--vr-test-jitter`）。一般場次是 0、不帶。
+   不是 0 時 server 照常用既有的學到值當姿態預測時間的起點、場次內照常調整，但不寫回（SteamVR 路徑的 `SecondsFromVsyncToPhotons`
+   與「採不採用中途改值」的判斷、runtime 路徑的時間提前量），log 一行 `[VIPLE-VR-DEV-NOLEARN]`。看不懂的值不回 400，
+   當成不明的開發旗標；不認得的位元照收。回應沒有對應的欄位。舊 server 略過這個 key（照舊學）；舊 client 不帶＝一般場次。
+   位元定義在 `Sunshine/src/vr/vr_dev_session.h` 與 `moonlight-qt/app/streaming/vr/vrdevsession.h`，兩邊要一起改。
    選填 &vrPlayArea=<寬mm>x<深mm>（§VR-PLAYAREA，2026-10-30）：頭盔真實遊玩區矩形大小（寬深 500～20000 mm，即 0.5～20 m）。
    client 在選到 STAGE 參考空間且 xrGetReferenceSpaceBoundsRect 成功時送出；不帶、格式錯誤或超出範圍時 server 不讓 launch 失敗，
    退回預設值 10000x10000 mm（10 m × 10 m）並記一行警告。

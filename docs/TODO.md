@@ -645,7 +645,12 @@
   對照組（重複上一格、補靜音）會被抓到。補完後 20 ms 內回到正常誤差做不到（Opus PLC 之後要 40～100 ms 收斂），門檻改 160 ms。
   開發機用 MSYS2 的 g++＋libopus 跑過 7 項通過（`ut_build.cmd` 的 MSVC 沒有 opus）；Linux 完整單元測試還沒跑。可能聽到斷續的是播放端緩衝見底（`[VIPLE-VR-MIC] Stats` 的 underruns），不是解碼。
 - 檔案管理跨磁碟區複製、移動、取消。
-- 桌面版問題回報：token 有遮掉、QR 掃得出來。
+- ~~桌面版問題回報：token 有遮掉、QR 掃得出來~~ — 12-19 離線驗完（2.1.41）。**token 有缺口並修掉**：遮罩原本不處理 `token=`、`"token":"…"`、Bearer、Authorization、access_token、api_key，
+  開了傳輸除錯的 log、2.1.37 以前主機 log 裡完整的 token、使用者貼進描述的文字都會原樣進公開的 GitHub issue。LogRedactor 加 §REPORT-TOKEN（`token=`／`query_id=` 截成前 8 碼加「…」，
+  其餘整個值換掉，也認得 qDebug 跳脫過的與單引號的寫法），問題回報另加 §REPORT-OWNER（配對裝置名稱，照主機端規則）；`sanitizeForIssue` 抽成 `issuesanitizer.cpp`，
+  新測試 `tests/problem_report` 66 項通過（用新測試跑舊程式 12 項失敗）。
+  **QR 編碼正確**（zxing-cpp 與 OpenCV 都解回原文）；桌面有瀏覽器時根本不顯示 QR，只在 VR 介面或沒有桌面環境時出現。
+  剩一個待決定：顯示框 156 px、最近鄰縮放，450 字元的網址（V14）在 DPR 1 每模組只有約 1.93 px，模擬拍螢幕掃不太出來；要不要把框放大到約 228 px，要用實體手機確認。
 - ~~Windows client 更新：舊程式 90 秒沒結束時不覆蓋；更新視窗照介面語系顯示摘要~~ — 12-19 做完（2.1.39）：90 秒逾時路徑讀程式碼確認不建暫存、不覆蓋、不重開，回 2 並刪掉下載檔，既有測試有涵蓋，另補逾時後再套用的案例。
   **找到一個錯並修掉**：GitHub release 內文的語言切換列 2026-11-27 起改成完整網址，摘要過濾只認頁內錨點，切換列（有時連 `<a id>`）會留在摘要開頭；英文介面會多一行「繁體中文」連結。
   `updatenotes.h` 補上完整網址的切換列與行首錨點；`update_apply` 測試帶三份真實 notes 跑過 PASS（拿掉修補會有 21 項失敗）。已發佈的 client 要等下一版才會帶到這個修正。
@@ -715,7 +720,12 @@
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
-- **頭盔虛擬鍵盤記住位置；開發用無人場次不寫進 host 學到的預測時間** — 後者目前靠重啟 server 清掉。
+- **頭盔虛擬鍵盤記住位置**。
+  （「開發用無人場次不寫進 host 學到的預測時間」已做，§VR-DEV-NOLEARN：client 開了開發用的姿態／時序替代時在 /launch 帶 `vrDev=<遮罩>`，
+  host 照常用、場次內照常調，但不寫回 §VR-PREDICT 與 runtime 時間提前量學到的值。剩實機驗：開發機 `--vr-emulate` 與頭盔
+  `--vr-synthetic-hmd`／`--vr-puppet` 各一場，host log 要有 `[VIPLE-VR-DEV-NOLEARN]`，下一場一般場次的 `session start` 起點不變。）
+  補充：`--vr-emulate` 本來就不送姿態落後（不會污染），真正會污染的是真頭盔上的合成姿態類參數。遮罩還沒涵蓋 `--vr-test-pose-offset` 與 `--vr-inject-*`（影響屬推測，之後要的話保留位元）；
+  `/resume` 沿用 `/launch` 那一場的決定。單元測試（Sunshine 四組 87 項、client 政策）在開發機通過；新 client 對舊 server 的實際串流沒跑。
 - **VR 的 AV1 之後可評估** — 參考幀失效交給 NVENC（不必送關鍵幀的恢復幀）、解碼器長時間沒進展時重建解碼器。
 
 ## 程式註解裡提到的舊章節

@@ -668,6 +668,61 @@ QString redactKeyFields(const QString& text)
     return out;
 }
 
+// §REPORT-TOKEN：存取用的 token。
+//   - token=／query_id=：檔案傳輸 /transfer/blob 的存取憑證（list_dir 的 query_id 是同一個值）。client
+//     （filetransferclient.cpp 的 redactToken）與 2.1.38 起的主機 log 都只寫前 8 碼加「…」；這裡把超過 8 個字元的值
+//     一律截成同樣的樣子，已經截過的再遮一次不變，8 個字元以內的（主機 log 的 token=t、<empty>）照留，前 8 碼仍可
+//     跟主機 log 對得起來。完整的值會出現的地方：開了 viple.xfer.debug 時的輪詢回應、2.1.37 以前主機的 log、
+//     使用者貼進問題回報的文字。
+//   - access_token／refresh_token／id_token／auth_token／api_key：沒有要對照的用途，整個值換掉。
+//   - Authorization 標頭與 Bearer：整個值換掉，scheme 留著。
+// 分隔符與 §LOG-KEYFIELD 一樣認 =、JSON 的 "token": "…"、qDebug 的 token= "…" 與百分號編碼的 %3D；前面不是識別字
+// （csrf_token、invalid_token 不動）或是百分號編碼的 & 與 ?。另外也認 qDebug 印 QByteArray／QString 時跳脫過的 \"token\":\"…\"
+// （filetransferclient.cpp 的 poll bad JSON body）與單引號 token='…'。
+QString redactTokenFields(const QString& text)
+{
+    static const QRegularExpression authHeader(
+            QStringLiteral("(?<![A-Za-z0-9_])(authorization(?:\\\\?\")?[ \\t]*(?:=|:)[ \\t]*(?:\\\\?[\"'])?(?:(?:bearer|basic|token)[ \\t]+)?)"
+                           "[^\\s\"'<>]+"),
+            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bearer(
+            QStringLiteral("(?<![A-Za-z0-9_])(bearer[ \\t]+)[A-Za-z0-9._~+/=-]{8,}"),
+            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fullField(
+            QStringLiteral("(?:(?<![A-Za-z0-9_])|(?<=%26)|(?<=%3F))"
+                           "((?:access_token|refresh_token|id_token|auth_token|api_key|apikey)"
+                           "(?:\\\\?\")?[ \\t]*(?:=|:|%3D)[ \\t]*(?:\\\\?[\"'])?)"
+                           "[^\\s&\"'<>\\\\]+"),
+            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression prefixField(
+            QStringLiteral("(?:(?<![A-Za-z0-9_])|(?<=%26)|(?<=%3F))"
+                           "((?:token|query_id)(?:\\\\?\")?[ \\t]*(?:=|:|%3D)[ \\t]*(?:\\\\?[\"'])?)"
+                           "([^\\s&\"'<>\\\\]+)"),
+            QRegularExpression::CaseInsensitiveOption);
+    QString out = text;
+    out.replace(authHeader, QStringLiteral("\\1<redacted>"));
+    out.replace(bearer, QStringLiteral("\\1<redacted>"));
+    out.replace(fullField, QStringLiteral("\\1<redacted>"));
+
+    QString result;
+    result.reserve(out.size());
+    int cursor = 0;
+    QRegularExpressionMatchIterator it = prefixField.globalMatch(out);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch match = it.next();
+        const QString value = match.captured(2);
+        if (value.size() <= 8) {
+            continue;
+        }
+        result.append(out.mid(cursor, match.capturedStart(2) - cursor));
+        result.append(value.left(8));
+        result.append(QChar(0x2026));  // 「…」，跟 redactToken 的寫法一樣
+        cursor = match.capturedEnd(2);
+    }
+    result.append(out.mid(cursor));
+    return result;
+}
+
 } // namespace
 
 QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets)
@@ -678,6 +733,8 @@ QString LogRedactor::redact(const QString& text, const QStringList& extraSecrets
     // §LOG-KEYFIELD：金鑰欄位要排第一個。名稱先遮的話，電腦名稱剛好是金鑰裡的一小段（「beef」）時值會被切開，
     // 這裡只遮得到前半段
     QString masked = redactKeyFields(text);
+    // §REPORT-TOKEN：理由同上，token 也要在名稱之前處理
+    masked = redactTokenFields(masked);
     // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
     masked = redactSecrets(masked, extraSecrets);
     masked = redactHomeDirNames(masked);  // §REVIEW-1127 qt_ui #13

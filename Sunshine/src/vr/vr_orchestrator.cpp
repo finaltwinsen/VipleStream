@@ -29,6 +29,7 @@
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
 #include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
+#include "vr_dev_session.h"  // §VR-DEV-NOLEARN：開發用無人場次不寫回學到的姿態預測時間
 #include "vr_game_exit.h"  // §VR-GAME-STUCK-NOTIFY：k_state_code_stuck
 #include "vr_hud.h"  // §VR-HUD：狀態面板的現況值（分工比例、右眼提示）
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
@@ -746,9 +747,14 @@ namespace vr::orchestrator {
       const auto &p = neg.params;
       const int64_t period_ns = p.period_ns > 0 ? static_cast<int64_t>(p.period_ns) : 1000000000ll / std::max(1, p.hz);
       const uint32_t display_us = p.disp_hz > 0 ? 1000000u / static_cast<uint32_t>(p.disp_hz) : static_cast<uint32_t>(period_ns / 1000);
-      const auto s = ::vr::runtime_lead::session_begin(display_us, period_ns);
+      const bool persist = ::vr::dev_session::keeps_learning(p.dev_mask);  // §VR-DEV-NOLEARN
+      const auto s = ::vr::runtime_lead::session_begin(display_us, period_ns, persist);
       BOOST_LOG(info) << "[VIPLE-VR-PREDICT] runtime session start leadUs=" << s.us << (s.learned ? " (learned)" : " (default: display period + 41 ms)")
                       << std::format(" display={:.1f}Hz", display_us ? 1e6 / display_us : 0.0) << " (§DUAL-CTRL-LAG-1214)";
+      if (!persist) {
+        BOOST_LOG(info) << "[VIPLE-VR-DEV-NOLEARN] runtime lead: dev session (vrDev=" << p.dev_mask << ": " << ::vr::dev_session::describe(p.dev_mask)
+                        << "); adjusts within this session but does not save the learned lead for later sessions";
+      }
     }
 
     vripc_session_config_t make_config(const negotiated_t &neg, const platform::env_t &env, const app_ref_t &app) {
@@ -800,7 +806,9 @@ namespace vr::orchestrator {
       // 2026-10-10：半速串流（vrDispHz 和 vrHz 不同）時把頭盔的顯示週期一起傳進去——起始值看的是顯示週期，
       // 不是加倍之後的 host 週期（原因與數字見 vr_predict.h）。沒帶 vrDispHz 時傳 0，行為和以前一樣。
       const uint32_t display_us = p.disp_hz > 0 && p.disp_hz != p.hz ? 1000000u / static_cast<uint32_t>(p.disp_hz) : 0u;
-      const auto v2p = vr::predict::begin_session(period_us, config::vr.vsync_to_photons_us > 0 ? static_cast<uint32_t>(config::vr.vsync_to_photons_us) : 0u, display_us);
+      // §VR-DEV-NOLEARN（2026-12-19）：client 帶 vrDev（開發用無人場次）時照常取既有的學到值、場次內照常調整，只是不寫回
+      const bool v2p_persist = ::vr::dev_session::keeps_learning(p.dev_mask);
+      const auto v2p = vr::predict::begin_session(period_us, config::vr.vsync_to_photons_us > 0 ? static_cast<uint32_t>(config::vr.vsync_to_photons_us) : 0u, display_us, v2p_persist);
       c.vsync_to_photons_us = v2p.us;
       {
         const auto hz_of = [](uint32_t us) {
@@ -834,6 +842,10 @@ namespace vr::orchestrator {
         // 右括號之前的格式不可以改（本機的腳本在解析）；新欄位一律加在後面
         BOOST_LOG(info) << "[VIPLE-VR-PREDICT] session start vsync_to_photons_us=" << v2p.us << " (" << src << ')'
                         << std::format(" stream={:.1f}Hz display={:.1f}Hz minSamples={}", hz_of(period_us), hz_of(display_us ? display_us : period_us), vr::predict::min_samples_for(period_us));
+        if (!v2p_persist) {
+          BOOST_LOG(info) << "[VIPLE-VR-DEV-NOLEARN] vsync_to_photons: dev session (vrDev=" << p.dev_mask << ": " << ::vr::dev_session::describe(p.dev_mask)
+                          << "); adjusts within this session but does not save the learned value or the SteamVR mid-session verdict for later sessions";
+        }
       }
       c.hmd_extrap_cap_us = 50000;
       c.ctrl_extrap_cap_us = 50000;

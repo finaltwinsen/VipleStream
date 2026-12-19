@@ -724,3 +724,97 @@ TEST_F(PredictTest, FullRate120TraceIsUnchanged) {
   EXPECT_EQ(s90.us, 44861u);
   EXPECT_EQ(predict::begin_session(6944, 0).us, 33287u);  // 144 Hz
 }
+
+// §VR-DEV-NOLEARN（2026-12-19）：開發用無人場次（client 帶 vrDev）照常用既有的學到值、場次內照常追蹤，但不寫回
+TEST_F(PredictTest, DevSessionUsesLearnedValueButDoesNotSaveTracking) {
+  learn_33700_at_120();  // 一般場次學到 33.7 ms，而且確認 SteamVR 採用中途改值
+  const auto dev = predict::begin_session(kPeriod120, 0, 0, false);
+  EXPECT_EQ(dev.source, predict::start_e::learned);
+  EXPECT_EQ(dev.us, 33700u);
+  EXPECT_FALSE(dev.persist);
+  warm();
+  const uint32_t moved = follow(43700, dev.us, 20);  // 場次內照常追蹤（合成姿態量到的落後）
+  EXPECT_GT(moved, 40000u);
+  EXPECT_EQ(predict::current_us(), moved);
+  // 下一個一般場次：還是一般場次學到的 33.7 ms
+  const auto next = predict::begin_session(kPeriod120, 0);
+  EXPECT_TRUE(next.persist);
+  EXPECT_EQ(next.source, predict::start_e::learned);
+  EXPECT_EQ(next.us, 33700u);
+}
+
+TEST_F(PredictTest, DevSessionDoesNotDecideThatSteamVrIgnoresChanges) {
+  // 兩場開發用場次都判「不採用」：不累計、不把整個行程判成不採用，也不留下一場的起始值
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(predict::begin_session(kPeriod120, 0, 0, false).us, 38333u);
+    warm();
+    feed_100us(-126);
+    feed_100us(-126);
+    const auto probe = feed_100us(-127);
+    ASSERT_TRUE(probe);
+    EXPECT_EQ(probe->to_us, 30333u);  // 場次內照常探測
+    feed_100us(-126);
+    feed_100us(-126);
+    feed_100us(-126);
+    const auto r = feed_100us(-127);
+    ASSERT_TRUE(r);
+    ASSERT_EQ(r->action, predict::action_e::not_honored);
+    EXPECT_FALSE(r->saved);
+    EXPECT_FALSE(r->runtime_ignored);
+    EXPECT_EQ(r->to_us, 38333u);
+  }
+  // 一般場次：從預設值開始，而且照常探測（不是只量不探測）
+  const auto s = predict::begin_session(kPeriod120, 0);
+  EXPECT_EQ(s.source, predict::start_e::initial);
+  EXPECT_EQ(s.us, 38333u);
+  warm();
+  feed_100us(-126);
+  feed_100us(-126);
+  const auto probe = feed_100us(-127);
+  ASSERT_TRUE(probe);
+  EXPECT_EQ(probe->action, predict::action_e::update);
+  EXPECT_FALSE(probe->quiet);
+  EXPECT_EQ(probe->to_us, 30333u);
+}
+
+TEST_F(PredictTest, DevSessionDoesNotDecideThatSteamVrHonorsChanges) {
+  // 開發用場次探測成功：這一場照常進追蹤，但下一個一般場次不沿用「採用」的結論、也沒有學到的起始值
+  const uint32_t start = predict::begin_session(kPeriod120, 0, 0, false).us;
+  EXPECT_EQ(probe_honored(start), start + 8000);
+  const auto s = predict::begin_session(kPeriod120, 0);
+  EXPECT_EQ(s.source, predict::start_e::initial);
+  EXPECT_EQ(s.us, start);
+  warm();
+  EXPECT_FALSE(feed(7));
+  EXPECT_FALSE(feed(7));
+  const auto probe = feed(7);  // 已確認採用的話這裡會是追蹤的小幅修正（quiet）；沒確認＝重新探測
+  ASSERT_TRUE(probe);
+  EXPECT_FALSE(probe->quiet);
+  EXPECT_EQ(probe->to_us, start + 8000);
+}
+
+TEST_F(PredictTest, DevSessionInLearnOnlyModeDoesNotSave) {
+  // 一般場次已判定 SteamVR 不採用中途改值（只量不探測）；開發用場次量到的值不留給下一場
+  for (int i = 0; i < 2; ++i) {
+    predict::begin_session(kPeriod120, 0);
+    warm();
+    feed_100us(-126);
+    feed_100us(-126);
+    feed_100us(-127);
+    feed_100us(-126);
+    feed_100us(-126);
+    feed_100us(-126);
+    ASSERT_TRUE(feed_100us(-127));
+  }
+  const uint32_t learned = predict::begin_session(kPeriod120, 0).us;
+  const auto dev = predict::begin_session(kPeriod120, 0, 0, false);
+  EXPECT_EQ(dev.us, learned);
+  warm();
+  feed(10);
+  feed(10);
+  const auto r = feed(10);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->action, predict::action_e::learned);
+  EXPECT_FALSE(r->saved);
+  EXPECT_EQ(predict::begin_session(kPeriod120, 0).us, learned);
+}

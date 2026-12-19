@@ -58,6 +58,11 @@ void VrTrackingSender::setUplinkGapTest(int periodMs, int gapMs)
     s_GapMs.store(gapMs, std::memory_order_relaxed);
 }
 
+bool VrTrackingSender::uplinkGapTestActive()
+{
+    return s_GapPeriodMs.load(std::memory_order_relaxed) > 0 && s_GapMs.load(std::memory_order_relaxed) > 0;
+}
+
 void VrTrackingSender::setDisplayGrid(uint64_t displayNs, uint64_t periodNs)
 {
     s_GridNs.store(displayNs, std::memory_order_relaxed);

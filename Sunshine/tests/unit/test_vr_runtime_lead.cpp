@@ -394,3 +394,38 @@ TEST(VrRuntimeLeadHalf, SparseSecondsAndStalePool) {
   ASSERT_TRUE(u);
   EXPECT_EQ(u->ema_us, 10000);
 }
+
+// §VR-DEV-NOLEARN（2026-12-19）：開發用無人場次（client 帶 vrDev）照常用既有的學到值、場次內照常調整，但不寫回
+TEST(VrRuntimeLead, DevSessionAdjustsButDoesNotSave) {
+  rl::tracker_t t;
+  // 第一場就是開發用場次：調整之後，下一個一般場次仍從預設起點開始
+  const auto d0 = t.begin(k_144_us, 1, false);
+  EXPECT_FALSE(d0.learned);
+  EXPECT_FALSE(d0.persist);
+  for (int i = 0; i < 40; ++i) {
+    const int32_t lag_us = (int32_t) (d0.us + 6000) - (int32_t) t.current_us();
+    t.on_pose_lag((int16_t) (lag_us / 100), 100, 60);
+  }
+  EXPECT_GT(t.current_us(), d0.us + 3000);
+  const auto s = t.begin(k_144_us);
+  EXPECT_TRUE(s.persist);
+  EXPECT_FALSE(s.learned);
+  EXPECT_EQ(s.us, k_144_us + rl::k_default_extra_us);
+  // 一般場次學到值之後，開發用場次從它開始、調走，下一個一般場次還是那個值
+  for (int i = 0; i < 40; ++i) {
+    const int32_t lag_us = (int32_t) (s.us + 6000) - (int32_t) t.current_us();
+    t.on_pose_lag((int16_t) (lag_us / 100), 100, 60);
+  }
+  const uint32_t learned = t.current_us();
+  const auto d1 = t.begin(k_144_us, 1, false);
+  EXPECT_TRUE(d1.learned);
+  EXPECT_EQ(d1.us, learned);
+  for (int i = 0; i < 40; ++i) {
+    const int32_t lag_us = (int32_t) (learned - 9000) - (int32_t) t.current_us();
+    t.on_pose_lag((int16_t) (lag_us / 100), 100, 60);
+  }
+  EXPECT_LT(t.current_us(), learned - 5000);
+  const auto s2 = t.begin(k_144_us);
+  EXPECT_TRUE(s2.learned);
+  EXPECT_EQ(s2.us, learned);
+}
