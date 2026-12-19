@@ -5373,6 +5373,17 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.testPointer = m_Preferences->xrTestPointer;                              // dev：--xr-test-pointer
     xo.testKeyboardText = isRebuild ? QString() : m_Preferences->xrTestKeyboard;   // dev：--xr-test-keyboard
     xo.dumpKeyboardPath = isRebuild ? QString() : m_Preferences->xrDumpKeyboardPath;  // dev：--xr-dump-keyboard
+    if (m_XrPcvr) {
+        // §VR-KBD-REMEMBER：VR 串流的鍵盤上次被拖到哪（xrkbplace.h）。重建時也重讀：拆舊的 XrContext 時已存過這一場的位置
+        const QString kbPlace = QSettings().value(QLatin1String(xrkbplace::kPrefKey)).toString();
+        if (!kbPlace.isEmpty()) {
+            xo.vrKbPlaceSaved = xrkbplace::parse(kbPlace.toStdString(), &xo.vrKbPlace);
+            if (!xo.vrKbPlaceSaved) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] saved keyboard position unreadable (%s) - using the default",
+                            qUtf8Printable(kbPlace));
+            }
+        }
+    }
     if (m_XrPcvr && !isRebuild) {
         // §VR-LDIAG：這一場 client 端和 latch 有關的設定值。事後看 log 要對得上是哪一組（延後挑影像幾毫秒只看
         // predictAhead 是猜不準的）。halfRate 是設定值，實際有沒有減半看 [VIPLE-VR-SESSION] half-rate 那一行
@@ -6215,6 +6226,39 @@ void Session::vrStatusTick()
 #endif
 }
 
+#ifdef HAVE_OPENXR
+// §VR-KBD-REMEMBER（2026-12-19）：VR 串流的鍵盤這一場被拖過 → 存起來，下一場（含重建）打開時擺回去；拖到不合理的地方
+// （背後、丟到遠處）→ 刪掉存檔、回預設。開發用的無人場次（§VR-DEV-NOLEARN 的遮罩、--xr-test-keyboard 的自測拖動、
+// --vr-test-input 的合成按鍵）不寫：那些位置不是使用者調的。main thread。
+// 寫成檔內的自由函式、不加 Session 成員：session.h 被大量引用，頭盔建置會整個重編
+static void xrSaveKeyboardPlacement(XrContext* xr, bool devSession)
+{
+    if (xr == nullptr) {
+        return;
+    }
+    xrkbplace::Offset off;
+    const XrContext::KbPlaceChange change = xr->takeVrKeyboardPlacement(&off);
+    if (change == XrContext::KbPlaceChange::None) {
+        return;
+    }
+    if (devSession) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] dev session: keyboard position not saved");
+        return;
+    }
+    QSettings settings;
+    if (change == XrContext::KbPlaceChange::Save) {
+        const std::string v = xrkbplace::format(off);
+        settings.setValue(QLatin1String(xrkbplace::kPrefKey), QString::fromStdString(v));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] keyboard position saved (right %.2f, up %.2f, forward %.2f m)",
+                    static_cast<double>(off.right), static_cast<double>(off.up), static_cast<double>(off.fwd));
+    }
+    else {
+        settings.remove(QLatin1String(xrkbplace::kPrefKey));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] keyboard position cleared (last moved out of range)");
+    }
+}
+#endif
+
 void Session::destroyXrContext()
 {
     // M4a R2（dev）：--vr-test-haptic 的注入計時器要在 XrContext 拆除前移除
@@ -6235,6 +6279,11 @@ void Session::destroyXrContext()
         // M4a R1：tracking 送出執行緒的樣本來源會呼叫 m_XrContext->sampleHmd，拆之前先停
         m_VrTracking.stop();
         m_XrContext->shutdown();
+        // §VR-KBD-REMEMBER：frame thread 已停（或放生），取這一場最後拖到的位置（只有 PCVR 的鍵盤能拖）
+        if (m_XrPcvr) {
+            xrSaveKeyboardPlacement(m_XrContext, m_VrLaunch.devMask != 0 || !m_Preferences->xrTestKeyboard.isEmpty() ||
+                                                     m_Preferences->vrTestInput);
+        }
         if (m_XrContext->frameThreadDetached()) {
             // §REVIEW-1207：frame thread 卡在 runtime 裡被放生，回來時還會碰這個物件——不刪（只在 runtime 卡死時發生）
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: its frame thread was detached");

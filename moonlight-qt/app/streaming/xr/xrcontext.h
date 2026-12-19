@@ -60,6 +60,7 @@
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
 #include "xrinput.h"
 #include "xrintro.h"       // §VR-DUAL-INTRO：一卡一眼的過場畫面（header-only，只用 QImage／QPainter）
+#include "xrkbplace.h"     // §VR-KBD-REMEMBER：VR 串流虛擬鍵盤記住的位置（header-only，不依賴 OpenXR）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
 #include "xrphase.h"       // §VR-XRLOOP：相位換算、xrphase::RankScan（header-only，不依賴 OpenXR）
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
@@ -109,6 +110,10 @@ public:
         // 虛擬鍵盤（dev）：--xr-test-keyboard 的文字（合成射線逐鍵點擊）、--xr-dump-keyboard 的 PNG 路徑
         QString testKeyboardText;
         QString dumpKeyboardPath;
+        // §VR-KBD-REMEMBER：VR 串流（PCVR）的鍵盤上次被拖到的位置（頭部 yaw 座標系，xrkbplace.h）。
+        // vrKbPlaceSaved＝false：沒有記過（或存檔讀不懂），打開時用 §VR-KBD 原本的擺法
+        xrkbplace::Offset vrKbPlace;
+        bool vrKbPlaceSaved = false;
         // X5：session 不是因 shutdown() 而結束時，frame thread 結束前呼叫一次（只推事件，不可阻塞）。
         // reason：kEndedLoss（LOSS_PENDING／instance loss／SESSION_LOST／INSTANCE_LOST）或
         // kEndedExit（runtime 發起的 EXITING，例如使用者關掉 SteamVR）。
@@ -449,6 +454,11 @@ public:
     QImage::Format shellImageFormat() const;
     // 任何執行緒：開／關虛擬鍵盤（介面的文字欄位拿到／失去焦點）
     void requestKeyboard(bool open);
+    // §VR-KBD-REMEMBER：任何執行緒（Session 在拆 XrContext 之前、main thread 呼叫）。這一場使用者拖過 VR 串流的鍵盤
+    // → 回 Save＋最後的位置；拖到不合理的地方（背後、太遠……）→ 回 Reset（存檔要刪掉、下次回預設）；沒拖過 → None。
+    // 取一次就清掉
+    enum class KbPlaceChange { None, Save, Reset };
+    KbPlaceChange takeVrKeyboardPlacement(xrkbplace::Offset* out);
     // §VR-SHELL：任何執行緒：session 已在跑時換想要的顯示更新率（同 Options.preferredRefreshHz；影片模式依片子的 fps，
     // 回介面時 0＝不再要求）。frame thread 下一格經 XR_FB_display_refresh_rate 要求最接近的值
     void setPreferredRefreshHz(float hz) { m_PendingRefreshHz.store(hz, std::memory_order_release); }
@@ -929,6 +939,15 @@ private:
     // §VR-KBD：VR 串流的虛擬鍵盤擺在哪（打開那一刻的頭部前下方，追蹤空間；frame thread）
     bool m_VrKbPlaced = false;
     XrPosef m_VrKbPose = {};
+    // §VR-KBD-REMEMBER：這一場拖過之後的位置（frame thread）；同一場關掉再打開就用它，不必等存檔
+    bool m_VrKbLearned = false;
+    bool m_VrKbLearnedReset = false;  // 這一場最後一次拖到不合理的地方＝回預設
+    xrkbplace::Offset m_VrKbLearnedOff;
+    float m_VrKbOpenYaw = 0.0f;  // 這次打開那一刻的頭部 yaw（擺放用的座標系；拖動後的偏移也相對它算）
+    // 交給 Session 存檔的那一份（frame thread 寫、main thread 取）
+    std::mutex m_VrKbSaveMutex;
+    KbPlaceChange m_VrKbSaveChange = KbPlaceChange::None;
+    xrkbplace::Offset m_VrKbSaveOff;
     uint32_t m_RecW = 0, m_RecH = 0;
     std::condition_variable m_ViewsCv;        // waitViews 等 m_HaveEyeToHead 與 m_PeriodSettled
     // XrTime 換算（沒有＝nullptr，tracking 走 frameloop 模式）：Linux timespec、Windows QPC

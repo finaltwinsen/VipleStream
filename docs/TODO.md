@@ -644,7 +644,18 @@
   離線測試 `test_vr_mic_decode` 用 libopus 編合成訊號、三種掉包各 3 組：補出的格子能量最大 1.61 倍、與上一格相關最大 0.52、沒有整格靜音，**沒有嗡嗡聲**；
   對照組（重複上一格、補靜音）會被抓到。補完後 20 ms 內回到正常誤差做不到（Opus PLC 之後要 40～100 ms 收斂），門檻改 160 ms。
   開發機用 MSYS2 的 g++＋libopus 跑過 7 項通過（`ut_build.cmd` 的 MSVC 沒有 opus）；Linux 完整單元測試還沒跑。可能聽到斷續的是播放端緩衝見底（`[VIPLE-VR-MIC] Stats` 的 underruns），不是解碼。
-- 檔案管理跨磁碟區複製、移動、取消。
+- 檔案管理跨磁碟區複製、移動、取消（§MEDIA-XVOL，2.1.43）— 12-19 在開發機兩個磁碟機之間用真的檔案系統測過 client 本機與 host 的程式路徑，**找到錯並修掉**；實際在介面上操作還沒做。
+  client 本機修正前有五個錯：跨磁碟區移動單一檔案時取消沒有作用（1 GB 的檔案按取消照樣搬完、回報成功，也沒有進度與空間檢查）；
+  任何原因的改名失敗都退回複製再刪（來源被別的程式開著時，同磁碟區也會在目的多留一份完整複本）；唯讀檔、唯讀資料夾讓來源刪到一半；
+  複製完成後刪不掉來源時目的留下兩份；資料夾裡的檔案複製後修改時間變成現在時間。host 只有「複製途中來源被鎖」會留下兩份。
+  修法：client 只做系統改名（Windows `MoveFileExW` 不帶旗標、Linux `renameat2`），只有跨磁碟區才走可取消的複製再刪；唯讀屬性清掉再刪，
+  刪不掉就把屬性加回去；單一檔案刪不掉時清掉目的的複本；複製時保留修改時間。host 補同一條規則，log `[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy`。
+  行為改變：本機刪除唯讀檔現在會成功；來源被佔用時本機移動的錯誤由 remove error 變成 rename error，目的不再留複本。
+  測試：`moonlight-qt/tests/media_move`（policy 29 項、檔案系統 30 項，帶 `-SecondVolumeDir` 測跨磁碟區，開發機通過）、`test_media_move_policy`（開發機通過）、
+  `test_media_share_xvol`（要 boost，開發機獨立編譯跑不了，等 Linux 完整單元測試）。進 repo 的測試只驗決策與改名，`runLocal` 整段的端到端是用 repo 外的測試架驗的。
+  剩：Linux 建置（POSIX 的改名分支還沒被任何編譯器編過）；在 client 介面實際操作（大檔跨磁碟區移動途中取消、含唯讀檔的資料夾、被播放器開著的影片）；
+  host 在兩個磁碟機的分享資料夾之間移動與取消；Linux 跨掛載點移動。
+  已知沒改：資料夾跨磁碟區移動、刪來源時第一個檔就被鎖住，來源其實沒被動到，但目的那份仍留著（兩份都完整，不會掉資料）——刪除計數分不出空檔與空資料夾，誤判會刪掉唯一完整的一份。
 - ~~桌面版問題回報：token 有遮掉、QR 掃得出來~~ — 12-19 離線驗完（2.1.41）。**token 有缺口並修掉**：遮罩原本不處理 `token=`、`"token":"…"`、Bearer、Authorization、access_token、api_key，
   開了傳輸除錯的 log、2.1.37 以前主機 log 裡完整的 token、使用者貼進描述的文字都會原樣進公開的 GitHub issue。LogRedactor 加 §REPORT-TOKEN（`token=`／`query_id=` 截成前 8 碼加「…」，
   其餘整個值換掉，也認得 qDebug 跳脫過的與單引號的寫法），問題回報另加 §REPORT-OWNER（配對裝置名稱，照主機端規則）；`sanitizeForIssue` 抽成 `issuesanitizer.cpp`，
@@ -720,7 +731,14 @@
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的
   程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
-- **頭盔虛擬鍵盤記住位置**。
+- **頭盔虛擬鍵盤記住位置**（§VR-KBD-REMEMBER，2.1.43 已做，頭盔上沒驗）：只做 PCVR 串流那條鍵盤（下緣有白條可拖的那個）。以前一關鍵盤就忘記，下次一定回預設位置。
+  記的是相對「打開那一刻頭部水平朝向」的右／上／前偏移（拖動時也相對同一個朝向算；打開後轉了身才拖則改用當下朝向，`streaming/xr/xrkbplace.h` 的 `learn`），
+  存在 client 設定的 `vrkbplace`。因為是相對頭部，recenter、換頭盔、轉椅子都不必特別處理；朝向一律轉成正對頭部。
+  不合理就回預設並刪存檔：離眼睛不到 12 cm 或超過 2 m、偏離正前方 75° 以上——所以把鍵盤拖到背後就等於重設。偏一點的值夾回範圍
+  （水平 0.30～1.00 m、比眼睛低 0.70 m 到高 0.15 m、左右 ±45°）。場次正常結束時才寫存檔；開發用場次不寫。
+  單元測試 `moonlight-qt/tests/xr_kbplace` 559 項通過；Windows `--openxr` 版編得過。
+  剩：頭盔 aarch64 建置（GCC 還沒編過）；頭盔上依序看 `[VIPLE-VR-KBD]` 的 `placed at the remembered spot`、`keyboard position saved`、`cleared`。
+  另：XR 桌面／VR 介面的鍵盤每格跟著螢幕面板擺、不能拖，要做「可拖動」得加白條與射線命中，範圍較大，沒做。
   （「開發用無人場次不寫進 host 學到的預測時間」已做，§VR-DEV-NOLEARN：client 開了開發用的姿態／時序替代時在 /launch 帶 `vrDev=<遮罩>`，
   host 照常用、場次內照常調，但不寫回 §VR-PREDICT 與 runtime 時間提前量學到的值。剩實機驗：開發機 `--vr-emulate` 與頭盔
   `--vr-synthetic-hmd`／`--vr-puppet` 各一場，host log 要有 `[VIPLE-VR-DEV-NOLEARN]`，下一場一般場次的 `session start` 起點不變。）

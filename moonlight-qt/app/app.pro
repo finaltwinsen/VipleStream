@@ -385,6 +385,7 @@ SOURCES += \
     backend/hostactionflow.cpp \
     backend/xrshell.cpp \
     backend/medialibrary.cpp \
+    backend/mediamovefs.cpp \
     backend/videothumbs.cpp \
     backend/webresolver.cpp \
     backend/browserallowlist.cpp \
@@ -540,6 +541,8 @@ HEADERS += \
     backend/hostactionflow.h \
     backend/xrshell.h \
     backend/medialibrary.h \
+    backend/mediamovefs.h \
+    backend/mediamovepolicy.h \
     backend/videothumbs.h \
     backend/webresolver.h \
     backend/browserallowlist.h \

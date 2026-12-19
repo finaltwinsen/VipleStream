@@ -645,6 +645,17 @@ void XrContext::requestKeyboard(bool open)
     }
 }
 
+XrContext::KbPlaceChange XrContext::takeVrKeyboardPlacement(xrkbplace::Offset* out)
+{
+    std::lock_guard<std::mutex> lk(m_VrKbSaveMutex);
+    const KbPlaceChange c = m_VrKbSaveChange;
+    if (c == KbPlaceChange::Save && out != nullptr) {
+        *out = m_VrKbSaveOff;
+    }
+    m_VrKbSaveChange = KbPlaceChange::None;
+    return c;
+}
+
 void XrContext::setShellImage(const QImage& img, bool bottomUp)
 {
     if (img.isNull()) {
@@ -4471,6 +4482,8 @@ void XrContext::frameThreadMain()
 
         // §VR-KBD（2026-11-13）：VR 串流的虛擬鍵盤。打開的那一刻擺在頭部前方 0.55 m、比眼睛低 0.32 m、後仰 30°、寬 0.56 m，
         // 之後固定在追蹤空間裡（不跟著頭動），蓋在遊戲畫面上。開關、射線與按鍵在 XrVrControllers。
+        // §VR-KBD-REMEMBER（2026-12-19）：使用者拖過（這一場或之前的場次存的）就改擺在記住的位置——相對打開那一刻頭部
+        // 水平朝向的右／上／前偏移（xrkbplace.h），朝向轉成正對頭部；不合理的值回上面的預設擺法。
         XrCompositionLayerQuad vrKbPointer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         // §VR-KBD-DRAG（2026-11-13 使用者要求，仿系統介面視窗下方的白條）：鍵盤下緣外 2.8 cm 一條白條，指著它按住扳機就拖著鍵盤走，
         // 放開停住；拖到哪裡鍵盤都轉成正對頭部（開啟時的後仰 30° 也是這個角度）。
@@ -4487,17 +4500,41 @@ void XrContext::frameThreadMain()
                     if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_TrackSpace, fs.predictedDisplayTime, &loc)) &&
                         (loc.locationFlags & need) == need) {
                         const XrRay::Vec3 f = XrRay::rotate(loc.pose.orientation, {0.0f, 0.0f, -1.0f});
-                        const float yaw = (std::fabs(f.x) + std::fabs(f.z)) > 1e-3f ? std::atan2(-f.x, -f.z) : 0.0f;
-                        const float tilt = -30.0f * 3.14159265f / 180.0f;
-                        const XrQuaternionf qy = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
-                        const XrQuaternionf qx = {std::sin(tilt * 0.5f), 0.0f, 0.0f, std::cos(tilt * 0.5f)};
-                        // qy∘qx（qy 只有 y、w；qx 只有 x、w）
-                        m_VrKbPose.orientation = {qy.w * qx.x, qy.y * qx.w, -qy.y * qx.x, qy.w * qx.w};
-                        m_VrKbPose.position = {loc.pose.position.x - std::sin(yaw) * 0.55f, loc.pose.position.y - 0.32f,
-                                               loc.pose.position.z - std::cos(yaw) * 0.55f};
+                        const float yaw = xrkbplace::yawFromForward(f.x, f.z);
+                        const xrkbplace::Vec3 head = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+                        // §VR-KBD-REMEMBER：這一場拖過的優先，其次是之前場次存的
+                        // （這一場拖到不合理的地方＝使用者要回預設，之前存的也不用）
+                        const bool haveSaved = m_VrKbLearned ? !m_VrKbLearnedReset : m_Options.vrKbPlaceSaved;
+                        const xrkbplace::Result want =
+                            xrkbplace::sanitize(m_VrKbLearned ? m_VrKbLearnedOff : m_Options.vrKbPlace);
+                        float faceYaw = 0.0f, faceTilt = 0.0f;
+                        const xrkbplace::Vec3 c = xrkbplace::toWorld(head, yaw, want.off);
+                        if (haveSaved && want.verdict != xrkbplace::Verdict::Reset && xrkbplace::faceHead(head, c, &faceYaw, &faceTilt)) {
+                            const XrQuaternionf qy = {0.0f, std::sin(faceYaw * 0.5f), 0.0f, std::cos(faceYaw * 0.5f)};
+                            const XrQuaternionf qx = {std::sin(faceTilt * 0.5f), 0.0f, 0.0f, std::cos(faceTilt * 0.5f)};
+                            m_VrKbPose.orientation = {qy.w * qx.x, qy.y * qx.w, -qy.y * qx.x, qy.w * qx.w};
+                            m_VrKbPose.position = {c.x, c.y, c.z};
+                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                        "[VIPLE-VR-KBD] keyboard placed at the remembered spot (%s: right %.2f, up %.2f, forward %.2f m; yaw %.0f deg)%s",
+                                        m_VrKbLearned ? "this session" : "saved", static_cast<double>(want.off.right),
+                                        static_cast<double>(want.off.up), static_cast<double>(want.off.fwd),
+                                        static_cast<double>(yaw) * 57.29578,
+                                        want.verdict == xrkbplace::Verdict::Clamped ? " (clamped into range)" : "");
+                        }
+                        else {
+                            const float tilt = -30.0f * 3.14159265f / 180.0f;
+                            const XrQuaternionf qy = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+                            const XrQuaternionf qx = {std::sin(tilt * 0.5f), 0.0f, 0.0f, std::cos(tilt * 0.5f)};
+                            // qy∘qx（qy 只有 y、w；qx 只有 x、w）
+                            m_VrKbPose.orientation = {qy.w * qx.x, qy.y * qx.w, -qy.y * qx.x, qy.w * qx.w};
+                            const xrkbplace::Vec3 d = xrkbplace::toWorld(head, yaw, xrkbplace::defaultOffset());
+                            m_VrKbPose.position = {d.x, d.y, d.z};
+                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] keyboard placed (yaw %.0f deg, %.2f m below the eyes)%s%s",
+                                        static_cast<double>(yaw) * 57.29578, 0.32,
+                                        haveSaved ? " - remembered spot ignored: " : "", haveSaved ? want.reason : "");
+                        }
+                        m_VrKbOpenYaw = yaw;
                         m_VrKbPlaced = true;
-                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-KBD] keyboard placed (yaw %.0f deg, %.2f m below the eyes)",
-                                    static_cast<double>(yaw) * 57.29578, 0.32);
                     }
                 }
                 if (m_VrKbPlaced && kbTexture(m_VrCtl->keyboardRenderState())) {
@@ -4532,17 +4569,31 @@ void XrContext::frameThreadMain()
                 if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_TrackSpace, fs.predictedDisplayTime, &loc)) &&
                     (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
                     // 鍵盤的正面（+Z）朝向頭部：水平方向決定 yaw，高低差決定後仰（頭在上方＝往後仰），限制在 -80°～+30°
-                    const float dx = loc.pose.position.x - moved.x;
-                    const float dy = loc.pose.position.y - moved.y;
-                    const float dz = loc.pose.position.z - moved.z;
-                    const float horiz = std::sqrt(dx * dx + dz * dz);
-                    if (horiz > 0.05f) {
-                        const float yaw = std::atan2(dx, dz);
-                        float tilt = -std::atan2(dy, horiz);
-                        tilt = std::max(-1.396f, std::min(0.524f, tilt));
+                    const xrkbplace::Vec3 head = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+                    const xrkbplace::Vec3 c = {moved.x, moved.y, moved.z};
+                    float yaw = 0.0f, tilt = 0.0f;
+                    if (xrkbplace::faceHead(head, c, &yaw, &tilt)) {
                         const XrQuaternionf qy = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
                         const XrQuaternionf qx = {std::sin(tilt * 0.5f), 0.0f, 0.0f, std::cos(tilt * 0.5f)};
                         m_VrKbPose.orientation = {qy.w * qx.x, qy.y * qx.w, -qy.y * qx.x, qy.w * qx.w};
+                    }
+                    // §VR-KBD-REMEMBER：記下相對頭部水平朝向的位置（拖動中每格都更新，放開那一格就是最後的值）。
+                    // 不合理的位置（背後、丟到遠處……）＝不要記，下次回預設
+                    // 偏移相對打開那一刻的頭部 yaw（和擺放同一個座標系，xrkbplace::learn）；打開後轉了身才拖時退回當下的 yaw
+                    {
+                        const bool nowYawValid = (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+                        float headYaw = 0.0f;
+                        if (nowYawValid) {
+                            const XrRay::Vec3 hf = XrRay::rotate(loc.pose.orientation, {0.0f, 0.0f, -1.0f});
+                            headYaw = xrkbplace::yawFromForward(hf.x, hf.z);
+                        }
+                        const xrkbplace::Result r = xrkbplace::learn(head, m_VrKbOpenYaw, headYaw, nowYawValid, c);
+                        m_VrKbLearned = true;
+                        m_VrKbLearnedReset = r.verdict == xrkbplace::Verdict::Reset;
+                        m_VrKbLearnedOff = r.off;
+                        std::lock_guard<std::mutex> lk(m_VrKbSaveMutex);
+                        m_VrKbSaveChange = m_VrKbLearnedReset ? KbPlaceChange::Reset : KbPlaceChange::Save;
+                        m_VrKbSaveOff = r.off;
                     }
                 }
             }

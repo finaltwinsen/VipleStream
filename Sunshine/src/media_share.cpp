@@ -22,6 +22,7 @@
 
 #include "config.h"
 #include "logging.h"
+#include "media_move_policy.h"
 #include "media_share_at.h"
 
 #ifdef _WIN32
@@ -1223,7 +1224,7 @@ namespace media_share {
       if (renamed == "exists") {
         return "exists";
       }
-      if (renamed != "cross") {
+      if (!media_move_policy::copy_after_rename(renamed)) {
         return renamed;
       }
       // 跨磁碟區才複製再刪。連結沒辦法這樣搬：複製會略過它，接著刪來源就會把連結弄丟。
@@ -1238,6 +1239,8 @@ namespace media_share {
     if (!err.empty()) {
       return err;
     }
+    // §MEDIA-XVOL：複製前記下來源是不是資料夾（刪來源失敗時要決定目的的複本留不留）
+    const bool src_is_dir = classify(src).type == kind_e::dir;
     bool created = false;
     try {
       err = copy_tree(src_base, src, dst_base, dst, id, &created);
@@ -1262,7 +1265,16 @@ namespace media_share {
     }
     if (op == "move") {
       // 複製已經完成，這裡不再看取消：停在半路會同時留下目的與刪到一半的來源
-      return erase_tree(src_base, src, id, false, false);
+      const auto erased = erase_tree(src_base, src, id, false, false);
+      // §MEDIA-XVOL：單一檔案刪不掉（例如複製途中被別的程式開著）＝來源原封不動，交給外層把目的的複本刪掉，不留兩份
+      std::error_code still_ec;
+      const bool src_still_there = !erased.empty() && fs::exists(fs::symlink_status(src, still_ec)) && !still_ec;
+      if (!erased.empty() && created && media_move_policy::drop_copy_after_failed_delete(src_is_dir, src_still_there)) {
+        BOOST_LOG(info) << "[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy"sv;
+        *need_cleanup = true;
+        *cleanup = dst;
+      }
+      return erased;
     }
     return {};
   }

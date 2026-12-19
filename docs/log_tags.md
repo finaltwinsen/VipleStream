@@ -1982,6 +1982,12 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 [VIPLE-VR-KBD] keyboard moved (left|right hand), now at (x, y, z)              ← §VR-KBD-DRAG：放開白條那一刻記一次（追蹤空間，公尺）
 [VIPLE-VR-KBD] dev move: keyboard centre -> (x, y, z)                         ← dev 自測：按完鍵後把鍵盤移一次；結尾的 dev test done 行印最後位置
 [VIPLE-VR-KBD] dev key vk=0x.. down|up mods=0x..                              ← 只有 dev --xr-test-keyboard 逐鍵記錄；一般只在 10s 行記數量
+[VIPLE-VR-KBD] keyboard placed at the remembered spot (this session|saved: right <m>, up <m>, forward <m> m; yaw <deg> deg)[ (clamped into range)]  ← §VR-KBD-REMEMBER：打開時擺回記住的位置（相對頭部水平朝向，xrkbplace.h）
+[VIPLE-VR-KBD] keyboard placed (yaw <deg> deg, 0.32 m below the eyes) - remembered spot ignored: <reason>  ← 記住的位置不合理（not finite／too close／too far／out of view…），回預設擺法
+[VIPLE-VR-KBD] keyboard position saved (right <m>, up <m>, forward <m> m)    ← 拆 XrContext 時存這一場最後拖到的位置（QSettings 根層 vrkbplace）
+[VIPLE-VR-KBD] keyboard position cleared (last moved out of range)          ← 最後一次拖到不合理的地方（背後、丟到遠處）＝刪掉存檔，下次回預設
+[VIPLE-VR-KBD] dev session: keyboard position not saved                     ← 開發用場次（vrDev 遮罩、--xr-test-keyboard、--vr-test-input）不寫存檔
+[VIPLE-VR-KBD] saved keyboard position unreadable (<value>) - using the default  ← 存檔格式不對（不是 "1,<右mm>,<上mm>,<前mm>"）
 [VIPLE-VR-VIEWS] per-eye views locked for this session: L fov …/…/…/… R fov …/…/…/… deg (left/right/up/down), eye separation <mm> mm
 [VIPLE-VR-VIEWS] runtime now reports different per-eye views than the locked ones: fov <deg> deg, eye position <mm> mm, eye rotation <deg> deg (largest; N of M checks); moved between checks K times (up to <deg> deg) - projection keeps the locked values
                                                                                ← §VR-VIEWS-LOCK：第一次量到的每眼視角／眼位（＝協商給 host 的）整場不變；之後每秒比對，有差才印（最多 10 s 一行）
@@ -4010,6 +4016,7 @@ client：
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
+- host `[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy`（§MEDIA-XVOL，2.1.43 起）：跨磁碟區移動單一檔案，複製完成後來源刪不掉（多半被別的程式開著），把目的的複本清掉、不留兩份。
 - host／client `[VIPLE-VR-DEV-NOLEARN] …`（§VR-DEV-NOLEARN，2.1.41 起）：這一場是開發用的無人場次（client 在 /launch 帶 `vrDev=<遮罩>`），host 照常用學到的姿態預測時間，但不寫回；client 端只在真的送出 PCVR /launch 時印。
 - host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
 - host `[VIPLE-NVPREFS] undo file is open in another process (error 32), not restoring from it now`（Info）、`[VIPLE-NVPREFS] couldn't open undo file, CreateFileW error: N`（Error）（LD-019，2.1.35 起）：NVIDIA 全域設定的還原檔被另一個行程開著時不再當成「上次異常結束的殘檔打不開」；其他錯誤印出錯誤碼。

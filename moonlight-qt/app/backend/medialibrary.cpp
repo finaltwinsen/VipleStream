@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR-PLAYER — 見 medialibrary.h。
 
 #include "medialibrary.h"
+#include "mediamovefs.h"  // §MEDIA-XVOL
 #include "videothumbs.h"
 
 #include "streaming/player/playerformat.h"
@@ -963,6 +964,13 @@ bool removeTree(const QString& path, std::atomic<bool>* cancel, qint64* done, qi
         if (!ok && link) {
             ok = QDir(fi.absolutePath()).rmdir(fi.fileName());
         }
+        // §MEDIA-XVOL：Windows 的唯讀檔刪不掉，清掉唯讀屬性再刪一次（.lnk 捷徑也算；真正的連結 clearReadOnly 自己會略過）
+        if (!ok && mediamove::clearReadOnly(path)) {
+            ok = QFile::remove(path);
+            if (!ok) {
+                mediamove::restoreReadOnly(path);  // 還是刪不掉：來源保持原狀
+            }
+        }
         if (!ok) {
             *error = QStringLiteral("failed: remove error");
             return false;
@@ -981,7 +989,15 @@ bool removeTree(const QString& path, std::atomic<bool>* cancel, qint64* done, qi
             return false;
         }
     }
-    if (!QDir(fi.absolutePath()).rmdir(fi.fileName())) {
+    bool dirGone = QDir(fi.absolutePath()).rmdir(fi.fileName());
+    // §MEDIA-XVOL：Windows 的唯讀資料夾也一樣
+    if (!dirGone && mediamove::clearReadOnly(path)) {
+        dirGone = QDir(fi.absolutePath()).rmdir(fi.fileName());
+        if (!dirGone) {
+            mediamove::restoreReadOnly(path);
+        }
+    }
+    if (!dirGone) {
         *error = QStringLiteral("failed: remove error");
         return false;
     }
@@ -1202,6 +1218,12 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
     if (!out.flush()) {
         return ioFailed(out.error() == QFileDevice::NoError ? QFileDevice::WriteError : out.error());
     }
+    // §MEDIA-XVOL：修改時間跟著檔案走（清單依時間排序；host 端 media_share_at.h 的 copy_bytes 也這樣做）。
+    // 以前資料夾裡的檔案複製後全變成現在時間；單一檔案改走這裡之後也會。設不上不算失敗：內容已經完整。
+    const QDateTime mtime = in.fileTime(QFileDevice::FileModificationTime);
+    if (mtime.isValid()) {
+        out.setFileTime(mtime, QFileDevice::FileModificationTime);
+    }
     out.close();
     in.close();
     return QString();
@@ -1328,7 +1350,17 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
         if (op == QLatin1String("copy")) {
             return QStringLiteral("failed: symbolic link");
         }
-        if (!QFile::rename(src.path, dst)) {
+        // §MEDIA-XVOL：不用 QFile::rename——跨磁碟區時它對一般檔會自己複製再刪（見下面移動的註解），
+        // 用在檔案符號連結上可能把指到的內容複製成一般檔（推測，開發機沒有權限建檔案符號連結，沒驗到）。
+        // 這裡只做系統改名：同磁碟區移動連結本身，跨磁碟區明確拒絕。
+        const mediamove::RenameResult moved = mediamove::renameNoCopy(src.path, dst);
+        if (moved == mediamove::RenameResult::Exists) {
+            return QStringLiteral("exists");
+        }
+        if (moved == mediamove::RenameResult::CrossVolume) {
+            return QStringLiteral("failed: cannot move a link across volumes: ") + QFileInfo(src.path).fileName();
+        }
+        if (moved != mediamove::RenameResult::Done) {
             return QStringLiteral("failed: cannot move symbolic link");
         }
         progress(1, 1, true);
@@ -1336,10 +1368,22 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
     }
 
     if (op == QLatin1String("move")) {
-        const bool renamed = src.isDir ? QDir().rename(src.path, dst) : QFile::rename(src.path, dst);
-        if (renamed) {
+        // §MEDIA-XVOL：只做系統改名。12-19 實測以前用的 QFile::rename 跨磁碟區移動檔案時，呼叫本身就把整個檔案搬過去
+        // 才返回：大檔不能取消、沒有進度、也不經過空間檢查。以前任何原因的改名失敗也都會退回下面的複製再刪
+        // （來源被開著時目的會多一份複本）。現在只有跨磁碟區才複製再刪。
+        const mediamove::RenameResult moved = mediamove::renameNoCopy(src.path, dst);
+        if (moved == mediamove::RenameResult::Done) {
             progress(1, 1, true);
             return QString();
+        }
+        if (moved == mediamove::RenameResult::Exists) {
+            return QStringLiteral("exists");
+        }
+        if (moved == mediamove::RenameResult::NotFound) {
+            return QStringLiteral("not found");
+        }
+        if (!mediamove::copyAfterRename(moved)) {
+            return ioFailed(QFileDevice::RenameError);
         }
         if (cancel->load(std::memory_order_relaxed)) {
             return QStringLiteral("cancelled");
@@ -1387,6 +1431,16 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
         // 複製已經成功才刪來源。刪到一半不能反悔，所以這段不再看取消旗標。
         QString removeErr;
         if (!removeTree(src.path, nullptr, nullptr, 0, ProgressFn(), &removeErr, 0)) {
+            // §MEDIA-XVOL：單一檔案刪不掉（例如被別的程式開著）＝來源原封不動，把剛複製的目的刪掉，不留兩份；
+            // 資料夾可能已刪掉一部分，目的那一份是唯一完整的，留著
+            // §REVIEW-1219（不改）：資料夾在第一個檔就刪不掉時來源其實沒被動到，目的仍留一份（兩份都完整，不會掉資料）。
+            // 刪除計數分不出 0 位元組檔與空資料夾，誤判成「沒動到」就會刪掉唯一完整的一份，所以不做
+            if (mediamove::dropCopyAfterFailedDelete(src.isDir, entryExists(src.path)) && created) {
+                const QString cleaned = cleanupCreated(dst, roots);
+                if (!cleaned.isEmpty()) {
+                    return cleaned;
+                }
+            }
             return removeErr.isEmpty() ? QStringLiteral("failed: remove error") : removeErr;
         }
     }
