@@ -129,7 +129,9 @@
   修飾鍵的放開事件只要被系統攔走一次（系統快捷鍵、切視窗），自己記的修飾鍵就一直是按著，等待狀態永遠不解除，之後每次按 S 都沒反應、其他按鍵的按下也送不到主機。
   改法：S 按下就切換、不進等待狀態（按住三個修飾鍵連按 S 每次都切換）；每個按鍵事件用系統回報的 metaState 清掉殘留的修飾鍵（`[VIPLE-OVERLAY] modifier resync: …`，
   裝置的 metaState 不可信時印 `metaState lacks the modifier being pressed` 並停用）；失去焦點時一併取消等待中的組合鍵。
-  **差：建 Android、模擬器用 adb 送組合鍵驗一次；平板實機確認。** 是不是使用者遇到的那個原因仍要靠平板的 log（`modifier resync` 有沒有出現）。
+  已驗（12-19，Pixel 5、2.1.35，adb 注入按鍵）：連按兩次組合鍵開、關各一次（舊版第二次會被吃掉）；Ctrl+Alt+Shift+Q 照常結束串流。adb 注入的按鍵不帶 metaState，
+  程式正確判成不可信並停用校正（`metaState lacks the modifier being pressed`），所以**「清掉殘留修飾鍵」那條路要實體鍵盤才驗得到**。
+  **差：平板裝 2.1.35 實機確認。** 是不是使用者遇到的那個原因仍要靠平板的 log（`modifier resync` 有沒有出現）。
 - **勾延展仍上下留白（§ASPECT-1610）** — 程式三條畫面路徑都有遵守延展；加了 `[VIPLE-ASPECT]` 版面紀錄、外接觸控板頁留下的長寬比在
   延展時清掉、GLES 補幀沒勾延展時只畫左下角的 viewport 修正。等新版 log 定案。遊戲下方破圖：host 擷取與編碼都是 1920x1200，
   是遊戲自己用 1920x1080 畫（請使用者改遊戲內解析度）。
@@ -140,16 +142,16 @@
 
 - **LD-020 結束串流後馬上再點同一個 app 失敗（§RESUME-STALE）** — client 照快取的執行中 app 送 `/resume`，主機已經沒有 app 在跑、回 503，client 沒有退路直接顯示錯誤。
   改成收到 503「No running app to resume」就自動改送 `/launch` 一次（`[VIPLE-RESUME] … retrying as /launch`）。單元測試 37 項通過。
-  另一種模式（`/launch` 立刻 UnknownNetworkError）定不出原因，錯誤行加了 `[VIPLE-HTTP] httpStatus／encrypted／detail`。**差：實機重現一次（結束後 3 秒內再點）；relay 路徑與 Android 的同類問題沒查。**
+  另一種模式（`/launch` 立刻 UnknownNetworkError）定不出原因，錯誤行加了 `[VIPLE-HTTP] httpStatus／encrypted／detail`。12-19：開發機 2.1.35 client 對 host 正常啟動不受影響；**新分支沒重現到**——命令列的 `stream` 每次都先重新查主機狀態、client 又只能開一個，製造不出快取過期，要從介面操作（結束後 3 秒內再點同一個 app）才會遇到。relay 路徑與 Android 的同類問題沒查。
 - **LD-019 nvprefs「打不開上次異常結束留下的 undo 檔」** — 程式把「檔案被別的行程開著」也當成打不開並印 Error，而且不印錯誤碼。
-  改成被開著只記 Info（`[VIPLE-NVPREFS] undo file is open in another process`），其他錯誤多印 CreateFileW 錯誤碼。現場那次的錯誤碼未知。
+  改成被開著只記 Info（`[VIPLE-NVPREFS] undo file is open in another process`），其他錯誤多印 CreateFileW 錯誤碼。現場那次的錯誤碼未知。已驗（12-19，host 2.1.35）：服務執行中另跑 `--restore-nvprefs-undo`，印的是新的 Info 行、沒有 Error。
 - **LD-011 查詢顯示路徑失敗（ERROR_INVALID_PARAMETER）** — 系統當下沒有任何顯示路徑時仍用數量 0 去查，Windows 固定回這個錯誤（開發機實測）。
   0 條路徑改印 warning（`[VIPLE-RES] Windows reports no display paths`），其他失敗多印 `paths=N modes=M`。只是分類＋診斷：螢幕為什麼在 VR 場次期間消失沒查到，**VR 開場流程會不會自己停用那台螢幕還要另外查**。
 - **LD-012 顯示拓撲還原失敗** — 存檔的拓撲指到已經不在的螢幕，每次還原（啟動、開場、結束）都失敗並印兩筆 Error。改成先比對裝置清單、缺裝置就不呼叫，印一行
   `[VIPLE-DD] revert: saved initial|modified topology … not present now`。**存檔殘留本身沒解**：裝置永久消失時何時放棄存檔會改變「螢幕回來後要不要還原」，待決定。
   同一筆裡另一件（1280x720 套不上 VDD）可能已被 2.0.434 的解析度對齊修掉，未證實；下次要定位得在套用模式失敗時印出模式清單（還沒加）。
 - **LD-018 關閉時 10 秒沒結束被強制終止** — 定位不到單一原因，範圍縮到 VR 服務收尾與三個 join（nvhttp／confighttp／rtsp）。
-  收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。
+  收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。已驗（12-19，host 2.1.35）：重啟服務時處理常式四行、三個模組的 join 行、main 的九個步驟依序都有，整段 0.4 秒；Linux 的序列還沒看。
 
 ### 2.1.29 第五批（12-19，匿名 log 分析，程式已在）
 - **協力補幀嚴重超標快速停用（§FRUC-SRV-SEVERE）** — 平板 22:07 那場（連的不是 host／CachyOS／開發機）：協力補幀一開，主機向量成本 28～65 ms
