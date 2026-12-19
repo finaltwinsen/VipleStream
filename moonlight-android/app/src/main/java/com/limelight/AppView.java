@@ -47,9 +47,11 @@ import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.view.ContextMenu;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.widget.AbsListView;
@@ -83,6 +85,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private volatile boolean suspendGridUpdates;
     // §REVIEW-1104：將 inForeground 設為 volatile，並新增 contextMenuAppId 與完整應用清單 allApps
     private volatile boolean inForeground;
+    // §APP-TAP：回到清單之後這麼久以內的觸控與焦點要留紀錄，查「串流剛結束時點擊沒有反應」停在哪一步
+    private static final long TAP_DIAG_MS = 3000;
+    private long resumedAtMs;
     private int contextMenuAppId;
     private BroadcastReceiver glassesUsbWatcher;
     private final ArrayList<AppObject> allApps = new ArrayList<>();
@@ -296,6 +301,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // Let's check if the running app ID changed
                     if (details.runningGameId != lastRunningAppId) {
                         // Update the currently running game using the app ID
+                        LimeLog.info("[VIPLE-APPTAP] running app " + lastRunningAppId + " -> " + details.runningGameId);
                         lastRunningAppId = details.runningGameId;
                         updateUiWithServerinfo(details);
                     }
@@ -779,8 +785,42 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
+        resumedAtMs = SystemClock.elapsedRealtime();
+        LimeLog.info("[VIPLE-APPTAP] app list resumed running=" + lastRunningAppId);
         inForeground = true;
         startComputerUpdates();
+    }
+
+    /** 回到前景後經過幾毫秒；-1＝超過觀察時間（平常瀏覽清單不留紀錄）。 */
+    private long tapDiagElapsed() {
+        long elapsed = SystemClock.elapsedRealtime() - resumedAtMs;
+        return resumedAtMs != 0 && elapsed <= TAP_DIAG_MS ? elapsed : -1;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        long elapsed = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL ? tapDiagElapsed() : -1;
+        boolean handled = super.dispatchTouchEvent(event);
+        if (elapsed >= 0) {
+            // UP 之後有沒有接著一行 item click，就知道是清單沒認成點擊，還是點擊之後才停住
+            LimeLog.info("[VIPLE-APPTAP] " + (action == MotionEvent.ACTION_DOWN ? "down"
+                    : action == MotionEvent.ACTION_UP ? "up" : "cancel")
+                    + " +" + elapsed + "ms focus=" + (hasWindowFocus() ? 1 : 0)
+                    + " handled=" + (handled ? 1 : 0)
+                    + " running=" + lastRunningAppId);
+        }
+        return handled;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        long elapsed = tapDiagElapsed();
+        if (elapsed >= 0) {
+            LimeLog.info("[VIPLE-APPTAP] window focus=" + (hasFocus ? 1 : 0) + " +" + elapsed + "ms");
+        }
     }
 
     @Override
@@ -1170,6 +1210,11 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             public void onItemClick(AdapterView<?> arg0, View arg1, int pos,
                                     long id) {
                 AppObject app = (AppObject) appGridAdapter.getItem(pos);
+
+                LimeLog.info("[VIPLE-APPTAP] item click appId=" + app.app.getAppId()
+                        + " running=" + lastRunningAppId
+                        + " sinceResume=" + (SystemClock.elapsedRealtime() - resumedAtMs) + "ms"
+                        + " action=" + (lastRunningAppId != 0 ? "menu" : "start"));
 
                 // Only open the context menu if something is running, otherwise start it
                 if (lastRunningAppId != 0) {

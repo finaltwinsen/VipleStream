@@ -147,9 +147,11 @@ public class ServerHelper {
     public static void doStartFlat(Activity parent, NvApp app, ComputerDetails computer,
                                    ComputerManagerService.ComputerManagerBinder managerBinder) {
         if (computer == null || computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
+            LimeLog.info("[VIPLE-APPTAP] not starting: host is offline or has no active address");
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
+        LimeLog.info("[VIPLE-APPTAP] opening the stream activity appId=" + app.getAppId());
         parent.startActivity(createStartIntent(parent, app, computer, managerBinder));
     }
 

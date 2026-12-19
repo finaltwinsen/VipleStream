@@ -5,6 +5,7 @@
 #include "QuicTransport.h"
 #include "VrMultiLink.h"  // §Q-STALL-DGRAM
 #include "QuicFailoverPolicy.h"  // §REVIEW-1213 H25
+#include "QuicLossPolicy.h"      // §Q-LOSS-ACKONLY
 #include "AudioHeartbeat.h"      // §LOGFIX-1215 LD-038／LD-007
 #include "QuicSessionProof.h"    // §Q-SESSION-TOKEN（R020）
 
@@ -17,6 +18,7 @@
 #include <picoquic.h>
 #include <picoquic_internal.h>
 #include <picoquic_utils.h>
+#include "QuicAckOnlyWatch.h"    // §Q-LOSS-ACKONLY（要排在 picoquic 標頭後面）
 #include <picosocks.h>
 // Congestion algorithm pointers live in their own headers in picoquic.
 #include <picoquic_bbr.h>
@@ -110,18 +112,13 @@
 // 事故：乙太鏈路劣化成「ICMP 通、UDP 大流量 77~100% 丟包」，slot 0 卡在
 // ACTIVE 十二分鐘不降級——stall 偵測只看 lastRecvTime，而 IO 迴圈收到
 // 任一 UDP 封包（含 ACK/控制面零星封包）就刷新它。補 loss 準則：合格
-// 樣本（每 100ms stats tick 至少 LOSS_MIN_DELTA_SENT 個送出封包）的瞬時
+// 樣本（§Q-LOSS-WINDOW：判得出結果的封包累積滿 QUIC_LOSS_WINDOW_SENT 個）的
 // loss 連續 ≥ LOSS_DEMOTE_PCT 達 LOSS_DEMOTE_HOLD_US、且存在替代路徑
 // （健康 available 或 probe 新鮮的 standby）→ 走既有 INACTIVE 序列降級。
 // 40% 門檻遠高於 ABR 較勁的典型 loss（<20%、亞秒級），不會誤殺。
 #define LOSS_DEMOTE_PCT        40.0f
 #define LOSS_DEMOTE_HOLD_US    4000000ull   // 4s（promote 後 probation 內 2s）
-#define LOSS_MIN_DELTA_SENT    20
-// §Q-LOSS-WINDOW（2026-10-23）：client 每 100 ms 只送 ~6 個封包（多半是
-// ACK），單一 tick 的 loss% 在 0～71% 間跳，假丟包又常在下一個 tick 才被
-// 認出；累積到 50 個送出封包（~0.8 s）再判一次，§Q-LOSS-SPURIOUS 的扣除
-// 才收斂。高流量路徑一個 tick 就滿，行為和以前一樣。
-#define LOSS_WINDOW_SENT       50
+// §Q-LOSS-ACKONLY：視窗大小與 loss 的算法在 QuicLossPolicy.h。
 // §Q-LOSS-RXCHECK（2026-11-03）：下行還正常就不因上行（ACK）loss 降級，見統計迴圈
 #define LOSS_RX_MIN_PPS        50.0f   // 基準低於這個＝不是影像路徑，照舊規則
 #define LOSS_RX_HEALTHY_FRAC   0.5f
@@ -163,13 +160,10 @@ typedef struct _QUIC_SUBFLOW {
     float throughputMbps;
     float lossPercent;
     float reorderPercent;
-    // §K.19: 上一次更新的累積計數器，用於計算瞬時 loss%
-    uint64_t prevSent;
-    uint64_t prevLost;
-    uint64_t prevSpurious;  // §Q-LOSS-SPURIOUS
-    // §Q-LOSS-WINDOW：降級判斷用的累積視窗（滿 LOSS_WINDOW_SENT 個送出封包才評估一次）
-    uint64_t lossWinSent;
-    uint64_t lossWinLost;
+    // §K.19／§Q-LOSS-WINDOW：loss% 的累積基準與視窗（降級判斷與顯示各一個）
+    QUIC_LOSS_WINDOW lossWin;
+    // §Q-LOSS-ACKONLY：被 picoquic 當成遺失、其實不知道有沒有送到的純 ACK 封包（累積）
+    uint64_t ackOnlyUnjudged;
     // §Q-LOSS-RXCHECK：視窗起點（時刻、pktsRecv）與這條路徑收影像的基準速率（封包／秒）
     uint64_t lossWinStartUs;
     uint64_t lossWinRxStart;
@@ -217,7 +211,7 @@ typedef struct _QUIC_SUBFLOW {
 
     // §Q-LOSS-DEMOTE (2026-07-06 凍結事故)：瞬時 loss 首次越檻
     // （LOSS_DEMOTE_PCT）的時刻；0 = 目前不超標。合格樣本
-    // （deltaSent ≥ LOSS_MIN_DELTA_SENT）低於門檻即歸零 → 等效
+    // （視窗滿 QUIC_LOSS_WINDOW_SENT）低於門檻即歸零 → 等效
     // 「連續超標」，天然濾掉 ABR/BBR 探測造成的秒級 loss 尖峰。
     uint64_t lossBadSinceUs;
     // §Q-LOSS-DEMOTE：最近一次 picoquic_get_path_quality 成功時刻。
@@ -583,8 +577,7 @@ static void quicResetSubflowHealthOnPromote(QUIC_SUBFLOW* sf, uint64_t now) {
     sf->lastRecvTime = now;        // §Q-MP-FAILOVER-GRACE: 防立即 stall 誤判
     sf->consecutiveTimeouts = 0;
     sf->lossBadSinceUs = 0;        // 舊任期的 loss 帳不帶入新任期
-    sf->lossWinSent = 0;           // §Q-LOSS-WINDOW
-    sf->lossWinLost = 0;
+    quicLossWindowRestart(&sf->lossWin);  // §Q-LOSS-WINDOW
     sf->lossWinStartUs = 0;        // §Q-LOSS-RXCHECK：新任期重建基準
     sf->rxRateBase = 0.0f;
     sf->lastPromotedAtUs = now;    // §Q-LOSS-DEMOTE probation 起算
@@ -2237,37 +2230,14 @@ static void quicUpdatePathStats(void) {
             videoPathRttMs = g_ctx.subflows[i].rttMs;
         }
 
-        // §K.19: 瞬時 loss% — 用 delta（本次 - 上次）而非累積值。
+        // §K.19: loss% 用 delta（本次 - 上次）而非累積值。
         // 累積值包含連線初期的暫態丟包，長期趨近穩定值但不反映
-        // 當前路徑品質。每 STATS_UPDATE_INTERVAL_US（100ms）更新一次。
+        // 當前路徑品質。每 STATS_UPDATE_INTERVAL_US（100ms）累積一次，
+        // 夠多封包才換算成百分比（算法在 QuicLossPolicy.h）：
+        //   §Q-LOSS-SPURIOUS：扣掉「判遺失後又被 ACK」的假丟包。
+        //   §Q-LOSS-ACKONLY：純 ACK 封包等不到確認是正常的，分子分母都扣掉。
         {
-            uint64_t deltaSent = pq.sent - g_ctx.subflows[i].prevSent;
-            uint64_t deltaLost = pq.lost - g_ctx.subflows[i].prevLost;
-            // §Q-LOSS-SPURIOUS（2026-10-23）：扣掉「判遺失後又被 ACK」的假丟包。
-            // client 送的多半是 ACK／小封包，LAN RTT 0.2 ms 時 picoquic 的計時器
-            // 遠比 host 回 ACK 的延遲短，大量封包先被判遺失、之後才確認：實測
-            // .195→.226 乙太網路 lost=1163 中 spurious=880，loss% 在 25～71%
-            // 間跳，每場第 36 秒觸發 §Q-LOSS-DEMOTE 把影像踢到 Tailscale。
-            // 假丟包常在下一個 tick 才被認出，單一 tick 可能扣成負的 → 夾 0。
-            {
-                uint64_t deltaSpurious = pq.spurious_losses - g_ctx.subflows[i].prevSpurious;
-                deltaLost = deltaLost > deltaSpurious ? deltaLost - deltaSpurious : 0;
-                g_ctx.subflows[i].prevSpurious = pq.spurious_losses;
-            }
-            if (deltaSent > 0) {
-                float lp = (float)((double)deltaLost / (double)deltaSent * 100.0);
-                // §K.19.clamp: 路徑死亡時 picoquic 把所有未 ACK 封包計為 lost，
-                // 導致 deltaLost > deltaSent（loss > 100%）。Clamp 避免顯示誤導。
-                g_ctx.subflows[i].lossPercent = lp > 100.0f ? 100.0f : lp;
-            } else if (g_ctx.subflows[i].prevSent == 0 && pq.sent > 0) {
-                // 第一次：用累積值作為初始值（同樣扣掉假丟包）
-                uint64_t realLost = pq.lost > pq.spurious_losses ? pq.lost - pq.spurious_losses : 0;
-                float lp = (float)((double)realLost / (double)pq.sent * 100.0);
-                g_ctx.subflows[i].lossPercent = lp > 100.0f ? 100.0f : lp;
-            }
-            // 否則 deltaSent==0 表示這段期間沒送任何封包，保留上次的值
-
-            // §Q-LOSS-DEMOTE: 合格樣本（§Q-LOSS-WINDOW：累積 ≥LOSS_WINDOW_SENT 封包）的越檻
+            // §Q-LOSS-DEMOTE: 合格樣本（§Q-LOSS-WINDOW）的越檻
             // 計時。任一合格樣本低於門檻即歸零 → 等效「連續超標」，天然
             // 濾掉 ABR/BBR 探測造成的秒級 loss 尖峰；樣本不足不改判。
             QUIC_SUBFLOW* lw = &g_ctx.subflows[i];
@@ -2275,18 +2245,14 @@ static void quicUpdatePathStats(void) {
                 lw->lossWinStartUs = now;
                 lw->lossWinRxStart = lw->pktsRecv;
             }
-            lw->lossWinSent += deltaSent;
-            lw->lossWinLost += deltaLost;
-            if (lw->lossWinSent >= LOSS_WINDOW_SENT) {
-                float winPct = (float)((double)lw->lossWinLost /
-                                       (double)lw->lossWinSent * 100.0);
-                // §Q-LOSS-RXCHECK（2026-11-03）：這裡的 loss 是 client「送出」的封包（幾乎都是 ACK）。
-                // CachyOS → 筆電（server 只有 Wi-Fi）實測：乙太網路路徑 sent=29004 lost=12705，但 server
-                // 的 pqRecv 跟 client 的 pqSent 幾乎一樣——封包都到了，是 server 回 ACK 慢、picoquic 判遺失後
-                // 來不及認成 spurious。結果每 10～40 秒把好好的乙太網路降級、影像換到 Wi-Fi，server 每次換路
-                // 都連發 10 秒 IDR（§Q-FAILOVER-IDR-LOOP），畫面「糊→清晰→糊」不停。
+            float winPct = 0.0f;
+            if (quicLossWindowUpdate(&lw->lossWin, pq.sent, pq.lost, pq.spurious_losses,
+                                     lw->ackOnlyUnjudged, &lw->lossPercent, &winPct)) {
+                // §Q-LOSS-RXCHECK（2026-11-03）：這裡的 loss 是 client「送出」的封包。當時量到的 40～70%，封包其實都到了
+                // （server 的 pqRecv 與 client 的 pqSent 幾乎一樣）；純 ACK 被記成遺失的部分由 §Q-LOSS-ACKONLY 從算式排除。結果每 10～40 秒把好好的乙太網路降級、影像換到 Wi-Fi，
+                // server 每次換路都連發 10 秒 IDR（§Q-FAILOVER-IDR-LOOP），畫面「糊→清晰→糊」不停。
                 // 真正的 zombie（2026-07-06：大流量 UDP 77～100% 丟）下行一定跟著垮；所以這條路徑收影像的
-                // 速率還在基準的一半以上，就把上行的 loss 當成 ACK 計時假象、不武裝降級。基準太小（不是影像
+                // 速率還在基準的一半以上，上行的 loss 就不影響影像、不武裝降級。基準太小（不是影像
                 // 路徑、或剛促升還沒建立）時照舊規則。
                 uint64_t winUs = now - lw->lossWinStartUs;
                 float rxRate = winUs > 0
@@ -2313,13 +2279,9 @@ static void quicUpdatePathStats(void) {
                         ? rxRate
                         : lw->rxRateBase * 0.7f + rxRate * 0.3f;
                 }
-                lw->lossWinSent = 0;
-                lw->lossWinLost = 0;
                 lw->lossWinStartUs = 0;
             }
 
-            g_ctx.subflows[i].prevSent = pq.sent;
-            g_ctx.subflows[i].prevLost = pq.lost;
             g_ctx.subflows[i].pqSentTotal = pq.sent;
             g_ctx.subflows[i].pqLostTotal = pq.lost;
             g_ctx.subflows[i].pqTimerLosses = pq.timer_losses;
@@ -5133,11 +5095,28 @@ static void quicIoThreadProc(void* context) {
             picoquic_connection_id_t logCid;
             picoquic_cnx_t* lastCnx = NULL;
 
+            // §Q-LOSS-ACKONLY：遺失判定都在 prepare 裡做，前後各數一次純 ACK 封包（全程握著 picoquicMutex）
+            QUIC_ACKONLY_SNAP ackSnap;
+            quicAckOnlySnapshot(ctx->cnx, &ackSnap);
+
             int ret = picoquic_prepare_next_packet(ctx->quic,
                 picoquic_current_time(),
                 sendBuf, sizeof(sendBuf), &sendLen,
                 &destAddr, &localAddr,
                 &ifIndex, &logCid, &lastCnx);
+
+            for (int k = 0; ctx->cnx != NULL && k < ackSnap.count; k++) {
+                uint64_t unjudged = quicAckOnlyUnjudged(ctx->cnx, &ackSnap, k);
+                if (unjudged == 0)
+                    continue;
+                for (int i = 0; i < ctx->subflowCount; i++) {
+                    if (!ctx->subflows[i].picoquicDeleted &&
+                        ctx->subflows[i].picoquicPathId == ackSnap.path[k].pathId) {
+                        ctx->subflows[i].ackOnlyUnjudged += unjudged;
+                        break;
+                    }
+                }
+            }
 
             if (ret != 0 || sendLen == 0)
                 break;
@@ -5359,7 +5338,7 @@ static void quicIoThreadProc(void* context) {
                 for (int pi = 0; pi < ctx->subflowCount; pi++) {
                     QUIC_SUBFLOW* sf = &ctx->subflows[pi];
                     quicDiagAppend(line, sizeof(line), &off,
-                                   " | path[%d] if=%d %s rtt=%.1f mbps=%.1f loss=%.1f tx=%lluKB rx=%lluKB rxPkts=%llu sent=%llu lost=%llu timerLost=%llu",
+                                   " | path[%d] if=%d %s rtt=%.1f mbps=%.1f loss=%.1f tx=%lluKB rx=%lluKB rxPkts=%llu sent=%llu lost=%llu timerLost=%llu spur=%llu ackOnly=%llu",
                                    pi, sf->interfaceIndex,
                                    sf->active ? "ACTIVE" : "DEAD",
                                    sf->rttMs, sf->throughputMbps, sf->lossPercent,
@@ -5368,7 +5347,9 @@ static void quicIoThreadProc(void* context) {
                                    (unsigned long long)sf->pktsRecv,
                                    (unsigned long long)sf->pqSentTotal,
                                    (unsigned long long)sf->pqLostTotal,
-                                   (unsigned long long)sf->pqTimerLosses);
+                                   (unsigned long long)sf->pqTimerLosses,
+                                   (unsigned long long)sf->pqSpuriousLosses,
+                                   (unsigned long long)sf->ackOnlyUnjudged);
                 }
                 // §Q-ACCT 2026-09-29：和 server 的 pqSent 對帳。Σ rxPkts（socket 取得）
                 // 與 pqRecv（picoquic 成功處理）的差＝client picoquic 丟掉的封包

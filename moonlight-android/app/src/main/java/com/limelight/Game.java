@@ -494,6 +494,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // 串流活動建立，設定串流進行中旗標
         sIsStreaming = true;
+        LimeLog.info("[VIPLE-APPTAP] stream activity created");
 
         // §LOGDROP-REC：整場的 log 錄進私有檔案，結束上傳時不受系統 logcat 緩衝區大小限制（同意上傳才錄）
         LogcatRecorder.start(this);
@@ -686,6 +687,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         xferServerCert = serverCert;  // VipleStream §N — 給 FileTransferClient 認證用
 
         if (appId == StreamConfiguration.INVALID_APP_ID) {
+            LimeLog.warning("[VIPLE-APPTAP] stream activity closed: no app id in the intent");
             finish();
             return;
         }
@@ -2812,6 +2814,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
             LimeLog.info("[VIPLE-XFER] back in the foreground after the document picker");
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        // §APP-TAP：畫面正在關閉、下面已經看得到 app 清單時，觸控還會不會落在這個視窗
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isFinishing()) {
+            LimeLog.info("[VIPLE-APPTAP] touch went to the closing stream window, not to the app list");
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     @Override

@@ -47,6 +47,7 @@ import com.limelight.utils.UiHelper;
 
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -65,13 +66,35 @@ public class StreamSettings extends Activity {
     // HACK for Android 9
     static DisplayCutout displayCutoutP;
 
+    // §SETTINGS-SCROLL：重建設定頁（切「解鎖所有可用影格速率」、換顯示器）會換一個新的 Fragment，清單從頭開始。
+    // 換之前記下位置交給新的 Fragment。第一次進設定頁還沒有清單，回 null。
+    private Bundle captureScroll() {
+        View container = findViewById(R.id.stream_settings);
+        ListView list = container != null ? (ListView) container.findViewById(android.R.id.list) : null;
+        if (list == null || list.getChildCount() == 0) {
+            return null;
+        }
+        int anchor = ListScrollPolicy.anchorPosition(list.getFirstVisiblePosition(), list.getChildCount(),
+                list.isInTouchMode() ? ListView.INVALID_POSITION : list.getSelectedItemPosition());
+        View row = list.getChildAt(anchor - list.getFirstVisiblePosition());
+        Bundle args = new Bundle();
+        args.putInt(SettingsFragment.ARG_SCROLL_POSITION, anchor);
+        args.putInt(SettingsFragment.ARG_SCROLL_OFFSET, row.getTop() - list.getListPaddingTop());
+        return args;
+    }
+
     void reloadSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Display.Mode mode = getWindowManager().getDefaultDisplay().getMode();
             previousDisplayPixelCount = mode.getPhysicalWidth() * mode.getPhysicalHeight();
         }
+        SettingsFragment next = new SettingsFragment();
+        Bundle scroll = captureScroll();
+        if (scroll != null) {
+            next.setArguments(scroll);
+        }
         getFragmentManager().beginTransaction().replace(
-                R.id.stream_settings, new SettingsFragment()
+                R.id.stream_settings, next
         ).commitAllowingStateLoss();
     }
 
@@ -143,6 +166,8 @@ public class StreamSettings extends Activity {
     }
 
     public static class SettingsFragment extends PreferenceFragment {
+        static final String ARG_SCROLL_POSITION = "scroll_position";
+        static final String ARG_SCROLL_OFFSET = "scroll_offset";
         private int nativeResolutionStartIndex = Integer.MAX_VALUE;
         private boolean nativeFramerateShown = false;
         private volatile boolean logDropUploading;
@@ -295,6 +320,24 @@ public class StreamSettings extends Activity {
             View view = super.onCreateView(inflater, container, savedInstanceState);
             UiHelper.applyStatusBarPadding(view);
             return view;
+        }
+
+        @Override
+        public void onActivityCreated(Bundle savedInstanceState) {
+            // PreferenceFragment 在這裡把設定項綁到清單，之後才有東西可以捲
+            super.onActivityCreated(savedInstanceState);
+
+            // §SETTINGS-SCROLL：第一次排版前就設好，畫面不會先閃到最上面
+            Bundle args = getArguments();
+            View root = getView();
+            ListView list = root != null ? (ListView) root.findViewById(android.R.id.list) : null;
+            if (args == null || list == null || savedInstanceState != null) {
+                return;
+            }
+            int position = ListScrollPolicy.restorePosition(args.getInt(ARG_SCROLL_POSITION, -1), list.getCount());
+            if (position >= 0) {
+                list.setSelectionFromTop(position, args.getInt(ARG_SCROLL_OFFSET, 0));
+            }
         }
 
         @Override
