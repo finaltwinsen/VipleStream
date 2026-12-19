@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include "scfeaturepolicy.h"   // §SC-HID-NOREPLY
+
 #include <mutex>    // feature 請求佇列（唯一的鎖；絕不在 hidapi 呼叫期間持有）
 
 // §SC-HID: Steam Controller raw-HID passthrough (client side)
@@ -199,6 +201,10 @@ private:
     uint32_t m_featCache = 0;           // 以快取回覆的次數
     uint32_t m_featLatSumMs = 0;        // 即時回應延遲總和（算平均）
     uint32_t m_featLatMaxMs = 0;
+    uint32_t m_featNoReply = 0;         // §SC-HID-NOREPLY：SET 被裝置接受、控制器醒著，但沒有回應資料（不算 empty）
+    uint32_t m_featPumped = 0;          // 等 feature 回應期間讀到並轉發的手把狀態筆數
+    uint32_t m_noReplyLogged[8] = {};   // 每個 type 只印一次的 bitmap
+    ScFeaturePolicy::ReplyTracker m_replyTracker;
 
     // ── 最近一筆即時 feature 回應快取（host Steam 重讀 GET / SET 逾時退回用）──
     bool m_featCacheValid = false;
@@ -214,9 +220,11 @@ private:
 
     // 處理一筆讀到的 input report（讀取執行緒）；回傳是否有轉發給 host
     bool handleInputReport(int dev, uint8_t* buf, int n, ScHidShared* ctl, uint32_t gen);
+    // §SC-HID-NOREPLY：把所有介面目前排著的 input report 讀完並轉發（讀取執行緒；等 feature 回應時穿插呼叫）
+    void pumpInputReports(ScHidShared* ctl, uint32_t gen);
     // 一次 feature 請求的完整流程（讀取執行緒；暖機與 host 請求共用）。
     // pollBudgetMs = SET 的總預算（從進入函式起算、含送 SET 的時間；硬上限）。
-    // 回傳 2 = 即時回應、1 = 以快取回覆、0 = 空（空回應一律不送 host，只印 warning）。
+    // 回傳 2 = 即時回應、1 = 以快取回覆、0 = 空（空回應一律不送 host；裝置只給 ACK 的 type 每場印一次 info）。
     int runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t seq,
                           const uint8_t* query, int queryLen,
                           Uint32 pollBudgetMs, const char* tag, ScHidShared* ctl, uint32_t gen);

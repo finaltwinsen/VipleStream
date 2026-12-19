@@ -14,9 +14,11 @@
 #include <display_device/settings_manager_interface.h>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <mutex>
 #include <regex>
 #include <stdexcept>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -967,6 +969,22 @@ namespace display_device {
   }  // namespace
 #endif
 
+#ifdef _WIN32
+  namespace {
+    /**
+     * §PROBE-SLEEP：系統暫時不讓改顯示設定（libdisplaydevice 的 "API is available: false"）。條件是
+     * SetDisplayConfig(SDC_VALIDATE | SDC_USE_DATABASE_CURRENT) 失敗：只驗證、不套用目前的設定，正常情況不會失敗。
+     * libdisplaydevice 只在 debug 記錯誤碼，這裡用同一個只驗證的呼叫補印一次。實例：系統正在進入睡眠（2026-12-20）。
+     */
+    void log_api_unavailable() {
+      const LONG rc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT);
+      BOOST_LOG(warning) << "[VIPLE-DD] Windows is refusing display configuration changes right now (validate rc=" << rc
+                         << "); the display settings will be retried every " << DEFAULT_RETRY_INTERVAL.count()
+                         << " ms. Usual causes: the system is going to sleep or waking up, or the desktop is not accessible";
+    }
+  }  // namespace
+#endif
+
   void configure_display(const SingleDisplayConfiguration &config) {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
@@ -974,13 +992,16 @@ namespace display_device {
       return;
     }
 
-    DD_DATA.sm_instance->schedule([config](auto &settings_iface, auto &stop_token) {
+    DD_DATA.sm_instance->schedule([config, unavailable_logged = std::make_shared<bool>(false)](auto &settings_iface, auto &stop_token) {
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
       const auto result {settings_iface.applySettings(config)};
 #ifdef _WIN32
       if (result == SettingsManagerInterface::ApplyResult::DisplayModePrepFailed) {
         log_mode_apply_failure(settings_iface, config);
+      }
+      if (result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable && !std::exchange(*unavailable_logged, true)) {
+        log_api_unavailable();  // 重試期間只記第一次
       }
 #endif
       if (result != SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {

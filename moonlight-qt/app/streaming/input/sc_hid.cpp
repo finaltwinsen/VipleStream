@@ -69,12 +69,16 @@ static constexpr bool kNormalize42 = true;
 // client 端 100 ms 輪詢 + 兩段控制流往返仍在那個視窗內；拿不到就「不回覆」，交給
 // driver 逾時退回（回零會把 LastResponse 蓋成零，比不回更糟；driver 也會忽略全零
 // 的 WRITE(0x04)，所以回零只是白白多一趟）。
+// 以上是經 Puck 的行為。USB 直連（0x1302）時查詢類在 SET 後不到 1 ms 就有回應、而且可重複讀；設定類只有 ACK、
+// GET 一律 STALL（§SC-HID-NOREPLY，等待時間見 scfeaturepolicy.h）。
 static constexpr Uint32 kFeatSetPollMs      = 100;  // SET 後輪詢上限（執行緒內最長時間；< driver 400 ms 閘控）
 static constexpr Uint32 kFeatGetPollMs      = 10;   // host Steam 重讀（GET op）的輪詢上限
 static constexpr Uint32 kFeatGetWindowMs    = 400;  // GET op 只在距最近一次 SET 這麼近時才輪詢（= driver 閘控逾時）
 static constexpr Uint32 kFeatWarmupBudgetMs = 60;   // 暖機查詢的總預算（含送 SET；硬上限）
 static constexpr Uint32 kFeatCacheTtlMs     = 5000; // 退回快取的有效期
 static constexpr Uint32 kFeatPollStepMs     = 1;
+// §SC-HID-NOREPLY：等回應期間每次最多替每個介面讀這麼多份 input report（平常一次 0～1 份；上限只防卡在這裡）
+static constexpr int kPumpMaxPerDev         = 16;
 
 // ── 統計 log 節奏 ──
 static constexpr Uint32 kStatsPeriodMs  = 5000;   // 有變才印
@@ -152,6 +156,9 @@ void ScHidPassthrough::resetStats() {
     memset(m_devLink, 0, sizeof(m_devLink));
     m_featReq = m_featOk = m_featStolen = m_featEmpty = m_featCache = 0;
     m_featLatSumMs = m_featLatMaxMs = 0;
+    m_featNoReply = m_featPumped = 0;
+    memset(m_noReplyLogged, 0, sizeof(m_noReplyLogged));
+    m_replyTracker.reset();
     m_featCacheValid = false;
     m_featCacheTick = 0;
     m_featCacheType = 0;
@@ -205,11 +212,11 @@ void ScHidPassthrough::logRxStats(const char* tag) {
         "[SC-HID] rx stats(%s): total=%u fwd=%u norm42=%u drop=%u sendErr=%u | "
         "id42=%u id45=%u id43=%u id7B=%u id47=%u other=%u | "
         "feat req=%u ok=%u stolen=%u empty=%u cache=%u qdrop=%u lat avg/max=%u/%u ms | "
-        "active=%d | dev[pid/if] rx/fwd: %s",
+        "active=%d | dev[pid/if] rx/fwd: %s | feat noReply=%u pumped=%u",
         tag, m_rxTotal, m_rxFwd, m_rxNorm42, m_rxDrop, m_rxSendErr,
         m_rxId42, m_rxId45, m_rxId43, m_rxId7B, m_rxId47, m_rxIdOther,
         m_featReq, m_featOk, m_featStolen, m_featEmpty, m_featCache, dropped, latAvg, m_featLatMaxMs,
-        m_activeDev.load(), devPart);
+        m_activeDev.load(), devPart, m_featNoReply, m_featPumped);
 }
 
 // ── feature 請求佇列 ──
@@ -241,6 +248,26 @@ bool ScHidPassthrough::dequeueFeatureRequest(FeatureReq* out) {
     m_queueHead = (m_queueHead + 1) % FEAT_QUEUE_LEN;
     m_queueCount--;
     return true;
+}
+
+// §SC-HID-NOREPLY：等 feature 回應時穿插讀取 input report。以前等待期間完全不讀，一個沒有回應的請求就讓手把
+// 輸入停 100 ms；開場 Steam 連送十幾個設定時累積將近 2 秒，還會把核心的 hidraw 佇列（64 份，250 Hz 約 256 ms）
+// 擠滿而掉資料（USB 直連實測 18 個請求少了約三百多份）。hidapi 呼叫仍只在讀取執行緒上（§SC-THREAD-OWNER）。
+void ScHidPassthrough::pumpInputReports(ScHidShared* ctl, uint32_t gen) {
+    const int count = m_devCount.load();
+    for (int i = 0; i < count; i++) {
+        for (int k = 0; k < kPumpMaxPerDev; k++) {
+            if (!scHidAlive(ctl, gen)) return;
+            uint8_t buf[SC_HID_WIRE_BYTES];
+            ctl->lastOp = OpRead;
+            ctl->lastOpTick = SDL_GetTicks();
+            const int n = SDL_hid_read(m_devs[i], buf, sizeof(buf));
+            ctl->lastOp = OpIdle;
+            if (!scHidAlive(ctl, gen)) return;
+            if (n <= 0) break;   // 沒資料；讀取錯誤由 readLoop 判斷裝置是否不在了
+            if (handleInputReport(i, buf, n, ctl, gen)) m_featPumped++;
+        }
+    }
 }
 
 // 在 devs[] 上輪詢 GET_FEATURE(reportId)，直到拿到 type 相符（resp[1] == expectType；
@@ -291,6 +318,8 @@ int ScHidPassthrough::pollFeatureResponse(const int* devs, int ndevs, uint8_t re
                     resp[1], expectType, d, n);
             }
         }
+        pumpInputReports(ctl, gen);
+        if (!scHidAlive(ctl, gen)) return 0;
         SDL_Delay(kFeatPollStepMs);
     }
 }
@@ -356,6 +385,9 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
     uint32_t stolen = 0;
     int sentCount = 0;
     Uint32 pollMs = 0;   // 這次實際給輪詢的上限（0 = 沒輪詢；log 用）
+    // §SC-HID-NOREPLY：這個 type 已知沒有回應資料時只短等
+    const Uint32 setBudgetMs = op == SC_OP_SET ? m_replyTracker.budgetMs(expectType, pollBudgetMs, t0) : pollBudgetMs;
+    const uint32_t stateBefore = m_rxId42 + m_rxId45;   // 等待期間有沒有收到手把狀態＝控制器醒著
 
     if (op == SC_OP_SET) {
         m_lastSetType = expectType;
@@ -395,7 +427,7 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
         if (sentCount > 0) {
             // 硬上限：預算扣掉送 SET 已花的時間（暖機 60 ms、線上 100 ms 都含送出）
             const Uint32 spent = SDL_GetTicks() - t0;
-            pollMs = pollBudgetMs > spent ? (pollBudgetMs - spent) : 0;
+            pollMs = setBudgetMs > spent ? (setBudgetMs - spent) : 0;
             n = pollFeatureResponse(sent, sentCount, reportId, expectType, pollMs,
                                     resp, &respDev, &stolen, ctl, gen);
         }
@@ -411,6 +443,20 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
     m_featStolen += stolen;
 
     const Uint32 lat = SDL_GetTicks() - t0;
+    // §SC-HID-NOREPLY：SET 被接受、控制器醒著、本場從沒回應過、也沒撿到別人的回應＝這個 type 裝置只給 ACK。
+    // 有回應過的 type 等不到，仍照舊記 empty 並印 warning
+    bool ackOnly = false;
+    bool ackLearned = false;
+    if (op == SC_OP_SET && sentCount > 0) {
+        if (n > 0) {
+            m_replyTracker.onReply(expectType, lat);
+        } else if (stolen == 0) {
+            const bool awake = (m_rxId42 + m_rxId45) != stateBefore;
+            ackLearned = m_replyTracker.onNoReply(expectType, setBudgetMs == pollBudgetMs, awake, SDL_GetTicks());
+            // 短等的時間可能剛好沒遇到一份報告：已經學到的 type 不看 awake
+            ackOnly = !m_replyTracker.answered(expectType) && (awake || m_replyTracker.noReplyExpected(expectType));
+        }
+    }
     int result;
     const char* src;
     if (n > 0) {
@@ -436,7 +482,11 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
         // 回應來自哪個 slot，控制器就在哪個 slot（readLoop 還沒看到 state 時很有用）
         if (m_activeDev.load() < 0) m_activeDev = respDev;
     } else {
-        m_featEmpty++;
+        if (ackOnly) {
+            m_featNoReply++;
+        } else {
+            m_featEmpty++;
+        }
         bool useCache = false;
         // GET 且本場沒 SET 過：不接受任何回應（含快取），直接 empty。
         const bool cacheAllowed = !(op == SC_OP_GET && expectType == 0);
@@ -479,7 +529,19 @@ int ScHidPassthrough::runFeatureRequest(uint8_t reportId, uint8_t op, uint8_t se
         // 節流：控制器睡眠時 host Steam 每秒重試會洗版；總數在 rx stats 的 empty= 欄位。
         // 「GET 且本場沒 SET 過」是設計上的正常快速路徑（不輪詢），只在首次以 info 記一次。
         const bool quietPath = (op == SC_OP_GET && expectType == 0);
-        if (quietPath) {
+        if (ackOnly) {
+            // §SC-HID-NOREPLY：正常情況，每個 type 每場一行，確認之後再一行；總數在 rx stats 的 noReply=
+            const uint32_t bit = 1u << (expectType & 31);
+            uint32_t& logged = m_noReplyLogged[expectType >> 5];
+            if (ackLearned || !(logged & bit)) {
+                logged |= bit;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[SC-HID] Feature req%s id=0x%02x op=%s seq=%u type=0x%02x → accepted, device returned no data "
+                    "(waited %u ms, sent=%d)%s",
+                    tag, reportId, opName(op), seq, expectType, lat, sentCount,
+                    ackLearned ? " — treating this type as ack-only, short wait from now on" : "");
+            }
+        } else if (quietPath) {
             if (m_featEmpty == 1) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[SC-HID] Feature req%s id=0x%02x op=%s seq=%u: GET before any SET this session "
@@ -1067,8 +1129,7 @@ void ScHidPassthrough::readLoop(ScHidThreadCtx* ctx) {
         }
 
         // §SC-THREAD-OWNER：每輪 sweep 代跑一筆佇列裡的 feature 請求（≤ kFeatSetPollMs）。
-        // 期間實體 SC 的 input report 由 OS HIDClass ring buffer 暫存（SDL hidapi 開 handle
-        // 時已 HidD_SetNumInputBuffers(64)，266 Hz × 100 ms ≈ 27 筆），不會掉資料。
+        // 等回應期間 pollFeatureResponse() 會穿插讀取並轉發 input report（§SC-HID-NOREPLY），手把輸入不停頓。
         // 一輪只跑一筆，讓讀取與 feature 交錯；host driver 的 400 ms 閘控本來就把握手序列化。
         bool ranFeature = false;  // §REVIEW-1127 qt_stream #5：這一輪有代跑 feature 請求就不放寬間隔
         {

@@ -525,9 +525,10 @@ INPUT 類別，app 從未設該類別等級，所以**永遠不會出現在 log*
 | `[VIPLE-HID] [SC-HID] stop(): read thread did not exit within 1000 ms - stuck in <呼叫> for N ms …; thread + N HID handle(s) abandoned, not closed` | `stop()` 逾時 | 裝置**串流中**卡死（同 §HID-PROBE 的 Puck 事故）；執行緒與 handle 遺棄、session 照常收尾；重插後下一場 `HidProbe::refresh()` 重測。行程結束可能殘留到重插（troubleshooting.md） |
 | `feature queue full (24) - dropped oldest request (dropped=N); is the read thread stuck?` | host 的 feature 請求排不進佇列 | 讀取執行緒沒在消化（通常緊接著上面的 stop() 逾時）；`qdrop=` 累計在 rx stats。括號裡是佇列格數：2.1.47 以前是 8，2.1.48 起 24——開場時 Steam 約 100 ms 內連送二十多個請求，其中一個等滿 100 ms 沒回應就會把 8 格擠滿（實機兩場各丟 9、7 個，讀取執行緒沒有卡住） |
 | `First report id=0x%02x on dev=%d (%d bytes): <全部 bytes hex>` | 每個 report id 首見（每場重置） | `0x42`＝controller state（Puck／USB 都是它）、`0x45`＝BLE-style state、`0x43`＝電量、`0x7B`＝遙測、`0x46/0x79`＝無線狀態、`0x47`＝帶時戳 state（佈局不同，本輪不轉發） |
-| `rx stats(5s\|heartbeat\|final): total= fwd= norm42= drop= sendErr= \| id42= id45= id43= id7B= id47= other= \| feat req= ok= stolen= empty= cache= qdrop= lat avg/max=/ ms \| active= \| dev rx/fwd: dev0=rx/fwd …` | 每 5 s 有變才印（`5s`）；沒變則定期 `heartbeat`；`stop()` 印 `final` | **G1／G2 依據**：`id42 ≥ 500`／場、`fwd ≈ id42`；`norm42`＝0x42 改標成 0x45 轉發的筆數（`kNormalize42`）；`sendErr`＝`LiSendScHidInputReport` 非 0；`active`＝最近吐 state 的 slot；`final` 與 host `Session ended, final write stats` 對帳 |
+| `rx stats(5s\|heartbeat\|final): total= fwd= norm42= drop= sendErr= \| id42= id45= id43= id7B= id47= other= \| feat req= ok= stolen= empty= cache= qdrop= lat avg/max=/ ms \| active= \| dev rx/fwd: dev0=rx/fwd …` | 每 5 s 有變才印（`5s`）；沒變則定期 `heartbeat`；`stop()` 印 `final` | **G1／G2 依據**：`id42 ≥ 500`／場、`fwd ≈ id42`；`norm42`＝0x42 改標成 0x45 轉發的筆數（`kNormalize42`）；`sendErr`＝`LiSendScHidInputReport` 非 0；`active`＝最近吐 state 的 slot；`final` 與 host `Session ended, final write stats` 對帳。行尾的 `feat noReply= pumped=`（§SC-HID-NOREPLY）：`noReply`＝SET 成功、控制器醒著，但裝置沒有回應資料（設定類請求在 USB 直連時的正常情況，不算進 `empty`）；`pumped`＝等 feature 回應期間讀到並轉發的手把狀態份數 |
 | `No input report from any of %d dev(s) in %u ms — controller asleep (press the Steam button) or not paired to an opened slot` | 啟動後仍 `total=0`，一次 | 按 Steam 鍵喚醒 |
 | `Feature req[ (warm-up)] id=0x%02x op=SET\|GET seq=%u type=0x%02x → resp type=0x%02x n=%d lat=%u ms dev=%d src=… stolen=%u cand=%d sent=%d` | 每次 host 轉來的 feature 請求（與 `start()` 暖機） | **G4 依據**：`lat` 應落在 13～21 ms；`resp type` 必須等於 `type`；`stolen`＝撿到 type 不符的回應（本機 Steam 搶走／未請求的 `0x87` ack）；`src`＝回應來源（live／client 端快取／empty）；`n=0`＝回零 |
+| `Feature req … type=0x%02x → accepted, device returned no data (waited N ms, sent=1)[ — treating this type as ack-only, short wait from now on]`（§SC-HID-NOREPLY） | 每個 type 每場最多兩行（第一次、確認時） | 正常。USB 直連（0x1302）時 0x87／0x81 這類設定請求裝置只給 ACK，GET（report id 0x01）一律 STALL；host 的 Steam 送完也不讀。連續兩次之後只短等（8～40 ms，依本場最久的回應時間），每 60 秒再用完整 100 ms 試一次。仍看到 `no response` 才是異常：SET 失敗（`sent=0`）、控制器睡著，或本場回應過的 type 這次沒等到（回應掉了或被本機 Steam 拿走） |
 | `Proactive cache prime sent (dev=%d, GET_ATTRIBUTES): …` ／ `Warm-up GET_ATTRIBUTES got no response on %d dev(s) — …` | 暖機（`start()` 排入佇列、讀取執行緒第一輪代跑） | 全失敗＝控制器睡眠或本機 Steam 獨占；握手仍會即時代理 |
 | `forwardFeatureRequest: no device open (id=0x.. op=SET\|GET seq=)`（每場前 3 筆）／`forwardFeatureRequest: no device open xN in the last S s (T in total)`（之後每 60 秒一行，場次結束時補印；2026-11-14） | host 轉來 feature 請求、但這台沒有開著的 Steam Controller | warning；請求被丟掉。host 的 Steam 等不到回應會每秒重送 5～24 筆，屬正常；N 與 host `write stats(10s)` 的 `featureEvtsS` 同量級。原本每筆一行 |
 
@@ -2692,7 +2693,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-MEDIA] serving root=<n> size=<bytes>           ← 某個檔案第一次從頭讀（之後的範圍請求不印）
-[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）或在選單裡操作（/serverinfo 帶 vipleactive=1，留 5 分鐘）時擋住閒置睡眠；`powercfg /requests` 看得到
+[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）或剛開始串流（/launch、/resume，2.1.53 起；這兩種留 5 分鐘）時擋住閒置睡眠；`powercfg /requests` 看得到
 [VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、或不是檔案
 [VIPLE-MEDIA] thumb denied root=<n> (<原因>) / thumb unavailable root=<n>: <原因>   ← §VR-PLAYER-THUMB：縮圖的路徑不對，或系統拿不到縮圖（Windows Shell／Linux 快取與 ffmpeg 都沒有）；成功的只在 debug 等級印耗時
 [VIPLE-MEDIA] op=<mkdir|delete|copy|move> root=<n> [droot=<n>] result=<ok|cancelled|busy|exists|read-only|not found|bad name|bad request|into itself|no space|failed: …>
@@ -4076,6 +4077,18 @@ client：
 ### 2026-12-19～20：Linux 主機的探測快取、匯入診斷、每場重判運算裝置，與 `[VIPLE-CODEC]`（2.1.47）
 
 `[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
+
+#### `[VIPLE-PROBE-SLEEP]` —— 編碼器探測撞上系統睡眠（Windows host，§PROBE-SLEEP，2.1.53 起）
+
+```
+[VIPLE-PROBE-SLEEP] revalidation interrupted by system sleep (<原因>) ms= sleptMs=; waiting for the display and trying once more
+[VIPLE-PROBE-SLEEP] the capture display is ready waitedMs= sleptMs= sinceWakeMs=
+[VIPLE-PROBE-SLEEP] the capture display did not come back after the system woke up; probing anyway waitedMs= …
+[VIPLE-PROBE-SLEEP] the system slept for N ms during the encoder probe (rc=); probing again
+```
+- 只有「探測期間系統睡過」或「醒來 15 秒內」才會出現；平常連線看到就是誤判。等待最多 8 秒，只算醒著的時間。
+- `sleptMs` 大於 1000＝這段期間主機真的睡了，/launch 花的時間大半是睡眠，不是探測慢（`[VIPLE-PROBE-CACHE-2D] … ms=` 把睡眠也算進去）。
+- 同一情況的旁證：`[VIPLE-DD] Windows is refusing display configuration changes right now (validate rc=…)`（Warning，每次套用只印第一次）＝系統正在睡眠或醒來、或桌面不能存取，顯示設定會自動重試。
 
 #### `[VIPLE-PROBE-CACHE-2D]` —— 平面串流沿用編碼器探測結果（host，§PROBE-CACHE-2D；Windows 2026-12-14 起，Linux 的 KMS 擷取 2.1.47 起）
 

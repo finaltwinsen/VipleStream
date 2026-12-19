@@ -135,6 +135,9 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
     // ---- feature 統計與快取（只在 featureLock 內存取）----
     private int featReq, featOk, featStolen, featEmpty, featCache;
     private long featLatSumMs, featLatMaxMs;
+    private int featNoReply;              // §SC-HID-NOREPLY：SET 被接受、控制器醒著、沒有回應資料（不算 empty）
+    private final ScFeatureReplyTracker replyTracker = new ScFeatureReplyTracker();
+    private final boolean[] noReplyLogged = new boolean[256];
     private int lastSetType;              // 最近一次 SET 的 Valve 訊息 type（0 = 尚無）
     private long lastSetMillis;
     private boolean cacheValid;
@@ -419,11 +422,16 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
               .append(" cache=").append(featCache)
               .append(" lat avg/max=").append(avg).append('/').append(featLatMaxMs).append(" ms");
         }
+        int noReply;
+        synchronized (featureLock) {
+            noReply = featNoReply;
+        }
         sb.append(" | active=").append(activeIface.get()).append(" | ep rx/fwd:");
         for (int i = 0; i < readEndpoints.size() && i < rxByEndpoint.length; i++) {
             sb.append(' ').append(i).append('[').append(readEndpointIface.get(i)).append("]=")
               .append(rxByEndpoint[i].get()).append('/').append(fwdByEndpoint[i].get());
         }
+        sb.append(" | feat noReply=").append(noReply);
         return sb.toString();
     }
 
@@ -522,6 +530,12 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
         int respIface = -1;
         int stolen = 0;
         boolean got = false;
+        // §SC-HID-NOREPLY：這個 type 已知沒有回應資料時只短等（本函式占住 control stream 的 callback 執行緒）
+        final int fullBudgetMs = pollBudgetMs;
+        if (op == 2) {
+            pollBudgetMs = replyTracker.budgetMs(expectType, fullBudgetMs, t0);
+        }
+        final long fwdBefore = rxFwd.get();   // 等待期間讀取執行緒有沒有收到手把狀態＝控制器醒著
 
         // GET op：本場沒 SET 過或距上次 SET 太久（實體暫存器早已清空）就不輪詢。
         boolean shouldPoll = (op == 2 && sent > 0) ||
@@ -563,6 +577,20 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
 
         long lat = SystemClock.uptimeMillis() - t0;
         featStolen += stolen;
+        boolean ackOnly = false;
+        boolean ackLearned = false;
+        if (op == 2 && sent > 0) {
+            if (got) {
+                replyTracker.onReply(expectType, lat);
+            } else if (stolen == 0) {
+                boolean awake = rxFwd.get() != fwdBefore;
+                ackLearned = replyTracker.onNoReply(expectType, pollBudgetMs == fullBudgetMs, awake,
+                        SystemClock.uptimeMillis());
+                // 有回應過的 type 等不到，仍照舊記 empty 並印 warning
+                ackOnly = !replyTracker.answered(expectType) &&
+                        (awake || replyTracker.noReplyExpected(expectType));
+            }
+        }
         int result;
         String src;
         if (got) {
@@ -582,7 +610,11 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
             }
             if (activeIface.get() < 0 && respIface >= 0) activeIface.set(respIface);
         } else {
-            featEmpty++;
+            if (ackOnly) {
+                featNoReply++;
+            } else {
+                featEmpty++;
+            }
             boolean useCache = false;
             boolean cacheAllowed = !(op != 2 && expectType == 0);
             if (cacheAllowed && cacheValid && (SystemClock.uptimeMillis() - cacheMillis) <= FEAT_CACHE_TTL_MS) {
@@ -611,7 +643,15 @@ public class SteamControllerDriver implements MoonBridge.ScHidFeatureRequestHand
             // 一律不回零：全零會被 host driver 忽略，回了只是白跑；讓 driver 以 400 ms
             // 閘控逾時退回 LastResponse。節流：控制器睡眠時 Steam 每秒重試會洗版。
             boolean quietPath = (op != 2 && expectType == 0);
-            if (quietPath) {
+            if (ackOnly) {
+                if (ackLearned || !noReplyLogged[expectType]) {
+                    noReplyLogged[expectType] = true;
+                    LimeLog.info("[SC-HID] Feature req"+tag+" id=0x"+Integer.toHexString(reportId & 0xFF)+
+                            " op=SET seq="+(seq & 0xFF)+" type=0x"+Integer.toHexString(expectType)+
+                            " -> accepted, device returned no data (waited "+lat+" ms, sent="+sent+")"+
+                            (ackLearned ? " - treating this type as ack-only, short wait from now on" : ""));
+                }
+            } else if (quietPath) {
                 if (featEmpty == 1) {
                     LimeLog.info("[SC-HID] Feature req"+tag+" op=GET seq="+(seq & 0xFF)+
                             ": GET before any SET this session - not polled, not replied");

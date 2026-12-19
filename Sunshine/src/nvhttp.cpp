@@ -3091,6 +3091,10 @@ namespace nvhttp {
       return;
     }
 
+    // §PROBE-SLEEP：從這裡到串流真的開始（探測編碼器、開遊戲、等 client 的 RTSP）系統看來還是閒置的，例如網路喚醒後 2 分鐘
+    // Windows 就會再睡。先請系統這幾分鐘不要因為閒置睡著。擋不住別人直接叫系統睡眠（SetSuspendState），那種情況由探測自己處理
+    media_share::keep_awake(5);
+
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
     launch_session->client_cert_uuid = caller_uuid;  // §M01-D：A1／A3 的身分依據
@@ -3484,6 +3488,7 @@ namespace nvhttp {
     // so we should use it if it's present in the args and there are
     // no active sessions we could be interfering with.
     const bool no_active_sessions {rtsp_stream::session_count() == 0};
+    media_share::keep_awake(5);  // §PROBE-SLEEP：同 /launch
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }

@@ -79,9 +79,11 @@
 
 ### 主機（Sunshine）
 
-- **Windows 主機服務剛重啟就開場會等約 28 秒（12-20 部署後發現，觀察到一次）** — 服務啟動 4 秒後的 `/launch`：`Trying to apply display device settings. API is available: false`、
-  接著 `Failed to locate an output device`，虛擬螢幕 28 秒後才出現、`/launch` 這段時間沒有回應，client 先逾時；再連一次就正常。
-  要做：查虛擬螢幕為什麼這段時間不見（服務重啟後的螢幕還原、休眠或驅動重載），以及等待期間先回應 client。
+- **喚醒後馬上開 VR 時自動挑卡（§PROBE-SLEEP 沒涵蓋）** — 桌面串流的探測已處理「剛醒來、顯示器還沒回來」（2.1.53）；VR 的探測不開桌面顯示器，
+  但自動挑卡會看哪張卡接著顯示器，剛醒來時可能挑錯。另查：VR 串流超過 15 分鐘時，一般使用者的 Windows 會不會因為閒置睡著（現在只有開始的 5 分鐘有防睡要求）。
+- **Steam Controller 的震動沒有轉送** — 控制器的震動走 output report（0x80～0x89），host 的虛擬裝置沒有宣告這些編號，也沒有往 client 的路徑（讀程式碼得到，
+  要先用實機確認 Steam 的震動測試確實沒感覺）。要改驅動描述符（驅動升版、重簽）、server 轉送、能力位元與 client 寫入。
+  同一次改驅動時一起做：驅動收到 feature 回應時不比對是不是目前這個請求的，逾時也會把上一個請求的回應交給 Steam。
 - **Linux 擷取連續匯入失敗時同一場不會自救** — 匯入失敗只重建編碼器、不一定重建擷取，要下一場才換路。「螢幕與編碼器不同卡」造成的那種
   已在 2.1.51 修掉（§CUDA-CAPTURE-GPU，見 C 節「12-19 夜～12-20」），剩下的是其他原因（格式、modifier）匯不進來時。
   要做：KMS 擷取在連續匯入失敗時要求重新初始化。
@@ -322,7 +324,10 @@
     - 探測快取：虛擬螢幕還沒關時重連的那條路（B 節「主機」）、`linux adapter identity unavailable` 的各種原因、單顯卡或其他桌面環境走 KMS 擷取的機器。
     - `[VIPLE-CODEC]`：開發機 client 2.1.48 帶 `--video-codec AV1` 連 CachyOS 桌機已看到三行（`AV1 requested but the host does not offer it (host codec modes 0xf000301, AV1 bits 0x0)`、`not usable for this session; using HEVC`、`AV1 was requested, but the stream is HEVC`），串流正常。Android 那一側已建置（2.1.48 裝到 Pixel 5），實際的 log 還沒看。
       仍沒驗：選自動時一行都沒有；Android 選 AV1 時 logcat 有對應的兩行。
-    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，12-20 控制器改插 USB 直連再跑一場 `qdrop=0`，加大有效；但直連時 feature 請求 48 個只有 6 個有回應（經接收器是 44 個有 43 個），原因在查；`[VIPLE-VR-RATE]` 的新文字已在真頭盔雙顯卡場次看到（頭盔 2.1.48、host 2.1.47，144 Hz，用多連線注入觸發半速）。
+    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，12-20 控制器改插 USB 直連再跑一場 `qdrop=0`，加大有效；直連時 48 個 feature 請求只有 6 個有回應（經接收器是 44 個有 43 個）：
+      查清是設定類請求裝置直連時只回「收到」、本來就沒有資料，經接收器時是接收器另外送一筆。真正的問題是 client 每次空等 100 ms 又不讀輸入，開場手把輸入斷續將近 2 秒；
+      2.1.53（§SC-HID-NOREPLY）改成等待時照樣讀取與轉發、沒有回應的種類學到後只短等。直連實跑 60 秒：每 5 秒都收到約 1243 份、包含開場（舊版那一段 945 份），
+      host 寫入失敗 0、`qdrop=0`。仍沒驗：經接收器（只有模擬）、Android 實機、改一個設定後有沒有真的生效；`[VIPLE-VR-RATE]` 的新文字已在真頭盔雙顯卡場次看到（頭盔 2.1.48、host 2.1.47，144 Hz，用多連線注入觸發半速）。
     - Steam Controller 睡著時開場（2.1.48，CachyOS 桌機 → host）：client 印 `Feature req (warm-up) … no response`、3 秒後 `No input report from any of 5 dev(s) in 3002 ms — controller asleep (press the Steam button)`，整場 `total=0`、正常結束；host 沒有啟用虛擬控制器（沒有 `client has a Steam Controller`），串流照常。確認過不是新版造成：直接讀控制器的裝置節點 2 秒是 0 個位元組，舊版 2.1.46 緊接著跑也一樣。仍沒驗：串流中途按 Steam 鍵叫醒後會不會接上。
     - Steam Controller 要人操作的項目、開發機（Windows client）那條：見 E 節與 D 節。
   - **KMS 擷取跨卡沒有影像：找到原因並修掉（§CUDA-CAPTURE-GPU，2.1.49～2.1.51）** — 暫時關掉虛擬螢幕確定性重現（40 次匯入失敗、0 次成功）：
@@ -334,6 +339,10 @@
     真的遇到一次虛擬螢幕失敗（`kscreen-doctor` 逾時）：同一場退回 KMS 且有影像、只退回 60 秒，運算裝置搬到擷取的卡，1 分鐘後下一場回到虛擬螢幕、向量照送、`consecutive failures reset`。
     Linux 完整單元測試再跑一次：2588 通過、16 略過、1 失敗（同樣是軟體編碼器）。Windows 2.1.52 建置通過、已部署 host，平面串流正常。
     仍沒驗：AMD／Intel 內顯接螢幕＋NVIDIA 編碼、Linux 主機的 VR 場次、三張以上的卡。
+  - **Windows 主機服務剛重啟就開場時 /launch 拖了 28 秒：是主機睡著了（2.1.53，§PROBE-SLEEP）** — 自己的省電守護腳本在服務重啟後 6 秒把主機送進睡眠（約 24 秒），
+    剛好撞上 /launch；不是虛擬螢幕壞掉，當時 client 斷線是測試腳本 24 秒到就收掉。守護腳本已改（服務啟動 5 分鐘內不睡，本機工具）。
+    server 端同時改成：探測期間睡過或剛醒來時，等顯示器回來再探測、不清掉快取；/launch 與 /resume 之後 5 分鐘擋住閒置睡眠。
+    驗過：重新部署後 10 秒開場一次就成功、快取命中 466 ms、沒有多等。仍沒驗：真的在剛醒來或探測途中睡眠時走這條路（`[VIPLE-PROBE-SLEEP]`）。
   - **新發現還沒處理的**
     - 要寫程式（都在 B 節）：擷取連續匯入失敗時同場自救；探測快取補其他擷取後端；向量選卡提示跟著場次走；`pipe=` 的規格文件；
       雙顯卡場次開場的 `synth=auto` 訊息；區網 MP-QUIC 的送出丟包數字；Android 設定頁捲回最上面、串流剛結束時 app 清單點擊沒反應。

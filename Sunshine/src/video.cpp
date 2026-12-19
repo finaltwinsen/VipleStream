@@ -44,6 +44,7 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
+#include "probe_resume_gate.h"
 #include "sync.h"
 #include "thread_scratch.h"
 #include "video.h"
@@ -79,6 +80,7 @@ extern "C" {
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
+#  include "platform/windows/sleep_clock.h"  // §PROBE-SLEEP
 #endif
 
 using namespace std::literals;
@@ -5628,13 +5630,83 @@ namespace video {
   }  // namespace
 
   namespace {
+    // ── §PROBE-SLEEP：探測撞上系統睡眠（規則與理由見 probe_resume_gate.h）。目前只有 Windows 量得到，其他平台恆為「沒睡過」──
+    namespace rg = ::video::probe_resume;
+
+    int64_t slept_total_ms() {
+#ifdef _WIN32
+      return platf::sleep_clock::slept_total_ms();
+#else
+      return 0;
+#endif
+    }
+
+    int64_t since_wake_ms() {
+#ifdef _WIN32
+      return platf::sleep_clock::since_wake_ms();
+#else
+      return -1;
+#endif
+    }
+
+    /**
+     * @brief 剛睡醒的話，等到要擷取的顯示器回來（只算醒著的時間）。不是剛睡醒就直接返回。
+     * @param slept_base 這次探測開始時的 slept_total_ms()
+     * @param budget_ms 這次探測剩下的等待額度；等掉的會扣掉
+     * @return false＝不是剛睡醒，什麼都沒做
+     */
+    bool wait_for_display_after_wake([[maybe_unused]] int64_t slept_base, [[maybe_unused]] int64_t &budget_ms) {
+#ifdef _WIN32
+      const auto slept_ms = slept_total_ms() - slept_base;
+      const auto wake_ms = since_wake_ms();
+      if (!rg::interrupted(slept_ms, wake_ms)) {
+        return false;
+      }
+      const auto t0 = platf::sleep_clock::awake_ms();
+      while (true) {
+        // 網路喚醒的機器螢幕不一定會自己亮：和 display_base_t::init() 一樣請系統開螢幕，只列舉的話可能等不到
+        SetThreadExecutionState(ES_DISPLAY_REQUIRED);
+        // 和探測同一套條件：DXGI 列得到、附在桌面上、真的能擷取；指定了顯示器就要是那一台
+        const auto names = platf::display_names(platf::mem_type_e::dxgi);
+        bool ready = !names.empty();
+        if (ready && !config::video.output_name.empty()) {
+          const auto want = display_device::map_output_name(config::video.output_name);  // 還沒啟用時是空字串
+          ready = !want.empty() && std::find(names.begin(), names.end(), want) != names.end();
+        }
+        const auto waited = platf::sleep_clock::awake_ms() - t0;
+        const auto next = rg::next(ready, waited, budget_ms);
+        if (next == rg::wait_e::again) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(rg::k_poll_ms));
+          continue;
+        }
+        budget_ms = std::max<int64_t>(0, budget_ms - waited);
+        if (next == rg::wait_e::ready) {
+          BOOST_LOG(info) << "[VIPLE-PROBE-SLEEP] the capture display is ready waitedMs="sv << waited << " sleptMs="sv << slept_ms << " sinceWakeMs="sv << wake_ms;
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-PROBE-SLEEP] the capture display did not come back after the system woke up; probing anyway waitedMs="sv
+                             << waited << " sleptMs="sv << slept_ms << " sinceWakeMs="sv << wake_ms;
+        }
+        return true;
+      }
+#else
+      return false;
+#endif
+    }
+
+    enum class cache_try_e {
+      hit,  ///< 這次探測可以直接結束（全域已經是完整探測會留下的狀態）
+      miss,  ///< 照舊完整探測
+      interrupted,  ///< §PROBE-SLEEP：複驗時系統在睡覺或剛醒，失敗不算數；快取留著，等顯示器回來再複驗一次
+    };
+
     /**
      * @brief §PROBE-CACHE-2D：桌面探測查快取。命中就把存下來的結果套回全域，在目前的輸出上建 display，
      *        確認卡的身分與 HDR 狀態沒變，再用宣稱的最高規格真的編一張。
-     * @return true＝這次探測可以直接結束（全域已經是完整探測會留下的狀態）；false＝照舊完整探測。
+     * @param last §PROBE-SLEEP：已經是等過顯示器之後的那一次，不再回 interrupted
      */
-    bool desktop_probe_cache_try() {
+    cache_try_e desktop_probe_cache_try(bool last) {
       const auto t0 = std::chrono::steady_clock::now();
+      const auto slept_base = slept_total_ms();
       const auto now = desktop_probe_config_key();
       std::optional<pc2d::key_t> stored;
       std::optional<desktop_probe_snapshot_t> state;
@@ -5653,7 +5725,7 @@ namespace video {
         if (verdict != pc2d::verdict_e::no_entry) {
           desktop_probe_cache_invalidate(pc2d::verdict_name(verdict));
         }
-        return false;
+        return cache_try_e::miss;
       }
 
       // 先套回、再驗：驗的時候各編碼器的能力旗標和串流真正建編碼器時一樣
@@ -5691,9 +5763,17 @@ namespace video {
         const auto why = !disp_opened && adapter_now.empty() && verdict == pc2d::verdict_e::hit ? std::string_view {"could not open the display"} :
                          verdict != pc2d::verdict_e::hit                                      ? pc2d::verdict_name(verdict) :
                                                                                                 std::string_view {"revalidation encode failed"};
+        const auto slept_ms = slept_total_ms() - slept_base;
+        // §PROBE-SLEEP：卡與 HDR 沒有不符，只是開不了顯示器或編不出來，而且系統睡過或剛醒：不是快取過期，留著再驗一次。
+        // 沿用前一定會在回來的顯示器上重新比對卡的身分並真的編一張，不會拿過期的結果去開編碼器
+        if (!last && verdict == pc2d::verdict_e::hit && rg::interrupted(slept_ms, since_wake_ms())) {
+          BOOST_LOG(warning) << "[VIPLE-PROBE-SLEEP] revalidation interrupted by system sleep ("sv << why << ") ms="sv << ms
+                             << " sleptMs="sv << slept_ms << "; waiting for the display and trying once more"sv;
+          return cache_try_e::interrupted;
+        }
         desktop_probe_cache_invalidate(why);
-        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << why << ") revalidate="sv << codec_str << " ms="sv << ms;
-        return false;
+        BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << why << ") revalidate="sv << codec_str << " ms="sv << ms << " sleptMs="sv << slept_ms;
+        return cache_try_e::miss;
       }
 
       BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] hit encoder="sv << encoder.name << " revalidate="sv << codec_str
@@ -5702,7 +5782,7 @@ namespace video {
                       << " activeHevcMode="sv << active_hevc_mode << " activeAv1Mode="sv << active_av1_mode
                       << " hdr="sv << (stored->hdr ? 1 : 0) << " ms="sv << ms << " fullProbeMs="sv << full_ms
                       << " savedMs="sv << std::max(0, full_ms - ms);
-      return true;
+      return cache_try_e::hit;
     }
 
     /// §PROBE-CACHE-2D：把剛完成的桌面完整探測結果存起來（只留一筆）。存不了的原因寫進 log。
@@ -5759,6 +5839,14 @@ namespace video {
     }
   }  // namespace
 
+  /**
+   * @brief probe_encoders() 的本體（呼叫端持有探測的鎖）。
+   * @param full_slept_base §PROBE-SLEEP：完整探測開始時的 slept_total_ms()；沿用既有結果或快取時清成 nullopt
+   * @param wait_budget_ms §PROBE-SLEEP：這次探測剩下的「等顯示器回來」額度
+   * @param redo §PROBE-SLEEP：上一次完整探測被系統睡眠打斷，這次不可以沿用那個 chosen_encoder
+   */
+  static int probe_encoders_locked(int capture_source, const vr_probe_shape_t *shape, bool vr_cache, std::optional<int64_t> &full_slept_base, int64_t &wait_budget_ms, bool redo);
+
   int probe_encoders(int capture_source, const vr_probe_shape_t *shape, bool vr_cache) {
     // §REVIEW-1214 PROBE-SERIAL：nvhttp 的 HTTPS 與 HTTP 各有一條執行緒（Simple-Web-Server 的 thread_pool_size 預設 1），
     // 配對裝置走 HTTPS 的 /launch／/resume 與 relay 代理的本機 HTTP /launch／/resume 會同時進來（VR 自我測試也會呼叫，不論在哪條執行緒，序列化都安全）。
@@ -5766,6 +5854,25 @@ namespace video {
     // 互相蓋掉、甚至存進另一張卡的鍵。整個探測序列化；鎖序固定是這把在外、快取的鎖在內（探測裡不會再呼叫 probe_encoders）。
     static std::mutex probe_encoders_mtx;
     std::lock_guard probe_lock {probe_encoders_mtx};
+
+    std::optional<int64_t> full_slept_base = slept_total_ms();
+    int64_t wait_budget_ms = rg::k_max_wait_ms;
+    if (capture_source != 0) {
+      return probe_encoders_locked(capture_source, shape, vr_cache, full_slept_base, wait_budget_ms, false);
+    }
+
+    const int rc = probe_encoders_locked(capture_source, shape, vr_cache, full_slept_base, wait_budget_ms, false);
+    const auto slept_ms = full_slept_base ? slept_total_ms() - *full_slept_base : 0;
+    if (!rg::redo_full(full_slept_base.has_value(), slept_ms, false)) {
+      return rc;
+    }
+    // 完整探測跑到一半系統睡著：醒來時顯示器還沒回來，前面的編碼器可能已經被誤判成不能用。整個重來一次
+    BOOST_LOG(warning) << "[VIPLE-PROBE-SLEEP] the system slept for "sv << slept_ms << " ms during the encoder probe (rc="sv << rc << "); probing again"sv;
+    wait_for_display_after_wake(*full_slept_base, wait_budget_ms);
+    return probe_encoders_locked(capture_source, shape, vr_cache, full_slept_base, wait_budget_ms, true);
+  }
+
+  static int probe_encoders_locked(int capture_source, const vr_probe_shape_t *shape, bool vr_cache, std::optional<int64_t> &full_slept_base, int64_t &wait_budget_ms, bool redo) {
     const bool vr_probe = capture_source == 1;
     const auto probe_t0 = std::chrono::steady_clock::now();  // §LAUNCH-FAST：完整探測花多久（存進快取，命中時估算省了多少）
     g_probe_failure.store(probe_failure_e::none, std::memory_order_relaxed);
@@ -5774,7 +5881,11 @@ namespace video {
     // D3D11CreateDevice＋NVENC 是否安全（host 有 HDMI 誘騙器，無法自然重現）。
     if (!vr_probe && !allow_encoder_probing()) {
       // Error already logged
-      return -1;
+      // §PROBE-SLEEP：剛睡醒、顯示器還沒啟用的話等它回來再問一次。服務啟動時的探測不等：它擋著後面的 HTTP 服務
+      if (!probe_encoders_called || !wait_for_display_after_wake(*full_slept_base, wait_budget_ms) || !allow_encoder_probing()) {
+        return -1;
+      }
+      g_probe_failure.store(probe_failure_e::none, std::memory_order_relaxed);
     }
     if (vr_probe && !shape) {
       BOOST_LOG(error) << "[VIPLE-VR-ENC] probe_encoders(capture_source=1) needs a VR probe shape"sv;
@@ -5790,14 +5901,24 @@ namespace video {
     // 同形狀的沿用由下面的 §VR-PROBE-CACHE 負責。
     // §PROBE-CACHE-2D：這次是不是 main.cpp 的啟動探測（行程裡第一次呼叫）
     const bool startup_probe = !std::exchange(probe_encoders_called, true);
-    if (!vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    if (!redo && !vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+      full_slept_base.reset();
       return 0;
     }
 
     // §PROBE-CACHE-2D：DXGI 說要重新列舉（改了解析度／更新率、服務啟動後第一場、VR 之後），先看同一張卡、
     // 同一版驅動、同樣設定的完整探測結果能不能沿用（只複驗一次）。卡或驅動變了、複驗失敗才完整探測。
-    if (!vr_probe && desktop_probe_cache_try()) {
-      return 0;
+    if (!vr_probe) {
+      const auto try_slept_base = slept_total_ms();
+      auto cached = desktop_probe_cache_try(false);
+      if (cached == cache_try_e::interrupted) {
+        wait_for_display_after_wake(try_slept_base, wait_budget_ms);
+        cached = desktop_probe_cache_try(true);
+      }
+      if (cached == cache_try_e::hit) {
+        full_slept_base.reset();
+        return 0;
+      }
     }
 
     // §VR-PROBE-CACHE：同一張卡、同一個形狀探測過就沿用，只複驗 VR 形狀那一次
@@ -5811,7 +5932,14 @@ namespace video {
       }
     }
 
+    // §PROBE-SLEEP：要完整探測了，剛睡醒的話先等顯示器回來，免得前面的編碼器因為開不了顯示器被淘汰。
+    // 有快取可用時走不到這裡（複驗自己會開顯示器），喚醒後的一般連線不會多等
+    if (!vr_probe && !startup_probe) {
+      wait_for_display_after_wake(*full_slept_base, wait_budget_ms);
+    }
+
     // Restart encoder selection
+    full_slept_base = slept_total_ms();  // §PROBE-SLEEP：前面複驗時睡掉的不算，只看完整探測這一段
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
@@ -6026,6 +6154,9 @@ namespace video {
       if (vr_cache_key && encoder_vr_shape_ok && !(encoder.flags & ALWAYS_REPROBE)) {
         vr_probe_cache_store(*vr_cache_key, full_ms);
       }
+    } else if (const auto slept_ms = slept_total_ms() - *full_slept_base; rg::slept(slept_ms)) {
+      // §PROBE-SLEEP：探測期間睡過，結果可能少了能力：不存（probe_encoders 會再探測一次；那次也睡著的話下一場再探）
+      BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] full probe stored=0 (the system slept during the probe) sleptMs="sv << slept_ms;
     } else {
       // §PROBE-CACHE-2D：桌面完整探測成功，存起來給下一次 DXGI 要求重新列舉時複驗沿用
       desktop_probe_cache_store(encoder, startup_probe, (int) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - probe_t0).count());

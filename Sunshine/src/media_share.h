@@ -111,7 +111,7 @@ namespace media_share {
   /**
    * @brief §MEDIA-AWAKE：頭盔正在用影片模式，這段時間不讓系統因為閒置而睡眠。每個影片請求呼叫一次，最後一次之後再保留 minutes 分鐘。
    * 影片模式只有 HTTPS 請求、沒有串流場次，系統看來是閒置的：Windows 被網路喚醒後 2 分鐘就會再睡（12-17 看影片看到一半主機消失）。
-   * client 有人在操作選單時（/serverinfo 帶 vipleactive=1）也用，保留 5 分鐘。只擋閒置睡眠，使用者自己按睡眠照樣會睡。目前只有 Windows 有作用。
+   * client 有人在操作選單時（/serverinfo 帶 vipleactive=1）與開始串流（/launch、/resume）也用，保留 5 分鐘。只擋閒置睡眠，使用者自己按睡眠照樣會睡。目前只有 Windows 有作用。
    */
   void keep_awake(int minutes = 10);
 
