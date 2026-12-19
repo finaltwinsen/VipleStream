@@ -137,6 +137,9 @@
 - **匿名 log 登記簿整理** — LD-044／LD-010 的「復發」都是誤判：前者是自己筆電的 WARP 真的走通道（MTU 1280），警告行 2.1.29 起帶介面 MTU，
   規則只比 MTU≥1400（2.1.14 修的 PPPoE 那類）；後者是 403 session 屬於另一台（對話框已顯示原因）與連線中途切出 App。拆出 LD-046～053（多為 benign）。
 - **Android 非 Samsung 每次暫停印整串 SemWindowManager 堆疊（§LOG-SEM-QUIET）** — 改成只記一行 info。
+- **平板 2.1.29 實測（12-19 早上，37 分鐘）** — 主機 60 fps、顯示器 60 Hz，平板補到 120 fps 配 120 Hz 螢幕（實測 119～120），每 10 秒 600 張、pacerDrop 0、主機延遲 p50 約 5 ms，協力補幀全程開著（每 10 秒 600/600 張都用主機向量）。之前 72 fps 那場是 pacerDrop 與主機開關協力補幀輪流出現。
+  但上傳的 log 只剩最後 6 分鐘：小米的系統 logcat 緩衝區小，開場（`[VIPLE-ASPECT]`、`[VIPLE-REFRESH]`、記憶值）都被蓋掉，延展留白與效能視窗仍無法判斷。
+- **長場次上傳補開場（§LOGDROP-START-SNAP）** — 開場 20 秒先存一份自己的 logcat，結束上傳時若開頭已被系統蓋掉就接回去（有重疊只補缺的部分，有缺口加 `[VIPLE-LOGDROP] logcat gap` 標記）。合併邏輯 `LogcatMerge` 單元測試 6 項通過。**差：平板裝新 APK 再串一場長的，看上傳的 log 開頭有沒有 `[VIPLE-ASPECT]`。**
 
 ### 2.1.29 第二批（12-18 晚，程式已在，差實機）
 - **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，

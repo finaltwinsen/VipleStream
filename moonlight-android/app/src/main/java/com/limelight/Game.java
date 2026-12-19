@@ -4932,6 +4932,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!vipleStreamIdLogged) {
             LimeLog.info("[VIPLE-STREAM-ID] start id=" + vipleStreamIdForLog() + " role=client");
             vipleStreamIdLogged = true;
+            // §LOGDROP-START-SNAP：開場 20 秒（版面、更新率、補幀協商都印完）先存一份 logcat
+            LogDrop.clearSessionStartSnapshot();
+            final android.content.Context snapCtx = getApplicationContext();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    LogDrop.captureSessionStartAsync(snapCtx);
+                }
+            }, 20000);
             externalDisplayHandler.removeCallbacks(vipleStreamHeartbeat);
             externalDisplayHandler.postDelayed(vipleStreamHeartbeat, 60000);
         }
