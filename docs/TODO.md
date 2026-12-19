@@ -125,9 +125,31 @@
   中途降幀率時 host 的顯示器模式不會跟著換（144 Hz 配 60 fps 仍不均），只有下一場才完全對；要不要讓 host 中途也換顯示器模式另議。
 - **Ctrl+Alt+Shift+S（§STATS-TOGGLE）** — Android 原本沒有這組快捷鍵，補上（按下就切換）。使用者說「一開始可以」的部分程式碼解釋不了，
   看新版 log 的 `[VIPLE-OVERLAY]` 判斷。
+  12-19 找到一個會讓它「一陣子後失靈」的機制並改掉（未建置、未在實機驗）：按過一次組合鍵後程式進入「等修飾鍵全放開」的狀態，期間 S 一律被吃掉不切換；
+  修飾鍵的放開事件只要被系統攔走一次（系統快捷鍵、切視窗），自己記的修飾鍵就一直是按著，等待狀態永遠不解除，之後每次按 S 都沒反應、其他按鍵的按下也送不到主機。
+  改法：S 按下就切換、不進等待狀態（按住三個修飾鍵連按 S 每次都切換）；每個按鍵事件用系統回報的 metaState 清掉殘留的修飾鍵（`[VIPLE-OVERLAY] modifier resync: …`，
+  裝置的 metaState 不可信時印 `metaState lacks the modifier being pressed` 並停用）；失去焦點時一併取消等待中的組合鍵。
+  **差：建 Android、模擬器用 adb 送組合鍵驗一次；平板實機確認。** 是不是使用者遇到的那個原因仍要靠平板的 log（`modifier resync` 有沒有出現）。
 - **勾延展仍上下留白（§ASPECT-1610）** — 程式三條畫面路徑都有遵守延展；加了 `[VIPLE-ASPECT]` 版面紀錄、外接觸控板頁留下的長寬比在
   延展時清掉、GLES 補幀沒勾延展時只畫左下角的 viewport 修正。等新版 log 定案。遊戲下方破圖：host 擷取與編碼都是 1920x1200，
   是遊戲自己用 1920x1080 畫（請使用者改遊戲內解析度）。
+
+### 2.1.35（12-19，匿名 log 登記簿未修的六個問題；六個代理調查＋六個獨立複核，程式已在）
+
+線上的 89 份報告 12-19 已刪（本機 archive 照留）。登記簿現況：LD-014 併入已修的 LD-013；其餘五個改了程式但都**維持未結案**，等新版的 log 回來才能定案。
+
+- **LD-020 結束串流後馬上再點同一個 app 失敗（§RESUME-STALE）** — client 照快取的執行中 app 送 `/resume`，主機已經沒有 app 在跑、回 503，client 沒有退路直接顯示錯誤。
+  改成收到 503「No running app to resume」就自動改送 `/launch` 一次（`[VIPLE-RESUME] … retrying as /launch`）。單元測試 37 項通過。
+  另一種模式（`/launch` 立刻 UnknownNetworkError）定不出原因，錯誤行加了 `[VIPLE-HTTP] httpStatus／encrypted／detail`。**差：實機重現一次（結束後 3 秒內再點）；relay 路徑與 Android 的同類問題沒查。**
+- **LD-019 nvprefs「打不開上次異常結束留下的 undo 檔」** — 程式把「檔案被別的行程開著」也當成打不開並印 Error，而且不印錯誤碼。
+  改成被開著只記 Info（`[VIPLE-NVPREFS] undo file is open in another process`），其他錯誤多印 CreateFileW 錯誤碼。現場那次的錯誤碼未知。
+- **LD-011 查詢顯示路徑失敗（ERROR_INVALID_PARAMETER）** — 系統當下沒有任何顯示路徑時仍用數量 0 去查，Windows 固定回這個錯誤（開發機實測）。
+  0 條路徑改印 warning（`[VIPLE-RES] Windows reports no display paths`），其他失敗多印 `paths=N modes=M`。只是分類＋診斷：螢幕為什麼在 VR 場次期間消失沒查到，**VR 開場流程會不會自己停用那台螢幕還要另外查**。
+- **LD-012 顯示拓撲還原失敗** — 存檔的拓撲指到已經不在的螢幕，每次還原（啟動、開場、結束）都失敗並印兩筆 Error。改成先比對裝置清單、缺裝置就不呼叫，印一行
+  `[VIPLE-DD] revert: saved initial|modified topology … not present now`。**存檔殘留本身沒解**：裝置永久消失時何時放棄存檔會改變「螢幕回來後要不要還原」，待決定。
+  同一筆裡另一件（1280x720 套不上 VDD）可能已被 2.0.434 的解析度對齊修掉，未證實；下次要定位得在套用模式失敗時印出模式清單（還沒加）。
+- **LD-018 關閉時 10 秒沒結束被強制終止** — 定位不到單一原因，範圍縮到 VR 服務收尾與三個 join（nvhttp／confighttp／rtsp）。
+  收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。
 
 ### 2.1.29 第五批（12-19，匿名 log 分析，程式已在）
 - **協力補幀嚴重超標快速停用（§FRUC-SRV-SEVERE）** — 平板 22:07 那場（連的不是 host／CachyOS／開發機）：協力補幀一開，主機向量成本 28～65 ms

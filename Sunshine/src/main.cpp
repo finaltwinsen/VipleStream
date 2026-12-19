@@ -3,6 +3,7 @@
  * @brief Definitions for the main entry point for VipleStream-Server (upstream: Sunshine).
  */
 // standard includes
+#include <atomic>
 #include <codecvt>
 #include <csignal>
 #include <filesystem>
@@ -71,6 +72,17 @@ extern "C" {
 }
 
 using namespace std::literals;
+
+// LD-018：收尾走到哪一步。10 秒強制結束時把它印出來，才知道 main 卡在哪一個 join／deinit。
+// 只存字串常值的指標，任何執行緒都可以讀。
+namespace {
+  std::atomic<const char *> g_shutdown_step {"running"};
+
+  void shutdown_step(const char *step) {
+    g_shutdown_step.store(step, std::memory_order_relaxed);
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] step="sv << step;
+  }
+}  // namespace
 
 std::map<int, std::function<void()>> signal_handlers;
 // §LOGFIX-1215 LD-005：處理常式現在會被換掉一次（啟動初期的暫時版 → 正式版），分派端先在鎖內複製再呼叫
@@ -669,6 +681,7 @@ int main(int argc, char *argv[]) {
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
+      BOOST_LOG(fatal) << "[VIPLE-SHUTDOWN] forced: main thread stuck at step="sv << g_shutdown_step.load(std::memory_order_relaxed);
       logdrop::note_stopping("forced");
       logging::log_flush();
       lifetime::debug_trap();
@@ -677,10 +690,15 @@ int main(int argc, char *argv[]) {
 
     // Break out of the main loop
     shutdown_event->raise(true);
+    // LD-018：處理常式自己的三步也記下來（Windows 的 main 會在 stop_signal_dispatch() 等這個處理常式跑完）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: self-update"sv;
     self_update::shutdown();  // §SELF-UPDATE：取消 curl、join 背景執行緒
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: tray"sv;
     system_tray::end_tray();
 
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: display"sv;
     shutdown_state->display_guard.reset();
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: done"sv;
   });
 
   on_signal(SIGTERM, [shutdown_state, shutdown_event]() {
@@ -690,6 +708,7 @@ int main(int argc, char *argv[]) {
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
+      BOOST_LOG(fatal) << "[VIPLE-SHUTDOWN] forced: main thread stuck at step="sv << g_shutdown_step.load(std::memory_order_relaxed);
       logdrop::note_stopping("forced");
       logging::log_flush();
       lifetime::debug_trap();
@@ -698,10 +717,15 @@ int main(int argc, char *argv[]) {
 
     // Break out of the main loop
     shutdown_event->raise(true);
+    // LD-018：處理常式自己的三步也記下來（Windows 的 main 會在 stop_signal_dispatch() 等這個處理常式跑完）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: self-update"sv;
     self_update::shutdown();  // §SELF-UPDATE：取消 curl、join 背景執行緒
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: tray"sv;
     system_tray::end_tray();
 
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: display"sv;
     shutdown_state->display_guard.reset();
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] handler: done"sv;
   });
 
   // §REVIEW-1215 R004：任何 return 路徑（含 http::init 失敗、啟動中已被要求關閉）都要先停／join 訊號執行緒
@@ -832,20 +856,30 @@ int main(int argc, char *argv[]) {
 
   mainThreadLoop(shutdown_event);
 
+  // LD-018：以下每一步之前記一行；卡住時 10 秒強制結束會印出最後一步
+  shutdown_step("main-loop-returned");
+
   // §LOGDROP：迴圈返回就是正常關閉。要在拆執行緒之前清掉，收尾中的串流結束才看得到關閉旗標。
   logdrop::mark_clean_exit();
 
 #ifdef _WIN32
   // 先中止進行中的 selftest（它持有 VR 預約、可能開著 vr_probe），再停 admin pipe 與 bridge（BYE(SERVER_SHUTDOWN)）
+  shutdown_step("vr-services");
   vr_services.reset();
 #endif
 
+  shutdown_step("join-nvhttp");
   httpThread.join();
+  shutdown_step("join-confighttp");
   configThread.join();
+  shutdown_step("join-rtsp");
   rtspThread.join();
 
   // §REVIEW-1215 R004：先等訊號處理常式結束再停 task_pool，避免處理常式在此之後才 pushDelayed
+  shutdown_step("signal-dispatch");
   stop_signal_dispatch();
+  // task_pool 停掉之後 10 秒強制結束就不會再觸發；之後的步驟只剩 log 可看
+  shutdown_step("task-pool");
   task_pool.stop();
   task_pool.join();
 
@@ -853,6 +887,7 @@ int main(int argc, char *argv[]) {
   // Restore global NVIDIA control panel settings
   // §PERF-1113-R2（A4）：開場重套設定檔的工作改在背景做。還原之前先等它做完，再看 owning_undo_file——
   // 那個狀態是它寫的，而且 nvprefs_instance 不可以兩條執行緒同時用。
+  shutdown_step("nvprefs");
   platf::streaming_start_tasks_wait();
   if (nvprefs_instance.owning_undo_file() && nvprefs_instance.load()) {
     nvprefs_instance.restore_global_profile();
@@ -860,5 +895,7 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+  // 之後是區域變數的解構（mDNS、UPnP、STUN、relay、input、proc、platf、session monitor）
+  shutdown_step("locals-teardown");
   return lifetime::desired_exit_code;
 }

@@ -2907,8 +2907,13 @@ namespace confighttp {
     // Wait for any event
     shutdown_event->view();
 
+    // LD-018：與 nvhttp、rtsp 平行收尾，各自記進度
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] confighttp: stopping server"sv;
     server.stop();
 
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] confighttp: joining"sv;
     tcp.join();
+    // 這一行之後只剩 server 物件的解構（handler_runner->stop() 會等執行中的處理常式）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] confighttp: thread joined"sv;
   }
 }  // namespace confighttp

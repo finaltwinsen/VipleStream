@@ -1836,8 +1836,12 @@ namespace rtsp_stream {
     shutdown_event->view();
 
     // Stop the server and join the server thread
+    // LD-018：與 nvhttp、confighttp 平行收尾，各自記進度（stop() 會 stop＋join 所有場次）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] rtsp: stopping server"sv;
     server.stop();
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] rtsp: joining"sv;
     rtsp_thread.join();
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] rtsp: thread joined"sv;
   }
 
   void print_msg(PRTSP_MESSAGE msg) {

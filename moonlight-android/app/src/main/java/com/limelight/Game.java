@@ -233,6 +233,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean grabbedInput = true;
     private boolean cursorVisible = false;
     private boolean waitingForAllModifiersUp = false;
+    // §STATS-TOGGLE：S 還按著（放開事件與長按重複要吃掉）。不靠 waitingForAllModifiersUp：那個狀態要等修飾鍵全放開才解除，
+    // 修飾鍵的放開事件一旦被系統吃掉就永遠卡住，之後每次按 S 都被當成「同一次」而不切換
+    private boolean statsToggleKeyHeld = false;
+    // §MOD-RESYNC：系統回報的 metaState 在這台裝置上可不可信（修飾鍵自己的按下事件卻沒帶自己的位元＝不可信）
+    private boolean metaStateUnreliable = false;
     private int specialKeyCode = KeyEvent.KEYCODE_UNKNOWN;
     private StreamView streamView;
     // §EXT-DISPLAY：沒有外接顯示器時這兩個是同一個物件，holder 與尺寸跟以前一樣。
@@ -1502,6 +1507,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     + " specialKeyCode=" + specialKeyCode);
         }
         this.modifierFlags = 0;
+        // 等待中的組合鍵也一併取消：修飾鍵已經當成放開，留著等待狀態會讓回來後的第一組按鍵整組被吃掉
+        this.waitingForAllModifiersUp = false;
+        this.specialKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+        this.statsToggleKeyHeld = false;
 
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
@@ -2939,6 +2948,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Returns true if the key stroke was consumed
     private boolean handleSpecialKeys(int androidKeyCode, boolean down) {
+        return handleSpecialKeys(androidKeyCode, down, -1);
+    }
+
+    private static int modifierFlagsFromMetaState(int metaState) {
+        int flags = 0;
+        if ((metaState & KeyEvent.META_CTRL_ON) != 0) flags |= KeyboardPacket.MODIFIER_CTRL;
+        if ((metaState & KeyEvent.META_SHIFT_ON) != 0) flags |= KeyboardPacket.MODIFIER_SHIFT;
+        if ((metaState & KeyEvent.META_ALT_ON) != 0) flags |= KeyboardPacket.MODIFIER_ALT;
+        if ((metaState & KeyEvent.META_META_ON) != 0) flags |= KeyboardPacket.MODIFIER_META;
+        return flags;
+    }
+
+    // metaState：KeyEvent.getMetaState()；來源沒有這個資訊（evdev）時給 -1
+    private boolean handleSpecialKeys(int androidKeyCode, boolean down, int metaState) {
         int modifierMask = 0;
         int nonModifierKeyCode = KeyEvent.KEYCODE_UNKNOWN;
 
@@ -2967,6 +2990,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         else {
             this.modifierFlags &= ~modifierMask;
+        }
+
+        // §MOD-RESYNC：自己記的修飾鍵狀態只靠按下／放開事件成對；放開事件被系統攔走（系統快捷鍵、切視窗、鍵盤斷線）就會留下
+        // 一個「一直按著」的修飾鍵，組合鍵的等待狀態永遠不解除、之後的按鍵全被吃掉。系統回報的 metaState 說它沒按著時就清掉。
+        if (metaState >= 0 && !metaStateUnreliable) {
+            int metaFlags = modifierFlagsFromMetaState(metaState);
+            if (down && modifierMask != 0 && (metaFlags & modifierMask) == 0) {
+                metaStateUnreliable = true;
+                LimeLog.info("[VIPLE-OVERLAY] metaState lacks the modifier being pressed (key=" + androidKeyCode
+                        + " meta=0x" + Integer.toHexString(metaState) + "); not using it to resync modifiers on this device");
+            }
+            else {
+                int stale = this.modifierFlags & ~metaFlags;
+                if (stale != 0) {
+                    LimeLog.info("[VIPLE-OVERLAY] modifier resync: dropping stale modifierFlags=0x" + Integer.toHexString(stale)
+                            + " (key=" + androidKeyCode + " down=" + (down ? 1 : 0) + " meta=0x" + Integer.toHexString(metaState) + ")");
+                    this.modifierFlags &= ~stale;
+                }
+            }
+        }
+
+        // §STATS-TOGGLE：S 的放開與長按重複都吃掉（host 沒收過這次的 S 按下）
+        if (statsToggleKeyHeld && androidKeyCode == KeyEvent.KEYCODE_S) {
+            if (!down) {
+                statsToggleKeyHeld = false;
+            }
+            return true;
         }
 
         // Handle the special combos on the key up
@@ -3024,14 +3074,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 (down && nonModifierKeyCode != KeyEvent.KEYCODE_UNKNOWN)) {
             switch (androidKeyCode) {
                 // §STATS-TOGGLE：Ctrl+Alt+Shift+S 開關效能浮層（桌面版早就有，Android 原本沒做，整組按鍵會直接送到 host）。
-                // 按下當下就切換（跟桌面版一樣），不等修飾鍵全放開：放開事件若被系統吃掉，等待狀態會拖到下一個按鍵才動作。
-                // 仍記成特殊鍵，S 的放開事件照舊吃掉（host 沒收過 S 按下）。
+                // 按下當下就切換（跟桌面版一樣），不進「等修飾鍵全放開」的狀態：按住三個修飾鍵連按 S 每次都要切換，
+                // 修飾鍵的放開事件被系統吃掉也不會卡住。S 的放開與重複由 statsToggleKeyHeld 吃掉。
                 case KeyEvent.KEYCODE_S:
                     LimeLog.info("[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S) modifierFlags=0x"
                             + Integer.toHexString(modifierFlags));
                     togglePerfOverlay("keyboard");
-                    specialKeyCode = androidKeyCode;
-                    waitingForAllModifiersUp = true;
+                    statsToggleKeyHeld = true;
                     return true;
 
                 case KeyEvent.KEYCODE_Z:
@@ -3152,7 +3201,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Try the keyboard handler if it wasn't handled as a game controller
         if (!handled) {
             // Let this method take duplicate key down events
-            if (handleSpecialKeys(event.getKeyCode(), true)) {
+            if (handleSpecialKeys(event.getKeyCode(), true, event.getMetaState())) {
                 return true;
             }
 
@@ -3231,7 +3280,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Try the keyboard handler if it wasn't handled as a game controller
         if (!handled) {
-            if (handleSpecialKeys(event.getKeyCode(), false)) {
+            if (handleSpecialKeys(event.getKeyCode(), false, event.getMetaState())) {
                 return true;
             }
 

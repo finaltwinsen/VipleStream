@@ -15,6 +15,9 @@ namespace LaunchErrorPolicy {
 enum class Kind {
     Other = 0,
     NeedsVrClient,   // VR_NEEDS_VR_CLIENT：純 VR 遊戲（或 SteamVR Home）不能用平面方式開
+    // §RESUME-STALE（LD-020）：/resume 時 host 已經沒有 app 在跑（Sunshine nvhttp.cpp resume()：503
+    // "No running app to resume"）。client 快取的 currentGameId 過期才會走到，呼叫端改送 /launch
+    NoRunningAppToResume,
 };
 
 // statusMessage：GfeHttpResponseException::getStatusMessage()（UTF-8，可為 nullptr）
@@ -36,6 +39,16 @@ inline Kind classify(int statusCode, const char* statusMessage)
             // host 目前固定回 400；其他狀態碼也照代碼認，代碼才是契約
             (void)statusCode;
             return Kind::NeedsVrClient;
+        }
+    }
+    // §RESUME-STALE：這一則沒有代碼，整句就是契約（上游 Sunshine 也是同一句）；狀態碼一起比對，
+    // 後面只能是結尾或空白
+    static const char kNoRunningApp[] = "No running app to resume";
+    const size_t m = sizeof(kNoRunningApp) - 1;
+    if (statusCode == 503 && std::strncmp(statusMessage, kNoRunningApp, m) == 0) {
+        const char next = statusMessage[m];
+        if (next == '\0' || next == ' ') {
+            return Kind::NoRunningAppToResume;
         }
     }
     return Kind::Other;

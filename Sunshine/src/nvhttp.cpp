@@ -6373,14 +6373,21 @@ namespace nvhttp {
     // Wait for any event
     shutdown_event->view();
 
+    // LD-018：這條執行緒與 confighttp、rtsp 平行收尾，各自記進度才分得出卡在哪一個 join
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: stopping servers"sv;
     https_server.stop();
     http_server.stop();
 
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: joining https"sv;
     ssl.join();
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: joining http"sv;
     tcp.join();
     // §REVIEW-1215 R005：在 HTTPS server 解構之前等所有縮圖 worker 結束，確保 response 的 deleter 不會用到已銷毀的 server
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: reaping workers"sv;
     reap_thumb_workers(true);
     media_xcode::shutdown();  // §MEDIA-XCODE：轉檔執行緒持有的回應物件同理
+    // 這一行之後只剩兩個 server 物件的解構（handler_runner->stop() 會等執行中的處理常式）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: threads joined"sv;
   }
 
   bool erase_all_clients() {

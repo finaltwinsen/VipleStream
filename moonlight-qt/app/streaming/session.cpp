@@ -6580,6 +6580,12 @@ bool Session::startConnectionAsync()
             return false;
         }
     } else {
+        // §RESUME-STALE（LD-020）：動詞照快取的 currentGameId 選，快取可能比 host 舊（例如串流結束送完 /cancel、
+        // 下一次輪詢還沒更新之前又點同一個 app）。這時送出的是 /resume，host 已經沒有 app 在跑，回 503
+        // 「No running app to resume」。使用者要的是串流這個 app，所以改用 /launch 再送一次
+        // （只一次；重試時快取仍是舊值，用旗標指定動詞）。
+        bool resumeSent = false;
+        bool resumeRetriedAsLaunch = false;
     retryVrLaunch:
         try {
             // §REVIEW-1215 R057：這個階段會經過多次網路呼叫，先一次讀鎖內複製下面會用到的 host 快照欄位。
@@ -6765,7 +6771,8 @@ bool Session::startConnectionAsync()
                 }
             }
             // [VIPLE-STARTUP]：/launch（或 /resume）送出與回來的時刻；VR 的回應要等 host 的編排器，這一段就是 host 那邊花的
-            const char* const launchVerb = launchCurrentGameId != 0 ? "resume" : "launch";
+            resumeSent = launchCurrentGameId != 0 && !resumeRetriedAsLaunch;  // §RESUME-STALE
+            const char* const launchVerb = resumeSent ? "resume" : "launch";
             const long long launchT0Ms = startupNowMs();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s request", launchT0Ms, launchVerb);
             StartupSummary::current().mark(StartupSummary::LaunchRequest, launchT0Ms);  // §STARTUP-SUM
@@ -7013,6 +7020,17 @@ bool Session::startConnectionAsync()
             if (m_VrRequested && !m_VrLaunch.force && e.toQString().contains(QStringLiteral(VIPLE_VR_ERR_VRLINK_ACTIVE))) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SESSION] host busy with Steam's own VR streaming; retrying /launch with vrForce=1");
                 m_VrLaunch.force = true;
+                goto retryVrLaunch;
+            }
+            // §RESUME-STALE（LD-020）：送的是 /resume、host 說沒有 app 在跑＝快取的 currentGameId 過期，改送 /launch
+            if (resumeSent && !resumeRetriedAsLaunch &&
+                    LaunchErrorPolicy::classify(e.getStatusCode(), e.getStatusMessage()) ==
+                        LaunchErrorPolicy::Kind::NoRunningAppToResume) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-RESUME] host has no running app (status %d) but the cached state said app %d was running - "
+                            "retrying as /launch",
+                            e.getStatusCode(), m_App.id);
+                resumeRetriedAsLaunch = true;
                 goto retryVrLaunch;
             }
             // §VR-NEEDS-VR-MSG（2026-12-13）：純 VR 遊戲用平面方式開，host 回 400 VR_NEEDS_VR_CLIENT。

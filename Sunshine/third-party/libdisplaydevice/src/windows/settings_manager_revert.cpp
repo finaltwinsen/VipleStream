@@ -8,6 +8,8 @@
 // system includes
 #include <algorithm>
 #include <boost/scope/scope_exit.hpp>
+#include <string>
+#include <vector>
 
 // local includes
 #include "display_device/logging.h"
@@ -20,6 +22,46 @@ namespace display_device {
      * @brief Function that does nothing.
      */
     void noopFn() {
+    }
+
+    /**
+     * VIPLE patch (§K.dd.revert.2，LD-012)：列出拓撲裡目前系統已經列舉不到的裝置。
+     *
+     * 存檔裡的拓撲指到已經拔掉的螢幕時（例：筆電闔蓋後只剩虛擬顯示器），setTopology 一定失敗，
+     * 而且每次還原（啟動、開場、結束）都印兩筆 Error。先比對裝置清單，缺裝置就不呼叫。
+     * 裝置清單取不到（空的）時不下判斷，照原本的流程走。
+     */
+    std::vector<std::string> findMissingDevices(const ActiveTopology &topology, const EnumeratedDeviceList &available_devices) {
+      std::vector<std::string> missing;
+      if (available_devices.empty()) {
+        return missing;
+      }
+
+      for (const auto &group : topology) {
+        for (const auto &device_id : group) {
+          const bool is_available {std::ranges::any_of(available_devices, [&device_id](const auto &dev) {
+            return dev.m_device_id == device_id;
+          })};
+          if (!is_available) {
+            missing.push_back(device_id);
+          }
+        }
+      }
+      return missing;
+    }
+
+    /**
+     * VIPLE patch (§K.dd.revert.2)：把裝置 id 串成一行，給 log 用。
+     */
+    std::string joinDeviceIds(const std::vector<std::string> &device_ids) {
+      std::string joined;
+      for (const auto &device_id : device_ids) {
+        if (!joined.empty()) {
+          joined += ", ";
+        }
+        joined += device_id;
+      }
+      return joined;
     }
   }  // namespace
 
@@ -79,6 +121,19 @@ namespace display_device {
     const bool is_topology_the_same {m_dd_api->isTopologyTheSame(current_topology, cached_state->m_initial.m_topology)};
     const bool need_to_switch_topology {!is_topology_the_same || switched_to_modified_topology};
     system_settings_touched = system_settings_touched || !is_topology_the_same;
+    if (need_to_switch_topology) {
+      // VIPLE patch (§K.dd.revert.2，LD-012)：初始拓撲裡有裝置已經不在系統上時，setTopology 注定失敗。
+      // 不呼叫、只印一行，存檔照留；回傳值跟原本失敗時一樣，上層仍會在裝置清單變動時重試。
+      // 檢查放在 system_settings_touched 指派之後，失敗路徑的 HDR blank 行為跟原本一致。
+      const auto missing_devices {findMissingDevices(cached_state->m_initial.m_topology, m_dd_api->enumAvailableDevices())};
+      if (!missing_devices.empty()) {
+        DD_LOG(warning) << "[VIPLE-DD] revert: saved initial topology " << toJson(cached_state->m_initial.m_topology, JSON_COMPACT)
+                        << " refers to device(s) that are not present now: " << joinDeviceIds(missing_devices)
+                        << " - not switching; the saved state is kept and the revert is retried when the device list changes "
+                           "(reset the display device persistence to discard it)";
+        return RevertResult::SwitchingTopologyFailed;
+      }
+    }
     if (need_to_switch_topology && !m_dd_api->setTopology(cached_state->m_initial.m_topology)) {
       DD_LOG(error) << "Failed to change topology to:\n"
                     << toJson(cached_state->m_initial.m_topology);
@@ -113,6 +168,17 @@ namespace display_device {
 
     const bool is_topology_the_same {m_dd_api->isTopologyTheSame(current_topology, cached_state->m_modified.m_topology)};
     system_settings_touched = !is_topology_the_same;
+    if (!is_topology_the_same) {
+      // VIPLE patch (§K.dd.revert.2，LD-012)：跟初始拓撲同一個檢查，這裡是串流時用的那份拓撲。
+      const auto missing_devices {findMissingDevices(cached_state->m_modified.m_topology, m_dd_api->enumAvailableDevices())};
+      if (!missing_devices.empty()) {
+        DD_LOG(warning) << "[VIPLE-DD] revert: saved modified topology " << toJson(cached_state->m_modified.m_topology, JSON_COMPACT)
+                        << " refers to device(s) that are not present now: " << joinDeviceIds(missing_devices)
+                        << " - not switching; the saved state is kept and the revert is retried when the device list changes "
+                           "(reset the display device persistence to discard it)";
+        return RevertResult::SwitchingTopologyFailed;
+      }
+    }
     if (!is_topology_the_same && !m_dd_api->setTopology(cached_state->m_modified.m_topology)) {
       DD_LOG(error) << "Failed to change topology to:\n"
                     << toJson(cached_state->m_modified.m_topology);

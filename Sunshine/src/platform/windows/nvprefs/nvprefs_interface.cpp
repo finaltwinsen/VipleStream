@@ -83,7 +83,8 @@ namespace nvprefs {
 
     // Check for undo file from previous improper termination
     bool access_denied = false;
-    if (auto undo_file = undo_file_t::open_existing_file(pimpl->undo_file_path, access_denied)) {
+    bool in_use = false;
+    if (auto undo_file = undo_file_t::open_existing_file(pimpl->undo_file_path, access_denied, in_use)) {
       // Try to restore from the undo file
       info_message("Opened undo file from previous improper termination");
       auto undo_data = undo_file->read_undo_data();
@@ -112,6 +113,11 @@ namespace nvprefs {
         error_message("Couldn't delete undo file");
         return false;
       }
+    } else if (in_use) {
+      // §LD-019：檔案被另一個行程開著，不是打不開的殘檔；open_existing_file 已記錄。
+      // 仍回 false（沒有確認過檔案狀態），但不印「previous improper termination」那行 Error。
+      // 三個呼叫點（main.cpp、entry_handler.cpp、misc.cpp）都不看回傳值，行為不變。
+      return false;
     } else if (access_denied) {
       error_message("Couldn't open undo file from previous improper termination, or confirm that there's no such file");
       return false;

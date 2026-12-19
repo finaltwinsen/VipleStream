@@ -712,7 +712,18 @@ NvHTTP::openConnection(QUrl baseUrl,
     if (reply->error() != QNetworkReply::NoError)
     {
         if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << command << "request failed with error:" << reply->error();
+            // §HTTP-ERRSTR（LD-020）：UnknownNetworkError 涵蓋太多種底層錯誤（主機不可達、連線被重設……），
+            // 只有列舉值定不出原因；後面補上 HTTP 狀態與是否已建立加密連線。前半句維持原樣
+            QDebug warn = qWarning();
+            warn << command << "request failed with error:" << reply->error()
+                 << "[VIPLE-HTTP] httpStatus:" << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
+                 << "encrypted:" << reply->attribute(QNetworkRequest::ConnectionEncryptedAttribute).toBool();
+            // Qt 的說明文字在 HTTP 錯誤時會帶完整網址（含 query）。呼叫端用 NVLL_ERROR 就是不要網址進 log
+            // （§REVIEW-1215 R047：媒體庫的資料夾路徑），所以只在本來就會印網址的 NVLL_VERBOSE 才附上；
+            // /launch、/resume 是 NVLL_VERBOSE，金鑰欄位照舊由寫檔端與 LogRedactor 遮掉
+            if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
+                warn << "detail:" << reply->errorString();
+            }
         }
 
         if (reply->error() == QNetworkReply::SslHandshakeFailedError) {

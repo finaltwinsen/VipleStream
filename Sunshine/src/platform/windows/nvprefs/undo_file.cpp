@@ -277,7 +277,8 @@ namespace {
 
 namespace nvprefs {
 
-  std::optional<undo_file_t> undo_file_t::open_existing_file(const std::filesystem::path &file_path, bool &access_denied) {
+  std::optional<undo_file_t> undo_file_t::open_existing_file(const std::filesystem::path &file_path, bool &access_denied, bool &in_use) {
+    in_use = false;
     // §REVIEW-1215 R013：開啟前先確認目錄安全；檔案本身也必須不是連結、只有一個連結數，且擁有者／DACL 可信
     if (!secure_folder(file_path.parent_path(), false)) {
       access_denied = true;
@@ -311,6 +312,16 @@ namespace nvprefs {
     } else {
       auto last_error = GetLastError();
       access_denied = (last_error != ERROR_FILE_NOT_FOUND && last_error != ERROR_PATH_NOT_FOUND);
+      // §LD-019：undo 檔一律以獨占（share mode 0）開啟，改過全域設定的行程整個執行期間都握著它。
+      // 同機另一個 server 行程（包含共用這個路徑的其他 Sunshine 系 server）還在跑時，這裡拿到的是
+      // ERROR_SHARING_VIOLATION，不是打不開的殘檔。分開記錄；其餘錯誤印出錯誤碼，下次看 log 就能分辨。
+      // 不會因此變成「沒有 undo 檔就改全域設定」：create_new_file 用 CREATE_NEW，檔案還在就失敗並回復設定。
+      if (last_error == ERROR_SHARING_VIOLATION) {
+        in_use = true;
+        info_message("[VIPLE-NVPREFS] undo file is open in another process (error 32), not restoring from it now");
+      } else if (access_denied) {
+        error_message("[VIPLE-NVPREFS] couldn't open undo file, CreateFileW error: " + std::to_string(last_error));
+      }
       return std::nullopt;
     }
   }

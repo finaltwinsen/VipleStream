@@ -15,7 +15,9 @@ namespace nvprefs {
 
   class undo_file_t {
   public:
-    static std::optional<undo_file_t> open_existing_file(const std::filesystem::path &file_path, bool &access_denied);
+    // §LD-019：in_use＝檔案存在，但被另一個執行中的行程開著（ERROR_SHARING_VIOLATION）。
+    // 這時 access_denied 仍是 true（無法確認檔案狀態），呼叫端靠 in_use 分辨、不當成「上次異常結束的殘檔打不開」回報。
+    static std::optional<undo_file_t> open_existing_file(const std::filesystem::path &file_path, bool &access_denied, bool &in_use);
 
     static std::optional<undo_file_t> create_new_file(const std::filesystem::path &file_path);
 

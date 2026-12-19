@@ -81,6 +81,14 @@ static void testLaunchErrorPolicy()
     CHECK(classify(400, "Invalid request") == Kind::Other);
     CHECK(classify(400, nullptr) == Kind::Other);
     CHECK(classify(400, "") == Kind::Other);
+    // §RESUME-STALE（LD-020）：/resume 時 host 沒有 app 在跑
+    CHECK(classify(503, "No running app to resume") == Kind::NoRunningAppToResume);
+    CHECK(classify(503, " No running app to resume ") == Kind::NoRunningAppToResume);
+    // 狀態碼不對、別的 503、句子更長：都不算
+    CHECK(classify(400, "No running app to resume") == Kind::Other);
+    CHECK(classify(503, "No running app to resume2") == Kind::Other);
+    CHECK(classify(503, "Server in use by another paired device") == Kind::Other);
+    CHECK(classify(503, "Failed to start the specified application") == Kind::Other);
 }
 
 static void testFrucFpsPolicy()

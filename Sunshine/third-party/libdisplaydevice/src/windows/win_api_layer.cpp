@@ -437,6 +437,13 @@ namespace display_device {
     UINT32 flags = type == QueryType::Active ? QDC_ONLY_ACTIVE_PATHS : QDC_ALL_PATHS;
     flags |= QDC_VIRTUAL_MODE_AWARE;  // supported from W10 onwards
 
+    // §LD-011：GetDisplayConfigBufferSizes 成功但回 0 條路徑時（主機當下沒有任何顯示路徑），
+    // 拿數量 0 去呼叫 QueryDisplayConfig 一定回 ERROR_INVALID_PARAMETER，看起來像 API 壞掉。
+    // 這裡先擋下來，並把兩個數量記進 log，下一份報告就能確認是不是這個原因。
+    bool no_paths {false};
+    UINT32 requested_paths {0};
+    UINT32 requested_modes {0};
+
     do {
       UINT32 path_count {0};
       UINT32 mode_count {0};
@@ -445,6 +452,13 @@ namespace display_device {
       if (result != ERROR_SUCCESS) {
         DD_LOG(error) << getErrorString(result) << " failed to get display paths and modes!";
         return std::nullopt;
+      }
+
+      requested_paths = path_count;
+      requested_modes = mode_count;
+      if (path_count == 0) {
+        no_paths = true;
+        break;
       }
 
       paths.resize(path_count);
@@ -459,21 +473,36 @@ namespace display_device {
       // that the display state changed, so loop on the case of ERROR_INSUFFICIENT_BUFFER.
     } while (result == ERROR_INSUFFICIENT_BUFFER);
 
-    if (result != ERROR_SUCCESS) {
+    if (no_paths || result != ERROR_SUCCESS) {
       // §LOGDROP-1127：顯示狀態壞掉時 client 每 1～2 秒輪詢 /serverinfo，這裡會跟著洗版。
       // 同一原因只印第一次與每 60 秒一行（含被壓掉的次數）；呼叫端另外有 1→5→30 秒的退避。
+      // §LD-011：「沒有路徑」與「查詢失敗」各用一組限流（[0]／[1]），兩種原因交替出現時
+      // 各自最多 60 秒一行，不會互相重設而回到洗版。回傳值照舊是 nullopt，呼叫端行為不變。
+      struct LogGate {
+        std::chrono::steady_clock::time_point last_log {};
+        uint64_t suppressed {0};
+      };
       static std::mutex log_mtx;
-      static std::chrono::steady_clock::time_point last_log {};
-      static uint64_t suppressed = 0;
+      static LogGate gates[2];
+      const char *const query_name = type == QueryType::Active ? "ACTIVE" : "ALL";
       std::lock_guard lk {log_mtx};
+      auto &gate = gates[no_paths ? 0 : 1];
       const auto now = std::chrono::steady_clock::now();
-      if (last_log == std::chrono::steady_clock::time_point {} || now - last_log >= std::chrono::seconds(60)) {
-        DD_LOG(error) << getErrorString(result) << " failed to query display paths and modes!"
-                      << (suppressed ? " (suppressed " + std::to_string(suppressed) + " repeats)" : "");
-        last_log = now;
-        suppressed = 0;
+      if (gate.last_log == std::chrono::steady_clock::time_point {} || now - gate.last_log >= std::chrono::seconds(60)) {
+        const std::string repeats {gate.suppressed ? " (suppressed " + std::to_string(gate.suppressed) + " repeats)" : ""};
+        if (no_paths) {
+          // 沒有螢幕不是 API 錯誤：用 warning，文字也和真正的查詢失敗分開。
+          DD_LOG(warning) << "[VIPLE-RES] Windows reports no display paths (query=" << query_name
+                          << " paths=0 modes=" << requested_modes << "); no display is connected or powered on" << repeats;
+        } else {
+          DD_LOG(error) << getErrorString(result) << " failed to query display paths and modes!"
+                        << " [VIPLE-RES] query=" << query_name << " paths=" << requested_paths
+                        << " modes=" << requested_modes << repeats;
+        }
+        gate.last_log = now;
+        gate.suppressed = 0;
       } else {
-        ++suppressed;
+        ++gate.suppressed;
       }
       return std::nullopt;
     }
