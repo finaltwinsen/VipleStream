@@ -187,6 +187,9 @@ build_android.cmd
 `VipleStream-Android-X.Y.Z-debug.apk`（package `com.piinsta.debug`、LC_DEBUG 開著），
 不會蓋掉 release 的檔名。兩個 package 是不同的 app，可以同時安裝，配對資料各自獨立。
 
+**單元測試**：`build_android.cmd --unit-test` 跑 `app/src/test` 的 JVM 單元測試（不產 APK、不需要簽章設定），
+報告在 `moonlight-android\app\build\reports\tests`。和建置一樣走這支腳本，不要直接叫 `gradlew`。
+
 **release 簽章設定**：`moonlight-android\keystore.properties`（gitignored，每台建置機自備）：
 ```properties
 storeFile=<keystore 絕對路徑，放在 repo 外>

@@ -144,17 +144,19 @@
   改成收到 503「No running app to resume」就自動改送 `/launch` 一次（`[VIPLE-RESUME] … retrying as /launch`）。單元測試 37 項通過。
   另一種模式（`/launch` 立刻 UnknownNetworkError）定不出原因，錯誤行加了 `[VIPLE-HTTP] httpStatus／encrypted／detail`。12-19：開發機 2.1.35 client 對 host 正常啟動不受影響；**新分支沒重現到**——命令列的 `stream` 每次都先重新查主機狀態、client 又只能開一個，製造不出快取過期，要從介面操作（結束後 3 秒內再點同一個 app）才會遇到。
   2.1.36 補上另外三條路徑：Qt 經 relay（最容易遇到：只能走 relay 時 12 秒才問一次主機狀態，而且 2.1.35 的直連修正改送 `/launch` 失敗掉到 relay 時又會照快取送 `/resume`）、Android 直連、Android 經 relay。
-  Android 判斷函式寫了單元測試但建置腳本不跑它，**還沒執行過**；**三條都沒有實機重現**（relay 要在主機只能經 relay 連到的網路下測）。
+  Android 單元測試 12-19 跑過（`build_android.cmd --unit-test`，137 項全過，含這次的 17 項）；**三條都沒有實機重現**（relay 要在主機只能經 relay 連到的網路下測）。
   回歸（12-19，2.1.36）：開發機 client 對 host 與 CachyOS、Pixel 5 對 host 的正常啟動都沒壞。
 - **LD-019 nvprefs「打不開上次異常結束留下的 undo 檔」** — 程式把「檔案被別的行程開著」也當成打不開並印 Error，而且不印錯誤碼。
   改成被開著只記 Info（`[VIPLE-NVPREFS] undo file is open in another process`），其他錯誤多印 CreateFileW 錯誤碼。現場那次的錯誤碼未知。已驗（12-19，host 2.1.35）：服務執行中另跑 `--restore-nvprefs-undo`，印的是新的 Info 行、沒有 Error。
 - **LD-011 查詢顯示路徑失敗（ERROR_INVALID_PARAMETER）** — 系統當下沒有任何顯示路徑時仍用數量 0 去查，Windows 固定回這個錯誤（開發機實測）。
   0 條路徑改印 warning（`[VIPLE-RES] Windows reports no display paths`），其他失敗多印 `paths=N modes=M`。只是分類＋診斷。12-19 第二輪查過：**VipleStream 的 VR 開場與收場沒有任何一步會動螢幕**（VR 不套用顯示設定、SteamVR driver 不向 Windows 宣告螢幕、開場只寫 SteamVR 的三個設定值）；
   那台是實體電視，螢幕可能在開場前後就不見（開場取不到預設音訊端點等三個跡象），原因仍未定。2.1.36 起 VR 場次在開場前、進串流前、之後每 10 秒讀一次啟用中的顯示路徑數，
-  有變才印 `[VIPLE-RES] vr session: active display paths A -> B phase=… idleS=…`。已驗（12-19，host 2.1.36，開發機模擬頭盔 60 秒）：開場印一行 `-1 -> 1 phase=precheck … idleS=2686`，之後數量不變沒有再印；路徑數變動的那一支在虛擬螢幕的主機上測不到。另一個發現：平面擷取會要求螢幕保持開啟、VR 擷取沒有——要不要讓 VR 場次也保持螢幕亮著是取捨（整場 VR 螢幕都亮），**等使用者決定**。
+  有變才印 `[VIPLE-RES] vr session: active display paths A -> B phase=… idleS=…`。已驗（12-19，host 2.1.36，開發機模擬頭盔 60 秒）：開場印一行 `-1 -> 1 phase=precheck … idleS=2686`，之後數量不變沒有再印；路徑數變動的那一支在虛擬螢幕的主機上測不到。
+  開場前那一次取樣所有 VR 場次都有；之後每 10 秒的取樣只在 SteamVR 路徑，**雙顯卡（Windows runtime）路徑還沒加**。另一個發現：平面擷取會要求螢幕保持開啟、VR 擷取沒有——要不要讓 VR 場次也保持螢幕亮著是取捨（整場 VR 螢幕都亮），**等使用者決定**。
 - **LD-012 顯示拓撲還原失敗** — 存檔的拓撲指到已經不在的螢幕，每次還原（啟動、開場、結束）都失敗並印兩筆 Error。改成先比對裝置清單、缺裝置就不呼叫，印一行
   `[VIPLE-DD] revert: saved initial|modified topology … not present now`。**存檔殘留本身沒解**：裝置永久消失時何時放棄存檔會改變「螢幕回來後要不要還原」，待決定。
   同一筆裡另一件（1280x720 套不上 VDD）可能已被 2.0.434 的解析度對齊修掉，未證實：目前 main 在有指定裝置、裝置已啟用、列舉得到模式時會先對齊到模式表（那一場符合），但沒指定裝置、裝置還沒啟用、模式表空、模式在表裡仍被拒這四種仍會原樣送出或失敗。
+  開發機正式 server 換 2.1.36 後看過 log：這台沒有殘留的顯示存檔，A 的新分支在自己的機器上碰不到。
   2.1.36 起套用顯示模式失敗時印 `[VIPLE-RES] dd mode apply failed …`（要求的解析度與更新率在不在表裡、最接近的 4 個）；單元測試 19 項通過。
 - **LD-018 關閉時 10 秒沒結束被強制終止** — 定位不到單一原因，範圍縮到 VR 服務收尾與三個 join（nvhttp／confighttp／rtsp）。
   收尾每一步加 `[VIPLE-SHUTDOWN] step=…`，強制結束時印 `forced: main thread stuck at step=…`。只有診斷，沒有改收尾行為。已驗（12-19，host 2.1.35）：重啟服務時處理常式四行、三個模組的 join 行、main 的九個步驟依序都有，整段 0.4 秒。CachyOS（SIGTERM）也驗過：七個步驟齊全、0.2 秒結束；啟動途中被停的那種只有處理常式四行（走的是啟動中斷的提早返回，正常）。
