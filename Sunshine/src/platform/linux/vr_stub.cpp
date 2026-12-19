@@ -16,6 +16,11 @@
  */
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_platform.h"
+
+// standard includes
+#include <atomic>
+#include <cstdint>
+
 #if defined(__linux__)
   #include "src/config.h"
   #include "src/platform/common.h"
@@ -434,12 +439,18 @@ namespace vr::bridge {
   }
 #endif
 
-  // §VR-FENCE-LATE：沒有 VR 擷取，擷取健康恆為預設值（overload == false）
-  void set_capture_health(const capture::snapshot_t &) {
+  // §VR-RUNTIME-HEALTH：Linux 的 VR 擷取（display_linux_vr.cpp）會發布，stream.cpp 從別的執行緒讀，所以要真的存（同 Windows 的
+  // vr_bridge_win.cpp：一個 atomic 交換整份快照）。macOS 沒有人發布，恆為預設值
+  namespace {
+    std::atomic<uint64_t> g_capture_health {0};
+  }
+
+  void set_capture_health(const capture::snapshot_t &snapshot) {
+    g_capture_health.store(capture::pack(snapshot), std::memory_order_relaxed);
   }
 
   capture::snapshot_t capture_health() {
-    return {};
+    return capture::unpack(g_capture_health.load(std::memory_order_relaxed));
   }
 
   pipe_sd_report_t check_pipe_security(bool) {

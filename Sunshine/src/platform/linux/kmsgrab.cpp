@@ -34,6 +34,8 @@
 #include <xf86drmMode.h>
 
 // local includes
+#include "capture_heal_policy.h"
+#include "capture_import_diag.h"
 #include "cuda.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
@@ -1023,7 +1025,7 @@ namespace platf {
 
             this->card = std::move(card);
             probe_card_node = filestring;  // §PROBE-CACHE-2D：擷取的畫面在這個節點（"card1"），探測快取的身分用
-            platf::flat_mv_hint::note_capture_fd(this->card.fd.el);  // §FLAT-MV-GPU-ALIGN：擷取的 dmabuf 是這張卡匯出的
+            capture_rdev = platf::flat_mv_hint::note_capture_fd(this->card.fd.el);  // §FLAT-MV-GPU-ALIGN：擷取的 dmabuf 是這張卡匯出的
             goto break_loop;
           }
         }
@@ -1082,14 +1084,7 @@ namespace platf {
       // §PROBE-CACHE-2D：Linux 的卡身分（組成與失效規則見 probe_identity.h）。2.1.46 以前這裡沒有覆寫，
       // 基底類別回空字串，探測結果永遠存不進快取，每次 /launch 都完整探測。只讀 sysfs，不開裝置、不需要權限。
       std::string probe_adapter_identity() override {
-        const auto r = platf::probe_identity::for_capture("kms"sv, (int) mem_type, probe_card_node);
-        if (r.id.empty()) {
-          BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity unavailable ("sv << r.why
-                          << "); this probe result will not be cached"sv;
-        } else {
-          BOOST_LOG(debug) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity: "sv << r.id;
-        }
-        return r.id;
+        return platf::probe_identity::report(platf::probe_identity::for_capture("kms"sv, (int) mem_type, probe_card_node));
       }
 
       bool is_hdr() {
@@ -1485,12 +1480,31 @@ namespace platf {
 
       card_t card;
       std::string probe_card_node;  ///< §PROBE-CACHE-2D：init() 選中的 /dev/dri 節點名稱（"card1"）；沒選到是空的
+      std::uint64_t capture_rdev = platf::flat_mv_hint::k_none;  ///< §FLAT-MV-HINT-SESSION：init() 選中的那張卡的 DRM 節點
+
+      /// §FLAT-MV-HINT-SESSION：把擷取所在的卡記在編碼裝置上。同一個 display 之後重建的編碼裝置都拿到同一個值
+      std::unique_ptr<avcodec_encode_device_t> bind_capture_gpu(std::unique_ptr<avcodec_encode_device_t> device) const {
+        if (device) {
+          device->capture_drm_rdev = capture_rdev;
+        }
+        return device;
+      }
     };
+
+    /// §CAP-HEAL：這個編碼器與這一場的格式能不能改用讀回記憶體的擷取
+    bool copy_supported(mem_type_e mem_type, const ::video::config_t &config) {
+      const auto enc = mem_type == mem_type_e::cuda  ? cap_heal::encoder_e::cuda :
+                       mem_type == mem_type_e::vaapi ? cap_heal::encoder_e::vaapi :
+                                                       cap_heal::encoder_e::other;
+      return cap_heal::copy_supported(enc, config.dynamicRange != 0, config.chromaSamplingType != 0);
+    }
 
     class display_ram_t: public display_t {
     public:
-      display_ram_t(mem_type_e mem_type):
-          display_t(mem_type) {
+      /// healing：§CAP-HEAL 這一場因為編碼器匯入不了畫面才改用這一種（平常不是）
+      display_ram_t(mem_type_e mem_type, bool healing = false):
+          display_t(mem_type),
+          healing {healing} {
       }
 
       int init(const std::string &display_name, const ::video::config_t &config) {
@@ -1572,17 +1586,17 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          return va::make_avcodec_encode_device(width, height, false);
+          return bind_capture_gpu(va::make_avcodec_encode_device(width, height, false));
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return cuda::make_avcodec_encode_device(width, height, false);
+          return bind_capture_gpu(cuda::make_avcodec_encode_device(width, height, false));
         }
 #endif
 
-        return std::make_unique<avcodec_encode_device_t>();
+        return bind_capture_gpu(std::make_unique<avcodec_encode_device_t>());
       }
 
       void blend_cursor(img_t &img) {
@@ -1655,6 +1669,11 @@ namespace platf {
         auto rgb_opt = egl::import_source(display.get(), sd);
 
         if (!rgb_opt) {
+          if (healing && cap_heal::with_state([](auto &s) {
+                return s.copy_failed();
+              })) {
+            BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] the capture side could not import the frame either; going back to the regular capture, no more rebuilds in this session"sv;
+          }
           return capture_e::error;
         }
 
@@ -1676,6 +1695,15 @@ namespace platf {
         gl::ctx.GetTextureSubImage(rgb->tex[0], 0, img_offset_x, img_offset_y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, img_out->height * img_out->row_pitch, img_out->data);
 
         img_out->frame_timestamp = frame_timestamp;
+
+        if (healing) {
+          import_diag::note_ok();  // 有畫面：虛擬螢幕的退回不可以因為「一張都沒有」提早結束
+          if (cap_heal::with_state([](auto &s) {
+                return s.copy_good();
+              })) {
+            BOOST_LOG(info) << "[VIPLE-CAP-IMPORT] the capture now reads frames back through system memory (step=cpu-copy)"sv;
+          }
+        }
 
         if (cursor && captured_cursor.visible) {
           blend_cursor(*img_out);
@@ -1702,6 +1730,7 @@ namespace platf {
       gbm::gbm_t gbm;
       egl::display_t display;
       egl::ctx_t ctx;
+      const bool healing;
     };
 
     class display_vram_t: public display_t {
@@ -1714,19 +1743,19 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
           // §REVIEW-1215 SV-R007：交給 VAAPI 的那一份 fd 也加 CLOEXEC（同上面的 render_fd）。
-          return va::make_avcodec_encode_device(width, height, fcntl(card.render_fd.el, F_DUPFD_CLOEXEC, 0), img_offset_x, img_offset_y, true);
+          return bind_capture_gpu(va::make_avcodec_encode_device(width, height, fcntl(card.render_fd.el, F_DUPFD_CLOEXEC, 0), img_offset_x, img_offset_y, true));
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_VULKAN
         if (mem_type == mem_type_e::vulkan) {
-          return vk::make_avcodec_encode_device_vram(width, height, img_offset_x, img_offset_y);
+          return bind_capture_gpu(vk::make_avcodec_encode_device_vram(width, height, img_offset_x, img_offset_y));
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return cuda::make_avcodec_gl_encode_device(width, height, img_offset_x, img_offset_y, platf::flat_mv_hint::rdev_of_fd(card.fd.el));
+          return bind_capture_gpu(cuda::make_avcodec_gl_encode_device(width, height, img_offset_x, img_offset_y, capture_rdev));
         }
 #endif
 
@@ -1756,6 +1785,11 @@ namespace platf {
 
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
         auto next_frame = std::chrono::steady_clock::now();
+        if (stream_capture) {
+          cap_heal::with_state([](auto &s) {
+            s.attach(import_diag::ok_count(), import_diag::fail_count());
+          });
+        }
 
         sleep_overshoot_logger.reset();
 
@@ -1771,6 +1805,10 @@ namespace platf {
           next_frame += delay;
           if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
             next_frame = now + delay;
+          }
+
+          if (needs_rebuild()) {
+            return capture_e::reinit;
           }
 
           std::shared_ptr<platf::img_t> img_out;
@@ -1797,6 +1835,30 @@ namespace platf {
         }
 
         return capture_e::ok;
+      }
+
+      /// §CAP-HEAL：編碼器連續匯入不了這裡給的畫面時，要不要重建擷取（規則與上限見 capture_heal_policy.h）
+      bool needs_rebuild() {
+        if (!stream_capture) {
+          return false;
+        }
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto d = cap_heal::with_state([&](auto &s) {
+          return s.poll(now_ms, import_diag::ok_count(), import_diag::fail_count(), copy_available);
+        });
+        if (d.recovered) {
+          BOOST_LOG(info) << "[VIPLE-CAP-IMPORT] recovered: the encoder imports frames again after the capture was rebuilt"sv;
+        }
+        if (d.exhausted) {
+          BOOST_LOG(error) << "[VIPLE-CAP-IMPORT] still no importable frame after "sv << cap_heal::k_max_rebuilds
+                           << " capture rebuilds; not rebuilding the capture again"sv;
+        }
+        if (d.step == cap_heal::step_e::none) {
+          return false;
+        }
+        BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] "sv << d.streak << " frames in a row could not be imported by the encoder; rebuilding the capture (step="sv
+                           << cap_heal::step_name(d.step) << ", rebuild "sv << d.rebuild << " of "sv << cap_heal::k_max_rebuilds << ')';
+        return true;
       }
 
       capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds /* timeout */, bool cursor) {
@@ -1850,6 +1912,8 @@ namespace platf {
         if (display_t::init(display_name, config)) {
           return -1;
         }
+        stream_capture = config.streamCapture;
+        copy_available = copy_supported(mem_type, config);
 
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi && !va::validate(card.render_fd.el)) {
@@ -1869,11 +1933,28 @@ namespace platf {
       }
 
       std::uint64_t sequence {};
+      bool stream_capture = false;  ///< §CAP-HEAL：真的串流場次（不是編碼器探測）
+      bool copy_available = false;  ///< §CAP-HEAL：這個編碼器與格式收得下讀回記憶體的畫面
     };
 
   }  // namespace kms
 
   std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
+    if (config.streamCapture && kms::copy_supported(hwdevice_type, config) && cap_heal::with_state([](const auto &s) {
+          return s.copy_mode();
+        })) {
+      // §CAP-HEAL：這一場的編碼器匯入不了擷取的畫面，改由擷取端讀回記憶體。建不起來就照原本的順序
+      auto disp = std::make_shared<kms::display_ram_t>(hwdevice_type, true);
+      if (!disp->init(display_name, config)) {
+        return disp;
+      }
+      if (cap_heal::with_state([](auto &s) {
+            return s.copy_failed();
+          })) {
+        BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] could not set up the system memory capture; going back to the regular capture, no more rebuilds in this session"sv;
+      }
+    }
+
     if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
       auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
 

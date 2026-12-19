@@ -18,18 +18,32 @@
  *   看不出「當時少探到 HEVC／AV1」，降級的結果會被凍住。
  *
  * Linux（2026-12-19）：platf::needs_encoder_reenumeration() 恆回 true，每次 /launch 都會走到這份快取；卡的身分由
- * platform/linux/probe_identity.h 組（Linux 的編碼裝置不由擷取的 display 決定，所以把整組顯示卡與驅動版本都放進去）。
+ * platform/linux/probe_identity.h 組。
+ * Linux（2026-12-20）：同一台主機會輪流用兩種擷取來源——KMS 與 KWin 虛擬螢幕（斷線後幾秒內還在，這時進來的探測會接上它），
+ * 身分與 HDR 狀態都不同。只留一筆的話兩邊互相把對方清掉，所以改成每個來源各留一筆（entries_t）；
+ * 沿用的規則不變：身分與 HDR 完全相同才用，用之前一定再真的編一張。
  *
  * 這個標頭不含平台標頭，單元測試在 tests/unit/test_video_probe_cache_2d.cpp。
  */
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace video::probe_cache_2d {
+
+  /// 最多留幾筆。Linux 一台主機會輪流用幾種擷取來源（見檔頭）；Windows 維持原本的一筆。
+#ifdef _WIN32
+  inline constexpr std::size_t k_max_entries = 1;
+#else
+  inline constexpr std::size_t k_max_entries = 4;
+#endif
 
   /// 系統開機多久之後的啟動探測才可以種快取（開機初期驅動與顯示器列舉可能還在跑）
   inline constexpr int64_t k_min_uptime_for_startup_seed_s = 300;
@@ -37,7 +51,7 @@ namespace video::probe_cache_2d {
   /// 快取鍵：完整探測時記下、命中前比對。不含解析度與更新率（探測結果與它們無關）。
   struct key_t {
     std::string adapter;  ///< 擷取輸出所在的卡（display 給的）。Windows：LUID＋vendor:device:subsys:rev＋UMD 驅動版本；
-                          ///< Linux（KMS）：擷取卡的 PCI 位址＋全部顯示卡的型號與核心驅動版本（platform/linux/probe_identity.h）
+                          ///< Linux：擷取後端、擷取卡（KMS）＋全部顯示卡的型號與核心驅動版本（platform/linux/probe_identity.h）
     bool hdr = false;  ///< 探測當下那個輸出是不是 HDR
     std::string encoder;  ///< config::video.encoder
     int hevc_mode = 0;  ///< config::video.hevc_mode
@@ -55,6 +69,7 @@ namespace video::probe_cache_2d {
     adapter_unknown,  ///< 這次的 display 說不出自己在哪張卡
     adapter_changed,  ///< 這次的輸出在另一張卡，或驅動版本變了
     hdr_changed,  ///< 輸出的 HDR 狀態和探測時不同
+    no_match,  ///< 有存過別的擷取來源，但沒有這一種（只有可以留好幾筆時才會出現）
   };
 
   inline std::string_view verdict_name(verdict_e v) {
@@ -71,6 +86,8 @@ namespace video::probe_cache_2d {
         return "capture output is on another adapter or the driver changed";
       case verdict_e::hdr_changed:
         return "output HDR state changed";
+      case verdict_e::no_match:
+        return "not cached for this capture source";
     }
     return "?";
   }
@@ -110,6 +127,83 @@ namespace video::probe_cache_2d {
     }
     return verdict_e::hit;
   }
+
+  /// 兩把鍵的編碼相關設定相同（adapter／hdr 不看）
+  inline bool same_config(const key_t &a, const key_t &b) {
+    return check_config(a, b) == verdict_e::hit;
+  }
+
+  /**
+   * @brief 沒有命中時，已經存著的要不要清掉。
+   * 設定改了：全部作廢。只是這次的 display 不同（卡、HDR）或說不出身分：可以留好幾筆時，別的來源那幾筆仍然有效、留著；
+   * 只留一筆時照原本的規則清掉。
+   */
+  inline bool miss_drops_cache(verdict_e v, std::size_t max_entries) {
+    switch (v) {
+      case verdict_e::hit:
+      case verdict_e::no_entry:
+        return false;
+      case verdict_e::adapter_unknown:
+      case verdict_e::adapter_changed:
+      case verdict_e::hdr_changed:
+      case verdict_e::no_match:
+        return max_entries <= 1;
+      case verdict_e::config_changed:
+        break;
+    }
+    return true;
+  }
+
+  /**
+   * @brief 每個擷取來源（adapter＋hdr）一筆，最近用過的在最前面。T 要有 key 成員（key_t）。呼叫端自己上鎖。
+   * 裡面的每一筆設定都相同：存進新設定的一筆時，舊設定的全部丟掉。
+   */
+  template<class T>
+  class entries_t {
+  public:
+    const T *front() const {
+      return v_.empty() ? nullptr : &v_.front();
+    }
+
+    const T *find(const key_t &key) const {
+      const auto it = std::find_if(v_.begin(), v_.end(), [&](const T &e) {
+        return e.key == key;
+      });
+      return it == v_.end() ? nullptr : &*it;
+    }
+
+    /// 命中之後移到最前面（下一次先拿它試，也最晚被擠掉）
+    void touch(const key_t &key) {
+      const auto it = std::find_if(v_.begin(), v_.end(), [&](const T &e) {
+        return e.key == key;
+      });
+      if (it != v_.end()) {
+        std::rotate(v_.begin(), it, it + 1);
+      }
+    }
+
+    /// 存一筆：取代同一把鍵的舊資料、丟掉設定不同的，超過上限丟最久沒用的
+    void put(T entry, std::size_t max_entries) {
+      std::erase_if(v_, [&](const T &e) {
+        return e.key == entry.key || !same_config(e.key, entry.key);
+      });
+      v_.insert(v_.begin(), std::move(entry));
+      if (v_.size() > std::max<std::size_t>(max_entries, 1)) {
+        v_.resize(std::max<std::size_t>(max_entries, 1));
+      }
+    }
+
+    void clear() {
+      v_.clear();
+    }
+
+    std::size_t size() const {
+      return v_.size();
+    }
+
+  private:
+    std::vector<T> v_;
+  };
 
   /**
    * @brief 完整探測的結果能不能存

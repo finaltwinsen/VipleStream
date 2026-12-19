@@ -7,6 +7,8 @@
 
 // local includes
 #include "cuda.h"
+#include "misc.h"
+#include "probe_identity.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -295,6 +297,11 @@ namespace wl {
       return img;
     }
 
+    // §PROBE-CACHE-2D：同 wlr_vram_t，但畫面先讀回記憶體再交給編碼裝置
+    std::string probe_adapter_identity() override {
+      return platf::probe_identity::report(platf::probe_identity::for_backend("wlr"sv, (int) mem_type, "mem"sv));
+    }
+
     egl::display_t egl_display;
     egl::ctx_t ctx;
   };
@@ -413,6 +420,11 @@ namespace wl {
     int dummy_img(platf::img_t *img) override {
       // Empty images are recognized as dummies by the zero sequence number
       return 0;
+    }
+
+    // §PROBE-CACHE-2D：wlr-export-dmabuf 說不出畫面在哪張卡，只用整組顯示卡當鍵
+    std::string probe_adapter_identity() override {
+      return platf::probe_identity::report(platf::probe_identity::for_backend("wlr"sv, (int) mem_type, "dmabuf"sv));
     }
 
     std::uint64_t sequence {};

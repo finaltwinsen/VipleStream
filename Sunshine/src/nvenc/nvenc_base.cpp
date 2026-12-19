@@ -510,24 +510,12 @@ namespace nvenc {
 
     enc_config.rcParams.enableAQ = config.adaptive_quantization;
 
-    // §VR-FOVEA-QP（2026-11-11）：分塊的 VR 串流，上半張（兩眼的全視野那一塊）QP 加 vrPeriphQpDelta。
-    // 用 NVENC 的 QP 差分圖：每個編碼區塊一個值，疊在位元率控制選的 QP 上，所以 CBR 照常運作，省下的位元自然流到
-    // 注視點那塊。區塊大小依 codec（H.264 巨集區塊 16、HEVC CTB 32、AV1 superblock 64）。
-    qp_delta_map.clear();
-    encoder_params.qp_map_avg_x100 = 0;
-    if (client_config.vrPeriphQpDelta > 0 && client_config.vrPeriphRows > 0) {
-      const uint32_t blk = client_config.videoFormat == 0 ? 16u : (client_config.videoFormat == 1 ? 32u : 64u);
-      const uint32_t bw = (encoder_params.width + blk - 1) / blk;
-      const uint32_t bh = (encoder_params.height + blk - 1) / blk;
-      // 只有整個區塊都落在上半張的列才加；交界不在區塊邊界時，跨界那一列留給注視點那塊的品質
-      const uint32_t periph_rows = (std::min) (bh, (uint32_t) client_config.vrPeriphRows / blk);
-      const int8_t delta = (int8_t) std::clamp(client_config.vrPeriphQpDelta, 0, 30);
-      qp_delta_map.assign((size_t) bw * bh, 0);
-      std::fill_n(qp_delta_map.begin(), (size_t) bw * periph_rows, delta);
-      encoder_params.qp_map_avg_x100 = bh > 0 ? (int) (100u * (uint32_t) delta * periph_rows / bh) : 0;
+    // §VR-FOVEA-QP（2026-11-11）：分塊的 VR 串流，上半張（兩眼的全視野那一塊）QP 加 vrPeriphQpDelta（nvenc_periph_qp.h）
+    periph_qp = make_periph_qp_map(encoder_params.width, encoder_params.height, client_config.videoFormat, client_config.vrPeriphQpDelta, client_config.vrPeriphRows);
+    if (periph_qp.enabled()) {
       enc_config.rcParams.qpMapMode = NV_ENC_QP_MAP_DELTA;
-      BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << (int) delta << " rows=" << periph_rows << '/' << bh
-                      << " block=" << blk << " map=" << bw << 'x' << bh << " avgShift=" << encoder_params.qp_map_avg_x100 / 100.0;
+      BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << periph_qp.delta << " rows=" << periph_qp.periph_rows << '/' << periph_qp.blocks_h
+                      << " block=" << periph_qp.block << " map=" << periph_qp.blocks_w << 'x' << periph_qp.blocks_h << " avgShift=" << periph_qp.avg_x100 / 100.0;
     }
     // §VR-AV1-CBR：AV1 實測 CBR 比要求多送約 9%。average 乘 1000/1090，VBV 用縮放後的 average（§VR-AV1-IDR-QUALITY 起 2 幀，原本 1 幀）、不加設定檔的 +20%。HEVC 維持原式。
     // §REVIEW-1203 #45：校準只在 VR 的 ABR 做過，只套用在 VR 場次；2D 的 AV1 維持原本的碼率與 VBV（含 vbv_percentage_increase）。
@@ -999,9 +987,9 @@ namespace nvenc {
     });
 
     NV_ENC_PIC_PARAMS pic_params = {min_struct_version(NV_ENC_PIC_PARAMS_VER, sdk12_ver::pic_params, 4, 6)};
-    if (!qp_delta_map.empty()) {  // §VR-FOVEA-QP
-      pic_params.qpDeltaMap = qp_delta_map.data();
-      pic_params.qpDeltaMapSize = (uint32_t) qp_delta_map.size();
+    if (periph_qp.enabled()) {  // §VR-FOVEA-QP
+      pic_params.qpDeltaMap = periph_qp.map.data();
+      pic_params.qpDeltaMapSize = (uint32_t) periph_qp.map.size();
     }
     pic_params.inputWidth = encoder_params.width;
     pic_params.inputHeight = encoder_params.height;
@@ -1103,7 +1091,7 @@ namespace nvenc {
 
     // §ABR-ADAPT：畫質飽和判斷用的平均 QP（NVENC 每幀都有，不另外花成本）
     // §VR-FOVEA-QP：周邊那塊刻意加粗的量不算畫質變差——扣掉差分圖的平均值，ABR 看到的才是注視點那塊的 QP 水準
-    abr_signals::note_frame_qp(static_cast<int>(lock_bitstream.frameAvgQP) - (encoder_params.qp_map_avg_x100 + 50) / 100,
+    abr_signals::note_frame_qp(periph_qp.gate_qp(static_cast<int>(lock_bitstream.frameAvgQP)),
                                lock_bitstream.pictureType == NV_ENC_PIC_TYPE_IDR);
 
     nvenc_encoded_frame encoded_frame {

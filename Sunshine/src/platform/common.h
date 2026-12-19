@@ -482,6 +482,10 @@ namespace platf {
     int flat_mv_origin_y = 0;
     int flat_mv_region_w = 0;
     int flat_mv_region_h = 0;
+    /// §FLAT-MV-HINT-SESSION Linux：這個編碼裝置吃的擷取畫面、以及它自己，各在哪個 DRM 節點（st_rdev 原值；0＝不知道）。
+    /// 由擷取端與編碼裝置在建立時寫入，之後不變；向量選卡與匯入失敗的 log 只看這裡，不看行程共用的值。其他平台維持 0。
+    std::uint64_t capture_drm_rdev = 0;
+    std::uint64_t encoder_drm_rdev = 0;
 
     /// §VR-FRUC-SRV：0＝停用、1＝啟用（僅無遊戲 MV 時計算）、2＝強制覆寫遊戲 MV
     int vr_mv_mode = 0;
@@ -643,8 +647,7 @@ namespace platf {
 
     // §PROBE-CACHE-2D：這個 display 建在哪一張卡（Windows：LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。
     // 2D 編碼器探測的快取用它確認「這次擷取的輸出和探測時是同一張卡、同一版驅動」。空字串＝說不出來（不快取）。
-    // Linux：目前只有 KMS 擷取覆寫（擷取卡＋全部顯示卡與核心驅動版本，見 platform/linux/probe_identity.h）；
-    // Wayland／X11／portal／NvFBC／KWin 虛擬螢幕還沒有，維持不快取。
+    // Linux：擷取後端＋擷取卡（KMS 才知道）＋全部顯示卡與核心驅動版本，見 platform/linux/probe_identity.h。
     virtual std::string probe_adapter_identity() {
       return {};
     }

@@ -1879,7 +1879,7 @@ namespace config {
     vr_opt::bool_strict_f(vars, "vr_multilink_hotadd", vr.multilink_hotadd);
     // §VR-FENCE-LATE：擷取端「fence 晚到照收」的開關與等待上限。範圍直接用 vr_capture_health.h 的常數（在這個
     // namespace 裡 `vr` 是設定變數，所以要寫 `::vr::`）；config.h 的預設值是寫死的數字，由下面的 static_assert 對住。
-    // 兩個平台都認得這兩個 key（Linux 沒有 PCVR 擷取，設了沒有作用，但不會被當成不認得的選項）
+    // 兩個平台都認得這兩個 key（Linux 的擷取只用 vr_capture_late 當過載旗標的開關，等待上限沒有作用）
     static_assert(::vr::capture::k_max_wait_ms_default == 100, "keep the default of vr_t::capture_late_max_ms (config.h) and the docs in sync");
     vr_opt::bool_strict_f(vars, "vr_capture_late", vr.capture_late);
     vr_opt::int_strict_f(vars, "vr_capture_late_max_ms", vr.capture_late_max_ms, ::vr::capture::k_max_wait_ms_min, ::vr::capture::k_max_wait_ms_max, false);

@@ -222,9 +222,20 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 
 主機是一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。這一節先記 portal 那一場：測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。同日稍晚使用者跑完一次性設定，system unit 帶著 `CAP_SYS_ADMIN`，擷取改走 KMS，數字在 §6.8.1。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
 
+> **`pipe=` 的意思在 2.1.47 改過，本節（§6.8、§6.8.1）的量測都是舊版。** 這個欄位只有 Linux 的 `server 10s` 有（Windows 沒有）。
+>
+> | 版本 | 欄位 | 意思 |
+> |---|---|---|
+> | 2.1.46 以前 | `pipe=overlap` | `take()` 的時候這一張的 GPU 工作已經送出；只看 10 秒窗裡的最後一張。**不代表**向量是在編碼期間取的 |
+> | 2.1.46 以前 | `pipe=sync` | 沒有已送出的 GPU 工作；2.1.47 起這個值不再出現 |
+> | 2.1.47 起 | `pipe=overlap｜after-encode｜mixed｜none` | 這 10 秒的向量是什麼時候取的：都在硬體編碼期間先取好／都在編碼完成後才取（Linux 的 FFmpeg 編碼一律是這個）／兩種都有／沒有取 |
+> | 2.1.47 起 | `gpu_pending=` | 取的時候 GPU 工作已經送出的張數，等於舊 `pipe=overlap` 的意思，但逐張累計 |
+>
+> 所以同一條路徑現在重跑，印的會是 `pipe=after-encode gpu_pending=<張數>`，不是變慢了。和新版 log 比較時拿 `gpu_pending=` 對舊的 `pipe=overlap`。
+
 Client 是開發機 `VipleStream.exe` 2.0.393，`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。實測協商成 **1920×1080 HEVC @ 30 fps**（`--fps 60` 被當成 2× 補幀，server 出 30）。解碼器選到 NVIDIA GeForce RTX 3060 Laptop GPU（vendor 0x10de），不是 Intel 內顯。補幀貼圖 1465×824。
 
-Server 連續兩個 10 秒窗（`[VIPLE-FRUC-SRV] server 10s`，畫面 4560×1080、格子 32 px、grid 143×34、`pipe=overlap`）：
+Server 連續兩個 10 秒窗（`[VIPLE-FRUC-SRV] server 10s`，畫面 4560×1080、格子 32 px、grid 143×34、`pipe=overlap`〔舊語意：GPU 工作已送出〕）：
 
 | 窗 | frames | static | kbps | bytes/frame | gpu_ms | cpu_ms | prep_ms | zero_cells | low_conf | auto_off |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -233,7 +244,7 @@ Server 連續兩個 10 秒窗（`[VIPLE-FRUC-SRV] server 10s`，畫面 4560×108
 
 同一場 client（`client 10s`）：vectors 305/305 然後 300/300，kbps 393 然後 378，interp_used 301 然後 300，interp_lowconf 0，interp_blend_fallback 2 然後 0，client gpu_ms 0.05，gap_p95 39 然後 38（expected 33），decode_err 0，static 0。沒有切回 Generic。
 
-桌面幾乎靜止（zero_cells 99%），所以這組數字是「靜態桌面仍每幀送向量、client 每幀拿去補」的成本，不是遊戲快甩的畫質。編碼執行緒上多出來的時間是量到的 prep_ms（上傳）加 cpu_ms（等 fence）；gpu_ms 與編碼重疊（`pipe=overlap`），cpu_ms 只有約 1.5 ms，代表大部分 GPU 工作在 `take()` 之前已經做完。把「使用者多等的時間 ≈ prep+cpu ≈ 6.4 ms」當成推論，不是另一支時鐘量到的玻璃到玻璃延遲。
+桌面幾乎靜止（zero_cells 99%），所以這組數字是「靜態桌面仍每幀送向量、client 每幀拿去補」的成本，不是遊戲快甩的畫質。編碼執行緒上多出來的時間是量到的 prep_ms（上傳）加 cpu_ms（等 fence）；GPU 工作在編碼之前就送出（當時的 `pipe=overlap` 只證明這一點，不是在編碼期間取向量），`take()` 在編碼完成後才取，cpu_ms 只有約 1.5 ms，代表大部分 GPU 工作在 `take()` 之前已經做完，也就是和編碼同時進行。把「使用者多等的時間 ≈ prep+cpu ≈ 6.4 ms」當成推論，不是另一支時鐘量到的玻璃到玻璃延遲。
 
 稍早同一支程式、同一台、30 fps 預算 33.3 ms：暖機後有 **1 秒** `over budget`（cost avg 18.33 ms、load 55%、frame_interval 33.30 ms），下一窗回到約 10 ms、`auto_off=0`。沒有連續 15 秒，所以沒有誤停用。
 
@@ -257,7 +268,7 @@ AV1 NVENC 在這張 1660 Ti 上 `Codec not supported`，這場用 HEVC。
 
 協力補幀那場的 server log：`server motion field 1920x1080 -> grid 120x68 (cell 16 px, ... path=upload)`，RTSP viewport `1920x1080 @ 30 fps`。client 是開發機已安裝的 2.0.392（RTX 3060 Laptop），參數與 portal 基準相同：`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。格子是 16 px 不是 portal 的 32 px，因為這台 client 存著 28000 kbps（高於 15 Mbps 的 32 px 門檻）。畫面內容是 Acer 上一個置頂、靜音、循環的 mpv 視窗（ffmpeg `testsrc2`，720×405，位置 +80+80），桌面其餘部分是使用者本來開著的東西。`zero_cells` 97%，所以這是小塊動態，不是整畫面在動。
 
-Server 協力補幀，暖機後 7 個 10 秒窗（第一窗 gpu_ms 5.35 不算進這個範圍）：frames 300–301、static 0、向量 kbps 534–536、bytes/frame 2228–2234、gpu_ms 4.38–4.50、cpu_ms 0.70–0.74、prep_ms 1.08–1.40、zero_cells 97%、low_conf 0%、auto_off 0、`pipe=overlap`、`path=upload`。同一場 `[VIPLE-CAP]`：encodeMs p50/p95 2.79–2.85／2.95–3.04，convertMs p50 10.83–11.15，fps 30.0，dup 0，popTimeout 0。行程 CPU 用 `/proc/pid/stat` 的 utime+stime 差（CLK_TCK 100）除以牆鐘：82.81 秒 CPU／82 秒＝一個核心的 101%。convertMs 約 11 ms，比向量的 gpu+cpu+prep 大。
+Server 協力補幀，暖機後 7 個 10 秒窗（第一窗 gpu_ms 5.35 不算進這個範圍）：frames 300–301、static 0、向量 kbps 534–536、bytes/frame 2228–2234、gpu_ms 4.38–4.50、cpu_ms 0.70–0.74、prep_ms 1.08–1.40、zero_cells 97%、low_conf 0%、auto_off 0、`pipe=overlap`〔舊語意〕、`path=upload`。同一場 `[VIPLE-CAP]`：encodeMs p50/p95 2.79–2.85／2.95–3.04，convertMs p50 10.83–11.15，fps 30.0，dup 0，popTimeout 0。行程 CPU 用 `/proc/pid/stat` 的 utime+stime 差（CLK_TCK 100）除以牆鐘：82.81 秒 CPU／82 秒＝一個核心的 101%。convertMs 約 11 ms，比向量的 gpu+cpu+prep 大。
 
 同一場 client：vectors 300/300–301/301、向量 kbps 690–699、gap_p95 36–37、gpu_ms 0.06、interp_lowconf 0。`[VIPLE-2D-PERF]` 穩態 host p50 18.3–20.0／p95 20.5–20.8，decode p50 0.67–0.69，render p50 0.79–0.82，netDrop 0，暖機後 pacerDrop 0。`total(recv->present)` 印出來是 `n/a`：這支 client 的程式在 FFmpeg 7 拿掉 `AVFrame.reordered_opaque` 之後沒有填這個欄位，不是這場沒量到。音訊：client `Received first audio packet after 300 ms`，server 第一個音訊封包 320 bytes。沒有播測試音。
 

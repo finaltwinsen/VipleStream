@@ -86,6 +86,10 @@ namespace platf::linux_vr {
     uint32_t max_ref_frames = 0;
     // §VR-WIN-AV1：預設 HEVC（Linux 永遠是這個值）
     VideoCodec codec = VideoCodec::Hevc;
+    // §VR-FOVEA-QP：分塊時編碼影像最上面 periph_rows 列（全視野那一塊）QP 加 periph_qp_delta（0＝不分）。
+    // 一卡一眼的每個編碼器也是上半全視野、下半注視點，列數和整張時一樣。影像不是分塊的版面時不可以給
+    int periph_qp_delta = 0;
+    int periph_rows = 0;
   };
 
   // §VR-WIN-AV1：照 nvenc_base.cpp 的 §VR-AV1-CBR——AV1 的 CBR 實測比要求多送約 9%，VR 場次的 average 乘 1000/1090、
@@ -145,6 +149,9 @@ namespace platf::linux_vr {
     // §VR-WIN-AV1：輸出格式。AV1 時上面的 VUI 欄位寫進 sequence header 的色彩描述，single_slice_intra_refresh 一律 false
     // （AV1 沒有這個欄位），ref_pic_invalidation 一律 false（AV1 丟幀照協商的政策走 IDR，跟 Windows D3D11 的 AV1 一樣）
     VideoCodec codec = VideoCodec::Hevc;
+    // §VR-FOVEA-QP：同 EncoderRequest。open() 之後 periph_qp_delta＝0 代表沒有用差分圖（沒要求，或驅動不收）
+    int periph_qp_delta = 0;
+    int periph_rows = 0;
   };
 
   struct PicParams {
@@ -191,6 +198,7 @@ namespace platf::linux_vr {
     std::vector<uint8_t> bitstream;
     uint32_t picture_type = 0;
     int avg_qp = -1;  // §VR-LINUX-QP：NVENC 回報的這一幀平均 QP（frameAvgQP）；-1＝沒有
+    int gate_qp = -1;  // §VR-FOVEA-QP：給碼率控制器的平均 QP＝avg_qp 扣掉差分圖的平均（沒有差分圖時相同）
     double process_ms = 0;
     std::string error;
   };

@@ -65,6 +65,8 @@ moonlight-common-c 的首幀逾時是 10 秒（`FIRST_FRAME_TIMEOUT_SEC`），�
   （時好時壞的不會來回切）。最短間隔是為了不要連續把實體螢幕關掉又打開，也讓 KWin 有時間忙完。
 - 匯入成功／失敗的張數由編碼裝置累計（`capture_import_diag.h`）；匯入失敗時印 `[VIPLE-CAP-IMPORT]`，帶 fourcc、modifier、
   擷取與編碼各自開的 DRM 節點與「是不是同一個裝置」（第 1、2、4、8 … 次才印）。
+- 退回期間用的是 KMS 擷取而且連續匯入失敗時，同一場會自己重建擷取（最多 2 次，規則見 `capture_heal_policy.h` 與 `docs/log_tags.md`
+  的 `[VIPLE-CAP-IMPORT]`）；重建時會重新判斷要不要用虛擬螢幕，所以退回提早結束後不必等下一場。
 
 看 log：
 

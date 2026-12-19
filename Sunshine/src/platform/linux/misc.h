@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <string>
 #include <unistd.h>
 #include <vector>
 
@@ -25,6 +26,13 @@ enum class window_system_e {
 };
 
 extern window_system_e window_system;
+
+namespace platf::probe_identity {
+  struct result_t;
+
+  /// §PROBE-CACHE-2D：各擷取後端的 probe_adapter_identity() 共用：寫 log、回身分字串（空＝這次的探測結果不快取）
+  std::string report(const result_t &r);
+}  // namespace platf::probe_identity
 
 #ifdef __linux__
 namespace platf {

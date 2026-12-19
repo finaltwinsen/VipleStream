@@ -420,9 +420,9 @@ namespace vr::bridge {
   // ── 擷取端的健康快照（§VR-FENCE-LATE）────────────────────────────────────
 
   /**
-   * @brief 擷取執行緒（display_vr_t）發布目前的擷取健康：過載旗標或 LATCH／PREDICT 的兩個決定一變就更新，其餘約每秒更新一次；
+   * @brief 擷取執行緒（SteamVR 的 display_vr_t；runtime 路徑的 display_linux_vr.cpp，§VR-RUNTIME-HEALTH）發布目前的擷取健康：過載旗標或 LATCH／PREDICT 的兩個決定一變就更新，其餘約每秒更新一次；
    *        沒有 frame source、離開 capture() 時清成預設值。lock-free（一個 atomic），任何執行緒都可以呼叫。
-   *        Linux／macOS 的 stub 不存任何東西。
+   *        macOS 沒有人呼叫。
    */
   void set_capture_health(const capture::snapshot_t &snapshot);
 
@@ -430,7 +430,8 @@ namespace vr::bridge {
    * @brief 最近一次發布的擷取健康（lock-free）。stream.cpp 讀的是其中兩個決定：`latch_hold`（設著時不把 LATCH 樣本餵給
    *        頻率鎖）與 `predict_hold`（設著時 §VR-PREDICT 不採樣）。`vr_capture_overload = late`（預設）時兩者都等於過載旗標
    *        `overload`；`cadence` 時改看 Present 的節拍（§VR-CADENCE，見 vr_capture_health.h 的 (e)）。
-   *        沒有 VR 擷取在跑、stub 模式、非 Windows 平台都是預設值；`vr_capture_late = disabled` 時三個旗標恆為 false，
+   *        runtime 路徑的「晚到」是跟那一場的常態比，見 vr_runtime_health.h。
+   *        沒有 VR 擷取在跑、stub 模式都是預設值；`vr_capture_late = disabled` 時三個旗標恆為 false，
    *        所以這些情況下呼叫端的行為不變。其餘欄位只供觀察：約每秒更新一次，開關關著而且每一張都逾時的期間不更新
    *        （那條舊路徑不經過發布）。
    */

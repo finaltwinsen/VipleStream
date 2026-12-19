@@ -4393,7 +4393,12 @@ not matter). Any other value is reported in the log as an invalid value and the 
             [vr_vsync_to_photons_us](#vr_vsync_to_photons_us) ignore the client's measurements, which then
             reflect the host's GPU load rather than timing; the pacing controller keeps applying only the
             clock difference it has already learned.
-            @note{Applies to PCVR sessions on Windows hosts only. Enabled by default. With `disabled` the host
+            Sessions that use VipleStream's own OpenXR runtime (one GPU per eye, and all sessions on Linux hosts)
+            do not wait for frames this way and never drop them for being late. There this option only turns on
+            the pause of the measurements described above, and a frame counts as late when the GPU finishes it
+            more than the first wait above later than the recent average of the session (of the slower eye with
+            one GPU per eye); frames that never get their other eye count as well.
+            @note{The waiting applies to SteamVR sessions on Windows hosts only. Enabled by default. With `disabled` the host
             behaves as it did before this option existed (every late frame is dropped); only the log has
             additional lines and fields.}
             @note{Known limitation: "late" means later than that first wait (5 ms at 120 Hz). A game whose
@@ -4616,7 +4621,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (Windows, NVENC): with @ref vr_fovea_tiles "foveation tiles", how much coarser the
+            VipleStream 2.0 (NVENC; Windows and Linux hosts, with one GPU or one GPU per eye): with @ref vr_fovea_tiles "foveation tiles", how much coarser the
             whole-view tiles are quantized than the gaze tiles, as a QP difference. The whole-view tiles are scaled
             down and only show through outside the gaze tile, so they can carry far fewer bits: a larger value lowers
             the bitrate and the headset's decode time, and makes the area away from where the user looks blurrier.

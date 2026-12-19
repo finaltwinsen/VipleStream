@@ -59,6 +59,8 @@ extern "C" {
 #include "vr/vr_probe_store.h"
 #include "vr/vr_session.h"
 #if defined(__linux__)
+  #include "platform/linux/capture_heal_policy.h"
+  #include "platform/linux/capture_import_diag.h"
   #include "platform/linux/display_linux_vr.h"
   #if defined(SUNSHINE_BUILD_VULKAN)
     #include "platform/linux/flat_fruc_mv_vk.h"
@@ -1878,7 +1880,7 @@ namespace video {
     }
 
     // ── §PROBE-CACHE-2D：2D（桌面）探測結果的行程內快取（規則與理由見 video_probe_cache_2d.h）──────────────
-    // 只留一筆（最後一次成功的完整探測）。HTTP 執行緒（探測）與編碼執行緒（編碼器建不起來時作廢）都會碰。
+    // 每個擷取來源留一筆（上限見 pc2d::k_max_entries；Windows 只留最後一次成功的完整探測）。HTTP 執行緒（探測）與編碼執行緒（編碼器建不起來時作廢）都會碰。
     namespace pc2d = ::video::probe_cache_2d;
     struct desktop_probe_cache_entry_t {
       pc2d::key_t key;
@@ -1886,17 +1888,17 @@ namespace video {
       int full_ms = 0;  ///< 那一次完整探測花了多久（log 估算省了多少）
     };
     std::mutex desktop_probe_cache_mtx;
-    std::optional<desktop_probe_cache_entry_t> desktop_probe_cache;
+    pc2d::entries_t<desktop_probe_cache_entry_t> desktop_probe_cache;
     // §REVIEW-1214 PROBE-DOWNGRADE：同一把鍵看過的最佳結果（持 desktop_probe_cache_mtx；作廢快取時不清，見 video_probe_cache_2d.h）
-    std::optional<pc2d::best_t> desktop_probe_best;
+    pc2d::entries_t<pc2d::best_t> desktop_probe_best;
 
     /// 作廢（任何執行緒）
     void desktop_probe_cache_invalidate(std::string_view why) {
       bool dropped = false;
       {
         std::lock_guard lk {desktop_probe_cache_mtx};
-        dropped = desktop_probe_cache.has_value();
-        desktop_probe_cache.reset();
+        dropped = desktop_probe_cache.size() > 0;
+        desktop_probe_cache.clear();
       }
       if (dropped) {
         BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] cleared ("sv << why << ')';
@@ -2110,6 +2112,13 @@ namespace video {
       return;
     }
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
+
+#ifdef __linux__
+    // §CAP-HEAL：匯入失敗時重建擷取的次數與「改成讀回記憶體」都只算這一條擷取執行緒的
+    platf::cap_heal::with_state([](auto &s) {
+      s.begin(platf::import_diag::ok_count(), platf::import_diag::fail_count());
+    });
+#endif
 
     // Get all the monitor names now, rather than at boot, to
     // get the most up-to-date list available monitors
@@ -3120,6 +3129,9 @@ namespace video {
       software_encode_device->flat_mv_origin_y = encode_device->flat_mv_origin_y;
       software_encode_device->flat_mv_region_w = encode_device->flat_mv_region_w;
       software_encode_device->flat_mv_region_h = encode_device->flat_mv_region_h;
+      // §FLAT-MV-HINT-SESSION：選卡只看編碼裝置自己的節點，不複製過去這條路（擷取讀回記憶體、sws 轉換）就沒有提示可用
+      software_encode_device->capture_drm_rdev = encode_device->capture_drm_rdev;
+      software_encode_device->encoder_drm_rdev = encode_device->encoder_drm_rdev;
 
       encode_device_final = std::move(software_encode_device);
     } else {
@@ -5713,10 +5725,10 @@ namespace video {
       int full_ms = 0;
       {
         std::lock_guard lk {desktop_probe_cache_mtx};
-        if (desktop_probe_cache) {
-          stored = desktop_probe_cache->key;
-          state = desktop_probe_cache->state;
-          full_ms = desktop_probe_cache->full_ms;
+        if (const auto *entry = desktop_probe_cache.front()) {
+          stored = entry->key;
+          state = entry->state;
+          full_ms = entry->full_ms;
         }
       }
       auto verdict = pc2d::check_config(stored, now);
@@ -5731,22 +5743,52 @@ namespace video {
       // 先套回、再驗：驗的時候各編碼器的能力旗標和串流真正建編碼器時一樣
       auto *const chosen_before = chosen_encoder;
       apply_probe_globals(*state);
-      auto &encoder = *chosen_encoder;
-      const auto pick = pc2d::revalidate_pick(encoder.hevc[encoder_t::PASSED], encoder.hevc[encoder_t::DYNAMIC_RANGE], encoder.av1[encoder_t::PASSED], encoder.av1[encoder_t::DYNAMIC_RANGE]);
+      const auto pick_now = []() {
+        auto &e = *chosen_encoder;
+        return pc2d::revalidate_pick(e.hevc[encoder_t::PASSED], e.hevc[encoder_t::DYNAMIC_RANGE], e.av1[encoder_t::PASSED], e.av1[encoder_t::DYNAMIC_RANGE]);
+      };
       // 和完整探測同一組設定：SDR 用 config_autoselect、10-bit 用 generic_hdr_config（validate_encoder）
-      config_t cfg = pick.dynamic_range ? config_t {1920, 1080, 60, 6000, 1000, 1, 0, 3, pick.video_format, 1, 0} :
-                                          config_t {1920, 1080, 60, 6000, 1000, 1, 0, 1, pick.video_format, 0, 0};
-      cfg.captureSource = 0;
+      const auto config_of = [](const pc2d::revalidate_pick_t &p) {
+        config_t c = p.dynamic_range ? config_t {1920, 1080, 60, 6000, 1000, 1, 0, 3, p.video_format, 1, 0} :
+                                       config_t {1920, 1080, 60, 6000, 1000, 1, 0, 1, p.video_format, 0, 0};
+        c.captureSource = 0;
+        return c;
+      };
+      auto pick = pick_now();
+      auto cfg = config_of(pick);
       config_t cfg_h264 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0};
       cfg_h264.captureSource = 0;
       const auto output_name {display_device::map_output_name(config::video.output_name)};
       std::shared_ptr<platf::display_t> disp;
-      reset_display(disp, encoder.platform_formats->dev_type, output_name, cfg);
+      const auto dev_type = chosen_encoder->platform_formats->dev_type;
+      reset_display(disp, dev_type, output_name, cfg);
       std::string adapter_now;
       bool ok = false;
       if (disp) {
         adapter_now = disp->probe_adapter_identity();
-        verdict = pc2d::check_display(*stored, adapter_now, disp->is_hdr());
+        const bool hdr_now = disp->is_hdr();
+        verdict = pc2d::check_display(*stored, adapter_now, hdr_now);
+        if (pc2d::k_max_entries > 1 && (verdict == pc2d::verdict_e::adapter_changed || verdict == pc2d::verdict_e::hdr_changed)) {
+          // 這次的擷取來源和最近一次用的不同（例如 KWin 虛擬螢幕還沒收掉）：找這個來源自己的那一筆。
+          // 編碼裝置型別不同的不用：這個 display 是照前一筆的型別建的（Linux 的身分字串裡已經有型別，這裡只是防呆）
+          auto want = now;
+          want.adapter = adapter_now;
+          want.hdr = hdr_now;
+          verdict = pc2d::verdict_e::no_match;
+          std::lock_guard lk {desktop_probe_cache_mtx};
+          if (const auto *entry = desktop_probe_cache.find(want); entry && entry->state.chosen && entry->state.chosen->platform_formats->dev_type == dev_type) {
+            stored = entry->key;
+            state = entry->state;
+            full_ms = entry->full_ms;
+            verdict = pc2d::verdict_e::hit;
+          }
+        }
+        if (verdict == pc2d::verdict_e::hit) {
+          apply_probe_globals(*state);
+          pick = pick_now();
+          cfg = config_of(pick);
+        }
+        auto &encoder = *chosen_encoder;
         ok = verdict == pc2d::verdict_e::hit && disp->is_codec_supported(encoder.h264.name, cfg_h264) &&
              disp->is_codec_supported(encoder.codec_from_config(cfg).name, cfg) && validate_config(disp, encoder, cfg) >= 0;
       }
@@ -5771,11 +5813,18 @@ namespace video {
                              << " sleptMs="sv << slept_ms << "; waiting for the display and trying once more"sv;
           return cache_try_e::interrupted;
         }
-        desktop_probe_cache_invalidate(why);
+        if (verdict == pc2d::verdict_e::hit || pc2d::miss_drops_cache(verdict, pc2d::k_max_entries)) {
+          desktop_probe_cache_invalidate(why);  // verdict 是 hit＝來源相同但開不了或編不出來：存的結果都不可信了
+        }
         BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] miss ("sv << why << ") revalidate="sv << codec_str << " ms="sv << ms << " sleptMs="sv << slept_ms;
         return cache_try_e::miss;
       }
 
+      {
+        std::lock_guard lk {desktop_probe_cache_mtx};
+        desktop_probe_cache.touch(*stored);
+      }
+      auto &encoder = *chosen_encoder;
       BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] hit encoder="sv << encoder.name << " revalidate="sv << codec_str
                       << " hevc="sv << (encoder.hevc[encoder_t::PASSED] ? 1 : 0) << " hevc10bit="sv << (encoder.hevc[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
                       << " av1="sv << (encoder.av1[encoder_t::PASSED] ? 1 : 0) << " av110bit="sv << (encoder.av1[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
@@ -5785,12 +5834,15 @@ namespace video {
       return cache_try_e::hit;
     }
 
-    /// §PROBE-CACHE-2D：把剛完成的桌面完整探測結果存起來（只留一筆）。存不了的原因寫進 log。
+    /// §PROBE-CACHE-2D：把剛完成的桌面完整探測結果存起來（每個擷取來源一筆）。存不了的原因寫進 log。
     void desktop_probe_cache_store(const encoder_t &encoder, bool startup, int full_ms) {
       const std::string adapter = encoder_probe_for == &encoder ? encoder_probe_adapter : std::string {};
       const auto uptime = system_uptime_s();
       if (!pc2d::may_store(adapter, (encoder.flags & ALWAYS_REPROBE) != 0, startup, uptime)) {
-        desktop_probe_cache_invalidate("this probe result is not cacheable"sv);
+        // 只是這個 display 說不出身分：別的擷取來源存的那幾筆仍然有效，可以留好幾筆時不清
+        if (!adapter.empty() || pc2d::miss_drops_cache(pc2d::verdict_e::adapter_unknown, pc2d::k_max_entries)) {
+          desktop_probe_cache_invalidate("this probe result is not cacheable"sv);
+        }
         BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] full probe ms="sv << full_ms << " stored=0 ("sv
                         << (adapter.empty()                 ? "display did not report its adapter"sv :
                             (encoder.flags & ALWAYS_REPROBE) ? "encoder always reprobes"sv :
@@ -5819,11 +5871,14 @@ namespace video {
       std::optional<pc2d::caps_t> best_caps;
       {
         std::lock_guard lk {desktop_probe_cache_mtx};
-        if (pc2d::decide_store(desktop_probe_best, k, caps) == pc2d::store_e::skip_downgrade) {
-          best_caps = desktop_probe_best->caps;
+        const auto *seen = desktop_probe_best.find(k);
+        const auto best = seen ? std::optional<pc2d::best_t> {*seen} : std::nullopt;
+        if (pc2d::decide_store(best, k, caps) == pc2d::store_e::skip_downgrade) {
+          best_caps = best->caps;
+          desktop_probe_best.touch(k);
         } else {
-          desktop_probe_cache = desktop_probe_cache_entry_t {k, capture_probe_globals(), full_ms};
-          desktop_probe_best = pc2d::best_t {k, caps};
+          desktop_probe_cache.put(desktop_probe_cache_entry_t {k, capture_probe_globals(), full_ms}, pc2d::k_max_entries);
+          desktop_probe_best.put(pc2d::best_t {k, caps}, pc2d::k_max_entries);
         }
       }
       if (best_caps) {

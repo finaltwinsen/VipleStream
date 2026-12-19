@@ -298,6 +298,40 @@ TEST(ProbeIdentityLinux, UnknownCasesReturnEmptyWithAReason) {
   EXPECT_TRUE(pi::compose(no_backend).id.empty());
 }
 
+// PipeWire（portal、KWin 虛擬螢幕）、wlroots、X11、NvFBC 說不出擷取卡：只用整組顯示卡當鍵
+TEST(ProbeIdentityLinux, BackendWithoutACaptureCardUsesTheWholeCardSet) {
+  auto in = two_nvidia();
+  in.backend = "pipewire";
+  in.capture_card_known = false;
+  in.capture_node.clear();
+  in.via = "dmabuf";
+  const auto r = pi::compose(in);
+  ASSERT_FALSE(r.id.empty()) << r.why;
+  EXPECT_EQ(r.id.rfind("pipewire|mem=4|cap=-|via=dmabuf|0000:01:00.0,", 0), 0u) << r.id;
+  EXPECT_NE(r.id, pi::compose(two_nvidia()).id);  // 不會沿用 KMS 那一筆
+
+  auto shm = in;
+  shm.via = "mem";  // 走記憶體的路徑是另一種編碼裝置
+  EXPECT_NE(pi::compose(shm).id, r.id);
+
+  auto updated = in;
+  updated.gpus[0].driver_version = "590.1";
+  EXPECT_NE(pi::compose(updated).id, r.id);
+
+  auto removed = in;
+  removed.gpus.pop_back();
+  EXPECT_NE(pi::compose(removed).id, r.id);
+
+  auto no_via = in;
+  no_via.via.clear();
+  EXPECT_TRUE(pi::compose(no_via).id.empty());
+  EXPECT_FALSE(pi::compose(no_via).why.empty());
+
+  auto no_cards = in;
+  no_cards.gpus.clear();
+  EXPECT_TRUE(pi::compose(no_cards).id.empty());
+}
+
 TEST(ProbeIdentityLinux, FieldsCannotBreakTheFormat) {
   auto odd = two_nvidia();
   odd.gpus[0].driver_version = "580.95.05 beta;x|y,z\n";

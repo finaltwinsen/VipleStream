@@ -180,3 +180,18 @@ TEST(NvencParams, Av1VbvTwoFrames) {
   ASSERT_TRUE(params.ok);
   EXPECT_EQ(params.vbv_buffer_size, 75000000u / 144u);
 }
+
+// §VR-FOVEA-QP：周邊加粗預設關；有給就原樣帶進編碼參數（重試與搬卡重開都從這裡拿）
+TEST(NvencParams, PeripheryQp) {
+  EncoderRequest request = base_request();
+  HevcParams params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_EQ(params.periph_qp_delta, 0);
+  EXPECT_EQ(params.periph_rows, 0);
+  request.periph_qp_delta = 26;
+  request.periph_rows = 960;
+  params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_EQ(params.periph_qp_delta, 26);
+  EXPECT_EQ(params.periph_rows, 960);
+}

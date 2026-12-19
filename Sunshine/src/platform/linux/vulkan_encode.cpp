@@ -24,6 +24,7 @@ extern "C" {
 #include <libavutil/hwcontext_vulkan.h>
 }
 
+#include "capture_import_diag.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
@@ -107,11 +108,15 @@ namespace vk {
     return result;
   }
 
-  static int create_vulkan_hwdevice(AVBufferRef **hw_device_buf) {
+  /// @param encoder_rdev 照 render node 路徑選到裝置時，填那個節點的 st_rdev；其他選法不動它（nullptr＝呼叫端不需要）
+  static int create_vulkan_hwdevice(AVBufferRef **hw_device_buf, std::uint64_t *encoder_rdev = nullptr) {
     // Resolve render device path to Vulkan device index
     if (auto render_path = config::video.adapter_name.empty() ? "/dev/dri/renderD128" : config::video.adapter_name; render_path[0] == '/') {
       if (auto idx = find_vulkan_index_for_render_node(render_path.c_str()); !idx.empty() && av_hwdevice_ctx_create(hw_device_buf, AV_HWDEVICE_TYPE_VULKAN, idx.c_str(), nullptr, 0) >= 0) {
-        platf::flat_mv_hint::note_encoder_path(render_path.c_str());  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
+        const auto rdev = platf::flat_mv_hint::note_encoder_path(render_path.c_str());  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
+        if (encoder_rdev) {
+          *encoder_rdev = rdev;
+        }
         return 0;
       }
     } else {
@@ -274,8 +279,18 @@ namespace vk {
         sequence = descriptor.sequence;
         if (!import_dmabuf(descriptor.sd)) {
           BOOST_LOG(error) << "Failed to import DMA-BUF"sv;
+          // §CAP-IMPORT-DIAG：和 CUDA／VAAPI 同一組計數與診斷（§CAP-HEAL 靠它決定要不要重建擷取）
+          if (const auto nth = platf::import_diag::note_fail(); platf::import_diag::should_log_failure(nth)) {
+            BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] dmabuf import into the Vulkan encoder failed (failure #"sv << nth << ", imported ok so far "sv << platf::import_diag::ok_count()
+                               << "): "sv << descriptor.sd.width << 'x' << descriptor.sd.height << " fourcc="sv << platf::import_diag::fourcc_text(descriptor.sd.fourcc) << '('
+                               << util::log_hex(descriptor.sd.fourcc) << ") modifier="sv << util::log_hex(descriptor.sd.modifier)
+                               << " capture-drm="sv << platf::import_diag::dev_text(capture_drm_rdev) << " encoder-drm="sv << platf::import_diag::dev_text(encoder_drm_rdev)
+                               << " same-device="sv << platf::import_diag::to_string(platf::import_diag::same_drm_device(capture_drm_rdev, encoder_drm_rdev))
+                               << (capture_drm_rdev == 0 ? " (capture-drm=none: the capture is not KMS, e.g. PipeWire)"sv : ""sv);
+          }
           return -1;
         }
+        platf::import_diag::note_ok();
       }
 
       if (src.image == VK_NULL_HANDLE) {
@@ -940,8 +955,8 @@ namespace vk {
       }
     }
 
-    static int init_hw_device(platf::avcodec_encode_device_t *, AVBufferRef **hw_device_buf) {
-      return create_vulkan_hwdevice(hw_device_buf);
+    static int init_hw_device(platf::avcodec_encode_device_t *device, AVBufferRef **hw_device_buf) {
+      return create_vulkan_hwdevice(hw_device_buf, device ? &device->encoder_drm_rdev : nullptr);
     }
 
     // Dimensions

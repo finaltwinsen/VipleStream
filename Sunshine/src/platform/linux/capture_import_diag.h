@@ -2,12 +2,13 @@
  * @file src/platform/linux/capture_import_diag.h
  * @brief §CAP-IMPORT-DIAG：編碼裝置把擷取到的 DMA-BUF 匯入自己的 EGL 時，成功／失敗的累計張數與診斷用的純函式。
  *
- * header-only（inline 變數），和 flat_mv_gpu_hint.h 同樣的理由：cuda.cpp、vaapi.cpp 在沒有編 KWin 虛擬螢幕的建置也照樣呼叫，
+ * header-only（inline 變數），和 flat_mv_gpu_hint.h 同樣的理由：cuda.cpp、vaapi.cpp、vulkan_encode.cpp 在沒有編 KWin 虛擬螢幕的建置也照樣呼叫，
  * 不必加 #ifdef。只用標準函式庫，tests/unit 在每個平台都能編。
  *
  * 用途：
  *  1. kwin_vdisplay 退回一般擷取期間看這兩個計數：一張都匯入不了就提早結束退回（§LINUX-VDISP-FALLBACK）。
  *  2. 匯入失敗時印一行帶 fourcc、modifier、擷取與編碼各自的 DRM 節點的 log，分辨「不同顯示卡」與「格式不支援」。
+ *  3. 同一場連續匯入失敗時重建擷取（§CAP-HEAL，capture_heal_policy.h）。
  *
  * 編碼器探測用的假影像（sequence 0）不經過匯入，不會動到這裡的計數。
  */

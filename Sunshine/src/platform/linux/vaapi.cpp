@@ -113,7 +113,7 @@ namespace va {
   public:
     int init(int in_width, int in_height, file_t &&render_device) {
       file = std::move(render_device);
-      platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
+      this->encoder_drm_rdev = platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
 
       if (!gbm::create_device) {
         BOOST_LOG(warning) << "libgbm not initialized"sv;
@@ -454,8 +454,8 @@ namespace va {
           // §CAP-IMPORT-DIAG：擷取的 DMA-BUF 匯入不了編碼這一邊的 EGL。印出格式與兩邊各自開的 DRM 節點，
           // 分辨「擷取與編碼在不同顯示卡」和「這個格式／modifier 匯入不了」；第 1、2、4、8 … 次才印。
           if (const auto nth = platf::import_diag::note_fail(); platf::import_diag::should_log_failure(nth)) {
-            const auto cap = platf::flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed);
-            const auto enc = platf::flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed);
+            const auto cap = capture_drm_rdev;  // §FLAT-MV-HINT-SESSION：這個裝置自己的節點，不受別的 client 探測影響
+            const auto enc = encoder_drm_rdev;
             BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] dmabuf import into the VAAPI encoder's EGL failed (failure #"sv << nth << ", imported ok so far "sv << platf::import_diag::ok_count()
                                << "): "sv << descriptor.sd.width << 'x' << descriptor.sd.height << " fourcc="sv << platf::import_diag::fourcc_text(descriptor.sd.fourcc) << '('
                                << util::log_hex(descriptor.sd.fourcc) << ") modifier="sv << util::log_hex(descriptor.sd.modifier)

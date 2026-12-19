@@ -5,11 +5,14 @@
  * Windows 的身分取自 DXGI（LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。Linux 沒有對應的單一 API，
  * 2.1.46 以前所有擷取後端都回空字串，快取永遠存不進去，每次 /launch 都完整探測一次。
  *
- * Linux 的編碼裝置不是由擷取的 display 決定的：NVENC 一律開 CUDA 的第 0 個裝置（cuda.cpp），VAAPI／Vulkan 開
- * adapter_name 指的 render node（已經在快取鍵的設定欄位裡）或預設的那一個。所以身分不去猜「編碼在哪張卡」，
- * 而是把會影響探測結果的東西全部放進去：
- * - 擷取後端（kms…）與編碼裝置型別（mem_type）；
- * - 擷取的畫面實際在哪張卡（PCI 位址）；
+ * 編碼裝置在哪張卡，由擷取後端與擷取卡一起決定：
+ * - KMS：NVENC 開擷取那張卡的 CUDA 裝置（§CUDA-CAPTURE-GPU，2.1.49 起），VAAPI 開擷取那張卡的 render node；
+ * - 其他後端（PipeWire＝portal 與 KWin 虛擬螢幕、wlroots、X11、NvFBC）：NVENC 開第 0 個 CUDA 裝置，
+ *   VAAPI 開 adapter_name 指的 render node 或預設的那一個；Vulkan 不論後端都是這樣。adapter_name 已經在快取鍵的設定欄位裡。
+ * 身分不去猜「編碼在哪張卡」，而是把會影響探測結果的東西全部放進去：
+ * - 擷取後端（kms、pipewire、wlr、x11、nvfbc）與編碼裝置型別（mem_type）；
+ * - KMS：擷取的畫面實際在哪張卡（PCI 位址）。其他後端說不出畫面在哪張卡，記 `cap=-`，
+ *   另外記編碼裝置怎麼拿到畫面（via：dmabuf、mem、cuda）——走哪條路會換另一種編碼裝置；
  * - 系統上每一張 DRM 顯示卡：PCI 位址、廠商:型號、子系統、修訂版、核心驅動名稱與版本。
  *
  * 失效規則（任何一項不同，字串就不同，快取比對不中、改跑完整探測）：
@@ -18,7 +21,9 @@
  *   沒有版本檔的驅動（i915、amdgpu、xe 這類隨核心出的）改用核心版本；
  * - 擷取的螢幕換到另一張卡、擷取後端或編碼裝置型別換了。
  *
- * 說不出來就回空字串（＝不快取，行為和以前一樣）：列不到任何顯示卡、擷取的那張卡不在清單裡、
+ * 不同後端的字串一定不同，不會互相沿用；同一個行程裡輪流用兩種後端時，快取各存一筆（video_probe_cache_2d.h 的 entries_t）。
+ *
+ * 說不出來就回空字串（＝不快取，行為和以前一樣）：列不到任何顯示卡、KMS 擷取的那張卡不在清單裡、
  * 有綁了驅動的卡說不出穩定的位址、或驅動版本與核心版本都讀不到。
  *
  * 管不到的：使用者空間的驅動（Mesa、libnvidia-encode）在 server 執行中被套件更新換掉。快取只在行程內，
@@ -54,9 +59,11 @@ namespace platf::probe_identity {
   };
 
   struct inputs_t {
-    std::string backend;  ///< 擷取後端："kms"
+    std::string backend;  ///< 擷取後端："kms"、"pipewire"…
     std::string mem_type;  ///< 編碼裝置型別（platf::mem_type_e 的數值轉字串）
     std::string capture_node;  ///< 擷取的畫面在哪個節點："card1"
+    bool capture_card_known = true;  ///< 這個後端說得出擷取卡（KMS）；false＝說不出來，capture_node 不看、改記 via
+    std::string via;  ///< capture_card_known 為 false 時必填：編碼裝置怎麼拿到畫面（"dmabuf"、"mem"、"cuda"）
     std::string kernel_release;  ///< /proc/sys/kernel/osrelease；讀不到是空的
     std::vector<gpu_t> gpus;
   };
@@ -179,6 +186,7 @@ namespace platf::probe_identity {
    * @brief 組身分字串（純函式）。卡的順序不影響結果（依 slot 排序）。
    *
    * 格式：`<backend>|mem=<mem_type>|cap=<擷取卡 slot>|<slot>,<ids>,<rev>,<driver>,<版本>;<下一張>…`
+   * 說不出擷取卡的後端：`<backend>|mem=<mem_type>|cap=-|via=<via>|<slot>…`
    * 版本欄：有模組版本就是它；沒有就是 `k:<核心版本>`。
    */
   inline result_t compose(const inputs_t &in) {
@@ -187,8 +195,12 @@ namespace platf::probe_identity {
       r.why = "capture backend or encode device type missing";
       return r;
     }
-    if (in.capture_node.empty()) {
+    if (in.capture_card_known && in.capture_node.empty()) {
       r.why = "capture card unknown";
+      return r;
+    }
+    if (!in.capture_card_known && in.via.empty()) {
+      r.why = "frame path to the encoder missing";
       return r;
     }
     if (in.gpus.empty()) {
@@ -217,12 +229,12 @@ namespace platf::probe_identity {
         }
         version = "k:" + kernel;
       }
-      if (g.node == in.capture_node) {
+      if (in.capture_card_known && g.node == in.capture_node) {
         capture_slot = slot;
       }
       rows.push_back({slot, slot + ',' + detail::clean(g.ids) + ',' + detail::clean(g.revision) + ',' + detail::clean(g.driver) + ',' + version});
     }
-    if (capture_slot.empty()) {
+    if (in.capture_card_known && capture_slot.empty()) {
       r.why = "capture card " + detail::clean(in.capture_node) + " is not among the DRM cards in sysfs";
       return r;
     }
@@ -235,7 +247,8 @@ namespace platf::probe_identity {
                }),
                rows.end());
 
-    r.id = detail::clean(in.backend) + "|mem=" + detail::clean(in.mem_type) + "|cap=" + capture_slot + '|';
+    r.id = detail::clean(in.backend) + "|mem=" + detail::clean(in.mem_type) + "|cap=" +
+           (in.capture_card_known ? capture_slot : "-|via=" + detail::clean(in.via)) + '|';
     for (std::size_t i = 0; i < rows.size(); ++i) {
       if (i) {
         r.id += ';';
@@ -286,6 +299,16 @@ namespace platf::probe_identity {
     in.backend = std::string {backend};
     in.mem_type = std::to_string(mem_type);
     in.capture_node = std::string {capture_node};
+    return compose(in);
+  }
+
+  /// collect()＋compose()：說不出擷取卡的後端（只用整組顯示卡當鍵）
+  inline result_t for_backend(std::string_view backend, int mem_type, std::string_view via, const std::filesystem::path &sys_root = "/sys", const std::filesystem::path &proc_root = "/proc") {
+    auto in = collect(sys_root, proc_root);
+    in.backend = std::string {backend};
+    in.mem_type = std::to_string(mem_type);
+    in.capture_card_known = false;
+    in.via = std::string {via};
     return compose(in);
   }
 

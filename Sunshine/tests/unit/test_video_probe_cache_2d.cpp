@@ -151,3 +151,90 @@ TEST(ProbeCache2d, DecideStoreComparesOnlyTheSameKey) {
   other.hdr = !k.hdr;
   EXPECT_EQ(pc::decide_store(best, other, no_av1), pc::store_e::store);
 }
+
+// ---- 每個擷取來源各留一筆（Linux：KMS 與 KWin 虛擬螢幕輪流用）----
+
+namespace {
+  struct entry_t {
+    pc::key_t key;
+    int tag = 0;
+  };
+
+  pc::key_t source_key(const char *adapter, bool hdr) {
+    auto k = stored_key();
+    k.adapter = adapter;
+    k.hdr = hdr;
+    return k;
+  }
+
+  const auto kms = source_key("kms|mem=3|cap=0000:02:00.0|gpus", true);
+  const auto pipewire = source_key("pipewire|mem=3|cap=-|via=dmabuf|gpus", false);
+}  // namespace
+
+TEST(ProbeCache2dEntries, AlternatingCaptureSourcesKeepBothResults) {
+  pc::entries_t<entry_t> c;
+  c.put({kms, 1}, 4);
+  c.put({pipewire, 2}, 4);
+  ASSERT_EQ(c.size(), 2u);
+  ASSERT_NE(c.find(kms), nullptr);
+  EXPECT_EQ(c.find(kms)->tag, 1);
+  ASSERT_NE(c.find(pipewire), nullptr);
+  EXPECT_EQ(c.find(pipewire)->tag, 2);
+}
+
+TEST(ProbeCache2dEntries, FindNeedsTheSameAdapterAndHdr) {
+  pc::entries_t<entry_t> c;
+  c.put({kms, 1}, 4);
+  auto sdr = kms;
+  sdr.hdr = false;
+  EXPECT_EQ(c.find(sdr), nullptr);
+  EXPECT_EQ(c.find(pipewire), nullptr);
+}
+
+TEST(ProbeCache2dEntries, PutReplacesTheSameKeyAndDropsOtherSettings) {
+  pc::entries_t<entry_t> c;
+  c.put({kms, 1}, 4);
+  c.put({pipewire, 2}, 4);
+  c.put({kms, 3}, 4);
+  EXPECT_EQ(c.size(), 2u);
+  EXPECT_EQ(c.front()->tag, 3);
+
+  auto changed = kms;
+  changed.encoder = "vaapi";
+  c.put({changed, 4}, 4);  // 設定改了：舊設定的全部丟掉
+  EXPECT_EQ(c.size(), 1u);
+  EXPECT_EQ(c.find(pipewire), nullptr);
+}
+
+TEST(ProbeCache2dEntries, TouchDecidesWhatIsDropped) {
+  pc::entries_t<entry_t> c;
+  const auto third = source_key("x11|mem=3|cap=-|via=mem|gpus", false);
+  c.put({kms, 1}, 2);
+  c.put({pipewire, 2}, 2);
+  c.touch(kms);
+  EXPECT_EQ(c.front()->tag, 1);
+  c.put({third, 3}, 2);
+  EXPECT_EQ(c.size(), 2u);
+  EXPECT_NE(c.find(kms), nullptr);
+  EXPECT_EQ(c.find(pipewire), nullptr);
+}
+
+// 上限 1（Windows）＝原本只留最後一筆的行為
+TEST(ProbeCache2dEntries, LimitOfOneKeepsOnlyTheLastResult) {
+  pc::entries_t<entry_t> c;
+  c.put({kms, 1}, 1);
+  c.put({pipewire, 2}, 1);
+  EXPECT_EQ(c.size(), 1u);
+  EXPECT_EQ(c.front()->tag, 2);
+  c.clear();
+  EXPECT_EQ(c.front(), nullptr);
+}
+
+TEST(ProbeCache2dEntries, OnlyASettingsChangeDropsEveryEntry) {
+  for (const auto v : {pc::verdict_e::adapter_unknown, pc::verdict_e::adapter_changed, pc::verdict_e::hdr_changed, pc::verdict_e::no_match}) {
+    EXPECT_FALSE(pc::miss_drops_cache(v, 4)) << pc::verdict_name(v);
+    EXPECT_TRUE(pc::miss_drops_cache(v, 1)) << pc::verdict_name(v);
+  }
+  EXPECT_TRUE(pc::miss_drops_cache(pc::verdict_e::config_changed, 4));
+  EXPECT_FALSE(pc::miss_drops_cache(pc::verdict_e::no_entry, 1));
+}

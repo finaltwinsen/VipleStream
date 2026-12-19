@@ -55,7 +55,7 @@ namespace video {
     int vrIntraRefreshFrames = 0;  // LOSS 觸發的 intra-refresh wave 長度（幀）
     int vrIntraRefreshPeriodFrames = 0;  // 週期性 intra refresh 安全網的間隔（幀），0 = 關閉
     /// §VR-FOVEA-QP：分塊（§VR-FOVEA-TILES）時，畫面最上面 vrPeriphRows 列像素是兩眼的全視野那一塊，
-    /// 編碼時 QP 加 vrPeriphQpDelta（0＝不分）。只有 NVENC 會用
+    /// 編碼時 QP 加 vrPeriphQpDelta（0＝不分）。只有 NVENC 會用（nvenc_base 與 CUDA 那份，nvenc/nvenc_periph_qp.h）
     int vrPeriphQpDelta = 0;
     int vrPeriphRows = 0;
     int captureSource = 0;  // M1b S1-08：0 = 桌面（DDA／WGC），1 = VR（display_vr_t，driver 交來的 SBS ring），2 = palvr（display_palvr_t）

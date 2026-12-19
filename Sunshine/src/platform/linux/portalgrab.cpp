@@ -29,6 +29,8 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "misc.h"
+#include "probe_identity.h"
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
   #include "kwin_vdisplay.h"
 #endif
@@ -1873,6 +1875,13 @@ namespace portal {
 #endif
 
       return std::make_unique<platf::avcodec_encode_device_t>();
+    }
+
+    // §PROBE-CACHE-2D：PipeWire（portal 與 KWin 虛擬螢幕）說不出畫面在哪張卡，只用整組顯示卡當鍵。
+    // via 與 make_avcodec_encode_device_impl() 選的編碼裝置一致：CUDA 只有純 NVIDIA 的系統才直接吃 dmabuf。
+    std::string probe_adapter_identity() override {
+      const bool dmabuf = n_dmabuf_infos > 0 && (mem_type != platf::mem_type_e::cuda || display_is_nvidia);
+      return platf::probe_identity::report(platf::probe_identity::for_backend("pipewire"sv, (int) mem_type, dmabuf ? "dmabuf"sv : "mem"sv));
     }
 
     int dummy_img(platf::img_t *img) override {

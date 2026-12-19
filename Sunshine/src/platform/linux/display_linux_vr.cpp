@@ -36,10 +36,12 @@
   #include "src/platform/windows/vr_win_runtime.h"
   #include "src/vr/vr_clock.h"
 #endif
+#include "src/vr/vr_bridge.h"  // §VR-RUNTIME-HEALTH：set_capture_health
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
 #include "src/vr/vr_hud.h"  // §VR-HUD：遊戲實際交出來的每眼大小（狀態面板的渲染解析度）
+#include "src/vr/vr_runtime_health.h"  // §VR-RUNTIME-HEALTH：擷取健康
 #include "tools/linux_vr/common/viple_vr_retry_policy.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
   #include "src/platform/linux/vr_fruc_mv_vk.h"
@@ -703,7 +705,7 @@ namespace platf::linux_vr {
         const bool idr = want_idr || encoded.picture_type == kPicTypeIdr;
         // §VR-LINUX-QP（2026-12-07）：平均 QP 交給碼率控制器（Windows 由 nvenc_base 做）。以前 Linux 的 VR 場次 10 秒行一直是 qp=-，
         // 畫質閘（block=quality、quality-trim）沒有依據
-        abr_signals::note_frame_qp(encoded.avg_qp, idr);
+        abr_signals::note_frame_qp(encoded.gate_qp, idr);  // §VR-FOVEA-QP：周邊刻意加粗的量已扣掉
         if (idr) {
           // §VR-AV1-IDR-QUALITY：跟 Windows 的 video.cpp 一樣帶平均 QP（AV1 是 qindex），恢復 IDR 的畫質才比得出前後
           BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << encoded.bitstream.size() << " IDR"
@@ -1512,7 +1514,8 @@ namespace platf::linux_vr {
         const bool idr_eye[2] = {want_idr || pic[0] == kPicTypeIdr, want_idr || pic[1] == kPicTypeIdr};
         // §VR-LINUX-QP：兩眼取較大（較差）的 QP——兩眼都夠好才算畫質飽和、停止加碼
         const int frame_qp = abr_signals::dual_frame_qp(left.avg_qp, right.avg_qp);
-        abr_signals::note_frame_qp(frame_qp, idr_eye[0] || idr_eye[1]);
+        // §VR-FOVEA-QP：給控制器的要扣掉周邊刻意加粗的量（每眼各扣各的，再取較大）；log 印編碼器回報的原值
+        abr_signals::note_frame_qp(abr_signals::dual_frame_qp(left.gate_qp, right.gate_qp), idr_eye[0] || idr_eye[1]);
         nvenc::nvenc_encoded_frame joined_left;
         joined_left.data = std::move(left.bitstream);
         joined_left.frame_index = static_cast<uint64_t>(frame_nr);
@@ -1546,7 +1549,7 @@ namespace platf::linux_vr {
           t.ready_to_done_ms = static_cast<double>(done_ns - j.frame_ready_ns) / 1e6;
         }
         if (idr) {
-          // §VR-AV1-IDR-QUALITY：帶平均 QP（兩眼較大的那個，同 note_frame_qp）
+          // §VR-AV1-IDR-QUALITY：帶平均 QP（兩眼較大的那個，沒有扣周邊加粗的平均）
           BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << joined.data.size() << " IDR"
                           << (frame_qp >= 0 ? " qp=" + std::to_string(frame_qp) : std::string());
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " IDR on both eyes bytes=" << bytes[0] << "+" << bytes[1];
@@ -1739,10 +1742,12 @@ namespace platf::linux_vr {
           display_linux_vr_t *self;
 
           ~capture_end_notice_t() {
+            self->health_reset("capture-exit");  // §VR-RUNTIME-HEALTH：不留著這一場的旗標
             self->note_capture_ended();
           }
         } capture_end_notice {this};
         capture_started_.store(true);
+        health_start();
         if (!server_) {
           server_ = std::make_shared<CaptureServer>();
           CaptureServer::Options options;
@@ -1785,6 +1790,7 @@ namespace platf::linux_vr {
         }
 
         while (true) {
+          health_tick();
           if (dual_) {
             // §VR-DUAL-EYE：來源換卡由編碼端就地處理，這裡不 reinit（reinit 會拆掉擷取 socket）
             dual_tick();
@@ -1843,6 +1849,7 @@ namespace platf::linux_vr {
           if (event.kind == CaptureServer::Kind::Disconnected) {
             primary_conn_ = -1;
             BOOST_LOG(info) << "[VIPLE-VR-LINUX] capture disconnected";
+            health_reset("no-frame-source");
             std::lock_guard lock(shared_ring().mu);
             close_fds(shared_ring().fds);
             shared_ring().pending = false;
@@ -1851,6 +1858,7 @@ namespace platf::linux_vr {
             continue;
           }
           if (event.kind == CaptureServer::Kind::Ring) {
+            health_reset("new-generation");
             const capture_e status = on_ring(event);
             if (status == capture_e::reinit) {
               return status;
@@ -2065,6 +2073,7 @@ namespace platf::linux_vr {
         request.source_bgr = false;
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
         request.full_range = (config.encoderCscMode & 0x1) != 0;
+        set_periph_qp(request, config);
         const int total_kbps = std::max(config.bitrate, 2);
         const int count = NvencCuda::device_count();
 #if defined(_WIN32)
@@ -2135,6 +2144,7 @@ namespace platf::linux_vr {
           request.codec = VideoCodec::Av1;  // §VR-WIN-AV1
         }
 #endif
+        set_periph_qp(request, config);
         const std::string ptx = ptx_beside_executable();
         if (!device->enc.open(request, ptx)) {
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] nvenc open failed: " << device->enc.last_error();
@@ -2162,6 +2172,14 @@ namespace platf::linux_vr {
       }
 
     private:
+      /// §VR-FOVEA-QP：只有真的照分塊的版面編時才加粗上半張（建構時尺寸對不上會改送整張，那時上半張不是周邊）
+      void set_periph_qp(EncoderRequest &request, const video::config_t &config) const {
+        if (tile_w_ > 0) {
+          request.periph_qp_delta = config.vrPeriphQpDelta;
+          request.periph_rows = config.vrPeriphRows;
+        }
+      }
+
       capture_e on_ring(CaptureServer::Event &event) {
         const ParsedInit &ring = event.ring;
         const bool dims_ok = ring.ok && ring.msg.width > 0 && ring.msg.height > 0 && ring.msg.width <= NvencCuda::kMaxCaptureEdge && ring.msg.height <= NvencCuda::kMaxCaptureEdge;
@@ -2332,8 +2350,89 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed && size_ok) {
           note_capture_pushed();
+          health_image(::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1, frame.tick);
         }
         return pushed;
+      }
+
+      // ── §VR-RUNTIME-HEALTH：擷取健康（判定在 vr/vr_runtime_health.h；以下只在擷取執行緒呼叫）──────────────────
+
+      static int64_t health_now_ns() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      }
+
+      const char *health_path() const {
+        return !dual_ ? "single" : dual_mode_name(dual_mode_);
+      }
+
+      // capture() 進來時呼叫一次。只有真的在擷取才發布：編碼器探測也會建 display，但不進 capture()
+      void health_start() {
+        const bool on = config::vr.capture_late;
+        const auto mode = config::vr.capture_overload == config::vr_t::overload_e::cadence ? ::vr::capture::overload_mode_e::cadence : ::vr::capture::overload_mode_e::late;
+        health_.configure(on, fps_, mode, health_now_ns());
+        health_log_at_ = std::chrono::steady_clock::now();
+        BOOST_LOG(info) << "[VIPLE-VR-CAP] runtime health: late=" << (on ? "on" : "off") << " fps=" << fps_
+                        << " marginMs=" << health_.margin_ns() / ::vr::capture::k_ns_per_ms << " over the recent average"
+                        << " overloadMode=" << ::vr::capture::overload_mode_name(mode);
+      }
+
+      void health_apply(const ::vr::runtime_health::monitor_t::step_t &step, const char *why) {
+        if (step.action.publish) {
+          ::vr::bridge::set_capture_health(step.snap);
+        }
+        if (step.action.log_overload) {
+          const auto to_ms = [](int64_t ns) {
+            return static_cast<double>(ns / 10'000) / 100.0;
+          };
+          BOOST_LOG(info) << "[VIPLE-VR-CAP] overload " << (step.snap.overload ? "on" : "off") << " path=runtime/" << health_path()
+                          << " latePermille=" << step.snap.late_permille << " fps=" << step.snap.pushed_fps
+                          << " abandonOvl=" << (step.snap.abandon_overload ? 1 : 0) << " baseMs=" << to_ms(health_.base_ns())
+                          << " waitMaxMs=" << to_ms(health_.window_wait_max_ns())
+                          << " why=" << (why != nullptr ? why : step.snap.overload ? "late-frames" : "recovered");
+        }
+      }
+
+      void health_reset(const char *why) {
+        health_apply(health_.reset(health_now_ns()), why);
+      }
+
+      void health_image(int64_t left_wait_ns, int64_t right_wait_ns, uint64_t tick) {
+        health_apply(health_.on_image(left_wait_ns, right_wait_ns, tick, health_now_ns()), nullptr);
+      }
+
+      void health_lost(uint64_t count, uint64_t tick) {
+        if (count > 0) {
+          health_apply(health_.on_lost(count, tick, health_now_ns()), nullptr);
+        }
+      }
+
+      /// 配對時等不到另一隻眼的累計（dropped_reset 是來源更換時清掉的，不算）
+      uint64_t pair_lost() const {
+        const EyePairer::Stats &st = pairer_.stats();
+        return st.dropped_no_partner + st.dropped_timeout + st.dropped_overflow;
+      }
+
+      // 每圈都跑：沒有影像時推進視窗；每 10 秒印一行現況（這段期間有影像或有退回的才印）
+      void health_tick() {
+        health_apply(health_.on_idle(health_now_ns()), nullptr);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - health_log_at_ < 10s) {
+          return;
+        }
+        health_log_at_ = now;
+        const auto sum = health_.take_summary();
+        if (sum.images == 0 && sum.lost == 0) {
+          return;
+        }
+        const auto snap = health_.snapshot();
+        const auto to_ms = [](int64_t ns) {
+          return static_cast<double>(ns / 10'000) / 100.0;
+        };
+        BOOST_LOG(info) << "[VIPLE-VR-CAP] runtime 10s: path=" << health_path() << " images=" << sum.images << " late=" << sum.late
+                        << " lost=" << sum.lost << " noTime=" << sum.no_time << " waitMs avg/max=" << to_ms(sum.wait_avg_ns) << '/' << to_ms(sum.wait_max_ns)
+                        << " baseMs=" << to_ms(health_.base_ns()) << " slowerEye L/R=" << sum.worst[0] << '/' << sum.worst[1]
+                        << " latePermille=" << snap.late_permille << " overload=" << (snap.overload ? 1 : 0)
+                        << " latchHold=" << (snap.latch_hold ? 1 : 0) << " predictHold=" << (snap.predict_hold ? 1 : 0);
       }
 
       // ── §VR-DUAL-EYE：擷取端 ──────────────────────────────────────────────────────────────────────
@@ -2380,8 +2479,10 @@ namespace platf::linux_vr {
         const auto now = std::chrono::steady_clock::now();
         if (dual_mode_ == DualMode::Pair) {
           std::vector<EyePairer::Dropped> drops;
+          const uint64_t lost = pair_lost();
           pairer_.expire(now, kPairMaxWait, drops);
           dual_release(drops);
+          health_lost(pair_lost() - lost, drops.empty() ? 0 : drops.back().frame.tick);
         }
         bool republish = false;
         {
@@ -2502,8 +2603,10 @@ namespace platf::linux_vr {
           mine.arrived = now;
           EyeFrame left, right;
           std::vector<EyePairer::Dropped> drops;
+          const uint64_t lost = pair_lost();
           const bool paired = pairer_.on_frame(eye, mine, left, right, drops);
           dual_release(drops);
+          health_lost(pair_lost() - lost, drops.empty() ? 0 : drops.back().frame.tick);
           if (!paired) {
             return true;
           }
@@ -2613,6 +2716,7 @@ namespace platf::linux_vr {
           dual_release(drops);
         }
         dual_signature_ = signature;
+        health_reset(mode == DualMode::Pattern || mode == DualMode::Hold ? "no-frame-source" : "new-generation");
         dual_src_[0] = src[0];
         dual_src_[1] = src[1];
 
@@ -2758,6 +2862,7 @@ namespace platf::linux_vr {
         const bool pushed = push(std::move(img), true);
         if (pushed) {
           note_capture_pushed();
+          health_image(::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns), second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1, first.tick);
         }
         return pushed;
       }
@@ -2906,6 +3011,8 @@ namespace platf::linux_vr {
       uint64_t gaze_stale_ = 0;
       uint64_t gaze_clamped_ = 0;
       std::chrono::steady_clock::time_point gaze_log_at_ {};
+      ::vr::runtime_health::monitor_t health_;  ///< §VR-RUNTIME-HEALTH（只在擷取執行緒用）
+      std::chrono::steady_clock::time_point health_log_at_ {};
       int fps_ = 60;
       bool av1_ = false;  ///< §VR-WIN-AV1：單一編碼器出 AV1（只有 Windows 會是 true）
       uint64_t pattern_tick_ = 0;

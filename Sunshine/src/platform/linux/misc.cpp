@@ -68,6 +68,7 @@
   #include "kwin_vdisplay.h"
 #endif
 #include "misc.h"
+#include "probe_identity.h"
 #include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
@@ -1492,6 +1493,16 @@ namespace platf {
     return {};
   }
 
+  std::string probe_identity::report(const result_t &r) {
+    if (r.id.empty()) {
+      BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity unavailable ("sv << r.why
+                      << "); this probe result will not be cached"sv;
+    } else {
+      BOOST_LOG(debug) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity: "sv << r.id;
+    }
+    return r.id;
+  }
+
   /**
    * @brief Returns if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
@@ -1517,8 +1528,8 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
     }
-    // §FLAT-MV-GPU-ALIGN：擷取與編碼裝置的 DRM 節點提示只對這一次建立的擷取有效；先清掉上一次（探測、上一場、
-    // 另一種擷取來源）留下的，之後由這一次實際建起來的擷取與編碼裝置寫入。
+    // §FLAT-MV-GPU-ALIGN：行程共用的 DRM 節點記錄（只給還沒有場次時的第一次選卡用，場次看編碼裝置自己的欄位）
+    // 先清掉上一次（探測、上一場、另一種擷取來源）留下的，之後由這一次實際建起來的擷取與編碼裝置寫入。
     // 放在 VR 的分支之後：VR 場次不用這些提示，也不該清掉平面場次剛寫好的。
     flat_mv_hint::reset_for_new_display();
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY

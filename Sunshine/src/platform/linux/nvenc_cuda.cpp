@@ -7,6 +7,7 @@
 #include "src/platform/linux/nvenc_cuda.h"
 
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
+#include "src/nvenc/nvenc_periph_qp.h"  // §VR-FOVEA-QP：周邊加粗的 QP 差分圖（跟 nvenc_base 同一份；只依賴標準函式庫）
 #include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/vr/vr_compat_health.h"  // luma_row（只依賴標準函式庫）
@@ -467,6 +468,8 @@ namespace platf::linux_vr {
     params.video_signal_type_present = true;
     params.video_format = kVuiVideoFormatUnspecified;
     params.full_range = request.full_range;
+    params.periph_qp_delta = request.periph_qp_delta;  // §VR-FOVEA-QP
+    params.periph_rows = request.periph_rows;
     params.colour_description_present = true;
     params.colour_primaries = kVuiBt709;
     params.transfer_characteristics = kVuiBt709;
@@ -607,6 +610,8 @@ namespace platf::linux_vr {
     bool registered_alt_live = false;
     int front = 0;
     int back = 0;
+
+    ::nvenc::periph_qp_map_t periph_qp;  ///< §VR-FOVEA-QP：空＝不用。open() 之後不變，每張交同一份
 
     // §VR-COMPAT：亮度取樣的節流與暫存列（只在 convert 那條執行緒用）
     std::chrono::steady_clock::time_point next_luma_time {};
@@ -1294,7 +1299,7 @@ namespace platf::linux_vr {
       tuned.single_slice_intra_refresh = false;
     }
 
-    HevcParams attempts[4];
+    HevcParams attempts[8];
     int attempt_count = 0;
     attempts[attempt_count++] = tuned;
     if (tuned.max_num_ref_frames > 5u) {
@@ -1314,6 +1319,13 @@ namespace platf::linux_vr {
       disable_intra(without_intra);
       attempts[attempt_count++] = without_intra;
     }
+    // §VR-FOVEA-QP：驅動不收差分圖時不要整場開不起來：上面每一組都不行，再不帶差分圖從頭試一輪（其他功能照舊保留）
+    if (attempts[0].periph_qp_delta > 0 && attempts[0].periph_rows > 0) {
+      for (int i = 0, with_map = attempt_count; i < with_map; ++i) {
+        attempts[attempt_count] = attempts[i];
+        attempts[attempt_count++].periph_qp_delta = 0;
+      }
+    }
 
     bool initialized = false;
     for (int attempt = 0; attempt < attempt_count; ++attempt) {
@@ -1321,7 +1333,8 @@ namespace platf::linux_vr {
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] retrying encoder init attempt=" << attempt
                            << " intra=" << (attempts[attempt].enable_intra_refresh ? 1 : 0)
                            << " singleSlice=" << (attempts[attempt].single_slice_intra_refresh ? 1 : 0)
-                           << " refs=" << attempts[attempt].max_num_ref_frames;
+                           << " refs=" << attempts[attempt].max_num_ref_frames
+                           << " periphQp=" << attempts[attempt].periph_qp_delta;
         if (!open_session()) {
           impl_->encoder = nullptr;
           return fail(open_failed("nvEncOpenEncodeSessionEx failed on retry"));
@@ -1340,8 +1353,14 @@ namespace platf::linux_vr {
       } else {
         apply_hevc(cfg, ip, attempts[attempt]);
       }
+      // §VR-FOVEA-QP。cfg 會抄進 stored_cfg，改碼率時照樣帶著
+      ::nvenc::periph_qp_map_t periph = ::nvenc::make_periph_qp_map(attempts[attempt].width, attempts[attempt].height, attempts[attempt].codec == VideoCodec::Av1 ? 2 : 1, attempts[attempt].periph_qp_delta, attempts[attempt].periph_rows);
+      if (periph.enabled()) {
+        cfg.rcParams.qpMapMode = NV_ENC_QP_MAP_DELTA;
+      }
       if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
         impl_->params = attempts[attempt];
+        impl_->periph_qp = std::move(periph);
         // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-WIN-AV1：AV1 不用（丟幀照協商的政策走 IDR，協商也只給 HEVC 開 RFI）
         impl_->params.ref_pic_invalidation = impl_->params.codec != VideoCodec::Av1 && impl_->params.max_num_ref_frames > 1u &&
                                              cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 && nv.fn.nvEncInvalidateRefFrames != nullptr;
@@ -1389,6 +1408,13 @@ namespace platf::linux_vr {
       return fail("fill_nv12 failed");
     }
     impl_->pop();
+    if (const auto &p = impl_->periph_qp; p.enabled()) {
+      BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << p.delta << " rows=" << p.periph_rows << '/' << p.blocks_h
+                      << " block=" << p.block << " map=" << p.blocks_w << 'x' << p.blocks_h << " avgShift=" << p.avg_x100 / 100.0
+                      << " device=" << request.cuda_device;
+    } else if (request.periph_qp_delta > 0 && request.periph_rows > 0) {
+      BOOST_LOG(warning) << "[VIPLE-VR-ENC] periphery qp off on device=" << request.cuda_device << ": the encoder only opened without the QP map";
+    }
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] nvenc open device=" << request.cuda_device
                     << " name=" << device_name
                     << " " << request.width << "x" << request.height
@@ -2027,6 +2053,10 @@ namespace platf::linux_vr {
     picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     picture.inputTimeStamp = frame_index;
     picture.encodePicFlags = pic.encode_pic_flags;
+    if (impl_->periph_qp.enabled()) {  // §VR-FOVEA-QP
+      picture.qpDeltaMap = impl_->periph_qp.map.data();
+      picture.qpDeltaMapSize = static_cast<uint32_t>(impl_->periph_qp.map.size());
+    }
     // codecPicParams 是 union：AV1 要寫 av1PicParams（§VR-WIN-AV1），HEVC 照舊
     if (impl_->params.codec == VideoCodec::Av1) {
       picture.codecPicParams.av1PicParams.forceIntraRefreshWithFrameCnt = pic.force_intra_refresh_with_frame_cnt;
@@ -2047,6 +2077,7 @@ namespace platf::linux_vr {
         frame.bitstream.assign(bytes, bytes + locked.bitstreamSizeInBytes);
         frame.picture_type = static_cast<uint32_t>(locked.pictureType);
         frame.avg_qp = static_cast<int>(locked.frameAvgQP);
+        frame.gate_qp = impl_->periph_qp.gate_qp(frame.avg_qp);
         frame.ok = true;
         // §VR-RFI
         impl_->have_last = true;
@@ -2255,6 +2286,7 @@ namespace platf::linux_vr {
     impl_->stored_init = {};
     impl_->level_pinned = false;
     impl_->reconfigures = 0;
+    impl_->periph_qp = {};
     if (impl_->nv12 != 0 && cu.cuMemFree != nullptr) {
       cu.cuMemFree(impl_->nv12);
       impl_->nv12 = 0;

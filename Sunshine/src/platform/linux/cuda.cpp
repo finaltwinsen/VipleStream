@@ -29,6 +29,8 @@ extern "C" {
 #include "capture_import_diag.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
+#include "misc.h"
+#include "probe_identity.h"
 #include "src/logging.h"
 #include "src/utility.h"
 #include "src/video.h"
@@ -373,7 +375,8 @@ namespace cuda {
         BOOST_LOG(error) << "Couldn't open DRM FD for CUDA device: "sv << strerror_r(errno, string, sizeof(string));
         return -1;
       }
-      platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
+      this->capture_drm_rdev = capture_rdev;
+      this->encoder_drm_rdev = platf::flat_mv_hint::note_encoder_fd(file.el);  // §FLAT-MV-GPU-ALIGN：平面向量的 Vulkan 裝置對齊編碼所在的卡
 
       gbm.reset(gbm::create_device(file.el));
       if (!gbm) {
@@ -474,8 +477,8 @@ namespace cuda {
           // §CAP-IMPORT-DIAG：擷取的 DMA-BUF 匯入不了編碼這一邊的 EGL。印出格式與兩邊各自開的 DRM 節點，
           // 分辨「擷取與編碼在不同顯示卡」和「這個格式／modifier 匯入不了」；第 1、2、4、8 … 次才印。
           if (const auto nth = platf::import_diag::note_fail(); platf::import_diag::should_log_failure(nth)) {
-            const auto cap = platf::flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed);
-            const auto enc = platf::flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed);
+            const auto cap = capture_drm_rdev;  // §FLAT-MV-HINT-SESSION：這個裝置自己的節點，不受別的 client 探測影響
+            const auto enc = encoder_drm_rdev;
             BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] dmabuf import into the CUDA encoder's EGL failed (failure #"sv << nth << ", imported ok so far "sv << platf::import_diag::ok_count()
                                << "): "sv << descriptor.sd.width << 'x' << descriptor.sd.height << " fourcc="sv << platf::import_diag::fourcc_text(descriptor.sd.fourcc) << '('
                                << util::log_hex(descriptor.sd.fourcc) << ") modifier="sv << util::log_hex(descriptor.sd.modifier)
@@ -1042,6 +1045,11 @@ namespace cuda {
 
       std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
         return ::cuda::make_avcodec_encode_device(width, height, true);
+      }
+
+      // §PROBE-CACHE-2D：NvFBC 的畫面與編碼都在預設的 CUDA 裝置，說不出是哪張卡，只用整組顯示卡當鍵
+      std::string probe_adapter_identity() override {
+        return platf::probe_identity::report(platf::probe_identity::for_backend("nvfbc"sv, (int) platf::mem_type_e::cuda, "cuda"sv));
       }
 
       std::shared_ptr<platf::img_t> alloc_img() override {

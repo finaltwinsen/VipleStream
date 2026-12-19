@@ -398,12 +398,20 @@ namespace platf::flat_mv_vk {
       return vk_device_pick::node_key(static_cast<std::uint64_t>(major(dev)), static_cast<std::uint64_t>(minor(dev)));
     }
 
-    std::uint64_t capture_hint_key() {
-      return hint_key(flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed));
+    /// §FLAT-MV-HINT-SESSION：這一場的擷取與編碼裝置各在哪個 DRM 節點（vk_device_pick 的鍵）
+    struct gpu_hints_t {
+      std::uint64_t capture = vk_device_pick::k_no_node;
+      std::uint64_t encoder = vk_device_pick::k_no_node;
+    };
+
+    /// 場次用：讀這個編碼裝置自己帶的節點。同一場重建編碼器時值不變，別的 client 的探測也改不到它
+    gpu_hints_t hints_of(const encode_device_t &dev) {
+      return {hint_key(dev.capture_drm_rdev), hint_key(dev.encoder_drm_rdev)};
     }
 
-    std::uint64_t encoder_hint_key() {
-      return hint_key(flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed));
+    /// 還沒有場次時用（available() 第一次被問）：最近一次擷取／編碼用的卡
+    gpu_hints_t startup_hints() {
+      return {hint_key(flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed)), hint_key(flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed))};
     }
 
     std::string node_text(std::uint64_t key) {
@@ -499,13 +507,13 @@ namespace platf::flat_mv_vk {
     }
 
     /// §FLAT-MV-GPU-ALIGN：類型分數最高的裝置有好幾張時，對齊擷取／編碼所在的卡（規則在 vk_device_pick.h）
-    vk_device_pick::pick_t choose_device(const gpu_t &g) {
+    vk_device_pick::pick_t choose_device(const gpu_t &g, const gpu_hints_t &hints) {
       std::vector<vk_device_pick::cand_t> ids;
       ids.reserve(g.cands.size());
       for (const auto &c : g.cands) {
         ids.push_back(c.id);
       }
-      return vk_device_pick::pick(ids.data(), ids.size(), capture_hint_key(), encoder_hint_key());
+      return vk_device_pick::pick(ids.data(), ids.size(), hints.capture, hints.encoder);
     }
 
     void close_device(gpu_t &g) {
@@ -529,7 +537,7 @@ namespace platf::flat_mv_vk {
       g.cur = -1;
     }
 
-    bool open_device(gpu_t &g, const vk_device_pick::pick_t &pick) {
+    bool open_device(gpu_t &g, const vk_device_pick::pick_t &pick, const gpu_hints_t &hints) {
       if (pick.index < 0 || pick.index >= static_cast<int>(g.cands.size())) {
         return false;
       }
@@ -592,8 +600,8 @@ namespace platf::flat_mv_vk {
                       << " dmabuf="sv << (g.get_fd_props ? 1 : 0) << " modifier="sv << (g.modifier_ok ? 1 : 0)
                       << " pick="sv << vk_device_pick::why_name(pick.why) << " same_type="sv << pick.same_type
                       << " drm="sv << node_text(c.id.primary) << '/' << node_text(c.id.render)
-                      << " capture_hint="sv << node_text(capture_hint_key())
-                      << " encoder_hint="sv << node_text(encoder_hint_key())
+                      << " capture_hint="sv << node_text(hints.capture)
+                      << " encoder_hint="sv << node_text(hints.encoder)
                       << " hint_on_lower_type="sv << (pick.hint_other_type ? 1 : 0)
                       << " hint_unmatched="sv << (pick.hint_unmatched ? 1 : 0);
       return true;
@@ -603,7 +611,8 @@ namespace platf::flat_mv_vk {
       if (!open_instance(g)) {
         return false;
       }
-      return open_device(g, choose_device(g));
+      const auto hints = startup_hints();
+      return open_device(g, choose_device(g, hints), hints);
     }
 
     /// §FLAT-MV-SESSION：連 instance 一起放掉（重建 device 沒用時的下一級）。候選清單的 VkPhysicalDevice 屬於舊 instance，一起清掉。
@@ -2078,20 +2087,21 @@ namespace platf::flat_mv_vk {
     /**
      * §FLAT-MV-SESSION：每建立一個引擎（＝每一場、每次編碼器重建）之前做一次，呼叫端持有 state().mu。
      *
-     * 原本（§FLAT-MV-GPU-ALIGN）行程內只在第一場對齊一次。但提示是每次建立擷取都重寫的（misc.cpp 的
-     * reset_for_new_display()、kmsgrab／cuda／vaapi／vulkan_encode 的 note_*），虛擬螢幕場次之後換成 KMS 擷取時，
-     * 提示指到螢幕那張卡、裝置卻留在編碼器那張卡，匯入一律失敗。現在每一場都照當下的提示重選；
+     * 原本（§FLAT-MV-GPU-ALIGN）行程內只在第一場對齊一次，虛擬螢幕場次之後換成 KMS 擷取時，畫面在螢幕那張卡、
+     * 裝置卻留在編碼器那張卡，匯入一律失敗。現在每一場都照這一場的擷取與編碼裝置重選（§FLAT-MV-HINT-SESSION：
+     * 節點記在編碼裝置上，不讀行程共用的值——那個值會被另一個 client 的編碼器探測改寫，讓進行中的場次重建編碼器時搬錯卡）；
      * 上一場量到裝置自己的資源建不起來（或裝置遺失）時，在這裡重建（規則與遲滯在 flat_mv_session_policy.h）。
      * 還有別的引擎在用同一個裝置時不動。
      *
+     * @param hints 這一場的擷取與編碼裝置所在的 DRM 節點
      * @return 這一場有沒有可用的裝置
      */
-    bool prepare_device(state_t &s) {
+    bool prepare_device(state_t &s, const gpu_hints_t &hints) {
       gpu_t &g = s.gpu;
       const std::int64_t now = mono_ms();
-      auto want = choose_device(g);
-      const std::uint64_t cap = capture_hint_key();
-      const std::uint64_t enc = encoder_hint_key();
+      auto want = choose_device(g, hints);
+      const std::uint64_t cap = hints.capture;
+      const std::uint64_t enc = hints.encoder;
       flat_mv_session::plan_in_t in;
       in.live_engines = static_cast<int>(s.engines.size()) + s.closing;
       in.have_device = g.dev != VK_NULL_HANDLE;
@@ -2146,22 +2156,22 @@ namespace platf::flat_mv_vk {
                                  << flat_mv_session::k_instance_retry_ms / 1000 << " s at the earliest"sv;
               break;
             }
-            want = choose_device(g);
+            want = choose_device(g, hints);
           }
-          open_device(g, want);
+          open_device(g, want, hints);
           break;
         case flat_mv_session::act_e::move:
           BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device moves to the "sv << vk_device_pick::why_name(want.why)
                           << " GPU for this session (candidate "sv << old << " -> "sv << want.index
                           << ") capture_hint="sv << node_text(cap) << " encoder_hint="sv << node_text(enc);
           close_device(g);
-          if (!open_device(g, want)) {
+          if (!open_device(g, want, hints)) {
             BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan compute device on the aligned GPU failed to open; going back to the previous one"sv;
             close_device(g);
             auto back = want;
             back.index = old;
             back.why = vk_device_pick::why_e::previous;
-            open_device(g, back);
+            open_device(g, back, hints);
           }
           break;
         case flat_mv_session::act_e::repair_device:
@@ -2169,7 +2179,7 @@ namespace platf::flat_mv_vk {
                              << " device_fail_streak="sv << s.health.hard_streak
                              << " candidate "sv << old << " -> "sv << want.index;
           close_device(g);
-          open_device(g, want);
+          open_device(g, want, hints);
           s.health.on_repair(flat_mv_session::repair_e::device, now);
           break;
         case flat_mv_session::act_e::repair_instance:
@@ -2180,8 +2190,8 @@ namespace platf::flat_mv_vk {
           s.instance_tried = true;
           s.instance_try_ms = now;
           if (open_instance(g)) {
-            want = choose_device(g);
-            open_device(g, want);
+            want = choose_device(g, hints);
+            open_device(g, want, hints);
           } else {
             BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan instance could not be reopened; later sessions try again"sv;
           }
@@ -2204,7 +2214,7 @@ namespace platf::flat_mv_vk {
         return it->second.get();
       }
       // 這個編碼裝置的第一張：先決定這一場用哪個裝置（每一場都重新判斷，上一場的結果不黏到這一場）
-      if (!prepare_device(state())) {
+      if (!prepare_device(state(), hints_of(dev))) {
         state().failed[&dev] = true;
         BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] no Vulkan compute device for this session; it sends no vectors (the next session tries again)"sv;
         return nullptr;

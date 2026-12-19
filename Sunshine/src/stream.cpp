@@ -3394,7 +3394,8 @@ namespace stream {
     // §VR-CADENCE：看的是擷取端發布的 latch_hold。預設（vr_capture_overload = late）它就等於過載旗標，和之前相同；
     // cadence 時改成「合成器的 Present 鎖不住虛擬 vsync」或放棄的影像太多才擋——只是每一張都晚、仍然跑滿更新率的遊戲
     // 相位是穩定的，照常取樣。
-    // 只有 `vr_capture_late = enabled` 的 PCVR 擷取會設；其他情況恆為 false，這裡走的就是原本的 on_latch。
+    // 只有 `vr_capture_late = enabled` 的 PCVR 擷取會設（§VR-RUNTIME-HEALTH 起含 runtime 路徑：一卡一眼、Linux）；
+    // 其他情況恆為 false，這裡走的就是原本的 on_latch。
     if (::vr::bridge::capture_health().latch_hold) {
       vr_apply_latch(session, vr_state, vr_state.hold_latch(latch, vr_steady_ns()));
     } else {

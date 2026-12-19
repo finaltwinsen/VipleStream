@@ -5,6 +5,7 @@
 #include "../tests_common.h"
 
 #include <src/flat_mv_session_policy.h>
+#include <src/vk_device_pick.h>
 
 using namespace flat_mv_session;
 
@@ -50,6 +51,26 @@ namespace {
 TEST(FlatMvSessionPlan, SameCardKeeps) {
   EXPECT_EQ(plan(in(0, true, 0, 0)), act_e::keep);
   EXPECT_EQ(plan(in(0, true, 1, 1)), act_e::keep);
+}
+
+// §FLAT-MV-HINT-SESSION：同一場中途重建編碼器時，拿這一場自己的節點選卡；另一個 client 的探測只改得到行程共用的值
+TEST(FlatMvSessionPlan, AnotherClientsProbeDoesNotMoveARunningSession) {
+  using namespace vk_device_pick;
+  const std::uint64_t card1 = node_key(226, 1);
+  const std::uint64_t card2 = node_key(226, 2);
+  const cand_t cands[2] = {{3, card2, node_key(226, 129)}, {3, card1, node_key(226, 128)}};
+
+  // 場次：擷取與編碼都在 card1，運算裝置開在候選 1
+  const auto session = pick(cands, 2, card1, card1);
+  ASSERT_EQ(session.index, 1);
+  EXPECT_EQ(session.why, why_e::capture_node);
+
+  // 進行中另一個 client 探測，擷取沒有節點、編碼在 card2。照那組值選會搬卡（2.1.53 以前的行為）
+  const auto probe = pick(cands, 2, k_no_node, card2);
+  EXPECT_EQ(plan(in(0, true, session.index, probe.index)), act_e::move);
+
+  // 這一場重建編碼器，用自己的節點再選一次：不動
+  EXPECT_EQ(plan(in(0, true, session.index, pick(cands, 2, card1, card1).index)), act_e::keep);
 }
 
 // 回報的情境：先跑虛擬螢幕（裝置在編碼器那張，候選 0），之後 KMS 擷取（提示指到螢幕那張，候選 1）——每一場都要能搬

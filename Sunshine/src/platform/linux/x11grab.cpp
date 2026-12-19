@@ -22,6 +22,7 @@
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
+#include "probe_identity.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
@@ -585,6 +586,11 @@ namespace platf {
 #endif
 
       return std::make_unique<avcodec_encode_device_t>();
+    }
+
+    // §PROBE-CACHE-2D：X11 擷取（含 shm）給編碼器的是 CPU 像素，畫面在哪張卡與探測結果無關，只用整組顯示卡當鍵
+    std::string probe_adapter_identity() override {
+      return probe_identity::report(probe_identity::for_backend("x11"sv, (int) mem_type, "mem"sv));
     }
 
     int dummy_img(img_t *img) override {
