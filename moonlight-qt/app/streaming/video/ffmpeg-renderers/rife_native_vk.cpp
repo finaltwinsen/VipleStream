@@ -2613,10 +2613,9 @@ uint32_t findHostVisibleMemoryType(VkPhysicalDeviceMemoryProperties& mp,
     // memory) over plain HOST_VISIBLE for ~3-10× faster GPU access on
     // discrete GPUs.  RTX 30/40 + AMD RDNA2+ default-enable ReBAR which
     // exposes the entire VRAM as both device-local AND host-visible
-    // (write-combined on the host side).  Older / smaller-BAR systems
-    // expose ~256 MB of this combined memory; our entire RIFE working
-    // set is ~30 MB so it fits.  Falls back to plain HOST_VISIBLE when
-    // BAR isn't available — same as v1.3.337 behaviour.
+    // (write-combined on the host side).  Falls back to plain HOST_VISIBLE
+    // when BAR isn't available — same as v1.3.337 behaviour.
+    // 沒有 ReBAR 的系統這塊只有約 256 MB，裝不下全部 blob：見 useDeviceLocalBlobs()。
     const VkMemoryPropertyFlags hostBits  = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                                           | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkMemoryPropertyFlags preferred = hostBits | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -2733,6 +2732,64 @@ bool createCachedHostBuffer(VkDevice device,
     if (pfnBind(device, out.buf, out.mem, 0) != VK_SUCCESS) return false;
     if (pfnMap(device, out.mem, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS) return false;
     return true;
+}
+
+// §RIFE-SMALLBAR（2026-12-19）：沒有 ReBAR 時，「CPU 可寫的顯示記憶體」只有約 256 MB，RIFE 的四百多個中間 blob 全放進去會配置失敗，
+// 補幀就一直退回 block-match（GTX 1660 Ti 實測每次都失敗）。這種系統把只有 GPU 會碰的 blob 改放一般顯示記憶體。
+// 有 ReBAR（或內顯）時維持原本的配置。VIPLE_RIFE_VK_DEVICE_LOCAL=0/1 是開發用覆寫，方便在有 ReBAR 的機器上驗這條路徑。
+bool useDeviceLocalBlobs(const VkPhysicalDeviceMemoryProperties& mp)
+{
+    const QByteArray env = qgetenv("VIPLE_RIFE_VK_DEVICE_LOCAL");
+    if (!env.isEmpty()) {
+        return env != "0";
+    }
+    const VkMemoryPropertyFlags bar = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                                    | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        if ((mp.memoryTypes[i].propertyFlags & bar) == bar
+            && mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= (VkDeviceSize)1 << 30) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// §RIFE-SMALLBAR：只給 GPU 用的 buffer，不 map（out.mapped 保持 nullptr）
+bool createDeviceLocalBuffer(VkDevice device,
+                             const VkPhysicalDeviceMemoryProperties& mp,
+                             PFN_vkCreateBuffer pfnCreateBuffer,
+                             PFN_vkGetBufferMemoryRequirements pfnGetReq,
+                             PFN_vkAllocateMemory pfnAlloc,
+                             PFN_vkBindBufferMemory pfnBind,
+                             VkDeviceSize size, GpuBuffer& out)
+{
+    out.size = (size_t)size;
+    VkBufferCreateInfo bci = {};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size  = size;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+              | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+              | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (pfnCreateBuffer(device, &bci, nullptr, &out.buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr = {};
+    pfnGetReq(device, out.buf, &mr);
+    uint32_t typeIdx = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && typeIdx == UINT32_MAX; ++i) {
+        const VkMemoryPropertyFlags f = mp.memoryTypes[i].propertyFlags;
+        if ((mr.memoryTypeBits & (1u << i)) && (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            && !(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+            typeIdx = i;
+        }
+    }
+    if (typeIdx == UINT32_MAX) return false;
+    VkMemoryAllocateInfo mai = {};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize  = mr.size;
+    mai.memoryTypeIndex = typeIdx;
+    if (pfnAlloc(device, &mai, nullptr, &out.mem) != VK_SUCCESS) return false;
+    return pfnBind(device, out.buf, out.mem, 0) == VK_SUCCESS;
 }
 
 void destroyHostBuffer(VkDevice device,
@@ -3647,6 +3704,14 @@ bool buildBufferPool(const VulkanCtx& ctx,
     // r.isFp16 (already handled — fp16 weights existed pre-v1.4.60).
     const size_t blobElemBytes = isFp16BlobEnabled() ? sizeof(uint16_t)
                                                       : sizeof(float);
+    // §RIFE-SMALLBAR：CPU 會碰的只有輸入、輸出與 MemoryData（預先填值）；其餘 blob 只有 shader 讀寫
+    const bool deviceLocal = useDeviceLocalBlobs(memProps);
+    std::unordered_set<QString> hostBlobs { QStringLiteral("in0"), QStringLiteral("in1"),
+                                            QStringLiteral("in2"), QStringLiteral("out0") };
+    for (const Layer& L : m.layers) {
+        if (L.kind == OpKind::MemoryData && !L.outputs.isEmpty()) hostBlobs.insert(L.outputs[0]);
+    }
+    size_t gpuOnlyBytes = 0, hostBytes = 0;
     for (const auto& kv : shapes) {
         const QString& name = kv.first;
         const BlobShape& s = kv.second;
@@ -3656,6 +3721,17 @@ bool buildBufferPool(const VulkanCtx& ctx,
         // fp16 blob 時 in2 只有 2 bytes，補到 4。
         if (name == QLatin1String("in2") && bytes < 4) bytes = 4;
         GpuBuffer buf{};
+        if (deviceLocal && hostBlobs.count(name) == 0) {
+            if (createDeviceLocalBuffer(device, memProps,
+                                        pfnCreateBuffer, pfnGetBufferMemoryRequirements,
+                                        pfnAllocateMemory, pfnBindBufferMemory, bytes, buf)) {
+                gpuOnlyBytes += bytes;
+                out.blobs.emplace(name, buf);
+                continue;
+            }
+            // 配置不到就照原本的方式試
+            destroyHostBuffer(device, pfnUnmapMemory, pfnDestroyBuffer, pfnFreeMemory, buf);
+        }
         if (!createHostBuffer(device, memProps,
                               pfnCreateBuffer, pfnGetBufferMemoryRequirements,
                               pfnAllocateMemory, pfnBindBufferMemory, pfnMapMemory,
@@ -3668,8 +3744,13 @@ bool buildBufferPool(const VulkanCtx& ctx,
             return false;
         }
         std::memset(buf.mapped, 0, buf.size);
+        hostBytes += bytes;
         out.blobs.emplace(name, buf);
     }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-RIFE-VK] BufferPool: blobs gpuOnly=%.1f MB hostVisible=%.1f MB (%s)",
+                gpuOnlyBytes / 1048576.0, hostBytes / 1048576.0,
+                deviceLocal ? "small BAR: intermediates in device-local memory" : "large BAR");
 
     // ---- §J.3.e.Y 4Y.1b out0 readback staging (host-cached) ----
     {

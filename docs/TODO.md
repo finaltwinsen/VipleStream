@@ -145,7 +145,10 @@
 - **Linux client 按下開始要等十幾秒（§AV1-HW-GATE，2.1.32）** — GTX 1660 Ti 沒有 AV1 硬解，client 每場卻把各種硬解路徑整套建起來試二十幾次才放棄：
   實測開場 15.7 秒裡 13.5 秒花在這裡（主機啟動只要 0.5 秒），最後用的是 HEVC。改成先查 Vulkan 擴充，確定沒有就跳過（只限全部是 NVIDIA、驅動 560 以上，
   其他情況照舊實測）；FFmpeg 內建的 `av1` 沒有軟體解碼，也不再拿它當軟體解碼器試。單元測試 14 項通過，判斷程式在該機器上單獨執行結果正確（0.18 秒）。
-  **差：換新版 client 串一場，log 要有 `[VIPLE-AV1-GATE] … skipping`、`[VIPLE-STARTUP-SUM] init=` 降到約 1 秒。** 沒量過：Windows 的 Vulkan 優先路徑在沒有 AV1 硬解的卡上會不會同樣慢。
+  已驗（12-19，CachyOS 2.1.32 實際串流）：準備階段 14.3→0.86 秒，按下到解碼器就緒約 15→2.1 秒，HEVC 仍是硬解。沒量過：Windows 的 Vulkan 優先路徑在沒有 AV1 硬解的卡上會不會同樣慢。
+- **沒有 ReBAR 的顯示卡 RIFE 補幀永遠載入失敗（§RIFE-SMALLBAR，2.1.33）** — 中間緩衝共 250.8 MB 全放在 CPU 可寫的顯示記憶體，沒有 ReBAR 時那塊只有約 246 MB，
+  每次都退回 block-match。改成只有 GPU 會碰的放一般顯示記憶體（248.6 MB），CPU 可寫的剩 2.3 MB；有 ReBAR 照舊。開發機兩種配置各跑一次 vs-ncnn 比對，輸出相同、都 PASS。
+  同時：只解測試幀的實例不再載入 RIFE。**差：CachyOS（1660 Ti）補幀後端選 RIFE 串一場，log 要有 `BufferPool … small BAR` 與 `init OK`，並看幀率撐不撐得住。**
 
 ### 2.1.29 第二批（12-18 晚，程式已在，差實機）
 - **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，

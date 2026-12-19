@@ -4013,3 +4013,10 @@ client：
 [VIPLE-AV1-GATE] gpus=<n> renderNodes=<n> -> no AV1 hardware decoder on this machine, skipping the hardware attempts|AV1 hardware decoding possible or unknown, probing normally
 ```
 效果看 `[VIPLE-STARTUP-SUM]` 的 `init=`。
+
+### 2026-12-19：§RIFE-SMALLBAR（Vulkan RIFE 的緩衝配置）
+
+每次載入 RIFE 印一次。沒有 ReBAR（CPU 可寫的顯示記憶體小於 1 GB）時中間緩衝改放一般顯示記憶體。
+```
+[VIPLE-RIFE-VK] BufferPool: blobs gpuOnly=<n> MB hostVisible=<n> MB (small BAR: intermediates in device-local memory|large BAR)
+```

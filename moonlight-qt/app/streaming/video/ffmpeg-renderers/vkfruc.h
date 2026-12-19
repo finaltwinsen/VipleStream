@@ -1626,6 +1626,7 @@ private:
     // Gated by VIPLE_VKFRUC_NATIVE_RIFE=1.
     viple::rife_native_vk::RifeNativeExecutor* m_RifeNative = nullptr;
     bool m_RifeNativeMode  = false;   // env var read at ctor
+    bool m_TestFrameOnly   = false;   // initialize() 的 params->testFrameOnly：這個實例不會拿來播放
     bool m_RifeNativeReady = false;   // initialize() returned true
     bool m_RifeNativeFailed = false;  // §REVIEW-1104：runRifeNativeStage 失敗過，這場不再由 tier 打開 RIFE
     int  m_RifeNativeInferW = 0;      // β.1 = src W, β.4 = 384

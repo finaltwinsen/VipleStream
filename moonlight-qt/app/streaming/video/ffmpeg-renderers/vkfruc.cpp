@@ -4107,6 +4107,12 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 {
     m_Window = params->window;
 
+    // §STARTUP-PERF（2026-12-19）：只拿來解測試幀的實例不會補幀，不必載入 RIFE 模型與它的記憶體
+    m_TestFrameOnly = params->testFrameOnly;
+    if (m_TestFrameOnly) {
+        m_RifeNativeMode = false;
+    }
+
     if (!createInstanceAndSurface(m_Window)) {
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         teardown();
@@ -10269,7 +10275,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // (tiled fallback)。必須 gate 在硬體 vendor，不能 gate 在 noNvof：NVIDIA +
     // VIPLE_VKFRUC_NV_OF=0 也會 noNvof=true，但在 NVIDIA 開 native RIFE 會撞
     // device-lost crash。
-    if (!m_SrvAssistRequested && !m_RifeNativeMode && m_FrucMode
+    if (!m_TestFrameOnly && !m_SrvAssistRequested && !m_RifeNativeMode && m_FrucMode
             && m_pfnGetInstanceProcAddr && m_PhysicalDevice != VK_NULL_HANDLE) {
         auto pfnGetProps = (PFN_vkGetPhysicalDeviceProperties)
             m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceProperties");
