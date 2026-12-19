@@ -7,6 +7,9 @@
  */
 #include "../tests_common.h"
 
+#include <chrono>
+#include <fstream>
+#include <filesystem>
 #include <src/xfer_chunk.h>
 
 #include <cstdint>
@@ -251,4 +254,49 @@ TEST(XferChunk, LeftoverExpiryIsConservative) {
   EXPECT_TRUE(xc::leftover_expired(std::chrono::hours {24 * 30}));
   EXPECT_FALSE(xc::leftover_expired(-1s));  // 時鐘被往回調：檔案時間在未來，不刪
   EXPECT_FALSE(xc::leftover_expired(std::chrono::seconds::min()));
+}
+
+// §XFER-LEFTOVER：清殘留本身。它會刪使用者資料夾裡的檔，所以用真的資料夾跑一次：只有「檔名符合、一般檔案、不在使用中、夠舊」
+// 四個條件都成立的那一個會被刪，其餘（含使用者的檔、別的程式的 .part、同名格式的資料夾、中文檔名）都要原封不動。
+TEST(XferChunk, SweepRemovesOnlyOurOwnStaleTemps) {
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path() / fs::path("viple-xfer-sweep-test");
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  ASSERT_TRUE(fs::create_directories(dir));
+  const auto temp_name = [](char fill) {
+    return std::string(xc::k_temp_prefix) + std::string(xc::k_temp_random_len, fill) + std::string(xc::k_temp_suffix);
+  };
+  const auto touch = [&dir](const fs::path &name, std::chrono::hours age) {
+    const auto p = dir / name;
+    {
+      std::ofstream f(p, std::ios::binary);
+      f << "12345";
+    }
+    fs::last_write_time(p, fs::file_time_type::clock::now() - age);
+  };
+  touch(temp_name('a'), std::chrono::hours(48));  // 夠舊：刪
+  touch(temp_name('b'), std::chrono::hours(1));  // 不夠舊：留
+  touch(temp_name('c'), std::chrono::hours(48));  // 使用中：留
+  touch(temp_name('d'), -std::chrono::hours(48));  // 時間在未來：留
+  touch("movie.mp4.part", std::chrono::hours(48));  // 別的程式的暫存檔
+  touch("report.pdf", std::chrono::hours(48));
+  touch(fs::path(u8"\u5831\u544a.part"), std::chrono::hours(48));  // 非 ASCII 檔名
+  ASSERT_TRUE(fs::create_directory(dir / temp_name('e')));  // 同名格式的資料夾
+
+  const auto r = xc::sweep_leftover_temps(dir, {temp_name('c')});
+  EXPECT_EQ(r.removed, 1u);
+  EXPECT_EQ(r.kept, 3u);
+  EXPECT_EQ(r.failed, 0u);
+  EXPECT_EQ(r.bytes, 5u);
+  EXPECT_FALSE(fs::exists(dir / temp_name('a')));
+  for (const auto &keep : {temp_name('b'), temp_name('c'), temp_name('d'), temp_name('e'), std::string("movie.mp4.part"), std::string("report.pdf")}) {
+    EXPECT_TRUE(fs::exists(dir / keep)) << keep;
+  }
+  EXPECT_TRUE(fs::exists(dir / fs::path(u8"\u5831\u544a.part")));
+
+  // 資料夾不存在：不出錯、什麼都沒做
+  const auto none = xc::sweep_leftover_temps(dir / "missing", {});
+  EXPECT_EQ(none.removed + none.kept + none.failed, 0u);
+  fs::remove_all(dir, ec);
 }

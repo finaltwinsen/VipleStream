@@ -125,7 +125,7 @@ namespace system_tray {
       BOOST_LOG(warning) << "[VIPLE-XFER] tray Send: queue failed for " << chosen->string();
       return;
     }
-    BOOST_LOG(info) << "[VIPLE-XFER] tray Send: queued token=" << token
+    BOOST_LOG(info) << "[VIPLE-XFER] tray Send: queued token=" << token.substr(0, 8) << "..."  // §REVIEW-1219：只留前 8 碼
                     << " owner=" << owner << " file=" << chosen->string();
   }
 

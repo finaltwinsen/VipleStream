@@ -3042,9 +3042,6 @@ namespace vr::orchestrator {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
         }
-#ifdef _WIN32
-        g_display_probe.sample("active", true);  // §LD-011：每 10 秒看一次，有變才印
-#endif
         if (dual) {
           lvr::layer_degraded_t ld;
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {

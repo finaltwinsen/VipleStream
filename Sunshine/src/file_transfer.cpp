@@ -239,75 +239,9 @@ namespace file_transfer {
       return token.size() <= 8 ? token : token.substr(0, 8) + "...";
     }
 
-    /// §XFER-LEFTOVER：sweep_leftover_temps 的結果
-    struct leftover_sweep_t {
-      unsigned removed = 0;  ///< 刪掉的
-      unsigned kept = 0;  ///< 名字符合但還不夠舊、或正在用的
-      unsigned failed = 0;  ///< 刪不掉的
-      std::uintmax_t bytes = 0;  ///< 刪掉的總大小
-    };
-
-    /**
-     * §XFER-LEFTOVER（§REVIEW-1219）：清掉 dir 裡以前當掉留下的分段上傳暫存檔。只看這一層、不往下找。
-     * 會刪的條件全部成立才刪：檔名完全符合我們的暫存檔格式（xfer_chunk::is_temp_name）、是一般檔案（連結與資料夾不碰）、
-     * 不在 in_use（這個行程還在收的）裡、最後寫入時間超過 xfer_chunk::k_leftover_min_age。其他檔案一律不動。
-     * 在 as_owner 裡呼叫，所以不寫 log、全部用不丟例外的版本。
-     */
-    leftover_sweep_t sweep_leftover_temps(const std::filesystem::path &dir, const std::vector<std::string> &in_use) {
-      leftover_sweep_t r;
-      std::error_code ec;
-      std::filesystem::directory_iterator it {dir, ec};
-      const std::filesystem::directory_iterator end;
-      const auto now = std::filesystem::file_time_type::clock::now();
-      for (; !ec && it != end; it.increment(ec)) {
-        const std::filesystem::path entry = it->path();
-        // 資料夾裡大多是使用者的檔：不可以用 path::string()（Windows 上遇到字碼頁表示不了的字元會丟例外），
-        // 逐字元看原生字串；有任何非 ASCII 可見字元就不是我們的暫存檔
-        const auto native_name = entry.filename().native();
-        std::string name;
-        bool ascii = native_name.size() <= 64;
-        for (std::size_t i = 0; ascii && i < native_name.size(); ++i) {
-          const auto ch = native_name[i];
-          if (ch < 0x20 || ch > 0x7e) {
-            ascii = false;
-          } else {
-            name.push_back(static_cast<char>(ch));
-          }
-        }
-        if (!ascii || !xfer_chunk::is_temp_name(name)) {
-          continue;
-        }
-        std::error_code fec;
-        const auto st = std::filesystem::symlink_status(entry, fec);
-        if (fec || !std::filesystem::is_regular_file(st)) {
-          continue;
-        }
-        if (std::find(in_use.begin(), in_use.end(), name) != in_use.end()) {
-          ++r.kept;
-          continue;
-        }
-        const auto mtime = std::filesystem::last_write_time(entry, fec);
-        if (fec) {
-          continue;
-        }
-        if (!xfer_chunk::leftover_expired(std::chrono::duration_cast<std::chrono::seconds>(now - mtime))) {
-          ++r.kept;
-          continue;
-        }
-        auto size = std::filesystem::file_size(entry, fec);
-        if (fec) {
-          size = 0;
-          fec.clear();
-        }
-        if (std::filesystem::remove(entry, fec) && !fec) {
-          ++r.removed;
-          r.bytes += size;
-        } else {
-          ++r.failed;
-        }
-      }
-      return r;
-    }
+    // §XFER-LEFTOVER：清殘留的本體在 xfer_chunk.h（純 std::filesystem，單元測試直接跑它）
+    using xfer_chunk::leftover_sweep_t;
+    using xfer_chunk::sweep_leftover_temps;
 
     /// §XFER-CHUNK：MB/s（log 用）
     double mb_per_s(std::uint64_t bytes, std::chrono::steady_clock::duration d) {
@@ -439,7 +373,8 @@ namespace file_transfer {
     }
     m_cv.notify_all();
 
-    BOOST_LOG(info) << "[VIPLE-XFER] queued send-to-client token=" << token
+    // §REVIEW-1219：token 是傳輸端點的存取憑證，log 只留前 8 碼（log 可能被匿名上傳）
+    BOOST_LOG(info) << "[VIPLE-XFER] queued send-to-client token=" << token.substr(0, 8) << "..."
                     << " file=" << local_path.string() << " size=" << size;
     return token;
   }
