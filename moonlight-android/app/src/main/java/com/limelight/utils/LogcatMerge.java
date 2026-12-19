@@ -1,13 +1,13 @@
 package com.limelight.utils;
 
 /**
- * §LOGDROP-START-SNAP（2026-12-19）：長場次結束時，系統 logcat 緩衝區（小米平板只夠約 6 分鐘）早把開場蓋掉，
- * 上傳的 log 看不到開場的更新率、版面、補幀協商。開場約 20 秒先抓一份自己的 logcat，結束時接回去。
+ * §LOGDROP-REC（2026-12-19）：長場次結束時，系統 logcat 緩衝區（小米平板只夠約 6 分鐘）早把開場蓋掉，
+ * 上傳的 log 看不到開場的更新率、版面、補幀協商。§LOGDROP-REC 把整場錄進檔案，結束時用這裡接上結束當下的 logcat。
  * 純邏輯，單元測試在 LogcatMergeTest。
  */
 public final class LogcatMerge {
     public static final String GAP_MARKER =
-            "[VIPLE-LOGDROP] logcat gap: system buffer rotated between the session-start snapshot and session end\n";
+            "[VIPLE-LOGDROP] logcat gap: system buffer rotated between the session-start recording and session end\n";
 
     private LogcatMerge() {
     }

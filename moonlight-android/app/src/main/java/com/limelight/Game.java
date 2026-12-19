@@ -50,6 +50,7 @@ import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.LaunchFailure;
 import com.limelight.utils.LogDrop;
+import com.limelight.utils.LogcatRecorder;
 import com.limelight.utils.QuestSupport;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
@@ -487,6 +488,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // 串流活動建立，設定串流進行中旗標
         sIsStreaming = true;
+
+        // §LOGDROP-REC：整場的 log 錄進私有檔案，結束上傳時不受系統 logcat 緩衝區大小限制（同意上傳才錄）
+        LogcatRecorder.start(this);
 
         // §REVIEW-1103：relay wss 的自簽憑證釘選需要儲存位置
         com.limelight.relay.RelayTls.init(this);
@@ -2699,6 +2703,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onDestroy() {
         super.onDestroy();
+
+        // §LOGDROP-REC：停止錄製，檔案留給串流結束的上傳讀（上傳那條執行緒可能比這裡晚）
+        LogcatRecorder.stop();
 
         // §REVIEW-1207：選檔期間 onStop 刻意不結束串流。系統在這時直接銷毀 Activity（記憶體不足等）就不會再有
         // onStop，連線與檔案傳輸會留在已銷毀的 Activity 上；這裡補做 onStop 原本該做的收尾。
@@ -4932,15 +4939,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!vipleStreamIdLogged) {
             LimeLog.info("[VIPLE-STREAM-ID] start id=" + vipleStreamIdForLog() + " role=client");
             vipleStreamIdLogged = true;
-            // §LOGDROP-START-SNAP：開場 20 秒（版面、更新率、補幀協商都印完）先存一份 logcat
-            LogDrop.clearSessionStartSnapshot();
-            final android.content.Context snapCtx = getApplicationContext();
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    LogDrop.captureSessionStartAsync(snapCtx);
-                }
-            }, 20000);
             externalDisplayHandler.removeCallbacks(vipleStreamHeartbeat);
             externalDisplayHandler.postDelayed(vipleStreamHeartbeat, 60000);
         }

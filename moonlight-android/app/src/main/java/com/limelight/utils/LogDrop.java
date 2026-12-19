@@ -70,9 +70,6 @@ public final class LogDrop {
     private static final int LOGCAT_LIMIT = 4 * 1024 * 1024;
     // §LOGDROP-1127：串流結束只送最後 512 KB（crash 與手動上傳維持 4 MB）。
     private static final int SESSION_END_LOGCAT_LIMIT = 512 * 1024;
-    // §LOGDROP-START-SNAP：開場快照的上限（已濾掉系統噪音，開場 20 秒通常幾十 KB）
-    private static final int SESSION_START_LOGCAT_LIMIT = 256 * 1024;
-    private static volatile String sessionStartSnapshot;
     private static final long LOGCAT_TIMEOUT_MS = 10_000L;
     private static final int NOTE_LIMIT = 2000;
     private static final String CRASH_FILE = "logdrop_crash";
@@ -923,27 +920,9 @@ public final class LogDrop {
     }
 
     // §LOGDROP-HDR（2026-11-26）：logcat 是整個行程，檔頭數字只屬於剛結束的那一場。用裝置本地時間，才對得上 logcat 的時鐘。
-    /** §LOGDROP-START-SNAP：新場次開始時清掉上一場的快照。 */
-    public static void clearSessionStartSnapshot() {
-        sessionStartSnapshot = null;
-    }
-
-    /**
-     * §LOGDROP-START-SNAP：開場約 20 秒抓一份自己的 logcat。長場次結束時系統緩衝區早把開場蓋掉，
-     * 上傳時用 {@link LogcatMerge#merge} 接回去。沒同意上傳就不抓。
-     */
-    public static void captureSessionStartAsync(Context ctx) {
-        if (ctx == null || !isAutoEnabled(ctx)) {
-            return;
-        }
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String snap = readOwnLogcat(SESSION_START_LOGCAT_LIMIT);
-                sessionStartSnapshot = snap;
-                Log.i(TAG, LOG + "session-start snapshot " + (snap == null ? 0 : snap.length()) + " chars");
-            }
-        }, "viple-logdrop-snap").start();
+    /** §LOGDROP-REC：錄製端（LogcatRecorder）用同一套過濾規則。 */
+    static boolean keepLogcatLine(String line, boolean previousKept) {
+        return shouldKeepLogcatLine(line, previousKept);
     }
 
     public static String sessionEndStamp() {
@@ -1260,9 +1239,14 @@ public final class LogDrop {
             final boolean sessionEnd = "session-end".equals(trigger);
             String endLogcat = readOwnLogcat(sessionEnd ? SESSION_END_LOGCAT_LIMIT : LOGCAT_LIMIT);
             if (sessionEnd) {
-                // §LOGDROP-START-SNAP：開場被系統緩衝區蓋掉時接回開場快照；用過就清，下一場不會再帶。
-                endLogcat = LogcatMerge.merge(sessionStartSnapshot, endLogcat);
-                sessionStartSnapshot = null;
+                // §LOGDROP-REC：系統緩衝區只留最後幾分鐘；整場錄在檔案裡的接在前面，重疊的部分只留一份。
+                endLogcat = LogcatMerge.merge(LogcatRecorder.stopAndRead(), endLogcat);
+            } else if ("crash".equals(trigger)) {
+                // §LOGDROP-REC：當掉那個行程錄下的檔案還在磁碟上；這個行程的 logcat 看不到當機前的事
+                String leftover = LogcatRecorder.readLeftover(ctx);
+                if (leftover.length() > 0) {
+                    endLogcat = leftover + "[VIPLE-LOGDROP] above: recorded by the crashed process; below: this process\n" + endLogcat;
+                }
             }
             final String logcat = endLogcat;
             // LD-005：當機標記帶來的 `# content-version:`（當機那個行程的版本）搬到檔頭，不當成報告第一行（那是摘要用的）。
