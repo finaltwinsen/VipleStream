@@ -53,6 +53,7 @@ struct State {
     int shownFps = -1;       // 頭盔每秒真正換上幾張新影像；-1＝還沒有資料
     bool halfRate = false;
     bool synth = false;      // 正在補幀
+    bool synthPaused = false;  // 頭盔的顯示晶片負擔太重，暫時不補（§VR-SYNTH-LOADGUARD）
     // 解析度（每眼）
     int eyeW = 0, eyeH = 0;
     bool tiles = false;      // 每眼兩塊影像（eyeW×eyeH 是一塊的大小）
@@ -214,12 +215,14 @@ public:
             std::memcpy(m_Codec, s.codec, sizeof(m_Codec));
         }
         if (s.streamHz > 0) {
-            if (m_Hz > 0 && (m_Hz != s.streamHz || m_Half != s.halfRate || m_Synth != s.synth)) {
+            if (m_Hz > 0 && (m_Hz != s.streamHz || m_Half != s.halfRate || m_Synth != s.synth ||
+                             m_SynthPaused != s.synthPaused)) {
                 mask |= 1u << kRowVideo;
             }
             m_Hz = s.streamHz;
             m_Half = s.halfRate;
             m_Synth = s.synth;
+            m_SynthPaused = s.synthPaused;
         }
         // 解析度
         if (s.eyeW > 0) {
@@ -307,6 +310,7 @@ private:
     char m_Codec[sizeof(State::codec)] = {};
     int m_Hz = 0;
     bool m_Half = false, m_Synth = false;
+    bool m_SynthPaused = false;
     int m_EyeW = 0, m_EyeH = 0;
     bool m_Tiles = false;
     int m_RenderW = 0, m_RenderH = 0;
@@ -446,6 +450,7 @@ public:
         float panelHz = 0.0f;
         int div = 1;             // 串流每幾個顯示格一張（主機實際套用的）
         bool synth = false;
+        bool synthPaused = false;
         uint32_t latencyUs = 0;  // 動作到顯示的中位數；0＝這一秒沒有樣本
     };
     struct Decoder {
@@ -561,6 +566,7 @@ inline std::string logFields(const State& s)
     o += s.codec[0] ? s.codec : "?";
     o += " fps=" + num(s.shownFps, s.shownFps >= 0) + "/" + num(s.streamHz, s.streamHz > 0);
     o += std::string(" half=") + (s.halfRate ? "1" : "0") + " synth=" + (s.synth ? "1" : "0");
+    o += s.synthPaused ? "(paused: headset load)" : "";
     o += " | eye=" + size(s.eyeW, s.eyeH) + (s.tiles ? "(x2 tiles)" : "") + " render=" + size(s.renderW, s.renderH);
     o += s.renderW > 0 ? (s.renderMeasured ? "(measured)" : "(suggested)") : "";
     o += std::string(" | fovea=") + kFovea[static_cast<int>(s.fovea)];

@@ -205,6 +205,12 @@ static void testChanges()
     CHECK(t.update(s) == 0);
     s.synth = true;
     CHECK(t.update(s) == 1u << kRowVideo);
+    s.synth = false;
+    s.synthPaused = true;  // 補幀因負載暫停：算影像那一列的改變，只算一次
+    CHECK(t.update(s) == 1u << kRowVideo);
+    CHECK(t.update(s) == 0);
+    s.synthPaused = false;
+    CHECK(t.update(s) == 1u << kRowVideo);
     std::snprintf(s.codec, sizeof(s.codec), "HEVC");
     s.gpu = Gpu::Stopped;
     CHECK(t.update(s) == ((1u << kRowVideo) | (1u << kRowGpu)));
@@ -468,6 +474,12 @@ static void testTexts()
     CHECK(logFields(s) == "video=AV1 fps=142/144 half=0 synth=0 | eye=2160x2160 render=3240x3240(measured) | fovea=on | gpu=two setting=auto split=87.0% | "
                           "recv=92 target=95 Mbps latency=48 ms link=hotspot-6GHz dropped10s=0 decoderStalls=0");
     CHECK(logFields(State()).find("video=? fps=?/?") == 0);
+    // 半速時補幀因負載暫停：面板寫出原因（和單純半速、補幀中都不同），log 也看得到
+    s.halfRate = true;
+    CHECK(rowTexts(s)[kRowVideo].segments.size() == 2);
+    s.synthPaused = true;
+    CHECK(rowTexts(s)[kRowVideo].segments.size() == 3 && rowTexts(s)[kRowVideo].segments.last().warn);
+    CHECK(logFields(s).find("half=1 synth=0(paused: headset load) | eye=") != std::string::npos);
 }
 
 // 比任何語系都長的假譯文：不論多長都不可以被切掉（壓扁也算數），短的說法放得下就一定要用短的

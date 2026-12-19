@@ -343,6 +343,8 @@ public:
     // §VR-SYNTH-AUTO：開場選了「半速並補幀」（pcvrSynth），量到更新率才知道半速不成立（例如 90 Hz 的一半低於協定下限）時，
     // Session 用它把補幀關掉——每張只顯示一格，補出來的那一格不會被顯示（main thread；轉給 XrVideo，下一張影像起生效）
     void setPcvrSynthEnabled(bool on);
+    // §VR-SYNTH-DUAL（main thread；轉給 XrVideo）：一卡一眼、指定「只用主機的向量」而主機沒有同意送
+    void setPcvrHostVectorsMissing(bool missing);
     // §VR-SYNTH-AUTO（frame thread）：影像路徑此刻是不是補幀的配置（或正要換過去）。補幀的配置下不可以 relatch、
     // 不可以等這一格的影像（XrVideo 那一側的 atomicPublish／notifyPublish 是關的）。pcvrSynth 的場次整場是 true
     bool pcvrSynthNow() const;
@@ -363,6 +365,9 @@ public:
     // 判斷器的狀態交給 frame thread 在下一格更新
     void onPcvrRateApplied(int div, bool accepted, uint16_t seq);
     void pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, uint32_t hostGapCum = 0);
+    // §VR-SYNTH-DUAL／§VR-SYNTH-SLOTS（frame thread，每個顯示格一次，接在 pcvrRateSlot 後面）：手動「半速並補幀」的場次
+    // 也要跑，所以不放在 pcvrRateSlot 裡（它只給自動的場次用）
+    void pcvrSynthSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs);
     // §VR-RATE-AUTO：新的一場從全速重新開始（main thread；判斷器由 frame thread 在下一格重設）
     // §VR-RATE-HZ：rateHzLaunch＞0＝這一場 /launch 協商的更新率（面板量到的值），啟用「降面板更新率」；0＝這一場不用
     void resetPcvrRate(float rateHzLaunch = 0.0f);
@@ -807,6 +812,12 @@ private:
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;
+    // §VR-SYNTH-DUAL（frame thread）：手動的場次被擋住時關掉補幀的配置；m_SynthOffBySession＝Session 說這一場不補（main thread 設）
+    xrsynth::ManualGate m_SynthManual;
+    std::atomic<bool> m_SynthOffBySession {false};
+    xrsynth::SynthBlock m_SynthBlockLogged = xrsynth::SynthBlock::None;
+    xrsynth::SlotWindow m_SynthSlots;  // §VR-SYNTH-SLOTS
+    xrrate::SynthLoadGuard m_SynthGuard;  // §VR-SYNTH-LOADGUARD：雙顯卡的場次真的關，其餘只印 log
     // §VR-LATCH-HZ（frame thread）：穩定之後的顯示更新率（PCVR 每格在延後挑影像之前餵，見 xrdisplayhz.h）；
     // m_LatchDelayEffUs＝現在實際延後多久（設定值照更新率換算）
     xrdisp::StableHz m_DisplayHz;

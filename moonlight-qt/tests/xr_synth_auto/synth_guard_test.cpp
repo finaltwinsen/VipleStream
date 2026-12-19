@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 static int g_Fail = 0;
@@ -324,6 +325,134 @@ int main()
         scaled.w[1] = client2.w[1] * srvPlan(2.0f, false, true).turnScale;
         CHECK(temporalDropMask(c2, p2, scaled, 1.0f, 1.0f, drop) == 0, "gap: with the turn scaled to one period the moving object is kept");
         CHECK(temporalDropMask(c2, p2, client2, 1.0f, 1.0f, drop) > 0, "gap: with the unscaled two-period turn it would be dropped");
+    }
+
+    // ---- §VR-SYNTH-DUAL-TILES：只看這一張的條件 ----
+    CHECK(xrsynth::synthThisPicture(xrsynth::SynthBlock::None, true, true, true), "tiles with the gaze position");
+    CHECK(xrsynth::synthThisPicture(xrsynth::SynthBlock::None, false, false, false), "no tiles: the gaze position does not matter");
+    CHECK(!xrsynth::synthThisPicture(xrsynth::SynthBlock::None, true, true, false), "tiles without the gaze position");
+    CHECK(!xrsynth::synthThisPicture(xrsynth::SynthBlock::None, true, false, true) &&
+              !xrsynth::synthThisPicture(xrsynth::SynthBlock::None, true, false, false),
+          "a tiled picture drawn as a plain one (old swapchain size)");
+    CHECK(!xrsynth::synthThisPicture(xrsynth::SynthBlock::RightMissing, false, false, false) &&
+              !xrsynth::synthThisPicture(xrsynth::SynthBlock::Load, true, true, true),
+          "any block reason wins");
+
+    // ---- §VR-SYNTH-DUAL：synthBlock 全組合（8 個輸入）
+    {
+        using xrsynth::SynthBlock;
+        for (int m = 0; m < 256; m++) {
+            xrsynth::SynthBlockIn i;
+            i.dual = m & 1;
+            i.tiles = m & 2;
+            i.rightPresent = m & 4;
+            i.unavailable = m & 8;
+            i.synthFailed = m & 16;
+            i.directFailed = m & 32;
+            i.hostVectorsMissing = m & 64;
+            i.loadOff = m & 128;
+            SynthBlock want = SynthBlock::None;  // 由後往前蓋：最後留下的就是順序最前面的
+            if (i.loadOff) { want = SynthBlock::Load; }
+            if (i.dual && i.hostVectorsMissing) { want = SynthBlock::NoVectors; }
+            if (i.dual && !i.rightPresent) { want = SynthBlock::RightMissing; }
+            if (i.tiles && i.directFailed) { want = SynthBlock::DirectPassFailed; }
+            if (i.synthFailed) { want = SynthBlock::SynthFailed; }
+            if (i.unavailable) { want = SynthBlock::Unavailable; }
+            CHECK(xrsynth::synthBlock(i) == want, "synthBlock for every combination");
+            CHECK(std::string(xrsynth::synthBlockText(want)) != "?", "every reason has a text");
+            if (i.dual && i.rightPresent && !i.hostVectorsMissing) {
+                // §VR-SYNTH-DUAL-TILES：右眼在、也沒有指定主機向量時，一卡一眼和單顯卡能不能補完全一樣（分塊也是）
+                xrsynth::SynthBlockIn one = i;
+                one.dual = false;
+                CHECK(xrsynth::synthBlock(i) == xrsynth::synthBlock(one), "dual GPU: same answer as single GPU");
+            }
+            if (!i.dual && !i.unavailable && !i.loadOff) {
+                // 單顯卡：和 2026-12-20 以前 doSynth 的條件一樣（建不起來的那一種，補幀的配置本來就開不了）
+                for (int pendInset = 0; pendInset < 2; pendInset++) {
+                    const bool before = !i.synthFailed && !(i.tiles && (i.directFailed || !pendInset));
+                    const bool after = xrsynth::synthThisPicture(xrsynth::synthBlock(i), i.tiles, i.tiles, pendInset != 0);
+                    CHECK(before == after, "single GPU: same condition as before");
+                }
+            }
+        }
+    }
+    // ---- §VR-SYNTH-DUAL：哪些場次會真的受影響
+    {
+        using xrsynth::SynthBlock;
+        for (int b = 0; b <= static_cast<int>(SynthBlock::Load); b++) {
+            CHECK(xrsynth::synthAllowed(false, static_cast<SynthBlock>(b)), "single GPU: the gate never looks at the reason");
+            CHECK(xrsynth::synthAllowed(true, static_cast<SynthBlock>(b)) == (b == 0), "dual GPU: any reason keeps it off");
+        }
+        CHECK(xrsynth::loadGuardActs(true) && !xrsynth::loadGuardActs(false), "the load guard only acts in dual-GPU sessions");
+        for (int m = 0; m < 16; m++) {
+            const bool half = m & 1, on = m & 2, dual = m & 4, off = m & 8;
+            CHECK(xrsynth::pausedByLoad(half ? 2 : 1, on, dual, off) == (half && !on && dual && off), "status panel: paused by load");
+        }
+        xrsynth::DualSwitch s1;
+        CHECK(!s1.onFrame(false) && !s1.onFrame(false), "single GPU: never a switch");
+        xrsynth::DualSwitch s2;
+        CHECK(s2.onFrame(true) && !s2.onFrame(true) && s2.onFrame(false) && !s2.onFrame(false) && s2.onFrame(true), "one switch per change");
+    }
+    // ---- §VR-SYNTH-DUAL：手動場次的開關
+    {
+        xrsynth::ManualGate g;
+        const uint64_t t0 = 100000000ull;
+        CHECK(!g.update(false, t0) && !g.off(), "nothing blocked: no change");
+        CHECK(g.update(true, t0 + 1) && g.off(), "blocked: off at once");
+        CHECK(!g.update(true, t0 + 2), "still blocked: reported once");
+        CHECK(!g.update(false, t0 + 1 + xrsynth::ManualGate::kReOnMinUs - 1) && g.off(), "not back on before the minimum gap");
+        CHECK(g.update(false, t0 + 1 + xrsynth::ManualGate::kReOnMinUs) && !g.off(), "back on after the gap");
+        CHECK(g.update(true, t0 + 60000000ull), "off again");
+        CHECK(!g.update(false, t0), "clock went backwards: wait again");
+        CHECK(g.update(false, t0 + xrsynth::ManualGate::kReOnMinUs), "and then back on");
+    }
+    // ---- §VR-SYNTH-SLOTS：時間分布
+    {
+        static xrsynth::TimeHist h;
+        CHECK(h.take().n == 0 && h.take().p95Us == 0, "empty");
+        for (int i = 1; i <= 100; i++) { h.add(static_cast<uint64_t>(i) * 100 + 10); }  // 0.11～10.01 ms
+        xrsynth::TimeHist::Summary s = h.take();
+        CHECK(s.n == 100 && s.p50Us == 5050 && s.p95Us == 9550, "percentiles");
+        CHECK(h.take().n == 0, "taking clears it");
+        h.add(1000000);
+        s = h.take();
+        CHECK(s.n == 1 && s.p50Us == 25550 && s.p95Us == 25550, "overflow goes to the last bin");
+    }
+    // ---- §VR-SYNTH-SLOTS：應補與補成的格數
+    {
+        using xrsynth::NoSynth;
+        using Ev = xrsynth::SlotWindow::Ev;
+        xrsynth::SlotWindow w;
+        const uint32_t period = 6944;
+        uint64_t t = 1000000000ull;
+        CHECK(w.onSlot(false, true, false, NoSynth::None, period, t) == Ev::None, "synthesis off: nothing is counted");
+        int restarts = 0, fulls = 0;
+        // 每張影像三格：新的、應補的、多停的（斷流）——多停的不算。第 10 張起輪流沒補
+        uint32_t due = 0;
+        for (int i = 0; fulls == 0 && i < 5000; i++, t += period) {
+            const int k = i % 3;
+            const bool miss = (i / 3) % 10 == 9;
+            const Ev e = w.onSlot(true, k == 0, k != 0 && !miss, miss ? NoSynth::Pending : NoSynth::None, period, t);
+            restarts += e == Ev::Restart;
+            fulls += e == Ev::Full;
+            due += fulls == 0 && k == 1;
+        }
+        CHECK(restarts == 1 && fulls == 1, "one start, one full window");
+        CHECK(w.last().due == due && due > 230 && due < 245, "one due slot per picture");
+        CHECK(w.last().filled + w.last().why.total() == w.last().due, "filled and missed add up");
+        CHECK(w.last().why.pending == w.last().why.total() && w.last().why.pending >= 22 && w.last().why.pending <= 25, "missed by reason");
+        CHECK(w.last().periodUs == period, "the period goes with the window");
+        CHECK(w.onSlot(true, true, false, NoSynth::None, 8333, t) == Ev::Restart, "refresh rate changed: start over");
+        CHECK(w.onSlot(true, true, false, NoSynth::None, 8340, t + 8333) == Ev::None, "small jitter in the period does not");
+        CHECK(w.onSlot(false, true, false, NoSynth::None, 8333, t + 2 * 8333) == Ev::None, "off");
+        CHECK(w.onSlot(true, false, false, NoSynth::Other, 8333, t + 3 * 8333) == Ev::Restart, "on again: start over");
+        // 從重複的格開始：還沒看到新影像，那幾格不是「應補」
+        xrsynth::SlotWindow w2;
+        const uint64_t u = 2000000000ull;
+        CHECK(w2.onSlot(true, false, false, NoSynth::Other, period, u) == Ev::Restart, "starts on a repeated slot");
+        CHECK(w2.onSlot(true, false, false, NoSynth::Other, period, u + period) == Ev::None, "still the old picture");
+        CHECK(w2.onSlot(true, true, false, NoSynth::None, period, u + xrsynth::SlotWindow::kWindowUs) == Ev::Full && w2.last().due == 0,
+              "repeats before the first new picture are not due");
     }
 
     if (g_Fail == 0) {

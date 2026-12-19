@@ -58,6 +58,8 @@
 
 #include <Limelight.h>
 
+#include "xrsynthguard.h"  // §VR-SYNTH-DUAL：SynthBlock、TimeHist（header-only，只用標準函式庫）
+
 #include <libplacebo/log.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/vulkan.h>
@@ -209,6 +211,16 @@ public:
     }
     // 補幀的配置是不是正在用（log 用）
     bool synthOn() const { return m_SynthOn.load(std::memory_order_acquire); }
+    // §VR-SYNTH-DUAL（任何執行緒）：這一場現在能不能補幀，不能的話是什麼原因（影像 render thread 每一張影像算一次，補幀關著也算）。
+    // 只有某一張的原因（右眼不在）不放進來
+    xrsynth::SynthBlock synthBlock() const { return static_cast<xrsynth::SynthBlock>(m_SynthBlock.load(std::memory_order_relaxed)); }
+    // 一卡一眼、指定「只用主機的向量」而主機沒有同意送（main thread 在 /launch 之後設）。單顯卡的場次不看這個
+    void setHostVectorsMissing(bool missing) { m_HostVectorsMissing.store(missing, std::memory_order_relaxed); }
+    // §VR-SYNTH-LOADGUARD（XR frame thread）：補幀的負擔太重、暫時不補（xrrate::SynthLoadGuard 決定）
+    void setSynthLoadOff(bool off) { m_SynthLoadOff.store(off, std::memory_order_relaxed); }
+    // §VR-SYNTH-SLOTS（XR frame thread，每個統計視窗一次）：補幀那一批的時間、右眼不在而沒補的張數，拿走後歸零
+    xrsynth::TimeHist::Summary takeSynthTimes() { return m_SynthTimes.take(); }
+    uint32_t takeSynthRightMissing() { return m_SynthRightMissing.exchange(0, std::memory_order_relaxed); }
     // §VR-FRUC-SRV-COMPAT（2026-12-03）：host 有沒有同意送協力向量（main thread 在 /launch 回應之後設）。auto 模式下
     // host 沒同意（v2.0.338、沒有向量的 host、host 關掉這個功能、沒有多連線）時整場都不會有向量，「只用 server 向量」
     // 會變成完全沒有補幀，所以這時照舊允許本地補幀。預設 true＝還不知道時維持「只用 server 向量」。
@@ -443,7 +455,8 @@ private:
     bool renderInsets(pl_frame* mapped, pl_tex swTex, int top, int iw, int ih, const float fv[4], float cyR, float u0);
     // §VR-FOVEA-TILES：這一張（fw×fh）是不是分塊的畫面；是的話回傳每塊尺寸與每眼算圖尺寸
     bool tilesFor(int fw, int fh, int* tw, int* th, int* rw, int* rh) const;
-    // §VR-FOVEA-TILES：整張 1:1 轉進 swapchain（同樣的排法），注視點那兩塊的邊緣做 alpha 漸層（預乘、線性光）
+    // §VR-FOVEA-TILES：整張 1:1 轉進 swapchain（同樣的排法），注視點那兩塊的邊緣做 alpha 漸層（預乘、線性光）。
+    // §VR-DUAL-TILES-YUV：m_DualRight 有值時每隻眼一趟
     bool renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, const char** why);
     // §VR-SYNTH＋§VR-FOVEA-TILES（2026-11-11）：分塊畫面的補幀（swapchain 兩倍高，下半是合成的那一張，同樣的排法）
     bool renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,
@@ -593,6 +606,14 @@ private:
     // 給別的執行緒讀；只有影像 render thread 在 applySynthMode 改）。m_Base*＝補幀關著時那幾欄要還原成的值（建構後不變）
     std::atomic<bool> m_SynthWant{false};
     std::atomic<bool> m_SynthOn{false};
+    // §VR-SYNTH-DUAL：現在能不能補幀（xrsynth::SynthBlock；影像 render thread 寫）
+    std::atomic<uint8_t> m_SynthBlock{0};
+    std::atomic<bool> m_HostVectorsMissing{false};
+    std::atomic<bool> m_SynthLoadOff{false};
+    std::atomic<uint32_t> m_SynthRightMissing{0};
+    xrsynth::TimeHist m_SynthTimes;
+    xrsynth::DualSwitch m_DualSwitch;  // 上一張有沒有右眼（影像 render thread）：換了就不能拿上一張的縮圖來比
+    bool m_LoggedDualSynth = false;
     bool m_SynthUnavailable = false;  // pl_dispatch 建不起來：這一場開不了補幀（影像 render thread）
     bool m_BaseAtomicPublish = false;
     bool m_BaseNotifyPublish = false;

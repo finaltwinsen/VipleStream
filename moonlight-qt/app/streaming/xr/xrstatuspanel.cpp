@@ -204,6 +204,12 @@ QVector<RowText> rowTexts(const State& s)
             video.segments << seg((s.synth ? QCoreApplication::translate("XrStatusPanel", "%1 (half rate, frames filled in)")
                                            : QCoreApplication::translate("XrStatusPanel", "%1 (half rate)")).arg(fps),
                                   QCoreApplication::translate("XrStatusPanel", "%1 (half)", "short for: half rate").arg(fps));
+            if (s.synthPaused) {
+                // §VR-SYNTH-LOADGUARD：自動關掉的東西要看得到原因；另成一段，上面那一段縮短時才不會跟著不見
+                video.segments << seg(QCoreApplication::translate("XrStatusPanel", "headset busy, fill-in paused",
+                                                                  "the headset's graphics chip is overloaded, so filling in frames is paused for a while"),
+                                      QCoreApplication::translate("XrStatusPanel", "fill-in paused", "short for: headset busy, fill-in paused"), true);
+            }
         }
         else {
             video.segments << seg(fps);
@@ -622,6 +628,12 @@ QVector<Sample> previewSamples()
         s.eyeH = 1824;
         s.gpu = Gpu::One;
         add(s);
+    }
+    {
+        State s = base;  // 半速、補幀因負載暫停（一卡一眼）
+        s.streamHz = s.shownFps = 72;
+        s.halfRate = s.synthPaused = true;
+        add(s, 1u << kRowVideo);
     }
     static const uint8_t kFoveas[] = {VIPLE_VR_FOVEA_OFF_RENDER, VIPLE_VR_FOVEA_OFF_HOST, VIPLE_VR_FOVEA_OFF_CLIENT_OLD, 0};
     static const Link kLinks[] = {Link::Wifi, Link::Wired, Link::TailscaleDirect, Link::TailscaleRelay, Link::Vpn, Link::Hotspot};

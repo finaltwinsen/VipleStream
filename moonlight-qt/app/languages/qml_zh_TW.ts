@@ -5350,6 +5350,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1（半速，補幀）</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209"/>
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>頭盔負載過高，暫停補幀</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211"/>
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>暫停補幀</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="205"/>
         <source>%1 (half rate)</source>
         <translation>%1（半速）</translation>

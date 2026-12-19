@@ -22,6 +22,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -556,6 +557,232 @@ namespace xrsynth {
         uint32_t total() const { return vectors + pending + skipped + other + reuse; }
         // 進模式表判斷的那些（bareJudged()）
         uint32_t judged() const { return total() - reuse; }
+    };
+
+    // ---------------------------------------------------------------- §VR-SYNTH-DUAL：現在能不能補幀
+
+    // 這一張（或這一場）為什麼不能補幀。RightMissing 只是那一張的事；其餘是整場的，影像 render thread 發布給 frame thread
+    //   Unavailable     ：pl_dispatch 建不起來
+    //   SynthFailed     ：合成的 shader／材質失敗過
+    //   DirectPassFailed：分塊畫面直接讀 YUV 的那一趟失敗過（合成的那一半也靠它；只有分塊時才算）
+    //   RightMissing    ：這一張是兩張影像，但右眼的 mapping 不在了（不可以只補左眼）
+    //   NoVectors       ：一卡一眼、指定「只用主機的向量」，主機沒有同意送
+    //   Load            ：補幀的負擔超過頭盔負擔得起的，暫時關掉
+    enum class SynthBlock : uint8_t { None = 0, Unavailable, SynthFailed, DirectPassFailed, RightMissing, NoVectors, Load };
+
+    struct SynthBlockIn {
+        bool dual = false;            ///< 一幀兩張影像
+        bool tiles = false;           ///< 分塊畫面
+        bool rightPresent = false;    ///< 右眼那張 map 好了（dual 才看）
+        bool unavailable = false;
+        bool synthFailed = false;
+        bool directFailed = false;    ///< tiles 才看
+        bool hostVectorsMissing = false;  ///< dual 才看
+        bool loadOff = false;
+    };
+
+    // 照上面的順序回第一個成立的
+    constexpr SynthBlock synthBlock(const SynthBlockIn& i)
+    {
+        return i.unavailable                                ? SynthBlock::Unavailable
+               : i.synthFailed                              ? SynthBlock::SynthFailed
+               : (i.tiles && i.directFailed)                ? SynthBlock::DirectPassFailed
+               : (i.dual && !i.rightPresent)                ? SynthBlock::RightMissing
+               : (i.dual && i.hostVectorsMissing)           ? SynthBlock::NoVectors
+               : i.loadOff                                  ? SynthBlock::Load
+                                                            : SynthBlock::None;
+    }
+
+    // log 用
+    inline const char* synthBlockText(SynthBlock b)
+    {
+        switch (b) {
+            case SynthBlock::None: return "none";
+            case SynthBlock::Unavailable: return "no dispatch";
+            case SynthBlock::SynthFailed: return "a synthesis pass failed earlier";
+            case SynthBlock::DirectPassFailed: return "the direct YUV pass for the foveation tiles failed earlier";
+            case SynthBlock::RightMissing: return "the right eye picture is missing";
+            case SynthBlock::NoVectors: return "host vectors only was selected, but the host does not send them in dual-GPU sessions";
+            case SynthBlock::Load: return "paused because of headset GPU load";
+        }
+        return "?";
+    }
+
+    // 這一張要不要補（block 之外、只看這一張的條件）：
+    //   layoutTiles／drawnTiles＝協商的排法是不是分塊／這一張實際上是不是照分塊畫的。不同＝swapchain 還是舊的尺寸、
+    //   分塊的影像當一般影像畫了，那一張不補；hasGaze＝分塊的影像有沒有帶注視點那塊的位置
+    constexpr bool synthThisPicture(SynthBlock block, bool layoutTiles, bool drawnTiles, bool hasGaze)
+    {
+        return block == SynthBlock::None && layoutTiles == drawnTiles && (!drawnTiles || hasGaze);
+    }
+
+    // 這一場的補幀可不可以開。只有一卡一眼的場次看 block：單顯卡補不了時 XrVideo::applySynthMode 自己不換配置，行為照舊
+    constexpr bool synthAllowed(bool dual, SynthBlock block) { return !dual || block == SynthBlock::None; }
+
+    // §VR-SYNTH-LOADGUARD：判斷成「負擔太重」時要不要真的關。第一版只有一卡一眼的場次會關，其餘只印 would turn off
+    constexpr bool loadGuardActs(bool dual) { return dual; }
+
+    // 狀態面板的「頭盔負載過高，暫停補幀」：半速中、真的關了、影像的配置也已經換回來才說
+    constexpr bool pausedByLoad(int div, bool synthOn, bool dual, bool guardOff)
+    {
+        return div > 1 && !synthOn && loadGuardActs(dual) && guardOff;
+    }
+
+    // 影像 render thread 每張影像呼叫一次。回傳 true＝一張影像與兩張影像之間換了，上一張留下的縮圖、姿態、向量都不能用。
+    // 單顯卡的場次永遠回 false
+    class DualSwitch {
+    public:
+        bool onFrame(bool dualFrame)
+        {
+            const bool changed = dualFrame != m_Dual;
+            m_Dual = dualFrame;
+            return changed;
+        }
+
+    private:
+        bool m_Dual = false;
+    };
+
+    // 開場就選「半速並補幀」的場次（沒有 xrrate::SynthGate）：被整場的原因擋住就把補幀的配置關掉（不留兩倍高的 swapchain 空跑），
+    // 原因消失再開。開關之間至少隔 kReOnMinUs，同 SynthGate。frame thread 每格呼叫；回傳 true＝off() 變了
+    class ManualGate {
+    public:
+        static constexpr uint64_t kReOnMinUs = 5000000ull;
+        bool update(bool blocked, uint64_t nowUs)
+        {
+            if (blocked == m_Off) {
+                return false;
+            }
+            if (!blocked) {
+                if (nowUs < m_OffUs) {
+                    m_OffUs = nowUs;  // 時鐘來源換了：從這一格重新起算
+                }
+                if (nowUs - m_OffUs < kReOnMinUs) {
+                    return false;
+                }
+            }
+            else {
+                m_OffUs = nowUs;
+            }
+            m_Off = blocked;
+            return true;
+        }
+        bool off() const { return m_Off; }
+
+    private:
+        bool m_Off = false;
+        uint64_t m_OffUs = 0;
+    };
+
+    // ---------------------------------------------------------------- §VR-SYNTH-SLOTS：應補幾格、補成幾格、沒補的原因
+
+    // 補幀那一批的時間（真的那一張做完 → 合成的那一張做完）。影像 render thread 加、frame thread 每個視窗拿走，兩邊都不拿鎖。
+    // 不用 10 秒統計的那一份樣本：那一份在印的時候整包換走。每格 0.1 ms，超過 25.5 ms 都算在最後一格
+    class TimeHist {
+    public:
+        static constexpr int kBins = 256;
+        static constexpr uint32_t kBinUs = 100;
+        struct Summary {
+            uint32_t n = 0, p50Us = 0, p95Us = 0;
+        };
+        void add(uint64_t us)
+        {
+            const uint64_t b = us / kBinUs;
+            m_Bins[b < kBins ? b : kBins - 1].fetch_add(1, std::memory_order_relaxed);
+        }
+        Summary take()
+        {
+            uint32_t v[kBins];
+            Summary s;
+            for (int i = 0; i < kBins; i++) {
+                v[i] = m_Bins[i].exchange(0, std::memory_order_relaxed);
+                s.n += v[i];
+            }
+            s.p50Us = at(v, s.n, 50);
+            s.p95Us = at(v, s.n, 95);
+            return s;
+        }
+
+    private:
+        static uint32_t at(const uint32_t* v, uint32_t n, uint32_t pct)
+        {
+            if (n == 0) {
+                return 0;
+            }
+            const uint32_t rank = static_cast<uint32_t>((static_cast<uint64_t>(n) * pct + 99) / 100);  // 第幾個（從 1 起）
+            uint32_t seen = 0;
+            for (int i = 0; i < kBins; i++) {
+                seen += v[i];
+                if (seen >= rank) {
+                    return static_cast<uint32_t>(i) * kBinUs + kBinUs / 2;
+                }
+            }
+            return kBins * kBinUs;
+        }
+        std::atomic<uint32_t> m_Bins[kBins] = {};
+    };
+
+    // frame thread 每個顯示格餵一次，每 kWindowUs 結算一個視窗。「應補」＝補幀的配置開著時，同一張影像第二次被顯示的那一格
+    // （每張影像最多一格：斷流時後面多停的格數不是補幀沒做到，不算）
+    class SlotWindow {
+    public:
+        static constexpr uint64_t kWindowUs = 5000000ull;
+        enum class Ev : uint8_t {
+            None,
+            Restart,  ///< 從這一格重新起算：呼叫端要把上一段留下的時間樣本丟掉
+            Full,     ///< last() 是剛結算的視窗
+        };
+        struct Window {
+            uint32_t due = 0, filled = 0, periodUs = 0;
+            BareBy why;  ///< due − filled 的分項
+        };
+        Ev onSlot(bool synthOn, bool newFrame, bool synthShown, NoSynth why, uint32_t periodUs, uint64_t nowUs)
+        {
+            if (!synthOn || periodUs == 0) {
+                m_Running = false;
+                return Ev::None;
+            }
+            Ev ev = Ev::None;
+            // 換了顯示更新率：前後的樣本不能和同一個週期比
+            const uint32_t dp = periodUs > m_Cur.periodUs ? periodUs - m_Cur.periodUs : m_Cur.periodUs - periodUs;
+            if (!m_Running || nowUs < m_StartUs || dp * 20u > m_Cur.periodUs) {
+                restart(periodUs, nowUs);
+                m_Run = 2;  // 還沒有看到新影像：這一段重複不算
+                ev = Ev::Restart;
+            }
+            else if (nowUs - m_StartUs >= kWindowUs) {
+                m_Last = m_Cur;
+                restart(periodUs, nowUs);
+                ev = Ev::Full;
+            }
+            if (newFrame) {
+                m_Run = 0;
+            }
+            else if (m_Run < 2 && ++m_Run == 1) {
+                ++m_Cur.due;
+                if (synthShown) {
+                    ++m_Cur.filled;
+                }
+                else {
+                    m_Cur.why.add(why);
+                }
+            }
+            return ev;
+        }
+        const Window& last() const { return m_Last; }
+
+    private:
+        void restart(uint32_t periodUs, uint64_t nowUs)
+        {
+            m_Running = true;
+            m_StartUs = nowUs;
+            m_Cur = Window();
+            m_Cur.periodUs = periodUs;
+        }
+        bool m_Running = false;
+        uint64_t m_StartUs = 0;
+        uint32_t m_Run = 2;
+        Window m_Cur, m_Last;
     };
 
 }  // namespace xrsynth

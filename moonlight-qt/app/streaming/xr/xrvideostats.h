@@ -116,6 +116,7 @@ struct PassStats {
     Stat stat[SlotCount];
     uint64_t windowStartUs = 0;      // 這個 60 秒視窗的起點（0＝還沒開始）
     bool everSampled = false;        // 印過有數字的一行了
+    bool twoEyes = false;            // §VR-SYNTH-DUAL-TILES：這 60 秒裡有一幀兩張影像的（每隻眼各畫一趟，次數是單張的兩倍）
     bool unavailableLogged = false;  // 印過「這顆驅動沒有計時」了
 
     static int slotForConvert(int index) { return index <= 0 ? Convert0 : (index >= 3 ? Convert3 : Convert0 + index); }
@@ -175,6 +176,10 @@ struct PassStats {
         }
         if (!fields.empty()) {
             everSampled = true;
+            if (twoEyes) {
+                twoEyes = false;
+                fields += " eyes=2 (per draw, each eye drawn separately)";
+            }
             return "[VIPLE-VR-PASS] 60s" + fields;
         }
         if (!everSampled && !unavailableLogged) {
@@ -400,6 +405,14 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
             next = p.takeLine(now);
         }
         ok = ok && next == "[VIPLE-VR-PASS] 60s convert0:3600/400/400/400 other:1/5/5/5";
+        // 一幀兩張影像：行尾多一段，下一個視窗沒有就不印
+        p.twoEyes = true;
+        p.note(PassStats::Unwarp, 5000);
+        now += 60000000ull;
+        ok = ok && p.takeLine(now) == "[VIPLE-VR-PASS] 60s unwarp:1/5/5/5 eyes=2 (per draw, each eye drawn separately)";
+        p.note(PassStats::Unwarp, 5000);
+        now += 60000000ull;
+        ok = ok && p.takeLine(now) == "[VIPLE-VR-PASS] 60s unwarp:1/5/5/5";
         caseDone("pass-60s-line", ok, same(untag(line), untag(want)));
     }
     {

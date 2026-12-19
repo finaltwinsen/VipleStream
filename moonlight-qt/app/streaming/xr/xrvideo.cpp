@@ -2860,6 +2860,20 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         return false;
     }
 
+    if (m_DualSwitch.onFrame(rightFrame != nullptr)) {
+        // §VR-SYNTH-DUAL：一張影像與兩張影像之間換了（一卡一眼的第一張，或右眼不在的那一張）：縮圖的內容對不上，這一張不和上一張比
+        // 主機給的向量也一樣：不可以拿換之前的那一筆續推（下面的 holdN）或核對
+        m_HavePrevSmall = false;
+        m_HavePrevMeta = false;
+        m_RawValid = false;
+        m_SrvPrevValid = false;
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
+    }
+    if (rightFrame != nullptr) {
+        m_PassStats.twoEyes = true;
+    }
+
     int insetW = 0, insetH = 0;
     // §VR-FOVEA-LAYERS：swapchain 的高度＝影像＋中央區那一條（outputSize 用同一個條件算的）。高度對不上（條件剛變、
     // swapchain 還是舊的）就這張不畫中央區
@@ -3115,42 +3129,36 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             t1.crop.y1 = static_cast<float>(frameH);
         }
         if (tiles) {
-            if (VrDualEye::tileDraw(rightFrame != nullptr, m_TilesFailed) == VrDualEye::TileDraw::Halves) {
-                // §VR-DUAL-TILES：直接讀 YUV 那一趟只讀得到一張影像，一卡一眼改用一般轉換：左眼那段畫在左半、右眼在右半
-                // （開著補幀時只畫上半；一卡一眼不補幀）。注視點那塊的邊緣沒有羽化（同直接那一趟失敗之後）
-                pl_frame tp = target;
-                tp.crop.x0 = 0.0f;
-                tp.crop.y0 = 0.0f;
-                tp.crop.x1 = static_cast<float>(m_Sw.width);
-                tp.crop.y1 = static_cast<float>(2 * tileH);
-                rendered = drawVideo(&mapped, &tp);
-                if (!m_LoggedDualTiles) {
-                    m_LoggedDualTiles = true;
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VR-DUAL] foveation tiles: each eye %dx%d (full view on top, gaze tile below), drawn side by side into %dx%d; render %dx%d",
-                                frame->width, frame->height, m_Sw.width, 2 * tileH, tileRW, tileRH);
+            // §VR-DUAL-TILES-YUV：直接讀 YUV（羽化＋銳化）。一卡一眼時 renderTiles 每隻眼畫一趟，其餘和單顯卡相同
+            const VrDualEye::TileDraw how = VrDualEye::tileDraw(rightFrame != nullptr, m_TilesFailed);
+            if (how == VrDualEye::TileDraw::Direct || how == VrDualEye::TileDraw::DirectPerEye) {
+                const char* why = nullptr;
+                rendered = renderTiles(&mapped, &target, tex, tileW, tileH, &why);
+                if (!rendered) {
+                    m_TilesFailed = true;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-FOVEA] tiles: direct pass not used (%s) - plain conversion for this session, the gaze tile keeps a hard edge",
+                                why ? why : "?");
                 }
             }
-            else {
-                const char* why = nullptr;
-                rendered = !m_TilesFailed && renderTiles(&mapped, &target, tex, tileW, tileH, &why);
-                if (!rendered) {
-                    if (!m_TilesFailed) {
-                        m_TilesFailed = true;
-                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                    "[VIPLE-VR-FOVEA] tiles: direct pass not used (%s) - plain conversion for this session, the gaze tile keeps a hard edge",
-                                    why ? why : "?");
-                    }
-                    // 整張 1:1，排法不變（開著補幀時只畫上半）
-                    pl_frame tp = target;
-                    if (m_Config.synth) {
-                        tp.crop.x0 = 0.0f;
-                        tp.crop.y0 = 0.0f;
-                        tp.crop.x1 = static_cast<float>(m_Sw.width);
-                        tp.crop.y1 = static_cast<float>(2 * tileH);
-                    }
-                    rendered = pl_render_image(m_Renderer, &mapped, &tp, &m_RenderParams);
+            if (!rendered) {
+                // 一般轉換，排法不變：一張影像＝整張 1:1，兩張影像＝兩眼各畫一半（一隻眼失敗也是兩隻都重畫，兩眼的處理才會一樣）。
+                // 開著補幀時只畫上半
+                pl_frame tp = target;
+                if (m_Config.synth || rightFrame != nullptr) {
+                    tp.crop.x0 = 0.0f;
+                    tp.crop.y0 = 0.0f;
+                    tp.crop.x1 = static_cast<float>(m_Sw.width);
+                    tp.crop.y1 = static_cast<float>(2 * tileH);
                 }
+                rendered = drawVideo(&mapped, &tp);  // 沒有右眼時就是 pl_render_image
+            }
+            if (rightFrame != nullptr && !m_LoggedDualTiles) {
+                m_LoggedDualTiles = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-DUAL] foveation tiles: each eye %dx%d (full view on top, gaze tile below), drawn side by side into %dx%d; render %dx%d (%s)",
+                            frame->width, frame->height, m_Sw.width, 2 * tileH, tileRW, tileRH,
+                            m_TilesFailed ? "plain conversion" : "direct YUV pass, one per eye");
             }
             if (rendered && hasMeta && meta.foveated) {
                 // 0x82 的四欄在分塊時是注視點那塊左上角的算圖像素座標（common-c 轉成 ／65535 的 float，乘回去就是原值）
@@ -3285,9 +3293,41 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     const uint64_t tGpuEnd = nowUs();
     // 第二張要再用一次解碼幀（mapped）：做合成時先不放掉
     // 分塊但直接讀 YUV 的那一趟用不了時不做合成（合成的那一半也要靠它）；分塊卻沒帶位置的幀也不做
-    // §VR-DUAL-TILES：一卡一眼不補幀（合成那一趟只讀得到左眼那一張）
-    const bool doSynth = m_Config.synth && !m_SynthFailed && mappedOk && rendered && held && rightFrame == nullptr &&
-                         !(tiles && (m_TilesFailed || !m_PendInset));
+    // §VR-SYNTH-DUAL（2026-12-20）：一卡一眼也補——renderSynth 只經過 drawVideo 讀影像，那裡兩隻眼各畫一半，之後的縮圖、位移場、
+    // 合成吃的都是左右並排的一張，和單顯卡一樣。分塊的排法（renderTilesSynth）每隻眼各畫一趟、位移場共用一張。
+    // 能不能補、為什麼不能集中在 xrsynth::synthBlock()；整場的原因發布給 frame thread（它決定補幀的配置開不開）
+    xrsynth::SynthBlockIn blockIn;
+    // 看這一張有沒有右眼，不看整場的旗標：之後若改成一張影像送兩眼，就照單張的路補，不會整場都算成「右眼不在」。
+    // 偶爾一張沒有掛上右眼的也走這裡，但上面的 m_DualSwitch 已經清掉上一張，那一張沒有東西可比、不會補
+    blockIn.dual = rightFrame != nullptr;
+    blockIn.tiles = tiles;
+    if (rightFrame != nullptr && !tiles) {
+        // swapchain 還是舊的尺寸時 tiles 是 false，但這一場是分塊：一樣算分塊（直接讀的那一趟失敗過就還是不能補，不要先開再關）。
+        // 這一張本身當一般影像畫了，排法不對，下面不補
+        int bw = 0, bh = 0, brw = 0, brh = 0;
+        blockIn.tiles = tilesFor(fw, frame->height, &bw, &bh, &brw, &brh) &&
+                        VrDualEye::eyesFormTiles(frame->width, frame->height, rightFrame->width, rightFrame->height, bw, bh);
+    }
+    blockIn.unavailable = m_SynthUnavailable;
+    blockIn.synthFailed = m_SynthFailed;
+    blockIn.directFailed = m_TilesFailed;
+    blockIn.hostVectorsMissing = m_HostVectorsMissing.load(std::memory_order_relaxed);
+    blockIn.loadOff = m_SynthLoadOff.load(std::memory_order_relaxed);
+    blockIn.rightPresent = true;  // 只有這一張的原因不發布
+    m_SynthBlock.store(static_cast<uint8_t>(xrsynth::synthBlock(blockIn)), std::memory_order_relaxed);
+    blockIn.rightPresent = m_DualRight != nullptr;
+    const xrsynth::SynthBlock block = xrsynth::synthBlock(blockIn);
+    if (m_Config.synth && block == xrsynth::SynthBlock::RightMissing) {
+        m_SynthRightMissing.fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool doSynth = m_Config.synth && mappedOk && rendered && held &&
+                         xrsynth::synthThisPicture(block, blockIn.tiles, tiles, m_PendInset);
+    if (doSynth && rightFrame != nullptr && !m_LoggedDualSynth) {
+        m_LoggedDualSynth = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-SYNTH] dual: one pass per eye, shared motion field (tiles=%d, %dx%d per eye)",
+                    tiles ? 1 : 0, frame->width, frame->height);
+    }
     if (!doSynth) {
         if (mappedOk) {
             pl_unmap_avframe(g, &mapped);
@@ -3400,7 +3440,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             std::lock_guard<std::mutex> lk(m_MailboxMutex);
             newerPending = m_Pending != nullptr;
         }
-        if (xrsynth::skipSynthHalf(newerPending, false)) {
+        // dev：要傾印的這一張剛讀回過第一次發布的影像（約 60 ms），下一張一定已經在等；照規則略過的話永遠存不到
+        if (!dumpCandidate && xrsynth::skipSynthHalf(newerPending, false)) {
             pl_unmap_avframe(g, &mapped);
             av_frame_free(&frame);
             m_SynthBusySkip.fetch_add(1, std::memory_order_relaxed);
@@ -3420,6 +3461,16 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Reuse), std::memory_order_relaxed);
             return true;
         }
+    }
+
+    if (rightFrame != nullptr && m_DualRight == nullptr) {
+        // §VR-SYNTH-DUAL：右眼的 mapping 中途不在了（目前只有 GPU 卡死會，那條路已經先返回）。整張不補——只補左眼，
+        // 兩隻眼看到的就不是同一個時刻
+        pl_unmap_avframe(g, &mapped);
+        av_frame_free(&frame);
+        m_SynthRightMissing.fetch_add(1, std::memory_order_relaxed);
+        m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Other), std::memory_order_relaxed);
+        return true;
     }
 
     // 第二張（§VR-SYNTH）：上半再畫一次真的、下半是合成的。做完後以同一個 seq 再發布一次——frame thread 在這張
@@ -3460,7 +3511,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         tp.crop.y0 = 0.0f;
         tp.crop.x1 = static_cast<float>(m_Sw.width);
         tp.crop.y1 = static_cast<float>(2 * tileH);
-        r2 = pl_render_image(m_Renderer, &mapped, &tp, &m_RenderParams);
+        r2 = drawVideo(&mapped, &tp);  // 沒有右眼時就是原本的 pl_render_image
     }
     // §VR-GAME-MV：開了遊戲 MV 時只存「用遊戲 MV 合成」的那幾張（M-MV2 畫面正確性比對用；區塊比對的照舊不存）
     if (r2 && synthOk && m_BurstLeft > 0) {
@@ -3533,6 +3584,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         m_SynthDrawn += synthOk ? 1 : 0;
         m_SynthGpuUs.push_back(static_cast<uint32_t>(std::min<uint64_t>(tSynthEnd - tGpuEnd, 0xffffffffu)));
+        m_SynthTimes.add(tSynthEnd - tGpuEnd);  // §VR-SYNTH-SLOTS：5 秒視窗用的另一份
         if (synthPhaseOk) {
             m_Diag.synthSubPhaseUs.push_back(synthSubPhase);
             m_Diag.synthDonePhaseUs.push_back(synthDonePhase);
@@ -6255,6 +6307,76 @@ static void tilesCasConsts(const TilesCas& c, pl_shader_const out[5])
     }
 }
 
+// 分塊畫面直接讀 YUV 時的一張來源影像：單顯卡一張（左右並排）、一卡一眼兩張（每隻眼一張、各畫一趟）。
+// casConst 裡的指標指向自己的 cas，所以填好之後不可以搬動或複製
+struct TileSrc {
+    const pl_frame* f = nullptr;
+    pl_tex y = nullptr;
+    pl_tex c = nullptr;
+    float crop[4] = {};
+    float ysz[2] = {}, csz[2] = {}, rr[2] = {}, csh[2] = {};
+    TilesCas cas = {};  // §REVIEW-1120：銳化用的黑白位準與兩排的權重
+    pl_shader_const casConst[5] = {};
+    VrDualEye::TileEyePass g = {};
+    TileSrc() = default;
+    TileSrc(const TileSrc&) = delete;
+    TileSrc& operator=(const TileSrc&) = delete;
+};
+
+// 這張影像能不能直接讀：「亮度一個平面＋CbCr 交錯一個平面」。nullptr＝可以，否則是原因
+static const char* tilePlanesWhy(const pl_frame* f)
+{
+    if (f->num_planes != 2 || f->planes[0].texture == nullptr || f->planes[1].texture == nullptr) {
+        return "not two planes";
+    }
+    const pl_plane& py = f->planes[0];
+    const pl_plane& pc = f->planes[1];
+    if (py.components != 1 || py.component_mapping[0] != PL_CHANNEL_Y || pc.components != 2 ||
+        pc.component_mapping[0] != PL_CHANNEL_CB || pc.component_mapping[1] != PL_CHANNEL_CR) {
+        return "plane layout is not Y + CbCr";
+    }
+    if (!pl_color_system_is_ycbcr_like(f->repr.sys)) {
+        return "colour system is not YCbCr";
+    }
+    const pl_tex ty = py.texture;
+    const pl_tex tc = pc.texture;
+    if (!(ty->params.format->caps & PL_FMT_CAP_LINEAR) || !(tc->params.format->caps & PL_FMT_CAP_LINEAR) ||
+        !ty->params.sampleable || !tc->params.sampleable) {
+        return "planes are not linearly sampleable";
+    }
+    return nullptr;
+}
+
+// f 要先過 tilePlanesWhy()。e／n＝第幾張影像、一共幾張
+static void fillTileSrc(TileSrc* s, const pl_frame* f, int e, int n, int tw, int th)
+{
+    const pl_plane& pc = f->planes[1];
+    s->f = f;
+    s->y = f->planes[0].texture;
+    s->c = pc.texture;
+    s->ysz[0] = static_cast<float>(s->y->params.w);
+    s->ysz[1] = static_cast<float>(s->y->params.h);
+    s->csz[0] = static_cast<float>(s->c->params.w);
+    s->csz[1] = static_cast<float>(s->c->params.h);
+    s->crop[0] = f->crop.x0;
+    s->crop[1] = f->crop.y0;
+    s->crop[2] = f->crop.x1 - f->crop.x0;
+    s->crop[3] = f->crop.y1 - f->crop.y0;
+    if (s->crop[2] <= 0.0f || s->crop[3] <= 0.0f) {
+        s->crop[0] = 0.0f;  // 沒給範圍＝（這隻眼自己的）整張貼圖
+        s->crop[1] = 0.0f;
+        s->crop[2] = s->ysz[0];
+        s->crop[3] = s->ysz[1];
+    }
+    s->rr[0] = std::round(s->ysz[0] / s->csz[0]);
+    s->rr[1] = std::round(s->ysz[1] / s->csz[1]);
+    s->csh[0] = pc.shift_x;
+    s->csh[1] = pc.shift_y;
+    s->cas = tilesCasParams(f);
+    tilesCasConsts(s->cas, s->casConst);  // §SHARPEN-COST：編譯期常數（推薦二）
+    s->g = VrDualEye::tileEyePass(e, n, tw, th, s->crop, s->ysz, s->csz, s->rr, s->csh);
+}
+
 // --vr-sharpen（dev，§SHARPEN-COST）：0＝開（能 gather 就用 gather，預設）、1＝開但固定用原本的 textureOffset（A/B 用）、
 // 2＝關（真的不取鄰點、不跑 CAS；補幀那張也關）。命令列寫進 StreamingPreferences（不存設定），這裡第一次用到時讀一次
 static int readSharpenMode()
@@ -6425,7 +6547,9 @@ bool XrVideo::renderInsets(pl_frame* mapped, pl_tex swTex, int top, int iw, int 
 }
 
 // §VR-FOVEA-TILES：見 kTilesBody／kTilesMaskBody。只處理「亮度一個平面＋CbCr 交錯一個平面」（同 renderUnwarpYuv），
-// 其他排法回 false，呼叫端改用 pl_render_image（畫面一樣對，只是注視點那塊沒有漸層）
+// 其他排法回 false，呼叫端改用一般轉換（畫面一樣對，只是注視點那塊沒有漸層）。
+// §VR-DUAL-TILES-YUV（2026-12-20）：一卡一眼（m_DualRight 有值）時同一支 shader 每隻眼跑一趟，各綁自己的平面、各畫自己那一欄
+// （見 VrDualEye::tileEyePass）。兩眼都檢查過才開始畫，有一隻眼畫失敗就算整張失敗
 bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, const char** why)
 {
     if (m_Dp == nullptr) {
@@ -6438,48 +6562,22 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         *why = "no dispatch";
         return false;
     }
-    if (mapped->num_planes != 2 || mapped->planes[0].texture == nullptr || mapped->planes[1].texture == nullptr) {
-        *why = "not two planes";
-        return false;
+    const pl_frame* const eyes[2] = {mapped, m_DualRight};
+    const int n = m_DualRight != nullptr ? 2 : 1;
+    TileSrc src[2];
+    for (int e = 0; e < n; e++) {
+        if (const char* bad = tilePlanesWhy(eyes[e])) {
+            *why = bad;
+            return false;
+        }
+        fillTileSrc(&src[e], eyes[e], e, n, tw, th);
+        if (n > 1 && !VrDualEye::eyeCoversTiles(src[e].crop[2], src[e].crop[3], tw, th)) {
+            *why = "an eye picture is smaller than its tiles";
+            return false;
+        }
     }
-    const pl_plane& py = mapped->planes[0];
-    const pl_plane& pc = mapped->planes[1];
-    if (py.components != 1 || py.component_mapping[0] != PL_CHANNEL_Y || pc.components != 2 ||
-        pc.component_mapping[0] != PL_CHANNEL_CB || pc.component_mapping[1] != PL_CHANNEL_CR) {
-        *why = "plane layout is not Y + CbCr";
-        return false;
-    }
-    if (!pl_color_system_is_ycbcr_like(mapped->repr.sys)) {
-        *why = "colour system is not YCbCr";
-        return false;
-    }
-    const pl_tex ty = py.texture;
-    const pl_tex tc = pc.texture;
-    if (!(ty->params.format->caps & PL_FMT_CAP_LINEAR) || !(tc->params.format->caps & PL_FMT_CAP_LINEAR) ||
-        !ty->params.sampleable || !tc->params.sampleable) {
-        *why = "planes are not linearly sampleable";
-        return false;
-    }
-    const float yw = static_cast<float>(ty->params.w);
-    const float yh = static_cast<float>(ty->params.h);
-    const float cw = static_cast<float>(tc->params.w);
-    const float ch = static_cast<float>(tc->params.h);
-    float crop[4] = {mapped->crop.x0, mapped->crop.y0, mapped->crop.x1 - mapped->crop.x0, mapped->crop.y1 - mapped->crop.y0};
-    if (crop[2] <= 0.0f || crop[3] <= 0.0f) {
-        crop[0] = 0.0f;
-        crop[1] = 0.0f;
-        crop[2] = yw;
-        crop[3] = yh;
-    }
-    float ysz[2] = {yw, yh};
-    float csz[2] = {cw, ch};
-    float rr[2] = {std::round(yw / cw), std::round(yh / ch)};
-    float csh[2] = {pc.shift_x, pc.shift_y};
     float tile[2] = {static_cast<float>(tw), static_cast<float>(th)};
     float enc = m_Mode == TargetMode::SrgbMutable ? 1.0f : 0.0f;
-    const TilesCas cas = tilesCasParams(mapped);  // §REVIEW-1120：銳化用的黑白位準與兩排的權重
-    pl_shader_const casConst[5];
-    tilesCasConsts(cas, casConst);                // §SHARPEN-COST：編譯期常數（推薦二）
     float gzy = tile[1];          // 注視點那一排從這一列開始（這一趟從 swapchain 的 (0,0) 畫起）
     if (m_SharpenMode < 0) {
         m_SharpenMode = readSharpenMode();
@@ -6490,11 +6588,12 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
                     "[VIPLE-VR-FOVEA] tiles: %dx%d per tile, frame %dx%d -> swapchain %dx%d 1:1 (whole view on top, gaze tiles below with a rounded soft edge; "
                     "luma sharpened: whole view %.2f, gaze %.2f, black %.4f white %.4f, synthesized frames too%s); "
                     "luma %dx%d chroma %dx%d crop %.0f,%.0f chroma shift %.2f,%.2f sys=%d levels=%d",
-                    tw, th, static_cast<int>(crop[2]), static_cast<int>(crop[3]), m_Sw.width, m_Sw.height,
+                    tw, th, static_cast<int>(src[0].crop[2]), static_cast<int>(src[0].crop[3]), m_Sw.width, m_Sw.height,
                     static_cast<double>(kTilesSharpWhole), static_cast<double>(kTilesSharpGaze),
-                    static_cast<double>(cas.black), static_cast<double>(cas.white),
-                    m_SharpenMode == 2 ? " - OFF by --vr-sharpen off" : "", ty->params.w, ty->params.h,
-                    tc->params.w, tc->params.h, crop[0], crop[1], csh[0], csh[1], static_cast<int>(mapped->repr.sys),
+                    static_cast<double>(src[0].cas.black), static_cast<double>(src[0].cas.white),
+                    m_SharpenMode == 2 ? " - OFF by --vr-sharpen off" : "", src[0].y->params.w, src[0].y->params.h,
+                    src[0].c->params.w, src[0].c->params.h, src[0].crop[0], src[0].crop[1], src[0].csh[0], src[0].csh[1],
+                    static_cast<int>(mapped->repr.sys),
                     static_cast<int>(mapped->repr.levels));
     }
 
@@ -6513,7 +6612,7 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         else if (m_TilesGatherFailed) {
             gatherWhy = "the gather pass failed earlier in this session";
         }
-        else if (!ty->params.format->gatherable) {
+        else if (!src[0].y->params.format->gatherable || (n > 1 && !src[1].y->params.format->gatherable)) {
             // libplacebo 的 pl_fmt.gatherable：這個格式能不能 textureGather()（Vulkan 後端照 format feature 判斷）
             gatherWhy = "luma format is not gatherable";
         }
@@ -6525,42 +6624,28 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         }
     }
 
-    // §PERF-1113：取樣座標在四個角算好、交給頂點屬性內插（見 kTilesVaBody）。順序是左上、右上、左下、右下；
-    // 範圍要和下面 dpar.rect 一致（從 swapchain 的 (0,0) 起 2tw×2th，所以角上的像素位置就是 0 與寬、高）。
-    // 亮度的原點先取整：內插到像素中心正好是 kTilesBody 的 floor(lp)＋0.5 那一點（crop 不是整數時也一樣）
-    const float rcW = 2.0f * tile[0], rcH = 2.0f * tile[1];
-    const float yOrg[2] = {std::floor(crop[0] + 0.5f), std::floor(crop[1] + 0.5f)};
-    float vaY[4][2];
-    float vaC[4][2];
-    for (int i = 0; i < 4; i++) {
-        const float fx = (i & 1) != 0 ? rcW : 0.0f;
-        const float fy = (i & 2) != 0 ? rcH : 0.0f;
-        vaY[i][0] = (yOrg[0] + fx) / ysz[0];
-        vaY[i][1] = (yOrg[1] + fy) / ysz[1];
-        vaC[i][0] = ((crop[0] + fx - csh[0]) / rr[0]) / csz[0];
-        vaC[i][1] = ((crop[1] + fy - csh[1]) / rr[1]) / csz[1];
-    }
+    // §PERF-1113：取樣座標在四個角算好、交給頂點屬性內插（見 kTilesVaBody；四個角在 VrDualEye::tileEyePass 算）。
     // 拿不到頂點格式、或這一版失敗過，就用原本每像素算座標的 kTilesBody
     const pl_fmt vaFmt = m_TilesVaFailed ? nullptr : pl_find_vertex_fmt(m_Vulkan->gpu, PL_FMT_FLOAT, 2);
 
-    // 畫一次。回傳 nullptr＝畫好了，否則是失敗的原因
+    // 畫一張來源（單顯卡：整個 packed；一卡一眼：一隻眼那一欄）。回傳 nullptr＝畫好了，否則是失敗的原因
     // lumaSel＝亮度的取法（TilesLuma）
-    const auto drawPass = [&](bool useVa, int lumaSel) -> const char* {
+    const auto drawSrc = [&](TileSrc& s, bool useVa, int lumaSel) -> const char* {
         const bool withCas = lumaSel != kTilesLumaUseOff;
         pl_shader sh = pl_dispatch_begin(m_Dp);
-        pl_shader_desc dd[2] = {sampledTex("vs_y", ty), sampledTex("vs_uv", tc)};
+        pl_shader_desc dd[2] = {sampledTex("vs_y", s.y), sampledTex("vs_uv", s.c)};
         // 前五個只有每像素算座標的那一版用；最後一個（vs_gzy，分排）只有銳化開著時用
         pl_shader_var vv[6] = {};
         vv[0].var = pl_var_vec4("vs_crop");
-        vv[0].data = crop;
+        vv[0].data = s.g.crop;
         vv[1].var = pl_var_vec2("vs_ysz");
-        vv[1].data = ysz;
+        vv[1].data = s.ysz;
         vv[2].var = pl_var_vec2("vs_csz");
-        vv[2].data = csz;
+        vv[2].data = s.csz;
         vv[3].var = pl_var_vec2("vs_rr");
-        vv[3].data = rr;
+        vv[3].data = s.rr;
         vv[4].var = pl_var_vec2("vs_csh");
-        vv[4].data = csh;
+        vv[4].data = s.csh;
         vv[5].var = pl_var_float("vs_gzy");
         vv[5].data = &gzy;
         for (pl_shader_var& v : vv) {
@@ -6574,7 +6659,7 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         cs.descriptors = dd;
         cs.num_descriptors = 2;
         if (withCas) {
-            cs.constants = casConst;
+            cs.constants = s.casConst;
             cs.num_constants = 5;
         }
         if (useVa) {
@@ -6584,8 +6669,8 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             va[1].attr.name = "vs_cc";
             va[1].attr.fmt = vaFmt;
             for (int i = 0; i < 4; i++) {
-                va[0].data[i] = vaY[i];
-                va[1].data[i] = vaC[i];
+                va[0].data[i] = s.g.vaY[i];
+                va[1].data[i] = s.g.vaC[i];
             }
             cs.body = kTilesVaBody[lumaSel].c_str();
             cs.vertex_attribs = va;
@@ -6603,13 +6688,13 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             return "custom shader rejected";
         }
         // 和 pl_render_image 同一套：YCbCr（含 limited range、位元深度）→ RGB，再從影像的色彩空間轉到 swapchain 的
-        pl_color_repr repr = mapped->repr;
+        pl_color_repr repr = s.f->repr;
         repr.alpha = PL_ALPHA_NONE;
         pl_shader_decode_color(sh, &repr, nullptr);
-        pl_color_space src = mapped->color;
+        pl_color_space from = s.f->color;
         pl_color_space dst = targetProto->color;
-        pl_color_space_infer_map(&src, &dst);
-        pl_shader_color_map(sh, nullptr, src, dst, nullptr, false);
+        pl_color_space_infer_map(&from, &dst);
+        pl_shader_color_map(sh, nullptr, from, dst, nullptr, false);
         float ttop = 0.0f;
         pl_shader_var mv[3] = {};
         mv[0].var = pl_var_vec2("vs_tile");
@@ -6636,9 +6721,18 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         dpar.shader = &sh;
         dpar.target = swTex;
         // 只寫這一張影像的範圍（開著補幀時 swapchain 是兩倍高，下半是合成的那一張）
-        dpar.rect = {0, 0, 2 * tw, 2 * th};
+        dpar.rect = {s.g.real.x0, s.g.real.y0, s.g.real.x1, s.g.real.y1};
         if (!pl_dispatch_finish(m_Dp, &dpar)) {
             return "dispatch failed";
+        }
+        return nullptr;
+    };
+    // 兩隻眼都畫才算畫好。換一種寫法重畫時也是兩隻眼一起：左右的取樣與銳化不可以不同（沒有混色，重畫直接蓋過）
+    const auto drawPass = [&](bool useVa, int lumaSel) -> const char* {
+        for (int e = 0; e < n; e++) {
+            if (const char* bad = drawSrc(src[e], useVa, lumaSel)) {
+                return bad;
+            }
         }
         return nullptr;
     };
@@ -6696,7 +6790,7 @@ bool XrVideo::renderTiles(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             logLuma();
             return true;
         }
-        // 這一版畫不出來：整場改回每像素算座標，這一張馬上用那一版重畫（swapchain 這張還沒被寫過）
+        // 這一版畫不出來：整場改回每像素算座標，這一張馬上用那一版重畫（一卡一眼時左眼可能已經寫過，整張蓋掉）
         m_TilesVaFailed = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-FOVEA] tiles: vertex-attribute sampling positions not used (%s) - computing them per pixel as before", vaErr);
@@ -6799,7 +6893,7 @@ static const std::string kTilesSynthFastBody[2] = {
     kTilesSynthFastHead + kTilesLumaPlain + kTilesTail};
 
 // swapchain 是兩倍高：上半再畫一次真的（renderTiles），下半畫合成的。org＝兩眼注視點那塊左上角的算圖像素
-// （Lx, Ly, Rx, Ry）。回傳 false＝真的那一半也沒畫成功；*synthOk＝下半可以拿來顯示。
+// （Lx, Ly, Rx, Ry）。回傳 false＝真的那一半也沒畫成功；*synthOk＝下半可以拿來顯示（一卡一眼時＝兩隻眼都畫好了）。
 bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,
                                const float org[4], bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
                                VIPLE_VR_FRAME_META* synthMeta)
@@ -6822,7 +6916,9 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     pl_fmt fmtSmall = pl_find_fmt(g, PL_FMT_UNORM, 4, 8, 8, caps);
     pl_fmt fmtFlow = pl_find_fmt(g, PL_FMT_FLOAT, 4, 16, 16, caps);
     // 上排＝2tw×th；縮圖 1/8、再 1/16（和不分塊時同樣的層級）
-    const int sw = std::max(16, 2 * tw / 8), sh = std::max(16, th / 8);
+    // 一卡一眼（§VR-SYNTH-DUAL-TILES）：縮圖與合成每隻眼一趟；1/16 縮圖、位移場與它的濾波兩眼並排一次做完，和單顯卡一樣
+    const int n = m_DualRight != nullptr ? 2 : 1;
+    const int sw = VrDualEye::tilesSmallW(n, tw), sh = std::max(16, th / 8);
     const int mw = std::max(8, sw / 2), mh = std::max(8, sh / 2);
     const int prevSmallW = m_Small[0] != nullptr ? m_Small[0]->params.w : 0;
     const int prevSmallH = m_Small[0] != nullptr ? m_Small[0]->params.h : 0;
@@ -6860,23 +6956,12 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     }
 
     // renderTiles 已經檢查過平面的排法；這裡直接取用
-    const pl_plane& py = mapped->planes[0];
-    const pl_plane& pc = mapped->planes[1];
-    const pl_tex ty = py.texture;
-    const pl_tex tc = pc.texture;
-    float crop[4] = {mapped->crop.x0, mapped->crop.y0, mapped->crop.x1 - mapped->crop.x0, mapped->crop.y1 - mapped->crop.y0};
-    float ysz[2] = {static_cast<float>(ty->params.w), static_cast<float>(ty->params.h)};
-    if (crop[2] <= 0.0f || crop[3] <= 0.0f) {
-        crop[0] = 0.0f;
-        crop[1] = 0.0f;
-        crop[2] = ysz[0];  // §REVIEW-1111（第二輪）：和 renderTiles 一樣補成整張；原本只把位置歸零、大小還是 0
-        crop[3] = ysz[1];
+    const pl_frame* const eyes[2] = {mapped, m_DualRight};
+    TileSrc src[2];
+    for (int e = 0; e < n; e++) {
+        fillTileSrc(&src[e], eyes[e], e, n, tw, th);
     }
-    float csz[2] = {static_cast<float>(tc->params.w), static_cast<float>(tc->params.h)};
-    float rr[2] = {std::round(ysz[0] / csz[0]), std::round(ysz[1] / csz[1])};
-    float csh[2] = {pc.shift_x, pc.shift_y};
     float tile[2] = {static_cast<float>(tw), static_cast<float>(th)};
-    float topCrop[4] = {crop[0], crop[1], 2.0f * tile[0], tile[1]};  // 上排（兩眼的全視野）在亮度平面裡的範圍
 
     const int cur = m_SmallCur, prev = cur ^ 1;
     // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 退回 ATW）；
@@ -6896,15 +6981,17 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
         // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
         pl_tex_invalidate(g, m_Small[cur]);
         pl_tex_invalidate(g, m_Mid[cur]);
-        {
+        smallOk = true;
+        for (int e = 0; e < n && smallOk; e++) {  // 一卡一眼：左右各畫一半（上面的作廢只能做一次，不可以放進迴圈）
+            smallOk = false;
             pl_shader shd = pl_dispatch_begin(m_Dp);
-            pl_shader_desc dd[2] = {sampledTex("vs_y", ty), sampledTex("vs_ref", m_Small[prev])};
+            pl_shader_desc dd[2] = {sampledTex("vs_y", src[e].y), sampledTex("vs_ref", m_Small[prev])};
             pl_shader_var dv[2] = {};
             dv[0].var = pl_var_vec4("vs_crop");
-            dv[0].data = topCrop;
+            dv[0].data = src[e].g.topCrop;
             dv[0].dynamic = true;
             dv[1].var = pl_var_vec2("vs_ysz");
-            dv[1].data = ysz;
+            dv[1].data = src[e].ysz;
             dv[1].dynamic = true;
             pl_custom_shader cs = {};
             cs.description = "viple vr synth downscale";
@@ -6919,6 +7006,8 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
                 pl_dispatch_params dpar = {};
                 dpar.shader = &shd;
                 dpar.target = m_Small[cur];
+                const VrDualEye::TileRect rc = VrDualEye::tilesSmallRect(e, n, sw, sh);
+                dpar.rect = {rc.x0, rc.y0, rc.x1, rc.y1};
                 smallOk = pl_dispatch_finish(m_Dp, &dpar);
             }
             else {
@@ -6974,90 +7063,91 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     float rsz[2] = {static_cast<float>(rw), static_cast<float>(rh)};
     float orgv[4] = {org[0], org[1], org[2], org[3]};
     float enc = m_Mode == TargetMode::SrgbMutable ? 1.0f : 0.0f;
-    pl_shader shs = pl_dispatch_begin(m_Dp);
-    pl_shader_desc dd[3] = {sampledTex("vs_y", ty), sampledTex("vs_uv", tc), sampledTex("vs_flow", fastSrvMv ? m_SrvMvTex : m_Flow)};
-    const TilesCas cas = tilesCasParams(mapped);  // §REVIEW-1120：和 renderTiles 同一組，兩種幀的銳化才會一樣
-    pl_shader_const casConst[5];
-    tilesCasConsts(cas, casConst);
     const bool sharpen = m_SharpenMode != 2;      // renderTiles 已經讀過 --vr-sharpen
     float zedge = m_Config.gameMvDepth ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）
-    pl_shader_var vv[11] = {};
-    vv[0].var = pl_var_vec4("vs_crop");
-    vv[0].data = crop;
-    vv[1].var = pl_var_vec2("vs_ysz");
-    vv[1].data = ysz;
-    vv[2].var = pl_var_vec2("vs_csz");
-    vv[2].data = csz;
-    vv[3].var = pl_var_vec2("vs_rr");
-    vv[3].data = rr;
-    vv[4].var = pl_var_vec2("vs_csh");
-    vv[4].data = csh;
-    vv[5].var = pl_var_vec2("vs_stile");  // 名字不能和後面遮罩那一段的 vs_tile／vs_ttop 相同（同一支 shader）
-    vv[5].data = tile;
-    vv[6].var = pl_var_float("vs_stop");
-    vv[6].data = &ttop;
-    vv[7].var = pl_var_float("vs_k");
-    vv[7].data = &k;
-    vv[8].var = pl_var_vec4("vs_org");
-    vv[8].data = orgv;
-    vv[9].var = pl_var_vec2("vs_rsz");
-    vv[9].data = rsz;
-    vv[10].var = pl_var_float("vs_zedge");
-    vv[10].data = &zedge;
-    for (pl_shader_var& v : vv) {
-        v.dynamic = true;
-    }
-    pl_custom_shader cs = {};
-    cs.description = "viple vr synth combine";
-    cs.body = (fastSrvMv ? kTilesSynthFastBody : kTilesSynthBody)[sharpen ? 0 : 1].c_str();
-    cs.input = PL_SHADER_SIG_NONE;
-    cs.output = PL_SHADER_SIG_COLOR;
-    cs.descriptors = dd;
-    cs.num_descriptors = 3;
-    cs.variables = vv;
-    cs.num_variables = 11;
-    if (sharpen) {
-        cs.constants = casConst;
-        cs.num_constants = 5;
-    }
-    if (!pl_shader_custom(shs, &cs)) {
-        pl_dispatch_abort(m_Dp, &shs);
-        return fail("synth shader rejected");
-    }
-    pl_color_repr repr = mapped->repr;
-    repr.alpha = PL_ALPHA_NONE;
-    pl_shader_decode_color(shs, &repr, nullptr);
-    pl_color_space src = mapped->color;
-    pl_color_space dst = targetProto->color;
-    pl_color_space_infer_map(&src, &dst);
-    pl_shader_color_map(shs, nullptr, src, dst, nullptr, false);
-    pl_shader_var mv[3] = {};
-    mv[0].var = pl_var_vec2("vs_tile");
-    mv[0].data = tile;
-    mv[1].var = pl_var_float("vs_enc");
-    mv[1].data = &enc;
-    mv[2].var = pl_var_float("vs_ttop");
-    mv[2].data = &ttop;
-    for (pl_shader_var& v : mv) {
-        v.dynamic = true;
-    }
-    pl_custom_shader ms = {};
-    ms.description = "viple vr fovea tiles mask";
-    ms.body = kTilesMaskBody;
-    ms.input = PL_SHADER_SIG_COLOR;
-    ms.output = PL_SHADER_SIG_COLOR;
-    ms.variables = mv;
-    ms.num_variables = 3;
-    if (!pl_shader_custom(shs, &ms)) {
-        pl_dispatch_abort(m_Dp, &shs);
-        return fail("mask shader rejected");
-    }
-    pl_dispatch_params dpar = {};
-    dpar.shader = &shs;
-    dpar.target = swTex;
-    dpar.rect = {0, 2 * th, 2 * tw, 4 * th};
-    if (!pl_dispatch_finish(m_Dp, &dpar)) {
-        return fail("synth pass failed");
+    // 一卡一眼：每隻眼一趟，綁自己的平面、同一張位移場、同一個 k。有一隻眼畫失敗就整張不算（*synthOk 在兩隻都畫完才設）
+    for (int e = 0; e < n; e++) {
+        TileSrc& it = src[e];
+        pl_shader shs = pl_dispatch_begin(m_Dp);
+        pl_shader_desc dd[3] = {sampledTex("vs_y", it.y), sampledTex("vs_uv", it.c), sampledTex("vs_flow", fastSrvMv ? m_SrvMvTex : m_Flow)};
+        pl_shader_var vv[11] = {};
+        vv[0].var = pl_var_vec4("vs_crop");
+        vv[0].data = it.g.crop;
+        vv[1].var = pl_var_vec2("vs_ysz");
+        vv[1].data = it.ysz;
+        vv[2].var = pl_var_vec2("vs_csz");
+        vv[2].data = it.csz;
+        vv[3].var = pl_var_vec2("vs_rr");
+        vv[3].data = it.rr;
+        vv[4].var = pl_var_vec2("vs_csh");
+        vv[4].data = it.csh;
+        vv[5].var = pl_var_vec2("vs_stile");  // 名字不能和後面遮罩那一段的 vs_tile／vs_ttop 相同（同一支 shader）
+        vv[5].data = tile;
+        vv[6].var = pl_var_float("vs_stop");
+        vv[6].data = &ttop;
+        vv[7].var = pl_var_float("vs_k");
+        vv[7].data = &k;
+        vv[8].var = pl_var_vec4("vs_org");
+        vv[8].data = orgv;
+        vv[9].var = pl_var_vec2("vs_rsz");
+        vv[9].data = rsz;
+        vv[10].var = pl_var_float("vs_zedge");
+        vv[10].data = &zedge;
+        for (pl_shader_var& v : vv) {
+            v.dynamic = true;
+        }
+        pl_custom_shader cs = {};
+        cs.description = "viple vr synth combine";
+        cs.body = (fastSrvMv ? kTilesSynthFastBody : kTilesSynthBody)[sharpen ? 0 : 1].c_str();
+        cs.input = PL_SHADER_SIG_NONE;
+        cs.output = PL_SHADER_SIG_COLOR;
+        cs.descriptors = dd;
+        cs.num_descriptors = 3;
+        cs.variables = vv;
+        cs.num_variables = 11;
+        if (sharpen) {
+            cs.constants = it.casConst;  // §REVIEW-1120：和 renderTiles 同一組，兩種幀的銳化才會一樣
+            cs.num_constants = 5;
+        }
+        if (!pl_shader_custom(shs, &cs)) {
+            pl_dispatch_abort(m_Dp, &shs);
+            return fail("synth shader rejected");
+        }
+        pl_color_repr repr = it.f->repr;
+        repr.alpha = PL_ALPHA_NONE;
+        pl_shader_decode_color(shs, &repr, nullptr);
+        pl_color_space from = it.f->color;
+        pl_color_space dst = targetProto->color;
+        pl_color_space_infer_map(&from, &dst);
+        pl_shader_color_map(shs, nullptr, from, dst, nullptr, false);
+        pl_shader_var mv[3] = {};
+        mv[0].var = pl_var_vec2("vs_tile");
+        mv[0].data = tile;
+        mv[1].var = pl_var_float("vs_enc");
+        mv[1].data = &enc;
+        mv[2].var = pl_var_float("vs_ttop");
+        mv[2].data = &ttop;
+        for (pl_shader_var& v : mv) {
+            v.dynamic = true;
+        }
+        pl_custom_shader ms = {};
+        ms.description = "viple vr fovea tiles mask";
+        ms.body = kTilesMaskBody;
+        ms.input = PL_SHADER_SIG_COLOR;
+        ms.output = PL_SHADER_SIG_COLOR;
+        ms.variables = mv;
+        ms.num_variables = 3;
+        if (!pl_shader_custom(shs, &ms)) {
+            pl_dispatch_abort(m_Dp, &shs);
+            return fail("mask shader rejected");
+        }
+        pl_dispatch_params dpar = {};
+        dpar.shader = &shs;
+        dpar.target = swTex;
+        dpar.rect = {it.g.synth.x0, it.g.synth.y0, it.g.synth.x1, it.g.synth.y1};
+        if (!pl_dispatch_finish(m_Dp, &dpar)) {
+            return fail("synth pass failed");
+        }
     }
     if (flowOk) {
         *synthMeta = meta;

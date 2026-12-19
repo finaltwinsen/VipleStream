@@ -14,7 +14,7 @@
 #include "streaming/vr/vrtracking.h"  // M4a R3：VrSampleHistory（MTP）
 #include "streaming/vr/vrframemeta.h"  // 2026-10-05：VrDecodeTiming（CLIENT_TIMING decode 欄位）
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
-#include "streaming/vr/vrdualeye.h"   // §VR-SYNTH-AUTO：VrDualEye::active()（一幀兩張影像的場次不補幀）
+#include "streaming/vr/vrdualeye.h"   // VrDualEye::active()：這一場是不是一幀兩張影像（一卡一眼）
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include "backend/xrappkeyenv.h"  // §XR-APPKEY：main() 換 SteamVR app key 的結果（log 與逾時警告）
 #endif
@@ -322,10 +322,22 @@ void XrContext::setPcvrSynthEnabled(bool on)
 {
 #ifdef HAVE_XR_VIDEO
     if (m_Video != nullptr && m_Options.pcvrSynth) {
+        m_SynthOffBySession.store(!on, std::memory_order_relaxed);  // 之後 pcvrSynthSlot 不可以自己再打開
         m_Video->setSynthWanted(on);
     }
 #else
     (void) on;
+#endif
+}
+
+void XrContext::setPcvrHostVectorsMissing(bool missing)
+{
+#ifdef HAVE_XR_VIDEO
+    if (m_Video != nullptr) {
+        m_Video->setHostVectorsMissing(missing);
+    }
+#else
+    (void) missing;
 #endif
 }
 
@@ -946,6 +958,11 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     m_LoopDiag = LoopDiag();    // §VR-XRLOOP
     m_Flight = FlightState();   // §VR-LATCH-FLIGHT：顯示紀錄跟著新的發布序號從頭算；防護的基準也重新量
     m_SynthGate = xrrate::SynthGate();  // §VR-SYNTH-AUTO：XrVideo 是新的（補幀關著），判斷也從頭來
+    m_SynthManual = xrsynth::ManualGate();
+    m_SynthOffBySession.store(false, std::memory_order_relaxed);
+    m_SynthBlockLogged = xrsynth::SynthBlock::None;
+    m_SynthSlots = xrsynth::SlotWindow();
+    m_SynthGuard = xrrate::SynthLoadGuard();
     m_Flight.guard.start(m_BringUpNs);
     if (m_Options.pcvr) {
         m_LoopDiag.reserveWindow();
@@ -3725,8 +3742,8 @@ void XrContext::frameThreadMain()
                 // §VR-SYNTH-EYE-CENTRE（2026-12-18）：注視點關、沒有分塊（一卡一眼的雙路場次也走這裡）。不還原（a＝1，vs_unwarp
                 // 直接返回、不看中心），但補幀把頭部轉動換算成每個像素的位移時要用正前方在影像裡的位置——原本寫死 0.5，
                 // 每眼投影不對稱時整張的頭部轉動補償偏一點，補出來的那一格有小偏移。改用每眼投影真正的中心（xreyecentre.h；
-                // 視角還沒有值時仍是 0.5）。沒開補幀的場次沒有任何路徑讀這組中心，畫面不變；雙路場次現在不補幀（doSynth
-                // 要求沒有右眼那一張），值設對了但目前沒有人讀
+                // 視角還沒有值時仍是 0.5）。沒開補幀的場次沒有任何路徑讀這組中心，畫面不變；雙路場次
+                // 補幀時（§VR-SYNTH-DUAL）讀的也是這一組
                 const xreye::Centre c0 = xreye::fromAngles(m_Fov[0].angleLeft, m_Fov[0].angleRight, m_Fov[0].angleUp, m_Fov[0].angleDown);
                 const xreye::Centre c1 = xreye::fromAngles(m_Fov[1].angleLeft, m_Fov[1].angleRight, m_Fov[1].angleUp, m_Fov[1].angleDown);
                 m_Video->setFoveation(1.0f, c0.x, c1.x, c0.y, c1.y);
@@ -3740,10 +3757,9 @@ void XrContext::frameThreadMain()
                     for (int i = 0; i < 4; i++) {
                         m_EyeCentreLogged[i] = now4[i];
                     }
-                    m_AsyncLog.postf("[VIPLE-VR-SYNTH] eye centre (fovea off): L=(%.4f,%.4f) R=(%.4f,%.4f) from each eye's fov%s",
-                                     c0.x, c0.y, c1.x, c1.y,
-                                     VrDualEye::active() ? " (dual-GPU session: set, but frame synthesis does not run in dual sessions)"
-                                                         : " (used by frame synthesis when it is on)");
+                    m_AsyncLog.postf("[VIPLE-VR-SYNTH] eye centre (fovea off): L=(%.4f,%.4f) R=(%.4f,%.4f) from each eye's fov "
+                                     "(used by frame synthesis when it is on; dual=%d)",
+                                     c0.x, c0.y, c1.x, c1.y, VrDualEye::active() ? 1 : 0);
                 }
             }
         }
@@ -5520,16 +5536,23 @@ void XrContext::onPcvrRateApplied(int div, bool accepted, uint16_t seq)
     }
     m_RateReply.store(0x80000000u | (accepted ? 0x01000000u : 0u) | (static_cast<uint32_t>(div) << 16) | seq,
                       std::memory_order_release);
-    // 2026-12-19：半速那一段會不會補幀要照實寫。一幀兩張影像的場次（雙顯卡）不補（§VR-SYNTH-AUTO 的規則），
-    // 原本一律印「each frame shown twice」，自動補幀的場次看起來像沒補、雙顯卡的場次又看不出是規則如此
+    // 2026-12-19：半速那一段會不會補幀要照實寫（原本一律印「each frame shown twice」，自動補幀的場次看起來像沒補）。
+    // §VR-SYNTH-DUAL：一卡一眼的場次照此刻能不能補決定，不能的話把原因寫出來
     const char *halfText = "half rate, each frame shown twice";
-    if (div == 2 && VrDualEye::active()) {
-        halfText = "half rate, each frame shown twice (no frame synthesis: one stream per eye)";
-    } else if (div == 2 && (m_Options.pcvrSynth || m_Options.pcvrSynthAuto)) {
-        halfText = "half rate, the frame in between is synthesized";
+    const char *why = "";
+    if (div == 2 && (m_Options.pcvrSynth || m_Options.pcvrSynthAuto)) {
+        const xrsynth::SynthBlock block =
+            (VrDualEye::active() && m_Video != nullptr) ? m_Video->synthBlock() : xrsynth::SynthBlock::None;
+        if (block == xrsynth::SynthBlock::None) {
+            halfText = "half rate, the frame in between is synthesized";
+        }
+        else {
+            halfText = "half rate, each frame shown twice - no frame synthesis: ";
+            why = xrsynth::synthBlockText(block);
+        }
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] host %s div=%d (seq=%u): stream %s",
-                accepted ? "applied" : "refused", div, seq, div == 2 ? halfText : "full rate");
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] host %s div=%d (seq=%u): stream %s%s",
+                accepted ? "applied" : "refused", div, seq, div == 2 ? halfText : "full rate", why);
 }
 
 void XrContext::resetPcvrRate(float rateHzLaunch)
@@ -5541,6 +5564,81 @@ void XrContext::resetPcvrRate(float rateHzLaunch)
     m_RateResetReq.store(true, std::memory_order_release);
     if (m_Video != nullptr) {
         m_Video->setStreamDiv(1);
+    }
+}
+
+// §VR-SYNTH-DUAL／§VR-SYNTH-SLOTS：frame thread，每個顯示格一次（自動與手動的場次都跑）
+void XrContext::pcvrSynthSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs)
+{
+    if (m_Video == nullptr || !(m_Options.pcvrSynth || m_Options.pcvrSynthAuto)) {
+        return;
+    }
+    const bool dual = VrDualEye::active();
+    if (m_SynthGuard.poll(nowUs) && xrsynth::loadGuardActs(dual)) {
+        m_Video->setSynthLoadOff(false);
+        m_AsyncLog.postf("[VIPLE-VR-SYNTH] load guard: on - trying again after %d s (trips=%u)", m_SynthGuard.retrySec(), m_SynthGuard.trips());
+    }
+    const xrsynth::SynthBlock block = m_Video->synthBlock();
+    // 負擔太重的那一種由 load guard 自己的那兩行說明，這裡不重複印
+    if (block != m_SynthBlockLogged && block != xrsynth::SynthBlock::Load) {
+        m_SynthBlockLogged = block;
+        if (block == xrsynth::SynthBlock::None) {
+            m_AsyncLog.postf("[VIPLE-VR-SYNTH] available again (dual=%d)", dual ? 1 : 0);
+        }
+        else {
+            m_AsyncLog.postf("[VIPLE-VR-SYNTH] unavailable in this session: %s (dual=%d)", xrsynth::synthBlockText(block), dual ? 1 : 0);
+        }
+    }
+    // 開場就選「半速並補幀」的場次不經過 SynthGate，原本補不了的一卡一眼場次整場用兩倍高的 swapchain 空跑。
+    // 單顯卡不動：失敗之後的配置維持原樣。註：relatch 與等待看的是開場的設定，這裡只換回影像的配置與緩衝
+    if (dual && m_Options.pcvrSynth && !m_SynthOffBySession.load(std::memory_order_relaxed) &&
+        m_SynthManual.update(!xrsynth::synthAllowed(dual, block), nowUs)) {
+        m_Video->setSynthWanted(!m_SynthManual.off());
+        m_AsyncLog.postf("[VIPLE-VR-SYNTH] manual: frame synthesis %s (dual=1)%s%s", m_SynthManual.off() ? "off" : "on",
+                         m_SynthManual.off() ? ": " : "", m_SynthManual.off() ? xrsynth::synthBlockText(block) : "");
+    }
+    if (m_ModesOn) {
+        // 更新率階梯的場次：同樣的分項在 [VIPLE-VR-MODE] 那一行，補不補也由它決定。階梯中途停用時視窗從頭起算，
+        // 不可以把階梯開著那一整段的時間樣本當成一個 5 秒視窗
+        m_SynthSlots = xrsynth::SlotWindow();
+        return;
+    }
+    const xrsynth::SlotWindow::Ev ev = m_SynthSlots.onSlot(m_Video->synthOn(), newFrame, m_RateSynthShown,
+                                                           static_cast<xrsynth::NoSynth>(m_RateNoSynthWhy), periodUs, nowUs);
+    if (ev == xrsynth::SlotWindow::Ev::None) {
+        return;
+    }
+    const xrsynth::TimeHist::Summary times = m_Video->takeSynthTimes();
+    const uint32_t rightMissing = m_Video->takeSynthRightMissing();
+    if (ev != xrsynth::SlotWindow::Ev::Full) {
+        m_SynthGuard.onRestart();
+        return;  // 剛開始：上一段留下的樣本丟掉
+    }
+    const xrsynth::SlotWindow::Window& w = m_SynthSlots.last();
+    xrrate::SynthLoadGuard::Window lw;
+    lw.due = w.due;
+    lw.pending = w.why.pending;  // 向量沒到、自己決定不補的（reuse）都不是負擔的問題
+    lw.skipped = w.why.skipped;
+    lw.samples = times.n;
+    lw.typUs = times.p50Us;
+    lw.p95Us = times.p95Us;
+    lw.periodUs = w.periodUs;
+    const bool tripped = m_SynthGuard.onWindow(lw, nowUs);
+    m_AsyncLog.postf("[VIPLE-VR-SYNTH] slots 5s: due=%u filled=%u missed pending=%u skipped=%u vectors=%u other=%u reuse=%u | "
+                     "synth gpu n=%u p50=%.2f ms p95=%.2f ms period=%.2f ms | dual=%d rightMissing=%u load=%s",
+                     w.due, w.filled, w.why.pending, w.why.skipped, w.why.vectors, w.why.other, w.why.reuse, times.n,
+                     times.p50Us / 1000.0, times.p95Us / 1000.0, w.periodUs / 1000.0, dual ? 1 : 0, rightMissing,
+                     xrrate::SynthLoadGuard::text(m_SynthGuard.verdict()));
+    if (tripped) {
+        // 單顯卡的場次（舊主機、Linux 主機、手動半速）第一版只印：先看門檻在那些場次準不準，再決定要不要真的關
+        const bool acts = xrsynth::loadGuardActs(dual);
+        if (acts) {
+            m_Video->setSynthLoadOff(true);
+        }
+        m_AsyncLog.postf("[VIPLE-VR-SYNTH] load guard: %s (%s: late=%u/%u slots, synth gpu typ=%.2f ms p95=%.2f ms, period=%.2f ms, "
+                         "retry in %d s, dual=%d)",
+                         acts ? "off" : "would turn off", xrrate::SynthLoadGuard::text(m_SynthGuard.verdict()), lw.late(), lw.due,
+                         lw.typUs / 1000.0, lw.p95Us / 1000.0, lw.periodUs / 1000.0, m_SynthGuard.retrySec(), dual ? 1 : 0);
     }
 }
 
@@ -5582,6 +5680,11 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         }
         // §VR-SYNTH-AUTO：新的一場從全速、不補幀開始（上一場可能停在自動半速、正在補）
         m_SynthGate = xrrate::SynthGate();
+        m_SynthSlots = xrsynth::SlotWindow();
+        m_SynthGuard = xrrate::SynthLoadGuard();
+        if (m_Video != nullptr) {
+            m_Video->setSynthLoadOff(false);
+        }
         if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
             m_Video->setSynthWanted(false);
         }
@@ -5615,14 +5718,19 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateAuto.onApplied(static_cast<int>((reply >> 16) & 0xffu), (reply & 0x01000000u) != 0, nowUs);
     }
     // §VR-SYNTH-AUTO：半速的那一段補出中間那一格，升回全速就停（規則與遲滯在 xrrate::SynthGate）。看的是 host 實際套用的
-    // 分頻（m_RateDiv，onPcvrRateApplied 設），不是判斷器想要的。一幀兩張影像（§VR-DUAL-EYE）的場次不補，維持現狀。
+    // 分頻（m_RateDiv，onPcvrRateApplied 設），不是判斷器想要的。
+    // §VR-SYNTH-DUAL：一卡一眼的場次有整場的原因不能補時不開（原因消失再開）。單顯卡照舊只看分頻：補不了的時候
+    // XrVideo::applySynthMode 自己不換配置
     // 只在這裡（frame thread）改要求：這一格後面的 relatch／等待判斷讀到的 pcvrSynthNow() 就已經是新的
     if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
         const int appliedDiv = m_RateDiv.load(std::memory_order_relaxed);
-        if (m_SynthGate.update(!VrDualEye::active(), appliedDiv, nowUs)) {
+        const bool allowed = xrsynth::synthAllowed(VrDualEye::active(), m_Video->synthBlock());
+        if (m_SynthGate.update(allowed, appliedDiv, nowUs)) {
             m_Video->setSynthWanted(m_SynthGate.on());
             m_AsyncLog.postf("[VIPLE-VR-SYNTH] auto: frame synthesis %s (stream div=%d, dual=%d; on %u / off %u this session)",
-                             m_SynthGate.on() ? "on - the stream is at half rate" : "off - the stream is back at full rate",
+                             m_SynthGate.on() ? "on - the stream is at half rate"
+                             : appliedDiv >= 2 ? "off - the stream stays at half rate"
+                                               : "off - the stream is back at full rate",
                              appliedDiv, VrDualEye::active() ? 1 : 0, m_SynthGate.ons(), m_SynthGate.offs());
         }
     }
@@ -6166,6 +6274,7 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     }
     if (feedRate) {
         pcvrRateSlot(seq != t.lastLatchedSeq, latchNs / 1000ull, periodUs, hostGapCum);  // §VR-RATE-AUTO：每個顯示格餵一次
+        pcvrSynthSlot(seq != t.lastLatchedSeq, latchNs / 1000ull, periodUs);             // §VR-SYNTH-DUAL／SLOTS
     }
     else if (seq != t.lastLatchedSeq) {
         // §VR-RATE-CAUSE-HOST：這一格已經餵過（pcvrTimingRelatch 換了一張），不再餵，但「上一張顯示的影像」要跟著換，
@@ -6516,6 +6625,8 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
             x.div = (std::max)(1, m_PcvrStreamDiv.load(std::memory_order_relaxed));
 #ifdef HAVE_XR_VIDEO
             x.synth = m_Video != nullptr && m_Video->synthOn();
+            // §VR-SYNTH-LOADGUARD：真的關了才說（單顯卡只印 log）。沒有要補幀的場次 m_SynthGuard 不會動
+            x.synthPaused = xrsynth::pausedByLoad(x.div, x.synth, VrDualEye::active(), m_SynthGuard.off());
 #endif
             x.latencyUs = static_cast<uint32_t>(ct.mtpP50_100us) * 100u;
             xrstatus::live().publishXr(x, nowNs / 1000000ull);

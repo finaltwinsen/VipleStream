@@ -5375,7 +5375,8 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // §VR-SYNTH：只在半速串流時有意義。半速成不成立要等量到更新率（setupXrPcvr）才知道：第一次建立時先照設定開，
     // 不成立的話 setupXrPcvr 會關掉（setPcvrSynthEnabled）；重建時已經知道了（displayHz 只有真的減半才有值）
     xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth && (!isRebuild || m_VrLaunch.displayHz != 0);
-    // §VR-SYNTH-AUTO：設定是「自動」的場次備妥——降到半速的那一段才補幀，全速時和以前完全一樣
+    // §VR-SYNTH-AUTO：設定是「自動」的場次備妥——降到半速的那一段才補幀，全速時和以前完全一樣。
+    // 一卡一眼（雙顯卡）的場次也一樣；那一刻補不了的話 XrContext 不開，原因印在 [VIPLE-VR-SYNTH] unavailable
     // 補幀方式（vrSynthMode）是 server 或 game 時只用 host 的向量；自動的場次只在 auto 模式才向 host 要（vrMvHalf），
     // server／game 沒要、半速那一段一張都補不出來，換配置只會白白少掉緩衝——這種組合不備妥
     xo.pcvrSynthAuto = m_XrPcvr && xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate) &&
@@ -5400,8 +5401,8 @@ bool Session::createXrContext(bool isRebuild, QString* error)
                 // §VR-SYNTH-AUTO：這一場補幀怎麼開——整場（開場就選半速並補幀）、只在自動半速的那一段、或不補
                 xo.pcvrSynth ? "always"
                              : (xo.pcvrSynthAuto ? (m_VrLaunch.mvHalf
-                                                        ? "auto (only while the stream is at half rate; host vectors requested for those periods)"
-                                                        : "auto (only while the stream is at half rate; host vectors not requested, the headset estimates motion)")
+                                                        ? "auto (only while the stream is at half rate and synthesis is available; host vectors requested for those periods)"
+                                                        : "auto (only while the stream is at half rate and synthesis is available; host vectors not requested, the headset estimates motion)")
                                                  : "off"));
     xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
     xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組
@@ -6158,12 +6159,14 @@ void Session::vrStatusTick()
             s.streamHz = x.div > 1 ? (v.panelHz + x.div / 2) / x.div : v.panelHz;
             s.halfRate = x.div > 1;
             s.synth = x.synth;
+            s.synthPaused = x.synthPaused;
             s.latencyMs = x.latencyUs > 0 ? static_cast<int>((x.latencyUs + 500) / 1000) : -1;
         }
         else if (v.haveSample) {
             s.streamHz = v.cur.streamHz;
             s.halfRate = v.cur.halfRate;
             s.synth = v.cur.synth;
+            s.synthPaused = v.cur.synthPaused;
         }
         else if (!m_XrPcvr) {
             s.streamHz = m_VrSession.refreshHz;  // 模擬頭盔：沒有面板可量
@@ -7108,6 +7111,7 @@ bool Session::startConnectionAsync()
                         // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式只有 host 同意送協力向量時才「只用 server 向量」。
                         // host 沒同意（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就照舊允許本地補幀，
                         // 不然半速串流會變成完全沒有補幀。明確選 server 模式（--vr-synth-mode server）時不放寬。
+                        // §VR-SYNTH-DUAL：一卡一眼的場次 host 不送向量——auto 模式就是頭盔自己估；server 模式整場不補，原因會印出來
                         if (m_Preferences->vrSynthMode == 0) {
                             m_XrContext->setPcvrServerMvAgreed(m_VrSession.srvFruc);
                             if (m_VrLaunch.srvFruc) {
@@ -7126,6 +7130,7 @@ bool Session::startConnectionAsync()
                                             m_VrSession.srvFruc ? 1 : 0, m_VrSession.mvHalf ? 1 : 0);
                             }
                         }
+                        m_XrContext->setPcvrHostVectorsMissing(VrDualEye::active() && m_Preferences->vrSynthMode == 1 && !m_VrSession.srvFruc);
                         // §VR-FOVEA-TILES：每眼兩塊影像（tileW＝0＝沒有分塊）
                         m_XrContext->setPcvrFoveaTiles(m_VrSession.tileW, m_VrSession.tileH, m_VrSession.tileRenderW, m_VrSession.tileRenderH);
                     }

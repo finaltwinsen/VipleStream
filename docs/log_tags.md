@@ -465,6 +465,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-MPQUIC] §MP-ROUTECHK …` | `QuicTransport.c`（common-c，Q／A 兩份相同；只在非 Android 的 Linux 生效） | `§MP-ROUTECHK: if <n> '<name>' has no route to peer in main table; skipping path`：主路由表（/proc/net/route）裡這張網卡沒有任何路由通往 peer（連預設路由都沒有），不建路徑。例：Steam Frame 的 host 適配器沒連上時，wlanap 只剩 10.35.78.0/24，對 server 的 LAN／Tailscale／公網位址都會被跳過；以前這些組合會變成死路並吃掉 path ID。VPN 介面（Tailscale 用 table 52）與讀不到 /proc/net/route 時不套用 |
 | （無專屬 log）§MP-VERIFIED | **host** `quic_server.cpp` | 影像路徑選擇：path 1+ 必須 `first_tuple->challenge_verified`（路徑驗證完成）才能載視訊或被緊急升級；第一次選路（`_lastVideoPath == -2`）直接用健康的 path 0。觀察點是既有的 `§Q-PATH-SWITCH: bestVideoPath -2(...) -> 0(...)`：多路徑 session 的第一次切換應該是到 0；若是到其他 path 就是 regression。起因：Steam Frame 上未驗證的新路徑（初始 cwin 69 KB）贏過剛被 §K.14 重置到 59 KB 的 path 0，3 秒丟 1680 包 |
 | `[VIPLE-MPQUIC] §Q-ACCT …` | **host** `quic_server.cpp`、client `QuicTransport.c`（common-c，Q／A 兩份相同） | QUIC 影像逐序號對帳（2026-09-29 用來抓出 §Q-MTU-PIN）。client：`§K.10 path[i] … rxPkts=N`（socket 取得的原始封包）、`§Q-ACCT client: pqRecv= pqSent=`（picoquic 成功處理／送出）、`§Q-ACCT skip seq=S count=N sinceDeliver=… buffered=…`（抖動緩衝逾時跳過的序號，每行程最多 30 行）。host：`§Q-ACCT server <addr>: pqSent= pqRecv= retx= spurious=`（5 秒一行）、每 10 秒 `§Q-ACCT dgram: queued-only= acked= lost= spurious=`＋`§Q-ACCT lost seqs:`＋`§Q-ACCT queued-never-acked seqs:`（picoquic datagram_acked／lost／spurious 回呼逐序號記帳）。判讀：client 的 skip 序號若出現在 host 的 queued-never-acked＝資料報排入 picoquic 後沒被送出；出現在 lost＝真的網路遺失；host 標 acked＝client 內部丟掉。queued-only 少量（1～2）是統計當下仍在途 |
+| `[VIPLE-MPQUIC] §Q-LOSS-RXCHECK: subflow N … send loss=X% but downstream healthy (rx …, base …) — not demoting`、`§Q-LOSS-DEMOTE: subflow N … loss=X% sustained …`；`§K.10 … path[i] … loss= sent= lost= timerLost= spur= ackOnly=` | `QuicTransport.c`、`QuicLossPolicy.h`、`QuicAckOnlyWatch.h`（common-c，Q／A 兩份相同） | client **送出**封包的丟包率（§Q-LOSS-ACKONLY，2026-12-20 改算法）。`sent`／`lost` 是 picoquic 的原始累積值，含純 ACK 封包；對方不會為純 ACK 封包回 ACK，計時到期就被記成 `lost`，多半不會再算進 `spur`，所以**沒丟包的連線 `lost` 也會有 `sent` 的四到七成，不可以直接拿來當丟包率**。`ackOnly`＝這種不知道結果的封包數（兩條以上路徑時，探測逾時整批移走的純 ACK 之後會算進 `spur`，不算在這裡）；`loss=` 與上面兩行的百分比是 `(lost − spur − ackOnly) / (sent − ackOnly)`，累積 20 個（顯示）／50 個（降級判斷）才更新。路徑連續兩次以上探測沒回應時，純 ACK 封包照樣算遺失。**沒有 `ackOnly=` 欄位的舊 log，百分比含純 ACK 封包，沒丟包也可能印幾十趴**；有這個欄位的 log 還印出幾十趴，才要當成真的丟包查。 |
 | `[VIPLE-MPQUIC] jitter resync …`、`recovered alt-peer subflow …`、`ICMP probe … no reply (treated as reachable)`；`[VIPLE-VR-LINK] … pausing this link's receive side for 2000 ms` | `QuicTransport.c`、`VrMultiLink.c`（common-c，Q／A 兩份相同） | 2.0.12 依雲端審查（PR #4）修正。`jitter resync flow=F expected=E got=G idle=Nms`：中斷太久、序號前進超過半圈（int16 diff 變負）時重新對齊，以前恢復後的封包會全被當遲到丟掉。`recovered alt-peer subflow`：只能走 alt peer（Tailscale／WAN 位址）的網卡，路徑被刪後依原 peer 重建。Linux／Android 的 ICMP 探測改成真的送 echo；收不到回應仍當可達（Windows host 預設不回 echo），只有 kernel 回報到不了才 `FAILED`。多連線某條 socket 收到非暫時性錯誤時改成暫停 2 秒再試（以前整場停收）|
 | `[VIPLE-MPQUIC] §Q-PROBE-TCP: ICMP failed, TCP probe OK/FAILED`、`§Q-ENET-RECONNECT: lossStats thread restarted`；`§K.17 grace: … giving up (timeout\|budget)` | `QuicTransport.c`、`ControlStream.c`、`RtpVideoQueue.c`（common-c，Q／A 兩份相同） | 2.0.16。可達性探測 ICMP 失敗時改用 TCP 連 host 的 RTSP 埠再確認（Windows host 預設不回 ping：以前 Phase B 拒掉能通的第二路徑、failover 後 REGAIN 存活章永遠蓋不到）。§Q-LOSS-DEMOTE 的 loss 改扣掉 picoquic 的假丟包（spurious）並累積 50 個送出封包才判一次：以前 LAN 上每場第 36 秒誤判 40～71% 丟包、把影像踢到 Tailscale。ENet 重連成功後重開 lossStats 執行緒（以前整場沒有 FEC 狀態與定期 ping）。§K.17 延後的下一幀封包最多等 10 ms（`timeout`），以前要等 host 再送下一個封包 |
 | `[VIPLE-MPQUIC] §Q-CTRL-FRAMING …`、`§Q-SOCK-NONBLOCK …`、`§Q-VIDEOPATH-ID …`、`§Q-SINGLE-SURVIVOR …`、`§Q-GRACE-CAP …` | **host** `quic_server.cpp` | 2.0.18 依雲端審查 PR #6。`CTRL-FRAMING: unknown stream #0 marker`＝stream #0 出現不認得的標記（stream #0 現在依 I／P 各 1 byte、U＋FEC 狀態 22 bytes 切訊息，以前合併送達時只處理第一則）。`SOCK-NONBLOCK: sendto would block — dropped N`＝送出緩衝滿（多半某張網卡卡住）丟包，IO 迴圈不再被卡住。`VIDEOPATH-ID: video path id=… index a -> b\|gone`＝picoquic 刪路徑壓縮陣列後重新換算影像路徑。`SINGLE-SURVIVOR`＝載影像的路徑被刪、改在唯一剩下的路徑上繼續（發 light IDR，不算全斷）。`GRACE-CAP: … not re-arming`＝換路振盪時 grace 已連續 20 s，不再重設（§Q-STALE 才會恢復）。failover 期間 reinject 的 IDR 改走 cnx-level queue（`§Q-REINJECT … [cnx-fallback]` 不再出現 path≥0） |
@@ -564,7 +565,7 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
 全速串流時網路不穩就要求 host 中途改半速（每兩張送一張、頭盔每張顯示兩格），穩了再試著升回。設定「幀率＝自動」（`vrrateauto`，預設開；`--vr-rate-auto`）。
 
 - client：`automatic frame rate on: 120 Hz, drops to 60 Hz ...`（開場）；`request div=<1|2> seq=<n> (<原因>): short repeats last 15 s=<格> (headset <格>), last 5 s=<格> stalls=<次> lateHost=<格> (15 s, not counted); next try after <秒> s`；
-  `host applied|refused div=<n> (seq=<n>): stream <full rate|half rate, …>`（2.1.48 起半速那一段照實寫三種：`half rate, each frame shown twice`＝每張顯示兩格、沒有補幀；`half rate, each frame shown twice (no frame synthesis: one stream per eye)`＝一幀兩張影像的場次（雙顯卡），照 §VR-SYNTH-AUTO 的規則不補幀；`half rate, the frame in between is synthesized`＝開了補幀或自動補幀，中間那一格是補出來的。2.1.47 以前一律印第一種）；host 不回時 `automatic frame rate is off for this session`。
+  `host applied|refused div=<n> (seq=<n>): stream <full rate|half rate, …>`（半速那一段照實寫：`half rate, each frame shown twice`＝每張顯示兩格、沒有補幀；`half rate, each frame shown twice - no frame synthesis: <原因>`＝開了補幀、但一卡一眼（雙顯卡）的場次這時補不了（原因同 `[VIPLE-VR-SYNTH] unavailable`；2026-12-20 以前雙顯卡一律不補，印 `(no frame synthesis: one stream per eye)`）；`half rate, the frame in between is synthesized`＝開了補幀或自動補幀，中間那一格是補出來的。2.1.47 以前一律印第一種）；host 不回時 `automatic frame rate is off for this session`。
   `[VIPLE-VR-MTP10]` 尾端 `| rate div=<1|2> short15s=<格> downs= ups= probeFails= outageSkips= lateNet= lateHeadset= lateHost= fnBreaks=a/b`（outageSkips＝最近有中斷而沒判斷降速的次數；
   fnBreaks＝幀號不連號的組數／全部組數，累計）。
 - 判斷（`streaming/xr/xrrateauto.h`）：只算預期外、連續不超過 6 格的重複（更長的是斷流，半速救不了）。5 秒一個視窗；
@@ -1061,6 +1062,12 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
   - `[VIPLE-VR-CAP] overload <on|off> gen=<n> latePermille=<‰> fps=<n> budgetMs=<n> waitMaxMs=<ms> why=<late-frames|recovered|no-frame-source|new-generation|capture-exit>`（§VR-FENCE-LATE，只有 `vr_capture_late = enabled` 會出現）：過載旗標變化各一行。`on`＝連續看滿 1 s 的影像後（generation 剛開、或視窗空了——整整 1 s 沒有影像——之後都要重新看滿），最近 1 s「晚到＋放棄」≥ 被取用張數的 30%（而且至少 3 張）；`off`＝降到 5% 以下持續 2 s（`recovered`），或 frame source 沒了、換 generation（新的還沒開起來也算）、離開擷取迴圈。`latePermille`／`fps`＝最近 1 s 晚到＋放棄的千分比與推給編碼器的張數（視窗實際涵蓋 0.9～1.0 s，`fps` 會比真正的每秒張數少最多約一成；要精確的張數看 10 s 行的 `copied`）；`waitMaxMs`＝最近 1 s 單張等 fence 最久多久。**旗標設著的期間**（預設的 `vr_capture_overload = late`；`cadence` 見下面），server 不把 LATCH 樣本餵給頻率鎖（見下方 `[VIPLE-VR-LATCH] 10s` 的 `overloadHeld`），§VR-PREDICT 也不取樣（那段時間沒有 `[VIPLE-VR-PREDICT] 10s` 行、也不會更新下一場的起始值）。**已知的限制**：「晚到」的定義是第一段等待逾時（120 Hz 是 5 ms）。一幀的 GPU 時間穩定落在第一段等待與一個顯示週期之間、仍然跑滿更新率的遊戲，每一張都算晚到，旗標會在開場約 1 s 後設起來、整場不清——LATCH 與 §VR-PREDICT 整場不追蹤（那種遊戲的樣本其實可用；LATCH 那時只照已經學到的時鐘差走）。看得出來的樣子：`late` 佔 `copied` 的五成以上、`overPeriod` 接近 0、`copied` 仍然跟著更新率（120 Hz 是每 10 秒約 1200）、`overload=1`。2026-10-10 量到了（解析度倍率 300%：每秒 120 幀、每 10 秒 1200 張裡 600～1010 張算晚到、`overPeriod` 0～1、`overload=1`）。**§VR-CADENCE（2026-10-10）**：這個旗標本身的定義沒有改；`vr_capture_overload = cadence` 收窄了 LATCH 的條件（預設仍是 `late`，也就是上面說的行為）——LATCH 只在合成器的 Present 鎖不住虛擬 vsync（`cadence=slip`）或放棄的影像 ≥ 30%（`abandonOvl=1`）時不追；§VR-PREDICT 仍看這個旗標，另外加上 `slip`（它要的是絕對延遲穩定，每一張都晚的時候送出時刻是差一格的雙峰）。三個詞不要混：`overload`＝晚到（這個旗標，下文稱 late 旗標）；`cadence=slip`＝Present 鎖不住虛擬 vsync（看 driver 回報的「每次 Present 跨了幾個虛擬 vsync 格」）；`cadence=unsure`／`unknown`＝說不準，一律照 late 旗標。門檻還沒有逐幀的實測，`cadence` 要等影子欄位（10 s 行的 `cadHold`、`[VIPLE-VR-DRV] timing 10s` 的 `slips` 等）確認之後才開（`docs/TODO.md`、`steam_frame_client.md`「已知的限制」）。
   - `[VIPLE-VR-CAP] cadence <unknown|locked|slip|unsure> gen=<n> why=<none|marginal|heavy|recovering|recent|fraction|suspect|proving|no-report|no-frame-source|new-generation|capture-exit> div=<d> slips10=<n> applied=<0|1>[ skipped=<n>]`（§VR-CADENCE，只有 `vr_capture_late = enabled` 會出現）：擷取端用的 Present 節拍狀態變化各一行。狀態：`locked`＝確定鎖得住（每 `div` 格一次 Present，而且已經連續觀察滿 10 s）；`slip`＝確定鎖不住；`unsure`＝有紀錄但下不了結論；`unknown`＝沒有報告。`why`：`slip` 的原因是 `marginal`（10 s 內有 4 個不屬於卡頓的滑動；之後 12 s 沒有才清。很快就結束的短過載也是這一種——120 Hz 下湊不滿 24 個滑動、大約不到 1.7 s 的——所以每一次都要 12 s 才清，不是 3 s）、`heavy`（3 s 內的滑動達格數的 1/15：120 Hz 24 個、90 Hz 18 個、60 Hz 12 個）、`recovering`（重度剛結束，3 s 沒有滑動就清）；`unsure` 的原因是 `recent`（最近 12 s 內有「卡頓後 3 s 內的滑動」——分不出是卡頓的餘波還是被卡頓蓋住的持續滑動）、`fraction`（穩定在更新率的整數分之一，但 driver 回報的節流值 nFramesToThrottle 解釋不了：連續 24 張都跨同樣的格數而節流值對不上；或是已經採用的節拍（`div` ≥ 2）之後累計 24 張節流值對不上——SteamVR 不再節流，而遊戲剛好還留在那個速度附近自由跑）、`suspect`（timing 紀錄裡有不可能的值，另見 `[VIPLE-VR-DRV] cadence input suspect`）、`proving`（連續觀察還不滿 10 s：連線剛開起來，或紀錄中斷超過 2 s、連續 12 筆沒有輸出目標而從頭來過之後）；`no-report`＝沒有夠新的摘要（bridge 超過 1 s 沒更新，或確定的狀態在報告中斷後沿用的 2 s 過了；這時 `div`／`slips10` 印 0）；`no-frame-source`／`new-generation`／`capture-exit`＝快照被清成預設的原因。卡頓＝一次 Present 比節拍多跨至少 2 格、而且至少多 16 ms；多跨 1 格是滑動。`div`＝目前的節拍（每幾格一次 Present；SteamVR 把遊戲固定在半速而且紀錄裡的節流值對得上時是 2）、`slips10`＝最近 10 s 的滑動數（封頂 32）。`applied`＝這個狀態有沒有拿來做決定：1＝`vr_capture_overload = cadence`，0＝只是影子（決定仍照 late 旗標）。同一秒內最多一行：來不及印的，下一次發布時狀態仍和上一行印的不同才補印（只是晚印）。行尾的 `skipped=<n>`（不是 0 才印）＝上一行之後還有幾次狀態變化完全沒有印出來——例如同一秒內 locked → unsure → slip，印出來的是 `cadence slip … skipped=1`；變了又變回上一行印的狀態時沒有東西可印，那兩次算在之後的下一行。清除的那一行（`why` 是後三種）與它之後的第一行不受限速，沒印出來的變化也不帶到下一個 generation。這一行只看得到快照發布當下的狀態：旗標沒有跟著變的時候最多比實際的變化晚 1 s（快照每秒發布一次），兩次發布之間變了又變回來的看不到。連線開起來的頭 10 s 是 `unsure why=proving`；遊戲載入的卡頓與之後 12 s 內多半是 `unsure why=recent`。
   - `[VIPLE-VR-CAP] hold latch=<0|1> predict=<0|1> gen=<n> cadence=<unknown|locked|slip|unsure> overload=<0|1> abandonOvl=<0|1> why=<update|no-frame-source|new-generation|capture-exit>[ skipped=<n>]`（§VR-CADENCE，只有 `vr_capture_overload = cadence` 會出現）：發布給 stream.cpp 的兩個決定（`latch`＝LATCH 走 hold、`predict`＝§VR-PREDICT 不取樣）變了就一行，附上當下決定它們的三個量。`late` 模式下兩者就是 `overload on／off`，不另外印。和 `cadence` 行一樣同一秒內最多一行、同樣的 `skipped`（上一行之後還有幾次變化完全沒有印出來）：決定本身是一變就發布的，被限速的只有這一行——要看每 10 秒實際擋了幾則 LATCH，看 `[VIPLE-VR-LATCH] 10s` 的 `overloadHeld`。`skipped` 常常不是 0 表示決定來回得很快（例如節拍在 `locked` 與 `unsure why=fraction` 之間換，而每一張都晚到）。怎麼來的：`cadence=slip` → 兩個都是 1；`cadence=locked` → `latch`＝`abandonOvl`、`predict`＝`overload`；`unsure`／`unknown` → 兩個都等於 `overload`。所以 `latch=1` 時 `predict` 一定是 1。跑滿更新率、每一張都晚的遊戲，節拍被判定鎖住之後是 `hold latch=0 predict=1 … cadence=locked overload=1`。`why=update` 以外的三種是快照被清成預設（`latch=0 predict=0`）。
+  - **§VR-RUNTIME-HEALTH（2026-12-20，runtime 路徑：一卡一眼、Linux 全部、Windows 的 runtime 單卡；`display_linux_vr.cpp`）**：以前這條路徑不發布擷取健康，
+    過載時照樣拿姿態落後去調追蹤的提前量。量的是每張影像「送出擷取複製 → GPU 做完」，兩眼取較慢的一眼；門檻是**比這一場最近約 2 秒的平均**晚了超過 `marginMs`
+    （不是上面的固定 5 ms：這條路徑的常態就是 5 ms 上下，穩定的延遲不算過載）。
+    - `[VIPLE-VR-CAP] runtime health: late=<on|off> fps=<n> marginMs=<2–6> over the recent average overloadMode=<late|cadence>`：每次進擷取迴圈一行。`late=off`（`vr_capture_late = disabled`）＝只記數，旗標恆為 0。這條路徑沒有 Present 節拍，`cadence` 時也照晚到的旗標。
+    - `[VIPLE-VR-CAP] runtime 10s: path=<single|pair|sbs|mono|hold|pattern> images=<n> late=<n> lost=<n> noTime=<n> waitMs avg/max=<a>/<b> baseMs=<ms> slowerEye L/R=<n>/<n> latePermille=<‰> overload=<0|1> latchHold=<0|1> predictHold=<0|1>`：每 10 秒一行（有影像才印）。`lost`＝等不到另一隻眼而退回的；`noTime`＝擷取端沒給時間、當成準時的（佔多數＝這一場等於沒有在判）；`slowerEye`＝哪一張卡拖慢的張數。**一般場次 `overload` 應該幾乎都是 0**，整場是 1 就是門檻不對。
+    - `[VIPLE-VR-CAP] overload <on|off> path=runtime/<…> latePermille=<‰> fps=<n> abandonOvl=<0|1> baseMs=<ms> waitMaxMs=<ms> why=<late-frames|recovered|no-frame-source|new-generation|capture-exit>`：旗標變化各一行。設著的期間 §VR-PREDICT 的 `[VIPLE-VR-PREDICT] runtime 10s` 行尾是 `hold=1`、提前量不動。
   - `[VIPLE-VR-CAP] gpu-priority=high|realtime (was realtime|high)[ vr_gpu_priority=realtime]`：擷取期間行程的 GPU 優先權。
     預設改成 HIGH（原本的顧慮是 REALTIME 會搶遊戲）；`vr_gpu_priority = realtime` 時不降，行尾會多那一段
     （§VR-GPU-PRIO：HIGH 和遊戲同一個排程層級，遊戲把 GPU 佔滿時每一幀晚一個遊戲幀才送出）。括號裡是擷取結束後還原的值；
@@ -1284,7 +1291,10 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
 [VIPLE-VR-SYNTH] texture setup failed|flow pass failed|combine pass failed - frame synthesis off for this session   ← §VR-SYNTH（client）：合成失敗，這個 session 改回重送
 [VIPLE-XR] 10s video … synth drawn=N shown=N[ (FAILED: off)]                          ← §VR-SYNTH：這 10 s 合成了幾張、顯示了幾次合成的那一格
 [VIPLE-VR-ENC] periphery qp delta=+N rows=R/H block=B map=WxH avgShift=S           ← §VR-FOVEA-QP（2026-11-11，host）：分塊時上半張
-                                                                                    （全視野那一塊）QP 加 N；rows＝加粗的區塊列數／總列數，avgShift＝回報給 ABR 時扣掉的平均值
+                                                                                    （全視野那一塊）QP 加 N；rows＝加粗的區塊列數／總列數，avgShift＝回報給 ABR 時扣掉的平均值。
+                                                                                    行尾有 device=<n>＝CUDA 那份編碼器（Linux 全部、Windows 的 runtime 路徑，2026-12-20 起）；
+                                                                                    一卡一眼每隻眼（每張卡）各一行，W 是整張的一半、R/H 相同
+[VIPLE-VR-ENC] periphery qp off on device=<n>: the encoder only opened without the QP map   ← warning（同上）：帶差分圖開不起來、不帶才開得起來，這一場四塊一樣細
 [VIPLE-VR-MTP10] … mismatch=N… synthGuard=N                                           ← §VR-SYNTH（2026-10-10，開著補幀才印）：這一格要顯示合成那一半，但 xrEndFrame 之前
                                                                                     又 release 了下一張的第一次發布（它的下半不是合成畫面）→ 改顯示上半的次數；穩態每 10 s 0～1
 [VIPLE-VR-ENC] probe: HEVC 10-bit supported|not supported                              ← §VR-10BIT：VR 探測（來源 display_vr）測 HEVC 10-bit 的結果
@@ -1574,7 +1584,10 @@ frame loop（XR 桌面也有）
                                                                                  一起）；combine＝補幀的合成；other＝認不得的 pass（不該出現）。
                                                                                  數字是 libplacebo 每個 pass 本來就帶的 GPU 計時，這裡只是接出來：被頭盔合成器插隊的那一次會含
                                                                                  被擋住的時間（看 min 與 avg 差多少）；結果晚幾格才查得到，個別樣本可能重複或漏掉，60 秒的平均
-                                                                                 與極值可以用
+                                                                                 與極值可以用。
+                                                                                 行尾 `eyes=2 (per draw, each eye drawn separately)`＝一卡一眼的場次（2026-12-20）：convert／unwarp／
+                                                                                 down8／combine 每隻眼各畫一趟，次數是單顯卡的兩倍、時間是一趟的；要整張的時間就乘 2，
+                                                                                 或看 `slots 5s` 的 synth gpu
 [VIPLE-VR-PASS] pass timers unavailable on this driver                        ← 開場 60 秒一筆結果都沒有（這顆驅動的佇列不支援時間戳查詢），只印一次
 
 decoder 執行緒（VR 走真 XR 才有）
@@ -2860,7 +2873,11 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - client `tiles: <tw>x<th> per tile, frame <W>x<H> -> swapchain <W>x<H> 1:1 (…); luma … chroma … crop … chroma shift … sys=… levels=…`：
   render thread 第一次用分塊那一趟（直接讀 YUV、整張 1:1）。
 - client `tiles: direct pass not used (<原因>) - plain conversion for this session, the gaze tile keeps a hard edge`：那一趟不適用或失敗，
-  整場改用一般的轉換（畫面仍然正確，只是注視點那塊沒有邊緣漸層）。
+  整場改用一般的轉換（畫面仍然正確，只是注視點那塊沒有邊緣漸層）。一卡一眼的場次（§VR-DUAL-TILES-YUV，2026-12-20）也適用：一隻眼
+  失敗就兩隻眼都改；多一種原因 `an eye picture is smaller than its tiles`。
+- client `[VIPLE-VR-DUAL] foveation tiles: each eye <w>x<h> (…), drawn side by side into <W>x<H>; render <rw>x<rh> (direct YUV pass, one per eye|plain conversion)`：
+  一卡一眼＋分塊第一次畫時印一行。`direct YUV pass, one per eye`＝和單顯卡同一支 shader、每隻眼一趟，注視點那塊有漸層與銳化；
+  `plain conversion`＝直接讀 YUV 用不了（前面會有 `tiles: direct pass not used`），沒有漸層與銳化。2026-12-20 以前一卡一眼一律是後者、沒有行尾這一段。
 - client `tiles: sampling positions come from vertex attributes (interpolated from the four corners)`：分塊那一趟的取樣座標
   由 CPU 算四個角、交給頂點屬性內插（2026-11-14）。每場第一次成功時印一次。
 - client `tiles: vertex-attribute sampling positions not used (<原因>) - computing them per pixel as before`（warn）：頂點屬性
@@ -3979,7 +3996,7 @@ client：
 ### §VR-HUD（頭盔串流狀態面板）
 
 - #### `[VIPLE-VR-HUD]` —— 頭盔的「串流狀態」面板（§VR-HUD，2026-12-17，client）
-- 每 10 秒一行，內容和面板相同：`[VIPLE-VR-HUD] video=<編碼> fps=<實際>/<設定> half=0|1 synth=0|1 | eye=WxH[(x2 tiles)] render=WxH(measured|suggested) | fovea=off|on|not-active [reason=<VIPLE_VR_FOVEA_*>] | gpu=one|two|changed-to-one setting=auto|on|off [reason=<代碼>] [split=<%>] [EYES-DIFFER] | recv=<Mbps> target=<Mbps> Mbps latency=<ms> ms link=hotspot[-6GHz]|wifi|wired|tailscale-direct|tailscale-relay|vpn|? dropped10s=<張> decoderStalls=<次> | panel=shown|hidden|none mode=auto|on|off`。`?`＝不知道（舊主機沒有送、或還沒量到）。fps 的實際值是頭盔每秒真正換上的新影像。reason：gpu=one 時是 VIPLE_VR_DUAL_UNAVAIL_*，gpu=changed-to-one 時是 NOTICE 6 的 reason。panel=none＝沒有 XR（--vr-emulate）。
+- 每 10 秒一行，內容和面板相同：`[VIPLE-VR-HUD] video=<編碼> fps=<實際>/<設定> half=0|1 synth=0|1[(paused: headset load)] | eye=WxH[(x2 tiles)] render=WxH(measured|suggested) | fovea=off|on|not-active [reason=<VIPLE_VR_FOVEA_*>] | gpu=one|two|changed-to-one setting=auto|on|off [reason=<代碼>] [split=<%>] [EYES-DIFFER] | recv=<Mbps> target=<Mbps> Mbps latency=<ms> ms link=hotspot[-6GHz]|wifi|wired|tailscale-direct|tailscale-relay|vpn|? dropped10s=<張> decoderStalls=<次> | panel=shown|hidden|none mode=auto|on|off`。`?`＝不知道（舊主機沒有送、或還沒量到）。fps 的實際值是頭盔每秒真正換上的新影像。reason：gpu=one 時是 VIPLE_VR_DUAL_UNAVAIL_*，gpu=changed-to-one 時是 NOTICE 6 的 reason。panel=none＝沒有 XR（--vr-emulate）。
 - 有狀態改變時立刻多一行：`[VIPLE-VR-HUD] changed (video, graphics cards): …`（後面同上；列名為 video／resolution／foveation／graphics cards／connection）。連線種類要連續 3 秒不同、渲染解析度要差超過一成並連續 5 秒才算。
 - `[VIPLE-VR-HUD] hotkey (menu+stick click, L|R hand)`、`[VIPLE-VR-HUD] panel pinned|hidden by controller|keyboard|gamepad (this session only)`：按鍵開關面板。
 - `[VIPLE-VR-HUD] shot: <路徑> (WxH, panel shown|not shown in the headset right now) ok|FAILED`、`shot: no panel picture yet`：dev 的 .shot 另存的左眼＋面板合成圖。
@@ -4024,7 +4041,13 @@ client：
 - host `[VIPLE-FRUC-SRV-TX] 10s: frames= overlapped= overlap_ms= after_encode= after_encode_ms=`（§FLAT-MV-OVERLAP）：平面向量在 NVENC 硬體編碼期間先取好的張數與平均耗時；after_encode＝仍在編碼完成後才取（AVCodec、或該張對不上）的張數，after_encode_ms＝它們平均加在送出前的時間。Windows 的 `server 10s` 行多 `wait_ms=`，Linux 多 `rb_wait= rb_wait_ms= rb_late=`（§FRUC-SRV-READBACK）；Linux 等不到讀回時印 `GPU vectors not ready within X ms after encode; this frame carries a reset marker (counted as over budget)`。
 - host `[VIPLE-FRUC-SRV] capture source slower than target for N s: …`（§FRUC-SRV-AUTO-SPLIT）：連續兩張新畫面的間隔超過預算 1.25 倍，只記錄、不算進自動停用；`server vector work over budget` 只代表向量成本超過預算 40%。平均成本超過整幀預算（load > 100%）連續 3 秒就停用（§FRUC-SRV-SEVERE，2.1.29 起），其餘超標仍要連續 15 秒。`server auto-disabled: … reason=cost, streak=N); … retry in 60|180|300 s`（§FRUC-SRV-STREAK，舊版是 60／120／240），穩定 60 秒才歸零；Linux VR 是 `[VIPLE-VR-FRUC-SRV] stable for 15 s since the last retry or slow frame; cooldown back to 60 s`。`server frame rate changed A -> B fps: vector budget X -> Y ms, measuring again`（§FRUC-SRV-FPS）。
 - client `[VIPLE-VR-LATCH-HZ] latch delay <ms> ms at <Hz> Hz (setting <ms> ms is the 120 Hz value; was <ms> ms)`（§VR-LATCH-HZ）：顯示更新率穩定或中途換了時各一行；設定值是 120 Hz 時的值，更新率高於 120 Hz 超過 3% 時照週期等比縮短（144 Hz：3.0→2.5 ms），「延後＋等待 ≤ 6 ms」照同一規則換算；120 Hz 以下照原值。
-- client `[VIPLE-VR-SYNTH] eye centre (fovea off): L=(cx,cy) R=(cx,cy) from each eye's fov (…)`（§VR-SYNTH-EYE-CENTRE）：注視點關時補幀換算頭部轉動用的每眼正前方（原本固定 0.5），值變了才印；雙路場次尾巴註明目前不補幀。
+- client `[VIPLE-VR-SYNTH] eye centre (fovea off): L=(cx,cy) R=(cx,cy) from each eye's fov (…)`（§VR-SYNTH-EYE-CENTRE）：注視點關時補幀換算頭部轉動用的每眼正前方（原本固定 0.5），值變了才印；尾巴的 `dual=0|1`＝是不是一卡一眼的場次（兩種補幀都讀這一組）。
+- client `[VIPLE-VR-SYNTH] dual: one pass per eye, shared motion field (tiles=0|1, WxH per eye)`（§VR-SYNTH-DUAL，2026-12-20）：一卡一眼的場次第一次補幀時一行。每隻眼一張影像、各畫一半，位移場兩眼共用一次算完。`tiles=1`＝分塊注視點的排法（§VR-SYNTH-DUAL-TILES）：縮圖與合成每隻眼一趟，直接讀自己的 YUV。
+- client `[VIPLE-VR-SYNTH] unavailable in this session: <原因> (dual=0|1)`、`available again`（§VR-SYNTH-DUAL）：這一場現在不能補幀，原因變了才印。`no dispatch`／`a synthesis pass failed earlier`／`the direct YUV pass for the foveation tiles failed earlier`＝建立或畫失敗過；`host vectors only was selected, …`＝`--vr-synth-mode server` 而一卡一眼的場次主機不送向量（不會自己改用頭盔估的）。
+- client `[VIPLE-VR-SYNTH] manual: frame synthesis off: <原因>|on (dual=1)`（§VR-SYNTH-DUAL）：開場就選「半速並補幀」的一卡一眼場次補不了時，影像的配置換回一倍高（不留兩倍高空跑）；原因消失、離上次關掉滿 5 秒再開。單顯卡不印。
+- client `[VIPLE-VR-SYNTH] auto: frame synthesis on|off - … (stream div=, dual=; on N / off M this session)`：自動半速的場次開關補幀時一行。關掉的說法有兩種：`the stream is back at full rate`＝升回全速；`the stream stays at half rate`＝還在半速、但一卡一眼的場次這時補不了（原因看 `unavailable` 或 `load guard` 那一行）。
+- client `[VIPLE-VR-SYNTH] slots 5s: due= filled= missed pending= skipped= vectors= other= reuse= | synth gpu n= p50= p95= period= | dual= rightMissing=`（§VR-SYNTH-SLOTS，2026-12-20）：補幀的配置開著時每 5 秒一行（更新率階梯的場次看 `[VIPLE-VR-MODE]` 的 bareBy，不印這行）。due＝應該補的格數（同一張影像第二次被顯示的那一格，每張最多一格；斷流多停的不算）、filled＝真的顯示了補出來的影像、missed 五個＝沒補成的原因（pending 還沒做完、skipped 下一張已經在等、vectors 主機向量沒到、reuse 要用的 swapchain 影像剛送出去、other 其餘：兩張不連號、轉頭太多、剛切換的第一張），加起來＝due−filled。synth gpu＝真的那一張做完到補出來的那一張做完，0.1 ms 一級、超過 25.5 ms 算在最後一級。rightMissing＝帶著右眼的影像、右眼的 mapping 中途不在而沒補的張數（正常是 0）。行尾 `load=ok|late|slow`＝這個視窗的負載判斷（見下一條）。
+- client `[VIPLE-VR-SYNTH] load guard: off|would turn off (late|slow: late=N/M slots, synth gpu typ= p95=, period=, retry in N s, dual=)`、`load guard: on - trying again after N s (trips=N)`（§VR-SYNTH-LOADGUARD，2026-12-20）：補幀的運算頭盔負擔不起時暫時關掉補幀，半速照舊。late＝該補的格有一成以上（至少 10 格）沒趕上，而且那一批的中位數在半個顯示週期以上，最近 3 個視窗有 2 個就關；slow＝那一批的 p95 超過一個顯示週期、而且有 3% 以上（至少 5 格）沒趕上，一個視窗就關。沒趕上＝pending；skipped 只有在 p95 超過一個顯示週期時才算，否則是網路把影像擠在一起。格子都補成時，時間略超過週期不會關。60 秒後再試，又撐不過 60 秒就加倍，上限 600 秒。只有一卡一眼的場次真的關（`off`）；其他沒有更新率階梯的場次只印 `would turn off`，行為不變。
 - client `[VIPLE-SHELL-VIS] UI panel <visible - UI redraw resumes|not visible - UI redraw paused> (why=…, state=…, focused=…, offAxis=…, panelHalf=…, viewHalf=…; hidden <n> times)`（§VR-SHELL-VIS）：頭盔 VR 介面看不看得到；runtime 不要畫、session 不在顯示、或面板整個在視野外（多出 30° 停、20° 內恢復）持續 1 秒就停止重畫，看得到的第一格立刻恢復並補最新一張。
 - `[VIPLE-XFER] chunk …`（§XFER-CHUNK，2.1.29 起）：client→host 分段上傳。server：`chunk start`（第一段、建暫存檔）、`chunk progress`（每 64 段）、`chunk done`（核對長度、改名成功；段數、秒數、MB/s）、`chunk cleanup reason=`（取消／失敗／閒置／串流結束時刪暫存檔）、`chunk idle_timeout`（兩段之間超過 120 秒）、`chunk_finish EXIT`、`chunk EXIT <狀態>`。client：`chunked upload started/retry/resync/finished`。
 - `[VIPLE-AUTH]`（§WEB-PW-SCRYPT，2.1.29 起）：Web UI 密碼雜湊。舊格式就地升級成 scrypt（成功、跳過或失敗的原因）、每個行程第一次 scrypt 驗證的耗時、存的密碼格式認不得、產生新雜湊失敗。不印密碼、雜湊或鹽。登入失敗次數與封鎖仍在 `[VIPLE-WEBAUTH]`。
@@ -4036,7 +4059,7 @@ client：
 - host `[VIPLE-XFER] leftover sweep removed=N bytes=B kept=K failed=F`（§XFER-LEFTOVER，2.1.37 起）：分段上傳開始時清掉收檔資料夾裡自己留下、超過 24 小時的暫存檔；有刪除或刪不掉才印，不印檔名。
 - host `[VIPLE-XFER] make_token: no secure random bytes available, transfer not queued`（Error，2.1.37 起）：取不到密碼學亂數，這次傳輸不排入。
 - Linux host `[VIPLE-FRUC-SRV] Linux Vulkan compute ready: <GPU> … pick=first-of-type|capture-drm-node|encoder-drm-node same_type=N drm=<primary>/<render> capture_hint= encoder_hint= hint_on_lower_type= hint_unmatched=`（2.1.37 起）：平面串流的運算裝置選了哪張、依據是什麼（`same_type`＝類型並列最高的裝置數；提示是 DRM 節點的 major:minor）。
-- Linux host `[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU (candidate A -> B)`（2.1.37 起）：這一場的擷取或編碼器在另一張卡，運算裝置跟著換過去。2.1.47 起（§FLAT-MV-SESSION）改成每個場次建立前都判斷，文字是 `… moves to the <依據> GPU for this session (candidate A -> B) capture_hint= encoder_hint=`；2.1.46 以前行程內只對齊一次，那時的 `Vulkan compute device kept at first session: …` 與 `… flat server assist is off until restart` 兩行已經拿掉。同一場中途（沒有換擷取來源）出現這一行，表示提示被另一個 client 的編碼器探測改寫。
+- Linux host `[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU (candidate A -> B)`（2.1.37 起）：這一場的擷取或編碼器在另一張卡，運算裝置跟著換過去。2.1.47 起（§FLAT-MV-SESSION）改成每個場次建立前都判斷，文字是 `… moves to the <依據> GPU for this session (candidate A -> B) capture_hint= encoder_hint=`；2.1.46 以前行程內只對齊一次，那時的 `Vulkan compute device kept at first session: …` 與 `… flat server assist is off until restart` 兩行已經拿掉。同一場中途（沒有換擷取來源）出現這一行，在 2.1.53 以前表示提示被另一個 client 的編碼器探測改寫；之後（§FLAT-MV-HINT-SESSION）`capture_hint`／`encoder_hint` 取自這一場的編碼裝置自己，不會再發生，看到就是擷取或編碼裝置真的換了卡。
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
@@ -4050,6 +4073,7 @@ client：
 - client `[VIPLE-RESUME] host has no running app (status N) but the cached state said app M was running - retrying as /launch`（Warning）（§RESUME-STALE，LD-020，2.1.35 起）：送了 `/resume` 但主機已經沒有 app 在跑（快取過期），自動改送 `/launch` 一次。
 - client `[VIPLE-RESUME] host has no running app (status N, via relay) but the cached state said app M was running - retrying as /launch`（Warning）（§RESUME-STALE，LD-020）：同上，經 relay 送的 `/resume`；改送的 `/launch` 不先送 `/cancel`，下一行是 `[VIPLE-NAT] Pre-launch /cancel skipped (host just reported no running app)`。
 - Android `[VIPLE-RESUME] host has no running app (status N[, via relay]) but its serverinfo just reported app M running - retrying as /launch`（Warning）（§RESUME-STALE，LD-020）：Android 是當場問 serverinfo 才選動詞，問完到送出 `/resume` 之間 host 的 app 結束了（例如上一場的 `/cancel` 這時才到），自動改送 `/launch` 一次。
+- Android `[VIPLE-APPTAP] …`（§APP-TAP，2026-12-20；`AppView.java`、`ServerHelper.java`、`Game.java`）：查「串流剛結束時 app 清單點擊沒有反應」。`app list resumed running=N`＝清單回到前景；之後 3 秒內印 `window focus=0|1 +Nms` 與每次觸控的 `down|up|cancel +Nms focus= handled= running=`；`running app A -> B`＝輪詢問到的執行中 app 變了（清單會重畫，Android 的清單在重畫完成前會丟掉還沒送出的點擊）；`item click appId= running= sinceResume= action=menu|start`＝清單認成點擊，`menu` 只開選單、不開場次。`touch went to the closing stream window, not to the app list`＝觸控落在正在關閉的串流視窗。判讀：清單視窗沒有 `down`＝觸控沒送到；有 `down`／`up` 沒有 `item click`＝清單丟掉；`action=menu`＝主機還回報有 app 在跑；`action=start` 之後依序應有 `[VIPLE-VR-LAUNCH] … decision=`、`opening the stream activity appId=`、`stream activity created`，停在哪一行就是斷在哪裡；`not starting: host is offline …`／`stream activity closed: no app id …`＝提早返回的原因。
 - client `… request failed with error: <QNetworkReply 列舉> [VIPLE-HTTP] httpStatus: N encrypted: true|false detail: <Qt 說明>`（§HTTP-ERRSTR，LD-020，2.1.35 起）：HTTP 請求失敗行補上狀態碼與是否已建立加密連線；`detail` 只有本來就會印網址的請求（/launch、/resume 等）才有。
 - Android `[VIPLE-OVERLAY] modifier resync: dropping stale modifierFlags=0x… (key=… down=… meta=0x…)`、`metaState lacks the modifier being pressed …`（§MOD-RESYNC，2.1.35 起）：自己記的修飾鍵狀態與系統回報的不一致（放開事件被系統攔走）時清掉殘留；裝置回報的 metaState 不可信時停用這個校正。
 - host `[VIPLE-ABR] linux: IDR f=N keeps the session's first parameter sets (K NAL differed only in HRD bitrate)`（§SF-PARAMSETS-HRD，2.1.34 起）：Linux 的 FFmpeg `*_nvenc` 改碼率後，IDR 的 VPS／SPS 只差 HRD 的碼率與緩衝大小，送出前換回場次第一份，讓 client 看到的參數集整場相同。每次改碼率後的第一張 IDR 印一次；profile／tier／level 變了就不換也不印。
@@ -4090,7 +4114,7 @@ client：
 - `sleptMs` 大於 1000＝這段期間主機真的睡了，/launch 花的時間大半是睡眠，不是探測慢（`[VIPLE-PROBE-CACHE-2D] … ms=` 把睡眠也算進去）。
 - 同一情況的旁證：`[VIPLE-DD] Windows is refusing display configuration changes right now (validate rc=…)`（Warning，每次套用只印第一次）＝系統正在睡眠或醒來、或桌面不能存取，顯示設定會自動重試。
 
-#### `[VIPLE-PROBE-CACHE-2D]` —— 平面串流沿用編碼器探測結果（host，§PROBE-CACHE-2D；Windows 2026-12-14 起，Linux 的 KMS 擷取 2.1.47 起）
+#### `[VIPLE-PROBE-CACHE-2D]` —— 平面串流沿用編碼器探測結果（host，§PROBE-CACHE-2D；Windows 2026-12-14 起，Linux 的 KMS 擷取 2.1.47 起，Linux 的其他擷取後端 2.1.53 之後）
 
 每次 /launch 需要重新列舉編碼器時印一行（`Sunshine/src/video.cpp`），說明這次是沿用快取還是完整探測。
 ```
@@ -4107,27 +4131,49 @@ client：
 - `hit`：沿用上次的探測結果，只對要用的那個格式複驗編一張；`ms` 是這次花的時間，`fullProbeMs` 是當初完整探測的時間，行尾另有省下的毫秒數（`savedMs=`）。
   命中的那一場不會有其他格式的探測錯誤行（例如不能編 AV1 的卡不再每場留 av1_nvenc 的 Error）。
 - `miss (not cached)`：還沒有存過。其他原因的 `miss` 會同時清掉快取（`cleared`）；帶 `revalidate=` 的那一種是複驗編碼失敗，接著完整探測。
+- Linux 每個擷取來源（身分＋HDR）各留一筆，最多 4 筆；Windows 只留一筆。`miss (not cached for this capture source) revalidate=…`（只有 Linux）：
+  有別的來源的結果、沒有這一種的，完整探測後補存一筆，原本的留著、不會出現 `cleared`。所以 KMS 與虛擬螢幕輪流用時，各自第一次完整探測，之後都是 `hit`。
 - `full probe … stored=1`：完整探測完、存進快取。`adapter=` 是當鍵用的卡身分，卡或驅動一變字串就不同、舊結果失效。
-- `stored=0 (display did not report its adapter)`：這個擷取後端說不出卡的身分，不快取。Linux 2.1.46 以前所有後端都是這樣；2.1.47 起只有 KMS 擷取回報，
-  Wayland、X11、portal、NvFBC 與「探測接上還沒關的 KWin 虛擬螢幕」仍是這一行（虛擬螢幕在斷線後幾秒才關，快速重連會遇到；結果不會錯，只是那一場沒省到、下一場再重新存）。
+- `stored=0 (display did not report its adapter)`：這個擷取後端說不出卡的身分，不快取。Linux 2.1.46 以前所有後端都是這樣；2.1.47～2.1.53 只有 KMS 擷取回報，
+  之後各後端都回報，只有 sysfs 讀不出欄位時才會出現（前面會有 `linux adapter identity unavailable`）；Linux 上這時不會清掉其他來源存的結果。
 - Linux 的身分字串（`Sunshine/src/platform/linux/probe_identity.h`，只讀 sysfs）：`kms|mem=<編碼裝置型別>|cap=<擷取卡 PCI 位址>|<位址>,<廠商:型號/子系統>,<修訂版>,<驅動>,<版本>;…`，
   每張顯示卡一段。版本取核心驅動模組的版本；沒有版本檔的驅動改記 `k:<核心版本>`。NVIDIA 的卡這一欄應該是驅動版本而不是 `k:…`。
-  NVENC 固定開第 0 個 CUDA 裝置、與擷取卡無關，所以整組顯示卡都在鍵裡；只用 PCI 位址，card 節點重新編號不會失效。
+  整組顯示卡都在鍵裡；只用 PCI 位址，card 節點重新編號不會失效。
+- 說不出畫面在哪張卡的後端（2.1.53 之後）：`pipewire|wlr|x11|nvfbc` 開頭、`cap=-|via=dmabuf|mem|cuda`，後面同樣是每張顯示卡一段。
+  `pipewire` 是 portal 與 KWin 虛擬螢幕（斷線後幾秒內還在，快速重連的探測會接上它）；`via` 是編碼裝置怎麼拿到畫面，走哪條路會換另一種編碼裝置。
 - `linux adapter identity unavailable (<原因>)`（info）：sysfs 讀不出需要的欄位，這次結果不快取（行為同 2.1.46）。原因：`capture backend or encode device type missing`、
-  `capture card unknown`、`no DRM cards listed in sysfs`、`card <節點> has no stable address in its uevent`、
+  `capture card unknown`、`frame path to the encoder missing`、`no DRM cards listed in sysfs`、`card <節點> has no stable address in its uevent`、
   `no driver version for card <節點> and the kernel release is unreadable`、`capture card <節點> is not among the DRM cards in sysfs`。照括號裡的原因查。
 
 #### `[VIPLE-CAP-IMPORT]` —— Linux 擷取的畫面匯入不了編碼器那一邊（host，§CAP-IMPORT-DIAG，2.1.47 起）
 
 ```
-[VIPLE-CAP-IMPORT] dmabuf import into the CUDA|VAAPI encoder's EGL failed (failure #N, imported ok so far M): WxH fourcc=<四個字元>(0x…) modifier=0x… capture-drm=<major:minor|none> encoder-drm=<major:minor|none> same-device=yes|no|unknown[ (capture-drm=none: the capture is not KMS, e.g. PipeWire)]
+[VIPLE-CAP-IMPORT] dmabuf import into the CUDA|VAAPI encoder's EGL|the Vulkan encoder failed (failure #N, imported ok so far M): WxH fourcc=<四個字元>(0x…) modifier=0x… capture-drm=<major:minor|none> encoder-drm=<major:minor|none> same-device=yes|no|unknown[ (capture-drm=none: the capture is not KMS, e.g. PipeWire)]
 ```
-- warning；`Sunshine/src/platform/linux/cuda.cpp`、`vaapi.cpp` 的轉換。同時仍會有原本的 `Couldn't import RGB Image: …` 與 `Could not convert image`。
+- warning；`Sunshine/src/platform/linux/cuda.cpp`、`vaapi.cpp`、`vulkan_encode.cpp`（2.1.53 之後）的轉換。同時仍會有原本的 `Couldn't import RGB Image: …`（Vulkan 是 `Failed to import DMA-BUF`）與 `Could not convert image`。
 - 只在行程累計第 1、2、4、8、16… 次失敗時印（`failure #N`），所以同一個行程第二次出事時行數很少；`imported ok so far` 是累計成功張數，一直是 0 表示這種擷取從沒成功過。
 - `same-device=no`：擷取的畫面來自一張卡、編碼器的 EGL 開在另一張卡（螢幕與編碼器不同卡的雙卡主機）。`yes`：同一張卡，往格式（`fourcc`，例如 10-bit 的 AB30）或 `modifier` 查。
   `unknown`：其中一邊沒記錄節點——VAAPI 編碼端記的是 render node、KMS 記的是 card 節點，VAAPI 路徑一律是 `unknown`，要自己對照兩個數字；
-  編碼器探測建立擷取時也會清掉節點提示，那時可能是 `none`。
-- 成功與失敗的張數同時給 `[VIPLE-VDISP] fallback ended early` 用（退回期間一張都匯入不了就提早結束退回）。只涵蓋 CUDA／VAAPI 的 GL 匯入，讀回記憶體的擷取與 Vulkan 編碼沒有計數。
+  兩個節點取自這個編碼裝置自己（2.1.53 以前讀行程共用的值，別的 client 探測時可能印成 `none` 或別張卡）。
+- 成功與失敗的張數同時給 `[VIPLE-VDISP] fallback ended early` 用（退回期間一張都匯入不了就提早結束退回）。2.1.53 以前只涵蓋 CUDA／VAAPI；之後 Vulkan 編碼也算，
+  自救改成讀回記憶體時讀到的每一張算成功。其他讀回記憶體的擷取（X11、wlroots 的記憶體路徑）沒有計數。
+
+同一場自救（§CAP-HEAL，2.1.53 之後；只有 KMS 擷取，`Sunshine/src/platform/linux/capture_heal_policy.h`、`kmsgrab.cpp`）：
+
+```
+[VIPLE-CAP-IMPORT] N frames in a row could not be imported by the encoder; rebuilding the capture (step=reselect|cpu-copy, rebuild i of 2)
+[VIPLE-CAP-IMPORT] recovered: the encoder imports frames again after the capture was rebuilt
+[VIPLE-CAP-IMPORT] the capture now reads frames back through system memory (step=cpu-copy)
+[VIPLE-CAP-IMPORT] the capture side could not import the frame either; going back to the regular capture, no more rebuilds in this session
+[VIPLE-CAP-IMPORT] could not set up the system memory capture; going back to the regular capture, no more rebuilds in this session
+[VIPLE-CAP-IMPORT] still no importable frame after 2 capture rebuilds; not rebuilding the capture again
+```
+- 連續 4 張匯入失敗、中間一張也沒成功才重建。`step=reselect`：照開場的流程重選擷取來源與螢幕（虛擬螢幕的退回剛好到期時會改回虛擬螢幕）；
+  `step=cpu-copy`：擷取端把畫面讀回記憶體再交給編碼器，這一場之後都走這條，CPU 用量較高、只有 8-bit。
+- `the capture now reads frames back …` 只代表擷取端讀得到畫面；編碼器有沒有正常出畫面看後面有沒有 `Encoder failed …`。
+- 順序是 `reselect` → 至少 2 秒後 `cpu-copy`。編碼器收不下記憶體畫面時（Vulkan；CUDA 的 10-bit 或 4:4:4；VAAPI 的 4:4:4）第 2 次仍是 `reselect`，隔 21 秒。
+- 最多 2 次。距離上一次重建滿 120 秒、之後又成功匯入 60 張以上，次數才歸零；只成功一兩張不算。
+- `still no importable frame …`（Error）之後只剩原本的收尾：`Encoder failed 30 times in a row …; ending the stream`。接著看前面 `dmabuf import into …` 的 `same-device`、`fourcc`、`modifier`。
 
 #### `[VIPLE-CUDA-GPU]` —— Linux 的 CUDA 編碼器開在哪一張卡（host，§CUDA-CAPTURE-GPU，2.1.49 起）
 
@@ -4175,7 +4221,7 @@ client：
 - `GPU fence wait timed out at shutdown; …` 2.1.47 起行尾多 `(vk=<VkResult>)`。
 - `server 10s` 行的 `pipe=`（2.1.47 起改了意思）：這 10 秒的向量是什麼時候取的——`overlap`＝都在硬體編碼期間先取好、`after-encode`＝都在編碼完成後才取（Linux 的 FFmpeg 編碼一律是這個）、
   `mixed`＝兩種都有、`none`＝沒有取；和同一場 `[VIPLE-FRUC-SRV-TX]` 的 `overlapped／after_encode` 一致。新增的 `gpu_pending=` 是「取的時候 GPU 工作已經送出」的張數，
-  也就是 2.1.46 以前 `pipe=overlap` 實際代表的意思（而且那時只看最後一張）；舊值 `sync` 不再出現。舊 log 與 `docs/specs/flat_fruc_server_assist.md` 裡的 `pipe=` 是舊語意。
+  也就是 2.1.46 以前 `pipe=overlap` 實際代表的意思（而且那時只看最後一張）；舊值 `sync` 不再出現。舊 log 裡的 `pipe=` 是舊語意；`docs/specs/flat_fruc_server_assist.md` §6.8 的舊量測已標註，並有新舊對照表。
 
 #### `[VIPLE-CODEC]` —— 指定的影像編碼被換掉（client，§CODEC-LOG，2.1.47 起）
 

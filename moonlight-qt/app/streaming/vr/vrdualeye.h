@@ -16,6 +16,7 @@
 #include <VipleVr.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -171,10 +172,17 @@ inline bool eyesFormTiles(int leftW, int leftH, int rightW, int rightH, int tile
     return tileW > 0 && tileH > 0 && leftW == tileW && leftH == 2 * tileH && rightW == leftW && rightH == leftH;
 }
 
-// 分塊的影像怎麼畫：Direct＝直接讀 YUV 那一趟（只讀得到一張影像，一卡一眼時用不了）、Halves＝兩眼各畫一半（一般轉換）、
-// Plain＝整張 1:1（直接那一趟失敗之後）
+// 一隻眼的影像（自己貼圖裡的範圍）放不放得下自己那一欄。放不下就不可以直接讀 YUV：會讀到影像外面
+constexpr bool eyeCoversTiles(float cropW, float cropH, int tileW, int tileH)
+{
+    return cropW >= static_cast<float>(tileW) && cropH >= static_cast<float>(2 * tileH);
+}
+
+// 分塊的影像怎麼畫：Direct＝直接讀 YUV、一趟畫完；DirectPerEye＝一樣直接讀 YUV，一幀兩張影像所以每隻眼一趟（§VR-DUAL-TILES-YUV）。
+// 直接那一趟失敗之後改用一般轉換（注視點那塊沒有羽化、沒有銳化）：Halves＝兩眼各畫一半、Plain＝整張 1:1
 enum class TileDraw {
     Direct,
+    DirectPerEye,
     Halves,
     Plain,
 };
@@ -182,9 +190,77 @@ enum class TileDraw {
 inline TileDraw tileDraw(bool dualFrame, bool directFailed)
 {
     if (dualFrame) {
-        return TileDraw::Halves;
+        return directFailed ? TileDraw::Halves : TileDraw::DirectPerEye;
     }
     return directFailed ? TileDraw::Plain : TileDraw::Direct;
+}
+
+// §VR-DUAL-TILES-YUV（2026-12-20）：直接讀 YUV 的那幾趟，每一趟的目標範圍與取樣座標。n＝這一幀有幾張影像：
+//   n＝1（單顯卡）：一趟畫完整個 packed（2·tw x 2·th），值和還沒有分眼的時候逐位元相同（單元測試守著）。
+//   n＝2（一卡一眼）：每隻眼一趟，只畫自己那一欄；e＝0 左、1 右。
+// shader 不分眼：它用 gl_FragCoord（packed 裡的位置）加上 crop 的原點算取樣位置。右眼自己那張貼圖從 0 開始、畫的位置卻從 tw 開始，
+// 所以把原點往左移 e·tw，同一支 shader 讀到的就是自己貼圖裡對應的那一點。
+struct TileRect {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+struct TileEyeGeom {
+    int dstX0, dstX1;    // 這一趟畫 packed 的哪幾欄
+    float cropX, cropY;  // 給 shader 的原點（已經減掉 e·tw）
+};
+constexpr TileEyeGeom tileEyeGeom(int e, int n, int tw, float cropX, float cropY)
+{
+    return {e * tw, n > 1 ? (e + 1) * tw : 2 * tw, cropX - static_cast<float>(e * tw), cropY};
+}
+
+struct TileEyePass {
+    TileRect real;     // 真幀（swapchain 的上半）
+    TileRect synth;    // 補出來的那一張（swapchain 的下半，同樣的排法）
+    float crop[4];     // vs_crop：真幀（每像素算座標的那一版）與合成用，只有 xy 有作用
+    float topCrop[4];  // 縮圖的 vs_crop：上排（兩眼的全視野）在亮度平面裡的範圍。寬一定是兩隻眼——shader 用整張縮圖的寬去除
+    float vaY[4][2];   // 頂點屬性版的四個角（左上、右上、左下、右下）：亮度
+    float vaC[4][2];   // 同上：色度
+};
+// crop＝這張影像在自己貼圖裡的範圍（x, y, 寬, 高）；ysz／csz＝亮度／色度平面的大小；rr＝色度的縮小倍數；csh＝色度取樣位置的位移
+inline TileEyePass tileEyePass(int e, int n, int tw, int th, const float crop[4], const float ysz[2], const float csz[2],
+                               const float rr[2], const float csh[2])
+{
+    const TileEyeGeom g = tileEyeGeom(e, n, tw, crop[0], crop[1]);
+    TileEyePass p = {};
+    p.real = {g.dstX0, 0, g.dstX1, 2 * th};
+    p.synth = {g.dstX0, 2 * th, g.dstX1, 4 * th};
+    p.crop[0] = g.cropX;
+    p.crop[1] = g.cropY;
+    p.crop[2] = crop[2];
+    p.crop[3] = crop[3];
+    p.topCrop[0] = g.cropX;
+    p.topCrop[1] = g.cropY;
+    p.topCrop[2] = static_cast<float>(2 * tw);
+    p.topCrop[3] = static_cast<float>(th);
+    // 四個角要和 p.real 一致：角上的位置是從這一趟的左上角起算，所以用沒有減過的原點。
+    // 亮度的原點先取整：內插到像素中心正好是每像素算的那一版的 floor(lp)＋0.5（crop 不是整數時也一樣）
+    const float rcW = static_cast<float>(g.dstX1 - g.dstX0), rcH = static_cast<float>(2 * th);
+    const float yOrg[2] = {std::floor(crop[0] + 0.5f), std::floor(crop[1] + 0.5f)};
+    for (int i = 0; i < 4; i++) {
+        const float fx = (i & 1) != 0 ? rcW : 0.0f;
+        const float fy = (i & 2) != 0 ? rcH : 0.0f;
+        p.vaY[i][0] = (yOrg[0] + fx) / ysz[0];
+        p.vaY[i][1] = (yOrg[1] + fy) / ysz[1];
+        p.vaC[i][0] = ((crop[0] + fx - csh[0]) / rr[0]) / csz[0];
+        p.vaC[i][1] = ((crop[1] + fy - csh[1]) / rr[1]) / csz[1];
+    }
+    return p;
+}
+
+// §VR-SYNTH-DUAL-TILES：補幀的縮圖（上排的 1/8）有多寬。兩隻眼各畫一半，所以一定要是偶數；單顯卡照舊
+constexpr int tilesSmallW(int n, int tw)
+{
+    const int w = 2 * tw / 8 > 16 ? 2 * tw / 8 : 16;
+    return n > 1 ? w & ~1 : w;
+}
+// 第 e 隻眼畫縮圖的哪一塊。n＝1 回全 0＝整張（pl_dispatch_params.rect 的約定，和原本沒填一樣）
+constexpr TileRect tilesSmallRect(int e, int n, int sw, int sh)
+{
+    return n > 1 ? TileRect {e * (sw / 2), 0, (e + 1) * (sw / 2), sh} : TileRect {};
 }
 
 }  // namespace VrDualEye

@@ -1007,4 +1007,100 @@ namespace xrrate {
         uint32_t m_Ons = 0, m_Offs = 0;
     };
 
+    // §VR-SYNTH-LOADGUARD（2026-12-20）：補幀的運算頭盔負擔不起時暫時關掉補幀（半速照舊），過一陣子再試。
+    // 只看量到的時間，不看顯示卡型號。給沒有更新率階梯（ModeLadder）接手的場次用——有階梯的場次由模式表自己往下走。
+    //
+    // 兩種證據（每 5 秒一個視窗，xrsynth::SlotWindow 與 xrsynth::TimeHist 給）：
+    //   Late：該補的格裡有一成以上（至少 10 格）沒趕上，而且補幀那一批的中位數在半個顯示週期以上。
+    //   Slow：補幀那一批的 p95 超過一個顯示週期（樣本至少 50 筆），而且真的有 3% 以上（至少 5 格）沒趕上。
+    //         只超過時間、格子都有補成的不算：2026-12-20 真頭盔雙顯卡每眼 2160、144 Hz，p95 6.95 ms（週期 6.94 ms）時
+    //         353 格補成 352 格，原本光看時間就關掉。
+    // 沒趕上＝「還沒做完」；「下一張已經在等」只有在補幀那一批超過一個顯示週期時才算（真的那張＋補幀才會佔掉整個串流
+    // 週期），否則是網路把兩張影像擠在一起，關補幀沒有用。
+    // 關：最近 3 個視窗有 2 個 Late，或任一個 Slow。重試：60 秒後；重試又撐不過 60 秒就加倍，上限 600 秒。
+    // frame thread 用；header-only、不依賴 OpenXR。
+    class SynthLoadGuard {
+    public:
+        static constexpr uint64_t kRetryMinUs = 60000000ull;
+        static constexpr uint64_t kRetryMaxUs = 600000000ull;
+        static constexpr uint64_t kSurviveUs = 60000000ull;  // 開著撐過這麼久，下一次重試從 kRetryMinUs 起算
+        static constexpr uint64_t kWindowUs = 5000000ull;
+        static constexpr uint32_t kLateMin = 10;
+        static constexpr uint32_t kSlowMinSamples = 50;
+        static constexpr uint32_t kSlowLateMin = 5;
+
+        struct Window {
+            uint32_t due = 0;      // 應補的格數
+            uint32_t pending = 0;  // 其中還沒做完的
+            uint32_t skipped = 0;  // 其中下一張已經在等、決定不補的
+            uint32_t samples = 0;  // 補幀那一批做了幾次
+            uint32_t typUs = 0, p95Us = 0;
+            uint32_t periodUs = 0;  // 顯示週期（場次中途可能換）
+            constexpr bool over() const { return samples >= kSlowMinSamples && p95Us > periodUs; }
+            constexpr uint32_t late() const { return pending + (over() ? skipped : 0u); }  // 算在補幀負擔上的
+        };
+        enum class Verdict : uint8_t { Ok, Late, Slow };
+
+        static constexpr Verdict judge(const Window& w)
+        {
+            return w.periodUs == 0                                                                     ? Verdict::Ok
+                   : (w.over() && w.late() >= kSlowLateMin && w.late() * 100ull >= w.due * 3ull)        ? Verdict::Slow
+                   : (w.late() >= kLateMin && w.late() * 10ull >= w.due && w.typUs * 2ull >= w.periodUs) ? Verdict::Late
+                                                                                                         : Verdict::Ok;
+        }
+        static const char* text(Verdict v) { return v == Verdict::Slow ? "slow" : v == Verdict::Late ? "late" : "ok"; }
+
+        // 補幀開著時每結算一個視窗呼叫一次。回傳 true＝從這一刻起關掉（off() 變成 true）
+        bool onWindow(const Window& w, uint64_t nowUs)
+        {
+            m_Verdict = judge(w);
+            if (m_Off) {
+                return false;  // 只記錄、沒有真的關的場次：等重試的時刻到了再重新判斷
+            }
+            m_OnUs += kWindowUs;
+            m_LateBits = ((m_LateBits << 1) | (m_Verdict == Verdict::Late ? 1u : 0u)) & 7u;
+            const uint32_t lates = (m_LateBits & 1u) + ((m_LateBits >> 1) & 1u) + ((m_LateBits >> 2) & 1u);
+            if (m_Verdict != Verdict::Slow && lates < 2) {
+                return false;
+            }
+            m_RetryUs = (m_Trips > 0 && m_OnUs < kSurviveUs) ? (std::min)(m_RetryUs * 2, kRetryMaxUs) : kRetryMinUs;
+            m_Off = true;
+            m_OffAtUs = nowUs;
+            ++m_Trips;
+            return true;
+        }
+        // 每個顯示格呼叫。回傳 true＝可以再試了（off() 變成 false）
+        bool poll(uint64_t nowUs)
+        {
+            if (!m_Off) {
+                return false;
+            }
+            if (nowUs < m_OffAtUs) {
+                m_OffAtUs = nowUs;  // 時鐘來源換了：從這一格重新等
+            }
+            if (nowUs - m_OffAtUs < m_RetryUs) {
+                return false;
+            }
+            m_Off = false;
+            m_OnUs = 0;
+            m_LateBits = 0;
+            return true;
+        }
+        // 視窗從頭起算（補幀關了再開、換了更新率）：之前的視窗是另一段時間的，不可以和之後的湊成「3 個有 2 個」
+        void onRestart() { m_LateBits = 0; }
+        bool off() const { return m_Off; }
+        uint32_t trips() const { return m_Trips; }
+        int retrySec() const { return static_cast<int>(m_RetryUs / 1000000ull); }
+        Verdict verdict() const { return m_Verdict; }
+
+    private:
+        bool m_Off = false;
+        Verdict m_Verdict = Verdict::Ok;
+        uint32_t m_LateBits = 0;  // 最近 3 個視窗是不是 Late（bit0＝最新）
+        uint32_t m_Trips = 0;
+        uint64_t m_OnUs = 0;      // 上次打開之後，實際在補的時間
+        uint64_t m_OffAtUs = 0;
+        uint64_t m_RetryUs = kRetryMinUs;
+    };
+
 }  // namespace xrrate
