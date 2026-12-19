@@ -211,6 +211,15 @@
   單元測試兩端通過。驗：Pixel 9 或開發機 client 開 MP-QUIC 連 host，server log 依序出現 `negotiated`→`waiting`→`verified`；多路徑、§Q-STALL-FALLBACK、同一台重開照舊。
   已驗（12-18）：開發機 client `--quic` 區網、Pixel 9 經 Tailscale 各一場，host 依序 `negotiated`→`waiting`→`verified`、串流正常。剩：舊 client 對新 host 的 `unverified` 路徑沒實跑。
   剩：同一個 NAT 後兩台都通過驗證仍以 IP 為 key 互蓋（SV-R020）；host 沒給憑證指紋時證明沒有綁 TLS。
+- **12-19 晚的實機驗證（host 2.1.44、CachyOS 2.1.46、頭盔 2.1.46）** — 這一天下午因為 host 與 CachyOS 有人用而沒驗的項目，補驗結果：
+  - §VR-DEV-NOLEARN：真頭盔三場（一般 → `--vr-synthetic-hmd` → 一般），都走雙顯卡路徑、144 Hz、有焦點。開發場次 client 印 `vrDev=2`、host 印
+    `runtime lead: dev session … does not save`，場次內提前量照常調整（47944→46943）；下一場一般場次起點仍是 47944。開發機 `--vr-emulate` 對 host 的 SteamVR 路徑也印出。
+  - LD-011 顯示取樣：SteamVR 路徑與雙顯卡路徑都印 `phase=start`。
+  - Linux：容器建置通過（之前沒被編過的 POSIX 改名分支、`flat_fruc_mv_vk.cpp` 吃新的自動停用規則都編得過）；完整單元測試 2511 通過、16 略過、
+    1 失敗（原本就失敗的軟體編碼器）。新加的幾組在 Linux 都過（FrucSrvAutoOff 22、NvencFfRamp 19、VrMicDecode 7、VrDevSession 6、MediaMovePolicy 2、MediaShareXvol 3）。
+    `MediaShareXvol` 跨檔案系統的兩項在容器裡被略過（容器的 /dev/shm 不夠），Linux 跨掛載點的移動仍沒驗。
+  - CachyOS 2.1.46 平面串流正常；啟動時印出 `[VIPLE-ABR] linux nvenc: … ramp-ups are merged`。合併回升在會塞的線路上的實際行為仍沒驗。
+  - 仍沒驗：頭盔鍵盤記住位置（要有人戴著拖）、媒體庫在介面上的實際操作、檔案傳輸（要從托盤發起）、§FRUC-SRV-HOPELESS 的實際串流（等平板連開發機）、KMS 擷取場次的選卡。
 - **Android 設定頁重新排序與收納（2.1.46）** — 12-19 使用者：「設定頁看起來非常雜亂，要重新排序並收納，相關的項目放在一起，仿造桌面版的排序」。
   分類順序照桌面版並連號：基本 → 外接顯示器與 XR 眼鏡 → 音訊 → 主機 → 介面 → 輸入 → 手把 → 螢幕控制按鈕 → 網路 → 進階 → 匿名 log；
   「顯示進階與實驗性選項」移到最上面。補幀、編碼、MP-QUIC、匿名 log 從進階區搬回各自的分類。
