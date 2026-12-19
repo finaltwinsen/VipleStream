@@ -17,6 +17,7 @@ import org.jcodec.codecs.h264.io.model.VUIParameters;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
+import com.limelight.utils.CodecRequestNote;
 import com.limelight.R;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.jni.MoonBridge;
@@ -1704,6 +1705,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.initialHeight = height;
         this.videoFormat = format;
         this.refreshRate = redrawRate;
+
+        // §CODEC-LOG：總檢查。談出來的格式不是使用者指定的那一種編碼就講一行（平面與 VR 場次都經過這裡）。只記錄
+        if (prefs != null && prefs.videoFormat != null) {
+            final String codecNote = CodecRequestNote.describeNegotiated(
+                    CodecRequestNote.requestedMask(prefs.videoFormat.name()), format);
+            if (codecNote != null) {
+                LimeLog.warning(codecNote);
+            }
+        }
 
         return initializeDecoder(false);
     }

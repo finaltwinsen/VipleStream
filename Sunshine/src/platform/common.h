@@ -638,8 +638,10 @@ namespace platf {
       return false;
     }
 
-    // §PROBE-CACHE-2D：這個 display 建在哪一張卡（LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。
+    // §PROBE-CACHE-2D：這個 display 建在哪一張卡（Windows：LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。
     // 2D 編碼器探測的快取用它確認「這次擷取的輸出和探測時是同一張卡、同一版驅動」。空字串＝說不出來（不快取）。
+    // Linux：目前只有 KMS 擷取覆寫（擷取卡＋全部顯示卡與核心驅動版本，見 platform/linux/probe_identity.h）；
+    // Wayland／X11／portal／NvFBC／KWin 虛擬螢幕還沒有，維持不快取。
     virtual std::string probe_adapter_identity() {
       return {};
     }

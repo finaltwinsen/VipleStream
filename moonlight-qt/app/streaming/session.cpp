@@ -45,6 +45,7 @@
 #include "HolePunch.h"  // VipleStream: LocalControlPort global
 #include "SDL_compat.h"
 #include "utils.h"
+#include "streaming/codecrequest.h"  // §CODEC-LOG：指定的影像編碼有沒有被換掉（只靠 Limelight.h）
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL：VrDecStallStats
 #include "streaming/vr/vrdevsession.h"  // §VR-DEV-NOLEARN：/launch 的 vrDev 遮罩
@@ -2114,6 +2115,25 @@ bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
     return false;
 }
 
+// §CODEC-LOG：設定頁的「影像編碼」（或 --video-codec）對應到哪一種編碼；「自動」＝沒有指定
+static CodecRequest::Family requestedCodecFamily(StreamingPreferences::VideoCodecConfig vcc)
+{
+    switch (vcc) {
+    case StreamingPreferences::VCC_FORCE_H264:
+        return CodecRequest::Family::H264;
+    case StreamingPreferences::VCC_FORCE_HEVC:
+    case StreamingPreferences::VCC_FORCE_HEVC_HDR_DEPRECATED:
+        return CodecRequest::Family::Hevc;
+    case StreamingPreferences::VCC_FORCE_AV1:
+        return CodecRequest::Family::Av1;
+    case StreamingPreferences::VCC_FORCE_PYROWAVE:
+        return CodecRequest::Family::PyroWave;
+    case StreamingPreferences::VCC_AUTO:
+        break;
+    }
+    return CodecRequest::Family::Auto;
+}
+
 int Session::drSetup(int videoFormat, int width, int height, int frameRate, void *, int)
 {
     s_ActiveSession->m_ActiveVideoFormat = videoFormat;
@@ -2127,6 +2147,17 @@ int Session::drSetup(int videoFormat, int width, int height, int frameRate, void
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Video stream is %dx%dx%d (format 0x%x)",
                 width, height, frameRate, videoFormat);
+
+    // §CODEC-LOG：總檢查。連線談出來的格式不是使用者指定的那一種編碼就講一行（原因在串流開始前的 [VIPLE-CODEC] 或
+    // [VIPLE-VR-SESSION]／[VIPLE-VR-DUAL] 那幾行；這一行保證不管是哪一條路換掉的，log 裡一定看得到）。只記錄、不改行為
+    {
+        const CodecRequest::Family requested = requestedCodecFamily(s_ActiveSession->m_Preferences->videoCodecConfig);
+        if (CodecRequest::replaced(requested, videoFormat)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-CODEC] %s was requested, but the stream is %s (format 0x%x)",
+                        CodecRequest::familyName(requested), CodecRequest::formatName(videoFormat), videoFormat);
+        }
+    }
 
     return 0;
 }
@@ -3406,6 +3437,19 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Video format is now locked in
         m_StreamConfig.supportedVideoFormats = m_SupportedVideoFormats.front();
 
+        // §CODEC-LOG：使用者指定了編碼，而鎖定的格式不是那一種（主機編不出來、這台解不了、VR 的限制…）——明講換成了什麼。
+        // 原因在上面各自的 [VIPLE-CODEC]／[VIPLE-VR-SESSION] 行；這裡是「最後用哪個」。只記錄、不改選擇
+        {
+            const CodecRequest::Family requested = requestedCodecFamily(m_Preferences->videoCodecConfig);
+            if (CodecRequest::replaced(requested, m_StreamConfig.supportedVideoFormats)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CODEC] %s requested but not usable for this session; using %s (format 0x%x)",
+                            CodecRequest::familyName(requested),
+                            CodecRequest::formatName(m_StreamConfig.supportedVideoFormats),
+                            m_StreamConfig.supportedVideoFormats);
+            }
+        }
+
         // §VR：vrCodecs 告訴 server 這次實際會用的 codec（AV1 優先的結果由上面的格式選擇決定）
         if (m_VrRequested) {
             if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
@@ -3568,6 +3612,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_MASK_PYROWAVE) == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_PYROWAVE) {
                 emitLaunchWarning(tr("Your host software or GPU doesn't support encoding PyroWave."));
+                // §CODEC-LOG：launch warning 可以被關掉、也不進 log
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CODEC] PyroWave requested but the host does not offer it (host codec modes 0x%x); falling back to HEVC/H.264",
+                            (unsigned)hostCodecModes);
             }
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_PYROWAVE);
         }
@@ -3579,6 +3627,9 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                                        m_StreamConfig.height,
                                        m_StreamConfig.fps) == DecoderAvailability::None) {
                 emitLaunchWarning(tr("Your client GPU doesn't support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264."));
+                // §CODEC-LOG：PyroWave 只有指定時才會在清單裡（initialize() 的 VCC_FORCE_PYROWAVE 那一支）
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CODEC] PyroWave is in the format list but this device has no PyroWave decoder (needs Vulkan 1.3); falling back to HEVC/H.264");
                 m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_PYROWAVE);
             }
             else if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_PYROWAVE) {
@@ -3603,6 +3654,11 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         if (m_SupportedVideoFormats.maskByServerCodecModes(hostCodecModes & SCM_MASK_AV1) == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
                 emitLaunchWarning(tr("Your host software or GPU doesn't support encoding AV1."));
+                // §CODEC-LOG：launch warning 可以被關掉、也不進 log。host 完全沒有 AV1，或有 AV1 但沒有這一場要的那種
+                // （10-bit／4:4:4）都會走到這裡，所以把 host 宣告的 AV1 位元印出來
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CODEC] AV1 requested but the host does not offer it (host codec modes 0x%x, AV1 bits 0x%x); falling back to HEVC/H.264",
+                            (unsigned)hostCodecModes, (unsigned)(hostCodecModes & SCM_MASK_AV1));
             }
 
             // Moonlight-common-c will handle this case already, but we want
@@ -3697,6 +3753,13 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         if (hostMaxLumaPixelsHevc == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC) {
                 emitLaunchWarning(tr("Your host PC doesn't support encoding HEVC."));
+            }
+            // §CODEC-LOG：指定 HEVC（含舊的 HEVC HDR 選項）時留一行；指定 AV1／PyroWave 而退到 HEVC 的人走到這裡＝連 HEVC 也沒有
+            if (m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-CODEC] the host does not offer HEVC (requested %s, host codec modes 0x%x); falling back to H.264",
+                            CodecRequest::familyName(requestedCodecFamily(m_Preferences->videoCodecConfig)),
+                            (unsigned)hostCodecModes);
             }
 
             // Moonlight-common-c will handle this case already, but we want
@@ -3908,6 +3971,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
     // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
     if (m_SupportedVideoFormats.empty()) {
+        // §CODEC-LOG：清單被上面的檢查拿光了（指定與否都留一行，這條路平常不會走到）
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-CODEC] no video format left after the host and decoder checks (requested %s); using H.264 as the last resort",
+                    CodecRequest::familyName(requestedCodecFamily(m_Preferences->videoCodecConfig)));
         m_SupportedVideoFormats.append(VIDEO_FORMAT_H264);
     }
 

@@ -1950,6 +1950,7 @@ namespace portal {
       }
       BOOST_LOG(info) << "[VIPLE-VDISP] capturing virtual output "sv << width << 'x' << height << " node="sv << vi.node << " after "sv << waited
                       << " ms of black frames; input offset="sv << offset_x << ',' << offset_y << " desktop="sv << env_width << 'x' << env_height;
+      kwin_vdisplay::note_success();  // §LINUX-VDISP-FALLBACK：接上了，連續失敗次數歸零
       return platf::capture_e::ok;
     }
 #endif
@@ -2235,6 +2236,7 @@ namespace platf {
       kwin_vdisplay::note_failure();
       return nullptr;
     }
+    kwin_vdisplay::note_success();  // §LINUX-VDISP-FALLBACK：接上了，連續失敗次數歸零
     return disp;
   }
 #endif

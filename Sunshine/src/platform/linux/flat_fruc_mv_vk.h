@@ -22,7 +22,8 @@ namespace platf {
     void observe(encode_device_t &dev, img_t &img);
 
     /// 編碼完成後呼叫。true＝nal 裡是這一張的 SEI／OBU（含 host_off）。false＝這一張不附加。
-    bool take(encode_device_t &dev, std::vector<uint8_t> &nal);
+    /// early＝在硬體編碼進行中先取（video.cpp 的 take_early）；只影響 10 秒統計行的 pipe= 欄位，不影響取到的內容。
+    bool take(encode_device_t &dev, std::vector<uint8_t> &nal, bool early = false);
 
     /// 編碼裝置銷毀前呼叫，把這一場的 GPU 資源放掉。
     void release(encode_device_t &dev);

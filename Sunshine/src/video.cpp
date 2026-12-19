@@ -393,13 +393,16 @@ namespace video {
 #endif
   }
 
-  inline bool flat_mv_take_linux(platf::encode_device_t &dev, std::vector<uint8_t> &nal) {
+  /// early＝硬體編碼進行中先取（take_early）。只讓 Linux 引擎的 10 秒行 pipe= 照實際的取用時機印（§FLAT-MV-SESSION）
+  inline bool flat_mv_take_linux(platf::encode_device_t &dev, std::vector<uint8_t> &nal, bool early = false) {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
     // codec 已交給 Vulkan 引擎時，take 回 false 代表這一張不附 SEI（匯入失敗或診斷抑制）。
     // 不可再落到裝置的 virtual，否則會把「沒有向量」誤送成靜止、client 的 2 秒退回不會動。
     if (dev.flat_mv_codec >= 0) {
-      return platf::flat_mv_vk::take(dev, nal);
+      return platf::flat_mv_vk::take(dev, nal, early);
     }
+#else
+    (void) early;
 #endif
     return dev.flat_mv_take(nal);
   }
@@ -434,7 +437,7 @@ namespace video {
     void take_early(platf::encode_device_t &dev, int64_t frame_nr) {
       const auto t = std::chrono::steady_clock::now();
       auto out = std::make_shared<std::vector<uint8_t>>();
-      nal = flat_mv_take_linux(dev, *out) ? std::move(out) : nullptr;
+      nal = flat_mv_take_linux(dev, *out, true) ? std::move(out) : nullptr;
       frame = frame_nr;
       early_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
       ++n_early;

@@ -18,7 +18,7 @@ linux_virtual_display = disabled
 
 預設 `auto`：環境支援就用（`capture` 沒設、`kwin_virtual`、`kms`、`portal` 時）；`capture` 設成 `wlr`、`x11`、`nvfbc`
 時不用。不是 KWin（GNOME、wlroots、X11）、`kscreen-doctor` 不在 PATH、或任何一步失敗，都自動退回原本的擷取方式（KMS 等）。
-擷取初始化失敗後 10 分鐘內不再試。
+建立或擷取初始化失敗後退回原本的擷取一段時間再試（連續失敗 1、3、10 分鐘；見下面「建不起來的時候」）。
 
 `capture = kwin_virtual`：編碼器探測也建虛擬螢幕（平常探測用實體螢幕的擷取；只有除了 XDG portal 之外沒有其他擷取來源時，
 探測才會改用虛擬螢幕，避免 portal 跳權限對話框）。
@@ -48,6 +48,37 @@ moonlight-common-c 的首幀逾時是 10 秒（`FIRST_FRAME_TIMEOUT_SEC`），�
 
 不採用「依模式取不同名稱」：實測 KWin 把所有虛擬輸出都對到同一筆沒有 EDID 的輸出紀錄（同一個 uuid），名稱不同
 也套用上一次的模式與排列，無法每種模式各記一份。
+
+## 建不起來的時候（§LINUX-VDISP-FALLBACK，2026-12-19）
+
+規則在 `kwin_vdisplay_policy.h`（純邏輯，`tests/unit/test_kwin_vdisplay_policy.cpp`）。
+
+- **等 KWin 回 created 的上限會跟著量到的時間放寬**：`max(10 秒, 最近 8 次成功裡最慢那次 × 2 ＋ 2 秒)`，最多 25 秒。
+  平常 1 秒建好的機器維持 10 秒；等 created 如果量到 7.5 秒，上限變成 17 秒。這個上限只管「等 created」那一段，不是 log 裡的 `ready in`
+  （那是整個流程，還包含幾次 `kscreen-doctor`）；各段時間看 `[VIPLE-VDISP] setup phases` 那一行的 `created-wait`。
+- **逾時就收乾淨再建一次**（上限再加 10 秒、最多 30 秒）；只有逾時才重試，KWin 明確拒絕、連線斷掉、其他步驟失敗都不重試，
+  server 停止中或 client 已經斷線也不重試。重試期間 client 照樣收到黑畫面。逾時當下（關串流之前）先讀一次輸出清單印出來：
+  虛擬輸出列出來了＝KWin 建了輸出但沒送 created，沒列出來＝請求還沒被處理；這段時間 created 到了就照常用它。
+- **退回原本的擷取多久照連續失敗次數加長**：1 分鐘 → 3 分鐘 → 10 分鐘。虛擬螢幕真的接上擷取才歸零。
+- **原本的擷取如果一張都匯入不了，退回提早結束**：退回開始之後匯入成功 0 張、失敗至少 8 張，而且已經過了最短間隔
+  （連續失敗第 1 次 20 秒、第 2 次 40 秒 …，最多 2 分鐘），下一次建立擷取就再試虛擬螢幕。只要成功過一張就照原訂時間
+  （時好時壞的不會來回切）。最短間隔是為了不要連續把實體螢幕關掉又打開，也讓 KWin 有時間忙完。
+- 匯入成功／失敗的張數由編碼裝置累計（`capture_import_diag.h`）；匯入失敗時印 `[VIPLE-CAP-IMPORT]`，帶 fourcc、modifier、
+  擷取與編碼各自開的 DRM 節點與「是不是同一個裝置」（第 1、2、4、8 … 次才印）。
+
+看 log：
+
+| 行 | 意思 |
+|---|---|
+| `no created event within … ms; virtual output listed=yes/no outputs now: …` | 逾時當下 KWin 的輸出清單（關串流之前讀的） |
+| `created arrived late, … ms after the request` | 讀清單的那段時間 created 到了，照常使用 |
+| `virtual output not created: timeout (waited … ms, limit … ms)` | 等 created 逾時；`limit` 是這一次的上限 |
+| `create timed out on attempt 1/2; retrying once with a … ms limit` | 收乾淨後再建一次 |
+| `setup gave up: reason=… attempts=…` | 放棄，接著退回原本的擷取 |
+| `capture from the virtual display failed (consecutive failures=N); using the regular capture for the next … s` | 退回開始 |
+| `fallback ended early after … s: the regular capture imported 0 frames and failed … times` | 原本的擷取沒有畫面，提早結束退回 |
+| `fallback period over after … s` | 退回時間到 |
+| `virtual display is capturing again; consecutive failures reset` | 成功，級數歸零 |
 
 ## 實體螢幕一定要回來（三層保護）
 

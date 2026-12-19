@@ -12,6 +12,7 @@
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
+#include "src/flat_mv_session_policy.h"
 #include "src/flat_mv_wire.h"
 #include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
@@ -29,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <thread>
@@ -115,12 +117,19 @@ namespace platf::flat_mv_vk {
       // §REVIEW-1203 #24：多個平面場次各有一條編碼執行緒，共用這一個 queue；Vulkan 要求 queue 由呼叫端外部同步。
       // 只鎖 vkQueueSubmit 本身，不鎖等 fence。
       std::mutex queue_mu;
+      /// §FLAT-MV-SESSION：結束時等不到 fence、Vulkan 資源留著沒拆的引擎數（§REVIEW-1215 R006）。
+      /// 引擎的 shutdown() 在 state().mu 外面跑，所以用 atomic。不是 0 時這個 device 不可以 vkDestroyDevice。
+      std::atomic<int> abandoned {0};
+      /// 有 device 因為上面的原因沒有 destroy、只丟掉 handle：它所屬的 instance 也不可以 destroy
+      bool leaked_device = false;
 
       ~gpu_t() {
-        if (dev) {
+        // 行程結束：device 上還有沒拆的物件／可能還在跑的工作時不 destroy（未定義行為），留給驅動回收
+        const bool dirty = abandoned.load(std::memory_order_relaxed) > 0;
+        if (dev && !dirty) {
           vkDestroyDevice(dev, nullptr);
         }
-        if (instance) {
+        if (instance && !dirty && !leaked_device) {
           vkDestroyInstance(instance, nullptr);
         }
       }
@@ -164,6 +173,17 @@ namespace platf::flat_mv_vk {
       return (n + 7) / 8;
     }
 
+    /// §FLAT-MV-SESSION：哪一步失敗、Vulkan 回了什麼。原本這些函式只回 bool，出事時 log 裡沒有任何線索。
+    struct vk_fail_t {
+      const char *at = nullptr;
+      VkResult rc = VK_SUCCESS;
+
+      void set(const char *where, VkResult r) {
+        at = where;
+        rc = r;
+      }
+    };
+
     uint32_t find_mem(const gpu_t &g, uint32_t bits, VkMemoryPropertyFlags want) {
       for (uint32_t i = 0; i < g.mem.memoryTypeCount; ++i) {
         if ((bits & (1u << i)) && (g.mem.memoryTypes[i].propertyFlags & want) == want) {
@@ -204,7 +224,9 @@ namespace platf::flat_mv_vk {
       buf = {};
     }
 
-    bool make_image(const gpu_t &g, img_res_t &out, int w, int h, VkFormat format, VkImageUsageFlags usage, VkImageTiling tiling, VkMemoryPropertyFlags mem_flags) {
+    bool make_image(const gpu_t &g, img_res_t &out, int w, int h, VkFormat format, VkImageUsageFlags usage, VkImageTiling tiling, VkMemoryPropertyFlags mem_flags, vk_fail_t *why = nullptr) {
+      vk_fail_t unused;
+      vk_fail_t &fail = why ? *why : unused;
       VkImageCreateInfo ci {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
       ci.imageType = VK_IMAGE_TYPE_2D;
       ci.format = format;
@@ -215,7 +237,8 @@ namespace platf::flat_mv_vk {
       ci.tiling = tiling;
       ci.usage = usage;
       ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      if (vkCreateImage(g.dev, &ci, nullptr, &out.image) != VK_SUCCESS) {
+      if (const VkResult r = vkCreateImage(g.dev, &ci, nullptr, &out.image); r != VK_SUCCESS) {
+        fail.set("create-image", r);
         return false;
       }
       VkMemoryRequirements req {};
@@ -223,8 +246,18 @@ namespace platf::flat_mv_vk {
       VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
       ai.allocationSize = req.size;
       ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
-      if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
-          vkBindImageMemory(g.dev, out.image, out.memory, 0) != VK_SUCCESS) {
+      if (ai.memoryTypeIndex == UINT32_MAX) {
+        fail.set("memory-type", VK_ERROR_FEATURE_NOT_PRESENT);
+        destroy_img(g.dev, out);
+        return false;
+      }
+      if (const VkResult r = vkAllocateMemory(g.dev, &ai, nullptr, &out.memory); r != VK_SUCCESS) {
+        fail.set("allocate-memory", r);
+        destroy_img(g.dev, out);
+        return false;
+      }
+      if (const VkResult r = vkBindImageMemory(g.dev, out.image, out.memory, 0); r != VK_SUCCESS) {
+        fail.set("bind-image-memory", r);
         destroy_img(g.dev, out);
         return false;
       }
@@ -233,7 +266,8 @@ namespace platf::flat_mv_vk {
       vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
       vi.format = format;
       vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      if (vkCreateImageView(g.dev, &vi, nullptr, &out.view) != VK_SUCCESS) {
+      if (const VkResult r = vkCreateImageView(g.dev, &vi, nullptr, &out.view); r != VK_SUCCESS) {
+        fail.set("create-image-view", r);
         destroy_img(g.dev, out);
         return false;
       }
@@ -242,11 +276,14 @@ namespace platf::flat_mv_vk {
     }
 
     /// readback＝GPU 寫、CPU 讀的緩衝：§FLAT-MV-READBACK-CACHED 優先挑可快取的系統記憶體（見 vk_host_mem_pick.h）
-    bool make_buffer(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem_flags, bool mapped, bool readback = false) {
+    bool make_buffer(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem_flags, bool mapped, bool readback = false, vk_fail_t *why = nullptr) {
+      vk_fail_t unused;
+      vk_fail_t &fail = why ? *why : unused;
       VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
       ci.size = bytes;
       ci.usage = usage;
-      if (vkCreateBuffer(g.dev, &ci, nullptr, &out.buffer) != VK_SUCCESS) {
+      if (const VkResult r = vkCreateBuffer(g.dev, &ci, nullptr, &out.buffer); r != VK_SUCCESS) {
+        fail.set("create-buffer", r);
         return false;
       }
       VkMemoryRequirements req {};
@@ -264,16 +301,30 @@ namespace platf::flat_mv_vk {
       if (ai.memoryTypeIndex == UINT32_MAX) {
         ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
       }
-      if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
-          vkBindBufferMemory(g.dev, out.buffer, out.memory, 0) != VK_SUCCESS) {
+      if (ai.memoryTypeIndex == UINT32_MAX) {
+        fail.set("memory-type", VK_ERROR_FEATURE_NOT_PRESENT);
+        destroy_buf(g.dev, out);
+        return false;
+      }
+      if (const VkResult r = vkAllocateMemory(g.dev, &ai, nullptr, &out.memory); r != VK_SUCCESS) {
+        fail.set("allocate-memory", r);
+        destroy_buf(g.dev, out);
+        return false;
+      }
+      if (const VkResult r = vkBindBufferMemory(g.dev, out.buffer, out.memory, 0); r != VK_SUCCESS) {
+        fail.set("bind-buffer-memory", r);
         destroy_buf(g.dev, out);
         return false;
       }
       out.bytes = bytes;
       out.cached = vk_host_mem::is_cached(type_flags, g.mem.memoryTypeCount, ai.memoryTypeIndex);
-      if (mapped && vkMapMemory(g.dev, out.memory, 0, ai.allocationSize, 0, &out.map) != VK_SUCCESS) {
-        destroy_buf(g.dev, out);
-        return false;
+      if (mapped) {
+        if (const VkResult r = vkMapMemory(g.dev, out.memory, 0, ai.allocationSize, 0, &out.map); r != VK_SUCCESS) {
+          fail.set("map-memory", r);
+          out.map = nullptr;
+          destroy_buf(g.dev, out);
+          return false;
+        }
       }
       return true;
     }
@@ -387,6 +438,7 @@ namespace platf::flat_mv_vk {
       ici.enabledExtensionCount = static_cast<uint32_t>(inst_on.size());
       ici.ppEnabledExtensionNames = inst_on.data();
       if (vkCreateInstance(&ici, nullptr, &g.instance) != VK_SUCCESS) {
+        g.instance = VK_NULL_HANDLE;  // §FLAT-MV-SESSION：重建 instance 時會再進來，失敗不可留下不明的值
         return false;
       }
       uint32_t n = 0;
@@ -458,8 +510,17 @@ namespace platf::flat_mv_vk {
 
     void close_device(gpu_t &g) {
       if (g.dev) {
-        vkDestroyDevice(g.dev, nullptr);
+        if (const int stuck = g.abandoned.load(std::memory_order_relaxed); stuck > 0) {
+          // §FLAT-MV-SESSION：有引擎結束時等不到 fence（裝置遺失時也是這樣），它的資源還掛在這個 device 上、可能還有工作在跑。
+          // 這時 vkDestroyDevice 是未定義行為，可能讓整個 server 當掉——比沒有向量嚴重得多。只丟掉 handle，交給驅動在行程結束時回收。
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] old Vulkan compute device left undestroyed: "sv << stuck
+                             << " session(s) could not finish their GPU work on it (handle dropped, reclaimed at process exit)"sv;
+          g.leaked_device = true;
+        } else {
+          vkDestroyDevice(g.dev, nullptr);
+        }
       }
+      g.abandoned.store(0, std::memory_order_relaxed);
       g.dev = VK_NULL_HANDLE;
       g.queue = VK_NULL_HANDLE;
       g.phys = VK_NULL_HANDLE;
@@ -545,38 +606,24 @@ namespace platf::flat_mv_vk {
       return open_device(g, choose_device(g));
     }
 
-    /**
-     * §FLAT-MV-GPU-ALIGN：第一場開始、還沒有任何引擎時再對一次。
-     * 能力宣告（available()）可能比擷取與編碼裝置早，當時沒有提示、照原本的規則先建了一張；這裡提示已經有了
-     *（observe() 是從編碼裝置的 convert() 進來的），選出來不是同一張就換過去。換不成就退回原本那張。
-     * 只在還沒有引擎時呼叫（呼叫端持有 state().mu），所以沒有人在用舊的 device。行程內只對一次。
-     */
-    bool realign_device(gpu_t &g) {
-      const auto want = choose_device(g);
-      if (want.index < 0 || want.index == g.cur) {
-        if (want.same_type > 1) {
-          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device kept at first session: pick="sv << vk_device_pick::why_name(want.why)
-                          << " same_type="sv << want.same_type
-                          << " capture_hint="sv << node_text(capture_hint_key())
-                          << " encoder_hint="sv << node_text(encoder_hint_key())
-                          << " hint_on_lower_type="sv << (want.hint_other_type ? 1 : 0)
-                          << " hint_unmatched="sv << (want.hint_unmatched ? 1 : 0);
+    /// §FLAT-MV-SESSION：連 instance 一起放掉（重建 device 沒用時的下一級）。候選清單的 VkPhysicalDevice 屬於舊 instance，一起清掉。
+    void close_instance(gpu_t &g) {
+      close_device(g);
+      g.cands.clear();
+      if (g.instance) {
+        if (g.leaked_device) {
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] old Vulkan instance left undestroyed: an undestroyed compute device still belongs to it"sv;
+        } else {
+          vkDestroyInstance(g.instance, nullptr);
         }
-        return g.dev != VK_NULL_HANDLE;
       }
-      const int old = g.cur;
-      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device moves to the "sv << vk_device_pick::why_name(want.why)
-                      << " GPU (candidate "sv << old << " -> "sv << want.index << ')';
-      close_device(g);
-      if (open_device(g, want)) {
-        return true;
-      }
-      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan compute device on the aligned GPU failed to open; going back to the previous one"sv;
-      close_device(g);
-      auto back = want;
-      back.index = old;
-      back.why = vk_device_pick::why_e::previous;
-      return open_device(g, back);
+      g.instance = VK_NULL_HANDLE;
+      g.leaked_device = false;  // 新的 instance 上沒有留下來的 device
+    }
+
+    /// §FLAT-MV-SESSION：修復階梯的冷卻用的單調時鐘（毫秒）
+    std::int64_t mono_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     struct pipe_t {
@@ -601,19 +648,24 @@ namespace platf::flat_mv_vk {
         VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pool.queueFamilyIndex = gpu.qf;
         pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        if (vkCreateCommandPool(gpu.dev, &pool, nullptr, &cmd_pool) != VK_SUCCESS) {
+        // §FLAT-MV-SESSION：init 的每一步也記下哪一步、VkResult，並算進裝置健康（engine_for 會把這次的結算交給 health）。
+        // 不記的話，裝置壞到連 init 都過不了時每一場都只有一行 init failed、修復也永遠不會啟動——照樣黏到重啟 server。
+        if (const VkResult r = vkCreateCommandPool(gpu.dev, &pool, nullptr, &cmd_pool); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-command-pool", r);
           return false;
         }
         VkCommandBufferAllocateInfo alloc {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         alloc.commandPool = cmd_pool;
         alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         alloc.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(gpu.dev, &alloc, &cmd) != VK_SUCCESS) {
+        if (const VkResult r = vkAllocateCommandBuffers(gpu.dev, &alloc, &cmd); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "allocate-command-buffer", r);
           return false;
         }
         VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (vkCreateFence(gpu.dev, &fi, nullptr, &fence) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateFence(gpu.dev, &fi, nullptr, &fence); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-fence", r);
           return false;
         }
         if (gpu.timestamps) {
@@ -628,7 +680,8 @@ namespace platf::flat_mv_vk {
         si.magFilter = VK_FILTER_NEAREST;
         si.minFilter = VK_FILTER_NEAREST;
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if (vkCreateSampler(gpu.dev, &si, nullptr, &sampler) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateSampler(gpu.dev, &si, nullptr, &sampler); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-sampler", r);
           return false;
         }
         std::vector<VkDescriptorPoolSize> sizes = {
@@ -639,7 +692,8 @@ namespace platf::flat_mv_vk {
         dpi.maxSets = 16;
         dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
         dpi.pPoolSizes = sizes.data();
-        if (vkCreateDescriptorPool(gpu.dev, &dpi, nullptr, &desc_pool) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateDescriptorPool(gpu.dev, &dpi, nullptr, &desc_pool); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-descriptor-pool", r);
           return false;
         }
         if (!make_pipe(luma, k_luma_spv, sizeof(k_luma_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
@@ -665,6 +719,7 @@ namespace platf::flat_mv_vk {
           return;
         }
         const auto t0 = std::chrono::steady_clock::now();
+        ++es.observed;  // §FLAT-MV-SESSION：結束那一行的分母（這一場有幾張打算算向量）
         if (!wait_fence(200)) {
           frame_missed = true;
           return;
@@ -674,6 +729,9 @@ namespace platf::flat_mv_vk {
           frame_missed = true;
           return;
         }
+        // §FLAT-MV-SESSION：這個裝置上有一張算成了——之前的連續失敗不算
+        ++es.submits_ok;
+        es.hard_tail = 0;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         prep_ms += ms;
         ++prep_n;
@@ -682,7 +740,8 @@ namespace platf::flat_mv_vk {
         pending_prep_ms += ms;
       }
 
-      bool take(std::vector<uint8_t> &nal) {
+      /// early＝video.cpp 在硬體編碼進行中先取（§FLAT-MV-OVERLAP 的 take_early）；false＝編碼完成之後才取
+      bool take(std::vector<uint8_t> &nal, bool early) {
         if (config::video.flat_fruc_srv_test_suppress || !ok || src_w == 0) {
           return false;
         }
@@ -696,7 +755,15 @@ namespace platf::flat_mv_vk {
         last_take = t0;
         last_take_fresh = fresh_now;
         have_last_take = true;
-        overlapped = submitted;
+        // §FLAT-MV-SESSION：10 秒行的 pipe= 照實際的取用時機印；「取的時候 GPU 工作是不是已經送出」另外記成 gpu_pending
+        if (early) {
+          ++st_take_early;
+        } else {
+          ++st_take_late;
+        }
+        if (submitted) {
+          ++st_gpu_pending;
+        }
 
         if (auto_off) {
           if (t0 < auto_retry_at) {
@@ -853,6 +920,35 @@ namespace platf::flat_mv_vk {
         return true;
       }
 
+      /**
+       * §FLAT-MV-SESSION：這一場（這個引擎）結束時呼叫一次（release() 持有 state().mu）。印一行結算、回傳統計給裝置健康判斷。
+       * 沒有幀進來過的引擎不印；有幀進來就一定印（就算沒有任何失敗紀錄：observed 與 submits 對不起來本身就是線索）。
+       */
+      flat_mv_session::end_stats_t finish(int cand) {
+        const auto verdict = flat_mv_session::judge(es);
+        if (es.observed > 0) {
+          const std::string line = "[VIPLE-FRUC-SRV] session end: verdict="s + flat_mv_session::verdict_name(verdict) +
+                                   " observed=" + std::to_string(es.observed) +
+                                   " submits=" + std::to_string(es.submits_ok) +
+                                   " no_source=" + std::to_string(es.no_source) +
+                                   " fence_miss=" + std::to_string(st_fence_miss) +
+                                   " import_ok=" + std::to_string(es.import_ok) +
+                                   " import_fail=" + std::to_string(es.import_fail) +
+                                   " import_skipped=" + std::to_string(import_retry.skipped) +
+                                   " device_fail=" + std::to_string(es.hard_fail) +
+                                   " device_fail_tail=" + std::to_string(es.hard_tail) +
+                                   " lost=" + (es.lost ? "1" : "0") +
+                                   " path=" + path +
+                                   " cand=" + std::to_string(cand);
+          if (verdict == flat_mv_session::verdict_e::ok) {
+            BOOST_LOG(info) << line;
+          } else {
+            BOOST_LOG(warning) << line;
+          }
+        }
+        return es;
+      }
+
     private:
       gpu_t &gpu;
       bool ok = false;
@@ -895,7 +991,6 @@ namespace platf::flat_mv_vk {
       int have_prev = 0;
       bool fresh = false;
       bool fresh_reset = false;
-      bool overlapped = false;
       bool configured = false;
       int origin_x = 0, origin_y = 0;
       int cap_w = 0, cap_h = 0;
@@ -903,6 +998,63 @@ namespace platf::flat_mv_vk {
       int linear_in = 0;
       std::string path = "none";
       bool logged_fail = false;
+
+      // §FLAT-MV-SESSION：這一場的結算、匯入重試的間隔、每一種失敗只印一次的紀錄、pipe= 用的計數
+      enum class fail_kind_e {
+        device,  ///< 裝置自己的資源／送出失敗（算進裝置健康）
+        import,  ///< 外來 dmabuf 匯入失敗（可能只是格式不合）
+        soft,  ///< 只記錄，不算健康（等 fence 逾時等）
+      };
+      flat_mv_session::end_stats_t es;
+      flat_mv_session::import_retry_t import_retry;
+      std::vector<std::string> diag_seen;
+      uint32_t st_take_early = 0, st_take_late = 0, st_gpu_pending = 0;
+      uint32_t st_fence_miss = 0;  ///< 這一場 observe() 開頭等不到上一張的 fence 的次數
+
+      /**
+       * 這一張沒有可用的畫面來源（不是 Vulkan 失敗）：算一筆，同一種原因一場只印一次。
+       * 原本這些出口完全沒有 log，「一張都沒算成」時分不出是裝置的問題還是根本沒有畫面可用。
+       */
+      void note_no_source(const char *why, const std::string &detail = {}) {
+        ++es.no_source;
+        std::string key = std::string("source/") + why;
+        if (std::find(diag_seen.begin(), diag_seen.end(), key) != diag_seen.end() || diag_seen.size() >= 24) {
+          return;
+        }
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] frame has no usable source: reason="sv << why
+                        << (detail.empty() ? ""sv : " "sv) << detail
+                        << " submits_so_far="sv << es.submits_ok
+                        << " (first time this session; totals in the session end line)"sv;
+        diag_seen.push_back(std::move(key));
+      }
+
+      /**
+       * 記一次失敗。where＝哪條路（import／upload／sized／submit…），at＝哪一步，rc＝Vulkan 回的值。
+       * 同一個 where/at 一場只印一次（之後只累計，結束時的 session end 有總數）。
+       */
+      void note_fail(fail_kind_e kind, const char *where, const char *at, VkResult rc, const std::string &detail = {}) {
+        if (rc == VK_ERROR_DEVICE_LOST) {
+          es.lost = true;
+        }
+        if (kind == fail_kind_e::device) {
+          ++es.hard_fail;
+          ++es.hard_tail;
+        } else if (kind == fail_kind_e::import) {
+          ++es.import_fail;
+        }
+        std::string key = std::string(where ? where : "?") + '/' + (at ? at : "?");
+        if (std::find(diag_seen.begin(), diag_seen.end(), key) != diag_seen.end() || diag_seen.size() >= 24) {
+          return;
+        }
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] vulkan step failed: kind="sv
+                           << (kind == fail_kind_e::device ? "device"sv : kind == fail_kind_e::import ? "import"sv : "soft"sv)
+                           << " step="sv << key << " vk="sv << static_cast<int>(rc)
+                           << (rc == VK_ERROR_DEVICE_LOST ? " (device lost)"sv : ""sv)
+                           << " cand="sv << gpu.cur << " submits_so_far="sv << es.submits_ok
+                           << (detail.empty() ? ""sv : " "sv) << detail
+                           << " (first time this session; totals in the session end line)"sv;
+        diag_seen.push_back(std::move(key));
+      }
 
       std::vector<int16_t> qx, qy, prev_qx, prev_qy;
       std::vector<uint8_t> body;
@@ -941,7 +1093,9 @@ namespace platf::flat_mv_vk {
           // 放棄 destroy 交給驅動／行程回收，不要硬拆還在用的 image、buffer、command pool。
           const VkResult r = vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, 500000000ull);
           if (r != VK_SUCCESS) {
-            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU fence wait timed out at shutdown; leaving Vulkan resources for driver cleanup"sv;
+            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] GPU fence wait timed out at shutdown; leaving Vulkan resources for driver cleanup (vk="sv
+                               << static_cast<int>(r) << ')';
+            gpu.abandoned.fetch_add(1, std::memory_order_relaxed);  // §FLAT-MV-SESSION：之後換／重建裝置時不可 destroy 這個 device
             ok = false;
             return;
           }
@@ -986,7 +1140,8 @@ namespace platf::flat_mv_vk {
         VkShaderModuleCreateInfo mi {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = bytes;
         mi.pCode = spv;
-        if (vkCreateShaderModule(gpu.dev, &mi, nullptr, &p.module) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateShaderModule(gpu.dev, &mi, nullptr, &p.module); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-shader-module", r);
           return false;
         }
         std::vector<VkDescriptorSetLayoutBinding> b;
@@ -1002,7 +1157,8 @@ namespace platf::flat_mv_vk {
         VkDescriptorSetLayoutCreateInfo li {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount = static_cast<uint32_t>(b.size());
         li.pBindings = b.data();
-        if (vkCreateDescriptorSetLayout(gpu.dev, &li, nullptr, &p.set_layout) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateDescriptorSetLayout(gpu.dev, &li, nullptr, &p.set_layout); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-descriptor-set-layout", r);
           return false;
         }
         VkPushConstantRange range {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_t)};
@@ -1011,7 +1167,8 @@ namespace platf::flat_mv_vk {
         pl.pSetLayouts = &p.set_layout;
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &range;
-        if (vkCreatePipelineLayout(gpu.dev, &pl, nullptr, &p.layout) != VK_SUCCESS) {
+        if (const VkResult r = vkCreatePipelineLayout(gpu.dev, &pl, nullptr, &p.layout); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-pipeline-layout", r);
           return false;
         }
         VkPipelineShaderStageCreateInfo stage {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -1021,14 +1178,19 @@ namespace platf::flat_mv_vk {
         VkComputePipelineCreateInfo ci {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = stage;
         ci.layout = p.layout;
-        if (vkCreateComputePipelines(gpu.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateComputePipelines(gpu.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "create-compute-pipeline", r);
           return false;
         }
         VkDescriptorSetAllocateInfo ai {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = desc_pool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &p.set_layout;
-        return vkAllocateDescriptorSets(gpu.dev, &ai, &p.set) == VK_SUCCESS;
+        if (const VkResult r = vkAllocateDescriptorSets(gpu.dev, &ai, &p.set); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "allocate-descriptor-set", r);
+          return false;
+        }
+        return true;
       }
 
       bool alloc_sets(pipe_t &p, VkDescriptorSet *out, int n) {
@@ -1037,7 +1199,11 @@ namespace platf::flat_mv_vk {
         ai.descriptorPool = desc_pool;
         ai.descriptorSetCount = static_cast<uint32_t>(n);
         ai.pSetLayouts = layouts.data();
-        return vkAllocateDescriptorSets(gpu.dev, &ai, out) == VK_SUCCESS;
+        if (const VkResult r = vkAllocateDescriptorSets(gpu.dev, &ai, out); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "init", "allocate-descriptor-sets", r);
+          return false;
+        }
+        return true;
       }
 
       void write_desc(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkImageView view, VkImageLayout layout) {
@@ -1070,6 +1236,11 @@ namespace platf::flat_mv_vk {
           return false;
         }
         const VkResult r = vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, timeout_ms * 1000000ull);
+        if (r != VK_SUCCESS) {
+          // §FLAT-MV-SESSION：逾時不算裝置壞掉（GPU 忙的時候會發生），只留紀錄；回 DEVICE_LOST 時 note_fail 會記成遺失
+          ++st_fence_miss;
+          note_fail(fail_kind_e::soft, "observe", "wait-fence", r);
+        }
         return r == VK_SUCCESS;
       }
 
@@ -1097,6 +1268,7 @@ namespace platf::flat_mv_vk {
           int ox = dev.flat_mv_region_w > 0 ? dev.flat_mv_origin_x : 0;
           int oy = dev.flat_mv_region_h > 0 ? dev.flat_mv_origin_y : 0;
           if (desc->sd.width <= 0 || desc->sd.height <= 0) {
+            note_no_source("dmabuf-bad-size");
             return false;
           }
           ox = std::clamp(ox, 0, desc->sd.width - 1);
@@ -1104,6 +1276,7 @@ namespace platf::flat_mv_vk {
           rw = std::min(rw, desc->sd.width - ox);
           rh = std::min(rh, desc->sd.height - oy);
           if (rw < 64 || rh < 64) {
+            note_no_source("region-too-small", std::to_string(rw) + 'x' + std::to_string(rh));
             return false;
           }
           if (!import_dmabuf(desc->sd)) {
@@ -1126,6 +1299,7 @@ namespace platf::flat_mv_vk {
                                    << std::hex << desc->sd.fourcc << " modifier=0x"sv << desc->sd.modifier << std::dec
                                    << ". Tiled scanout without a linear fallback sends no vectors; the client falls back after 2 s."sv;
               }
+              note_no_source("dmabuf-not-imported-and-no-cpu-pixels");
               return false;
             }
             // 匯入失敗但擷取端已複製 CPU 像素（portal MAP_BUFFERS）：改走上傳。
@@ -1144,6 +1318,8 @@ namespace platf::flat_mv_vk {
           }
         }
         if (!img.data || reinterpret_cast<std::uintptr_t>(img.data) == static_cast<std::uintptr_t>(-1) || img.pixel_pitch != 4 || img.width < 64 || img.height < 64) {
+          note_no_source("no-cpu-pixels", "has_data="s + (img.data && reinterpret_cast<std::uintptr_t>(img.data) != static_cast<std::uintptr_t>(-1) ? "1" : "0") +
+                                            " pixel_pitch=" + std::to_string(img.pixel_pitch) + " size=" + std::to_string(img.width) + 'x' + std::to_string(img.height));
           return false;
         }
         const int pitch = img.row_pitch > 0 ? img.row_pitch : img.width * 4;
@@ -1179,13 +1355,29 @@ namespace platf::flat_mv_vk {
           }
         }
         const bool linear_mod = sd.modifier == DRM_FORMAT_MOD_LINEAR || sd.modifier == DRM_FORMAT_MOD_INVALID;
-        img_res_t created;
-        if (!import_one(sd, format, sd.modifier != DRM_FORMAT_MOD_INVALID, created) && linear_mod) {
-          import_one(sd, format, false, created);
-        }
-        if (!created.image) {
+        // §FLAT-MV-SESSION：同一種緩衝區匯入失敗後不再每一張整套重來，越隔越久才試（規則在 flat_mv_session_policy.h）。
+        // 跳過的那幾張照匯入失敗處理（呼叫端照舊走上傳／CPU 像素）。只在這個引擎內有效，下一場從頭試。
+        flat_mv_session::import_key_t key;
+        key.fourcc = sd.fourcc;
+        key.modifier = sd.modifier;
+        key.width = sd.width;
+        key.height = sd.height;
+        if (!import_retry.should_try(key)) {
           return false;
         }
+        img_res_t created;
+        vk_fail_t why;
+        if (!import_one(sd, format, sd.modifier != DRM_FORMAT_MOD_INVALID, created, why) && linear_mod) {
+          import_one(sd, format, false, created, why);
+        }
+        import_retry.on_result(created.image != VK_NULL_HANDLE);
+        if (!created.image) {
+          char fmt[96];
+          std::snprintf(fmt, sizeof(fmt), "fourcc=0x%x modifier=0x%llx %dx%d", sd.fourcc, static_cast<unsigned long long>(sd.modifier), sd.width, sd.height);
+          note_fail(fail_kind_e::import, "import", why.at, why.rc, fmt);
+          return false;
+        }
+        ++es.import_ok;
         if (cache.size() >= 4) {
           destroy_img(gpu.dev, cache.front().img);
           cache.erase(cache.begin());
@@ -1208,16 +1400,19 @@ namespace platf::flat_mv_vk {
         return true;
       }
 
-      bool import_one(const egl::surface_descriptor_t &sd, VkFormat format, bool use_modifier, img_res_t &out) {
+      bool import_one(const egl::surface_descriptor_t &sd, VkFormat format, bool use_modifier, img_res_t &out, vk_fail_t &why) {
         if (use_modifier && !gpu.modifier_ok) {
+          why.set("no-modifier-extension", VK_ERROR_EXTENSION_NOT_PRESENT);
           return false;
         }
         int fd = ::fcntl(sd.fds[0], F_DUPFD_CLOEXEC, 0);
         if (fd < 0) {
+          why.set("dup-fd", VK_ERROR_INITIALIZATION_FAILED);
           return false;
         }
         VkMemoryFdPropertiesKHR fd_props {VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-        if (gpu.get_fd_props(gpu.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fd_props) != VK_SUCCESS) {
+        if (const VkResult r = gpu.get_fd_props(gpu.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fd_props); r != VK_SUCCESS) {
+          why.set("fd-properties", r);
           ::close(fd);
           return false;
         }
@@ -1254,7 +1449,8 @@ namespace platf::flat_mv_vk {
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
         ci.tiling = tiling;
         ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (vkCreateImage(gpu.dev, &ci, nullptr, &out.image) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateImage(gpu.dev, &ci, nullptr, &out.image); r != VK_SUCCESS) {
+          why.set(use_modifier ? "create-image-modifier" : "create-image-linear", r);
           ::close(fd);
           out = {};
           return false;
@@ -1269,12 +1465,20 @@ namespace platf::flat_mv_vk {
         ai.allocationSize = req.size;
         const uint32_t bits = fd_props.memoryTypeBits ? fd_props.memoryTypeBits : req.memoryTypeBits;
         ai.memoryTypeIndex = find_mem(gpu, bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(gpu.dev, &ai, nullptr, &out.memory) != VK_SUCCESS) {
+        if (ai.memoryTypeIndex == UINT32_MAX) {
+          why.set("memory-type", VK_ERROR_FEATURE_NOT_PRESENT);
           ::close(fd);
           destroy_img(gpu.dev, out);
           return false;
         }
-        if (vkBindImageMemory(gpu.dev, out.image, out.memory, 0) != VK_SUCCESS) {
+        if (const VkResult r = vkAllocateMemory(gpu.dev, &ai, nullptr, &out.memory); r != VK_SUCCESS) {
+          why.set("allocate-memory", r);
+          ::close(fd);
+          destroy_img(gpu.dev, out);
+          return false;
+        }
+        if (const VkResult r = vkBindImageMemory(gpu.dev, out.image, out.memory, 0); r != VK_SUCCESS) {
+          why.set("bind-image-memory", r);
           destroy_img(gpu.dev, out);
           return false;
         }
@@ -1283,7 +1487,8 @@ namespace platf::flat_mv_vk {
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(gpu.dev, &vi, nullptr, &out.view) != VK_SUCCESS) {
+        if (const VkResult r = vkCreateImageView(gpu.dev, &vi, nullptr, &out.view); r != VK_SUCCESS) {
+          why.set("create-image-view", r);
           destroy_img(gpu.dev, out);
           return false;
         }
@@ -1325,10 +1530,14 @@ namespace platf::flat_mv_vk {
         if (upload_w != w || upload_h != h || !upload.image || upload_buf.bytes < bytes) {
           destroy_img(gpu.dev, upload);
           destroy_buf(gpu.dev, upload_buf);
-          if (!make_image(gpu, upload, w, h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+          // §FLAT-MV-SESSION：上傳用的影像與緩衝是裝置自己的資源，建不起來＝裝置有問題（記下 VkResult、算進裝置健康）
+          vk_fail_t why;
+          if (!make_image(gpu, upload, w, h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
+            note_fail(fail_kind_e::device, "upload-image", why.at, why.rc);
             return false;
           }
-          if (!make_buffer(gpu, upload_buf, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)) {
+          if (!make_buffer(gpu, upload_buf, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, false, &why)) {
+            note_fail(fail_kind_e::device, "upload-buffer", why.at, why.rc);
             return false;
           }
           upload_w = w;
@@ -1367,6 +1576,7 @@ namespace platf::flat_mv_vk {
         if (want_w < 64 || want_h < 64) {
           return false;
         }
+        vk_fail_t why;  // §FLAT-MV-SESSION：下面每一個建不起來都記下哪一步、VkResult
         int lw = want_w / 2;
         int lh = want_h / 2;
         int level_i = 0;
@@ -1377,7 +1587,8 @@ namespace platf::flat_mv_vk {
           level_h[level_i] = hh;
           ++level_i;
           for (int i = 0; i < 2; ++i) {
-            if (!make_image(gpu, level[i], ww, hh, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            if (!make_image(gpu, level[i], ww, hh, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
+              note_fail(fail_kind_e::device, "pyramid-image", why.at, why.rc);
               release_sized();
               return false;
             }
@@ -1395,18 +1606,21 @@ namespace platf::flat_mv_vk {
         for (int i = 0; i < 5; ++i) {
           const int vw = i == 0 ? g16w : g8w;
           const int vh = i == 0 ? g16h : g8h;
-          if (!make_image(gpu, vec[i], vw, vh, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+          if (!make_image(gpu, vec[i], vw, vh, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
+            note_fail(fail_kind_e::device, "vector-image", why.at, why.rc);
             release_sized();
             return false;
           }
         }
-        if (!make_image(gpu, cost, g8w, g8h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-            !make_image(gpu, quant, gw, gh, VK_FORMAT_R32G32_SINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        if (!make_image(gpu, cost, g8w, g8h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why) ||
+            !make_image(gpu, quant, gw, gh, VK_FORMAT_R32G32_SINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
+          note_fail(fail_kind_e::device, "result-image", why.at, why.rc);
           release_sized();
           return false;
         }
-        if (!make_buffer(gpu, q_buf, static_cast<VkDeviceSize>(gw) * gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true) ||
-            !make_buffer(gpu, cost_buf, static_cast<VkDeviceSize>(g8w) * g8h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true)) {
+        if (!make_buffer(gpu, q_buf, static_cast<VkDeviceSize>(gw) * gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true, &why) ||
+            !make_buffer(gpu, cost_buf, static_cast<VkDeviceSize>(g8w) * g8h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true, true, &why)) {
+          note_fail(fail_kind_e::device, "readback-buffer", why.at, why.rc);
           release_sized();
           return false;
         }
@@ -1475,7 +1689,8 @@ namespace platf::flat_mv_vk {
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) {
+        if (const VkResult r = vkBeginCommandBuffer(cmd, &begin); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "submit", "begin-command-buffer", r);
           rescue_fence();
           return false;
         }
@@ -1624,7 +1839,8 @@ namespace platf::flat_mv_vk {
         if (query) {
           vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query, 1);
         }
-        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        if (const VkResult r = vkEndCommandBuffer(cmd); r != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "submit", "end-command-buffer", r);
           rescue_fence();
           return false;
         }
@@ -1637,6 +1853,7 @@ namespace platf::flat_mv_vk {
           submit_rc = vkQueueSubmit(gpu.queue, 1, &submit, fence);
         }
         if (submit_rc != VK_SUCCESS) {
+          note_fail(fail_kind_e::device, "submit", "queue-submit", submit_rc);
           rescue_fence();
           return false;
         }
@@ -1797,7 +2014,11 @@ namespace platf::flat_mv_vk {
                         << " budget_ms="sv << (1000.0 / static_cast<double>(std::max(1, fps)))
                         << " auto_off="sv << (auto_off ? 1 : 0)
                         << " grid="sv << gw << 'x' << gh
-                        << " pipe="sv << (overlapped ? "overlap"sv : "sync"sv)
+                        // §FLAT-MV-SESSION：pipe＝這 10 秒向量實際在哪裡取（overlap＝硬體編碼進行中先取、after-encode＝編碼完才取、
+                        // mixed＝都有、none＝沒有取），跟同一場 [VIPLE-FRUC-SRV-TX] 的 overlapped／after_encode 一致。
+                        // gpu_pending＝取的時候 GPU 工作已經送出的張數（原本 pipe=overlap 印的其實是這個，而且只看最後一張）
+                        << " pipe="sv << flat_mv_session::pipe_name(st_take_early, st_take_late)
+                        << " gpu_pending="sv << st_gpu_pending
                         << " path="sv << path
                         // §FRUC-SRV-READBACK：take() 時 GPU 還沒做完而等了幾張、平均等多久、超過上限改送 reset 幾張
                         << " rb_wait="sv << st_readback_waits << " rb_wait_ms="sv << (st_readback_waits ? st_readback_wait_ms / st_readback_waits : 0.0)
@@ -1815,6 +2036,7 @@ namespace platf::flat_mv_vk {
         st_readback_wait_ms = 0;
         st_pack_ms = st_lead_ms = 0;
         st_pack_n = st_lead_n = 0;
+        st_take_early = st_take_late = st_gpu_pending = 0;
       }
     };
 
@@ -1824,8 +2046,19 @@ namespace platf::flat_mv_vk {
       std::unordered_map<encode_device_t *, std::unique_ptr<engine_t>> engines;
       std::unordered_map<encode_device_t *, bool> failed;
       std::once_flag once;
-      std::atomic<bool> avail {false};  // §FLAT-MV-GPU-ALIGN：第一場對齊失敗時會在 mu 底下改寫，available() 不拿鎖
-      bool aligned = false;  ///< 已做過第一場的對齊（受 mu 保護）
+      std::atomic<bool> avail {false};  ///< 啟動時有沒有找到能用的裝置（能力宣告用）；之後不再改
+      // §FLAT-MV-SESSION（以下都受 mu 保護）
+      flat_mv_session::health_t health;  ///< 上一場量到的裝置狀況，決定下一場開始時要不要重建
+      int closing = 0;  ///< 已從 engines 拿掉、還在 mu 外面釋放 Vulkan 資源的引擎數（這期間裝置不可動）
+      bool instance_tried = false;  ///< 做過「沒有 instance／裝置清單時重開」
+      std::int64_t instance_try_ms = 0;  ///< 上一次重開 instance 的時間
+      // 上一次印過的判斷。編碼器每秒重建的場次每秒都會來問，判斷沒變就不重複印
+      int logged_act = -1;
+      int logged_cur = -2;
+      int logged_want = -2;
+      int logged_repair = -1;
+      std::uint64_t logged_capture = ~0ull;
+      std::uint64_t logged_encoder = ~0ull;
     };
 
     state_t &state() {
@@ -1842,31 +2075,152 @@ namespace platf::flat_mv_vk {
       });
     }
 
+    /**
+     * §FLAT-MV-SESSION：每建立一個引擎（＝每一場、每次編碼器重建）之前做一次，呼叫端持有 state().mu。
+     *
+     * 原本（§FLAT-MV-GPU-ALIGN）行程內只在第一場對齊一次。但提示是每次建立擷取都重寫的（misc.cpp 的
+     * reset_for_new_display()、kmsgrab／cuda／vaapi／vulkan_encode 的 note_*），虛擬螢幕場次之後換成 KMS 擷取時，
+     * 提示指到螢幕那張卡、裝置卻留在編碼器那張卡，匯入一律失敗。現在每一場都照當下的提示重選；
+     * 上一場量到裝置自己的資源建不起來（或裝置遺失）時，在這裡重建（規則與遲滯在 flat_mv_session_policy.h）。
+     * 還有別的引擎在用同一個裝置時不動。
+     *
+     * @return 這一場有沒有可用的裝置
+     */
+    bool prepare_device(state_t &s) {
+      gpu_t &g = s.gpu;
+      const std::int64_t now = mono_ms();
+      auto want = choose_device(g);
+      const std::uint64_t cap = capture_hint_key();
+      const std::uint64_t enc = encoder_hint_key();
+      flat_mv_session::plan_in_t in;
+      in.live_engines = static_cast<int>(s.engines.size()) + s.closing;
+      in.have_device = g.dev != VK_NULL_HANDLE;
+      in.cur_index = g.cur;
+      in.want_index = want.index;
+      in.repair = s.health.next_repair(now);
+      const auto act = flat_mv_session::plan(in);
+      const bool changed = static_cast<int>(act) != s.logged_act || g.cur != s.logged_cur || want.index != s.logged_want ||
+                           static_cast<int>(in.repair) != s.logged_repair || cap != s.logged_capture || enc != s.logged_encoder;
+      s.logged_act = static_cast<int>(act);
+      s.logged_cur = g.cur;
+      s.logged_want = want.index;
+      s.logged_repair = static_cast<int>(in.repair);
+      s.logged_capture = cap;
+      s.logged_encoder = enc;
+      const int old = g.cur;
+      const char *reason = s.health.lost ? "device-lost" : "device-failing";
+      switch (act) {
+        case flat_mv_session::act_e::keep:
+        case flat_mv_session::act_e::busy:
+          // 單卡主機、判斷沒變時不印；多張同級卡、被別的場次擋住、或有待修的狀況才印
+          if (changed && (want.same_type > 1 || act == flat_mv_session::act_e::busy || in.repair != flat_mv_session::repair_e::none)) {
+            BOOST_LOG(info) << "[VIPLE-FRUC-SRV] session device check: act="sv << flat_mv_session::act_name(act)
+                            << " cand="sv << g.cur << " want="sv << want.index
+                            << " pick="sv << vk_device_pick::why_name(want.why) << " same_type="sv << want.same_type
+                            << " capture_hint="sv << node_text(cap) << " encoder_hint="sv << node_text(enc)
+                            << " hint_on_lower_type="sv << (want.hint_other_type ? 1 : 0)
+                            << " hint_unmatched="sv << (want.hint_unmatched ? 1 : 0)
+                            << " engines_in_use="sv << in.live_engines
+                            << " repair="sv << flat_mv_session::repair_name(in.repair)
+                            << " device_fail_streak="sv << s.health.hard_streak;
+          }
+          break;
+        case flat_mv_session::act_e::open:
+          if (changed) {
+            BOOST_LOG(info) << "[VIPLE-FRUC-SRV] session device check: act=open want="sv << want.index
+                            << " pick="sv << vk_device_pick::why_name(want.why)
+                            << " capture_hint="sv << node_text(cap) << " encoder_hint="sv << node_text(enc)
+                            << " instance="sv << (g.instance ? 1 : 0) << " candidates="sv << g.cands.size()
+                            << " (no compute device was open)"sv;
+          }
+          if (!g.instance || g.cands.empty()) {
+            // 之前重建 instance 失敗、沒有裝置清單：隔一段時間重開一次，不可卡到重啟 server
+            if (!flat_mv_session::instance_retry_due(s.instance_tried, now, s.instance_try_ms)) {
+              break;
+            }
+            s.instance_tried = true;
+            s.instance_try_ms = now;
+            close_instance(g);
+            if (!open_instance(g)) {
+              BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan instance could not be reopened; trying again in "sv
+                                 << flat_mv_session::k_instance_retry_ms / 1000 << " s at the earliest"sv;
+              break;
+            }
+            want = choose_device(g);
+          }
+          open_device(g, want);
+          break;
+        case flat_mv_session::act_e::move:
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Vulkan compute device moves to the "sv << vk_device_pick::why_name(want.why)
+                          << " GPU for this session (candidate "sv << old << " -> "sv << want.index
+                          << ") capture_hint="sv << node_text(cap) << " encoder_hint="sv << node_text(enc);
+          close_device(g);
+          if (!open_device(g, want)) {
+            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan compute device on the aligned GPU failed to open; going back to the previous one"sv;
+            close_device(g);
+            auto back = want;
+            back.index = old;
+            back.why = vk_device_pick::why_e::previous;
+            open_device(g, back);
+          }
+          break;
+        case flat_mv_session::act_e::repair_device:
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] rebuilding the Vulkan compute device before this session: level=device reason="sv << reason
+                             << " device_fail_streak="sv << s.health.hard_streak
+                             << " candidate "sv << old << " -> "sv << want.index;
+          close_device(g);
+          open_device(g, want);
+          s.health.on_repair(flat_mv_session::repair_e::device, now);
+          break;
+        case flat_mv_session::act_e::repair_instance:
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] rebuilding the Vulkan compute device before this session: level=instance reason="sv << reason
+                             << " device_fail_streak="sv << s.health.hard_streak
+                             << " (rebuilding the device alone did not help)"sv;
+          close_instance(g);
+          s.instance_tried = true;
+          s.instance_try_ms = now;
+          if (open_instance(g)) {
+            want = choose_device(g);
+            open_device(g, want);
+          } else {
+            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Vulkan instance could not be reopened; later sessions try again"sv;
+          }
+          s.health.on_repair(flat_mv_session::repair_e::instance, now);
+          break;
+      }
+      return g.dev != VK_NULL_HANDLE;
+    }
+
     engine_t *engine_for(encode_device_t &dev) {
       ensure_init();
       if (!state().avail) {
         return nullptr;
       }
       std::lock_guard lock(state().mu);
-      if (!state().aligned) {
-        state().aligned = true;
-        if (!realign_device(state().gpu)) {
-          state().avail = false;
-          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Linux Vulkan compute device lost while aligning to the capture/encoder GPU; flat server assist is off until restart"sv;
-          return nullptr;
-        }
-      }
       if (state().failed.count(&dev)) {
+        return nullptr;
+      }
+      if (const auto it = state().engines.find(&dev); it != state().engines.end()) {
+        return it->second.get();
+      }
+      // 這個編碼裝置的第一張：先決定這一場用哪個裝置（每一場都重新判斷，上一場的結果不黏到這一場）
+      if (!prepare_device(state())) {
+        state().failed[&dev] = true;
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] no Vulkan compute device for this session; it sends no vectors (the next session tries again)"sv;
         return nullptr;
       }
       auto &slot = state().engines[&dev];
       if (!slot) {
         slot = std::make_unique<engine_t>(state().gpu);
         if (!slot->init()) {
+          // §FLAT-MV-SESSION：init 失敗也是「裝置自己的資源建不起來」，結算交給裝置健康（哪一步、VkResult 已由 note_fail 印出）。
+          // 沒有這一步的話，init 每場都失敗時不會累積到修復門檻，等於黏到重啟 server。
+          state().health.on_end(slot->finish(state().gpu.cur));
           slot.reset();
           state().engines.erase(&dev);
           state().failed[&dev] = true;
-          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Linux motion estimator init failed; this session sends no vectors"sv;
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Linux motion estimator init failed; this session sends no vectors (step and VkResult are in the 'vulkan step failed' line; device_fail_streak="sv
+                             << state().health.hard_streak << ')';
           return nullptr;
         }
       }
@@ -1889,12 +2243,12 @@ namespace platf::flat_mv_vk {
     }
   }
 
-  bool take(encode_device_t &dev, std::vector<uint8_t> &nal) {
+  bool take(encode_device_t &dev, std::vector<uint8_t> &nal, bool early) {
     if (dev.flat_mv_codec < 0) {
       return false;
     }
     auto *eng = engine_for(dev);
-    return eng && eng->take(nal);
+    return eng && eng->take(nal, early);
   }
 
   void release(encode_device_t &dev) {
@@ -1905,10 +2259,18 @@ namespace platf::flat_mv_vk {
       if (it != state().engines.end()) {
         dead = std::move(it->second);
         state().engines.erase(it);
+        // §FLAT-MV-SESSION：這一場的結算交給裝置健康判斷（下一場開始時決定要不要重建裝置）。
+        // 資源在鎖外面放（等 fence 最多 500 ms）；closing 讓這段期間別的場次不會把裝置搬走或重建。
+        state().health.on_end(dead->finish(state().gpu.cur));
+        ++state().closing;
       }
       state().failed.erase(&dev);
     }
-    dead.reset();
+    if (dead) {
+      dead.reset();
+      std::lock_guard lock(state().mu);
+      --state().closing;
+    }
   }
 
 }  // namespace platf::flat_mv_vk

@@ -157,7 +157,10 @@ private:
         Uint32 budgetMs;
         const char* tag;       // 字串常量（" (warm-up)" 或 ""）
     };
-    static constexpr int FEAT_QUEUE_LEN = 8;
+    // 2026-12-19：8 → 24。實機（Linux client 對 Windows host）開場時 Steam 在約 100 ms 內連送二十多個請求，
+    // 其中一個等滿 100 ms 沒有回應，後面的就把 8 格擠滿、丟了 9 個（host 驅動對被丟的請求退回上一次的回應，
+    // 內容是別種請求的）。一個請求正常約 10 ms，24 格約 240 ms，仍在 host 驅動 400 ms 的閘控之內。
+    static constexpr int FEAT_QUEUE_LEN = 24;
     std::mutex m_queueMutex;   // 只保護下面四個欄位；持有期間不呼叫任何 hidapi
     FeatureReq m_queue[FEAT_QUEUE_LEN] = {};
     int m_queueHead = 0;

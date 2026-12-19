@@ -17,6 +17,9 @@
  * - 服務剛開機就啟動時（驅動可能還沒就緒）的那次啟動探測不種快取：複驗只能確認「宣稱的還在」，
  *   看不出「當時少探到 HEVC／AV1」，降級的結果會被凍住。
  *
+ * Linux（2026-12-19）：platf::needs_encoder_reenumeration() 恆回 true，每次 /launch 都會走到這份快取；卡的身分由
+ * platform/linux/probe_identity.h 組（Linux 的編碼裝置不由擷取的 display 決定，所以把整組顯示卡與驅動版本都放進去）。
+ *
  * 這個標頭不含平台標頭，單元測試在 tests/unit/test_video_probe_cache_2d.cpp。
  */
 #pragma once
@@ -33,7 +36,8 @@ namespace video::probe_cache_2d {
 
   /// 快取鍵：完整探測時記下、命中前比對。不含解析度與更新率（探測結果與它們無關）。
   struct key_t {
-    std::string adapter;  ///< 擷取輸出所在的卡：LUID＋vendor:device:subsys:rev＋UMD 驅動版本（display 給的）
+    std::string adapter;  ///< 擷取輸出所在的卡（display 給的）。Windows：LUID＋vendor:device:subsys:rev＋UMD 驅動版本；
+                          ///< Linux（KMS）：擷取卡的 PCI 位址＋全部顯示卡的型號與核心驅動版本（platform/linux/probe_identity.h）
     bool hdr = false;  ///< 探測當下那個輸出是不是 HDR
     std::string encoder;  ///< config::video.encoder
     int hevc_mode = 0;  ///< config::video.hevc_mode

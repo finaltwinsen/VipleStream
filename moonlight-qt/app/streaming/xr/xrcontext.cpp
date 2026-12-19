@@ -5520,8 +5520,16 @@ void XrContext::onPcvrRateApplied(int div, bool accepted, uint16_t seq)
     }
     m_RateReply.store(0x80000000u | (accepted ? 0x01000000u : 0u) | (static_cast<uint32_t>(div) << 16) | seq,
                       std::memory_order_release);
+    // 2026-12-19：半速那一段會不會補幀要照實寫。一幀兩張影像的場次（雙顯卡）不補（§VR-SYNTH-AUTO 的規則），
+    // 原本一律印「each frame shown twice」，自動補幀的場次看起來像沒補、雙顯卡的場次又看不出是規則如此
+    const char *halfText = "half rate, each frame shown twice";
+    if (div == 2 && VrDualEye::active()) {
+        halfText = "half rate, each frame shown twice (no frame synthesis: one stream per eye)";
+    } else if (div == 2 && (m_Options.pcvrSynth || m_Options.pcvrSynthAuto)) {
+        halfText = "half rate, the frame in between is synthesized";
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] host %s div=%d (seq=%u): stream %s",
-                accepted ? "applied" : "refused", div, seq, div == 2 ? "half rate, each frame shown twice" : "full rate");
+                accepted ? "applied" : "refused", div, seq, div == 2 ? halfText : "full rate");
 }
 
 void XrContext::resetPcvrRate(float rateHzLaunch)

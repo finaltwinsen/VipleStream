@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -67,9 +68,13 @@ namespace kwin_vdisplay {
    * @param width,height,hz client 要的模式
    * @param allow_create false＝只接上已存在的（大小不同也接上）
    * @param info 輸出：node、實際大小與更新率、輸入座標
+   * @param cancelled 呼叫端已經不要結果了嗎（§LINUX-VDISP-FALLBACK：等 created 逾時後要不要再建一次時問；空的＝沒有取消這回事）
    * @return 失敗回 nullptr（呼叫端退回原本的擷取方式）
+   *
+   * 等 KWin 的 created 事件逾時會收乾淨再建一次（上限依最近量到的建立時間放寬），最壞情況約一分鐘才回來；
+   * 要新建時請走 acquire_async。
    */
-  std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &info);
+  std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &info, const std::function<bool()> &cancelled = {});
 
   class pending_t;
   std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create);
@@ -116,8 +121,16 @@ namespace kwin_vdisplay {
 
   std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create);
 
-  /// 擷取初始化失敗：10 分鐘內不再用虛擬螢幕（直接走原本的擷取）。
+  /**
+   * @brief 虛擬螢幕建立或擷取初始化失敗：接下來一段時間不用虛擬螢幕（直接走原本的擷取）。
+   *
+   * §LINUX-VDISP-FALLBACK：時間照連續失敗次數加長（1、3、10 分鐘；kwin_vdisplay_policy.h）。退回期間原本的擷取
+   * 如果一張影像都匯入不了（capture_import_diag.h 的計數），維持最短間隔後提早結束，下一次建立擷取就再試虛擬螢幕。
+   */
   void note_failure();
+
+  /// 虛擬螢幕已經接上 PipeWire、開始擷取：連續失敗次數歸零。
+  void note_success();
 
   /// server 啟動：上次沒正常結束留下標記檔 → 依標記檔恢復實體螢幕。
   void startup_recover();

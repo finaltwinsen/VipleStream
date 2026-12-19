@@ -47,6 +47,7 @@ import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamPresentation;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.CacheHelper;
+import com.limelight.utils.CodecRequestNote;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.LaunchFailure;
 import com.limelight.utils.LogDrop;
@@ -885,6 +886,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     decoderRenderer.isHevcSupported(),
                     prefConfig.videoFormat);
             LimeLog.info("[VIPLE-QXR-EMU] vr codecs mask=0x" + Integer.toHexString(supportedVideoFormats));
+        }
+
+        // §CODEC-LOG：使用者指定的編碼不在最後送出去的格式裡（主機編不出來、這台沒有解碼器、VR 模擬拿掉…）就明講一行。
+        // 上面的 Toast 不進 log，[VIPLE-PARITY] 只有十六進位遮罩。只記錄，不改送出去的格式
+        {
+            final PreferenceConfiguration.FormatOption requestedCodec = prefConfig.videoFormat;
+            final boolean requestedDecoderAvailable =
+                    requestedCodec == PreferenceConfiguration.FormatOption.FORCE_AV1 ? decoderRenderer.isAv1Supported() :
+                    requestedCodec == PreferenceConfiguration.FormatOption.FORCE_HEVC ? decoderRenderer.isHevcSupported() :
+                    requestedCodec == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE ? pyroWaveSupported : true;
+            final String codecNote = CodecRequestNote.describeOffer(
+                    CodecRequestNote.requestedMask(requestedCodec != null ? requestedCodec.name() : null),
+                    requestedDecoderAvailable, serverCodecModeSupport, supportedVideoFormats);
+            if (codecNote != null) {
+                LimeLog.warning(codecNote);
+            }
         }
 
         int gamepadMask = ControllerHandler.getAttachedControllerMask(this);

@@ -21,6 +21,7 @@ extern "C" {
 
 // local includes
 #include "cuda.h"
+#include "capture_import_diag.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/logging.h"
@@ -414,8 +415,21 @@ namespace cuda {
         auto rgb_opt = egl::import_source(display.get(), descriptor.sd);
 
         if (!rgb_opt) {
+          // §CAP-IMPORT-DIAG：擷取的 DMA-BUF 匯入不了編碼這一邊的 EGL。印出格式與兩邊各自開的 DRM 節點，
+          // 分辨「擷取與編碼在不同顯示卡」和「這個格式／modifier 匯入不了」；第 1、2、4、8 … 次才印。
+          if (const auto nth = platf::import_diag::note_fail(); platf::import_diag::should_log_failure(nth)) {
+            const auto cap = platf::flat_mv_hint::g_capture_rdev.load(std::memory_order_relaxed);
+            const auto enc = platf::flat_mv_hint::g_encoder_rdev.load(std::memory_order_relaxed);
+            BOOST_LOG(warning) << "[VIPLE-CAP-IMPORT] dmabuf import into the CUDA encoder's EGL failed (failure #"sv << nth << ", imported ok so far "sv << platf::import_diag::ok_count()
+                               << "): "sv << descriptor.sd.width << 'x' << descriptor.sd.height << " fourcc="sv << platf::import_diag::fourcc_text(descriptor.sd.fourcc) << '('
+                               << util::log_hex(descriptor.sd.fourcc) << ") modifier="sv << util::log_hex(descriptor.sd.modifier)
+                               << " capture-drm="sv << platf::import_diag::dev_text(cap) << " encoder-drm="sv << platf::import_diag::dev_text(enc)
+                               << " same-device="sv << platf::import_diag::to_string(platf::import_diag::same_drm_device(cap, enc))
+                               << (cap == 0 ? " (capture-drm=none: the capture is not KMS, e.g. PipeWire)"sv : ""sv);
+          }
           return -1;
         }
+        platf::import_diag::note_ok();
 
         rgb = std::move(*rgb_opt);
       }

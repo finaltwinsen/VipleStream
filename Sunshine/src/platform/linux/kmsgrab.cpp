@@ -38,6 +38,7 @@
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "misc.h"
+#include "probe_identity.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -1021,6 +1022,7 @@ namespace platf {
             }
 
             this->card = std::move(card);
+            probe_card_node = filestring;  // §PROBE-CACHE-2D：擷取的畫面在這個節點（"card1"），探測快取的身分用
             platf::flat_mv_hint::note_capture_fd(this->card.fd.el);  // §FLAT-MV-GPU-ALIGN：擷取的 dmabuf 是這張卡匯出的
             goto break_loop;
           }
@@ -1075,6 +1077,19 @@ namespace platf {
         }
 
         return 0;
+      }
+
+      // §PROBE-CACHE-2D：Linux 的卡身分（組成與失效規則見 probe_identity.h）。2.1.46 以前這裡沒有覆寫，
+      // 基底類別回空字串，探測結果永遠存不進快取，每次 /launch 都完整探測。只讀 sysfs，不開裝置、不需要權限。
+      std::string probe_adapter_identity() override {
+        const auto r = platf::probe_identity::for_capture("kms"sv, (int) mem_type, probe_card_node);
+        if (r.id.empty()) {
+          BOOST_LOG(info) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity unavailable ("sv << r.why
+                          << "); this probe result will not be cached"sv;
+        } else {
+          BOOST_LOG(debug) << "[VIPLE-PROBE-CACHE-2D] linux adapter identity: "sv << r.id;
+        }
+        return r.id;
       }
 
       bool is_hdr() {
@@ -1469,6 +1484,7 @@ namespace platf {
       cursor_t captured_cursor {};
 
       card_t card;
+      std::string probe_card_node;  ///< §PROBE-CACHE-2D：init() 選中的 /dev/dri 節點名稱（"card1"）；沒選到是空的
     };
 
     class display_ram_t: public display_t {

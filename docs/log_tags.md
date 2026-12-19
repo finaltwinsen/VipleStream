@@ -523,7 +523,7 @@ INPUT 類別，app 從未設該類別等級，所以**永遠不會出現在 log*
 | `Steam Controller passthrough started (normalize42=1, gen=N, all hidapi calls on the SC-HID thread)` | `start()`（LiStartConnection 之後） | `gen` 每場 +1；被遺棄的舊執行緒看到世代不符會自行退出 |
 | `Steam Controller passthrough stopped (read thread joined in N ms)` | `stop()` 正常路徑 | 健康裝置 ≤ ~150 ms（feature 輪詢上限 100 ms） |
 | `[VIPLE-HID] [SC-HID] stop(): read thread did not exit within 1000 ms - stuck in <呼叫> for N ms …; thread + N HID handle(s) abandoned, not closed` | `stop()` 逾時 | 裝置**串流中**卡死（同 §HID-PROBE 的 Puck 事故）；執行緒與 handle 遺棄、session 照常收尾；重插後下一場 `HidProbe::refresh()` 重測。行程結束可能殘留到重插（troubleshooting.md） |
-| `feature queue full (8) - dropped oldest request (dropped=N); is the read thread stuck?` | host 的 feature 請求排不進佇列 | 讀取執行緒沒在消化（通常緊接著上面的 stop() 逾時）；`qdrop=` 累計在 rx stats |
+| `feature queue full (24) - dropped oldest request (dropped=N); is the read thread stuck?` | host 的 feature 請求排不進佇列 | 讀取執行緒沒在消化（通常緊接著上面的 stop() 逾時）；`qdrop=` 累計在 rx stats。括號裡是佇列格數：2.1.47 以前是 8，2.1.48 起 24——開場時 Steam 約 100 ms 內連送二十多個請求，其中一個等滿 100 ms 沒回應就會把 8 格擠滿（實機兩場各丟 9、7 個，讀取執行緒沒有卡住） |
 | `First report id=0x%02x on dev=%d (%d bytes): <全部 bytes hex>` | 每個 report id 首見（每場重置） | `0x42`＝controller state（Puck／USB 都是它）、`0x45`＝BLE-style state、`0x43`＝電量、`0x7B`＝遙測、`0x46/0x79`＝無線狀態、`0x47`＝帶時戳 state（佈局不同，本輪不轉發） |
 | `rx stats(5s\|heartbeat\|final): total= fwd= norm42= drop= sendErr= \| id42= id45= id43= id7B= id47= other= \| feat req= ok= stolen= empty= cache= qdrop= lat avg/max=/ ms \| active= \| dev rx/fwd: dev0=rx/fwd …` | 每 5 s 有變才印（`5s`）；沒變則定期 `heartbeat`；`stop()` 印 `final` | **G1／G2 依據**：`id42 ≥ 500`／場、`fwd ≈ id42`；`norm42`＝0x42 改標成 0x45 轉發的筆數（`kNormalize42`）；`sendErr`＝`LiSendScHidInputReport` 非 0；`active`＝最近吐 state 的 slot；`final` 與 host `Session ended, final write stats` 對帳 |
 | `No input report from any of %d dev(s) in %u ms — controller asleep (press the Steam button) or not paired to an opened slot` | 啟動後仍 `total=0`，一次 | 按 Steam 鍵喚醒 |
@@ -563,7 +563,7 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
 全速串流時網路不穩就要求 host 中途改半速（每兩張送一張、頭盔每張顯示兩格），穩了再試著升回。設定「幀率＝自動」（`vrrateauto`，預設開；`--vr-rate-auto`）。
 
 - client：`automatic frame rate on: 120 Hz, drops to 60 Hz ...`（開場）；`request div=<1|2> seq=<n> (<原因>): short repeats last 15 s=<格> (headset <格>), last 5 s=<格> stalls=<次> lateHost=<格> (15 s, not counted); next try after <秒> s`；
-  `host applied|refused div=<n> (seq=<n>)`；host 不回時 `automatic frame rate is off for this session`。
+  `host applied|refused div=<n> (seq=<n>): stream <full rate|half rate, …>`（2.1.48 起半速那一段照實寫三種：`half rate, each frame shown twice`＝每張顯示兩格、沒有補幀；`half rate, each frame shown twice (no frame synthesis: one stream per eye)`＝一幀兩張影像的場次（雙顯卡），照 §VR-SYNTH-AUTO 的規則不補幀；`half rate, the frame in between is synthesized`＝開了補幀或自動補幀，中間那一格是補出來的。2.1.47 以前一律印第一種）；host 不回時 `automatic frame rate is off for this session`。
   `[VIPLE-VR-MTP10]` 尾端 `| rate div=<1|2> short15s=<格> downs= ups= probeFails= outageSkips= lateNet= lateHeadset= lateHost= fnBreaks=a/b`（outageSkips＝最近有中斷而沒判斷降速的次數；
   fnBreaks＝幀號不連號的組數／全部組數，累計）。
 - 判斷（`streaming/xr/xrrateauto.h`）：只算預期外、連續不超過 6 格的重複（更長的是斷流，半速救不了）。5 秒一個視窗；
@@ -2477,8 +2477,31 @@ Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_h
 [VIPLE-VDISP] could not restore physical outputs (…) -- marker kept at <path>
 [VIPLE-VDISP] found <marker> from pid %d (server did not stop cleanly); restoring physical outputs
 [VIPLE-VDISP] virtual display unavailable; falling back to the regular capture
+[VIPLE-VDISP] setup phases (ms since start): outputs-read=%d created=%d listed=%d mode=%d exclusive=%d; created-wait=%d ms over N create(s), limit %d ms (slowest of last K: %d ms), attempt n/2
+[VIPLE-VDISP] no created event within %d ms; virtual output listed=yes|no|unknown outputs now: …
+[VIPLE-VDISP] created arrived late, %d ms after the request (limit %d ms); using it
+[VIPLE-VDISP] virtual output not created: timeout|failed: …|wayland connection lost|closed|aborted (server stopping) (waited %d ms, limit %d ms)
+[VIPLE-VDISP] create timed out on attempt 1/2; retrying once with a %d ms limit
+[VIPLE-VDISP] setup gave up: reason=timeout|failed|closed|connection-lost|aborted|other attempts=n/2[ (server stopping or capture cancelled)]
+[VIPLE-VDISP] capture from the virtual display failed (consecutive failures=N); using the regular capture for the next %d s; ends after %d s if the regular capture imports no frame at all
+[VIPLE-VDISP] fallback ended early after %d s: the regular capture imported 0 frames and failed N times; trying the virtual display again (consecutive failures=N, early ends=N)
+[VIPLE-VDISP] fallback period over after %d s (regular capture imported N frames, failed N); the virtual display may be used again
+[VIPLE-VDISP] virtual display is capturing again; consecutive failures reset (was N)
 ```
   - 看門狗的 log 在設定目錄的 `vdisplay_watchdog.log`（`[VIPLE-VDISP] watchdog: server %d gone, restoring physical outputs: …`）。
+  - **§LINUX-VDISP-FALLBACK（2.1.47 起，`setup phases` 以下那幾行；規則在 `kwin_vdisplay_policy.h`）**：
+    - `setup phases`：每次建立成功印一行（info）。前五個數字是各階段結束時距開始的毫秒；`created-wait` 是等 KWin 回 created 的時間（`ready in` 是整個流程，還含幾次 `kscreen-doctor`）。
+      `limit` 是這一次等 created 的上限＝max(10000, 最近 8 次成功裡最慢的 created-wait × 2 ＋ 2000)，最多 25000；重試那次再加 10000、最多 30000。
+      `created-wait` 貼近 `limit` 就是快逾時了；`attempt 2/2` 表示這次是逾時重試後才成功。
+    - `no created event within …`：逾時當下、關串流之前讀的輸出清單。`listed=yes`＝KWin 已經建了虛擬輸出但沒送 created，`no`＝請求還沒被處理，`unknown`＝清單讀不到。
+      接著若印 `created arrived late`，表示讀清單那段時間 created 到了，照常使用。
+    - `virtual output not created: …`：2.1.47 起行尾多 `(waited … ms, limit … ms)`；`aborted (server stopping)` 是等待中 server 停止、立刻放棄（不重試）。
+    - `create timed out on attempt 1/2; retrying once`：只有逾時才重試一次；KWin 明確拒絕、連線斷掉、server 停止中、client 已斷線都不重試，直接 `setup gave up: reason=…`。
+    - `capture from the virtual display failed (consecutive failures=N); using the regular capture for the next … s`：退回一般擷取。時間照連續失敗次數 60 → 180 → 600 秒
+      （2.1.46 以前這一行固定是 `… for the next 10 minutes`，找舊字串的檢查要改）。`ends after … s if …` 是提早結束的最短間隔（20、40、60… 秒，最多 120）。
+    - `fallback ended early`：退回期間一般擷取匯入成功 0 張、失敗至少 8 張（計數來自 `[VIPLE-CAP-IMPORT]` 那一邊），而且過了最短間隔，下一次建立擷取就再試虛擬螢幕。
+      只在建立擷取時判斷，所以通常是下一場才看到。`fallback period over` 是照原訂時間到期（info）。
+    - `virtual display is capturing again; consecutive failures reset (was N)`：虛擬螢幕真的接上擷取，級數歸零；沒失敗過不印。
 
 ### `[VIPLE-VR-GAZE]` —— 眼動追蹤與動態注視點（§VR-GAZE-FOVEA，2026-10-31）
 
@@ -4012,7 +4035,7 @@ client：
 - host `[VIPLE-XFER] leftover sweep removed=N bytes=B kept=K failed=F`（§XFER-LEFTOVER，2.1.37 起）：分段上傳開始時清掉收檔資料夾裡自己留下、超過 24 小時的暫存檔；有刪除或刪不掉才印，不印檔名。
 - host `[VIPLE-XFER] make_token: no secure random bytes available, transfer not queued`（Error，2.1.37 起）：取不到密碼學亂數，這次傳輸不排入。
 - Linux host `[VIPLE-FRUC-SRV] Linux Vulkan compute ready: <GPU> … pick=first-of-type|capture-drm-node|encoder-drm-node same_type=N drm=<primary>/<render> capture_hint= encoder_hint= hint_on_lower_type= hint_unmatched=`（2.1.37 起）：平面串流的運算裝置選了哪張、依據是什麼（`same_type`＝類型並列最高的裝置數；提示是 DRM 節點的 major:minor）。
-- Linux host `[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU (candidate A -> B)`（2.1.37 起）：這一場的擷取或編碼器在另一張卡，運算裝置跟著換過去。
+- Linux host `[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU (candidate A -> B)`（2.1.37 起）：這一場的擷取或編碼器在另一張卡，運算裝置跟著換過去。2.1.47 起（§FLAT-MV-SESSION）改成每個場次建立前都判斷，文字是 `… moves to the <依據> GPU for this session (candidate A -> B) capture_hint= encoder_hint=`；2.1.46 以前行程內只對齊一次，那時的 `Vulkan compute device kept at first session: …` 與 `… flat server assist is off until restart` 兩行已經拿掉。同一場中途（沒有換擷取來源）出現這一行，表示提示被另一個 client 的編碼器探測改寫。
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
@@ -4049,3 +4072,106 @@ client：
 ```
 [VIPLE-RIFE-VK] BufferPool: blobs gpuOnly=<n> MB hostVisible=<n> MB (small BAR: intermediates in device-local memory|large BAR)
 ```
+
+### 2026-12-19～20：Linux 主機的探測快取、匯入診斷、每場重判運算裝置，與 `[VIPLE-CODEC]`（2.1.47）
+
+`[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
+
+#### `[VIPLE-PROBE-CACHE-2D]` —— 平面串流沿用編碼器探測結果（host，§PROBE-CACHE-2D；Windows 2026-12-14 起，Linux 的 KMS 擷取 2.1.47 起）
+
+每次 /launch 需要重新列舉編碼器時印一行（`Sunshine/src/video.cpp`），說明這次是沿用快取還是完整探測。
+```
+[VIPLE-PROBE-CACHE-2D] hit encoder=<名稱> revalidate=<codec> hevc= hevc10bit= av1= av110bit= activeHevcMode= activeAv1Mode= hdr= ms= fullProbeMs= …
+[VIPLE-PROBE-CACHE-2D] miss (<原因>)
+[VIPLE-PROBE-CACHE-2D] miss (<原因>) revalidate=<codec> ms=
+[VIPLE-PROBE-CACHE-2D] full probe ms= stored=1 startup=0|1 adapter=<身分字串> hdr= rank= caps=0x…
+[VIPLE-PROBE-CACHE-2D] full probe ms= stored=0 (display did not report its adapter|encoder always reprobes|startup probe too soon after boot uptime=…s)
+[VIPLE-PROBE-CACHE-2D] full probe ms= stored=0 (fewer capabilities than the best probe on this adapter: …)      ← warning
+[VIPLE-PROBE-CACHE-2D] cleared (<原因>)
+[VIPLE-PROBE-CACHE-2D] linux adapter identity unavailable (<原因>); this probe result will not be cached
+[VIPLE-PROBE-CACHE-2D] linux adapter identity: <身分字串>      ← debug 等級
+```
+- `hit`：沿用上次的探測結果，只對要用的那個格式複驗編一張；`ms` 是這次花的時間，`fullProbeMs` 是當初完整探測的時間，行尾另有省下的毫秒數（`savedMs=`）。
+  命中的那一場不會有其他格式的探測錯誤行（例如不能編 AV1 的卡不再每場留 av1_nvenc 的 Error）。
+- `miss (not cached)`：還沒有存過。其他原因的 `miss` 會同時清掉快取（`cleared`）；帶 `revalidate=` 的那一種是複驗編碼失敗，接著完整探測。
+- `full probe … stored=1`：完整探測完、存進快取。`adapter=` 是當鍵用的卡身分，卡或驅動一變字串就不同、舊結果失效。
+- `stored=0 (display did not report its adapter)`：這個擷取後端說不出卡的身分，不快取。Linux 2.1.46 以前所有後端都是這樣；2.1.47 起只有 KMS 擷取回報，
+  Wayland、X11、portal、NvFBC 與「探測接上還沒關的 KWin 虛擬螢幕」仍是這一行（虛擬螢幕在斷線後幾秒才關，快速重連會遇到；結果不會錯，只是那一場沒省到、下一場再重新存）。
+- Linux 的身分字串（`Sunshine/src/platform/linux/probe_identity.h`，只讀 sysfs）：`kms|mem=<編碼裝置型別>|cap=<擷取卡 PCI 位址>|<位址>,<廠商:型號/子系統>,<修訂版>,<驅動>,<版本>;…`，
+  每張顯示卡一段。版本取核心驅動模組的版本；沒有版本檔的驅動改記 `k:<核心版本>`。NVIDIA 的卡這一欄應該是驅動版本而不是 `k:…`。
+  NVENC 固定開第 0 個 CUDA 裝置、與擷取卡無關，所以整組顯示卡都在鍵裡；只用 PCI 位址，card 節點重新編號不會失效。
+- `linux adapter identity unavailable (<原因>)`（info）：sysfs 讀不出需要的欄位，這次結果不快取（行為同 2.1.46）。原因：`capture backend or encode device type missing`、
+  `capture card unknown`、`no DRM cards listed in sysfs`、`card <節點> has no stable address in its uevent`、
+  `no driver version for card <節點> and the kernel release is unreadable`、`capture card <節點> is not among the DRM cards in sysfs`。照括號裡的原因查。
+
+#### `[VIPLE-CAP-IMPORT]` —— Linux 擷取的畫面匯入不了編碼器那一邊（host，§CAP-IMPORT-DIAG，2.1.47 起）
+
+```
+[VIPLE-CAP-IMPORT] dmabuf import into the CUDA|VAAPI encoder's EGL failed (failure #N, imported ok so far M): WxH fourcc=<四個字元>(0x…) modifier=0x… capture-drm=<major:minor|none> encoder-drm=<major:minor|none> same-device=yes|no|unknown[ (capture-drm=none: the capture is not KMS, e.g. PipeWire)]
+```
+- warning；`Sunshine/src/platform/linux/cuda.cpp`、`vaapi.cpp` 的轉換。同時仍會有原本的 `Couldn't import RGB Image: …` 與 `Could not convert image`。
+- 只在行程累計第 1、2、4、8、16… 次失敗時印（`failure #N`），所以同一個行程第二次出事時行數很少；`imported ok so far` 是累計成功張數，一直是 0 表示這種擷取從沒成功過。
+- `same-device=no`：擷取的畫面來自一張卡、編碼器的 EGL 開在另一張卡（螢幕與編碼器不同卡的雙卡主機）。`yes`：同一張卡，往格式（`fourcc`，例如 10-bit 的 AB30）或 `modifier` 查。
+  `unknown`：其中一邊沒記錄節點——VAAPI 編碼端記的是 render node、KMS 記的是 card 節點，VAAPI 路徑一律是 `unknown`，要自己對照兩個數字；
+  編碼器探測建立擷取時也會清掉節點提示，那時可能是 `none`。
+- 成功與失敗的張數同時給 `[VIPLE-VDISP] fallback ended early` 用（退回期間一張都匯入不了就提早結束退回）。只涵蓋 CUDA／VAAPI 的 GL 匯入，讀回記憶體的擷取與 Vulkan 編碼沒有計數。
+
+#### `[VIPLE-FRUC-SRV]` —— Linux 平面主機向量每場重判運算裝置（host，§FLAT-MV-SESSION，2.1.47 起）
+
+`Sunshine/src/platform/linux/flat_fruc_mv_vk.cpp`，規則在 `Sunshine/src/flat_mv_session_policy.h`。
+```
+[VIPLE-FRUC-SRV] session device check: act=keep|busy|move|repair-device|repair-instance cand=A want=B pick=<依據> same_type=N capture_hint= encoder_hint= hint_on_lower_type= hint_unmatched= engines_in_use=N repair=none|device|instance|wait device_fail_streak=N
+[VIPLE-FRUC-SRV] session device check: act=open want=B pick=<依據> capture_hint= encoder_hint= instance=0|1 candidates=N (no compute device was open)
+[VIPLE-FRUC-SRV] Vulkan compute device moves to the <依據> GPU for this session (candidate A -> B) capture_hint= encoder_hint=
+[VIPLE-FRUC-SRV] rebuilding the Vulkan compute device before this session: level=device|instance reason=device-failing|device-lost device_fail_streak=N …
+[VIPLE-FRUC-SRV] vulkan step failed: kind=device|import|soft step=<階段>/<哪一步> vk=<VkResult>[ (device lost)] cand=N submits_so_far=N … (first time this session; totals in the session end line)
+[VIPLE-FRUC-SRV] frame has no usable source: reason=<原因> … submits_so_far=N (first time this session; totals in the session end line)
+[VIPLE-FRUC-SRV] session end: verdict=ok|idle|import-only|no-source|no-result|device-failing|device-lost observed=N submits=N no_source=N fence_miss=N import_ok=N import_fail=N import_skipped=N device_fail=N device_fail_tail=N lost=0|1 path=… cand=N
+[VIPLE-FRUC-SRV] no Vulkan compute device for this session; it sends no vectors (the next session tries again)
+[VIPLE-FRUC-SRV] Linux motion estimator init failed; this session sends no vectors (step and VkResult are in the 'vulkan step failed' line; device_fail_streak=N)
+[VIPLE-FRUC-SRV] old Vulkan compute device left undestroyed: N session(s) could not finish their GPU work on it (handle dropped, reclaimed at process exit)
+[VIPLE-FRUC-SRV] old Vulkan instance left undestroyed: an undestroyed compute device still belongs to it
+[VIPLE-FRUC-SRV] Vulkan instance could not be reopened; trying again in N s at the earliest|later sessions try again
+```
+- `session device check`（info）：每個場次的向量引擎建立前，照當下的擷取／編碼器提示決定運算裝置。`act=keep`／`busy` 只在提示或判斷和上一次印的不同、而且有多張同級卡（`same_type` > 1）、被別的引擎擋住或有待修的狀況時才印，單卡主機不印（兩張同型獨顯的主機實測每場都有一行）。`cand` 是目前開著的候選、`want` 是這一場該用的。
+  `act=keep` 留著；`move` 換到另一張卡（下一行是 `moves to … for this session`，約 1 秒、在編碼執行緒）；`open` 之前沒有裝置、現在開；
+  `busy` 該動但還有別的引擎在用所以不動（Linux 預期不會出現，出現要回頭查）；`repair-device`／`repair-instance` 見下。`pick=` 與 2.1.37 的 `Linux Vulkan compute ready` 同一組值。
+- `session end`：每場結束一行結算，`verdict=ok` 是 info、其餘是 warning。`observed` 進來的幀、`submits` 送出 GPU 工作成功的張數、`import_ok／import_fail` DMA-BUF 匯入的成功與失敗、
+  `import_skipped` 匯入失敗後照間隔（0、1、3、7…最多 255 張）跳過沒試的張數、`device_fail` 裝置自身的失敗（配置、建立影像、submit）、`lost=1` 裝置遺失。
+  `import-only`＝只有匯入失敗（多半是畫面來自另一張卡），`no-source`＝沒有可用的畫面來源，`no-result`＝有幀進來但一張都沒算成、也沒有任何失敗紀錄，
+  `idle`＝沒有幀進來，`device-failing`／`device-lost`＝裝置自己的資源建不起來。`device_fail_streak` 是裝置自身失敗跨場次連續累計的次數（每場加上結尾連續失敗的 `device_fail_tail`），任何一張成功就重算；只有匯入失敗或沒有畫面來源不會累計。
+- `vulkan step failed`（warning，每場每一種只印第一次）：哪一步失敗與 VkResult。`kind=device` 的階段有 `init`、`upload-image`、`upload-buffer`、`pyramid-image`、`vector-image`、
+  `result-image`、`readback-buffer`、`submit`；`kind=import` 是 `import/<哪一步>`，行尾帶 fourcc 與 modifier；`kind=soft` 是 `observe/wait-fence`（等不到上一張的 GPU 工作）。
+  整場沒有向量時先看這一行。
+- `frame has no usable source`（info，每場每種原因只印第一次）：`reason=dmabuf-bad-size|region-too-small|dmabuf-not-imported-and-no-cpu-pixels|no-cpu-pixels`。
+- `rebuilding the Vulkan compute device before this session`（warning）：`device_fail_streak` 累計到 3（中間沒有任何一張成功）或裝置遺失，下一場開始前先重建 device（`level=device`）；
+  再不行重建 instance（`level=instance`）；再不行 `session device check` 會印 `repair=wait`，等 60 秒再一輪。任何一場正常就歸零。修好與否看那一場的 `session end` 是不是 `verdict=ok`。
+  到 2.1.47 為止這個階梯還沒有在實機被觸發過。
+- `old Vulkan compute device left undestroyed`：有場次等不到自己的 GPU 工作、資源沒拆乾淨，換或重建裝置時只丟掉 handle、不銷毀（避免把 server 弄當），留到行程結束。
+- `GPU fence wait timed out at shutdown; …` 2.1.47 起行尾多 `(vk=<VkResult>)`。
+- `server 10s` 行的 `pipe=`（2.1.47 起改了意思）：這 10 秒的向量是什麼時候取的——`overlap`＝都在硬體編碼期間先取好、`after-encode`＝都在編碼完成後才取（Linux 的 FFmpeg 編碼一律是這個）、
+  `mixed`＝兩種都有、`none`＝沒有取；和同一場 `[VIPLE-FRUC-SRV-TX]` 的 `overlapped／after_encode` 一致。新增的 `gpu_pending=` 是「取的時候 GPU 工作已經送出」的張數，
+  也就是 2.1.46 以前 `pipe=overlap` 實際代表的意思（而且那時只看最後一張）；舊值 `sync` 不再出現。舊 log 與 `docs/specs/flat_fruc_server_assist.md` 裡的 `pipe=` 是舊語意。
+
+#### `[VIPLE-CODEC]` —— 指定的影像編碼被換掉（client，§CODEC-LOG，2.1.47 起）
+
+使用者指定了編碼（設定或 `--video-codec`），實際串流用的是別種時印；只記錄、不改選擇。選「自動」時不會出現。
+```
+Qt（`moonlight-qt/app/streaming/session.cpp`，文字規則在 `streaming/codecrequest.h`）
+[VIPLE-CODEC] AV1 requested but the host does not offer it (host codec modes 0x…, AV1 bits 0x…); falling back to HEVC/H.264
+[VIPLE-CODEC] the host does not offer HEVC (requested <編碼>, host codec modes 0x…); falling back to H.264
+[VIPLE-CODEC] PyroWave requested but the host does not offer it (host codec modes 0x…); falling back to HEVC/H.264
+[VIPLE-CODEC] PyroWave is in the format list but this device has no PyroWave decoder (needs Vulkan 1.3); falling back to HEVC/H.264
+[VIPLE-CODEC] no video format left after the host and decoder checks (requested <編碼>); using H.264 as the last resort
+[VIPLE-CODEC] <編碼> requested but not usable for this session; using <編碼> (format 0x…)
+[VIPLE-CODEC] <編碼> was requested, but the stream is <編碼> (format 0x…)
+
+Android（`Game.java`、`MediaCodecDecoderRenderer.java`，文字在 `utils/CodecRequestNote.java`）
+[VIPLE-CODEC] <編碼> requested but <原因>; offering <編碼清單> (formats 0x…)
+[VIPLE-CODEC] <編碼> was requested, but the stream is <編碼> (format 0x…)
+```
+- Qt 依序最多三行：原因（主機沒有／這台沒有解碼器）→ `not usable for this session; using …`（格式鎖定時最後用哪個）→ `was requested, but the stream is …`（解碼器建立時的總檢查）。
+  最後一行不管是哪一條路換掉的都會印，包含 VR 雙顯卡在連線前才換成 HEVC 的情況（那條的原因在 `[VIPLE-VR-SESSION]`／`[VIPLE-VR-DUAL]`）。
+- Android 的原因有三種：`this device has no usable decoder for it`、`the host does not offer it (host codec modes 0x…)`、`it is not available for this kind of session`。
+  平面與 Quest VR 都經過總檢查那一行。
+- 典型情況：指定 AV1 連到不能編 AV1 的主機（例如 GTX 16 系列），會看到「the host does not offer it」加 HEVC 的後兩行。
