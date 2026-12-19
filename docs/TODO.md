@@ -107,6 +107,8 @@
 
 ### Qt client（Windows／Linux／頭盔）
 
+- **雙顯卡補齊單顯卡有的功能（12-20 使用者決定：單顯卡有的雙顯卡都要做，不以測試機的顯卡強弱決定）** — 第一個是補幀
+  （現在一幀兩張影像的場次半速時每張顯示兩格）；已知還缺自動更新率階梯、HEVC 以外的編碼。盤點與設計進行中，逐項列在這一條底下。
 - **雙顯卡場次開場那行 `synth=auto (only while the stream is at half rate …)` 會誤導（12-19 真頭盔發現）** — 雙顯卡（一幀兩張影像）的場次自動降到半速後不補幀，
   這是既有規則（§VR-SYNTH-AUTO：一幀兩張影像的場次不補），不是沒接上；但開場仍印 `synth=auto …` 與
   `half-rate-only vectors: host does not send them - the headset estimates motion while the stream is at half rate`，雙顯卡場次也沒有 `[VIPLE-VR-MODE]` 行，
@@ -320,7 +322,7 @@
     - 探測快取：虛擬螢幕還沒關時重連的那條路（B 節「主機」）、`linux adapter identity unavailable` 的各種原因、單顯卡或其他桌面環境走 KMS 擷取的機器。
     - `[VIPLE-CODEC]`：開發機 client 2.1.48 帶 `--video-codec AV1` 連 CachyOS 桌機已看到三行（`AV1 requested but the host does not offer it (host codec modes 0xf000301, AV1 bits 0x0)`、`not usable for this session; using HEVC`、`AV1 was requested, but the stream is HEVC`），串流正常。Android 那一側已建置（2.1.48 裝到 Pixel 5），實際的 log 還沒看。
       仍沒驗：選自動時一行都沒有；Android 選 AV1 時 logcat 有對應的兩行。
-    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，`qdrop=0` 仍沒驗（要控制器醒著：按一下 Steam 鍵再開場）；`[VIPLE-VR-RATE]` 的新文字已在真頭盔雙顯卡場次看到（頭盔 2.1.48、host 2.1.47，144 Hz，用多連線注入觸發半速）。
+    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，12-20 控制器改插 USB 直連再跑一場 `qdrop=0`，加大有效；但直連時 feature 請求 48 個只有 6 個有回應（經接收器是 44 個有 43 個），原因在查；`[VIPLE-VR-RATE]` 的新文字已在真頭盔雙顯卡場次看到（頭盔 2.1.48、host 2.1.47，144 Hz，用多連線注入觸發半速）。
     - Steam Controller 睡著時開場（2.1.48，CachyOS 桌機 → host）：client 印 `Feature req (warm-up) … no response`、3 秒後 `No input report from any of 5 dev(s) in 3002 ms — controller asleep (press the Steam button)`，整場 `total=0`、正常結束；host 沒有啟用虛擬控制器（沒有 `client has a Steam Controller`），串流照常。確認過不是新版造成：直接讀控制器的裝置節點 2 秒是 0 個位元組，舊版 2.1.46 緊接著跑也一樣。仍沒驗：串流中途按 Steam 鍵叫醒後會不會接上。
     - Steam Controller 要人操作的項目、開發機（Windows client）那條：見 E 節與 D 節。
   - **KMS 擷取跨卡沒有影像：找到原因並修掉（§CUDA-CAPTURE-GPU，2.1.49～2.1.51）** — 暫時關掉虛擬螢幕確定性重現（40 次匯入失敗、0 次成功）：
@@ -889,7 +891,6 @@
 17. **看過 Android 設定頁的新排序與收納後給回饋** — 哪些項目該收進進階、哪些該放回來；Pixel 5 上是 61 項、收起 42 項。
 18. **實體 Steam Controller 動手的部分** — 串流中短按任一鍵再放開、握著確認震動有感覺、控制器睡著時開一場、不經 Puck 直連一場（細節在 E 節）。
 19. **同意在 Pixel 5 開「自動傳送匿名 log」串一場** — 這是使用者的同意設定，沒有替他開；開了才驗得到整場錄製（§LOGDROP-REC）與上傳時機，會真的上傳一份。
-20. **雙顯卡場次降到半速時要不要補幀** — 現在的規則是不補（一幀兩張影像的場次，中間那一格重複顯示），單卡場次會補。要補得讓兩路影像各自補幀，頭盔的運算量約多一倍；要不要做請使用者決定。
 
 ## E. 缺硬體
 
