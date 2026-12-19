@@ -211,6 +211,14 @@
   單元測試兩端通過。驗：Pixel 9 或開發機 client 開 MP-QUIC 連 host，server log 依序出現 `negotiated`→`waiting`→`verified`；多路徑、§Q-STALL-FALLBACK、同一台重開照舊。
   已驗（12-18）：開發機 client `--quic` 區網、Pixel 9 經 Tailscale 各一場，host 依序 `negotiated`→`waiting`→`verified`、串流正常。剩：舊 client 對新 host 的 `unverified` 路徑沒實跑。
   剩：同一個 NAT 後兩台都通過驗證仍以 IP 為 key 互蓋（SV-R020）；host 沒給憑證指紋時證明沒有綁 TLS。
+- **Android 設定頁重新排序與收納（2.1.46）** — 12-19 使用者：「設定頁看起來非常雜亂，要重新排序並收納，相關的項目放在一起，仿造桌面版的排序」。
+  分類順序照桌面版並連號：基本 → 外接顯示器與 XR 眼鏡 → 音訊 → 主機 → 介面 → 輸入 → 手把 → 螢幕控制按鈕 → 網路 → 進階 → 匿名 log；
+  「顯示進階與實驗性選項」移到最上面。補幀、編碼、MP-QUIC、匿名 log 從進階區搬回各自的分類。
+  收納：除了原本的 8 項，再把 11 項不常調的收到進階開關後面（允許減小重新整理率、系統等化器、停用錯誤訊息、搖桿死區、模擬震動兩項、
+  動態感測器兩項、Xbox USB 驅動兩項、串流後顯示延時資訊），收起時 62 項剩 43 項；已存的值照樣生效。設定項的 key、預設值都沒動。
+  Pixel 5 實機看過：收起與展開的項目與順序都對、沒有當機。
+  剩：三個新分類標題（`category_external_display_settings`、`category_network_settings`、`category_logdrop_settings`）其他 26 個語系還沒翻，會顯示英文；
+  「Bold editorial design」是寫死的英文；沒有 USB host／沒有觸控／沒設定 log 收件端的裝置上整類消失的情況沒實機看；收哪些項目等使用者看過再調。
 - **主機協力補幀在撐不住的內顯上每場開頭與每次重試都掉幀（§FRUC-SRV-HOPELESS，2.1.44）** — 12-19 使用者用平板串流到開發機（內顯擷取與編碼）覺得滑鼠跳格。
   開發機 server 的 log：每一場開頭約 10 秒只有 15～23 fps（向量工作每幀 30～50 ms、預算 16.7 ms，拖到編碼），自動停用後回到 57～59 fps；
   60 秒後重試又掉約 6 秒（59→44 fps），之後第 4、9 分鐘與每 5 分鐘各一次，而且每一場都從頭再測。

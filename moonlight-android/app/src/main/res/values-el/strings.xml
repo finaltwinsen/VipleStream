@@ -259,7 +259,7 @@
     <string name="title_native_fps_dialog">Προειδοποίηση εγγενών FPS</string>
     <string name="title_checkbox_enable_audiofx">Ενεργοποίηση υποστήριξης ισοσταθμιστή συστήματος</string>
     <string name="summary_checkbox_enable_audiofx">Επιτρέπει τη λειτουργία των εφέ ήχου κατά τη ροή, αλλά μπορεί να αυξήσει την καθυστέρηση ήχου</string>
-    <string name="category_gamepad_settings">§ 06 · Ρυθμίσεις χειριστηρίου</string>
+    <string name="category_gamepad_settings">§ 07 · Ρυθμίσεις χειριστηρίου</string>
     <string name="title_seekbar_vibrate_fallback_strength">Ρύθμιση έντασης προσομοιωμένης δόνησης</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Ενισχύστε ή μειώστε την ένταση της δόνησης στη συσκευή σας</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -283,7 +283,7 @@
     <string name="summary_enable_mpquic">Χρήση QUIC πολλαπλών διαδρομών (RFC 9443) για τη ροή. Ενεργοποιεί την εναλλαγή μεταξύ Wi-Fi και δικτύου κινητής σε περίπτωση αποτυχίας και τη συνάθροιση εύρους ζώνης με δύο κάρτες δικτύου (NIC).</string>
     <string name="title_mpquic_scheduler">Χρονοπρογραμματιστής διαδρομών</string>
     <string name="summary_mpquic_scheduler">Πώς κατανέμεται η κίνηση σε πολλαπλές διαδρομές δικτύου</string>
-    <string name="category_help">§ 09 · Βοήθεια</string>
+    <string name="category_help">§ 12 · Βοήθεια</string>
     <string name="title_setup_guide">Οδηγός ρύθμισης</string>
     <string name="summary_setup_guide">Προβολή οδηγιών για τη ρύθμιση του υπολογιστή παιχνιδιών σας για ροή</string>
     <string name="title_troubleshooting">Οδηγός αντιμετώπισης προβλημάτων</string>

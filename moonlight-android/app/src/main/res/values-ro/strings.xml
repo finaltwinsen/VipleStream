@@ -251,7 +251,7 @@
     <string name="title_native_fps_dialog">Avertisment privind FPS-ul nativ</string>
     <string name="title_checkbox_enable_audiofx">Activează suportul pentru egalizatorul sistemului</string>
     <string name="summary_checkbox_enable_audiofx">Permite funcționarea efectelor audio în timpul streamingului, dar poate crește latența audio</string>
-    <string name="category_gamepad_settings">§ 06 · Setări gamepad</string>
+    <string name="category_gamepad_settings">§ 07 · Setări gamepad</string>
     <string name="title_seekbar_vibrate_fallback_strength">Ajustează intensitatea vibrației emulate</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Amplifică sau redu intensitatea vibrației pe dispozitiv</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -280,7 +280,7 @@
     <string name="summary_mpquic_scheduler">Modul de distribuire a traficului pe mai multe căi de rețea</string>
     <string name="title_enable_post_stream_toast">Afișează mesajul de latență după streaming</string>
     <string name="summary_enable_post_stream_toast">Afișează un mesaj cu informații despre latență după încheierea streamului</string>
-    <string name="category_help">§ 09 · Ajutor</string>
+    <string name="category_help">§ 12 · Ajutor</string>
     <string name="title_setup_guide">Ghid de configurare</string>
     <string name="summary_setup_guide">Vezi instrucțiuni despre cum să configurezi PC-ul de gaming pentru streaming</string>
     <string name="title_troubleshooting">Ghid de depanare</string>

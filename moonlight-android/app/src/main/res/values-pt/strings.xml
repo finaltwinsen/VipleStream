@@ -299,7 +299,7 @@
     <string name="app_sort_mode_name">Nome (A–Z)</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Aviso de FPS nativo</string>
-    <string name="category_gamepad_settings">§ 06 · Definições do comando</string>
+    <string name="category_gamepad_settings">§ 07 · Definições do comando</string>
     <string name="title_seekbar_vibrate_fallback_strength">Ajustar a intensidade da vibração emulada</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Amplificar ou reduzir a intensidade da vibração no seu dispositivo</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>

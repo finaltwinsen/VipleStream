@@ -292,7 +292,7 @@
     <string name="app_sort_mode_name">Název (A–Z)</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Upozornění na nativní FPS</string>
-    <string name="category_gamepad_settings">§ 06 · Nastavení gamepadu</string>
+    <string name="category_gamepad_settings">§ 07 · Nastavení gamepadu</string>
     <string name="title_seekbar_vibrate_fallback_strength">Upravit intenzitu emulovaných vibrací</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Zesílit nebo zeslabit intenzitu vibrací na vašem zařízení</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>

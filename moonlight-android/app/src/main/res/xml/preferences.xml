@@ -2,6 +2,13 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:seekbar="http://schemas.moonlight-stream.com/apk/res/seekbar">
 
+    <!-- §SETTINGS-ADV：跟桌面版一樣放在整頁最上面。測試、除錯與實驗性的選項預設收起來
+         （StreamSettings 依這個開關把它們從各自的分類移除／加回），收起來的選項照樣套用原本存的值 -->
+    <CheckBoxPreference
+        android:key="checkbox_show_advanced"
+        android:title="@string/title_show_advanced"
+        android:summary="@string/summary_show_advanced"
+        android:defaultValue="false" />
     <PreferenceCategory android:title="@string/category_basic_settings"
         android:key="category_basic_settings">
         <ListPreference
@@ -29,6 +36,43 @@
             android:entries="@array/fps_names"
             android:entryValues="@array/fps_values"
             android:defaultValue="60" />
+        <CheckBoxPreference
+            android:key="checkbox_unlock_fps"
+            android:title="@string/title_unlock_fps"
+            android:summary="@string/summary_unlock_fps"
+            android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_enable_fruc"
+            android:title="@string/title_enable_fruc"
+            android:summary="@string/summary_enable_fruc"
+            android:defaultValue="false" />
+        <ListPreference
+            android:key="list_fruc_quality"
+            android:title="@string/title_fruc_quality"
+            android:summary="@string/summary_fruc_quality"
+            android:entries="@array/fruc_quality_names"
+            android:entryValues="@array/fruc_quality_values"
+            android:defaultValue="1"
+            android:dependency="checkbox_enable_fruc" />
+        <CheckBoxPreference
+            android:key="checkbox_fruc_backend_vulkan"
+            android:title="@string/title_fruc_backend_vulkan"
+            android:summary="@string/summary_fruc_backend_vulkan"
+            android:defaultValue="false"
+            android:dependency="checkbox_enable_fruc" />
+        <CheckBoxPreference
+            android:key="checkbox_fruc_server_assist"
+            android:title="@string/title_fruc_server_assist"
+            android:summary="@string/summary_fruc_server_assist"
+            android:defaultValue="false"
+            android:dependency="checkbox_enable_fruc" />
+        <ListPreference
+            android:key="video_format"
+            android:title="@string/title_video_format"
+            android:entries="@array/video_format_names"
+            android:entryValues="@array/video_format_values"
+            android:summary="@string/summary_video_format"
+            android:defaultValue="auto" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_bitrate_kbps"
             android:dialogMessage="@string/summary_seekbar_bitrate"
@@ -40,6 +84,15 @@
             android:summary="@string/summary_seekbar_bitrate"
             android:text="@string/suffix_seekbar_bitrate_mbps"
             android:title="@string/title_seekbar_bitrate" />
+        <CheckBoxPreference
+            android:key="checkbox_stretch_video"
+            android:title="@string/title_checkbox_stretch_video"
+            android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_reduce_refresh_rate"
+            android:title="@string/title_checkbox_reduce_refresh_rate"
+            android:summary="@string/summary_checkbox_reduce_refresh_rate"
+            android:defaultValue="false" />
         <ListPreference
             android:key="frame_pacing"
             android:title="@string/title_frame_pacing"
@@ -47,10 +100,10 @@
             android:entryValues="@array/video_frame_pacing_values"
             android:summary="@string/summary_frame_pacing"
             android:defaultValue="latency" />
-        <CheckBoxPreference
-            android:key="checkbox_stretch_video"
-            android:title="@string/title_checkbox_stretch_video"
-            android:defaultValue="false" />
+    </PreferenceCategory>
+    <!-- §EXT-DISPLAY／§VITURE：外接顯示器與 XR 眼鏡自成一類；Android TV 或沒有 USB host 的裝置由 StreamSettings 整類拿掉。 -->
+    <PreferenceCategory android:title="@string/category_external_display_settings"
+        android:key="category_external_display">
         <!-- §EXT-DISPLAY：預設「自動」＝只有接上 XR 眼鏡才開；其他外接螢幕不要一接上就把畫面抽走。
              眼鏡使用者也要能關掉（想讓眼鏡鏡像手機畫面、直接用手機觸控時）。 -->
         <ListPreference
@@ -77,16 +130,6 @@
             android:title="@string/title_glasses_diagnostics"
             android:summary="@string/summary_glasses_diagnostics"
             android:persistent="false" />
-        <!-- VipleStream H Phase 2: app-list ordering. Mirrors the Qt
-             client setting; values are AppSortMode enum names so the
-             two clients write the same persisted strings. -->
-        <ListPreference
-            android:key="list_app_sort_mode"
-            android:title="@string/title_app_sort_mode"
-            android:summary="@string/summary_app_sort_mode"
-            android:entries="@array/app_sort_mode_names"
-            android:entryValues="@array/app_sort_mode_values"
-            android:defaultValue="RECENT" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_audio_settings">
         <ListPreference
@@ -97,36 +140,110 @@
             android:entryValues="@array/audio_config_values"
             android:defaultValue="2" />
         <CheckBoxPreference
+            android:key="checkbox_host_audio"
+            android:title="@string/title_checkbox_host_audio"
+            android:summary="@string/summary_checkbox_host_audio"
+            android:defaultValue="false" />
+        <CheckBoxPreference
             android:key="checkbox_enable_audiofx"
             android:title="@string/title_checkbox_enable_audiofx"
             android:summary="@string/summary_checkbox_enable_audiofx"
             android:defaultValue="false" />
     </PreferenceCategory>
+    <PreferenceCategory android:title="@string/category_host_settings">
+        <CheckBoxPreference
+            android:key="checkbox_enable_sops"
+            android:title="@string/title_checkbox_enable_sops"
+            android:summary="@string/summary_checkbox_enable_sops"
+            android:defaultValue="true" />
+        <EditTextPreference
+            android:key="relay_url"
+            android:title="@string/relay_url_title"
+            android:summary="@string/relay_url_summary"
+            android:defaultValue="" />
+        <EditTextPreference
+            android:key="relay_psk"
+            android:title="@string/relay_psk_title"
+            android:summary="@string/relay_psk_summary"
+            android:defaultValue=""
+            android:inputType="textPassword" />
+    </PreferenceCategory>
+    <PreferenceCategory android:title="@string/category_ui_settings"
+        android:key="category_ui_settings">
+        <CheckBoxPreference
+            android:key="checkbox_design_bold"
+            android:title="Bold editorial design"
+            android:summary="Magazine-cover energy: oversized display titles on the home masthead and bigger §NN section meta on each tile. OFF = Safe (quieter editorial grid). Takes effect the next time each screen is opened."
+            android:defaultValue="false" />
+        <com.limelight.preferences.LanguagePreference
+            android:key="list_languages"
+            android:title="@string/title_language_list"
+            android:entries="@array/language_names"
+            android:entryValues="@array/language_values"
+            android:summary="@string/summary_language_list"
+            android:defaultValue="default" />
+        <!-- VipleStream H Phase 2: app-list ordering. Mirrors the Qt
+             client setting; values are AppSortMode enum names so the
+             two clients write the same persisted strings. -->
+        <ListPreference
+            android:key="list_app_sort_mode"
+            android:title="@string/title_app_sort_mode"
+            android:summary="@string/summary_app_sort_mode"
+            android:entries="@array/app_sort_mode_names"
+            android:entryValues="@array/app_sort_mode_values"
+            android:defaultValue="RECENT" />
+        <com.limelight.preferences.SmallIconCheckboxPreference
+            android:key="checkbox_small_icon_mode"
+            android:title="@string/title_checkbox_small_icon_mode"
+            android:summary="@string/summary_checkbox_small_icon_mode" />
+        <CheckBoxPreference
+            android:key="checkbox_enable_pip"
+            android:title="@string/title_checkbox_enable_pip"
+            android:summary="@string/summary_checkbox_enable_pip"
+            android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_disable_warnings"
+            android:title="@string/title_checkbox_disable_warnings"
+            android:summary="@string/summary_checkbox_disable_warnings"
+            android:defaultValue="false" />
+        <ListPreference
+            android:key="update_mode"
+            android:title="@string/title_update_mode"
+            android:summary="%s"
+            android:entries="@array/update_mode_names"
+            android:entryValues="@array/update_mode_values"
+            android:defaultValue="auto" />
+    </PreferenceCategory>
+    <PreferenceCategory android:title="@string/category_input_settings"
+        android:key="category_input_settings">
+        <CheckBoxPreference
+            android:key="checkbox_absolute_mouse_mode"
+            android:title="@string/title_checkbox_absolute_mouse_mode"
+            android:summary="@string/summary_checkbox_absolute_mouse_mode"
+            android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_touchscreen_trackpad"
+            android:title="@string/title_checkbox_touchscreen_trackpad"
+            android:summary="@string/summary_checkbox_touchscreen_trackpad"
+            android:defaultValue="true" />
+        <CheckBoxPreference
+            android:key="checkbox_mouse_nav_buttons"
+            android:title="@string/title_checkbox_mouse_nav_buttons"
+            android:summary="@string/summary_checkbox_mouse_nav_buttons"
+            android:defaultValue="false" />
+    </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_gamepad_settings"
         android:key="category_gamepad_settings">
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_deadzone"
-            android:defaultValue="7"
-            android:max="20"
-            android:summary="@string/summary_seekbar_deadzone"
-            android:text="@string/suffix_seekbar_deadzone"
-            android:title="@string/title_seekbar_deadzone"/>
+        <CheckBoxPreference
+            android:key="checkbox_flip_face_buttons"
+            android:title="@string/title_checkbox_flip_face_buttons"
+            android:summary="@string/summary_checkbox_flip_face_buttons"
+            android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_multi_controller"
             android:title="@string/title_checkbox_multi_controller"
             android:summary="@string/summary_checkbox_multi_controller"
             android:defaultValue="true" />
-        <CheckBoxPreference
-            android:key="checkbox_usb_driver"
-            android:title="@string/title_checkbox_xb1_driver"
-            android:summary="@string/summary_checkbox_xb1_driver"
-            android:defaultValue="true" />
-        <CheckBoxPreference
-            android:key="checkbox_usb_bind_all"
-            android:dependency="checkbox_usb_driver"
-            android:title="@string/title_checkbox_usb_bind_all"
-            android:summary="@string/summary_checkbox_usb_bind_all"
-            android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_mouse_emulation"
             android:title="@string/title_checkbox_mouse_emulation"
@@ -141,6 +258,18 @@
             android:entryValues="@array/analog_scrolling_values"
             android:defaultValue="right" />
         <CheckBoxPreference
+            android:key="checkbox_gamepad_touchpad_as_mouse"
+            android:title="@string/title_checkbox_gamepad_touchpad_as_mouse"
+            android:summary="@string/summary_checkbox_gamepad_touchpad_as_mouse"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_deadzone"
+            android:defaultValue="7"
+            android:max="20"
+            android:summary="@string/summary_seekbar_deadzone"
+            android:text="@string/suffix_seekbar_deadzone"
+            android:title="@string/title_seekbar_deadzone"/>
+        <CheckBoxPreference
             android:key="checkbox_vibrate_fallback"
             android:title="@string/title_checkbox_vibrate_fallback"
             android:summary="@string/summary_checkbox_vibrate_fallback"
@@ -154,16 +283,6 @@
             android:text="@string/suffix_seekbar_vibrate_fallback_strength"
             android:title="@string/title_seekbar_vibrate_fallback_strength"/>
         <CheckBoxPreference
-            android:key="checkbox_flip_face_buttons"
-            android:title="@string/title_checkbox_flip_face_buttons"
-            android:summary="@string/summary_checkbox_flip_face_buttons"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_gamepad_touchpad_as_mouse"
-            android:title="@string/title_checkbox_gamepad_touchpad_as_mouse"
-            android:summary="@string/summary_checkbox_gamepad_touchpad_as_mouse"
-            android:defaultValue="false" />
-        <CheckBoxPreference
             android:key="checkbox_gamepad_motion_sensors"
             android:title="@string/title_checkbox_gamepad_motion_sensors"
             android:summary="@string/summary_checkbox_gamepad_motion_sensors"
@@ -173,23 +292,16 @@
             android:title="@string/title_checkbox_gamepad_motion_fallback"
             android:summary="@string/summary_checkbox_gamepad_motion_fallback"
             android:defaultValue="false" />
-    </PreferenceCategory>
-    <PreferenceCategory android:title="@string/category_input_settings"
-        android:key="category_input_settings">
         <CheckBoxPreference
-            android:key="checkbox_touchscreen_trackpad"
-            android:title="@string/title_checkbox_touchscreen_trackpad"
-            android:summary="@string/summary_checkbox_touchscreen_trackpad"
+            android:key="checkbox_usb_driver"
+            android:title="@string/title_checkbox_xb1_driver"
+            android:summary="@string/summary_checkbox_xb1_driver"
             android:defaultValue="true" />
         <CheckBoxPreference
-            android:key="checkbox_mouse_nav_buttons"
-            android:title="@string/title_checkbox_mouse_nav_buttons"
-            android:summary="@string/summary_checkbox_mouse_nav_buttons"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_absolute_mouse_mode"
-            android:title="@string/title_checkbox_absolute_mouse_mode"
-            android:summary="@string/summary_checkbox_absolute_mouse_mode"
+            android:key="checkbox_usb_bind_all"
+            android:dependency="checkbox_usb_driver"
+            android:title="@string/title_checkbox_usb_bind_all"
+            android:summary="@string/summary_checkbox_usb_bind_all"
             android:defaultValue="false" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_on_screen_controls_settings"
@@ -238,137 +350,24 @@
             android:positiveButtonText="@string/yes"
             android:negativeButtonText="@string/no"
             />
-
     </PreferenceCategory>
-    <PreferenceCategory android:title="@string/category_host_settings">
+    <!-- 對應桌面版的「網路（MP-QUIC）」。 -->
+    <PreferenceCategory android:title="@string/category_network_settings"
+        android:key="category_network_settings">
+        <!-- VipleStream §Q MP-QUIC: multipath transport toggle + scheduler -->
         <CheckBoxPreference
-            android:key="checkbox_enable_sops"
-            android:title="@string/title_checkbox_enable_sops"
-            android:summary="@string/summary_checkbox_enable_sops"
-            android:defaultValue="true" />
-        <CheckBoxPreference
-            android:key="checkbox_host_audio"
-            android:title="@string/title_checkbox_host_audio"
-            android:summary="@string/summary_checkbox_host_audio"
-            android:defaultValue="false" />
-        <EditTextPreference
-            android:key="relay_url"
-            android:title="@string/relay_url_title"
-            android:summary="@string/relay_url_summary"
-            android:defaultValue="" />
-        <EditTextPreference
-            android:key="relay_psk"
-            android:title="@string/relay_psk_title"
-            android:summary="@string/relay_psk_summary"
-            android:defaultValue=""
-            android:inputType="textPassword" />
-    </PreferenceCategory>
-    <PreferenceCategory android:title="@string/category_ui_settings"
-        android:key="category_ui_settings">
-        <CheckBoxPreference
-            android:key="checkbox_design_bold"
-            android:title="Bold editorial design"
-            android:summary="Magazine-cover energy: oversized display titles on the home masthead and bigger §NN section meta on each tile. OFF = Safe (quieter editorial grid). Takes effect the next time each screen is opened."
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_enable_pip"
-            android:title="@string/title_checkbox_enable_pip"
-            android:summary="@string/summary_checkbox_enable_pip"
-            android:defaultValue="false" />
-        <com.limelight.preferences.LanguagePreference
-            android:key="list_languages"
-            android:title="@string/title_language_list"
-            android:entries="@array/language_names"
-            android:entryValues="@array/language_values"
-            android:summary="@string/summary_language_list"
-            android:defaultValue="default" />
-        <ListPreference
-            android:key="update_mode"
-            android:title="@string/title_update_mode"
-            android:summary="%s"
-            android:entries="@array/update_mode_names"
-            android:entryValues="@array/update_mode_values"
-            android:defaultValue="auto" />
-        <com.limelight.preferences.SmallIconCheckboxPreference
-            android:key="checkbox_small_icon_mode"
-            android:title="@string/title_checkbox_small_icon_mode"
-            android:summary="@string/summary_checkbox_small_icon_mode" />
-    </PreferenceCategory>
-    <PreferenceCategory android:title="@string/category_advanced_settings"
-        android:key="category_advanced_settings">
-        <!-- §SETTINGS-ADV：測試、除錯與實驗性的選項預設收起來（StreamSettings 依這個開關移除／加回），
-             收起來的選項照樣套用原本存的值 -->
-        <CheckBoxPreference
-            android:key="checkbox_show_advanced"
-            android:title="@string/title_show_advanced"
-            android:summary="@string/summary_show_advanced"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_unlock_fps"
-            android:title="@string/title_unlock_fps"
-            android:summary="@string/summary_unlock_fps"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_reduce_refresh_rate"
-            android:title="@string/title_checkbox_reduce_refresh_rate"
-            android:summary="@string/summary_checkbox_reduce_refresh_rate"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_disable_warnings"
-            android:title="@string/title_checkbox_disable_warnings"
-            android:summary="@string/summary_checkbox_disable_warnings"
+            android:key="checkbox_enable_mpquic"
+            android:title="@string/title_enable_mpquic"
+            android:summary="@string/summary_enable_mpquic"
             android:defaultValue="false" />
         <ListPreference
-            android:key="video_format"
-            android:title="@string/title_video_format"
-            android:entries="@array/video_format_names"
-            android:entryValues="@array/video_format_values"
-            android:summary="@string/summary_video_format"
-            android:defaultValue="auto" />
-        <CheckBoxPreference
-            android:key="checkbox_enable_hdr"
-            android:title="@string/title_enable_hdr"
-            android:summary="@string/summary_enable_hdr"
-            android:defaultValue="false" />
-        <CheckBoxPreference
-            android:key="checkbox_enable_fruc"
-            android:title="@string/title_enable_fruc"
-            android:summary="@string/summary_enable_fruc"
-            android:defaultValue="false" />
-        <ListPreference
-            android:key="list_fruc_quality"
-            android:title="@string/title_fruc_quality"
-            android:summary="@string/summary_fruc_quality"
-            android:entries="@array/fruc_quality_names"
-            android:entryValues="@array/fruc_quality_values"
-            android:defaultValue="1"
-            android:dependency="checkbox_enable_fruc" />
-        <CheckBoxPreference
-            android:key="checkbox_fruc_backend_vulkan"
-            android:title="@string/title_fruc_backend_vulkan"
-            android:summary="@string/summary_fruc_backend_vulkan"
-            android:defaultValue="false"
-            android:dependency="checkbox_enable_fruc" />
-        <CheckBoxPreference
-            android:key="checkbox_fruc_server_assist"
-            android:title="@string/title_fruc_server_assist"
-            android:summary="@string/summary_fruc_server_assist"
-            android:defaultValue="false"
-            android:dependency="checkbox_enable_fruc" />
-        <CheckBoxPreference
-            android:key="checkbox_full_range"
-            android:title="@string/title_full_range"
-            android:summary="@string/summary_full_range"
-            android:defaultValue="false" />
-        <!-- VipleStream §M.parity W5: opt-in 4:4:4 chroma to mirror PC
-             moonlight-qt enableYUV444. Effective only when the
-             MediaCodec decoder advertises HEVCProfileMain444_*; on
-             typical mobile decoders this stays a no-op. -->
-        <CheckBoxPreference
-            android:key="checkbox_enable_yuv444"
-            android:title="@string/title_enable_yuv444"
-            android:summary="@string/summary_enable_yuv444"
-            android:defaultValue="false" />
+            android:key="list_mpquic_scheduler"
+            android:title="@string/title_mpquic_scheduler"
+            android:summary="@string/summary_mpquic_scheduler"
+            android:entries="@array/mpquic_scheduler_names"
+            android:entryValues="@array/mpquic_scheduler_values"
+            android:defaultValue="0"
+            android:dependency="checkbox_enable_mpquic" />
         <!-- VipleStream §M.parity W4: packet MTU, mirrors PC packetSize.
              Default 1392 matches the previous hardcoded value (1500-byte
              Ethernet minus IP/UDP/ENet headers); tune down to 1024 over
@@ -384,20 +383,28 @@
             android:summary="@string/summary_packet_size"
             android:dialogMessage="@string/summary_packet_size"
             android:text="@string/suffix_packet_size" />
-        <!-- VipleStream §Q MP-QUIC: multipath transport toggle + scheduler -->
+    </PreferenceCategory>
+    <PreferenceCategory android:title="@string/category_advanced_settings"
+        android:key="category_advanced_settings">
         <CheckBoxPreference
-            android:key="checkbox_enable_mpquic"
-            android:title="@string/title_enable_mpquic"
-            android:summary="@string/summary_enable_mpquic"
+            android:key="checkbox_enable_hdr"
+            android:title="@string/title_enable_hdr"
+            android:summary="@string/summary_enable_hdr"
             android:defaultValue="false" />
-        <ListPreference
-            android:key="list_mpquic_scheduler"
-            android:title="@string/title_mpquic_scheduler"
-            android:summary="@string/summary_mpquic_scheduler"
-            android:entries="@array/mpquic_scheduler_names"
-            android:entryValues="@array/mpquic_scheduler_values"
-            android:defaultValue="0"
-            android:dependency="checkbox_enable_mpquic" />
+        <CheckBoxPreference
+            android:key="checkbox_full_range"
+            android:title="@string/title_full_range"
+            android:summary="@string/summary_full_range"
+            android:defaultValue="false" />
+        <!-- VipleStream §M.parity W5: opt-in 4:4:4 chroma to mirror PC
+             moonlight-qt enableYUV444. Effective only when the
+             MediaCodec decoder advertises HEVCProfileMain444_*; on
+             typical mobile decoders this stays a no-op. -->
+        <CheckBoxPreference
+            android:key="checkbox_enable_yuv444"
+            android:title="@string/title_enable_yuv444"
+            android:summary="@string/summary_enable_yuv444"
+            android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_enable_perf_overlay"
             android:title="@string/title_enable_perf_overlay"
@@ -408,7 +415,10 @@
             android:title="@string/title_enable_post_stream_toast"
             android:summary="@string/summary_enable_post_stream_toast"
             android:defaultValue="false"/>
-        <!-- §LOGDROP：收件端網址是空的時，StreamSettings 會移掉這一項。 -->
+    </PreferenceCategory>
+    <!-- §LOGDROP：對應桌面版的「匿名 log」；收件端網址是空的時，StreamSettings 會把整類拿掉。 -->
+    <PreferenceCategory android:title="@string/category_logdrop_settings"
+        android:key="category_logdrop">
         <CheckBoxPreference
             android:key="checkbox_logdrop_auto"
             android:title="@string/title_logdrop_auto"

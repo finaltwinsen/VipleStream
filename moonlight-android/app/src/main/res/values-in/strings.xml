@@ -254,7 +254,7 @@
     <string name="app_sort_mode_name">Nama (A–Z)</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Peringatan FPS asli</string>
-    <string name="category_gamepad_settings">§ 06 · Pengaturan Gamepad</string>
+    <string name="category_gamepad_settings">§ 07 · Pengaturan Gamepad</string>
     <string name="title_seekbar_vibrate_fallback_strength">Atur intensitas getaran emulasi</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Perkuat atau kurangi intensitas getaran di perangkat Anda</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -282,7 +282,7 @@
     <string name="summary_enable_perf_overlay">Tampilkan informasi kinerja stream secara real-time saat streaming</string>
     <string name="title_enable_post_stream_toast">Tampilkan pesan latensi setelah streaming</string>
     <string name="summary_enable_post_stream_toast">Tampilkan pesan informasi latensi setelah stream berakhir</string>
-    <string name="category_help">§ 09 · Bantuan</string>
+    <string name="category_help">§ 12 · Bantuan</string>
     <string name="title_setup_guide">Panduan penyiapan</string>
     <string name="summary_setup_guide">Lihat petunjuk cara menyiapkan PC gaming Anda untuk streaming</string>
     <string name="title_troubleshooting">Panduan pemecahan masalah</string>

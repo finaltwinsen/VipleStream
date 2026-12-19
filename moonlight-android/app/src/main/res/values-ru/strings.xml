@@ -299,7 +299,7 @@
     <string name="app_sort_mode_name">Название (A–Z)</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Предупреждение о нативной частоте кадров</string>
-    <string name="category_gamepad_settings">§ 06 · Настройки геймпада</string>
+    <string name="category_gamepad_settings">§ 07 · Настройки геймпада</string>
     <string name="title_seekbar_vibrate_fallback_strength">Интенсивность эмулируемой вибрации</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Усиление или ослабление вибрации вашего устройства</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>

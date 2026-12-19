@@ -21,6 +21,7 @@ import android.preference.ListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceCategory;
 import android.preference.PreferenceFragment;
+import android.preference.PreferenceGroup;
 import android.preference.PreferenceManager;
 import android.preference.PreferenceScreen;
 import android.util.DisplayMetrics;
@@ -316,17 +317,17 @@ public class StreamSettings extends Activity {
                     }
                 });
             }
+            PreferenceScreen screen = getPreferenceScreen();
+
             // Android TV 沒有這台裝置的螢幕可當觸控板，沒有 USB host 也接不了眼鏡。跟手把 USB 選項一樣直接拿掉。
+            // 這四項（外接顯示模式、調暗手機螢幕、時間扭曲、眼鏡診斷）自成「外接顯示器與 XR 眼鏡」一類，
+            // 所以整類一起拿掉；removePreference 只移除直接子項，不能再從基本設定那一類移。
             if (getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)
                     || !getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
-                PreferenceCategory basic =
-                        (PreferenceCategory) findPreference("category_basic_settings");
-                basic.removePreference(findPreference("list_external_display_mode"));
-                basic.removePreference(findPreference("checkbox_external_display_dim"));
-                basic.removePreference(findPreference("checkbox_glasses_timewarp"));
-                basic.removePreference(findPreference("glasses_diagnostics"));
+                PreferenceCategory externalDisplay =
+                        (PreferenceCategory) findPreference("category_external_display");
+                screen.removePreference(externalDisplay);
             }
-            PreferenceScreen screen = getPreferenceScreen();
 
             // hide on-screen controls category on non touch screen devices
             if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
@@ -748,7 +749,8 @@ public class StreamSettings extends Activity {
             setupLogDrop();
         }
 
-        // §SETTINGS-ADV：「顯示進階與實驗性選項」關著時，進階區收起這些測試、除錯與實驗性的選項。
+        // §SETTINGS-ADV：「顯示進階與實驗性選項」關著時，收起這些測試、除錯與實驗性的選項。
+        // 這些選項跟著相關的項目放在各自的分類（基本、網路、進階），不是都在進階區。
         // 只是不顯示：值照樣存在 SharedPreferences、照樣套用。
         private static final String[] ADVANCED_ONLY_KEYS = {
                 "checkbox_unlock_fps",
@@ -759,51 +761,75 @@ public class StreamSettings extends Activity {
                 "checkbox_enable_yuv444",
                 "seekbar_packet_size",
                 "list_mpquic_scheduler",
+                // 2026-12-19 收納：不常調的項目也收到「顯示進階與實驗性選項」後面（已存的值照樣生效，只是預設不顯示）
+                "checkbox_reduce_refresh_rate",
+                "checkbox_enable_audiofx",
+                "checkbox_disable_warnings",
+                "seekbar_deadzone",
+                "checkbox_vibrate_fallback",
+                "seekbar_vibrate_fallback_strength",
+                "checkbox_gamepad_motion_sensors",
+                "checkbox_gamepad_motion_fallback",
+                "checkbox_usb_driver",
+                "checkbox_usb_bind_all",
+                "checkbox_enable_post_stream_toast",
         };
         private final ArrayList<Preference> advancedOnlyPrefs = new ArrayList<>();
+        // 跟 advancedOnlyPrefs 同索引：每個選項原本所在的分類。
+        // 選項被移除之後 getParent() 會變成 null，要加回去就得先記下來。
+        private final ArrayList<PreferenceGroup> advancedOnlyParents = new ArrayList<>();
 
         private void setupAdvancedToggle() {
-            final PreferenceCategory category =
-                    (PreferenceCategory) findPreference("category_advanced_settings");
             CheckBoxPreference toggle = (CheckBoxPreference) findPreference("checkbox_show_advanced");
-            if (category == null || toggle == null) {
+            if (toggle == null) {
                 return;
             }
 
-            // 收起再加回時照 XML 的順序排，不要排到最後面（XML 載入時每個選項都已經編好 order）
-            category.setOrderingAsAdded(false);
             for (String key : ADVANCED_ONLY_KEYS) {
-                Preference pref = category.findPreference(key);
-                if (pref != null) {
-                    advancedOnlyPrefs.add(pref);
+                // 上面依裝置能力移除掉的選項這裡找不到，就不列入
+                Preference pref = findPreference(key);
+                if (pref == null) {
+                    continue;
                 }
+                PreferenceGroup parent = pref.getParent();
+                if (parent == null) {
+                    continue;
+                }
+                // 收起再加回時照 XML 的順序排，不要排到最後面（XML 載入時每個選項都已經編好 order）
+                parent.setOrderingAsAdded(false);
+                advancedOnlyPrefs.add(pref);
+                advancedOnlyParents.add(parent);
             }
 
-            applyAdvancedVisibility(category, toggle.isChecked());
+            applyAdvancedVisibility(toggle.isChecked());
             toggle.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    applyAdvancedVisibility(category, (Boolean) newValue);
+                    applyAdvancedVisibility((Boolean) newValue);
                     return true;
                 }
             });
         }
 
-        private void applyAdvancedVisibility(PreferenceCategory category, boolean show) {
-            for (Preference pref : advancedOnlyPrefs) {
-                boolean shown = category.findPreference(pref.getKey()) != null;
+        private void applyAdvancedVisibility(boolean show) {
+            for (int i = 0; i < advancedOnlyPrefs.size(); i++) {
+                Preference pref = advancedOnlyPrefs.get(i);
+                // removePreference／addPreference 只對直接子項有效，所以一律對原本的分類操作
+                PreferenceGroup parent = advancedOnlyParents.get(i);
+                boolean shown = parent.findPreference(pref.getKey()) != null;
                 if (show && !shown) {
-                    category.addPreference(pref);
+                    parent.addPreference(pref);
                 }
                 else if (!show && shown) {
-                    category.removePreference(pref);
+                    parent.removePreference(pref);
                 }
             }
         }
 
         private void setupLogDrop() {
+            // 匿名 log 的兩個選項自成一類（對應桌面版的「匿名 log」），不在進階區
             PreferenceCategory category =
-                    (PreferenceCategory) findPreference("category_advanced_settings");
+                    (PreferenceCategory) findPreference("category_logdrop");
             CheckBoxPreference toggle = (CheckBoxPreference) findPreference("checkbox_logdrop_auto");
             Preference uploadNow = findPreference("pref_logdrop_upload_now");
             if (category == null || toggle == null) {
@@ -811,10 +837,8 @@ public class StreamSettings extends Activity {
             }
             if (!LogDrop.isConfigured()) {
                 // §LOGDROP：還沒填收件端網址就不要出現，避免勾了卻沒有任何上傳。
-                category.removePreference(toggle);
-                if (uploadNow != null) {
-                    category.removePreference(uploadNow);
-                }
+                // 這一類只有這兩個選項，整類一起拿掉，不留空的分類標題。
+                getPreferenceScreen().removePreference(category);
                 return;
             }
             Activity activity = getActivity();

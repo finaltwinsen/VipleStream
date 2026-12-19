@@ -257,7 +257,7 @@
     <string name="title_native_fps_dialog">Advarsel om innebygd FPS</string>
     <string name="title_checkbox_enable_audiofx">Aktiver støtte for systemets equalizer</string>
     <string name="summary_checkbox_enable_audiofx">Lar lydeffekter fungere under strømming, men kan øke lydforsinkelsen</string>
-    <string name="category_gamepad_settings">§ 06 · Spillkontrollerinnstillinger</string>
+    <string name="category_gamepad_settings">§ 07 · Spillkontrollerinnstillinger</string>
     <string name="title_seekbar_vibrate_fallback_strength">Juster intensiteten på emulert vibrasjon</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Forsterk eller reduser vibrasjonsintensiteten på enheten</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -280,7 +280,7 @@
     <string name="summary_enable_mpquic">Bruk QUIC med flere stier (RFC 9443) til strømming. Gir automatisk overgang mellom WiFi og mobilnett samt båndbreddeaggregering med to nettverkskort.</string>
     <string name="title_mpquic_scheduler">Stiplanlegger</string>
     <string name="summary_mpquic_scheduler">Hvordan trafikken fordeles over flere nettverksstier</string>
-    <string name="category_help">§ 09 · Hjelp</string>
+    <string name="category_help">§ 12 · Hjelp</string>
     <string name="title_setup_guide">Oppsettsveiledning</string>
     <string name="summary_setup_guide">Se instruksjoner for hvordan du setter opp spill-PC-en for strømming</string>
     <string name="title_troubleshooting">Feilsøkingsveiledning</string>

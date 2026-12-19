@@ -273,7 +273,7 @@
     <string name="title_native_fps_dialog">Waarschuwing native FPS</string>
     <string name="title_checkbox_enable_audiofx">Ondersteuning voor systeemequalizer inschakelen</string>
     <string name="summary_checkbox_enable_audiofx">Laat audio-effecten werken tijdens het streamen, maar kan de audiolatentie verhogen</string>
-    <string name="category_gamepad_settings">§ 06 · Gamepadinstellingen</string>
+    <string name="category_gamepad_settings">§ 07 · Gamepadinstellingen</string>
     <string name="title_seekbar_vibrate_fallback_strength">Intensiteit van geëmuleerde trilling aanpassen</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Versterk of verminder de trilintensiteit op je apparaat</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -296,7 +296,7 @@
     <string name="summary_enable_mpquic">Gebruik QUIC-multipad (RFC 9443) voor streaming. Maakt failover tussen WiFi en mobiel netwerk en bandbreedtebundeling via twee netwerkkaarten mogelijk.</string>
     <string name="title_mpquic_scheduler">Padplanner</string>
     <string name="summary_mpquic_scheduler">Hoe verkeer over meerdere netwerkpaden wordt verdeeld</string>
-    <string name="category_help">§ 09 · Help</string>
+    <string name="category_help">§ 12 · Help</string>
     <string name="title_setup_guide">Installatiehandleiding</string>
     <string name="summary_setup_guide">Bekijk instructies om je game-pc in te stellen voor streaming</string>
     <string name="title_troubleshooting">Handleiding probleemoplossing</string>

@@ -356,13 +356,13 @@
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Native FPS Warning</string>
 
-    <string name="category_audio_settings">§ 02 · Audio Settings</string>
+    <string name="category_audio_settings">§ 03 · Audio Settings</string>
     <string name="title_audio_config_list">Surround sound configuration</string>
     <string name="summary_audio_config_list">Enable 5.1 or 7.1 surround sound for home-theater systems</string>
     <string name="title_checkbox_enable_audiofx">Enable system equalizer support</string>
     <string name="summary_checkbox_enable_audiofx">Allows audio effects to function while streaming, but may increase audio latency</string>
 
-    <string name="category_gamepad_settings">§ 06 · Gamepad Settings</string>
+    <string name="category_gamepad_settings">§ 07 · Gamepad Settings</string>
     <string name="title_checkbox_multi_controller">Automatic gamepad presence detection</string>
     <string name="summary_checkbox_multi_controller">Unchecking this option forces a gamepad to always be present</string>
     <string name="title_checkbox_vibrate_fallback">Emulate rumble support with vibration</string>
@@ -388,7 +388,7 @@
     <string name="title_checkbox_gamepad_motion_fallback">Emulate gamepad motion sensor support</string>
     <string name="summary_checkbox_gamepad_motion_fallback">Uses your device\'s built-in motion sensors if gamepad sensors are not supported by your connected gamepad or your Android version.\nNote: Enabling this option may cause your gamepad to appear as a PlayStation controller on the host.</string>
 
-    <string name="category_input_settings">§ 05 · Input Settings</string>
+    <string name="category_input_settings">§ 06 · Input Settings</string>
     <string name="title_checkbox_touchscreen_trackpad">Use the touchscreen as a trackpad</string>
     <string name="summary_checkbox_touchscreen_trackpad">If enabled, the touchscreen acts like a trackpad. If disabled, the touchscreen directly controls the mouse cursor.</string>
     <string name="title_checkbox_absolute_mouse_mode">Remote desktop mouse mode</string>
@@ -415,7 +415,7 @@
     <string name="dialog_title_osc_opacity">Change opacity</string>
     <string name="suffix_osc_opacity">%</string>
 
-    <string name="category_ui_settings">§ 04 · UI Settings</string>
+    <string name="category_ui_settings">§ 05 · UI Settings</string>
     <string name="title_checkbox_enable_pip">Enable Picture-in-Picture observer mode</string>
     <string name="summary_checkbox_enable_pip">Allows the stream to be viewed (but not controlled) while multitasking</string>
     <string name="title_language_list">Language</string>
@@ -423,13 +423,13 @@
     <string name="title_checkbox_small_icon_mode">Use small box art</string>
     <string name="summary_checkbox_small_icon_mode">Smaller box art in the app grid allows more apps to be visible on screen</string>
 
-    <string name="category_host_settings">§ 03 · Host Settings</string>
+    <string name="category_host_settings">§ 04 · Host Settings</string>
     <string name="title_checkbox_enable_sops">Optimize game settings</string>
     <string name="summary_checkbox_enable_sops">Allow GFE to modify game settings for optimal streaming</string>
     <string name="title_checkbox_host_audio">Play audio on PC</string>
     <string name="summary_checkbox_host_audio">Play audio from the computer and this device</string>
 
-    <string name="category_advanced_settings">§ 07 · Advanced Settings</string>
+    <string name="category_advanced_settings">§ 10 · Advanced Settings</string>
     <string name="title_unlock_fps">Unlock all possible frame rates</string>
     <string name="summary_unlock_fps">Streaming at 90 or 120 FPS may reduce latency on high-end devices but can cause lag or instability on devices that can\'t support it</string>
     <string name="title_checkbox_reduce_refresh_rate">Allow refresh rate reduction</string>
@@ -453,7 +453,7 @@
     <string name="title_enable_post_stream_toast">Show latency message after streaming</string>
     <string name="summary_enable_post_stream_toast">Display a latency information message after the stream ends</string>
 
-    <string name="category_help">§ 09 · Help</string>
+    <string name="category_help">§ 12 · Help</string>
     <string name="title_setup_guide">Setup guide</string>
     <string name="summary_setup_guide">View instructions on how to set up your gaming PC for streaming</string>
     <string name="title_troubleshooting">Troubleshooting guide</string>
@@ -540,6 +540,10 @@
     <string name="steam_switch_account_unavailable">This account has no saved credentials on the host. Sign in once on the host first, then try again.</string>
     <string name="title_show_advanced">Show advanced and experimental options</string>
     <string name="summary_show_advanced">Troubleshooting and testing options. Hidden options keep their current values.</string>
+    <!-- Settings categories added when the page was regrouped to follow the desktop client -->
+    <string name="category_external_display_settings">§ 02 · External Display and XR Glasses</string>
+    <string name="category_network_settings">§ 09 · Network (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonymous logs</string>
     <!-- App update strings -->
     <string name="title_update_mode">App updates</string>
     <string name="update_mode_off">Off</string>

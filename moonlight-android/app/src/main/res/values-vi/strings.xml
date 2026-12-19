@@ -278,7 +278,7 @@
     <string name="app_sort_mode_name">Tên (A–Z)</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Cảnh báo FPS gốc</string>
-    <string name="category_gamepad_settings">§ 06 · Cài đặt tay cầm</string>
+    <string name="category_gamepad_settings">§ 07 · Cài đặt tay cầm</string>
     <string name="title_seekbar_vibrate_fallback_strength">Điều chỉnh cường độ rung giả lập</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Tăng hoặc giảm cường độ rung trên thiết bị của bạn</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
@@ -301,7 +301,7 @@
     <string name="summary_enable_mpquic">Dùng QUIC đa đường (RFC 9443) để stream. Cho phép tự động chuyển đổi giữa WiFi và di động, và gộp băng thông qua hai card mạng.</string>
     <string name="title_mpquic_scheduler">Bộ lập lịch đường truyền</string>
     <string name="summary_mpquic_scheduler">Cách phân phối lưu lượng qua nhiều đường mạng</string>
-    <string name="category_help">§ 09 · Trợ giúp</string>
+    <string name="category_help">§ 12 · Trợ giúp</string>
     <string name="title_setup_guide">Hướng dẫn thiết lập</string>
     <string name="summary_setup_guide">Xem hướng dẫn cách thiết lập PC chơi game của bạn để stream</string>
     <string name="title_troubleshooting">Hướng dẫn khắc phục sự cố</string>

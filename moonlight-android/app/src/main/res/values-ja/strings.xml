@@ -228,7 +228,7 @@
     <string name="summary_audio_config_list">ホームシアターシステム向けに 5.1 または 7.1 サラウンドサウンドを有効にします</string>
     <string name="title_checkbox_enable_audiofx">システムイコライザーのサポートを有効にする</string>
     <string name="summary_checkbox_enable_audiofx">ストリーミング中もオーディオエフェクトが機能するようになりますが、音声の遅延が増える可能性があります</string>
-    <string name="category_gamepad_settings">§ 06 · ゲームパッド設定</string>
+    <string name="category_gamepad_settings">§ 07 · ゲームパッド設定</string>
     <string name="title_checkbox_vibrate_fallback">デバイスの振動でランブルをエミュレート</string>
     <string name="summary_checkbox_vibrate_fallback">ゲームパッドがランブルに対応していない場合、デバイスを振動させてエミュレートします</string>
     <string name="title_seekbar_vibrate_fallback_strength">エミュレートするランブルの強さを調整</string>
@@ -247,7 +247,7 @@
     <string name="summary_checkbox_gamepad_motion_sensors">モーションセンサー付きゲームパッドをエミュレートする際、対応するホストがモーションセンサーのデータを要求できるようにします。ゲームでモーションセンサーを使用していない場合、無効にすると電力とネットワーク使用量をわずかに削減できることがあります。</string>
     <string name="title_checkbox_gamepad_motion_fallback">ゲームパッドのモーションセンサーをエミュレート</string>
     <string name="summary_checkbox_gamepad_motion_fallback">接続したゲームパッドまたは Android のバージョンがゲームパッドのセンサーに対応していない場合、デバイス内蔵のモーションセンサーを使用します。\n注: このオプションを有効にすると、ホスト上でゲームパッドが PlayStation コントローラーとして認識される場合があります。</string>
-    <string name="category_input_settings">§ 05 · 入力設定</string>
+    <string name="category_input_settings">§ 06 · 入力設定</string>
     <string name="title_checkbox_touchscreen_trackpad">タッチスクリーンをトラックパッドとして使用</string>
     <string name="summary_checkbox_touchscreen_trackpad">有効にすると、タッチスクリーンがトラックパッドのように動作します。無効にすると、タッチスクリーンで直接マウスカーソルを操作します。</string>
     <string name="title_checkbox_absolute_mouse_mode">リモートデスクトップ用マウスモード</string>
@@ -276,7 +276,7 @@
     <string name="summary_enable_perf_overlay">ストリーミング中にリアルタイムのパフォーマンス情報を表示します</string>
     <string name="title_enable_post_stream_toast">ストリーミング後に遅延情報を表示</string>
     <string name="summary_enable_post_stream_toast">ストリーム終了後に遅延情報のメッセージを表示します</string>
-    <string name="category_help">§ 09 · ヘルプ</string>
+    <string name="category_help">§ 12 · ヘルプ</string>
     <string name="title_setup_guide">セットアップガイド</string>
     <string name="summary_setup_guide">ゲーミング PC をストリーミング用にセットアップする方法を表示します</string>
     <string name="title_troubleshooting">トラブルシューティングガイド</string>
