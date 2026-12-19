@@ -227,6 +227,10 @@ namespace kwin_vdisplay {
 
     // ---------------------------------------------------------------- kscreen-doctor
 
+    /// 一次 kscreen-doctor 最多等多久。建立虛擬輸出時 KWin 會關掉實體螢幕，主執行緒有時卡在顯示驅動裡 6～7 秒（12-20 NVIDIA 實測），
+    /// 這段時間 kscreen-doctor 不會回應；原本的 5 秒比卡頓短，虛擬螢幕明明建好了卻被放棄，退回一般擷取 60 秒。
+    constexpr auto k_kscreen_limit = 12s;
+
     std::string &kscreen_doctor_path() {
       static std::string p = find_in_path("kscreen-doctor");
       return p;
@@ -237,7 +241,7 @@ namespace kwin_vdisplay {
       if (exe.empty()) {
         return std::nullopt;
       }
-      auto r = run({exe, "-j"}, 5s);
+      auto r = run({exe, "-j"}, k_kscreen_limit);
       if (!r || r->rc != 0) {
         BOOST_LOG(warning) << "[VIPLE-VDISP] kscreen-doctor -j failed"sv << (r ? " rc="s + std::to_string(r->rc) + ": " + r->err : ""s);
         return std::nullopt;
@@ -261,7 +265,7 @@ namespace kwin_vdisplay {
       std::vector<std::string> argv {exe};
       argv.insert(argv.end(), args.begin(), args.end());
       BOOST_LOG(info) << "[VIPLE-VDISP] kscreen-doctor "sv << join_args(args);
-      auto r = run(argv, 8s);
+      auto r = run(argv, k_kscreen_limit);
       if (!r || r->rc != 0) {
         BOOST_LOG(warning) << "[VIPLE-VDISP] kscreen-doctor failed"sv << (r ? " rc="s + std::to_string(r->rc) + ": " + r->err : ""s);
         return false;
