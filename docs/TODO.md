@@ -211,6 +211,15 @@
   單元測試兩端通過。驗：Pixel 9 或開發機 client 開 MP-QUIC 連 host，server log 依序出現 `negotiated`→`waiting`→`verified`；多路徑、§Q-STALL-FALLBACK、同一台重開照舊。
   已驗（12-18）：開發機 client `--quic` 區網、Pixel 9 經 Tailscale 各一場，host 依序 `negotiated`→`waiting`→`verified`、串流正常。剩：舊 client 對新 host 的 `unverified` 路徑沒實跑。
   剩：同一個 NAT 後兩台都通過驗證仍以 IP 為 key 互蓋（SV-R020）；host 沒給憑證指紋時證明沒有綁 TLS。
+- **主機協力補幀在撐不住的內顯上每場開頭與每次重試都掉幀（§FRUC-SRV-HOPELESS，2.1.44）** — 12-19 使用者用平板串流到開發機（內顯擷取與編碼）覺得滑鼠跳格。
+  開發機 server 的 log：每一場開頭約 10 秒只有 15～23 fps（向量工作每幀 30～50 ms、預算 16.7 ms，拖到編碼），自動停用後回到 57～59 fps；
+  60 秒後重試又掉約 6 秒（59→44 fps），之後第 4、9 分鐘與每 5 分鐘各一次，而且每一場都從頭再測。
+  改法（`fruc_srv_auto_off.h`，Windows 與 Linux 平面共用）：成本超過整幀預算時不先加粗格子（實測 32→64 px 是 51→47 ms，沒用）；
+  這種停用的重試間隔改成 300／900／1800 秒，重試只暖機 1 秒、連續 2 秒超標就再停；server 行程記住結果，同尺寸同幀率的下一場直接從停用開始
+  （只接到 Windows 的估計器）。單元測試 22 項通過。
+  沒驗到：那幾場量測都跟我在開發機上的建置重疊，內顯在機器閒置時撐不撐得住沒有乾淨的數據；改完後的實際串流還沒跑（開發機 server 已換成 2.1.44；本機 client 沒跟它配對，要等平板下一次連開發機，看 log 有沒有 `severe=1`、`retry in 300 s` 與下一場的 `earlier session on this host`）；
+  Linux 平面版（`flat_fruc_mv_vk.cpp`）吃得到新規則但沒接「記住結果」，也還沒編過。
+  同一場 log 的輸入封包有多次 1～3 秒的空檔，要等平板端那一場的 log 才能分辨是手沒動還是卡住。
 - **主機端動態向量五項（平面）** — NVENC 在硬體編碼期間先取向量（§FLAT-MV-OVERLAP，線上格式與所在 AU 不變；AVCodec 照舊）、
   Linux 讀回改有上限的等待（§FRUC-SRV-READBACK，等不到送 reset 並算成本）、改幀率通知估計器（§FRUC-SRV-FPS）、
   成本超標與來源慢分開記且停用只看成本（§FRUC-SRV-AUTO-SPLIT）、退避改 60／180／300 秒並修 Linux VR 每次歸零（§FRUC-SRV-STREAK）。單元測試 13 項通過。

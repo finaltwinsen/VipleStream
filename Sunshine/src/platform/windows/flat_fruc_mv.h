@@ -154,6 +154,7 @@ namespace platf::dxgi {
     int auto_load_pct_ = 0;
     // §FRUC-SRV-AUTO-SPLIT：每秒窗口的判斷（成本超標／來源慢分開計數、退避 60／180／300）在 fruc_srv_auto_off.h
     fruc_srv_auto::flat_monitor_t mon_;
+    bool mem_checked_ = false;  ///< §FRUC-SRV-HOPELESS：這一場查過行程記住的結果了（知道畫面尺寸之後查一次）
     std::chrono::steady_clock::time_point auto_retry_at_ {};
     std::chrono::steady_clock::time_point mon_t0_ {};
     std::chrono::steady_clock::time_point last_take_ {};

@@ -17,6 +17,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <mutex>
+#include <tuple>
 
 namespace fruc_srv_auto {
 
@@ -34,8 +37,21 @@ namespace fruc_srv_auto {
   constexpr int k_stable_secs_to_reset = 60;  ///< 重試後連續幾秒正常才把退避歸零（平面）
   constexpr double k_vr_streak_reset_secs = 15.0;  ///< VR：從最近一次重試或最後一張慢幀起，連續幾秒不慢才把退避歸零
 
+  /// §FRUC-SRV-HOPELESS（2026-12-19）：內顯筆電實測，向量工作每幀 30～50 ms（預算 16.7 ms），主機出幀掉到 15～23 fps。
+  /// 這種「成本超過整幀預算」的機器三件事都不對：(1) 先加粗格子沒有用（32→64 px 實測 51→47 ms，搜尋格大小不變），
+  /// 白拖一輪暖機；(2) 60 秒後重試又是一段 15 fps，長場次變成週期性跳格；(3) 每一場都從頭再測一次。
+  /// 所以：嚴重超標不加粗、直接數秒停用；嚴重停用的重試改等 5／15／30 分鐘，重試時的暖機與判定都縮短；
+  /// 行程裡記住結果（session_memory），同一個尺寸與幀率的下一場直接從停用開始。
+  constexpr int k_probe_warm_secs = 1;  ///< 嚴重停用後的重試：暖機幾秒
+  constexpr int k_probe_severe_secs = 2;  ///< 嚴重停用後的重試：連續幾秒嚴重就再停用
+  constexpr double k_memory_expire_secs = 1800.0;  ///< 記住的結果在「可以重試」之後多久沒被用到就丟掉
+
   /// 第 streak 次停用（從 1 起算）要等多久再試：60／180／300 秒（之後都是 300）。
-  inline double retry_cooldown_secs(int streak) noexcept {
+  /// severe＝這次是成本超過整幀預算才停用的：300／900／1800 秒。
+  inline double retry_cooldown_secs(int streak, bool severe = false) noexcept {
+    if (severe) {
+      return streak <= 1 ? 300.0 : (streak == 2 ? 900.0 : 1800.0);
+    }
     if (streak <= 1) {
       return 60.0;
     }
@@ -100,6 +116,8 @@ namespace fruc_srv_auto {
     int source_slow_secs = 0;  ///< 連續來源慢的秒數（只記錄）
     int good_secs = 0;
     int retries = 0;  ///< 已停用幾次（退避的級數）；穩定 60 秒才歸零
+    bool last_severe = false;  ///< 最近一次停用是嚴重超標觸發的（§FRUC-SRV-HOPELESS：決定等多久、重試怎麼量）
+    bool probing = false;  ///< 嚴重停用後的重試中：暖機與判定都縮短，量不過就馬上再停
 
     struct step_t {
       action_e action = action_e::none;
@@ -115,7 +133,8 @@ namespace fruc_srv_auto {
       step_t s;
       s.verdict = classify(w);
       ++warm_secs;
-      s.warm = warm_secs > k_warm_secs;
+      s.warm = warm_secs > (probing ? k_probe_warm_secs : k_warm_secs);
+      const bool severe_now = w.avg_cost_ms > k_severe_ratio * w.budget_ms;
       if (s.warm && s.verdict.source_slow) {
         ++source_slow_secs;
         s.log_source = source_slow_secs == 1 || source_slow_secs % 5 == 0;
@@ -124,8 +143,9 @@ namespace fruc_srv_auto {
       }
       const bool counts = s.warm && (s.verdict.cost_over || (k_source_slow_disables && s.verdict.source_slow));
       if (counts) {
-        // 內顯先加粗再觀察；只有「成本」超標才加粗，單純來源慢加粗沒有幫助
-        if (s.verdict.cost_over && can_coarsen) {
+        // 內顯先加粗再觀察；只有「成本」超標才加粗，單純來源慢加粗沒有幫助。
+        // §FRUC-SRV-HOPELESS：成本已經超過整幀預算時加粗救不回來（要降到四成以下），不加粗、直接往下數
+        if (s.verdict.cost_over && can_coarsen && !severe_now) {
           s.action = action_e::coarsen;
           cost_bad_secs = 0;
           severe_secs = 0;
@@ -134,15 +154,16 @@ namespace fruc_srv_auto {
         }
         ++cost_bad_secs;
         good_secs = 0;
-        if (w.avg_cost_ms > k_severe_ratio * w.budget_ms) {
+        if (severe_now) {
           ++severe_secs;
         } else {
           severe_secs = 0;
         }
-        s.severe = severe_secs >= k_severe_secs_to_disable;
+        s.severe = severe_secs >= (probing ? k_probe_severe_secs : k_severe_secs_to_disable);
         s.log_cost = cost_bad_secs == 1 || cost_bad_secs % 5 == 0 || s.severe;
         if (cost_bad_secs >= k_bad_secs_to_disable || s.severe) {
           s.action = action_e::disable;
+          last_severe = s.severe;
         }
         return s;
       }
@@ -151,20 +172,30 @@ namespace fruc_srv_auto {
       severe_secs = 0;
       if (good_secs >= k_stable_secs_to_reset && retries > 0) {
         retries = 0;
+        last_severe = false;
+        probing = false;
         s.stable_reset = true;
       }
       return s;
     }
 
-    /// 停用：退避加一級，回傳這次要等幾秒（60／180／300）。
+    /// 停用：退避加一級，回傳這次要等幾秒（60／180／300；嚴重超標是 300／900／1800）。
     double on_disable() noexcept {
       ++retries;
-      return retry_cooldown_secs(retries);
+      return retry_cooldown_secs(retries, last_severe);
+    }
+
+    /// 場次開始時接上行程記住的結果（session_memory）：退避級數延續，嚴重的話第一次量測用縮短的規則。
+    void restore(int retries_before, bool severe) noexcept {
+      retries = retries_before;
+      last_severe = severe;
+      probing = severe;
     }
 
     /// 等待結束、重新量測：窗口與暖機重來，退避級數保留。
     void on_reenable() noexcept {
       warm_secs = cost_bad_secs = source_slow_secs = good_secs = severe_secs = 0;
+      probing = last_severe;
     }
 
     /// 串流中改了幀率（預算變了）：舊幀率量到的秒數不算，重新暖機；退避級數保留。
@@ -172,6 +203,91 @@ namespace fruc_srv_auto {
       warm_secs = cost_bad_secs = source_slow_secs = severe_secs = 0;
     }
   };
+
+  /**
+   * §FRUC-SRV-HOPELESS：行程裡記住「這個尺寸與幀率的向量工作被停用過」，下一場不必再從頭測一次。
+   * 只放在記憶體（server 重啟就忘）；鍵不含顯卡型號——同一個行程裡擷取用的顯卡很少換，換了頂多多量一次。
+   */
+  struct memory_key_t {
+    int width = 0;
+    int height = 0;
+    int fps = 0;
+    bool integrated = false;
+
+    bool operator<(const memory_key_t &o) const noexcept {
+      return std::tie(width, height, fps, integrated) < std::tie(o.width, o.height, o.fps, o.integrated);
+    }
+  };
+
+  struct memory_entry_t {
+    int retries = 0;
+    bool severe = false;
+    std::chrono::steady_clock::time_point retry_at {};
+    double gpu_ms = 0.0;  ///< 停用當時量到的值，場次一開始就停用時照樣回報給 client
+    double cpu_ms = 0.0;
+    double budget_ms = 0.0;
+    int load_pct = 0;
+  };
+
+  struct memory_start_t {
+    bool known = false;  ///< 有記住的結果
+    bool start_off = false;  ///< 還在等待期：這一場從停用開始，到 entry.retry_at 才試
+    memory_entry_t entry {};
+  };
+
+  /// 純邏輯（時間由呼叫端給）；多執行緒用 session_memory() 那一份加鎖的。
+  struct memory_t {
+    std::map<memory_key_t, memory_entry_t> items;
+
+    void remember(const memory_key_t &k, const memory_entry_t &e) {
+      items[k] = e;
+    }
+
+    void forget(const memory_key_t &k) {
+      items.erase(k);
+    }
+
+    memory_start_t lookup(const memory_key_t &k, std::chrono::steady_clock::time_point now) {
+      memory_start_t r;
+      const auto it = items.find(k);
+      if (it == items.end()) {
+        return r;
+      }
+      if (std::chrono::duration<double>(now - it->second.retry_at).count() > k_memory_expire_secs) {
+        items.erase(it);  // 早就可以重試、卻很久沒有場次：負載可能變了，從頭量
+        return r;
+      }
+      r.known = true;
+      r.entry = it->second;
+      r.start_off = now < it->second.retry_at;
+      return r;
+    }
+  };
+
+  struct shared_memory_t {
+    std::mutex mutex;
+    memory_t memory;
+
+    void remember(const memory_key_t &k, const memory_entry_t &e) {
+      std::lock_guard<std::mutex> lk(mutex);
+      memory.remember(k, e);
+    }
+
+    void forget(const memory_key_t &k) {
+      std::lock_guard<std::mutex> lk(mutex);
+      memory.forget(k);
+    }
+
+    memory_start_t lookup(const memory_key_t &k, std::chrono::steady_clock::time_point now) {
+      std::lock_guard<std::mutex> lk(mutex);
+      return memory.lookup(k, now);
+    }
+  };
+
+  inline shared_memory_t &session_memory() {
+    static shared_memory_t s;
+    return s;
+  }
 
   /// VR 估計器的退避級數（Linux vr_fruc_mv_vk.cpp；跟 Windows vr_fruc_mv.cpp 的 §REVIEW-1203 #44 同一條規則）。
   struct streak_t {

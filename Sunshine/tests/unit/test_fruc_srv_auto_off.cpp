@@ -231,21 +231,126 @@ TEST(FrucSrvAutoOff, SevereStreakNeedsConsecutiveSeconds) {
   EXPECT_TRUE(s.severe);
 }
 
-TEST(FrucSrvAutoOff, SevereStreakClearedByRetry) {
+// §FRUC-SRV-HOPELESS：嚴重停用後的重試用縮短的規則（暖機 1 秒、連續 2 秒就再停），不再拖 6 秒的低幀率。
+TEST(FrucSrvAutoOff, SevereRetryProbesQuickly) {
   flat_monitor_t m;
   const double b = budget_ms(60);
   ASSERT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_warm_secs + k_severe_secs_to_disable);
-  m.on_disable();
+  EXPECT_TRUE(m.last_severe);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 300.0);
   m.on_reenable();
-  // 重試後一樣要先暖機
-  EXPECT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_warm_secs + k_severe_secs_to_disable);
+  EXPECT_TRUE(m.probing);
+  EXPECT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_probe_warm_secs + k_probe_severe_secs);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 900.0);
+  m.on_reenable();
+  ASSERT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_probe_warm_secs + k_probe_severe_secs);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 1800.0);
+  m.on_reenable();
+  ASSERT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_probe_warm_secs + k_probe_severe_secs);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 1800.0);
 }
 
-TEST(FrucSrvAutoOff, IntegratedGpuCoarsensBeforeSevere) {
+// 普通超標（沒超過整幀預算）的停用照舊：60／180／300、重試照樣暖機 3 秒。
+TEST(FrucSrvAutoOff, OrdinaryDisableKeepsShortBackoffAndFullWarmup) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  ASSERT_EQ(run_until_disable(m, win(0.6 * b, b), 40), k_warm_secs + k_bad_secs_to_disable);
+  EXPECT_FALSE(m.last_severe);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 60.0);
+  m.on_reenable();
+  EXPECT_FALSE(m.probing);
+  EXPECT_EQ(run_until_disable(m, win(0.6 * b, b), 40), k_warm_secs + k_bad_secs_to_disable);
+}
+
+// 重試量得過：穩定 60 秒後退避、嚴重記號、縮短規則都清掉。
+TEST(FrucSrvAutoOff, StableAfterSevereClearsProbe) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  ASSERT_GT(run_until_disable(m, win(2.0 * b, b), 30), 0);
+  m.on_disable();
+  m.on_reenable();
+  bool reset = false;
+  for (int i = 0; i < k_stable_secs_to_reset; ++i) {
+    reset = m.on_window(win(0.1 * b, b), false).stable_reset || reset;
+  }
+  EXPECT_TRUE(reset);
+  EXPECT_EQ(m.retries, 0);
+  EXPECT_FALSE(m.last_severe);
+  EXPECT_FALSE(m.probing);
+}
+
+// 嚴重超標時加粗格子救不回來（實測 32→64 px 是 51→47 ms）：不加粗，直接數到停用。
+TEST(FrucSrvAutoOff, IntegratedGpuSkipsCoarsenWhenSevere) {
+  flat_monitor_t m;
+  const double b = budget_ms(60);
+  int n = 0;
+  for (int i = 1; i <= 30 && n == 0; ++i) {
+    const auto s = m.on_window(win(2.0 * b, b), true);
+    EXPECT_NE(s.action, action_e::coarsen);
+    if (s.action == action_e::disable) {
+      n = i;
+    }
+  }
+  EXPECT_EQ(n, k_warm_secs + k_severe_secs_to_disable);
+}
+
+// 沒超過整幀預算的內顯照舊先加粗。
+TEST(FrucSrvAutoOff, IntegratedGpuStillCoarsensBelowFullBudget) {
   flat_monitor_t m;
   const double b = budget_ms(60);
   for (int i = 0; i < k_warm_secs; ++i) {
-    m.on_window(win(2.0 * b, b), true);
+    m.on_window(win(0.9 * b, b), true);
   }
-  EXPECT_EQ(m.on_window(win(2.0 * b, b), true).action, action_e::coarsen);
+  EXPECT_EQ(m.on_window(win(0.9 * b, b), true).action, action_e::coarsen);
+}
+
+TEST(FrucSrvAutoOff, MemoryStartsNextSessionOffUntilRetryTime) {
+  using clock = std::chrono::steady_clock;
+  memory_t mem;
+  const memory_key_t k {1920, 1080, 60, true};
+  const auto t0 = clock::now();
+  EXPECT_FALSE(mem.lookup(k, t0).known);
+  memory_entry_t e;
+  e.retries = 2;
+  e.severe = true;
+  e.retry_at = t0 + std::chrono::seconds(900);
+  e.gpu_ms = 45.0;
+  mem.remember(k, e);
+  // 等待期內的新場次：從停用開始，沿用同一個重試時間
+  auto r = mem.lookup(k, t0 + std::chrono::seconds(100));
+  EXPECT_TRUE(r.known);
+  EXPECT_TRUE(r.start_off);
+  EXPECT_EQ(r.entry.retries, 2);
+  EXPECT_TRUE(r.entry.retry_at == e.retry_at);
+  // 等待期過了：照常開，但退避級數與縮短規則延續
+  r = mem.lookup(k, t0 + std::chrono::seconds(1000));
+  EXPECT_TRUE(r.known);
+  EXPECT_FALSE(r.start_off);
+  flat_monitor_t m;
+  m.restore(r.entry.retries, r.entry.severe);
+  const double b = budget_ms(60);
+  EXPECT_EQ(run_until_disable(m, win(2.0 * b, b), 30), k_probe_warm_secs + k_probe_severe_secs);
+  EXPECT_DOUBLE_EQ(m.on_disable(), 1800.0);
+  // 別的尺寸或幀率不受影響
+  EXPECT_FALSE(mem.lookup(memory_key_t {1280, 720, 60, true}, t0).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 120, true}, t0).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 60, false}, t0).known);
+}
+
+TEST(FrucSrvAutoOff, MemoryExpiresAndForgets) {
+  using clock = std::chrono::steady_clock;
+  memory_t mem;
+  const memory_key_t k {1920, 1080, 60, true};
+  const auto t0 = clock::now();
+  memory_entry_t e;
+  e.retries = 1;
+  e.severe = true;
+  e.retry_at = t0 + std::chrono::seconds(300);
+  mem.remember(k, e);
+  // 可以重試之後超過 30 分鐘都沒有場次：丟掉，從頭量
+  EXPECT_FALSE(mem.lookup(k, t0 + std::chrono::seconds(300 + 1801)).known);
+  EXPECT_TRUE(mem.items.empty());
+  mem.remember(k, e);
+  mem.forget(k);
+  EXPECT_FALSE(mem.lookup(k, t0).known);
 }

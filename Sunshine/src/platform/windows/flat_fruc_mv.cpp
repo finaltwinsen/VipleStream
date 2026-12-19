@@ -379,11 +379,23 @@ namespace platf::dxgi {
     // §FRUC-SRV-AUTO-SPLIT：退避照規格 60／180／300 秒（原本 60·2^n＝60／120／240），穩定 60 秒才歸零
     const int delay_s = (int) mon_.on_disable();
     auto_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
+    // §FRUC-SRV-HOPELESS：記在行程裡，同一個尺寸與幀率的下一場直接從停用開始，不再每場重測一次
+    if (src_w_ > 0 && src_h_ > 0) {
+      fruc_srv_auto::memory_entry_t e;
+      e.retries = mon_.retries;
+      e.severe = mon_.last_severe;
+      e.retry_at = auto_retry_at_;
+      e.gpu_ms = gpu_ms;
+      e.cpu_ms = cpu_ms;
+      e.budget_ms = budget_ms;
+      e.load_pct = load_pct;
+      fruc_srv_auto::session_memory().remember({src_w_, src_h_, fps_, gpu_integrated_}, e);
+    }
     BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << (int) (cpu_ms + gpu_ms)
                        << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
                        << ", load="sv << load_pct << "%, gpuType="sv << (gpu_integrated_ ? "integrated" : "discrete")
                        << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
-                       << ", streak="sv << mon_.retries
+                       << ", streak="sv << mon_.retries << ", severe="sv << (mon_.last_severe ? 1 : 0)
                        << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
   }
 
@@ -468,6 +480,7 @@ namespace platf::dxgi {
                      latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
       }
       if (step.stable_reset) {
+        fruc_srv_auto::session_memory().forget({src_w_, src_h_, fps_, gpu_integrated_});
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
                         << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
       }
@@ -493,6 +506,28 @@ namespace platf::dxgi {
     last_take_ = t0;
     last_take_fresh_ = fresh_now;
     have_last_take_ = true;
+
+    // §FRUC-SRV-HOPELESS：這個尺寸與幀率之前在這個行程裡被停用過＝接著那一次的等待，不重新拖一段低幀率去量
+    if (!mem_checked_ && src_w_ > 0 && src_h_ > 0) {
+      mem_checked_ = true;
+      const auto st = fruc_srv_auto::session_memory().lookup({src_w_, src_h_, fps_, gpu_integrated_}, t0);
+      if (st.known) {
+        mon_.restore(st.entry.retries, st.entry.severe);
+        if (st.start_off) {
+          auto_off_ = true;
+          auto_reason_ = flat_mv_wire::k_host_off_reason_cost;
+          auto_gpu_ms_ = st.entry.gpu_ms;
+          auto_cpu_ms_ = st.entry.cpu_ms;
+          auto_budget_ms_ = st.entry.budget_ms;
+          auto_load_pct_ = st.entry.load_pct;
+          auto_retry_at_ = st.entry.retry_at;
+        }
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] earlier session on this host was over budget at "sv << src_w_ << 'x' << src_h_ << '@' << fps_
+                        << " (load="sv << st.entry.load_pct << "%, streak="sv << st.entry.retries << ", severe="sv << (st.entry.severe ? 1 : 0)
+                        << "): "sv << (st.start_off ? "starting with vector work off, retry in "sv : "measuring again with the short probe, overdue by "sv)
+                        << std::abs(std::chrono::duration_cast<std::chrono::seconds>(st.entry.retry_at - t0).count()) << " s"sv;
+      }
+    }
 
     if (auto_off_) {
       if (t0 < auto_retry_at_) {

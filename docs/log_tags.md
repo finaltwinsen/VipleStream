@@ -4016,6 +4016,7 @@ client：
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
+- host `[VIPLE-FRUC-SRV] earlier session on this host was over budget at <寬>x<高>@<fps> (load=…%, streak=N, severe=0|1): starting with vector work off, retry in N s｜measuring again with the short probe, overdue by N s`（§FRUC-SRV-HOPELESS，2.1.44 起，Windows）：同一個 server 行程裡，這個尺寸與幀率的向量工作之前被自動停用過，這一場接著那次的等待、不重新量一輪。`server auto-disabled` 那一行同時多了 `severe=`；嚴重超標（成本超過整幀預算）的重試間隔是 300／900／1800 秒。
 - host `[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy`（§MEDIA-XVOL，2.1.43 起）：跨磁碟區移動單一檔案，複製完成後來源刪不掉（多半被別的程式開著），把目的的複本清掉、不留兩份。
 - host／client `[VIPLE-VR-DEV-NOLEARN] …`（§VR-DEV-NOLEARN，2.1.41 起）：這一場是開發用的無人場次（client 在 /launch 帶 `vrDev=<遮罩>`），host 照常用學到的姿態預測時間，但不寫回；client 端只在真的送出 PCVR /launch 時印。
 - host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
