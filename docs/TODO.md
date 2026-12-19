@@ -142,6 +142,11 @@
 - **長場次的 log 整場保留（§LOGDROP-REC，2.1.30）** — 串流畫面一開就用 `logcat --pid` 把自己的 log（同上傳的過濾規則）寫進私有資料夾：開頭 256 KB 固定保留、後段兩個 512 KB 檔輪替（丟掉的寫一行 `recorder dropped N bytes`）。場次結束上傳時讀這份再接上結束當下的 logcat（重疊只留一份）；當機的話下次啟動上傳時一起帶上一個行程錄的檔案。取代同日稍早只存開場 20 秒的快照。單元測試 11 項通過。
   **差：平板裝 2.1.30 串一場長的，上傳的 log 應從開場的 `[VIPLE-ASPECT]` 一路到結束；log 裡要有 `[VIPLE-LOGDROP] recorder started`。**
 
+- **Linux client 按下開始要等十幾秒（§AV1-HW-GATE，2.1.32）** — GTX 1660 Ti 沒有 AV1 硬解，client 每場卻把各種硬解路徑整套建起來試二十幾次才放棄：
+  實測開場 15.7 秒裡 13.5 秒花在這裡（主機啟動只要 0.5 秒），最後用的是 HEVC。改成先查 Vulkan 擴充，確定沒有就跳過（只限全部是 NVIDIA、驅動 560 以上，
+  其他情況照舊實測）；FFmpeg 內建的 `av1` 沒有軟體解碼，也不再拿它當軟體解碼器試。單元測試 14 項通過，判斷程式在該機器上單獨執行結果正確（0.18 秒）。
+  **差：換新版 client 串一場，log 要有 `[VIPLE-AV1-GATE] … skipping`、`[VIPLE-STARTUP-SUM] init=` 降到約 1 秒。** 沒量過：Windows 的 Vulkan 優先路徑在沒有 AV1 硬解的卡上會不會同樣慢。
+
 ### 2.1.29 第二批（12-18 晚，程式已在，差實機）
 - **MP-QUIC 場次證明（R020，§Q-SESSION-TOKEN）** — server 在 RTSP DESCRIBE 給 nonce（`a=x-viple-quic-proof:`），client 在 ANNOUNCE 宣告支援，
   QUIC 握手後在 stream #0 送 HMAC(rikey, nonce)；server 驗過才把連線綁到場次、才送影像，失敗或 10 秒沒送就關（0x5150）。舊 client／舊 server 照舊、log 標 `unverified`。

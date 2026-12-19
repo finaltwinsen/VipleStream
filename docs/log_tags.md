@@ -4004,3 +4004,12 @@ client：
 - host `[VIPLE-RES] dd refresh snap: … setting display to <Hz>Hz`（§FRUC-HZ-MULT，2.1.29 起）：要求的更新率不在模式表時先挑整數倍（72 → 144、36 → 144 以外的最小倍數），沒有整數倍才取 ≥ 要求值的最小者。以前 72 會挑到 90，擷取節拍不均、補幀跳格。
 - Android `[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S)`／`perf overlay visible=0|1 reason=start|pip-enter|pip-leave|toggle …`／`S pressed without full Ctrl+Alt+Shift`／`focus=… clearing modifierFlags=…`（§STATS-TOGGLE，2.1.29 起）：Android 原本沒有這組快捷鍵，2.1.29 起跟桌面版一樣按下就切換效能浮層。
 - Android `[VIPLE-ASPECT] layout|surfaceChanged stretch= stream= view= window= panel= multiWindow= fruc=`、`[VIPLE-ASPECT] surface WxH`、`[VIPLE-ASPECT] FRUC output surface …`（§ASPECT-1610，2.1.29 起）：串流畫面的版面尺寸，用來判斷勾了延展仍有黑邊的原因。
+
+### 2026-12-19：§AV1-HW-GATE（Linux client，沒有 AV1 硬解的 NVIDIA 不再逐一試解）
+
+每個行程第一次探測 AV1 時印一次。只有全部 GPU 都是 NVIDIA、驅動 560 以上、有列 H.265 解碼擴充但沒有 AV1，而且張數對得上 render node，才會判定沒有；
+其他情況照舊實測。判斷在 `moonlight-qt/app/streaming/video/av1hwgate.h`（單元測試 `moonlight-qt/tests/av1_hw_gate/`）。
+```
+[VIPLE-AV1-GATE] gpus=<n> renderNodes=<n> -> no AV1 hardware decoder on this machine, skipping the hardware attempts|AV1 hardware decoding possible or unknown, probing normally
+```
+效果看 `[VIPLE-STARTUP-SUM]` 的 `init=`。

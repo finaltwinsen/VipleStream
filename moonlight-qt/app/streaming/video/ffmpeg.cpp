@@ -15,10 +15,13 @@
 #include "streaming/xr/xrstatuslogic.h"  // §VR-HUD：每秒數字給頭盔的狀態面板（不依賴 OpenXR）
 #include "bitstreamdump.h"
 #include "flatmvstore.h"  // §FLAT-FRUC-SRV
+#include "av1hwgate.h"  // §AV1-HW-GATE
 #include "utils.h"
 #include "streaming/session.h"
 #include "backend/nvcomputer.h"
 
+#include <QDir>
+#include <QFile>
 #include <QScopeGuard>  // §PERF-1113：每秒統計延到送完封包之後
 #ifdef __linux__
 #include <sys/prctl.h>  // §PERF-1113：PR_SET_TIMERSLACK（解碼執行緒的 100 µs 輪詢）
@@ -361,6 +364,99 @@ static bool hasVulkanVideoDecodeQueue()
 }
 #else
 static inline bool hasVulkanVideoDecodeQueue() { return false; }
+#endif
+
+// §AV1-HW-GATE（2.1.31）：整台機器「一定沒有」AV1 硬體解碼時回 true，讓呼叫端跳過整輪硬解嘗試。
+// GTX 1660 Ti 這類卡上那一輪要把每種 renderer 建起來又拆掉二十幾次，每次按下開始都卡 11～13.5 秒。
+// 目前只做 Linux（實測到問題的平台）；Windows 的 Vulkan 優先路徑會不會同樣慢還沒量過。結果整個行程只查一次。
+// 判斷規則（證據不完整一律當成「不確定」、照舊實測）在 av1hwgate.h。
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+static bool probeProvesNoAv1Hardware()
+{
+    // render node 的 vendor：有內顯但沒裝它的 Vulkan 驅動時，Vulkan 看不到、VAAPI 卻可能解得了 AV1
+    std::vector<uint32_t> nodeVendors;
+    const QDir drm(QStringLiteral("/sys/class/drm"));
+    const QStringList nodes = drm.entryList({ QStringLiteral("renderD*") }, QDir::Dirs | QDir::System | QDir::NoDotAndDotDot);
+    for (const QString& node : nodes) {
+        uint32_t vendor = 0;
+        QFile f(drm.filePath(node) + QStringLiteral("/device/vendor"));
+        if (f.open(QIODevice::ReadOnly)) {
+            vendor = QString::fromLatin1(f.readAll()).trimmed().toUInt(nullptr, 0);
+        }
+        nodeVendors.push_back(vendor);
+    }
+
+    std::vector<Av1HwGate::Gpu> gpus;
+    void* vkLib = dlopen("libvulkan.so.1", RTLD_LAZY);
+    auto gipa = vkLib ? (PFN_vkGetInstanceProcAddr)dlsym(vkLib, "vkGetInstanceProcAddr") : nullptr;
+    auto createInstance = gipa ? (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance") : nullptr;
+    VkApplicationInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    ai.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &ai;
+    VkInstance inst = VK_NULL_HANDLE;
+    if (createInstance && createInstance(&ici, nullptr, &inst) == VK_SUCCESS && inst) {
+        auto destroyInstance = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+        auto enumDevices = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+        auto getProps = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
+        auto enumExts = (PFN_vkEnumerateDeviceExtensionProperties)gipa(inst, "vkEnumerateDeviceExtensionProperties");
+        uint32_t count = 0;
+        if (enumDevices && getProps && enumExts && enumDevices(inst, &count, nullptr) == VK_SUCCESS && count > 0) {
+            std::vector<VkPhysicalDevice> devices(count);
+            if (enumDevices(inst, &count, devices.data()) != VK_SUCCESS) {
+                count = 0;
+            }
+            for (uint32_t i = 0; i < count; i++) {
+                VkPhysicalDeviceProperties props = {};
+                getProps(devices[i], &props);
+                if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+                    continue;
+                }
+                Av1HwGate::Gpu gpu;
+                gpu.vendor = props.vendorID;
+                gpu.driverMajor = Av1HwGate::nvidiaDriverMajor(props.driverVersion);
+                uint32_t extCount = 0;
+                if (enumExts(devices[i], nullptr, &extCount, nullptr) == VK_SUCCESS && extCount > 0) {
+                    std::vector<VkExtensionProperties> exts(extCount);
+                    // 列不完整（VK_INCOMPLETE）時 decodesH265 留 false，判斷端就不下結論
+                    if (enumExts(devices[i], nullptr, &extCount, exts.data()) == VK_SUCCESS) {
+                        for (uint32_t e = 0; e < extCount; e++) {
+                            if (strcmp(exts[e].extensionName, "VK_KHR_video_decode_h265") == 0) {
+                                gpu.decodesH265 = true;
+                            }
+                            else if (strcmp(exts[e].extensionName, "VK_KHR_video_decode_av1") == 0) {
+                                gpu.decodesAv1 = true;
+                            }
+                        }
+                    }
+                }
+                gpus.push_back(gpu);
+            }
+        }
+        if (destroyInstance) {
+            destroyInstance(inst, nullptr);
+        }
+    }
+    // 不 unload vkLib — renderer 稍後會用到
+
+    const bool none = Av1HwGate::provesNoAv1(gpus, nodeVendors);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-AV1-GATE] gpus=%d renderNodes=%d -> %s",
+                (int)gpus.size(), (int)nodeVendors.size(),
+                none ? "no AV1 hardware decoder on this machine, skipping the hardware attempts"
+                     : "AV1 hardware decoding possible or unknown, probing normally");
+    return none;
+}
+
+static bool provesNoAv1Hardware()
+{
+    static const bool s_None = probeProvesNoAv1Hardware();
+    return s_None;
+}
+#else
+static inline bool provesNoAv1Hardware() { return false; }
 #endif
 
 // §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：
@@ -3085,6 +3181,13 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
         return false;
     }
 
+    // §AV1-HW-GATE：FFmpeg 內建的 av1 解碼器只有 hwaccel、沒有軟體解碼（送封包一律回 ENOSYS），不帶 hwaccel 時不必建 renderer 去試。
+    // AV1 的軟體解碼是 libdav1d，不受影響
+    const bool hwaccelOnlyDecoder = strcmp(decoder->name, "av1") == 0;
+    if (hwaccelOnlyDecoder && !tryHwAccel) {
+        return false;
+    }
+
     bool glIsSlow;
     bool vulkanIsSlow;
 
@@ -3269,6 +3372,10 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
                 }
             }
         }
+    }
+
+    if (hwaccelOnlyDecoder) {
+        return false;  // §AV1-HW-GATE：hwaccel 都試過了，後面只剩軟體輸出的路徑
     }
 
     if (decoder_pix_fmts == NULL) {
@@ -4035,7 +4142,10 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     // routes to the line 1620 cascade where VIPLE_USE_VK_DECODER=1 picks up
     // and runs PlVkRenderer + hw_frames_ctx allocation (via the override in
     // plvk.cpp).  Failure falls through to the standard cascade unchanged.
-    if (envWantVkDecoder) {
+    // §AV1-HW-GATE：確定沒有 AV1 硬解就不試（這裡與下面的 hwaccel 迴圈）。軟體解碼與 AV1_DECODER_HINT 照舊
+    const bool skipAv1Hw = (params->videoFormat & VIDEO_FORMAT_MASK_AV1) != 0 &&
+                           params->vds != StreamingPreferences::VDS_FORCE_SOFTWARE && provesNoAv1Hardware();
+    if (envWantVkDecoder && !skipAv1Hw) {
         const char* candidateName = nullptr;
         if (params->videoFormat & VIDEO_FORMAT_MASK_H264) candidateName = "h264";
         else if (params->videoFormat & VIDEO_FORMAT_MASK_H265) candidateName = "hevc";
@@ -4128,7 +4238,7 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     void* codecIterator;
 
     // Look for a hardware decoder first unless software-only
-    if (params->vds != StreamingPreferences::VDS_FORCE_SOFTWARE) {
+    if (params->vds != StreamingPreferences::VDS_FORCE_SOFTWARE && !skipAv1Hw) {
         QSet<const AVCodec*> terminallyFailedHardwareDecoders;
 
         // Try tier 1 hwaccel decoders first
