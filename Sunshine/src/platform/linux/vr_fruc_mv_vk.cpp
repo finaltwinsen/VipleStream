@@ -10,6 +10,7 @@
 
 #include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
+#include "src/vk_host_mem_pick.h"
 #include "src/vr/vr_mv_codec.h"
 #include "src/vr/vr_mv_ipc_abi.h"
 
@@ -104,6 +105,7 @@ namespace platf::vr_mv_vk {
       VkDeviceMemory memory = VK_NULL_HANDLE;
       void *map = nullptr;
       VkDeviceSize bytes = 0;
+      bool cached = false;  ///< §FLAT-MV-READBACK-CACHED：映射的記憶體有 HOST_CACHED（CPU 讀得快）
     };
 
     struct pipe_t {
@@ -371,7 +373,7 @@ namespace platf::vr_mv_vk {
       return true;
     }
 
-    bool make_buf(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem) {
+    bool make_buf(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem, bool readback = false) {
       VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
       ci.size = bytes;
       ci.usage = usage;
@@ -383,13 +385,22 @@ namespace platf::vr_mv_vk {
       vkGetBufferMemoryRequirements(g.dev, out.buffer, &req);
       VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
       ai.allocationSize = req.size;
-      ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem);
+      // §FLAT-MV-READBACK-CACHED（VR 這份同樣要）：CPU 要逐格讀的緩衝優先挑可快取的系統記憶體，挑不到才照 mem 找
+      std::uint32_t type_flags[VK_MAX_MEMORY_TYPES] {};
+      for (uint32_t i = 0; i < g.mem.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; ++i) {
+        type_flags[i] = g.mem.memoryTypes[i].propertyFlags;
+      }
+      ai.memoryTypeIndex = readback ? vk_host_mem::pick_readback(type_flags, g.mem.memoryTypeCount, req.memoryTypeBits) : UINT32_MAX;
+      if (ai.memoryTypeIndex == UINT32_MAX) {
+        ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem);
+      }
       if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
           vkBindBufferMemory(g.dev, out.buffer, out.memory, 0) != VK_SUCCESS) {
         destroy_buf(g.dev, out);
         return false;
       }
       out.bytes = bytes;
+      out.cached = vk_host_mem::is_cached(type_flags, g.mem.memoryTypeCount, ai.memoryTypeIndex);
       if (mem & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
         if (vkMapMemory(g.dev, out.memory, 0, req.size, 0, &out.map) != VK_SUCCESS) {
           destroy_buf(g.dev, out);
@@ -881,9 +892,9 @@ namespace platf::vr_mv_vk {
             !make_image(gpu, flow_l4, static_cast<int>(nw_l4), static_cast<int>(nh_l4), VK_FORMAT_R16G16B16A16_SFLOAT, flow_usage) ||
             !make_image(gpu, flow_l3, static_cast<int>(nw_l3), static_cast<int>(nh_l3), VK_FORMAT_R16G16B16A16_SFLOAT, flow_usage) ||
             !make_buf(gpu, mv_dev, mv_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-            !make_buf(gpu, mv_host, mv_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
+            !make_buf(gpu, mv_host, mv_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true) ||
             !make_buf(gpu, stat_dev, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-            !make_buf(gpu, stat_host, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            !make_buf(gpu, stat_host, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)) {
           destroy_targets();
           return false;
         }
@@ -912,7 +923,8 @@ namespace platf::vr_mv_vk {
           targets = false;
           return false;
         }
-        BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] grid configured: " << out_w << "x" << out_h << (use_l3 ? " (1/8)" : " (1/16 fallback)");
+        BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] grid configured: " << out_w << "x" << out_h << (use_l3 ? " (1/8)" : " (1/16 fallback)")
+                        << ", readback=" << (mv_host.cached && stat_host.cached ? "cached" : "uncached");
         return true;
       }
 
