@@ -178,10 +178,15 @@
 - **Linux（FFmpeg nvenc）降碼時固定 level／tier（§SF-PARAMSETS-AVC）** — FFmpeg 每次改碼率都 reset＋IDR，level 是自動選，降碼可能換 level／tier、參數集跟著變。
   改成開編碼器前依整場最高碼率明確給 level（HEVC／AV1 加 tier），驅動拒絕就退回自動。單元測試 11 項在開發機通過，Linux 沒編沒驗。
   驗：CachyOS 平面串流看 `[VIPLE-ABR] linux: pinned …`，`--dump-bitstream` 錄一段含降碼與回升，比對前後 IDR 的 VPS／SPS 位元組相同、實際碼率有降。
-  順帶發現沒改：vaapi 的 ABR 改碼率完全沒生效（log 照印 updated）；FFmpeg nvenc 回升也送 IDR；SPS 的 HRD 若含碼率仍可能變。
+  順帶發現沒改：vaapi 的 ABR 改碼率完全沒生效（log 照印 updated）；FFmpeg nvenc 回升也送 IDR。
+  12-19（2.1.34）：用 server 連結的同一份 FFmpeg 在 GTX 1660 Ti 上照 `video.cpp` 的設定編 270 張、中途降碼再回升。沒固定時 HEVC 的 tier 由 high 變 main、
+  H.264 的 level 由 5.0 變 4.2；固定後兩者不變，實際碼率有降（H.264 80→21 Mbps、HEVC 27.5→12.7 Mbps）。但 VPS／SPS 仍差在 HRD 的碼率與緩衝大小，
+  所以加了 **§SF-PARAMSETS-HRD**（`param_set_keep.h`）：之後的 IDR 若 profile／tier／level 與第一張相同，送出前把 VPS／SPS 換回第一份；換過的 270 張用 `ffmpeg -xerror` 全部解得開，三張 IDR 的參數集位元組相同。單元測試 6 項。
+  CachyOS 常駐 server 換 2.1.34 後平面 HEVC 串流 80 秒正常（2341 張、丟包 0、`pinned` 有印）。**還沒驗到**：真實場次的降碼——區網太好，TCP 與 UDP 灌流量都逼不出 ABR 降碼，
+  `[VIPLE-ABR] linux: IDR f=… keeps the session's first parameter sets` 這一行還沒在實機出現；要在會降碼的線路（外網、Tailscale 中繼）串一場再看。AV1 沒有能編的卡，沒驗。
 - **Linux 主機協力補幀送出前多等約 8 ms（§FLAT-MV-READBACK-CACHED、§FLAT-MV-DEDUP／BOX／GATHER）** — 成因：讀回放在不可快取的記憶體（約 2 ms）＋1660 Ti 在 P8 時脈下 refine 重複取樣（約 6 ms）。讀回改可快取記憶體、shader 跳過重複中心＋一次算 9 個候選＋textureGather，
   輸出逐位元不變（NVIDIA 三種畫面 60 張比對）。CachyOS 實測台 `take` 6.2～7.4 → 1.8～1.9 ms。驗：CachyOS 串流看 `server motion field … readback=cached`、
-  `server 10s` 的 `pack_ms≈0.3～0.6`、`[VIPLE-FRUC-SRV-TX]` 的 `after_encode_ms` 從約 8 降到 1.5～3。12-18 CachyOS 換上後 `readback=cached`、靜態桌面 `after_encode_ms` 0.15 ms（畫面有動的那種對照還沒跑到）。剩：AMD／Intel 沒驗逐位元；VR 路徑的讀回同樣在不可快取記憶體（沒改）；
+  `server 10s` 的 `pack_ms≈0.3～0.6`、`[VIPLE-FRUC-SRV-TX]` 的 `after_encode_ms` 從約 8 降到 1.5～3。12-18 CachyOS 換上後 `readback=cached`、靜態桌面 `after_encode_ms` 0.15 ms（畫面有動的那種對照還沒跑到）。12-19 開發機→CachyOS、封包 1024、75 秒：向量每張都帶（761/761、899/899，每張約多 2.1 個封包）、`pack_ms` 0.14～0.18、`after_encode_ms` 0.15～0.18、沒有自動停用；但 `zero_cells` 98～99%，畫面幾乎沒動，大範圍動態的對照仍沒跑到。剩：AMD／Intel 沒驗逐位元；VR 路徑的讀回 12-19（2.1.34）照同樣方式改了（`[VIPLE-VR-FRUC-SRV] grid configured: … readback=cached|uncached`），Linux 容器編得過、還沒跑過 VR 場次量前後差；
   `pick_device` 只挑第一張獨顯；Windows HLSL 可套同樣寫法。
 - **檔案上傳改分段（§XFER-CHUNK）** — host 在 `pick_upload` 命令帶 `chunk_size`，新 client 改送 8 MiB 一段（`/transfer/chunk`、`/transfer/chunk/finish`），
   先寫亂數暫存檔、收完不覆寫地改名；斷線從 `next` 續傳、取消／失敗／閒置 120 秒刪暫存檔。舊 client／舊 server 照舊整檔。（整檔進記憶體與 300 秒逾時 12-13 §REVIEW-1213 H7 已修。）

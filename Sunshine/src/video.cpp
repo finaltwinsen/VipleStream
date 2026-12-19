@@ -38,6 +38,7 @@ extern "C" {
 #include "flat_fruc_gpu_policy.h"
 #include "fruc_srv_auto_off.h"
 #include "globals.h"
+#include "param_set_keep.h"
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "input.h"
 #include "logging.h"
@@ -519,6 +520,8 @@ namespace video {
       replacements_shared = std::move(other.replacements_shared);
       sps = std::move(other.sps);
       vps = std::move(other.vps);
+      keep_param_sets = other.keep_param_sets;
+      param_sets = std::move(other.param_sets);
       spare_packet = std::move(other.spare_packet);
       flat_mv_stash.reset();
 
@@ -590,6 +593,10 @@ namespace video {
 
     // inject sps/vps data into idr pictures
     int inject;
+
+    /// §SF-PARAMSETS-HRD：level 已固定的 *_nvenc（H.264／HEVC），改碼率後的 IDR 換回場次開頭的 VPS／SPS（見 param_set_keep.h）
+    bool keep_param_sets = false;
+    param_set_keep::keeper_t param_sets;
 
     // 緩存每幀結尾 EAGAIN 產生的空封包，避免熱路徑重複 heap alloc/free
     std::unique_ptr<packet_raw_avcodec> spare_packet;
@@ -2558,6 +2565,24 @@ namespace video {
       }
 
       packet->replacements = session.replacements_shared;
+      if (session.keep_param_sets && !packet->replacements && (av_packet->flags & AV_PKT_FLAG_KEY)) {
+        auto swaps = session.param_sets.on_idr({(const char *) av_packet->data, (std::size_t) av_packet->size}, ctx->codec_id == AV_CODEC_ID_HEVC);
+        if (!swaps.empty()) {
+          // 跟上面的 replacements 一樣：位元組與 string_view 一起由 packet 持有
+          struct swap_store_t {
+            std::vector<param_set_keep::swap_t> bytes;
+            std::vector<packet_raw_t::replace_t> list;
+          };
+          auto store = std::make_shared<swap_store_t>();
+          store->bytes = std::move(swaps);
+          for (const auto &[from, to] : store->bytes) {
+            store->list.emplace_back(std::string_view(from), std::string_view(to));
+          }
+          BOOST_LOG(info) << "[VIPLE-ABR] linux: IDR f=" << frame_nr << " keeps the session's first parameter sets (" << store->list.size()
+                          << " NAL differed only in HRD bitrate)";
+          packet->replacements = std::shared_ptr<const std::vector<packet_raw_t::replace_t>>(store, &store->list);
+        }
+      }
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
     }
@@ -3108,6 +3133,8 @@ namespace video {
       // 0 ==> don't inject, 1 ==> inject for h264, 2 ==> inject for hevc
       config.videoFormat <= 1 ? (1 - (int) video_format[encoder_t::VUI_PARAMETERS]) * (1 + config.videoFormat) : 0
     );
+    // §SF-PARAMSETS-HRD：level 沒固定成功也可以開——profile／tier／level 不同時 keeper 不會換
+    session->keep_param_sets = config.videoFormat <= 1 && std::string_view {video_format.name}.ends_with("_nvenc");
 
     return session;
   }
@@ -3614,6 +3641,7 @@ namespace video {
       // Linux／macOS 的擷取不跟 set_client_frame_rate，維持原本的行為：AVCodec 改 time_base／VBV，其他只改擷取逾時
       if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;
+        avcodec_session->param_sets.reset();  // §SF-PARAMSETS-HRD：VUI 的時間欄位會變
         ctx->time_base = AVRational {1, new_fps};
         ctx->framerate = AVRational {new_fps, 1};
         if (!(encoder.flags & NO_RC_BUF_LIMIT)) {
@@ -4167,6 +4195,7 @@ namespace video {
             auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
             if (avcodec_session && avcodec_session->avcodec_ctx) {
               auto &ctx = avcodec_session->avcodec_ctx;
+              avcodec_session->param_sets.reset();  // §SF-PARAMSETS-HRD：VUI 的時間欄位會變
               ctx->time_base = AVRational {1, config.framerate};
               ctx->framerate = AVRational {config.framerate, 1};
 
