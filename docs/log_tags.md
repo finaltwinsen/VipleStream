@@ -4116,6 +4116,17 @@ client：
   編碼器探測建立擷取時也會清掉節點提示，那時可能是 `none`。
 - 成功與失敗的張數同時給 `[VIPLE-VDISP] fallback ended early` 用（退回期間一張都匯入不了就提早結束退回）。只涵蓋 CUDA／VAAPI 的 GL 匯入，讀回記憶體的擷取與 Vulkan 編碼沒有計數。
 
+#### `[VIPLE-CUDA-GPU]` —— Linux 的 CUDA 編碼器開在哪一張卡（host，§CUDA-CAPTURE-GPU，2.1.49 起）
+
+```
+[VIPLE-CUDA-GPU] encoder CUDA device N of M - following the GPU the capture is on (capture-drm=<major:minor>)
+[VIPLE-CUDA-GPU] encoder CUDA device 0 of M - the capture GPU is not a different CUDA device (capture-drm=<major:minor>)
+[VIPLE-CUDA-GPU] primary context of CUDA device N could not be used (<原因>); retrying with a private context
+```
+- 前兩行 info，`cuda.cpp`，只在選到的編號改變時印，而且只有 KMS 擷取、兩個以上 CUDA 裝置的主機才會印；其他擷取一律用第 0 個、不印。
+- 第三行 warning，`video.cpp`：前面會有一行 FFmpeg 的 `Primary context already active with incompatible flags`。同一個行程先後用過兩張卡時每場都會出現，接著有影像就是正常；
+  後面若接 `Failed to create a CUDA device` 才是真的失敗。
+
 #### `[VIPLE-FRUC-SRV]` —— Linux 平面主機向量每場重判運算裝置（host，§FLAT-MV-SESSION，2.1.47 起）
 
 `Sunshine/src/platform/linux/flat_fruc_mv_vk.cpp`，規則在 `Sunshine/src/flat_mv_session_policy.h`。

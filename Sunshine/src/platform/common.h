@@ -506,6 +506,9 @@ namespace platf {
   struct avcodec_encode_device_t: encode_device_t {
     void *data {};
     AVFrame *frame {};
+    /// §CUDA-CAPTURE-GPU（2026-12-20）：這個編碼裝置要用的 CUDA 裝置編號（0＝第一張，原本的行為）。
+    /// Linux 的 GL→CUDA 裝置在擷取來源是另一張卡時設成那一張；其他裝置與其他平台都不動它。
+    int cuda_device_index {0};
 
     int convert(platf::img_t &img) override {
       return -1;

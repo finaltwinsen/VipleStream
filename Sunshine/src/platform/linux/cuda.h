@@ -34,9 +34,10 @@ namespace cuda {
    * @param in_height Height of captured frames.
    * @param offset_x Offset of content in captured frame.
    * @param offset_y Offset of content in captured frame.
+   * @param capture_rdev §CUDA-CAPTURE-GPU：擷取來源所在的 DRM 節點（KMS 擷取傳自己的卡）；0＝不指定，用第 0 個 CUDA 裝置。
    * @return FFmpeg encoding device context.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y);
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y, std::uint64_t capture_rdev = 0);
 
   int init();
 }  // namespace cuda

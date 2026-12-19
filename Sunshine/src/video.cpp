@@ -6101,7 +6101,23 @@ namespace video {
   util::Either<avcodec_buffer_t, int> cuda_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
     avcodec_buffer_t hw_device_buf;
 
-    auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 1 /* AV_CUDA_USE_PRIMARY_CONTEXT */);
+    // §CUDA-CAPTURE-GPU（2026-12-20）：編碼裝置指定了別張卡（Linux 的 KMS 擷取在接螢幕的那張卡）就開那一張；
+    // 0＝照舊傳 nullptr（FFmpeg 的預設就是第 0 個），所以沒有指定的平台與路徑完全不變
+    const int cuda_index = encode_device ? encode_device->cuda_device_index : 0;
+    const std::string cuda_index_text = std::to_string(cuda_index);
+    const char *cuda_device_name = cuda_index > 0 ? cuda_index_text.c_str() : nullptr;
+    auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_CUDA, cuda_device_name, nullptr, 1 /* AV_CUDA_USE_PRIMARY_CONTEXT */);
+    if (status < 0) {
+      // §CUDA-CAPTURE-GPU（2026-12-20）：同一個行程先後用過兩張卡之後，另一張卡的 primary context 可能已經被別的
+      // 元件以不同旗標啟用，FFmpeg 會拒絕（"Primary context already active with incompatible flags"）——12-20 實測：
+      // 啟動探測走 KMS 擷取（第 1 張卡），接著的虛擬螢幕場次要第 0 張卡就整場沒有影像。primary context 的旗標啟用後
+      // 改不了，所以改用這個裝置自己的 context 再試一次；編碼與 GL 互通都只認 FFmpeg 給的那個 context，不需要是 primary。
+      char string[AV_ERROR_MAX_STRING_SIZE];
+      BOOST_LOG(warning) << "[VIPLE-CUDA-GPU] primary context of CUDA device "sv << cuda_index << " could not be used ("sv
+                         << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status) << "); retrying with a private context"sv;
+      hw_device_buf.reset();
+      status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_CUDA, cuda_device_name, nullptr, 0);
+    }
     if (status < 0) {
       char string[AV_ERROR_MAX_STRING_SIZE];
       BOOST_LOG(error) << "Failed to create a CUDA device: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);

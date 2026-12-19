@@ -79,15 +79,12 @@
 
 ### 主機（Sunshine）
 
-- **Linux 的 KMS 擷取在「螢幕與編碼器不同卡」時沒有影像（12-19 夜 CachyOS 桌機發現）** — 虛擬螢幕建立逾時後退回 KMS 擷取，每一張都是
-  `Couldn't import RGB Image: 00003003`（EGL_BAD_ALLOC；43 次、0 次成功），編碼器約每 0.5 秒重建一次，client 以「沒有接收到來自主機的視訊」結束。
-  已知：匯入發生在編碼裝置那一邊的 EGL（`cuda.cpp` 固定用 CUDA 第 0 個裝置），KMS 的畫面來自螢幕所在的卡，`kmsgrab.cpp` 只檢查是不是 NVIDIA、沒有對齊同一張卡；
-  當晚 log 的 `capture_hint=226:1 encoder_hint=226:2` 已證實兩邊是不同的卡。**沒證實的是「跨卡就是匯入失敗的原因」**：KMS 的 scanout 是 10-bit（AB30），
-  虛擬螢幕那條是 8-bit（AR24），格式這個差異還沒排除。編碼器探測用假影像、不經過匯入，所以探測測不到這個問題。
-  2.1.47 只加了診斷（`[VIPLE-CAP-IMPORT] … fourcc= modifier= capture-drm= encoder-drm= same-device=`，第 1、2、4、8… 次才印），之後三場沒有走 KMS 擷取、這一行還沒出現過。
-  要做：等它再發生看 `same-device=`（這台預期是 `no`）；`no` 就做跨卡的修法（候選：KMS＋CUDA 且兩邊不同卡時改走讀回記憶體的擷取，在擷取卡匯入後讀回；
-  或讓 CUDA 編碼裝置選螢幕所在的卡），`yes` 就往格式／modifier 查。另外：匯入失敗只重建編碼器、不一定重建擷取，所以同一場不會自救；
-  要同場自救得讓 KMS 擷取在連續匯入失敗時要求重新初始化。驗：螢幕與編碼器不同卡的主機設成 KMS 擷取串一場，有影像、沒有 `00003003`。
+- **Windows 主機服務剛重啟就開場會等約 28 秒（12-20 部署後發現，觀察到一次）** — 服務啟動 4 秒後的 `/launch`：`Trying to apply display device settings. API is available: false`、
+  接著 `Failed to locate an output device`，虛擬螢幕 28 秒後才出現、`/launch` 這段時間沒有回應，client 先逾時；再連一次就正常。
+  要做：查虛擬螢幕為什麼這段時間不見（服務重啟後的螢幕還原、休眠或驅動重載），以及等待期間先回應 client。
+- **Linux 擷取連續匯入失敗時同一場不會自救** — 匯入失敗只重建編碼器、不一定重建擷取，要下一場才換路。「螢幕與編碼器不同卡」造成的那種
+  已在 2.1.51 修掉（§CUDA-CAPTURE-GPU，見 C 節「12-19 夜～12-20」），剩下的是其他原因（格式、modifier）匯不進來時。
+  要做：KMS 擷取在連續匯入失敗時要求重新初始化。
 - **Linux 探測快取補齊其他擷取後端（§PROBE-CACHE-2D）** — 2.1.47 只有 KMS 擷取回報卡的身分。KWin 虛擬螢幕還在時進來的探測會接上虛擬螢幕（身分是空的），
   那一次會清掉快取並完整探測、下一場再重新存；虛擬螢幕在斷線後約 3.7 秒才關，所以快速重連就會踩到（12-20 驗證的三場間隔約 10 秒，沒踩到）。
   Wayland、X11、portal、NvFBC 擷取一直不快取。要先決定這些後端的「擷取卡」怎麼取得，或改成說不出擷取卡時只用整組顯示卡當鍵。
@@ -272,7 +269,7 @@
     `MediaShareXvol` 跨檔案系統的兩項在容器裡被略過（容器的 /dev/shm 不夠）；12-19 夜改在 CachyOS 桌機上直接跑同一個測試程式，5 項全過、沒有略過，Linux 跨掛載點的移動與取消補驗完成。
   - CachyOS 2.1.46 平面串流正常；啟動時印出 `[VIPLE-ABR] linux nvenc: … ramp-ups are merged`。合併回升在會塞的線路上的實際行為仍沒驗。
   - 仍沒驗：頭盔鍵盤記住位置（要有人戴著拖）、媒體庫在介面上的實際操作、檔案傳輸（要從托盤發起）、§FRUC-SRV-HOPELESS 的實際串流（等平板連開發機）、KMS 擷取場次的選卡。
-- **12-19 夜～12-20 的實機驗證與 Linux 修補（2.1.47／2.1.48，已提交）** — 四條驗證線：真頭盔＋host（頭盔 2.1.46、host 2.1.44，9 場無人場次）、
+- **12-19 夜～12-20 的實機驗證與 Linux 修補（2.1.47～2.1.52，已提交）** — 四條驗證線：真頭盔＋host（頭盔 2.1.46、host 2.1.44，9 場無人場次）、
   Pixel 5（正式版 2.1.46 對 host，約 12 場）、CachyOS 桌機常駐 server（2.1.46）＋開發機 client、實體 Steam Controller。Linux 線驗出一串連鎖問題，
   做了三組修補（2.1.47）；另有兩個小改動在 2.1.48。既有條目各自的結果寫在該條目尾端，這裡是總表。
   - **驗過的**
@@ -315,23 +312,28 @@
     - **頭盔無人場次腳本兩項（本機腳本）** — 帶多連線故障注入時收尾沒有重啟 service（注入留在 server 行程裡，下一場的第二條連線會每 28 秒斷 8 秒）、
       host log 的過濾不收 `[VIPLE-DUAL-VERIFY]`；兩個都已改。
   - **修了但沒驗到的**
-    - 虛擬螢幕：逾時重試、階梯退回、提早結束這三條路沒有被觸發（三場都沒有逾時），逾時無法人為製造，只能等它自己發生；到時依序看
+    - 虛擬螢幕：等 created 逾時後的重試、提早結束退回這兩條路沒有被觸發（階梯退回已驗，見下面 2.1.51），逾時無法人為製造，只能等它自己發生；到時依序看
       `no created event within … virtual output listed=`、`create timed out on attempt 1/2; retrying once`、`fallback ended early`、`consecutive failures reset`。
-      等待中停止 server 的那條（`not created: aborted (server stopping)`）沒試。重試讓最壞情況的黑畫面可超過 60 秒，client 撐不撐得住沒驗。
+      建立途中停止 server 試過（2.1.51）：三個實體螢幕約 1.5 秒內還原、沒有殘留標記檔；那次 KWin 剛好很快就建好，`not created: aborted (server stopping)` 這一行仍沒看到。重試讓最壞情況的黑畫面可超過 60 秒，client 撐不撐得住沒驗。
       虛擬螢幕一直建不起來、而一般擷取正常的機器，現在是 1、3 分鐘後各再試一次才回到 10 分鐘一次，每次逾時的黑畫面也更久。
-    - `[VIPLE-CAP-IMPORT]` 沒出現過（沒有走 KMS 擷取）。
-    - 補幀向量：出事那種「跨場次壞掉」沒有重現（也沒有再觸發 KMS 退回），所以「壞掉後下一場自動重建裝置」的階梯沒驗到；
-      新版每場重新選卡，這個問題可能就此不再出現，沒看到 `rebuilding the Vulkan compute device` 不代表階梯驗過。
-      KMS 場次的選卡改成每場重新判斷，但沒有 KMS 場次可驗（搬到螢幕那張卡後匯入會不會成功也不知道）。
-      壞掉的第一場仍然沒有向量，下一場才修；搬卡一次約 1 秒、在編碼執行緒。
+    - 補幀向量：裝置連續失敗後重建的階梯（`rebuilding the Vulkan compute device`）沒被觸發；每場重新選卡與來回搬卡已驗（見下面 2.1.51）。
     - 探測快取：虛擬螢幕還沒關時重連的那條路（B 節「主機」）、`linux adapter identity unavailable` 的各種原因、單顯卡或其他桌面環境走 KMS 擷取的機器。
     - `[VIPLE-CODEC]`：開發機 client 2.1.48 帶 `--video-codec AV1` 連 CachyOS 桌機已看到三行（`AV1 requested but the host does not offer it (host codec modes 0xf000301, AV1 bits 0x0)`、`not usable for this session; using HEVC`、`AV1 was requested, but the stream is HEVC`），串流正常。Android 那一側已建置（2.1.48 裝到 Pixel 5），實際的 log 還沒看。
       仍沒驗：選自動時一行都沒有；Android 選 AV1 時 logcat 有對應的兩行。
-    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，`qdrop=0` 仍沒驗（要控制器醒著：按一下 Steam 鍵再開場）；`[VIPLE-VR-RATE]` 的新文字頭盔上沒驗（頭盔已裝 2.1.48）。
-    - Steam Controller 睡著時開場（2.1.48，CachyOS 桌機 → host）：client 印 `Feature req (warm-up) … no response`、3 秒後 `No input report from any of 5 dev(s) in 3002 ms — controller asleep (press the Steam button)`，整場 `total=0`、正常結束；host 沒有啟用虛擬控制器（沒有 `client has a Steam Controller`），串流照常。仍沒驗：串流中途按 Steam 鍵叫醒後會不會接上。
+    - 2.1.48 的兩項：Steam Controller 佇列加大後再跑的那一場（Linux client 2.1.48）控制器已經睡著，沒有 feature 請求可看，`qdrop=0` 仍沒驗（要控制器醒著：按一下 Steam 鍵再開場）；`[VIPLE-VR-RATE]` 的新文字已在真頭盔雙顯卡場次看到（頭盔 2.1.48、host 2.1.47，144 Hz，用多連線注入觸發半速）。
+    - Steam Controller 睡著時開場（2.1.48，CachyOS 桌機 → host）：client 印 `Feature req (warm-up) … no response`、3 秒後 `No input report from any of 5 dev(s) in 3002 ms — controller asleep (press the Steam button)`，整場 `total=0`、正常結束；host 沒有啟用虛擬控制器（沒有 `client has a Steam Controller`），串流照常。確認過不是新版造成：直接讀控制器的裝置節點 2 秒是 0 個位元組，舊版 2.1.46 緊接著跑也一樣。仍沒驗：串流中途按 Steam 鍵叫醒後會不會接上。
     - Steam Controller 要人操作的項目、開發機（Windows client）那條：見 E 節與 D 節。
+  - **KMS 擷取跨卡沒有影像：找到原因並修掉（§CUDA-CAPTURE-GPU，2.1.49～2.1.51）** — 暫時關掉虛擬螢幕確定性重現（40 次匯入失敗、0 次成功）：
+    `[VIPLE-CAP-IMPORT] … fourcc=AB30 … capture-drm=226:1 encoder-drm=226:2 same-device=no`，而同一個 dmabuf 在擷取那張卡上匯入成功，所以原因是跨卡、不是格式。
+    編碼裝置改成跟著擷取那張卡（原本固定 CUDA 第 0 個；規則在 `cuda_device_pick.h`，擷取端直接傳自己的卡，不讀全域提示）。
+    2.1.49 帶出一個錯誤：啟動探測用過第二張卡後，虛擬螢幕場次在第一張卡上開編碼器被 FFmpeg 拒絕（`Primary context already active with incompatible flags`），整場沒影像；
+    2.1.50 改成這時用自己的 context 再試一次（`[VIPLE-CUDA-GPU] … retrying with a private context`，每個虛擬螢幕場次都會印一次 Error＋這一行，屬正常）。
+    驗過（CachyOS 桌機 2.1.49～2.1.51，開發機 client）：KMS 擷取三場都有影像（30 fps、匯入錯誤 0、向量每張都有）；虛擬螢幕場次正常；
+    真的遇到一次虛擬螢幕失敗（`kscreen-doctor` 逾時）：同一場退回 KMS 且有影像、只退回 60 秒，運算裝置搬到擷取的卡，1 分鐘後下一場回到虛擬螢幕、向量照送、`consecutive failures reset`。
+    Linux 完整單元測試再跑一次：2588 通過、16 略過、1 失敗（同樣是軟體編碼器）。Windows 2.1.52 建置通過、已部署 host，平面串流正常。
+    仍沒驗：AMD／Intel 內顯接螢幕＋NVIDIA 編碼、Linux 主機的 VR 場次、三張以上的卡。
   - **新發現還沒處理的**
-    - 要寫程式（都在 B 節）：KMS 擷取在螢幕與編碼器不同卡時沒有影像；探測快取補其他擷取後端；向量選卡提示跟著場次走；`pipe=` 的規格文件；
+    - 要寫程式（都在 B 節）：擷取連續匯入失敗時同場自救；探測快取補其他擷取後端；向量選卡提示跟著場次走；`pipe=` 的規格文件；
       雙顯卡場次開場的 `synth=auto` 訊息；區網 MP-QUIC 的送出丟包數字；Android 設定頁捲回最上面、串流剛結束時 app 清單點擊沒反應。
     - 觀察（F 節最後四條）：虛擬螢幕等 created 為什麼要 7 秒；雙顯卡場次掉半速的時間點；host 虛擬螢幕沒有 1280x720 模式；Adreno 的 timer query 不可用。
     - 仍缺條件：§NVENC-FF-RAMP 的合併回升與降碼後參數集相同，都要會塞的線路。
@@ -887,6 +889,7 @@
 17. **看過 Android 設定頁的新排序與收納後給回饋** — 哪些項目該收進進階、哪些該放回來；Pixel 5 上是 61 項、收起 42 項。
 18. **實體 Steam Controller 動手的部分** — 串流中短按任一鍵再放開、握著確認震動有感覺、控制器睡著時開一場、不經 Puck 直連一場（細節在 E 節）。
 19. **同意在 Pixel 5 開「自動傳送匿名 log」串一場** — 這是使用者的同意設定，沒有替他開；開了才驗得到整場錄製（§LOGDROP-REC）與上傳時機，會真的上傳一份。
+20. **雙顯卡場次降到半速時要不要補幀** — 現在的規則是不補（一幀兩張影像的場次，中間那一格重複顯示），單卡場次會補。要補得讓兩路影像各自補幀，頭盔的運算量約多一倍；要不要做請使用者決定。
 
 ## E. 缺硬體
 

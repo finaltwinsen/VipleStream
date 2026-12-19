@@ -3,7 +3,11 @@
  * @brief Definitions for CUDA encoding.
  */
 // standard includes
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <bitset>
+#include <vector>
 #include <fcntl.h>
 #include <filesystem>
 #include <mutex>
@@ -21,6 +25,7 @@ extern "C" {
 
 // local includes
 #include "cuda.h"
+#include "cuda_device_pick.h"
 #include "capture_import_diag.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
@@ -296,6 +301,56 @@ namespace cuda {
     return -1;
   }
 
+  /**
+   * @brief §CUDA-CAPTURE-GPU（2026-12-20）：GL→CUDA 編碼裝置要開哪一個 CUDA 裝置。
+   * 擷取來源回報了 DRM 節點（KMS 擷取）而且它就是某一個 CUDA 裝置 → 用那一個；否則第 0 個。
+   * 規則與原因見 cuda_device_pick.h。
+   */
+  int pick_cuda_index_for_capture(const std::uint64_t capture) {
+    // 由擷取端直接傳進來，不讀 flat_mv_hint 的全域提示：另一個 client 開場探測會改寫那個提示，
+    // 這一場中途重建編碼器時就會挑到別人的卡
+    if (capture == platf::flat_mv_hint::k_none) {
+      return 0;
+    }
+    int count = 0;
+    if (cdf->cuDeviceGetCount(&count) != CUDA_SUCCESS || count <= 1) {
+      return 0;
+    }
+    std::vector<cuda_pick::cuda_dev_t> devs;
+    for (int i = 0; i < count && i < 16; ++i) {
+      CUdevice device;
+      std::array<char, 13> pci_bus_id {};
+      std::uint64_t rdev = cuda_pick::k_none;
+      std::uint64_t render = cuda_pick::k_none;
+      if (cdf->cuDeviceGet(&device, i) == CUDA_SUCCESS &&
+          cdf->cuDeviceGetPCIBusId(pci_bus_id.data(), pci_bus_id.size(), device) == CUDA_SUCCESS) {
+        std::transform(pci_bus_id.begin(), pci_bus_id.end(), pci_bus_id.begin(), [](char c) {
+          return std::tolower(c);
+        });
+        std::error_code ec;
+        char sysfs_path[PATH_MAX];
+        std::snprintf(sysfs_path, sizeof(sysfs_path), "/sys/bus/pci/devices/%s/drm", pci_bus_id.data());
+        for (fs::directory_iterator it {fs::path {sysfs_path}, ec}, end; !ec && it != end; it.increment(ec)) {
+          const auto name = it->path().filename().generic_string();
+          if (std::string_view {name}.substr(0, 4) == "card"sv) {
+            rdev = platf::flat_mv_hint::rdev_of_path(("/dev/dri/" + name).c_str());
+          } else if (std::string_view {name}.substr(0, 7) == "renderD"sv) {
+            render = platf::flat_mv_hint::rdev_of_path(("/dev/dri/" + name).c_str());
+          }
+        }
+      }
+      devs.push_back({i, rdev, render});
+    }
+    const int pick = cuda_pick::pick_index(capture, devs);
+    static std::atomic<int> last_logged {-1};
+    if (last_logged.exchange(pick, std::memory_order_relaxed) != pick) {
+      BOOST_LOG(info) << "[VIPLE-CUDA-GPU] encoder CUDA device "sv << pick << " of "sv << count
+                      << (pick != 0 ? " - following the GPU the capture is on"sv : " - the capture GPU is not a different CUDA device"sv)
+                      << " (capture-drm="sv << platf::import_diag::dev_text(capture) << ')';
+    }
+    return pick;
+  }
+
   class gl_cuda_vram_t: public platf::avcodec_encode_device_t {
   public:
     /**
@@ -306,12 +361,13 @@ namespace cuda {
      * @param offset_y Offset of content in captured frame.
      * @return 0 on success or -1 on failure.
      */
-    int init(int in_width, int in_height, int offset_x, int offset_y) {
+    int init(int in_width, int in_height, int offset_x, int offset_y, std::uint64_t capture_rdev) {
       // This must be non-zero to tell the video core that it's a hardware encoding device.
       data = (void *) 0x1;
 
-      // TODO: Support more than one CUDA device
-      file = std::move(open_drm_fd_for_cuda_device(0));
+      // §CUDA-CAPTURE-GPU（2026-12-20）：原本固定第 0 個。擷取在另一張卡時跟著它，否則跨卡匯不進 dmabuf、沒有影像
+      cuda_device_index = pick_cuda_index_for_capture(capture_rdev);
+      file = std::move(open_drm_fd_for_cuda_device(cuda_device_index));
       if (file.el < 0) {
         char string[1024];
         BOOST_LOG(error) << "Couldn't open DRM FD for CUDA device: "sv << strerror_r(errno, string, sizeof(string));
@@ -529,14 +585,14 @@ namespace cuda {
    * @param offset_y Offset of content in captured frame.
    * @return FFmpeg encoding device context.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y) {
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y, std::uint64_t capture_rdev) {
     if (init()) {
       return nullptr;
     }
 
     auto cuda = std::make_unique<gl_cuda_vram_t>();
 
-    if (cuda->init(width, height, offset_x, offset_y)) {
+    if (cuda->init(width, height, offset_x, offset_y, capture_rdev)) {
       return nullptr;
     }
     cuda->flat_mv_origin_x = offset_x;
