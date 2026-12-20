@@ -41,6 +41,7 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "logdrop.h"
+#include "media_share.h"
 #include "network.h"
 #include "platform/common.h"
 #include "process.h"
@@ -7125,8 +7126,10 @@ namespace stream {
       server->flush();
     };
 
+    std::chrono::steady_clock::time_point last_keep_awake {};
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
+      bool has_running_session = false;
       if (g_graceful_notify_req.exchange(false, std::memory_order_acq_rel)) {
         notify_graceful_termination_now();
       }
@@ -7248,6 +7251,10 @@ namespace stream {
             continue;
           }
 
+          if (session->state.load(std::memory_order_acquire) == session::state_e::RUNNING) {
+            has_running_session = true;
+          }
+
           // Remember if we have a session that's waiting for a peer to connect to the
           // control stream. This ensures the clients are properly notified even when
           // the app terminates before they finish connecting.
@@ -7354,6 +7361,14 @@ namespace stream {
 
           ++pos;
         })
+      }
+
+      // §STREAM-AWAKE：任何串流場次（VR／平面）進行中每 60 秒續期一次，避免無鍵鼠輸入的場次被 Windows 閒置睡眠；
+      // 場次全數結束後不再續期，到期自動放掉（只在狀態改變時由 media_share::keep_awake 印 log；Linux 為空實作）。
+      if (has_running_session &&
+          (last_keep_awake.time_since_epoch().count() == 0 || body_t0 - last_keep_awake >= std::chrono::seconds(60))) {
+        media_share::keep_awake(5);
+        last_keep_awake = body_t0;
       }
 
       // Don't break until any pending sessions either expire or connect

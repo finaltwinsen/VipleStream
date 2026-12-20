@@ -52,6 +52,7 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/windows/vr_mv_bridge_win.h"
+#include "src/vr/vr_adapter_rank.h"
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_capture_health.h"
 #include "src/vr/vr_capture_publish.h"
@@ -133,15 +134,76 @@ namespace platf::dxgi {
       return a.LowPart == b.low && a.HighPart == b.high;
     }
 
+    uint64_t luid_to_u64(const LUID &l) {
+      return (static_cast<uint64_t>(static_cast<uint32_t>(l.HighPart)) << 32) | static_cast<uint64_t>(l.LowPart);
+    }
+
+    struct last_vr_adapter_t {
+      std::mutex mtx;
+      bool store_checked = false;
+      std::optional<vr::adapter_rank::remembered_t> rem;
+    };
+
+    last_vr_adapter_t g_last_vr_adapter;
+
+    /// §VR-ADAPTER-RANK：只在實際成功複製出第一張 VR 畫面時記錄，避免剛醒來或探測誤挑污染紀錄
+    void remember_last_vr_adapter(const DXGI_ADAPTER_DESC &desc) {
+      std::lock_guard lk {g_last_vr_adapter.mtx};
+      g_last_vr_adapter.store_checked = true;
+      g_last_vr_adapter.rem = vr::adapter_rank::remembered_t {
+        {desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision},
+        luid_to_u64(desc.AdapterLuid),
+      };
+    }
+
+    std::optional<vr::adapter_rank::remembered_t> load_or_get_last_vr_adapter() {
+      {
+        std::lock_guard lk {g_last_vr_adapter.mtx};
+        if (g_last_vr_adapter.rem.has_value() || g_last_vr_adapter.store_checked) {
+          return g_last_vr_adapter.rem;
+        }
+      }
+      // 跨重開機複用既有 vr_probe_cache.txt 的硬體身分（不含 LUID／PCI）；鎖外讀檔避免阻塞
+      std::optional<vr::adapter_rank::hw_id_t> hw;
+      std::error_code ec;
+      const auto path = platf::appdata() / "vr_probe_cache.txt";
+      constexpr uintmax_t k_max_probe_store_bytes = 1024u * 1024u;
+      const auto sz = std::filesystem::file_size(path, ec);
+      if (!ec && sz > 0 && sz <= k_max_probe_store_bytes) {
+        std::ifstream in(path, std::ios::binary);
+        if (in) {
+          std::string buf(static_cast<size_t>(sz), '\0');
+          in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+          const auto n = in.gcount();
+          if (n > 0) {
+            buf.resize(static_cast<size_t>(n));
+            hw = vr::adapter_rank::extract_last_adapter_from_probe_store(buf);
+          }
+        }
+      }
+      std::lock_guard lk {g_last_vr_adapter.mtx};
+      g_last_vr_adapter.store_checked = true;
+      if (!g_last_vr_adapter.rem.has_value() && hw.has_value()) {
+        g_last_vr_adapter.rem = vr::adapter_rank::remembered_t {*hw, std::nullopt};
+      }
+      return g_last_vr_adapter.rem;
+    }
+
+    struct auto_pick_log_t {
+      std::mutex mtx;
+      bool valid = false;
+      uint64_t luid = 0;
+      std::string_view reason;
+      size_t count = 0;
+    };
+
+    auto_pick_log_t g_auto_pick_log;
+
     /**
-     * @brief K22 的 adapter 規則（§C.2 第 1 步）：候選＝非 SOFTWARE、VendorId ≠ 0x1414、能建 FL 11_0 device 的 adapter；
-     *        `adapter_name` 有設時只留那一張。恰好一張就用它；多張要等 V4 的 P-B1 把 vrcompositor 的 adapter 寫進
-     *        state.json 才能選——目前 fail closed（VR_DISABLED: adapter mismatch）。
-     */
-    /**
-     * @brief 查 KMTQAITYPE_ADAPTERTYPE（15）的 D3DKMT_ADAPTERTYPE 位元。
-     * @details bit0 RenderSupported、bit6 IndirectDisplayDevice。IddCx 虛擬顯示卡（例：MTT VDD）
-     *          在 DXGI 會以「渲染 GPU 的名稱」出現成第二張 adapter，也建得出 device，只能靠這個位元分辨。
+     * @brief 查 KMTQAITYPE_ADAPTERTYPE（15）的 D3DKMT_ADAPTERTYPE 位元（完整位元說明見 src/vr/vr_adapter_rank.h）。
+     * @details bit0 RenderSupported、bit4 HybridDiscrete、bit5 HybridIntegrated、bit6 IndirectDisplayDevice。
+     *          IddCx 虛擬顯示卡（例：MTT VDD）在 DXGI 會以「渲染 GPU 的名稱」出現成第二張 adapter，
+     *          也建得出 device，只能靠這個位元分辨。
      * @return 查詢失敗回 std::nullopt（呼叫端視為「不排除」）。
      */
     std::optional<UINT> kmt_adapter_type(const LUID &luid) {
@@ -174,6 +236,10 @@ namespace platf::dxgi {
       return type;
     }
 
+    /**
+     * @brief §VR-ADAPTER-RANK（K22）：候選＝非 SOFTWARE、VendorId ≠ 0x1414、非 IddCx、能建 FL 11_0 device 的 adapter；
+     *        `adapter_name` 有設時只留符合的。多張候選依 vr_adapter_rank.h 自動挑出一張，不再因多卡停用 PCVR。
+     */
     adapter_t pick_vr_adapter(std::string &why) {
       factory1_t factory;
       if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &factory))) {
@@ -181,7 +247,12 @@ namespace platf::dxgi {
         return nullptr;
       }
       const auto adapter_name = utf_utils::from_utf8(config::video.adapter_name);
-      std::vector<adapter_t> candidates;
+      struct cand_t {
+        adapter_t adapter;
+        DXGI_ADAPTER_DESC1 desc {};
+        std::optional<UINT> kmt;
+      };
+      std::vector<cand_t> candidates;
       int skipped_indirect = 0;
       adapter_t::pointer adapter_p {};
       for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &adapter_p)) && adapter_p; ++i) {
@@ -197,7 +268,8 @@ namespace platf::dxgi {
           continue;
         }
         // IddCx 虛擬顯示卡：DXGI 描述與 VRAM 跟實體 GPU 一模一樣，只有 KMT adapter type 看得出來
-        if (const auto kmt = kmt_adapter_type(desc.AdapterLuid); kmt && ((*kmt & (1u << 6)) || !(*kmt & 1u))) {
+        const auto kmt = kmt_adapter_type(desc.AdapterLuid);
+        if (kmt && ((*kmt & vr::adapter_rank::k_kmt_indirect_display) || !(*kmt & vr::adapter_rank::k_kmt_render_supported))) {
           ++skipped_indirect;
           continue;
         }
@@ -208,36 +280,71 @@ namespace platf::dxgi {
           continue;  // IddCx 虛擬顯示卡（例：MTT VDD）建不出 device，不會是候選
         }
         probe_dev->Release();
-        candidates.push_back(std::move(a));
+        candidates.push_back({std::move(a), desc, kmt});
+      }
+      if (candidates.empty()) {
+        why = adapter_name.empty() ?
+                std::format("no hardware adapter can create a feature level 11_0 device (skippedIndirect={})", skipped_indirect) :
+                std::format("no hardware adapter matched adapter_name '{}' (skippedIndirect={})", config::video.adapter_name, skipped_indirect);
+        return nullptr;
       }
       if (candidates.size() == 1) {
-        return std::move(candidates.front());
+        return std::move(candidates.front().adapter);
       }
-      // 雙顯卡筆電（例：Intel UHD＋RTX 3060）：候選多張、但只有一張有接顯示輸出時，選那張。
-      // 在 SteamVR 還沒跑、vrcompositor 的 adapter 還沒記錄前，/serverinfo 就要決定是否宣告
-      // PCVR；兩張都有輸出或都沒有時不猜，照舊要求 adapter_name。
-      if (candidates.size() > 1) {
-        int with_output = -1;
-        int n_with_output = 0;
-        for (int i = 0; i < (int) candidates.size(); ++i) {
-          IDXGIOutput *out = nullptr;
-          if (SUCCEEDED(candidates[i]->EnumOutputs(0, &out)) && out) {
-            out->Release();
-            ++n_with_output;
-            with_output = i;
-          }
+
+      const auto rem = load_or_get_last_vr_adapter();
+      std::vector<vr::adapter_rank::identity_t> ids;
+      ids.reserve(candidates.size());
+      for (const auto &c : candidates) {
+        ids.push_back({
+          {c.desc.VendorId, c.desc.DeviceId, c.desc.SubSysId, c.desc.Revision},
+          luid_to_u64(c.desc.AdapterLuid),
+        });
+      }
+      const std::vector<bool> last_used = rem ? vr::adapter_rank::match_last_used(ids, *rem) : std::vector<bool>(candidates.size(), false);
+
+      std::vector<vr::adapter_rank::candidate_t> rank_cands;
+      rank_cands.reserve(candidates.size());
+      for (size_t i = 0; i < candidates.size(); ++i) {
+        IDXGIOutput *out = nullptr;
+        const bool has_output = SUCCEEDED(candidates[i].adapter->EnumOutputs(0, &out)) && out;
+        if (out) {
+          out->Release();
         }
-        if (n_with_output == 1) {
-          DXGI_ADAPTER_DESC1 d {};
-          candidates[with_output]->GetDesc1(&d);
-          BOOST_LOG(info) << "[VIPLE-VR-CAP] adapter auto-pick: the only one of " << candidates.size()
-                          << " hardware adapters driving a display: " << utf_utils::to_utf8(d.Description);
-          return std::move(candidates[with_output]);
+        rank_cands.push_back({
+          candidates[i].desc.VendorId,
+          candidates[i].desc.DedicatedVideoMemory,
+          candidates[i].kmt,
+          has_output,
+          last_used[i],
+        });
+      }
+
+      const auto picked = vr::adapter_rank::pick(rank_cands);
+      if (!picked) {
+        why = "adapter ranking returned no candidate";
+        return nullptr;
+      }
+      auto &chosen = candidates[picked->index];
+      const uint64_t picked_luid = luid_to_u64(chosen.desc.AdapterLuid);
+      bool should_log = false;
+      {
+        std::lock_guard lk {g_auto_pick_log.mtx};
+        // 同一個選卡結果不重複印（避免例行探測或輸出短暫重排洗版）
+        if (!g_auto_pick_log.valid || g_auto_pick_log.luid != picked_luid ||
+            g_auto_pick_log.reason != picked->reason || g_auto_pick_log.count != candidates.size()) {
+          g_auto_pick_log.valid = true;
+          g_auto_pick_log.luid = picked_luid;
+          g_auto_pick_log.reason = picked->reason;
+          g_auto_pick_log.count = candidates.size();
+          should_log = true;
         }
       }
-      why = candidates.empty() ? "no hardware adapter can create a feature level 11_0 device" :
-                                 std::format("adapter mismatch (candidates={} skippedIndirect={}; vrcompositor adapter not recorded yet, set adapter_name to pick one)", candidates.size(), skipped_indirect);
-      return nullptr;
+      if (should_log) {
+        BOOST_LOG(info) << "[VIPLE-VR-CAP] adapter auto-pick: "sv << utf_utils::to_utf8(chosen.desc.Description)
+                        << " ("sv << picked->reason << ") of "sv << candidates.size();
+      }
+      return std::move(chosen.adapter);
     }
 
     /// §C.7：HAGS 狀態（與 display_base_t::init() 的判斷相同）
@@ -1894,6 +2001,7 @@ namespace platf::dxgi {
 
       if (!live_logged_) {
         live_logged_ = true;
+        remember_last_vr_adapter(adesc);
         BOOST_LOG(info) << "[VIPLE-VR-CAP] first frame gen="sv << cs->src->generation << " frame_id="sv << d.frame_id;
       }
 
@@ -1947,7 +2055,7 @@ namespace platf::dxgi {
   }
   /**
    * @brief M1b V5（§S1-13）：給 vr_platform 的環境探測與編排器用的 K22 adapter 規則（與擷取端同一套）。
-   * @return 恰好一張候選時寫入 out 並回 true；否則 why 為原因。
+   * @return 挑到候選時寫入 out 並回 true；沒有可用候選時回 false 並填入 why。
    */
   bool vr_pick_adapter_luid(LUID &out, std::string &why) {
     auto a = pick_vr_adapter(why);
@@ -2016,7 +2124,7 @@ namespace platf::dxgi {
    *        §LAUNCH-FAST（12-13）：沒有 session config 時 VR 的編碼器探測（display_vr_t::init、探測快取的鍵）也走這裡，
    *        所以另外比對「全部硬體卡＋哪幾張接著輸出」的指紋（只列舉、不建 device）：螢幕改接到另一張卡、驅動更新，
    *        IsCurrent 不一定看得出來，指紋看得出來，不同就照舊完整重選。PRECHECK、selftest 不走這裡。
-   *        只快取成功的結果：選不出來（沒有候選、候選不只一張）時每次重選。
+   *        只快取成功的結果：選不出來（沒有可用候選）時每次重選。
    */
   bool vr_pick_adapter_luid_cached(LUID &out, std::string &why) {
     struct cache_t {

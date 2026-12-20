@@ -225,7 +225,7 @@ namespace media_share {
       }
       PowerClearRequest(a.request, PowerRequestSystemRequired);
       a.held = false;
-      BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake released: no client has used the menus, started a stream or played videos for a while"sv;
+      BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake released: no client has used the menus, streamed or played videos for a while"sv;
     }
   }  // namespace
 
@@ -259,7 +259,7 @@ namespace media_share {
     }
     a.held = true;
     awake_arm(a, std::chrono::minutes(minutes));
-    BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake on: the system will not sleep from being idle while a client uses the menus, starts a stream or plays videos"sv;
+    BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake on: the system will not sleep from being idle while a client uses the menus, streams or plays videos"sv;
   }
 #else
   void keep_awake(int) {
