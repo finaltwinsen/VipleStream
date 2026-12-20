@@ -195,3 +195,26 @@ TEST(NvencParams, PeripheryQp) {
   EXPECT_EQ(params.periph_qp_delta, 26);
   EXPECT_EQ(params.periph_rows, 960);
 }
+
+// §VR-CUDA-TUNE：沒給設定＝內建值，VBV 一張；HEVC 照 nvenc_vbv_increase 放大，AV1 固定兩張不看它
+TEST(NvencParams, TuneVbv) {
+  EncoderRequest request = base_request();
+  HevcParams params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_TRUE(params.tune.built_in());
+  EXPECT_EQ(params.vbv_buffer_size, 150000000u / 90u);
+
+  request.tune.preset = 4;
+  request.tune.vbv_increase_pct = 50;
+  params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_EQ(params.tune, request.tune);
+  EXPECT_EQ(params.average_bitrate_bps, 150000000u);
+  EXPECT_EQ(params.vbv_buffer_size, 150000000u / 90u + 150000000u / 90u / 2u);
+  EXPECT_EQ(params.vbv_initial_delay, params.vbv_buffer_size);
+
+  request.codec = VideoCodec::Av1;
+  params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_EQ(params.vbv_buffer_size, (av1_cbr_average_bps(150000000u) / 90u) * 2u);
+}

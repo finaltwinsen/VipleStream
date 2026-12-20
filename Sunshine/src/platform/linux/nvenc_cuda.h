@@ -26,6 +26,7 @@
 #include <vector>
 
 // local includes
+#include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE：使用者的 NVENC 設定（只依賴標準函式庫）
 #include "src/platform/linux/vr_os_handle.h"
 // §LOGFIX-1212 建置解鎖：這個 include 原本放在 namespace platf::linux_vr 內，會把
 // vr::compat 定義成 platf::linux_vr::vr::compat；#pragma once 之後讓 vr_compat_host.h
@@ -92,6 +93,8 @@ namespace platf::linux_vr {
     // 一卡一眼的每個編碼器也是上半全視野、下半注視點，列數和整張時一樣。影像不是分塊的版面時不可以給
     int periph_qp_delta = 0;
     int periph_rows = 0;
+    // §VR-CUDA-TUNE：使用者的 NVENC 設定（preset、two-pass、AQ、VBV、split encode）。預設＝內建值（P1，其他照 preset、VBV 一張）
+    ::nvenc::cuda_tune::tune_t tune;
   };
 
   // §VR-WIN-AV1：照 nvenc_base.cpp 的 §VR-AV1-CBR——AV1 的 CBR 實測比要求多送約 9%，VR 場次的 average 乘 1000/1090、
@@ -154,6 +157,8 @@ namespace platf::linux_vr {
     // §VR-FOVEA-QP：同 EncoderRequest。open() 之後 periph_qp_delta＝0 代表沒有用差分圖（沒要求，或驅動不收）
     int periph_qp_delta = 0;
     int periph_rows = 0;
+    // §VR-CUDA-TUNE：現在用的設定（中途退過就是退過的）。AV1 的 VBV 固定兩張，不看 tune.vbv_increase_pct
+    ::nvenc::cuda_tune::tune_t tune;
   };
 
   struct PicParams {
@@ -344,11 +349,23 @@ namespace platf::linux_vr {
 
     // §REVIEW-1204 U002#2：場次中途改碼率（nvEncReconfigureEncoder，resetEncoder=0：不清碼率控制與內部狀態；
     // forceIDR=0：不插 IDR；intra refresh 的設定照建立時，跟 Windows VR 的平滑過渡同一種做法）。
-    // CBR 的 average＝max＝kbps×1000、VBV＝建立時幀率的一張（AV1 是縮放後的兩張），跟 assemble_hevc_params 同一條式子。
+    // CBR 的 average＝max＝kbps×1000、VBV＝建立時幀率的一張（加上設定的 nvenc_vbv_increase；AV1 是縮放後的兩張），跟 assemble_hevc_params 同一條式子。
     // level／tier 用 open() 時讀回 SPS 固定住的值（參數集不變）。
     // 驅動接受才回 true 並更新 params()；失敗時印 [VIPLE-VR-LINUX] 並回 false，編碼器維持原本的碼率。
     // 要跟 encode_copied() 在同一條執行緒（encode_run）呼叫。
     bool reconfigure_bitrate(uint32_t bitrate_kbps);
+
+    // §VR-CUDA-TUNE：現在在第幾級（0＝使用者要的，越大越快）、最後一級是第幾級（nvenc_cuda_tune.h 的 ladder）。
+    // 兩者相同＝沒有更快的可以退（設定檔沒寫過時一直是 0／0；開的時候驅動不收使用者設定、改用內建值時是 最後／最後）。
+    int tune_level() const;
+    int tune_last_level() const;
+
+    // 換到更快的那一級（level 要比現在大），驅動不收就再試更後面的。走 nvEncReconfigureEncoder（resetEncoder＝1、forceIDR＝1）：
+    // preset、two-pass、AQ 會改變位元流用到的工具，參數集可能跟著變，所以下一張一定要是 IDR——呼叫端兩眼要一起帶 force_idr
+    // （client 的硬體解碼器遇到參數集不同的 IDR 會重建，§SF-PARAMSETS；跟編碼器搬卡時相同）。碼率與釘住的 level／tier 不變。
+    // 全部不收時回 false、編碼器維持原樣繼續編（之後 tune_last_level()＝現在這一級，不再試），並記下來讓下次開編碼器直接用
+    // 退過的設定。不可以跟 encode_copied() 同時呼叫。
+    bool relax_tune(int level);
 
     // §VR-RFI（2026-12-08）：丟張後改參考舊畫面。first_frame＝最早丟的那張的幀號（跟 encode 的 frame_index 同一套）。
     // can_invalidate_from 只算得不得行（不碰驅動）：驅動支援、編過至少一張、first_frame 在最後一張 IDR 之後、

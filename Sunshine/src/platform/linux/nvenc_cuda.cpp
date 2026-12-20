@@ -7,6 +7,7 @@
 #include "src/platform/linux/nvenc_cuda.h"
 
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
+#include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE：使用者的 NVENC 設定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_periph_qp.h"  // §VR-FOVEA-QP：周邊加粗的 QP 差分圖（跟 nvenc_base 同一份；只依賴標準函式庫）
 #include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
 #include "src/platform/linux/vr_linux_log.h"
@@ -417,6 +418,81 @@ namespace platf::linux_vr {
       ip.encodeConfig = &cfg;
     }
 
+    GUID preset_guid(int preset) {
+      switch (preset) {
+        case 2:
+          return NV_ENC_PRESET_P2_GUID;
+        case 3:
+          return NV_ENC_PRESET_P3_GUID;
+        case 4:
+          return NV_ENC_PRESET_P4_GUID;
+        case 5:
+          return NV_ENC_PRESET_P5_GUID;
+        case 6:
+          return NV_ENC_PRESET_P6_GUID;
+        case 7:
+          return NV_ENC_PRESET_P7_GUID;
+        default:
+          return NV_ENC_PRESET_P1_GUID;
+      }
+    }
+
+    // §VR-CUDA-TUNE：apply_hevc／apply_av1 之後呼叫。內建值時 presetGUID 仍是 P1、其他欄位都不碰。
+    // 跟 nvenc_base 刻意不同的地方寫在 nvenc_cuda_tune.h 檔頭。
+    void apply_tune(NV_ENC_CONFIG &cfg, NV_ENC_INITIALIZE_PARAMS &ip, const ::nvenc::cuda_tune::tune_t &tune) {
+      ip.presetGUID = preset_guid(tune.preset);
+      if (tune.preset > 1) {
+        // 照 nvenc_base：較慢的 preset 不可以帶進 lookahead 或重排，VR 一張都不能多等。P1 維持它原本帶的值
+        cfg.rcParams.enableLookahead = 0;
+        cfg.rcParams.zeroReorderDelay = 1;
+        cfg.rcParams.lowDelayKeyFrameScale = 1;
+      }
+      if (tune.two_pass) {
+        cfg.rcParams.multiPass = *tune.two_pass == ::nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                 *tune.two_pass == ::nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
+      }
+      if (tune.spatial_aq) {
+        cfg.rcParams.enableAQ = *tune.spatial_aq ? 1u : 0u;
+      }
+#if NVENCAPI_MAJOR_VERSION >= 13
+      switch (tune.split) {
+        case ::nvenc::nvenc_split_encode::disabled:
+          break;
+        case ::nvenc::nvenc_split_encode::auto_mode:
+          ip.splitEncodeMode = NV_ENC_SPLIT_AUTO_MODE;
+          break;
+        case ::nvenc::nvenc_split_encode::auto_forced:
+          ip.splitEncodeMode = NV_ENC_SPLIT_AUTO_FORCED_MODE;
+          break;
+        case ::nvenc::nvenc_split_encode::two:
+          ip.splitEncodeMode = NV_ENC_SPLIT_TWO_FORCED_MODE;
+          break;
+        case ::nvenc::nvenc_split_encode::three:
+          ip.splitEncodeMode = NV_ENC_SPLIT_THREE_FORCED_MODE;
+          break;
+        case ::nvenc::nvenc_split_encode::native_off:
+          ip.splitEncodeMode = NV_ENC_SPLIT_DISABLE_MODE;
+          break;
+      }
+#endif
+    }
+
+    // §VR-CUDA-TUNE：退過的級數（整個行程共用，nvenc_cuda_tune.h 的 level_memory_t）。鍵是裝置、尺寸、幀率、格式與使用者的設定
+    struct TuneMemory {
+      std::mutex mu;
+      ::nvenc::cuda_tune::level_memory_t levels;
+    };
+
+    TuneMemory &tune_memory() {
+      static TuneMemory memory;
+      return memory;
+    }
+
+    double steady_seconds() {
+      return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
     GUID codec_guid(VideoCodec codec) {
       return codec == VideoCodec::Av1 ? NV_ENC_CODEC_AV1_GUID : NV_ENC_CODEC_HEVC_GUID;
     }
@@ -488,7 +564,9 @@ namespace platf::linux_vr {
 
     params.average_bitrate_bps = request.bitrate_kbps * 1000u;
     params.max_bitrate_bps = params.average_bitrate_bps;
-    params.vbv_buffer_size = params.average_bitrate_bps / request.fps;
+    params.tune = request.tune;
+    // 內建值是 +0%＝一張（§VR-CUDA-TUNE：nvenc_vbv_increase 有寫才放大）
+    params.vbv_buffer_size = ::nvenc::vbv_bits(params.average_bitrate_bps, static_cast<int>(request.fps), ::nvenc::vbv_percentage_increase_for(false, request.tune.vbv_increase_pct));
     params.vbv_initial_delay = params.vbv_buffer_size;
     params.gop_length = kGopInfinite;
     params.frame_interval_p = 1;
@@ -721,6 +799,40 @@ namespace platf::linux_vr {
     uint32_t unpinned_level = 0;
     uint32_t unpinned_tier = 0;
     uint64_t reconfigures = 0;  ///< 這個編碼器成功改過幾次碼率（第一次印 info，之後 debug）
+
+    // §VR-CUDA-TUNE
+    std::vector<::nvenc::cuda_tune::tune_t> tune_levels {::nvenc::cuda_tune::tune_t {}};  ///< [0]＝使用者要的，越後面越快
+    int tune_level = 0;
+    int tune_last = 0;  ///< 還退得到的最後一級（驅動不收中途換設定之後＝tune_level）
+    std::string tune_key;
+
+    void remember_tune(int level, bool sticky) const {
+      if (level > 0 && !tune_key.empty()) {
+        TuneMemory &memory = tune_memory();
+        std::lock_guard lock(memory.mu);
+        memory.levels.remember(tune_key, level, steady_seconds(), sticky);
+      }
+    }
+
+    // 編碼參數 → NVENC 的整份設定（open() 與 relax_tune() 共用）。ip.encodeConfig 指向呼叫端的 cfg
+    bool build_config(const HevcParams &p, NV_ENC_CONFIG &cfg, NV_ENC_INITIALIZE_PARAMS &ip) const {
+      NvencApi &nv = nvenc_api();
+      NV_ENC_PRESET_CONFIG preset {};
+      preset.version = NV_ENC_PRESET_CONFIG_VER;
+      preset.presetCfg.version = NV_ENC_CONFIG_VER;
+      if (nv.fn.nvEncGetEncodePresetConfigEx(encoder, codec_guid(p.codec), preset_guid(p.tune.preset), NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS) {
+        return false;
+      }
+      cfg = preset.presetCfg;
+      ip = {};
+      if (p.codec == VideoCodec::Av1) {
+        apply_av1(cfg, ip, p);
+      } else {
+        apply_hevc(cfg, ip, p);
+      }
+      apply_tune(cfg, ip, p.tune);
+      return true;
+    }
 
     // §VR-RFI
     bool have_last = false;  ///< 編過至少一張
@@ -1376,8 +1488,44 @@ namespace platf::linux_vr {
       tuned.single_slice_intra_refresh = false;
     }
 
-    HevcParams attempts[8];
+    // §VR-CUDA-TUNE
+    const auto one_frame_vbv = [](HevcParams &p) {
+      p.tune.vbv_increase_pct = 0;
+      if (p.codec != VideoCodec::Av1) {
+        p.vbv_buffer_size = ::nvenc::vbv_bits(p.average_bitrate_bps, static_cast<int>(p.fps), 0);
+        p.vbv_initial_delay = p.vbv_buffer_size;
+      }
+    };
+    if (tuned.tune.vbv_increase_pct > 0 && cap_value(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) == 0) {
+      BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] device=" << request.cuda_device << " has no custom VBV size; nvenc_vbv_increase is ignored";
+      one_frame_vbv(tuned);
+    }
+    impl_->tune_levels = ::nvenc::cuda_tune::ladder(tuned.tune);
+    impl_->tune_last = static_cast<int>(impl_->tune_levels.size()) - 1;
+    impl_->tune_key = std::to_string(request.cuda_device) + ' ' + std::to_string(request.width) + 'x' + std::to_string(request.height) + '@' +
+                      std::to_string(request.fps) + ' ' + codec_label(request.codec) + ' ' + ::nvenc::cuda_tune::describe(tuned.tune);
+    {
+      // 同一張卡、同樣的尺寸與設定剛才退過：從退過的那一級開始
+      TuneMemory &memory = tune_memory();
+      std::lock_guard lock(memory.mu);
+      impl_->tune_level = std::min(memory.levels.recall(impl_->tune_key, steady_seconds()), impl_->tune_last);
+    }
+    tuned.tune = impl_->tune_levels[static_cast<size_t>(impl_->tune_level)];
+
+    HevcParams attempts[10];  // 使用者的設定最多 2 組＋內建值最多 4 組、有無差分圖各一輪
     int attempt_count = 0;
+    if (!tuned.tune.built_in()) {
+      // 先試使用者的設定（參考緩衝 7 張、5 張各一次）。驅動不收就整組放棄，從內建值照原本的順序試：
+      // 不為了畫質設定犧牲 intra refresh、周邊加粗，也不讓編碼器開不起來（雙顯卡會因此退成一張卡）
+      attempts[attempt_count++] = tuned;
+      if (tuned.max_num_ref_frames > 5u) {
+        attempts[attempt_count] = tuned;
+        attempts[attempt_count++].max_num_ref_frames = 5u;
+      }
+      one_frame_vbv(tuned);
+      tuned.tune = {};
+    }
+    const int first_built_in = attempt_count;
     attempts[attempt_count++] = tuned;
     if (tuned.max_num_ref_frames > 5u) {
       // §VR-RFI：加深的參考緩衝驅動不收（level 上限）就先退回 5 張，其他照舊
@@ -1398,37 +1546,34 @@ namespace platf::linux_vr {
     }
     // §VR-FOVEA-QP：驅動不收差分圖時不要整場開不起來：上面每一組都不行，再不帶差分圖從頭試一輪（其他功能照舊保留）
     if (attempts[0].periph_qp_delta > 0 && attempts[0].periph_rows > 0) {
-      for (int i = 0, with_map = attempt_count; i < with_map; ++i) {
+      for (int i = first_built_in, with_map = attempt_count; i < with_map; ++i) {
         attempts[attempt_count] = attempts[i];
         attempts[attempt_count++].periph_qp_delta = 0;
       }
     }
 
     bool initialized = false;
+    bool tune_refused = false;  // §VR-CUDA-TUNE：驅動不收使用者的設定，用內建值開的
     for (int attempt = 0; attempt < attempt_count; ++attempt) {
       if (attempt > 0) {
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] retrying encoder init attempt=" << attempt
                            << " intra=" << (attempts[attempt].enable_intra_refresh ? 1 : 0)
                            << " singleSlice=" << (attempts[attempt].single_slice_intra_refresh ? 1 : 0)
                            << " refs=" << attempts[attempt].max_num_ref_frames
-                           << " periphQp=" << attempts[attempt].periph_qp_delta;
+                           << " periphQp=" << attempts[attempt].periph_qp_delta
+                           << " cfg=" << ::nvenc::cuda_tune::describe(attempts[attempt].tune);
         if (!open_session()) {
           impl_->encoder = nullptr;
           return fail(open_failed("nvEncOpenEncodeSessionEx failed on retry"));
         }
       }
-      NV_ENC_PRESET_CONFIG preset {};
-      preset.version = NV_ENC_PRESET_CONFIG_VER;
-      preset.presetCfg.version = NV_ENC_CONFIG_VER;
-      if (nv.fn.nvEncGetEncodePresetConfigEx(impl_->encoder, encode_guid, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS) {
-        return fail("nvEncGetEncodePresetConfigEx failed");
-      }
-      NV_ENC_CONFIG cfg = preset.presetCfg;
+      NV_ENC_CONFIG cfg {};
       NV_ENC_INITIALIZE_PARAMS ip {};
-      if (attempts[attempt].codec == VideoCodec::Av1) {
-        apply_av1(cfg, ip, attempts[attempt]);
-      } else {
-        apply_hevc(cfg, ip, attempts[attempt]);
+      if (!impl_->build_config(attempts[attempt], cfg, ip)) {
+        if (attempt < first_built_in) {
+          continue;  // §VR-CUDA-TUNE：使用者選的 preset 拿不到，往下試內建值
+        }
+        return fail("nvEncGetEncodePresetConfigEx failed");
       }
       // §VR-FOVEA-QP。cfg 會抄進 stored_cfg，改碼率時照樣帶著
       ::nvenc::periph_qp_map_t periph = ::nvenc::make_periph_qp_map(attempts[attempt].width, attempts[attempt].height, attempts[attempt].codec == VideoCodec::Av1 ? 2 : 1, attempts[attempt].periph_qp_delta, attempts[attempt].periph_rows);
@@ -1438,6 +1583,15 @@ namespace platf::linux_vr {
       if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
         impl_->params = attempts[attempt];
         impl_->periph_qp = std::move(periph);
+        if (first_built_in > 0 && attempt >= first_built_in) {
+          BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] device=" << request.cuda_device << " did not accept the configured NVENC settings ("
+                             << ::nvenc::cuda_tune::describe(request.tune) << "); using the built-in ones";
+          // 內建值就是最快的：算在最後一級，不是 0。雙顯卡只有一張卡不收時，另一隻眼才會退到差一級以內（pair_levels），
+          // 不會一眼是使用者的慢設定、一眼是內建值
+          impl_->tune_level = impl_->tune_last;
+          impl_->tune_key.clear();
+          tune_refused = true;
+        }
         // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-WIN-AV1：AV1 不用（丟幀照協商的政策走 IDR，協商也只給 HEVC 開 RFI）
         impl_->params.ref_pic_invalidation = impl_->params.codec != VideoCodec::Av1 && impl_->params.max_num_ref_frames > 1u &&
                                              cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 && nv.fn.nvEncInvalidateRefFrames != nullptr;
@@ -1507,6 +1661,16 @@ namespace platf::linux_vr {
                     << " requested=" << (request.full_range ? "full" : "limited")
                     << " matrix=bt709 vui=" << (impl_->params.video_signal_type_present ? 1 : 0)
                     << " ptx=" << (impl_->kernel_v2 ? "v2" : "legacy");
+    {
+      // §VR-CUDA-TUNE：multipass／aq 印實際交給驅動的值（沒寫設定時是 preset 帶的），看得出這張卡原本開了什麼
+      const auto &rc = impl_->stored_cfg.rcParams;
+      BOOST_LOG(info) << "[VIPLE-VR-ENCCFG] device=" << request.cuda_device << " codec=" << codec_label(impl_->params.codec)
+                      << " cfg=" << ::nvenc::cuda_tune::describe(impl_->params.tune)
+                      << " level=" << impl_->tune_level << '/' << impl_->tune_last
+                      << " (" << (impl_->params.tune.built_in() ? "built-in" : "sunshine.conf")
+                      << (tune_refused ? ", configured settings refused" : impl_->tune_level > 0 ? ", stepped down earlier" : "") << ") driver: multipass=" << static_cast<int>(rc.multiPass)
+                      << " aq=" << static_cast<int>(rc.enableAQ) << " vbv=" << rc.vbvBufferSize << " bits";
+    }
     if (impl_->params.codec == VideoCodec::Av1) {
       // §VR-WIN-AV1：HEVC 的 log 照舊；AV1 另印一行（碼率是 §VR-AV1-CBR 縮放後的 average）
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] nvenc codec=" << codec_label(impl_->params.codec) << " device=" << request.cuda_device
@@ -2456,7 +2620,7 @@ namespace platf::linux_vr {
       impl_->set_error("reconfigure_bitrate: encoder is not open");
       return false;
     }
-    // 範圍與式子跟 assemble_hevc_params 相同：CBR、HEVC 的 average＝max、VBV＝一張（AV1 兩張，§VR-AV1-IDR-QUALITY；照編碼器建立時的幀率）
+    // 範圍與式子跟 assemble_hevc_params 相同：CBR、HEVC 的 average＝max、VBV＝一張加上 nvenc_vbv_increase（AV1 兩張，§VR-AV1-IDR-QUALITY；照編碼器建立時的幀率）
     if (bitrate_kbps == 0 || bitrate_kbps > 800000u) {
       impl_->set_error("reconfigure_bitrate: bitrate_kbps out of range (" + std::to_string(bitrate_kbps) + ")");
       return false;
@@ -2473,7 +2637,7 @@ namespace platf::linux_vr {
     const uint32_t requested = bitrate_kbps * 1000u;
     const uint32_t average = av1 ? av1_cbr_average_bps(requested) : requested;
     const uint32_t max_bps = av1 ? requested : average;
-    const uint32_t vbv = ::nvenc::vbv_bits(average, static_cast<int>(fps), ::nvenc::vbv_percentage_increase_for(av1, 0));
+    const uint32_t vbv = ::nvenc::vbv_bits(average, static_cast<int>(fps), ::nvenc::vbv_percentage_increase_for(av1, impl_->params.tune.vbv_increase_pct));
     NV_ENC_CONFIG cfg = impl_->stored_cfg;
     if (cfg.rcParams.averageBitRate == average && cfg.rcParams.maxBitRate == max_bps && cfg.rcParams.vbvBufferSize == vbv) {
       return true;  // 編碼器已經是這個值（例如半速換算後重送同一個值），不必再叫驅動
@@ -2540,6 +2704,75 @@ namespace platf::linux_vr {
     return true;
   }
 
+  int NvencCuda::tune_level() const {
+    return impl_->tune_level;
+  }
+
+  int NvencCuda::tune_last_level() const {
+    return impl_->tune_last;
+  }
+
+  bool NvencCuda::relax_tune(int level) {
+    if (impl_->encoder == nullptr || impl_->stored_init.encodeConfig == nullptr) {
+      impl_->set_error("relax_tune: encoder is not open");
+      return false;
+    }
+    if (level <= impl_->tune_level || level > impl_->tune_last) {
+      impl_->set_error("relax_tune: level out of range");
+      return false;
+    }
+    NvencApi &nv = nvenc_api();
+    std::string why;
+    if (nv.fn.nvEncReconfigureEncoder == nullptr) {
+      why = "nvEncReconfigureEncoder is missing";
+    } else if (!impl_->push()) {
+      why = "cannot enter the CUDA context";
+    } else {
+      for (int next = level; next <= impl_->tune_last; ++next) {
+        HevcParams params = impl_->params;  // 碼率是現在的（reconfigure_bitrate 更新過），只換設定
+        params.tune = impl_->tune_levels[static_cast<size_t>(next)];
+        NV_ENC_CONFIG cfg {};
+        NV_ENC_INITIALIZE_PARAMS ip {};
+        if (!impl_->build_config(params, cfg, ip)) {
+          why = "nvEncGetEncodePresetConfigEx failed";
+          continue;
+        }
+        cfg.rcParams.qpMapMode = impl_->stored_cfg.rcParams.qpMapMode;  // §VR-FOVEA-QP：差分圖照舊
+        // §REVIEW-1204 U002#2：釘住的 level／tier 照帶，不讓驅動重選
+        if (params.codec == VideoCodec::Av1) {
+          cfg.encodeCodecConfig.av1Config.level = impl_->stored_cfg.encodeCodecConfig.av1Config.level;
+          cfg.encodeCodecConfig.av1Config.tier = impl_->stored_cfg.encodeCodecConfig.av1Config.tier;
+        } else {
+          cfg.encodeCodecConfig.hevcConfig.level = impl_->stored_cfg.encodeCodecConfig.hevcConfig.level;
+          cfg.encodeCodecConfig.hevcConfig.tier = impl_->stored_cfg.encodeCodecConfig.hevcConfig.tier;
+        }
+        NV_ENC_RECONFIGURE_PARAMS reconfigure {};
+        reconfigure.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+        reconfigure.reInitEncodeParams = ip;
+        reconfigure.resetEncoder = 1;
+        reconfigure.forceIDR = 1;
+        const NVENCSTATUS status = nv.fn.nvEncReconfigureEncoder(impl_->encoder, &reconfigure);
+        if (status == NV_ENC_SUCCESS) {
+          impl_->pop();
+          impl_->params = params;
+          impl_->stored_cfg = cfg;
+          impl_->stored_init = ip;
+          impl_->stored_init.encodeConfig = &impl_->stored_cfg;
+          impl_->tune_level = next;
+          impl_->remember_tune(next, false);
+          return true;
+        }
+        const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : nullptr;
+        why = "nvEncReconfigureEncoder failed (status " + std::to_string(static_cast<int>(status)) + ") " + (detail != nullptr ? detail : "");
+      }
+      impl_->pop();
+    }
+    impl_->remember_tune(level, true);
+    impl_->tune_last = impl_->tune_level;
+    impl_->set_error("relax_tune: " + why);
+    return false;
+  }
+
   void NvencCuda::close() {
     if (impl_ == nullptr) {
       return;
@@ -2577,6 +2810,11 @@ namespace platf::linux_vr {
     impl_->level_pinned = false;
     impl_->reconfigures = 0;
     impl_->periph_qp = {};
+    // §VR-CUDA-TUNE：保留時間從關掉的這一刻起算
+    impl_->remember_tune(impl_->tune_level, false);
+    impl_->tune_levels = {::nvenc::cuda_tune::tune_t {}};
+    impl_->tune_level = impl_->tune_last = 0;
+    impl_->tune_key.clear();
     if (impl_->nv12 != 0 && cu.cuMemFree != nullptr) {
       cu.cuMemFree(impl_->nv12);
       impl_->nv12 = 0;

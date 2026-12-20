@@ -1534,8 +1534,23 @@ namespace config {
     }
     string_f(vars, "sw_tune", video.sw.sw_tune);
 
-    int_between_f(vars, "nvenc_preset", video.nv.quality_preset, {1, 7});
-    int_between_f(vars, "nvenc_vbv_increase", video.nv.vbv_percentage_increase, {0, 400});
+    // §VR-CUDA-TUNE：*_set 記下「設定檔有寫」，給 CUDA 編碼器用（nvenc/nvenc_cuda_tune.h）；值的解析跟以前相同
+    const auto nvenc_int_f = [&vars](const std::string &name, int &value, bool &set, const std::pair<int, int> &range) {
+      int parsed = range.first - 1;  // 沒寫、或超出範圍時 int_between_f 不會動它
+      int_between_f(vars, name, parsed, range);
+      if (parsed >= range.first) {
+        value = parsed;
+        set = true;
+      }
+    };
+    const auto is_written = [&vars](const std::string &name) {
+      const auto it = vars.find(name);
+      return it != vars.end() && !it->second.empty();
+    };
+    nvenc_int_f("nvenc_preset", video.nv.quality_preset, video.nv.quality_preset_set, {1, 7});
+    nvenc_int_f("nvenc_vbv_increase", video.nv.vbv_percentage_increase, video.nv.vbv_percentage_increase_set, {0, 400});
+    video.nv.adaptive_quantization_set = is_written("nvenc_spatial_aq");
+    video.nv.two_pass_set = is_written("nvenc_twopass");
     bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
     generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
     generic_f(vars, "nvenc_split_encode", video.nv.split_encode, nv::split_encode_from_view);  // §NVENC-SPLIT

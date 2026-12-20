@@ -4342,3 +4342,23 @@ Android（`Game.java`、`MediaCodecDecoderRenderer.java`，文字在 `utils/Code
 - server 的 `[VIPLE-VR-LATCH]` 各行意思不變；這些場次以前寫 `applied` 其實沒有人收，§VR-RT-PACE 起 runtime 真的照做。
 - `[VIPLE-VR-MODE] modes for this session …` 行尾加 `dual=0|1`。雙顯卡的場次 `[VIPLE-VR-SYNTH] slots 5s` 在模式表接手之後照印（負擔保護要用）。
 - `[VIPLE-VR-CAP] overload … why=refresh-rate`：runtime 的更新率換了，晚到的門檻重新起算。
+
+### `[VIPLE-VR-ENCCFG]` —— 使用者的 NVENC 設定在 CUDA 編碼器（§VR-CUDA-TUNE，2026-12-20）
+
+host 端，雙顯卡 VR 加速、Windows 單顯卡的 runtime 路徑、Linux 的 VR。`sunshine.conf` 有寫 `nvenc_preset`／`nvenc_twopass`／
+`nvenc_spatial_aq`／`nvenc_vbv_increase`／`nvenc_split_encode` 時才會跟以前不同；規則在 `Sunshine/src/nvenc/nvenc_cuda_tune.h`。
+
+```
+[VIPLE-VR-ENCCFG] device=<n> codec=hevc|av1 cfg=P<1-7>/twopass:<…>/aq:<…>/vbv:+<n>%/split:<…> level=<現在>/<最後> (built-in|sunshine.conf[, stepped down earlier|, configured settings refused]) driver: multipass=<0|1|2> aq=<0|1> vbv=<n> bits
+[VIPLE-VR-ENCCFG] device=<n> did not accept the configured NVENC settings (<設定>); using the built-in ones        ← warning：驅動不收，退回內建值
+[VIPLE-VR-ENCCFG] device=<n> has no custom VBV size; nvenc_vbv_increase is ignored                                  ← warning
+[VIPLE-VR-ENCCFG] f=<幀> L: device=… level=… <設定> busy avg/max=…/… ms over=<幀>/<幀> budget=… ms | R: …           ← 雙顯卡，每 300 幀（設定檔有寫、或退過才印）
+[VIPLE-VR-ENCCFG] f=<幀> single: device=… level=… <設定> busy …                                                     ← 單一編碼器，同上
+[VIPLE-VR-ENCCFG] f=<幀> eye <0|1>: encoding does not fit in one frame (L: … | R: …); stepped down to level <n> <設定>, next frame is an IDR on both eyes   ← warning
+[VIPLE-VR-ENCCFG] f=<幀> eye <0|1>: staying within one level of the other eye (…); stepped down to level <n> …     ← warning：兩眼最多差一級，跟著退
+[VIPLE-VR-ENCCFG] f=<幀> … but the driver refused faster settings mid-session; keeping these, the next session starts faster   ← warning：中途換不了，這一場照原設定
+```
+- 設定裡的 `preset`＝設定檔沒寫，用 NVENC preset 帶的值；`split:default`＝沒設這個欄位（驅動自己決定要不要分；`nvenc_split_encode = disabled` 也是這個），明確關掉是 `native_off`；`driver:` 後面是實際交給驅動的值（multipass 0＝關、1＝四分之一解析度、2＝全解析度）。
+- `level` 0＝使用者要的，越大越快。開的時候驅動不收使用者設定、改用內建值的那張卡算在最後一級，另一隻眼會跟著退到差一級以內。`busy` 是最近約一秒這張卡一幀花的時間（不含 IDR 與等待畫面；轉換與編碼沒有重疊時包含轉換），`budget` 是目前更新率一個週期的九成。
+- 退過就不會升回去；編碼器一分鐘內重開也從退過的那一級開始，`stepped down earlier`。
+- 開場那行每開一次編碼器一行（啟動時的探測也算）；retry 那行（`[VIPLE-VR-LINUX] retrying encoder init`）行尾加 `cfg=`。

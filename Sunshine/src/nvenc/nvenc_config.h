@@ -64,6 +64,13 @@ namespace nvenc {
 
     // §NVENC-SPLIT（實驗，預設關）：sunshine.conf 的 nvenc_split_encode
     nvenc_split_encode split_encode = nvenc_split_encode::disabled;
+
+    // §VR-CUDA-TUNE：sunshine.conf 有寫這一項。只有 CUDA 編碼器看（nvenc_cuda_tune.h）：
+    // 它沒寫時的值跟上面的預設不同，要分得出「使用者要的」跟「預設」。nvenc_base 不看這幾個
+    bool quality_preset_set = false;
+    bool two_pass_set = false;
+    bool vbv_percentage_increase_set = false;
+    bool adaptive_quantization_set = false;
   };
 
 }  // namespace nvenc

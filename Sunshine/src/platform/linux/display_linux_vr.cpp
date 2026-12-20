@@ -18,6 +18,7 @@
 #include "src/abr_signals.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE
 #include "src/nvenc/nvenc_dual_frame.h"
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
@@ -60,6 +61,7 @@
 
 #include <optional>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -384,6 +386,24 @@ namespace platf::linux_vr {
       }
     };
 
+    /// §VR-CUDA-TUNE：一個編碼器現在的設定與最近約一秒的編碼時間（給 log）
+    std::string tune_status(const NvencCuda &enc, const ::nvenc::cuda_tune::speed_guard_t &guard) {
+      const auto &w = guard.last_window();
+      char text[160];
+      if (w.frames > 0) {
+        std::snprintf(text, sizeof(text), " busy avg/max=%.2f/%.2f ms over=%d/%d budget=%.2f ms", w.avg_ms(), w.max_ms, w.over, w.frames, w.budget_ms);
+      } else {
+        std::snprintf(text, sizeof(text), " busy=-");
+      }
+      return "device=" + std::to_string(enc.cuda_device()) + " level=" + std::to_string(enc.tune_level()) + "/" + std::to_string(enc.tune_last_level()) +
+             " " + ::nvenc::cuda_tune::describe(enc.params().tune) + text;
+    }
+
+    /// 有東西可看才定期印：使用者的設定在用，或退過
+    bool tune_active(const NvencCuda &enc) {
+      return enc.tune_level() > 0 || !enc.params().tune.built_in();
+    }
+
     class linux_vr_encode_device_t: public encode_device_t {
     public:
       NvencCuda enc;
@@ -693,6 +713,7 @@ namespace platf::linux_vr {
         if (!device_ || !device_->enc.is_open()) {
           return -1;
         }
+        relax_tune_if_slow(frame_nr);  // §VR-CUDA-TUNE：換了設定會設 force_idr_
         const auto enc_start = std::chrono::steady_clock::now();
         bool want_idr = force_idr_;
         const uint32_t want_intra = intra_frames_;
@@ -719,6 +740,10 @@ namespace platf::linux_vr {
         force_idr_ = false;
         intra_frames_ = 0;
         const bool idr = want_idr || encoded.picture_type == kPicTypeIdr;
+        if (!idr && !device_->pattern) {
+          // §VR-CUDA-TUNE：這條路轉換與編碼在同一條執行緒上接著做，兩段加起來才是一幀佔用的時間
+          tune_guard_.note(encoded.process_ms + device_->last_convert_ms, device_->vr_mv_live_fps > 0 ? device_->vr_mv_live_fps : static_cast<int>(device_->enc.params().fps));
+        }
         // §VR-LINUX-QP（2026-12-07）：平均 QP 交給碼率控制器（Windows 由 nvenc_base 做）。以前 Linux 的 VR 場次 10 秒行一直是 qp=-，
         // 畫質閘（block=quality、quality-trim）沒有依據
         abr_signals::note_frame_qp(encoded.gate_qp, idr);  // §VR-FOVEA-QP：周邊刻意加粗的量已扣掉
@@ -736,6 +761,9 @@ namespace platf::linux_vr {
                           << " scale=" << (device_->enc.scaling() ? 1 : 0)
                           << " convert_ms=" << device_->last_convert_ms
                           << " ms=" << encoded.process_ms;
+          if (frames_ > 0 && tune_active(device_->enc)) {
+            BOOST_LOG(info) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " single: " << tune_status(device_->enc, tune_guard_);
+          }
         }
         ++frames_;
         auto packet = std::make_unique<video::packet_raw_generic>(std::move(encoded.bitstream), frame_nr, idr);
@@ -779,7 +807,28 @@ namespace platf::linux_vr {
       }
 
     private:
+      /// §VR-CUDA-TUNE：使用者的 NVENC 設定持續編不完一幀時換到更快的一級（只退不升）。下一張是 IDR
+      void relax_tune_if_slow(int64_t frame_nr) {
+        NvencCuda &enc = device_->enc;
+        const int from = enc.tune_level();
+        const int to = tune_guard_.want(from, enc.tune_last_level());
+        if (to <= from) {
+          return;
+        }
+        const std::string before = tune_status(enc, tune_guard_);
+        if (enc.relax_tune(to)) {
+          force_idr_ = true;
+          BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " single: encoding does not fit in one frame (" << before
+                             << "); stepped down to level " << enc.tune_level() << " " << ::nvenc::cuda_tune::describe(enc.params().tune) << ", next frame is an IDR";
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " single: encoding does not fit in one frame (" << before
+                             << ") and the driver refused faster settings mid-session; keeping these, the next session starts faster";
+        }
+        tune_guard_.reset();
+      }
+
       std::unique_ptr<linux_vr_encode_device_t> device_;
+      ::nvenc::cuda_tune::speed_guard_t tune_guard_;  ///< §VR-CUDA-TUNE
       bool force_idr_ = false;
       uint32_t intra_frames_ = 0;
       std::optional<uint64_t> rfi_first_;  ///< §VR-RFI：下一張編碼前要從這一張開始作廢參考
@@ -995,6 +1044,7 @@ namespace platf::linux_vr {
         bool has_picture = false;
         uint32_t kbps = 0;
         EncodedFrame out;
+        ::nvenc::cuda_tune::speed_guard_t tune_guard;  ///< §VR-CUDA-TUNE：編碼執行緒寫、encode_one 在 wait_encode() 之後讀
       };
 
       Eye eye[2];
@@ -1072,6 +1122,7 @@ namespace platf::linux_vr {
           return false;
         }
         e.device_index = e.enc.cuda_device();
+        e.tune_guard.reset();
         if (test.pipeline && !e.enc.enable_double_nv12()) {
           // 多一塊 NV12 開不起來：這隻眼維持一塊，整個場次照以前先轉再編（pipelined() 會是 false）
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] eye " << index << " second NV12 unavailable (" << e.enc.last_error()
@@ -1434,6 +1485,9 @@ namespace platf::linux_vr {
           force_idr_ = true;
           return -1;
         }
+        if (relax_tune_if_slow(frame_nr)) {
+          force_idr_ = true;  // §VR-CUDA-TUNE：換了設定，兩眼一起從 IDR 開始
+        }
         const DualTest &test = dev.test;
         if (test.idr_every > 0 && frame_nr > 0 && (frame_nr % test.idr_every) == 0) {
           force_idr_ = true;
@@ -1484,6 +1538,7 @@ namespace platf::linux_vr {
         job->async = dev.pipelined() && first_done_;
         first_done_ = true;
         job->fresh = dev.fresh && !dev.pattern;
+        job->hz = mv_live_fps_ > 0 ? mv_live_fps_ : static_cast<int>(dev.base.fps);
         job->mv_div = mv_enc_div_;
         job->mv_fps = mv_live_fps_ > 0 ? mv_live_fps_ : dev.vr_mv_fps;
         job->mv_video_kbps = mv_video_kbps_;
@@ -1529,6 +1584,7 @@ namespace platf::linux_vr {
         std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
         std::optional<video::vr_frame_meta_t> vr_meta;
         std::chrono::steady_clock::time_point enc_start;
+        int hz = 0;  ///< §VR-CUDA-TUNE：目前的更新率（一幀的編碼預算）
         bool async = false;
         // §VR-DUAL-MV
         bool fresh = false;  ///< 這一張是新轉好的畫面（不是重編上一張、不是等待畫面）
@@ -1906,6 +1962,13 @@ namespace platf::linux_vr {
         const bool idr = joined.idr;
 
         DualTimes &t = j.times;
+        if (!idr && !pattern) {
+          // §VR-CUDA-TUNE：兩張卡各記各的。管線開著時轉換跟編碼同時做，只算編碼；沒開時是接著做的，兩段都算
+          const EncodedFrame *const out[2] = {&left, &right};
+          for (int i = 0; i < 2; ++i) {
+            dev.eye[i].tune_guard.note(out[i]->process_ms + (dev.pipelined() ? 0.0 : t.convert_ms[i]), j.hz);
+          }
+        }
         t.encode_wall_ms = std::chrono::duration<double, std::milli>(enc_end - enc_start).count();
 #if defined(_WIN32)
         // §VR-WIN-RUNTIME：frame_submit_ns／frame_ready_ns 是 runtime 的時鐘（QPC 換成的 ns），不是 steady_clock
@@ -1974,6 +2037,54 @@ namespace platf::linux_vr {
 #endif
       }
 
+      /// §VR-CUDA-TUNE：使用者的 NVENC 設定在哪張卡上持續編不完一幀，那隻眼就換到更快的一級（只退不升、不改成單顯卡）；
+      /// 兩眼最多差一級，差太多時另一隻眼跟著退。在 wait_encode() 之後、編下一張之前呼叫。任一隻眼換了回 true（要 IDR）
+      bool relax_tune_if_slow(int64_t frame_nr) {
+        auto &eye = device_->eye;
+        bool slow[2];
+        for (int i = 0; i < 2; ++i) {
+          slow[i] = eye[i].tune_guard.want(eye[i].enc.tune_level(), eye[i].enc.tune_last_level()) > eye[i].enc.tune_level();
+        }
+        const auto levels = [&] {
+          return std::array<int, 2> {eye[0].enc.tune_level(), eye[1].enc.tune_level()};
+        };
+        const auto lasts = [&] {
+          return std::array<int, 2> {eye[0].enc.tune_last_level(), eye[1].enc.tune_last_level()};
+        };
+        if (!slow[0] && !slow[1] && ::nvenc::cuda_tune::pair_levels(levels(), levels(), lasts()) == levels()) {
+          return false;
+        }
+        const std::string before = "L: " + tune_status(eye[0].enc, eye[0].tune_guard) + " | R: " + tune_status(eye[1].enc, eye[1].tune_guard);
+        bool changed = false;
+        const auto relax = [&](int i, int to, const char *why) {
+          if (eye[i].enc.relax_tune(to)) {
+            changed = true;
+            BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " eye " << i << ": " << why << " (" << before << "); stepped down to level "
+                               << eye[i].enc.tune_level() << " " << ::nvenc::cuda_tune::describe(eye[i].enc.params().tune) << ", next frame is an IDR on both eyes";
+          } else {
+            BOOST_LOG(warning) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " eye " << i << ": " << why << " (" << before
+                               << ") but the driver refused faster settings mid-session; keeping these, the next session starts faster";
+          }
+        };
+        // 先換慢的那隻眼，再照實際換到的級數決定另一隻要不要跟：慢的那隻被驅動拒絕時，不白白降低另一隻的畫質
+        for (int i = 0; i < 2; ++i) {
+          if (slow[i]) {
+            relax(i, eye[i].tune_guard.want(eye[i].enc.tune_level(), eye[i].enc.tune_last_level()), "encoding does not fit in one frame");
+          }
+        }
+        const std::array<int, 2> now = levels();
+        const std::array<int, 2> to = ::nvenc::cuda_tune::pair_levels(now, now, lasts());
+        for (int i = 0; i < 2; ++i) {
+          if (to[i] > now[i]) {
+            relax(i, to[i], "staying within one level of the other eye");
+          }
+        }
+        // 一隻眼換了設定，另一隻眼的時間也可能跟著變（共用同一張卡、等待互相影響）：兩邊都重新量
+        eye[0].tune_guard.reset();
+        eye[1].tune_guard.reset();
+        return changed;
+      }
+
       bool both_intra() const {
         return device_ && device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
       }
@@ -2021,6 +2132,10 @@ namespace platf::linux_vr {
                         << " submit_to_done=" << show(submit_) << " ready_to_done=" << show(ready_)
                         << " pipe=" << (async ? 1 : 0) << " pipe_wait=" << show(wait_)  // §VR-DUAL-PIPE（放在 bytes 前，srvsum.py 的比對不變）
                         << " bytes L=" << bytes_[0] << " R=" << bytes_[1];
+        if (const auto &eye = device_->eye; frames_ > 1 && (tune_active(eye[0].enc) || tune_active(eye[1].enc))) {
+          BOOST_LOG(info) << "[VIPLE-VR-ENCCFG] f=" << frame_nr << " L: " << tune_status(eye[0].enc, eye[0].tune_guard)
+                          << " | R: " << tune_status(eye[1].enc, eye[1].tune_guard);
+        }
         conv_[0] = conv_[1] = conv_wall_ = enc_[0] = enc_[1] = enc_wall_ = skew_ = submit_ = ready_ = wait_ = Acc {};
         bytes_[0] = bytes_[1] = 0;
       }
@@ -2459,6 +2574,7 @@ namespace platf::linux_vr {
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
         request.full_range = (config.encoderCscMode & 0x1) != 0;
         set_periph_qp(request, config);
+        request.tune = ::nvenc::cuda_tune::from_config(config::video.nv);  // §VR-CUDA-TUNE
         const int total_kbps = std::max(config.bitrate, 2);
         const int count = NvencCuda::device_count();
 #if defined(_WIN32)
@@ -2530,6 +2646,7 @@ namespace platf::linux_vr {
         }
 #endif
         set_periph_qp(request, config);
+        request.tune = ::nvenc::cuda_tune::from_config(config::video.nv);  // §VR-CUDA-TUNE
         const std::string ptx = ptx_beside_executable();
         if (!device->enc.open(request, ptx)) {
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] nvenc open failed: " << device->enc.last_error();

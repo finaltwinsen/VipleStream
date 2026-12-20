@@ -5141,6 +5141,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             Recommended to change only when limited by network or decoder, otherwise similar effect can be accomplished
             by increasing bitrate.
             @note{This option only applies when using NVENC [encoder](#encoder).}
+            @note{VR sessions that encode through CUDA (one GPU per eye, the host's own OpenXR runtime, Linux VR) apply the
+            NVENC options only when they are set here. If a GPU cannot finish a frame in time with them, it steps down to
+            faster settings for the rest of the session.}
         </td>
     </tr>
     <tr>
