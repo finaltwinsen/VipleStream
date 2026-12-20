@@ -55,6 +55,7 @@ extern "C" {
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "control_replay_window.h"
+#include "ctrl_bad_tag.h"
 #include "send_deadline.h"
 #include "relay.h"
 #include "rtsp.h"
@@ -993,6 +994,8 @@ namespace stream {
       // client 的 seq 跨 ENet 重連與 QUIC 接著數。兩個都由 decryptMutex 保護
       ::ctrl_replay::window_t replayWindow;
       ::ctrl_replay::drop_log_t replayLog;
+      // §CTRL-BADTAG-BUDGET：控制訊息解密失敗額度（規則在 ctrl_bad_tag.h），由 decryptMutex 保護
+      ::ctrl_bad_tag::budget_t badTagBudget;
 
       // §F4 2026-09-23：這個 session 要求的控制迴圈逾時
       // （controlBroadcastThread 每輪 enet_host_service 的等待上限）。
@@ -6960,6 +6963,21 @@ namespace stream {
         if (ctrl_addr_revert_on_bad_tag(session)) {
           return;
         }
+        // §CTRL-BADTAG-BUDGET：IDX_INPUT_DATA 是鏈式 IV，一則失敗後後面每一則都會失敗，
+        // 很快就到 10 則，行為等同照舊收掉；但單一損壞／偽造封包不會立刻斷線。
+        ::ctrl_bad_tag::result_t bt;
+        {
+          std::lock_guard<std::mutex> lk(session->control.decryptMutex);
+          bt = session->control.badTagBudget.record(std::chrono::steady_clock::now());
+        }
+        if (!bt.stop) {
+          if (bt.log) {
+            BOOST_LOG(warning) << "[VIPLE-CTRL] dropped a control message that failed verification ("sv
+                               << bt.count << " in the last 10 s; the session ends at "sv
+                               << ::ctrl_bad_tag::k_limit << ')';
+          }
+          return;
+        }
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -7061,6 +7079,20 @@ namespace stream {
       }
       if (decryptFailed) {
         if (ctrl_addr_revert_on_bad_tag(session)) {
+          return;
+        }
+        // §CTRL-BADTAG-BUDGET：10 秒內累計到第 10 則驗不過才收場，避免單一損壞／偽造封包殺掉整場
+        ::ctrl_bad_tag::result_t bt;
+        {
+          std::lock_guard<std::mutex> lk(session->control.decryptMutex);
+          bt = session->control.badTagBudget.record(std::chrono::steady_clock::now());
+        }
+        if (!bt.stop) {
+          if (bt.log) {
+            BOOST_LOG(warning) << "[VIPLE-CTRL] dropped a control message that failed verification ("sv
+                               << bt.count << " in the last 10 s; the session ends at "sv
+                               << ::ctrl_bad_tag::k_limit << ')';
+          }
           return;
         }
         // something went wrong :(
@@ -7377,7 +7409,7 @@ namespace stream {
       }
 
       // §STREAM-AWAKE：任何串流場次（VR／平面）進行中每 60 秒續期一次，避免無鍵鼠輸入的場次被 Windows 閒置睡眠；
-      // 場次全數結束後不再續期，到期自動放掉（只在狀態改變時由 media_share::keep_awake 印 log；Linux 為空實作）。
+      // 場次全數結束後不再續期，到期自動放掉（只在狀態改變時由 media_share::keep_awake 印 log；Linux 走桌面的 D-Bus 抑制介面，見 platform/linux/keep_awake.cpp）。
       if (has_running_session &&
           (last_keep_awake.time_since_epoch().count() == 0 || body_t0 - last_keep_awake >= std::chrono::seconds(60))) {
         media_share::keep_awake(5);

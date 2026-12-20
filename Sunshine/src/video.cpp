@@ -6048,6 +6048,11 @@ namespace video {
 
     // Restart encoder selection
     full_slept_base = slept_total_ms();  // §PROBE-SLEEP：前面複驗時睡掉的不算，只看完整探測這一段
+    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
+    auto shutdown_requested = [&]() {
+      return shutdown_event && shutdown_event->peek();
+    };
+    bool stopped = false;
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
@@ -6080,6 +6085,10 @@ namespace video {
     if (!config::video.encoder.empty()) {
       // If there is a specific encoder specified, use it if it passes validation
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
+        if (shutdown_requested()) {
+          stopped = true;
+          break;
+        }
         auto encoder = *pos;
 
         if (encoder->name == config::video.encoder) {
@@ -6099,6 +6108,11 @@ namespace video {
         pos++;
       });
 
+      if (stopped || (chosen_encoder == nullptr && shutdown_requested())) {
+        full_slept_base.reset();
+        return -1;
+      }
+
       if (chosen_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
       }
@@ -6109,6 +6123,10 @@ namespace video {
     // If we haven't found an encoder yet, but we want one with specific codec support, search for that now.
     if (chosen_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
+        if (shutdown_requested()) {
+          stopped = true;
+          break;
+        }
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
@@ -6133,6 +6151,11 @@ namespace video {
         break;
       });
 
+      if (stopped || (chosen_encoder == nullptr && shutdown_requested())) {
+        full_slept_base.reset();
+        return -1;
+      }
+
       if (chosen_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder that meets HEVC/AV1 requirements"sv;
       }
@@ -6142,6 +6165,10 @@ namespace video {
     // the remaining encoders until we find one that passes validation.
     if (chosen_encoder == nullptr) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
+        if (shutdown_requested()) {
+          stopped = true;
+          break;
+        }
         auto encoder = *pos;
 
         // If we've used a previous encoder and it's not this one, we expect this encoder to
@@ -6161,6 +6188,10 @@ namespace video {
     }
 
     if (chosen_encoder == nullptr) {
+      if (stopped || shutdown_requested()) {
+        full_slept_base.reset();
+        return -1;
+      }
       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
       g_probe_failure.store(probe_failure_e::encoder, std::memory_order_relaxed);
       // VipleStream §K.dd.select: 判斷「使用者有沒有手動指定顯示器」要看 raw config，

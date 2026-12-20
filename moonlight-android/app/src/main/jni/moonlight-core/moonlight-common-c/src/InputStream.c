@@ -1,5 +1,6 @@
 #include "Limelight-internal.h"
 #include "StreamGuards.h"
+#include "InputHeld.h"
 
 // §LAT-2D（dev）：見 Limelight.h 的 LiSetRelativeMouseUnreliable
 static volatile bool RelativeMouseUnreliable = false;
@@ -141,6 +142,10 @@ typedef struct _PACKET_HOLDER {
 } PACKET_HOLDER, *PPACKET_HOLDER;
 
 static PLT_MUTEX batchedInputMutex;
+// §INPUT-RESEND-HELD：保護 heldInputs 與「更新記錄＋放進佇列」的原子順序。
+// 鎖序固定：heldInputMutex → batchedInputMutex，沒有任何一條路反過來。
+static PLT_MUTEX heldInputMutex;
+static INPUT_HELD_STATE heldInputs;
 static PPACKET_HOLDER currentQueuedControllerPacket[MAX_GAMEPADS];
 static struct {
     float x, y, z;
@@ -187,7 +192,9 @@ int initializeInputStream(void) {
     RelCumX = RelCumY = RelCumSeq = 0;  // §LAT-2D：每個 session 從 0 開始累計
     memset(&currentAbsoluteMouseState, 0, sizeof(currentAbsoluteMouseState));
     memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
+    inputHeldReset(&heldInputs);  // §INPUT-RESEND-HELD：新場次清空按鍵記錄
     PltCreateMutex(&batchedInputMutex);
+    PltCreateMutex(&heldInputMutex);
 
 #ifdef VIPLE_MPQUIC
     // §M01-C：log 節流計數每場 session 重新開始（前 3 次照印要對每場都成立）
@@ -230,6 +237,11 @@ void destroyInputStream(void) {
     memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
     PltUnlockMutex(&batchedInputMutex);
 
+    PltLockMutex(&heldInputMutex);
+    inputHeldReset(&heldInputs);
+    PltUnlockMutex(&heldInputMutex);
+
+    PltDeleteMutex(&heldInputMutex);
     PltDeleteMutex(&batchedInputMutex);
 }
 
@@ -1178,14 +1190,10 @@ int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short refere
                                     referenceWidth, referenceHeight);
 }
 
-// Send a mouse button event to the streaming machine
-int LiSendMouseButtonEvent(char action, int button) {
+// §INPUT-RESEND-HELD：組封包＋放佇列但不拿 heldInputMutex，讓公開 API 與補送共用同一條路徑
+static int sendMouseButtonEventUnlocked(char action, int button) {
     PPACKET_HOLDER holder;
     int err;
-
-    if (!initialized) {
-        return -2;
-    }
 
     holder = allocatePacketHolder(0);
     if (holder == NULL) {
@@ -1212,14 +1220,31 @@ int LiSendMouseButtonEvent(char action, int button) {
     return err;
 }
 
-// Send a key press event to the streaming machine
-int LiSendKeyboardEvent2(short keyCode, char keyAction, char modifiers, char flags) {
-    PPACKET_HOLDER holder;
+// Send a mouse button event to the streaming machine
+int LiSendMouseButtonEvent(char action, int button) {
     int err;
 
     if (!initialized) {
         return -2;
     }
+
+    // §INPUT-RESEND-HELD：更新記錄與放進佇列必須在同一次持鎖完成，避免「放開」排到補送的「按下」前面
+    PltLockMutex(&heldInputMutex);
+    if (action == BUTTON_ACTION_PRESS) {
+        inputHeldMouseButton(&heldInputs, button, true);
+    }
+    else if (action == BUTTON_ACTION_RELEASE) {
+        inputHeldMouseButton(&heldInputs, button, false);
+    }
+    err = sendMouseButtonEventUnlocked(action, button);
+    PltUnlockMutex(&heldInputMutex);
+
+    return err;
+}
+
+static int sendKeyboardEventUnlocked(short keyCode, char keyAction, char modifiers, char flags) {
+    PPACKET_HOLDER holder;
+    int err;
 
     holder = allocatePacketHolder(0);
     if (holder == NULL) {
@@ -1290,6 +1315,28 @@ int LiSendKeyboardEvent2(short keyCode, char keyAction, char modifiers, char fla
     return err;
 }
 
+// Send a key press event to the streaming machine
+int LiSendKeyboardEvent2(short keyCode, char keyAction, char modifiers, char flags) {
+    int err;
+
+    if (!initialized) {
+        return -2;
+    }
+
+    // §INPUT-RESEND-HELD：更新記錄與放進佇列同一次持鎖；就算放佇列失敗也保留記錄（記的是使用者的手）
+    PltLockMutex(&heldInputMutex);
+    if (keyAction == KEY_ACTION_DOWN) {
+        inputHeldKeyDown(&heldInputs, keyCode, modifiers, flags);
+    }
+    else if (keyAction == KEY_ACTION_UP) {
+        inputHeldKeyUp(&heldInputs, keyCode, flags);
+    }
+    err = sendKeyboardEventUnlocked(keyCode, keyAction, modifiers, flags);
+    PltUnlockMutex(&heldInputMutex);
+
+    return err;
+}
+
 int LiSendKeyboardEvent(short keyCode, char keyAction, char modifiers) {
     return LiSendKeyboardEvent2(keyCode, keyAction, modifiers, 0);
 }
@@ -1334,51 +1381,14 @@ int LiSendUtf8TextEvent(const char *text, unsigned int length) {
     return err;
 }
 
-static int sendControllerEventInternal(short controllerNumber, short activeGamepadMask,
+// §INPUT-RESEND-HELD：不拿 heldInputMutex 的手把封包組裝＋入佇列（內部照舊先拿 batchedInputMutex）
+static int sendControllerEventUnlocked(short controllerNumber, short activeGamepadMask,
     int buttonFlags, unsigned char leftTrigger, unsigned char rightTrigger,
     short leftStickX, short leftStickY, short rightStickX, short rightStickY)
 {
     PPACKET_HOLDER holder;
     int err = 0;
     bool enqueueHolder = false;
-
-    if (!initialized) {
-        return -2;
-    }
-
-    // HACK: We previously used a short for the buttonFlags argument, but we switched to an
-    // int to support additional buttons with Sunshine. Unfortunately, some clients still pass
-    // a short, which gets sign extended to an int. This causes all the new button flags to be
-    // set any time the user presses the Y button on their gamepad (since Y is 0x8000). To deal
-    // with these clients, we will detect this condition by checking if the sign bit is set.
-    // Since we know there's no valid button flag that uses the 31st bit, any case where the
-    // input value is negative is an instance of bug so only the botton 16 bits are valid.
-    if (controllerNumber < 0) {
-        return -3;
-    }
-
-    if (buttonFlags < 0) {
-        buttonFlags &= 0xFFFF;
-    }
-
-    if (!IS_SUNSHINE()) {
-        // GFE only supports a maximum of 4 controllers
-        controllerNumber %= 4;
-        activeGamepadMask &= 0xF;
-
-        // GFE doesn't support buttons that aren't present on an Xbox 360 controller,
-        // so the extended button flags won't even be sent. For convenience, let's
-        // map the MISC button to the SPECIAL (Guide) button. Some platforms reserve
-        // the Guide button for OS functionality (Game Bar, Home button, etc.), so
-        // this allows otherwise unused buttons to activate that functionality.
-        if (buttonFlags & MISC_FLAG) {
-            buttonFlags |= SPECIAL_FLAG;
-        }
-    }
-    else {
-        // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
-        controllerNumber %= MAX_GAMEPADS;
-    }
 
     // The batched input mutex protects against the enqueued packet being processed
     // and freed from underneath us when we're trying to update it.
@@ -1501,6 +1511,120 @@ static int sendControllerEventInternal(short controllerNumber, short activeGamep
     }
 
     return err;
+}
+
+static int sendControllerEventInternal(short controllerNumber, short activeGamepadMask,
+    int buttonFlags, unsigned char leftTrigger, unsigned char rightTrigger,
+    short leftStickX, short leftStickY, short rightStickX, short rightStickY)
+{
+    int err;
+
+    if (!initialized) {
+        return -2;
+    }
+
+    // HACK: We previously used a short for the buttonFlags argument, but we switched to an
+    // int to support additional buttons with Sunshine. Unfortunately, some clients still pass
+    // a short, which gets sign extended to an int. This causes all the new button flags to be
+    // set any time the user presses the Y button on their gamepad (since Y is 0x8000). To deal
+    // with these clients, we will detect this condition by checking if the sign bit is set.
+    // Since we know there's no valid button flag that uses the 31st bit, any case where the
+    // input value is negative is an instance of bug so only the botton 16 bits are valid.
+    if (controllerNumber < 0) {
+        return -3;
+    }
+
+    if (buttonFlags < 0) {
+        buttonFlags &= 0xFFFF;
+    }
+
+    if (!IS_SUNSHINE()) {
+        // GFE only supports a maximum of 4 controllers
+        controllerNumber %= 4;
+        activeGamepadMask &= 0xF;
+
+        // GFE doesn't support buttons that aren't present on an Xbox 360 controller,
+        // so the extended button flags won't even be sent. For convenience, let's
+        // map the MISC button to the SPECIAL (Guide) button. Some platforms reserve
+        // the Guide button for OS functionality (Game Bar, Home button, etc.), so
+        // this allows otherwise unused buttons to activate that functionality.
+        if (buttonFlags & MISC_FLAG) {
+            buttonFlags |= SPECIAL_FLAG;
+        }
+    }
+    else {
+        // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
+        controllerNumber %= MAX_GAMEPADS;
+    }
+
+    // §INPUT-RESEND-HELD：固定先拿 heldInputMutex、再拿 batchedInputMutex
+    PltLockMutex(&heldInputMutex);
+    inputHeldGamepad(&heldInputs, controllerNumber, activeGamepadMask, buttonFlags,
+                     leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
+    err = sendControllerEventUnlocked(controllerNumber, activeGamepadMask, buttonFlags,
+                                      leftTrigger, rightTrigger,
+                                      leftStickX, leftStickY, rightStickX, rightStickY);
+    PltUnlockMutex(&heldInputMutex);
+
+    return err;
+}
+
+// §INPUT-RESEND-HELD：控制連線重連成功後補送目前仍按著的輸入（僅 Sunshine）
+int inputResendHeld(void) {
+    INPUT_HELD_ITEM items[INPUT_HELD_MAX_ITEMS];
+    int count;
+    int sent = 0;
+
+    if (!initialized || !IS_SUNSHINE()) {
+        return 0;
+    }
+
+    PltLockMutex(&heldInputMutex);
+    if (!initialized) {
+        PltUnlockMutex(&heldInputMutex);
+        return 0;
+    }
+
+    count = inputHeldList(&heldInputs, items, INPUT_HELD_MAX_ITEMS);
+    if (count == 0) {
+        PltUnlockMutex(&heldInputMutex);
+        return 0;
+    }
+
+    for (int i = 0; i < count; i++) {
+        int err = -1;
+        switch (items[i].kind) {
+            case INPUT_HELD_KEY:
+                err = sendKeyboardEventUnlocked(items[i].u.key.keyCode,
+                                                KEY_ACTION_DOWN,
+                                                items[i].u.key.modifiers,
+                                                items[i].u.key.flags);
+                break;
+            case INPUT_HELD_MOUSE_BUTTON:
+                err = sendMouseButtonEventUnlocked(BUTTON_ACTION_PRESS,
+                                                   items[i].u.mouseButton);
+                break;
+            case INPUT_HELD_GAMEPAD:
+                err = sendControllerEventUnlocked(items[i].u.gamepad.controllerNumber,
+                                                  items[i].u.gamepad.state.activeGamepadMask,
+                                                  items[i].u.gamepad.state.buttonFlags,
+                                                  items[i].u.gamepad.state.leftTrigger,
+                                                  items[i].u.gamepad.state.rightTrigger,
+                                                  items[i].u.gamepad.state.leftStickX,
+                                                  items[i].u.gamepad.state.leftStickY,
+                                                  items[i].u.gamepad.state.rightStickX,
+                                                  items[i].u.gamepad.state.rightStickY);
+                break;
+            default:
+                break;
+        }
+        if (err == 0) {
+            sent++;
+        }
+    }
+
+    PltUnlockMutex(&heldInputMutex);
+    return sent;
 }
 
 // Send a controller event to the streaming machine

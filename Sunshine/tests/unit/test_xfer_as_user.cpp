@@ -23,6 +23,7 @@ namespace {
   struct fake_fs_t {
     std::string identity = "SYSTEM";  ///< 目前執行緒的身分
     std::map<std::string, std::set<std::string>> writers;  ///< 實際資料夾 → 誰能寫（SYSTEM 到處都能）
+    std::map<std::string, std::set<std::string>> readers;  ///< 實際檔案 → 誰能讀（SYSTEM 到處都能）
     std::map<std::string, std::string> junctions;  ///< 資料夾 → 實際指到哪裡
     std::set<std::string> files;  ///< 實際位置
 
@@ -45,6 +46,18 @@ namespace {
 
     bool remove(const std::string &dir, const std::string &name) {
       return can_write(dir) && files.erase(real_dir(dir) + '/' + name) != 0;
+    }
+
+    bool can_read(const std::string &path) const {
+      if (identity == "SYSTEM") {
+        return true;
+      }
+      const auto it = readers.find(path);
+      return it != readers.end() && it->second.count(identity) != 0;
+    }
+
+    bool read_file(const std::string &path) const {
+      return files.count(path) != 0 && can_read(path);
     }
 
     /// 換成權杖的身分執行；allow＝false 模擬 ImpersonateLoggedOnUser 失敗。和 platf::impersonate_current_user 一樣攔下例外
@@ -186,4 +199,45 @@ TEST(XferAsUser, OwnFolderRunsDirectly) {
     }
   ));
   EXPECT_TRUE(ran);
+}
+
+// §XFER-SEND-AS-USER 重現：一般使用者要求主機送一個他自己讀不到的系統檔給 client。
+// 改之前（服務用自己的身分）讀得到、送得出去；改之後用他的身分，讀不到就送不出去。
+TEST(XferAsUser, ReproSendUnreadableFile) {
+  auto fs = make_fs();
+  const std::string k_protected = k_system32 + "/config/SAM";
+  const std::string k_own_file = "C:/Users/mallory/Documents/report.txt";
+  fs.files.insert(k_protected);
+  fs.files.insert(k_own_file);
+  fs.readers[k_own_file] = {"mallory"};
+
+  bool opened = false;
+  const xu::owner_t<token_t> service_itself;  // 改之前：open_for_send 直接用服務身分
+  ASSERT_TRUE(xu::act(service_itself, fs.impersonate(), [&]() {
+    opened = fs.read_file(k_protected);
+  }));
+  EXPECT_TRUE(opened) << "改之前：服務替使用者讀到了受保護檔案";
+
+  opened = true;
+  EXPECT_TRUE(xu::act(mallory(), fs.impersonate(), [&]() {
+    opened = fs.read_file(k_protected);
+  }));
+  EXPECT_FALSE(opened) << "改之後：使用者自己讀不到的檔案送不出去";
+  EXPECT_EQ(fs.identity, "SYSTEM") << "做完要換回來";
+
+  // 正常情況：使用者自己讀得到的檔案照常送出
+  opened = false;
+  EXPECT_TRUE(xu::act(mallory(), fs.impersonate(), [&]() {
+    opened = fs.read_file(k_own_file);
+  }));
+  EXPECT_TRUE(opened);
+
+  // 服務在跑但取不到登入使用者權杖（沒有人登入）：絕不退回服務身分
+  xu::owner_t<token_t> missing_token {true, nullptr};
+  int runs = 0;
+  EXPECT_FALSE(xu::act(missing_token, fs.impersonate(), [&]() {
+    ++runs;
+    opened = fs.read_file(k_protected);
+  }));
+  EXPECT_EQ(runs, 0);
 }

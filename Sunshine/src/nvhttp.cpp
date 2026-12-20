@@ -5760,9 +5760,9 @@ namespace nvhttp {
     void *ssl_ptr = nullptr;
     std::uint64_t offset = 0;
     std::uint64_t len = 0;
-    std::uint64_t written = 0;
+    std::uint64_t written = 0;  ///< 這一段成功寫入的量（給 log 與 written != len 判斷用）
     std::uint64_t next = 0;  ///< 失敗時回給 client 的 server 位置（offset_mismatch）
-    std::shared_ptr<std::ofstream> out;
+    std::uint32_t gen = 0;  ///< §XFER-TAKEOVER：這一段的世代
     bool begun = false;  ///< chunk_begin 成功、還沒 chunk_end
     bool first = false;
     bool failed = false;
@@ -5781,19 +5781,14 @@ namespace nvhttp {
       fail_tag = std::move(tag);
     }
 
-    /// 結束這一段：flush 後把實際寫入的長度交給 manager（只做一次）
-    void end() {
+    /// 結束這一段：把 flush 與收尾交給 manager（只在世代相同時動作，只做一次）
+    void end(bool stream_ok = true) {
       if (!begun) {
         return;
       }
       begun = false;
-      bool ok = true;
-      if (out) {
-        out->flush();
-        ok = out->good();
-      }
-      out.reset();  // 串流的擁有者是 manager；這裡只放掉自己這一份
-      next = file_transfer::manager::instance().chunk_end(token, written, ok);
+      bool ok = stream_ok;
+      next = file_transfer::manager::instance().chunk_end(token, gen, stream_ok, &ok);
       if (!ok && !failed) {
         fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
       }
@@ -5910,7 +5905,7 @@ namespace nvhttp {
         st->fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"open_failed"})", "500_open_failed");
         return st;
     }
-    st->out = std::move(b.out);
+    st->gen = b.gen;
     st->first = b.first;
     st->begun = true;
     return st;
@@ -5924,25 +5919,30 @@ namespace nvhttp {
     if (n == 0) {
       return true;  // 本體開始前的空段：只用來確認 prepare 有沒有失敗
     }
-    if (file_transfer::manager::instance().is_canceled(st.token)) {
-      st.fail(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", "410_canceled");
-      st.end();  // chunk_end 看到已取消會刪暫存檔
-      return false;
-    }
     if (st.written + n > st.len) {  // Content-Length 已經限定了，這裡只是保險
       st.fail(SimpleWeb::StatusCode::client_error_payload_too_large, R"({"error":"too_large"})", "413_too_large");
       st.end();
       return false;
     }
-    st.out->write(data, static_cast<std::streamsize>(n));
-    if (!st.out->good()) {
-      st.fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
-      st.end();  // stream_ok＝false：整筆失敗、刪暫存檔
-      return false;
+    switch (file_transfer::manager::instance().chunk_write(st.token, st.gen, data, n)) {
+      case file_transfer::chunk_write_status::ok:
+        st.written += static_cast<std::uint64_t>(n);
+        return true;
+      case file_transfer::chunk_write_status::superseded:
+        // §XFER-TAKEOVER：已被新連線接手，不可以再呼叫 chunk_end，回應後關連線（drain 維持 false）
+        st.fail(SimpleWeb::StatusCode::client_error_conflict, R"({"error":"superseded"})", "409_superseded");
+        st.begun = false;
+        return false;
+      case file_transfer::chunk_write_status::canceled:
+        st.fail(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})", "410_canceled");
+        st.end();  // chunk_end 看到已取消會刪暫存檔
+        return false;
+      case file_transfer::chunk_write_status::write_failed:
+        st.fail(SimpleWeb::StatusCode::server_error_internal_server_error, R"({"error":"write_failed"})", "500_write_failed");
+        st.end(false);  // stream_ok＝false：整筆失敗、刪暫存檔
+        return false;
     }
-    st.written += static_cast<std::uint64_t>(n);
-    file_transfer::manager::instance().report_progress(st.token, static_cast<std::uint64_t>(n));
-    return true;
+    return false;
   }
 
   void xfer_chunk_post(resp_https_t response, req_https_t request) {

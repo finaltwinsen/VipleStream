@@ -17117,6 +17117,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 //   5. submit (wait acquireSem, signal renderDoneSem + fence) + present
 void VkFrucRenderer::renderFrameSw(AVFrame* frame)
 {
+    // §REVIEW-1215 SV-R067：空指標檢查要排在任何解參考 frame（開頭幾幀 log 與 prepareSrvAssistField）之前，
+    // 否則傳入 nullptr 時還沒走到原本的檢查就會先當掉。
+    if (frame == nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-SW] null frame");
+        return;
+    }
+
     // v1.4.156 §R2-ζ-1: SW path 也每 frame call autotier (見 renderFrame 同樣處理).
     if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
         runAutotierTransition();
@@ -17165,11 +17172,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                     frame->width, frame->height,
                     (void*)frame->data[0], (void*)frame->data[1],
                     frame->linesize[0], frame->linesize[1]);
-    }
-
-    if (frame == nullptr) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-SW] null frame");
-        return;
     }
 
     // VipleStream: Ctrl+Alt+Shift+F runtime hotkey snapshot.  toggleFRUC()

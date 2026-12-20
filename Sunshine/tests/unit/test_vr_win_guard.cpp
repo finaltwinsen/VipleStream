@@ -53,10 +53,16 @@ namespace {
     std::string sid = "S-1-5-21-1000-2000-3000-1001";
     std::string fail_create_name;  ///< create_new_file 遇到這個檔名就失敗（模擬切換中途出錯）
     std::string fail_remove_name;  ///< remove_file_if 遇到這個檔名就回 io_e::failed（模擬 err=5 鎖定）
+    std::string fail_open_reg_key;  ///< reg_get 遇到這個機碼就回 other（模擬 RegOpenKeyExW 權限不足等失敗）
     int fail_remove_count = 0;  ///< 剩餘要失敗幾次（< 0＝永遠失敗）
     std::vector<std::string> logs;
 
     reg_value_t reg_get(const std::string &key, const std::string &value) override {
+      if (!fail_open_reg_key.empty() && key == fail_open_reg_key) {
+        reg_value_t v;
+        v.kind = reg_value_t::kind_e::other;
+        return v;
+      }
       auto k = reg_.keys.find(key);
       if (k == reg_.keys.end()) {
         return {};
@@ -734,6 +740,50 @@ TEST_F(VrWinGuard, ActiveRuntimeUnexpectedTypeRefused) {
   EXPECT_FALSE(oddeye_guard_switch(o, paths, t).ok);
   EXPECT_FALSE(fs::exists(paths.marker));
   EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].dword, 5u);
+}
+
+// §REVIEW-1215 SV-R019：開機碼失敗（非找不到）會回 other，切換必須拒絕且不留下會刪值的標記檔
+TEST_F(VrWinGuard, RegOpenFailureRefusesSwitchWithoutDeletingMarker) {
+  const std::string vrpath_before = slurp(vrpath);
+  const std::string active_before = reg.keys[kOpenXrKey][kOpenXrValue].sz;
+  const auto implicit_before = reg.keys[kVkImplicitKey];
+
+  // 1. OpenXR 機碼開失敗 → other
+  {
+    auto o = ops();
+    o.fail_open_reg_key = kOpenXrKey;
+    const auto r = oddeye_guard_switch(o, paths, t);
+    EXPECT_FALSE(r.ok);
+    EXPECT_FALSE(fs::exists(paths.marker));
+    EXPECT_FALSE(oddeye_guard_pending(o, paths));
+    EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].sz, active_before);
+    EXPECT_EQ(slurp(vrpath), vrpath_before);
+    EXPECT_FALSE(fs::exists(root / "game" / "d3d11.dll"));
+
+    // 恢復可開機碼後還原應為 no-op，不影響原本的 ActiveRuntime
+    o.fail_open_reg_key.clear();
+    const auto rr = oddeye_guard_restore(o, paths);
+    EXPECT_TRUE(rr.ok);
+    EXPECT_TRUE(rr.items.empty());
+    ASSERT_TRUE(reg.keys[kOpenXrKey].contains(kOpenXrValue));
+    EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].sz, active_before);
+  }
+
+  // 2. Vulkan ImplicitLayers 機碼開失敗 → other
+  {
+    auto o = ops();
+    o.fail_open_reg_key = kVkImplicitKey;
+    const auto r = oddeye_guard_switch(o, paths, t);
+    EXPECT_FALSE(r.ok);
+    EXPECT_FALSE(fs::exists(paths.marker));
+    EXPECT_FALSE(oddeye_guard_pending(o, paths));
+    EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].sz, active_before);
+    EXPECT_EQ(slurp(vrpath), vrpath_before);
+    EXPECT_FALSE(fs::exists(root / "game" / "d3d11.dll"));
+    EXPECT_FALSE(fs::exists(layer_manifest()));
+    EXPECT_EQ(reg.keys[kVkImplicitKey].size(), implicit_before.size());
+    EXPECT_TRUE(reg.keys[kVkImplicitKey].contains("C:\\ProgramData\\Other\\other_layer.json"));
+  }
 }
 
 TEST_F(VrWinGuard, NoUserAtRestoreKeepsUserItemsForLater) {

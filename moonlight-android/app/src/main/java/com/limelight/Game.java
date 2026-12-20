@@ -2643,8 +2643,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (connecting || connected) {
             stopConnection();
         } else {
-            dismissExternalPresentation();
-            releaseExternalHoldSurface();
+            // §REVIEW-1215 SV-R035：前一次 stopConnection() 還在跑 conn.stop() 時解碼器可能還抓著暫存 Surface，
+            // 比照 onDestroy 留給停止執行緒收尾時再拆。
+            if (!externalDismissPending) {
+                dismissExternalPresentation();
+                releaseExternalHoldSurface();
+            }
         }
         Dialog.displayDialog(this,
                 getResources().getString(R.string.title_external_display_lost),

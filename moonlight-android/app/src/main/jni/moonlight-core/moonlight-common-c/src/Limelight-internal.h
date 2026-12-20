@@ -228,3 +228,4 @@ int initializeInputStream(void);
 void destroyInputStream(void);
 int startInputStream(void);
 int stopInputStream(void);
+int inputResendHeld(void);  // §INPUT-RESEND-HELD

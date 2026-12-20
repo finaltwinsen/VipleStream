@@ -2741,7 +2741,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-MEDIA] serving root=<n> size=<bytes>           ← 某個檔案第一次從頭讀（之後的範圍請求不印）
-[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE／§STREAM-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）、剛開始串流（/launch、/resume，2.1.53 起）或串流進行中（VR 與平面場次皆然，由 `stream.cpp` 每 60 秒續期一次；留 5 分鐘，全數結束後到期自動放掉）時擋住閒置睡眠；只在狀態改變時印 log，`powercfg /requests` 看得到
+[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE／§STREAM-AWAKE（Windows／Linux）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）、剛開始串流（/launch、/resume，2.1.53 起）或串流進行中（VR 與平面場次皆然，由 `stream.cpp` 每 60 秒續期一次；留 5 分鐘，全數結束後到期自動放掉）時擋住閒置睡眠；只在狀態改變時印 log，Windows `powercfg /requests` 看得到；Linux 尾端加 `(via org.freedesktop.PowerManagement|org.gnome.SessionManager|logind)`，三個介面都失敗時印一次 `keep-awake unavailable` warning 並冷卻 10 分鐘
 [VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、或不是檔案
 [VIPLE-MEDIA] thumb denied root=<n> (<原因>) / thumb unavailable root=<n>: <原因>   ← §VR-PLAYER-THUMB：縮圖的路徑不對，或系統拿不到縮圖（Windows Shell／Linux 快取與 ffmpeg 都沒有）；成功的只在 debug 等級印耗時
 [VIPLE-MEDIA] op=<mkdir|delete|copy|move> root=<n> [droot=<n>] result=<ok|cancelled|busy|exists|read-only|not found|bad name|bad request|into itself|no space|failed: …>
@@ -4087,6 +4087,7 @@ client：
 
 - `[VIPLE-DUAL-BAR] CPU-visible video memory: first GPU <n> MB of <總量> MB (resizable BAR <on|off>), second GPU <n> MB of <總量> MB (resizable BAR <on|off>)`（雙卡 layer，建立第二張卡裝置時印一次）
 - `[VIPLE-DUAL-BAR] second GPU: <size> MB block placed in system memory (reason=<too-big|nearly-full|out-of-memory>, used <n> of <n> MB)`（雙卡 layer，前 8 次印、之後每 64 次印一次；`too-big`＝單塊 > 小 heap 的 1/4，`nearly-full`＝累計超過 3/4，`out-of-memory`＝小 BAR 配置失敗後改放系統記憶體）
+- `[VIPLE-VRAM] 繪圖層 <寬>x<高>（N 個 attachment，只寫深度|小張，第 N 幀）兩張卡都畫：可能只畫一次，不延後`（§DUAL-ONCE，2.1.76 起，最多 8 行）：沒有 color attachment 或每張都不大於 1024 的繪圖層不套「只在第一張卡畫」的規則（快取的陰影圖、查表貼圖只畫一次，第二張卡之後讀到會是空的）。每 30 秒統計行多了 `｜只畫一次的照畫=<次數>`。
 - `[VIPLE-VRAM]`（每 30 秒）結尾新增 `｜B 放系統記憶體 <n> 塊 <m> MB、小 heap 用 <k> MB`
 - 開發測試開關：`VIPLE_TEST_B_BAR_MB=<n>`（把第二張卡的小 BAR heap 當成只有 `<n>` MB，方便在沒有 ReBAR 的測試機驗證換型別路徑）
 
@@ -4173,7 +4174,7 @@ client：
 - client `[VIPLE-VR-SYNTH] slots 5s: due= filled= missed pending= skipped= vectors= other= reuse= | synth gpu n= p50= p95= period= | dual= rightMissing=`（§VR-SYNTH-SLOTS，2026-12-20）：補幀的配置開著時每 5 秒一行（更新率階梯的場次看 `[VIPLE-VR-MODE]` 的 bareBy，不印這行）。due＝應該補的格數（同一張影像第二次被顯示的那一格，每張最多一格；斷流多停的不算）、filled＝真的顯示了補出來的影像、missed 五個＝沒補成的原因（pending 還沒做完、skipped 下一張已經在等、vectors 主機向量沒到、reuse 要用的 swapchain 影像剛送出去、other 其餘：兩張不連號、轉頭太多、剛切換的第一張），加起來＝due−filled。synth gpu＝真的那一張做完到補出來的那一張做完，0.1 ms 一級、超過 25.5 ms 算在最後一級。rightMissing＝帶著右眼的影像、右眼的 mapping 中途不在而沒補的張數（正常是 0）。行尾 `load=ok|late|slow`＝這個視窗的負載判斷（見下一條）。
 - client `[VIPLE-VR-SYNTH] load guard: off|would turn off (late|slow: late=N/M slots, synth gpu typ= p95=, period=, retry in N s, dual=)`、`load guard: on - trying again after N s (trips=N)`（§VR-SYNTH-LOADGUARD，2026-12-20）：補幀的運算頭盔負擔不起時暫時關掉補幀，半速照舊。late＝該補的格有一成以上（至少 10 格）沒趕上，而且那一批的中位數在半個顯示週期以上，最近 3 個視窗有 2 個就關；slow＝那一批的 p95 超過一個顯示週期、而且有 3% 以上（至少 5 格）沒趕上，一個視窗就關。沒趕上＝pending；skipped 只有在 p95 超過一個顯示週期時才算，否則是網路把影像擠在一起。格子都補成時，時間略超過週期不會關。60 秒後再試，又撐不過 60 秒就加倍，上限 600 秒。只有一卡一眼的場次真的關（`off`）；其他沒有更新率階梯的場次只印 `would turn off`，行為不變。
 - client `[VIPLE-SHELL-VIS] UI panel <visible - UI redraw resumes|not visible - UI redraw paused> (why=…, state=…, focused=…, offAxis=…, panelHalf=…, viewHalf=…; hidden <n> times)`（§VR-SHELL-VIS）：頭盔 VR 介面看不看得到；runtime 不要畫、session 不在顯示、或面板整個在視野外（多出 30° 停、20° 內恢復）持續 1 秒就停止重畫，看得到的第一格立刻恢復並補最新一張。
-- `[VIPLE-XFER] chunk …`（§XFER-CHUNK，2.1.29 起）：client→host 分段上傳。server：`chunk start`（第一段、建暫存檔）、`chunk progress`（每 64 段）、`chunk done`（核對長度、改名成功；段數、秒數、MB/s）、`chunk cleanup reason=`（取消／失敗／閒置／串流結束時刪暫存檔）、`chunk idle_timeout`（兩段之間超過 120 秒）、`chunk_finish EXIT`、`chunk EXIT <狀態>`。client：`chunked upload started/retry/resync/finished`。
+- `[VIPLE-XFER] chunk …`（§XFER-CHUNK，2.1.29 起）：client→host 分段上傳。server：`chunk start`（第一段、建暫存檔）、`chunk progress`（每 64 段）、`chunk takeover token=<前8碼>... idle=<ms> ms kept=<B> next=<N>`（§XFER-TAKEOVER，半開連線超過 3 秒沒有收到新資料時由新連線接手，舊連線回 `409_superseded`）、`chunk done`（核對長度、改名成功；段數、秒數、MB/s）、`abort_all token=… reason=stream_stopped|server_stopping`（§XFER-STOP，串流結束與服務結束時收掉進行中上傳；`chunk cleanup reason=` 同步反映這兩種原因）、`chunk cleanup reason=`（取消／失敗／閒置／串流結束／服務結束時刪暫存檔）、`chunk idle_timeout`（兩段之間超過 120 秒）、`chunk_finish EXIT`、`chunk EXIT <狀態>`。client：`chunked upload started/retry/resync/finished`。
 - `[VIPLE-AUTH]`（§WEB-PW-SCRYPT，2.1.29 起）：Web UI 密碼雜湊。舊格式就地升級成 scrypt（成功、跳過或失敗的原因）、每個行程第一次 scrypt 驗證的耗時、存的密碼格式認不得、產生新雜湊失敗。不印密碼、雜湊或鹽。登入失敗次數與封鎖仍在 `[VIPLE-WEBAUTH]`。
 - host（Linux）`[VIPLE-FRUC-SRV] server motion field … readback=cached|uncached`、`server 10s` 行尾 `pack_ms= lead_ms= readback=`（§FLAT-MV-READBACK-CACHED，2.1.29 起）：向量讀回放在可快取的系統記憶體（uncached＝沒挑到，退回舊做法）；pack_ms＝`take()` 扣掉等 GPU 的時間，lead_ms＝submit 到 `take()` 的間隔（GPU 能和轉換、編碼並行的時間）。shader 的 §FLAT-MV-DEDUP／§FLAT-MV-BOX／§FLAT-MV-GATHER 只減少重複取樣，輸出逐位元不變，沒有新 log。
 - host `[VIPLE-VR-MV-TX] packet size N is below the 1200 B motion vector packets, but the client declares room for them (vrCaps 0x200): sending them this session`（§MV-PKT-1024，2.1.29 起）：封包小於 1200 B 的 VR 場次，client 宣告收得下就照送向量；沒宣告維持 `… not sending them this session`。平面場次每 30 秒 `[VIPLE-FRUC-SRV] 30s tx: packetSize= frames= withVectors= avgVectorBytes= avgDataPackets= avgExtraPackets=`（帶向量的那幾張平均切幾片、向量多切幾片，不含 FEC）。
@@ -4187,10 +4188,11 @@ client：
 - Linux host `[VIPLE-ABR] linux nvenc: <codec>_nvenc forces an IDR on every bitrate change …`（§NVENC-FF-RAMP，2.1.39 起）：開場一行，表示這一場的回升會被合併。
 - Linux host `[VIPLE-ABR] linux nvenc: ramp held at …`（§NVENC-FF-RAMP，2.1.39 起，最多 5 秒一行）：回升這一輪先不送（距上次不到 2 秒、或還不到 1.5 倍又不滿 5 秒）。
 - 單元測試 `[VIPLE-VR-MIC-UT] <case> lost=… energy_max=… repeat_corr_max=… …`（2.1.39 起，只在 test_vr_mic_decode 印）：離線掉包測試的指標。
-- host `[VIPLE-FRUC-SRV] earlier session on this host was over budget at <寬>x<高>@<fps> (load=…%, streak=N, severe=0|1): starting with vector work off, retry in N s｜measuring again with the short probe, overdue by N s`（§FRUC-SRV-HOPELESS，2.1.44 起，Windows）：同一個 server 行程裡，這個尺寸與幀率的向量工作之前被自動停用過，這一場接著那次的等待、不重新量一輪。`server auto-disabled` 那一行同時多了 `severe=`；嚴重超標（成本超過整幀預算）的重試間隔是 300／900／1800 秒。
+- host `[VIPLE-FRUC-SRV] earlier session on this host was over budget at <寬>x<高>@<fps> (load=…%, streak=N, severe=0|1): starting with vector work off, retry in N s｜measuring again with the short probe, overdue by N s`（§FRUC-SRV-HOPELESS，2.1.44 起；Linux 2.1.75 起）：同一個 server 行程裡，這個尺寸與幀率的向量工作之前被自動停用過，這一場接著那次的等待、不重新量一輪。`server auto-disabled` 那一行同時多了 `severe=`；嚴重超標（成本超過整幀預算）的重試間隔是 300／900／1800 秒。
 - host `[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy`（§MEDIA-XVOL，2.1.43 起）：跨磁碟區移動單一檔案，複製完成後來源刪不掉（多半被別的程式開著），把目的的複本清掉、不留兩份。
 - host／client `[VIPLE-VR-DEV-NOLEARN] …`（§VR-DEV-NOLEARN，2.1.41 起）：這一場是開發用的無人場次（client 在 /launch 帶 `vrDev=<遮罩>`），host 照常用學到的姿態預測時間，但不寫回；client 端只在真的送出 PCVR /launch 時印。
-- host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
+- host `[VIPLE-SHUTDOWN] stop requested during startup, leaving before <probe_dual_gpu|network-services>`（T13，2.1.75 起）：啟動途中（探測編碼器或雙顯卡時）就收到停止要求，不再往下起各項服務、直接收尾。探測編碼器的迴圈也會在每一輪之間看停止要求。
+- host `[VIPLE-SHUTDOWN] step=<name>`、`handler: self-update|tray|display|done`、Fatal `forced: main thread stuck at step=<name>`（LD-018，2.1.35 起）：server 收尾每一步之前印一行（main-loop-returned → vr-services（Windows）→ xfer-abort → join-nvhttp → join-confighttp → join-rtsp → signal-dispatch → task-pool → nvprefs（Windows）→ locals-teardown）；10 秒沒結束被強制終止時印出 main 卡在哪一步。
 - host `[VIPLE-NVPREFS] undo file is open in another process (error 32), not restoring from it now`（Info）、`[VIPLE-NVPREFS] couldn't open undo file, CreateFileW error: N`（Error）（LD-019，2.1.35 起）：NVIDIA 全域設定的還原檔被另一個行程開著時不再當成「上次異常結束的殘檔打不開」；其他錯誤印出錯誤碼。
 - host `[VIPLE-RES] Windows reports no display paths …`（Warning，每 60 秒最多一行）（LD-011，2.1.35 起）：系統當下沒有任何顯示路徑（螢幕全部消失）；以前這種情況印成 `failed to query display paths and modes` 的 Error。真的查詢失敗時那行 Error 多帶 `paths=N modes=M`。
 - host `[VIPLE-DD] revert: saved initial|modified topology <json> refers to device(s) that are not present now: <ids> - not switching; …`（Warning）（LD-012，2.1.35 起）：存檔的顯示拓撲裡有裝置已經不在系統上，不呼叫注定失敗的拓撲切換；存檔照留，裝置清單變動時再試。要丟掉存檔用系統匣的重設顯示裝置設定。
@@ -4493,3 +4495,36 @@ client：
 ```
 [VIPLE-VR-FOCUS] host: the game is open but has not entered VR
 ```
+
+### 控制連線與傳檔四個缺口修正（§INPUT-RESEND-HELD、§CTRL-BADTAG-BUDGET、§TUNNEL-SEND-DEADLINE、§XFER-SEND-AS-USER）
+
+#### §INPUT-RESEND-HELD —— 控制連線重連後補送按著的輸入（client）
+`moonlight-common-c/src/ControlStream.c`（Qt 與 Android 兩份一致）
+```
+[VIPLE-INPUT] control reconnect: re-sent <n> held input(s)
+```
+- ENet 控制連線重連成功並解開 `enetMutex` 後呼叫 `inputResendHeld()`；只有 `IS_SUNSHINE()` 且補送數大於 0 時印出。順序為修飾鍵 → 一般鍵（各自維持按下先後）→ 滑鼠鍵 → 不在原位的手把。
+
+#### §CTRL-BADTAG-BUDGET —— 控制訊息驗證失敗容忍額度（host）
+`Sunshine/src/stream.cpp`（規則在 `Sunshine/src/ctrl_bad_tag.h`）
+```
+[VIPLE-CTRL] dropped a control message that failed verification (<n> in the last 10 s; the session ends at 10)   (warning)
+```
+- `IDX_INPUT_DATA` 與 `IDX_ENCRYPTED` 解密驗證失敗且 `ctrl_addr_revert_on_bad_tag` 未退回時，記錄到 10 秒滑動視窗；未滿 10 則只丟掉該則，於第 1 則及之後每 5 則印一次 warning。第 10 則照舊印 `Failed to verify tag` 並結束場次。
+
+#### §TUNNEL-SEND-DEADLINE —— UDP 中繼隧道送出緩衝滿丟包彙總（host）
+`Sunshine/src/tunnel_session.cpp`（規則在 `Sunshine/src/tunnel_send_wait.h`）
+```
+[TUNNEL] send buffer full: dropped <n> packets in the last <s> s (the uplink cannot keep up)   (warning)
+```
+- `_udp_sock` 設為非阻塞；遇到 `would_block` 先放鎖最多等 20 ms，逾時則丟包並回 `true`（不切 WS），接下來 200 ms 內再遇到 `would_block` 直接丟棄不等待。第一筆立刻印，之後每 5 秒最多一行。
+
+#### §XFER-SEND-AS-USER —— 主機送檔改以登入使用者身分檢查與開檔（host）
+`Sunshine/src/file_transfer.cpp`
+```
+[VIPLE-XFER] queue_send_to_client: cannot inspect <path> as=signed-in user (no signed-in user token|impersonation failed)   (warning)
+[VIPLE-XFER] queue_send_to_client: file_size failed for <path> as=<signed-in user|self>: <err>   (warning)
+[VIPLE-XFER] queued send-to-client token=<prefix>... file=<path> size=<n> as=<signed-in user|self>   (info)
+[VIPLE-XFER] open_for_send failed: <path> as=<signed-in user|self> <err=<n>|(could not act as that user)|(no signed-in user token)>   (warning)
+```
+- Windows 以 LocalSystem 服務執行時，登記 `to_client` 送檔會取得登入使用者權杖並於該身分下檢查存在／大小與開檔；取不到權杖或模擬失敗時不退回服務身分。

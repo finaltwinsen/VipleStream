@@ -34,6 +34,7 @@
   #include <unistd.h>
   #ifdef __linux__
     #include <sys/syscall.h>
+    #include "platform/linux/keep_awake.h"
   #endif
 #endif
 
@@ -260,6 +261,10 @@ namespace media_share {
     a.held = true;
     awake_arm(a, std::chrono::minutes(minutes));
     BOOST_LOG(info) << "[VIPLE-MEDIA] keep-awake on: the system will not sleep from being idle while a client uses the menus, streams or plays videos"sv;
+  }
+#elif defined(__linux__)
+  void keep_awake(int minutes) {
+    platf::linux_keep_awake::keep_awake(minutes);
   }
 #else
   void keep_awake(int) {

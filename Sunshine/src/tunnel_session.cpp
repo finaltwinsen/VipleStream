@@ -51,6 +51,32 @@ namespace tunnel_session {
     return r > 0;
   }
 
+  /// §TUNNEL-SEND-DEADLINE：等 socket 可寫，最多等 ms。呼叫端傳入在鎖內複製的 fd，
+  /// 避免放鎖等待期間 stop() reset _udp_sock 造成 use-after-free。
+  // fd 用 asio 的 socket_type：Windows（IOCP）的 native_handle_type 是沒有預設建構子的類別，不能先宣告再指定
+  static bool wait_writable(boost::asio::detail::socket_type fd, int ms) {
+    int r = 0;
+#ifdef _WIN32
+    fd_set wr;
+    FD_ZERO(&wr);
+    FD_SET(fd, &wr);
+    struct timeval tv {};
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    r = ::select(0, nullptr, &wr, nullptr, &tv);
+#else
+    struct pollfd p {};
+    p.fd = fd;
+    p.events = POLLOUT;
+    r = ::poll(&p, 1, ms);
+#endif
+    return r > 0;
+  }
+
+  static bool is_would_block(const boost::system::error_code &ec) {
+    return ec == asio::error::would_block || ec == asio::error::try_again;
+  }
+
   TunnelSession::TunnelSession() = default;
 
   TunnelSession::~TunnelSession() {
@@ -81,6 +107,12 @@ namespace tunnel_session {
         _udp_io = std::make_unique<asio::io_context>();
         _udp_sock = std::make_unique<asio::ip::udp::socket>(*_udp_io);
         _udp_sock->open(asio::ip::udp::v4());
+        // §TUNNEL-SEND-DEADLINE：改用非阻塞，避免出口塞住時卡死所有場次共用的影像執行緒
+        _udp_sock->non_blocking(true);
+        {
+          std::lock_guard<std::mutex> l(_udp_send_mtx);
+          _udp_send_wait = {};
+        }
 
         asio::ip::udp::resolver r(*_udp_io);
         auto results = r.resolve(_flow.relay_udp_host,
@@ -294,16 +326,65 @@ namespace tunnel_session {
     if (c == udp_tunnel::Carrier::UDP_RELAY) {
       boost::system::error_code ec;
       bool have_sock = false;
+      bool need_wait = false;
+      bool dropped = false;
+      tunnel_send_wait::drop_log_t drop_log;
+      boost::asio::detail::socket_type fd = boost::asio::detail::invalid_socket;
       {
         // §REVIEW-1103：_udp_sock 的 null 檢查移進鎖內（stop() 在同一把鎖下 reset），避免檢查完才被清掉
         std::lock_guard<std::mutex> l(_udp_send_mtx);
         if (_udp_sock) {
           have_sock = true;
           _udp_sock->send_to(asio::buffer(buf), _udp_endpoint, 0, ec);
+          if (is_would_block(ec)) {
+            const auto now = tunnel_send_wait::steady::now();
+            if (_udp_send_wait.should_wait(now)) {
+              need_wait = true;
+              fd = _udp_sock->native_handle();
+            } else {
+              dropped = true;
+              drop_log = _udp_send_wait.note_drop(now);
+            }
+          }
         }
       }
       if (!have_sock) return relay::send_tunnel_binary(buf.data(), buf.size());  // 同舊行為：沒有 socket 就走 WS
       if (!ec) return true;
+
+      if (need_wait) {
+        // §TUNNEL-SEND-DEADLINE：等待可寫期間放開 _udp_send_mtx，不擋音訊與控制
+        const bool ready = wait_writable(fd, tunnel_send_wait::k_wait_ms);
+        bool still_same_sock = false;
+        ec.clear();
+        {
+          std::lock_guard<std::mutex> l(_udp_send_mtx);
+          if (_udp_sock && static_cast<boost::asio::detail::socket_type>(_udp_sock->native_handle()) == fd) {
+            still_same_sock = true;
+            if (ready) {
+              _udp_sock->send_to(asio::buffer(buf), _udp_endpoint, 0, ec);
+            }
+            if (!ready || is_would_block(ec)) {
+              const auto now = tunnel_send_wait::steady::now();
+              _udp_send_wait.note_timeout(now);
+              dropped = true;
+              drop_log = _udp_send_wait.note_drop(now);
+            }
+          }
+        }
+        if (!still_same_sock) return false;
+        if (ready && !ec) return true;
+      }
+
+      if (dropped) {
+        if (drop_log.should_log) {
+          BOOST_LOG(warning) << "[TUNNEL] send buffer full: dropped " << drop_log.count
+                             << " packets in the last " << drop_log.secs
+                             << " s (the uplink cannot keep up)";
+        }
+        // UDP 本來就可以丟；回 false 或切 WS 會把影像改走 TCP，更糟
+        return true;
+      }
+
       BOOST_LOG(debug) << "[TUNNEL] UDP send failed (" << ec.message()
                        << "), failing over to WS";
       _carrier.store(udp_tunnel::Carrier::WS_RELAY);
@@ -333,6 +414,8 @@ namespace tunnel_session {
       size_t n = _udp_sock->receive_from(asio::buffer(buf), sender, 0, ec);
       if (ec) {
         if (!_udp_running.load()) break;
+        // §TUNNEL-SEND-DEADLINE：non-blocking 下 would_block 只代表這次沒資料，直接 continue
+        if (is_would_block(ec)) continue;
         // Transient error (interrupt, bad source, etc.) — back off.
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;

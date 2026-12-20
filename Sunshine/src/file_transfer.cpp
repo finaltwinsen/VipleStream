@@ -298,6 +298,26 @@ namespace file_transfer {
 #endif
     }
 
+    /**
+     * §XFER-SEND-AS-USER：取得送檔用的身分。行程是 Windows 服務（LocalSystem）時一律標成 signed_in_user=true，
+     * 就算目前取不到登入使用者的權杖也不退回服務身分（交給 xfer_as_user::act 拒絕）。非服務行程則維持 self。
+     */
+    folder_owner_t signed_in_user_owner() {
+#ifdef _WIN32
+      if (platf::is_running_as_system()) {
+        folder_owner_t owner;
+        owner.signed_in_user = true;
+        if (HANDLE token = platf::retrieve_users_token(false)) {
+          owner.token = std::shared_ptr<void> {token, [](void *h) {
+                                                 CloseHandle(h);
+                                               }};
+        }
+        return owner;
+      }
+#endif
+      return {};
+    }
+
   }  // namespace
 
   manager &manager::instance() {
@@ -335,11 +355,28 @@ namespace file_transfer {
 
   std::string manager::queue_send_to_client(const std::string &client_uuid,
                                             const std::filesystem::path &local_path) {
+    // §XFER-SEND-AS-USER：送檔的存在檢查與取大小也要用登入使用者的身分做，避免服務洩漏使用者無權讀取的檔案資訊
+    auto owner = signed_in_user_owner();
     std::error_code ec;
-    auto size = std::filesystem::file_size(local_path, ec);
-    if (ec) {
+    bool exists = false;
+    std::uintmax_t size = 0;
+    const bool acted = as_owner(owner, [&]() {
+      exists = std::filesystem::exists(local_path, ec);
+      if (!ec && exists) {
+        size = std::filesystem::file_size(local_path, ec);
+      }
+    });
+    if (!acted) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: cannot inspect "
+                         << local_path.string() << " as=signed-in user ("
+                         << (owner.token ? "impersonation failed" : "no signed-in user token") << ")";
+      return {};
+    }
+    if (ec || !exists) {
       BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: file_size failed for "
-                         << local_path.string() << ": " << ec.message();
+                         << local_path.string()
+                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+                         << ": " << (ec ? ec.message() : std::string("file does not exist"));
       return {};
     }
 
@@ -356,6 +393,7 @@ namespace file_transfer {
     t->total_bytes = size;
     t->bytes_done = 0;
     t->client_uuid = client_uuid;
+    t->owner = std::move(owner);
 
     {
       std::lock_guard lk {m_mutex};
@@ -375,7 +413,8 @@ namespace file_transfer {
 
     // §REVIEW-1219：token 是傳輸端點的存取憑證，log 只留前 8 碼（log 可能被匿名上傳）
     BOOST_LOG(info) << "[VIPLE-XFER] queued send-to-client token=" << token.substr(0, 8) << "..."
-                    << " file=" << local_path.string() << " size=" << size;
+                    << " file=" << local_path.string() << " size=" << size
+                    << " as=" << (t->owner.signed_in_user ? "signed-in user" : "self");
     return token;
   }
 
@@ -565,6 +604,7 @@ namespace file_transfer {
 
   bool manager::open_for_send(const std::string &token, std::ifstream &out_stream) {
     std::shared_ptr<transfer> t;
+    folder_owner_t owner;
     {
       std::lock_guard lk {m_mutex};
       auto it = m_active.find(token);
@@ -585,10 +625,27 @@ namespace file_transfer {
       }
       t->st = state::running;
       t->error_msg.clear();
+      owner = t->owner;
     }
-    out_stream.open(t->local_path, std::ios::binary);
-    if (!out_stream.is_open()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_send failed: " << t->local_path.string();
+    // §XFER-SEND-AS-USER：用登記時的登入使用者身分開檔，不可讓服務（LocalSystem）替使用者讀他無權存取的檔案
+    unsigned long open_err = 0;
+    const bool acted = as_owner(owner, [&]() {
+#ifdef _WIN32
+      SetLastError(0);
+      out_stream.open(t->local_path, std::ios::binary);
+      open_err = out_stream.is_open() ? 0 : GetLastError();
+#else
+      errno = 0;
+      out_stream.open(t->local_path, std::ios::binary);
+      open_err = out_stream.is_open() ? 0 : static_cast<unsigned long>(errno ? errno : EIO);
+#endif
+    });
+    if (!acted || !out_stream.is_open()) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_send failed: " << t->local_path.string()
+                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+                         << (acted ? (" err=" + std::to_string(open_err))
+                                   : (owner.token ? std::string(" (could not act as that user)")
+                                                  : std::string(" (no signed-in user token)")));
       finalize(token, false, "open failed");
       return false;
     }
@@ -811,6 +868,10 @@ namespace file_transfer {
           take_chunk_cleanup_locked(*t, reason, cleanups);  // §XFER-CHUNK
           release_owner_locked(*t);
           BOOST_LOG(info) << "[VIPLE-XFER] abort_all token=" << tok << " reason=" << reason;
+        } else {
+          // §XFER-AS-USER：已經結束的（含 client 一直沒來拉、被標成逾時的送檔）也放掉使用者權杖；m_active 不會清，
+          // 不放的話每一筆都把使用者的登入工作階段留到服務結束。逾時當下不放：晚到的 client 還可以開檔
+          release_owner_locked(*t);
         }
       }
       m_queues.clear();
@@ -906,8 +967,20 @@ namespace file_transfer {
           r.status = chunk_begin_status::gone;
           return r;
         }
+        auto res = xfer_chunk::check_begin(t->chunk, offset, len);
+        if (res == xfer_chunk::begin_result::busy && xfer_chunk::can_take_over(t->chunk, t->chunk_last_activity, now)) {
+          // §XFER-TAKEOVER：半開連線卡在 in_flight，超過 k_takeover_idle 沒資料就接手（已寫進暫存檔的照算、世代加一）
+          const auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t->chunk_last_activity).count();
+          const auto kept = t->chunk.seg_written;
+          xfer_chunk::take_over(t->chunk);
+          t->bytes_done = t->chunk.next;
+          t->chunk_last_activity = now;
+          BOOST_LOG(info) << "[VIPLE-XFER] chunk takeover token=" << short_token(token)
+                          << " idle=" << idle_ms << " ms kept=" << kept << " next=" << t->chunk.next;
+          res = xfer_chunk::check_begin(t->chunk, offset, len);
+        }
         r.next = t->chunk.next;
-        switch (xfer_chunk::check_begin(t->chunk, offset, len)) {
+        switch (res) {
           case xfer_chunk::begin_result::ok:
             break;
           case xfer_chunk::begin_result::busy:
@@ -923,13 +996,15 @@ namespace file_transfer {
             r.status = chunk_begin_status::gone;
             return r;
         }
-        t->chunk.in_flight = true;
-        t->chunk_last_activity = now;
-        r.out = t->chunk_out;
-        r.status = r.out ? chunk_begin_status::ok : chunk_begin_status::gone;
-        if (!r.out) {
-          t->chunk.in_flight = false;
+        if (!t->chunk_out) {
+          r.status = chunk_begin_status::gone;
+          return r;
         }
+        t->chunk.in_flight = true;
+        t->chunk.seg_written = 0;
+        t->chunk_last_activity = now;
+        r.gen = t->chunk.gen;
+        r.status = chunk_begin_status::ok;
         return r;
       }
       // 第一段：只有還沒開始的才可以（整檔上傳已開始的是 running、不是 chunked）。被 sweep_stale 標成
@@ -964,6 +1039,7 @@ namespace file_transfer {
       t->error_msg.clear();
       t->chunk = p;
       t->chunk.in_flight = true;
+      t->chunk.writing = true;  // 建暫存檔與清殘留期間不可被接手
       t->chunk_started = now;
       t->chunk_last_activity = now;
       t->temp_path = t->local_path.parent_path() / temp_name;
@@ -989,6 +1065,7 @@ namespace file_transfer {
                          << (acted ? " err=" + std::to_string(open_err) : std::string(" (could not act as that user)"));
       {
         std::lock_guard lk {m_mutex};
+        t->chunk.writing = false;
         t->chunk.in_flight = false;
         t->chunk_cleaned = true;  // 沒有建出來，沒有東西要刪
       }
@@ -1003,6 +1080,7 @@ namespace file_transfer {
       t->chunk_out = out;
       declared = t->chunk.declared;
       if (t->cancel_flag.load() || t->st != state::running) {  // 建檔期間被取消：cancel 看到 in_flight 沒動暫存檔，這裡收
+        t->chunk.writing = false;
         t->chunk.in_flight = false;
         take_chunk_cleanup_locked(*t, t->error_msg.empty() ? std::string("canceled") : t->error_msg, cleanups);
         release_owner_locked(*t);
@@ -1025,45 +1103,123 @@ namespace file_transfer {
                         << " kept=" << swept.kept << " failed=" << swept.failed;
       }
     }
+    std::uint32_t gen = 0;
+    {
+      std::lock_guard lk {m_mutex};
+      t->chunk.writing = false;
+      t->chunk_last_activity = std::chrono::steady_clock::now();
+      gen = t->chunk.gen;
+      if (t->cancel_flag.load() || t->st != state::running) {  // 清殘留期間被取消：同樣由這裡收掉剛建的暫存檔
+        t->chunk.in_flight = false;
+        take_chunk_cleanup_locked(*t, t->error_msg.empty() ? std::string("canceled") : t->error_msg, cleanups);
+        release_owner_locked(*t);
+      }
+    }
+    if (!cleanups.empty()) {
+      run_chunk_cleanups(cleanups);
+      r.status = chunk_begin_status::gone;
+      return r;
+    }
     BOOST_LOG(info) << "[VIPLE-XFER] chunk start token=" << short_token(token) << " size=" << declared
                     << " seg=" << xfer_chunk::k_segment_bytes << " temp=" << temp.filename().string()
                     << " as=" << (owner.signed_in_user ? "signed-in user" : "self");
     r.status = chunk_begin_status::ok;
-    r.out = std::move(out);
     r.next = 0;
+    r.gen = gen;
     r.first = true;
     return r;
   }
 
-  std::uint64_t manager::chunk_end(const std::string &token, std::uint64_t written, bool stream_ok) {
+  chunk_write_status manager::chunk_write(const std::string &token, std::uint32_t gen, const char *data, std::size_t n) {
+    std::shared_ptr<transfer> t;
+    std::shared_ptr<std::ofstream> out;
+    {
+      std::lock_guard lk {m_mutex};
+      auto it = m_active.find(token);
+      if (it == m_active.end() || !it->second->chunked) {
+        return chunk_write_status::canceled;
+      }
+      t = it->second;
+      if (t->chunk.gen != gen) {
+        return chunk_write_status::superseded;
+      }
+      if (t->cancel_flag.load() || t->st != state::running || t->chunk_cleaned ||
+          !t->chunk.in_flight || t->chunk.finishing || t->chunk.writing || !t->chunk_out) {
+        return chunk_write_status::canceled;
+      }
+      // writing=true 期間不准接手，所以鎖外寫磁碟時世代不會變、不會有另一條連線碰同一個串流
+      t->chunk.writing = true;
+      out = t->chunk_out;
+    }
+    out->write(data, static_cast<std::streamsize>(n));
+    const bool ok = out->good();
+    out.reset();
+    {
+      std::lock_guard lk {m_mutex};
+      t->chunk.writing = false;
+      if (ok) {
+        const auto bytes = static_cast<std::uint64_t>(n);
+        t->chunk.seg_written += bytes;
+        t->chunk_last_activity = std::chrono::steady_clock::now();
+        t->bytes_done += bytes;
+      }
+    }
+    return ok ? chunk_write_status::ok : chunk_write_status::write_failed;
+  }
+
+  std::uint64_t manager::chunk_end(const std::string &token, std::uint32_t gen, bool stream_ok, bool *out_ok) {
     std::vector<chunk_cleanup_t> cleanups;
+    std::shared_ptr<transfer> t;
+    std::shared_ptr<std::ofstream> out;
+    bool need_flush = false;
     std::uint64_t next = 0;
     bool log_progress = false;
     std::uint32_t segs = 0;
     std::chrono::steady_clock::duration elapsed {};
+    auto commit_locked = [&]() {
+      xfer_chunk::commit(t->chunk, t->chunk.seg_written);
+      const auto now = std::chrono::steady_clock::now();
+      t->chunk_last_activity = now;
+      t->bytes_done = t->chunk.next;  // web UI／托盤的進度
+      next = t->chunk.next;
+      segs = t->chunk.segments;
+      elapsed = now - t->chunk_started;
+      log_progress = (segs % 64) == 0;  // 8 MiB 一段＝每 512 MiB 一行
+      if (stream_ok && (t->cancel_flag.load() || t->st != state::running)) {
+        // 這一段寫的期間被取消（或閒置逾時、串流結束）：當時有段在寫，暫存檔留給這裡刪
+        take_chunk_cleanup_locked(*t, t->error_msg.empty() ? std::string("canceled") : t->error_msg, cleanups);
+        release_owner_locked(*t);
+      }
+    };
     {
       std::lock_guard lk {m_mutex};
       auto it = m_active.find(token);
       if (it == m_active.end()) {
         return 0;
       }
-      auto &t = *it->second;
-      if (!t.chunked || !t.chunk.in_flight) {
-        return t.chunk.next;
+      t = it->second;
+      // §XFER-TAKEOVER：先看世代，被接手的舊請求直接退出、絕對不可再碰 chunk_out
+      if (!t->chunked || !t->chunk.in_flight || t->chunk.finishing || t->chunk.gen != gen) {
+        return t->chunk.next;
       }
-      xfer_chunk::commit(t.chunk, written);
-      const auto now = std::chrono::steady_clock::now();
-      t.chunk_last_activity = now;
-      t.bytes_done = t.chunk.next;  // web UI／托盤的進度
-      next = t.chunk.next;
-      segs = t.chunk.segments;
-      elapsed = now - t.chunk_started;
-      log_progress = (segs % 64) == 0;  // 8 MiB 一段＝每 512 MiB 一行
-      if (stream_ok && (t.cancel_flag.load() || t.st != state::running)) {
-        // 這一段寫的期間被取消（或閒置逾時、串流結束）：當時有段在寫，暫存檔留給這裡刪
-        take_chunk_cleanup_locked(t, t.error_msg.empty() ? std::string("canceled") : t.error_msg, cleanups);
-        release_owner_locked(t);
+      if (stream_ok && t->chunk_out) {
+        t->chunk.writing = true;
+        out = t->chunk_out;
+        need_flush = true;
+      } else {
+        commit_locked();
       }
+    }
+    if (need_flush) {
+      out->flush();
+      stream_ok = out->good();
+      out.reset();
+      std::lock_guard lk {m_mutex};
+      t->chunk.writing = false;
+      commit_locked();
+    }
+    if (out_ok != nullptr) {
+      *out_ok = stream_ok;
     }
     if (!stream_ok) {
       // 磁碟滿、寫入錯誤：整筆失敗，finalize 會刪暫存檔（in_flight 已放掉）
@@ -1134,6 +1290,7 @@ namespace file_transfer {
         // 兩邊對總長的認知不一樣＝協定錯誤，不猜：整筆失敗（finalize 會刪暫存檔）
       } else {
         t->chunk.in_flight = true;  // 收尾期間不收段、取消也不動暫存檔
+        t->chunk.finishing = true;  // §XFER-TAKEOVER：收尾不可被新連線接手
         out = t->chunk_out;
         owner = t->owner;
         temp = t->temp_path;
@@ -1159,6 +1316,7 @@ namespace file_transfer {
     const auto fail_locked_release = [&](const char *reason) {
       {
         std::lock_guard lk {m_mutex};
+        t->chunk.finishing = false;
         t->chunk.in_flight = false;
       }
       finalize(token, false, reason);  // 刪暫存檔
@@ -1210,6 +1368,7 @@ namespace file_transfer {
     std::chrono::steady_clock::duration elapsed {};
     {
       std::lock_guard lk {m_mutex};
+      t->chunk.finishing = false;
       t->chunk.in_flight = false;
       t->chunk.finished = true;
       t->chunk_cleaned = true;  // 暫存檔已經改名走了

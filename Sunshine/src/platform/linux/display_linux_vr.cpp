@@ -3360,7 +3360,8 @@ namespace platf::linux_vr {
         }
         // §VR-DUAL-REBUILD-LOG：兩眼同時斷開時先 Hold（vr_dual_mode.h）。恢復時比對斷開前後的 InitMsg，
         // 分出「layer 計畫內重建擷取環」「同尺寸重連」「換了程式」；寬限內沒回來才是真的掉了擷取。
-        if (decision.log_both_hold) {
+        // 從來沒有配對過（last_pair_shape_.pid == 0，例如單卡並排 Sbs 場次）就不設 both_gap_open_、也不印這兩行。
+        if (decision.log_both_hold && last_pair_shape_.pid != 0) {
           both_gap_open_ = true;
           gap_before_ = last_pair_shape_;
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: holding last frame (up to "
@@ -3370,7 +3371,7 @@ namespace platf::linux_vr {
         if (decision.mode == DualMode::Pair) {
           const InitMsg &l = dual_conn_[decision.src[0]].ring.msg;
           const viple_vr::EyeShape now_shape {l.pid, l.width, l.height, l.vk_format};
-          if (decision.log_both_resumed) {
+          if (both_gap_open_ && decision.log_both_resumed) {
             const viple_vr::BothEyesGap gap = viple_vr::classify_both_eyes_gap(gap_before_, now_shape);
             BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: resumed after " << decision.resumed_ms << " ms ("
                             << viple_vr::both_eyes_gap_name(gap) << ": " << gap_before_.width << "x" << gap_before_.height << " fmt="

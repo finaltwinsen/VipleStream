@@ -11,15 +11,16 @@
  *   - 直接寫最終檔名，服務當掉時下載資料夾留下一個「看起來完整」的半個檔。
  * 分段後每段一個請求（約 8 MiB）、寫進不可猜的暫存檔，全部收完核對長度才以「不覆寫」的方式改名成目的檔；
  * 斷線時 server 保留已寫入的部分，client 從 server 回的位移接著送（409＋next），在閒置上限內都能續傳。
- * 限制：連線是「半開」（client 網路整個斷掉、FIN 沒送到）時，server 那條舊連線要等 HTTP 層的閒置逾時
- * （timeout_content，300 秒）才放掉這一段，這期間新連線拿到 409 busy；client 約 30 秒就放棄，這種情況續傳接不上
- * （清理仍正確：舊連線逾時後這一段結束，閒置 120 秒後刪暫存檔）。換手後連線很快就斷開的情況（RST）不受影響。
+ * 限制：連線是「半開」（client 網路整個斷掉、FIN 沒送到）時，進行中的這一段只要超過 k_takeover_idle（3 秒）
+ * 沒有收到新資料、此刻沒有正在寫磁碟也不是在收尾，新連線可以接手：已寫進暫存檔的位元組照算、世代加一，
+ * 舊連線後續寫入會回 409 superseded 並斷開、不再碰串流；client 退避重試就能從 next 接著續傳（清理規則不變）。
  *
  * 協定（只有 server 在 pick_upload 命令帶 chunk_size 時，client 才走這條；否則照舊 POST /transfer/blob）：
  *   POST /transfer/chunk?token=T&offset=O[&filename=F&size=S]   本體＝這一段（要有 Content-Length，≤ k_max_segment_bytes）
  *        第一段（offset=0）帶 filename／size，server 才決定落地檔名（同 /transfer/blob 的 §XFER-PICK）。
  *        200 {"ok":true,"next":N}；409 {"error":"offset_mismatch","next":N}（client 從 N 接著送）；
- *        409 {"error":"busy"}（同一筆的上一段還在寫）；410 canceled；413 too_large；507 no_space。
+ *        409 {"error":"busy"}（同一筆的上一段還在寫）；409 {"error":"superseded"}（已被新連線接手）；
+ *        410 canceled；413 too_large；507 no_space。
  *   POST /transfer/chunk/finish?token=T&size=TOTAL             全部送完。核對長度、改名，200 {"ok":true,"bytes":N}
  */
 #pragma once
@@ -41,6 +42,8 @@ namespace xfer_chunk {
   constexpr std::uint64_t k_max_segment_bytes = 16ULL * 1024 * 1024;
   /// 兩段之間最多等多久。超過就當 client 走了：刪暫存檔、標失敗。期間內斷線的 client 可以續傳
   constexpr std::chrono::seconds k_idle_timeout {120};
+  /// §XFER-TAKEOVER：進行中的這一段超過多久沒收進新資料，就讓新連線接手（解半開連線）
+  constexpr std::chrono::seconds k_takeover_idle {3};
 
   /// 一筆分段上傳的進度（manager 持鎖讀寫）
   struct progress_t {
@@ -48,7 +51,11 @@ namespace xfer_chunk {
     std::uint64_t declared = 0;  ///< client 宣告的總長度；0＝不知道（Android 的部分提供者不給大小）
     std::uint64_t cap = 0;  ///< 沒宣告大小時的上限（剩餘磁碟空間推出來的）；0＝不限
     std::uint32_t segments = 0;  ///< 已收完的段數（含中途斷掉、只寫了一部分的段）
+    std::uint32_t gen = 0;  ///< §XFER-TAKEOVER：這一段的世代，每次被新連線接手就加一
+    std::uint64_t seg_written = 0;  ///< §XFER-TAKEOVER：進行中這一段已寫進暫存檔的位元組數
     bool in_flight = false;  ///< 有一個請求正在寫（段或收尾）；同一筆不允許並行
+    bool writing = false;  ///< §XFER-TAKEOVER：此刻正在鎖外寫檔／flush／建暫存檔，為真時不准接手
+    bool finishing = false;  ///< §XFER-TAKEOVER：in_flight 是收尾而非段，收尾不可被接手
     bool finished = false;  ///< 已收尾（成功改名）
   };
 
@@ -88,11 +95,26 @@ namespace xfer_chunk {
     return begin_result::ok;
   }
 
-  /// 一段結束（正常收完或連線中途斷掉）：實際寫進去的位元組照算，client 從新的 next 接著送
+  /// 一段結束（正常收完、連線中途斷掉或被接手）：實際寫進去的位元組照算，並把 seg_written 歸零，client 從新的 next 接著送
   inline void commit(progress_t &p, std::uint64_t written) {
     p.next += written;
+    p.seg_written = 0;
     p.in_flight = false;
     ++p.segments;
+  }
+
+  /// §XFER-TAKEOVER：進行中的這一段是否停滯夠久，可以讓新連線接手
+  inline bool can_take_over(const progress_t &p,
+                            std::chrono::steady_clock::time_point last_activity,
+                            std::chrono::steady_clock::time_point now,
+                            std::chrono::steady_clock::duration limit = k_takeover_idle) {
+    return p.in_flight && !p.finishing && !p.writing && !p.finished && (now - last_activity >= limit);
+  }
+
+  /// §XFER-TAKEOVER：接手停滯的這一段。已寫進暫存檔的照算、清掉 in_flight 與 seg_written、世代加一
+  inline void take_over(progress_t &p) {
+    commit(p, p.seg_written);
+    ++p.gen;
   }
 
   enum class finish_result {

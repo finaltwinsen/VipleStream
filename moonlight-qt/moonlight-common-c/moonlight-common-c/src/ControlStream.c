@@ -4176,6 +4176,13 @@ enet_reconnect_wait:
                                 (unsigned long long)(doneMs - waitStartMs),
                                 attempts, rejects, localStr, (unsigned int)boundPort,
                                 currentEnetSequenceNumber);
+                        // §INPUT-RESEND-HELD：host 在重連時會放開斷線前按著的鍵／滑鼠鍵／手把，補送這端仍按著的狀態
+                        {
+                            int resent = inputResendHeld();
+                            if (resent > 0) {
+                                Limelog("[VIPLE-INPUT] control reconnect: re-sent %d held input(s)\n", resent);
+                            }
+                        }
                         memcpy(&enetPeerAddr, &reconnTarget, sizeof(enetPeerAddr));  // §VR-CTRL-ROUTE
                         ctrlRouteFails = 0;
                         // §CTRL-HOST-GONE：重連之前送出的 PING 換回來的 PONG（可能還帶著旗標）不再算數

@@ -300,3 +300,67 @@ TEST(XferChunk, SweepRemovesOnlyOurOwnStaleTemps) {
   EXPECT_EQ(none.removed + none.kept + none.failed, 0u);
   fs::remove_all(dir, ec);
 }
+
+TEST(XferChunk, CanTakeOverChecksIdleAndFlags) {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  xc::progress_t p;
+  p.in_flight = true;
+
+  EXPECT_FALSE(xc::can_take_over(p, t0, t0 + std::chrono::milliseconds(2900)));
+  EXPECT_TRUE(xc::can_take_over(p, t0, t0 + xc::k_takeover_idle));
+  EXPECT_TRUE(xc::can_take_over(p, t0, t0 + std::chrono::seconds(5)));
+
+  // 寫磁碟中、收尾中、沒有請求在進行、已收尾都不可以接手
+  p.writing = true;
+  EXPECT_FALSE(xc::can_take_over(p, t0, t0 + std::chrono::seconds(10)));
+  p.writing = false;
+  p.finishing = true;
+  EXPECT_FALSE(xc::can_take_over(p, t0, t0 + std::chrono::seconds(10)));
+  p.finishing = false;
+  p.in_flight = false;
+  EXPECT_FALSE(xc::can_take_over(p, t0, t0 + std::chrono::seconds(10)));
+  p.in_flight = true;
+  p.finished = true;
+  EXPECT_FALSE(xc::can_take_over(p, t0, t0 + std::chrono::seconds(10)));
+}
+
+TEST(XferChunk, TakeOverCommitsWrittenAndBumpsGen) {
+  xc::progress_t p;
+  p.next = 8 * MiB;
+  p.segments = 1;
+  p.gen = 0;
+  p.in_flight = true;
+  p.seg_written = 3 * MiB;
+
+  xc::take_over(p);
+  EXPECT_EQ(p.next, 11 * MiB);
+  EXPECT_EQ(p.gen, 1u);
+  EXPECT_FALSE(p.in_flight);
+  EXPECT_EQ(p.seg_written, 0u);
+  EXPECT_EQ(p.segments, 2u);
+
+  // 這一段還沒寫出任何位元組就被接手：next 不變、世代仍加一
+  p.in_flight = true;
+  p.seg_written = 0;
+  xc::take_over(p);
+  EXPECT_EQ(p.next, 11 * MiB);
+  EXPECT_EQ(p.gen, 2u);
+  EXPECT_FALSE(p.in_flight);
+  EXPECT_EQ(p.seg_written, 0u);
+  EXPECT_EQ(p.segments, 3u);
+}
+
+TEST(XferChunk, CheckBeginAfterTakeOver) {
+  xc::progress_t p;
+  p.declared = 16 * MiB;
+  p.next = 8 * MiB;
+  p.segments = 1;
+  p.in_flight = true;
+  p.seg_written = 3 * MiB;
+
+  EXPECT_EQ(xc::check_begin(p, 8 * MiB, 8 * MiB), xc::begin_result::busy);
+  xc::take_over(p);
+  EXPECT_EQ(xc::check_begin(p, 8 * MiB, 8 * MiB), xc::begin_result::offset_mismatch);
+  EXPECT_EQ(xc::check_begin(p, 11 * MiB, 5 * MiB), xc::begin_result::ok);
+}

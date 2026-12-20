@@ -31,6 +31,7 @@
 
 #include <boost/asio.hpp>
 
+#include "tunnel_send_wait.h"
 #include "udp_tunnel.h"
 
 namespace tunnel_session {
@@ -152,6 +153,8 @@ namespace tunnel_session {
     // Send-side serialization for the UDP socket. asio's send_to is
     // not explicitly documented as MT-safe for concurrent writers.
     std::mutex _udp_send_mtx;
+    // §TUNNEL-SEND-DEADLINE：由 _udp_send_mtx 保護的送出等待退避與丟包計數
+    tunnel_send_wait::wait_policy_t _udp_send_wait;
 
     // Port dispatch table.
     std::mutex _handlers_mtx;

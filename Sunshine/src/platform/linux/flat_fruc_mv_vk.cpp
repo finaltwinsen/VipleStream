@@ -110,6 +110,7 @@ namespace platf::flat_mv_vk {
       float timestamp_period = 1.f;
       bool timestamps = false;
       bool modifier_ok = false;
+      bool integrated = false;  ///< §FRUC-SRV-HOPELESS：目前選到的實體裝置是否為 VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
       VkPhysicalDeviceMemoryProperties mem {};
       PFN_vkGetMemoryFdPropertiesKHR get_fd_props = nullptr;
       std::vector<cand_dev_t> cands;  // §FLAT-MV-GPU-ALIGN
@@ -534,6 +535,7 @@ namespace platf::flat_mv_vk {
       g.phys = VK_NULL_HANDLE;
       g.get_fd_props = nullptr;
       g.modifier_ok = false;
+      g.integrated = false;
       g.cur = -1;
     }
 
@@ -595,6 +597,7 @@ namespace platf::flat_mv_vk {
       g.get_fd_props = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(g.dev, "vkGetMemoryFdPropertiesKHR"));
       VkPhysicalDeviceProperties props {};
       vkGetPhysicalDeviceProperties(g.phys, &props);
+      g.integrated = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
       // §FLAT-MV-GPU-ALIGN：選了哪張、依據是什麼（pick）、同級有幾張（same_type）、這張與提示的 DRM 節點
       BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Linux Vulkan compute ready: "sv << props.deviceName
                       << " dmabuf="sv << (g.get_fd_props ? 1 : 0) << " modifier="sv << (g.modifier_ok ? 1 : 0)
@@ -774,6 +777,28 @@ namespace platf::flat_mv_vk {
           ++st_gpu_pending;
         }
 
+        // §FRUC-SRV-HOPELESS：這個尺寸與幀率之前在這個行程裡被停用過＝接著那一次的等待，不重新拖一段低幀率去量
+        if (!mem_checked && src_w > 0 && src_h > 0) {
+          mem_checked = true;
+          const auto st = fruc_srv_auto::session_memory().lookup({src_w, src_h, fps, gpu.integrated}, t0);
+          if (st.known) {
+            mon.restore(st.entry.retries, st.entry.severe);
+            if (st.start_off) {
+              auto_off = true;
+              auto_reason = flat_mv_wire::k_host_off_reason_cost;
+              auto_gpu_ms = st.entry.gpu_ms;
+              auto_cpu_ms = st.entry.cpu_ms;
+              auto_budget_ms = st.entry.budget_ms;
+              auto_load_pct = st.entry.load_pct;
+              auto_retry_at = st.entry.retry_at;
+            }
+            BOOST_LOG(info) << "[VIPLE-FRUC-SRV] earlier session on this host was over budget at "sv << src_w << 'x' << src_h << '@' << fps
+                            << " (load="sv << st.entry.load_pct << "%, streak="sv << st.entry.retries << ", severe="sv << (st.entry.severe ? 1 : 0)
+                            << "): "sv << (st.start_off ? "starting with vector work off, retry in "sv : "measuring again with the short probe, overdue by "sv)
+                            << std::abs(std::chrono::duration_cast<std::chrono::seconds>(st.entry.retry_at - t0).count()) << " s"sv;
+          }
+        }
+
         if (auto_off) {
           if (t0 < auto_retry_at) {
             emit_host_off(nal);
@@ -783,6 +808,10 @@ namespace platf::flat_mv_vk {
             return true;
           }
           auto_off = false;
+          // 第一張在查記憶前已送出 GPU 工作時，若數分鐘後重試前就已做完，清掉 submitted 免得把等待期算進 lead_ms
+          if (submitted && vkGetFenceStatus(gpu.dev, fence) == VK_SUCCESS) {
+            submitted = false;
+          }
           have_prev = 0;
           fresh = false;
           prev_gw = prev_gh = 0;
@@ -1080,6 +1109,7 @@ namespace platf::flat_mv_vk {
       int auto_load_pct = 0;
       // §FRUC-SRV-AUTO-SPLIT：每秒窗口的判斷（成本超標／來源慢分開計數、退避 60／180／300）在 fruc_srv_auto_off.h
       fruc_srv_auto::flat_monitor_t mon;
+      bool mem_checked = false;  ///< §FRUC-SRV-HOPELESS：這一場查過行程記住的結果了（知道畫面尺寸之後查一次）
       uint32_t st_readback_waits = 0, st_readback_late = 0;  ///< §FRUC-SRV-READBACK：10 秒內 take() 時 GPU 還沒做完／超過上限的張數
       double st_readback_wait_ms = 0;
       /// §FLAT-MV-READBACK-CACHED：take() 裡不是等 GPU 的部分（讀回＋打包）與送出到 take() 的間隔，10 秒行的 pack_ms／lead_ms
@@ -1923,10 +1953,22 @@ namespace platf::flat_mv_vk {
         // §FRUC-SRV-AUTO-SPLIT：退避照規格 60／180／300 秒（原本 60·2^n＝60／120／240），穩定 60 秒才歸零
         const int delay_s = static_cast<int>(mon.on_disable());
         auto_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
+        // §FRUC-SRV-HOPELESS：記在行程裡，同一個尺寸與幀率的下一場直接從停用開始，不再每場重測一次
+        if (src_w > 0 && src_h > 0) {
+          fruc_srv_auto::memory_entry_t e;
+          e.retries = mon.retries;
+          e.severe = mon.last_severe;
+          e.retry_at = auto_retry_at;
+          e.gpu_ms = gpu_ms;
+          e.cpu_ms = cpu_ms;
+          e.budget_ms = budget_ms;
+          e.load_pct = load_pct;
+          fruc_srv_auto::session_memory().remember({src_w, src_h, fps, gpu.integrated}, e);
+        }
         BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << static_cast<int>(cpu_ms + gpu_ms)
                            << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
                            << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
-                           << ", streak="sv << mon.retries
+                           << ", streak="sv << mon.retries << ", severe="sv << (mon.last_severe ? 1 : 0)
                            << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
       }
 
@@ -1995,6 +2037,7 @@ namespace platf::flat_mv_vk {
             latest_gpu_ms, avg_cost - latest_gpu_ms, budget, load_pct);
         }
         if (step.stable_reset) {
+          fruc_srv_auto::session_memory().forget({src_w, src_h, fps, gpu.integrated});
           BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
                           << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
         }

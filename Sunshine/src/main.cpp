@@ -37,6 +37,7 @@
 #include "confighttp.h"
 #include "display_device.h"
 #include "entry_handler.h"
+#include "file_transfer.h"
 #include "globals.h"
 #include "httpcommon.h"
 #include "logging.h"
@@ -760,7 +761,14 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(warning) << "No gamepad input is available"sv;
   }
 
-  if (video::probe_encoders()) {
+  const int probe_rc = video::probe_encoders();
+  if (shutdown_event->peek()) {
+    // LD-005：啟動途中已被要求停止，不要再做後面的雙卡探測、HTTP 與網路背景啟動
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] stop requested during startup, leaving before probe_dual_gpu"sv;
+    logdrop::mark_clean_exit();
+    return lifetime::desired_exit_code;
+  }
+  if (probe_rc) {
     BOOST_LOG(error) << "Video failed to find working encoder"sv;
   }
 
@@ -780,6 +788,13 @@ int main(int argc, char *argv[]) {
 #endif
 
     return -1;
+  }
+
+  if (shutdown_event->peek()) {
+    // LD-005：啟動途中已被要求停止，避免啟動 mDNS／UPnP／STUN／relay 四個非同步工作（離開時要等它們全部做完）
+    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] stop requested during startup, leaving before network-services"sv;
+    logdrop::mark_clean_exit();
+    return lifetime::desired_exit_code;
   }
 
   std::unique_ptr<platf::deinit_t> mDNS;
@@ -867,6 +882,10 @@ int main(int argc, char *argv[]) {
   shutdown_step("vr-services");
   vr_services.reset();
 #endif
+
+  // §XFER-STOP：服務正常結束時同步收掉進行中的上傳（仍在寫的由 https_server 解構時的 ~chunk_upload_t 刪）
+  shutdown_step("xfer-abort");
+  file_transfer::manager::instance().abort_all("server_stopping");
 
   shutdown_step("join-nvhttp");
   httpThread.join();

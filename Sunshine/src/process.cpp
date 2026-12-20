@@ -27,6 +27,8 @@
 #include "config.h"
 #include "crypto.h"
 #include "display_device.h"
+#include "file_transfer.h"
+#include "globals.h"
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
@@ -1059,6 +1061,13 @@ namespace proc {
     // Only show the Stopped notification if we actually have an app to stop
     // Since terminate() is always run when a new app has started
     if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
+      // §XFER-STOP：不論有沒有系統匣都要收掉進行中的檔案傳輸；刪暫存檔可能慢，避免在 _state_mutex 內阻塞
+      // 服務收尾時不開：main 已經同步做過 abort_all("server_stopping")，這條執行緒可能活得比靜態物件久
+      if (!mail::man->event<bool>(mail::shutdown)->peek()) {
+        std::thread([]() {
+          file_transfer::manager::instance().abort_all("stream_stopped");
+        }).detach();
+      }
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       // §REVIEW-1103：這裡持有 _state_mutex。Windows 的 tray_update 會 SendMessage 給 tray 執行緒等它處理，
       // 而 tray 的檔案傳輸選單回呼會呼叫 running()（要同一把鎖）→ 兩邊互等。改由背景執行緒通知。

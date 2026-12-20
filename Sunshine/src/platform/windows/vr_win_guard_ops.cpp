@@ -60,8 +60,15 @@ namespace platf::win_vr {
       reg_value_t reg_get(const std::string &key, const std::string &value) override {
         reg_value_t v;
         hkey_t k;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, w(key).c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k.h) != ERROR_SUCCESS) {
+        // §REVIEW-1215 SV-R019：只有機碼確實不存在才回 absent；權限不足等其他開機碼失敗要回 other，
+        // 避免切換時把原本有值誤記成沒有、還原時把使用者的值刪掉。
+        const LSTATUS open_st = RegOpenKeyExW(HKEY_LOCAL_MACHINE, w(key).c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k.h);
+        if (open_st == ERROR_FILE_NOT_FOUND || open_st == ERROR_PATH_NOT_FOUND) {
           return v;  // absent
+        }
+        if (open_st != ERROR_SUCCESS) {
+          v.kind = reg_value_t::kind_e::other;
+          return v;
         }
         const std::wstring name = w(value);
         DWORD type = 0, bytes = 0;

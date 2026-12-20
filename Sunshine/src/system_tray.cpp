@@ -547,8 +547,6 @@ namespace system_tray {
     if (!tray_initialized) {
       return;
     }
-    // VipleStream §N — stream 結束時中止 in-flight 傳輸。放在托盤鎖外面：它不需要托盤狀態。
-    file_transfer::manager::instance().abort_all("stream_stopped");
     change_tray([&](auto &&push) {
       // VipleStream §N — stream 結束時 disable 檔案傳輸 menu items
       s_model.xfer_disabled = true;

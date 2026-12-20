@@ -28,7 +28,7 @@
 
 namespace file_transfer {
 
-  /// §XFER-AS-USER（R002）：from_client 的目標資料夾是誰的（權杖只有 Windows 服務會有；關閉由 shared_ptr 負責）
+  /// §XFER-AS-USER（R002）／§XFER-SEND-AS-USER：目標資料夾或來源檔是誰的（權杖只有 Windows 服務會有；關閉由 shared_ptr 負責）
   using folder_owner_t = xfer_as_user::owner_t<std::shared_ptr<void>>;
 
   /**
@@ -86,8 +86,9 @@ namespace file_transfer {
     bool pick_bound = false;   ///< 已依 client 給的檔名決定 local_path
     bool pick_acked = false;   ///< client 回報「選檔視窗已開」（kind=picking）；舊 client 不會送
     std::string client_uuid;   ///< 排命令的對象；pick 模式只接受同一台 client 的 blob
-    /// §XFER-AS-USER：決定目標時記下，之後開檔、刪檔都用同一個，傳到一半換人登入也不會拿別人的身分去動這個檔。
-    /// 收尾（finalize／cancel／abort_all）時放掉權杖；還在寫的那一條連線手上有快照的那一份
+    /// §XFER-AS-USER／§XFER-SEND-AS-USER：登記／決定目標時記下，之後檢查、開檔、刪檔都用同一個，
+    /// 傳到一半換人登入也不會拿別人的身分去動這個檔。收尾（finalize／cancel／abort_all）時放掉權杖；
+    /// 還在寫的那一條連線手上有快照的那一份
     folder_owner_t owner;
 
     // §XFER-CHUNK：分段上傳（/transfer/chunk）。同一筆只能走整檔或分段其中一種，先開始的定案
@@ -159,8 +160,16 @@ namespace file_transfer {
   struct chunk_begin_t {
     chunk_begin_status status = chunk_begin_status::not_found;
     std::uint64_t next = 0;                     ///< 目前已寫入的位元組數
-    std::shared_ptr<std::ofstream> out;         ///< ok 時：這一段要寫的串流
+    std::uint32_t gen = 0;                      ///< §XFER-TAKEOVER：ok 時這一段的世代
     bool first = false;                         ///< 這是第一段（剛建了暫存檔）
+  };
+
+  /// §XFER-TAKEOVER：chunk_write 的結果
+  enum class chunk_write_status {
+    ok,
+    superseded,    ///< 已被新連線接手（世代不符）
+    canceled,      ///< 已取消／已結束／不存在
+    write_failed,  ///< 寫進暫存檔失敗
   };
 
   /// §XFER-CHUNK：chunk_finish 的結果
@@ -289,15 +298,23 @@ namespace file_transfer {
     /**
      * 開始寫一段。第一段（尚未開始的 pick 已綁定 transfer）會用資料夾主人的身分建暫存檔；
      * declared_cap＝沒宣告大小時的上限（剩餘空間推出來的，只在第一段用）。
-     * 回 ok 時呼叫端獨佔 out，寫完一定要呼叫 chunk_end。
+     * 舊連線停滯超過 k_takeover_idle 時會先接手（世代加一）再重新檢查位移。
+     * 回 ok 時拿到這一段的 gen，寫資料走 chunk_write，結束一定要呼叫 chunk_end。
      */
     chunk_begin_t chunk_begin(const std::string &token, const std::string &client_uuid, std::uint64_t offset, std::uint64_t len, std::uint64_t declared_cap);
 
     /**
-     * 一段結束（含連線中途斷掉）。written＝實際寫進串流的位元組數；stream_ok＝flush 之後串流仍正常。
-     * 串流壞了（磁碟滿等）整筆失敗並刪暫存檔；期間被取消的由這裡刪暫存檔。回傳新的 next。
+     * §XFER-TAKEOVER：寫入這一段的一部分。鎖內檢查世代並設 writing=true 後才在鎖外寫暫存檔，
+     * 避免被接手的舊連線跟新連線同時碰同一個串流。
      */
-    std::uint64_t chunk_end(const std::string &token, std::uint64_t written, bool stream_ok);
+    chunk_write_status chunk_write(const std::string &token, std::uint32_t gen, const char *data, std::size_t n);
+
+    /**
+     * 一段結束（含連線中途斷掉）。先核對 gen：已被接手的舊請求直接回目前的 next、不碰串流。
+     * 寫入量取自 manager 累計的 seg_written；stream_ok 為真時會在鎖外 flush（設 writing=true 保護），
+     * 結果經由 out_ok 回報（選填）。串流壞了（磁碟滿等）整筆失敗並刪暫存檔；期間被取消的由這裡刪暫存檔。回傳新的 next。
+     */
+    std::uint64_t chunk_end(const std::string &token, std::uint32_t gen, bool stream_ok, bool *out_ok = nullptr);
 
     /**
      * 全部送完：核對長度、關檔，以不覆寫的方式改名成目的檔（撞名就重挑），成功標 done。
@@ -323,7 +340,7 @@ namespace file_transfer {
     bool busy() const;
 
     /**
-     * Stream 中止時清除所有 in-flight（呼叫自 system_tray::update_tray_stopped）。
+     * 串流或服務結束時清除所有 in-flight（呼叫自 proc_t::terminate 與 main）。
      */
     void abort_all(const std::string &reason);
 
