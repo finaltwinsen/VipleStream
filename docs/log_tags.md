@@ -2147,9 +2147,16 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
 2026-10-09 起（§VR-LATCH-V3、§VR-LATCH-ACQ 與量測；既有欄位的順序不變，新欄位都加在行尾）：
 
 ```
-[VIPLE-VR-LATCH] controller mode=<legacy|v2|v3> targetPct=N hostPeriod=…ms integSeed=<ppm|none> ab=<off|秒:模式:pct> acquire=<0|1>
+[VIPLE-VR-LATCH] controller mode=<legacy|v2|v3> targetPct=N hostPeriod=…ms integSeed=<ppm|none> ab=<off|秒:模式:pct> acquire=<0|1> est=<mean|median>
                                                                                     ← targetPct 印生效值（v3 且 vr_latch_target_v3_pct > 0 時是它）；integSeed＝v3 從上一個 session
                                                                                        學到的積分（兩端的時鐘差）起步；acquire＝這個 session 會不會用到定時步進（v2 與 v3 都計入）
+                                                                                       §VR-LATCH-CENTER（2026-12-20）起行尾加 est＝相位的估計方法（印設定的模式，vr_latch_ab 的另一段不另外印）：
+                                                                                       legacy＝mean（slack 的 EMA）；v2、v3＝median（最近 7 筆相位取模 0～T 的環狀中位數，到目標的最短路徑）。
+                                                                                       v2 以前是「每一筆各自折返再 EMA」（est 沒有這個欄位，等同 mean）：約兩成影像剛好錯過 latch、量成 T−δ，
+                                                                                       和主群抵銷，控制器停在假的平衡點。同日起 v2 預設 targetPct 由 40 改 55（2.1.78 先用 50，同場切換比過後 2.1.79 定 55）（可設 25～65）。
+                                                                                       v2 的 slackEma 不再是 EMA：＝目標＋最近 7 筆（不足就用現有的筆數）的環狀中位數到目標的最短路徑
+                                                                                       （過方向鎖存之後，同 v3），err＝那個最短路徑；換更新率、過場重置、LATCH 停 2 s、過載 hold、
+                                                                                       開場一次對準之後、影像長時間沒趕上格線之後，這 7 筆樣本都重收，舊樣本不和新的一起取中位數
 [VIPLE-VR-LATCH] 10s: … mode=v3 st=<wait|measure|burst|track> gate=<0|1> steps=N bad=N
                                                                                     ← v3：st＝wait（節拍閘門關著：黑幀、host 沒在出幀、影像停住，輸出只剩積分）／measure（收 5 筆）／
                                                                                        burst（定時步進與它的盲區）／track（PI 追蹤）；steps＝累計步進次數；bad＝失敗的輪數。
@@ -2163,6 +2170,7 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
 [VIPLE-VR-LATCH] intro reset: host phase became <ontime|late> integWas=…              ← v2：連續 unknown 滿 2 秒後首度出現 host 判定，重置積分與 EMA 並重開 acquire
 [VIPLE-VR-LATCH] period reset: old=…ms new=…ms integWas=…                             ← 顯示週期連續 5 筆偏離 > 2% 且彼此差 ≤ 2%，確認換更新率並重置
 [VIPLE-VR-LATCH] ab -> mode=… targetPct=N                                               ← vr_latch_ab 的同場 A/B 每次切換（切換後第一個 10 s 視窗不要算）
+[VIPLE-VR-LATCH] trace arm=<a|b> dt=100ms n=N ph=… ppm=…                                ← §VR-LATCH-CENTER：只在設了 vr_latch_ab 的場次每 10 s 一行；64 格字元（A–Z a–z 0–9 +/），ph＝slack 取模 0～T（沒採計印 .），ppm＝當下送出值（−320～+320 夾住），最多 256 筆
 [VIPLE-VR-LATCH] vr_latch_ab could not be parsed (…) - ignored                          ← 格式錯：當成沒設
 [VIPLE-VR-KICK] dev: PostPresent free-run for N ms                                      ← server（dev，`vr_dev_kick_every_s`，2026-10-10）：把 driver 的節拍模式暫時改成
                                                                                            「PostPresent 立即返回」N 毫秒的那一刻。host 直通落在多一格的時序（B）時，這一下會把它
@@ -3696,6 +3704,21 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 ```
 - `kind=1`：Steam 正在更新遊戲（`Downloading`／`Preallocating`／`Verifying`／`Updating`，但 `UpdatingAppTicket` 除外）。`kind=2`：其他啟動前準備工作（`Processing` 著色器、`RunningInstallScript`、`Synchronizing` 等）。
 - 超過寬限（2 秒）即送一次 `VIPLE_VR_NOTICE_STEAM_BUSY`（10），忙的期間每 30 秒再送一次，忙完就停；等待上限沿用 20 分鐘（`k_steam_busy_max`）。
+
+**§VR-HOLD-STALE（Windows host，2026-12-21）**
+```
+[VIPLE-VR-HOLD] the Steam client was restarted since the unanswered dialog (<task>) - nothing to recover
+[VIPLE-VR-HOLD] Steam is not reacting but another game (appid=<id>) is running on the host - not restarting Steam
+[VIPLE-VR-HOLD] Steam is not reacting to the launch and an earlier dialog (<task>) was never answered - restarting the Steam client
+[VIPLE-VR-HOLD] force-closed <n> Steam process(es) before restarting
+[VIPLE-VR-HOLD] restarted Steam client (started=<0|1>)
+[VIPLE-VR-HOLD] restarted Steam client did not report ready within 45 s - resending launch URL anyway
+[VIPLE-VR-HOLD] resent <url> after restarting Steam (ok=<0|1>)
+```
+- 設記憶的時機：Windows runtime 路徑在「等對話框時被取消（停止）」或「等待 runtime 逾時（`host_action_required`）」、以及 SteamVR 路徑在「HOLD 逾時或取消（遊戲尚未接上）」時，都會記下對話框種類與當時主控台 `steam.exe` 的 PID 與行程建立時刻（查不到 Steam 行程就不留記憶）；記憶年齡上限為 12 小時，超過就當作沒有。
+- 觸發條件（Windows runtime 路徑）：同時成立「記著未過期的未回應對話框（`<task>`）」、「送出啟動網址後 20 秒內 `console_log.txt` 沒有出現這個 appid 的任何 `GameAction` 行，也沒有看到遊戲或 runtime 行程」。
+- 重啟前核對：若 Steam 沒在跑、或 PID／建立時刻與記憶不同（期間曾重啟過），清記憶、不重啟並印 `nothing to recover`；若讀到主控台使用者的 `RunningAppID` 且 `Apps\<id>\Running` 非 0（主機上有別的遊戲在跑），不重啟並照舊走 90 秒逾時。
+- 單次嘗試最多重啟 Steam 一次，優雅關閉等待 15 秒；送出關閉後若中途收到 stop，先等舊行程退出（最多 5 秒，還在就強制結束）再呼叫 `start_steam_silent()` 才跳出，避免 Steam 留在關閉狀態。觸發重啟即清除記憶並重送一次啟動網址、計時重新起算；沒有這筆記憶時絕不因 Steam 慢而重啟。重啟後若再次跳出對話框，照既有流程以 code=24 結束、不再重啟。
 
 **§VR-LINUX-LAUNCH-VR（host）**：Linux 開 Steam 遊戲先用 `steam://launch/<appid>/VR`。
 ```

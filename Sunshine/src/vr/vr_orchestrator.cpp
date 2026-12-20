@@ -92,6 +92,7 @@ static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_U
   #include "src/platform/linux/vr_gpu_probe.h"
   #include "vr_dualgpu_profiles.h"
   #include "vr_dualgpu_state.h"
+  #include "vr_hold_stale.h"  // §VR-HOLD-STALE：上一次對話框未回應後，Steam 無反應時重啟一次
 #endif
 
 using namespace std::literals;
@@ -190,6 +191,8 @@ namespace vr::orchestrator {
       }
     };
     display_paths_probe_t g_display_probe;  // 只在編排執行緒讀寫
+    // §VR-HOLD-STALE：上一次因 Steam 等使用者回應而放棄的對話框紀錄（只在編排執行緒讀寫；重啟 server 即遺忘）
+    std::optional<::vr::hold_stale::abandoned_dialog_t> g_abandoned_dialog;
 #endif
     // §VR-SHORTCUT：跟 g_mtx 分開。只會在已持有 g_mtx 時再拿這把，或完全不拿 g_mtx，避免鎖順序倒過來
     std::mutex g_session_app_mtx;
@@ -305,6 +308,18 @@ namespace vr::orchestrator {
     int64_t now_ms() {
       return std::chrono::duration_cast<std::chrono::milliseconds>(steady::now().time_since_epoch()).count();
     }
+
+#ifdef _WIN32
+    /// §VR-HOLD-STALE：記下放棄的對話框與當時的 Steam 行程識別；查不到 Steam 行程時不留無效記憶
+    void record_abandoned_dialog(const std::string &task, uint32_t appid) {
+      const auto sp = platform::steam_process_identity();
+      if (sp.pid == 0 || sp.start_id == 0) {
+        g_abandoned_dialog.reset();
+        return;
+      }
+      g_abandoned_dialog = ::vr::hold_stale::abandoned_dialog_t {task, now_ms(), appid, sp.pid, sp.start_id};
+    }
+#endif
 
     state_e cur() {
       return static_cast<state_e>(g_state.load());
@@ -496,6 +511,7 @@ namespace vr::orchestrator {
         track.reset(app);
         appid = app;
         app_seen = false;
+        last_poll = {};
         on = true;
         begun = true;
         BOOST_LOG(info) << "[VIPLE-VR-HOLD] watching Steam's console log for dialogs on the host (appid=" << appid << ")";
@@ -2539,8 +2555,10 @@ namespace vr::orchestrator {
         return failed;
       }
       // 監看 Steam console_log：遇到 AppError／Failed 就早點結束並回報正確原因，不必等滿 90 秒
+      std::filesystem::path steam_console_log;
       if (const std::string &steam_root = platform::cached_environment().steam_root; !steam_root.empty()) {
-        watch.begin(std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt", appid);
+        steam_console_log = std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt";
+        watch.begin(steam_console_log, appid);
       }
       // steam://launch/<appid>/<VR|openxr>：照 steamapps.vrmanifest 登記的啟動選項，查不到才退回 /VR
       const std::string url = wrt::steam_vr_launch_url(appid, platform::vr_manifest_app_ids(false));
@@ -2588,10 +2606,13 @@ namespace vr::orchestrator {
       std::optional<steady::time_point> steamvr_since;
       std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT：OpenComposite 放棄了（不必等滿 90 秒）
       bool encoder_fail_noted = false;
+      bool steam_restarted = false;  // §VR-HOLD-STALE：單次嘗試最多重啟 Steam 一次
+      bool stale_other_game_blocked = false;  // §VR-HOLD-STALE：單次嘗試已因主機有別的遊戲在跑而略過重啟
       while (!stop_requested()) {
         if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
           connected = true;
           game_connected = true;
+          g_abandoned_dialog.reset();
           watch.end();
           break;
         }
@@ -2606,6 +2627,8 @@ namespace vr::orchestrator {
         for (const auto &ev : watch.poll()) {
           if (ev.kind == host_action::event_t::kind_e::launch_failed) {
             steam_launch_err = ev.task;
+            seen_dialog.clear();
+            g_abandoned_dialog.reset();
             break;
           }
           if (ev.kind == host_action::event_t::kind_e::needs_user) {
@@ -2613,12 +2636,17 @@ namespace vr::orchestrator {
             BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam appears to be waiting for user response (" << ev.task << ") appid=" << appid;
           } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
             seen_dialog.clear();
+            g_abandoned_dialog.reset();
           } else if (ev.kind == host_action::event_t::kind_e::steam_busy) {
             BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - waiting";
           }
         }
         if (!steam_launch_err.empty()) {
           break;
+        }
+        if ((watch.app_seen || game_seen) && g_abandoned_dialog) {
+          // Steam 對這一次啟動已經有反應（或遊戲已起來），舊對話框已不擋路
+          g_abandoned_dialog.reset();
         }
         const auto now = steady::now();
         if (now - last_scan >= 1s) {
@@ -2634,6 +2662,7 @@ namespace vr::orchestrator {
               game_main_t0 = now;
             }
             game_seen = true;
+            g_abandoned_dialog.reset();
             gone_since.reset();
           } else if (game_seen) {
             if (!gone_since) {
@@ -2661,6 +2690,145 @@ namespace vr::orchestrator {
           const auto ms_since = [&](steady::time_point from) {
             return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
           };
+          // §VR-HOLD-STALE：記著上一次有未回應的對話框，且送出啟動後 20 秒內完全沒有反應，才重啟 Steam 用戶端並重送一次
+          if (watch.on && g_abandoned_dialog) {
+            const int64_t cur_ms = now_ms();
+            if (!::vr::hold_stale::is_memory_fresh(g_abandoned_dialog->at_ms, cur_ms)) {
+              g_abandoned_dialog.reset();
+            } else {
+              ::vr::hold_stale::restart_check_t rc;
+              rc.has_abandoned_dialog = true;
+              rc.elapsed_ms = ms_since(t0);
+              rc.memory_age_ms = cur_ms - g_abandoned_dialog->at_ms;
+              // 先以暫定值做輕量預判，滿門檻才去查行程與登錄檔
+              rc.same_steam_instance = true;
+              rc.other_game_running = false;
+              rc.steam_event_seen = watch.app_seen || !seen_dialog.empty() || (watch.det && watch.det->steam_busy());
+              rc.game_or_runtime_seen = game_seen || connected;
+              rc.already_restarted = steam_restarted || stale_other_game_blocked;
+              if (::vr::hold_stale::should_restart_steam(rc)) {
+                // 重啟前最後再掃一次遊戲行程（不呼叫 watch.flush()，避免吃掉未餵給 detector 的 log 行）
+                const auto late_procs = wvr::find_game_processes(install_dir);
+                if (!late_procs.empty()) {
+                  running_now = true;
+                  if (!game_main_t0) {
+                    game_main_t0 = now;
+                  }
+                  game_seen = true;
+                  gone_since.reset();
+                  g_abandoned_dialog.reset();
+                  BOOST_LOG(info) << "[VIPLE-VR-ORCH] game processes appeared after " << ms_since(t0) << " ms: " << wvr::describe_procs(late_procs);
+                } else {
+                  const std::string prev_task = g_abandoned_dialog->task;
+                  const auto cur_steam = platform::steam_process_identity();
+                  rc.same_steam_instance = ::vr::hold_stale::is_same_steam_instance(
+                    g_abandoned_dialog->steam_pid,
+                    g_abandoned_dialog->steam_start_id,
+                    cur_steam.pid,
+                    cur_steam.start_id
+                  );
+                  if (!rc.same_steam_instance) {
+                    g_abandoned_dialog.reset();
+                    BOOST_LOG(info) << "[VIPLE-VR-HOLD] the Steam client was restarted since the unanswered dialog (" << prev_task
+                                    << ") - nothing to recover";
+                  } else {
+                    const uint32_t running_app = platform::steam_running_app_id();
+                    rc.other_game_running = running_app != 0;
+                    if (rc.other_game_running) {
+                      stale_other_game_blocked = true;
+                      BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is not reacting but another game (appid=" << running_app
+                                      << ") is running on the host - not restarting Steam";
+                    }
+                  }
+                  if (::vr::hold_stale::should_restart_steam(rc)) {
+                    g_abandoned_dialog.reset();
+                    steam_restarted = true;
+                    bool shutdown_sent = false;
+                    BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam is not reacting to the launch and an earlier dialog (" << prev_task
+                                       << ") was never answered - restarting the Steam client";
+                    if (platform::steam_running() && platform::request_steam_shutdown()) {
+                      shutdown_sent = true;
+                      wait_for(std::chrono::milliseconds(::vr::hold_stale::k_graceful_shutdown_ms), []() {
+                        return !platform::steam_running();
+                      });
+                    }
+                    if (stop_requested()) {
+                      // 已經送出關閉後才收到 stop，仍先把 Steam 帶回來再跳出，避免留在關閉狀態。
+                      // stop 之後 wait_for 會立刻回傳，舊的 steam.exe 多半還在收尾：這時起新的，它只會把命令列交給
+                      // 正在退出的舊行程然後自己結束，Steam 最後仍是關著的。所以自己再等一下（最多 5 秒），還在就強制結束。
+                      if (shutdown_sent) {
+                        const auto dl = steady::now() + 5s;
+                        while (steady::now() < dl && (platform::steam_running() || platform::process_running("steamwebhelper.exe"))) {
+                          std::this_thread::sleep_for(100ms);
+                        }
+                        if (platform::steam_running() || platform::process_running("steamwebhelper.exe")) {
+                          platform::kill_steam_processes();
+                        }
+                        const bool restarted = platform::start_steam_silent();
+                        BOOST_LOG(info) << "[VIPLE-VR-HOLD] restarted Steam client (started=" << restarted << ")";
+                      }
+                      break;
+                    }
+                    if (platform::steam_running() || platform::process_running("steamwebhelper.exe")) {
+                      const int killed = platform::kill_steam_processes();
+                      if (killed > 0) {
+                        shutdown_sent = true;
+                      }
+                      BOOST_LOG(info) << "[VIPLE-VR-HOLD] force-closed " << killed << " Steam process(es) before restarting";
+                      wait_for(5s, []() {
+                        return !platform::steam_running() && !platform::process_running("steamwebhelper.exe");
+                      });
+                    }
+                    if (stop_requested()) {
+                      if (shutdown_sent) {
+                        const bool restarted = platform::start_steam_silent();
+                        BOOST_LOG(info) << "[VIPLE-VR-HOLD] restarted Steam client (started=" << restarted << ")";
+                      }
+                      break;
+                    }
+                    const bool started = platform::start_steam_silent();
+                    BOOST_LOG(info) << "[VIPLE-VR-HOLD] restarted Steam client (started=" << started << ")";
+                    if (started) {
+                      // 先停 2 秒避免強關後 PID 重用或殘留登錄值被誤判為就緒
+                      wait_for(2s, []() {
+                        return false;
+                      });
+                      if (stop_requested()) {
+                        break;
+                      }
+                      const bool ready = wait_for(45s, []() {
+                        return platform::steam_active_ready();
+                      });
+                      if (stop_requested()) {
+                        break;
+                      }
+                      if (!ready) {
+                        BOOST_LOG(warning) << "[VIPLE-VR-HOLD] restarted Steam client did not report ready within 45 s - resending launch URL anyway";
+                      }
+                    }
+                    if (!steam_console_log.empty()) {
+                      watch.begin(steam_console_log, appid);
+                    }
+                    const bool relaunched = platform::launch_vr_app(url);
+                    launch_sent = relaunched;
+                    BOOST_LOG(info) << "[VIPLE-VR-HOLD] resent " << url << " after restarting Steam (ok=" << relaunched << ")";
+                    if (!relaunched) {
+                      steam_launch_err = "launch " + url + " failed after restarting Steam";
+                      break;
+                    }
+                    t0 = steady::now();
+                    wait_t0 = t0;
+                    last_scan = {};
+                    seen_dialog.clear();
+                    gone_since.reset();
+                    steamvr_since.reset();
+                    game_main_t0.reset();
+                    continue;
+                  }
+                }
+              }
+            }
+          }
           const auto expiry = ::vr::compat::wait_runtime_expiry(ms_since(wait_t0), game_main_t0 ? ms_since(*game_main_t0) : -1, wait_lim);
           if (expiry != ::vr::compat::wait_expiry_e::none) {
             BOOST_LOG(warning) << "[VIPLE-VR-ORCH] wait-runtime limit reached: " << ::vr::compat::wait_expiry_name(expiry)
@@ -2673,6 +2841,7 @@ namespace vr::orchestrator {
         g_cv.wait_for(lk, 200ms);
       }
       if (shim_fail) {
+        g_abandoned_dialog.reset();
         // §VR-COMPAT：OpenComposite 自己放棄（對話框卡住遊戲）或遊戲要它沒有的核心介面：單卡也一樣，記在 runtime
         step("wait-runtime", false, "OpenComposite: " + shim_fail->reason, t0);
         finish("translation layer gave up");
@@ -2693,6 +2862,10 @@ namespace vr::orchestrator {
           const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited");
           compat.record("game_exited", why, route.record_step);
           return {};
+        }
+        if (!game_seen && !seen_dialog.empty()) {
+          // §VR-HOLD-STALE：等對話框期間被停止，舊對話框可能仍留在主機桌面
+          record_abandoned_dialog(seen_dialog, appid);
         }
         step("wait-runtime", false, "stop requested while waiting", t0);
         finish("stopped while waiting");
@@ -2716,14 +2889,17 @@ namespace vr::orchestrator {
       if (!connected) {
         // 卡在 OpenComposite 的對話框、或走了別的 runtime 的遊戲，finish 會照安裝目錄把它結束
         const wrt::wait_fail_e f = wrt::classify_wait_failure(game_seen, running_now);
-        const std::string base_why = (f == wrt::wait_fail_e::host_action_required && !seen_dialog.empty()) ?
-                                       ("Steam is waiting for the user on the host (" + seen_dialog + ")") :
-                                       std::string(wrt::wait_failure_name(f));
+        const bool dialog_abandoned = f == wrt::wait_fail_e::host_action_required && !seen_dialog.empty();
+        if (dialog_abandoned) {
+          // §VR-HOLD-STALE：記下這次放棄的對話框，下次啟動若 Steam 20 秒內無反應就重啟 Steam 一次
+          record_abandoned_dialog(seen_dialog, appid);
+        }
+        const std::string base_why = dialog_abandoned ? ("Steam is waiting for the user on the host (" + seen_dialog + ")") : std::string(wrt::wait_failure_name(f));
         step("wait-runtime", false, std::format("{} (seen={} running={})", base_why, game_seen ? 1 : 0, running_now ? 1 : 0), t0);
         finish("runtime never connected");
-        const uint16_t code = (f == wrt::wait_fail_e::host_action_required && !seen_dialog.empty()) ? VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED :
-                              f == wrt::wait_fail_e::game_exited                                   ? VIPLE_VR_STATE_CODE_GAME_CRASHED :
-                                                                                                     VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
+        const uint16_t code = dialog_abandoned                    ? VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED :
+                              f == wrt::wait_fail_e::game_exited  ? VIPLE_VR_STATE_CODE_GAME_CRASHED :
+                                                                    VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
         // §VR-COMPAT：遊戲起來了卻沒接上（或接上之前就結束）＝這一步的錯；遊戲從沒出現（Steam 等使用者或逾時）不算
         if (::vr::compat::wait_failure_attributable(game_seen, false, true)) {
           std::string why = dxvk_share.hint(base_why);  // §VR-DXVK：Tomb Raider 那種開不了共用貼圖就自己結束的，原因裡寫出來
@@ -4395,6 +4571,9 @@ namespace vr::orchestrator {
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
       uint32_t hold_last_scene = 0;
+#ifdef _WIN32
+      std::string steamvr_seen_dialog;  // §VR-HOLD-STALE：記錄尚未回應的對話框，HOLD 逾時或取消時記下
+#endif
       bool launcht_logged = !app_launch_sent;  // §VR-LAUNCHT：這一場有送 steam:// 才記啟動分段
       uint32_t launcht_checked_pid = 0;
       while (!stop_requested()) {
@@ -4518,6 +4697,8 @@ namespace vr::orchestrator {
           if (game_up) {
 #ifdef _WIN32
             steamvr_game_connected = true;
+            steamvr_seen_dialog.clear();
+            g_abandoned_dialog.reset();
 #endif
             watch.end();
             if (holding && hold_mark_ready()) {
@@ -4530,8 +4711,15 @@ namespace vr::orchestrator {
           }
           for (const auto &ev : watch.poll()) {
             if (ev.kind == host_action::event_t::kind_e::needs_user) {
+#ifdef _WIN32
+              steamvr_seen_dialog = ev.task;
+#endif
               holding = hold_enter(job, ev.task) || holding;
             } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
+#ifdef _WIN32
+              steamvr_seen_dialog.clear();
+              g_abandoned_dialog.reset();
+#endif
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
             } else if (ev.kind == host_action::event_t::kind_e::steam_busy) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - waiting";
@@ -4540,6 +4728,12 @@ namespace vr::orchestrator {
           if (holding) {
             const auto h = hold_tick();
             if (h.end != host_action::hold_end_e::none) {
+#ifdef _WIN32
+              if (!steamvr_game_connected && !steamvr_seen_dialog.empty() &&
+                  (h.end == host_action::hold_end_e::timeout || h.end == host_action::hold_end_e::cancelled)) {
+                record_abandoned_dialog(steamvr_seen_dialog, compat_appid);
+              }
+#endif
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - ending the session like a normal stop";
               g_hold_release_now.store(true);
               break;

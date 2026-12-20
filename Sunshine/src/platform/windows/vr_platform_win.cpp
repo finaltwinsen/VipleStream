@@ -1294,11 +1294,46 @@ namespace vr {
       return !console_procs(L"steam.exe").empty();
     }
 
+    namespace {
+      std::string steam_root_dir() {
+        auto root = cached_environment().steam_root;
+        if (root.empty()) {
+          root = utf_utils::to_utf8(reg_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath"));
+        }
+        if (root.empty()) {
+          root = utf_utils::to_utf8(reg_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath"));
+        }
+        return root;
+      }
+
+      struct steam_running_app_t {
+        uint32_t raw_id = 0;
+        bool running = false;
+      };
+
+      steam_running_app_t query_steam_running_app() {
+        steam_running_app_t r;
+        const auto u = console_user();
+        if (!u) {
+          return r;
+        }
+        const auto id = reg_dword(HKEY_USERS, u->sid + L"\\Software\\Valve\\Steam", L"RunningAppID");
+        if (!id || *id == 0) {
+          return r;
+        }
+        r.raw_id = *id;
+        // 2026-10-30 實測：遊戲退出後 RunningAppID 會殘留舊值（Apps\<id>\Running 已是 0）→ 兩個條件皆須符合才算執行中
+        const auto running = reg_dword(HKEY_USERS, u->sid + L"\\Software\\Valve\\Steam\\Apps\\" + std::to_wstring(*id), L"Running");
+        r.running = !running || *running != 0;
+        return r;
+      }
+    }  // namespace
+
     bool start_steam_silent() {
       if (!console_user_present()) {
         return false;
       }
-      const auto root = cached_environment().steam_root;
+      const auto root = steam_root_dir();
       if (root.empty()) {
         return false;
       }
@@ -1319,6 +1354,94 @@ namespace vr {
       }
       child.detach();
       return true;
+    }
+
+    bool request_steam_shutdown() {
+      if (!console_user_present() || !steam_running()) {
+        return false;
+      }
+      const auto root = steam_root_dir();
+      if (root.empty()) {
+        return false;
+      }
+      const fs::path dir {utf_utils::from_utf8(root)};
+      const fs::path exe = dir / L"steam.exe";
+      // §REVIEW-1215 R018：同 start_steam_silent，不以 SYSTEM 直接 stat 使用者可寫的 steam_root
+      if (!user_regular_file(exe)) {
+        return false;
+      }
+      const std::string cmd = std::format("\"{}\" -shutdown", utf_utils::to_utf8(exe.wstring()));
+      boost::filesystem::path wd {dir.wstring()};
+      std::error_code ec;
+      auto env = boost::this_process::environment();
+      auto child = platf::run_command(false, false, cmd, wd, env, nullptr, ec, nullptr);
+      if (ec) {
+        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] steam shutdown request failed (" << ec.message() << ')';
+        return false;
+      }
+      child.detach();
+      return true;
+    }
+
+    int kill_steam_processes() {
+      // 只結束主控台工作階段內的 Steam 行程，避免影響其他工作階段
+      return terminate_all(L"steam.exe") + terminate_all(L"steamwebhelper.exe");
+    }
+
+    bool steam_active_ready() {
+      const auto u = console_user();
+      if (!u) {
+        return false;
+      }
+      const auto procs = console_procs(L"steam.exe");
+      if (procs.empty()) {
+        return false;
+      }
+      const std::wstring key = u->sid + L"\\Software\\Valve\\Steam\\ActiveProcess";
+      const auto active_user = reg_dword(HKEY_USERS, key, L"ActiveUser");
+      const auto active_pid = reg_dword(HKEY_USERS, key, L"pid");
+      if (!active_user || *active_user == 0 || !active_pid || *active_pid == 0) {
+        return false;
+      }
+      for (const auto &p : procs) {
+        if (p.pid == *active_pid) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    steam_process_t steam_process_identity() {
+      const auto procs = console_procs(L"steam.exe");
+      if (procs.empty()) {
+        return {};
+      }
+      uint32_t active_pid = 0;
+      if (const auto u = console_user()) {
+        const auto pid_opt = reg_dword(HKEY_USERS, u->sid + L"\\Software\\Valve\\Steam\\ActiveProcess", L"pid");
+        if (pid_opt) {
+          active_pid = *pid_opt;
+        }
+      }
+      steam_process_t first_valid;
+      for (const auto &p : procs) {
+        const uint64_t sid = process_start_id(p.pid);
+        if (sid == 0) {
+          continue;
+        }
+        if (active_pid != 0 && p.pid == active_pid) {
+          return {p.pid, sid};
+        }
+        if (first_valid.pid == 0) {
+          first_valid = {p.pid, sid};
+        }
+      }
+      return first_valid;
+    }
+
+    uint32_t steam_running_app_id() {
+      const auto r = query_steam_running_app();
+      return r.running ? r.raw_id : 0;
     }
 
     bool launch_steamvr() {
@@ -1948,20 +2071,12 @@ namespace vr {
       c.openxr_other = env.openxr_other;
       c.steamvr_running = procs.vrserver_pid != 0;
       c.our_driver = c.steamvr_running && driver_connected && other_hmd != VRIPC_OTHER_HMD_PRESENT;
-      if (auto u = console_user()) {
-        const auto id = reg_dword(HKEY_USERS, u->sid + L"\\Software\\Valve\\Steam", L"RunningAppID");
-        if (id && *id != 0) {
-          c.running_app_id = *id;
+      const auto app = query_steam_running_app();
+      if (app.raw_id != 0) {
+        c.running_app_id = app.raw_id;
+        if (app.running) {
           const auto ids = vr_manifest_app_ids(false);
-          c.vr_app_running = ids.contains(std::to_string(*id));
-          // 2026-10-30 實測：遊戲退出後 RunningAppID 還停在 488310 好幾分鐘（steam-watchdog 看的 Apps\<id>\Running 已經是 0），
-          // idle-quit 以為遊戲還在跑、等滿 5 分鐘，使用者這段時間改開 Steam 內建串流就開不起來 → 兩個都要成立才算在跑
-          if (c.vr_app_running) {
-            const auto running = reg_dword(HKEY_USERS, u->sid + L"\\Software\\Valve\\Steam\\Apps\\" + std::to_wstring(*id), L"Running");
-            if (running && *running == 0) {
-              c.vr_app_running = false;
-            }
-          }
+          c.vr_app_running = ids.contains(std::to_string(app.raw_id));
         }
       }
       if (driver_connected && other_hmd == VRIPC_OTHER_HMD_PRESENT) {

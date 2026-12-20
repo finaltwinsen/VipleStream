@@ -145,6 +145,27 @@ namespace vr {
     /// 以使用者身分啟動 Steam（`-silent`：不開主視窗；有記住帳號就會自己登入）
     bool start_steam_silent();
 
+    /// §VR-HOLD-STALE：以主控台使用者身分執行 `steam.exe -shutdown`，優雅要求 Steam 關閉
+    bool request_steam_shutdown();
+
+    /// §VR-HOLD-STALE：強制結束主控台工作階段內的 `steam.exe` 與 `steamwebhelper.exe`，回傳結束的行程數
+    int kill_steam_processes();
+
+    /// §VR-HOLD-STALE：確認主控台工作階段內的 Steam 正在執行，且登錄的 ActiveUser≠0、pid 與執行中行程相符
+    bool steam_active_ready();
+
+    /// §VR-HOLD-STALE：主控台工作階段內執行中的 steam.exe 識別（PID 與建立時刻）
+    struct steam_process_t {
+      uint32_t pid = 0;
+      uint64_t start_id = 0;
+    };
+
+    /// §VR-HOLD-STALE：取得主控台工作階段內 steam.exe 的 PID 與建立時刻；沒在跑或查不到回 {0, 0}
+    steam_process_t steam_process_identity();
+
+    /// §VR-HOLD-STALE：讀主控台使用者的 Steam RunningAppID 與 Apps\<id>\Running，回傳目前執行中的遊戲 AppID（沒有回 0）
+    uint32_t steam_running_app_id();
+
     /// 以使用者身分開 `steam://rungameid/250820`（§D.8）
     bool launch_steamvr();
 

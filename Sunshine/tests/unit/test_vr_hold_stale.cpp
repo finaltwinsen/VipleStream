@@ -1,0 +1,151 @@
+/**
+ * @file tests/unit/test_vr_hold_stale.cpp
+ * @brief §VR-HOLD-STALE：判斷 Steam 是否被上一次未回應的對話框卡住而需要重啟。
+ */
+#include "../tests_common.h"
+
+#include <src/vr/vr_hold_stale.h>
+
+using vr::hold_stale::is_memory_fresh;
+using vr::hold_stale::is_same_steam_instance;
+using vr::hold_stale::k_graceful_shutdown_ms;
+using vr::hold_stale::k_memory_max_age_ms;
+using vr::hold_stale::k_no_reaction_ms;
+using vr::hold_stale::restart_check_t;
+using vr::hold_stale::should_restart_steam;
+
+namespace {
+  restart_check_t make_ready_check() {
+    restart_check_t in;
+    in.has_abandoned_dialog = true;
+    in.elapsed_ms = k_no_reaction_ms;
+    in.memory_age_ms = 0;
+    in.same_steam_instance = true;
+    in.other_game_running = false;
+    return in;
+  }
+}  // namespace
+
+TEST(VrHoldStale, NoMemoryNeverRestarts) {
+  restart_check_t in = make_ready_check();
+  in.has_abandoned_dialog = false;
+  in.elapsed_ms = k_no_reaction_ms;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 60000;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, SteamEventPreventsRestart) {
+  restart_check_t in = make_ready_check();
+  in.steam_event_seen = true;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 60000;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, BeforeThresholdDoesNotRestart) {
+  restart_check_t in = make_ready_check();
+  in.elapsed_ms = -1;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 0;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = k_no_reaction_ms - 1;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, SilentAtThresholdRestartsOnce) {
+  restart_check_t in = make_ready_check();
+  EXPECT_TRUE(should_restart_steam(in));
+
+  in.elapsed_ms = 25000;
+  EXPECT_TRUE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, AlreadyRestartedDoesNotRestartAgain) {
+  restart_check_t in = make_ready_check();
+  in.already_restarted = true;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 60000;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, GameOrRuntimeSeenPreventsRestart) {
+  restart_check_t in = make_ready_check();
+  in.game_or_runtime_seen = true;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 60000;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, CustomThresholdRespected) {
+  restart_check_t in = make_ready_check();
+  in.elapsed_ms = 4999;
+  EXPECT_FALSE(should_restart_steam(in, 5000));
+
+  in.elapsed_ms = 5000;
+  EXPECT_TRUE(should_restart_steam(in, 5000));
+}
+
+TEST(VrHoldStale, DifferentSteamInstancePreventsRestart) {
+  restart_check_t def;
+  def.has_abandoned_dialog = true;
+  def.elapsed_ms = k_no_reaction_ms;
+  EXPECT_FALSE(def.same_steam_instance);
+  EXPECT_FALSE(should_restart_steam(def));
+
+  restart_check_t in = make_ready_check();
+  in.same_steam_instance = false;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, SteamInstanceIdentityMatching) {
+  EXPECT_TRUE(is_same_steam_instance(1234, 987654321ULL, 1234, 987654321ULL));
+  EXPECT_FALSE(is_same_steam_instance(1234, 987654321ULL, 5678, 987654321ULL));
+  EXPECT_FALSE(is_same_steam_instance(1234, 987654321ULL, 1234, 987654322ULL));
+  EXPECT_FALSE(is_same_steam_instance(0, 987654321ULL, 0, 987654321ULL));
+  EXPECT_FALSE(is_same_steam_instance(1234, 0, 1234, 0));
+  EXPECT_FALSE(is_same_steam_instance(1234, 987654321ULL, 0, 0));
+}
+
+TEST(VrHoldStale, MemoryAgeLimitEnforced) {
+  EXPECT_EQ(k_memory_max_age_ms, 12LL * 60 * 60 * 1000);
+
+  EXPECT_TRUE(is_memory_fresh(1000, 1000));
+  EXPECT_TRUE(is_memory_fresh(1000, 1000 + k_memory_max_age_ms));
+  EXPECT_FALSE(is_memory_fresh(1000, 1000 + k_memory_max_age_ms + 1));
+  EXPECT_FALSE(is_memory_fresh(1000, 999));
+  EXPECT_FALSE(is_memory_fresh(1000, 1000, -1));
+
+  restart_check_t in = make_ready_check();
+  in.memory_age_ms = k_memory_max_age_ms;
+  EXPECT_TRUE(should_restart_steam(in));
+
+  in.memory_age_ms = k_memory_max_age_ms + 1;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.memory_age_ms = -1;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.memory_age_ms = 5000;
+  EXPECT_TRUE(should_restart_steam(in, k_no_reaction_ms, 5000));
+  EXPECT_FALSE(should_restart_steam(in, k_no_reaction_ms, 4999));
+}
+
+TEST(VrHoldStale, OtherGameRunningPreventsRestart) {
+  restart_check_t in = make_ready_check();
+  in.other_game_running = true;
+  EXPECT_FALSE(should_restart_steam(in));
+
+  in.elapsed_ms = 60000;
+  EXPECT_FALSE(should_restart_steam(in));
+}
+
+TEST(VrHoldStale, GracefulShutdownConstantIs15Seconds) {
+  EXPECT_EQ(k_graceful_shutdown_ms, 15000);
+}

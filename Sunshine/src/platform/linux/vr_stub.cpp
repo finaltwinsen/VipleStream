@@ -156,6 +156,26 @@ namespace vr::platform {
     return false;
   }
 
+  bool request_steam_shutdown() {
+    return false;
+  }
+
+  int kill_steam_processes() {
+    return 0;
+  }
+
+  bool steam_active_ready() {
+    return false;
+  }
+
+  steam_process_t steam_process_identity() {
+    return {};
+  }
+
+  uint32_t steam_running_app_id() {
+    return 0;
+  }
+
   bool launch_steamvr() {
     return false;
   }
