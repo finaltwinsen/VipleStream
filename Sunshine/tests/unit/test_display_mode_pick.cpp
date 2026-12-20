@@ -12,6 +12,8 @@
 namespace {
   using display_mode_pick::describe;
   using display_mode_pick::entry_t;
+  using display_mode_pick::fallback_e;
+  using display_mode_pick::next_fallback;
   using display_mode_pick::pick;
 
   // 虛擬顯示器常見的模式表：沒有 1280x720，更新率沒有 30 與 72。
@@ -213,6 +215,87 @@ TEST(DisplayModePick, DescribeEmptyOrNoResolution) {
   // 重複的項目（同模式不同色深）不重複列
   const std::vector<entry_t> dup {{1920, 1080, 60}, {1920, 1080, 60}, {1920, 1080, 120}};
   EXPECT_EQ(describe(dup, 1920, 1080, 120.0), "1920x1080 is listed with 60/120 Hz; requested refresh rate is listed (3 modes, 1 resolutions)");
+}
+
+// §RES-FALLBACK（LD-012）：套用模式失敗後的備選決策
+TEST(DisplayModePick, FallbackPicksOtherRefreshAtSameResolution) {
+  auto f = next_fallback(vdd_modes(), 1920, 1080, 60.0, {{1920, 1080, 60}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1920u);
+  EXPECT_EQ(f.height, 1080u);
+  EXPECT_EQ(f.hz, 120u);
+
+  f = next_fallback(vdd_modes(), 1920, 1080, 60.0, {{1920, 1080, 60}, {1920, 1080, 120}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1920u);
+  EXPECT_EQ(f.height, 1080u);
+  EXPECT_EQ(f.hz, 90u);
+
+  f = next_fallback(vdd_modes(), 1920, 1080, 120.0, {{1920, 1080, 120}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1920u);
+  EXPECT_EQ(f.height, 1080u);
+  EXPECT_EQ(f.hz, 144u);
+
+  f = next_fallback(vdd_modes(), 1280, 800, 120.0, {{1280, 800, 120}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1280u);
+  EXPECT_EQ(f.height, 800u);
+  EXPECT_EQ(f.hz, 60u);
+}
+
+TEST(DisplayModePick, FallbackMovesToNearestSameAspectResolutionWhenRatesExhausted) {
+  // 1366x768 只有 60：試過後改挑同比例 16:9 的 1600x900，而不是尺寸較近但 16:10 的 1280x800
+  const auto f = next_fallback(vdd_modes(), 1366, 768, 60.0, {{1366, 768, 60}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1600u);
+  EXPECT_EQ(f.height, 900u);
+  EXPECT_EQ(f.hz, 60u);
+
+  // 表裡模式都試完（即使未滿 3 個）→ topology_only → give_up
+  const std::vector<entry_t> two_modes {{1920, 1080, 60}, {1920, 1080, 120}};
+  EXPECT_EQ(next_fallback(two_modes, 1920, 1080, 60.0, two_modes, false).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback(two_modes, 1920, 1080, 60.0, two_modes, true).action, fallback_e::give_up);
+}
+
+TEST(DisplayModePick, FallbackStopsAfterThreeTries) {
+  const std::vector<entry_t> tried {{1920, 1080, 60}, {1920, 1080, 120}, {1920, 1080, 90}};
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 60.0, tried, false).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 60.0, tried, true).action, fallback_e::give_up);
+}
+
+TEST(DisplayModePick, FallbackWithEmptyModes) {
+  EXPECT_EQ(next_fallback({}, 1920, 1080, 60.0, {{1920, 1080, 60}}, false).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback({}, 1920, 1080, 60.0, {{1920, 1080, 60}}, true).action, fallback_e::give_up);
+  // 沒有要求解析度時（want_w 或 want_h 為 0）pick() 回 found=false，同樣走 topology_only → give_up
+  EXPECT_EQ(next_fallback(vdd_modes(), 0, 0, 60.0, {}, false).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback(vdd_modes(), 0, 0, 60.0, {}, true).action, fallback_e::give_up);
+}
+
+TEST(DisplayModePick, FallbackWithNoRefreshRequested) {
+  // tried 裡 hz=0 代表沒要求更新率，同解析度所有更新率全算試過
+  auto f = next_fallback(vdd_modes(), 1920, 1080, 0.0, {{1920, 1080, 0}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1600u);
+  EXPECT_EQ(f.height, 900u);
+  EXPECT_EQ(f.hz, 0u);
+
+  f = next_fallback(vdd_modes(), 1920, 1080, 0.0, {{1920, 1080, 0}, {1600, 900, 0}}, false);
+  EXPECT_EQ(f.action, fallback_e::try_mode);
+  EXPECT_EQ(f.width, 1366u);
+  EXPECT_EQ(f.height, 768u);
+  EXPECT_EQ(f.hz, 0u);
+
+  const std::vector<entry_t> three {{1920, 1080, 0}, {1600, 900, 0}, {1366, 768, 0}};
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 0.0, three, false).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 0.0, three, true).action, fallback_e::give_up);
+}
+
+TEST(DisplayModePick, FallbackDeadlineSkipsModesButStillAppliesTopology) {
+  // 超過 10 秒上限後不再試新模式，但拓撲還沒套過時仍回傳 topology_only
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 60.0, {{1920, 1080, 60}}, false, true).action, fallback_e::topology_only);
+  EXPECT_EQ(next_fallback(vdd_modes(), 1920, 1080, 60.0, {{1920, 1080, 60}}, true, true).action, fallback_e::give_up);
+  EXPECT_EQ(next_fallback({}, 1920, 1080, 60.0, {{1920, 1080, 60}}, false, true).action, fallback_e::topology_only);
 }
 
 TEST(DupRetry, FirstAttemptsAreShortAndTotalIsUnchanged) {

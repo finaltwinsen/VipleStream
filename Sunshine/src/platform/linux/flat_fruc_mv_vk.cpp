@@ -12,6 +12,7 @@
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
+#include "src/flat_mv_layout.h"
 #include "src/flat_mv_session_policy.h"
 #include "src/flat_mv_wire.h"
 #include "src/fruc_srv_auto_off.h"
@@ -876,10 +877,10 @@ namespace platf::flat_mv_vk {
         h.version = flat_mv_wire::k_version;
         h.cell_log2 = static_cast<uint8_t>(cell_log2);
         h.step_q3 = 8;
-        h.grid_w = static_cast<uint16_t>(gw);
-        h.grid_h = static_cast<uint16_t>(gh);
-        h.src_w = static_cast<uint16_t>(src_w);
-        h.src_h = static_cast<uint16_t>(src_h);
+        h.grid_w = static_cast<uint16_t>(layout.grid_w > 0 ? layout.grid_w : gw);
+        h.grid_h = static_cast<uint16_t>(layout.grid_h > 0 ? layout.grid_h : gh);
+        h.src_w = static_cast<uint16_t>(layout.src_w > 0 ? layout.src_w : src_w);
+        h.src_h = static_cast<uint16_t>(layout.src_h > 0 ? layout.src_h : src_h);
         bool have_field = false;
         if (!fresh) {
           h.flags = flat_mv_wire::k_flag_static;
@@ -942,7 +943,19 @@ namespace platf::flat_mv_vk {
         }
         fresh = false;
         copy_ready = false;
-        flat_mv_wire::encode(h, have_field ? qx.data() : nullptr, have_field ? qy.data() : nullptr, body);
+        const int16_t *enc_qx = nullptr;
+        const int16_t *enc_qy = nullptr;
+        if (have_field) {
+          if (layout.identity()) {
+            enc_qx = qx.data();
+            enc_qy = qy.data();
+          } else {
+            flat_mv_layout::apply(layout, qx.data(), qy.data(), gw, gh, out_qx, out_qy);
+            enc_qx = out_qx.data();
+            enc_qy = out_qy.data();
+          }
+        }
+        flat_mv_wire::encode(h, enc_qx, enc_qy, body);
         flat_mv_wire::wrap_sei(codec, body, nal);
         ++st_frames;
         ++stat_frames;
@@ -1023,6 +1036,8 @@ namespace platf::flat_mv_vk {
       int codec = 1;
       int cell_log2 = 4;
       int fps = 60;
+      int enc_w = 0, enc_h = 0;
+      flat_mv_layout::layout_t layout {};
       int src_w = 0, src_h = 0;
       int g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0;
       int cur = 0;
@@ -1094,7 +1109,7 @@ namespace platf::flat_mv_vk {
         diag_seen.push_back(std::move(key));
       }
 
-      std::vector<int16_t> qx, qy, prev_qx, prev_qy;
+      std::vector<int16_t> qx, qy, out_qx, out_qy, prev_qx, prev_qy;
       std::vector<uint8_t> body;
       int prev_gw = 0, prev_gh = 0;
 
@@ -1283,14 +1298,34 @@ namespace platf::flat_mv_vk {
         return r == VK_SUCCESS;
       }
 
+      void update_layout() {
+        const int cell = 1 << cell_log2;
+        layout = flat_mv_layout::plan(src_w, src_h, gw, gh, cell, enc_w, enc_h, 0);
+        if (!layout.identity()) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] vector layout: capture "sv << src_w << 'x' << src_h
+                          << " -> encoded "sv << enc_w << 'x' << enc_h
+                          << ", pad "sv << layout.pad_x << ',' << layout.pad_y
+                          << " cells of "sv << cell << " px, rotation "sv << layout.rotation;
+        }
+      }
+
       void sync_config(encode_device_t &dev) {
         if (configured) {
           set_fps(dev.flat_mv_fps);  // §FRUC-SRV-FPS：串流中改幀率（video.cpp 的 set_flat_mv_fps）後預算跟著換
+          if (dev.flat_mv_enc_w != enc_w || dev.flat_mv_enc_h != enc_h) {
+            enc_w = dev.flat_mv_enc_w;
+            enc_h = dev.flat_mv_enc_h;
+            if (src_w > 0 && src_h > 0) {
+              update_layout();
+            }
+          }
           return;
         }
         codec = dev.flat_mv_codec;
         cell_log2 = dev.flat_mv_cell_log2 >= 3 && dev.flat_mv_cell_log2 <= 5 ? dev.flat_mv_cell_log2 : 4;
         fps = dev.flat_mv_fps > 0 ? dev.flat_mv_fps : 60;
+        enc_w = dev.flat_mv_enc_w;
+        enc_h = dev.flat_mv_enc_h;
         content_paced = dev.flat_mv_content_paced;
         test_delay_ms = std::max(0, dev.flat_mv_test_delay_ms);
         test_delay_secs = dev.flat_mv_test_delay_secs;
@@ -1602,6 +1637,7 @@ namespace platf::flat_mv_vk {
         src_w = src_h = 0;
         have_prev = 0;
         images_undefined = false;
+        layout = {};
       }
 
       bool ensure_size(int w, int h) {
@@ -1667,6 +1703,7 @@ namespace platf::flat_mv_vk {
         src_h = want_h;
         have_prev = 0;
         images_undefined = true;
+        update_layout();
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw << 'x' << gh
                         << " (cell "sv << cell << " px, search 1/16 grid "sv << g16w << 'x' << g16h << ", path="sv << path
                         << ", readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv) << ')';
@@ -1926,10 +1963,10 @@ namespace platf::flat_mv_vk {
         h.flags = flat_mv_wire::k_flag_static | flat_mv_wire::k_flag_host_off;
         h.cell_log2 = static_cast<uint8_t>(cell_log2);
         h.step_q3 = 8;
-        h.grid_w = static_cast<uint16_t>(std::max(1, gw));
-        h.grid_h = static_cast<uint16_t>(std::max(1, gh));
-        h.src_w = static_cast<uint16_t>(std::max(1, src_w));
-        h.src_h = static_cast<uint16_t>(std::max(1, src_h));
+        h.grid_w = static_cast<uint16_t>(std::max(1, layout.grid_w > 0 ? layout.grid_w : gw));
+        h.grid_h = static_cast<uint16_t>(std::max(1, layout.grid_h > 0 ? layout.grid_h : gh));
+        h.src_w = static_cast<uint16_t>(std::max(1, layout.src_w > 0 ? layout.src_w : src_w));
+        h.src_h = static_cast<uint16_t>(std::max(1, layout.src_h > 0 ? layout.src_h : src_h));
         body.clear();
         flat_mv_wire::encode(h, nullptr, nullptr, body);
         flat_mv_wire::status_t st {};
@@ -1967,7 +2004,8 @@ namespace platf::flat_mv_vk {
         }
         BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << static_cast<int>(cpu_ms + gpu_ms)
                            << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
-                           << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                           << ", load="sv << load_pct << "%, gpuType="sv << (gpu.integrated ? "integrated" : "discrete")
+                           << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
                            << ", streak="sv << mon.retries << ", severe="sv << (mon.last_severe ? 1 : 0)
                            << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
       }

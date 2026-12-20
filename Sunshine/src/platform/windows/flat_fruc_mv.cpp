@@ -107,6 +107,31 @@ namespace platf::dxgi {
     rel(cost_staging_);
     src_w_ = src_h_ = 0;
     have_prev_ = 0;
+    layout_ = {};
+  }
+
+  void flat_mv_estimator_t::update_layout() {
+    const int cell = 1 << cell_log2_;
+    layout_ = flat_mv_layout::plan(src_w_, src_h_, gw_, gh_, cell, enc_w_, enc_h_, rotation_);
+    if (!layout_.identity()) {
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] vector layout: capture "sv << src_w_ << 'x' << src_h_
+                      << " -> encoded "sv << enc_w_ << 'x' << enc_h_
+                      << ", pad "sv << layout_.pad_x << ',' << layout_.pad_y
+                      << " cells of "sv << cell << " px, rotation "sv << layout_.rotation;
+    }
+  }
+
+  void flat_mv_estimator_t::set_output(int enc_w, int enc_h, int rotation) {
+    const int rot = (rotation >= 0 && rotation <= 3) ? rotation : 0;
+    if (enc_w == enc_w_ && enc_h == enc_h_ && rot == rotation_) {
+      return;
+    }
+    enc_w_ = enc_w;
+    enc_h_ = enc_h;
+    rotation_ = rot;
+    if (src_w_ > 0 && src_h_ > 0) {
+      update_layout();
+    }
   }
 
   bool flat_mv_estimator_t::init(ID3D11Device *device, ID3D11DeviceContext *ctx) {
@@ -212,6 +237,7 @@ namespace platf::dxgi {
     src_w_ = src_w;
     src_h_ = src_h;
     have_prev_ = 0;
+    update_layout();
     BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw_ << 'x' << gh_
                     << " (cell "sv << cell << " px, search 1/8 grid "sv << g8w_ << 'x' << g8h_ << ')';
     return true;
@@ -352,10 +378,10 @@ namespace platf::dxgi {
     h.flags = flat_mv_wire::k_flag_static | flat_mv_wire::k_flag_host_off;
     h.cell_log2 = (uint8_t) cell_log2_;
     h.step_q3 = 8;
-    h.grid_w = (uint16_t) std::max(1, gw_);
-    h.grid_h = (uint16_t) std::max(1, gh_);
-    h.src_w = (uint16_t) std::max(1, src_w_);
-    h.src_h = (uint16_t) std::max(1, src_h_);
+    h.grid_w = (uint16_t) std::max(1, layout_.grid_w > 0 ? layout_.grid_w : gw_);
+    h.grid_h = (uint16_t) std::max(1, layout_.grid_h > 0 ? layout_.grid_h : gh_);
+    h.src_w = (uint16_t) std::max(1, layout_.src_w > 0 ? layout_.src_w : src_w_);
+    h.src_h = (uint16_t) std::max(1, layout_.src_h > 0 ? layout_.src_h : src_h_);
     body_.clear();
     flat_mv_wire::encode(h, nullptr, nullptr, body_);
     flat_mv_wire::status_t st {};
@@ -562,10 +588,10 @@ namespace platf::dxgi {
     h.version = flat_mv_wire::k_version;
     h.cell_log2 = (uint8_t) cell_log2_;
     h.step_q3 = 8;
-    h.grid_w = (uint16_t) gw_;
-    h.grid_h = (uint16_t) gh_;
-    h.src_w = (uint16_t) src_w_;
-    h.src_h = (uint16_t) src_h_;
+    h.grid_w = (uint16_t) (layout_.grid_w > 0 ? layout_.grid_w : gw_);
+    h.grid_h = (uint16_t) (layout_.grid_h > 0 ? layout_.grid_h : gh_);
+    h.src_w = (uint16_t) (layout_.src_w > 0 ? layout_.src_w : src_w_);
+    h.src_h = (uint16_t) (layout_.src_h > 0 ? layout_.src_h : src_h_);
     bool have_field = false;
     double wait_ms = 0;  // Map 等 GPU 做完的時間（§FLAT-MV-OVERLAP 後 take 可能在向量還沒算完時呼叫）
     if (!fresh_) {
@@ -640,7 +666,19 @@ namespace platf::dxgi {
       }
     }
     fresh_ = false;
-    flat_mv_wire::encode(h, have_field ? qx_.data() : nullptr, have_field ? qy_.data() : nullptr, body_);
+    const int16_t *enc_qx = nullptr;
+    const int16_t *enc_qy = nullptr;
+    if (have_field) {
+      if (layout_.identity()) {
+        enc_qx = qx_.data();
+        enc_qy = qy_.data();
+      } else {
+        flat_mv_layout::apply(layout_, qx_.data(), qy_.data(), gw_, gh_, out_qx_, out_qy_);
+        enc_qx = out_qx_.data();
+        enc_qy = out_qy_.data();
+      }
+    }
+    flat_mv_wire::encode(h, enc_qx, enc_qy, body_);
     flat_mv_wire::wrap_sei(codec_, body_, nal);
 
     // GPU 時間：讀兩格之前的（不等）

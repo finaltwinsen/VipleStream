@@ -104,6 +104,21 @@ inline bool printsOwnLine(unsigned stallNumber)   // stallNumber 從 1 起算
     return stallNumber <= kDetailedStallLines;
 }
 
+// ---- 螢幕變更造成的停頓（§INPUT-STALL-DISPLAY）----
+// 停頓開始之後（含同一 tick，因為 GetTickCount 粒度約 15.6 ms）收到過螢幕變更事件。
+// 用有號相減處理 49.7 天繞回，與 inputWaiting() 相同。
+inline bool hadDisplayChange(bool haveDisplayChange, uint32_t lastDisplayChangeMs, uint32_t stallStartMs)
+{
+    return haveDisplayChange && (int32_t)(lastDisplayChangeMs - stallStartMs) >= 0;
+}
+
+// 超過 kDetailedStallLines 筆後，要不要計入 60 秒摘要：螢幕變更造成的停頓不計入 summary，
+// 避免把正常的螢幕模式重列舉混成「真的卡住」；前 kDetailedStallLines 筆與有抄堆疊的仍照印。
+inline bool countsInSummary(bool displayChange)
+{
+    return !displayChange;
+}
+
 // 最上格是不是「閒置等訊息」。是的話這份堆疊沒有資訊（主執行緒只是在等），一般 log 只印一行。
 inline bool isIdleWaitSymbol(const char* symbol)
 {

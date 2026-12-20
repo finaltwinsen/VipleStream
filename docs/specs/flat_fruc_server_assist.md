@@ -45,6 +45,7 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
   `flatFrucSrv=1`（2.0.380 起另附可選 `flatFrucSrvCodec=<0|1|2|3>`）；server 接受時回 `<VipleStreamFlatFrucSrv>1</VipleStreamFlatFrucSrv>`，
   若不提供則可附加可選欄位 `<VipleStreamFlatFrucSrvReason>`（`disabled`／`codec`／`capture`／`vr`／`platform`；舊 client 自動忽略，不改既有欄位意義）。
 - **只有協商成功的場次**，server 才在影像尾端接向量資料（內容格式見 [`Sunshine/src/flat_mv_wire.h`](/Sunshine/src/flat_mv_wire.h)／`moonlight-qt/app/streaming/video/flatmvwire.h`：16 B 標頭＋位元流）：
+  - 標頭 `src_w×src_h`（與 `grid_w×grid_h`）在 §FLAT-MV-LAYOUT 起代表**轉正並補上黑邊零向量格之後**的來源尺寸，對齊整張編碼影像（`flat_mv_layout.h`）：螢幕有旋轉時先轉正（並改用 `網格 × cell` 的完整範圍），等比置中留黑邊時在兩側各補 `round(off / cell)` 格零向量並把 `src_w/src_h` 加上 `2·pad·cell`。client 不需修改，一律把標頭 `src_w×src_h` 當成鋪滿整張編碼影像換算。
   - H.264／HEVC：包成一個 SEI NAL（HEVC suffix SEI 40、H.264 SEI 6，user_data_unregistered，固定 16 B UUID `k_uuid`）。
   - AV1（2.0.380 起）：包成一個 **`OBU_PADDING`（`obu_type=15`，header `0x7A`，`obu_has_size_field=1`，不含 extension）**，酬載為 `k_uuid` (16 B)＋header＋位元流。
     選 `OBU_PADDING` 而非 `OBU_METADATA` 的理由：AV1 Spec §5.3.1/§5.7 明定所有合規解碼器對 `OBU_PADDING` 必須依 `obu_size` 直接跳過，
@@ -379,8 +380,8 @@ Windows host 已部署 2.0.398（服務 Running，部署當下 `SUNSHINE_SERVER_
 2. **快甩／大量新內容仍可能比不補幀差**。2.0.383 的單幀信心會處理殘差高／遮擋／轉場（cut +0.24 dB、其他段不變差）。
    flick 的中間真值靠近上一張或下一張，half 分得開，但兩張接收幀的速度、殘差、高頻、加速度都分不開（FL2，§6.10：不退步的最佳門檻只到 25.745，repeat 是 26.047）。
    捲動文字是另一件事：NB1 在中位數之後換鄰格向量，文字段補幀幀 VMAF +19.51（§6.9）。
-3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
-4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）。**Linux server 2.0.395 起有 Vulkan compute**（§6.8）。沒有檔案權限時走 portal 記憶體緩衝而上傳，不走 dmabuf；portal 擷到的是整面虛擬桌面，和 client 要求的 16:9 解析度比例不同時，編碼會留黑邊，向量仍以擷取像素為準、client 再按 `src_w×src_h` 換算。
+3. **+1.9～4.7 Mbps** 向量頻寬；有黑邊或旋轉時，向量頻寬隨補格數增加（每格每張約 2 bit），上傳吃緊的網路會有感。
+4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）。**Linux server 2.0.395 起有 Vulkan compute**（§6.8）。沒有檔案權限時走 portal 記憶體緩衝而上傳，不走 dmabuf；portal 擷到的是整面虛擬桌面，和 client 要求的 16:9 解析度比例不同時，編碼會留黑邊；§FLAT-MV-LAYOUT 起主機端會先對齊轉正與在黑邊兩側補上零向量格（並更新標頭的 `grid_w/grid_h/src_w/src_h`），client 不改、直接按標頭換算（`vulkan` 編碼器直接吃 dmabuf（`vk_vram_t`、`rgb2yuv.comp`）時是拉伸，不補格；退回軟體 `sws` 上傳時照等比置中補格；補格後總格數超過已發佈 Vulkan client 格數上限時不補格，旋轉照做）。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
 7. 外推（低延遲）在遮擋邊緣／轉場會破；`srvll` 的 VMAF 46.5 明顯低於內插 51.5。
 8. 「server 端開著對沒協商的 client 零成本」是設計與 log 驗證（沒有 dispatch、沒有附加 SEI），

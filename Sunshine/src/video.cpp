@@ -3170,6 +3170,10 @@ namespace video {
       software_encode_device->flat_mv_origin_y = encode_device->flat_mv_origin_y;
       software_encode_device->flat_mv_region_w = encode_device->flat_mv_region_w;
       software_encode_device->flat_mv_region_h = encode_device->flat_mv_region_h;
+      // §FLAT-MV-LAYOUT：軟體裝置在 init() 裡一律以 sws 等比置中縮放，不沿用原裝置的值
+      // （vulkan 編碼器原本維持 0 是針對直接拉伸的 vk_vram_t，退回軟體上傳時有黑邊）
+      software_encode_device->flat_mv_enc_w = frame->width;
+      software_encode_device->flat_mv_enc_h = frame->height;
       // §FLAT-MV-HINT-SESSION：選卡只看編碼裝置自己的節點，不複製過去這條路（擷取讀回記憶體、sws 轉換）就沒有提示可用
       software_encode_device->capture_drm_rdev = encode_device->capture_drm_rdev;
       software_encode_device->encoder_drm_rdev = encode_device->encoder_drm_rdev;
@@ -4756,6 +4760,13 @@ namespace video {
       // §FLAT-FRUC-SRV：平面桌面擷取（不是 VR）且編碼為 H.264／HEVC／AV1 才算向量（AV1 包成 OBU_PADDING，H.264/HEVC 包成 SEI）
       if (config.flatFrucSrv && config.captureSource == 0 && (config.videoFormat == 0 || config.videoFormat == 1 || config.videoFormat == 2)) {
         result->flat_mv_codec = config.videoFormat;
+        // §FLAT-MV-LAYOUT：記錄編碼輸出尺寸以便在等比置中黑邊補零向量格；
+        // Linux 的 vulkan 編碼器直接吃 dmabuf（vk_vram_t、rgb2yuv.comp）時採直接拉伸無黑邊，維持 0（不補格），
+        // 退回軟體 sws 上傳時會在 make_avcodec_encode_session 改設成輸出尺寸。
+        if (encoder.name != "vulkan"sv) {
+          result->flat_mv_enc_w = config.width;
+          result->flat_mv_enc_h = config.height;
+        }
         // §FLAT-FRUC-SRV-IGPU：內顯的向量成本幾乎必定超支（分析：28.7～54.7 ms，預算 33.3 ms），
         // 開場直接把格子加粗一級（16→32、32→64 px），先降低負擔；真的還超支由 estimator 再加粗或停用。
         // 獨顯（或判定不了）走原本的 16／32 px 規則，行為不變。

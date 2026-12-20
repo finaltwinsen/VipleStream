@@ -29,6 +29,7 @@
 #include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
 #include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
+#include "dxgiadaptermatch.h"   // §DXGI-ADAPTER-FALLBACK
 
 using Microsoft::WRL::ComPtr;
 
@@ -84,6 +85,7 @@ D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
       m_DecoderSelectionPass(decoderSelectionPass),
       m_DevicesWithFL11Support(0),
       m_DevicesWithCodecSupport(0),
+      m_AdapterIndex(-1),
       m_LastColorTrc(AVCOL_TRC_UNSPECIFIED),
       m_AllowTearing(false),
       m_FrameLatencyWaitableObject(nullptr),
@@ -896,9 +898,164 @@ const char* D3D11VARenderer::getUpscalerName() const
     return m_AutoUpscale.displayText();
 }
 
+bool D3D11VARenderer::resolveAdapterForWindow(SDL_Window* window, int displayIndex, int* adapterIndex)
+{
+    std::wstring deviceNameW;
+    std::string displayName = "unknown";
+
+    if (window != nullptr) {
+        SDL_SysWMinfo wmInfo;
+        SDL_VERSION(&wmInfo.version);
+        if (SDL_GetWindowWMInfo(window, &wmInfo) &&
+                wmInfo.subsystem == SDL_SYSWM_WINDOWS &&
+                wmInfo.info.win.window != nullptr) {
+            HMONITOR monitor = MonitorFromWindow(wmInfo.info.win.window, MONITOR_DEFAULTTONEAREST);
+            if (monitor != nullptr) {
+                MONITORINFOEXW mi = {};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(monitor, &mi) && mi.szDevice[0] != L'\0') {
+                    deviceNameW = mi.szDevice;
+                    char utf8Buf[128] = {};
+                    const int len = WideCharToMultiByte(CP_UTF8, 0, mi.szDevice, -1,
+                                                        utf8Buf, static_cast<int>(sizeof(utf8Buf)),
+                                                        nullptr, nullptr);
+                    if (len > 1) {
+                        displayName = utf8Buf;
+                    }
+                }
+            }
+        }
+    }
+
+    int resolvedIndex = -1;
+    const char* via = "unknown";
+
+    int outputIndex = 0;
+    if (displayIndex >= 0 &&
+            SDL_DXGIGetOutputInfo(displayIndex, &resolvedIndex, &outputIndex)) {
+        via = "sdl";
+    }
+    else {
+        // 混合顯卡筆電上 DXGI 可能列不出外接螢幕的輸出，退回以 DisplayConfig 的 LUID 比對。
+        resolvedIndex = -1;
+        if (!deviceNameW.empty() && m_Factory != nullptr) {
+            std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+            LONG qdcResult = ERROR_INSUFFICIENT_BUFFER;
+            for (int attempt = 0; attempt < 4; attempt++) {
+                UINT32 pathCount = 0;
+                UINT32 modeCount = 0;
+                qdcResult = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
+                if (qdcResult != ERROR_SUCCESS || pathCount == 0) {
+                    paths.clear();
+                    break;
+                }
+                paths.resize(pathCount);
+                modes.resize(modeCount);
+                qdcResult = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,
+                                               &pathCount, paths.data(),
+                                               &modeCount, modes.data(),
+                                               nullptr);
+                if (qdcResult == ERROR_SUCCESS) {
+                    paths.resize(pathCount);
+                    break;
+                }
+                if (qdcResult != ERROR_INSUFFICIENT_BUFFER) {
+                    paths.clear();
+                    break;
+                }
+            }
+
+            if (qdcResult == ERROR_SUCCESS && !paths.empty()) {
+                std::vector<std::wstring> sourceNames;
+                std::vector<DxgiAdapterMatch::Luid> sourceLuids;
+                sourceNames.reserve(paths.size());
+                sourceLuids.reserve(paths.size());
+
+                for (const auto& path : paths) {
+                    DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName = {};
+                    srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                    srcName.header.size = sizeof(srcName);
+                    srcName.header.adapterId = path.sourceInfo.adapterId;
+                    srcName.header.id = path.sourceInfo.id;
+                    if (DisplayConfigGetDeviceInfo(&srcName.header) == ERROR_SUCCESS &&
+                            srcName.viewGdiDeviceName[0] != L'\0') {
+                        sourceNames.emplace_back(srcName.viewGdiDeviceName);
+                        sourceLuids.push_back({
+                            static_cast<uint32_t>(path.sourceInfo.adapterId.LowPart),
+                            static_cast<int32_t>(path.sourceInfo.adapterId.HighPart)
+                        });
+                    }
+                }
+
+                std::vector<DxgiAdapterMatch::DisplaySource> sources;
+                sources.reserve(sourceNames.size());
+                for (size_t i = 0; i < sourceNames.size(); i++) {
+                    sources.push_back({ sourceNames[i].c_str(), sourceLuids[i] });
+                }
+
+                std::vector<DxgiAdapterMatch::Luid> adapterLuids;
+                for (UINT i = 0; ; i++) {
+                    ComPtr<IDXGIAdapter1> adapter;
+                    const HRESULT enumHr = m_Factory->EnumAdapters1(i, &adapter);
+                    if (enumHr == DXGI_ERROR_NOT_FOUND) {
+                        break;
+                    }
+                    if (FAILED(enumHr) || !adapter) {
+                        // 保留索引對齊，避免後面的顯示卡編號往左位移。
+                        adapterLuids.push_back({});
+                        continue;
+                    }
+                    DXGI_ADAPTER_DESC1 desc = {};
+                    if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+                        adapterLuids.push_back({
+                            static_cast<uint32_t>(desc.AdapterLuid.LowPart),
+                            static_cast<int32_t>(desc.AdapterLuid.HighPart)
+                        });
+                    }
+                    else {
+                        adapterLuids.push_back({});
+                    }
+                }
+
+                const int matched = DxgiAdapterMatch::matchDisplayAdapter(
+                    sources.data(), sources.size(), deviceNameW.c_str(),
+                    adapterLuids.data(), adapterLuids.size());
+                if (matched >= 0) {
+                    resolvedIndex = matched;
+                    via = "displayconfig";
+                }
+            }
+        }
+    }
+
+    if (adapterIndex != nullptr) {
+        *adapterIndex = resolvedIndex;
+    }
+
+    char lineBuf[256];
+    snprintf(lineBuf, sizeof(lineBuf),
+             "[VIPLE-D3D11] display adapter: index=%d via=%s display=%s",
+             resolvedIndex, via, displayName.c_str());
+    bool shouldLog = false;
+    {
+        static std::mutex s_LastLogMutex;
+        static std::string s_LastLog;
+        std::lock_guard<std::mutex> lk(s_LastLogMutex);
+        if (s_LastLog != lineBuf) {
+            s_LastLog = lineBuf;
+            shouldLog = true;
+        }
+    }
+    if (shouldLog) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", lineBuf);
+    }
+
+    return resolvedIndex >= 0;
+}
+
 bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
 {
-    int outputIndex;
     HRESULT hr;
 
     m_DecoderParams = *params;
@@ -911,14 +1068,6 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
     if (qgetenv("D3D11VA_ENABLED") == "0") {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "D3D11VA is disabled by environment variable");
-        return false;
-    }
-
-    if (!SDL_DXGIGetOutputInfo(SDL_GetWindowDisplayIndex(params->window),
-                               &m_AdapterIndex, &outputIndex)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SDL_DXGIGetOutputInfo() failed: %s",
-                     SDL_GetError());
         return false;
     }
 
@@ -937,9 +1086,13 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
+    // DisplayConfig 備援需要透過 m_Factory 列舉 LUID，因此先建立 factory 再查詢。
+    // 即使查不到（m_AdapterIndex == -1）也不放棄 D3D11，改走下方逐張試迴圈。
+    resolveAdapterForWindow(params->window, SDL_GetWindowDisplayIndex(params->window), &m_AdapterIndex);
+
     // First try the adapter corresponding to the display where our window resides.
     // This will let us avoid a copy if the display GPU has the required decoder.
-    if (!createDeviceByAdapterIndex(m_AdapterIndex)) {
+    if (m_AdapterIndex < 0 || !createDeviceByAdapterIndex(m_AdapterIndex)) {
         // If that didn't work, we'll try all GPUs in order until we find one
         // or run out of GPUs (DXGI_ERROR_NOT_FOUND from EnumAdapters())
         bool adapterNotFound = false;
@@ -2551,24 +2704,20 @@ bool D3D11VARenderer::createOverlayVertexBuffer(Overlay::OverlayType type, int w
 bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
 {
     if (stateInfo->stateChangeFlags & WINDOW_STATE_CHANGE_DISPLAY) {
-        int adapterIndex, outputIndex;
-        if (!SDL_DXGIGetOutputInfo(stateInfo->displayIndex,
-                                   &adapterIndex, &outputIndex)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "SDL_DXGIGetOutputInfo() failed: %s",
-                         SDL_GetError());
-            return false;
-        }
-
-        // If the window moved to a different GPU, recreate the renderer
-        // to see if we can use that new GPU for decoding
-        if (adapterIndex != m_AdapterIndex) {
-            return false;
-        }
+        int adapterIndex = -1;
+        resolveAdapterForWindow(stateInfo->window ? stateInfo->window : m_DecoderParams.window,
+                                stateInfo->displayIndex, &adapterIndex);
 
         // If an adapter was added or removed, we can't trust that our
         // old indexes are still valid for comparison.
         if (!m_Factory->IsCurrent()) {
+            return false;
+        }
+
+        // If the window moved to a different GPU, recreate the renderer
+        // to see if we can use that new GPU for decoding.
+        // 這次與上次都是 -1（查不到）且 factory 仍有效時視為沒變，避免反覆重建。
+        if (adapterIndex != m_AdapterIndex) {
             return false;
         }
 

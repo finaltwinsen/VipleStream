@@ -489,6 +489,9 @@ namespace platf {
     int flat_mv_origin_y = 0;
     int flat_mv_region_w = 0;
     int flat_mv_region_h = 0;
+    /// §FLAT-MV-LAYOUT：編碼輸出的影像尺寸（0＝不知道或該編碼路徑非等比置中＝不補格）。
+    int flat_mv_enc_w = 0;
+    int flat_mv_enc_h = 0;
     /// §FLAT-MV-HINT-SESSION Linux：這個編碼裝置吃的擷取畫面、以及它自己，各在哪個 DRM 節點（st_rdev 原值；0＝不知道）。
     /// 由擷取端與編碼裝置在建立時寫入，之後不變；向量選卡與匯入失敗的 log 只看這裡，不看行程共用的值。其他平台維持 0。
     std::uint64_t capture_drm_rdev = 0;

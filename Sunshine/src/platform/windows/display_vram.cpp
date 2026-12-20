@@ -400,6 +400,10 @@ namespace platf::dxgi {
           if (!flat_mv_tried && flat_mv_shaders().done()) {  // shader 還在背景編時這幾張先不附向量，不等
             flat_mv_tried = true;
             flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs, flat_mv_content_paced, flat_mv_gpu_integrated);
+            const int flat_mv_rot = (display && display->display_rotation != DXGI_MODE_ROTATION_UNSPECIFIED) ?
+                                      (static_cast<int>(display->display_rotation) - 1) :
+                                      0;
+            flat_mv.set_output(flat_mv_enc_w, flat_mv_enc_h, flat_mv_rot);
             flat_mv.init(device.get(), device_ctx.get());
           }
           if (flat_mv.ok()) {
@@ -1023,6 +1027,9 @@ namespace platf::dxgi {
     bool flat_mv_content_paced = false;
     // §FLAT-FRUC-SRV-IGPU：內顯時由 video.cpp 設 true；成本超支先加粗格子，加不上去才停用
     bool flat_mv_gpu_integrated = false;
+    // §FLAT-MV-LAYOUT：編碼輸出尺寸（0＝不知道＝不補格）
+    int flat_mv_enc_w = 0;
+    int flat_mv_enc_h = 0;
     bool flat_mv_tried = false;
     flat_mv_estimator_t flat_mv;
     // §VR-FRUC-SRV
@@ -1063,6 +1070,8 @@ namespace platf::dxgi {
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       base.flat_mv_content_paced = flat_mv_content_paced;
       base.flat_mv_gpu_integrated = flat_mv_gpu_integrated;
+      base.flat_mv_enc_w = flat_mv_enc_w;
+      base.flat_mv_enc_h = flat_mv_enc_h;
       base.vr_mv_mode = vr_mv_mode;
       base.vr_mv_fps = vr_mv_fps;
       base.vr_mv_tile_w = vr_mv_tile_w;
@@ -1228,6 +1237,8 @@ namespace platf::dxgi {
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       base.flat_mv_content_paced = flat_mv_content_paced;
       base.flat_mv_gpu_integrated = flat_mv_gpu_integrated;
+      base.flat_mv_enc_w = flat_mv_enc_w;
+      base.flat_mv_enc_h = flat_mv_enc_h;
       base.vr_mv_mode = vr_mv_mode;
       base.vr_mv_fps = vr_mv_fps;
       base.vr_mv_tile_w = vr_mv_tile_w;

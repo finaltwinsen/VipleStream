@@ -134,6 +134,18 @@ int main()
     CHECK(!isQtModule("Q"));
     CHECK(!isQtModule(nullptr));
 
+    // 11. 螢幕變更停頓（§INPUT-STALL-DISPLAY）
+    CHECK(!hadDisplayChange(false, T + 100, T));
+    CHECK(!hadDisplayChange(true, T - 1, T));
+    CHECK(hadDisplayChange(true, T, T));
+    CHECK(hadDisplayChange(true, T + 250, T));
+    // 49.7 天繞回前後
+    CHECK(hadDisplayChange(true, 0x00000020u, 0xFFFFFFF0u));
+    CHECK(!hadDisplayChange(true, 0xFFFFFFE0u, 0x00000020u));
+    // 摘要計數：螢幕變更停頓不計入 summary
+    CHECK(countsInSummary(false));
+    CHECK(!countsInSummary(true));
+
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

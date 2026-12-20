@@ -13,6 +13,7 @@
 #include <display_device/retry_scheduler.h>
 #include <display_device/settings_manager_interface.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <mutex>
@@ -59,7 +60,16 @@ namespace display_device {
     class sunshine_audio_context_t: public AudioContextInterface {
     public:
       [[nodiscard]] bool capture() override {
-        return context_scheduler.execute([](auto &audio_context) {
+        return context_scheduler.execute([](auto &audio_context, auto &stop_token) {
+          // §RES-FALLBACK：上一次失敗的套用留下的 release 重試要先停掉，否則會把這次抓的 context 標成 released 再丟掉
+          stop_token.requestStop();
+          if (audio_context && audio_context->released) {
+            // 還沒真的放掉（sink 還沒回來）：沿用同一份，不讓共用音訊 ctx 重啟、保留開場前抓到的 host sink
+            audio_context->released = false;
+            audio_context->retry_counter = 15;
+            return true;
+          }
+
           // Explicitly releasing the context first in case it was not release yet so that it can be potentially cleaned up.
           audio_context = boost::none;
           audio_context = audio_context_t {};
@@ -776,6 +786,101 @@ namespace display_device {
     });
   }
 
+#ifdef _WIN32
+  namespace {
+    double refresh_rate_hz(const std::optional<FloatingPoint> &rate) {
+      if (!rate) {
+        return 0.0;
+      }
+      if (const auto *rational {std::get_if<Rational>(&*rate)}; rational) {
+        return rational->m_denominator ? static_cast<double>(rational->m_numerator) / rational->m_denominator : 0.0;
+      }
+      return std::get<double>(*rate);
+    }
+
+    // 呼叫端必須先把裝置清單存在區域變數再傳入，不可傳暫時物件。
+    const EnumeratedDevice *find_target_device(const EnumeratedDeviceList &devices, const std::string &device_id) {
+      for (const auto &d : devices) {
+        const bool match = device_id.empty() ? (d.m_info && d.m_info->m_primary) : d.m_device_id == device_id;
+        if (match) {
+          return &d;
+        }
+      }
+      return nullptr;
+    }
+
+    std::vector<display_mode_pick::entry_t> list_modes(const std::string &display_name) {
+      std::vector<display_mode_pick::entry_t> modes;
+      if (display_name.empty()) {
+        return modes;
+      }
+      const std::wstring wname(display_name.begin(), display_name.end());  // \\.\DISPLAYn 是 ASCII
+      DEVMODEW dm {};
+      dm.dmSize = sizeof(dm);
+      for (DWORD i = 0; EnumDisplaySettingsW(wname.c_str(), i, &dm); ++i) {
+        if (dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 && dm.dmDisplayFrequency > 1 &&
+            !(dm.dmDisplayFlags & DM_INTERLACED)) {
+          modes.push_back({static_cast<unsigned int>(dm.dmPelsWidth), static_cast<unsigned int>(dm.dmPelsHeight), static_cast<unsigned int>(dm.dmDisplayFrequency)});
+        }
+        dm = {};
+        dm.dmSize = sizeof(dm);
+      }
+      return modes;
+    }
+
+    // §H.4-SNAP（2026-10-01）：client 要求的更新率不在目標顯示器該解析度的模式表裡（例：XR runtime
+    // 實際 72／20 Hz、VDD 只有 60/90/120/144/165/244）時，Windows 設定模式會整個失敗（1610），
+    // 連解析度都不切。改成把「顯示器」更新率對到模式表裡 ≥ 要求值的最小者（沒有就取最高）；
+    // 編碼 fps 仍照 client 要求（擷取端自己節拍），只有顯示器模式被調整。
+    // 2026-12-05：要求的「解析度」不在模式表裡時也一樣整個失敗（例：1280x720@30），之後照桌面原本的模式串流。
+    // 這時改設表裡最接近的解析度（更新率再照上面的規則挑），編碼的解析度仍照 client 要求。挑法在 display_mode_pick.h。
+    SingleDisplayConfiguration snap_display_mode(const SingleDisplayConfiguration &config, const EnumeratedDeviceList &devices) {
+      if (!config.m_refresh_rate && !config.m_resolution) {
+        return config;
+      }
+      const auto *target = find_target_device(devices, config.m_device_id);
+      if (!target || target->m_display_name.empty()) {
+        return config;
+      }
+
+      SingleDisplayConfiguration adjusted {config};
+      const double requested_hz = refresh_rate_hz(adjusted.m_refresh_rate);
+      unsigned int want_w = adjusted.m_resolution ? adjusted.m_resolution->m_width : 0;
+      unsigned int want_h = adjusted.m_resolution ? adjusted.m_resolution->m_height : 0;
+      if (!adjusted.m_resolution && target->m_info) {
+        want_w = target->m_info->m_resolution.m_width;
+        want_h = target->m_info->m_resolution.m_height;
+      }
+      const auto modes = list_modes(target->m_display_name);
+      const auto picked = display_mode_pick::pick(modes, want_w, want_h, requested_hz);
+      // 沒有要求解析度（照顯示器目前的解析度）時只處理更新率，跟原本一樣。
+      const bool snap_resolution = picked.found && picked.resolution_changed && adjusted.m_resolution;
+      const bool snap_refresh = picked.found && adjusted.m_refresh_rate && picked.refresh_changed &&
+                                (!picked.resolution_changed || snap_resolution);
+      if (snap_resolution) {
+        adjusted.m_resolution = Resolution {picked.width, picked.height};
+        if (snap_refresh) {
+          adjusted.m_refresh_rate = Rational {picked.hz, 1};
+        }
+        BOOST_LOG(info) << "[VIPLE-RES] dd mode snap: " << want_w << "x" << want_h << " @ " << requested_hz
+                        << "Hz not in " << target->m_display_name << " mode list (" << modes.size() << " modes); setting display to "
+                        << picked.width << "x" << picked.height << " @ "
+                        << (snap_refresh ? static_cast<double>(picked.hz) : requested_hz)
+                        << "Hz (0Hz = refresh rate not requested; encode size and fps unchanged)";
+        return adjusted;
+      }
+      if (snap_refresh) {
+        adjusted.m_refresh_rate = Rational {picked.hz, 1};
+        BOOST_LOG(info) << "[VIPLE-RES] dd refresh snap: " << want_w << "x" << want_h << " @ " << requested_hz
+                        << "Hz not in " << target->m_display_name << " mode list; setting display to " << picked.hz
+                        << "Hz (encode fps unchanged)";
+        return adjusted;
+      }
+      return config;
+    }
+  }  // namespace
+#endif
+
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
@@ -784,8 +889,9 @@ namespace display_device {
       // 的 Windows 顯示器拓樸 API 會無限卡死 → scheduler thread 阻塞 → 整個服務
       // deadlock（實測 .226 log 停寫 35 分鐘、無法串流）。改成：偵測到指定顯示器
       // 不存在就跳過 DD 設定 + revert + 用預設顯示器繼續串流，而非 brick 服務。
+      EnumeratedDeviceList devices;
       if (!parsed_config->m_device_id.empty()) {
-        const auto devices {enumerate_devices()};
+        devices = enumerate_devices();
         bool available {false};
         for (const auto &d : devices) {
           if (d.m_device_id == parsed_config->m_device_id) {
@@ -816,76 +922,16 @@ namespace display_device {
           revert_configuration();
           return;
         }
-#ifdef _WIN32
-        // §H.4-SNAP（2026-10-01）：client 要求的更新率不在目標顯示器該解析度的模式表裡（例：XR runtime
-        // 實際 72／20 Hz、VDD 只有 60/90/120/144/165/244）時，Windows 設定模式會整個失敗（1610），
-        // 連解析度都不切。改成把「顯示器」更新率對到模式表裡 ≥ 要求值的最小者（沒有就取最高）；
-        // 編碼 fps 仍照 client 要求（擷取端自己節拍），只有顯示器模式被調整。
-        // 2026-12-05：要求的「解析度」不在模式表裡時也一樣整個失敗（例：1280x720@30），之後照桌面原本的模式串流。
-        // 這時改設表裡最接近的解析度（更新率再照上面的規則挑），編碼的解析度仍照 client 要求。挑法在 display_mode_pick.h。
-        for (const auto &d : devices) {
-          if (d.m_device_id == parsed_config->m_device_id && !d.m_display_name.empty() &&
-              (parsed_config->m_refresh_rate || parsed_config->m_resolution)) {
-            SingleDisplayConfiguration adjusted {*parsed_config};
-            const double requested_hz = !adjusted.m_refresh_rate ? 0.0 : std::visit(
-              [](auto &&val) -> double {
-                using V = std::decay_t<decltype(val)>;
-                if constexpr (std::is_same_v<V, Rational>) {
-                  return val.m_denominator ? static_cast<double>(val.m_numerator) / val.m_denominator : 0.0;
-                } else {
-                  return static_cast<double>(val);
-                }
-              },
-              *adjusted.m_refresh_rate);
-            unsigned int want_w = adjusted.m_resolution ? adjusted.m_resolution->m_width : 0;
-            unsigned int want_h = adjusted.m_resolution ? adjusted.m_resolution->m_height : 0;
-            if (!adjusted.m_resolution && d.m_info) {
-              want_w = d.m_info->m_resolution.m_width;
-              want_h = d.m_info->m_resolution.m_height;
-            }
-            const std::wstring wname(d.m_display_name.begin(), d.m_display_name.end());  // \\.\DISPLAYn 是 ASCII
-            std::vector<display_mode_pick::entry_t> modes;
-            DEVMODEW dm {};
-            dm.dmSize = sizeof(dm);
-            for (DWORD i = 0; EnumDisplaySettingsW(wname.c_str(), i, &dm); ++i) {
-              if (dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 && dm.dmDisplayFrequency > 1 &&
-                  !(dm.dmDisplayFlags & DM_INTERLACED)) {
-                modes.push_back({static_cast<unsigned int>(dm.dmPelsWidth), static_cast<unsigned int>(dm.dmPelsHeight), static_cast<unsigned int>(dm.dmDisplayFrequency)});
-              }
-              dm = {};
-              dm.dmSize = sizeof(dm);
-            }
-            const auto picked = display_mode_pick::pick(modes, want_w, want_h, requested_hz);
-            // 沒有要求解析度（照顯示器目前的解析度）時只處理更新率，跟原本一樣。
-            const bool snap_resolution = picked.found && picked.resolution_changed && adjusted.m_resolution;
-            const bool snap_refresh = picked.found && adjusted.m_refresh_rate && picked.refresh_changed &&
-                                      (!picked.resolution_changed || snap_resolution);
-            if (snap_resolution) {
-              adjusted.m_resolution = Resolution {picked.width, picked.height};
-              if (snap_refresh) {
-                adjusted.m_refresh_rate = Rational {picked.hz, 1};
-              }
-              BOOST_LOG(info) << "[VIPLE-RES] dd mode snap: " << want_w << "x" << want_h << " @ " << requested_hz
-                              << "Hz not in " << d.m_display_name << " mode list (" << modes.size() << " modes); setting display to "
-                              << picked.width << "x" << picked.height << " @ "
-                              << (snap_refresh ? static_cast<double>(picked.hz) : requested_hz)
-                              << "Hz (0Hz = refresh rate not requested; encode size and fps unchanged)";
-              configure_display(adjusted);
-              return;
-            }
-            if (snap_refresh) {
-              adjusted.m_refresh_rate = Rational {picked.hz, 1};
-              BOOST_LOG(info) << "[VIPLE-RES] dd refresh snap: " << want_w << "x" << want_h << " @ " << requested_hz
-                              << "Hz not in " << d.m_display_name << " mode list; setting display to " << picked.hz
-                              << "Hz (encode fps unchanged)";
-              configure_display(adjusted);
-              return;
-            }
-            break;
-          }
-        }
-#endif
       }
+#ifdef _WIN32
+      if (parsed_config->m_refresh_rate || parsed_config->m_resolution) {
+        if (parsed_config->m_device_id.empty()) {
+          devices = enumerate_devices();
+        }
+        configure_display(snap_display_mode(*parsed_config, devices));
+        return;
+      }
+#endif
       configure_display(*parsed_config);
       return;
     }
@@ -904,67 +950,164 @@ namespace display_device {
     /**
      * §H.4-DIAG：套用顯示模式失敗（libdisplaydevice 回 DisplayModePrepFailed）時印一行，說明要求的模式
      * 在不在該裝置的模式表裡。libdisplaydevice 自己只印 Windows 的錯誤碼（實例是 ERROR_GEN_FAILURE，也可能是 1610），看不出是
-     * 「模式不在表裡」（上面 §H.4-SNAP 沒有涵蓋到：沒有指定裝置、套用前裝置還沒啟用、列舉不到模式）
+     * 「模式不在表裡」（上面 §H.4-SNAP 沒有涵蓋到：套用前裝置還沒啟用、列舉不到模式）
      * 還是「在表裡但系統不肯設」。只讀取狀態，不改任何設定。
      * 第一次是在呼叫 configure_display 的執行緒上跑（這時 DD_DATA.mutex 與排程器的鎖都持有），重試才在
      * 排程器的執行緒：只能用傳進來的 settings_iface，不可呼叫 display_device::enumerate_devices()（會鎖死）。
      * 印出來的是實際交給 libdisplaydevice 的模式；前面有 dd mode snap／dd refresh snap 時是對齊後的值。
+     * 失敗後由 apply_mode_fallback（§RES-FALLBACK）換模式或只套拓撲。
      */
     void log_mode_apply_failure(const SettingsManagerInterface &settings_iface, const SingleDisplayConfiguration &config) {
-      double requested_hz = 0.0;
-      if (config.m_refresh_rate) {
-        if (const auto *rational {std::get_if<Rational>(&*config.m_refresh_rate)}; rational) {
-          requested_hz = rational->m_denominator ? static_cast<double>(rational->m_numerator) / rational->m_denominator : 0.0;
-        } else {
-          requested_hz = std::get<double>(*config.m_refresh_rate);
-        }
-      }
+      const double requested_hz = refresh_rate_hz(config.m_refresh_rate);
+      const auto devices {settings_iface.enumAvailableDevices()};
+      const auto *target = find_target_device(devices, config.m_device_id);
 
-      // 沒有指定裝置＝設定的是主要顯示器。
-      std::string display_name;
-      bool device_found = false;
       unsigned int want_w = config.m_resolution ? config.m_resolution->m_width : 0;
       unsigned int want_h = config.m_resolution ? config.m_resolution->m_height : 0;
-      for (const auto &d : settings_iface.enumAvailableDevices()) {
-        const bool match = config.m_device_id.empty() ? (d.m_info && d.m_info->m_primary) : d.m_device_id == config.m_device_id;
-        if (!match) {
-          continue;
-        }
-        device_found = true;
-        display_name = d.m_display_name;
-        if (!config.m_resolution && d.m_info) {
-          // 沒有要求解析度時，libdisplaydevice 沿用目前的解析度、只換更新率。
-          want_w = d.m_info->m_resolution.m_width;
-          want_h = d.m_info->m_resolution.m_height;
-        }
-        break;
+      if (target && !config.m_resolution && target->m_info) {
+        // 沒有要求解析度時，libdisplaydevice 沿用目前的解析度、只換更新率。
+        want_w = target->m_info->m_resolution.m_width;
+        want_h = target->m_info->m_resolution.m_height;
       }
 
       std::string detail;
-      if (!device_found) {
+      if (!target) {
         detail = "device not enumerated";
-      } else if (display_name.empty()) {
+      } else if (target->m_display_name.empty()) {
         // 失敗後 libdisplaydevice 會把拓撲還原；裝置原本沒啟用的話這時已經又停用，查不到模式表。
         detail = "device is not active now, mode list unavailable";
       } else {
-        const std::wstring wname(display_name.begin(), display_name.end());  // \\.\DISPLAYn 是 ASCII
-        std::vector<display_mode_pick::entry_t> modes;
-        DEVMODEW dm {};
-        dm.dmSize = sizeof(dm);
-        for (DWORD i = 0; EnumDisplaySettingsW(wname.c_str(), i, &dm); ++i) {
-          if (dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 && dm.dmDisplayFrequency > 1 &&
-              !(dm.dmDisplayFlags & DM_INTERLACED)) {
-            modes.push_back({static_cast<unsigned int>(dm.dmPelsWidth), static_cast<unsigned int>(dm.dmPelsHeight), static_cast<unsigned int>(dm.dmDisplayFrequency)});
-          }
-          dm = {};
-          dm.dmSize = sizeof(dm);
-        }
-        detail = display_name + ": " + display_mode_pick::describe(modes, want_w, want_h, requested_hz);
+        const auto modes = list_modes(target->m_display_name);
+        detail = target->m_display_name + ": " + display_mode_pick::describe(modes, want_w, want_h, requested_hz);
       }
 
       BOOST_LOG(warning) << "[VIPLE-RES] dd mode apply failed: tried " << want_w << "x" << want_h << " @ " << requested_hz
                          << "Hz (0 = not requested) on " << (config.m_device_id.empty() ? std::string {"primary display"} : config.m_device_id)
                          << "; " << detail;
+    }
+
+    struct device_modes_t {
+      unsigned int current_w = 0;
+      unsigned int current_h = 0;
+      std::vector<display_mode_pick::entry_t> modes;
+    };
+
+    // 只能用傳進來的 settings_iface，不可呼叫 display_device::enumerate_devices()（會鎖死）。
+    device_modes_t query_device_modes(const SettingsManagerInterface &settings_iface, const SingleDisplayConfiguration &config) {
+      device_modes_t out;
+      const auto devices {settings_iface.enumAvailableDevices()};
+      const auto *target = find_target_device(devices, config.m_device_id);
+      if (!target) {
+        return out;
+      }
+      if (target->m_info) {
+        out.current_w = target->m_info->m_resolution.m_width;
+        out.current_h = target->m_info->m_resolution.m_height;
+      }
+      out.modes = list_modes(target->m_display_name);
+      return out;
+    }
+
+    /**
+     * §RES-FALLBACK（LD-012）：套用顯示模式回 DisplayModePrepFailed 後，在同一次排程呼叫內
+     * 依 next_fallback() 換模式重試，或只套拓撲把顯示器打開。
+     * 查核 libdisplaydevice：topology_prep_guard 只還原到該次呼叫開始前的拓撲、setDisplayModes 失敗也會還原，
+     * 且不覆寫 persistence；因此 topology_only 成功後再試模式失敗，顯示器仍維持開啟，不需重套 topology_only。
+     */
+    SettingsManagerInterface::ApplyResult apply_mode_fallback(SettingsManagerInterface &settings_iface, const SingleDisplayConfiguration &config) {
+      using ApplyResult = SettingsManagerInterface::ApplyResult;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const double requested_hz = refresh_rate_hz(config.m_refresh_rate);
+      const unsigned int initial_hz = requested_hz > 0.0 ? static_cast<unsigned int>(std::lround(requested_hz)) : 0u;
+
+      const auto initial_query = query_device_modes(settings_iface, config);
+      unsigned int want_w = config.m_resolution ? config.m_resolution->m_width : initial_query.current_w;
+      unsigned int want_h = config.m_resolution ? config.m_resolution->m_height : initial_query.current_h;
+
+      const auto filter_for_config = [&](std::vector<display_mode_pick::entry_t> raw) {
+        if (!config.m_resolution) {
+          std::erase_if(raw, [want_w, want_h](const display_mode_pick::entry_t &m) {
+            return m.width != want_w || m.height != want_h;
+          });
+        }
+        return raw;
+      };
+
+      auto modes = filter_for_config(initial_query.modes);
+      std::vector<display_mode_pick::entry_t> tried {{want_w, want_h, initial_hz}};
+      bool topology_done = false;
+      int attempt = 0;
+
+      for (;;) {
+        const bool timed_out = std::chrono::steady_clock::now() >= deadline;
+        const auto decision = display_mode_pick::next_fallback(modes, want_w, want_h, requested_hz, tried, topology_done, timed_out);
+        if (decision.action == display_mode_pick::fallback_e::give_up) {
+          break;
+        }
+        if (timed_out && decision.action == display_mode_pick::fallback_e::topology_only &&
+            display_mode_pick::next_fallback(modes, want_w, want_h, requested_hz, tried, topology_done, false).action == display_mode_pick::fallback_e::try_mode) {
+          // 超過 10 秒不再試新模式，但拓撲還沒套過時仍照套一次（與 docs/log_tags.md 一致）
+          BOOST_LOG(info) << "[VIPLE-RES] dd mode fallback: 10 s limit reached after " << attempt
+                          << " fallback attempt(s); applying the topology only";
+        }
+
+        if (decision.action == display_mode_pick::fallback_e::try_mode) {
+          SingleDisplayConfiguration candidate {config};
+          if (candidate.m_resolution) {
+            candidate.m_resolution = Resolution {decision.width, decision.height};
+          }
+          if (candidate.m_refresh_rate) {
+            candidate.m_refresh_rate = Rational {decision.hz, 1};
+          }
+          ++attempt;
+          const auto rc = settings_iface.applySettings(candidate);
+          if (rc == ApplyResult::Ok) {
+            BOOST_LOG(info) << "[VIPLE-RES] dd mode fallback: applied " << decision.width << "x" << decision.height
+                            << " @ " << decision.hz << "Hz instead of " << want_w << "x" << want_h << " @ " << requested_hz
+                            << "Hz (attempt " << attempt << ")";
+            return ApplyResult::Ok;
+          }
+          if (rc != ApplyResult::DisplayModePrepFailed) {
+            return rc;
+          }
+          tried.push_back({decision.width, decision.height, decision.hz});
+          continue;
+        }
+
+        // 只套拓撲（與裝置準備、HDR），拿掉解析度與更新率。
+        SingleDisplayConfiguration topo_only {config};
+        topo_only.m_resolution.reset();
+        topo_only.m_refresh_rate.reset();
+        const auto rc = settings_iface.applySettings(topo_only);
+        if (rc != ApplyResult::Ok) {
+          return rc;
+        }
+        topology_done = true;
+
+        if (modes.empty()) {
+          const auto reopened = query_device_modes(settings_iface, config);
+          if (!config.m_resolution && reopened.current_w != 0 && reopened.current_h != 0) {
+            want_w = reopened.current_w;
+            want_h = reopened.current_h;
+            if (!tried.empty() && tried[0].width == 0 && tried[0].height == 0) {
+              tried[0].width = want_w;
+              tried[0].height = want_h;
+            }
+          }
+          modes = filter_for_config(reopened.modes);
+          if (!modes.empty()) {
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (topology_done) {
+        BOOST_LOG(info) << "[VIPLE-RES] dd mode fallback: keeping the display's own mode; the stream is scaled (requested "
+                        << want_w << "x" << want_h << " @ " << requested_hz << "Hz)";
+        return ApplyResult::Ok;
+      }
+      return ApplyResult::DisplayModePrepFailed;
     }
   }  // namespace
 #endif
@@ -995,10 +1138,13 @@ namespace display_device {
     DD_DATA.sm_instance->schedule([config, unavailable_logged = std::make_shared<bool>(false)](auto &settings_iface, auto &stop_token) {
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
-      const auto result {settings_iface.applySettings(config)};
+      auto result {settings_iface.applySettings(config)};
 #ifdef _WIN32
       if (result == SettingsManagerInterface::ApplyResult::DisplayModePrepFailed) {
         log_mode_apply_failure(settings_iface, config);
+        if (config.m_resolution || config.m_refresh_rate) {
+          result = apply_mode_fallback(settings_iface, config);
+        }
       }
       if (result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable && !std::exchange(*unavailable_logged, true)) {
         log_api_unavailable();  // 重試期間只記第一次

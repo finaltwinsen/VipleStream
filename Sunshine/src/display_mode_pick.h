@@ -238,4 +238,59 @@ namespace display_mode_pick {
     }
     return text + " (" + total + ")";
   }
+
+  enum class fallback_e {
+    try_mode,
+    topology_only,
+    give_up
+  };
+
+  struct fallback_t {
+    fallback_e action = fallback_e::give_up;
+    unsigned int width = 0;
+    unsigned int height = 0;
+    unsigned int hz = 0;
+  };
+
+  /**
+   * §RES-FALLBACK（LD-012）：套用顯示模式失敗後決定下一步。
+   * @param modes         目前列得到的模式表（裝置未啟用或列不到＝空）。
+   * @param want_w,want_h 原先要求的解析度。
+   * @param requested_hz  原先要求的更新率；≤ 0＝沒有要求更新率。
+   * @param tried         已經試過、失敗的模式（含第一次）；hz == 0 代表沒要求更新率，同解析度全算試過。
+   * @param topology_done    是否已經套過只套拓撲（不含解析度／更新率）。
+   * @param deadline_reached 是否已超過重試時間上限（true＝不再嘗試新模式，拓撲未套時仍回傳 topology_only）。
+   */
+  inline fallback_t next_fallback(
+    const std::vector<entry_t> &modes,
+    unsigned int want_w,
+    unsigned int want_h,
+    double requested_hz,
+    const std::vector<entry_t> &tried,
+    bool topology_done,
+    bool deadline_reached = false
+  ) {
+    if (!deadline_reached && !modes.empty() && tried.size() < 3) {
+      std::vector<entry_t> remaining;
+      remaining.reserve(modes.size());
+      for (const auto &m : modes) {
+        const bool already_tried = std::any_of(tried.begin(), tried.end(), [&m](const entry_t &t) {
+          return m.width == t.width && m.height == t.height && (t.hz == 0 || m.hz == t.hz);
+        });
+        if (!already_tried) {
+          remaining.push_back(m);
+        }
+      }
+      if (!remaining.empty()) {
+        const auto picked = pick(remaining, want_w, want_h, requested_hz);
+        if (picked.found) {
+          return {fallback_e::try_mode, picked.width, picked.height, picked.hz};
+        }
+      }
+    }
+    if (!topology_done) {
+      return {fallback_e::topology_only, 0, 0, 0};
+    }
+    return {fallback_e::give_up, 0, 0, 0};
+  }
 }  // namespace display_mode_pick

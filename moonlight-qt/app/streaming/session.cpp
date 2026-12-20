@@ -161,6 +161,30 @@ HWND                  s_StallWatchdogHwnd = nullptr;
 DWORD                 s_StallMainThreadId = 0;
 static uint32_t stallNowMs() { return GetTickCount(); }   // 與 GetLastInputInfo 同時基
 
+// §INPUT-STALL-DISPLAY：高位 bit 32 表示收過螢幕變更事件，低 32 位是 stallNowMs() 時戳。
+// 用單一 atomic 寫入避免 event watch 與 watchdog 之間讀到一半狀態；回呼內不做其他事。
+std::atomic<uint64_t> s_LastDisplayChange {0};
+
+static int SDLCALL stallDisplayEventWatch(void*, SDL_Event* event)
+{
+    if (event == nullptr) {
+        return 0;
+    }
+    // 任何非 NONE 的 SDL_DISPLAYEVENT（含 CONNECTED／DISCONNECTED／ORIENTATION／MOVED 及 sdl2-compat 轉送的模式變更）
+    // 或視窗換螢幕都算螢幕變更，讓改解析度觸發的 WM_DISPLAYCHANGE 停頓也能標記為 displayChange=1。
+    const bool isDisplay =
+        (event->type == SDL_DISPLAYEVENT && event->display.event != SDL_DISPLAYEVENT_NONE)
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        || (event->type == SDL_WINDOWEVENT &&
+            event->window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
+#endif
+        ;
+    if (isDisplay) {
+        s_LastDisplayChange.store((1ULL << 32) | static_cast<uint64_t>(stallNowMs()), std::memory_order_relaxed);
+    }
+    return 0;
+}
+
 // §INPUT-STALL 堆疊擷取（2026-09-22；2026-11-20 改寫）：儀器化第一晚抓到 26 次主迴圈停頓，每次都
 // 固定 ≈2016 ms、phase 全是 SDL_WaitEventTimeout（卡在 SDL 內部），log 前後沒有任何
 // 觸發事件。要知道是 SDL 的哪條路（hidapi 列舉／DirectInput／WGI／訊息泵）只能看堆疊。
@@ -642,6 +666,7 @@ static int inputStallWatchdogProc(void*)
     bool inProgressPrinted = false;   // 這次停頓已經印過「進行中」的行
     uint32_t lastSummaryMs = stallNowMs();
     unsigned sumStalls = 0;           // 第 kDetailedStallLines 筆以後、還沒進摘要的停頓數
+    unsigned sumDisplayChangeStalls = 0;  // §INPUT-STALL-DISPLAY：同一窗內被排除的螢幕變更停頓數
     uint32_t sumMaxMs = 0;
     int32_t sumMaxPhase = -2;
     uint32_t lateSdlSeen = s_LateWakeSdl.load();
@@ -666,12 +691,20 @@ static int inputStallWatchdogProc(void*)
         }
         if (sumStalls > 0) {
             char pn[48]; stallPhaseName(sumMaxPhase, pn, sizeof(pn));
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-INPUT-STALL] summary: %u more stall(s) in the last %u s, longest %u ms (phase=%s), #%u so far",
-                        sumStalls, (nowMs - lastSummaryMs + 500) / 1000, sumMaxMs, pn, stallCount);
+            if (sumDisplayChangeStalls > 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-INPUT-STALL] summary: %u more stall(s) in the last %u s, longest %u ms (phase=%s), #%u so far (excluded %u displayChange)",
+                            sumStalls, (nowMs - lastSummaryMs + 500) / 1000, sumMaxMs, pn, stallCount, sumDisplayChangeStalls);
+            }
+            else {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-INPUT-STALL] summary: %u more stall(s) in the last %u s, longest %u ms (phase=%s), #%u so far",
+                            sumStalls, (nowMs - lastSummaryMs + 500) / 1000, sumMaxMs, pn, stallCount);
+            }
             sumStalls = 0;
             sumMaxMs = 0;
         }
+        sumDisplayChangeStalls = 0;
         lastSummaryMs = nowMs;
     };
     while (s_StallWatchdogRun.load()) {
@@ -687,6 +720,9 @@ static int inputStallWatchdogProc(void*)
                 const int wk = s_WakeKind.load();
                 const int rel = s_WakeRelMouse.load();
                 const uint32_t totalMs = now - lastBeatChangeMs;
+                const uint64_t dcRaw = s_LastDisplayChange.load(std::memory_order_relaxed);
+                const bool displayChange = InputStallPolicy::hadDisplayChange(
+                    (dcRaw >> 32) != 0, static_cast<uint32_t>(dcRaw), lastBeatChangeMs);
                 // §LOGFIX-1215 LD-040：原本一筆停頓印兩行（判定當下一行、恢復一行），合併成恢復時的這一行；
                 // 「reported at」是判定當下已經停了多久（舊的第一行的數字）。抄過堆疊的那一筆，總長含看門狗自己
                 // 抄堆疊、載入符號的時間（那段時間它沒有在看節拍），所以另外註明。
@@ -694,21 +730,25 @@ static int inputStallWatchdogProc(void*)
                 if (InputStallPolicy::printsOwnLine(stallCount) || captures > 0) {
                     stallEmit(captures > 0 ? &rec : nullptr,
                               "main loop blocked %u ms (phase=%s, reported at %u ms) #%u phaseStalls=%d inputForUs=%d wake=%s "
-                              "waited=%u ms queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s%s",
+                              "waited=%u ms queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s%s displayChange=%d",
                               totalMs, pn, reportedAtStaleMs, stallCount, tallyFor(reportedPhase).stalls,
                               reportedInputForUs,
                               wk == 1 ? "event" : wk == 2 ? "timeout" : "none", s_WakeWaitMs.load(),
                               s_WakeQueuedInput.load(), s_WakeOldestQueuedMs.load(),
                               firstInputAfterStallMs != 0 ? now - firstInputAfterStallMs : 0u,
                               rel < 0 ? "?" : rel ? "on" : "off",
-                              captures > 0 ? " (total includes the watchdog's stack capture)" : "");
+                              captures > 0 ? " (total includes the watchdog's stack capture)" : "",
+                              displayChange ? 1 : 0);
                 }
-                else {
+                else if (InputStallPolicy::countsInSummary(displayChange)) {
                     sumStalls++;
                     if (totalMs >= sumMaxMs) {
                         sumMaxMs = totalMs;
                         sumMaxPhase = reportedPhase;
                     }
+                }
+                else {
+                    sumDisplayChangeStalls++;
                 }
                 stallAppendToFile(rec);
                 reported = false;
@@ -8886,6 +8926,8 @@ void Session::exec()
     // 結尾的收尾本來就會檢查
     SDL_Thread* stallWatchdog = nullptr;
 #ifdef Q_OS_WIN32
+    s_LastDisplayChange.store(0, std::memory_order_relaxed);
+    SDL_AddEventWatch(stallDisplayEventWatch, nullptr);
     s_StallWatchdogRun.store(true);
     stallWatchdog = SDL_CreateThread(inputStallWatchdogProc, "InputStallWD", nullptr);
 #endif
@@ -9824,6 +9866,9 @@ DispatchDeferredCleanup:
         SDL_WaitThread(stallWatchdog, nullptr);
         stallWatchdog = nullptr;
     }
+#ifdef Q_OS_WIN32
+    SDL_DelEventWatch(stallDisplayEventWatch, nullptr);
+#endif
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 

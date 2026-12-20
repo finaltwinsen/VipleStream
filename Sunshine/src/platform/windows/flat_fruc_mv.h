@@ -17,6 +17,7 @@
 
 #include <d3d11.h>
 
+#include "src/flat_mv_layout.h"
 #include "src/fruc_srv_auto_off.h"
 
 namespace platf::dxgi {
@@ -45,6 +46,9 @@ namespace platf::dxgi {
     /// 每幀預算跟著換，量測窗與暖機重來（退避級數保留）。display_vram.cpp 的 convert() 每張呼叫，沒變就不做事。
     void set_fps(int fps);
 
+    /// §FLAT-MV-LAYOUT：設定編碼輸出影像尺寸與螢幕旋轉（0／1／2／3＝順時針 0／90／180／270 度；DXGI rotation − 1，UNSPECIFIED 當 0）。
+    void set_output(int enc_w, int enc_h, int rotation);
+
     /// 編碼裝置的 device／context。shader 編譯失敗時回傳 false，之後 run()／take() 都不做事（場次照常、client 自己退回）
     bool init(ID3D11Device *device, ID3D11DeviceContext *ctx);
 
@@ -66,6 +70,7 @@ namespace platf::dxgi {
   private:
     bool ensure_size(int src_w, int src_h);
     void release_sized();
+    void update_layout();
     void log_stats();
     void monitor_after_take(double pack_ms, double wait_ms, double interval_ms);
     void emit_host_off(std::vector<uint8_t> &nal);
@@ -130,7 +135,13 @@ namespace platf::dxgi {
 
     std::vector<int16_t> qx_;
     std::vector<int16_t> qy_;
+    std::vector<int16_t> out_qx_;
+    std::vector<int16_t> out_qy_;
     std::vector<uint8_t> body_;
+    int enc_w_ = 0;
+    int enc_h_ = 0;
+    int rotation_ = 0;
+    flat_mv_layout::layout_t layout_ {};
 
     // 10 秒統計
     std::chrono::steady_clock::time_point stat_t0_ {};

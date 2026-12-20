@@ -22,7 +22,8 @@ namespace tunnel_session {
 
   // §REVIEW-1215 R023：接收迴圈每 k_recv_timeout_ms 回來看一次停止旗標；POSIX 上另一執行緒 close() 不會叫醒已阻塞的 recvfrom()。
   // 不用 SO_RCVTIMEO：asio 的同步 receive_from 在 POSIX 遇到 EAGAIN 會自己 poll 無限等，逾時不會傳回來。
-  // 改成先等到可讀再呼叫 receive_from（socket 維持阻塞模式，送出那一邊的行為不變）。
+  // 改成先等到可讀再呼叫 receive_from。2.1.76 起 _udp_sock 是非阻塞的（§TUNNEL-SEND-DEADLINE：送出最多等 k_wait_ms），
+  // 接收一律先 wait_readable，遇到 would_block 就回迴圈再等。
   static constexpr int k_recv_timeout_ms = 200;
 
   /// @return true＝可讀（或 socket 有錯誤狀態，交給 receive_from 回報）；false＝逾時，或等待本身失敗（被訊號打斷等）。

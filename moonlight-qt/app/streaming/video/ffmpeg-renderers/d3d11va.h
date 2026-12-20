@@ -74,6 +74,7 @@ private:
     // FRUC-RT-sized (stream res) and swap-chain-sized (display res)
     // rendering within a single frame.
     void setViewport(int width, int height);
+    bool resolveAdapterForWindow(SDL_Window* window, int displayIndex, int* adapterIndex);
     bool checkDecoderSupport(IDXGIAdapter* adapter);
     bool createDeviceByAdapterIndex(int adapterIndex, bool* adapterNotFound = nullptr);
     bool setupSharedDevice(IDXGIAdapter1* adapter);
