@@ -6536,6 +6536,20 @@ void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t period
     VrTrackingSender::setPhaseNs(t.trkPhaseNs);
 }
 
+// §VIPLE-VR-LAT10：收包報告的時刻由 PltGetMicroseconds 換成 steady_clock，開場設過一次（session.cpp）。Linux 上前者是
+// CLOCK_MONOTONIC_RAW、後者是 CLOCK_MONOTONIC，NTP 校正讓兩者差幾十 ppm：2026-12-20 真頭盔 11 分鐘，host 印的 to-client
+// 從 7.5 ms 假漲到 28 ms。每秒跟著 CLIENT_TIMING 重新換算；兩次讀數之間被切走的那一次不用。每次只差幾十 µs，
+// host 的 ABR 看最近 10 秒的變化，不會當成壅塞。
+static void refreshFeedbackClockOffset() {
+    const uint64_t before = LiGetMicroseconds();
+    const int64_t steadyUs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const uint64_t after = LiGetMicroseconds();
+    if (after - before <= 20) {
+        LiSetVrFeedbackClockOffsetUs(steadyUs - static_cast<int64_t>(before + (after - before) / 2));
+    }
+}
+
 // M4a R3：frame thread 每幀呼叫。10 Hz 送 LATCH、1 Hz 送 CLIENT_TIMING、10 s 印 [VIPLE-VR-MTP10]。
 // LiSendVrMessage 在沒有 VR session 時回 -1（例如 bring-up 後、/launch 前），直接忽略。
 void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
@@ -6610,6 +6624,7 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
             ct.bufLag1Total = bufLag1;
             ct.bufLag0Total = bufLag0;
         }
+        refreshFeedbackClockOffset();
         uint8_t tlv[2 + sizeof(VIPLE_VR_TLV_CLIENT_TIMING)];
         tlv[0] = VIPLE_VR_C2S_CLIENT_TIMING;
         tlv[1] = sizeof(ct);
