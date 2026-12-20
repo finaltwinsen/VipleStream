@@ -116,6 +116,7 @@ namespace viple_xr {
   struct WaitPlan {
     int64_t target = 0;  // xrWaitFrame 睡到這一刻；predictedDisplayTime＝target＋週期
     int64_t next = 0;  // 下一格
+    int64_t off_ns = -1;  // §VR-LATCH-ONTIME：target 離最近的格線多遠（0＝在格線上）；-1＝沒有格線
   };
 
   // xrWaitFrame 的節拍。next_ns＝上一次排的下一格（0＝第一次）。
@@ -131,11 +132,21 @@ namespace viple_xr {
     if (next_ns >= now_ns) {
       p.target = next_ns;
       p.next = next_ns + period_ns;
+      p.off_ns = grid ? 0 : -1;
       return p;
     }
     p.target = now_ns;
     p.next = grid ? next_ns + ((now_ns - next_ns) / period_ns + 1) * period_ns : now_ns + period_ns;
+    if (grid) {
+      p.off_ns = std::min(p.next - now_ns, now_ns - (p.next - period_ns));
+    }
     return p;
+  }
+
+  // §VR-LATCH-ONTIME：放進戳記（StampEntry::late_code）的值：0＝不知道（舊 runtime 一直寫 0），其餘＝離最近的格線幾 us ＋1。
+  // server 的 LATCH 控制器只拿格線上的影像量相位，判定在 src/vr/vr_host_phase.h
+  inline uint32_t pace_late_code(const WaitPlan &p) {
+    return p.off_ns < 0 ? 0u : static_cast<uint32_t>(std::min<int64_t>(p.off_ns / 1000, 1000000)) + 1u;
   }
 
   // xrWaitFrame 回報的 predictedDisplayTime。last_ns＝上一次回報的值（0＝沒有）。

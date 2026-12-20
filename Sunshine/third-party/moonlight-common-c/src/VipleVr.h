@@ -601,7 +601,13 @@ typedef struct _VIPLE_VR_TLV_LATCH {
     uint32_t frameId;
     int32_t  slackUs;          // 正值：幀比 latch 早到
     uint32_t displayPeriodNs;
+    // §VR-LATCH-ONTIME（2026-12-20，16 B；舊 server 只讀前 12 B，舊 client 送 12 B＝0）：slackUs 量的那張影像的 host 幀號
+    // （0x81 的 frameIndex）。frameId 各 client 意義不同（PC 版是自己的發布序號），server 只拿它判斷重複。
+    // server 用這一欄查那張影像有沒有趕上虛擬 vsync 的格線。0＝不知道
+    uint32_t hostFrame;
 } VIPLE_VR_TLV_LATCH;
+
+#define VIPLE_VR_TLV_LATCH_MIN 12  // server 收的最短長度（沒有 hostFrame 的舊 client）
 
 // M4a R3：1 Hz client 時序統計（C→S，VR channel unsequenced）。欄位只往後加；server 依 len
 // 能讀多少算多少。cumulative 欄位是 session 開始以來的累計值（同 STATS，掉一筆不漏算）；
@@ -979,7 +985,7 @@ VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TRACKING) == 232, tracking_232);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_FRAME_HEADER) == VIPLE_VR_FRAME_HEADER_SIZE, frame_header_24);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_FRAME_HEADER_GAZE) == VIPLE_VR_FRAME_HEADER_GAZE_SIZE, frame_header_gaze_32);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_LOSS) == 9, tlv_loss_9);
-VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_LATCH) == 12, tlv_latch_12);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_LATCH) == 16, tlv_latch_16);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RATE) == 4, tlv_rate_4);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RATE_APPLIED) == 8, tlv_rate_applied_8);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_HZ) == 8, tlv_hz_8);

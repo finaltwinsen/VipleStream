@@ -174,6 +174,9 @@ public:
         // 最後新影像剛好在挑選前才到、緩衝被吃光——10-29 nb1 實測後半場 lag0 100%）。current() 填；沒開緩衝時同 seq／lastDrawnUs
         uint64_t fbSeq = 0;
         uint64_t fbDrawnUs = 0;
+        // §VR-LATCH-ONTIME：這張影像的 host 幀號（0x81 的 frameIndex；0＝拿不到）與 fbSeq 那一張的。LATCH 帶給 host
+        uint32_t hostFrame = 0;
+        uint32_t fbHostFrame = 0;
         // §VR-FOVEA-LAYERS（2026-11-10）：swapchain 下方另有兩眼的中央高密度區。insetRect＝兩眼各自在 swapchain 上的
         // 範圍；insetOut＝它蓋住的那一塊在每眼影像裡的範圍（正規化 x0, y0, x1, y1，y 由上往下）。frame thread 依這些放
         // 兩個 quad layer 蓋在 projection 上。來源有兩種：分段曲線裡 1:1 的那一塊（§VR-FOVEA-INSET），或

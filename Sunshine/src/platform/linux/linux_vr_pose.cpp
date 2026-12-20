@@ -725,18 +725,18 @@ namespace platf::linux_vr {
   }
 
   namespace {
-    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id);
+    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id, uint32_t &late_code);
   }
 
-  bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
+  bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id, uint32_t &late_code) {
     if (pos == nullptr || rot == nullptr) {
       return false;
     }
     // §VR-IPC 的 memfd 先（Steam 容器裡的 runtime 寫這份），再路徑式的檔（不經 Steam 的開發腳本）
-    if (read_stamp_from(static_cast<Stamp *>(ipc_region(viple_vr_ipc::kRegionStamp)), tick, pos, rot, sample_id)) {
+    if (read_stamp_from(static_cast<Stamp *>(ipc_region(viple_vr_ipc::kRegionStamp)), tick, pos, rot, sample_id, late_code)) {
       return true;
     }
-    return read_stamp_from(g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed), tick, pos, rot, sample_id);
+    return read_stamp_from(g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed), tick, pos, rot, sample_id, late_code);
   }
 
   uint64_t latest_stamp_tick() {
@@ -762,7 +762,7 @@ namespace platf::linux_vr {
   }
 
   namespace {
-    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
+    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id, uint32_t &late_code) {
     if (stamp == nullptr) {
       return false;
     }
@@ -773,6 +773,7 @@ namespace platf::linux_vr {
       }
       const uint32_t magic = stamp->magic;
       uint32_t sid = stamp->sample_id;
+      uint32_t late = stamp->late_code;
       uint64_t got = stamp->tick;
       float p[3], r[4];
       std::memcpy(p, stamp->pos, sizeof(p));
@@ -782,6 +783,7 @@ namespace platf::linux_vr {
         const viple_xr::StampEntry &he = stamp->hist[tick % viple_xr::kStampHist];
         got = he.tick;
         sid = he.sample_id;
+        late = he.late_code;
         std::memcpy(p, he.pos, sizeof(p));
         std::memcpy(r, he.rot, sizeof(r));
       }
@@ -796,6 +798,7 @@ namespace platf::linux_vr {
       std::memcpy(pos, p, sizeof(p));
       std::memcpy(rot, r, sizeof(r));
       sample_id = sid;
+      late_code = late;
       return true;
     }
     return false;

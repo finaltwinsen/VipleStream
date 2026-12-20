@@ -882,6 +882,7 @@ namespace vr {
     latch_last_ = {};
     latch_last_.mode = mode;
     latch_coh_.reset();
+    latch_coh_clean_.reset();
     latch_host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
   }
 
@@ -905,14 +906,28 @@ namespace vr {
     latch_last_.phase = latch::kPhaseWait;
     latch_last_.gate_open = false;
     latch_coh_.reset();  // §VR-CADENCE：目標換了，相位的分佈跟著移動，lockR 重新收樣本
+    latch_coh_clean_.reset();
   }
 
   latch::result_t session_state_t::on_latch(const VIPLE_VR_TLV_LATCH &latch, int64_t now_ns) {
     std::lock_guard lk {latch_mtx_};
-    latch_last_ = latch_ctl_.on_latch(latch.slackUs, latch.displayPeriodNs, now_ns, latch.frameId);
+    // §VR-LATCH-ONTIME：這一張沒趕上格線，它的相位就不是虛擬 vsync 的相位
+    const auto host = host_frames_.classify(latch.hostFrame, now_ns);
+    const auto sample = host == host_phase::phase_e::off_grid ? latch::sample_e::suspect :
+                        host == host_phase::phase_e::on_grid  ? latch::sample_e::clean :
+                                                                latch::sample_e::unknown;
+    latch_last_ = latch_ctl_.on_latch(latch.slackUs, latch.displayPeriodNs, now_ns, latch.frameId, sample);
     // §VR-CADENCE：lockR（診斷）。在控制器之後：模數用它這一則更新過的顯示週期
     latch_coh_.on_latch(latch.slackUs, latch.frameId, latch_ctl_.modulus_us(), now_ns);
+    if (sample != latch::sample_e::suspect) {
+      latch_coh_clean_.on_latch(latch.slackUs, latch.frameId, latch_ctl_.modulus_us(), now_ns);
+    }
     return latch_last_;
+  }
+
+  void session_state_t::note_host_frame(uint32_t frame, host_phase::phase_e phase, bool repeated, int64_t now_ns) {
+    std::lock_guard lk {latch_mtx_};
+    host_frames_.note(frame, phase, repeated, now_ns);
   }
 
   latch::result_t session_state_t::hold_latch(const VIPLE_VR_TLV_LATCH &latch, int64_t now_ns) {
@@ -960,6 +975,11 @@ namespace vr {
   latch::coherence_t::window_t session_state_t::take_latch_coherence() {
     std::lock_guard lk {latch_mtx_};
     return latch_coh_.take_window();
+  }
+
+  latch::coherence_t::window_t session_state_t::take_latch_clean_coherence() {
+    std::lock_guard lk {latch_mtx_};
+    return latch_coh_clean_.take_window();
   }
 
   std::optional<session_state_t::refill_request_t> session_state_t::on_client_timing(const uint8_t *body, std::size_t len, int64_t now_ns) {

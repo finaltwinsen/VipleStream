@@ -161,6 +161,8 @@ namespace vr::latch {
     r.slips = slips_;
     r.dropped = dropped_;
     r.mode = mode_;
+    r.suspects = suspects_;
+    r.sample = sample_;
     if (mode_ == mode_e::v3) {
       // log 的欄位名沿用 v2：slackEma＝目標＋誤差（誤差＝環狀中位數到目標的最短路徑，方向鎖存之後）
       r.target_us = target_v2_us();
@@ -207,24 +209,20 @@ namespace vr::latch {
     return r;
   }
 
-  result_t controller_t::on_latch(int32_t slack_us, uint32_t display_period_ns, int64_t now_ns, uint32_t frame_id) {
+  result_t controller_t::on_latch(int32_t slack_us, uint32_t display_period_ns, int64_t now_ns, uint32_t frame_id, sample_e sample) {
     // 顯示週期只接受 5 ms～50 ms（200～20 Hz）；其他值沿用上次
     if (display_period_ns >= 5'000'000 && display_period_ns <= 50'000'000) {
       // §VR-LATCH-V2：換更新率（例如 120→90 Hz）時舊的誤差與積分都不再適用
       // （v3 也適用；have_ema_ 在 v3 表示「這個顯示週期已經收過樣本」，第一則 LATCH 不會把起點的積分清掉）
-      if (mode_ != mode_e::legacy && have_ema_ &&
+      // §VR-LATCH-ONTIME：影像一直沒趕上格線時 have_ema_ 也是 false，但這個顯示週期收過 LATCH——換更新率照樣要重來
+      if (mode_ != mode_e::legacy && (have_ema_ || suspect_since_ns_ != 0) &&
           std::abs((double) display_period_ns - (double) period_ns_) > kPeriodChange * (double) period_ns_) {
         have_ema_ = false;
         integral_ = 0;
         have_prev_slack_ = false;
+        coh_n_ = 0;
         // §VR-LATCH-V2-ACQ：換更新率＝新的開場，一次對準重新開放
-        acq_done_ = false;
-        acq_open_ns_ = 0;
-        acq_ok_since_ns_ = 0;
-        acq_last_sgn_ = 0;
-        acq_reversals_ = 0;
-        acq_n_ = 0;
-        acq_head_ = 0;
+        reopen_acquire();
         if (mode_ == mode_e::v3) {
           // 樣本是取模舊週期的相位、閘門的幀率也是舊的：全部重來；走到一半的步進不再評估（不帶出結果）
           v3_to_wait();
@@ -234,6 +232,14 @@ namespace vr::latch {
       }
       period_ns_ = display_period_ns;
     }
+    // §VR-LATCH-ONTIME：client 重送的上一筆（同一個 frameId）不改判定
+    if (sample == sample_e::suspect) {
+      return on_suspect(now_ns, frame_id);
+    }
+    if (!(have_frame_ && frame_id == last_frame_id_)) {
+      end_suspect(now_ns);
+      sample_ = sample;
+    }
     switch (mode_) {
       case mode_e::v3:
         return on_latch_v3(slack_us, now_ns, frame_id);
@@ -241,6 +247,73 @@ namespace vr::latch {
         return on_latch_v2(slack_us, now_ns, frame_id);
       default:
         return on_latch_legacy(slack_us, now_ns);
+    }
+  }
+
+  // ── §VR-LATCH-ONTIME ─────────────────────────────────────────────────
+
+  void controller_t::reopen_acquire() {
+    acq_done_ = false;
+    acq_open_ns_ = 0;
+    acq_ok_since_ns_ = 0;
+    acq_last_sgn_ = 0;
+    acq_reversals_ = 0;
+    acq_n_ = 0;
+    acq_head_ = 0;
+  }
+
+  bool controller_t::integral_trusted(double err_us, double period_us) {
+    if (sample_ != sample_e::clean) {
+      return true;  // 沒有 host 的判定：照原本的做法
+    }
+    const double a = 6.283185307179586 * err_us / period_us;
+    coh_[coh_head_] = {(float) std::cos(a), (float) std::sin(a)};
+    coh_head_ = (coh_head_ + 1) % kCohN;
+    coh_n_ = std::min(coh_n_ + 1, kCohN);
+    if (coh_n_ < kCohN) {
+      return true;
+    }
+    double x = 0;
+    double y = 0;
+    for (const auto &v : coh_) {
+      x += v[0];
+      y += v[1];
+    }
+    return std::hypot(x, y) >= kCohMin * (double) kCohN;
+  }
+
+  result_t controller_t::on_suspect(int64_t now_ns, uint32_t frame_id) {
+    sample_ = sample_e::suspect;
+    ++suspects_;
+    if (suspect_since_ns_ == 0) {
+      suspect_since_ns_ = now_ns;
+    }
+    if (now_ns - suspect_since_ns_ >= kSuspectHoldNs) {
+      refill_pending_ = false;  // 排定的補緩衝等不到可用的樣本，過期了
+      return on_hold(now_ns, frame_id);  // 輸出只留積分，積分不動
+    }
+    // 偶爾掉一拍：當作這一筆沒來。時刻照記，on_idle() 才不會當成 LATCH 停了、下一筆的積分 dt 也是正常的間隔
+    last_latch_ns_ = now_ns;
+    have_frame_ = true;
+    last_frame_id_ = frame_id;
+    have_prev_slack_ = false;
+    return hold();
+  }
+
+  void controller_t::end_suspect(int64_t now_ns) {
+    if (suspect_since_ns_ == 0) {
+      return;
+    }
+    const int64_t blind = now_ns - suspect_since_ns_;
+    suspect_since_ns_ = 0;
+    if (blind >= kSuspectHoldNs) {
+      coh_n_ = 0;
+    }
+    if (blind >= kSuspectReopenNs) {
+      reopen_acquire();
+    } else if (blind >= kSuspectHoldNs) {
+      acq_n_ = 0;  // 隔這麼久的樣本不和新的一起取中位數
+      acq_head_ = 0;
     }
   }
 
@@ -377,7 +450,7 @@ namespace vr::latch {
     const double max = (double) VR_LATCH_PPM_MAX;
     const double prop = std::clamp(kKpV2 * err, -max, max);  // 只夾比例項，見 VR_LATCH_PPM_TOTAL_MAX
     const bool saturated_same = std::abs(prop) >= max;
-    if (!saturated_same) {
+    if (integral_trusted(e, period_us) && !saturated_same) {
       integral_ = std::clamp(integral_ + kKiV2 * err * dt_s, -kIntegralMax, kIntegralMax);
     }
     const int32_t ppm = (int32_t) std::lround(prop + integral_);
@@ -567,6 +640,7 @@ namespace vr::latch {
     step_times_[steps_ % kV3StepsPerMin] = now_ns;
     ++steps_;
     // 移完之後的相位和之前的樣本無關：誤差的平滑值與樣本重來，積分不動
+    coh_n_ = 0;
     acq_n_ = 0;
     acq_head_ = 0;
     have_ema_ = false;
@@ -705,6 +779,7 @@ namespace vr::latch {
     r.step_err_us = err_us;
 
     blind_until_ns_ = now_ns + dur_us * 1000 + kV3SettleNs;
+    coh_n_ = 0;  // 步進前後的相位不一起算一致性
     last_step_end_ns_ = now_ns + dur_us * 1000;
     step_c_before_ = center_us;
     step_cmd_us_ = sgn * (double) dur_us * step_ppm / 1e6;
@@ -903,7 +978,7 @@ namespace vr::latch {
     const double max = (double) VR_LATCH_PPM_MAX;
     const double prop = std::clamp(kKpV2 * e, -max, max);
     const bool saturated_same = std::abs(prop) >= max;
-    if (!saturated_same) {
+    if (integral_trusted(wrap_half(wrap_pos(s, T) - target, T), T) && !saturated_same) {
       integral_ = std::clamp(integral_ + kKiV2 * e * dt_s, -kIntegralMax, kIntegralMax);
     }
     integ_avg_ += 0.01 * (integral_ - integ_avg_);

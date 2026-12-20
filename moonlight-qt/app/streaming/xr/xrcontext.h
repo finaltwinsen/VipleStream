@@ -1061,6 +1061,7 @@ private:
         uint64_t lastLatchedSeq = 0;
         bool haveLatch = false;
         uint32_t lastFrameId = 0;
+        uint32_t lastHostFrame = 0;  // §VR-LATCH-ONTIME：lastSlackUs 量的那張影像的 host 幀號（0＝拿不到）
         int32_t lastSlackUs = 0;
         uint64_t lastFbSeq = 0;  // §VR-BUFFER：上一次拿來算 LATCH slack 的那一張（最新發布的）
         uint64_t lastLatchSendNs = 0;
@@ -1131,13 +1132,15 @@ private:
         std::vector<uint32_t> mtp10sUs;
     } m_PcvrTiming;
     // fbSeq／fbDrawnUs（§VR-BUFFER）：LATCH slack 照這一張算（開緩衝時＝最新發布的，不是顯示的那張）；0＝同 seq／lastDrawnUs
+    // fbHostFrame（§VR-LATCH-ONTIME）：那一張的 host 幀號，0＝拿不到
     void pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta,
                            uint32_t echoSampleId, uint64_t latchNs, uint32_t periodUs,
-                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, bool feedRate = true, uint32_t hostGapCum = 0);
+                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, bool feedRate = true, uint32_t hostGapCum = 0,
+                           uint32_t fbHostFrame = 0);
     // §VR-LATCH-RELATCH：這一格改送另一張影像（參數是新的那一張）——把 pcvrTimingOnLatch 對原本那張記的帳改過來
     void pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                            const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
-                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, uint32_t hostGapCum = 0);
+                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, uint32_t hostGapCum = 0, uint32_t fbHostFrame = 0);
     void pcvrTimingTick(uint64_t nowNs, uint64_t periodNs);
     // §VR-LATCH A/B：同場切換只有一個主人——換邊只發生在 pcvrTimingTick 的 10 s 區塊。受它控制的開關這一刻開不開：
     // 沒開切換（pcvrLatchAbSec＝0）恆為開，否則看現在是哪一邊。只在 frame thread 呼叫

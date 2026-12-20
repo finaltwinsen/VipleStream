@@ -20,6 +20,9 @@
 #include <memory>
 #include <vector>
 
+// local includes
+#include "vr_host_phase.h"
+
 namespace video {
 
   struct vr_game_mv_job_t;  // src/vr/vr_game_mv_job.h
@@ -88,6 +91,10 @@ namespace video {
     // §PALVR-LATE-MV：送出時 MV 仍是 seq_pending。廣播端用幀號登記晚到補送，色幀本身已經走了。
     // 預設 false。captureSource 0／1 不設，0x81／T_MV 的位元組與沒有這個欄位時相同。
     bool mv_seq_pending = false;
+
+    // §VR-LATCH-ONTIME：這一張從不從 host 虛擬 vsync 的格線上開始（只有走自己 runtime 的場次知道；其他恆為 unknown）。
+    // 廣播端依幀號登記給 LATCH 控制器，不進 0x81
+    ::vr::host_phase::phase_e host_phase = ::vr::host_phase::phase_e::unknown;
   };
 
 }  // namespace video

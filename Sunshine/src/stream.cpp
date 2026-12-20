@@ -3656,10 +3656,10 @@ namespace stream {
         VIPLE_VR_TLV_LOSS loss;
         std::memcpy(&loss, body, sizeof(loss));
         vr_handle_loss(session, vr_state, loss);
-      } else if (type == VIPLE_VR_C2S_LATCH && len >= sizeof(VIPLE_VR_TLV_LATCH)) {
+      } else if (type == VIPLE_VR_C2S_LATCH && len >= VIPLE_VR_TLV_LATCH_MIN) {
         vr_state.count_c2s(type);
-        VIPLE_VR_TLV_LATCH latch;
-        std::memcpy(&latch, body, sizeof(latch));
+        VIPLE_VR_TLV_LATCH latch {};  // 舊 client 沒有 hostFrame：留 0
+        std::memcpy(&latch, body, std::min<std::size_t>(len, sizeof(latch)));
         vr_handle_latch(session, vr_state, latch);
       } else if (type == VIPLE_VR_C2S_FRAME_FEEDBACK) {
         vr_state.count_c2s(type);
@@ -4519,7 +4519,11 @@ namespace stream {
                         << " mode=" << ::vr::latch::mode_name(ls.mode) << v3_tail
                         << " overloadHeld=" << cur.latch_held - prev.latch_held
                         << " lockR=" << lock_r(coh.r_last) << " lockRmin=" << lock_r(coh.r_min) << " lockRmax=" << lock_r(coh.r_max)
-                        << " lockN=" << coh.samples;
+                        << " lockN=" << coh.samples
+                        // §VR-LATCH-ONTIME：lateSkips＝累計沒有採用的 LATCH（影像沒趕上格線）、lockC＝只看採用的樣本的 lockR、
+                        // host＝最近一則的判定（unknown＝沒有資料，照原本的做法）
+                        << " lateSkips=" << ls.suspects << " lockC=" << lock_r(vr_state.take_latch_clean_coherence().r_last)
+                        << " host=" << ::vr::latch::sample_name(ls.sample);
         // §VR-LATCH-V3：連續追蹤夠久的積分＝兩台機器的時鐘差，記在行程內給下一個 session 當起點
         if (const auto learned = vr_state.latch_learned(vr_steady_ns())) {
           ::vr::latch::remember(ctl.latchHostPeriodNs, *learned);
@@ -6711,10 +6715,10 @@ namespace stream {
           } else if (session->vrLinks) {
             BOOST_LOG(warning) << "[VIPLE-VR-LINK] malformed LINK_HELLO ignored (len=" << (int) len << ")";
           }
-        } else if (type == VIPLE_VR_C2S_LATCH && len >= sizeof(VIPLE_VR_TLV_LATCH)) {
+        } else if (type == VIPLE_VR_C2S_LATCH && len >= VIPLE_VR_TLV_LATCH_MIN) {
           vr_state->count_c2s(type);
-          VIPLE_VR_TLV_LATCH latch;
-          std::memcpy(&latch, body, sizeof(latch));
+          VIPLE_VR_TLV_LATCH latch {};  // 舊 client 沒有 hostFrame：留 0
+          std::memcpy(&latch, body, std::min<std::size_t>(len, sizeof(latch)));
           vr_handle_latch(session, *vr_state, latch);
         } else if (type == VIPLE_VR_C2S_FRAME_FEEDBACK) {
           vr_state->count_c2s(type);
@@ -8171,6 +8175,11 @@ namespace stream {
 
         frame_latency = duration_to_latency(std::chrono::steady_clock::now() - *packet->frame_timestamp);
         frame_processing_latency_logger.collect_and_log(frame_latency / 10.);
+      }
+
+      if (session->vr) {
+        // §VR-LATCH-ONTIME：這一張從不從格線上開始，等 client 的 LATCH 帶著幀號回來查（沒有資料的場次恆為 unknown）
+        session->vr->note_host_frame((uint32_t) packet->frame_index(), packet->vr_meta.host_phase, (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) != 0, vr_steady_ns());
       }
 
       video_short_frame_header_t frame_header = {};

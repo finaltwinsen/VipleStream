@@ -1075,7 +1075,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
     過載時照樣拿姿態落後去調追蹤的提前量。量的是每張影像「送出擷取複製 → GPU 做完」，兩眼取較慢的一眼；門檻是**比這一場最近約 2 秒的平均**晚了超過 `marginMs`
     （不是上面的固定 5 ms：這條路徑的常態就是 5 ms 上下，穩定的延遲不算過載）。
     - `[VIPLE-VR-CAP] runtime health: late=<on|off> fps=<n> marginMs=<2–6> over the recent average overloadMode=<late|cadence>`：每次進擷取迴圈一行。`late=off`（`vr_capture_late = disabled`）＝只記數，旗標恆為 0。這條路徑沒有 Present 節拍，`cadence` 時也照晚到的旗標。
-    - `[VIPLE-VR-CAP] runtime 10s: path=<single|pair|sbs|mono|hold|pattern> images=<n> late=<n> lost=<n> noTime=<n> waitMs avg/max=<a>/<b> baseMs=<ms> slowerEye L/R=<n>/<n> latePermille=<‰> overload=<0|1> latchHold=<0|1> predictHold=<0|1>`：每 10 秒一行（有影像才印）。`lost`＝等不到另一隻眼而退回的；`noTime`＝擷取端沒給時間、當成準時的（佔多數＝這一場等於沒有在判）；`slowerEye`＝哪一張卡拖慢的張數。**一般場次 `overload` 應該幾乎都是 0**，整場是 1 就是門檻不對。
+    - `[VIPLE-VR-CAP] runtime 10s: path=<single|pair|sbs|mono|hold|pattern> images=<n> late=<n> lost=<n> noTime=<n> waitMs avg/max=<a>/<b> baseMs=<ms> slowerEye L/R=<n>/<n> latePermille=<‰> overload=<0|1> latchHold=<0|1> predictHold=<0|1> offGrid=<n>/<n>`：每 10 秒一行（有影像才印）。`offGrid`＝沒趕上虛擬 vsync 格線的影像／有資料的影像（§VR-LATCH-ONTIME）。`lost`＝等不到另一隻眼而退回的；`noTime`＝擷取端沒給時間、當成準時的（佔多數＝這一場等於沒有在判）；`slowerEye`＝哪一張卡拖慢的張數。**一般場次 `overload` 應該幾乎都是 0**，整場是 1 就是門檻不對。
     - `[VIPLE-VR-CAP] overload <on|off> path=runtime/<…> latePermille=<‰> fps=<n> abandonOvl=<0|1> baseMs=<ms> waitMaxMs=<ms> why=<late-frames|recovered|no-frame-source|new-generation|capture-exit>`：旗標變化各一行。設著的期間 §VR-PREDICT 的 `[VIPLE-VR-PREDICT] runtime 10s` 行尾是 `hold=1`、提前量不動。
   - `[VIPLE-VR-CAP] gpu-priority=high|realtime (was realtime|high)[ vr_gpu_priority=realtime]`：擷取期間行程的 GPU 優先權。
     預設改成 HIGH（原本的顧慮是 REALTIME 會搶遊戲）；`vr_gpu_priority = realtime` 時不降，行尾會多那一段
@@ -2250,6 +2250,15 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                        解析度倍率 400% 0.08～0.30。v3 有定時步進的視窗 lockRmin 會偏低（相位是被刻意移動的）；vr_latch_ab 切換之後重新收樣本。
 ```
 
+- **沒趕上格線的影像不採計（§VR-LATCH-ONTIME，2026-12-20）**：只有走自己 runtime 的場次（Linux 主機、Windows 雙顯卡）有資料；SteamVR 的場次、舊 runtime 照原本的做法。
+  runtime 在 `xrWaitFrame` 算這一幀的放行時刻離虛擬 vsync 的格線多遠，隨算圖姿態的戳記交給 server；超過 0.5 ms 的影像（以及緊接在後面的第一張、
+  重送的舊畫面）相位是任意的，量到它的 LATCH 不進比例項、積分與一次對準。連續 0.5 秒沒有可用的樣本就只輸出積分（積分不動），滿 10 秒則恢復後
+  重新開放一次對準。有資料的場次，最近 20 筆樣本的一致性低於 0.7 時積分也不動。client 的 LATCH 沒有帶 host 幀號（舊版）時，
+  看最近 150 ms 送出的影像，至少一半沒趕上才不採計。
+  - `[VIPLE-VR-LATCH] 10s: … lockN=<n> lateSkips=<累計> lockC=<0.00～1.00|n/a> host=<unknown|ontime|late>`：`lateSkips`＝這一場累計沒有採計的 LATCH；
+    `lockC`＝只看採計的樣本的 `lockR`（**遊戲會掉拍時看這個**，`lockR` 含掉拍的樣本，本來就低）；`host`＝最近一則的判定。
+    `lateSkips` 一直增加、`lockC=n/a`＝遊戲每一格都趕不上，這時沒有相位可鎖，`ppm` 應該等於 `integ` 而且兩個都不動。
+  - `[VIPLE-VR-CAP] runtime 10s: … offGrid=<沒趕上格線的影像>/<有資料的影像>`：`0/0`＝runtime 沒有交資料（舊版 runtime、或節拍不是跟著 server）。
 - **過載時不採計（§VR-FENCE-LATE）**：host 擷取端的過載旗標設著時（fence 等待超過第一段等待、影像晚到；不一定是 GPU 壓滿），LATCH 量到的 slack 與 CLIENT_TIMING
   回報的姿態落後反映的是 GPU 排隊，不是節拍或預測時間。2026-10-09 的事故裡（舊規則的拆線循環，頭盔每秒只收到約 10 張黑幀）v2 的 ppm 頂到 +200、積分累積到 +118。
   旗標設著的期間：LATCH 樣本不進控制器（`overloadHeld`），輸出只留積分（學到的時鐘差）——旗標要看滿一段時間才設，設起來之前漏進去的

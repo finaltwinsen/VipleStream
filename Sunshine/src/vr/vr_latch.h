@@ -21,7 +21,7 @@
  * §VR-LATCH-V3（2026-10-08，Frame 三場配戴）：v2 把每一筆樣本各自折返再做 EMA，樣本落在 latch 邊緣兩側時平均值
  * 沒有意義；開場遊戲開始出幀時 host 管線多 4～5 ms，±200 ppm 每秒只能移 0.15～0.25 ms，相位繞過邊緣一整圈才收斂；
  * 黑幀（每 100 ms 一張）與 host 沒在出幀時的樣本也照樣進控制器；LATCH 一停，學到的時鐘差（積分）每秒減半。
- * v3（`vr_latch_mode = v3`；v2 與 legacy 的路徑不變、LATCH 仍是 12 B）：
+ * v3（`vr_latch_mode = v3`；v2 與 legacy 的路徑不變、LATCH 當時仍是 12 B）：
  *   - 相位＝最近幾筆 slack 取模後的環狀中位數；誤差＝到目標的最短路徑（±T/2），靠近反相點時鎖住方向不來回翻。
  *   - 節拍閘門：最近 5 個 LATCH 間隔裡 frameId 前進的張數不到協商幀率的七成、或有一個間隔超過 300 ms，就不取樣本、
  *     輸出只留積分項。影像停住、client 只重送同一個 frameId 時也一樣（那幾則照樣記成「前進 0 張」的間隔，閘門一關
@@ -139,6 +139,17 @@ namespace vr::latch {
     double seed_integral_ppm = 0;
   };
 
+  /// §VR-LATCH-ONTIME（2026-12-20）：這一則 LATCH 量的那張影像，相位能不能代表 host 的虛擬 vsync（判定在 vr_host_phase.h）
+  enum class sample_e : uint8_t {
+    unknown,  ///< 沒有資料（SteamVR 的場次、舊 runtime）：照原本的做法
+    clean,  ///< 影像從格線上開始
+    suspect,  ///< 遊戲沒趕上格線：相位是任意的，不進比例項、積分與一次對準
+  };
+
+  inline const char *sample_name(sample_e s) {
+    return s == sample_e::clean ? "ontime" : s == sample_e::suspect ? "late" : "unknown";
+  }
+
   struct result_t {
     bool update = false;  ///< 要不要更新 pacing（ppm 變化夠大、或距上次送出 ≥ 1 s）
     int32_t ppm = 0;  ///< 建議的週期修正（正值＝週期變長）
@@ -175,6 +186,8 @@ namespace vr::latch {
     bool acq_closed = false;
     bool acq_noisy = false;  ///< acq_closed 的原因是 kAcqMaxReversals（到達抖動），不是穩定下來
     double acq_open_s = 0;
+    uint64_t suspects = 0;  ///< §VR-LATCH-ONTIME：累計沒有採用的 LATCH（影像沒趕上格線）
+    sample_e sample = sample_e::unknown;  ///< 最近一則 LATCH 的判定
   };
 
   /// §VR-LATCH-V3：circ_median() 的結果
@@ -210,8 +223,12 @@ namespace vr::latch {
      * @param display_period_ns LATCH.displayPeriodNs（0 或不合理時沿用上次，預設 11.1 ms）
      * @param now_ns 單調時鐘（ns）
      * @param frame_id LATCH.frameId（v2：與上一筆相同＝client 沒有新幀、重送舊值，不當新量測）
+     * @param sample §VR-LATCH-ONTIME：unknown 時和沒有這個參數完全相同。suspect 的樣本不採用：
+     *        短暫的（kSuspectHoldNs 內）維持現在的輸出；更久就只留積分（on_hold）——遊戲每一格都趕不上時修週期移不動影像，
+     *        能保住的是學到的時鐘差，趕回來之後相位才不會跑掉。趕不上滿 kSuspectReopenNs 之後，開場的一次對準重新開放
+     *        （場景變了，host 的管線長度多半也變了）。
      */
-    result_t on_latch(int32_t slack_us, uint32_t display_period_ns, int64_t now_ns, uint32_t frame_id = 0);
+    result_t on_latch(int32_t slack_us, uint32_t display_period_ns, int64_t now_ns, uint32_t frame_id = 0, sample_e sample = sample_e::unknown);
 
     /**
      * @brief 沒有新 LATCH 時定期呼叫（例如 control 迴圈的 1 s tick）：超過 2 s 沒有 LATCH 就讓 ppm 衰減回 0，
@@ -266,6 +283,15 @@ namespace vr::latch {
 
     /// 目標 slack：顯示週期的 1/4，夾在 [1, 4] ms（legacy）
     static double target_for_period(uint32_t display_period_ns);
+
+    // §VR-LATCH-ONTIME 參數
+    static constexpr int64_t kSuspectHoldNs = 500'000'000;  ///< 連續這麼久沒有可用的樣本：比例項拿掉
+    static constexpr int64_t kSuspectReopenNs = 10'000'000'000;  ///< 這麼久沒有可用的樣本：恢復後重新開放一次對準
+    /// 樣本的相位一致性（同 log 的 lockR，這裡看最近 kCohN 筆）低於這個值時積分不動：相位散得很開時，誤差的平均值反映的是
+    /// 頭盔端的忙碌期把到達時刻往哪邊推，不是時鐘差。時鐘差 130 ppm 在 2 秒裡只移 0.26 ms，一致性仍接近 1，不會被擋。
+    /// 只在有 host 判定的場次作用（sample_e::clean）
+    static constexpr double kCohMin = 0.7;
+    static constexpr std::size_t kCohN = 20;
 
     // §VR-LATCH-V2 參數
     static constexpr double kKpV2 = 0.12;  ///< ppm／µs
@@ -362,6 +388,10 @@ namespace vr::latch {
     result_t decide(int64_t now_ns, int32_t ppm);
     result_t on_latch_legacy(int32_t slack_us, int64_t now_ns);
     result_t on_latch_v2(int32_t slack_us, int64_t now_ns, uint32_t frame_id);
+    result_t on_suspect(int64_t now_ns, uint32_t frame_id);  ///< §VR-LATCH-ONTIME
+    void end_suspect(int64_t now_ns);  ///< 又有可用的樣本了
+    bool integral_trusted(double err_us, double period_us);  ///< 記下這一筆誤差；回傳積分可不可以跟著它動
+    void reopen_acquire();  ///< 開場的一次對準重新開放（v2）
     void fill_observability(result_t &r) const;
     void count_slip(double slack_us, double period_us);
 
@@ -400,6 +430,12 @@ namespace vr::latch {
     double prev_slack_us_ = 0;
     uint64_t slips_ = 0;
     uint64_t dropped_ = 0;
+    uint64_t suspects_ = 0;  ///< §VR-LATCH-ONTIME
+    int64_t suspect_since_ns_ = 0;  ///< 上一筆可用的樣本之後，第一筆不可用的時刻（0＝最近一筆可用）
+    sample_e sample_ = sample_e::unknown;
+    std::array<std::array<float, 2>, kCohN> coh_ {};  ///< 環狀：最近幾筆誤差的單位向量
+    std::size_t coh_n_ = 0;
+    std::size_t coh_head_ = 0;
     bool have_frame_ = false;
     uint32_t last_frame_id_ = 0;
 

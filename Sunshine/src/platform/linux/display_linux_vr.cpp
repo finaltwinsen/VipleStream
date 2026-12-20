@@ -46,6 +46,7 @@
   #include "src/vr/vr_mv_codec.h"
   #include "src/vr/vr_mv_dual.h"
 #endif
+#include "src/vr/vr_host_phase.h"  // §VR-LATCH-ONTIME：影像從不從格線上開始
 #include "src/vr/vr_hud.h"  // §VR-HUD：遊戲實際交出來的每眼大小（狀態面板的渲染解析度）
 #include "src/vr/vr_render_scale.h"  // §VR-RSCALE-RT：算圖比例的取樣
 #include "src/vr/vr_runtime_health.h"  // §VR-RUNTIME-HEALTH：擷取健康
@@ -71,6 +72,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -2716,16 +2718,18 @@ namespace platf::linux_vr {
         float pos[3] {};
         float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t sample_id = 0;
+        uint32_t late_code = 0;
         // 只認 in-tree OpenXR runtime 依 tick 蓋章的姿態（遊戲這一幀真的用的那顆）。對不到就維持 valid=false，
         // 不拿最新的追蹤樣本頂替：那不是這一幀的算圖姿態，會讓 client 的重投影與向量扣旋轉都算錯。
         // 帕魯走 present layer，沒有戳記，行為跟之前一樣。
-        if (read_stamped_pose(frame.tick, pos, rot, sample_id)) {
+        if (read_stamped_pose(frame.tick, pos, rot, sample_id, late_code)) {
           meta.valid = true;
           meta.echoSampleId = sample_id;
           std::memcpy(meta.pos, pos, sizeof(pos));
           std::memcpy(meta.rot, rot, sizeof(rot));
           meta.flags = VIPLE_VR_FF_POSE_VALID | VIPLE_VR_FF_ECHO_MATCHED;
         }
+        meta.host_phase = note_host_phase(late_code);
         img->vr = meta;
         img->frame_timestamp = std::chrono::steady_clock::now();
         img->width = width;
@@ -2740,6 +2744,14 @@ namespace platf::linux_vr {
       }
 
       // ── §VR-RUNTIME-HEALTH：擷取健康（判定在 vr/vr_runtime_health.h；以下只在擷取執行緒呼叫）──────────────────
+
+      /// §VR-LATCH-ONTIME：這一張從不從格線上開始（runtime 隨戳記交來的 late code）；順便計數給 10 秒一行的 log
+      ::vr::host_phase::phase_e note_host_phase(uint32_t late_code) {
+        const auto phase = phase_gate_.on_image(late_code);
+        grid_known_ += late_code != 0 ? 1 : 0;
+        grid_off_ += ::vr::host_phase::from_code(late_code) == ::vr::host_phase::phase_e::off_grid ? 1 : 0;
+        return phase;
+      }
 
       static int64_t health_now_ns() {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2841,6 +2853,8 @@ namespace platf::linux_vr {
         }
         health_log_at_ = now;
         const auto sum = health_.take_summary();
+        const uint32_t grid_off = std::exchange(grid_off_, 0u);
+        const uint32_t grid_known = std::exchange(grid_known_, 0u);
         if (sum.images == 0 && sum.lost == 0) {
           return;
         }
@@ -2852,7 +2866,8 @@ namespace platf::linux_vr {
                         << " lost=" << sum.lost << " noTime=" << sum.no_time << " waitMs avg/max=" << to_ms(sum.wait_avg_ns) << '/' << to_ms(sum.wait_max_ns)
                         << " baseMs=" << to_ms(health_.base_ns()) << " slowerEye L/R=" << sum.worst[0] << '/' << sum.worst[1]
                         << " latePermille=" << snap.late_permille << " overload=" << (snap.overload ? 1 : 0)
-                        << " latchHold=" << (snap.latch_hold ? 1 : 0) << " predictHold=" << (snap.predict_hold ? 1 : 0);
+                        << " latchHold=" << (snap.latch_hold ? 1 : 0) << " predictHold=" << (snap.predict_hold ? 1 : 0)
+                        << " offGrid=" << grid_off << '/' << grid_known;
       }
 
       // ── §VR-DUAL-EYE：擷取端 ──────────────────────────────────────────────────────────────────────
@@ -3185,8 +3200,8 @@ namespace platf::linux_vr {
       // 以前直接送 POSE_FALLBACK，頭盔把那一張擺到原點（開場讀取畫面的羊一閃到別處）。runtime 現在 release 時就先蓋章，
       // 這裡的等待只是保險。用 yield 輪詢：MinGW 的 sleep_for 至少 15.6 ms。對不到的原因分三類計數（10 秒一行的 pairing log）。
       static constexpr auto kStampWait = std::chrono::microseconds(3000);
-      bool read_pair_stamp(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
-        if (read_stamped_pose(tick, pos, rot, sample_id)) {
+      bool read_pair_stamp(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id, uint32_t &late_code) {
+        if (read_stamped_pose(tick, pos, rot, sample_id, late_code)) {
           ++stamp_ok_;
           return true;
         }
@@ -3196,7 +3211,7 @@ namespace platf::linux_vr {
           const auto until = std::chrono::steady_clock::now() + kStampWait;
           while (std::chrono::steady_clock::now() < until) {
             std::this_thread::yield();
-            if (read_stamped_pose(tick, pos, rot, sample_id)) {
+            if (read_stamped_pose(tick, pos, rot, sample_id, late_code)) {
               ++stamp_wait_ok_;
               return true;
             }
@@ -3263,7 +3278,8 @@ namespace platf::linux_vr {
         float pos[3] {};
         float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t sample_id = 0;
-        if (read_pair_stamp(first.tick, pos, rot, sample_id)) {
+        uint32_t late_code = 0;
+        if (read_pair_stamp(first.tick, pos, rot, sample_id, late_code)) {
           meta.valid = true;
           meta.echoSampleId = sample_id;
           std::memcpy(meta.pos, pos, sizeof(pos));
@@ -3274,6 +3290,7 @@ namespace platf::linux_vr {
           tile_origin(vr->tile_org);
           vr->have_tile_org = true;
         }
+        meta.host_phase = note_host_phase(late_code);
         img->vr = meta;
         img->frame_timestamp = std::chrono::steady_clock::now();
         img->width = width;
@@ -3435,6 +3452,10 @@ namespace platf::linux_vr {
       std::chrono::steady_clock::time_point gaze_log_at_ {};
       ::vr::runtime_health::monitor_t health_;  ///< §VR-RUNTIME-HEALTH（只在擷取執行緒用）
       std::chrono::steady_clock::time_point health_log_at_ {};
+      // §VR-LATCH-ONTIME（只在擷取執行緒用）
+      ::vr::host_phase::image_gate_t phase_gate_;
+      uint32_t grid_known_ = 0;  ///< 上一行 10 秒 log 之後，帶著 late code 的影像
+      uint32_t grid_off_ = 0;  ///< 其中沒趕上格線的
       ::vr::rscale::sampler_t rscale_;  ///< §VR-RSCALE-RT：只給擷取執行緒用
       int64_t rscale_fed_ns_ = 0;
       int fps_ = 60;

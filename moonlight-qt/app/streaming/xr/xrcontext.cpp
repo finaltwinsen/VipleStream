@@ -3885,7 +3885,7 @@ void XrContext::frameThreadMain()
                     m_RateSynthShown = vcur.synthShown;  // §VR-MODES：pcvrRateSlot 要知道這一格有沒有補幀可顯示
                     m_RateNoSynthWhy = vcur.noSynthWhy;
                     pcvrTimingOnLatch(vcur.seq, vcur.lastDrawnUs, vcur.renderUs, vcur.hasMeta,
-                                      vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum);
+                                      vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum, vcur.fbHostFrame);
                     pcvrPoseErr(vcur.meta.renderRot, vcur.meta.renderPos, vcur.seq != m_PoseErrLastSeq);
                     m_PoseErrLastSeq = vcur.seq;
 #ifdef Q_OS_ANDROID
@@ -5198,7 +5198,7 @@ void XrContext::frameThreadMain()
                             v2.fbDrawnUs = v2.lastDrawnUs;
                             pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
                                               v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
-                                              v2.hostGapCum);
+                                              v2.hostGapCum, v2.hostFrame);
                             vcur = v2;
                             videoGen = v2.generation;
                             fixed = true;
@@ -5233,7 +5233,7 @@ void XrContext::frameThreadMain()
                         }
                         pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
                                           v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
-                                          v2.hostGapCum);
+                                          v2.hostGapCum, v2.hostFrame);
                         vcur = v2;
                         videoGen = v2.generation;
                         fixed = true;
@@ -6277,7 +6277,7 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
 // 真的那一張＋一個週期（它的內容來自那一張，外插補回來的部分不算）。所以拿 age 比補幀開／關會低估補幀。
 void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta,
                                   uint32_t echoSampleId, uint64_t latchNs, uint32_t periodUs,
-                                  uint64_t fbSeq, uint64_t fbDrawnUs, bool feedRate, uint32_t hostGapCum)
+                                  uint64_t fbSeq, uint64_t fbDrawnUs, bool feedRate, uint32_t hostGapCum, uint32_t fbHostFrame)
 {
     auto& t = m_PcvrTiming;
     t.lastAgePushed = false;
@@ -6342,6 +6342,7 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     else {
         t.lastSlackUs = slack32;
         t.lastFrameId = static_cast<uint32_t>(fbS);
+        t.lastHostFrame = fbHostFrame;
         t.haveLatch = true;
     }
     // §VR-BUFFER：slack／render 的統計只記有新影像到的格（同沒開緩衝時的重複格）；顯示的這一張的 MTP 照常在下面量
@@ -6379,7 +6380,7 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
 // 統計與 pcvrPoseErr 的樣本不拿掉，10 Hz 的 LATCH 在這之前若剛好輪到送出，帶的也是原本那一張（每 10 s 不到兩次）。
 void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                                   const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
-                                  uint64_t fbSeq, uint64_t fbDrawnUs, uint32_t hostGapCum)
+                                  uint64_t fbSeq, uint64_t fbDrawnUs, uint32_t hostGapCum, uint32_t fbHostFrame)
 {
     auto& t = m_PcvrTiming;
     // pcvrTimingTick 排在 pcvrTimingOnLatch 與這裡之間：10 s 視窗若剛好在這一格印出並歸零，原本那一筆已經印在上一個
@@ -6416,7 +6417,7 @@ void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     }
     // 序號剛好是上一張 +1：算成新影像，不會再加 skip
     // §REVIEW-1119：fbSeq／fbDrawnUs 也要帶新的那一張的；少了它們，開緩衝時 lastFbSeq 會被改回顯示的那一張，下一格的 LATCH slack 就量錯
-    pcvrTimingOnLatch(seq, lastDrawnUs, renderUs, hasMeta, echoSampleId, nowNs, periodUs, fbSeq, fbDrawnUs, feedRate, hostGapCum);
+    pcvrTimingOnLatch(seq, lastDrawnUs, renderUs, hasMeta, echoSampleId, nowNs, periodUs, fbSeq, fbDrawnUs, feedRate, hostGapCum, fbHostFrame);
     if (rolled && t.new10s > 0) {
         t.new10s--;
     }
@@ -6574,6 +6575,7 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         uint8_t tlv[2 + sizeof(VIPLE_VR_TLV_LATCH)];
         VIPLE_VR_TLV_LATCH l{};
         l.frameId = t.lastFrameId;
+        l.hostFrame = t.lastHostFrame;
         l.slackUs = t.lastSlackUs;
         l.displayPeriodNs = static_cast<uint32_t>((std::min<uint64_t>)(periodNs, 0xffffffffu));
         tlv[0] = VIPLE_VR_C2S_LATCH;

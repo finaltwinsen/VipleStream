@@ -609,6 +609,18 @@ namespace {
     // §VR-STAMP-EARLY（2026-12-15）：xrWaitFrame 給的 predictedDisplayTime（依序排隊），以及這一幀是否已在 release 時先蓋過章。
     // 第 N+1 幀的 xrWaitFrame 可能早於第 N 幀的 xrBeginFrame 完成，所以 BeginFrame 依呼叫順序取最舊的一個，不取「最近一次」
     std::deque<XrTime> waited_times;
+    struct WaitedLate {
+      XrTime display = 0;
+      uint32_t code = 0;
+    };
+    WaitedLate waited_late[8] = {};  // §VR-LATCH-ONTIME：最近幾次 xrWaitFrame 離格線多遠，用它回報的顯示時間查
+    uint32_t waited_late_n = 0;
+    uint32_t late_code_for(XrTime display) const {
+      for (const WaitedLate &w : waited_late) {
+        if (w.display == display && display != 0) return w.code;
+      }
+      return 0;
+    }
     XrTime begun_display_time = 0;  // 目前這一幀（最近一次 xrBeginFrame）的顯示時間
     uint64_t early_stamp_seq = 0;
     XrTime early_stamp_time = 0;  // 那次提早蓋章用的顯示時間
@@ -906,7 +918,7 @@ namespace {
 
   // §REVIEW-1215 R032：原本的 g_head_sample 全域變數由多條執行緒同時讀寫（xrLocateViews／xrLocateSpace／xrEndFrame），
   // 會撕裂或配錯幀；現在改成以參數回傳，不再經全域狀態傳遞。
-  void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
+  void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id, uint32_t late_code) {
     static void *repaired = nullptr;
     viple_xr::StampShm *mapped = stamp_shm();
     if (!mapped) return;
@@ -923,7 +935,7 @@ namespace {
     __atomic_thread_fence(__ATOMIC_RELEASE);
     mapped->magic = viple_xr::kStampMagic2;
     mapped->sample_id = sample_id;
-    mapped->pad = 0;
+    mapped->late_code = late_code;
     mapped->tick = tick;
     mapped->pos[0] = pose.position.x;
     mapped->pos[1] = pose.position.y;
@@ -937,7 +949,7 @@ namespace {
     viple_xr::StampEntry &he = mapped->hist[tick % viple_xr::kStampHist];
     he.tick = tick;
     he.sample_id = sample_id;
-    he.pad = 0;
+    he.late_code = late_code;
     memcpy(he.pos, mapped->pos, sizeof(he.pos));
     memcpy(he.rot, mapped->rot, sizeof(he.rot));
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -2173,7 +2185,7 @@ namespace {
     // server 先後讀到的都是同一顆。查不到這一幀自己的姿態就不提早蓋，留給 xrEndFrame。
     if (s->inst->cfg.layer_capture && s->frame_begun && s->frame_seq != 0 && s->early_stamp_seq != s->frame_seq) {
       if (const Session::LocatedHead *lh = find_located_locked(s, s->begun_display_time)) {
-        publish_stamp(s->frame_seq, lh->head, lh->sample);
+        publish_stamp(s->frame_seq, lh->head, lh->sample, s->late_code_for(s->begun_display_time));
         s->early_stamp_seq = s->frame_seq;
         s->early_stamp_time = lh->time;
         s->early_stamps++;
@@ -2207,6 +2219,7 @@ namespace {
       s->next_frame_ns = plan.next;
       display = viple_xr::pace_display_ns(target, period, s->last_display_ns, cmd != nullptr);
       s->last_display_ns = display;
+      s->waited_late[s->waited_late_n++ % 8] = {display, viple_xr::pace_late_code(plan)};
       s->period_ns = period;
       s->frames_waited++;
       const viple_xr::PaceCmd use = cmd ? *cmd : viple_xr::PaceCmd {};
@@ -2498,11 +2511,11 @@ namespace {
         logf("提早蓋章的顯示時間和 xrEndFrame 不同（第 %llu 次，tick=%llu，差 %.2f ms）：這一幀的姿態可能配錯", (unsigned long long) s->stamp_mismatch,
           (unsigned long long) stamp_tick, (double) (fe->displayTime - s->early_stamp_time) / 1e6);
     } else if (const Session::LocatedHead *lh = find_located_locked(s, fe->displayTime)) {
-      publish_stamp(stamp_tick, lh->head, lh->sample);
+      publish_stamp(stamp_tick, lh->head, lh->sample, s->late_code_for(s->begun_display_time));
     } else {
       uint32_t sample_id = 0;
       const XrPosef stamped = head_located(s, fe->displayTime, trk, &sample_id).pose;
-      publish_stamp(stamp_tick, stamped, sample_id);
+      publish_stamp(stamp_tick, stamped, sample_id, s->late_code_for(s->begun_display_time));
     }
     if (inst->cfg.layer_capture) send_quads_to_layer(s, end_in);  // 要在下面的 FlushRenderingCommands 之前：layer 可能正留著這一幀
     if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, s->quads_scratch, fe->displayTime);

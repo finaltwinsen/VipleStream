@@ -39,6 +39,7 @@
 #include "vr_av1_policy.h"
 #include "vr_clock.h"
 #include "vr_hud.h"  // §VR-HUD：STATS 後面那 16 bytes
+#include "vr_host_phase.h"
 #include "vr_latch.h"
 #include "vr_latch_coherence.h"
 #include "vr_mv_half.h"  // §VR-MV-HALF
@@ -650,6 +651,12 @@ namespace vr {
      */
     latch::coherence_t::window_t take_latch_coherence();
 
+    /// §VR-LATCH-ONTIME：同上，但只收控制器採用的樣本（log 的 lockC）。沒有 host 資料的場次和 lockR 相同
+    latch::coherence_t::window_t take_latch_clean_coherence();
+
+    /// §VR-LATCH-ONTIME（送出端的執行緒）：編號 frame 的影像從不從 host 虛擬 vsync 的格線上開始。on_latch() 用 LATCH 的 hostFrame 查
+    void note_host_frame(uint32_t frame, host_phase::phase_e phase, bool repeated, int64_t now_ns);
+
     /// §VR-BUFFER-REFILL：on_client_timing() 這一則要求了補緩衝（latch 控制器接受了）時的資訊，給呼叫端印 log
     struct refill_request_t {
       uint32_t lag1 = 0;  ///< 最近一秒顯示「最新的前一張」的次數
@@ -893,6 +900,8 @@ namespace vr {
     mutable std::mutex latch_mtx_;
     latch::controller_t latch_ctl_;
     latch::result_t latch_last_ {};
+    host_phase::frame_phases_t host_frames_;  ///< §VR-LATCH-ONTIME（latch_mtx_）
+    latch::coherence_t latch_coh_clean_;  ///< §VR-LATCH-ONTIME：只收採用的樣本（latch_mtx_）
     latch::coherence_t latch_coh_;  ///< §VR-CADENCE：LATCH 樣本的相位一致性（診斷；latch_mtx_ 保護）
     int latch_target_pct_ = 0;  ///< §VR-RATE-HZ：configure_latch() 給的目標與選項（retune_latch_period() 重設控制器用；latch_mtx_）
     latch::options_t latch_options_ {};

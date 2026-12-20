@@ -110,7 +110,7 @@ namespace viple_xr {
   struct StampEntry {
     uint64_t tick;
     uint32_t sample_id;
-    uint32_t pad;
+    uint32_t late_code;  // §VR-LATCH-ONTIME：viple_xr_pace.h 的 pace_late_code()。原本是補齊用的空欄位，舊的 runtime 一直寫 0＝不知道
     float pos[3];
     float rot[4];
   };
@@ -119,7 +119,7 @@ namespace viple_xr {
     uint32_t magic;  // kStampMagic2
     uint32_t seq;
     uint32_t sample_id;
-    uint32_t pad;
+    uint32_t late_code;  // 同 StampEntry::late_code
     uint64_t tick;
     float pos[3];
     float rot[4];

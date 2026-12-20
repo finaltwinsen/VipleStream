@@ -17,7 +17,7 @@ namespace platf::linux_vr {
   void publish_openxr_pose(const float pos[3], const float rot[4], uint32_t frame_hint);
 
   // runtime 在 xrEndFrame 用這一幀的 tick 蓋章。對到才回 true。
-  bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id);
+  bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id, uint32_t &late_code);
   /// §VR-STAMP-EARLY：runtime 最新寫的那一筆戳記的 tick（還沒有戳記、或讀到一半在寫回 0）。診斷與「還沒寫」的判斷用。
   uint64_t latest_stamp_tick();
 

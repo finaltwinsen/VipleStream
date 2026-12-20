@@ -2605,7 +2605,8 @@ TEST(VrLatchTest, SessionLatchV3Interface) {
 }
 
 TEST(VrLatchTest, TlvLayouts) {
-  EXPECT_EQ(sizeof(VIPLE_VR_TLV_LATCH), 12u);
+  EXPECT_EQ(sizeof(VIPLE_VR_TLV_LATCH), 16u);
+  EXPECT_EQ(offsetof(VIPLE_VR_TLV_LATCH, hostFrame), (size_t) VIPLE_VR_TLV_LATCH_MIN);  // 舊 client 送到這裡為止
   // 跟 VipleVr.h 現在的版面一致（兩個結構後來各加了欄位；舊 client 送短的，host 依長度判斷）
   EXPECT_EQ(sizeof(VIPLE_VR_TLV_HAPTIC), 28u);
   EXPECT_EQ(sizeof(VIPLE_VR_TLV_CLIENT_TIMING), 44u);
@@ -3484,4 +3485,35 @@ TEST(VrLatchTest, StreamDivKeepsV3GateOpenAtHalfRate) {
     r = feed_v3(c, on_target, 20, now, id);
     EXPECT_TRUE(r.gate_open);
   }
+}
+
+// §VR-LATCH-ONTIME：session 把送出的幀號與 LATCH 的 hostFrame 對起來（判定與控制器本身在 test_vr_latch_ontime.cpp）
+TEST(VrLatchSession, LateImagesAreLookedUpByHostFrame) {
+  using vr::host_phase::phase_e;
+  using vr::latch::sample_e;
+  vr::session_state_t s {vr::negotiated_t {}, nullptr, 0};
+  s.configure_latch(vr::latch::mode_e::v2, 40, 6'944'444);
+  int64_t now = 1'000'000'000;
+  VIPLE_VR_TLV_LATCH l {};
+  l.displayPeriodNs = 6'944'444;
+  l.slackUs = 3000;
+  l.frameId = 1;
+  l.hostFrame = 500;
+  EXPECT_EQ(s.on_latch(l, now).sample, sample_e::unknown);  // 沒有登記過
+  s.note_host_frame(501, phase_e::on_grid, false, now);
+  s.note_host_frame(502, phase_e::off_grid, false, now);
+  s.note_host_frame(503, phase_e::on_grid, true, now);  // 重送的舊畫面
+  l.frameId = 2;
+  l.hostFrame = 501;
+  EXPECT_EQ(s.on_latch(l, now += 100'000'000).sample, sample_e::clean);
+  l.frameId = 3;
+  l.hostFrame = 502;
+  EXPECT_EQ(s.on_latch(l, now += 100'000'000).sample, sample_e::suspect);
+  l.frameId = 4;
+  l.hostFrame = 503;
+  const auto r = s.on_latch(l, now += 100'000'000);
+  EXPECT_EQ(r.sample, sample_e::suspect);
+  EXPECT_EQ(r.suspects, 2u);
+  EXPECT_EQ(s.take_latch_coherence().samples, 4u);
+  EXPECT_EQ(s.take_latch_clean_coherence().samples, 2u);
 }

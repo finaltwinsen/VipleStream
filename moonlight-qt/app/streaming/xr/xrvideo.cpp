@@ -3114,6 +3114,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_Published.meta = meta;
         m_HavePublished = true;
         m_Published.publishedUs = tPub;
+        m_Published.hostFrame = haveMvFrameIndex ? mvFrameIndex : 0u;  // §VR-LATCH-ONTIME
         m_Published.hostGapCum = m_HostCadence.cumulative();  // §VR-RATE-CAUSE-HOST
         m_Published.slot = m_CurSlot;  // §VR-BUFFER
         // §VR-LDIAG：每一張發布的影像記一筆（被跳過、沒顯示的也有），frame thread 用 drainPublished() 抄走
@@ -3950,6 +3951,7 @@ bool XrVideo::current(Current* out)
     *out = m_Published;
     out->fbSeq = m_Published.seq;  // §VR-BUFFER：host 節拍一律照最新的一張
     out->fbDrawnUs = m_Published.lastDrawnUs;
+    out->fbHostFrame = m_Published.hostFrame;
     if (m_Config.buffer > 0) {
         // §VR-BUFFER：要顯示的序號＝max(上次顯示的下一張, 最新往前數 buffer 張)，不超過最新。那幾張必定還在各自的
         // swapchain 上（寫入的是第 buffer+2 新的那一條）；找不到（那一張沒畫成功）就退回最新的一張
@@ -4011,6 +4013,7 @@ bool XrVideo::current(Current* out)
                     *out = c;
                     out->fbSeq = m_Published.seq;
                     out->fbDrawnUs = m_Published.lastDrawnUs;
+                    out->fbHostFrame = m_Published.hostFrame;
                     found = true;
                     break;
                 }

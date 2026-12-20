@@ -192,6 +192,7 @@ void QxrLatch::tick(uint64_t nowNs, uint64_t periodNs)
 
     VIPLE_VR_TLV_LATCH latch{};
     latch.frameId = frameId;
+    latch.hostFrame = frameId;  // §VR-LATCH-ONTIME：這邊的 frameId 本來就是 host 的幀號
     latch.slackUs = slackUs;
     latch.displayPeriodNs = period;
     uint8_t tlv[2 + sizeof(latch)];
