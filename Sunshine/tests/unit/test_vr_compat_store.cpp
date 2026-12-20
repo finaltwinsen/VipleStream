@@ -151,6 +151,7 @@ TEST(VrCompatStore, DualOkOnceRoundTrip) {
   ASSERT_TRUE(vc::find_record(p, 7, &back));
   EXPECT_FALSE(back.last_ok.has_value());
   EXPECT_TRUE(back.dual_ok_once);
+  EXPECT_TRUE(back.runtime_ok_once);
 }
 
 TEST(VrCompatStore, LegacyFileIsRetiredNotMerged) {

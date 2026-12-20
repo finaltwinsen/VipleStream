@@ -1391,6 +1391,54 @@ TEST(VrCompatLadder, FailureRouteSkipsOneGpuRelaunchForHelloTimeoutAndShim) {
   }
 }
 
+TEST(VrCompatLadder, OneStartupCrashDoesNotDemoteAStepThatWorkedBefore) {
+  // GRIP 實機：兩張卡成功過很多場，一次開場閃退就從此改走 SteamVR
+  for (const char *chk : {"game_exited", "hello_timeout"}) {
+    for (const bool client_on : {false, true}) {
+      vc::game_record_t r;
+      vc::ladder_ctx_t ctx;
+      ctx.record = &r;
+      ctx.buildid = "1";
+      ctx.server_version = "2.1.61";
+      ctx.client_on = client_on;
+      const auto at = vc::route_compat_failure(vc::step_e::dual, chk).record_step;
+      vc::note_ok(r, vc::step_e::dual, "1", "2.1.61", 1);
+      vc::note_failure(r, at, "1", "x", chk, "2.1.61", 2);
+      EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::dual, nullptr)) << chk;
+      EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::runtime, nullptr)) << chk;
+      vc::note_failure(r, at, "1", "x", chk, "2.1.61", 3);  // 連續第二次：真的起不來
+      EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, nullptr)) << chk;
+
+      // 中間成功過一次：次數重來
+      vc::game_record_t s;
+      ctx.record = &s;
+      vc::note_ok(s, vc::step_e::dual, "1", "2.1.61", 1);
+      vc::note_failure(s, vc::step_e::dual, "1", "x", "game_exited", "2.1.61", 2);
+      vc::note_ok(s, vc::step_e::dual, "1", "2.1.61", 3);
+      vc::note_failure(s, vc::step_e::dual, "1", "x", "game_exited", "2.1.61", 4);
+      EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+    }
+  }
+  // 單顯卡的 runtime 也一樣；從來沒成功過的一次就算；換了 build 成功的紀錄作廢
+  vc::game_record_t one;
+  vc::ladder_ctx_t ctx;
+  ctx.record = &one;
+  ctx.buildid = "1";
+  vc::note_ok(one, vc::step_e::runtime, "1", "v", 1);
+  vc::note_failure(one, vc::step_e::runtime, "1", "x", "game_exited", "v", 2);
+  EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::runtime, nullptr));
+  ctx.buildid = "2";
+  vc::note_failure(one, vc::step_e::runtime, "2", "x", "game_exited", "v", 3);
+  EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::runtime, nullptr));
+  // 只有 runtime 成功過，不代表兩張卡也行
+  vc::game_record_t never;
+  ctx.record = &never;
+  ctx.buildid = "1";
+  vc::note_ok(never, vc::step_e::runtime, "1", "v", 1);
+  vc::note_failure(never, vc::step_e::dual, "1", "x", "game_exited", "v", 2);
+  EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, nullptr));
+}
+
 TEST(VrCompatHealth, JudgeEarlyExitBeforeHealthy) {
   // 未健康時遊戲自己結束（非使用者／client 停止）→ 記 game_exited_early
   {

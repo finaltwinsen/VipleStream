@@ -8,6 +8,7 @@
  *    "games": {"<appid>": {"name": "...", "buildid": "...", "prev_buildid": "...",
  *                          "last_ok": "runtime", "last_ok_version": "2.0.528", "last_ok_time": <unix 秒>,
  *                          "dual_ok_once": true,
+ *                          "runtime_ok_once": true,
  *                          "failed": {"dual": {"reason": "...", "check": "second_gpu", "server_version": "...", "time": ..., "count": 1}},
  *                          "scan": {"buildid": "...", "server_version": "...", "verdict": "unsupported", "detail": "...", "time": ...}}}}
  * 讀檔時丟掉一律不算的失敗（failure_ignored()：速度、過熱、重複畫、故障注入、legacy），下一次寫檔就從檔案裡消失；舊版寫的
@@ -135,6 +136,7 @@ namespace vr::compat {
       }
       // 這個欄位之前的檔案沒有它：最近可用的那一步就是 dual 時當作成功過
       r.dual_ok_once = r.last_ok == step_e::dual || (g.contains("dual_ok_once") && g["dual_ok_once"].is_boolean() && g["dual_ok_once"].get<bool>());
+      r.runtime_ok_once = r.dual_ok_once || r.last_ok == step_e::runtime || (g.contains("runtime_ok_once") && g["runtime_ok_once"].is_boolean() && g["runtime_ok_once"].get<bool>());
       (*out)[id] = std::move(r);
     }
     return true;
@@ -160,6 +162,9 @@ namespace vr::compat {
       }
       if (r.dual_ok_once) {
         g["dual_ok_once"] = true;
+      }
+      if (r.runtime_ok_once) {
+        g["runtime_ok_once"] = true;
       }
       games[std::to_string(id)] = std::move(g);
     }

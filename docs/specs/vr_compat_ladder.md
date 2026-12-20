@@ -42,7 +42,7 @@ client 設定頁（Settings → VR Streaming）的「Dual-GPU VR acceleration」
 | 速度比一張卡慢、分工比例低、第二張卡過熱 | **不退**，只記 log（頭盔狀態面板顯示分工比例） | 同左 | — |
 | 這一場偵測到真的有問題：第二張卡出錯、那一眼沒有畫面、兩眼一起停滿 120 秒、layer 回報做不到 | 改一張＋原因 | 改一張＋原因 | — |
 | 核對到第二張卡畫的右眼不對（§DUAL-VERIFY） | `kDualVerifyActs = false`：只記 log，狀態面板顯示「右眼可能不正確」；`true`：改一張 | 同左 | — |
-| 之前失敗過、遊戲根本跑不起來（`shim`、`shim_scan`、`hello_timeout`、接上 runtime 之前就結束的 `game_exited`） | 跳過 | 跳過（只在記下它的那個 server 版本；更新 server 自動再試一次） | — |
+| 之前失敗過、遊戲根本跑不起來（`shim`、`shim_scan`、`hello_timeout`、接上 runtime 之前就結束的 `game_exited`）。這個 build 在這一步成功過的話，`game_exited`／`hello_timeout` 要連續兩次才算（偶發的開場閃退） | 跳過 | 跳過（只在記下它的那個 server 版本；更新 server 自動再試一次） | — |
 | 之前失敗過、其他種類 | 跳過（`dual_degraded` 換 server 版本就失效；`game_exited_early` 要同一個 build 連續兩次、而且從沒用兩張卡成功過） | **每場重試**，再犯由當場的偵測處理 | — |
 
 - 每個「一張卡」都帶 `VIPLE_VR_DUAL_UNAVAIL_*` 代碼。`neg->gpu_reason` 三種模式都填（兩張卡時 0），經 STATS 給頭盔的串流狀態面板；

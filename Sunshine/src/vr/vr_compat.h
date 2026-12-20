@@ -150,6 +150,8 @@ namespace vr::compat {
     scan_t scan;
     /// 這個 build 用兩張卡成功過（last_ok 只留一步、而且失敗就清掉，答不出「有沒有成功過」）：遊戲自己提早結束時用它判斷
     bool dual_ok_once = false;
+    /// 這個 build 走我們的 runtime 成功過（一張或兩張卡）：遊戲偶發的開場閃退不該讓它從此退下一階，見 startup_flake()
+    bool runtime_ok_once = false;
   };
 
   using records_t = std::map<uint32_t, game_record_t>;
@@ -178,6 +180,7 @@ namespace vr::compat {
     r.last_ok_version.clear();
     r.last_ok_time = 0;
     r.dual_ok_once = false;
+    r.runtime_ok_once = false;
     return true;
   }
 
@@ -220,6 +223,13 @@ namespace vr::compat {
   inline bool failure_ignored(const step_result_t &f) {
     return f.check == "dual_slower" || f.check == "dual_not_splitting" || f.check == "dual_overheat" || f.check == "legacy" ||
            failure_injected(f.reason) || shim_reason_legacy(f);
+  }
+
+  /// 遊戲還沒接上 runtime 就結束／等不到：這個 build 在這一步成功過的話，多半是遊戲自己偶發的開場閃退（2026-12-20 GRIP 實機：
+  /// 成功過很多場，一次閃退就從此退下一階）。連續兩次才算；成功一次 note_ok() 會清掉這筆、次數重來。f 記在 s 這一步
+  inline bool startup_flake(const game_record_t &r, step_e s, const step_result_t &f) {
+    const bool ok_once = s == step_e::dual ? r.dual_ok_once : s == step_e::runtime && (r.runtime_ok_once || r.dual_ok_once);
+    return ok_once && f.count < 2 && (f.check == "game_exited" || f.check == "hello_timeout");
   }
 
   /// 失敗紀錄 f（記在 dual 或 runtime）擋不擋「自動」的一卡一眼
@@ -266,6 +276,9 @@ namespace vr::compat {
     r.failed.erase(s);
     if (s == step_e::dual) {
       r.dual_ok_once = true;
+    }
+    if (s != step_e::steamvr) {
+      r.runtime_ok_once = true;
     }
     // 保留同一 build 已知可用的較高階步驟，除非那一步之後失敗過
     if (r.last_ok && step_better(*r.last_ok, s) && r.failed.find(*r.last_ok) == r.failed.end()) {
@@ -330,8 +343,8 @@ namespace vr::compat {
       return f.reason.empty() ? std::string("no reason recorded") : f.reason;
     };
     // 這一步與「dual 連帶 runtime」兩個分支都經過這裡：換了 DXVK 的 d3d11_share 兩邊都不擋
-    auto blocks = [&](const step_result_t &f) {
-      if (failure_ignored(f) || dxvk_stale(f, ctx.dxvk)) {
+    auto blocks = [&](const step_result_t &f, step_e recorded_on) {
+      if (failure_ignored(f) || dxvk_stale(f, ctx.dxvk) || startup_flake(r, recorded_on, f)) {
         return false;
       }
       if (s != step_e::dual) {
@@ -343,12 +356,12 @@ namespace vr::compat {
       }
       return blocks_auto_dual(r, f, ctx.server_version);
     };
-    if (const auto it = r.failed.find(s); it != r.failed.end() && blocks(it->second)) {
+    if (const auto it = r.failed.find(s); it != r.failed.end() && blocks(it->second, s)) {
       return say(std::string(step_name(s)) + " failed before on " + build + ": " + reason_of(it->second));
     }
     if (s == step_e::dual) {
       // 一卡一眼跑在同一套 runtime／轉換層上：單卡的 runtime 都不行，分眼也不會行
-      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end() && blocks(it->second)) {
+      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end() && blocks(it->second, step_e::runtime)) {
         return say("the runtime path it builds on failed before on " + build + ": " + reason_of(it->second));
       }
     }
