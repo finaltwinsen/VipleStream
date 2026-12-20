@@ -165,7 +165,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         // §QUEST-VR：沉浸式 Activity 的 2D 視窗不會顯示，放 layout 沒有意義，也沒有 SurfaceView 可當解碼目標。
 
         if (!QxrNative.isAvailable()) {
-            abort("OpenXR streaming component failed to load", true);
+            abortWithToast("OpenXR streaming component failed to load", getString(R.string.vr_openxr_load_failed));
             return;
         }
 
@@ -174,7 +174,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         } catch (Exception | UnsatisfiedLinkError e) {
             LimeLog.severe("[VIPLE-QXR-ACT] onCreate failed: " + e);
             if (!isFinishing()) {
-                abort("could not start OpenXR stream", true);
+                abortWithToast("could not start OpenXR stream", getString(R.string.vr_openxr_start_failed));
             }
         }
     }
@@ -248,7 +248,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         byte[] derCertData = getIntent().getByteArrayExtra(Game.EXTRA_SERVER_CERT);
 
         if (host == null || host.isEmpty()) {
-            abort("missing host address", true);
+            abortWithToast("missing host address", getString(R.string.vr_missing_host_address));
             return;
         }
         if (appId == StreamConfiguration.INVALID_APP_ID) {
@@ -295,9 +295,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         if (handle == 0) {
             String error = QxrNative.nativeLastError();
             if (error == null || error.isEmpty()) {
-                error = "nativeCreate returned 0";
+                abortWithToast("nativeCreate returned 0", getString(R.string.vr_openxr_start_failed));
+            } else {
+                abort(error, true);
             }
-            abort(error, true);
             return;
         }
         LimeLog.info("[VIPLE-QXR-ACT] nativeCreate handle=" + handle
@@ -307,7 +308,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         decoderSurface = QxrNative.nativeGetDecoderSurface(handle);
         if (decoderSurface == null) {
             String error = QxrNative.nativeLastError();
-            abort("no decoder Surface" + (error == null || error.isEmpty() ? "" : ": " + error), true);
+            String toast = (error == null || error.isEmpty())
+                    ? getString(R.string.vr_no_decoder_surface)
+                    : getString(R.string.vr_no_decoder_surface_detail, error);
+            abortWithToast("no decoder Surface" + errorSuffix(error), toast);
             return;
         }
 
@@ -342,7 +346,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
 
         int supportedVideoFormats = buildSupportedVideoFormats();
         if (!decoderRenderer.isAvcSupported()) {
-            abort("no H.264 hardware decoder", true);
+            abortWithToast("no H.264 hardware decoder", getString(R.string.no_h264_decoder));
             return;
         }
 
@@ -383,7 +387,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         QxrNative.setListener(handle, this);
         if (!QxrNative.nativeStart(handle)) {
             String error = QxrNative.nativeLastError();
-            abort("OpenXR session start failed" + (error == null || error.isEmpty() ? "" : ": " + error), true);
+            String toast = (error == null || error.isEmpty())
+                    ? getString(R.string.vr_openxr_session_failed)
+                    : getString(R.string.vr_openxr_session_failed_detail, error);
+            abortWithToast("OpenXR session start failed" + errorSuffix(error), toast);
             return;
         }
         // §QUEST-VR：nativeStart 若在這條執行緒同步結束 session，finish() 已經排進來，不能再 start。
@@ -670,9 +677,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         if (handle == 0) {
             String error = QxrNative.nativeLastError();
             if (error == null || error.isEmpty()) {
-                error = "nativeCreate returned 0";
+                abortWithToast("nativeCreate returned 0", getString(R.string.vr_openxr_start_failed));
+            } else {
+                abort(error, true);
             }
-            abort(error, true);
             return false;
         }
         LimeLog.info("[VIPLE-QXR-ACT] nativeCreate handle=" + handle
@@ -686,7 +694,11 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         boundEpoch = sessionEpoch;
         QxrNative.setListener(handle, this);
         if (!QxrNative.nativeStart(handle)) {
-            abort("OpenXR session start failed" + errorSuffix(QxrNative.nativeLastError()), true);
+            String error = QxrNative.nativeLastError();
+            String toast = (error == null || error.isEmpty())
+                    ? getString(R.string.vr_openxr_session_failed)
+                    : getString(R.string.vr_openxr_session_failed_detail, error);
+            abortWithToast("OpenXR session start failed" + errorSuffix(error), toast);
             return false;
         }
         LimeLog.info("[VIPLE-QXR-ACT] nativeStart");
@@ -721,7 +733,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                     } catch (Exception | UnsatisfiedLinkError e) {
                         LimeLog.severe("[VIPLE-QXR-ACT] pcvr setup failed: " + e);
                         if (!isFinishing()) {
-                            abort("could not start OpenXR stream", true);
+                            abortWithToast("could not start OpenXR stream", getString(R.string.vr_openxr_start_failed));
                         }
                     }
                     return;
@@ -825,7 +837,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         decoderSurface = QxrNative.nativeGetDecoderSurface(handle);
         if (decoderSurface == null) {
             String error = QxrNative.nativeLastError();
-            abort("no decoder Surface" + errorSuffix(error), true);
+            String toast = (error == null || error.isEmpty())
+                    ? getString(R.string.vr_no_decoder_surface)
+                    : getString(R.string.vr_no_decoder_surface_detail, error);
+            abortWithToast("no decoder Surface" + errorSuffix(error), toast);
             return;
         }
 
@@ -855,7 +870,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         // §QUEST-PCVR：PTS 用幀號乘固定步距，host 才對得回這一幀。
         decoderRenderer.setVrSession(true);
         if (!decoderRenderer.isAvcSupported()) {
-            abort("no H.264 hardware decoder", true);
+            abortWithToast("no H.264 hardware decoder", getString(R.string.no_h264_decoder));
             return;
         }
 
@@ -1126,6 +1141,13 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         if (toast) {
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         }
+        finish();
+    }
+
+    // log 保留英文便於查紀錄，Toast 改顯示在地化字串
+    private void abortWithToast(String logMessage, String toastMessage) {
+        LimeLog.severe("[VIPLE-QXR-ACT] " + logMessage);
+        Toast.makeText(this, toastMessage, Toast.LENGTH_LONG).show();
         finish();
     }
 
@@ -1423,27 +1445,27 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         switch (code) {
             case 1:
             case 8:
-                return "Another headset is using SteamVR on the host. Disconnect it, then try again.";
+                return getString(R.string.vr_err_another_headset);
             case 2:
-                return "SteamVR on the host started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.";
+                return getString(R.string.vr_err_safe_mode);
             case 5:
-                return "SteamVR is not installed on the host.";
+                return getString(R.string.vr_err_steamvr_not_installed);
             case 6:
-                return "Nobody is signed in on the host.";
+                return getString(R.string.vr_err_nobody_signed_in);
             case 7:
             case 10:
-                return "SteamVR on the host did not start in time. Try again.";
+                return getString(R.string.vr_err_steamvr_timeout);
             case 9:
-                return "A VR game is already running on the host without VipleStream. Quit it, then try again.";
+                return getString(R.string.vr_err_game_running);
             case 16:
                 // §VR-CODE16（2026-11-26）：警告文案走字串資源，繁中介面才不會停在英文。
                 return getString(R.string.vr_openxr_runtime_other);
             case 17:
-                return "Steam is not signed in on the host. Sign in on the host, then try again.";
+                return getString(R.string.vr_err_steam_not_signed_in);
             case 19:
-                return "SteamVR on the host has to restart, but a VR game is still running there. Quit the game, then try again.";
+                return getString(R.string.vr_err_steamvr_restart_blocked);
             case 22:
-                return "The host is on the sign-in or lock screen. Sign in on the host, then try again.";
+                return getString(R.string.vr_err_host_locked);
             case 23:
                 return getString(R.string.vr_game_crashed);
             case 24:
@@ -1455,7 +1477,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 // §VR-GAME-STUCK-NOTIFY：遊戲離開 VR 後卡住，host 把它關掉並收場（只隨 IDLE 送）
                 return getString(R.string.vr_game_stuck_closed);
             default:
-                return "The host could not start VR (error " + code + ").";
+                return getString(R.string.vr_err_unknown, code);
         }
     }
 

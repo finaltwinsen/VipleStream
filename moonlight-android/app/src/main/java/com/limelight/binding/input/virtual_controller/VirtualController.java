@@ -77,14 +77,14 @@ public class VirtualController {
 
                 if (currentMode == ControllerMode.Active){
                     currentMode = ControllerMode.MoveButtons;
-                    message = "Entering configuration mode (Move buttons)";
+                    message = context.getString(R.string.osc_config_mode_move);
                 } else if (currentMode == ControllerMode.MoveButtons) {
                     currentMode = ControllerMode.ResizeButtons;
-                    message = "Entering configuration mode (Resize buttons)";
+                    message = context.getString(R.string.osc_config_mode_resize);
                 } else {
                     currentMode = ControllerMode.Active;
                     VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
-                    message = "Exiting configuration mode";
+                    message = context.getString(R.string.osc_config_mode_exit);
                 }
 
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show();

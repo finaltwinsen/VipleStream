@@ -726,7 +726,7 @@ public class StreamSettings extends Activity {
                     CheckBoxPreference hdrPref = (CheckBoxPreference) category.findPreference("checkbox_enable_hdr");
                     hdrPref.setEnabled(false);
                     hdrPref.setChecked(false);
-                    hdrPref.setSummary("Update the firmware on your NVIDIA SHIELD Android TV to enable HDR");
+                    hdrPref.setSummary(R.string.summary_hdr_shield_firmware_update);
                 }
             }
 

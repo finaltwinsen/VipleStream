@@ -196,6 +196,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private Surface xferHoldSurface;
     private SurfaceTexture xferHoldTexture;
     private final Runnable xferPickBackgroundLimit = this::onXferPickBackgroundLimit;
+    private boolean fileTransferOverlayTerminal = true;
     private boolean displayedFailureDialog = false;
     // §CONSOLE-LOGIN：host 拒絕訊息先到 displayMessage，對話框在 stageFailed 才畫。
     private volatile boolean hostNeedsLogin;
@@ -739,11 +740,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (!willStreamHdr) {
                     // Nope, no HDR for us :(
-                    Toast.makeText(this, "Display does not support HDR10", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.hdr_display_unsupported), Toast.LENGTH_LONG).show();
                 }
             }
             else {
-                Toast.makeText(this, "HDR requires Android 7.0 or later", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, getString(R.string.hdr_requires_android_7), Toast.LENGTH_LONG).show();
             }
         }
 
@@ -782,20 +783,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         boolean pyroWaveSupported = (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE && MoonBridge.isPyroWaveSupported());
         if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported() && !pyroWaveSupported) {
             willStreamHdr = false;
-            Toast.makeText(this, "Decoder does not support HDR10 profile", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.hdr_decoder_unsupported), Toast.LENGTH_LONG).show();
         }
 
         // Display a message to the user if HEVC was forced on but we still didn't find a decoder
         if (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_HEVC && !decoderRenderer.isHevcSupported()) {
-            Toast.makeText(this, "No HEVC decoder found", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.no_hevc_decoder), Toast.LENGTH_LONG).show();
         }
 
         // Display a message to the user if AV1 was forced on but we still didn't find a decoder
         if (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_AV1 && !decoderRenderer.isAv1Supported()) {
-            Toast.makeText(this, "No AV1 decoder found", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.no_av1_decoder), Toast.LENGTH_LONG).show();
         }
         if (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE && !pyroWaveSupported) {
-            Toast.makeText(this, "PyroWave (Vulkan 1.1+) is not supported on this device", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.pyrowave_not_supported), Toast.LENGTH_LONG).show();
         }
 
         // H.264 is always supported
@@ -1163,7 +1164,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // If we can't find an AVC decoder, we can't proceed
             Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title),
-                    "This device or ROM doesn't support hardware accelerated H.264 playback.", true);
+                    getResources().getString(R.string.no_h264_decoder), true);
             return;
         }
 
@@ -1341,7 +1342,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     CharSequence transferText = fileTransferOverlayView.getText();
                     String transferMessage = transferText == null ? null : transferText.toString();
                     if (transferMessage != null && transferMessage.length() > 0
-                            && !isFileTransferTerminalMessage(transferMessage)) {
+                            && !fileTransferOverlayTerminal) {
                         fileTransferOverlayView.setVisibility(View.VISIBLE);
                     }
                 }
@@ -5404,18 +5405,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    // §REVIEW-1104：下載成功是 Received:，要算終態，否則左下角進度條留到串流結束
-    private boolean isFileTransferTerminalMessage(String message) {
-        return message != null && (
-                message.startsWith("Saved")
-             || message.startsWith("Sent")
-             || message.startsWith("Received:")
-             || message.startsWith("File transfer cancelled")
-             || message.contains("failed")
-             // §XFER-PICK：選檔開不了（在地化字串）也是終態
-             || message.equals(getString(R.string.xfer_pick_unavailable)));
-    }
-
     /**
      * VipleStream §N.5 (2026-05-14) — File transfer 進度 overlay 顯示.
      *
@@ -5429,11 +5418,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * 不跟 notificationOverlay (connection poor/slow) 衝突 — 獨立 view 左下 vs
      * 右上.
      */
-    private void showFileTransferOverlay(final String message) {
+    private void showFileTransferOverlay(final String message, final boolean terminal) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 if (fileTransferOverlayView == null) return;
+                // 終態改由呼叫端明確傳入，避免翻譯成其他語系後比對英文前綴失效
+                fileTransferOverlayTerminal = terminal;
                 fileTransferOverlayView.setText(message);
                 if (!isHidingOverlays) {
                     fileTransferOverlayView.setVisibility(View.VISIBLE);
@@ -5442,9 +5433,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 Runnable prev = fileTransferHideTask.getAndSet(null);
                 if (prev != null) fileTransferOverlayView.removeCallbacks(prev);
                 // 終態 (完成 / 取消 / 失敗) 3 秒後 hide；進行中保持顯示
-                // §REVIEW-1104：下載成功的文案是 Received:，原本對不上，進度條會留到串流結束
-                boolean isTerminal = isFileTransferTerminalMessage(message);
-                if (isTerminal) {
+                if (terminal) {
                     Runnable hideTask = () -> fileTransferOverlayView.setVisibility(View.GONE);
                     fileTransferHideTask.set(hideTask);
                     fileTransferOverlayView.postDelayed(hideTask, 3000);

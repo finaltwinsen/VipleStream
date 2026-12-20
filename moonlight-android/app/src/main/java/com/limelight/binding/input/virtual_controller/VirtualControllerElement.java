@@ -12,6 +12,8 @@ import android.graphics.Paint;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.View;
+
+import com.limelight.R;
 import android.widget.FrameLayout;
 
 import org.json.JSONException;
@@ -176,17 +178,17 @@ public abstract class VirtualControllerElement extends View {
     protected void showConfigurationDialog() {
         AlertDialog.Builder alertBuilder = new AlertDialog.Builder(getContext());
 
-        alertBuilder.setTitle("Configuration");
+        alertBuilder.setTitle(R.string.osc_config_dialog_title);
 
         CharSequence functions[] = new CharSequence[]{
-                "Move",
-                "Resize",
+                getContext().getString(R.string.osc_config_move),
+                getContext().getString(R.string.osc_config_resize),
             /*election
             "Set n
             Disable color sormal color",
             "Set pressed color",
             */
-                "Cancel"
+                getContext().getString(android.R.string.cancel)
         };
 
         alertBuilder.setItems(functions, new DialogInterface.OnClickListener() {

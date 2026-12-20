@@ -79,7 +79,8 @@ public class FileTransferClient {
 
     /** UI 回呼介面：給 Game 顯示 toast / 更新 overlay。 */
     public interface Listener {
-        void onStatus(String message);
+        // terminal 為 true 代表傳輸已結束（完成、取消或失敗），避免 UI 靠英文前綴判斷終態
+        void onStatus(String message, boolean terminal);
     }
 
     /**
@@ -228,7 +229,7 @@ public class FileTransferClient {
                     obj.put("token", pick);
                     postResult(obj);
                 } catch (JSONException ignored) {}
-                emit("File transfer cancelled");
+                emit(appContext.getString(R.string.xfer_cancelled), true);
                 Log.i(TAG, "[VIPLE-XFER] pick canceled by user token=" + pick);
             }
             return;
@@ -249,7 +250,7 @@ public class FileTransferClient {
             obj.put("token", token);
             postResult(obj);
         } catch (JSONException ignored) {}
-        emit("File transfer cancelled");
+        emit(appContext.getString(R.string.xfer_cancelled), true);
         Log.i(TAG, "[VIPLE-XFER] cancel token=" + token);
     }
 
@@ -451,7 +452,7 @@ public class FileTransferClient {
                     if (requester != null) {
                         requester.cancelPick(token);
                     }
-                    emit("File transfer cancelled");
+                    emit(appContext.getString(R.string.xfer_cancelled), true);
                     Log.i(TAG, "[VIPLE-XFER] pick canceled by server token=" + token);
                 }
                 break;
@@ -535,7 +536,7 @@ public class FileTransferClient {
         ack.put("kind", "picking");
         ack.put("token", token);
         postResult(ack);
-        emit(appContext.getString(R.string.xfer_pick_prompt));
+        emit(appContext.getString(R.string.xfer_pick_prompt), false);
         Log.i(TAG, "[VIPLE-XFER] pick_upload: asking the activity to open the document picker token=" + token);
         requester.requestPick(token);
     }
@@ -559,9 +560,9 @@ public class FileTransferClient {
         Log.i(TAG, "[VIPLE-XFER] pick_upload ended without a file token=" + token + " error=" + error);
         postFailed(token, error);
         if ("cancelled".equals(error)) {
-            emit("File transfer cancelled");
+            emit(appContext.getString(R.string.xfer_cancelled), true);
         } else {
-            emit(appContext.getString(R.string.xfer_pick_unavailable));
+            emit(appContext.getString(R.string.xfer_pick_unavailable), true);
         }
     }
 
@@ -573,7 +574,7 @@ public class FileTransferClient {
             postFailed(token, "bad_filename");  // §REVIEW-1103：原本不回報，server 端一直等
             return;
         }
-        emit("Receiving file: " + safeName + " (0%)");
+        emit(appContext.getString(R.string.xfer_receiving, safeName, 0), false);
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
@@ -604,7 +605,7 @@ public class FileTransferClient {
             if (uri == null) {
                 Log.w(TAG, "[VIPLE-XFER] download: failed to allocate MediaStore entry");
                 // §REVIEW-1104：前面已顯示 0% 進度，配置失敗提早返回也要通知失敗，否則畫面停在 0%
-                emit("Receive failed: " + safeName);
+                emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
                 postFailed(token, "mediastore_insert_failed");
                 return;
             }
@@ -643,7 +644,7 @@ public class FileTransferClient {
                             if (bucket != lastBucket && bucket <= 20) {
                                 lastBucket = bucket;
                                 int pct = bucket * 5;
-                                emit("Receiving file: " + safeName + " (" + pct + "%)");
+                                emit(appContext.getString(R.string.xfer_receiving, safeName, pct), false);
                                 reportProgress(token, total, expectedSize);
                             }
                         }
@@ -688,11 +689,11 @@ public class FileTransferClient {
         if (canceled) {
             // cancelToken 已回報 canceled 並顯示訊息
         } else if (ok) {
-            emit("Received: " + safeName + " → Downloads");
+            emit(appContext.getString(R.string.xfer_received, safeName), true);
             postDone(token);
         } else {
             // §REVIEW-1104：下載失敗也要通知 UI 進入終態，3 秒後才會收起進度浮層
-            emit("Receive failed: " + safeName);
+            emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
             postFailed(token, "io_error");
         }
         Log.i(TAG, "[VIPLE-XFER] download finished token=" + token + " ok=" + ok
@@ -716,11 +717,11 @@ public class FileTransferClient {
         String safeName = uploadName(displayName);
         if (safeName == null) {
             Log.w(TAG, "[VIPLE-XFER] pick upload: unusable display name " + displayName);
-            emit("Send failed: " + displayName);
+            emit(appContext.getString(R.string.xfer_send_failed, displayName != null ? displayName : ""), true);
             postFailed(token, "bad_filename");
             return;
         }
-        emit("Sending file: " + safeName + " (0%)");
+        emit(appContext.getString(R.string.xfer_sending, safeName, 0), false);
         if (chunkSize > 0) {
             handleChunkedUpload(token, srcUri, safeName, size, chunkSize);  // §XFER-CHUNK
             return;
@@ -757,7 +758,7 @@ public class FileTransferClient {
                                 if (bucket != lastBucket && bucket <= 20) {
                                     lastBucket = bucket;
                                     int pct = bucket * 5;
-                                    emit("Sending file: " + fname + " (" + pct + "%)");
+                                    emit(appContext.getString(R.string.xfer_sending, fname, pct), false);
                                     // §REVIEW-1103：上傳方向 server 自己數 blob 位元組，不必再送進度
                                 }
                             }
@@ -797,9 +798,9 @@ public class FileTransferClient {
         if (canceled) {
             // cancelToken 已回報 canceled 並顯示訊息
         } else if (ok) {
-            emit("Sent: " + safeName);
+            emit(appContext.getString(R.string.xfer_sent, safeName), true);
         } else {
-            emit("Send failed: " + safeName);
+            emit(appContext.getString(R.string.xfer_send_failed, safeName), true);
             // server 有回應的話已自己 finalize；沒回應（連線失敗）才由這邊回報
             if (!responded) {
                 postFailed(token, "upload_failed");
@@ -934,7 +935,7 @@ public class FileTransferClient {
                                     int bucket = (int) (Math.min(plan.offset(), size) * 20L / size);
                                     if (bucket != lastBucket) {
                                         lastBucket = bucket;
-                                        emit("Sending file: " + safeName + " (" + (bucket * 5) + "%)");
+                                        emit(appContext.getString(R.string.xfer_sending, safeName, bucket * 5), false);
                                     }
                                 }
                                 break;
@@ -975,9 +976,9 @@ public class FileTransferClient {
         if (canceled) {
             // cancelToken 已回報 canceled 並顯示訊息；server 刪暫存檔
         } else if (ok) {
-            emit("Sent: " + safeName);
+            emit(appContext.getString(R.string.xfer_sent, safeName), true);
         } else {
-            emit("Send failed: " + safeName);
+            emit(appContext.getString(R.string.xfer_send_failed, safeName), true);
             if (!serverKnows) {
                 // server 不知道 client 放棄了：告訴它（它會刪暫存檔；送不到的話閒置 120 秒後自己收）
                 postFailed(token, failReason != null ? failReason : "upload_failed");
@@ -1153,8 +1154,8 @@ public class FileTransferClient {
         } catch (JSONException ignored) {}
     }
 
-    private void emit(String msg) {
-        if (listener != null) listener.onStatus(msg);
+    private void emit(String msg, boolean terminal) {
+        if (listener != null) listener.onStatus(msg, terminal);
     }
 
     /**

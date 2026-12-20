@@ -30,6 +30,7 @@ import javax.crypto.SecretKey;
 import org.xmlpull.v1.XmlPullParserException;
 
 import com.limelight.LimeLog;
+import com.limelight.R;
 import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -515,7 +516,7 @@ public class NvConnection {
 
         context.serverAppVersion = h.getServerVersion(serverInfo);
         if (context.serverAppVersion == null) {
-            context.connListener.displayMessage("Server version malformed");
+            context.connListener.displayMessage(appContext.getString(R.string.conn_server_version_malformed));
             return false;
         }
 
@@ -534,7 +535,7 @@ public class NvConnection {
         // even when we're actually paired.
         if (!usedRelayForServerInfo
                 && h.getPairState(serverInfo) != PairingManager.PairState.PAIRED) {
-            context.connListener.displayMessage("Device not paired with computer");
+            context.connListener.displayMessage(appContext.getString(R.string.conn_not_paired));
             return false;
         }
 
@@ -543,7 +544,7 @@ public class NvConnection {
         context.negotiatedHdr = (context.streamConfig.getSupportedVideoFormats() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
         // §REVIEW-1104：改用與 Limelight.h SCM_MASK_10BIT 一致的完整 10-bit 遮罩，避免 PyroWave 10-bit 或 4:4:4 10-bit 被誤判不支援 HDR
         if ((context.serverCodecModeSupport & 0x0A520200) == 0 && context.negotiatedHdr) {
-            context.connListener.displayTransientMessage("Your PC GPU does not support streaming HDR. The stream will be SDR.");
+            context.connListener.displayTransientMessage(appContext.getString(R.string.conn_host_hdr_unsupported));
             context.negotiatedHdr = false;
         }
         
@@ -554,17 +555,17 @@ public class NvConnection {
         // Check for a supported stream resolution
         if ((context.streamConfig.getWidth() > 4096 || context.streamConfig.getHeight() > 4096) &&
                 (h.getServerCodecModeSupport(serverInfo) & 0x200) == 0 && context.isNvidiaServerSoftware) {
-            context.connListener.displayMessage("Your host PC does not support streaming at resolutions above 4K.");
+            context.connListener.displayMessage(appContext.getString(R.string.conn_host_above_4k_unsupported));
             return false;
         }
         else if ((context.streamConfig.getWidth() > 4096 || context.streamConfig.getHeight() > 4096) &&
                 (context.streamConfig.getSupportedVideoFormats() & ~MoonBridge.VIDEO_FORMAT_MASK_H264) == 0) {
-            context.connListener.displayMessage("Your streaming device must support HEVC or AV1 to stream at resolutions above 4K.");
+            context.connListener.displayMessage(appContext.getString(R.string.conn_device_above_4k_codec_required));
             return false;
         }
         else if (context.streamConfig.getHeight() >= 2160 && !h.supports4K(serverInfo)) {
             // Client wants 4K but the server can't do it
-            context.connListener.displayTransientMessage("You must update GeForce Experience to stream in 4K. The stream will be 1080p.");
+            context.connListener.displayTransientMessage(appContext.getString(R.string.conn_host_update_for_4k));
             
             // Lower resolution to 1080p
             context.negotiatedWidth = 1920;
@@ -599,7 +600,7 @@ public class NvConnection {
             LimeLog.info("Using deprecated app lookup method - Please specify an app ID in your StreamConfiguration instead");
             app = h.getAppByName(context.streamConfig.getApp().getAppName());
             if (app == null) {
-                context.connListener.displayMessage("The app " + context.streamConfig.getApp().getAppName() + " is not in GFE app list");
+                context.connListener.displayMessage(appContext.getString(R.string.conn_app_not_in_host_list, context.streamConfig.getApp().getAppName()));
                 return false;
             }
         }
@@ -610,7 +611,7 @@ public class NvConnection {
                 if (h.getCurrentGame(serverInfo) == app.getAppId()) {
                     try {
                         if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
-                            context.connListener.displayMessage("Failed to resume existing session");
+                            context.connListener.displayMessage(appContext.getString(R.string.conn_resume_failed));
                             return false;
                         }
                         if (!acceptVrSession(context)) {
@@ -636,7 +637,7 @@ public class NvConnection {
                         }
                         // §QUEST-VR：relay 的 /resume 不帶 vr*，接上去會變成平面 session。
                         if (context.streamConfig.getVrLaunch() != null) {
-                            context.connListener.displayMessage("Connection to the host failed. VR streaming was not started.");
+                            context.connListener.displayMessage(appContext.getString(R.string.conn_vr_host_connect_failed));
                             return false;
                         }
                         // VipleStream: Direct resume failed, try relay
@@ -652,14 +653,11 @@ public class NvConnection {
                 if (e.getErrorCode() == 470) {
                     // This is the error you get when you try to resume a session that's not yours.
                     // Because this is fairly common, we'll display a more detailed message.
-                    context.connListener.displayMessage("This session wasn't started by this device," +
-                            " so it cannot be resumed. End streaming on the original " +
-                            "device or the PC itself and try again. (Error code: "+e.getErrorCode()+")");
+                    context.connListener.displayMessage(appContext.getString(R.string.conn_resume_other_device, e.getErrorCode()));
                     return false;
                 }
                 else if (e.getErrorCode() == 525) {
-                    context.connListener.displayMessage("The application is minimized. Resume it on the PC manually or " +
-                            "quit the session and start streaming again.");
+                    context.connListener.displayMessage(appContext.getString(R.string.conn_app_minimized));
                     return false;
 
                 } else {
@@ -679,14 +677,12 @@ public class NvConnection {
             XmlPullParserException {
         try {
             if (!h.quitApp()) {
-                context.connListener.displayMessage("Failed to quit previous session! You must quit it manually");
+                context.connListener.displayMessage(appContext.getString(R.string.conn_quit_previous_failed));
                 return false;
             } 
         } catch (HostHttpResponseException e) {
             if (e.getErrorCode() == 599) {
-                context.connListener.displayMessage("This session wasn't started by this device," +
-                        " so it cannot be quit. End streaming on the original " +
-                        "device or the PC itself. (Error code: "+e.getErrorCode()+")");
+                context.connListener.displayMessage(appContext.getString(R.string.conn_quit_other_device, e.getErrorCode()));
                 return false;
             }
             else {
@@ -702,7 +698,7 @@ public class NvConnection {
         // Launch the app since it's not running
         try {
             if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
-                context.connListener.displayMessage("Failed to launch application");
+                context.connListener.displayMessage(appContext.getString(R.string.conn_launch_failed));
                 return false;
             }
             if (!acceptVrSession(context)) {
@@ -716,7 +712,7 @@ public class NvConnection {
             }
             // §QUEST-VR：relay 的 /launch 不帶 vr*，接上去會變成平面 session。
             if (context.streamConfig.getVrLaunch() != null) {
-                context.connListener.displayMessage("Connection to the host failed. VR streaming was not started.");
+                context.connListener.displayMessage(appContext.getString(R.string.conn_vr_host_connect_failed));
                 return false;
             }
             // VipleStream: Direct launch failed, try relay
@@ -739,7 +735,7 @@ public class NvConnection {
         VrSessionInfo session = context.vrSession;
         if (session == null || !session.valid) {
             LimeLog.warning("[VIPLE-VR-SESSION] server did not confirm a VR session");
-            context.connListener.displayMessage("The host did not start a VR session. The host does not support VR, or PCVR is not enabled.");
+            context.connListener.displayMessage(appContext.getString(R.string.conn_vr_session_not_started));
             return false;
         }
         if (session.tileW > 0) {
@@ -1172,7 +1168,7 @@ public class NvConnection {
                     // §REVIEW-1104：relay 連線且無 STUN 位址又無 UDP relay 時直接中止，避免 UDP 打向 loopback
                     if (relayTunnel != null && (context.stunAddress == null || context.stunAddress.isEmpty())) {
                         LimeLog.severe("[VIPLE-NAT] Relay connection has no STUN address and no UDP relay; aborting");
-                        context.connListener.displayMessage("Relay connection requires STUN address");
+                        context.connListener.displayMessage(appContext.getString(R.string.conn_relay_requires_stun));
                         context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_UDP_47998 | MoonBridge.ML_PORT_FLAG_UDP_47999, 0);
                         relayTunnel.stopTunnel();
                         relayTunnel = null;
