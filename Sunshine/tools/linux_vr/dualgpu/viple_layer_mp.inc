@@ -591,7 +591,10 @@ bool mp_ensure_scale_tmp(std::unique_lock<DevMu> &lk, int e, VkFormat tmp_fmt, E
   }
   VkImage im = VK_NULL_HANDLE;
   VkDeviceMemory mm = VK_NULL_HANDLE;
-  if (!make_scale_tmp_image(on_b, g.cap_w, g.cap_h, tmp_fmt, &im, &mm, fail)) return false;
+  if (on_b) own_hold_release("scaling image", VK_NULL_HANDLE, true);
+  const bool ok = make_scale_tmp_image(on_b, g.cap_w, g.cap_h, tmp_fmt, &im, &mm, fail);
+  if (on_b) own_hold_refill();
+  if (!ok) return false;
   t.img = im;
   t.mem = mm;
   t.w = g.cap_w;
@@ -677,6 +680,13 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
   if (!g_mp.ring_made) {
     const uint64_t now = now_ns();
     if (g_mp.ring_retry_at && now < g_mp.ring_retry_at) return MpRingAction::Skip;
+    if (cap_on_b(1)) own_hold_release("capture ring", VK_NULL_HANDLE, true);
+    struct HoldRefill {
+      bool on_b;
+      ~HoldRefill() {
+        if (on_b) own_hold_refill();
+      }
+    } hold_refill {cap_on_b(1)};
     ExportImgFail fail {};
     for (int e = 0; e < 2; e++)
       for (int s = 0; s < 3; s++) {
@@ -685,8 +695,8 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
           drop_cap_ring_slots();
           mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, ring_fmt, s, fail);
           // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）。
-          // §DUAL-BFAIL-RING：記憶體不足要持續 10 秒、失敗 5 次才算（遊戲載入時常常只是瞬間吃滿，1 秒後重試就配得到）
-          if (cap_on_b(e) && !g.nvk && ring_fail_is_fault((int32_t) fail.res, g_mp.ring_fails, now - g_mp.ring_fail_t0))
+          // §DUAL-BFAIL-RING：記憶體不足要持續 10 秒（還沒送過畫面放寬到 30 秒）、失敗 5 次才算（遊戲載入時常常只是瞬間吃滿）
+          if (cap_on_b(e) && !g.nvk && ring_fail_is_fault((int32_t) fail.res, g_mp.ring_fails, now - g_mp.ring_fail_t0, g.cap_sent > 0))
             b_fault_raise_result("capture images", fail.res);
           return MpRingAction::Skip;
         }
@@ -1128,7 +1138,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
         if (cap_on_b(e) && !g.nvk) {
           // §DUAL-BFAIL：配不到就是沒有右眼；§DUAL-BFAIL-RING：記憶體不足要持續才算（每幀都會再試）
           if (!g_mp.scale_tmp_fails++) g_mp.scale_tmp_fail_t0 = now;
-          if (ring_fail_is_fault((int32_t) fail.res, g_mp.scale_tmp_fails, now - g_mp.scale_tmp_fail_t0)) b_fault_raise_result("scaling image", fail.res);
+          if (ring_fail_is_fault((int32_t) fail.res, g_mp.scale_tmp_fails, now - g_mp.scale_tmp_fail_t0, g.cap_sent > 0)) b_fault_raise_result("scaling image", fail.res);
         }
         g_mp.skip_frames++;
         if (!g_mp.scale_tmp_log_ns || now - g_mp.scale_tmp_log_ns >= 10000000000ull) {

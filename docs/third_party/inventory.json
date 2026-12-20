@@ -372,7 +372,7 @@
     },
     {
       "id": "headset-ffmpeg",
-      "name": "FFmpeg（cgutman fork，＋兩個本地 patch）",
+      "name": "FFmpeg（cgutman fork，＋三個本地 patch）",
       "kind": "fetchcontent",
       "paths": [
         "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
@@ -382,7 +382,7 @@
         "fork": "https://github.com/cgutman/FFmpeg",
         "fork_branch": "moonlight_9.0_r1"
       },
-      "version": "n9.0＋24 個 fork commit（d17de7e）＋ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch",
+      "version": "n9.0＋24 個 fork commit（d17de7e）＋ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch、ffmpeg-http-chunked-eof.patch",
       "base_commit": "d32b387f2b0a484599d4587d651891f0c63c4238",
       "fork_commit": "d17de7e33f1332cc2fb3f5afab9ed4f29699c5a0",
       "match": {
@@ -2628,7 +2628,7 @@
       },
       "delta": {
         "patch": "docs/third_party/patches/opencomposite.patch",
-        "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）"
+        "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）；0004 BC1／BC2／BC3／BC7 壓縮貼圖改用 RGBA8 swapchain 以著色器畫入，不中止遊戲；0005 IVRRenderModels 查不到模型或緩衝區太小時回錯誤碼而不中止；0006 SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle 時略過而不讀空指標；0007 對遊戲的 D3D11 immediate context 開多執行緒保護、多步驟繪圖整段上鎖；0008 換成遊戲的顯示裝置重建 OpenXR 場次時整段上鎖、換好才設旗標，舊的場次資料不釋放"
       }
     },
     {

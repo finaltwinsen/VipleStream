@@ -61,6 +61,7 @@
 #include "viple_dual_proto.h"
 #include "viple_layer_ring_policy.h"
 #include "viple_layer_bfail.h"
+#include "viple_layer_memtype.h"  // §DUAL-REBAR：小 BAR heap 判斷與系統記憶體備援型別挑選
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
@@ -465,6 +466,7 @@ namespace {
     bool ext = false;        // §DUAL-SHARED：從別的裝置匯入的
     int pin = 0;             // 有執行緒正在抄這塊、途中會放掉鎖：不可以釋放
     uint32_t type_b = UINT32_MAX;  // B 那塊的記憶體型別（綁定前核對用，viple_layer_nvk.inc）
+    bool b_small_bar = false;      // §DUAL-REBAR：這塊計入 B 的小 BAR heap 用量（釋放時要減回去）
   };
   // DXVK 一幀會對同一條 CB begin 好幾次；3 槽在影子沒被送出時會用完。
   constexpr int kShadowRing = 8;
@@ -925,6 +927,17 @@ namespace {
     VkPhysicalDeviceFeatures features {};
     bool has_features = false;
     VkPhysicalDeviceMemoryProperties mem_a {}, mem_b {};
+    // §DUAL-REBAR：B 在小 BAR heap 上已配置的總量（含尚未釋放完的），以及改放系統記憶體的統計
+    std::atomic<uint64_t> b_bar_used {0};
+    std::atomic<uint64_t> b_sysmem_n {0};
+    std::atomic<uint64_t> b_sysmem_bytes {0};
+    // §DUAL-VRAM-RESERVE：B 顯存滿時，純 DEVICE_LOCAL 改放系統記憶體的累計統計
+    std::atomic<uint64_t> b_spill_n {0};
+    std::atomic<uint64_t> b_spill_bytes {0};
+    // §DUAL-VRAM-RESERVE：在 B 上預先佔住一塊 device-local 記憶體，配擷取環／縮放暫存圖前才放掉（皆在 g.mu 鎖內存取）
+    uint32_t own_hold_take_logs = 0;
+    uint32_t own_hold_fail_logs = 0;
+    uint32_t own_hold_rel_logs = 0;
     float period_a = 1.f, period_b = 1.f;
     char name_a[128] {}, name_b[128] {};
     uint8_t uuid_a[16] {}, uuid_b[16] {};
@@ -1424,6 +1437,29 @@ namespace {
     return mp.memoryTypes[idx].propertyFlags;
   }
 
+  // §DUAL-REBAR：安全扣除小 BAR heap 用量，避免任何異常順序造成無號整數下溢
+  void b_bar_sub(State *st, VkDeviceSize n) {
+    uint64_t cur = st->b_bar_used.load(std::memory_order_relaxed);
+    while (cur > 0) {
+      const uint64_t next = cur > n ? (cur - n) : 0;
+      if (st->b_bar_used.compare_exchange_weak(cur, next, std::memory_order_relaxed, std::memory_order_relaxed)) break;
+    }
+  }
+
+  // 開發測試用開關 VIPLE_TEST_B_BAR_MB=<n>：把 B 的小 BAR heap 當成只有 n MB，方便在沒有 ReBAR 的測試機驗證換型別路徑
+  VkDeviceSize b_bar_cap_override() {
+    static const VkDeviceSize cap = []() -> VkDeviceSize {
+      const char *e = vcfg("VIPLE_TEST_B_BAR_MB");
+      if (!e || !e[0]) return (VkDeviceSize) 0;
+      char *end = nullptr;
+      const long long mb = std::strtoll(e, &end, 10);
+      if (end == e || mb <= 0) return (VkDeviceSize) 0;
+      logfmt("test hook VIPLE_TEST_B_BAR_MB=%lld enabled: treating second GPU small BAR heap as %lld MB", mb, mb);
+      return (VkDeviceSize) mb * 1024ull * 1024ull;
+    }();
+    return cap;
+  }
+
   void seen_dev(VkDevice d) {
     if (d && !g.dev_app) {
       g.dev_app = d;
@@ -1649,6 +1685,7 @@ namespace {
   struct GenTx;
   bool vs_defer_alloc(uint64_t img_key, VkDeviceSize sz, uint32_t ty);
   bool vs_no_replay();
+  bool vs_bda_ignore();
   void vs_note_bind(uint64_t img_key, uint64_t mem_key, VkDeviceSize off);
   bool vs_view_defer(uint64_t view_key, const VkImageViewCreateInfo *ci);
   void vs_view_gone(uint64_t view_key, uint64_t img_key);
@@ -1669,6 +1706,7 @@ namespace {
   bool vs_rp(Cb *c, const VkRenderingInfo *info);
   void vs_rp_need(Cb *c, const VkRenderingInfo *info);
   void vs_stats();
+  void vs_forget_instance(VkInstance inst);
   // §DUAL-SHARED 從別的裝置匯入的影像（viple_layer_shared.inc）
   inline bool shr_any() { return g.shr_n.load(std::memory_order_relaxed) > 0; }
   void shr_bind_img(uint64_t key, Img &im);
@@ -1719,6 +1757,151 @@ namespace {
   VkResult b_submit2(VkQueue qb, const VkSubmitInfo2 &si, VkFence fence, bool app);
   void b_cut();
   void b_fault_service();
+  // §DUAL-VRAM-RESERVE：B 顯存滿改放系統記憶體的統計與 log
+  void b_note_spill(VkDeviceSize sz) {
+    const uint64_t k = g.b_spill_n.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t tot = g.b_spill_bytes.fetch_add(sz, std::memory_order_relaxed) + sz;
+    if (k <= 8 || (k % 64) == 0)
+      logfmt("[VIPLE-DUAL-SPILL] second GPU is full: %.1f MB block placed in system memory (total %.1f MB in %llu blocks)",
+        (double) sz / 1048576.0, (double) tot / 1048576.0, (unsigned long long) k);
+  }
+  // §DUAL-VRAM-RESERVE：開發用覆寫 VIPLE_MIRROR_VRAM_HOLD_MB（0＝不佔位；未設或負數回 -1）
+  int64_t own_hold_override_mb() {
+    static const int64_t ov = []() -> int64_t {
+      const char *e = vcfg("VIPLE_MIRROR_VRAM_HOLD_MB");
+      if (!e || !e[0]) return -1;
+      char *end = nullptr;
+      const long long mb = std::strtoll(e, &end, 10);
+      if (end == e || mb < 0) return -1;
+      logfmt("[VIPLE-DUAL-HOLD] override VIPLE_MIRROR_VRAM_HOLD_MB=%lld MB", mb);
+      return mb;
+    }();
+    return ov;
+  }
+  uint64_t own_hold_initial_mb() {
+    const int64_t ov = own_hold_override_mb();
+    if (ov >= 0) return (uint64_t) ov;
+    const VkDeviceSize b_heap = viple_dual_memtype::largest_local_heap(g.mem_b);
+    constexpr VkDeviceSize kGiB = 1024ull * 1024ull * 1024ull;
+    if (b_heap >= 4 * kGiB) return 192;
+    if (b_heap >= 2 * kGiB) return 96;
+    return 0;
+  }
+  // 佔位整個行程只有一份（g_own_hold.mu 保護；它是葉鎖，拿著它不可以再拿 layer 其他的鎖）。Unity 遊戲常在同一個行程建
+  // 兩個都帶第二張卡的裝置，其中一個不繪圖、活到場次結束：每個裝置各佔一份的話，不繪圖的那一份整場不會放掉，
+  // 預留的 512 MB 就少了 192 MB（2026-12-20 審查；Tiny Flock、Dance Dash、Sword Trip、Toy Trains 的 log 都是兩個裝置）。
+  // 誰先建好誰佔。要配擷取環／縮放暫存圖的裝置不管是誰佔的都放得掉（兩個裝置在同一張卡上，放掉的空間誰都用得到），
+  // 配完由它自己佔回 64 MB。
+  struct OwnHold {
+    std::mutex mu;
+    State *owner = nullptr;
+    VkDevice dev = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkDeviceSize bytes = 0;
+    PFN_vkFreeMemory free_mem = nullptr;
+    // 佔位的那個裝置自己收場（銷毀、停分眼）把佔位放掉了：同一個行程裡還在用第二張卡的裝置看到就補佔一份
+    //（own_hold_retake_if_vacated）。不補的話，從這時到它建好擷取環為止整個行程沒有佔位
+    std::atomic<bool> vacated {false};
+  };
+  OwnHold g_own_hold;
+  // 以下佔位函式呼叫時都必須已拿著自己那個裝置的鎖（g.mu）
+  void own_hold_take(uint64_t mb) {
+    if (mb == 0 || !g.dev_b || g.split_off || g.b_failed || b_unused()) return;
+    Disp &d = own_disp(true);
+    if (!d.alloc_mem) return;
+    const uint32_t ty = pick_type(g.mem_b, 0xFFFFFFFFu, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (ty == UINT32_MAX || viple_dual_memtype::small_bar_type(g.mem_b, ty)) return;
+    VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = (VkDeviceSize) mb * 1024ull * 1024ull;
+    ai.memoryTypeIndex = ty;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkResult r = VK_SUCCESS;
+    {
+      std::lock_guard hl(g_own_hold.mu);
+      if (g_own_hold.mem) return;  // 行程裡已經有一份（自己的或別的裝置的）
+      r = d.alloc_mem(g.dev_b, &ai, nullptr, &mem);
+      if (r == VK_SUCCESS && mem) {
+        g_own_hold.owner = &g;
+        g_own_hold.dev = g.dev_b;
+        g_own_hold.mem = mem;
+        g_own_hold.bytes = ai.allocationSize;
+        g_own_hold.free_mem = d.free_mem;
+      }
+    }
+    if (r == VK_SUCCESS && mem) {
+      if (g.own_hold_take_logs++ < 16)
+        logfmt("[VIPLE-DUAL-HOLD] second GPU: holding %llu MB for the capture images", (unsigned long long) mb);
+    } else if (g.own_hold_fail_logs++ < 8) {
+      logfmt("[VIPLE-DUAL-HOLD] second GPU: could not hold %llu MB (VkResult %d), continuing without it", (unsigned long long) mb, (int) r);
+    }
+  }
+  /// @param any_owner 別的裝置佔的也放掉（要配擷取環／縮放暫存圖時用）；其餘的收場只放自己佔的
+  void own_hold_forget();
+  void own_hold_release(const char *why, VkDevice db_override = VK_NULL_HANDLE, bool any_owner = false) {
+    // 自己的第二張卡卡住或已經切斷：不對同一張實體卡叫驅動，也不等別的裝置可能卡在釋放裡的那把鎖
+    //（own_hold_forget 用 try_lock 就是為了不等；收場路徑上緊接著還會走到這裡，這裡等了一樣會卡住）
+    if (g.b_gone || b_dead()) {
+      own_hold_forget();
+      return;
+    }
+    VkDeviceSize bytes = 0;
+    bool other = false;
+    {
+      std::lock_guard hl(g_own_hold.mu);
+      if (!g_own_hold.mem) return;
+      other = g_own_hold.owner != &g;
+      if (other) {
+        // 佔的那個裝置的第二張卡卡住或遺失過：不可以再對它叫驅動（會卡住），留給它自己的收場丟掉
+        if (!any_owner || !g_own_hold.owner || st_b_dead(g_own_hold.owner)) return;
+        // 在鎖裡釋放：佔的那個裝置要銷毀時也得先進這把鎖，不會在我們叫驅動的中途把裝置關掉
+        if (g_own_hold.dev && g_own_hold.free_mem) g_own_hold.free_mem(g_own_hold.dev, g_own_hold.mem, nullptr);
+      } else {
+        const VkDevice dev = db_override ? db_override : g.dev_b;
+        if (dev && !g.b_gone) {
+          Disp &d = own_disp(true);
+          // 必須同步釋放，緊接著要配的擷取環／縮放暫存圖才用得到這塊空間
+          if (d.free_mem) d.free_mem(dev, g_own_hold.mem, nullptr);
+        }
+      }
+      bytes = g_own_hold.bytes;
+      g_own_hold.owner = nullptr;
+      g_own_hold.dev = VK_NULL_HANDLE;
+      g_own_hold.mem = VK_NULL_HANDLE;
+      g_own_hold.bytes = 0;
+      g_own_hold.free_mem = nullptr;
+      // 收場的釋放（不是為了配擷取環：那一種配完自己會佔回去）：留記號給同行程的其他裝置補佔
+      if (!any_owner) g_own_hold.vacated.store(true, std::memory_order_relaxed);
+    }
+    if (g.own_hold_rel_logs++ < 8)
+      logfmt("[VIPLE-DUAL-HOLD] released %llu MB (%s%s)", (unsigned long long) (bytes >> 20), why ? why : "", other ? ", held by another device of this process" : "");
+  }
+  /// 第二張卡切斷或遺失之後：自己佔的那一份不可以再對驅動釋放，只把紀錄丟掉（物件留到行程結束）。
+  /// 用 try_lock：別的裝置剛好卡在對這張卡的釋放裡時不等它（等了遊戲會卡在結束的地方），紀錄留著也只是之後不再佔位
+  void own_hold_forget() {
+    std::unique_lock hl(g_own_hold.mu, std::try_to_lock);
+    if (!hl.owns_lock() || g_own_hold.owner != &g) return;
+    g_own_hold.owner = nullptr;
+    g_own_hold.dev = VK_NULL_HANDLE;
+    g_own_hold.mem = VK_NULL_HANDLE;
+    g_own_hold.bytes = 0;
+    g_own_hold.free_mem = nullptr;
+  }
+  void own_hold_refill() {
+    if (!g.dev_b || g.split_off || g.b_failed || b_unused()) return;
+    const uint64_t init_mb = own_hold_initial_mb();
+    if (init_mb == 0) return;
+    own_hold_take(init_mb < 64 ? init_mb : 64);
+  }
+  /// 佔位的裝置自己收場放掉之後，由還在用第二張卡的裝置補佔（AllocMem 每次進來看一眼；平常只是一次原子讀取）。
+  /// 正在收場的那個裝置自己不會補（第二張卡已清掉、停了分眼或壞了）
+  void own_hold_retake_if_vacated() {
+    if (!g_own_hold.vacated.load(std::memory_order_relaxed)) return;
+    if (!g.dev_b || g.split_off || g.b_failed || g.b_gone || b_unused() || b_dead()) return;
+    if (!g_own_hold.vacated.exchange(false, std::memory_order_relaxed)) return;
+    // 擷取環已經建好的話只留 64 MB（跟建完環之後佔回去的一樣多），還沒建就照開場的量
+    if (g_mp.ring_made || g.cap_ready) own_hold_refill();
+    else own_hold_take(own_hold_initial_mb());
+  }
   bool mp_dev_fault(bool capture);
   void nvk_enable_sync2(VkDeviceCreateInfo &ci, VkPhysicalDeviceSynchronization2Features &f);
   void nvk_log_exts();
@@ -2286,6 +2469,17 @@ namespace {
       logf("連不上 capture-dual.sock，右眼擷取停用");
       return;
     }
+    // §DUAL-VRAM-RESERVE：配擷取環前放掉 B 的佔位記憶體，成功或失敗後都再佔回 64 MB
+    own_hold_release("capture ring", VK_NULL_HANDLE, true);
+    struct HoldRefill {
+      State *st;
+      ~HoldRefill() {
+        State *prev = t_dev;
+        t_dev = st;
+        own_hold_refill();
+        t_dev = prev;
+      }
+    } hold_refill {t_dev};
     ExportImgFail fail {};
     for (int e = 0; e < 2; e++) {
       for (int s = 0; s < 3; s++) {
@@ -2813,6 +3007,14 @@ namespace {
     if (memp) {
       memp(g.phys_a, &g.mem_a);
       memp(g.phys_b, &g.mem_b);
+      const VkDeviceSize vis_a = viple_dual_memtype::cpu_visible_vram(g.mem_a);
+      const VkDeviceSize tot_a = viple_dual_memtype::largest_local_heap(g.mem_a);
+      const VkDeviceSize vis_b = viple_dual_memtype::cpu_visible_vram(g.mem_b);
+      const VkDeviceSize tot_b = viple_dual_memtype::largest_local_heap(g.mem_b);
+      logfmt("[VIPLE-DUAL-BAR] CPU-visible video memory: first GPU %llu MB of %llu MB (resizable BAR %s), second GPU %llu MB of %llu MB (resizable BAR %s)",
+        (unsigned long long) (vis_a >> 20), (unsigned long long) (tot_a >> 20), (tot_a > 0 && vis_a >= tot_a) ? "on" : "off",
+        (unsigned long long) (vis_b >> 20), (unsigned long long) (tot_b >> 20), (tot_b > 0 && vis_b >= tot_b) ? "on" : "off");
+      own_hold_take(own_hold_initial_mb());
     }
     if (g.B.get_queue) {
       VkQueue qq = VK_NULL_HANDLE;
@@ -3027,6 +3229,13 @@ namespace {
       // §DUAL-BFAIL：第二張卡壞掉、裝置留著沒關。這時銷毀 instance，驅動會去收那個裝置：實測不是等它做完等到永遠，就是當在驅動裡
       logf("[VIPLE-DUAL-BFAIL] 底下還有第二張卡壞掉後留著的裝置：instance 也留到行程結束");
       return;
+    }
+    vs_forget_instance(inst);
+    {
+      std::lock_guard lk(g_reg_mu);
+      if (g_last_inst.inst == inst) {  // 銷毀後 loader 可能把同一個位址發給新的 instance，不可以再拿這份往下傳
+        g_last_inst = g_insts.empty() ? InstInfo {} : g_insts.begin()->second;
+      }
     }
     auto next = in.gipa ? (PFN_vkDestroyInstance) in.gipa(inst, "vkDestroyInstance") : nullptr;
     if (next) next(inst, alloc);
@@ -3458,6 +3667,7 @@ namespace {
       }
       if (g.dev_b && g.b_gone) {
         // §DUAL-BFAIL：B 卡住或遺失過。它的裝置與物件留到行程結束：關它可能要等它做完，遊戲會卡在結束的地方
+        own_hold_forget();
         shr_destroy();
         b_inject_release();
         g.dev_b = VK_NULL_HANDLE;
@@ -4299,6 +4509,7 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkAllocateMemory");
     ensure_b();
+    own_hold_retake_if_vacated();  // §DUAL-VRAM-RESERVE
     VkMemoryAllocateFlagsInfo *afi = nullptr;
     if (g.bda && g.dev_b)
       for (auto *n = (VkBaseOutStructure *) ci->pNext; n; n = n->pNext)
@@ -4383,6 +4594,21 @@ namespace {
       } else if (ded_img_a && ex.ded.image && !ex.ded.buffer && !ex.has_exp && !ex.import && vs_defer_alloc(ded_img_a, sz, ty)) {
         // render target 的專屬記憶體：B 上等第一次要用才配（viple_layer_vsave.inc）
       } else {
+        // §DUAL-REBAR：B 沒有 ReBAR 時，主卡（有 ReBAR）的動態 buffer chunk 會太大或塞滿 B 的小 BAR heap；
+        // 先改放系統記憶體，留住小 BAR 空間給後面真的要放進去的塊
+        const VkDeviceSize cap_ov = b_bar_cap_override();
+        const VkDeviceSize bar_heap = viple_dual_memtype::small_bar_heap_size(g.mem_b, ty);
+        const VkDeviceSize eff_bar = (cap_ov > 0 && bar_heap > 0) ? cap_ov : bar_heap;
+        const VkDeviceSize bar_used0 = g.b_bar_used.load(std::memory_order_relaxed);
+        const char *bar_fb_why = nullptr;
+        const auto bar_skip = viple_dual_memtype::classify_small_bar(g.mem_b, ty, sz, bar_used0, cap_ov);
+        if (bar_skip != viple_dual_memtype::SmallBarSkip::None) {
+          const uint32_t sty = viple_dual_memtype::sysmem_type(g.mem_b, bits, fl);
+          if (sty != UINT32_MAX) {
+            ty = sty;
+            bar_fb_why = bar_skip == viple_dual_memtype::SmallBarSkip::TooBig ? "too-big" : "nearly-full";
+          }
+        }
         void *pn = nullptr;
         ex.exp.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
         ex.ded.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
@@ -4443,10 +4669,61 @@ namespace {
             logfmt("AllocMem B：size=%llu type=%u ded=%d img=%p buf=%p exp=%d handleTypes=0x%x flags=%d/0x%x replay=0x%llx img_skip=%llu", (unsigned long long) sz, ty, ex.has_ded ? 1 : 0, (void *) ex.ded.image, (void *) ex.ded.buffer,
               ex.has_exp ? 1 : 0, ex.has_exp ? (unsigned) ex.exp.handleTypes : 0u, ex.has_flags ? 1 : 0, ex.has_flags ? (unsigned) ex.flags.flags : 0u, (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) g.bda_img_skip);
         }
-        VkResult br = b_inject_alloc() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+        auto try_alloc_b = [&]() -> VkResult {
+          if (b_inject_alloc()) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+          if (cap_ov > 0 && viple_dual_memtype::small_bar_type(g.mem_b, bi.memoryTypeIndex)) {
+            const uint64_t u = g.b_bar_used.load(std::memory_order_relaxed);
+            if (u > cap_ov || sz > cap_ov - u) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+          }
+          return g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+        };
+        auto try_sysmem_fallback = [&](VkResult &cur_br) {
+          if ((cur_br != VK_ERROR_OUT_OF_DEVICE_MEMORY && cur_br != VK_ERROR_OUT_OF_HOST_MEMORY) ||
+              !viple_dual_memtype::small_bar_type(g.mem_b, ty)) return;
+          const uint32_t sty = viple_dual_memtype::sysmem_type(g.mem_b, bits, fl);
+          if (sty == UINT32_MAX) return;
+          ty = sty;
+          bi.memoryTypeIndex = ty;
+          bar_fb_why = "out-of-memory";
+          cur_br = try_alloc_b();
+        };
+        bool spilled = false;
+        // 這一塊原本是帶著 A 的位址去要的（嚴格位址模式）。溢出時位址保不住的話，之後 GetBda 一比就停分眼
+        const bool want_replay = moc.opaqueCaptureAddress != 0;
+        auto try_spill_fallback = [&](VkResult &cur_br) {
+          if ((cur_br != VK_ERROR_OUT_OF_DEVICE_MEMORY && cur_br != VK_ERROR_OUT_OF_HOST_MEMORY) || g.nvk || ex.has_exp) return;
+          constexpr VkMemoryPropertyFlags kDlHv = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+          const VkMemoryPropertyFlags tf = type_flags(g.mem_b, ty);
+          uint32_t spy = UINT32_MAX;
+          if (tf == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            spy = viple_dual_memtype::spill_type(g.mem_b, bits);
+          } else if ((tf & kDlHv) == kDlHv && !viple_dual_memtype::small_bar_type(g.mem_b, ty)) {
+            // 第二張卡有開 ReBAR：DXVK 的動態／上傳 buffer chunk 在它上面是 DEVICE_LOCAL|HOST_VISIBLE、位在最大的 heap
+            //（不是小 BAR，try_sysmem_fallback 不管）。顯存滿時改放一樣能映射的系統記憶體型別，映射方式照舊
+            spy = viple_dual_memtype::sysmem_type(g.mem_b, bits, fl);
+          }
+          if (spy == UINT32_MAX) return;
+          const uint32_t ty0 = ty;
+          ty = spy;
+          bi.memoryTypeIndex = ty;
+          const VkResult sr = try_alloc_b();
+          if (sr == VK_SUCCESS) {
+            spilled = true;
+            cur_br = sr;
+          } else {
+            // 系統記憶體也要不到：換回原本的型別，後面的重試與錯誤回報照原本的走。
+            // 裝置在這一刻遺失要帶出去，不然最後會被回報成記憶體不足、當成第二張卡還活著（晚幾秒才切斷）
+            ty = ty0;
+            bi.memoryTypeIndex = ty0;
+            if (sr == VK_ERROR_DEVICE_LOST) cur_br = sr;
+          }
+        };
+        VkResult br = try_alloc_b();
+        // 小 BAR 配置失敗時先改放系統記憶體再配一次，避免先拿著鎖等 slow_free_flush(2000) 最多兩秒
+        try_sysmem_fallback(br);
         if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) {
           slow_free_flush(2000);
-          if (!b_inject_alloc()) br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+          br = try_alloc_b();
         }
         if (br != VK_SUCCESS && moc.opaqueCaptureAddress) {
           // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻可能還留在錄製佇列、延後銷毀或背景執行緒裡：全部清空再要一次
@@ -4454,11 +4731,14 @@ namespace {
           const uint64_t tr0 = now_ns();
           g.bda_retry++;
           s1b_flush_all_frees();
-          br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+          br = try_alloc_b();
+          // §DUAL-VRAM-RESERVE：顯存滿的話，趁還帶著 A 的位址先改放系統記憶體——位址照 A 的，嚴格位址模式才不會因為
+          // 「兩張卡的位址不同」停分眼。拿掉位址之後才溢出的話，溢出等於白做（見下面最後一次 try_spill_fallback 的條件）
+          if (br != VK_SUCCESS) try_spill_fallback(br);
           if (br == VK_SUCCESS) {
             if (g.bda_retry <= 8)
-              logfmt("AllocMem B capture-replay addr=0x%llx size=%llu init failed (%d), retry succeeded in %.1f ms",
-                (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) sz, (int) br0, (now_ns() - tr0) / 1e6);
+              logfmt("AllocMem B capture-replay addr=0x%llx size=%llu init failed (%d), retry succeeded in %.1f ms%s",
+                (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) sz, (int) br0, (now_ns() - tr0) / 1e6, spilled ? " (in system memory)" : "");
           } else {
             g.bda_alloc_fail++;
             if (g.bda_alloc_fail <= 32)
@@ -4466,9 +4746,15 @@ namespace {
                 (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) sz, (int) br0, (int) br, (now_ns() - tr0) / 1e6);
             bi.pNext = moc.pNext;  // 要不到同樣的位址就隨便給，並拿掉 capture-replay 旗標以免佔住 A 之後要用的位址區間；真的有人拿位址時 GetBda 會發現不同、停用分眼
             if (ex.has_flags) ex.flags.flags &= ~(VkMemoryAllocateFlags) VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
-            br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+            br = try_alloc_b();
           }
+          try_sysmem_fallback(br);
         }
+        // §DUAL-VRAM-RESERVE：重試後仍滿，改放系統記憶體（g.nvk 因 nvk_bind_ok 核對不允許換型別，不做）。
+        // 原本帶著 A 的位址、而且兩張卡的位址一定要相同（沒有 VIPLE_MIRROR_BDA_DIFF=ignore）的那種不在這裡溢出：
+        // 位址已經保不住，溢出成功也會在 GetBda 停分眼，原因還從「第二張卡記憶體不足」變成「位址不同」（後者升版後
+        // 自動模式會再試一次、再停一次）。照舊回報記憶體不足
+        if (!want_replay || vs_bda_ignore()) try_spill_fallback(br);
         if (br != VK_SUCCESS) {
           m.b = VK_NULL_HANDLE;
           miss("vkAllocateMemory");
@@ -4476,7 +4762,21 @@ namespace {
           // §DUAL-BFAIL：綁在這塊上面的影像在 B 上沒有記憶體，右眼會缺東西、B 一用到就 MMU fault。
           // 這裡拿著鎖、可能錄到一半，只立旗標；下一次送出的開頭停分眼，這段時間錄的不會再送給 B
           b_fault_raise(br == VK_ERROR_DEVICE_LOST ? BFault::Lost : BFault::NoMemory, "vkAllocateMemory", (int) br);
-        } else m.size = sz, m.type_b = ty;
+        } else {
+          m.size = sz, m.type_b = ty;
+          if (spilled) b_note_spill(sz);
+          if (viple_dual_memtype::small_bar_type(g.mem_b, ty)) {
+            m.b_small_bar = true;
+            g.b_bar_used.fetch_add(sz, std::memory_order_relaxed);
+          }
+          if (bar_fb_why) {
+            const uint64_t n = g.b_sysmem_n.fetch_add(1, std::memory_order_relaxed) + 1;
+            g.b_sysmem_bytes.fetch_add(sz, std::memory_order_relaxed);
+            if (n <= 8 || (n % 64) == 0)
+              logfmt("[VIPLE-DUAL-BAR] second GPU: %.1f MB block placed in system memory (reason=%s, used %.1f of %.1f MB)",
+                (double) sz / 1048576.0, bar_fb_why, (double) g.b_bar_used.load(std::memory_order_relaxed) / 1048576.0, (double) eff_bar / 1048576.0);
+          }
+        }
       }
     }
     g.mems[K(*out)] = m;
@@ -4515,6 +4815,8 @@ namespace {
       if (it != g.mems.end()) {
         Mem &m = it->second;
         fsz = m.size;
+        const bool bar = m.b_small_bar;
+        const VkDeviceSize bsz = m.size;
         s1b_forget_mem(h);
         if (async) {
           // 影子留給背景執行緒 munmap；第二張卡的映射隨它的 vkFreeMemory 一起解除，不另外叫 unmap
@@ -4527,8 +4829,8 @@ namespace {
           m.ptr_b = nullptr;
           g.own.erase(K(h));
           // 第二張卡可能還在用：照原本的順序排進延後佇列（比它早進佇列的 buffer／image 輪到時當場銷毀），輪到時只轉交給背景執行緒
-          if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm] {
-            slow_free_post([fn, un, d, b, b_mapped, tm, st = t_dev] {
+          if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm, bar, bsz, st = t_dev] {
+            slow_free_post([fn, un, d, b, b_mapped, tm, bar, bsz, st] {
               // §DUAL-BFAIL：這裡拿的是切斷之前的函式。B 卡住之後再叫可能就不回來，而這條執行緒全行程共用，第一張卡的釋放也會跟著排不到
               if (st_b_dead(st)) return;
               // 先解除映射、隔兩幀再釋放：驅動做這兩件事各自會讓別的呼叫等，分開就不會疊成超過一幀
@@ -4540,13 +4842,17 @@ namespace {
               }
               const uint64_t a1 = tm ? now_ns() : 0;
               fn(d, b, nullptr);
+              if (bar) b_bar_sub(st, bsz);
               if (tm) logfmt("FREEBG B 解除映射=%.1f（含等 30）釋放=%.1f ms 結束於 %s", (double) (a1 - a0) / 1e6, (double) (now_ns() - a1) / 1e6, wall_hms().c_str());
             });
           });
         } else {
           s1b_free_mem(h, m);
           if (m.mapped && m.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, m.b);
-          if (m.b && g.B.free_mem) s1b_defer([b = m.b] { g.B.free_mem(g.dev_b, b, nullptr); });  // B 可能還在用
+          if (m.b && g.B.free_mem) s1b_defer([b = m.b, bar, bsz, st = t_dev] {
+            g.B.free_mem(g.dev_b, b, nullptr);
+            if (bar) b_bar_sub(st, bsz);
+          });  // B 可能還在用
         }
         g.mems.erase(it);
       }

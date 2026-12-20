@@ -282,13 +282,28 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
   VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   ai.pNext = &ded;
   ai.allocationSize = e.size;
-  ai.memoryTypeIndex = e.type;
+  uint32_t ty = e.type;  // B 上實際用的記憶體型別（放不下改放系統記憶體時會換）
+  ai.memoryTypeIndex = ty;
   VkDeviceMemory mb = VK_NULL_HANDLE;
   const uint64_t t0 = now_ns();
+  bool spilled = false;
   VkResult br = b_inject_alloc() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
   if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) {
     slow_free_flush(2000);
     if (!b_inject_alloc()) br = g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
+  }
+  if ((br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) &&
+      !g.nvk && type_flags(g.mem_b, ty) == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && g.B.img_req) {
+    // §DUAL-VRAM-RESERVE：B 顯存真的滿時，純 DEVICE_LOCAL 的延後影像改放系統記憶體再配一次，不要馬上停分眼
+    VkMemoryRequirements req {};
+    g.B.img_req(g.dev_b, e.b, &req);
+    const uint32_t spy = viple_dual_memtype::spill_type(g.mem_b, req.memoryTypeBits);
+    if (spy != UINT32_MAX) {
+      ty = spy;
+      ai.memoryTypeIndex = ty;
+      spilled = true;
+      br = b_inject_alloc() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g.B.alloc_mem(g.dev_b, &ai, nullptr, &mb);
+    }
   }
   if (br == VK_SUCCESS && g.B.bind_img(g.dev_b, e.b, mb, e.off) != VK_SUCCESS) {
     if (g.B.free_mem) g.B.free_mem(g.dev_b, mb, nullptr);
@@ -303,6 +318,8 @@ bool vs_materialize(uint64_t key, const char *why, VsLazy *clr) {
   }
   mm->second.b = mb;
   mm->second.size = e.size;
+  mm->second.type_b = ty;
+  if (spilled) b_note_spill(e.size);
   im.b = e.b;
   im.vs = 2;
   int nv = 0;
@@ -722,11 +739,16 @@ void vs_stats() {
   double ua, ba, ub, bb;
   vs_budget(g.phys_a, &ua, &ba);
   vs_budget(g.phys_b, &ub, &bb);
-  logfmt("[VIPLE-VRAM] B 延後還沒配 %llu 張 %.1f MB、延後後已配 %llu 張 %.1f MB｜B 不 begin 的繪圖層 旁觀=%llu 左眼=%llu 第一幀=%llu｜改回兩張卡=%llu｜B 跳過 copy=%llu barrier 筆=%llu 包裝=%llu｜clear 延後=%llu 補做=%llu 沒補到=%llu｜空 descriptor=%llu｜第一次就 LOAD=%llu 配置失敗=%llu｜heap0 A use=%.1f/%.1f MB B use=%.1f/%.1f MB",
+  logfmt("[VIPLE-VRAM] B 延後還沒配 %llu 張 %.1f MB、延後後已配 %llu 張 %.1f MB｜B 不 begin 的繪圖層 旁觀=%llu 左眼=%llu 第一幀=%llu｜改回兩張卡=%llu｜B 跳過 copy=%llu barrier 筆=%llu 包裝=%llu｜clear 延後=%llu 補做=%llu 沒補到=%llu｜空 descriptor=%llu｜第一次就 LOAD=%llu 配置失敗=%llu｜heap0 A use=%.1f/%.1f MB B use=%.1f/%.1f MB｜B 放系統記憶體 %llu 塊 %.1f MB、小 heap 用 %.1f MB｜B 顯存滿改放系統記憶體 %llu 塊 %.1f MB",
     (unsigned long long) g_vs.n_pend.load(), (double) g_vs.kb_pend.load() / 1024.0, (unsigned long long) g_vs.n_mat.load(), (double) g_vs.kb_mat.load() / 1024.0, (unsigned long long) g_vs.spec_rp.load(),
     (unsigned long long) g_vs.left_rp.load(), (unsigned long long) g_vs.warm_rp.load(), (unsigned long long) g_vs.revoke.load(), (unsigned long long) g_vs.xfer_skip.load(), (unsigned long long) g_vs.bar_drop.load(),
     (unsigned long long) g_vs.gen_skip.load(), (unsigned long long) g_vs.clr_defer.load(), (unsigned long long) g_vs.clr_replay.load(), (unsigned long long) g_vs.clr_lost.load(), (unsigned long long) g_vs.ph_n.load(),
-    (unsigned long long) g_vs.load_first.load(), (unsigned long long) g_vs.mat_fail.load(), ua, ba, ub, bb);
+    (unsigned long long) g_vs.load_first.load(), (unsigned long long) g_vs.mat_fail.load(), ua, ba, ub, bb,
+    (unsigned long long) g.b_sysmem_n.load(std::memory_order_relaxed),
+    (double) g.b_sysmem_bytes.load(std::memory_order_relaxed) / 1048576.0,
+    (double) g.b_bar_used.load(std::memory_order_relaxed) / 1048576.0,
+    (unsigned long long) g.b_spill_n.load(std::memory_order_relaxed),
+    (double) g.b_spill_bytes.load(std::memory_order_relaxed) / 1048576.0);
 }
 
 // ---------------------------------------------------------------- 3. 回報較小的顯示記憶體（instance 層級，不屬於任何裝置）
@@ -776,15 +798,44 @@ VsOther vs_other_gpu(const InstInfo &in, VkPhysicalDevice phys) {
   }
   return o;
 }
+struct VsOtherCache {
+  std::mutex mu;
+  // 依 VkInstance 分層：VkPhysicalDevice handle 只在所屬 instance 存活期間有效，
+  // instance 銷毀後 loader 可能把同一個位址重發給新 instance，不能跨 instance 共用。
+  std::unordered_map<VkInstance, std::unordered_map<VkPhysicalDevice, VsOther>> by_inst;
+};
+VsOtherCache &vs_other_cache() {
+  static VsOtherCache *p = new VsOtherCache;  // 故意不釋放：行程結束時別的執行緒可能還在用
+  return *p;
+}
+void vs_forget_instance(VkInstance inst) {
+  if (!inst) return;
+  VsOtherCache &c = vs_other_cache();
+  std::lock_guard lk(c.mu);
+  c.by_inst.erase(inst);
+}
+// §DUAL-VRAM-RESERVE：開發用覆寫 VIPLE_MIRROR_VRAM_RESERVE_MB（0＝不預留；未設或負數回 -1 用自動計算）
+int64_t vs_reserve_override() {
+  static const int64_t ov = []() -> int64_t {
+    const char *e = vcfg("VIPLE_MIRROR_VRAM_RESERVE_MB");
+    if (!e || !e[0]) return -1;
+    char *end = nullptr;
+    const long long mb = std::strtoll(e, &end, 10);
+    if (end == e || mb < 0) return -1;
+    logfmt("[VIPLE-VRAM] override VIPLE_MIRROR_VRAM_RESERVE_MB=%lld MB", mb);
+    return (int64_t) ((uint64_t) mb * 1024ull * 1024ull);
+  }();
+  return ov;
+}
 void vs_clamp_heaps(const InstInfo &in, VkPhysicalDevice phys, VkPhysicalDeviceMemoryProperties *p, VkPhysicalDeviceMemoryBudgetPropertiesEXT *bud) {
-  if (!p || !want_split_env() || !vs_minheap_on()) return;
-  static std::mutex omu;
-  static std::unordered_map<void *, VsOther> cache;  // 卡的組合在行程裡不會變：列舉一次就好（DXVK 每幀可能問 budget）
+  if (!p || !in.inst || !want_split_env() || !vs_minheap_on()) return;
   VsOther o;
   {
-    std::lock_guard lk(omu);
-    auto it = cache.find((void *) phys);
-    if (it == cache.end()) it = cache.emplace((void *) phys, vs_other_gpu(in, phys)).first;
+    VsOtherCache &c = vs_other_cache();
+    std::lock_guard lk(c.mu);
+    auto &m = c.by_inst[in.inst];
+    auto it = m.find(phys);
+    if (it == m.end()) it = m.emplace(phys, vs_other_gpu(in, phys)).first;
     o = it->second;
   }
   if (!o.ok) return;
@@ -799,25 +850,28 @@ void vs_clamp_heaps(const InstInfo &in, VkPhysicalDevice phys, VkPhysicalDeviceM
       if (mb.heapBudget[o.idx]) ob = std::min<VkDeviceSize>(ob, mb.heapBudget[o.idx]);
     }
   }
+  const uint32_t nh = p->memoryHeapCount < VK_MAX_MEMORY_HEAPS ? p->memoryHeapCount : VK_MAX_MEMORY_HEAPS;
+  VkDeviceSize s0[VK_MAX_MEMORY_HEAPS] {};
+  VkDeviceSize b0[VK_MAX_MEMORY_HEAPS] {};
+  for (uint32_t i = 0; i < nh; i++) {
+    s0[i] = p->memoryHeaps[i].size;
+    if (bud) b0[i] = bud->heapBudget[i];
+  }
+  const auto lim = viple_dual_memtype::apply_dual_heap_limits(*p, bud, o.heap, ob, vs_reserve_override());
+  if (lim.heap == 0) return;
   static std::mutex mu;
   static std::unordered_map<void *, int> logged;
   std::lock_guard lk(mu);
   int &nl = logged[(void *) phys];
-  for (uint32_t i = 0; i < p->memoryHeapCount; i++) {
+  for (uint32_t i = 0; i < nh; i++) {
     if (!(p->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
-    const VkDeviceSize s0 = p->memoryHeaps[i].size, s1 = std::min(s0, o.heap);
-    p->memoryHeaps[i].size = s1;
-    VkDeviceSize b0 = 0, b1 = 0;
-    if (bud) {
-      b0 = bud->heapBudget[i];
-      b1 = std::min({b0, ob, s1});
-      bud->heapBudget[i] = b1;
-    }
+    const VkDeviceSize s1 = p->memoryHeaps[i].size;
+    const VkDeviceSize b1 = bud ? bud->heapBudget[i] : 0;
     if (nl < 6 && bud)
-      logfmt("[VIPLE-VRAM] 回報給應用程式的 heap%u 大小 %.0f → %.0f MB、budget %.0f → %.0f MB（另一張卡最大的 device-local heap %.0f MB、budget %.0f MB）", i, (double) s0 / 1048576.0, (double) s1 / 1048576.0,
-        (double) b0 / 1048576.0, (double) b1 / 1048576.0, (double) o.heap / 1048576.0, (double) ob / 1048576.0);
+      logfmt("[VIPLE-VRAM] 回報給應用程式的 heap%u 大小 %.0f → %.0f MB、budget %.0f → %.0f MB（另一張卡最大的 device-local heap %.0f MB、budget %.0f MB，預留 %.0f MB 給 layer 自己用）", i, (double) s0[i] / 1048576.0, (double) s1 / 1048576.0,
+        (double) b0[i] / 1048576.0, (double) b1 / 1048576.0, (double) o.heap / 1048576.0, (double) ob / 1048576.0, (double) lim.reserve / 1048576.0);
     else if (nl < 2)
-      logfmt("[VIPLE-VRAM] 回報給應用程式的 heap%u 大小 %.0f → %.0f MB（另一張卡最大的 device-local heap %.0f MB）", i, (double) s0 / 1048576.0, (double) s1 / 1048576.0, (double) o.heap / 1048576.0);
+      logfmt("[VIPLE-VRAM] 回報給應用程式的 heap%u 大小 %.0f → %.0f MB（另一張卡最大的 device-local heap %.0f MB，預留 %.0f MB 給 layer 自己用）", i, (double) s0[i] / 1048576.0, (double) s1 / 1048576.0, (double) o.heap / 1048576.0, (double) lim.reserve / 1048576.0);
   }
   nl++;
 }

@@ -21,16 +21,83 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
   0006  SetSkyboxOverride／SetOverlayTexture 收到空的貼圖 handle：原本讀空指標當掉；改成天空盒略過、overlay 當成清除
   0007  對遊戲的 D3D11 immediate context 開多執行緒保護，多步驟的繪圖整段鎖住：遊戲可以在主執行緒呼叫 SetOverlayTexture、同時在
         繪圖執行緒用同一個 context（SteamVR 用共享貼圖，不碰它），原本會把 DXVK 的命令區塊弄壞（GRIP 進關時當掉）
+  0008  遊戲交出第一張貼圖時要把 OpenXR 場次換成用遊戲的顯示裝置重建：原本先把「已經換好」的旗標設起來才開始換，遊戲在另一條執行緒
+        呼叫 SetOverlayTexture、GetPose 等就會讀到還沒建好（空）的場次資料而當掉（GRIP 主執行緒送 overlay、繪圖執行緒送畫面時
+        重現）。改成整段上鎖、換好才設旗標；換的那一下其他執行緒等新的場次資料發布，舊的資料不釋放（可能還有人在讀）
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
 產物 bin/vrclient_x64.dll。沒有 ATL 的 Build Tools 需要一個只含 CComPtr／CComQIPtr 的 atlbase.h 替身（建置環境的檔案，不是 OpenComposite 的修改）。
 
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index 8e3bd9c..0fe8857 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -16,9 +16,11 @@
+ 
+ #include <chrono>
+ #include <memory>
++#include <mutex>
+ #include <set>
+ #include <string>
+ #include <thread>
++#include <vector>
+ 
+ static XrBackend* currentBackend;
+ static bool initialised = false;
+@@ -329,7 +331,7 @@ void DrvOpenXR::SetupSession()
+ 	OOVR_FAILED_XR_ABORT(xrCreateSession(xr_instance, &sessionInfo, &xr_session.get()));
+ 
+ 	// Setup the OpenXR globals, which uses the current session so we have to do this last
+-	xr_gbl = new XrSessionGlobals();
++	xr_gbl.set(new XrSessionGlobals());
+ 
+ 	// Print the current version for diagnostic purposes
+ 	OOVR_LOGF("Started OpenXR session on runtime '%s', hand tracking supported: %d",
+@@ -355,8 +357,13 @@ void DrvOpenXR::ShutdownSession()
+ 			backend->PrepareForSessionShutdown();
+ 	}
+ 
+-	delete xr_gbl;
+-	xr_gbl = nullptr;
++	// VipleStream: retire old session globals without deleting them; another thread may still be inside GetCachedViews()
++	if (XrSessionGlobals* oldGbl = xr_gbl.take()) {
++		static std::mutex retiredGblMutex;
++		static auto* retiredGbls = new std::vector<XrSessionGlobals*>();
++		std::lock_guard<std::mutex> retiredLock(retiredGblMutex);
++		retiredGbls->push_back(oldGbl);
++	}
+ 
+ 	if (currentBackend->sessionActive) {
+ 		// Hey it turns out that xrDestroySession can be called whenever - how convenient
 diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
-index 3e246d9..221291f 100644
+index 3e246d9..6977475 100644
 --- a/DrvOpenXR/XrBackend.cpp
 +++ b/DrvOpenXR/XrBackend.cpp
-@@ -564,6 +564,10 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+@@ -183,10 +183,10 @@ static void find_queue_family_and_queue_idx(VkDevice dev, VkPhysicalDevice pdev,
+ /* Submitting Frames */
+ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
+ {
++	std::lock_guard<std::recursive_mutex> lock(applicationGraphicsMutex);
++
+ 	// Check we're using the session with the application's device
+ 	if (!usingApplicationGraphicsAPI) {
+-		usingApplicationGraphicsAPI = true;
+-
+ 		OOVR_LOG("Recreating OpenXR session for application graphics API");
+ 
+ 		// Shutdown old session - apparently Varjo doesn't like the session being destroyed
+@@ -378,6 +378,9 @@ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
+ 
+ 		// Real graphics binding should be setup now - get rid of temporary graphics
+ 		temporaryGraphics.reset();
++
++		// VipleStream: publish only after the replacement session and globals are fully set up
++		usingApplicationGraphicsAPI = true;
+ 	}
+ 
+ 	for (std::unique_ptr<Compositor>& compositor : compositors) {
+@@ -564,6 +567,10 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
  {
  	// Needed for rFactor2 loading screens
  	if (unTextureCount && pTextures) {
@@ -41,6 +108,51 @@ index 3e246d9..221291f 100644
  		CheckOrInitCompositors(pTextures);
  
  		if (!sessionActive || !usingApplicationGraphicsAPI)
+@@ -863,6 +870,7 @@ void XrBackend::OnSessionCreated()
+ 
+ void XrBackend::PrepareForSessionShutdown()
+ {
++	std::lock_guard<std::recursive_mutex> lock(applicationGraphicsMutex);
+ 	for (std::unique_ptr<Compositor>& c : compositors) {
+ 		c.reset();
+ 	}
+@@ -896,11 +904,13 @@ void XrBackend::OnOverlayTexture(const vr::Texture_t* texture)
+ 
+ void XrBackend::RegisterOverlayCompositor(std::shared_ptr<Compositor> compositor)
+ {
++	std::lock_guard<std::recursive_mutex> lock(applicationGraphicsMutex);
+ 	overlay_compositors.push_back(compositor);
+ }
+ 
+ void XrBackend::UnregisterOverlayCompositor(std::shared_ptr<Compositor> compositor)
+ {
++	std::lock_guard<std::recursive_mutex> lock(applicationGraphicsMutex);
+ 	std::erase_if(overlay_compositors, [c = std::move(compositor)](std::shared_ptr<Compositor>& comp) {
+ 		return c == comp;
+ 	});
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index 775c088..c8c33b5 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -9,6 +9,7 @@
+ #include "XrController.h"
+ #include "XrHMD.h"
+ 
++#include <atomic>
+ #include <memory>
+ #include <vector>
+ #include <mutex>
+@@ -100,7 +101,9 @@ private:
+ 	void BindInfoSet();
+ 
+ 	// Whether we've restarted the session to use the application's rendering API yet
+-	bool usingApplicationGraphicsAPI = false;
++	std::atomic<bool> usingApplicationGraphicsAPI = false;
++	// VipleStream: serialises session recreation, compositor init, and overlay_compositors access
++	std::recursive_mutex applicationGraphicsMutex;
+ 
+ 	// The views for the two main eye layers
+ 	XrCompositionLayerProjectionView projectionViews[XruEyeCount];
 diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
 index a49444a..8931cba 100644
 --- a/OCOVR/openvr_api.cpp
@@ -408,8 +520,112 @@ index 1f8fa64..d9185d1 100644
  	ID3D11PixelShader* fs_pshader;
  
  	std::vector<XrSwapchainImageD3D11KHR> imagesHandles;
+diff --git a/OpenOVR/Misc/xrutil.cpp b/OpenOVR/Misc/xrutil.cpp
+index 902bcd6..340022b 100644
+--- a/OpenOVR/Misc/xrutil.cpp
++++ b/OpenOVR/Misc/xrutil.cpp
+@@ -6,11 +6,14 @@
+ #include "convert.h"
+ #include "xr_ext.h"
+ 
++#include <chrono>
++#include <thread>
++
+ XrInstance xr_instance = XR_NULL_HANDLE;
+ SessionWrapper xr_session;
+ XrSystemId xr_system = XR_NULL_SYSTEM_ID;
+ XrViewConfigurationView xr_main_views[XruEyeCount] = {};
+-XrSessionGlobals* xr_gbl = nullptr;
++XrSessionGlobalsPtr xr_gbl;
+ 
+ XrExt* xr_ext = nullptr;
+ 
+@@ -158,6 +161,32 @@ void XrSessionGlobals::ClearCachedViews()
+ 	cachedViews.clear();
+ }
+ 
++XrSessionGlobals* XrSessionGlobalsPtr::operator->() const
++{
++	XrSessionGlobals* p = ptr.load(std::memory_order_acquire);
++	if (p)
++		return p;
++
++	if (xr_instance == XR_NULL_HANDLE)
++		return nullptr;
++
++	// VipleStream: wait for a session recreation on another thread to publish the new globals
++	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++	bool logged = false;
++	while (!(p = ptr.load(std::memory_order_acquire))) {
++		if (xr_instance == XR_NULL_HANDLE)
++			return nullptr;
++		if (std::chrono::steady_clock::now() >= deadline)
++			OOVR_ABORT("Timed out waiting for new OpenXR session globals");
++		if (!logged) {
++			logged = true;
++			OOVR_LOG("Waiting for new OpenXR session globals during session recreation");
++		}
++		std::this_thread::sleep_for(std::chrono::milliseconds(2));
++	}
++	return p;
++}
++
+ XrSpace xr_space_from_tracking_origin(vr::ETrackingUniverseOrigin origin)
+ {
+ 	switch (origin) {
+diff --git a/OpenOVR/Misc/xrutil.h b/OpenOVR/Misc/xrutil.h
+index 199570c..0d8d4bd 100644
+--- a/OpenOVR/Misc/xrutil.h
++++ b/OpenOVR/Misc/xrutil.h
+@@ -2,6 +2,7 @@
+ 
+ #include "generated/interfaces/vrtypes.h"
+ #include <array>
++#include <atomic>
+ #include <mutex>
+ #include <openxr/openxr.h>
+ #include <shared_mutex>
+@@ -96,6 +97,29 @@ private:
+ 	std::unordered_map<XrSpace, XruCachedViews> cachedViews{};
+ };
+ 
++// VipleStream: wraps xr_gbl so callers wait across brief session-recreation gaps instead of dereferencing null
++class XrSessionGlobalsPtr {
++	std::atomic<XrSessionGlobals*> ptr{ nullptr };
++
++public:
++	XrSessionGlobals* operator->() const;
++
++	explicit operator bool() const
++	{
++		return ptr.load(std::memory_order_acquire) != nullptr;
++	}
++
++	void set(XrSessionGlobals* p)
++	{
++		ptr.store(p, std::memory_order_release);
++	}
++
++	XrSessionGlobals* take()
++	{
++		return ptr.exchange(nullptr, std::memory_order_acq_rel);
++	}
++};
++
+ class SessionLock;
+ // A wrapper around the XrSession to prevent session destruction while it's being accessed
+ class SessionWrapper {
+@@ -152,7 +176,7 @@ extern XrInstance xr_instance;
+ extern SessionWrapper xr_session;
+ extern XrSystemId xr_system;
+ XrViewConfigurationView& xr_main_view(XruEye view_id);
+-extern XrSessionGlobals* xr_gbl;
++extern XrSessionGlobalsPtr xr_gbl;
+ 
+ class XrExt;
+ extern XrExt* xr_ext;
 diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
-index da173a8..408d1e9 100644
+index da173a8..e44ba9d 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.cpp
 +++ b/OpenOVR/Reimpl/BaseCompositor.cpp
 @@ -292,7 +292,25 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
@@ -439,6 +655,15 @@ index da173a8..408d1e9 100644
  }
  
  void BaseCompositor::ClearLastSubmittedFrame()
+@@ -390,6 +408,8 @@ float BaseCompositor::GetCurrentGridAlpha()
+ 
+ ovr_enum_t BaseCompositor::SetSkyboxOverride(const Texture_t* pTextures, uint32_t unTextureCount)
+ {
++	// VipleStream: hold shared session lock before CheckOrInitCompositors (lock order: xr_session -> applicationGraphicsMutex)
++	auto lock = xr_session.lock_shared();
+ 	return BackendManager::Instance().SetSkyboxOverride(pTextures, unTextureCount);
+ }
+ 
 diff --git a/OpenOVR/Reimpl/BaseCompositor.h b/OpenOVR/Reimpl/BaseCompositor.h
 index 458cc6a..b699b4d 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.h
@@ -469,7 +694,7 @@ index 458cc6a..b699b4d 100644
  	 * compositor to show the grid until Submit is called again. */
  	void ClearLastSubmittedFrame();
 diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
-index f095f4e..b56237c 100644
+index f095f4e..1f1b473 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.cpp
 +++ b/OpenOVR/Reimpl/BaseOverlay.cpp
 @@ -202,6 +202,36 @@ EVROverlayError BaseOverlay::CreateOverlay(const char* pchOverlayKey, const char
@@ -509,7 +734,7 @@ index f095f4e..b56237c 100644
  EVROverlayError BaseOverlay::DestroyOverlay(VROverlayHandle_t ulOverlayHandle)
  {
  	USEH();
-@@ -725,6 +755,11 @@ EVROverlayError BaseOverlay::ClearOverlayCursorPositionOverride(VROverlayHandle_
+@@ -725,6 +755,14 @@ EVROverlayError BaseOverlay::ClearOverlayCursorPositionOverride(VROverlayHandle_
  EVROverlayError BaseOverlay::SetOverlayTexture(VROverlayHandle_t ulOverlayHandle, const Texture_t* pTexture)
  {
  	USEH();
@@ -518,9 +743,21 @@ index f095f4e..b56237c 100644
 +	if (!pTexture || !pTexture->handle)
 +		return ClearOverlayTexture(ulOverlayHandle);
 +
++	// VipleStream: hold shared session lock before OnOverlayTexture / overlay compositor calls (lock order: xr_session -> applicationGraphicsMutex)
++	auto lock = xr_session.lock_shared();
++
  	overlay->texture = *pTexture;
  
  	BackendManager::Instance().OnOverlayTexture(pTexture);
+@@ -751,6 +789,8 @@ EVROverlayError BaseOverlay::SetOverlayTexture(VROverlayHandle_t ulOverlayHandle
+ EVROverlayError BaseOverlay::ClearOverlayTexture(VROverlayHandle_t ulOverlayHandle)
+ {
+ 	USEH();
++	// VipleStream: hold shared session lock to match SetOverlayTexture (lock order: xr_session -> applicationGraphicsMutex)
++	auto lock = xr_session.lock_shared();
+ 	overlay->texture = {};
+ 
+ 	if (std::shared_ptr<Compositor> comp = overlay->compositor.lock()) {
 diff --git a/OpenOVR/Reimpl/BaseOverlay.h b/OpenOVR/Reimpl/BaseOverlay.h
 index cb01dba..258f934 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.h

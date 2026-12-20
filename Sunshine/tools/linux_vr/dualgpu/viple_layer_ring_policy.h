@@ -18,14 +18,18 @@ inline constexpr uint64_t kMpCapReconnectDelayNs = 500000000ull;
 
 // ── 擷取環配不出來（§DUAL-BFAIL-RING，12-18）────────────────────────────
 /// 第二張卡配擷取環時記憶體不足，常常只是遊戲剛載入、瞬間吃滿（host 12-18 Hellsweeper：6 GB 的卡第一次 VkResult -2、
-/// 1 秒後重試就成功），第一次就判故障會白白退回一張卡。要連續配不出來這麼久、而且失敗夠多次才算；DEVICE_LOST 照樣當場判
+/// 1 秒後重試就成功），第一次就判故障會白白退回一張卡。要連續配不出來這麼久、而且失敗夠多次才算；
+/// 還沒送出過畫面（遊戲還在載入）放寬到 30 秒，送過之後維持 10 秒。DEVICE_LOST 照樣當場判
 inline constexpr uint64_t kRingOomFaultNs = 10000000000ull;
+inline constexpr uint64_t kRingOomStartupFaultNs = 30000000000ull;
 inline constexpr uint32_t kRingOomFaultFails = 5;
 /// r 是 VkResult 的值（這個標頭不 include Vulkan，單元測試也用得到）：-1 OUT_OF_HOST_MEMORY、-2 OUT_OF_DEVICE_MEMORY、-4 DEVICE_LOST
-inline constexpr bool ring_fail_is_fault(int32_t r, uint32_t fails, uint64_t since_first_ns) {
+/// had_frame：這一場是否已送出過畫面（false＝仍在載入，等待門檻放寬到 30 秒）
+inline constexpr bool ring_fail_is_fault(int32_t r, uint32_t fails, uint64_t since_first_ns, bool had_frame = true) {
   if (r == -4) return true;
   if (r != -1 && r != -2) return false;
-  return fails >= kRingOomFaultFails && since_first_ns >= kRingOomFaultNs;
+  const uint64_t lim = had_frame ? kRingOomFaultNs : kRingOomStartupFaultNs;
+  return fails >= kRingOomFaultFails && since_first_ns >= lim;
 }
 
 enum class MpCapResetKind : uint8_t {

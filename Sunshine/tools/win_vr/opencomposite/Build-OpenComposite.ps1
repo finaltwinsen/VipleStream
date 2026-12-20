@@ -191,7 +191,13 @@ function Test-OcBinary([string]$dllPath, [string]$crtMode) {
     $rawBytes = [System.IO.File]::ReadAllBytes($dllPath)
     $ascii = [System.Text.Encoding]::GetEncoding(28591).GetString($rawBytes)
     $utf16 = [System.Text.Encoding]::Unicode.GetString($rawBytes)
-    $leakPatterns = @('D:\', 'D:/', 'C:\Users', 'C:/Users', '\Mission\', '/Mission/', 'VipleStream\Sunshine', 'VipleStream/Sunshine', 'VipleStream\temp', 'VipleStream/temp', 'C:\msys64', 'C:/msys64')
+    $leakPatterns = @('C:\Users', 'C:/Users', '\Mission\', '/Mission/', 'VipleStream\Sunshine', 'VipleStream/Sunshine', 'VipleStream\temp', 'VipleStream/temp', 'C:\msys64', 'C:/msys64')
+    # 「D:/」只有三個位元組，在 6 MB 的機器碼裡會碰巧出現；後面至少接四個路徑字元才算路徑
+    foreach ($text in @($ascii, $utf16)) {
+        if ($text -imatch 'D:[\\/][A-Za-z0-9_ .\-\\/]{4,}') {
+            Fail "vrclient_x64.dll 內含本機路徑字串：$($Matches[0])"
+        }
+    }
     foreach ($pattern in $leakPatterns) {
         if ($ascii.IndexOf($pattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
             $utf16.IndexOf($pattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {

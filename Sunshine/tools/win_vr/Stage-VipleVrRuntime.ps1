@@ -127,16 +127,18 @@ function Test-NoLocalPaths([string]$path, [string]$label) {
     $rawBytes = [System.IO.File]::ReadAllBytes($path)
     $ascii = [System.Text.Encoding]::GetEncoding(28591).GetString($rawBytes)
     $utf16 = [System.Text.Encoding]::Unicode.GetString($rawBytes)
-    $leakPatterns = @('D:\', 'C:\Users', 'C:/Users', '\Mission\', '/Mission/', 'VipleStream\Sunshine', 'VipleStream/Sunshine', 'VipleStream\temp', 'VipleStream/temp', 'C:\msys64', 'C:/msys64')
+    $leakPatterns = @('C:\Users', 'C:/Users', '\Mission\', '/Mission/', 'VipleStream\Sunshine', 'VipleStream/Sunshine', 'VipleStream\temp', 'VipleStream/temp', 'C:\msys64', 'C:/msys64')
     foreach ($pattern in $leakPatterns) {
         if ($ascii.IndexOf($pattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
             $utf16.IndexOf($pattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
             Fail "$label 內含本機路徑字串：$pattern"
         }
     }
-    # D:/ 也禁止，但放行 MSYS2 預編 CRT 既有的 D:/W/B/src/mingw-w64/
+    # 「D:\」「D:/」只有三個位元組，在幾 MB 的機器碼裡會碰巧出現（2.1.71 的 vrclient_x64.dll：lea rcx,[rip+0x2F3A64] 的位移
+    # 就是 64 3A 2F＝"d:/"），所以後面至少接四個路徑字元才算路徑（跟 Build-OpenComposite.ps1 同一條規則）。
+    # 放行 MSYS2 預編 CRT 既有的 D:/W/B/src/mingw-w64/
     foreach ($txt in @($ascii, $utf16)) {
-        if ($txt -match '(?i)D:/(?!W/B/src/mingw-w64/)') {
+        if ($txt -match '(?i)D:[\\/](?!W/B/src/mingw-w64/)[A-Za-z0-9_ .\-\\/]{4,}') {
             Fail "$label 內含本機路徑字串：$($matches[0])"
         }
     }

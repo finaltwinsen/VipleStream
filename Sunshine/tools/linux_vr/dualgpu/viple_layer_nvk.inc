@@ -188,6 +188,12 @@ uint32_t nvk_type_b(uint32_t ty_a) {
   return ty;
 }
 
+// §DUAL-REBAR：一般配置若落到 B 的小 BAR，AllocMem 可能改放系統記憶體；換算後的系統記憶體型別也要讓物件能用
+uint32_t nvk_type_b_sysmem(uint32_t ty_a, uint32_t tb) {
+  if (!viple_dual_memtype::small_bar_type(g.mem_b, tb)) return UINT32_MAX;
+  return viple_dual_memtype::sysmem_type(g.mem_b, 0xFFFFFFFFu, type_flags(g.mem_a, ty_a));
+}
+
 // 把第二張卡的需求併進回報給應用程式的值。rb＝第二張卡的需求（nullptr＝沒有第二張卡，只記 log）
 void nvk_merge_req(bool image, uint64_t key, VkMemoryRequirements *req, const VkMemoryRequirements *rb) {
   const VkMemoryRequirements ra = *req;
@@ -197,8 +203,14 @@ void nvk_merge_req(bool image, uint64_t key, VkMemoryRequirements *req, const Vk
     req->alignment = std::max(ra.alignment, rb->alignment);  // 都是 2 的次方：較大的那個就是公倍數
     // 一般配置時 B 的型別由 A 的型別換算，配的當下不知道會綁什麼；換算過去這張影像不能用的型別先拿掉
     for (uint32_t t = 0; t < g.mem_a.memoryTypeCount && t < 32; t++)
-      if (ra.memoryTypeBits & (1u << t))
-        if (const uint32_t tb = nvk_type_b(t); tb != UINT32_MAX && (rb->memoryTypeBits & (1u << tb))) keep |= 1u << t;
+      if (ra.memoryTypeBits & (1u << t)) {
+        const uint32_t tb = nvk_type_b(t);
+        if (tb == UINT32_MAX || !(rb->memoryTypeBits & (1u << tb))) continue;
+        // §DUAL-REBAR：若 B 可能改放系統記憶體，物件在 B 上也必須能用該系統記憶體型別，否則綁定核對 nvk_bind_ok 會失敗
+        const uint32_t ts = nvk_type_b_sysmem(t, tb);
+        if (ts != UINT32_MAX && !(rb->memoryTypeBits & (1u << ts))) continue;
+        keep |= 1u << t;
+      }
     if (keep) req->memoryTypeBits = keep;
     else nvk_give_up("no memory type usable on both GPUs");
   }
