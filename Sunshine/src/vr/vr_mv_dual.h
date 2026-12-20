@@ -1,0 +1,271 @@
+/**
+ * @file src/vr/vr_mv_dual.h
+ * @brief §VR-DUAL-MV（HS4，2026-12-20）：雙顯卡（一幀兩張影像）的主機協力向量——協商、格子、合併、配對與預算的純邏輯。
+ *
+ * 背景：單顯卡場次的向量由擷取那條路（Windows D3D11、Linux Vulkan）從一張並排影像估出來。雙顯卡沒有這張影像——
+ * 左右眼各在自己的卡上——所以每張卡在自己剛轉好的 NV12 上估自己那一眼（vr_mv_est_core.h 的 CUDA kernel），這裡再把
+ * 兩眼的格子左右排成一張。線上格式、旗標、頭盔端的用法都和單顯卡完全相同（vr_mv_codec.h）。
+ *
+ * 規則：
+ * - 兩眼同進退：任一眼沒算出來，這一張就不送。不會一隻眼有位移、另一隻眼是零。
+ * - 「上一張」永遠是上一張真的編出去的影像，不看 tick 差（半速時相鄰兩張串流影像差好幾個 tick）。
+ * - 沒有上一張可比、頭轉太快、信心低：照單顯卡送歸零＋reset 標頭，頭盔那一格不補。
+ *
+ * 只有純函式與小狀態，不依賴 CUDA 與平台；單元測試 tests/unit/test_vr_mv_dual.cpp。
+ */
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
+#include "src/fruc_srv_auto_off.h"
+
+namespace vr::mv_dual {
+
+  // ── 協商 ───────────────────────────────────────────────
+
+  struct negotiate_in_t {
+    bool wanted = false;  ///< client 要向量（vrSrvFruc 或 vrMvHalf，vr_mv_half.h 的 wants_vectors）
+    bool enabled = false;  ///< vr_fruc_srv 沒有關
+    bool pcvr = false;
+    bool multilink = false;  ///< T_MV 走多連線的資料報
+    bool pyrowave = false;
+    bool dual = false;  ///< 這一場一幀兩張影像
+    bool client_dual_mv = false;  ///< client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV
+    bool cuda_runtime = false;  ///< 兩眼走 CUDA 編碼器的那條路（Linux 主機，或 Windows 的 runtime 路徑）
+    bool single_path = false;  ///< 單顯卡的估計器能不能用（Windows D3D11 擷取、或 Linux 有 Vulkan compute）
+  };
+
+  /// 這一場主機送不送協力向量。dual＝false 時和原本的條件完全相同；雙顯卡多看 client 的能力位元，
+  /// 舊 client（沒有那個位元）照舊得不到 vrSrvFruc=1、由頭盔自己估
+  constexpr bool negotiate(const negotiate_in_t &in) {
+    if (!in.wanted || !in.enabled || !in.pcvr || !in.multilink || in.pyrowave) {
+      return false;
+    }
+    return in.dual ? (in.client_dual_mv && in.cuda_runtime) : in.single_path;
+  }
+
+  // ── 格子 ───────────────────────────────────────────────
+
+  struct eye_grid_t {
+    bool ok = false;
+    int l3_w = 0, l3_h = 0;  ///< 1/8 亮度（這一隻眼）
+    int l4_w = 0, l4_h = 0;  ///< 1/16
+    int out_w = 0, out_h = 0;  ///< 這一隻眼輸出的格數；合併後寬是兩倍
+  };
+
+  /**
+   * 這一隻眼的格子。img_w×roi_h＝拿來估的範圍（分塊時只有上半的全視野）；max_w／max_h＝合併之後的格數上限
+   * （頭盔解碼端的上限，VRMV_MAX_GRID_W／H）。1/8 超過就退 1/16，再超過就不做。兩眼尺寸相同，所以一定同一級。
+   */
+  constexpr eye_grid_t eye_grid(int img_w, int roi_h, int max_w, int max_h) {
+    eye_grid_t g;
+    if (img_w < 64 || roi_h < 64) {
+      return g;
+    }
+    g.l4_w = img_w / 16;
+    g.l4_h = roi_h / 16;
+    g.l3_w = g.l4_w * 2;
+    g.l3_h = g.l4_h * 2;
+    if (g.l3_w * 2 <= max_w && g.l3_h <= max_h) {
+      g.out_w = g.l3_w;
+      g.out_h = g.l3_h;
+    } else if (g.l4_w * 2 <= max_w && g.l4_h <= max_h) {
+      g.out_w = g.l4_w;
+      g.out_h = g.l4_h;
+    } else {
+      return g;
+    }
+    g.ok = true;
+    return g;
+  }
+
+  // ── 合併 ───────────────────────────────────────────────
+
+  struct stats_t {
+    uint32_t active = 0;  ///< 有位移的格
+    uint32_t low_conf = 0;  ///< 其中殘差大的
+    uint64_t resid_q8 = 0;
+    uint64_t speed_q8 = 0;
+  };
+
+  /// 把一隻眼的格子寫進並排那張的左半（eye＝0）或右半（eye＝1），統計累加。
+  /// Cell 要有 qx、qy（並排 UV×4096）、resid_q8、speed_q8（vr_mv_est_core.h 的 viple_mv_cell_t）
+  template<class Cell>
+  inline void merge_eye(const Cell *cells, int eye, int eye_w, int eye_h, int16_t *vx, int16_t *vy, stats_t &stats) {
+    const int full_w = eye_w * 2;
+    for (int y = 0; y < eye_h; ++y) {
+      const Cell *src = cells + static_cast<size_t>(y) * eye_w;
+      int16_t *dx = vx + static_cast<size_t>(y) * full_w + (eye != 0 ? eye_w : 0);
+      int16_t *dy = vy + static_cast<size_t>(y) * full_w + (eye != 0 ? eye_w : 0);
+      for (int x = 0; x < eye_w; ++x) {
+        dx[x] = src[x].qx;
+        dy[x] = src[x].qy;
+        if (src[x].qx != 0 || src[x].qy != 0) {
+          ++stats.active;
+          stats.low_conf += src[x].resid_q8 > 25 ? 1u : 0u;  // 0.10
+          stats.resid_q8 += src[x].resid_q8;
+          stats.speed_q8 += src[x].speed_q8;
+        }
+      }
+    }
+  }
+
+  /// 信心低＝整張不可信（切鏡頭、閃光）。門檻同單顯卡的 is_low_confidence_frame
+  constexpr bool low_confidence(uint32_t total_cells, const stats_t &s) {
+    if (s.active < std::max<uint32_t>(24u, total_cells / 675u)) {
+      return false;
+    }
+    const double n = static_cast<double>(s.active);
+    const double resid = static_cast<double>(s.resid_q8) / (256.0 * n);
+    const double speed = static_cast<double>(s.speed_q8) / (256.0 * n);
+    return static_cast<double>(s.low_conf) / n >= 0.35 || (resid >= 0.06 && speed >= 3.0);
+  }
+
+  // ── 跟上一張串流影像的配對 ───────────────────────────
+
+  struct pair_t {
+    bool ok = false;  ///< 有上一張可比，而且頭沒有轉太快（約 10 度以內）
+    bool too_fast = false;
+    float wvec[3] {0.0f, 0.0f, 0.0f};  ///< 2·(q_prev⁻¹·q_cur).xyz
+  };
+
+  /// 上一張「真的編出去」的影像的頭部姿態。估計器的亮度緩衝跟著它走：have＝false 時緩衝裡的內容不可以拿來比
+  struct ref_t {
+    bool have = false;
+    float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
+
+    void drop() {
+      have = false;
+    }
+
+    /// 兩張卡上都真的留著上一張的亮度才算數；任一眼沒有（編碼器剛重開）就兩眼一起重新開始
+    void require(bool left_has_luma, bool right_has_luma) {
+      if (!left_has_luma || !right_has_luma) {
+        have = false;
+      }
+    }
+
+    void set(bool pose_valid, const float q[4]) {
+      have = pose_valid;
+      std::memcpy(rot, q, sizeof(rot));
+    }
+
+    pair_t pair(bool pose_valid, const float b[4]) const {
+      pair_t r;
+      if (!have || !pose_valid) {
+        return r;
+      }
+      const float ax = -rot[0], ay = -rot[1], az = -rot[2], aw = rot[3];
+      float d[4] = {
+        aw * b[0] + ax * b[3] + ay * b[2] - az * b[1],
+        aw * b[1] - ax * b[2] + ay * b[3] + az * b[0],
+        aw * b[2] + ax * b[1] - ay * b[0] + az * b[3],
+        aw * b[3] - ax * b[0] - ay * b[1] - az * b[2],
+      };
+      const float sign = d[3] < 0.0f ? -1.0f : 1.0f;
+      if (!(d[3] * sign > 0.9962f)) {
+        r.too_fast = true;
+        return r;
+      }
+      for (int i = 0; i < 3; ++i) {
+        r.wvec[i] = 2.0f * sign * d[i];
+      }
+      r.ok = true;
+      return r;
+    }
+  };
+
+  // ── 預算 ───────────────────────────────────────────────
+
+  /// 影像送出之後幾 ms 內向量要好。送出端最多等 2 ms（stream.cpp 的 wait_ready），影像封包送完本身還要一點時間；
+  /// 比這個晚的向量多半沒上車，頭盔那一格就不補
+  constexpr double k_late_ms = 3.0;
+
+  /// 編碼執行緒在影像送出之後最多等兩張卡幾 ms（兩眼合計）。下一張的編碼排在這後面：GPU 被遊戲佔住時寧可放棄這一張的
+  /// 向量，也不讓影像變慢。比 k_late_ms 大：到期的張一定也算「來不及」，一直這樣就照超標的規則停用
+  constexpr double k_wait_max_ms = 4.0;
+  static_assert(k_wait_max_ms > k_late_ms);
+
+  /// 一張的成本（ms）。編碼執行緒在影像送出之後才等兩張卡做完、合併、壓縮；GPU 時間取較慢的那張卡（兩張同時做）
+  constexpr double picture_cost_ms(double gpu_left_ms, double gpu_right_ms, double wait_ms, double pack_ms) {
+    return std::max(pack_ms, 0.0) + std::max(std::max(wait_ms, 0.0), std::max(gpu_left_ms, gpu_right_ms));
+  }
+
+  /**
+   * 一秒一個窗口的自動停用（規則與退避都用 fruc_srv_auto 的 flat_monitor_t：成本超過一張間隔的四成連續 15 秒、
+   * 或超過整個間隔連續 3 秒就停；60／180／300 秒後重試，嚴重的 300／900／1800 秒）。
+   * 多一條：超過四分之一的向量來不及跟上影像（k_late_ms）也算成本超標。少一份向量頭盔至少兩格不補（這一張，和拿它當
+   * 核對參考的下一張），而頭盔自己估每一張都補得出來：到這個程度就該停、讓它自己估，不必等到過半。
+   * 時間由呼叫端給（秒，單調遞增），測試不必等。
+   */
+  struct budget_monitor_t {
+    fruc_srv_auto::flat_monitor_t mon;
+    bool off = false;
+    double off_until_s = 0.0;
+    double cooldown_s = 0.0;
+    double window_start_s = -1.0;
+    double sum_ms = 0.0;
+    double last_avg_ms = 0.0;
+    double last_budget_ms = 0.0;
+    int n = 0;
+    int late = 0;
+
+    /// 停用中而且還沒到重試時間。到了就解除並回報 retried（呼叫端印一行）
+    bool blocked(double now_s, bool *retried) {
+      if (!off) {
+        return false;
+      }
+      if (now_s < off_until_s) {
+        return true;
+      }
+      off = false;
+      mon.on_reenable();
+      idle();
+      if (retried != nullptr) {
+        *retried = true;
+      }
+      return false;
+    }
+
+    /// 這段時間沒有在估（全速、等待畫面）：窗口重來，不拿空檔當一秒
+    void idle() {
+      window_start_s = -1.0;
+      sum_ms = 0.0;
+      n = late = 0;
+    }
+
+    /// 一張做完。回傳 true＝從現在起停用（cooldown_s 秒）
+    bool on_picture(double now_s, double cost_ms, bool is_late, double interval_ms) {
+      if (window_start_s < 0.0) {
+        window_start_s = now_s;
+      }
+      sum_ms += cost_ms;
+      ++n;
+      late += is_late ? 1 : 0;
+      if (now_s - window_start_s < 1.0) {
+        return false;
+      }
+      fruc_srv_auto::window_t w;
+      w.budget_ms = interval_ms > 0.0 ? interval_ms : fruc_srv_auto::budget_ms(0);
+      w.avg_cost_ms = sum_ms / static_cast<double>(n);
+      if (late * 4 > n) {
+        w.avg_cost_ms = std::max(w.avg_cost_ms, w.budget_ms * fruc_srv_auto::k_cost_ratio * 1.01);
+      }
+      last_avg_ms = w.avg_cost_ms;
+      last_budget_ms = w.budget_ms;
+      idle();
+      window_start_s = now_s;
+      if (mon.on_window(w, false).action != fruc_srv_auto::action_e::disable) {
+        return false;
+      }
+      cooldown_s = mon.on_disable();
+      off = true;
+      off_until_s = now_s + cooldown_s;
+      idle();
+      return true;
+    }
+  };
+
+}  // namespace vr::mv_dual

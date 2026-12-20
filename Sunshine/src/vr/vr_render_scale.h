@@ -9,6 +9,7 @@
  * 執行緒：
  *   - bridge 執行緒：observe_present／observe_submit／poll（只做整數累加與一次決策；不寫檔）。
  *   - 控制執行緒（stream.cpp 的 vr_control_tick）：persist（有變更才寫檔）、snapshot（排入 S→C TLV）。
+ *   - 擷取執行緒（§VR-RSCALE-RT，我們自己的 runtime 的場次）：feed_runtime（代替 bridge 執行緒那三個；不等鎖）。
  *   - 編排執行緒：begin_session／end_session／preview_pct。
  */
 #pragma once
@@ -19,6 +20,7 @@
 
 // local includes
 #include "vr_render_scale_auto.h"
+#include "vr_render_scale_runtime.h"  // §VR-RSCALE-RT
 
 namespace vr::rscale {
 
@@ -86,6 +88,18 @@ namespace vr::rscale {
    * @param target_hz 這一場的目標幀率（串流幀率；半速串流時是顯示更新率的一半）
    */
   int begin_session(const std::string &app_key, int base_pct, int target_hz, bool auto_mode);
+
+  /**
+   * @brief §VR-RSCALE-RT：我們自己的 runtime 的場次開始。比例在協商時就定了（分塊的尺寸已經照它算好），這裡照抄，不再重查。
+   * @param judge false＝這一場的負載和記憶的鍵對不上（一卡一眼退成一張顯示卡重開），只回報比例、不量也不改記憶
+   */
+  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge);
+
+  /// §VR-RSCALE-RT：這一場剩下的時間不再判斷（例：第二張顯示卡停了，兩眼改由一張畫）。記住的值不動
+  void pause_runtime_session(const char *why);
+
+  /// §VR-RSCALE-RT，擷取執行緒：交出累計的樣本，必要時做決策。鎖被占用（正在寫檔）就留到下次，不會卡住擷取
+  void feed_runtime(int64_t now_ns, sampler_t &sampler);
 
   /// session 結束：停止判斷（記住的值已經在決策時寫入記憶體；persist 由控制執行緒負責）
   void end_session();

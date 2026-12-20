@@ -848,6 +848,7 @@ private:
     uint32_t m_RateHzLastPeriodUs = 0;
     uint32_t m_RateHzStableSlots = 0;
     uint32_t m_RateHzOffLogged = 0;               // 已經印過的停用原因（bit）
+    bool m_RateHzRuntimePath = false;  // §VR-RT-PACE：host 最近一則 S2C_HZ 說這一場走它自己的 OpenXR runtime
     uint32_t m_RateHzHeld = 0;                    // 「該降半速」被接手、但還在停留時間內沒有動作的次數
     uint32_t m_RateHzTargetKbps = 0;
     uint64_t m_RateHzAskUs = 0;                   // 向 runtime 要求面板更新率的時刻（量切換花多久）

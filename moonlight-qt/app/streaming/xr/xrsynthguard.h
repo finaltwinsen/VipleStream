@@ -370,6 +370,20 @@ namespace xrsynth {
         }
     };
 
+    // ---------------------------------------------------------------- §VR-DUAL-MV（2026-12-20）
+    //
+    // 「自動」收過主機的向量之後，就只用主機的、不退回頭盔自己估；單顯卡的主機停用時只留時間扭曲（12-02 定案）。
+    // 雙顯卡場次在主機會送向量之前一直是頭盔自己估，主機停用（停用標記）、或向量不再來（標記掉了、主機的估計器開不起來）
+    // 就應該回到那個做法，不能因為升級反而整段沒有補幀。向量再來時馬上改回用主機的。
+
+    constexpr uint64_t kDualVectorsLostMs = 1000;  ///< 這麼久沒有任何一張帶向量＝不會再來了（半速 36 fps 也有 36 張）
+
+    /// 收過主機的向量之後，這一張是不是還「只用主機的」。hostOff＝最後收到的是停用標記
+    inline bool onlyHostVectors(bool dual, bool hostOff, uint64_t sinceHitMs)
+    {
+        return !dual || (!hostOff && sinceHitMs <= kDualVectorsLostMs);
+    }
+
     // ---------------------------------------------------------------- §VR-SYNTH-SRVREF（2026-12-05 晚）
     //
     // 主機協力向量原本只在「上一張影像也上傳過向量、而且兩張相鄰」時核對，其餘的張照樣整份採用。12-05 晚的配戴場次
@@ -618,6 +632,14 @@ namespace xrsynth {
 
     // 這一場的補幀可不可以開。只有一卡一眼的場次看 block：單顯卡補不了時 XrVideo::applySynthMode 自己不換配置，行為照舊
     constexpr bool synthAllowed(bool dual, SynthBlock block) { return !dual || block == SynthBlock::None; }
+
+    // §VR-RT-PACE（2026-12-20）：更新率階梯（[VIPLE-VR-MODE]）排模式時算不算「這一場能補幀」。一卡一眼的場次整場補不了時不排補幀的
+    // 模式（改用只降更新率、純半速）；負擔太重（過一陣子會再試）與只缺這一張右眼的是一時的，照排——每變一次模式表就要重建。
+    // 單顯卡照舊只看設定
+    constexpr bool synthInLadder(bool dual, SynthBlock block)
+    {
+        return !dual || block == SynthBlock::None || block == SynthBlock::Load || block == SynthBlock::RightMissing;
+    }
 
     // §VR-SYNTH-LOADGUARD：判斷成「負擔太重」時要不要真的關。第一版只有一卡一眼的場次會關，其餘只印 would turn off
     constexpr bool loadGuardActs(bool dual) { return dual; }

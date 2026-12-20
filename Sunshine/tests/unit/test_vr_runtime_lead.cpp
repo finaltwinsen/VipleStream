@@ -429,3 +429,32 @@ TEST(VrRuntimeLead, DevSessionAdjustsButDoesNotSave) {
   EXPECT_TRUE(s2.learned);
   EXPECT_EQ(s2.us, learned);
 }
+
+// §VR-RT-PACE：場次中途換更新率——提前量照週期的差平移，換回來是原本的值，各更新率分開學
+TEST(VrRuntimeLead, RetuneFollowsTheDisplayPeriod) {
+  rl::tracker_t t;
+  EXPECT_FALSE(t.retune(8333).has_value());  // 沒有場次
+  const uint32_t start = t.begin(k_144_us).us;
+  EXPECT_FALSE(t.retune(k_144_us).has_value());  // 沒有變
+  const auto a = t.retune(11111);
+  ASSERT_TRUE(a.has_value());
+  EXPECT_EQ(*a, start + (11111 - k_144_us));
+  // 換完的頭幾個視窗混著舊週期的影像，不調
+  EXPECT_FALSE(t.on_pose_lag(80, 100, 60).has_value());
+  for (int i = 0; i < 40; ++i) {
+    t.on_pose_lag((int16_t) (((int32_t) (*a + 4000) - (int32_t) t.current_us()) / 100), 100, 60);
+  }
+  const uint32_t at90 = t.current_us();
+  EXPECT_NEAR((double) at90, (double) (*a + 4000), 1500.0);
+  const auto b = t.retune(k_144_us);
+  ASSERT_TRUE(b.has_value());
+  EXPECT_NEAR((double) *b, (double) (at90 - (11111 - k_144_us)), 1.0);  // 144 這一場還沒學過：平移
+  const auto c = t.retune(11111);
+  ASSERT_TRUE(c.has_value());
+  EXPECT_EQ(*c, at90);  // 90 學過了
+  // 場次內的調整範圍也跟著平移
+  for (int i = 0; i < 200; ++i) {
+    t.on_pose_lag(-300, 100, 60);
+  }
+  EXPECT_EQ(t.current_us(), start + (11111 - k_144_us) - rl::k_session_drift_us);
+}

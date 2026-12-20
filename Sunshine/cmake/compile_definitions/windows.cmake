@@ -206,6 +206,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_pair.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_pair.cpp"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_budget.h"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_dual.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.cpp"
         "${CMAKE_SOURCE_DIR}/third-party/lz4/lz4.h"
@@ -329,6 +330,7 @@ else()
                     "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
             DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
                     "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_nv12_color.h"
+                    "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_mv_est_core.h"
             COMMENT "Compiling VR BGRA to NV12 PTX (sm_75, ptx78)"
             VERBATIM)
     add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")

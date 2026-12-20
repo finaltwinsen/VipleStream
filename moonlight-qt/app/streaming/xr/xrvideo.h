@@ -490,6 +490,12 @@ private:
     // devRerun（dev 連續傾印的同幀 A/B）：0＝正常；1＝同一份 MV 再跑一次、不看深度；2＝再跑一次、照設定（還原 m_Flow）。重跑不記統計
     bool extFlowToTexture(const float d[4], const float fv[4], float fvCyR, float fvU0, vrgamemv::Fallback* fail, int devRerun = 0);
     bool ensureFull(int fw, int fh);
+    // §VR-YUV-DIRECT（xryuvdirect.h）：沒有注視點的影像直接從 YUV 畫。yuvPick＝這一張走哪一條路（每張影像取到時呼叫一次，結果放
+    // m_YuvUse；第一張與換邊時印 log）；plain＝這一張不是分塊、也沒有注視點曲線
+    void yuvPick(const pl_frame* mapped, const pl_frame* targetProto, bool plain);
+    bool yuvReal(const pl_frame* mapped, const pl_frame* targetProto, pl_tex target);  // false＝失敗（已記下，這一場改回原路）
+    void yuvFail(const char* pass, const char* why);
+    void yuvCheck(const pl_frame* mapped, const pl_frame* targetProto);  // ab：兩條路各畫一張離屏的，讀回比對
     // fv＝(a, cxL, cxR, cyL)（shader 的 vec4 vs_fv）、*cyR＝右眼的垂直中心（shader 的 float vs_cyr）
     void loadFoveation(float fv[4], float* cyR, float* u0) const;
     bool renderUnwarpYuv(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, bool hasMeta,
@@ -518,11 +524,8 @@ private:
     std::atomic<bool> m_SrvMvNeedsHit{false};
     // 「只用 server／遊戲向量、不退回本地補幀」是否成立：模式允許、host 同意送，而且（auto 模式）真的收過向量。
     // 收到過任何一筆（含停用標記）就算；之後 host 自己停用時照舊只留時間扭曲。影像 render thread 呼叫。
-    bool serverMvOnly() const
-    {
-        return m_Config.synthServerOnly && m_SrvMvAgreed.load(std::memory_order_relaxed) &&
-               (!m_SrvMvNeedsHit.load(std::memory_order_relaxed) || m_ExtMvLastHitMs != 0);
-    }
+    // §VR-DUAL-MV：雙顯卡的場次例外——主機停用或向量不再來時改由頭盔自己估（規則在 xrsynth::onlyHostVectors）。
+    bool serverMvOnly() const;
     std::atomic<bool> m_Usable{false};
 
     pl_log m_Log = nullptr;
@@ -544,6 +547,9 @@ private:
     bool m_HaveExtMvFrameIndex = false;   // 拿得到幀號嗎（PyroWave 等拿不到）
     std::vector<uint16_t> m_ExtMvStage;   // 上傳用的 half 打包緩衝（每幀重填、重複使用）
     uint64_t m_ExtMvLastHitMs = 0;        // 上一次查到外部 MV 的時刻（SDL_GetTicks64）
+    bool m_DualSeen = false;              // §VR-DUAL-MV：這一場畫過兩眼分開的影像（只給 log）
+    bool m_SrvMvHostOff = false;          // §VR-DUAL-MV：最後收到的是主機的停用標記（之後有一張帶向量就清掉）
+    uint32_t m_SrvMvLostRun = 0;          // §VR-DUAL-MV：向量不再來、改由頭盔自己估的連續張數（只給 log）
     uint32_t m_ExtMvRun = 0;              // 連續可用的張數（§8.3 穩定期：滿 30 才採用）
     uint16_t m_ExtMvGridW = 0, m_ExtMvGridH = 0;  // 上一次的網格（變了＝重新等穩定期）
     uint8_t m_ExtMvStep = 0;              // 上一次的 frameStep（變了同樣重新等）
@@ -634,6 +640,13 @@ private:
     std::atomic<float> m_FvCyR{0.5f};
     bool m_UnwarpYuvFailed = false;  // §VR-UNWARP-YUV：直接讀 YUV 不適用或失敗過 → 這個 session 走原本的兩趟
     bool m_LoggedUnwarpYuv = false;
+    // §VR-YUV-DIRECT（只有影像 render thread 用）
+    bool m_YuvUse = false;       // 這一張直接從 YUV 畫（真幀與補幀那一批同一條路）
+    bool m_YuvFailed = false;    // 畫失敗過 → 這一場都走原路
+    std::string m_YuvWhy = "-";  // 上一次印的原因（有變才再印；空字串＝直接畫）
+    bool m_YuvAbOld = false;     // ab：現在輪到原本那條路
+    uint64_t m_YuvAbStartUs = 0;
+    std::vector<uint32_t> m_YuvAbRealUs, m_YuvAbSynthUs;  // ab：這一段的 GPU 時間
     bool m_LoggedUnwarpYuvGeom = false;
     bool m_InsetFailed = false;   // §VR-FOVEA-LAYERS：中央區畫失敗過 → 這個 session 改回單一大圖
     bool m_LoggedInset = false;

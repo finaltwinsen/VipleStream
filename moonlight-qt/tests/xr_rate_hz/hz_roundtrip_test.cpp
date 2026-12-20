@@ -51,6 +51,9 @@ struct HostSim {
     bool pcvr = true;
     bool understandsHz = true;     // false＝舊 host：不認得 C2S_HZ，整則略過
     bool driverCapable = true;     // HELLO 帶 VRIPC_DCAP_SET_REFRESH
+    bool sendsRuntimeFlag = true;  // false＝2.1.55 以前的 host：沒有 VIPLE_VR_HZ_F_RUNTIME
+    bool ownRuntime = false;       // 這一場走我們自己的 OpenXR runtime（§VR-RT-PACE）；driverCapable＝遊戲的 runtime 認得指令
+    bool dualSteamVr = false;      // 開發用的 SteamVR 雙影像
     bool driverResponds = true;    // false＝driver 收到 SET_REFRESH 卻沒有回報
     int64_t driverDelayMs = 30;
     uint32_t driverAckMhz = 0;     // driver 最近回報已套用的值（bridge::live_refresh_mhz）
@@ -74,6 +77,7 @@ struct HostSim {
         vr::refresh::ctx_t c;
         c.pcvr = pcvr;
         c.driver_capable = pcvr && driverCapable;
+        c.dual_steamvr = dualSteamVr && sendsRuntimeFlag;  // 舊 host 沒有這個排除
         c.session_hz_x10 = rf.session_hz_x10();
         c.live_hz_x10 = rf.live_hz_x10();
         c.pending = rf.pending();
@@ -86,7 +90,8 @@ struct HostSim {
         s.hzX10 = static_cast<uint16_t>(rf.live_hz_x10());
         s.seq = seq;
         s.result = result;
-        s.flags = vr::refresh::capable(ctx()) ? VIPLE_VR_HZ_F_CAPABLE : 0;
+        s.flags = static_cast<uint8_t>((vr::refresh::capable(ctx()) ? VIPLE_VR_HZ_F_CAPABLE : 0) |
+                                       (ownRuntime && sendsRuntimeFlag ? VIPLE_VR_HZ_F_RUNTIME : 0));
         s.codec = 1;
         s.div = 1;
         s.qpX10 = vr::refresh::status_qp_x10(qpX100At(rf.live_hz_x10()));
@@ -161,6 +166,9 @@ struct HostSim {
 struct HeadsetSim {
     HzLadder ladder;
     bool sendsHz = true;           // false＝舊 client：沒有這個功能
+    bool dual = false;             // 一幀兩張影像（雙顯卡 VR 加速）
+    bool knowsRuntimeFlag = true;  // false＝2.1.55 以前的 client：單顯卡照舊只看 CAPABLE，雙顯卡整場不查
+    uint32_t revived = 0;
     bool panelAccepts = true;
     int64_t panelDelayMs = 300;
     float panelHz;                 // 量到的值（帶小數，像真的 predictedDisplayPeriod 換算出來的）
@@ -180,10 +188,14 @@ struct HeadsetSim {
         }
         VIPLE_VR_TLV_HZ_STATUS s {};
         std::memcpy(&s, t.data() + 2, sizeof(s));
-        const bool capable = (s.flags & VIPLE_VR_HZ_F_CAPABLE) != 0;
+        const bool runtimePath = knowsRuntimeFlag && (s.flags & VIPLE_VR_HZ_F_RUNTIME) != 0;
+        const bool capable = xrrate::hostCanSwitch((s.flags & VIPLE_VR_HZ_F_CAPABLE) != 0, runtimePath, dual);
         const float hostHz = static_cast<float>(s.hzX10) / 10.0f;
         if (s.result == VIPLE_VR_HZ_RESULT_STATUS) {
             ladder.onHostStatus(hostHz, capable, s.qpX10, nowUs);
+            if (capable && runtimePath && ladder.hostBecameCapable(nowUs)) {
+                ++revived;
+            }
         }
         else {
             ladder.onHostReply(s.seq, s.result == VIPLE_VR_HZ_RESULT_APPLIED, hostHz, capable, nowUs);
@@ -315,6 +327,7 @@ void testOldHost()
     CHECK(w.hs.ladder.disabled() && !w.hs.ladder.usable(), "old host must disable the ladder");
     CHECK(w.hs.panelRequests == 0 && w.allAt(144), "panel must not be touched: requests=%u panel=%.2f", w.hs.panelRequests, w.hs.panelHz);
     CHECK(w.host.requestsSeen == 0, "seen=%u", w.host.requestsSeen);
+    CHECK(!w.hs.ladder.hostBecameCapable(1) && w.hs.ladder.disabled(), "a ladder that never got an answer must stay off");
 }
 
 void testOldClient()
@@ -412,10 +425,83 @@ void testControlLinkDrops()
           w.host.refused);
 }
 
+// ── §VR-RT-PACE：雙顯卡 VR 加速與 runtime 路徑 ──────────────────────────────────────────────────
+
+void testDualRuntimePath()
+{
+    World w(144);
+    w.hs.dual = true;
+    w.host.ownRuntime = true;
+    w.host.qpX100At = qpModel(26.0);
+    w.run(90 * 1000);
+    CHECK(w.allAt(72) && w.host.refused == 0 && w.hs.revived == 0, "panel=%.2f hostLive=%d", w.hs.panelHz, w.host.rf.live_hz());
+}
+
+void testDualOldPeers()
+{
+    // 更早的 host（沒有 RUNTIME 旗標；開發用的 SteamVR 雙影像會說 CAPABLE）：雙顯卡的場次不可以動面板
+    World a(144);
+    a.hs.dual = true;
+    a.host.sendsRuntimeFlag = false;
+    a.host.dualSteamVr = true;
+    a.host.qpX100At = qpModel(30.0);
+    a.run(120 * 1000);
+    CHECK(a.hs.ladder.disabled() && a.hs.panelRequests == 0 && a.allAt(144), "requests=%u", a.hs.panelRequests);
+    // 新的 host、同一條 SteamVR 雙影像：host 自己就說不能
+    World b(144);
+    b.hs.dual = true;
+    b.host.dualSteamVr = true;
+    b.host.qpX100At = qpModel(30.0);
+    b.run(120 * 1000);
+    CHECK(b.hs.ladder.disabled() && b.hs.panelRequests == 0 && b.allAt(144), "requests=%u", b.hs.panelRequests);
+    // 新的 host、遊戲載入的是舊的 runtime（從來沒有回報）：整場不換、只問一次
+    World c(144);
+    c.hs.dual = true;
+    c.host.ownRuntime = true;
+    c.host.driverCapable = false;
+    c.host.qpX100At = qpModel(30.0);
+    c.run(120 * 1000);
+    CHECK(c.hs.ladder.disabled() && c.hs.panelRequests == 0 && c.hs.revived == 0 && c.host.requestsSeen == 1, "seen=%u", c.host.requestsSeen);
+    // 舊 client（不認得旗標）、單顯卡的 runtime 路徑、新 host：和 SteamVR 的場次一樣能用
+    World d(144);
+    d.hs.knowsRuntimeFlag = false;
+    d.host.ownRuntime = true;
+    d.host.qpX100At = qpModel(26.0);
+    d.run(90 * 1000);
+    CHECK(d.allAt(72) && d.host.refused == 0, "panel=%.2f hostLive=%d", d.hs.panelHz, d.host.rf.live_hz());
+}
+
+void testRuntimeAttachesLate()
+{
+    // 查詢的時候遊戲還在開：host 先說不能，接上 runtime 之後每秒的狀態變成能 → 階梯這時才開始
+    World w(144);
+    w.hs.dual = true;
+    w.host.ownRuntime = true;
+    w.host.driverCapable = false;
+    w.host.qpX100At = qpModel(26.0);
+    w.run(40 * 1000);
+    CHECK(w.hs.ladder.disabled() && w.allAt(144), "disabled=%d", w.hs.ladder.disabled());
+    w.host.driverCapable = true;
+    w.run(5 * 1000);
+    CHECK(!w.hs.ladder.disabled() && w.hs.ladder.usable() && w.hs.revived == 1 && w.allAt(144), "revived=%u", w.hs.revived);
+    w.run(90 * 1000);
+    CHECK(w.allAt(72) && w.host.refused == 0, "panel=%.2f hostLive=%d", w.hs.panelHz, w.host.rf.live_hz());
+    // SteamVR 的場次不會這樣復活（行為和以前相同）
+    World s(144);
+    s.host.driverCapable = false;
+    s.run(40 * 1000);
+    s.host.driverCapable = true;
+    s.run(60 * 1000);
+    CHECK(s.hs.ladder.disabled() && s.hs.revived == 0, "revived=%u", s.hs.revived);
+}
+
 }  // namespace
 
 int main()
 {
+    testDualRuntimePath();
+    testDualOldPeers();
+    testRuntimeAttachesLate();
     testDownAndUp();
     testPartialStep();
     testOldHost();

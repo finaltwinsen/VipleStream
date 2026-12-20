@@ -294,17 +294,28 @@ namespace vr::bridge {
   }
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
-  void set_pacing_ppm(int32_t) {
+  // §VR-RT-PACE（2026-12-20）：Linux 的場次全部走我們自己的 runtime，虛擬 vsync 在 runtime 的 xrWaitFrame。macOS 沒有
+  void set_pacing_ppm([[maybe_unused]] int32_t ppm) {
+  #if defined(__linux__) && !defined(__FreeBSD__)
+    platf::linux_vr::pace_ppm(ppm);
+  #endif
   }
 
-  void set_pacing_step(int32_t, int32_t, uint32_t) {
-  }
-
-  int32_t pacing_ppm_now() {
-    return 0;
+  void set_pacing_step([[maybe_unused]] int32_t base_ppm, [[maybe_unused]] int32_t burst_ppm, [[maybe_unused]] uint32_t burst_us) {
+  #if defined(__linux__) && !defined(__FreeBSD__)
+    platf::linux_vr::pace_step(base_ppm, burst_ppm, burst_us);
+  #endif
   }
 
   void set_pacing(const vripc_pacing_t &) {
+  }
+
+  int32_t pacing_ppm_now() {
+  #if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_ppm_now();
+  #else
+    return 0;
+  #endif
   }
 #endif
 
@@ -319,17 +330,38 @@ namespace vr::bridge {
     return false;
   }
 
-  // §VR-RATE-HZ：Linux host 沒有 SteamVR driver 可以換更新率，client 收到「不支援」就維持原本的行為
-  bool send_set_refresh(uint32_t) {
+  // §VR-RATE-HZ：Linux host 沒有 SteamVR driver。2026-12-20（§VR-RT-PACE）起由我們自己的 runtime 換；遊戲載入的是舊的
+  // runtime、或還沒接上時 refresh_capable() 是 false，client 收到「不支援」就維持原本的行為
+  bool send_set_refresh([[maybe_unused]] uint32_t mhz) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_request_refresh(mhz);
+#else
     return false;
+#endif
   }
 
   bool refresh_capable() {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_runtime_ready();
+#else
     return false;
+#endif
+  }
+
+  uint32_t requested_refresh_mhz() {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_requested_mhz();
+#else
+    return 0;
+#endif
   }
 
   uint32_t live_refresh_mhz() {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    return platf::linux_vr::pace_live_mhz();
+#else
     return 0;
+#endif
   }
 
   void on_user_session_changed() {

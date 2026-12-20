@@ -11,7 +11,10 @@
 #include "src/config.h"
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/platform/common.h"
+#include "src/vr/vr_clock.h"
 #include "src/vr/vr_runtime_lead.h"
+#include "tools/linux_vr/runtime/viple_xr_pace.h"
 #include "tools/linux_vr/runtime/viple_xr_track.h"
 
 #include <algorithm>
@@ -286,6 +289,9 @@ namespace platf::linux_vr {
       return static_cast<viple_xr::TrackShm *>(ipc_region(viple_vr_ipc::kRegionTracking));
     }
 
+    // §VR-RT-PACE：給 runtime 的虛擬 vsync 指令。持有 g_track_mu；每次寫追蹤都一起寫（兩份共享區才不會留著上一場的）
+    viple_xr::PaceCmd g_pace {};
+
     // 呼叫端持有 g_track_mu
     template<typename F>
     void track_write(viple_xr::TrackShm *t, F &&fill) {
@@ -295,6 +301,8 @@ namespace platf::linux_vr {
       t->magic = viple_xr::kTrackMagic;
       t->version = viple_xr::kTrackVersion;
       fill(*t);
+      t->pace = g_pace;
+      t->pace.writes = t->writes;  // 對得上＝是認得這一段的 server 寫的（舊 server 接手之後只有 writes 會往前）
       std::atomic_thread_fence(std::memory_order_release);
       seq.fetch_add(1, std::memory_order_release);
     }
@@ -404,7 +412,110 @@ namespace platf::linux_vr {
     // §DUAL-CTRL-LAG-1214：姿態時刻往前挪 lead＋手過 ctrl_predictor_t（見 src/vr/vr_runtime_lead.h）。持有 g_track_mu
     ::vr::runtime_lead::publisher_t g_lead_pub;
     int64_t g_lead_log_ns = 0;  // 持有 g_track_mu
+
+    /// 現在（runtime 的時鐘，見檔頭）
+    int64_t runtime_now_ns() {
+      return ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency());
+    }
+
+    bool read_ack_from(Stamp *stamp, viple_xr::PaceAck &out) {
+      if (stamp == nullptr) {
+        return false;
+      }
+      viple_xr::PaceAck &a = stamp->pace;
+      for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t s1 = std::atomic_ref<uint32_t>(a.seq).load(std::memory_order_acquire);
+        if (s1 & 1u) {
+          continue;
+        }
+        std::memcpy(&out, &a, sizeof(out));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (std::atomic_ref<uint32_t>(a.seq).load(std::memory_order_acquire) == s1) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /// runtime 對這一場（epoch）的回報。§VR-IPC 的共享區先，再路徑式的檔；都不是這一場的就回 epoch＝0
+    viple_xr::PaceAck read_pace_ack(uint32_t epoch) {
+      viple_xr::PaceAck a {};
+      if (read_ack_from(static_cast<Stamp *>(ipc_region(viple_vr_ipc::kRegionStamp)), a) && a.epoch == epoch) {
+        return a;
+      }
+      {
+        // 自己的對映：g_stamp 由編碼執行緒建立，這裡從別的執行緒進來
+        static std::mutex mu;
+        static Stamp *file = nullptr;
+        static bool failed = false;
+        std::lock_guard lk(mu);
+        if (read_ack_from(file != nullptr || failed ? file : map_file(shm_path("stamp").c_str(), file, failed), a) && a.epoch == epoch) {
+          return a;
+        }
+      }
+      return {};
+    }
+
+    viple_xr::PaceCmd pace_snapshot() {
+      std::lock_guard lk(g_track_mu);
+      return g_pace;
+    }
+
+    /// 改指令並馬上寫出去（不等下一筆追蹤）。場次沒開時不寫
+    template<typename F>
+    bool pace_update(F &&change) {
+      std::lock_guard lk(g_track_mu);
+      if (!tracking_is_open() || !change(g_pace)) {
+        return false;
+      }
+      return track_write_all([](viple_xr::TrackShm &) {
+      });
+    }
   }  // namespace
+
+  void pace_ppm(int32_t ppm) {
+    pace_update([ppm](viple_xr::PaceCmd &c) {
+      viple_xr::pace_set_ppm(c, ppm);
+      return true;
+    });
+  }
+
+  void pace_step(int32_t base_ppm, int32_t burst_ppm, uint32_t burst_us) {
+    pace_update([=](viple_xr::PaceCmd &c) {
+      viple_xr::pace_set_step(c, base_ppm, burst_ppm, burst_us, runtime_now_ns());
+      return true;
+    });
+  }
+
+  int32_t pace_ppm_now() {
+    return viple_xr::pace_ppm_at(pace_snapshot(), runtime_now_ns());
+  }
+
+  bool pace_request_refresh(uint32_t mhz) {
+    return pace_update([mhz](viple_xr::PaceCmd &c) {
+      return viple_xr::pace_set_refresh(c, mhz);
+    });
+  }
+
+  bool pace_runtime_ready() {
+    if (!tracking_is_open()) {
+      return false;
+    }
+    const auto c = pace_snapshot();
+    return viple_xr::pace_ready(c, read_pace_ack(c.epoch));
+  }
+
+  uint32_t pace_requested_mhz() {
+    return tracking_is_open() ? pace_snapshot().hz_mhz : 0u;
+  }
+
+  uint32_t pace_live_mhz() {
+    if (!tracking_is_open()) {
+      return 0;
+    }
+    const auto c = pace_snapshot();
+    return viple_xr::pace_live_mhz(c, read_pace_ack(c.epoch));
+  }
 
   void set_tracking_open(bool open) {
     g_open.store(open, std::memory_order_release);
@@ -414,6 +525,7 @@ namespace platf::linux_vr {
       if (open) {
         g_lead_pub.reset();  // 新的一場：加速度、扳機狀態不沿用
         g_lead_log_ns = 0;
+        viple_xr::pace_open(g_pace, static_cast<uint64_t>(runtime_now_ns()));  // §VR-RT-PACE：上一場的更新率與修正不沿用
       }
       track_write_all([open](viple_xr::TrackShm &s) {
         s.session_open = open ? 1u : 0u;

@@ -3232,8 +3232,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             after a failed raise. Only the game's render resolution changes: the streamed size, bitrate and
             latency stay the same, so this is tried before lowering the frame rate. Each game remembers its own
             value and uses it the next time it starts. `disabled` always uses `vr_render_scale_pct` unchanged.
-            @note{Applies to VR sessions only (Windows PCVR). The learned values live in `vr_render_scale.json`
-            next to the configuration file.}
+            With one GPU per eye the slower GPU decides.
+            @note{Applies to PC VR sessions only. The learned values live in `vr_render_scale.json` next to the
+            configuration file, separately for sessions through SteamVR, on one GPU and with one GPU per eye.}
         </td>
     </tr>
     <tr>
@@ -3263,9 +3264,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             down to the streamed size. Values below 100 render smaller than the stream and are scaled up by the
             compositor: softer, but cheaper for the GPU. Example: a client streaming 1152x1152 per eye with
             `188` gets games rendered at about 2160x2160. With `vr_render_scale_auto` enabled this is the
-            maximum the automatic adjustment may use. On a Linux host it only applies to sessions that use
-            @ref vr_fovea_tiles "foveation tiles"; other sessions render at the streamed size.
-            @note{Applies to VR sessions only. Takes effect the next time SteamVR starts.}
+            maximum the automatic adjustment may use. With one GPU per eye at 90 Hz or less, sessions that can
+            use @ref vr_fovea_tiles "foveation tiles" raise it to 150, unless it is set below 100.
+            @note{Applies to VR sessions only. Takes effect the next time SteamVR or the game starts.}
         </td>
     </tr>
     <tr>
@@ -3293,7 +3294,8 @@ not matter). Any other value is reported in the log as an invalid value and the 
             removed) for frames that carry no motion vectors from the game, and sends them with the video. When
             the work takes more than 40% of the frame interval for 15 seconds the host stops for 60 seconds
             (then 180 and 300 seconds after repeated failures) and the headset falls back to its own
-            reprojection.
+            reprojection. With dual-GPU VR acceleration each GPU computes the vectors for the eye it encodes,
+            and the headset estimates motion itself while the host is stopped.
             @note{Applies to VR sessions only.}
         </td>
     </tr>

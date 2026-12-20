@@ -63,6 +63,7 @@
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/vr/vr_clock.h"
 #include "src/vr/vr_dual_tiles.h"
+#include "src/vr/vr_runtime_lead.h"  // §VR-RT-PACE：這一場是不是走我們自己的 runtime
 #include "src/vr/vr_session.h"
 
 using namespace std::literals;
@@ -1174,7 +1175,7 @@ namespace vr::bridge {
         std::lock_guard lk(mtx_);
         mhz = last_refresh_mhz_;
       }
-      const int32_t c = std::clamp<int32_t>(ppm, -200, 200);
+      const int32_t c = std::clamp<int32_t>(ppm, -350, 350);
       const uint64_t base = period_q32_for(mhz);
       vripc_pacing_t p {};
       p.period_q32 = (uint64_t) ((double) base * (1.0 + (double) c * 1e-6));
@@ -1188,8 +1189,8 @@ namespace vr::bridge {
     void bridge_t::set_pacing_step(int32_t base_ppm, int32_t burst_ppm, uint32_t burst_us) {
       // §VR-LATCH-V3 定時 burst：兩份 pacing 的算法與 set_pacing_ppm 相同，只是 burst 的 ppm 上限放到 ±5000
       // （driver 接受標稱週期 ±5%＝±50000 ppm；slew_ppm_max 只管 anchor 的相位追蹤，這裡沒有 anchor）。
-      // set_pacing_ppm 與它的 ±200 不動。
-      const int32_t base_c = std::clamp<int32_t>(base_ppm, -200, 200);
+      // base 的 ±350 同 set_pacing_ppm（vr_latch.h 的 VR_LATCH_PPM_TOTAL_MAX）。
+      const int32_t base_c = std::clamp<int32_t>(base_ppm, -350, 350);
       const int32_t burst_c = std::clamp<int32_t>(burst_ppm, -5000, 5000);
       const uint32_t us = std::min<uint32_t>(burst_us, 2'000'000u);
       {
@@ -4148,6 +4149,12 @@ namespace vr::bridge {
 
   // §VR-NETBENCH：pacing_ppm_now() 的鏡像（driver 不在時片段播放器讀）
   namespace {
+    /// §VR-RT-PACE（2026-12-20）：這一場走我們自己的 OpenXR runtime（雙顯卡 VR 加速、單顯卡的 runtime 路徑）。虛擬 vsync 在
+    /// runtime 裡，沒有 SteamVR driver 可以送；頻率修正與更新率改寫進追蹤共享區（linux_vr_pose.cpp）
+    bool own_runtime_session() {
+      return ::vr::runtime_lead::active();
+    }
+
     std::atomic<int32_t> g_pace_base_ppm {0};
     std::atomic<int32_t> g_pace_burst_ppm {0};
     std::atomic<int64_t> g_pace_burst_until_ns {0};
@@ -4158,15 +4165,23 @@ namespace vr::bridge {
   }  // namespace
 
   void set_pacing_ppm(int32_t ppm) {
-    g_pace_base_ppm.store(std::clamp<int32_t>(ppm, -200, 200), std::memory_order_relaxed);
+    g_pace_base_ppm.store(std::clamp<int32_t>(ppm, -350, 350), std::memory_order_relaxed);
     g_pace_burst_until_ns.store(0, std::memory_order_relaxed);
+    if (own_runtime_session()) {
+      platf::linux_vr::pace_ppm(ppm);
+      return;
+    }
     bridge().set_pacing_ppm(ppm);
   }
 
   void set_pacing_step(int32_t base_ppm, int32_t burst_ppm, uint32_t burst_us) {
-    g_pace_base_ppm.store(std::clamp<int32_t>(base_ppm, -200, 200), std::memory_order_relaxed);
+    g_pace_base_ppm.store(std::clamp<int32_t>(base_ppm, -350, 350), std::memory_order_relaxed);
     g_pace_burst_ppm.store(std::clamp<int32_t>(burst_ppm, -5000, 5000), std::memory_order_relaxed);
     g_pace_burst_until_ns.store(pace_now_ns() + (int64_t) std::min<uint32_t>(burst_us, 2'000'000u) * 1000, std::memory_order_relaxed);
+    if (own_runtime_session()) {
+      platf::linux_vr::pace_step(base_ppm, burst_ppm, burst_us);
+      return;
+    }
     bridge().set_pacing_step(base_ppm, burst_ppm, burst_us);
   }
 
@@ -4190,15 +4205,19 @@ namespace vr::bridge {
   }
 
   bool send_set_refresh(uint32_t mhz) {
-    return bridge().send_refresh(mhz);
+    return own_runtime_session() ? platf::linux_vr::pace_request_refresh(mhz) : bridge().send_refresh(mhz);
   }
 
   bool refresh_capable() {
-    return bridge().refresh_capable();
+    return own_runtime_session() ? platf::linux_vr::pace_runtime_ready() : bridge().refresh_capable();
+  }
+
+  uint32_t requested_refresh_mhz() {
+    return own_runtime_session() ? platf::linux_vr::pace_requested_mhz() : 0u;
   }
 
   uint32_t live_refresh_mhz() {
-    return bridge().live_refresh_mhz();
+    return own_runtime_session() ? platf::linux_vr::pace_live_mhz() : bridge().live_refresh_mhz();
   }
 
   void on_user_session_changed() {

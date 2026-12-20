@@ -96,7 +96,12 @@
       "bgra_to_nv12_rect",
       "bgra_to_nv12_v2",
       "bgra_to_nv12_rect_v2",
-      "bgra_to_nv12_tile_v2"
+      "bgra_to_nv12_tile_v2",
+      "mv_luma_v1",
+      "mv_down_v1",
+      "mv_search_v1",
+      "mv_refine_v1",
+      "mv_pack_v1"
     ]
   }
 }

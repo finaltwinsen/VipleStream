@@ -62,7 +62,7 @@ if [[ "$STAGE" == "link" || "$STAGE" == "all" ]]; then
     read -r -a EXTRA_OBJS <<< "$VIPLE_EXTRA_OBJS"
   fi
   # -static：libgcc、libstdc++、winpthread 都靜態連結（遊戲資料夾或系統裡不一定有 MinGW 的 DLL）。
-  # 只匯出標了 VIPLE_LAYER_EXPORT（__declspec(dllexport)）的四個符號。
+  # 只匯出標了 VIPLE_LAYER_EXPORT（__declspec(dllexport)）的那幾個符號。
   # 不連 vulkan-1：layer 只經 loader 給的 GetInstanceProcAddr／GetDeviceProcAddr 往下呼叫（同 Linux 不連 libvulkan）。
   # synchronization：WaitOnAddress（vos::futex_wait）；advapi32：pipe 的 SID 核對（../common/viple_vr_ipc_win32.h）。
   g++ -shared -o "$OUT/VkLayer_viple_dualgpu.dll" "$OBJ" "${EXTRA_OBJS[@]}" \

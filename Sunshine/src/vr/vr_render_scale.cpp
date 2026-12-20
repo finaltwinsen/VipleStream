@@ -59,6 +59,9 @@ namespace vr::rscale {
       bool active = false;
       uint8_t reason = reason_none;
       uint64_t seq = 0;
+      path_e path = path_e::steamvr;  ///< §VR-RSCALE-RT：樣本從哪裡來；不是 steamvr 時 driver 的樣本一律不收
+      bool paused = false;  ///< §VR-RSCALE-RT：這一場不量（或中途停止量）
+      bool keep_probe = false;  ///< §VR-RSCALE-RT：這一場用的不是記住的比例：待確認的試升與等待時間原樣留給下一場
       controller_t ctl;
     };
 
@@ -203,7 +206,7 @@ namespace vr::rscale {
     /// §REVIEW-1203 #7：把控制器的試升狀態與等待時間寫回這款遊戲的紀錄（有變才標 dirty）。
     /// 沒有紀錄、也沒有要記的狀態時不建立新紀錄。
     void sync_probe_locked() {
-      if (!g.auto_mode) {
+      if (!g.auto_mode || g.keep_probe) {
         return;
       }
       const int probe_prev = g.ctl.pending_probe_prev_pct();
@@ -223,9 +226,129 @@ namespace vr::rscale {
       }
     }
 
+    /**
+     * 開一場。forced_start > 0＝這一場的比例已經定了（§VR-RSCALE-RT：協商時照它算好了尺寸），照用；0＝照記憶決定。
+     */
+    int begin_locked(const std::string &app_key, path_e path, int base_pct, int forced_start, int target_hz, bool auto_mode, bool judge) {
+      load_locked();
+      const int base = normalize_pct(base_pct);
+      g.key = app_key.empty() ? std::string {"unknown"} : memory_key(app_key, path);
+      g.path = path;
+      g.paused = !judge;
+      g.keep_probe = false;
+      g.base_pct = base;
+      g.auto_mode = auto_mode;
+
+      int start = base;
+      uint8_t why = auto_mode ? reason_none : reason_fixed;
+      int probe_prev = 0;
+      int64_t up_wait_ns = 0;
+      if (auto_mode) {
+        auto it = g.apps.find(g.key);
+        if (it != g.apps.end()) {
+          if (it->second.base != base) {
+            // 使用者改了基準（vr_render_scale_pct）：這款遊戲重新學，避免舊的記憶和新上限打架
+            it->second = entry_t {base, base, "", timestamp_text()};
+            g.dirty = true;
+          } else {
+            start = clamp_to_base(it->second.pct, base);
+            if (start != base) {
+              why = start != it->second.pct ? reason_clamped : reason_remembered;
+            }
+            probe_prev = it->second.probe_prev;
+            up_wait_ns = (int64_t) it->second.up_wait_s * k_ns_per_s;
+          }
+        }
+      }
+      if (forced_start > 0 && forced_start != start) {
+        // 協商之後記憶變了（上一場收尾時才做的決策）：照實際套用的比例，試升的確認留給真的用那個比例的下一場
+        start = clamp_to_base(forced_start, base);
+        why = !auto_mode ? reason_fixed : start != base ? reason_remembered : reason_none;
+        probe_prev = 0;
+        g.keep_probe = auto_mode;
+      }
+
+      g.applied_pct = start;
+      g.next_pct = start;
+      g.reason = why;
+      g.active = true;
+      ++g.seq;
+      g.ctl.reset(start, base, target_hz, 0);
+      g.ctl.set_auto_enabled(auto_mode && judge);
+      // §REVIEW-1203 #7：上一場升了一階的話，這一場（以新比例啟動）負責確認；退避的等待時間也跨場次保留
+      g.ctl.carry_over(probe_prev, up_wait_ns);
+
+      BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session app=" << g.key << " base=" << base << "% start=" << start << "% target=" << target_hz
+                      << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why)
+                      << (g.ctl.pending_probe_prev_pct() ? std::string {" probe_from="} + std::to_string(g.ctl.pending_probe_prev_pct()) + "%" : std::string {})
+                      << " path=" << path_name(path) << (judge ? "" : " (not measured: this launch was restarted on one GPU)");
+      return start;
+    }
+
+    /// 給 log：較慢那張顯示卡每張多久（沒有量的路徑回空字串）
+    std::string gpu_text(const window_t &w) {
+      if (w.gpu_frames == 0) {
+        return {};
+      }
+      char buf[96];
+      std::snprintf(buf, sizeof buf, ", slower GPU %.1f ms of %.1f ms, slower eye L/R %u/%u", (double) w.gpu_avg_ns / 1e6, 1000.0 / g.ctl.target_hz(),
+                    (unsigned) w.gpu_slower[0], (unsigned) w.gpu_slower[1]);
+      return buf;
+    }
+
     /// 給 log 的比例：permille → 一位小數的百分比
     double pct1(int permille) {
       return (double) permille / 10.0;
+    }
+
+    bool decide_locked(int64_t now_ns) {
+      const auto d = g.ctl.tick(now_ns);
+      if (!d) {
+        return false;
+      }
+      if (d->action == action_e::not_gpu || d->action == action_e::no_room) {
+        // §VR-RSCALE-RT：比例沒有變，只留一行說明為什麼不動
+        BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << action_name(d->action) << " " << d->pct << "% (window: late " << pct1(d->window.late_permille) << "% missed "
+                        << pct1(d->window.missed_permille) << "% submit " << pct1(d->window.submit_permille) << "%" << gpu_text(d->window)
+                        << (d->action == action_e::not_gpu ? ") - frames are late but the GPU is mostly idle; a smaller render would not help" :
+                                                             ") - a raise failed before and the larger render would not fit in one frame; staying");
+        return false;
+      }
+      g.next_pct = d->pct;
+      g.reason = d->action == action_e::lower   ? reason_down :
+                 d->action == action_e::raise_  ? reason_up :
+                 d->action == action_e::revert  ? reason_revert :
+                 d->action == action_e::at_min  ? reason_at_min :
+                                                  reason_none;
+      ++g.seq;
+
+      const auto &w = d->window;
+      const char *tag = action_name(d->action);
+      if (d->action == action_e::at_min) {
+        BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] " << tag << " " << d->pct << "% (window: late " << pct1(w.late_permille) << "% missed "
+                           << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille)
+                           << "%" << gpu_text(w) << ") - the server cannot hold the target; the client frame-rate auto is the next lever";
+        return true;
+      }
+
+      BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << tag << " " << d->prev_pct << "% -> " << d->pct << "% (window: late " << pct1(w.late_permille)
+                      << "% missed " << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille) << "%, target " << g.ctl.target_hz()
+                      << "Hz" << gpu_text(w) << ") next launch" << (d->action == action_e::revert ? std::string {"; next raise waits "} + std::to_string(g.ctl.up_wait_ns() / k_ns_per_s) + "s" : std::string {});
+
+      if (d->action != action_e::none) {
+        g.keep_probe = false;  // 記憶改成這一場量到的結果，試升狀態跟著它走
+        auto &e = g.apps[g.key];
+        e.pct = d->pct;
+        e.base = g.base_pct;
+        e.reason = tag;
+        e.updated = timestamp_text();
+        g.dirty = true;
+        sync_probe_locked();
+      }
+      if (g.path == path_e::steamvr) {
+        bridge::send_set_render_scale((uint32_t) d->pct);
+      }
+      return true;
     }
   }  // namespace
 
@@ -244,14 +367,7 @@ namespace vr::rscale {
   }
 
   int base_pct_for(int eye_width) {
-    int pct = std::clamp(config::vr.render_scale_pct, k_min_pct, k_max_pct);
-    if (eye_width > 0) {
-      const int cap = std::max<int>(config::vr.render_target_max, eye_width);
-      if (eye_width * pct / 100 > cap) {
-        pct = std::max(k_min_pct, cap * 100 / eye_width);
-      }
-    }
-    return pct;
+    return clamp_pct(eye_width, config::vr.render_scale_pct, config::vr.render_target_max);
   }
 
   int preview_pct_for(const std::string &app_key, int eye_width) {
@@ -260,51 +376,24 @@ namespace vr::rscale {
 
   int begin_session(const std::string &app_key, int base_pct, int target_hz, bool auto_mode) {
     std::lock_guard lk(g.mtx);
-    load_locked();
-
-    int base = normalize_pct(base_pct);
-    base = std::clamp(base, k_min_pct, k_max_pct);
-    g.key = app_key.empty() ? std::string {"unknown"} : app_key;
-    g.base_pct = base;
-    g.auto_mode = auto_mode;
-
-    int start = base;
-    uint8_t why = auto_mode ? reason_none : reason_fixed;
-    int probe_prev = 0;
-    int64_t up_wait_ns = 0;
-    if (auto_mode) {
-      auto it = g.apps.find(g.key);
-      if (it != g.apps.end()) {
-        if (it->second.base != base) {
-          // 使用者改了基準（vr_render_scale_pct）：這款遊戲重新學，避免舊的記憶和新上限打架
-          it->second = entry_t {base, base, "", timestamp_text()};
-          g.dirty = true;
-        } else {
-          start = clamp_to_base(it->second.pct, base);
-          if (start != base) {
-            why = start != it->second.pct ? reason_clamped : reason_remembered;
-          }
-          probe_prev = it->second.probe_prev;
-          up_wait_ns = (int64_t) it->second.up_wait_s * k_ns_per_s;
-        }
-      }
-    }
-
-    g.applied_pct = start;
-    g.next_pct = start;
-    g.reason = why;
-    g.active = true;
-    ++g.seq;
-    g.ctl.reset(start, base, target_hz, 0);
-    g.ctl.set_auto_enabled(auto_mode);
-    // §REVIEW-1203 #7：上一場升了一階的話，這一場（以新比例啟動）負責確認；退避的等待時間也跨場次保留
-    g.ctl.carry_over(probe_prev, up_wait_ns);
-
-    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session app=" << g.key << " base=" << base << "% start=" << start << "% target=" << target_hz
-                    << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why)
-                    << (g.ctl.pending_probe_prev_pct() ? std::string {" probe_from="} + std::to_string(g.ctl.pending_probe_prev_pct()) + "%" : std::string {});
+    const int start = begin_locked(app_key, path_e::steamvr, base_pct, 0, target_hz, auto_mode, true);
     bridge::send_set_render_scale((uint32_t) start);
     return start;
+  }
+
+  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge) {
+    std::lock_guard lk(g.mtx);
+    begin_locked(app_key, path, base_pct, start_pct > 0 ? start_pct : base_pct, target_hz, auto_mode, judge);
+  }
+
+  void pause_runtime_session(const char *why) {
+    std::lock_guard lk(g.mtx);
+    if (!g.active || g.paused || g.path == path_e::steamvr) {
+      return;
+    }
+    g.paused = true;
+    g.ctl.set_auto_enabled(false);
+    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] paused app=" << g.key << " until the session ends: " << why;
   }
 
   void end_session() {
@@ -322,7 +411,7 @@ namespace vr::rscale {
 
   void observe_present(int64_t now_ns, int64_t missed_slots) {
     std::lock_guard lk(g.mtx);
-    if (!g.active) {
+    if (!g.active || g.path != path_e::steamvr) {
       return;
     }
     g.ctl.on_present(now_ns, missed_slots);
@@ -330,7 +419,7 @@ namespace vr::rscale {
 
   void observe_submit(int64_t now_ns) {
     std::lock_guard lk(g.mtx);
-    if (!g.active) {
+    if (!g.active || g.path != path_e::steamvr) {
       return;
     }
     g.ctl.on_submit(now_ns);
@@ -338,45 +427,25 @@ namespace vr::rscale {
 
   bool poll(int64_t now_ns) {
     std::lock_guard lk(g.mtx);
-    if (!g.active) {
-      return false;
+    if (!g.active || g.path != path_e::steamvr) {
+      return false;  // §VR-RSCALE-RT：runtime 的場次由擷取執行緒自己收窗（時鐘不同）
     }
-    const auto d = g.ctl.tick(now_ns);
-    if (!d) {
-      return false;
-    }
-    g.next_pct = d->pct;
-    g.reason = d->action == action_e::lower   ? reason_down :
-               d->action == action_e::raise_  ? reason_up :
-               d->action == action_e::revert  ? reason_revert :
-               d->action == action_e::at_min  ? reason_at_min :
-                                                reason_none;
-    ++g.seq;
+    return decide_locked(now_ns);
+  }
 
-    const auto &w = d->window;
-    const char *tag = action_name(d->action);
-    if (d->action == action_e::at_min) {
-      BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] " << tag << " " << d->pct << "% (window: late " << pct1(w.late_permille) << "% missed "
-                         << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille)
-                         << "%) - the server cannot hold the target; the client frame-rate auto is the next lever";
-      return true;
+  void feed_runtime(int64_t now_ns, sampler_t &sampler) {
+    std::unique_lock lk(g.mtx, std::try_to_lock);
+    if (!lk.owns_lock()) {
+      return;
     }
-
-    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << tag << " " << d->prev_pct << "% -> " << d->pct << "% (window: late " << pct1(w.late_permille)
-                    << "% missed " << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille) << "%, target " << g.ctl.target_hz()
-                    << "Hz) next launch" << (d->action == action_e::revert ? std::string {"; next raise waits "} + std::to_string(g.ctl.up_wait_ns() / k_ns_per_s) + "s" : std::string {});
-
-    if (d->action != action_e::none) {
-      auto &e = g.apps[g.key];
-      e.pct = d->pct;
-      e.base = g.base_pct;
-      e.reason = tag;
-      e.updated = timestamp_text();
-      g.dirty = true;
-      sync_probe_locked();
+    if (!g.active || g.path == path_e::steamvr) {
+      (void) sampler.take();
+      return;
     }
-    bridge::send_set_render_scale((uint32_t) d->pct);
-    return true;
+    g.ctl.on_batch(now_ns, sampler.take());
+    if (!g.paused) {
+      decide_locked(now_ns);
+    }
   }
 
   void persist() {
@@ -412,6 +481,9 @@ namespace vr::rscale {
     g.auto_mode = true;
     g.reason = reason_none;
     g.seq = 0;
+    g.path = path_e::steamvr;
+    g.paused = false;
+    g.keep_probe = false;
   }
 
 }  // namespace vr::rscale

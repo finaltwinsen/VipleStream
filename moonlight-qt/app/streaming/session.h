@@ -132,6 +132,9 @@ public:
 
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
     Q_INVOKABLE void start();
+    // §RELEASE-GATE：串流頁在 start() 真正開始之前被離開時呼叫。回 true＝不會再開始、也不會有 readyForDeletion，
+    // 呼叫端可以放掉這個物件；已經開始的場次不受影響、回 false
+    Q_INVOKABLE bool cancelStart();
     Q_INVOKABLE void interrupt();
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
@@ -576,6 +579,7 @@ private:
     uint8_t m_VrRscaleMode = 0;
     uint8_t m_VrRscaleReason = 0;
     bool m_VrRscaleToasted = false;
+    uint16_t m_VrRscaleToastedNext = 0;  // §VR-RSCALE-RT：上一次提示講的「下一場」比例；場次中途改了要再講一次
     std::atomic<bool> m_VrDualUnavailableNoticed {false};  // §VR-DUALGPU：已顯示過「選用雙顯卡卻改用單卡」的提示（VR 訊息執行緒寫、串流迴圈讀）
     // M4a R2：HAPTIC 接收／交給 XrContext 的計數；--vr-test-haptic（dev）的注入計時器與序號
     uint32_t m_VrHapticRx = 0;
@@ -605,4 +609,7 @@ private:
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
     static QSemaphore s_ActiveSessionSemaphore;
+    bool m_StartCancelled = false;           // §RELEASE-GATE：見 cancelStart()。這三個只在主執行緒用
+    bool m_Started = false;
+    long long m_PreviousSessionWaitMs = -1;  // §RELEASE-GATE：開始等上一場清理的時刻；-1＝沒在等。只在主執行緒用
 };

@@ -44,6 +44,10 @@
 namespace vr::latch {
 
   constexpr int32_t VR_LATCH_PPM_MAX = 200;
+  /// v2／v3 輸出（積分＋比例）的上限。±200 只夾比例項：以前夾的是兩者的和，積分已經用掉 120 ppm 時
+  /// （時鐘差大、或追抖動追出來的），同一個方向只剩 80 ppm 能追相位。＝200＋積分上限 150。單元測試：時鐘差 130 ppm、
+  /// 平移 2.5 ms 時追回來的時間 25.7 秒 → 18 秒以內
+  constexpr int32_t VR_LATCH_PPM_TOTAL_MAX = 350;
 
   /// §VR-LATCH-V2：控制器版本
   enum class mode_e : uint8_t {
@@ -169,6 +173,7 @@ namespace vr::latch {
     uint32_t refills = 0;  ///< §VR-BUFFER-REFILL：累計的補緩衝次數（v2；step_why＝kStepRefill 的 burst）
     /// §VR-LATCH-V2-ACQ：這一筆把開場的一次對準關掉了（每個開場最多一次；acq_open_s＝開場到關掉幾秒）
     bool acq_closed = false;
+    bool acq_noisy = false;  ///< acq_closed 的原因是 kAcqMaxReversals（到達抖動），不是穩定下來
     double acq_open_s = 0;
   };
 
@@ -446,9 +451,14 @@ namespace vr::latch {
     // 而且平滑誤差連續 kAcqSettledNs 都在進入門檻內，就關掉，直到換更新率（新的開場）
     static constexpr int64_t kAcqMinOpenNs = 30'000'000'000;
     static constexpr int64_t kAcqSettledNs = 10'000'000'000;
+    /// 開場滿 kAcqMinOpenNs 之後，一次對準的方向又反過來這麼多次＝在追到達時間的抖動，不是還沒收斂：關掉、交給 PI。
+    /// 沒有這一條時，抖動大的連線永遠等不到「穩定」，整場每幾秒被自己移動 1～3 ms（2026-12-20 Linux 主機走家用 Wi-Fi）
+    static constexpr int kAcqMaxReversals = 3;
     int64_t acq_open_ns_ = 0;  ///< 這個開場第一筆樣本的時刻（0＝還沒開始）
     int64_t acq_ok_since_ns_ = 0;  ///< 平滑誤差回到門檻內的時刻（0＝目前不在門檻內）
     bool acq_done_ = false;  ///< 這個開場的一次對準已經關掉
+    int acq_last_sgn_ = 0;  ///< 上一次對準的方向（0＝還沒有）
+    int acq_reversals_ = 0;  ///< 開場滿 kAcqMinOpenNs 之後方向反過來的次數
 
     // §VR-BUFFER-REFILL（v2）
     result_t start_refill(int64_t now_ns);

@@ -68,6 +68,25 @@ namespace platf::linux_vr {
   /// 拿最新一筆（沒有過就回 false）
   bool latest_gaze(gaze_sample_t &out);
 
+  // ── §VR-RT-PACE（2026-12-20）：指揮 runtime 的虛擬 vsync（規則在 tools/linux_vr/runtime/viple_xr_pace.h）──
+  // vr::bridge 的 set_pacing_ppm／set_pacing_step／send_set_refresh／refresh_capable／live_refresh_mhz 在我們自己 runtime
+  // 的場次轉到這裡（SteamVR 的場次照舊送 driver）。每場 set_tracking_open(true) 時歸零。任何執行緒
+
+  /// LATCH 的頻率修正（±350 ppm；正＝週期變長）。取消還沒結束的 burst
+  void pace_ppm(int32_t ppm);
+  /// 定時 burst：先用 burst_ppm（±5000），burst_us（≤ 2 s）之後 runtime 自己回到 base_ppm
+  void pace_step(int32_t base_ppm, int32_t burst_ppm, uint32_t burst_us);
+  /// 現在該用的修正（burst 期間是 burst 值）
+  int32_t pace_ppm_now();
+  /// 要求 runtime 換更新率（mHz）；0＝回到協商的值。@return 寫得進共享區為 true（runtime 有沒有照做看 pace_live_mhz）
+  bool pace_request_refresh(uint32_t mhz);
+  /// 這一場接上過認得指令的 runtime（遊戲還沒接上、或是舊的 runtime 時是 false）。遊戲卡在讀取時仍是 true：恢復後一定照做
+  bool pace_runtime_ready();
+  /// 目前寫給 runtime 的更新率要求（mHz）；0＝這一次 set_tracking_open(true) 之後沒有要求過
+  uint32_t pace_requested_mhz();
+  /// runtime 回報已經套用的更新率（mHz）；0＝還沒套用最新的要求，或這一場沒有要求過
+  uint32_t pace_live_mhz();
+
   using haptic_fn =std::function<void(uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns)>;
   void set_haptic_handler(haptic_fn fn);
 }  // namespace platf::linux_vr

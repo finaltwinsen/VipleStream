@@ -85,6 +85,7 @@
 #include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
 #include "vr/vr_list_fresh.h"  // §VR-LIST-FRESH
 #include "vr/vr_mic.h"
+#include "vr/vr_mv_dual.h"  // §VR-DUAL-MV
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_platform.h"
 #include "vr/vr_render_scale.h"  // §VR-RSCALE-AUTO
@@ -2214,7 +2215,7 @@ namespace nvhttp {
    *        session GUID。必須在 probe_encoders 之後呼叫（codec 與 intra refresh 能力看這次探測）。
    * @return 協商結果；失敗時已寫好錯誤回應並回傳 nullptr。
    */
-  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0, uint32_t steam_appid = 0) {
+  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0, uint32_t steam_appid = 0, const std::string &app_key = {}) {
     const bool server_hevc = video::active_hevc_mode >= 2;
     // §VR-AV1（2026-12-02）：NVENC 的 AV1 有 VR intra refresh；client 只在頭盔 AV1 硬解可用時才會送這一位。
     // §VR-AV1-DEFAULT（2026-12-17）：預設就收 AV1（vr_av1 = auto），條件同 /serverinfo。這次不能用時看 client 有沒有另外提 HEVC
@@ -2383,7 +2384,8 @@ namespace nvhttp {
                       config::vr.gaze_fovea &&
                       neg->pcvr &&
                       (params.fovea > 100);
-    // §VR-DUAL-EYE／§VR-DUALGPU：左右眼各一段位元流（一卡一眼）。只用 HEVC，不和注視點、分塊、協力向量並用。
+    // §VR-DUAL-EYE／§VR-DUALGPU：左右眼各一段位元流（一卡一眼）。只用 HEVC。注視點只以分塊的形式並用
+    // （client 要宣告 DUAL_TILES），協力向量要 client 宣告 DUAL_MV（§VR-DUAL-MV）。
     // 規則在 vr/vr_dualgpu_decision.h（§DUAL-RULES）；開發用的 vr_dual_eye 照舊直接成立。
     // §VR-COMPAT（docs/specs/vr_compat_ladder.md）：相容性階梯——dual／runtime／steamvr 三步各自「可不可用」，再由
     // vr::compat::choose() 照這款遊戲（appid＋Steam buildid）的紀錄挑第一個沒失敗過的（dual 的紀錄 evaluate() 已經看過）；
@@ -2559,28 +2561,48 @@ namespace nvhttp {
     if (neg->dual_eye) {
       BOOST_LOG(info) << "[VIPLE-VR-DUAL] two pictures per frame: "sv << params.eye_width << 'x' << params.eye_height << " per eye"sv;
     }
+    // §VR-RSCALE-RT：走我們自己的 runtime（單顯卡、一卡一眼）的場次，比例在這裡重查一次：呼叫端帶進來的是 SteamVR 那份記憶，
+    // 而到這裡才知道走哪條路、一張還是兩張卡。下面的分塊尺寸與編排器下發的建議尺寸都照這個值。
+    // §VR-DUAL-TILES-RSCALE（2026-12-07）：一卡一眼的分塊要遊戲畫得比串流大（至少 1.25 倍）才有原生清晰的注視點可裁。
+    // 雙卡每張只畫一眼，2160@72 兩卡實測只用三到四成（2160@144 才到頂），所以 90 Hz 以下基準自動拉到 150%
+    // （照樣受 vr_render_target_max 封頂）；不必使用者手改 vr_render_scale_pct。量到撐不住時自動調整照樣可以往下降。
+    if (cuda_capture_host && neg->pcvr && !is_resume && !app_key.empty()) {
+      const auto path = neg->dual_eye ? ::vr::rscale::path_e::runtime_two_gpus : ::vr::rscale::path_e::runtime_one_gpu;
+      const int configured = config::vr.render_scale_pct;
+      const bool would_tile = fovea_plan.tiles_allowed && ::vr::rscale::tiles_floor_wanted(path, params.hz, configured) &&
+                              vr_tiles_of(neg->params, nullptr, nullptr, nullptr, ::vr::rscale::k_tiles_floor_pct).on;
+      neg->render_base_pct = ::vr::rscale::base_pct(path, params.eye_width, params.hz, configured, config::vr.render_target_max, would_tile);
+      neg->render_pct = ::vr::rscale::preview_pct(::vr::rscale::memory_key(app_key, path), neg->render_base_pct);
+      render_scale_pct = neg->render_pct;
+      BOOST_LOG(info) << "[VIPLE-VR-RSCALE] launch path="sv << ::vr::rscale::path_name(path) << " configured="sv << configured << "% base="sv
+                      << neg->render_base_pct << "% use="sv << neg->render_pct << '%'
+                      << (neg->render_base_pct > configured ? " (raised for foveation tiles, one GPU per eye)"sv : ""sv);
+    }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
     // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
     // §VR-MV-HALF：client 只帶 vrMvHalf=1（自動半速的場次）也算要向量，條件相同；差別在下面的 mv_half（全速期間不估、不送）
-#if defined(_WIN32)
-    neg->srv_fruc = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half) &&
-                    config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
-                    neg->pcvr &&
-                    neg->multilink &&
-                    neg->codec != ::vr::codec_e::pyrowave &&
-                    !neg->win_runtime;  // §VR-WIN-RUNTIME：向量在 D3D11 擷取那條路上算，CUDA 那份 display 在 Windows 不算
-#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-    neg->srv_fruc = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half) &&
-                    config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
-                    neg->pcvr &&
-                    neg->multilink &&
-                    neg->codec != ::vr::codec_e::pyrowave &&
-                    platf::vr_mv_vk::available();
-#else
-    neg->srv_fruc = false;
+    // §VR-DUAL-MV（2026-12-20）：一幀兩張影像的場次由兩張卡各估一眼（CUDA），client 要宣告 DUAL_MV；不需要 Vulkan compute
+    ::vr::mv_dual::negotiate_in_t mv_in;
+    mv_in.wanted = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half);
+    mv_in.enabled = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled;
+    mv_in.pcvr = neg->pcvr;
+    mv_in.multilink = neg->multilink;
+    mv_in.pyrowave = neg->codec == ::vr::codec_e::pyrowave;
+    mv_in.dual = neg->dual_eye;
+    mv_in.client_dual_mv = (params.caps & VIPLE_VR_CLIENT_CAP_DUAL_MV) != 0;
+#if defined(_WIN32) || defined(SUNSHINE_BUILD_VULKAN)
+    mv_in.cuda_runtime = cuda_capture_host;  // 向量的打包（vr_mv_codec）在 Linux 只跟著 Vulkan 建置編進來
 #endif
-    if (neg->dual_eye) {
-      neg->srv_fruc = false;
+#if defined(_WIN32)
+    mv_in.single_path = !neg->win_runtime;  // §VR-WIN-RUNTIME：單顯卡的向量在 D3D11 擷取那條路上算，CUDA 那份 display 在 Windows 不算
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    mv_in.single_path = !neg->dual_eye && mv_in.wanted && mv_in.enabled && neg->pcvr && neg->multilink && !mv_in.pyrowave && platf::vr_mv_vk::available();
+#endif
+    neg->srv_fruc = ::vr::mv_dual::negotiate(mv_in);
+    if (neg->dual_eye && mv_in.wanted && mv_in.enabled) {
+      BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] dual-GPU session: server-assisted vectors "sv << (neg->srv_fruc ? "on (each GPU estimates its own eye)"sv :
+                                                                                           !mv_in.client_dual_mv ? "off (this client does not declare vrCaps 0x400; the headset estimates motion itself)"sv :
+                                                                                                                   "off (needs the multilink data path and the CUDA capture path; the headset estimates motion itself)"sv);
     }
     neg->mv_half = ::vr::mv_half::half_only(params.srv_fruc, params.mv_half, neg->srv_fruc);
     // §VR-FOVEA-TILES：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多 → 每眼兩塊影像（不做幾何變形）。
@@ -2590,16 +2612,7 @@ namespace nvhttp {
     }
     if (!is_resume && fovea_plan.tiles_allowed) {
       int tier = 0, renderW = 0, renderH = 0;
-      // §VR-DUAL-TILES-RSCALE（2026-12-07）：Linux 一卡一眼的分塊要遊戲畫得比串流大（至少 1.25 倍）才有原生清晰的注視點可裁。
-      // 雙卡每張只畫一眼，2160@72 兩卡實測只用三到四成（2160@144 才到頂），所以 90 Hz 以下自動拉到至少 150%
-      // （照樣受 vr_render_target_max 封頂）；不必使用者手改 vr_render_scale_pct。更高更新率維持原本的比例。
-      // §VR-WIN-DUAL：Windows 的 runtime 路徑同樣是雙編碼器自己裁切（cuda_capture_host；Linux 上它就是 linux_host）
-      int tiles_pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
-      if (cuda_capture_host && neg->dual_eye && params.hz > 0 && params.hz <= 90 && tiles_pct < 150) {
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] render scale for foveation tiles: "sv << tiles_pct << "% -> 150% (one GPU per eye, "sv << params.hz
-                        << " Hz)"sv;
-        tiles_pct = 150;
-      }
+      const int tiles_pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
       const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, tiles_pct);  // fovea 可能已改成 100（上面的 fovea_plan）
       if (renderW > 0) {  // 條件都成立、算過尺寸了（＝0 表示根本不考慮分塊：client 不懂、沒要注視點、檔位關著）
         if (tiles.on) {
@@ -2991,10 +3004,12 @@ namespace nvhttp {
 
     // §VR-RSCALE-AUTO：這一場的算圖比例（每款遊戲記住的値；協商注視點分塊與 encoder 探測要先知道）。
     // 實際套用與 log 在編排器的 make_config()（begin_session），這裡只讀。
+    // 走我們自己的 runtime 的場次有自己的記憶與基準，vr_negotiate 決定路徑之後會重查（§VR-RSCALE-RT）。
     int vr_render_pct = 0;
+    std::string vr_app_key;
     if (vr_app) {
-      const std::string app_key = !vr_app->steam_app_id.empty() ? vr_app->steam_app_id : vr_app->name;
-      vr_render_pct = ::vr::rscale::preview_pct_for(app_key, vr_params->eye_width);
+      vr_app_key = !vr_app->steam_app_id.empty() ? vr_app->steam_app_id : vr_app->name;
+      vr_render_pct = ::vr::rscale::preview_pct_for(vr_app_key, vr_params->eye_width);
     }
 
     // VipleStream §M.1 — multi-user ownership guard.  Identify the caller from
@@ -3151,7 +3166,7 @@ namespace nvhttp {
 
     // VipleStream 2.0 §VR 步驟 5–7：codec 交集、recovery 模式、GUID（要看這次 probe 的結果）
     if (vr_params) {
-      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false, vr_render_pct, steam_appid_of(find_app(appid)));
+      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false, vr_render_pct, steam_appid_of(find_app(appid)), vr_app_key);
       if (!launch_session->vr) {
         return;
       }

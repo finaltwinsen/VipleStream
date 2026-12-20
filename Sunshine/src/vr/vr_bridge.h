@@ -318,7 +318,7 @@ namespace vr::bridge {
   /**
    * @brief M4a R3：LATCH 頻率鎖。以目前 session config 的 Hz（沒有就沿用上一個 session）算標稱週期，
    *        乘上 (1 + ppm·10⁻⁶) 後以 production 模式寫 pacing（epoch 不變，driver 不重新對齊相位）。
-   *        ppm 夾在 ±200。
+   *        ppm 夾在 ±350（vr_latch.h 的 VR_LATCH_PPM_TOTAL_MAX）。
    */
   void set_pacing_ppm(int32_t ppm);
 
@@ -326,7 +326,7 @@ namespace vr::bridge {
    * @brief §VR-LATCH-V3：定時 burst。先以 burst_ppm 寫 pacing，burst_us 之後由 bridge 執行緒自己改回 base_ppm
    *        （連線中它每 2 ms 醒一次；不靠 control 執行緒，ENet 斷線時 control tick 不跑）。兩份 pacing 的算法與
    *        set_pacing_ppm 相同（production 模式、epoch 不變、沒有 anchor）：driver 每格整份採用週期，只檢查 ±5%。
-   *        base_ppm 夾在 ±200、burst_ppm 夾在 ±5000、burst_us 夾在 2 s 以內。
+   *        base_ppm 夾在 ±350、burst_ppm 夾在 ±5000、burst_us 夾在 2 s 以內。
    *        之後任何一次 set_pacing／set_pacing_ppm 都會取消還沒結束的 burst（最新的指令為準）；新的 generation
    *        （driver 重連）從 base_ppm 開始。
    */
@@ -356,8 +356,13 @@ namespace vr::bridge {
   /// 設定檔的值（場次結束時呼叫）。連線中、而且 driver 帶 VRIPC_DCAP_SET_REFRESH 才送。之後 pacing 的標稱週期、節拍偵測
   /// 都改用新的值。@return 有排入送出為 true
   bool send_set_refresh(uint32_t mhz);
+  // §VR-RT-PACE（2026-12-20）：走我們自己 OpenXR runtime 的場次（vr_runtime_lead.h 的 active()；Linux 全部）沒有 driver，
+  // send_set_refresh／refresh_capable／live_refresh_mhz 與 set_pacing_ppm／set_pacing_step 改由 runtime 收（platf::linux_vr::pace_*）
+
   /// §VR-RATE-HZ：連線中的 driver 認不認得 SET_REFRESH
   bool refresh_capable();
+  /// §VR-RT-PACE：目前寫給 runtime 的更新率要求（mHz）；0＝遊戲（重新）開啟之後還沒有要求過，或這一場走 SteamVR
+  uint32_t requested_refresh_mhz();
   /// §VR-RATE-HZ：driver 最近一次回報已套用的更新率（mHz）；0＝這條連線還沒回報過（或剛送出新的要求、還沒回）
   uint32_t live_refresh_mhz();
 

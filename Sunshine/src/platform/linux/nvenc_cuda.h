@@ -21,6 +21,7 @@
 // standard includes
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@
 // §LOGFIX-1212 建置解鎖：這個 include 原本放在 namespace platf::linux_vr 內，會把
 // vr::compat 定義成 platf::linux_vr::vr::compat；#pragma once 之後讓 vr_compat_host.h
 // 找不到全域的 thumb_t／consist_status_e。暫時移到 namespace 外（內容未改）。
+#include "src/platform/linux/vr_mv_est_core.h"  // §VR-DUAL-MV：viple_mv_cell_t
 #include "src/vr/vr_dual_consist.h"
 #include "src/vr/vr_dual_tiles.h"  // §VR-SINGLE-TILES：eye_spans_t（只依賴標準函式庫與 VipleVr.h）
 
@@ -203,6 +205,17 @@ namespace platf::linux_vr {
     std::string error;
   };
 
+  // §VR-DUAL-MV：這一隻眼的位移格子（cells 指向釘住的 host 緩衝，下一次 motion_launch() 之前有效）
+  struct MotionResult {
+    bool ok = false;
+    bool timeout = false;  ///< 等到期限 GPU 還沒做完，這一張放棄
+    const viple_mv_cell_t *cells = nullptr;  ///< 沒有跟上一張比（compare＝false）時是 nullptr
+    int grid_w = 0;
+    int grid_h = 0;
+    double gpu_ms = -1;  ///< 這張卡上從第一個 kernel 開始到結果複製完（含被別的工作插隊的時間）；-1＝量不到
+    double wait_ms = 0;  ///< 這次呼叫等了多久
+  };
+
   class NvencCuda {
   public:
     NvencCuda();
@@ -305,7 +318,26 @@ namespace platf::linux_vr {
     ConvertResult convert_slot(int slot, uint64_t consist_seq = 0);
 
     // 編已經在 NV12（前面那塊）裡的那張。process_ms 只含編碼。
-    EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);
+    // §VR-DUAL-MV：after_submit 在影像已經交給 NVENC、還沒開始等結果時呼叫一次（這張交不出去就不呼叫），放進去的
+    // 工作和硬體編碼重疊；不可以在裡面等 GPU。
+    EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames, const std::function<void()> &after_submit = {});
+
+    // §VR-DUAL-MV（2026-12-20）：在這張卡上估這一隻眼的位移（vr_mv_est_core.h），讀前面那塊 NV12 的 Y。
+    // 自己一條 CUDA stream，不跟轉換與編碼排隊。分塊時只看上半的全視野。cx、cy、tan_w、tan_h 是這隻眼的視野
+    // （viple_mv_params_t）；max_grid_w／h＝兩眼合併後的格數上限。open()（分塊時還有 set_tiles()）之後呼叫；close() 會收掉。
+    // PTX 沒有這些 entry、CUDA 少了需要的符號、配置失敗時回 false（原因在 last_error()），編碼不受影響。
+    bool enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h);
+    bool motion_enabled() const;
+
+    // 把這一張排進 GPU、立刻回來。compare＝false：只留下這張的亮度當下一張的參考，輸出全 0。wvec＝2·(q_prev⁻¹·q_cur).xyz。
+    // 成功之後一定要呼叫 motion_finish()，而且在那之前不可以 swap_nv12()／fill_nv12()／close()。失敗回 false（這一張沒有排進去）。
+    // motion_finish 最多等 max_wait_ms；到期就放棄這一張（timeout），GPU 把它做完之前 motion_launch 一律回 false（motion_stale()）。
+    // 放棄的那一趟可能還在讀已經換走的 NV12：讀到一半新畫面也沒關係，那份結果不會被用到。
+    bool motion_launch(bool compare, const float wvec[3]);
+    MotionResult motion_finish(double max_wait_ms);
+    bool motion_stale() const;
+    // 上一張的亮度在不在。編碼器重開（換卡）之後要先留下一張才有；這時 motion_launch 不可以帶 compare＝true
+    bool motion_has_reference() const;
 
     // convert 加 encode，不送 ack。process_ms 是兩段加總。slot 在整段結束前都不能還。
     EncodedFrame encode_slot(int slot, uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);

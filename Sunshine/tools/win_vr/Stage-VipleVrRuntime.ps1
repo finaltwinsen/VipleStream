@@ -546,7 +546,8 @@ if (Test-Path -LiteralPath $layerSrcDll) {
         'VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr',
         'VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr',
         'vkNegotiateLoaderLayerInterfaceVersion',
-        'viple_dualgpu_layer_state'
+        'viple_dualgpu_layer_state',
+        'viple_dualgpu_xr_quads'
     ) | Sort-Object -CaseSensitive
     $gotLayerExp = @($pe.Exports | Sort-Object -CaseSensitive)
     if (($gotLayerExp -join ',') -ne ($wantLayerExp -join ',')) {
@@ -570,8 +571,9 @@ $ptxSrc = Join-Path $BuildDir 'vr_bgra_to_nv12.ptx'
 if (Test-Path -LiteralPath $ptxSrc) {
     $cuSrc = Join-Path $SunshineDir 'src\platform\linux\vr_bgra_to_nv12.cu'
     $cuHdr = Join-Path $SunshineDir 'src\platform\linux\vr_nv12_color.h'
+    $cuMv = Join-Path $SunshineDir 'src\platform\linux\vr_mv_est_core.h'  # §VR-DUAL-MV
     $ptxTime = (Get-Item -LiteralPath $ptxSrc).LastWriteTimeUtc
-    foreach ($s in @($cuSrc, $cuHdr)) {
+    foreach ($s in @($cuSrc, $cuHdr, $cuMv)) {
         if ((Test-Path -LiteralPath $s) -and ((Get-Item -LiteralPath $s).LastWriteTimeUtc -gt $ptxTime)) {
             Fail "vr_bgra_to_nv12.ptx 已過期：$(Split-Path $s -Leaf) 比 PTX 新，請重跑建置"
         }

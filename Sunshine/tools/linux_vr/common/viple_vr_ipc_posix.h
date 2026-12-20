@@ -307,29 +307,43 @@ namespace viple_vr_ipc {
   inline constexpr const char *kLayerSonamePrefix = "libVkLayer_viple_dualgpu";
   using DualLayerStateFn = uint32_t (*)();
 
+  namespace posix_detail {
+    /// 這個行程裡已載入的雙卡 layer（不會因此載入它）。*loaded＝有沒有；回 handle 或 nullptr
+    inline void *dual_layer_handle(bool *loaded) {
+      struct Ctx {
+        std::string path;
+      } ctx;
+      dl_iterate_phdr(
+        [](dl_phdr_info *pi, size_t, void *p) -> int {
+          const char *name = pi->dlpi_name ? pi->dlpi_name : "";
+          const char *slash = std::strrchr(name, '/');
+          if (std::strncmp(slash ? slash + 1 : name, kLayerSonamePrefix, std::strlen(kLayerSonamePrefix)) != 0) return 0;
+          static_cast<Ctx *>(p)->path = name;
+          return 1;
+        },
+        &ctx);
+      *loaded = !ctx.path.empty();
+      // 不 dlclose：layer 由 Vulkan loader 管
+      return *loaded ? dlopen(ctx.path.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL) : nullptr;
+    }
+  }  // namespace posix_detail
+
   /// 雙卡 layer 有沒有載入這個行程；有的話 *state 放它回報的 LayerState（舊版 layer 沒有匯出查詢函式＝Unknown）
   inline bool query_dual_layer(uint32_t *state) {
-    struct Ctx {
-      std::string path;
-    } ctx;
-    dl_iterate_phdr(
-      [](dl_phdr_info *pi, size_t, void *p) -> int {
-        const char *name = pi->dlpi_name ? pi->dlpi_name : "";
-        const char *slash = std::strrchr(name, '/');
-        if (std::strncmp(slash ? slash + 1 : name, kLayerSonamePrefix, std::strlen(kLayerSonamePrefix)) != 0) return 0;
-        static_cast<Ctx *>(p)->path = name;
-        return 1;
-      },
-      &ctx);
     if (state) *state = (uint32_t) LayerState::Unknown;
-    if (ctx.path.empty()) return false;
-    void *h = dlopen(ctx.path.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL);
-    if (h) {
+    bool loaded = false;
+    if (void *h = posix_detail::dual_layer_handle(&loaded)) {
       auto fn = (DualLayerStateFn) dlsym(h, "viple_dualgpu_layer_state");
       if (fn && state) *state = fn();
-      // 不 dlclose：layer 由 Vulkan loader 管
     }
-    return true;
+    return loaded;
+  }
+
+  /// 雙卡 layer 匯出的其他函式（§XR-QUAD）；沒載入或舊版 layer 沒有＝nullptr。每次都多一個參照：找到之後自己留著
+  inline void *find_dual_layer_export(const char *name) {
+    bool loaded = false;
+    void *h = posix_detail::dual_layer_handle(&loaded);
+    return h ? dlsym(h, name) : nullptr;
   }
 
   // ── §VR-IPC-PORT 傳輸中立的小工具（新增，原本的程式沒有用到）────────────────

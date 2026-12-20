@@ -80,7 +80,7 @@ server 不會因為「client 降到半速」就立刻把算圖升回：半速時
 ## 5. 記憶（每款遊戲各自記）
 
 - 檔案：設定目錄（`sunshine.conf` 同目錄）的 `vr_render_scale.json`。
-- 鍵：Steam app id（沒有才用 app 名稱）。
+- 鍵：Steam app id（沒有才用 app 名稱）；走我們自己的 runtime 的場次另加 `@one-gpu`／`@two-gpus`（§7）。
 - 內容：`pct`（目前比例）、`base`（學習時的上限）、`reason`（最後一次動作）、`updated`（時間）。
 - **使用者改了 `vr_render_scale_pct`**：`base` 對不上時這一款重新從新的上限開始學，避免舊記憶和新設定打架。
 - 檔案只在有決策時變更；bridge 執行緒只做判斷與記憶體更新，寫檔由控制執行緒每秒一次的 `persist()` 負責
@@ -95,14 +95,20 @@ server 不會因為「client 降到半速」就立刻把算圖升回：半速時
   client 在場次開始顯示一次提示（只有比例或原因值得講時），並在 VR 說明面板（`setHelpPanel`，使用者叫出快捷鍵
   說明時顯示的「資訊頁」）的標題列顯示 `Render <a>% · Screen <b>%`。client log 也有 `[VIPLE-VR-RSCALE]`。
 
-## 7. Linux VR server（CachyOS §B6）評估
+## 7. 走我們自己的 runtime 的場次（§VR-RSCALE-RT，2026-12-20）
 
-`vr_render_scale_auto.h` 與 `vr_render_scale.cpp` 是平台中立的（只 include config／logging／bridge 介面），Linux 的
-`vr_stub.cpp` 已補上 `send_set_render_scale` 回 false。但 Linux 的 PCVR 後端（`src/vr/vr_platform` 的 Linux 分支）
-目前沒有我們的 SteamVR driver、也沒有 timing ring 的 `VSYNC_VIRTUAL`／`SUBMIT_LAYER` 樣本，所以 **Linux 現在不會
-自動調整**（`begin_session` 還是會記住並回報比例，`vr_render_scale_pct` 的固定值有效）。等 Linux VR 有 driver／
-timing 來源時，只要把同樣的 `observe_present`／`observe_submit` 接上去即可，判斷與記憶都不用改。列在
-`docs/TODO.md` 的後續項。
+Linux 的全部 PCVR 與 Windows 的 runtime 路徑（單顯卡、一卡一眼）沒有 SteamVR 的 driver 與 bridge，原本只有注視點分塊的場次
+吃得到比例，也都沒有自動調整。現在兩者都接上；路徑、基準、尺寸與取樣的純函式在 `src/vr/vr_render_scale_runtime.h`。
+
+- **生效時機**：遊戲只在開 session 時問一次建議尺寸，場次中途不改；量到的結果寫進記憶，下一次啟動才用。log 與 client 的提示都這樣寫。
+- **尺寸**：分塊＝協商的 `tile_render_w/h`；不分塊＝串流尺寸 × 比例（收到 `vr_render_target_max`、取偶數），擷取端的編碼器縮放到串流尺寸。
+- **記憶分三種鍵**：`<app>`（SteamVR）、`<app>@one-gpu`、`<app>@two-gpus`。同一款遊戲在三條路的負載差很多，共用會互相拉扯。
+- **一卡一眼 90 Hz 以下的 150%（§VR-DUAL-TILES-RSCALE）只抬高基準**，不再蓋掉自動調降；設定低於 100% 時不抬（使用者明確要省顯示卡）。
+- **樣本**：擷取端每收到一張（一卡一眼是配好的一對）記一次。間隔超過一個週期的部分累計成缺額，滿一格算一次落後：runtime 在遊戲
+  落後時從現在重新起算，單看一張的間隔四捨五入永遠是 1 格。早到最多抵一個週期（雙顯卡用送出時刻，準時也會抖動好幾 ms）。編號跳號是擷取端沒收到，只有較慢那張顯示卡同時積了 1.5 個週期以上才算進負載。
+- **顯示卡時間**：送出到擷取複製完成的等待時間，一卡一眼取較慢那張。掉幀但平均不到實際兩張之間的一半（不是目標週期的一半）＝不是顯示卡的問題，不降；比例已經低於上限、升一階仍放得進目標週期時，等滿試升的時間就升回去。
+- **不來回**：試升失敗過之後，照像素數推算下一階放不進一個週期就不再試；遊戲變輕（推算放得進）才會再升。
+- **不量的場次**：一卡一眼退成單卡重開、或中途兩眼移到一張卡之後。
 
 ## 8. 已知限制
 
@@ -112,7 +118,7 @@ timing 來源時，只要把同樣的 `observe_present`／`observe_submit` 接�
 - 選單／暫停若持續 20 秒以上又被誤判為「撐不住」，會多降一階；下一次有乾淨視窗時會慢慢升回，代價有限。
 - 試升與 §VR-RATE-AUTO 的試升可能在同一段時間發生；兩邊都有 60 秒以上的冷靜期與加倍退避，最壞是幾分鐘一次的
   緩慢探測。
-- 這一版只在 Windows PCVR 接上量測；Linux VR 尚無樣本（§7）。
+- 走我們自己的 runtime 的場次（§7）門檻只用模擬驗過，還沒在真機調過；不分塊時比例超過 200% 的縮小是雙線性，細線可能有鋸齒。
 
 ## 9. 驗測（Eleven Table Tennis；模擬頭盔＋host）
 

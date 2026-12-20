@@ -10,6 +10,7 @@
 // 時間一律是 CLOCK_MONOTONIC 的 ns：server 的 platf::vr_clock_ticks() 與 runtime 的 XrTime 是同一個時鐘。
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace viple_xr {
@@ -51,6 +52,30 @@ namespace viple_xr {
   inline constexpr uint32_t kBtnSystem = 0x0001, kBtnMenu = 0x0002, kBtnA = 0x0004, kBtnB = 0x0008, kBtnThumbstick = 0x0010,
                             kBtnTrigger = 0x0020, kBtnGrip = 0x0040, kBtnThumbrest = 0x0100;
 
+  // §VR-RT-PACE（2026-12-20）：server 給 runtime 虛擬 vsync 的指令（規則與新舊混搭在 viple_xr_pace.h）。
+  // 接在 TrackShm 最後面、版號不變：舊的 runtime 不讀它
+  struct PaceCmd {
+    uint32_t epoch;  // 這一場的編號（每場重抽，不為 0）。0＝沒有指令（舊 server）
+    uint32_t hz_gen;  // 每要求一次更新率就加一
+    uint32_t hz_mhz;  // 要求的更新率（mHz）；0＝照協商的值
+    int32_t base_ppm;  // 週期修正（正＝變長），±350
+    int32_t burst_ppm;  // burst_until_ns 之前改用這個值，±5000
+    uint32_t pad;
+    int64_t burst_until_ns;
+    uint64_t writes;  // 寫這一筆時的 TrackShm::writes。對不上＝之後是不認得這一段的舊 server 在寫，這裡是殘值
+  };
+
+  // runtime 的回報（接在 StampShm 最後面：Windows 的 tracking 區對 runtime 是唯讀的）。自己的 seqlock，不和戳記共用
+  struct PaceAck {
+    uint32_t seq;
+    uint32_t epoch;  // 照抄 PaceCmd::epoch。舊的 runtime 不寫；別場留下的對不上
+    uint32_t hz_gen;  // 已經套用的 PaceCmd::hz_gen
+    uint32_t hz_mhz;  // 已經套用的 PaceCmd::hz_mhz
+    int32_t ppm;  // 最近一格用的修正（診斷）
+    uint32_t pad;
+    int64_t seen_ns;  // 最近一次 xrWaitFrame
+  };
+
   struct TrackShm {
     uint32_t magic;  // kTrackMagic
     uint32_t seq;  // seqlock：奇數＝寫到一半
@@ -77,6 +102,7 @@ namespace viple_xr {
     // §VR-PLAYAREA-LINUX（2026-12-08）：頭盔的活動範圍（STAGE 的矩形），高 16 位元＝寬、低 16 位元＝深，單位公分；
     // 0＝client 沒給。原本是補齊用的空欄位（一直寫 0），大小與位置不變，舊的 runtime 不讀它
     uint32_t play_area_cm;
+    PaceCmd pace;  // §VR-RT-PACE（2026-12-20）
   };
 
   inline constexpr uint32_t kStampHist = 8;
@@ -101,6 +127,7 @@ namespace viple_xr {
     uint32_t hist_n;
     uint32_t pad2;
     StampEntry hist[kStampHist];
+    PaceAck pace;  // §VR-RT-PACE（2026-12-20）
   };
 
   struct HapticEvt {
@@ -120,5 +147,7 @@ namespace viple_xr {
 
   static_assert(sizeof(TrackPose) == 52 && sizeof(TrackInput) == 24, "與 0x5506 的版面一致");
   static_assert(sizeof(TrackShm) <= kTrackMapBytes && sizeof(HapticShm) <= kTrackMapBytes && sizeof(StampShm) <= kTrackMapBytes, "一頁放得下");
+  // 尾端加的欄位不可以動到前面：舊的 runtime 與 server 照這兩個位移之前的版面讀寫
+  static_assert(offsetof(TrackShm, pace) == 320 && offsetof(StampShm, pace) == 448, "舊版面不變");
 
 }  // namespace viple_xr

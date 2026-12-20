@@ -924,6 +924,28 @@ namespace vr::orchestrator {
 
     // ── §VR-COMPAT（docs/specs/vr_compat_ladder.md）：我們的 runtime 那兩條路（Linux、Windows runtime 路徑）的一次嘗試 ──
 
+    /**
+     * §VR-RSCALE-RT：這一場要遊戲算多大（下發給 runtime 的每眼建議尺寸），並開始量這一場（vr_render_scale.h）。
+     * 分塊時是協商好的算圖尺寸（注視點那塊才有原生像素可裁）；不分塊時是串流尺寸 × 算圖比例，擷取端的編碼器會縮放到串流尺寸。
+     * 遊戲只在開 session 時問一次，所以這一場的尺寸不會再變；量到撐不住是下一場才改。
+     * one_gpu_retry＝一卡一眼退成一張顯示卡重開：尺寸照協商，但負載不代表一卡一眼，不量。
+     */
+    ::vr::rscale::eye_size_t begin_runtime_render(const job_t &job, bool one_gpu_retry) {
+      const auto &p = job.neg.params;
+      const bool tiles = job.neg.tiles() && p.tile_render_w > 0 && p.tile_render_h > 0;
+      const int pct = job.neg.render_pct > 0 ? job.neg.render_pct : 100;
+      const int base = std::max(pct, job.neg.render_base_pct);
+      ::vr::rscale::eye_size_t size = tiles ? ::vr::rscale::eye_size_t {p.tile_render_w, p.tile_render_h} :
+                                              ::vr::rscale::eye_size(p.eye_width, p.eye_height, pct, config::vr.render_target_max);
+      BOOST_LOG(info) << "[VIPLE-VR-RSCALE] render " << size.w << 'x' << size.h << " per eye (" << pct << "%), stream " << p.eye_width << 'x' << p.eye_height
+                      << (tiles ? ", foveation tiles " + std::to_string(p.tile_w) + "x" + std::to_string(p.tile_h) : std::string(", whole pictures"))
+                      << " - fixed for this session; a change takes effect the next time the game starts";
+      const std::string app_key = !job.app.steam_app_id.empty() ? job.app.steam_app_id : job.app.name;
+      ::vr::rscale::begin_runtime_session(app_key, job.neg.dual_eye ? ::vr::rscale::path_e::runtime_two_gpus : ::vr::rscale::path_e::runtime_one_gpu,
+                                          base, pct, p.hz, config::vr.render_scale_auto, !one_gpu_retry);
+      return size;
+    }
+
     /// 一次嘗試的結果。外層（run_with_ladder）照它決定：正常結束、同一次啟動裡改單卡重開、或回報 STATE ERROR
     struct attempt_result_t {
       bool failed = false;  ///< false＝遊戲結束、被停止（不回報錯誤）
@@ -2063,18 +2085,9 @@ namespace vr::orchestrator {
 
       // 3 ARM：這一場的參數經控制 pipe 下發給遊戲裡的 runtime
       lvr::ipc_session_t ipc;
-      ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
-      ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
-      // §VR-WIN-DUAL（同 Linux 的 §VR-DUAL-TILES）：分塊時遊戲照協商的算圖尺寸畫，注視點那塊才有原生像素可裁
-      // （§VR-COMPAT：不放 layer 的重試照協商的串流形狀，跟開發開關 vr_dual_eye 不放 layer 的那條路一樣）。
-      // 目前只有一卡一眼會協商出分塊；單卡（§VR-SINGLE-TILES）在 nvhttp.cpp 的 dual_tiles::plan() 還沒對 Windows 打開
-      if (job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
-        ipc.eye_width = (uint32_t) job.neg.params.tile_render_w;
-        ipc.eye_height = (uint32_t) job.neg.params.tile_render_h;
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] render " << ipc.eye_width << 'x' << ipc.eye_height << " per eye for foveation tiles (stream "
-                        << job.neg.params.eye_width << 'x' << job.neg.params.eye_height << ", tile " << job.neg.params.tile_w << 'x'
-                        << job.neg.params.tile_h << ")";
-      }
+      const auto render = begin_runtime_render(job, dual_stream && opts.no_layer);  // §VR-RSCALE-RT：比例與分塊都在這裡決定
+      ipc.eye_width = (uint32_t) std::max(render.w, 0);
+      ipc.eye_height = (uint32_t) std::max(render.h, 0);
       ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
       // 單卡（M1）：runtime 自己擷取並排。一卡一眼：layer（載入了的話）分眼、兩張卡各自擷取；設定在 Session 之後的 LayerProfile。
       // 沒有 layer（§VR-COMPAT 的單卡重試、只有開發開關成立）時 runtime 在 xrCreateSession 看到 layer 沒載入，自己擷取並排
@@ -2388,6 +2401,7 @@ namespace vr::orchestrator {
             degraded_seen = n;
             compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"), ld.reason);
             push_dual_notice((uint8_t) (ld.reason & 0xffu));
+            ::vr::rscale::pause_runtime_session("both eyes moved to one GPU");  // §VR-RSCALE-RT：之後的負載不代表一卡一眼
             if (!xid_pending.empty()) {
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
               xid_pending.clear();
@@ -2616,18 +2630,9 @@ namespace vr::orchestrator {
 
       // 2 GUARD：這一場的參數經 abstract 控制 socket 下發給遊戲裡的 runtime／layer（Steam 容器裡看不到 runtime.conf）
       lvr::ipc_session_t ipc;
-      ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
-      ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
-      // §VR-DUAL-TILES、§VR-SINGLE-TILES：分塊時遊戲照協商的算圖尺寸畫（runtime 的建議尺寸），注視點那塊才有原生像素可裁。
-      // 單卡漏掉這一步的話，遊戲照串流尺寸算圖，注視點那塊就變成放大的裁切，比不分塊還糊
-      if (job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
-        ipc.eye_width = (uint32_t) job.neg.params.tile_render_w;
-        ipc.eye_height = (uint32_t) job.neg.params.tile_render_h;
-        BOOST_LOG(info) << (job.neg.dual_eye ? "[VIPLE-VR-DUAL]" : "[VIPLE-VR-FOVEA] single encoder tiles:") << " render " << ipc.eye_width << 'x'
-                        << ipc.eye_height << " per eye for foveation tiles (stream "
-                        << job.neg.params.eye_width << 'x' << job.neg.params.eye_height << ", tile " << job.neg.params.tile_w << 'x'
-                        << job.neg.params.tile_h << ")";
-      }
+      const auto render = begin_runtime_render(job, job.neg.dual_eye && opts.no_layer);  // §VR-RSCALE-RT：比例與分塊都在這裡決定
+      ipc.eye_width = (uint32_t) std::max(render.w, 0);
+      ipc.eye_height = (uint32_t) std::max(render.h, 0);
       ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
       // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
       ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
@@ -3060,6 +3065,7 @@ namespace vr::orchestrator {
             degraded_seen = n;
             compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"), ld.reason);
             push_dual_notice((uint8_t) (ld.reason & 0xffu));
+            ::vr::rscale::pause_runtime_session("both eyes moved to one GPU");  // §VR-RSCALE-RT：之後的負載不代表一卡一眼
             if (!xid_pending.empty()) {
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] after " << xid_pending << " the layer moved both eyes to the first GPU - keeping the session";
               xid_pending.clear();

@@ -452,7 +452,10 @@ bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const c
     // （遊戲 99 fps、送出 50）。
     const bool left_to_sc = s.mp_tag == 1 && s.layers == 1 && dst && mp_is_sc(K(dst));
     if (dst_live && !left_to_sc) vs_taint(c, kTaintXferSkip);
-    if (dst_live && s.vs_spec && !s.vs_need) {
+    // §DUAL-QUAD：目的是 OpenXR 平面層的影像，第二張卡要它的內容（qd_resolve 設的 vs_need），只是還沒配置：來源也要改回兩張卡都畫，
+    // 不然它永遠只能從第一張卡複製。B 這時還沒讀它（平面層先用複本），所以不算 taint、不會因此少送一對
+    const bool dst_want = id != g.images.end() && id->second.vs == 1 && id->second.vs_need;
+    if ((dst_live || dst_want) && s.vs_spec && !s.vs_need) {
       s.vs_need = true;
       g_vs.revoke++;
       logfmt("[VIPLE-VRAM] 旁觀鏡頭的影像 %llx %ux%u 被拷到第二張卡要用的影像（%s）：改回兩張卡都畫", (unsigned long long) K(src), s.w, s.h, why);

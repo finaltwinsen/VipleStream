@@ -166,6 +166,13 @@ inline bool offerDualTiles(uint32_t caps)
     return (caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) != 0;
 }
 
+// §VR-DUAL-MV：我們宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV 的條件：XR 的 PCVR 場次（補幀畫得出兩眼，位移場與單顯卡同樣是並排一張）。
+// 模擬頭盔（--vr-emulate）沒有補幀，不宣告
+inline bool offerDualMv(bool xrPcvr)
+{
+    return xrPcvr;
+}
+
 // 兩隻眼各自解出來的影像能不能拼成分塊的 packed：兩張一樣大、剛好是一欄（tileW x 2·tileH）
 inline bool eyesFormTiles(int leftW, int leftH, int rightW, int rightH, int tileW, int tileH)
 {

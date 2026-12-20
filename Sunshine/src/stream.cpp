@@ -1137,6 +1137,7 @@ namespace stream {
       uint32_t latchHostPeriodNs = 0;
       // §VR-RATE-HZ：場次中途換更新率之前 driver 的 vsync_to_photons（µs；0＝沒換過）。換回協商的更新率時送回去
       uint32_t hzBaseV2pUs = 0;
+      int64_t hzResendMs = 0;  // §VR-RT-PACE：上次替重新開啟的遊戲補送更新率的時刻（steady ms）
       // §VR-LATCH-V3：同場 A/B（config vr_latch_ab；latchAbSeconds == 0＝關）。A＝設定檔的模式與目標，B＝vr_latch_ab 指定的；
       // alloc 時填好，之後只有 control 執行緒的 1 s tick 讀寫
       int latchAbSeconds = 0;
@@ -3310,7 +3311,7 @@ namespace stream {
     }
     if (r.acq_closed) {
       // §VR-LATCH-V2-ACQ：開場的一次對準到此為止（換更新率才會重新開放）
-      BOOST_LOG(info) << "[VIPLE-VR-LATCH] opening acquire closed after " << std::format("{:.1f}", r.acq_open_s) << " s (phase settled)";
+      BOOST_LOG(info) << "[VIPLE-VR-LATCH] opening acquire closed after " << std::format("{:.1f}", r.acq_open_s) << (r.acq_noisy ? " s (arrival jitter: the steps kept reversing)" : " s (phase settled)");
     }
     if (!r.update) {
       return;
@@ -3965,11 +3966,23 @@ namespace stream {
     }
   }
 
+  /// 這一場走我們自己的 OpenXR runtime（Linux 全部、Windows 協商成 runtime 路徑的場次），不是 SteamVR driver
+  static bool vr_own_runtime(const ::vr::negotiated_t &neg) {
+#if defined(__linux__)
+    return neg.pcvr;
+#else
+    return neg.pcvr && neg.win_runtime;
+#endif
+  }
+
   // ── §VR-RATE-HZ（2026-12-05）：場次中途換更新率（規則在 vr/vr_refresh.h）──────────────────────────────
   static ::vr::refresh::ctx_t vr_refresh_ctx(::vr::session_state_t &vr_state) {
     ::vr::refresh::ctx_t c;
     c.pcvr = vr_state.negotiated().pcvr;
-    c.driver_capable = c.pcvr && ::vr::bridge::refresh_capable();
+    const bool own = vr_own_runtime(vr_state.negotiated());
+    // 編排器還沒走到 runtime 的場次之前，bridge 問到的是 SteamVR driver（上一場留著的），不算數
+    c.driver_capable = c.pcvr && own == ::vr::runtime_lead::active() && ::vr::bridge::refresh_capable();
+    c.dual_steamvr = vr_state.negotiated().dual_eye && !own;
     c.session_hz_x10 = vr_state.refresh().session_hz_x10();
     c.live_hz_x10 = vr_state.refresh().live_hz_x10();
     c.pending = vr_state.refresh().pending();
@@ -3986,7 +3999,8 @@ namespace stream {
       std::lock_guard<std::mutex> lk(session->video.abrMutex);
       target = session->video.vrAbrFast->applied_kbps();
     }
-    vr_state.queue_hz_status(result, seq, ::vr::refresh::capable(vr_refresh_ctx(vr_state)), sig.avg_qp_x100, sig.codec, target, first_frame, reliable);
+    vr_state.queue_hz_status(result, seq, ::vr::refresh::capable(vr_refresh_ctx(vr_state)), sig.avg_qp_x100, sig.codec, target, first_frame, reliable,
+                             vr_own_runtime(vr_state.negotiated()));
   }
 
   /// §VR-HUD：每秒 STATS 後面那 16 bytes（頭盔「串流狀態」面板要的主機端數字；規則見 vr/vr_hud.h）。每 10 秒一行 [VIPLE-VR-HUD]
@@ -4023,7 +4037,8 @@ namespace stream {
       sugg_w = (uint32_t) std::max(0, neg.params.tile_render_w);
       sugg_h = (uint32_t) std::max(0, neg.params.tile_render_h);
     } else if (const auto rs = ::vr::rscale::snapshot(); rs.active && neg.params.eye_width > 0) {
-      sugg_w = ((uint32_t) neg.params.eye_width * rs.applied_pct / 100u) & ~1u;  // 和 driver 的 GetRecommendedRenderTargetSize 同一條式子
+      // 和 driver 的 GetRecommendedRenderTargetSize 同一條式子；我們自己的 runtime（§VR-RSCALE-RT）下發的也是這個尺寸
+      sugg_w = ((uint32_t) neg.params.eye_width * rs.applied_pct / 100u) & ~1u;
       sugg_h = ((uint32_t) neg.params.eye_height * rs.applied_pct / 100u) & ~1u;
     }
     in.render = ctl.hudRender.update(::vr::hud::pick_render(::vr::hud::live::unpack_w(cap), ::vr::hud::live::unpack_h(cap), ::vr::hud::live::unpack_w(drv),
@@ -4053,6 +4068,15 @@ namespace stream {
     // 姿態預測的提前量（vsync_to_photons）：管線裡跟著顯示週期走的那一段照比例換算（和跨場次換算同一條式子）。
     // 離開協商的更新率時記下當時的值，回來時送回去；中間那一段不讓控制器學（值會記到協商更新率的名下，見 CLIENT_TIMING）
     const int session_hz_x10 = vr_state.refresh().session_hz_x10();
+    if (vr_own_runtime(vr_state.negotiated())) {
+      // §VR-RT-PACE：沒有 driver 可收 v2p，改調追蹤發布的時間提前量；新的週期名下照常繼續學
+      const uint32_t lead = vr::runtime_lead::session_retune(period_ns);
+      BOOST_LOG(info) << "[VIPLE-VR-HZ] applied " << std::format("{:.1f}", from_hz_x10 / 10.0) << " -> " << std::format("{:.1f}", hz_x10 / 10.0)
+                      << " Hz (negotiated " << std::format("{:.1f}", session_hz_x10 / 10.0) << " Hz) by the game's OpenXR runtime: vsync period "
+                      << std::format("{:.3f}", period_ns / 1e6) << " ms, latch controller restarted, leadUs=" << lead
+                      << ", rateDiv=" << vr_state.rate_div() << ", changes this session=" << vr_state.refresh().changes();
+      return;
+    }
     if (ctl.hzBaseV2pUs == 0 && vr_state.refresh().changed()) {
       ctl.hzBaseV2pUs = vr::predict::current_us();
     }
@@ -4091,16 +4115,16 @@ namespace stream {
                                                                      "?";
     BOOST_LOG(info) << "[VIPLE-VR-HZ] request " << std::format("{:.1f}", req.hzX10 / 10.0) << " Hz seq=" << req.seq << " reason=" << why
                     << " (now " << std::format("{:.1f}", ctx.live_hz_x10 / 10.0) << " Hz, negotiated " << std::format("{:.1f}", ctx.session_hz_x10 / 10.0)
-                    << " Hz, driver capable=" << ctx.driver_capable << ") -> " << ::vr::refresh::verdict_name(verdict);
+                    << " Hz, " << (vr_own_runtime(vr_state.negotiated()) ? "runtime" : "driver") << " capable=" << ctx.driver_capable << ") -> " << ::vr::refresh::verdict_name(verdict);
     switch (verdict) {
       case ::vr::refresh::verdict_e::apply:
         {
           const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
           const uint32_t mhz = rf.begin(req.hzX10, req.seq, now_ms);
           if (!::vr::bridge::send_set_refresh(mhz)) {
-            // driver 剛好斷線：當成逾時處理（下一輪 poll 不會等到回報），直接拒絕
+            // driver 剛好斷線（或 runtime 的場次剛結束）：當成逾時處理（下一輪 poll 不會等到回報），直接拒絕
             (void) rf.poll(0, now_ms + ::vr::refresh::k_driver_timeout_ms);
-            BOOST_LOG(warning) << "[VIPLE-VR-HZ] driver not reachable; refresh stays " << std::format("{:.1f}", rf.live_hz_x10() / 10.0) << " Hz";
+            BOOST_LOG(warning) << "[VIPLE-VR-HZ] " << (vr_own_runtime(vr_state.negotiated()) ? "runtime" : "driver") << " not reachable; refresh stays " << std::format("{:.1f}", rf.live_hz_x10() / 10.0) << " Hz";
             vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_REFUSED, req.seq, 0, true);
           }
           break;
@@ -4123,17 +4147,32 @@ namespace stream {
     const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     if (rf.pending()) {
       const int from_hz_x10 = rf.live_hz_x10();
-      if (const auto o = rf.poll(::vr::bridge::live_refresh_mhz(), now_ms)) {
+      const uint32_t live_mhz = ::vr::bridge::live_refresh_mhz();
+      const bool attached = vr_own_runtime(vr_state.negotiated()) && ::vr::bridge::refresh_capable();
+      const uint32_t confirmed = ::vr::refresh::confirmed_mhz(live_mhz, rf.pending_mhz(), rf.pending_ms(now_ms), attached);
+      if (const auto o = rf.poll(confirmed, now_ms)) {
         if (o->applied) {
+          if (confirmed != live_mhz) {
+            BOOST_LOG(info) << "[VIPLE-VR-HZ] the game has not started a frame for " << o->took_ms
+                            << " ms (loading?); its OpenXR runtime switches at the next one";
+          }
           vr_refresh_applied(session, vr_state, from_hz_x10);
           vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_APPLIED, o->seq, vr_state.next_frame(), true);
         } else {
           // driver 沒有在時限內套用：叫它回到原本的值（它可能晚一點才套用），拒絕這一筆
           ::vr::bridge::send_set_refresh(o->revert_mhz);
-          BOOST_LOG(warning) << "[VIPLE-VR-HZ] driver did not confirm the new refresh rate within " << o->took_ms << " ms; staying at "
+          BOOST_LOG(warning) << "[VIPLE-VR-HZ] " << (vr_own_runtime(vr_state.negotiated()) ? "the game's OpenXR runtime" : "driver") << " did not confirm the new refresh rate within " << o->took_ms << " ms; staying at "
                              << std::format("{:.1f}", o->hz_x10 / 10.0) << " Hz";
           vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_REFUSED, o->seq, 0, true);
         }
+      }
+    } else if (vr_own_runtime(vr_state.negotiated()) &&
+               ::vr::refresh::should_resend(rf.changed(), false, ::vr::bridge::requested_refresh_mhz(), rf.live_hz_x10(), now_ms - session->vrCtrl.hzResendMs)) {
+      // §VR-RT-PACE：同一場裡遊戲重新開啟（§VR-COMPAT 換一種開法）：指令從頭開始，runtime 會照協商的更新率跑
+      session->vrCtrl.hzResendMs = now_ms;
+      if (::vr::bridge::send_set_refresh((uint32_t) rf.live_hz_x10() * 100u)) {
+        BOOST_LOG(info) << "[VIPLE-VR-HZ] the game was started again in this session; asking its OpenXR runtime for "
+                        << std::format("{:.1f}", rf.live_hz_x10() / 10.0) << " Hz again";
       }
     }
     if (rf.status_due(now_ms)) {
@@ -6719,9 +6758,10 @@ namespace stream {
             // 送出時刻是差一格的雙峰，仍然不採樣。
             // 只有 `vr_capture_late = enabled` 時才會設，其他情況這一行的結果與之前相同。
             // §VR-RATE-HZ：場次中途換到別的更新率的那一段也不採樣——控制器學到的值是記在這一場協商的更新率名下的，
-            // 這一段的提前量由 vr_refresh_applied() 照比例換算後直接送給 driver
+            // 這一段的提前量由 vr_refresh_applied() 照比例換算後直接送給 driver。
+            // §VR-RT-PACE：runtime 的場次不必停——vr_refresh_applied() 已經把學到的值換到新的週期名下
             const bool predict_hold = vr_state->latch_unsettled(vr_steady_ns()) || ::vr::bridge::capture_health().predict_hold ||
-                                      vr_state->refresh().changed();
+                                      (vr_state->refresh().changed() && !vr::runtime_lead::active());
             const uint16_t pose_lag_count = predict_hold ? uint16_t {0} : ct.poseLagCount;
             if (vr::runtime_lead::active()) {
               // §DUAL-CTRL-LAG-1214：我們的 OpenXR runtime 路徑（Windows 雙卡、Linux 全部）沒有 SteamVR driver 可送 v2p
@@ -9870,11 +9910,16 @@ namespace stream {
         // pacing 基準一起回去），並把提前量送回換之前的值
         if (session.vr->refresh().changed()) {
           ::vr::bridge::send_set_refresh(0);
-          if (session.vrCtrl.hzBaseV2pUs != 0) {
+          if (vr_own_runtime(session.vr->negotiated())) {
+            // 提前量是行程共用的：同一台頭盔馬上重連時，新的一場可能已經用自己的更新率開始了，那時不可以動
+            if (::vr::runtime_lead::period_ns() == ::vr::refresh::period_ns(session.vr->refresh().live_hz_x10())) {
+              (void) ::vr::runtime_lead::session_retune(::vr::refresh::period_ns(session.vr->refresh().session_hz_x10()));
+            }
+          } else if (session.vrCtrl.hzBaseV2pUs != 0) {
             ::vr::bridge::send_set_v2p(session.vrCtrl.hzBaseV2pUs);
           }
           BOOST_LOG(info) << "[VIPLE-VR-HZ] session ended at " << std::format("{:.1f}", session.vr->refresh().live_hz_x10() / 10.0)
-                          << " Hz: driver set back to " << std::format("{:.1f}", session.vr->refresh().session_hz_x10() / 10.0)
+                          << " Hz: " << (vr_own_runtime(session.vr->negotiated()) ? "runtime" : "driver") << " set back to " << std::format("{:.1f}", session.vr->refresh().session_hz_x10() / 10.0)
                           << " Hz (changes this session=" << session.vr->refresh().changes() << ")";
         }
         BOOST_LOG(info) << "[VIPLE-VR-SESSION] (final) session=" << ::vr::log_guid(session.vr->negotiated().guid)
@@ -10515,8 +10560,10 @@ namespace stream {
                         (config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled);
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
           // §VR-FRUC-SRV（Linux）：Linux 沒有遊戲內 MV 來源，只有協力補幀向量會走 T_MV。
-          // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來。
-          opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled && platf::vr_mv_vk::available();
+          // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來；
+          // 協商已經同意送的場次一律開（§VR-DUAL-MV：一幀兩張影像的場次用 CUDA 估，不需要 Vulkan compute）。
+          opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
+                        (launch_session.vr->srv_fruc || platf::vr_mv_vk::available());
 #endif
           // §VR-MV-TRUNC（2026-12-05）：動態向量的資料報最多 VIPLE_VR_MV_DGRAM_MAX（1200 B）。2.0.423 以前的 client 影像接收緩衝只有
           // 「影像封包大小＋16（加密時＋32）」，外地連線把封包縮到 1024 時收不下，切掉的向量封包被當成影像（亂數幀號），整場被

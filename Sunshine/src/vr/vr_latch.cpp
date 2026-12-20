@@ -221,6 +221,8 @@ namespace vr::latch {
         acq_done_ = false;
         acq_open_ns_ = 0;
         acq_ok_since_ns_ = 0;
+        acq_last_sgn_ = 0;
+        acq_reversals_ = 0;
         acq_n_ = 0;
         acq_head_ = 0;
         if (mode_ == mode_e::v3) {
@@ -318,6 +320,7 @@ namespace vr::latch {
 
     // §VR-LATCH-V2-ACQ（2026-10-31，頭盔實測）：開場遊戲開始出幀後相位常差 2～3 ms，±200 ppm 每秒只移 0.2 ms，
     // 每場前 10～20 s client 都在重複／跳張。最近 kV3AcqN 筆一致地偏離目標超過 0.15 個週期就一次移到位
+    bool acq_noisy_now = false;
     if (options_.acquire && !acq_done_) {
       if (acq_open_ns_ == 0) {
         acq_open_ns_ = now_ns;
@@ -332,7 +335,16 @@ namespace vr::latch {
         // 分散太大（靠近反相點時折返兩邊都有、或 host 還沒穩定出幀）：相位不可信，交給 PI
         const bool coherent = v.back() - v.front() < 2.0 * kV3MadMaxFrac * period_us;
         if (coherent && std::abs(med) > kV3StepEnterFrac * period_us) {
-          return start_acquire_v2(med, now_ns);
+          const int sgn = med > 0 ? 1 : -1;
+          if (acq_last_sgn_ != 0 && sgn != acq_last_sgn_ && now_ns - acq_open_ns_ >= kAcqMinOpenNs) {
+            ++acq_reversals_;
+          }
+          if (acq_reversals_ < kAcqMaxReversals) {
+            acq_last_sgn_ = sgn;
+            return start_acquire_v2(med, now_ns);
+          }
+          acq_done_ = true;
+          acq_noisy_now = true;
         }
       }
     }
@@ -346,7 +358,7 @@ namespace vr::latch {
     const double err = ema_;  // 正值：幀太早到 → 放慢（ppm > 0）
 
     // §VR-LATCH-V2-ACQ：開場滿 kAcqMinOpenNs、平滑誤差又連續 kAcqSettledNs 在進入門檻內 → 這個開場不再一次對準
-    bool acq_closed_now = false;
+    bool acq_closed_now = acq_noisy_now;
     if (options_.acquire && !acq_done_ && acq_open_ns_ != 0) {
       if (std::abs(err) <= kV3StepEnterFrac * period_us) {
         if (acq_ok_since_ns_ == 0) {
@@ -363,16 +375,16 @@ namespace vr::latch {
 
     // 條件式 anti-windup：輸出已經飽和、而且誤差同向時不再積分（legacy 的積分在飽和時照樣累加，鋸齒的成因之一）
     const double max = (double) VR_LATCH_PPM_MAX;
-    const double raw_pre = kKpV2 * err + integral_;
-    const bool saturated_same = (raw_pre >= max && err > 0) || (raw_pre <= -max && err < 0);
+    const double prop = std::clamp(kKpV2 * err, -max, max);  // 只夾比例項，見 VR_LATCH_PPM_TOTAL_MAX
+    const bool saturated_same = std::abs(prop) >= max;
     if (!saturated_same) {
       integral_ = std::clamp(integral_ + kKiV2 * err * dt_s, -kIntegralMax, kIntegralMax);
     }
-    const double raw = kKpV2 * err + integral_;
-    const int32_t ppm = (int32_t) std::lround(std::clamp(raw, -max, max));
+    const int32_t ppm = (int32_t) std::lround(prop + integral_);
     result_t r = decide(now_ns, ppm);
     if (acq_closed_now) {
       r.acq_closed = true;
+      r.acq_noisy = acq_noisy_now;
       r.acq_open_s = (double) (now_ns - acq_open_ns_) / 1e9;
     }
     return r;
@@ -889,16 +901,15 @@ namespace vr::latch {
 
     // 條件式 anti-windup（同 v2）：輸出已經飽和、而且誤差同向時不再積分
     const double max = (double) VR_LATCH_PPM_MAX;
-    const double raw_pre = kKpV2 * e + integral_;
-    const bool saturated_same = (raw_pre >= max && e > 0) || (raw_pre <= -max && e < 0);
+    const double prop = std::clamp(kKpV2 * e, -max, max);
+    const bool saturated_same = std::abs(prop) >= max;
     if (!saturated_same) {
       integral_ = std::clamp(integral_ + kKiV2 * e * dt_s, -kIntegralMax, kIntegralMax);
     }
     integ_avg_ += 0.01 * (integral_ - integ_avg_);
     err_v3_ = e;
     center_ = cs.center_us;
-    const double raw = kKpV2 * e + integral_;
-    return attach(decide(now_ns, (int32_t) std::lround(std::clamp(raw, -max, max))), ev);
+    return attach(decide(now_ns, (int32_t) std::lround(prop + integral_)), ev);
   }
 
   result_t controller_t::on_idle_v3(int64_t now_ns) {

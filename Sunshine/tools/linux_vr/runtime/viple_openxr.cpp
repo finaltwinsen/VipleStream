@@ -80,6 +80,7 @@
 #include "viple_xr_log.h"
 #include "viple_xr_capture.h"
 #include "viple_xr_ipc_client.h"
+#include "viple_xr_pace.h"
 #include "viple_xr_track.h"
 #if defined(_WIN32)
   #include "viple_xr_dxvk_interop.h"
@@ -402,6 +403,11 @@ namespace {
     int last_released = -1;
     uint64_t releases = 0;
     uint32_t id = 0;  // 建立順序
+    uint64_t serial = next_serial();  // §XR-QUAD：整個行程裡不重複。id 每一場從 0 起算，layer 的複本卻跟著 VkDevice 留到下一場，用 id 會認成上一場的畫面
+    static uint64_t next_serial() {
+      static std::atomic<uint64_t> n {0};
+      return ++n;
+    }
     int eye_role = -1;  // 顏色 swapchain：0 左、1 右；深度為 -1（一卡一眼的 eye_state 用）
     bool proj_listed = false;  // 影像已經加進 eye_state 的 proj_image（投影層引用過）
   };
@@ -581,6 +587,12 @@ namespace {
     bool frame_begun = false;
     XrSessionState state = XR_SESSION_STATE_IDLE;
     int64_t next_frame_ns = 0;
+    int64_t period_ns = 0;  // §VR-RT-PACE：最近一格用的週期（停頓診斷用）；0＝還沒有 xrWaitFrame
+    int64_t last_display_ns = 0;  // §VR-RT-PACE：上一次回報的 predictedDisplayTime
+    bool pace_on = false;  // 上一格有沒有照 server 的指令走（變了才印）
+    viple_xr::PaceCmd pace_cmd {};  // 上一格用的指令
+    int32_t pace_ppm = 0;
+    int64_t pace_ack_ns = 0;  // 上次寫回報的時刻
     int64_t start_ns = 0;
     uint64_t frames_waited = 0, frames_ended = 0;
     // §VR-FRUC-SRV（Linux）：最近一次 xrLocateViews 給遊戲的頭部姿態。xrEndFrame 用同一個 displayTime 對到它，
@@ -627,6 +639,11 @@ namespace {
     std::vector<Swapchain *> swapchains;
     std::vector<Space *> spaces;  // §REVIEW-1215 R032：已建立的 Space 清單（驗證 handle 存活與歸屬）
     std::vector<viple_xr::QuadDraw> quads_scratch;  // §REVIEW-1215 R032：xrEndFrame 重用容量，避免每幀配置 vector
+    // §XR-QUAD：平面層的計數，以及一卡一眼時交給 layer 畫
+    viple_xr_quads::Log quad_log;
+    viple_xr_quads::CallGate quad_gate;
+    viple_xr_quads::ExportFn quad_fn = nullptr;
+    uint32_t quad_status = ~0u, quad_status_logs = 0;  // 上次印過的結果（變了才印，一場最多 30 行）
     viple_xr::Capture capture;
 #if defined(_WIN32)
     // D3D11 binding（XR_KHR_D3D11_enable，只接 DXVK）：遊戲的裝置與 DXVK 的 interop（各持有一個參照）
@@ -862,13 +879,36 @@ namespace {
     return l;
   }
 
+  // 戳記共享區（戳記與 §VR-RT-PACE 的回報都寫在這裡）。呼叫端持有 inst->m（單一寫入者）
+  viple_xr::StampShm *stamp_shm() {
+    static void *slot = nullptr;
+    static int64_t retry = 0;
+    return (viple_xr::StampShm *) map_shm("stamp", true, slot, retry);
+  }
+
+  // §VR-RT-PACE：告訴 server 指令收到了、已經用哪個更新率。呼叫端持有 inst->m
+  void publish_pace_ack(const viple_xr::PaceCmd &c, int32_t ppm, int64_t now) {
+    viple_xr::StampShm *shm = stamp_shm();
+    if (!shm) return;
+    viple_xr::PaceAck &a = shm->pace;
+    // 上一個行程可能在寫到一半時被收掉：從偶數往上數，寫完一定是偶數
+    const uint32_t base = (__atomic_load_n(&a.seq, __ATOMIC_RELAXED) + 1u) & ~1u;
+    __atomic_store_n(&a.seq, base + 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    a.epoch = c.epoch;
+    a.hz_gen = c.hz_gen;
+    a.hz_mhz = c.hz_mhz;
+    a.ppm = ppm;
+    a.pad = 0;
+    a.seen_ns = now;
+    __atomic_store_n(&a.seq, base + 2u, __ATOMIC_RELEASE);
+  }
+
   // §REVIEW-1215 R032：原本的 g_head_sample 全域變數由多條執行緒同時讀寫（xrLocateViews／xrLocateSpace／xrEndFrame），
   // 會撕裂或配錯幀；現在改成以參數回傳，不再經全域狀態傳遞。
   void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
-    static void *slot = nullptr;
-    static int64_t retry = 0;
     static void *repaired = nullptr;
-    auto *mapped = (viple_xr::StampShm *) map_shm("stamp", true, slot, retry);
+    viple_xr::StampShm *mapped = stamp_shm();
     if (!mapped) return;
     if (repaired != mapped) {
       // 檔案（與 server 的 memfd）跨行程沿用。上一個程式若在寫到一半時被收掉（遊戲常被直接結束），seq 會停在奇數；不修的話
@@ -983,10 +1023,6 @@ namespace {
         break;
     }
     return offset_located(l, sp->offset);
-  }
-
-  XrPosef space_world(Space *sp, XrTime t, const Track &trk) {
-    return space_located(sp, t, trk).pose;
   }
 
   template<class T>
@@ -1602,6 +1638,7 @@ namespace {
     if (s->d3d_iop) s->d3d_iop->Release();
     if (s->d3d_dev) s->d3d_dev->Release();
 #endif
+    if (const std::string line = s->quad_log.finish(); !line.empty()) viple_xr::log_line(line.c_str());
     inst->session = nullptr;
     delete s;
     logf("xrDestroySession");
@@ -2154,26 +2191,51 @@ namespace {
     CHECK_SESSION(session);
     if (!fs) return XR_ERROR_VALIDATION_FAILURE;
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
-    const int64_t period = (int64_t) (1e9 / inst->cfg.hz);
+    // §VR-RT-PACE：server 的指令（更新率、相位修正）。不可用（舊 server、沒有場次）時 cmd 是 nullptr＝原本的節拍
+    const Track trk = read_track();
+    const viple_xr::PaceCmd *cmd = viple_xr::pace_cmd_valid(trk.s, trk.ok) ? &trk.s.pace : nullptr;
     int64_t target;
+    int64_t display;
     {
       std::lock_guard lk(inst->m);
       const int64_t now = mono_ns();
       s->ft_wait_in = now;
       g_wd_wait_tid.store(plat::current_tid(), std::memory_order_relaxed);
-      if (s->next_frame_ns == 0 || s->next_frame_ns < now - 4 * period) s->next_frame_ns = now;  // 第一次或落後太多：重新對齊
-      target = s->next_frame_ns > now ? s->next_frame_ns : now;
-      s->next_frame_ns = target + period;
+      const int64_t period = viple_xr::pace_period_ns(cmd, inst->cfg.hz, now);
+      const viple_xr::WaitPlan plan = viple_xr::pace_wait(s->next_frame_ns, now, period, cmd != nullptr);
+      target = plan.target;
+      s->next_frame_ns = plan.next;
+      display = viple_xr::pace_display_ns(target, period, s->last_display_ns, cmd != nullptr);
+      s->last_display_ns = display;
+      s->period_ns = period;
       s->frames_waited++;
+      const viple_xr::PaceCmd use = cmd ? *cmd : viple_xr::PaceCmd {};
+      if ((cmd != nullptr) != s->pace_on || use.epoch != s->pace_cmd.epoch) {
+        logf("[VIPLE-VR-RT-PACE] %s (configured %.1f Hz)", cmd ? "following the server: refresh rate and phase" : "no usable server commands: running at the configured rate",
+          (double) inst->cfg.hz);
+      }
+      if (cmd && use.hz_mhz != (s->pace_on && use.epoch == s->pace_cmd.epoch ? s->pace_cmd.hz_mhz : 0u)) {
+        logf("[VIPLE-VR-RT-PACE] refresh rate now %.3f Hz (asked by the server, change %u this session)",
+          1e9 / (double) viple_xr::pace_nominal_ns(cmd, inst->cfg.hz), use.hz_gen);
+      }
+      s->pace_ppm = cmd ? viple_xr::pace_ppm_at(use, now) : 0;
+      if (cmd && (use.epoch != s->pace_cmd.epoch || use.hz_gen != s->pace_cmd.hz_gen || now - s->pace_ack_ns >= viple_xr::kPaceAckEveryNs)) {
+        publish_pace_ack(use, s->pace_ppm, now);
+        s->pace_ack_ns = now;
+      }
+      s->pace_on = cmd != nullptr;
+      s->pace_cmd = use;
     }
     sleep_until_ns(target);
     {
       std::lock_guard lk(inst->m);
       s->ft_wait_out = mono_ns();
-      fs->predictedDisplayTime = target + period;
+      fs->predictedDisplayTime = display;
       s->waited_times.push_back(fs->predictedDisplayTime);  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
       if (s->waited_times.size() > 4) s->waited_times.pop_front();
-      fs->predictedDisplayPeriod = period;
+      // 標稱週期，不含相位修正：OpenVR 轉換層把它換成 Prop_DisplayFrequency，Unity 的 SteamVR 外掛每格拿它設物理步長；
+      // 相位修正每秒都在變，不可以讓物理跟著抖（SteamVR 路徑也是這樣：顯示頻率固定，只動 vsync）
+      fs->predictedDisplayPeriod = viple_xr::pace_nominal_ns(cmd, inst->cfg.hz);
       fs->shouldRender = XR_TRUE;
     }
     return XR_SUCCESS;
@@ -2199,6 +2261,61 @@ namespace {
     return discarded ? XR_FRAME_DISCARDED : XR_SUCCESS;
   }
 
+  // §XR-QUAD：一卡一眼時把這一幀的平面層交給 layer，由它在兩張卡各畫自己那一眼。呼叫端持有 inst->m
+  // D3D11：要先讓 DXVK 把這一幀的指令送完（平面層的內容、兩眼的複製），再鎖住送出佇列才可以叫——和單卡擷取同一個做法。
+  // Vulkan binding：xrEndFrame 期間遊戲本來就不可以同時用綁定的那條 queue。
+  void send_quads_to_layer(Session *s, int64_t now) {
+    namespace xq = viple_xr_quads;
+    const uint32_t count = (uint32_t) std::min<size_t>(s->quads_scratch.size(), xq::kMaxQuads);
+    if (!s->quad_gate.want(count, now)) return;
+    xq::Status st = xq::Status::Off;
+    const bool old_layer = !s->quad_fn && !(s->quad_fn = (xq::ExportFn) viple_vr_ipc::find_dual_layer_export(xq::kExportName));
+    if (!old_layer) {
+      xq::Frame f {};
+      f.struct_size = sizeof(f);
+      f.version = xq::kVersion;
+      f.quad_size = sizeof(xq::Quad);
+      f.count = count;
+      f.device = (uint64_t) (uintptr_t) s->dev;
+      f.queue = (uint64_t) (uintptr_t) s->queue;
+      f.tick = s->frame_seq;
+      for (uint32_t i = 0; i < count; i++) {
+        const viple_xr::QuadDraw &d = s->quads_scratch[i];
+        xq::Quad &q = f.quads[i];
+        q.image = (uint64_t) d.image;
+        q.content = d.content;
+        q.source = d.source;
+        memcpy(q.mvp, d.mvp, sizeof(q.mvp));
+        memcpy(q.uv, d.uv, sizeof(q.uv));
+        q.array_index = d.array_index;
+        q.layout = (uint32_t) d.layout;
+        q.pipe = d.pipe;
+        q.eyes = (d.eye[0] ? 1u : 0u) | (d.eye[1] ? 2u : 0u);
+      }
+#if defined(_WIN32)
+      const bool lock = s->d3d11 && s->d3d_iop && count != 0;  // 沒有平面層的幀 layer 只把留著的交出去，不碰佇列
+      if (lock) {
+        f.queue = 0;
+        d3d_queue_lock(s->d3d_iop);
+      }
+#endif
+      st = (xq::Status) s->quad_fn(&f);
+#if defined(_WIN32)
+      if (lock) d3d_queue_unlock(s->d3d_iop);
+#endif
+    }
+    s->quad_gate.result(st, now);
+    const uint32_t shown = old_layer ? 100u : (uint32_t) st;
+    if (count && shown != s->quad_status && s->quad_status_logs < 30) {
+      s->quad_status = shown;
+      s->quad_status_logs++;
+      char b[240];
+      snprintf(b, sizeof b, "[VIPLE-XR-QUAD] dual-GPU layer: %s (tick=%llu quads=%u)", old_layer ? "this layer version cannot draw quad layers, they stay invisible" : xq::status_name(shown),
+        (unsigned long long) s->frame_seq, count);
+      viple_xr::log_line(b);
+    }
+  }
+
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEndInfo *fe) {
     CHECK_SESSION(session);
     if (!fe) return XR_ERROR_VALIDATION_FAILURE;
@@ -2220,6 +2337,19 @@ namespace {
     viple_xr::EyeSource eyes[2];
     Mat4 view_proj[2] {};
     bool have_proj = false;
+    XrCompositionLayerFlags proj_flags = 0;
+    // 這一幀各種 space 在世界座標的姿態。鎖在頭上的（VIEW）用遊戲畫這一幀時拿到的頭部姿態：現在再問一次是新的姿態，
+    // 頭上的介面會跟著兩次的差抖動。回 false＝動作空間的手把沒在追蹤
+    const Session::LocatedHead *const frame_head = find_located_locked(s, fe->displayTime);
+    auto frame_space = [&](Space *sp, XrPosef &out) {
+      if (frame_head && !sp->is_action && sp->type == XR_REFERENCE_SPACE_TYPE_VIEW) {
+        out = pmul(frame_head->head, sp->offset);
+        return true;
+      }
+      const Located l = space_located(sp, fe->displayTime, trk);
+      out = l.pose;
+      return l.valid;
+    };
     for (uint32_t i = 0; i < fe->layerCount && !have_proj; i++) {
       const XrCompositionLayerBaseHeader *l = fe->layers[i];
       if (!l || l->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
@@ -2227,6 +2357,9 @@ namespace {
       if (p->viewCount && !p->views) return XR_ERROR_VALIDATION_FAILURE;
       auto *psp = (Space *) p->space;
       if (psp && !space_registered_locked(s, psp)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032：驗證 layer 的 space
+      proj_flags = p->layerFlags;
+      XrPosef proj_base = kIdentity;
+      if (psp) frame_space(psp, proj_base);
       bool eye_valid[2] {false, false};
       for (uint32_t v = 0; v < p->viewCount && v < 2; v++) {
         auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
@@ -2264,42 +2397,81 @@ namespace {
         eyes[v].rect = vr;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
         eye_valid[v] = true;
-        const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime, trk), p->views[v].pose) : p->views[v].pose;
+        const XrPosef eye_world = pmul(proj_base, p->views[v].pose);
         view_proj[v] = mmul(proj_matrix(vf), pose_matrix(pinv(eye_world)));  // 平面層疊在翻正之後的眼圖上
       }
       if (eye_valid[0] || eye_valid[1]) eye_set_proj_views(eyes, eye_valid);
       have_proj = true;
     }
+    // §XR-QUAD：先把這一幀所有的層數過一遍（不管畫不畫得了、有沒有投影層），再決定每個平面層怎麼疊（viple_xr_quads.h）
+    namespace xq = viple_xr_quads;
+    xq::FrameCounts qc;
     s->quads_scratch.clear();  // §REVIEW-1215 R032：重用容量，避免每幀配置 vector<QuadDraw>
-    for (uint32_t i = 0; have_proj && i < fe->layerCount; i++) {
+    // 排成要畫的順序：墊在投影層下面的放前段、離眼圖最近的先畫；疊在上面的照原順序接在後面
+    bool seen_proj = false;
+    for (uint32_t i = 0; i < fe->layerCount; i++) {
       const XrCompositionLayerBaseHeader *l = fe->layers[i];
-      if (!l || l->type != XR_TYPE_COMPOSITION_LAYER_QUAD) continue;
+      if (!l) continue;
+      if (l->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+        if (seen_proj) qc.extra_projection++;  // 只擷取第一個投影層
+        seen_proj = true;
+        continue;
+      }
+      if (l->type != XR_TYPE_COMPOSITION_LAYER_QUAD) {
+        if (l->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) qc.cylinder++;
+        else if (l->type == XR_TYPE_COMPOSITION_LAYER_CUBE_KHR) qc.cube++;
+        else if (l->type == XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR || l->type == XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR) qc.equirect++;
+        else qc.other++;
+        continue;
+      }
       auto *q = (const XrCompositionLayerQuad *) l;
       auto *sc = (Swapchain *) q->subImage.swapchain;
       auto *qsp = (Space *) q->space;
       if (sc && !swapchain_registered_locked(s, sc)) return XR_ERROR_HANDLE_INVALID;  // §REVIEW-1215 R032
       if (qsp && !space_registered_locked(s, qsp)) return XR_ERROR_HANDLE_INVALID;
-      if (!sc || sc->last_released < 0 || sc->depth || !qsp || qsp->is_action) continue;
+      XrPosef base = kIdentity;
+      const uint32_t layers = sc && sc->ci.arraySize ? sc->ci.arraySize : 1;
+      if (!sc || sc->last_released < 0 || sc->depth || q->subImage.imageArrayIndex >= layers || !qsp || !frame_space(qsp, base)) {
+        qc.unusable++;
+        continue;
+      }
+      const uint32_t blend = xq::blend_of((q->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0, (q->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) != 0);
+      const bool left = q->eyeVisibility != XR_EYE_VISIBILITY_RIGHT, right = q->eyeVisibility != XR_EYE_VISIBILITY_LEFT;
+      const XrRect2Di &r = q->subImage.imageRect;
+      qc.blend[blend]++;
+      (left && right ? qc.eye_both : left ? qc.eye_left : qc.eye_right)++;
+      (qsp->is_action ? qc.sp_other : qsp->type == XR_REFERENCE_SPACE_TYPE_VIEW ? qc.sp_view : qsp->type == XR_REFERENCE_SPACE_TYPE_LOCAL ? qc.sp_local : qsp->type == XR_REFERENCE_SPACE_TYPE_STAGE ? qc.sp_stage : qc.sp_other)++;
+      qc.size(q->size.width, q->size.height, (uint32_t) std::abs(r.extent.width), (uint32_t) std::abs(r.extent.height));
+      if (!have_proj) {
+        qc.no_projection++;
+        continue;
+      }
+      const xq::Place place = xq::place_of(!seen_proj, (proj_flags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0, (proj_flags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) != 0);
+      (place == xq::Place::Over ? qc.over : place == xq::Place::Under ? qc.under : place == xq::Place::Hidden ? qc.hidden : qc.unsupported)++;
+      if (place == xq::Place::Hidden || place == xq::Place::Unsupported) continue;
       viple_xr::QuadDraw d;
       d.image = sc->images[sc->last_released];
       d.format = sc->vk_format;
       d.array_index = q->subImage.imageArrayIndex;  // §REVIEW-1215 R032：保留 imageArrayIndex 給取樣與屏障
       d.layout = swapchain_layout(sc, (uint32_t) sc->last_released);
-      const XrRect2Di &r = q->subImage.imageRect;
       d.uv[0] = (float) r.offset.x / (float) sc->ci.width;
       d.uv[1] = (float) r.offset.y / (float) sc->ci.height;
       d.uv[2] = (float) r.extent.width / (float) sc->ci.width;
       d.uv[3] = (float) r.extent.height / (float) sc->ci.height;
-      d.blend = !(q->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) ? 0 : (q->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) ? 2 : 1;
-      d.eye[0] = q->eyeVisibility != XR_EYE_VISIBILITY_RIGHT;
-      d.eye[1] = q->eyeVisibility != XR_EYE_VISIBILITY_LEFT;
-      const Mat4 model = pose_matrix(pmul(space_world(qsp, fe->displayTime, trk), q->pose), q->size.width, q->size.height);
+      d.pipe = xq::pipe_of(place, blend);
+      d.content = sc->releases;
+      d.source = sc->serial;
+      d.eye[0] = left;
+      d.eye[1] = right;
+      const Mat4 model = pose_matrix(pmul(base, q->pose), q->size.width, q->size.height);
       for (int e = 0; e < 2; e++) {
         const Mat4 mvp = mmul(view_proj[e], model);
         memcpy(d.mvp[e], mvp.m, sizeof(mvp.m));
       }
-      s->quads_scratch.push_back(d);
+      if (place == xq::Place::Under) s->quads_scratch.insert(s->quads_scratch.begin(), d);
+      else s->quads_scratch.push_back(d);
     }
+    if (const std::string line = s->quad_log.frame(qc, inst->cfg.layer_capture ? "layer" : "runtime", end_in); !line.empty()) viple_xr::log_line(line.c_str());
     // §VR-DUAL-LATEDECLINE（2026-12-08）：layer 的第二張卡常在 xrCreateSession 問過狀態之後才建，建不起來時 runtime
     // 已經決定交給 layer 擷取、自己不擷取 → 整場零幀。開場 30 秒內每 45 幀重問一次，layer 說不分眼就改回自己擷取並排。
     // （Windows 的 query_dual_layer 每次都會多一個 DLL 參照，所以只在開場問有限次數。）
@@ -2318,7 +2490,7 @@ namespace {
       }
     }
     // 蓋章用這一幀 LocateViews 給遊戲的姿態；遊戲沒呼叫（或 displayTime 對不上）才退回當下的 head_world。
-    // layer_capture：這一幀由雙卡 layer 擷取，它送出的幀帶 eye_state 的 frame_tick，蓋章用同一個值；平面層（quad）不會被合成
+    // layer_capture：這一幀由雙卡 layer 擷取，它送出的幀帶 eye_state 的 frame_tick，蓋章用同一個值
     const uint64_t stamp_tick = inst->cfg.layer_capture ? s->frame_seq : s->capture.next_tick();
     if (inst->cfg.layer_capture && s->early_stamp_seq == stamp_tick) {
       // §VR-STAMP-EARLY：release 時已經蓋過這一幀（server 可能已經讀走），不再改
@@ -2332,6 +2504,7 @@ namespace {
       const XrPosef stamped = head_located(s, fe->displayTime, trk, &sample_id).pose;
       publish_stamp(stamp_tick, stamped, sample_id);
     }
+    if (inst->cfg.layer_capture) send_quads_to_layer(s, end_in);  // 要在下面的 FlushRenderingCommands 之前：layer 可能正留著這一幀
     if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, s->quads_scratch, fe->displayTime);
 #if defined(_WIN32)
     // §VR-DUALGPU-WIN：layer 擷取時 runtime 不自己擷取，也就不會經 d3d_queue_lock 把 DXVK 累積的 D3D11 指令送出。
@@ -2346,7 +2519,7 @@ namespace {
     //   acq＝這一幀第一次要 swapchain 影像（開始畫）、rel＝最後一次交回影像（畫完並送出）、end_in＝進 xrEndFrame、end＝xrEndFrame 自己花的
     if (s->ft_prev_end_in != 0 && s->frames_ended > 200) {
       const int64_t gap = end_in - s->ft_prev_end_in;
-      const int64_t period = (int64_t) (1e9 / inst->cfg.hz);
+      const int64_t period = s->period_ns != 0 ? s->period_ns : (int64_t) (1e9 / inst->cfg.hz);
       if (gap > period * 16 / 10) {
         s->hitches++;
         if (gap > s->hitch_max_ns) s->hitch_max_ns = gap;
@@ -2399,9 +2572,10 @@ namespace {
       s->last_stat_ns = now;
     } else if (now - s->last_stat_ns >= 5000000000ll) {
       const double fps = (double) (s->frames_ended - s->last_stat_frames) * 1e9 / (double) (now - s->last_stat_ns);
-      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu stamp_mismatch=%llu", (unsigned long long) s->frames_ended, fps, fe->layerCount,
+      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu stamp_mismatch=%llu pace=%s ppm=%d period=%.3fms", (unsigned long long) s->frames_ended, fps, fe->layerCount,
         s->capture.stats().c_str(), (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6,
-        (unsigned long long) s->early_stamps, (unsigned long long) s->stamp_mismatch);
+        (unsigned long long) s->early_stamps, (unsigned long long) s->stamp_mismatch, s->pace_on ? "server" : "own", s->pace_ppm,
+        (double) s->period_ns / 1e6);
       s->hitches_stat = s->hitches;
       s->last_stat_ns = now;
       s->last_stat_frames = s->frames_ended;

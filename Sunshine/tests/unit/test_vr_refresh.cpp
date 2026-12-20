@@ -288,4 +288,57 @@ TEST(VrRefresh, SessionStateStatusAndRetune) {
   EXPECT_EQ(s.qpX10, 0);
   EXPECT_EQ(s.codec, 0xFF);
   EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_MV_LIVE);
+
+  // §VR-RT-PACE：走我們自己 runtime 的場次一律帶 RUNTIME（還不能換時也帶，client 才知道要等）
+  st.queue_hz_status(VIPLE_VR_HZ_RESULT_STATUS, 0, false, -1, -1, 0, 0, false, true);
+  std::memcpy(&s, st.drain_s2c().at(0).tlv.data() + 2, sizeof(s));
+  EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_MV_LIVE | VIPLE_VR_HZ_F_RUNTIME);
+  st.queue_hz_status(VIPLE_VR_HZ_RESULT_STATUS, 0, true, -1, -1, 0, 0, false, true);
+  std::memcpy(&s, st.drain_s2c().at(0).tlv.data() + 2, sizeof(s));
+  EXPECT_EQ(s.flags, VIPLE_VR_HZ_F_CAPABLE | VIPLE_VR_HZ_F_MV_LIVE | VIPLE_VR_HZ_F_RUNTIME);
+}
+
+TEST(VrRefresh, SteamVrDualEyeCannotSwitch) {
+  namespace rf = vr::refresh;
+  rf::ctx_t c;
+  c.pcvr = true;
+  c.driver_capable = true;
+  c.session_hz_x10 = c.live_hz_x10 = 1440;
+  EXPECT_TRUE(rf::capable(c));
+  EXPECT_EQ(rf::judge(1200, false, c), rf::verdict_e::apply);
+  c.dual_steamvr = true;
+  EXPECT_FALSE(rf::capable(c));
+  EXPECT_NE(rf::judge(1200, false, c), rf::verdict_e::apply);
+}
+
+TEST(VrRefresh, ResendAfterTheGameComesBack) {
+  namespace rf = vr::refresh;
+  EXPECT_TRUE(rf::should_resend(true, false, 0, 900, 5000));  // 重新開啟：指令歸零
+  EXPECT_TRUE(rf::should_resend(true, false, 120000, 900, 5000));
+  EXPECT_FALSE(rf::should_resend(true, false, 90000, 900, 5000));  // 已經寫著（runtime 還沒回報也一樣）
+  EXPECT_FALSE(rf::should_resend(false, false, 0, 1440, 5000));  // 沒有換過
+  EXPECT_FALSE(rf::should_resend(true, true, 0, 900, 5000));  // 正在等另一個要求
+  EXPECT_FALSE(rf::should_resend(true, false, 0, 900, 500));  // 剛送過
+}
+
+TEST(VrRefresh, StalledRuntimeIsNotARefusal) {
+  namespace rf = vr::refresh;
+  static_assert(rf::k_runtime_stall_ms < rf::k_driver_timeout_ms);
+  const auto run = [](bool attached) {
+    rf::tracker_t t;
+    t.reset(1440);
+    const uint32_t mhz = t.begin(1200, 7, 10000);
+    EXPECT_EQ(t.pending_ms(10400), 400);
+    for (int64_t now = 10000; now <= 12000; now += 4) {  // 遊戲卡在讀取：一直沒有回報
+      if (const auto o = t.poll(rf::confirmed_mhz(0, mhz, t.pending_ms(now), attached), now)) {
+        EXPECT_EQ(t.pending_ms(now), 0);
+        return std::make_pair(o->applied, t.live_hz_x10());
+      }
+    }
+    ADD_FAILURE() << "no outcome";
+    return std::make_pair(false, 0);
+  };
+  EXPECT_EQ(run(true), std::make_pair(true, 1200));
+  EXPECT_EQ(run(false), std::make_pair(false, 1440));  // 沒有接上的 runtime、SteamVR driver：照舊逾時拒絕
+  EXPECT_EQ(rf::confirmed_mhz(120000, 120000, 30, true), 120000u);  // 正常：一回報就算數
 }

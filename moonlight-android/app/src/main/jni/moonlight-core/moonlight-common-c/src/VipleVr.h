@@ -77,6 +77,9 @@ extern "C" {
 // §MV-PKT-1024（2026-12-18）：影像 socket 的接收緩衝至少 VIPLE_VR_MV_DGRAM_MAX，不論影像封包多小（common-c 2.0.424 起就是如此，
 // 位元 2.1.29 起才宣告）。影像封包縮到 1024 的場次（VPN、公網）主機看到這一位才送 T_MV；沒宣告的 client 維持不送（§VR-MV-TRUNC）
 #define VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX     0x200
+// §VR-DUAL-MV（2026-12-20）：一卡一眼（dual=1）的場次也會用主機送的協力向量（T_MV，格式與單顯卡相同：兩眼並排一張）。主機看到
+// 這一位才在 dual=1 時回 vrSrvFruc=1；沒宣告的 client 照舊得不到向量、由頭盔自己估
+#define VIPLE_VR_CLIENT_CAP_DUAL_MV         0x400
 
 // /launch 的 vrCodecs（client 能解的 codec）
 #define VIPLE_VR_CODEC_H264  0x01
@@ -135,7 +138,7 @@ extern "C" {
 // 0x81 標頭都照一張算。整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
 // 低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。
 // 協商：client 在 /launch 帶 vrDual=1（解得了兩路）；server 在 <VipleStreamVRSession> 回 dual=1 才這樣送，這時固定是
-// layout=sbs、不帶動態向量、只用 HEVC。注視點分塊只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES、回應也有 foveaTiles= 時才有：
+// layout=sbs、只用 HEVC；協力向量只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV 時才送。注視點分塊只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES、回應也有 foveaTiles= 時才有：
 // 這時 packed＝(2·tile_w)x(2·tile_h)，每段是 tile_w x (2·tile_h)（§VR-DUAL-TILES）；沒有 foveaTiles= 時沒有注視點。
 #define VIPLE_VR_DUAL_MAGIC         "VPLDUAL1"
 #define VIPLE_VR_DUAL_MAGIC_SIZE    8
@@ -523,7 +526,8 @@ typedef struct _VIPLE_VR_TLV_RATE_APPLIED {
 // §VR-RATE-HZ（2026-12-05）：串流中途換「更新率」。頭盔把面板的更新率換成 hzX10（例：144 → 90 Hz）之後要求 host 跟上：
 // host 的 SteamVR driver 把回報的顯示頻率與虛擬 vsync 的週期換成同一個值（遊戲跟著以新的頻率算圖），串流幀率＝面板
 // 更新率，每個顯示格一張新影像。和 C2S_RATE（分頻，host 照原本的頻率算圖、只送其中幾張）互相獨立，可以同時用。
-// host 只接受不高於 /launch 協商值、不低於 60 Hz 的更新率，而且 driver 要支援（VIPLE_VR_HZ_F_CAPABLE）。
+// host 只接受不高於 /launch 協商值、不低於 60 Hz 的更新率，而且 driver（或 host 自己的 runtime）要支援
+// （VIPLE_VR_HZ_F_CAPABLE）。
 // 舊 host 不認得 C2S_HZ、不會回 S2C_HZ：client 重送幾次後這一場停用，維持原本的更新率與半速行為。
 // 舊 client 不送 C2S_HZ：host 不會送 S2C_HZ，行為不變。
 #define VIPLE_VR_HZ_REASON_QUERY      0  // 只問：hzX10＝client 認為的目前值，host 不改任何東西，回覆現況
@@ -547,6 +551,10 @@ typedef struct _VIPLE_VR_TLV_HZ {
 // §VR-MODES（2026-12-05）：host 的協力向量（§VR-FRUC-MV）時間預算照「目前的」更新率算。沒有這個旗標的 host 照開場的
 // 更新率算，面板降到 90 Hz 再半速時向量 15 秒後自己停用，所以 client 看到它才用「降面板＋補幀」的模式
 #define VIPLE_VR_HZ_F_MV_LIVE       0x02
+// §VR-RT-PACE（2026-12-20）：這一場走 host 自己的 OpenXR runtime（雙顯卡 VR 加速、單顯卡的 runtime 路徑、Linux host），不是 SteamVR
+// driver。和 CAPABLE 分開：沒有 CAPABLE 時代表遊戲還沒接上 runtime（或那個 runtime 是舊的），之後每秒的狀態可能變成 CAPABLE。
+// 雙顯卡的場次（一幀兩張影像）client 要兩個旗標都有才用：更早的 host 在開發用的 SteamVR 雙影像也會回 CAPABLE，但那條路徑換不了
+#define VIPLE_VR_HZ_F_RUNTIME       0x04
 typedef struct _VIPLE_VR_TLV_HZ_STATUS {
     uint16_t hzX10;       // host 現在的串流更新率 ×10（分頻之前的值）
     uint16_t seq;         // 對應的要求序號（狀態＝0）

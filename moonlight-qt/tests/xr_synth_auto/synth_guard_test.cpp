@@ -383,6 +383,13 @@ int main()
             CHECK(xrsynth::synthAllowed(false, static_cast<SynthBlock>(b)), "single GPU: the gate never looks at the reason");
             CHECK(xrsynth::synthAllowed(true, static_cast<SynthBlock>(b)) == (b == 0), "dual GPU: any reason keeps it off");
         }
+        // §VR-RT-PACE：更新率階梯排模式時只有整場的原因才不排補幀的模式
+        for (int b = 0; b <= static_cast<int>(SynthBlock::Load); b++) {
+            const SynthBlock sb = static_cast<SynthBlock>(b);
+            const bool passing = sb == SynthBlock::None || sb == SynthBlock::Load || sb == SynthBlock::RightMissing;
+            CHECK(xrsynth::synthInLadder(false, sb), "single GPU: the ladder never looks at the reason");
+            CHECK(xrsynth::synthInLadder(true, sb) == passing, "dual GPU: only session-long reasons remove the synthesis modes");
+        }
         CHECK(xrsynth::loadGuardActs(true) && !xrsynth::loadGuardActs(false), "the load guard only acts in dual-GPU sessions");
         for (int m = 0; m < 16; m++) {
             const bool half = m & 1, on = m & 2, dual = m & 4, off = m & 8;
@@ -405,6 +412,15 @@ int main()
         CHECK(g.update(true, t0 + 60000000ull), "off again");
         CHECK(!g.update(false, t0), "clock went backwards: wait again");
         CHECK(g.update(false, t0 + xrsynth::ManualGate::kReOnMinUs), "and then back on");
+    }
+    // ---- §VR-DUAL-MV：收過主機的向量之後，什麼時候還「只用主機的」
+    {
+        using xrsynth::onlyHostVectors;
+        CHECK(onlyHostVectors(false, false, 0) && onlyHostVectors(false, true, 0) && onlyHostVectors(false, true, 600000),
+              "single GPU: unchanged, never goes back to the local estimate");
+        CHECK(onlyHostVectors(true, false, 0) && onlyHostVectors(true, false, xrsynth::kDualVectorsLostMs), "dual: a late picture is not a stop");
+        CHECK(!onlyHostVectors(true, true, 0), "dual: the host paused itself");
+        CHECK(!onlyHostVectors(true, false, xrsynth::kDualVectorsLostMs + 1), "dual: vectors stopped arriving (marker lost)");
     }
     // ---- §VR-SYNTH-SLOTS：時間分布
     {

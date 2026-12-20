@@ -12,6 +12,7 @@
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/vr/vr_compat_health.h"  // luma_row（只依賴標準函式庫）
 #include "src/vr/vr_dual_tiles.h"
+#include "src/vr/vr_mv_dual.h"  // §VR-DUAL-MV：eye_grid（只依賴標準函式庫）
 
 // standard includes
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 // platform includes
@@ -55,6 +57,13 @@ typedef CUresult CUDAAPI viple_tcuMemcpyDtoHAsync(void *dstHost, CUdeviceptr src
 // §VR-DUAL-CONSIST：釘住的 host 緩衝（pageable 記憶體的 D2H 會由驅動先轉到暫存，32 次小拷貝約 0.5 ms）。
 typedef CUresult CUDAAPI viple_tcuMemHostAlloc(void **pp, size_t bytesize, unsigned int Flags);
 typedef CUresult CUDAAPI viple_tcuMemFreeHost(void *p);
+// §VR-DUAL-MV：一整塊線性記憶體，以及量 GPU 時間的 event（event 缺了只是量不到時間）。
+typedef CUresult CUDAAPI viple_tcuMemAlloc(CUdeviceptr *dptr, size_t bytesize);
+typedef CUresult CUDAAPI viple_tcuStreamQuery(CUstream hStream);
+typedef CUresult CUDAAPI viple_tcuEventCreate(CUevent *phEvent, unsigned int Flags);
+typedef CUresult CUDAAPI viple_tcuEventRecord(CUevent hEvent, CUstream hStream);
+typedef CUresult CUDAAPI viple_tcuEventElapsedTime(float *pMilliseconds, CUevent hStart, CUevent hEnd);
+typedef CUresult CUDAAPI viple_tcuEventDestroy(CUevent hEvent);
 
 namespace platf::linux_vr {
   namespace {
@@ -92,10 +101,27 @@ namespace platf::linux_vr {
       viple_tcuMemcpyDtoHAsync *cuMemcpyDtoHAsync = nullptr;  // 找不到只是不取亮度
       viple_tcuMemHostAlloc *cuMemHostAlloc = nullptr;        // §VR-DUAL-CONSIST：找不到就退回 pageable
       viple_tcuMemFreeHost *cuMemFreeHost = nullptr;
+      // §VR-DUAL-MV：都可以缺
+      viple_tcuMemAlloc *cuMemAlloc = nullptr;
+      viple_tcuStreamQuery *cuStreamQuery = nullptr;
+      viple_tcuEventCreate *cuEventCreate = nullptr;
+      viple_tcuEventRecord *cuEventRecord = nullptr;
+      viple_tcuEventElapsedTime *cuEventElapsedTime = nullptr;
+      viple_tcuEventDestroy *cuEventDestroy = nullptr;
       tcuDeviceGetPCIBusId *cuDeviceGetPCIBusId = nullptr;    // §XID-ATTRIB：找不到只是判斷不了 Xid 是哪張卡
 #if defined(_WIN32)
       tcuDeviceGetLuid *cuDeviceGetLuid = nullptr;
 #endif
+
+      /// 可以缺的符號：找不到留 nullptr，不記錯誤
+      template<class Fn>
+      void bind_optional(Fn &fn, const char *symbol) {
+#if defined(_WIN32)
+        fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), symbol)));
+#else
+        fn = reinterpret_cast<Fn>(dlsym(lib, symbol));
+#endif
+      }
 
 #if defined(_WIN32)
       template<class Fn>
@@ -158,6 +184,14 @@ namespace platf::linux_vr {
           cuMemFreeHost = reinterpret_cast<viple_tcuMemFreeHost *>(dlsym(lib, "cuMemFreeHost"));
           cuDeviceGetPCIBusId = reinterpret_cast<tcuDeviceGetPCIBusId *>(dlsym(lib, "cuDeviceGetPCIBusId"));
 #endif
+        }
+        if (ok) {
+          bind_optional(cuMemAlloc, "cuMemAlloc_v2");
+          bind_optional(cuStreamQuery, "cuStreamQuery");
+          bind_optional(cuEventCreate, "cuEventCreate");
+          bind_optional(cuEventRecord, "cuEventRecord");
+          bind_optional(cuEventElapsedTime, "cuEventElapsedTime");
+          bind_optional(cuEventDestroy, "cuEventDestroy_v2");
         }
         ready = ok;
         return ok;
@@ -623,6 +657,49 @@ namespace platf::linux_vr {
     std::vector<uint8_t> thumb_rows;   ///< pageable 退路（cuMemHostAlloc 不可用時）
     void *thumb_pinned = nullptr;      ///< 釘住的 host 緩衝：D2H 才是真正的非同步
     size_t thumb_pinned_bytes = 0;
+
+    // §VR-DUAL-MV：這一隻眼的位移估計。launch／finish 在編碼執行緒，跟 convert 那條執行緒只共用 context（各自 push／pop）
+    struct Motion {
+      bool live = false;
+      bool inflight = false;
+      bool stale = false;  ///< 上一次等到期限還沒做完、放棄了：GPU 還在用這裡的緩衝，做完之前不能再排
+      bool timed = false;  ///< 這一張有記到開始的 event
+      viple_mv_params_t p {};
+      CUstream stream = nullptr;
+      CUfunction fn[5] {};  ///< luma、down、search、refine、pack
+      CUdeviceptr mem = 0;  ///< 下面各塊都在這一整塊裡
+      CUdeviceptr l3[2] {};
+      CUdeviceptr l4[2] {};
+      CUdeviceptr flow4 = 0;
+      CUdeviceptr flow3 = 0;
+      CUdeviceptr cells = 0;
+      size_t cells_bytes = 0;
+      void *host = nullptr;  ///< 釘住的 host 緩衝（結果）
+      CUevent ev[2] {};
+      int cur = 0;  ///< 這一張寫哪一塊亮度；另一塊是上一張
+      bool have_ref = false;  ///< 「上一張」那一塊真的寫過（編碼器重開之後第一張還沒有，緩衝是沒初始化的記憶體）
+    } motion;
+
+    // 呼叫時 context 要在目前執行緒上
+    void destroy_motion() {
+      CudaApi &cu = cuda_api();
+      if (motion.stream != nullptr && cu.cuStreamDestroy != nullptr) {
+        cu.cuStreamSynchronize(motion.stream);
+        cu.cuStreamDestroy(motion.stream);
+      }
+      for (CUevent &ev : motion.ev) {
+        if (ev != nullptr && cu.cuEventDestroy != nullptr) {
+          cu.cuEventDestroy(ev);
+        }
+      }
+      if (motion.host != nullptr && cu.cuMemFreeHost != nullptr) {
+        cu.cuMemFreeHost(motion.host);
+      }
+      if (motion.mem != 0 && cu.cuMemFree != nullptr) {
+        cu.cuMemFree(motion.mem);
+      }
+      motion = {};
+    }
 
     CUdeviceptr nv12_at(int index) const {
       return index == 0 ? nv12 : nv12_alt;
@@ -2013,7 +2090,215 @@ namespace platf::linux_vr {
     return result;
   }
 
-  EncodedFrame NvencCuda::encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames) {
+  bool NvencCuda::enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h) {
+    if (impl_->ctx == nullptr || impl_->module == nullptr || impl_->nv12 == 0) {
+      impl_->store_error("enable_motion before open");
+      return false;
+    }
+    if (impl_->motion.live) {
+      return true;
+    }
+    if (impl_->tile_w > 0 && impl_->tile_packed) {
+      impl_->store_error("enable_motion: this encoder packs both eyes");
+      return false;
+    }
+    CudaApi &cu = cuda_api();
+    if (cu.cuMemAlloc == nullptr || cu.cuMemcpyDtoHAsync == nullptr || cu.cuMemHostAlloc == nullptr || cu.cuMemFreeHost == nullptr || cu.cuStreamQuery == nullptr) {
+      impl_->store_error("enable_motion: this driver lacks cuMemAlloc_v2, cuMemcpyDtoHAsync_v2, cuMemHostAlloc or cuStreamQuery");
+      return false;
+    }
+    const int roi_h = static_cast<int>(impl_->tile_w > 0 ? impl_->tile_h : impl_->params.height);
+    const ::vr::mv_dual::eye_grid_t g = ::vr::mv_dual::eye_grid(static_cast<int>(impl_->params.width), roi_h, max_grid_w, max_grid_h);
+    if (!g.ok) {
+      impl_->store_error("enable_motion: no motion grid fits " + std::to_string(impl_->params.width) + "x" + std::to_string(roi_h));
+      return false;
+    }
+    if (!impl_->push()) {
+      return false;
+    }
+    Impl::Motion &m = impl_->motion;
+    m.p = viple_mv_params_t {g.l3_w, g.l3_h, g.l4_w, g.l4_h, g.out_w, g.out_h, impl_->params.full_range ? 1 : 0, 0, cx, cy, std::max(tan_w, 0.1f), std::max(tan_h, 0.1f), 0.0f, 0.0f, 0.0f};
+    std::string failed;
+    static const char *const names[5] = {"mv_luma_v1", "mv_down_v1", "mv_search_v1", "mv_refine_v1", "mv_pack_v1"};
+    for (int i = 0; i < 5 && failed.empty(); ++i) {
+      if (cu.cuModuleGetFunction(&m.fn[i], impl_->module, names[i]) != CUDA_SUCCESS) {
+        failed = std::string("PTX has no ") + names[i];
+      }
+    }
+    const size_t n3 = static_cast<size_t>(g.l3_w) * g.l3_h;
+    const size_t n4 = static_cast<size_t>(g.l4_w) * g.l4_h;
+    m.cells_bytes = static_cast<size_t>(g.out_w) * g.out_h * sizeof(viple_mv_cell_t);
+    if (failed.empty()) {
+      const auto pad = [](size_t bytes) {
+        return (bytes + 255u) & ~static_cast<size_t>(255u);
+      };
+      CUdeviceptr *const part[7] = {&m.l3[0], &m.l3[1], &m.l4[0], &m.l4[1], &m.flow4, &m.flow3, &m.cells};
+      const size_t size[7] = {pad(n3 * sizeof(float)), pad(n3 * sizeof(float)), pad(n4 * sizeof(float)), pad(n4 * sizeof(float)), pad(n4 * sizeof(viple_mv_flow_t)), pad(n3 * sizeof(viple_mv_flow_t)), pad(m.cells_bytes)};
+      size_t total = 0;
+      for (const size_t s : size) {
+        total += s;
+      }
+      if (cu.cuMemAlloc(&m.mem, total) != CUDA_SUCCESS) {
+        m.mem = 0;
+        failed = "cuMemAlloc " + std::to_string(total) + " bytes failed";
+      } else {
+        CUdeviceptr at = m.mem;
+        for (int i = 0; i < 7; ++i) {
+          *part[i] = at;
+          at += size[i];
+        }
+      }
+    }
+    if (failed.empty() && cu.cuMemHostAlloc(&m.host, m.cells_bytes, 0) != CUDA_SUCCESS) {
+      m.host = nullptr;
+      failed = "cuMemHostAlloc failed";
+    }
+    if (failed.empty() && cu.cuStreamCreate(&m.stream, 0) != CUDA_SUCCESS) {
+      m.stream = nullptr;
+      failed = "cuStreamCreate failed";
+    }
+    if (!failed.empty()) {
+      impl_->destroy_motion();
+      impl_->pop();
+      impl_->store_error("enable_motion: " + failed);
+      return false;
+    }
+    if (cu.cuEventCreate != nullptr && cu.cuEventRecord != nullptr && cu.cuEventElapsedTime != nullptr && cu.cuEventDestroy != nullptr) {
+      if (cu.cuEventCreate(&m.ev[0], 0) != CUDA_SUCCESS) {
+        m.ev[0] = nullptr;
+      } else if (cu.cuEventCreate(&m.ev[1], 0) != CUDA_SUCCESS) {
+        m.ev[1] = nullptr;  // 量不到時間而已
+      }
+    }
+    m.live = true;
+    impl_->pop();
+    return true;
+  }
+
+  bool NvencCuda::motion_enabled() const {
+    return impl_ != nullptr && impl_->motion.live;
+  }
+
+  bool NvencCuda::motion_launch(bool compare, const float wvec[3]) {
+    Impl::Motion &m = impl_->motion;
+    if (!m.live || m.inflight || !impl_->push()) {
+      return false;
+    }
+    CudaApi &cu = cuda_api();
+    if (m.stale) {
+      if (cu.cuStreamQuery(m.stream) != CUDA_SUCCESS) {
+        impl_->pop();
+        impl_->store_error("motion_launch: the previous estimate is still running");
+        return false;
+      }
+      m.stale = false;
+    }
+    viple_mv_params_t p = m.p;
+    p.have_prev = compare ? 1 : 0;
+    p.wx = wvec[0];
+    p.wy = wvec[1];
+    p.wz = wvec[2];
+    CUdeviceptr y_plane = impl_->nv12_at(impl_->front);
+    int pitch = static_cast<int>(impl_->pitch);
+    CUdeviceptr cur3 = m.l3[m.cur], prev3 = m.l3[m.cur ^ 1];
+    CUdeviceptr cur4 = m.l4[m.cur], prev4 = m.l4[m.cur ^ 1];
+    void *luma_args[] = {&y_plane, &pitch, &cur3, &p};
+    void *down_args[] = {&cur3, &cur4, &p};
+    void *search_args[] = {&cur4, &prev4, &m.flow4, &p};
+    void *refine_args[] = {&cur3, &prev3, &m.flow4, &m.flow3, &p};
+    void *pack_args[] = {&m.flow3, &m.flow4, &m.cells, &p};
+    struct {
+      void **args;
+      int w, h;
+    } const step[5] = {{luma_args, p.l3_w, p.l3_h}, {down_args, p.l4_w, p.l4_h}, {search_args, p.l4_w, p.l4_h}, {refine_args, p.l3_w, p.l3_h}, {pack_args, p.out_w, p.out_h}};
+    m.timed = m.ev[0] != nullptr && m.ev[1] != nullptr && cu.cuEventRecord(m.ev[0], m.stream) == CUDA_SUCCESS;
+    CUresult r = CUDA_SUCCESS;
+    for (int i = 0; i < 5 && r == CUDA_SUCCESS; ++i) {
+      if (!compare && i >= 2) {
+        break;  // 沒有上一張可比：留下亮度就好，結果由呼叫端送歸零標記
+      }
+      r = cu.cuLaunchKernel(m.fn[i], (static_cast<unsigned>(step[i].w) + 15u) / 16u, (static_cast<unsigned>(step[i].h) + 15u) / 16u, 1, 16, 16, 1, 0, m.stream, step[i].args, nullptr);
+    }
+    if (r == CUDA_SUCCESS && compare) {
+      r = cu.cuMemcpyDtoHAsync(m.host, m.cells, m.cells_bytes, m.stream);
+    }
+    if (r != CUDA_SUCCESS) {
+      cu.cuStreamSynchronize(m.stream);  // 已經排進去的先做完，不留工作在這塊 NV12 上
+      impl_->pop();
+      impl_->store_error("motion_launch failed");
+      return false;
+    }
+    m.timed = m.timed && cu.cuEventRecord(m.ev[1], m.stream) == CUDA_SUCCESS;
+    cu.cuStreamQuery(m.stream);  // Windows（WDDM）會把命令攢著不送；查一次就會送出去，才會真的跟編碼重疊
+    m.p.have_prev = p.have_prev;
+    m.inflight = true;
+    impl_->pop();
+    return true;
+  }
+
+  bool NvencCuda::motion_stale() const {
+    return impl_->motion.stale;
+  }
+
+  bool NvencCuda::motion_has_reference() const {
+    return impl_->motion.live && impl_->motion.have_ref;
+  }
+
+  MotionResult NvencCuda::motion_finish(double max_wait_ms) {
+    MotionResult out;
+    Impl::Motion &m = impl_->motion;
+    if (!m.live || !m.inflight) {
+      return out;
+    }
+    m.inflight = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!impl_->push()) {
+      m.stale = true;  // 不知道做完沒有：下一次 motion_launch 先問過 GPU 才可以再用這些緩衝
+      return out;
+    }
+    CudaApi &cu = cuda_api();
+    // 下一張的編碼在等這裡：GPU 被別的工作佔住時最多等這麼久，不可以無上限地同步
+    CUresult state = cu.cuStreamQuery(m.stream);
+    while (true) {
+      out.wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (state != CUDA_ERROR_NOT_READY || out.wait_ms >= max_wait_ms) {
+        break;
+      }
+      // 約 50 us 問一次：連續呼叫會一直佔著這個 context 的鎖，轉換下一張的那條執行緒排 kernel 就要排隊。
+      // 不用 sleep_for：MinGW 最少睡 15.6 ms
+      const auto next = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+      while (std::chrono::steady_clock::now() < next) {
+        std::this_thread::yield();
+      }
+      state = cu.cuStreamQuery(m.stream);
+    }
+    if (state == CUDA_ERROR_NOT_READY) {
+      m.stale = true;
+      out.timeout = true;
+      impl_->pop();
+      impl_->store_error("motion_finish: not done in time");
+      return out;
+    }
+    const bool synced = state == CUDA_SUCCESS;
+    float ms = 0.0f;
+    if (synced && m.timed && cu.cuEventElapsedTime(&ms, m.ev[0], m.ev[1]) == CUDA_SUCCESS) {
+      out.gpu_ms = ms;
+    }
+    impl_->pop();
+    if (!synced) {
+      impl_->store_error("motion_finish: the estimate failed on the GPU");
+      return out;
+    }
+    m.cur ^= 1;  // 這一張的亮度變成下一張的「上一張」
+    m.have_ref = true;
+    out.ok = true;
+    out.grid_w = m.p.out_w;
+    out.grid_h = m.p.out_h;
+    out.cells = m.p.have_prev ? static_cast<const viple_mv_cell_t *>(m.host) : nullptr;
+    return out;
+  }
+
+  EncodedFrame NvencCuda::encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames, const std::function<void()> &after_submit) {
     EncodedFrame frame;
     if (impl_->encoder == nullptr || !impl_->registered_live) {
       frame.error = "encode_copied: encoder is not open";
@@ -2068,6 +2353,9 @@ namespace platf::linux_vr {
     NV_ENC_LOCK_BITSTREAM locked {};
     bool locked_ok = false;
     if (encoded == NV_ENC_SUCCESS) {
+      if (after_submit) {
+        after_submit();  // §VR-DUAL-MV
+      }
       locked.version = NV_ENC_LOCK_BITSTREAM_VER;
       locked.outputBitstream = impl_->bitstream.bitstreamBuffer;
       locked.doNotWait = 0;
@@ -2262,6 +2550,8 @@ namespace platf::linux_vr {
     if (impl_->ctx != nullptr && cu.ready && cu.cuCtxPushCurrent != nullptr) {
       pushed = cu.cuCtxPushCurrent(impl_->ctx) == CUDA_SUCCESS;
     }
+    // §VR-DUAL-MV：最先收。逾時放棄的那一趟可能還在讀 NV12：先等它做完，才可以放掉 NV12（還有 module、context）
+    impl_->destroy_motion();
     if (impl_->encoder != nullptr && nv.ready) {
       if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
         nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);

@@ -21,7 +21,7 @@
 // 已知限制：
 //   - 眼別是從「複製」學的：第一幀兩張卡都畫，從第二幀開始分。
 //   - 另一張卡上那一眼的貼圖內容是舊的；CPU 讀回眼睛貼圖、或拿另一眼的貼圖當輸入的繪圖會拿到舊內容。
-//   - OpenXR 的平面層（quad）不會被合成進擷取的畫面。
+//   - OpenXR 的平面層（quad）由 runtime 在 xrEndFrame 交清單、補畫進擷取的畫面（§DUAL-QUAD，viple_layer_quad.inc）；圓柱、天空盒等其他層型還不畫。
 
 int mp_mode() {
   if (g_mp.mode < 0) {
@@ -986,6 +986,7 @@ void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkIma
 // 兩眼都複製進 XR swapchain 的那一筆提交之後：兩張卡各自把自己那一眼拷進擷取環
 // eye_sc：每眼一個 swapchain 時左／右眼各自的 swapchain 影像（兩個都有才用；否則照 sc 的第 0／1 層）
 void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]) {
+  qd_release_old();  // §DUAL-QUAD：上一幀留著等平面層、一直沒有人來拿的，先交出去
   cs_split_end_frame();
   g_mp.frame.fetch_add(1);
   if (g.pv_on) g_mp.pv_win_frames++;
@@ -1266,6 +1267,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     for (uint64_t dt : g.s1_dump_ticks)
       if (dt == tick) mp_dump_ref(queue, tick, ims[ref], src_key[ref], lays[ref], src_layer[ref], src_x[ref], src_y[ref], cap_w, cap_h);
   }
+  if (qd_hold(tick, s, queue)) return;  // §DUAL-QUAD：遊戲有在交平面層，等 xrEndFrame 的清單畫上去再交
   {
     std::lock_guard ck(g.s1b_cmu);
     for (int e = 0; e < 2; e++) g.s1b_cjobs[e].push_back({tick, s, g.s1b_capfen[e][s], cap_on_b(e)});

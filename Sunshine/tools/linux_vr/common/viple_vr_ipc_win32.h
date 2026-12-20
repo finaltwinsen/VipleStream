@@ -844,4 +844,11 @@ namespace viple_vr_ipc {
     return true;
   }
 
+  /// 異色瞳 layer 匯出的其他函式（§XR-QUAD）；沒載入或舊版 layer 沒有＝nullptr。每次都多一個參照：找到之後自己留著
+  inline void *find_dual_layer_export(const char *name) {
+    HMODULE h = nullptr;
+    if (!GetModuleHandleExW(0, kLayerDllName, &h) || !h) return nullptr;
+    return win32_detail::proc_cast<void *>(GetProcAddress(h, name));
+  }
+
 }  // namespace viple_vr_ipc

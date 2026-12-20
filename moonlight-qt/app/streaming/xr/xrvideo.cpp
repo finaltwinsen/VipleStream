@@ -3,6 +3,7 @@
 #include "xrvideo.h"
 #include "xrsynthguard.h"  // §VR-SYNTH-GAP／BUSY／TEMPORAL：補幀的幾條純邏輯規則（header-only）
 
+#include "xrdevknobs.h"  // §VR-YUV-DIRECT：--vr-yuv-direct（dev）
 #include "xrphase.h"  // §VR-XRLOOP：相位換算（header-only）
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"
 #include "streaming/vr/vrframemeta.h"
@@ -49,6 +50,7 @@ extern "C" {
 #include <libplacebo/dispatch.h>
 #include <libplacebo/shaders/custom.h>
 #include <libplacebo/shaders/colorspace.h>  // §VR-UNWARP-YUV：pl_shader_decode_color／pl_shader_color_map
+#include "xryuvdirect.h"  // §VR-YUV-DIRECT
 
 namespace {
 
@@ -1899,6 +1901,163 @@ bool XrVideo::drawVideo(const pl_frame* mapped, const pl_frame* target)
     return pl_render_image(m_Renderer, m_DualRight, &t, &rp);
 }
 
+// ── §VR-YUV-DIRECT（2026-12-20，xryuvdirect.h）──
+// 沒有注視點的影像：真幀原本是 libplacebo 兩趟（每隻眼）；補幀那一批要再轉一次到 m_Full、從那裡縮圖、合成時上半再抄一次。
+// 直接讀 YUV 之後，真幀一趟；補幀那一批＝縮圖一趟（小）、上半真幀一趟、下半合成一趟，不經過 m_Full
+void XrVideo::yuvFail(const char* pass, const char* why)
+{
+    m_YuvFailed = true;
+    m_YuvUse = false;
+    m_YuvWhy = std::string(pass) + ": " + why;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-YUV] %s pass failed (%s) - libplacebo conversion for this session", pass, why);
+}
+
+void XrVideo::yuvPick(const pl_frame* mapped, const pl_frame* targetProto, bool plain)
+{
+    m_YuvUse = false;
+    if (!plain || m_YuvFailed) {
+        return;
+    }
+    const int mode = xrdev::yuvDirect.load(std::memory_order_relaxed);
+    const int n = m_DualRight != nullptr ? 2 : 1;
+    const int w = m_Sw.width / n, h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    const char* why = nullptr;
+    if (mode == xrdev::YuvDirectOff) {
+        why = "off by --vr-yuv-direct";
+    }
+    else if (m_Mode != TargetMode::SrgbMutable) {
+        why = "swapchain is not 8-bit sRGB";
+    }
+    else if (m_Sw.width != w * n) {
+        why = "odd swapchain width";
+    }
+    if (why == nullptr) {
+        why = xryuv::whyNot(m_Vulkan->gpu, mapped, w, h);
+    }
+    if (why == nullptr && n > 1) {
+        why = xryuv::whyNot(m_Vulkan->gpu, m_DualRight, w, h);
+    }
+    if (why == nullptr && m_Dp == nullptr) {
+        m_Dp = pl_dispatch_create(m_Log, m_Vulkan->gpu);  // 沒開合成時 init() 不會建
+        if (m_Dp != nullptr && m_Config.passTimers) {
+            pl_dispatch_callback(m_Dp, this, &XrVideo::passInfoCb);  // §VR-PASS
+        }
+        why = m_Dp == nullptr ? "no dispatch" : nullptr;
+    }
+    // 同一個原因只印一次。換尺寸時 swapchain 還是舊的那一張會印一次 not drawn 1:1，下一張又印 direct
+    const char* const now = why != nullptr ? why : "";
+    if (m_YuvWhy != now) {
+        m_YuvWhy = now;
+        if (why != nullptr) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-YUV] not used (%s) - libplacebo conversion", why);
+        }
+        else {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-YUV] direct: %d picture(s) of %dx%d drawn 1:1 from the YUV planes, one pass per picture "
+                        "(luma %dx%d chroma %dx%d sys=%d levels=%d, synth=%d, mode=%s)",
+                        n, w, h, mapped->planes[0].texture->params.w, mapped->planes[0].texture->params.h,
+                        mapped->planes[1].texture->params.w, mapped->planes[1].texture->params.h, static_cast<int>(mapped->repr.sys),
+                        static_cast<int>(mapped->repr.levels), m_Config.synth ? 1 : 0,
+                        mode == xrdev::YuvDirectAb ? "ab" : (mode == xrdev::YuvDirectQuad ? "quad" : "on"));
+        }
+    }
+    if (why != nullptr) {
+        return;
+    }
+    m_YuvUse = true;
+    if (mode != xrdev::YuvDirectAb) {
+        return;
+    }
+    const uint64_t t = nowUs();
+    if (m_YuvAbStartUs == 0) {
+        m_YuvAbStartUs = t;
+        yuvCheck(mapped, targetProto);
+    }
+    else if (t - m_YuvAbStartUs >= xryuv::kAbPeriodUs) {
+        const auto pct = [](std::vector<uint32_t>& v, int q) {
+            if (v.empty()) {
+                return 0u;
+            }
+            const size_t i = std::min(v.size() - 1, v.size() * static_cast<size_t>(q) / 100);
+            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+            return v[i];
+        };
+        std::vector<uint32_t>&r = m_YuvAbRealUs, &s = m_YuvAbSynthUs;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-YUV] ab: %s %.0f s real gpu n=%zu p50/p95=%u/%u us, synth gpu n=%zu p50/p95=%u/%u us",
+                    m_YuvAbOld ? "libplacebo" : "direct", static_cast<double>(t - m_YuvAbStartUs) / 1e6, r.size(), pct(r, 50), pct(r, 95),
+                    s.size(), pct(s, 50), pct(s, 95));
+        r.clear();
+        s.clear();
+        m_YuvAbStartUs = t;
+        m_YuvAbOld = !m_YuvAbOld;
+        if (!m_YuvAbOld) {
+            yuvCheck(mapped, targetProto);
+        }
+    }
+    m_YuvUse = !m_YuvAbOld && !m_YuvFailed;  // yuvCheck 也可能剛畫失敗
+}
+
+// 真幀：每張來源一趟，畫在目標的最上面（補幀時是上半）
+bool XrVideo::yuvReal(const pl_frame* mapped, const pl_frame* targetProto, pl_tex target)
+{
+    const pl_frame* const eyes[2] = {mapped, m_DualRight};
+    const int n = m_DualRight != nullptr ? 2 : 1;
+    const int w = m_Sw.width / n, h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    xryuv::Pass p;
+    p.dp = m_Dp;
+    p.target = target;
+    p.dst = targetProto->color;
+    p.quad = xrdev::yuvDirect.load(std::memory_order_relaxed) == xrdev::YuvDirectQuad;
+    for (int e = 0; e < n; e++) {
+        if (const char* why = xryuv::drawReal(p, xryuv::makeSrc(eyes[e], w, h), e, 0)) {
+            yuvFail("real", why);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 讀回會卡住幾十到一百多毫秒，只在 ab 換到直接畫的那一張做
+void XrVideo::yuvCheck(const pl_frame* mapped, const pl_frame* targetProto)
+{
+    const pl_gpu g = m_Vulkan->gpu;
+    pl_tex_params tp = {};
+    tp.w = m_Sw.width;
+    tp.h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    tp.format = pl_find_fmt(g, PL_FMT_UNORM, 4, 8, 8, static_cast<pl_fmt_caps>(PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE));
+    tp.renderable = tp.host_readable = true;
+    pl_tex t[2] = {tp.format != nullptr ? pl_tex_create(g, &tp) : nullptr, tp.format != nullptr ? pl_tex_create(g, &tp) : nullptr};
+    pl_frame old = *targetProto;
+    old.planes[0].texture = t[0];
+    old.crop = {};
+    std::vector<uint8_t> px[2];
+    bool ok = t[0] != nullptr && t[1] != nullptr && drawVideo(mapped, &old) && yuvReal(mapped, targetProto, t[1]);
+    for (int i = 0; i < 2 && ok; i++) {
+        px[i].resize(static_cast<size_t>(tp.w) * static_cast<size_t>(tp.h) * 4);
+        pl_tex_transfer_params d = {};
+        d.tex = t[i];
+        d.ptr = px[i].data();
+        ok = pl_tex_download(g, &d);
+    }
+    if (!ok) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-YUV] check: could not compare the two paths");
+    }
+    else {
+        int worst = 0;
+        size_t over1 = 0;
+        for (size_t i = 0; i < px[0].size(); i++) {
+            const int d = std::abs(static_cast<int>(px[0][i]) - static_cast<int>(px[1][i]));
+            worst = std::max(worst, d);
+            over1 += d > 1 ? 1 : 0;
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-YUV] check: %dx%d direct vs libplacebo max=%d/255 over1=%zu of %zu samples",
+                    tp.w, tp.h, worst, over1, px[0].size());
+    }
+    pl_tex_destroy(g, &t[0]);
+    pl_tex_destroy(g, &t[1]);
+}
+
 bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache, bool right)
 {
     const AVFrame* src = frame;
@@ -2837,6 +2996,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         rightMap.on = mapFrame(rightFrame, &rightMap.f, m_TexR, true, true);
         if (rightMap.on) {
             m_DualRight = &rightMap.f;
+            m_DualSeen = true;
         }
         else {
             pl_unmap_avframe(g, &mapped);
@@ -2909,6 +3069,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     if (m_Mode != TargetMode::SrgbMutable) {
         target.color.transfer = PL_COLOR_TRC_LINEAR;
     }
+    yuvPick(&mapped, &target, !tiles && !fovea && !wantInset);
 
     // §VR-LATCH-FLIGHT：在途標記的保險。該清的地方（發布之後、wedged）都明確清了；這個物件保證不管之後從哪一條路
     // 離開這個函式，標記都不會留著——留著的話 frame thread 會為一張不會來的影像每一格等到上限。
@@ -3220,7 +3381,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             }
         }
         else {
-            rendered = drawVideo(&mapped, &t1);
+            // §VR-YUV-DIRECT：直接讀 YUV 一趟畫完；失敗就同一張用原本的路整張重畫
+            rendered = m_YuvUse && yuvReal(&mapped, &target, tex);
+            if (!rendered) {
+                rendered = drawVideo(&mapped, &t1);
+            }
         }
         if (!rendered) {
             static ThrottledFailLog s_RenderFail;  // §REVIEW-1127 qt_xr #12：原本每幀一行
@@ -3427,6 +3592,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         flushSwLocked();
     }
+    const bool yuvAb = m_YuvAbStartUs != 0 && !m_YuvFailed;
+    if (yuvAb && rendered && held) {
+        m_YuvAbRealUs.push_back(sat32(tGpuEnd - tCpuEnd));
+    }
     if (!doSynth) {
         return rendered && held;
     }
@@ -3574,6 +3743,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
     }
     // §VR-XRLOOP：補幀那一批的兩個相位（格點沿用這一張第一批讀到的那一組；hold 失敗就沒有送出的時刻，不記）
+    if (yuvAb && r2 && synthOk && fin2 > 0) {
+        m_YuvAbSynthUs.push_back(sat32(tSynthEnd - tGpuEnd));
+    }
     const bool synthPhaseOk = gridPeriodUs != 0 && r2 && fin2 > 0;
     const uint32_t synthSubPhase = synthPhaseOk ? xrphase::phaseUs(tSynthSubmit, gridUs, gridPeriodUs) : 0u;
     const uint32_t synthDonePhase = synthPhaseOk ? xrphase::phaseUs(tSynthEnd, gridUs, gridPeriodUs) : 0u;
@@ -4707,6 +4879,18 @@ pl_shader_desc sampledTex(const char* name, pl_tex tex)
 
 }  // namespace
 
+bool XrVideo::serverMvOnly() const
+{
+    if (!m_Config.synthServerOnly || !m_SrvMvAgreed.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    if (!m_SrvMvNeedsHit.load(std::memory_order_relaxed)) {
+        return true;  // 明確選了 server 模式
+    }
+    return m_ExtMvLastHitMs != 0 &&
+           xrsynth::onlyHostVectors(m_DualRight != nullptr, m_SrvMvHostOff, SDL_GetTicks64() - m_ExtMvLastHitMs);
+}
+
 // §VR-GAME-MV（M-MV2）：查這一張的外部 MV。renderNewFrame 一次、合成之前再一次（server 的 MV 是影像封包送完
 // 之後才送，偶爾會晚到）。已經查到就什麼都不做。
 void XrVideo::extMvTryLookup()
@@ -4736,9 +4920,17 @@ void XrVideo::extMvTryLookup()
         return;
     }
     const auto& f = *m_CurExtMv;
+    if (f.hostOffMarker != m_SrvMvHostOff) {
+        m_SrvMvHostOff = f.hostOffMarker;
+        if (m_DualSeen) {  // 準時到的向量在 map 右眼之前就查到了，這裡不能看 m_DualRight
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] dual: host %s",
+                        f.hostOffMarker ? "paused its motion vectors - the headset estimates motion itself" : "motion vectors are back");
+        }
+    }
     if (f.hostOffMarker) {
         return;
     }
+    m_SrvMvLostRun = 0;
     if (f.reset()) {
         m_ExtMvRun = 0;
     }
@@ -5219,6 +5411,11 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
             }
             *skipLocal = true;
         }
+        else if (m_DualRight != nullptr && m_ExtMvLastHitMs != 0 && !m_SrvMvHostOff && ++m_SrvMvLostRun == 30) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-FRUC-SRV] dual: no host vectors for %llu ms - the headset estimates motion itself until they return",
+                        static_cast<unsigned long long>(SDL_GetTicks64() - m_ExtMvLastHitMs));
+        }
         return false;
     }
     if (m_CurExtMv->hostOffMarker) {
@@ -5502,7 +5699,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     };
     (void) wantFloat;
     const int mw = std::max(8, sw / 2), mh = std::max(8, sh / 2);
-    if (fmtSmall == nullptr || fmtFlow == nullptr || !ensureFull(fw, fh) ||
+    // §VR-YUV-DIRECT：不經過 m_Full。dev 的連續傾印要從 m_Full 再合成幾張別種的，那幾張走原路
+    bool direct = m_YuvUse && !(fv[0] < 0.999f) && m_Sw.width == fw && m_Sw.height / 2 == fh && m_BurstLeft <= 0 && m_BurstCapLeft <= 0;
+    if (fmtSmall == nullptr || fmtFlow == nullptr || (!direct && !ensureFull(fw, fh)) ||
         !mk(&m_Mid[0], mw, mh, fmtSmall, true) || !mk(&m_Mid[1], mw, mh, fmtSmall, true) || !mk(&m_FlowC, mw, mh, fmtFlow) ||
         !mk(&m_Small[0], sw, sh, fmtSmall, true) || !mk(&m_Small[1], sw, sh, fmtSmall, true) || !mk(&m_Flow, sw, sh, fmtFlow, true) ||
         !mk(&m_FlowU, sw, sh, fmtFlow)) {
@@ -5536,14 +5735,34 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         holdN = 0;
     }
 
-    pl_frame tFull = *targetProto;
-    tFull.planes[0].texture = m_Full;
-    // crop 是 swapchain 上的範圍，不能帶到中間這一張（見 renderUnwarp）：歸零＝畫滿整張 m_Full
-    tFull.crop.x0 = 0.0f;
-    tFull.crop.y0 = 0.0f;
-    tFull.crop.x1 = 0.0f;
-    tFull.crop.y1 = 0.0f;
-    if (!drawVideo(mapped, &tFull)) {
+    // mapped → m_Full
+    const auto drawFull = [&]() {
+        pl_frame tFull = *targetProto;
+        tFull.planes[0].texture = m_Full;
+        // crop 是 swapchain 上的範圍，不能帶到中間這一張（見 renderUnwarp）：歸零＝畫滿整張 m_Full
+        tFull.crop.x0 = 0.0f;
+        tFull.crop.y0 = 0.0f;
+        tFull.crop.x1 = 0.0f;
+        tFull.crop.y1 = 0.0f;
+        return drawVideo(mapped, &tFull);
+    };
+    const pl_frame* const eyes[2] = {mapped, m_DualRight};
+    const int eyeN = m_DualRight != nullptr ? 2 : 1;
+    xryuv::Src ysrc[2];
+    xryuv::Pass yp;
+    yp.dp = m_Dp;
+    yp.dst = targetProto->color;
+    yp.quad = xrdev::yuvDirect.load(std::memory_order_relaxed) == xrdev::YuvDirectQuad;
+    for (int e = 0; e < eyeN && direct; e++) {
+        ysrc[e] = xryuv::makeSrc(eyes[e], fw / eyeN, fh);
+    }
+    // 直接讀 YUV 的哪一趟失敗：這一場改回原路，這一張從 m_Full 重來（false＝m_Full 也畫不出來）
+    const auto backToFull = [&](const char* pass, const char* why) {
+        yuvFail(pass, why);
+        direct = false;
+        return ensureFull(fw, fh) && drawFull();
+    };
+    if (!direct && !drawFull()) {
         // §REVIEW-1104：畫進 m_Full 失敗也要關掉合成，並把真幀畫進已 acquire 的 swapchain，否則 release 的是沒畫過的影像
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] render to full failed - frame synthesis off for this session");
         m_LastExtMvValid = false;
@@ -5567,11 +5786,23 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     const float srvCentre[4] = {fv[1], fv[2], fv[3], fvCyR};
     bool fastSrvMv = (holdN == 0) && tryFastServerMv(hasMeta, meta, pts, false, &skipLocal, srvCentre, sw);
     bool smallOk = false;
+    bool fullOk = true;  // false＝退回原路時 m_Full 也畫不出來
     if (!fastSrvMv && !skipLocal) {
         // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
         pl_tex_invalidate(g, m_Small[cur]);
         pl_tex_invalidate(g, m_Mid[cur]);
-        {
+        if (direct) {
+            yp.target = m_Small[cur];
+            const char* why = nullptr;
+            for (int e = 0; e < eyeN && why == nullptr; e++) {
+                why = xryuv::drawSmall(yp, ysrc[e], e, eyeN);
+            }
+            smallOk = why == nullptr;
+            if (why != nullptr) {
+                fullOk = backToFull("downscale", why);
+            }
+        }
+        if (!direct && fullOk) {
             // vs_ref 只用來取輸出尺寸（另一張縮圖，尺寸相同）
             pl_shader shd = pl_dispatch_begin(m_Dp);
             pl_shader_desc dd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_ref", m_Small[prev])};
@@ -5727,7 +5958,40 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         pl_dispatch_abort(m_Dp, &shc);
         return false;
     };
-    const bool combined = combine(swTex, m_Config.gameMvDepth);
+    // §VR-YUV-DIRECT：上半＝真幀（續推時照 k0 外插），下半＝合成。沒有位移場時下半不會拿來顯示（*synthOk 為假），不畫
+    const auto combineDirect = [&]() -> const char* {
+        xryuv::Synth y;
+        y.fast = fastSrvMv;
+        y.flow = fastSrvMv ? m_SrvMvTex : m_FlowU;
+        y.zedge = m_Config.gameMvDepth ? 1.0f : 0.0f;
+        y.mvSelect = kSynthMvSelect;
+        const char* why = nullptr;
+        if (flowOk && !fastSrvMv) {
+            yp.target = m_FlowU;
+            why = xryuv::drawFlowFlags(yp, m_Flow);
+        }
+        yp.target = swTex;
+        for (int e = 0; e < eyeN && why == nullptr; e++) {
+            y.k = k0;
+            why = k0 > 0.0f ? xryuv::drawSynth(yp, ysrc[e], e, eyeN, 0, y) : xryuv::drawReal(yp, ysrc[e], e, 0);
+        }
+        for (int e = 0; e < eyeN && why == nullptr && flowOk; e++) {
+            y.k = k;
+            why = xryuv::drawSynth(yp, ysrc[e], e, eyeN, fh, y);
+        }
+        return why;
+    };
+    bool combined = false;
+    if (direct) {
+        const char* const why = combineDirect();
+        combined = why == nullptr;
+        if (why != nullptr) {
+            fullOk = backToFull("combine", why);
+        }
+    }
+    if (!direct && fullOk) {
+        combined = combine(swTex, m_Config.gameMvDepth);
+    }
     // dev 連續傾印的同幀 A/B：同一張真幀、同一份遊戲 MV，再合成一張「不看深度」的（M-MV2）到 m_BurstAbTex，
     // 之後把 m_Flow 照設定重寫回來。只在連續傾印進行中、這一張用的是帶深度的外部 MV 時做（續推時不跑）
     if (holdN == 0 && combined && flowOk && m_FlowExternal && m_BurstLeft > 0 && m_Config.gameMvDepth && m_CurExtMv && m_CurExtMv->hasDepth) {

@@ -244,3 +244,47 @@ extern "C" __attribute__((global)) void bgra_to_nv12_tile_v2(
 ) {
   viple_convert(surf, y_plane, uv_plane, pitch, width, dst_h, src_x, src_width, src_height, bgr, full, dst_y0, src_y);
 }
+
+// §VR-DUAL-MV（HS4）：雙顯卡的主機協力向量，每張卡在自己那一眼的 NV12 Y 上估。演算法在 vr_mv_est_core.h（與 CPU 單元測試共用）。
+// 一張影像依序跑：mv_luma_v1（1/8 亮度）→ mv_down_v1（1/16）→ mv_search_v1 → mv_refine_v1 → mv_pack_v1（nvenc_cuda.cpp 的 motion_launch）。
+#include "vr_mv_est_core.h"
+
+extern "C" __attribute__((global)) void mv_luma_v1(const viple_u8 *y_plane, int pitch, float *l3, viple_mv_params_t p) {
+  const int x = (int) viple_gx();
+  const int y = (int) viple_gy();
+  if (x < p.l3_w && y < p.l3_h) {
+    l3[y * p.l3_w + x] = viple_mv_luma8(y_plane, pitch, x, y, p.full_range);
+  }
+}
+
+extern "C" __attribute__((global)) void mv_down_v1(const float *l3, float *l4, viple_mv_params_t p) {
+  const int x = (int) viple_gx();
+  const int y = (int) viple_gy();
+  if (x < p.l4_w && y < p.l4_h) {
+    l4[y * p.l4_w + x] = viple_mv_down2(l3, p.l3_w, x, y);
+  }
+}
+
+extern "C" __attribute__((global)) void mv_search_v1(const float *cur4, const float *prev4, viple_mv_flow_t *flow4, viple_mv_params_t p) {
+  const int x = (int) viple_gx();
+  const int y = (int) viple_gy();
+  if (x < p.l4_w && y < p.l4_h) {
+    flow4[y * p.l4_w + x] = viple_mv_search4(p, cur4, prev4, x, y);
+  }
+}
+
+extern "C" __attribute__((global)) void mv_refine_v1(const float *cur3, const float *prev3, const viple_mv_flow_t *flow4, viple_mv_flow_t *flow3, viple_mv_params_t p) {
+  const int x = (int) viple_gx();
+  const int y = (int) viple_gy();
+  if (x < p.l3_w && y < p.l3_h) {
+    flow3[y * p.l3_w + x] = viple_mv_refine3(p, cur3, prev3, flow4, x, y);
+  }
+}
+
+extern "C" __attribute__((global)) void mv_pack_v1(const viple_mv_flow_t *flow3, const viple_mv_flow_t *flow4, viple_mv_cell_t *out, viple_mv_params_t p) {
+  const int x = (int) viple_gx();
+  const int y = (int) viple_gy();
+  if (x < p.out_w && y < p.out_h) {
+    out[y * p.out_w + x] = p.out_w == p.l3_w ? viple_mv_pack3(p, flow3, x, y) : viple_mv_pack4(p, flow3, flow4, x, y);
+  }
+}

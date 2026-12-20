@@ -32,6 +32,11 @@ namespace xrdev {
     // 整張畫面一起偏零點幾度沒有參照物、看不出來；看得出來的是兩層偏得不一樣。所以沒開注視點時維持原本的做法，不切換
     constexpr int kNoInsetCycleDefaultSec = 0;
 
+    // §VR-YUV-DIRECT（dev，命令列 --vr-yuv-direct，不存檔）：沒有注視點時的影像怎麼畫。On＝直接讀 YUV（預設）、Off＝原本 libplacebo
+    // 那條路（兩趟轉色＋m_Full）、Ab＝同一場每 20 秒輪流並核對畫面、Quad＝直接讀 YUV，但色度在 2x2 像素間共用（dFdx／dFdy 交換部分和；Adreno 上慢很多，只留作對照）
+    enum YuvDirect : int { YuvDirectOn = 0, YuvDirectOff, YuvDirectAb, YuvDirectQuad };
+    inline std::atomic<int> yuvDirect{YuvDirectOn};
+
     inline std::atomic<int> layersMode{-1};
     inline std::atomic<int> cycleSec{-1};
     inline std::atomic<float> poseOffsetX{0.0f};

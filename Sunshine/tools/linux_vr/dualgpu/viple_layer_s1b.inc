@@ -1041,6 +1041,7 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
 
 // 擷取背景工作都做完（收場用）
 void s1b_cap_drain(std::unique_lock<DevMu> *lk) {
+  qd_release();  // §DUAL-QUAD：留著等平面層的那一對也算在路上
   if (!g.s1b_cthr) return;
   struct CutDead {  // §DUAL-BFAIL：B 一壞，背景執行緒不等它的拷貝做完就回來，佇列空了不代表 B 用完了。呼叫端接著會放環與暫存圖：先切斷，B 的就不會真的放
     ~CutDead() {
@@ -1572,6 +1573,7 @@ void s1b_reset_dev() {
   g.s1b_qlast.clear();
   g.s1b_sem.clear();
   pv_drop(false, devA());  // §DUAL-VERIFY：第一張卡上的縮圖資源
+  qd_drop(false, devA());  // §DUAL-QUAD
   for (int k = 0; k < 3; k++) {
     g.s1b_capcb[0][k] = VK_NULL_HANDLE;
     g.s1b_capfen[0][k] = VK_NULL_HANDLE;
@@ -1645,6 +1647,7 @@ std::vector<std::string> s1b_stats_lines() {
 void destroy_b_objects(VkDevice db) {
   if (g.rptime) rptime_destroy_dev(1);
   pv_drop(true, db);  // §DUAL-VERIFY
+  qd_drop(true, db);  // §DUAL-QUAD
   Disp &d = g.B;
   auto each = [&](auto &m, auto fn, auto tag) {
     using T = decltype(tag);

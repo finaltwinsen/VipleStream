@@ -65,6 +65,9 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
   B 的右眼空白（整片單色、A 有內容）或凍住（A 的右眼整個畫面在動、B 的一塊都沒變）是明確故障，連續兩輪就停分眼、由 A 畫兩眼（§DUAL-VERIFY-HARD，不看 `kDualVerifyActs`）。
   直接用 Vulkan 的引擎還不能核對。開發用：`VIPLE_MIRROR_VERIFY_SCHED`（0＝關；開場:定期:第二輪:換場景，毫秒）、注入 `badeye`／`stale`／`bblank`／`bfreeze`（後兩個只改核對看到的縮圖）；
   實體卡驗證 `tests/linux_vr/dual_verify/dual_verify.sh`。
+- §DUAL-QUAD：遊戲有在交 OpenXR 平面層時，擷取的複製照常送出，但等 runtime 在 xrEndFrame 交來清單、兩張卡各自畫上去之後才送 server。
+  順序、混色與介面在 `../common/viple_xr_quads.h`（單元測試 `tests/unit/test_vr_xr_quads.cpp`），Vulkan 部分在 `viple_layer_quad.inc`；
+  shader 共用 `../runtime/quad.vert`、`quad.frag`，改了要重產 `viple_layer_quad_spv.h`（指令在檔頭）。
 
 ## 不對稱：弱卡那隻眼只降周邊的著色密度（開發中，預設關）
 

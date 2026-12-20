@@ -704,7 +704,16 @@ server 量到遊戲撐不住這一場的目標幀率（落後格數、沒交新�
   降＝連續 2 個視窗 late ≥ 5% 且 missed ≥ 3%，或 submit/present < 97%；升＝連續 6 個視窗 late ≤ 1%、missed ≤ 0.5%、
   submit ≥ 99.5%。試升後 40 秒內又撐不住就退回，下一次等待加倍（60→120→240→480→600 秒）。下限 50%。
 - client：`applied=<%> next=<%> base=<%> mode=auto|fixed reason=...`；場次開始顯示一次提示，VR 說明面板的標題列
-  顯示 `Render <a>% · Screen <b>%`。
+  顯示 `Render <a>% · Screen <b>%`。場次中途又改了下一場的比例會再提示一次。
+- **§VR-RSCALE-RT（走我們自己的 runtime 的場次：Linux、Windows runtime 路徑，單顯卡與一卡一眼）**：
+  - `launch path=runtime-one-gpu|runtime-two-gpus configured=<%> base=<%> use=<%>[ (raised for foveation tiles, one GPU per eye)]`：/launch 協商時定的比例。
+  - `render <W>x<H> per eye (<%>), stream <w>x<h>, whole pictures|foveation tiles <w>x<h> - fixed for this session; a change takes effect the next time the game starts`：
+    下發給遊戲的尺寸（取代舊的 `[VIPLE-VR-DUAL] render …`、`[VIPLE-VR-FOVEA] single encoder tiles: render …`）。
+  - `session …` 多 `path=steamvr|runtime-one-gpu|runtime-two-gpus`；`(not measured: this launch was restarted on one GPU)`＝一卡一眼退成單卡重開，不拿來學。
+  - `down`／`up`／`revert` 的括號多 `slower GPU <a> ms of <b> ms, slower eye L/R <n>/<n>`：較慢那張顯示卡做完一張的平均時間、一個週期多長、哪一眼較慢各幾張。
+  - `hold-not-gpu`：掉幀但顯示卡平均不到半個週期，降算圖沒有用（CPU 或遊戲自己限速），每 120 秒最多一行。
+  - `hold-no-room`：試升失敗過，照像素數推算再升一階放不進一個週期，不再試，每場一行。
+  - `paused app=<id> until the session ends: <原因>`：中途兩眼都移到一張顯示卡，之後不量。
 
 #### `[VIPLE-VR-NETBENCH]`（client）—— 設定頁「測試網路」（§VR-NETBENCH，2026-11-09）
 
@@ -1576,10 +1585,12 @@ frame loop（XR 桌面也有）
                                                                                  這四個相位的 p50 是**環狀的中位數**（見下面第二點），不是照數值的大小取的
 
 每個 pass 的 GPU 時間（PCVR）
-[VIPLE-VR-PASS] 60s convert0:n/avgUs/minUs/maxUs[ convert1:…] unwarp:… down8:… down16:… flow:… combine:…[ other:…]
+[VIPLE-VR-PASS] 60s convert0:n/avgUs/minUs/maxUs[ convert1:…] direct:… unwarp:… down8:… down16:… flow:… combine:…[ other:…]
                                                                               ← 影像 render thread 每 60 秒一行，只列這 60 秒有樣本的名稱（不分同場切換的哪一邊）。每一欄＝
                                                                                  次數／平均／最小／最大（µs）。convert<n>＝解碼出來的影像轉成 RGB（libplacebo 的 pl_render_image；
                                                                                  n 是它在那一次算繪裡的第幾個 pass，3 以上併在 convert3；補幀開著時每張影像做兩次）；
+                                                                                 direct＝沒有注視點時直接從 YUV 畫的真幀（§VR-YUV-DIRECT，取代 convert0／convert1；補幀開著時
+                                                                                 每張影像做兩次）；
                                                                                  unwarp＝注視點還原；down8／down16＝補幀用的 1/8、1/16 縮圖；flow＝位移估計（粗、細兩層記在
                                                                                  一起）；combine＝補幀的合成；other＝認不得的 pass（不該出現）。
                                                                                  數字是 libplacebo 每個 pass 本來就帶的 GPU 計時，這裡只是接出來：被頭盔合成器插隊的那一次會含
@@ -2130,6 +2141,8 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                     ← §VR-LATCH-ACQ：開始一次定時步進（err 正值＝影像太早到；burst＝這段時間的週期修正與長度；base＝結束後改回的值）
 [VIPLE-VR-LATCH] step result: moved=…us of …us err=…us -> <track|trim|backoff>         ← 那一步量完的結果：開始追蹤／再補一步／這一輪失敗（退避 5 s 起加倍、上限 60 s）
 [VIPLE-VR-LATCH] step result: moved=n/a of …us err=n/a -> void                          ← 那一步量不到結果（量完之前 host 掉拍、影像停住或 LATCH 停了）：不算成敗
+[VIPLE-VR-LATCH] opening acquire closed after N s (phase settled)                       ← v2：開場的一次對準收工，之後只靠 PI
+[VIPLE-VR-LATCH] opening acquire closed after N s (arrival jitter: the steps kept reversing) ← 開場滿 30 秒後對準的方向又反過來 3 次：那是到達抖動，不是還沒收斂
 [VIPLE-VR-LATCH] ab -> mode=… targetPct=N                                               ← vr_latch_ab 的同場 A/B 每次切換（切換後第一個 10 s 視窗不要算）
 [VIPLE-VR-LATCH] vr_latch_ab could not be parsed (…) - ignored                          ← 格式錯：當成沒設
 [VIPLE-VR-KICK] dev: PostPresent free-run for N ms                                      ← server（dev，`vr_dev_kick_every_s`，2026-10-10）：把 driver 的節拍模式暫時改成
@@ -2191,7 +2204,7 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                        [VIPLE-VR-CAP] 10s 的 echoAge 差不多。只在偵測器會動作的 generation（host 週期 ≥ 11 ms）才收，所以
                                                                                        120 Hz 不會有這一行
 [VIPLE-VR-DRV] timing 10s: recs=… posehistMiss=N periodPpm min/max=a/b presentPhase p50/p95/p99/max=… ms bursts=N[ kicks=N]
-                                                                                    ← periodPpm＝driver 這個視窗實際採用的週期相對標稱值（v2 在 ±200 內；有步進的視窗約 ±4000）；
+                                                                                    ← periodPpm＝driver 這個視窗實際採用的週期相對標稱值（v2 在 ±350 內；有步進的視窗約 ±4000）；
                                                                                        presentPhase＝每一幀的 Present 落在虛擬 vsync 格內的位置（遊戲算完的時刻的抖動就在這裡）；
                                                                                        bursts＝走完的定時步進數（kick 結束時也算一次）；kicks＝這個視窗裡開始了幾次 kick（dev 的定時與
                                                                                        自動的都算）。kicks 這一欄只在 `vr_direct_kick = enabled` 或 `vr_dev_kick_every_s` 不是 0 時才有
@@ -2858,6 +2871,20 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - `unwarp reads the decoded YUV planes directly (no RGB intermediate)`：這個 session 走直接讀 YUV。
 - `direct YUV unwarp not used (<原因>) - converting to RGB first as before`：不適用（平面排法、色彩系統、取樣能力）或失敗，整場改回舊的兩趟。
 - 走這條路時 `[VIPLE-VR-PASS]` 只剩 `unwarp:`，不會有 `convert0`／`convert1`。
+
+### `[VIPLE-VR-YUV]` 沒有注視點時直接從 YUV 畫（§VR-YUV-DIRECT，2026-12-20）
+- `direct: <1|2> picture(s) of WxH drawn 1:1 from the YUV planes, one pass per picture (luma … chroma … sys=… levels=…, synth=<0|1>, mode=<on|ab|quad>)`：
+  真幀一趟畫完（一卡一眼是兩張、每隻眼一趟）；補幀那一批＝縮圖、上半真幀、下半合成各一趟，都不經過 RGB 中介貼圖。
+- `not used (<原因>) - libplacebo conversion`：這種輸入不處理，照原本的兩趟轉色（10-bit、HDR、不是 4:2:0、色度不是靠左、色域有標示而且不是 BT.709、帶亮度範圍、要縮放、
+  swapchain 不是 8-bit sRGB、`--vr-yuv-direct off`…）。原因有變才再印；換解析度時 swapchain 還是舊的那一張會印一次 `not drawn 1:1`，
+  下一張又印 `direct`。有注視點（分塊或曲線）時不印，那是 `[VIPLE-VR-FOVEA]`。
+- `<real|downscale|combine> pass failed (<原因>) - libplacebo conversion for this session`：畫失敗，同一張立刻用原本的路重畫，這一場不再試。
+- 開發用對照 `--vr-yuv-direct on|off|ab|quad`（不存檔）。`ab`＝同一場每 20 秒輪流：
+  - `ab: <direct|libplacebo> 20 s real gpu n=… p50/p95=…/… us, synth gpu n=… p50/p95=…/… us`：剛結束那一段的真幀與補幀批次（同 `slots 5s` 的量法）。
+  - `check: WxH direct vs libplacebo max=<n>/255 over1=<n> of <n> samples`：每次換到直接畫時，同一張影像兩條路各畫一次、讀回比對；
+    `max` 要 ≤3。讀回會停一百毫秒左右，那一下不算進比較。
+  `quad`＝直接畫、但色度在 2x2 像素間共用，只用來對照：離線測試較快，頭盔上反而比原路慢（補幀 7.9～11 ms 對 6.6 ms）。預設是每像素 9 次，硬邊最多差 3/255。
+- 開發機的比對測試：`moonlight-qt/tests/xr_yuv_direct/build.sh`（要有 Vulkan 的顯示卡；`--bench` 印兩條路的 GPU 時間）。
 
 ### `[VIPLE-VR-FOVEA]` 每眼兩塊影像（§VR-FOVEA-TILES，2.0.121）
 - server `tiles: tier <1-3> -> <tw>x<th> per tile (packed <W>x<H>), render <rw>x<rh>: periphery density <N>%, gaze tile covers <N>% of the view`：
@@ -3771,6 +3798,37 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
   `左眼專用的影像`＝同上，而且那張只屬於左眼（輸出如果也只給左眼用其實無害，確定後可以放寬）；
   `兩眼分在兩張卡上`＝並排的眼睛 RT、同尺寸的深度或眼睛陣列，每張卡只有自己那一眼是對的。
 
+**§XR-QUAD（OpenXR runtime：平面層；runtime 的 log，單卡與一卡一眼都有，2026-12-20）**
+```
+[VIPLE-XR-QUAD] first|changed|60s|end: frames=<n> with-quads=<n> quads=<n> max/frame=<n> drawn-by=runtime|layer | last: over=<n> under=<n> hidden=<n> unsupported=<n> no-projection=<n> unusable=<n> eyes(both/left/right)=<n>/<n>/<n> space(view/local/stage/other)=<n>/<n>/<n>/<n> blend(opaque/premult/alpha)=<n>/<n>/<n> largest=<寬>x<高> m <W>x<H> px | other layers: projection=<n> cylinder=<n> cube=<n> equirect=<n> other=<n>
+[VIPLE-XR-QUAD] dual-GPU layer: <結果> (tick=<n> quads=<n>)
+[VIPLE-XR-QUAD] cannot sample a quad layer image (view or descriptor failed); that layer is not drawn                ← 單卡，一場一次
+```
+- 從來沒有平面層（也沒有其他層型）的場次一行都不會有。組合變了才印 `changed`（至少隔 5 秒、一場最多 20 行），另外 60 秒一行；`frames`～`max/frame` 是上一行之後的量，
+  `last:` 是最近一個有平面層的幀。
+- `over`＝在投影層之後，疊在上面；`under`＝在投影層之前而且投影層有 alpha，從透明的地方露出來；`hidden`＝在不透明的投影層之前，整個被蓋住，本來就看不到；
+  `unsupported`＝投影層是未預乘的 alpha，墊在下面的算不出來、不畫；`no-projection`＝那一幀沒有投影層，整幀不擷取；`unusable`＝沒有 swapchain、還沒交過影像、深度、或掛在沒有追蹤的手把上。
+- `other layers` 裡的都還不畫：`projection` 是第二個以後的投影層。不是 0 時頭盔上會少東西，用這一行決定要不要做。
+- `dual-GPU layer` 只有一卡一眼才有，結果變了才印：`drawn`、`partly drawn`、`not drawn`（原因看 layer 的 `[VIPLE-DUAL-QUAD]`）、`missed`（剛出現平面層的第一幀正常會有一次）、
+  `off`、`inactive`、`backing off`、`interface version mismatch`、`this layer version cannot draw quad layers, they stay invisible`（layer 比 runtime 舊）。
+
+**§DUAL-QUAD（一卡一眼的 layer：把平面層畫進兩張卡各自的擷取影像；layer.log，2026-12-20）**
+```
+[VIPLE-DUAL-QUAD] quad layers drawn into both eyes: tick=<n> quads=<n> right eye on the second|first GPU                  ← 這個裝置第一次
+[VIPLE-DUAL-QUAD] quad layer <來源編號> (<W>x<H> fmt=<n>) is copied from the first GPU: <原因>                             ← 每個來源一次
+[VIPLE-DUAL-QUAD] quad layers not drawn|some quad layers left out in both eyes: <原因> (tick=<n> quads=<n>)                ← 原因變了才印，同一個原因最多 10 秒一次，最多 60 行
+[VIPLE-DUAL-QUAD] 60s: drawn=<n> partly=<n> not-drawn=<n> missed=<n> copies=<n> cpu=<f>ms/frame last-problem=<原因|none>
+[VIPLE-DUAL-QUAD] <n> frames in a row without a capture to draw into: quad layers pause for 10 s          ← 一個裝置最多 20 行
+[VIPLE-DUAL-QUAD] quad layers not drawn: turned off by VIPLE_MIRROR_QUADS
+```
+- 沒有平面層的遊戲一行都不會有，擷取的時間點也跟以前完全一樣。
+- 正常：`drawn` 接近幀數，`not-drawn`、`missed` 只有剛開始那幾個。任何一張卡畫不了，那一個平面層兩眼都不畫。
+- `is copied from the first GPU` 的原因：`second GPU has old content`／`not allocated on the second GPU`（第二張卡沒有這張的內容）、`array image`、`drawn per eye`、`imported from another device`。
+  兩眼改用同一份複本，比遊戲晚幾幀；`copies`＝這 60 秒搬了幾次（靜止的介面只搬一次），`cpu` 包含搬移（每幀最多 4 MB）。
+- `copy for the second GPU not ready yet`＝複本還沒到，剛出現的前幾幀正常；一直有代表第一張卡的讀回一直沒做完。
+- `the eyes were copied on another queue`＝Vulkan 遊戲把眼睛的複製送在綁定以外的 queue，不能安全地補畫。
+- `VIPLE_MIRROR_QUADS=0`（server 下發的遊戲設定）只關這一項，分眼照常。
+
 **§DUAL-SHARED（一卡一眼的 layer：從同一個行程另一個 VkDevice 匯入的影像，例如遊戲裡的影片；layer.log，2026-12-17）**
 ```
 [VIPLE-DUAL-SHARED] imported memory dev#<n> size=<位元組> sType=<1000074000＝fd|1000073000＝win32>: the second GPU gets plain memory of its own   ← 前 8 次
@@ -3892,7 +3950,7 @@ client：
 ### §VR-SINGLE-TILES（Linux 單卡注視點分塊）
 
 - 加在「`[VIPLE-VR-FOVEA]` 每眼兩塊影像（§VR-FOVEA-TILES）」那一節：- server `[VIPLE-VR-FOVEA] single encoder tiles: <tw>x<th> per tile, encodes <W>x<H> (full views on top, gaze tiles below; render <rw>x<rh> per eye, gaze=<0|1>)`（§VR-SINGLE-TILES，Linux 單卡）：擷取端建立時印，出現＝這一場由單一編碼器分塊。換顯示卡重建時會再印一次。
-- server `[VIPLE-VR-FOVEA] single encoder tiles: render <w>x<h> per eye for foveation tiles (stream <w>x<h>, tile <w>x<h>)`：交給遊戲的建議算圖尺寸（一卡一眼是 `[VIPLE-VR-DUAL] render …`）。
+- 交給遊戲的建議算圖尺寸看 `[VIPLE-VR-RSCALE] render <w>x<h> per eye …`（§VR-RSCALE-RT；2.1.55 以前是 `[VIPLE-VR-FOVEA] single encoder tiles: render …`／`[VIPLE-VR-DUAL] render …`）。
 - server `[VIPLE-VR-FOVEA] single encoder tiles: capture <W>x<H>, left eye x=<n> w=<n>, right eye x=<n> w=<n>[ (one eye only: both eyes show it)]`：匯入擷取環時印，兩眼各在原圖的哪一段。
 - server `[VIPLE-VR-FOVEA] single encoder tiles: the game renders <w>x<h> per eye, not the negotiated <rw>x<rh>; gaze tile scaled from a <w>x<h> crop`（warning，每場一次）：遊戲沒照建議的尺寸算圖，注視點那塊不是原生 1:1。
 - server `[VIPLE-VR-FOVEA] single encoder tiles unavailable on device <n>: <原因>`（error）：設不了分塊（例如舊的 PTX），編碼器當作開不起來。
@@ -4074,9 +4132,16 @@ client：
 - client `[VIPLE-RESUME] host has no running app (status N, via relay) but the cached state said app M was running - retrying as /launch`（Warning）（§RESUME-STALE，LD-020）：同上，經 relay 送的 `/resume`；改送的 `/launch` 不先送 `/cancel`，下一行是 `[VIPLE-NAT] Pre-launch /cancel skipped (host just reported no running app)`。
 - Android `[VIPLE-RESUME] host has no running app (status N[, via relay]) but its serverinfo just reported app M running - retrying as /launch`（Warning）（§RESUME-STALE，LD-020）：Android 是當場問 serverinfo 才選動詞，問完到送出 `/resume` 之間 host 的 app 結束了（例如上一場的 `/cancel` 這時才到），自動改送 `/launch` 一次。
 - Android `[VIPLE-APPTAP] …`（§APP-TAP，2026-12-20；`AppView.java`、`ServerHelper.java`、`Game.java`）：查「串流剛結束時 app 清單點擊沒有反應」。`app list resumed running=N`＝清單回到前景；之後 3 秒內印 `window focus=0|1 +Nms` 與每次觸控的 `down|up|cancel +Nms focus= handled= running=`；`running app A -> B`＝輪詢問到的執行中 app 變了（清單會重畫，Android 的清單在重畫完成前會丟掉還沒送出的點擊）；`item click appId= running= sinceResume= action=menu|start`＝清單認成點擊，`menu` 只開選單、不開場次。`touch went to the closing stream window, not to the app list`＝觸控落在正在關閉的串流視窗。判讀：清單視窗沒有 `down`＝觸控沒送到；有 `down`／`up` 沒有 `item click`＝清單丟掉；`action=menu`＝主機還回報有 app 在跑；`action=start` 之後依序應有 `[VIPLE-VR-LAUNCH] … decision=`、`opening the stream activity appId=`、`stream activity created`，停在哪一行就是斷在哪裡；`not starting: host is offline …`／`stream activity closed: no app id …`＝提早返回的原因。
+- Android `[VIPLE-RELEASE-GATE] …`（§RELEASE-GATE，2026-12-20；`NvConnection.java`、`SessionReleaseGate.java`）：同一個行程裡，上一場對同一台主機的 `/cancel` 送完才開始新場次（連線執行緒在等，畫面是「連線中」對話框）。`waited N ms for the previous session's /cancel`＝等過、正常放行；`did not finish within N ms - starting anyway`（Warning）＝等滿 30 秒放行，還沒送出的那次 `/cancel` 作廢，之後會印 `not sending the previous session's /cancel: a newer session has already started`（Warning）；`left after waiting N ms …; not starting`＝開始之前使用者離開（還沒等就離開時 N 是 0）。沒有東西要等時不印。app 清單在自己剛結束的那一場還沒收完時點 app 會直接開始（不跳選單），`[VIPLE-APPTAP] item click …` 印 `action=start (our last session is still ending)`。
+- Qt client `[VIPLE-RELEASE-GATE] waiting for the previous session to finish cleaning up …`、`waited N ms for the previous session`（§RELEASE-GATE，2026-12-20；`session.cpp` 的 `Session::start()`）：上一場的清理（含送 `/cancel`）還沒做完就開新場次。順序本來就由 semaphore 保證，這次只是不再卡住主執行緒；沒等就不印。`left before the stream started; not starting`＝開始之前（含等的途中）使用者離開串流頁，這一場不開。
 - client `… request failed with error: <QNetworkReply 列舉> [VIPLE-HTTP] httpStatus: N encrypted: true|false detail: <Qt 說明>`（§HTTP-ERRSTR，LD-020，2.1.35 起）：HTTP 請求失敗行補上狀態碼與是否已建立加密連線；`detail` 只有本來就會印網址的請求（/launch、/resume 等）才有。
 - Android `[VIPLE-OVERLAY] modifier resync: dropping stale modifierFlags=0x… (key=… down=… meta=0x…)`、`metaState lacks the modifier being pressed …`（§MOD-RESYNC，2.1.35 起）：自己記的修飾鍵狀態與系統回報的不一致（放開事件被系統攔走）時清掉殘留；裝置回報的 metaState 不可信時停用這個校正。
 - host `[VIPLE-ABR] linux: IDR f=N keeps the session's first parameter sets (K NAL differed only in HRD bitrate)`（§SF-PARAMSETS-HRD，2.1.34 起）：Linux 的 FFmpeg `*_nvenc` 改碼率後，IDR 的 VPS／SPS 只差 HRD 的碼率與緩衝大小，送出前換回場次第一份，讓 client 看到的參數集整場相同。每次改碼率後的第一張 IDR 印一次；profile／tier／level 變了就不換也不印。
+- host `[VIPLE-VR-FRUC-SRV] dual-GPU session: server-assisted vectors on (each GPU estimates its own eye)｜off (…原因)`（§VR-DUAL-MV）：雙顯卡場次協商時印一次；client 沒宣告 `vrCaps 0x400`、沒有多連線、不是 CUDA 那條路時是 off。
+- host `[VIPLE-VR-FRUC-SRV] dual: eye N motion estimator ready on device D`／`… unavailable on device D (原因); no vectors are sent, the headset estimates motion itself`（§VR-DUAL-MV）：每眼的估計器開好沒有；編碼器換卡重開時再印一次。
+- host `[VIPLE-VR-FRUC-SRV] server 10s: dual=1 frames= grid= auto_off= low_conf= rot_skip= eye_fail= timeout= late= avg/max ms: gpu L= R= wait= cpu= mv_kbps= level= … [half_idle=]`（§VR-DUAL-MV）：雙顯卡版的 10 秒行。`gpu L／R`＝兩張卡各自的估計時間（含被別的工作插隊）；`wait`＝影像送出後還要等 GPU 多久；`cpu`＝合併＋壓縮；`late`＝比影像晚 3 ms 以上才好的張數；`eye_fail`＝任一眼沒算出來、兩眼都不送的張數，其中 `timeout`＝GPU 沒在 4 ms 內做完而放棄的（影像不等它，另有一行 `dual: estimate gave up after N ms …`）；`half_idle`＝全速、沒估的張數。
+- host `[VIPLE-VR-FRUC-SRV] dual: auto_off triggered (over budget｜estimates keep failing, cost avg= interval= …, cooldown=Ns)`、`dual: retrying after cooldown (stopped N time(s))`、`dual: estimate failed f=N (left= right=)`（§VR-DUAL-MV）：自動停用、再試、單張失敗（第 1 次與連續第 30 次才印）。
+- client `[VIPLE-VR-FRUC-SRV] dual: host paused its motion vectors - the headset estimates motion itself`、`dual: host motion vectors are back`、`dual: no host vectors for N ms - …`（§VR-DUAL-MV）：雙顯卡場次主機停用、恢復、或連續 30 張沒有向量時，補幀改由頭盔自己估。
 - host `[VIPLE-VR-FRUC-SRV] grid configured: WxH (1/8|1/16 fallback), readback=cached|uncached`（2.1.34 起多 `readback=`）：Linux VR 協力補幀的向量讀回緩衝是不是放在可快取的系統記憶體；`uncached` 時 CPU 逐格讀會慢。
 - host `[VIPLE-RES] dd refresh snap: … setting display to <Hz>Hz`（§FRUC-HZ-MULT，2.1.29 起）：要求的更新率不在模式表時先挑整數倍（72 → 144、36 → 144 以外的最小倍數），沒有整數倍才取 ≥ 要求值的最小者。以前 72 會挑到 90，擷取節拍不均、補幀跳格。
 - Android `[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S)`／`perf overlay visible=0|1 reason=start|pip-enter|pip-leave|toggle …`／`S pressed without full Ctrl+Alt+Shift`／`focus=… clearing modifierFlags=…`（§STATS-TOGGLE，2.1.29 起）：Android 原本沒有這組快捷鍵，2.1.29 起跟桌面版一樣按下就切換效能浮層。
@@ -4245,3 +4310,26 @@ Android（`Game.java`、`MediaCodecDecoderRenderer.java`，文字在 `utils/Code
 - Android 的原因有三種：`this device has no usable decoder for it`、`the host does not offer it (host codec modes 0x…)`、`it is not available for this kind of session`。
   平面與 Quest VR 都經過總檢查那一行。
 - 典型情況：指定 AV1 連到不能編 AV1 的主機（例如 GTX 16 系列），會看到「the host does not offer it」加 HEVC 的後兩行。
+
+### `[VIPLE-VR-RT-PACE]`／`[VIPLE-VR-HZ]` —— 雙顯卡與 runtime 路徑的更新率與相位（§VR-RT-PACE，2026-12-20）
+
+走我們自己 OpenXR runtime 的場次（雙顯卡 VR 加速、單顯卡的 Windows runtime 路徑、Linux 全部）：server 把 LATCH 控制器的頻率修正與
+更新率寫進追蹤共享區的尾端，runtime 的 `xrWaitFrame` 照著走，並把「套用了什麼」寫回戳記共享區。規則在
+`Sunshine/tools/linux_vr/runtime/viple_xr_pace.h`。
+
+```
+[VIPLE-VR-RT-PACE] following the server: refresh rate and phase (configured 144.0 Hz)     ← runtime：開始照 server 的指令走（每場、每次重新接上各一行）
+[VIPLE-VR-RT-PACE] no usable server commands: running at the configured rate (configured 144.0 Hz)   ← runtime：場次結束、或 server 是舊的
+[VIPLE-VR-RT-PACE] refresh rate now 120.000 Hz (asked by the server, change 1 this session)          ← runtime：換了更新率
+[VIPLE-VR-HZ] applied 144.0 -> 120.0 Hz (negotiated 144.0 Hz) by the game's OpenXR runtime: vsync period 8.333 ms, latch controller restarted, leadUs=… …   ← server：runtime 確認了
+[VIPLE-VR-HZ] the game has not started a frame for 1000 ms (loading?); its OpenXR runtime switches at the next one   ← server：遊戲卡在讀取、還沒回報；當作已套用（後面照樣接 applied）
+[VIPLE-VR-HZ] the game's OpenXR runtime did not confirm …                                  ← server：沒有接上認得指令的 runtime（例如遊戲剛好正在重開）→ 1.5 秒後拒絕，頭盔把面板換回去、這一場不再試
+[VIPLE-VR-HZ] the game was started again in this session; asking its OpenXR runtime for 120.0 Hz again     ← server：同一場裡遊戲重新開啟，補送一次
+[VIPLE-VR-HZ] the game is now connected to the host's OpenXR runtime: the host can change the refresh rate mid-session (dual=1)   ← client：開場查詢時遊戲還沒接上，現在可以了
+[VIPLE-VR-HZ] the game is not connected to the host's OpenXR runtime yet (or it loaded an older runtime); …   ← client：還不能換（接上之後會自己開始）
+```
+
+- runtime 每 5 秒的 `frames=…` 那一行，行尾加 `pace=<server|own> ppm=<修正> period=<ms>`：`own`＝沒有可用的指令，節拍和以前一樣。
+- server 的 `[VIPLE-VR-LATCH]` 各行意思不變；這些場次以前寫 `applied` 其實沒有人收，§VR-RT-PACE 起 runtime 真的照做。
+- `[VIPLE-VR-MODE] modes for this session …` 行尾加 `dual=0|1`。雙顯卡的場次 `[VIPLE-VR-SYNTH] slots 5s` 在模式表接手之後照印（負擔保護要用）。
+- `[VIPLE-VR-CAP] overload … why=refresh-rate`：runtime 的更新率換了，晚到的門檻重新起算。

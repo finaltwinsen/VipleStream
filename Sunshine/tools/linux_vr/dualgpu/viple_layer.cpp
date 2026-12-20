@@ -62,6 +62,8 @@
 #include "viple_layer_ring_policy.h"
 #include "viple_layer_bfail.h"
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
+#include "viple_layer_quad_spv.h"  // §DUAL-QUAD
+#include "../common/viple_xr_quads.h"
 #include "../runtime/viple_xr_proto.h"
 #include "../common/viple_vr_ipc.h"
 
@@ -943,6 +945,7 @@ namespace {
     // §DUAL-VERIFY（viple_layer_verify.inc）：pv_on＝現在開始錄的 command buffer 第一張卡也畫右眼；pv_dirty＝上一次擷取之後送出過切換前錄的。拿著 mu 才讀寫
     struct PvDev *pv = nullptr;
     bool pv_on = false, pv_dirty = false;
+    struct QdDev *qd = nullptr;  // §DUAL-QUAD 平面層（viple_layer_quad.inc）；遊戲交過平面層才建。拿著 mu 才讀寫
     std::unordered_map<uint64_t, VsLazy> vs_lazy;  // 應用程式的影像 → B 上延後配置的資料
     HMapT<View> views;
     HMapT<DslX *> dslx;        // 應用程式的 descriptor set layout
@@ -1675,6 +1678,13 @@ namespace {
   void shr_note_push(Cb *c);
   void shr_note_rp(Cb *c, const VkRenderingInfo *info);
   void shr_desc_seg(SetRec &r, const uint64_t *A, uint32_t sg, bool fresh);
+  // §DUAL-QUAD 平面層（viple_layer_quad.inc）
+  void qd_release();
+  void qd_release_old();
+  bool qd_hold(uint64_t tick, uint32_t slot, VkQueue queue);
+  void qd_image_gone(uint64_t key);
+  void qd_drop(bool on_b, VkDevice dev);
+  void qd_free();
   void shr_desc_now(uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *cp);
   void shr_bind(Cb *c, const BindRec &r);
   uint32_t shr_sync(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, bool wait_first);
@@ -3473,6 +3483,7 @@ namespace {
       }
       cs_split_destroy();
       pv_free();
+      qd_free();
       spec_destroy_all();
       void *key = disp_key(dev);
       std::lock_guard rk(g_reg_mu);
@@ -3704,6 +3715,7 @@ namespace {
   VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice dev, VkImage h, const VkAllocationCallbacks *ac) {
     std::lock_guard lk(g.mu);
     hit("vkDestroyImage");
+    qd_image_gone(K(h));  // §DUAL-QUAD
     auto it = g.images.find(K(h));
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
@@ -6555,6 +6567,7 @@ namespace {
 #include "viple_layer_shared.inc"  // §DUAL-SHARED：從別的裝置匯入的影像
 #include "viple_layer_wd.inc"  // §DUAL-WD：卡住看門狗
 #include "viple_layer_verify.inc"  // §DUAL-VERIFY：執行中核對第二張卡畫的右眼
+#include "viple_layer_quad.inc"  // §DUAL-QUAD：把 OpenXR 平面層畫進兩張卡的擷取影像
 
   struct Hook {
     const char *name;
@@ -6781,6 +6794,25 @@ extern "C" {
   // §DUAL-ABANDON：宣告過 DualReady、但沒有任何裝置建第二張卡時，在這裡改回 DualDeclined（見 viple_layer_cfg.inc）
   VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_layer_state(void) {
     return dual_state_for_runtime();
+  }
+
+  // §DUAL-QUAD：OpenXR runtime 在 xrEndFrame 把這一幀的平面層交過來（介面與回傳值在 ../common/viple_xr_quads.h）。
+  // 會在應用程式的 queue 上提交：D3D11 由 runtime 拿著 DXVK 的送出鎖呼叫；Vulkan 遊戲這時不可以用綁定的那條 queue
+  VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_xr_quads(const viple_xr_quads::Frame *f) {
+    using viple_xr_quads::Status;
+    if (!viple_xr_quads::frame_ok(f)) return (uint32_t) Status::BadArg;
+    DevScope sc(dev_by_key(disp_key(as_h<VkDevice>(f->device))));
+    if (t_dev == &g_none) return (uint32_t) Status::Inactive;
+    std::lock_guard lk(g.mu);
+    // 別的執行緒正在送出（s1b_submit2 途中會放掉鎖）：等它送完，提交順序才不會交錯
+    // 上限用時鐘算：Windows 的 usleep(20) 一次就是 1～15 ms，數次數的話遊戲會在 xrEndFrame 停好幾秒
+    for (const uint64_t t0 = now_ns(); f->count && g.in_submit.load();) {
+      if (g.mu.depth != 1 || now_ns() - t0 > 50000000ull) return (uint32_t) Status::Missed;  // 留著的那一對由下一次擷取交出去
+      g.mu.unlock();
+      usleep(20);
+      g.mu.lock();
+    }
+    return (uint32_t) qd_end_frame(*f);
   }
 
   VIPLE_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {

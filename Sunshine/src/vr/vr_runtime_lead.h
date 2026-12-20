@@ -197,6 +197,28 @@ namespace vr::runtime_lead {
       return u;
     }
 
+    /// §VR-RT-PACE（2026-12-20）：場次中途換更新率。這個更新率（與目前的分頻）學過就用學到的值，沒有就照顯示週期的差平移
+    /// （提前量裡跟著顯示週期走的那一段約是一個週期，見 k_default_extra_us），之後在新的週期名下繼續學。
+    /// 回傳新的 lead；沒有場次在跑、或週期相同時是 nullopt
+    std::optional<uint32_t> retune(uint32_t display_period_us) {
+      std::lock_guard lk(m_);
+      if (start_us_ == 0 || display_period_us == 0 || same_period(display_us_, display_period_us)) {
+        return std::nullopt;
+      }
+      const int64_t delta = static_cast<int64_t>(display_period_us) - static_cast<int64_t>(display_us_);
+      // 場次內的偏移上限跟著平移，換回來就是原本的範圍
+      start_us_ = static_cast<uint32_t>(std::clamp<int64_t>(static_cast<int64_t>(start_us_) + delta, 1, k_max_us));
+      display_us_ = display_period_us;
+      cur_us_ = find_learned(display_us_, div_).value_or(clamp_us(static_cast<int64_t>(cur_us_) + delta));
+      ema_ = 0.0;
+      have_window_ = false;
+      pool_reset();
+      settle_ = k_div_settle_windows;
+      sum_min_ = std::min(sum_min_, cur_us_);
+      sum_max_ = std::max(sum_max_, cur_us_);
+      return cur_us_;
+    }
+
     uint32_t current_us() const {
       std::lock_guard lk(m_);
       return cur_us_;
@@ -447,6 +469,15 @@ namespace vr::runtime_lead {
 
   inline void set_lead_us(uint32_t us) {
     g_lead_us.store(std::min(us, k_max_us), std::memory_order_relaxed);
+  }
+
+  /// §VR-RT-PACE：runtime 的更新率換好了：提前量與外插長度的週期一起換。回傳新的提前量（沒變時是目前的值）
+  inline uint32_t session_retune(int64_t period_ns) {
+    g_period_ns.store(period_ns, std::memory_order_relaxed);
+    if (const auto us = tracker().retune(static_cast<uint32_t>(std::max<int64_t>(period_ns, 0) / 1000))) {
+      set_lead_us(*us);
+    }
+    return g_lead_us.load(std::memory_order_relaxed);
   }
 
   inline uint32_t lead_us() {

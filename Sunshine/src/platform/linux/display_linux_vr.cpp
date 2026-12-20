@@ -40,7 +40,14 @@
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
+#if defined(_WIN32) || defined(SUNSHINE_BUILD_VULKAN)
+  // §VR-DUAL-MV：向量的打包（vr_mv_codec）在 Linux 只跟著 Vulkan 建置編進來；協商那邊（nvhttp.cpp）用同一個條件
+  #define VIPLE_VR_DUAL_MV 1
+  #include "src/vr/vr_mv_codec.h"
+  #include "src/vr/vr_mv_dual.h"
+#endif
 #include "src/vr/vr_hud.h"  // §VR-HUD：遊戲實際交出來的每眼大小（狀態面板的渲染解析度）
+#include "src/vr/vr_render_scale.h"  // §VR-RSCALE-RT：算圖比例的取樣
 #include "src/vr/vr_runtime_health.h"  // §VR-RUNTIME-HEALTH：擷取健康
 #include "tools/linux_vr/common/viple_vr_retry_policy.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -413,7 +420,7 @@ namespace platf::linux_vr {
       void sync_mv_cfg() {
         vr_mv_vk::cfg_t cfg;
         cfg.mode = vr_mv_mode;
-        cfg.fps = vr_mv_fps;
+        cfg.fps = vr_mv_live_fps > 0 ? vr_mv_live_fps : vr_mv_fps;  // §VR-RT-PACE：場次中途換過更新率時照現在的值算預算（同 Windows）
         // §VR-SINGLE-TILES：估計器讀的是擷取環（遊戲交的並排影像，沒有分塊），不是編碼影像，所以不告訴它分塊、整張都拿來估。
         // 輸出的網格蓋滿兩眼的整個視野、單位是整張並排影像的 UV，跟 Windows 從上排（全視野）估出來的同一個意思，client 不用分。
         // Windows 的估計器讀的是 driver 排好的分塊影像，那邊才需要 vr_mv_tile_*
@@ -621,6 +628,13 @@ namespace platf::linux_vr {
       void set_vr_mv_enc_div(int enc_div) override {
         if (device_) {
           device_->vr_mv_enc_div = std::max(0, enc_div);  // §VR-MV-HALF：0＝這一張不估、不送
+        }
+      }
+
+      // §VR-RT-PACE：S2C_HZ 的 MV_LIVE 旗標說的就是這件事；runtime 的更新率能中途換之前這裡沒有接
+      void set_vr_mv_live_fps(int fps) override {
+        if (device_) {
+          device_->vr_mv_live_fps = fps;
         }
       }
 
@@ -1068,6 +1082,7 @@ namespace platf::linux_vr {
           e.device_index = -1;
           return false;
         }
+        enable_motion(index);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] eye " << index << " encoder ready device=" << e.device_index
                         << " " << base.width << "x" << base.height
                         << " kbps=" << e.kbps
@@ -1078,6 +1093,25 @@ namespace platf::linux_vr {
                                            std::to_string(tile_render_w) + "x" + std::to_string(tile_render_h) + ")" :
                                          std::string());
         return true;
+      }
+
+      /// §VR-DUAL-MV：協商了協力向量的場次，這張卡也估這一隻眼。編碼器每次重開都要再做一次；開場時協商的值是在
+      /// 編碼器開好之後才填進來的（video.cpp 的 make_encode_device），所以 session 建構時再呼叫一次。失敗只是沒有向量
+      void enable_motion(int index) {
+#if defined(VIPLE_VR_DUAL_MV)
+        Eye &e = eye[index];
+        if (vr_mv_mode <= 0 || !e.enc.is_open() || e.enc.motion_enabled()) {
+          return;
+        }
+        if (e.enc.enable_motion(index == 0 ? vr_mv_cx_l : vr_mv_cx_r, index == 0 ? vr_mv_cy_l : vr_mv_cy_r, vr_mv_tan_w, vr_mv_tan_h, VRMV_MAX_GRID_W, VRMV_MAX_GRID_H)) {
+          BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] dual: eye " << index << " motion estimator ready on device " << e.device_index;
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] dual: eye " << index << " motion estimator unavailable on device " << e.device_index << " ("
+                             << e.enc.last_error() << "); no vectors are sent, the headset estimates motion itself";
+        }
+#else
+        (void) index;
+#endif
       }
 
       // 把這隻眼換到新的來源：需要時把編碼器搬到來源所在的卡，再匯入擷取環。spec 的 fd 一律吃掉。
@@ -1279,6 +1313,11 @@ namespace platf::linux_vr {
       explicit linux_vr_dual_session_t(std::unique_ptr<linux_vr_dual_device_t> device):
           device_(std::move(device)) {
         if (device_) {
+          device_->enable_motion(0);
+          device_->enable_motion(1);
+#if defined(VIPLE_VR_DUAL_MV)
+          motion_.emplace(*device_);
+#endif
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] encode pipeline " << (device_->pipelined() ? "on" : "off")
                           << " (convert the next picture while both GPUs encode this one"
                           << (device_->test.pipeline ? "" : "; disabled by dual-test.conf pipeline=0") << ")";
@@ -1331,6 +1370,19 @@ namespace platf::linux_vr {
         }
         rfi_first_ = first_lost;
         return true;
+      }
+
+      // §VR-DUAL-MV：encode_run 在 convert 之前呼叫；值在 encode_one 抄進這一張的工作，編碼執行緒不讀這幾個成員
+      void set_vr_mv_enc_div(int enc_div) override {
+        mv_enc_div_ = enc_div;
+      }
+
+      void set_vr_mv_live_fps(int fps) override {
+        mv_live_fps_ = fps;
+      }
+
+      void set_vr_mv_video_kbps(int kbps) override {
+        mv_video_kbps_ = kbps;
       }
 
       // 兩隻眼各拿一半。有一邊沒改成，就把另一邊改回去，回報失敗（呼叫端不會記成已套用）。
@@ -1429,6 +1481,10 @@ namespace platf::linux_vr {
         // 迴圈會多送一張，編好的那張留在全域的 video_packets 佇列裡
         job->async = dev.pipelined() && first_done_;
         first_done_ = true;
+        job->fresh = dev.fresh && !dev.pattern;
+        job->mv_div = mv_enc_div_;
+        job->mv_fps = mv_live_fps_ > 0 ? mv_live_fps_ : dev.vr_mv_fps;
+        job->mv_video_kbps = mv_video_kbps_;
         // 剛轉好的那一張（後面那塊）兩眼一起換到前面；這次沒有新的一張（重編上一張、等待畫面）就沿用前面那塊
         if (dev.fresh) {
           dev.eye[0].enc.swap_nv12();
@@ -1472,7 +1528,305 @@ namespace platf::linux_vr {
         std::optional<video::vr_frame_meta_t> vr_meta;
         std::chrono::steady_clock::time_point enc_start;
         bool async = false;
+        // §VR-DUAL-MV
+        bool fresh = false;  ///< 這一張是新轉好的畫面（不是重編上一張、不是等待畫面）
+        int mv_div = 1;  ///< 編碼分頻；0＝這一張不估、不送（§VR-MV-HALF）
+        int mv_fps = 0;  ///< 主機出幀率（沒除分頻）
+        int mv_video_kbps = 0;
       };
+
+#if defined(VIPLE_VR_DUAL_MV)
+      /// §VR-DUAL-MV：雙顯卡的主機協力向量。全部只在跑 run_job 的那條執行緒上用（管線開著是 enc_lane），一次一張。
+      /// 順序：begin()（決定這一張要不要估、跟上一張能不能比）→ 兩眼交給 NVENC 之後各自 launch() → attach()（封包送出之前
+      /// 掛上「還沒好」的工作）→ 封包送出 → finish()（等兩張卡、合併、壓縮、標成好了）。影像不等向量。
+      class DualMotion {
+      public:
+        explicit DualMotion(linux_vr_dual_device_t &dev):
+            dev_(dev) {
+        }
+
+        struct Picture {
+          bool run = false;
+          ::vr::mv_dual::pair_t pair;
+          bool launched[2] = {false, false};
+          std::shared_ptr<video::vr_game_mv_job_t> job;
+        };
+
+        Picture begin(const DualJob &j) {
+          Picture pic;
+          if (dev_.vr_mv_mode <= 0 || !j.vr_meta) {
+            return pic;
+          }
+          const double now = now_s();
+          log_stats(now);
+          const bool ready = dev_.eye[0].enc.motion_enabled() && dev_.eye[1].enc.motion_enabled();
+          if (!ready || j.mv_div <= 0 || j.pattern) {
+            ref_.drop();
+            budget_mon_.idle();
+            if (ready && j.mv_div <= 0) {
+              ++half_idle_;
+            }
+            // 送過向量之後估計器沒了（換卡重開失敗）：告訴頭盔改用自己估的
+            if (!ready && sent_any_ && !j.pattern) {
+              notice_ = true;
+              sent_any_ = false;
+            }
+            return pic;
+          }
+          if (!j.fresh) {
+            return pic;  // 重編上一張：畫面沒變，參考照留（跟單顯卡一樣，重複幀不估、不送）
+          }
+          bool retried = false;
+          if (budget_mon_.blocked(now, &retried)) {
+            ref_.drop();
+            return pic;
+          }
+          if (retried) {
+            fails_ = 0;
+            BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] dual: retrying after cooldown (stopped " << budget_mon_.mon.retries << " time(s))";
+          }
+          pic.run = true;
+          notice_ = false;  // 又開始送向量了：還沒送出去的停用標記作廢，不要在之後某張沒有向量的影像上才送
+          // 有一隻眼的編碼器剛換卡重開：那張卡上沒有上一張的亮度，換完的第一張又可能就是新畫面（中間沒有等待畫面）
+          ref_.require(dev_.eye[0].enc.motion_has_reference(), dev_.eye[1].enc.motion_has_reference());
+          pic.pair = ref_.pair(j.vr_meta->valid, j.vr_meta->rot);
+          rot_skip_ += pic.pair.too_fast ? 1 : 0;
+          return pic;
+        }
+
+        /// 各眼自己的執行緒，影像剛交給 NVENC
+        void launch(Picture &pic, int index) {
+          if (pic.run) {
+            pic.launched[index] = dev_.eye[index].enc.motion_launch(pic.pair.ok, pic.pair.wvec);
+          }
+        }
+
+        /// 這一張不送出去了（編碼失敗）：等 GPU 做完（一樣有期限）就好
+        void abandon(Picture &pic) {
+          for (int i = 0; i < 2; ++i) {
+            if (pic.launched[i]) {
+              dev_.eye[i].enc.motion_finish(::vr::mv_dual::k_wait_max_ms);
+            }
+          }
+          ref_.drop();
+        }
+
+        /// 封包送出之前。重複幀、已經有遊戲自己的向量（沒有 force_image）時不掛——但參考照樣更新
+        void attach(Picture &pic, video::vr_frame_meta_t &meta) {
+          if ((meta.flags & VIPLE_VR_FF_REPEATED) != 0 || (meta.game_mv != nullptr && dev_.vr_mv_mode != 2)) {
+            return;
+          }
+          auto job = std::make_shared<video::vr_game_mv_job_t>();
+          if (notice_ && !pic.run) {
+            // 停用：一個標頭，頭盔收到就改用自己估的（單顯卡照舊只留時間扭曲，見 client 的 serverMvOnly）
+            notice_ = false;
+            const auto marker = ::vr::mv_codec::make_host_off_marker();
+            job->compressed.assign(marker.begin(), marker.end());
+            job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+          } else if (pic.launched[0] && pic.launched[1]) {
+            pic.job = job;
+          } else {
+            return;
+          }
+          meta.game_mv = std::move(job);
+          meta.game_mv_meta.k_step = 1;
+          meta.game_mv_meta.gain_q10 = 1024;
+          meta.game_mv_meta.repeat_marker = false;
+        }
+
+        /// 封包已經送出
+        void finish(Picture &pic, const DualJob &j) {
+          if (!pic.run) {
+            return;
+          }
+          const auto t_sent = std::chrono::steady_clock::now();
+          const double now = now_s();
+          MotionResult r[2];
+          double wait_ms = 0.0;
+          bool slow = false;  // GPU 沒在期限內做完，或上一次放棄的那一趟還在跑
+          for (int i = 0; i < 2; ++i) {
+            if (pic.launched[i]) {
+              r[i] = dev_.eye[i].enc.motion_finish(std::max(0.0, ::vr::mv_dual::k_wait_max_ms - wait_ms));
+              wait_ms += r[i].wait_ms;
+            }
+            slow = slow || r[i].timeout || dev_.eye[i].enc.motion_stale();
+          }
+          if (dev_.vr_mv_test_delay_ms > 0) {
+            // 測試用（vr_fruc_srv_test_delay_*）：假裝 GPU 慢，驗自動停用
+            if (test_start_s_ < 0.0) {
+              test_start_s_ = now;
+            }
+            if (dev_.vr_mv_test_delay_secs <= 0 || now - test_start_s_ < dev_.vr_mv_test_delay_secs) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(dev_.vr_mv_test_delay_ms));
+              wait_ms += dev_.vr_mv_test_delay_ms;
+            }
+          }
+          const auto t_pack = std::chrono::steady_clock::now();
+          const bool ok = r[0].ok && r[1].ok && r[0].grid_w == r[1].grid_w && r[0].grid_h == r[1].grid_h;
+          double reduce_ms = 0.0;
+          bool encoded = false;
+          if (ok) {
+            fails_ = 0;
+            // 兩眼的亮度都換成這一張了：下一張跟它比
+            ref_.set(j.vr_meta->valid, j.vr_meta->rot);
+            if (pic.job) {
+              encoded = pack(pic, j, r, reduce_ms);
+            }
+          } else {
+            // 任一隻眼沒算出來：這一張兩眼都不送，下一張沒有參考、從歸零標記重新開始
+            ref_.drop();
+            ++eye_fail_;
+            if (slow) {
+              // 卡太忙不是壞掉：當作來不及，交給下面的預算規則（一直這樣才停用）
+              if (++timeouts_ == 1) {
+                BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] dual: estimate gave up after " << wait_ms << "ms f=" << j.frame_nr
+                                << " (GPU busy); the video does not wait for it (count in the 10s line)";
+              }
+            } else if (++fails_ == 1 || fails_ == k_max_fails) {
+              BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] dual: estimate failed f=" << j.frame_nr << " (left=" << (r[0].ok ? "ok" : dev_.eye[0].enc.last_error())
+                                 << " right=" << (r[1].ok ? "ok" : dev_.eye[1].enc.last_error()) << "); neither eye is sent for this picture";
+            }
+          }
+          if (pic.job) {
+            pic.job->state.store(encoded ? video::vr_game_mv_job_t::ready : video::vr_game_mv_job_t::failed, std::memory_order_release);
+          }
+          const auto t_end = std::chrono::steady_clock::now();
+          const double pack_ms = std::max(0.0, std::chrono::duration<double, std::milli>(t_end - t_pack).count() - reduce_ms);
+          const double lag_ms = std::chrono::duration<double, std::milli>(t_end - t_sent).count();
+          const bool late = slow || lag_ms > ::vr::mv_dual::k_late_ms;
+          sent_any_ = sent_any_ || encoded;
+          ++frames_;
+          late_ += late ? 1 : 0;
+          for (int i = 0; i < 2; ++i) {
+            add(gpu_[i], r[i].gpu_ms);
+          }
+          add(wait_, wait_ms);
+          add(cpu_, pack_ms);
+          const double interval_ms = 1000.0 / std::max(15.0, static_cast<double>(j.mv_fps > 0 ? j.mv_fps : 90) / std::max(1, j.mv_div));
+          const double cost = ::vr::mv_dual::picture_cost_ms(r[0].gpu_ms, r[1].gpu_ms, wait_ms, pack_ms);
+          const bool stop = budget_mon_.on_picture(now, cost, late, interval_ms);
+          if (stop || fails_ >= k_max_fails) {
+            if (!stop) {
+              // GPU 那邊一直失敗：照嚴重超標的間隔再試，不要每一張都試一次
+              budget_mon_.mon.last_severe = true;
+              budget_mon_.cooldown_s = budget_mon_.mon.on_disable();
+              budget_mon_.off = true;
+              budget_mon_.off_until_s = now + budget_mon_.cooldown_s;
+              budget_mon_.idle();
+            }
+            fails_ = 0;
+            notice_ = true;
+            sent_any_ = false;
+            ref_.drop();
+            BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] dual: auto_off triggered (" << (stop ? "over budget" : "estimates keep failing") << ", cost avg="
+                               << budget_mon_.last_avg_ms << "ms, interval=" << interval_ms << "ms, last gpu L=" << r[0].gpu_ms << " R=" << r[1].gpu_ms << " wait=" << wait_ms
+                               << " lag=" << lag_ms << "ms, cooldown=" << budget_mon_.cooldown_s << "s); the headset estimates motion itself meanwhile";
+          }
+        }
+
+      private:
+        static constexpr int k_max_fails = 30;
+
+        struct Sum {
+          double sum = 0, max = 0;
+          uint64_t n = 0;
+        };
+
+        static void add(Sum &s, double v) {
+          if (v >= 0) {
+            s.sum += v;
+            s.max = std::max(s.max, v);
+            ++s.n;
+          }
+        }
+
+        static double now_s() {
+          return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        bool pack(Picture &pic, const DualJob &j, const MotionResult r[2], double &reduce_ms) {
+          const int eye_w = r[0].grid_w;
+          const int h = r[0].grid_h;
+          const size_t cells = static_cast<size_t>(eye_w) * 2u * h;
+          vx_.assign(cells, 0);
+          vy_.assign(cells, 0);
+          uint8_t flags = ::vr::mv_codec::k_flag_server_assist | ::vr::mv_codec::k_flag_head_rot_subtracted;
+          bool usable = pic.pair.ok && r[0].cells != nullptr && r[1].cells != nullptr;
+          if (usable) {
+            ::vr::mv_dual::stats_t stats;
+            for (int i = 0; i < 2; ++i) {
+              ::vr::mv_dual::merge_eye(r[i].cells, i, eye_w, h, vx_.data(), vy_.data(), stats);
+            }
+            if (::vr::mv_dual::low_confidence(static_cast<uint32_t>(cells), stats)) {
+              ++low_conf_;
+              usable = false;
+              std::fill(vx_.begin(), vx_.end(), static_cast<int16_t>(0));
+              std::fill(vy_.begin(), vy_.end(), static_cast<int16_t>(0));
+            }
+          }
+          if (!usable) {
+            flags |= ::vr::mv_codec::k_flag_reset;
+          }
+          const auto t0 = std::chrono::steady_clock::now();
+          const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(t0.time_since_epoch()).count();
+          rate_.set_rate(j.mv_video_kbps, (j.mv_fps > 0 ? j.mv_fps : 90) / std::max(1, j.mv_div), now_us);
+          uint16_t gw = 0, gh = 0;
+          const bool ok = ::vr::mv_codec::encode_budgeted(rate_, now_us, static_cast<uint16_t>(eye_w * 2), static_cast<uint16_t>(h), flags, vx_.data(), vy_.data(), pic.job->compressed, gw, gh, &scratch_);
+          if (rate_.level() > 0) {
+            reduce_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // §VR-MV-BUDGET：省流量多花的 CPU 不算
+          }
+          grid_w_ = eye_w * 2;
+          grid_h_ = h;
+          bytes_ += pic.job->compressed.size();
+          return ok && !pic.job->compressed.empty();
+        }
+
+        void log_stats(double now) {
+          if (last_log_s_ < 0.0) {
+            last_log_s_ = now;
+            return;
+          }
+          const double secs = now - last_log_s_;
+          if (secs < 10.0) {
+            return;
+          }
+          const auto show = [](const Sum &s) {
+            char text[48];
+            if (s.n == 0) {
+              return std::string("-");
+            }
+            std::snprintf(text, sizeof(text), "%.2f/%.2f", s.sum / static_cast<double>(s.n), s.max);
+            return std::string(text);
+          };
+          BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] server 10s: dual=1 frames=" << frames_ << " grid=" << grid_w_ << "x" << grid_h_
+                          << " auto_off=" << (budget_mon_.off ? 1 : 0) << " low_conf=" << low_conf_ << " rot_skip=" << rot_skip_ << " eye_fail=" << eye_fail_ << " timeout=" << timeouts_
+                          << " late=" << late_ << " avg/max ms: gpu L=" << show(gpu_[0]) << " R=" << show(gpu_[1]) << " wait=" << show(wait_) << " cpu=" << show(cpu_)
+                          << " mv_kbps=" << static_cast<double>(bytes_) * 8.0 / 1000.0 / secs << " level=" << rate_.level() << " budget_kbps=" << rate_.budget()
+                          << " video_kbps=" << rate_.video_kbps() << " level_switches=" << (rate_.switches() - switches_seen_)
+                          << (half_idle_ > 0 ? " half_idle=" + std::to_string(half_idle_) : std::string());
+          switches_seen_ = rate_.switches();
+          last_log_s_ = now;
+          frames_ = low_conf_ = rot_skip_ = eye_fail_ = timeouts_ = late_ = half_idle_ = bytes_ = 0;
+          gpu_[0] = gpu_[1] = wait_ = cpu_ = {};
+        }
+
+        linux_vr_dual_device_t &dev_;
+        ::vr::mv_dual::ref_t ref_;
+        ::vr::mv_dual::budget_monitor_t budget_mon_;
+        ::vr::mv_budget::controller_t rate_;
+        std::vector<int16_t> vx_, vy_;
+        std::vector<uint8_t> scratch_;
+        bool notice_ = false;  ///< 下一個封包要帶停用標記
+        bool sent_any_ = false;
+        int fails_ = 0;  ///< 連續失敗幾張
+        double test_start_s_ = -1.0;
+        double last_log_s_ = -1.0;
+        uint64_t frames_ = 0, low_conf_ = 0, rot_skip_ = 0, eye_fail_ = 0, timeouts_ = 0, late_ = 0, half_idle_ = 0, bytes_ = 0;
+        uint64_t switches_seen_ = 0;
+        int grid_w_ = 0, grid_h_ = 0;
+        Sum gpu_[2], wait_, cpu_;
+      };
+#endif
 
       /// §VR-DUAL-PIPE：編一張、接起來、送出。管線開著時在 enc_lane 上跑（一次只有一張），否則在 encode_run 上。
       /// 不碰 force_idr_／intra_frames_／rfi_first_（那些只在 encode_run 上改）；失敗設 job_failed_。
@@ -1483,6 +1837,9 @@ namespace platf::linux_vr {
         const uint32_t want_intra = j.want_intra;
         const bool pattern = j.pattern;
         const auto enc_start = j.enc_start;
+#if defined(VIPLE_VR_DUAL_MV)
+        DualMotion::Picture mv = motion_->begin(j);
+#endif
         auto one = [&](int index) {
           linux_vr_dual_device_t::Eye &e = dev.eye[index];
           const auto t0 = std::chrono::steady_clock::now();
@@ -1490,7 +1847,13 @@ namespace platf::linux_vr {
             e.out = EncodedFrame {};
             e.out.error = "fill_nv12 failed: " + e.enc.last_error();
           } else {
+#if defined(VIPLE_VR_DUAL_MV)
+            e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra, [&, index] {
+              motion_->launch(mv, index);
+            });
+#else
             e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
+#endif
           }
           j.times.encode_ms[index] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         };
@@ -1506,6 +1869,9 @@ namespace platf::linux_vr {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] encode failed f=" << frame_nr
                            << " left=" << (left.ok ? "ok" : left.error)
                            << " right=" << (right.ok ? "ok" : right.error);
+#if defined(VIPLE_VR_DUAL_MV)
+          motion_->abandon(mv);
+#endif
           job_failed_.store(true);
           return;
         }
@@ -1528,6 +1894,9 @@ namespace platf::linux_vr {
         if (joined.data.empty()) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes disagree f=" << frame_nr
                            << " picture=" << pic[0] << "/" << pic[1] << " bytes=" << bytes[0] << "/" << bytes[1];
+#if defined(VIPLE_VR_DUAL_MV)
+          motion_->abandon(mv);
+#endif
           job_failed_.store(true);
           return;
         }
@@ -1592,7 +1961,15 @@ namespace platf::linux_vr {
         if (dev.tile_w > 0) {
           stamp_gaze_tiles(packet->vr_meta, j.pic_org, pattern);  // §VR-DUAL-TILES
         }
+#if defined(VIPLE_VR_DUAL_MV)
+        if (j.vr_meta) {
+          motion_->attach(mv, packet->vr_meta);
+        }
+#endif
         j.packets->raise(std::move(packet));
+#if defined(VIPLE_VR_DUAL_MV)
+        motion_->finish(mv, j);  // 影像已經送出，這裡才等 GPU、合併、壓縮
+#endif
       }
 
       bool both_intra() const {
@@ -1657,6 +2034,12 @@ namespace platf::linux_vr {
       uint32_t intra_frames_ = 0;
       std::optional<uint64_t> rfi_first_;  ///< §VR-RFI：下一張編碼前要從這一張開始作廢參考
       std::atomic<bool> job_failed_ {false};  ///< §VR-DUAL-PIPE：編碼執行緒上那一張編壞了，下一次 encode_one 回 -1
+      int mv_enc_div_ = 1;  ///< §VR-DUAL-MV：encode_run 寫、encode_one 抄進 DualJob（同一條執行緒）
+      int mv_live_fps_ = 0;
+      int mv_video_kbps_ = 0;
+#if defined(VIPLE_VR_DUAL_MV)
+      std::optional<DualMotion> motion_;  ///< §VR-DUAL-MV：有 device_ 就有；只在 run_job 裡用
+#endif
       bool first_done_ = false;  ///< §VR-DUAL-PIPE：已經送出過一張（之後才交給編碼執行緒）
       uint64_t frames_ = 0;  // 以下只在 run_job 裡用（一次只有一張，不需要鎖）
       Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_, wait_;
@@ -2351,6 +2734,7 @@ namespace platf::linux_vr {
         if (pushed && size_ok) {
           note_capture_pushed();
           health_image(::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1, frame.tick);
+          rscale_image(frame.tick, frame.display_time_ns, frame.t_submit_ns, ::vr::runtime_health::eye_wait_ns(frame.t_submit_ns, frame.t_ready_ns), -1);
         }
         return pushed;
       }
@@ -2367,11 +2751,25 @@ namespace platf::linux_vr {
 
       // capture() 進來時呼叫一次。只有真的在擷取才發布：編碼器探測也會建 display，但不進 capture()
       void health_start() {
+        health_configure();
+        health_log_at_ = std::chrono::steady_clock::now();
+      }
+
+      /// §VR-RT-PACE：現在的更新率（整數 Hz）：runtime 最近一次回報已套用的值，沒有換過就是開場的值。
+      /// 0＝剛送出新的要求、runtime 還沒照做：沿用上一個值，不要在切換的那一格來回跳
+      int live_fps() {
+        if (const uint32_t mhz = platf::linux_vr::pace_live_mhz(); mhz != 0) {
+          live_fps_ = static_cast<int>((mhz + 500u) / 1000u);
+        }
+        return live_fps_ > 0 ? live_fps_ : fps_;
+      }
+
+      void health_configure() {
         const bool on = config::vr.capture_late;
         const auto mode = config::vr.capture_overload == config::vr_t::overload_e::cadence ? ::vr::capture::overload_mode_e::cadence : ::vr::capture::overload_mode_e::late;
-        health_.configure(on, fps_, mode, health_now_ns());
-        health_log_at_ = std::chrono::steady_clock::now();
-        BOOST_LOG(info) << "[VIPLE-VR-CAP] runtime health: late=" << (on ? "on" : "off") << " fps=" << fps_
+        health_fps_ = live_fps();
+        health_.configure(on, health_fps_, mode, health_now_ns());
+        BOOST_LOG(info) << "[VIPLE-VR-CAP] runtime health: late=" << (on ? "on" : "off") << " fps=" << health_fps_
                         << " marginMs=" << health_.margin_ns() / ::vr::capture::k_ns_per_ms << " over the recent average"
                         << " overloadMode=" << ::vr::capture::overload_mode_name(mode);
       }
@@ -2392,7 +2790,23 @@ namespace platf::linux_vr {
         }
       }
 
+      /// §VR-RSCALE-RT：一張（一對）影像。雙顯卡以較慢那張為準；雙顯卡的 layer 不填 displayTime，改用送出擷取複製的時刻
+      void rscale_image(uint64_t tick, int64_t display_time_ns, int64_t submit_ns, int64_t left_wait_ns, int64_t right_wait_ns) {
+        const auto worst = ::vr::runtime_health::worst_eye(left_wait_ns, right_wait_ns);
+        rscale_.on_image(tick, display_time_ns > 0 ? display_time_ns : submit_ns, worst.wait_ns, worst.eye, ::vr::capture::k_ns_per_s / std::max(live_fps(), 1));
+      }
+
+      /// 每圈都跑：每 100 ms 把累計交給自動調整（沒有影像也要收窗）
+      void rscale_tick() {
+        const int64_t now = health_now_ns();
+        if (now - rscale_fed_ns_ >= 100 * ::vr::capture::k_ns_per_ms) {
+          rscale_fed_ns_ = now;
+          ::vr::rscale::feed_runtime(now, rscale_);
+        }
+      }
+
       void health_reset(const char *why) {
+        rscale_.restart();
         health_apply(health_.reset(health_now_ns()), why);
       }
 
@@ -2414,6 +2828,12 @@ namespace platf::linux_vr {
 
       // 每圈都跑：沒有影像時推進視窗；每 10 秒印一行現況（這段期間有影像或有退回的才印）
       void health_tick() {
+        if (const int fps = live_fps(); fps != health_fps_) {
+          // 晚到的門檻與視窗都是照週期算的：換了更新率就重來
+          health_configure();
+          health_reset("refresh-rate");
+        }
+        rscale_tick();
         health_apply(health_.on_idle(health_now_ns()), nullptr);
         const auto now = std::chrono::steady_clock::now();
         if (now - health_log_at_ < 10s) {
@@ -2863,6 +3283,8 @@ namespace platf::linux_vr {
         if (pushed) {
           note_capture_pushed();
           health_image(::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns), second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1, first.tick);
+          rscale_image(first.tick, first.display_time_ns, second != nullptr ? std::min(first.t_submit_ns, second->t_submit_ns) : first.t_submit_ns, ::vr::runtime_health::eye_wait_ns(first.t_submit_ns, first.t_ready_ns),
+                       second != nullptr ? ::vr::runtime_health::eye_wait_ns(second->t_submit_ns, second->t_ready_ns) : -1);
         }
         return pushed;
       }
@@ -2939,7 +3361,7 @@ namespace platf::linux_vr {
           return true;
         }
         const auto now = std::chrono::steady_clock::now();
-        const auto interval = std::chrono::microseconds(1000000 / fps_);
+        const auto interval = std::chrono::microseconds(1000000 / std::max(live_fps(), 1));
         if (last_pattern_.time_since_epoch().count() != 0 && now - last_pattern_ < interval) {
           return true;
         }
@@ -3013,7 +3435,11 @@ namespace platf::linux_vr {
       std::chrono::steady_clock::time_point gaze_log_at_ {};
       ::vr::runtime_health::monitor_t health_;  ///< §VR-RUNTIME-HEALTH（只在擷取執行緒用）
       std::chrono::steady_clock::time_point health_log_at_ {};
+      ::vr::rscale::sampler_t rscale_;  ///< §VR-RSCALE-RT：只給擷取執行緒用
+      int64_t rscale_fed_ns_ = 0;
       int fps_ = 60;
+      int live_fps_ = 0;  ///< live_fps() 最近一次的值；0＝這一場沒有換過（擷取執行緒）
+      int health_fps_ = 0;  ///< health_ 目前照哪個更新率算（擷取執行緒）
       bool av1_ = false;  ///< §VR-WIN-AV1：單一編碼器出 AV1（只有 Windows 會是 true）
       uint64_t pattern_tick_ = 0;
       std::chrono::steady_clock::time_point last_pattern_ {};

@@ -213,6 +213,10 @@ namespace vr {
     bool win_runtime = false;
     /// 只有開發開關 vr_dual_eye 讓 dual_eye 成立（client 沒有選「啟用」）：沒有已知設定的遊戲不放 layer（select_layer_profile 的 known_only）
     bool dual_dev_only = false;
+    /// §VR-RSCALE-RT：走我們自己的 runtime 的場次，這一場的算圖比例（%）與基準（自動調整的上限），/launch 協商時定（只在 host
+    /// 內部用，不上線）。分塊的尺寸照它算、編排器照它下發遊戲的建議尺寸。0＝不適用（SteamVR 路徑、/resume）
+    int render_pct = 0;
+    int render_base_pct = 0;
     /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=on 且也提了兩路解碼，但這一場沒走成一卡一眼時的原因代碼
     /// （VIPLE_VR_DUAL_UNAVAIL_*）；nullopt＝不送 NOTICE 7（client 不是 on、已走成一卡一眼、或 client 沒提兩路解碼）
     std::optional<uint8_t> dual_gpu_unavailable_reason;
@@ -589,13 +593,15 @@ namespace vr {
       return hz > 0 ? hz : neg_.params.hz;
     }
     /// control 執行緒：排一則 S2C_HZ（回覆走 reliable，每秒的狀態走 unsequenced）
-    void queue_hz_status(uint8_t result, uint16_t seq, bool capable, int avg_qp_x100, int codec, int target_kbps, uint32_t first_frame, bool reliable) {
+    void queue_hz_status(uint8_t result, uint16_t seq, bool capable, int avg_qp_x100, int codec, int target_kbps, uint32_t first_frame, bool reliable,
+                         bool own_runtime = false) {
       VIPLE_VR_TLV_HZ_STATUS s {};
       s.hzX10 = (uint16_t) refresh_.live_hz_x10();
       s.seq = seq;
       s.result = result;
       // §VR-MODES：這一版的協力向量預算跟著目前的更新率（video.cpp 的 set_vr_mv_live_fps），讓 client 知道
-      s.flags = (uint8_t) ((capable ? VIPLE_VR_HZ_F_CAPABLE : 0) | VIPLE_VR_HZ_F_MV_LIVE);
+      // §VR-RT-PACE：own_runtime＝這一場走我們自己的 OpenXR runtime。雙顯卡的場次 client 要看到它才相信 CAPABLE
+      s.flags = (uint8_t) ((capable ? VIPLE_VR_HZ_F_CAPABLE : 0) | VIPLE_VR_HZ_F_MV_LIVE | (own_runtime ? VIPLE_VR_HZ_F_RUNTIME : 0));
       s.codec = codec >= 0 && codec <= 2 ? (uint8_t) codec : 0xFF;
       s.div = (uint8_t) rate_div_.load(std::memory_order_relaxed);
       s.qpX10 = refresh::status_qp_x10(avg_qp_x100);

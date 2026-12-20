@@ -870,6 +870,7 @@ static constexpr int kVrMsgQueueMax = 256;
 #include <QtEndian>
 #include <QCoreApplication>
 #include <QThreadPool>
+#include <QTimer>
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QImage>
@@ -1693,7 +1694,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                         return QString();
                     }
                 };
-                if (m_XrContext != nullptr && !m_VrRscaleToasted) {
+                if (m_XrContext != nullptr && (!m_VrRscaleToasted || r.nextPct != m_VrRscaleToastedNext)) {
                     QString text;
                     if (r.appliedPct != r.nextPct) {
                         text = tr("Render scale: %1% now, %2% next time (%3)").arg(r.appliedPct).arg(r.nextPct).arg(reasonText(r.reason));
@@ -1703,6 +1704,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     // §REVIEW-1215 R057：沒有可顯示的文字就別鎖住，否則之後真正調整比例時不會再提示。
                     if (!text.isEmpty()) {
                         m_VrRscaleToasted = true;
+                        m_VrRscaleToastedNext = r.nextPct;
                         m_XrContext->showToast(text, 5000);
                     }
                 }
@@ -6482,6 +6484,10 @@ bool Session::setupXrPcvr()
     if (VrDualEye::offerDualTiles(m_VrLaunch.caps)) {
         m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_DUAL_TILES;
     }
+    // §VR-DUAL-MV：一卡一眼的場次也會用主機的協力向量補幀（要不要向量照舊看 vrSrvFruc／vrMvHalf）
+    if (VrDualEye::offerDualMv(m_XrPcvr)) {
+        m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_DUAL_MV;
+    }
     // §VR-PLAYAREA：真實遊玩區與坐姿零點交給 server 的 chaperone（拿不到就不帶，server 用預設值）
     float areaW = 0.0f, areaD = 0.0f;
     if (m_XrContext->playAreaBounds(&areaW, &areaD)) {
@@ -7111,7 +7117,8 @@ bool Session::startConnectionAsync()
                         // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式只有 host 同意送協力向量時才「只用 server 向量」。
                         // host 沒同意（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就照舊允許本地補幀，
                         // 不然半速串流會變成完全沒有補幀。明確選 server 模式（--vr-synth-mode server）時不放寬。
-                        // §VR-SYNTH-DUAL：一卡一眼的場次 host 不送向量——auto 模式就是頭盔自己估；server 模式整場不補，原因會印出來
+                        // §VR-SYNTH-DUAL／§VR-DUAL-MV：一卡一眼的場次，沒有 §VR-DUAL-MV 的 host 不送向量——auto 模式就是頭盔自己估；
+                        // server 模式整場不補，原因會印出來
                         if (m_Preferences->vrSynthMode == 0) {
                             m_XrContext->setPcvrServerMvAgreed(m_VrSession.srvFruc);
                             if (m_VrLaunch.srvFruc) {
@@ -8353,13 +8360,45 @@ void Session::setShouldExit(bool quitHostApp)
     m_ShouldExit = true;
 }
 
+bool Session::cancelStart()
+{
+    if (m_Started) {
+        return false;
+    }
+    m_StartCancelled = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELEASE-GATE] left before the stream started; not starting");
+    return true;
+}
+
 void Session::start()
 {
-    // [VIPLE-STARTUP]：initialize 結束到這裡之間是介面那一側（啟動警告的提示等）
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld start", startupNowMs());
-
     // Wait for any old session to finish cleanup
-    s_ActiveSessionSemaphore.acquire();
+    // §RELEASE-GATE（2026-12-20）：上一場的清理（含送 /cancel，逾時 30 秒）做完才放這個 semaphore，所以同一個行程裡
+    // 晚到的 /cancel 不會關到新場次。原本在主執行緒上直接等，主機回得慢時介面整個凍住、看不出在等；改成過一會兒再試，
+    // 「正在啟動…」那一頁與轉圈照常畫。不另設上限：清理的每一步都有自己的逾時，semaphore 沒放之前也不能開始。
+    // 事件照常處理之後，使用者等的時候可以按 Esc 離開那一頁：頁面會呼叫 cancelStart()，這裡就不可以再開場次。
+    if (m_StartCancelled) {
+        return;
+    }
+    if (!s_ActiveSessionSemaphore.tryAcquire()) {
+        if (m_PreviousSessionWaitMs < 0) {
+            m_PreviousSessionWaitMs = startupNowMs();
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-RELEASE-GATE] waiting for the previous session to finish cleaning up (it may still be sending /cancel)");
+        }
+        QTimer::singleShot(20, this, &Session::start);
+        return;
+    }
+    if (m_PreviousSessionWaitMs >= 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELEASE-GATE] waited %lld ms for the previous session",
+                    startupNowMs() - m_PreviousSessionWaitMs);
+        m_PreviousSessionWaitMs = -1;
+    }
+
+    m_Started = true;
+
+    // [VIPLE-STARTUP]：initialize 結束到這裡之間是介面那一側（啟動警告的提示等）與等上一場清理
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld start", startupNowMs());
 
     // We're now active
     s_ActiveSession = this;

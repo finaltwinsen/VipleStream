@@ -119,7 +119,8 @@ void pv_drop_card(PvDev &p, bool on_b, VkDevice dev) {
 }
 
 // 失敗時已經建好的部分留在 *img／*mem，由 pv_drop_card 放
-bool pv_make_image(bool on_b, uint32_t w, uint32_t h, uint32_t mips, VkFormat fmt, VkImage *img, VkDeviceMemory *mem) {
+bool pv_make_image(bool on_b, uint32_t w, uint32_t h, uint32_t mips, VkFormat fmt, VkImage *img, VkDeviceMemory *mem,
+                   VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) {
   Disp &d = own_disp(on_b);
   VkDevice dev = on_b ? g.dev_b : devA();
   if (!d.create_image || !d.img_req || !d.alloc_mem || !d.bind_img) return false;
@@ -131,7 +132,7 @@ bool pv_make_image(bool on_b, uint32_t w, uint32_t h, uint32_t mips, VkFormat fm
   ci.arrayLayers = 1;
   ci.samples = VK_SAMPLE_COUNT_1_BIT;
   ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ci.usage = usage;
   ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   if (d.create_image(dev, &ci, nullptr, img) != VK_SUCCESS) {
     *img = VK_NULL_HANDLE;

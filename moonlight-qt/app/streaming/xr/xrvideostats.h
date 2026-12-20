@@ -108,7 +108,8 @@ struct RenderDiag {
 struct PassStats {
     // convert＝pl_render_image 的 pass（解碼出來的影像轉成 RGB；依它在那一次算繪裡的序號，3 以上併在 Convert3）；
     // 其餘是我們自己的 pass。Flow 的粗、細兩層是同一個 shader，記在一起
-    enum Slot { Convert0, Convert1, Convert2, Convert3, Unwarp, Down8, Down16, Flow, Combine, Other, SlotCount };
+    // Direct＝§VR-YUV-DIRECT 的真幀（沒有注視點時一趟畫完，取代 convert0／convert1）
+    enum Slot { Convert0, Convert1, Convert2, Convert3, Direct, Unwarp, Down8, Down16, Flow, Combine, Other, SlotCount };
     struct Stat {
         uint32_t n = 0;
         uint64_t sumNs = 0, minNs = 0, maxNs = 0;
@@ -129,6 +130,7 @@ struct PassStats {
         }
         auto has = [desc](const char* what) { return std::strstr(desc, what) != nullptr; };
         return has("fovea unwarp") ? Unwarp
+               : has("yuv direct") ? Direct
                : has("synth downscale 16") ? Down16
                : has("synth downscale") ? Down8
                : has("synth flow") ? Flow
@@ -159,7 +161,7 @@ struct PassStats {
             return std::string();
         }
         windowStartUs = nowUs;
-        static const char* const kName[SlotCount] = {"convert0", "convert1", "convert2", "convert3", "unwarp",
+        static const char* const kName[SlotCount] = {"convert0", "convert1", "convert2", "convert3", "direct", "unwarp",
                                                      "down8",    "down16",   "flow",     "combine",  "other"};
         std::string fields;
         for (int i = 0; i < SlotCount; i++) {
@@ -347,7 +349,7 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
 
     // ── PassStats（[VIPLE-VR-PASS]）──
     {
-        // pass 的名稱怎麼認。xrvideo.cpp 裡五個 pl_custom_shader 的 description 都要認得出來（"synth downscale 16" 要先於
+        // pass 的名稱怎麼認。xrvideo.cpp 裡（與 xryuvdirect.h）幾個 pl_custom_shader 的 description 都要認得出來（"synth downscale 16" 要先於
         // "synth downscale"）；libplacebo 給的字串前後可能多東西；認不得的、沒有名稱的歸 other。pl_render_image 的 pass
         // 照序號：0、1、2 各一格，3 以上併在一起，負的當 0
         const bool names = PassStats::slotForDescription("viple vr fovea unwarp") == PassStats::Unwarp &&
@@ -355,6 +357,10 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
                            PassStats::slotForDescription("viple vr synth downscale 16") == PassStats::Down16 &&
                            PassStats::slotForDescription("viple vr synth flow") == PassStats::Flow &&
                            PassStats::slotForDescription("viple vr synth combine") == PassStats::Combine &&
+                           PassStats::slotForDescription("viple vr yuv direct") == PassStats::Direct &&
+                           PassStats::slotForDescription("viple vr synth downscale yuv") == PassStats::Down8 &&
+                           PassStats::slotForDescription("viple vr synth flow flags") == PassStats::Flow &&
+                           PassStats::slotForDescription("viple vr synth combine yuv") == PassStats::Combine &&
                            PassStats::slotForDescription("x, viple vr synth flow x2, y") == PassStats::Flow &&
                            PassStats::slotForDescription("color conversion") == PassStats::Other &&
                            PassStats::slotForDescription("") == PassStats::Other &&
@@ -362,7 +368,7 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         const bool convert = PassStats::slotForConvert(0) == PassStats::Convert0 && PassStats::slotForConvert(1) == PassStats::Convert1 &&
                              PassStats::slotForConvert(2) == PassStats::Convert2 && PassStats::slotForConvert(3) == PassStats::Convert3 &&
                              PassStats::slotForConvert(9) == PassStats::Convert3 && PassStats::slotForConvert(-1) == PassStats::Convert0;
-        caseDone("pass-names", names && convert, names && convert ? "5 custom passes, unknown -> other, convert 0-3+" : "wrong slot");
+        caseDone("pass-names", names && convert, names && convert ? "9 custom passes, unknown -> other, convert 0-3+" : "wrong slot");
     }
     {
         // 60 秒、半速＋補幀：每張影像 convert0 兩次（第一批與補幀那一批）、unwarp、down8、down16 各一次、flow 兩層、

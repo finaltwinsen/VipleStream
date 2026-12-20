@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "../common/viple_vr_ipc.h"
+#include "../common/viple_xr_quads.h"
 #include "viple_xr_capture_link.h"
 #include "viple_xr_capture_slots.h"
 #include "viple_xr_log.h"
@@ -52,7 +53,8 @@ namespace viple_xr {
     uint32_t array_index = 0;  // §REVIEW-1215 R032：QuadDraw 要記住 subImage.imageArrayIndex，取樣與屏障都只處理這一層
     float mvp[2][16] {};   // 每眼一份，row-major
     float uv[4] {0, 0, 1, 1};
-    int blend = 0;         // 0 不透明、1 預乘 alpha、2 一般 alpha
+    uint32_t pipe = 0;     // 混色與前後（viple_xr_quads::pipe_of）。清單已照要畫的順序排好
+    uint64_t content = 0, source = 0;  // 給雙卡 layer：這個 swapchain 交回過幾次、哪一個 swapchain
     bool eye[2] {true, true};
     VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  ///< 同 EyeSource::layout
   };
@@ -413,6 +415,7 @@ namespace viple_xr {
         for (const QuadDraw &q : quads_in) {
           const VkDescriptorSet set = q.image ? set_for(q.image, q.format, q.array_index) : VK_NULL_HANDLE;
           if (set) quad_sets_.emplace_back(&q, set);
+          else if (quads_failed_++ == 0) note("[VIPLE-XR-QUAD] cannot sample a quad layer image (view or descriptor failed); that layer is not drawn");
         }
       }
       if (quad_sets_.empty()) {
@@ -440,7 +443,7 @@ namespace viple_xr {
           vkCmdSetScissor(cb, 0, 1, &sc);
           for (auto &[q, set] : quad_sets_) {
             if (!q->eye[e]) continue;
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[q->blend < 0 || q->blend > 2 ? 0 : q->blend]);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[q->pipe < viple_xr_quads::kPipes ? q->pipe : 0]);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
             float pc[20];
             memcpy(pc, q->mvp[e], 64);
@@ -686,7 +689,7 @@ namespace viple_xr {
         scale_tmp_mem_[i] = VK_NULL_HANDLE;
         scale_tmp_fmt_[i] = VK_FORMAT_UNDEFINED;
       }
-      for (int i = 0; i < 3; i++) {
+      for (uint32_t i = 0; i < viple_xr_quads::kPipes; i++) {
         if (pipeline_[i]) vkDestroyPipeline(dev_, pipeline_[i], nullptr);
         pipeline_[i] = VK_NULL_HANDLE;
       }
@@ -792,7 +795,10 @@ namespace viple_xr {
         fci.layers = 1;
         if (vkCreateFramebuffer(dev_, &fci, nullptr, &ring_fb_[i]) != VK_SUCCESS) return false;
       }
-      for (int mode = 0; mode < 3; mode++) {
+      for (uint32_t mode = 0; mode < viple_xr_quads::kPipes; mode++) {
+        const viple_xr_quads::PipeBlend pb = viple_xr_quads::pipe_blend(mode);
+        const VkSpecializationMapEntry sme {0, 0, sizeof(pb.frag_alpha)};
+        const VkSpecializationInfo spec {1, &sme, sizeof(pb.frag_alpha), &pb.frag_alpha};
         VkPipelineShaderStageCreateInfo st[2] {};
         st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -801,6 +807,7 @@ namespace viple_xr {
         st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         st[1].module = fs_;
         st[1].pName = "main";
+        st[1].pSpecializationInfo = &spec;
         VkPipelineVertexInputStateCreateInfo vi {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
@@ -815,15 +822,13 @@ namespace viple_xr {
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineColorBlendAttachmentState ba {};
         ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        if (mode != 0) {
-          ba.blendEnable = VK_TRUE;
-          ba.srcColorBlendFactor = mode == 1 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
-          ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-          ba.colorBlendOp = VK_BLEND_OP_ADD;
-          ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-          ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-          ba.alphaBlendOp = VK_BLEND_OP_ADD;
-        }
+        ba.blendEnable = pb.enable ? VK_TRUE : VK_FALSE;
+        ba.srcColorBlendFactor = (VkBlendFactor) pb.src;
+        ba.dstColorBlendFactor = (VkBlendFactor) pb.dst;
+        ba.colorBlendOp = VK_BLEND_OP_ADD;
+        ba.srcAlphaBlendFactor = (VkBlendFactor) pb.src_a;
+        ba.dstAlphaBlendFactor = (VkBlendFactor) pb.dst_a;
+        ba.alphaBlendOp = VK_BLEND_OP_ADD;
         VkPipelineColorBlendStateCreateInfo cbs {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         cbs.attachmentCount = 1;
         cbs.pAttachments = &ba;
@@ -1084,9 +1089,9 @@ namespace viple_xr {
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkImageView ring_view_[kSlots] {};
     VkFramebuffer ring_fb_[kSlots] {};
-    VkPipeline pipeline_[3] {};
+    VkPipeline pipeline_[viple_xr_quads::kPipes] {};
     bool quad_objects_ok_ = false, quad_ok_ = false;
-    uint64_t quads_drawn_ = 0;
+    uint64_t quads_drawn_ = 0, quads_failed_ = 0;
 
     std::mutex name_m_;
     std::string abstract_name_;

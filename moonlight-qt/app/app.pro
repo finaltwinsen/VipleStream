@@ -422,6 +422,7 @@ HEADERS += \
     streaming/video/bitstreamdump.h \
     streaming/video/v4l2/v4l2caps.h \
     streaming/xr/xrdevknobs.h \
+    streaming/xr/xryuvdirect.h \
     streaming/xr/xrlatchstats.h \
     streaming/xr/xrbufferauto.h \
     streaming/xr/xrphase.h \

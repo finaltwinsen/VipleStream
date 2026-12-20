@@ -813,6 +813,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            "offset = sharpen with the 5-sample textureOffset fetch (A/B against on); "
                            "off = no sharpening at all, the neighbour fetch is skipped (real and synthesized frames)",
                            QStringList() << "on" << "offset" << "off");
+    parser.addChoiceOption("vr-yuv-direct", "(dev) PCVR without foveation: how the decoded picture is drawn (not saved): "
+                           "on = one pass per eye straight from the YUV planes, real and synthesized frames (default); "
+                           "off = the older libplacebo conversion through an RGB image; "
+                           "ab = both in turn for 20 s each, with GPU times and a pixel check in the log; "
+                           "quad = as on, but the chroma is shared inside each 2x2 pixel block",
+                           QStringList() << "on" << "off" << "ab" << "quad");
     parser.addValueOption("vr-unwarp-max", "(dev) PCVR with foveated encoding: largest scale of the restored image over the decoded one, 1.0-2.0 (default 2.0; not saved)");
     parser.addChoiceOption("vr-fovea-layers", "(dev) PCVR with gaze tiles: how the two image layers are given to the headset's compositor (not saved): "
                            "legacy = the whole view is a projection layer that keeps the eye positions it was rendered from; "
@@ -1308,6 +1314,11 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         // §SHARPEN-COST（dev）：頭盔端亮度銳化的 A/B（off 真的跳過鄰點取樣，量銳化本身的 GPU 與功耗）
         const QString v = parser.getChoiceOptionValue("vr-sharpen").toLower();
         preferences->vrSharpenMode = v == "off" ? 2 : v == "offset" ? 1 : 0;
+    }
+    if (parser.isSet("vr-yuv-direct")) {
+        const QString v = parser.getChoiceOptionValue("vr-yuv-direct").toLower();
+        xrdev::yuvDirect.store(v == "off" ? xrdev::YuvDirectOff : v == "ab" ? xrdev::YuvDirectAb
+                               : v == "quad" ? xrdev::YuvDirectQuad : xrdev::YuvDirectOn, std::memory_order_relaxed);
     }
     if (parser.isSet("vr-unwarp-max")) {
         // §VR-UNWARP-MAX（dev）：量「還原後的影像有多大」對頭盔功耗的影響（11-10：2.0 倍比關掉注視點多約 4 W）

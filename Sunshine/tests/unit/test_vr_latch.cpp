@@ -909,6 +909,34 @@ TEST(VrLatchTest, V3LearnedRoundTrip) {
   EXPECT_FALSE(v.learned(now).has_value());
 }
 
+TEST(VrLatchTest, V2RecoversWithLargeClockDifference144Hz) {
+  // 兩台機器的時鐘差 130 ppm（石英振盪器規格內的壞情況；實測的兩台主機只有 1～16 ppm），鎖住之後到達時刻一次平移 2.5 ms（載入、卡頓之後的情形）。
+  // 以前輸出整個夾在 ±200：抵掉時鐘差之後，同一個方向只剩 70 ppm（每秒 0.07 ms）能追
+  constexpr uint32_t period = 6'944'444;
+  constexpr double T = 6944.444;
+  for (const double drift : {-130.0, 130.0}) {
+    for (const double shift : {1500.0, 2500.0}) {  // 晚到：要把週期縮短才追得回來，drift 為正時方向和抵掉時鐘差相同
+      controller_t c;
+      c.configure(mode_e::v2, 40, period);
+      loop_opts_t o;
+      o.shift_at_s = 150;
+      o.shift_us = shift;
+      o.trace = true;
+      o.trace_target_us = T * 0.4;
+      const auto res = run_loop(c, period, drift, T * 0.6, 300.0, 240.0, 120.0, o);
+      double back_s = -1;  // 最後一次離開 ±700 µs 的時刻，距平移幾秒
+      for (const auto &[at, e] : res.phase_err) {
+        if (at >= 151 && std::abs(e) > 700.0) {
+          back_s = at - 150;
+        }
+      }
+      SCOPED_TRACE(testing::Message() << "drift=" << drift << " shift=" << shift << " back=" << back_s);
+      EXPECT_LT(back_s, 18.0);
+      EXPECT_LE(res.max_abs_ppm_after_settle, vr::latch::VR_LATCH_PPM_TOTAL_MAX);
+    }
+  }
+}
+
 TEST(VrLatchTest, V3DirectionLatchNoFlip) {
   // 誤差在反相點（目標 ± T/2）附近：+0.45T 與 −0.45T 只差 0.1T，最短路徑的方向卻相反。
   // 鎖住方向之後維持同一個方向走，不會一下 +200 一下 −200。
@@ -945,10 +973,10 @@ TEST(VrLatchTest, V3DirectionLatchNoFlip) {
   EXPECT_GT(r.ppm, 0);
   r = feed_v3(c, slack_for_err(target, -0.45 * kT120, kT120), 8, now, id);
   EXPECT_NEAR(r.err_us, -0.45 * kT120, 1.0);
-  EXPECT_EQ(r.ppm, -vr::latch::VR_LATCH_PPM_MAX);
+  EXPECT_NEAR(r.ppm, r.integral_ppm - vr::latch::VR_LATCH_PPM_MAX, 1.0);  // 比例項頂到上限，積分照加
   for (int i = 0; i < 8; ++i) {
     r = feed_v3(c, slack_for_err(target, 0.45 * kT120, kT120), 1, now, id);
-    EXPECT_EQ(r.ppm, -vr::latch::VR_LATCH_PPM_MAX);
+    EXPECT_NEAR(r.ppm, r.integral_ppm - vr::latch::VR_LATCH_PPM_MAX, 1.0);  // 比例項頂到上限，積分照加
   }
   EXPECT_NEAR(r.err_us, -0.55 * kT120, 1.0);
 }
@@ -1626,7 +1654,7 @@ TEST(VrLatchTest, V3InvariantsUnderRandomInput) {
       }
       ASSERT_TRUE(std::isfinite(r.integral_ppm) && std::isfinite(r.err_us) && std::isfinite(r.center_us) && std::isfinite(r.target_us));
       ASSERT_LE(std::abs(r.integral_ppm), controller_t::kIntegralMax);
-      ASSERT_LE(std::abs(r.ppm), vr::latch::VR_LATCH_PPM_MAX);
+      ASSERT_LE(std::abs(r.ppm), vr::latch::VR_LATCH_PPM_TOTAL_MAX);
       ASSERT_LE(r.phase, vr::latch::kPhaseTrack);
       if (r.burst_us > 0) {
         ++steps_seen;
@@ -2266,7 +2294,7 @@ TEST(VrLatchTest, V3StateMachineInvariants) {
         r = c.on_latch((int32_t) std::lround(s), period, now, id);
       }
       ASSERT_TRUE(std::isfinite(r.integral_ppm) && std::isfinite(r.err_us) && std::isfinite(r.center_us));
-      ASSERT_LE(std::abs(r.ppm), vr::latch::VR_LATCH_PPM_MAX);
+      ASSERT_LE(std::abs(r.ppm), vr::latch::VR_LATCH_PPM_TOTAL_MAX);
       ASSERT_LE(std::abs(r.integral_ppm), controller_t::kIntegralMax);
       const auto base = (int32_t) std::lround(r.integral_ppm);
 
@@ -2717,7 +2745,7 @@ TEST(VrLatchTest, HoldDoesNotFreezeASkewedV2Output) {
   auto r = feed_v2(c, (int32_t) std::lround(target), 300, now, id, kPeriod120);  // 鎖住 30 s
   ASSERT_EQ(r.ppm, 0);
   r = feed_v2(c, slack_for_err(target, -4000.0, kT120), 3, now, id, kPeriod120);
-  ASSERT_EQ(r.ppm, -200);
+  ASSERT_NEAR(r.ppm, r.integral_ppm - 200.0, 1.0);
   ASSERT_GT(r.integral_ppm, -2.5);
   const auto base = (int32_t) std::lround(r.integral_ppm);
   for (int i = 0; i < 3000; ++i) {  // 過載 5 分鐘
@@ -3394,6 +3422,31 @@ TEST(VrLatchTest, V2AcquireOnlyDuringOpening) {
     r = c.on_latch(6500, kPeriod120b, now, ++id);
   }
   EXPECT_EQ(r.step_why, vr::latch::kStepAcq);
+}
+
+TEST(VrLatchTest, V2AcquireGivesUpWhenStepsKeepReversing) {
+  // 到達抖動大的連線：相位每 2.5 秒跳到目標的另一邊。開場滿 30 秒、方向又反過來 3 次就關掉，之後交給 PI
+  controller_t c;
+  c.configure(mode_e::v2, 40, kPeriod144, v2_acq_on());
+  int64_t now = 0;
+  uint32_t id = 0;
+  int steps = 0, closed = 0, steps_after = 0;
+  double open_s = 0;
+  for (int i = 0; i < 3000; ++i) {
+    now += kStepNs;
+    const auto r = c.on_latch((i / 25) % 2 ? 2778 + 1500 : 2778 - 1500, kPeriod144, now, ++id);
+    steps += r.step_why == vr::latch::kStepAcq ? 1 : 0;
+    steps_after += closed && r.burst_us != 0 ? 1 : 0;
+    if (r.acq_closed) {
+      ++closed;
+      EXPECT_TRUE(r.acq_noisy);
+      open_s = r.acq_open_s;
+    }
+  }
+  EXPECT_EQ(closed, 1);
+  EXPECT_GT(steps, 3);  // 開場那 30 秒照常對準
+  EXPECT_EQ(steps_after, 0);
+  EXPECT_LT(open_s, 75.0);  // 每 60 秒最多 8 步，第 3 次反向最晚落在第二輪額度的開頭
 }
 
 // §VR-RATE-AUTO（2026-11-08）：串流中途降成半速時，host 虛擬 vsync 照 120 Hz 跑、frameId 只前進一半。

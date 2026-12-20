@@ -75,6 +75,11 @@
 
 namespace xrrate {
 
+    // §VR-RT-PACE（2026-12-20）：host 說「可以中途換」（capable）這一場能不能信。一幀兩張影像（雙顯卡 VR 加速）的場次要 host 同時說
+    // 它走的是自己的 OpenXR runtime（runtimePath）才算：沒有這個旗標的是更早的 host，或開發用的 SteamVR 雙影像（driver 說能換，
+    // 但兩張影像那條路徑沒有跟著換）。單顯卡的場次照舊只看 capable
+    constexpr bool hostCanSwitch(bool capable, bool runtimePath, bool dual) { return capable && (!dual || runtimePath); }
+
     class HzLadder {
     public:
         static constexpr int kMaxRungs = 8;
@@ -222,6 +227,23 @@ namespace xrrate {
             }
         }
 
+        // §VR-RT-PACE（2026-12-20）：查詢時 host 說不能換、而停用了這一場的階梯。host 走自己 OpenXR runtime 的場次
+        // （VIPLE_VR_HZ_F_RUNTIME）那時遊戲常常還沒接上 runtime，之後的每秒狀態才說可以；呼叫端看到那一則時呼叫這裡，階梯
+        // 重新開始（判斷從頭收集）。回傳有沒有真的重新打開。host 沒有回覆查詢（更早的版本）而停用的不會打開
+        bool hostBecameCapable(uint64_t nowUs)
+        {
+            if (!m_DisabledByReply) {
+                return false;
+            }
+            m_DisabledByReply = false;
+            m_Disabled = false;
+            m_HostCapable = true;
+            m_StartUs = nowUs;
+            m_SettleUntilUs = nowUs + kStartSettleUs;
+            m_WinStartUs = nowUs;
+            return true;
+        }
+
         // host 對要求的回覆（S2C_HZ，result≠0）。applied＝照要求換了（或本來就是）；capable 同上
         void onHostReply(uint16_t seq, bool applied, float hostHz, bool capable, uint64_t nowUs)
         {
@@ -238,6 +260,7 @@ namespace xrrate {
                 }
                 if (!capable) {
                     m_Disabled = true;
+                    m_DisabledByReply = true;
                 }
                 return;
             }
@@ -841,6 +864,7 @@ namespace xrrate {
 
         bool m_Configured = false;
         bool m_Disabled = false;
+        bool m_DisabledByReply = false;  // 停用的原因是查詢的回覆說不能換（hostBecameCapable 看）
         bool m_Queried = false;
         bool m_HostCapable = false;
         bool m_PanelUnavailable = false;

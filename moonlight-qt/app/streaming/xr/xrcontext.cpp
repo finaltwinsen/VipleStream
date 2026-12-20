@@ -5597,9 +5597,10 @@ void XrContext::pcvrSynthSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs)
         m_AsyncLog.postf("[VIPLE-VR-SYNTH] manual: frame synthesis %s (dual=1)%s%s", m_SynthManual.off() ? "off" : "on",
                          m_SynthManual.off() ? ": " : "", m_SynthManual.off() ? xrsynth::synthBlockText(block) : "");
     }
-    if (m_ModesOn) {
+    if (m_ModesOn && !xrsynth::loadGuardActs(dual)) {
         // 更新率階梯的場次：同樣的分項在 [VIPLE-VR-MODE] 那一行，補不補也由它決定。階梯中途停用時視窗從頭起算，
-        // 不可以把階梯開著那一整段的時間樣本當成一個 5 秒視窗
+        // 不可以把階梯開著那一整段的時間樣本當成一個 5 秒視窗。
+        // §VR-RT-PACE：一卡一眼的場次照常往下走——階梯不看補幀的 GPU 時間，頭盔負擔不起時還是要靠 load guard 關掉
         m_SynthSlots = xrsynth::SlotWindow();
         return;
     }
@@ -5663,6 +5664,7 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateHzLastPeriodUs = 0;
         m_RateHzStableSlots = 0;
         m_RateHzOffLogged = 0;
+        m_RateHzRuntimePath = false;
         m_RateHzHeld = 0;
         m_RateHzAskUs = 0;
         m_TestPanelPlan.clear();
@@ -5916,9 +5918,9 @@ bool XrContext::pcvrRequestPanelHz(float hz, const char* why, xrrate::HzLadder::
 
 void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
 {
-    // 一幀兩張影像（§VR-DUAL-EYE）的場次不用：兩台編碼器、兩條節拍，host 那邊還沒有跟著更新率換的路徑
+    // 一幀兩張影像（§VR-DUAL-EYE）的場次 2026-12-20 起也用：host 的 runtime 會跟著換（§VR-RT-PACE）。能不能換看 hostCanSwitch
     // 結束中（shutdown 已經把面板的設定還原）不再判斷、不再切換
-    if (!(m_RateHzStart > 0.0f) || VrDualEye::active() || m_ShutdownStarted.load(std::memory_order_acquire)) {
+    if (!(m_RateHzStart > 0.0f) || m_ShutdownStarted.load(std::memory_order_acquire)) {
         return;
     }
     // 面板現在的更新率：predictedDisplayPeriod 連續 20 格不變（±1%）才算數（切換的那幾格週期會跳）
@@ -6020,10 +6022,17 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
         for (uint32_t i = 0; i < count; ++i) {
             const RateHzMsg& m = msgs[i];
-            const bool capable = (m.flags & VIPLE_VR_HZ_F_CAPABLE) != 0;
+            const bool runtimePath = (m.flags & VIPLE_VR_HZ_F_RUNTIME) != 0;
+            const bool capable = xrrate::hostCanSwitch((m.flags & VIPLE_VR_HZ_F_CAPABLE) != 0, runtimePath, VrDualEye::active());
+            m_RateHzRuntimePath = runtimePath;
             const float hostHz = static_cast<float>(m.hzX10) / 10.0f;
             if (m.result == VIPLE_VR_HZ_RESULT_STATUS) {
                 m_RateHz.onHostStatus(hostHz, capable, m.qpX10, nowUs);
+                if (capable && runtimePath && m_RateHz.hostBecameCapable(nowUs)) {
+                    m_RateHzOffLogged &= ~1u;  // 之後若又停用，原因要再說一次
+                    m_AsyncLog.postf("[VIPLE-VR-HZ] the game is now connected to the host's OpenXR runtime: the host can change the "
+                                     "refresh rate mid-session (dual=%d)", VrDualEye::active() ? 1 : 0);
+                }
                 m_RateHzTargetKbps = m.targetKbps;
                 m_Modes.onQp(m.qpX10, nowUs);
                 m_ModesMvLive = (m.flags & VIPLE_VR_HZ_F_MV_LIVE) != 0;
@@ -6044,8 +6053,8 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
     const xrrate::Window& w = m_RateAuto.lastWindow();
     m_RateHz.setStreamState(m_RateDiv.load(std::memory_order_relaxed), w.shortRep <= xrrate::AutoRate::kUpMax && w.stalls == 0);
 
-    // §VR-MODES：模式表。host 回了查詢、而且可以中途換更新率之後接手（舊 host、Linux host 不會走到這裡：HzLadder
-    // 停用，AutoRate 照原本的規則自己全速 ↔ 半速）
+    // §VR-MODES：模式表。host 回了查詢、而且可以中途換更新率之後接手（舊 host、遊戲還沒接上 runtime 時不會走到這裡：
+    // HzLadder 停用，AutoRate 照原本的規則自己全速 ↔ 半速）
     const int appliedDiv = m_RateDiv.load(std::memory_order_relaxed);
     if (m_RateHz.queried() && !m_RateHz.disabled()) {
         xrrate::ModeLadder::Caps caps;
@@ -6056,7 +6065,8 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
         caps.panelSwitch = m_RateHz.usable() && !m_ModesPinned;
         caps.fixedHz = m_RateHz.hostHz();
-        caps.synth = m_Options.pcvrSynthAuto;
+        caps.synth = m_Options.pcvrSynthAuto &&
+                     (m_Video == nullptr || xrsynth::synthInLadder(VrDualEye::active(), m_Video->synthBlock()));
         caps.half = !m_RateAuto.disabled() && !m_RateAuto.downRefused();
         caps.synthLow = m_ModesMvLive;
         bool listModes = false;
@@ -6077,9 +6087,9 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             char chain[200];
             m_Modes.describe(chain, sizeof(chain));
             m_AsyncLog.postf("[VIPLE-VR-MODE] modes for this session (best first): %s | session %.1f Hz, panel can switch=%d, "
-                             "frame synthesis=%d, host half rate=%d, host vectors follow the refresh rate=%d%s",
+                             "frame synthesis=%d, host half rate=%d, host vectors follow the refresh rate=%d, dual=%d%s",
                              chain, static_cast<double>(m_RateHzStart), caps.panelSwitch ? 1 : 0, caps.synth ? 1 : 0, caps.half ? 1 : 0,
-                             caps.synthLow ? 1 : 0, m_Modes.manual() ? "; dev schedule - automatic decisions are off" : "");
+                             caps.synthLow ? 1 : 0, VrDualEye::active() ? 1 : 0, m_Modes.manual() ? "; dev schedule - automatic decisions are off" : "");
         }
         xrrate::Window win;
         if (m_RateAuto.takeWindow(&win)) {
@@ -6225,7 +6235,10 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
     };
     if (m_RateHz.disabled()) {
-        offOnce(1u, m_RateHz.queried() ? "host cannot change the refresh rate mid-session (its SteamVR driver is older, or it is not a Windows PCVR host)"
+        offOnce(1u, m_RateHz.queried() && m_RateHzRuntimePath
+                        ? "the game is not connected to the host's OpenXR runtime yet (or it loaded an older runtime); this starts later if the "
+                          "host reports that it can"
+                    : m_RateHz.queried() ? "host cannot change the refresh rate mid-session (its SteamVR driver is older, or it is not a Windows PCVR host)"
                                        : "host did not answer the refresh-rate query (host too old?)");
     }
     if (m_RateHz.panelFails() != panelFailsBefore) {

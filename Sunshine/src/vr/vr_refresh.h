@@ -56,7 +56,7 @@ namespace vr::refresh {
       case verdict_e::refuse_not_pcvr:
         return "refused: not a PCVR session";
       case verdict_e::refuse_no_driver:
-        return "refused: driver cannot change the refresh rate";
+        return "refused: the SteamVR driver or the game's OpenXR runtime cannot change the refresh rate";
       case verdict_e::refuse_busy:
         return "refused: previous change still pending";
       case verdict_e::refuse_stream_fps:
@@ -67,12 +67,35 @@ namespace vr::refresh {
 
   struct ctx_t {
     bool pcvr = false;
-    bool driver_capable = false;  ///< bridge 連線中，而且 HELLO 帶 VRIPC_DCAP_SET_REFRESH
+    /// SteamVR 路徑：bridge 連線中，而且 HELLO 帶 VRIPC_DCAP_SET_REFRESH。我們自己 runtime 的路徑（§VR-RT-PACE）：這一場
+    /// 接上過認得指令的 runtime
+    bool driver_capable = false;
+    bool dual_steamvr = false;  ///< 開發用的 SteamVR 雙影像（一張卡編兩次）：兩條節拍都沒有跟著換的路徑，一律不支援
     int session_hz_x10 = 0;  ///< /launch 協商的更新率 ×10
     int live_hz_x10 = 0;  ///< 現在的值 ×10
     bool pending = false;
     int div = 1;  ///< 現在的分頻（C2S_RATE）；換過之後的串流幀率＝更新率 ÷ 分頻
   };
+
+  /**
+   * @brief §VR-RT-PACE：runtime 的場次換過更新率之後，同一場裡遊戲重新開啟（§VR-COMPAT 換一種開法）時指令是從頭開始的，要再要求一次。
+   *        requested_mhz＝現在寫在共享區的要求。只看「寫了什麼」，不看 runtime 回報了沒：遊戲卡在讀取時還沒回報，重寫沒有意義。
+   */
+  constexpr int64_t k_resend_ms = 2000;
+  inline bool should_resend(bool changed, bool pending, uint32_t requested_mhz, int live_hz_x10, int64_t since_last_ms) {
+    return changed && !pending && requested_mhz != (uint32_t) live_hz_x10 * 100u && since_last_ms >= k_resend_ms;
+  }
+
+  /**
+   * @brief §VR-RT-PACE：交給 tracker_t::poll() 的「已套用的更新率」。SteamVR 的 driver 一直在跑，沒有回報就是沒套用；我們的 runtime
+   *        只在遊戲呼叫 xrWaitFrame 時才回報，遊戲讀取畫面時會卡好幾秒。attached＝這一場接上過認得指令的 runtime：指令留在共享區、
+   *        下一次 xrWaitFrame 一定照做，所以等過 k_runtime_stall_ms 就當作已套用（那段時間本來就沒有新畫面），不要逾時拒絕——
+   *        頭盔被拒絕一次，這一場就不再換。
+   */
+  constexpr int64_t k_runtime_stall_ms = 1000;  ///< 要小於 k_driver_timeout_ms
+  inline uint32_t confirmed_mhz(uint32_t live_mhz, uint32_t pending_mhz, int64_t pending_ms, bool attached) {
+    return attached && pending_ms >= k_runtime_stall_ms ? pending_mhz : live_mhz;
+  }
 
   /// 兩個更新率算不算同一個（量到的值帶小數：119.9 與 120）
   inline bool same_hz(int a_x10, int b_x10) {
@@ -82,7 +105,7 @@ namespace vr::refresh {
 
   /// 這一場能不能中途換（S2C_HZ 的 CAPABLE 旗標）
   inline bool capable(const ctx_t &c) {
-    return c.pcvr && c.driver_capable && c.session_hz_x10 >= k_min_hz_x10;
+    return c.pcvr && c.driver_capable && !c.dual_steamvr && c.session_hz_x10 >= k_min_hz_x10;
   }
 
   inline verdict_e judge(int req_hz_x10, bool query, const ctx_t &c) {
@@ -104,7 +127,7 @@ namespace vr::refresh {
     if (same_hz(req_hz_x10, c.live_hz_x10)) {
       return verdict_e::already;
     }
-    if (!c.driver_capable) {
+    if (!c.driver_capable || c.dual_steamvr) {
       return verdict_e::refuse_no_driver;
     }
     if (c.div > 1 && (req_hz_x10 + 5) / 10 / c.div < k_min_stream_fps) {
@@ -196,6 +219,11 @@ namespace vr::refresh {
     uint32_t pending_mhz() const {
       std::lock_guard lk {mtx_};
       return pending_ ? pending_mhz_ : 0u;
+    }
+    /// 這一筆要求等多久了（ms）；沒有在等是 0
+    int64_t pending_ms(int64_t now_ms) const {
+      std::lock_guard lk {mtx_};
+      return pending_ ? now_ms - pending_since_ms_ : 0;
     }
     uint32_t changes() const {
       std::lock_guard lk {mtx_};

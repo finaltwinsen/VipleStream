@@ -38,6 +38,11 @@
  *   - 上限是使用者設定的 `vr_render_scale_pct`（再經 `vr_render_target_max` 夾住）：自動只會往使用者给的上限以内調整，
  *     不會自己超過使用者要的清晰度。
  *
+ * 我們自己的 runtime 的場次（§VR-RSCALE-RT，取樣在 vr_render_scale_runtime.h）另外有「較慢那張顯示卡每張做多久」，多兩條規則；
+ * SteamVR 場次沒有這個數字，行為和以前一樣：
+ *   - 撐不住、但那張顯示卡每張用不到半個週期：卡在處理器或遊戲自己，縮小算圖沒有用，不降（記一行 log）。
+ *   - 試升失敗過（等待時間已經加倍）之後要再試升：照像素數推算升上去放得進一個週期才試，免得每隔幾場就升一次、退一次。
+ *
  * 階梯（百分比是「串流每眼尺寸」的倍率；100＝遊戲算圖和串流一樣大）：
  *   50, 60, 70, 80, 90, 100, 110, 125, 140, 160, 180, 200, 225, 250
  *   100 以下每階 10 點（每眼 1152 時是 115 px）；100 以上越往上越大格，避免高倍率時一次掉太多。
@@ -102,6 +107,8 @@ namespace vr::rscale {
     raise_,  ///< 升一階（試升；40 秒內又撐不住會退回）
     revert,  ///< 試升失敗，退回試升前的比例
     at_min,  ///< 已經到下限還撐不住
+    not_gpu,  ///< 撐不住，但顯示卡很閒：不降（比例不變，只給 log）
+    no_room,  ///< 有一段時間都撐得住，但試升失敗過、推算升上去放不下：不升（比例不變，只給 log）
   };
 
   inline const char *action_name(action_e a) {
@@ -114,6 +121,10 @@ namespace vr::rscale {
         return "revert";
       case action_e::at_min:
         return "at-min";
+      case action_e::not_gpu:
+        return "hold-not-gpu";
+      case action_e::no_room:
+        return "hold-no-room";
       default:
         return "none";
     }
@@ -129,6 +140,21 @@ namespace vr::rscale {
     int missed_permille = 0;      ///< missed_slots / (presents + missed_slots)
     int submit_permille = 1000;   ///< min(1, submits / presents)
     bool valid = false;           ///< presents 夠多（不是選單、暫停或載入）
+    uint32_t gpu_frames = 0;      ///< 有顯示卡時間的張數（0＝這條路徑沒有量）
+    int64_t gpu_sum_ns = 0;
+    int64_t gpu_avg_ns = 0;       ///< 較慢那張顯示卡每張平均多久（收窗時算）
+    uint32_t gpu_slower[2] = {0, 0};  ///< 較慢的是左眼／右眼的張數
+  };
+
+  /// §VR-RSCALE-RT：擷取端累計一小段時間的樣本，一次交給控制器
+  struct batch_t {
+    uint32_t presents = 0;
+    uint32_t submits = 0;
+    uint32_t late_frames = 0;
+    uint64_t missed_slots = 0;
+    uint32_t gpu_frames = 0;
+    int64_t gpu_sum_ns = 0;
+    uint32_t gpu_slower[2] = {0, 0};
   };
 
   struct decision_t {
@@ -153,6 +179,8 @@ namespace vr::rscale {
     int64_t up_wait_ns = 60 * k_ns_per_s;         ///< 第一次試升前的乾淨時間
     int64_t max_up_wait_ns = 600 * k_ns_per_s;    ///< 失敗退避的上限
     int64_t at_min_log_ns = 120 * k_ns_per_s;     ///< at_min 的重複 log 間隔
+    int down_gpu_permille = 500;                  ///< 有顯示卡時間時，每張至少用掉「實際兩張之間」的一半才算是它撐不住
+    int up_fit_permille = 1000;                   ///< 試升失敗過之後，推算的每張時間要放得進一個週期
   };
 
   class controller_t {
@@ -169,11 +197,14 @@ namespace vr::rscale {
       clear_window();
       bad_windows_ = 0;
       good_windows_ = 0;
+      idle_gpu_windows_ = 0;
       up_wait_ns_ = cfg_.up_wait_ns;
       probe_ = false;
       probe_prev_pct_ = pct_;
       probe_at_ns_ = 0;
       last_at_min_ns_ = 0;
+      last_not_gpu_ns_ = 0;
+      no_room_told_ = false;
       decided_ = false;
       active_ = true;
     }
@@ -274,6 +305,25 @@ namespace vr::rscale {
       ++win_.submits;
     }
 
+    /// §VR-RSCALE-RT：擷取端累計好的一批（同一段時間的 present 與 submit 一起）
+    void on_batch(int64_t now_ns, const batch_t &b) {
+      if (!active_ || !auto_enabled_ || b.presents == 0) {
+        return;
+      }
+      if (win_start_ns_ == 0) {
+        first_present_ns_ = now_ns;
+        win_start_ns_ = now_ns;
+      }
+      win_.presents += b.presents;
+      win_.submits += b.submits;
+      win_.late_frames += b.late_frames;
+      win_.missed_slots += b.missed_slots;
+      win_.gpu_frames += b.gpu_frames;
+      win_.gpu_sum_ns += b.gpu_sum_ns;
+      win_.gpu_slower[0] += b.gpu_slower[0];
+      win_.gpu_slower[1] += b.gpu_slower[1];
+    }
+
     /// 控制執行緒定期呼叫。時間跨過一個視窗就結算，必要時回傳一個決策
     std::optional<decision_t> tick(int64_t now_ns) {
       if (!active_ || !auto_enabled_ || win_start_ns_ == 0) {
@@ -289,6 +339,11 @@ namespace vr::rscale {
       w.submits = win_.submits;
       w.late_frames = win_.late_frames;
       w.missed_slots = win_.missed_slots;
+      w.gpu_frames = win_.gpu_frames;
+      w.gpu_sum_ns = win_.gpu_sum_ns;
+      w.gpu_slower[0] = win_.gpu_slower[0];
+      w.gpu_slower[1] = win_.gpu_slower[1];
+      w.gpu_avg_ns = w.gpu_frames > 0 ? w.gpu_sum_ns / w.gpu_frames : 0;
       const int64_t window_ns = now_ns - win_start_ns_;
       const int64_t expected = std::max<int64_t>(1, window_ns * target_hz_ / k_ns_per_s);
       w.valid = w.presents >= 10 && (int64_t) w.presents * 4 >= expected;
@@ -326,6 +381,47 @@ namespace vr::rscale {
 
       const bool bad = (w.late_permille >= cfg_.down_late_permille && w.missed_permille >= cfg_.down_missed_permille) || w.submit_permille < cfg_.down_submit_permille;
       const bool good = w.late_permille <= cfg_.up_late_permille && w.missed_permille <= cfg_.up_missed_permille && w.submit_permille >= cfg_.up_submit_permille;
+
+      const int64_t period_ns = k_ns_per_s / target_hz_;
+      // 和實際的幀間隔比，不是和目標週期比：遊戲只有 40 fps（25 ms 一張）而顯示卡每張 5 ms 時，慢的是 CPU，
+      // 但 5 ms 已經超過 144 Hz 的半個週期（2026-12-20 GRIP 實機：因此被降到 90%，幀率沒有變）
+      const int64_t frame_ns = std::max<int64_t>(period_ns, window_ns / std::max<uint32_t>(1u, w.presents));
+      if (bad && w.gpu_frames > 0 && w.gpu_avg_ns * 1000 < frame_ns * cfg_.down_gpu_permille) {
+        // 顯示卡大半時間閒著：縮小算圖也不會變快（試升中也一樣，這不是升上去造成的）
+        bad_windows_ = 0;
+        good_windows_ = 0;
+        ++idle_gpu_windows_;
+        if (probe_ && now_ns - probe_at_ns_ >= cfg_.probe_ns) {
+          probe_ = false;
+          up_wait_ns_ = cfg_.up_wait_ns;
+        }
+        // 比例低於上限、升一階之後顯示卡照樣閒著也放得進目標週期：升回去。CPU 跟不上的遊戲永遠沒有「完全不掉幀」的視窗，
+        // 只靠下面的試升會一直卡在降過的比例
+        if (pct_ < max_pct_ && (int64_t) idle_gpu_windows_ * cfg_.window_ns >= up_wait_ns_) {
+          const int64_t next = raise_step(pct_, max_pct_);
+          const int64_t fit_ns = w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_);
+          if (next > pct_ && fit_ns * 1000 < frame_ns * cfg_.down_gpu_permille && fit_ns * 1000 <= period_ns * cfg_.up_fit_permille) {
+            decision_t d;
+            d.window = w;
+            d.action = action_e::raise_;
+            d.prev_pct = pct_;
+            pct_ = (int) next;
+            d.pct = pct_;
+            probe_ = true;
+            probe_prev_pct_ = d.prev_pct;
+            probe_at_ns_ = now_ns;
+            idle_gpu_windows_ = 0;
+            decided_ = true;
+            return d;
+          }
+        }
+        if (last_not_gpu_ns_ != 0 && now_ns - last_not_gpu_ns_ < cfg_.at_min_log_ns) {
+          return std::nullopt;
+        }
+        last_not_gpu_ns_ = now_ns;
+        return decision_t {action_e::not_gpu, pct_, pct_, w};
+      }
+      idle_gpu_windows_ = 0;
 
       if (bad) {
         good_windows_ = 0;
@@ -372,10 +468,21 @@ namespace vr::rscale {
           up_wait_ns_ = cfg_.up_wait_ns;
         }
         if (pct_ < max_pct_ && (int64_t) good_windows_ * cfg_.window_ns >= up_wait_ns_) {
+          const int64_t next = raise_step(pct_, max_pct_);
+          // 算圖時間大致跟像素數（比例的平方）成正比
+          if (up_wait_ns_ > cfg_.up_wait_ns && w.gpu_frames > 0 &&
+              w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_) * 1000 > period_ns * cfg_.up_fit_permille) {
+            good_windows_ = 0;
+            if (no_room_told_) {
+              return std::nullopt;
+            }
+            no_room_told_ = true;
+            return decision_t {action_e::no_room, pct_, pct_, w};
+          }
           decision_t d;
           d.window = w;
           d.prev_pct = pct_;
-          pct_ = raise_step(pct_, max_pct_);
+          pct_ = (int) next;
           d.pct = pct_;
           if (pct_ == d.prev_pct) {
             return std::nullopt;  // 已經到上限
@@ -438,11 +545,14 @@ namespace vr::rscale {
     window_t win_ {};
     int bad_windows_ = 0;
     int good_windows_ = 0;
+    int idle_gpu_windows_ = 0;  ///< 連續幾個視窗「撐不住、但顯示卡很閒」
     int64_t up_wait_ns_ = 60 * k_ns_per_s;
     bool probe_ = false;
     int probe_prev_pct_ = 100;
     int64_t probe_at_ns_ = 0;
     int64_t last_at_min_ns_ = 0;
+    int64_t last_not_gpu_ns_ = 0;
+    bool no_room_told_ = false;
     bool decided_ = false;
   };
 
