@@ -1151,7 +1151,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 `Sunshine/src/vr/vr_dual_consist.h`（純邏輯）、`Sunshine/src/vr/vr_compat.cpp`（取樣進來之後的比對與 log）
 
 server 每 2 秒把左右眼各縮成 64×64 灰階比一次；場次開頭 20 秒另外逐幀比（`opening` 開頭的行，只統計、不進判定）。
-**只記錄，不會退回單卡**；結果進 `[VIPLE-VR-COMPAT] outcome` 的 `consist=`（`ok`／`warn`＝零星不一致／`bad`＝曾連續 N 次／`cleared`＝同 `bad`，但之後驅動層用第一張卡重畫核對為相同，2.1.64 起；`cleared` 不列入 `checks=`）。
+**只記錄，不會退回單卡**；結果進 `[VIPLE-VR-COMPAT] outcome` 的 `consist=`（`ok`／`warn`＝零星不一致／`bad`＝曾連續 N 次，或驅動層核對連續兩次確認第二張卡畫錯（與狀態面板 `EYES-DIFFER` 同條件）／`cleared`＝同 `bad`（縮圖連續 N 次），但之後驅動層用第一張卡重畫核對為相同，2.1.64 起；`cleared` 不列入 `checks=`）。`bad`（含連續兩次確認畫錯）皆會加入 `checks=dual_inconsistent`，但僅寫進 outcome log 與摘要，不會寫入相容失敗紀錄檔、不影響下一場自動選卡。
 
 ```
 [VIPLE-DUAL-CONSIST] shift window: center=-11 search=-17..-9 (from session FOV)
@@ -2132,7 +2132,7 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
 ```
 [VIPLE-VR-LATCH] controller mode=<legacy|v2|v3> targetPct=N hostPeriod=…ms integSeed=<ppm|none> ab=<off|秒:模式:pct> acquire=<0|1>
                                                                                     ← targetPct 印生效值（v3 且 vr_latch_target_v3_pct > 0 時是它）；integSeed＝v3 從上一個 session
-                                                                                       學到的積分（兩端的時鐘差）起步；acquire＝這個 session 會不會用到定時步進
+                                                                                       學到的積分（兩端的時鐘差）起步；acquire＝這個 session 會不會用到定時步進（v2 與 v3 都計入）
 [VIPLE-VR-LATCH] 10s: … mode=v3 st=<wait|measure|burst|track> gate=<0|1> steps=N bad=N
                                                                                     ← v3：st＝wait（節拍閘門關著：黑幀、host 沒在出幀、影像停住，輸出只剩積分）／measure（收 5 筆）／
                                                                                        burst（定時步進與它的盲區）／track（PI 追蹤）；steps＝累計步進次數；bad＝失敗的輪數。
@@ -2143,6 +2143,8 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
 [VIPLE-VR-LATCH] step result: moved=n/a of …us err=n/a -> void                          ← 那一步量不到結果（量完之前 host 掉拍、影像停住或 LATCH 停了）：不算成敗
 [VIPLE-VR-LATCH] opening acquire closed after N s (phase settled)                       ← v2：開場的一次對準收工，之後只靠 PI
 [VIPLE-VR-LATCH] opening acquire closed after N s (arrival jitter: the steps kept reversing) ← 開場滿 30 秒後對準的方向又反過來 3 次：那是到達抖動，不是還沒收斂
+[VIPLE-VR-LATCH] intro reset: host phase became <ontime|late> integWas=…              ← v2：連續 unknown 滿 2 秒後首度出現 host 判定，重置積分與 EMA 並重開 acquire
+[VIPLE-VR-LATCH] period reset: old=…ms new=…ms integWas=…                             ← 顯示週期連續 5 筆偏離 > 2% 且彼此差 ≤ 2%，確認換更新率並重置
 [VIPLE-VR-LATCH] ab -> mode=… targetPct=N                                               ← vr_latch_ab 的同場 A/B 每次切換（切換後第一個 10 s 視窗不要算）
 [VIPLE-VR-LATCH] vr_latch_ab could not be parsed (…) - ignored                          ← 格式錯：當成沒設
 [VIPLE-VR-KICK] dev: PostPresent free-run for N ms                                      ← server（dev，`vr_dev_kick_every_s`，2026-10-10）：把 driver 的節拍模式暫時改成
@@ -2255,8 +2257,9 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
   重送的舊畫面）相位是任意的，量到它的 LATCH 不進比例項、積分與一次對準。連續 0.5 秒沒有可用的樣本就只輸出積分（積分不動），滿 10 秒則恢復後
   重新開放一次對準。有資料的場次，最近 20 筆樣本的一致性低於 0.7 時積分也不動。client 的 LATCH 沒有帶 host 幀號（舊版）時，
   看最近 150 ms 送出的影像，至少一半沒趕上才不採計。
-  - `[VIPLE-VR-LATCH] 10s: … lockN=<n> lateSkips=<累計> lockC=<0.00～1.00|n/a> host=<unknown|ontime|late>`：`lateSkips`＝這一場累計沒有採計的 LATCH；
-    `lockC`＝只看採計的樣本的 `lockR`（**遊戲會掉拍時看這個**，`lockR` 含掉拍的樣本，本來就低）；`host`＝最近一則的判定。
+  - `[VIPLE-VR-LATCH] 10s: … lockN=<n> lateSkips=<累計> lockC=<0.00～1.00|n/a> host=<unknown|ontime|late> cohFrozen=<累計> perJump=<累計>`：`lateSkips`＝這一場累計沒有採計的 LATCH；
+    `lockC`＝只看採計的樣本的 `lockR`（**遊戲會掉拍時看這個**，`lockR` 含掉拍的樣本，本來就低）；`host`＝最近一則的判定；
+    `cohFrozen`＝累計因一致性不足（`lockR < 0.7`）而擋下積分的筆數；`perJump`＝累計因未確認的顯示週期跳動而被忽略的筆數。
     `lateSkips` 一直增加、`lockC=n/a`＝遊戲每一格都趕不上，這時沒有相位可鎖，`ppm` 應該等於 `integ` 而且兩個都不動。
   - `[VIPLE-VR-CAP] runtime 10s: … offGrid=<沒趕上格線的影像>/<有資料的影像>`：`0/0`＝runtime 沒有交資料（舊版 runtime、或節拍不是跟著 server）。
 - **過載時不採計（§VR-FENCE-LATE）**：host 擷取端的過載旗標設著時（fence 等待超過第一段等待、影像晚到；不一定是 GPU 壓滿），LATCH 量到的 slack 與 CLIENT_TIMING

@@ -524,3 +524,232 @@ TEST(VrLatchOntime, V3) {
   const auto after = avg(d, link_e::frame, "v3 25% of frames miss");
   EXPECT_LE(after.grid_rms_us, before.grid_rms_us + 20.0);
 }
+
+// ── T4：過場期重置、顯示週期去抖動與觀測計數 ──
+
+TEST(VrLatchOntime, IntroUnknownResetsIntegralAndReopensAcquire) {
+  constexpr uint32_t kPeriod144 = 6'944'444;
+  constexpr uint32_t kPeriod72 = 13'888'889;
+  // (a) 過場 40 秒把積分推滿後進遊戲（clean）：積分從 0 起算、回報重置前積分，且 acquire 重開
+  {
+    controller_t c;
+    vr::latch::options_t opt;
+    opt.acquire = true;
+    c.configure(mode_e::v2, 40, kPeriod72, opt);
+    int64_t now = 0;
+    uint32_t f = 0;
+    vr::latch::result_t r;
+    // 先在目標上跑 35 s unknown 把開場 acquire 關掉
+    for (int i = 0; i < 350; ++i) {
+      r = c.on_latch(2778, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+      ASSERT_FALSE(r.intro_reset);
+    }
+    // 再用偏高 slack 40 s unknown 把積分推到近上限（單筆誤差保持在 acquire 門檻內以免誤觸發 burst，靠長時間推高積分）
+    for (int i = 0; i < 400; ++i) {
+      r = c.on_latch(2778 + 900, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+      ASSERT_FALSE(r.intro_reset);
+    }
+    // 實際 50 fps 過場常把積分推滿到 +150 ppm：再確認再拉高
+    for (int i = 0; i < 2000; ++i) {
+      r = c.on_latch(2778 + 1000, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+      ASSERT_FALSE(r.intro_reset);
+    }
+    const double prev_integ = r.integral_ppm;
+    ASSERT_GT(prev_integ, 140.0);
+
+    // 進遊戲第一筆 clean（剛好在目標上）：重置積分與 EMA、回報 intro_reset
+    r = c.on_latch(2778, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    EXPECT_TRUE(r.intro_reset);
+    EXPECT_DOUBLE_EQ(r.intro_reset_prev_integ, prev_integ);
+    EXPECT_NEAR(r.integral_ppm, 0.0, 0.01);
+    EXPECT_EQ(r.coh_frozen, 0u);
+
+    // 接著 5 筆偏離目標：acquire 已重開，會觸發 burst
+    int bursts = 0;
+    for (int i = 0; i < 5; ++i) {
+      r = c.on_latch(5500, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+      EXPECT_FALSE(r.intro_reset);
+      if (r.burst_us > 0) {
+        ++bursts;
+      }
+    }
+    EXPECT_EQ(bursts, 1);
+  }
+
+  // (b) 過場 ≥ 2 s 後第一筆是 suspect：一樣重置積分，且之後 clean 不會二次重置
+  {
+    controller_t c;
+    c.configure(mode_e::v2, 40, kPeriod144);
+    int64_t now = 0;
+    uint32_t f = 0;
+    vr::latch::result_t r;
+    for (int i = 0; i < 40; ++i) {
+      r = c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+    }
+    const double prev_integ = r.integral_ppm;
+    ASSERT_GT(prev_integ, 1.0);
+    r = c.on_latch(1000, kPeriod144, now += 100 * k_ms, ++f, sample_e::suspect);
+    EXPECT_TRUE(r.intro_reset);
+    EXPECT_DOUBLE_EQ(r.intro_reset_prev_integ, prev_integ);
+    EXPECT_DOUBLE_EQ(r.integral_ppm, 0.0);
+    r = c.on_latch(2778, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    EXPECT_FALSE(r.intro_reset);
+  }
+
+  // (c) 零星一兩筆（以及 1.5 s < 2 s）unknown 不觸發重置
+  {
+    controller_t c;
+    c.configure(mode_e::v2, 40, kPeriod144);
+    int64_t now = 0;
+    uint32_t f = 0;
+    vr::latch::result_t r;
+    for (int i = 0; i < 50; ++i) {
+      r = c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    }
+    const double integ = r.integral_ppm;
+    ASSERT_GT(integ, 1.0);
+    for (int i = 0; i < 2; ++i) {
+      r = c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+      EXPECT_FALSE(r.intro_reset);
+    }
+    r = c.on_latch(2778, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    EXPECT_FALSE(r.intro_reset);
+    EXPECT_GT(r.integral_ppm, integ);  // 未觸發重置，積分照常延續（未被歸零）
+
+    // 1.5 s unknown（16 筆間隔 100 ms = 1.5 s）也不觸發
+    const double integ_before_short = r.integral_ppm;
+    for (int i = 0; i < 16; ++i) {
+      c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::unknown);
+    }
+    r = c.on_latch(2778, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    EXPECT_FALSE(r.intro_reset);
+    EXPECT_GT(r.integral_ppm, integ_before_short);
+  }
+}
+
+TEST(VrLatchOntime, AllUnknownSessionUnchanged) {
+  // 整場 unknown（SteamVR 路徑／舊 client）：不可觸發 intro_reset 或 coh_frozen
+  controller_t c;
+  vr::latch::options_t opt;
+  opt.acquire = true;
+  c.configure(mode_e::v2, 40, 6'944'444, opt);
+  int64_t now = 0;
+  uint32_t f = 0;
+  for (int i = 0; i < 500; ++i) {
+    const int32_t slack = (i % 2) ? 5000 : 800;  // 極度分散：但 unknown 不應擋積分
+    const auto r = c.on_latch(slack, 6'944'444, now += 100 * k_ms, ++f, sample_e::unknown);
+    EXPECT_FALSE(r.intro_reset);
+    EXPECT_FALSE(r.period_reset);
+    EXPECT_EQ(r.coh_frozen, 0u);
+    EXPECT_EQ(r.period_jumps, 0u);
+  }
+  // 確認既有關鍵輸出與 OnTimeGameIsUnchanged 的 before 閉迴路完全一致
+  auto s = scene(steady_game);
+  s.jitter_us = 150.0;
+  const auto res = run(s, link_e::none, 42);
+  EXPECT_LT(res.grid_rms_us, 100.0);
+  EXPECT_EQ(res.suspects, 0u);
+}
+
+TEST(VrLatchOntime, PeriodJitterIgnoredAndRealChangeResets) {
+  constexpr uint32_t kPeriod144 = 6'944'444;
+  constexpr uint32_t kPeriod120 = 8'333'333;
+  constexpr uint32_t kPeriod90 = 11'111'111;
+  constexpr uint32_t kPeriod72 = 13'888'889;
+
+  // (a) 單筆／4 筆跳動不重置；重複 frameId 不累計；彼此相差 > 2% 不重置
+  {
+    controller_t c;
+    c.configure(mode_e::v2, 40, kPeriod144);
+    int64_t now = 0;
+    uint32_t f = 0;
+    vr::latch::result_t r;
+    for (int i = 0; i < 50; ++i) {
+      r = c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    }
+    const double integ = r.integral_ppm;
+    ASSERT_GT(integ, 1.0);
+    const double target_old = r.target_us;
+
+    // 單筆跳動
+    r = c.on_latch(5000, kPeriod72, now += 100 * k_ms, ++f, sample_e::clean);
+    EXPECT_FALSE(r.period_reset);
+    EXPECT_DOUBLE_EQ(r.integral_ppm, integ);
+    EXPECT_DOUBLE_EQ(r.target_us, target_old);
+    EXPECT_EQ(r.period_jumps, 1u);
+
+    // 連續 10 筆重複 frameId 帶新週期：不湊滿 5 筆
+    for (int i = 0; i < 10; ++i) {
+      r = c.on_latch(5000, kPeriod72, now += 100 * k_ms, f, sample_e::clean);
+      EXPECT_FALSE(r.period_reset);
+    }
+    EXPECT_EQ(r.period_jumps, 1u);
+
+    // 連續 4 筆新 frameId 帶 kPeriod72：仍未滿 5 筆（第一筆在上面已換成 f，這裡重來：先回原週期再送 4 筆）
+    c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    const uint64_t jumps_base = r.period_jumps;
+    for (int i = 0; i < 4; ++i) {
+      r = c.on_latch(5000, kPeriod72, now += 100 * k_ms, ++f, sample_e::clean);
+      EXPECT_FALSE(r.period_reset);
+      EXPECT_DOUBLE_EQ(r.target_us, target_old);
+    }
+    EXPECT_EQ(r.period_jumps, jumps_base + 4u);
+
+    // 交替 72 / 90 Hz 共 10 筆（先回原週期清除上面 4 筆 kPeriod72 候選）：彼此相差 > 2%，不觸發重置
+    c.on_latch(3600, kPeriod144, now += 100 * k_ms, ++f, sample_e::clean);
+    for (int i = 0; i < 10; ++i) {
+      r = c.on_latch(5000, (i % 2) ? kPeriod90 : kPeriod72, now += 100 * k_ms, ++f, sample_e::clean);
+      EXPECT_FALSE(r.period_reset);
+      EXPECT_DOUBLE_EQ(r.target_us, target_old);
+    }
+  }
+
+  // (b) 真的換更新率（144→72 Hz、120→90 Hz）：連續 5 筆（0.5 s ≤ 1 s）重置並帶舊／新週期與重置前積分
+  for (const auto [from_p, to_p] : {std::pair {kPeriod144, kPeriod72}, std::pair {kPeriod120, kPeriod90}}) {
+    controller_t c;
+    vr::latch::options_t opt;
+    opt.acquire = true;
+    c.configure(mode_e::v2, 40, 0, opt);  // 不固定 host_period，讓目標隨 display_period_ns 變化
+    int64_t now = 0;
+    uint32_t f = 0;
+    vr::latch::result_t r;
+    for (int i = 0; i < 60; ++i) {
+      r = c.on_latch((int32_t) (0.4 * from_p / 1000.0) + 700, from_p, now += 100 * k_ms, ++f, sample_e::clean);
+    }
+    const double prev_integ = r.integral_ppm;
+    ASSERT_GT(prev_integ, 1.0);
+    const int64_t switch_t0 = now;
+    const int32_t new_target = (int32_t) std::lround(0.4 * to_p / 1000.0);
+    int resets = 0;
+    for (int i = 1; i <= 5; ++i) {
+      r = c.on_latch(new_target, to_p, now += 100 * k_ms, ++f, sample_e::clean);
+      if (i < 5) {
+        EXPECT_FALSE(r.period_reset);
+      } else {
+        ++resets;
+        EXPECT_TRUE(r.period_reset);
+        EXPECT_EQ(r.period_reset_old_ns, from_p);
+        EXPECT_EQ(r.period_reset_new_ns, to_p);
+        EXPECT_DOUBLE_EQ(r.period_reset_prev_integ, prev_integ);
+        EXPECT_NEAR(r.integral_ppm, 0.0, 0.01);
+        EXPECT_NEAR(r.target_us, 0.4 * to_p / 1000.0, 1.0);
+        EXPECT_LE(now - switch_t0, 1'000'000'000);
+      }
+    }
+    EXPECT_EQ(resets, 1);
+  }
+}
+
+TEST(VrLatchOntime, CohFrozenCountsIncoherentCleanSamples) {
+  controller_t c;
+  c.configure(mode_e::v2, 40, 6'944'444);
+  int64_t now = 0;
+  uint32_t f = 0;
+  vr::latch::result_t r;
+  // 交替 ±1200 µs（未超過比例項飽和 ±200 ppm，但一致性遠低於 0.7）
+  for (int i = 0; i < 40; ++i) {
+    const int32_t slack = (i % 2) ? (2778 + 1200) : (2778 - 1200);
+    r = c.on_latch(slack, 6'944'444, now += 100 * k_ms, ++f, sample_e::clean);
+  }
+  EXPECT_GT(r.coh_frozen, 0u);
+}

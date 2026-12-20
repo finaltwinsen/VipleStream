@@ -188,6 +188,14 @@ namespace vr::latch {
     double acq_open_s = 0;
     uint64_t suspects = 0;  ///< §VR-LATCH-ONTIME：累計沒有採用的 LATCH（影像沒趕上格線）
     sample_e sample = sample_e::unknown;  ///< 最近一則 LATCH 的判定
+    uint64_t coh_frozen = 0;  ///< 累計因相位一致性不足（integral_trusted() 為 false 且未飽和）而擋下積分的筆數
+    uint64_t period_jumps = 0;  ///< 累計因未確認的顯示週期跳動而被忽略的筆數
+    bool intro_reset = false;  ///< 連續 ≥ 2 s 的 unknown 過場首度轉為 clean／suspect 而重置（僅 v2）
+    double intro_reset_prev_integ = 0;  ///< 過場重置前的 integral_（ppm）
+    bool period_reset = false;  ///< 這一筆確認換更新率並重置
+    uint32_t period_reset_old_ns = 0;  ///< 換更新率前的顯示週期（ns）
+    uint32_t period_reset_new_ns = 0;  ///< 換更新率後的新顯示週期（ns）
+    double period_reset_prev_integ = 0;  ///< 換更新率重置前的 integral_（ppm）
   };
 
   /// §VR-LATCH-V3：circ_median() 的結果
@@ -287,6 +295,8 @@ namespace vr::latch {
     // §VR-LATCH-ONTIME 參數
     static constexpr int64_t kSuspectHoldNs = 500'000'000;  ///< 連續這麼久沒有可用的樣本：比例項拿掉
     static constexpr int64_t kSuspectReopenNs = 10'000'000'000;  ///< 這麼久沒有可用的樣本：恢復後重新開放一次對準
+    static constexpr int64_t kUnknownIntroNs = 2'000'000'000;  ///< 連續 unknown 滿這麼久後第一次變 clean／suspect 就重置
+    static constexpr int kPeriodChangeConfirm = 5;  ///< 顯示週期偏離 > 2% 且彼此差 ≤ 2% 連續這麼多筆（不含重複 frameId）才確認換更新率
     /// 樣本的相位一致性（同 log 的 lockR，這裡看最近 kCohN 筆）低於這個值時積分不動：相位散得很開時，誤差的平均值反映的是
     /// 頭盔端的忙碌期把到達時刻往哪邊推，不是時鐘差。時鐘差 130 ppm 在 2 秒裡只移 0.26 ms，一致性仍接近 1，不會被擋。
     /// 只在有 host 判定的場次作用（sample_e::clean）
@@ -431,6 +441,14 @@ namespace vr::latch {
     uint64_t slips_ = 0;
     uint64_t dropped_ = 0;
     uint64_t suspects_ = 0;  ///< §VR-LATCH-ONTIME
+    uint64_t coh_frozen_ = 0;
+    uint64_t period_jumps_ = 0;
+    bool have_period_ = false;  ///< 是否已收到過合法 display_period_ns
+    uint32_t pending_period_min_ns_ = 0;
+    uint32_t pending_period_max_ns_ = 0;
+    int pending_period_n_ = 0;
+    bool have_unknown_since_ = false;
+    int64_t unknown_since_ns_ = 0;
     int64_t suspect_since_ns_ = 0;  ///< 上一筆可用的樣本之後，第一筆不可用的時刻（0＝最近一筆可用）
     sample_e sample_ = sample_e::unknown;
     std::array<std::array<float, 2>, kCohN> coh_ {};  ///< 環狀：最近幾筆誤差的單位向量

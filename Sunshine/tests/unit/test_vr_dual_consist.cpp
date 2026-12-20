@@ -910,3 +910,40 @@ TEST(VrDualConsist, LayerCheckClearsOnlyTheWarningsBeforeIt) {
   EXPECT_FALSE(c.cleared(2));
   EXPECT_STREQ(consist_outcome_name(false, true, true), "warn");
 }
+
+TEST(VrDualConsist, TwoConsecutiveWrongVerifiesUpgradeOutcomeToBad) {
+  using vr::compat::consist_outcome_name;
+  // 好壞交錯（any_warning=false, any_bad=true）＋連續兩次確認畫錯 → bad
+  {
+    vr::compat::consist_clear_t c;
+    c.on_verify(false, true, 0);
+    EXPECT_FALSE(c.verified_wrong);
+    EXPECT_STREQ(consist_outcome_name(false, true, c.cleared(0), c.verified_wrong), "warn");
+    c.on_verify(false, false, 0);  // 無結論不動 streak
+    EXPECT_FALSE(c.verified_wrong);
+    c.on_verify(false, true, 0);
+    EXPECT_TRUE(c.verified_wrong);
+    EXPECT_STREQ(consist_outcome_name(false, true, c.cleared(0), c.verified_wrong), "bad");
+    // 之後再收到相同仍維持 bad
+    c.on_verify(true, false, 0);
+    EXPECT_TRUE(c.verified_wrong);
+    EXPECT_STREQ(consist_outcome_name(false, true, c.cleared(0), c.verified_wrong), "bad");
+  }
+  // 只有一次畫錯、或 wrong → same → wrong 不連續 → 照舊 warn
+  {
+    vr::compat::consist_clear_t c;
+    c.on_verify(false, true, 0);
+    c.on_verify(true, false, 0);
+    c.on_verify(false, true, 0);
+    EXPECT_FALSE(c.verified_wrong);
+    EXPECT_STREQ(consist_outcome_name(false, true, c.cleared(0), c.verified_wrong), "warn");
+  }
+  // 縮圖全 ok 但連續兩次確認畫錯 → bad；只有一次 → ok
+  {
+    vr::compat::consist_clear_t c;
+    c.on_verify(false, true, 0);
+    EXPECT_STREQ(consist_outcome_name(false, false, c.cleared(0), c.verified_wrong), "ok");
+    c.on_verify(false, true, 0);
+    EXPECT_STREQ(consist_outcome_name(false, false, c.cleared(0), c.verified_wrong), "bad");
+  }
+}

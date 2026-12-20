@@ -691,6 +691,7 @@ namespace vr::compat {
     s.any_bad = g_consist.any_bad;
     s.any_warning = g_consist.any_warning;
     s.cleared = g_consist_clear.cleared(g_consist.warnings);
+    s.verified_wrong = g_consist_clear.verified_wrong;
     s.last = g_consist_last;
     s.last_ratio = g_consist_last_ratio;
     s.last_corr = g_consist_last_corr;

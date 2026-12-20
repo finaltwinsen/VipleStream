@@ -969,6 +969,8 @@ namespace vr {
     r.burst_us = 0;
     r.step_why = 0;
     r.eval_valid = false;
+    r.intro_reset = false;
+    r.period_reset = false;
     return r;
   }
 

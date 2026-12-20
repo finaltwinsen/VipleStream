@@ -3309,6 +3309,15 @@ namespace stream {
                         << ::vr::latch::eval_outcome_name(r.eval_outcome);
       }
     }
+    if (r.intro_reset) {
+      BOOST_LOG(info) << "[VIPLE-VR-LATCH] intro reset: host phase became " << ::vr::latch::sample_name(r.sample)
+                      << " integWas=" << std::format("{:.1f}", r.intro_reset_prev_integ);
+    }
+    if (r.period_reset) {
+      BOOST_LOG(info) << "[VIPLE-VR-LATCH] period reset: old=" << std::format("{:.2f}", r.period_reset_old_ns / 1e6)
+                      << "ms new=" << std::format("{:.2f}", r.period_reset_new_ns / 1e6)
+                      << "ms integWas=" << std::format("{:.1f}", r.period_reset_prev_integ);
+    }
     if (r.acq_closed) {
       // §VR-LATCH-V2-ACQ：開場的一次對準到此為止（換更新率才會重新開放）
       BOOST_LOG(info) << "[VIPLE-VR-LATCH] opening acquire closed after " << std::format("{:.1f}", r.acq_open_s) << (r.acq_noisy ? " s (arrival jitter: the steps kept reversing)" : " s (phase settled)");
@@ -4523,7 +4532,8 @@ namespace stream {
                         // §VR-LATCH-ONTIME：lateSkips＝累計沒有採用的 LATCH（影像沒趕上格線）、lockC＝只看採用的樣本的 lockR、
                         // host＝最近一則的判定（unknown＝沒有資料，照原本的做法）
                         << " lateSkips=" << ls.suspects << " lockC=" << lock_r(vr_state.take_latch_clean_coherence().r_last)
-                        << " host=" << ::vr::latch::sample_name(ls.sample);
+                        << " host=" << ::vr::latch::sample_name(ls.sample)
+                        << " cohFrozen=" << ls.coh_frozen << " perJump=" << ls.period_jumps;
         // §VR-LATCH-V3：連續追蹤夠久的積分＝兩台機器的時鐘差，記在行程內給下一個 session 當起點
         if (const auto learned = vr_state.latch_learned(vr_steady_ns())) {
           ::vr::latch::remember(ctl.latchHostPeriodNs, *learned);
@@ -10529,9 +10539,9 @@ namespace stream {
               BOOST_LOG(warning) << "[VIPLE-VR-LATCH] vr_latch_ab could not be parsed (expected <seconds 20-600>:<legacy|v2|v3>:<target%>) - ignored"sv;
             }
           }
-          // acquire 印的是這個 session 會不會用到（設定開著、而且設定的模式或 A/B 的另一段是 v3）
+          // acquire 印的是這個 session 會不會用到（設定開著、而且設定的模式或 A/B 的另一段是 v2 或 v3）
           const bool acquire_used = latch_opt.acquire &&
-                                    (mode == ::vr::latch::mode_e::v3 || (ctl.latchAbSeconds > 0 && ctl.latchAbModeB == ::vr::latch::mode_e::v3));
+                                    (mode != ::vr::latch::mode_e::legacy || (ctl.latchAbSeconds > 0 && ctl.latchAbModeB != ::vr::latch::mode_e::legacy));
           BOOST_LOG(info) << "[VIPLE-VR-LATCH] controller mode=" << ::vr::latch::mode_name(mode)
                           << " targetPct=" << target_pct << " hostPeriod=" << std::format("{:.2f}", host_period / 1e6) << "ms"
                           << " integSeed=" << (latch_opt.have_seed ? std::format("{:.1f}", latch_opt.seed_integral_ppm) : "none"s)

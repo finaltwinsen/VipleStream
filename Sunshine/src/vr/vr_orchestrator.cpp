@@ -1035,9 +1035,9 @@ namespace vr::orchestrator {
         }
         // §VR-DUAL-CONSIST：一卡一眼場次的兩眼一致性（先只記錄、不退回單卡）：寫進 outcome 與匿名 log 的 vrCompat 摘要
         const ::vr::compat::consist_state_t cs = ::vr::compat::dual_consist_state();
-        if (data.final == ::vr::compat::step_e::dual && cs.available) {
-          data.consist = ::vr::compat::consist_outcome_name(cs.any_warning, cs.any_bad, cs.cleared);
-          if (cs.any_warning && !cs.cleared) {
+        if (data.final == ::vr::compat::step_e::dual && (cs.available || cs.verified_wrong)) {
+          data.consist = ::vr::compat::consist_outcome_name(cs.any_warning, cs.any_bad, cs.cleared, cs.verified_wrong);
+          if ((cs.any_warning && !cs.cleared) || cs.verified_wrong) {
             ::vr::compat::add_outcome_check(data, "dual_inconsistent");
           }
         }

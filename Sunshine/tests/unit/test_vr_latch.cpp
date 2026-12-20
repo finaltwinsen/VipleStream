@@ -457,7 +457,11 @@ TEST(VrLatchTest, V2RefreshRateChangeRestarts) {
   uint32_t id = 0;
   auto r = feed_v2(c, 4444 + 1000, 100, now, id);  // 10 s：積分累積
   ASSERT_GT(r.integral_ppm, 5.0);
-  r = feed_v2(c, 3333, 1, now, id, kPeriod120);  // 換 120 Hz（模數變 8.33 ms），剛好在新目標上
+  r = feed_v2(c, 3333, 1, now, id, kPeriod120);  // 單筆跳動不重置
+  EXPECT_FALSE(r.period_reset);
+  EXPECT_GT(r.integral_ppm, 5.0);
+  r = feed_v2(c, 3333, 4, now, id, kPeriod120);  // 連續 5 筆確認換 120 Hz（模數變 8.33 ms），剛好在新目標上
+  EXPECT_TRUE(r.period_reset);
   EXPECT_NEAR(r.integral_ppm, 0.0, 0.01);  // 重來後只有這一筆的積分
   EXPECT_NEAR(r.err_us, 0.0, 1.0);
   EXPECT_NEAR(r.target_us, 3333.3, 0.5);
@@ -827,7 +831,7 @@ TEST(VrLatchTest, V3SeedIntegral) {
   uint32_t id = 0;
   EXPECT_NEAR(feed_v2(v, 3333, 1, now, id, kPeriod120).integral_ppm, 0.0, 0.01);
 
-  // 追蹤中換更新率（120 → 90 Hz）：和 v2 一樣重來，積分歸零、回到等待
+  // 追蹤中換更新率（120 → 90 Hz）：連續 5 筆確認後才重來，積分歸零、回到等待
   controller_t s;
   opt.seed_integral_ppm = 30.0;
   s.configure(mode_e::v3, 40, kPeriod120, opt);
@@ -836,7 +840,11 @@ TEST(VrLatchTest, V3SeedIntegral) {
   r = feed_v3(s, 3333, 15, now, id);
   ASSERT_EQ(r.phase, vr::latch::kPhaseTrack);
   ASSERT_GT(r.integral_ppm, 25.0);
-  r = feed_v3(s, 4444, 1, now, id, kPeriod90);
+  r = feed_v3(s, 4444, 1, now, id, kPeriod90);  // 單筆跳動不重置
+  EXPECT_FALSE(r.period_reset);
+  EXPECT_GT(r.integral_ppm, 25.0);
+  r = feed_v3(s, 4444, 4, now, id, kPeriod90);  // 滿 5 筆確認換更新率
+  EXPECT_TRUE(r.period_reset);
   EXPECT_EQ(r.integral_ppm, 0.0);
   EXPECT_EQ(r.phase, vr::latch::kPhaseWait);
   EXPECT_FALSE(r.gate_open);
@@ -3415,10 +3423,10 @@ TEST(VrLatchTest, V2AcquireOnlyDuringOpening) {
     now += kStepNs;
     EXPECT_EQ(c.on_latch(5500, kPeriod144, now, ++id).burst_us, 0u);
   }
-  // 換更新率＝新的開場：重新開放
+  // 換更新率＝新的開場：連續 5 筆確認換率後再收滿 5 筆重新開放
   constexpr uint32_t kPeriod120b = 8'333'333;
   vr::latch::result_t r;
-  for (int i = 0; i < 6 && r.burst_us == 0; ++i) {
+  for (int i = 0; i < 10 && r.burst_us == 0; ++i) {
     now += kStepNs;
     r = c.on_latch(6500, kPeriod120b, now, ++id);
   }

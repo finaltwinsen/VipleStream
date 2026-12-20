@@ -1041,12 +1041,18 @@ namespace vr::compat {
   struct consist_clear_t {
     uint32_t cleared_warnings = 0;  ///< 核對為相同的那一刻，警告累計到第幾次
     bool wrong_seen = false;
+    int wrong_streak = 0;
+    bool verified_wrong = false;  ///< 連續兩次核對都確認第二張卡畫錯（與狀態面板 EYES-DIFFER 同條件）
 
     /// same＝核對結論是相同；wrong＝第二張卡畫錯；warnings＝此刻的警告累計
     void on_verify(bool same, bool wrong, uint32_t warnings) {
       if (wrong) {
         wrong_seen = true;
+        if (++wrong_streak >= 2) {
+          verified_wrong = true;
+        }
       } else if (same) {
+        wrong_streak = 0;
         cleared_warnings = warnings;
       }
     }
@@ -1056,9 +1062,12 @@ namespace vr::compat {
     }
   };
 
-  /// 給 [VIPLE-VR-COMPAT] outcome 的 consist= 欄位：bad＝至少有連續 N 次不一致；cleared＝同 bad，但驅動層核對後兩眼相同；
-  /// warn＝零星不一致；ok＝全部一致
-  inline const char *consist_outcome_name(bool any_warning, bool any_bad, bool cleared = false) {
+  /// 給 [VIPLE-VR-COMPAT] outcome 的 consist= 欄位：bad＝至少有連續 N 次不一致、或連續兩次驅動層核對確認第二張卡畫錯；
+  /// cleared＝縮圖警告之後驅動層核對為相同（未曾連續兩次畫錯）；warn＝零星不一致；ok＝全部一致
+  inline const char *consist_outcome_name(bool any_warning, bool any_bad, bool cleared = false, bool verified_wrong = false) {
+    if (verified_wrong) {
+      return "bad";
+    }
     if (any_warning) {
       return cleared ? "cleared" : "bad";
     }

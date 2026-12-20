@@ -163,6 +163,8 @@ namespace vr::latch {
     r.mode = mode_;
     r.suspects = suspects_;
     r.sample = sample_;
+    r.coh_frozen = coh_frozen_;
+    r.period_jumps = period_jumps_;
     if (mode_ == mode_e::v3) {
       // log 的欄位名沿用 v2：slackEma＝目標＋誤差（誤差＝環狀中位數到目標的最短路徑，方向鎖存之後）
       r.target_us = target_v2_us();
@@ -210,44 +212,139 @@ namespace vr::latch {
   }
 
   result_t controller_t::on_latch(int32_t slack_us, uint32_t display_period_ns, int64_t now_ns, uint32_t frame_id, sample_e sample) {
+    const bool dup_frame = have_frame_ && frame_id == last_frame_id_;
+    bool period_reset = false;
+    uint32_t period_old_ns = 0;
+    uint32_t period_new_ns = 0;
+    double period_prev_integ = 0;
+
     // 顯示週期只接受 5 ms～50 ms（200～20 Hz）；其他值沿用上次
     if (display_period_ns >= 5'000'000 && display_period_ns <= 50'000'000) {
-      // §VR-LATCH-V2：換更新率（例如 120→90 Hz）時舊的誤差與積分都不再適用
-      // （v3 也適用；have_ema_ 在 v3 表示「這個顯示週期已經收過樣本」，第一則 LATCH 不會把起點的積分清掉）
-      // §VR-LATCH-ONTIME：影像一直沒趕上格線時 have_ema_ 也是 false，但這個顯示週期收過 LATCH——換更新率照樣要重來
-      if (mode_ != mode_e::legacy && (have_ema_ || suspect_since_ns_ != 0) &&
-          std::abs((double) display_period_ns - (double) period_ns_) > kPeriodChange * (double) period_ns_) {
-        have_ema_ = false;
-        integral_ = 0;
-        have_prev_slack_ = false;
-        coh_n_ = 0;
-        // §VR-LATCH-V2-ACQ：換更新率＝新的開場，一次對準重新開放
-        reopen_acquire();
-        if (mode_ == mode_e::v3) {
-          // 樣本是取模舊週期的相位、閘門的幀率也是舊的：全部重來；走到一半的步進不再評估（不帶出結果）
-          v3_to_wait();
-          v3_clear_gate();
-          v3_abort_round();
+      if (mode_ == mode_e::legacy || !have_period_) {
+        period_ns_ = display_period_ns;
+        have_period_ = true;
+      } else if (!dup_frame) {
+        // §VR-LATCH-V2：單筆跳動（例如漏格）不可清空狀態；連續 kPeriodChangeConfirm 筆且彼此相差 ≤ 2% 才算換更新率
+        const bool differs = std::abs((double) display_period_ns - (double) period_ns_) > kPeriodChange * (double) period_ns_;
+        if (!differs) {
+          pending_period_n_ = 0;
+          pending_period_min_ns_ = 0;
+          pending_period_max_ns_ = 0;
+          period_ns_ = display_period_ns;
+        } else {
+          if (pending_period_n_ > 0) {
+            const uint32_t lo = std::min(pending_period_min_ns_, display_period_ns);
+            const uint32_t hi = std::max(pending_period_max_ns_, display_period_ns);
+            if ((double) (hi - lo) <= kPeriodChange * (double) hi) {
+              pending_period_min_ns_ = lo;
+              pending_period_max_ns_ = hi;
+              ++pending_period_n_;
+            } else {
+              pending_period_n_ = 1;
+              pending_period_min_ns_ = display_period_ns;
+              pending_period_max_ns_ = display_period_ns;
+            }
+          } else {
+            pending_period_n_ = 1;
+            pending_period_min_ns_ = display_period_ns;
+            pending_period_max_ns_ = display_period_ns;
+          }
+          if (pending_period_n_ < kPeriodChangeConfirm) {
+            // 還沒確認換更新率前跳過這一筆的相位更新，避免異常週期對應的 slack 毒化 EMA／積分或誤發 burst
+            ++period_jumps_;
+            last_latch_ns_ = now_ns;
+            have_frame_ = true;
+            last_frame_id_ = frame_id;
+            have_prev_slack_ = false;
+            return hold();
+          }
+          pending_period_n_ = 0;
+          pending_period_min_ns_ = 0;
+          pending_period_max_ns_ = 0;
+          // §VR-LATCH-V2：換更新率（例如 120→90 Hz）時舊的誤差與積分都不再適用
+          // （v3 也適用；have_ema_ 在 v3 表示「這個顯示週期已經收過樣本」，第一則 LATCH 不會把起點的積分清掉）
+          // §VR-LATCH-ONTIME：影像一直沒趕上格線時 have_ema_ 也是 false，但這個顯示週期收過 LATCH——換更新率照樣要重來
+          if (have_ema_ || suspect_since_ns_ != 0) {
+            period_reset = true;
+            period_old_ns = period_ns_;
+            period_new_ns = display_period_ns;
+            period_prev_integ = integral_;
+            have_ema_ = false;
+            integral_ = 0;
+            have_prev_slack_ = false;
+            coh_n_ = 0;
+            // §VR-LATCH-V2-ACQ：換更新率＝新的開場，一次對準重新開放
+            reopen_acquire();
+            if (mode_ == mode_e::v3) {
+              // 樣本是取模舊週期的相位、閘門的幀率也是舊的：全部重來；走到一半的步進不再評估（不帶出結果）
+              v3_to_wait();
+              v3_clear_gate();
+              v3_abort_round();
+            }
+          }
+          period_ns_ = display_period_ns;
         }
       }
-      period_ns_ = display_period_ns;
     }
+
+    // 過場期（連續 unknown ≥ 2 s）結束、首度出現 host 判定（clean 或 suspect）時重置；
+    // 僅做 v2：v3 有行程內 seed 積分起點且內建節拍閘門擋低幀率過場，legacy 依規格不動
+    bool intro_reset = false;
+    double intro_prev_integ = 0;
+    if (mode_ == mode_e::v2 && (!dup_frame || sample == sample_e::suspect)) {
+      if (sample == sample_e::unknown) {
+        if (!have_unknown_since_) {
+          have_unknown_since_ = true;
+          unknown_since_ns_ = now_ns;
+        }
+      } else if (have_unknown_since_) {
+        const int64_t unknown_dur = now_ns - unknown_since_ns_;
+        have_unknown_since_ = false;
+        unknown_since_ns_ = 0;
+        if (unknown_dur >= kUnknownIntroNs) {
+          intro_reset = true;
+          intro_prev_integ = integral_;
+          integral_ = 0;
+          have_ema_ = false;
+          coh_n_ = 0;
+          have_prev_slack_ = false;
+          reopen_acquire();
+        }
+      }
+    }
+
     // §VR-LATCH-ONTIME：client 重送的上一筆（同一個 frameId）不改判定
+    result_t r;
     if (sample == sample_e::suspect) {
-      return on_suspect(now_ns, frame_id);
+      r = on_suspect(now_ns, frame_id);
+    } else {
+      if (!dup_frame) {
+        end_suspect(now_ns);
+        sample_ = sample;
+      }
+      switch (mode_) {
+        case mode_e::v3:
+          r = on_latch_v3(slack_us, now_ns, frame_id);
+          break;
+        case mode_e::v2:
+          r = on_latch_v2(slack_us, now_ns, frame_id);
+          break;
+        default:
+          r = on_latch_legacy(slack_us, now_ns);
+          break;
+      }
     }
-    if (!(have_frame_ && frame_id == last_frame_id_)) {
-      end_suspect(now_ns);
-      sample_ = sample;
+    if (intro_reset) {
+      r.intro_reset = true;
+      r.intro_reset_prev_integ = intro_prev_integ;
     }
-    switch (mode_) {
-      case mode_e::v3:
-        return on_latch_v3(slack_us, now_ns, frame_id);
-      case mode_e::v2:
-        return on_latch_v2(slack_us, now_ns, frame_id);
-      default:
-        return on_latch_legacy(slack_us, now_ns);
+    if (period_reset) {
+      r.period_reset = true;
+      r.period_reset_old_ns = period_old_ns;
+      r.period_reset_new_ns = period_new_ns;
+      r.period_reset_prev_integ = period_prev_integ;
     }
+    return r;
   }
 
   // ── §VR-LATCH-ONTIME ─────────────────────────────────────────────────
@@ -450,8 +547,13 @@ namespace vr::latch {
     const double max = (double) VR_LATCH_PPM_MAX;
     const double prop = std::clamp(kKpV2 * err, -max, max);  // 只夾比例項，見 VR_LATCH_PPM_TOTAL_MAX
     const bool saturated_same = std::abs(prop) >= max;
-    if (integral_trusted(e, period_us) && !saturated_same) {
-      integral_ = std::clamp(integral_ + kKiV2 * err * dt_s, -kIntegralMax, kIntegralMax);
+    const bool trusted = integral_trusted(e, period_us);
+    if (!saturated_same) {
+      if (trusted) {
+        integral_ = std::clamp(integral_ + kKiV2 * err * dt_s, -kIntegralMax, kIntegralMax);
+      } else {
+        ++coh_frozen_;
+      }
     }
     const int32_t ppm = (int32_t) std::lround(prop + integral_);
     result_t r = decide(now_ns, ppm);
@@ -485,6 +587,8 @@ namespace vr::latch {
     }
     have_ema_ = false;
     have_prev_slack_ = false;
+    have_unknown_since_ = false;
+    unknown_since_ns_ = 0;
     return decide(now_ns, ppm);
   }
 
@@ -978,8 +1082,13 @@ namespace vr::latch {
     const double max = (double) VR_LATCH_PPM_MAX;
     const double prop = std::clamp(kKpV2 * e, -max, max);
     const bool saturated_same = std::abs(prop) >= max;
-    if (integral_trusted(wrap_half(wrap_pos(s, T) - target, T), T) && !saturated_same) {
-      integral_ = std::clamp(integral_ + kKiV2 * e * dt_s, -kIntegralMax, kIntegralMax);
+    const bool trusted = integral_trusted(wrap_half(wrap_pos(s, T) - target, T), T);
+    if (!saturated_same) {
+      if (trusted) {
+        integral_ = std::clamp(integral_ + kKiV2 * e * dt_s, -kIntegralMax, kIntegralMax);
+      } else {
+        ++coh_frozen_;
+      }
     }
     integ_avg_ += 0.01 * (integral_ - integ_avg_);
     err_v3_ = e;

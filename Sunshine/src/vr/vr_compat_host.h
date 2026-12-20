@@ -97,6 +97,7 @@ namespace vr::compat {
     bool any_bad = false;      ///< 至少一次不一致（consist=warn）
     bool any_warning = false;  ///< 至少一次「連續 N 次不一致」（consist=bad）
     bool cleared = false;      ///< 那些警告之後驅動層核對為相同（consist=cleared，見 consist_clear_t）
+    bool verified_wrong = false;  ///< 連續兩次驅動層核對確認第二張卡畫錯（consist=bad）
     consist_status_e last = consist_status_e::ok;
     double last_ratio = 0.0;
     double last_corr = 0.0;
