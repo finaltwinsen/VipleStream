@@ -59,6 +59,9 @@ extern "C" {
 //（2.1.28 起；那兩件事 2.1.1 起就有，位元是這一版才分開）。2.0.417 的頭盔認得 0x2000 卻沒有那兩件事，AV1 丟一張之後畫面可能一路花下去，
 // 所以主機預設只宣告這一位；設定明寫 vr_av1 = enabled 時兩位都宣告。client 看到任一位就可以送 AV1
 #define VIPLE_VR_SERVER_CAP_VR_AV1_HOLD     0x4000
+// §VR-DUAL-AV1：Windows 主機允許 VR AV1、未停用雙顯卡，且兩張實際編碼卡都支援 AV1 NVENC。
+// client 只在看到這一位（且雙顯卡模式未關閉）時才在開場前探測雙 AV1 硬體解碼器，避免單卡主機白開解碼器
+#define VIPLE_VR_SERVER_CAP_DUAL_AV1        0x8000
 
 // /launch 的 vrCaps（十六進位）
 #define VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA  0x01
@@ -80,6 +83,9 @@ extern "C" {
 // §VR-DUAL-MV（2026-12-20）：一卡一眼（dual=1）的場次也會用主機送的協力向量（T_MV，格式與單顯卡相同：兩眼並排一張）。主機看到
 // 這一位才在 dual=1 時回 vrSrvFruc=1；沒宣告的 client 照舊得不到向量、由頭盔自己估
 #define VIPLE_VR_CLIENT_CAP_DUAL_MV         0x400
+// §VR-DUAL-AV1：一卡一眼（dual=1）時也解得開 AV1（兩個 AV1 硬體解碼器實例＋前綴標頭 VIPLE_VR_DUAL_AV1_*）。
+// client 只有在能同時開出兩個 AV1 硬體解碼器時才宣告；沒宣告的舊 client 照舊走 HEVC
+#define VIPLE_VR_CLIENT_CAP_DUAL_AV1        0x800
 
 // /launch 的 vrCodecs（client 能解的 codec）
 #define VIPLE_VR_CODEC_H264  0x01
@@ -134,11 +140,14 @@ extern "C" {
 #define VIPLE_VR_SF_LOSS_HOLD       0x20  // §VR-AV1-LOSS：server 在 <VipleStreamVRSession> 回了 lossHold=1：掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder
 
 // §VR-DUAL-EYE（一張顯示卡畫一隻眼睛，2026-12-05）：兩張卡各編一隻眼，兩張影像接在同一幀裡送——左眼在前、右眼在後，各是
-// (packedW/2) x packedH、各自獨立的 HEVC 位元流（各有 VPS／SPS／PPS；IDR 與 intra refresh 波一起開始）。幀號、FEC、丟幀恢復、
-// 0x81 標頭都照一張算。整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
-// 低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。
-// 協商：client 在 /launch 帶 vrDual=1（解得了兩路）；server 在 <VipleStreamVRSession> 回 dual=1 才這樣送，這時固定是
-// layout=sbs、只用 HEVC；協力向量只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV 時才送。注視點分塊只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES、回應也有 foveaTiles= 時才有：
+// (packedW/2) x packedH、各自獨立的位元流（IDR 與 intra refresh 波一起開始；AV1 雙眼只用 IDR 恢復）。幀號、FEC、丟幀恢復、
+// 0x81 標頭都照一張算。
+//   - HEVC：整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
+//     低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。
+//   - AV1（§VR-DUAL-AV1）：AV1 沒有 Annex-B 起始碼，改用固定 VIPLE_VR_DUAL_AV1_HEADER_SIZE 位元組的前綴標頭（見下方）。
+// 協商：client 在 /launch 帶 vrDual=1（HEVC 解得了兩路）或宣告 VIPLE_VR_CLIENT_CAP_DUAL_AV1（AV1 解得了兩路）；
+// server 在 <VipleStreamVRSession> 回 dual=1 才這樣送，這時固定是 layout=sbs；協力向量只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV 時才送。
+// 注視點分塊只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES、回應也有 foveaTiles= 時才有：
 // 這時 packed＝(2·tile_w)x(2·tile_h)，每段是 tile_w x (2·tile_h)（§VR-DUAL-TILES）；沒有 foveaTiles= 時沒有注視點。
 #define VIPLE_VR_DUAL_MAGIC         "VPLDUAL1"
 #define VIPLE_VR_DUAL_MAGIC_SIZE    8
@@ -175,6 +184,77 @@ static inline uint32_t viple_vr_dual_left_len(const unsigned char* frame, uint32
         n |= (uint32_t)(t[VIPLE_VR_DUAL_MAGIC_SIZE + i] & 0x7Fu) << (7 * i);
     }
     return n > 0 && n < len - VIPLE_VR_DUAL_TRAILER_SIZE ? n : 0;
+}
+
+// §VR-DUAL-AV1：AV1 雙眼小標頭（HEVC 靠起始碼分眼，格式維持上面的 13 B 尾巴不變）。
+// 線上格式：[Header 12 B] [Left Eye AV1 OBUs (leftLen B)] [Right Eye AV1 OBUs (len - 12 - leftLen B)]
+//   Bytes 0..3 : magic "VDA1"
+//   Byte  4    : version (1)
+//   Bytes 5..7 : reserved (v1 一律為 0；解析時非 0 拒絕)
+//   Bytes 8..11: leftLen (uint32_t little-endian)
+#define VIPLE_VR_DUAL_AV1_MAGIC         "VDA1"
+#define VIPLE_VR_DUAL_AV1_MAGIC_SIZE    4
+#define VIPLE_VR_DUAL_AV1_VERSION       1
+#define VIPLE_VR_DUAL_AV1_HEADER_SIZE   12
+// 單眼位元流上限（32 MiB；兩眼合計 ≤ 64 MiB，對齊解碼端 kMaxPacketBufferBytes）
+#define VIPLE_VR_DUAL_AV1_MAX_EYE_BYTES (32u * 1024u * 1024u)
+
+// p 要有 VIPLE_VR_DUAL_AV1_HEADER_SIZE 個位元組的空間
+VIPLE_VR_INLINE void viple_vr_dual_av1_put_header(unsigned char* p, uint32_t leftLen) {
+    const char* m = VIPLE_VR_DUAL_AV1_MAGIC;
+    int i;
+    for (i = 0; i < VIPLE_VR_DUAL_AV1_MAGIC_SIZE; i++) {
+        p[i] = (unsigned char)m[i];
+    }
+    p[4] = (unsigned char)VIPLE_VR_DUAL_AV1_VERSION;
+    p[5] = 0;
+    p[6] = 0;
+    p[7] = 0;
+    p[8]  = (unsigned char)(leftLen & 0xFFu);
+    p[9]  = (unsigned char)((leftLen >> 8) & 0xFFu);
+    p[10] = (unsigned char)((leftLen >> 16) & 0xFFu);
+    p[11] = (unsigned char)((leftLen >> 24) & 0xFFu);
+}
+
+// 解析並檢查 AV1 雙眼標頭；所有邊界、magic、版本、reserved、0 長度與上限檢查都通過才回 1，否則回 0
+VIPLE_VR_INLINE int viple_vr_dual_av1_parse_header(const unsigned char* frame, uint32_t len,
+                                                   uint32_t* leftLenOut, uint32_t* rightLenOut) {
+    const char* m = VIPLE_VR_DUAL_AV1_MAGIC;
+    uint32_t leftLen;
+    uint32_t payloadLen;
+    uint32_t rightLen;
+    int i;
+    if (frame == NULL || len <= VIPLE_VR_DUAL_AV1_HEADER_SIZE) {
+        return 0;
+    }
+    for (i = 0; i < VIPLE_VR_DUAL_AV1_MAGIC_SIZE; i++) {
+        if (frame[i] != (unsigned char)m[i]) {
+            return 0;
+        }
+    }
+    if (frame[4] != (unsigned char)VIPLE_VR_DUAL_AV1_VERSION ||
+        frame[5] != 0 || frame[6] != 0 || frame[7] != 0) {
+        return 0;
+    }
+    leftLen = (uint32_t)frame[8] |
+              ((uint32_t)frame[9] << 8) |
+              ((uint32_t)frame[10] << 16) |
+              ((uint32_t)frame[11] << 24);
+    payloadLen = len - VIPLE_VR_DUAL_AV1_HEADER_SIZE;
+    if (leftLen == 0 || leftLen > VIPLE_VR_DUAL_AV1_MAX_EYE_BYTES || leftLen >= payloadLen) {
+        return 0;
+    }
+    rightLen = payloadLen - leftLen;
+    if (rightLen == 0 || rightLen > VIPLE_VR_DUAL_AV1_MAX_EYE_BYTES) {
+        return 0;
+    }
+    if (leftLenOut != NULL) {
+        *leftLenOut = leftLen;
+    }
+    if (rightLenOut != NULL) {
+        *rightLenOut = rightLen;
+    }
+    return 1;
 }
 
 // ── 控制通道（§4.1、§4.3）──────────────────────────────────────────

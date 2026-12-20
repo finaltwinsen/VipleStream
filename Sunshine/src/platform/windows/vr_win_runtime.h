@@ -89,4 +89,16 @@ namespace platf::win_vr {
   /// 1 有、0 沒有、-1 查不到（*why 放原因）。協商時呼叫；擷取環到了以後照它的 UUID 再驗一次（display_linux_vr.cpp 的 on_ring）
   int av1_on_runtime_gpu(std::string *why);
 
+  /// §VR-DUAL-AV1：一卡一眼暖機（open_dual_device_once）與 AV1 能力查詢共用的兩張預期 CUDA 裝置挑選函式。
+  /// 兩張卡都對到 CUDA ordinal 時回 true；找不到第二張時 *dev1_out 為 -1 並回 false。
+  bool dual_cuda_devices(int *dev0_out, int *dev1_out, std::string *why);
+
+  /// §VR-DUAL-AV1：查詢一卡一眼實際負責編碼的兩張卡及其 AV1 NVENC 支援狀態（1 有、0 無、-1 未知）。
+  /// 兩張卡都能對應到 CUDA 裝置時回 true；任一張找不到時回 false（對應輸出維持 -1）。
+  bool av1_on_dual_gpus(int *dev0_out, int *dev1_out, int *av1_0_out, int *av1_1_out, std::string *why);
+
+  /// §VR-DUAL-AV1：供 /serverinfo 使用的快取查詢。單卡主機快取 !usable 30 秒且不建 CUDA context；
+  /// 雙卡主機在兩張卡都查到明確值（>=0）後快取整組結果，任一張為 -1 時不快取、下次再查。
+  bool av1_on_dual_gpus_cached(bool *gpus_usable_out, int *dev0_out, int *dev1_out, int *av1_0_out, int *av1_1_out);
+
 }  // namespace platf::win_vr

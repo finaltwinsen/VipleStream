@@ -29,6 +29,8 @@ namespace vr::dualgpu {
     std::function<pair_state_t()> query_gpus;
     /// Windows：以一卡一眼的條件問 runtime 路徑收不收這一場（會讀遊戲資料夾）。只有其他條件都成立才呼叫
     std::function<::vr::win_runtime::decision_t(bool hevc)> query_runtime;
+    /// §VR-DUAL-AV1：需要區分 dual_av1 時使用（有設定就優先於 query_runtime）
+    std::function<::vr::win_runtime::decision_t(bool hevc, bool dual_av1)> query_runtime_codec;
     /// §AUTO-ALL，Linux：「自動」碰到沒有已知設定的遊戲時，問這款遊戲放不放得了我們的 layer（反作弊；會列遊戲資料夾的檔名）。
     /// 只有其他條件都成立才呼叫。Windows 的反作弊由 query_runtime 擋；「啟用」是使用者的選擇，Linux 照舊不問
     std::function<::vr::win_runtime::decision_t()> query_linux_game;
@@ -55,11 +57,12 @@ namespace vr::dualgpu {
     }
   }  // namespace detail
 
-  /// 假設這一場編成 hevc（false＝別的格式）時的判斷
-  inline negotiate_result_t evaluate(const negotiate_env_t &env, bool hevc) {
+  /// 假設這一場編成 hevc（或 dual_av1＝true 時的雙卡 AV1）的判斷
+  inline negotiate_result_t evaluate(const negotiate_env_t &env, bool hevc, bool dual_av1 = false) {
     negotiate_result_t r;
     decision_inputs_t in = env.base;
     in.hevc = hevc;
+    in.dual_av1 = dual_av1;
     {
       ::vr::compat::ladder_ctx_t ctx = env.records;
       ctx.client_on = in.client_mode == client_mode_e::on;
@@ -85,9 +88,9 @@ namespace vr::dualgpu {
         in.platform_code = g.code;
         in.platform_why = g.reason;
       }
-    } else if (env.query_runtime && detail::should_query_runtime(in)) {
+    } else if ((env.query_runtime_codec || env.query_runtime) && detail::should_query_runtime(in)) {
       // 開發開關 vr_dual_eye 也問：它成立時一卡一眼不看平台，但走不走 runtime 路徑照樣要知道
-      r.runtime = env.query_runtime(hevc);
+      r.runtime = env.query_runtime_codec ? env.query_runtime_codec(hevc, dual_av1) : env.query_runtime(hevc);
       in.platform_ok = r.runtime.use;
       in.platform_code = r.runtime.code;
       in.platform_why = r.runtime.reason;
@@ -114,12 +117,12 @@ namespace vr::dualgpu {
 
   /// /resume：遊戲裡的 layer 已經照當初的決定分眼或沒分，改判會讓兩邊對不上（單路的擷取會忽略右眼那條連線）。
   /// 當初是兩張卡而這次的 client 解不了時只能送一路（warn＝要記警告：畫面是 layer 交出的其中一眼）
-  inline decision_t resume_decision(const running_t &running, const decision_inputs_t &base, bool hevc, bool *warn) {
+  inline decision_t resume_decision(const running_t &running, const decision_inputs_t &base, bool hevc, bool *warn, bool dual_av1 = false) {
     if (warn) {
       *warn = false;
     }
     if (running.dual) {
-      if (base.client_dual && base.pcvr && hevc) {
+      if (base.pcvr && ((base.client_dual && hevc) || dual_av1)) {
         return {true, 0, "/resume keeps the running session's one GPU per eye"};
       }
       if (warn) {

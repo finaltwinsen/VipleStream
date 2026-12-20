@@ -44,6 +44,21 @@ bool VrLaunchConfig::offeredDualHevc() const
     return (dual && (codecs & VIPLE_VR_CODEC_HEVC)) || (dualCodecs & VIPLE_VR_CODEC_HEVC);
 }
 
+bool VrLaunchConfig::offeredDualAv1() const
+{
+    return (codecs & VIPLE_VR_CODEC_AV1) != 0 && (caps & VIPLE_VR_CLIENT_CAP_DUAL_AV1) != 0;
+}
+
+bool VrLaunchConfig::offeredDual() const
+{
+    return offeredDualHevc() || offeredDualAv1();
+}
+
+bool VrLaunchConfig::offeredDualForCodec(const QString& replyCodec) const
+{
+    return replyCodec == QLatin1String("av1") ? offeredDualAv1() : offeredDualHevc();
+}
+
 static QString joinInts(const int* values, int count)
 {
     QStringList parts;

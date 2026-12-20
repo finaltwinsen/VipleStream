@@ -496,6 +496,211 @@ namespace platf::win_vr {
     return av1;
   }
 
+  bool dual_cuda_devices(int *dev0_out, int *dev1_out, std::string *why) {
+    int dev0 = -1;
+    int dev1 = -1;
+    auto write_out = [&]() {
+      if (dev0_out) {
+        *dev0_out = dev0;
+      }
+      if (dev1_out) {
+        *dev1_out = dev1;
+      }
+    };
+    auto set_why = [&](const std::string &s) {
+      if (why) {
+        *why = s;
+      }
+    };
+
+    std::string err;
+    dev0 = cuda_device_for_first_adapter(&err);
+    if (dev0 < 0) {
+      set_why("first encoding GPU has no CUDA device: " + err);
+      write_out();
+      return false;
+    }
+
+    // 只有兩張 NVIDIA 卡時，CUDA ordinal 只有 0/1，所以 1 - dev0 與 viple_layer.cpp（取第一張不同 UUID 的卡）、
+    // query_gpu_pair()（NVML 前兩張）及 open_dual_device_once() 必然一致。
+    // 三張以上 NVIDIA 卡時順序可能與 Vulkan 不同；實際仍以 layer 回報的 c.cuda_device 為準，猜錯由 dual_event 退回單卡。
+    const int count = platf::linux_vr::NvencCuda::device_count();
+    if (count == 2 && (dev0 == 0 || dev0 == 1)) {
+      dev1 = 1 - dev0;
+    } else if (count > 2) {
+      IDXGIFactory1 *factory = nullptr;
+      if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))) && factory) {
+        IDXGIAdapter1 *adapter = nullptr;
+        for (UINT i = 0; dev1 < 0 && factory->EnumAdapters1(i, &adapter) == S_OK; ++i) {
+          DXGI_ADAPTER_DESC1 d {};
+          if (SUCCEEDED(adapter->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            std::string lerr;
+            const int cand = platf::linux_vr::NvencCuda::find_device_by_luid(static_cast<uint32_t>(d.AdapterLuid.LowPart), static_cast<int32_t>(d.AdapterLuid.HighPart), &lerr);
+            if (cand >= 0 && cand != dev0) {
+              dev1 = cand;
+            }
+          }
+          adapter->Release();
+        }
+        factory->Release();
+      }
+      if (dev1 < 0) {
+        for (int d = 0; d < count; ++d) {
+          if (d != dev0) {
+            dev1 = d;
+            break;
+          }
+        }
+      }
+    } else if (count == 1 && read_dual_override().force_pair) {
+      // 開發覆寫 force_gpu_pair 在單卡機測試兩眼同卡分眼
+      dev1 = dev0;
+    }
+
+    if (dev1 < 0) {
+      set_why("second encoding GPU has no CUDA device");
+      write_out();
+      return false;
+    }
+    write_out();
+    return true;
+  }
+
+  bool av1_on_dual_gpus(int *dev0_out, int *dev1_out, int *av1_0_out, int *av1_1_out, std::string *why) {
+    int dev0 = -1;
+    int dev1 = -1;
+    int av1_0 = -1;
+    int av1_1 = -1;
+    auto write_out = [&]() {
+      if (dev0_out) {
+        *dev0_out = dev0;
+      }
+      if (dev1_out) {
+        *dev1_out = dev1;
+      }
+      if (av1_0_out) {
+        *av1_0_out = av1_0;
+      }
+      if (av1_1_out) {
+        *av1_1_out = av1_1;
+      }
+    };
+    auto set_why = [&](const std::string &s) {
+      if (why) {
+        *why = s;
+      }
+    };
+
+    std::string err;
+    const bool pair_ok = dual_cuda_devices(&dev0, &dev1, &err);
+    if (dev0 < 0) {
+      set_why(err);
+      write_out();
+      return false;
+    }
+
+    std::string err0;
+    av1_0 = platf::linux_vr::NvencCuda::av1_support(dev0, &err0);
+    if (!pair_ok || dev1 < 0) {
+      set_why(err.empty() ? std::string("second encoding GPU has no CUDA device") : err);
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] AV1 support check: devices=" << dev0 << "/-1 av1=" << av1_0 << "/-1";
+      write_out();
+      return false;
+    }
+
+    std::string err1;
+    av1_1 = (dev1 == dev0) ? av1_0 : platf::linux_vr::NvencCuda::av1_support(dev1, &err1);
+    if (av1_0 < 0 || av1_1 < 0) {
+      std::string msg;
+      if (av1_0 < 0) {
+        msg += "CUDA device " + std::to_string(dev0) + ": " + err0;
+      }
+      if (av1_1 < 0 && dev1 != dev0) {
+        if (!msg.empty()) {
+          msg += "; ";
+        }
+        msg += "CUDA device " + std::to_string(dev1) + ": " + err1;
+      }
+      set_why(msg);
+    }
+    BOOST_LOG(info) << "[VIPLE-VR-DUAL] AV1 support check: devices=" << dev0 << "/" << dev1 << " av1=" << av1_0 << "/" << av1_1;
+    write_out();
+    return true;
+  }
+
+  bool av1_on_dual_gpus_cached(bool *gpus_usable_out, int *dev0_out, int *dev1_out, int *av1_0_out, int *av1_1_out) {
+    struct cache_t {
+      std::mutex mu;
+      bool resolved_av1 = false;
+      int dev0 = -1;
+      int dev1 = -1;
+      int av1_0 = -1;
+      int av1_1 = -1;
+      std::chrono::steady_clock::time_point usable_at {};
+      bool usable = false;
+    };
+    static cache_t c;
+
+    auto write_out = [&](bool usable, int d0, int d1, int a0, int a1) {
+      if (gpus_usable_out) {
+        *gpus_usable_out = usable;
+      }
+      if (dev0_out) {
+        *dev0_out = d0;
+      }
+      if (dev1_out) {
+        *dev1_out = d1;
+      }
+      if (av1_0_out) {
+        *av1_0_out = a0;
+      }
+      if (av1_1_out) {
+        *av1_1_out = a1;
+      }
+    };
+
+    const auto now = std::chrono::steady_clock::now();
+    {
+      std::lock_guard lk(c.mu);
+      if (c.resolved_av1) {
+        write_out(true, c.dev0, c.dev1, c.av1_0, c.av1_1);
+        return true;
+      }
+      if (c.usable_at.time_since_epoch().count() != 0 && !c.usable && now - c.usable_at <= std::chrono::seconds(30)) {
+        write_out(false, -1, -1, -1, -1);
+        return false;
+      }
+    }
+
+    // 不可持鎖呼叫 query_gpu_pair() 或 av1_on_dual_gpus()，避免 /serverinfo 與其他執行緒互相卡住
+    const bool now_usable = query_gpu_pair().usable;
+    if (!now_usable) {
+      std::lock_guard lk(c.mu);
+      c.usable = false;
+      c.usable_at = now;
+      write_out(false, -1, -1, -1, -1);
+      return false;
+    }
+
+    int d0 = -1, d1 = -1, a0 = -1, a1 = -1;
+    std::string err;
+    const bool ok = av1_on_dual_gpus(&d0, &d1, &a0, &a1, &err);
+    {
+      std::lock_guard lk(c.mu);
+      c.usable = true;
+      c.usable_at = now;
+      if (ok && d0 >= 0 && d1 >= 0 && a0 >= 0 && a1 >= 0) {
+        c.resolved_av1 = true;
+        c.dev0 = d0;
+        c.dev1 = d1;
+        c.av1_0 = a0;
+        c.av1_1 = a1;
+      }
+    }
+    write_out(true, d0, d1, a0, a1);
+    return ok;
+  }
+
   fs::path steam_install_dir(uint32_t steam_appid) {
     if (steam_appid == 0) {
       return {};

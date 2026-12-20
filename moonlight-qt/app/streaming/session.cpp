@@ -1539,7 +1539,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     if (m_VrLaunch.dualGpuMode != 1) {
                         break;  // 「自動」「關閉」只用一張卡是正常的：不跳提示，面板看得到
                     }
-                    if (reason == VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER && !m_VrLaunch.offeredDualHevc()) {
+                    if (reason == VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER && !m_VrLaunch.offeredDual()) {
                         break;  // 我們自己沒提：exec() 開頭已經用同一句說過
                     }
                     text = tr("Dual-GPU VR acceleration is on, but this session uses one GPU: %1")
@@ -3505,6 +3505,61 @@ bool Session::initialize(QQuickWindow* qtWindow)
                             m_VrLaunch.dualCodecs != 0 ? 1 : 0, m_VrLaunch.dualCodecs, hevcFormat,
                             m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
                             hevcFormat == 0 ? "n/a (no HEVC left for this host or setting)" : (hevcHw ? "yes" : "no"));
+                // §VR-DUAL-AV1：只在主機宣告 VIPLE_VR_SERVER_CAP_DUAL_AV1（0x8000）且雙顯卡未關閉時才探測兩個 AV1 硬體解碼器實例，
+                // 避免單卡主機或舊主機白開解碼器引發記憶體洩漏或 ENOMEM；探測失敗不汙染後續單路解碼器狀態
+#ifdef Q_OS_ANDROID
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-DUAL] AV1 dual decode probe: skipped (Android does not support dual-eye decode, vrCaps DUAL_AV1=0)");
+#else
+                uint32_t hostVrCaps = 0;
+                {
+                    QReadLocker computerLock(&m_Computer->lock);
+                    hostVrCaps = (uint32_t)m_Computer->vipleStreamVr;
+                }
+                const bool forceSw = m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE;
+                if (VrDualEye::shouldProbeDualAv1(hostVrCaps, m_VrLaunch.dualGpuMode, forceSw)) {
+                    bool dualAv1Hw = false;
+                    const int eyeW = m_StreamConfig.width / 2;
+                    const int eyeH = m_StreamConfig.height;
+                    const int fps = m_StreamConfig.fps;
+                    const bool hadNomem = FFmpegVideoDecoder::hardwareDecoderNomemSeen();
+                    IVideoDecoder* dec1 = nullptr;
+                    IVideoDecoder* dec2 = nullptr;
+                    if (eyeW > 0 && eyeH > 0 &&
+                            chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE, testWindow,
+                                          m_StreamConfig.supportedVideoFormats, eyeW, eyeH, fps,
+                                          false, false, true, dec1) &&
+                            dec1 != nullptr && dec1->isHardwareAccelerated()) {
+                        if (chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE, testWindow,
+                                          m_StreamConfig.supportedVideoFormats, eyeW, eyeH, fps,
+                                          false, false, true, dec2) &&
+                                dec2 != nullptr && dec2->isHardwareAccelerated()) {
+                            dualAv1Hw = true;
+                        }
+                    }
+                    delete dec2;
+                    delete dec1;
+                    if (!dualAv1Hw && !hadNomem) {
+                        FFmpegVideoDecoder::clearHardwareDecoderNomemSeen();
+                    }
+                    if (VrDualEye::offerDualAv1(true, dualAv1Hw)) {
+                        m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_DUAL_AV1;
+                    }
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] AV1 dual decode probe: %s (%dx%d@%d per eye, vrCaps DUAL_AV1=%d)",
+                                dualAv1Hw ? "two hardware AV1 decoders ok" : "unavailable (using HEVC fallback)",
+                                m_StreamConfig.width / 2, m_StreamConfig.height, m_StreamConfig.fps,
+                                (m_VrLaunch.caps & VIPLE_VR_CLIENT_CAP_DUAL_AV1) ? 1 : 0);
+                }
+                else {
+                    const char* skipReason = !(hostVrCaps & VIPLE_VR_SERVER_CAP_DUAL_AV1)
+                        ? "host did not advertise DUAL_AV1 (0x8000)"
+                        : (m_VrLaunch.dualGpuMode == 2 ? "dual-GPU mode is off" : "software decoding forced");
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] AV1 dual decode probe: skipped (%s, vrCaps DUAL_AV1=0)",
+                                skipReason);
+                }
+#endif
             }
             else if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_HEVC;
@@ -6210,7 +6265,7 @@ void Session::vrStatusTick()
         xrstatus::mergeFovea(s, v.host, m_VrLaunch.fovea > 100,
                              m_VrSession.tileW > 0 || m_VrSession.fovea > 100 || m_VrSession.foveaInsetU0 > 0);
         s.gpuMode = static_cast<xrstatus::DualMode>(qBound(0, m_VrLaunch.dualGpuMode, 2));
-        xrstatus::mergeGpu(s, v.host, m_VrSession.dualEye, m_VrLaunch.offeredDualHevc(), v.stoppedReason, v.unavailReason);
+        xrstatus::mergeGpu(s, v.host, m_VrSession.dualEye, m_VrLaunch.offeredDual(), v.stoppedReason, v.unavailReason);
         // 連線
         s.recvMbps = d.valid ? static_cast<int>(d.recvMbps + 0.5) : -1;
         const int targetKbps = v.host.targetKbps > 0 ? v.host.targetKbps : v.hzTargetKbps;
@@ -7062,19 +7117,21 @@ bool Session::startConnectionAsync()
                                     replyCodec.constData(), m_VrLaunch.codecs, m_VrLaunch.dualCodecs);
                     }
                 }
-                // §VR-DUAL-EYE：我們提了（HEVC＋vrDual=1，或 AV1＋vrDualCodecs 而 host 改了 HEVC）、host 也回 dual=1 才成立；
-                // 解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize，另外要求格式是 HEVC）
-                VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && m_VrLaunch.offeredDualHevc());
+                // §VR-DUAL-EYE／§VR-DUAL-AV1：我們提了對應格式的兩路解碼（HEVC 或 AV1）、host 也回 dual=1 才成立；
+                // 解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize）
+                const bool dualAsked = m_VrLaunch.offeredDualForCodec(m_VrSession.codec);
+                VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && dualAsked);
                 // §VR-LOSS-HOLD-SHOW：intra 恢復的刷新波長度，解碼器用它判斷丟張後哪一個波才洗得乾淨
                 VrLossHold::setWaveFrames(m_VrSession.valid && m_VrSession.recoveryIntra ? m_VrSession.irFrames : 0);
                 if (m_VrSession.valid && m_VrSession.dualEye) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d%s)%s",
-                                m_VrLaunch.offeredDualHevc() ? 1 : 0,
-                                m_VrLaunch.dualCodecs != 0 ? " via vrDualCodecs" : "",
-                                m_VrLaunch.offeredDualHevc() ? "" : " - not asked for, the stream cannot be decoded");
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (codec=%s asked=%d%s)%s",
+                                qPrintable(m_VrSession.codec),
+                                dualAsked ? 1 : 0,
+                                (m_VrSession.codec != QLatin1String("av1") && m_VrLaunch.dualCodecs != 0) ? " via vrDualCodecs" : "",
+                                dualAsked ? "" : " - not asked for, the stream cannot be decoded");
 #ifdef HAVE_OPENXR
                     // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（遊戲啟動那段原本是全黑）。文字語系看介面語系：中文＝中文詠唱＋英文小字
-                    if (m_VrLaunch.offeredDualHevc() && m_XrContext != nullptr) {
+                    if (dualAsked && m_XrContext != nullptr) {
                         m_XrContext->startDualIntro(launchGpuModel, m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
                                                     m_Preferences->uiLocaleName().startsWith(QStringLiteral("zh")));
                     }
@@ -8825,10 +8882,10 @@ void Session::exec()
     Uint32 dualUnavailableFallbackTime = 0;
     bool dualUnavailableFallbackPending = false;
     if (m_VrRequested && m_VrSession.valid && m_VrLaunch.dualGpuMode == 1 && !m_VrSession.dualEye) {
-        if (!m_VrLaunch.offeredDualHevc()) {
+        if (!m_VrLaunch.offeredDual()) {
             m_VrDualUnavailableNoticed = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-DUAL] Dual-GPU VR is on, but this session did not offer two HEVC streams (decoder or codec setting)");
+                        "[VIPLE-VR-DUAL] Dual-GPU VR is on, but this session did not offer two HEVC or AV1 streams (decoder or codec setting)");
 #ifdef HAVE_OPENXR
             if (m_XrContext != nullptr) {
                 m_XrContext->showToast(

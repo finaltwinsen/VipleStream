@@ -68,6 +68,12 @@ struct VrLaunchConfig {
 
     // §VR-DUAL-OFFER：這一場有提 HEVC 的一幀兩張（舊的 vrDual=1，或新的 vrDualCodecs 帶 HEVC）
     bool offeredDualHevc() const;
+    // §VR-DUAL-AV1：這一場有提 AV1 的一幀兩張（vrCodecs 含 AV1 且 vrCaps 帶 VIPLE_VR_CLIENT_CAP_DUAL_AV1）
+    bool offeredDualAv1() const;
+    // 這一場有提任何格式的一幀兩張
+    bool offeredDual() const;
+    // 依 host 回覆的 codec 判斷這一場是否有提過對應格式的雙眼解碼
+    bool offeredDualForCodec(const QString& replyCodec) const;
 
     // "&vr=1&vrEye=…"，直接接在 /launch 的 query 後面
     QString toQuery() const;

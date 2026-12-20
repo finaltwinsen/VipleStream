@@ -3897,10 +3897,9 @@ client（頭盔、開發機的模擬頭盔）：
 ```
 host（Windows）：
 ```
-[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid=<n>, offered by vrDualCodecs)
 [VIPLE-VR-DUAL] one GPU per eye would apply with HEVC, but the client did not offer HEVC with two pictures per frame; staying on AV1 with one GPU
-[VIPLE-VR-DUAL] /resume of a one-GPU-per-eye session: codec HEVC instead of AV1 (offered by the client)
 ```
+- `codec HEVC instead of AV1` 與 `/resume of a one-GPU-per-eye session` 的現行格式已整合至下方 `§VR-DUAL-AV1` 區塊。
 - 第一行只在這一場鎖定 AV1 時印（HEVC 的場次照舊印 `offer=<0|1> (HEVC …)`）。`offer=0`＝這台 host 沒有 HEVC、使用者強制 AV1、或 HEVC 在這個尺寸不是硬解。
 - `switching to HEVC` 之後 RTSP 與解碼器都照 HEVC 建；`dual=0` 是 host 改了 HEVC 之後又退回單卡（兩次判斷之間 runtime 路徑變得不能用），照 HEVC 單路播。
 - 舊 host 不認得 `vrDualCodecs`，回 `codec=av1`，client 不會有 `switching` 那一行；host 端也沒有上面三行。
@@ -4378,3 +4377,32 @@ host 端，雙顯卡 VR 加速、Windows 單顯卡的 runtime 路徑、Linux 的
 ```
 - 「自動」、沒有已知設定的遊戲、其他條件都成立時才看；同一個 build 只看一次（`unknown` 下次再看）。
 - `result` 不是 `none` 時接著是 `[VIPLE-VR-DUAL] decision single … code=` 帶原因。`unknown`＝遊戲資料夾讀不到、是空的、或裡面有讀不了的目錄，`too_large`＝檔案太多、沒看完。
+
+### §VR-DUAL-AV1（雙顯卡 VR 支援 AV1）
+
+Windows 主機在允許 VR AV1、擷取支援 AV1、未停用雙顯卡且兩張實際編碼卡皆由 `av1_support` 查到支援（`1`）時，於 `/serverinfo` 宣告 `VIPLE_VR_SERVER_CAP_DUAL_AV1`（`0x8000`）。只有「client 選 AV1 ＋ client 宣告 `VIPLE_VR_CLIENT_CAP_DUAL_AV1`（`0x800`）＋ 兩張實際負責編碼的卡都支援 AV1 且未記入雙卡 AV1 失敗紀錄」全成立時，一卡一眼才使用 AV1；任何一項不成立皆維持既有的 HEVC 路徑。
+
+host：
+```
+[VIPLE-VR-DUAL] AV1 support check: devices=<d0>/<d1> av1=<a0>/<a1>
+[VIPLE-VR-DUAL] codec AV1 for one GPU per eye: <reason> (devices=<d0>/<d1> av1=1/1 appid=<id>)
+[VIPLE-VR-DUAL] codec HEVC instead of AV1: <reason> (devices=<d0>/<d1> av1=<a0>/<a1> appid=<id>[, offered by vrDualCodecs])
+[VIPLE-VR-DUAL] /resume of a one-GPU-per-eye session: keeping AV1 (<reason>)
+[VIPLE-VR-DUAL] /resume of a one-GPU-per-eye session: codec HEVC instead of AV1 (<reason>)
+[VIPLE-VR-DUAL] AV1 dual-GPU overrides recovery policy wave -> idr_hold (both eyes recover on IDR together)
+[VIPLE-VR-DUAL] decision dual appid=<id> code=0 reason=<…> codec=<av1|hevc> av1=<on|off (<reason>)>
+[VIPLE-VR-DUAL] eye <0|1> encoder ready device=<n> codec=<av1|hevc> <W>x<H> …
+[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device <n>); recorded in dual-AV1 failure list for next launch, trying both eyes on the first GPU   (warning)
+[VIPLE-VR-DUAL] capture conn=<n> is on CUDA device <d> whose NVENC has no AV1, but this session negotiated dual AV1; marked dual-AV1 failure and not importing[ (switching to single GPU)]   (error)
+```
+client：
+```
+[VIPLE-VR-DUAL] AV1 dual decode probe: <two hardware AV1 decoders ok|unavailable (using HEVC fallback)> (<W>x<H>@<hz> per eye, vrCaps DUAL_AV1=<0|1>)
+[VIPLE-VR-DUAL] AV1 dual decode probe: skipped (<reason>, vrCaps DUAL_AV1=0)
+[VIPLE-VR-DUAL] negotiated: two pictures per frame (codec=<av1|hevc> asked=<0|1>[ via vrDualCodecs])
+[VIPLE-VR-DUAL] frame <n> (<bytes> bytes, <av1|hevc>) does not hold two pictures   (warning)
+[VIPLE-VR-LOSS] decoder stall (eye <L|R>): no output for <ms> ms (threshold <ms> ms) until frame <n>, <k> frames queued behind it — <reporting LOSS|LOSS already reported>, dropping them and waiting for a keyframe (#<count>)   (warning)
+```
+- `av1=1/1` 才會走雙卡 AV1；`0` 表示該卡不支援、`−1` 表示查不到（例如 CUDA/NVENC 載入失敗或找不到第二張卡），都會退回 HEVC 雙卡；`/serverinfo` 查不到（`−1`）時不快取、下次再查。
+- 開啟第二張卡 AV1 編碼器失敗或擷取環落在無 AV1 的第二張卡時，只寫入獨立的雙卡 AV1 失敗紀錄（不影響單卡 `av1_support()` 快取），這一場照 HEVC 既有流程退回第一張卡或單卡重開，避免整場沒畫面或右眼停空。
+- client 只在主機宣告 `VIPLE_VR_SERVER_CAP_DUAL_AV1`（`0x8000`）、雙顯卡未關閉且非強制軟體解碼時才開兩個 AV1 硬體解碼器探測；否則直接略過並印 `skipped` 行。

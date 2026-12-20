@@ -1245,6 +1245,7 @@ bool FFmpegVideoDecoder::reset()
     m_DualQueue.clear();
     m_DualPendingErr = 0;
     m_DualOutstanding[0] = m_DualOutstanding[1] = 0;
+    m_DualStallTriggered = false;
     m_RightParamSets.clear();
 
     // §VR：m_VrTracker 刻意不在這裡清——reset() 也會在 initialize() 的 renderer
@@ -3817,8 +3818,9 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
         m_2DPerfWindowStartUs = 0;
     }
 
-    // §VR-DUAL-EYE：協商到 dual=1 的場次，兩個解碼器各解半張（每眼一張），renderer 也照一隻眼的尺寸建
-    m_VrDual = m_VrTracker != nullptr && VrDualEye::active() && (params->videoFormat & VIDEO_FORMAT_MASK_H265) != 0;
+    // §VR-DUAL-EYE／§VR-DUAL-AV1：協商到 dual=1 的場次，兩個解碼器各解半張（每眼一張），renderer 也照一隻眼的尺寸建
+    m_VrDual = m_VrTracker != nullptr && VrDualEye::active() &&
+               (params->videoFormat & (VIDEO_FORMAT_MASK_H265 | VIDEO_FORMAT_MASK_AV1)) != 0;
     m_DualStats.clear();
     m_DualTotal.clear();
     m_DualLogUs = 0;
@@ -4650,12 +4652,43 @@ void FFmpegVideoDecoder::decoderThreadProc()
     // （判斷見 vrdecstall.h）。HEVC 與其他解碼器不做
     VrDecStall decStall;
     bool decStallFlushPending = false;  // 下一張不送進解碼器，回 DR_NEED_IDR（common-c 清佇列、等 IDR）
-    decStall.configure(m_VrTracker != nullptr && m_VideoDecoderCtx != nullptr && m_VideoDecoderCtx->codec != nullptr &&
-                           strcmp(m_VideoDecoderCtx->codec->name, "av1_v4l2m2m") == 0,
-                       m_StreamFps > 0 ? (uint32_t)m_StreamFps : 0u);
+    const uint32_t stallFps = m_StreamFps > 0 ? (uint32_t)m_StreamFps : 0u;
+    const bool leftIsAv1V4l2 = m_VrTracker != nullptr && m_VideoDecoderCtx != nullptr &&
+                               m_VideoDecoderCtx->codec != nullptr &&
+                               strcmp(m_VideoDecoderCtx->codec->name, "av1_v4l2m2m") == 0;
+    const bool rightIsAv1V4l2 = m_VrTracker != nullptr && m_RightCtx != nullptr &&
+                                m_RightCtx->codec != nullptr &&
+                                strcmp(m_RightCtx->codec->name, "av1_v4l2m2m") == 0;
+    decStall.configure(!m_VrDual && leftIsAv1V4l2, stallFps);
+    m_VrDualDecStall.configure(m_VrDual && (leftIsAv1V4l2 || rightIsAv1V4l2), stallFps);
+    m_DualStallTriggered = false;
     if (m_VrTracker != nullptr) {
-        VrDecStallStats::setMonitored(decStall.enabled());
+        VrDecStallStats::setMonitored(m_VrDual ? m_VrDualDecStall.enabled() : decStall.enabled());
     }
+    // §VR-DUAL-AV1：雙眼任一解碼器觸發卡住偵測時，統一在解碼執行緒收尾並丟掉堆積等待 IDR
+    auto handleDualStallIfTriggered = [&](uint32_t lossReportsBefore) {
+        if (!m_DualStallTriggered) {
+            return;
+        }
+        m_DualStallTriggered = false;
+        const bool alreadyReported = m_VrVerify.stats().lossReports != lossReportsBefore || m_VrNeedIdr;
+        const uint32_t stallsThisSession = VrDecStallStats::note(m_DualStallAtUs, m_DualStallDecision.stallUs);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-LOSS] decoder stall (eye %s): no output for %llu ms (threshold %llu ms) until frame %d, "
+                    "%d frames queued behind it — %s, dropping them and waiting for a keyframe (#%u)",
+                    m_DualStallDecision.eye == 1 ? "R" : "L",
+                    (unsigned long long)(m_DualStallDecision.stallUs / 1000),
+                    (unsigned long long)(m_DualStallDecision.thresholdUs / 1000),
+                    m_DualStallFrame, m_DualStallPending,
+                    alreadyReported ? "LOSS already reported" : "reporting LOSS",
+                    stallsThisSession);
+        if (!alreadyReported) {
+            LiReportVrLoss((uint32_t)m_DualStallFrame + 1, (uint32_t)(m_DualStallFrame + m_DualStallPending),
+                           VIPLE_VR_LOSS_DECODE_ERROR);
+        }
+        xrstatus::live().noteDecoderStall();  // §VR-HUD
+        decStallFlushPending = true;
+    };
 
     // §PERF-1113：解碼執行緒原本是一般優先權，一張影像從解出到交給 renderer 要經過它；被別的執行緒擋住一個排程片段
     // 就是一張晚到的影像。硬體解碼時這條執行緒只做「送封包、取幀、交出去」的短工作，比照 PacerRender 要求 HIGH。
@@ -4805,8 +4838,12 @@ void FFmpegVideoDecoder::decoderThreadProc()
             }
 
             setDecPhase(DP_SUBMIT);
+            const uint32_t lossReportsBeforeSubmit = m_VrVerify.stats().lossReports;
             const int submitStatus = vrTimedSubmit(du);  // §VR-DECPOLL／DECPOLL2：VR 時記時刻
             LiCompleteVideoFrame(handle, submitStatus);
+            if (m_VrDual) {
+                handleDualStallIfTriggered(lossReportsBeforeSubmit);
+            }
         }
 
         if (m_FramesIn != m_FramesOut) {
@@ -5108,6 +5145,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
                                     "frameLatencyUs=%lld latRingMaxMs=%.2f",
                                     decDepthQueue, decDepthLatencyUs, decDepthRingMaxMs);
                     }
+                    if (m_VrDual) {
+                        handleDualStallIfTriggered(lossReportsBefore);
+                    }
                     if (stallDecision.flush) {
                         // §VR-DEC-STALL：輸出核對這一步已經報過（吞幀）就不重報；沒有就報後面堆著的那幾張。
                         // 下一張送出時回 DR_NEED_IDR，堆積整批丟掉
@@ -5134,6 +5174,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     }
                 }
                 else if (err == AVERROR(EAGAIN)) {
+                    if (m_VrDual) {
+                        handleDualStallIfTriggered(m_VrVerify.stats().lossReports);
+                    }
                     VIDEO_FRAME_HANDLE handle;
                     PDECODE_UNIT du;
 
@@ -5142,8 +5185,12 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     if (LiPollNextVideoFrame(&handle, &du)) {
                         // FIXME: Handle EAGAIN on avcodec_send_packet() properly?
                         setDecPhase(DP_SUBMIT);
+                        const uint32_t lossReportsBeforePoll = m_VrVerify.stats().lossReports;
                         const int submitStatus = vrTimedSubmit(du);  // §VR-DECPOLL／DECPOLL2
                         LiCompleteVideoFrame(handle, submitStatus);
+                        if (m_VrDual) {
+                            handleDualStallIfTriggered(lossReportsBeforePoll);
+                        }
                     }
                     else {
                         // No output data or input data. Let's wait a little bit.
@@ -5434,6 +5481,10 @@ bool FFmpegVideoDecoder::vrDualOpenRight(const AVCodec* decoder, AVDictionary** 
     }
     m_RightCtx->get_format = ffGetFormatRight;
     m_RightCtx->opaque = m_VideoDecoderCtx;
+    if (!isHardwareAccelerated() && m_RightCtx->codec_id == AV_CODEC_ID_AV1 && m_RightCtx->priv_data != nullptr) {
+        // §VR-DUAL-AV1：軟體 AV1 右眼與左眼一樣限制緩衝 1 張，避免兩眼輸出節奏不一致
+        av_opt_set_int(m_RightCtx->priv_data, "max_frame_delay", 1, 0);
+    }
     const int err = avcodec_open2(m_RightCtx, decoder, options);
     if (err < 0) {
         char errorstring[128];
@@ -5453,18 +5504,19 @@ bool FFmpegVideoDecoder::vrDualOpenRight(const AVCodec* decoder, AVDictionary** 
 int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
 {
     uint8_t* const frame = m_Pkt->data;
+    const bool isAv1 = (m_VideoFormat & VIDEO_FORMAT_MASK_AV1) != 0;
     VrDualEye::Parts parts;
     if (m_RightCtx == nullptr || m_RightPkt == nullptr) {
         // 不該發生（串流用的實例一定開了右眼）；保險：照送包失敗處理，不要解參考空指標
         m_DualStats.errors[1]++;
         return AVERROR_INVALIDDATA;
     }
-    if (!VrDualEye::split(frame, (uint32_t)m_Pkt->size, &parts)) {
+    if (!VrDualEye::split(frame, (uint32_t)m_Pkt->size, isAv1, &parts)) {
         m_DualStats.badTrailer++;
         if (!m_DualLoggedBad) {
             m_DualLoggedBad = true;
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] frame %d (%d bytes) does not hold two pictures",
-                        du->frameNumber, m_Pkt->size);
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] frame %d (%d bytes, %s) does not hold two pictures",
+                        du->frameNumber, m_Pkt->size, isAv1 ? "av1" : "hevc");
         }
         return AVERROR_INVALIDDATA;
     }
@@ -5473,7 +5525,8 @@ int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
     }
 
     // §SF-PARAMSETS：v4l2m2m 遇到參數集改變的 IDR 要重建，不能餵進舊實例。submitDecodeUnit 只看得到左眼的（右眼的在影像資料裡）
-    if (du->frameType == FRAME_TYPE_IDR && strstr(m_RightCtx->codec->name, "_v4l2m2m") != nullptr) {
+    // §VR-DUAL-AV1：僅限 HEVC（AV1 沒有 Annex-B 起始碼，不可用 HEVC NAL 解析器掃描）
+    if (!isAv1 && du->frameType == FRAME_TYPE_IDR && strstr(m_RightCtx->codec->name, "_v4l2m2m") != nullptr) {
         // §REVIEW-1215 R069：不修——paramSetsLen 取的是第一個 slice 之前的全部（含 AUD、prefix SEI）。主機若在 IDR 前放內容
         // 會變的 SEI，這裡會每個 IDR 都重建；目前的雙眼場次沒有出現下面那行 log（有的話每個 IDR 都會印）。
         // 要改成只比 VPS／SPS／PPS 得在頭盔的 v4l2m2m 上驗，沒有機器。
@@ -5493,7 +5546,7 @@ int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
         }
     }
 
-    // 右眼搬到自己的緩衝區：兩段後面都要有清零的補位（AV_INPUT_BUFFER_PADDING_SIZE），左眼的補位會蓋到右眼的開頭
+    // 右眼搬到自己的緩衝區：先複製右眼，再於左眼尾端補零（AV1 有 12 B 前綴標頭，左眼指標須跳過 parts.leftOff）
     m_RightPkt->buf = av_buffer_pool_get(m_PktBufPool);
     if (m_RightPkt->buf == nullptr) {
         return AVERROR_INVALIDDATA;  // 不回 ENOMEM：那會被記成「硬體解碼器沒有記憶體」
@@ -5504,16 +5557,20 @@ int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
     m_RightPkt->size = (int)parts.rightLen;
     m_RightPkt->flags = m_Pkt->flags;
     m_RightPkt->pts = m_Pkt->pts;
-    memset(frame + parts.leftLen, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    memset(frame + parts.leftOff + parts.leftLen, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    m_Pkt->data = frame + parts.leftOff;
     m_Pkt->size = (int)parts.leftLen;
 
     DualSend& sent = m_DualSent[(uint32_t)du->frameNumber % SDL_arraysize(m_DualSent)];
     sent.pts = du->frameNumber;
+    sent.keyframe = (du->frameType == FRAME_TYPE_IDR);
     m_DualLastSent = du->frameNumber;
     int result = 0;
     for (int eye = 0; eye < 2; eye++) {
         // 左眼失敗也照送右眼：它的參考鏈不必跟著斷
-        sent.us[eye] = LiGetMicroseconds();
+        const bool wasEmpty = m_DualOutstanding[eye] == 0;
+        const uint64_t submitUs = LiGetMicroseconds();
+        sent.us[eye] = submitUs;
         decEnterBlocking();
         const int err = avcodec_send_packet(eye == 0 ? m_VideoDecoderCtx : m_RightCtx, eye == 0 ? m_Pkt : m_RightPkt);
         decLeaveBlocking();
@@ -5521,6 +5578,9 @@ int FFmpegVideoDecoder::vrDualSend(PDECODE_UNIT du)
             m_DualStats.errors[eye]++;
             result = result < 0 ? result : err;
             continue;
+        }
+        if (m_VrDualDecStall.enabled()) {
+            m_VrDualDecStall.onSubmit(eye, submitUs, wasEmpty);
         }
         m_DualOutstanding[eye]++;
         // v4l2m2m 的 send 會等到這一張快解完才回來，輸出通常已經好了：先搬出來，計時才是這隻眼自己的，也早點讓出它的緩衝區
@@ -5555,11 +5615,26 @@ int FFmpegVideoDecoder::vrDualDrain(int eye)
         }
         // 最後送的那一張出來了＝裡面沒有了（中間被吞掉的不會再出來）
         m_DualOutstanding[eye] = f->pts == m_DualLastSent ? 0 : m_DualOutstanding[eye] - 1;
+        const uint64_t now = LiGetMicroseconds();
+        bool isKf = false;
         if (f->pts != AV_NOPTS_VALUE) {
             const DualSend& sent = m_DualSent[(uint64_t)f->pts % SDL_arraysize(m_DualSent)];
-            if (sent.pts == f->pts && m_DualStats.decodeUs[eye].size() < 4096) {
-                const uint64_t now = LiGetMicroseconds();
-                m_DualStats.decodeUs[eye].push_back((uint32_t)(std::min<uint64_t>)(now > sent.us[eye] ? now - sent.us[eye] : 0, 0xffffffffu));
+            if (sent.pts == f->pts) {
+                isKf = sent.keyframe;
+                if (m_DualStats.decodeUs[eye].size() < 4096) {
+                    m_DualStats.decodeUs[eye].push_back((uint32_t)(std::min<uint64_t>)(now > sent.us[eye] ? now - sent.us[eye] : 0, 0xffffffffu));
+                }
+            }
+        }
+        if (m_VrDualDecStall.enabled()) {
+            const int pending = LiGetPendingVideoFrames();
+            const VrDualDecStall::Decision sd = m_VrDualDecStall.onOutput(eye, now, pending, isKf, f->width, f->height);
+            if (sd.flush && !m_DualStallTriggered) {
+                m_DualStallTriggered = true;
+                m_DualStallDecision = sd;
+                m_DualStallFrame = f->pts != AV_NOPTS_VALUE ? (int)f->pts : (int)m_DualLastSent;
+                m_DualStallPending = pending;
+                m_DualStallAtUs = now;
             }
         }
         m_DualQueue.push(eye, f, &m_DualStats);
@@ -6371,8 +6446,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_Pkt->size = offset;
 
     // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀時，AU 尾端有一個向量 SEI：剝掉（不送進解碼器）、解碼後存起來給繪製端。
-    // 沒協商時 FlatMv::expected() 是 false，只多一次 relaxed load。
-    if (FlatMv::expected() && !m_TestOnly) {
+    // 沒協商時 FlatMv::expected() 是 false，只多一次 relaxed load。雙眼封裝開頭不是純 OBU/NAL，防禦性排除 m_VrDual。
+    if (FlatMv::expected() && !m_TestOnly && !m_VrDual) {
         // §REVIEW-1203（LOGFIX-H）：收幀間隔用網路端組好的時間（enqueueTimeUs；沒有時 receiveTimeUs）
         const uint64_t arrivalUs = du->enqueueTimeUs != 0 ? du->enqueueTimeUs : du->receiveTimeUs;
         const int newLen = FlatMv::stripAccessUnit(m_Pkt->data, m_Pkt->size, (uint32_t)du->frameNumber, du->rtpTimestamp,
@@ -6396,9 +6471,20 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     // test decoder 的測試幀在 completeInitialization() 直接送 avcodec，不經過這裡，
     // !m_TestOnly 只是保險。
     if (BitstreamDump::isEnabled() && !m_TestOnly) {
-        BitstreamDump::writeAccessUnit(m_Pkt->data, m_Pkt->size, m_VideoFormat,
-                                       m_OriginalVideoWidth, m_OriginalVideoHeight,
-                                       (uint32_t)du->frameNumber, du->rtpTimestamp);
+        if (m_VrDual && (m_VideoFormat & VIDEO_FORMAT_MASK_AV1)) {
+            // §VR-DUAL-AV1：AV1 雙眼封裝開頭是 12 B "VDA1" 前綴而非 OBU；IVF 檔頭已是單眼尺寸，只寫剝除前綴後的左眼純 OBU
+            VrDualEye::Parts dumpParts;
+            if (VrDualEye::splitAv1(m_Pkt->data, (uint32_t)m_Pkt->size, &dumpParts)) {
+                BitstreamDump::writeAccessUnit(m_Pkt->data + dumpParts.leftOff, (int)dumpParts.leftLen, m_VideoFormat,
+                                               m_OriginalVideoWidth, m_OriginalVideoHeight,
+                                               (uint32_t)du->frameNumber, du->rtpTimestamp);
+            }
+        }
+        else {
+            BitstreamDump::writeAccessUnit(m_Pkt->data, m_Pkt->size, m_VideoFormat,
+                                           m_OriginalVideoWidth, m_OriginalVideoHeight,
+                                           (uint32_t)du->frameNumber, du->rtpTimestamp);
+        }
     }
 
     // §VR：pts 帶 frameNumber，解出來後用它查 0x81 metadata（不靠 FIFO）

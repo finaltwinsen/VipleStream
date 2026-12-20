@@ -20,6 +20,8 @@
 // standard includes
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -313,6 +315,108 @@ namespace vr::dualgpu {
     return r;
   }
 
+  /// §VR-DUAL-AV1：雙顯卡 AV1 開啟失敗的獨立紀錄（絕不寫進 NvencCuda::av1_support 快取，避免單卡 AV1 被暫時占用拖累到 server 重啟）。
+  class dual_av1_failure_log_t {
+  public:
+    void mark_failed(int cuda_device) {
+      if (cuda_device < 0) {
+        return;
+      }
+      std::lock_guard lock(mu_);
+      failed_.insert(cuda_device);
+    }
+
+    bool has_failed(int cuda_device) const {
+      if (cuda_device < 0) {
+        return false;
+      }
+      std::lock_guard lock(mu_);
+      return failed_.count(cuda_device) != 0;
+    }
+
+    bool any_failed(int dev0, int dev1) const {
+      std::lock_guard lock(mu_);
+      return (dev0 >= 0 && failed_.count(dev0) != 0) || (dev1 >= 0 && failed_.count(dev1) != 0);
+    }
+
+    void clear() {
+      std::lock_guard lock(mu_);
+      failed_.clear();
+    }
+
+  private:
+    mutable std::mutex mu_;
+    std::set<int> failed_;
+  };
+
+  inline dual_av1_failure_log_t &dual_av1_failures() {
+    static dual_av1_failure_log_t log;
+    return log;
+  }
+
+  /// §VR-DUAL-AV1：/serverinfo 要不要宣告 VIPLE_VR_SERVER_CAP_DUAL_AV1（0x8000）的純函式判斷。
+  struct dual_av1_server_cap_inputs_t {
+    bool is_windows = false;            ///< Windows 平台（雙卡 AV1 只在 Windows runtime 路徑）
+    bool av1_allowed = false;           ///< ::vr::av1_allowed(...) 成立
+    bool capture_supports_av1 = false;  ///< ::vr::av1_capture_supported 成立
+    bool host_dual_enabled = false;     ///< 雙顯卡未被主機停用（含 PCVR、vr_dual_gpu 與 vr_windows_runtime_path）
+    bool gpus_usable = false;           ///< 有兩張可用 NVIDIA 卡（query_gpu_pair().usable）
+    int gpu0_av1 = -1;                  ///< 第一張實際編碼卡 av1_support（1 有、0 無、-1 未知）
+    int gpu1_av1 = -1;                  ///< 第二張實際編碼卡 av1_support（1 有、0 無、-1 未知）
+    bool dual_av1_failed = false;       ///< 雙卡 AV1 獨立失敗紀錄是否已標記任一張卡失敗
+  };
+
+  constexpr bool should_advertise_dual_av1(const dual_av1_server_cap_inputs_t &in) {
+    return in.is_windows && in.av1_allowed && in.capture_supports_av1 && in.host_dual_enabled &&
+           in.gpus_usable && in.gpu0_av1 == 1 && in.gpu1_av1 == 1 && !in.dual_av1_failed;
+  }
+
+  /// §VR-DUAL-AV1：一卡一眼要不要用 AV1 的純函式判斷（不看顯卡型號或名單，只看能力查詢結果）。
+  /// 只有「client 選 AV1 ＋ 平台擷取支援 ＋ client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_AV1 ＋ 兩張實際編碼卡皆支援 AV1」全成立才回 true。
+  struct dual_av1_inputs_t {
+    bool client_chose_av1 = false;  ///< client 選 AV1（且 server 允許 VR AV1）
+    bool client_cap_dual_av1 = false;  ///< client 在 vrCaps 宣告 VIPLE_VR_CLIENT_CAP_DUAL_AV1
+    int gpu0_av1 = -1;  ///< 第一張實際編碼卡的 av1_support（1 有、0 無、-1 未知）
+    int gpu1_av1 = -1;  ///< 第二張實際編碼卡的 av1_support（1 有、0 無、-1 未知）
+    bool capture_supports_av1 = false;  ///< 此平台 VR 擷取／編碼路徑收 AV1（Windows runtime 路徑）
+    bool dual_av1_failed = false;  ///< 雙卡 AV1 獨立失敗紀錄是否已標記任一張編碼卡失敗
+  };
+
+  struct dual_av1_decision_t {
+    bool use_av1 = false;
+    const char *reason = "";  ///< 英文短因，供 [VIPLE-VR-DUAL] log 印出
+  };
+
+  inline dual_av1_decision_t decide_dual_av1(const dual_av1_inputs_t &in) {
+    if (!in.client_chose_av1) {
+      return {false, "client did not choose AV1"};
+    }
+    if (!in.capture_supports_av1) {
+      return {false, "this host capture path does not support AV1"};
+    }
+    if (!in.client_cap_dual_av1) {
+      return {false, "client did not declare dual-AV1 capability (vrCaps 0x800)"};
+    }
+    const bool ok0 = in.gpu0_av1 == 1;
+    const bool ok1 = in.gpu1_av1 == 1;
+    if (!ok0 && !ok1) {
+      if (in.gpu0_av1 == 0 && in.gpu1_av1 == 0) {
+        return {false, "neither encoding GPU supports AV1 NVENC"};
+      }
+      return {false, "AV1 NVENC support is missing or unknown on both encoding GPUs"};
+    }
+    if (!ok0) {
+      return {false, in.gpu0_av1 == 0 ? "first encoding GPU has no AV1 NVENC" : "first encoding GPU AV1 NVENC support is unknown"};
+    }
+    if (!ok1) {
+      return {false, in.gpu1_av1 == 0 ? "second encoding GPU has no AV1 NVENC" : "second encoding GPU AV1 NVENC support is unknown"};
+    }
+    if (in.dual_av1_failed) {
+      return {false, "dual-GPU AV1 encoder failed earlier on one of the encoding GPUs"};
+    }
+    return {true, "client chose AV1, declared dual-AV1 capability, and both encoding GPUs support AV1 NVENC"};
+  }
+
   struct decision_inputs_t {
     bool client_dual = false;  ///< client 解得了 HEVC 的一幀兩張
     client_mode_e client_mode = client_mode_e::automatic;  ///< client 帶的 vrDualGpu（auto｜on｜off）
@@ -332,6 +436,7 @@ namespace vr::dualgpu {
     bool platform_ok = false;  ///< Linux 主機；或 Windows 的 runtime 路徑收得了這一場（vr_win_runtime_policy.h 的 decide()）
     uint8_t platform_code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
     std::string platform_why;
+    bool dual_av1 = false;  ///< §VR-DUAL-AV1：decide_dual_av1().use_av1 成立（預設 false，與原本 HEVC 行為相同）
   };
 
   struct decision_t {
@@ -351,10 +456,10 @@ namespace vr::dualgpu {
     if (in.client_mode == client_mode_e::off) {
       return single(VIPLE_VR_DUAL_UNAVAIL_CLIENT_OFF, "client turned dual-GPU VR off");
     }
-    if (!in.client_dual) {
+    if (!in.client_dual && !in.dual_av1) {
       return single(VIPLE_VR_DUAL_UNAVAIL_CLIENT_DECODER, "client does not decode two pictures per frame in HEVC");
     }
-    if (!in.hevc) {
+    if (!in.hevc && !in.dual_av1) {
       return single(VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION, "needs HEVC");
     }
     if (in.dev_switch) {

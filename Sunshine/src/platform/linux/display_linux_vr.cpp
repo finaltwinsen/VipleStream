@@ -39,6 +39,7 @@
 #endif
 #include "src/vr/vr_bridge.h"  // §VR-RUNTIME-HEALTH：set_capture_health
 #include "src/vr/vr_compat_host.h"
+#include "src/vr/vr_dualgpu_decision.h"  // §VR-DUAL-AV1：dual_av1_failures
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
 #if defined(_WIN32) || defined(SUNSHINE_BUILD_VULKAN)
@@ -1528,6 +1529,7 @@ namespace platf::linux_vr {
         }
         enable_motion(index);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] eye " << index << " encoder ready device=" << e.device_index
+                        << " codec=" << (e.enc.params().codec == VideoCodec::Av1 ? "av1" : "hevc")
                         << " " << base.width << "x" << base.height
                         << " kbps=" << e.kbps
                         << " intra=" << (e.enc.params().enable_intra_refresh ? 1 : 0)
@@ -2029,7 +2031,9 @@ namespace platf::linux_vr {
         joined_right.data = std::move(right.bitstream);
         joined_right.frame_index = static_cast<uint64_t>(frame_nr);
         joined_right.idr = idr_eye[1];
-        nvenc::nvenc_encoded_frame joined = nvenc::join_dual_frame(std::move(joined_left), joined_right);
+        nvenc::nvenc_encoded_frame joined = (dev.base.codec == VideoCodec::Av1) ?
+                                              nvenc::join_dual_av1_frame(std::move(joined_left), joined_right) :
+                                              nvenc::join_dual_frame(std::move(joined_left), joined_right);
         if (joined.data.empty()) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes disagree f=" << frame_nr
                            << " picture=" << pic[0] << "/" << pic[1] << " bytes=" << bytes[0] << "/" << bytes[1];
@@ -2167,7 +2171,11 @@ namespace platf::linux_vr {
       }
 
       bool both_intra() const {
-        return device_ && device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
+        // §VR-DUAL-AV1：雙卡 AV1 一律兩眼同步用 IDR 恢復，不跑部分刷新波
+        if (!device_ || device_->base.codec == VideoCodec::Av1) {
+          return false;
+        }
+        return device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
       }
 
       // 每 300 幀印一次這段期間的平均與最大值。
@@ -2301,8 +2309,8 @@ namespace platf::linux_vr {
         env_logical_height = config.height;
         fps_ = std::max(config.framerate, 1);
 #if defined(_WIN32)
-        // §VR-WIN-AV1：Windows runtime 路徑的場次協商成 AV1（編碼卡有 AV1 NVENC 時才會）。Linux 永遠是 HEVC
-        av1_ = config.videoFormat == 2 && !dual_;
+        // §VR-WIN-AV1／§VR-DUAL-AV1：Windows runtime 路徑協商成 AV1（單卡與雙卡皆在協商時確認過實際編碼卡支援）
+        av1_ = config.videoFormat == 2;
 #endif
       }
 
@@ -2479,9 +2487,9 @@ namespace platf::linux_vr {
         }
         if (name.find("av1") != std::string_view::npos) {
 #if defined(_WIN32)
-          // §VR-WIN-AV1：Windows 的 runtime 路徑只在協商時確認過編碼卡有 AV1 NVENC 才會建這個 display（8-bit、單一編碼器）；
-          // 實際那張卡（擷取環的 UUID）沒有 AV1 時由 NvencCuda::open／on_ring 擋下
-          return !config.vrDualEye;
+          // §VR-WIN-AV1／§VR-DUAL-AV1：Windows 的 runtime 路徑只在協商時確認過實際編碼卡有 AV1 NVENC 才會建這個 display；
+          // 實際那張卡（擷取環的 UUID）沒有 AV1 時由 NvencCuda::open／on_ring／dual_event 擋下
+          return true;
 #else
           return false;
 #endif
@@ -2531,6 +2539,7 @@ namespace platf::linux_vr {
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf fail_open: treating encoder open " << forced_open_failures_ << '/'
                                << dual_test_.fail_open << " as failed";
             open_failed_eye_ = 1;  // 假裝的一律算第二張卡那一個，才驗得到改一張卡重開
+            open_failed_device_ = -1;
           } else {
             device = open_dual_device_once(config, second_gpu_bad);
           }
@@ -2545,13 +2554,23 @@ namespace platf::linux_vr {
             return nullptr;
           }
           if (!viple_vr::dual_capture_open_retry_should_continue(failures)) {
+            // 先保留這次失敗的眼睛與裝置：下面的 open_dual_device_once(config, true) 會重設兩個成員
+            const int failed_eye = open_failed_eye_;
+            const int failed_device = open_failed_device_;
+            if (av1_ && failed_eye == 1 && failed_device >= 0) {
+              // §VR-DUAL-AV1：第二張卡的 AV1 編碼器開不起來，記在獨立的雙卡失敗紀錄（不動單卡 av1_support 快取），
+              // 讓下次啟動退回 HEVC 雙卡；這一場照 HEVC 既有流程改兩眼都在第一張卡，不讓整場沒畫面
+              ::vr::dualgpu::dual_av1_failures().mark_failed(failed_device);
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device " << failed_device
+                                 << "); recorded in dual-AV1 failure list for next launch, trying both eyes on the first GPU";
+            }
             BOOST_LOG(error) << "[VIPLE-VR-DUAL] could not open the two encoders after " << failures << " attempts; trying both on the first GPU";
             device = open_dual_device_once(config, true);
             if (!device) {
               BOOST_LOG(error) << "[VIPLE-VR-DUAL] the first GPU cannot open both encoders either; ending this stream";
               return nullptr;
             }
-            if (open_failed_eye_ != 1) {
+            if (failed_eye != 1) {
               // 開不起來的是第一張卡那一個，現在又好了（編碼器暫時被占用）：不是第二張卡的錯，不記、不重開。
               // 右眼等擷取環來了照常搬去第二張卡（apply_eye）
               BOOST_LOG(warning) << "[VIPLE-VR-DUAL] the encoder on the first GPU works again; keeping two GPUs";
@@ -2630,6 +2649,8 @@ namespace platf::linux_vr {
 
       // both_on_first：右眼也開在左眼那張卡（第二張卡的編碼器開不起來時的退路）
       std::unique_ptr<linux_vr_dual_device_t> open_dual_device_once(const video::config_t &config, bool both_on_first = false) {
+        open_failed_eye_ = -1;
+        open_failed_device_ = -1;
         auto device = std::make_unique<linux_vr_dual_device_t>();
         device->test = dual_test_;
         device->ptx = ptx_beside_executable();
@@ -2654,17 +2675,25 @@ namespace platf::linux_vr {
         request.source_bgr = false;
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
         request.full_range = (config.encoderCscMode & 0x1) != 0;
+#if defined(_WIN32)
+        if (av1_) {
+          request.codec = VideoCodec::Av1;  // §VR-DUAL-AV1
+        }
+#endif
         set_periph_qp(request, config);
         request.tune = ::nvenc::cuda_tune::from_config(config::video.nv);  // §VR-CUDA-TUNE
         const int total_kbps = std::max(config.bitrate, 2);
         const int count = NvencCuda::device_count();
 #if defined(_WIN32)
-        // §VR-WIN-RUNTIME：暖機時兩隻眼都先開在 runtime 預設的那張卡（choose_cuda_device），不假設 CUDA 的編號順序；
-        // 擷取連線到了照它的 UUID 就地搬（apply_eye）
-        // §VR-WIN-DUAL：剛好兩張卡時右眼先開在另一張（layer 的第二張卡＝遊戲那張以外的另一張），省掉第一條擷取到了才搬家、
-        // 開頭掉幀（w6：CUDA context 與 NVENC 要在 InitMsg 前建好）；猜錯照樣就地搬
+        // §VR-WIN-RUNTIME：左眼先開在 choose_cuda_device() 那張（擷取環回報過就是遊戲那張卡；還沒回報是 runtime 預設的第一張），
+        // 不假設 CUDA 的編號順序；擷取連線到了照它的 UUID 就地搬（apply_eye）
+        // §VR-WIN-DUAL：剛好兩張卡時右眼先開在另一張，省掉第一條擷取到了才搬家、開頭掉幀（CUDA context 與 NVENC 要在 InitMsg 前建好）
+        // §VR-DUAL-AV1：三張以上、左眼又是 av1_on_dual_gpus() 查的那張時，右眼照它挑的第二張開；猜錯照樣就地搬
         const int warm = choose_cuda_device();
         int want[2] = {warm, count == 2 && (warm == 0 || warm == 1) ? 1 - warm : warm};
+        if (int d0 = -1, d1 = -1; count > 2 && platf::win_vr::dual_cuda_devices(&d0, &d1, nullptr) && d0 == warm) {
+          want[1] = d1;
+        }
 #else
         int want[2] = {0, count >= 2 ? 1 : 0};
 #endif
@@ -2683,6 +2712,7 @@ namespace platf::linux_vr {
           device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
           if (!device->open_eye(i, want[i])) {
             open_failed_eye_ = i;
+            open_failed_device_ = want[i];
             return nullptr;
           }
         }
@@ -3194,6 +3224,28 @@ namespace platf::linux_vr {
               close_fds(event.fds);
               BOOST_LOG(warning) << "[VIPLE-VR-DUAL] capture conn=" << conn << " is on a GPU that CUDA cannot find (" << error << "); ignored";
             } else {
+#if defined(_WIN32)
+              if (av1_) {
+                std::string av1_why;
+                if (NvencCuda::av1_support(c.cuda_device, &av1_why) == 0) {
+                  close_fds(event.fds);
+                  ::vr::dualgpu::dual_av1_failures().mark_failed(c.cuda_device);
+                  const bool is_right = role_of(ring) == ConnRole::Right;
+                  if (is_right) {
+                    // §VR-DUAL-AV1：猜錯第二張卡時不可讓右眼一直空著；通知編排器改用第一張卡單卡重開
+                    std::lock_guard lock(g_encoder_failure_mu);
+                    if (g_encoder_failure.empty()) {
+                      g_encoder_failure = "second GPU (CUDA device " + std::to_string(c.cuda_device) + ") has no AV1 NVENC for dual-GPU AV1";
+                    }
+                  }
+                  BOOST_LOG(::error) << "[VIPLE-VR-DUAL] capture conn=" << conn << " is on CUDA device " << c.cuda_device
+                                   << " whose NVENC has no AV1, but this session negotiated dual AV1; marked dual-AV1 failure and not importing"
+                                   << (is_right ? " (switching to single GPU)" : "");
+                  dual_replan(replaced);
+                  return true;
+                }
+              }
+#endif
               c.have = true;
               c.ring = ring;
               c.ring_id = event.ring_id;
@@ -3613,6 +3665,7 @@ namespace platf::linux_vr {
       DualTest dual_test_;
       int forced_open_failures_ = 0;  ///< §VR-CAP-RETRY：dual-test.conf fail_open 已經假裝失敗幾次
       int open_failed_eye_ = -1;  ///< §DUAL-RULES：最近一次開兩眼編碼器是哪一眼失敗（只有編碼執行緒用）
+      int open_failed_device_ = -1;  ///< §VR-DUAL-AV1：最近一次開兩眼編碼器失敗的 CUDA 裝置編號
       std::atomic<bool> capture_ended_ {false};  ///< §VR-CAP-RETRY：capture() 已經返回
       std::atomic<bool> capture_started_ {false};  ///< §DUAL-RULES：capture() 跑過＝這是真的串流，不是編碼器探測
       DualConn dual_conn_[kMaxConns];
@@ -3659,7 +3712,7 @@ namespace platf::linux_vr {
       int fps_ = 60;
       int live_fps_ = 0;  ///< live_fps() 最近一次的值；0＝這一場沒有換過（擷取執行緒）
       int health_fps_ = 0;  ///< health_ 目前照哪個更新率算（擷取執行緒）
-      bool av1_ = false;  ///< §VR-WIN-AV1：單一編碼器出 AV1（只有 Windows 會是 true）
+      bool av1_ = false;  ///< §VR-WIN-AV1／§VR-DUAL-AV1：是否出 AV1（只有 Windows runtime 路徑會是 true）
       uint64_t pattern_tick_ = 0;
       std::chrono::steady_clock::time_point last_pattern_ {};
     };

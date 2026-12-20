@@ -70,8 +70,9 @@ public:
     }
 
     /// 解碼器交出一張。pendingQueued＝common-c 佇列裡還沒送進解碼器的幀數；isKeyframe＝這一張是關鍵幀；
-    /// width／height＝解碼器輸出的尺寸
-    Decision onOutput(uint64_t nowUs, int pendingQueued, bool isKeyframe, int width, int height)
+    /// width／height＝解碼器輸出的尺寸；externalCooldown＝雙眼共用冷卻時由外層控制
+    Decision onOutput(uint64_t nowUs, int pendingQueued, bool isKeyframe, int width, int height,
+                      bool externalCooldown = false)
     {
         Decision d;
         d.thresholdUs = m_ThresholdUs;
@@ -87,7 +88,7 @@ public:
             m_Height = height;
             return d;
         }
-        if (!m_Enabled || isKeyframe) {
+        if (!m_Enabled || isKeyframe || externalCooldown) {
             return d;
         }
         if (nowUs - m_WarmupStartUs < kWarmupUs) {
@@ -114,6 +115,66 @@ private:
     uint64_t m_LastTriggerUs = 0;
     int m_Width = 0;
     int m_Height = 0;
+    uint32_t m_Triggers = 0;
+};
+
+/// §VR-DUAL-AV1：雙眼解碼器的卡住偵測（左右眼各自追蹤，共用冷卻避免同一張兩眼重複觸發）
+class VrDualDecStall {
+public:
+    struct Decision {
+        bool flush = false;
+        int eye = -1;
+        uint64_t stallUs = 0;
+        uint64_t thresholdUs = VrDecStall::kMinThresholdUs;
+    };
+
+    void configure(bool enabled, uint32_t fps)
+    {
+        m_Enabled = enabled;
+        m_LastTriggerUs = 0;
+        m_Triggers = 0;
+        for (VrDecStall& e : m_Eyes) {
+            e.configure(enabled, fps);
+        }
+    }
+
+    bool enabled() const { return m_Enabled; }
+    uint64_t thresholdUs() const { return m_Eyes[0].thresholdUs(); }
+    uint32_t triggers() const { return m_Triggers; }
+
+    void onSubmit(int eye, uint64_t nowUs, bool decoderWasEmpty)
+    {
+        if (eye < 0 || eye > 1) {
+            return;
+        }
+        m_Eyes[eye].onSubmit(nowUs, decoderWasEmpty);
+    }
+
+    Decision onOutput(int eye, uint64_t nowUs, int pendingQueued, bool isKeyframe, int width, int height)
+    {
+        Decision out;
+        if (eye < 0 || eye > 1) {
+            return out;
+        }
+        out.thresholdUs = m_Eyes[eye].thresholdUs();
+        const bool inCooldown = m_LastTriggerUs != 0 &&
+                                (nowUs < m_LastTriggerUs || nowUs - m_LastTriggerUs < VrDecStall::kCooldownUs);
+        const VrDecStall::Decision d = m_Eyes[eye].onOutput(nowUs, pendingQueued, isKeyframe, width, height, inCooldown);
+        out.stallUs = d.stallUs;
+        out.thresholdUs = d.thresholdUs;
+        if (d.flush) {
+            out.flush = true;
+            out.eye = eye;
+            m_LastTriggerUs = nowUs;
+            m_Triggers++;
+        }
+        return out;
+    }
+
+private:
+    bool m_Enabled = false;
+    VrDecStall m_Eyes[2];
+    uint64_t m_LastTriggerUs = 0;
     uint32_t m_Triggers = 0;
 };
 

@@ -663,7 +663,8 @@ namespace vr::win_runtime {
     bool av1 = false;  ///< §VR-WIN-AV1：協商出來的編碼是 AV1（8-bit）
     int av1_gpu = -1;  ///< §VR-WIN-AV1：編碼卡的 NVENC 有沒有 AV1（1 有、0 沒有、-1 查不到）；只在 av1 時查（runtime_decide 填）
     std::string av1_gpu_why;  ///< 查不到時的原因
-    bool dual_eye = false;  ///< §VR-WIN-DUAL：一卡一眼（要 HEVC；隨附檔要含 layer，assets_ok 由呼叫端以 want_layer 查）
+    bool dual_eye = false;  ///< §VR-WIN-DUAL：一卡一眼（預設 HEVC；dual_av1 成立時可走 AV1；隨附檔要含 layer，assets_ok 由呼叫端以 want_layer 查）
+    bool dual_av1 = false;  ///< §VR-DUAL-AV1：雙卡 AV1 條件全成立（decide_dual_av1().use_av1）
     const game_t *game = nullptr;  ///< find_game(steam_appid) 或 resolve_game(...)
     std::string game_why;  ///< 自動設定檔被拒時的原因（空＝照舊未列在遊戲表）
     uint8_t game_code = 0;  ///< 同上的代碼（resolved_game_t::reject_code）
@@ -730,8 +731,8 @@ namespace vr::win_runtime {
       d.reason = "the negotiated codec is neither HEVC nor AV1 (the CUDA encoder outputs 8-bit HEVC or AV1)";
       return d;
     }
-    if (in.dual_eye && !in.hevc) {
-      // §VR-WIN-DUAL：兩張卡各一個 NVENC，要兩張都編得了的格式；第二張（例：GTX 1660 Ti）沒有 AV1
+    if (in.dual_eye && !in.hevc && !(in.av1 && in.dual_av1)) {
+      // §VR-WIN-DUAL／§VR-DUAL-AV1：一卡一眼預設需 HEVC；僅在雙卡 AV1 條件全成立（dual_av1=true）時放行 AV1
       d.code = VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
       d.reason = "one GPU per eye needs HEVC (each GPU runs its own encoder and the second GPU may have no AV1)";
       return d;

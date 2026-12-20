@@ -12,6 +12,7 @@
 #include "../vr/vrframemeta.h"
 #include "../vr/vrdecodeverify.h"
 #include "../vr/vrdualpair.h"  // §VR-DUAL-EYE
+#include "../vr/vrdecstall.h"  // §VR-DUAL-AV1
 #include "../vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 
 #include <memory>
@@ -55,6 +56,8 @@ public:
     // §DEC-NOMEM：這個行程有沒有硬體解碼器回過 ENOMEM（跨實例）。
     // 有硬體解碼器交出第一張才清掉。主執行緒在重建失敗時讀。
     static bool hardwareDecoderNomemSeen();
+    // §VR-DUAL-AV1：探測雙 AV1 硬解失敗時還原，避免汙染後續單路解碼器狀態
+    static void clearHardwareDecoderNomemSeen();
 
     // §SF-PROBE（M2a）：借出啟動測試用的單一 IDR 測試幀（全部 720p，見
     // ffmpeg_videosamples.cpp），給 v4l2-probe 的 header-test 用。videoFormat 是
@@ -171,7 +174,6 @@ private:
     int failedDecodesResetThreshold() const;
     // §DEC-NOMEM：行程層級。第一次設成 true 才印 phase（open／test decode／decode）。
     static void noteProcessHardwareNomem(const char* phase);
-    static void clearHardwareDecoderNomemSeen();
 
     static int decoderThreadProcThunk(void* context);
 
@@ -352,8 +354,14 @@ private:
     int m_DualPendingErr = 0;               // 送的途中就取到的錯誤，留給下一次 vrDualReceive 回報
     int64_t m_DualLastSent = -1;            // 最後送進去的幀號
     int m_DualOutstanding[2] = {};          // 每隻眼送進去、還沒出來的張數（0 就不問輸出）
-    struct DualSend { int64_t pts; uint64_t us[2]; };
+    struct DualSend { int64_t pts; uint64_t us[2]; bool keyframe; };
     DualSend m_DualSent[32] = {};           // 最近幾張送進去的時刻（以幀號為索引）
+    VrDualDecStall m_VrDualDecStall;        // §VR-DUAL-AV1：雙眼解碼器卡住偵測
+    bool m_DualStallTriggered = false;      // vrDualDrain 觸發、待解碼執行緒處理的旗標
+    VrDualDecStall::Decision m_DualStallDecision {};
+    int m_DualStallFrame = 0;
+    int m_DualStallPending = 0;
+    uint64_t m_DualStallAtUs = 0;
     bool m_DualLoggedBad = false;
     // M4a R1：PCVR 走 XR projection 時，查不到 0x81 meta 的幀要丟（沒有 render pose 就無法正確投影）
     bool m_VrDropOnMetaMiss = false;

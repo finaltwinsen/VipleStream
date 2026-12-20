@@ -223,6 +223,55 @@ void testSessionStats()
     CHECK(!s.monitored && s.count == 0 && s.longestMs == 0, "the next session starts over");
 }
 
+// §VR-DUAL-AV1：雙眼卡住偵測涵蓋左右眼，兩眼同時卡住共用冷卻只觸發一次
+void testDualStall()
+{
+    VrDualDecStall dual;
+    dual.configure(true, 144);
+    uint64_t t = 1000000;
+    for (int i = 0; i < 600; i++) {
+        dual.onSubmit(0, t, true);
+        dual.onSubmit(1, t, true);
+        CHECK(!dual.onOutput(0, t + kDecodeUs, 0, false, kW / 2, kH).flush, "dual L normal");
+        CHECK(!dual.onOutput(1, t + kDecodeUs, 0, false, kW / 2, kH).flush, "dual R normal");
+        t += kPeriod144;
+    }
+
+    // 只有右眼卡住也要觸發
+    dual.onSubmit(0, t, true);
+    dual.onSubmit(1, t, true);
+    CHECK(!dual.onOutput(0, t + kDecodeUs, 0, false, kW / 2, kH).flush, "dual L ok while R stalls");
+    const VrDualDecStall::Decision dr = dual.onOutput(1, t + 120000, 12, false, kW / 2, kH);
+    CHECK(dr.flush && dr.eye == 1 && dr.stallUs == 120000, "dual R stall must trigger (eye=%d flush=%d)", dr.eye, dr.flush ? 1 : 0);
+
+    // 緊接著左眼也報同一波卡住：共用冷卻不應重複觸發
+    const VrDualDecStall::Decision dlSame = dual.onOutput(0, t + 125000, 11, false, kW / 2, kH);
+    CHECK(!dlSame.flush, "shared cooldown prevents duplicate trigger on the other eye");
+    t += 130000 + kPeriod144;
+
+    // 過了冷卻期後左眼單獨卡住
+    for (int i = 0; i < 320; i++) {
+        dual.onSubmit(0, t, true);
+        dual.onSubmit(1, t, true);
+        dual.onOutput(0, t + kDecodeUs, 0, false, kW / 2, kH);
+        dual.onOutput(1, t + kDecodeUs, 0, false, kW / 2, kH);
+        t += kPeriod144;
+    }
+    dual.onSubmit(0, t, true);
+    dual.onSubmit(1, t, true);
+    const VrDualDecStall::Decision dl = dual.onOutput(0, t + 80000, 6, false, kW / 2, kH);
+    CHECK(dl.flush && dl.eye == 0 && dl.stallUs == 80000, "dual L stall must trigger (eye=%d flush=%d)", dl.eye, dl.flush ? 1 : 0);
+    CHECK(dual.triggers() == 2, "dual triggers=%u", dual.triggers());
+
+    // 關鍵幀與停用不觸發
+    t += 3000000;
+    dual.onSubmit(1, t, true);
+    CHECK(!dual.onOutput(1, t + 100000, 10, true, kW / 2, kH).flush, "dual keyframe exempt");
+    dual.configure(false, 144);
+    dual.onSubmit(0, t, true);
+    CHECK(!dual.onOutput(0, t + 100000, 10, false, kW / 2, kH).flush, "dual disabled exempt");
+}
+
 }  // namespace
 
 int main()
@@ -237,6 +286,7 @@ int main()
     testNetworkGapNotAStall();
     testPipelinedDecoder();
     testSessionStats();
+    testDualStall();
     if (g_Fail != 0) {
         std::printf("vr_dec_stall: %d check(s) failed\n", g_Fail);
         return 1;

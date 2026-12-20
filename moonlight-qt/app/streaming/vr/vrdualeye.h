@@ -54,7 +54,8 @@ inline bool startsPicture(const uint8_t* nal, uint32_t len)
 }
 
 struct Parts {
-    uint32_t leftLen = 0;     // 左眼：frame[0, leftLen)
+    uint32_t leftOff = 0;     // 左眼：frame[leftOff, leftOff + leftLen)（HEVC＝0、AV1＝VIPLE_VR_DUAL_AV1_HEADER_SIZE）
+    uint32_t leftLen = 0;
     uint32_t rightOff = 0;    // 右眼：frame[rightOff, rightOff + rightLen)
     uint32_t rightLen = 0;
     bool realigned = false;   // 尾巴的長度對不上，從位元流找到的
@@ -136,10 +137,51 @@ inline bool split(const uint8_t* frame, uint32_t len, Parts* out)
     if (r.leftLen == 0 || startCodeLen(frame, r.leftLen) == 0) {
         return false;
     }
+    r.leftOff = 0;
     r.rightOff = r.leftLen;
     r.rightLen = payload - r.leftLen;
     *out = r;
     return true;
+}
+
+// §VR-DUAL-AV1：解析 AV1 雙眼小標頭（12 B 前綴＋左眼＋右眼）；截斷、magic 錯、版本錯、0 長度或超上限都回 false
+inline bool splitAv1(const uint8_t* frame, uint32_t len, Parts* out)
+{
+    if (frame == nullptr || out == nullptr) {
+        return false;
+    }
+    uint32_t leftLen = 0;
+    uint32_t rightLen = 0;
+    if (!viple_vr_dual_av1_parse_header(frame, len, &leftLen, &rightLen)) {
+        return false;
+    }
+    Parts r;
+    r.leftOff = VIPLE_VR_DUAL_AV1_HEADER_SIZE;
+    r.leftLen = leftLen;
+    r.rightOff = VIPLE_VR_DUAL_AV1_HEADER_SIZE + leftLen;
+    r.rightLen = rightLen;
+    r.realigned = false;
+    *out = r;
+    return true;
+}
+
+// §VR-DUAL-AV1：依編碼格式分派到 AV1 前綴標頭切包或既有 HEVC 尾端切包
+inline bool split(const uint8_t* frame, uint32_t len, bool isAv1, Parts* out)
+{
+    return isAv1 ? splitAv1(frame, len, out) : split(frame, len, out);
+}
+
+// §VR-DUAL-AV1：宣告 VIPLE_VR_CLIENT_CAP_DUAL_AV1 的條件：鎖定 AV1 且能同時開兩個 AV1 硬體解碼器
+inline bool offerDualAv1(bool av1Locked, bool dualAv1Hardware)
+{
+    return av1Locked && dualAv1Hardware;
+}
+
+// §VR-DUAL-AV1：只在主機宣告 VIPLE_VR_SERVER_CAP_DUAL_AV1、雙顯卡未關閉且非強制軟體解碼時才在開場前探測雙 AV1 硬解，
+// 避免單卡主機或舊主機白開兩個硬體解碼器引發記憶體洩漏或 ENOMEM
+inline bool shouldProbeDualAv1(uint32_t hostVrCaps, int dualGpuMode, bool forceSoftware)
+{
+    return (hostVrCaps & VIPLE_VR_SERVER_CAP_DUAL_AV1) != 0 && dualGpuMode != 2 && !forceSoftware;
 }
 
 // 一段位元流開頭的 VPS／SPS／PPS 佔幾個位元組（第一個 slice 之前的全部；v4l2m2m 用來看參數集有沒有變）
