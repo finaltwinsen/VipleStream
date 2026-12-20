@@ -40,7 +40,9 @@
 #include "src/vr/vr_bridge.h"  // §VR-RUNTIME-HEALTH：set_capture_health
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dualgpu_decision.h"  // §VR-DUAL-AV1：dual_av1_failures
+#include "src/vr/vr_dual_cadence.h"  // §VR-ARRIVAL-JITTER
 #include "src/vr/vr_dual_tiles.h"
+#include "src/vr/vr_platform.h"  // §VR-ARRIVAL-JITTER：foreground_kind
 #include "src/vr/vr_game_mv_job.h"
 #if defined(_WIN32) || defined(SUNSHINE_BUILD_VULKAN)
   // §VR-DUAL-MV：向量的打包（vr_mv_codec）在 Linux 只跟著 Vulkan 建置編進來；協商那邊（nvhttp.cpp）用同一個條件
@@ -2077,7 +2079,7 @@ namespace platf::linux_vr {
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " intra refresh wave starts on both eyes frames=" << want_intra
                           << " picture=" << pic[0] << "/" << pic[1];
         }
-        note_times(frame_nr, t, pattern, bytes, j.mode, j.async);
+        note_times(frame_nr, t, pattern, bytes, j.mode, j.async, j, done_ns, enc_end);
         if (dev.dump_bin.is_open()) {
           // 存檔在量完時間之後才寫，不算進上面的數字。內容就是送出去的那一幀（含尾巴）。
           struct {
@@ -2180,7 +2182,8 @@ namespace platf::linux_vr {
       }
 
       // 每 300 幀印一次這段期間的平均與最大值。
-      void note_times(int64_t frame_nr, const DualTimes &t, bool pattern, const size_t bytes[2], DualMode mode, bool async) {
+      void note_times(int64_t frame_nr, const DualTimes &t, bool pattern, const size_t bytes[2], DualMode mode, bool async,
+                      const DualJob &j, int64_t done_ns, std::chrono::steady_clock::time_point now) {
         auto add = [](Acc &acc, double value) {
           if (value < 0) {
             return;
@@ -2199,6 +2202,7 @@ namespace platf::linux_vr {
         add(submit_, t.submit_to_done_ms);
         add(ready_, t.ready_to_done_ms);
         add(wait_, t.pipe_wait_ms);
+        note_cadence(j, done_ns, now);
         bytes_[0] += bytes[0];
         bytes_[1] += bytes[1];
         ++frames_;
@@ -2230,6 +2234,44 @@ namespace platf::linux_vr {
         bytes_[0] = bytes_[1] = 0;
       }
 
+      /// §VR-ARRIVAL-JITTER：雙顯卡主機出幀節奏與相位抖動，每 10 秒印一行（不改行為）。
+      void note_cadence(const DualJob &j, int64_t done_ns, std::chrono::steady_clock::time_point now) {
+        // j.fresh 排除逾時重編（convert 沒跑、還留著上一幀的時間戳），避免製造假的 0 µs 間隔
+        if (j.fresh && !j.pattern && j.frame_submit_ns > 0 && j.frame_ready_ns > 0 && done_ns > 0 && j.hz > 0) {
+          // 動態半速（§VR-RATE-AUTO）時 j.hz 是分頻前的更新率，j.mv_div 帶有分頻係數
+          const int stream_div = std::max(1, j.mv_div);
+          const int stream_hz = std::max(1, j.hz / stream_div);
+          const int64_t period_ns = (1'000'000'000LL * static_cast<int64_t>(stream_div)) / static_cast<int64_t>(j.hz);
+          cadence_.push(j.frame_submit_ns, j.frame_ready_ns, done_ns, period_ns);
+          cadence_hz_ = stream_hz;
+        }
+        if (!cadence_win_started_) {
+          cadence_win_started_ = true;
+          cadence_win_start_ = now;
+          return;
+        }
+        if (now - cadence_win_start_ < std::chrono::seconds(10)) {
+          return;
+        }
+        const auto s = cadence_.take_summary();
+        cadence_win_start_ = now;
+        if (s.n == 0) {
+          return;
+        }
+        char phase_text[64];
+        std::snprintf(phase_text, sizeof(phase_text), "submit=%.2f ready=%.2f done=%.2f",
+                      s.phase_r_submit, s.phase_r_ready, s.phase_r_done);
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL-CADENCE] 10s: n=" << s.n << " hz=" << cadence_hz_
+                        << " | interval us p50/p95/max: submit=" << s.interval_submit.p50_us << "/" << s.interval_submit.p95_us << "/" << s.interval_submit.max_us
+                        << " ready=" << s.interval_ready.p50_us << "/" << s.interval_ready.p95_us << "/" << s.interval_ready.max_us
+                        << " done=" << s.interval_done.p50_us << "/" << s.interval_done.p95_us << "/" << s.interval_done.max_us
+                        << " | phaseR " << phase_text
+                        << " | submit->ready us p50/p95/max=" << s.submit_to_ready.p50_us << "/" << s.submit_to_ready.p95_us << "/" << s.submit_to_ready.max_us
+                        << " ready->done=" << s.ready_to_done.p50_us << "/" << s.ready_to_done.p95_us << "/" << s.ready_to_done.max_us
+                        << " | gaps=" << s.gaps << " gapMax=" << s.gap_max_us << " us"
+                        << (s.capped ? " capped=1" : "");
+      }
+
       struct Acc {
         double sum = 0;
         double max = 0;
@@ -2251,6 +2293,10 @@ namespace platf::linux_vr {
       uint64_t frames_ = 0;  // 以下只在 run_job 裡用（一次只有一張，不需要鎖）
       Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_, wait_;
       uint64_t bytes_[2] {};
+      ::vr::dual_cadence::accumulator_t cadence_;
+      std::chrono::steady_clock::time_point cadence_win_start_ {};
+      bool cadence_win_started_ = false;
+      int cadence_hz_ = 0;
     };
 
     class display_linux_vr_t: public display_t {
@@ -3096,7 +3142,8 @@ namespace platf::linux_vr {
                         << " baseMs=" << to_ms(health_.base_ns()) << " slowerEye L/R=" << sum.worst[0] << '/' << sum.worst[1]
                         << " latePermille=" << snap.late_permille << " overload=" << (snap.overload ? 1 : 0)
                         << " latchHold=" << (snap.latch_hold ? 1 : 0) << " predictHold=" << (snap.predict_hold ? 1 : 0)
-                        << " offGrid=" << grid_off << '/' << grid_known;
+                        << " offGrid=" << grid_off << '/' << grid_known
+                        << " fg=" << ::vr::platform::foreground_kind();  // §VR-ARRIVAL-JITTER：前景是不是遊戲（只記分類）
       }
 
       // ── §VR-DUAL-EYE：擷取端 ──────────────────────────────────────────────────────────────────────

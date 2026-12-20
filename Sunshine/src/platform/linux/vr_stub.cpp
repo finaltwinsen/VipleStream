@@ -204,6 +204,10 @@ namespace vr::platform {
     return false;
   }
 
+  const char *foreground_kind() {
+    return "none";
+  }
+
   bool request_vrmonitor_quit() {
     return false;
   }

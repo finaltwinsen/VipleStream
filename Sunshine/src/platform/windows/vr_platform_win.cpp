@@ -1536,6 +1536,48 @@ namespace vr {
       return !console_procs(w.c_str()).empty();
     }
 
+    const char *foreground_kind() {
+      const HWND fg = GetForegroundWindow();
+      if (!fg) {
+        return "none";
+      }
+      DWORD pid = 0;
+      GetWindowThreadProcessId(fg, &pid);
+      if (pid == 0) {
+        return "none";
+      }
+      if (pid == GetCurrentProcessId()) {
+        return "self";
+      }
+      const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!h) {
+        return "other";
+      }
+      wchar_t path[1024];
+      DWORD len = static_cast<DWORD>(std::size(path));
+      const bool ok = QueryFullProcessImageNameW(h, 0, path, &len) != 0;
+      CloseHandle(h);
+      if (!ok || len == 0) {
+        return "other";
+      }
+      std::wstring p(path, len);
+      for (auto &c : p) {
+        c = static_cast<wchar_t>(std::towlower(c));
+      }
+      if (p.find(L"\\steamapps\\common\\") != std::wstring::npos) {
+        return "game";
+      }
+      const auto slash = p.find_last_of(L'\\');
+      const std::wstring name = slash == std::wstring::npos ? p : p.substr(slash + 1);
+      if (name == L"steam.exe" || name == L"steamwebhelper.exe") {
+        return "steam";
+      }
+      if (name == L"explorer.exe") {
+        return "shell";
+      }
+      return "other";
+    }
+
     bool terminate_pid(uint32_t pid) {
       if (pid == 0) {
         return false;

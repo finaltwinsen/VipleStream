@@ -192,6 +192,12 @@ namespace vr {
     /// §VR-LAUNCH-HOOK：主控台使用者的工作階段裡有沒有這個檔名的程序（不分大小寫）。Linux／macOS 恆回 false。
     bool process_running(const std::string &exe_name);
 
+    /// §VR-ARRIVAL-JITTER（診斷）：主機桌面的前景視窗屬於哪一類。只回分類、不回程式名稱（log 可能被上傳）：
+    /// "game"＝執行檔在某個 Steam 收藏庫的 steamapps\\common 底下、"steam"＝Steam 用戶端、"shell"＝桌面或工作列、
+    /// "self"＝server 自己、"other"＝其他程式、"none"＝沒有前景視窗或查不到。Linux／macOS 恆回 "none"。
+    /// Windows 的前景程式在顯示卡排程上有優先權，遊戲不在前景時它的繪圖會排在編碼後面。
+    const char *foreground_kind();
+
     enum class quit_e {
       not_running,  ///< 本來就沒在跑
       exited,  ///< vrserver 在時限內正常結束
