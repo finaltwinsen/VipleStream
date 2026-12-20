@@ -111,4 +111,10 @@ TEST(VrRetryPolicy, RingOomNeedsToPersist) {  // §DUAL-BFAIL-RING（host 12-18 
   EXPECT_TRUE(ring_fail_is_fault(-1, 11, 10 * s));
   EXPECT_TRUE(ring_fail_is_fault(-4, 1, 0));  // 裝置掉了：當場
   EXPECT_FALSE(ring_fail_is_fault(-3, 50, 60 * s));  // 其他錯誤不在這裡判
+
+  // §DUAL-VRAM-RESERVE：還沒送過畫面時（遊戲載入中）放寬到 30 秒才算壞
+  EXPECT_FALSE(ring_fail_is_fault(-2, 11, 29 * s, false));
+  EXPECT_TRUE(ring_fail_is_fault(-2, 11, 30 * s, false));
+  EXPECT_FALSE(ring_fail_is_fault(-2, 4, 30 * s, false));
+  EXPECT_TRUE(ring_fail_is_fault(-4, 1, 0, false));
 }

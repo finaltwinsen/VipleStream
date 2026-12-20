@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 // local imports
 #include <src/vr/vr_dual_consist.h>
@@ -231,6 +232,288 @@ TEST(VrDualConsist, TrackerReportsSporadicBadAsWarnOnly) {
   EXPECT_EQ(t.warnings, 0u);
   EXPECT_TRUE(t.any_bad);
   EXPECT_STREQ(vr::compat::consist_outcome_name(t.any_warning, t.any_bad), "warn");
+}
+
+// ── §DUAL-CONSIST-DRIFT：跟這一場先前的水準比 ────────────────────────────────
+
+namespace {
+  /// 判定時真的看過結構的樣本（亮、有紋理、梯度有效）
+  vr::compat::consist_sample_t drift_sample(int64_t now_ms, double corr, double grad) {
+    vr::compat::consist_sample_t s;
+    s.now_ms = now_ms;
+    s.ok = true;
+    s.corr = corr;
+    s.grad_corr = grad;
+    s.grad_valid = true;
+    s.mean_l = 90;
+    s.mean_r = 96;
+    s.std_l = 30.0;
+    s.std_r = 31.0;
+    return s;
+  }
+
+  /// 固定種子的 0..1（測試要每次都一樣）
+  struct drift_rng_t {
+    uint32_t state;
+
+    double next() {
+      state = state * 1664525u + 1013904223u;
+      return static_cast<double>(state >> 8) / 16777216.0;
+    }
+  };
+
+  /// 2.1.72 真頭盔（Eleven Table Tennis）量到的範圍：正常 corr 0.95～0.97、grad 0.73～0.90；
+  /// 第二張卡的右眼每 3 筆 draw 少 1 筆之後 corr 0.74～0.95、grad 0.37～0.76（全部仍判 ok）
+  vr::compat::consist_sample_t normal_like(int64_t now_ms, drift_rng_t &rng) {
+    const double corr = 0.955 + 0.015 * rng.next();
+    const double grad = 0.73 + 0.17 * rng.next();
+    return drift_sample(now_ms, corr, grad);
+  }
+
+  vr::compat::consist_sample_t badeye_like(int64_t now_ms, drift_rng_t &rng) {
+    const double corr = 0.74 + 0.21 * rng.next();
+    const double grad = 0.37 + 0.39 * rng.next();
+    return drift_sample(now_ms, corr, grad);
+  }
+}  // namespace
+
+TEST(VrDualConsistDrift, FiresWhenTheRightEyeLosesPartOfTheScene) {
+  // 每個樣本單獨看都過門檻（整場 bad=0），但比這一場先前明顯變差：幾個樣本內要回報一次，而且只有一次
+  vr::compat::consist_tracker_t t;
+  const vr::compat::consist_limits_t lim;
+  drift_rng_t rng {20261220u};
+  int64_t now = 0;
+  for (int i = 0; i < 20; ++i, now += 2000) {
+    const auto r = t.on_sample(normal_like(now, rng), lim);
+    EXPECT_FALSE(r.log_drift) << "normal sample " << i;
+  }
+  int fired_at = -1;
+  int fires = 0;
+  for (int i = 0; i < 30; ++i, now += 2000) {
+    const auto s = badeye_like(now, rng);
+    ASSERT_TRUE(s.corr >= lim.min_corr && s.grad_corr >= lim.min_grad_corr);  // 絕對門檻抓不到
+    const auto r = t.on_sample(s, lim);
+    if (r.log_drift) {
+      ++fires;
+      if (fired_at < 0) {
+        fired_at = i;
+        EXPECT_NEAR(r.drift.base_corr, 0.9625, 0.01);
+        EXPECT_NEAR(r.drift.base_grad, 0.815, 0.04);
+        EXPECT_GE(r.drift.lim_corr, 0.06 - 1e-9);  // 標準差的下限
+        EXPECT_GE(r.drift.lim_grad, 0.12 - 1e-9);
+        // corr 或 grad 任一個掉得夠多
+        EXPECT_TRUE(r.drift.base_corr - r.drift.now_corr >= r.drift.lim_corr || r.drift.base_grad - r.drift.now_grad >= r.drift.lim_grad);
+      }
+    }
+  }
+  EXPECT_GE(fired_at, 2);  // 中位數：至少 3 個變差的樣本
+  EXPECT_LE(fired_at, 4);  // 最慢 10 秒
+  EXPECT_EQ(fires, 1);     // 之後變差的水準就是新的基準，不會每 10 秒再報
+  EXPECT_EQ(t.drift.fires, 1u);
+  EXPECT_EQ(t.bad_samples, 0u);  // 不改樣本的 ok／bad
+  EXPECT_FALSE(t.any_bad);
+  const std::string line = vr::compat::format_consist_drift(vr::compat::consist_drift_t::fire_t {true, 0.96, 0.83, 0.06, 0.83, 0.55, 0.14, 15}, 1, 60000);
+  EXPECT_NE(line.find("[VIPLE-DUAL-CONSIST] drift:"), std::string::npos);
+  EXPECT_NE(line.find("corr 0.96 -> 0.83, needs -0.06"), std::string::npos);
+  EXPECT_NE(line.find("grad 0.83 -> 0.55, needs -0.14"), std::string::npos);
+  EXPECT_NE(line.find("next no sooner than 60 s"), std::string::npos);
+}
+
+TEST(VrDualConsistDrift, NormalPlayNeverFires) {
+  // 十分鐘正常的畫面
+  vr::compat::consist_drift_t d;
+  drift_rng_t rng {7u};
+  int64_t now = 0;
+  for (int i = 0; i < 300; ++i, now += 2000) {
+    EXPECT_FALSE(d.push(normal_like(now, rng)).fired) << i;
+  }
+  EXPECT_EQ(d.fires, 0u);
+  EXPECT_EQ(d.base_n, vr::compat::consist_drift_t::kBase);
+}
+
+TEST(VrDualConsistDrift, OneOrTwoOddSamplesDoNotFire) {
+  // 轉場、切選單的那一兩張：最近 5 個裡最多 2 個是怪的，中位數不動
+  vr::compat::consist_drift_t d;
+  drift_rng_t rng {11u};
+  int64_t now = 0;
+  for (int i = 0; i < 120; ++i, now += 2000) {
+    const bool odd = i >= 30 && (i % 20 == 0 || i % 20 == 1);
+    const auto s = odd ? drift_sample(now, 0.55, 0.22) : normal_like(now, rng);
+    EXPECT_FALSE(d.push(s).fired) << i;
+  }
+  EXPECT_EQ(d.fires, 0u);
+}
+
+TEST(VrDualConsistDrift, NeedsABaselineFirst) {
+  // 基準還不到 kBaseMin 個就變差：沒有東西可以比，不報
+  vr::compat::consist_drift_t d;
+  drift_rng_t rng {3u};
+  int64_t now = 0;
+  const int early = vr::compat::consist_drift_t::kRecent + vr::compat::consist_drift_t::kBaseMin - 1;
+  for (int i = 0; i < early; ++i, now += 2000) {
+    EXPECT_FALSE(d.push(i < 4 ? normal_like(now, rng) : badeye_like(now, rng)).fired) << i;
+  }
+  EXPECT_EQ(d.fires, 0u);
+}
+
+TEST(VrDualConsistDrift, NoisySessionsGetAWiderLimit) {
+  // 畫面本來就忽高忽低的遊戲（corr 0.60～0.95、grad 0.30～0.80）：同樣幅度的變化在雜訊裡，不報
+  vr::compat::consist_drift_t d;
+  drift_rng_t rng {99u};
+  int64_t now = 0;
+  for (int i = 0; i < 300; ++i, now += 2000) {
+    const double corr = 0.60 + 0.35 * rng.next();
+    const double grad = 0.30 + 0.50 * rng.next();
+    d.push(drift_sample(now, corr, grad));
+  }
+  // 均勻分布的 3 個標準差已經在最低值之外：這種場次裡這個偵測等於不作用，
+  // 真的掉到底的樣本由絕對門檻（min_corr／min_grad_corr）判成 bad，走原本那條路
+  EXPECT_EQ(d.fires, 0u);
+  for (int i = 0; i < 40; ++i, now += 2000) {
+    EXPECT_FALSE(d.push(drift_sample(now, 0.62, 0.32)).fired) << i;
+  }
+}
+
+TEST(VrDualConsistDrift, SlowChangeFollowsTheScene) {
+  // 慢慢變（走進比較複雜的場景）：基準跟著走，不報
+  vr::compat::consist_drift_t d;
+  int64_t now = 0;
+  double corr = 0.97;
+  double grad = 0.88;
+  for (int i = 0; i < 150; ++i, now += 2000) {
+    EXPECT_FALSE(d.push(drift_sample(now, corr, grad)).fired) << i;
+    corr -= 0.002;
+    grad -= 0.003;
+  }
+  EXPECT_EQ(d.fires, 0u);
+}
+
+TEST(VrDualConsistDrift, GettingBetterNeverFires) {
+  vr::compat::consist_drift_t d;
+  int64_t now = 0;
+  for (int i = 0; i < 60; ++i, now += 2000) {
+    EXPECT_FALSE(d.push(drift_sample(now, i < 30 ? 0.70 : 0.97, i < 30 ? 0.40 : 0.85)).fired) << i;
+  }
+}
+
+TEST(VrDualConsistDrift, SkipsSamplesThatWereNotJudgedOnStructure) {
+  // 暗場、太平、unsure、bad、梯度無效：corr／grad 沒有意義，不進基準也不算最近的樣本
+  const vr::compat::consist_limits_t lim;
+  vr::compat::consist_drift_t d;
+  drift_rng_t rng {5u};
+  int64_t now = 0;
+  for (int i = 0; i < 20; ++i, now += 2000) {
+    d.push(normal_like(now, rng), lim);
+  }
+  const int base_n = d.base_n;
+  auto dark = drift_sample(now, 0.10, 0.0);
+  dark.mean_l = 30;
+  dark.mean_r = 32;
+  auto flat = drift_sample(now, 0.10, 0.0);
+  flat.std_l = 2.0;
+  flat.std_r = 3.0;
+  auto unsure = drift_sample(now, 0.60, 0.10);
+  unsure.unsure = true;
+  auto bad = drift_sample(now, 0.20, 0.05);
+  bad.ok = false;
+  auto nograd = drift_sample(now, 0.30, 1.0);
+  nograd.grad_valid = false;
+  EXPECT_FALSE(vr::compat::consist_drift_t::usable(dark, lim));
+  EXPECT_FALSE(vr::compat::consist_drift_t::usable(flat, lim));
+  EXPECT_FALSE(vr::compat::consist_drift_t::usable(unsure, lim));
+  EXPECT_FALSE(vr::compat::consist_drift_t::usable(bad, lim));
+  EXPECT_FALSE(vr::compat::consist_drift_t::usable(nograd, lim));
+  // 一眼亮一眼暗（不是暗場）、一眼有紋理（不是太平）仍然可用
+  auto half_dark = drift_sample(now, 0.9, 0.8);
+  half_dark.mean_l = 30;
+  EXPECT_TRUE(vr::compat::consist_drift_t::usable(half_dark, lim));
+  for (int i = 0; i < 10; ++i, now += 2000) {
+    for (auto s : {dark, flat, unsure, bad, nograd}) {
+      s.now_ms = now;
+      EXPECT_FALSE(d.push(s, lim).fired);
+    }
+  }
+  EXPECT_EQ(d.base_n, base_n);
+  EXPECT_EQ(d.fires, 0u);
+}
+
+TEST(VrDualConsistDrift, BacksOffAndHoldsUntilTheGapIsOver) {
+  using drift_t = vr::compat::consist_drift_t;
+  drift_t d;
+  int64_t now = 5000000;
+  auto feed = [&](int n, double corr, double grad) {
+    int fires = 0;
+    for (int i = 0; i < n; ++i, now += 2000) {
+      fires += d.push(drift_sample(now, corr, grad)).fired ? 1 : 0;
+    }
+    return fires;
+  };
+  // 第一次：不受間隔限制
+  EXPECT_EQ(feed(20, 0.96, 0.84), 0);
+  EXPECT_EQ(feed(3, 0.84, 0.55), 1);
+  const int64_t first = d.last_fire_ms;
+  EXPECT_EQ(d.gap_ms, drift_t::kGapMs);  // 第二次離第一次至少 60 秒
+  EXPECT_EQ(d.base_n, 0);                // 從新的水準重新收
+  // 新的水準收滿（13 個樣本＝26 秒）之後又掉：離第一次還不到 60 秒，先記著
+  EXPECT_EQ(feed(13, 0.84, 0.55), 0);
+  EXPECT_EQ(feed(3, 0.70, 0.30), 0);
+  EXPECT_TRUE(d.held);
+  EXPECT_LT(now - first, drift_t::kGapMs);
+  const int base_n = d.base_n;
+  // 一直低到間隔結束：到了才報，基準這段期間沒有被變差的樣本帶走
+  int fires = 0;
+  while (now - first < drift_t::kGapMs) {
+    fires += feed(1, 0.70, 0.30);
+    EXPECT_LE(d.base_n, base_n);
+  }
+  EXPECT_EQ(fires, 0);
+  EXPECT_EQ(feed(1, 0.70, 0.30), 1);
+  EXPECT_EQ(d.fires, 2u);
+  EXPECT_EQ(d.gap_ms, 2 * drift_t::kGapMs);  // 每次加倍
+  // 間隔的上限
+  for (int i = 0; i < 8; ++i) {
+    d.last_fire_ms = now - drift_t::kGapMaxMs;  // 當成很久以前報的
+    EXPECT_EQ(feed(20, 0.96, 0.84), 0);
+    EXPECT_EQ(feed(3, 0.70, 0.30), 1);
+  }
+  EXPECT_EQ(d.gap_ms, drift_t::kGapMaxMs);
+  EXPECT_EQ(d.fires, 10u);
+}
+
+TEST(VrDualConsistDrift, FirstFireWorksWhateverTheClockReads) {
+  // 單調時鐘的起點不保證是大數字：第一次回報不看時間
+  for (const int64_t t0 : {int64_t {-900000}, int64_t {0}, int64_t {123}}) {
+    vr::compat::consist_drift_t d;
+    int64_t now = t0;
+    int fires = 0;
+    for (int i = 0; i < 23; ++i, now += 2000) {
+      fires += d.push(drift_sample(now, i < 20 ? 0.96 : 0.80, i < 20 ? 0.84 : 0.50)).fired ? 1 : 0;
+    }
+    EXPECT_EQ(fires, 1) << t0;
+  }
+}
+
+TEST(VrDualConsistDrift, HeldDropThatRecoversIsDropped) {
+  using drift_t = vr::compat::consist_drift_t;
+  drift_t d;
+  int64_t now = 0;
+  auto feed = [&](int n, double corr, double grad) {
+    int fires = 0;
+    for (int i = 0; i < n; ++i, now += 2000) {
+      fires += d.push(drift_sample(now, corr, grad)).fired ? 1 : 0;
+    }
+    return fires;
+  };
+  EXPECT_EQ(feed(20, 0.96, 0.84), 0);
+  EXPECT_EQ(feed(3, 0.84, 0.55), 1);
+  EXPECT_EQ(feed(13, 0.84, 0.55), 0);
+  EXPECT_EQ(feed(3, 0.70, 0.30), 0);  // 間隔內又掉：記著
+  EXPECT_TRUE(d.held);
+  EXPECT_EQ(feed(3, 0.84, 0.55), 0);  // 回到原來的水準
+  EXPECT_FALSE(d.held);
+  // 間隔過了也不報（已經沒事了）
+  EXPECT_EQ(feed(60, 0.84, 0.55), 0);
+  EXPECT_EQ(d.fires, 1u);
 }
 
 TEST(VrDualConsist, LimitsDefaultsMatchConfig) {
@@ -946,4 +1229,116 @@ TEST(VrDualConsist, TwoConsecutiveWrongVerifiesUpgradeOutcomeToBad) {
     c.on_verify(false, true, 0);
     EXPECT_STREQ(consist_outcome_name(false, false, c.cleared(0), c.verified_wrong), "bad");
   }
+}
+
+// ── §DUAL-CONSIST-AREA（2026-12-20）：縮圖整格面積平均，消掉點取樣混疊 ────────────────────────────
+
+TEST(VrDualConsist, ThumbFromYRowsAveragesOnePixelCheckerboard) {
+  constexpr int kWidth = 2160;
+  constexpr int kRows = 128;
+  constexpr std::size_t kPitch = kWidth + 32;  // 驗證非緊密 row_pitch
+  std::vector<uint8_t> buf(kPitch * kRows, 0);
+  for (int y = 0; y < kRows; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      buf[static_cast<std::size_t>(y) * kPitch + x] = static_cast<uint8_t>(((x + y) & 1) ? 255 : 0);
+    }
+  }
+  thumb_t out {};
+  ASSERT_TRUE(vr::compat::thumb_from_y_rows(buf.data(), kPitch, kWidth, 2160, kRows, out));
+  for (const uint8_t v : out) {
+    EXPECT_GE(v, 126);
+    EXPECT_LE(v, 129);
+  }
+}
+
+TEST(VrDualConsist, ThumbFromYRowsPreservesHorizontalAndVerticalGradients) {
+  constexpr int kWidth = 256;
+  constexpr int kRows = 128;
+  constexpr int kEdge = vr::compat::kThumbEdge;
+  // 水平漸層：每一列 64 格嚴格遞增
+  std::vector<uint8_t> hbuf(static_cast<std::size_t>(kWidth) * kRows, 0);
+  for (int y = 0; y < kRows; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      hbuf[static_cast<std::size_t>(y) * kWidth + x] = static_cast<uint8_t>(x * 255 / (kWidth - 1));
+    }
+  }
+  thumb_t hout {};
+  ASSERT_TRUE(vr::compat::thumb_from_y_rows(hbuf.data(), kWidth, kWidth, 2160, kRows, hout));
+  for (int y = 0; y < kEdge; ++y) {
+    for (int x = 1; x < kEdge; ++x) {
+      EXPECT_GT(hout[static_cast<std::size_t>(y) * kEdge + x], hout[static_cast<std::size_t>(y) * kEdge + x - 1]);
+    }
+  }
+  // 垂直漸層：每一欄 64 列嚴格遞增
+  std::vector<uint8_t> vbuf(static_cast<std::size_t>(kWidth) * kRows, 0);
+  for (int y = 0; y < kRows; ++y) {
+    const uint8_t val = static_cast<uint8_t>(y * 255 / (kRows - 1));
+    std::fill_n(vbuf.data() + static_cast<std::size_t>(y) * kWidth, kWidth, val);
+  }
+  thumb_t vout {};
+  ASSERT_TRUE(vr::compat::thumb_from_y_rows(vbuf.data(), kWidth, kWidth, 2160, kRows, vout));
+  for (int x = 0; x < kEdge; ++x) {
+    for (int y = 1; y < kEdge; ++y) {
+      EXPECT_GT(vout[static_cast<std::size_t>(y) * kEdge + x], vout[static_cast<std::size_t>(y - 1) * kEdge + x]);
+    }
+  }
+}
+
+TEST(VrDualConsist, ThumbFromYRowsRepeatsRowsWhenFewerThan64) {
+  constexpr int kWidth = 256;
+  constexpr int kRows = 16;
+  constexpr int kEdge = vr::compat::kThumbEdge;
+  std::vector<uint8_t> buf(static_cast<std::size_t>(kWidth) * kRows, 0);
+  for (int r = 0; r < kRows; ++r) {
+    for (int x = 0; x < kWidth; ++x) {
+      buf[static_cast<std::size_t>(r) * kWidth + x] = static_cast<uint8_t>(10 + r * 14 + (x / 32));
+    }
+  }
+  thumb_t out {};
+  ASSERT_TRUE(vr::compat::thumb_from_y_rows(buf.data(), kWidth, kWidth, 2160, kRows, out));
+  for (int g = 0; g < kRows; ++g) {
+    const int base_y = g * 4;
+    for (int dy = 1; dy < 4; ++dy) {
+      for (int x = 0; x < kEdge; ++x) {
+        EXPECT_EQ(out[static_cast<std::size_t>(base_y + dy) * kEdge + x], out[static_cast<std::size_t>(base_y) * kEdge + x]);
+      }
+    }
+    if (g > 0) {
+      EXPECT_GT(out[static_cast<std::size_t>(base_y) * kEdge], out[static_cast<std::size_t>((g - 1) * 4) * kEdge]);
+    }
+  }
+}
+
+TEST(VrDualConsist, ThumbFromYRowsAvoidsHighFrequencyAliasingFalsePositive) {
+  constexpr int kWidth = 2160;
+  constexpr int kRows = 128;
+  auto make_eye = [&](int x_offset, uint32_t seed) {
+    std::vector<uint8_t> buf(static_cast<std::size_t>(kWidth) * kRows, 0);
+    for (int y = 0; y < kRows; ++y) {
+      for (int x = 0; x < kWidth; ++x) {
+        const uint32_t sx = static_cast<uint32_t>(x + x_offset);
+        const uint32_t sy = static_cast<uint32_t>(y);
+        const uint32_t b12 = hash_u32(sx / 12u, sy, seed) % 90u;
+        const uint32_t b24 = hash_u32(sx / 24u, sy / 2u, seed + 17u) % 90u;
+        const uint32_t fine2 = (((sx / 2u) ^ sy) & 1u) ? 40u : 0u;
+        const uint32_t fine1 = (sx & 1u) ? 25u : 0u;
+        buf[static_cast<std::size_t>(y) * kWidth + x] = static_cast<uint8_t>(10u + b12 + b24 + fine2 + fine1);
+      }
+    }
+    thumb_t t {};
+    EXPECT_TRUE(vr::compat::thumb_from_y_rows(buf.data(), kWidth, kWidth, 2160, kRows, t));
+    return t;
+  };
+  // 右眼內容往左移 375 px（約 11.11 格，非格寬整數倍）
+  const thumb_t tl = make_eye(0, 11u);
+  const thumb_t tr = make_eye(375, 11u);
+  const auto same = vr::compat::compare_thumbs(tl, tr, centered_limits(-11));
+  EXPECT_EQ(same.status, vr::compat::consist_status_e::ok);
+  EXPECT_TRUE(same.grad_valid);
+  EXPECT_GT(same.grad_corr, 0.5);
+  // 不同內容（另一個種子）仍須分得出來
+  const thumb_t tr_diff = make_eye(375, 29u);
+  const auto diff = vr::compat::compare_thumbs(tl, tr_diff, centered_limits(-11));
+  EXPECT_TRUE(diff.grad_valid);
+  EXPECT_LT(diff.grad_corr, 0.2);
 }

@@ -31,9 +31,14 @@
 // standard includes
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+// platform includes
+#include <sys/types.h>
 
 namespace platf::linux_vr {
 
@@ -88,11 +93,44 @@ namespace platf::linux_vr {
   /// 有沒有還沒還原的標記檔
   bool guard_pending(const guard_paths_t &paths);
 
+  /// §VR-GUARD-IDLE-STEAMVR：區分目前同帳號在跑的其他 VR runtime 種類
+  enum class other_runtime_kind_e : uint8_t {
+    none,  ///< 沒有其他 VR runtime
+    steamvr_idle,  ///< 有 vrserver／vrmonitor，但沒有 vrcompositor（沒接頭盔）
+    other,  ///< Monado／WiVRn 等其他 OpenXR runtime
+    steamvr_in_use,  ///< 有 vrcompositor（有頭盔正在使用 SteamVR）
+  };
+
+  struct runtime_proc_t {
+    pid_t pid = 0;
+    std::string comm;
+    int64_t age_ms = -1;  ///< 行程已經啟動多久（毫秒）；讀不到回 -1
+  };
+
+  struct other_runtime_t {
+    other_runtime_kind_e kind = other_runtime_kind_e::none;
+    std::string who;  ///< 代表性行程「名稱(pid)」
+    std::vector<runtime_proc_t> procs;
+  };
+
   /// 別的 VR runtime 正在用（使用者戴著實體頭盔用 SteamVR、或開著 Monado／WiVRn）：這時切換設定檔會讓他接下來開的遊戲
   /// 跑到我們這裡。comm 是 /proc/<pid>/comm 的內容（行程名稱，最多 15 字元）
   bool is_vr_runtime_process(const std::string &comm);
+  /// SteamVR 的合成器（＝有頭盔在用）。用字首比：ALVR 把它改名成 vrcompositor.real 再包一層，comm 只剩 15 字元
+  bool is_vrcompositor_comm(std::string_view comm);
+  /// 純函式：依行程清單判斷種類；同時有多種時取 steamvr_in_use > other > steamvr_idle > none
+  other_runtime_kind_e classify_other_runtime(const std::vector<runtime_proc_t> &procs);
+  /// 純函式：閒置 SteamVR 的啟動時間（先找 vrserver，沒有就找 vrmonitor；取最小有效值，都沒有回 -1）
+  int64_t steamvr_idle_age_ms(const std::vector<runtime_proc_t> &procs);
+  /// 純函式：解析 /proc/<pid>/stat 的 starttime（第 22 欄，自最後一個 ')' 往後數第 19 欄，0-based）
+  bool parse_proc_stat_starttime(std::string_view stat, uint64_t *ticks_out);
+  /// 掃 /proc 找同一個 uid 的 VR runtime 行程並分類
+  other_runtime_t other_vr_runtime_status();
   /// 掃 /proc 找同一個 uid 的 VR runtime 行程；有就回 true，*who 放「名稱(pid)」
   bool other_vr_runtime_running(std::string *who);
+  /// §VR-GUARD-IDLE-STEAMVR：對閒置 SteamVR 的 vrmonitor（沒有就對 vrserver）送 SIGTERM，最多等 8 秒到
+  /// vrmonitor／vrserver／vrcompositor 全部結束。期間出現 vrcompositor、關不掉或被中止則回 false
+  bool close_idle_steamvr(int64_t *elapsed_ms_out, std::string *who_out = nullptr, const std::function<bool()> &stop_requested = {});
 
   // ── 部署：server 安裝附的 runtime／xrizer／layer → 家目錄（容器裡看得到）──────────────────
 

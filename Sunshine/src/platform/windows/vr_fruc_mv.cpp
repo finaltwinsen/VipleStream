@@ -12,6 +12,7 @@
 
 #include "src/logging.h"
 #include "src/platform/windows/cs_set.h"
+#include "src/vr/vr_game_mv_job.h"
 #include "src/vr/vr_mv_codec.h"
 
 namespace platf::dxgi {
@@ -195,6 +196,14 @@ namespace platf::dxgi {
     have_prev_ = false;
     staged_ = false;
     dispatched_ = false;
+    host_off_notice_pending_ = false;
+    late_win_.reset();
+    {
+      std::lock_guard lk {out_mtx_};
+      has_pending_ = false;
+      pending_compressed_.clear();
+      pending_grid_w_ = pending_grid_h_ = 0;
+    }
     safe_release(staged_srv_);
     cur_src_w_ = cur_src_h_ = cur_roi_h_ = 0;
     out_w_ = out_h_ = 0;
@@ -341,7 +350,13 @@ namespace platf::dxgi {
   ) {
     safe_release(staged_srv_);
     staged_ = false;
-    dispatched_ = false;
+    if (dispatched_) {
+      // 上一輪已 dispatch 的 GPU 工作不可直接蓋掉，先收尾以維持統計與參考狀態一致
+      finish_staged();
+      std::lock_guard lk {out_mtx_};
+      has_pending_ = false;
+      pending_compressed_.clear();
+    }
 
     if (enc_div <= 0) {
       idle();  // §VR-MV-HALF：呼叫端沒有另外分流時（run()）也一樣不估
@@ -371,7 +386,9 @@ namespace platf::dxgi {
         return;
       }
       auto_off_ = false;
+      host_off_notice_pending_ = false;  // 又開始算向量了，還沒送出的停用通知作廢
       slow_since_ = {};
+      late_win_.reset();
       have_prev_ = false;
       // §REVIEW-1203 #44：冷卻期間 prev_tp_ 沒更新，重試後第一張的 dt 會等於整段冷卻時間，不能算進去；
       // 連續 15 秒沒有變慢才把 fail_streak_ 歸零，從這次重試起算（不是從第一次執行起算）。
@@ -395,7 +412,9 @@ namespace platf::dxgi {
   void vr_mv_estimator_t::idle() {
     safe_release(staged_srv_);
     staged_ = false;
-    dispatched_ = false;
+    if (dispatched_) {
+      finish_staged();
+    }
     if (!ready_ || cfg_.mode <= 0) {
       return;
     }
@@ -405,6 +424,7 @@ namespace platf::dxgi {
     have_prev_ = false;
     prev_tp_ = {};
     slow_since_ = {};
+    late_win_.reset();
     {
       std::lock_guard lk {out_mtx_};
       has_pending_ = false;  // 切回全速的那一刻立刻停：還沒取走的那一筆不送
@@ -656,7 +676,11 @@ namespace platf::dxgi {
 
     D3D11_MAPPED_SUBRESOURCE mapped {};
     uint32_t stats[4] {0, 0, 0, 0};
-    if (SUCCEEDED(ctx_->Map(stat_staging_, 0, D3D11_MAP_READ, 0, &mapped))) {
+    const auto t_map0 = std::chrono::steady_clock::now();
+    const HRESULT map_stat_hr = ctx_->Map(stat_staging_, 0, D3D11_MAP_READ, 0, &mapped);
+    const auto t_map1 = std::chrono::steady_clock::now();
+    const double wait_ms = std::chrono::duration<double, std::milli>(t_map1 - t_map0).count();
+    if (SUCCEEDED(map_stat_hr)) {
       std::memcpy(stats, mapped.pData, sizeof(stats));
       ctx_->Unmap(stat_staging_, 0);
     }
@@ -749,17 +773,27 @@ namespace platf::dxgi {
     }
 
     const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cpu0).count();
+    const double pack_ms = std::max(0.0, cpu_ms - wait_ms);
     const double dt_ms = (prev_tp_ != std::chrono::steady_clock::time_point {})
                          ? std::chrono::duration<double, std::milli>(now - prev_tp_).count()
                          : 0.0;
 
     ++stat_frames_;
+    stat_wait_ms_sum_ += wait_ms;
+    stat_pack_ms_sum_ += pack_ms;
     stat_cpu_ms_sum_ += cpu_ms;
     stat_cpu_ms_max_ = std::max(stat_cpu_ms_max_, cpu_ms);
 
     const int eff_fps = std::max(15, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-    const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+    // §VR-MV-AFTER-SEND：這段收尾現在排在影像送出之後，cpu_ms 就是「影像送出到向量好」。送出端最多等 2 ms
+    // （stream.cpp 的 wait_ready），比 k_late_ms 晚的向量算完也沒人送；門檻（一張間隔的四成）比這個寬，
+    // 中間那一段每張都白算、頭盔卻一直等不到。一秒內超過四分之一來不及就算超標，照下面 15 秒的規則停用，讓頭盔自己估
+    const bool too_late = late_win_.on_picture(std::chrono::duration<double>(now.time_since_epoch()).count(), cpu_ms);
+    if (late_win_.restarted) {
+      slow_since_ = {};  // 中斷過（遊戲自己的向量接手了一段、換擷取環）：中斷前累積的「已經慢了幾秒」不算連續
+    }
+    const bool over_budget = too_late || (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
     if (over_budget) {
       last_slow_tp_ = now;
       if (slow_since_ == std::chrono::steady_clock::time_point {}) {
@@ -772,7 +806,8 @@ namespace platf::dxgi {
         host_off_notice_pending_ = true;
         BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (cpu=" << cpu_ms
                            << "ms, dt=" << dt_ms << "ms, budget=" << (0.40 * interval_ms)
-                           << "ms, streak=" << fail_streak_ << ", cooldown=" << cool << "s)";
+                           << "ms, late=" << (too_late ? 1 : 0)
+                           << ", streak=" << fail_streak_ << ", cooldown=" << cool << "s)";
       }
     } else {
       slow_since_ = {};
@@ -812,6 +847,8 @@ namespace platf::dxgi {
     if (secs < 10.0) {
       return;
     }
+    const double avg_wait = stat_frames_ > 0 ? (stat_wait_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
+    const double avg_pack = stat_frames_ > 0 ? (stat_pack_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
     const double avg_cpu = stat_frames_ > 0 ? (stat_cpu_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
     const double avg_gpu_q = stat_gpu_q_n_ > 0 ? (stat_gpu_q_ms_sum_ / static_cast<double>(stat_gpu_q_n_)) : 0.0;
     const double avg_kbps = secs > 0.0 ? (static_cast<double>(stat_bytes_) * 8.0 / 1000.0 / secs) : 0.0;
@@ -822,6 +859,7 @@ namespace platf::dxgi {
                     << " rot_skip=" << stat_rot_skip_
                     << " gamemv_skip=" << stat_gamemv_skip_
                     << " gpu_q_avg=" << avg_gpu_q << "ms gpu_q_max=" << stat_gpu_q_ms_max_ << "ms"
+                    << " wait_avg=" << avg_wait << "ms pack_avg=" << avg_pack << "ms"
                     << " cpu_avg=" << avg_cpu << "ms cpu_max=" << stat_cpu_ms_max_ << "ms"
                     << " mv_kbps=" << avg_kbps
                     << " level=" << budget_.level()
@@ -838,6 +876,8 @@ namespace platf::dxgi {
     stat_bytes_ = 0;
     stat_rot_skip_ = 0;
     stat_gamemv_skip_ = 0;
+    stat_wait_ms_sum_ = 0.0;
+    stat_pack_ms_sum_ = 0.0;
     stat_cpu_ms_sum_ = 0.0;
     stat_cpu_ms_max_ = 0.0;
     stat_gpu_q_ms_sum_ = 0.0;
@@ -845,33 +885,82 @@ namespace platf::dxgi {
     stat_gpu_q_n_ = 0;
   }
 
-  bool vr_mv_estimator_t::take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off) {
-    if (staged_) {
-      dispatch_staged();
+  std::shared_ptr<::video::vr_game_mv_job_t> vr_mv_estimator_t::begin_job() {
+    if (!ready_) {
+      return nullptr;
     }
-    if (dispatched_) {
-      finish_staged();
+    if (staged_ || dispatched_) {
+      return std::make_shared<::video::vr_game_mv_job_t>();
     }
     std::lock_guard lk {out_mtx_};
     if (host_off_notice_pending_) {
       host_off_notice_pending_ = false;
       has_pending_ = false;  // 停用前算好的最後一筆不要再送：client 看到向量會以為又恢復了
-      auto m = ::vr::mv_codec::make_host_off_marker();
-      out_compressed.assign(m.begin(), m.end());
-      out_grid_w = 0;
-      out_grid_h = 0;
-      out_host_off = true;
-      return true;
+      pending_compressed_.clear();
+      auto job = std::make_shared<::video::vr_game_mv_job_t>();
+      const auto m = ::vr::mv_codec::make_host_off_marker();
+      job->compressed.assign(m.begin(), m.end());
+      job->state.store(::video::vr_game_mv_job_t::ready, std::memory_order_release);
+      return job;
     }
-    if (!has_pending_) {
-      return false;
+    if (has_pending_) {
+      return std::make_shared<::video::vr_game_mv_job_t>();
     }
-    out_compressed = std::move(pending_compressed_);
-    out_grid_w = pending_grid_w_;
-    out_grid_h = pending_grid_h_;
-    out_host_off = false;
-    has_pending_ = false;
-    return true;
+    return nullptr;
+  }
+
+  void vr_mv_estimator_t::finish_job(const std::shared_ptr<::video::vr_game_mv_job_t> &job) {
+    // 若 begin_job() 已標成 ready（停用通知），不可再寫入 job->compressed 或 state（廣播執行緒可能正在讀）
+    const bool need_complete = job && job->state.load(std::memory_order_acquire) == ::video::vr_game_mv_job_t::pending;
+    if (!ready_) {
+      safe_release(staged_srv_);
+      staged_ = false;
+      dispatched_ = false;
+      if (need_complete) {
+        job->state.store(::video::vr_game_mv_job_t::failed, std::memory_order_release);
+      }
+      return;
+    }
+    if (staged_) {
+      if (need_complete) {
+        dispatch_staged();
+      } else {
+        // 編碼失敗或條件不符（on_submitted 沒跑到）：不白做 GPU compute，清掉參考避免下一張誤比
+        safe_release(staged_srv_);
+        staged_ = false;
+        have_prev_ = false;
+        prev_tp_ = {};
+      }
+    }
+    if (dispatched_) {
+      // 即使 job 為 nullptr 也要收尾：統計、參考影像更新與自動停用判斷都在 finish_staged() 裡
+      finish_staged();
+    }
+    if (!need_complete) {
+      std::lock_guard lk {out_mtx_};
+      has_pending_ = false;
+      pending_compressed_.clear();
+      return;
+    }
+
+    // 剛才的收尾如果觸發了停用，通知不在這裡送：這一張多半已經超過送出端等待的 2 ms，塞進來幾乎一定沒人讀，
+    // 之後又不再估、也就不會再有機會送。留給下一張的 begin_job()，它在影像送出前就是 ready，一定送得到。
+    // 這一張照送剛算好的向量
+    std::vector<uint8_t> comp;
+    {
+      std::lock_guard lk {out_mtx_};
+      if (has_pending_) {
+        comp = std::move(pending_compressed_);
+        has_pending_ = false;
+      }
+    }
+
+    if (!comp.empty()) {
+      job->compressed = std::move(comp);
+      job->state.store(::video::vr_game_mv_job_t::ready, std::memory_order_release);
+    } else {
+      job->state.store(::video::vr_game_mv_job_t::failed, std::memory_order_release);
+    }
   }
 
 }  // namespace platf::dxgi

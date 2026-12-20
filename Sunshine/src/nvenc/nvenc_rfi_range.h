@@ -76,6 +76,16 @@ namespace nvenc {
   };
 
   /**
+   * @brief §VR-RFI：VR 場次交給編碼器的參考張數。
+   * @details 頭盔的解碼器沒宣告支援作廢參考時，client 在 SDP 送 maxNumReferenceFrames=1，照著用會把參考緩衝壓成 1 張、
+   *          作廢參考永遠做不到（每次丟張都只能送 IDR）。協商啟用 RFI 的場次回 0＝由編碼器依畫面大小決定
+   *          （hevc_vr_ref_frames），其餘照 client 給的。
+   */
+  constexpr int vr_num_ref_frames(bool rfi_negotiated, int sdp_ref_frames) {
+    return rfi_negotiated ? 0 : sdp_ref_frames;
+  }
+
+  /**
    * @brief 依 H.265 Annex A.4.2 計算 HEVC VR 場次可使用的參考緩衝張數（夾在 5..7）。
    * @details 採用 level 5.x（MaxLumaPs=8912896）與 6.x（MaxLumaPs=35651584）的 DPB 上限減一（不含目前這張）。
    *          例如：3456x1728→7、4096x2048→5、4320x2160→7、2112x2112→7。

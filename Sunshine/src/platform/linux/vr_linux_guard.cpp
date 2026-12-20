@@ -9,19 +9,33 @@
 #include "src/platform/linux/vr_linux_steam.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
+#include <string_view>
 #include <system_error>
+#include <thread>
 
 // lib includes
 #include <nlohmann/json.hpp>
 
 // platform includes
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifndef __NR_pidfd_open
+  #define __NR_pidfd_open 434
+#endif
+#ifndef __NR_pidfd_send_signal
+  #define __NR_pidfd_send_signal 424
+#endif
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -673,14 +687,130 @@ namespace platf::linux_vr {
 
   // ── 衝突 ──────────────────────────────────────────────────────────
 
-  bool is_vr_runtime_process(const std::string &comm) {
-    std::string c = comm;
-    while (!c.empty() && (c.back() == '\n' || c.back() == ' ')) {
-      c.pop_back();
+  namespace {
+    std::string_view trim_comm_view(std::string_view comm) {
+      while (!comm.empty() && (comm.back() == '\n' || comm.back() == ' ')) {
+        comm.remove_suffix(1);
+      }
+      return comm;
     }
-    // vrserver／vrcompositor 是 SteamVR（vrcompositor 的 comm 會被截成 15 字元以內，仍是全名）；
-    // monado-service、wivrn-server 是 Linux 上另外兩套常見的 OpenXR runtime
-    static const char *const kNames[] = {"vrserver", "vrcompositor", "vrmonitor", "monado-service", "wivrn-server"};
+
+    int64_t proc_age_ms(const fs::path &proc_dir) {
+      std::string stat_text;
+      if (!read_all(proc_dir / "stat", &stat_text)) {
+        return -1;
+      }
+      uint64_t start_ticks = 0;
+      if (!parse_proc_stat_starttime(stat_text, &start_ticks)) {
+        return -1;
+      }
+      const long clk_tck = ::sysconf(_SC_CLK_TCK);
+      if (clk_tck <= 0) {
+        return -1;
+      }
+      struct timespec ts {};
+      if (::clock_gettime(CLOCK_BOOTTIME, &ts) != 0 && ::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return -1;
+      }
+      const uint64_t now_ms = static_cast<uint64_t>(ts.tv_sec) * 1000u + static_cast<uint64_t>(ts.tv_nsec / 1000000L);
+      const uint64_t hz = static_cast<uint64_t>(clk_tck);
+      const uint64_t start_ms = (start_ticks / hz) * 1000u + ((start_ticks % hz) * 1000u) / hz;
+      if (now_ms < start_ms) {
+        return -1;
+      }
+      const uint64_t diff = now_ms - start_ms;
+      const uint64_t cap = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+      return static_cast<int64_t>(diff > cap ? cap : diff);
+    }
+
+    std::string pick_runtime_who(other_runtime_kind_e kind, const std::vector<runtime_proc_t> &procs) {
+      auto fmt = [](const runtime_proc_t &p) {
+        return p.comm + "(" + std::to_string(p.pid) + ")";
+      };
+      if (kind == other_runtime_kind_e::steamvr_in_use) {
+        for (const auto &p : procs) {
+          if (is_vrcompositor_comm(p.comm)) {
+            return fmt(p);
+          }
+        }
+      } else if (kind == other_runtime_kind_e::other) {
+        for (const auto &p : procs) {
+          if (p.comm == "monado-service" || p.comm == "wivrn-server") {
+            return fmt(p);
+          }
+        }
+      } else if (kind == other_runtime_kind_e::steamvr_idle) {
+        for (const auto &p : procs) {
+          if (p.comm == "vrmonitor") {
+            return fmt(p);
+          }
+        }
+        for (const auto &p : procs) {
+          if (p.comm == "vrserver") {
+            return fmt(p);
+          }
+        }
+      }
+      return procs.empty() ? std::string() : fmt(procs.front());
+    }
+
+    bool signal_runtime_proc(pid_t pid, uid_t uid, std::string_view expected_comm, int sig) {
+      if (pid <= 0) {
+        return false;
+      }
+      const fs::path dir = fs::path("/proc") / std::to_string(pid);
+      const int fd = static_cast<int>(::syscall(__NR_pidfd_open, pid, 0));
+      const int open_err = fd < 0 ? errno : 0;
+      std::string status;
+      std::string comm;
+      bool match = false;
+      if (read_all(dir / "status", &status) && read_all(dir / "comm", &comm)) {
+        const size_t u = status.find("\nUid:");
+        if (u != std::string::npos && static_cast<uid_t>(std::strtoul(status.c_str() + u + 5, nullptr, 10)) == uid &&
+            trim_comm_view(comm) == expected_comm) {
+          match = true;
+        }
+      }
+      if (!match) {
+        if (fd >= 0) {
+          ::close(fd);
+        }
+        return false;
+      }
+      if (fd >= 0) {
+        const long r = ::syscall(__NR_pidfd_send_signal, fd, sig, nullptr, 0);
+        ::close(fd);
+        return r == 0;
+      }
+      if (open_err == ENOSYS) {
+        return ::kill(pid, sig) == 0;
+      }
+      return false;
+    }
+
+    bool has_steamvr_proc(const std::vector<runtime_proc_t> &procs) {
+      for (const auto &p : procs) {
+        if (p.comm == "vrmonitor" || p.comm == "vrserver" || is_vrcompositor_comm(p.comm)) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }  // namespace
+
+  bool is_vrcompositor_comm(std::string_view comm) {
+    // 用字首比：ALVR 的正式版把 Valve 的程式改名成 vrcompositor.real 再由自己的 wrapper 執行，/proc/<pid>/comm 最多 15 個字元，
+    // 看到的是「vrcompositor.re」。完全相等才算的話，有人正用 ALVR 在玩也會被當成「SteamVR 開著但沒有頭盔」而關掉。
+    return trim_comm_view(comm).starts_with("vrcompositor");
+  }
+
+  bool is_vr_runtime_process(const std::string &comm) {
+    const std::string_view c = trim_comm_view(comm);
+    if (is_vrcompositor_comm(c)) {
+      return true;
+    }
+    // vrserver／vrcompositor 是 SteamVR；monado-service、wivrn-server 是 Linux 上另外兩套常見的 OpenXR runtime
+    static const char *const kNames[] = {"vrserver", "vrmonitor", "monado-service", "wivrn-server"};
     for (const char *n : kNames) {
       if (c == n) {
         return true;
@@ -689,7 +819,84 @@ namespace platf::linux_vr {
     return false;
   }
 
-  bool other_vr_runtime_running(std::string *who) {
+  other_runtime_kind_e classify_other_runtime(const std::vector<runtime_proc_t> &procs) {
+    bool has_idle = false;
+    bool has_other = false;
+    for (const auto &p : procs) {
+      const std::string_view c = trim_comm_view(p.comm);
+      if (is_vrcompositor_comm(c)) {
+        return other_runtime_kind_e::steamvr_in_use;
+      }
+      if (c == "monado-service" || c == "wivrn-server") {
+        has_other = true;
+      } else if (c == "vrserver" || c == "vrmonitor") {
+        has_idle = true;
+      }
+    }
+    if (has_other) {
+      return other_runtime_kind_e::other;
+    }
+    if (has_idle) {
+      return other_runtime_kind_e::steamvr_idle;
+    }
+    return other_runtime_kind_e::none;
+  }
+
+  int64_t steamvr_idle_age_ms(const std::vector<runtime_proc_t> &procs) {
+    auto min_age_for = [&](std::string_view target) {
+      int64_t best = -1;
+      for (const auto &p : procs) {
+        if (trim_comm_view(p.comm) == target && p.age_ms >= 0 && (best < 0 || p.age_ms < best)) {
+          best = p.age_ms;
+        }
+      }
+      return best;
+    };
+    const int64_t svr = min_age_for("vrserver");
+    if (svr >= 0) {
+      return svr;
+    }
+    return min_age_for("vrmonitor");
+  }
+
+  bool parse_proc_stat_starttime(std::string_view stat, uint64_t *ticks_out) {
+    const size_t rp = stat.rfind(')');
+    if (rp == std::string_view::npos) {
+      return false;
+    }
+    size_t pos = rp + 1;
+    // ')' 之後第 1 欄是 state（整行第 3 欄），starttime 是整行第 22 欄＝這裡的第 20 欄（0-based index 19）
+    for (int field = 0; field < 20; ++field) {
+      while (pos < stat.size() && (stat[pos] == ' ' || stat[pos] == '\t' || stat[pos] == '\r' || stat[pos] == '\n')) {
+        ++pos;
+      }
+      if (pos >= stat.size()) {
+        return false;
+      }
+      const size_t start = pos;
+      while (pos < stat.size() && stat[pos] != ' ' && stat[pos] != '\t' && stat[pos] != '\r' && stat[pos] != '\n') {
+        ++pos;
+      }
+      if (field == 19) {
+        uint64_t v = 0;
+        for (size_t i = start; i < pos; ++i) {
+          const char ch = stat[i];
+          if (ch < '0' || ch > '9') {
+            return false;
+          }
+          v = v * 10u + static_cast<uint64_t>(ch - '0');
+        }
+        if (ticks_out) {
+          *ticks_out = v;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  other_runtime_t other_vr_runtime_status() {
+    other_runtime_t out;
     const uid_t me = ::getuid();
     std::error_code ec;
     for (auto it = fs::directory_iterator("/proc", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
@@ -710,14 +917,88 @@ namespace platf::linux_vr {
       if (u == std::string::npos || (uid_t) std::strtoul(status.c_str() + u + 5, nullptr, 10) != me) {
         continue;
       }
-      while (!comm.empty() && (comm.back() == '\n' || comm.back() == ' ')) {
-        comm.pop_back();
+      runtime_proc_t rp;
+      rp.pid = static_cast<pid_t>(std::strtol(name.c_str(), nullptr, 10));
+      rp.comm = std::string(trim_comm_view(comm));
+      rp.age_ms = proc_age_ms(it->path());
+      out.procs.push_back(std::move(rp));
+    }
+    out.kind = classify_other_runtime(out.procs);
+    if (out.kind != other_runtime_kind_e::none) {
+      out.who = pick_runtime_who(out.kind, out.procs);
+    }
+    return out;
+  }
+
+  bool other_vr_runtime_running(std::string *who) {
+    const other_runtime_t rt = other_vr_runtime_status();
+    if (rt.kind == other_runtime_kind_e::none) {
+      return false;
+    }
+    if (who) {
+      *who = rt.who;
+    }
+    return true;
+  }
+
+  bool close_idle_steamvr(int64_t *elapsed_ms_out, std::string *who_out, const std::function<bool()> &stop_requested) {
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    auto set_elapsed = [&]() {
+      if (elapsed_ms_out) {
+        *elapsed_ms_out = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
       }
-      if (who) {
-        *who = comm + "(" + name + ")";
+    };
+    other_runtime_t rt = other_vr_runtime_status();
+    if (rt.kind == other_runtime_kind_e::steamvr_in_use) {
+      if (who_out) {
+        *who_out = rt.who;
       }
+      set_elapsed();
+      return false;
+    }
+    if (!has_steamvr_proc(rt.procs)) {
+      set_elapsed();
       return true;
     }
+    const uid_t me = ::getuid();
+    bool sent_monitor = false;
+    for (const auto &p : rt.procs) {
+      if (p.comm == "vrmonitor") {
+        sent_monitor = signal_runtime_proc(p.pid, me, "vrmonitor", SIGTERM) || sent_monitor;
+      }
+    }
+    if (!sent_monitor) {
+      for (const auto &p : rt.procs) {
+        if (p.comm == "vrserver") {
+          signal_runtime_proc(p.pid, me, "vrserver", SIGTERM);
+        }
+      }
+    }
+    const auto deadline = t0 + std::chrono::seconds(8);
+    while (clock::now() < deadline) {
+      if (stop_requested && stop_requested()) {
+        set_elapsed();
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      rt = other_vr_runtime_status();
+      if (rt.kind == other_runtime_kind_e::steamvr_in_use) {
+        if (who_out) {
+          *who_out = rt.who;
+        }
+        set_elapsed();
+        return false;
+      }
+      if (!has_steamvr_proc(rt.procs)) {
+        set_elapsed();
+        return true;
+      }
+    }
+    if (who_out) {
+      *who_out = rt.who;
+    }
+    set_elapsed();
     return false;
   }
 

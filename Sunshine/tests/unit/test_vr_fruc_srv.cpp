@@ -15,6 +15,7 @@
 #ifdef _WIN32
   // §REVIEW-1203：vr_fruc_mv.h 要 d3d11.h，只在 Windows 編；codec 與 /launch 協商的測試各平台都跑
   #include <src/platform/windows/vr_fruc_mv.h>
+  #include <src/vr/vr_game_mv_job.h>
 #endif
 #include <src/vr/vr_mv_codec.h>
 #include <src/vr/vr_session.h>
@@ -150,5 +151,26 @@ TEST(VrFrucSrvTest, ConfidenceAndAutoOffThresholds) {
   EXPECT_DOUBLE_EQ(est::retry_cooldown_secs(2), 180.0);
   EXPECT_DOUBLE_EQ(est::retry_cooldown_secs(3), 300.0);
   EXPECT_DOUBLE_EQ(est::retry_cooldown_secs(5), 300.0);
+}
+
+TEST(VrFrucSrvTest, JobLifecycleUninitAndReadyPreserved) {
+  platf::dxgi::vr_mv_estimator_t est;
+  EXPECT_EQ(est.begin_job(), nullptr);
+  est.finish_job(nullptr);
+
+  // 未初始化時對 pending 工作收尾，必須標成 failed（不能留在 pending 讓送影像執行緒白等）
+  auto pending_job = std::make_shared<video::vr_game_mv_job_t>();
+  EXPECT_EQ(pending_job->state.load(std::memory_order_acquire), video::vr_game_mv_job_t::pending);
+  est.finish_job(pending_job);
+  EXPECT_EQ(pending_job->state.load(std::memory_order_acquire), video::vr_game_mv_job_t::failed);
+
+  // 已經標成 ready 的工作（例如停用通知），finish_job 不可改動其 state 與 compressed
+  auto ready_job = std::make_shared<video::vr_game_mv_job_t>();
+  const auto marker = vr::mv_codec::make_host_off_marker();
+  ready_job->compressed.assign(marker.begin(), marker.end());
+  ready_job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+  est.finish_job(ready_job);
+  EXPECT_EQ(ready_job->state.load(std::memory_order_acquire), video::vr_game_mv_job_t::ready);
+  EXPECT_EQ(ready_job->compressed.size(), marker.size());
 }
 #endif  // _WIN32

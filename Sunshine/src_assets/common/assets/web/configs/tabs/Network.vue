@@ -223,7 +223,7 @@ fetch('./api/net-interfaces')
              placeholder="wss://relay.example.com"
              v-model="config.relay_url" />
       <div class="form-text">
-        WebSocket URL of the signaling relay server. Supports ws:// (direct) and wss:// (TLS/Cloudflare).
+        WebSocket URL of the signaling relay server. Use wss://; ws:// only works for localhost or an IP address in a private LAN or Tailscale (host names need wss://).
         Leave empty to disable relay. Run viplestream-relay on a server with a public IP.
       </div>
     </div>

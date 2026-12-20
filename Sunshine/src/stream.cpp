@@ -45,6 +45,7 @@ extern "C" {
 #include "network.h"
 #include "platform/common.h"
 #include "process.h"
+#include "steam_relaunch.h"  // §VR-GAME-NOT-IN-VR：proc::steam_game_closing()
 #include "abr_congestion.h"
 #include "abr_local.h"
 #include "abr_signals.h"
@@ -1112,6 +1113,7 @@ namespace stream {
       uint64_t stateSeq = UINT64_MAX;  // M1b V5：pcvr 最近一次送出的編排器快照 seq
       uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
       uint32_t videoNoticeSeq = UINT32_MAX;  // §VR-DXVK：看過的「影片顯示不出來」通知 seq（同上）
+      uint32_t steamBusyNoticeSeq = UINT32_MAX;  // §VR-STEAM-BUSY：看過的「Steam 正在忙」通知 seq（同上）
       uint32_t dualNoticeSeq = UINT32_MAX;  // §VR-DUALGPU B5：看過的一卡一眼通知 seq（UINT32_MAX＝還沒看過；第一次只記下、不送舊的）
       bool dualUnavailableSent = false;  // §VR-DUALGPU：client 選 on 卻改用單卡的 NOTICE 7 是否已送出
       // §VR-HUD：這一場中途改成一張卡了（看到編排器的 NOTICE 6）與當時的原因；STATS.gpuState 從此是 DUAL_STOPPED
@@ -4260,6 +4262,17 @@ namespace stream {
         vr_state.queue_notice(VIPLE_VR_NOTICE_GAME_VIDEO_BLANK, 0);
         BOOST_LOG(info) << "[VIPLE-VR-DXVK] NOTICE game-video-blank (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       }
+      // §VR-STEAM-BUSY：主機的 Steam 正在更新或準備遊戲（編排器每 30 秒遞增 seq，忙完就停）。第一次只記下 seq
+      const auto sb = ::vr::orchestrator::steam_busy_notice();
+      if (ctl.steamBusyNoticeSeq == UINT32_MAX) {
+        ctl.steamBusyNoticeSeq = sb.seq;
+      } else if (sb.seq != ctl.steamBusyNoticeSeq) {
+        ctl.steamBusyNoticeSeq = sb.seq;
+        vr_state.queue_notice(VIPLE_VR_NOTICE_STEAM_BUSY, sb.kind);
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] NOTICE steam-busy kind=" << (int) sb.kind
+                        << " task=" << ::vr::orchestrator::steam_busy_notice_task()
+                        << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
+      }
     }
 
     // §VR-RSCALE-AUTO：目前這一場的建議算圖比例（開始時送一次；中途調整會遞增 seq）。
@@ -4994,7 +5007,7 @@ namespace stream {
     if (const int applied = v.adaptiveBitrateKbps.load(); applied > 0) {
       start = std::min(start, applied);  // 中途換成 WebSocket：已經更低就從更低的開始
     }
-    const bool pinned = ::video::bitrate_change_rebuilds_encoder();
+    const bool pinned = ::video::bitrate_change_rebuilds_encoder(session->config.monitor.videoFormat);
     v.relayRate.begin(legs, {.ceiling_kbps = limit, .start_kbps = start, .fixed = !v.autoAdjustBitrate, .pinned = pinned, .fps = session->config.monitor.framerate}, now);
     v.relayFec.store((int) v.relayRate.fec(now), std::memory_order_relaxed);
     const auto tun = session->get_tunnel();
@@ -10216,6 +10229,29 @@ namespace stream {
       }
       // §VR-FOCUS：遊戲視窗不在前景時 Unreal 遊戲會靜音（GRIP 實測），有些還會降速
       if (session.vr && session.vr->negotiated().pcvr) {
+        // §VR-GAME-NOT-IN-VR：只對走 SteamVR 的場次啟用；palvr direct（captureSource == 2）與我們自己的 OpenXR runtime
+        // （vr_own_runtime）不更新 SteamVR scene_pid 且各自已有等不到 runtime 的提示。
+        // 用 weak_ptr 避免 start() 中途提早返回時依成員逆序解構，session.vr 先於 session.vr_focus 釋放而懸空。
+        std::function<void()> on_not_in_vr;
+        // §VR-LAUNCH-HOOK 的遊戲（例：靠 UEVR 注入才變成 VR）在設定的時機之前本來就是平面的視窗，每一場都會被當成
+        // 「開著卻沒進 VR」；使用者照提示結束串流，就是把等著被注入的遊戲關掉。這類遊戲不提示
+        bool has_launch_hook = false;
+        const std::string launch_id = ::vr::orchestrator::session_steam_app_id();
+        if (!launch_id.empty()) {
+          for (const auto &hk : ::vr::shortcuts::parse_hooks(config::vr.launch_hooks, [](const std::string &) {})) {
+            has_launch_hook = has_launch_hook || hk.app_id == launch_id;
+          }
+        }
+        if (has_launch_hook) {
+          BOOST_LOG(info) << "[VIPLE-VR-FOCUS] not-in-VR notice off: this game has a vr_launch_hooks entry";
+        }
+        if (session.config.monitor.captureSource != 2 && !vr_own_runtime(session.vr->negotiated()) && !has_launch_hook) {
+          on_not_in_vr = [weak_vr = std::weak_ptr<::vr::session_state_t>(session.vr)]() {
+            if (auto vs = weak_vr.lock()) {
+              vs->queue_notice(VIPLE_VR_NOTICE_GAME_NOT_IN_VR, 0);
+            }
+          };
+        }
         session.vr_focus = ::vr::scene_focus::start([
 #ifdef _WIN32
           palvr_direct = (session.config.monitor.captureSource == 2)
@@ -10227,7 +10263,11 @@ namespace stream {
           }
 #endif
           return ::vr::bridge::status().scene_pid;
-        }, proc::proc.steam_game_pid_lister());
+        }, proc::proc.steam_game_pid_lister(), std::move(on_not_in_vr),
+          // 同一款的上一次執行還在關的那十幾秒，場景程式是舊的那一個（路徑一樣在遊戲的安裝資料夾裡），不可以算成這一場進了 VR
+          [launch_id]() {
+            return proc::steam_game_closing(launch_id);
+          });
 #ifdef _WIN32
         ::vr::mv_bridge::start();  // §VR-GAME-MV（M-MV1）：PCVR session 開始時啟動 MV pipe 接受外掛連線
 #endif

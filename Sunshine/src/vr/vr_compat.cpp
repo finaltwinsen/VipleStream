@@ -644,6 +644,9 @@ namespace vr::compat {
           if (t.log_warning) {
             BOOST_LOG(warning) << format_consist_warning(s, t.bad_streak, g_consist.warnings);
           }
+          if (t.log_drift) {  // §DUAL-CONSIST-DRIFT：server 的 dual_side_tasks_t 看到 drifts 增加會請驅動層核對
+            BOOST_LOG(info) << format_consist_drift(t.drift, g_consist.drift.fires, g_consist.drift.gap_ms);
+          }
           if (t.log_summary) {
             BOOST_LOG(info) << format_consist_summary(t.window, g_consist.warnings);
           }
@@ -688,6 +691,7 @@ namespace vr::compat {
     s.samples = g_consist.samples;
     s.bad_samples = g_consist.bad_samples;
     s.warnings = g_consist.warnings;
+    s.drifts = g_consist.drift.fires;
     s.any_bad = g_consist.any_bad;
     s.any_warning = g_consist.any_warning;
     s.cleared = g_consist_clear.cleared(g_consist.warnings);

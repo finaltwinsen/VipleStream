@@ -228,6 +228,50 @@ namespace vr::mv_dual {
   }
 
   /**
+   * §VR-MV-AFTER-SEND：單顯卡路徑（Windows 的 vr_fruc_mv.cpp、Linux 的 vr_fruc_mv_vk.cpp）用的「來不及」窗口。
+   * 向量的收尾在影像送出之後才做，送出端最多等 2 ms：比 k_late_ms 晚好的向量算完也沒人送，頭盔那一格不補，
+   * 下一格沒有參考也不補。一秒一個窗口，超過四分之一來不及就把這一秒當成成本超標；呼叫端接在原本
+   * 「連續超標 15 秒就停用」的規則上（跟 budget_monitor_t 同一個比例）。時間由呼叫端給（秒，單調遞增）。
+   */
+  struct late_window_t {
+    /// 兩張之間隔超過這麼久＝中斷過（遊戲自己的向量接手、逾時重編的重複張、換擷取環都不經過這裡）
+    static constexpr double k_gap_s = 0.5;
+
+    double window_start_s = -1.0;
+    double last_s = -1.0;
+    int n = 0;
+    int late = 0;
+    bool slow = false;  ///< 上一個完整窗口的結論；下一個窗口滿一秒之前沿用
+    /// 最近一次 on_picture 是從頭算的（第一張，或中斷過）。呼叫端看到要把自己累積的「已經連續慢了幾秒」一起歸零：
+    /// 中斷的那一段沒有量到任何東西，不能算成連續。逐張交錯略過（間隔不到 k_gap_s）不算中斷，累積照舊
+    bool restarted = false;
+
+    void reset() {
+      *this = {};
+    }
+
+    /// 一張收尾完。lag_ms＝影像送出到向量好的時間。回傳 true＝目前算來不及
+    bool on_picture(double now_s, double lag_ms) {
+      // 中斷之後從頭算：中斷前那半個窗口的張數與結論都是舊的，沿用的話恢復後第一秒不管多快都算超標
+      restarted = window_start_s < 0.0 || now_s - last_s > k_gap_s;
+      if (restarted) {
+        *this = {};
+        restarted = true;
+        window_start_s = now_s;
+      }
+      last_s = now_s;
+      ++n;
+      late += lag_ms > k_late_ms ? 1 : 0;
+      if (now_s - window_start_s >= 1.0) {
+        slow = late * 4 > n;
+        window_start_s = now_s;
+        n = late = 0;
+      }
+      return slow;
+    }
+  };
+
+  /**
    * 一秒一個窗口的自動停用（規則與退避都用 fruc_srv_auto 的 flat_monitor_t：成本超過一張間隔的四成連續 15 秒、
    * 或超過整個間隔連續 3 秒就停；60／180／300 秒後重試，嚴重的 300／900／1800 秒）。
    * 多一條：超過四分之一的向量來不及跟上影像（k_late_ms）也算成本超標。少一份向量頭盔至少兩格不補（這一張，和拿它當

@@ -11,7 +11,9 @@
 #include "src/fruc_srv_auto_off.h"
 #include "src/logging.h"
 #include "src/vk_host_mem_pick.h"
+#include "src/vr/vr_game_mv_job.h"
 #include "src/vr/vr_mv_codec.h"
+#include "src/vr/vr_mv_dual.h"
 #include "src/vr/vr_mv_ipc_abi.h"
 
 #include <vulkan/vulkan.h>
@@ -479,6 +481,7 @@ namespace platf::vr_mv_vk {
       fruc_srv_auto::streak_t streak;
       std::chrono::steady_clock::time_point auto_off_until {};
       std::chrono::steady_clock::time_point slow_since {};
+      ::vr::mv_dual::late_window_t late_win;  // §VR-MV-AFTER-SEND：向量趕不上影像送出的比例
       std::chrono::steady_clock::time_point first_run {};
       std::chrono::steady_clock::time_point last_log {};
 
@@ -500,6 +503,7 @@ namespace platf::vr_mv_vk {
       bool has_pending = false;
 
       uint64_t stat_frames = 0, stat_low = 0, stat_bytes = 0, stat_rot_skip = 0, stat_game_skip = 0, stat_gpu_n = 0;
+      double stat_wait_sum = 0, stat_pack_sum = 0;
       double stat_cpu_sum = 0, stat_cpu_max = 0, stat_gpu_sum = 0, stat_gpu_max = 0;
       uint64_t stat_half_idle = 0;  ///< §VR-MV-HALF：這 10 秒內沒估、沒送的張數
       bool logged_import = false;
@@ -546,6 +550,9 @@ namespace platf::vr_mv_vk {
         rest_inflight = false;
         targets = false;
         // §REVIEW-1215 R009：重建裝置／關閉後不可再送出上一環算好的向量
+        host_off_notice = false;
+        late_win.reset();  // 跟 Windows 的 shutdown() 一致：重建後從頭量
+        slow_since = {};
         has_pending = false;
         pending.clear();
         pending_w = pending_h = 0;
@@ -973,6 +980,8 @@ namespace platf::vr_mv_vk {
         if (secs < 10.0) {
           return;
         }
+        const double avg_wait = stat_frames > 0 ? (stat_wait_sum / static_cast<double>(stat_frames)) : 0.0;
+        const double avg_pack = stat_frames > 0 ? (stat_pack_sum / static_cast<double>(stat_frames)) : 0.0;
         const double avg_cpu = stat_frames > 0 ? (stat_cpu_sum / static_cast<double>(stat_frames)) : 0.0;
         const double avg_gpu = stat_gpu_n > 0 ? (stat_gpu_sum / static_cast<double>(stat_gpu_n)) : 0.0;
         const double avg_kbps = secs > 0.0 ? (static_cast<double>(stat_bytes) * 8.0 / 1000.0 / secs) : 0.0;
@@ -983,6 +992,7 @@ namespace platf::vr_mv_vk {
                         << " rot_skip=" << stat_rot_skip
                         << " gamemv_skip=" << stat_game_skip
                         << " gpu_q_avg=" << avg_gpu << "ms gpu_q_max=" << stat_gpu_max << "ms"
+                        << " wait_avg=" << avg_wait << "ms pack_avg=" << avg_pack << "ms"
                         << " cpu_avg=" << avg_cpu << "ms cpu_max=" << stat_cpu_max << "ms"
                         << " mv_kbps=" << avg_kbps
                         << " level=" << budget.level()
@@ -995,7 +1005,7 @@ namespace platf::vr_mv_vk {
         stat_level_switches = budget.switches();
         last_log = now;
         stat_frames = stat_low = stat_bytes = stat_rot_skip = stat_game_skip = stat_gpu_n = 0;
-        stat_cpu_sum = stat_cpu_max = stat_gpu_sum = stat_gpu_max = 0;
+        stat_wait_sum = stat_pack_sum = stat_cpu_sum = stat_cpu_max = stat_gpu_sum = stat_gpu_max = 0;
       }
 
       void harvest_gpu() {
@@ -1026,7 +1036,10 @@ namespace platf::vr_mv_vk {
           return;
         }
         rest_inflight = false;
+        const auto t_wait0 = std::chrono::steady_clock::now();
         const VkResult waited = vkWaitForFences(gpu.dev, 1, &fence_rest, VK_TRUE, 1'000'000'000ull);
+        const auto t_wait1 = std::chrono::steady_clock::now();
+        const double wait_ms = std::chrono::duration<double, std::milli>(t_wait1 - t_wait0).count();
         if (waited != VK_SUCCESS) {
           BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] rest pass wait failed";
           vkDeviceWaitIdle(gpu.dev);
@@ -1093,14 +1106,24 @@ namespace platf::vr_mv_vk {
           }
         }
         harvest_gpu();
-        const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cpu0).count();
+        const double pack_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cpu0).count();
+        const double cpu_ms = wait_ms + pack_ms;
         const double dt_ms = (prev_tp != std::chrono::steady_clock::time_point {}) ? std::chrono::duration<double, std::milli>(now - prev_tp).count() : 0.0;
         ++stat_frames;
+        stat_wait_sum += wait_ms;
+        stat_pack_sum += pack_ms;
         stat_cpu_sum += cpu_ms;
         stat_cpu_max = std::max(stat_cpu_max, cpu_ms);
         const int eff_fps = std::max(15, cfg.fps / std::max(1, enc_div));
         const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-        const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+        // §VR-MV-AFTER-SEND：這段收尾現在排在影像送出之後，cpu_ms 就是「影像送出到向量好」。送出端最多等 2 ms
+        // （stream.cpp 的 wait_ready），比 k_late_ms 晚的向量算完也沒人送；門檻（一張間隔的四成）比這個寬，
+        // 中間那一段每張都白算、頭盔卻一直等不到。一秒內超過四分之一來不及就算超標，照下面 15 秒的規則停用，讓頭盔自己估
+        const bool too_late = late_win.on_picture(std::chrono::duration<double>(now.time_since_epoch()).count(), cpu_ms);
+        if (late_win.restarted) {
+          slow_since = {};  // 中斷過（遊戲自己的向量接手了一段、重建裝置）：中斷前累積的「已經慢了幾秒」不算連續
+        }
+        const bool over_budget = too_late || (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
         if (over_budget) {
           streak.on_slow(now);
           if (slow_since == std::chrono::steady_clock::time_point {}) {
@@ -1112,7 +1135,8 @@ namespace platf::vr_mv_vk {
             host_off_notice = true;
             BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (cpu=" << cpu_ms
                                << "ms, dt=" << dt_ms << "ms, budget=" << (0.40 * interval_ms)
-                               << "ms, streak=" << streak.streak << ", cooldown=" << cool << "s)";
+                               << "ms, late=" << (too_late ? 1 : 0)
+                               << ", streak=" << streak.streak << ", cooldown=" << cool << "s)";
           }
         } else {
           slow_since = {};
@@ -1241,6 +1265,8 @@ namespace platf::vr_mv_vk {
     engine_t &e = *impl_;
     if (e.rest_inflight) {
       e.finish_rest();
+      e.has_pending = false;
+      e.pending.clear();
     }
     e.pass1_ready = false;
     const auto now = std::chrono::steady_clock::now();
@@ -1257,6 +1283,7 @@ namespace platf::vr_mv_vk {
       e.have_prev = false;
       e.prev_tp = {};
       e.slow_since = {};
+      e.late_win.reset();
       e.has_pending = false;
       ++e.stat_half_idle;
       e.log_stats(now);
@@ -1274,7 +1301,9 @@ namespace platf::vr_mv_vk {
         return false;
       }
       e.auto_off = false;
+      e.host_off_notice = false;  // 又開始算向量了，還沒送出的停用通知作廢
       e.slow_since = {};
+      e.late_win.reset();
       e.have_prev = false;
       e.streak.on_retry(now);
       BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << e.streak.streak << ")";
@@ -1510,36 +1539,69 @@ namespace platf::vr_mv_vk {
     e.rest_inflight = true;
   }
 
-  bool estimator_t::take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off) {
-    if (!impl_) {
-      return false;
+  std::shared_ptr<video::vr_game_mv_job_t> estimator_t::begin_job() {
+    if (!impl_ || !impl_->gpu_ok || !impl_->pipes) {
+      return nullptr;
     }
     engine_t &e = *impl_;
-    if (e.pass1_ready && !e.rest_inflight) {
-      dispatch_rest();
-    }
-    if (e.rest_inflight) {
-      e.finish_rest();
+    if (e.pass1_ready || e.rest_inflight) {
+      return std::make_shared<video::vr_game_mv_job_t>();
     }
     if (e.host_off_notice) {
       e.host_off_notice = false;
       e.has_pending = false;  // 停用前算好的最後一筆不要再送：client 看到向量會以為又恢復了
-      auto marker = ::vr::mv_codec::make_host_off_marker();
-      out_compressed.assign(marker.begin(), marker.end());
-      out_grid_w = 0;
-      out_grid_h = 0;
-      out_host_off = true;
-      return true;
+      e.pending.clear();
+      auto job = std::make_shared<video::vr_game_mv_job_t>();
+      const auto marker = ::vr::mv_codec::make_host_off_marker();
+      job->compressed.assign(marker.begin(), marker.end());
+      job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+      return job;
     }
-    if (!e.has_pending) {
-      return false;
+    if (e.has_pending) {
+      return std::make_shared<video::vr_game_mv_job_t>();
     }
-    out_compressed = std::move(e.pending);
-    out_grid_w = e.pending_w;
-    out_grid_h = e.pending_h;
-    out_host_off = false;
+    return nullptr;
+  }
+
+  void estimator_t::finish_job(const std::shared_ptr<video::vr_game_mv_job_t> &job) {
+    // 若 begin_job() 已標成 ready（停用通知），不可再寫入 job->compressed 或 state（廣播執行緒可能正在讀）
+    const bool need_complete = job && job->state.load(std::memory_order_acquire) == video::vr_game_mv_job_t::pending;
+    if (!impl_ || !impl_->gpu_ok || !impl_->pipes) {
+      if (need_complete) {
+        job->state.store(video::vr_game_mv_job_t::failed, std::memory_order_release);
+      }
+      return;
+    }
+    engine_t &e = *impl_;
+    if (e.pass1_ready && !e.rest_inflight) {
+      if (need_complete) {
+        dispatch_rest();
+      } else {
+        e.pass1_ready = false;
+        e.have_prev = false;
+        e.prev_tp = {};
+      }
+    }
+    if (e.rest_inflight) {
+      // 即使 job 為 nullptr 也要收尾：統計、參考影像更新與自動停用判斷都在 finish_rest() 裡
+      e.finish_rest();
+    }
+    if (!need_complete) {
+      e.has_pending = false;
+      e.pending.clear();
+      return;
+    }
+    // 剛才的收尾如果觸發了停用，通知不在這裡送：這一張多半已經超過送出端等待的 2 ms，塞進來幾乎一定沒人讀，
+    // 之後又不再估、也就不會再有機會送。留給下一張的 begin_job()，它在影像送出前就是 ready，一定送得到。
+    // 這一張照送剛算好的向量
+    if (e.has_pending && !e.pending.empty()) {
+      job->compressed = std::move(e.pending);
+      e.has_pending = false;
+      job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+      return;
+    }
     e.has_pending = false;
-    return true;
+    job->state.store(video::vr_game_mv_job_t::failed, std::memory_order_release);
   }
 
   bool available() {

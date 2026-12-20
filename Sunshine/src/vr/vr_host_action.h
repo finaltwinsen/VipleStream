@@ -230,6 +230,48 @@ namespace vr::host_action {
   }
 
   /**
+   * @brief §VR-STEAM-BUSY：這個 `changed task to <Task>` 是 Steam 自己在做、而且可能很久的步驟。
+   *        `UpdatingAppTicket` 是瞬間完成的，不該算成更新中。
+   */
+  inline bool is_long_auto_task(std::string_view task) {
+    if (task == "UpdatingAppTicket") {
+      return false;
+    }
+    constexpr std::string_view k_long_prefix[] = {
+      "Downloading",
+      "Preallocating",
+      "Verifying",
+      "Updating",
+      "Processing",
+      "RunningInstallScript",
+    };
+    for (const auto pre : k_long_prefix) {
+      if (task.substr(0, pre.size()) == pre) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * @brief §VR-STEAM-BUSY：NOTICE 10 的 kind（1＝正在更新，2＝其他啟動前準備）。
+   */
+  inline uint8_t steam_busy_kind(std::string_view task) {
+    constexpr std::string_view k_update_prefix[] = {
+      "Downloading",
+      "Preallocating",
+      "Verifying",
+      "Updating",
+    };
+    for (const auto pre : k_update_prefix) {
+      if (task.substr(0, pre.size()) == pre) {
+        return 1;
+      }
+    }
+    return 2;
+  }
+
+  /**
    * @brief §VR-HOLD-EULA（2026-12-08）：Steam 介面的 log（`logs/webhelper_js.txt`）裡「這款遊戲的授權合約都接受了」那一行。
    *
    * 12-08 配戴（Linux host）：使用者在主機桌面按了 EULA 的「接受」，Steam 記了 `accepted eula <appid>_eula_0`、
@@ -287,8 +329,22 @@ namespace vr::host_action {
         // 使用者在主機上取消、又從 Steam 開了一次：舊的那一次不會再有後續
         ev = end_pending();
       }
+      if (step_ && a->action != step_->action) {
+        step_.reset();
+      }
       switch (a->kind) {
+        case line_kind_e::changed:
+          if (is_long_auto_task(a->task)) {
+            // 同一個步驟重複寫一次不重新計時、不重複回報
+            if (!step_ || step_->action != a->action || step_->task != a->task) {
+              step_ = step_t {a->action, a->task, now_ms, false};
+            }
+          } else {
+            step_.reset();
+          }
+          break;
         case line_kind_e::waiting:
+          step_.reset();
           if (pending_ && pending_->reported) {
             // 同一個 ActionID 接著等下一個對話框（中間沒有 continues 的話不會發生；保險起見先結束舊的）
             ev = end_pending();
@@ -296,15 +352,18 @@ namespace vr::host_action {
           pending_ = pending_t {a->action, a->task, now_ms, false, false, a->detail};
           break;
         case line_kind_e::continues:
+          step_.reset();
           if (pending_ && pending_->action == a->action) {
             ev = end_pending();
           }
           break;
         case line_kind_e::failed:
+          step_.reset();
           pending_.reset();
           ev = {event_t::kind_e::launch_failed, a->task, a->action};
           break;
         default:
+          step_.reset();
           break;
       }
       return ev;
@@ -321,6 +380,10 @@ namespace vr::host_action {
         }
         return {event_t::kind_e::needs_user, pending_->detail.empty() ? pending_->task : pending_->task + "_" + pending_->detail, pending_->action};
       }
+      if (step_ && !step_->reported && now_ms - step_->since_ms >= grace_ms_) {
+        step_->reported = true;
+        return {event_t::kind_e::steam_busy, step_->task, step_->action};
+      }
       return {};
     }
 
@@ -331,7 +394,7 @@ namespace vr::host_action {
 
     /// §VR-HOLD-AUTOTASK：Steam 正在做一個自己會跑完的步驟（已經超過 grace、還沒結束）
     bool steam_busy() const {
-      return pending_ && pending_->busy;
+      return (pending_ && pending_->busy) || (step_ && step_->reported);
     }
 
   private:
@@ -342,6 +405,13 @@ namespace vr::host_action {
       bool reported = false;
       bool busy = false;  ///< reported 的是 steam_busy（不是 needs_user）
       std::string detail;  ///< waiting 行引號裡的細節（見 game_action_t::detail）
+    };
+
+    struct step_t {
+      uint32_t action = 0;
+      std::string task;
+      int64_t since_ms = 0;
+      bool reported = false;
     };
 
     event_t end_pending() {
@@ -356,6 +426,291 @@ namespace vr::host_action {
     uint32_t appid_;
     int64_t grace_ms_;
     std::optional<pending_t> pending_;
+    std::optional<step_t> step_;
+  };
+
+  // ── §VR-LAUNCH-LEFTOVER（場次結束時 Steam 還在準備）─────────────────────────
+
+  /// 殘留啟動監看上限（著色器處理可能很久，最多看 20 分鐘）
+  constexpr int64_t k_leftover_max_ms = 20LL * 60 * 1000;
+  /// 停掉遊戲或看到 Completed/Failed 後再觀察 10 秒（Steam 會分段啟動行程）
+  constexpr int64_t k_leftover_settle_ms = 10LL * 1000;
+
+  /**
+   * @brief Steam 每次啟動都會寫一行 `[時間] Client version: <n>`（Windows、Linux 都有），ActionID 從那裡重新從 1 編號。
+   *        殘留啟動是靠 ActionID 認的：Steam 重開之後同一個號碼可能是使用者自己開的，不可以再拿來比。
+   */
+  inline bool is_steam_start_line(std::string_view line) {
+    constexpr std::string_view k_mark = "Client version: ";
+    const size_t at = line.find(k_mark);
+    return at != std::string_view::npos && (at == 0 || (line.front() == '[' && line.substr(0, at).find("] ") + 2 == at));
+  }
+
+  enum class launch_state_e : uint8_t {
+    none,  ///< 還沒看過這款遊戲的任何 LaunchApp 行
+    pending,  ///< Steam 自己在往下走（非 Completed/Failed 的 changed、無細節自動步驟的 waiting、continues）
+    asking,  ///< waiting 的步驟不是自動的、或帶了細節（對話框）
+    done,  ///< changed task to Completed 或 Failed
+  };
+
+  /**
+   * @brief 只餵同一款遊戲的 game_action_t，記住最後一次看到的 ActionID、Task 與狀態。
+   *        ActionID 變了就改記新的（場次中可能重送啟動，或使用者從 Steam 重開）。
+   */
+  class launch_track_t {
+  public:
+    explicit launch_track_t(uint32_t appid = 0):
+        appid_(appid) {
+    }
+
+    void reset(uint32_t appid) {
+      appid_ = appid;
+      action_ = 0;
+      state_ = launch_state_e::none;
+      task_.clear();
+      asking_since_ms_ = 0;
+      done_since_ms_ = 0;
+      launching_ = false;
+      process_created_ = false;
+      steam_restarted_ = false;
+      actions_seen_ = 0;
+    }
+
+    /// 讀到 is_steam_start_line()：原本那一次啟動跟著舊的 Steam 一起沒了。
+    /// 還沒看過這款遊戲的任何一行時不算：Steam 沒在跑、被這一次啟動順便帶起來時，它的開機行排在我們那一次的第一行之前
+    ///（監看從送出啟動之前就開始讀），之後的 ActionID 正是我們的。這種場次 Steam 剛起來，最容易卡在更新。
+    void note_steam_restart() {
+      if (state_ == launch_state_e::none) {
+        return;
+      }
+      steam_restarted_ = true;
+    }
+
+    void feed(const game_action_t &a, int64_t now_ms) {
+      if ((appid_ != 0 && a.appid != appid_) || a.kind == line_kind_e::other) {
+        return;
+      }
+      if (state_ == launch_state_e::none || a.action != action_) {
+        action_ = a.action;
+        if (actions_seen_ < 1000) {
+          ++actions_seen_;
+        }
+        asking_since_ms_ = 0;
+        done_since_ms_ = 0;
+        launching_ = false;
+        process_created_ = false;
+      }
+      if (a.kind == line_kind_e::changed || a.kind == line_kind_e::waiting) {
+        // 順序：…（更新、著色器、安裝腳本，可能很久）→ ShowInterstitials → SynchronizingControllerConfig →
+        // SiteLicenseSeatCheckout → DelayLaunch → CreatingProcess → WaitingGameWindow → Completed（這一段一兩秒內走完）
+        constexpr std::string_view k_created[] = {"CreatingProcess", "WaitingGameWindow", "Completed"};
+        constexpr std::string_view k_last_steps[] = {"ShowInterstitials", "SynchronizingControllerConfig", "SiteLicenseSeatCheckout", "DelayLaunch"};
+        for (const auto t : k_created) {
+          process_created_ = process_created_ || a.task == t;
+        }
+        for (const auto t : k_last_steps) {
+          launching_ = launching_ || a.task == t;
+        }
+        launching_ = launching_ || process_created_;
+      }
+      switch (a.kind) {
+        case line_kind_e::changed:
+          task_ = a.task;
+          if (a.task == "Completed" || a.task == "Failed") {
+            if (state_ != launch_state_e::done) {
+              done_since_ms_ = now_ms;
+            }
+            state_ = launch_state_e::done;
+          } else {
+            state_ = launch_state_e::pending;
+          }
+          break;
+        case line_kind_e::waiting:
+          task_ = a.task;
+          if (is_auto_task(a.task) && a.detail.empty()) {
+            state_ = launch_state_e::pending;
+          } else {
+            state_ = launch_state_e::asking;
+            asking_since_ms_ = now_ms;
+          }
+          break;
+        case line_kind_e::continues:
+          if (!a.task.empty()) {
+            task_ = a.task;
+          }
+          state_ = launch_state_e::pending;
+          break;
+        case line_kind_e::failed:
+          task_ = a.task;
+          if (state_ != launch_state_e::done) {
+            done_since_ms_ = now_ms;
+          }
+          state_ = launch_state_e::done;
+          break;
+        default:
+          break;
+      }
+    }
+
+    uint32_t appid() const {
+      return appid_;
+    }
+
+    uint32_t action() const {
+      return action_;
+    }
+
+    launch_state_e state() const {
+      return state_;
+    }
+
+    const std::string &task() const {
+      return task_;
+    }
+
+    int64_t asking_since_ms() const {
+      return asking_since_ms_;
+    }
+
+    int64_t done_since_ms() const {
+      return done_since_ms_;
+    }
+
+    /// Steam 已經走到開行程那一步。還沒到之前，遊戲資料夾裡的行程不是這次啟動開的（Windows 的安裝腳本就是從
+    /// 遊戲資料夾執行 DirectX／VC++ 的安裝程式，使用者也可能自己開了裡面的工具）
+    bool process_created() const {
+      return process_created_;
+    }
+
+    /// 走到開行程前的最後幾步了（Steam 可能在這時把 SteamVR 帶起來）
+    bool launching() const {
+      return launching_;
+    }
+
+    bool steam_restarted() const {
+      return steam_restarted_;
+    }
+
+    /// 這款遊戲看過幾次不同的啟動（ActionID 每換一次算一次）
+    int actions_seen() const {
+      return actions_seen_;
+    }
+
+  private:
+    uint32_t appid_ = 0;
+    uint32_t action_ = 0;
+    int actions_seen_ = 0;
+    launch_state_e state_ = launch_state_e::none;
+    std::string task_;
+    int64_t asking_since_ms_ = 0;
+    int64_t done_since_ms_ = 0;
+    bool launching_ = false;
+    bool process_created_ = false;
+    bool steam_restarted_ = false;
+  };
+
+  /**
+   * @brief §VR-LAUNCH-LEFTOVER：場次結束時，還在準備的那一次啟動要不要交給殘留監看。
+   * @param launches_sent 這一場自己送出的啟動次數（Linux 會補送 rungameid、接受授權後再送一次）
+   *
+   * 殘留監看認的是「場次結束時最後看到的 ActionID」，之後遊戲一起來就關掉，所以要確定那一次是我們的：
+   * 看到的啟動比送出的多，就是場次中有別人（主機前的人取消後自己按開始、另一台裝置）也開了這一款，
+   * 最後記到的不一定是我們那一次——不看，寧可讓遊戲留在桌面，也不關掉別人開的。Steam 重開過也不看。
+   */
+  inline bool leftover_should_watch(const launch_track_t &track, int launches_sent) {
+    return track.state() == launch_state_e::pending && !track.steam_restarted() && launches_sent > 0 && track.actions_seen() <= launches_sent;
+  }
+
+  enum class leftover_action_e : uint8_t {
+    wait,
+    stop_game,
+    give_up,
+  };
+
+  struct leftover_tick_t {
+    leftover_action_e action = leftover_action_e::wait;
+    const char *reason = "";
+  };
+
+  /**
+   * @brief §VR-LAUNCH-LEFTOVER 的純邏輯：場次在 Steam 還沒準備好時就結束，追蹤那一次啟動的 ActionID；
+   *        若遊戲自己冒出來就停掉，若使用者重新開了、跳對話框、收完或逾時就放棄。時間由呼叫端提供（毫秒）。
+   */
+  class leftover_t {
+  public:
+    leftover_t(uint32_t appid, uint32_t action_id, int64_t start_ms):
+        appid_(appid),
+        action_id_(action_id),
+        start_ms_(start_ms) {
+    }
+
+    uint32_t appid() const {
+      return appid_;
+    }
+
+    uint32_t action_id() const {
+      return action_id_;
+    }
+
+    int64_t start_ms() const {
+      return start_ms_;
+    }
+
+    /// 實機停完行程後更新時刻，確保之後真的再觀察滿 k_leftover_settle_ms
+    void note_stopped(int64_t now_ms) {
+      last_stop_ms_ = now_ms;
+    }
+
+    leftover_tick_t tick(const launch_track_t &track, bool game_running, int64_t now_ms) {
+      // 0. Steam 重開過：那一次啟動已經不在了，之後的 ActionID 重新編號、不能再比
+      if (track.steam_restarted()) {
+        return {leftover_action_e::give_up, "steam restarted"};
+      }
+      // 1. 出現別的 ActionID：使用者自己（或另一場）重新開的，就算有行程也不停
+      if (track.state() != launch_state_e::none && track.action() != action_id_) {
+        return {leftover_action_e::give_up, "started again"};
+      }
+      // 2. 跳出需要使用者回答的對話框超過寬限：他回答了就是他自己要開
+      if (track.state() == launch_state_e::asking && now_ms - track.asking_since_ms() >= grace_for_task(track.task())) {
+        return {leftover_action_e::give_up, "dialog"};
+      }
+      // §REVIEW-1220 T22：不修（第 11 條）——使用者在著色器處理畫面按「略過」時 Steam 寫哪一種行，沒有實機樣本。
+      // 現在照「同一個 ActionID 繼續往下走到 CreatingProcess」處理；實際若是換一個 ActionID，規則 1 會回 started again、
+      // 不關遊戲（錯也錯在保守的一邊）。上機抓到樣本再補進測試。
+      // 3. 從開始監看起算滿 20 分鐘。要排在「有行程就停」之前：關不掉或一直重生的行程（開不到 handle、卡在核心裡）
+      //    每一輪都還看得到，排在後面就永遠走不到這個上限，監看執行緒也跟著不結束
+      if (now_ms - start_ms_ >= k_leftover_max_ms) {
+        return {leftover_action_e::give_up, "timeout"};
+      }
+      // 4. Steam 走到開行程那一步之後有遊戲行程就停掉；停掉後再看 10 秒確認沒有分段行程又冒出來
+      if (game_running && track.process_created()) {
+        last_stop_ms_ = now_ms;
+        return {leftover_action_e::stop_game, "game started"};
+      }
+      if (last_stop_ms_.has_value()) {
+        if (now_ms - *last_stop_ms_ >= k_leftover_settle_ms) {
+          return {leftover_action_e::give_up, "stopped"};
+        }
+      } else if (track.state() == launch_state_e::done) {
+        // 5. 還沒停過行程、而且這次啟動已經結束：10 秒內都沒有行程出現就收掉監看
+        if (!done_seen_ms_.has_value()) {
+          done_seen_ms_ = std::max(start_ms_, track.done_since_ms());
+        }
+        if (now_ms - *done_seen_ms_ >= k_leftover_settle_ms) {
+          return {leftover_action_e::give_up, "finished"};
+        }
+      } else {
+        done_seen_ms_.reset();
+      }
+      return {leftover_action_e::wait, ""};
+    }
+
+  private:
+    uint32_t appid_ = 0;
+    uint32_t action_id_ = 0;
+    int64_t start_ms_ = 0;
+    std::optional<int64_t> last_stop_ms_;
+    std::optional<int64_t> done_seen_ms_;
   };
 
   // ── HOLD（規格第 3 節）────────────────────────────────────────────────────────

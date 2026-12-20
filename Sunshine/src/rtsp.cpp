@@ -34,6 +34,7 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "nvenc/nvenc_rfi_range.h"  // §VR-RFI：vr_num_ref_frames（只依賴標準函式庫，各平台都能含入）
 #include "process.h"  // §M.1.f — proc::proc.clear_owner_uuid() on session count drop to 0
 #include "rtsp.h"
 #include "session_rules.h"
@@ -1653,6 +1654,10 @@ namespace rtsp_stream {
         }
         override_field("slicesPerFrame", config.monitor.slicesPerFrame, 4);
         override_field("videoFormat", config.monitor.videoFormat, neg.video_format());
+        // §VR-RFI：頭盔解碼器未宣告支援參考幀失效時，client 在 SDP 會送 maxNumReferenceFrames=1，
+        // 會把 NVENC 的 DPB 壓成 1 張而讓 RFI 永遠不可行；VR 場次是否用 RFI 由 /launch 協商，交由編碼器決定張數。
+        // 值相同時 override_field 不印也不寫。規則在 nvenc_rfi_range.h（有單元測試）
+        override_field("numRefFrames", config.monitor.numRefFrames, nvenc::vr_num_ref_frames(neg.rfi, config.monitor.numRefFrames));
         // §VR-FOVEA-QP：分塊時上半張＝兩眼的全視野那一塊，量化可以比注視點那塊粗（vr_fovea_periph_qp）
         if (neg.tiles() && config::vr.fovea_periph_qp > 0) {
           config.monitor.vrPeriphQpDelta = config::vr.fovea_periph_qp;

@@ -1087,8 +1087,12 @@ namespace platf::dxgi {
       return base.flat_mv.take(nal);
     }
 
-    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
-      return base.vr_mv.take(compressed, grid_w, grid_h, host_off);
+    std::shared_ptr<::video::vr_game_mv_job_t> vr_mv_begin_job() override {
+      return base.vr_mv.begin_job();
+    }
+
+    void vr_mv_finish_job(const std::shared_ptr<::video::vr_game_mv_job_t> &job) override {
+      base.vr_mv.finish_job(job);
     }
 
     void apply_colorspace() override {
@@ -1248,13 +1252,17 @@ namespace platf::dxgi {
       return base.flat_mv.take(nal);
     }
 
-    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
-      return base.vr_mv.take(compressed, grid_w, grid_h, host_off);
+    std::shared_ptr<::video::vr_game_mv_job_t> vr_mv_begin_job() override {
+      return base.vr_mv.begin_job();
+    }
+
+    void vr_mv_finish_job(const std::shared_ptr<::video::vr_game_mv_job_t> &job) override {
+      base.vr_mv.finish_job(job);
     }
 
     void vr_mv_run_staged() override {
+      // §VR-MV-AFTER-SEND：這裡只把計算推給 GPU 與硬體編碼重疊；收尾等影像送出後在 vr_mv_finish_job() 做
       base.vr_mv.dispatch_staged();
-      base.vr_mv.finish_staged();
     }
 
   private:

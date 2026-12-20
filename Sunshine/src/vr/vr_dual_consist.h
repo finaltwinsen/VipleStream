@@ -31,6 +31,10 @@
  *  - 兩眼低通後標準差都小於 flat_std＝畫面太平，不判結構。
  *  - 新增「一眼停格」（eye_freeze_tracker_t）：一眼連續 3 個樣本完全相同、另一眼兩次都有明顯變化。
  *  判定本身抽成 judge_consist()（只吃量測值），之後可以拿 log 的欄位離線重算。
+ *
+ * 2026-12-20 §DUAL-CONSIST-DRIFT：縮圖改成面積平均（§DUAL-CONSIST-AREA）之後，正常畫面的數值高而且穩，第二張卡的右眼
+ * 少畫三分之一時數值明顯變差卻還在絕對門檻之上（見 consist_drift_t）。另外加一個「跟這一場自己先前的水準比」的偵測：
+ * 明顯掉下來就請驅動層核對一次，不改樣本的 ok／bad。
  */
 #pragma once
 
@@ -50,19 +54,29 @@ namespace vr::compat {
 
   using thumb_t = std::array<uint8_t, kThumbSamples>;
 
-  /// 從「已拷回 CPU 的 rows 列 Y 平面」（每列 width bytes、pitch 可大於 width）取 64×64。
-  /// rows_copied 少於 64 時垂直方向重複使用（省 D2H 的量）。
+  /// §DUAL-CONSIST-AREA：從已拷回 CPU 的 rows_copied 列 Y 平面（每列 width bytes、pitch 可大於 width）做面積平均成 64×64。
+  /// 原本 16 列＋每格 2 點的點取樣對 2160→64 混疊嚴重：2026-12-20 真頭盔 2245 對同步錄影中 grad 最低掉到 0.15（0.58% 誤判 <0.20）；
+  /// 改 128 列＋整格平均後 grad 中位由 0.56 升到 0.84、最低 0.61、0 誤判。rows_copied < 64 時垂直方向仍重複使用列。
   inline bool thumb_from_y_rows(const uint8_t *rows, std::size_t row_pitch, int width, int height, int rows_copied, thumb_t &out) {
-    if (rows == nullptr || width < kThumbEdge || height < kThumbEdge || rows_copied <= 0) {
+    if (rows == nullptr || width < kThumbEdge || height < kThumbEdge || rows_copied <= 0 || row_pitch < static_cast<std::size_t>(width)) {
       return false;
     }
     for (int j = 0; j < kThumbEdge; ++j) {
-      const int src_j = rows_copied >= kThumbEdge ? (2 * j + 1) * rows_copied / (2 * kThumbEdge) : j * rows_copied / kThumbEdge;
-      const uint8_t *row = rows + static_cast<std::size_t>(src_j) * row_pitch;
+      const int y0 = j * rows_copied / kThumbEdge;
+      const int y1 = rows_copied >= kThumbEdge ? (j + 1) * rows_copied / kThumbEdge : y0 + 1;
+      const uint32_t row_count = static_cast<uint32_t>(y1 - y0);
       for (int i = 0; i < kThumbEdge; ++i) {
-        const int x = (2 * i + 1) * width / (2 * kThumbEdge);
-        const int x2 = std::min(x + 1, width - 1);
-        out[static_cast<std::size_t>(j) * kThumbEdge + i] = static_cast<uint8_t>((static_cast<int>(row[x]) + row[x2] + 1) / 2);
+        const int x0 = i * width / kThumbEdge;
+        const int x1 = (i + 1) * width / kThumbEdge;
+        uint32_t sum = 0;
+        for (int y = y0; y < y1; ++y) {
+          const uint8_t *row = rows + static_cast<std::size_t>(y) * row_pitch;
+          for (int x = x0; x < x1; ++x) {
+            sum += row[x];
+          }
+        }
+        const uint32_t count = static_cast<uint32_t>(x1 - x0) * row_count;
+        out[static_cast<std::size_t>(j) * kThumbEdge + i] = static_cast<uint8_t>((sum + count / 2u) / count);
       }
     }
     return true;
@@ -644,6 +658,129 @@ namespace vr::compat {
     return s;
   }
 
+  /// §DUAL-CONSIST-DRIFT（2026-12-20，2.1.73）：跟這一場自己先前的水準比。
+  ///
+  /// 面積平均的縮圖讓正常畫面的相關係數高而且穩（2.1.72 真頭盔、Eleven Table Tennis：corr 0.95～0.97、grad 0.73～0.90）。
+  /// 第二張卡的右眼每 3 筆 draw 少 1 筆（badeye 注入）時 corr 掉到 0.74～0.93、grad 0.37～0.76——明顯變差，卻都還在絕對門檻
+  /// （min_corr 0.50、min_grad_corr 0.20）之上，整場判 ok，server 就不會請驅動層核對（點取樣的舊縮圖每 10 秒有 2～3 個 bad）。
+  /// 絕對門檻不能跟著調高：別的遊戲正常的畫面就比這低。
+  ///
+  /// 做法：可用的樣本（判 ok、不是暗場、不是太平、梯度有效）依序進「最近 kRecent 個」，被擠出來的進「基準」（最多 kBase 個）。
+  /// 最近那幾個的中位數比基準的平均低超過「基準標準差的 kSigma 倍」就回報一次（corr 與 grad 各算各的，任一個成立；標準差
+  /// 有下限，等於 corr 至少掉 0.06、grad 至少掉 0.12）。用中位數是為了不被單一張轉場畫面帶動。回報＝server 請驅動層用
+  /// 第一張卡重畫右眼核對（那才是定案）；這裡不改樣本的 ok／bad，也不進相容結果。
+  ///
+  /// 核對時第一張卡要畫兩眼，弱卡會頓一下，所以不能常做：
+  ///  - 回報之後清掉重收（新的水準變成基準），兩次回報的最小間隔每次加倍（60 秒起、最長 10 分鐘）；
+  ///  - 畫面本來就忽高忽低的遊戲，基準的標準差大，門檻自己放寬；
+  ///  - 間隔還沒到時先記著（基準停止更新、仍然只看最近幾個）：間隔到了還是低才回報，中途回到原來的水準就取消。
+  struct consist_drift_t {
+    static constexpr int kBase = 15;     ///< 基準最多幾個樣本（2 秒一個＝30 秒）
+    static constexpr int kBaseMin = 8;   ///< 基準至少幾個才開始比
+    static constexpr int kRecent = 5;    ///< 最近幾個樣本（10 秒）
+    static constexpr double kSigma = 3.0;
+    static constexpr double kCorrStdFloor = 0.02;  ///< corr 至少掉 0.06 才算
+    static constexpr double kGradStdFloor = 0.04;  ///< grad 至少掉 0.12 才算
+    static constexpr int64_t kGapMs = 60000;       ///< 兩次回報的最小間隔（第一次回報不受限）
+    static constexpr int64_t kGapMaxMs = 600000;
+
+    struct fire_t {
+      bool fired = false;
+      double base_corr = 0.0, now_corr = 0.0, lim_corr = 0.0;  ///< 基準平均、最近的中位數、要掉多少才算
+      double base_grad = 0.0, now_grad = 0.0, lim_grad = 0.0;
+      int base_n = 0;
+    };
+
+    std::array<double, kBase> base_corr {};
+    std::array<double, kBase> base_grad {};
+    int base_n = 0;     ///< 基準已有幾個
+    int base_head = 0;  ///< 基準下一個要寫的位置（滿了之後蓋掉最舊的）
+    std::array<double, kRecent> rec_corr {};
+    std::array<double, kRecent> rec_grad {};
+    int rec_n = 0;
+    int rec_head = 0;
+    bool held = false;          ///< 掉下來了但間隔還沒到：基準停止更新
+    int64_t last_fire_ms = 0;   ///< fires > 0 才有意義
+    int64_t gap_ms = kGapMs;    ///< 下一次回報離上一次至少這麼久
+    uint32_t fires = 0;
+
+    /// 這個樣本的 corr／grad 有沒有意義（判定時真的看過結構）
+    static bool usable(const consist_sample_t &s, const consist_limits_t &lim) {
+      if (!s.ok || s.unsure || !s.grad_valid) {
+        return false;
+      }
+      const bool dark = s.mean_l <= lim.dark_mean && s.mean_r <= lim.dark_mean;  // 含兩眼全黑
+      const bool flat = s.std_l < lim.flat_std && s.std_r < lim.flat_std;        // 含兩眼單色
+      return !dark && !flat;
+    }
+
+    fire_t push(const consist_sample_t &s, const consist_limits_t &lim = {}) {
+      fire_t f;
+      if (!usable(s, lim)) {
+        return f;
+      }
+      // 被擠出最近視窗的樣本進基準；held 時丟掉（基準要留在掉下來之前的水準）
+      if (rec_n == kRecent && !held) {
+        const std::size_t h = static_cast<std::size_t>(base_head);
+        base_corr[h] = rec_corr[static_cast<std::size_t>(rec_head)];
+        base_grad[h] = rec_grad[static_cast<std::size_t>(rec_head)];
+        base_head = (base_head + 1) % kBase;
+        base_n = std::min(base_n + 1, kBase);
+      }
+      rec_corr[static_cast<std::size_t>(rec_head)] = s.corr;
+      rec_grad[static_cast<std::size_t>(rec_head)] = s.grad_corr;
+      rec_head = (rec_head + 1) % kRecent;
+      rec_n = std::min(rec_n + 1, kRecent);
+      if (rec_n < kRecent || base_n < kBaseMin) {
+        return f;
+      }
+      auto mean_std = [this](const std::array<double, kBase> &a, double &mean, double &sd) {
+        double sum = 0.0;
+        for (int i = 0; i < base_n; ++i) {
+          sum += a[static_cast<std::size_t>(i)];
+        }
+        mean = sum / base_n;
+        double var = 0.0;
+        for (int i = 0; i < base_n; ++i) {
+          const double d = a[static_cast<std::size_t>(i)] - mean;
+          var += d * d;
+        }
+        sd = std::sqrt(var / (base_n - 1));
+      };
+      auto median = [](std::array<double, kRecent> a) {
+        std::sort(a.begin(), a.end());
+        return a[kRecent / 2];
+      };
+      double sd_corr = 0.0, sd_grad = 0.0;
+      mean_std(base_corr, f.base_corr, sd_corr);
+      mean_std(base_grad, f.base_grad, sd_grad);
+      f.now_corr = median(rec_corr);
+      f.now_grad = median(rec_grad);
+      f.lim_corr = kSigma * std::max(sd_corr, kCorrStdFloor);
+      f.lim_grad = kSigma * std::max(sd_grad, kGradStdFloor);
+      f.base_n = base_n;
+      const bool dropped = f.base_corr - f.now_corr >= f.lim_corr || f.base_grad - f.now_grad >= f.lim_grad;
+      if (!dropped) {
+        held = false;  // 回到原來的水準（或從來沒掉）
+        return f;
+      }
+      if (fires > 0 && s.now_ms - last_fire_ms < gap_ms) {
+        held = true;
+        return f;
+      }
+      f.fired = true;
+      if (fires > 0) {
+        gap_ms = std::min(gap_ms * 2, kGapMaxMs);
+      }
+      fires++;
+      last_fire_ms = s.now_ms;
+      // 新的水準重新收：核對說相同的話這就是新的正常；說畫錯的話驅動層自己會再核對一輪
+      held = false;
+      base_n = base_head = rec_n = rec_head = 0;
+      return f;
+    }
+  };
+
   struct consist_window_t {
     uint32_t samples = 0;
     uint32_t ok = 0;      ///< 含 unsure
@@ -665,6 +802,8 @@ namespace vr::compat {
     bool log_warning = false;
     bool log_summary = false;
     bool first_bad = false;
+    bool log_drift = false;  ///< §DUAL-CONSIST-DRIFT：這個樣本讓「比先前明顯變差」成立（drift 是當時的數字）
+    consist_drift_t::fire_t drift;
     consist_sample_t sample;
     consist_window_t window;
     uint32_t bad_streak = 0;
@@ -682,6 +821,7 @@ namespace vr::compat {
     uint32_t warnings = 0;
     bool any_warning = false;  ///< 這一場至少一次警告（給相容結果的 consist=bad）
     bool any_bad = false;      ///< 這一場至少一次不一致（consist=warn）
+    consist_drift_t drift;     ///< §DUAL-CONSIST-DRIFT：跟這一場先前的水準比（drift.fires＝回報過幾次）
 
     void reset() {
       *this = consist_tracker_t {};
@@ -761,6 +901,8 @@ namespace vr::compat {
       }
       note_window(s);
       r.bad_streak = bad_streak;
+      r.drift = drift.push(s, lim);
+      r.log_drift = r.drift.fired;
       if (window_start_ms < 0) {
         window_start_ms = s.now_ms;
       }
@@ -794,6 +936,15 @@ namespace vr::compat {
     std::snprintf(buf, sizeof(buf),
       "[VIPLE-DUAL-CONSIST] warning: the eyes disagree for %u samples in a row (reason=%s ratio=%.2f corr=%.2f grad=%.2f blk=%.2f shift=%d mean=%d/%d warnings=%u; recording only, not falling back)",
       streak, consist_status_name(s.status), s.ratio, s.corr, s.grad_corr, s.block_corr, s.shift, s.mean_l, s.mean_r, warnings);
+    return buf;
+  }
+
+  /// §DUAL-CONSIST-DRIFT：比先前明顯變差的那一行。fires＝這一場第幾次，next_gap_ms＝下一次最快多久之後
+  inline std::string format_consist_drift(const consist_drift_t::fire_t &f, uint32_t fires, int64_t next_gap_ms) {
+    char buf[420];
+    std::snprintf(buf, sizeof(buf),
+      "[VIPLE-DUAL-CONSIST] drift: the eyes look less alike than earlier in this session (corr %.2f -> %.2f, needs -%.2f; grad %.2f -> %.2f, needs -%.2f; median of the last %d samples against the %d before) - asking the driver layer to check the second GPU (%u this session, next no sooner than %lld s)",
+      f.base_corr, f.now_corr, f.lim_corr, f.base_grad, f.now_grad, f.lim_grad, consist_drift_t::kRecent, f.base_n, fires, static_cast<long long>(next_gap_ms / 1000));
     return buf;
   }
 

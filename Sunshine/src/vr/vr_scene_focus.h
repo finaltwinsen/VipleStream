@@ -20,5 +20,12 @@
 namespace vr::scene_focus {
   /// 開一條背景執行緒輪詢 scene_pid；回傳的物件解構時停止。不支援的平台回傳 nullptr。
   /// launched_pids：沒有場景程式時要顧的行程（這一場啟動的遊戲；可以是空的函式）。
-  std::shared_ptr<void> start(std::function<uint32_t()> scene_pid, std::function<std::vector<uint32_t>()> launched_pids = {});
+  /// not_in_vr：啟動的遊戲視窗開著卻一直沒進 VR 時呼叫（可以是空的函式；判斷規則見 vr_not_in_vr.h）。
+  /// game_closing：同一款遊戲的上一次執行還在關（可以是空的函式）。這段時間場景程式即使在 launched_pids 裡也是舊的那一個，
+  /// 不可以當成「這一場的遊戲進了 VR」。
+  std::shared_ptr<void> start(
+    std::function<uint32_t()> scene_pid,
+    std::function<std::vector<uint32_t>()> launched_pids = {},
+    std::function<void()> not_in_vr = {},
+    std::function<bool()> game_closing = {});
 }  // namespace vr::scene_focus

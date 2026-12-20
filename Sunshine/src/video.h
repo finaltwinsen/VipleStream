@@ -286,8 +286,12 @@ namespace video {
     virtual void set_flat_mv_fps(int /*fps*/) {
     }
 
-    virtual bool vr_mv_take(std::vector<uint8_t> & /*compressed*/, uint16_t & /*grid_w*/, uint16_t & /*grid_h*/, bool & /*host_off*/) {
-      return false;
+    /// §VR-MV-AFTER-SEND：影像封包送出前建立待收尾工作、送出後呼叫 vr_mv_finish_job 收尾
+    virtual std::shared_ptr<vr_game_mv_job_t> vr_mv_begin_job() {
+      return nullptr;
+    }
+
+    virtual void vr_mv_finish_job(const std::shared_ptr<vr_game_mv_job_t> & /*job*/) {
     }
 
     virtual void request_idr_frame() = 0;
@@ -452,8 +456,10 @@ namespace video {
   /// §VR-10BIT：目前選用的編碼器在最近一次探測裡通過了 HEVC 10-bit（VR 探測測的是 display_vr 來源的 10-bit SDR）
   bool hevc_10bit_supported();
 
-  /// §RELAY-WS-RATE：目前的編碼器改碼率要整個重建（QuickSync，見 qsv_rebuild_policy.h）
-  bool bitrate_change_rebuilds_encoder();
+  /// §RELAY-WS-RATE／§ABR-REBUILD：目前的編碼器改碼率要整個重建（QuickSync、AMF、MediaFoundation、VAAPI、Vulkan、VideoToolbox，
+  /// 以及軟體編碼的 HEVC／AV1；見 qsv_rebuild_policy.h 的 encoder_rebuilds_for_bitrate）
+  /// @param video_format 這一場的影像格式（0＝H.264、1＝HEVC、2＝AV1）
+  bool bitrate_change_rebuilds_encoder(int video_format);
   /// §VR-AV1-DEFAULT：目前選用的編碼器是 NVENC。跟 last_encoder_probe_supported_vr_intra_refresh 不同：那個旗標在 VR 探測後
   /// 還要 VR 形狀驗過才是 true，這裡只問「是哪一種編碼器」，/serverinfo 與協商問到的意思一樣
   bool active_encoder_is_nvenc();

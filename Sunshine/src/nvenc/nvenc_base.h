@@ -305,6 +305,7 @@ namespace nvenc {
       bool has_last_rfi_range = false;  // §REVIEW-1215 R004：區分「尚未執行」與預設值 {0, 0}
       std::pair<uint64_t, uint64_t> last_rfi_range;
       rfi_range_t vr_rfi_range;  // §VR-RFI：獨立於 2D RFI，避免互相干擾確認旗標與範圍
+      std::chrono::steady_clock::time_point vr_rfi_cannot_log_last {};  // §VR-RFI：每個編碼器最多每 10 秒一行
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
       // [VIPLE-NVENC-PROF] HEVC 1440p 60fps cap diagnosis: log encode_frame
       // sub-step timings periodically.  §LOGDROP-1127：原本是 4 行／5 秒（NVENC server 全部一起占

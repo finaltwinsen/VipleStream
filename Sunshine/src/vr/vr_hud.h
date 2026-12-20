@@ -223,16 +223,28 @@ namespace vr::hud {
     static constexpr double kMinGapSec = 60.0;
     uint32_t win_samples0 = 0;
     uint32_t win_bad0 = 0;
+    // §DUAL-CONSIST-DRIFT（2026-12-20）：樣本都還判 ok、但兩眼比這一場先前明顯不像（consist_drift_t，自己有 60 秒起跳、
+    // 每次加倍的間隔）。次數增加就請 layer 核對；離上一次請求不到 60 秒就略過這一次（layer 剛核對過）。
+    uint32_t drift_seen = 0;
     double last_sent_sec = -1e9;
     const char *why = "";  ///< 最近一次回 true 的原因（給 log）
 
-    /// samples／bad_samples＝這一場累計的樣本數與 bad 數；now_sec＝單調時間（秒）
-    bool want_verify(uint32_t warnings, uint32_t samples = 0, uint32_t bad_samples = 0, double now_sec = 0.0) {
-      if (warnings < seen || samples < win_samples0 || bad_samples < win_bad0) {
+    /// samples／bad_samples＝這一場累計的樣本數與 bad 數；now_sec＝單調時間（秒）；drifts＝consist_state_t::drifts
+    bool want_verify(uint32_t warnings, uint32_t samples = 0, uint32_t bad_samples = 0, double now_sec = 0.0, uint32_t drifts = 0) {
+      if (warnings < seen || samples < win_samples0 || bad_samples < win_bad0 || drifts < drift_seen) {
         seen = warnings;  // 換了一場（重新計數）
         win_samples0 = samples;
         win_bad0 = bad_samples;
+        drift_seen = drifts;
         last_sent_sec = -1e9;
+      }
+      if (drifts > drift_seen) {
+        drift_seen = drifts;
+        if (warnings == seen && now_sec - last_sent_sec >= kMinGapSec) {
+          last_sent_sec = now_sec;
+          why = "the eyes look less alike than earlier in this session";
+          return true;
+        }
       }
       if (warnings > seen) {
         seen = warnings;

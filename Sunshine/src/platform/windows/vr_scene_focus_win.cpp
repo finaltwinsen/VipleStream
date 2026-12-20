@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "src/logging.h"
+#include "src/vr/vr_not_in_vr.h"
 #include "src/vr/vr_scene_focus.h"
 
 namespace vr::scene_focus {
@@ -109,11 +110,37 @@ namespace vr::scene_focus {
       return GetForegroundWindow() == h;
     }
 
+    /// §VR-GAME-NOT-IN-VR：這個行程是不是 SteamVR 自己的程式（SteamVR Home＝steamtours.exe、房間設定、教學都裝在 SteamVR 底下）。
+    /// 讀不到路徑就當成不是
+    bool is_steamvr_own_process(DWORD pid) {
+      const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!h) {
+        return false;
+      }
+      wchar_t path[1024];
+      DWORD len = static_cast<DWORD>(std::size(path));
+      const BOOL ok = QueryFullProcessImageNameW(h, 0, path, &len);
+      CloseHandle(h);
+      if (!ok) {
+        return false;
+      }
+      std::wstring p(path, len);
+      for (auto &c : p) {
+        c = c < 128 ? static_cast<wchar_t>(std::tolower(static_cast<int>(c))) : c;
+      }
+      return p.find(L"\\steamapps\\common\\steamvr\\") != std::wstring::npos;
+    }
+
     class focus_t {
     public:
-      focus_t(std::function<uint32_t()> scene_pid, std::function<std::vector<uint32_t>()> launched_pids):
+      focus_t(std::function<uint32_t()> scene_pid,
+              std::function<std::vector<uint32_t>()> launched_pids,
+              std::function<void()> not_in_vr,
+              std::function<bool()> game_closing):
           scene_pid_ {std::move(scene_pid)},
           launched_pids_ {std::move(launched_pids)},
+          not_in_vr_ {std::move(not_in_vr)},
+          game_closing_ {std::move(game_closing)},
           th_ {[this]() {
             run();
           }} {
@@ -136,6 +163,12 @@ namespace vr::scene_focus {
         int fixes = 0;  // 同一個場景程式被搶回前景的次數（避免和別的程式無限拉鋸）
         uint32_t idle_ticks = 0;  // 沒有場景程式的拍數
         uint32_t ticks = 0;
+        not_in_vr::tracker_t not_in_vr_tracker;
+        // §VR-GAME-NOT-IN-VR：場景程式是誰（這一場的遊戲／SteamVR 自己的／認不出來），以及要計時的那個遊戲視窗
+        not_in_vr::scene_gate_t scene_gate;
+        DWORD notice_pid = 0;
+        HWND notice_hwnd = nullptr;
+        uint32_t home_ticks = 0;  // 場景程式是 SteamVR 自己的時候，隔幾拍掃一次遊戲視窗
         // §REVIEW-1127 vr #5：launched_pids_() 每次對系統上每個行程做 OpenProcess＋QueryFullProcessImageNameW，
         // §VR-PADMODE 的非 VR 遊戲整場都沒有場景 pid，原本整場每 2 秒掃一次。改成：找到遊戲視窗後快取 pid／視窗，
         // 行程還活著、視窗還在就直接用，只每 10 秒重掃一次（啟動器先開、遊戲本體後開時仍能換到較大的視窗）；
@@ -169,7 +202,8 @@ namespace vr::scene_focus {
               return;
             }
           }
-          DWORD pid = scene_pid_ ? scene_pid_() : 0;
+          const DWORD spid = scene_pid_ ? scene_pid_() : 0;
+          DWORD pid = spid;
           // 還沒有場景程式：看這一場啟動的遊戲有沒有開出視窗。有多個行程時挑視窗最大的那個
           bool launched = false;
           if (pid == 0 && launched_pids_) {
@@ -219,6 +253,75 @@ namespace vr::scene_focus {
               launched = true;
             }
           }
+          if (not_in_vr_) {
+            const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()).count();
+            // 有場景程式不等於「這款遊戲進了 VR」：
+            //   - SteamVR Home（預設是開的）在遊戲進 VR 之前一直是場景程式：跟沒有場景程式一樣，遊戲視窗開著就要計時。
+            //     不這樣做的話，開著 Home 的主機（大多數人）永遠不會提示。
+            //   - 同一款的上一次執行還在關（最久十幾秒，路徑也在同一個安裝資料夾）、SteamVR 重啟後 bridge 留著的舊 pid、
+            //     讀不到路徑的行程：認不出來，不計時也不停用——當成進過 VR 的話，這一場的遊戲之後停在桌面就整場不提示。
+            // 只有場景程式確實是這一場啟動的行程才算進了 VR（之後整場不再提示）。
+            const auto kind = scene_gate.update(static_cast<uint32_t>(spid), [&](uint32_t p) {
+              if (is_steamvr_own_process(p)) {
+                return not_in_vr::scene_e::steamvr;
+              }
+              if (launched_pids_ && !(game_closing_ && game_closing_())) {
+                const auto ps = launched_pids_();
+                if (std::find(ps.begin(), ps.end(), p) != ps.end()) {
+                  return not_in_vr::scene_e::ours;
+                }
+              }
+              return not_in_vr::scene_e::other;
+            });
+            // 要計時的遊戲視窗。沒有場景程式時用上面拉前景那段找到的（cached_*）；場景程式是 SteamVR 自己的時候那段不會跑，
+            // 這裡自己每 10 拍掃一次。兩種狀態來回切換（Home 開開關關）時沿用同一個視窗，不讓計時歸零
+            if (notice_pid != 0 && (!IsWindow(notice_hwnd) || !IsWindowVisible(notice_hwnd))) {
+              notice_pid = 0;
+              notice_hwnd = nullptr;
+              home_ticks = 0;  // 下一拍立刻重掃
+            }
+            if (kind == not_in_vr::scene_e::none) {
+              home_ticks = 0;
+              if (cached_pid != 0) {
+                notice_pid = cached_pid;
+                notice_hwnd = cached_hwnd;
+              }
+            } else if (kind == not_in_vr::scene_e::steamvr && launched_pids_) {
+              if ((home_ticks++ % 10) == 0) {
+                LONG best_area = -1;
+                DWORD best_pid = 0;
+                HWND best_hwnd = nullptr;
+                for (const auto p : launched_pids_()) {
+                  const HWND h = main_window(p);
+                  if (!h) {
+                    continue;
+                  }
+                  RECT rc {};
+                  GetWindowRect(h, &rc);
+                  const LONG area = std::max<LONG>(0, rc.right - rc.left) * std::max<LONG>(0, rc.bottom - rc.top);
+                  if (area > best_area) {
+                    best_area = area;
+                    best_pid = p;
+                    best_hwnd = h;
+                  }
+                }
+                notice_pid = best_pid;
+                notice_hwnd = best_hwnd;
+              }
+            } else {
+              notice_pid = 0;
+              notice_hwnd = nullptr;
+              home_ticks = 0;
+            }
+            const auto r = not_in_vr_tracker.tick(now_ms, kind != not_in_vr::scene_e::ours, static_cast<uint32_t>(notice_pid));
+            if (r.notify) {
+              BOOST_LOG(info) << "[VIPLE-VR-FOCUS] launched game pid=" << notice_pid
+                              << " has been open for " << r.open_s
+                              << " s without entering VR - telling the headset (" << r.count << '/' << not_in_vr::k_max_notices << ')';
+              not_in_vr_();
+            }
+          }
           if (pid == 0 && last_pid != 0 && launched_pids_) {
             continue;  // 隔一拍才列一次行程：沒列的那一拍不要把 last_pid 與次數清掉
           }
@@ -262,6 +365,8 @@ namespace vr::scene_focus {
 
       std::function<uint32_t()> scene_pid_;
       std::function<std::vector<uint32_t>()> launched_pids_;
+      std::function<void()> not_in_vr_;
+      std::function<bool()> game_closing_;
       std::mutex mtx_;
       std::condition_variable cv_;
       bool stop_ = false;
@@ -269,7 +374,10 @@ namespace vr::scene_focus {
     };
   }  // namespace
 
-  std::shared_ptr<void> start(std::function<uint32_t()> scene_pid, std::function<std::vector<uint32_t>()> launched_pids) {
-    return std::make_shared<focus_t>(std::move(scene_pid), std::move(launched_pids));
+  std::shared_ptr<void> start(std::function<uint32_t()> scene_pid,
+                              std::function<std::vector<uint32_t>()> launched_pids,
+                              std::function<void()> not_in_vr,
+                              std::function<bool()> game_closing) {
+    return std::make_shared<focus_t>(std::move(scene_pid), std::move(launched_pids), std::move(not_in_vr), std::move(game_closing));
   }
 }  // namespace vr::scene_focus

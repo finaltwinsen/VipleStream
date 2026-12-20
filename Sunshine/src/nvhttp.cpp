@@ -3652,6 +3652,11 @@ namespace nvhttp {
       return;
     }
 
+    // §VR-LAUNCH-LEFTOVER：同一款遊戲有新的 /resume（VR 或平面），取消殘留啟動監看
+    if (const auto a = find_app(current_appid); a && !a->steam_app_id.empty()) {
+      ::vr::orchestrator::cancel_leftover_launch(a->steam_app_id, false);  // 接回執行中的那一份，不是新的啟動
+    }
+
 #if defined(__linux__)
     // §HOTSPOT-BORROW（2026-12-13）：記下這一場 client 連進來的本機位址與 client 位址。借用已連線的無線網卡加入頭盔熱點之前，
     // 用它們判斷 client 的路徑在哪張卡上（那張絕對不借）

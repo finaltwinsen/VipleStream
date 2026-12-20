@@ -478,6 +478,82 @@ TEST(VrMvDual, BudgetLateVectorsStop) {
   }
 }
 
+TEST(VrMvSingle, LateWindow) {
+  // §VR-MV-AFTER-SEND：單顯卡路徑的向量在影像送出之後才好，送出端只等 2 ms。72 fps 的舊門檻是 5.56 ms，
+  // 落在 3～5.56 ms 的向量每張都算完卻沒人送：要算成超標
+  const auto run = [](auto lag_of, int seconds) {
+    late_window_t w;
+    int slow_pictures = 0;
+    for (int i = 0; i < 72 * seconds; ++i) {
+      slow_pictures += w.on_picture(100.0 + i / 72.0, lag_of(i)) ? 1 : 0;
+    }
+    return slow_pictures;
+  };
+  // 每張 4.5 ms：第一秒還沒有結論，之後每一張都算來不及
+  EXPECT_GE(run([](int) { return 4.5; }, 20), 72 * 18);
+  // 每張 2.0 ms：趕得上，一張都不算
+  EXPECT_EQ(run([](int) { return 2.0; }, 20), 0);
+  // 剛好等於門檻不算晚
+  EXPECT_EQ(run([](int) { return k_late_ms; }, 20), 0);
+  // 三成晚到算超標，兩成不算（比例跟雙顯卡的 budget_monitor_t 一樣是四分之一）
+  EXPECT_GE(run([](int i) { return i % 10 < 3 ? 4.5 : 1.0; }, 20), 72 * 18);
+  EXPECT_EQ(run([](int i) { return i % 10 < 2 ? 4.5 : 1.0; }, 20), 0);
+  // 壞了幾秒又好了：結論跟著窗口走，不會卡在「來不及」
+  {
+    late_window_t w;
+    bool slow = false;
+    for (int i = 0; i < 72 * 5; ++i) {
+      slow = w.on_picture(i / 72.0, 4.5);
+    }
+    EXPECT_TRUE(slow);
+    for (int i = 72 * 5; i < 72 * 8; ++i) {
+      slow = w.on_picture(i / 72.0, 1.0);
+    }
+    EXPECT_FALSE(slow);
+    // reset 之後第一個窗口滿之前不算來不及
+    w.reset();
+    EXPECT_FALSE(w.on_picture(1000.0, 9.0));
+  }
+  // 中斷過（遊戲自己的向量接手、換擷取環：那幾秒沒有張數進來）：舊窗口的殘段與結論都不算，恢復後從頭量
+  {
+    late_window_t w;
+    bool slow = false;
+    for (int i = 0; i < 72 * 10; ++i) {
+      slow = w.on_picture(i / 72.0, 4.5);
+    }
+    EXPECT_TRUE(slow);
+    EXPECT_FALSE(w.restarted);
+    // 隔 8 秒後每張都準時：第一張起就不算來不及；那一張要讓呼叫端知道中斷過（把累積的秒數歸零），之後的不用
+    int slow_after = 0;
+    for (int i = 0; i < 72 * 3; ++i) {
+      slow_after += w.on_picture(18.0 + i / 72.0, 0.5) ? 1 : 0;
+      EXPECT_EQ(w.restarted, i == 0);
+    }
+    EXPECT_EQ(slow_after, 0);
+    // 遊戲自己的向量逐張交錯出現（每隔一張略過，間隔 1/36 秒）不算中斷：呼叫端累積的秒數不可以被一直歸零
+    late_window_t alt;
+    int restarts = 0;
+    for (int i = 0; i < 36 * 20; ++i) {
+      alt.on_picture(500.0 + i / 36.0, 4.5);
+      restarts += alt.restarted ? 1 : 0;
+    }
+    EXPECT_EQ(restarts, 1);  // 只有第一張
+    // 中斷前只有半秒的殘段（還沒有結論、但晚到的比例很高）：恢復後一張準時的不可以被那半秒結算成來不及
+    late_window_t h;
+    for (int i = 0; i < 36; ++i) {
+      EXPECT_FALSE(h.on_picture(i / 72.0, 9.0));
+    }
+    EXPECT_FALSE(h.on_picture(30.0, 0.5));
+    // 沒有中斷（張與張之間不到半秒）時照舊：半速 36 fps 也一樣算得出結論
+    late_window_t s;
+    bool half_slow = false;
+    for (int i = 0; i < 36 * 5; ++i) {
+      half_slow = s.on_picture(i / 36.0, 4.5);
+    }
+    EXPECT_TRUE(half_slow);
+  }
+}
+
 TEST(VrMvDual, LumaRange) {
   // limited（16..235）與 full（0..255）換成同一個 0..1，信心門檻才是同一把尺；padding 不可以讀進來
   for (const bool full : {true, false}) {

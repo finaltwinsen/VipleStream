@@ -67,6 +67,9 @@ typedef CUresult CUDAAPI viple_tcuEventRecord(CUevent hEvent, CUstream hStream);
 typedef CUresult CUDAAPI viple_tcuEventElapsedTime(float *pMilliseconds, CUevent hStart, CUevent hEnd);
 typedef CUresult CUDAAPI viple_tcuEventDestroy(CUevent hEvent);
 
+// ffnvcodec 的 CUdevice_attribute 子集未列出 CU_DEVICE_ATTRIBUTE_MAX_PITCH（CUDA Driver API 值固定為 11）。
+constexpr CUdevice_attribute kCuDeviceAttributeMaxPitch = static_cast<CUdevice_attribute>(11);
+
 namespace platf::linux_vr {
   namespace {
 
@@ -110,6 +113,8 @@ namespace platf::linux_vr {
       viple_tcuEventRecord *cuEventRecord = nullptr;
       viple_tcuEventElapsedTime *cuEventElapsedTime = nullptr;
       viple_tcuEventDestroy *cuEventDestroy = nullptr;
+      tcuMemcpy2DAsync_v2 *cuMemcpy2DAsync = nullptr;         // §DUAL-CONSIST-AREA：找不到就退回逐列 cuMemcpyDtoHAsync
+      tcuDeviceGetAttribute *cuDeviceGetAttribute = nullptr;  // §DUAL-CONSIST-AREA：查 CU_DEVICE_ATTRIBUTE_MAX_PITCH
       tcuDeviceGetPCIBusId *cuDeviceGetPCIBusId = nullptr;    // §XID-ATTRIB：找不到只是判斷不了 Xid 是哪張卡
 #if defined(_WIN32)
       tcuDeviceGetLuid *cuDeviceGetLuid = nullptr;
@@ -194,6 +199,8 @@ namespace platf::linux_vr {
           bind_optional(cuEventRecord, "cuEventRecord");
           bind_optional(cuEventElapsedTime, "cuEventElapsedTime");
           bind_optional(cuEventDestroy, "cuEventDestroy_v2");
+          bind_optional(cuMemcpy2DAsync, "cuMemcpy2DAsync_v2");
+          bind_optional(cuDeviceGetAttribute, "cuDeviceGetAttribute");
         }
         ready = ok;
         return ok;
@@ -732,9 +739,11 @@ namespace platf::linux_vr {
     std::vector<uint8_t> luma_row;
 
     // §VR-DUAL-CONSIST：兩眼一致性縮圖。只在呼叫端帶 consist_seq（同一幀兩眼共用）時取，不再各自計時。
+    static constexpr int kThumbRows = 128;  ///< §DUAL-CONSIST-AREA：縮圖讀回的 Y 列數（open 的釘住緩衝與 sample_thumb 共用）
     uint64_t last_thumb_seq = 0;
-    std::vector<uint8_t> thumb_rows;   ///< pageable 退路（cuMemHostAlloc 不可用時）
-    void *thumb_pinned = nullptr;      ///< 釘住的 host 緩衝：D2H 才是真正的非同步
+    size_t max_pitch = 0;                   ///< 裝置的 CU_DEVICE_ATTRIBUTE_MAX_PITCH（0＝查不到，2D 複製退回逐列）
+    std::vector<uint8_t> thumb_rows;        ///< pageable 退路（cuMemHostAlloc 不可用時）
+    void *thumb_pinned = nullptr;           ///< 釘住的 host 緩衝：D2H 才是真正的非同步
     size_t thumb_pinned_bytes = 0;
 
     // §VR-DUAL-MV：這一隻眼的位移估計。launch／finish 在編碼執行緒，跟 convert 那條執行緒只共用 context（各自 push／pop）
@@ -961,11 +970,12 @@ namespace platf::linux_vr {
       return true;
     }
 
-    // §VR-DUAL-CONSIST：抓 16 條等距的 Y 列（各 params.width bytes，2160 時約 35 KB）回 CPU，組成 64×64 縮圖。
-    // 跟亮度取樣同一個時機（convert 剛同步完、context 還 push 著），24 次非同步複製後只同步一次。
-    // 緩衝用 cuMemHostAlloc 釘住：pageable 的 D2H 由驅動暫存，32 次小拷貝實測平均 0.55 ms、最大 1.50 ms；
-    // 釘住後才是真正的 DMA（16 列），成本降到約 0.05–0.1 ms。符號找不到時退回 pageable vector。
-    // 只有呼叫端帶 consist_seq（兩眼同一個序號）時才取；同一個序號在這隻眼只取一次。任何失敗回 ok=false（不影響轉換結果）。
+    // §DUAL-CONSIST-AREA：抓 kThumbRows（128）條等距 Y 列（2160 時約 270 KB）回 CPU，交給 thumb_from_y_rows() 做面積平均成 64×64。
+    // 原本 16 列＋每格 2 點的點取樣混疊嚴重，2026-12-20 錄影重算 128 列整格平均後 grad 最低從 0.15 升到 0.61。
+    // 等距列以單次 cuMemcpy2DAsync（來源 pitch＝pitch * step、起點加進 srcDevice、srcY 留 0）搬進釘住緩衝後同步一次；
+    // 沒有 cuMemcpy2DAsync、查不到上限或 pitch * step 超過 CU_DEVICE_ATTRIBUTE_MAX_PITCH 時退回逐列 cuMemcpyDtoHAsync。
+    // 跟亮度取樣同一個時機（convert 剛同步完、context 還 push 著）；只有呼叫端帶 consist_seq（兩眼同一個序號）時才取，
+    // 同一個序號在這隻眼只取一次。任何失敗回 ok=false（不影響轉換結果）。
     struct ThumbSample {
       bool ok = false;
       uint64_t seq = 0;
@@ -981,11 +991,15 @@ namespace platf::linux_vr {
       last_thumb_seq = consist_seq;
       const auto t0 = std::chrono::steady_clock::now();
       CudaApi &cu = cuda_api();
-      if (cu.cuMemcpyDtoHAsync == nullptr || y_plane == 0 || stream == nullptr || params.width < 128 || params.height < 128) {
+      if ((cu.cuMemcpy2DAsync == nullptr && cu.cuMemcpyDtoHAsync == nullptr) || y_plane == 0 || stream == nullptr || params.width < 128 || params.height < static_cast<uint32_t>(kThumbRows) || pitch < params.width) {
         return r;
       }
-      constexpr int kRows = 16;
-      const size_t bytes = static_cast<size_t>(kRows) * params.width;
+      const size_t step = static_cast<size_t>(params.height) / static_cast<size_t>(kThumbRows);
+      if (step == 0) {
+        return r;
+      }
+      const size_t first_row = (static_cast<size_t>(params.height) - step * static_cast<size_t>(kThumbRows - 1)) / 2u;
+      const size_t bytes = static_cast<size_t>(kThumbRows) * params.width;
       uint8_t *dst = nullptr;
       if (thumb_pinned != nullptr && thumb_pinned_bytes >= bytes) {
         dst = static_cast<uint8_t *>(thumb_pinned);
@@ -993,17 +1007,38 @@ namespace platf::linux_vr {
         thumb_rows.resize(bytes);
         dst = thumb_rows.data();
       }
-      for (int i = 0; i < kRows; ++i) {
-        const size_t row = (static_cast<size_t>(2 * i + 1) * params.height) / (2 * kRows);
-        if (cu.cuMemcpyDtoHAsync(dst + static_cast<std::size_t>(i) * params.width, y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS) {
+      const size_t src_pitch = pitch * step;
+      const bool use_2d = cu.cuMemcpy2DAsync != nullptr && max_pitch > 0 && src_pitch <= max_pitch;
+      if (use_2d) {
+        CUDA_MEMCPY2D copy {};
+        copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy.srcDevice = y_plane + pitch * first_row;
+        copy.srcPitch = src_pitch;
+        copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+        copy.dstHost = dst;
+        copy.dstPitch = params.width;
+        copy.WidthInBytes = params.width;
+        copy.Height = static_cast<size_t>(kThumbRows);
+        if (cu.cuMemcpy2DAsync(&copy, stream) != CUDA_SUCCESS) {
           cu.cuStreamSynchronize(stream);  // 不要讓後續的緩衝重用／釋放碰到還在跑的複製
           return r;
+        }
+      } else {
+        if (cu.cuMemcpyDtoHAsync == nullptr) {
+          return r;
+        }
+        for (int i = 0; i < kThumbRows; ++i) {
+          const size_t row = first_row + static_cast<size_t>(i) * step;
+          if (cu.cuMemcpyDtoHAsync(dst + static_cast<size_t>(i) * params.width, y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS) {
+            cu.cuStreamSynchronize(stream);  // 不要讓後續的緩衝重用／釋放碰到還在跑的複製
+            return r;
+          }
         }
       }
       if (cu.cuStreamSynchronize(stream) != CUDA_SUCCESS) {
         return r;
       }
-      if (!vr::compat::thumb_from_y_rows(dst, params.width, static_cast<int>(params.width), static_cast<int>(params.height), kRows, r.thumb)) {
+      if (!vr::compat::thumb_from_y_rows(dst, params.width, static_cast<int>(params.width), static_cast<int>(params.height), kThumbRows, r.thumb)) {
         return r;
       }
       const auto t1 = std::chrono::steady_clock::now();
@@ -1357,6 +1392,13 @@ namespace platf::linux_vr {
     }
     char device_name[128] = {};
     cu.cuDeviceGetName(device_name, sizeof(device_name), device);
+    impl_->max_pitch = 0;
+    if (cu.cuDeviceGetAttribute != nullptr) {
+      int max_pitch_val = 0;
+      if (cu.cuDeviceGetAttribute(&max_pitch_val, kCuDeviceAttributeMaxPitch, device) == CUDA_SUCCESS && max_pitch_val > 0) {
+        impl_->max_pitch = static_cast<size_t>(max_pitch_val);
+      }
+    }
 
     std::ifstream ptx_in(ptx_path, std::ios::binary);
     if (!ptx_in) {
@@ -1418,11 +1460,11 @@ namespace platf::linux_vr {
       impl_->nv12 = 0;
       return fail("cuMemAllocPitch failed");
     }
-    // §VR-DUAL-CONSIST：先在 open() 配好釘住的縮圖緩衝（16 列），不要等到第一次取樣才配
+    // §DUAL-CONSIST-AREA：先在 open() 配好釘住的縮圖緩衝（kThumbRows 列），不要等到第一次取樣才配
     // （cuMemHostAlloc 第一次要幾毫秒，會讓第一個 thumb= 爆到 4 ms）。
     if (cu.cuMemHostAlloc != nullptr && cu.cuMemFreeHost != nullptr) {
       void *pinned = nullptr;
-      const size_t bytes = static_cast<size_t>(16) * request.width;
+      const size_t bytes = static_cast<size_t>(Impl::kThumbRows) * request.width;
       if (cu.cuMemHostAlloc(&pinned, bytes, 0) == CUDA_SUCCESS) {
         impl_->thumb_pinned = pinned;
         impl_->thumb_pinned_bytes = bytes;
@@ -2857,6 +2899,7 @@ namespace platf::linux_vr {
     }
     impl_->thumb_pinned = nullptr;
     impl_->thumb_pinned_bytes = 0;
+    impl_->max_pitch = 0;
     impl_->thumb_rows.clear();
     impl_->thumb_rows.shrink_to_fit();
     if (pushed) {

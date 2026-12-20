@@ -17,6 +17,7 @@
 
 #include "src/video.h"
 #include "src/vr/vr_mv_budget.h"
+#include "src/vr/vr_mv_dual.h"
 
 namespace platf::dxgi {
 
@@ -112,9 +113,16 @@ namespace platf::dxgi {
     );
 
     /**
-     * @brief 取出最新計算完成之 vr::mv_codec 壓縮封包（若尚有已暫存或已派發之工作會先收尾）。
+     * @brief §VR-MV-AFTER-SEND：影像封包送出前檢查這一張是否有工作要收尾（已 stage／dispatch、停用通知、或殘留結果）。
+     *        有就回傳 pending 工作（停用通知直接標 ready），沒有回 nullptr。
      */
-    bool take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off);
+    std::shared_ptr<::video::vr_game_mv_job_t> begin_job();
+
+    /**
+     * @brief §VR-MV-AFTER-SEND：影像封包送出後收尾（必要時補 dispatch／finish_staged）並把結果寫入 job（標 ready 或 failed）。
+     *        任何路徑都一定會把 pending 工作標成 ready 或 failed；job 為 nullptr 也會收掉已 dispatch 的工作。
+     */
+    void finish_job(const std::shared_ptr<::video::vr_game_mv_job_t> &job);
 
     /// 供單元測試檢查的單幀信心與 15s 自動停用判定純函式
     static bool is_low_confidence_frame(uint32_t total_cells, uint32_t active_cells, uint32_t low_conf_cells, uint32_t sum_resid_q8, uint32_t sum_speed_q8) noexcept;
@@ -145,6 +153,7 @@ namespace platf::dxgi {
     int fail_streak_ = 0;
     std::chrono::steady_clock::time_point auto_off_until_ {};
     std::chrono::steady_clock::time_point slow_since_ {};
+    ::vr::mv_dual::late_window_t late_win_;  ///< §VR-MV-AFTER-SEND：向量趕不上影像送出的比例
     std::chrono::steady_clock::time_point first_run_tp_ {};
     std::chrono::steady_clock::time_point retry_tp_ {};  ///< §REVIEW-1203 #44：最近一次冷卻後重試的時間
     std::chrono::steady_clock::time_point last_slow_tp_ {};  ///< §REVIEW-1203 #44：最近一張超出預算的時間
@@ -237,6 +246,8 @@ namespace platf::dxgi {
     uint64_t stat_rot_skip_ = 0;
     uint64_t stat_gamemv_skip_ = 0;
     uint64_t stat_half_idle_ = 0;  ///< §VR-MV-HALF：這 10 秒內 idle() 的張數
+    double stat_wait_ms_sum_ = 0.0;
+    double stat_pack_ms_sum_ = 0.0;
     double stat_cpu_ms_sum_ = 0.0;
     double stat_cpu_ms_max_ = 0.0;
     double stat_gpu_q_ms_sum_ = 0.0;

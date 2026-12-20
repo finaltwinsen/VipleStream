@@ -181,6 +181,29 @@ TEST(VrHud, ConsistVerifyMixedBadSamples) {
   EXPECT_FALSE(d.want_verify(0, 20, 4, 200.0));
 }
 
+TEST(VrHud, ConsistVerifyOnDrift) {
+  // §DUAL-CONSIST-DRIFT：樣本都判 ok，但兩眼比這一場先前明顯不像（drifts 增加）也要核對
+  hud::consist_verify_t c;
+  EXPECT_FALSE(c.want_verify(0, 20, 0, 40.0, 0));
+  EXPECT_TRUE(c.want_verify(0, 23, 0, 46.0, 1));
+  EXPECT_STREQ(c.why, "the eyes look less alike than earlier in this session");
+  EXPECT_FALSE(c.want_verify(0, 24, 0, 48.0, 1));  // 同一次只送一次
+  EXPECT_TRUE(c.want_verify(0, 60, 0, 120.0, 2));
+  // 剛因為別的原因請 layer 核對過（不到 60 秒）：這一次略過，也不會留到之後補送
+  hud::consist_verify_t d;
+  EXPECT_TRUE(d.want_verify(1, 10, 5, 20.0, 0));
+  EXPECT_FALSE(d.want_verify(1, 15, 5, 30.0, 1));
+  EXPECT_FALSE(d.want_verify(1, 60, 5, 120.0, 1));
+  // 警告與變差同時出現：只送一次（原因是警告）
+  hud::consist_verify_t e;
+  EXPECT_TRUE(e.want_verify(1, 10, 5, 20.0, 1));
+  EXPECT_STREQ(e.why, "several bad samples in a row");
+  EXPECT_FALSE(e.want_verify(1, 11, 5, 22.0, 1));
+  // 新的一場（計數歸零）重新開始
+  EXPECT_FALSE(e.want_verify(0, 2, 0, 500.0, 0));
+  EXPECT_TRUE(e.want_verify(0, 23, 0, 546.0, 1));
+}
+
 TEST(VrHud, Compose) {
   hud::stats_in_t in;
   in.gpu.pcvr = true;

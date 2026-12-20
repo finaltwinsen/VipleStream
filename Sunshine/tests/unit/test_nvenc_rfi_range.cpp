@@ -43,6 +43,36 @@ TEST(NvencRfiRange, SingleLossRespectsBufferLimit) {
   EXPECT_FALSE(r.can_cover(4, 7));
 }
 
+TEST(NvencRfiRange, SingleRefFrameCannotCoverAnyRange) {
+  nvenc::rfi_range_t r;
+  r.note_encoded(0, true);
+  for (uint64_t f = 1; f <= 5; ++f) {
+    r.note_encoded(f, false);
+  }
+  // max_ref_frames=1 時沒有多餘參考幀可用，任何範圍都不能作廢
+  for (uint64_t f = 0; f <= 5; ++f) {
+    EXPECT_FALSE(r.can_cover(f, 1));
+  }
+  EXPECT_TRUE(r.can_cover(5, 2));
+}
+
+TEST(NvencRfiRange, NegotiatedRfiLetsTheEncoderPickRefs) {
+  // 協商啟用 RFI 的場次不照 client SDP 的 maxNumReferenceFrames（頭盔送 1）：回 0＝由編碼器決定
+  EXPECT_EQ(nvenc::vr_num_ref_frames(true, 1), 0);
+  EXPECT_EQ(nvenc::vr_num_ref_frames(true, 0), 0);
+  EXPECT_EQ(nvenc::vr_num_ref_frames(false, 1), 1);
+  EXPECT_EQ(nvenc::vr_num_ref_frames(false, 0), 0);
+  // 2.1.69 實機那一場（每眼 2160、144 Hz）：idr=6、編到 575 時回報 574 丟了。
+  // 1 張參考做不到，改由編碼器決定（並排 4320x2160 是 7 張）就做得到
+  nvenc::rfi_range_t r;
+  r.note_encoded(6, true);
+  for (uint64_t f = 7; f <= 575; ++f) {
+    r.note_encoded(f, false);
+  }
+  EXPECT_FALSE(r.can_cover(574, 1));
+  EXPECT_TRUE(r.can_cover(574, nvenc::hevc_vr_ref_frames(4320, 2160)));
+}
+
 TEST(NvencRfiRange, ConsecutiveLossesChainRanges) {
   nvenc::rfi_range_t r;
   r.note_encoded(0, true);

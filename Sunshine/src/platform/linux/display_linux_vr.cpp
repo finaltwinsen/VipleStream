@@ -1107,6 +1107,9 @@ namespace platf::linux_vr {
 #endif
         const auto enc_end = std::chrono::steady_clock::now();
         if (!encoded.ok || encoded.bitstream.empty()) {
+#if defined(SUNSHINE_BUILD_VULKAN)
+          device_->mv_.finish_job(nullptr);
+#endif
 #if defined(_WIN32)
           if (motion_) {
             motion_->abandon(mv);
@@ -1156,23 +1159,17 @@ namespace platf::linux_vr {
           stamp_gaze_tiles(packet->vr_meta, device_->pic_org, device_->pattern);  // §VR-SINGLE-TILES
         }
 #if defined(SUNSHINE_BUILD_VULKAN)
-        // 重複幀不重算、不重送。已有遊戲內 MV 時只有 force_image 才改掛影像向量。
+        // §VR-MV-AFTER-SEND：重複幀不重算、不重送。已有遊戲內 MV 時只有 force_image 才改掛影像向量。
         // 不拿 packet.valid 當閘：向量是 convert 時用同一份 meta 算出來的，valid 只表示姿態回聲。
+        std::shared_ptr<video::vr_game_mv_job_t> vk_mv_job;
         {
           const bool repeated = (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) != 0;
           const bool have_game = packet->vr_meta.game_mv != nullptr;
           const bool force_image = config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image;
           if (vr_meta && !repeated && (!have_game || force_image)) {
-            std::vector<uint8_t> comp;
-            uint16_t gw = 0, gh = 0;
-            bool host_off = false;
-            if (device_->mv_.take(comp, gw, gh, host_off) && !comp.empty()) {
-              auto job = std::make_shared<video::vr_game_mv_job_t>();
-              job->compressed = std::move(comp);
-              job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+            if (auto job = device_->mv_.begin_job()) {
+              vk_mv_job = job;
               packet->vr_meta.game_mv = std::move(job);
-              packet->vr_meta.game_mv_meta.grid_w = gw;
-              packet->vr_meta.game_mv_meta.grid_h = gh;
               packet->vr_meta.game_mv_meta.k_step = 1;
               packet->vr_meta.game_mv_meta.gain_q10 = 1024;
               packet->vr_meta.game_mv_meta.repeat_marker = false;
@@ -1186,6 +1183,10 @@ namespace platf::linux_vr {
         }
 #endif
         packets->raise(std::move(packet));
+#if defined(SUNSHINE_BUILD_VULKAN)
+        // 影像已經送出，這裡才等 Vulkan 算完並壓縮（job 為 nullptr 也會收掉 rest_inflight）
+        device_->mv_.finish_job(vk_mv_job);
+#endif
 #if defined(_WIN32)
         if (motion_) {
           motion_->finish(mv, mv_in);  // 影像已經送出，這裡才等 GPU、合併、壓縮（最多 k_wait_max_ms）

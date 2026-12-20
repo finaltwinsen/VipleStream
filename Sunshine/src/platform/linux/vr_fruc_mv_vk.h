@@ -10,6 +10,7 @@
 #include "src/vr/vr_frame_meta.h"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace platf::vr_mv_vk {
@@ -53,7 +54,12 @@ namespace platf::vr_mv_vk {
     /// slot 已經 release 之後呼叫。送出金字塔剩下的 pass，跟編碼重疊。
     void dispatch_rest();
 
-    bool take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off);
+    /// §VR-MV-AFTER-SEND：影像封包送出前檢查這一張是否有工作要收尾（停用通知直接標 ready），沒有回 nullptr。
+    std::shared_ptr<video::vr_game_mv_job_t> begin_job();
+
+    /// §VR-MV-AFTER-SEND：影像封包送出後收尾（必要時補派發與 finish_rest）並把結果寫入 job（必標 ready 或 failed）。
+    /// job 為 nullptr 時若有 rest_inflight 仍會收尾（統計、參考更新與自動停用不可略過）。
+    void finish_job(const std::shared_ptr<video::vr_game_mv_job_t> &job);
 
     void shutdown();
 

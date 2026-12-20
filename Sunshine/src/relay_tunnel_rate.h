@@ -195,7 +195,7 @@ namespace relay_tunnel_rate {
     int ceiling_kbps = 0;  ///< 使用者要的碼率（編碼器的份額）
     int start_kbps = k_start_kbps;
     bool fixed = false;  ///< 使用者關掉自動碼率
-    /// 編碼器改碼率要整個重建（QuickSync：一張關鍵幀加約 0.2 秒沒有新畫面）。照實測一直調，重建造成的停格比塞車還多：
+    /// 編碼器改碼率要整個重建（例如 QuickSync 實測一張關鍵幀加約 0.2 秒沒有新畫面；AMF／MediaFoundation／VAAPI／Vulkan／VideoToolbox 亦須重建）。照實測一直調，重建造成的停格比塞車還多：
     /// 碼率釘在起跑值，只套用 FEC 的規則
     bool pinned = false;
     int fps = 60;

@@ -219,6 +219,12 @@ TEST(VrGuard, DeployCopiesAndFindsAssets) {
 TEST(VrGuard, OtherRuntimeNames) {
   EXPECT_TRUE(is_vr_runtime_process("vrserver\n"));
   EXPECT_TRUE(is_vr_runtime_process("vrcompositor"));
+  // ALVR 的正式版把 Valve 的合成器改名成 vrcompositor.real，/proc/<pid>/comm 只留 15 個字元
+  EXPECT_TRUE(is_vr_runtime_process("vrcompositor.re\n"));
+  EXPECT_TRUE(is_vrcompositor_comm("vrcompositor.re"));
+  EXPECT_TRUE(is_vrcompositor_comm("vrcompositor\n"));
+  EXPECT_FALSE(is_vrcompositor_comm("vrserver"));
+  EXPECT_FALSE(is_vrcompositor_comm("vrcomp"));
   EXPECT_TRUE(is_vr_runtime_process("monado-service\n"));
   EXPECT_TRUE(is_vr_runtime_process("wivrn-server"));
   EXPECT_FALSE(is_vr_runtime_process("vrserver-helper"));
@@ -227,6 +233,47 @@ TEST(VrGuard, OtherRuntimeNames) {
   // 測試行程自己不是 VR runtime；掃 /proc 不會當掉（結果依機器而定，不檢查）
   std::string who;
   (void) other_vr_runtime_running(&who);
+}
+
+TEST(VrGuard, ClassifyOtherRuntime) {
+  // 空清單 → none
+  EXPECT_EQ(classify_other_runtime({}), other_runtime_kind_e::none);
+
+  // 只有 vrmonitor + vrserver + vrwebhelper（沒有 vrcompositor）→ steamvr_idle
+  EXPECT_EQ(classify_other_runtime({{100, "vrmonitor", 30000}, {101, "vrserver", 29000}, {102, "vrwebhelper", 28000}}),
+            other_runtime_kind_e::steamvr_idle);
+
+  // 加上 vrcompositor → steamvr_in_use
+  EXPECT_EQ(classify_other_runtime({{100, "vrmonitor", 30000}, {101, "vrserver", 29000}, {103, "vrcompositor", 5000}}),
+            other_runtime_kind_e::steamvr_in_use);
+
+  // ALVR 包過的合成器（comm 被截成 vrcompositor.re）也是有頭盔在用，不可以當成閒置的 SteamVR 關掉
+  EXPECT_EQ(classify_other_runtime({{100, "vrmonitor", 30000}, {101, "vrserver", 29000}, {103, "vrcompositor.re", 5000}}),
+            other_runtime_kind_e::steamvr_in_use);
+
+  // Monado／WiVRn → other
+  EXPECT_EQ(classify_other_runtime({{200, "monado-service", 10000}}), other_runtime_kind_e::other);
+  EXPECT_EQ(classify_other_runtime({{201, "wivrn-server\n", 10000}}), other_runtime_kind_e::other);
+
+  // 同時有 vrserver + monado → other（優先序 in_use > other > idle）
+  EXPECT_EQ(classify_other_runtime({{101, "vrserver", 29000}, {200, "monado-service", 10000}}), other_runtime_kind_e::other);
+
+  // 同時有 vrcompositor + monado → steamvr_in_use
+  EXPECT_EQ(classify_other_runtime({{103, "vrcompositor", 5000}, {200, "monado-service", 10000}}), other_runtime_kind_e::steamvr_in_use);
+
+  // steamvr_idle_age_ms：優先取 vrserver，沒有才取 vrmonitor
+  EXPECT_EQ(steamvr_idle_age_ms({{100, "vrmonitor", 25000}, {101, "vrserver", 12000}}), 12000);
+  EXPECT_EQ(steamvr_idle_age_ms({{100, "vrmonitor", 25000}}), 25000);
+  EXPECT_EQ(steamvr_idle_age_ms({{100, "vrmonitor", -1}}), -1);
+
+  // parse_proc_stat_starttime：comm 含空白與括號仍正確取第 22 欄（自最後一個 ')' 後第 20 欄）
+  uint64_t ticks = 0;
+  const std::string fake_stat =
+    "1234 (my (vr) proc) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 9876543 1000 2000\n";
+  ASSERT_TRUE(parse_proc_stat_starttime(fake_stat, &ticks));
+  EXPECT_EQ(ticks, 9876543u);
+  EXPECT_FALSE(parse_proc_stat_starttime("1234 no_parens S 1", &ticks));
+  EXPECT_FALSE(parse_proc_stat_starttime("1234 (short) S 1 2 3", &ticks));
 }
 
 namespace {

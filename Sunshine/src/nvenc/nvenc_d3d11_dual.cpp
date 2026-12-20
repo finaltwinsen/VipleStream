@@ -144,6 +144,13 @@ namespace nvenc {
   bool nvenc_d3d11_dual::vr_invalidate_from(uint64_t first_frame) {
     // 兩隻眼都做得到才動手；動手時兩隻眼都要做，任一邊失敗回 false（呼叫端兩眼一起 IDR）
     if (!vr_can_invalidate_from(first_frame)) {
+      // 做不到的原因由那隻眼自己印（[VIPLE-VR-RFI] cannot invalidate from …，10 秒一行）：做不到時它只印原因並回 false，
+      // 不會動到參考狀態。只叫一隻眼，不重複
+      if (left && !left->vr_can_invalidate_from(first_frame)) {
+        left->vr_invalidate_from(first_frame);
+      } else if (right && !right->vr_can_invalidate_from(first_frame)) {
+        right->vr_invalidate_from(first_frame);
+      }
       return false;
     }
     const bool left_ok = left->vr_invalidate_from(first_frame);

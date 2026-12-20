@@ -94,6 +94,7 @@ namespace vr::compat {
     uint32_t samples = 0;
     uint32_t bad_samples = 0;
     uint32_t warnings = 0;
+    uint32_t drifts = 0;       ///< §DUAL-CONSIST-DRIFT：「比這一場先前明顯變差」成立過幾次（consist_drift_t::fires）
     bool any_bad = false;      ///< 至少一次不一致（consist=warn）
     bool any_warning = false;  ///< 至少一次「連續 N 次不一致」（consist=bad）
     bool cleared = false;      ///< 那些警告之後驅動層核對為相同（consist=cleared，見 consist_clear_t）

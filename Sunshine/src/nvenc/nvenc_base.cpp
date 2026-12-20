@@ -903,6 +903,12 @@ namespace nvenc {
       BOOST_LOG(info) << "NvEnc: created encoder " << video_format_string << quality_preset_string_from_guid(init_params.presetGUID) << extra;
     }
 
+    if (client_config.vrProfile) {
+      BOOST_LOG(info) << "[VIPLE-VR-RFI] encoder refs=" << encoder_params.ref_frames_in_dpb
+                      << " rfi=" << (encoder_params.rfi ? 1 : 0)
+                      << " (client numRefFrames=" << client_config.numRefFrames << ')';
+    }
+
     encoder_state = {};
     fail_guard.disable();
     return true;
@@ -1053,7 +1059,7 @@ namespace nvenc {
       return {};
     }
 
-    // §VR-FRUC-SRV：NVENC 已非同步啟動硬體編碼，趁等待編碼完成的空檔並行派發＋讀回＋壓縮 VR MV
+    // §VR-MV-AFTER-SEND：NVENC 已非同步啟動硬體編碼，趁等待編碼完成的空檔並行派發 VR MV（收尾等影像送出後才做）
     if (on_submitted) {
       on_submitted();
     }
@@ -1244,6 +1250,18 @@ namespace nvenc {
 
   bool nvenc_base::vr_invalidate_from(uint64_t first_frame) {
     if (!vr_can_invalidate_from(first_frame)) {
+      const auto now = std::chrono::steady_clock::now();
+      auto &last_log = encoder_state.vr_rfi_cannot_log_last;
+      if (last_log == std::chrono::steady_clock::time_point {} || now - last_log >= std::chrono::seconds(10)) {
+        const auto &r = encoder_state.vr_rfi_range;
+        BOOST_LOG(info) << "[VIPLE-VR-RFI] cannot invalidate from " << first_frame
+                        << ": rfi=" << (encoder_params.rfi ? 1 : 0)
+                        << " refs=" << encoder_params.ref_frames_in_dpb
+                        << " last=" << r.last_index
+                        << " idr=" << r.idr_index
+                        << " inflight=" << (async_encode_inflight ? 1 : 0);
+        last_log = now;
+      }
       return false;
     }
     const uint64_t last_frame = encoder_state.vr_rfi_range.last_index;

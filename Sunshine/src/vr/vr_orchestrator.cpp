@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 
 // lib includes
 #include <moonlight-common-c/src/VipleVr.h>
@@ -242,6 +243,21 @@ namespace vr::orchestrator {
     /// §VR-DXVK：「啟用」時影片顯示不出來的通知（只有 seq），stream.cpp 輪詢
     std::atomic<uint32_t> g_video_notice {0};
 
+    /// §VR-STEAM-BUSY：Steam 正在更新或準備遊戲的通知（seq<<8 | kind），stream.cpp 輪詢
+    std::atomic<uint32_t> g_steam_busy_notice {0};
+    std::mutex g_steam_busy_task_mtx;
+    std::string g_steam_busy_task;
+
+    /// 只在編排執行緒呼叫：排一則「Steam 正在忙」的通知（VIPLE_VR_NOTICE_STEAM_BUSY）
+    void push_steam_busy_notice(uint8_t kind, std::string_view task) {
+      {
+        std::lock_guard lk(g_steam_busy_task_mtx);
+        g_steam_busy_task.assign(task);
+      }
+      const uint32_t seq = (g_steam_busy_notice.load(std::memory_order_relaxed) >> 8) + 1;
+      g_steam_busy_notice.store((seq << 8) | kind, std::memory_order_release);
+    }
+
     /// 只在編排執行緒呼叫：排一則「這一場改成一張卡」的通知（NOTICE 6 的 reason）
     void push_dual_notice(uint8_t reason) {
       const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
@@ -452,14 +468,19 @@ namespace vr::orchestrator {
     /// 開遊戲之後、遊戲接上之前讀 Steam 的 console_log（規格第 2 節）。begin() 要在送出啟動之前呼叫：從那一刻的結尾讀起
     struct host_watch_t {
       std::optional<host_action::detector_t> det;
+      host_action::launch_track_t track;  ///< §VR-LAUNCH-LEFTOVER：追蹤這一次啟動的 ActionID／Task／狀態
       host_action::tail_reader_t tail;
       steady::time_point last_poll {};
       bool on = false;
+      bool begun = false;  ///< §VR-LAUNCH-LEFTOVER：begin() 成功過（遊戲接上後 end() 仍可保留 tail／track 給收場判斷）
       uint32_t appid = 0;
       bool app_seen = false;  ///< §VR-LINUX-LAUNCH-VR：這次啟動之後 Steam 寫過這款遊戲的 GameAction 行（它收到並開始處理了）
       uint64_t app_lines = 0;  ///< 這款遊戲的 GameAction 行累計幾行（§VR-HOLD-EULA：看接受合約之後啟動有沒有往下走）
       host_action::tail_reader_t ui_tail;  ///< §VR-HOLD-EULA：Steam 介面的 log（webhelper_js.txt），只看「合約都接受了」那一行
       bool eula_complete = false;  ///< 讀到那一行了（take_eula_complete() 取走）
+      uint8_t busy_kind = 0;  ///< §VR-STEAM-BUSY：目前通知頭盔的忙碌種類（1＝更新中，2＝其他準備；0＝無）
+      std::string busy_task;
+      steady::time_point last_busy_notice {};
 
       void begin(const std::filesystem::path &log, uint32_t app) {
         tail = host_action::tail_reader_t(log);
@@ -468,15 +489,40 @@ namespace vr::orchestrator {
         ui_tail.open_at_end();
         app_lines = 0;
         eula_complete = false;
+        busy_kind = 0;
+        busy_task.clear();
+        last_busy_notice = {};
         det.emplace(app);
+        track.reset(app);
         appid = app;
         app_seen = false;
         on = true;
+        begun = true;
         BOOST_LOG(info) << "[VIPLE-VR-HOLD] watching Steam's console log for dialogs on the host (appid=" << appid << ")";
       }
 
       void end() {
         on = false;
+        busy_kind = 0;
+        busy_task.clear();
+        last_busy_notice = {};
+      }
+
+      /// §VR-LAUNCH-LEFTOVER：收場決定是否交給殘留監看執行緒前，不經節流先把最後不到 250 ms 的新行餵進 track
+      void flush() {
+        if (!begun) {
+          return;
+        }
+        const int64_t t = now_ms();
+        for (const auto &line : tail.poll()) {
+          if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
+            app_seen = true;
+            ++app_lines;
+            track.feed(*ga, t);
+          } else if (!ga && host_action::is_steam_start_line(line)) {
+            track.note_steam_restart();  // §VR-LAUNCH-LEFTOVER：場次中 Steam 重開過，那一次啟動已經不在了
+          }
+        }
       }
 
       /// 最多每 250 ms 讀一次；回這一輪的事件
@@ -496,6 +542,9 @@ namespace vr::orchestrator {
           if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
             app_seen = true;
             ++app_lines;
+            track.feed(*ga, t);
+          } else if (!ga && host_action::is_steam_start_line(line)) {
+            track.note_steam_restart();
           }
           auto ev = det->feed(line, t);
           if (ev.kind != host_action::event_t::kind_e::none) {
@@ -508,6 +557,29 @@ namespace vr::orchestrator {
         auto ev = det->tick(t);
         if (ev.kind != host_action::event_t::kind_e::none) {
           out.push_back(std::move(ev));
+        }
+        // §VR-STEAM-BUSY：初次偵測到忙碌就立刻推一次；忙的期間每 30 秒再推一次，忙完就清掉停止重送
+        bool pushed_busy = false;
+        for (const auto &e : out) {
+          if (e.kind == host_action::event_t::kind_e::steam_busy) {
+            busy_kind = host_action::steam_busy_kind(e.task);
+            busy_task = e.task;
+            last_busy_notice = now;
+            push_steam_busy_notice(busy_kind, busy_task);
+            pushed_busy = true;
+          }
+        }
+        if (!pushed_busy) {
+          if (det && det->steam_busy()) {
+            if (busy_kind != 0 && now - last_busy_notice >= 30s) {
+              last_busy_notice = now;
+              push_steam_busy_notice(busy_kind, busy_task);
+            }
+          } else {
+            busy_kind = 0;
+            busy_task.clear();
+            last_busy_notice = {};
+          }
         }
         for (const auto &line : ui_tail.poll()) {
           if (host_action::is_eula_complete_line(line, appid)) {
@@ -523,6 +595,299 @@ namespace vr::orchestrator {
         return v;
       }
     };
+
+    // ── §VR-LAUNCH-LEFTOVER ─────────────────────────────────────────────────────
+    // 獨立的監看執行緒與鎖（絕不與 g_mtx／g_hold_mtx 巢狀）：下一場可能是別的遊戲、編排執行緒正忙著，
+    // 殘留的那一款仍要自己看住、避免在主機桌面冒出來。
+#if defined(__linux__) || defined(_WIN32)
+  #ifdef _WIN32
+    // 定義在下面（HOLD 與 Windows 收場那兩段）
+    bool hold_active();
+    const char *quit_result_name(platform::quit_e q);
+    template<class F>
+    bool settle_steamvr(F &&abort);
+  #endif
+    constexpr size_t k_leftover_max_entries = 4;
+
+    struct leftover_entry_t {
+      uint64_t token = 0;
+      uint32_t appid = 0;
+      host_action::tail_reader_t tail;
+      host_action::launch_track_t track;
+      host_action::leftover_t lo {0, 0, 0};
+      std::filesystem::path install_dir;  ///< Windows 用（照安裝目錄找／結束行程）
+      bool steamvr_before = false;  ///< Windows：Steam 走到開行程的最後幾步之前 SteamVR 就開著（使用者自己開的）：不關它
+      int64_t started_ms = 0;
+    };
+
+    std::mutex g_leftover_mtx;
+    std::condition_variable g_leftover_cv;
+    std::thread g_leftover_thread;
+    bool g_leftover_thread_active = false;
+    bool g_leftover_shutdown = false;
+    uint64_t g_leftover_next_token = 0;
+    std::vector<leftover_entry_t> g_leftover_entries;
+    uint64_t g_leftover_busy_token = 0;
+    uint32_t g_leftover_busy_appid = 0;
+    bool g_leftover_busy_cancelled = false;
+    bool g_leftover_busy_stopping = false;
+    int64_t g_leftover_busy_started_ms = 0;
+    /// 每款遊戲「新的啟動」的序號（g_leftover_mtx 保護）。同一款每來一次新的啟動（平面或 VR 的 /launch、編排自己送出啟動之前）
+    /// 就加一；場次送出啟動時記下當時的號碼，收場要登記殘留監看時號碼變了＝之後又有人開了這一款，那就不是我們該看的。
+    /// 用序號不用時間：取消與登記在不同執行緒，先後只差幾毫秒（停止旗標設了就回來，編排執行緒晚一點才收場）
+    std::unordered_map<uint32_t, uint64_t> g_leftover_launch_seq;
+
+    void log_leftover_done(uint32_t appid, const char *reason, int64_t elapsed_ms) {
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: appid=" << appid << " done (" << reason << ") after " << elapsed_ms << " ms";
+    }
+
+    void leftover_thread_main() {
+      for (;;) {
+        std::vector<uint64_t> tokens;
+        {
+          std::lock_guard lk(g_leftover_mtx);
+          if (g_leftover_shutdown || g_leftover_entries.empty()) {
+            g_leftover_thread_active = false;
+            g_leftover_cv.notify_all();
+            return;
+          }
+          tokens.reserve(g_leftover_entries.size());
+          for (const auto &e : g_leftover_entries) {
+            tokens.push_back(e.token);
+          }
+        }
+        for (const uint64_t tok : tokens) {
+          std::optional<leftover_entry_t> cur;
+          {
+            std::lock_guard lk(g_leftover_mtx);
+            if (g_leftover_shutdown) {
+              break;
+            }
+            for (auto it = g_leftover_entries.begin(); it != g_leftover_entries.end(); ++it) {
+              if (it->token == tok) {
+                cur = std::move(*it);
+                g_leftover_entries.erase(it);
+                g_leftover_busy_token = cur->token;
+                g_leftover_busy_appid = cur->appid;
+                g_leftover_busy_cancelled = false;
+                g_leftover_busy_stopping = false;
+                g_leftover_busy_started_ms = cur->started_ms;
+                break;
+              }
+            }
+          }
+          if (!cur) {
+            continue;
+          }
+          const int64_t t = now_ms();
+          for (const auto &line : cur->tail.poll()) {
+            if (const auto ga = host_action::parse_line(line); ga && ga->appid == cur->appid) {
+              cur->track.feed(*ga, t);
+            } else if (!ga && host_action::is_steam_start_line(line)) {
+              cur->track.note_steam_restart();
+            }
+          }
+          // Steam 還沒走到開行程那一步就不必掃行程（也不可以停，見 launch_track_t::process_created）
+#if defined(__linux__)
+          const auto procs = cur->track.process_created() ? platf::linux_vr::find_game_processes(cur->appid) : std::vector<platf::linux_vr::game_proc_t> {};
+#else
+          const auto procs = cur->track.process_created() ? platf::win_vr::find_game_processes(cur->install_dir) : std::vector<platf::win_vr::game_proc_t> {};
+          if (!cur->track.launching()) {
+            cur->steamvr_before = platf::win_vr::steamvr_running();
+          }
+#endif
+          const auto tick_res = cur->lo.tick(cur->track, !procs.empty(), t);
+          if (tick_res.action == host_action::leftover_action_e::stop_game) {
+            bool skip_stop = false;
+            {
+              std::lock_guard lk(g_leftover_mtx);
+              if (g_leftover_shutdown || g_leftover_busy_cancelled) {
+                skip_stop = true;
+              } else {
+                g_leftover_busy_stopping = true;
+              }
+            }
+            if (!skip_stop) {
+#if defined(__linux__)
+              const std::string desc = platf::linux_vr::describe_procs(procs);
+              (void) platf::linux_vr::terminate_game(cur->appid);
+#else
+              const std::string desc = platf::win_vr::describe_procs(procs);
+              std::vector<platf::win_vr::game_proc_t> remaining;
+              (void) platf::win_vr::terminate_game_processes(cur->install_dir, &remaining);
+#endif
+              BOOST_LOG(warning) << "[VIPLE-VR-ORCH] leftover launch: appid=" << cur->appid
+                                 << " started after the session ended - stopped it (" << desc << ")";
+              cur->lo.note_stopped(now_ms());
+              bool cancelled = false;
+              {
+                std::lock_guard lk(g_leftover_mtx);
+                g_leftover_busy_stopping = false;  // 遊戲停完了：同一款的新啟動可以往下走，不必等下面關 SteamVR
+                cancelled = g_leftover_shutdown || g_leftover_busy_cancelled;
+              }
+              g_leftover_cv.notify_all();
+#ifdef _WIN32
+              // 這次啟動順手帶起來的 SteamVR 也關掉；使用者自己先開的、或有場次正在用的不動。
+              // 「使用者自己先開的」看 steamvr_before：Steam 走到開行程的最後幾步之前 SteamVR 就開著（每輪更新，
+              // 所以監看期間他才開的也算）。SteamVR 剛起來未滿 20 秒不可以關（會讓 vrserver 當掉），等的這段可以被
+              // 新場次、同一款的新啟動、關閉服務打斷。
+              // §REVIEW-1220 T22：不修（第 2 條）——Steam 走到最後幾步之後、遊戲被我們停掉之前的那幾秒，使用者剛好用別的頭盔開了
+              // SteamVR 的話會被一起關掉。Windows 上分不出 SteamVR 是誰開的（我們的虛擬頭盔驅動讓 vrcompositor 一定在跑，
+              // 不能拿它當「有頭盔在用」）；要分得出來得讓 driver 回報目前作用中的頭盔是不是我們的，沒有實機對照過不動。
+              const auto keep_steamvr = []() {
+                if (active() || hold_active()) {
+                  return true;
+                }
+                std::lock_guard lk(g_leftover_mtx);
+                return g_leftover_shutdown || g_leftover_busy_cancelled;
+              };
+              if (!cancelled && !cur->steamvr_before && platf::win_vr::steamvr_running() && !keep_steamvr() &&
+                  settle_steamvr(keep_steamvr) && !keep_steamvr() && platf::win_vr::steamvr_running()) {
+                g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
+                // §REVIEW-1220 T22：不修（第 6 條之二）——quit_steamvr 等 SteamVR 退出最久 15 秒、不能中途打斷；剛好這時關閉服務，
+                // shutdown() 會等這條執行緒而超過 Windows 給服務的 10 秒。要改得把 platform::quit_steamvr 拆成送出與等待兩段
+                // （四個呼叫點共用），這裡發生的條件是「殘留的遊戲剛被停掉的那幾秒內關服務」，先不動。
+                const auto q = platform::quit_steamvr(false);
+                BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: quit the SteamVR it started: " << quit_result_name(q);
+              }
+#else
+              (void) cancelled;
+#endif
+            }
+          }
+          bool done_now = tick_res.action == host_action::leftover_action_e::give_up;
+          bool cancelled_after = false;
+          {
+            std::lock_guard lk(g_leftover_mtx);
+            const bool drop = done_now || g_leftover_shutdown || g_leftover_busy_cancelled;
+            if (!done_now && g_leftover_busy_cancelled && !g_leftover_shutdown) {
+              cancelled_after = true;
+            }
+            g_leftover_busy_token = 0;
+            g_leftover_busy_appid = 0;
+            g_leftover_busy_cancelled = false;
+            g_leftover_busy_stopping = false;
+            g_leftover_busy_started_ms = 0;
+            if (!drop) {
+              // 取代與上限檢查已在 start_leftover_launch 做過，直接放回佇列
+              g_leftover_entries.push_back(std::move(*cur));
+            }
+          }
+          if (done_now) {
+            log_leftover_done(cur->appid, tick_res.reason, now_ms() - cur->started_ms);
+          } else if (cancelled_after) {
+            log_leftover_done(cur->appid, "cancelled", now_ms() - cur->started_ms);
+          }
+        }
+        {
+          std::unique_lock lk(g_leftover_mtx);
+          if (g_leftover_shutdown || g_leftover_entries.empty()) {
+            g_leftover_thread_active = false;
+            g_leftover_cv.notify_all();
+            return;
+          }
+          g_leftover_cv.wait_for(lk, 1s, []() {
+            return g_leftover_shutdown || g_leftover_entries.empty();
+          });
+        }
+      }
+    }
+
+    /// @param launch_seq 這一場送出啟動之前 cancel_leftover_launch() 回的序號
+    /// @param launches_sent 這一場自己送出的啟動次數
+    void start_leftover_launch(uint32_t appid, host_action::tail_reader_t tail, host_action::launch_track_t track, uint64_t launch_seq,
+                               int launches_sent, std::filesystem::path install_dir = {}) {
+      if (appid == 0 || track.state() != host_action::launch_state_e::pending) {
+        return;
+      }
+      // §REVIEW-1220 T22：不修（第 10 條）——只看「Steam 已經在準備」（pending）的啟動。還沒有任何一行（Steam 被這次啟動順便
+      // 冷啟動、還在登入）與停在會自己往下走的 ShowInterstitials 這兩種，場次結束後遊戲仍可能自己開在桌面。要收就得
+      // 「先登記、之後看到的第一個 ActionID 當成我們的」，那一個也可能是主機前的人自己開的；寧可留在桌面也不關錯。
+      if (!host_action::leftover_should_watch(track, launches_sent)) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: Steam is still preparing appid=" << appid << ", but "
+                        << (track.steam_restarted() ? std::string("Steam was restarted during the session") :
+                                                      std::format("it saw {} launch(es) of this title and this session sent {}", track.actions_seen(), launches_sent))
+                        << " - not watching (the pending launch may be someone else's)";
+        return;
+      }
+#ifdef _WIN32
+      if (install_dir.empty()) {
+        return;
+      }
+      const bool steamvr_before = platf::win_vr::steamvr_running();
+#else
+      const bool steamvr_before = false;
+#endif
+      const int64_t t = now_ms();
+      const uint32_t action_id = track.action();
+      const std::string task = track.task();
+      std::vector<std::pair<uint32_t, int64_t>> replaced_logs;
+      std::thread to_join;
+      bool superseded = false;
+      {
+        std::lock_guard lk(g_leftover_mtx);
+        if (g_leftover_shutdown) {
+          return;
+        }
+        // 這一場送出啟動之後，同一款又有新的啟動（從別的裝置接手、改用平面開、重送）：Steam 手上那一次已經歸新的場次。
+        // 那邊的 cancel 比我們的收場早到（只設停止旗標就回來），所以要在登記這一頭擋
+        const auto seq_it = g_leftover_launch_seq.find(appid);
+        superseded = seq_it == g_leftover_launch_seq.end() || seq_it->second != launch_seq;
+        if (!superseded) {
+          for (auto it = g_leftover_entries.begin(); it != g_leftover_entries.end();) {
+            if (it->appid == appid) {
+              replaced_logs.emplace_back(it->appid, t - it->started_ms);
+              it = g_leftover_entries.erase(it);
+            } else {
+              ++it;
+            }
+          }
+          if (g_leftover_busy_appid == appid) {
+            g_leftover_busy_cancelled = true;
+          }
+          const size_t active_busy = g_leftover_busy_token != 0 && !g_leftover_busy_cancelled ? 1u : 0u;
+          while (g_leftover_entries.size() + active_busy >= k_leftover_max_entries && !g_leftover_entries.empty()) {
+            replaced_logs.emplace_back(g_leftover_entries.front().appid, t - g_leftover_entries.front().started_ms);
+            g_leftover_entries.erase(g_leftover_entries.begin());
+          }
+          leftover_entry_t e;
+          e.token = ++g_leftover_next_token;
+          e.appid = appid;
+          e.tail = std::move(tail);
+          e.track = std::move(track);
+          e.lo = host_action::leftover_t(appid, action_id, t);
+          e.install_dir = std::move(install_dir);
+          e.steamvr_before = steamvr_before;
+          e.started_ms = t;
+          g_leftover_entries.push_back(std::move(e));
+          if (!g_leftover_thread_active && g_leftover_thread.joinable()) {
+            to_join = std::move(g_leftover_thread);
+          }
+        }
+      }
+      if (superseded) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: Steam is still preparing appid=" << appid
+                        << ", but the same title was launched again after this session's launch - not watching (it belongs to the newer launch)";
+        return;
+      }
+      for (const auto &[old_id, ms] : replaced_logs) {
+        log_leftover_done(old_id, "replaced", ms);
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: Steam is still preparing appid=" << appid << " (ActionID " << action_id << ", "
+                      << (task.empty() ? std::string("unknown") : task) << ") after the session ended - watching for up to 20 min so the game does not start on the host by itself";
+      if (to_join.joinable()) {
+        to_join.join();
+      }
+      {
+        std::lock_guard lk(g_leftover_mtx);
+        if (!g_leftover_shutdown && !g_leftover_thread_active && !g_leftover_entries.empty()) {
+          g_leftover_thread_active = true;
+          g_leftover_thread = std::thread(leftover_thread_main);
+        }
+      }
+      g_leftover_cv.notify_all();
+    }
+#endif
 
     /// 進 HOLD（或 HOLD 中又跳下一個對話框）並推 STATE ERROR code 24 給這一場的頭盔。沒有配對身分（認不出是哪個頭盔，
     /// 查不到也接不回）就不 HOLD、照原本的流程等到逾時。回傳有沒有在 HOLD 中
@@ -1490,7 +1855,7 @@ namespace vr::orchestrator {
         if (splitting) {
           const ::vr::compat::consist_state_t cs = ::vr::compat::dual_consist_state();
           const double now_sec = std::chrono::duration<double>(steady::now().time_since_epoch()).count();
-          if (consist.want_verify(cs.warnings, cs.samples, cs.bad_samples, now_sec)) {
+          if (consist.want_verify(cs.warnings, cs.samples, cs.bad_samples, now_sec, cs.drifts)) {
             const uint32_t seq = platf::linux_vr::ipc_send_layer_command(viple_vr_ipc::LayerCmd::VerifyNow, viple_vr_ipc::DegradeReason::Unknown, "two-eye check went bad");
             BOOST_LOG(info) << "[VIPLE-VR-DUAL] two-eye check went bad (" << consist.why << "; " << cs.warnings << " warning(s), " << cs.bad_samples << "/" << cs.samples << " bad samples this session) - asked the layer to check the second GPU (seq=" << seq << ")";
           }
@@ -2107,6 +2472,11 @@ namespace vr::orchestrator {
 
       dxvk_share_task_t dxvk_share;  // §VR-DXVK：遊戲旁 DXVK 的 log（開不了共用貼圖＝影片顯示不出來）
       const bool client_on_dual = dual && job.neg.params.dual_gpu == dual_gpu_req_e::on;
+      host_watch_t watch;
+      bool launch_sent = false;
+      uint64_t leftover_seq = 0;  // §VR-LAUNCH-LEFTOVER：送出啟動時這款遊戲的啟動序號（收場時變了就不登記）
+      int launches_sent = 0;  // 這一場自己送出幾次啟動
+      bool game_connected = false;
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
@@ -2138,6 +2508,15 @@ namespace vr::orchestrator {
           BOOST_LOG(info) << "[VIPLE-VR-GUARD] restore " << item.what << ": " << item.action << (item.detail.empty() ? "" : " (" + item.detail + ")");
         }
         BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (rr.ok ? "ok" : "incomplete: " + rr.error);
+        // §VR-LAUNCH-LEFTOVER：我們送出過啟動、遊戲沒接上、Steam 還在準備且收場後沒有行程 → 交給殘留監看執行緒
+        if (launch_sent && !game_connected && watch.begun && !install_dir.empty()) {
+          watch.flush();
+          if (watch.track.state() == host_action::launch_state_e::pending && wvr::find_game_processes(install_dir).empty()) {
+            start_leftover_launch(appid, std::move(watch.tail), std::move(watch.track), leftover_seq, launches_sent, install_dir);
+            watch.begun = false;
+            watch.end();
+          }
+        }
       };
 
       if (!armed) {
@@ -2159,7 +2538,6 @@ namespace vr::orchestrator {
         return failed;
       }
       // 監看 Steam console_log：遇到 AppError／Failed 就早點結束並回報正確原因，不必等滿 90 秒
-      host_watch_t watch;
       if (const std::string &steam_root = platform::cached_environment().steam_root; !steam_root.empty()) {
         watch.begin(std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt", appid);
       }
@@ -2179,7 +2557,10 @@ namespace vr::orchestrator {
         const auto q = platform::quit_steamvr(false);
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] quit SteamVR started by the game: " << quit_result_name(q);
       };
+      leftover_seq = cancel_leftover_launch(job.app.steam_app_id);
       const bool launched = platform::launch_vr_app(url);
+      launch_sent = launched;
+      launches_sent += launched ? 1 : 0;
       step("launch-app", launched, url, t0);
       if (!launched) {
         finish("launch failed");
@@ -2209,6 +2590,7 @@ namespace vr::orchestrator {
       while (!stop_requested()) {
         if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
           connected = true;
+          game_connected = true;
           watch.end();
           break;
         }
@@ -2519,22 +2901,103 @@ namespace vr::orchestrator {
       return platf::linux_vr::guard_paths_t::from_env(platf::appdata());
     }
 
+    /// §VR-GUARD-IDLE-STEAMVR：Linux guard 切換結果
+    enum class linux_guard_e : uint8_t {
+      switched,  ///< 已切換（收場要還原）
+      not_switched,  ///< 沒切換，但可以繼續（例如開發建置沒有 runtime 檔、或跑著 Monado／WiVRn）
+      other_hmd_active,  ///< 另一台頭盔正在使用 SteamVR（不可繼續，立刻失敗）
+      stopped,  ///< 等待期間收到停止要求
+    };
+
     /// §VR-GUARD：server 安裝附的 runtime／xrizer（一卡一眼場次再加 layer；Steam 遊戲再關 overlay）部署到家目錄，切換設定檔，
-    /// Steam 開的遊戲就會用上。安裝裡沒有這些檔（舊的安裝包、開發建置）時什麼都不改。回傳有沒有切換（收場要還原）。
-    bool linux_guard_switch(const platf::linux_vr::ipc_session_t &ipc, bool want_layer) {
+    /// Steam 開的遊戲就會用上。安裝裡沒有這些檔（舊的安裝包、開發建置）時什麼都不改。
+    linux_guard_e linux_guard_switch(const platf::linux_vr::ipc_session_t &ipc, bool want_layer, std::string *who_out = nullptr) {
       std::string why;
       const std::filesystem::path assets = platf::linux_vr::find_vr_assets(platf::linux_vr::server_exe_dir(), &why);
       if (assets.empty()) {
         BOOST_LOG(info) << "[VIPLE-VR-GUARD] no VR runtime package beside the server (" << why
                         << "); games started by Steam will not reach this session";
-        return false;
+        return linux_guard_e::not_switched;
       }
-      std::string who;
-      if (platf::linux_vr::other_vr_runtime_running(&who)) {
-        // 使用者自己的 SteamVR／Monado／WiVRn 正在用：不搶它的設定檔（他接下來開的遊戲會跑錯地方）
-        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] another VR runtime is running (" << who
+      auto rt = platf::linux_vr::other_vr_runtime_status();
+      if (rt.kind == platf::linux_vr::other_runtime_kind_e::steamvr_idle) {
+        // §VR-GUARD-IDLE-STEAMVR：vrserver／vrmonitor 剛起來未滿 20 秒可能還在啟動、頭盔還沒接上 → 先等滿 20 秒再判
+        const int64_t initial_age = platf::linux_vr::steamvr_idle_age_ms(rt.procs);
+        if (initial_age >= 0 && initial_age < 20000) {
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] SteamVR started recently (" << initial_age
+                          << " ms ago) without vrcompositor yet - waiting up to 20 s to see if a headset connects";
+          const auto settle_deadline = steady::now() + 25s;
+          while (steady::now() < settle_deadline) {
+            if (stop_requested()) {
+              return linux_guard_e::stopped;
+            }
+            wait_for(500ms, []() {
+              return false;
+            });
+            if (stop_requested()) {
+              return linux_guard_e::stopped;
+            }
+            rt = platf::linux_vr::other_vr_runtime_status();
+            if (rt.kind != platf::linux_vr::other_runtime_kind_e::steamvr_idle) {
+              break;
+            }
+            const int64_t age = platf::linux_vr::steamvr_idle_age_ms(rt.procs);
+            if (age < 0 || age >= 20000) {
+              break;
+            }
+          }
+        }
+      }
+      if (rt.kind == platf::linux_vr::other_runtime_kind_e::steamvr_idle) {
+        // 關之前再連看 3 秒：只看一眼的話，合成器剛好在重啟（頭盔重新接上、合成器當掉後 SteamVR 把它帶回來）的那一下
+        // 會被當成「沒有頭盔」。這 3 秒內合成器出現就照「有頭盔在用」處理，SteamVR 自己關掉了就直接往下走
+        const auto recheck_deadline = steady::now() + 3s;
+        while (rt.kind == platf::linux_vr::other_runtime_kind_e::steamvr_idle && steady::now() < recheck_deadline) {
+          if (stop_requested()) {
+            return linux_guard_e::stopped;
+          }
+          wait_for(500ms, []() {
+            return false;
+          });
+          if (stop_requested()) {
+            return linux_guard_e::stopped;
+          }
+          rt = platf::linux_vr::other_vr_runtime_status();
+        }
+      }
+      if (rt.kind == platf::linux_vr::other_runtime_kind_e::steamvr_idle) {
+        int64_t close_ms = 0;
+        std::string close_who;
+        if (platf::linux_vr::close_idle_steamvr(&close_ms, &close_who, []() {
+              return stop_requested();
+            })) {
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] SteamVR was open on this computer without a headset - closed it to start this session (ms="
+                          << close_ms << ")";
+          rt = platf::linux_vr::other_vr_runtime_status();
+        } else {
+          if (stop_requested()) {
+            return linux_guard_e::stopped;
+          }
+          // 關不掉（或關閉期間 vrcompositor 冒出來了）：當成有頭盔正在使用 SteamVR
+          rt.kind = platf::linux_vr::other_runtime_kind_e::steamvr_in_use;
+          if (!close_who.empty()) {
+            rt.who = close_who;
+          }
+        }
+      }
+      if (rt.kind == platf::linux_vr::other_runtime_kind_e::steamvr_in_use) {
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] another headset is using SteamVR (" << rt.who
+                           << "); not switching the OpenXR/OpenVR settings and aborting this launch";
+        if (who_out) {
+          *who_out = rt.who;
+        }
+        return linux_guard_e::other_hmd_active;
+      }
+      if (rt.kind == platf::linux_vr::other_runtime_kind_e::other) {
+        // 使用者自己的 Monado／WiVRn 正在用：不搶它的設定檔（維持不致命）
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] another VR runtime is running (" << rt.who
                            << "); not switching the OpenXR/OpenVR settings - games started by Steam will use that runtime";
-        return false;
+        return linux_guard_e::not_switched;
       }
       const platf::linux_vr::guard_paths_t paths = linux_guard_paths();
       platf::linux_vr::guard_targets_t t;
@@ -2546,14 +3009,14 @@ namespace vr::orchestrator {
 #endif
       if (!platf::linux_vr::deploy_vr_assets(assets, paths.data_home / "viplestream" / "vr", version, want_layer, &t, &err)) {
         BOOST_LOG(warning) << "[VIPLE-VR-GUARD] deploy from " << assets.string() << " failed: " << err;
-        return false;
+        return linux_guard_e::not_switched;
       }
       t.steam_appid = ipc.steam_appid;
       t.steam_overlay_off = true;  // §VR-OVERLAY-OFF：Steam 開的遊戲（appid≠0）在場次期間不載 Steam overlay 的 Vulkan layer
       const platf::linux_vr::guard_result_t r = platf::linux_vr::guard_switch(paths, t);
       BOOST_LOG(info) << "[VIPLE-VR-GUARD] switch " << (r.ok ? "ok" : "failed: " + r.error) << " (runtime " << t.runtime_so.string()
                       << ", layer " << (t.layer_so.empty() ? std::string("none") : t.layer_so.string()) << ", appid " << t.steam_appid << ")";
-      return r.ok;
+      return r.ok ? linux_guard_e::switched : linux_guard_e::not_switched;
     }
 
     /**
@@ -2666,8 +3129,20 @@ namespace vr::orchestrator {
       }
       set_state(state_e::guard);
       t0 = steady::now();
-      const bool guarded = linux_guard_switch(ipc, job.neg.dual_eye && !ipc.layer_profile.empty());
-      // 沒切換不致命（開發建置沒有 runtime 安裝、或使用者自己的 SteamVR 正在跑）；等不到 runtime 時才用它判斷原因
+      std::string other_hmd_who;
+      const linux_guard_e guard_res = linux_guard_switch(ipc, job.neg.dual_eye && !ipc.layer_profile.empty(), &other_hmd_who);
+      if (guard_res == linux_guard_e::stopped) {  // 還沒切換。切換成功之後才收到停止的話照舊往下走，由 finish() 還原
+        step("guard", false, "stopped while checking VR runtime", t0);
+        return {};
+      }
+      if (guard_res == linux_guard_e::other_hmd_active) {
+        const std::string why = "another headset is using SteamVR (" + (other_hmd_who.empty() ? std::string("vrcompositor") : other_hmd_who) + ")";
+        step("guard", false, why, t0);
+        // §VR-GUARD-IDLE-STEAMVR：不是相容性失敗，不寫相容紀錄、不退階、也不去開遊戲
+        return fail(VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, why);
+      }
+      const bool guarded = guard_res == linux_guard_e::switched;
+      // 沒切換不致命（開發建置沒有 runtime 安裝、或跑著 Monado／WiVRn）；等不到 runtime 時才用它判斷原因
       step("guard", guarded, guarded ? ""s : "settings not switched (see [VIPLE-VR-GUARD])"s, t0);
 
       // §VR-COMPAT：這一次算哪一步；開場前的介面掃描（這個 build 第一次開時讀遊戲檔案）。Linux 的 runtime 是最底一步：
@@ -2690,6 +3165,11 @@ namespace vr::orchestrator {
       step("arm", armed, armed ? ""s : "control socket not available"s, t0);
       lvr::set_tracking_open(true);
 
+      host_watch_t watch;
+      bool launch_sent = false;
+      uint64_t leftover_seq = 0;  // §VR-LAUNCH-LEFTOVER：送出啟動時這款遊戲的啟動序號（收場時變了就不登記）
+      int launches_sent = 0;  // 這一場自己送出幾次啟動（含補送與接受授權後的重送）
+      bool game_connected = false;
       // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
       auto finish = [&](const char *why) {
         if (launch) {
@@ -2735,6 +3215,15 @@ namespace vr::orchestrator {
           const auto r = lvr::guard_restore(linux_guard_paths());
           BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (r.ok ? "ok" : "incomplete: " + r.error);
         }
+        // §VR-LAUNCH-LEFTOVER：我們送出過啟動、遊戲沒接上、Steam 還在準備且收場後沒有行程 → 交給殘留監看執行緒
+        if (launch && launch_sent && !game_connected && !pre_running && watch.begun) {
+          watch.flush();
+          if (watch.track.state() == host_action::launch_state_e::pending && lvr::find_game_processes(appid).empty()) {
+            start_leftover_launch(appid, std::move(watch.tail), std::move(watch.track), leftover_seq, launches_sent);
+            watch.begun = false;
+            watch.end();
+          }
+        }
       };
 
       if (launch && !armed) {
@@ -2759,7 +3248,6 @@ namespace vr::orchestrator {
           return failed;
         }
         // §VR-HOST-ACTION：送出啟動之前記下 console_log 的結尾，之後只讀這一次啟動寫的行
-        host_watch_t watch;
         if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
           watch.begin(root / "logs" / "console_log.txt", appid);
         } else {
@@ -2775,7 +3263,10 @@ namespace vr::orchestrator {
         bool launch_fallback_pending = watch.on;
         constexpr auto k_launch_vr_wait = 6s;
         compat.shim.begin();  // §VR-COMPAT：送出啟動之前記下 xrizer log 的狀態，之後只看這一次寫的
+        leftover_seq = cancel_leftover_launch(job.app.steam_app_id);
         const auto lr = lvr::launch_steam_url(steam_exe, url);
+        launch_sent = lr.ok;
+        launches_sent += lr.ok ? 1 : 0;
         step("launch-app", lr.ok, std::format("{} via {}: {}", url, lr.how, lr.detail), t0);
         if (!lr.ok) {
           finish("launch failed");
@@ -2822,6 +3313,7 @@ namespace vr::orchestrator {
         for (;;) {
           if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
+            game_connected = true;
             watch.end();
             if (!holding) {
               break;
@@ -2841,6 +3333,9 @@ namespace vr::orchestrator {
               }
               // §VR-HOLD-EARLY：遊戲還沒接上，頭盔先回來了：像一般的啟動那樣繼續等 runtime（頭盔上是等待畫面）
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset came back while the game is still starting - waiting for the game's runtime";
+              // §VR-LAUNCH-LEFTOVER：接回用的那一次 /launch 在 process.cpp 把這款的啟動序號加了一，可是 Steam 手上仍是我們
+              // 送的這一次。照目前的號碼重新記（不加一），不然這一場在遊戲接上前結束時會把自己當成被取代、不登記
+              leftover_seq = cancel_leftover_launch(job.app.steam_app_id, false);
               holding = false;
               hold_ready = false;
               wait_t0 = steady::now();
@@ -2899,6 +3394,7 @@ namespace vr::orchestrator {
             if (!game_seen && watch.app_lines == eula_lines_then && eula_relaunches < k_eula_relaunch_max) {
               ++eula_relaunches;
               const auto lr3 = lvr::launch_steam_url(steam_exe, url);
+              launches_sent += lr3.ok ? 1 : 0;
               BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam did not continue the launch after the license agreement was accepted - sent "
                                  << url << " again (" << (lr3.ok ? "ok" : lr3.detail) << ", " << eula_relaunches << "/" << k_eula_relaunch_max << ")";
             }
@@ -2909,6 +3405,12 @@ namespace vr::orchestrator {
             } else if (now - t0 >= k_launch_vr_wait) {
               launch_fallback_pending = false;
               const auto lr2 = lvr::launch_steam_url(steam_exe, url_plain);
+              // §REVIEW-1220 不修（T22 審查第 3 條）：補送只在 Steam 對第一個網址沒有任何反應時發生，兩個網址多半只有一個會被
+              // 處理成 ActionID，這裡照加一等於多容許一個不是我們的（主機前的人取消後自己按開始、又在更新途中結束場次時，
+              // 殘留監看會認到他那一次）。不收緊的理由：Steam 沒在跑、被這次啟動帶起來時（登入超過 6 秒，補送幾乎一定會送）
+              // 兩個網址會不會各開一個 ActionID 沒有樣本；會的話收緊成「看到的＋1」就會在冷啟動時不登記殘留，
+              // 那正是最需要看住的情況。寧可多容許一個。要收緊先抓一份冷啟動的 console_log 確認只有一個 ActionID
+              launches_sent += lr2.ok ? 1 : 0;
               BOOST_LOG(warning) << "[VIPLE-VR-ORCH] Steam did not react to " << url << " within "
                                  << std::chrono::duration_cast<std::chrono::seconds>(k_launch_vr_wait).count() << " s - sent " << url_plain << " ("
                                  << (lr2.ok ? "ok" : lr2.detail) << ")";
@@ -3220,6 +3722,9 @@ namespace vr::orchestrator {
       if (job.neg.pcvr && !job.neg.bench && !job.app.steam_app_id.empty() && shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {
         run_direct_session(job);
         return;
+      }
+      if (!job.app.steam_app_id.empty()) {
+        cancel_leftover_launch(job.app.steam_app_id);
       }
 #endif
       const auto &neg = job.neg;
@@ -3583,18 +4088,61 @@ namespace vr::orchestrator {
       steady::time_point t_hmd_present {};
 #ifdef _WIN32
       int64_t app_launch_wall_ms = 0;  // 牆上時間（ms since epoch），跟遊戲行程的建立時刻比
+      std::filesystem::path steamvr_install_dir;  // §VR-LAUNCH-LEFTOVER
+      bool steamvr_pre_running = false;
+      bool steamvr_game_connected = false;
+      uint64_t steamvr_leftover_seq = 0;  // 送出啟動時這款遊戲的啟動序號（收場時變了就不登記）
+      int steamvr_launches_sent = 0;  // 這一場自己送出幾次啟動
+      struct steamvr_leftover_scope_t {
+        host_watch_t &watch;
+        bool &sent;
+        bool &ok;
+        bool &connected;
+        bool &pre_running;
+        std::filesystem::path &install_dir;
+        uint64_t &launch_seq;
+        int &launches_sent;
+        std::string steam_app_id;
+
+        ~steamvr_leftover_scope_t() {
+          if (!sent || !ok || connected || pre_running || !watch.begun || install_dir.empty()) {
+            return;
+          }
+          const uint32_t sid = static_cast<uint32_t>(std::strtoul(steam_app_id.c_str(), nullptr, 10));
+          if (sid == 0) {
+            return;
+          }
+          watch.flush();
+          if (watch.track.state() == host_action::launch_state_e::pending && platf::win_vr::find_game_processes(install_dir).empty()) {
+            start_leftover_launch(sid, std::move(watch.tail), std::move(watch.track), launch_seq, launches_sent, install_dir);
+            watch.begun = false;
+            watch.end();
+          }
+        }
+      } steamvr_leftover_scope {watch, app_launch_sent, app_launch_ok, steamvr_game_connected, steamvr_pre_running, steamvr_install_dir,
+                                steamvr_leftover_seq, steamvr_launches_sent, job.app.steam_app_id};
 #endif
       const auto send_app_launch = [&]() {
 #ifdef _WIN32
-        if (const uint32_t sid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10); sid != 0 && !env.steam_root.empty()) {
-          watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
+        if (const uint32_t sid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10); sid != 0) {
+          steamvr_install_dir = platf::win_vr::steam_install_dir(sid);
+          if (!steamvr_install_dir.empty()) {
+            steamvr_pre_running = !platf::win_vr::find_game_processes(steamvr_install_dir).empty();
+          }
+          if (!env.steam_root.empty()) {
+            watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
+          }
         }
+        steamvr_leftover_seq = cancel_leftover_launch(job.app.steam_app_id);
         app_launch_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 #endif
         app_launch_at = steady::now();
         // args 非空時 launch_vr_app 改走 steam.exe -applaunch；失敗會自己退回 url 並印 warning
         app_launch_ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
         app_launch_sent = true;
+#ifdef _WIN32
+        steamvr_launches_sent += app_launch_ok ? 1 : 0;
+#endif
         return app_launch_ok;
       };
       // §VR-REUSE-IDLE：沿用的 SteamVR 等不到 Present 時改走重啟，回到這裡從 LAUNCH_STEAMVR 再跑一次（只會發生一次：
@@ -3966,6 +4514,9 @@ namespace vr::orchestrator {
             game_up = a && a->appid == job.app.steam_app_id;
           }
           if (game_up) {
+#ifdef _WIN32
+            steamvr_game_connected = true;
+#endif
             watch.end();
             if (holding && hold_mark_ready()) {
               hold_ready_exit = true;
@@ -3980,6 +4531,8 @@ namespace vr::orchestrator {
               holding = hold_enter(job, ev.task) || holding;
             } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
+            } else if (ev.kind == host_action::event_t::kind_e::steam_busy) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - waiting";
             }
           }
           if (holding) {
@@ -4698,6 +5251,12 @@ namespace vr::orchestrator {
       }
       g_quit = false;
       g_running = true;
+#if defined(__linux__) || defined(_WIN32)
+      {
+        std::lock_guard llk(g_leftover_mtx);
+        g_leftover_shutdown = false;
+      }
+#endif
       // §REVIEW-1215 R028：啟動時的 guard 還原必須在 g_thread 建立之前做完，否則會和 thread_main 第一次 maintenance
       // 同時還原同一份檔案與登錄值（兩邊都先檢查 pending 再還原，沒有共用鎖）
       // §VR-COMPAT：最早的一卡一眼失敗紀錄（vr_dualgpu_state.json）改名留作備份（只讀寫 server 自己的設定目錄）
@@ -4745,6 +5304,23 @@ namespace vr::orchestrator {
     if (g_thread.joinable()) {
       g_thread.join();
     }
+#if defined(__linux__) || defined(_WIN32)
+    {
+      std::thread to_join;
+      {
+        std::lock_guard llk(g_leftover_mtx);
+        g_leftover_shutdown = true;
+        g_leftover_entries.clear();
+        if (g_leftover_thread.joinable()) {
+          to_join = std::move(g_leftover_thread);
+        }
+      }
+      g_leftover_cv.notify_all();
+      if (to_join.joinable()) {
+        to_join.join();
+      }
+    }
+#endif
     std::lock_guard lk(g_mtx);
     g_running = false;
   }
@@ -4895,6 +5471,8 @@ namespace vr::orchestrator {
       set_session_steam_app_id(app.steam_app_id);
     }
     g_cv.notify_all();
+    // §VR-LAUNCH-LEFTOVER：這裡不再取消殘留監看。/launch 在 proc::execute() 已經做過，編排執行緒送出啟動之前也會再做並記下
+    // 序號；在這裡（已經叫醒編排執行緒之後）多加一次，萬一比編排執行緒記號碼還晚，那一場收場時會把自己當成被取代
     return true;
   }
 
@@ -4970,6 +5548,16 @@ namespace vr::orchestrator {
 
   uint32_t video_notice_seq() {
     return g_video_notice.load();
+  }
+
+  steam_busy_notice_t steam_busy_notice() {
+    const uint32_t v = g_steam_busy_notice.load(std::memory_order_acquire);
+    return {v >> 8, static_cast<uint8_t>(v & 0xff)};
+  }
+
+  std::string steam_busy_notice_task() {
+    std::lock_guard lk(g_steam_busy_task_mtx);
+    return g_steam_busy_task;
   }
 
   bool active() {
@@ -5129,6 +5717,55 @@ namespace vr::orchestrator {
       BOOST_LOG(info) << "[VIPLE-VR-HOLD] desktop stream started by the headset (app " << app_id << ") - the hold stays "
                       << host_action::state_name(g_hold.state());
     }
+  }
+
+  uint64_t cancel_leftover_launch(const std::string &steam_app_id, bool new_launch) {
+#if defined(__linux__) || defined(_WIN32)
+    const uint32_t appid = static_cast<uint32_t>(std::strtoul(steam_app_id.c_str(), nullptr, 10));
+    if (appid == 0) {
+      return 0;
+    }
+    std::vector<std::pair<uint32_t, int64_t>> removed;
+    const int64_t t = now_ms();
+    uint64_t seq = 0;
+    {
+      std::unique_lock lk(g_leftover_mtx);
+      if (new_launch) {
+        seq = ++g_leftover_launch_seq[appid];
+      } else if (const auto it = g_leftover_launch_seq.find(appid); it != g_leftover_launch_seq.end()) {
+        seq = it->second;
+      }
+      for (auto it = g_leftover_entries.begin(); it != g_leftover_entries.end();) {
+        if (it->appid == appid) {
+          removed.emplace_back(it->appid, t - it->started_ms);
+          it = g_leftover_entries.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      if (g_leftover_busy_appid == appid) {
+        g_leftover_busy_cancelled = true;
+        if (g_leftover_busy_stopping) {
+          // 正在停同一款遊戲的殘留行程：等停完再放行新啟動，避免剛開的行程被殺掉。這裡可能是唯一的那條 HTTPS 執行緒，
+          // 所以有上限（停一款遊戲最久約 11 秒）
+          // §REVIEW-1220 T22：不修（第 6 條之一）——最久會讓 HTTPS 執行緒等 12 秒（Linux 的 terminate_game 是 TERM 5 秒＋KILL 3 秒＋3 秒），
+          // 期間其他 client 的輪詢沒有回應。只發生在「殘留的遊戲正在被關的那幾秒，使用者又開同一款」；要縮短得讓
+          // terminate_game／terminate_game_processes 接受中止回呼（兩個平台、收場也共用），不然提早放行會關到剛開的那一份。
+          g_leftover_cv.wait_for(lk, 12s, [&]() {
+            return !g_leftover_busy_stopping || g_leftover_busy_appid != appid;
+          });
+        }
+      }
+    }
+    for (const auto &[id, ms] : removed) {
+      log_leftover_done(id, "cancelled", ms);
+    }
+    return seq;
+#else
+    (void) steam_app_id;
+    (void) new_launch;
+    return 0;
+#endif
   }
 
   uint64_t prewarm() {

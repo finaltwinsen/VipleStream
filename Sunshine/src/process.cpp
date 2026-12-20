@@ -873,6 +873,11 @@ namespace proc {
       }
     }
 
+    // §VR-LAUNCH-LEFTOVER：同一款遊戲又有新的啟動（平面或 VR），取消殘留啟動監看，這一次歸新的場次
+    if (!_app.steam_app_id.empty()) {
+      ::vr::orchestrator::cancel_leftover_launch(_app.steam_app_id);
+    }
+
     // §STEAM-RELAUNCH：使用者剛結束同一款 Steam 遊戲、它還沒關完就又啟動。Steam 這時多半會放棄這次啟動，所以等它關完才跑
     // 啟動指令。等待放在看門狗、不放在這裡：最久要十幾秒，HTTPS 只有一條執行緒，擋住它會讓 client 的輪詢以為 host 離線
     //（甚至改走中繼、換掉這一場要用的位址）。

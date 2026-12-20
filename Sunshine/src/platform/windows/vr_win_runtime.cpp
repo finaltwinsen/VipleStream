@@ -712,7 +712,16 @@ namespace platf::win_vr {
     const std::string id = std::to_string(steam_appid);
     for (const auto &app : scan->apps) {
       if (app.app_id == id && !app.install_dir.empty()) {
-        return path_from_u8(app.install_dir);
+        fs::path dir = path_from_u8(app.install_dir);
+        if (dir.filename().empty()) {
+          dir = dir.parent_path();  // 結尾的分隔符
+        }
+        // appmanifest 的 installdir 是空的時，路徑停在 …\steamapps\common：拿它去找／結束行程的話，那個收藏庫底下
+        // 每一款遊戲都會被當成這一款（§VR-LAUNCH-LEFTOVER 起走 SteamVR 的場次也用這個資料夾關行程）
+        if (dir.empty() || (_wcsicmp(dir.filename().c_str(), L"common") == 0 && _wcsicmp(dir.parent_path().filename().c_str(), L"steamapps") == 0)) {
+          return {};
+        }
+        return dir;
       }
     }
     return {};

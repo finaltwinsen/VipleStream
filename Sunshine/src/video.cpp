@@ -564,8 +564,16 @@ namespace video {
       }
     }
 
-    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
-      return device && device->vr_mv_mode > 0 && device->vr_mv_take(compressed, grid_w, grid_h, host_off);
+    std::shared_ptr<vr_game_mv_job_t> vr_mv_begin_job() override {
+      return (device && device->vr_mv_mode > 0) ? device->vr_mv_begin_job() : nullptr;
+    }
+
+    void vr_mv_finish_job(const std::shared_ptr<vr_game_mv_job_t> &job) override {
+      if (device && device->vr_mv_mode > 0) {
+        device->vr_mv_finish_job(job);
+      } else if (job && job->state.load(std::memory_order_acquire) == vr_game_mv_job_t::pending) {
+        job->state.store(vr_game_mv_job_t::failed, std::memory_order_release);
+      }
     }
 
     void request_idr_frame() override {
@@ -659,8 +667,16 @@ namespace video {
       }
     }
 
-    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
-      return device && device->vr_mv_mode > 0 && device->vr_mv_take(compressed, grid_w, grid_h, host_off);
+    std::shared_ptr<vr_game_mv_job_t> vr_mv_begin_job() override {
+      return (device && device->vr_mv_mode > 0) ? device->vr_mv_begin_job() : nullptr;
+    }
+
+    void vr_mv_finish_job(const std::shared_ptr<vr_game_mv_job_t> &job) override {
+      if (device && device->vr_mv_mode > 0) {
+        device->vr_mv_finish_job(job);
+      } else if (job && job->state.load(std::memory_order_acquire) == vr_game_mv_job_t::pending) {
+        job->state.store(vr_game_mv_job_t::failed, std::memory_order_release);
+      }
     }
 
     void request_idr_frame() override {
@@ -1528,9 +1544,12 @@ namespace video {
     return chosen_encoder && chosen_encoder->hevc[encoder_t::PASSED] && chosen_encoder->hevc[encoder_t::DYNAMIC_RANGE];
   }
 
-  bool bitrate_change_rebuilds_encoder() {
+  bool bitrate_change_rebuilds_encoder(int video_format) {
     const auto *const encoder = chosen_encoder;  // 控制執行緒也會問；重新探測時它會暫時變空
-    return encoder && std::string_view(encoder->name) == "quicksync"sv;
+    if (!encoder) {
+      return false;
+    }
+    return qsv_rebuild::encoder_rebuilds_for_bitrate(encoder->name, video_format);
   }
 
   bool active_encoder_is_nvenc() {
@@ -2476,6 +2495,13 @@ namespace video {
     auto &vps = session.vps;
 
     const auto enc_start = std::chrono::steady_clock::now();
+    // §VR-MV-AFTER-SEND：若 send_frame 失敗、receive EAGAIN 或出錯提前返回，也要收掉已 dispatch 的向量工作
+    bool vr_mv_finished = false;
+    auto vr_mv_guard = util::fail_guard([&]() {
+      if (!vr_mv_finished) {
+        session.vr_mv_finish_job(nullptr);
+      }
+    });
     // send the frame to the encoder
     auto ret = avcodec_send_frame(ctx.get(), frame);
     if (ret < 0) {
@@ -2553,6 +2579,8 @@ namespace video {
         session.replacements_shared = std::shared_ptr<const std::vector<packet_raw_t::replace_t>>(store, &store->list);
       }
 
+      std::shared_ptr<vr_game_mv_job_t> vr_mv_job;
+      bool vr_mv_this_pkt = false;
       if (av_packet && av_packet->pts == frame_nr) {
         packet->frame_timestamp = frame_timestamp;
         // §VIPLE-VR-LAT10：記錄編碼起訖時間
@@ -2570,20 +2598,18 @@ namespace video {
             packet->flat_mv = std::move(nal);
           }
         }
-        // §VR-FRUC-SRV：這一張的 VR server 協力殘差 MV（無遊戲深度 MV 或 force_image 時附掛）
-        if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
-            (!packet->vr_meta.game_mv || config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image)) {
-          std::vector<uint8_t> comp;
-          uint16_t gw = 0, gh = 0;
-          bool host_off = false;
-          if (session.vr_mv_take(comp, gw, gh, host_off) && !comp.empty()) {
-            auto job = std::make_shared<vr_game_mv_job_t>();
-            job->compressed = std::move(comp);
-            job->state.store(vr_game_mv_job_t::ready, std::memory_order_release);
-            packet->vr_meta.game_mv = std::move(job);
-            packet->vr_meta.game_mv_meta.k_step = 1;
-            packet->vr_meta.game_mv_meta.gain_q10 = 1024;
-            packet->vr_meta.game_mv_meta.repeat_marker = false;
+        // §VR-MV-AFTER-SEND：先掛 pending 工作，影像送出之後再收尾（影像不等向量）
+        if (!vr_mv_finished) {
+          vr_mv_this_pkt = true;
+          if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
+              (!packet->vr_meta.game_mv || config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image)) {
+            if (auto job = session.vr_mv_begin_job()) {
+              vr_mv_job = job;
+              packet->vr_meta.game_mv = std::move(job);
+              packet->vr_meta.game_mv_meta.k_step = 1;
+              packet->vr_meta.game_mv_meta.gain_q10 = 1024;
+              packet->vr_meta.game_mv_meta.repeat_marker = false;
+            }
           }
         }
       }
@@ -2609,6 +2635,10 @@ namespace video {
       }
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
+      if (vr_mv_this_pkt) {
+        vr_mv_finished = true;
+        session.vr_mv_finish_job(vr_mv_job);
+      }
     }
 
     return 0;
@@ -2619,6 +2649,8 @@ namespace video {
     auto encoded_frame = session.encode_frame(frame_nr);
     const auto enc_end = std::chrono::steady_clock::now();
     if (encoded_frame.data.empty()) {
+      // §VR-MV-AFTER-SEND：編碼失敗時仍要把已 dispatch 的收掉或清掉 staged，不可留到下一張
+      session.vr_mv_finish_job(nullptr);
       BOOST_LOG(error) << "NvENC returned empty packet";
       return -1;
     }
@@ -2652,16 +2684,12 @@ namespace video {
     if (auto nal = session.flat_mv_take_for(frame_nr)) {
       packet->flat_mv = std::move(nal);
     }
-    // §VR-FRUC-SRV：NVENC 路徑附掛 VR server 協力殘差 MV
+    // §VR-MV-AFTER-SEND：先掛 pending 工作，影像送出之後再收尾（影像不等向量）
+    std::shared_ptr<vr_game_mv_job_t> vr_mv_job;
     if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
         (!packet->vr_meta.game_mv || config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image)) {
-      std::vector<uint8_t> comp;
-      uint16_t gw = 0, gh = 0;
-      bool host_off = false;
-      if (session.vr_mv_take(comp, gw, gh, host_off) && !comp.empty()) {
-        auto job = std::make_shared<vr_game_mv_job_t>();
-        job->compressed = std::move(comp);
-        job->state.store(vr_game_mv_job_t::ready, std::memory_order_release);
+      if (auto job = session.vr_mv_begin_job()) {
+        vr_mv_job = job;
         packet->vr_meta.game_mv = std::move(job);
         packet->vr_meta.game_mv_meta.k_step = 1;
         packet->vr_meta.game_mv_meta.gain_q10 = 1024;
@@ -2669,6 +2697,7 @@ namespace video {
       }
     }
     packets->raise(std::move(packet));
+    session.vr_mv_finish_job(vr_mv_job);
 
     return 0;
   }
@@ -2993,8 +3022,11 @@ namespace video {
 
       // §SF-PARAMSETS-AVC：FFmpeg 的 *_nvenc 每次改碼率都 reset＋IDR，驅動在 reset 時照新碼率重選 level／tier，
       // 參數集（VPS／SPS、AV1 sequence header）就在場次中途改變（理由與算法見 avcodec_level_pin.h）。開啟前照整場
-      // 最高碼率明確給 level 與 tier。Windows 的 NVENC 不走這裡（原生 SDK，見 nvenc_base 的 pin_level_for_reconfigure）；
-      // vaapi／vulkan 的參數集只在初始化時產生，不受改碼率影響，所以只處理 nvenc。
+      // 最高碼率明確給 level 與 tier。Windows 的 NVENC 不走這裡（原生 SDK，見 nvenc_base 的 pin_level_for_reconfigure）。
+      // 只處理 nvenc。vaapi／vulkan 的參數集只在初始化時產生，就地不會變；但 §ABR-REBUILD 用新碼率重建編碼器時
+      // FFmpeg 會照新碼率重選 level，VPS／SPS 可能跟著變（逐位元組比對參數集的 client，例如頭盔的 v4l2m2m，
+      // 會丟掉那張 IDR、重建解碼器再要一張，停頓比較久）。還沒處理：要把場次原始碼率另外傳進來才能對它們也固定 level
+      // （重建時 config.bitrate 已被 encode_run 開頭覆寫成新碼率，不能直接拿來算）。
       bool level_pinned = false;
       const std::string_view codec_name = video_format.name;
       if (!level_pin_refused && codec_name.ends_with("_nvenc") && !av_dict_get(options, "level", nullptr, 0)) {
@@ -3790,15 +3822,22 @@ namespace video {
     // §QSV-ABR（2026-11-25）：Intel QuickSync（hevc_qsv）不接受執行中改碼率：FFmpeg 改 bit_rate 後呼叫 MFX Reset，
     // 回「incompatible video parameters」，之後每張都編不出來、編碼器重建，重建又用 session 起始碼率（VR 是 150 Mbps 上限），
     // ABR 再調降又失敗——實機（UHD 770、眼鏡 VR）每秒只剩約 10 張，連續 30 次後整場結束。
-    // 所以 QuickSync 的碼率變動改成「用新碼率重建編碼器」：變動不到 10% 不動；同一個編碼器至少用 2 秒才重建，
-    // 期間到的變動只留最後一個。
-    const bool qsv_rebuild_mode = qsv_rebuild_kbps != nullptr && std::string_view(encoder.name) == "quicksync"sv;
+    // §ABR-REBUILD：不只 QuickSync，FFmpeg 裡除了 *_nvenc 與 libx264 之外（*_amf、*_vaapi、*_mf、*_vulkan、
+    // *_videotoolbox、libx265、libsvtav1 等）只在開編碼器時讀一次碼率，之後改 avctx->bit_rate 不生效。
+    // 所以這些編碼器的碼率變動都改成「用新碼率重建編碼器」：變動不到 10% 不動；時機沿用 qsv_rebuild::due
+    // （調降滿 2 秒、回升到 2 倍或滿 10 秒），期間到的變動只留最後一個。
+    // 直接看實際開啟的 codec 名稱；原生 NVENC、Linux VR CUDA、PyroWave 與 *_nvenc／libx264 不受影響。
+    const auto *const rebuild_ff_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
+    const char *const rebuild_codec_name = rebuild_ff_session && rebuild_ff_session->avcodec_ctx && rebuild_ff_session->avcodec_ctx->codec && rebuild_ff_session->avcodec_ctx->codec->name ?
+                                             rebuild_ff_session->avcodec_ctx->codec->name :
+                                             nullptr;
+    const bool rebuild_mode = qsv_rebuild_kbps != nullptr && rebuild_codec_name != nullptr && !qsv_rebuild::takes_bitrate_in_place(rebuild_codec_name);
     const auto encoder_created_at = std::chrono::steady_clock::now();
     int qsv_pending_kbps = 0;
     // 還沒輪到重建就因為別的原因離開（改解析度、改幀率）：把待套用的碼率交給下一個編碼器。控制端已經當成套用了，
     // 不帶出去的話會一直停在舊碼率
     const auto qsv_keep_pending = util::fail_guard([&]() {
-      if (qsv_rebuild_mode && qsv_pending_kbps > 0) {
+      if (rebuild_mode && qsv_pending_kbps > 0) {
         *qsv_rebuild_kbps = qsv_pending_kbps;
       }
     });
@@ -3829,10 +3868,12 @@ namespace video {
       // 第三輪審查 C13：這個提示不在這裡印（每次調碼率都會走這裡；沒開 vr_abr_fast 時沒有控制器夾上限，會整段半速洗版），
       // 改在分頻剛變動的那一次（下方 vr_rate_applied）照實印一行
       auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
-      if (qsv_rebuild_mode && avcodec_session && avcodec_session->avcodec_ctx) {
+      if (rebuild_mode && avcodec_session && avcodec_session->avcodec_ctx) {
         const int64_t current_kbps = std::max<int64_t>(1, avcodec_session->avcodec_ctx->rc_max_rate / 1000);
-        const int64_t diff = enc_kbps > current_kbps ? enc_kbps - current_kbps : current_kbps - enc_kbps;
-        if (diff * 10 < current_kbps) {
+        // 建立編碼器時碼率會被主機的 max_bitrate 夾過（rc_max_rate 是夾過的值），這裡要用同一把尺比：
+        // 不夾的話目標高過上限時每次調整都算「差超過 10%」，重建出碼率一模一樣的編碼器，白送一張關鍵幀
+        const int want_kbps = qsv_rebuild::rebuild_target_kbps(enc_kbps, config::video.max_bitrate, current_kbps);
+        if (want_kbps == 0) {
           qsv_pending_kbps = 0;
           return true;  // 差不到 10%：維持目前的編碼器，當作已套用
         }
@@ -3841,8 +3882,8 @@ namespace video {
         // 場次重建後，之後往上調的碼率可能只送得出一部分。要改成存控制器目標、另留場次上限、重建後重新換算一次，
         // 動到 QSV 重建與 ABR 的整條路徑；只有 Intel QuickSync 的主機跑半速 VR 場次才驗得了（看 [VIPLE-ABR] quicksync
         // 重建行與實際送出碼率），手邊沒有。分頻 1 且沒換更新率時 enc_kbps 等於目標，不受影響。
-        qsv_pending_kbps = enc_kbps;
-        BOOST_LOG(info) << "[VIPLE-ABR] quicksync: " << kbps << " kbps needs an encoder rebuild (in-place change is rejected)";
+        qsv_pending_kbps = want_kbps;
+        BOOST_LOG(info) << "[VIPLE-ABR] " << rebuild_codec_name << ": " << kbps << " kbps needs an encoder rebuild (in-place change is not supported)";
         return true;
       }
       // §REVIEW-1219：不修——FFmpeg 的 *_nvenc 只要 bit_rate／rc_max_rate／rc_buffer_size 有變，nvenc.c 的 reconfig_encoder()
@@ -3925,8 +3966,8 @@ namespace video {
     };
     // §REVIEW-1204：編碼器在場次中途重建（解析度、HDR、擷取裝置改變）時，新的編碼器從場次建立時的碼率起跑；控制器的值沒變就
     // 不會重送，經 Tailscale 這類窄路徑等於突然跳回上限（VR 是 150 Mbps）。把上一個編碼器實際套用的值先套回去。
-    // QuickSync 有自己的重建路徑（上面的 qsv_rebuild_kbps）。
-    if (applied_kbps && *applied_kbps > 0 && *applied_kbps != last_applied_bitrate_kbps && !qsv_rebuild_mode) {
+    // 改碼率要重建的編碼器有自己的重建路徑（上面的 qsv_rebuild_kbps）。
+    if (applied_kbps && *applied_kbps > 0 && *applied_kbps != last_applied_bitrate_kbps && !rebuild_mode) {
       const int carry_kbps = *applied_kbps;
       if (apply_encoder_bitrate(carry_kbps, carry_kbps < last_applied_bitrate_kbps)) {
         BOOST_LOG(info) << "[VIPLE-ABR] rebuilt encoder continues at " << carry_kbps << " kbps (session start was " << last_applied_bitrate_kbps << ')';
@@ -4209,11 +4250,11 @@ namespace video {
           }
         }
       }
-      // §QSV-ABR：到時間就用最後一個待套用的碼率重建（離開 encode_run，外層迴圈會照 *qsv_rebuild_kbps 建新的編碼器）
+      // §QSV-ABR／§ABR-REBUILD：到時間就用最後一個待套用的碼率重建（離開 encode_run，外層迴圈會照 *qsv_rebuild_kbps 建新的編碼器）
       // 12-16：回升改成夠大一步才重建（qsv_rebuild_policy.h），不再每一步都重建。
-      if (qsv_rebuild::due(config.bitrate, qsv_pending_kbps, (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - encoder_created_at).count())) {
+      if (rebuild_mode && qsv_rebuild::due(config.bitrate, qsv_pending_kbps, (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - encoder_created_at).count())) {
         *qsv_rebuild_kbps = qsv_pending_kbps;
-        BOOST_LOG(info) << "[VIPLE-ABR] quicksync: rebuilding the encoder at " << qsv_pending_kbps << " kbps";
+        BOOST_LOG(info) << "[VIPLE-ABR] " << rebuild_codec_name << ": rebuilding the encoder at " << qsv_pending_kbps << " kbps";
         return;
       }
 
@@ -4365,8 +4406,11 @@ namespace video {
           }
           frame_timestamp = img->frame_timestamp;
           vr_repeated = false;
-          if (carry_img && !disp->is_event_driven()) {
-            *carry_img = img;  // §ENC-REBUILD-CARRY：編碼器重建時從這一張接著（只給輪詢式的桌面擷取）
+          if (carry_img && config.captureSource == 0) {
+            // §ENC-REBUILD-CARRY：編碼器重建時從這一張接著。桌面擷取都帶，含事件驅動的 portal／KWin 虛擬螢幕
+            // （§ABR-REBUILD 之後 vaapi／vulkan 改碼率也會重建；靜止桌面上事件驅動的擷取不會再送新影像，
+            // 不帶的話新編碼器只有全黑的佔位圖）。VR 來源（1／2）不帶
+            *carry_img = img;
           }
           if (config.captureSource == 1 || config.captureSource == 2) {
             vr_last_img_meta = img->vr;  // §C.4：display_vr_t／display_palvr_t 帶來的 renderPose／epoch
@@ -5039,7 +5083,7 @@ namespace video {
     // 馬上再建一個編碼器重試，沒有間隔也沒有上限——持續失敗時就是全速空轉（Windows 的 NVENC 每次還多一條拆除執行緒）。
     // 很快就返回、又不是顯示器重新初始化造成的，算一次快速失敗：之後每次多等一點，連續 30 次就結束這條串流。
     int fast_failures = 0;
-    int qsv_rebuild_kbps = 0;  // §QSV-ABR：QuickSync 因碼率改變而重建時，下一個編碼器用的碼率
+    int qsv_rebuild_kbps = 0;  // §QSV-ABR／§ABR-REBUILD：不能就地改碼率的編碼器重建時，下一個編碼器用的碼率
     int applied_kbps = 0;  // §REVIEW-1204：最後一次真的套用的碼率（0＝還沒改過），編碼器重建時沿用
     fps_change_state_t fps_state;  // §FPS-CHANGE：0x5504 改過的幀率，編碼器重建／顯示器 reinit 時沿用
     std::shared_ptr<platf::img_t> carry_img;  // §ENC-REBUILD-CARRY：上一個編碼器最後編的影像（同一個顯示器上重建時沿用）

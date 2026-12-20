@@ -517,6 +517,12 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-DXVK-SHARE（2026-12-18，2.1.28）：「啟用」時這款遊戲的影片在雙顯卡加速下顯示不出來（DXVK 開不了另一個裝置的共用貼圖）。
 // payload {u8 code}。舊 client 不認得，不顯示
 #define VIPLE_VR_NOTICE_GAME_VIDEO_BLANK 8
+// §VR-GAME-NOT-IN-VR（2026-12-20）：Windows 主機走 SteamVR 時，啟動的遊戲視窗開著卻一直沒進 VR（可能停在主機桌面等人操作，
+// 或要在遊戲設定裡開啟 VR）。payload {u8 code}。舊 client 不認得，不顯示
+#define VIPLE_VR_NOTICE_GAME_NOT_IN_VR 9
+// §VR-STEAM-BUSY（2026-12-20）：主機的 Steam 正在更新遊戲或做啟動前準備（處理著色器、安裝腳本等），完成後會自動啟動。
+// payload {u8 code, u8 kind}（kind：1＝正在更新，2＝其他準備工作）。舊 client 不認得，不顯示
+#define VIPLE_VR_NOTICE_STEAM_BUSY 10
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀

@@ -71,6 +71,7 @@ namespace boost {
 #endif
 namespace video {
   struct config_t;
+  struct vr_game_mv_job_t;  // src/vr/vr_game_mv_job.h
 }  // namespace video
 
 namespace nvenc {
@@ -453,12 +454,18 @@ namespace platf {
       return false;
     }
 
-    /// §VR-FRUC-SRV：取出這一張 VR 幀的壓縮殘差 MV（vr::mv_codec 格式，含 12B 標頭）。只有 Windows D3D11 編碼裝置實作
-    virtual bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) {
-      return false;
+    /// §VR-MV-AFTER-SEND：這一張有沒有 VR 協力向量要收尾（已 dispatch、待送停用通知、或上一輪留下的結果）。
+    /// 有就建工作（停用通知可直接標 ready）回傳，沒有回 nullptr。
+    virtual std::shared_ptr<video::vr_game_mv_job_t> vr_mv_begin_job() {
+      return nullptr;
     }
 
-    /// §VR-FRUC-SRV：在硬體編碼送出後的並行視窗內派發並完成已暫存的 VR MV 計算
+    /// §VR-MV-AFTER-SEND：影像封包送出後收尾 VR 協力向量，寫進 job->compressed 並標 ready／failed。
+    /// job 為 nullptr 時也要把已 dispatch 的收掉（統計與參考影像更新不可略過）。
+    virtual void vr_mv_finish_job(const std::shared_ptr<video::vr_game_mv_job_t> & /*job*/) {
+    }
+
+    /// §VR-MV-AFTER-SEND：在硬體編碼送出後的並行視窗內只派發（dispatch）已暫存的 VR MV 計算，不在此做收尾
     virtual void vr_mv_run_staged() {
     }
 

@@ -124,6 +124,16 @@ namespace vr::orchestrator {
   /// 就送 NOTICE VIPLE_VR_NOTICE_GAME_VIDEO_BLANK 給頭盔（0＝這個 server 還沒發生過）
   uint32_t video_notice_seq();
 
+  /// §VR-STEAM-BUSY：主機的 Steam 正在更新遊戲或做啟動前準備。seq 每次加一（0＝這個 server 還沒發生過），
+  /// kind：1＝正在更新、2＝其他準備工作。忙的期間每 30 秒再遞增一次 seq；stream.cpp 看到 seq 變了就送 NOTICE 給頭盔
+  struct steam_busy_notice_t {
+    uint32_t seq = 0;
+    uint8_t kind = 0;
+  };
+
+  steam_busy_notice_t steam_busy_notice();
+  std::string steam_busy_notice_task();
+
   /// running() 用：狀態 1–13，或 ERROR 的前 10 s
   bool active();
 
@@ -217,4 +227,9 @@ namespace vr::orchestrator {
 
   /// §VR-HOST-ACTION：一般（非 VR）的 /launch 成功了；是 HOLD 中的頭盔的話記一行 log（HOLD 不受影響）
   void note_desktop_launch(const std::string &caller_uuid, const std::string &app_id);
+
+  /// §VR-LAUNCH-LEFTOVER：同一款遊戲又有新的 /launch 或 /resume（VR 或平面）時取消殘留啟動的監看。
+  /// new_launch＝這是一次新的啟動（/resume 接回執行中的那一份不是）：還在收場的舊場次之後就不會把 Steam 手上那一次
+  /// 登記成殘留。回這款遊戲目前的啟動序號（編排自己送出啟動時記下來用）。
+  uint64_t cancel_leftover_launch(const std::string &steam_app_id, bool new_launch = true);
 }  // namespace vr::orchestrator
