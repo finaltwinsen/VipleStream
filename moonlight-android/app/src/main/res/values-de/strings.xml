@@ -544,4 +544,7 @@
     <string name="xfer_pick_unavailable">Die Auswahl einer Datei zum Senden ist derzeit nicht verfügbar</string>
     <string name="videoformat_pyrowave">PyroWave bevorzugen (Ultra-Low-Latency-LAN)</string>
     <string name="update_permission_fallback_hint">Die Seite für die Installationsberechtigung konnte nicht direkt geöffnet werden. Aktiviere „Unbekannte Apps installieren“ in den App-Infos.</string>
+    <string name="category_external_display_settings">§ 02 · Externer Bildschirm und XR-Brille</string>
+    <string name="category_network_settings">§ 09 · Netzwerk (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonyme Protokolle</string>
 </resources>

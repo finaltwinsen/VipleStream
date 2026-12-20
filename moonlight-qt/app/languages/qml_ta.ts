@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>படத்திலிருந்து கண்டறி</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>தரம்</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>அசல் தரம்</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>தானியங்கி: கணினி பகிரும் வீடியோவுக்கு இணைப்பு மிக மெதுவாக இருந்தால், கணினி மாற்றும் குறைந்த பிட்ரேட் பதிப்பு இயக்கப்படும்; இணைப்பு போதுமான வேகத்தை அடைந்ததும் அசலுக்குத் திரும்பும்.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>பட்டியல் காட்சி</translation>
@@ -5361,6 +5376,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1 (பாதி)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>ஹெட்செட் பளு அதிகம், நிரப்பல் நிறுத்தம்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>நிரப்பல் நிறுத்தம்</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>தெளிவு</translation>
@@ -5576,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>இடையகப்படுத்துகிறது %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>இணைப்பு (%1 Mbps) இந்த வீடியோவை (%2 Mbps) விட மெதுவாக உள்ளது. சுமார் %3 நிமிடம் இடைநிறுத்தினால் இறுதிவரை நிற்காமல் இயங்கும், அல்லது தொடர்ந்து பாருங்கள்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>இணைப்பு (%1 Mbps) இந்த வீடியோவை (%2 Mbps) விட மெதுவாக உள்ளது. சிறிது நேரம் இடைநிறுத்தினால் சுமார் %3 நிமிடம் நிற்காமல் இயங்கும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>இறுதிவரை நிற்காமல் இயங்கப் போதுமான அளவு இடையகப்படுத்தப்பட்டது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>இறுதிவரை நிற்காமல் இயங்க இடையகப்படுத்துகிறது: சுமார் %1 நிமிடம் மீதம்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>இடமுள்ள அளவு இடையகப்படுத்துகிறது: பிறகு சுமார் %1 நிமிடம் நிற்காமல் இயங்கும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>இணைப்புக்கு ஏற்ப %1 Mbps ஆகக் குறைக்கப்பட்டது</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>மீண்டும் அசல் தரம்</translation>
     </message>
 </context>
 </TS>

@@ -4312,6 +4312,21 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <translation>Zjistit z obrazu</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>Kvalita</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>Původní kvalita</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Automaticky: když je připojení pro video sdílené počítačem příliš pomalé, přehrává se verze s nižším datovým tokem převedená počítačem, a jakmile je připojení dost rychlé, přepne se zpět.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>Zobrazit seznam</translation>
@@ -5361,6 +5376,18 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <translation>%1 (poloviční)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>headset přetížen, doplňování pozastaveno</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>doplňování pozastaveno</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>Rozlišení</translation>
@@ -5576,6 +5603,41 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>Načítání do vyrovnávací paměti %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>Připojení (%1 Mbps) je pomalejší než toto video (%2 Mbps). Pozastavte ho asi na %3 min a přehraje se až do konce bez zastavení, nebo sledujte dál.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>Připojení (%1 Mbps) je pomalejší než toto video (%2 Mbps). Když ho na chvíli pozastavíte, přehraje se asi %3 min bez zastavení.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Načteno dost na přehrání až do konce bez zastavení.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Načítání pro přehrání až do konce bez zastavení: zbývá asi %1 min</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Načítání, kolik se vejde: potom se přehraje asi %1 min bez zastavení</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>Sníženo na %1 Mbps podle připojení</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>Zpět na původní kvalitu</translation>
     </message>
 </context>
 </TS>

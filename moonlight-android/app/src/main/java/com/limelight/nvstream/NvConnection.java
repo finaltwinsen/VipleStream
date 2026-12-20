@@ -57,6 +57,11 @@ public class NvConnection {
     // start 執行緒之後照樣把連線建起來（沒人會再停它）。
     private final AtomicBoolean holdsConnectionPermit = new AtomicBoolean(false);
     private volatile boolean stopRequested = false;
+    // §RELEASE-GATE：/launch 還沒回來使用者就離開時，start 執行緒之後會自己補送 /cancel。從 stop() 到那次 /cancel
+    // 送完（或 start 執行緒結束）之間開著這張票，新場次會等它。下面兩個欄位由 releaseLock 保護。
+    private final Object releaseLock = new Object();
+    private boolean startThreadActive = false;
+    private SessionReleaseGate.Ticket lateCancelTicket = null;
     private final boolean isMonkey;
     private final Context appContext;
     // §REVIEW-1215 R040：不修——relayTunnel 由 start 執行緒與 stop() 兩邊讀寫、沒有共同鎖；要把 relay 建線與停止整段原子化，需實機驗。
@@ -249,6 +254,12 @@ public class NvConnection {
 
     public void stop() {
         stopRequested = true;  // §REVIEW-1104：start 執行緒拿到 permit 後會看這個旗標
+        synchronized (releaseLock) {
+            if (startThreadActive && lateCancelTicket == null) {
+                lateCancelTicket = SessionReleaseGate.SHARED.open(context.serverCert,
+                        context.streamConfig.getApp().getAppId());
+            }
+        }
         // §REVIEW-1215 R040：不修——stop() 無條件拆全域 MoonBridge、網路監看在鎖外釋放的順序維持原樣；改成只有擁有者才拆會動到所有串流的收尾順序，沒有實機驗過。
         stopMultipathNetworkWatch();  // §REVIEW-1104：釋放行動網路保活與網路監看
         // Interrupt any pending connection. This is thread-safe.
@@ -277,17 +288,79 @@ public class NvConnection {
     // §REVIEW-1215 R040：在取得 permit 之後才中止時，/launch 已經在 host 上把遊戲開起來了。
     // /cancel 會做網路 I/O，不能放在 MoonBridge.class 鎖內等（stop() 也在等這把鎖），改成背景送一次。
     private void cancelLaunchedAppInBackground() {
+        // §RELEASE-GATE：start 執行緒結束時會關掉它自己那張票，這條執行緒要有自己的
+        final SessionReleaseGate.Ticket ticket = SessionReleaseGate.SHARED.open(context.serverCert,
+                        context.streamConfig.getApp().getAppId());
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    if (!mayStillCancel(ticket)) {
+                        return;
+                    }
                     new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider).quitApp();
                     LimeLog.info("Left before the stream connection started: sent /cancel after the launch finished");
                 } catch (Exception e) {
                     LimeLog.warning("Could not cancel the app that finished launching after we left: " + e.getMessage());
+                } finally {
+                    ticket.close();
                 }
             }
         }, "NvConnection-cancel").start();
+    }
+
+    /** §RELEASE-GATE：送 /cancel 前呼叫。新場次已經等滿上限先開始時回 false（並留一行 log），這時送出去會關掉新場次。 */
+    public static boolean mayStillCancel(SessionReleaseGate.Ticket ticket) {
+        if (ticket == null || ticket.beginSend()) {
+            return true;
+        }
+        LimeLog.warning("[VIPLE-RELEASE-GATE] not sending the previous session's /cancel: a newer session has already started");
+        return false;
+    }
+
+    // §RELEASE-GATE：回 false＝使用者在等的時候離開了，不要開始
+    private boolean waitForPreviousRelease() {
+        long startNs = System.nanoTime();
+        SessionReleaseGate.Outcome outcome;
+        try {
+            outcome = SessionReleaseGate.SHARED.await(context.serverCert, SessionReleaseGate.MAX_WAIT_MS,
+                    () -> stopRequested);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        long waitedMs = (System.nanoTime() - startNs) / 1000000L;
+        if (stopRequested) {
+            // 等完的那一刻（或根本還沒開始等）使用者已經離開：/launch 還沒送，直接不要開，不必先開再補送 /cancel
+            outcome = SessionReleaseGate.Outcome.ABORTED;
+        }
+        switch (outcome) {
+            case RELEASED:
+                LimeLog.info("[VIPLE-RELEASE-GATE] waited " + waitedMs + " ms for the previous session's /cancel");
+                return true;
+            case TIMED_OUT:
+                LimeLog.warning("[VIPLE-RELEASE-GATE] the previous session's /cancel did not finish within "
+                        + waitedMs + " ms - starting anyway");
+                return true;
+            case ABORTED:
+                LimeLog.info("[VIPLE-RELEASE-GATE] left after waiting " + waitedMs
+                        + " ms for the previous session's /cancel; not starting");
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    private void finishStartThread() {
+        SessionReleaseGate.Ticket ticket;
+        synchronized (releaseLock) {
+            startThreadActive = false;
+            ticket = lateCancelTicket;
+            lateCancelTicket = null;
+        }
+        if (ticket != null) {
+            ticket.close();
+        }
     }
 
     private InetAddress resolveServerAddress() throws IOException {
@@ -940,14 +1013,30 @@ public class NvConnection {
 
     public void start(final AudioRenderer audioRenderer, final VideoDecoderRenderer videoDecoderRenderer, final NvConnectionListener connectionListener)
     {
+        synchronized (releaseLock) {
+            startThreadActive = true;
+        }
         new Thread(new Runnable() {
             public void run() {
+                try {
+                    runStart();
+                } finally {
+                    finishStartThread();
+                }
+            }
+
+            private void runStart() {
                 context.connListener = connectionListener;
                 context.videoCapabilities = videoDecoderRenderer.getCapabilities();
 
                 String appName = context.streamConfig.getApp().getAppName();
 
                 context.connListener.stageStarting(appName);
+
+                // §RELEASE-GATE：連線中對話框已經在畫面上。主機分不出 /cancel 是哪一場的，上一場的要先送完。
+                if (!waitForPreviousRelease()) {
+                    return;
+                }
 
                 try {
                     if (!startApp()) {
@@ -1012,6 +1101,13 @@ public class NvConnection {
                     // §REVIEW-1111：走到這裡代表 /launch 已經成功、遊戲已經在 host 上開起來了。離開時送的那一次 /cancel
                     // 比 /launch 早到（那時 host 上還沒有東西可關），所以這裡要再送一次，不然遊戲會留在 host 上
                     // 佔著約 60 秒，別的裝置這段時間連不進去。
+                    final SessionReleaseGate.Ticket ticket;
+                    synchronized (releaseLock) {
+                        ticket = lateCancelTicket;
+                    }
+                    if (!mayStillCancel(ticket)) {
+                        return;
+                    }
                     try {
                         new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider).quitApp();
                         LimeLog.info("Left while the app was still launching: sent /cancel after the launch finished");

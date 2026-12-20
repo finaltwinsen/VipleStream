@@ -524,4 +524,7 @@
     <string name="xfer_pick_unavailable">Alegerea unui fișier de trimis nu este disponibilă momentan</string>
     <string name="videoformat_pyrowave">Preferă PyroWave (LAN cu latență ultra-redusă)</string>
     <string name="update_permission_fallback_hint">Nu s-a putut deschide direct pagina de permisiuni pentru instalare. Activează \"Instalarea aplicațiilor necunoscute\" în Informații despre aplicație.</string>
+    <string name="category_external_display_settings">§ 02 · Ecran extern și ochelari XR</string>
+    <string name="category_network_settings">§ 09 · Rețea (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Jurnale anonime</string>
 </resources>

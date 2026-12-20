@@ -4312,6 +4312,21 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>Felismerés a képből</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>Minőség</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>Eredeti minőség</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Automatikus: ha a kapcsolat túl lassú egy, a PC által megosztott videóhoz, a PC által átalakított, alacsonyabb bitrátájú változat megy, és visszavált, amint a kapcsolat elég gyors.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>Listanézet</translation>
@@ -5361,6 +5376,18 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>%1 (fél)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>headset túlterhelt, kitöltés szünetel</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>kitöltés szünetel</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>Felbontás</translation>
@@ -5576,6 +5603,41 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>Pufferelés %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>A kapcsolat (%1 Mbps) lassabb ennél a videónál (%2 Mbps). Szüneteltesse kb. %3 percig, és megállás nélkül végigmegy, vagy nézze tovább.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>A kapcsolat (%1 Mbps) lassabb ennél a videónál (%2 Mbps). Ha egy ideig szünetelteti, kb. %3 percig megállás nélkül megy.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Elég adat van pufferelve, hogy megállás nélkül végigmenjen.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Pufferelés a megállás nélküli végigjátszáshoz: még kb. %1 perc</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Pufferelés, amennyi csak elfér: utána kb. %1 percig megállás nélkül megy</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>A kapcsolathoz igazítva %1 Mbps-ra csökkentve</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>Újra eredeti minőségben</translation>
     </message>
 </context>
 </TS>

@@ -145,6 +145,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
     // 記錄目前是否有串流正在進行（供自我更新程式 AppUpdater 檢查）
     private static volatile boolean sIsStreaming = false;
+    // 上一場的 onDestroy 常排在新一場的 onCreate 之後（結束後馬上再開），舊的不可以清掉新的狀態。只在主執行緒用
+    private static Object sStreamingOwner;
 
     public static boolean isStreaming() {
         return sIsStreaming;
@@ -494,6 +496,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // 串流活動建立，設定串流進行中旗標
         sIsStreaming = true;
+        sStreamingOwner = this;
         LimeLog.info("[VIPLE-APPTAP] stream activity created");
 
         // §LOGDROP-REC：整場的 log 錄進私有檔案，結束上傳時不受系統 logcat 緩衝區大小限制（同意上傳才錄）
@@ -2733,7 +2736,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onDestroy();
 
         // §LOGDROP-REC：停止錄製，檔案留給串流結束的上傳讀（上傳那條執行緒可能比這裡晚）
-        LogcatRecorder.stop();
+        if (sStreamingOwner == this) {
+            LogcatRecorder.stop();
+        }
 
         // §REVIEW-1207：選檔期間 onStop 刻意不結束串流。系統在這時直接銷毀 Activity（記憶體不足等）就不會再有
         // onStop，連線與檔案傳輸會留在已銷毀的 Activity 上；這裡補做 onStop 原本該做的收尾。
@@ -2744,7 +2749,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // 串流活動銷毀，清除串流進行中旗標
-        sIsStreaming = false;
+        if (sStreamingOwner == this) {
+            sIsStreaming = false;
+            sStreamingOwner = null;
+        }
+        closeReleaseTicket();  // 正常在 onStop 就交出去了；沒有 onStop 就被銷毀時不要讓下一場白等
 
         releaseVrEmulation();
         releaseQxrVideoTest();
@@ -2835,6 +2844,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Ungrab input to prevent further input device notifications
             setInputGrabState(false);
+
+            // §RELEASE-GATE：app 清單的 onResume 排在這裡與 onStop（真正停連線、送 /cancel）之間，那時就點得到 app。
+            // 等到 onStop 才登記的話，這段時間開的新場次看不到它，/cancel 一樣會關到新的
+            if (connecting || connected) {
+                openReleaseTicket();
+            }
         }
 
         super.onPause();
@@ -2887,6 +2902,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             displayedFailureDialog = true;
             stopConnection();
+            closeReleaseTicket();  // onPause 之後才連線失敗：沒有東西要停，也不會送 /cancel
 
             if (prefConfig.enableLatencyToast) {
                 int averageEndToEndLat = decoderRenderer.getAverageEndToEndLatency();
@@ -4574,6 +4590,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("[VIPLE-STREAM-ID] end id=" + vipleStreamIdForLog() + " dur=" + vipleStreamElapsedSec());
     }
 
+    // §RELEASE-GATE：這一場要送 /cancel 的登記，還沒交給停止執行緒之前放這裡。只在主執行緒用
+    private com.limelight.nvstream.SessionReleaseGate.Ticket pendingReleaseTicket = null;
+
+    private void openReleaseTicket() {
+        if (pendingReleaseTicket == null && xferHost != null && xferHttpsPort != 0 && xferServerCert != null) {
+            pendingReleaseTicket = com.limelight.nvstream.SessionReleaseGate.SHARED.open(xferServerCert,
+                    getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID));
+        }
+    }
+
+    private void closeReleaseTicket() {
+        if (pendingReleaseTicket != null) {
+            pendingReleaseTicket.close();
+            pendingReleaseTicket = null;
+        }
+    }
+
     // §REVIEW-1111：releaseOwnership＝要不要送 /cancel。/cancel 在 host 上不只拆串流，還會把遊戲關掉。
     // 使用者自己離開、或 host 正常結束時才送；意外斷線（沒畫面、控制通道斷、Wi-Fi 切換）不送——
     // host 會留著遊戲約 60 秒讓同一台裝置接回去（桌面 client 一直是這樣做的）。
@@ -4622,8 +4655,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // 解碼器還抓著暫存 Surface 時先 release，各家解碼器行為不一致。
                 externalDismissPending = true;
             }
+            // §RELEASE-GATE：在主執行緒上就登記，app 清單上下一個點擊開出的場次才看得到它
+            if (releaseOwnership) {
+                openReleaseTicket();
+            }
+            else {
+                closeReleaseTicket();  // 離開途中才斷線：這次不送 /cancel，別讓下一場等
+            }
+            final com.limelight.nvstream.SessionReleaseGate.Ticket releaseTicket = pendingReleaseTicket;
+            pendingReleaseTicket = null;  // 之後由下面那條執行緒關
             new Thread() {
                 public void run() {
+                    try {
+                        teardownAndRelease();
+                    } finally {
+                        if (releaseTicket != null) {
+                            releaseTicket.close();
+                        }
+                    }
+                    if (sessionEndSummary != null) {
+                        LogDrop.autoUploadAsync(getApplicationContext(), sessionEndSource, "session-end", sessionEndSummary);
+                    }
+                }
+
+                private void teardownAndRelease() {
                     // §REVIEW-1104：先 conn.stop() 釋放 semaphore；quitApp() 沒有讀取逾時，卡住不能擋住 teardown
                     try {
                         conn.stop();
@@ -4657,7 +4712,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         if (!releaseOwnership) {
                             android.util.Log.i("VipleStream", "[§M.1.f] unexpected disconnect: not sending /cancel (the host keeps the app for a resume)");
                         }
-                        else if (xferHost != null && xferHttpsPort != 0 && xferServerCert != null) {
+                        else if (releaseTicket != null && NvConnection.mayStillCancel(releaseTicket)) {
                             String uniqueId = "0123456789ABCDEF";  // same value FileTransferClient uses
                             com.limelight.nvstream.http.NvHTTP cancelHttp =
                                 new com.limelight.nvstream.http.NvHTTP(
@@ -4667,16 +4722,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                                     uniqueId,
                                     xferServerCert,
                                     com.limelight.binding.PlatformBinding.getCryptoProvider(Game.this));
-                            cancelHttp.quitApp();
+                            if (cancelHttp.quitApp()) {
+                                releaseTicket.markReleased();
+                            }
                             android.util.Log.i("VipleStream", "[§M.1.f] /cancel sent to release server ownership");
                         }
                     } catch (Exception e) {
                         // Best-effort — server may already be unreachable etc.
                         // Defensive layer covers via RTSP teardown when implemented.
                         android.util.Log.w("VipleStream", "[§M.1.f] /cancel failed: " + e.getMessage());
-                    }
-                    if (sessionEndSummary != null) {
-                        LogDrop.autoUploadAsync(getApplicationContext(), sessionEndSource, "session-end", sessionEndSummary);
                     }
                 }
             }.start();

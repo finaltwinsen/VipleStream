@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>映像から検出</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>画質</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>元の画質</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>自動: PC が共有する動画に対して接続が遅すぎるときは、PC が変換した低いビットレートで再生し、十分に速くなったら元に戻します。</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>リスト表示</translation>
@@ -5361,6 +5376,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1（半分）</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>ヘッドセット高負荷、補間を一時停止</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>補間を一時停止</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>解像度</translation>
@@ -5576,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>バッファリング中 %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>接続（%1 Mbps）がこの動画（%2 Mbps）より遅いです。約 %3 分一時停止すると最後まで止まらずに再生できます。このまま見続けることもできます。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>接続（%1 Mbps）がこの動画（%2 Mbps）より遅いです。しばらく一時停止すると、約 %3 分間は止まらずに再生できます。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>最後まで止まらずに再生できる分をバッファリングしました。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>最後まで止まらずに再生できるようにバッファリング中: 残り約 %1 分</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>入るだけバッファリング中: その後は約 %1 分間止まらずに再生できます</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>接続に合わせて %1 Mbps に下げました</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>元の画質に戻しました</translation>
     </message>
 </context>
 </TS>

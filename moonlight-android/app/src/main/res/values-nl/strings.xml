@@ -543,4 +543,7 @@
     <string name="xfer_pick_unavailable">Een bestand kiezen om te versturen is nu niet beschikbaar</string>
     <string name="videoformat_pyrowave">PyroWave verkiezen (LAN met ultralage latentie)</string>
     <string name="update_permission_fallback_hint">De pagina met installatierechten kon niet rechtstreeks worden geopend. Schakel \"Onbekende apps installeren\" in bij App-info.</string>
+    <string name="category_external_display_settings">§ 02 · Extern beeldscherm en XR-bril</string>
+    <string name="category_network_settings">§ 09 · Netwerk (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonieme logboeken</string>
 </resources>

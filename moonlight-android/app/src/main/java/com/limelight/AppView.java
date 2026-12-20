@@ -1211,13 +1211,19 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                                     long id) {
                 AppObject app = (AppObject) appGridAdapter.getItem(pos);
 
+                // §RELEASE-GATE（12-20 實機 log）：自己剛結束的那一場，/cancel 約一秒後才送完，這段時間主機還回報它在跑。
+                // 使用者點 app 是要開始，不是要「繼續／結束」選單；直接開，連線執行緒會等 /cancel 送完。
+                final boolean ending = com.limelight.nvstream.SessionReleaseGate.SHARED.isEnding(
+                        computer.serverCert, lastRunningAppId);
+                final boolean showMenu = lastRunningAppId != 0 && !ending;
+
                 LimeLog.info("[VIPLE-APPTAP] item click appId=" + app.app.getAppId()
                         + " running=" + lastRunningAppId
                         + " sinceResume=" + (SystemClock.elapsedRealtime() - resumedAtMs) + "ms"
-                        + " action=" + (lastRunningAppId != 0 ? "menu" : "start"));
+                        + " action=" + (showMenu ? "menu" : ending ? "start (our last session is still ending)" : "start"));
 
                 // Only open the context menu if something is running, otherwise start it
-                if (lastRunningAppId != 0) {
+                if (showMenu) {
                     openContextMenu(arg1);
                 } else {
                     // §VR-LAUNCH：點擊一律走集中決策。Quest 走 PCVR、接眼鏡走眼鏡 VR、

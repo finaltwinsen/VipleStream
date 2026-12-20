@@ -123,8 +123,10 @@ public class ServerHelper {
                                ComputerManagerService.ComputerManagerBinder managerBinder) {
         // §VR-LAUNCH：所有一般啟動（點擊、長按「開始／繼續」、捷徑、主機清單的執行中遊戲）
         // 都先過同一個決策。接續與否看主機回報的執行中 app，和 AppView 的 selectedApp 無關。
+        // §RELEASE-GATE：主機回報的是我們自己剛結束的那一場時，這次是重新開始，不是接續
         final boolean resuming = computer != null && computer.runningGameId != 0
-                && computer.runningGameId == app.getAppId();
+                && computer.runningGameId == app.getAppId()
+                && !com.limelight.nvstream.SessionReleaseGate.SHARED.isEnding(computer.serverCert, computer.runningGameId);
         VrLaunch.launch(parent, app, computer, resuming, new VrLaunch.Target() {
             @Override
             public void startFlat(NvApp targetApp) {
@@ -313,6 +315,9 @@ public class ServerHelper {
                               final ComputerManagerService.ComputerManagerBinder managerBinder,
                               final Runnable onComplete) {
         Toast.makeText(parent, parent.getResources().getString(R.string.applist_quit_app) + " " + app.getAppName() + "...", Toast.LENGTH_SHORT).show();
+        // §RELEASE-GATE：結束遊戲還在進行時就開新場次，這個 /cancel 一樣會關到新的
+        final com.limelight.nvstream.SessionReleaseGate.Ticket releaseTicket =
+                com.limelight.nvstream.SessionReleaseGate.SHARED.open(computer.serverCert, app.getAppId());
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -322,6 +327,7 @@ public class ServerHelper {
                     httpConn = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(computer), computer.httpsPort,
                             managerBinder.getUniqueId(), computer.serverCert, PlatformBinding.getCryptoProvider(parent));
                     if (httpConn.quitApp()) {
+                        releaseTicket.markReleased();
                         message = parent.getResources().getString(R.string.applist_quit_success) + " " + app.getAppName();
                     } else {
                         message = parent.getResources().getString(R.string.applist_quit_fail) + " " + app.getAppName();
@@ -343,6 +349,7 @@ public class ServerHelper {
                     message = e.getMessage();
                     e.printStackTrace();
                 } finally {
+                    releaseTicket.close();
                     if (onComplete != null) {
                         onComplete.run();
                     }

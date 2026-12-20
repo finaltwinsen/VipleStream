@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>ตรวจหาจากภาพ</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486"/>
+        <source>Quality</source>
+        <translation>คุณภาพ</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490"/>
+        <source>Original quality</source>
+        <translation>คุณภาพต้นฉบับ</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495"/>
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>อัตโนมัติ: เมื่อการเชื่อมต่อช้าเกินไปสำหรับวิดีโอที่คอมพิวเตอร์แชร์ จะเล่นเวอร์ชันบิตเรตต่ำกว่าที่คอมพิวเตอร์แปลงให้ และสลับกลับเมื่อการเชื่อมต่อเร็วพอ</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>มุมมองรายการ</translation>
@@ -5361,6 +5376,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1 (ครึ่ง)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209"/>
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>เฮดเซ็ตโหลดสูง หยุดเติมเฟรม</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211"/>
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>หยุดเติมเฟรม</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215"/>
         <source>Resolution</source>
         <translation>ความละเอียด</translation>
@@ -5576,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502"/>
         <source>Buffering %1%</source>
         <translation>กำลังบัฟเฟอร์ %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>การเชื่อมต่อ (%1 Mbps) ช้ากว่าวิดีโอนี้ (%2 Mbps) หยุดชั่วคราวประมาณ %3 นาที แล้วจะเล่นจนจบโดยไม่สะดุด หรือดูต่อไปก็ได้</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>การเชื่อมต่อ (%1 Mbps) ช้ากว่าวิดีโอนี้ (%2 Mbps) หากหยุดชั่วคราวสักพัก จะเล่นได้ประมาณ %3 นาทีโดยไม่สะดุด</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138"/>
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>บัฟเฟอร์เพียงพอที่จะเล่นจนจบโดยไม่สะดุดแล้ว</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141"/>
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>กำลังบัฟเฟอร์เพื่อเล่นจนจบโดยไม่สะดุด: เหลือประมาณ %1 นาที</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>กำลังบัฟเฟอร์เท่าที่เก็บได้: จากนั้นจะเล่นได้ประมาณ %1 นาทีโดยไม่สะดุด</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170"/>
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>ลดเหลือ %1 Mbps ให้เหมาะกับการเชื่อมต่อ</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <source>Back to the original quality</source>
+        <translation>กลับเป็นคุณภาพต้นฉบับแล้ว</translation>
     </message>
 </context>
 </TS>

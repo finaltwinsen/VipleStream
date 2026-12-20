@@ -4312,6 +4312,21 @@ Prestaties: 4-buren zoeken + minimale verwerking (~6 ms op iGPU)</translation>
         <translation>Detecteren uit het beeld</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>Kwaliteit</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>Originele kwaliteit</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Automatisch: als de verbinding te traag is voor een video die de pc deelt, wordt een door de pc omgezette versie met lagere bitrate afgespeeld. Zodra de verbinding snel genoeg is, wordt teruggeschakeld.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>Lijstweergave</translation>
@@ -5361,6 +5376,18 @@ Prestaties: 4-buren zoeken + minimale verwerking (~6 ms op iGPU)</translation>
         <translation>%1 (half)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>headset overbelast, aanvullen gepauzeerd</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>aanvullen gepauzeerd</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>Resolutie</translation>
@@ -5576,6 +5603,41 @@ Prestaties: 4-buren zoeken + minimale verwerking (~6 ms op iGPU)</translation>
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>Bufferen %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>De verbinding (%1 Mbps) is trager dan deze video (%2 Mbps). Pauzeer ongeveer %3 min en de video speelt zonder onderbreking tot het einde, of blijf kijken.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>De verbinding (%1 Mbps) is trager dan deze video (%2 Mbps). Als je een tijdje pauzeert, speelt de video ongeveer %3 min zonder onderbreking.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Genoeg gebufferd om zonder onderbreking tot het einde af te spelen.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Bufferen om zonder onderbreking tot het einde af te spelen: nog ongeveer %1 min</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Zoveel mogelijk bufferen: daarna speelt de video ongeveer %1 min zonder onderbreking</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>Verlaagd naar %1 Mbps vanwege de verbinding</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>Terug naar originele kwaliteit</translation>
     </message>
 </context>
 </TS>

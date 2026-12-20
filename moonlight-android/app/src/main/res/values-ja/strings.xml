@@ -523,4 +523,7 @@
     <string name="xfer_pick_unavailable">送信するファイルの選択は現在利用できません</string>
     <string name="videoformat_pyrowave">PyroWave を優先（超低遅延 LAN）</string>
     <string name="update_permission_fallback_hint">インストール権限のページを直接開けませんでした。アプリ情報で\"不明なアプリのインストール\"を許可してください。</string>
+    <string name="category_external_display_settings">§ 02 · 外付けディスプレイと XR メガネ</string>
+    <string name="category_network_settings">§ 09 · ネットワーク（MP-QUIC）</string>
+    <string name="category_logdrop_settings">§ 11 · 匿名ログ</string>
 </resources>

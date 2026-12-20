@@ -4312,6 +4312,21 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <translation>Oppdag fra bildet</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486"/>
+        <source>Quality</source>
+        <translation>Kvalitet</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490"/>
+        <source>Original quality</source>
+        <translation>Original kvalitet</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495"/>
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Automatisk: når tilkoblingen er for treg for en video som PC-en deler, spilles en versjon med lavere bithastighet som PC-en konverterer, og det byttes tilbake når tilkoblingen er rask nok.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>Listevisning</translation>
@@ -5361,6 +5376,18 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <translation>%1 (halv)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209"/>
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>headsettet er overbelastet, utfylling på pause</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211"/>
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>utfylling på pause</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215"/>
         <source>Resolution</source>
         <translation>Oppløsning</translation>
@@ -5576,6 +5603,41 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <location filename="../streaming/player/playersession.cpp" line="1502"/>
         <source>Buffering %1%</source>
         <translation>Bufrer %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>Tilkoblingen (%1 Mbps) er tregere enn denne videoen (%2 Mbps). Sett på pause i omtrent %3 min, så spilles den til slutten uten stopp, eller fortsett å se.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>Tilkoblingen (%1 Mbps) er tregere enn denne videoen (%2 Mbps). Med en pause en stund spilles den i omtrent %3 min uten stopp.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138"/>
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Nok er bufret til å spille til slutten uten stopp.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141"/>
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Bufrer for å spille til slutten uten stopp: omtrent %1 min igjen</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Bufrer så mye det er plass til: deretter spilles det i omtrent %1 min uten stopp</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170"/>
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>Senket til %1 Mbps for å passe tilkoblingen</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <source>Back to the original quality</source>
+        <translation>Tilbake til original kvalitet</translation>
     </message>
 </context>
 </TS>

@@ -507,4 +507,7 @@
     <string name="xfer_pick_unavailable">ئێستا هەڵبژاردنی فایل بۆ ناردن بەردەست نییە</string>
     <string name="videoformat_pyrowave">پێشخستنی PyroWave (LAN ی زۆر کەم دواکەوتن)</string>
     <string name="update_permission_fallback_hint">نەتوانرا لاپەڕەی مۆڵەتی دامەزراندن ڕاستەوخۆ بکرێتەوە. لە «زانیاری ئەپ» دا «دامەزراندنی ئەپی نەناسراو» چالاک بکە.</string>
+    <string name="category_external_display_settings">§ 02 · پیشاندەری دەرەکی و عەینەکی XR</string>
+    <string name="category_network_settings">§ 09 · تۆڕ (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · لۆگی بێناو</string>
 </resources>

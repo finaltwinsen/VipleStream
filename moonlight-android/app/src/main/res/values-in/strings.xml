@@ -530,4 +530,7 @@
     <string name="xfer_pick_unavailable">Memilih file untuk dikirim saat ini tidak tersedia</string>
     <string name="videoformat_pyrowave">Utamakan PyroWave (LAN Latensi Ultra Rendah)</string>
     <string name="update_permission_fallback_hint">Tidak dapat membuka halaman izin pemasangan secara langsung. Aktifkan \"Instal aplikasi tidak dikenal\" di Info Aplikasi.</string>
+    <string name="category_external_display_settings">§ 02 · Layar eksternal dan kacamata XR</string>
+    <string name="category_network_settings">§ 09 · Jaringan (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Log anonim</string>
 </resources>

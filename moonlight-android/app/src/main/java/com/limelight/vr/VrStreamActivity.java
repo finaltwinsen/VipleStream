@@ -50,6 +50,8 @@ import java.security.cert.X509Certificate;
 public class VrStreamActivity extends Activity implements NvConnectionListener, QxrNative.SessionListener {
     // 供 AppUpdater 判斷 VR 串流是否進行中，避免串流期間檢查或下載更新搶用頻寬。
     private static volatile boolean sIsStreaming = false;
+    // 上一場的 onDestroy 常排在新一場的 onCreate 之後（結束後馬上再開），舊的不可以清掉新的狀態。只在主執行緒用
+    private static Object sStreamingOwner;
 
     public static boolean isStreaming() {
         return sIsStreaming;
@@ -154,6 +156,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sIsStreaming = true;
+        sStreamingOwner = this;
         LimeLog.info("[VIPLE-QXR-ACT] onCreate");
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -210,8 +213,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     @Override
     protected void onDestroy() {
         LimeLog.info("[VIPLE-QXR-ACT] onDestroy");
-        sIsStreaming = false;
-        releaseSession();
+        releaseSession();  // 也會清 sIsStreaming
         super.onDestroy();
     }
 
@@ -1160,7 +1162,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     // 慢裝置可能卡住畫面；不修的原因：nativeCreate/nativeStop 由 OpenXR 綁在那條執行緒上，
     // 拆 session 與 /cancel 的順序又是照 bridge 鎖的取得方式排的，搬到背景執行緒要進頭盔實測才敢改。
     private void releaseSession() {
-        sIsStreaming = false;
+        if (sStreamingOwner == this) {
+            sIsStreaming = false;
+            sStreamingOwner = null;
+        }
         synchronized (releaseLock) {
             // onPause、onStop、onDestroy 都會進來。第二次直接返回，避免重複 stop 與重複 /cancel。
             if (released) {
@@ -1225,20 +1230,31 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         if (started && !ownership) {
             LimeLog.info("[VIPLE-QXR-ACT] unexpected disconnect: not sending /cancel");
         } else if (started && cancelHost != null && cancelHttpsPort != 0 && cancelCert != null) {
+            // §RELEASE-GATE：換執行緒之前登記，下一場才會等這次 /cancel
+            final com.limelight.nvstream.SessionReleaseGate.Ticket releaseTicket =
+                    com.limelight.nvstream.SessionReleaseGate.SHARED.open(cancelCert,
+                            getIntent().getIntExtra(Game.EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID));
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
+                        if (!NvConnection.mayStillCancel(releaseTicket)) {
+                            return;
+                        }
                         NvHTTP cancelHttp = new NvHTTP(
                                 new ComputerDetails.AddressTuple(cancelHost, NvHTTP.DEFAULT_HTTP_PORT),
                                 cancelHttpsPort,
                                 "0123456789ABCDEF",
                                 cancelCert,
                                 PlatformBinding.getCryptoProvider(appContext));
-                        cancelHttp.quitApp();
+                        if (cancelHttp.quitApp()) {
+                            releaseTicket.markReleased();
+                        }
                         LimeLog.info("[VIPLE-QXR-ACT] sent /cancel");
                     } catch (Exception e) {
                         LimeLog.warning("[VIPLE-QXR-ACT] /cancel failed: " + e);
+                    } finally {
+                        releaseTicket.close();
                     }
                 }
             }, "qxr-cancel").start();

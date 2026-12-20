@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>Εντοπισμός από την εικόνα</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>Ποιότητα</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>Αρχική ποιότητα</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Αυτόματα: όταν η σύνδεση είναι πολύ αργή για ένα βίντεο που μοιράζεται ο υπολογιστής, αναπαράγεται μια έκδοση με χαμηλότερο ρυθμό bit που μετατρέπει ο υπολογιστής, και γίνεται επιστροφή όταν η σύνδεση είναι αρκετά γρήγορη.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>Προβολή λίστας</translation>
@@ -5361,6 +5376,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1 (μισός)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>φόρτος στο headset, παύση συμπλήρωσης</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>παύση συμπλήρωσης</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>Ανάλυση</translation>
@@ -5576,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>Προσωρινή αποθήκευση %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>Η σύνδεση (%1 Mbps) είναι πιο αργή από αυτό το βίντεο (%2 Mbps). Κάντε παύση για περίπου %3 λεπτά και θα παιχτεί ως το τέλος χωρίς διακοπή, ή συνεχίστε να παρακολουθείτε.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>Η σύνδεση (%1 Mbps) είναι πιο αργή από αυτό το βίντεο (%2 Mbps). Με μια παύση για λίγο, θα παιχτεί περίπου %3 λεπτά χωρίς διακοπή.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Αποθηκεύτηκαν αρκετά για αναπαραγωγή ως το τέλος χωρίς διακοπή.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Προσωρινή αποθήκευση για αναπαραγωγή ως το τέλος χωρίς διακοπή: απομένουν περίπου %1 λεπτά</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Προσωρινή αποθήκευση όσο χωράει: μετά θα παιχτεί περίπου %1 λεπτά χωρίς διακοπή</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>Μειώθηκε στα %1 Mbps ανάλογα με τη σύνδεση</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>Επιστροφή στην αρχική ποιότητα</translation>
     </message>
 </context>
 </TS>

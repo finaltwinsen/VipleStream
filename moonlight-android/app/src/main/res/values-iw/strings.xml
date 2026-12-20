@@ -528,4 +528,7 @@
     <string name="xfer_pick_unavailable">בחירת קובץ לשליחה אינה זמינה כרגע</string>
     <string name="videoformat_pyrowave">העדף PyroWave (LAN בהשהיה נמוכה במיוחד)</string>
     <string name="update_permission_fallback_hint">לא ניתן לפתוח ישירות את עמוד הרשאת ההתקנה. הפעל \"התקנת אפליקציות לא מוכרות\" בפרטי האפליקציה.</string>
+    <string name="category_external_display_settings">§ 02 · צג חיצוני ומשקפי XR</string>
+    <string name="category_network_settings">§ 09 · רשת (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · לוגים אנונימיים</string>
 </resources>

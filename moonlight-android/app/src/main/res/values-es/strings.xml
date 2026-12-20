@@ -544,4 +544,7 @@
     <string name="xfer_pick_unavailable">Elegir un archivo para enviar no está disponible en este momento</string>
     <string name="videoformat_pyrowave">Preferir PyroWave (LAN de latencia ultrabaja)</string>
     <string name="update_permission_fallback_hint">No se pudo abrir directamente la página de permisos de instalación. Activa \"Instalar aplicaciones desconocidas\" en la información de la aplicación.</string>
+    <string name="category_external_display_settings">§ 02 · Pantalla externa y gafas XR</string>
+    <string name="category_network_settings">§ 09 · Red (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Registros anónimos</string>
 </resources>

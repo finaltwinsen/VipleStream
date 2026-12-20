@@ -544,4 +544,7 @@
     <string name="xfer_pick_unavailable">지금은 보낼 파일을 선택할 수 없습니다</string>
     <string name="videoformat_pyrowave">PyroWave 선호 (초저지연 LAN)</string>
     <string name="update_permission_fallback_hint">설치 권한 페이지를 직접 열 수 없습니다. 앱 정보에서 \"알 수 없는 앱 설치\"를 허용하세요.</string>
+    <string name="category_external_display_settings">§ 02 · 외부 디스플레이 및 XR 글래스</string>
+    <string name="category_network_settings">§ 09 · 네트워크 (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · 익명 로그</string>
 </resources>

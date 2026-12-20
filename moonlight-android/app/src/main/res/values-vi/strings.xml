@@ -530,4 +530,7 @@
     <string name="xfer_pick_unavailable">Hiện không thể chọn tệp để gửi</string>
     <string name="videoformat_pyrowave">Ưu tiên PyroWave (LAN độ trễ cực thấp)</string>
     <string name="update_permission_fallback_hint">Không thể mở trực tiếp trang cấp quyền cài đặt. Hãy bật \"Cài đặt ứng dụng không rõ nguồn gốc\" trong Thông tin ứng dụng.</string>
+    <string name="category_external_display_settings">§ 02 · Màn hình ngoài và kính XR</string>
+    <string name="category_network_settings">§ 09 · Mạng (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Log ẩn danh</string>
 </resources>

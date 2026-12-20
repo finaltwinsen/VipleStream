@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>دۆزینەوە لە وێنەکەوە</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486"/>
+        <source>Quality</source>
+        <translation>کوالیتی</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490"/>
+        <source>Original quality</source>
+        <translation>کوالیتی ڕەسەن</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495"/>
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>خۆکار: کاتێک پەیوەندی زۆر خاوە بۆ ڤیدیۆیەک کە PC هاوبەشی کردووە، وەشانێکی بیتڕەیتی کەمتر لێدەدرێت کە PC دەیگۆڕێت، و کاتێک پەیوەندی بە پێی پێویست خێرا بوو دەگەڕێتەوە بۆ ڕەسەنەکە.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>پیشاندانی لیست</translation>
@@ -5361,6 +5376,18 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>%1 (نیوە)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209"/>
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>هێدسێت سەرقاڵە، پڕکردنەوە وەستێنراوە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211"/>
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>پڕکردنەوە وەستێنراوە</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215"/>
         <source>Resolution</source>
         <translation>ڕەزۆلوشن</translation>
@@ -5576,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502"/>
         <source>Buffering %1%</source>
         <translation>بافەرکردن %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>پەیوەندی (%1 Mbps) خاوترە لەم ڤیدیۆیە (%2 Mbps). نزیکەی %3 خولەک بیوەستێنە، ئینجا بەبێ وەستان تا کۆتایی لێدەدرێت، یان بەردەوام بە لە سەیرکردن.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>پەیوەندی (%1 Mbps) خاوترە لەم ڤیدیۆیە (%2 Mbps). وەستاندنی بۆ ماوەیەک وا دەکات نزیکەی %3 خولەک بەبێ وەستان لێبدرێت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138"/>
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>بە پێی پێویست بافەر کراوە بۆ لێدان تا کۆتایی بەبێ وەستان.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141"/>
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>بافەرکردن بۆ لێدان تا کۆتایی بەبێ وەستان: نزیکەی %1 خولەک ماوە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>بافەرکردن بە پێی ئەوەی جێی دەبێتەوە: دواتر نزیکەی %1 خولەک بەبێ وەستان لێدەدرێت</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170"/>
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>بۆ گونجان لەگەڵ پەیوەندی کەمکرایەوە بۆ %1 Mbps</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <source>Back to the original quality</source>
+        <translation>گەڕایەوە بۆ کوالیتی ڕەسەن</translation>
     </message>
 </context>
 </TS>

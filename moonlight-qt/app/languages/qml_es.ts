@@ -4312,6 +4312,21 @@ Rendimiento: búsqueda de 4 vecinos + procesamiento mínimo (~6 ms en iGPU)</tra
         <translation>Detectar desde la imagen</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486" />
+        <source>Quality</source>
+        <translation>Calidad</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490" />
+        <source>Original quality</source>
+        <translation>Calidad original</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495" />
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>Automático: cuando la conexión es demasiado lenta para un vídeo compartido por el PC, se reproduce una versión con menor tasa de bits convertida por el PC, y se vuelve a la original cuando la conexión es lo bastante rápida.</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493" />
         <source>List view</source>
         <translation>Vista de lista</translation>
@@ -5361,6 +5376,18 @@ Rendimiento: búsqueda de 4 vecinos + procesamiento mínimo (~6 ms en iGPU)</tra
         <translation>%1 (media)</translation>
     </message>
     <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
+        <source>headset busy, fill-in paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <translation>visor saturado, intercalado en pausa</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="211" />
+        <source>fill-in paused</source>
+        <comment>short for: headset busy, fill-in paused</comment>
+        <translation>intercalado en pausa</translation>
+    </message>
+    <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
         <source>Resolution</source>
         <translation>Resolución</translation>
@@ -5576,6 +5603,41 @@ Rendimiento: búsqueda de 4 vecinos + procesamiento mínimo (~6 ms en iGPU)</tra
         <location filename="../streaming/player/playersession.cpp" line="1502" />
         <source>Buffering %1%</source>
         <translation>Almacenando en búfer %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>La conexión (%1 Mbps) es más lenta que este vídeo (%2 Mbps). Ponlo en pausa unos %3 min y se reproducirá hasta el final sin cortes, o sigue viéndolo.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>La conexión (%1 Mbps) es más lenta que este vídeo (%2 Mbps). Si lo pones en pausa un rato, se reproducirá unos %3 min sin cortes.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>Hay suficiente en el búfer para reproducir hasta el final sin cortes.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>Almacenando en búfer para reproducir hasta el final sin cortes: quedan unos %1 min</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>Almacenando en búfer todo lo que cabe: después se reproducirá unos %1 min sin cortes</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>Reducido a %1 Mbps para adaptarse a la conexión</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <source>Back to the original quality</source>
+        <translation>De nuevo en calidad original</translation>
     </message>
 </context>
 </TS>

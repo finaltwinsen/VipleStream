@@ -529,4 +529,7 @@
     <string name="xfer_pick_unavailable">Wybieranie pliku do wysłania nie jest teraz dostępne</string>
     <string name="videoformat_pyrowave">Preferuj PyroWave (bardzo niska latencja w LAN)</string>
     <string name="update_permission_fallback_hint">Nie udało się bezpośrednio otworzyć strony uprawnień instalacji. Włącz \"Instalowanie nieznanych aplikacji\" w Informacjach o aplikacji.</string>
+    <string name="category_external_display_settings">§ 02 · Zewnętrzny wyświetlacz i okulary XR</string>
+    <string name="category_network_settings">§ 09 · Sieć (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonimowe logi</string>
 </resources>

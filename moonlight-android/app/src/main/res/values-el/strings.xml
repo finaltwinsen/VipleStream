@@ -531,4 +531,7 @@
     <string name="xfer_pick_unavailable">Η επιλογή αρχείου για αποστολή δεν είναι διαθέσιμη αυτή τη στιγμή</string>
     <string name="videoformat_pyrowave">Προτίμηση PyroWave (LAN εξαιρετικά χαμηλής καθυστέρησης)</string>
     <string name="update_permission_fallback_hint">Δεν ήταν δυνατό το άνοιγμα απευθείας της σελίδας άδειας εγκατάστασης. Ενεργοποιήστε την επιλογή «Εγκατάσταση άγνωστων εφαρμογών» στις Πληροφορίες εφαρμογής.</string>
+    <string name="category_external_display_settings">§ 02 · Εξωτερική οθόνη και γυαλιά XR</string>
+    <string name="category_network_settings">§ 09 · Δίκτυο (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Ανώνυμα αρχεία καταγραφής</string>
 </resources>

@@ -528,4 +528,7 @@
     <string name="xfer_pick_unavailable">Det er ikke mulig å velge en fil som skal sendes akkurat nå</string>
     <string name="videoformat_pyrowave">Foretrekk PyroWave (ultralav latens på LAN)</string>
     <string name="update_permission_fallback_hint">Kunne ikke åpne siden for installasjonstillatelser direkte. Aktiver \"Installer ukjente apper\" i Appinfo.</string>
+    <string name="category_external_display_settings">§ 02 · Ekstern skjerm og XR-briller</string>
+    <string name="category_network_settings">§ 09 · Nettverk (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonyme logger</string>
 </resources>

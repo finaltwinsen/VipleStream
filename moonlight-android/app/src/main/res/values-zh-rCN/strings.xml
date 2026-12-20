@@ -541,4 +541,7 @@
     <string name="xfer_pick_unavailable">目前无法选择要发送的文件</string>
     <string name="videoformat_pyrowave">优先使用 PyroWave（超低延迟 LAN）</string>
     <string name="update_permission_fallback_hint">无法直接打开安装权限页面。请在应用信息中启用“安装未知应用”。</string>
+    <string name="category_external_display_settings">§ 02 · 外接显示器与 XR 眼镜</string>
+    <string name="category_network_settings">§ 09 · 网络（MP-QUIC）</string>
+    <string name="category_logdrop_settings">§ 11 · 匿名日志</string>
 </resources>

@@ -4312,6 +4312,21 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>從畫面判斷格式</translation>
     </message>
     <message>
+        <location filename="../gui/VideoView.qml" line="1486"/>
+        <source>Quality</source>
+        <translation>畫質</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1490"/>
+        <source>Original quality</source>
+        <translation>原始畫質</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1495"/>
+        <source>Auto: when the connection is too slow for a video shared by the PC, play a lower bitrate the PC converts, and switch back when it is fast enough.</source>
+        <translation>自動：連線速度不夠播放電腦分享的影片時，改播電腦轉成的較低位元率，夠快之後再換回原始影片。</translation>
+    </message>
+    <message>
         <location filename="../gui/VideoView.qml" line="1493"/>
         <source>List view</source>
         <translation>清單檢視</translation>
@@ -5588,6 +5603,41 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/player/playersession.cpp" line="1502"/>
         <source>Buffering %1%</source>
         <translation>緩衝中 %1%</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2104"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
+        <translation>連線（%1 Mbps）比這部影片（%2 Mbps）慢。先暫停約 %3 分鐘，就能一路播到結尾不中斷；也可以直接繼續看。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2109"/>
+        <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
+        <translation>連線（%1 Mbps）比這部影片（%2 Mbps）慢。先暫停一陣子，之後可以連續播放約 %3 分鐘不中斷。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2138"/>
+        <source>Buffered enough to play to the end without stopping.</source>
+        <translation>緩衝已經足夠，可以一路播到結尾不中斷。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2141"/>
+        <source>Buffering so it plays to the end without stopping: about %1 min left</source>
+        <translation>正在緩衝，存夠就能一路播到結尾不中斷：約剩 %1 分鐘</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
+        <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
+        <translation>正在盡量多存一些緩衝：之後可以連續播放約 %1 分鐘不中斷</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2170"/>
+        <source>Lowered to %1 Mbps to suit the connection</source>
+        <translation>已配合連線速度降到 %1 Mbps</translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <source>Back to the original quality</source>
+        <translation>已換回原始畫質</translation>
     </message>
 </context>
 </TS>

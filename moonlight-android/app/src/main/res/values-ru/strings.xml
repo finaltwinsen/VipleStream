@@ -537,4 +537,7 @@
     <string name="xfer_pick_unavailable">Выбор файла для отправки сейчас недоступен</string>
     <string name="videoformat_pyrowave">Предпочитать PyroWave (LAN со сверхнизкой задержкой)</string>
     <string name="update_permission_fallback_hint">Не удалось открыть страницу разрешения на установку напрямую. Включите «Установка неизвестных приложений» в сведениях о приложении.</string>
+    <string name="category_external_display_settings">§ 02 · Внешний дисплей и XR-очки</string>
+    <string name="category_network_settings">§ 09 · Сеть (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Анонимные журналы</string>
 </resources>

@@ -512,4 +512,7 @@
     <string name="xfer_pick_unavailable">انتخاب فایل برای ارسال در حال حاضر ممکن نیست</string>
     <string name="videoformat_pyrowave">ترجیح PyroWave (LAN با تأخیر فوق‌العاده کم)</string>
     <string name="update_permission_fallback_hint">باز کردن مستقیم صفحه مجوز نصب ممکن نشد. در اطلاعات برنامه، «نصب برنامه‌های ناشناس» را فعال کنید.</string>
+    <string name="category_external_display_settings">§ 02 · نمایشگر خارجی و عینک XR</string>
+    <string name="category_network_settings">§ 09 · شبکه (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · گزارش‌های وقایع ناشناس</string>
 </resources>

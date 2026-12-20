@@ -8,6 +8,7 @@ import SystemProperties 1.0
 import VrLauncher 1.0   // §VR-EXIT-COMBO 的提示用；漏了會在 onLoaded 丟例外，session 根本不會開始
 
 Item {
+    id: streamSegue
     property Session session
     property string appName
     property string stageText : isResume ? qsTr("Resuming %1...").arg(appName) :
@@ -132,6 +133,14 @@ Item {
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // §RELEASE-GATE：這一頁被拿掉（不是被別頁蓋住）時，還在等上一場清理的 start() 不可以再開出場次。
+        // 已經開始的場次不受影響；正常結束時 session 可能已經是 null
+        if (session && stackView.find(function(item) { return item === streamSegue }) === null
+                && session.cancelStart()) {
+            // 沒開始的場次不會發 readyForDeletion；initialize() 可能已經佔了 XR，要早點放掉
+            sessionReadyForDeletion()
+        }
     }
 
     StackView.onActivated: {
@@ -177,7 +186,9 @@ Item {
             gc()
 
             // Run the streaming session to completion
-            session.start()
+            if (session) {
+                session.start()
+            }
         }
     }
 
@@ -187,6 +198,10 @@ Item {
         asynchronous: true
 
         onLoaded: {
+            if (!session) {
+                return  // §RELEASE-GATE：載入完成前就離開了這一頁
+            }
+
             // Set the hint text. We do this here rather than
             // in the hintText control itself to synchronize
             // with Session.exec() which requires no concurrent

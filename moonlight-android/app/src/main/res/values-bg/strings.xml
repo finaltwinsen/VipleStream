@@ -515,4 +515,7 @@
     <string name="xfer_pick_unavailable">Избирането на файл за изпращане в момента не е налично</string>
     <string name="videoformat_pyrowave">Предпочитане на PyroWave (LAN с ултраниска латентност)</string>
     <string name="update_permission_fallback_hint">Страницата с разрешенията за инсталиране не можа да се отвори директно. Разрешете „Инсталиране на неизвестни приложения“ в „Информация за приложението“.</string>
+    <string name="category_external_display_settings">§ 02 · Външен дисплей и XR очила</string>
+    <string name="category_network_settings">§ 09 · Мрежа (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Анонимни логове</string>
 </resources>

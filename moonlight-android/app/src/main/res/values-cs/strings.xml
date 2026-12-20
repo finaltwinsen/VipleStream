@@ -530,4 +530,7 @@
     <string name="xfer_pick_unavailable">Výběr souboru k odeslání momentálně není dostupný</string>
     <string name="videoformat_pyrowave">Preferovat PyroWave (LAN s ultra nízkou latencí)</string>
     <string name="update_permission_fallback_hint">Stránku oprávnění k instalaci se nepodařilo otevřít přímo. Povolte \"Instalace neznámých aplikací\" v informacích o aplikaci.</string>
+    <string name="category_external_display_settings">§ 02 · Externí displej a XR brýle</string>
+    <string name="category_network_settings">§ 09 · Síť (MP-QUIC)</string>
+    <string name="category_logdrop_settings">§ 11 · Anonymní logy</string>
 </resources>
