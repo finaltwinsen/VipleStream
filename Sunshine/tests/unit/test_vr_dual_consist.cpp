@@ -890,3 +890,23 @@ TEST(VrDualConsist, BrightObjectOutsideTheOverlapIsNotABrightnessFault) {
   }
   EXPECT_EQ(vr::compat::compare_thumbs(l, r, lim).status, vr::compat::consist_status_e::ratio);
 }
+
+// §DUAL-CONSIST-CLEARED：驅動層核對為相同才排除縮圖比對的警告；核對過畫錯、沒有結論、或之後又有新的警告都不排除
+TEST(VrDualConsist, LayerCheckClearsOnlyTheWarningsBeforeIt) {
+  using vr::compat::consist_outcome_name;
+  vr::compat::consist_clear_t c;
+  c.on_verify(true, false, 0);  // 開場例行核對，還沒有警告：不會預先排除之後的
+  EXPECT_FALSE(c.cleared(0));
+  EXPECT_FALSE(c.cleared(1));
+  c.on_verify(false, false, 1);  // 沒有結論
+  EXPECT_FALSE(c.cleared(1));
+  c.on_verify(true, false, 1);
+  EXPECT_TRUE(c.cleared(1));
+  EXPECT_STREQ(consist_outcome_name(true, true, c.cleared(1)), "cleared");
+  EXPECT_FALSE(c.cleared(2));  // 又一段不一致，還沒核對
+  EXPECT_STREQ(consist_outcome_name(true, true, c.cleared(2)), "bad");
+  c.on_verify(false, true, 2);  // 第二張卡真的畫錯
+  c.on_verify(true, false, 2);  // 之後又對了也不排除
+  EXPECT_FALSE(c.cleared(2));
+  EXPECT_STREQ(consist_outcome_name(false, true, true), "warn");
+}

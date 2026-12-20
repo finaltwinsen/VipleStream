@@ -1036,10 +1036,31 @@ namespace vr::compat {
     return o;
   }
 
-  /// 給 [VIPLE-VR-COMPAT] outcome 的 consist= 欄位：bad＝至少有連續 N 次不一致；warn＝零星不一致；ok＝全部一致
-  inline const char *consist_outcome_name(bool any_warning, bool any_bad) {
+  /// §DUAL-CONSIST-CLEARED：縮圖比對說「連續不一致」時會請驅動層用第一張卡重畫右眼核對。細紋理加近物會讓縮圖比對誤判，
+  /// 核對的結論才是準的：最後一次警告之後核對為相同＝排除。核對過「第二張卡畫錯」的場次不再排除；沒有結論（Unsure、沒回應）也不排除。
+  struct consist_clear_t {
+    uint32_t cleared_warnings = 0;  ///< 核對為相同的那一刻，警告累計到第幾次
+    bool wrong_seen = false;
+
+    /// same＝核對結論是相同；wrong＝第二張卡畫錯；warnings＝此刻的警告累計
+    void on_verify(bool same, bool wrong, uint32_t warnings) {
+      if (wrong) {
+        wrong_seen = true;
+      } else if (same) {
+        cleared_warnings = warnings;
+      }
+    }
+
+    bool cleared(uint32_t warnings) const {
+      return !wrong_seen && warnings > 0 && cleared_warnings >= warnings;
+    }
+  };
+
+  /// 給 [VIPLE-VR-COMPAT] outcome 的 consist= 欄位：bad＝至少有連續 N 次不一致；cleared＝同 bad，但驅動層核對後兩眼相同；
+  /// warn＝零星不一致；ok＝全部一致
+  inline const char *consist_outcome_name(bool any_warning, bool any_bad, bool cleared = false) {
     if (any_warning) {
-      return "bad";
+      return cleared ? "cleared" : "bad";
     }
     return any_bad ? "warn" : "ok";
   }

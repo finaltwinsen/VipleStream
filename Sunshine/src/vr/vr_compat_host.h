@@ -96,12 +96,15 @@ namespace vr::compat {
     uint32_t warnings = 0;
     bool any_bad = false;      ///< 至少一次不一致（consist=warn）
     bool any_warning = false;  ///< 至少一次「連續 N 次不一致」（consist=bad）
+    bool cleared = false;      ///< 那些警告之後驅動層核對為相同（consist=cleared，見 consist_clear_t）
     consist_status_e last = consist_status_e::ok;
     double last_ratio = 0.0;
     double last_corr = 0.0;
   };
 
   void reset_dual_consist();
+  /// 驅動層核對第二張卡的結論（viple_vr_ipc::VerifyOutcome）。沒有警告時收到的「相同」不會預先排除之後的警告
+  void note_dual_verify(bool same, bool second_wrong);
   consist_state_t dual_consist_state();
   /// 目前使用的門檻（給 log／測試）
   consist_limits_t dual_consist_limits();

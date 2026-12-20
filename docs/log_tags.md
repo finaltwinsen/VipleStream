@@ -1151,7 +1151,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 `Sunshine/src/vr/vr_dual_consist.h`（純邏輯）、`Sunshine/src/vr/vr_compat.cpp`（取樣進來之後的比對與 log）
 
 server 每 2 秒把左右眼各縮成 64×64 灰階比一次；場次開頭 20 秒另外逐幀比（`opening` 開頭的行，只統計、不進判定）。
-**只記錄，不會退回單卡**；結果進 `[VIPLE-VR-COMPAT] outcome` 的 `consist=`（`ok`／`warn`＝零星不一致／`bad`＝曾連續 N 次）。
+**只記錄，不會退回單卡**；結果進 `[VIPLE-VR-COMPAT] outcome` 的 `consist=`（`ok`／`warn`＝零星不一致／`bad`＝曾連續 N 次／`cleared`＝同 `bad`，但之後驅動層用第一張卡重畫核對為相同，2.1.64 起；`cleared` 不列入 `checks=`）。
 
 ```
 [VIPLE-DUAL-CONSIST] shift window: center=-11 search=-17..-9 (from session FOV)
@@ -4153,9 +4153,9 @@ client：
 - host `[VIPLE-VR-FRUC-SRV] server 10s: dual=1 frames= grid= auto_off= low_conf= rot_skip= eye_fail= timeout= late= avg/max ms: gpu L= R= wait= cpu= mv_kbps= level= … [half_idle=]`（§VR-DUAL-MV）：雙顯卡版的 10 秒行。`gpu L／R`＝兩張卡各自的估計時間（含被別的工作插隊）；`wait`＝影像送出後還要等 GPU 多久；`cpu`＝合併＋壓縮；`late`＝比影像晚 3 ms 以上才好的張數；`eye_fail`＝任一眼沒算出來、兩眼都不送的張數，其中 `timeout`＝GPU 沒在 4 ms 內做完而放棄的（影像不等它，另有一行 `dual: estimate gave up after N ms …`）；`half_idle`＝全速、沒估的張數。
 - host `[VIPLE-VR-FRUC-SRV] dual: auto_off triggered (over budget｜estimates keep failing, cost avg= interval= …, cooldown=Ns)`、`dual: retrying after cooldown (stopped N time(s))`、`dual: estimate failed f=N (left= right=)`（§VR-DUAL-MV）：自動停用、再試、單張失敗（第 1 次與連續第 30 次才印）。
 - host `[VIPLE-VR-FRUC-SRV] single-GPU runtime session: server-assisted vectors on (both eyes estimated on the encoder's GPU)｜off (needs the multilink data path; …)`（§VR-SINGLE-MV）：Windows 走 runtime 路徑的單顯卡場次協商時印一次（client 要了向量、`vr_fruc_srv` 沒關才印）。
-- host `[VIPLE-VR-FRUC-SRV] single: eye N motion estimator ready｜unavailable on device D …`、`single: estimate gave up after …`、`single: estimate failed …`、`single: auto_off triggered (…); the headset only reprojects head rotation meanwhile`、`single: retrying after cooldown …`（§VR-SINGLE-MV）：意思和上面的 `dual:` 各行相同，兩眼在同一張卡上。
+- host `[VIPLE-VR-FRUC-SRV] single: eye N motion estimator ready｜unavailable on device D …`、`single: estimate gave up after …`、`single: estimate failed …`、`single: auto_off triggered (…); the headset estimates motion itself meanwhile (one-GPU clients before 2.1.64 only reproject head rotation)`、`single: retrying after cooldown …`（§VR-SINGLE-MV）：意思和上面的 `dual:` 各行相同，兩眼在同一張卡上。
 - host `[VIPLE-VR-FRUC-SRV] server 10s: dual=0 cuda=1 frames= …`（§VR-SINGLE-MV）：欄位同 `dual=1` 那一行；`gpu L／R` 是同一張卡先後做的兩段，這張卡的成本是兩者相加。沒有 `dual=` 欄位的 10 秒行是 SteamVR 路徑（D3D11）或 Linux 單卡（Vulkan）的估計器。
-- client `[VIPLE-VR-FRUC-SRV] dual: host paused its motion vectors - the headset estimates motion itself`、`dual: host motion vectors are back`、`dual: no host vectors for N ms - …`（§VR-DUAL-MV）：雙顯卡場次主機停用、恢復、或連續 30 張沒有向量時，補幀改由頭盔自己估。
+- client `[VIPLE-VR-FRUC-SRV] dual: host paused its motion vectors - the headset estimates motion itself`、`dual: host motion vectors are back`、`dual: no host vectors for N ms - …`（§VR-DUAL-MV）：雙顯卡場次主機停用、恢復、或連續 30 張沒有向量時，補幀改由頭盔自己估。2.1.64 起單顯卡場次同樣會改回自己估（§VR-SRVMV-PAUSE），前綴是 `single:`；`--vr-synth-mode server` 的場次寫 `only head rotation is reprojected meanwhile`。
 - host `[VIPLE-VR-FRUC-SRV] grid configured: WxH (1/8|1/16 fallback), readback=cached|uncached`（2.1.34 起多 `readback=`）：Linux VR 協力補幀的向量讀回緩衝是不是放在可快取的系統記憶體；`uncached` 時 CPU 逐格讀會慢。
 - host `[VIPLE-RES] dd refresh snap: … setting display to <Hz>Hz`（§FRUC-HZ-MULT，2.1.29 起）：要求的更新率不在模式表時先挑整數倍（72 → 144、36 → 144 以外的最小倍數），沒有整數倍才取 ≥ 要求值的最小者。以前 72 會挑到 90，擷取節拍不均、補幀跳格。
 - Android `[VIPLE-OVERLAY] Detected stats toggle combo (Ctrl+Alt+Shift+S)`／`perf overlay visible=0|1 reason=start|pip-enter|pip-leave|toggle …`／`S pressed without full Ctrl+Alt+Shift`／`focus=… clearing modifierFlags=…`（§STATS-TOGGLE，2.1.29 起）：Android 原本沒有這組快捷鍵，2.1.29 起跟桌面版一樣按下就切換效能浮層。

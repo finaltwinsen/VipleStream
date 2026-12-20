@@ -76,6 +76,7 @@ namespace vr::compat {
     std::deque<burst_job_t> &g_burst_q = *new std::deque<burst_job_t>;
     bool g_burst_thr = false;
     consist_burst_stats_t g_burst;
+    consist_clear_t g_consist_clear;  ///< §DUAL-CONSIST-CLEARED（持 g_consist_mtx）
     eye_freeze_tracker_t g_consist_freeze;  ///< §DUAL-CONSIST-FOV：一眼停格（只餵 2 秒一次的樣本；持 g_consist_mtx）
     // §DUAL-CONSIST-FOV：場次 FOV 換算出來的位移中心，每個場次代號查一次（查到才記；查不到下次再問）
     std::mutex g_consist_fov_mtx;
@@ -668,10 +669,16 @@ namespace vr::compat {
     std::lock_guard lk(g_consist_mtx);
     g_consist.reset();
     g_consist_freeze.reset();
+    g_consist_clear = {};
     g_consist_available = false;
     g_consist_last = consist_status_e::ok;
     g_consist_last_ratio = 0.0;
     g_consist_last_corr = 0.0;
+  }
+
+  void note_dual_verify(bool same, bool second_wrong) {
+    std::lock_guard lk(g_consist_mtx);
+    g_consist_clear.on_verify(same, second_wrong, g_consist.warnings);
   }
 
   consist_state_t dual_consist_state() {
@@ -683,6 +690,7 @@ namespace vr::compat {
     s.warnings = g_consist.warnings;
     s.any_bad = g_consist.any_bad;
     s.any_warning = g_consist.any_warning;
+    s.cleared = g_consist_clear.cleared(g_consist.warnings);
     s.last = g_consist_last;
     s.last_ratio = g_consist_last_ratio;
     s.last_corr = g_consist_last_corr;
