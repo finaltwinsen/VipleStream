@@ -829,7 +829,14 @@ void s1b_cap_finish(uint64_t tick, int e, VkResult r, uint64_t t) {
   if (r != VK_SUCCESS) {
     logfmt("擷取等 fence 失敗 eye=%d %d", e, (int) r);
     cf->t_sub[e] = -1;
-  } else cf->t_sub[e] = (int64_t) t;
+  } else {
+    cf->t_sub[e] = (int64_t) t;
+    if (e == 0) cf->diag_done_a = t;
+    else {
+      cf->diag_done_b = t;
+      if (std::strcmp(g.timing_b_wait, "none") == 0) g.timing_b_wait = cap_on_b(1) ? "worker_b_wait_fence" : "worker_wait_a";
+    }
+  }
   if (e == 0) cf->left_done = true;
   else cf->right_done = true;
   if (!(cf->left_done && cf->right_done)) return;
@@ -928,7 +935,9 @@ State::CapFrame *s1b_cap_claim(uint64_t tick) {
   f->live = true;
   f->tick = tick;
   f->slot = (uint32_t) s;
-  f->t_claim = (int64_t) now_ns();
+  const uint64_t tc = now_ns();
+  f->t_claim = (int64_t) tc;
+  f->diag_claim = tc;
   f->t_app = g.s1b_last_sub;
   g.slot_state[s] = 1;
   return f;
@@ -1018,6 +1027,11 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
     s1_record_half(on_b, cb, on_b ? im.b : g.present_src, im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout, im.format, on_b ? xb : xa, hw, im.h, g.cap_img[e][s], g.cap_layout[e][s], ring_fmt);
     g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
     if (d.end_cb(cb) != VK_SUCCESS) return;
+    const uint64_t ts = now_ns();
+    if (e == 0) cf->diag_sub_a = ts;
+    else cf->diag_sub_b = ts;
+    if (std::strcmp(g.timing_cap_path, "unknown") == 0) g.timing_cap_path = "s1b_async";
+    if (std::strcmp(g.timing_b_hook, "none") == 0) g.timing_b_hook = "s1b_capture_present";
     VkResult r = s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen);
     if (r != VK_SUCCESS) {
       logfmt("擷取提交失敗 eye=%d %d", e, (int) r);

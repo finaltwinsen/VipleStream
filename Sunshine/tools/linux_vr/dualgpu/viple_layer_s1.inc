@@ -359,6 +359,7 @@ void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
   }
   uint64_t t0 = now_ns();
   cf->t_claim = (int64_t) t0;
+  cf->diag_claim = t0;
   VkImageLayout lay = im.layout;
   // 一般：A 拷左半、B 拷右半。VERIFY=A：兩邊都拷右半（A 畫了整張）；VERIFY=B：兩邊都拷左半（B 畫了整張）
   uint32_t xa = g.verify == 1 ? hw : 0;
@@ -379,6 +380,12 @@ void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
     s1_record_half(on_b, cb, on_b ? im.b : g.present_src, lay, im.format, on_b ? xb : xa, hw, im.h, g.cap_img[e][s], g.cap_layout[e][s], ring_fmt);
     g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
     if (d.end_cb(cb) != VK_SUCCESS) return;
+    const uint64_t ts = now_ns();
+    if (e == 0) cf->diag_sub_a = ts;
+    else cf->diag_sub_b = ts;
+    if (std::strcmp(g.timing_cap_path, "unknown") == 0) g.timing_cap_path = "s1_sync";
+    if (std::strcmp(g.timing_b_hook, "none") == 0) g.timing_b_hook = "s1_capture_present";
+    if (std::strcmp(g.timing_b_wait, "none") == 0) g.timing_b_wait = "sync_poll50us";
     VkResult r = s1_submit_one(on_b, on_b ? g.queue_b : queue, cb, fen);
     if (r != VK_SUCCESS) {
       logfmt("擷取提交失敗 eye=%d %d", e, (int) r);
@@ -427,6 +434,8 @@ void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
   cf->left_done = cf->right_done = true;
   cf->t_sub[0] = (int64_t) ta;
   cf->t_sub[1] = (int64_t) tb;
+  cf->diag_done_a = ta;
+  cf->diag_done_b = tb;
   s1_parse_dump();
   for (uint64_t dt : g.s1_dump_ticks)
     if (dt == tick) s1_dump(tick, s);

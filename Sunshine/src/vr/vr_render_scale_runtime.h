@@ -8,7 +8,9 @@
  * 1. 這一場的基準與算圖尺寸（base_pct／eye_size）。遊戲只在開 session 時問一次建議尺寸，所以比例在協商時就定下來，
  *    中途量到撐不住只記住，下一場生效。
  * 2. 記憶的鍵（memory_key）。同一款遊戲走 SteamVR、runtime 單顯卡、一卡一眼的負載差很多，三種各記各的；
- *    SteamVR 沿用原本的鍵，舊的記憶檔照讀。
+ *    SteamVR 沿用原本的鍵，舊的記憶檔照讀。runtime 的兩種再依目標幀率分開（§VR-RSCALE-TIGHT，2026-12-21）：
+ *    全速 144 Hz 量到顯示卡吃緊降到 90% 之後，同一款遊戲的半速場次（72 Hz，週期兩倍寬、顯示卡只用三成）也被帶成 90%；
+ *    反過來半速升上去的比例拿到全速會馬上吃緊。舊的（沒有幀率的）鍵不再讀，各自從基準重新量。
  * 3. 取樣（sampler_t）：擷取端每收到一張（一對）影像餵一次，換成控制器看得懂的「幾張、晚了幾格」。
  *
  * 取樣的兩個重點：
@@ -50,11 +52,15 @@ namespace vr::rscale {
   }
 
   /// `vr_render_scale.json` 的鍵。SteamVR 用原本的鍵；app 是空的時候原樣回空（呼叫端當成沒有記憶）
-  inline std::string memory_key(const std::string &app_key, path_e p) {
+  inline std::string memory_key(const std::string &app_key, path_e p, int target_hz) {
     if (app_key.empty() || p == path_e::steamvr) {
       return app_key;
     }
-    return app_key + (p == path_e::runtime_two_gpus ? "@two-gpus" : "@one-gpu");
+    std::string key = app_key + (p == path_e::runtime_two_gpus ? "@two-gpus" : "@one-gpu");
+    if (target_hz > 0) {
+      key += "@" + std::to_string(target_hz) + "hz";
+    }
+    return key;
   }
 
   /// 比例夾在 50–250，再套每眼算圖寬度的上限（vr_render_target_max，不低於串流尺寸）

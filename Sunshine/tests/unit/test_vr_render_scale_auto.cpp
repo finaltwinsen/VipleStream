@@ -44,6 +44,27 @@ namespace {
       last = ctl.tick(now_ns);
     }
 
+    /// 一個帶顯示卡時間的 10 秒視窗（透過 on_batch）；gpu_avg_ns <= 0 表示沒有顯示卡時間（SteamVR 路徑）
+    void gpu_window(int frames, int64_t gpu_avg_ns, int late = 0, int submits = -1, int64_t length_ns = 10 * k_ns_per_s) {
+      if (submits < 0) {
+        submits = frames;
+      }
+      batch_t b;
+      b.presents = (uint32_t) frames;
+      b.submits = (uint32_t) submits;
+      b.late_frames = (uint32_t) late;
+      b.missed_slots = (uint64_t) late;
+      if (gpu_avg_ns > 0) {
+        b.gpu_frames = (uint32_t) frames;
+        b.gpu_sum_ns = gpu_avg_ns * (int64_t) frames;
+        b.gpu_slower[1] = (uint32_t) frames;
+      }
+      const int64_t t0 = now_ns;
+      ctl.on_batch(t0 + k_ns_per_ms, b);
+      now_ns = t0 + length_ns;
+      last = ctl.tick(now_ns);
+    }
+
     /// 兩個乾淨視窗＝把 20 秒的開場寬限用完
     void grace(int frames = 720) {
       window(frames);
@@ -321,4 +342,178 @@ TEST(VrRenderScaleAuto, FixedModeNeverMoves)
     s.expect_none();
   }
   EXPECT_EQ(s.ctl.pct(), 100);
+}
+
+// §VR-RSCALE-TIGHT：144 Hz、gpu_avg 5.2 ms（約 75%）、late/missed 全好 → 第 3 個有效視窗降一階並凍結
+TEST(VrRenderScaleAuto, TightGpuStepsDownAfterThreeWindowsAndFreezes)
+{
+  sim_t s;
+  s.start(100, 100, 144);
+  s.grace(1440);
+
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  const auto d = s.expect_action(action_e::tight);
+  EXPECT_STREQ(action_name(d.action), "down-tight");
+  EXPECT_EQ(d.prev_pct, 100);
+  EXPECT_EQ(d.pct, 90);
+  EXPECT_EQ(s.ctl.pct(), 90);
+  EXPECT_TRUE(s.ctl.decided());
+
+  // 降過之後凍結到這一場結束
+  for (int i = 0; i < 10; ++i) {
+    s.gpu_window(1440, 5'200'000);
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pct(), 90);
+
+  // 已經在下限就不動（不回報 at_min）
+  sim_t m;
+  m.start(50, 100, 144);
+  m.grace(1440);
+  for (int i = 0; i < 10; ++i) {
+    m.gpu_window(1440, 5'200'000);
+    m.expect_none();
+  }
+  EXPECT_EQ(m.ctl.pct(), 50);
+}
+
+TEST(VrRenderScaleAuto, ComfortableGpuNeverStepsDown)
+{
+  sim_t s;
+  s.start(100, 100, 144);
+  s.grace(1440);
+
+  for (int i = 0; i < 20; ++i) {
+    s.gpu_window(1440, 4'300'000);  // 約 62%，低於 72%
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pct(), 100);
+}
+
+TEST(VrRenderScaleAuto, NonTightWindowResetsTightCounter)
+{
+  sim_t s;
+  s.start(100, 100, 144);
+  s.grace(1440);
+
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  // 中間出現不吃緊的有效視窗就歸零
+  s.gpu_window(1440, 4'300'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  EXPECT_EQ(s.ctl.pct(), 100);
+
+  // 無效視窗不推進也不歸零：接著再 1 個吃緊視窗就降一階
+  s.gpu_window(10, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_action(action_e::tight);
+  EXPECT_EQ(s.ctl.pct(), 90);
+}
+
+TEST(VrRenderScaleAuto, NoGpuTimeKeepsSteamVrBehavior)
+{
+  // gpu_frames=0（SteamVR 場次）：不會觸發 tight 或 no_room，照常升階
+  sim_t u;
+  u.start(90, 100, 144);
+  u.grace(1440);
+  for (int i = 0; i < 5; ++i) {
+    u.gpu_window(1440, 0);
+    u.expect_none();
+  }
+  u.gpu_window(1440, 0);
+  const auto up = u.expect_action(action_e::raise_);
+  EXPECT_EQ(up.prev_pct, 90);
+  EXPECT_EQ(up.pct, 100);
+
+  // 壞視窗也照常降階（action_e::lower）
+  sim_t d;
+  d.start(100, 100, 144);
+  d.grace(1440);
+  d.gpu_window(1440, 0, 120);  // late 8.3%
+  d.expect_none();
+  d.gpu_window(1440, 0, 120);
+  d.expect_action(action_e::lower);
+  EXPECT_EQ(d.ctl.pct(), 90);
+}
+
+TEST(VrRenderScaleAuto, HalfRate72HzIsNotTightAtFivePointTwoMs)
+{
+  // 72 Hz 週期約 13.9 ms，5.2 ms 只占 37%，不算吃緊
+  sim_t s;
+  s.start(100, 100, 72);
+  s.grace(720);
+
+  for (int i = 0; i < 10; ++i) {
+    s.gpu_window(720, 5'200'000);
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pct(), 100);
+}
+
+TEST(VrRenderScaleAuto, TightDuringProbeRevertsAndDoublesWait)
+{
+  sim_t s;
+  s.start(100, 100, 144);
+  s.ctl.carry_over(90, 60 * k_ns_per_s);
+  s.grace(1440);
+
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  s.expect_none();
+  s.gpu_window(1440, 5'200'000);
+  const auto d = s.expect_action(action_e::revert);
+  EXPECT_EQ(d.prev_pct, 100);
+  EXPECT_EQ(d.pct, 90);
+  EXPECT_EQ(s.ctl.pct(), 90);
+  EXPECT_EQ(s.ctl.up_wait_ns(), 120 * k_ns_per_s);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);
+  EXPECT_TRUE(s.ctl.decided());
+}
+
+TEST(VrRenderScaleAuto, RaiseSkipsWhenProjectedGpuTimeWouldBeTight)
+{
+  // 90% 量到 4.24 ms，推算 100% 是 5.23 ms（75% ≥ 72%）→ 不試升，即使還沒失敗過
+  sim_t blocked;
+  blocked.start(90, 100, 144);
+  blocked.grace(1440);
+  for (int i = 0; i < 5; ++i) {
+    blocked.gpu_window(1440, 4'240'000);
+    blocked.expect_none();
+  }
+  blocked.gpu_window(1440, 4'240'000);
+  const auto d = blocked.expect_action(action_e::no_room);
+  EXPECT_EQ(d.pct, 90);
+  EXPECT_EQ(blocked.ctl.pct(), 90);
+  // 同一場之後不再試升、也不再重複回報 no_room
+  for (int i = 0; i < 8; ++i) {
+    blocked.gpu_window(1440, 4'240'000);
+    blocked.expect_none();
+  }
+  EXPECT_EQ(blocked.ctl.pct(), 90);
+
+  // 90% 量到 3.0 ms，推算 100% 是 3.70 ms（53% < 72%）→ 會試升
+  sim_t ok;
+  ok.start(90, 100, 144);
+  ok.grace(1440);
+  for (int i = 0; i < 5; ++i) {
+    ok.gpu_window(1440, 3'000'000);
+    ok.expect_none();
+  }
+  ok.gpu_window(1440, 3'000'000);
+  const auto up = ok.expect_action(action_e::raise_);
+  EXPECT_EQ(up.prev_pct, 90);
+  EXPECT_EQ(up.pct, 100);
+  EXPECT_EQ(ok.ctl.pct(), 100);
 }

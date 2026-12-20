@@ -1317,6 +1317,11 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   }
   for (int e = 0; e < 2; e++) {
     const bool on_b = cap_on_b(e);
+    const uint64_t ts = now_ns();
+    if (e == 0) cf->diag_sub_a = ts;
+    else cf->diag_sub_b = ts;
+    if (std::strcmp(g.timing_cap_path, "unknown") == 0) g.timing_cap_path = "mp_async";
+    if (std::strcmp(g.timing_b_hook, "none") == 0) g.timing_b_hook = "mp_present";
     if (const VkResult r = s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, g.s1b_capcb[e][s], g.s1b_capfen[e][s]); r != VK_SUCCESS) {
       logfmt("多 pass：擷取提交失敗 eye=%d %d", e, (int) r);
       if (e == 0) {

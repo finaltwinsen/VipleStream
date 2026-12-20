@@ -63,6 +63,7 @@
 #include "viple_layer_bfail.h"
 #include "viple_layer_memtype.h"  // §DUAL-REBAR：小 BAR heap 判斷與系統記憶體備援型別挑選
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
+#include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
 #include "../runtime/viple_xr_proto.h"
@@ -1028,6 +1029,12 @@ namespace {
       int64_t t_sub[2] {};
       int64_t t_app = 0;    // 這一幀的繪圖送出去的時刻（診斷用）
       int64_t t_claim = 0;  // 佔到擷取槽、送出拷貝的時刻（接收端用來算槽被佔住多久）
+      uint64_t diag_claim = 0;   // 佔到擷取槽時刻（不改動 t_claim 原語意）
+      uint64_t diag_sub_a = 0;   // 左眼（A）送進佇列時刻
+      uint64_t diag_park_b = 0;  // 右眼（B）停進 g.park 時刻（僅 legacy eye 路徑）
+      uint64_t diag_sub_b = 0;   // 右眼（B）送進佇列時刻
+      uint64_t diag_done_a = 0;  // 左眼（A）fence 看到完成時刻
+      uint64_t diag_done_b = 0;  // 右眼（B）fence 看到完成時刻
     };
     CapFrame capq[8] {};
     uint64_t cap_sent = 0, cap_drops = 0;
@@ -1054,9 +1061,18 @@ namespace {
       VkQueue queue_b = VK_NULL_HANDLE;  // 這批右眼在 B 上對應 family 的 queue
       uint64_t t_submit_b = 0;
       uint64_t t_submit_a = 0;
+      uint64_t t_park = 0;
       std::vector<std::shared_ptr<RpRec>> rp_b;
     };
     Held park, fly;
+    viple_dual_timing::Accumulator timing;
+    uint64_t timing_win_ns = 0;
+    bool timing_path_logged = false;
+    const char *timing_cap_path = "unknown";
+    const char *timing_b_hook = "none";
+    const char *timing_b_wait = "none";
+    bool timing_join_seen = false;
+    int timing_route_seen = -1;
     VkQueue queue_a = VK_NULL_HANDLE;
     VkQueryPool q_a = VK_NULL_HANDLE;
     bool b_query_ready = false;
@@ -2101,9 +2117,12 @@ namespace {
     f->live = true;
     f->tick = tick;
     f->slot = s;
+    f->diag_claim = now_ns();
     g.slot_state[s] = 1;
     return f;
   }
+
+  void timing_on_frame_locked(const State::CapFrame *f);
 
   void send_cap(State::CapFrame *f) {
     if (!f || f->sent || f->skip || !f->left_done || !f->right_done) return;
@@ -2144,6 +2163,7 @@ namespace {
       f->sent = true;
       f->live = false;
       g.cap_sent++;
+      timing_on_frame_locked(f);
       if (g.cap_sent % 500 == 0) cap_heartbeat("送出");
       return;
     }
@@ -2167,6 +2187,7 @@ namespace {
     f->sent = true;
     f->live = false;
     g.cap_sent++;
+    timing_on_frame_locked(f);
     if (g.cap_sent % 500 == 0) cap_heartbeat("送出");
   }
 
@@ -2179,9 +2200,14 @@ namespace {
       }
       return;
     }
-    if (eye == 0) f->left_done = true;
+    if (std::strcmp(g.timing_cap_path, "unknown") == 0) g.timing_cap_path = "eye_legacy";
+    if (eye == 0) {
+      f->left_done = true;
+      if (!f->diag_done_a) f->diag_done_a = now_ns();
+    }
     if (eye == 1) {
       f->right_done = true;
+      if (!f->diag_done_b) f->diag_done_b = now_ns();
       // 右眼完成時，左眼的等待早就返回了。沒錄到左眼拷貝的幀不能再佔著 slot。
       if (!f->left_done && !f->left_copied) {
         g.cap_orphan++;
@@ -6161,13 +6187,15 @@ namespace {
   }
 
   // fly 的 fence 已經信號。讀掉這一眼的 timestamp，釋放影子槽，必要時送擷取。
-  void note_b_complete_locked(uint64_t now) {
+  void note_b_complete_locked(uint64_t now, const char *why = nullptr) {
     if (!g.fly.valid) return;
     double ms = read_query_ms(true, g.fly.q_b);
     if (ms >= 0) {
       g.gpu_eye_ms[1].push_back(ms);
       g.b_query_ready = true;
     }
+    if (State::CapFrame *cf = cap_find(g.fly.tick); cf && !cf->diag_done_b) cf->diag_done_b = now;
+    if (why && std::strcmp(g.timing_b_wait, "none") == 0) g.timing_b_wait = why;
     mark_eye_done(g.fly.tick, 1, (int64_t) g.fly.t_submit_b);
     Cb *c = g.fly.app ? cb_of(g.fly.app) : nullptr;
     if (c && g.fly.slot >= 0 && g.fly.slot < c->ring_n) c->ring_st[g.fly.slot] = 0;
@@ -6180,7 +6208,7 @@ namespace {
   // §REVIEW-1215 R031：timeout 由呼叫端傳入（vkWaitForFences 要用呼叫端剩餘時間，原本固定 2 秒）
   VkResult wait_fly_unlocked(std::unique_lock<DevMu> &lk, std::vector<double> *samples, uint64_t timeout = 2000000000ull) {
     if (!g.fly.valid || !g.fly.fence || !g.B.wait_fences) {
-      if (g.fly.valid) note_b_complete_locked(now_ns());
+      if (g.fly.valid) note_b_complete_locked(now_ns(), "wait_fly");
       if (samples) samples->push_back(0);
       return VK_SUCCESS;
     }
@@ -6197,7 +6225,7 @@ namespace {
       if (wr != VK_TIMEOUT) logfmt("等 GPU B fence 失敗 %d", (int) wr);
       return wr;
     }
-    note_b_complete_locked(now_ns());
+    note_b_complete_locked(now_ns(), "wait_fly");
     return VK_SUCCESS;
   }
 
@@ -6226,7 +6254,7 @@ namespace {
   }
 
   // 把停著的右眼送上 GPU B。呼叫時持有鎖；送出當下放開鎖。成功後 fly 有效。
-  VkResult launch_parked_unlocked(std::unique_lock<DevMu> &lk, uint64_t *t_submit_out) {
+  VkResult launch_parked_unlocked(std::unique_lock<DevMu> &lk, uint64_t *t_submit_out, const char *why = nullptr) {
     if (!g.park.valid) return VK_SUCCESS;
     if (!g.park.bcb || !g.queue_b || !g.B.queue_submit) {
       miss("launch_parked");
@@ -6259,7 +6287,12 @@ namespace {
     g.submits_defer++;
     Cb *c = job.app ? cb_of(job.app) : nullptr;
     if (c && job.slot >= 0 && job.slot < c->ring_n) c->ring_st[job.slot] = 4;
-    if (State::CapFrame *cf = cap_find(job.tick)) cf->t_sub[1] = (int64_t) tb;
+    if (State::CapFrame *cf = cap_find(job.tick)) {
+      cf->t_sub[1] = (int64_t) tb;
+      cf->diag_sub_b = tb;
+      if (job.t_park && !cf->diag_park_b) cf->diag_park_b = job.t_park;
+    }
+    if (why && std::strcmp(g.timing_b_hook, "none") == 0) g.timing_b_hook = why;
     g.pair_open = true;
     g.pair_t0 = tb;
     if (t_submit_out) *t_submit_out = tb;
@@ -6478,9 +6511,10 @@ namespace {
       int slot = shadow_slot;
       VkFence rf = shadow_rf;
       if (defer) {
+        if (g.timing_route_seen < 0) g.timing_route_seen = route;
         if (g.park.valid) {
           // 不該發生：上一批右眼還沒被左眼帶走。先送出去，避免覆蓋。
-          VkResult lr = launch_parked_unlocked(lk, nullptr);
+          VkResult lr = launch_parked_unlocked(lk, nullptr, "QueueSubmit_overflow");
           VkResult wr = lr == VK_SUCCESS ? wait_fly_unlocked(lk, &g.copy_wait_ms) : lr;
           if (wr != VK_SUCCESS) {
             b_fail_to_a(lr != VK_SUCCESS ? "送出停著的右眼" : "等停著的右眼", wr);  // §REVIEW-1213 H15
@@ -6489,6 +6523,8 @@ namespace {
           copy_all_host();
         }
         g.park.valid = true;
+        g.park.t_park = now_ns();
+        if (State::CapFrame *cf = cap_find(tick)) cf->diag_park_b = g.park.t_park;
         g.park.app = shadow_cb ? ([&]() {
           VkCommandBuffer app = VK_NULL_HANDLE;
           for (uint32_t s = 0; s < n && !app; s++)
@@ -6507,6 +6543,7 @@ namespace {
         shadow_cb->cur = -1;
         if (fit) {
           fit->join = true;
+          g.timing_join_seen = true;
           fit->wait_b = false;  // §REVIEW-1215 R031：重設 reused fence 的 B 等待狀態
           fit->b_wait = VK_NULL_HANDLE;
           fit->route = 0;
@@ -6519,8 +6556,11 @@ namespace {
         return VK_SUCCESS;
       }
       // 立刻送 B（有 wait semaphore，或沒有自己的 ring fence）。應用程式的 fence 仍等兩張卡。
+      if (g.timing_route_seen < 0) g.timing_route_seen = route;
       if (rf && qb) {
         g.park.valid = true;
+        g.park.t_park = now_ns();
+        if (State::CapFrame *cf = cap_find(tick)) cf->diag_park_b = g.park.t_park;
         g.park.bcb = shadow;
         g.park.queue_b = qb;
         g.park.fence = rf;
@@ -6532,7 +6572,7 @@ namespace {
           for (uint32_t i = 0; i < si[s].commandBufferCount; i++)
             if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
         if (slot >= 0) shadow_cb->ring_st[slot] = 3;
-        VkResult lr = launch_parked_unlocked(lk, nullptr);
+        VkResult lr = launch_parked_unlocked(lk, nullptr, "QueueSubmit_imm");
         if (lr != VK_SUCCESS) {
           b_fail_to_a("右眼立刻送 B", lr);  // §REVIEW-1213 H15（launch_parked 失敗時已把槽放回 0）
           goto submit_a;
@@ -6541,6 +6581,7 @@ namespace {
       }
       if (fit) {
         fit->join = true;
+        g.timing_join_seen = true;
         fit->wait_b = false;  // §REVIEW-1215 R031：重設 reused fence 的 B 等待狀態
         fit->b_wait = VK_NULL_HANDLE;
         fit->route = 0;
@@ -6554,6 +6595,7 @@ namespace {
     }
 
   submit_a:
+    if (g.timing_route_seen < 0) g.timing_route_seen = route;
     // 左眼或兩邊：若有停著的右眼，跟這次左眼接連送出。
     uint64_t t_b = 0;
     bool launched = false;
@@ -6561,7 +6603,7 @@ namespace {
     VkFence route2_fence = VK_NULL_HANDLE;
     if (g.park.valid && (route == 0 || route == 2)) {
       if (!g.fly.valid) {
-        VkResult lr = launch_parked_unlocked(lk, &t_b);
+        VkResult lr = launch_parked_unlocked(lk, &t_b, "QueueSubmit_defer");
         // §REVIEW-1213 H15：停著的右眼送不出去（launch_parked 已經把它清掉）不影響這一筆左眼，照常送 A
         if (lr != VK_SUCCESS) b_fail_to_a("左眼帶停著的右眼", lr);
         launched = g.fly.valid;
@@ -6581,6 +6623,8 @@ namespace {
         VkFence rf = slot >= 0 ? shadow_cb->ring_fence[slot] : VK_NULL_HANDLE;
         if (rf) {
           g.park.valid = true;
+          g.park.t_park = now_ns();
+          if (State::CapFrame *cf = cap_find(tick)) cf->diag_park_b = g.park.t_park;
           g.park.bcb = shadow;
           g.park.queue_b = qb;
           g.park.fence = rf;
@@ -6594,7 +6638,7 @@ namespace {
             for (uint32_t i = 0; i < si[s].commandBufferCount; i++)
               if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
           if (slot >= 0) shadow_cb->ring_st[slot] = 3;
-          VkResult lr = launch_parked_unlocked(lk, nullptr);
+          VkResult lr = launch_parked_unlocked(lk, nullptr, "QueueSubmit_r2");
           if (lr != VK_SUCCESS) b_fail_to_a("兩眼送 B 的影子", lr);  // §REVIEW-1213 H15：A 照送
           else {
             g.pair_open = false;
@@ -6623,7 +6667,11 @@ namespace {
       for (auto &s : fit->signals) s = VK_NULL_HANDLE;
     }
     if (tick && eye == 0) {
-      if (State::CapFrame *cf = cap_find(tick)) cf->t_sub[0] = (int64_t) now_ns();
+      if (State::CapFrame *cf = cap_find(tick)) {
+        const uint64_t tsa = now_ns();
+        cf->t_sub[0] = (int64_t) tsa;
+        cf->diag_sub_a = tsa;
+      }
     }
     VkQueue qsub = queue;
     lk.unlock();
@@ -6717,7 +6765,7 @@ namespace {
               Fen &f = meta[i];
               if (f.join) {
                 if (g.park.valid && (!f.tick || g.park.tick == f.tick)) {
-                  VkResult lr = launch_parked_unlocked(lk, nullptr);
+                  VkResult lr = launch_parked_unlocked(lk, nullptr, "WaitFences");
                   g.pair_open = false;
                   if (lr != VK_SUCCESS) logfmt("輪詢接合：送出停著的右眼失敗 %d，仍送空提交", (int) lr);
                 }
@@ -6725,13 +6773,13 @@ namespace {
                 if (f.join && g.fly.valid) {
                   if (g.fly.fence && g.B.fence_status) {
                     VkResult st = g.B.fence_status(g.dev_b, g.fly.fence);
-                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns(), "wait_fences_poll");
                     else if (st == VK_NOT_READY) b_ok = false;
                     else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
                   } else if (g.fly.fence && g.B.wait_fences) {
                     VkFence bf = g.fly.fence;
                     VkResult st = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
-                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+                    if (st == VK_SUCCESS) note_b_complete_locked(now_ns(), "wait_fences_poll");
                     else if (st == VK_TIMEOUT) b_ok = false;
                     else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
                   }
@@ -6756,13 +6804,13 @@ namespace {
               if (meta[i].wait_b && meta[i].b_wait && g.fly.valid && g.fly.fence == meta[i].b_wait) {
                 if (g.B.fence_status) {
                   VkResult bs = g.B.fence_status(g.dev_b, meta[i].b_wait);
-                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns(), "wait_fences_poll");
                   else if (bs == VK_NOT_READY) b_pending = true;
                   else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
                 } else if (g.B.wait_fences) {
                   VkFence bf = meta[i].b_wait;
                   VkResult bs = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
-                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+                  if (bs == VK_SUCCESS) note_b_complete_locked(now_ns(), "wait_fences_poll");
                   else if (bs == VK_TIMEOUT) b_pending = true;
                   else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
                 }
@@ -6806,7 +6854,7 @@ namespace {
           VkResult st = (g.fly.fence && g.B.fence_status) ? g.B.fence_status(g.dev_b, g.fly.fence) : VK_SUCCESS;
           if (st == VK_SUCCESS) {
             g.b_done_early_n++;
-            note_b_complete_locked(now);
+            note_b_complete_locked(now, "wait_fences_overlap");
           } else {
             g.b_running_n++;
           }
@@ -6827,7 +6875,7 @@ namespace {
           auto it = g.fences.find(K(j.fence));
           if (it != g.fences.end() && it->second.join) {
             if (g.park.valid && (!j.tick || g.park.tick == j.tick)) {
-              VkResult lr = launch_parked_unlocked(lk, nullptr);
+              VkResult lr = launch_parked_unlocked(lk, nullptr, "WaitFences");
               g.pair_open = false;
               if (lr != VK_SUCCESS) logfmt("接合：送出停著的右眼失敗 %d，仍送 A 的空提交", (int) lr);
             }
@@ -6878,7 +6926,7 @@ namespace {
         VkResult st = (g.fly.fence && g.B.fence_status) ? g.B.fence_status(g.dev_b, g.fly.fence) : VK_SUCCESS;
         if (st == VK_SUCCESS) {
           g.b_done_early_n++;
-          note_b_complete_locked(now);
+          note_b_complete_locked(now, "wait_fences_overlap");
         } else {
           g.b_running_n++;
         }
@@ -6912,7 +6960,7 @@ namespace {
       // §REVIEW-1215 R031：join fence 在 A 上還沒有提交；輪詢要推進停著／在 B 上的右眼，完成後送 A 空提交
       const uint64_t tick = it->second.tick;
       if (g.park.valid && (!tick || g.park.tick == tick)) {
-        VkResult lr = launch_parked_unlocked(lk, nullptr);
+        VkResult lr = launch_parked_unlocked(lk, nullptr, "FenceStatus");
         g.pair_open = false;
         if (lr != VK_SUCCESS) logfmt("輪詢接合：送出停著的右眼失敗 %d，仍送空提交", (int) lr);
       }
@@ -6920,13 +6968,13 @@ namespace {
       if (g.fly.valid) {
         if (g.fly.fence && g.B.fence_status) {
           VkResult st = g.B.fence_status(g.dev_b, g.fly.fence);
-          if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+          if (st == VK_SUCCESS) note_b_complete_locked(now_ns(), "fence_status");
           else if (st == VK_NOT_READY) b_pending = true;
           else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
         } else if (g.fly.fence && g.B.wait_fences) {
           VkFence bf = g.fly.fence;
           VkResult st = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
-          if (st == VK_SUCCESS) note_b_complete_locked(now_ns());
+          if (st == VK_SUCCESS) note_b_complete_locked(now_ns(), "fence_status");
           else if (st == VK_TIMEOUT) b_pending = true;
           else logfmt("輪詢接合：等 GPU B 失敗 %d，仍送空提交", (int) st);
         }
@@ -6955,7 +7003,7 @@ namespace {
             bs = g.B.wait_fences(g.dev_b, 1, &bf, VK_TRUE, 0);
             if (bs == VK_TIMEOUT) bs = VK_NOT_READY;
           }
-          if (bs == VK_SUCCESS) note_b_complete_locked(now_ns());
+          if (bs == VK_SUCCESS) note_b_complete_locked(now_ns(), "fence_status");
           else if (bs == VK_NOT_READY) return VK_NOT_READY;
           else logfmt("輪詢 B 影子 fence 失敗 %d，視為完成", (int) bs);
         }
@@ -6997,7 +7045,7 @@ namespace {
       std::unique_lock lk(g.mu);
       if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
       if (g.park.valid) {
-        launch_parked_unlocked(lk, nullptr);
+        launch_parked_unlocked(lk, nullptr, "DevWait");
         g.pair_open = false;
         if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
       }
@@ -7051,7 +7099,7 @@ namespace {
     if (g.park.valid) {
       if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
       if (!g.fly.valid) {
-        launch_parked_unlocked(lk, nullptr);
+        launch_parked_unlocked(lk, nullptr, "QueueWait");
         g.pair_open = false;
       }
     }
@@ -7098,6 +7146,51 @@ namespace {
 #include "viple_layer_wd.inc"  // §DUAL-WD：卡住看門狗
 #include "viple_layer_verify.inc"  // §DUAL-VERIFY：執行中核對第二張卡畫的右眼
 #include "viple_layer_quad.inc"  // §DUAL-QUAD：把 OpenXR 平面層畫進兩張卡的擷取影像
+
+  // §VR-ARRIVAL-JITTER：呼叫端須持有 g.mu；熱路徑只做取時間與寫固定陣列，每 10 秒才排序印一行
+  void timing_on_frame_locked(const State::CapFrame *f) {
+    if (!g.timing_path_logged) {
+      g.timing_path_logged = true;
+      const char *split_s = g.split_viewport ? "viewport" : (g.split_eye ? "eye" : "off");
+      const char *quad_s = !g.qd ? "idle" : (g.qd->off ? "off" : ((g.qd->hold.on || g.qd->ends > 0) ? "hold" : "idle"));
+      logfmt("[VIPLE-DUAL-TIMING] path: cap=%s split=%s out=%s proto=%s mp=%d sbs=%d mvs=%d nvk=%d bsync=%d brec=%d defer=%d b_hook=%s b_wait=%s route=%d join=%d xq=%zu wp=%d quad=%s cap_on_b=%d split_off=%d rptime=%d",
+        g.timing_cap_path, split_s, g.out_local ? "local" : "blit", g.proto_x2 ? "vxr1x2" : "vxr2",
+        g_mp.mode, g_mp.sbs.load(std::memory_order_relaxed) ? 1 : 0, g_mvs.split, g.nvk ? 1 : 0,
+        g.out_local ? (g.s1b_mode == 1 ? 1 : 0) : 0, g.bq_on ? 1 : 0, g.submits_defer > 0 ? 1 : 0,
+        g.timing_b_hook, g.timing_b_wait, g.timing_route_seen, g.timing_join_seen ? 1 : 0,
+        g.s1b_bq.size(), g_wp.ok ? 1 : 0, quad_s, cap_on_b(1) ? 1 : 0, g.split_off ? 1 : 0, rptime_cfg() ? 1 : 0);
+    }
+    viple_dual_timing::FrameSample s {};
+    s.t_claim = f->diag_claim ? f->diag_claim : (f->t_claim > 0 ? (uint64_t) f->t_claim : 0ull);
+    s.t_sub_a = f->diag_sub_a;
+    s.t_done_a = f->diag_done_a;
+    s.t_park_b = f->diag_park_b;
+    s.t_sub_b = f->diag_sub_b;
+    s.t_done_b = f->diag_done_b;
+    s.t_seen_b = 0;  // 驅動層分不開 GPU fence 真正完成時刻與 CPU 看到完成的時刻
+    g.timing.push(s);
+
+    const uint64_t now = now_ns();
+    if (!g.timing_win_ns) g.timing_win_ns = now;
+    if (now < g.timing_win_ns || now - g.timing_win_ns < 10000000000ull) return;
+    g.timing_win_ns = now;
+    const viple_dual_timing::Summary sum = g.timing.take_summary();
+    if (sum.n == 0) return;
+
+    char a_cs[48], a_sd[48], b_cp[48], b_ps[48], b_sd[48], b_ds[48], pair_cb[48], b_phase[24];
+    viple_dual_timing::format_pct(a_cs, sizeof a_cs, sum.a_claim_to_submit);
+    viple_dual_timing::format_pct(a_sd, sizeof a_sd, sum.a_submit_to_done);
+    viple_dual_timing::format_pct(b_cp, sizeof b_cp, sum.b_claim_to_park);
+    viple_dual_timing::format_pct(b_ps, sizeof b_ps, sum.b_park_to_submit);
+    viple_dual_timing::format_pct(b_sd, sizeof b_sd, sum.b_submit_to_done);
+    viple_dual_timing::format_pct(b_ds, sizeof b_ds, sum.b_done_to_seen);
+    viple_dual_timing::format_pct(pair_cb, sizeof pair_cb, sum.pair_claim_to_both);
+    if (sum.has_b_submit_phase) snprintf(b_phase, sizeof b_phase, "%.2f", sum.b_submit_phase_r);
+    else snprintf(b_phase, sizeof b_phase, "-");
+
+    logfmt("[VIPLE-DUAL-TIMING] 10s n=%zu | A us p50/p95/max: claim->submit=%s submit->done=%s | B: claim->park=%s park->submit=%s submit->done=%s done->seen=%s | pair claim->both=%s | b_submit_phase R=%s | who_last A/B=%zu/%zu",
+      sum.n, a_cs, a_sd, b_cp, b_ps, b_sd, b_ds, pair_cb, b_phase, sum.who_last_a, sum.who_last_b);
+  }
 
   struct Hook {
     const char *name;

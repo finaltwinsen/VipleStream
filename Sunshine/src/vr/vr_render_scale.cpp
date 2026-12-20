@@ -232,7 +232,7 @@ namespace vr::rscale {
     int begin_locked(const std::string &app_key, path_e path, int base_pct, int forced_start, int target_hz, bool auto_mode, bool judge) {
       load_locked();
       const int base = normalize_pct(base_pct);
-      g.key = app_key.empty() ? std::string {"unknown"} : memory_key(app_key, path);
+      g.key = app_key.empty() ? std::string {"unknown"} : memory_key(app_key, path, target_hz);
       g.path = path;
       g.paused = !judge;
       g.keep_probe = false;
@@ -311,15 +311,15 @@ namespace vr::rscale {
         BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << action_name(d->action) << " " << d->pct << "% (window: late " << pct1(d->window.late_permille) << "% missed "
                         << pct1(d->window.missed_permille) << "% submit " << pct1(d->window.submit_permille) << "%" << gpu_text(d->window)
                         << (d->action == action_e::not_gpu ? ") - frames are late but the GPU is mostly idle; a smaller render would not help" :
-                                                             ") - a raise failed before and the larger render would not fit in one frame; staying");
+                                                             ") - the larger render would be too tight for one frame; staying");
         return false;
       }
       g.next_pct = d->pct;
-      g.reason = d->action == action_e::lower   ? reason_down :
-                 d->action == action_e::raise_  ? reason_up :
-                 d->action == action_e::revert  ? reason_revert :
-                 d->action == action_e::at_min  ? reason_at_min :
-                                                  reason_none;
+      g.reason = (d->action == action_e::lower || d->action == action_e::tight) ? reason_down :
+                 d->action == action_e::raise_                                  ? reason_up :
+                 d->action == action_e::revert                                  ? reason_revert :
+                 d->action == action_e::at_min                                  ? reason_at_min :
+                                                                                  reason_none;
       ++g.seq;
 
       const auto &w = d->window;

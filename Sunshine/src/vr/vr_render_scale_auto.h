@@ -38,10 +38,17 @@
  *   - 上限是使用者設定的 `vr_render_scale_pct`（再經 `vr_render_target_max` 夾住）：自動只會往使用者给的上限以内調整，
  *     不會自己超過使用者要的清晰度。
  *
- * 我們自己的 runtime 的場次（§VR-RSCALE-RT，取樣在 vr_render_scale_runtime.h）另外有「較慢那張顯示卡每張做多久」，多兩條規則；
+ * 我們自己的 runtime 的場次（§VR-RSCALE-RT，取樣在 vr_render_scale_runtime.h）另外有「較慢那張顯示卡每張做多久」，多三條規則；
  * SteamVR 場次沒有這個數字，行為和以前一樣：
- *   - 撐不住、但那張顯示卡每張用不到半個週期：卡在處理器或遊戲自己，縮小算圖沒有用，不降（記一行 log）。
- *   - 試升失敗過（等待時間已經加倍）之後要再試升：照像素數推算升上去放得進一個週期才試，免得每隔幾場就升一次、退一次。
+ *   - 撐不住、但那張顯示卡每張用不到半個週期（實際兩張之間的一半）：卡在處理器或遊戲自己，縮小算圖沒有用，不降（記一行 log）。
+ *   - 吃緊（§VR-RSCALE-TIGHT）：還沒掉幀，但較慢那張顯示卡每張平均達目標週期的 72% 以上、連續 3 個有效視窗（30 秒）→ 降一階
+ *     （down-tight）；試升中量到則算試升失敗，退回並把等待時間加倍；已經在下限就不動（不報 at-min）。
+ *     這裡跟「目標週期」比、不是跟實際幀間隔比：吃緊的定義是「再多一點就放不進一個週期」。
+ *     門檻來自 2026-12-21 Windows 主機＋頭盔雙顯卡 144 Hz（週期 6.94 ms）實測：90% 約 4.24 ms、95% 約 4.82 ms、
+ *     100% 達 5.0～5.5 ms（≥ 72%，第 95 百分位貼近一個週期）時雖仍每秒 143～144 張且 late／missed／submit 正常，
+ *     但遊戲交出畫面的節奏變亂（offGrid 達一成）、頭盔端重複格數增為兩三倍；降回 90% 後全部恢復正常。
+ *   - 試升避開吃緊：只要有顯示卡時間，每一次試升前都照像素數推算升一階後的時間（gpu_avg × next² / pct²），
+ *     達目標週期的 72% 以上就不升（hold-no-room），免得每隔幾場升一次、退一次。
  *
  * 階梯（百分比是「串流每眼尺寸」的倍率；100＝遊戲算圖和串流一樣大）：
  *   50, 60, 70, 80, 90, 100, 110, 125, 140, 160, 180, 200, 225, 250
@@ -108,13 +115,16 @@ namespace vr::rscale {
     revert,  ///< 試升失敗，退回試升前的比例
     at_min,  ///< 已經到下限還撐不住
     not_gpu,  ///< 撐不住，但顯示卡很閒：不降（比例不變，只給 log）
-    no_room,  ///< 有一段時間都撐得住，但試升失敗過、推算升上去放不下：不升（比例不變，只給 log）
+    no_room,  ///< 有一段時間都撐得住，但推算升上去會吃緊：不升（比例不變，只給 log）
+    tight,   ///< 還沒掉幀，但較慢那張顯示卡已經吃緊：降一階（下一次啟動生效）
   };
 
   inline const char *action_name(action_e a) {
     switch (a) {
       case action_e::lower:
         return "down";
+      case action_e::tight:
+        return "down-tight";
       case action_e::raise_:
         return "up";
       case action_e::revert:
@@ -181,6 +191,8 @@ namespace vr::rscale {
     int64_t at_min_log_ns = 120 * k_ns_per_s;     ///< at_min 的重複 log 間隔
     int down_gpu_permille = 500;                  ///< 有顯示卡時間時，每張至少用掉「實際兩張之間」的一半才算是它撐不住
     int up_fit_permille = 1000;                   ///< 試升失敗過之後，推算的每張時間要放得進一個週期
+    int down_tight_permille = 720;                ///< 有顯示卡時間時，平均占到目標週期的 72% 以上就算吃緊
+    int tight_windows = 3;                        ///< 連續幾個吃緊的視窗才降（30 秒）
   };
 
   class controller_t {
@@ -198,6 +210,7 @@ namespace vr::rscale {
       bad_windows_ = 0;
       good_windows_ = 0;
       idle_gpu_windows_ = 0;
+      tight_windows_ = 0;
       up_wait_ns_ = cfg_.up_wait_ns;
       probe_ = false;
       probe_prev_pct_ = pct_;
@@ -249,6 +262,7 @@ namespace vr::rscale {
       auto_enabled_ = on;
       bad_windows_ = 0;
       good_windows_ = 0;
+      tight_windows_ = 0;
     }
 
     bool auto_enabled() const {
@@ -360,6 +374,7 @@ namespace vr::rscale {
       if (now_ns < first_present_ns_ + cfg_.startup_grace_ns) {
         bad_windows_ = 0;
         good_windows_ = 0;
+        tight_windows_ = 0;
         return std::nullopt;
       }
       if (!w.valid) {
@@ -372,6 +387,7 @@ namespace vr::rscale {
       if (decided_) {
         bad_windows_ = 0;
         good_windows_ = 0;
+        tight_windows_ = 0;
         return std::nullopt;
       }
       if (probe_ && probe_at_ns_ == 0) {
@@ -390,6 +406,7 @@ namespace vr::rscale {
         // 顯示卡大半時間閒著：縮小算圖也不會變快（試升中也一樣，這不是升上去造成的）
         bad_windows_ = 0;
         good_windows_ = 0;
+        tight_windows_ = 0;
         ++idle_gpu_windows_;
         if (probe_ && now_ns - probe_at_ns_ >= cfg_.probe_ns) {
           probe_ = false;
@@ -425,6 +442,7 @@ namespace vr::rscale {
 
       if (bad) {
         good_windows_ = 0;
+        tight_windows_ = 0;
         ++bad_windows_;
         if (bad_windows_ < cfg_.down_windows) {
           return std::nullopt;
@@ -458,6 +476,45 @@ namespace vr::rscale {
         return d;
       }
 
+      // §VR-RSCALE-TIGHT：還沒掉幀，但較慢那張顯示卡已經貼近目標週期（不是實際幀間隔）
+      const bool tight = w.gpu_frames > 0 && w.gpu_avg_ns * 1000 >= period_ns * cfg_.down_tight_permille;
+      if (tight) {
+        bad_windows_ = 0;
+        good_windows_ = 0;
+        ++tight_windows_;
+        if (tight_windows_ < cfg_.tight_windows) {
+          return std::nullopt;
+        }
+        tight_windows_ = 0;
+
+        if (probe_) {
+          // 試升中量到吃緊＝試升失敗：退回並把下一次試升的等待加倍
+          decision_t d;
+          d.window = w;
+          d.prev_pct = pct_;
+          probe_ = false;
+          pct_ = probe_prev_pct_;
+          up_wait_ns_ = std::min(cfg_.max_up_wait_ns, up_wait_ns_ * 2);
+          d.action = action_e::revert;
+          d.pct = pct_;
+          decided_ = true;
+          return d;
+        }
+        if (pct_ <= k_min_pct) {
+          // 已經在下限就不動；at_min 留給真的撐不住（掉幀）用
+          return std::nullopt;
+        }
+        decision_t d;
+        d.window = w;
+        d.prev_pct = pct_;
+        pct_ = lower_step(pct_);
+        d.action = action_e::tight;
+        d.pct = pct_;
+        decided_ = true;
+        return d;
+      }
+      tight_windows_ = 0;
+
       if (good) {
         bad_windows_ = 0;
         ++good_windows_;
@@ -469,9 +526,9 @@ namespace vr::rscale {
         }
         if (pct_ < max_pct_ && (int64_t) good_windows_ * cfg_.window_ns >= up_wait_ns_) {
           const int64_t next = raise_step(pct_, max_pct_);
-          // 算圖時間大致跟像素數（比例的平方）成正比
-          if (up_wait_ns_ > cfg_.up_wait_ns && w.gpu_frames > 0 &&
-              w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_) * 1000 > period_ns * cfg_.up_fit_permille) {
+          // §VR-RSCALE-TIGHT：算圖時間大致跟像素數（比例的平方）成正比；只要有顯示卡時間，每次試升前都避開吃緊
+          const int64_t fit_ns = w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_);
+          if (w.gpu_frames > 0 && fit_ns * 1000 >= period_ns * cfg_.down_tight_permille) {
             good_windows_ = 0;
             if (no_room_told_) {
               return std::nullopt;
@@ -546,6 +603,7 @@ namespace vr::rscale {
     int bad_windows_ = 0;
     int good_windows_ = 0;
     int idle_gpu_windows_ = 0;  ///< 連續幾個視窗「撐不住、但顯示卡很閒」
+    int tight_windows_ = 0;     ///< 連續幾個視窗「還沒掉幀、但顯示卡吃緊」
     int64_t up_wait_ns_ = 60 * k_ns_per_s;
     bool probe_ = false;
     int probe_prev_pct_ = 100;

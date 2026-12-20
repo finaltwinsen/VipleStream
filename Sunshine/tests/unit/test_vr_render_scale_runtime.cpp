@@ -29,7 +29,7 @@ namespace {
     double gpu_ms_at_100[2] = {4.0, 4.0};  ///< 兩張卡 100% 時每張各要多久
     double cpu_ms = 3.0;
     int hz = 144;
-    int raises = 0, lowers = 0, reverts = 0, not_gpu = 0, no_room = 0;
+    int raises = 0, lowers = 0, tights = 0, reverts = 0, not_gpu = 0, no_room = 0;
 
     /// 跑一場，把決策寫回記憶
     void session(memory_t &m, int base, int seconds = 600) {
@@ -54,6 +54,7 @@ namespace {
           if (const auto d = ctl.tick(now)) {
             raises += d->action == action_e::raise_;
             lowers += d->action == action_e::lower;
+            tights += d->action == action_e::tight;
             reverts += d->action == action_e::revert;
             not_gpu += d->action == action_e::not_gpu;
             no_room += d->action == action_e::no_room;
@@ -69,10 +70,13 @@ namespace {
 
 TEST(VrRenderScaleRuntime, EachPathRemembersItsOwnScale)
 {
-  EXPECT_EQ(memory_key("488310", path_e::steamvr), "488310");  // 舊的記憶檔照讀
-  EXPECT_EQ(memory_key("488310", path_e::runtime_one_gpu), "488310@one-gpu");
-  EXPECT_EQ(memory_key("488310", path_e::runtime_two_gpus), "488310@two-gpus");
-  EXPECT_EQ(memory_key("", path_e::runtime_two_gpus), "");
+  EXPECT_EQ(memory_key("488310", path_e::steamvr, 144), "488310");  // 舊的記憶檔照讀
+  EXPECT_EQ(memory_key("488310", path_e::runtime_one_gpu, 144), "488310@one-gpu@144hz");
+  EXPECT_EQ(memory_key("488310", path_e::runtime_two_gpus, 144), "488310@two-gpus@144hz");
+  // 半速與全速各記各的：週期差兩倍，顯示卡的餘裕完全不同
+  EXPECT_NE(memory_key("488310", path_e::runtime_two_gpus, 72), memory_key("488310", path_e::runtime_two_gpus, 144));
+  EXPECT_EQ(memory_key("488310", path_e::runtime_two_gpus, 0), "488310@two-gpus");
+  EXPECT_EQ(memory_key("", path_e::runtime_two_gpus, 144), "");
 }
 
 TEST(VrRenderScaleRuntime, EyeSizeFollowsTheScale)
@@ -209,12 +213,12 @@ TEST(VrRenderScaleRuntime, TheSlowerGpuDecides)
   EXPECT_EQ(r.lowers, 1);
   EXPECT_EQ(m.pct, 90);
 
-  rig_t ok;  // 兩張都撐得住就不動
-  ok.gpu_ms_at_100[1] = 6.0;
+  rig_t ok;  // 兩張都有餘裕（低於吃緊門檻 72%）就不動
+  ok.gpu_ms_at_100[1] = 4.5;
   memory_t n;
   ok.session(n, 100, 600);
   EXPECT_EQ(n.pct, 100);
-  EXPECT_EQ(ok.lowers, 0);
+  EXPECT_EQ(ok.lowers + ok.tights, 0);
 }
 
 TEST(VrRenderScaleRuntime, ASlowCpuDoesNotLowerTheScale)
@@ -265,7 +269,8 @@ TEST(VrRenderScaleRuntime, ASlowCpuIsJudgedAgainstTheRealFrameTime)
 
 TEST(VrRenderScaleRuntime, SettlesInsteadOfSwingingBackAndForth)
 {
-  // 110% 剛好放得下、125% 放不下。125% 同時是分塊的門檻：來回一次連編碼的形狀都會變
+  // §VR-RSCALE-TIGHT：100% 時較慢那張卡 5.5 ms（79% 吃緊）；125% 掉幀降到 110%，再因吃緊退到 90%（4.46 ms），
+  // 之後每次想試升 100% 都推算出 5.5 ms（≥ 72%）而停在 hold-no-room，不會反覆試升退回
   rig_t r;
   r.gpu_ms_at_100[0] = 4.0;
   r.gpu_ms_at_100[1] = 5.5;
@@ -274,19 +279,20 @@ TEST(VrRenderScaleRuntime, SettlesInsteadOfSwingingBackAndForth)
   for (int i = 0; i < 40; ++i) {
     r.session(m, 125);
   }
-  EXPECT_EQ(m.pct, 110);
+  EXPECT_EQ(m.pct, 90);
   EXPECT_EQ(r.lowers, 1);
-  EXPECT_EQ(r.raises, 1);  // 只試過一次
-  EXPECT_EQ(r.reverts, 1);
-  EXPECT_GE(r.no_room, 30);  // 之後每場都看過、知道放不下
+  EXPECT_EQ(r.tights, 2);
+  EXPECT_EQ(r.raises, 0);
+  EXPECT_EQ(r.reverts, 0);
+  EXPECT_GE(r.no_room, 30);  // 之後每場都看過、知道升上去會吃緊
 
-  // 使用者在遊戲裡調低畫質之後有餘裕了：還是升得回去
-  r.gpu_ms_at_100[0] = r.gpu_ms_at_100[1] = 3.5;
+  // 使用者在遊戲裡調低畫質之後有餘裕了（125% 約 4.69 ms < 72%）：還是升得回去
+  r.gpu_ms_at_100[0] = r.gpu_ms_at_100[1] = 3.0;
   for (int i = 0; i < 4; ++i) {
     r.session(m, 125);
   }
   EXPECT_EQ(m.pct, 125);
-  EXPECT_EQ(r.reverts, 1);
+  EXPECT_EQ(r.reverts, 0);
 }
 
 TEST(VrRenderScaleRuntime, TheDriverPathKeepsItsOldRules)

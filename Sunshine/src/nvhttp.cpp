@@ -2641,7 +2641,7 @@ namespace nvhttp {
       const bool would_tile = fovea_plan.tiles_allowed && ::vr::rscale::tiles_floor_wanted(path, params.hz, configured) &&
                               vr_tiles_of(neg->params, nullptr, nullptr, nullptr, ::vr::rscale::k_tiles_floor_pct).on;
       neg->render_base_pct = ::vr::rscale::base_pct(path, params.eye_width, params.hz, configured, config::vr.render_target_max, would_tile);
-      neg->render_pct = ::vr::rscale::preview_pct(::vr::rscale::memory_key(app_key, path), neg->render_base_pct);
+      neg->render_pct = ::vr::rscale::preview_pct(::vr::rscale::memory_key(app_key, path, params.hz), neg->render_base_pct);
       render_scale_pct = neg->render_pct;
       BOOST_LOG(info) << "[VIPLE-VR-RSCALE] launch path="sv << ::vr::rscale::path_name(path) << " configured="sv << configured << "% base="sv
                       << neg->render_base_pct << "% use="sv << neg->render_pct << '%'

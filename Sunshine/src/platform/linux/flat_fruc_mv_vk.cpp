@@ -774,10 +774,6 @@ namespace platf::flat_mv_vk {
         } else {
           ++st_take_late;
         }
-        if (submitted) {
-          ++st_gpu_pending;
-        }
-
         // §FRUC-SRV-HOPELESS：這個尺寸與幀率之前在這個行程裡被停用過＝接著那一次的等待，不重新拖一段低幀率去量
         if (!mem_checked && src_w > 0 && src_h > 0) {
           mem_checked = true;
@@ -825,6 +821,10 @@ namespace platf::flat_mv_vk {
           mon_costs.clear();
           mon_t0 = t0;
           BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << mon.retries << "): measuring again"sv;
+        }
+        // 放在停用判斷之後才數：開場就照記憶停用時，第一張送出的 GPU 工作一直留著 submitted，停用期間每一張都會被算成「還在算」
+        if (submitted) {
+          ++st_gpu_pending;
         }
 
         if (test_delay_ms > 0 && (test_delay_secs <= 0 || t0 < test_delay_until)) {
