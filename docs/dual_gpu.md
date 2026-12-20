@@ -28,7 +28,7 @@ On the host, the VR page of the web settings has:
 
 ## What it needs
 
-- **Two NVIDIA cards, each with an HEVC encoder.** "On" accepts any two such cards. For "Automatic" the two also have to suit each other: each needs at least 4 GB of video memory, the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock), and each needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4). The VR page of the host's web settings shows the link of each card and flags a narrower one as possibly slow. An integrated GPU plus one NVIDIA card does not count.
+- **Two NVIDIA cards, each with an HEVC encoder.** "On" accepts any two such cards. For "Automatic" the two also have to suit each other: each needs at least 4 GB of video memory, the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock), and each needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4). The VR page of the host's web settings shows the link of each card and flags a narrower one as possibly slow. An integrated GPU plus one NVIDIA card does not count. A pairing where the first card has Resizable BAR enabled and the second card does not is also supported. If the second card still fills up, what does not fit goes to system memory: slower, but the session keeps both cards.
 - **A VR game started through Steam.** The host picks the video codec: AV1 when both cards can encode it and the headset can decode two AV1 streams at once (2.1.68+), HEVC otherwise.
 - **The Steam Frame** with the 2.1.1 client or newer.
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
@@ -39,7 +39,7 @@ On the host, the VR page of the web settings has:
 What a one-card session can do, a two-card session can do as well (2.1.63+): half rate with synthesized in-between frames, motion vectors computed by the host for them, automatic render scale and foveated streaming; flat layers such as a game's menus and logos are drawn for both eyes too. What is different:
 
 - **No DLSS.** While each eye is rendered on its own card, the game does not see the driver features DLSS needs, so the option is missing from its menu and only the game's own anti-aliasing is left. For a game you want to play with DLSS, choose "Off".
-- **The smaller card's video memory counts.** Both cards hold a copy of the game's textures and models, so the game sees the size of the smaller one.
+- **The smaller card's video memory counts.** Both cards hold a copy of the game's textures and models, so the game sees the size of the smaller one, minus up to 512 MB kept for capturing and encoding.
 
 ## When it goes back to one card
 

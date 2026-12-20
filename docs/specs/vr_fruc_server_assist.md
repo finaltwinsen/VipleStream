@@ -41,7 +41,7 @@ Windows host 在**編碼之前**（與硬體 NVENC 編碼並行），對 VR 擷�
 4. L3 以雙線性取樣 L4 粗層結果為初始值再細化一次；Pass 5（`cs_filter_pack_l3`）消除孤立單格雜訊並套用 `|q| <= 1` 零向量死區，直接輸出 1/8 細網格（若來源尺寸超過 `vr::mv_codec` 上限才自動回退 `cs_filter_pack` 的 1/16 網格）。
 5. 輸出方向是 `uv_prev − uv_cur`（SBS UV，×2¹²），和 §VR-GAME-MV 完全相同。
 6. 單幀信心：有效格數（依總格數等比縮放：`max(24, total_cells / 675)`，1/8 網格約 96 格）、低信心格比例、平均殘差、平均速度。`low_conf` 或沒有連續前後對時整張歸零並帶 `k_flag_reset`，頭盔這一張退回重複／ATW，不照不可信的向量硬拉。
-7. **NVENC 並行管線（R2）**：`d3d_base_encode_device::convert()` 只執行色彩轉換、`Flush()` 並呼叫 `vr_mv.stage()` 暫存 SRV 與姿態（不立即 compute／readback）；`nvenc_base::encode_frame()` 在 `nvEncEncodePicture` 非同步送出硬體編碼後、進入 `wait_for_async_event`／`nvEncLockBitstream` 之前，透過 `on_submitted` 回呼呼叫 `vr_mv_run_staged()`（`dispatch_staged()` 派發 D3D11 compute Pass 1..5 與 staging copy 並 `Flush()`，接著 `finish_staged()` 讀回並 LZ4 壓縮），與獨立的 NVENC 硬體編碼重疊執行，**不增加 1 幀延遲**。`video.cpp` 持有 `active_img` 至 `encode()` 返回，確保並行期間 `capture_texture` 不會被覆寫；D3D11 timestamp 查詢（3-slot ring）另行觀測純 GPU compute 耗時（`gpu_q_avg`）。
+7. **NVENC 並行管線（R2）**：`d3d_base_encode_device::convert()` 只執行色彩轉換、`Flush()` 並呼叫 `vr_mv.stage()` 暫存 SRV 與姿態（不立即 compute／readback）；`nvenc_base::encode_frame()` 在 `nvEncEncodePicture` 非同步送出硬體編碼後、進入 `wait_for_async_event`／`nvEncLockBitstream` 之前，透過 `on_submitted` 回呼呼叫 `vr_mv_run_staged()`，這裡只做 `dispatch_staged()`（派發 D3D11 compute Pass 1..5 與 staging copy 並 `Flush()`），與獨立的 NVENC 硬體編碼重疊執行。**§VR-MV-AFTER-SEND（2.1.70）起影像不等向量**：封包先掛一個 pending 的工作（`vr_mv_begin_job()`）就送出，送出之後才在 `vr_mv_finish_job()` 做 `finish_staged()`（等 GPU、讀回、LZ4 壓縮）並把結果填進那個工作；送出端（`stream.cpp` 的 `wait_ready`）最多等 2 ms，趕不上的那一張不帶向量。所以收尾花的時間不再算進影像的編碼延遲，但向量要在影像送出後約 3 ms 內好才有用：一秒內超過四分之一比這個晚就算成本超標（`vr_mv_dual.h` 的 `late_window_t`），照下面的 15 秒規則自動停用。停用通知由停用後的下一張在送出前就填好（`begin_job()`），不在收尾時送。`video.cpp` 持有 `active_img` 至 `encode()` 返回，確保並行期間 `capture_texture` 不會被覆寫；D3D11 timestamp 查詢（3-slot ring）另行觀測純 GPU compute 耗時（`gpu_q_avg`）。
 
 ## 5. 線上格式與協商
 
@@ -172,9 +172,9 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
 |---|---|---|
 | server | `Sunshine/src/platform/windows/vr_fruc_mv.{h,cpp}` | D3D11 compute 估計器（`stage`/`dispatch_staged`/`finish_staged`）、1/8 細網格與 1/16 回退、D3D11 timestamp 查詢、頭部旋轉扣除、LZ4／`vr::mv_codec` 壓縮、15 秒自動停用與冷卻、10 秒統計 |
 | server | `Sunshine/src_assets/windows/assets/shaders/directx/vr_mv_cs.hlsl` | `cs_luma_down4`／`cs_down2`／`cs_search_l4`／`cs_refine_l3`／`cs_filter_pack_l3`／`cs_filter_pack` |
-| server | `Sunshine/src/nvenc/nvenc_base.{h,cpp}`、`Sunshine/src/platform/common.h`、`Sunshine/src/platform/windows/display_vram.cpp`、`Sunshine/src/video.{h,cpp}`、`stream.cpp` | `convert()` 後 `Flush()`＋`stage()`、`nvEncEncodePicture` 送出後透過 `on_submitted` 並行執行 `vr_mv_run_staged()`、持圖 `active_img` 至編碼完成、編碼後取向量附掛到 `packet->vr_meta.game_mv` |
+| server | `Sunshine/src/nvenc/nvenc_base.{h,cpp}`、`Sunshine/src/platform/common.h`、`Sunshine/src/platform/windows/display_vram.cpp`、`Sunshine/src/video.{h,cpp}`、`stream.cpp` | `convert()` 後 `Flush()`＋`stage()`、`nvEncEncodePicture` 送出後透過 `on_submitted` 並行派發（`vr_mv_run_staged()`）、持圖 `active_img` 至編碼完成、封包掛上 pending 的 `packet->vr_meta.game_mv`（`vr_mv_begin_job()`）後送出、送出後 `vr_mv_finish_job()` 收尾填入（§VR-MV-AFTER-SEND） |
 | server | `Sunshine/src/vr/vr_session.{h,cpp}`、`nvhttp.cpp`、`config.{h,cpp}` | `vrSrvFruc` 協商、`vr_fruc_srv` 設定、session 協商結果 |
-| server | `Sunshine/src/platform/common.h`、`video.h` | `vr_mv_*` 幾何參數與 `set_vr_mv_enc_div()`／`vr_mv_take()` 介面 |
+| server | `Sunshine/src/platform/common.h`、`video.h` | `vr_mv_*` 幾何參數與 `set_vr_mv_enc_div()`、`vr_mv_begin_job()`／`vr_mv_finish_job()` 介面（§VR-MV-AFTER-SEND 取代原本的 `vr_mv_take()`） |
 | client | `moonlight-qt/app/streaming/vr/vrgamemv.{h,cpp}` | 解析 `k_flag_server_assist`／`k_flag_host_off`／`k_flag_head_rot_subtracted` |
 | client | `moonlight-qt/app/streaming/xr/xrvideo.{h,cpp}` | `tryFastServerMv()`、RG16F 上傳（含零向量快速路徑）、`kCombineFastBody`／`kTilesSynthFastHead` 無深度 4-tap RG16F 前景選格、ATW 退回 |
 | client | `moonlight-qt/app/streaming/vr/vrlaunchparams.{h,cpp}`、`session.cpp`、`cli/commandlineparser.cpp`、`settings/streamingpreferences.h` | `vrSrvFruc=1`、`--vr-synth-mode auto\|server\|local\|game`、預設唯一化 |
@@ -200,8 +200,9 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
   1/8 細網格打包（超過編碼上限時退回 1/16）、扣頭部旋轉、低信心整幀歸零、15 秒超出預算自動停用與冷卻。
   Vulkan compute，不綁 NVIDIA（不用 CUDA）；裝置挑擷取那張 GPU 的 UUID。shader 不加 `-O`（push constant 布局要一致）。
 - **接到擷取**：`display_linux_vr.cpp` 匯入 capture ring 時 dup 一份 fd 給向量的 Vulkan 裝置；`convert()` 先做第一段
-  （亮度，要讀 ring 的影像），ring 槽位放回去之後才送其餘各段，編碼完 `take()` 把結果掛到 `packet->vr_meta.game_mv`。
-  順序與 Windows 的 `stage`／`dispatch_staged`／`finish_staged` 一樣。
+  （亮度，要讀 ring 的影像），ring 槽位放回去之後才送其餘各段；封包先掛 pending 的 `packet->vr_meta.game_mv`（`begin_job()`）送出，
+  送出之後 `finish_job()` 才等 Vulkan 算完、壓縮並填入（§VR-MV-AFTER-SEND）。順序與 Windows 的 `stage`／`dispatch_staged`／`finish_staged` 一樣，
+  「來不及」的判斷與停用通知的送法也相同。
 - **姿態**：扣旋轉要的是遊戲這一幀真的拿去算圖的那顆四元數。in-tree OpenXR runtime（`tools/linux_vr/runtime`）在
   `xrEndFrame` 用這一幀的 tick 把 `xrLocateViews` 給遊戲的頭部姿態蓋章寫到擷取 socket 目錄下的 `stamp`（預設 `$XDG_RUNTIME_DIR/viple-vr/stamp`，每個 server 實例各自一份），server 依 tick 對到
   才標成 `POSE_VALID`；對不到（例如帕魯走 present layer）就照舊 `valid=false`，向量那一幀標 reset。runtime 的頭部姿態改讀

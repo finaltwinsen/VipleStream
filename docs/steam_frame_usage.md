@@ -42,3 +42,5 @@ During VR a small panel at the upper left of your view shows the video codec and
 **Low battery (2.0.70+):** while streaming, a small battery icon appears at the top right of your view at 15 % or less (not charging), with one beep. Note that under a heavy streaming load the Frame can power off well above 15 % (see [SteamOS#3040](https://github.com/ValveSoftware/SteamOS/issues/3040)); keep a power bank at hand for long sessions.
 
 To leave a desktop or VR stream, hold **A+X+trigger+grip**; you return to the VipleStream interface. If SteamVR opens the Steam menu over a new session, press the Steam button to close it.
+
+**Game opens on the host but stays in an empty SteamVR scene:** some games wait for a prompt on the host desktop (for example pressing Enter or accepting a policy) or require turning VR on inside the game's settings. When a Windows host using SteamVR sees the game window stay open without entering VR, the headset shows a notice. If the game isn't still loading: end the stream (the host closes the game too), open **Desktop**, start the game from Steam there, answer its prompt or turn on VR in its settings, then close it and start it again from VR.
