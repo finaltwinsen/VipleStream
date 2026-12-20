@@ -252,6 +252,20 @@ TEST(DualGpuState, EyePxLayerLine) {
   EXPECT_EQ(ring_rebuild_backoff_ns(60), 600000000000ull);
 }
 
+// §DUAL-ONCE：只寫深度的（陰影圖）與小張的（查表貼圖）可能只畫一次，兩張卡都要畫
+TEST(DualGpuState, OnceOnlyPassLike) {
+  EXPECT_TRUE(once_only_pass_like(false, 4096, 4096));  // 快取的陰影圖
+  EXPECT_TRUE(once_only_pass_like(true, 512, 512));  // 查表貼圖
+  EXPECT_TRUE(once_only_pass_like(true, 1024, 1024));
+  EXPECT_FALSE(once_only_pass_like(true, 1920, 1100));  // 旁觀鏡頭
+  EXPECT_FALSE(once_only_pass_like(true, 3888, 1944));  // 眼睛
+  EXPECT_FALSE(once_only_pass_like(true, 2048, 512));
+  EXPECT_TRUE(vk_format_is_depth_stencil(124));
+  EXPECT_TRUE(vk_format_is_depth_stencil(130));
+  EXPECT_FALSE(vk_format_is_depth_stencil(44));
+  EXPECT_FALSE(vk_format_is_depth_stencil(97));
+}
+
 TEST(DualGpuState, CaptureStall) {
   EXPECT_FALSE(capture_stalled(true, -1, -1, 10));  // 還沒收到過
   EXPECT_FALSE(capture_stalled(true, 1999, 60000, 10));

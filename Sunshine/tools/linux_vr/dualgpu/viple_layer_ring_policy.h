@@ -441,3 +441,16 @@ inline constexpr bool pre_ring_fits(uint32_t w, uint32_t h, uint64_t reserve_byt
   const uint64_t imgs = 6ull * (uint64_t) w * (uint64_t) h * 4ull;
   return imgs + (64ull << 20) <= reserve_bytes;
 }
+
+// ── §DUAL-ONCE：只畫一次的內容不可以只在第一張卡畫 ─────────────────────────
+/// 「只在第一張卡畫、第二張卡等讀到才跟著畫」（旁觀鏡頭、第一個 XR 幀之前的繪圖層）的前提是那張影像每一幀都會重畫。
+/// 只畫一次的東西（快取的陰影圖、開場算一次的查表貼圖）第二張卡之後讀到的永遠是空的：2026-12-21 Assetto Corsa Competizione
+/// 的陰影圖在第一個 XR 幀之前畫好，右眼整場比左眼暗一半。這類繪圖層看起來是：沒有 color attachment（只寫深度），
+/// 或每一張都不大於 1024x1024。符合的兩張卡都照畫
+inline constexpr bool once_only_pass_like(bool any_color, uint32_t max_w, uint32_t max_h) {
+  return !any_color || (max_w <= 1024u && max_h <= 1024u);
+}
+/// VkFormat 是不是深度／模板格式（D16_UNORM 124 ～ D32_SFLOAT_S8_UINT 130）
+inline constexpr bool vk_format_is_depth_stencil(uint32_t f) {
+  return f >= 124u && f <= 130u;
+}

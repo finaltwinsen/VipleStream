@@ -82,6 +82,7 @@ struct VsGlobal {
   std::atomic<uint64_t> n_mat {0}, kb_mat {0};    // 延後之後在 B 配置了的影像
   std::atomic<uint64_t> spec_rp {0}, left_rp {0}, warm_rp {0}, revoke {0}, xfer_skip {0}, bar_drop {0}, gen_skip {0}, load_first {0}, mat_fail {0};
   std::atomic<uint64_t> clr_defer {0}, clr_replay {0}, clr_lost {0};
+  std::atomic<uint64_t> once_rp {0};  // §DUAL-ONCE：看起來只畫一次、所以兩張卡都照畫的繪圖層
   std::atomic<uint64_t> ph_n {0}, ph_over {0};  // 留下來的綁定放空 descriptor 的次數；一個 set 超過 4 張的次數  // 延後的 clear：記下、配置時補做、配置時沒辦法補（在 render pass 裡配置）
   std::atomic<uint32_t> logs {0}, mat_logs {0}, spec_logs {0}, dbg_logs {0};
   uint32_t stat_n = 0;
@@ -647,9 +648,12 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
   uint32_t ew = 0, eh = 0;
   const bool eye_known = vs_eye_ext(&ew, &eh);
   // 候選：所有 attachment 都是 B 上還沒配置的單層影像、不屬於任何一眼、不是 XR swapchain、B 沒讀過它的結果
-  bool all_pend = true, cand = true, eyeish = false, had_spec = false;
+  bool all_pend = true, cand = true, eyeish = false, had_spec = false, any_color = false;
+  uint32_t max_w = 0, max_h = 0;
   for (int i = 0; i < n; i++) {
     const Img &im = *at[i].im;
+    if (!vk_format_is_depth_stencil((uint32_t) im.format)) any_color = true;
+    max_w = std::max(max_w, im.w), max_h = std::max(max_h, im.h);
     if (im.vs != 1 && !vs_b_dead(im)) all_pend = false;
     if (im.layers != 1 || im.mvs_eye || im.mp_tag || im.vs_need || mp_is_sc(at[i].key)) cand = false;
     if (eye_known && im.w == ew && im.h == eh) eyeish = true;
@@ -680,7 +684,17 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
     }
     return false;
   }
-  // 旁觀鏡頭（以及其他眼睛尺寸以外、B 還沒用過結果的繪圖層，例如陰影）：只在第一張卡畫，等 B 真的讀到才改回兩張卡都畫
+  // §DUAL-ONCE：看起來只畫一次的（只寫深度的陰影圖、小張的查表貼圖）兩張卡都照畫——只在第一張卡畫的話，
+  // 第二張卡之後讀到的永遠是空的（下面兩條規則都靠「下一幀會重畫」）
+  if (once_only_pass_like(any_color, max_w, max_h) && !(eye_known && eyeish)) {
+    static std::atomic<uint32_t> nl {0};
+    if (nl.fetch_add(1, std::memory_order_relaxed) < 8)
+      logfmt("[VIPLE-VRAM] 繪圖層 %ux%u（%d 個 attachment，%s，第 %llu 幀）兩張卡都畫：可能只畫一次，不延後", info->renderArea.extent.width, info->renderArea.extent.height, n,
+        any_color ? "小張" : "只寫深度", (unsigned long long) g_mp.frame.load());
+    g_vs.once_rp++;
+    return false;
+  }
+  // 旁觀鏡頭（以及其他眼睛尺寸以外、B 還沒用過結果的繪圖層）：只在第一張卡畫，等 B 真的讀到才改回兩張卡都畫
   if (eye_known && !eyeish && vs_spec_on()) {
     for (int i = 0; i < n; i++) at[i].im->vs_spec = true;
     c->mp_side = 0;
@@ -748,10 +762,10 @@ void vs_stats() {
   double ua, ba, ub, bb;
   vs_budget(g.phys_a, &ua, &ba);
   vs_budget(g.phys_b, &ub, &bb);
-  logfmt("[VIPLE-VRAM] B 延後還沒配 %llu 張 %.1f MB、延後後已配 %llu 張 %.1f MB｜B 不 begin 的繪圖層 旁觀=%llu 左眼=%llu 第一幀=%llu｜改回兩張卡=%llu｜B 跳過 copy=%llu barrier 筆=%llu 包裝=%llu｜clear 延後=%llu 補做=%llu 沒補到=%llu｜空 descriptor=%llu｜第一次就 LOAD=%llu 配置失敗=%llu｜heap0 A use=%.1f/%.1f MB B use=%.1f/%.1f MB｜B 放系統記憶體 %llu 塊 %.1f MB、小 heap 用 %.1f MB｜B 顯存滿改放系統記憶體 %llu 塊 %.1f MB",
+  logfmt("[VIPLE-VRAM] B 延後還沒配 %llu 張 %.1f MB、延後後已配 %llu 張 %.1f MB｜B 不 begin 的繪圖層 旁觀=%llu 左眼=%llu 第一幀=%llu｜改回兩張卡=%llu｜B 跳過 copy=%llu barrier 筆=%llu 包裝=%llu｜只畫一次的照畫=%llu｜clear 延後=%llu 補做=%llu 沒補到=%llu｜空 descriptor=%llu｜第一次就 LOAD=%llu 配置失敗=%llu｜heap0 A use=%.1f/%.1f MB B use=%.1f/%.1f MB｜B 放系統記憶體 %llu 塊 %.1f MB、小 heap 用 %.1f MB｜B 顯存滿改放系統記憶體 %llu 塊 %.1f MB",
     (unsigned long long) g_vs.n_pend.load(), (double) g_vs.kb_pend.load() / 1024.0, (unsigned long long) g_vs.n_mat.load(), (double) g_vs.kb_mat.load() / 1024.0, (unsigned long long) g_vs.spec_rp.load(),
     (unsigned long long) g_vs.left_rp.load(), (unsigned long long) g_vs.warm_rp.load(), (unsigned long long) g_vs.revoke.load(), (unsigned long long) g_vs.xfer_skip.load(), (unsigned long long) g_vs.bar_drop.load(),
-    (unsigned long long) g_vs.gen_skip.load(), (unsigned long long) g_vs.clr_defer.load(), (unsigned long long) g_vs.clr_replay.load(), (unsigned long long) g_vs.clr_lost.load(), (unsigned long long) g_vs.ph_n.load(),
+    (unsigned long long) g_vs.gen_skip.load(), (unsigned long long) g_vs.once_rp.load(), (unsigned long long) g_vs.clr_defer.load(), (unsigned long long) g_vs.clr_replay.load(), (unsigned long long) g_vs.clr_lost.load(), (unsigned long long) g_vs.ph_n.load(),
     (unsigned long long) g_vs.load_first.load(), (unsigned long long) g_vs.mat_fail.load(), ua, ba, ub, bb,
     (unsigned long long) g.b_sysmem_n.load(std::memory_order_relaxed),
     (double) g.b_sysmem_bytes.load(std::memory_order_relaxed) / 1048576.0,
