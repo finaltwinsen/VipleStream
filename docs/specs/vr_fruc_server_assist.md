@@ -67,6 +67,8 @@ Windows host 在**編碼之前**（與硬體 NVENC 編碼並行），對 VR 擷�
   本地光流選項，`auto` 與 `server` 都設 `synthServerOnly`。
 - **唯一化**：server 協力成立時，頭盔完全跳過本地 1/8／1/16 降採樣、區塊比對與深度檢查，在 `kCombineFastBody`／`kTilesSynthFastHead` 進行無深度輕量 4-tap RG16F 前景選格＋合成（靜止區僅取樣四鄰格並跳過分支，`uploadServerMv` 對零向量直接寫 0）。server 沒送、太低信心或自動停用時，
   **安全退回是 runtime ATW 旋轉重投影**（合成 shader 取 `k=0`），不再偷偷跑耗電的本地光流。
+  **2.1.64 起 `auto` 例外（§VR-SRVMV-PAUSE）**：主機停用（約 60 秒冷卻）或超過 1 秒沒有任何向量時，頭盔改回自己估，向量回來就改回；
+  原本那一段手和球完全沒有補幀。低信心的單張與 `server` 模式照舊只有重投影。
 - 本地光流程式碼保留給 `--vr-synth-mode local` 的離線／A/B 驗測，不是使用者路徑。
 
 ## 7. 量測（Eleven Table Tennis，同一台 Steam Frame、同一個 host）
@@ -186,8 +188,7 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
   的通道；若未來要支援單路徑，要另開資料通道。
 - **R2 真頭盔 GPU 時脈未採樣**：300 秒穩態測試期間 sysfs 時脈路徑未成功讀到數值（90s／300s 功耗、GPU 毫秒數、MTP 與頻寬皆已實測取得）。
 - **10-bit／4:4:4**：沿用 §VR-GAME-MV 的 8-bit 管線；VR 目前預設 8-bit。
-- **auto 模式下 server 不支援**：只做 runtime ATW，不再跑本地光流。這是刻意的安全退回；畫面會像「半速＋
-  重投影」，不會破圖，但快速物件不會被補出中間位置。介面目前仍以「Half with synthesized in-between frames」
+- **auto 模式下 server 不支援**：由頭盔自己估（2.0.415 起，收到第一筆向量之前都是）。介面目前仍以「Half with synthesized in-between frames」
   表示，文件與 release notes 會說明主機需 2.0.386 以上才有 server 向量。
 
 ## 10. Linux host（2026-12-03，VRL1 起頭、VRL2 收尾）

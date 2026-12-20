@@ -370,18 +370,19 @@ namespace xrsynth {
         }
     };
 
-    // ---------------------------------------------------------------- §VR-DUAL-MV（2026-12-20）
+    // ---------------------------------------------------------------- §VR-SRVMV-PAUSE（2026-12-20）
     //
-    // 「自動」收過主機的向量之後，就只用主機的、不退回頭盔自己估；單顯卡的主機停用時只留時間扭曲（12-02 定案）。
-    // 雙顯卡場次在主機會送向量之前一直是頭盔自己估，主機停用（停用標記）、或向量不再來（標記掉了、主機的估計器開不起來）
-    // 就應該回到那個做法，不能因為升級反而整段沒有補幀。向量再來時馬上改回用主機的。
+    // 「自動」收過主機的向量之後就只用主機的，頭盔不再自己估（比較耗電）。但主機停用（停用標記，約 60 秒）、或向量不再來
+    // （標記掉了、主機的估計器開不起來）時，頭盔要改回自己估：原本單顯卡這時只剩轉頭重投影，60 秒裡手和球都沒有補幀。
+    // 雙顯卡 2.1.62 起就是這樣，單顯卡改成同一條規則。向量再來時馬上改回用主機的。
+    // 明確選 server 模式的不走這裡（XrVideo::serverMvOnly 先回 true），照舊只有重投影。
 
-    constexpr uint64_t kDualVectorsLostMs = 1000;  ///< 這麼久沒有任何一張帶向量＝不會再來了（半速 36 fps 也有 36 張）
+    constexpr uint64_t kHostVectorsLostMs = 1000;  ///< 這麼久沒有任何一張帶向量＝不會再來了（半速 36 fps 也有 36 張）
 
     /// 收過主機的向量之後，這一張是不是還「只用主機的」。hostOff＝最後收到的是停用標記
-    inline bool onlyHostVectors(bool dual, bool hostOff, uint64_t sinceHitMs)
+    inline bool onlyHostVectors(bool hostOff, uint64_t sinceHitMs)
     {
-        return !dual || (!hostOff && sinceHitMs <= kDualVectorsLostMs);
+        return !hostOff && sinceHitMs <= kHostVectorsLostMs;
     }
 
     // ---------------------------------------------------------------- §VR-SYNTH-SRVREF（2026-12-05 晚）

@@ -437,7 +437,7 @@ private:
     // 呼叫端持 m_StatsMutex 與 m_SwMutex。空的那一組不動
     void retireSetLocked(SwapchainSet& s);
     // useCache：DRM_PRIME 走 dmabuf 匯入快取（只有影像 render thread 可以用）
-    // right＝§VR-DUAL-EYE 的右眼那一張（用它自己的匯入快取）
+    // right＝§VR-DUAL-EYE 的右眼那一張（用它自己的匯入快取／目標資源組）
     bool mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache, bool right = false);
     // 把解碼幀轉換後畫進 target（pl_render_image）。§VR-DUAL-EYE 時 mapped 只有左眼，這裡把左右眼各畫進 target 的一半
     bool drawVideo(const pl_frame* mapped, const pl_frame* target);
@@ -526,8 +526,8 @@ private:
     std::atomic<bool> m_SrvMvAgreed{true};  // §VR-FRUC-SRV-COMPAT（見 setServerMvAgreed）
     std::atomic<bool> m_SrvMvNeedsHit{false};
     // 「只用 server／遊戲向量、不退回本地補幀」是否成立：模式允許、host 同意送，而且（auto 模式）真的收過向量。
-    // 收到過任何一筆（含停用標記）就算；之後 host 自己停用時照舊只留時間扭曲。影像 render thread 呼叫。
-    // §VR-DUAL-MV：雙顯卡的場次例外——主機停用或向量不再來時改由頭盔自己估（規則在 xrsynth::onlyHostVectors）。
+    // 收到過任何一筆（含停用標記）就算。影像 render thread 呼叫。
+    // §VR-SRVMV-PAUSE：auto 模式在主機停用或向量不再來時改由頭盔自己估（規則在 xrsynth::onlyHostVectors）；server 模式照舊只留時間扭曲。
     bool serverMvOnly() const;
     std::atomic<bool> m_Usable{false};
 
@@ -551,7 +551,7 @@ private:
     std::vector<uint16_t> m_ExtMvStage;   // 上傳用的 half 打包緩衝（每幀重填、重複使用）
     uint64_t m_ExtMvLastHitMs = 0;        // 上一次查到外部 MV 的時刻（SDL_GetTicks64）
     bool m_DualSeen = false;              // §VR-DUAL-MV：這一場畫過兩眼分開的影像（只給 log）
-    bool m_SrvMvHostOff = false;          // §VR-DUAL-MV：最後收到的是主機的停用標記（之後有一張帶向量就清掉）
+    bool m_SrvMvHostOff = false;          // §VR-SRVMV-PAUSE：最後收到的是主機的停用標記（之後有一張帶向量就清掉）
     uint32_t m_SrvMvLostRun = 0;          // §VR-DUAL-MV：向量不再來、改由頭盔自己估的連續張數（只給 log）
     uint32_t m_ExtMvRun = 0;              // 連續可用的張數（§8.3 穩定期：滿 30 才採用）
     uint16_t m_ExtMvGridW = 0, m_ExtMvGridH = 0;  // 上一次的網格（變了＝重新等穩定期）

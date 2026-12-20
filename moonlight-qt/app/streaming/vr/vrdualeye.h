@@ -270,4 +270,73 @@ constexpr TileRect tilesSmallRect(int e, int n, int sw, int sh)
     return n > 1 ? TileRect {e * (sw / 2), 0, (e + 1) * (sw / 2), sh} : TileRect {};
 }
 
+// ── §VR-DUAL-EYE：雙路影像匯入（Quest AhbImporter）每眼一組資源的純邏輯判斷 ─────────────────────
+// 0＝左眼（單路共用）、1＝右眼（延遲建立，單路時不配置）。
+constexpr int kAhbEyeCount = 2;
+constexpr int ahbEyeSlot(bool right) { return right ? 1 : 0; }
+
+struct AhbSlotPlan {
+    int slot = 0;
+    bool createSlot = false;         // 這一組尚未建起，需初始化
+    bool checkPendingFence = false;  // 上一次轉換逾時，進任何破壞性操作前要先查 fence
+    bool logDualFirstUse = false;    // 第一次用到第二組（右眼）才印 info log
+};
+
+constexpr AhbSlotPlan ahbSlotPlan(bool right, bool slotInitialized, bool slotFencePending, bool dualSlotLogged)
+{
+    return {ahbEyeSlot(right), !slotInitialized, slotInitialized && slotFencePending, right && !dualSlotLogged};
+}
+
+enum class AhbReleaseAction {
+    None,          // 仍是雙路，或第二組從未建過
+    DeferGpuBusy,  // 已切回單路，但第二組的 GPU fence 還沒完成，不可釋放
+    Destroy,       // 可安全釋放第二組
+};
+
+constexpr AhbReleaseAction ahbReleaseRightAction(bool dualFrame, bool rightInitialized, bool rightFencePending,
+                                                 bool rightFenceSignaled)
+{
+    if (dualFrame || !rightInitialized) {
+        return AhbReleaseAction::None;
+    }
+    if (rightFencePending && !rightFenceSignaled) {
+        return AhbReleaseAction::DeferGpuBusy;
+    }
+    return AhbReleaseAction::Destroy;
+}
+
+struct AhbDestroyPlan {
+    bool abandonSlot[kAhbEyeCount] = {false, false};
+    bool destroyRenderPass = true;  // 任一組還在 GPU 上跑時共用 renderPass 也不可銷毀
+};
+
+constexpr AhbDestroyPlan ahbDestroyPlan(bool gpuWedged, bool slot0PendingUnfinished, bool slot1PendingUnfinished)
+{
+    if (gpuWedged) {
+        return {{true, true}, false};
+    }
+    return {{slot0PendingUnfinished, slot1PendingUnfinished}, !slot0PendingUnfinished && !slot1PendingUnfinished};
+}
+
+// 雙路影像匯入的整幀結果：任一眼失敗＝這一張兩眼都不畫，避免一眼新一眼舊
+struct DualMapOutcome {
+    bool draw = false;       // 這一張能不能往下畫
+    bool unmapLeft = false;  // 左眼已成功但右眼失敗：需先 unmap 左眼再走失敗路徑
+    bool useRight = false;   // 左右都成功：掛上右眼給後續繪製使用
+};
+
+constexpr DualMapOutcome dualMapOutcome(bool hasRight, bool leftOk, bool rightOk)
+{
+    if (!hasRight) {
+        return {leftOk, false, false};
+    }
+    if (!leftOk) {
+        return {false, false, false};
+    }
+    if (!rightOk) {
+        return {false, true, false};
+    }
+    return {true, false, true};
+}
+
 }  // namespace VrDualEye

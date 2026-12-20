@@ -230,44 +230,53 @@ struct XrVideo::AhbImporter {
     PfnAhbGetId pfnGetId = nullptr;
     bool resolvedGetId = false;
 
+    struct EyeSlot {
+        bool initialized = false;
+
+        VkSamplerYcbcrConversion conversion = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkDescriptorPool descPool = VK_NULL_HANDLE;
+        VkDescriptorSet descSet = VK_NULL_HANDLE;
+        VkCommandPool cmdPool = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+
+        bool formatReady = false;
+        bool useYcbcr = false;
+        uint64_t boundExternalFormat = 0;
+        VkFormat boundVkFormat = VK_FORMAT_UNDEFINED;
+
+        CacheEntry cache[kCacheCap] = {};
+        uint64_t cacheTick = 0;
+
+        // Intermediate concrete RGBA8 texture shared with libplacebo via pl_vulkan_wrap
+        VkImage targetImage = VK_NULL_HANDLE;
+        VkDeviceMemory targetMem = VK_NULL_HANDLE;
+        VkImageView targetView = VK_NULL_HANDLE;
+        VkFramebuffer targetFb = VK_NULL_HANDLE;
+        pl_tex targetTex = nullptr;
+        uint32_t targetW = 0;
+        uint32_t targetH = 0;
+        bool targetHeld = false;
+        // §REVIEW-1213 M20：上一次 map 等 fence 逾時，GPU 可能還在跑那張 command buffer（還在寫 targetTex、讀 descriptor set）。
+        // 這時不能 reset fence／command buffer，也不能改寫 descriptor；下一次 map 先確認 fence 已經 signal 才繼續
+        bool fencePending = false;
+        VkSemaphore holdSem = VK_NULL_HANDLE;
+        uint64_t holdSemVal = 0;
+    };
+
     VkRenderPass renderPass = VK_NULL_HANDLE;
-    VkSamplerYcbcrConversion conversion = VK_NULL_HANDLE;
-    VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkDescriptorPool descPool = VK_NULL_HANDLE;
-    VkDescriptorSet descSet = VK_NULL_HANDLE;
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
+    EyeSlot eyeSlots[VrDualEye::kAhbEyeCount] = {};
 
-    bool formatReady = false;
-    bool useYcbcr = false;
-    uint64_t boundExternalFormat = 0;
-    VkFormat boundVkFormat = VK_FORMAT_UNDEFINED;
-
-    CacheEntry cache[kCacheCap] = {};
-    uint64_t cacheTick = 0;
     bool loggedGetId = false;
     bool loggedFirstAhb = false;
     bool loggedBadCrop = false;
     bool loggedNoChroma = false;
-
-    // Intermediate concrete RGBA8 texture shared with libplacebo via pl_vulkan_wrap
-    VkImage targetImage = VK_NULL_HANDLE;
-    VkDeviceMemory targetMem = VK_NULL_HANDLE;
-    VkImageView targetView = VK_NULL_HANDLE;
-    VkFramebuffer targetFb = VK_NULL_HANDLE;
-    pl_tex targetTex = nullptr;
-    uint32_t targetW = 0;
-    uint32_t targetH = 0;
-    bool targetHeld = false;
-    // §REVIEW-1213 M20：上一次 map 等 fence 逾時，GPU 可能還在跑那張 command buffer（還在寫 targetTex、讀 descriptor set）。
-    // 這時不能 reset fence／command buffer，也不能改寫 descriptor；下一次 map 先確認 fence 已經 signal 才繼續
-    bool fencePending = false;
-    VkSemaphore holdSem = VK_NULL_HANDLE;
-    uint64_t holdSemVal = 0;
+    bool loggedDualSlot = false;
+    bool loggedDualInitFail = false;
 
     static bool ahbUsesYcbcr(const VkAndroidHardwareBufferFormatPropertiesANDROID& props)
     {
@@ -454,40 +463,53 @@ struct XrVideo::AhbImporter {
             return false;
         }
 
+        if (!initSlot(eyeSlots[0], gpu, error)) {
+            return false;
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AhbImporter init ok");
+        return true;
+    }
+
+    bool initSlot(EyeSlot& s, pl_gpu gpu, QString* error)
+    {
         VkCommandPoolCreateInfo cpci = {};
         cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         cpci.queueFamilyIndex = qf;
-        if (pfnCreateCmdPool(dev, &cpci, nullptr, &cmdPool) != VK_SUCCESS) {
+        if (pfnCreateCmdPool(dev, &cpci, nullptr, &s.cmdPool) != VK_SUCCESS) {
             if (error) *error = QStringLiteral("vkCreateCommandPool(AHB) failed");
+            destroySlot(s, gpu);
             return false;
         }
         VkCommandBufferAllocateInfo cbai = {};
         cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        cbai.commandPool = cmdPool;
+        cbai.commandPool = s.cmdPool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        if (pfnAllocateCmdBufs(dev, &cbai, &cmd) != VK_SUCCESS) {
+        if (pfnAllocateCmdBufs(dev, &cbai, &s.cmd) != VK_SUCCESS) {
             if (error) *error = QStringLiteral("vkAllocateCommandBuffers(AHB) failed");
+            destroySlot(s, gpu);
             return false;
         }
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (pfnCreateFence(dev, &fci, nullptr, &fence) != VK_SUCCESS) {
+        if (pfnCreateFence(dev, &fci, nullptr, &s.fence) != VK_SUCCESS) {
             if (error) *error = QStringLiteral("vkCreateFence(AHB) failed");
+            destroySlot(s, gpu);
             return false;
         }
 
         pl_vulkan_sem_params hsp = {};
         hsp.type = VK_SEMAPHORE_TYPE_TIMELINE;
         hsp.initial_value = 0;
-        holdSem = pl_vulkan_sem_create(gpu, &hsp);
-        if (holdSem == VK_NULL_HANDLE) {
+        s.holdSem = pl_vulkan_sem_create(gpu, &hsp);
+        if (s.holdSem == VK_NULL_HANDLE) {
             if (error) *error = QStringLiteral("pl_vulkan_sem_create(AHB hold) failed");
+            destroySlot(s, gpu);
             return false;
         }
-        holdSemVal = 0;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AhbImporter init ok");
+        s.holdSemVal = 0;
+        s.initialized = true;
         return true;
     }
 
@@ -505,99 +527,166 @@ struct XrVideo::AhbImporter {
         *e = {};
     }
 
-    void flushCache()
+    void flushCache(EyeSlot& s)
     {
-        for (CacheEntry& e : cache) {
+        for (CacheEntry& e : s.cache) {
             if (e.occupied) {
                 destroyEntry(&e);
             }
         }
+        s.cacheTick = 0;
     }
 
-    void destroyPipeline()
+    void destroyPipeline(EyeSlot& s)
     {
         if (dev == VK_NULL_HANDLE) return;
-        if (descPool != VK_NULL_HANDLE) { pfnDestroyDescPool(dev, descPool, nullptr); descPool = VK_NULL_HANDLE; descSet = VK_NULL_HANDLE; }
-        if (pipeline != VK_NULL_HANDLE) { pfnDestroyPipeline(dev, pipeline, nullptr); pipeline = VK_NULL_HANDLE; }
-        if (pipelineLayout != VK_NULL_HANDLE) { pfnDestroyPipelineLayout(dev, pipelineLayout, nullptr); pipelineLayout = VK_NULL_HANDLE; }
-        if (setLayout != VK_NULL_HANDLE) { pfnDestroyDescLayout(dev, setLayout, nullptr); setLayout = VK_NULL_HANDLE; }
+        if (s.descPool != VK_NULL_HANDLE) { pfnDestroyDescPool(dev, s.descPool, nullptr); s.descPool = VK_NULL_HANDLE; s.descSet = VK_NULL_HANDLE; }
+        if (s.pipeline != VK_NULL_HANDLE) { pfnDestroyPipeline(dev, s.pipeline, nullptr); s.pipeline = VK_NULL_HANDLE; }
+        if (s.pipelineLayout != VK_NULL_HANDLE) { pfnDestroyPipelineLayout(dev, s.pipelineLayout, nullptr); s.pipelineLayout = VK_NULL_HANDLE; }
+        if (s.setLayout != VK_NULL_HANDLE) { pfnDestroyDescLayout(dev, s.setLayout, nullptr); s.setLayout = VK_NULL_HANDLE; }
     }
 
-    void destroySampler()
+    void destroySampler(EyeSlot& s)
     {
         if (dev == VK_NULL_HANDLE) return;
-        if (sampler != VK_NULL_HANDLE) { pfnDestroySampler(dev, sampler, nullptr); sampler = VK_NULL_HANDLE; }
-        if (conversion != VK_NULL_HANDLE && pfnDestroyYcbcr) { pfnDestroyYcbcr(dev, conversion, nullptr); }
-        conversion = VK_NULL_HANDLE;
+        if (s.sampler != VK_NULL_HANDLE) { pfnDestroySampler(dev, s.sampler, nullptr); s.sampler = VK_NULL_HANDLE; }
+        if (s.conversion != VK_NULL_HANDLE && pfnDestroyYcbcr) { pfnDestroyYcbcr(dev, s.conversion, nullptr); }
+        s.conversion = VK_NULL_HANDLE;
     }
 
-    void destroyTarget(pl_gpu gpu)
+    void destroyTarget(EyeSlot& s, pl_gpu gpu)
     {
-        if (targetTex != nullptr && gpu != nullptr) {
-            if (!targetHeld && holdSem != VK_NULL_HANDLE) {
-                pl_vulkan_hold_params hp = {};
-                hp.tex = targetTex;
-                hp.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                hp.qf = VK_QUEUE_FAMILY_IGNORED;
-                hp.semaphore.sem = holdSem;
-                hp.semaphore.value = ++holdSemVal;
-                pl_vulkan_hold_ex(gpu, &hp);
+        if (s.targetTex != nullptr && gpu != nullptr) {
+            if (!s.targetHeld) {
+                if (s.holdSem != VK_NULL_HANDLE) {
+                    pl_vulkan_hold_params hp = {};
+                    hp.tex = s.targetTex;
+                    hp.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    hp.qf = VK_QUEUE_FAMILY_IGNORED;
+                    hp.semaphore.sem = s.holdSem;
+                    hp.semaphore.value = ++s.holdSemVal;
+                    pl_vulkan_hold_ex(gpu, &hp);
+                }
                 pl_gpu_finish(gpu);
-                targetHeld = true;
+                s.targetHeld = true;
             }
-            pl_tex_destroy(gpu, &targetTex);
+            pl_tex_destroy(gpu, &s.targetTex);
         }
-        targetTex = nullptr;
-        targetHeld = false;
+        s.targetTex = nullptr;
+        s.targetHeld = false;
         if (dev != VK_NULL_HANDLE) {
-            if (targetFb != VK_NULL_HANDLE) pfnDestroyFramebuffer(dev, targetFb, nullptr);
-            if (targetView != VK_NULL_HANDLE) pfnDestroyImageView(dev, targetView, nullptr);
-            if (targetImage != VK_NULL_HANDLE) pfnDestroyImage(dev, targetImage, nullptr);
-            if (targetMem != VK_NULL_HANDLE) pfnFreeMemory(dev, targetMem, nullptr);
+            if (s.targetFb != VK_NULL_HANDLE) pfnDestroyFramebuffer(dev, s.targetFb, nullptr);
+            if (s.targetView != VK_NULL_HANDLE) pfnDestroyImageView(dev, s.targetView, nullptr);
+            if (s.targetImage != VK_NULL_HANDLE) pfnDestroyImage(dev, s.targetImage, nullptr);
+            if (s.targetMem != VK_NULL_HANDLE) pfnFreeMemory(dev, s.targetMem, nullptr);
         }
-        targetFb = VK_NULL_HANDLE;
-        targetView = VK_NULL_HANDLE;
-        targetImage = VK_NULL_HANDLE;
-        targetMem = VK_NULL_HANDLE;
-        targetW = targetH = 0;
+        s.targetFb = VK_NULL_HANDLE;
+        s.targetView = VK_NULL_HANDLE;
+        s.targetImage = VK_NULL_HANDLE;
+        s.targetMem = VK_NULL_HANDLE;
+        s.targetW = s.targetH = 0;
     }
 
-    void abandon()
+    void destroySlot(EyeSlot& s, pl_gpu gpu)
     {
-        for (CacheEntry& e : cache) {
+        destroyTarget(s, gpu);
+        if (s.holdSem != VK_NULL_HANDLE && gpu != nullptr) {
+            pl_vulkan_sem_destroy(gpu, &s.holdSem);
+            s.holdSem = VK_NULL_HANDLE;
+            s.holdSemVal = 0;
+        }
+        if (dev != VK_NULL_HANDLE) {
+            flushCache(s);
+            destroyPipeline(s);
+            destroySampler(s);
+            if (s.fence != VK_NULL_HANDLE) { pfnDestroyFence(dev, s.fence, nullptr); s.fence = VK_NULL_HANDLE; }
+            if (s.cmdPool != VK_NULL_HANDLE) { pfnDestroyCmdPool(dev, s.cmdPool, nullptr); s.cmdPool = VK_NULL_HANDLE; s.cmd = VK_NULL_HANDLE; }
+        }
+        s = {};
+    }
+
+    void abandonSlot(EyeSlot& s)
+    {
+        for (CacheEntry& e : s.cache) {
             if (e.buffer != nullptr) {
                 AHardwareBuffer_release(e.buffer);
             }
             e = {};
         }
-        targetTex = nullptr;
-        holdSem = VK_NULL_HANDLE;
-        dev = VK_NULL_HANDLE;
+        s = {};
     }
 
-    void destroy(pl_gpu gpu)
+    bool anyFencePending() const
     {
-        destroyTarget(gpu);
-        if (holdSem != VK_NULL_HANDLE && gpu != nullptr) {
-            pl_vulkan_sem_destroy(gpu, &holdSem);
-            holdSem = VK_NULL_HANDLE;
+        return eyeSlots[0].fencePending || eyeSlots[1].fencePending;
+    }
+
+    void releaseRightSlot(pl_gpu gpu)
+    {
+        EyeSlot& r = eyeSlots[1];
+        if (!r.initialized) {
+            return;
         }
-        if (dev != VK_NULL_HANDLE) {
-            flushCache();
-            destroyPipeline();
-            destroySampler();
-            if (fence != VK_NULL_HANDLE) { pfnDestroyFence(dev, fence, nullptr); fence = VK_NULL_HANDLE; }
-            if (cmdPool != VK_NULL_HANDLE) { pfnDestroyCmdPool(dev, cmdPool, nullptr); cmdPool = VK_NULL_HANDLE; cmd = VK_NULL_HANDLE; }
-            if (renderPass != VK_NULL_HANDLE) { pfnDestroyRenderPass(dev, renderPass, nullptr); renderPass = VK_NULL_HANDLE; }
+        bool signaled = false;
+        if (r.fencePending && dev != VK_NULL_HANDLE && r.fence != VK_NULL_HANDLE) {
+            signaled = (pfnWaitForFences(dev, 1, &r.fence, VK_TRUE, 0) == VK_SUCCESS);
         }
-        formatReady = false;
+        const VrDualEye::AhbReleaseAction act =
+            VrDualEye::ahbReleaseRightAction(false, r.initialized, r.fencePending, signaled);
+        if (act == VrDualEye::AhbReleaseAction::Destroy) {
+            if (r.fencePending) {
+                pfnResetFences(dev, 1, &r.fence);
+                r.fencePending = false;
+            }
+            destroySlot(r, gpu);
+        }
+    }
+
+    void abandon()
+    {
+        for (EyeSlot& s : eyeSlots) {
+            abandonSlot(s);
+        }
+        renderPass = VK_NULL_HANDLE;
         dev = VK_NULL_HANDLE;
         physDev = VK_NULL_HANDLE;
     }
 
-    CacheEntry* findCache(bool hasId, uint64_t id, uintptr_t ptr, uint32_t w, uint32_t h)
+    void destroy(pl_gpu gpu)
     {
-        for (CacheEntry& e : cache) {
+        // §REVIEW-1215 R075：destroy 前先確認 pending fence；仍在 GPU 上跑的那一組只放掉 AHB 參照，
+        // 避免銷毀 command buffer 仍在引用的 Vulkan 物件（共用 renderPass 也要一併保留）
+        for (EyeSlot& s : eyeSlots) {
+            if (s.fencePending && dev != VK_NULL_HANDLE && s.fence != VK_NULL_HANDLE) {
+                if (pfnWaitForFences(dev, 1, &s.fence, VK_TRUE, 0) == VK_SUCCESS) {
+                    pfnResetFences(dev, 1, &s.fence);
+                    s.fencePending = false;
+                }
+            }
+        }
+        const VrDualEye::AhbDestroyPlan plan =
+            VrDualEye::ahbDestroyPlan(false, eyeSlots[0].fencePending, eyeSlots[1].fencePending);
+        for (int i = 0; i < VrDualEye::kAhbEyeCount; ++i) {
+            if (plan.abandonSlot[i]) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-QUEST-XR] AhbImporter slot %d still pending on GPU - abandoning Vulkan objects", i);
+                abandonSlot(eyeSlots[i]);
+            }
+            else {
+                destroySlot(eyeSlots[i], gpu);
+            }
+        }
+        if (plan.destroyRenderPass && dev != VK_NULL_HANDLE && renderPass != VK_NULL_HANDLE) {
+            pfnDestroyRenderPass(dev, renderPass, nullptr);
+        }
+        renderPass = VK_NULL_HANDLE;
+        dev = VK_NULL_HANDLE;
+        physDev = VK_NULL_HANDLE;
+    }
+
+    CacheEntry* findCache(EyeSlot& s, bool hasId, uint64_t id, uintptr_t ptr, uint32_t w, uint32_t h)
+    {
+        for (CacheEntry& e : s.cache) {
             if (!e.occupied) continue;
             if (hasId && e.hasId && e.id == id) return &e;
             if (!hasId && !e.hasId && e.ptr == ptr && e.width == w && e.height == h) return &e;
@@ -605,20 +694,20 @@ struct XrVideo::AhbImporter {
         return nullptr;
     }
 
-    CacheEntry* takeCacheSlot()
+    CacheEntry* takeCacheSlot(EyeSlot& s)
     {
-        for (CacheEntry& e : cache) {
+        for (CacheEntry& e : s.cache) {
             if (!e.occupied) return &e;
         }
-        CacheEntry* oldest = &cache[0];
-        for (CacheEntry& e : cache) {
+        CacheEntry* oldest = &s.cache[0];
+        for (CacheEntry& e : s.cache) {
             if (e.lastUsed < oldest->lastUsed) oldest = &e;
         }
         destroyEntry(oldest);
         return oldest;
     }
 
-    bool createYcbcrSampler(const VkAndroidHardwareBufferFormatPropertiesANDROID& fp)
+    bool createYcbcrSampler(EyeSlot& s, const VkAndroidHardwareBufferFormatPropertiesANDROID& fp)
     {
         VkExternalFormatANDROID ext = {};
         ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID;
@@ -655,13 +744,13 @@ struct XrVideo::AhbImporter {
         ci.yChromaOffset = yOff;
         ci.chromaFilter = chromaFilter;
         ci.forceExplicitReconstruction = VK_FALSE;
-        if (pfnCreateYcbcr(dev, &ci, nullptr, &conversion) != VK_SUCCESS) {
-            conversion = VK_NULL_HANDLE;
+        if (pfnCreateYcbcr(dev, &ci, nullptr, &s.conversion) != VK_SUCCESS) {
+            s.conversion = VK_NULL_HANDLE;
             return false;
         }
         VkSamplerYcbcrConversionInfo sci = {};
         sci.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO;
-        sci.conversion = conversion;
+        sci.conversion = s.conversion;
         VkSamplerCreateInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         si.pNext = &sci;
@@ -672,15 +761,15 @@ struct XrVideo::AhbImporter {
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.maxLod = 0.0f;
-        if (pfnCreateSampler(dev, &si, nullptr, &sampler) != VK_SUCCESS) {
-            pfnDestroyYcbcr(dev, conversion, nullptr);
-            conversion = VK_NULL_HANDLE;
+        if (pfnCreateSampler(dev, &si, nullptr, &s.sampler) != VK_SUCCESS) {
+            pfnDestroyYcbcr(dev, s.conversion, nullptr);
+            s.conversion = VK_NULL_HANDLE;
             return false;
         }
         return true;
     }
 
-    bool createPlainSampler()
+    bool createPlainSampler(EyeSlot& s)
     {
         VkSamplerCreateInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -690,10 +779,10 @@ struct XrVideo::AhbImporter {
         si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        return pfnCreateSampler(dev, &si, nullptr, &sampler) == VK_SUCCESS;
+        return pfnCreateSampler(dev, &si, nullptr, &s.sampler) == VK_SUCCESS;
     }
 
-    bool createPipeline()
+    bool createPipeline(EyeSlot& s)
     {
         VkShaderModule vert = makeShader(quad_vert_spv, sizeof(quad_vert_spv), "quad.vert.spv");
         VkShaderModule frag = makeShader(quad_frag_spv, sizeof(quad_frag_spv), "quad.frag.spv");
@@ -707,12 +796,12 @@ struct XrVideo::AhbImporter {
         binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         binding.descriptorCount = 1;
         binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        binding.pImmutableSamplers = &sampler;
+        binding.pImmutableSamplers = &s.sampler;
         VkDescriptorSetLayoutCreateInfo dlci = {};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dlci.bindingCount = 1;
         dlci.pBindings = &binding;
-        if (pfnCreateDescLayout(dev, &dlci, nullptr, &setLayout) != VK_SUCCESS) {
+        if (pfnCreateDescLayout(dev, &dlci, nullptr, &s.setLayout) != VK_SUCCESS) {
             pfnDestroyShaderModule(dev, vert, nullptr);
             pfnDestroyShaderModule(dev, frag, nullptr);
             return false;
@@ -724,10 +813,10 @@ struct XrVideo::AhbImporter {
         VkPipelineLayoutCreateInfo plci = {};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
-        plci.pSetLayouts = &setLayout;
+        plci.pSetLayouts = &s.setLayout;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pr;
-        if (pfnCreatePipelineLayout(dev, &plci, nullptr, &pipelineLayout) != VK_SUCCESS) {
+        if (pfnCreatePipelineLayout(dev, &plci, nullptr, &s.pipelineLayout) != VK_SUCCESS) {
             pfnDestroyShaderModule(dev, vert, nullptr);
             pfnDestroyShaderModule(dev, frag, nullptr);
             return false;
@@ -783,9 +872,9 @@ struct XrVideo::AhbImporter {
         gpci.pMultisampleState = &ms;
         gpci.pColorBlendState = &cb;
         gpci.pDynamicState = &ds;
-        gpci.layout = pipelineLayout;
+        gpci.layout = s.pipelineLayout;
         gpci.renderPass = renderPass;
-        const VkResult gpRes = pfnCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline);
+        const VkResult gpRes = pfnCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &s.pipeline);
         pfnDestroyShaderModule(dev, vert, nullptr);
         pfnDestroyShaderModule(dev, frag, nullptr);
         if (gpRes != VK_SUCCESS) {
@@ -800,50 +889,52 @@ struct XrVideo::AhbImporter {
         dpci.maxSets = 1;
         dpci.poolSizeCount = 1;
         dpci.pPoolSizes = &ps;
-        if (pfnCreateDescPool(dev, &dpci, nullptr, &descPool) != VK_SUCCESS) {
+        if (pfnCreateDescPool(dev, &dpci, nullptr, &s.descPool) != VK_SUCCESS) {
             return false;
         }
         VkDescriptorSetAllocateInfo dsai = {};
         dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = descPool;
+        dsai.descriptorPool = s.descPool;
         dsai.descriptorSetCount = 1;
-        dsai.pSetLayouts = &setLayout;
-        return pfnAllocateDescSets(dev, &dsai, &descSet) == VK_SUCCESS;
+        dsai.pSetLayouts = &s.setLayout;
+        return pfnAllocateDescSets(dev, &dsai, &s.descSet) == VK_SUCCESS;
     }
 
-    bool ensureFormat(const VkAndroidHardwareBufferFormatPropertiesANDROID& fp)
+    bool ensureFormat(EyeSlot& s, const VkAndroidHardwareBufferFormatPropertiesANDROID& fp)
     {
         const bool ycbcr = ahbUsesYcbcr(fp);
         const VkFormat vkFmt = ycbcr ? VK_FORMAT_UNDEFINED : fp.format;
-        if (formatReady && ycbcr == useYcbcr && fp.externalFormat == boundExternalFormat &&
-            vkFmt == boundVkFormat && sampler != VK_NULL_HANDLE && pipeline != VK_NULL_HANDLE) {
+        if (s.formatReady && ycbcr == s.useYcbcr && fp.externalFormat == s.boundExternalFormat &&
+            vkFmt == s.boundVkFormat && s.sampler != VK_NULL_HANDLE && s.pipeline != VK_NULL_HANDLE) {
             return true;
         }
         if (!ycbcr && vkFmt == VK_FORMAT_UNDEFINED) {
             return false;
         }
-        flushCache();
-        destroyPipeline();
-        destroySampler();
-        formatReady = false;
-        if (!(ycbcr ? createYcbcrSampler(fp) : createPlainSampler()) || !createPipeline()) {
-            destroyPipeline();
-            destroySampler();
+        flushCache(s);
+        destroyPipeline(s);
+        destroySampler(s);
+        s.formatReady = false;
+        s.boundExternalFormat = 0;
+        s.boundVkFormat = VK_FORMAT_UNDEFINED;
+        if (!(ycbcr ? createYcbcrSampler(s, fp) : createPlainSampler(s)) || !createPipeline(s)) {
+            destroyPipeline(s);
+            destroySampler(s);
             return false;
         }
-        useYcbcr = ycbcr;
-        boundExternalFormat = fp.externalFormat;
-        boundVkFormat = vkFmt;
-        formatReady = true;
+        s.useYcbcr = ycbcr;
+        s.boundExternalFormat = fp.externalFormat;
+        s.boundVkFormat = vkFmt;
+        s.formatReady = true;
         return true;
     }
 
-    bool ensureTarget(pl_gpu gpu, uint32_t w, uint32_t h)
+    bool ensureTarget(EyeSlot& s, pl_gpu gpu, uint32_t w, uint32_t h)
     {
-        if (targetTex != nullptr && targetW == w && targetH == h) {
+        if (s.targetTex != nullptr && s.targetW == w && s.targetH == h) {
             return true;
         }
-        destroyTarget(gpu);
+        destroyTarget(s, gpu);
         VkImageCreateInfo ici = {};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ici.imageType = VK_IMAGE_TYPE_2D;
@@ -856,66 +947,66 @@ struct XrVideo::AhbImporter {
         ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (pfnCreateImage(dev, &ici, nullptr, &targetImage) != VK_SUCCESS) {
+        if (pfnCreateImage(dev, &ici, nullptr, &s.targetImage) != VK_SUCCESS) {
             return false;
         }
         VkMemoryRequirements mr = {};
-        pfnGetImageMemReq(dev, targetImage, &mr);
+        pfnGetImageMemReq(dev, s.targetImage, &mr);
         const int mt = pickMemoryType(mr.memoryTypeBits);
         if (mt < 0) {
-            destroyTarget(gpu);
+            destroyTarget(s, gpu);
             return false;
         }
         VkMemoryAllocateInfo mai = {};
         mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         mai.allocationSize = mr.size;
         mai.memoryTypeIndex = static_cast<uint32_t>(mt);
-        if (pfnAllocateMemory(dev, &mai, nullptr, &targetMem) != VK_SUCCESS ||
-            pfnBindImageMemory(dev, targetImage, targetMem, 0) != VK_SUCCESS) {
-            destroyTarget(gpu);
+        if (pfnAllocateMemory(dev, &mai, nullptr, &s.targetMem) != VK_SUCCESS ||
+            pfnBindImageMemory(dev, s.targetImage, s.targetMem, 0) != VK_SUCCESS) {
+            destroyTarget(s, gpu);
             return false;
         }
         VkImageViewCreateInfo ivci = {};
         ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        ivci.image = targetImage;
+        ivci.image = s.targetImage;
         ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
         ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (pfnCreateImageView(dev, &ivci, nullptr, &targetView) != VK_SUCCESS) {
-            destroyTarget(gpu);
+        if (pfnCreateImageView(dev, &ivci, nullptr, &s.targetView) != VK_SUCCESS) {
+            destroyTarget(s, gpu);
             return false;
         }
         VkFramebufferCreateInfo fbci = {};
         fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fbci.renderPass = renderPass;
         fbci.attachmentCount = 1;
-        fbci.pAttachments = &targetView;
+        fbci.pAttachments = &s.targetView;
         fbci.width = w;
         fbci.height = h;
         fbci.layers = 1;
-        if (pfnCreateFramebuffer(dev, &fbci, nullptr, &targetFb) != VK_SUCCESS) {
-            destroyTarget(gpu);
+        if (pfnCreateFramebuffer(dev, &fbci, nullptr, &s.targetFb) != VK_SUCCESS) {
+            destroyTarget(s, gpu);
             return false;
         }
         pl_vulkan_wrap_params wp = {};
-        wp.image = targetImage;
+        wp.image = s.targetImage;
         wp.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         wp.width = static_cast<int>(w);
         wp.height = static_cast<int>(h);
         wp.format = VK_FORMAT_R8G8B8A8_UNORM;
         wp.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        targetTex = pl_vulkan_wrap(gpu, &wp);
-        if (targetTex == nullptr) {
-            destroyTarget(gpu);
+        s.targetTex = pl_vulkan_wrap(gpu, &wp);
+        if (s.targetTex == nullptr) {
+            destroyTarget(s, gpu);
             return false;
         }
-        targetW = w;
-        targetH = h;
-        targetHeld = true;  // pl_vulkan_wrap returns image in held state
+        s.targetW = w;
+        s.targetH = h;
+        s.targetHeld = true;  // pl_vulkan_wrap returns image in held state
         return true;
     }
 
-    void recordQueueTransfer(VkImage image, bool toDevice, VkImageLayout sampleLayout) const
+    void recordQueueTransfer(const EyeSlot& s, VkImage image, bool toDevice, VkImageLayout sampleLayout) const
     {
         VkImageMemoryBarrier b = {};
         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -928,7 +1019,7 @@ struct XrVideo::AhbImporter {
             b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
             b.dstQueueFamilyIndex = qf;
             b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-            b.newLayout = useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : sampleLayout;
+            b.newLayout = s.useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : sampleLayout;
             srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
             dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
         }
@@ -937,18 +1028,40 @@ struct XrVideo::AhbImporter {
             b.dstAccessMask = 0;
             b.srcQueueFamilyIndex = qf;
             b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
-            b.oldLayout = useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : sampleLayout;
+            b.oldLayout = s.useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : sampleLayout;
             b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
             srcStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
             dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
         }
-        pfnCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+        pfnCmdPipelineBarrier(s.cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
 
-    bool map(pl_gpu gpu, XrContext* c, const AVFrame* frame, pl_frame* out)
+    bool map(pl_gpu gpu, XrContext* c, const AVFrame* frame, pl_frame* out, bool right = false)
     {
-        if (dev == VK_NULL_HANDLE || gpu == nullptr || frame == nullptr || frame->data[0] == nullptr) {
+        if (dev == VK_NULL_HANDLE || gpu == nullptr || frame == nullptr || frame->data[0] == nullptr || out == nullptr) {
             return false;
+        }
+        const int idx = VrDualEye::ahbEyeSlot(right);
+        EyeSlot& s = eyeSlots[idx];
+        const VrDualEye::AhbSlotPlan plan = VrDualEye::ahbSlotPlan(right, s.initialized, s.fencePending, loggedDualSlot);
+        if (plan.createSlot) {
+            QString slotErr;
+            if (!initSlot(s, gpu, &slotErr)) {
+                if (!loggedDualInitFail) {
+                    loggedDualInitFail = true;
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] AhbImporter slot %d init failed: %s",
+                                 idx, qUtf8Printable(slotErr));
+                }
+                return false;
+            }
+        }
+        // §REVIEW-1213 M20／§REVIEW-1215 R075：上一張還沒做完就提早返回，不可進到 ensureFormat／takeCacheSlot／ensureTarget
+        if (plan.checkPendingFence) {
+            if (pfnWaitForFences(dev, 1, &s.fence, VK_TRUE, 0) != VK_SUCCESS) {
+                return false;
+            }
+            pfnResetFences(dev, 1, &s.fence);
+            s.fencePending = false;
         }
         auto* src = reinterpret_cast<AImage*>(const_cast<uint8_t*>(frame->data[0]));
         AHardwareBuffer* buffer = nullptr;
@@ -975,8 +1088,8 @@ struct XrVideo::AhbImporter {
                         hasId ? "ok" : "unavailable (pointer+size key)");
         }
 
-        const bool knownIdHit = hasId && formatReady && sampler != VK_NULL_HANDLE && pipeline != VK_NULL_HANDLE &&
-                                findCache(true, id, reinterpret_cast<uintptr_t>(buffer), desc.width, desc.height) != nullptr;
+        const bool knownIdHit = hasId && s.formatReady && s.sampler != VK_NULL_HANDLE && s.pipeline != VK_NULL_HANDLE &&
+                                findCache(s, true, id, reinterpret_cast<uintptr_t>(buffer), desc.width, desc.height) != nullptr;
         VkAndroidHardwareBufferFormatPropertiesANDROID fmtProps = {};
         fmtProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID;
         VkAndroidHardwareBufferPropertiesANDROID props = {};
@@ -986,17 +1099,17 @@ struct XrVideo::AhbImporter {
             if (pfnGetAhbProps(dev, buffer, &props) != VK_SUCCESS) {
                 return false;
             }
-            if (!ensureFormat(fmtProps)) {
+            if (!ensureFormat(s, fmtProps)) {
                 return false;
             }
         }
 
-        CacheEntry* entry = findCache(hasId, id, reinterpret_cast<uintptr_t>(buffer), desc.width, desc.height);
+        CacheEntry* entry = findCache(s, hasId, id, reinterpret_cast<uintptr_t>(buffer), desc.width, desc.height);
         if (entry != nullptr) {
-            entry->lastUsed = ++cacheTick;
+            entry->lastUsed = ++s.cacheTick;
         }
         else {
-            entry = takeCacheSlot();
+            entry = takeCacheSlot(s);
             *entry = {};
             entry->occupied = true;
             entry->hasId = hasId;
@@ -1005,7 +1118,7 @@ struct XrVideo::AhbImporter {
             entry->width = desc.width;
             entry->height = desc.height;
             entry->externalFormat = fmtProps.externalFormat;
-            entry->lastUsed = ++cacheTick;
+            entry->lastUsed = ++s.cacheTick;
             AHardwareBuffer_acquire(buffer);
             entry->buffer = buffer;
 
@@ -1059,7 +1172,7 @@ struct XrVideo::AhbImporter {
             }
             VkSamplerYcbcrConversionInfo yci = {};
             yci.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO;
-            yci.conversion = conversion;
+            yci.conversion = s.conversion;
             VkImageViewCreateInfo ivci = {};
             ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
             ivci.pNext = ycbcr ? &yci : nullptr;
@@ -1080,14 +1193,14 @@ struct XrVideo::AhbImporter {
         const float bufH = static_cast<float>(desc.height);
         AImageCropRect crop = {};
         const media_status_t cropSt = AImage_getCropRect(src, &crop);
-        float left = 0.0f, top = 0.0f, right = bufW, bottom = bufH;
+        float left = 0.0f, top = 0.0f, cropRight = bufW, bottom = bufH;
         bool cropOk = (cropSt == AMEDIA_OK && (crop.right - crop.left) > 0 && (crop.bottom - crop.top) > 0);
         if (cropOk) {
             left = std::max(0.0f, static_cast<float>(crop.left));
             top = std::max(0.0f, static_cast<float>(crop.top));
-            right = std::min(bufW, static_cast<float>(crop.right));
+            cropRight = std::min(bufW, static_cast<float>(crop.right));
             bottom = std::min(bufH, static_cast<float>(crop.bottom));
-            if (right <= left || bottom <= top) cropOk = false;
+            if (cropRight <= left || bottom <= top) cropOk = false;
         }
         if (!cropOk) {
             if (!loggedBadCrop) {
@@ -1095,15 +1208,15 @@ struct XrVideo::AhbImporter {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AImage crop invalid (%d), using %ux%u",
                             static_cast<int>(cropSt), desc.width, desc.height);
             }
-            left = 0.0f; top = 0.0f; right = bufW; bottom = bufH;
+            left = 0.0f; top = 0.0f; cropRight = bufW; bottom = bufH;
         }
-        const uint32_t outW = static_cast<uint32_t>(std::max(1, static_cast<int>(std::lround(right - left))));
+        const uint32_t outW = static_cast<uint32_t>(std::max(1, static_cast<int>(std::lround(cropRight - left))));
         const uint32_t outH = static_cast<uint32_t>(std::max(1, static_cast<int>(std::lround(bottom - top))));
-        if (right - left >= 1.0f) { left += 0.5f; right -= 0.5f; }
+        if (cropRight - left >= 1.0f) { left += 0.5f; cropRight -= 0.5f; }
         if (bottom - top >= 1.0f) { top += 0.5f; bottom -= 0.5f; }
         const float u0 = left / bufW;
         const float v0 = top / bufH;
-        const float uScale = (right - left) / bufW;
+        const float uScale = (cropRight - left) / bufW;
         const float vScale = (bottom - top) / bufH;
 
         if (!loggedFirstAhb) {
@@ -1112,59 +1225,55 @@ struct XrVideo::AhbImporter {
                         "[VIPLE-QUEST-XR] first AHB import: image=%dx%d buf=%ux%u crop=%d,%d,%d,%d format=%d external=0x%llx ycbcr=%d model=%d range=%d",
                         imgW, imgH, desc.width, desc.height, crop.left, crop.top, crop.right, crop.bottom,
                         static_cast<int>(fmtProps.format), static_cast<unsigned long long>(fmtProps.externalFormat),
-                        useYcbcr ? 1 : 0, static_cast<int>(fmtProps.suggestedYcbcrModel), static_cast<int>(fmtProps.suggestedYcbcrRange));
+                        s.useYcbcr ? 1 : 0, static_cast<int>(fmtProps.suggestedYcbcrModel), static_cast<int>(fmtProps.suggestedYcbcrRange));
         }
 
-        // §REVIEW-1213 M20：上一張還沒做完就不要碰 target／command buffer／descriptor（timeout 0＝只查狀態）
-        // §REVIEW-1215 SV-R075：不修——這個檢查排在前面的 ensureFormat()（格式改變時 flushCache＋destroyPipeline）與
-        // takeCacheSlot() 之後，destroy() 也不看 fencePending：fence 逾時後遇到格式改變、快取淘汰或直接結束串流，會銷毀
-        // 還在執行的 command buffer 用到的物件。把檢查移到 map() 最前面、destroy() 改成等不到就 abandon()（刻意洩漏）
-        // 會改變 Vulkan 資源釋放的順序與拆除路徑，要在 Quest 上讓 GPU 卡住實跑才驗得了，沒有機器
-        if (fencePending) {
-            if (pfnWaitForFences(dev, 1, &fence, VK_TRUE, 0) != VK_SUCCESS) {
-                return false;
-            }
-            pfnResetFences(dev, 1, &fence);
-            fencePending = false;
-        }
-
-        if (!ensureTarget(gpu, outW, outH)) {
+        if (!ensureTarget(s, gpu, outW, outH)) {
             return false;
+        }
+        if (plan.logDualFirstUse) {
+            loggedDualSlot = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-DUAL] AhbImporter second eye slot active (%ux%u, ycbcr=%d)",
+                        outW, outH, s.useYcbcr ? 1 : 0);
         }
 
         bool needWaitSem = false;
-        if (!targetHeld) {
+        if (!s.targetHeld) {
             pl_vulkan_hold_params hp = {};
-            hp.tex = targetTex;
+            hp.tex = s.targetTex;
             hp.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             hp.qf = VK_QUEUE_FAMILY_IGNORED;
-            hp.semaphore.sem = holdSem;
-            hp.semaphore.value = ++holdSemVal;
+            hp.semaphore.sem = s.holdSem;
+            hp.semaphore.value = ++s.holdSemVal;
             if (!pl_vulkan_hold_ex(gpu, &hp)) {
                 pl_gpu_finish(gpu);
             }
             else {
                 needWaitSem = true;
             }
-            targetHeld = true;
+            s.targetHeld = true;
         }
 
-        const VkImageLayout sampleLayout = useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        pfnResetCmdBuf(cmd, 0);
+        const VkImageLayout sampleLayout = s.useYcbcr ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        pfnResetCmdBuf(s.cmd, 0);
         VkCommandBufferBeginInfo cbbi = {};
         cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (pfnBeginCmdBuf(cmd, &cbbi) != VK_SUCCESS) {
+        if (pfnBeginCmdBuf(s.cmd, &cbbi) != VK_SUCCESS) {
+            if (needWaitSem) {
+                pl_gpu_finish(gpu);
+            }
             return false;
         }
-        recordQueueTransfer(entry->image, true, sampleLayout);
+        recordQueueTransfer(s, entry->image, true, sampleLayout);
 
         VkDescriptorImageInfo dii = {};
         dii.imageView = entry->view;
         dii.imageLayout = sampleLayout;
         VkWriteDescriptorSet wds = {};
         wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wds.dstSet = descSet;
+        wds.dstSet = s.descSet;
         wds.dstBinding = 0;
         wds.descriptorCount = 1;
         wds.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1176,23 +1285,26 @@ struct XrVideo::AhbImporter {
         VkRenderPassBeginInfo rpbi = {};
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = renderPass;
-        rpbi.framebuffer = targetFb;
+        rpbi.framebuffer = s.targetFb;
         rpbi.renderArea.extent = {outW, outH};
         rpbi.clearValueCount = 1;
         rpbi.pClearValues = &clear;
-        pfnCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descSet, 0, nullptr);
+        pfnCmdBeginRenderPass(s.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        pfnCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipeline);
+        pfnCmdBindDescSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 0, 1, &s.descSet, 0, nullptr);
         VkViewport viewport = {0.0f, 0.0f, static_cast<float>(outW), static_cast<float>(outH), 0.0f, 1.0f};
         VkRect2D scissor = {{0, 0}, {outW, outH}};
-        pfnCmdSetViewport(cmd, 0, 1, &viewport);
-        pfnCmdSetScissor(cmd, 0, 1, &scissor);
+        pfnCmdSetViewport(s.cmd, 0, 1, &viewport);
+        pfnCmdSetScissor(s.cmd, 0, 1, &scissor);
         PushConst push = {u0, v0, uScale, vScale, 0, 0, 0, 0};
-        pfnCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-        pfnCmdDraw(cmd, 3, 1, 0, 0);
-        pfnCmdEndRenderPass(cmd);
-        recordQueueTransfer(entry->image, false, sampleLayout);
-        if (pfnEndCmdBuf(cmd) != VK_SUCCESS) {
+        pfnCmdPushConstants(s.cmd, s.pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+        pfnCmdDraw(s.cmd, 3, 1, 0, 0);
+        pfnCmdEndRenderPass(s.cmd);
+        recordQueueTransfer(s, entry->image, false, sampleLayout);
+        if (pfnEndCmdBuf(s.cmd) != VK_SUCCESS) {
+            if (needWaitSem) {
+                pl_gpu_finish(gpu);
+            }
             return false;
         }
 
@@ -1200,46 +1312,49 @@ struct XrVideo::AhbImporter {
         VkTimelineSemaphoreSubmitInfo tssi = {};
         tssi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
         tssi.waitSemaphoreValueCount = needWaitSem ? 1u : 0u;
-        tssi.pWaitSemaphoreValues = needWaitSem ? &holdSemVal : nullptr;
+        tssi.pWaitSemaphoreValues = needWaitSem ? &s.holdSemVal : nullptr;
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.pNext = needWaitSem ? &tssi : nullptr;
         si.waitSemaphoreCount = needWaitSem ? 1u : 0u;
-        si.pWaitSemaphores = needWaitSem ? &holdSem : nullptr;
+        si.pWaitSemaphores = needWaitSem ? &s.holdSem : nullptr;
         si.pWaitDstStageMask = needWaitSem ? &waitStage : nullptr;
         si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd;
+        si.pCommandBuffers = &s.cmd;
 
         VkResult subRes;
         {
             std::lock_guard<std::mutex> qlk(c->queueMutex());
-            subRes = pfnQueueSubmit(queue, 1, &si, fence);
+            subRes = pfnQueueSubmit(queue, 1, &si, s.fence);
         }
         if (subRes != VK_SUCCESS) {
+            if (needWaitSem) {
+                pl_gpu_finish(gpu);
+            }
             return false;
         }
-        const VkResult waitRes = pfnWaitForFences(dev, 1, &fence, VK_TRUE, 1000000000ull);
+        const VkResult waitRes = pfnWaitForFences(dev, 1, &s.fence, VK_TRUE, 1000000000ull);
         if (waitRes != VK_SUCCESS) {
             // §REVIEW-1213 M20：原本逾時也照樣 reset 還在執行的 fence，下一張就重設 pending 的 command buffer、
             // 改寫使用中的 descriptor set。改成留著 fence，下一次 map 先查它
-            fencePending = true;
+            s.fencePending = true;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-QUEST-XR] AHB conversion fence did not signal within 1 s (VkResult=%d) - keeping it pending",
                         static_cast<int>(waitRes));
             return false;
         }
-        pfnResetFences(dev, 1, &fence);
+        pfnResetFences(dev, 1, &s.fence);
 
         pl_vulkan_release_params rp = {};
-        rp.tex = targetTex;
+        rp.tex = s.targetTex;
         rp.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         rp.qf = VK_QUEUE_FAMILY_IGNORED;
         pl_vulkan_release_ex(gpu, &rp);
-        targetHeld = false;
+        s.targetHeld = false;
 
         std::memset(out, 0, sizeof(*out));
         out->num_planes = 1;
-        out->planes[0].texture = targetTex;
+        out->planes[0].texture = s.targetTex;
         out->planes[0].components = 4;
         out->planes[0].component_mapping[0] = PL_CHANNEL_R;
         out->planes[0].component_mapping[1] = PL_CHANNEL_G;
@@ -2081,12 +2196,14 @@ bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool
     }
 #else
     (void)useCache;
+#ifndef Q_OS_ANDROID
     (void)right;
+#endif
 #endif
 #ifdef Q_OS_ANDROID
     const bool mappedByAhb = (frame->format == AV_PIX_FMT_MEDIACODEC && m_Ahb != nullptr && frame->data[0] != nullptr);
     if (mappedByAhb) {
-        ok = m_Ahb->map(m_Vulkan->gpu, m_Ctx, frame, out);
+        ok = m_Ahb->map(m_Vulkan->gpu, m_Ctx, frame, out, right);
     }
 #else
     const bool mappedByAhb = false;
@@ -2221,7 +2338,7 @@ bool XrVideo::testMap(const AVFrame* frame)
         pl_frame mapped;
         std::memset(&mapped, 0, sizeof(mapped));
         const bool ok = probe.map(m_Vulkan->gpu, m_Ctx, frame, &mapped);
-        if (probe.fencePending) {
+        if (probe.anyFencePending()) {
             // 轉換逾時：GPU 可能還在跑那張 command buffer，銷毀它用到的物件不安全，只放掉 AHB 參照（少量洩漏）
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-QUEST-XR] video test map: conversion did not finish - abandoning the probe importer");
@@ -2989,20 +3106,28 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         flushSwLocked();
     };
 
+#ifdef Q_OS_ANDROID
+    if (rightFrame == nullptr && m_Ahb != nullptr) {
+        m_Ahb->releaseRightSlot(g);
+    }
+#endif
     pl_frame mapped;
     std::memset(&mapped, 0, sizeof(mapped));
-    bool mappedOk = mapFrame(frame, &mapped, m_Tex, true);
-    if (mappedOk && rightFrame != nullptr) {
-        rightMap.on = mapFrame(rightFrame, &rightMap.f, m_TexR, true, true);
-        if (rightMap.on) {
-            m_DualRight = &rightMap.f;
-            m_DualSeen = true;
-        }
-        else {
-            pl_unmap_avframe(g, &mapped);
-            mappedOk = false;
-        }
+    const bool leftOk = mapFrame(frame, &mapped, m_Tex, true);
+    bool rightOk = false;
+    if (leftOk && rightFrame != nullptr) {
+        rightOk = mapFrame(rightFrame, &rightMap.f, m_TexR, true, true);
     }
+    const VrDualEye::DualMapOutcome mapRes = VrDualEye::dualMapOutcome(rightFrame != nullptr, leftOk, rightOk);
+    if (mapRes.unmapLeft) {
+        pl_unmap_avframe(g, &mapped);
+    }
+    if (mapRes.useRight) {
+        rightMap.on = true;
+        m_DualRight = &rightMap.f;
+        m_DualSeen = true;
+    }
+    const bool mappedOk = mapRes.draw;
     if (!mappedOk) {
         // §REVIEW-1119：acquire 成功之後就必須 release。map 失敗時若已經取過影像，
         // 會把沒畫過的那張 release 出去，合成器改顯示殘留畫面，releaseNo 也和快照差 1。
@@ -4890,8 +5015,7 @@ bool XrVideo::serverMvOnly() const
     if (!m_SrvMvNeedsHit.load(std::memory_order_relaxed)) {
         return true;  // 明確選了 server 模式
     }
-    return m_ExtMvLastHitMs != 0 &&
-           xrsynth::onlyHostVectors(m_DualRight != nullptr, m_SrvMvHostOff, SDL_GetTicks64() - m_ExtMvLastHitMs);
+    return m_ExtMvLastHitMs != 0 && xrsynth::onlyHostVectors(m_SrvMvHostOff, SDL_GetTicks64() - m_ExtMvLastHitMs);
 }
 
 // §VR-GAME-MV（M-MV2）：查這一張的外部 MV。renderNewFrame 一次、合成之前再一次（server 的 MV 是影像封包送完
@@ -4925,10 +5049,13 @@ void XrVideo::extMvTryLookup()
     const auto& f = *m_CurExtMv;
     if (f.hostOffMarker != m_SrvMvHostOff) {
         m_SrvMvHostOff = f.hostOffMarker;
-        if (m_DualSeen) {  // 準時到的向量在 map 右眼之前就查到了，這裡不能看 m_DualRight
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] dual: host %s",
-                        f.hostOffMarker ? "paused its motion vectors - the headset estimates motion itself" : "motion vectors are back");
-        }
+        // 明確選 server 模式（不等第一筆向量就只用主機的）：停用期間只有重投影
+        const bool reprojectOnly = m_Config.synthServerOnly && !m_SrvMvNeedsHit.load(std::memory_order_relaxed);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] %s: host %s",
+                    m_DualSeen ? "dual" : "single",  // 準時到的向量在 map 右眼之前就查到了，這裡不能看 m_DualRight
+                    !f.hostOffMarker ? "motion vectors are back" :
+                    reprojectOnly ? "paused its motion vectors - only head rotation is reprojected meanwhile" :
+                                    "paused its motion vectors - the headset estimates motion itself");
     }
     if (f.hostOffMarker) {
         return;
@@ -5414,9 +5541,10 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
             }
             *skipLocal = true;
         }
-        else if (m_DualRight != nullptr && m_ExtMvLastHitMs != 0 && !m_SrvMvHostOff && ++m_SrvMvLostRun == 30) {
+        else if (m_ExtMvLastHitMs != 0 && !m_SrvMvHostOff && ++m_SrvMvLostRun == 30) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-FRUC-SRV] dual: no host vectors for %llu ms - the headset estimates motion itself until they return",
+                        "[VIPLE-VR-FRUC-SRV] %s: no host vectors for %llu ms - the headset estimates motion itself until they return",
+                        m_DualRight != nullptr ? "dual" : "single",
                         static_cast<unsigned long long>(SDL_GetTicks64() - m_ExtMvLastHitMs));
         }
         return false;
@@ -7643,6 +7771,11 @@ bool XrVideo::renderEquiFrame(AVFrame* frame, uint64_t t0)
         m_RenderErrors++;
         return false;
     }
+#ifdef Q_OS_ANDROID
+    if (m_Ahb != nullptr) {
+        m_Ahb->releaseRightSlot(g);
+    }
+#endif
     pl_frame mapped;
     std::memset(&mapped, 0, sizeof(mapped));
     const bool mappedOk = mapFrame(frame, &mapped, m_Tex, true);

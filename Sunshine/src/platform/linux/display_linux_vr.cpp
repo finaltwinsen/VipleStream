@@ -446,9 +446,7 @@ namespace platf::linux_vr {
           dev_(dev),
           eye_ {left, right},
           one_gpu_(one_gpu),
-          path_(one_gpu ? "single" : "dual"),
-          // 單顯卡的 client 收過主機的向量之後就只用主機的（client 的 onlyHostVectors），停用期間不會改成自己估
-          off_means_(one_gpu ? "the headset only reprojects head rotation meanwhile" : "the headset estimates motion itself meanwhile") {
+          path_(one_gpu ? "single" : "dual") {
       }
 
       struct Picture {
@@ -629,7 +627,7 @@ namespace platf::linux_vr {
           ref_.drop();
           BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] " << path_ << ": auto_off triggered (" << (stop ? "over budget" : "estimates keep failing") << ", cost avg="
                              << budget_mon_.last_avg_ms << "ms, interval=" << interval_ms << "ms, last gpu L=" << r[0].gpu_ms << " R=" << r[1].gpu_ms << " wait=" << wait_ms
-                             << " lag=" << lag_ms << "ms, cooldown=" << budget_mon_.cooldown_s << "s); " << off_means_;
+                             << " lag=" << lag_ms << "ms, cooldown=" << budget_mon_.cooldown_s << "s); the headset estimates motion itself meanwhile (one-GPU clients before 2.1.64 only reproject head rotation)";
         }
       }
 
@@ -723,7 +721,6 @@ namespace platf::linux_vr {
       const MotionEye eye_[2];
       const bool one_gpu_;
       const char *const path_;
-      const char *const off_means_;
       ::vr::mv_dual::ref_t ref_;
       ::vr::mv_dual::budget_monitor_t budget_mon_;
       ::vr::mv_budget::controller_t rate_;

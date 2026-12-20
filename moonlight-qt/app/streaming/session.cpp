@@ -5388,7 +5388,8 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) &&
                     (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc || m_VrLaunch.mvHalf);
     // §VR-FRUC-SRV（2026-12-02 定案）：auto（預設）與 server 都只走 server 協力／遊戲 MV；
-    // server 自動停用時只保留 runtime ATW 重投影，不再退回耗電的本地光流（唯一補幀方式）。
+    // server 模式在主機停用時只保留 runtime ATW 重投影；auto 在停用期間（約 60 秒）由頭盔自己估，向量回來就改回
+    //（§VR-SRVMV-PAUSE，2026-12-20：原本也只剩重投影，手和球整段沒有補幀）。
     // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式下 host 在協商時沒同意送向量的話，/launch 之後會放寬成
     // 允許本地補幀（見 setPcvrServerMvAgreed）；這裡是協商結果出來之前的初值。
     xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
@@ -5396,8 +5397,7 @@ bool Session::createXrContext(bool isRebuild, QString* error)
                 "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d halfOnlyAsked=%d synth=%s)",
                 !xo.pcvrSynthServerOnly ? "local fallback allowed" :
                     (m_Preferences->vrSynthMode == 0 ?
-                        // auto：沒收到向量之前照舊用本地光流；收過之後主機自己停用，才只剩重投影
-                        "server/game MV once it arrives (local flow until then; reprojection only after the host turns it off)" :
+                        "server/game MV once it arrives (local flow until then and while the host pauses it)" :
                         "server/game MV only, ATW fallback"),
                 m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0, m_VrLaunch.mvHalf ? 1 : 0,
                 // §VR-SYNTH-AUTO：這一場補幀怎麼開——整場（開場就選半速並補幀）、只在自動半速的那一段、或不補

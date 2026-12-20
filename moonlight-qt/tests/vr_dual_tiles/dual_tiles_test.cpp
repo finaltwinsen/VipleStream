@@ -190,6 +190,79 @@ static void testSynthPerEye(int tw, int th, const Eye& t)
     }
 }
 
+static void testDualAhbLogic()
+{
+    CHECK(kAhbEyeCount == 2, "two AHB eye slots");
+    CHECK(ahbEyeSlot(false) == 0 && ahbEyeSlot(true) == 1, "left uses slot 0, right uses slot 1");
+
+    // 單路已初始化
+    const AhbSlotPlan s0 = ahbSlotPlan(false, true, false, false);
+    CHECK(s0.slot == 0 && !s0.createSlot && !s0.checkPendingFence && !s0.logDualFirstUse,
+          "single initialized slot: no create, no fence check, no dual log");
+    const AhbSlotPlan s0Pending = ahbSlotPlan(false, true, true, false);
+    CHECK(s0Pending.slot == 0 && !s0Pending.createSlot && s0Pending.checkPendingFence && !s0Pending.logDualFirstUse,
+          "single initialized slot with pending fence: check fence first");
+
+    // 首次收到右眼（尚未初始化、尚未印過 log）
+    const AhbSlotPlan rFirst = ahbSlotPlan(true, false, false, false);
+    CHECK(rFirst.slot == 1 && rFirst.createSlot && !rFirst.checkPendingFence && rFirst.logDualFirstUse,
+          "first right eye: create slot 1 and log once");
+    // 後續收到右眼（已初始化、已印過 log）
+    const AhbSlotPlan rNext = ahbSlotPlan(true, true, false, true);
+    CHECK(rNext.slot == 1 && !rNext.createSlot && !rNext.checkPendingFence && !rNext.logDualFirstUse,
+          "subsequent right eye: reuse slot 1 without logging again");
+    // 右眼已初始化且有 pending fence
+    const AhbSlotPlan rPending = ahbSlotPlan(true, true, true, true);
+    CHECK(rPending.slot == 1 && !rPending.createSlot && rPending.checkPendingFence && !rPending.logDualFirstUse,
+          "right eye with pending fence: check fence before touching resources");
+    // 右眼尚未初始化但已經印過 log（例如切回單路釋放後再切回雙路）
+    const AhbSlotPlan rRecreate = ahbSlotPlan(true, false, true, true);
+    CHECK(rRecreate.slot == 1 && rRecreate.createSlot && !rRecreate.checkPendingFence && !rRecreate.logDualFirstUse,
+          "recreate right eye after release: no stale fence check and no repeat log");
+
+    // 切回單路時釋放右眼資源
+    CHECK(ahbReleaseRightAction(true, false, false, false) == AhbReleaseAction::None, "dual frame: never release right");
+    CHECK(ahbReleaseRightAction(true, true, false, false) == AhbReleaseAction::None, "dual frame active: keep right");
+    CHECK(ahbReleaseRightAction(false, false, false, false) == AhbReleaseAction::None, "single frame, right never created");
+    CHECK(ahbReleaseRightAction(false, true, false, false) == AhbReleaseAction::Destroy, "back to single, right idle: destroy");
+    CHECK(ahbReleaseRightAction(false, true, true, false) == AhbReleaseAction::DeferGpuBusy,
+          "back to single, right fence still pending: defer");
+    CHECK(ahbReleaseRightAction(false, true, true, true) == AhbReleaseAction::Destroy,
+          "back to single, right fence signaled: destroy");
+
+    // 場次結束／銷毀時機
+    const AhbDestroyPlan dOk = ahbDestroyPlan(false, false, false);
+    CHECK(!dOk.abandonSlot[0] && !dOk.abandonSlot[1] && dOk.destroyRenderPass,
+          "destroy both idle: destroy slots and shared renderPass");
+    const AhbDestroyPlan d0Busy = ahbDestroyPlan(false, true, false);
+    CHECK(d0Busy.abandonSlot[0] && !d0Busy.abandonSlot[1] && !d0Busy.destroyRenderPass,
+          "slot 0 busy: abandon slot 0, destroy slot 1, keep renderPass");
+    const AhbDestroyPlan d1Busy = ahbDestroyPlan(false, false, true);
+    CHECK(!d1Busy.abandonSlot[0] && d1Busy.abandonSlot[1] && !d1Busy.destroyRenderPass,
+          "slot 1 busy: destroy slot 0, abandon slot 1, keep renderPass");
+    const AhbDestroyPlan dBothBusy = ahbDestroyPlan(false, true, true);
+    CHECK(dBothBusy.abandonSlot[0] && dBothBusy.abandonSlot[1] && !dBothBusy.destroyRenderPass,
+          "both slots busy: abandon both and keep renderPass");
+    const AhbDestroyPlan dWedged = ahbDestroyPlan(true, false, false);
+    CHECK(dWedged.abandonSlot[0] && dWedged.abandonSlot[1] && !dWedged.destroyRenderPass,
+          "GPU wedged: abandon both and keep renderPass");
+
+    // 雙路匯入整幀結果：任一眼失敗兩眼都不畫
+    const DualMapOutcome mSingleOk = dualMapOutcome(false, true, false);
+    CHECK(mSingleOk.draw && !mSingleOk.unmapLeft && !mSingleOk.useRight, "single map ok");
+    const DualMapOutcome mSingleFail = dualMapOutcome(false, false, false);
+    CHECK(!mSingleFail.draw && !mSingleFail.unmapLeft && !mSingleFail.useRight, "single map fail");
+    const DualMapOutcome mDualLeftFail = dualMapOutcome(true, false, true);
+    CHECK(!mDualLeftFail.draw && !mDualLeftFail.unmapLeft && !mDualLeftFail.useRight,
+          "dual left fail: do not draw, nothing to unmap");
+    const DualMapOutcome mDualRightFail = dualMapOutcome(true, true, false);
+    CHECK(!mDualRightFail.draw && mDualRightFail.unmapLeft && !mDualRightFail.useRight,
+          "dual right fail: unmap left and do not draw");
+    const DualMapOutcome mDualOk = dualMapOutcome(true, true, true);
+    CHECK(mDualOk.draw && !mDualOk.unmapLeft && mDualOk.useRight,
+          "dual both ok: draw with right eye attached");
+}
+
 int main()
 {
     // ---- 宣告 ----
@@ -232,6 +305,8 @@ int main()
             }
         }
     }
+
+    testDualAhbLogic();
 
     if (g_Fail == 0) {
         std::printf("vr_dual_tiles: all checks passed\n");

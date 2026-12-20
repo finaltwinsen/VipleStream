@@ -413,14 +413,12 @@ int main()
         CHECK(!g.update(false, t0), "clock went backwards: wait again");
         CHECK(g.update(false, t0 + xrsynth::ManualGate::kReOnMinUs), "and then back on");
     }
-    // ---- §VR-DUAL-MV：收過主機的向量之後，什麼時候還「只用主機的」
+    // ---- §VR-SRVMV-PAUSE：收過主機的向量之後，什麼時候還「只用主機的」
     {
         using xrsynth::onlyHostVectors;
-        CHECK(onlyHostVectors(false, false, 0) && onlyHostVectors(false, true, 0) && onlyHostVectors(false, true, 600000),
-              "single GPU: unchanged, never goes back to the local estimate");
-        CHECK(onlyHostVectors(true, false, 0) && onlyHostVectors(true, false, xrsynth::kDualVectorsLostMs), "dual: a late picture is not a stop");
-        CHECK(!onlyHostVectors(true, true, 0), "dual: the host paused itself");
-        CHECK(!onlyHostVectors(true, false, xrsynth::kDualVectorsLostMs + 1), "dual: vectors stopped arriving (marker lost)");
+        CHECK(onlyHostVectors(false, 0) && onlyHostVectors(false, xrsynth::kHostVectorsLostMs), "a late picture is not a stop");
+        CHECK(!onlyHostVectors(true, 0), "the host paused itself");
+        CHECK(!onlyHostVectors(false, xrsynth::kHostVectorsLostMs + 1), "vectors stopped arriving (marker lost)");
     }
     // ---- §VR-SYNTH-SLOTS：時間分布
     {
