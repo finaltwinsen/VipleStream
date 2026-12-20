@@ -145,7 +145,7 @@ build_sunshine.cmd --allow-incomplete-vr   :: 開發過渡用：缺 VR 工具鏈
 Windows VR 加速隨附檔（`vr\`，含 `viple_openxr.dll`／`.json`、`VkLayer_viple_dualgpu.dll`、`vr_bgra_to_nv12.ptx`、OpenComposite `/MT` 版 `vrclient_x64.dll`、DXVK 3.1.1 與授權／雜湊清單）由 `Sunshine\tools\win_vr\Stage-VipleVrRuntime.ps1` 收集、剝除除錯符號與驗證，預設缺任何一件即失敗；若要產出 OpenComposite GPL-3.0 對應原始碼壓縮檔上傳至永久 tag，執行 `Sunshine\tools\win_vr\opencomposite\Export-OpenCompositeSource.ps1`。
 
 **DXVK 有兩種來源**（§VR-DXVK-SHARE）。預設是官方 3.1.1 預建檔；CMake 選項 `-DVIPLE_DXVK_SELF_BUILD=ON` 改成自己從同一份原始碼
-加 `docs/third_party/patches/dxvk.patch` 建的 `3.1.1-viple1`。差別是原生 Windows 上，同一個行程的另一個 D3D11 裝置開得了共用貼圖，
+加 `docs/third_party/patches/dxvk.patch` 建的 `3.1.1-viple2`。差別是原生 Windows 上，同一個行程的另一個 D3D11 裝置開得了共用貼圖，
 Unity 遊戲裡的影片才看得到。建置腳本是 `Sunshine\tools\win_vr\dxvk\Build-Dxvk.ps1`：
 
 - 來源、子模組與 meson 的網址和 sha256 都在 `vr_pkg_pins.json` 的 `dxvk_viple`。meson 裝在快取目錄裡的 venv，不動系統的 Python 與 MSYS2。

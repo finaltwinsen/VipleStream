@@ -4,6 +4,7 @@
 // 用法：share_test <模式> [幀數=200] [GPU 負載=0]，回傳 0＝全部通過。一般用 run_share_test.sh 跑整套。
 //   kmt|nt[/wait|/flush]、ntmutex、kmtmutex：同一條執行緒輪流，每張都帶序號（/flush：A 只 Flush，不等 GPU）
 //   rev-<種類>：反方向，開啟端寫、匯出端讀
+//   first-<種類>：每輪新建一張，開啟端馬上寫一次就不再寫，匯出端讀（建立時的清零不可以晚到、把它蓋掉；多半在行程的第一張出現）
 //   race-<種類>：兩條執行緒各跑各的，數撕裂與倒退；有 mutex 時兩邊輪流，每次讀到的一定是下一張
 //   life：壽命、重用 handle、各種格式
 //   cost-<種類>：A 的 Flush 只在別的裝置真的開著貼圖時才等 GPU，關掉就恢復（官方 DXVK 開不了，一定失敗）
@@ -571,6 +572,50 @@ static int rev(Dev &A, Dev &B, const std::string &kind, int n) {
   return bad;
 }
 
+// 建立之後開啟端馬上寫一次：匯出端建立時的清零如果還沒做完，寫進去的內容會被蓋成全黑，而且之後沒有人再寫
+static int firstWrite(Dev &A, Dev &B, const std::string &kind, int n) {
+  int bad = 0;
+  A.own(W, H);
+  for (int f = 1; f <= n; f++) {
+    Shared s;
+    if (FAILED(s.exp(A, miscOf(kind), W, H)) || FAILED(s.open(B))) {
+      printf("first: open failed\n");
+      return 1;
+    }
+    ID3D11RenderTargetView *bv;
+    ID3D11ShaderResourceView *as;
+    HR(B.d->CreateRenderTargetView(s.b, 0, &bv));
+    HR(A.d->CreateShaderResourceView(s.a, 0, &as));
+    if (s.mb && s.mb->AcquireSync(0, 5000) != S_OK) {
+      bad++;
+    }
+    B.paint(bv, f, W, H);
+    if (s.mb) {
+      s.mb->ReleaseSync(1);
+    } else {
+      B.wait();
+    }
+    if (s.ma && s.ma->AcquireSync(1, 5000) != S_OK) {
+      bad++;
+    }
+    A.sample(as, W, H);
+    if (s.ma) {
+      s.ma->ReleaseSync(0);
+    }
+    if (A.check(f)) {
+      if (!bad) {
+        printf("first %s: FAILED at texture %d\n", kind.c_str(), f);
+      }
+      bad++;
+    }
+    bv->Release();
+    as->Release();
+    s.close();
+  }
+  printf("first %s: textures=%d bad=%d\n", kind.c_str(), n, bad);
+  return bad;
+}
+
 // 疊雙顯卡 layer 的單卡模擬用：512x256 並排的「眼睛」畫面，左右半各取樣一次共用貼圖；右半只有第二個 VkDevice 畫
 static int dual(Dev &A, Dev &B, const std::string &kind, int n) {
   Shared s;
@@ -1010,6 +1055,8 @@ int main(int c, char **v) {
     fails += dual(A, B, mode.substr(5), n);
   } else if (mode.rfind("rev-", 0) == 0) {
     fails += rev(A, B, mode.substr(4), n);
+  } else if (mode.rfind("first-", 0) == 0) {
+    fails += firstWrite(A, B, mode.substr(6), n);
   } else if (mode.rfind("race-", 0) == 0) {
     fails += race(A, B, mode.substr(5), n);
   } else if (mode.rfind("cost-", 0) == 0) {

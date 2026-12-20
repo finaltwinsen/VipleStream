@@ -21,12 +21,14 @@ run() {
   if ./share_test.exe "$@" > out.txt 2> err.txt; then st=ok; else st=FAIL; bad=1; fi
   # 沒有載入 DXVK 時系統的 D3D11 會讓共用成功，變成假的通過。版本行由先建 instance 的 dxgi.dll 寫在 *_dxgi.log
   grep -qs 'DXVK: v' share_test_*.log || { st='NOT DXVK'; bad=1; }
-  printf '%-9s %-22s %s\n' "$st" "$*" "$(grep -E '^(kmt|nt|race|rev|dual|render|reopen|cost)|BAD|FAILED|failed' out.txt | head -3 | tr '\n' ';')"
+  printf '%-9s %-22s %s\n' "$st" "$*" "$(grep -E '^(kmt|nt|race|rev|first|dual|render|reopen|cost)|BAD|FAILED|failed' out.txt | head -3 | tr '\n' ';')"
 }
 for m in kmt/wait kmt/flush nt/wait nt/flush kmtmutex ntmutex race-kmtmutex race-ntmutex; do run "$m" 1000; done
 for m in kmt/flush nt/flush ntmutex race-ntmutex; do run "$m" 300 300; done
 for m in reopen-kmt reopen-nt; do run "$m" 300 300; done
 for m in rev-kmt rev-nt rev-ntmutex life sem cross cost-kmt cost-nt cost-ntmutex; do run "$m"; done
+# 建立時的清零晚到只在行程剛起來時容易出現，所以各開幾個新行程
+for i in 1 2 3 4 5; do for m in first-kmt first-nt first-ntmutex; do run "$m" 20; done; done
 run render 200
 grep -ho 'DXVK: v.*' share_test_*.log | head -1
 if [[ -n "${LAYER:-}" ]]; then

@@ -11,7 +11,7 @@
     "license_sha256": "8221f636c9298344a6a98a4aa38c15b616d62126d2b0cf40ddc0ba50a57f1f3c"
   },
   "dxvk_viple": {
-    "version": "3.1.1-viple1",
+    "version": "3.1.1-viple2",
     "patch": "docs/third_party/patches/dxvk.patch",
     "source": {
       "file": "dxvk-b1a1c99ab52b.tar.gz",

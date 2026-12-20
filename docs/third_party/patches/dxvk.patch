@@ -1,5 +1,5 @@
 DXVK 本地修改（§VR-DXVK-SHARE；相對 https://github.com/doitsujin/dxvk 的 v3.1.1，commit b1a1c99ab52b687cf950d62c88bc2fa316b41663）。
-zlib 授權；改過的版本依授權標明：版本字串 3.1.1-viple1、兩個 DLL 的版本資源 Comments。用 git apply 套用；開頭這段說明會被 git apply 略過。
+zlib 授權；改過的版本依授權標明：版本字串 3.1.1-viple2、兩個 DLL 的版本資源 Comments。用 git apply 套用；開頭這段說明會被 git apply 略過。
 
 問題：原生 Windows 上 OpenSharedResource／OpenSharedResource1 一定失敗，連同一個行程自己的另一個 D3D11 裝置也開不了。
       DXVK 靠 Wine 專用的做法把貼圖描述寫進共用資源，Windows 沒有對應的機制。Unity 的影片由第二個裝置解碼、用共用貼圖交給
@@ -20,6 +20,10 @@ zlib 授權；改過的版本依授權標明：版本字串 3.1.1-viple1、兩�
         之後再要到的就是失效的 handle。改成由配置物件保管、其他地方一律複製（Wine 也走這裡，結果不變）
   0005  匯入失敗時回錯誤碼（原本會讀空指標當掉）；驅動不支援匯入時也回錯誤，不給一張內容永遠是空的貼圖
   0006  meson.build：版本字串改用專案版本，不跑 git describe（原始碼解在別的 repo 底下時會抓到那個 repo 的 tag）
+  0007  建立共用貼圖時真的等到清零做完（viple2，2026-12-20）：上游的 SyncSharedTexture 只把清零排進 CS 執行緒就去查貼圖有沒有在用，
+        CS 執行緒還沒處理到時查到的是「沒在用」，馬上返回。開啟端緊接著寫的第一張會被晚到的清零蓋成全黑，只寫一次的貼圖就一直是黑的
+        （小程式 rev-kmt 約 3/4 的機會第一張讀到全黑）。改成先等 CS 執行緒處理完。同時等兩個佇列的執行緒變成可能有兩個，
+        所以 DxvkCsThread 完成一塊時改成全部喚醒，只喚醒一個可能叫錯人。這兩處 Wine 也走
 
 不處理：跨行程的共用貼圖（照舊失敗，log 訊息不變）、ID3D11Fence 的共用、所有貼圖都銷毀後只剩 NT handle 的情形。
 「D3D11: Failed to write shared resource info for a texture」每張匯出的貼圖還是會印一行，表示別的行程開不了，不影響行程內的共用；
@@ -28,12 +32,12 @@ zlib 授權；改過的版本依授權標明：版本字串 3.1.1-viple1、兩�
 建置：Sunshine/tools/win_vr/dxvk/Build-Dxvk.ps1。驗證用的小程式：Sunshine/tools/win_vr/dxvk/test/。
 
 diff --git a/meson.build b/meson.build
-index 4964301..c851aea 100644
+index 4964301..87f524e 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -1,4 +1,4 @@
 -project('dxvk', ['c', 'cpp'], version : '3.1.1', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
-+project('dxvk', ['c', 'cpp'], version : '3.1.1-viple1', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
++project('dxvk', ['c', 'cpp'], version : '3.1.1-viple2', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
  
  pkg = import('pkgconfig')
  cpu_family = target_machine.cpu_family()
@@ -254,6 +258,24 @@ index 0b90bc7..dc81d30 100644
      template<bool IsKmtHandle>
      HRESULT OpenSharedResourceGeneric(
              HANDLE      hResource,
+diff --git a/src/d3d11/d3d11_initializer.cpp b/src/d3d11/d3d11_initializer.cpp
+index 0602cbb..5c01ff4 100644
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -398,6 +398,13 @@ namespace dxvk {
+     if (pResource->HasImage()) {
+       ExecuteFlush();
+ 
++      // The initialization chunk is only queued at this point, and the image does
++      // not count as being in use until the CS thread has processed it. Without this,
++      // the wait below may return early, and the clear would then overwrite whatever
++      // the secondary device renders in the meantime.
++      DxvkCsChunkRef syncChunk = m_parent->AllocCsChunk(DxvkCsChunkFlag::SingleUse);
++      m_parent->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(syncChunk), true);
++
+       m_device->waitForResource(*pResource->GetImage(), DxvkAccess::Write);
+     }
+ 
 diff --git a/src/d3d11/d3d11_resource.cpp b/src/d3d11/d3d11_resource.cpp
 index 8f2bc99..f7857bf 100644
 --- a/src/d3d11/d3d11_resource.cpp
@@ -485,29 +507,44 @@ index 589603c..cdeded7 100644
              DXGI_FORMAT           Format);
  
 diff --git a/src/d3d11/version.rc b/src/d3d11/version.rc
-index 060ef7b..911b99c 100644
+index 060ef7b..0471db8 100644
 --- a/src/d3d11/version.rc
 +++ b/src/d3d11/version.rc
 @@ -15,6 +15,7 @@ BEGIN
      BLOCK "080904b0"
      BEGIN
        VALUE "CompanyName",      "DXVK"
-+      VALUE "Comments",         "DXVK 3.1.1-viple1, modified by VipleStream. This is not the original DXVK."
++      VALUE "Comments",         "DXVK 3.1.1-viple2, modified by VipleStream. This is not the original DXVK."
        VALUE "FileDescription",  "Direct3D 11 Runtime"
        VALUE "FileVersion",      "10.0.17763.1 (WinBuild.160101.0800)"
        VALUE "InternalName",     "D3D11.dll"
 diff --git a/src/dxgi/version.rc b/src/dxgi/version.rc
-index 9461d71..7894489 100644
+index 9461d71..26aff5c 100644
 --- a/src/dxgi/version.rc
 +++ b/src/dxgi/version.rc
 @@ -15,6 +15,7 @@ BEGIN
      BLOCK "080904b0"
      BEGIN
        VALUE "CompanyName",      "DXVK"
-+      VALUE "Comments",         "DXVK 3.1.1-viple1, modified by VipleStream. This is not the original DXVK."
++      VALUE "Comments",         "DXVK 3.1.1-viple2, modified by VipleStream. This is not the original DXVK."
        VALUE "FileDescription",  "DirectX Graphics Infrastructure"
        VALUE "FileVersion",      "10.0.17763.1 (WinBuild.160101.0800)"
        VALUE "InternalName",     "dxgi.dll"
+diff --git a/src/dxvk/dxvk_cs.cpp b/src/dxvk/dxvk_cs.cpp
+index 06f6aa4..a8f5e89 100644
+--- a/src/dxvk/dxvk_cs.cpp
++++ b/src/dxvk/dxvk_cs.cpp
+@@ -257,7 +257,9 @@ namespace dxvk {
+             auto& counter = isHighPrio ? m_seqHighPrio : m_seqOrdered;
+             counter.store(entry.seq);
+ 
+-            m_condOnSync.notify_one();
++            // There can be two waiters, one for each queue, and only
++            // one of them may be able to make progress
++            m_condOnSync.notify_all();
+           }
+ 
+           // Immediately free the chunk to release
 diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
 index 3b5b739..3b3287b 100644
 --- a/src/dxvk/dxvk_image.cpp

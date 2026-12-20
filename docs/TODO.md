@@ -511,7 +511,7 @@
   12-19 真頭盔＋host 驗到資料來源：host 每 10 秒 `[VIPLE-VR-HUD] render=2160x2160(measured) … gpu=two … split=80.3% | target=… qp=…`，client 的幀數與延遲是實值
   （`fps=144/144 … latency=61 ms link=hotspot-6GHz`），狀態一變立刻印（改一張卡、半速、AV1）。仍沒驗：面板位置與可讀性（要有人戴著看）。
   小瑕疵：有一場 `changed (graphics cards)` 在同一秒印了兩行。
-- [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 3.1.1-viple1 已寫好、開發機小程式全過，**預設關閉**。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
+- [ ] **Windows 遊戲影片不見的根治（§VR-DXVK-SHARE）**：自建 DXVK 已寫好、開發機小程式全過，**預設關閉**。12-20 改成 3.1.1-viple2：修掉建立共用貼圖時清零晚到、把另一個裝置剛寫的第一張蓋成全黑（上游的等待沒有真的等到，小程式約 3/4 的機會重現；修後 20 輪全過）。剩：host 用 Pixel Dungeon、PowerBeats、Rise of the Tomb Raider、CarX 實測，白名單各跑一場、跑滿一小時查 Defender；通過後在 build_sunshine_inner.sh 加 `-DVIPLE_DXVK_SELF_BUILD=ON`。名單拿掉之後，Windows 選「啟用」的這幾款現在會沒有影片。
 - [ ] **DXVK log 偵測＋代碼 26 自動改走 SteamVR（§VR-DXVK，2.1.29）**：讀遊戲旁 `<exe>_d3d11.log` 的新增部分，同一行程匯出與開啟共用貼圖都失敗才成立；「自動」還沒記成可用就結束這次、回 26，頭盔自動重開一次（`[VIPLE-VR-COMPAT-RETRY]`）；「啟用」照用兩張、送 NOTICE 8 提示影片看不到；換了 DXVK 版本舊紀錄失效。
   剩（要 host）：Pixel Dungeon、PowerBeats、Tomb Raider、CarX 的整套流程；layer 當第二個偵測來源（可後做）。
 - [ ] **網頁 VR 分頁三態＋退役設定鍵（§CFG-RETIRED，2.1.29）**：網頁顯示「自動會用／只有選啟用才用／做不到」與原因、Windows 的 `vr_av1` 下拉；舊設定檔的 `vr_dual_gpu_try_unlisted` 等三個鍵改印一行 `[VIPLE-CFG-RETIRED]` info，網頁存一次設定就從設定檔消失。
