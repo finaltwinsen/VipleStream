@@ -290,7 +290,7 @@ namespace config {
     /// 姿態落後調整；1000–200000＝固定、不調。
     int vsync_to_photons_us = 0;
 
-    /// §VR-LATCH-V2：vr_latch_mode。legacy＝M4a R3 原版；v2（2.0.30 起預設）＝相位取模、anti-windup、目標 vr_latch_target_pct；
+    /// §VR-LATCH-V2：vr_latch_mode。legacy＝M4a R3 原版；v2（2.0.30 起預設）＝相位取模、環狀中位數、anti-windup、目標 vr_latch_target_pct；
     /// v3（§VR-LATCH-V3）＝環狀中位數＋最短路徑、節拍閘門、積分保留並跨場沿用（src/vr/vr_latch.h）
     enum class latch_e {
 
@@ -300,7 +300,9 @@ namespace config {
     };
 
     latch_e latch_mode = latch_e::v2;
-    int latch_target_pct = 40;  ///< vr_latch_target_pct：v2 的目標 slack，佔週期的百分比（25–50）
+    /// vr_latch_target_pct：v2 的目標 slack，佔週期的百分比（25–65）。2026-12-20 起 v2 的相位估計改成最近 7 筆的環狀中位數，
+    /// 沒有折返點的限制，預設 40 → 55、上限 50 → 65（目標 slack 越大，影像越早到、越不容易錯過 latch，代價是多等一點）
+    int latch_target_pct = 55;
     /// §VR-LATCH-V3：vr_latch_target_v3_pct。v3 的目標（25–65）；0（預設）＝沿用 vr_latch_target_pct。
     /// 50 以上會把影像往「早到」那一側推，要先看過 client 的早到分佈再用。
     int latch_target_v3_pct = 0;

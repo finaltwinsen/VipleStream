@@ -509,7 +509,15 @@ TEST(VrLatchOntime, ArrivalJitterDoesNotPumpTheIntegral) {
     EXPECT_LT(after.integ_mean, before.integ_mean * 0.7);
     // 1 ms 附近只有部分亂數序列會讓舊做法失控：8 組的平均在各平台差很多（標準函式庫的亂數分布不同），所以跑 200 組
     EXPECT_LE(after.grid_rms_us, before.grid_rms_us);
-    EXPECT_GT(before.integ_max_abs, 140.0);
+    if (j >= 1500.0) {
+      // v2 改用環狀中位數、方向鎖存加上樣本數與散佈的條件之後，1000 與 1200 µs 的對照組都不再頂滿
+      // （1200 µs 約 118～127 ppm，隨標準函式庫的亂數分布而不同）；用 1500 µs 證明對照組仍會頂到上限
+      EXPECT_GT(before.integ_max_abs, 140.0);
+    } else {
+      // 1000、1200 µs 改驗改法後的上限（1200 µs 改法後約 85 ppm）且低於對照組
+      EXPECT_LT(after.integ_max_abs, 100.0);
+      EXPECT_LT(after.integ_max_abs, before.integ_max_abs);
+    }
   }
 }
 

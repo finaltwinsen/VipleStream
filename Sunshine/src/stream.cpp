@@ -69,6 +69,7 @@ extern "C" {
 #include "tunnel_session.h"
 #include "udp_tunnel.h"
 #include "utility.h"
+#include "vr/vr_latch_trace.h"
 #include "vr/vr_multilink.h"
 #include "vr/vr_pace_auto.h"
 #include "vr/vr_bridge.h"
@@ -1153,6 +1154,9 @@ namespace stream {
       int latchAbPctB = 0;
       std::chrono::steady_clock::time_point latchAbStart {};  // 第一次 tick 的時間
       bool latchAbOnB = false;
+      // §VR-LATCH-CENTER：只在設了 vr_latch_ab 的場次記錄每 10 s 的相位／ppm 軌跡（LATCH 可能從多條執行緒進來，故加 mutex）
+      std::mutex latchTraceMtx;
+      ::vr::latch::trace_t latchTrace;
       // §VR-MULTILINK-HOTADD：上一次送出的 server 位址快照（1 Hz 比對；只在 control 執行緒存取）
       std::vector<std::array<uint8_t, 4>> linkAddrs;
       bool linkAddrsSent = false;
@@ -3412,10 +3416,14 @@ namespace stream {
     // 相位是穩定的，照常取樣。
     // 只有 `vr_capture_late = enabled` 的 PCVR 擷取會設（§VR-RUNTIME-HEALTH 起含 runtime 路徑：一卡一眼、Linux）；
     // 其他情況恆為 false，這裡走的就是原本的 on_latch。
-    if (::vr::bridge::capture_health().latch_hold) {
-      vr_apply_latch(session, vr_state, vr_state.hold_latch(latch, vr_steady_ns()));
-    } else {
-      vr_apply_latch(session, vr_state, vr_state.on_latch(latch, vr_steady_ns()));
+    const bool held = ::vr::bridge::capture_health().latch_hold;
+    const auto r = held ? vr_state.hold_latch(latch, vr_steady_ns()) : vr_state.on_latch(latch, vr_steady_ns());
+    vr_apply_latch(session, vr_state, r);
+    if (session->vrCtrl.latchAbSeconds > 0) {
+      const bool ignored = held || r.sample == ::vr::latch::sample_e::suspect;
+      const int32_t sent_ppm = r.burst_us > 0 ? r.burst_ppm : r.ppm;
+      std::lock_guard<std::mutex> trace_lk(session->vrCtrl.latchTraceMtx);
+      session->vrCtrl.latchTrace.record(latch.slackUs, latch.displayPeriodNs, latch.frameId, ignored, sent_ppm);
     }
     // §VR-ABR-OUTAGE：幀號前進＝影像確實在送達（斷訊後拉回位元率的條件之一）
     std::lock_guard<std::mutex> lk(session->video.abrMutex);
@@ -4075,6 +4083,10 @@ namespace stream {
     const auto period_u32 = (uint32_t) std::clamp<int64_t>(period_ns, 0, 50'000'000);
     vr_state.retune_latch_period(period_u32);
     ctl.latchHostPeriodNs = period_u32;
+    if (ctl.latchAbSeconds > 0) {
+      std::lock_guard<std::mutex> trace_lk(ctl.latchTraceMtx);
+      ctl.latchTrace.set_host_period(period_u32);
+    }
     // 影像批次（與補包）的期限＝兩個送出週期
     if (session->vrLinks) {
       const int64_t period_us = period_ns / 1000 * std::max(1, vr_state.rate_div());
@@ -4551,6 +4563,17 @@ namespace stream {
                         << " lateSkips=" << ls.suspects << " lockC=" << lock_r(vr_state.take_latch_clean_coherence().r_last)
                         << " host=" << ::vr::latch::sample_name(ls.sample)
                         << " cohFrozen=" << ls.coh_frozen << " perJump=" << ls.period_jumps;
+        if (ctl.latchAbSeconds > 0) {
+          ::vr::latch::trace_t::snapshot_t tr;
+          {
+            std::lock_guard<std::mutex> trace_lk(ctl.latchTraceMtx);
+            tr = ctl.latchTrace.take();
+          }
+          if (tr.n > 0) {
+            BOOST_LOG(info) << "[VIPLE-VR-LATCH] trace arm=" << (ctl.latchAbOnB ? 'b' : 'a')
+                            << " dt=100ms n=" << tr.n << " ph=" << tr.ph << " ppm=" << tr.ppm;
+          }
+        }
         // §VR-LATCH-V3：連續追蹤夠久的積分＝兩台機器的時鐘差，記在行程內給下一個 session 當起點
         if (const auto learned = vr_state.latch_learned(vr_steady_ns())) {
           ::vr::latch::remember(ctl.latchHostPeriodNs, *learned);
@@ -10617,6 +10640,7 @@ namespace stream {
           if (!config::vr.latch_ab.empty()) {
             if (const auto ab = ::vr::latch::parse_ab(config::vr.latch_ab)) {
               ctl.latchAbSeconds = ab->seconds;
+              ctl.latchTrace.set_host_period(host_period_u32);
               ctl.latchAbModeA = mode;
               ctl.latchAbPctA = target_pct;
               ctl.latchAbModeB = ab->mode;
@@ -10632,7 +10656,8 @@ namespace stream {
           BOOST_LOG(info) << "[VIPLE-VR-LATCH] controller mode=" << ::vr::latch::mode_name(mode)
                           << " targetPct=" << target_pct << " hostPeriod=" << std::format("{:.2f}", host_period / 1e6) << "ms"
                           << " integSeed=" << (latch_opt.have_seed ? std::format("{:.1f}", latch_opt.seed_integral_ppm) : "none"s)
-                          << " ab=" << ab_text << " acquire=" << (acquire_used ? 1 : 0);
+                          << " ab=" << ab_text << " acquire=" << (acquire_used ? 1 : 0)
+                          << " est=" << (mode == ::vr::latch::mode_e::legacy ? "mean" : "median");
         }
         // §VR-MULTILINK：/launch 協商成立才建立。連線由 client 的 LINK_HELLO 建立，在那之前（以及全部連線都
         // 不可用時）影像與音訊照舊走單一路徑。

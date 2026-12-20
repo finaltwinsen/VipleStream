@@ -114,7 +114,7 @@ namespace vr::latch {
 
   void controller_t::configure(mode_e mode, int target_pct, uint32_t host_period_ns, const options_t &options) {
     mode_ = mode;
-    target_pct_ = std::clamp(target_pct, kTargetPctMin, mode == mode_e::v3 ? kTargetPctMaxV3 : kTargetPctMax);
+    target_pct_ = std::clamp(target_pct, kTargetPctMin, kTargetPctMax);
     host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
     options_ = options;
     options_.step_ppm = std::clamp(options_.step_ppm, kV3StepPpmMin, kV3StepPpmMax);
@@ -270,6 +270,7 @@ namespace vr::latch {
             period_new_ns = display_period_ns;
             period_prev_integ = integral_;
             have_ema_ = false;
+            clear_phase_samples();
             integral_ = 0;
             have_prev_slack_ = false;
             coh_n_ = 0;
@@ -306,6 +307,7 @@ namespace vr::latch {
           intro_prev_integ = integral_;
           integral_ = 0;
           have_ema_ = false;
+          clear_phase_samples();
           coh_n_ = 0;
           have_prev_slack_ = false;
           reopen_acquire();
@@ -355,8 +357,6 @@ namespace vr::latch {
     acq_ok_since_ns_ = 0;
     acq_last_sgn_ = 0;
     acq_reversals_ = 0;
-    acq_n_ = 0;
-    acq_head_ = 0;
   }
 
   bool controller_t::integral_trusted(double err_us, double period_us) {
@@ -405,12 +405,12 @@ namespace vr::latch {
     suspect_since_ns_ = 0;
     if (blind >= kSuspectHoldNs) {
       coh_n_ = 0;
+      if (mode_ == mode_e::v2) {
+        clear_phase_samples();  // 隔這麼久的樣本不和新的一起取中位數（v3 的樣本由它自己的閘門處理，不動）
+      }
     }
     if (blind >= kSuspectReopenNs) {
       reopen_acquire();
-    } else if (blind >= kSuspectHoldNs) {
-      acq_n_ = 0;  // 隔這麼久的樣本不和新的一起取中位數
-      acq_head_ = 0;
     }
   }
 
@@ -480,13 +480,12 @@ namespace vr::latch {
     last_latch_ns_ = now_ns;
     ++count_;
 
-    // slack 是取模一個週期的相位：晚到 δ 的幀被量成 T−δ。誤差只在上側折返（→ −δ−target），
-    // 下側只夾不折返，協定「負值＝晚到」的語意不變
-    double e = s - target_v2_us();
-    if (e >= period_us / 2) {
-      e -= period_us;
-    }
-    e = std::max(e, -period_us / 2);
+    // slack 是取模一個週期的相位：晚到 δ 的幀被量成 T−δ（協定仍允許負值，取模之後也是 T−δ）。各筆各自折返再平均會被那些剛錯過 latch
+    // 的樣本拉到假的平衡點（見標頭），所以改用環狀中位數；單筆的 e 只給 integral_trusted()（相位一致性），同 v3 的算式
+    const double target_us = target_v2_us();
+    const double phase_us = wrap_pos(s, period_us);
+    push_phase(phase_us);
+    const double e = wrap_half(phase_us - target_us, period_us);
 
     // §VR-LATCH-V2-ACQ（2026-10-31，頭盔實測）：開場遊戲開始出幀後相位常差 2～3 ms，±200 ppm 每秒只移 0.2 ms，
     // 每場前 10～20 s client 都在重複／跳張。最近 kV3AcqN 筆一致地偏離目標超過 0.15 個週期就一次移到位
@@ -495,15 +494,11 @@ namespace vr::latch {
       if (acq_open_ns_ == 0) {
         acq_open_ns_ = now_ns;
       }
-      acq_e_[acq_head_] = e;
-      acq_head_ = (acq_head_ + 1) % kV3AcqN;
-      acq_n_ = std::min(acq_n_ + 1, kV3AcqN);
-      if (acq_n_ == kV3AcqN && now_ns >= acq_no_until_ns_ && can_step(now_ns)) {
-        std::array<double, kV3AcqN> v = acq_e_;
-        std::sort(v.begin(), v.end());
-        const double med = v[kV3AcqN / 2];
-        // 分散太大（靠近反相點時折返兩邊都有、或 host 還沒穩定出幀）：相位不可信，交給 PI
-        const bool coherent = v.back() - v.front() < 2.0 * kV3MadMaxFrac * period_us;
+      if (buf_n_ >= kV3AcqN && now_ns >= acq_no_until_ns_ && can_step(now_ns)) {
+        const auto cs = phase_center(kV3AcqN);
+        const double med = wrap_half(cs.center_us - target_us, period_us);
+        // 分散太大（host 還沒穩定出幀、或兩群樣本各一半）：相位不可信，交給 PI。門檻維持原本的嚴格程度（最大減最小 < T/3），不改成 MAD
+        const bool coherent = phase_spread_us(kV3AcqN, cs.center_us, period_us) < 2.0 * kV3MadMaxFrac * period_us;
         if (coherent && std::abs(med) > kV3StepEnterFrac * period_us) {
           const int sgn = med > 0 ? 1 : -1;
           if (acq_last_sgn_ != 0 && sgn != acq_last_sgn_ && now_ns - acq_open_ns_ >= kAcqMinOpenNs) {
@@ -519,12 +514,12 @@ namespace vr::latch {
       }
     }
 
-    if (!have_ema_) {
-      ema_ = e;
-      have_ema_ = true;
-    } else {
-      ema_ += kEmaAlpha * (e - ema_);
-    }
+    // 誤差＝最近 kV3MedianN 筆的環狀中位數到目標的最短路徑（再過方向鎖存）；樣本不足時用現有的筆數
+    // 2026-12-21 試過中位數之後再過 EMA（α＝0.2）來壓輸出的雜訊（ppm 標準差 52～129 → 41～83），頭盔上六場對照沒有比較好：
+    // 雙卡全速晚到平均 4.6%（不平滑 5.4%）、雙卡半速 18.1%（10～12%）、單卡全速 1.0%（0.2%）。場次好壞跟著頭盔端的緩衝深度走，
+    // 不是跟著這裡的雜訊走，所以不加。
+    ema_ = track_error(target_us, period_us).err_us;
+    have_ema_ = true;
     const double err = ema_;  // 正值：幀太早到 → 放慢（ppm > 0）
 
     // §VR-LATCH-V2-ACQ：開場滿 kAcqMinOpenNs、平滑誤差又連續 kAcqSettledNs 在進入門檻內 → 這個開場不再一次對準
@@ -586,6 +581,7 @@ namespace vr::latch {
       integral_ = 0;
     }
     have_ema_ = false;
+    clear_phase_samples();
     have_prev_slack_ = false;
     have_unknown_since_ = false;
     unknown_since_ns_ = 0;
@@ -604,6 +600,7 @@ namespace vr::latch {
       // 那個被帶偏的輸出會維持到過載結束（200 ppm＝每秒漂 0.2 ms）。誤差的平滑值也是髒的：作廢，恢復後從第一筆
       // 新樣本重新開始。
       have_ema_ = false;
+      clear_phase_samples();
       // §VR-BUFFER-REFILL：補緩衝的盲區內不寫 pacing（bridge 的 burst 還在走，寫了會把它取消）
       return now_ns < refill_blind_until_ns_ ? hold() : decide(now_ns, (int32_t) std::lround(integral_));
     }
@@ -675,19 +672,62 @@ namespace vr::latch {
     return voided ? with_void_eval(r, step_cmd_us_) : r;
   }
 
-  void controller_t::v3_push_sample(double phase_us) {
+  void controller_t::push_phase(double phase_us) {
     buf_[buf_head_] = phase_us;
     buf_head_ = (buf_head_ + 1) % kV3BufMax;
     buf_n_ = std::min(buf_n_ + 1, kV3BufMax);
   }
 
-  circ_stat_t controller_t::v3_center(std::size_t last_n) const {
+  circ_stat_t controller_t::phase_center(std::size_t last_n) const {
     const std::size_t n = std::min(last_n, buf_n_);
     std::array<double, kV3BufMax> xs {};
     for (std::size_t i = 0; i < n; ++i) {
       xs[i] = buf_[(buf_head_ + kV3BufMax - n + i) % kV3BufMax];  // 依時間順序（舊 → 新）
     }
     return circ_median(xs.data(), n, modulus_us());
+  }
+
+  double controller_t::phase_spread_us(std::size_t last_n, double center_us, double period_us) const {
+    const std::size_t n = std::min(last_n, buf_n_);
+    double lo = 0;
+    double hi = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double d = wrap_half(buf_[(buf_head_ + kV3BufMax - n + i) % kV3BufMax] - center_us, period_us);
+      lo = i == 0 ? d : std::min(lo, d);
+      hi = i == 0 ? d : std::max(hi, d);
+    }
+    return hi - lo;
+  }
+
+  void controller_t::clear_phase_samples() {
+    buf_n_ = 0;
+    buf_head_ = 0;
+    dir_ = 0;
+  }
+
+  controller_t::track_t controller_t::track_error(double target_us, double period_us) {
+    track_t t;
+    const auto cs = phase_center(kV3MedianN);
+    t.center_us = cs.center_us;
+    double e = wrap_half(cs.center_us - target_us, period_us);
+    t.raw_us = e;
+
+    // 方向鎖存：誤差靠近反相點（目標 ± T/2）時，一點雜訊就讓最短路徑的方向翻面；鎖住之後維持同一個方向走完。
+    // v2 沒有節拍閘門與量測階段，樣本未收滿或雙峰分散太大時不鎖方向，避免少數晚到樣本把主群推向反方向。
+    const bool may_arm = mode_ != mode_e::v2 ||
+                         (buf_n_ >= kV3AcqN && phase_spread_us(kV3MedianN, cs.center_us, period_us) < 2.0 * kV3MadMaxFrac * period_us);
+    if (dir_ == 0 && may_arm && std::abs(e) > kV3DirLatchFrac * period_us) {
+      dir_ = e > 0 ? 1 : -1;
+    }
+    if (dir_ != 0) {
+      if (std::abs(e) < kV3DirReleaseFrac * period_us) {
+        dir_ = 0;
+      } else if (e * dir_ < 0) {
+        e += dir_ * period_us;
+      }
+    }
+    t.err_us = e;
+    return t;
   }
 
   bool controller_t::unsettled(int64_t now_ns) const {
@@ -704,9 +744,10 @@ namespace vr::latch {
 
   void controller_t::switch_mode(mode_e mode, int target_pct) {
     mode_ = mode;
-    target_pct_ = std::clamp(target_pct, kTargetPctMin, mode == mode_e::v3 ? kTargetPctMaxV3 : kTargetPctMax);
+    target_pct_ = std::clamp(target_pct, kTargetPctMin, kTargetPctMax);
     // 積分（時鐘差）、最後送出的 ppm、顯示週期、frameId 的去重狀態都留著；誤差的平滑值與 v3 的樣本不能沿用
     have_ema_ = false;
+    clear_phase_samples();
     ema_ = 0;
     have_prev_slack_ = false;
     v3_to_wait();
@@ -745,9 +786,8 @@ namespace vr::latch {
     ++steps_;
     // 移完之後的相位和之前的樣本無關：誤差的平滑值與樣本重來，積分不動
     coh_n_ = 0;
-    acq_n_ = 0;
-    acq_head_ = 0;
     have_ema_ = false;
+    clear_phase_samples();
     have_prev_slack_ = false;
     // burst 結束時由 bridge 改回基準。「已送出」記成基準，例行重送排在盲區一結束（同 start_step）
     sent_ppm_ = base;
@@ -977,7 +1017,7 @@ namespace vr::latch {
       buf_n_ = 0;
       buf_head_ = 0;
     }
-    v3_push_sample(wrap_pos(s, T));
+    push_phase(wrap_pos(s, T));
     const double target = target_v2_us();
 
     // 上一步的結果：量完、決定了下一步才帶出一次
@@ -1016,7 +1056,7 @@ namespace vr::latch {
         return decide(now_ns, base);
       }
       if (options_.acquire) {
-        const auto cs = v3_center(kV3AcqN);
+        const auto cs = phase_center(kV3AcqN);
         const double e = wrap_half(cs.center_us - target, T);
         const bool scattered = cs.mad_us > kV3MadMaxFrac * T;
         const double thr = (iters_ == 0 ? kV3StepEnterFrac : kV3TrimFrac) * T;
@@ -1050,30 +1090,20 @@ namespace vr::latch {
       integ_avg_ = integral_;
     }
 
-    // 追蹤：最近 kV3MedianN 筆的環狀中位數到目標的最短路徑
-    const auto cs = v3_center(kV3MedianN);
-    double e = wrap_half(cs.center_us - target, T);
+    // 追蹤：最近 kV3MedianN 筆的環狀中位數到目標的最短路徑（再過方向鎖存，與 v2 共用 track_error）
+    const auto tr = track_error(target, T);
+    double e = tr.raw_us;
 
     if (options_.acquire) {
       // 負載改變（例如遊戲開始出幀，host 管線變長）：誤差連續 kV3ReacqRun 筆超過進入門檻就重新步進
       reacq_run_ = std::abs(e) > kV3StepEnterFrac * T ? reacq_run_ + 1 : 0;
       if (reacq_run_ >= kV3ReacqRun && (steps_ == 0 || now_ns - last_step_end_ns_ >= kV3StepGapNs) && can_step(now_ns)) {
         iters_ = 0;
-        return attach(start_step(e, cs.center_us, now_ns, kStepReacq), ev);
+        return attach(start_step(e, tr.center_us, now_ns, kStepReacq), ev);
       }
     }
 
-    // 方向鎖存：誤差靠近反相點（目標 ± T/2）時，一點雜訊就讓最短路徑的方向翻面；鎖住之後維持同一個方向走完
-    if (dir_ == 0 && std::abs(e) > kV3DirLatchFrac * T) {
-      dir_ = e > 0 ? 1 : -1;
-    }
-    if (dir_ != 0) {
-      if (std::abs(e) < kV3DirReleaseFrac * T) {
-        dir_ = 0;
-      } else if (e * dir_ < 0) {
-        e += dir_ * T;
-      }
-    }
+    e = tr.err_us;
 
     const double dt_s = last_pi_ns_ != 0 ? std::clamp((double) (now_ns - last_pi_ns_) / 1e9, 0.0, 1.0) : 0.1;
     last_pi_ns_ = now_ns;
@@ -1092,7 +1122,7 @@ namespace vr::latch {
     }
     integ_avg_ += 0.01 * (integral_ - integ_avg_);
     err_v3_ = e;
-    center_ = cs.center_us;
+    center_ = tr.center_us;
     return attach(decide(now_ns, (int32_t) std::lround(prop + integral_)), ev);
   }
 
@@ -1187,8 +1217,7 @@ namespace vr::latch {
     } else {
       return std::nullopt;
     }
-    const int pct_max = ab.mode == mode_e::v3 ? controller_t::kTargetPctMaxV3 : controller_t::kTargetPctMax;
-    if (ab.seconds < k_ab_seconds_min || ab.seconds > k_ab_seconds_max || ab.target_pct < controller_t::kTargetPctMin || ab.target_pct > pct_max) {
+    if (ab.seconds < k_ab_seconds_min || ab.seconds > k_ab_seconds_max || ab.target_pct < controller_t::kTargetPctMin || ab.target_pct > controller_t::kTargetPctMax) {
       return std::nullopt;
     }
     return ab;

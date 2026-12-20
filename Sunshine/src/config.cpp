@@ -1810,8 +1810,9 @@ namespace config {
     vr_opt::int_strict_f(vars, "vr_intra_refresh_safety_ms", vr.intra_refresh_safety_ms, 500, 10000, true);
     vr_opt::int_strict_f(vars, "vr_vsync_to_photons_us", vr.vsync_to_photons_us, 1000, 200000, true);
     generic_f(vars, "vr_latch_mode", vr.latch_mode, vr_opt::latch_from_view);
-    vr_opt::int_strict_f(vars, "vr_latch_target_pct", vr.latch_target_pct, 25, 50, false);
-    // §VR-LATCH-V3：0＝沿用 vr_latch_target_pct。vr_latch_target_pct 的範圍與語意不動（v2 下寫 51 以上照舊是警告、保留原值）
+    // 2026-12-20：v2 改用環狀中位數、沒有折返點，範圍 25–50 → 25–65（預設 40 → 55，見 config.h）
+    vr_opt::int_strict_f(vars, "vr_latch_target_pct", vr.latch_target_pct, 25, 65, false);
+    // §VR-LATCH-V3：0＝沿用 vr_latch_target_pct。兩個鍵的範圍現在一樣，語意不動
     vr_opt::int_strict_f(vars, "vr_latch_target_v3_pct", vr.latch_target_v3_pct, 25, 65, true);
     string_f(vars, "vr_latch_ab", vr.latch_ab);
     vr_opt::bool_strict_f(vars, "vr_latch_acquire", vr.latch_acquire);

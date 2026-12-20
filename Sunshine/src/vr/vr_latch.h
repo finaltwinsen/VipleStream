@@ -15,8 +15,14 @@
  * 照樣積分），結果 ppm 長時間頂在 +200、每 35～60 s 整格滑移一次（每次 MTP 與姿態落後跳一個週期），
  * 鎖住時 T/4 的目標餘裕也讓約每秒一張幀趕不上。v2：誤差在上側折返（e ≥ T/2 時減 T，負值夾在 −T/2，
  * 協定「負值＝晚到」的語意不變）、EMA 作用在誤差上、離群值與重複 frameId 丟棄、更新率改變時重來、
- * 條件式 anti-windup、目標改成週期的 40%（25～50% 可設）、增益提高（阻尼比約 0.4→0.67）。
+ * 條件式 anti-windup、目標改成週期的 40%（25～50% 可設，2026-12-20 起改 55%、25～65%，見下）、增益提高（阻尼比約 0.4→0.67）。
  * 模式由 config `vr_latch_mode` 決定（預設 legacy，等 Frame A/B 後再改預設）。
+ *
+ * §VR-LATCH-V2 的相位估計改成環狀中位數（2026-12-20，真頭盔 144 Hz 半速補幀 7 場）：上面「每一筆各自折返再做 EMA」，樣本落在 latch
+ * 邊緣兩側時平均值沒有意義——約兩成影像剛好錯過 latch，量成 T−δ、被當成「早到約 3 ms」，和主群的「晚到」抵銷，平均值剛好等於目標，
+ * 控制器停在假的平衡點，每 10 秒錯過約 100 張。v2 改成最近 kV3MedianN 筆相位（取模 0～T）的環狀中位數、到目標的最短路徑（±T/2）、
+ * 再過 v3 的方向鎖存；同樣條件晚到的比例從約 20% 降到 6～10%，MTP p95 少 2～4 ms。沒有折返點之後目標不再受 50% 的限制，
+ * 預設改 55%（25～65%；2026-12-21 同場切換 50 對 55：四場裡三場 55 晚到較少，延遲多不到 1 ms）。積分條件、開場的一次對準、補緩衝、過場重置、suspect、更新率確認都沒動；slackEma＝目標＋這個誤差。
  *
  * §VR-LATCH-V3（2026-10-08，Frame 三場配戴）：v2 把每一筆樣本各自折返再做 EMA，樣本落在 latch 邊緣兩側時平均值
  * 沒有意義；開場遊戲開始出幀時 host 管線多 4～5 ms，±200 ppm 每秒只能移 0.15～0.25 ms，相位繞過邊緣一整圈才收斂；
@@ -52,7 +58,7 @@ namespace vr::latch {
   /// §VR-LATCH-V2：控制器版本
   enum class mode_e : uint8_t {
     legacy,  ///< M4a R3 原版
-    v2,  ///< 相位取模、anti-windup、目標 0.4T
+    v2,  ///< 相位取模、環狀中位數、anti-windup、目標 0.55T
     v3,  ///< §VR-LATCH-V3：環狀中位數＋最短路徑、節拍閘門、積分保留（選配定時 burst）
   };
 
@@ -153,9 +159,9 @@ namespace vr::latch {
   struct result_t {
     bool update = false;  ///< 要不要更新 pacing（ppm 變化夠大、或距上次送出 ≥ 1 s）
     int32_t ppm = 0;  ///< 建議的週期修正（正值＝週期變長）
-    double slack_ema_us = 0;  ///< 平滑後的 slack（v2：目標＋平滑後的誤差）
+    double slack_ema_us = 0;  ///< 平滑後的 slack（v2／v3：目標＋誤差；v2 的誤差是環狀中位數到目標的最短路徑，不再是 EMA）
     double target_us = 0;  ///< 目前的目標 slack
-    double err_us = 0;  ///< 平滑後的誤差（正值＝幀太早到）；legacy 為 slack_ema − target
+    double err_us = 0;  ///< 平滑後的誤差（正值＝幀太早到；v2／v3＝環狀中位數到目標的最短路徑）；legacy 為 slack_ema − target
     double integral_ppm = 0;  ///< 積分項（ppm）
     uint64_t slips = 0;  ///< 相位滑移次數（相鄰兩筆新量測跳超過 kSlipPeriods 個週期）
     uint64_t dropped = 0;  ///< v2 丟掉的樣本（重複 frameId、離群值）
@@ -310,13 +316,13 @@ namespace vr::latch {
     static constexpr double kSlipPeriods = 0.6;  ///< 相鄰兩筆新量測跳超過 0.6 個週期＝一次相位滑移
     static constexpr double kPeriodChange = 0.02;  ///< 顯示週期變化超過 2%（換更新率）就重來
     static constexpr int kTargetPctMin = 25;
-    static constexpr int kTargetPctMax = 50;
-    static constexpr int kTargetPctDefault = 40;
+    /// 2026-12-20：v2 改用環狀中位數之後沒有折返點的限制，上限與 v3 一致（25～65）；預設 40 → 55
+    static constexpr int kTargetPctMax = 65;
+    static constexpr int kTargetPctDefault = 55;
 
-    // §VR-LATCH-V3 參數（增益沿用 kKpV2／kKiV2）
-    static constexpr int kTargetPctMaxV3 = 65;  ///< v3 的目標上限（v2 仍是 kTargetPctMax）
-    static constexpr std::size_t kV3MedianN = 7;  ///< 追蹤時取最近幾筆的環狀中位數
-    static constexpr std::size_t kV3AcqN = 5;  ///< 閘門開了（或一次 burst 之後）先收幾筆才算出相位
+    // §VR-LATCH-V3 參數（增益沿用 kKpV2／kKiV2；目標上限同 kTargetPctMax）
+    static constexpr std::size_t kV3MedianN = 7;  ///< 追蹤時取最近幾筆的環狀中位數（v2 也用）
+    static constexpr std::size_t kV3AcqN = 5;  ///< 閘門開了（或一次 burst 之後）先收幾筆才算出相位（v2 的開場對準也用）
     static constexpr std::size_t kV3BufMax = 16;  ///< 最多留幾筆樣本
     static constexpr std::size_t kV3GateN = 5;  ///< 節拍閘門看最近幾個 LATCH 間隔
     static constexpr double kV3GateRatio = 0.7;  ///< 這幾個間隔裡 frameId 前進的張數至少要有協商幀率的幾成
@@ -416,8 +422,21 @@ namespace vr::latch {
     int64_t stream_period_ns() const;  ///< 串流的幀週期：協商的 host 虛擬 vsync 週期（半速串流時是顯示週期的兩倍），不知道就用顯示週期
     void v3_to_wait();  ///< 回到等待狀態：清樣本與方向鎖存（閘門的紀錄、積分、步進的退避都不動）
     void v3_clear_gate();  ///< 清閘門的紀錄（閘門關上，要再收滿 kV3GateN 個間隔才會開）
-    void v3_push_sample(double phase_us);
-    circ_stat_t v3_center(std::size_t last_n) const;  ///< 最近 last_n 筆樣本的環狀中位數
+    void push_phase(double phase_us);  ///< v2／v3 共用：把一筆相位樣本（0～T）放進 buf_
+    circ_stat_t phase_center(std::size_t last_n) const;  ///< v2／v3 共用：最近 last_n 筆樣本的環狀中位數
+    /// 最近 last_n 筆樣本相對 center_us 的最短路徑偏移，最大減最小（µs）；v2 開場對準判斷「分散不大」用
+    double phase_spread_us(std::size_t last_n, double center_us, double period_us) const;
+    /// 清掉相位樣本與方向鎖存。所有把 have_ema_ 設成 false 的地方都要一起呼叫：移動過相位或隔了很久的舊樣本不可以和新的一起取中位數
+    void clear_phase_samples();
+
+    /// v2／v3 共用的追蹤誤差：最近 kV3MedianN 筆的環狀中位數、到目標的最短路徑（raw_us）、再過方向鎖存（err_us，會更新 dir_）
+    struct track_t {
+      double center_us = 0;
+      double raw_us = 0;  ///< 方向鎖存之前（v3 的重新步進用這個）
+      double err_us = 0;
+    };
+
+    track_t track_error(double target_us, double period_us);
 
     // 設定（reset() 保留）
     mode_e mode_ = mode_e::legacy;
@@ -427,7 +446,7 @@ namespace vr::latch {
     int stream_div_ = 1;  ///< §VR-RATE-AUTO：host 每幾張送一張（串流週期＝host 週期 × 這個值）
 
     bool have_ema_ = false;
-    double ema_ = 0;  ///< legacy：slack 的 EMA；v2：誤差的 EMA
+    double ema_ = 0;  ///< legacy：slack 的 EMA；v2：誤差（環狀中位數到目標的最短路徑，方向鎖存之後）
     double integral_ = 0;
     uint32_t period_ns_ = 11'111'111;
     int64_t last_latch_ns_ = 0;
@@ -468,7 +487,7 @@ namespace vr::latch {
     std::size_t gate_n_ = 0;
     std::size_t gate_head_ = 0;
     bool gate_open_ = false;
-    std::array<double, kV3BufMax> buf_ {};  ///< 環狀：最近的相位樣本（slack 取模到 0～T）
+    std::array<double, kV3BufMax> buf_ {};  ///< 環狀：最近的相位樣本（slack 取模到 0～T）；v2 與 v3 共用
     std::size_t buf_n_ = 0;
     std::size_t buf_head_ = 0;
     int dir_ = 0;  ///< 方向鎖存：0＝沒鎖，±1＝誤差維持這個符號
@@ -494,12 +513,9 @@ namespace vr::latch {
     uint32_t bad_steps_ = 0;
     std::array<int64_t, kV3StepsPerMin> step_times_ {};  ///< 環狀：最近幾次步進的時刻（60 s 內的步數上限）
 
-    // §VR-LATCH-V2-ACQ（v2＋options_t::acquire）：最近 kV3AcqN 筆誤差的中位數（分散不大時）超過進入門檻，就借 v3 的定時
+    // §VR-LATCH-V2-ACQ（v2＋options_t::acquire）：buf_ 最近 kV3AcqN 筆的環狀中位數（分散不大時）超過進入門檻，就借 v3 的定時
     // burst 一次移到位。盲區共用 refill_blind_until_ns_；步數上限與 v3 共用 can_step()（v2 不用 v3 的其他狀態）
     result_t start_acquire_v2(double err_us, int64_t now_ns);
-    std::array<double, kV3AcqN> acq_e_ {};  ///< 環狀：最近幾筆折返後的誤差（µs）
-    std::size_t acq_n_ = 0;
-    std::size_t acq_head_ = 0;
     int64_t acq_no_until_ns_ = 0;  ///< 上一次 burst 的盲區結束後再隔 kV3StepGapNs 才能再步進
     // 只在開場作用（2026-10-31 配戴：穩態也一直觸發，144 Hz 的正常抖動被當成偏離）：開場滿 kAcqMinOpenNs、
     // 而且平滑誤差連續 kAcqSettledNs 都在進入門檻內，就關掉，直到換更新率（新的開場）
@@ -586,7 +602,7 @@ namespace vr::latch {
   struct ab_spec_t {
     int seconds = 0;  ///< 每一段的長度（20～600）
     mode_e mode = mode_e::legacy;  ///< 另一段用的模式
-    int target_pct = 0;  ///< 另一段的目標（v3：25～65；其他：25～50）
+    int target_pct = 0;  ///< 另一段的目標（25～65）
   };
 
   /// 解析 `vr_latch_ab`；格式或範圍不對回 nullopt（呼叫端警告後當成沒設）

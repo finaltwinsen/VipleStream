@@ -1436,7 +1436,7 @@ host `<DisplayModeSwitchable>` 回報的最高 Hz 取小。FRUC 開著時不改 
 
         | 問題 | 證據 | 修正（設定） |
         |---|---|---|
-        | 每 35～60 s 整格滑移、鎖住時約每秒一張重複幀 | LATCH 的 slack 是取模一個週期的相位（晚到 δ 量成 T−δ），server 當線性量處理、輸出飽和時照樣積分；第八輪 ppm 全在 92～200 | §VR-LATCH-V2（`vr_latch_mode = v2`、`vr_latch_target_pct = 40`） |
+        | 每 35～60 s 整格滑移、鎖住時約每秒一張重複幀 | LATCH 的 slack 是取模一個週期的相位（晚到 δ 量成 T−δ），server 當線性量處理、輸出飽和時照樣積分；第八輪 ppm 全在 92～200 | §VR-LATCH-V2（`vr_latch_mode = v2`、`vr_latch_target_pct = 40`；2026-12-20 §VR-LATCH-CENTER 起改用最近 7 筆環狀中位數，預設 55%、範圍 25～65%） |
         | 拍子超前、上行抖動直接變成拍子的時間誤差 | 控制器的 poseTimeOffset 一直是 0（只有 HMD 有設），拍子被 SteamVR 再外插一次，推算超前約 25～31 ms | §VR-CTRL-OFFSET（`vr_ctrl_pose_offset = enabled`） |
         | 拍面角度（與傾斜的頭）繞錯軸外插 | SteamVR 把 driver 給的角速度當**機體座標**（`vr_probe --mode predict` 實測），client／OpenXR 給的是世界座標；傾 30° 時外插軸偏 30° | §VR-ANGVEL-LOCAL（`vr_angvel_local = enabled`） |
         | 頭與拍子約每秒往回跳一次 | 超過 2T 沒新樣本就把速度與 offset 歸零；每輪約 150 次，原因是上行延遲尖峰而不是掉包 | §VR-STALE-HOLD（`vr_stale_policy = hold`） |
@@ -2077,7 +2077,7 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 - **v2 控制器的幾個性質**（讀程式確認）：它只調虛擬 vsync 的週期（±200 ppm），不是相位命令，driver 現成的一次性相位對齊從沒用過；
   輸入是每 100 ms 一筆「最近一張新影像」的 slack，被跳過的影像沒有樣本；目標 50% 時折返點剛好落在 latch 邊緣，「剛錯過」的樣本
   一律被判成太早（同一個開場讀值，40% 判成晚到、50% 判成早到）；host log 的 slackEma 在 v2 是「目標＋折返後誤差」的平均，
-  樣本被折返時會顯示得很小，不是真的 slack 只剩那麼多。
+  樣本被折返時會顯示得很小，不是真的 slack 只剩那麼多。（2026-12-20 §VR-LATCH-CENTER 起，v2 已改用最近 7 筆的環狀中位數到目標的最短路徑＋方向鎖存，不再各筆折返再 EMA；`vr_latch_target_pct` 預設 55%、可設 25～65%。）
 - **配戴比無人多出來的約 4.5 ms MTP 都在 host**：echoAge p50 多 2.7～3.1 ms（遊戲讀姿態到 Present），擷取事件到送進編碼器
   （evtToPush）由 0.97 變 2.38 ms。和流暢度無關，是另一個可以省的地方。
 

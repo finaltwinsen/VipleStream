@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 #include <src/vr/vr_latch.h>
+#include <src/vr/vr_latch_trace.h>
 #include <src/vr/vr_session.h>
 
 using vr::latch::controller_t;
@@ -331,8 +332,8 @@ TEST(VrLatchTest, V2ConfigureClampsAndSurvivesReset) {
   c.configure(mode_e::v2, 10, kPeriod90);  // 低於 25% → 25%
   EXPECT_EQ(c.mode(), mode_e::v2);
   EXPECT_NEAR(c.target_v2_us(), 11111.1 * 0.25, 0.5);
-  c.configure(mode_e::v2, 80, kPeriod90);  // 高於 50% → 50%
-  EXPECT_NEAR(c.target_v2_us(), 11111.1 * 0.50, 0.5);
+  c.configure(mode_e::v2, 80, kPeriod90);  // v2 改用環狀中位數後上限由 50% 放寬到 65%，高於 65% 夾到 65%
+  EXPECT_NEAR(c.target_v2_us(), 11111.1 * 0.65, 0.5);
   c.configure(mode_e::v2, 40, kPeriod90);
   EXPECT_NEAR(c.target_v2_us(), 4444.4, 0.5);
   c.reset();  // 設定不因 reset 消失
@@ -554,14 +555,14 @@ TEST(VrLatchTest, V3DefaultUnchanged) {
   }
   EXPECT_FALSE(b.unsettled(nb));
 
-  // v3 的目標上限是 65%，v2 仍是 50%
+  // v2 改用環狀中位數後目標上限與 v3 同為 65%（原本 v2 是 50%）
   controller_t c;
   c.configure(mode_e::v3, 80, kPeriod120);
   EXPECT_NEAR(c.target_v2_us(), kT120 * 0.65, 0.5);
   c.configure(mode_e::v3, 10, kPeriod120);
   EXPECT_NEAR(c.target_v2_us(), kT120 * 0.25, 0.5);
   c.configure(mode_e::v2, 80, kPeriod120);
-  EXPECT_NEAR(c.target_v2_us(), kT120 * 0.50, 0.5);
+  EXPECT_NEAR(c.target_v2_us(), kT120 * 0.65, 0.5);  // v2 上限放寬到 65%
 }
 
 TEST(VrLatchTest, V3CircMedianIgnoresWrapAndNearMiss) {
@@ -1126,16 +1127,16 @@ TEST(VrLatchTest, SwitchModeKeepsIntegral) {
   EXPECT_NEAR(r.err_us, kT120 * 0.4 + 600.0 - kT120 * 0.6, 1.0);
   const double integ_v3 = r.integral_ppm;
 
-  c.switch_mode(mode_e::v2, 60);  // v2 的上限是 50%
+  c.switch_mode(mode_e::v2, 60);  // v2 上限放寬到 65%，故保留 60%（不再夾成 50%）
   EXPECT_EQ(c.mode(), mode_e::v2);
-  EXPECT_NEAR(c.target_v2_us(), kT120 * 0.50, 0.5);
+  EXPECT_NEAR(c.target_v2_us(), kT120 * 0.60, 0.5);
   EXPECT_FALSE(c.unsettled(now));
   now += kStepNs;
   id += 12;
   r = c.on_latch(slack, kPeriod120, now, id);
   EXPECT_EQ(r.mode, mode_e::v2);
   EXPECT_NEAR(r.integral_ppm, integ_v3, 1.0);  // 只多了這一筆的積分
-  EXPECT_NEAR(r.err_us, kT120 * 0.4 + 600.0 - kT120 * 0.5, 1.0);  // EMA 從這一筆重新開始
+  EXPECT_NEAR(r.err_us, kT120 * 0.4 + 600.0 - kT120 * 0.6, 1.0);  // v2 目標為 0.60T，7 筆環狀中位數從這一筆重新起算
   EXPECT_EQ(r.phase, vr::latch::kPhaseWait);
 
   c.switch_mode(mode_e::legacy, 40);
@@ -1157,8 +1158,9 @@ TEST(VrLatchTest, V3AbSpecParse) {
   ab = vr::latch::parse_ab("20:legacy:40");
   ASSERT_TRUE(ab.has_value());
   EXPECT_EQ(ab->mode, mode_e::legacy);
+  EXPECT_TRUE(vr::latch::parse_ab("60:v2:65").has_value());  // v2 目標上限放寬到 65%
   EXPECT_TRUE(vr::latch::parse_ab("600:v3:65").has_value());
-  for (const char *bad : {"", "60", "60:v2", "60:v2:50:1", "19:v2:50", "601:v2:50", "60:v4:50", "60:V2:50", "60:v2:51", "60:v3:66", "60:v2:24", "sixty:v2:50", "60:v2:5o", "60 :v2:50", "+60:v2:50", "-60:v2:50", "60::50", ":v2:50", "60:v2:"}) {
+  for (const char *bad : {"", "60", "60:v2", "60:v2:50:1", "19:v2:50", "601:v2:50", "60:v4:50", "60:V2:50", "60:v2:66", "60:v3:66", "60:v2:24", "sixty:v2:50", "60:v2:5o", "60 :v2:50", "+60:v2:50", "-60:v2:50", "60::50", ":v2:50", "60:v2:"}) {
     EXPECT_FALSE(vr::latch::parse_ab(bad).has_value()) << "spec='" << bad << "'";
   }
 }
@@ -2753,7 +2755,8 @@ TEST(VrLatchTest, HoldDoesNotFreezeASkewedV2Output) {
   uint32_t id = 0;
   auto r = feed_v2(c, (int32_t) std::lround(target), 300, now, id, kPeriod120);  // 鎖住 30 s
   ASSERT_EQ(r.ppm, 0);
-  r = feed_v2(c, slack_for_err(target, -4000.0, kT120), 3, now, id, kPeriod120);
+  // v2 改用 7 筆環狀中位數後 3 筆不會動中位數，改漏進 4 筆過半翻面（前 3 筆誤差約 0、第 4 筆直接飽和擋下積分，故積分範圍不變）
+  r = feed_v2(c, slack_for_err(target, -4000.0, kT120), 4, now, id, kPeriod120);
   ASSERT_NEAR(r.ppm, r.integral_ppm - 200.0, 1.0);
   ASSERT_GT(r.integral_ppm, -2.5);
   const auto base = (int32_t) std::lround(r.integral_ppm);
@@ -3391,7 +3394,8 @@ TEST(VrLatchTest, V2AcquireIgnoresSmallOrIncoherentOrDisabled) {
   noisy.configure(mode_e::v2, 40, kPeriod144, v2_acq_on());
   for (int i = 0; i < 20; ++i) {
     now += kStepNs;
-    const auto r = noisy.on_latch(i % 2 ? 6500 : 4300, kPeriod144, now, ++id);
+    // 144 Hz 下 T/3 ≈ 2315 µs，6500 與 4300 環狀距離僅 2200 µs 會被判一致；改用 6500 與 2600（環狀距離約 3044 µs > T/3）
+    const auto r = noisy.on_latch(i % 2 ? 6500 : 2600, kPeriod144, now, ++id);
     EXPECT_EQ(r.burst_us, 0u);
   }
 
@@ -3456,6 +3460,161 @@ TEST(VrLatchTest, V2AcquireGivesUpWhenStepsKeepReversing) {
   EXPECT_GT(steps, 3);  // 開場那 30 秒照常對準
   EXPECT_EQ(steps_after, 0);
   EXPECT_LT(open_s, 75.0);  // 每 60 秒最多 8 步，第 3 次反向最晚落在第二輪額度的開頭
+}
+
+TEST(VrLatchTest, V2BimodalLateFramesKeepPullingEarlier) {
+  // §VR-LATCH-CENTER：開迴路、144 Hz（T＝6944.4 µs）、目標 50%（3472.2 µs）、兩成樣本剛錯過 latch（6300 ± 200 µs）。
+  // 若主群中心放 1500 µs，舊折返平均為 (−1972)×0.8 + (+2828)×0.2 = −1012 µs（離 0 不夠近）；
+  // 改放 2200 ± 300 µs，舊折返平均為 (−1272)×0.8 + (+2828)×0.2 ≈ −452 µs，落在假平衡點附近。
+  // 新做法 7 筆環狀中位數中，每 5 筆 1 筆晚到在 7 筆內只會有 1 筆（佔 3/5）或 2 筆（佔 2/5），
+  // 晚到樣本繞負方向（−2844 µs）落在排序最前，中位數偏向主群下緣（約 2157／2100 µs），
+  // 誤差期望值約 0.6×(−1315) + 0.4×(−1372) ≈ −1338 µs，持續把影像往早推。
+  constexpr double T = 6944.444;
+  constexpr double target = T * 0.50;
+  uint32_t rng = 0x12345678u;
+  const auto next_u = [&rng]() {
+    rng = rng * 1664525u + 1013904223u;
+    return (double) (rng >> 8) / 16777216.0;
+  };
+
+  controller_t c;
+  c.configure(mode_e::v2, 50, kPeriod144);
+  int64_t now = 0;
+  uint32_t id = 0;
+  bool have_old = false;
+  double old_ema = 0.0;
+  double old_err_sum = 0.0;
+  double old_abs_err_sum = 0.0;
+  double new_err_sum = 0.0;
+  double ppm_sum = 0.0;
+
+  for (int i = 0; i < 300; ++i) {
+    const bool late = (i % 5) == 4;  // 嚴格兩成晚到
+    const double s = late ? 6300.0 + 200.0 * (2.0 * next_u() - 1.0) : 2200.0 + 300.0 * (2.0 * next_u() - 1.0);
+    const auto slack = (int32_t) std::lround(s);
+    now += kStepNs;
+    const auto r = c.on_latch(slack, kPeriod144, now, ++id);
+
+    // 參考實作：舊做法「各筆折返再做 EMA（α＝kEmaAlpha）」
+    const double e_old = wrap_half((double) slack - target, T);
+    if (!have_old) {
+      old_ema = e_old;
+      have_old = true;
+    } else {
+      old_ema += controller_t::kEmaAlpha * (e_old - old_ema);
+    }
+
+    if (i >= 100) {
+      EXPECT_LT(r.ppm, 0) << "i=" << i;
+      ppm_sum += r.ppm;
+      new_err_sum += r.err_us;
+      old_err_sum += old_ema;
+      old_abs_err_sum += std::abs(old_ema);
+    }
+  }
+
+  EXPECT_LT(ppm_sum / 200.0, -100.0);
+  EXPECT_LT(std::abs(old_err_sum / 200.0), 600.0);
+  EXPECT_LT(old_abs_err_sum / 200.0, 600.0);
+  EXPECT_LT(new_err_sum / 200.0, -1100.0);  // 依手算期望值約 −1338 µs 訂門檻
+}
+
+TEST(VrLatchTest, V2BimodalRandomLateFramesDoNotLatchWrongDirection) {
+  // §VR-LATCH-CENTER：固定種子隨機抽兩成晚到（可能連續命中而暫時讓中位數落在晚到群），
+  // v2 方向鎖存加上樣本數與一致性門檻後，誤差不應繞遠路（|err| <= T/2），平均輸出仍持續往早推。
+  constexpr double T = 6944.444;
+  for (int seed_idx = 0; seed_idx < 12; ++seed_idx) {
+    uint32_t rng = 0x12345678u + static_cast<uint32_t>(seed_idx) * 0x9E3779B9u;
+    const auto next_u = [&rng]() {
+      rng = rng * 1664525u + 1013904223u;
+      return (double) (rng >> 8) / 16777216.0;
+    };
+
+    controller_t c;
+    c.configure(mode_e::v2, 50, kPeriod144);
+    int64_t now = 0;
+    uint32_t id = 0;
+    double ppm_sum = 0.0;
+
+    for (int i = 0; i < 300; ++i) {
+      const bool late = next_u() < 0.2;
+      const double s = late ? 6300.0 + 200.0 * (2.0 * next_u() - 1.0) : 2200.0 + 300.0 * (2.0 * next_u() - 1.0);
+      now += kStepNs;
+      const auto r = c.on_latch((int32_t) std::lround(s), kPeriod144, now, ++id);
+      EXPECT_LE(std::abs(r.err_us), T * 0.5 + 1e-6) << "seed=" << seed_idx << " i=" << i;
+      if (i >= 100) {
+        ppm_sum += r.ppm;
+      }
+    }
+
+    EXPECT_LT(ppm_sum / 200.0, -100.0) << "seed=" << seed_idx;
+  }
+}
+
+TEST(VrLatchTest, V2BimodalFirstSampleLateDoesNotLatchWrongDirection) {
+  // §VR-LATCH-CENTER：configure 後第一筆樣本就晚到，樣本數不足時不應鎖存成錯的方向。
+  constexpr double T = 6944.444;
+  for (int seed_idx = 0; seed_idx < 6; ++seed_idx) {
+    uint32_t rng = 0x12345678u + static_cast<uint32_t>(seed_idx) * 0x9E3779B9u;
+    const auto next_u = [&rng]() {
+      rng = rng * 1664525u + 1013904223u;
+      return (double) (rng >> 8) / 16777216.0;
+    };
+
+    controller_t c;
+    c.configure(mode_e::v2, 50, kPeriod144);
+    int64_t now = 0;
+    uint32_t id = 0;
+    double ppm_sum = 0.0;
+
+    for (int i = 0; i < 300; ++i) {
+      const bool late = (i == 0);
+      const double s = late ? 6300.0 + 200.0 * (2.0 * next_u() - 1.0) : 2200.0 + 300.0 * (2.0 * next_u() - 1.0);
+      now += kStepNs;
+      const auto r = c.on_latch((int32_t) std::lround(s), kPeriod144, now, ++id);
+      EXPECT_LE(std::abs(r.err_us), T * 0.5 + 1e-6) << "seed=" << seed_idx << " i=" << i;
+      if (i >= 100) {
+        ppm_sum += r.ppm;
+      }
+    }
+
+    EXPECT_LT(ppm_sum / 200.0, -100.0) << "seed=" << seed_idx;
+  }
+}
+
+TEST(VrLatchTest, V2FewLateSamplesDoNotMoveALockedPhase) {
+  // §VR-LATCH-CENTER：主群鎖在目標 ±300 µs、一成樣本在 6300 ± 200 µs（晚到在正方向 +2828 µs）。
+  // 任意 7 筆內最多 1 筆晚到（機率 7/10），環狀中位數期望偏置約 0.7×42.9 ≈ +30 µs，
+  // 300 筆（30 s）積分約 +7.2 ppm，穩態輸出應保持安靜。
+  constexpr double T = 6944.444;
+  constexpr double target = T * 0.50;
+  uint32_t rng = 0x87654321u;
+  const auto next_u = [&rng]() {
+    rng = rng * 1664525u + 1013904223u;
+    return (double) (rng >> 8) / 16777216.0;
+  };
+
+  controller_t c;
+  c.configure(mode_e::v2, 50, kPeriod144);
+  int64_t now = 0;
+  uint32_t id = 0;
+  int max_abs_ppm = 0;
+  double abs_ppm_sum = 0.0;
+
+  for (int i = 0; i < 300; ++i) {
+    const bool late = (i % 10) == 9;  // 嚴格一成晚到
+    const double s = late ? 6300.0 + 200.0 * (2.0 * next_u() - 1.0) : target + 300.0 * (2.0 * next_u() - 1.0);
+    now += kStepNs;
+    const auto r = c.on_latch((int32_t) std::lround(s), kPeriod144, now, ++id);
+    if (i >= 100) {
+      const int a = std::abs(r.ppm);
+      max_abs_ppm = std::max(max_abs_ppm, a);
+      abs_ppm_sum += a;
+    }
+  }
+
+  EXPECT_LT(max_abs_ppm, 60);
+  EXPECT_LT(abs_ppm_sum / 200.0, 25.0);
 }
 
 // §VR-RATE-AUTO（2026-11-08）：串流中途降成半速時，host 虛擬 vsync 照 120 Hz 跑、frameId 只前進一半。
@@ -3524,4 +3683,64 @@ TEST(VrLatchSession, LateImagesAreLookedUpByHostFrame) {
   EXPECT_EQ(r.suspects, 2u);
   EXPECT_EQ(s.take_latch_coherence().samples, 4u);
   EXPECT_EQ(s.take_latch_clean_coherence().samples, 2u);
+}
+
+TEST(VrLatchTrace, EncodesPhasePpmIgnoredAndTruncates) {
+  using vr::latch::trace_t;
+  constexpr uint32_t kP144 = 6'944'444;
+  constexpr uint32_t kP72 = 13'888'889;
+  constexpr double kT10 = 10000.0;
+
+  // encode_phase：0、T/2、近 T、負值取模、離群、無效週期
+  EXPECT_EQ(trace_t::encode_phase(0, kT10), 'A');
+  EXPECT_EQ(trace_t::encode_phase(5000, kT10), 'g');
+  EXPECT_EQ(trace_t::encode_phase(9999, kT10), '/');
+  EXPECT_EQ(trace_t::encode_phase(-1, kT10), '/');
+  EXPECT_EQ(trace_t::encode_phase(-5000, kT10), 'g');
+  EXPECT_EQ(trace_t::encode_phase(15001, kT10), '.');
+  EXPECT_EQ(trace_t::encode_phase(-15001, kT10), '.');
+  EXPECT_EQ(trace_t::encode_phase(1000, 0.0), '.');
+  EXPECT_EQ(trace_t::encode_phase(1000, 1000.0), '.');
+
+  // encode_ppm：−320～+320 分 64 格（每格 10 ppm），超出夾在兩端
+  EXPECT_EQ(trace_t::encode_ppm(-500), 'A');
+  EXPECT_EQ(trace_t::encode_ppm(-320), 'A');
+  EXPECT_EQ(trace_t::encode_ppm(-310), 'B');
+  EXPECT_EQ(trace_t::encode_ppm(-1), 'f');
+  EXPECT_EQ(trace_t::encode_ppm(0), 'g');
+  EXPECT_EQ(trace_t::encode_ppm(310), '/');
+  EXPECT_EQ(trace_t::encode_ppm(320), '/');
+  EXPECT_EQ(trace_t::encode_ppm(4000), '/');
+
+  // ignored（suspect／hold）、重複 frameId（含跨 take()）、半速模數取較小值
+  trace_t tr;
+  tr.set_host_period(kP144);
+  tr.record(0, kP72, 1, false, 0);  // 合法新筆：ph='A', ppm='g'
+  tr.record(3473, kP72, 2, false, -320);  // 取模用較小的 kP144：3473/6944.444≈0.5001 → 32 → 'g'（若誤用 kP72 會是 'Q'）
+  tr.record(3473, kP72, 2, false, 320);  // 重複 frameId → ph='.'
+  tr.record(3473, kP72, 3, true, 10);  // ignored（suspect／hold）→ ph='.'
+  auto snap = tr.take();
+  ASSERT_EQ(snap.n, 4u);
+  EXPECT_EQ(snap.ph, "Ag..");
+  EXPECT_EQ(snap.ppm, "gA/h");
+
+  // take() 後已清空，但重複 frameId 判定仍跨視窗保留
+  tr.record(0, kP72, 3, false, 0);
+  snap = tr.take();
+  ASSERT_EQ(snap.n, 1u);
+  EXPECT_EQ(snap.ph, ".");
+  EXPECT_EQ(snap.ppm, "g");
+
+  // 超過 256 筆會截斷，且 take() 清空後能重新收新視窗
+  for (uint32_t i = 0; i < 300; ++i) {
+    tr.record(0, kP72, 100 + i, false, 0);
+  }
+  snap = tr.take();
+  EXPECT_EQ(snap.n, trace_t::kMaxSamples);
+  EXPECT_EQ(snap.ph.size(), trace_t::kMaxSamples);
+  EXPECT_EQ(snap.ppm.size(), trace_t::kMaxSamples);
+  const auto empty = tr.take();
+  EXPECT_EQ(empty.n, 0u);
+  EXPECT_TRUE(empty.ph.empty());
+  EXPECT_TRUE(empty.ppm.empty());
 }

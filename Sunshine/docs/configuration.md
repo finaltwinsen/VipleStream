@@ -2479,7 +2479,9 @@ editing the `conf` file in a text editor. Use the examples as reference.
             `legacy` is the original controller. `v2` treats the reported value as a phase modulo one display
             period (a frame that misses a latch by δ is reported as one period minus δ), ignores repeated and
             out-of-range reports, stops integrating while the output is saturated, and aims at
-            [vr_latch_target_pct](#vr_latch_target_pct) of the period. `v2` removes the periodic phase slips
+            [vr_latch_target_pct](#vr_latch_target_pct) of the period. Its phase estimate is the circular median
+            of the last 7 reports (a few frames that just missed a latch no longer pull it towards a false balance
+            point). `v2` removes the periodic phase slips
             (a burst of repeated frames every 30 to 60 seconds) seen with `legacy` on Wi-Fi.
             `v3` (experimental) takes the phase as the circular median of the last few reports and steers along
             the shortest way round to the target, so reports that straddle the latch edge no longer cancel
@@ -2519,7 +2521,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             VipleStream 2.0: target margin of [vr_latch_mode](#vr_latch_mode) `v2`, as a percentage of the display
             period: how long a new frame should be ready before the headset latches it. A larger margin absorbs
             more arrival jitter (fewer repeated frames) at the cost of the same amount of extra latency.
-            The accepted range is 25 to 50; invalid values are ignored with a warning in the log.
+            The accepted range is 25 to 65; invalid values are ignored with a warning in the log.
             @note{Applies to VR sessions with `vr_latch_mode = v2`, and with `vr_latch_mode = v3` unless
             [vr_latch_target_v3_pct](#vr_latch_target_v3_pct) is set.}
         </td>
@@ -2527,7 +2529,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            40
+            55
             @endcode</td>
     </tr>
     <tr>
