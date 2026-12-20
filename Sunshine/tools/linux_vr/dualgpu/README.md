@@ -62,7 +62,7 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
 - 執行中核對第二張卡畫得對不對（§DUAL-VERIFY）：A 短暫也畫右眼，同一幀和 B 那份縮成 256×256 分塊比；A 追不上時用左眼當裁判。
   規則與門檻在 `viple_layer_verify.h`（單元測試 `tests/unit/test_vr_dual_verify.cpp`），Vulkan 部分在 `viple_layer_verify.inc`。
   有內容後 8 秒、換場景、每 3～10 分鐘、server 要求時各一次；連續兩輪判 B 畫錯才算確定。內容不同（粒子、只畫在右眼的 HUD、少幾筆 draw）只記 log；
-  B 的右眼空白（整片單色、A 有內容）或凍住（A 的右眼整個畫面在動、B 的一塊都沒變）是明確故障，連續兩輪就停分眼、由 A 畫兩眼（§DUAL-VERIFY-HARD，不看 `kDualVerifyActs`）。
+  B 的右眼空白（整片單色、A 有內容）或凍住（A 的右眼整個畫面在動、B 的一塊都沒變）是明確故障，連續兩輪就停分眼、由 A 畫兩眼（§DUAL-VERIFY-HARD，不看 `kVerifyContentActs`）。
   直接用 Vulkan 的引擎還不能核對。開發用：`VIPLE_MIRROR_VERIFY_SCHED`（0＝關；開場:定期:第二輪:換場景，毫秒）、注入 `badeye`／`stale`／`bblank`／`bfreeze`（後兩個只改核對看到的縮圖）；
   實體卡驗證 `tests/linux_vr/dual_verify/dual_verify.sh`。
 - §DUAL-QUAD：遊戲有在交 OpenXR 平面層時，擷取的複製照常送出，但等 runtime 在 xrEndFrame 交來清單、兩張卡各自畫上去之後才送 server。

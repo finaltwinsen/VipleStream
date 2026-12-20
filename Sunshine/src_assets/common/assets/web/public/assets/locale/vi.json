@@ -445,6 +445,7 @@
     "vr_dual_gpu_disabled": "Tắt",
     "vr_dual_gpu_desc": "Với hai card đồ họa NVIDIA (Windows hoặc Linux), mỗi mắt có thể được kết xuất và mã hóa trên card riêng, chi tiết hơn ở cùng tốc độ khung hình. Thiết lập hai GPU trên kính quyết định. “Tắt” luôn dùng một card. “Bật” luôn dùng hai card, chỉ dùng một khi máy chủ này không làm được, trò chơi không chạy được với hai card, hoặc phát hiện sự cố thật trong phiên (card thứ hai lỗi hoặc không có hình); kính sẽ hiển thị lý do. “Tự động” giống “Bật”, nhưng còn cần hai card phù hợp với nhau và bỏ qua các trò chơi từng thất bại với hai card. Tốc độ khung hình, tỷ lệ chia việc và nhiệt độ card không bao giờ chuyển phiên sang một card. Chọn “Tắt” ở đây để luôn dùng một card.",
     "vr_dual_gpu_state_auto": "“Tự động” dùng cả hai card trên máy chủ này: {reason}.",
+    "vr_dual_gpu_state_auto_all_games": "Áp dụng cho mọi trò chơi VR khởi chạy qua Steam mà máy chủ chạy được bằng hai card. Nếu phát hiện sự cố thật, trò chơi quay về một card và lần sau “Tự động” không dùng hai card cho trò chơi đó. Nếu chỉ một phần hình ảnh bị sai, kính hiện gợi ý và vẫn dùng cả hai card; hãy tắt tính năng này trên kính cho trò chơi đó.",
     "vr_dual_gpu_state_auto_known_games": "Hiện tại “Tự động” chỉ làm vậy với trò chơi có thiết lập đã biết; chọn “Bật” trên kính để dùng cả hai card với mọi trò chơi.",
     "vr_dual_gpu_state_on_only": "Chỉ dùng cả hai card khi kính chọn “Bật”: {reason}.",
     "vr_dual_gpu_state_none": "Không thể dùng trên máy chủ này: {reason}.",

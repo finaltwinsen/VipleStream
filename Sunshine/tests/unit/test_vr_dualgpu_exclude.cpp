@@ -50,7 +50,7 @@ namespace {
     bool linux_host = true;
     dg::client_mode_e mode = dg::client_mode_e::on;
     uint32_t appid = kUnknownGame;
-    bool auto_all_games = false;
+    bool auto_all_games = viple_vr_ipc::kAutoDualAllGames;  ///< 預設＝出貨的值
     bool client_dual = true;
     bool pcvr = true;
     bool hevc = true;
@@ -61,6 +61,8 @@ namespace {
     vc::game_record_t record;
     int gpu_queries = 0;
     int runtime_queries = 0;
+    wr::decision_t linux_game {true, "ok"};  ///< Linux 的反作弊檢查（§AUTO-ALL）
+    int linux_game_queries = 0;
 
     dg::negotiate_env_t env() {
       dg::negotiate_env_t e;
@@ -82,6 +84,11 @@ namespace {
         e.query_runtime = [this](bool) {
           ++runtime_queries;
           return runtime;
+        };
+      } else {
+        e.query_linux_game = [this]() {
+          ++linux_game_queries;
+          return linux_game;
         };
       }
       return e;
@@ -131,14 +138,14 @@ namespace {
 TEST(VrDualGpuForcedOn, AdvisoryGpuConditionsNeverVeto) {
   for (const bool linux_host : {true, false}) {
     for (const uint32_t appid : {kUnknownGame, kEtt}) {
-      for (const bool acts : {false, true}) {  // 「啟用」不受 kDualVerifyActs 影響
+      for (const bool all_games : {false, true}) {  // 「啟用」不受 auto_all_games 影響
         for (const advice_t &a : advisory_pairs()) {
           ASSERT_TRUE(a.pair.usable) << a.what;
           ASSERT_FALSE(a.pair.suitable) << a.what;
           host_t h;
           h.linux_host = linux_host;
           h.appid = appid;
-          h.auto_all_games = acts;
+          h.auto_all_games = all_games;
           h.gpus = a.pair;
           const auto on = h.run();
           expect_dual(on, a.what);
@@ -262,21 +269,21 @@ TEST(VrDualGpuForcedOn, UnknownEncoderCapabilityIsUsed) {
 
 // ── 「自動」────────────────────────────────────────────────────────────────
 
-TEST(VrDualGpuAutomatic, OpensToEveryGameOnlyWhenDetectionActs) {
+TEST(VrDualGpuAutomatic, AllGamesSwitchOnlyAffectsGamesWithoutKnownSettings) {
   for (const bool linux_host : {true, false}) {
-    for (const bool acts : {false, true}) {
+    for (const bool all_games : {false, true}) {
       host_t h;
       h.linux_host = linux_host;
       h.mode = dg::client_mode_e::automatic;
-      h.auto_all_games = acts;
+      h.auto_all_games = all_games;
       h.appid = kEtt;
       expect_dual(h.run(), "known game");
       h.appid = kUnknownGame;
-      if (acts) {
-        expect_dual(h.run(), "any game once detection acts");
+      if (all_games) {
+        expect_dual(h.run(), "any game");
       } else {
         const auto d = h.run();
-        expect_single(d, VIPLE_VR_DUAL_UNAVAIL_OTHER, "unknown game while detection only records");
+        expect_single(d, VIPLE_VR_DUAL_UNAVAIL_OTHER, "unknown game, known games only");
         EXPECT_NE(d.reason_text.find("choose On"), std::string::npos) << d.reason_text;
       }
     }
@@ -311,9 +318,66 @@ TEST(VrDualGpuAutomatic, RecordsSkipTheGame) {
   expect_dual(run("game_exited_early", vc::step_e::dual, kVer, 2, true), "early exit twice after it worked");
 }
 
-TEST(VrDualGpuAutomatic, ShippedSwitchStillRecordsOnly) {
-  // 主線在兩張實體卡上驗過才改成 true；改的時候這一條要跟著改，提醒「自動」的範圍也會變
-  EXPECT_FALSE(viple_vr_ipc::kDualVerifyActs);
+TEST(VrDualGpuAutomatic, ShippedOpensToGamesWithoutKnownSettings) {
+  EXPECT_TRUE(viple_vr_ipc::kAutoDualAllGames);
+  for (const bool linux_host : {true, false}) {
+    host_t h;
+    h.linux_host = linux_host;
+    h.mode = dg::client_mode_e::automatic;
+    const auto d = h.run();
+    expect_dual(d, "shipped value");
+    EXPECT_EQ(d.reason_text.find("known settings"), std::string::npos) << d.reason_text;  // log 分得出是不是清單上的
+  }
+}
+
+TEST(VrDualGpuAutomatic, ContentDifferencesStillDoNotStopTheSplit) {
+  // 使用者 2026-12-18 的決定，跟「自動」開放到哪裡無關：改成 true 之前要先問使用者，不是驗過就改
+  EXPECT_FALSE(viple_vr_ipc::kVerifyContentActs);
+}
+
+// 右眼空白或凍住（layer 停分眼，原因 VerifyMismatch）之後：「自動」同一個 server 版本略過、換版本再試；「啟用」每場重試
+TEST(VrDualGpuAutomatic, BlankOrFrozenRightEyeIsSkippedNextTime) {
+  const auto check = std::string(vc::degrade_check((uint32_t) viple_vr_ipc::DegradeReason::VerifyMismatch));
+  EXPECT_EQ(check, "dual_degraded");
+  for (const bool linux_host : {true, false}) {
+    host_t h;
+    h.linux_host = linux_host;
+    h.mode = dg::client_mode_e::automatic;
+    fail(h.record, vc::step_e::dual, check.c_str(), "layer stopped splitting the eyes: pixel check mismatch (second GPU right eye is blank)");
+    expect_single(h.run(), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE, "same server version");
+    h.mode = dg::client_mode_e::on;
+    expect_dual(h.run(), "on retries");
+    host_t newer;
+    newer.linux_host = linux_host;
+    newer.mode = dg::client_mode_e::automatic;
+    fail(newer.record, vc::step_e::dual, check.c_str(), "x", "2.1.27");
+    expect_dual(newer.run(), "another server version");
+  }
+}
+
+// Linux 沒有 runtime 政策可以擋反作弊，「自動」另外問一次；只問沒有已知設定的遊戲，「啟用」不問
+TEST(VrDualGpuAutomatic, LinuxSkipsAntiCheatGames) {
+  host_t h;
+  h.mode = dg::client_mode_e::automatic;
+  h.linux_game = {false, "anti-cheat", VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT};
+  expect_single(h.run(), VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT, "automatic");
+  EXPECT_EQ(h.linux_game_queries, 1);
+  h.appid = kEtt;
+  expect_dual(h.run(), "known settings");
+  h.appid = kUnknownGame;
+  h.mode = dg::client_mode_e::on;
+  expect_dual(h.run(), "on");
+  EXPECT_EQ(h.linux_game_queries, 1);
+  // 別的條件不成立時不列遊戲資料夾
+  h.mode = dg::client_mode_e::automatic;
+  h.gpus = dg::evaluate_pair(true, nullptr, nullptr, false, "only 1 NVIDIA GPU");
+  expect_single(h.run(), VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU, "one GPU");
+  h.gpus = advisory_pairs()[0].pair;
+  expect_single(h.run(), VIPLE_VR_DUAL_UNAVAIL_PAIR, "not a suitable pair");
+  h.gpus = pair(kCard, kCard);
+  fail(h.record, vc::step_e::dual, "second_gpu");
+  expect_single(h.run(), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE, "failed before");
+  EXPECT_EQ(h.linux_game_queries, 1);
 }
 
 // ── 查詢的次序：不需要的就不查 ────────────────────────────────────────────
@@ -349,6 +413,7 @@ TEST(VrDualGpuNegotiate, ReasonIsTheRealOneEvenWhenNothingWasQueried) {
   expect_single(failed.run(), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE, "failed before");
   host_t unknown;
   unknown.mode = dg::client_mode_e::automatic;
+  unknown.auto_all_games = false;
   expect_single(unknown.run(), VIPLE_VR_DUAL_UNAVAIL_OTHER, "unknown game");
   // 反過來：真的只有一張卡時，說顯示卡，不說紀錄
   host_t one;

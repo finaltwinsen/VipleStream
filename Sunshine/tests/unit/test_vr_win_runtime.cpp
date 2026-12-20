@@ -351,6 +351,7 @@ TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpu) {
   // enabled：單卡、雙卡都可用，但階梯退到 SteamVR 時不用
   EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, false, false));
   EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, true, false, false));
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::enabled, true, true, false, false, false));  // 一卡一眼不看單卡那一步（§AUTO-ALL：「自動」＋沒有已知設定的遊戲）
   EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::enabled, false, false, true, false, true));
 
   // disabled：永不用

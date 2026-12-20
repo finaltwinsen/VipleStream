@@ -64,7 +64,7 @@
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
 #include "vr/vr_dualgpu_decision.h"  // §DUAL-RULES：pair_state_t（設定頁的三種狀態）
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：相容紀錄的遊戲名稱（find）
-#include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §DUAL-RULES：kDualVerifyActs（「自動」對不對所有遊戲開放）
+#include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §AUTO-ALL：kAutoDualAllGames（「自動」對不對所有遊戲開放）
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性紀錄（取代一卡一眼的失敗紀錄）
 #include "vr/vr_compat_store.h"
 #include "web_password.h"  // §WEB-PW-SCRYPT
@@ -2311,9 +2311,9 @@ namespace confighttp {
     // §DUAL-RULES（2.1.28）：網頁顯示三種狀態，跟協商用同一份判斷（vr_dualgpu_decision.h 的 pair_state_t）：
     //   auto＝兩張卡能用而且合適，「自動」會用；on_only＝能用但不合適（型號、效能比、顯示記憶體、PCIe），只有頭盔選「啟用」才用；
     //   none＝做不到（不到兩張 NVIDIA 卡、某張沒有 HEVC 編碼器、Windows 關掉了 runtime 路徑）。原因都放 pair_why（英文，來自探測）。
-    //   auto_all_games＝「自動」是否對所有遊戲開放（viple_vr_ipc::kDualVerifyActs）；false 時只給有已知設定的遊戲。
+    //   auto_all_games＝「自動」是否對所有遊戲開放（viple_vr_ipc::kAutoDualAllGames）；false 時只給有已知設定的遊戲。
     // 遊戲清單（kProfiles）不再回：它只是已知的 layer 設定，不決定能不能用。gpus_ok／reason 留給舊網頁，意思是「自動會不會用」。
-    output_tree["auto_all_games"] = viple_vr_ipc::kDualVerifyActs;
+    output_tree["auto_all_games"] = viple_vr_ipc::kAutoDualAllGames;
     auto put_pair = [&](const ::vr::dualgpu::pair_state_t &pair) {
       output_tree["pair_state"] = pair.suitable ? "auto" : pair.usable ? "on_only" : "none";
       output_tree["pair_why"] = pair.why;

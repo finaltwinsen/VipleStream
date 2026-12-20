@@ -13,7 +13,8 @@
 // 比什麼：A 的左眼、A 的右眼、B 的右眼各自一路對半縮再縮成 256×256（直接縮會只取到零星的點），拷到主機記憶體；背景執行緒等兩張卡的 fence
 // 之後才算。mp_present 裡只錄命令、送出、收結果，不等 GPU。
 //
-// 結論只記 log、報給 server（LayerState::VerifyResult）；kDualVerifyActs 改成 true 之後，連續兩輪判 B 畫錯才停分眼。
+// 結論只記 log、報給 server（LayerState::VerifyResult）；連續兩輪 B 的右眼空白或凍住才停分眼；內容不同
+// 不停（kVerifyContentActs）。
 // 影像屬主表（viple_layer_img.inc 的 g.verify）刻意不跟著切：核對期間 B 照樣畫右半，「左半在 A、右半在 B」一直都是對的；跟著切的話，
 // 切換前錄的讀回會改去讀 A 還沒畫過的右半。
 //
@@ -102,7 +103,7 @@ PvDev *pv_dev() {
   if (p.off) logfmt("[VIPLE-DUAL-VERIFY] second-GPU check off: %s", p.off_why.c_str());
   else
     logfmt("[VIPLE-DUAL-VERIFY] second-GPU check on: first after %.0f s of content, then every %.0f s; %s", p.sched.t.start / 1e9, p.sched.t.period / 1e9,
-      viple_vr_ipc::kDualVerifyActs ? "stops splitting after two rounds of a wrong second GPU" : "log only");
+      viple_vr_ipc::kVerifyContentActs ? "stops splitting after two rounds of a wrong second GPU" : "stops splitting only for a blank or frozen right eye, other differences are logged");
   return g.pv;
 }
 
@@ -488,9 +489,9 @@ void pv_finish(PvDev &p, uint64_t now) {
   const vfy::Outcome o = p.probe.outcome();
   const bool inj = g_pv_fault.load(std::memory_order_relaxed) != 0;
   const bool confirmed = p.sched.ended(now, o, p.probe.compared(), p.pace.ratio(), p.probe.interrupted());
-  // §DUAL-VERIFY-HARD：內容不同只記 log；第二張卡的右眼空白或凍住（明確故障）才停分眼，不等 kDualVerifyActs
+  // §DUAL-VERIFY-HARD：內容不同只記 log；第二張卡的右眼空白或凍住（明確故障）才停分眼，不看 kVerifyContentActs
   const char *hard = o == vfy::Outcome::SecondWrong ? p.probe.hard_fault() : nullptr;
-  const bool act = confirmed && (viple_vr_ipc::kDualVerifyActs || hard != nullptr);
+  const bool act = confirmed && (viple_vr_ipc::kVerifyContentActs || hard != nullptr);
   if (!act) g.pv_on = false;  // 要停分眼的話讓 A 繼續畫右眼，接手時沒有空窗
   p.phase = PvDev::Idle;
   p.watch_ns = now, p.watch_frame = g_mp.frame.load(std::memory_order_relaxed), p.watch_draws = g_mp.n_eye[0] + g_mp.n_eye[1] + g_mp.n_eye[2];
@@ -582,7 +583,7 @@ void pv_frame() {
     g.pv_on = true;
   } else if (p.phase == PvDev::Run) {
     if (!p.probe.tick(captured)) return;
-    if (p.probe.outcome() == vfy::Outcome::SecondWrong && (viple_vr_ipc::kDualVerifyActs || p.probe.hard_fault())) return pv_finish(p, now);  // 可能要停分眼：A 不要先停畫右眼
+    if (p.probe.outcome() == vfy::Outcome::SecondWrong && (viple_vr_ipc::kVerifyContentActs || p.probe.hard_fault())) return pv_finish(p, now);  // 可能要停分眼：A 不要先停畫右眼
     g.pv_on = false;
     p.phase = PvDev::Tail;
     p.tail = 2;  // 已經排在 GPU 上的那兩幀還是重的：算進耗時再結算

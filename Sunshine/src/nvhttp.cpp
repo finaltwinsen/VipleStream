@@ -75,7 +75,7 @@
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性階梯（取代 vr_dualgpu_state.h 的失敗紀錄）
-#include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §DUAL-RULES：kDualVerifyActs（「自動」對不對所有遊戲開放）
+#include "tools/linux_vr/common/viple_vr_ipc_proto.h"  // §AUTO-ALL：kAutoDualAllGames（「自動」對不對所有遊戲開放）
 #include "vr/vr_dualgpu_negotiate.h"  // §VR-DUALGPU、§DUAL-RULES
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：已知的 layer 設定
 #include "vr/vr_dual_tiles.h"  // §VR-DUAL-TILES
@@ -2280,13 +2280,18 @@ namespace nvhttp {
     dual_env.base.dev_switch = config::vr.dual_eye;
     dual_env.base.host_disabled = config::vr.dual_gpu_auto ? std::string() : "vr_dual_gpu is disabled"s;
     dual_env.base.steam_appid = steam_appid;
-    dual_env.base.auto_all_games = viple_vr_ipc::kDualVerifyActs;
+    dual_env.base.auto_all_games = viple_vr_ipc::kAutoDualAllGames;
     dual_env.base.known_game = ::vr::dualgpu::find(steam_appid) != nullptr;
     dual_env.records = compat_l.ctx(client_dual_on);
 #if defined(__linux__)
     dual_env.linux_host = true;
     dual_env.query_gpus = []() {
       return platf::linux_vr::probe_dual_gpu().pair;
+    };
+    dual_env.query_linux_game = [&]() {  // §AUTO-ALL：「自動」＋沒有已知設定的遊戲才會問
+      ::vr::win_runtime::decision_t d;
+      d.use = ::vr::compat::linux_auto_dual_allowed(steam_appid, &d.reason, &d.code);
+      return d;
     };
 #elif defined(_WIN32)
     const bool win_direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));

@@ -15,11 +15,11 @@ On the Steam Frame: **Settings → VR Streaming (Steam Frame) → Dual-GPU VR ac
 
 | Mode | What it does |
 |---|---|
-| **Automatic** (default) | Uses two cards when the host has two cards that suit each other. For now it does this only for games the host has known settings for (see below). Skips games that failed on two cards before. |
+| **Automatic** (default) | Uses two cards when the host has two cards that suit each other, with any VR game that can run on two cards. Skips games that failed on two cards before. On Linux, games with anti-cheat also stay on one card. |
 | **On** | Always uses two cards, with any game and with any two NVIDIA cards. Uses one card only if the host cannot do it (see [What it needs](#what-it-needs)), the game cannot run on two cards, or a real problem is detected during the session; the headset says why. |
 | **Off** | Always one card. |
 
-In "Automatic" and "On", a session goes back to one card only when the host detects a real problem: the second card fails, there is no picture, or the game cannot be split. Frame rate, how the work is split and card temperature never do; the headset's stream status panel shows them, so you can choose "Off" for a game that runs slower on two cards.
+In "Automatic" and "On", a session goes back to one card only when the host detects a real problem: the second card fails, there is no picture, the right eye stays blank or frozen, or the game cannot be split. If only part of the right eye's picture differs, such as missing shadows, the headset shows a hint and both cards stay in use; choose "Off" for that game. The blank-or-frozen check does not cover games that draw with Vulkan themselves. Frame rate, how the work is split and card temperature never do; the headset's stream status panel shows them, so you can choose "Off" for a game that runs slower on two cards.
 
 On the host, the VR page of the web settings has:
 
@@ -47,9 +47,9 @@ On the host, the VR page of the web settings has:
 
 Tested again on 2026-12-16 and 17 with development builds 2.1.19 to 2.1.23: five minutes per game, turning the head to change the view, 2160×2160 per eye at 144 Hz. Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies) with an emulated headset. **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti, mostly with a real headset; Dance Dash, Tiny Flock and DeoVR used an emulated one. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On".
 
-### Games with known settings: "Automatic" uses two cards
+### Games with known settings
 
-For now "Automatic" uses two cards only for games the host has known settings for: 14 games on a Windows host and 16 on a Linux host. "Known settings" says on which system; fps is the average number of frames per second the host sent.
+The host has settings checked in advance for these games: 14 on a Windows host and 16 on a Linux host. "Automatic" also uses two cards with other games, with general settings. "Known settings" says on which system; fps is the average number of frames per second the host sent.
 
 | Game | Steam app | Known settings | Linux, two cards | Windows, two cards ("On") |
 |---|---|---|---|---|
@@ -71,11 +71,11 @@ For now "Automatic" uses two cards only for games the host has known settings fo
 | Arizona Sunshine Remake | 2897700 | Linux only | 78 fps (one card: 41) | 60 fps, slower than the faster card alone (109) |
 | DeoVR Classic - VR Video Player | 837380 | Windows only | Not tested | 140 fps |
 
-In these runs each eye stayed on its own card from start to finish, both eyes matched, and the screenshots were also checked by eye. Most runs stayed on the game's opening or menu screen, so frame rates can be lower inside a level; Little Nightmares VR was also tested inside a level on Windows, and Eleven Table Tennis has been played on the headset. With "On", a game without known settings on a system uses two cards there too.
+In these runs each eye stayed on its own card from start to finish, both eyes matched, and the screenshots were also checked by eye. Most runs stayed on the game's opening or menu screen, so frame rates can be lower inside a level; Little Nightmares VR was also tested inside a level on Windows, and Eleven Table Tennis has been played on the headset. A game without known settings on a system can use two cards there too, with "Automatic" as well as "On".
 
 ### Other games we tested
 
-These results are only for reference: the host does not look at them. With "On" each of these games uses two cards unless the host detects a problem in that session.
+These results are only for reference: the host does not look at them. With "Automatic" or "On" each of these games uses two cards when it can run on them, unless the host detects a problem in that session.
 
 | Game | Steam app | Linux | Windows ("On") |
 |---|---|---|---|

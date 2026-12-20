@@ -61,7 +61,7 @@ TEST(DualGpu, PairRules) {
 TEST(DualGpu, Decision) {
   // 規則矩陣在 tests/unit/test_vr_dualgpu_exclude.cpp；這裡只核對這支小專案編到的那一份
   EXPECT_TRUE(decide(ready(488310)).dual);
-  // 「自動」、沒有已知設定：偵測還不會動作時不用，會動作之後就用；「啟用」都用
+  // 「自動」、沒有已知設定：看 auto_all_games；「啟用」都用
   decision_inputs_t un = ready(123456);
   EXPECT_FALSE(decide(un).dual);
   un.auto_all_games = true;

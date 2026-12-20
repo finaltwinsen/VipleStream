@@ -443,6 +443,7 @@
     "vr_dual_gpu_disabled": "Disabled",
     "vr_dual_gpu_desc": "With two NVIDIA graphics cards (Windows or Linux), each eye can be drawn and encoded on its own card, for more detail at the same frame rate. The headset's dual-GPU setting decides. Off always uses one card. On always uses two, and uses one only if this host cannot do it, the game cannot run with two, or a real problem is detected during the session (the second card fails or there is no picture); the headset shows the reason. Automatic works like On, but also needs two well-matched cards and skips games that failed with two before. Frame rate, work split and card temperature never switch a session to one card. Choose Disabled here to always use one card.",
     "vr_dual_gpu_state_auto": "Automatic uses both cards on this host: {reason}.",
+    "vr_dual_gpu_state_auto_all_games": "This covers any VR game started through Steam that the host can run on two cards. If the host detects a real problem, the game goes back to one card and Automatic skips two cards for it next time. If only part of the picture looks wrong, the headset shows a hint and both cards stay in use; choose Off in the headset for that game.",
     "vr_dual_gpu_state_auto_known_games": "For now Automatic does this only for games with known settings; choose On in the headset to use both cards with any game.",
     "vr_dual_gpu_state_on_only": "Both cards are used only when the headset chooses On: {reason}.",
     "vr_dual_gpu_state_none": "Not possible on this host: {reason}.",

@@ -433,6 +433,43 @@ TEST(VrWinGameProbe, AntiCheatRefused) {
   }
 }
 
+// §AUTO-ALL：Linux 的「自動」只看檔名
+TEST(VrWinGameProbe, AntiCheatFolderScan) {
+  const fs::path root = fs::temp_directory_path() / ("viple_anticheat_scan_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto touch = [&](const fs::path &rel) {
+    fs::create_directories((root / rel).parent_path());
+    std::ofstream(root / rel) << "x";
+  };
+  EXPECT_EQ(gp::scan_anticheat({}), gp::anticheat_e::unknown);
+  EXPECT_EQ(gp::scan_anticheat(root), gp::anticheat_e::unknown);  // 不存在
+  fs::create_directories(root);
+  EXPECT_EQ(gp::scan_anticheat(root), gp::anticheat_e::unknown);  // 空的：遊戲檔案不在這裡，不是「沒有反作弊」
+  // 沒有權限的資料夾（根目錄或底下）不可以當成「沒有」
+  touch("locked/a.txt");
+  std::ofstream(root / "Game.exe") << "x";
+  fs::permissions(root / "locked", fs::perms::none);
+  std::error_code probe_ec;
+  fs::directory_iterator probe(root / "locked", probe_ec);
+  if (probe_ec) {  // Windows 與 root 身分擋不住，略過
+    EXPECT_EQ(gp::scan_anticheat(root / "locked"), gp::anticheat_e::unknown);
+    EXPECT_EQ(gp::scan_anticheat(root), gp::anticheat_e::unknown);
+  }
+  probe = {};
+  fs::permissions(root / "locked", fs::perms::owner_all);
+  touch("Game.exe");
+  touch("Game_Data/Plugins/x86_64/openvr_api.dll");
+  EXPECT_EQ(gp::scan_anticheat(root), gp::anticheat_e::none);
+  EXPECT_EQ(gp::scan_anticheat(root, 2), gp::anticheat_e::too_large);  // 沒看完就說不出來
+  for (const char *marker : {"EasyAntiCheat/settings.json", "Bin/BEClient_x64.so", "Game_Data/Plugins/libEasyAntiCheat.so", "BattlEye/readme.txt"}) {
+    touch(marker);
+    EXPECT_EQ(gp::scan_anticheat(root), gp::anticheat_e::found) << marker;
+    fs::remove_all(root / fs::path(marker).parent_path());
+    touch("Game_Data/Plugins/x86_64/openvr_api.dll");
+  }
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
 TEST(VrWinGameProbe, GraphicsApiAndD3d12) {
   const auto entries = make_entries({
     "UnityPlayer.dll",

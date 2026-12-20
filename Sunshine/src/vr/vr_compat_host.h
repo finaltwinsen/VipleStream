@@ -6,6 +6,7 @@
  *
  * 執行緒：
  *   - lookup()、cached_buildid() 給協商（HTTP 執行緒）：只讀 server 自己設定目錄裡的紀錄檔與記憶體，不讀使用者可寫的檔案
+ *   - linux_auto_dual_allowed() 給協商（HTTP 執行緒）：會列遊戲資料夾的檔名（不讀內容），每個 build 一次
  *   - note_buildid() 由 Steam 清單的背景重建（編排器的維護）與編排器呼叫
  *   - record_*()、shim_watch_t、scan_game()、read_app_buildid() 在編排執行緒上（後兩者讀使用者可寫的 Steam／遊戲檔案）
  *   - note_frame_luma() 任何執行緒（擷取或編碼端；目前還沒有呼叫端，見設計文件「亮度取樣的掛點」）
@@ -178,5 +179,11 @@ namespace vr::compat {
   /// appmanifest 在 <收藏庫>/steamapps/appmanifest_<appid>.acf）；空的時候 Linux 掃一次收藏庫（Windows 回空）。
   /// 讀到的 buildid 順便記進快取（note_buildid）
   app_info_t app_info(uint32_t appid, const std::filesystem::path &install_dir_hint);
+
+#if defined(__linux__)
+  /// §AUTO-ALL：「自動」要對沒有已知設定的遊戲用兩張卡之前（協商，HTTP 執行緒）：遊戲資料夾有沒有反作弊。false＝不用兩張卡，
+  /// *why／*code 放原因；讀不到資料夾（說不出有沒有）也回 false。結果照 (appid, buildid) 記在記憶體，同一個 build 只列一次檔名
+  bool linux_auto_dual_allowed(uint32_t appid, std::string *why, uint8_t *code);
+#endif
 
 }  // namespace vr::compat

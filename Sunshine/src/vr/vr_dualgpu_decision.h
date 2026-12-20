@@ -8,8 +8,8 @@
  *     任一張沒有 HEVC 編碼器；Windows 的 runtime 路徑收不了這一場（隨附檔、使用者自己開著 SteamVR、反作弊、繪圖方式，見
  *     vr_win_runtime_policy.h）。
  *   - 不合適（只擋「自動」，「啟用」照用、log 寫一行）：兩張卡型號差太多、顯示記憶體少、PCIe 窄（pair_ok()）。
- * 遊戲不看名單。「自動」對所有遊戲開放的前提是偵測真的會動作（auto_all_games＝viple_vr_ipc::kDualVerifyActs）；在那之前只給
- * 有已知設定的遊戲（vr_dualgpu_profiles.h）。「啟用」不受那個常數影響。
+ * 遊戲不看名單：「自動」也給沒有已知設定的遊戲（§AUTO-ALL，auto_all_games＝viple_vr_ipc::kAutoDualAllGames）。false 時才只給
+ * 有已知設定的（vr_dualgpu_profiles.h）。「啟用」不受那個常數影響。Linux 的「自動」另外略過帶反作弊的遊戲（vr_dualgpu_negotiate.h）。
  * 每個「一張卡」都帶 VIPLE_VR_DUAL_UNAVAIL_* 代碼（NOTICE 7 與 STATS.gpuReason 直接用），不再拿英文字串反推。
  * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
  * 失敗紀錄（failed_before）由相容性階梯（vr_compat.h 的 step_blocked）填，「啟用」與「自動」擋的種類不同。
@@ -324,7 +324,7 @@ namespace vr::dualgpu {
     bool gpus_usable = false;  ///< pair_state_t::usable
     bool gpus_suitable = false;  ///< pair_state_t::suitable（只擋「自動」）
     std::string gpus_why;
-    bool auto_all_games = false;  ///< 「自動」對所有遊戲開放（viple_vr_ipc::kDualVerifyActs）
+    bool auto_all_games = false;  ///< 「自動」對所有遊戲開放（viple_vr_ipc::kAutoDualAllGames）
     bool known_game = false;  ///< 有已知的 layer 設定（vr_dualgpu_profiles.h）
     bool failed_before = false;  ///< 失敗紀錄在這個模式下擋著（vr_compat.h 的 step_blocked）
     uint8_t failed_code = VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE;

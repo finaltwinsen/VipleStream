@@ -115,7 +115,8 @@ function failureTime(t) {
         <span v-else-if="dualGpu.win_runtime_disabled">{{ $t('config.vr_dual_gpu_state_win_runtime_off') }}</span>
         <template v-else-if="dualGpu.pair_state === 'auto'">
           <span class="text-success">{{ $t('config.vr_dual_gpu_state_auto', { reason: dualGpu.pair_why }) }}</span>
-          <span v-if="!dualGpu.auto_all_games"> {{ $t('config.vr_dual_gpu_state_auto_known_games') }}</span>
+          <span v-if="dualGpu.auto_all_games"> {{ $t('config.vr_dual_gpu_state_auto_all_games') }}</span>
+          <span v-else> {{ $t('config.vr_dual_gpu_state_auto_known_games') }}</span>
         </template>
         <span v-else-if="dualGpu.pair_state === 'on_only'" class="text-warning">{{ $t('config.vr_dual_gpu_state_on_only', { reason: dualGpu.pair_why }) }}</span>
         <span v-else>{{ $t('config.vr_dual_gpu_state_none', { reason: dualGpu.pair_why || dualGpu.reason }) }}</span>

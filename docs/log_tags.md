@@ -4049,7 +4049,7 @@ client：
 ### §DUAL-VERIFY（執行中核對）
 
 - | `[VIPLE-DUAL-VERIFY]` | 雙卡 layer（viple_layer_verify.inc；server 收到結果也用這個標籤） | 執行中核對第二張卡畫的右眼。每次核對一行：`#<第幾次> why=start／scene／periodic／server／retry（有 server 要求時帶 seq=）: <結論>`。結論：`same`、`converged`（第一張卡追上後相同）、`second GPU wrong`（第二張卡畫錯）、`first GPU stale`（第一張卡缺內容，不是分眼的錯）、`unsure`、`not possible`。`at`＝從第幾個擷取幀開始，`frames`＝打開幾幀，`compared`＝比了幾幀，`worst`＝最差一塊的平均差（0～255），`bad`＝不同的塊數／256，`luma`＝兩張卡的平均亮度，`like-left A=／B=`＝裁判認為哪張卡比較像左眼的次數，`extra`＝多花的毫秒，`ratio`＝核對期間的平均幀間隔 ÷ 平常，`next`＝下一步 |
-- | `[VIPLE-DUAL-VERIFY] second-GPU check on／off` | 雙卡 layer | 這一場會不會核對；off 後面是原因（native Vulkan engine、reduced shading density on the second GPU、this picture format cannot be scaled、no memory…、VIPLE_MIRROR_VERIFY_SCHED 關掉） |
+- | `[VIPLE-DUAL-VERIFY] second-GPU check on／off` | 雙卡 layer | 這一場會不會核對；off 後面是原因（native Vulkan engine、reduced shading density on the second GPU、this picture format cannot be scaled、no memory…、VIPLE_MIRROR_VERIFY_SCHED 關掉）；on 的行尾寫什麼情況會停分眼（§AUTO-ALL 起：`stops splitting only for a blank or frozen right eye, other differences are logged`） |
 - | `[VIPLE-DUAL-VERIFY] session summary` | 雙卡 layer | 關裝置時印各結論的次數與總共多花的毫秒。遊戲被直接結束時不會有這一行，要看逐次的行 |
 - | `[VIPLE-VR-DUAL] 開發用故障注入：badeye／stale 開始` | 雙卡 layer | `vr_dual_gpu_dev_fault = badeye:<秒>`（第二張卡的右眼每 3 筆 draw 少 1 筆）或 `stale:<秒>`（核對時第一張卡的右眼每 3 筆少 1 筆）生效。之後的核對行尾帶 `fault injected` |
 
@@ -4362,3 +4362,11 @@ host 端，雙顯卡 VR 加速、Windows 單顯卡的 runtime 路徑、Linux 的
 - `level` 0＝使用者要的，越大越快。開的時候驅動不收使用者設定、改用內建值的那張卡算在最後一級，另一隻眼會跟著退到差一級以內。`busy` 是最近約一秒這張卡一幀花的時間（不含 IDR 與等待畫面；轉換與編碼沒有重疊時包含轉換），`budget` 是目前更新率一個週期的九成。
 - 退過就不會升回去；編碼器一分鐘內重開也從退過的那一級開始，`stepped down earlier`。
 - 開場那行每開一次編碼器一行（啟動時的探測也算）；retry 那行（`[VIPLE-VR-LINUX] retrying encoder init`）行尾加 `cfg=`。
+
+### `[VIPLE-VR-COMPAT] anti-cheat scan` —— 「自動」用兩張卡之前看反作弊（§AUTO-ALL，2026-12-20，Linux server）
+
+```
+[VIPLE-VR-COMPAT] anti-cheat scan appid=<id> build=<buildid|?> result=<none|found|too_large|unknown> ms=<耗時>
+```
+- 「自動」、沒有已知設定的遊戲、其他條件都成立時才看；同一個 build 只看一次（`unknown` 下次再看）。
+- `result` 不是 `none` 時接著是 `[VIPLE-VR-DUAL] decision single … code=` 帶原因。`unknown`＝遊戲資料夾讀不到、是空的、或裡面有讀不了的目錄，`too_large`＝檔案太多、沒看完。

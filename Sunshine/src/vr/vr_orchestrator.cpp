@@ -1470,7 +1470,8 @@ namespace vr::orchestrator {
     ///   - §DUAL-BFAIL 開發用注入 stopcmd：到時間送一次 StopSplit（原因 DevInjected），結果照既有的 ipc_layer_degraded() 那條路處理；
     ///   - §DUAL-VERIFY：兩眼一致性（§VR-DUAL-CONSIST）變成 bad（連續不一致）的那一刻要 layer 核對一次，不是每個樣本都送；
     ///   - §DUAL-VERIFY／§VR-HUD：核對連續兩次「第二張卡畫錯」→ 頭盔的狀態面板提示右眼可能不正確，Same／Converged 清掉。
-    ///     kDualVerifyActs 打開之前只提示：照使用者的選擇繼續用兩張，不留失敗紀錄（注入的場次也一樣不會有紀錄）；
+    ///     只提示（viple_vr_ipc::kVerifyContentActs＝false）：繼續用兩張，不留失敗紀錄。右眼空白或凍住由 layer 自己停分眼、回報
+    ///     DualDegraded，走 note_dual_degraded() 那條路（會記下來，「自動」下次略過）；
     ///   - §VR-HUD：layer 回報的分工比例交給狀態面板。
     struct dual_side_tasks_t {
       bool stopcmd_sent = false;

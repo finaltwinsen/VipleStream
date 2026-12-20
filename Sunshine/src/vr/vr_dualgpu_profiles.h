@@ -3,7 +3,7 @@
  * @brief §VR-DUALGPU 一卡一眼：已知的每款遊戲 layer 設定（server 在握手時下發給雙卡 layer）。
  *
  * §DUAL-RULES（2026-12-17）：這張表只是「已知的設定」，不是准入條件。client 選「啟用」時任何遊戲都用兩張卡（不在表上的用
- * trial_profile()）；「自動」在偵測還不會動作時（viple_vr_ipc::kDualVerifyActs＝false）才只給表上的遊戲，見 vr_dualgpu_decision.h。
+ * trial_profile()）；「自動」2026-12-20 起也一樣（§AUTO-ALL，viple_vr_ipc::kAutoDualAllGames），見 vr_dualgpu_decision.h。
  * 原本另有「不適合雙卡」與「無法以 VR 啟動」兩份寫死的清單，使用者要求拿掉：程式只能因為偵測到真的有問題才改回一張卡。
  *
  * 設定是 layer 認得的 KEY=VALUE（鍵名＝開發用的 VIPLE_MIRROR_* 環境變數名稱，見 tools/linux_vr/dualgpu/README.md）。

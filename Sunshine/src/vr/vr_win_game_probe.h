@@ -410,8 +410,27 @@ namespace vr::win_game_probe {
       if (name_lower.starts_with("beservice") && name_lower.ends_with(".exe")) {
         return true;
       }
-      if (name_lower.starts_with("beclient") && name_lower.ends_with(".dll")) {
+      // .so＝遊戲為 Proton 附的 Linux 版
+      if (name_lower.starts_with("beclient") && (name_lower.ends_with(".dll") || name_lower.ends_with(".so"))) {
         return true;
+      }
+      return false;
+    }
+
+    /// 小寫、以 / 分隔的相對路徑裡，任一層目錄名或檔名是反作弊的標記
+    inline bool has_anticheat_marker(std::string_view rel_lower, bool is_dir) {
+      size_t pos = 0;
+      while (pos < rel_lower.size()) {
+        size_t slash = rel_lower.find('/', pos);
+        if (slash == std::string_view::npos) {
+          slash = rel_lower.size();
+        }
+        const std::string_view seg = rel_lower.substr(pos, slash - pos);
+        const bool is_leaf_file = !is_dir && slash == rel_lower.size();
+        if (is_leaf_file ? is_anticheat_filename(seg) : is_anticheat_segment(seg)) {
+          return true;
+        }
+        pos = slash + 1;
       }
       return false;
     }
@@ -491,18 +510,8 @@ namespace vr::win_game_probe {
         continue;
       }
       // 1. 反作弊檢查（任一層目錄名或檔名符合即拒絕）
-      size_t pos = 0;
-      while (pos < lower.size()) {
-        size_t slash = lower.find('/', pos);
-        if (slash == std::string::npos) {
-          slash = lower.size();
-        }
-        const std::string_view seg(lower.data() + pos, slash - pos);
-        const bool is_leaf_file = !e.is_dir && slash == lower.size();
-        if (is_leaf_file ? detail::is_anticheat_filename(seg) : detail::is_anticheat_segment(seg)) {
-          return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT, "anti-cheat");
-        }
-        pos = slash + 1;
+      if (detail::has_anticheat_marker(lower, e.is_dir)) {
+        return detail::rejected(VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT, "anti-cheat");
       }
 
       if (e.is_dir) {
@@ -923,6 +932,40 @@ namespace vr::win_game_probe {
 
   inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes = {}) {
     return probe_directory(install_dir, read_bytes, probe_opts_t {});
+  }
+
+  /// §AUTO-ALL：只看有沒有反作弊（Linux 用；Windows 在 probe_listing 裡一起看）
+  enum class anticheat_e : uint8_t {
+    none,
+    found,
+    too_large,  ///< 項目太多、沒看完：說不出有沒有，再看一次也一樣
+    unknown,  ///< 資料夾讀不到、是空的、或裡面有讀不了的目錄：說不出有沒有，下次可能就讀得到
+  };
+
+  /// 只列檔名、不讀內容；看到第一個標記就停。遊戲資料夾本身可以是符號連結（Linux 常把遊戲搬到別的碟），底下的不跟
+  inline anticheat_e scan_anticheat(const std::filesystem::path &install_dir, int max_entries = kMaxScanEntries) {
+    std::error_code ec;
+    if (install_dir.empty() || !std::filesystem::is_directory(install_dir, ec) || ec) {
+      return anticheat_e::unknown;
+    }
+    int seen = 0;
+    // 不用 skip_permission_denied：沒有權限的資料夾會被當成「看完了、沒有」（連根目錄都是），那樣就放行了
+    std::filesystem::recursive_directory_iterator it(install_dir, ec);
+    for (const std::filesystem::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+      if (++seen > max_entries) {
+        return anticheat_e::too_large;
+      }
+      std::error_code sec;
+      const bool is_dir = it->is_directory(sec);
+      // 上層都看過了，只看這一層的名字
+      if (detail::has_anticheat_marker(detail::to_lower(detail::path_u8(it->path().filename())), is_dir)) {
+        return anticheat_e::found;
+      }
+      if (it.depth() >= kMaxScanDepth) {
+        it.disable_recursion_pending();
+      }
+    }
+    return ec || seen == 0 ? anticheat_e::unknown : anticheat_e::none;
   }
 
 }  // namespace vr::win_game_probe

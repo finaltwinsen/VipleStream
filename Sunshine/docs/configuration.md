@@ -4004,9 +4004,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             its own card. The headset's dual-GPU setting (Automatic, On, Off) decides; this option only lets the host turn the
             feature off. With the headset on On two cards are always used, and one card only when this host cannot do it, the
             game cannot run with two, or a real problem is detected during the session (the second card fails or there is no
-            picture). Automatic works like On, but also needs two well-matched cards and, for now, a game with known settings,
-            and skips games that failed with two cards before. Frame rate, work split and card temperature never switch a session
-            to one card. See `vr_windows_runtime_path` for the Windows conditions.
+            picture). Automatic works like On, but also needs two well-matched cards, and skips games that failed with two
+            cards before (on Linux hosts also games that ship anti-cheat and have no known settings). Frame rate, work split and
+            card temperature never switch a session to one card. See `vr_windows_runtime_path` for the Windows conditions.
         </td>
     </tr>
     <tr>

@@ -27,6 +27,7 @@
 #include "vr_compat_host.h"
 #include "vr_compat_store.h"
 #include "vr_orchestrator.h"  // §DUAL-CONSIST-FOV：場次 FOV（current_params）
+#include "vr_win_game_probe.h"  // §AUTO-ALL：scan_anticheat（檔名規則兩個平台共用）
 #if defined(_WIN32)
   #include "src/platform/windows/vr_win_user.h"
 #elif defined(__linux__)
@@ -252,6 +253,50 @@ namespace vr::compat {
     note_buildid(appid, a.buildid);
     return a;
   }
+
+#if defined(__linux__)
+  bool linux_auto_dual_allowed(uint32_t appid, std::string *why, uint8_t *code) {
+    namespace gp = ::vr::win_game_probe;
+    struct entry_t {
+      std::string buildid;
+      gp::anticheat_e result = gp::anticheat_e::unknown;
+    };
+    static std::mutex mtx;
+    static std::map<uint32_t, entry_t> cache;
+
+    gp::anticheat_e r = gp::anticheat_e::unknown;
+    bool hit = false;
+    if (const std::string build = cached_buildid(appid); !build.empty()) {
+      std::lock_guard lk(mtx);
+      if (const auto it = cache.find(appid); it != cache.end() && it->second.buildid == build) {
+        r = it->second.result;
+        hit = true;
+      }
+    }
+    if (!hit) {
+      const int64_t t0 = steady_ms();
+      const app_info_t a = app_info(appid, {});
+      r = gp::scan_anticheat(a.install_dir);
+      BOOST_LOG(info) << "[VIPLE-VR-COMPAT] anti-cheat scan appid=" << appid << " build=" << (a.buildid.empty() ? std::string("?") : a.buildid) << " result="
+                      << (r == gp::anticheat_e::none ? "none" : r == gp::anticheat_e::found ? "found" : r == gp::anticheat_e::too_large ? "too_large" : "unknown") << " ms=" << steady_ms() - t0;
+      if (!a.buildid.empty() && r != gp::anticheat_e::unknown) {  // 讀不到的下次再看
+        std::lock_guard lk(mtx);
+        cache[appid] = {a.buildid, r};
+      }
+    }
+    if (r == gp::anticheat_e::none) {
+      return true;
+    }
+    if (why) {
+      *why = r == gp::anticheat_e::found ? "the game ships anti-cheat; automatic does not load the dual-GPU layer into it" :
+                                           "cannot tell whether the game ships anti-cheat (its install folder is unreadable or too large); choose On to use two GPUs";
+    }
+    if (code) {
+      *code = r == gp::anticheat_e::found ? VIPLE_VR_DUAL_UNAVAIL_ANTICHEAT : VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
+    }
+    return false;
+  }
+#endif
 
   // ── 協商 ───────────────────────────────────────────────────────────────
 

@@ -38,10 +38,10 @@ client 設定頁（Settings → VR Streaming）的「Dual-GPU VR acceleration」
 |---|---|---|---|
 | 做不到：不是 PCVR／網路測試／沒有 Steam appid；client 沒提 HEVC 一幀兩張；主機設定停用；NVIDIA 卡少於兩張；任一張卡沒有 HEVC 編碼器；Windows 隨附檔不齊、使用者自己開著 SteamVR、反作弊、只用 D3D12、自帶 D3D11 檔、分不出執行檔 | 一張＋原因 | 一張＋原因 | 一張 |
 | 兩張卡不合適（型號、效能比、顯示記憶體、PCIe 頻寬，`pair_ok()`） | 一張＋原因 `PAIR` | **照用兩張**，log 記一行 | — |
-| 遊戲有沒有已知設定（`kProfiles`） | `kDualVerifyActs = false` 時只給有已知設定的遊戲（原因 `OTHER`）；`true` 時不看（見第 6 節） | 不看 | — |
+| 遊戲有沒有已知設定（`kProfiles`） | 不看（`kAutoDualAllGames = true`，見第 6 節）；Linux 上沒有已知設定的遊戲另外要沒有反作弊（原因 `ANTICHEAT`） | 不看 | — |
 | 速度比一張卡慢、分工比例低、第二張卡過熱 | **不退**，只記 log（頭盔狀態面板顯示分工比例） | 同左 | — |
 | 這一場偵測到真的有問題：第二張卡出錯、那一眼沒有畫面、兩眼一起停滿 120 秒、layer 回報做不到 | 改一張＋原因 | 改一張＋原因 | — |
-| 核對到第二張卡畫的右眼不對（§DUAL-VERIFY） | `kDualVerifyActs = false`：只記 log，狀態面板顯示「右眼可能不正確」；`true`：改一張 | 同左 | — |
+| 核對到第二張卡畫的右眼不對（§DUAL-VERIFY） | 右眼空白或凍住：改一張（`dual_degraded`）。其他不同：只記 log，狀態面板顯示「右眼可能不正確」（`kVerifyContentActs = false`） | 同左 | — |
 | 之前失敗過、遊戲根本跑不起來（`shim`、`shim_scan`、`hello_timeout`、接上 runtime 之前就結束的 `game_exited`）。這個 build 在這一步成功過的話，`game_exited`／`hello_timeout` 要連續兩次才算（偶發的開場閃退） | 跳過 | 跳過（只在記下它的那個 server 版本；更新 server 自動再試一次） | — |
 | 之前失敗過、其他種類 | 跳過（`dual_degraded` 換 server 版本就失效；`game_exited_early` 要同一個 build 連續兩次、而且從沒用兩張卡成功過） | **每場重試**，再犯由當場的偵測處理 | — |
 
@@ -204,8 +204,8 @@ client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面
 client 改動只有 `moonlight-qt/app/streaming/session.cpp` 的兩個錯誤訊息與一個 NOTICE 原因；三份 `VipleVr.h` 加了定義。
 Android（Quest）client 沒改：新代碼照「一般錯誤」顯示。
 
-日後可以做：頭盔的 VR 介面收到 26 時自動再送一次 `/launch`（使用者不必自己再按），這樣 Windows 的 runtime → SteamVR
-也像同一次啟動。
+從頭盔的 VR 介面開的場次收到 26 時會自動再送一次 `/launch`（§VR-COMPAT-RETRY，`moonlight-qt/app/backend/vrcompatretry.h`），
+Windows 的 runtime → SteamVR 也像同一次啟動；其他開法與 Android client 要使用者自己再開一次。
 
 ## 5. 紀錄檔與移轉
 
@@ -234,15 +234,65 @@ Android（Quest）client 沒改：新代碼照「一般錯誤」顯示。
 `gpus_ok`／`reason` 留給舊網頁，意思是「自動會不會用」）＝`GET /api/vr-compat`；`POST /api/vr-dualgpu/clear`＝`POST /api/vr-compat/clear`
 （清整款遊戲的紀錄）。字串 20 個語系都有。
 
-## 6. 「自動」對所有遊戲開放（`kDualVerifyActs`）
+## 6. 「自動」對所有遊戲開放（§AUTO-ALL，2026-12-20）
 
-2.1.28 起沒有任何寫死的遊戲名單。「啟用」本來就對每一款遊戲用兩張卡；「自動」要等偵測真的會動作才對所有遊戲開放：
-`viple_vr_ipc::kDualVerifyActs`（`Sunshine/tools/linux_vr/common/viple_vr_ipc_proto.h`，server 與 layer 共用）。
+2.1.28 起沒有任何寫死的遊戲名單。原本一個常數 `kDualVerifyActs` 同時管「自動能不能給清單外的遊戲」與「核對到右眼不同要不要停分眼」，
+現在是兩個互不為前提的常數（`Sunshine/tools/linux_vr/common/viple_vr_ipc_proto.h`，兩個平台同值）：
 
-- `false`（現在）：§DUAL-VERIFY 照樣核對第二張卡畫的右眼，但只記 log、在頭盔狀態面板顯示「右眼可能不正確」，不停分眼；
-  「自動」只給有已知設定（`kProfiles`）的遊戲，其他遊戲協商回一張卡、原因代碼 `OTHER`（「自動只用在有已知設定的遊戲；選『啟用』就會用」）。
-- `true`：連續判定第二張卡畫錯時當場改由第一張卡畫兩眼；「自動」的准入只剩兩張卡合不合適與失敗紀錄。
-  要先在兩張實體卡上驗過核對不會誤判才改（同時改 `test_vr_dualgpu_exclude.cpp` 的 `ShippedSwitchStillRecordsOnly`）。
+| 常數 | 值 | 管什麼 |
+|---|---|---|
+| `kAutoDualAllGames` | `true` | server：「自動」也給沒有已知設定的遊戲。`false` 時那些遊戲回一張卡、原因 `OTHER` |
+| `kVerifyContentActs` | `false` | layer：核對到右眼**內容不同**時要不要停分眼。`false`＝只記 log；連續兩次在狀態面板顯示「右眼可能不正確」，兩張卡照用 |
+
+右眼**空白或凍住**（§DUAL-VERIFY-HARD）是明確故障，不看這兩個常數，連續兩輪就由第一張卡畫兩眼。
+
+### 為什麼開放、為什麼內容不同仍不動作
+
+- 開放不需要「核對很準」：清單外遊戲的主要風險是起不來、沒有畫面、第二張卡出錯、右眼空白或凍住，這些不靠內容比對就偵測得到。
+- 會動作的核對（空白、凍住）的誤判證據：兩個平台各 16 款的 5 分鐘場次與 2.1.29 的 Windows 複測（各 3 分鐘）都沒有誤觸發；
+  注入 `bblank`、`bfreeze` 兩台都退回一張卡（約 20 秒、70 秒）。**這些幾乎都是有已知設定的遊戲**，清單外的樣本很少。
+- 內容不同不動作是使用者 2026-12-18 的決定，不是「驗過就打開」：只畫在右眼的 HUD、兩張卡各自模擬的粒子本來就會不同，
+  用左眼當裁判先天分不出來（`viple_layer_verify.h`）；誤判一次就整場退回一張卡。
+
+### 開場前就擋掉的（「自動」）
+
+- 兩個平台：不是 PCVR、沒有 Steam appid、client 沒提 HEVC 一幀兩張、主機停用、卡不足或沒有編碼器、兩張卡不合適（`PAIR`）、同一個 build 之前失敗過。
+- Windows（`query_runtime`，「啟用」也擋）：反作弊、只用 D3D12、自帶 `d3d11.dll`／`dxgi.dll`、分不出執行檔、使用者自己開著 SteamVR。
+- Linux：反作弊（`compat::linux_auto_dual_allowed()` → `win_game_probe::scan_anticheat()`，2026-12-20 新增）。檔名規則與 Windows 共用，
+  只列檔名、不讀內容，同一個 build 只看一次；資料夾讀不到、是空的、裡面有讀不了的目錄、或超過 50000 項＝說不出有沒有，也用一張卡（原因 `HOST_CONDITION`）。
+  只有「自動」＋沒有已知設定的遊戲才檢查；「啟用」照舊不檢查。Linux 其他做不到的類型（例如 Proton 的 D3D12）開場前不擋，由 layer 在開場後回報。
+
+### 現有的安全網
+
+接得住：
+
+| 失敗 | 當場 | 下一場（「自動」） |
+|---|---|---|
+| 第二張卡出錯、沒有第一幀、幀停住、兩眼都黑 | 同一次啟動改一張卡重開（中途出錯由第一張卡接手） | 略過兩張卡 |
+| layer 分不了眼、遊戲不支援（`dual_not_split`） | 繼續用一張卡 | 略過 |
+| 右眼空白或凍住（layer 核對得了的引擎） | 連續兩輪 → 第一張卡畫兩眼，畫面不斷 | 同一個 server 版本略過，換版本再試 |
+| Windows：遊戲跑不了我們的 runtime（`shim`、`hello_timeout`、`game_exited`） | **這一次啟動會結束**；從頭盔 VR 介面開的場次收到代碼 26 會自動重開一次（§VR-COMPAT-RETRY），其他開法與舊 client 要自己再開 | 經 SteamVR（`game_exited`／`hello_timeout` 在這個 build 成功過時要連續兩次） |
+| Windows：DXVK 共用貼圖開不起來（遊戲內影片空白） | 同上 | 經 SteamVR |
+| 進 VR 後很快閃退（`game_exited_early`） | 這一場結束 | 同一個 build 連續兩次、從沒成功過才略過 |
+
+接不住（只有提示，或完全沒有）：
+
+| 失敗 | 現況 |
+|---|---|
+| 右眼內容不對但不是空白或凍住（少陰影、少物件，例如 Assetto Corsa Competizione） | 狀態面板提示；使用者自己選「關閉」 |
+| 比一張卡慢 | 依規則不退；面板顯示分工比例與幀率 |
+| 直接用 Vulkan 的引擎、格式不能縮圖、第二張卡降著色密度時，右眼空白或凍住 | layer 不核對（log `second-GPU check off`）；server 的兩眼比對只記錄與提示 |
+| 左眼錯 | 核對只看右眼 |
+| 只有一眼黑 | `black_frames` 看的是兩眼合併的亮度，任一眼亮就算有畫面；只能靠上面的右眼空白核對 |
+| 健康檢查通過之後才當掉（不是顯示卡錯誤） | 不留紀錄，下一場照樣用兩張卡 |
+| 要在遊戲裡切到 VR、要在桌面按按鈕的遊戲 | 與幾張卡無關，等不到畫面就結束 |
+| 兩次核對之間才壞 | 等 server 的兩眼比對要求核對，或下一次定期核對（3～10 分鐘） |
+
+### 還沒在實機驗過
+
+- Windows 的「自動」從沒在合適的一對卡上跑過（測試主機的兩張卡會回 `PAIR`）；Windows 的證據都來自「啟用」。
+  清單外的遊戲在這種主機上會從 SteamVR（單卡 AV1）換到我們的 runtime（HEVC）。
+- Linux 的反作弊檢查還沒對真的帶反作弊的遊戲跑過，只有單元測試。
 
 ## 7. 硬體測試計畫（還沒執行）
 

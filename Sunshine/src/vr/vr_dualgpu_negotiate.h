@@ -29,6 +29,9 @@ namespace vr::dualgpu {
     std::function<pair_state_t()> query_gpus;
     /// Windows：以一卡一眼的條件問 runtime 路徑收不收這一場（會讀遊戲資料夾）。只有其他條件都成立才呼叫
     std::function<::vr::win_runtime::decision_t(bool hevc)> query_runtime;
+    /// §AUTO-ALL，Linux：「自動」碰到沒有已知設定的遊戲時，問這款遊戲放不放得了我們的 layer（反作弊；會列遊戲資料夾的檔名）。
+    /// 只有其他條件都成立才呼叫。Windows 的反作弊由 query_runtime 擋；「啟用」是使用者的選擇，Linux 照舊不問
+    std::function<::vr::win_runtime::decision_t()> query_linux_game;
   };
 
   struct negotiate_result_t {
@@ -76,6 +79,12 @@ namespace vr::dualgpu {
     }
     if (env.linux_host) {
       in.platform_ok = true;
+      if (env.query_linux_game && !in.dev_switch && in.client_mode == client_mode_e::automatic && !in.known_game && decide(in).dual) {
+        const ::vr::win_runtime::decision_t g = env.query_linux_game();
+        in.platform_ok = g.use;
+        in.platform_code = g.code;
+        in.platform_why = g.reason;
+      }
     } else if (env.query_runtime && detail::should_query_runtime(in)) {
       // 開發開關 vr_dual_eye 也問：它成立時一卡一眼不看平台，但走不走 runtime 路徑照樣要知道
       r.runtime = env.query_runtime(hevc);

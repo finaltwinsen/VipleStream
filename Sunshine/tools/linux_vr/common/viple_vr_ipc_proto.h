@@ -411,14 +411,19 @@ namespace viple_vr_ipc {
     if (draws_per_frame) *draws_per_frame = m.reserved;
   }
 
-  /// §DUAL-VERIFY 的總開關，server 與 layer 共用這一個常數：
-  ///   false＝核對照做，但只記 log 並在頭盔的狀態面板提示；不停分眼。「自動」也只對有已知設定的遊戲用兩張卡。
-  ///   true ＝連續判定第二張卡畫錯時，當場改由第一張卡畫兩眼；「自動」對所有遊戲開放（偵測得到問題才可以開放）。
-  /// 誤判一次就是把使用者強制要用的兩張卡關掉，而且這一場切不回來，所以要先在兩張實體卡上驗過才改成 true：
-  /// 注入的錯每次都抓得到、「第一張卡缺東西」的注入不會誤判、各款遊戲連續跑不會誤判
-  /// §DUAL-VERIFY-HARD（12-18）：這個開關只管「內容不同」與「自動」對所有遊戲開放；第二張卡的右眼空白或凍住（明確故障）
-  /// 不看這個開關，連續兩輪就停分眼（viple_layer_verify.inc 的 pv_finish）。使用者決定內容不同（粒子、只畫在右眼的 HUD）不停分眼。
-  inline constexpr bool kDualVerifyActs = false;
+  // §AUTO-ALL（2026-12-20）：原本一個常數同時管下面兩件事，現在分開，互不為前提。
+  // 第二張卡的右眼空白或凍住（§DUAL-VERIFY-HARD，明確故障）不看這兩個常數，連續兩輪就停分眼（viple_layer_verify.inc 的 pv_finish）。
+
+  /// 「自動」要不要也給沒有已知設定的遊戲用兩張卡（server 用；兩個平台相同）。
+  /// true 的依據：做不到的遊戲開場前就擋掉；第二張卡出錯、沒有畫面、右眼空白或凍住都有當場的偵測會改回一張，並記下來讓「自動」下次略過。
+  /// 接得住與接不住的失敗列在 docs/specs/vr_compat_ladder.md 第 6 節
+  inline constexpr bool kAutoDualAllGames = true;
+
+  /// 核對到「兩張卡畫的右眼內容不同、而且判成第二張卡畫錯」時要不要停分眼（layer 用）。
+  ///   false＝只記 log，連續兩次就在頭盔的狀態面板提示，兩張卡照用。
+  /// 這是使用者 2026-12-18 的決定（內容不同可能是遊戲自己只畫在右眼的 HUD、各自模擬的粒子），不是「驗過就打開」：
+  /// 裁判拿左眼比，這兩種先天分不出來（viple_layer_verify.h 的 referee），誤判一次就把這一場的兩張卡關掉、切不回來
+  inline constexpr bool kVerifyContentActs = false;
 
   /// 一次核對的結論。只有 SecondWrong 代表分眼真的有問題：兩張卡不一樣時，也可能是平常沒畫右眼的第一張卡缺東西
   enum class VerifyOutcome : uint32_t {
