@@ -241,8 +241,25 @@ namespace nvenc {
   }
 
   bool nvenc_base::create_encoder(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format) {
+    auto try_create = [&](bool allow_split, bool &split_attempted) {
+      bool deep_refs_init_failed = false;
+      uint32_t deep_refs = 0;
+      if (create_encoder_impl(config, client_config, colorspace, buffer_format, allow_split, split_attempted, true, deep_refs_init_failed, deep_refs)) {
+        return true;
+      }
+      if (!deep_refs_init_failed) {
+        return false;
+      }
+      // §VR-RFI：驅動拒絕加深的 VR HEVC 參考緩衝時，退回原本的 5 張再試一次
+      BOOST_LOG(warning) << "[VIPLE-VR-RFI] NvEncInitializeEncoder() rejected refs=" << deep_refs
+                         << " (" << last_nvenc_error_string << "), retrying with 5";
+      bool unused_deep_failed = false;
+      uint32_t unused_deep_refs = 0;
+      return create_encoder_impl(config, client_config, colorspace, buffer_format, allow_split, split_attempted, false, unused_deep_failed, unused_deep_refs);
+    };
+
     bool split_attempted = false;
-    if (create_encoder_impl(config, client_config, colorspace, buffer_format, true, split_attempted)) {
+    if (try_create(true, split_attempted)) {
       return true;
     }
     if (!split_attempted) {
@@ -252,7 +269,7 @@ namespace nvenc {
     BOOST_LOG(warning) << "[VIPLE-NVENC-SPLIT] encoder creation with split-frame failed (" << last_nvenc_error_string
                        << "), retrying without split";
     bool unused = false;
-    return create_encoder_impl(config, client_config, colorspace, buffer_format, false, unused);
+    return try_create(false, unused);
   }
 
   bool nvenc_base::split_encode_usable(const nvenc_config &config, const video::config_t &client_config, uint32_t &mode) {
@@ -307,7 +324,9 @@ namespace nvenc {
 #endif
   }
 
-  bool nvenc_base::create_encoder_impl(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format, bool allow_split, bool &split_attempted) {
+  bool nvenc_base::create_encoder_impl(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format, bool allow_split, bool &split_attempted, bool allow_deep_vr_refs, bool &deep_refs_init_failed, uint32_t &deep_refs) {
+    deep_refs_init_failed = false;
+    deep_refs = 0;
     // Pick the minimum NvEncode API version required to support the specified codec
     // to maximize driver compatibility. AV1 was introduced in SDK v12.0.
     minimum_api_version = (client_config.videoFormat <= 1) ? MAKE_NVENC_VER(11U, 0U) : MAKE_NVENC_VER(12U, 0U);
@@ -688,7 +707,11 @@ namespace nvenc {
             format_config.pixelBitDepthMinus8 = 2;
 #endif
           }
-          set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numRefL0, 5);
+          // §VR-RFI：VR＋HEVC 未指定 numRefFrames 時依畫面大小加深參考緩衝（5..7 張），驅動不收再退回 5
+          const uint32_t hevc_default_refs = (allow_deep_vr_refs && client_config.vrProfile) ?
+                                               hevc_vr_ref_frames(encoder_params.width, encoder_params.height) :
+                                               5u;
+          set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numRefL0, hevc_default_refs);
           set_minqp_if_enabled(config.min_qp_hevc);
           fill_h264_hevc_vui(format_config.hevcVUIParameters);
           if (client_config.vrProfile) {
@@ -782,6 +805,11 @@ namespace nvenc {
                          << " size=" << encoder_params.width << 'x' << encoder_params.height
                          << " error=" << last_nvenc_error_string;
       }
+      if (allow_deep_vr_refs && client_config.vrProfile && client_config.videoFormat == 1 &&
+          client_config.numRefFrames <= 0 && encoder_params.ref_frames_in_dpb > 5u) {
+        deep_refs_init_failed = true;
+        deep_refs = encoder_params.ref_frames_in_dpb;
+      }
       return false;
     }
 
@@ -852,6 +880,7 @@ namespace nvenc {
       if (vbv_percentage_increase > 0 && custom_vbv_buffer) {
         extra += std::format(" vbv+{}", vbv_percentage_increase);
       }
+      extra += std::format(" refs={}", encoder_params.ref_frames_in_dpb);
       if (encoder_params.rfi) {
         extra += " rfi";
       }
@@ -1108,6 +1137,8 @@ namespace nvenc {
     }
 
     encoder_state.last_encoded_frame_index = frame_index;
+    // §VR-RFI：只有在成功產出 bitstream 後才記錄，失敗的幀不會清掉先前的作廢範圍
+    encoder_state.vr_rfi_range.note_encoded(frame_index, force_idr || encoded_frame.idr);
 
     if (encoded_frame.idr) {
       BOOST_LOG(debug) << "NvEnc: idr frame " << encoded_frame.frame_index;
@@ -1201,6 +1232,28 @@ namespace nvenc {
       }
     }
 
+    return true;
+  }
+
+  bool nvenc_base::vr_can_invalidate_from(uint64_t first_frame) const {
+    if (!encoder || !encoder_params.rfi || async_encode_inflight) {
+      return false;
+    }
+    return encoder_state.vr_rfi_range.can_cover(first_frame, encoder_params.ref_frames_in_dpb);
+  }
+
+  bool nvenc_base::vr_invalidate_from(uint64_t first_frame) {
+    if (!vr_can_invalidate_from(first_frame)) {
+      return false;
+    }
+    const uint64_t last_frame = encoder_state.vr_rfi_range.last_index;
+    for (uint64_t i = first_frame; i <= last_frame; ++i) {
+      if (nvenc_failed(nvenc->nvEncInvalidateRefFrames(encoder, i))) {
+        BOOST_LOG(warning) << "[VIPLE-VR-RFI] NvEncInvalidateRefFrames(" << i << ") failed: " << last_nvenc_error_string;
+        return false;
+      }
+    }
+    encoder_state.vr_rfi_range.note_invalidated(first_frame, last_frame);
     return true;
   }
 

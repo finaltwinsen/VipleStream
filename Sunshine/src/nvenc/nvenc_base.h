@@ -16,6 +16,7 @@
 #include "nvenc_config.h"
 #include "nvenc_encoded_frame.h"
 #include "nvenc_periph_qp.h"  // §VR-FOVEA-QP
+#include "nvenc_rfi_range.h"  // §VR-RFI
 #include "src/logging.h"
 #include "src/video.h"
 
@@ -120,6 +121,17 @@ namespace nvenc {
      *         After error next frame must be encoded with `force_idr = true`.
      */
     virtual bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame);
+
+    /**
+     * @brief §VR-RFI：檢查從 `first_frame` 作廢到最後編好的那張是否可行（不更動 2D 的確認狀態）。
+     */
+    virtual bool vr_can_invalidate_from(uint64_t first_frame) const;
+
+    /**
+     * @brief §VR-RFI：作廢從 `first_frame` 到最後編好的那張的參考幀（與 NvencCuda 共用同一套範圍規則）。
+     *        失敗時回傳 `false`，由呼叫端改送 IDR。不影響 2D 的 `rfi_needs_confirmation`／`last_rfi_range`。
+     */
+    virtual bool vr_invalidate_from(uint64_t first_frame);
 
     /**
      * @brief Reconfigure encoder bitrate mid-stream without recreating the session.
@@ -253,7 +265,8 @@ namespace nvenc {
   private:
     /// create_encoder() 的本體。allow_split=false 時一定走 11.0／12.0 結構（與不開 split 完全相同）。
     /// split_attempted：這一次是否改用了標頭原生版本（失敗時呼叫端據此退回重試）。
-    bool create_encoder_impl(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format, bool allow_split, bool &split_attempted);
+    /// allow_deep_vr_refs=false 時 VR HEVC 維持預設 5 張參考緩衝（加深被驅動拒絕後退回用）。
+    bool create_encoder_impl(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format, bool allow_split, bool &split_attempted, bool allow_deep_vr_refs, bool &deep_refs_init_failed, uint32_t &deep_refs);
 
     /// §NVENC-SPLIT：判斷這個 session 能不能開 split-frame；不能時印原因。mode 回傳要送的 NV_ENC_SPLIT_ENCODE_MODE。
     bool split_encode_usable(const nvenc_config &config, const video::config_t &client_config, uint32_t &mode);
@@ -291,6 +304,7 @@ namespace nvenc {
       bool rfi_needs_confirmation = false;
       bool has_last_rfi_range = false;  // §REVIEW-1215 R004：區分「尚未執行」與預設值 {0, 0}
       std::pair<uint64_t, uint64_t> last_rfi_range;
+      rfi_range_t vr_rfi_range;  // §VR-RFI：獨立於 2D RFI，避免互相干擾確認旗標與範圍
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
       // [VIPLE-NVENC-PROF] HEVC 1440p 60fps cap diagnosis: log encode_frame
       // sub-step timings periodically.  §LOGDROP-1127：原本是 4 行／5 秒（NVENC server 全部一起占

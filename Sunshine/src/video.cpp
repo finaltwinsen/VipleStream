@@ -697,6 +697,15 @@ namespace video {
       return true;
     }
 
+    // §VR-RFI：在 encode_run 同一條執行緒直接作廢（encode_frame 即使在 async 模式也會等完成並解鎖才返回）。
+    // 作廢後若下一張編碼回傳空封包，nvenc_base 不更新 vr_rfi_range，下一張仍不能參考被作廢的幀。
+    bool vr_invalidate_refs(uint32_t first_lost) override {
+      if (!device || !device->nvenc) {
+        return false;
+      }
+      return device->nvenc->vr_invalidate_from(first_lost);
+    }
+
     nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index) {
       if (!device || !device->nvenc) {
         return {};

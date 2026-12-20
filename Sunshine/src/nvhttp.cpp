@@ -2582,6 +2582,13 @@ namespace nvhttp {
     if (neg->win_runtime && neg->recovery_intra && neg->codec == ::vr::codec_e::hevc) {
       neg->rfi = true;
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
+    } else if (!neg->win_runtime && neg->recovery_intra && neg->codec == ::vr::codec_e::hevc &&
+               config::vr.pcvr == config::vr_t::pcvr_e::enabled &&
+               video::active_encoder_is_nvenc() &&
+               video::last_encoder_probe_supported_ref_frames_invalidation) {
+      // §VR-RFI：Windows 走 SteamVR 的 PCVR 場次（D3D11 NVENC）；stub（桌面擷取測試）與 AMD／Intel 編碼器照舊
+      neg->rfi = true;
+      BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (SteamVR path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #endif
     // §VR-DUAL-TILES、§VR-SINGLE-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。走我們自己的 runtime 的場次沒有

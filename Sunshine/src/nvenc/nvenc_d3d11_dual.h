@@ -44,6 +44,8 @@ namespace nvenc {
 
     bool vr_intra_refresh_enabled() const override;
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
+    bool vr_can_invalidate_from(uint64_t first_frame) const override;
+    bool vr_invalidate_from(uint64_t first_frame) override;
     bool reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr) override;
     bool reconfigure_framerate(int framerate) override;
 

@@ -10,6 +10,7 @@
 #include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE：使用者的 NVENC 設定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_periph_qp.h"  // §VR-FOVEA-QP：周邊加粗的 QP 差分圖（跟 nvenc_base 同一份；只依賴標準函式庫）
 #include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
+#include "src/nvenc/nvenc_rfi_range.h"  // §VR-RFI：作廢參考的範圍規則（跟 nvenc_base 共用；只依賴標準函式庫）
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/vr/vr_compat_health.h"  // luma_row（只依賴標準函式庫）
 #include "src/vr/vr_dual_tiles.h"
@@ -845,24 +846,8 @@ namespace platf::linux_vr {
       return true;
     }
 
-    // §VR-RFI
-    bool have_last = false;  ///< 編過至少一張
-    uint64_t last_index = 0;  ///< 最後編好的那張的 frame_index
-    bool have_idr = false;
-    uint64_t idr_index = 0;  ///< 最後一張 IDR 的 frame_index
-    bool have_inval = false;  ///< 上一次作廢的範圍（inval_first..inval_last）
-    uint64_t inval_first = 0;
-    uint64_t inval_last = 0;
-
-    // 這次要從 first_frame 作廢時，實際「最後一張可用參考」之後的第一張。
-    // first_frame 的前一張如果本身就是上一次作廢掉的（恢復點那張又丟了、或晚到的回報落在作廢範圍裡），
-    // 可用的參考其實是上一次作廢範圍之前那張，範圍要從那裡算。
-    uint64_t effective_first(uint64_t first_frame) const {
-      if (have_inval && first_frame >= inval_first && first_frame <= inval_last + 1u) {
-        return inval_first;
-      }
-      return first_frame;
-    }
+    // §VR-RFI：作廢參考的範圍規則抽至 nvenc_rfi_range.h 與 nvenc_base 共用
+    ::nvenc::rfi_range_t rfi_range;
 
     struct Slot {
       CUexternalMemory memory = nullptr;
@@ -1606,9 +1591,7 @@ namespace platf::linux_vr {
         // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-WIN-AV1：AV1 不用（丟幀照協商的政策走 IDR，協商也只給 HEVC 開 RFI）
         impl_->params.ref_pic_invalidation = impl_->params.codec != VideoCodec::Av1 && impl_->params.max_num_ref_frames > 1u &&
                                              cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 && nv.fn.nvEncInvalidateRefFrames != nullptr;
-        impl_->have_last = false;
-        impl_->have_idr = false;
-        impl_->have_inval = false;
+        impl_->rfi_range.reset();
         // §REVIEW-1204 U002#2：cfg／ip 是這一圈的區域變數，reconfigure_bitrate 要用同一份，抄進 Impl
         impl_->stored_cfg = cfg;
         impl_->stored_init = ip;
@@ -2569,13 +2552,7 @@ namespace platf::linux_vr {
         frame.gate_qp = impl_->periph_qp.gate_qp(frame.avg_qp);
         frame.ok = true;
         // §VR-RFI
-        impl_->have_last = true;
-        impl_->last_index = frame_index;
-        if (pic.force_idr || frame.picture_type == kPicTypeIdr) {
-          impl_->have_idr = true;
-          impl_->idr_index = frame_index;
-          impl_->have_inval = false;  // IDR 之前的都不再是參考
-        }
+        impl_->rfi_range.note_encoded(frame_index, pic.force_idr || frame.picture_type == kPicTypeIdr);
       }
       if (locked_ok) {
         nv.fn.nvEncUnlockBitstream(impl_->encoder, impl_->bitstream.bitstreamBuffer);
@@ -2608,21 +2585,10 @@ namespace platf::linux_vr {
   // §REVIEW-1204 U002#2：以前沒有這個入口，碼率整場停在 open() 的值（VR 是 vr_abr_ceiling_kbps＝150 Mbps 的 CBR），
   // ABR、client 改碼率、半速換算全都沒進編碼器。做法比照 Windows 的 nvenc_base::reconfigure_bitrate（VR 走平滑過渡）。
   bool NvencCuda::can_invalidate_from(uint64_t first_frame) const {
-    if (impl_->encoder == nullptr || !impl_->params.ref_pic_invalidation || !impl_->have_last) {
+    if (impl_->encoder == nullptr || !impl_->params.ref_pic_invalidation) {
       return false;
     }
-    if (first_frame > impl_->last_index) {
-      return false;  // 還沒編到的幀：回報有問題
-    }
-    if (impl_->have_idr && first_frame <= impl_->idr_index) {
-      return false;  // IDR 之前的參考已經不在；IDR 本身丟了只能再送一張
-    }
-    // 作廢之後，最後一張可用的參考（effective_first 的前一張）要還在參考緩衝裡
-    const uint64_t first = impl_->effective_first(first_frame);
-    if (impl_->have_idr && first <= impl_->idr_index) {
-      return false;
-    }
-    return impl_->last_index - first + 1u < static_cast<uint64_t>(impl_->params.max_num_ref_frames);
+    return impl_->rfi_range.can_cover(first_frame, impl_->params.max_num_ref_frames);
   }
 
   bool NvencCuda::invalidate_from(uint64_t first_frame) {
@@ -2635,7 +2601,8 @@ namespace platf::linux_vr {
       return false;
     }
     bool ok = true;
-    for (uint64_t i = first_frame; i <= impl_->last_index; ++i) {
+    const uint64_t last_frame = impl_->rfi_range.last_index;
+    for (uint64_t i = first_frame; i <= last_frame; ++i) {
       if (nv.fn.nvEncInvalidateRefFrames(impl_->encoder, i) != NV_ENC_SUCCESS) {
         const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : "";
         impl_->set_error("nvEncInvalidateRefFrames failed for frame " + std::to_string(i) + " " + (detail != nullptr ? detail : ""));
@@ -2645,9 +2612,7 @@ namespace platf::linux_vr {
     }
     impl_->pop();
     if (ok) {
-      impl_->inval_first = impl_->effective_first(first_frame);
-      impl_->inval_last = impl_->last_index;
-      impl_->have_inval = true;
+      impl_->rfi_range.note_invalidated(first_frame, last_frame);
     }
     return ok;
   }
@@ -2848,6 +2813,7 @@ namespace platf::linux_vr {
     impl_->level_pinned = false;
     impl_->reconfigures = 0;
     impl_->periph_qp = {};
+    impl_->rfi_range.reset();
     // §VR-CUDA-TUNE：保留時間從關掉的這一刻起算
     impl_->remember_tune(impl_->tune_level, false);
     impl_->tune_levels = {::nvenc::cuda_tune::tune_t {}};

@@ -137,6 +137,20 @@ namespace nvenc {
     return left_ok && right_ok;
   }
 
+  bool nvenc_d3d11_dual::vr_can_invalidate_from(uint64_t first_frame) const {
+    return left && right && !resync_idr && left->vr_can_invalidate_from(first_frame) && right->vr_can_invalidate_from(first_frame);
+  }
+
+  bool nvenc_d3d11_dual::vr_invalidate_from(uint64_t first_frame) {
+    // 兩隻眼都做得到才動手；動手時兩隻眼都要做，任一邊失敗回 false（呼叫端兩眼一起 IDR）
+    if (!vr_can_invalidate_from(first_frame)) {
+      return false;
+    }
+    const bool left_ok = left->vr_invalidate_from(first_frame);
+    const bool right_ok = right->vr_invalidate_from(first_frame);
+    return left_ok && right_ok;
+  }
+
   bool nvenc_d3d11_dual::reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr) {
     if (!left || !right) {
       return false;
