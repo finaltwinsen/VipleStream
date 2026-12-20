@@ -198,9 +198,8 @@ namespace {
     return st;
   }
 
-  stat_t avg(const scene_t &sc, link_e link, const char *name, double recover_at_s = -1) {
+  stat_t avg(const scene_t &sc, link_e link, const char *name, double recover_at_s = -1, int k_runs = 8) {
     stat_t a;
-    constexpr int k_runs = 8;
     double relock = 0;
     for (int i = 0; i < k_runs; ++i) {
       const auto s = run(sc, link, 100 + i, recover_at_s);
@@ -504,10 +503,11 @@ TEST(VrLatchOntime, ArrivalJitterDoesNotPumpTheIntegral) {
     auto s = scene(steady_game);
     s.jitter_us = j;
     const std::string name = "on time, jitter " + std::to_string((int) j) + " us";
-    const auto before = avg(s, link_e::none, name.c_str());
-    const auto after = avg(s, link_e::frame, name.c_str());
+    const auto before = avg(s, link_e::none, name.c_str(), -1, 200);
+    const auto after = avg(s, link_e::frame, name.c_str(), -1, 200);
     // 影像都準時、散開是到達抖動：一致性門檻只能減輕，擋不乾淨（1.5 ms 時積分仍會偏）。不可以比改之前差
     EXPECT_LT(after.integ_mean, before.integ_mean * 0.7);
+    // 1 ms 附近只有部分亂數序列會讓舊做法失控：8 組的平均在各平台差很多（標準函式庫的亂數分布不同），所以跑 200 組
     EXPECT_LE(after.grid_rms_us, before.grid_rms_us);
     EXPECT_GT(before.integ_max_abs, 140.0);
   }

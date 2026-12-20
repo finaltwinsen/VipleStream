@@ -144,11 +144,14 @@ namespace {
         // 正在服務的那條連線：關掉它，serve() 才會從 SSL_read 回來（Windows 上 shutdown 叫不醒阻塞中的 recv）
         std::lock_guard<std::mutex> l(_client_mtx);
         if (_client != INVALID_SOCKET) {
-#ifndef _WIN32
-          ::shutdown(_client, SHUT_RDWR);
-#endif
+#ifdef _WIN32
           closesocket(_client);
           _client = INVALID_SOCKET;
+#else
+          // 只 shutdown，由 serve() 自己關：這裡先關的話，下面那個新 socket 會拿到同一個 fd 編號，
+          // serve() 就讀到那條不會有資料的連線，整個測試程式停在 join()（12-20 實際卡住過）
+          ::shutdown(_client, SHUT_RDWR);
+#endif
         }
       }
       // 叫醒 accept：自己連一下
@@ -199,6 +202,14 @@ namespace {
 
   private:
     void serve() {
+#ifndef _WIN32
+      // 連線被 shutdown 之後還可能送 TLS 結束訊息。只擋這條執行緒的 SIGPIPE，不設成整個行程忽略：
+      // 產品端碰到斷線不可以被 SIGPIPE 結束，那是別的測試要驗的
+      sigset_t set;
+      sigemptyset(&set);
+      sigaddset(&set, SIGPIPE);
+      pthread_sigmask(SIG_BLOCK, &set, nullptr);
+#endif
       while (!_stop) {
         socket_t c = ::accept(_listen, nullptr, nullptr);
         if (c == INVALID_SOCKET) {
