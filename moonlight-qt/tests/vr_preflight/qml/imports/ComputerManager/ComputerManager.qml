@@ -7,6 +7,7 @@ QtObject {
     signal quitAppCompleted(var error)
 
     function setVrAppLists(vrOnly) {}
+    function setOpenHost(uuid) {}
     function startPolling() {}
     function stopPollingAsync() {}
 }

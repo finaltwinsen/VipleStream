@@ -15,7 +15,7 @@
 #   5. qml-zh       qml\zh_TW\tst_preflight_dialog_zh.qml：對話框載入 app\languages\qml_zh_TW.qm 之後的字與版面。
 #   QML 的三組用 qmltestrunner -platform offscreen，不開視窗。
 #
-# 只編這個目錄的測試程式（另外編進 app\backend 的 vrpreflightcheck.cpp、vrlauncher.cpp 兩個檔），產物全部放 -OutDir
+# 只編這個目錄的測試程式（另外編進 app\backend 的 vrpreflightcheck.cpp、vrlauncher.cpp 與它們用到的三個檔），產物全部放 -OutDir
 # （預設在系統暫存目錄），不寫進 repo，也不碰 temp\、release\；跟專案的 build script 無關。
 #
 # 別的平台：logic 那一組可以直接編——
@@ -94,11 +94,17 @@ if ($rc -eq 0) {
     $rc = $LASTEXITCODE
 }
 if ($rc -eq 0) {
+    & "$QtDir\bin\moc.exe" "$backend\hostactionflow.h" -o "$OutDir\moc_hostactionflow.cpp"
+    $rc = $LASTEXITCODE
+}
+if ($rc -eq 0) {
     # stubs 排最前面：vrpreflightcheck.cpp、vrlauncher.cpp 的 #include "SDL_compat.h" 會拿到測試用的替身；
     # vrlauncher.cpp 帶進來的 streaming/framehotspot.h 要的 <SDL_log.h> 與 "streaming/session.h" 也是替身，
     # <Limelight.h>（這裡只用到常數）讀 moonlight-common-c 真的那一份
     $includes = "/I `"$here\stubs`" /I `"$qtRoot\app`" /I `"$backend`" /I `"$qtRoot\moonlight-common-c\moonlight-common-c\src`" /I `"$QtDir\include`" /I `"$QtDir\include\QtCore`" /I `"$QtDir\include\QtNetwork`""
-    $sources = "`"$here\test_check.cpp`" `"$backend\vrpreflightcheck.cpp`" `"$backend\vrlauncher.cpp`" `"$OutDir\moc_vrpreflightcheck.cpp`" `"$OutDir\moc_vrlauncher.cpp`""
+    # vrlauncher.cpp 另外用到的三塊：網址白名單與位址型別編真的那一份；主機對話框流程（hostactionflow.cpp）也是真的，
+    # 只有要連主機的 VrHostHold 用替身（stubs\vrhosthold_stub.cpp）
+    $sources = "`"$here\test_check.cpp`" `"$backend\vrpreflightcheck.cpp`" `"$backend\vrlauncher.cpp`" `"$backend\browserallowlist.cpp`" `"$backend\nvaddress.cpp`" `"$backend\hostactionflow.cpp`" `"$here\stubs\vrhosthold_stub.cpp`" `"$OutDir\moc_vrpreflightcheck.cpp`" `"$OutDir\moc_vrlauncher.cpp`" `"$OutDir\moc_hostactionflow.cpp`""
     # 這裡不加 /WX：換一版 Qt 時標頭自己的警告不該讓測試編不過（警告照樣會印出來）
     $rc = Invoke-Msvc "cl /nologo /std:c++17 /permissive- /Zc:__cplusplus /EHsc /MD /utf-8 /W4 /O2 $includes /Fo`"$OutDir\\`" /Fe`"$OutDir\test_check.exe`" $sources /link /LIBPATH:`"$QtDir\lib`" Qt6Core.lib Qt6Network.lib"
 }

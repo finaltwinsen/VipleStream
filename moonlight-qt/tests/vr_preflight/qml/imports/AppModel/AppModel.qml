@@ -17,9 +17,11 @@ ListModel {
     property int targetReads: 0
     property int quitCalls: 0
 
-    signal computerLost()
+    signal computerLost(bool offline)
     signal peerIsVipleChanged()
     signal steamSwitchProgress(string state, string message)
+    // §HOST-ASLEEP：checkHostResponding() 的結果。這支替身回 0（不必確認、直接開），所以不會發出來
+    signal hostCheckFinished(int token, bool responding)
 
     function initialize(computerManager, computerIndex, showHiddenGames, vrOnly) {
         // §VR-UNIFY：測試的 VrLauncher.available 是真的，AppView 會走融合清單。
@@ -35,6 +37,18 @@ ListModel {
     function setLaunchChoice(appId, choice) {}
     function noteRunningMode(appId, vr) {}
     function notedRunningMode(appId) { return -1 }
+
+    function hostUuid() { return "host-uuid" }
+    function hostLostState() { return 0 }
+    function checkHostResponding() { return 0 }
+    function indexForAppId(appId) {
+        for (var i = 0; i < count; i++) {
+            if (get(i).appid === appId) {
+                return i
+            }
+        }
+        return -1
+    }
 
     function vrLaunchTarget() {
         targetReads++

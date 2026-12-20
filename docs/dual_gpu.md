@@ -29,16 +29,23 @@ On the host, the VR page of the web settings has:
 ## What it needs
 
 - **Two NVIDIA cards, each with an HEVC encoder.** "On" accepts any two such cards. For "Automatic" the two also have to suit each other: each needs at least 4 GB of video memory, the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock), and each needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4). The VR page of the host's web settings shows the link of each card and flags a narrower one as possibly slow. An integrated GPU plus one NVIDIA card does not count.
-- **A VR game started through Steam.** Two-card sessions are streamed as HEVC. From 2.1.28 a one-card session uses AV1 when the card and the headset support it, and the host switches to HEVC by itself when it uses two cards.
+- **A VR game started through Steam.** The host picks the video codec: AV1 when both cards can encode it and the headset can decode two AV1 streams at once (2.1.68+), HEVC otherwise.
 - **The Steam Frame** with the 2.1.1 client or newer.
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
 - **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and games that draw with Vulkan themselves, such as Little Nightmares VR (from 2.1.28 this includes OpenXR games). Games with anti-cheat, games that only use Direct3D 12, and games that ship their own `d3d11.dll` or `dxgi.dll` always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
+
+## How it differs from a one-card session
+
+What a one-card session can do, a two-card session can do as well (2.1.63+): half rate with synthesized in-between frames, motion vectors computed by the host for them, automatic render scale and foveated streaming; flat layers such as a game's menus and logos are drawn for both eyes too. What is different:
+
+- **No DLSS.** While each eye is rendered on its own card, the game does not see the driver features DLSS needs, so the option is missing from its menu and only the game's own anti-aliasing is left. For a game you want to play with DLSS, choose "Off".
+- **The smaller card's video memory counts.** Both cards hold a copy of the game's textures and models, so the game sees the size of the smaller one.
 
 ## When it goes back to one card
 
 - **During a launch.** If the second card fails, or the game shows no picture on two cards, the host closes the game and starts it again on one card in the same launch; the headset tells you why. If the second card fails partway through, or the game stops splitting, the first card takes over both eyes at once and the picture carries on.
 - **Not because of speed or heat (2.1.28+).** The host does not switch to one card because two cards are slower, share the work unevenly or run hot. The headset's stream status panel shows whether one or two cards are in use, and how the work is split.
-- **Windows, the game cannot run on VipleStream's runtime.** That launch ends with a message; start the game again and it runs through SteamVR.
+- **Windows, the game cannot run on VipleStream's runtime.** That launch ends and the headset opens the game again by itself, this time through SteamVR (2.1.29+, started from the headset's VR interface). Otherwise you see a message; start the game again and it runs through SteamVR.
 - **Not when the headset drops out (2.1.27+).** If the connection to the headset breaks, the game keeps running on two cards; reconnect within 60 seconds and you are back in the same game.
 - **It remembers.** The result is kept for each game and Steam build. With "Automatic" the next launch skips what failed (on Windows, a game that failed on two cards then runs through SteamVR). With "On" the host tries two cards again at every launch, unless the game could not start at all on two cards with this version of the server. After the game updates, the host tries the best way once more.
 - **Clearing.** The VR page of the host's web settings lists these games under **VR game compatibility**, with what works and what failed. **Clear** lets one game try every way again; **Clear all** does it for every game.
@@ -58,7 +65,7 @@ The host has settings checked in advance for these games: 14 on a Windows host a
 | Toy Trains | 2494440 | Both | 141 fps | 141 fps |
 | Tiny Flock | 3133010 | Both | 144 fps | 142 fps |
 | All-In-One Sports VR | 1514840 | Both | 140 fps | 140 fps |
-| Pixel Dungeon VR | 3063750 | Linux only | 141 fps | Uses two cards, but its in-game videos do not show |
+| Pixel Dungeon VR | 3063750 | Linux only | 141 fps | 141 fps (2.1.69, in-game videos show) |
 | Dance Dash | 2005050 | Both | 138 fps | 127 fps |
 | The Light Brigade: Definitive Edition | 1579880 | Both | 140 fps | 108 fps |
 | Hellsweeper VR | 1341490 | Both | 137 fps | 143 fps |

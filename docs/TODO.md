@@ -11,9 +11,10 @@
 
 ## A. 進行中
 
-- **2.1.69（已裝到 Windows 主機，上機驗證中）** — ①丟張後改參考好的那張，Windows 的 SteamVR 路徑也有了（§VR-RFI）②多張顯示卡時依排序挑卡、串流中續期防睡（§VR-ADAPTER-RANK／§STREAM-AWAKE）
-  ③自建 DXVK 隨主機出貨，雙顯卡場次看得到遊戲裡的影片（§VR-DXVK-SHARE）。
-- **兩個會讓遊戲當掉的錯（根因已確定，修法寫好）** — 從 GRIP 的五份當機傾印查到：
+- **2.1.69（三台主機都已換版，上機驗證中）** — ①丟張後改參考好的那張（§VR-RFI）：走我們 runtime 的路徑已驗（CachyOS，23 次丟張都沒送關鍵幀，平均 17～21 ms 恢復）；Windows 的 SteamVR 路徑沒有生效，
+  client 要求的參考張數 1 蓋掉了加深的設定，每次仍送關鍵幀，下一版修（規格已寫好）。②多張顯示卡依排序挑卡，三台都挑對（§VR-ADAPTER-RANK）；串流中續期防睡，要求有掛上，VR 場次的效果還沒驗（§STREAM-AWAKE，見 C 節）。
+  ③自建 DXVK 隨主機出貨，雙顯卡場次看得到遊戲裡的影片（§VR-DXVK-SHARE）。白名單 13 款在真頭盔上都跑過（53～143 fps）。
+- **兩個會讓遊戲當掉的錯（修正已寫好、等下一版上機）** — 從 GRIP 的五份當機傾印查到：
   - §VRAM-PHYS-STALE：雙顯卡驅動層用 `VkPhysicalDevice` 的位址當快取的鍵、整個行程不清；遊戲開場會建立又銷毀多個 instance，位址被重用時拿到已釋放的 handle 而當掉。影響所有雙顯卡遊戲、兩個平台。
   - §OC-SESSION-RACE：OpenComposite 在繪圖執行緒重建 OpenXR 場次時，遊戲主執行緒送平面層會讀到空的場次。
   驗：GRIP 連開十次都進得去；小程式反覆建立與銷毀 instance，修之前會當、修之後不會。
@@ -29,11 +30,10 @@
   剩：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫實測；影像零複製；VideoView 兩句權限提示沒進 .ts。
 - **Windows 更新被 Defender 誤判** — 三次都是「執行自我更新的那一版」約一小時後被判成 Bearfoos.A!ml。更新流程已改掉可疑的寫法，程式碼簽章先觀察、不買。
   剩：下一次正式更新之後用 av_probe 看會不會再被判；發佈閘門的 win-client 每跑一次都可能讓上一版再被判。
-- **The Forest 在 Linux 主機的 VR 畫面上下顛倒** — 單卡與雙卡都一樣；可能是遊戲送的紋理方向（OpenGL 原點，或 VRTextureBounds 的 vMin>vMax）沒有翻回來。
-  驗：方向正確，其他 Unity OpenVR 遊戲不受影響。
-- **Windows 雙顯卡：Sword Trip 在遊戲卸載 OpenXR 時當掉** — 下一場會自動退回 SteamVR；原因沒查，跟上面兩個當機一起看。
 
 ## B. 要寫程式
+
+標「規格已寫好」的正依序實作。
 
 ### 雙顯卡 VR
 
@@ -41,39 +41,49 @@
   吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍（兩次後自動停）。開關是 `kDualVerifyActs`，要連 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly 一起改。〔L489-491〕
 - **兩張卡分工很少的遊戲** — 三類：先畫進中間貼圖、最後才貼到眼睛貼圖的（Premium Bowling、Tilt Brush）；兩眼並排畫在同一張的 Unreal 遊戲（Moss 兩款，第二張卡只分擔右眼擷取與編碼）；
   傳統 render pass 帶 multiview 的原生 Vulkan 遊戲。先量：`dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT`。〔L592-595〕
-- **雙顯卡執行期的已知問題** — Assetto Corsa Competizione 右眼少陰影；第二張卡記憶體用完時擷取環建不起來，主機只看到沒有第一幀；runtime 失敗時不會在同一場退到 SteamVR；
-  遊戲有待更新時 `/launch` 幾秒就失敗，沒有等 Steam 更新。〔L596-597〕
-- **等待逾時（VK_TIMEOUT）的修正只涵蓋舊路徑（§REVIEW-1213 H15）** — `OUT=local` 沒改。〔L767〕
-- **編碼器重試時收場打不斷** — 訊號在 `video.cpp`，收場最多慢 1.75 秒。〔L808〕
+- **遊戲把第二張卡的顯示記憶體用滿，雙顯卡就停掉（§DUAL-VRAM-RESERVE，規格已寫好）** — 我們把較小那張卡的容量如實回報給遊戲，遊戲就真的用到滿，擷取用的影像與編碼器反而配不到。Assetto Corsa Competizione 開場 20 秒就改回一張卡。
+  改成回報的容量先扣掉最多 512 MB 留給自己。驗：Assetto Corsa Competizione 整場維持兩張卡。
+- **Assetto Corsa Competizione 雙顯卡時右眼少陰影** — 原因沒查；現在開場 20 秒就因上一條改回一張卡，要等上一條修好才看得到。改回一張卡之後兩眼畫面都正確。〔L596〕
 - **Android／Quest client 沒有「中途改一張卡」的提示（notice 6）** — Android 目前沒有任何 notice 的顯示管道（狀態碼 23／24／25 已補）。
 
 ### 主機（Sunshine）
 
 - **Steam Controller 的震動沒有轉送** — 震動走 output report（0x80～0x89），主機的虛擬裝置沒有宣告這些編號，也沒有往 client 的路徑（讀程式碼得到，要先用實機確認 Steam 的震動測試確實沒感覺）。
   要改驅動描述符（驅動升版、重簽）、server 轉送、能力位元與 client 寫入。同一次一起做：驅動收到 feature 回應時不比對是不是目前這個請求的，逾時也會把上一個請求的回應交給 Steam。
-- **VR 遊戲卡在主機桌面時要提示** — 遊戲開著卻一直沒送畫面給 SteamVR 時，在頭盔上說明要到主機桌面操作（HITMAN 就是這種）。〔L577〕
-- **協力補幀向量的兩個錯位** — 沒有注視點時用錯中心（左眼約 4% 假向量；可能已被 §VR-SYNTH-EYE-CENTRE 蓋到，動手前先確認）；主機自己加黑邊時向量沒對齊。〔L566-568〕
-- **主機向量還沒做的幾項** — 向量壓縮移到編碼之後；Linux VR 讀回仍是同步等待（`display_linux_vr.cpp`）；Linux VR 改幀率時沒有通知估計器；
-  Linux 平面串流沒有在編碼期間提前取向量（走 FFmpeg 編碼，根治是改走原生 NVENC）。〔L410-411〕
-- **Linux 平面補幀沒接「記住結果」（§FRUC-SRV-HOPELESS）** — 撐不住的顯示卡在 Linux 上每一場仍會從頭再測一次；Windows 已經會讓下一場直接從停用開始。〔L400-402〕
+- **VR 遊戲卡在主機桌面時要提示（§VR-GAME-NOT-IN-VR，規格已寫好）** — 遊戲開著卻一直沒送畫面給 SteamVR 時，在頭盔上說明要到主機桌面操作（HITMAN、要在遊戲裡切到 VR 的 Assetto Corsa 都是）。〔L577〕
+- **場次結束後遊戲自己在主機開起來，之後每場 VR 都連不上（§VR-LAUNCH-LEFTOVER／§VR-GUARD-IDLE-STEAMVR，規格已寫好）** — Steam 還在準備遊戲（處理著色器快取、更新）時就結束場次，
+  收場時沒有行程可關，Steam 卻會把同一次啟動走完：遊戲在主機桌面開起來、順便把 SteamVR 帶起來。Linux 主機看到 SteamVR 在跑就不切換設定，之後每一場都等 100 秒後失敗（錯誤 12），直到有人去主機關掉。
+  改成：收場後繼續盯著那次啟動、起來就關掉；SteamVR 開著但沒有頭盔在用時，先幫忙關掉再開場，真的有人在用就立刻說「主機上有別的頭盔在用」。
+  驗：CachyOS 在處理著色器快取時結束場次，遊戲起來後被關掉、下一場正常；先手動開著 SteamVR 再開場，也能正常開始。
+- **主卡有開 ReBAR、第二張卡沒有時，雙顯卡會中途停掉（§DUAL-REBAR，規格已寫好）** — 主卡看得到整張顯示記憶體，遊戲把動態資料都放進去；第二張卡 CPU 看得到的只有約 214 MB，用到約 124 MB 以上就配不到，雙顯卡就改回一張卡。
+  這是最常見的組合（新主卡加舊卡），兩台測試機的主卡都沒有 ReBAR，所以一直沒遇到。改成第二張卡放不下就放系統記憶體。
+- **Steam 更新遊戲超過 3 分鐘會被當成啟動失敗（§VR-STEAM-BUSY，規格已寫好）** — Steam 會自己先更新再啟動，主機認不出「正在更新」，等滿 180 秒就放棄，頭盔也沒有說明。
+  改成看到更新步驟就繼續等（上限 20 分鐘），頭盔顯示「Steam 正在更新這款遊戲」。〔L596〕
+- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，規格已寫好）** — 向量是對擷取畫面算的，client 卻當成鋪滿整張影像去換算。主機螢幕的長寬比跟串流不同、又沒有切換顯示模式時就會發生：
+  超寬螢幕（3440x1440）串 1920x1080，垂直位移被放大 1.34 倍、格子最多差 247 像素；螢幕有旋轉時連方向都不對。改在主機端補零格並轉正，client 不用改。
+  驗：主機螢幕與串流的長寬比不同時，log 有 `vector layout: …`，補幀畫面的上下（或左右）邊緣不會扯開。
+- **單顯卡半速補幀：主機向量的收尾移到影像送出之後（§VR-MV-AFTER-SEND，規格已寫好）** — Windows 的 SteamVR 路徑要等向量算完才送影像，每張晚約 1.2 ms；同一段等待（平均 5.67 ms）又被當成「主機算太慢」的依據，
+  72 fps 時門檻是 5.56 ms，遊戲重一點的主機會被誤停用。雙顯卡與 runtime 路徑早就是影像先送。驗：半速場次 `[VIPLE-VR-LAT10]` 的 `enc` 中位從 6.6 ms 降到約 5.5 ms，`notReady` 沒有明顯增加。
+- **Linux 平面串流沒有在編碼期間提前取向量** — 走 FFmpeg 編碼，送出與取回之間沒有空檔可以藏；根治是平面串流也改走原生 NVENC。〔L410-411〕
+- **Linux 平面補幀沒接「記住結果」（§FRUC-SRV-HOPELESS，規格已寫好）** — 撐不住的顯示卡在 Linux 上每一場仍會從頭再測一次；Windows 已經會讓下一場直接從停用開始。〔L400-402〕
 - **Linux 主機協力補幀的後續** — Windows 的 HLSL 可以套用 Linux 那套加速寫法；`pick_device` 只挑第一張獨顯（後來改成每場重新選卡，要確認是否已涵蓋）。〔L329, L443〕
-- **vaapi 編碼器的自動碼率完全沒生效** — Linux 上 AMD／Intel 用 vaapi 編碼時，log 照印 updated，實際碼率不會變。〔L432〕
-- **Linux 主機看影片時仍會閒置睡眠（§MEDIA-AWAKE）** — 目前只做 Windows。〔L578〕
-- **要求的解析度套不上主機顯示器（LD-012，1280x720 套不上虛擬螢幕）** — 指定裝置已啟用且列得出模式時會先對齊到模式表。沒指定裝置、裝置還沒啟用、模式表是空的、模式在表裡仍被拒，
+- **AMD 顯示卡與 vaapi 主機的自動碼率沒有作用（§ABR-REBUILD，規格已寫好）** — FFmpeg 的 AMF、vaapi、Media Foundation、Vulkan、libx265、SVT-AV1 只在開編碼器時讀一次碼率，中途改了不會生效，log 卻照印 updated；
+  影響 Windows 上所有 AMD 顯示卡主機與 Linux 的 vaapi 主機（網路變差時碼率降不下來）。修法：沿用 QuickSync 現成的「用新碼率重建編碼器」。手邊沒有 AMD 主機，先用獨立小程式在 AMD 筆電上確認。〔L432〕
+- **Linux 主機串流、看影片時仍會閒置睡眠（§MEDIA-AWAKE／§STREAM-AWAKE，規格已寫好）** — 目前只做 Windows。〔L578〕
+- **要求的解析度套不上主機顯示器（LD-012，規格已寫好）** — 指定裝置已啟用且列得出模式時會先對齊到模式表。沒指定裝置、裝置還沒啟用、模式表是空的、模式在表裡仍被拒，
   這四種仍會原樣送出或失敗；失敗時看 `[VIPLE-RES] dd mode apply failed …`。〔L249-251〕
-- **探測編碼器途中停服務要 5.6 秒才結束（LD-005）** — 探測跑完還會註冊 mDNS、跑 UPnP，可以縮短；Linux 分不出停止原因時仍會以 `startup-interrupted` 上傳。〔L641〕
-- **檔案上傳的收尾（§XFER-CHUNK）** — 服務正常結束時沒有主動收掉進行中的上傳，只靠 24 小時後補清；client 網路整個斷掉時，舊連線佔住約 300 秒，而 client 約 31 秒就放棄。〔L453〕
-- **注視點修正沒涵蓋的部分（§VR-FOVEA-SANE-1214＋§VR-AV1-IDR-QUALITY）** — Windows runtime 路徑沒改；場次中自動降算圖比例時曲線不跟著變。〔L699〕
-- **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀；要在 portalgrab 加上 PipeWire 交付／實取張數的統計才能確認。〔L781-782〕
+- **探測編碼器途中停服務要 5.6 秒才結束（LD-005，規格已寫好）** — 探測跑完還會註冊 mDNS、跑 UPnP，可以縮短；Linux 分不出停止原因時仍會以 `startup-interrupted` 上傳。〔L641〕
+- **檔案上傳的收尾（§XFER-CHUNK，規格已寫好）** — 服務正常結束時沒有主動收掉進行中的上傳，只靠 24 小時後補清；client 網路整個斷掉時，舊連線佔住約 300 秒，而 client 約 31 秒就放棄。〔L453〕
+- **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。〔L781-782〕
+- **主機 log 裡的系統錯誤訊息是亂碼** — Windows 的 `error_code::message()` 回系統字碼頁的文字，直接寫進 UTF-8 的 log（看到的是 `[VIPLE-MEDIA-XCODE] end … reason=client closed or idle: …`）。改成轉 UTF-8 或只印錯誤碼。
 - **資料夾跨磁碟區移動、來源第一個檔就被鎖住時留下兩份（§MEDIA-XVOL）** — 兩份都完整、不會掉資料；刪除計數分不出空檔與空資料夾，所以目前刻意沒改。〔L883〕
-- **`rand_alphabet` 失敗時改丟例外** — 行為會改變，還沒做。〔L729〕
 
 ### 連線（moonlight-common-c、MP-QUIC、中繼）
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
 - **MP-QUIC 場次證明的兩個缺口（SV-R020）** — 同一個 NAT 後的兩台裝置都通過驗證時，仍以 IP 區分而互相覆蓋；主機沒給憑證指紋時，證明沒有綁定 TLS。〔L284〕
-- **控制連線與傳輸的已知缺口** — 重連後要補送目前還按著的鍵（主機現在會放開一次）；relay 的 UDP 隧道送出沒有期限；主機送檔給 client 時以服務身分讀檔；加密控制訊息解密失敗一則就收掉整場。〔L565〕
+- **控制連線與傳輸的已知缺口（規格已寫好）** — 重連後要補送目前還按著的鍵（主機現在會放開一次）；relay 的 UDP 隧道送出沒有期限；主機送檔給 client 時以服務身分讀檔；加密控制訊息解密失敗一則就收掉整場。〔L565〕
 - **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — M17 在 `stream.cpp` 的真正回滾；每個 peer 的憑證 challenge 與 UDP side token（要改協定）；代理 /cancel 5 秒逾時回 500；
   經中繼啟動時不讀憑證指紋（§QUIC-PIN）；檔案分享的同磁碟 rename、計數、resolve、讀檔與 mkdir 仍用路徑操作。〔L748, L755-761〕
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。〔L233〕
@@ -81,24 +91,28 @@
 ### Qt client（Windows／Linux／頭盔）
 
 - **單顯卡補幀：細線斷續** — 傾印看到球網上緣與桌面中線有斷續。傾印時頭盔不走「直接使用主機向量」的路徑，要先確認正式路徑是否也有。
-- **影片播放器離開後主機一度顯示離線** — 還沒處理。〔L555〕
-- **影片最後一包損壞時不判定播完** — 還沒做。〔L567〕
+- **螢幕接到另一張顯示卡時改用較慢的畫法（§DXGI-ADAPTER-FALLBACK，規格已寫好）** — 混合顯示卡筆電開著 client 時才接上外接螢幕，系統查不到視窗在哪張卡，client 整個放棄 Direct3D 11、改走 Vulkan：開始串流多 1.5 秒、
+  解碼由 0.2 ms 變 2.9 ms（匿名 log LD-054）。改成自己查螢幕接在哪張卡，再不行就逐張卡試。同一份規格也讓「輸入停頓」的 log 標出是不是接拔螢幕造成的。
+- **RIFE 補幀太慢時沒有自動降級（§RIFE-TIER-BLIND，規格已寫好，下一版發佈前要修）** — 沒有光流硬體的 NVIDIA 卡（GTX 16／10 系列）在 Linux 上退回一般補幀時會用 RIFE，推論尺寸又選到 256：1660 Ti 一次要 14～27 ms，超過一幀的 16.7 ms，
+  1080p60→120 只畫得出 46 fps。自動檔位讀不到這條路徑的耗時（一直是 0），不降反升。2.1.33 修好「沒有 ReBAR 的卡載入 RIFE 失敗」之後才出現，還沒發佈。改成尺寸夾到 128、耗時餵給自動檔位、真的太慢就整場改用一般補幀。
+- **影片播放器離開後主機一度顯示離線（規格已寫好）** — 輪詢剛恢復時給寬限，不因一兩次逾時就標離線。〔L555〕
+- **影片最後一包損壞時不判定播完（規格已寫好）** — 排空解碼器時收到錯誤要當成播完。〔L567〕
+- **換成主機轉檔的畫質後，幾秒就跳回原檔（§MEDIA-CHUNK-EOF，規格已寫好）** — 頭盔上的 FFmpeg 把「轉檔串流正常收完」回報成讀取錯誤，播放器當成斷線就退回原檔（頭盔＋CachyOS 主機實測）。
+  驗：先跳到離片尾不到 2 分鐘再換畫質，主機 log 看到 `reason=done` 之後，頭盔還能一路播到片尾，不再出現 `the transcoded stream broke`。
 - **音訊佇列卡住時自救（LD-038／LD-007）** — 沒做，等新狀態的外部資料。〔L647〕
 - **Windows 選 Vulkan renderer 卻落到 D3D11** — 補幀後端設主機協力時會發生，既有行為。〔L772〕
-- **設定頁的 ws:// 範例字串** — 明文 ws:// 已只准私網位址，SettingsView 的範例字串還要改並走翻譯流程。〔L754〕
-- **連續兩場串流時第一場沒有 `CLIENT DISCONNECTED`** — 每場還各有一次 `[VIPLE-BCAST-HOLD] multi-link still not usable`，舊版也這樣，原因沒查。〔L629〕
+- **主機網頁的網路頁還拿 ws:// 當範例（規格已寫好）** — 明文 ws:// 已只准私網位址；client 設定頁早就改成 wss://。〔L754〕
 - **VR 啟動時間剩下能省的** — 點遊戲到能玩約 10 秒，主要是主機起遊戲 6.4～7 秒（Steam 步驟與遊戲自己載入，改不了）。介面與串流改成同一行程還能省約 1 秒，
   但要拿掉子行程隔離，風險高、排後面；解碼器探測跨場快取要做就只存硬解成功的結果。
 
 ### Quest（正式發佈前處理）
 
-- **影像轉換等待逾時後，結束串流或換格式可能在 GPU 還在用時釋放資源（R075）** — 要 Quest 實機。
 - **雙顯卡的一幀兩張** — 2.1.65 起每眼一組目標，右眼不再蓋掉左眼；實機驗過才能拿掉 Android「不提一卡一眼」的限制（§REVIEW-1213 H14）。
 - **升到 OpenSSL 4 時影片模式的憑證驗證要重新設計** — `certscope.h` 的 `verifyNameOf`。〔L569〕
 
 ### Android
 
-- **設定頁缺翻譯** — 三個新分類標題（`category_external_display_settings`、`category_network_settings`、`category_logdrop_settings`）在其他 26 個語系顯示英文；「Bold editorial design」是寫死的英文。〔L390-391〕
+- **設定頁兩處翻譯（規格已寫好）** — 外觀的「Bold editorial design」是寫死的英文；越南文有一句混了英文的 and。三個新分類的標題 27 個語系都已有譯文。〔L390-391〕
 - **下一版 release notes 寫明：舊的 Debug 版 Android app 不會原地升級，要重裝重配對** — 套件名稱不同。
 
 ### Linux 安裝
@@ -108,8 +122,6 @@
 ### 測試工具
 
 - **網路回歸框架的頭盔案例改用主機端注入** — 2D 案例已改（`run_devclient.sh`、`lib/hostblock.sh`）；頭盔案例還是舊流程。Windows 主機做不出「只擋出口」，要撐大 RTT 的案例改用 Linux 主機的 tc。
-- **`tests/vr_preflight` 的 `check` 連結失敗** — 缺 `VrHostHold`、`BrowserAllowlist`、`HostActionFlow` 的替身。〔L608〕
-- **翻譯檢查工具 `script_check.py` 沒有輸出** — 是工具問題。〔L716〕
 
 ## C. 只差驗證（程式已在）
 
@@ -117,13 +129,14 @@
 
 ### 頭盔＋Windows 主機
 
-- **Windows 雙顯卡時遊戲裡的影片不見（§VR-DXVK-SHARE）** — 自建 DXVK 2.1.69 起隨主機出貨。差：白名單各跑一場、跑滿一小時後查 Defender；Rise of the Tomb Raider 與 CarX 的影片也看一次（CarX 要使用者自己開）。〔L514, L573-575〕
-- **雙顯卡「啟用＝強制用兩張卡」的三種情況（§DUAL-RULES）** — `dual-test.conf` 設 `fail_open = 4`（應先都開在第一張卡、再改一張重開）；帶著舊的過熱／速度紀錄升級，仍要用兩張（`decision dual … code=0`）；Linux 主機中途離開再接回（`/resume`）要沿用原本的決定。〔L475-482〕
+- **Windows 雙顯卡時遊戲裡的影片不見（§VR-DXVK-SHARE）** — 自建 DXVK 2.1.69 起隨主機出貨；Pixel Dungeon VR 的影片兩眼都看得到了。差：PowerBeatsVR 進到有影片的畫面；CarX 的影片（要使用者自己開）。
+  兩款都正常後，把它們的自動分眼從「只有 Linux」改成兩個平台。〔L514, L573-575〕
+- **雙顯卡場次中途離開再接回（§DUAL-RULES）** — Linux 主機 `/resume` 要沿用原本的決定（`decision dual … code=0`）。開不起第二張卡時改一張重開、舊的過熱與速度紀錄不算數，都已驗。〔L475-482〕
 - **執行中核對第二張卡有沒有畫錯（§DUAL-VERIFY）** — 第一張卡短暫也畫右眼來比對，目前只記 log。差：各款遊戲多收資料，確認沒有誤判（核對結果要是 `same`／`converged`），再調 `viple_layer_verify.h` 的門檻；白名單跑過的都沒有誤判。〔L489-503〕
 - **雙顯卡半速補幀：頭盔過載時自動暫停與恢復（§VR-SYNTH-DUAL）** — 補不出來時應自動暫停補幀、負載降下來再恢復，並顯示在頭盔狀態面板。差：讓真頭盔真的過載一次，看有沒有暫停與恢復。〔L372-376〕
-- **單顯卡 VR 預設用 AV1（§VR-AV1-DEFAULT）** — 差三種退回：2.0.417 的舊頭盔 client 應照舊用 HEVC；帶 `--vr-10bit` 應走 HEVC Main10；AV1 臨時不能用時應退 HEVC 而不是回 400。在 Windows 主機配頭盔跑，看 log 的 `av1 mode=auto` 與 `codec=`。〔L504-508〕
+- **單顯卡 VR 預設用 AV1（§VR-AV1-DEFAULT）** — 差兩種退回：2.0.417 的舊頭盔 client 應照舊用 HEVC；AV1 臨時不能用時應退 HEVC 而不是回 400。看 log 的 `av1 mode=auto` 與 `codec=`。（10-bit 走 HEVC Main10 那條在頭盔上驗不到：它的解碼器只輸出 8-bit，會改用 8-bit 並在 log 說明。）〔L504-508〕
 - **雙顯卡：Windows 上縮放擷取的亮度** — runtime 縮放擷取時實際格式是 UNORM、原本當 sRGB 會偏亮；修正後還沒在 Windows 主機看過。〔L589-590〕
-- **一卡一眼開擷取失敗時重試** — 重試成功已驗。差：重試中途收場要能打斷、socket 重試、重試用完放棄；Windows 主機雙顯卡跑一次抖動模式看算圖時間（讀程式碼推測 4 個 pipe 編號都占用時，遊戲最壞卡約 150 ms）。〔L806-809〕
+- **一卡一眼開擷取失敗時重試** — 重試成功、重試用完放棄都已驗；畫面尺寸一直變的場次也沒有卡住（最長一幀 14 ms）。差：重試中途收場要能打斷、socket 重試。〔L806-809〕
 - **runtime 單卡路徑的擷取環重建上限（§VR-XR-RING）** — 驗：開一款動態解析度的 VR 遊戲，log 裡重建次數有上限（前 2 次立即，之後每 10 秒最多一次）、沒有連續黑畫面。〔L825-826〕
 - **遊戲離開 VR 後卡住的通知（§VR-GAME-STUCK-NOTIFY）** — 主機強制關掉卡住的遊戲時，client 要顯示「遊戲沒有正常關閉，已幫你關掉」。差：Steam Frame 頭盔上實際顯示；桌球從選單正常離開時不可觸發（只驗過強制結束）。〔L730-732〕
 - **兩條連線同時短暫不通不結束整場（§CTRL-SENDFAIL-GRACE）** — 從主機端丟包碰不到，要讓 client 真的送不出去。驗：頭盔換頻道或熱點搶無線電時，看 client log 的 `transient outage grace`。〔L810-814〕
@@ -131,7 +144,6 @@
 - **頭盔熱點頻道固定（§VR-HOTSPOT-CH-STABLE-1214）** — 頭盔腳本改寫穩定的熱點頻道；頭盔版本建好後，看熱點頻道在 Windows 與 Linux 主機上的行為。〔L682-683〕
 - **場次啟動中收到結束不可卡住** — 驗：啟動中送 `/cancel` 20 次，主機 log 沒有 `Hang detected`、下一場連得上。〔L832-833〕
 - **主機過載時的擷取健康判斷（§VR-RUNTIME-HEALTH）** — Windows 主機的 SteamVR 路徑會記錄擷取過載；一般場次 5 分鐘沒有誤觸。差：真的過載時有沒有觸發。〔L377〕
-- **注視點周邊加粗有沒有進編碼器** — 驗：周邊 +26 與 0 各錄一場，比畫面位元組；只量事實，改不改另外決定。〔L855〕
 - **影片自動調整畫質（§MEDIA-QUALITY／§MEDIA-XCODE）** — 連線不夠快時改播主機轉檔的串流。差頭盔實機換來源：畫面不停、影音同步、跳轉正常、兩個硬體解碼器能同時開；Windows 主機的轉檔串流也還沒實際播過；另看暫停很久、緩衝滿時 120 秒斷線與 client 重開。用頭盔跑 `play --test-script` 的 `xcode=<kbps>` 就能強制換來源（Windows client 與 x64 AppImage 沒有播放器）。〔L520-526〕
 - **client 審查修正：頭盔（§REVIEW-1215）** — 正常場次沒有出現 `[VIPLE-XR-WATCHDOG]`（106 場）。差：更新率還原標記讀到一半出錯不誤刪、影片模式換畫質途中結束時的續播位置。〔L617〕
 - **VR 介面看不到時停止重畫（§VR-SHELL-VIS）** — 介面在視野外或系統不要畫持續 1 秒就停，看得到立刻恢復並補最新一張。驗：真頭盔開 VR 介面（PCVR 場次不經過這個介面，模擬也看不到），看 `[VIPLE-SHELL-VIS]`。〔L414-419〕
@@ -140,16 +152,15 @@
 - **頭盔 log 上傳** — 驗：指向本機的假收件端上傳一次，測完關回去。〔L849〕
 - **頭盔安裝程式只動自己建的 Steam 捷徑（§SHORTCUT-OWN）** — 驗：頭盔上另放一個指向同一啟動器的捷徑，更新一次，那個捷徑不可改變。〔L830-831〕
 - **雙顯卡的其他幾項** — §VR-DUAL-MV：主機向量與頭盔自己估的畫質比對（含分塊、左右眼交界），和 `vr_fruc_srv = disabled` 同場對照編碼時間；§VR-RSCALE-RT：顯示卡真的撐不住的設定連跑三場，看 `down` 之後停住不來回；§VR-RT-PACE：GRIP（約 40 fps）重驗，遊戲跟不上時要維持格線；§DUAL-QUAD：一款 Vulkan 遊戲。看 `[VIPLE-XR-QUAD]` 的 `other layers` 統計，再決定要不要畫圓柱／天空盒這幾種平面層。
-- **沒有輸入也不會讓主機睡著（§STREAM-AWAKE）** — 2.1.69 起串流中每分鐘續期。驗：沒有輸入串流超過 15 分鐘，主機不睡。
+- **VR 場次進行中主機不睡（§STREAM-AWAKE）** — 2.1.69 起串流中每分鐘續期。平面串流本來就會要求螢幕不關，分不出效果；VR 場次沒有那個要求，才是這次要救的情況。驗：停用主機上的防睡排程，不動手把跑 VR 16 分鐘以上（閒置睡眠設 15 分鐘），主機不睡。
 
 ### 頭盔＋CachyOS 主機
 
 - **VR 掉到半速之後要能升回全速（§RATE-CAUSE-HOST-DRIFT）** — 半速時學提前量那一半已驗（頭盔姿態落後中位 0 ms，101 場）。差：CachyOS 雙卡掉到半速後 60 秒內出現 `request div=1`；近兩天降半速的 5 場都沒等到升回。〔L679-681〕
-- **Linux 單顯卡注視點分塊（§VR-SINGLE-TILES）** — CachyOS 把算圖比例設 150、帶 `--vr-dual-gpu off` 跑一場，log 要有 `[VIPLE-VR-FOVEA] single encoder tiles: … encodes`（接縫與跟隨見 D 節）。〔L556〕
-- **Linux 主機的 VR 場次（§CUDA-CAPTURE-GPU、§VR-SYNTH-DUAL、§VR-FOVEA-QP、§FLAT-MV-READBACK-CACHED）** — 這四項在 Linux 都還沒跑過 VR 場次，可用 CachyOS 桌機跑同一場看完：編碼裝置跟著擷取的卡（有影像）、雙顯卡半速時頭盔補得出中間那一格、分塊場次印 `periphery qp delta=`、`[VIPLE-VR-FRUC-SRV] grid configured: … readback=cached` 並量改前改後的耗時差。〔L362, L376, L378, L442〕
+- **Linux 主機單顯卡半速補幀的成本（§FLAT-MV-READBACK-CACHED）** — 功能都已在 CachyOS 場次看到；頭盔合成一格的 GPU 時間 p50 是 7.05～8.85 ms，比接 Windows 主機時高，但有效樣本只有 15 秒。驗：跑滿一場再判斷。
 - **審查修正批次 B 的 Linux 部分（§REVIEW-1213 M9／M23／M24／H13／H15／H16）** — 只有容器建置與單元測試。驗：CachyOS 主機實機串流，含虛擬手把、雙顯卡、開場即結束。〔L762-766〕
 - **有反作弊的遊戲在 Linux 上「自動」要用一張卡（§AUTO-ALL）** — 沒有反作弊的清單外遊戲已驗會選兩張。
-- **頭盔連 Linux 主機的丟張（§FRAME-HOTSPOT-LAN-IDLE、§VR-RFI）** — 每眼 2160 全速：`[VIPLE-VR-HOTSPOT] … paused for this session` 出現，`[VIPLE-VR-LOSS] 10s` 的 lossEvents 明顯少於每 10 秒 2～5 次，`recover avg` 在 30 ms 內。
+- **主機不加入熱點時，頭盔要暫停自己的熱點（§FRAME-HOTSPOT-LAN-IDLE）** — 主機把 `vr_hotspot_autoconnect` 關掉跑一場，client log 要有 `[VIPLE-VR-HOTSPOT] … paused for this session`。
 - **雙顯卡的平面層（§DUAL-QUAD）** — Linux 主機跑一款有遊戲內選單面板的遊戲，兩眼都要看得到。
 
 ### 外網或 VPN
@@ -168,14 +179,14 @@
 - **補幀渲染器修正（R059／R064／R067）** — 差實機：低延遲模式畫面不倒退、有黑邊時向量對齊影片區域、NVIDIA 光流失敗不卡死、swapchain 失效自動重建（`[VIPLE-VKFRUC-SWAPCHAIN]`）。RIFE 三倍見 E 節。〔L560〕
 - **2D 補幀幀與真實幀放大一致** — 驗：開發機對 Windows 主機開補幀並放大，比兩種幀的畫面。〔L859〕
 - **MP-QUIC 由失敗紀錄重建替代路徑（§Q-RECOVER-DEADIF）** — 同一張網卡往兩個替代位址的路徑輪流斷線時，不應再漏掉其中一條。差：一場讓替代路徑反覆斷線的多網卡場次。〔L463〕
-- **client 審查修正：QUIC 輸入與模擬測試** — 跑一場用 QUIC 送輸入的場次，主機 `[VIPLE-INPUT-*]` 不可遺失或亂序；`tests/vr_repair_sim`、`vr_loss_hold_sim` 的 `run_tests.sh` 要重跑。〔L621〕
+- **client 審查修正：QUIC 輸入** — 跑一場用 QUIC 送輸入的場次，主機 `[VIPLE-INPUT-*]` 不可遺失或亂序。〔L621〕
 - **12-14 獨立審查修正（§REVIEW-1214）** — 改幀率時編碼器建不起來要退回上一個幀率、TCP／TLS 半開時中繼不可卡死。差：改幀率退回路徑（FPS-FALLBACK）、非 pcvr 的 VR 場次、relay 執行緒自己卡在 send、TLS 半開，都沒跑過；Linux 建置。〔L712-714〕
 - **經中繼串流（§RELAY-PLAN）** — 只在開發機的本機迴路驗過。差：對 Windows 主機跑一場；經外網 WebSocket（Cloudflare）加動態畫面、高碼率看丟幀。〔L733-736〕
 - **切換顯示模式不卡主執行緒（§MODESET）** — 跑過的場次都沒有真的切換。驗：開一場需要換解析度／更新率的串流，`[VIPLE-MODESET]` 沒有 blocked 警告、畫面不凍。〔L804-805〕
 - **2D 游標與鍵盤** — 驗：游標的 I 形、在螢幕邊緣、HDR 下的樣子；頭盔鍵盤中英切換。〔L860〕
 - **等待中 client 就退出** — 驗：主機不可留下殘存的啟動。〔L861〕
-- **介面翻譯補齊** — Qt 30 語系、Android 26 語系的新字串沒在介面上看過。驗：開發機與 Android 模擬器切到幾個非中英語系，看 VR 卡住的提示與 `vr_launch_*` 對話框。〔L715-716〕
-- **拿掉 DirectML 補幀（§NO-DML）** — 舊設定會自動遷移。驗：開發機實際打開設定頁，看補幀下拉、品質選單、中文 tooltip 與有無 QML 錯誤；用選 Vulkan 的舊設定啟動，看 `[VIPLE-FRUC-MIGRATE]` 轉成 Generic；Linux 建置；主機協力那場 24 秒因 `client_render_slow` 退回 Generic，要跟舊版對照是否既有。〔L717-720〕
+- **介面翻譯補齊** — Android 的日、韓、德設定頁已在實機看過，26 語系 335 句過時的譯文已重翻、等併入下一版。差：Qt 其他語系的 VR 卡住提示與 `vr_launch_*` 對話框。〔L715-716〕
+- **拿掉 DirectML 補幀（§NO-DML）** — 設定頁已看過。差：用選 Vulkan 的舊設定啟動，看 `[VIPLE-FRUC-MIGRATE]` 轉成 Generic；主機協力那場 24 秒因 `client_render_slow` 退回 Generic，要跟舊版對照是否既有。〔L717-720〕
 - **檔案管理跨磁碟區搬移（§MEDIA-XVOL、審查 R047）** — 程式路徑與 Linux 主機端已驗。差：在 client 介面實際操作——大檔移動途中取消、含唯讀檔的資料夾、正被播放器開著的影片；`.lnk` 捷徑當一般檔複製；資料夾裡有符號連結或 junction 時事先拒絕並說出是哪一個；Linux client 的 `renameat2` 分支；Windows 主機在兩個磁碟機的分享資料夾之間移動與取消。〔L296, L464, L872-885〕
 - **client 審查修正：封面與 log 上傳** — 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾，要在沒有快取的主機上看一次。〔L622〕
 - **輸入停頓看門狗減少誤報（LD-040）** — 實際串流一場看 `[VIPLE-INPUT-WAKE] late=`，再從下一批匿名 log 判斷 SDL 有沒有真的漏叫。〔L646〕
@@ -185,7 +196,6 @@
 
 ### Linux client 或主機
 
-- **沒有 ReBAR 的顯示卡用 RIFE 補幀（§RIFE-SMALLBAR）** — 原本顯示記憶體配置太大，每次都載入失敗、退回 block-match；已修，開發機比對通過。驗：CachyOS（1660 Ti）補幀後端選 RIFE 串一場，log 要有 `BufferPool … small BAR` 與 `init OK`，並看幀率撐不撐得住。〔L275-277〕
 - **Linux 主機協力補幀：畫面大範圍有動時的耗時（§FLAT-MV-DEDUP／BOX／GATHER）** — 送出前的等待已從約 8 ms 降下來，但量到的都是幾乎靜止的桌面。驗：CachyOS 桌機跑大範圍動態畫面，看 `[VIPLE-FRUC-SRV-TX]` 的 `after_encode_ms` 是否約 1.5～3、`server 10s` 的 `pack_ms` 約 0.3～0.6（`zero_cells` 不能再是 98～99%）。〔L440-446〕
 - **client 審查修正：Linux（§REVIEW-1215）** — Linux 實機跑 `vkfruc.cpp` 渲染器（初始化檢查、overlay 重新配置失敗、submit 失敗補記 device lost）、DRM 直接輸出與 VAAPI。〔L616〕
 - **審查修正批次 E 的 Linux 繪圖路徑（§REVIEW-1213）** — 差：Linux client plvk 場次（看第一幀會不會自鎖）、DRM 直出、VAAPI／軟體解碼時第二張 acquire 失敗要能重建（H20）。另：主機協力補幀的預設碼率沒實機比對數字。〔L768-772〕
@@ -202,9 +212,9 @@
 
 ### Android
 
-- **指定的影像編碼被換掉時 log 要說明（§CODEC-LOG）** — 指定 AV1 但主機編不出時會改送 HEVC，並印 `[VIPLE-CODEC]`。桌面版已驗。差：Pixel 5 選 AV1 連 CachyOS 桌機，logcat 要有對應的兩行；編碼選「自動」時一行都不該有。〔L333-334, L346-347〕
-- **審查修正批次 C 的 Android 部分（§REVIEW-1213）** — 當時手機不在線。驗：Pixel 5 串流一場，涵蓋 FEC 與 MP-QUIC。〔L773-776〕
-- **主機供幀判定（§SRV-CAP）的 Android 端與頭盔子行程錯誤訊息** — client 要記出主機是內容慢、編碼慢還是主機停頓。驗：Android 串流看有沒有 `[VIPLE-SRV-CAP]`；頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。〔L778-782〕
+- **編碼選「自動」時不該有說明（§CODEC-LOG）** — 指定 AV1 而裝置不能解時的說明已在 Pixel 5 看到。差：選「自動」跑一場，`[VIPLE-CODEC]` 一行都不該有。〔L333-334, L346-347〕
+- **審查修正批次 C 的 Android 部分（§REVIEW-1213）** — Pixel 5 用 MP-QUIC 串流 17 分鐘正常，但整場沒有丟包。差：有丟包、要靠 FEC 補的一場。〔L773-776〕
+- **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。〔L778-782〕
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。〔L721-723〕
 - **外接觸控板頁殘留的長寬比（§ASPECT-1610）** — Android client 用過外接觸控板頁後會留下長寬比設定，已改成勾「延展」時清掉，實機沒驗。驗：Android 裝置先開過外接觸控板頁，再勾延展串流，畫面應填滿螢幕，並看 log 的 `[VIPLE-ASPECT]`。〔L195-199〕
 - **MP-QUIC 場次證明：舊 client 連新主機（§Q-SESSION-TOKEN）** — 主機會驗證 QUIC 連線屬於哪一場串流，新版兩端已驗過；舊 client 應照舊能連，只在 log 標記。差：拿不支援場次證明的舊 client 開 MP-QUIC 連新主機，主機 log 要出現 `unverified`，串流正常。〔L280-287〕
@@ -226,11 +236,6 @@
 - **主機自我更新的提權強化** — 驗：`update_e2e.sh pre` 通過；單獨執行時不按 UAC 會在換檔前取消；服務裝在含空白的路徑，更新後仍是 Running。〔L827-829〕
 - **主機網頁介面** — 驗：新開關能存、詢問卡、手動上傳連按兩次不卡、疑難排解頁、問題回報的彈出視窗被擋時有提示、常駐圖示的回報選單。〔L867〕
 - **喚醒後馬上開 VR 的自動挑卡（§VR-ADAPTER-RANK）** — 2.1.69 改成依排序挑卡，主機上一般開場挑對。驗：剛睡醒就開 VR，仍挑到接螢幕的那張。
-
-### 不用上機
-
-- **第二意見審查漏掉的 4 批（R019、R035、R067、R089）** — 當初沒產出報告，補跑完要再對照一次。〔L609〕
-- **審查裡還沒處理的 medium／low** — 當時記著核對後成立的項目，以及約 780 條沒核對的；後面兩波（伺服器 36 批、client 與 Android 56 批）是否已全部涵蓋，要對審查登記簿確認。〔L639〕
 
 ### 順手看到再驗（影響小或觸發條件很少見）
 
@@ -260,11 +265,9 @@
 - VR 卡住提示的非繁中譯文沒有人審過。〔L732〕
 - xr_capture 重新連上的 COPYING slot、NVENC 裝置遺失偵測（U047#4）沒在實機觸發過。〔L729〕
 - 開 portal、關 Wayland 的 Linux 建置組合：容器建過，沒有用真的 portal 跑過。〔L729〕
-- `test_network.cpp` 的期望值沒編譯過。〔L728〕
 - 批次 B：旋轉螢幕、第二張顯示卡逾時、driver 卸載沒實測；廣播閘門用位址識別，理論上有 ABA 問題。〔L766-767〕
 - 批次 C：Android 與 MP-QUIC 的失敗路徑無法注入，沒在實機看到。〔L776〕
 - `--openxr` 的 Windows 建置可以編過，但沒跑過串流。〔L862〕
-- 麥克風補包的離線測試還沒在 Linux 完整單元測試裡跑。〔L871〕
 
 ## D. 等使用者
 
@@ -335,6 +338,7 @@
 - **Linux 的其他顯示卡組合** — AMD／Intel 內顯接螢幕＋NVIDIA 編碼、三張以上的卡、單卡機器的運算選卡回歸；wlroots、X11、portal、NvFBC 擷取的環境。〔L209-210, L345, L362, L379-380, L442〕
 - **沒有 AV1 硬解的顯示卡＋Windows（§AV1-HW-GATE）** — 量按下開始到解碼器就緒的時間；Linux 已從約 15 秒降到約 2 秒。〔L271-274〕
 - **兩張都能編 AV1 的主機** — 雙顯卡用 AV1 的場次（§VR-DUAL-AV1）與關鍵影格大小；目前只驗過「條件不成立時跟以前一樣」。〔L682-683〕
+- **主卡有開 ReBAR、第二張卡沒有的主機** — §DUAL-REBAR 的真實環境；手邊只能用模擬的上限驗。
 - **兩顆以上 NVENC／NVDEC 的顯示卡** — 分割編碼；client 多條解碼佇列平行解兩路（§VK-MULTIQ）。
 - **Meta Quest（§QUEST）** — OpenXR 那一端的手把、姿態、自動半速；遊戲卡住／當掉的提示；憑證指紋釘選 `[VIPLE-QUIC-PIN] verified`；指定 HEVC 的匯入修正（M20）；音訊層六項修正；常駐鎖（連開關 20 場不中止，才能拿掉
   `moonlight-common-c.pro` 的 `android: DEFINES -= LC_DEBUG`）；啟動失敗原因的提示；背景被收掉不算當機（LD-042）。`xrphase.h` 的 vblank 常數不可套用到 Quest。〔L618, L625, L642-645, L732, L744-749, L773-776, L835-836〕
@@ -357,6 +361,7 @@
 
 ## F. 值得做、還沒排
 
+- **場次中自動降算圖比例時，注視點曲線跟著變** — 只有 Windows 的 SteamVR 路徑、而且算圖是串流 1～1.25 倍（不分塊）時才用曲線；算圖中途降到跟串流一樣大，中央就沒有多的細節、周邊卻仍變模糊。要多一條通道讓兩端同時換參數，影響小。〔L699〕
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），
   要有兩張網卡的 client（頭盔，或接上 Wi-Fi 的筆電）；client（Qt、頭盔、Android）的「多連線」開關。注意：同網段的雙網卡 client 兩條都配到 server 的同一個位址，server 的第二張卡不會被用到。
@@ -367,11 +372,13 @@
 - **弱卡只編一隻眼（§VR-ENC-OFFLOAD）** — 量過不划算：host 的 1660 Ti 單眼 HEVC p95 約 9 ms，強卡自己編兩眼只要 3.1 ms。弱卡解除降頻或換卡後再重測（`Sunshine/tools/enc_offload_probe/`）。
 - **雙顯卡研究借鑒剩下的** — 依 swapchain 的 LUID 選卡、1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、無頭 Monado 進到 FOCUSED；
   PCIe 門檻（現在 3.0 GB/s）依一卡一眼實測的跨卡流量再調。
+- **OpenComposite 的平面層清單沒有鎖** — 遊戲在主執行緒增刪平面層時，理論上會跟送畫面的執行緒打架；目前沒有當機證據，再看到同類當機才修。
 - **觀察：CachyOS 桌機開虛擬螢幕時有時會停 6～7 秒** — KWin 關掉實體螢幕的那一刻，主執行緒卡在顯示驅動裡約 6 秒，我們改不了。`kscreen-doctor` 的上限已由 5 秒放寬到 12 秒；
   待驗：連開 10 場都沒有 `setup gave up`。
 - **觀察：雙顯卡場次掉到半速的時間點不在注入的斷線窗內（12-19 真頭盔，只有一場）** — 原因沒查；再看到同樣情況才追。
-- **觀察：ACC 雙顯卡會因第二張卡顯示記憶體不足（6 GB）改由第一張卡畫兩眼** — 照設計運作、有提示。
 - **觀察：CachyOS 在 2.0.562 出現過一次 Xid 31** — 之後沒再出現，原因沒查。
+- **client 主動離開時主機分不出來** — 正常結束時 client 送的斷線跟「逾時斷線」長得一樣，主機會當成出口塞住、多保留場次 1～2 秒（平面與 VR 都是）。讓 client 斷線時帶一個值就能立刻收場，
+  結束後馬上再開會快一點；舊 client 照舊。
 - **觀察：host 的虛擬螢幕沒有 1280x720 模式** — 手機要 1280x720 時主機改設 1366x768，桌面等於被非等比縮放（差很小）。可評估在模式表加 1280x720。
 - **觀察：Android 補幀在 Adreno 上 timer query 不可用** — GPU 成本只有 glFinish 取樣、沒有 p95，判讀補幀成本時要知道。
 - **觀察：上一場收掉約 40 秒後再開，主機送了 steam://launch 但 46 秒遊戲都沒起來**（`result=aborted`、`streamed=0`）— 只看到一次。

@@ -1056,7 +1056,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
   M1b 修正 `qpc_time_difference`（舊版小 10⁴ 倍）後才有意義；桌面 session 正常情況下不會出現 warning。
 - `[VIPLE-VR-CAP] init_device: no adapter selected`：`display_base_t::init_device` 收到空 adapter（DDA／WGC 不會走到）。
 - **M1b V3（VR 擷取，`display_vr_t`）**：
-  - `[VIPLE-VR-CAP] init adapter=<desc> luid=<match|n/a> size=<W>x<H>@<hz> mode=<probe|live>`：建立時一次。選卡（K22）只收非軟體、VendorId≠0x1414、能建 FL 11_0、而且 `D3DKMT` ADAPTERTYPE 不是間接顯示（IddCx，例：MTT VDD 會在 DXGI 裡冒充成同名實體卡）的adapter；候選多於一張又沒有 `vrcompositor_adapter` 紀錄 → `VR_DISABLED: adapter mismatch …`（fail closed）。
+  - `[VIPLE-VR-CAP] init adapter=<desc> luid=<match|n/a> size=<W>x<H>@<hz> mode=<probe|live>`：建立時一次。選卡（K22）只收非軟體、VendorId≠0x1414、能建 FL 11_0、而且 `D3DKMT` ADAPTERTYPE 不是間接顯示（IddCx，例：MTT VDD 會在 DXGI 裡冒充成同名實體卡）的 adapter；`adapter_name` 有設時只留符合的。多張候選改依 `vr_adapter_rank.h`（§VR-ADAPTER-RANK）自動挑選，不再因多卡而 fail closed（僅 0 張可用硬體卡或 `adapter_name` 無符合卡時回 `VR_DISABLED`）。
   - `[VIPLE-VR-CAP] opened gen=<n> ring=<W>x<H> released=<k>` / `first frame gen=<n> …` / `frame source gen=<n> is on a different adapter; reinit` / `ring … != display …; reinit` / `open gen=<n> failed: <open-texture[i]|open-shared-fence|open-consumed-fence>`。driver generation 換了只重開 ring，不重建 encoder。`released`（§VR-RING-RELEASE，2.0.0）＝開 ring 時直接交還 driver、沒複製的幀數：同一個 generation 換消費者（例：VR 斷線後 `/resume`），上一個消費者停掉後 driver 發布的最後幾幀（最多 3 個 slot）不論是否過期都放回；舊版用 read_latest() 排空，停過 1 s 以上那一筆會被 §B.8 時間窗判不合格而不交還，driver 沒有 slot 可用、只剩 10 fps 重送幀。
   - `[VIPLE-VR-CAP] 10s: gen= copied= skipped= fenceTimeout= invalid= stale= black= released= evtToPush p50/p95 presentToPush p50/p95 echoAge p50/p95`：健康時 invalid／stale／fenceTimeout 為 0，`released` 只在換消費者或等幀逾時 100 ms 時才可能非 0（交還曾被判不合格、沒複製的幀）。`echoAge`（V6 起）＝echo 樣本發布到 tracking ring → app Present，涵蓋延遲預算第 3＋4＋5 項，只算 ECHO_MATCHED 的幀（S3-09 用）。`black` 只在 driver 回報 HMD_PRESENTING 前（10 fps 黑幀）。
     - **evtToPush 的健康門檻是有條件的**（2026-10-09 更正）：p95 ≤ 1.5 ms 只在**沒有遊戲負載**時成立（V3 host 實測 0.33 ms）；SteamVR 儀表板開著（第 0 層是合成器自己的貼圖）時也會隨遊戲負載升高（每眼 4328 時 p50 1.4／p95 3.1 ms）。遊戲貼圖直接當第 0 層（直通）時，driver 的合成排在遊戲這一幀的 GPU 工作之後，等 fence 就是在等遊戲算完：**直通加上有負載的遊戲，p50 2～3 ms 是正常的**（2026-10-09 那一場事件前 20 個視窗 p50 1.70～2.44、p95 2.07～2.72 ms），而且跟著遊戲每一幀的 GPU 負載走（2026-10-10：解析度倍率 300%、遊戲仍是每秒 120 幀時 p50 5.8 ms）。沒有人配戴的場次（模擬頭盔、Monado、頭盔放著）host 的儀表板多半整場開著，走不到直通。要量和配戴相同的直通，場次前在 `<host>` 的 `steamvr.vrsettings` 加 `dashboard.enableDashboard=false`、結束後還原（`steam_frame_client.md`「無人驗測和實際遊玩不一樣的地方」）；不要用 `--vr-synthetic-menu-at`——它只是切換，關掉之後是另一種時序（evtToPush 約 0.2 ms、echoAge 多一格），量到的不是這裡說的 2～3 ms。
@@ -2038,9 +2038,9 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 
 - `[VIPLE-XR] 10s video … stallDropped=N noMetaDropped=N`：PCVR 時沒有 0x81 render pose 的幀在 acquire 前丟棄的累計數（正常應為 0；非 0 代表 decoder 與 render 之間 meta 查不到）。`10s pcvr … noMeta=N` 暖機後也應為 0。
 - `[VIPLE-XR-INPUT] keyboard disabled (no QGuiApplication, e.g. xr-probe)`：xr-probe（QCoreApplication）不畫虛擬鍵盤，屬正常。
-- `[VIPLE-VR-CAP] adapter auto-pick: the only one of N hardware adapters driving a display: <GPU>`：server 雙顯卡時自動選卡。
-  2026-11-14 起閒置時每 60 秒的例行探測在 adapter 列舉沒變時沿用上一次的選擇，這一行從每 60 秒一行變成 adapter／顯示輸出變動後才一行；
-  每場 VR 的 PRECHECK 仍完整重選（每場各一行）。
+- `[VIPLE-VR-CAP] adapter auto-pick: <名稱> (<理由>) of <n>`：server 多張硬體顯示卡時依 §VR-ADAPTER-RANK 自動選卡。
+  `<理由>` 依序為：`NVIDIA discrete`／`AMD discrete`／`Intel discrete`／`integrated GPU`／`hardware GPU`（廠商與獨顯／內顯層級）、`only display output`（同級中只有一張接顯示器）、`last used`（同級且輸出相同，與上次成功用過的硬體身分相同）、`larger VRAM`（專用顯示記憶體較大）、`first enumerated`（DXGI 列舉順序在前）。
+  同一個選卡結果（同一張卡、同樣理由與候選數）會去重，不再每 60 秒或每次 PRECHECK 重複印出；舊格式為 `adapter auto-pick: the only one of N hardware adapters driving a display: <GPU>`。
 - driver（`Steam\logs\vrserver.txt`）：`[VIPLE-VR-DRV] pipe lost gen=N reason=… -> standby (hmd stays connected)`＝server 消失後進 standby（R4 實測 kill server 後 89 ms）；`ipc handshake gen=N … idle=1 armed=0`＝新 server 重新握手。
 
 ### `[VIPLE-VR-MTP10]`／`[VIPLE-VR-LATCH]`／`[VIPLE-VR-TIMING]` —— 延遲與頻率鎖（M4a R3）
@@ -2731,7 +2731,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-MEDIA] serving root=<n> size=<bytes>           ← 某個檔案第一次從頭讀（之後的範圍請求不印）
-[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）或剛開始串流（/launch、/resume，2.1.53 起；這兩種留 5 分鐘）時擋住閒置睡眠；`powercfg /requests` 看得到
+[VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE／§STREAM-AWAKE（Windows）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）、剛開始串流（/launch、/resume，2.1.53 起）或串流進行中（VR 與平面場次皆然，由 `stream.cpp` 每 60 秒續期一次；留 5 分鐘，全數結束後到期自動放掉）時擋住閒置睡眠；只在狀態改變時印 log，`powercfg /requests` 看得到
 [VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、或不是檔案
 [VIPLE-MEDIA] thumb denied root=<n> (<原因>) / thumb unavailable root=<n>: <原因>   ← §VR-PLAYER-THUMB：縮圖的路徑不對，或系統拿不到縮圖（Windows Shell／Linux 快取與 ffmpeg 都沒有）；成功的只在 debug 等級印耗時
 [VIPLE-MEDIA] op=<mkdir|delete|copy|move> root=<n> [droot=<n>] result=<ok|cancelled|busy|exists|read-only|not found|bad name|bad request|into itself|no space|failed: …>
@@ -3455,6 +3455,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 [VIPLE-BCAST-STALL] recovered: keyframe requested (frame <idx>, <n> request(s) since the last line)
 [VIPLE-ABR] local cut: video send blocked <ms> ms (client feedback <age>|never) x0.70 base=<kbps> target=<kbps> kbps level=L<n>
 ```
+client 被強制結束（沒送斷線）時，主機約 2 秒後會印一次 `[VIPLE-BCAST-HOLD] … client PINGs not arriving … falling back to the single path`，接著以 `Ping Timeout` 收場、不印 `CLIENT DISCONNECTED`；這是正常的收場，不代表線路有問題。
 - `BCAST-HOLD`：只有平面多連線場次、而且多連線這一場可用過才會出現。不可用的期間每幀直接丟、不走單一路徑：client 的 PING 還在進來（PONG 送不出去或遲到＝本機出口反壓的樣子）最長 10 秒，PING 也沒進來（client→server 全斷、client 換網卡或離開；反壓不會擋收 PING，單一路徑不會因此卡住）只留 1 秒；
   回來的那一幀起照常送，下一個送出的非 IDR 幀要一次關鍵幀。超過寬限才退回單一路徑（`still not usable` 那行，每段只印一次）；
   退回後單一路徑也卡住（下面的 STALL）就重新起算寬限、再丟幀。多連線從沒可用過（LINK_HELLO 之前）照舊走單一路徑，不印。VR 場次不走這條。
@@ -3623,16 +3624,23 @@ client:
 
 ### 2026-12-08：Linux host 的 VR 丟張恢復、頭盔熱點、Steam 啟動流程、一卡一眼逐款驗證與過場畫面（2.0.482～2.0.491）
 
-**§VR-RFI（host，Linux 的 PCVR 場次）**：丟張後不跑 intra refresh 波，下一張改參考丟張之前那張（NVENC reference frame invalidation）。
+**§VR-RFI（host，Linux、Windows runtime 路徑與 Windows SteamVR 路徑的 PCVR HEVC 場次）**：丟張後不跑 intra refresh 波，下一張改參考丟張之前那張（NVENC reference frame invalidation）。
 ```
 [VIPLE-VR-RFI] loss recovery: reference invalidation (IDR when the lost range is too long), client irFrames=1
+[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1
+[VIPLE-VR-RFI] loss recovery (SteamVR path): reference invalidation (IDR when the lost range is too long), client irFrames=1
 [VIPLE-VR-LINUX] encoder ready device=<n> <W>x<H> intra=1 refs=7 rfi=1
 [VIPLE-VR-DUAL] eye <0|1> encoder ready device=<n> <W>x<H> kbps=<n> intra=1 refs=7 rfi=1
+NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
+[VIPLE-VR-RFI] NvEncInitializeEncoder() rejected refs=<n> (<原因>), retrying with 5   (warning)
+[VIPLE-VR-RFI] NvEncInvalidateRefFrames(<i>) failed: <原因>   (warning)
 [VIPLE-VR-RFI] f=<這一張> first lost=<最早丟的> span=<張數> -> references invalidated|not possible, IDR instead (+<n> suppressed)
 [VIPLE-VR-RFI] f=<n> [eye <i> ]invalidation failed (<原因>), sending an IDR[ on both eyes]        (warning)
 ```
-- 第一行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
-- `span`＝從最早丟的那張到目前要編的這張隔幾張。參考緩衝 7 張，`span` ≤ 6 才作廢得了；更長（回報晚到、連續丟很多）就退回 IDR，後面會接一行
+- 第一組三行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
+- Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器與 AV1 照舊。
+- 參考緩衝：Linux／Windows runtime 路徑固定 7 張；Windows SteamVR 路徑未指定 `numRefFrames` 時，依影像大小在 HEVC level 5.x／6.x 的 DPB 上限減一再夾於 5～7 張（例如 3456×1728、4320×2160、2112×2112 為 7 張，4096×2048 為 5 張），初始化失敗時印 `rejected refs=<n>` 並退回 5 張重試。
+- `span`＝從最早丟的那張到目前要編的這張隔幾張。參考緩衝 N 張，`span` ≤ N−1 才作廢得了（7 張時 ≤ 6、5 張時 ≤ 4）；更長（回報晚到、連續丟很多）就退回 IDR，後面會接一行
   `[VIPLE-VR-ENC] idr reason=refresh-fallback … (reference invalidation not possible)`。常態應該大多是 `references invalidated`；`not possible` 佔多數＝丟張回報到得太晚
   （看 client 的 `[VIPLE-VR-LOSS] 10s` 的 `lossToRefresh`）。每秒最多一行，其餘計在 `suppressed`。
 - 恢復點那一張照舊印 `[VIPLE-VR-ENC] refresh wave f=<n> cnt=1 reason=loss`。client 的 `[VIPLE-VR-LOSS] 10s … recover avg=` 從等 8 張的波（70～170 ms）降到一兩張（12～25 ms）。
