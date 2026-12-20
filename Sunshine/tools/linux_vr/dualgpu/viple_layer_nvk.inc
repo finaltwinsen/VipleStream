@@ -39,7 +39,12 @@ void nvk_give_up(const char *why, uint32_t reason) {
   g.nvk_give_reason = reason;
   const uint64_t caps = g_nvk_caps.load();
   logfmt("[VIPLE-DUAL-NVK] give-up：%s（已擷取 %llu 幀）→ %s", why, (unsigned long long) caps, caps ? "第一張卡送兩眼" : "交回 runtime 單卡擷取");
-  if (!caps) nvk_request_stop(why, reason);
+  if (!caps) {
+    nvk_request_stop(why, reason);
+    // §DUAL-RING-EARLY：交回 runtime 之後這個裝置不會建擷取環，先建好的不用留到關裝置
+    pre_ring_drop(0, "handed back to the runtime");
+    pre_ring_drop(1, "handed back to the runtime");
+  }
 }
 
 // ---------------------------------------------------------------- 診斷

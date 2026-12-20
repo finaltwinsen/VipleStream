@@ -570,7 +570,7 @@ TEST(VrDualVerifySched, TwoWrongRoundsInARowConfirm) {
 }
 
 TEST(VrDualVerifySched, AnythingElseBetweenTheRoundsStartsOver) {
-  for (Outcome mid : {Outcome::Same, Outcome::Converged, Outcome::FirstStale, Outcome::Unsure, Outcome::NotPossible}) {
+  for (Outcome mid : {Outcome::Same, Outcome::Converged, Outcome::FirstStale, Outcome::NotPossible}) {
     uint64_t t = 0;
     Sched s = started(t, Outcome::SecondWrong, 90);
     t += kRetryNs;
@@ -580,6 +580,49 @@ TEST(VrDualVerifySched, AnythingElseBetweenTheRoundsStartsOver) {
     s.begun(Why::Request);
     EXPECT_FALSE(s.ended(t, Outcome::SecondWrong, 90, 1.0)) << "outcome " << (int) mid;
   }
+}
+
+// 2026-12-20 注入測試：第一輪判第二張卡畫錯，複核那一輪分不出來（差異還在）。以前就此停止，現在再複核
+TEST(VrDualVerifySched, UnsureRecheckKeepsTheFirstRoundAndTriesAgain) {
+  uint64_t t = 0;
+  Sched s = started(t, Outcome::SecondWrong, 90);
+  t += kRetryNs;
+  s.begun(Why::Retry);
+  EXPECT_FALSE(s.ended(t, Outcome::Unsure, 90, 1.0));
+  EXPECT_FALSE(s.halted());
+  EXPECT_EQ(s.poll(t + kRetryNs - 1), Why::None);
+  EXPECT_EQ(s.poll(t + kRetryNs), Why::Retry);
+  t += kRetryNs;
+  s.begun(Why::Retry);
+  EXPECT_TRUE(s.ended(t, Outcome::SecondWrong, 90, 1.0));  // 第一輪加這一輪
+  EXPECT_TRUE(s.halted());
+}
+
+TEST(VrDualVerifySched, UnsureRecheckGivesUpAfterTheLimit) {
+  uint64_t t = 0;
+  Sched s = started(t, Outcome::SecondWrong, 90);
+  for (int i = 0; i < viple_dual_verify::kUnsureRetries; i++) {
+    t += kRetryNs;
+    s.begun(Why::Retry);
+    EXPECT_FALSE(s.ended(t, Outcome::Unsure, 90, 1.0));
+    EXPECT_FALSE(s.halted()) << i;
+  }
+  t += kRetryNs;
+  s.begun(Why::Retry);
+  EXPECT_FALSE(s.ended(t, Outcome::Unsure, 90, 1.0));
+  EXPECT_TRUE(s.halted());  // 一直分不出來：照舊停止
+  // 複核中出現「一樣」就從頭算
+  uint64_t t2 = 0;
+  Sched s2 = started(t2, Outcome::SecondWrong, 90);
+  t2 += kRetryNs;
+  s2.begun(Why::Retry);
+  EXPECT_FALSE(s2.ended(t2, Outcome::Unsure, 90, 1.0));
+  t2 += kRetryNs;
+  s2.begun(Why::Retry);
+  EXPECT_FALSE(s2.ended(t2, Outcome::Same, 90, 1.0));
+  t2 += kPeriodNs;
+  s2.begun(Why::Periodic);
+  EXPECT_FALSE(s2.ended(t2, Outcome::SecondWrong, 90, 1.0));
 }
 
 TEST(VrDualVerifySched, UndecidedStopsEverythingButDistantRequests) {

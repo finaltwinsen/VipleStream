@@ -340,6 +340,20 @@ namespace vr::dualgpu {
     return f;
   }
 
+  /// §DUAL-RING-EARLY：這一場每眼的算圖尺寸，附在下發給 layer 的設定後面（VIPLE_MIRROR_EYE_PX=<寬>x<高>）。layer 在兩張卡還空著
+  /// 的時候照它把擷取影像先建好——等到第一幀才建，遊戲把顯示記憶體用滿時會配不到。設定是空的（不掛 layer）、尺寸無效、
+  /// 或加上去會超過 max_len（超過的話整份設定都送不出去）就回空字串
+  inline std::string eye_px_layer_line(const std::string &profile, uint32_t w, uint32_t h, size_t max_len) {
+    if (profile.empty() || w < 256 || h < 256 || w > 8192 || h > 8192) {
+      return {};
+    }
+    std::string line = "VIPLE_MIRROR_EYE_PX=" + std::to_string(w) + "x" + std::to_string(h) + "\n";
+    if (profile.size() + line.size() > max_len) {
+      return {};
+    }
+    return line;
+  }
+
   /// layer 那一邊的注入（degrade／stall／badeye／stale／blost／bhang／balloc）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>。
   /// gpu 與 stopcmd 由 server 自己做，回空字串
   inline std::string dev_fault_layer_line(const dev_fault_t &f) {

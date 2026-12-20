@@ -1728,5 +1728,6 @@ void destroy_b_objects(VkDevice db) {
   g.mems.clear();
   g.b_bar_used.store(0, std::memory_order_relaxed);
   own_hold_release("device destroy", db);
+  pre_ring_drop(1, "device destroy", db);  // §DUAL-RING-EARLY
   if (g.split_mem_b && d.free_mem) d.free_mem(db, g.split_mem_b, nullptr);
 }

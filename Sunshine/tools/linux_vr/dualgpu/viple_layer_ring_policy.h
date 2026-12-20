@@ -385,3 +385,59 @@ inline void mp_apply_rect_jitter(int32_t &w, int32_t &h, int pct) {
   w = nw;
   h = nh;
 }
+
+// ── §DUAL-RING-EARLY ────────────────────────────────────────────────────
+/// server 隨設定下發的每眼算圖尺寸「<寬>x<高>」（VIPLE_MIRROR_EYE_PX）。layer 在第二張卡還空著的時候照它把右眼的擷取影像先建好。
+/// 格式不對、或 256～8192 以外回 false（不先建，照舊等第一幀）
+inline constexpr bool parse_eye_px(const char *s, uint32_t *w, uint32_t *h) {
+  if (!s) {
+    return false;
+  }
+  uint32_t v[2] {0, 0};
+  int k = 0, digits = 0;
+  for (; *s; s++) {
+    if (*s >= '0' && *s <= '9') {
+      if (digits >= 5) {
+        return false;
+      }
+      v[k] = v[k] * 10u + (uint32_t) (*s - '0');
+      digits++;
+    } else if ((*s == 'x' || *s == 'X') && k == 0 && digits > 0) {
+      k = 1;
+      digits = 0;
+    } else {
+      return false;
+    }
+  }
+  if (k != 1 || digits == 0) {
+    return false;
+  }
+  if (v[0] < 256u || v[1] < 256u || v[0] > 8192u || v[1] > 8192u) {
+    return false;
+  }
+  if (w) {
+    *w = v[0];
+  }
+  if (h) {
+    *h = v[1];
+  }
+  return true;
+}
+
+/// 換尺寸時新的右眼擷取影像配不出來（第二張卡被遊戲用滿）：沿用舊的環縮放，隔這麼久再試一次。
+/// 30 秒起每失敗一次加倍，最長 10 分鐘（每試一次都要放掉佔位再配，不必試得太密）
+inline constexpr uint64_t ring_rebuild_backoff_ns(uint32_t fails) {
+  constexpr uint64_t kMax = 600000000000ull;
+  uint64_t ns = 30000000000ull;
+  for (uint32_t i = 1; i < fails && ns < kMax; i++) {
+    ns *= 2;
+  }
+  return ns < kMax ? ns : kMax;
+}
+
+/// 先建好的擷取影像（一張卡兩種格式各 3 張）加上 64 MB 佔位放不放得進 layer 替自己留的量（reserve_bytes，見 own_reserve）。
+/// 放不進就不先建：多出來的會佔到遊戲以為自己能用的顯示記憶體
+inline constexpr bool pre_ring_fits(uint32_t w, uint32_t h, uint64_t reserve_bytes) {
+  const uint64_t imgs = 6ull * (uint64_t) w * (uint64_t) h * 4ull;
+  return imgs + (64ull << 20) <= reserve_bytes;
+}

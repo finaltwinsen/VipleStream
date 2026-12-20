@@ -138,6 +138,7 @@ void split_disable(const char *why, uint32_t reason, bool report) {
   g.split_off = true;
   g.split_off_why = why;
   own_hold_release("split disabled");
+  pre_ring_drop(1, "split disabled");  // §DUAL-RING-EARLY
   g_mp.frame_old = true;  // §DUAL-BFAIL：正在組的這一幀，前面可能已經送出過只有左眼的 command buffer
   g_mp.stop_gate.arm(now_ns());
   logfmt("停用分眼：%s，這個裝置退成單卡直通（程式照跑）", why);

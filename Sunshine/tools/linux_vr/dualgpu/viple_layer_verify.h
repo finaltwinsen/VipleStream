@@ -80,6 +80,9 @@ namespace viple_dual_verify {
   inline constexpr uint64_t kReqGapNs = 10 * kSec;  ///< server 要求：離上一次核對至少這麼久（不到就排隊）
   inline constexpr uint64_t kHaltReqGapNs = 300 * kSec;  ///< 停止定期核對之後，server 要求至少隔這麼久
   inline constexpr int kWrongRounds = 2;  ///< 連續幾輪判 B 畫錯才確定
+  /// 第一輪判 B 畫錯、複核那一輪卻分不出是哪張卡（差異還在，只是那幾幀的證據不夠）時再複核幾次。
+  /// 2026-12-20 注入測試：第一輪 14/15 幀判 B、5 秒後複核 0/15，差異的塊數一樣（97 與 96 / 256），以前就此停止、整場不再核對
+  inline constexpr int kUnsureRetries = 2;
   inline constexpr int kPassGrow = 3;  ///< 連續通過幾次就把定期間隔加倍
   inline constexpr int kSlowConverge = 20;  ///< 要這麼多幀才追得上的遊戲（TAA）：定期間隔直接拉到上限
   inline constexpr int kMaxNotPossible = 2;  ///< 連續幾次核對不了就不再自己試
@@ -670,7 +673,9 @@ namespace viple_dual_verify {
         slow_rounds_ = slow >= kSlowRatio ? slow_rounds_ + 1 : 0;
         if (slow_rounds_ >= kSlowRounds) periodic_off_ = true;
       }
+      const int wrong_before = wrong_;
       if (o != Outcome::SecondWrong) wrong_ = 0;  // 中間夾了別的結論就重算
+      if (o == Outcome::Same || o == Outcome::Converged || (o == Outcome::SecondWrong && wrong_before == 0)) unsure_retries_ = 0;
       if (o != Outcome::NotPossible) cannot_ = 0;
       switch (o) {
         case Outcome::Same:
@@ -692,6 +697,14 @@ namespace viple_dual_verify {
           break;
         default:  // FirstStale、Unsure：每次都會跑滿延長階段，不再自己做
           passes_ = 0;
+          // 複核的那一輪分不出來：不是「兩張卡一樣」，第一輪的結論還在，隔一下再複核（最多 kUnsureRetries 次）。
+          // 要確定仍然得再有一輪明確判 B 畫錯；中間出現一樣的就照舊從頭算
+          if (o == Outcome::Unsure && why_ == Why::Retry && wrong_before > 0 && unsure_retries_ < kUnsureRetries) {
+            wrong_ = wrong_before;
+            unsure_retries_++;
+            retry_at_ = now + t.retry;
+            break;
+          }
           // 開場那一次例外，下一次照常再做一次：剛進遊戲時自動曝光、串流貼圖還在變，整場只憑那一刻就放棄太早
           if (why_ != Why::Start || second_look_) halted_ = true;
           second_look_ = true;
@@ -719,7 +732,7 @@ namespace viple_dual_verify {
    private:
     uint64_t content_at_ = 0, ended_at_ = 0, retry_at_ = 0;
     bool req_ = false, scene_ = false, was_blank_ = false, halted_ = false, periodic_off_ = false, slow_converge_ = false, second_look_ = false;
-    int blank_n_ = 0, stable_ = 0, passes_ = 0, wrong_ = 0, cannot_ = 0, slow_rounds_ = 0, scene_gap_mul_ = 1, n_ = 0;
+    int blank_n_ = 0, stable_ = 0, passes_ = 0, wrong_ = 0, cannot_ = 0, slow_rounds_ = 0, scene_gap_mul_ = 1, n_ = 0, unsure_retries_ = 0;
     double cur_draws_ = 0, ref_draws_ = 0;
     Why why_ = Why::None, redo_ = Why::None;
   };

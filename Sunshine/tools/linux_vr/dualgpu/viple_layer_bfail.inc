@@ -222,6 +222,7 @@ void b_cut() {
   const size_t kept = g.s1b_dead.size();
   g.s1b_dead.clear();  // 延後的銷毀不做了
   own_hold_forget();  // §DUAL-VRAM-RESERVE：切斷後不可再對 B 叫 free_mem，留到行程結束
+  pre_ring_drop(1, nullptr);  // §DUAL-RING-EARLY：同上，只丟紀錄
   logfmt("[VIPLE-DUAL-BFAIL] 第二張卡切斷：%zu 筆還沒做完的提交不等、不讀回；延後的 %zu 筆銷毀不做，它的物件留到行程結束", left, kept);
 }
 
@@ -242,6 +243,7 @@ void b_fault_service() {
     if (!b_dead()) {
       std::lock_guard lk(g.mu);
       own_hold_release("second GPU fault");
+      pre_ring_drop(1, "second GPU fault");  // §DUAL-RING-EARLY
     }
     logfmt("[VIPLE-DUAL-BFAIL] 不是多 pass 擷取（mode=%d）：只退成單卡直通，擷取停止", g_mp.mode);
   }

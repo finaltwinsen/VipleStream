@@ -999,6 +999,7 @@ namespace {
     uint32_t cap_w = 0, cap_h = 0;
     uint32_t cap_ring_fails = 0;
     uint64_t cap_ring_fail_t0 = 0, cap_ring_retry_at = 0;
+    bool pre_ring_b = false;  ///< §DUAL-RING-EARLY：這個裝置在第二張卡先建好了兩種格式的擷取影像
     VkFormat cap_fmt = VK_FORMAT_UNDEFINED;
     std::unordered_map<uint32_t, VkFormatFeatureFlags> cap_fmt_feats[2];  // 快取兩張卡各格式的 optimalTilingFeatures
     VkImage cap_img[2][3] {};
@@ -1553,6 +1554,10 @@ namespace {
     uint64_t scale_tmp_fail_t0 = 0;
     uint32_t ring_fails = 0;
     uint64_t ring_fail_t0 = 0, ring_retry_at = 0;
+    // §DUAL-RING-EARLY：換尺寸時新的擷取影像配不出來幾次、多久之後再試（配到就歸零）；rebuild_pre＝新的已經建好、等舊環放掉
+    uint32_t rebuild_fails = 0;
+    uint64_t rebuild_block_until = 0;
+    bool rebuild_pre = false;
     std::atomic<bool> sbs {false};  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
     uint64_t log_from = 0, log_n = 0;
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
@@ -1787,6 +1792,12 @@ namespace {
     if (b_heap >= 2 * kGiB) return 96;
     return 0;
   }
+  /// §DUAL-RING-EARLY：第二張卡的擷取影像已經先建好的裝置，開場的佔位只要建完擷取環之後的量（64 MB，留給縮放暫存圖）：
+  /// 192 MB 是替擷取環留的，環已經在了
+  uint64_t own_hold_start_mb() {
+    const uint64_t mb = own_hold_initial_mb();
+    return (g.pre_ring_b && mb > 64 && own_hold_override_mb() < 0) ? 64 : mb;
+  }
   // 佔位整個行程只有一份（g_own_hold.mu 保護；它是葉鎖，拿著它不可以再拿 layer 其他的鎖）。Unity 遊戲常在同一個行程建
   // 兩個都帶第二張卡的裝置，其中一個不繪圖、活到場次結束：每個裝置各佔一份的話，不繪圖的那一份整場不會放掉，
   // 預留的 512 MB 就少了 192 MB（2026-12-20 審查；Tiny Flock、Dance Dash、Sword Trip、Toy Trains 的 log 都是兩個裝置）。
@@ -1900,9 +1911,10 @@ namespace {
     if (!g_own_hold.vacated.exchange(false, std::memory_order_relaxed)) return;
     // 擷取環已經建好的話只留 64 MB（跟建完環之後佔回去的一樣多），還沒建就照開場的量
     if (g_mp.ring_made || g.cap_ready) own_hold_refill();
-    else own_hold_take(own_hold_initial_mb());
+    else own_hold_take(own_hold_start_mb());
   }
   bool mp_dev_fault(bool capture);
+  std::string vs_budget_text();  // viple_layer_vsave.inc：兩張卡目前的用量與預算（log 用）
   void nvk_enable_sync2(VkDeviceCreateInfo &ci, VkPhysicalDeviceSynchronization2Features &f);
   void nvk_log_exts();
   void nvk_log_pipe(const void *pnext);
@@ -2351,6 +2363,212 @@ namespace {
     }
   }
 
+  // ── §DUAL-RING-EARLY：擷取影像趁兩張卡還空著先建好 ─────────────────────────────
+  // 擷取環的影像要能匯出給 server。遊戲把顯示卡用到超過系統給這個行程的預算之後，一般的記憶體還配得到、能匯出的卻配不到
+  //（2026-12-20 host：Assetto Corsa Competizione 在 6 GB 的第二張卡上用到 6.0 GB、預算 5.2 GB；放掉 192 MB 或 1 GB 的佔位結果
+  // 都一樣，每秒重試、31 次後改回一張卡）。第一張卡被用滿時也一樣，而且它配不到沒有退路（一直重試、頭盔沒有畫面）。
+  // 所以不等第一幀：第二張卡的裝置一建好，就照 server 給的每眼尺寸（VIPLE_MIRROR_EYE_PX）在兩張卡各把兩種環格式的 3 張
+  // 都建好放著。建擷取環時尺寸對得上直接拿來用；尺寸不同、新的又配不到時照樣拿來用，每一幀縮放著放進去。
+  // 換尺寸重建也改成「新的先建好才放舊的」（mp_ensure_ring）。
+  //
+  // 登記是整個行程共用的，兩張卡各一份、各一把鎖（都是葉鎖：拿著它不可以再拿 layer 其他的鎖）。分開是為了第二張卡卡住時，
+  // 放第一張卡那一份的人不會被它拖住。同一個行程有兩個帶第二張卡的裝置時各建各的；其中一個的擷取環就位之後把所有沒用到的
+  // 都放掉——影像屬於建它的那個裝置，別的裝置拿不去用，留著只是佔顯示記憶體。別的裝置的也在鎖裡放：那個裝置要關之前
+  // 得先進同一把鎖把自己那一組拿掉，不會在我們叫驅動的中途把裝置關掉。
+  struct PreRingSet {
+    State *owner = nullptr;
+    VkDevice dev = VK_NULL_HANDLE;
+    PFN_vkDestroyImage destroy_image = nullptr;
+    PFN_vkFreeMemory free_mem = nullptr;
+    VkImage img[2][3] {};  ///< [0]＝B8G8R8A8_UNORM、[1]＝R8G8B8A8_UNORM（擷取環只會是這兩種，見 mp_capture）
+    VkDeviceMemory mem[2][3] {};
+    VkDeviceSize size[2][3] {};
+    bool have[2] {};
+    uint32_t w = 0, h = 0;
+  };
+  struct PreRings {
+    std::mutex mu;
+    std::vector<PreRingSet> sets;
+  };
+  PreRings g_pre_rings[2];  ///< [0]＝第一張卡、[1]＝第二張卡
+  inline int pre_ring_idx(VkFormat f) { return f == VK_FORMAT_B8G8R8A8_UNORM ? 0 : (f == VK_FORMAT_R8G8B8A8_UNORM ? 1 : -1); }
+  inline VkFormat pre_ring_fmt(int i) { return i == 0 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
+  /// 自己的第二張卡還能不能叫驅動（卡住或切斷之後 own_disp(true) 都換成空的了，登記裡留的是真的驅動函式，不可以再叫）
+  inline bool pre_ring_b_callable() { return !(g.b_gone || b_dead()); }
+
+  /// 放掉一組。呼叫端拿著那張卡的登記鎖。call_driver＝false：那個裝置的這張卡不可以再叫驅動，只把紀錄丟掉。回位元組數
+  VkDeviceSize pre_ring_free_locked(PreRingSet &ps, bool call_driver) {
+    VkDeviceSize bytes = 0;
+    for (int i = 0; i < 2; i++) {
+      if (!ps.have[i]) continue;
+      for (int s = 0; s < 3; s++) {
+        bytes += ps.size[i][s];
+        if (call_driver && ps.dev) {
+          if (ps.img[i][s] && ps.destroy_image) ps.destroy_image(ps.dev, ps.img[i][s], nullptr);
+          if (ps.mem[i][s] && ps.free_mem) ps.free_mem(ps.dev, ps.mem[i][s], nullptr);
+        }
+        ps.img[i][s] = VK_NULL_HANDLE, ps.mem[i][s] = VK_NULL_HANDLE, ps.size[i][s] = 0;
+      }
+      ps.have[i] = false;
+    }
+    return bytes;
+  }
+
+  /// 放掉自己在一張卡上先建好的（關裝置、停分眼、第二張卡壞掉）。dev_override：關裝置時 g.dev_b 已經清掉也照樣放。
+  /// 第二張卡卡住或已經切斷時只丟紀錄，而且不等鎖（別的裝置可能正卡在對這張卡的釋放裡，等了遊戲會卡在結束的地方；
+  /// 沒拿到鎖就留著，別人看到這個裝置的第二張卡壞了也不會去叫驅動）。第一張卡的一定等到鎖：裝置關掉之後登記裡不可以還有它的東西
+  void pre_ring_drop(int gpu, const char *why, VkDevice dev_override = VK_NULL_HANDLE) {
+    const bool dead = gpu == 1 && !pre_ring_b_callable();
+    VkDeviceSize bytes = 0;
+    {
+      std::unique_lock pl(g_pre_rings[gpu].mu, std::defer_lock);
+      if (dead) {
+        if (!pl.try_lock()) return;
+      } else pl.lock();
+      auto &v = g_pre_rings[gpu].sets;
+      for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].owner != &g) continue;
+        if (dev_override) v[i].dev = dev_override;
+        bytes = pre_ring_free_locked(v[i], !dead);
+        v.erase(v.begin() + (std::ptrdiff_t) i);
+        break;
+      }
+    }
+    if (bytes && why) logfmt("[VIPLE-DUAL-RING] %s GPU: released %.1f MB of capture images made ahead (%s)", gpu ? "second" : "first", (double) bytes / 1048576.0, why);
+  }
+
+  /// 在一張卡建一種格式的 3 張、放進自己那一組（尺寸不同的舊組先放掉）。呼叫端拿著自己裝置的鎖。回 false＝配不到
+  bool pre_ring_make(int gpu, int idx, uint32_t w, uint32_t h, ExportImgFail *fail) {
+    if (idx < 0 || idx > 1 || !g.dev_b || g.split_off || g.b_failed || g.b_gone || b_unused() || b_dead()) return false;
+    const bool on_b = gpu == 1;
+    Disp &d = own_disp(on_b);
+    const VkDevice dev = on_b ? g.dev_b : devA();
+    if (!dev) return false;
+    {
+      std::lock_guard pl(g_pre_rings[gpu].mu);
+      for (auto &ps : g_pre_rings[gpu].sets) {
+        if (ps.owner != &g) continue;
+        if (ps.w != w || ps.h != h) pre_ring_free_locked(ps, true);
+        else if (ps.have[idx]) return true;  // 已經有了
+      }
+    }
+    // 叫驅動配置的這一段不拿登記的鎖：別的裝置要放掉它自己那一組時不必等
+    VkImage img[3] {};
+    VkDeviceMemory mem[3] {};
+    VkDeviceSize size[3] {};
+    for (int s = 0; s < 3; s++) {
+      if (make_export_image(on_b, w, h, pre_ring_fmt(idx), &img[s], &mem[s], &size[s], fail)) continue;
+      for (int k = 0; k < s; k++) {
+        if (img[k] && d.destroy_image) d.destroy_image(dev, img[k], nullptr);
+        if (mem[k] && d.free_mem) d.free_mem(dev, mem[k], nullptr);
+      }
+      return false;
+    }
+    std::lock_guard pl(g_pre_rings[gpu].mu);
+    PreRingSet *mine = nullptr;
+    for (auto &ps : g_pre_rings[gpu].sets)
+      if (ps.owner == &g) mine = &ps;
+    if (!mine) {
+      g_pre_rings[gpu].sets.emplace_back();
+      mine = &g_pre_rings[gpu].sets.back();
+      mine->owner = &g;
+    }
+    mine->dev = dev;
+    mine->destroy_image = d.destroy_image;
+    mine->free_mem = d.free_mem;
+    mine->w = w, mine->h = h;
+    for (int s = 0; s < 3; s++) mine->img[idx][s] = img[s], mine->mem[idx][s] = mem[s], mine->size[idx][s] = size[s];
+    mine->have[idx] = true;
+    return true;
+  }
+
+  /// 自己在這張卡上有沒有先建好這種格式；有就回它的尺寸
+  bool pre_ring_peek(int gpu, VkFormat fmt, uint32_t *w, uint32_t *h) {
+    const int idx = pre_ring_idx(fmt);
+    if (idx < 0) return false;
+    std::lock_guard pl(g_pre_rings[gpu].mu);
+    for (auto &ps : g_pre_rings[gpu].sets) {
+      if (ps.owner != &g || !ps.have[idx]) continue;
+      *w = ps.w, *h = ps.h;
+      return true;
+    }
+    return false;
+  }
+
+  /// 把先建好的那一組（尺寸與格式都要相同）交給一眼的擷取環。回 true＝這一眼的三張已就位（g.cap_img[eye]）
+  bool pre_ring_adopt(int eye, uint32_t w, uint32_t h, VkFormat fmt) {
+    const int idx = pre_ring_idx(fmt);
+    const int gpu = cap_on_b(eye) ? 1 : 0;
+    if (idx < 0 || (gpu == 1 && !pre_ring_b_callable())) return false;
+    std::lock_guard pl(g_pre_rings[gpu].mu);
+    for (auto &ps : g_pre_rings[gpu].sets) {
+      if (ps.owner != &g) continue;
+      if (!ps.have[idx] || ps.w != w || ps.h != h) return false;
+      for (int s = 0; s < 3; s++) {
+        g.cap_img[eye][s] = ps.img[idx][s], g.cap_mem[eye][s] = ps.mem[idx][s], g.cap_size[eye][s] = ps.size[idx][s];
+        g.cap_layout[eye][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+        ps.img[idx][s] = VK_NULL_HANDLE, ps.mem[idx][s] = VK_NULL_HANDLE, ps.size[idx][s] = 0;
+      }
+      ps.have[idx] = false;
+      return true;
+    }
+    return false;
+  }
+
+  /// 擷取環就位之後：整個行程先建好而沒用到的都放掉（自己剩下的另一種格式、別的裝置建的）
+  void pre_ring_release_all(const char *why) {
+    const bool own_b_ok = pre_ring_b_callable();
+    VkDeviceSize bytes[2] {};
+    for (int gpu = 0; gpu < 2; gpu++) {
+      std::lock_guard pl(g_pre_rings[gpu].mu);
+      for (auto &ps : g_pre_rings[gpu].sets) {
+        bool call = true;
+        if (gpu == 1) call = ps.owner == &g ? own_b_ok : (ps.owner && !st_b_dead(ps.owner));
+        bytes[gpu] += pre_ring_free_locked(ps, call);
+      }
+      g_pre_rings[gpu].sets.clear();
+    }
+    if (bytes[0] || bytes[1])
+      logfmt("[VIPLE-DUAL-RING] released the capture images made ahead that were not needed: first GPU %.1f MB, second GPU %.1f MB (%s)",
+        (double) bytes[0] / 1048576.0, (double) bytes[1] / 1048576.0, why);
+  }
+
+  /// 第二張卡的裝置建好之後叫一次：照 server 給的每眼尺寸在兩張卡各把兩種格式先建好。沒給尺寸（舊的 server、開發時直接掛
+  /// layer）或 6 張加佔位放不進預留量就不建，照舊等第一幀。VIPLE_MIRROR_RING_EARLY=0 可以關掉（對照用）。
+  /// 回 true＝第二張卡的兩種格式都建好了（開場的佔位可以只留建完擷取環之後的量）
+  bool pre_ring_make_at_start() {
+    static const bool off = [] {
+      const char *e = vcfg("VIPLE_MIRROR_RING_EARLY");
+      return e && e[0] == '0';
+    }();
+    uint32_t w = 0, h = 0;
+    if (off || !parse_eye_px(vcfg("VIPLE_MIRROR_EYE_PX"), &w, &h)) return false;
+    const VkDeviceSize heap_a = viple_dual_memtype::largest_local_heap(g.mem_a), heap_b = viple_dual_memtype::largest_local_heap(g.mem_b);
+    const VkDeviceSize reserve = viple_dual_memtype::own_reserve(heap_a < heap_b ? heap_a : heap_b);
+    if (!pre_ring_fits(w, h, (uint64_t) reserve)) {
+      logfmt("[VIPLE-DUAL-RING] capture images not made ahead: %ux%u in two formats does not fit in the %.0f MB kept for the layer", w, h, (double) reserve / 1048576.0);
+      return false;
+    }
+    int made[2] {};
+    ExportImgFail fail[2] {};
+    for (int gpu = 0; gpu < 2; gpu++)
+      for (int i = 0; i < 2; i++) made[gpu] += pre_ring_make(gpu, i, w, h, &fail[gpu]) ? 1 : 0;
+    VkDeviceSize bytes[2] {};
+    for (int gpu = 0; gpu < 2; gpu++) {
+      std::lock_guard pl(g_pre_rings[gpu].mu);
+      for (auto &ps : g_pre_rings[gpu].sets)
+        if (ps.owner == &g)
+          for (int i = 0; i < 2; i++)
+            for (int s = 0; s < 3; s++) bytes[gpu] += ps.size[i][s];
+    }
+    logfmt("[VIPLE-DUAL-RING] %ux%u capture images made ahead: first GPU %d of 2 formats (%.1f MB), second GPU %d of 2 formats (%.1f MB)", w, h,
+      made[0], (double) bytes[0] / 1048576.0, made[1], (double) bytes[1] / 1048576.0);
+    for (int gpu = 0; gpu < 2; gpu++)
+      if (made[gpu] < 2)
+        logfmt("[VIPLE-DUAL-RING] %s GPU: could not make all of them ahead (%s VkResult %d), the rest will be made at the first frame", gpu ? "second" : "first", fail[gpu].step, (int) fail[gpu].res);
+    return made[1] == 2;
+  }
+
   int connect_one(const char *name) {
     // §VR-DUALGPU：server 給了 abstract 擷取名稱（Steam 開的遊戲在容器裡，看不到 server 的 $XDG_RUNTIME_DIR）就直接連它
     const LayerCfg &cfg = layer_cfg();
@@ -2481,7 +2699,9 @@ namespace {
       }
     } hold_refill {t_dev};
     ExportImgFail fail {};
+    const bool pre[2] {pre_ring_adopt(0, w, h, fmt), pre_ring_adopt(1, w, h, fmt)};  // §DUAL-RING-EARLY：兩張卡還空著時先建好的
     for (int e = 0; e < 2; e++) {
+      if (pre[e]) continue;
       for (int s = 0; s < 3; s++) {
         g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
         if (!make_export_image(e == 1, w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
@@ -2513,7 +2733,8 @@ namespace {
     g.cap_ring_fail_t0 = 0;
     g.cap_ring_retry_at = 0;
     g.cap_ready = true;
-    logfmt("擷取環 %ux%u fmt=%d 兩卡各 3 張，已送 FD", w, h, (int) fmt);
+    logfmt("擷取環 %ux%u fmt=%d 兩卡各 3 張，已送 FD（先建好的：左眼%s、右眼%s）", w, h, (int) fmt, pre[0] ? "用上" : "沒有", pre[1] ? "用上" : "沒有");
+    pre_ring_release_all("the capture ring is in place");
   }
 
   void cmd_barrier_one(bool on_b, VkCommandBuffer cb, VkImage img, VkImageLayout old_l, VkImageLayout new_l, VkAccessFlags src_a, VkAccessFlags dst_a, VkPipelineStageFlags src_s, VkPipelineStageFlags dst_s, bool app_cb = false) {  // app_cb：第二張卡上、應用程式那條 command buffer 的影子
@@ -3014,7 +3235,8 @@ namespace {
       logfmt("[VIPLE-DUAL-BAR] CPU-visible video memory: first GPU %llu MB of %llu MB (resizable BAR %s), second GPU %llu MB of %llu MB (resizable BAR %s)",
         (unsigned long long) (vis_a >> 20), (unsigned long long) (tot_a >> 20), (tot_a > 0 && vis_a >= tot_a) ? "on" : "off",
         (unsigned long long) (vis_b >> 20), (unsigned long long) (tot_b >> 20), (tot_b > 0 && vis_b >= tot_b) ? "on" : "off");
-      own_hold_take(own_hold_initial_mb());
+      g.pre_ring_b = pre_ring_make_at_start();  // §DUAL-RING-EARLY
+      own_hold_take(own_hold_start_mb());
     }
     if (g.B.get_queue) {
       VkQueue qq = VK_NULL_HANDLE;
@@ -3665,9 +3887,11 @@ namespace {
             if (!g.cap_scale_tmp[e].on_b) drop_scale_tmp_eye(e, dev);
         }
       }
+      pre_ring_drop(0, "device destroy", dev);  // §DUAL-RING-EARLY：第一張卡那一份要在裝置關掉之前拿掉
       if (g.dev_b && g.b_gone) {
         // §DUAL-BFAIL：B 卡住或遺失過。它的裝置與物件留到行程結束：關它可能要等它做完，遊戲會卡在結束的地方
         own_hold_forget();
+        pre_ring_drop(1, nullptr);
         shr_destroy();
         b_inject_release();
         g.dev_b = VK_NULL_HANDLE;

@@ -217,6 +217,41 @@ TEST(DualGpuState, DevFault) {
   EXPECT_LE((layer_profile(488310) + dev_fault_layer_line(d)).size(), (size_t) viple_vr_ipc::kLayerProfileMax);
 }
 
+// §DUAL-RING-EARLY：每眼尺寸附在設定後面；layer 用同一個解析（parse_eye_px）
+TEST(DualGpuState, EyePxLayerLine) {
+  using vr::dualgpu::eye_px_layer_line;
+  const std::string base = "VIPLE_MIRROR_MP=1\n";
+  EXPECT_EQ(eye_px_layer_line(base, 2160, 2160, 1000), "VIPLE_MIRROR_EYE_PX=2160x2160\n");
+  EXPECT_TRUE(eye_px_layer_line("", 2160, 2160, 1000).empty());  // 不掛 layer
+  EXPECT_TRUE(eye_px_layer_line(base, 0, 2160, 1000).empty());
+  EXPECT_TRUE(eye_px_layer_line(base, 2160, 9000, 1000).empty());
+  // 加上去會超過上限：寧可不附，整份設定才送得出去
+  const std::string big(990, 'x');
+  EXPECT_TRUE(eye_px_layer_line(big, 2160, 2160, 1000).empty());
+  uint32_t w = 0, h = 0;
+  EXPECT_TRUE(parse_eye_px("2160x2160", &w, &h));
+  EXPECT_EQ(w, 2160u);
+  EXPECT_EQ(h, 2160u);
+  EXPECT_TRUE(parse_eye_px("1832X1920", &w, &h));
+  EXPECT_EQ(w, 1832u);
+  EXPECT_EQ(h, 1920u);
+  for (const char *bad : {"", "2160", "2160x", "x2160", "2160x2160x1", "21a0x2160", "100x2160", "2160x9000", "123456x2160", " 2160x2160"})
+    EXPECT_FALSE(parse_eye_px(bad, &w, &h)) << bad;
+  EXPECT_FALSE(parse_eye_px(nullptr, &w, &h));
+  // 兩種格式各 3 張加 64 MB 佔位要放得進 layer 自己留的量
+  EXPECT_TRUE(pre_ring_fits(2160, 2160, 256ull << 20));
+  EXPECT_TRUE(pre_ring_fits(2592, 2592, 256ull << 20));
+  EXPECT_FALSE(pre_ring_fits(3072, 3072, 256ull << 20));
+  EXPECT_TRUE(pre_ring_fits(3840, 3840, 512ull << 20));
+  EXPECT_FALSE(pre_ring_fits(2160, 2160, 0));
+  // 換尺寸配不到：30 秒起加倍，最長 10 分鐘
+  EXPECT_EQ(ring_rebuild_backoff_ns(1), 30000000000ull);
+  EXPECT_EQ(ring_rebuild_backoff_ns(2), 60000000000ull);
+  EXPECT_EQ(ring_rebuild_backoff_ns(5), 480000000000ull);
+  EXPECT_EQ(ring_rebuild_backoff_ns(6), 600000000000ull);
+  EXPECT_EQ(ring_rebuild_backoff_ns(60), 600000000000ull);
+}
+
 TEST(DualGpuState, CaptureStall) {
   EXPECT_FALSE(capture_stalled(true, -1, -1, 10));  // 還沒收到過
   EXPECT_FALSE(capture_stalled(true, 1999, 60000, 10));

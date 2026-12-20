@@ -733,6 +733,15 @@ void vs_budget(VkPhysicalDevice phys, double *use, double *bud) {
       return;
     }
 }
+// §DUAL-RING-EARLY：擷取影像配不到時附在 log 上，看得出是哪張卡滿了
+std::string vs_budget_text() {
+  double ua = -1, ba = -1, ub = -1, bb = -1;
+  vs_budget(g.phys_a, &ua, &ba);
+  if (g.phys_b && !g.b_gone && !b_dead()) vs_budget(g.phys_b, &ub, &bb);
+  char buf[160];
+  snprintf(buf, sizeof(buf), "VRAM in use / budget MB: first GPU %.0f/%.0f, second GPU %.0f/%.0f", ua, ba, ub, bb);
+  return buf;
+}
 void vs_stats() {
   if (g_mp.mode != 1 || (g_vs.stat_n++ % 6) != 0) return;
   if (g_mp.taint_n) logfmt("[VIPLE-DUAL-TAINT] 累計：B 用到沒同步內容的擷取幀 %llu 幀、其中不送 %llu 幀", (unsigned long long) g_mp.taint_n, (unsigned long long) g_mp.taint_drop);

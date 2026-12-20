@@ -4094,6 +4094,11 @@ client：
 
 - `[VIPLE-DUAL-HOLD] second GPU: holding <n> MB for the capture images`（雙卡 layer，第二張卡建好裝置時預先佔位，以及配完擷取環／縮放暫存圖後佔回 64 MB；失敗改印 `could not hold <n> MB (VkResult <r>), continuing without it`，不當成錯誤）
 - `[VIPLE-DUAL-HOLD] released <n> MB (<why>)`（雙卡 layer，配擷取環／縮放暫存圖之前、停分眼與關裝置前釋放佔位；前 8 次印，之後不印）
+- `[VIPLE-DUAL-RING] <w>x<h> capture images made ahead: first GPU <n> of 2 formats (<MB>), second GPU <n> of 2 formats (<MB>)`（§DUAL-RING-EARLY，雙卡 layer，第二張卡的裝置建好時印一次：照 server 下發的每眼尺寸（設定裡的 `VIPLE_MIRROR_EYE_PX`）在兩張卡把兩種環格式的擷取影像先建好。不是 2 就接著印 `<first|second> GPU: could not make all of them ahead (<step> VkResult <r>), the rest will be made at the first frame`。尺寸太大放不進 layer 自己留的量時印 `capture images not made ahead: …`。開發開關 `VIPLE_MIRROR_RING_EARLY=0` 可關）
+- `[VIPLE-DUAL-RING] released the capture images made ahead that were not needed: first GPU <MB>, second GPU <MB> (the capture ring is in place)`（擷取環就位後放掉沒用到的那種格式與別的裝置建的；關裝置、停分眼、第二張卡故障時是 `<first|second> GPU: released <MB> of capture images made ahead (<why>)`）
+- `[VIPLE-DUAL-RING] <first|second> GPU: could not make <w>x<h> capture images (<step> VkResult <r>, VRAM in use / budget MB: …), using the <w>x<h> ones made ahead and scaling`（遊戲要的尺寸跟先建好的不同、現在又配不到：改用先建好的、每幀縮放。之後照換尺寸的規則再試）
+- `[VIPLE-DUAL-RING] <first|second> GPU: could not make <w>x<h> capture images for the new size (…), keeping the <w>x<h> ones and scaling; next try in <n> s`（換尺寸時新的配不到：沿用舊環縮放，30 秒起加倍、最長 10 分鐘再試）
+- `[VIPLE-DUAL-RING] capture images could not be made: VRAM in use / budget MB: first GPU <use>/<budget>, second GPU <use>/<budget>`（建擷取環失敗時附上兩張卡的用量與預算；前 3 次與之後每 10 次印）
 - `[VIPLE-DUAL-SPILL] second GPU is full: <size> MB block placed in system memory (total <n> MB in <k> blocks)`（雙卡 layer，第二張卡純 `DEVICE_LOCAL` 顯存滿且重試後仍失敗時，改放非 device-local 的系統記憶體；前 8 次印，之後每 64 次印一次）
 - `[VIPLE-VRAM]` 回報給應用程式的 heap／budget 括號內新增「預留 N MB 給 layer 自己用」；每 30 秒統計行尾新增 `｜B 顯存滿改放系統記憶體 <n> 塊 <m> MB`
 - 開發用覆寫：`VIPLE_MIRROR_VRAM_RESERVE_MB=<n>`（0＝不預留）、`VIPLE_MIRROR_VRAM_HOLD_MB=<n>`（0＝不佔位）

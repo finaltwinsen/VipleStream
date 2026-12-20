@@ -2462,6 +2462,7 @@ namespace vr::orchestrator {
       ipc.layer_mode = dual_stream ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
       ipc.layer_capture = dual_stream;
       ipc.layer_profile = layer_profile;
+      ipc.layer_profile += ::vr::dualgpu::eye_px_layer_line(ipc.layer_profile, ipc.eye_width, ipc.eye_height, viple_vr_ipc::kLayerProfileMax);  // §DUAL-RING-EARLY
       ipc.steam_appid = appid;
       set_state(state_e::arm);
       t0 = steady::now();
@@ -3123,6 +3124,7 @@ namespace vr::orchestrator {
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development override from dual-test.conf appended to the layer profile (" << extra.size() << " bytes)";
           }
         }
+        ipc.layer_profile += ::vr::dualgpu::eye_px_layer_line(ipc.layer_profile, ipc.eye_width, ipc.eye_height, viple_vr_ipc::kLayerProfileMax);  // §DUAL-RING-EARLY
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
                         << (!sel.description.empty() ? sel.description :
                                                        std::string("development switch vr_dual_eye without known settings - the layer will not split"));

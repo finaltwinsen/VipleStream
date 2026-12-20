@@ -636,6 +636,10 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
       g_mp.pend_h = 0;
       g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
       g_mp.pend_stable = 0;
+      if (std::exchange(g_mp.rebuild_pre, false)) {  // §DUAL-RING-EARLY：替換尺寸先建好的還沒換上，尺寸又回來了
+        pre_ring_drop(0, "the size went back");
+        pre_ring_drop(1, "the size went back");
+      }
     } else {
       if (g_mp.last_pend_tick != tick) {
         g_mp.last_pend_tick = tick;
@@ -652,6 +656,34 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
       const uint64_t now = now_ns();
       const uint64_t ns_since_rebuild = g_mp.last_rebuild_ns ? (now >= g_mp.last_rebuild_ns ? now - g_mp.last_rebuild_ns : 0) : 0;
       act = mp_ring_action(g.cap_w, g.cap_h, (uint32_t) g.cap_fmt, w, h, (uint32_t) ring_fmt, g_mp.pend_stable, g_mp.ring_rebuilds, ns_since_rebuild, blit_ok);
+      // §DUAL-RING-EARLY：舊環縮放著還能用時，新尺寸的影像在兩張卡都先建好才放舊環。配不到（顯示卡被遊戲用滿）就沿用舊環
+      // 縮放，隔一段時間再試。以前是先放舊環再配，配不到就一直沒有畫面，第二張卡的還會因此改回一張卡
+      if (act == MpRingAction::Rebuild && blit_ok && pre_ring_idx(ring_fmt) >= 0 && cap_on_b(1) && !cap_on_b(0)) {
+        if (g_mp.rebuild_block_until && now < g_mp.rebuild_block_until) {
+          act = MpRingAction::BlitScale;
+        } else {
+          const int pi = pre_ring_idx(ring_fmt);
+          ExportImgFail pf {};
+          own_hold_release("capture ring", VK_NULL_HANDLE, true);
+          int bad = -1;
+          for (int gpu = 1; gpu >= 0 && bad < 0; gpu--)
+            if (!pre_ring_make(gpu, pi, w, h, &pf)) bad = gpu;
+          own_hold_refill();
+          if (bad >= 0) {
+            pre_ring_drop(0, nullptr);
+            pre_ring_drop(1, nullptr);
+            g_mp.rebuild_pre = false;
+            g_mp.rebuild_fails++;
+            const uint64_t wait_ns = ring_rebuild_backoff_ns(g_mp.rebuild_fails);
+            g_mp.rebuild_block_until = now_ns() + wait_ns;
+            logfmt("[VIPLE-DUAL-RING] %s GPU: could not make %ux%u capture images for the new size (%s VkResult %d, %s), keeping the %ux%u ones and scaling; next try in %llu s",
+              bad ? "second" : "first", w, h, pf.step, (int) pf.res, vs_budget_text().c_str(), g.cap_w, g.cap_h, (unsigned long long) (wait_ns / 1000000000ull));
+            act = MpRingAction::BlitScale;
+          } else {
+            g_mp.rebuild_pre = true;
+          }
+        }
+      }
       if (act == MpRingAction::Rebuild) {
         const uint32_t old_w = g.cap_w, old_h = g.cap_h;
         const VkFormat old_fmt = g.cap_fmt;
@@ -688,21 +720,56 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
       }
     } hold_refill {cap_on_b(1)};
     ExportImgFail fail {};
-    for (int e = 0; e < 2; e++)
+    // §DUAL-RING-EARLY：先用開場（或換尺寸時）已經建好的；沒有的那一眼才現在配
+    uint32_t rw = w, rh = h;
+    bool pre[2] {pre_ring_adopt(0, w, h, ring_fmt), pre_ring_adopt(1, w, h, ring_fmt)};
+    int fail_eye = -1, fail_slot = 0;
+    auto make_eye = [&](int e) {
       for (int s = 0; s < 3; s++) {
         g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (!make_export_image(cap_on_b(e), w, h, ring_fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
-          drop_cap_ring_slots();
-          mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, ring_fmt, s, fail);
-          // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）。
-          // §DUAL-BFAIL-RING：記憶體不足要持續 10 秒（還沒送過畫面放寬到 30 秒）、失敗 5 次才算（遊戲載入時常常只是瞬間吃滿）
-          if (cap_on_b(e) && !g.nvk && ring_fail_is_fault((int32_t) fail.res, g_mp.ring_fails, now - g_mp.ring_fail_t0, g.cap_sent > 0))
-            b_fault_raise_result("capture images", fail.res);
-          return MpRingAction::Skip;
+        if (!make_export_image(cap_on_b(e), rw, rh, ring_fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
+          fail_eye = e, fail_slot = s;
+          return false;
         }
       }
-    g.cap_w = w, g.cap_h = h, g.cap_fmt = ring_fmt;
+      return true;
+    };
+    for (int e = 1; e >= 0 && fail_eye < 0; e--)  // 右眼先：第二張卡比較容易配不到
+      if (!pre[e]) make_eye(e);
+    if (fail_eye >= 0 && (fail.res == VK_ERROR_OUT_OF_DEVICE_MEMORY || fail.res == VK_ERROR_OUT_OF_HOST_MEMORY)) {
+      // 遊戲要的尺寸跟開場先建好的不同、現在又配不到：兩眼都改用先建好的那個尺寸，每一幀縮放著放進去（之後照換尺寸的規則再試）
+      uint32_t pw[2] {}, ph[2] {};
+      const bool both = pre_ring_peek(cap_on_b(0) ? 1 : 0, ring_fmt, &pw[0], &ph[0]) && pre_ring_peek(cap_on_b(1) ? 1 : 0, ring_fmt, &pw[1], &ph[1]) &&
+                        pw[0] == pw[1] && ph[0] == ph[1] && cap_on_b(0) != cap_on_b(1);
+      if (both && mp_blit_supported(cap_on_b(0), src_fmt0, ring_fmt) && mp_blit_supported(cap_on_b(1), src_fmt1, ring_fmt)) {
+        const int was_eye = fail_eye;
+        const ExportImgFail was = fail;
+        drop_cap_ring_slots();
+        if (pre_ring_adopt(0, pw[0], ph[0], ring_fmt) && pre_ring_adopt(1, pw[0], ph[0], ring_fmt)) {
+          pre[0] = pre[1] = true;
+          rw = pw[0], rh = ph[0];
+          fail_eye = -1;
+          act = MpRingAction::BlitScale;
+          logfmt("[VIPLE-DUAL-RING] %s GPU: could not make %ux%u capture images (%s VkResult %d, %s), using the %ux%u ones made ahead and scaling",
+            cap_on_b(was_eye) ? "second" : "first", w, h, was.step, (int) was.res, vs_budget_text().c_str(), rw, rh);
+        }
+      }
+    }
+    if (fail_eye >= 0) {
+      const int e = fail_eye;
+      drop_cap_ring_slots();
+      mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), rw, rh, ring_fmt, fail_slot, fail);
+      if (g_mp.ring_fails <= 3 || g_mp.ring_fails % 10 == 0) logfmt("[VIPLE-DUAL-RING] capture images could not be made: %s", vs_budget_text().c_str());
+      // §DUAL-BFAIL：第二張卡連擷取環都配不出來，重試也是一直沒有畫面（原生 Vulkan 的有自己的退路，見 nvk_state_for_runtime）。
+      // §DUAL-BFAIL-RING：記憶體不足要持續 10 秒（還沒送過畫面放寬到 30 秒）、失敗 5 次才算（遊戲載入時常常只是瞬間吃滿）
+      if (cap_on_b(e) && !g.nvk && ring_fail_is_fault((int32_t) fail.res, g_mp.ring_fails, now - g_mp.ring_fail_t0, g.cap_sent > 0))
+        b_fault_raise_result("capture images", fail.res);
+      return MpRingAction::Skip;
+    }
+    g.cap_w = rw, g.cap_h = rh, g.cap_fmt = ring_fmt;
     g_mp.ring_made = true;
+    g_mp.rebuild_pre = false;
+    if (rw == w && rh == h) g_mp.rebuild_fails = 0, g_mp.rebuild_block_until = 0;
     g_mp.pend_w = 0;
     g_mp.pend_h = 0;
     g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
@@ -713,7 +780,8 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
     g_mp.ring_fails = 0;
     g_mp.ring_fail_t0 = 0;
     g_mp.ring_retry_at = 0;
-    logfmt("多 pass：擷取環 %ux%u fmt=%d，兩張卡各 3 張", w, h, (int) ring_fmt);
+    logfmt("多 pass：擷取環 %ux%u fmt=%d，兩張卡各 3 張（先建好的：左眼%s、右眼%s）", rw, rh, (int) ring_fmt, pre[0] ? "用上" : "沒有", pre[1] ? "用上" : "沒有");
+    pre_ring_release_all("the capture ring is in place");
   }
   if (!g.cap_ready) {
     const uint64_t now = now_ns();
@@ -791,6 +859,8 @@ bool mp_degrade_capture(std::unique_lock<DevMu> &lk) {
   g.cap_eye1_on_a = true;
   g_mp.ring_made = false;
   g_mp.ring_retry_at = 0;
+  g_mp.rebuild_pre = false;
+  pre_ring_drop(1, "split stopped");  // §DUAL-RING-EARLY：第二張卡那一份不會再用（第一張卡的留給左眼）
   logfmt("多 pass：已停分眼（%s），右眼擷取改由第一張卡送，立即重連", g.split_off_why.c_str());
   return true;
 }
