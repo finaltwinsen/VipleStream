@@ -297,12 +297,14 @@ public:
         }
 
         // ── 往下 ──
-        // 規則 3：剩下的看得完就不降（剩很短時也不換：換一次要先緩衝幾秒）
+        // 規則 3：剩下的看得完就不降（剩很短時也不換：換一次要先緩衝幾秒）。
+        // §MEDIA-CHUNK-EOF：queueFull（佇列已滿或已讀到片尾）時不再觸發降畫質（包含 StartTooSlow：讀到片尾後 Gate 的 aheadSec 會是 0）
         const bool nearEnd = s.remainSec > 0.0 && s.remainSec <= kEndSkipSec;
-        const bool canFinish = s.remainSec > 0.0 && need > 0.0 &&
-                               ((s.queueFull && s.bufferSec + 0.5 >= s.remainSec) ||
+        const bool allBuffered = s.queueFull && s.remainSec > 0.0 && s.bufferSec + 0.5 >= s.remainSec;
+        const bool canFinish = allBuffered ||
+                               (s.remainSec > 0.0 && need > 0.0 &&
                                 s.bufferSec + std::max(s.rxMbps, 0.0) * kAdviceMargin / need * s.remainSec >= s.remainSec);
-        if (need > 0.0 && !nearEnd && !canFinish) {
+        if (need > 0.0 && !nearEnd && !canFinish && !s.queueFull) {
             Reason why = Reason::None;
             double speed = -1.0;
             const bool measured = s.freshSec >= kFreshMinSec || s.freshBytes >= kFreshMinBytes;
@@ -316,7 +318,7 @@ public:
                 why = Reason::Stalled;
                 speed = s.rxMbps;
             }
-            else if (s.bufferSec < kLowBufferSec && !s.queueFull && falling()) {
+            else if (s.bufferSec < kLowBufferSec && falling()) {
                 // 主規則＋規則 2：不到 10 秒而且在掉
                 why = Reason::LowAndFalling;
                 speed = s.rxMbps >= 0.0 ? s.rxMbps : s.freshMbps;
@@ -345,8 +347,9 @@ public:
         }
 
         // ── 往上（規則 4）──
+        // §MEDIA-CHUNK-EOF：剩餘片長都已在緩衝裡（allBuffered）代表已經收完、沒在量新網速，不升回原檔
         if (m_ActiveKbps > 0 && s.originalMbps > 0.0) {
-            const bool ok = s.bufferSec > kUpBufferSec && s.rxMbps >= s.originalMbps * kUpSpeedRatio;
+            const bool ok = !allBuffered && s.bufferSec > kUpBufferSec && s.rxMbps >= s.originalMbps * kUpSpeedRatio;
             if (!ok) {
                 m_UpOkSince = -1.0;
             }

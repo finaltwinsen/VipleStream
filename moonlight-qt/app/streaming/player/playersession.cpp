@@ -2029,7 +2029,8 @@ bool PlayerSession::pumpQuality()
                     m_ForceXcodeKbps > 0 && m_TranscodeCodec.empty() ? " (the PC cannot transcode)" : "");
         m_ForceXcodeKbps = -1;
         if (to.kbps != m_Active.kbps) {
-            startSwitch(to, pos + std::max(q.aheadSec - 1.0, 0.0));
+            // 緩衝滿（約 120 秒）時不可把交接點設在緩衝尾端，否則會超過 kStandbyTimeoutNs；真正的降畫質只在緩衝不到 10 秒時觸發，不受影響
+            startSwitch(to, pos + std::min(kUpLeadSec, std::max(q.aheadSec - 1.0, 0.0)));
         }
         return false;
     }

@@ -3,6 +3,7 @@
 #include "mediapipeline.h"
 #include "certscope.h"    // §VR-PLAYER（V3）：憑證只給通過檢查的那一個端點
 #include "formatprobe.h"  // §VR-PLAYER-DETECT
+#include "playerdrain.h"
 #include "playerquality.h"  // §MEDIA-QUALITY
 
 #include <SDL.h>
@@ -406,6 +407,9 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             av_dict_set(&opts, "reconnect_streamed", "0", 0);
             av_dict_set(&opts, "reconnect_on_network_error", "0", 0);
             av_dict_set(&opts, "seekable", "0", 0);
+            // §MEDIA-CHUNK-EOF：FFmpeg 舊版 http_read_stream 在 chunked 沒有 Content-Length（filesize＝UINT64_MAX）時，
+            // 收到結尾段關連線後下一次讀會誤回 EIO；開 multiple_requests 走 chunkend=1，任何版本都回 AVERROR_EOF
+            av_dict_set(&opts, "multiple_requests", "1", 0);
             av_dict_set(&opts, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&opts, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
             if (m_Opt.tlsPins.empty()) {
@@ -1202,6 +1206,25 @@ void MediaPipeline::videoThread()
     bool sentSinceFlush = false;  // 上一次 flush 之後送過封包
     bool waitKey = true;          // 等關鍵幀（開頭與每次 seek 之後）
     int errRun = 0;               // 連續解碼錯誤的次數
+    bool drainErrLogged = false;  // 排空錯誤結束串流的 log 每場只印一次
+    auto markVideoEof = [&](bool byError, int drainErrs) {
+        if (byError && !drainErrLogged) {
+            drainErrLogged = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER] drain ended by decoder error (video, %d errors) - treating as end of stream",
+                        drainErrs);
+        }
+        {
+            // 這一段結尾可能是 seek 之前的序號：那時 seek() 已經把旗標清掉，不可以設到新的序號上
+            std::lock_guard<std::mutex> lk(m_FrameMutex);
+            if (m_Serial.load() == cur) {
+                m_VideoEof = true;
+            }
+        }
+        m_FrameCv.notify_all();
+        openStartGateIfReady();  // 會自己拿 m_FrameMutex，不可以在上面那個區塊裡呼叫
+        avcodec_flush_buffers(m_VideoCtx);
+    };
     auto deliver = [&](AVFrame* src) {
         int64_t ts = src->best_effort_timestamp;
         if (ts == AV_NOPTS_VALUE) {
@@ -1291,10 +1314,81 @@ void MediaPipeline::videoThread()
         // §REVIEW-1215 R056：不修——send／receive 連續回 EAGAIN 會不會永久卡住取決於 v4l2m2m／MediaCodec 的實際行為；
         // 加次數或時間上限會改變退回軟解的時機，沒有實機驗過。
         auto decodeOne = [&](AVPacket* pkt) {
+            const bool draining = (pkt == nullptr);
+            if (draining) {
+                playerdrain::Tracker drain;
+                bool sent = false;
+                bool done = false;
+                while (!sent && !done && !m_Abort.load()) {
+                    const int r = avcodec_send_packet(m_VideoCtx, nullptr);
+                    if (r == AVERROR(EAGAIN)) {
+                        // 解碼器滿了：先取幀再重送
+                    }
+                    else {
+                        sent = true;
+                        if (r < 0 && r != AVERROR_EOF) {
+                            {
+                                std::lock_guard<std::mutex> sl(m_StatsMutex);
+                                m_Stats.decodeErrors++;
+                            }
+                            drain.onSendError();
+                            markVideoEof(true, drain.reportedErrors());
+                            break;
+                        }
+                    }
+                    bool got = false;
+                    while (!m_Abort.load()) {
+                        const int rr = avcodec_receive_frame(m_VideoCtx, f);
+                        if (rr == 0) {
+                            got = true;
+                            errRun = 0;
+                            drain.onFrame();
+                            deliver(f);
+                            continue;
+                        }
+                        if (rr == AVERROR_EOF) {
+                            markVideoEof(false, 0);
+                            done = true;
+                            break;
+                        }
+                        if (rr == AVERROR(EAGAIN)) {
+                            if (!sent) {
+                                if (!got) {
+                                    if (drain.onEagain() == playerdrain::Action::TreatAsEof) {
+                                        markVideoEof(true, drain.reportedErrors());
+                                        done = true;
+                                        break;
+                                    }
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                }
+                                break;  // 回外層重送 nullptr
+                            }
+                            if (drain.onEagain() == playerdrain::Action::TreatAsEof) {
+                                markVideoEof(true, drain.reportedErrors());
+                                done = true;
+                                break;
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            continue;
+                        }
+                        // 排空期間遇到錯誤：不累計 errRun，避免片尾觸發退回軟解
+                        {
+                            std::lock_guard<std::mutex> sl(m_StatsMutex);
+                            m_Stats.decodeErrors++;
+                        }
+                        if (drain.onReceiveError() == playerdrain::Action::TreatAsEof) {
+                            markVideoEof(true, drain.reportedErrors());
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
             bool sent = false;
             int spins = 0;
             while (!sent && !m_Abort.load()) {
-                const int r = avcodec_send_packet(m_VideoCtx, pkt);  // nullptr＝結尾，把剩下的幀吐出來
+                const int r = avcodec_send_packet(m_VideoCtx, pkt);
                 if (r == AVERROR(EAGAIN)) {
                     // 解碼器滿了：先取幀再重送
                 }
@@ -1316,16 +1410,7 @@ void MediaPipeline::videoThread()
                         continue;
                     }
                     if (rr == AVERROR_EOF) {
-                        {
-                            // 這一段結尾可能是 seek 之前的序號：那時 seek() 已經把旗標清掉，不可以設到新的序號上
-                            std::lock_guard<std::mutex> lk(m_FrameMutex);
-                            if (m_Serial.load() == cur) {
-                                m_VideoEof = true;
-                            }
-                        }
-                        m_FrameCv.notify_all();
-                        openStartGateIfReady();  // 會自己拿 m_FrameMutex，不可以在上面那個區塊裡呼叫
-                        avcodec_flush_buffers(m_VideoCtx);
+                        markVideoEof(false, 0);
                     }
                     break;
                 }
@@ -1334,8 +1419,8 @@ void MediaPipeline::videoThread()
                 }
             }
         };
-        if (m_VideoBsf != nullptr && it.pkt != nullptr) {
-            // VP9 給硬體解碼器之前先拆超級幀（見 openVideoDecoder）
+        if (m_VideoBsf != nullptr) {
+            // VP9 給硬體解碼器之前先拆超級幀（見 openVideoDecoder）；結尾（nullptr）也先排空 bsf 再排空解碼器
             if (av_bsf_send_packet(m_VideoBsf, it.pkt) >= 0) {
                 AVPacket* split = av_packet_alloc();
                 while (av_bsf_receive_packet(m_VideoBsf, split) == 0) {
@@ -1343,6 +1428,10 @@ void MediaPipeline::videoThread()
                     av_packet_unref(split);
                 }
                 av_packet_free(&split);
+            }
+            if (it.pkt == nullptr) {
+                av_bsf_flush(m_VideoBsf);
+                decodeOne(nullptr);
             }
         }
         else {
@@ -1387,6 +1476,23 @@ void MediaPipeline::audioThread()
     AVChannelLayout swrIn = {};
     int swrInFmt = -1, swrInRate = 0;
     bool inHole = false;  // 正在用靜音補沒有聲音的一段（只為了 log 印一次）
+    bool drainErrLogged = false;  // 排空錯誤結束串流的 log 每場只印一次
+    auto markAudioEof = [&](bool byError, int drainErrs) {
+        if (byError && !drainErrLogged) {
+            drainErrLogged = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER] drain ended by decoder error (audio, %d errors) - treating as end of stream",
+                        drainErrs);
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_AudioMutex);
+            // §REVIEW-1103：比照 video：舊序號排空時的 EOF 不可設到 seek 之後的新序號上
+            if (m_Serial.load() == cur) {
+                m_AudioEof = true;
+            }
+        }
+        avcodec_flush_buffers(m_AudioCtx);
+    };
     // 寫進環狀緩衝（data＝nullptr 是靜音），滿了就等播放端騰出空間。回傳 false＝跳轉了或要結束
     auto put = [&](const float* data, int64_t frames, double pts) {
         for (int64_t off = 0; off < frames;) {
@@ -1541,6 +1647,49 @@ void MediaPipeline::audioThread()
             put(nullptr, kSilenceChunk, at);
         }
     };
+    auto deliverAudio = [&](AVFrame* frame) {
+        // 輸入格式變了（或第一次）就重建 swr
+        if (m_Swr == nullptr || frame->format != swrInFmt || frame->sample_rate != swrInRate ||
+            av_channel_layout_compare(&frame->ch_layout, &swrIn) != 0) {
+            swr_free(&m_Swr);
+            AVChannelLayout out = AV_CHANNEL_LAYOUT_STEREO;
+            av_channel_layout_uninit(&swrIn);
+            av_channel_layout_copy(&swrIn, &frame->ch_layout);
+            if (swrIn.order == AV_CHANNEL_ORDER_UNSPEC) {
+                av_channel_layout_default(&swrIn, swrIn.nb_channels > 0 ? swrIn.nb_channels : 2);
+            }
+            swrInFmt = frame->format;
+            swrInRate = frame->sample_rate;
+            if (swr_alloc_set_opts2(&m_Swr, &out, AV_SAMPLE_FMT_FLT, kOutRate, &swrIn, static_cast<AVSampleFormat>(frame->format),
+                                    frame->sample_rate, 0, nullptr) < 0 ||
+                swr_init(m_Swr) < 0) {
+                swr_free(&m_Swr);
+                av_frame_unref(frame);
+                return;
+            }
+        }
+        const int outMax = swr_get_out_samples(m_Swr, frame->nb_samples) + 32;
+        buf.resize(static_cast<size_t>(outMax) * 2);
+        uint8_t* outPtr = reinterpret_cast<uint8_t*>(buf.data());
+        const int got = swr_convert(m_Swr, &outPtr, outMax, const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+        int64_t ts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+        const double pts = ts != AV_NOPTS_VALUE ? ts * m_AudioTb : 0.0;
+        av_frame_unref(frame);
+        if (got <= 0) {
+            return;
+        }
+        // 精準 seek：目標之前的樣本丟掉
+        int skip = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_AudioMutex);
+            if (m_AudioDropSerial == cur && pts < m_AudioDropBefore) {
+                skip = std::min(got, static_cast<int>((m_AudioDropBefore - pts) * kOutRate));
+            }
+        }
+        if (skip < got) {
+            writeAudio(buf.data() + static_cast<size_t>(skip) * 2, got - skip, pts + skip / static_cast<double>(kOutRate));
+        }
+    };
     while (!m_Abort.load()) {
         PacketItem it;
         const Pop got = popPacket(m_AudioQ, &it, m_PktCv, kHolePollMs);
@@ -1567,6 +1716,75 @@ void MediaPipeline::audioThread()
                 continue;
             }
         }
+        const bool draining = (it.pkt == nullptr);
+        if (draining) {
+            playerdrain::Tracker drain;
+            bool sent = false;
+            bool done = false;
+            while (!sent && !done && !m_Abort.load()) {
+                int r = avcodec_send_packet(m_AudioCtx, nullptr);
+                if (r == AVERROR(EAGAIN)) {
+                    // 解碼器滿了：先取幀再重送
+                }
+                else {
+                    sent = true;
+                    if (r < 0 && r != AVERROR_EOF) {
+                        {
+                            std::lock_guard<std::mutex> sl(m_StatsMutex);
+                            m_Stats.decodeErrors++;
+                        }
+                        drain.onSendError();
+                        markAudioEof(true, drain.reportedErrors());
+                        break;
+                    }
+                }
+                bool gotFrame = false;
+                while (!m_Abort.load()) {
+                    r = avcodec_receive_frame(m_AudioCtx, f);
+                    if (r == 0) {
+                        gotFrame = true;
+                        drain.onFrame();
+                        deliverAudio(f);
+                        continue;
+                    }
+                    if (r == AVERROR_EOF) {
+                        markAudioEof(false, 0);
+                        done = true;
+                        break;
+                    }
+                    if (r == AVERROR(EAGAIN)) {
+                        if (!sent) {
+                            if (!gotFrame) {
+                                if (drain.onEagain() == playerdrain::Action::TreatAsEof) {
+                                    markAudioEof(true, drain.reportedErrors());
+                                    done = true;
+                                    break;
+                                }
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            }
+                            break;  // 回外層重送 nullptr
+                        }
+                        if (drain.onEagain() == playerdrain::Action::TreatAsEof) {
+                            markAudioEof(true, drain.reportedErrors());
+                            done = true;
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
+                    {
+                        std::lock_guard<std::mutex> sl(m_StatsMutex);
+                        m_Stats.decodeErrors++;
+                    }
+                    if (drain.onReceiveError() == playerdrain::Action::TreatAsEof) {
+                        markAudioEof(true, drain.reportedErrors());
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
         int r = avcodec_send_packet(m_AudioCtx, it.pkt);
         av_packet_free(&it.pkt);
         if (r < 0 && r != AVERROR_EOF && r != AVERROR(EAGAIN)) {
@@ -1575,58 +1793,13 @@ void MediaPipeline::audioThread()
         while (!m_Abort.load()) {
             r = avcodec_receive_frame(m_AudioCtx, f);
             if (r == AVERROR_EOF) {
-                std::lock_guard<std::mutex> lk(m_AudioMutex);
-                // §REVIEW-1103：比照 video：舊序號排空時的 EOF 不可設到 seek 之後的新序號上
-                if (m_Serial.load() == cur) {
-                    m_AudioEof = true;
-                }
-                avcodec_flush_buffers(m_AudioCtx);
+                markAudioEof(false, 0);
                 break;
             }
             if (r < 0) {
                 break;
             }
-            // 輸入格式變了（或第一次）就重建 swr
-            if (m_Swr == nullptr || f->format != swrInFmt || f->sample_rate != swrInRate ||
-                av_channel_layout_compare(&f->ch_layout, &swrIn) != 0) {
-                swr_free(&m_Swr);
-                AVChannelLayout out = AV_CHANNEL_LAYOUT_STEREO;
-                av_channel_layout_uninit(&swrIn);
-                av_channel_layout_copy(&swrIn, &f->ch_layout);
-                if (swrIn.order == AV_CHANNEL_ORDER_UNSPEC) {
-                    av_channel_layout_default(&swrIn, swrIn.nb_channels > 0 ? swrIn.nb_channels : 2);
-                }
-                swrInFmt = f->format;
-                swrInRate = f->sample_rate;
-                if (swr_alloc_set_opts2(&m_Swr, &out, AV_SAMPLE_FMT_FLT, kOutRate, &swrIn, static_cast<AVSampleFormat>(f->format),
-                                        f->sample_rate, 0, nullptr) < 0 ||
-                    swr_init(m_Swr) < 0) {
-                    swr_free(&m_Swr);
-                    av_frame_unref(f);
-                    continue;
-                }
-            }
-            const int outMax = swr_get_out_samples(m_Swr, f->nb_samples) + 32;
-            buf.resize(static_cast<size_t>(outMax) * 2);
-            uint8_t* outPtr = reinterpret_cast<uint8_t*>(buf.data());
-            const int got = swr_convert(m_Swr, &outPtr, outMax, const_cast<const uint8_t**>(f->extended_data), f->nb_samples);
-            int64_t ts = f->best_effort_timestamp != AV_NOPTS_VALUE ? f->best_effort_timestamp : f->pts;
-            const double pts = ts != AV_NOPTS_VALUE ? ts * m_AudioTb : 0.0;
-            av_frame_unref(f);
-            if (got <= 0) {
-                continue;
-            }
-            // 精準 seek：目標之前的樣本丟掉
-            int skip = 0;
-            {
-                std::lock_guard<std::mutex> lk(m_AudioMutex);
-                if (m_AudioDropSerial == cur && pts < m_AudioDropBefore) {
-                    skip = std::min(got, static_cast<int>((m_AudioDropBefore - pts) * kOutRate));
-                }
-            }
-            if (skip < got) {
-                writeAudio(buf.data() + static_cast<size_t>(skip) * 2, got - skip, pts + skip / static_cast<double>(kOutRate));
-            }
+            deliverAudio(f);
         }
     }
     av_channel_layout_uninit(&swrIn);

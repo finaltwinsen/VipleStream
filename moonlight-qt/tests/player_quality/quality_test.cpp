@@ -436,6 +436,88 @@ void testHeightAndCodec()
     CHECK(pickCodec("hevc_nvenc") == "");
 }
 
+// §MEDIA-CHUNK-EOF：主機轉檔串流收完到片尾、畫面都在緩衝裡時，速度變 0／量不到或凍結在舊高速都不可降畫質或升回原檔
+void testAfterEof()
+{
+    // 1. 收完到片尾（queueFull=true, bufferSec=remainSec），下載速度變 0 或 -1：原檔與轉檔模式、含 m_Fresh 階段都不降
+    for (int active : {0, 4000}) {
+        for (double rx : {0.0, -1.0}) {
+            Controller c;
+            c.reset(Mode::Auto, true);
+            c.restart(0.0);
+            if (active > 0) {
+                c.forced(0.0, active);
+            }
+            Sample s;
+            s.queueFull = true;
+            s.remainSec = 100.0;
+            s.bufferSec = 100.0;
+            s.rxMbps = rx;
+            s.freshMbps = rx;
+            s.freshSec = 5.0;
+            s.freshBytes = 4.0 * 1024 * 1024;
+            s.originalMbps = 12.7;
+            for (int i = 0; i < 160; i++) {
+                s.nowSec = 5.0 + i * 0.25;
+                CHECK(c.step(s).action == Action::Stay);
+            }
+        }
+    }
+
+    // 2. 對應 MediaPipeline 在 EOF 後 Gate::status().aheadSec 歸零（coveredSec=+inf -> aheadSec=0.0），
+    //    queueFull=true、仍在 m_Fresh 期間：不觸發 StartTooSlow
+    for (double speed : {0.0, 2.0, -1.0}) {
+        Controller c;
+        c.reset(Mode::Auto, true);
+        c.restart(0.0);
+        c.forced(0.0, 4000);
+        Sample s;
+        s.queueFull = true;
+        s.remainSec = 100.0;
+        s.bufferSec = 0.0;
+        s.rxMbps = speed;
+        s.freshMbps = speed;
+        s.freshSec = 5.0;
+        s.freshBytes = 4.0 * 1024 * 1024;
+        s.originalMbps = 12.7;
+        for (int i = 0; i < 40; i++) {
+            s.nowSec = 5.0 + i * 0.25;
+            CHECK(c.step(s).action == Action::Stay);
+        }
+    }
+
+    // 3. 轉檔串流收完到片尾（bufferSec=remainSec=100 > kUpBufferSec），rxMbps 凍結在高速連續超過 kUpHoldSec：不升回原檔
+    {
+        Controller c;
+        c.reset(Mode::Auto, true);
+        c.restart(0.0);
+        c.forced(0.0, 4000);
+        Sample s;
+        s.queueFull = true;
+        s.remainSec = 100.0;
+        s.bufferSec = 100.0;
+        s.rxMbps = 20.0;
+        s.freshMbps = 20.0;
+        s.freshSec = 10.0;
+        s.originalMbps = 12.7;
+        for (int i = 0; i < 160; i++) {
+            s.nowSec = 10.0 + i * 0.25;
+            CHECK(c.step(s).action == Action::Stay);
+        }
+    }
+
+    // 4. Sim 端到端：片長 250 秒，前 140 秒 5.7 Mbps 觸發降畫質，接著 30 Mbps 迅速收完到 EOF 再播完緩衝
+    {
+        Sim s;
+        s.durationSec = 250.0;
+        auto link = [](double t) { return t < 140.0 ? 5.7 : 30.0; };
+        s.run(link, 260.0);
+        CHECK(s.count(Action::Down) == 1);
+        CHECK(s.count(Action::Up) == 0);
+        CHECK(s.pos >= 249.9);
+    }
+}
+
 }  // namespace
 
 int main()
@@ -452,6 +534,7 @@ int main()
     testBudget();
     testAdvice();
     testHeightAndCodec();
+    testAfterEof();
     std::printf("player_quality: %d checks, %d failed\n", g_Checks, g_Failed);
     return g_Failed;
 }

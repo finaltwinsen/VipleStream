@@ -969,77 +969,82 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="256" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="258" />
         <source>File transfer: nothing to cancel</source>
         <translation>Передача файлов: нечего отменять</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="274" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="859" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="930" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="286" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1150" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1226" />
         <source>File transfer cancelled</source>
         <translation>Передача файла отменена</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="541" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="557" />
         <source>Receiving file: %1 (0%)</source>
         <translation>Получение файла: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="566" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="582" />
         <source>Receiving file: %1 (%2%)</source>
         <translation>Получение файла: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="627" />
         <source>Received: %1 → Downloads</source>
         <translation>Получено: %1 → Загрузки</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="773" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1064" />
         <source>Choose a file on this device to send to the host…</source>
         <translation>Выберите файл на этом устройстве для отправки на хост…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="807" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1098" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1400" />
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Выберите файл для отправки на хост</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="862" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1153" />
         <source>Choosing a file to send isn't available in VR</source>
         <translation>Выбор файла для отправки недоступен в VR</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="865" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1156" />
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>На этом устройстве нет окна выбора файлов (установите zenity или kdialog)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="868" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1159" />
         <source>File picker failed (%1)</source>
         <translation>Окно выбора файлов завершилось ошибкой (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="688" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="794" />
         <source>Sending: %1 (0%)</source>
         <translation>Отправка: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="720" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="898" />
         <source>Sending: %1 (%2%)</source>
         <translation>Отправка: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="723" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="739" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1006" />
         <source>Sent: %1</source>
         <translation>Отправлено: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="663" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="879" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="679" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="741" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1009" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1170" />
         <source>Send failed: %1 (%2)</source>
         <translation>Ошибка отправки: %1 (%2)</translation>
     </message>
@@ -1068,39 +1073,39 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="111" />
-        <location filename="../backend/medialibrary.cpp" line="130" />
+        <location filename="../backend/medialibrary.cpp" line="112" />
+        <location filename="../backend/medialibrary.cpp" line="131" />
         <source>Videos</source>
         <translation>Видео</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="117" />
-        <location filename="../backend/medialibrary.cpp" line="131" />
+        <location filename="../backend/medialibrary.cpp" line="118" />
+        <location filename="../backend/medialibrary.cpp" line="132" />
         <source>Downloads</source>
         <translation>Загрузки</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="144" />
+        <location filename="../backend/medialibrary.cpp" line="145" />
         <source>Home</source>
         <translation>Домашняя папка</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="378" />
+        <location filename="../backend/medialibrary.cpp" line="379" />
         <source>The PC is not online.</source>
         <translation>ПК не в сети.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="421" />
+        <location filename="../backend/medialibrary.cpp" line="422" />
         <source>This PC doesn't share its videos. Update VipleStream Server on that PC, and check that media_share isn't disabled in its configuration.</source>
         <translation>Этот ПК не предоставляет общий доступ к видео. Обновите VipleStream Server на этом ПК и убедитесь, что media_share не отключён в его конфигурации.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="470" />
+        <location filename="../backend/medialibrary.cpp" line="471" />
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>Не удалось связаться с ПК. Убедитесь, что VipleStream Server запущен.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="471" />
+        <location filename="../backend/medialibrary.cpp" line="472" />
         <source>Could not read this folder from the PC.</source>
         <translation>Не удалось прочитать эту папку с ПК.</translation>
     </message>
@@ -1397,28 +1402,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1535" />
+        <location filename="../backend/computermanager.cpp" line="1577" />
         <source>The PIN from the PC didn't match. Please try again.</source>
         <translation>PIN-код от этого ПК не совпал. Пожалуйста попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1549" />
+        <location filename="../backend/computermanager.cpp" line="1591" />
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Нельзя создать новую пару, пока на хост-ПК ещё активно соединение. Завершите запущенную на хосте игру или перезапустите хост-компьютер, затем попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1524" />
-        <location filename="../backend/computermanager.cpp" line="1552" />
+        <location filename="../backend/computermanager.cpp" line="1566" />
+        <location filename="../backend/computermanager.cpp" line="1594" />
         <source>Pairing failed. Please try again.</source>
         <translation>Сопряжение не удалось. Пожалуйста, попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1557" />
+        <location filename="../backend/computermanager.cpp" line="1599" />
         <source>Another pairing attempt is already in progress.</source>
         <translation>Другая попытка сопряжения уже ведется.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1578" />
+        <location filename="../backend/computermanager.cpp" line="1620" />
         <source>GeForce Experience returned error: %1</source>
         <translation>Ошибка GeForce Experience: %1</translation>
     </message>
@@ -1426,7 +1431,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1686" />
+        <location filename="../backend/computermanager.cpp" line="1728" />
         <source>The running game wasn't started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Выбранная игра уже запущена. Вручную закройте игру на хост-ПК, или используйте устройство, с которого она была запущена.</translation>
     </message>
@@ -1610,248 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1074" />
+        <location filename="../streaming/session.cpp" line="1077" />
         <source>No video received from host.</source>
         <translation>Не удалось получить видео с хост-ПК.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1075" />
+        <location filename="../streaming/session.cpp" line="1078" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Проверьте настройки брандмауэра и проброса портов для следующих портов: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1080" />
+        <location filename="../streaming/session.cpp" line="1083" />
         <source>Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Ваше сетевое подключение не справляется с заданными настройками. Попробуйте изменить битрейт или использовать более быстрое подключение.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1086" />
+        <location filename="../streaming/session.cpp" line="1089" />
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Что-то пошло не так на хост-ПК при попытке начать стрим.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1087" />
+        <location filename="../streaming/session.cpp" line="1090" />
         <source>Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Убедитесь, что на нём не открыто защищённых DRM материалов. Также попытайтесь перезагрузить ПК.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1092" />
+        <location filename="../streaming/session.cpp" line="1095" />
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Хост-ПК сообщил о критической ошибке видео кодирования.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1093" />
+        <location filename="../streaming/session.cpp" line="1096" />
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution.</source>
         <translation>Попробуйте отключить HDR, изменить разрешение стрима или изменить разрешение дисплея на хост-ПК.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1100" />
+        <location filename="../streaming/session.cpp" line="1103" />
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Управляющее соединение с сервером разорвано — возможно, кратковременный сбой сети или сервер отключился. Попробуйте позже продолжить стрим (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1109" />
+        <location filename="../streaming/session.cpp" line="1112" />
         <source>Connection terminated</source>
         <translation>Подключение разорвано</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1110" />
+        <location filename="../streaming/session.cpp" line="1113" />
         <source>Error code: %1</source>
         <translation>Код ошибки: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3534" />
+        <location filename="../streaming/session.cpp" line="1534" />
+        <source>This game hasn't entered VR. If it isn't still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
+        <translation>Игра не вошла в VR. Если она уже не загружается, завершите стрим (игра тоже закроется) и откройте её через Desktop, чтобы ответить на её запрос или включить VR.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3675" />
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Версия GeForce Experience на %1 не поддерживается данной сборкой Moonlight. Вы должны обновить Moonlight для потоковой передачи с %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3540" />
+        <location filename="../streaming/session.cpp" line="3681" />
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Вы выбрали режим удалённого рабочего стола. Это может вызвать проблемы с мышью в некоторых играх.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3544" />
+        <location filename="../streaming/session.cpp" line="3685" />
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Вы выбрали программное декодирование, что может ухудшить производительность.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3679" />
+        <location filename="../streaming/session.cpp" line="3832" />
         <source>Your host PC doesn't support encoding HEVC.</source>
         <translation>Ваш хост-ПК не поддерживает кодирование HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3697" />
+        <location filename="../streaming/session.cpp" line="3857" />
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Ваша видеокарта не поддерживает аппаратное декодирование HEVC, используется программное декодирование. Это может ухудшить производительность.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3585" />
+        <location filename="../streaming/session.cpp" line="3733" />
         <source>Your host software or GPU doesn't support encoding AV1.</source>
         <translation>Ваш хост-ПК не поддерживает кодирование AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3603" />
+        <location filename="../streaming/session.cpp" line="3756" />
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Использование программного декодирования по вашему выбору для принудительного использования AV1 без поддержки графического процессора. Это может привести к снижению производительности потоковой передачи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3744" />
+        <location filename="../streaming/session.cpp" line="3904" />
         <source>Your host PC doesn't support HDR streaming.</source>
         <translation>Ваш хост-ПК не поддерживает стриминг с использованием HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3736" />
+        <location filename="../streaming/session.cpp" line="3896" />
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR не поддерживается при использовании кодека H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3771" />
+        <location filename="../streaming/session.cpp" line="3931" />
         <source>This PC's GPU doesn't support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Графический процессор этого компьютера не поддерживает декодирование AV1 Main10 для потоковой передачи HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3740" />
+        <location filename="../streaming/session.cpp" line="3900" />
         <source>This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Графический процессор этого компьютера не поддерживает 10-битное декодирование HEVC или AV1 для потоковой передачи HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3804" />
+        <location filename="../streaming/session.cpp" line="3964" />
         <source>Your host PC and client PC don't support the same HDR video codecs.</source>
         <translation>Ваш хост-ПК и клиентский ПК не поддерживают одни и те же видеокодеки HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3908" />
+        <location filename="../streaming/session.cpp" line="4072" />
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Разрешение видео выше 4K не поддерживается кодеком H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7032" />
+        <location filename="../streaming/session.cpp" line="7307" />
         <source>Host returned error: %1</source>
         <translation>Ошибка хоста: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716" />
+        <location filename="../streaming/session.cpp" line="3876" />
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Использования программного обеспечения с декодированием в следствие выбора H.264 без поддержки ГП. Это может вызвать низкий уровень производительности при трансляции.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484" />
+        <location filename="../streaming/session.cpp" line="1487" />
         <source>This game doesn't use VR controllers - switched to Xbox controller mode</source>
         <translation>Эта игра не использует VR-контроллеры — включён режим контроллера Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488" />
+        <location filename="../streaming/session.cpp" line="1491" />
         <source>Xbox controller mode: on</source>
         <translation>Режим контроллера Xbox: вкл.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492" />
+        <location filename="../streaming/session.cpp" line="1495" />
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Режим контроллера Xbox: выкл. (VR-контроллеры)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1496" />
+        <location filename="../streaming/session.cpp" line="1499" />
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Режим контроллера Xbox недоступен: установите ViGEmBus на хосте</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1499" />
+        <location filename="../streaming/session.cpp" line="1502" />
         <source>Microphone not available on the host: Steam's "Steam Streaming Microphone" device was not found</source>
         <translation>Микрофон недоступен на хосте: устройство Steam «Steam Streaming Microphone» не найдено</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1522" />
+        <location filename="../streaming/session.cpp" line="1525" />
         <source>Videos in this game can't be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>Видеоролики в этой игре не могут отображаться, пока ускорение VR на двух видеокартах установлено в «Включено». Чтобы их посмотреть, установите для ускорения VR на двух видеокартах значение «Автоматически» или «Выкл».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1852" />
+        <location filename="../streaming/session.cpp" line="1542" />
+        <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
+        <translation>Steam на хосте обновляет эту игру. Игра запустится сама, когда обновление завершится.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1543" />
+        <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
+        <translation>Steam на хосте готовит эту игру к запуску. Игра запустится сама, когда всё будет готово.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1876" />
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Другой шлем использует SteamVR на %1 (например, Steam Link). Отключите его и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1854" />
+        <location filename="../streaming/session.cpp" line="1878" />
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>На %1 уже запущена VR-игра без VipleStream. Закройте её и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1856" />
+        <location filename="../streaming/session.cpp" line="1880" />
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR на %1 нужно перезапустить, но там ещё запущена VR-игра. Сначала закройте игру («Выйти из игры» в списке приложений), затем повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1859" />
+        <location filename="../streaming/session.cpp" line="1883" />
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR на %1 запустился в безопасном режиме и заблокировал драйвер VipleStream. Перезапустите SteamVR на хосте и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1861" />
+        <location filename="../streaming/session.cpp" line="1885" />
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR не установлен на %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1863" />
+        <location filename="../streaming/session.cpp" line="1887" />
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>На %1 не выполнен вход в Steam. Войдите в Steam на хосте (например, в режиме рабочего стола) и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1865" />
+        <location filename="../streaming/session.cpp" line="1889" />
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>На %1 никто не вошёл в Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1867" />
+        <location filename="../streaming/session.cpp" line="1891" />
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 находится на экране входа или блокировки Windows. Войдите в систему на хосте и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1870" />
+        <location filename="../streaming/session.cpp" line="1894" />
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR на %1 не запустился вовремя. Повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1878" />
+        <location filename="../streaming/session.cpp" line="1902" />
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>Ускорение VR на двух видеокартах дало сбой на второй видеокарте на %1, поэтому этот сеанс завершён.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1893" />
+        <location filename="../streaming/session.cpp" line="1917" />
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 не удалось запустить VR (ошибка %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1934" />
+        <location filename="../streaming/session.cpp" line="1958" />
         <source>%1 doesn't offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 не поддерживает VR-стриминг. Требуется VipleStream Server 2.0 или новее с включённым PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1944" />
-        <location filename="../streaming/session.cpp" line="6574" />
+        <location filename="../streaming/session.cpp" line="1968" />
+        <location filename="../streaming/session.cpp" line="6826" />
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 доступен только через ретранслятор. Для VR-стриминга нужно прямое подключение.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2662" />
+        <location filename="../streaming/session.cpp" line="2735" />
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Не удалось инициализировать видеоподсистему: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2783" />
+        <location filename="../streaming/session.cpp" line="2856" />
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Не удалось создать окно для теста аппаратного декодирования: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2972" />
+        <location filename="../streaming/session.cpp" line="3045" />
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Недопустимая частота кадров стрима (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483" />
+        <location filename="../streaming/session.cpp" line="3624" />
         <source>Failed to initialize video decoder.</source>
         <translation>Не удалось инициализировать видеодекодер.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070" />
+        <location filename="../streaming/session.cpp" line="3143" />
         <source>Failed to generate input encryption key.</source>
         <translation>Не удалось создать ключ шифрования ввода.</translation>
     </message>
@@ -1906,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>игра использовала функцию, которую вторая видеокарта не может повторить</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1507" />
+        <location filename="../streaming/session.cpp" line="1510" />
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Ускорение VR на двух GPU: отключено (%1)</translation>
     </message>
@@ -1986,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>у хоста возникла проблема при использовании обеих видеокарт</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542" />
-        <location filename="../streaming/session.cpp" line="8602" />
+        <location filename="../streaming/session.cpp" line="1565" />
+        <location filename="../streaming/session.cpp" line="8912" />
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Ускорение VR на двух видеокартах включено, но этот сеанс использует одну видеокарту: %1</translation>
     </message>
@@ -2002,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Игра на %1 не закрылась как положено, поэтому она была закрыта за вас, а стрим завершён.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1677" />
+        <location filename="../streaming/session.cpp" line="1700" />
         <source>auto: kept from the previous session</source>
         <translation>авто: сохранено с прошлой сессии</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1679" />
+        <location filename="../streaming/session.cpp" line="1702" />
         <source>auto: the host measured dropped frames</source>
         <translation>авто: хост зафиксировал пропущенные кадры</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1681" />
+        <location filename="../streaming/session.cpp" line="1704" />
         <source>auto: the host had headroom again</source>
         <translation>авто: у хоста снова есть запас</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1683" />
+        <location filename="../streaming/session.cpp" line="1706" />
         <source>auto: already at the minimum</source>
         <translation>авто: уже на минимуме</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1685" />
+        <location filename="../streaming/session.cpp" line="1708" />
         <source>auto: limited by the configured maximum</source>
         <translation>авто: ограничено заданным максимумом</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1687" />
+        <location filename="../streaming/session.cpp" line="1710" />
         <source>auto: the higher scale did not hold</source>
         <translation>авто: повышенный масштаб не удержался</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1689" />
+        <location filename="../streaming/session.cpp" line="1712" />
         <source>fixed by the host setting</source>
         <translation>зафиксировано настройкой хоста</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1697" />
+        <location filename="../streaming/session.cpp" line="1720" />
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Масштаб рендера: сейчас %1%, в следующий раз %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1699" />
+        <location filename="../streaming/session.cpp" line="1722" />
         <source>Render scale: %1% (%2)</source>
         <translation>Масштаб рендера: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1873" />
+        <location filename="../streaming/session.cpp" line="1897" />
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam на %1 ждёт вашего ответа в диалоге на хосте (например, лицензионное соглашение). Ответьте на хосте и попробуйте снова.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1883" />
+        <location filename="../streaming/session.cpp" line="1907" />
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Эта игра не запустилась правильно в VR-среде выполнения VipleStream на %1. Хост это запомнил и в следующий раз использует более совместимый режим. Запустите игру снова.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1886" />
+        <location filename="../streaming/session.cpp" line="1910" />
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host's desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>Если игра открылась на хосте, но так и не перешла в VR, возможно, она ждёт действий на рабочем столе хоста (например, лаунчер или меню). Проверьте это в режиме рабочего стола, затем снова запустите игру.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1890" />
+        <location filename="../streaming/session.cpp" line="1914" />
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host's web UI, VR tab.</source>
         <translation>Эта игра использует функции OpenVR, которые VR-среда выполнения VipleStream на %1 пока не поддерживает. Подробности — в веб-интерфейсе хоста на вкладке VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3369" />
+        <location filename="../streaming/session.cpp" line="3442" />
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>На этом устройстве нет 8-битного декодера видео AV1, HEVC или H.264 для VR-стриминга.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550" />
+        <location filename="../streaming/session.cpp" line="3691" />
         <source>Your host software or GPU doesn't support encoding PyroWave.</source>
         <translation>Ваш хост-ПК не поддерживает кодирование PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3561" />
+        <location filename="../streaming/session.cpp" line="3706" />
         <source>Your client GPU doesn't support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU клиента не поддерживает декодирование PyroWave через Vulkan 1.3. Будет использован HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3575" />
+        <location filename="../streaming/session.cpp" line="3723" />
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave требует гораздо более высокого битрейта, чем другие кодеки, и предназначен для проводной локальной сети. При %1 Mbps изображение будет размытым: повысьте битрейт как минимум до %2 Mbps или установите видеокодек на «Автоматически».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726" />
+        <location filename="../streaming/session.cpp" line="3886" />
         <source>Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Ваш компьютер, осуществляющий раздачу, или компьютер-клиент не поддерживают одинаковые видео кодеки. Это может вызвать низкую производительность потока.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3729" />
+        <location filename="../streaming/session.cpp" line="3889" />
         <source>Your client GPU doesn't support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Клиентская графическая карта не поддерживает H.264 кодировку. Это может вызвать низкую производительность потока.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3759" />
+        <location filename="../streaming/session.cpp" line="3919" />
         <source>This PC's GPU doesn't support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Графический процессор этого компьютера не поддерживает декодирование PyroWave Main10 для потоковой передачи HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3777" />
-        <location filename="../streaming/session.cpp" line="3795" />
+        <location filename="../streaming/session.cpp" line="3937" />
+        <location filename="../streaming/session.cpp" line="3955" />
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Использование программного декодирования из-за выбора принудительного HDR без поддержки графического процессора. Это может привести к низкой производительности потоковой передачи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3789" />
+        <location filename="../streaming/session.cpp" line="3949" />
         <source>This PC's GPU doesn't support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Видеокарта этого ПК не поддерживает декодирование HEVC профиля Main10, HDR недоступен.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3811" />
+        <location filename="../streaming/session.cpp" line="3971" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming.</source>
         <translation>Ваш хост-ПК не поддерживает потоковую передачу YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3819" />
+        <location filename="../streaming/session.cpp" line="3979" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Ваш хост-ПК не поддерживает потоковую передачу YUV 4:4:4 для выбранного видеокодека.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3834" />
+        <location filename="../streaming/session.cpp" line="3994" />
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Использование программного декодирования из-за выбора принудительного YUV 4:4:4 без поддержки графическим процессором. Это может привести к низкой производительности потоковой передачи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3840" />
+        <location filename="../streaming/session.cpp" line="4000" />
         <source>This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Графический процессор этого компьютера не поддерживает декодирование YUV 4:4:4 для выбранного видеокодека.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3849" />
+        <location filename="../streaming/session.cpp" line="4009" />
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Разрешение 4K требует GeForce Experience 3.0 или новее.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3867" />
+        <location filename="../streaming/session.cpp" line="4027" />
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Ваша настройка объёмного звука не поддерживается текущим аудиоустройством.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873" />
+        <location filename="../streaming/session.cpp" line="4033" />
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Не удалось открыть аудиоустройство на этом ПК. Звук будет отключён на этот раз.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3882" />
+        <location filename="../streaming/session.cpp" line="4042" />
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID-устройство не отвечает (%1). Ввод с геймпада и проброс Steam Controller отключены для этого сеанса. Отключите и снова подключите устройство, затем снова запустите стрим.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3886" />
+        <location filename="../streaming/session.cpp" line="4046" />
         <source>An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Подключённый геймпад не настроен и не может быть использован. Посетите раздел помощи Moonlight, чтобы исправить это.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3904" />
+        <location filename="../streaming/session.cpp" line="4068" />
         <source>Your host PC's GPU doesn't support streaming video resolutions over 4K.</source>
         <translation>Видеокарта хост-ПК не поддерживает разрешения выше 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3922" />
+        <location filename="../streaming/session.cpp" line="4086" />
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC's GPU.</source>
         <translation>Вы выбрали аппаратное декодирование, но видеокарта этого ПК не поддерживает аппаратное декодирование для выбранного кодека.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3925" />
+        <location filename="../streaming/session.cpp" line="4089" />
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC's GPU lacks support for decoding your chosen codec.</source>
         <translation>Вы выбрали аппаратное декодирование, но видеокарта этого ПК не поддерживает аппаратное декодирование для выбранного кодека.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5585" />
+        <location filename="../streaming/session.cpp" line="5761" />
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Среда выполнения XR %1 после начала VR-сеанса, поэтому стрим был завершён.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>exited</source>
         <translation>завершила работу</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>stopped responding or was lost</source>
         <translation>перестала отвечать или была потеряна</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5832" />
+        <location filename="../streaming/session.cpp" line="6008" />
         <source>Screen size: %1% (largest)</source>
         <translation>Размер экрана: %1% (наибольший)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5833" />
+        <location filename="../streaming/session.cpp" line="6009" />
         <source>Screen size: %1% (smallest)</source>
         <translation>Размер экрана: %1% (наименьший)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5834" />
+        <location filename="../streaming/session.cpp" line="6010" />
         <source>Screen size: %1%</source>
         <translation>Размер экрана: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6250" />
+        <location filename="../streaming/session.cpp" line="6466" />
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Не удалось запустить VR на этом шлеме (%1). Убедитесь, что SteamVR запущен, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6259" />
+        <location filename="../streaming/session.cpp" line="6475" />
         <source>The headset's VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Среда выполнения VR шлема не ответила вовремя. Убедитесь, что SteamVR запущен, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6579" />
+        <location filename="../streaming/session.cpp" line="6831" />
         <source>Failed to launch via relay proxy</source>
         <translation>Не удалось запустить через прокси ретранслятора</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6987" />
+        <location filename="../streaming/session.cpp" line="7251" />
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 не запустил VR-сеанс. Убедитесь, что на хосте включён PCVR, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6999" />
-        <location filename="../streaming/session.cpp" line="7006" />
+        <location filename="../streaming/session.cpp" line="7263" />
+        <location filename="../streaming/session.cpp" line="7270" />
         <source>Connection to host failed</source>
         <translation>Не удалось подключиться к хосту</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7025" />
+        <location filename="../streaming/session.cpp" line="7300" />
         <source>"%1" is a VR game and can't be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host's app list again (it may be out of date) and choose Play in VR.</source>
@@ -2238,58 +2258,58 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Запустите её в VR с гарнитуры (Steam Frame или Meta Quest) через VipleStream. Если вы уже в гарнитуре, заново откройте список приложений хоста (он мог устареть) и выберите «Воспроизвести в VR».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8423" />
+        <location filename="../streaming/session.cpp" line="8733" />
         <source>Failed to create the streaming window: %1</source>
         <translation>Не удалось создать окно трансляции: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8762" />
+        <location filename="../streaming/session.cpp" line="9072" />
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Ускорение VR на двух видеокартах включено, но хост не указал причину (возможно, хост слишком старой версии)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8858" />
+        <location filename="../streaming/session.cpp" line="9168" />
         <source>When you have answered Steam's dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Когда вы ответите в диалоге Steam, VR вернётся автоматически. Чтобы отменить, завершите эту трансляцию.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9072" />
+        <location filename="../streaming/session.cpp" line="9382" />
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Руль: выкл. (управление левым стиком)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9073" />
+        <location filename="../streaming/session.cpp" line="9383" />
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Руль: вкл. - поворачивайте оба контроллера как руль</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9074" />
+        <location filename="../streaming/session.cpp" line="9384" />
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Руль: вкл. (работает в: Режим контроллера Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9094" />
+        <location filename="../streaming/session.cpp" line="9404" />
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Режим контроллера Xbox: вкл. (удерживайте обе кнопки меню, чтобы вернуться)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9095" />
+        <location filename="../streaming/session.cpp" line="9405" />
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Режим контроллера Xbox: выкл. (лазерная указка)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9361" />
+        <location filename="../streaming/session.cpp" line="9671" />
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Не удалось запустить декодирование видео. Проверьте настройки стрима и попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9258" />
-        <location filename="../streaming/session.cpp" line="9356" />
+        <location filename="../streaming/session.cpp" line="9568" />
+        <location filename="../streaming/session.cpp" line="9666" />
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Аппаратный видеодекодер не смог выделить память. Перезагрузите это устройство и попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2575" />
+        <location filename="../streaming/xr/xrcontext.cpp" line="2629" />
         <source>Waiting for video from the host</source>
         <translation>Ожидание видео с хоста</translation>
     </message>
@@ -3620,154 +3640,154 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>StreamSegue</name>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="13" />
+        <location filename="../gui/StreamSegue.qml" line="14" />
         <source>Resuming %1...</source>
         <translation>Возобновление %1...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="14" />
-        <location filename="../gui/StreamSegue.qml" line="21" />
+        <location filename="../gui/StreamSegue.qml" line="15" />
+        <location filename="../gui/StreamSegue.qml" line="22" />
         <source>Starting %1...</source>
         <translation>Запуск %1...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="27" />
+        <location filename="../gui/StreamSegue.qml" line="28" />
         <source>Starting %1 failed: Error %2</source>
         <translation>Не удалось начать %1: ошибка %2</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="30" />
+        <location filename="../gui/StreamSegue.qml" line="31" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Проверьте настройки брандмауэра и проброса портов для следующих портов: %1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="74" />
+        <location filename="../gui/StreamSegue.qml" line="75" />
         <source>This PC's Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Интернет-подключение этого ПК блокирует VipleStream. Стриминг через Интернет может не работать в этой сети.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="201" />
-        <location filename="../gui/StreamSegue.qml" line="202" />
+        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="217" />
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR-контроллер: удерживайте A+X+курок+хват, чтобы завершить стрим</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="203" />
+        <location filename="../gui/StreamSegue.qml" line="218" />
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>Обычный стрим: нажмите левую кнопку меню, чтобы открыть или закрыть виртуальную клавиатуру</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="204" />
+        <location filename="../gui/StreamSegue.qml" line="219" />
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>Обычный стрим: удерживайте левую кнопку меню, чтобы вернуть экран перед собой</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="205" />
+        <location filename="../gui/StreamSegue.qml" line="220" />
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>Обычный стрим: курок = левый клик, хват = правый клик, стик вверх/вниз = прокрутка</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="206" />
+        <location filename="../gui/StreamSegue.qml" line="221" />
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR-стрим: удерживайте меню+курок одну секунду, чтобы открыть панель SteamVR на ПК</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="207" />
+        <location filename="../gui/StreamSegue.qml" line="222" />
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR-стрим: удерживайте меню+хват на одной руке одну секунду, чтобы открыть или закрыть виртуальную клавиатуру</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="208" />
+        <location filename="../gui/StreamSegue.qml" line="223" />
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Удерживайте обе кнопки меню 2 секунды, чтобы переключить режим контроллера Xbox (обычный и VR-стрим)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="209" />
+        <location filename="../gui/StreamSegue.qml" line="224" />
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Удерживайте оба стика нажатыми 1,5 секунды, чтобы переключить режим руля (в режиме контроллера Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="210" />
+        <location filename="../gui/StreamSegue.qml" line="225" />
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR-стрим: игры без поддержки VR-контроллеров автоматически получают контроллер Xbox</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>Нажмите %1, чтобы показать или скрыть оверлей производительности</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>Нажмите %1, чтобы переключить между оконным и полноэкранным режимом</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>Нажмите %1, чтобы освободить или захватить мышь и клавиатуру</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>Нажмите %1, чтобы переключить мышь между игровым режимом и режимом удалённого рабочего стола</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>Нажмите %1, чтобы ввести текст из буфера обмена на хосте</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219" />
+        <location filename="../gui/StreamSegue.qml" line="234" />
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Геймпад: удерживайте Start, чтобы использовать геймпад как мышь</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231" />
+        <location filename="../gui/StreamSegue.qml" line="246" />
         <source>Failed to start the stream.</source>
         <translation>Не удалось запустить стрим.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222" />
+        <location filename="../gui/StreamSegue.qml" line="237" />
         <source>Tip:</source>
         <translation>Совет:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="196" />
+        <location filename="../gui/StreamSegue.qml" line="211" />
         <source>Press %1 to disconnect your session</source>
         <translation>Нажмите %1, чтобы отсоединиться</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
@@ -3888,151 +3908,154 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>Автоматическая установка недоступна на этой платформе (%1). Скачайте новую версию со страницы релиза.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="255" />
+        <location filename="../backend/updater.cpp" line="256" />
         <source>Querying release assets…</source>
         <translation>Получение файлов релиза…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="415" />
-        <location filename="../backend/updater.cpp" line="643" />
+        <location filename="../backend/updater.cpp" line="416" />
+        <location filename="../backend/updater.cpp" line="480" />
+        <location filename="../backend/updater.cpp" line="705" />
         <source>Update cancelled.</source>
         <translation>Обновление отменено.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="420" />
-        <location filename="../backend/updater.cpp" line="424" />
+        <location filename="../backend/updater.cpp" line="421" />
+        <location filename="../backend/updater.cpp" line="429" />
+        <location filename="../backend/updater.cpp" line="486" />
+        <location filename="../backend/updater.cpp" line="492" />
         <source>Failed to query release info: %1</source>
         <translation>Не удалось получить информацию о релизе: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="430" />
-        <location filename="../backend/updater.cpp" line="436" />
+        <location filename="../backend/updater.cpp" line="435" />
+        <location filename="../backend/updater.cpp" line="441" />
         <source>Release JSON malformed: %1</source>
         <translation>Некорректный JSON релиза: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="461" />
+        <location filename="../backend/updater.cpp" line="523" />
         <source>Release info from GitHub has no tag.</source>
         <translation>В информации о релизе с GitHub нет тега.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="464" />
+        <location filename="../backend/updater.cpp" line="526" />
         <source>The latest release tag "%1" is not a version number.</source>
         <translation>Тег последнего релиза "%1" не является номером версии.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="469" />
+        <location filename="../backend/updater.cpp" line="531" />
         <source>GitHub's release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>Информация о релизах на GitHub ещё не обновилась: там по-прежнему указана %1, которая не новее текущей версии (%2). Повторите попытку через несколько минут.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="474" />
+        <location filename="../backend/updater.cpp" line="536" />
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>К релизу %1 ещё не прикреплены файлы. Повторите попытку через несколько минут.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="481" />
+        <location filename="../backend/updater.cpp" line="543" />
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>В релизе %1 нет устанавливаемого пакета для этой платформы (%2).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="491" />
+        <location filename="../backend/updater.cpp" line="553" />
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1 доступен как %2, но его нужно установить вручную. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="554" />
-        <location filename="../backend/updater.cpp" line="563" />
+        <location filename="../backend/updater.cpp" line="616" />
+        <location filename="../backend/updater.cpp" line="625" />
         <source>Cannot open download file: %1</source>
         <translation>Не удалось открыть файл загрузки: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="567" />
+        <location filename="../backend/updater.cpp" line="629" />
         <source>Downloading %1…</source>
         <translation>Загрузка %1…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="529" />
-        <location filename="../backend/updater.cpp" line="534" />
-        <location filename="../backend/updater.cpp" line="663" />
-        <location filename="../backend/updater.cpp" line="671" />
-        <location filename="../backend/updater.cpp" line="683" />
+        <location filename="../backend/updater.cpp" line="591" />
+        <location filename="../backend/updater.cpp" line="596" />
+        <location filename="../backend/updater.cpp" line="725" />
+        <location filename="../backend/updater.cpp" line="733" />
+        <location filename="../backend/updater.cpp" line="745" />
         <source>Download failed: %1</source>
         <translation>Ошибка загрузки: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="652" />
+        <location filename="../backend/updater.cpp" line="714" />
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>Не удалось сохранить загруженное обновление. Возможно, диск заполнен.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="694" />
+        <location filename="../backend/updater.cpp" line="756" />
         <source>Preparing installer…</source>
         <translation>Подготовка установщика…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="702" />
+        <location filename="../backend/updater.cpp" line="764" />
         <source>Opening the Android installer…</source>
         <translation>Открытие установщика Android…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="705" />
+        <location filename="../backend/updater.cpp" line="767" />
         <source>Restarting to apply update…</source>
         <translation>Перезапуск для применения обновления…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="755" />
-        <location filename="../backend/updater.cpp" line="765" />
+        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="827" />
         <source>Failed to open the Android installer.</source>
         <translation>Не удалось открыть установщик Android.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="789" />
+        <location filename="../backend/updater.cpp" line="851" />
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>Обновление не установлено, так как VipleStream не завершил работу вовремя. Закройте VipleStream и повторите обновление.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="879" />
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>Эта установка пока не может обновляться сама. Один раз установите новый .deb со страницы релизов, затем повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="822" />
+        <location filename="../backend/updater.cpp" line="884" />
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec не установлен, поэтому обновление нельзя применить автоматически.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="897" />
-        <location filename="../backend/updater.cpp" line="905" />
-        <location filename="../backend/updater.cpp" line="979" />
-        <location filename="../backend/updater.cpp" line="988" />
+        <location filename="../backend/updater.cpp" line="959" />
+        <location filename="../backend/updater.cpp" line="967" />
+        <location filename="../backend/updater.cpp" line="1041" />
+        <location filename="../backend/updater.cpp" line="1050" />
         <source>Cannot write helper script: %1</source>
         <translation>Не удалось записать вспомогательный скрипт: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="793" />
-        <location filename="../backend/updater.cpp" line="801" />
+        <location filename="../backend/updater.cpp" line="855" />
+        <location filename="../backend/updater.cpp" line="863" />
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Не удалось запустить программу обновления (UAC отклонён или отсутствует PowerShell).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="927" />
+        <location filename="../backend/updater.cpp" line="989" />
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>Запуск не из AppImage — переменная APPIMAGE не задана. Переустановите вручную.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="937" />
+        <location filename="../backend/updater.cpp" line="999" />
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>Каталог AppImage недоступен для записи: %1. Переместите VipleStream в папку с правом записи (например, ~/Applications/) и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="916" />
-        <location filename="../backend/updater.cpp" line="1000" />
+        <location filename="../backend/updater.cpp" line="978" />
+        <location filename="../backend/updater.cpp" line="1062" />
         <source>Failed to launch updater helper script.</source>
         <translation>Не удалось запустить вспомогательный скрипт обновления.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="1006" />
+        <location filename="../backend/updater.cpp" line="1068" />
         <source>Automatic update not supported on this platform.</source>
         <translation>Автоматическое обновление не поддерживается на этой платформе.</translation>
     </message>
@@ -4093,221 +4116,221 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>Видео</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="216" />
+        <location filename="../gui/VideoView.qml" line="218" />
         <source>Selected to move: %1</source>
         <translation>Выбрано для перемещения: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="218" />
+        <location filename="../gui/VideoView.qml" line="220" />
         <source>Copied: %1</source>
         <translation>Скопировано: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333" />
+        <location filename="../gui/VideoView.qml" line="335" />
         <source>This folder is read-only.</source>
         <translation>Эта папка доступна только для чтения.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334" />
+        <location filename="../gui/VideoView.qml" line="336" />
         <source>That item was not found.</source>
         <translation>Элемент не найден.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335" />
+        <location filename="../gui/VideoView.qml" line="337" />
         <source>That name cannot be used.</source>
         <translation>Это имя нельзя использовать.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336" />
+        <location filename="../gui/VideoView.qml" line="338" />
         <source>That file operation is not valid.</source>
         <translation>Эта файловая операция недопустима.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337" />
+        <location filename="../gui/VideoView.qml" line="339" />
         <source>An item with that name already exists.</source>
         <translation>Элемент с таким именем уже существует.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338" />
+        <location filename="../gui/VideoView.qml" line="340" />
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Нельзя скопировать или переместить папку в саму себя.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="339" />
+        <location filename="../gui/VideoView.qml" line="341" />
         <source>A file operation is already in progress.</source>
         <translation>Файловая операция уже выполняется.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="340" />
+        <location filename="../gui/VideoView.qml" line="342" />
         <source>Not enough free space.</source>
         <translation>Недостаточно свободного места.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341" />
+        <location filename="../gui/VideoView.qml" line="343" />
         <source>Cancelled.</source>
         <translation>Отменено.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="344" />
-        <location filename="../gui/VideoView.qml" line="345" />
+        <location filename="../gui/VideoView.qml" line="346" />
         <location filename="../gui/VideoView.qml" line="347" />
+        <location filename="../gui/VideoView.qml" line="349" />
         <source>The file operation failed.</source>
         <translation>Файловая операция не выполнена.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="356" />
+        <location filename="../gui/VideoView.qml" line="358" />
         <source>Could not start the video player.</source>
         <translation>Не удалось запустить видеоплеер.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="685" />
+        <location filename="../gui/VideoView.qml" line="687" />
         <source>Nothing found.</source>
         <translation>Ничего не найдено.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Drive</source>
         <translation>Диск</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Shared folder</source>
         <translation>Общая папка</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="715" />
+        <location filename="../gui/VideoView.qml" line="717" />
         <source>This folder has no videos.</source>
         <translation>В этой папке нет видео.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>Helper: %1</source>
         <translation>Помощник: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>not installed</source>
         <translation>не установлен</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748" />
+        <location filename="../gui/VideoView.qml" line="750" />
         <source>This headset</source>
         <translation>Этот шлем</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="749" />
+        <location filename="../gui/VideoView.qml" line="751" />
         <source>PC</source>
         <translation>ПК</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="757" />
+        <location filename="../gui/VideoView.qml" line="759" />
         <source>Link</source>
         <translation>Ссылка</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="804" />
+        <location filename="../gui/VideoView.qml" line="806" />
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>VipleStream нужно разрешение на чтение видео в папках Movies и Download.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="807" />
+        <location filename="../gui/VideoView.qml" line="809" />
         <source>Allow access to videos</source>
         <translation>Разрешить доступ к видео</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="830" />
+        <location filename="../gui/VideoView.qml" line="832" />
         <source>Up</source>
         <translation>Вверх</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846" />
+        <location filename="../gui/VideoView.qml" line="848" />
         <source>Choose a folder</source>
         <translation>Выберите папку</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="854" />
-        <location filename="../gui/VideoView.qml" line="1057" />
-        <location filename="../gui/VideoView.qml" line="1558" />
+        <location filename="../gui/VideoView.qml" line="856" />
+        <location filename="../gui/VideoView.qml" line="1059" />
+        <location filename="../gui/VideoView.qml" line="1573" />
         <source>New folder</source>
         <translation>Новая папка</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="864" />
-        <location filename="../gui/VideoView.qml" line="1067" />
+        <location filename="../gui/VideoView.qml" line="866" />
+        <location filename="../gui/VideoView.qml" line="1069" />
         <source>Paste</source>
         <translation>Вставить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="881" />
-        <location filename="../gui/VideoView.qml" line="1148" />
+        <location filename="../gui/VideoView.qml" line="883" />
+        <location filename="../gui/VideoView.qml" line="1150" />
         <source>Clear</source>
         <translation>Очистить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="974" />
+        <location filename="../gui/VideoView.qml" line="976" />
         <source>No videos here.</source>
         <translation>Здесь нет видео.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="989" />
+        <location filename="../gui/VideoView.qml" line="991" />
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Выберите ПК, чтобы просмотреть его общие папки с видео</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Online</source>
         <translation>В сети</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Offline</source>
         <translation>Не в сети</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1025" />
+        <location filename="../gui/VideoView.qml" line="1027" />
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Нет сопряжённых ПК. Сначала выполните сопряжение с ПК в режиме рабочего стола или VR.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1041" />
+        <location filename="../gui/VideoView.qml" line="1043" />
         <source>All PCs</source>
         <translation>Все ПК</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1046" />
+        <location filename="../gui/VideoView.qml" line="1048" />
         <source>Up one level</source>
         <translation>На уровень вверх</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1051" />
+        <location filename="../gui/VideoView.qml" line="1053" />
         <source>Refresh</source>
         <translation>Обновить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
         <source>DISK</source>
         <translation>ДИСК</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1457" />
+        <location filename="../gui/VideoView.qml" line="1459" />
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>Рыбий глаз 180° 3D (рядом)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 2D</source>
         <translation>Рыбий глаз 180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1477" />
+        <location filename="../gui/VideoView.qml" line="1479" />
         <source>Detect from the picture</source>
         <translation>Определить по картинке</translation>
     </message>
@@ -4327,140 +4350,141 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>Авто: если соединение слишком медленное для видео, которым делится ПК, воспроизводится версия с меньшим битрейтом, преобразованная на ПК, а когда скорости достаточно, возвращается исходная.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>List view</source>
         <translation>Список</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>Grid view</source>
         <translation>Сетка</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1511" />
+        <location filename="../gui/VideoView.qml" line="1526" />
         <source>Copy</source>
         <translation>Копировать</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1520" />
+        <location filename="../gui/VideoView.qml" line="1535" />
         <source>Move</source>
         <translation>Переместить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1529" />
+        <location filename="../gui/VideoView.qml" line="1544" />
         <source>Delete</source>
         <translation>Удалить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1544" />
+        <location filename="../gui/VideoView.qml" line="1559" />
         <source>Delete "%1" permanently?</source>
         <translation>Удалить "%1" безвозвратно?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1546" />
+        <location filename="../gui/VideoView.qml" line="1561" />
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Эта папка и всё её содержимое, включая файлы, которые не являются видео, будут удалены безвозвратно.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1568" />
+        <location filename="../gui/VideoView.qml" line="1583" />
         <source>Folder name</source>
         <translation>Имя папки</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="927" />
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
-        <location filename="../gui/VideoView.qml" line="1348" />
+        <location filename="../gui/VideoView.qml" line="929" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
+        <location filename="../gui/VideoView.qml" line="1350" />
         <source>VID</source>
         <translation>ВИДЕО</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1299" />
+        <location filename="../gui/VideoView.qml" line="1301" />
         <source>Search YouTube (try "360 video" or "VR180")</source>
         <translation>Поиск на YouTube (попробуйте "360 video" или "VR180")</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1306" />
+        <location filename="../gui/VideoView.qml" line="1308" />
         <source>Search</source>
         <translation>Поиск</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313" />
+        <location filename="../gui/VideoView.qml" line="1315" />
         <source>Searching…</source>
         <translation>Поиск…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377" />
+        <location filename="../gui/VideoView.qml" line="1379" />
         <source>Update</source>
         <translation>Обновить</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380" />
+        <location filename="../gui/VideoView.qml" line="1382" />
         <source>Updating the YouTube helper…</source>
         <translation>Обновление помощника YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1392" />
+        <location filename="../gui/VideoView.qml" line="1394" />
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Вставьте ссылку: страницу видео (YouTube и многие другие сайты) или видеофайл/поток (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1407" />
+        <location filename="../gui/VideoView.qml" line="1409" />
         <source>Play</source>
         <translation>Воспроизвести</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1466" />
+        <location filename="../gui/VideoView.qml" line="1468" />
         <source>Picture format</source>
         <translation>Формат изображения</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1490" />
         <source>Auto</source>
         <translation>Авто</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D side-by-side</source>
         <translation>3D бок о бок</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D top-bottom</source>
         <translation>3D сверху-снизу</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (бок о бок)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (сверху-снизу)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (бок о бок)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° кубическая карта (YouTube EAC)</translation>
     </message>
@@ -5104,12 +5128,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1038" />
+        <location filename="../backend/xrshell.cpp" line="1055" />
         <source>Could not start the stream.</source>
         <translation>Не удалось запустить стрим.</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1064" />
+        <location filename="../backend/xrshell.cpp" line="1081" />
         <source>Another app ('%1') is running on the host.</source>
         <translation>На хосте запущено другое приложение («%1»).</translation>
     </message>
@@ -5378,7 +5402,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
         <source>headset busy, fill-in paused</source>
-        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <comment>the headset's graphics chip is overloaded, so filling in frames is paused for a while</comment>
         <translation>шлем перегружен, дорисовка на паузе</translation>
     </message>
     <message>
@@ -5388,190 +5412,190 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>дорисовка на паузе</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="221" />
         <source>Resolution</source>
         <translation>Разрешение</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="219" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="225" />
         <source>per eye %1</source>
         <comment>stream resolution for each eye</comment>
         <translation>на глаз %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="224" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="230" />
         <source>render %1</source>
         <comment>resolution the game really draws at</comment>
         <translation>рендер %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="227" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="233" />
         <source>render %1 (suggested)</source>
         <comment>resolution the host asked the game to draw at</comment>
         <translation>рендер %1 (предложено)</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="228" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
         <source>suggested %1</source>
         <comment>short for: render resolution the host suggested</comment>
         <translation>предложено %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
         <source>Foveation</source>
         <translation>Фовеация</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="237" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="243" />
         <source>On</source>
         <comment>foveation</comment>
         <translation>Вкл.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
         <source>Off</source>
         <comment>foveation</comment>
         <translation>Выкл.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="252" />
         <source>the render resolution is not above the stream</source>
         <translation>разрешение рендера не выше разрешения стрима</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="247" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="253" />
         <source>render is not above stream</source>
         <translation>рендер не выше стрима</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="250" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="256" />
         <source>the host cannot do it in this mode yet</source>
         <translation>хост пока не может в этом режиме</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="251" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="257" />
         <source>not possible in this mode</source>
         <translation>не в этом режиме</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="254" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="260" />
         <source>this VipleStream version is too old for it</source>
         <translation>эта версия VipleStream слишком старая</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="255" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="261" />
         <source>update the headset app</source>
         <translation>обновите прил.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="258" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="264" />
         <source>the host gave no reason</source>
         <translation>хост не указал причину</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="259" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="265" />
         <source>no reason given</source>
         <translation>причина не указана</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="262" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="268" />
         <source>Not active: %1</source>
         <comment>foveation was asked for but is not used; %1 is the reason</comment>
         <translation>Неакт.: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="272" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="278" />
         <source>Graphics cards</source>
         <translation>Видеокарты</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="275" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
         <source>Two</source>
         <comment>two graphics cards are in use</comment>
         <translation>Две</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="277" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="283" />
         <source>split %1%</source>
         <comment>share of the drawing that only one of the two cards does</comment>
         <translation>доля %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="287" />
         <source>right eye may be wrong</source>
         <translation>правый глаз может быть неверным</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="282" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="288" />
         <source>check right eye</source>
         <translation>проверьте пр. глаз</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="289" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="295" />
         <source>One</source>
         <comment>one graphics card is in use</comment>
         <translation>Одна</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="293" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
         <source>One: %1</source>
         <comment>one graphics card is in use; %1 is the reason</comment>
         <translation>Одна: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="305" />
         <source>Now one: %1</source>
         <comment>two graphics cards were in use, now one; %1 is the reason</comment>
         <translation>Теперь одна: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="309" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="315" />
         <source>Connection</source>
         <translation>Соединение</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="322" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="328" />
         <source>%1 GHz hotspot</source>
         <comment>the headset's own Wi-Fi hotspot</comment>
         <translation>точка доступа %1 ГГц</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="324" />
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="325" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="330" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
         <source>hotspot</source>
         <translation>точка доступа</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
         <source>cable</source>
         <comment>wired network connection</comment>
         <translation>кабель</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="343" />
         <source>Tailscale relay</source>
         <translation>ретранслятор Tailscale</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="338" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="344" />
         <source>relay</source>
         <comment>short for: Tailscale relay</comment>
         <translation>ретранслятор</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="350" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="356" />
         <source>dropped %1</source>
         <comment>video frames lost in the last 10 seconds</comment>
         <translation>потер. %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="354" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="360" />
         <source>decoder stalls: %1</source>
         <comment>how many times the video decoder got stuck</comment>
         <translation>зависания декодера: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="355" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="361" />
         <source>stalls: %1</source>
         <comment>short for: decoder stalls</comment>
         <translation>завис.: %1</translation>
@@ -5580,62 +5604,63 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="731" />
+        <location filename="../streaming/player/playersession.cpp" line="776" />
         <source>The connection was lost.</source>
         <translation>Соединение потеряно.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1099" />
+        <location filename="../streaming/player/playersession.cpp" line="1145" />
         <source>Picture format: %1 (detected)</source>
         <translation>Формат картинки: %1 (определён)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1100" />
+        <location filename="../streaming/player/playersession.cpp" line="1146" />
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>Формат картинки: %1? Не уверен — кнопка «Формат» переключает на %2</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1481" />
+        <location filename="../streaming/player/playersession.cpp" line="1541" />
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>Соединение слишком медленное: этому видео нужно около %1 Mbps, получено %2 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1502" />
+        <location filename="../streaming/player/playersession.cpp" line="1562" />
+        <location filename="../streaming/player/playersession.cpp" line="2157" />
         <source>Buffering %1%</source>
         <translation>Буферизация %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <location filename="../streaming/player/playersession.cpp" line="2105" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>Соединение (%1 Mbps) медленнее этого видео (%2 Mbps). Поставьте на паузу примерно на %3 мин, и оно воспроизведётся до конца без остановок, или продолжайте смотреть.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <location filename="../streaming/player/playersession.cpp" line="2110" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>Соединение (%1 Mbps) медленнее этого видео (%2 Mbps). Если на время поставить на паузу, оно будет идти около %3 мин без остановок.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <location filename="../streaming/player/playersession.cpp" line="2139" />
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>Буфера достаточно для воспроизведения до конца без остановок.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <location filename="../streaming/player/playersession.cpp" line="2142" />
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>Буферизация для воспроизведения до конца без остановок: осталось около %1 мин</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <location filename="../streaming/player/playersession.cpp" line="2149" />
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>Буферизация, сколько поместится: затем около %1 мин без остановок</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>Снижено до %1 Mbps под скорость соединения</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <location filename="../streaming/player/playersession.cpp" line="2172" />
         <source>Back to the original quality</source>
         <translation>Снова исходное качество</translation>
     </message>

@@ -969,77 +969,82 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="256" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="258" />
         <source>File transfer: nothing to cancel</source>
         <translation>Fájlátvitel: nincs mit megszakítani</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="274" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="859" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="930" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="286" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1150" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1226" />
         <source>File transfer cancelled</source>
         <translation>Fájlátvitel megszakítva</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="541" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="557" />
         <source>Receiving file: %1 (0%)</source>
         <translation>Fájl fogadása: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="566" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="582" />
         <source>Receiving file: %1 (%2%)</source>
         <translation>Fájl fogadása: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="627" />
         <source>Received: %1 → Downloads</source>
         <translation>Fogadva: %1 → Letöltések</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="773" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1064" />
         <source>Choose a file on this device to send to the host…</source>
         <translation>Válassz egy fájlt ezen az eszközön, amelyet elküldesz a gazdagépnek…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="807" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1098" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1400" />
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — Válassz egy fájlt, amelyet elküldesz a gazdagépnek</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="862" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1153" />
         <source>Choosing a file to send isn't available in VR</source>
         <translation>VR módban nem lehet fájlt kiválasztani küldéshez</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="865" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1156" />
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>Ezen az eszközön nincs elérhető fájlválasztó (telepítsd a zenity vagy a kdialog csomagot)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="868" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1159" />
         <source>File picker failed (%1)</source>
         <translation>A fájlválasztó hibára futott (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="688" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="794" />
         <source>Sending: %1 (0%)</source>
         <translation>Küldés: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="720" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="898" />
         <source>Sending: %1 (%2%)</source>
         <translation>Küldés: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="723" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="739" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1006" />
         <source>Sent: %1</source>
         <translation>Elküldve: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="663" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="879" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="679" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="741" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1009" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1170" />
         <source>Send failed: %1 (%2)</source>
         <translation>A küldés nem sikerült: %1 (%2)</translation>
     </message>
@@ -1068,39 +1073,39 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="111" />
-        <location filename="../backend/medialibrary.cpp" line="130" />
+        <location filename="../backend/medialibrary.cpp" line="112" />
+        <location filename="../backend/medialibrary.cpp" line="131" />
         <source>Videos</source>
         <translation>Videók</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="117" />
-        <location filename="../backend/medialibrary.cpp" line="131" />
+        <location filename="../backend/medialibrary.cpp" line="118" />
+        <location filename="../backend/medialibrary.cpp" line="132" />
         <source>Downloads</source>
         <translation>Letöltések</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="144" />
+        <location filename="../backend/medialibrary.cpp" line="145" />
         <source>Home</source>
         <translation>Kezdőmappa</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="378" />
+        <location filename="../backend/medialibrary.cpp" line="379" />
         <source>The PC is not online.</source>
         <translation>A számítógép nem elérhető.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="421" />
+        <location filename="../backend/medialibrary.cpp" line="422" />
         <source>This PC doesn't share its videos. Update VipleStream Server on that PC, and check that media_share isn't disabled in its configuration.</source>
         <translation>Ez a számítógép nem osztja meg a videóit. Frissítsd a VipleStream Servert azon a gépen, és ellenőrizd, hogy a media_share nincs-e letiltva a konfigurációjában.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="470" />
+        <location filename="../backend/medialibrary.cpp" line="471" />
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>Nem sikerült elérni a számítógépet. Győződj meg róla, hogy a VipleStream Server fut.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="471" />
+        <location filename="../backend/medialibrary.cpp" line="472" />
         <source>Could not read this folder from the PC.</source>
         <translation>Nem sikerült beolvasni ezt a mappát a számítógépről.</translation>
     </message>
@@ -1397,28 +1402,28 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1535" />
+        <location filename="../backend/computermanager.cpp" line="1577" />
         <source>The PIN from the PC didn't match. Please try again.</source>
         <translation>A számítógépen megadott PIN-kód nem egyezett. Próbáld meg újra.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1549" />
+        <location filename="../backend/computermanager.cpp" line="1591" />
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Nem lehet párosítani, amíg egy korábbi munkamenet még fut a számítógépen. Zárd be a futó játékokat, vagy indítsd újra a számítógépet, majd próbáld meg újra a párosítást.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1524" />
-        <location filename="../backend/computermanager.cpp" line="1552" />
+        <location filename="../backend/computermanager.cpp" line="1566" />
+        <location filename="../backend/computermanager.cpp" line="1594" />
         <source>Pairing failed. Please try again.</source>
         <translation>A párosítás nem sikerült. Próbáld meg újra.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1557" />
+        <location filename="../backend/computermanager.cpp" line="1599" />
         <source>Another pairing attempt is already in progress.</source>
         <translation>Már folyamatban van egy párosítási kísérlet.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1578" />
+        <location filename="../backend/computermanager.cpp" line="1620" />
         <source>GeForce Experience returned error: %1</source>
         <translation>A GeForce Experience hibát adott vissza: %1</translation>
     </message>
@@ -1426,7 +1431,7 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1686" />
+        <location filename="../backend/computermanager.cpp" line="1728" />
         <source>The running game wasn't started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>A futó játékot nem ez a számítógép indította el. Lépj ki a játékból a gazdagépen, vagy használd azt az eszközt, amelyik eredetileg elindította.</translation>
     </message>
@@ -1610,243 +1615,258 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1074" />
+        <location filename="../streaming/session.cpp" line="1077" />
         <source>No video received from host.</source>
         <translation>Nem érkezik videó a gazdagéptől.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1075" />
+        <location filename="../streaming/session.cpp" line="1078" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Ellenőrizd a tűzfal- és porttovábbítási beállításokat a következő port(ok) esetén: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1080" />
+        <location filename="../streaming/session.cpp" line="1083" />
         <source>Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>A hálózati kapcsolat nem működik megfelelően. Csökkentsd a videó bitrátáját, vagy próbálkozz gyorsabb kapcsolattal.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1086" />
+        <location filename="../streaming/session.cpp" line="1089" />
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Valami hiba történt a gazdagépen a stream indításakor.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1087" />
+        <location filename="../streaming/session.cpp" line="1090" />
         <source>Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Győződj meg róla, hogy nincs megnyitva DRM-védett tartalom a gazdagépen. Megpróbálhatod újraindítani is a gazdagépet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1100" />
+        <location filename="../streaming/session.cpp" line="1103" />
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Megszakadt a vezérlőkapcsolat a szerverrel — lehet, hogy pillanatnyi hálózati kimaradás volt, vagy a szerver offline. Később megpróbálhatod folytatni a streamet (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1109" />
+        <location filename="../streaming/session.cpp" line="1112" />
         <source>Connection terminated</source>
         <translation>A kapcsolat megszakadt</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3534" />
+        <location filename="../streaming/session.cpp" line="1534" />
+        <source>This game hasn't entered VR. If it isn't still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
+        <translation>Ez a játék nem lépett be VR-be. Ha már nem tölt, fejezd be a streamet (ez a játékot is bezárja), majd nyisd meg a Desktopból, hogy válaszolj a kérdésére vagy bekapcsold a VR-t.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3675" />
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>A(z) %1 számítógépen futó GeForce Experience verzióját a Moonlight jelenlegi verziója nem támogatja. A(z) %1 gépről való streameléshez frissítened kell a Moonlightot.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3540" />
+        <location filename="../streaming/session.cpp" line="3681" />
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>A távoli asztali egér mód bekapcsolása problémákat okozhat játék közben.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3544" />
+        <location filename="../streaming/session.cpp" line="3685" />
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>A szoftveres dekódolás erőltetése rontja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3679" />
+        <location filename="../streaming/session.cpp" line="3832" />
         <source>Your host PC doesn't support encoding HEVC.</source>
         <translation>A gazdagép nem támogatja a HEVC kódolást.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3697" />
+        <location filename="../streaming/session.cpp" line="3857" />
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Szoftveres dekódolás van használatban, mert a HEVC dekódolást GPU támogatás nélkül kényszerítetted. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3585" />
+        <location filename="../streaming/session.cpp" line="3733" />
         <source>Your host software or GPU doesn't support encoding AV1.</source>
         <translation>A gazdagépen futó szoftver vagy a GPU nem támogatja az AV1 kódolást.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3603" />
+        <location filename="../streaming/session.cpp" line="3756" />
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Szoftveres dekódolás van használatban, mert az AV1 dekódolást GPU támogatás nélkül kényszerítetted. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3744" />
+        <location filename="../streaming/session.cpp" line="3904" />
         <source>Your host PC doesn't support HDR streaming.</source>
         <translation>A gazdagép nem támogatja a HDR streamelést.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3736" />
+        <location filename="../streaming/session.cpp" line="3896" />
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>A HDR nem támogatott H.264 kodek használata esetén.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3771" />
+        <location filename="../streaming/session.cpp" line="3931" />
         <source>This PC's GPU doesn't support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Ennek a számítógépnek a GPU-ja nem támogatja az AV1 Main10 dekódolást HDR streameléshez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3740" />
+        <location filename="../streaming/session.cpp" line="3900" />
         <source>This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Ennek a számítógépnek a GPU-ja nem támogatja a 10 bites HEVC- vagy AV1-dekódolást a HDR streameléshez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3804" />
+        <location filename="../streaming/session.cpp" line="3964" />
         <source>Your host PC and client PC don't support the same HDR video codecs.</source>
         <translation>A gazdagép és a kliensgép nem támogatja ugyanazokat a HDR videokodekeket.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3908" />
+        <location filename="../streaming/session.cpp" line="4072" />
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>A H.264 kodek nem támogatja a 4K fölötti videofelbontásokat.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7032" />
+        <location filename="../streaming/session.cpp" line="7307" />
         <source>Host returned error: %1</source>
         <translation>A gazdagép hibát küldött vissza: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1092" />
+        <location filename="../streaming/session.cpp" line="1095" />
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>A gazdagép végzetes videókódolási hibát jelzett.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1093" />
+        <location filename="../streaming/session.cpp" line="1096" />
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution.</source>
         <translation>Próbáld meg kikapcsolni a HDR-t, módosítani a streamelési felbontást, vagy megváltoztatni a gazdagép kijelzőjének felbontását.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1110" />
+        <location filename="../streaming/session.cpp" line="1113" />
         <source>Error code: %1</source>
         <translation>Hibakód: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484" />
+        <location filename="../streaming/session.cpp" line="1487" />
         <source>This game doesn't use VR controllers - switched to Xbox controller mode</source>
         <translation>Ez a játék nem használ VR-kontrollereket – átváltottunk Xbox-kontroller módra</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488" />
+        <location filename="../streaming/session.cpp" line="1491" />
         <source>Xbox controller mode: on</source>
         <translation>Xbox-kontroller mód: be</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492" />
+        <location filename="../streaming/session.cpp" line="1495" />
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox-kontroller mód: ki (VR-kontrollerek)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1496" />
+        <location filename="../streaming/session.cpp" line="1499" />
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Az Xbox-kontroller mód nem érhető el: telepítsd a ViGEmBus-t a gazdagépre</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1499" />
+        <location filename="../streaming/session.cpp" line="1502" />
         <source>Microphone not available on the host: Steam's "Steam Streaming Microphone" device was not found</source>
         <translation>A mikrofon nem érhető el a gazdagépen: a Steam „Steam Streaming Microphone” eszköze nem található</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1522" />
+        <location filename="../streaming/session.cpp" line="1525" />
         <source>Videos in this game can't be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>A játék videói nem jeleníthetők meg, amíg a két GPU-s VR-gyorsítás Be állásban van. A megtekintésükhöz állítsa a két GPU-s VR-gyorsítást Automatikus vagy Ki értékre.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1852" />
+        <location filename="../streaming/session.cpp" line="1542" />
+        <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
+        <translation>A gazdagépen futó Steam frissíti ezt a játékot. A játék magától elindul, amint a frissítés befejeződik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1543" />
+        <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
+        <translation>A gazdagépen futó Steam előkészíti ezt a játékot. A játék magától elindul, amint ez befejeződik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1876" />
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Egy másik headset használja a SteamVR-t a(z) %1 gépen (például Steam Link). Bontsd a kapcsolatát, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1854" />
+        <location filename="../streaming/session.cpp" line="1878" />
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Már fut egy VR-játék a(z) %1 gépen a VipleStream nélkül. Lépj ki belőle, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1856" />
+        <location filename="../streaming/session.cpp" line="1880" />
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>A SteamVR-t újra kell indítani a(z) %1 gépen, de ott még fut egy VR-játék. Előbb lépj ki a játékból (Kilépés a játékból az alkalmazáslistában), majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1859" />
+        <location filename="../streaming/session.cpp" line="1883" />
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>A SteamVR csökkentett módban indult el a(z) %1 gépen, és letiltotta a VipleStream drivert. Indítsd újra a SteamVR-t a gazdagépen, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1861" />
+        <location filename="../streaming/session.cpp" line="1885" />
         <source>SteamVR is not installed on %1.</source>
         <translation>A SteamVR nincs telepítve a(z) %1 gépen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1863" />
+        <location filename="../streaming/session.cpp" line="1887" />
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>A Steam nincs bejelentkezve a(z) %1 gépen. Jelentkezz be a Steambe a gazdagépen (például asztali módban), majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1865" />
+        <location filename="../streaming/session.cpp" line="1889" />
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Senki sincs bejelentkezve a Windowsba a(z) %1 gépen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1867" />
+        <location filename="../streaming/session.cpp" line="1891" />
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>A(z) %1 a Windows bejelentkezési vagy zárolási képernyőjén áll. Jelentkezz be a gazdagépen, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1870" />
+        <location filename="../streaming/session.cpp" line="1894" />
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>A SteamVR nem indult el időben a(z) %1 gépen. Próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1878" />
+        <location filename="../streaming/session.cpp" line="1902" />
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>A két GPU-s VR-gyorsítás meghiúsult a(z) %1 második videokártyáján, ezért ez a munkamenet véget ért.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1893" />
+        <location filename="../streaming/session.cpp" line="1917" />
         <source>%1 could not start VR (error %2).</source>
         <translation>A(z) %1 nem tudta elindítani a VR-t (hiba: %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1934" />
+        <location filename="../streaming/session.cpp" line="1958" />
         <source>%1 doesn't offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>A(z) %1 nem kínál VR-streamelést. Ehhez VipleStream Server 2.0 vagy újabb kell, bekapcsolt PCVR-rel.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1944" />
-        <location filename="../streaming/session.cpp" line="6574" />
+        <location filename="../streaming/session.cpp" line="1968" />
+        <location filename="../streaming/session.cpp" line="6826" />
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>A(z) %1 csak továbbítón (relay) keresztül érhető el. A VR-streameléshez közvetlen kapcsolat kell.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2662" />
+        <location filename="../streaming/session.cpp" line="2735" />
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nem sikerült inicializálni a videoalrendszert: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2783" />
+        <location filename="../streaming/session.cpp" line="2856" />
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nem sikerült létrehozni az ablakot a hardveres dekódolási teszthez: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2972" />
+        <location filename="../streaming/session.cpp" line="3045" />
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Érvénytelen stream képkockasebesség (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483" />
+        <location filename="../streaming/session.cpp" line="3624" />
         <source>Failed to initialize video decoder.</source>
         <translation>Nem sikerült inicializálni a videódekódert.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070" />
+        <location filename="../streaming/session.cpp" line="3143" />
         <source>Failed to generate input encryption key.</source>
         <translation>Nem sikerült létrehozni a bemenet titkosítási kulcsát.</translation>
     </message>
@@ -1901,7 +1921,7 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>a játék olyan funkciót használt, amelyet a második videokártya nem tud tükrözni</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1507" />
+        <location filename="../streaming/session.cpp" line="1510" />
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Kettős GPU-s VR-gyorsítás: kikapcsolva (%1)</translation>
     </message>
@@ -1981,8 +2001,8 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>a gazdagép problémába ütközött mindkét videokártya használata közben</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542" />
-        <location filename="../streaming/session.cpp" line="8602" />
+        <location filename="../streaming/session.cpp" line="1565" />
+        <location filename="../streaming/session.cpp" line="8912" />
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>A két GPU-s VR-gyorsítás be van kapcsolva, de ez a munkamenet egy GPU-t használ: %1</translation>
     </message>
@@ -1997,239 +2017,239 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>A játék nem záródott be megfelelően ezen: %1, ezért bezártuk helyetted, és a stream leállt.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1677" />
+        <location filename="../streaming/session.cpp" line="1700" />
         <source>auto: kept from the previous session</source>
         <translation>automatikus: az előző munkamenetből megtartva</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1679" />
+        <location filename="../streaming/session.cpp" line="1702" />
         <source>auto: the host measured dropped frames</source>
         <translation>automatikus: a gazdagép kieső képkockákat mért</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1681" />
+        <location filename="../streaming/session.cpp" line="1704" />
         <source>auto: the host had headroom again</source>
         <translation>automatikus: a gazdagépnek ismét van tartaléka</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1683" />
+        <location filename="../streaming/session.cpp" line="1706" />
         <source>auto: already at the minimum</source>
         <translation>automatikus: már a minimumon van</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1685" />
+        <location filename="../streaming/session.cpp" line="1708" />
         <source>auto: limited by the configured maximum</source>
         <translation>automatikus: a beállított maximum korlátozza</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1687" />
+        <location filename="../streaming/session.cpp" line="1710" />
         <source>auto: the higher scale did not hold</source>
         <translation>automatikus: a magasabb méretarány nem bizonyult tartósnak</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1689" />
+        <location filename="../streaming/session.cpp" line="1712" />
         <source>fixed by the host setting</source>
         <translation>a gazdagép beállítása rögzíti</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1697" />
+        <location filename="../streaming/session.cpp" line="1720" />
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Renderelési méretarány: most %1%, legközelebb %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1699" />
+        <location filename="../streaming/session.cpp" line="1722" />
         <source>Render scale: %1% (%2)</source>
         <translation>Renderelési méretarány: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1873" />
+        <location filename="../streaming/session.cpp" line="1897" />
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>A(z) %1 gépen futó Steam arra vár, hogy válaszolj egy párbeszédablakra a gazdagépen (például egy licencszerződésre). Válaszolj a gazdagépen, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1883" />
+        <location filename="../streaming/session.cpp" line="1907" />
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Ez a játék nem indult el megfelelően a(z) %1 gazdagépen a VipleStream VR runtime-jával. A gazdagép megjegyezte ezt, és legközelebb kompatibilisebb módot használ. Indítsd el újra a játékot.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1886" />
+        <location filename="../streaming/session.cpp" line="1910" />
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host's desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>Ha a játék megnyílt a gazdagépen, de soha nem váltott VR-re, lehet, hogy a gazdagép asztalán vár beavatkozásra (például egy indítóban vagy menüben). Ellenőrizze asztali módban, majd indítsa újra a játékot.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1890" />
+        <location filename="../streaming/session.cpp" line="1914" />
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host's web UI, VR tab.</source>
         <translation>Ez a játék olyan OpenVR-funkciókat használ, amelyeket a(z) %1 gazdagépen futó VipleStream VR runtime még nem támogat. A részletek a gazdagép webes felületének VR fülén találhatók.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3369" />
+        <location filename="../streaming/session.cpp" line="3442" />
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Ez az eszköz nem rendelkezik 8 bites AV1, HEVC vagy H.264 videódekóderrel a VR-streameléshez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550" />
+        <location filename="../streaming/session.cpp" line="3691" />
         <source>Your host software or GPU doesn't support encoding PyroWave.</source>
         <translation>A gazdagépen futó szoftver vagy a GPU nem támogatja az PyroWave kódolást.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3561" />
+        <location filename="../streaming/session.cpp" line="3706" />
         <source>Your client GPU doesn't support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>A kliens GPU-ja nem támogatja a PyroWave Vulkan 1.3-as dekódolását. Visszaváltás HEVC/H.264-re.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3575" />
+        <location filename="../streaming/session.cpp" line="3723" />
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>A PyroWave-nak jóval nagyobb bitrátára van szüksége, mint a többi kodeknek, és vezetékes LAN-hoz készült. %1 Mbps mellett a kép homályos lesz: emelje a bitrátát legalább %2 Mbps értékre, vagy állítsa a videokodeket az Automatikus értékre.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716" />
+        <location filename="../streaming/session.cpp" line="3876" />
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Szoftveres dekódolás van használatban, mert a H.264 dekódolást GPU támogatás nélkül kényszerítetted. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726" />
+        <location filename="../streaming/session.cpp" line="3886" />
         <source>Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance.</source>
         <translation>A gazdagép és a kliensgép nem támogatja ugyanazokat a videokodekeket. Ez ronthatja a stream teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3729" />
+        <location filename="../streaming/session.cpp" line="3889" />
         <source>Your client GPU doesn't support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>A kliens GPU-ja nem támogatja a H.264 dekódolást. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3759" />
+        <location filename="../streaming/session.cpp" line="3919" />
         <source>This PC's GPU doesn't support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Ennek a számítógépnek a GPU-ja nem támogatja az PyroWave Main10 dekódolást HDR streameléshez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3777" />
-        <location filename="../streaming/session.cpp" line="3795" />
+        <location filename="../streaming/session.cpp" line="3937" />
+        <location filename="../streaming/session.cpp" line="3955" />
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Szoftveres dekódolás van használatban, mert a HDR feldolgozást GPU támogatás nélkül kényszerítetted. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3789" />
+        <location filename="../streaming/session.cpp" line="3949" />
         <source>This PC's GPU doesn't support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Ennek a számítógépnek a GPU-ja nem támogatja a HEVC Main10 dekódolást a HDR streameléshez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3811" />
+        <location filename="../streaming/session.cpp" line="3971" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming.</source>
         <translation>A gazdagép nem támogatja a YUV 4:4:4 streamelést.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3819" />
+        <location filename="../streaming/session.cpp" line="3979" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>A gazdagép nem támogatja a YUV 4:4:4 streamelést a kiválasztott kodek esetén.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3834" />
+        <location filename="../streaming/session.cpp" line="3994" />
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Szoftveres dekódolás van használatban, mert a YUV 4:4:4 feldolgozást GPU támogatás nélkül kényszerítetted. Ez ronthatja a streamelés teljesítményét.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3840" />
+        <location filename="../streaming/session.cpp" line="4000" />
         <source>This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Ennek a számítógépnek a GPU-ja nem támogatja a YUV 4:4:4:4 dekódolást a kiválasztott videokodekhez.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3849" />
+        <location filename="../streaming/session.cpp" line="4009" />
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>A 4K streameléshez GeForce Experience 3.0 vagy újabb szükséges.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3867" />
+        <location filename="../streaming/session.cpp" line="4027" />
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Az aktuális hangkártya nem támogatja a kiválasztott térhatású beállítást.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873" />
+        <location filename="../streaming/session.cpp" line="4033" />
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nem sikerült megnyitni a hangeszközt. A munkamenet alatt nem lesz hang.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3882" />
+        <location filename="../streaming/session.cpp" line="4042" />
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Egy HID-eszköz nem válaszol (%1). A gamepad-bemenet és a Steam Controller-továbbítás ebben a munkamenetben le van tiltva. Húzd ki és dugd vissza az eszközt, majd indítsd újra a streamet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3886" />
+        <location filename="../streaming/session.cpp" line="4046" />
         <source>An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this.</source>
         <translation>A csatlakoztatott gamepad nincs konfigurálva, így nem használható. A megoldáshoz keresd fel a Moonlight súgót.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3904" />
+        <location filename="../streaming/session.cpp" line="4068" />
         <source>Your host PC's GPU doesn't support streaming video resolutions over 4K.</source>
         <translation>A gazdagép GPU-ja nem támogatja a 4K fölötti videofelbontás streamelését.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3922" />
+        <location filename="../streaming/session.cpp" line="4086" />
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC's GPU.</source>
         <translation>A hardveres dekódolás kényszerítése nem lehetséges, mert a számítógép GPU-ja nem támogatja.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3925" />
+        <location filename="../streaming/session.cpp" line="4089" />
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC's GPU lacks support for decoding your chosen codec.</source>
         <translation>A választott kodek és a hardveres dekódolás kényszerítése nem kompatibilis. A számítógép GPU-ja nem támogatja a választott kodek dekódolást.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5585" />
+        <location filename="../streaming/session.cpp" line="5761" />
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Az XR-futtatókörnyezet %1 a VR-munkamenet indulása után, ezért a stream leállt.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>exited</source>
         <translation>kilépett</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>stopped responding or was lost</source>
         <translation>nem válaszolt többé vagy elveszett</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5832" />
+        <location filename="../streaming/session.cpp" line="6008" />
         <source>Screen size: %1% (largest)</source>
         <translation>Képernyőméret: %1% (legnagyobb)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5833" />
+        <location filename="../streaming/session.cpp" line="6009" />
         <source>Screen size: %1% (smallest)</source>
         <translation>Képernyőméret: %1% (legkisebb)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5834" />
+        <location filename="../streaming/session.cpp" line="6010" />
         <source>Screen size: %1%</source>
         <translation>Képernyőméret: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6250" />
+        <location filename="../streaming/session.cpp" line="6466" />
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Nem sikerült elindítani a VR-t ezen a headseten (%1). Győződj meg róla, hogy a SteamVR fut, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6259" />
+        <location filename="../streaming/session.cpp" line="6475" />
         <source>The headset's VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>A headset VR-futtatókörnyezete nem válaszolt időben. Győződj meg róla, hogy a SteamVR fut, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6579" />
+        <location filename="../streaming/session.cpp" line="6831" />
         <source>Failed to launch via relay proxy</source>
         <translation>Nem sikerült elindítani a továbbító proxyn keresztül</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6987" />
+        <location filename="../streaming/session.cpp" line="7251" />
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>A(z) %1 nem indított VR-munkamenetet. Győződj meg róla, hogy a PCVR be van kapcsolva a gazdagépen, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6999" />
-        <location filename="../streaming/session.cpp" line="7006" />
+        <location filename="../streaming/session.cpp" line="7263" />
+        <location filename="../streaming/session.cpp" line="7270" />
         <source>Connection to host failed</source>
         <translation>Nem sikerült csatlakozni a gazdagéphez</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7025" />
+        <location filename="../streaming/session.cpp" line="7300" />
         <source>"%1" is a VR game and can't be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host's app list again (it may be out of date) and choose Play in VR.</source>
@@ -2238,58 +2258,58 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Indítsd el VR-ben egy headsetről (Steam Frame vagy Meta Quest) a VipleStreammel. Ha már a headsetben vagy, nyisd meg újra a gazdagép alkalmazáslistáját (lehet, hogy elavult), és válaszd a „Lejátszás VR-ben” lehetőséget.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8423" />
+        <location filename="../streaming/session.cpp" line="8733" />
         <source>Failed to create the streaming window: %1</source>
         <translation>Nem sikerült létrehozni a streamelési ablakot: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8762" />
+        <location filename="../streaming/session.cpp" line="9072" />
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>A két GPU-s VR-gyorsítás be van kapcsolva, de a gazdagép nem adott okot (lehet, hogy a gazdagép túl régi)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8858" />
+        <location filename="../streaming/session.cpp" line="9168" />
         <source>When you have answered Steam's dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Miután válaszoltál a Steam párbeszédablakára, automatikusan visszatérsz a VR-be. A megszakításhoz fejezd be ezt a streamet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9072" />
+        <location filename="../streaming/session.cpp" line="9382" />
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Kormánykerék: ki (a bal kar kormányoz)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9073" />
+        <location filename="../streaming/session.cpp" line="9383" />
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Kormánykerék: be - fordítsd el mindkét kontrollert, mint egy kormányt</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9074" />
+        <location filename="../streaming/session.cpp" line="9384" />
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Kormánykerék: be (a következőben működik: Xbox-kontroller mód)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9094" />
+        <location filename="../streaming/session.cpp" line="9404" />
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox-kontroller mód: be (a visszaváltáshoz tartsd lenyomva mindkét menügombot)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9095" />
+        <location filename="../streaming/session.cpp" line="9405" />
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox-kontroller mód: ki (lézermutató)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9361" />
+        <location filename="../streaming/session.cpp" line="9671" />
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nem sikerült inicializálni a videódekódert. Ellenőrizd a streaming beállításokat, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9258" />
-        <location filename="../streaming/session.cpp" line="9356" />
+        <location filename="../streaming/session.cpp" line="9568" />
+        <location filename="../streaming/session.cpp" line="9666" />
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>A hardveres videodekóder nem tudott memóriát lefoglalni. Indítsd újra ezt az eszközt, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2575" />
+        <location filename="../streaming/xr/xrcontext.cpp" line="2629" />
         <source>Waiting for video from the host</source>
         <translation>Várakozás a videóra a gazdagéptől</translation>
     </message>
@@ -3620,154 +3640,154 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
 <context>
     <name>StreamSegue</name>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="13" />
+        <location filename="../gui/StreamSegue.qml" line="14" />
         <source>Resuming %1...</source>
         <translation>%1 folytatása...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="14" />
-        <location filename="../gui/StreamSegue.qml" line="21" />
+        <location filename="../gui/StreamSegue.qml" line="15" />
+        <location filename="../gui/StreamSegue.qml" line="22" />
         <source>Starting %1...</source>
         <translation>%1 indítása...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="27" />
+        <location filename="../gui/StreamSegue.qml" line="28" />
         <source>Starting %1 failed: Error %2</source>
         <translation>A(z) %1 indítása sikertelen: %2 hiba</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="30" />
+        <location filename="../gui/StreamSegue.qml" line="31" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Ellenőrizd a tűzfalbeállításaidat és a porttovábbítási szabályokat a %1 port(ok) tekintetében</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="74" />
+        <location filename="../gui/StreamSegue.qml" line="75" />
         <source>This PC's Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>A számítógép internetkapcsolata blokkolja a VipleStreamet. Amíg ehhez a hálózathoz csatlakozol, az interneten keresztüli streamelés nem biztos, hogy működik.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="201" />
-        <location filename="../gui/StreamSegue.qml" line="202" />
+        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="217" />
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR-kontroller: a stream befejezéséhez tartsd lenyomva az A+X+ravasz+markolat gombokat</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="203" />
+        <location filename="../gui/StreamSegue.qml" line="218" />
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>Normál stream: a virtuális billentyűzet megnyitásához vagy bezárásához nyomd meg a bal menügombot</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="204" />
+        <location filename="../gui/StreamSegue.qml" line="219" />
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>Normál stream: a képernyő magad elé hozásához tartsd lenyomva a bal menügombot</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="205" />
+        <location filename="../gui/StreamSegue.qml" line="220" />
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>Normál stream: ravasz = bal kattintás, markolat = jobb kattintás, analóg kar fel/le = görgetés</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="206" />
+        <location filename="../gui/StreamSegue.qml" line="221" />
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR-stream: a PC-n a SteamVR irányítópultjának megnyitásához tartsd lenyomva a menü+ravasz gombokat egy másodpercig</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="207" />
+        <location filename="../gui/StreamSegue.qml" line="222" />
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR-stream: a virtuális billentyűzet megnyitásához vagy bezárásához tartsd lenyomva egy kézen a menü+markolat gombokat egy másodpercig</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="208" />
+        <location filename="../gui/StreamSegue.qml" line="223" />
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Tartsd lenyomva mindkét menügombot 2 másodpercig az Xbox-kontroller mód váltásához (normál és VR-streamelésnél)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="209" />
+        <location filename="../gui/StreamSegue.qml" line="224" />
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Tartsd lenyomva mindkét analóg kart 1,5 másodpercig a kormánykerék mód váltásához (Xbox-kontroller módban)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="210" />
+        <location filename="../gui/StreamSegue.qml" line="225" />
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR-stream: a VR-kontrollert nem támogató játékok automatikusan Xbox-kontrollert kapnak</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>Nyomd meg a(z) %1 billentyűkombinációt a teljesítményátfedés megjelenítéséhez vagy elrejtéséhez</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>Nyomd meg a(z) %1 billentyűkombinációt az ablakos és teljes képernyős mód közötti váltáshoz</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>Nyomd meg a(z) %1 billentyűkombinációt az egér és a billentyűzet elengedéséhez vagy rögzítéséhez</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>Nyomd meg a(z) %1 billentyűkombinációt az egér játék és távoli asztal mód közötti váltásához</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>Nyomd meg a(z) %1 billentyűkombinációt a vágólap szövegének beírásához a gazdagépen</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219" />
+        <location filename="../gui/StreamSegue.qml" line="234" />
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Gamepad: a gamepad egérként való használatához tartsd lenyomva a Start gombot</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231" />
+        <location filename="../gui/StreamSegue.qml" line="246" />
         <source>Failed to start the stream.</source>
         <translation>Nem sikerült elindítani a streamet.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222" />
+        <location filename="../gui/StreamSegue.qml" line="237" />
         <source>Tip:</source>
         <translation>Tipp:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="196" />
+        <location filename="../gui/StreamSegue.qml" line="211" />
         <source>Press %1 to disconnect your session</source>
         <translation>Nyomja meg a %1 gombot a munkamenet megszakításához</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
@@ -3888,151 +3908,154 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>Az automatikus telepítés ezen a platformon (%1) nem érhető el. Töltsd le az új verziót a kiadási oldalról.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="255" />
+        <location filename="../backend/updater.cpp" line="256" />
         <source>Querying release assets…</source>
         <translation>Kiadási fájlok lekérdezése…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="415" />
-        <location filename="../backend/updater.cpp" line="643" />
+        <location filename="../backend/updater.cpp" line="416" />
+        <location filename="../backend/updater.cpp" line="480" />
+        <location filename="../backend/updater.cpp" line="705" />
         <source>Update cancelled.</source>
         <translation>Frissítés megszakítva.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="420" />
-        <location filename="../backend/updater.cpp" line="424" />
+        <location filename="../backend/updater.cpp" line="421" />
+        <location filename="../backend/updater.cpp" line="429" />
+        <location filename="../backend/updater.cpp" line="486" />
+        <location filename="../backend/updater.cpp" line="492" />
         <source>Failed to query release info: %1</source>
         <translation>Nem sikerült lekérdezni a kiadási adatokat: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="430" />
-        <location filename="../backend/updater.cpp" line="436" />
+        <location filename="../backend/updater.cpp" line="435" />
+        <location filename="../backend/updater.cpp" line="441" />
         <source>Release JSON malformed: %1</source>
         <translation>Hibás kiadási JSON: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="461" />
+        <location filename="../backend/updater.cpp" line="523" />
         <source>Release info from GitHub has no tag.</source>
         <translation>A GitHubról kapott kiadási adatokban nincs címke (tag).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="464" />
+        <location filename="../backend/updater.cpp" line="526" />
         <source>The latest release tag "%1" is not a version number.</source>
         <translation>A legújabb kiadás "%1" címkéje nem verziószám.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="469" />
+        <location filename="../backend/updater.cpp" line="531" />
         <source>GitHub's release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>A GitHub kiadási adatai még nem frissültek: még mindig a(z) %1 verziót mutatják, ami nem újabb ennél a verziónál (%2). Próbáld újra néhány perc múlva.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="474" />
+        <location filename="../backend/updater.cpp" line="536" />
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>A(z) %1 kiadáshoz még nincsenek fájlok csatolva. Próbáld újra néhány perc múlva.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="481" />
+        <location filename="../backend/updater.cpp" line="543" />
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>A(z) %1 kiadásban nincs telepíthető csomag ehhez a platformhoz (%2).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="491" />
+        <location filename="../backend/updater.cpp" line="553" />
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>A VipleStream %1 elérhető %2 formában, de kézzel kell telepíteni. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="554" />
-        <location filename="../backend/updater.cpp" line="563" />
+        <location filename="../backend/updater.cpp" line="616" />
+        <location filename="../backend/updater.cpp" line="625" />
         <source>Cannot open download file: %1</source>
         <translation>Nem sikerült megnyitni a letöltési fájlt: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="567" />
+        <location filename="../backend/updater.cpp" line="629" />
         <source>Downloading %1…</source>
         <translation>%1 letöltése…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="529" />
-        <location filename="../backend/updater.cpp" line="534" />
-        <location filename="../backend/updater.cpp" line="663" />
-        <location filename="../backend/updater.cpp" line="671" />
-        <location filename="../backend/updater.cpp" line="683" />
+        <location filename="../backend/updater.cpp" line="591" />
+        <location filename="../backend/updater.cpp" line="596" />
+        <location filename="../backend/updater.cpp" line="725" />
+        <location filename="../backend/updater.cpp" line="733" />
+        <location filename="../backend/updater.cpp" line="745" />
         <source>Download failed: %1</source>
         <translation>A letöltés nem sikerült: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="652" />
+        <location filename="../backend/updater.cpp" line="714" />
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>Nem sikerült elmenteni a letöltött frissítést. Lehet, hogy tele van a lemez.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="694" />
+        <location filename="../backend/updater.cpp" line="756" />
         <source>Preparing installer…</source>
         <translation>Telepítő előkészítése…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="702" />
+        <location filename="../backend/updater.cpp" line="764" />
         <source>Opening the Android installer…</source>
         <translation>Az Android telepítőjének megnyitása…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="705" />
+        <location filename="../backend/updater.cpp" line="767" />
         <source>Restarting to apply update…</source>
         <translation>Újraindítás a frissítés alkalmazásához…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="755" />
-        <location filename="../backend/updater.cpp" line="765" />
+        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="827" />
         <source>Failed to open the Android installer.</source>
         <translation>Nem sikerült megnyitni az Android telepítőjét.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="789" />
+        <location filename="../backend/updater.cpp" line="851" />
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>A frissítés nem települt, mert a VipleStream nem lépett ki időben. Zárd be a VipleStream-et, és próbáld újra a frissítést.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="879" />
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>Ez a telepítés még nem tudja magát frissíteni. Telepítsd egyszer az új .deb csomagot a kiadási oldalról, majd próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="822" />
+        <location filename="../backend/updater.cpp" line="884" />
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>A pkexec nincs telepítve, ezért a frissítés nem alkalmazható automatikusan.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="897" />
-        <location filename="../backend/updater.cpp" line="905" />
-        <location filename="../backend/updater.cpp" line="979" />
-        <location filename="../backend/updater.cpp" line="988" />
+        <location filename="../backend/updater.cpp" line="959" />
+        <location filename="../backend/updater.cpp" line="967" />
+        <location filename="../backend/updater.cpp" line="1041" />
+        <location filename="../backend/updater.cpp" line="1050" />
         <source>Cannot write helper script: %1</source>
         <translation>Nem sikerült írni a segédszkriptet: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="793" />
-        <location filename="../backend/updater.cpp" line="801" />
+        <location filename="../backend/updater.cpp" line="855" />
+        <location filename="../backend/updater.cpp" line="863" />
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Nem sikerült elindítani a frissítőt (az UAC elutasítva vagy hiányzik a PowerShell).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="927" />
+        <location filename="../backend/updater.cpp" line="989" />
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>Nem AppImage-ből fut — az APPIMAGE környezeti változó nincs beállítva. Telepítsd újra kézzel.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="937" />
+        <location filename="../backend/updater.cpp" line="999" />
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>Az AppImage mappája nem írható: %1. Helyezd át a VipleStreamet egy felhasználó által írható helyre (pl. ~/Applications/), és próbáld újra.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="916" />
-        <location filename="../backend/updater.cpp" line="1000" />
+        <location filename="../backend/updater.cpp" line="978" />
+        <location filename="../backend/updater.cpp" line="1062" />
         <source>Failed to launch updater helper script.</source>
         <translation>Nem sikerült elindítani a frissítő segédszkriptet.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="1006" />
+        <location filename="../backend/updater.cpp" line="1068" />
         <source>Automatic update not supported on this platform.</source>
         <translation>Az automatikus frissítés ezen a platformon nem támogatott.</translation>
     </message>
@@ -4093,221 +4116,221 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>Videók</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="216" />
+        <location filename="../gui/VideoView.qml" line="218" />
         <source>Selected to move: %1</source>
         <translation>Áthelyezésre kijelölve: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="218" />
+        <location filename="../gui/VideoView.qml" line="220" />
         <source>Copied: %1</source>
         <translation>Másolva: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333" />
+        <location filename="../gui/VideoView.qml" line="335" />
         <source>This folder is read-only.</source>
         <translation>Ez a mappa csak olvasható.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334" />
+        <location filename="../gui/VideoView.qml" line="336" />
         <source>That item was not found.</source>
         <translation>Az elem nem található.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335" />
+        <location filename="../gui/VideoView.qml" line="337" />
         <source>That name cannot be used.</source>
         <translation>Ez a név nem használható.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336" />
+        <location filename="../gui/VideoView.qml" line="338" />
         <source>That file operation is not valid.</source>
         <translation>Ez a fájlművelet érvénytelen.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337" />
+        <location filename="../gui/VideoView.qml" line="339" />
         <source>An item with that name already exists.</source>
         <translation>Már létezik ilyen nevű elem.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338" />
+        <location filename="../gui/VideoView.qml" line="340" />
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Egy mappa nem másolható vagy helyezhető át önmagába.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="339" />
+        <location filename="../gui/VideoView.qml" line="341" />
         <source>A file operation is already in progress.</source>
         <translation>Már folyamatban van egy fájlművelet.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="340" />
+        <location filename="../gui/VideoView.qml" line="342" />
         <source>Not enough free space.</source>
         <translation>Nincs elég szabad hely.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341" />
+        <location filename="../gui/VideoView.qml" line="343" />
         <source>Cancelled.</source>
         <translation>Megszakítva.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="344" />
-        <location filename="../gui/VideoView.qml" line="345" />
+        <location filename="../gui/VideoView.qml" line="346" />
         <location filename="../gui/VideoView.qml" line="347" />
+        <location filename="../gui/VideoView.qml" line="349" />
         <source>The file operation failed.</source>
         <translation>A fájlművelet sikertelen.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="356" />
+        <location filename="../gui/VideoView.qml" line="358" />
         <source>Could not start the video player.</source>
         <translation>Nem sikerült elindítani a videólejátszót.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="685" />
+        <location filename="../gui/VideoView.qml" line="687" />
         <source>Nothing found.</source>
         <translation>Nincs találat.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Drive</source>
         <translation>Meghajtó</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Shared folder</source>
         <translation>Megosztott mappa</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="715" />
+        <location filename="../gui/VideoView.qml" line="717" />
         <source>This folder has no videos.</source>
         <translation>Ebben a mappában nincsenek videók.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>Helper: %1</source>
         <translation>Segéd: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>not installed</source>
         <translation>nincs telepítve</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748" />
+        <location filename="../gui/VideoView.qml" line="750" />
         <source>This headset</source>
         <translation>Ez a headset</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="749" />
+        <location filename="../gui/VideoView.qml" line="751" />
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="757" />
+        <location filename="../gui/VideoView.qml" line="759" />
         <source>Link</source>
         <translation>Hivatkozás</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="804" />
+        <location filename="../gui/VideoView.qml" line="806" />
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>A VipleStreamnek engedélyre van szüksége a Movies és Download mappákban lévő videók olvasásához.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="807" />
+        <location filename="../gui/VideoView.qml" line="809" />
         <source>Allow access to videos</source>
         <translation>Hozzáférés engedélyezése a videókhoz</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="830" />
+        <location filename="../gui/VideoView.qml" line="832" />
         <source>Up</source>
         <translation>Fel</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846" />
+        <location filename="../gui/VideoView.qml" line="848" />
         <source>Choose a folder</source>
         <translation>Válassz mappát</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="854" />
-        <location filename="../gui/VideoView.qml" line="1057" />
-        <location filename="../gui/VideoView.qml" line="1558" />
+        <location filename="../gui/VideoView.qml" line="856" />
+        <location filename="../gui/VideoView.qml" line="1059" />
+        <location filename="../gui/VideoView.qml" line="1573" />
         <source>New folder</source>
         <translation>Új mappa</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="864" />
-        <location filename="../gui/VideoView.qml" line="1067" />
+        <location filename="../gui/VideoView.qml" line="866" />
+        <location filename="../gui/VideoView.qml" line="1069" />
         <source>Paste</source>
         <translation>Beillesztés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="881" />
-        <location filename="../gui/VideoView.qml" line="1148" />
+        <location filename="../gui/VideoView.qml" line="883" />
+        <location filename="../gui/VideoView.qml" line="1150" />
         <source>Clear</source>
         <translation>Ürítés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="974" />
+        <location filename="../gui/VideoView.qml" line="976" />
         <source>No videos here.</source>
         <translation>Itt nincsenek videók.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="989" />
+        <location filename="../gui/VideoView.qml" line="991" />
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Válassz egy számítógépet a megosztott videómappái böngészéséhez</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Online</source>
         <translation>Elérhető</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Offline</source>
         <translation>Nem elérhető</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1025" />
+        <location filename="../gui/VideoView.qml" line="1027" />
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Nincs párosított számítógép. Előbb párosíts egy számítógépet asztali vagy VR módban.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1041" />
+        <location filename="../gui/VideoView.qml" line="1043" />
         <source>All PCs</source>
         <translation>Összes számítógép</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1046" />
+        <location filename="../gui/VideoView.qml" line="1048" />
         <source>Up one level</source>
         <translation>Egy szinttel feljebb</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1051" />
+        <location filename="../gui/VideoView.qml" line="1053" />
         <source>Refresh</source>
         <translation>Újratöltés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
         <source>DISK</source>
         <translation>MEGHAJTÓ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1457" />
+        <location filename="../gui/VideoView.qml" line="1459" />
         <source>Cancel</source>
         <translation>Mégse</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° halszem 3D (egymás mellett)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 2D</source>
         <translation>180° halszem 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1477" />
+        <location filename="../gui/VideoView.qml" line="1479" />
         <source>Detect from the picture</source>
         <translation>Felismerés a képből</translation>
     </message>
@@ -4327,140 +4350,141 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>Automatikus: ha a kapcsolat túl lassú egy, a PC által megosztott videóhoz, a PC által átalakított, alacsonyabb bitrátájú változat megy, és visszavált, amint a kapcsolat elég gyors.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>List view</source>
         <translation>Listanézet</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>Grid view</source>
         <translation>Rácsnézet</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1511" />
+        <location filename="../gui/VideoView.qml" line="1526" />
         <source>Copy</source>
         <translation>Másolás</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1520" />
+        <location filename="../gui/VideoView.qml" line="1535" />
         <source>Move</source>
         <translation>Áthelyezés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1529" />
+        <location filename="../gui/VideoView.qml" line="1544" />
         <source>Delete</source>
         <translation>Törlés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1544" />
+        <location filename="../gui/VideoView.qml" line="1559" />
         <source>Delete "%1" permanently?</source>
         <translation>"%1" végleges törlése?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1546" />
+        <location filename="../gui/VideoView.qml" line="1561" />
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Ez a mappa és minden tartalma, beleértve a nem videó fájlokat is, véglegesen törlődik.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1568" />
+        <location filename="../gui/VideoView.qml" line="1583" />
         <source>Folder name</source>
         <translation>Mappa neve</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="927" />
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
-        <location filename="../gui/VideoView.qml" line="1348" />
+        <location filename="../gui/VideoView.qml" line="929" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
+        <location filename="../gui/VideoView.qml" line="1350" />
         <source>VID</source>
         <translation>VIDEÓ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1299" />
+        <location filename="../gui/VideoView.qml" line="1301" />
         <source>Search YouTube (try "360 video" or "VR180")</source>
         <translation>Keresés a YouTube-on (próbáld: "360 video" vagy "VR180")</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1306" />
+        <location filename="../gui/VideoView.qml" line="1308" />
         <source>Search</source>
         <translation>Keresés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313" />
+        <location filename="../gui/VideoView.qml" line="1315" />
         <source>Searching…</source>
         <translation>Keresés…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377" />
+        <location filename="../gui/VideoView.qml" line="1379" />
         <source>Update</source>
         <translation>Frissítés</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380" />
+        <location filename="../gui/VideoView.qml" line="1382" />
         <source>Updating the YouTube helper…</source>
         <translation>A YouTube-segéd frissítése…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1392" />
+        <location filename="../gui/VideoView.qml" line="1394" />
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Illessz be egy hivatkozást: videóoldalt (YouTube és sok más oldal) vagy videófájlt, illetve streamet (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1407" />
+        <location filename="../gui/VideoView.qml" line="1409" />
         <source>Play</source>
         <translation>Lejátszás</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1466" />
+        <location filename="../gui/VideoView.qml" line="1468" />
         <source>Picture format</source>
         <translation>Képformátum</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1490" />
         <source>Auto</source>
         <translation>Automatikus</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D side-by-side</source>
         <translation>3D egymás mellett</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D top-bottom</source>
         <translation>3D egymás alatt</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (egymás mellett)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (egymás alatt)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (egymás mellett)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° kockatérkép (YouTube EAC)</translation>
     </message>
@@ -5104,12 +5128,12 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1038" />
+        <location filename="../backend/xrshell.cpp" line="1055" />
         <source>Could not start the stream.</source>
         <translation>Nem sikerült elindítani a streamet.</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1064" />
+        <location filename="../backend/xrshell.cpp" line="1081" />
         <source>Another app ('%1') is running on the host.</source>
         <translation>Egy másik alkalmazás („%1”) fut a gazdagépen.</translation>
     </message>
@@ -5378,7 +5402,7 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
         <source>headset busy, fill-in paused</source>
-        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <comment>the headset's graphics chip is overloaded, so filling in frames is paused for a while</comment>
         <translation>headset túlterhelt, kitöltés szünetel</translation>
     </message>
     <message>
@@ -5388,190 +5412,190 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
         <translation>kitöltés szünetel</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="221" />
         <source>Resolution</source>
         <translation>Felbontás</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="219" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="225" />
         <source>per eye %1</source>
         <comment>stream resolution for each eye</comment>
         <translation>szemenként %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="224" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="230" />
         <source>render %1</source>
         <comment>resolution the game really draws at</comment>
         <translation>renderelés %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="227" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="233" />
         <source>render %1 (suggested)</source>
         <comment>resolution the host asked the game to draw at</comment>
         <translation>renderelés %1 (javasolt)</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="228" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
         <source>suggested %1</source>
         <comment>short for: render resolution the host suggested</comment>
         <translation>javasolt %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
         <source>Foveation</source>
         <translation>Foveáció</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="237" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="243" />
         <source>On</source>
         <comment>foveation</comment>
         <translation>Be</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
         <source>Off</source>
         <comment>foveation</comment>
         <translation>Ki</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="252" />
         <source>the render resolution is not above the stream</source>
         <translation>a renderelési felbontás nem nagyobb a streamnél</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="247" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="253" />
         <source>render is not above stream</source>
         <translation>render ≤ stream</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="250" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="256" />
         <source>the host cannot do it in this mode yet</source>
         <translation>a gazdagép ebben a módban még nem tudja</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="251" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="257" />
         <source>not possible in this mode</source>
         <translation>e módban nem megy</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="254" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="260" />
         <source>this VipleStream version is too old for it</source>
         <translation>ez a VipleStream-verzió túl régi hozzá</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="255" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="261" />
         <source>update the headset app</source>
         <translation>frissítse az appot</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="258" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="264" />
         <source>the host gave no reason</source>
         <translation>a gazdagép nem adott okot</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="259" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="265" />
         <source>no reason given</source>
         <translation>nincs megadott ok</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="262" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="268" />
         <source>Not active: %1</source>
         <comment>foveation was asked for but is not used; %1 is the reason</comment>
         <translation>Inaktív: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="272" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="278" />
         <source>Graphics cards</source>
         <translation>Videokártyák</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="275" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
         <source>Two</source>
         <comment>two graphics cards are in use</comment>
         <translation>Kettő</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="277" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="283" />
         <source>split %1%</source>
         <comment>share of the drawing that only one of the two cards does</comment>
         <translation>arány %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="287" />
         <source>right eye may be wrong</source>
         <translation>a jobb szem hibás lehet</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="282" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="288" />
         <source>check right eye</source>
         <translation>jobb szem ell.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="289" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="295" />
         <source>One</source>
         <comment>one graphics card is in use</comment>
         <translation>Egy</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="293" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
         <source>One: %1</source>
         <comment>one graphics card is in use; %1 is the reason</comment>
         <translation>Egy: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="305" />
         <source>Now one: %1</source>
         <comment>two graphics cards were in use, now one; %1 is the reason</comment>
         <translation>Most egy: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="309" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="315" />
         <source>Connection</source>
         <translation>Kapcsolat</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="322" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="328" />
         <source>%1 GHz hotspot</source>
         <comment>the headset's own Wi-Fi hotspot</comment>
         <translation>%1 GHz-es hotspot</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="324" />
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="325" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="330" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
         <source>hotspot</source>
         <translation>hotspot</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
         <source>cable</source>
         <comment>wired network connection</comment>
         <translation>kábel</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="343" />
         <source>Tailscale relay</source>
         <translation>Tailscale relay</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="338" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="344" />
         <source>relay</source>
         <comment>short for: Tailscale relay</comment>
         <translation>relay</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="350" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="356" />
         <source>dropped %1</source>
         <comment>video frames lost in the last 10 seconds</comment>
         <translation>kiesett %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="354" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="360" />
         <source>decoder stalls: %1</source>
         <comment>how many times the video decoder got stuck</comment>
         <translation>dekóder-akadások: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="355" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="361" />
         <source>stalls: %1</source>
         <comment>short for: decoder stalls</comment>
         <translation>akad.: %1</translation>
@@ -5580,62 +5604,63 @@ Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)<
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="731" />
+        <location filename="../streaming/player/playersession.cpp" line="776" />
         <source>The connection was lost.</source>
         <translation>A kapcsolat megszakadt.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1099" />
+        <location filename="../streaming/player/playersession.cpp" line="1145" />
         <source>Picture format: %1 (detected)</source>
         <translation>Képformátum: %1 (felismerve)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1100" />
+        <location filename="../streaming/player/playersession.cpp" line="1146" />
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>Képformátum: %1? Nem biztos – a Formátum gomb %2-re vált</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1481" />
+        <location filename="../streaming/player/playersession.cpp" line="1541" />
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>Túl lassú kapcsolat: ehhez a videóhoz kb. %1 Mbps kell, a fogadott sebesség %2 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1502" />
+        <location filename="../streaming/player/playersession.cpp" line="1562" />
+        <location filename="../streaming/player/playersession.cpp" line="2157" />
         <source>Buffering %1%</source>
         <translation>Pufferelés %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <location filename="../streaming/player/playersession.cpp" line="2105" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>A kapcsolat (%1 Mbps) lassabb ennél a videónál (%2 Mbps). Szüneteltesse kb. %3 percig, és megállás nélkül végigmegy, vagy nézze tovább.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <location filename="../streaming/player/playersession.cpp" line="2110" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>A kapcsolat (%1 Mbps) lassabb ennél a videónál (%2 Mbps). Ha egy ideig szünetelteti, kb. %3 percig megállás nélkül megy.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <location filename="../streaming/player/playersession.cpp" line="2139" />
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>Elég adat van pufferelve, hogy megállás nélkül végigmenjen.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <location filename="../streaming/player/playersession.cpp" line="2142" />
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>Pufferelés a megállás nélküli végigjátszáshoz: még kb. %1 perc</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <location filename="../streaming/player/playersession.cpp" line="2149" />
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>Pufferelés, amennyi csak elfér: utána kb. %1 percig megállás nélkül megy</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>A kapcsolathoz igazítva %1 Mbps-ra csökkentve</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <location filename="../streaming/player/playersession.cpp" line="2172" />
         <source>Back to the original quality</source>
         <translation>Újra eredeti minőségben</translation>
     </message>

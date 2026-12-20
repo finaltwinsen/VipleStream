@@ -8,7 +8,7 @@
     <string name="conn_metered">Предупреждение: Вашата активна мрежова връзка се измерва!</string>
     <string name="conn_client_latency_hw">латентност на хардуерния декодер:</string>
     <string name="conn_hardware_latency">Средна латентност на хардуерно декодиране:</string>
-    <string name="ip_hint">IP адрес на GeForce PC</string>
+    <string name="ip_hint">IP адрес на хост компютъра</string>
     <string name="pcview_menu_send_wol">Изпращане на Wake-On-LAN заявка</string>
     <string name="pcview_menu_delete_pc">Изтрий компютъра</string>
     <string name="pcview_menu_test_network">Тестване на мрежовата връзка</string>
@@ -19,7 +19,7 @@
     <string name="pair_pc_offline">Компютърът е офлайн</string>
     <string name="pair_pc_ingame">Компютърът в момента е в игра. Трябва да затворите играта преди сдвояване.</string>
     <string name="pair_pairing_title">Сдвояване</string>
-    <string name="wol_waking_pc">Събуждащ се компютъра…</string>
+    <string name="wol_waking_pc">Събуждане на компютъра…</string>
     <string name="unpair_fail">Неуспешно раздвояване</string>
     <string name="unpair_error">Устройството не беше сдвоено</string>
     <string name="error_pc_offline">Компютърът е офлайн</string>
@@ -46,31 +46,24 @@
     <string name="pcview_menu_header_offline">Извън линия</string>
     <string name="pcview_menu_app_list">Вижте Всички Приложения</string>
     <string name="pcview_menu_unpair_pc">Раздвояване</string>
-    <string name="nettest_text_waiting">Moonlight тества вашата мрежова връзка, за да определи дали NVIDIA GameStream е блокиран.
-\n
-\nТова може да отнеме няколко секунди…</string>
-    <string name="nettest_text_success">Вашата мрежа изглежда не блокира Moonlight. Ако все още имате проблеми със свързването, проверете настройките на защитната стена на вашия компютър.
-\n
-\nАко се опитвате да стриймвате през интернет, инсталирайте Moonlight Internet Hosting Tool на вашия компютър и стартирайте включения тестер за интернет стрийминг, за да проверите интернет връзката на вашия компютър.</string>
-    <string name="nettest_text_inconclusive">Мрежовият тест не можа да бъде извършен, защото нито един от сървърите за тестване на връзката на Moonlight не е достъпен. Проверете връзката си с интернет или опитайте отново по-късно.</string>
-    <string name="nettest_text_failure">Текущата мрежова връзка на вашето устройство изглежда блокира Moonlight. Стриймването през интернет може да не работи, докато сте свързани към тази мрежа.
-\n
-\nСледните мрежови портове са блокирани:
-\n</string>
-    <string name="nettest_text_blocked">Текущата мрежова връзка на вашето устройство блокира Moonlight. Стриймването през интернет може да не работи, докато сте свързани към тази мрежа.</string>
+    <string name="nettest_text_waiting">VipleStream тества мрежовата ви връзка, за да определи дали някой от необходимите портове е блокиран.\n\nТова може да отнеме няколко секунди…</string>
+    <string name="nettest_text_success">Изглежда, че вашата мрежа не блокира VipleStream. Ако все още имате проблеми със свързването, проверете настройките на защитната стена на компютъра.\n\nАко се опитвате да стриймвате през интернет, хост компютърът трябва да е достъпен и извън домашната ви мрежа, например чрез VPN като Tailscale или чрез препращане на портове в рутера.</string>
+    <string name="nettest_text_inconclusive">Мрежовият тест не можа да бъде извършен, защото нито един от сървърите на VipleStream за тестване на връзката не беше достъпен. Проверете интернет връзката си или опитайте отново по-късно.</string>
+    <string name="nettest_text_failure">Изглежда, че текущата мрежова връзка на вашето устройство блокира VipleStream. Стриймването през интернет може да не работи, докато сте свързани към тази мрежа.\n\nСледните мрежови портове бяха блокирани:\n</string>
+    <string name="nettest_text_blocked">Текущата мрежова връзка на вашето устройство блокира VipleStream. Стриймването през интернет може да не работи, докато сте свързани към тази мрежа.</string>
     <string name="pair_pairing_msg">Моля, въведете следния ПИН на избрания компютър:</string>
     <string name="pair_fail">Неуспешно сдвояване</string>
     <string name="pair_already_in_progress">Сдвояването вече е в ход</string>
     <string name="wol_pc_online">Компютърът е онлайн</string>
-    <string name="wol_no_mac">Компютърът не може да бъде събуден, защото GFE не изпрати MAC адрес</string>
+    <string name="wol_no_mac">Компютърът не може да бъде събуден, защото няма запазен MAC адрес</string>
     <string name="wol_fail">Неуспешно изпращане на Wake-On-LAN пакети</string>
     <string name="wol_waking_msg">Може да отнеме няколко секунди, докато вашият компютър се събуди. Ако не стане, уверете се, че е конфигуриран правилно за Wake-On-LAN.</string>
     <string name="unpairing">Раздвояване…</string>
     <string name="unpair_success">Раздвояването бе успешно</string>
     <string name="video_decoder_init_failed">Видео декодерът не успя да се инициализира. Вашето устройство може да не поддържа избраната резолюция или честота.</string>
     <string name="error_manager_not_running">Услугата ComputerManager не работи. Моля, изчакайте няколко секунди или рестартирайте приложението.</string>
-    <string name="error_404">GFE върна грешка HTTP 404. Уверете се, че вашият компютър има поддръжана видео карта. Използването на софтуер за отдалечен работен плот също може да причини тази грешка. Опитайте да рестартирате машината си или да преинсталирате GFE.</string>
-    <string name="message_decoding_error">Moonlight претърпя срив поради несъвместимост с видеодекодера на това устройство. Уверете се, че GeForce Experience е актуализиран до най-новата версия на вашия компютър. Опитайте да коригирате настройките за стриймване, ако сривовете продължат.</string>
+    <string name="error_404">Хост компютърът върна грешка HTTP 404. Уверете се, че на него работи актуална версия на VipleStream-Server (или Sunshine), след което опитайте да рестартирате хост компютъра.</string>
+    <string name="message_decoding_error">VipleStream претърпя срив поради несъвместимост с видеодекодера на това устройство. Ако сривовете продължат, опитайте да промените настройките за стриймване.</string>
     <string name="title_decoding_reset">Нулиране на видео настройките</string>
     <string name="message_decoding_reset">Видео декодерът на вашето устройство продължава да се срива при избраните от вас настройки за стриймване. Настройките са нулирани по подразбиране.</string>
     <string name="audioconf_stereo">Стерео</string>
@@ -78,8 +71,8 @@
     <string name="error_usb_prohibited">USB достъпът е забранен от администратора на вашето устройство. Проверете настройките на Knox или MDM.</string>
     <string name="audioconf_71surround">7.1 съраунд звук</string>
     <string name="audioconf_51surround">5.1 съраунд звук</string>
-    <string name="videoformat_auto">Автоматично</string>
-    <string name="videoformat_hevcalways">Винаги използване на HEVC (може да крашне)</string>
+    <string name="videoformat_auto">Автоматично (препоръчително)</string>
+    <string name="videoformat_hevcalways">Предпочитане на HEVC</string>
     <string name="summary_frame_pacing">Посочете как да се балансира забавянето и плавността на видеото</string>
     <string name="title_frame_pacing">Стъпка на видео кадрите</string>
     <string name="pacing_balanced">Балансирано</string>
@@ -103,7 +96,7 @@
     <string name="perf_overlay_decoder">Декодер: %1$s</string>
     <string name="perf_overlay_netdrops">Кадри, пропуснати от вашата мрежова връзка: %1$.2f%%</string>
     <string name="perf_overlay_incomingfps">Входяща честота на кадрите от мрежата: %1$.2f FPS</string>
-    <string name="perf_overlay_netlatency">Средно забавяне на мрежата: %1$d ms (variance: %2$d ms)</string>
+    <string name="perf_overlay_netlatency">Средно забавяне на мрежата: %1$d ms (отклонение: %2$d ms)</string>
     <string name="applist_connect_msg">Свързване с компютъра…</string>
     <string name="perf_overlay_renderingfps">Кадрова честота на изобразяване: %1$.2f FPS</string>
     <string name="perf_overlay_dectime">Средно време за декодиране: %1$.2f ms</string>
@@ -124,7 +117,7 @@
     <string name="applist_quit_confirmation">Сигурни ли сте, че искате да затворите работещото приложение\? Всички незапазени данни ще бъдат загубени.</string>
     <string name="title_add_pc">Ръчно добавяне на компютър</string>
     <string name="addpc_fail">Неуспешна връзка с посочения компютър. Уверете се, че необходимите портове са разрешени през защитната стена.</string>
-    <string name="category_basic_settings">Основни настройки</string>
+    <string name="category_basic_settings">§ 01 · Основни настройки</string>
     <string name="addpc_success">Успешно добавен компютър</string>
     <string name="addpc_enter_ip">Трябва да въведете IP адрес</string>
     <string name="addpc_wrong_sitelocal">Този адрес не изглежда правилен. Трябва да използвате публичния IP адрес на вашия рутер за стриймване през интернет.</string>
@@ -134,13 +127,13 @@
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="title_audio_config_list">Конфигурация на съраунд звук</string>
     <string name="summary_audio_config_list">Активиране на 5.1 или 7.1 съраунд звук за системи за домашно кино</string>
-    <string name="summary_seekbar_bitrate">Увеличете за по-добро качество на изображението. Намалете, за да подобрите производителността при по-бавни връзки.</string>
+    <string name="summary_seekbar_bitrate">Общ битрейт на стрийма. Увеличете го за по-добро качество на изображението или го намалете за по-добра производителност при по-бавни връзки. При включен FRUC 2x този общ битрейт остава същият, но се разпределя върху наполовина по-малко кадри, така че битрейтът на кадър на практика се удвоява.</string>
     <string name="resolution_prefix_native_portrait">(Портрет)</string>
     <string name="title_checkbox_enable_audiofx">Активиране на поддръжката на системния еквалайзер</string>
     <string name="title_checkbox_stretch_video">Разтегляне на видеото на цял екран</string>
     <string name="resolution_prefix_native_landscape">(Пейзаж)</string>
-    <string name="category_audio_settings">Аудио настройки</string>
-    <string name="category_input_settings">Настройки за въвеждане</string>
+    <string name="category_audio_settings">§ 03 · Аудио настройки</string>
+    <string name="category_input_settings">§ 06 · Настройки за въвеждане</string>
     <string name="title_checkbox_touchscreen_trackpad">Използване на сензорния екран като тракпад</string>
     <string name="title_checkbox_multi_controller">Автоматично откриване на наличен контролер</string>
     <string name="summary_checkbox_multi_controller">Премахването на отметката от тази опция принуждава контролер винаги да присъства</string>
@@ -173,7 +166,7 @@
     <string name="early_termination_error">Нещо се обърка на хост компютъра при стартиране на стрийма.\n\nУверете се, че на хост компютъра няма отворено DRM-защитено съдържание. Можете също да опитате да рестартирате хост компютъра.</string>
     <string name="frame_conversion_error">Хост компютърът съобщи за фатална грешка при кодиране на видеото.\n\nОпитайте да изключите HDR режима, да промените резолюцията на стрийма или резолюцията на дисплея на хост компютъра.</string>
     <string name="error_code_prefix">Код на грешка:</string>
-    <string name="searching_pc">Търсене на хост компютри в локалната мрежа…\n\nУверете се, че VipleStream-Server (или Sunshine) работи на хост компютъра или че GameStream е включен в настройките SHIELD на GeForce Experience.</string>
+    <string name="searching_pc">Търсене на хост компютри в локалната мрежа…\n\nУверете се, че VipleStream-Server (или Sunshine) работи на хост компютъра.</string>
     <string name="slow_connection_msg">Бавна връзка с компютъра\nНамалете битрейта</string>
     <string name="perf_overlay_hostprocessinglatency">Латентност на обработка на хоста мин/макс/средна: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Интерполация на кадри (FRUC) ---</string>
@@ -252,7 +245,7 @@
     <string name="summary_checkbox_small_icon_mode">По-малките обложки в мрежата с приложения позволяват повече приложения да се виждат на екрана</string>
     <string name="category_host_settings">§ 04 · Настройки на хоста</string>
     <string name="title_checkbox_enable_sops">Оптимизиране на настройките на игрите</string>
-    <string name="summary_checkbox_enable_sops">Позволява на GFE да променя настройките на игрите за оптимален стрийминг</string>
+    <string name="summary_checkbox_enable_sops">Позволява на хост компютъра да превключва режима на дисплея си и да променя настройките на игрите според стрийма</string>
     <string name="title_checkbox_host_audio">Възпроизвеждане на звука на компютъра</string>
     <string name="summary_checkbox_host_audio">Възпроизвеждане на звука от компютъра и от това устройство</string>
     <string name="category_advanced_settings">§ 10 · Разширени настройки</string>
@@ -576,4 +569,6 @@
     <string name="vr_no_decoder_surface_detail">Липсва Surface на декодера: %1$s</string>
     <string name="vr_openxr_session_failed">Неуспешно стартиране на OpenXR сесия</string>
     <string name="vr_openxr_session_failed_detail">Неуспешно стартиране на OpenXR сесия: %1$s</string>
+    <string name="title_checkbox_design_bold">Големи заглавия</string>
+    <string name="summary_checkbox_design_bold">Използва по-големи заглавия на началния екран и по-големи номера на всеки елемент. При изключено видът е по-опростен. Влиза в сила при следващото отваряне на екрана.</string>
 </resources>

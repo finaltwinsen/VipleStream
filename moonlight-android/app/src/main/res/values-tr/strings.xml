@@ -2,9 +2,9 @@
 <resources>
     <string name="summary_reset_osc">Bütün ekran kontrollerini varsayılan boyutu ve pozisyonuna sıfırlar</string>
     <string name="title_checkbox_touchscreen_trackpad">Dokunmatik ekranı trackpad olarak kullan</string>
-    <string name="category_input_settings">Girdi Ayarları</string>
-    <string name="summary_language_list">Moonlight için kullanılacak olan dil</string>
-    <string name="ip_hint">GeForce PC\'nin IP adresi</string>
+    <string name="category_input_settings">§ 06 · Girdi Ayarları</string>
+    <string name="summary_language_list">VipleStream için kullanılacak dil</string>
+    <string name="ip_hint">Ana bilgisayarın IP adresi</string>
     <string name="title_details">Detaylar</string>
     <string name="dialog_title_osc_opacity">Opaklığı değiştir</string>
     <string name="conn_error_title">Bağlantı Hatası</string>
@@ -42,37 +42,30 @@
     <string name="help_loading_title">Yardım</string>
     <string name="scut_invalid_app_id">Tanımlanmış uygulama geçerli değil</string>
     <string name="scut_invalid_uuid">Tanımlanmış bilgisayar geçerli değil</string>
-    <string name="nettest_text_waiting">Moonlight, NVIDIA GameStream\'in engellenip engellenmediğini belirlemek için ağ bağlantınızı test ediyor.
-\n
-\nBu birkaç saniye sürebilir…</string>
+    <string name="nettest_text_waiting">VipleStream, gerekli bağlantı noktalarından herhangi birinin engellenip engellenmediğini belirlemek için ağ bağlantınızı test ediyor.\n\nBu işlem birkaç saniye sürebilir…</string>
     <string name="nettest_title_done">Ağ Testi Tamamlandı</string>
-    <string name="nettest_text_inconclusive">Moonlight\'ın bağlantı testi sunucularından hiçbirine erişilemediği için ağ testi gerçekleştirilemedi. İnternet bağlantınızı kontrol edin veya daha sonra tekrar deneyin.</string>
-    <string name="nettest_text_failure">Cihazınızın mevcut ağ bağlantısı Moonlight\'ı engelliyor gibi görünüyor. Bu ağa bağlıyken İnternet üzerinden yayın akışı çalışmayabilir.
-\n
-\nAşağıdaki ağ bağlantı noktaları engellenmiş:
-\n</string>
-    <string name="nettest_text_blocked">Cihazınızın mevcut ağ bağlantısı Moonlight\'ı engelliyor. Bu ağa bağlıyken internet üzerinden yayın akışı çalışmayabilir.</string>
+    <string name="nettest_text_inconclusive">VipleStream\'in bağlantı testi sunucularından hiçbirine erişilemediği için ağ testi gerçekleştirilemedi. İnternet bağlantınızı kontrol edin veya daha sonra tekrar deneyin.</string>
+    <string name="nettest_text_failure">Cihazınızın mevcut ağ bağlantısı VipleStream\'i engelliyor gibi görünüyor. Bu ağa bağlıyken İnternet üzerinden akış çalışmayabilir.\n\nAşağıdaki ağ bağlantı noktaları engellendi:\n</string>
+    <string name="nettest_text_blocked">Cihazınızın mevcut ağ bağlantısı VipleStream\'i engelliyor. Bu ağa bağlıyken İnternet üzerinden akış çalışmayabilir.</string>
     <string name="pair_pc_ingame">Bilgisayar şu anda bir oyunda. Eşleştirmeden önce oyunu kapatmalısınız.</string>
     <string name="pair_pairing_msg">Lütfen hedef bilgisayarda aşağıdaki PIN kodunu girin:</string>
     <string name="pair_already_in_progress">Eşleştirme zaten devam ediyor</string>
     <string name="wol_pc_online">Bilgisayar çevrimiçi</string>
-    <string name="wol_no_mac">GFE bir MAC adresi göndermediği için bilgisayar uyandırılamıyor</string>
+    <string name="wol_no_mac">Kayıtlı bir MAC adresi olmadığı için bilgisayar uyandırılamıyor</string>
     <string name="wol_waking_pc">Bilgisayar uyandırılıyor…</string>
     <string name="wol_fail">Yerel Ağda Uyandırma paketleri gönderilemedi</string>
     <string name="wol_waking_msg">Bilgisayarınızın uyanması birkaç saniye sürebilir. Eğer uyanmazsa, Yerel Ağda Uyandırma için doğru şekilde yapılandırıldığından emin olun.</string>
     <string name="unpair_fail">Eşleşme kaldırılamadı</string>
     <string name="unpair_error">Cihaz eşleştirilmedi</string>
-    <string name="nettest_text_success">Ağınız Moonlight\'ı engelliyor gibi görünmüyor. Bağlanmakta hala sorun yaşıyorsanız, bilgisayarınızın güvenlik duvarı ayarlarını kontrol edin.
-\n
-\nİnternet üzerinden yayın yapmaya çalışıyorsanız, Moonlight İnternet Barındırma Aracını bilgisayarınıza yükleyin ve bilgisayarınızın internet bağlantısını kontrol etmek için birlikte verilen İnternet Akış Test Cihazını çalıştırın.</string>
+    <string name="nettest_text_success">Ağınız VipleStream\'i engelliyor gibi görünmüyor. Bağlanırken hâlâ sorun yaşıyorsanız bilgisayarınızın güvenlik duvarı ayarlarını kontrol edin.\n\nİnternet üzerinden akış yapmaya çalışıyorsanız ana bilgisayarınıza ev ağınızın dışından da erişilebilmelidir; bunun için örneğin Tailscale gibi bir VPN veya yönlendiricinizde bağlantı noktası yönlendirme kullanabilirsiniz.</string>
     <string name="title_checkbox_multi_controller">Otomatik oyun kumandası varlığı algılama</string>
     <string name="summary_checkbox_multi_controller">Bu seçeneğin işaretinin kaldırılması bir oyun kumandasının her zaman mevcut olmasını zorlar</string>
-    <string name="summary_checkbox_vibrate_fallback">Oyun kumandanız desteklemiyorsa, gürültüyü taklit etmek için cihazınızı titreştirir</string>
-    <string name="title_seekbar_deadzone">Analog çubuk ölü bölgesini ayarlama</string>
+    <string name="summary_checkbox_vibrate_fallback">Oyun kumandanız titreşimi desteklemiyorsa, kumanda titreşimini taklit etmek için cihazınızı titreştirir</string>
+    <string name="title_seekbar_deadzone">Analog çubuk ölü bölgesini ayarla</string>
     <string name="summary_checkbox_xb1_driver">Yerel Xbox oyun kumandası desteği olmayan cihazlar için yerleşik USB sürücüsünü etkinleştirir</string>
     <string name="title_checkbox_mouse_emulation">Oyun kumandası üzerinden fare emülasyonu</string>
-    <string name="title_checkbox_mouse_nav_buttons">Geri ve ileri fare düğmelerini etkinleştirme</string>
-    <string name="category_on_screen_controls_settings">Ekran Kontrolleri Ayarları</string>
+    <string name="title_checkbox_mouse_nav_buttons">Geri ve ileri fare düğmelerini etkinleştir</string>
+    <string name="category_on_screen_controls_settings">§ 08 · Ekran Kontrolleri Ayarları</string>
     <string name="title_checkbox_show_onscreen_controls">Ekran kontrollerini göster</string>
     <string name="error_manager_not_running">ComputerManager hizmeti çalışmıyor. Lütfen birkaç saniye bekleyin veya uygulamayı yeniden başlatın.</string>
     <string name="error_unknown_host">Ana bilgisayar çözümlenemedi</string>
@@ -83,11 +76,7 @@
     <string name="video_decoder_init_failed">Video kod çözücü başlatılamadı. Cihazınız seçilen çözünürlüğü veya kare hızını desteklemiyor olabilir.</string>
     <string name="no_video_received_error">Ana bilgisayardan video alınmadı.</string>
     <string name="no_frame_received_error">Ağ bağlantınız iyi performans göstermiyor. Video bit hızı ayarınızı düşürün veya daha hızlı bir bağlantı deneyin.</string>
-    <string name="early_termination_error">Yayını başlatırken ana bilgisayarda bir şeyler ters gitti.
-\n
-\nAna bilgisayarınızda DRM korumalı herhangi bir içeriğin açık olmadığından emin olun. Ana bilgisayarınızı yeniden başlatmayı da deneyebilirsiniz.
-\n
-\nSorun devam ederse GPU sürücülerinizi ve GeForce Experience\'ı yeniden yüklemeyi deneyin.</string>
+    <string name="early_termination_error">Akış başlatılırken ana bilgisayarınızda bir sorun oluştu.\n\nAna bilgisayarınızda DRM korumalı herhangi bir içeriğin açık olmadığından emin olun. Ana bilgisayarınızı yeniden başlatmayı da deneyebilirsiniz.</string>
     <string name="check_ports_msg">Bağlantı noktaları için güvenlik duvarınızı ve bağlantı noktası yönlendirme kurallarınızı kontrol edin:</string>
     <string name="conn_establishing_title">Bağlantı kuruluyor</string>
     <string name="conn_terminated_title">Bağlantı sonlandırıldı</string>
@@ -125,7 +114,7 @@
     <string name="addpc_fail">Belirtilen bilgisayara bağlanılamıyor. Gerekli bağlantı noktalarına güvenlik duvarı üzerinden izin verildiğinden emin olun.</string>
     <string name="addpc_unknown_host">Bilgisayar adresi çözümlenemiyor. Adreste yazım hatası yapmadığınızdan emin olun.</string>
     <string name="addpc_enter_ip">Bir IP adresi girmelisiniz</string>
-    <string name="category_basic_settings">Temel Ayarlar</string>
+    <string name="category_basic_settings">§ 01 · Temel Ayarlar</string>
     <string name="summary_resolution_list">Görüntü netliğini artırmak için artırın. Düşük uçlu cihazlarda ve daha yavaş ağlarda daha iyi performans için azaltın.</string>
     <string name="title_native_res_dialog">Yerel çözünürlük uyarısı</string>
     <string name="title_fps_list">Video kare hızı</string>
@@ -143,38 +132,30 @@
     <string name="summary_fps_list">Daha akıcı bir video akışı için artırın. Düşük uçlu cihazlarda daha iyi performans için azaltın.</string>
     <string name="resolution_prefix_native">Yerel</string>
     <string name="resolution_prefix_native_fullscreen">Yerel tam ekran</string>
-    <string name="category_audio_settings">Ses Ayarları</string>
+    <string name="category_audio_settings">§ 03 · Ses Ayarları</string>
     <string name="title_audio_config_list">Çevresel ses yapılandırması</string>
-    <string name="summary_seekbar_deadzone">Not: Bazı oyunlar Moonlight\'ın kullanmak üzere yapılandırıldığından daha büyük bir ölü bölge uygulayabilir.</string>
+    <string name="summary_seekbar_deadzone">Not: Bazı oyunlar VipleStream\'de ayarlanandan daha büyük bir ölü bölge uygulayabilir.</string>
     <string name="suffix_seekbar_deadzone">%</string>
     <string name="title_checkbox_xb1_driver">Xbox 360/One USB oyun kumandası sürücüsü</string>
-    <string name="title_checkbox_usb_bind_all">Yerel Xbox oyun kumandası desteğini geçersiz kılma</string>
+    <string name="title_checkbox_usb_bind_all">Yerel Xbox oyun kumandası desteğini geçersiz kıl</string>
     <string name="summary_checkbox_mouse_emulation">Başlat düğmesine uzun süre basmak oyun kumandasını fare moduna geçirir</string>
     <string name="summary_checkbox_mouse_nav_buttons">Bu seçeneği etkinleştirmek bazı hatalı cihazlarda sağ tıklamayı bozabilir</string>
-    <string name="title_checkbox_flip_face_buttons">Yüz düğmelerini çevirme</string>
+    <string name="title_checkbox_flip_face_buttons">Yüz düğmelerini çevir</string>
     <string name="title_checkbox_absolute_mouse_mode">Uzak masaüstü fare modu</string>
-    <string name="error_404">GFE bir HTTP 404 hatası bildirdi. Bilgisayarınızın desteklenen bir GPU çalıştırdığından emin olun. Uzak masaüstü yazılımı kullanmak da bu hataya neden olabilir. Cihazınızı yeniden başlatmayı veya GFE\'yi yeniden yüklemeyi deneyin.</string>
-    <string name="message_decoding_error">Moonlight, bu cihazın video kod çözücüsü ile uyumsuzluk nedeniyle çöktü. GeForce Experience\'ın bilgisayarınızdaki en son sürüme güncellendiğinden emin olun. Çökmeler devam ederse akış ayarlarını değiştirmeyi deneyin.</string>
+    <string name="error_404">Ana bilgisayar bir HTTP 404 hatası döndürdü. Ana bilgisayarınızda VipleStream-Server\'ın (veya Sunshine\'ın) çalıştığından ve güncel olduğundan emin olun, ardından ana bilgisayarı yeniden başlatmayı deneyin.</string>
+    <string name="message_decoding_error">VipleStream, bu cihazın video kod çözücüsüyle uyumsuzluk nedeniyle çöktü. Çökmeler devam ederse akış ayarlarını değiştirmeyi deneyin.</string>
     <string name="conn_hardware_latency">Ortalama donanım kod çözme gecikmesi:</string>
-    <string name="title_decoding_reset">Video Ayarlarını Sıfırla</string>
-    <string name="searching_pc">GameStream\'in çalıştığı bilgisayarlar aranıyor...
-\n
-\n GeForce Experience SHIELD ayarlarında GameStream\'in etkinleştirildiğinden emin olun.</string>
+    <string name="title_decoding_reset">Video Ayarları Sıfırlandı</string>
+    <string name="searching_pc">Yerel ağınızda ana bilgisayarlar aranıyor…\n\nAna bilgisayarınızda VipleStream-Server\'ın (veya Sunshine\'ın) çalıştığından emin olun.</string>
     <string name="applist_connect_msg">Bilgisayara bağlanıyor…</string>
     <string name="no">Hayır</string>
     <string name="perf_overlay_netlatency">Ortalama ağ gecikmesi: %1$d ms (varyans: %2$d ms)</string>
     <string name="addpc_wrong_sitelocal">Bu adres doğru görünmüyor. İnternet üzerinden akış için yönlendiricinizin genel IP adresini kullanmanız gerekir.</string>
-    <string name="text_native_res_dialog">Yerel çözünürlük modları GeForce Experience tarafından resmi olarak desteklenmez, bu nedenle ana ekran çözünürlüğünüzü kendisi ayarlamaz. Oyun içindeyken manuel olarak ayarlamanız gerekecektir.
-\n
-\nCihazınızın çözünürlüğüne uyması için NVIDIA Denetim Masası\'nda özel bir çözünürlük oluşturmayı seçerseniz, lütfen NVIDIA\'nın olası monitör hasarı, bilgisayar kararsızlığı ve diğer olası sorunlarla ilgili uyarısını okuyup anladığınızdan emin olun.
-\n
-\nBilgisayarınızda özel bir çözünürlük oluşturulmasından kaynaklanan herhangi bir sorundan sorumlu değiliz.
-\n
-\nSon olarak, cihazınız veya bilgisayarınız doğal çözünürlükte akışı desteklemiyor olabilir. Eğer cihazınızda çalışmıyorsa, ne yazık ki şansınız yok demektir.</string>
-    <string name="summary_seekbar_bitrate">Daha iyi görüntü kalitesi için artırın. Daha yavaş bağlantılarda performansı artırmak için azaltın.</string>
+    <string name="text_native_res_dialog">Yerel çözünürlük ve/veya FPS, akış sunucusu tarafından desteklenmeyebilir. Büyük olasılıkla ana bilgisayar için buna uygun özel bir görüntü modunu manuel olarak yapılandırmanız gerekecektir.\n\nEkran ayarlarınızla eşleşmesi için NVIDIA Denetim Masası\'nda özel bir çözünürlük oluşturmayı seçerseniz, lütfen NVIDIA\'nın olası monitör hasarı, bilgisayar kararsızlığı ve diğer olası sorunlarla ilgili uyarısını okuyup anladığınızdan emin olun.\n\nBilgisayarınızda özel bir çözünürlük oluşturulmasından kaynaklanan herhangi bir sorundan sorumlu değiliz.\n\nMonitörünüz gerekli görüntü yapılandırmasını desteklemiyor olabilir. Bu durumda sanal bir monitör kurmayı deneyebilirsiniz. Son olarak, cihazınız veya ana bilgisayarınız belirli bir çözünürlükte veya yenileme hızında akışı desteklemiyorsa ne yazık ki yapabileceğiniz bir şey yoktur.</string>
+    <string name="summary_seekbar_bitrate">Toplam akış bit hızı. Daha iyi görüntü kalitesi için artırın, daha yavaş bağlantılarda performansı iyileştirmek için azaltın. FRUC 2x etkinken bu toplam aynı kalır ancak yarı sayıda kareye dağıtılır; böylece kare başına bit hızı fiilen iki katına çıkar.</string>
     <string name="title_checkbox_stretch_video">Videoyu tam ekrana genişlet</string>
-    <string name="title_checkbox_vibrate_fallback">Titreşim ile gürültü desteğini taklit etme</string>
-    <string name="summary_checkbox_usb_bind_all">Yerel Xbox oyun kumandası desteği mevcut olsa bile desteklenen tüm oyun kumandaları için Moonlight\'ın USB sürücüsünü kullan</string>
+    <string name="title_checkbox_vibrate_fallback">Cihaz titreşimiyle kumanda titreşimi desteğini taklit et</string>
+    <string name="summary_checkbox_usb_bind_all">Yerel Xbox oyun kumandası desteği mevcut olsa bile desteklenen tüm oyun kumandaları için VipleStream\'in USB sürücüsünü kullan</string>
     <string name="summary_checkbox_flip_face_buttons">Oyun kumandaları ve ekran kontrolleri için A/B ve X/Y yüz düğmelerini değiştirir</string>
     <string name="summary_checkbox_absolute_mouse_mode">Bu fare hızlandırmanın uzak masaüstü kullanımı için daha doğal davranmasını sağlayabilir, ancak birçok oyunla uyumsuzdur.</string>
     <!-- FRUC Settings (preferences.xml) -->
@@ -255,7 +236,7 @@
     <string name="summary_checkbox_small_icon_mode">Uygulama ızgarasındaki daha küçük kapak resimleri, ekranda daha fazla uygulamanın görünmesini sağlar</string>
     <string name="category_host_settings">§ 04 · Ana Bilgisayar Ayarları</string>
     <string name="title_checkbox_enable_sops">Oyun ayarlarını optimize et</string>
-    <string name="summary_checkbox_enable_sops">GFE\'nin en iyi akış için oyun ayarlarını değiştirmesine izin ver</string>
+    <string name="summary_checkbox_enable_sops">Ana bilgisayarın akışa uyacak şekilde görüntü modunu değiştirmesine ve oyun ayarlarını düzenlemesine izin ver</string>
     <string name="summary_checkbox_host_audio">Sesi bilgisayarda ve bu cihazda çal</string>
     <string name="category_advanced_settings">§ 10 · Gelişmiş Ayarlar</string>
     <string name="title_unlock_fps">Tüm olası kare hızlarının kilidini aç</string>
@@ -589,4 +570,6 @@
     <string name="vr_no_decoder_surface_detail">Kod çözücü Surface yok: %1$s</string>
     <string name="vr_openxr_session_failed">OpenXR oturumu başlatılamadı</string>
     <string name="vr_openxr_session_failed_detail">OpenXR oturumu başlatılamadı: %1$s</string>
+    <string name="title_checkbox_design_bold">Büyük başlıklar</string>
+    <string name="summary_checkbox_design_bold">Ana ekranda daha büyük başlıklar ve her kutucukta daha büyük öğe numaraları kullanır. Kapalıyken daha sade bir görünüm kullanılır. Ekran bir sonraki açıldığında geçerli olur.</string>
 </resources>

@@ -969,77 +969,82 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="256" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="258" />
         <source>File transfer: nothing to cancel</source>
         <translation>கோப்புப் பரிமாற்றம்: ரத்துசெய்ய எதுவும் இல்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="274" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="859" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="930" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="286" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1150" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1226" />
         <source>File transfer cancelled</source>
         <translation>கோப்புப் பரிமாற்றம் ரத்துசெய்யப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="541" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="557" />
         <source>Receiving file: %1 (0%)</source>
         <translation>கோப்பு பெறப்படுகிறது: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="566" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="582" />
         <source>Receiving file: %1 (%2%)</source>
         <translation>கோப்பு பெறப்படுகிறது: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="627" />
         <source>Received: %1 → Downloads</source>
         <translation>பெறப்பட்டது: %1 → பதிவிறக்கங்கள்</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="773" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1064" />
         <source>Choose a file on this device to send to the host…</source>
         <translation>புரவலனுக்கு அனுப்ப இந்தச் சாதனத்தில் ஒரு கோப்பைத் தேர்ந்தெடுக்கவும்…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="807" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="1104" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1098" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1400" />
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — புரவலனுக்கு அனுப்ப ஒரு கோப்பைத் தேர்ந்தெடுக்கவும்</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="862" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1153" />
         <source>Choosing a file to send isn't available in VR</source>
         <translation>அனுப்ப ஒரு கோப்பைத் தேர்ந்தெடுப்பது VR இல் கிடைக்காது</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="865" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1156" />
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>இந்தச் சாதனத்தில் கோப்புத் தேர்வி இல்லை (zenity அல்லது kdialog ஐ நிறுவவும்)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="868" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1159" />
         <source>File picker failed (%1)</source>
         <translation>கோப்புத் தேர்வி தோல்வியடைந்தது (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="688" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="794" />
         <source>Sending: %1 (0%)</source>
         <translation>அனுப்பப்படுகிறது: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="704" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="720" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="898" />
         <source>Sending: %1 (%2%)</source>
         <translation>அனுப்பப்படுகிறது: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="723" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="739" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1006" />
         <source>Sent: %1</source>
         <translation>அனுப்பப்பட்டது: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="663" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725" />
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="879" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="679" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="741" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1009" />
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1170" />
         <source>Send failed: %1 (%2)</source>
         <translation>அனுப்புதல் தோல்வியடைந்தது: %1 (%2)</translation>
     </message>
@@ -1068,39 +1073,39 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>MediaLibrary</name>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="111" />
-        <location filename="../backend/medialibrary.cpp" line="130" />
+        <location filename="../backend/medialibrary.cpp" line="112" />
+        <location filename="../backend/medialibrary.cpp" line="131" />
         <source>Videos</source>
         <translation>வீடியோக்கள்</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="117" />
-        <location filename="../backend/medialibrary.cpp" line="131" />
+        <location filename="../backend/medialibrary.cpp" line="118" />
+        <location filename="../backend/medialibrary.cpp" line="132" />
         <source>Downloads</source>
         <translation>பதிவிறக்கங்கள்</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="144" />
+        <location filename="../backend/medialibrary.cpp" line="145" />
         <source>Home</source>
         <translation>முகப்புக் கோப்புறை</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="378" />
+        <location filename="../backend/medialibrary.cpp" line="379" />
         <source>The PC is not online.</source>
         <translation>கணினி இணையத்தில் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="421" />
+        <location filename="../backend/medialibrary.cpp" line="422" />
         <source>This PC doesn't share its videos. Update VipleStream Server on that PC, and check that media_share isn't disabled in its configuration.</source>
         <translation>இந்தக் கணினி தன் வீடியோக்களைப் பகிரவில்லை. அந்தக் கணினியில் VipleStream Server-ஐப் புதுப்பித்து, அதன் உள்ளமைவில் media_share முடக்கப்படவில்லை என்பதைச் சரிபார்க்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="470" />
+        <location filename="../backend/medialibrary.cpp" line="471" />
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>கணினியை அணுக முடியவில்லை. VipleStream Server இயங்குகிறதா என்பதை உறுதிசெய்யவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="471" />
+        <location filename="../backend/medialibrary.cpp" line="472" />
         <source>Could not read this folder from the PC.</source>
         <translation>இந்தக் கோப்புறையைக் கணினியிலிருந்து படிக்க முடியவில்லை.</translation>
     </message>
@@ -1397,28 +1402,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1535" />
+        <location filename="../backend/computermanager.cpp" line="1577" />
         <source>The PIN from the PC didn't match. Please try again.</source>
         <translation>கணினியிலிருந்து முள் பொருந்தவில்லை. மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1549" />
+        <location filename="../backend/computermanager.cpp" line="1591" />
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>முந்தைய அமர்வு புரவலன் கணினியில் இயங்கும்போது நீங்கள் இணைக்க முடியாது. இயங்கும் எந்த விளையாட்டுகளையும் விட்டுவிடுங்கள் அல்லது புரவலன் கணினியை மீண்டும் துவக்கவும், பின்னர் மீண்டும் இணைக்க முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1524" />
-        <location filename="../backend/computermanager.cpp" line="1552" />
+        <location filename="../backend/computermanager.cpp" line="1566" />
+        <location filename="../backend/computermanager.cpp" line="1594" />
         <source>Pairing failed. Please try again.</source>
         <translation>இணைத்தல் தோல்வியுற்றது. மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1557" />
+        <location filename="../backend/computermanager.cpp" line="1599" />
         <source>Another pairing attempt is already in progress.</source>
         <translation>மற்றொரு இணைத்தல் முயற்சி ஏற்கனவே நடந்து வருகிறது.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1578" />
+        <location filename="../backend/computermanager.cpp" line="1620" />
         <source>GeForce Experience returned error: %1</source>
         <translation>சியிபோர்ச் பட்டறிவு திரும்பியது பிழை: %1</translation>
     </message>
@@ -1426,7 +1431,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1686" />
+        <location filename="../backend/computermanager.cpp" line="1728" />
         <source>The running game wasn't started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>இயங்கும் விளையாட்டு இந்த கணினியால் தொடங்கப்படவில்லை. நீங்கள் புரவலன் கணினியில் கைமுறையாக விளையாட்டை விட்டு வெளியேற வேண்டும் அல்லது முதலில் விளையாட்டைத் தொடங்கிய சாதனத்தைப் பயன்படுத்த வேண்டும்.</translation>
     </message>
@@ -1610,248 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1074" />
+        <location filename="../streaming/session.cpp" line="1077" />
         <source>No video received from host.</source>
         <translation>ஓச்டிலிருந்து எந்த வீடியோவும் பெறப்படவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1075" />
+        <location filename="../streaming/session.cpp" line="1078" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>துறைமுகம் (கள்) க்கான உங்கள் ஃபயர்வால் மற்றும் துறைமுகம் பகிர்தல் விதிகளை சரிபார்க்கவும்: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1080" />
+        <location filename="../streaming/session.cpp" line="1083" />
         <source>Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>உங்கள் பிணைய இணைப்பு சிறப்பாக செயல்படவில்லை. உங்கள் வீடியோ பிட்ரேட் அமைப்பைக் குறைக்கவும் அல்லது வேகமான இணைப்பை முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1086" />
+        <location filename="../streaming/session.cpp" line="1089" />
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>ச்ட்ரீமைத் தொடங்கும்போது உங்கள் புரவலன் கணினியில் ஏதோ தவறு ஏற்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1087" />
+        <location filename="../streaming/session.cpp" line="1090" />
         <source>Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>உங்கள் புரவலன் கணினியில் டி.ஆர்.எம்-பாதுகாக்கப்பட்ட உள்ளடக்கம் திறக்கப்படவில்லை என்பதை உறுதிப்படுத்திக் கொள்ளுங்கள். உங்கள் புரவலன் கணினியை மறுதொடக்கம் செய்ய முயற்சி செய்யலாம்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1092" />
+        <location filename="../streaming/session.cpp" line="1095" />
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>புரவலன் பிசி ஒரு அபாயகரமான வீடியோ குறியீட்டு பிழையை அறிவித்தது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1093" />
+        <location filename="../streaming/session.cpp" line="1096" />
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution.</source>
         <translation>எச்டிஆர் பயன்முறையை முடக்க முயற்சிக்கவும், ச்ட்ரீமிங் தீர்மானத்தை மாற்றவும் அல்லது உங்கள் புரவலன் கணினியின் காட்சி தெளிவுத்திறனை மாற்றவும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1100" />
+        <location filename="../streaming/session.cpp" line="1103" />
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>சேவையகத்துடனான கட்டுப்பாட்டு இணைப்பு துண்டிக்கப்பட்டது — நெட்வொர்க்கில் தற்காலிகத் தடங்கல் அல்லது சேவையகம் இணையத்தில் இல்லாமல் இருக்கலாம். சிறிது நேரம் கழித்து ஸ்ட்ரீமைத் தொடர (resume) முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1109" />
+        <location filename="../streaming/session.cpp" line="1112" />
         <source>Connection terminated</source>
         <translation>இணைப்பு நிறுத்தப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1110" />
+        <location filename="../streaming/session.cpp" line="1113" />
         <source>Error code: %1</source>
         <translation>பிழை குறியீடு: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3534" />
+        <location filename="../streaming/session.cpp" line="1534" />
+        <source>This game hasn't entered VR. If it isn't still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
+        <translation>இந்த விளையாட்டு VR-இல் நுழையவில்லை. ஏற்றம் முடிந்திருந்தால், ஸ்ட்ரீமை முடித்து (விளையாட்டும் மூடப்படும்), Desktop வழியாகத் திறந்து அதன் கேள்விக்குப் பதிலளிக்கவும் அல்லது VR-ஐ இயக்கவும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="3675" />
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1 இல் உள்ள சியிபோர்ச் அனுபவத்தின் பதிப்பு இந்த நிலவொளியால் ஆதரிக்கப்படவில்லை. %1 இலிருந்து ச்ட்ரீம் செய்ய நீங்கள் நிலவொளியைப் புதுப்பிக்க வேண்டும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3540" />
+        <location filename="../streaming/session.cpp" line="3681" />
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>தொலைநிலை டெச்க்டாப் மவுச் பயன்முறையை இயக்குவதற்கான உங்கள் தேர்வு விளையாட்டுகளில் சிக்கல்களை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3544" />
+        <location filename="../streaming/session.cpp" line="3685" />
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>மென்பொருள் டிகோடிங்கை கட்டாயப்படுத்த உங்கள் அமைப்புகள் தேர்வு மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3679" />
+        <location filename="../streaming/session.cpp" line="3832" />
         <source>Your host PC doesn't support encoding HEVC.</source>
         <translation>உங்கள் புரவலன் பிசி குறியீட்டு HEVC ஐ ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3697" />
+        <location filename="../streaming/session.cpp" line="3857" />
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>சி.பீ.யூ உதவி இல்லாமல் HEVC ஐ கட்டாயப்படுத்த உங்கள் தேர்வு காரணமாக மென்பொருள் டிகோடிங்கைப் பயன்படுத்துதல். இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3585" />
+        <location filename="../streaming/session.cpp" line="3733" />
         <source>Your host software or GPU doesn't support encoding AV1.</source>
         <translation>உங்கள் புரவலன் மென்பொருள் அல்லது சி.பீ.யூ குறியீட்டு ஏ.வி 1 ஐ ஆதரிக்காது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3603" />
+        <location filename="../streaming/session.cpp" line="3756" />
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>சி.பீ.யூ உதவி இல்லாமல் ஏ.வி 1 ஐ கட்டாயப்படுத்த உங்கள் தேர்வு காரணமாக மென்பொருள் டிகோடிங்கைப் பயன்படுத்துதல். இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3744" />
+        <location filename="../streaming/session.cpp" line="3904" />
         <source>Your host PC doesn't support HDR streaming.</source>
         <translation>உங்கள் புரவலன் பிசி எச்டிஆர் ச்ட்ரீமிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3736" />
+        <location filename="../streaming/session.cpp" line="3896" />
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>H.264 கோடெக்கைப் பயன்படுத்தி HDR ஆதரிக்கப்படவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3771" />
+        <location filename="../streaming/session.cpp" line="3931" />
         <source>This PC's GPU doesn't support AV1 Main10 decoding for HDR streaming.</source>
         <translation>இந்த கணினியின் சி.பீ.யூ எச்டிஆர் ச்ட்ரீமிங்கிற்கான ஏ.வி 1 மெயின் 10 டிகோடிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3740" />
+        <location filename="../streaming/session.cpp" line="3900" />
         <source>This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>இந்த கணினியின் சி.பீ.யூ எச்டிஆர் ச்ட்ரீமிங்கிற்கான 10-பிட் எவிசி அல்லது ஏ.வி 1 டிகோடிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3804" />
+        <location filename="../streaming/session.cpp" line="3964" />
         <source>Your host PC and client PC don't support the same HDR video codecs.</source>
         <translation>உங்கள் புரவலன் பிசி மற்றும் வாங்கி பிசி அதே எச்டிஆர் வீடியோ கோடெக்குகளை ஆதரிக்காது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3908" />
+        <location filename="../streaming/session.cpp" line="4072" />
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>4K க்கு மேல் வீடியோ தீர்மானங்கள் H.264 கோடெக்கால் ஆதரிக்கப்படவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7032" />
+        <location filename="../streaming/session.cpp" line="7307" />
         <source>Host returned error: %1</source>
         <translation>புரவலன் திரும்பிய பிழை: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716" />
+        <location filename="../streaming/session.cpp" line="3876" />
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>சி.பீ.யூ உதவி இல்லாமல் H.264 ஐ கட்டாயப்படுத்த உங்கள் தேர்வு காரணமாக மென்பொருள் டிகோடிங்கைப் பயன்படுத்துதல். இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484" />
+        <location filename="../streaming/session.cpp" line="1487" />
         <source>This game doesn't use VR controllers - switched to Xbox controller mode</source>
         <translation>இந்த விளையாட்டு VR கட்டுப்படுத்திகளைப் பயன்படுத்தாது - Xbox கட்டுப்படுத்தி பயன்முறைக்கு மாற்றப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488" />
+        <location filename="../streaming/session.cpp" line="1491" />
         <source>Xbox controller mode: on</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறை: இயக்கம்</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492" />
+        <location filename="../streaming/session.cpp" line="1495" />
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறை: முடக்கம் (VR கட்டுப்படுத்திகள்)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1496" />
+        <location filename="../streaming/session.cpp" line="1499" />
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறை கிடைக்கவில்லை: புரவலனில் ViGEmBus ஐ நிறுவவும்</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1499" />
+        <location filename="../streaming/session.cpp" line="1502" />
         <source>Microphone not available on the host: Steam's "Steam Streaming Microphone" device was not found</source>
         <translation>புரவலனில் மைக்ரோஃபோன் கிடைக்கவில்லை: Steam இன் "Steam Streaming Microphone" சாதனம் காணப்படவில்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1522" />
+        <location filename="../streaming/session.cpp" line="1525" />
         <source>Videos in this game can't be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>இரட்டை-GPU VR முடுக்கம் "இயக்கத்தில்" இருக்கும்போது இந்த விளையாட்டின் வீடியோக்களைக் காட்ட முடியாது. அவற்றைப் பார்க்க, இரட்டை-GPU VR முடுக்கத்தை "தானியங்கி" அல்லது "முடக்கு" என அமைக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1852" />
+        <location filename="../streaming/session.cpp" line="1542" />
+        <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
+        <translation>ஹோஸ்டில் உள்ள Steam இந்த விளையாட்டைப் புதுப்பிக்கிறது. புதுப்பிப்பு முடிந்ததும் விளையாட்டு தானாகவே தொடங்கும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1543" />
+        <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
+        <translation>ஹோஸ்டில் உள்ள Steam இந்த விளையாட்டைத் தயார்படுத்துகிறது. அது முடிந்ததும் விளையாட்டு தானாகவே தொடங்கும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1876" />
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1-இல் வேறொரு ஹெட்செட் SteamVR-ஐப் பயன்படுத்துகிறது (எடுத்துக்காட்டாக Steam Link). அதைத் துண்டித்துவிட்டு மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1854" />
+        <location filename="../streaming/session.cpp" line="1878" />
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1-இல் VipleStream இல்லாமல் ஒரு VR விளையாட்டு ஏற்கனவே இயங்குகிறது. அதை மூடிவிட்டு மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1856" />
+        <location filename="../streaming/session.cpp" line="1880" />
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1-இல் SteamVR மறுதொடக்கம் செய்யப்பட வேண்டும், ஆனால் அங்கே ஒரு VR விளையாட்டு இன்னும் இயங்குகிறது. முதலில் விளையாட்டை மூடவும் (பயன்பாட்டுப் பட்டியலில் "விளையாட்டை விட்டு"), பிறகு மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1859" />
+        <location filename="../streaming/session.cpp" line="1883" />
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1-இல் SteamVR பாதுகாப்புப் பயன்முறையில் தொடங்கி VipleStream இயக்கியைத் தடுத்தது. புரவலனில் SteamVR-ஐ மறுதொடக்கம் செய்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1861" />
+        <location filename="../streaming/session.cpp" line="1885" />
         <source>SteamVR is not installed on %1.</source>
         <translation>%1-இல் SteamVR நிறுவப்படவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1863" />
+        <location filename="../streaming/session.cpp" line="1887" />
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1-இல் Steam-இல் உள்நுழையவில்லை. புரவலனில் Steam-இல் உள்நுழைந்து (எடுத்துக்காட்டாக டெஸ்க்டாப் பயன்முறையில்) மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1865" />
+        <location filename="../streaming/session.cpp" line="1889" />
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1-இல் யாரும் Windows-இல் உள்நுழையவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1867" />
+        <location filename="../streaming/session.cpp" line="1891" />
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 Windows உள்நுழைவு அல்லது பூட்டுத் திரையில் உள்ளது. புரவலனில் உள்நுழைந்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1870" />
+        <location filename="../streaming/session.cpp" line="1894" />
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1-இல் SteamVR உரிய நேரத்தில் தொடங்கவில்லை. மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1878" />
+        <location filename="../streaming/session.cpp" line="1902" />
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>%1 இல் இரண்டாவது கிராஃபிக்ஸ் கார்டில் இரட்டை-GPU VR முடுக்கம் தோல்வியடைந்ததால், இந்த அமர்வு முடிந்தது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1893" />
+        <location filename="../streaming/session.cpp" line="1917" />
         <source>%1 could not start VR (error %2).</source>
         <translation>%1-ஆல் VR-ஐத் தொடங்க முடியவில்லை (பிழை %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1934" />
+        <location filename="../streaming/session.cpp" line="1958" />
         <source>%1 doesn't offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 VR ஸ்ட்ரீமிங்கை வழங்கவில்லை. PCVR இயக்கப்பட்ட VipleStream Server 2.0 அல்லது அதற்குப் பிந்தைய பதிப்பு தேவை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1944" />
-        <location filename="../streaming/session.cpp" line="6574" />
+        <location filename="../streaming/session.cpp" line="1968" />
+        <location filename="../streaming/session.cpp" line="6826" />
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1-ஐ ரிலே வழியாக மட்டுமே அணுக முடியும். VR ஸ்ட்ரீமிங்கிற்கு நேரடி இணைப்பு தேவை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2662" />
+        <location filename="../streaming/session.cpp" line="2735" />
         <source>Failed to initialize video subsystem: %1</source>
         <translation>வீடியோ துணை அமைப்பைத் தொடங்க முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2783" />
+        <location filename="../streaming/session.cpp" line="2856" />
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>வன்பொருள் டிகோட் சோதனைக்கான சாளரத்தை உருவாக்க முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2972" />
+        <location filename="../streaming/session.cpp" line="3045" />
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>தவறான ஸ்ட்ரீம் பிரேம் வீதம் (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483" />
+        <location filename="../streaming/session.cpp" line="3624" />
         <source>Failed to initialize video decoder.</source>
         <translation>வீடியோ டிகோடரைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070" />
+        <location filename="../streaming/session.cpp" line="3143" />
         <source>Failed to generate input encryption key.</source>
         <translation>உள்ளீட்டு குறியாக்க விசையை உருவாக்க முடியவில்லை.</translation>
     </message>
@@ -1906,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>இரண்டாவது கிராஃபிக்ஸ் கார்டால் பிரதிபலிக்க முடியாத அம்சத்தை கேம் பயன்படுத்தியது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1507" />
+        <location filename="../streaming/session.cpp" line="1510" />
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>இரட்டை GPU VR முடுக்கம்: அணைக்கப்பட்டது (%1)</translation>
     </message>
@@ -1986,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>இரண்டு கிராஃபிக்ஸ் கார்டுகளையும் பயன்படுத்தும்போது புரவலனில் சிக்கல் ஏற்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542" />
-        <location filename="../streaming/session.cpp" line="8602" />
+        <location filename="../streaming/session.cpp" line="1565" />
+        <location filename="../streaming/session.cpp" line="8912" />
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>இரட்டை-GPU VR முடுக்கம் இயக்கத்தில் உள்ளது, ஆனால் இந்த அமர்வு ஒரு GPU ஐப் பயன்படுத்துகிறது: %1</translation>
     </message>
@@ -2002,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 இல் விளையாட்டு சரியாக மூடப்படவில்லை, எனவே அது உங்களுக்காக மூடப்பட்டு ஸ்ட்ரீம் முடிந்தது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1677" />
+        <location filename="../streaming/session.cpp" line="1700" />
         <source>auto: kept from the previous session</source>
         <translation>auto: முந்தைய அமர்விலிருந்து வைக்கப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1679" />
+        <location filename="../streaming/session.cpp" line="1702" />
         <source>auto: the host measured dropped frames</source>
         <translation>auto: ஹோஸ்ட் கைவிடப்பட்ட பிரேம்களை அளந்தது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1681" />
+        <location filename="../streaming/session.cpp" line="1704" />
         <source>auto: the host had headroom again</source>
         <translation>auto: ஹோஸ்டுக்கு மீண்டும் இடைவெளி கிடைத்தது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1683" />
+        <location filename="../streaming/session.cpp" line="1706" />
         <source>auto: already at the minimum</source>
         <translation>auto: ஏற்கனவே குறைந்தபட்சத்தில் உள்ளது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1685" />
+        <location filename="../streaming/session.cpp" line="1708" />
         <source>auto: limited by the configured maximum</source>
         <translation>auto: கட்டமைக்கப்பட்ட அதிகபட்சத்தால் வரம்பிடப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1687" />
+        <location filename="../streaming/session.cpp" line="1710" />
         <source>auto: the higher scale did not hold</source>
         <translation>auto: அதிக அளவு நிலைக்கவில்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1689" />
+        <location filename="../streaming/session.cpp" line="1712" />
         <source>fixed by the host setting</source>
         <translation>ஹோஸ்ட் அமைப்பால் நிலைநிறுத்தப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1697" />
+        <location filename="../streaming/session.cpp" line="1720" />
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>ரெண்டர் அளவு: இப்போது %1%, அடுத்த முறை %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1699" />
+        <location filename="../streaming/session.cpp" line="1722" />
         <source>Render scale: %1% (%2)</source>
         <translation>ரெண்டர் அளவு: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1873" />
+        <location filename="../streaming/session.cpp" line="1897" />
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 இல் உள்ள Steam, ஹோஸ்டில் உள்ள ஒரு உரையாடலுக்கு (எடுத்துக்காட்டாக உரிம ஒப்பந்தம்) நீங்கள் பதிலளிப்பதற்காகக் காத்திருக்கிறது. ஹோஸ்டில் பதிலளித்து மீண்டும் முயலவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1883" />
+        <location filename="../streaming/session.cpp" line="1907" />
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>%1 இல் VipleStream VR இயக்கநேரத்துடன் இந்த விளையாட்டு சரியாகத் தொடங்கவில்லை. புரவலன் இதை நினைவில் வைத்துள்ளது, அடுத்த முறை மிகவும் இணக்கமான பயன்முறையைப் பயன்படுத்தும். விளையாட்டை மீண்டும் தொடங்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1886" />
+        <location filename="../streaming/session.cpp" line="1910" />
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host's desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>விளையாட்டு புரவலனில் திறந்தும் VR க்கு மாறவில்லை என்றால், அது புரவலனின் டெஸ்க்டாப்பில் உள்ளீட்டுக்காகக் காத்திருக்கலாம் (எடுத்துக்காட்டாக ஒரு லாஞ்சர் அல்லது மெனு). டெஸ்க்டாப் பயன்முறையில் சரிபார்த்து, விளையாட்டை மீண்டும் தொடங்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1890" />
+        <location filename="../streaming/session.cpp" line="1914" />
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host's web UI, VR tab.</source>
         <translation>%1 இல் உள்ள VipleStream VR இயக்கநேரம் இன்னும் ஆதரிக்காத OpenVR அம்சங்களை இந்த விளையாட்டு பயன்படுத்துகிறது. விவரங்கள் புரவலனின் வலை UI இல், VR தாவலில் உள்ளன.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3369" />
+        <location filename="../streaming/session.cpp" line="3442" />
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>VR ஸ்ட்ரீமிங்கிற்கு இந்தச் சாதனத்தில் 8-பிட் AV1, HEVC அல்லது H.264 வீடியோ டிகோடர் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3550" />
+        <location filename="../streaming/session.cpp" line="3691" />
         <source>Your host software or GPU doesn't support encoding PyroWave.</source>
         <translation>உங்கள் ஹோஸ்ட் மென்பொருள் அல்லது GPU, PyroWave குறியாக்கத்தை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3561" />
+        <location filename="../streaming/session.cpp" line="3706" />
         <source>Your client GPU doesn't support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>உங்கள் கிளையண்ட் GPU, Vulkan 1.3 மூலம் PyroWave குறிவிலக்கத்தை ஆதரிக்கவில்லை. HEVC/H.264-க்கு மாறுகிறது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3575" />
+        <location filename="../streaming/session.cpp" line="3723" />
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave-க்கு மற்ற கோடெக்குகளை விட மிக அதிக பிட்ரேட் தேவை, மேலும் இது கம்பிவழி LAN-க்கானது. %1 Mbps-இல் படம் மங்கலாக இருக்கும்: பிட்ரேட்டை குறைந்தபட்சம் %2 Mbps-க்கு உயர்த்தவும், அல்லது வீடியோ கோடெக்கை தானியங்கி என அமைக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726" />
+        <location filename="../streaming/session.cpp" line="3886" />
         <source>Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance.</source>
         <translation>உங்கள் புரவலன் பிசி மற்றும் வாங்கி பிசி அதே வீடியோ கோடெக்குகளை ஆதரிக்காது. இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3729" />
+        <location filename="../streaming/session.cpp" line="3889" />
         <source>Your client GPU doesn't support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>உங்கள் கிளையன்ட் சி.பீ.யூ எச் .264 டிகோடிங்கை ஆதரிக்கவில்லை. இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3759" />
+        <location filename="../streaming/session.cpp" line="3919" />
         <source>This PC's GPU doesn't support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>இந்த PC-யின் GPU, HDR ஸ்ட்ரீமிங்கிற்கான PyroWave Main10 குறிவிலக்கத்தை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3777" />
-        <location filename="../streaming/session.cpp" line="3795" />
+        <location filename="../streaming/session.cpp" line="3937" />
+        <location filename="../streaming/session.cpp" line="3955" />
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>சி.பீ.யூ உதவி இல்லாமல் எச்.டி.ஆரை கட்டாயப்படுத்த உங்கள் தேர்வு காரணமாக மென்பொருள் டிகோடிங்கைப் பயன்படுத்துதல். இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3789" />
+        <location filename="../streaming/session.cpp" line="3949" />
         <source>This PC's GPU doesn't support HEVC Main10 decoding for HDR streaming.</source>
         <translation>இந்த கணினியின் சி.பீ.யூ எச்.டி.ஆர் ச்ட்ரீமிங்கிற்கான HEVC மெயின் 10 டிகோடிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3811" />
+        <location filename="../streaming/session.cpp" line="3971" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming.</source>
         <translation>உங்கள் புரவலன் பிசி YUV 4:4:4 ச்ட்ரீமிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3819" />
+        <location filename="../streaming/session.cpp" line="3979" />
         <source>Your host PC doesn't support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>தேர்ந்தெடுக்கப்பட்ட வீடியோ கோடெக்கிற்கான உங்கள் புரவலன் பிசி YUV 4:4:4 ச்ட்ரீமிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3834" />
+        <location filename="../streaming/session.cpp" line="3994" />
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>சி.பீ.யூ உதவி இல்லாமல் YUV 4:4:4 ஐ கட்டாயப்படுத்த உங்கள் தேர்வு காரணமாக மென்பொருள் டிகோடிங்கைப் பயன்படுத்துதல். இது மோசமான ச்ட்ரீமிங் செயல்திறனை ஏற்படுத்தக்கூடும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3840" />
+        <location filename="../streaming/session.cpp" line="4000" />
         <source>This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>இந்தக் கணினியின் சி.பீ.யூ YUV 4:4:4 தேர்ந்தெடுக்கப்பட்ட வீடியோ கோடெக்கிற்கான டிகோடிங்கை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3849" />
+        <location filename="../streaming/session.cpp" line="4009" />
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K ச்ட்ரீமிங்கிற்கு சியிபோர்ச் பட்டறிவு 3.0 அல்லது அதற்கு மேற்பட்டது தேவை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3867" />
+        <location filename="../streaming/session.cpp" line="4027" />
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>நீங்கள் தேர்ந்தெடுக்கப்பட்ட சரவுண்ட் ஒலி அமைப்பை தற்போதைய ஆடியோ சாதனத்தால் ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873" />
+        <location filename="../streaming/session.cpp" line="4033" />
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>ஆடியோ சாதனத்தைத் திறக்கத் தவறிவிட்டது. இந்த அமர்வின் போது ஆடியோ கிடைக்காது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3882" />
+        <location filename="../streaming/session.cpp" line="4042" />
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>ஒரு HID சாதனம் பதிலளிக்கவில்லை (%1). இந்த அமர்வில் கேம்பேட் உள்ளீடும் Steam Controller பாஸ்த்ரூவும் முடக்கப்பட்டுள்ளன. சாதனத்தைத் துண்டித்து மீண்டும் இணைத்து, ஸ்ட்ரீமை மீண்டும் தொடங்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3886" />
+        <location filename="../streaming/session.cpp" line="4046" />
         <source>An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this.</source>
         <translation>இணைக்கப்பட்ட கேம்பேடிற்கு மேப்பிங் இல்லை, பயன்படுத்தக்கூடியதாக இருக்காது. இதைத் தீர்க்க மூன்லைட் உதவியைப் பார்வையிடவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3904" />
+        <location filename="../streaming/session.cpp" line="4068" />
         <source>Your host PC's GPU doesn't support streaming video resolutions over 4K.</source>
         <translation>உங்கள் புரவலன் கணினியின் சி.பீ.யூ 4K க்கு மேல் ச்ட்ரீமிங் வீடியோ தீர்மானங்களை ஆதரிக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3922" />
+        <location filename="../streaming/session.cpp" line="4086" />
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC's GPU.</source>
         <translation>இந்த கணினியின் சி.பீ.யுவில் வன்பொருள் டிகோடிங் ஆதரவைக் காணவில்லை என்பதால் வன்பொருள் டிகோடிங்கை கட்டாயப்படுத்துவதற்கான உங்கள் தேர்வை திருப்திப்படுத்த முடியாது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3925" />
+        <location filename="../streaming/session.cpp" line="4089" />
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC's GPU lacks support for decoding your chosen codec.</source>
         <translation>உங்கள் கோடெக் தேர்வு மற்றும் படை வன்பொருள் டிகோடிங் அமைப்பு பொருந்தாது. இந்த கணினியின் சி.பீ.யுவின் நீங்கள் தேர்ந்தெடுத்த கோடெக்கை டிகோடிங் செய்வதற்கான உதவி இல்லை.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5585" />
+        <location filename="../streaming/session.cpp" line="5761" />
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VR அமர்வு தொடங்கிய பிறகு XR ரன்டைம் %1, எனவே ஸ்ட்ரீம் முடிக்கப்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>exited</source>
         <translation>வெளியேறியது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5586" />
+        <location filename="../streaming/session.cpp" line="5762" />
         <source>stopped responding or was lost</source>
         <translation>பதிலளிப்பதை நிறுத்தியது அல்லது தொலைந்தது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5832" />
+        <location filename="../streaming/session.cpp" line="6008" />
         <source>Screen size: %1% (largest)</source>
         <translation>திரை அளவு: %1% (மிகப்பெரியது)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5833" />
+        <location filename="../streaming/session.cpp" line="6009" />
         <source>Screen size: %1% (smallest)</source>
         <translation>திரை அளவு: %1% (மிகச்சிறியது)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5834" />
+        <location filename="../streaming/session.cpp" line="6010" />
         <source>Screen size: %1%</source>
         <translation>திரை அளவு: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6250" />
+        <location filename="../streaming/session.cpp" line="6466" />
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>இந்த ஹெட்செட்டில் VR-ஐத் தொடங்க முடியவில்லை (%1). SteamVR இயங்குகிறதா என்பதை உறுதிசெய்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6259" />
+        <location filename="../streaming/session.cpp" line="6475" />
         <source>The headset's VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>ஹெட்செட்டின் VR ரன்டைம் உரிய நேரத்தில் பதிலளிக்கவில்லை. SteamVR இயங்குகிறதா என்பதை உறுதிசெய்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6579" />
+        <location filename="../streaming/session.cpp" line="6831" />
         <source>Failed to launch via relay proxy</source>
         <translation>ரிலே ப்ராக்ஸி வழியாகத் தொடங்க முடியவில்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6987" />
+        <location filename="../streaming/session.cpp" line="7251" />
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 VR அமர்வைத் தொடங்கவில்லை. புரவலனில் PCVR இயக்கப்பட்டுள்ளதா என்பதை உறுதிசெய்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6999" />
-        <location filename="../streaming/session.cpp" line="7006" />
+        <location filename="../streaming/session.cpp" line="7263" />
+        <location filename="../streaming/session.cpp" line="7270" />
         <source>Connection to host failed</source>
         <translation>புரவலனுடன் இணைப்பு தோல்வியடைந்தது</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7025" />
+        <location filename="../streaming/session.cpp" line="7300" />
         <source>"%1" is a VR game and can't be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host's app list again (it may be out of date) and choose Play in VR.</source>
@@ -2238,58 +2258,58 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 VipleStream மூலம் ஹெட்செட்டிலிருந்து (Steam Frame அல்லது Meta Quest) VR-இல் தொடங்கவும். நீங்கள் ஏற்கனவே ஹெட்செட்டில் இருந்தால், புரவலனின் பயன்பாட்டுப் பட்டியலை மீண்டும் திறந்து (அது பழையதாக இருக்கலாம்) "VR-இல் இயக்கு" என்பதைத் தேர்ந்தெடுக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8423" />
+        <location filename="../streaming/session.cpp" line="8733" />
         <source>Failed to create the streaming window: %1</source>
         <translation>ஸ்ட்ரீமிங் சாளரத்தை உருவாக்க முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8762" />
+        <location filename="../streaming/session.cpp" line="9072" />
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>இரட்டை-GPU VR முடுக்கம் இயக்கத்தில் உள்ளது, ஆனால் புரவலன் காரணம் தரவில்லை (புரவலன் மிகப் பழையதாக இருக்கலாம்)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8858" />
+        <location filename="../streaming/session.cpp" line="9168" />
         <source>When you have answered Steam's dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Steam உரையாடலுக்குப் பதிலளித்ததும் தானாக VR-க்குத் திரும்பும். ரத்துசெய்ய இந்த ஸ்ட்ரீமை முடிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9072" />
+        <location filename="../streaming/session.cpp" line="9382" />
         <source>Steering wheel: off (left stick steers)</source>
         <translation>ஸ்டீயரிங் வீல்: முடக்கம் (இடது ஸ்டிக் திருப்புகிறது)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9073" />
+        <location filename="../streaming/session.cpp" line="9383" />
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>ஸ்டீயரிங் வீல்: இயக்கம் - இரு கட்டுப்படுத்திகளையும் வீல் போலத் திருப்பவும்</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9074" />
+        <location filename="../streaming/session.cpp" line="9384" />
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>ஸ்டீயரிங் வீல்: இயக்கம் (Xbox கட்டுப்படுத்தி பயன்முறை இல் செயல்படும்)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9094" />
+        <location filename="../streaming/session.cpp" line="9404" />
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறை: இயக்கம் (திரும்ப மாற இரு மெனு பொத்தான்களையும் அழுத்திப் பிடிக்கவும்)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9095" />
+        <location filename="../streaming/session.cpp" line="9405" />
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறை: முடக்கம் (லேசர் சுட்டி)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9361" />
+        <location filename="../streaming/session.cpp" line="9671" />
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>வீடியோ டிகோடரை துவக்க முடியவில்லை. உங்கள் ச்ட்ரீமிங் அமைப்புகளை சரிபார்த்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9258" />
-        <location filename="../streaming/session.cpp" line="9356" />
+        <location filename="../streaming/session.cpp" line="9568" />
+        <location filename="../streaming/session.cpp" line="9666" />
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>வன்பொருள் வீடியோ டிகோடரால் நினைவகத்தை ஒதுக்க முடியவில்லை. இந்த சாதனத்தை மறுதொடக்கம் செய்து மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2575" />
+        <location filename="../streaming/xr/xrcontext.cpp" line="2629" />
         <source>Waiting for video from the host</source>
         <translation>புரவலனிடமிருந்து வீடியோவுக்காகக் காத்திருக்கிறது</translation>
     </message>
@@ -3620,154 +3640,154 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>StreamSegue</name>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="13" />
+        <location filename="../gui/StreamSegue.qml" line="14" />
         <source>Resuming %1...</source>
         <translation>%1 ஐ மீண்டும் தொடங்குகிறது ...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="14" />
-        <location filename="../gui/StreamSegue.qml" line="21" />
+        <location filename="../gui/StreamSegue.qml" line="15" />
+        <location filename="../gui/StreamSegue.qml" line="22" />
         <source>Starting %1...</source>
         <translation>தொடங்கி %1 ...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="27" />
+        <location filename="../gui/StreamSegue.qml" line="28" />
         <source>Starting %1 failed: Error %2</source>
         <translation>ஆரம்ப %1 தோல்வியுற்றது: பிழை %2</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="30" />
+        <location filename="../gui/StreamSegue.qml" line="31" />
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>துறைமுகம் (கள்) க்கான உங்கள் ஃபயர்வால் மற்றும் துறைமுகம் பகிர்தல் விதிகளை சரிபார்க்கவும்: %1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="74" />
+        <location filename="../gui/StreamSegue.qml" line="75" />
         <source>This PC's Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>இந்தக் கணினியின் இணைய இணைப்பு VipleStream-ஐத் தடுக்கிறது. இந்த நெட்வொர்க்கில் இணைந்திருக்கும்போது இணையம் வழியான ஸ்ட்ரீமிங் வேலை செய்யாமல் போகலாம்.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="201" />
-        <location filename="../gui/StreamSegue.qml" line="202" />
+        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="217" />
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR கட்டுப்படுத்தி: ஸ்ட்ரீமை முடிக்க A+X+டிரிகர்+கிரிப் ஆகியவற்றை அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="203" />
+        <location filename="../gui/StreamSegue.qml" line="218" />
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: மெய்நிகர் விசைப்பலகையைத் திறக்க அல்லது மூட இடது மெனு பொத்தானை அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="204" />
+        <location filename="../gui/StreamSegue.qml" line="219" />
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: திரையை மீண்டும் உங்கள் முன்னால் கொண்டு வர இடது மெனு பொத்தானை அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="205" />
+        <location filename="../gui/StreamSegue.qml" line="220" />
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: டிரிகர் = இடது சொடுக்கு, கிரிப் = வலது சொடுக்கு, தம்ப்ஸ்டிக் மேல்/கீழ் = உருட்டு</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="206" />
+        <location filename="../gui/StreamSegue.qml" line="221" />
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR ஸ்ட்ரீம்: கணினியில் SteamVR டாஷ்போர்டைத் திறக்க மெனு+டிரிகரை ஒரு விநாடி அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="207" />
+        <location filename="../gui/StreamSegue.qml" line="222" />
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR ஸ்ட்ரீம்: மெய்நிகர் விசைப்பலகையைத் திறக்க அல்லது மூட ஒரே கையில் மெனு+கிரிப்பை ஒரு விநாடி அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="208" />
+        <location filename="../gui/StreamSegue.qml" line="223" />
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறையை மாற்ற இரு மெனு பொத்தான்களையும் 2 விநாடிகள் அழுத்திப் பிடிக்கவும் (தட்டைத்திரை மற்றும் VR ஸ்ட்ரீம்கள்)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="209" />
+        <location filename="../gui/StreamSegue.qml" line="224" />
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>ஸ்டீயரிங் வீல் பயன்முறையை மாற்ற இரு தம்ப்ஸ்டிக்குகளையும் 1.5 விநாடிகள் அழுத்திப் பிடிக்கவும் (Xbox கட்டுப்படுத்தி பயன்முறையில்)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="210" />
+        <location filename="../gui/StreamSegue.qml" line="225" />
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR ஸ்ட்ரீம்: VR கட்டுப்படுத்தி ஆதரவு இல்லாத விளையாட்டுகளுக்கு Xbox கட்டுப்படுத்தி தானாக வழங்கப்படும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>செயல்திறன் மேலடுக்கைக் காட்ட அல்லது மறைக்க %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="213" />
+        <location filename="../gui/StreamSegue.qml" line="228" />
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>சாளரம் மற்றும் முழு திரைக்கு இடையே மாற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="214" />
+        <location filename="../gui/StreamSegue.qml" line="229" />
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>சுட்டி மற்றும் விசைப்பலகையை விடுவிக்க அல்லது கைப்பற்ற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="215" />
+        <location filename="../gui/StreamSegue.qml" line="230" />
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>சுட்டியை விளையாட்டு பயன்முறைக்கும் தொலை டெஸ்க்டாப் பயன்முறைக்கும் இடையே மாற்ற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216" />
+        <location filename="../gui/StreamSegue.qml" line="231" />
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>கிளிப்போர்டு உரையைப் புரவலனில் தட்டச்சு செய்ய %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="217" />
+        <location filename="../gui/StreamSegue.qml" line="232" />
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219" />
+        <location filename="../gui/StreamSegue.qml" line="234" />
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>கேம்பேட்: கேம்பேடைச் சுட்டியாகப் பயன்படுத்த Start-ஐ அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231" />
+        <location filename="../gui/StreamSegue.qml" line="246" />
         <source>Failed to start the stream.</source>
         <translation>ஸ்ட்ரீமைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222" />
+        <location filename="../gui/StreamSegue.qml" line="237" />
         <source>Tip:</source>
         <translation>உதவிக்குறிப்பு:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="196" />
+        <location filename="../gui/StreamSegue.qml" line="211" />
         <source>Press %1 to disconnect your session</source>
         <translation>உங்கள் அமர்வை துண்டிக்க %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Start+Select+L1+R1</source>
         <translation>தொடக்க+தேர்ந்தெடுக்கவும்+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="197" />
+        <location filename="../gui/StreamSegue.qml" line="212" />
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
@@ -3888,151 +3908,154 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>இந்தத் தளத்தில் (%1) தானியங்கி நிறுவல் கிடைக்கவில்லை. வெளியீட்டுப் பக்கத்திலிருந்து புதிய பதிப்பைப் பதிவிறக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="255" />
+        <location filename="../backend/updater.cpp" line="256" />
         <source>Querying release assets…</source>
         <translation>வெளியீட்டுக் கோப்புகள் வினவப்படுகின்றன…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="415" />
-        <location filename="../backend/updater.cpp" line="643" />
+        <location filename="../backend/updater.cpp" line="416" />
+        <location filename="../backend/updater.cpp" line="480" />
+        <location filename="../backend/updater.cpp" line="705" />
         <source>Update cancelled.</source>
         <translation>புதுப்பிப்பு ரத்துசெய்யப்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="420" />
-        <location filename="../backend/updater.cpp" line="424" />
+        <location filename="../backend/updater.cpp" line="421" />
+        <location filename="../backend/updater.cpp" line="429" />
+        <location filename="../backend/updater.cpp" line="486" />
+        <location filename="../backend/updater.cpp" line="492" />
         <source>Failed to query release info: %1</source>
         <translation>வெளியீட்டுத் தகவலை வினவ முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="430" />
-        <location filename="../backend/updater.cpp" line="436" />
+        <location filename="../backend/updater.cpp" line="435" />
+        <location filename="../backend/updater.cpp" line="441" />
         <source>Release JSON malformed: %1</source>
         <translation>வெளியீட்டு JSON தவறான வடிவில் உள்ளது: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="461" />
+        <location filename="../backend/updater.cpp" line="523" />
         <source>Release info from GitHub has no tag.</source>
         <translation>GitHub-இலிருந்து வந்த வெளியீட்டுத் தகவலில் குறிச்சொல் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="464" />
+        <location filename="../backend/updater.cpp" line="526" />
         <source>The latest release tag "%1" is not a version number.</source>
         <translation>சமீபத்திய வெளியீட்டுக் குறிச்சொல் "%1" ஒரு பதிப்பு எண் அல்ல.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="469" />
+        <location filename="../backend/updater.cpp" line="531" />
         <source>GitHub's release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>GitHub-இன் வெளியீட்டுத் தகவல் இன்னும் புதுப்பிக்கப்படவில்லை: அது இன்னும் %1 எனக் காட்டுகிறது, இது இந்தப் பதிப்பை (%2) விடப் புதியது அல்ல. சில நிமிடங்களில் மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="474" />
+        <location filename="../backend/updater.cpp" line="536" />
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>வெளியீடு %1-இல் இன்னும் கோப்புகள் இணைக்கப்படவில்லை. சில நிமிடங்களில் மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="481" />
+        <location filename="../backend/updater.cpp" line="543" />
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>வெளியீடு %1-இல் இந்தத் தளத்திற்கு (%2) நிறுவக்கூடிய தொகுப்பு இல்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="491" />
+        <location filename="../backend/updater.cpp" line="553" />
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1, %2 ஆகக் கிடைக்கிறது, ஆனால் அதைக் கைமுறையாக நிறுவ வேண்டும். %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="554" />
-        <location filename="../backend/updater.cpp" line="563" />
+        <location filename="../backend/updater.cpp" line="616" />
+        <location filename="../backend/updater.cpp" line="625" />
         <source>Cannot open download file: %1</source>
         <translation>பதிவிறக்கக் கோப்பைத் திறக்க முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="567" />
+        <location filename="../backend/updater.cpp" line="629" />
         <source>Downloading %1…</source>
         <translation>%1 பதிவிறக்கப்படுகிறது…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="529" />
-        <location filename="../backend/updater.cpp" line="534" />
-        <location filename="../backend/updater.cpp" line="663" />
-        <location filename="../backend/updater.cpp" line="671" />
-        <location filename="../backend/updater.cpp" line="683" />
+        <location filename="../backend/updater.cpp" line="591" />
+        <location filename="../backend/updater.cpp" line="596" />
+        <location filename="../backend/updater.cpp" line="725" />
+        <location filename="../backend/updater.cpp" line="733" />
+        <location filename="../backend/updater.cpp" line="745" />
         <source>Download failed: %1</source>
         <translation>பதிவிறக்கம் தோல்வியடைந்தது: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="652" />
+        <location filename="../backend/updater.cpp" line="714" />
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>பதிவிறக்கிய புதுப்பிப்பைச் சேமிக்க முடியவில்லை. வட்டு நிரம்பியிருக்கலாம்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="694" />
+        <location filename="../backend/updater.cpp" line="756" />
         <source>Preparing installer…</source>
         <translation>நிறுவி தயாராகிறது…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="702" />
+        <location filename="../backend/updater.cpp" line="764" />
         <source>Opening the Android installer…</source>
         <translation>Android நிறுவியைத் திறக்கிறது…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="705" />
+        <location filename="../backend/updater.cpp" line="767" />
         <source>Restarting to apply update…</source>
         <translation>புதுப்பிப்பைப் பயன்படுத்த மறுதொடக்கம் செய்யப்படுகிறது…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="755" />
-        <location filename="../backend/updater.cpp" line="765" />
+        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="827" />
         <source>Failed to open the Android installer.</source>
         <translation>Android நிறுவியைத் திறக்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="789" />
+        <location filename="../backend/updater.cpp" line="851" />
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>VipleStream சரியான நேரத்தில் வெளியேறாததால் புதுப்பிப்பு நிறுவப்படவில்லை. VipleStream ஐ மூடிவிட்டு மீண்டும் புதுப்பிக்க முயலவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="817" />
+        <location filename="../backend/updater.cpp" line="879" />
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>இந்த நிறுவலால் இன்னும் தானாகப் புதுப்பித்துக்கொள்ள முடியாது. வெளியீட்டுப் பக்கத்திலிருந்து புதிய .deb-ஐ ஒருமுறை நிறுவி, பிறகு மீண்டும் முயலவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="822" />
+        <location filename="../backend/updater.cpp" line="884" />
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec நிறுவப்படவில்லை, எனவே புதுப்பிப்பைத் தானாகப் பயன்படுத்த முடியாது.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="897" />
-        <location filename="../backend/updater.cpp" line="905" />
-        <location filename="../backend/updater.cpp" line="979" />
-        <location filename="../backend/updater.cpp" line="988" />
+        <location filename="../backend/updater.cpp" line="959" />
+        <location filename="../backend/updater.cpp" line="967" />
+        <location filename="../backend/updater.cpp" line="1041" />
+        <location filename="../backend/updater.cpp" line="1050" />
         <source>Cannot write helper script: %1</source>
         <translation>உதவி ஸ்கிரிப்டை எழுத முடியவில்லை: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="793" />
-        <location filename="../backend/updater.cpp" line="801" />
+        <location filename="../backend/updater.cpp" line="855" />
+        <location filename="../backend/updater.cpp" line="863" />
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>புதுப்பிப்பியைத் தொடங்க முடியவில்லை (UAC மறுக்கப்பட்டது அல்லது PowerShell இல்லை).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="927" />
+        <location filename="../backend/updater.cpp" line="989" />
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>AppImage-இலிருந்து இயங்கவில்லை — APPIMAGE சூழல் மாறி அமைக்கப்படவில்லை. கைமுறையாக மீண்டும் நிறுவவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="937" />
+        <location filename="../backend/updater.cpp" line="999" />
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>AppImage கோப்பகத்தில் எழுத முடியாது: %1. VipleStream-ஐப் பயனர் எழுதக்கூடிய இடத்திற்கு (எ.கா. ~/Applications/) நகர்த்தி மீண்டும் முயற்சிக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="916" />
-        <location filename="../backend/updater.cpp" line="1000" />
+        <location filename="../backend/updater.cpp" line="978" />
+        <location filename="../backend/updater.cpp" line="1062" />
         <source>Failed to launch updater helper script.</source>
         <translation>புதுப்பிப்பி உதவி ஸ்கிரிப்டைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="1006" />
+        <location filename="../backend/updater.cpp" line="1068" />
         <source>Automatic update not supported on this platform.</source>
         <translation>இந்தத் தளத்தில் தானியங்கி புதுப்பிப்பு ஆதரிக்கப்படவில்லை.</translation>
     </message>
@@ -4093,221 +4116,221 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>வீடியோக்கள்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="216" />
+        <location filename="../gui/VideoView.qml" line="218" />
         <source>Selected to move: %1</source>
         <translation>நகர்த்தத் தேர்ந்தது: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="218" />
+        <location filename="../gui/VideoView.qml" line="220" />
         <source>Copied: %1</source>
         <translation>நகலெடுக்கப்பட்டது: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="333" />
+        <location filename="../gui/VideoView.qml" line="335" />
         <source>This folder is read-only.</source>
         <translation>இந்தக் கோப்புறை படிக்க மட்டும்.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="334" />
+        <location filename="../gui/VideoView.qml" line="336" />
         <source>That item was not found.</source>
         <translation>அந்த உருப்படி காணப்படவில்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="335" />
+        <location filename="../gui/VideoView.qml" line="337" />
         <source>That name cannot be used.</source>
         <translation>அந்தப் பெயரைப் பயன்படுத்த முடியாது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="336" />
+        <location filename="../gui/VideoView.qml" line="338" />
         <source>That file operation is not valid.</source>
         <translation>அந்தக் கோப்புச் செயல்பாடு செல்லுபடியாகாது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="337" />
+        <location filename="../gui/VideoView.qml" line="339" />
         <source>An item with that name already exists.</source>
         <translation>அந்தப் பெயரில் ஒரு உருப்படி ஏற்கனவே உள்ளது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="338" />
+        <location filename="../gui/VideoView.qml" line="340" />
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>ஒரு கோப்புறையை அதற்குள்ளேயே நகலெடுக்கவோ நகர்த்தவோ முடியாது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="339" />
+        <location filename="../gui/VideoView.qml" line="341" />
         <source>A file operation is already in progress.</source>
         <translation>ஒரு கோப்புச் செயல்பாடு ஏற்கனவே நடைபெறுகிறது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="340" />
+        <location filename="../gui/VideoView.qml" line="342" />
         <source>Not enough free space.</source>
         <translation>போதுமான காலியிடம் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="341" />
+        <location filename="../gui/VideoView.qml" line="343" />
         <source>Cancelled.</source>
         <translation>ரத்துசெய்யப்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="344" />
-        <location filename="../gui/VideoView.qml" line="345" />
+        <location filename="../gui/VideoView.qml" line="346" />
         <location filename="../gui/VideoView.qml" line="347" />
+        <location filename="../gui/VideoView.qml" line="349" />
         <source>The file operation failed.</source>
         <translation>கோப்புச் செயல்பாடு தோல்வியடைந்தது.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="356" />
+        <location filename="../gui/VideoView.qml" line="358" />
         <source>Could not start the video player.</source>
         <translation>வீடியோ பிளேயரைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="685" />
+        <location filename="../gui/VideoView.qml" line="687" />
         <source>Nothing found.</source>
         <translation>எதுவும் கிடைக்கவில்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Drive</source>
         <translation>இயக்ககம்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="699" />
+        <location filename="../gui/VideoView.qml" line="701" />
         <source>Shared folder</source>
         <translation>பகிரப்பட்ட கோப்புறை</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="715" />
+        <location filename="../gui/VideoView.qml" line="717" />
         <source>This folder has no videos.</source>
         <translation>இந்தக் கோப்புறையில் வீடியோக்கள் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>Helper: %1</source>
         <translation>உதவிக் கருவி: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="728" />
-        <location filename="../gui/VideoView.qml" line="1291" />
+        <location filename="../gui/VideoView.qml" line="730" />
+        <location filename="../gui/VideoView.qml" line="1293" />
         <source>not installed</source>
         <translation>நிறுவப்படவில்லை</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748" />
+        <location filename="../gui/VideoView.qml" line="750" />
         <source>This headset</source>
         <translation>இந்த ஹெட்செட்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="749" />
+        <location filename="../gui/VideoView.qml" line="751" />
         <source>PC</source>
         <translation>கணினி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="757" />
+        <location filename="../gui/VideoView.qml" line="759" />
         <source>Link</source>
         <translation>இணைப்பு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="804" />
+        <location filename="../gui/VideoView.qml" line="806" />
         <source>VipleStream needs permission to read videos in Movies and Download.</source>
         <translation>Movies மற்றும் Download-இல் உள்ள வீடியோக்களைப் படிக்க VipleStream-க்கு அனுமதி தேவை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="807" />
+        <location filename="../gui/VideoView.qml" line="809" />
         <source>Allow access to videos</source>
         <translation>வீடியோக்களை அணுக அனுமதி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="830" />
+        <location filename="../gui/VideoView.qml" line="832" />
         <source>Up</source>
         <translation>மேலே</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846" />
+        <location filename="../gui/VideoView.qml" line="848" />
         <source>Choose a folder</source>
         <translation>ஒரு கோப்புறையைத் தேர்ந்தெடுக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="854" />
-        <location filename="../gui/VideoView.qml" line="1057" />
-        <location filename="../gui/VideoView.qml" line="1558" />
+        <location filename="../gui/VideoView.qml" line="856" />
+        <location filename="../gui/VideoView.qml" line="1059" />
+        <location filename="../gui/VideoView.qml" line="1573" />
         <source>New folder</source>
         <translation>புதிய கோப்புறை</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="864" />
-        <location filename="../gui/VideoView.qml" line="1067" />
+        <location filename="../gui/VideoView.qml" line="866" />
+        <location filename="../gui/VideoView.qml" line="1069" />
         <source>Paste</source>
         <translation>ஒட்டு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="881" />
-        <location filename="../gui/VideoView.qml" line="1148" />
+        <location filename="../gui/VideoView.qml" line="883" />
+        <location filename="../gui/VideoView.qml" line="1150" />
         <source>Clear</source>
         <translation>துடை</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="974" />
+        <location filename="../gui/VideoView.qml" line="976" />
         <source>No videos here.</source>
         <translation>இங்கே வீடியோக்கள் இல்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="989" />
+        <location filename="../gui/VideoView.qml" line="991" />
         <source>Choose a PC to browse its shared video folders</source>
         <translation>பகிரப்பட்ட வீடியோ கோப்புறைகளை உலாவ ஒரு கணினியைத் தேர்ந்தெடுக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Online</source>
         <translation>ஆன்லைனில்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1013" />
+        <location filename="../gui/VideoView.qml" line="1015" />
         <source>Offline</source>
         <translation>இணையமில்லாமல்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1025" />
+        <location filename="../gui/VideoView.qml" line="1027" />
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>இணைக்கப்பட்ட கணினிகள் இல்லை. முதலில் டெஸ்க்டாப் அல்லது VR பயன்முறையில் ஒரு கணினியை இணைக்கவும்.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1041" />
+        <location filename="../gui/VideoView.qml" line="1043" />
         <source>All PCs</source>
         <translation>எல்லாக் கணினிகளும்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1046" />
+        <location filename="../gui/VideoView.qml" line="1048" />
         <source>Up one level</source>
         <translation>ஒரு நிலை மேலே</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1051" />
+        <location filename="../gui/VideoView.qml" line="1053" />
         <source>Refresh</source>
         <translation>புதுப்பி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
         <source>DISK</source>
         <translation>இயக்ககம்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1457" />
+        <location filename="../gui/VideoView.qml" line="1459" />
         <source>Cancel</source>
         <translation>ரத்துசெய்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 3D (side-by-side)</source>
         <translation>180° மீன்கண் 3D (பக்கவாட்டில்)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>180° fisheye 2D</source>
         <translation>180° மீன்கண் 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1477" />
+        <location filename="../gui/VideoView.qml" line="1479" />
         <source>Detect from the picture</source>
         <translation>படத்திலிருந்து கண்டறி</translation>
     </message>
@@ -4327,140 +4350,141 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>தானியங்கி: கணினி பகிரும் வீடியோவுக்கு இணைப்பு மிக மெதுவாக இருந்தால், கணினி மாற்றும் குறைந்த பிட்ரேட் பதிப்பு இயக்கப்படும்; இணைப்பு போதுமான வேகத்தை அடைந்ததும் அசலுக்குத் திரும்பும்.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>List view</source>
         <translation>பட்டியல் காட்சி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1493" />
+        <location filename="../gui/VideoView.qml" line="1508" />
         <source>Grid view</source>
         <translation>கட்டக் காட்சி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1511" />
+        <location filename="../gui/VideoView.qml" line="1526" />
         <source>Copy</source>
         <translation>நகலெடு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1520" />
+        <location filename="../gui/VideoView.qml" line="1535" />
         <source>Move</source>
         <translation>நகர்த்து</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1529" />
+        <location filename="../gui/VideoView.qml" line="1544" />
         <source>Delete</source>
         <translation>நீக்கு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1544" />
+        <location filename="../gui/VideoView.qml" line="1559" />
         <source>Delete "%1" permanently?</source>
         <translation>"%1" நிரந்தரமாக நீக்கவா?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1546" />
+        <location filename="../gui/VideoView.qml" line="1561" />
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>இந்தக் கோப்புறையும் அதனுள் உள்ள அனைத்தும், காணொளி அல்லாத கோப்புகள் உட்பட, நிரந்தரமாக நீக்கப்படும்.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1568" />
+        <location filename="../gui/VideoView.qml" line="1583" />
         <source>Folder name</source>
         <translation>கோப்புறையின் பெயர்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="927" />
-        <location filename="../gui/VideoView.qml" line="1177" />
-        <location filename="../gui/VideoView.qml" line="1190" />
-        <location filename="../gui/VideoView.qml" line="1348" />
+        <location filename="../gui/VideoView.qml" line="929" />
+        <location filename="../gui/VideoView.qml" line="1179" />
+        <location filename="../gui/VideoView.qml" line="1192" />
+        <location filename="../gui/VideoView.qml" line="1350" />
         <source>VID</source>
         <translation>வீடியோ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1299" />
+        <location filename="../gui/VideoView.qml" line="1301" />
         <source>Search YouTube (try "360 video" or "VR180")</source>
         <translation>YouTube-இல் தேடவும் ("360 video" அல்லது "VR180" முயற்சிக்கவும்)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1306" />
+        <location filename="../gui/VideoView.qml" line="1308" />
         <source>Search</source>
         <translation>தேடு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313" />
+        <location filename="../gui/VideoView.qml" line="1315" />
         <source>Searching…</source>
         <translation>தேடுகிறது…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1377" />
+        <location filename="../gui/VideoView.qml" line="1379" />
         <source>Update</source>
         <translation>புதுப்பி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1380" />
+        <location filename="../gui/VideoView.qml" line="1382" />
         <source>Updating the YouTube helper…</source>
         <translation>YouTube உதவிக் கருவி புதுப்பிக்கப்படுகிறது…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1392" />
+        <location filename="../gui/VideoView.qml" line="1394" />
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>ஒரு இணைப்பை ஒட்டவும்: வீடியோ பக்கம் (YouTube மற்றும் பல தளங்கள்) அல்லது வீடியோ கோப்பு அல்லது ஸ்ட்ரீம் (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1407" />
+        <location filename="../gui/VideoView.qml" line="1409" />
         <source>Play</source>
         <translation>இயக்கு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1466" />
+        <location filename="../gui/VideoView.qml" line="1468" />
         <source>Picture format</source>
         <translation>பட வடிவம்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1490" />
         <source>Auto</source>
         <translation>தானியங்கி</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D side-by-side</source>
         <translation>3D பக்கவாட்டு</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>3D top-bottom</source>
         <translation>3D மேல்-கீழ்</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1470" />
+        <location filename="../gui/VideoView.qml" line="1472" />
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (பக்கவாட்டு)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (மேல்-கீழ்)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1471" />
+        <location filename="../gui/VideoView.qml" line="1473" />
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (பக்கவாட்டு)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1472" />
+        <location filename="../gui/VideoView.qml" line="1474" />
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° கியூப்மேப் (YouTube EAC)</translation>
     </message>
@@ -5104,12 +5128,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>XrShell</name>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1038" />
+        <location filename="../backend/xrshell.cpp" line="1055" />
         <source>Could not start the stream.</source>
         <translation>ஸ்ட்ரீமைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../backend/xrshell.cpp" line="1064" />
+        <location filename="../backend/xrshell.cpp" line="1081" />
         <source>Another app ('%1') is running on the host.</source>
         <translation>புரவலனில் வேறொரு பயன்பாடு ("%1") இயங்குகிறது.</translation>
     </message>
@@ -5378,7 +5402,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="209" />
         <source>headset busy, fill-in paused</source>
-        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <comment>the headset's graphics chip is overloaded, so filling in frames is paused for a while</comment>
         <translation>ஹெட்செட் பளு அதிகம், நிரப்பல் நிறுத்தம்</translation>
     </message>
     <message>
@@ -5388,190 +5412,190 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>நிரப்பல் நிறுத்தம்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="215" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="221" />
         <source>Resolution</source>
         <translation>தெளிவு</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="219" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="225" />
         <source>per eye %1</source>
         <comment>stream resolution for each eye</comment>
         <translation>கண்ணுக்கு %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="224" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="230" />
         <source>render %1</source>
         <comment>resolution the game really draws at</comment>
         <translation>ரெண்டர் %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="227" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="233" />
         <source>render %1 (suggested)</source>
         <comment>resolution the host asked the game to draw at</comment>
         <translation>ரெண்டர் %1 (பரிந்துரை)</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="228" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
         <source>suggested %1</source>
         <comment>short for: render resolution the host suggested</comment>
         <translation>பரிந்துரை %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="234" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
         <source>Foveation</source>
         <translation>Foveation</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="237" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="243" />
         <source>On</source>
         <comment>foveation</comment>
         <translation>ஆன்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="240" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
         <source>Off</source>
         <comment>foveation</comment>
         <translation>முடக்கத்தில்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="246" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="252" />
         <source>the render resolution is not above the stream</source>
         <translation>ரெண்டர் தெளிவுத்திறன் ஸ்ட்ரீமை விட அதிகமாக இல்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="247" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="253" />
         <source>render is not above stream</source>
         <translation>ரெண்டர் ≤ ஸ்ட்ரீம்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="250" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="256" />
         <source>the host cannot do it in this mode yet</source>
         <translation>இந்தப் பயன்முறையில் புரவலனால் இன்னும் முடியாது</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="251" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="257" />
         <source>not possible in this mode</source>
         <translation>இம்முறையில் இல்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="254" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="260" />
         <source>this VipleStream version is too old for it</source>
         <translation>இந்த VipleStream பதிப்பு மிகப் பழையது</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="255" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="261" />
         <source>update the headset app</source>
         <translation>ஆப்பைப் புதுப்பி</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="258" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="264" />
         <source>the host gave no reason</source>
         <translation>புரவலன் காரணம் தரவில்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="259" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="265" />
         <source>no reason given</source>
         <translation>காரணம் இல்லை</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="262" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="268" />
         <source>Not active: %1</source>
         <comment>foveation was asked for but is not used; %1 is the reason</comment>
         <translation>செயலற்றது: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="272" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="278" />
         <source>Graphics cards</source>
         <translation>GPU</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="275" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
         <source>Two</source>
         <comment>two graphics cards are in use</comment>
         <translation>2 GPU</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="277" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="283" />
         <source>split %1%</source>
         <comment>share of the drawing that only one of the two cards does</comment>
         <translation>பங்கு %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="281" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="287" />
         <source>right eye may be wrong</source>
         <translation>வலது கண் தவறாக இருக்கலாம்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="282" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="288" />
         <source>check right eye</source>
         <translation>வலக்கண் சோதி</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="289" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="295" />
         <source>One</source>
         <comment>one graphics card is in use</comment>
         <translation>ஒன்று</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="293" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
         <source>One: %1</source>
         <comment>one graphics card is in use; %1 is the reason</comment>
         <translation>1 GPU: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="299" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="305" />
         <source>Now one: %1</source>
         <comment>two graphics cards were in use, now one; %1 is the reason</comment>
         <translation>இனி 1: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="309" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="315" />
         <source>Connection</source>
         <translation>இணைப்பு</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="322" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="328" />
         <source>%1 GHz hotspot</source>
         <comment>the headset's own Wi-Fi hotspot</comment>
         <translation>%1 GHz ஹாட்ஸ்பாட்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="324" />
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="325" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="330" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
         <source>hotspot</source>
         <translation>ஹாட்ஸ்பாட்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="331" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
         <source>cable</source>
         <comment>wired network connection</comment>
         <translation>கேபிள்</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="337" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="343" />
         <source>Tailscale relay</source>
         <translation>Tailscale ரிலே</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="338" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="344" />
         <source>relay</source>
         <comment>short for: Tailscale relay</comment>
         <translation>ரிலே</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="350" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="356" />
         <source>dropped %1</source>
         <comment>video frames lost in the last 10 seconds</comment>
         <translation>இழப்பு %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="354" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="360" />
         <source>decoder stalls: %1</source>
         <comment>how many times the video decoder got stuck</comment>
         <translation>டிகோடர் நிறுத்தங்கள்: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrstatuspanel.cpp" line="355" />
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="361" />
         <source>stalls: %1</source>
         <comment>short for: decoder stalls</comment>
         <translation>தடை %1</translation>
@@ -5580,62 +5604,63 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="731" />
+        <location filename="../streaming/player/playersession.cpp" line="776" />
         <source>The connection was lost.</source>
         <translation>இணைப்பு துண்டிக்கப்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1099" />
+        <location filename="../streaming/player/playersession.cpp" line="1145" />
         <source>Picture format: %1 (detected)</source>
         <translation>பட வடிவம்: %1 (கண்டறியப்பட்டது)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1100" />
+        <location filename="../streaming/player/playersession.cpp" line="1146" />
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>பட வடிவம்: %1? உறுதியில்லை - வடிவம் பொத்தான் %2 ஆக மாற்றும்</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1481" />
+        <location filename="../streaming/player/playersession.cpp" line="1541" />
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>இணைப்பு மிக மெதுவாக உள்ளது: இந்த வீடியோவுக்கு சுமார் %1 Mbps தேவை, %2 Mbps பெறப்படுகிறது</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1502" />
+        <location filename="../streaming/player/playersession.cpp" line="1562" />
+        <location filename="../streaming/player/playersession.cpp" line="2157" />
         <source>Buffering %1%</source>
         <translation>இடையகப்படுத்துகிறது %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2104" />
+        <location filename="../streaming/player/playersession.cpp" line="2105" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>இணைப்பு (%1 Mbps) இந்த வீடியோவை (%2 Mbps) விட மெதுவாக உள்ளது. சுமார் %3 நிமிடம் இடைநிறுத்தினால் இறுதிவரை நிற்காமல் இயங்கும், அல்லது தொடர்ந்து பாருங்கள்.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2109" />
+        <location filename="../streaming/player/playersession.cpp" line="2110" />
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>இணைப்பு (%1 Mbps) இந்த வீடியோவை (%2 Mbps) விட மெதுவாக உள்ளது. சிறிது நேரம் இடைநிறுத்தினால் சுமார் %3 நிமிடம் நிற்காமல் இயங்கும்.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2138" />
+        <location filename="../streaming/player/playersession.cpp" line="2139" />
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>இறுதிவரை நிற்காமல் இயங்கப் போதுமான அளவு இடையகப்படுத்தப்பட்டது.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2141" />
+        <location filename="../streaming/player/playersession.cpp" line="2142" />
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>இறுதிவரை நிற்காமல் இயங்க இடையகப்படுத்துகிறது: சுமார் %1 நிமிடம் மீதம்</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2148" />
+        <location filename="../streaming/player/playersession.cpp" line="2149" />
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>இடமுள்ள அளவு இடையகப்படுத்துகிறது: பிறகு சுமார் %1 நிமிடம் நிற்காமல் இயங்கும்</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2170" />
+        <location filename="../streaming/player/playersession.cpp" line="2171" />
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>இணைப்புக்கு ஏற்ப %1 Mbps ஆகக் குறைக்கப்பட்டது</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171" />
+        <location filename="../streaming/player/playersession.cpp" line="2172" />
         <source>Back to the original quality</source>
         <translation>மீண்டும் அசல் தரம்</translation>
     </message>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- PC view menu entries -->
-    <string name="pcview_menu_app_list">Toon Spel Lijst</string>
+    <string name="pcview_menu_app_list">Alle apps bekijken</string>
     <string name="pcview_menu_pair_pc">Koppel met PC</string>
     <string name="pcview_menu_unpair_pc">Ontkoppelen</string>
     <string name="pcview_menu_send_wol">Stuur Wake-On-LAN aanvraag</string>
@@ -16,11 +16,9 @@
     <string name="pair_fail">Koppelen mislukt</string>
     <!-- WOL messages -->
     <string name="wol_pc_online">Computer is online</string>
-    <string name="wol_no_mac">Het is niet mogelijk om de PC uit slaapstand te halen, omdat GFE geen MAC adres heeft verstuurd</string>
+    <string name="wol_no_mac">Kan de pc niet uit de slaapstand halen omdat er geen MAC-adres is opgeslagen</string>
     <string name="wol_waking_pc">PC uit slaapstand halen…</string>
-    <string name="wol_waking_msg"> Het kan even duren voordat de PC reageert.
-    Als dit niet gebeurt controleer de Wake-On-LAN instellingen.
-  </string>
+    <string name="wol_waking_msg">Het kan enkele seconden duren voordat de PC uit de slaapstand komt. Als dit niet gebeurt, controleer dan of de PC goed is ingesteld voor Wake-On-LAN.</string>
     <string name="wol_fail">Wake-On-LAN packets versturen mislukt</string>
     <!-- Unpair messages -->
     <string name="unpairing">Ontkoppelen…</string>
@@ -31,9 +29,7 @@
     <string name="error_pc_offline">Computer is offline</string>
     <string name="error_manager_not_running">De ComputerManager service is niet gestart. Wacht een ogenblik of herstart de app.</string>
     <string name="error_unknown_host">Host achterhalen mislukt</string>
-    <string name="error_404">GFE geeft een HTTP 404 fout. Kijk na of de PC een ondersteunde GPU heeft.
-    Remote desktop software kan soms ook voor deze fout zorgen. Probeer de computer opnieuw op te starten of GFE te herinstalleren.
-  </string>
+    <string name="error_404">De host-pc gaf een HTTP 404-fout terug. Controleer of VipleStream-Server (of Sunshine) op uw host-pc draait en up-to-date is, en probeer daarna de host-pc opnieuw op te starten.</string>
     <!-- Start application messages -->
     <string name="conn_establishing_title">Verbinding maken</string>
     <string name="conn_establishing_msg">Verbinding starten</string>
@@ -51,10 +47,8 @@
     <string name="conn_terminated_title">Verbinding beëindigd</string>
     <string name="conn_terminated_msg">De verbinding is beëindigd</string>
     <!-- General strings -->
-    <string name="ip_hint">IP adres van GeForce PC</string>
-    <string name="searching_pc">Zoeken naar PCs met GeForce Experience actief…
-\n
-\n Controleer dat GameStream is ingeschakeld in de GeForce Experience SHIELD instellingen.</string>
+    <string name="ip_hint">IP-adres van de host-pc</string>
+    <string name="searching_pc">Zoeken naar host-pc\'s in uw lokale netwerk…\n\nControleer of VipleStream-Server (of Sunshine) op uw host-pc draait.</string>
     <string name="yes">Ja</string>
     <string name="no">Nee</string>
     <string name="lost_connection">Verbinding met PC verloren</string>
@@ -79,39 +73,39 @@
     <string name="addpc_unknown_host">Adres achterhalen is mislukt. Controleer het ingevoerde adres op typfouten.</string>
     <string name="addpc_enter_ip">IP-adres invoeren is verplicht</string>
     <!-- Preferences -->
-    <string name="category_basic_settings">Algemene Instellingen</string>
-    <string name="title_resolution_list">Selecteer resolutie en FPS doel</string>
-    <string name="summary_resolution_list">Te hoge instellingen kunnen crashes en haperingen veroorzaken.</string>
+    <string name="category_basic_settings">§ 01 · Algemene Instellingen</string>
+    <string name="title_resolution_list">Videoresolutie</string>
+    <string name="summary_resolution_list">Verhogen voor een scherper beeld. Verlagen voor betere prestaties op minder krachtige apparaten en tragere netwerken.</string>
     <string name="title_seekbar_bitrate">Selecteer doel video bitsnelheid</string>
-    <string name="summary_seekbar_bitrate">Verlaag bitsnelheid om haperingen te verminderen. Verhoog de bitsnelheid voor een betere videokwaliteit.</string>
+    <string name="summary_seekbar_bitrate">Totale bitsnelheid van de stream. Verhogen voor een betere beeldkwaliteit, verlagen voor betere prestaties op tragere verbindingen. Met FRUC 2x ingeschakeld blijft dit totaal gelijk, maar wordt het over half zoveel frames verdeeld, waardoor de bitsnelheid per frame in feite verdubbelt.</string>
     <string name="title_checkbox_stretch_video">Rek video uit tot volledig scherm</string>
     <string name="title_checkbox_disable_warnings">Verberg waarschuwingsberichten</string>
     <string name="summary_checkbox_disable_warnings">Verberg on-screen verbindingswaarschuwingen tijdens het streamen</string>
-    <string name="category_audio_settings">Geluidsinstellingen</string>
-    <string name="title_checkbox_multi_controller">Multi-gamepad support</string>
+    <string name="category_audio_settings">§ 03 · Geluidsinstellingen</string>
+    <string name="title_checkbox_multi_controller">Automatische detectie van aangesloten gamepads</string>
     <string name="summary_checkbox_multi_controller">Deze optie uitvinken zorgt ervoor dat er altijd een gamepad beschikbaar is</string>
-    <string name="title_seekbar_deadzone">Pas analoge dode zone aan</string>
+    <string name="title_seekbar_deadzone">Dode zone van de analoge stick aanpassen</string>
     <string name="suffix_seekbar_deadzone">%</string>
     <string name="title_checkbox_xb1_driver">Xbox 360/One controller stuurprogramma</string>
-    <string name="summary_checkbox_xb1_driver">Gebruikt de ingebouwde USB stuurprogramma voor apparaten zonder Xbox controller ondersteuning</string>
-    <string name="category_on_screen_controls_settings">On-screen Controller Instellingen</string>
+    <string name="summary_checkbox_xb1_driver">Gebruikt het ingebouwde USB-stuurprogramma voor apparaten zonder native Xbox-controllerondersteuning</string>
+    <string name="category_on_screen_controls_settings">§ 08 · On-screen Controller Instellingen</string>
     <string name="title_checkbox_show_onscreen_controls">Laat on-screen controls zien</string>
     <string name="summary_checkbox_show_onscreen_controls">Geeft een virtuele controller weer op het touchscreen</string>
-    <string name="category_ui_settings">UI Installingen</string>
+    <string name="category_ui_settings">§ 05 · UI Instellingen</string>
     <string name="title_language_list">Taal</string>
-    <string name="summary_language_list">Taal te gebruiken in Moonlight</string>
+    <string name="summary_language_list">Taal die u voor VipleStream wilt gebruiken</string>
     <string name="title_checkbox_small_icon_mode">Gebruik kleine iconen</string>
     <string name="summary_checkbox_small_icon_mode">Gebruik kleine iconen in kolom onderdelen zodat meer items tegelijk zichtbaar worden</string>
-    <string name="category_host_settings">Host Instellingen</string>
+    <string name="category_host_settings">§ 04 · Host Instellingen</string>
     <string name="title_checkbox_enable_sops">Optimaliseer spel instellingen</string>
-    <string name="summary_checkbox_enable_sops">Sta GFE toe om spel instellingen te veranderen voor een optimale stream</string>
+    <string name="summary_checkbox_enable_sops">Laat de host-pc de weergavemodus en de spelinstellingen aanpassen aan de stream</string>
     <string name="title_checkbox_host_audio">Speel audio af op PC</string>
     <string name="summary_checkbox_host_audio">Speel audio af op de computer en op dit apparaat</string>
-    <string name="category_advanced_settings">Geavanceerde Instellingen</string>
-    <string name="title_video_format">Verander HEVC instellingen</string>
-    <string name="summary_video_format">HEVC verlaagt video bandbreedte vereisten maar benodigd een recent apparaat</string>
+    <string name="category_advanced_settings">§ 10 · Geavanceerde Instellingen</string>
+    <string name="title_video_format">Codec-instellingen wijzigen</string>
+    <string name="summary_video_format">Nieuwere codecs kunnen de benodigde videobandbreedte verlagen als je apparaat ze ondersteunt. De codeckeuze kan worden genegeerd als de hostsoftware of de GPU deze niet ondersteunt.</string>
     <string name="suffix_osc_opacity">%</string>
-    <string name="message_decoding_error">Moonlight is gecrasht door een compatibiliteitsprobleem met de video decoder van dit toestel. Zorg ervoor dat GeForce Experience bijgewerkt is naar de laatste versie op uw PC. Probeer de streamingsinstellingen te wijzigen bij blijvende crashes.</string>
+    <string name="message_decoding_error">VipleStream is gecrasht door een compatibiliteitsprobleem met de videodecoder van dit apparaat. Probeer de streaminginstellingen aan te passen als de crashes aanhouden.</string>
     <string name="scut_deleted_pc">PC verwijderd</string>
     <string name="scut_not_paired">PC niet gekoppeld</string>
     <string name="scut_pc_not_found">PC niet gevonden</string>
@@ -124,19 +118,12 @@
     <string name="pcview_menu_test_network">Netwerkconnectie testen</string>
     <string name="pcview_menu_details">Details Bekijken</string>
     <string name="nettest_title_waiting">Netwerkconnectie Testen</string>
-    <string name="nettest_text_waiting">Moonlight is uw netwerkverbinding aan het testen om te bepalen of NVIDIA GameStream geblokkeerd is.
-\n
-\nDit kan enkele seconden duren…</string>
+    <string name="nettest_text_waiting">VipleStream test uw netwerkverbinding om te bepalen of er benodigde poorten worden geblokkeerd.\n\nDit kan enkele seconden duren…</string>
     <string name="nettest_title_done">Netwerktest Compleet</string>
-    <string name="nettest_text_success">Uw netwerk lijkt Moonlight niet te blokkeren. Als u nog steeds problemen ondervindt met verbinden, controleer de firewall instellingen van uw PC.
-\n
-\nAls u probeert te streamen over het internet, installeer de Moonlight Internet Hosting Tool op uw PC en voer de inbegrepen Internet Streaming Tester uit om uw PC\'s internetverbinding te controleren.</string>
-    <string name="nettest_text_inconclusive">De netwerktest kon niet worden uitgevoerd omdat geen Moonlight netwerktesting servers bereikbaar zijn. Controleer uw internetverbinding of probeer later opnieuw.</string>
-    <string name="nettest_text_failure">De internetverbinding van dit toestel lijkt Moonlight te blokkeren. Streamen over het internet werkt mogelijks niet wanneer u verbonden bent met dit netwerk.
-\n
-\nDe volgende netwerkpoorten zijn geblokkeerd:
-\n</string>
-    <string name="nettest_text_blocked">De internetverbinding van dit toestel blokkeert Moonlight. Streamen over het internet werkt mogelijks niet wanneer u verbonden bent met dit netwerk.</string>
+    <string name="nettest_text_success">Uw netwerk lijkt VipleStream niet te blokkeren. Als u nog steeds problemen hebt met verbinden, controleer dan de firewallinstellingen van uw pc.\n\nAls u via internet probeert te streamen, moet uw host-pc ook van buiten uw thuisnetwerk bereikbaar zijn, bijvoorbeeld via een VPN zoals Tailscale of via port forwarding op uw router.</string>
+    <string name="nettest_text_inconclusive">De netwerktest kon niet worden uitgevoerd omdat geen van de verbindingstestservers van VipleStream bereikbaar was. Controleer uw internetverbinding of probeer het later opnieuw.</string>
+    <string name="nettest_text_failure">De huidige netwerkverbinding van uw apparaat lijkt VipleStream te blokkeren. Streamen via internet werkt mogelijk niet zolang u met dit netwerk verbonden bent.\n\nDe volgende netwerkpoorten zijn geblokkeerd:\n</string>
+    <string name="nettest_text_blocked">De huidige netwerkverbinding van uw apparaat blokkeert VipleStream. Streamen via internet werkt mogelijk niet zolang u met dit netwerk verbonden bent.</string>
     <string name="pair_already_in_progress">Koppelen al bezig</string>
     <string name="title_decoding_error">Video Decoder Gecrasht</string>
     <string name="title_decoding_reset">Video Instellingen Resetten</string>
@@ -159,7 +146,7 @@
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="resolution_prefix_native">Oorspronkelijk</string>
     <string name="title_audio_config_list">Surround sound configuratie</string>
-    <string name="category_input_settings">Invoerinstellingen</string>
+    <string name="category_input_settings">§ 06 · Invoerinstellingen</string>
     <string name="title_checkbox_touchscreen_trackpad">Gebruik het touchscreen als een trackpad</string>
     <string name="summary_osc_opacity">Maak de on-screen besturingselementen minder of meer transparant</string>
     <string name="title_checkbox_mouse_emulation">Muis simulatie via gamepad</string>
@@ -170,14 +157,14 @@
     <string name="summary_checkbox_vibrate_osc">Trilt uw apparaat om gerommel te simuleren voor de on-screen besturing</string>
     <string name="summary_only_l3r3">Alle virtuele knoppen verbergen behalve L3 en R3</string>
     <string name="title_reset_osc">Opgeslagen on-screen layout wissen</string>
-    <string name="dialog_title_reset_osc">Reset Layout</string>
-    <string name="toast_reset_osc_success">On-screen controle-elementen naar fabrieksinstellingen zetten</string>
-    <string name="title_osc_opacity">Transparantie van on-screen besturingselementen aanpassen</string>
+    <string name="dialog_title_reset_osc">Lay-out resetten</string>
+    <string name="toast_reset_osc_success">On-screen besturingselementen zijn teruggezet naar de standaardinstellingen</string>
+    <string name="title_osc_opacity">Ondoorzichtigheid van on-screen besturingselementen aanpassen</string>
     <string name="title_checkbox_enable_pip">Scherm-in-Scherm toeschouwermodus inschakelen</string>
     <string name="title_disable_frame_drop">Frames nooit overslaan</string>
     <string name="summary_disable_frame_drop">Kan micro-stotteren op sommige toestellen verminderen, maar kan vertraging verhogen</string>
     <string name="title_enable_hdr">HDR Inschakelen (Experimenteel)</string>
-    <string name="summary_enable_hdr">Stream HDR als het spel en de GPU van de PC dit ondersteund. HDR vereist een GTX 1000-reeks GPU of later.</string>
+    <string name="summary_enable_hdr">Stream HDR als het spel en de GPU van de PC dit ondersteunen. HDR vereist een GPU met ondersteuning voor HEVC Main 10-codering.</string>
     <string name="title_enable_perf_overlay">Prestatiestatistieken tonen tijdens het streamen</string>
     <string name="title_details">Details</string>
     <string name="delete_pc_msg">Bent u zeker dat u deze PC wilt verwijderen\?</string>
@@ -185,34 +172,24 @@
     <string name="help">Help</string>
     <string name="perf_overlay_streamdetails">Video stream: %1$s %2$.2f FPS</string>
     <string name="perf_overlay_incomingfps">Binnenkomende frame rate van het netwerk: %1$.2f FPS</string>
-    <string name="early_termination_error">Er is iets misgegaan op de host PC bij het starten van de stream.
-\n
-\nControleer of u geen DRM-beschermde inhoud heeft geopend op uw host PC. U kan ook de host PC proberen opnieuw op te starten.
-\n
-\nAls het probleem blijft duren, probeer uw GPU drivers en GeForce Experience opnieuw te installeren.</string>
+    <string name="early_termination_error">Er is iets misgegaan op uw host-pc bij het starten van de stream.\n\nZorg ervoor dat er geen DRM-beveiligde inhoud is geopend op uw host-pc. U kunt ook proberen uw host-pc opnieuw op te starten.</string>
     <string name="perf_overlay_netlatency">Gemiddelde netwerkvertraging: %1$d ms (variantie: %2$d ms)</string>
     <string name="addpc_wrong_sitelocal">Dat adres lijkt niet te kloppen. U moet het publieke IP-adres van uw router gebruiken om te kunnen streamen over het Internet.</string>
     <string name="title_native_res_dialog">Oorspronkelijke Resolutie Waarschuwing</string>
-    <string name="text_native_res_dialog">Oorspronkelijke resolutiemodes zijn niet officieel ondersteund door GeForce Experience, hierdoor zal de resolutie van uw host display niet automatisch ingesteld worden. U zal het manueel moeten instellen in het spel.
-\n
-\nAls u kiest om een aangepaste resolutie in het NVIDIA Controle Paneel in te stellen dat overeenkomt met uw de resolutie van uw apparaat, controleer a.u.b. of u NVIDIA\'s waarschuwingen in verband met mogelijke schade aan uw monitor, PC instabiliteit, en andere mogelijke problemen heeft gelezen en deze begrijpt.
-\n
-\nWij zijn niet verantwoordelijk voor problemen veroorzaakt door het instellen van een aangepaste resolutie op uw PC.
-\n
-\nTot slot, uw apparaat of host PC ondersteunt mogelijk streamen met oorspronkelijke resoluties niet. Als het niet werkt op uw toestel heeft u spijtig genoeg gewoon pech.</string>
+    <string name="text_native_res_dialog">De oorspronkelijke resolutie en/of FPS worden mogelijk niet ondersteund door de streamingserver. Waarschijnlijk moet u handmatig een bijpassende aangepaste weergavemodus voor de host-pc instellen.\n\nAls u in het NVIDIA-configuratiescherm een aangepaste resolutie wilt maken die overeenkomt met uw scherminstellingen, zorg er dan voor dat u de waarschuwing van NVIDIA over mogelijke schade aan de monitor, instabiliteit van de pc en andere potentiële problemen hebt gelezen en begrepen.\n\nWij zijn niet verantwoordelijk voor problemen die ontstaan door het maken van een aangepaste resolutie op uw pc.\n\nHet kan zijn dat uw monitor een benodigde weergaveconfiguratie niet ondersteunt. In dat geval kunt u proberen een virtuele monitor in te stellen. Tot slot: als uw apparaat of host-pc het streamen met een bepaalde resolutie of verversingssnelheid niet ondersteunt, hebt u helaas pech.</string>
     <string name="summary_fps_list">Verhogen voor een vloeiendere video stream. Verlagen voor betere prestaties op minder krachtige apparaten.</string>
     <string name="summary_audio_config_list">5.1 of 7.1 surround sound inschakelen voor home-cinema systemen</string>
     <string name="summary_checkbox_touchscreen_trackpad">Wanneer ingeschakeld functioneert het touchscreen als een trackpad. Wanneer uitgeschakeld bedient het touchscreen rechtstreeks de muiscursor.</string>
-    <string name="summary_checkbox_usb_bind_all">Gebruik Moonlight\'s USB driver voor alle ondersteunde gamepads, zelfs als een standaard Xbox controller aanwezig is</string>
+    <string name="summary_checkbox_usb_bind_all">Gebruik het USB-stuurprogramma van VipleStream voor alle ondersteunde gamepads, zelfs als er standaardondersteuning voor Xbox-controllers aanwezig is</string>
     <string name="dialog_text_reset_osc">Bent u zeker dat u uw opgeslagen on-screen controle-elementen wilt verwijderen\?</string>
     <string name="summary_enable_perf_overlay">Real-time prestatie-informatie tonen tijdens het streamen</string>
     <string name="title_checkbox_vibrate_fallback">Simuleer rumble-ondersteuning met trillingen</string>
     <string name="summary_checkbox_mouse_nav_buttons">Deze optie inschakelen kan problemen veroorzaken met rechts-klikken op sommige buggy apparaten</string>
-    <string name="summary_checkbox_vibrate_fallback">Laat uw apparaat trillen om gerommel te simuleren als uw gamepad dit niet ondersteund</string>
+    <string name="summary_checkbox_vibrate_fallback">Laat uw apparaat trillen om gerommel te simuleren als uw gamepad dit niet ondersteunt</string>
     <string name="title_only_l3r3">Enkel L3 en R3 tonen</string>
     <string name="title_checkbox_usb_bind_all">Standaard Xbox gamepad-ondersteuning overschrijven</string>
     <string name="summary_reset_osc">Herstelt alle on-screen besturingselementen naar hun originele grootte en positie</string>
-    <string name="dialog_title_osc_opacity">Transparantie wijzigen</string>
+    <string name="dialog_title_osc_opacity">Ondoorzichtigheid wijzigen</string>
     <string name="title_unlock_fps">Alle mogelijke frame rates ontgrendelen</string>
     <string name="summary_unlock_fps">Streamen op 90 of 120 FPS kan vertraging op high-end apparaten verminderen, maar het kan lag of instabiliteit veroorzaken op toestellen die het niet ondersteunen</string>
     <string name="summary_checkbox_enable_pip">Laat toe de stream te bekijken (maar niet bedienen) bij het multitasken</string>
@@ -221,12 +198,12 @@
     <string name="summary_enable_post_stream_toast">Toon een informatiebericht van de vertraging na de stream beëindigd is</string>
     <string name="help_loading_title">Hulpwijzer</string>
     <string name="perf_overlay_decoder">Decoder: %1$s</string>
-    <string name="perf_overlay_renderingfps">Rendering frame rate: %1$.2f FPS</string>
+    <string name="perf_overlay_renderingfps">Frame rate van de weergave: %1$.2f FPS</string>
     <string name="perf_overlay_netdrops">Frames overgeslagen door uw netwerkverbinding: %1$.2f%%</string>
     <string name="perf_overlay_dectime">Gemiddelde decodeertijd: %1$.2f ms</string>
     <string name="applist_menu_tv_channel">Toevoegen aan Kanaal</string>
     <!-- Array strings -->
-    <string name="videoformat_hevcalways">Gebruik HEVC altijd (mogelijkheid tot crashes)</string>
+    <string name="videoformat_hevcalways">Voorkeur voor HEVC</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Frame-interpolatie (FRUC 2×)</string>
     <string name="summary_enable_fruc">Verdubbelt de weergegeven framerate door tussen serverframes op het apparaat te interpoleren. Zelfde vloeiendheid met de helft van de bandbreedte. Voegt een beetje vertraging toe.\n\nAanbevolen: stel de host-FPS in op de helft van uw schermverversingsfrequentie (bijv. 45 voor 90 Hz, 60 voor 120 Hz).</string>
@@ -604,4 +581,6 @@
     <string name="vr_no_decoder_surface_detail">Geen decoder-Surface: %1$s</string>
     <string name="vr_openxr_session_failed">Starten van OpenXR-sessie mislukt</string>
     <string name="vr_openxr_session_failed_detail">Starten van OpenXR-sessie mislukt: %1$s</string>
+    <string name="title_checkbox_design_bold">Grote koppen</string>
+    <string name="summary_checkbox_design_bold">Gebruikt grotere koppen op het startscherm en grotere nummers op elke tegel. Uit geeft een eenvoudiger uiterlijk. Wordt van kracht zodra een scherm opnieuw wordt geopend.</string>
 </resources>

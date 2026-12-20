@@ -1527,6 +1527,26 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     toastMs = 6000;
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DXVK] host: videos in this game are blank with two GPUs (Dual-GPU VR is On)");
                     break;
+                case VIPLE_VR_NOTICE_GAME_NOT_IN_VR:
+                    // §VR-GAME-NOT-IN-VR：主機走 SteamVR 時啟動的遊戲開著卻沒進 VR。結束 VR 串流時主機會把這款遊戲一起關掉
+                    //（/cancel → quit_steam_game），所以不能寫「結束串流去桌面看」：要講明遊戲會關、到桌面要重開一次。
+                    // 提示框只放得下三行，句子要短（譯文會更長）
+                    text = tr("This game hasn't entered VR. If it isn't still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.");
+                    toastMs = 8000;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FOCUS] host: the game is open but has not entered VR");
+                    break;
+                case VIPLE_VR_NOTICE_STEAM_BUSY: {
+                    // §VR-STEAM-BUSY：主機上的 Steam 正在更新遊戲或做啟動前準備，完成後會自動啟動
+                    const unsigned kind = len >= 2 ? payload[1] : 0;
+                    text = (kind == 1)
+                        ? tr("Steam on the host is updating this game. The game starts by itself when the update is done.")
+                        : tr("Steam on the host is getting this game ready. The game starts by itself when that is done.");
+                    toastMs = 8000;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-HOLD] host: Steam is busy before it starts the game (kind=%u)",
+                                kind);
+                    break;
+                }
                 case VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE: {
                     // §VR-DUALGPU（2026-12-10）：client 選「啟用」但這一場協商改用單卡
                     m_VrDualUnavailableNoticed = true;

@@ -254,6 +254,10 @@ modules:
       # 0.5.11 起）是 stateful AV1，這個 patch 只加格式對應與 decoder 註冊，不改封包流程。
       - type: patch
         path: ffmpeg-v4l2m2m-av1.patch
+      # §MEDIA-CHUNK-EOF（2026-12-20）：chunked 傳輸（沒有 Content-Length，filesize 是 UINT64_MAX）收到結尾段後，
+      # http_read_stream 下一次讀會把關掉的連線誤判成 EIO；使用者貼的網址是 chunked 時，片尾會變成「連線中斷」並重試 60 秒。
+      - type: patch
+        path: ffmpeg-http-chunked-eof.patch
 
   # libplacebo 選 B（v7.360.1）。若和 FFmpeg 9 的 libav helper 編不過，退回 A：
   # Flathub 的 4d82c689 加 libplacebo-disable-internally-synchronized-queues.patch

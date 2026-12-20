@@ -4,6 +4,7 @@
 #include "nvpairingmanager.h"
 #include "identitymanager.h"
 #include "relaylookup.h"
+#include "pollgrace.h"
 #include "uiactivity.h"     // §HOST-ASLEEP
 #include "settings/streamingpreferences.h"
 
@@ -15,6 +16,7 @@
 #include <QCoreApplication>
 #include <QRandomGenerator>
 #include <QDateTime>     // VipleStream §K.X — currentMSecsSinceEpoch for wake-cadence deadline
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QTcpSocket>    // §LAN-PREF：輪詢前先用短逾時的 TCP 連線探區網位址
 
@@ -74,6 +76,8 @@ public:
     // they see the host come Online quickly, even if autoWakeOnLan == false.
     void notifyExplicitWake()
     {
+        // 使用者明確喚醒時取消恢復寬限，並立即叫醒等待（含寬限的 1 秒重試）
+        m_ResumeGraceCancelled.store(true);
         QMutexLocker locker(&m_WakeMutex);
         m_ExplicitWakeUntil = QDateTime::currentMSecsSinceEpoch() + EXPLICIT_WAKE_TTL_MS;
         m_WakeCondition.wakeAll();   // also interrupts any in-progress slow sleep
@@ -343,6 +347,15 @@ private:
 
         // Always fetch the applist the first time
         int pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
+        QElapsedTimer threadTimer;
+        threadTimer.start();
+        bool startedOnline = false;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            startedOnline = (m_Computer->state == NvComputer::CS_ONLINE);
+        }
+        bool everSucceeded = false;
+        int resumeGraceFailures = 0;
         while (!isInterruptionRequested()) {
             bool stateChanged = false;
             bool online = false;
@@ -614,9 +627,26 @@ private:
             // （原本的註解說「這條是唯一寫入的執行緒所以不用鎖」，那只保證了寫與寫不衝突）。
             // §REVIEW-1215 SV-R046：不修——輪詢途中被中斷的執行緒仍會寫入這一輪的結果，可能蓋掉新執行緒較新的狀態。
             // 跳過寫入會留下 state 與 onlineViaRelay 不一致的半套狀態；要修得讓新舊輪詢帶世代編號，沒有實測不動。
+            bool graceKeptOnline = false;
             {
                 QWriteLocker computerLock(&m_Computer->lock);
-                if (!online && m_Computer->state != NvComputer::CS_OFFLINE) {
+                if (online) {
+                    everSucceeded = true;
+                }
+                else if (m_Computer->state == NvComputer::CS_ONLINE && !m_ResumeGraceCancelled.load()) {
+                    const int nextFail = resumeGraceFailures + 1;
+                    const qint64 elapsedMs = threadTimer.elapsed();
+                    if (pollgrace::shouldKeepOnline(!everSucceeded, nextFail, elapsedMs, startedOnline)) {
+                        resumeGraceFailures = nextFail;
+                        graceKeptOnline = true;
+                    }
+                }
+                else if (m_Computer->state != NvComputer::CS_ONLINE) {
+                    // 已被外部路徑（例如 checkHostResponding → markHostUnreachable）標為離線，不再寬限
+                    startedOnline = false;
+                }
+
+                if (!online && !graceKeptOnline && m_Computer->state != NvComputer::CS_OFFLINE) {
                     qInfo() << hostName << "is now offline";
                     m_Computer->state = NvComputer::CS_OFFLINE;
                     stateChanged = true;
@@ -625,15 +655,26 @@ private:
                 // VipleStream: expose relay-only reachability to the session layer
                 // so /launch (and /quit) can skip direct HTTPS and go straight to
                 // relay proxy instead of waiting for the direct request to time out.
-                if (m_Computer->onlineViaRelay != relayOnly) {
+                if (!graceKeptOnline && m_Computer->onlineViaRelay != relayOnly) {
                     m_Computer->onlineViaRelay = relayOnly;
                     stateChanged = true;
                 }
             }
+            if (graceKeptOnline) {
+                qInfo().noquote() << QStringLiteral("[VIPLE-POLL] %1 did not answer right after polling resumed (%2/%3) - keeping it online for now")
+                                         .arg(hostName)
+                                         .arg(resumeGraceFailures)
+                                         .arg(pollgrace::kMaxFailures);
+                stateChanged = false;
+                // 寬限提早重試時不要沿用 1 秒前的 relay 失敗快取
+                m_RelayLookupAtMs = 0;
+            }
 
             // Grab the applist if it's empty or it's been long enough that we need to refresh
             // Skip if relay-only (TCP HTTP unreachable — can't fetch app list)
-            pollsSinceLastAppListFetch++;
+            if (!graceKeptOnline) {
+                pollsSinceLastAppListFetch++;
+            }
             if (m_AppListRefresh.exchange(false)) {
                 pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;  // §VR-LAUNCHER：模式切換，立刻重抓
             }
@@ -644,7 +685,7 @@ private:
                         m_Computer->pairState == NvComputer::PS_PAIRED &&
                         (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH);
             }
-            if (!relayOnly && shouldFetchAppList) {
+            if (!graceKeptOnline && !relayOnly && shouldFetchAppList) {
                 // Notify prior to the app list poll since it may take a while, and we don't
                 // want to delay onlining of a machine, especially if we already have a cached list.
                 if (stateChanged) {
@@ -692,8 +733,8 @@ private:
                 // §REVIEW-1215 R046：sleepMs 與等待必須在同一把 m_WakeMutex 下計算／進入，
                 // 否則 notifyExplicitWake() 落在檢查與 wait 之間時 wakeAll 沒有等待者，會睡滿 60 秒
                 const bool explicitWakeActive = (m_ExplicitWakeUntil > nowMs);
-                unsigned long sleepMs = POLL_INTERVAL_FAST_MS;
-                if (isOffline && !autoWake && !explicitWakeActive) {
+                unsigned long sleepMs = graceKeptOnline ? pollgrace::kRetryIntervalMs : POLL_INTERVAL_FAST_MS;
+                if (!graceKeptOnline && isOffline && !autoWake && !explicitWakeActive) {
                     sleepMs = POLL_INTERVAL_SLOW_MS;
                 }
                 qint64 deadlineMs = QDateTime::currentMSecsSinceEpoch() + (qint64)sleepMs;
@@ -731,6 +772,7 @@ private:
     StreamingPreferences* m_Prefs;       // VipleStream §K.X — for autoWakeOnLan gating
     ComputerManager* m_Manager;          // §VR-LAUNCHER：app 清單模式與世代號
     std::atomic<bool> m_AppListRefresh {false};
+    std::atomic<bool> m_ResumeGraceCancelled {false};
     bool m_UserActiveSent = false;       // §HOST-ASLEEP：上一次輪詢有沒有帶 vipleactive=1（只給 log；只在輪詢執行緒存取）
     qint64 m_LanProbeAtMs = 0;           // §LAN-PREF：上次探區網位址的時間（只在輪詢執行緒存取）
     // §REVIEW-1127 qt_ui #4：relay lookup 的快取與 relay-only 時 /serverinfo proxy 的間隔（只在輪詢執行緒存取）

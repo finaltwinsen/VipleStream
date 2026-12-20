@@ -41,7 +41,7 @@
     <string name="nettest_title_waiting">در حال آزمایش اتصال شبکه</string>
     <string name="nettest_text_waiting">VipleStream در حال آزمایش اتصال شبکه شماست تا مشخص کند آیا درگاه‌های لازم مسدود شده‌اند یا نه.\n\nاین کار ممکن است چند ثانیه طول بکشد…</string>
     <string name="nettest_title_done">آزمایش شبکه کامل شد</string>
-    <string name="nettest_text_success">به نظر نمی‌رسد شبکه شما VipleStream را مسدود کند. اگر همچنان در اتصال مشکل دارید، تنظیمات دیوار آتش رایانه خود را بررسی کنید.\n\nاگر می‌خواهید از طریق اینترنت پخش کنید، ابزار میزبانی اینترنتی VipleStream-Server را روی رایانه خود نصب کنید و آزمایشگر پخش اینترنتی همراه آن را اجرا کنید تا اتصال اینترنت رایانه‌تان بررسی شود.</string>
+    <string name="nettest_text_success">به نظر نمی‌رسد شبکه شما VipleStream را مسدود کند. اگر همچنان در اتصال مشکل دارید، تنظیمات دیوار آتش رایانه خود را بررسی کنید.\n\nاگر می‌خواهید از طریق اینترنت پخش کنید، رایانه میزبان شما باید از بیرون شبکه خانگی‌تان نیز در دسترس باشد؛ برای مثال از طریق یک VPN مانند Tailscale یا با انتقال درگاه در روتر شما.</string>
     <string name="nettest_text_inconclusive">آزمایش شبکه انجام نشد، زیرا هیچ‌یک از سرورهای آزمایش اتصال VipleStream در دسترس نبودند. اتصال اینترنت خود را بررسی کنید یا بعداً دوباره امتحان کنید.</string>
     <string name="nettest_text_failure">به نظر می‌رسد اتصال شبکه فعلی دستگاه شما VipleStream را مسدود می‌کند. ممکن است پخش از طریق اینترنت هنگام اتصال به این شبکه کار نکند.\n\nدرگاه‌های شبکه زیر مسدود بودند:\n</string>
     <string name="nettest_text_blocked">اتصال شبکه فعلی دستگاه شما VipleStream را مسدود می‌کند. ممکن است پخش از طریق اینترنت هنگام اتصال به این شبکه کار نکند.</string>
@@ -68,9 +68,7 @@
     <string name="error_pc_offline">رایانه آفلاین است</string>
     <string name="error_manager_not_running">سرویس ComputerManager در حال اجرا نیست. لطفاً چند ثانیه صبر کنید یا برنامه را دوباره راه‌اندازی کنید.</string>
     <string name="error_unknown_host">یافتن میزبان ناموفق بود</string>
-    <string name="error_404">GFE خطای HTTP 404 برگرداند. مطمئن شوید رایانه شما از یک GPU پشتیبانی‌شده استفاده می‌کند.
-	    استفاده از نرم‌افزار دسکتاپ از راه دور نیز می‌تواند باعث این خطا شود. رایانه را دوباره راه‌اندازی کنید یا GFE را دوباره نصب کنید.
-    </string>
+    <string name="error_404">رایانه میزبان خطای HTTP 404 برگرداند. مطمئن شوید VipleStream-Server (یا Sunshine) روی رایانه میزبان شما در حال اجرا و به‌روز است، سپس رایانه میزبان را دوباره راه‌اندازی کنید.</string>
     <string name="title_decoding_error">رمزگشای ویدئو از کار افتاد</string>
     <string name="message_decoding_error">VipleStream به دلیل ناسازگاری با رمزگشای ویدئوی این دستگاه از کار افتاد. اگر این مشکل ادامه داشت، تنظیمات پخش را تغییر دهید.</string>
     <string name="title_decoding_reset">تنظیمات ویدئو بازنشانی شد</string>
@@ -101,8 +99,7 @@
     <string name="conn_terminated_msg">اتصال قطع شد.</string>
     <string name="error_code_prefix">کد خطا:</string>
     <string name="ip_hint">نشانی IP رایانه میزبان</string>
-    <string name="searching_pc">در حال جستجوی رایانه‌های میزبان در شبکه محلی شما…\n\n
-        مطمئن شوید VipleStream-Server (یا Sunshine) روی رایانه میزبان در حال اجراست، یا GameStream در تنظیمات SHIELD برنامه GeForce Experience فعال است.</string>
+    <string name="searching_pc">در حال جستجوی رایانه‌های میزبان در شبکه محلی شما…\n\nمطمئن شوید VipleStream-Server (یا Sunshine) روی رایانه میزبان شما در حال اجراست.</string>
     <string name="yes">بله</string>
     <string name="no">خیر</string>
     <string name="lost_connection">اتصال با رایانه قطع شد</string>
@@ -238,7 +235,7 @@
     <string name="summary_checkbox_small_icon_mode">تصاویر جلد کوچک‌تر در شبکه برنامه‌ها باعث می‌شود برنامه‌های بیشتری روی صفحه دیده شوند</string>
     <string name="category_host_settings">§ 04 · تنظیمات میزبان</string>
     <string name="title_checkbox_enable_sops">بهینه‌سازی تنظیمات بازی</string>
-    <string name="summary_checkbox_enable_sops">اجازه به GFE برای تغییر تنظیمات بازی جهت پخش بهینه</string>
+    <string name="summary_checkbox_enable_sops">به رایانه میزبان اجازه می‌دهد برای هماهنگی با پخش، حالت نمایش خود را عوض کند و تنظیمات بازی را تغییر دهد</string>
     <string name="title_checkbox_host_audio">پخش صدا روی رایانه</string>
     <string name="summary_checkbox_host_audio">پخش صدا هم از رایانه و هم از این دستگاه</string>
     <string name="category_advanced_settings">§ 10 · تنظیمات پیشرفته</string>
@@ -573,4 +570,6 @@
     <string name="vr_no_decoder_surface_detail">Surface رمزگشا موجود نیست: %1$s</string>
     <string name="vr_openxr_session_failed">شروع نشست OpenXR ناموفق بود</string>
     <string name="vr_openxr_session_failed_detail">شروع نشست OpenXR ناموفق بود: %1$s</string>
+    <string name="title_checkbox_design_bold">عنوان‌های بزرگ</string>
+    <string name="summary_checkbox_design_bold">از عنوان‌های بزرگ‌تر در صفحه اصلی و شماره‌های بزرگ‌تر روی هر کاشی استفاده می‌کند. در حالت خاموش ظاهر ساده‌تری دارد. هنگام باز شدن بعدی صفحه اعمال می‌شود.</string>
 </resources>

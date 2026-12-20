@@ -19,31 +19,24 @@
     <string name="pcview_menu_details">Details anzeigen</string>
     <!-- Network test strings -->
     <string name="nettest_title_waiting">Netzwerkverbindung wird getestet</string>
-    <string name="nettest_text_waiting">Moonlight testet Ihre Netzwerkverbindung, um festzustellen, ob NVIDIA GameStream blockiert ist.
-\n
-\nDies kann einige Sekunden dauern…</string>
+    <string name="nettest_text_waiting">VipleStream testet deine Netzwerkverbindung, um festzustellen, ob benötigte Ports blockiert sind.\n\nDies kann einige Sekunden dauern…</string>
     <string name="nettest_title_done">Netzwerktest abgeschlossen</string>
-    <string name="nettest_text_success">Dein Netzwerk scheint Moonlight nicht zu blockieren. Wenn du weiterhin Probleme mit der Verbindung hast, überprüfe die Firewall-Einstellungen deines Hosts
-\n
-\nWenn du versuchst, über das Internet zu streamen, installiere das Moonlight Internet Hosting Tool auf deinem Host und führe den mitgelieferten Internet-Streaming-Tester aus, um die Internetverbindung des Hosts zu überprüfen.</string>
-    <string name="nettest_text_inconclusive">Der Netzwerktest konnte nicht durchgeführt werden, da keiner der Verbindungstestserver von Moonlight erreichbar war. Überprüfe deine Internetverbindung oder versuche es später noch einmal.</string>
-    <string name="nettest_text_failure">Die aktuelle Netzwerkverbindung deines Geräts scheint Moonlight zu blockieren. Das Streaming über das Internet funktioniert möglicherweise nicht, während du mit diesem Netzwerk verbunden bist.
-\n
-\nFolgende Netzwerkports wurden blockiert:
-\n</string>
-    <string name="nettest_text_blocked">Die aktuelle Netzwerkverbindung deines Geräts blockiert Moonlight. Das Streaming über das Internet funktioniert möglicherweise nicht, während du mit diesem Netzwerk verbunden bist.</string>
+    <string name="nettest_text_success">Dein Netzwerk scheint VipleStream nicht zu blockieren. Wenn du weiterhin Verbindungsprobleme hast, überprüfe die Firewall-Einstellungen deines PCs.\n\nWenn du über das Internet streamen möchtest, muss dein Host-PC auch von außerhalb deines Heimnetzwerks erreichbar sein, zum Beispiel über ein VPN wie Tailscale oder über eine Portweiterleitung in deinem Router.</string>
+    <string name="nettest_text_inconclusive">Der Netzwerktest konnte nicht durchgeführt werden, da keiner der Verbindungstestserver von VipleStream erreichbar war. Überprüfe deine Internetverbindung oder versuche es später erneut.</string>
+    <string name="nettest_text_failure">Die aktuelle Netzwerkverbindung deines Geräts scheint VipleStream zu blockieren. Streaming über das Internet funktioniert möglicherweise nicht, solange du mit diesem Netzwerk verbunden bist.\n\nFolgende Netzwerkports wurden blockiert:\n</string>
+    <string name="nettest_text_blocked">Die aktuelle Netzwerkverbindung deines Geräts blockiert VipleStream. Streaming über das Internet funktioniert möglicherweise nicht, solange du mit diesem Netzwerk verbunden bist.</string>
     <!-- Pair messages -->
     <string name="pairing">Koppeln…</string>
     <string name="pair_pc_offline">Host ist offline</string>
-    <string name="pair_pc_ingame">Auf dem Host ist bereits eine App aktiv. Du musst die App vor dem koppeln beenden.</string>
+    <string name="pair_pc_ingame">Auf dem Host ist bereits eine App aktiv. Du musst die App vor dem Koppeln beenden.</string>
     <string name="pair_pairing_title">Koppeln</string>
-    <string name="pair_pairing_msg">Bitte gebe folgenden PIN auf deinem Host ein:</string>
+    <string name="pair_pairing_msg">Bitte gib die folgende PIN auf deinem Host ein:</string>
     <string name="pair_incorrect_pin">PIN inkorrekt</string>
     <string name="pair_fail">Koppeln fehlgeschlagen</string>
     <string name="pair_already_in_progress">Koppeln bereits im Gange</string>
     <!-- WOL messages -->
     <string name="wol_pc_online">Host ist online</string>
-    <string name="wol_no_mac">Host konnte nicht aufgeweckt werden, da GFE keine MAC-Adresse gesendet hat</string>
+    <string name="wol_no_mac">Der Host-PC kann nicht aufgeweckt werden, da keine MAC-Adresse gespeichert ist</string>
     <string name="wol_waking_pc">Host wird aufgeweckt…</string>
     <string name="wol_waking_msg">Es kann einige Momente dauern deinen Host aufzuwecken. Sollte dies fehlschlagen, stelle bitte sicher, dass Wake-On-LAN korrekt konfiguriert ist.</string>
     <string name="wol_fail">Senden der Wake-On-LAN Pakete ist fehlgeschlagen</string>
@@ -56,9 +49,9 @@
     <string name="error_pc_offline">Host ist offline</string>
     <string name="error_manager_not_running">Der ComputerManager Dienst läuft nicht. Bitte warte ein paar Sekunden oder starte die App neu.</string>
     <string name="error_unknown_host">Hostname konnte nicht aufgelöst werden</string>
-    <string name="error_404">GFE ist auf einen HTTP 404 Fehler gestoßen. Stelle sicher, dass die GPU deines Hosts unterstützt wird. Die Verwendung von Remote-Desktop Software kann ebenso diesen Fehler verursachen. Starte deinen Host neu oder installiere GFE neu.</string>
+    <string name="error_404">Der Host-PC hat den Fehler HTTP 404 zurückgegeben. Stelle sicher, dass VipleStream-Server (oder Sunshine) auf deinem Host-PC läuft und auf dem neuesten Stand ist, und versuche dann, den Host-PC neu zu starten.</string>
     <string name="title_decoding_error">Video Dekodierer ist abgestürzt</string>
-    <string name="message_decoding_error">Moonlight ist wegen einer Inkompatibilität zu dem Video Dekodierer deines Gerätes abgestürzt. Stelle sicher, dass die GeForce Experience Version auf deinem Host auf dem neuesten Stand ist. Sollten weiterin Abstürze auftreten, versuche deine Streaming Einstellungen zu ändern.</string>
+    <string name="message_decoding_error">VipleStream ist wegen einer Inkompatibilität mit dem Video-Dekodierer dieses Geräts abgestürzt. Versuche, die Streaming-Einstellungen anzupassen, wenn weiterhin Abstürze auftreten.</string>
     <string name="title_decoding_reset">Video Einstellungen zurücksetzen</string>
     <string name="message_decoding_reset">Der Video Dekodierer deines Geräts ist wiederholt mit den ausgewählten Einstellungen abgestürzt. Deine Streamingeinstellungen wurden zurückgesetzt.</string>
     <string name="error_usb_prohibited">USB Zugriff ist administrativ unterbunden. Bitte überprüfen sie ihre Knox oder MDM Einstellungen.</string>
@@ -83,10 +76,8 @@
     <string name="conn_terminated_title">Verbindung beendet</string>
     <string name="conn_terminated_msg">Die Verbindung wurde beendet</string>
     <!-- General strings -->
-    <string name="ip_hint">IP-Adresse des GeForce Hosts</string>
-    <string name="searching_pc">Suche nach Hosts auf denen GeForce Experience aktiv ist…
-\n
-\nStelle sicher, dass GameStream in den GeForce Experience SHIELD-Einstellungen aktiviert ist.</string>
+    <string name="ip_hint">IP-Adresse des Host-PCs</string>
+    <string name="searching_pc">Suche nach Host-PCs in deinem lokalen Netzwerk…\n\nStelle sicher, dass VipleStream-Server (oder Sunshine) auf deinem Host-PC läuft.</string>
     <string name="yes">Ja</string>
     <string name="no">Nein</string>
     <string name="lost_connection">Verbindung zum Host verloren</string>
@@ -129,19 +120,19 @@
     <string name="addpc_enter_ip">Du musst eine IP-Adresse eingeben</string>
     <string name="addpc_wrong_sitelocal">Diese Adresse sieht falsch aus. Du musst die öffentliche IP-Adresse deines Routers benutzen, um übers Internet zu Streamen.</string>
     <!-- Preferences -->
-    <string name="category_basic_settings">Allgemeine Einstellungen</string>
+    <string name="category_basic_settings">§ 01 · Allgemeine Einstellungen</string>
     <string name="title_resolution_list">Videoauflösung</string>
     <string name="summary_resolution_list">Erhöhen für klarere Bilder. Reduzieren für flüssigere Darstellung auf langsameren Geräten und Netzwerken.</string>
     <string name="title_fps_list">Video Framerate</string>
     <string name="summary_fps_list">Erhöhen für einen gleichmäßigeren Video-Stream. Verringern um auf langsameren Geräten eine bessere Performance zu erzielen.</string>
     <string name="title_seekbar_bitrate">Video Bitrate</string>
-    <string name="summary_seekbar_bitrate">Erhöhen für einen schärferen Video-Stream. Verringern um auf langsameren Geräten eine bessere Performance zu erzielen.</string>
+    <string name="summary_seekbar_bitrate">Gesamtbitrate des Streams. Erhöhen für bessere Bildqualität, verringern für bessere Leistung bei langsameren Verbindungen. Mit aktiviertem FRUC 2x bleibt dieser Gesamtwert gleich, verteilt sich aber auf halb so viele Frames, sodass sich die Bitrate pro Frame effektiv verdoppelt.</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbit/s</string>
     <string name="title_checkbox_stretch_video">Video auf Vollbildschirm strecken</string>
-    <string name="category_audio_settings">Audio Einstellungen</string>
+    <string name="category_audio_settings">§ 03 · Audio Einstellungen</string>
     <string name="title_audio_config_list">Surround Sound Konfiguration </string>
     <string name="summary_audio_config_list">Aktivieren von 5.1- oder 7.1-Surround-Sound für Heimkinosysteme</string>
-    <string name="category_input_settings">Controller Einstellungen</string>
+    <string name="category_input_settings">§ 06 · Eingabe-Einstellungen</string>
     <string name="title_checkbox_touchscreen_trackpad">Touchscreen als Trackpad</string>
     <string name="summary_checkbox_touchscreen_trackpad">Wenn aktiviert, verhält sich der Touchscreen wie ein Trackpad. Wenn es deaktiviert ist, steuert der Touchscreen den Mauszeiger direkt.</string>
     <string name="title_checkbox_multi_controller">Automatische Controller Erkennung</string>
@@ -152,19 +143,19 @@
     <string name="suffix_seekbar_deadzone">%</string>
     <string name="title_checkbox_xb1_driver">Xbox 360/One Controller Treiber</string>
     <string name="summary_checkbox_xb1_driver">Aktiviert den eingebauten USB Treiber für Geräte die keine Xbox-Controller Unterstützung haben</string>
-    <string name="title_checkbox_usb_bind_all">Android Controller Unterstützung überschreiben</string>
-    <string name="summary_checkbox_usb_bind_all">Erzwingt die Verwendung von Moonlights USB Treiber für alle Xbox kompatiblen Controller</string>
+    <string name="title_checkbox_usb_bind_all">Native Xbox-Controller-Unterstützung überschreiben</string>
+    <string name="summary_checkbox_usb_bind_all">Den USB-Treiber von VipleStream für alle unterstützten Gamepads verwenden, auch wenn native Unterstützung für Xbox-Controller vorhanden ist</string>
     <string name="title_checkbox_mouse_emulation">Maus Emulation via Controller</string>
     <string name="summary_checkbox_mouse_emulation">Langes gedrückt halten der Start-Taste wechselt in den Maus Modus</string>
     <string name="title_checkbox_mouse_nav_buttons">Vor- und Zurück-Tasten aktivieren</string>
     <string name="summary_checkbox_mouse_nav_buttons">Aktivierung dieser Option kann auf fehleranfälligen Geräten Rechts-Clicks verunmöglichen</string>
     <string name="title_checkbox_flip_face_buttons">Tasten umkehren</string>
     <string name="summary_checkbox_flip_face_buttons">Kehrt die Tasten A/B und X/Y für Controller und Bildschirmsteuerung um</string>
-    <string name="category_on_screen_controls_settings">On-Screen-Controller Einstellungen</string>
+    <string name="category_on_screen_controls_settings">§ 08 · On-Screen-Controller Einstellungen</string>
     <string name="title_checkbox_show_onscreen_controls">On-Screen-Controller einblenden</string>
     <string name="summary_checkbox_show_onscreen_controls">Blendet einen virtuellen Controller als Overlay auf dem Touchscreen ein</string>
     <string name="title_checkbox_vibrate_osc">Vibrationen aktivieren</string>
-    <string name="summary_checkbox_vibrate_osc">Vibrieren als haptisches Feedback für den On-Screen-Controller</string>
+    <string name="summary_checkbox_vibrate_osc">Lässt das Gerät vibrieren, um die Controller-Vibration für den On-Screen-Controller zu emulieren</string>
     <string name="title_only_l3r3">Nur L3 und R3 einblenden</string>
     <string name="summary_only_l3r3">Alle virtuellen Tasten außer L3 und R3 ausblenden</string>
     <string name="title_reset_osc">Gespeichertes On-Screen-Controller Layout zurücksetzen</string>
@@ -172,58 +163,48 @@
     <string name="dialog_title_reset_osc">Layout zurücksetzen</string>
     <string name="dialog_text_reset_osc">Bist du sicher, dass du das gespeicherte On-Screen-Controllertsten Layout löschen willst\?</string>
     <string name="toast_reset_osc_success">On-Screen-Controller wurde zurückgesetzt</string>
-    <string name="title_osc_opacity">Transparenz der On-Screen-Controllertasten ändern</string>
+    <string name="title_osc_opacity">Deckkraft der On-Screen-Controllertasten ändern</string>
     <string name="summary_osc_opacity">On-Screen-Controllertasten auf dem Bildschirm mehr/weniger transparent machen</string>
     <string name="suffix_osc_opacity">%</string>
-    <string name="dialog_title_osc_opacity">Transparenz ändern</string>
-    <string name="category_ui_settings">UI Einstellungen</string>
+    <string name="dialog_title_osc_opacity">Deckkraft ändern</string>
+    <string name="category_ui_settings">§ 05 · UI Einstellungen</string>
     <string name="title_checkbox_enable_pip">Aktivieren des Bild-in-Bild Modus</string>
     <string name="summary_checkbox_enable_pip">Ermöglicht die Anzeige (aber nicht die Steuerung) des Streams während des Multitasking</string>
     <string name="title_language_list">Sprache</string>
-    <string name="summary_language_list">Sprache die Moonlight verwenden soll</string>
+    <string name="summary_language_list">Sprache, die VipleStream verwenden soll</string>
     <string name="title_checkbox_small_icon_mode">Verwende kleine Cover</string>
     <string name="summary_checkbox_small_icon_mode">Verwende kleine Cover in der Rasteransicht, um mehr gleichzeitig anzeigen zu können</string>
-    <string name="category_host_settings">Host Einstellungen</string>
+    <string name="category_host_settings">§ 04 · Host Einstellungen</string>
     <string name="title_checkbox_enable_sops">Spieleinstellungen optimieren</string>
-    <string name="summary_checkbox_enable_sops">GFE erlauben, die Spieleinstellungen für ein optimales Streaming zu ändern</string>
+    <string name="summary_checkbox_enable_sops">Dem Host-PC erlauben, passend zum Stream den Anzeigemodus zu wechseln und die Spieleinstellungen anzupassen</string>
     <string name="title_checkbox_host_audio">Audio auf dem Host wiedergeben</string>
     <string name="summary_checkbox_host_audio">Audio auf dem Host und auf diesem Gerät wiedergeben</string>
-    <string name="category_advanced_settings">Erweiterte Einstellungen</string>
+    <string name="category_advanced_settings">§ 10 · Erweiterte Einstellungen</string>
     <string name="title_disable_frame_drop">Nie Frames Überspringen</string>
     <string name="title_unlock_fps">Alle möglichen Framerates freischalten</string>
     <string name="summary_unlock_fps">Streaming mit 90 oder 120 FPS kann die Latenz auf High-End-Geräten verringern, kann aber bei Geräten, die dies nicht unterstützen, zu stottern oder Instabilität führen</string>
     <string name="title_checkbox_disable_warnings">Warnhinweise deaktivieren</string>
     <string name="summary_checkbox_disable_warnings">On-Screen Warnmeldungen während des Streaming deaktivieren</string>
     <string name="summary_disable_frame_drop">Kann das Mikro-Ruckeln auf einigen Geräten reduzieren, allerdings erhöht dies gleichzeitig die Latenz</string>
-    <string name="title_video_format">HEVC Einstellungen ändern</string>
-    <string name="summary_video_format">HEVC verringert die Video-Bandbreitenanforderung, funktioniert allerdings nur auf sehr neuen Geräten</string>
+    <string name="title_video_format">Codec-Einstellungen ändern</string>
+    <string name="summary_video_format">Neuere Codecs können die benötigte Videobandbreite senken, wenn dein Gerät sie unterstützt. Die Codec-Auswahl kann ignoriert werden, wenn sie von der Host-Software oder der GPU nicht unterstützt wird.</string>
     <string name="title_enable_hdr">HDR aktivieren (experimentell)</string>
-    <string name="summary_enable_hdr">HDR-Streaming sofern dies von der Host-GPU unterstützt wird. HDR erfordert eine GPU der GTX 1000 Serie oder neuer.</string>
+    <string name="summary_enable_hdr">Streamt HDR, wenn das Spiel und die GPU des PCs dies unterstützen. HDR erfordert eine GPU mit Unterstützung für HEVC-Main-10-Codierung.</string>
     <string name="title_enable_perf_overlay">Performance Overlay aktivieren</string>
     <string name="summary_enable_perf_overlay">Leistungsmerkmale während des Streamens in Echtzeit einblenden</string>
     <string name="title_enable_post_stream_toast">Zeige Latenz-Informationen nach dem Streaming</string>
     <string name="summary_enable_post_stream_toast">Anzeige einer Informationsmeldung über die Latenz nach dem Ende des Streams</string>
     <string name="resolution_prefix_native">Nativ</string>
-    <string name="text_native_res_dialog">Native Auflösungsmodi werden von GeForce Experience nicht offiziell unterstützt, daher wird es die Auflösung deines Host-Displays nicht selbst einstellen. Du musst sie manuell im Spiel setzen.
-\n
-\nWenn du eine benutzerdefinierte Auflösung in der NVIDIA Systemsteuerung erstellst, um die Auflösung deines Geräts anzupassen, stelle bitte sicher, dass du die Warnung von NVIDIA bezüglich möglicher Monitorschäden, PC-Instabilität und anderer potenzieller Probleme gelesen und verstanden hast.
-\n
-\nWir sind nicht verantwortlich für Probleme, die aus der Erstellung einer angepassten Auflösung auf deinem PC resultieren.
-\n
-\nSchließlich kann es sein, dass dein Gerät oder dein Host das Streaming in nativer Auflösung nicht unterstützt. Wenn es auf deinem Gerät nicht funktioniert, hast du leider Pech gehabt.</string>
+    <string name="text_native_res_dialog">Native Auflösung und/oder FPS werden vom Streaming-Server möglicherweise nicht unterstützt. Wahrscheinlich musst du für den Host-PC manuell einen passenden benutzerdefinierten Anzeigemodus einrichten.\n\nWenn du in der NVIDIA Systemsteuerung eine benutzerdefinierte Auflösung erstellen möchtest, die zu deinen Bildschirmeinstellungen passt, stelle bitte sicher, dass du die Warnung von NVIDIA zu möglichen Monitorschäden, PC-Instabilität und anderen potenziellen Problemen gelesen und verstanden hast.\n\nWir sind nicht für Probleme verantwortlich, die durch das Erstellen einer benutzerdefinierten Auflösung auf deinem PC entstehen.\n\nMöglicherweise unterstützt dein Monitor eine erforderliche Anzeigekonfiguration nicht. In diesem Fall kannst du versuchen, einen virtuellen Monitor einzurichten. Und schließlich: Wenn dein Gerät oder dein Host-PC das Streaming mit einer bestimmten Auflösung oder Aktualisierungsrate nicht unterstützt, hast du leider Pech gehabt.</string>
     <string name="title_native_res_dialog">Native Auflösungswarnung</string>
     <string name="check_ports_msg">Überprüfe deine Firewall und Portweiterleitungsregeln für folgende(n) Port(s):</string>
-    <string name="early_termination_error">Beim Starten des Streams auf deinem Host ist etwas schief gelaufen.
-\n
-\nStelle sicher, dass du keine DRM-geschützten Inhalte auf deinem Host geöffnet hast. Du kannst auch versuchen, deinen Host neu zu starten.
-\n
-\nWenn das Problem weiterhin besteht, versuche deinen GPU-Treiber und GeForce Experience neu zu installieren.</string>
+    <string name="early_termination_error">Beim Starten des Streams ist auf deinem Host-PC etwas schiefgelaufen.\n\nStelle sicher, dass auf deinem Host-PC keine DRM-geschützten Inhalte geöffnet sind. Du kannst auch versuchen, deinen Host-PC neu zu starten.</string>
     <string name="pcview_menu_header_unknown">Aktualisiere</string>
     <string name="pcview_menu_header_offline">Offline</string>
     <string name="pcview_menu_header_online">Online</string>
     <!-- Array strings -->
-    <string name="videoformat_auto">Automatisch</string>
-    <string name="videoformat_hevcalways">Immer HEVC verwenden (könnte Crashes verursachen)</string>
+    <string name="videoformat_auto">Automatisch (empfohlen)</string>
+    <string name="videoformat_hevcalways">HEVC bevorzugen</string>
     <string name="title_frame_pacing">Video Frame-Pacing</string>
     <string name="summary_frame_pacing">Lege fest, wie die Videolatenz und die flüssige Wiedergabe ausgeglichen werden sollen</string>
     <string name="resolution_prefix_native_fullscreen">Natives Vollbild</string>
@@ -251,31 +232,29 @@
     <string name="title_troubleshooting">Anleitung zur Fehlersuche</string>
     <string name="title_privacy_policy">Datenschutzbestimmungen</string>
     <string name="title_checkbox_enable_audiofx">Unterstützung des System-Equalizer aktivieren</string>
-    <string name="summary_setup_guide">Zeige Anweisungen zum Einrichten Ihres Gaming-PCs für das Streaming an</string>
+    <string name="summary_setup_guide">Zeige Anweisungen zum Einrichten deines Gaming-PCs für das Streaming an</string>
     <string name="title_checkbox_absolute_mouse_mode">Modus für ferngesteuerte Maus</string>
-    <string name="category_help">Hilfe</string>
+    <string name="category_help">§ 12 · Hilfe</string>
     <string name="title_setup_guide">Einstellungsanleitung</string>
-    <string name="summary_privacy_policy">Moonlight\'s Datenschutzbestimmungen anzeigen</string>
-    <string name="summary_seekbar_deadzone">Hinweis: Einige Spiele können eine größere Controller-Totzone erzwingen als die, die in Moonlight konfiguriert ist.</string>
+    <string name="summary_privacy_policy">Datenschutzbestimmungen von VipleStream anzeigen</string>
+    <string name="summary_seekbar_deadzone">Hinweis: Einige Spiele können eine größere Deadzone erzwingen als die in VipleStream eingestellte.</string>
     <string name="summary_checkbox_enable_audiofx">Ermöglicht das Funktionieren von Audioeffekten beim Streaming, kann aber die Audio-Latenz erhöhen</string>
     <string name="resolution_prefix_native_portrait">(Portrait)</string>
     <string name="title_checkbox_reduce_refresh_rate">Aktualisierungsrate verringern erlauben</string>
     <string name="summary_checkbox_reduce_refresh_rate">Durch das Verringern der Display Aktualisierungsrate, kann, auf Kosten der Video-Latenz, der Akkuverbrauch reduziert werden</string>
     <string name="resolution_prefix_native_landscape">(Landscape)</string>
-    <string name="frame_conversion_error">Der Host-PC hat einen schwerwiegenden Videocodierungsfehler gemeldet.
-\n
-\nVersuchen Sie, den HDR-Modus zu deaktivieren, die Streaming-Auflösung zu ändern oder die Bildschirmauflösung des Host-PCs zu ändern.</string>
+    <string name="frame_conversion_error">Der Host-PC hat einen schwerwiegenden Videocodierungsfehler gemeldet.\n\nVersuche, den HDR-Modus zu deaktivieren, die Streaming-Auflösung zu ändern oder die Bildschirmauflösung des Host-PCs zu ändern.</string>
     <string name="title_native_fps_dialog">Native FPS Warnung</string>
-    <string name="videoformat_av1always">Immer AV1 verwenden (Experimentell)</string>
+    <string name="videoformat_av1always">AV1 bevorzugen (experimentell)</string>
     <string name="title_checkbox_gamepad_motion_sensors">Erlaube Benutzen von Gamepad Bewegungssensoren</string>
-    <string name="videoformat_h264always">Immer H.264 verwenden</string>
+    <string name="videoformat_h264always">H.264 bevorzugen</string>
     <string name="fps_suffix_fps">FPS</string>
-    <string name="category_gamepad_settings">Gamepad Einstellungen</string>
-    <string name="pair_pairing_help">Wenn dein Host PC Sunshine verwendet, navigiere zur Sunshine Web UI und gebe dort die PIN ein.</string>
+    <string name="category_gamepad_settings">§ 07 · Gamepad Einstellungen</string>
+    <string name="pair_pairing_help">Wenn auf deinem Host-PC VipleStream-Server (oder dessen Upstream-Projekt Sunshine) läuft, öffne die Weboberfläche des Servers und gib dort die PIN ein.</string>
     <string name="title_checkbox_gamepad_touchpad_as_mouse">Die Maus immer mit dem Touchpad steuern</string>
     <string name="perf_overlay_hostprocessinglatency">Host Verarbeitungslatenz min/max/avg: %1$.1f/%2$.1f/%3$.1f ms</string>
-    <string name="title_analog_scrolling">Verwenden Sie zum Scrollen einen Analogstick</string>
-    <string name="summary_analog_scrolling">Wählen Sie einen Analogstick aus, der zum scrollen im Mausemulationsmodus verwendet werden soll</string>
+    <string name="title_analog_scrolling">Analogstick zum Scrollen verwenden</string>
+    <string name="summary_analog_scrolling">Wähle einen Analogstick aus, der im Mausemulationsmodus zum Scrollen verwendet werden soll</string>
     <string name="analogscroll_none">Keine (beide Sticks bewegen die Maus)</string>
     <string name="analogscroll_right">Rechter Analogstick</string>
     <string name="analogscroll_left">Linker Analogstick</string>
@@ -605,4 +584,6 @@
     <string name="vr_no_decoder_surface_detail">Kein Decoder-Surface: %1$s</string>
     <string name="vr_openxr_session_failed">Start der OpenXR-Sitzung fehlgeschlagen</string>
     <string name="vr_openxr_session_failed_detail">Start der OpenXR-Sitzung fehlgeschlagen: %1$s</string>
+    <string name="title_checkbox_design_bold">Große Überschriften</string>
+    <string name="summary_checkbox_design_bold">Verwendet größere Überschriften auf dem Startbildschirm und größere Nummern auf jeder Kachel. Aus bedeutet ein schlichteres Erscheinungsbild. Wird beim nächsten Öffnen einer Ansicht wirksam.</string>
 </resources>

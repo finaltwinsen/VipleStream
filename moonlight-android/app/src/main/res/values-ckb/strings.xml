@@ -41,7 +41,7 @@
     <string name="nettest_title_waiting">تاقیکردنەوەی پەیوەندی تۆڕ</string>
     <string name="nettest_text_waiting">VipleStream پەیوەندی تۆڕەکەت تاقی دەکاتەوە بۆ ئەوەی بزانێت ئایا هیچ پۆرتێکی پێویست داخراوە.\n\nلەوانەیە چەند چرکەیەک بخایەنێت…</string>
     <string name="nettest_title_done">تاقیکردنەوەی تۆڕ تەواو بوو</string>
-    <string name="nettest_text_success">وا دیار نییە تۆڕەکەت ڕێگری لە VipleStream بکات. ئەگەر هێشتا کێشەی پەیوەندیت هەیە، ڕێکخستنەکانی دیواری ئاگری کۆمپیوتەرەکەت بپشکنە.\n\nئەگەر دەتەوێت لە ڕێگەی ئینتەرنێتەوە پەخش بکەیت، ئامرازی VipleStream-Server Internet Hosting Tool لەسەر کۆمپیوتەرەکەت دابمەزرێنە و Internet Streaming Testerی لەگەڵیدا هاتوو کارپێبکە بۆ پشکنینی پەیوەندی ئینتەرنێتی کۆمپیوتەرەکەت.</string>
+    <string name="nettest_text_success">وا دیار نییە تۆڕەکەت ڕێگری لە VipleStream بکات. ئەگەر هێشتا کێشەی پەیوەندیت هەیە، ڕێکخستنەکانی دیواری ئاگری کۆمپیوتەرەکەت بپشکنە.\n\nئەگەر دەتەوێت لە ڕێگەی ئینتەرنێتەوە پەخش بکەیت، هەروەها پێویستە کۆمپیوتەری هۆستەکەت لە دەرەوەی تۆڕی ماڵەکەتەوە بەردەست بێت، بۆ نموونە لە ڕێگەی VPN (وەک Tailscale) یان ئاراستەکردنی پۆرتەوە لەسەر ڕاوتەرەکەت.</string>
     <string name="nettest_text_inconclusive">تاقیکردنەوەی تۆڕ ئەنجام نەدرا چونکە هیچ کام لە سێرڤەرەکانی تاقیکردنەوەی پەیوەندی VipleStream بەردەست نەبوون. پەیوەندی ئینتەرنێتەکەت بپشکنە یان دواتر هەوڵ بدەرەوە.</string>
     <string name="nettest_text_failure">وا دیارە پەیوەندی تۆڕی ئێستای ئامێرەکەت ڕێگری لە VipleStream دەکات. لەوانەیە پەخش لە ڕێگەی ئینتەرنێتەوە کار نەکات کاتێک بەم تۆڕەوە پەیوەستیت.\n\nئەم پۆرتانەی تۆڕ داخرابوون:\n</string>
     <string name="nettest_text_blocked">پەیوەندی تۆڕی ئێستای ئامێرەکەت ڕێگری لە VipleStream دەکات. لەوانەیە پەخش لە ڕێگەی ئینتەرنێتەوە کار نەکات کاتێک بەم تۆڕەوە پەیوەستیت.</string>
@@ -66,7 +66,7 @@
     <string name="error_pc_offline">کۆمپیوتەر دەرهێڵە</string>
     <string name="error_manager_not_running">خزمەتگوزاری ComputerManager کار ناکات. تکایە چەند چرکەیەک چاوەڕێ بکە یان ئەپەکە دووبارە دەستپێبکەرەوە.</string>
     <string name="error_unknown_host">دۆزینەوەی هۆست سەرکەوتوو نەبوو</string>
-    <string name="error_404">GFE هەڵەی HTTP 404 ی گەڕاندەوە. دڵنیابە کە کۆمپیوتەرەکەت GPU یەکی پشتگیریکراو بەکاردەهێنێت. بەکارهێنانی نەرمەکاڵای ڕوومێزی دوور دەشێت ببێتە هۆی ئەم هەڵەیە. هەوڵبدە ئامێرەکەت دووبارە دەستپێبکەیتەوە یان GFE دووبارە دابمەزرێنیتەوە.</string>
+    <string name="error_404">کۆمپیوتەری هۆست هەڵەی HTTP 404 ی گەڕاندەوە. دڵنیابە کە VipleStream-Server (یان Sunshine) لەسەر کۆمپیوتەری هۆستەکەت کار دەکات و نوێترین وەشانە، پاشان هەوڵبدە کۆمپیوتەری هۆست دووبارە دەستپێبکەیتەوە.</string>
     <string name="title_decoding_error">دیکۆدەری ڤیدیۆ تێکشکا</string>
     <string name="message_decoding_error">VipleStream بەهۆی نەگونجان لەگەڵ دیکۆدەری ڤیدیۆی ئەم ئامێرە تێکشکا. ئەگەر تێکشکانەکان بەردەوام بوون، ڕێکخستنەکانی پەخش بگۆڕە.</string>
     <string name="title_decoding_reset">ڕێکخستنەکانی ڤیدیۆ ڕیسێت کرانەوە</string>
@@ -97,7 +97,7 @@
     <string name="conn_terminated_msg">پەیوەندییەکە کۆتایی پێهێنرا.</string>
     <string name="error_code_prefix">کۆدی هەڵە:</string>
     <string name="ip_hint">ناونیشانی IP ی کۆمپیوتەری هۆست</string>
-    <string name="searching_pc">گەڕان بەدوای کۆمپیوتەرەکانی هۆست لە تۆڕی ناوخۆییەکەت…\n\nدڵنیابە کە VipleStream-Server (یان Sunshine) لەسەر کۆمپیوتەری هۆستەکەت کار دەکات، یان GameStream لە ڕێکخستنەکانی SHIELD ی GeForce Experience چالاک کراوە.</string>
+    <string name="searching_pc">گەڕان بەدوای کۆمپیوتەرەکانی هۆستدا لە تۆڕە ناوخۆییەکەت…\n\nدڵنیابە کە VipleStream-Server (یان Sunshine) لەسەر کۆمپیوتەری هۆستەکەت کار دەکات.</string>
     <string name="yes">بەڵێ</string>
     <string name="no">نەخێر</string>
     <string name="lost_connection">پەیوەندی لەگەڵ کۆمپیوتەر پچڕا</string>
@@ -233,7 +233,7 @@
     <string name="summary_checkbox_small_icon_mode">وێنەی بەرگی بچووکتر لە تۆڕی ئەپەکاندا ڕێگە دەدات ئەپی زیاتر لەسەر شاشە دەربکەون</string>
     <string name="category_host_settings">§ 04 · ڕێکخستنەکانی هۆست</string>
     <string name="title_checkbox_enable_sops">باشترکردنی ڕێکخستنەکانی یاری</string>
-    <string name="summary_checkbox_enable_sops">ڕێگە بە GFE بدە ڕێکخستنەکانی یاری بگۆڕێت بۆ باشترین پەخش</string>
+    <string name="summary_checkbox_enable_sops">ڕێگە بە کۆمپیوتەری هۆست بدە دۆخی پیشاندانی خۆی بگۆڕێت و ڕێکخستنەکانی یاری لەگەڵ پەخشەکە بگونجێنێت</string>
     <string name="title_checkbox_host_audio">لێدانی دەنگ لەسەر کۆمپیوتەر</string>
     <string name="summary_checkbox_host_audio">لێدانی دەنگ لە کۆمپیوتەر و ئەم ئامێرە</string>
     <string name="category_advanced_settings">§ 10 · ڕێکخستنە پێشکەوتووەکان</string>
@@ -568,4 +568,6 @@
     <string name="vr_no_decoder_surface_detail">Surfaceـی دیکۆدەر نییە: %1$s</string>
     <string name="vr_openxr_session_failed">دەستپێکردنی دانیشتنی OpenXR سەرکەوتوو نەبوو</string>
     <string name="vr_openxr_session_failed_detail">دەستپێکردنی دانیشتنی OpenXR سەرکەوتوو نەبوو: %1$s</string>
+    <string name="title_checkbox_design_bold">سەردێڕی گەورە</string>
+    <string name="summary_checkbox_design_bold">سەردێڕی گەورەتر لە پەڕەی سەرەکی و ژمارەی گەورەتر بۆ هەر بڕگەیەک بەکاردەهێنێت. لە کاتی کوژانەوەدا شێوازێکی سادەتر دەبێت. لە کردنەوەی داهاتووی پەڕەکەدا کاریگەر دەبێت.</string>
 </resources>

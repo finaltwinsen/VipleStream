@@ -18,19 +18,12 @@
     <string name="pcview_menu_details">Voir les détails</string>
     <!-- Network test strings -->
     <string name="nettest_title_waiting">Test de la connexion réseau</string>
-    <string name="nettest_text_waiting">Moonlight teste votre connexion réseau pour déterminer si les ports requis sont bloqués.
-\n
-\nCela peut prendre quelques secondes…</string>
+    <string name="nettest_text_waiting">VipleStream teste votre connexion réseau pour déterminer si des ports requis sont bloqués.\n\nCela peut prendre quelques secondes…</string>
     <string name="nettest_title_done">Test du réseau terminé</string>
-    <string name="nettest_text_success">Votre réseau ne semble pas bloquer Moonlight. Si vous avez encore des difficultés à vous connecter, vérifiez les paramètres du pare-feu de votre PC.
-\n
-\nSi vous essayez de streamer depuis Internet, installez l\'outil Moonlight Internet Hosting Tool sur votre PC et exécutez le testeur de streaming Internet inclus pour vérifier la connexion Internet de votre PC.</string>
-    <string name="nettest_text_inconclusive">Le test réseau n\'a pas pu être effectué car aucun des serveurs de test de connexion de Moonlight n\'était accessible. Vérifiez votre connexion Internet ou réessayez plus tard.</string>
-    <string name="nettest_text_failure">La connexion réseau actuelle de votre appareil semble bloquer Moonlight. Le streaming sur Internet peut ne pas fonctionner lorsque vous êtes connecté à ce réseau.
-\n
-\nLes ports réseau suivants ont été bloqués :
-\n</string>
-    <string name="nettest_text_blocked">La connexion réseau actuelle de votre appareil bloque Moonlight. Le streaming sur Internet peut ne pas fonctionner lorsque vous êtes connecté à ce réseau.</string>
+    <string name="nettest_text_success">Votre réseau ne semble pas bloquer VipleStream. Si vous avez encore des difficultés à vous connecter, vérifiez les paramètres du pare-feu de votre PC.\n\nSi vous essayez de streamer via Internet, votre PC hôte doit aussi être joignable depuis l\'extérieur de votre réseau domestique, par exemple grâce à un VPN comme Tailscale ou à une redirection de ports sur votre routeur.</string>
+    <string name="nettest_text_inconclusive">Le test réseau n\'a pas pu être effectué, car aucun des serveurs de test de connexion de VipleStream n\'était joignable. Vérifiez votre connexion Internet ou réessayez plus tard.</string>
+    <string name="nettest_text_failure">La connexion réseau actuelle de votre appareil semble bloquer VipleStream. Le streaming via Internet risque de ne pas fonctionner tant que vous êtes connecté à ce réseau.\n\nLes ports réseau suivants ont été bloqués :\n</string>
+    <string name="nettest_text_blocked">La connexion réseau actuelle de votre appareil bloque VipleStream. Le streaming via Internet risque de ne pas fonctionner tant que vous êtes connecté à ce réseau.</string>
     <!-- Pair messages -->
     <string name="pairing">Appariement…</string>
     <string name="pair_pc_offline">L\'ordinateur est hors ligne</string>
@@ -42,7 +35,7 @@
     <string name="pair_already_in_progress">Appariement déjà en cours</string>
     <!-- WOL messages -->
     <string name="wol_pc_online">L\'ordinateur est en ligne</string>
-    <string name="wol_no_mac">Impossible de réveiller le PC car il n\'y a pas d\'addresse MAC enregistrée pour ce PC</string>
+    <string name="wol_no_mac">Impossible de réveiller le PC car aucune adresse MAC n\'est enregistrée pour ce PC</string>
     <string name="wol_waking_pc">Réveil PC…</string>
     <string name="wol_waking_msg">Votre PC peut prendre quelques secondes pour démarrer. S\'il ne démarre toujours pas, assurez-vous qu\'il est correctement configuré pour le Wake-On-LAN.</string>
     <string name="wol_fail">Échec de l\'envoi des paquets Wake-On-LAN</string>
@@ -50,15 +43,15 @@
     <string name="unpairing">Désappariage…</string>
     <string name="unpair_success">Désapparié avec succès</string>
     <string name="unpair_fail">Échec du désappairage</string>
-    <string name="unpair_error">Le périphérique n\'est appareillé</string>
+    <string name="unpair_error">Le périphérique n\'était pas appairé</string>
     <!-- Errors -->
     <string name="error_pc_offline">L\'ordinateur est hors ligne</string>
     <string name="error_manager_not_running">Le service ComputerManager n\'est pas en cours d\'exécution. Veuillez attendre quelques secondes ou redémarrez l\'application.</string>
     <string name="error_unknown_host">Échec de la résolution de l\'hôte</string>
-    <string name="error_404">GFE renvoie une erreur HTTP 404. Assurez-vous que votre PC possède un GPU pris en charge. L\'utilisation d\'un logiciel de bureau à distance peut également provoquer cette erreur. Essayez de redémarrer votre machine ou de réinstaller GFE.</string>
+    <string name="error_404">Le PC hôte a renvoyé une erreur HTTP 404. Assurez-vous que VipleStream-Server (ou Sunshine) est à jour et en cours d\'exécution sur votre PC hôte, puis essayez de redémarrer le PC hôte.</string>
     <string name="title_decoding_error">Le décodeur vidéo a planté</string>
-    <string name="message_decoding_error">Moonlight a planté en raison d\'une incompatibilité avec le décodeur vidéo de cet appareil. Essayez d\'ajuster les paramètres de streaming si les plantages continuent.</string>
-    <string name="title_decoding_reset">Réinitialiser les paramètres vidéo</string>
+    <string name="message_decoding_error">VipleStream a planté en raison d\'une incompatibilité avec le décodeur vidéo de cet appareil. Essayez d\'ajuster les paramètres de streaming si les plantages continuent.</string>
+    <string name="title_decoding_reset">Paramètres vidéo réinitialisés</string>
     <string name="message_decoding_reset">Le décodeur vidéo de votre appareil continue de planter avec les paramètres de streaming sélectionnés. Vos paramètres de streaming ont été réinitialisés à ceux par défaut.</string>
     <string name="error_usb_prohibited">L\'accès USB est interdit par l\'administrateur de votre appareil. Vérifiez vos paramètres Knox ou MDM.</string>
     <string name="unable_to_pin_shortcut">Votre launcher actuel ne permet pas de créer des raccourcis épinglés.</string>
@@ -80,9 +73,7 @@
     <string name="conn_terminated_msg">La connexion a été interrompue.</string>
     <!-- General strings -->
     <string name="ip_hint">Adresse IP du PC hôte</string>
-    <string name="searching_pc">Recherche de PC hôtes sur votre réseau local…
-\n
-\n Assurez-vous que Sunshine est en cours d\'execution ou que GameStream est activé dans les paramètres GeForce Experience SHIELD.</string>
+    <string name="searching_pc">Recherche de PC hôtes sur votre réseau local…\n\nAssurez-vous que VipleStream-Server (ou Sunshine) est en cours d\'exécution sur votre PC hôte.</string>
     <string name="yes">Oui</string>
     <string name="no">Non</string>
     <string name="lost_connection">Connexion perdue avec le PC</string>
@@ -123,24 +114,24 @@
     <string name="addpc_enter_ip">Vous devez entrer une adresse IP</string>
     <string name="addpc_wrong_sitelocal">Cette adresse ne semble pas correcte. Vous devez utiliser l\'adresse IP publique de votre routeur pour le streaming depuis Internet.</string>
     <!-- Preferences -->
-    <string name="category_basic_settings">Paramètres de base</string>
+    <string name="category_basic_settings">§ 01 · Paramètres de base</string>
     <string name="title_resolution_list">Résolution vidéo</string>
     <string name="summary_resolution_list">Augmentez pour une meilleure clarté de l\'image. Réduisez pour de meilleures performances sur les appareils bas de gamme et les réseaux lents.</string>
     <string name="title_fps_list">Fréquence d\'images vidéo</string>
     <string name="summary_fps_list">Augmentez pour un flux vidéo plus fluide. Diminuez pour de meilleures performances sur les appareils bas de gamme.</string>
     <string name="title_seekbar_bitrate">Bitrate vidéo</string>
-    <string name="summary_seekbar_bitrate">Augmentez-le pour une meilleure qualité d’image. Diminuez-le pour améliorer les performances sur les connexions plus lentes.</string>
+    <string name="summary_seekbar_bitrate">Débit total du stream. Augmentez-le pour une meilleure qualité d’image, diminuez-le pour améliorer les performances sur les connexions plus lentes. Avec FRUC 2x activé, ce total reste le même mais est réparti sur deux fois moins d’images, de sorte que le débit par image est en pratique doublé.</string>
     <string name="title_checkbox_stretch_video">Étirer la vidéo en plein écran</string>
     <string name="title_checkbox_disable_warnings">Désactiver les messages d\'avertissement</string>
     <string name="title_checkbox_enable_pip">Activer le mode observateur</string>
     <string name="summary_checkbox_enable_pip">Permet de visualiser le stream (sans le contrôler) tout en utilisant une autre appli</string>
-    <string name="category_audio_settings">Paramètres audio</string>
+    <string name="category_audio_settings">§ 03 · Paramètres audio</string>
     <string name="title_audio_config_list">Configuration son surround</string>
     <string name="summary_audio_config_list">Activer le son surround 5.1 ou 7.1 pour les systèmes home cinéma</string>
-    <string name="category_input_settings">Paramètres d\'entrée</string>
+    <string name="category_input_settings">§ 06 · Paramètres d\'entrée</string>
     <string name="title_checkbox_touchscreen_trackpad">Utiliser l\'écran tactile comme trackpad</string>
     <string name="summary_checkbox_touchscreen_trackpad">Si activé, l\'écran tactile agit comme un trackpad. Si désactivé, l\'écran tactile contrôle directement le curseur de la souris.</string>
-    <string name="title_checkbox_multi_controller">Forcer la présence d\'une manette</string>
+    <string name="title_checkbox_multi_controller">Détection automatique de la présence d\'une manette</string>
     <string name="summary_checkbox_multi_controller">Décocher cette option force une manette à toujours être présente</string>
     <string name="title_checkbox_vibrate_fallback">Émuler les vibrations de la manette avec l\'appareil</string>
     <string name="summary_checkbox_vibrate_fallback">Fait vibrer votre appareil pour émuler les vibrations de la manette si elle ne le supporte pas</string>
@@ -149,16 +140,16 @@
     <string name="title_checkbox_xb1_driver">Pilote USB pour manette Xbox 360/One</string>
     <string name="summary_checkbox_xb1_driver">Active un pilote USB intégré pour les appareils qui ne prennent pas nativement en charge les manettes Xbox</string>
     <string name="title_checkbox_usb_bind_all">Remplacer le support natif des manettes Xbox</string>
-    <string name="summary_checkbox_usb_bind_all">Utilise le pilote USB de Moonlight pour toutes les manettes prises en charge, même si l\'appareil supporte nativement celles-ci</string>
+    <string name="summary_checkbox_usb_bind_all">Utilise le pilote USB de VipleStream pour toutes les manettes prises en charge, même si l\'appareil gère nativement les manettes Xbox</string>
     <string name="title_checkbox_mouse_emulation">Émuler la souris avec la manette</string>
     <string name="summary_checkbox_mouse_emulation">Appuyez longuement sur le bouton Start pour faire basculer la manette en mode souris</string>
     <string name="title_checkbox_mouse_nav_buttons">Activer les boutons de la souris arrière et avant</string>
     <string name="summary_checkbox_mouse_nav_buttons">L\' activation de cette option peut casser le clic droit sur certains appareils bogués</string>
     <string name="title_checkbox_flip_face_buttons">Inverser les boutons en façade</string>
     <string name="summary_checkbox_flip_face_buttons">Commute les boutons de face A/B et X/Y pour les manettes et les commandes à l\'écran</string>
-    <string name="category_on_screen_controls_settings">Paramètres des commandes à l\'écran</string>
+    <string name="category_on_screen_controls_settings">§ 08 · Paramètres des commandes à l\'écran</string>
     <string name="title_checkbox_show_onscreen_controls">Afficher les commandes à l\'écran</string>
-    <string name="summary_checkbox_show_onscreen_controls">Affiche une manette virtuelle sur l\'écran tacile</string>
+    <string name="summary_checkbox_show_onscreen_controls">Affiche une manette virtuelle sur l\'écran tactile</string>
     <string name="title_checkbox_vibrate_osc">Activer les vibrations</string>
     <string name="summary_checkbox_vibrate_osc">Fait vibrer votre appareil pour émuler les vibrations des commandes à l\'écran</string>
     <string name="title_only_l3r3">Montrer seulement L3 et R3</string>
@@ -172,33 +163,33 @@
     <string name="summary_osc_opacity">Permet de rendre les contrôles à l\'écran plus ou moins transparents</string>
     <string name="dialog_title_osc_opacity">Modifier l\'opacité</string>
     <string name="suffix_osc_opacity">%</string>
-    <string name="category_ui_settings">Paramètres de l\'interface utilisateur</string>
+    <string name="category_ui_settings">§ 05 · Paramètres de l\'interface utilisateur</string>
     <string name="title_language_list">Langue</string>
-    <string name="summary_language_list">Langue à utiliser pour Moonlight</string>
+    <string name="summary_language_list">Langue à utiliser pour VipleStream</string>
     <string name="title_checkbox_small_icon_mode">Utiliser des petites icônes</string>
     <string name="summary_checkbox_small_icon_mode">Des icônes plus petites permettent d\'afficher plus d\'applications en même temps</string>
-    <string name="category_host_settings">Paramètres de l\'hôte</string>
+    <string name="category_host_settings">§ 04 · Paramètres de l\'hôte</string>
     <string name="title_checkbox_enable_sops">Optimiser les paramètres du jeu</string>
-    <string name="summary_checkbox_enable_sops">Autoriser GFE à modifier les paramètres du jeu pour un streaming optimal</string>
+    <string name="summary_checkbox_enable_sops">Autoriser le PC hôte à changer de mode d\'affichage et à ajuster les paramètres du jeu en fonction du stream</string>
     <string name="title_checkbox_host_audio">Jouer l\'audio sur le PC</string>
     <string name="summary_checkbox_host_audio">Lire l\'audio sur l\'ordinateur et sur cet appareil</string>
-    <string name="category_advanced_settings">Réglages avancés</string>
+    <string name="category_advanced_settings">§ 10 · Réglages avancés</string>
     <string name="title_unlock_fps">Débloquer toutes les fréquences d\'images possibles</string>
     <string name="summary_unlock_fps">Le streaming à 90 ou 120 FPS peut réduire la latence sur les appareils haut de gamme, mais peut entraîner un décalage ou une instabilité sur les appareils qui ne le supporte pas</string>
     <string name="summary_checkbox_disable_warnings">Désactive les messages d\'avertissement sur la connexion pendant le stream</string>
     <string name="title_disable_frame_drop">Ne jamais perdre d\'images</string>
     <string name="summary_disable_frame_drop">Peut réduire les micro-saccades sur certains appareils, mais peut augmenter la latence</string>
     <string name="title_video_format">Modifier les paramètres de codec</string>
-    <string name="summary_video_format">Les nouveaux codecs peuvent réduire la bande passante vidéo requise si votre appareil les prend en charge. Les codecs séléctionnés peuvent être ignorés si ils ne sont pas prises en charge par le logiciel hôte ou le GPU.</string>
+    <string name="summary_video_format">Les nouveaux codecs peuvent réduire la bande passante vidéo requise si votre appareil les prend en charge. Les codecs sélectionnés peuvent être ignorés s\'ils ne sont pas pris en charge par le logiciel hôte ou le GPU.</string>
     <string name="title_enable_hdr">Activer le HDR (expérimental)</string>
     <string name="summary_enable_hdr">Streamer en HDR lorsque le jeu et le GPU du PC le prennent en charge. Le HDR nécessite un GPU pouvant encoder en HEVC Main 10.</string>
-    <string name="title_enable_perf_overlay">Afficher les statistiques de peformance lors du stream</string>
+    <string name="title_enable_perf_overlay">Afficher les statistiques de performance lors du stream</string>
     <string name="summary_enable_perf_overlay">Affiche des informations sur les performances du stream en temps réel pendant le stream</string>
     <string name="title_enable_post_stream_toast">Afficher la latence moyenne après un stream</string>
     <string name="summary_enable_post_stream_toast">Affiche un message d’information sur la latence après la fin du stream</string>
     <string name="no_video_received_error">Aucune vidéo reçue de l\'hôte.</string>
     <string name="video_decoder_init_failed">Le décodeur vidéo n\'a pas pu démarrer. Vérifiez que votre appareil supporte la résolution ou la fréquence d\'images choisie.</string>
-    <string name="pcview_menu_test_network">Tester la connection réseau</string>
+    <string name="pcview_menu_test_network">Tester la connexion réseau</string>
     <string name="pcview_menu_header_unknown">Actualisation</string>
     <string name="pcview_menu_header_offline">Hors ligne</string>
     <string name="pcview_menu_header_online">En ligne</string>
@@ -213,7 +204,7 @@
 \nIl se peut que votre moniteur ne prenne pas en charge la configuration d\'affichage requise. Si c\'est le cas, vous pouvez essayer de configurer un moniteur virtuel. Enfin, si votre appareil ou votre PC hôte ne prend pas en charge le streaming à une résolution ou à un taux de rafraîchissement spécifique, vous ne pourrez pas y faire grand chose malheureusement.</string>
     <string name="title_native_res_dialog">Avertissement sur la résolution native</string>
     <string name="applist_menu_hide_app">Cacher l\'application</string>
-    <string name="check_ports_msg">Vérifiez vos règles de pare-feu pour les ports suivants :</string>
+    <string name="check_ports_msg">Vérifiez votre pare-feu et vos règles de redirection de ports pour le(s) port(s) suivant(s) :</string>
     <string name="early_termination_error">Quelque chose s\'est mal passé sur votre PC hôte en démarrant le stream.
 \n
 \nVérifiez qu\'aucune application utilisant un DRM n\'est ouverte sur votre PC hôte. Vous pouvez aussi essayer de redémarrer votre PC hôte.</string>
@@ -236,22 +227,22 @@
     <string name="pacing_latency">Préférer une latence plus faible</string>
     <string name="pacing_balanced">Équilibré</string>
     <string name="resolution_720p">720p</string>
-    <string name="pacing_smoothness">Préférer la qualité vidéo (risque d\'augmenter la latence)</string>
+    <string name="pacing_smoothness">Préférer la vidéo la plus fluide (peut augmenter considérablement la latence)</string>
     <string name="resolution_360p">360p</string>
     <string name="resolution_480p">480p</string>
     <string name="resolution_1440p">1440p</string>
     <string name="resolution_1080p">1080p</string>
     <string name="resolution_4k">4K</string>
-    <string name="category_help">Aide</string>
+    <string name="category_help">§ 12 · Aide</string>
     <string name="title_setup_guide">Guide de configuration</string>
     <string name="title_troubleshooting">Guide de dépannage</string>
     <string name="title_privacy_policy">Politique de confidentialité</string>
-    <string name="summary_privacy_policy">Voir la politique de confidentialité de Moonlight</string>
+    <string name="summary_privacy_policy">Voir la politique de confidentialité de VipleStream</string>
     <string name="summary_setup_guide">Voir les instructions sur la façon de configurer votre PC de jeu pour le streaming</string>
     <string name="summary_troubleshooting">Voir des conseils pour diagnostiquer et résoudre les problèmes de streaming courants</string>
     <string name="pacing_balanced_alt">Équilibré avec limite FPS</string>
     <string name="title_checkbox_absolute_mouse_mode">Mode souris pour bureau à distance</string>
-    <string name="summary_seekbar_deadzone">Remarque : Certains jeux peuvent imposer une zone morte plus grande que celle que Moonlight est configuré pour utiliser.</string>
+    <string name="summary_seekbar_deadzone">Remarque : certains jeux peuvent imposer une zone morte plus grande que celle configurée dans VipleStream.</string>
     <string name="summary_checkbox_absolute_mouse_mode">Cela peut rendre l\'accélération de la souris plus naturelle pour l\'utilisation du bureau à distance, mais il est incompatible avec de nombreux jeux.</string>
     <string name="resolution_prefix_native_landscape">(Paysage)</string>
     <string name="resolution_prefix_native_portrait">(Portrait)</string>
@@ -265,23 +256,22 @@
     <string name="title_full_range">Forcer la vidéo sur toute la gamme de couleurs (expérimental)</string>
     <string name="summary_full_range">Cela causera une perte de détails dans les zones claires et sombres si votre appareil n\'affiche pas correctement la vidéo avec une gamme de couleurs complète.</string>
     <string name="pcview_menu_eol">NVIDIA GameStream : fin de service</string>
-    <string name="pair_pairing_help">Si votre PC hôte utilise Sunshine, accédez à l\'interface web de Sunshine pour saisir le code PIN.</string>
-    <string name="category_gamepad_settings">Paramètres manette</string>
+    <string name="pair_pairing_help">Si votre PC hôte exécute VipleStream-Server (ou Sunshine, le projet dont il est issu), ouvrez l\'interface web du serveur pour saisir le code PIN.</string>
+    <string name="category_gamepad_settings">§ 07 · Paramètres manette</string>
     <string name="perf_overlay_hostprocessinglatency">Latence de traitement de l\'hôte min/max/moyenne : %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Avertissement sur le FPS natif</string>
     <string name="title_checkbox_gamepad_motion_sensors">Autoriser l\'utilisation des capteurs de mouvement de la manette</string>
     <string name="videoformat_av1always">Préférer AV1 (expérimental)</string>
     <string name="videoformat_h264always">Préférer H.264</string>
-    <string name="title_checkbox_gamepad_touchpad_as_mouse">Toujours controller la souris avec le pavé tactile</string>
+    <string name="title_checkbox_gamepad_touchpad_as_mouse">Toujours contrôler la souris avec le pavé tactile</string>
     <string name="summary_checkbox_gamepad_touchpad_as_mouse">Force le pavé tactile de la manette à contrôler la souris de l\'hôte, même quand une manette avec pavé tactile est émulée.</string>
     <string name="summary_checkbox_gamepad_motion_sensors">Permet aux hôtes pris en charge de demander les données du capteur de mouvement lors de l\'émulation d\'une manette compatible. Désactiver ce paramètre peut réduire légèrement l\'utilisation de la batterie et du réseau si les capteurs de mouvement ne sont pas utilisés en jeu.</string>
-    <string name="toast_controller_type_changed">Le type de manette peut être différent dû à l\'émulation du capteur de mouvement</string>
-    <string name="summary_checkbox_gamepad_motion_fallback">Utilise les capteurs de mouvement de votre appareil si la manette connéctée n\'en a pas, ou qu\'ils ne sont pas pris en charge par votre version d\'Android.
-\nRemarque : activer cette option peut faire apparaître votre manette côté hôte comme une manette PlayStation.</string>
+    <string name="toast_controller_type_changed">Le type de manette peut changer en raison de l\'émulation des capteurs de mouvement</string>
+    <string name="summary_checkbox_gamepad_motion_fallback">Utilise les capteurs de mouvement de votre appareil si la manette connectée n\'en a pas, ou qu\'ils ne sont pas pris en charge par votre version d\'Android.\nRemarque : activer cette option peut faire apparaître votre manette côté hôte comme une manette PlayStation.</string>
     <string name="title_checkbox_gamepad_motion_fallback">Émuler les capteurs de mouvement de la manette</string>
     <string name="title_analog_scrolling">Utiliser un stick analogique pour faire défiler</string>
-    <string name="summary_analog_scrolling">Séléctionner un stick analogique à utiliser pour faire défiler lors de l\'émulation de la souris</string>
+    <string name="summary_analog_scrolling">Sélectionner un stick analogique à utiliser pour faire défiler lors de l\'émulation de la souris</string>
     <string name="analogscroll_none">Aucun (les deux sticks déplacent la souris)</string>
     <string name="analogscroll_right">Stick analogique droit</string>
     <string name="analogscroll_left">Stick analogique gauche</string>
@@ -603,4 +593,6 @@
     <string name="vr_no_decoder_surface_detail">Aucune Surface de décodeur : %1$s</string>
     <string name="vr_openxr_session_failed">Échec du démarrage de la session OpenXR</string>
     <string name="vr_openxr_session_failed_detail">Échec du démarrage de la session OpenXR : %1$s</string>
+    <string name="title_checkbox_design_bold">Grands titres</string>
+    <string name="summary_checkbox_design_bold">Utilise des titres plus grands sur l\'écran d\'accueil et des numéros plus grands sur chaque vignette. Désactivé offre une présentation plus simple. Prend effet à la prochaine ouverture d\'un écran.</string>
 </resources>

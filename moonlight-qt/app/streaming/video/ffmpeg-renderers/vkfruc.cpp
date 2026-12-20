@@ -2474,6 +2474,25 @@ VkFrucRenderer::VkFrucTierConfig VkFrucRenderer::tierConfig(VkFrucTier t)
 //
 // Env var override: VIPLE_VKFRUC_TIER_CAP=N (force cap, 0..5; -1=disable).
 // Dev override 用, 不暴露 UI.
+bool VkFrucRenderer::noOpticalFlow() const
+{
+    return (m_OpticalFlowQueueFamily == UINT32_MAX)
+        || (qEnvironmentVariableIsSet("VIPLE_VKFRUC_NV_OF")
+            && qEnvironmentVariableIntValue("VIPLE_VKFRUC_NV_OF") == 0);
+}
+
+void VkFrucRenderer::recordChainSampleMs(double chainMs, bool reportToOverlay)
+{
+    if (reportToOverlay) {
+        FlatMv::noteFrucGpuMs(chainMs);
+    }
+    m_ChainMeanMsRing[m_ChainMeanMsRingIdx] = chainMs;
+    m_ChainMeanMsRingIdx = (m_ChainMeanMsRingIdx + 1) % kChainRingSize;
+    if (m_ChainMeanMsRingFilled < kChainRingSize) {
+        m_ChainMeanMsRingFilled++;
+    }
+}
+
 int VkFrucRenderer::detectInitialTierCap()
 {
     // Cache lookup avoid 每次 init 都讀 env var.
@@ -2515,9 +2534,7 @@ int VkFrucRenderer::detectInitialTierCap()
     // ~0.3ms), but RIFE@256 (T5, ~18ms TRIPLE) is too heavy → cap at T4 (RIFE@128)
     // so the autotier never promotes into the unshippable 256 path. (NVIDIA keeps
     // T5: NVOF dominates there anyway and RIFE is only a brief promote.)
-    const bool noNvof = !hasOF
-        || (qEnvironmentVariableIsSet("VIPLE_VKFRUC_NV_OF")
-            && qEnvironmentVariableIntValue("VIPLE_VKFRUC_NV_OF") == 0);
+    const bool noNvof = noOpticalFlow();
     const int cap = noNvof ? (int)VkFrucTier::T4 : (int)VkFrucTier::T5;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
         "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 initial cap=T%d (latency-driven autotier, "
@@ -2654,58 +2671,161 @@ void VkFrucRenderer::runAutotierTransition()
                 "[VIPLE-VKFRUC-TIER] T0 → T-1 (env-opt-in; 進 T0 三次/60s)");
         }
     }
-    // 維護 latency-driven counters (per-call increment, 每 frame call 一次).
-    if (latencyMs > demoteThreshMs) {
-        if (m_TierLatencyHighFrames < 1000) m_TierLatencyHighFrames++;
-        m_TierLatencyLowFrames = 0;
-    } else if (latencyMs < promoteThreshMs) {
-        if (m_TierLatencyLowFrames < 1000) m_TierLatencyLowFrames++;
-        m_TierLatencyHighFrames = 0;
-    } else {
-        // 中間地帶 — 兩邊 counter 都不漲, 但也不重置 (保持 hysteresis)
+    // §RIFE-TIER-BLIND：目前檔位開著 RIFE 時，chain 放不進一幀（rifetierpolicy.h：暖機之後連續兩個視窗都超標）
+    // 才直接降到 T2，並把這場上限壓在 T2 不再升回。解碼延遲超標照舊走原本規則，不標記 RIFE 太慢。
+    const bool rifeActive = (cur > 0)
+        && tierConfig((VkFrucTier)cur).useRife
+        && m_RifeNativeReady;
+    // 三倍補幀一幀推論兩次，兩倍只推論一次（有非同步運算佇列時）：倍數一變，之前的樣本與數到的視窗都不能沿用。
+    // 例：既有的動態降階（chain > 5 ms 連 30 幀就三倍退兩倍）剛生效時，樣本環裡還是三倍的耗時
+    const bool rifeTripleNow = m_TripleMode && !m_DynamicDualDowngrade.load()
+        && m_EffectiveRatio.load(std::memory_order_acquire) >= 3;
+    if (rifeActive && rifeTripleNow != m_RifeJudgedTriple) {
+        m_RifeJudge.restart(nowMs);
+        m_ChainMeanMsRingFilled = 0;
+        m_ChainMeanMsRingIdx = 0;
+    }
+    m_RifeJudgedTriple = rifeTripleNow;
+    const bool chainSamplesReady = (m_ChainMeanMsRingFilled >= kChainRingSize);
+    // §RIFE-TIER-FLAP：樣本還沒收滿時，把已收到的那幾筆的平均也交給判定（樣本環清掉後從第 0 格寫起，前 Filled 格就是新的）。
+    // 一張就比一幀久的卡樣本收得慢，等到收滿之前解碼延遲早就把檔位打下去了
+    double chainPartialMs = 0.0;
+    if (!chainSamplesReady && m_ChainMeanMsRingFilled > 0) {
+        double sum = 0.0;
+        for (int i = 0; i < m_ChainMeanMsRingFilled; ++i) sum += m_ChainMeanMsRing[i];
+        chainPartialMs = sum / m_ChainMeanMsRingFilled;
+    }
+    using RifeAction = RifeTierPolicy::Action;
+    RifeAction rifeAction = m_RifeJudge.step({
+        rifeActive,
+        decodeMsForTier,
+        chainMean,
+        chainSamplesReady,
+        m_ChainMeanMsRingFilled,
+        chainPartialMs,
+        frameBudgetMs,
+        nowMs,
+    });
+    const double rifeSlowThreshMs = frameBudgetMs * RifeTierPolicy::kRifeChainDemoteRatio;
+    // log 印判定實際看的數字：樣本收滿是 60 筆平均，等過頭還收不滿時是已收到那幾筆的平均
+    const double rifeEvidenceMs = chainSamplesReady ? chainMean : chainPartialMs;
+    if (rifeAction == RifeAction::DemoteToT2 && !downgraded && !m_RifeTripleFallbackTried && rifeTripleNow) {
+        // 三倍補幀一幀推論兩次：先退回兩倍（有非同步運算佇列的卡就只推論一次）再重量，放得下就不必整場關掉 RIFE。
+        // 只試一次：VIPLE_VKFRUC_DYNAMIC_TIER=0 會把兩倍又改回三倍，那種情況下一輪照常關掉
+        m_RifeTripleFallbackTried = true;
+        m_DynamicDualDowngrade.store(true);
+        m_RifeJudgedTriple = false;  // 這次的重量由下面的 Remeasure 做，下一幀不必再重來一次
+        m_LastDowngradeTime = now;
+        m_FramesAboveThreshold = 0;
+        m_FramesBelowThreshold = 0;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+            "[VIPLE-VKFRUC-TIER] RIFE is too slow at 3x (chain %.2f ms > %.2f ms, frame budget %.2f ms) "
+            "- dropping to 2x and measuring again",
+            rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
+        rifeAction = RifeAction::Remeasure;
+    } else if (rifeAction == RifeAction::Remeasure) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+            "[VIPLE-VKFRUC-TIER] RIFE looks slow (chain %.2f ms > %.2f ms, frame budget %.2f ms) "
+            "- measuring again before deciding",
+            rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
+    }
+    if (rifeAction == RifeAction::WarmingUp || rifeAction == RifeAction::Remeasure) {
+        // 這段樣本不算（RIFE 剛打開時脈還沒升上來；或 60 筆平均可能只是被一次長停頓拉高）：丟掉重量。
+        // 之後照 Hold 處理
+        m_ChainMeanMsRingFilled = 0;
+        m_ChainMeanMsRingIdx = 0;
+        rifeAction = RifeAction::Hold;
     }
 
-    // §R2-ζ-3: extreme latency floor.
-    // 正常降階（>budget×0.40 連 20 frame）從 T5 到 T0 最多需要 80×4=320 frame。
-    // 極端過載（>budget×2.0）時等 320 frame 太久，直接 floor T0。
-    // m_TierLatencyHighFrames 在 latency>demoteThreshMs（>0.40）時遞增，
-    // 超過 2.0×budget 一定也超過 0.40×budget，所以可直接複用同一計數器。
-    // §R2-ζ-3b (v1.5.249, startup grace): 啟動前 3s 的 decode-warmup spike
-    // (例如首 IDR ~481ms) 會讓 latencyMs=max(decode,chain) 暴衝觸發 immediate
-    // floor T→T0；但 (a) 那是瞬態、(b) 降 FRUC tier 只減 chain、救不了 decoder
-    // warmup → 白白掉 ~12s 畫質才爬回。grace 內「只」跳過即時 floor；真正過載
-    // 仍由下方 >=20 frame 的漸進 demote 接住 (gentle path 在 grace 內照跑)，故
-    // 弱 GPU 不會失去保護，只是不再被單次啟動尖峰一步打到 T0。
-    const bool inStartupGrace =
-        (m_AutotierStartMs > 0) && (nowMs - m_AutotierStartMs < 3000);
-    if (!downgraded && cur > 0
-        && !inStartupGrace
-        && latencyMs > frameBudgetMs * 2.0
-        && m_TierLatencyHighFrames >= 3) {
-        target = 0;
+    if (!downgraded && rifeAction == RifeAction::DemoteToT2) {
+        target = (int)VkFrucTier::T2;
         downgraded = true;
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] §R2-ζ-3 extreme floor T%d → T0 "
-            "(latency=%.2fms > budget×2=%.2fms 連 3 frame; decode=%.2f chain=%.2f budget=%.2f)",
-            cur, latencyMs, frameBudgetMs * 2.0, decodeMsForTier, chainMean, frameBudgetMs);
+        if (m_TierCap > (int)VkFrucTier::T2) {
+            m_TierCap = (int)VkFrucTier::T2;
+        }
+        // 清空舊 RIFE 樣本，避免降到 T2 後被誤判再降到 T0
+        m_ChainMeanMsRingFilled = 0;
+        m_ChainMeanMsRingIdx = 0;
         m_TierLatencyHighFrames = 0;
         m_TierLatencyLowFrames = 0;
-    }
-    // 統一 latency-driven demote (cur > T0, 不降到 disable; T0 floor 由 R2-α-4 保護).
-    // v1.4.156 §R2-ζ-2: 跳過 T1 (config 是 chainLv 2 + no NVOF, 比 T2 chainLv 1 還重,
-    // demote 經過 T1 反向增加負擔). T2 直接 → T0, T1→T0 仍照走.
-    if (!downgraded && cur > 0
-        && latencyMs > demoteThreshMs
-        && m_TierLatencyHighFrames >= 20) {
-        target = (cur == 2) ? 0 : (cur - 1);  // T2 skip T1 直接 T0
-        downgraded = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] T%d → T%d (latency=%.2fms > %.2fms (budget*0.40) "
-            "連 20 frame; decode=%.2f chain=%.2f budget=%.2f)",
-            cur, target, latencyMs, demoteThreshMs,
-            decodeMsForTier, chainMean, frameBudgetMs);
+        if (!m_RifeTooSlow) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VKFRUC-TIER] RIFE is too slow on this GPU "
+                "(chain %.2f ms > %.2f ms, frame budget %.2f ms) "
+                "- using block matching for the rest of this session",
+                rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
+            m_RifeTooSlow = true;
+            // 三倍退成兩倍是為了讓 RIFE 放得下（上面那一次，或既有的「chain > 5 ms 連 30 幀」）。RIFE 這一場不再用了：
+            // 放開，讓一般補幀從三倍重新評估——它一張只要 1～2 ms；太重時既有的規則會再退。不放開的話，檔位上限已經
+            // 壓在 T2，升回三倍的條件（chain level 回到起始值）永遠不成立，選三倍的人整場只剩兩倍
+            m_DynamicDualDowngrade.store(false);
+            m_FramesAboveThreshold = 0;
+            m_FramesBelowThreshold = 0;
+        }
+    } else if (rifeAction == RifeAction::Hold) {
+        // RIFE 放得進一幀或樣本尚未收滿，跳過 0.40 降級與 §R2-ζ-3 extreme floor；
+        // promote 低延遲計數仍照常累積——但樣本還沒收滿時 chainMean 是 0，不能拿來數（暖機與重量期間樣本環是空的）。
+        // RIFE 開著時 T3～T5 的成本相同（chain level 只影響一般補幀那條路、推論尺寸在建立時就固定），升不升檔不影響耗時
         m_TierLatencyHighFrames = 0;
-        m_TierLatencyLowFrames = 0;
+        if (chainSamplesReady && latencyMs < promoteThreshMs) {
+            if (m_TierLatencyLowFrames < 1000) m_TierLatencyLowFrames++;
+        } else {
+            m_TierLatencyLowFrames = 0;
+        }
+    } else {
+        // 維護 latency-driven counters (per-call increment, 每 frame call 一次).
+        if (latencyMs > demoteThreshMs) {
+            if (m_TierLatencyHighFrames < 1000) m_TierLatencyHighFrames++;
+            m_TierLatencyLowFrames = 0;
+        } else if (latencyMs < promoteThreshMs) {
+            if (m_TierLatencyLowFrames < 1000) m_TierLatencyLowFrames++;
+            m_TierLatencyHighFrames = 0;
+        } else {
+            // 中間地帶 — 兩邊 counter 都不漲, 但也不重置 (保持 hysteresis)
+        }
+
+        // §R2-ζ-3: extreme latency floor.
+        // 正常降階（>budget×0.40 連 20 frame）從 T5 到 T0 最多需要 80×4=320 frame。
+        // 極端過載（>budget×2.0）時等 320 frame 太久，直接 floor T0。
+        // m_TierLatencyHighFrames 在 latency>demoteThreshMs（>0.40）時遞增，
+        // 超過 2.0×budget 一定也超過 0.40×budget，所以可直接複用同一計數器。
+        // §R2-ζ-3b (v1.5.249, startup grace): 啟動前 3s 的 decode-warmup spike
+        // (例如首 IDR ~481ms) 會讓 latencyMs=max(decode,chain) 暴衝觸發 immediate
+        // floor T→T0；但 (a) 那是瞬態、(b) 降 FRUC tier 只減 chain、救不了 decoder
+        // warmup → 白白掉 ~12s 畫質才爬回。grace 內「只」跳過即時 floor；真正過載
+        // 仍由下方 >=20 frame 的漸進 demote 接住 (gentle path 在 grace 內照跑)，故
+        // 弱 GPU 不會失去保護，只是不再被單次啟動尖峰一步打到 T0。
+        const bool inStartupGrace =
+            (m_AutotierStartMs > 0) && (nowMs - m_AutotierStartMs < 3000);
+        if (!downgraded && cur > 0
+            && !inStartupGrace
+            && latencyMs > frameBudgetMs * 2.0
+            && m_TierLatencyHighFrames >= 3) {
+            target = 0;
+            downgraded = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VKFRUC-TIER] §R2-ζ-3 extreme floor T%d → T0 "
+                "(latency=%.2fms > budget×2=%.2fms 連 3 frame; decode=%.2f chain=%.2f budget=%.2f)",
+                cur, latencyMs, frameBudgetMs * 2.0, decodeMsForTier, chainMean, frameBudgetMs);
+            m_TierLatencyHighFrames = 0;
+            m_TierLatencyLowFrames = 0;
+        }
+        // 統一 latency-driven demote (cur > T0, 不降到 disable; T0 floor 由 R2-α-4 保護).
+        // v1.4.156 §R2-ζ-2: 跳過 T1 (config 是 chainLv 2 + no NVOF, 比 T2 chainLv 1 還重,
+        // demote 經過 T1 反向增加負擔). T2 直接 → T0, T1→T0 仍照走.
+        if (!downgraded && cur > 0
+            && latencyMs > demoteThreshMs
+            && m_TierLatencyHighFrames >= 20) {
+            target = (cur == 2) ? 0 : (cur - 1);  // T2 skip T1 直接 T0
+            downgraded = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VKFRUC-TIER] T%d → T%d (latency=%.2fms > %.2fms (budget*0.40) "
+                "連 20 frame; decode=%.2f chain=%.2f budget=%.2f)",
+                cur, target, latencyMs, demoteThreshMs,
+                decodeMsForTier, chainMean, frameBudgetMs);
+            m_TierLatencyHighFrames = 0;
+            m_TierLatencyLowFrames = 0;
+        }
     }
 
     // 統一 latency-driven promote (cur < cap, 冷卻 10s 自上次 demote).
@@ -2773,12 +2893,17 @@ void VkFrucRenderer::runAutotierTransition()
         // RIFE auto-toggle: tier 想要 RIFE + pipeline 已載入過 → ready.
         if (m_RifeNative != nullptr) {
             // §REVIEW-1104：RIFE 這場失敗過就不再打開（原本 tier 每格又設回 true，每格重試一次失敗的 RIFE）
-            const bool newRifeReady = cfgSync.useRife && !m_RifeNativeFailed;
+            // §RIFE-TIER-BLIND：RIFE 太慢降回 T2 後這場也不再打開
+            const bool newRifeReady = cfgSync.useRife && !m_RifeNativeFailed && !m_RifeTooSlow;
             if (m_RifeNativeReady != newRifeReady) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC-TIER] tier=T%d → RIFE %s (auto by tier)",
                     finalTier, newRifeReady ? "ON" : "OFF");
                 m_RifeNativeReady = newRifeReady;
+                // §RIFE-TIER-BLIND：換了補幀方法，前一種方法的耗時樣本不能拿來判斷新的
+                // （RIFE 約 10 ms 的樣本會讓剛降到 T2 的一般補幀被誤判再降到 T0）
+                m_ChainMeanMsRingFilled = 0;
+                m_ChainMeanMsRingIdx = 0;
             }
         }
     }
@@ -4393,9 +4518,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         // proved RIFE@128 stays engaged + healthy there, so engage it immediately.
         // The autotier still demotes T3→T2 (→block-match) if RIFE@128 is too slow on
         // a weak GPU — graceful degradation preserved.
-        const bool noNvof = (m_OpticalFlowQueueFamily == UINT32_MAX)
-            || (qEnvironmentVariableIsSet("VIPLE_VKFRUC_NV_OF")
-                && qEnvironmentVariableIntValue("VIPLE_VKFRUC_NV_OF") == 0);
+        const bool noNvof = noOpticalFlow();
         int initialTier;
         if (noNvof) {
             initialTier = (int)VkFrucTier::T3;   // RIFE@128 immediately
@@ -11409,28 +11532,16 @@ bool VkFrucRenderer::createRifeNativeResources(int width, int height)
     // lite Add_503 mismatch needs careful per-layer center-crop logic
     // that's a larger undertaking; backlog item, see TODO.md §J.3.e.X.
     int inferW = vkfrucNativeRifeInferDimFromUserOrEnv();
-    // §FRUC-XPLAT 2026-06-18 — on non-NVIDIA, cap inferDim at 128 to match the
-    // autotier's non-NVOF cap (detectInitialTierCap → T4 = "RIFE@128"). The
-    // inferDim heuristic (vkfrucNativeRifeInferDimFromUserOrEnv) is otherwise
-    // DECOUPLED from the autotier and can pick 256 (AMD live stream ran 256 even
-    // though the tier was T4) — too heavy on weak iGPUs at high fps. Respect an
-    // explicit env override; NVIDIA unaffected (native RIFE is off there anyway).
-    if (m_pfnGetInstanceProcAddr && m_PhysicalDevice != VK_NULL_HANDLE
-            && qEnvironmentVariableIntValue("VIPLE_VKFRUC_RIFE_INFER_DIM") <= 0
-            && inferW > 128) {
-        auto pfnGetProps = (PFN_vkGetPhysicalDeviceProperties)
-            m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceProperties");
-        if (pfnGetProps) {
-            VkPhysicalDeviceProperties props{};
-            pfnGetProps(m_PhysicalDevice, &props);
-            if (props.vendorID != 0x10DE) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-RIFE-β] §FRUC-XPLAT non-NVIDIA GPU → capping "
-                    "inferDim %d → 128 (match autotier T4 cap; lighter on weak iGPU)",
-                    inferW);
-                inferW = 128;
-            }
-        }
+    // §RIFE-TIER-BLIND：用與 detectInitialTierCap() 相同的無光流條件夾到 128，
+    // 避免沒光流硬體的 NVIDIA 卡（GTX 16／10 系列）在 T4 上限下仍開 256。
+    if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_RIFE_INFER_DIM") <= 0
+            && inferW > 128
+            && noOpticalFlow()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+            "[VIPLE-VKFRUC-RIFE-β] §RIFE-TIER-BLIND no optical flow queue → capping "
+            "inferDim %d → 128 (match autotier T4 cap)",
+            inferW);
+        inferW = 128;
     }
     inferW = ((inferW + 127) / 128) * 128;
     if (inferW < 128) inferW = 128;
@@ -12794,15 +12905,14 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             m_FrucGpuUsAccum += thisFrameChainUs;
             m_FrucGpuUsCount++;
 
+            const double thisFrameChainMs = thisFrameChainUs / 1000.0;
             if (m_SrvAssistActive) {
                 const double thisWarpMs = (ts[4] >= ts[3]) ? ((double)(ts[4] - ts[3]) * ns2us / 1000.0) : 0.0;
-                const double thisChainMs = thisFrameChainUs / 1000.0;
+                const double thisChainMs = thisFrameChainMs;
                 m_SrvLastWarpMs = m_SrvLastWarpMs == 0.0 ? thisWarpMs : (0.2 * thisWarpMs + 0.8 * m_SrvLastWarpMs);
                 m_SrvLastChainMs = m_SrvLastChainMs == 0.0 ? thisChainMs : (0.2 * thisChainMs + 0.8 * m_SrvLastChainMs);
                 FlatMv::stats().gpuUsX100.store((uint32_t)(m_SrvLastWarpMs * 100.0), std::memory_order_relaxed);
                 FlatMv::noteFrucGpuMs(m_SrvLastWarpMs);
-            } else {
-                FlatMv::noteFrucGpuMs(thisFrameChainUs / 1000.0);
             }
 
             // §J.3.e.2.i.22 (v1.4.84) — 動態 TRIPLE/DUAL 降階偵測.
@@ -12811,9 +12921,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             //   0 = 完全關閉 (m_DynamicDualDowngrade 鎖在 false)
             //   1 = 自動 (預設)
             //   2 = 強制 DUAL (m_DynamicDualDowngrade 鎖在 true, debug)
-            double thisFrameChainMs = thisFrameChainUs / 1000.0;
-            m_ChainMeanMsRing[m_ChainMeanMsRingIdx] = thisFrameChainMs;
-            m_ChainMeanMsRingIdx = (m_ChainMeanMsRingIdx + 1) % kChainRingSize;
+            recordChainSampleMs(thisFrameChainMs, !m_SrvAssistActive);
 
             // §J.3.e.2.i.44 (v1.4.108) — NVOF chain mean tracking (Phase A).
             // 用 m_NvOfReady 近似這幀是否走 NVOF (useNvOf 是 local bool 在
@@ -12823,7 +12931,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                 m_NvOfProfChainMsAccum += thisFrameChainMs;
                 m_NvOfProfChainSamples++;
             }
-            if (m_ChainMeanMsRingFilled < kChainRingSize) m_ChainMeanMsRingFilled++;
 
             // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier transition.
             // 讀 chain_mean / chainBusy / NVOF fails, decide tier transition.
@@ -14631,11 +14738,26 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 VK_QUERY_RESULT_64_BIT);
             if (qrP2B == VK_SUCCESS && ts[5] >= ts[0]) {
                 const double ns2us = m_FrucTimerNsPerTick / 1000.0;
+                const double thisFrameChainUs = (double)(ts[5] - ts[0]) * ns2us;
                 m_Phase2BGpuPreUsAccum   += (double)(ts[1] - ts[0]) * ns2us;
                 m_Phase2BGpuCmpUsAccum   += (double)(ts[3] - ts[2]) * ns2us;
                 m_Phase2BGpuPostUsAccum  += (double)(ts[5] - ts[4]) * ns2us;
-                m_Phase2BGpuTotalUsAccum += (double)(ts[5] - ts[0]) * ns2us;
+                m_Phase2BGpuTotalUsAccum += thisFrameChainUs;
                 m_Phase2BGpuCount++;
+                // §RIFE-TIER-BLIND：把非同步運算的耗時餵給自動檔位與效能資訊；
+                // 不在這裡呼叫 runAutotierTransition()（renderFrame 開頭每幀已叫過一次）。
+                // 只算補幀本身用掉的 GPU 時間（preCmd＋cmpCmd）：ts[5]-ts[0] 會把 postCmd 等 swapchain（垂直同步）與
+                // 跨佇列交接的等待也算進去，快的卡也會被判成太慢。postCmd 也不算：它除了 warp 與 curr→prev 複製（約 0.6 ms），
+                // 還有 overlay、兩個 render pass 與放大，那些不是 RIFE 的成本；「太慢」的門檻（RifeTierPolicy 的 0.90）
+                // 是照另一條路徑不含 render pass 的五段時間訂的，把它們算進來會讓剛好放得下的卡被關掉 RIFE。
+                // 跨佇列的時間戳可能倒退，夾成 0。推論那一段量出來是 0（運算佇列的時間戳無效）時量不到推論本身，
+                // 退回整段時間（寧可高估）
+                const auto p2bDur = [](uint64_t a, uint64_t b) -> uint64_t { return (b >= a) ? (b - a) : 0; };
+                const uint64_t p2bCmpTicks = p2bDur(ts[2], ts[3]);
+                const double p2bBusyMs = (p2bCmpTicks > 0)
+                    ? (double)(p2bDur(ts[0], ts[1]) + p2bCmpTicks) * ns2us / 1000.0
+                    : thisFrameChainUs / 1000.0;
+                recordChainSampleMs(p2bBusyMs, true);
                 if (m_Phase2BGpuCount >= 60) {
                     const double n = (double)m_Phase2BGpuCount;
                     const double avgPre   = m_Phase2BGpuPreUsAccum   / n;

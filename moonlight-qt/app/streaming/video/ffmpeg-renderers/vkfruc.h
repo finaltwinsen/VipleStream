@@ -33,6 +33,7 @@
 
 #include "nvof_timeline.h"    // §NVOF-TIMELINE：光流 timeline 值在兩條執行緒之間的交接
 #include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
+#include "rifetierpolicy.h"   // §RIFE-TIER-BLIND：RIFE 過慢時的自動檔位降級規則
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
@@ -863,6 +864,9 @@ private:
     // mean > 5ms/< 3ms 判斷, 跟 tier 升降階是 orthogonal).
     int                m_TierLatencyHighFrames  = 0;
     int                m_TierLatencyLowFrames   = 0;
+    RifeTierPolicy::Judge m_RifeJudge;                // §RIFE-TIER-BLIND：RIFE 太慢的整場判定（暖機、連續兩個視窗）
+    bool               m_RifeTripleFallbackTried = false;  // §RIFE-TIER-BLIND：三倍補幀太慢時已經先退過一次兩倍
+    bool               m_RifeJudgedTriple       = false;  // §RIFE-TIER-BLIND：上一幀判定時是不是三倍補幀（變了就重量）
 
     // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
     // 純 TRIPLE→DUAL (v1.4.84) 在 1080p60 高動 game content 下不夠救;
@@ -999,6 +1003,10 @@ private:
     // Decide initial tier cap from GPU caps + detected tier + queue family.
     // Called once at session init, sets m_TierCap. Runtime autotier 從 cap 開始.
     int  detectInitialTierCap();
+    // §RIFE-TIER-BLIND：無光流佇列或環境變數關掉光流，給 tier cap 與 RIFE 推論尺寸共用
+    bool noOpticalFlow() const;
+    // §RIFE-TIER-BLIND：單一 cmd 與 phase2BActive 非同步路徑共用，寫入 chain ring 與效能資訊
+    void recordChainSampleMs(double chainMs, bool reportToOverlay);
     // Autotier transition decision: 每 frame 末叫 (在 chain measurement block).
     // 讀 chain_mean / chainBusy / NVOF fails, 比對 thresholds + hysteresis,
     // update m_CurrentTier. 取代既有 4 條 autotier 分支.
@@ -1629,6 +1637,7 @@ private:
     bool m_TestFrameOnly   = false;   // initialize() 的 params->testFrameOnly：這個實例不會拿來播放
     bool m_RifeNativeReady = false;   // initialize() returned true
     bool m_RifeNativeFailed = false;  // §REVIEW-1104：runRifeNativeStage 失敗過，這場不再由 tier 打開 RIFE
+    bool m_RifeTooSlow = false;       // §RIFE-TIER-BLIND：RIFE 放不進一幀（rifetierpolicy.h 判定），這場不再升回 RIFE（與 m_RifeNativeFailed 同為成員，不跨 renderer 重建保留）
     int  m_RifeNativeInferW = 0;      // β.1 = src W, β.4 = 384
     int  m_RifeNativeInferH = 0;
     bool createRifeNativeResources(int width, int height);

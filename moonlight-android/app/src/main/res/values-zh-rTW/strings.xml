@@ -23,7 +23,7 @@
     <!-- Pair messages -->
     <string name="pairing">正在配對…</string>
     <string name="pair_pc_offline">電腦已離線</string>
-    <string name="pair_pc_ingame">電腦目前正在遊戲中，在配對之前你必須先退出遊戲。</string>
+    <string name="pair_pc_ingame">電腦目前正在遊戲中，在配對之前你必須先關閉遊戲。</string>
     <string name="pair_pairing_title">正在配對</string>
     <string name="pair_pairing_msg">請在目標電腦上輸入以下 PIN 碼：</string>
     <string name="pair_incorrect_pin">PIN 碼錯誤</string>
@@ -34,31 +34,31 @@
     <string name="wol_no_mac">無法喚醒電腦，因為沒有已儲存的 MAC 位址</string>
     <string name="wol_waking_pc">正在喚醒電腦…</string>
     <string name="wol_waking_msg">喚醒電腦需要一些時間。如果電腦沒有喚醒，請確保 Wake-On-LAN 設定無誤。</string>
-    <string name="wol_fail">無法傳送 Wake-On-LAN 資料包</string>
+    <string name="wol_fail">無法傳送 Wake-On-LAN 封包</string>
     <!-- Unpair messages -->
     <string name="unpairing">正在取消配對…</string>
     <string name="unpair_success"> 成功取消配對 </string>
-    <string name="unpair_fail"> 無法配對 </string>
+    <string name="unpair_fail">無法取消配對</string>
     <string name="unpair_error">裝置尚未配對</string>
     <!-- Errors -->
     <string name="error_pc_offline">電腦已離線</string>
-    <string name="error_manager_not_running">ComputerManager 服務未在執行。請稍等幾秒或重啟應用程式。</string>
+    <string name="error_manager_not_running">ComputerManager 服務未在執行。請稍等幾秒或重新啟動應用程式。</string>
     <string name="error_unknown_host"> 無法解析主機位址 </string>
-    <string name="error_404">GFE 傳回了 HTTP 404 錯誤，請確保你的電腦 GPU 支援串流。使用遠端桌面軟體同樣會引起此錯誤，請嘗試重啟電腦或重新安裝 GFE。</string>
+    <string name="error_404">主機電腦回傳了 HTTP 404 錯誤。請確認主機電腦上的 VipleStream-Server（或 Sunshine）正在執行而且是最新版，再試著重新啟動主機電腦。</string>
     <string name="title_decoding_error">視訊解碼器已當機</string>
     <string name="message_decoding_error">由於與這個裝置的視訊解碼器不相容，VipleStream 已當機。若當機持續，請嘗試調整串流設定。</string>
-    <string name="title_decoding_reset">重設視訊設定</string>
+    <string name="title_decoding_reset">視訊設定已重設</string>
     <string name="message_decoding_reset">由於裝置的視訊解碼器在你選取的串流設定上持續當機，已重設你的串流設定。</string>
-    <string name="error_usb_prohibited">裝置管理員已禁止 USB 訪問。請檢查您的 Knox 或 MDM 設定。</string>
+    <string name="error_usb_prohibited">裝置管理員已禁止 USB 存取。請檢查您的 Knox 或 MDM 設定。</string>
     <string name="sc_hid_bt_unsupported">Android 無法原生轉發藍牙連線的 Steam Controller（系統獨佔藍牙 HID）。請改用 USB-C 線直連，或把 Puck 接收器透過 OTG 接上手機。</string>
-    <string name="unable_to_pin_shortcut">您目前的啟動器不允許創建釘選的捷徑。</string>
+    <string name="unable_to_pin_shortcut">您目前的啟動器不允許建立釘選的捷徑。</string>
     <!-- Start application messages -->
     <string name="conn_establishing_title">正在建立連線</string>
     <string name="conn_establishing_msg">正在啟動連線</string>
-    <string name="conn_metered">警告：你正在使用行動網路連線！</string>
-    <string name="conn_client_latency">平均每個影格解碼延時：</string>
-    <string name="conn_client_latency_hw">硬體解碼器延時：</string>
-    <string name="conn_hardware_latency">硬體解碼器平均延時：</string>
+    <string name="conn_metered">警告：你目前使用的是計量付費的網路連線！</string>
+    <string name="conn_client_latency">平均每個影格解碼延遲：</string>
+    <string name="conn_client_latency_hw">硬體解碼器延遲：</string>
+    <string name="conn_hardware_latency">硬體解碼平均延遲：</string>
     <string name="conn_starting">正在啟動</string>
     <string name="conn_error_title">連線錯誤</string>
     <string name="conn_error_msg">無法啟動</string>
@@ -74,9 +74,7 @@
     <string name="conn_terminated_msg">連線已終止</string>
     <!-- General strings -->
     <string name="ip_hint">主機電腦的 IP 位址</string>
-    <string name="searching_pc">正在您的區域網路中搜尋主機電腦…
-\n
-\n 請確保 VipleStream-Server（或上游 Sunshine）正在您的主機電腦中執行，或在 GFE SHIELD 設定中啟用 GAMESTREAM。</string>
+    <string name="searching_pc">正在您的區域網路中搜尋主機電腦…\n\n請確認主機電腦上的 VipleStream-Server（或 Sunshine）正在執行。</string>
     <string name="yes"> 確定 </string>
     <string name="no"> 取消 </string>
     <string name="lost_connection">與電腦失去連線</string>
@@ -89,7 +87,7 @@
     <string name="perf_overlay_decoder">解碼器：%1$s</string>
     <string name="perf_overlay_incomingfps">網路接收影格速率：%1$.2f FPS</string>
     <string name="perf_overlay_renderingfps">轉譯影格速率：%1$.2f FPS</string>
-    <string name="perf_overlay_netdrops">網路丟失影格：%1$.2f%%</string>
+    <string name="perf_overlay_netdrops">網路連線丟棄的影格：%1$.2f%%</string>
     <string name="perf_overlay_dectime">平均解碼時間：%1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- 補幀 (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">狀態：已啟用 (%1$s)</string>
@@ -114,16 +112,16 @@
     <string name="applist_quit_app">正在結束</string>
     <string name="applist_quit_success">成功結束</string>
     <string name="applist_quit_fail">無法結束</string>
-    <string name="applist_quit_confirmation">您確定要結束執行中的遊戲？所有未儲存的資料將丟失。</string>
+    <string name="applist_quit_confirmation">您確定要結束執行中的遊戲？所有未儲存的資料將會遺失。</string>
     <string name="applist_details_id">App ID：</string>
     <!-- Add computer manually activity -->
     <string name="title_add_pc">手動新增電腦</string>
     <string name="msg_add_pc">正在連線電腦…</string>
     <string name="addpc_fail">無法連線至指定電腦。請確保必要通訊埠未被防火牆封鎖。</string>
     <string name="addpc_success">成功新增電腦</string>
-    <string name="addpc_unknown_host">無法解析電腦的 IP 位址，請確保 IP 位址輸入無誤。</string>
+    <string name="addpc_unknown_host">無法解析電腦的位址，請確認位址沒有打錯。</string>
     <string name="addpc_enter_ip">請輸入一個 IP 位址</string>
-    <string name="addpc_wrong_sitelocal">該位址似乎不正確。 您必須使用路由器的公共 IP 位址透過乙太網路進行串流。</string>
+    <string name="addpc_wrong_sitelocal">該位址似乎不正確。您必須使用路由器的公用 IP 位址才能透過網際網路串流。</string>
     <!-- Preferences -->
     <string name="category_basic_settings">§ 01 · 基本設定</string>
     <string name="title_resolution_list">視訊解析度</string>
@@ -131,9 +129,9 @@
     <string name="title_fps_list">視訊影格速率</string>
     <string name="summary_fps_list">提高影格速率以取得更順暢的視訊串流，降低可在低效能裝置上取得更好的串流體驗。</string>
     <string name="title_seekbar_bitrate">視訊位元速率</string>
-    <string name="summary_seekbar_bitrate">串流總位元速率。調高可提升圖像品質，調低可在較慢的網路中取得更穩定的串流。啟用 FRUC 2x 後總位元速率不變，但畫面更新率減半，因此每幀分到的位元速率約為兩倍。</string>
+    <string name="summary_seekbar_bitrate">串流總位元速率。調高可提升圖像品質，調低可在較慢的網路中取得更穩定的串流。啟用 FRUC 2x 後總位元速率不變，但只分給一半的幀數，因此每幀分到的位元速率約為兩倍。</string>
     <string name="title_unlock_fps">解鎖所有可用影格速率</string>
-    <string name="summary_unlock_fps">以 90 或 120 畫面更新率串流可能會減少在高效能裝置上的網路延時，但在不支援的裝置上會卡頓或不穩定的狀況</string>
+    <string name="summary_unlock_fps">以 90 或 120 FPS 串流可能會降低高效能裝置上的延遲，但在不支援的裝置上可能會造成卡頓或不穩定</string>
     <string name="title_checkbox_stretch_video">將畫面延展至全螢幕</string>
     <string name="title_checkbox_external_display">有外接顯示器時把串流畫面顯示在外接顯示器上</string>
     <string name="external_display_mode_auto">自動：只在接上 XR 眼鏡時</string>
@@ -148,7 +146,7 @@
     <string name="message_external_display_lost">外接顯示器已拔除，串流已結束。</string>
     <string name="external_display_waiting">正在等待外接顯示器…</string>
     <string name="title_checkbox_glasses_timewarp">時間扭曲（轉頭時校正畫面）</string>
-    <string name="summary_checkbox_glasses_timewarp">每次眼鏡刷新時用最新頭部方向補正；關掉可跟未校正畫面比較。</string>
+    <string name="summary_checkbox_glasses_timewarp">每次眼鏡畫面更新時，用最新的頭部方向校正畫面；關掉可跟未校正的畫面比較。</string>
     <string name="title_glasses_diagnostics">XR 眼鏡診斷</string>
     <string name="summary_glasses_diagnostics">接上眼鏡後，從這裡產生一份可以分享的報告。</string>
     <string name="glasses_diag_explainer">接上眼鏡，然後按「開始」。過程大約 15 秒，這段時間眼鏡裡的畫面不會改變。完成後按「分享」。</string>
@@ -181,7 +179,7 @@
     <string name="glasses_diag_upload_failed">上傳失敗：%1$s</string>
     <string name="glasses_diag_upload_need_report">請先按「開始」，再上傳。</string>
     <string name="glasses_diag_upload_now">立即上傳</string>
-    <string name="logdrop_not_configured">這個版本還沒有設定上傳位址。</string>
+    <string name="logdrop_not_configured">這個版本還不能傳送 log。</string>
     <string name="logdrop_consent_title">協助改善 VipleStream</string>
     <string name="logdrop_consent_message">在串流結束與 app 異常結束時自動傳送匿名 log 給開發者。內容是 app 的執行紀錄、裝置型號與 Android 版本。IP、電腦名稱會先遮掉。不含帳號或個人資料。存在開發者的 Google 雲端硬碟。可隨時在設定頁關閉。</string>
     <string name="logdrop_consent_yes">同意</string>
@@ -266,8 +264,8 @@
     <string name="glasses_removed">眼鏡已摘下</string>
     <string name="glasses_volume_level">音量 %1$d</string>
     <string name="glasses_volume_rejected">被拒絕，音量 %1$d</string>
-    <string name="title_checkbox_disable_warnings">停用錯誤訊息</string>
-    <string name="summary_checkbox_disable_warnings">停用串流中連線錯誤訊息</string>
+    <string name="title_checkbox_disable_warnings">停用警告訊息</string>
+    <string name="summary_checkbox_disable_warnings">停用串流中顯示在螢幕上的連線警告訊息</string>
     <string name="title_checkbox_enable_pip">啟用子母畫面觀察模式</string>
     <string name="summary_checkbox_enable_pip">允許多工時檢視串流畫面 (但無法控制)</string>
     <string name="category_audio_settings">§ 03 · 音訊設定</string>
@@ -277,16 +275,16 @@
     <string name="title_checkbox_touchscreen_trackpad">將觸控式螢幕作為觸控板使用</string>
     <string name="summary_checkbox_touchscreen_trackpad">如果啟用，則將觸控式螢幕作為觸控板使用。 如果停用，則觸控式螢幕直接控制滑鼠游標。</string>
     <string name="title_checkbox_multi_controller">自動偵測手把</string>
-    <string name="summary_checkbox_multi_controller">取消此項所有手把將視為一個手把</string>
-    <string name="title_checkbox_vibrate_fallback">用震動仿真遊戲低頻音</string>
-    <string name="summary_checkbox_vibrate_fallback">如果你的手把不支援震動，則震動裝置以仿真遊戲低頻音</string>
-    <string name="title_seekbar_deadzone">調整類比搖杆死區</string>
+    <string name="summary_checkbox_multi_controller">取消勾選此選項會強制一律視為已接上一支手把</string>
+    <string name="title_checkbox_vibrate_fallback">以裝置震動模擬手把震動</string>
+    <string name="summary_checkbox_vibrate_fallback">如果你的手把不支援震動，則改以震動裝置來模擬</string>
+    <string name="title_seekbar_deadzone">調整類比搖桿死區</string>
     <string name="suffix_seekbar_deadzone">%</string>
     <string name="title_checkbox_xb1_driver">Xbox 360/One USB 手把驅動程式</string>
     <string name="summary_checkbox_xb1_driver">為缺少原生 Xbox 控制器支援的裝置啟用內建 USB 驅動程式</string>
     <string name="title_checkbox_usb_bind_all">覆寫原生 Xbox 手把支援</string>
-    <string name="summary_checkbox_usb_bind_all">強制 VipleStream 的 USB 驅動程式接管所有受支援的原生 Xbox 控制器</string>
-    <string name="title_checkbox_mouse_emulation">透過手把仿真滑鼠</string>
+    <string name="summary_checkbox_usb_bind_all">所有受支援的手把都改用 VipleStream 的 USB 驅動程式，即使裝置已有原生 Xbox 控制器支援</string>
+    <string name="title_checkbox_mouse_emulation">透過手把模擬滑鼠</string>
     <string name="summary_checkbox_mouse_emulation">長按開始鍵將手把切換為滑鼠模式</string>
     <string name="title_checkbox_mouse_nav_buttons"> 啟用前進後退滑鼠鍵 </string>
     <string name="summary_checkbox_mouse_nav_buttons">在一些支援不佳的裝置上啟用此項可能會使其右鍵失效</string>
@@ -296,7 +294,7 @@
     <string name="title_checkbox_show_onscreen_controls">顯示螢幕控制按鈕</string>
     <string name="summary_checkbox_show_onscreen_controls">在觸控式螢幕上顯示一層虛擬控制器</string>
     <string name="title_checkbox_vibrate_osc"> 啟用震動 </string>
-    <string name="summary_checkbox_vibrate_osc">使用螢幕控制按鈕時震動裝置以仿真遊戲低頻音</string>
+    <string name="summary_checkbox_vibrate_osc">使用螢幕控制按鈕時震動裝置以模擬手把震動</string>
     <string name="title_only_l3r3">僅顯示 L3 和 R3</string>
     <string name="summary_only_l3r3">隱藏除 L3 和 R3 外的所有虛擬按鈕</string>
     <string name="title_reset_osc">重設已儲存的螢幕控制按鈕版面配置</string>
@@ -311,33 +309,27 @@
     <string name="summary_checkbox_small_icon_mode">使用小圖示以在螢幕上顯示更多應用程式</string>
     <string name="category_host_settings">§ 04 · 主機設定</string>
     <string name="title_checkbox_enable_sops">最佳化遊戲設定</string>
-    <string name="summary_checkbox_enable_sops">允許 GFE 為最佳串流效果自動更改遊戲設定</string>
+    <string name="summary_checkbox_enable_sops">讓主機電腦依串流切換顯示模式，並調整遊戲設定</string>
     <string name="title_checkbox_host_audio">在電腦上播放音訊</string>
     <string name="summary_checkbox_host_audio">在電腦和本裝置同時輸出音訊</string>
     <string name="category_advanced_settings">§ 10 · 進階設定</string>
-    <string name="title_disable_frame_drop">永不丟失影格</string>
-    <string name="summary_disable_frame_drop">可能會減少在一些裝置上的卡頓，但會增加延時</string>
+    <string name="title_disable_frame_drop">永不丟棄影格</string>
+    <string name="summary_disable_frame_drop">可能會減少在一些裝置上的輕微卡頓，但可能會增加延遲</string>
     <string name="title_video_format">變更轉碼器設定</string>
     <string name="summary_video_format">較新的轉碼器可以降低視訊頻寬需求 (若您的裝置支援)。如果主機軟體或 GPU 不支援，轉碼器選取項目可能會被忽略。</string>
     <string name="title_enable_hdr">啟用 HDR (實驗性)</string>
     <string name="summary_enable_hdr">在遊戲和 GPU 支援時以 HDR 模式串流，HDR 模式需要支援 HEVC Main 10 編碼的 GPU。</string>
     <string name="title_enable_perf_overlay">串流時顯示效能資訊</string>
     <string name="summary_enable_perf_overlay">在串流中顯示即時效能資訊</string>
-    <string name="title_enable_post_stream_toast">串流後顯示延時資訊</string>
-    <string name="summary_enable_post_stream_toast">串流結束後顯示延時資訊</string>
+    <string name="title_enable_post_stream_toast">串流後顯示延遲資訊</string>
+    <string name="summary_enable_post_stream_toast">串流結束後顯示延遲資訊</string>
     <string name="title_osc_opacity">變更螢幕控制按鈕透明度</string>
     <string name="dialog_title_osc_opacity">變更不透明度</string>
     <string name="suffix_osc_opacity">%</string>
-    <string name="summary_osc_opacity">使螢幕控制按钮變得更透明/更不透明</string>
+    <string name="summary_osc_opacity">使螢幕控制按鈕變得更透明/更不透明</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="resolution_prefix_native">原生</string>
-    <string name="text_native_res_dialog">原生解析度或 FPS 可能不受串流伺服器支援，您可能需要為主機手動設定相符的自訂顯示模式。
-\n
-\n如果您選擇在 NVIDIA 控制面板中建立自訂解析度以符合您的螢幕設定，請確保您已閱讀並理解 NVIDIA 關於可能導致監視器損毀和電腦不穩定以及其他潛在問題的警告。
-\n
-\n對於您在您的電腦上建立自訂解析度而導致的任何問題，我們概不負責。
-\n
-\n您的顯示器可能不支援必要的顯示組態。如果是這樣，您可以嘗試設定虛擬監視器。最后，如果您的裝置或主機不支援以特定解析度或重新整理速率串流，只能說您運氣欠佳了。</string>
+    <string name="text_native_res_dialog">原生解析度或 FPS 可能不受串流伺服器支援，您可能需要為主機手動設定相符的自訂顯示模式。\n\n如果您選擇在 NVIDIA 控制面板中建立自訂解析度以符合您的螢幕設定，請確保您已閱讀並理解 NVIDIA 關於可能導致顯示器損毀和電腦不穩定以及其他潛在問題的警告。\n\n對於您在您的電腦上建立自訂解析度而導致的任何問題，我們概不負責。\n\n您的顯示器可能不支援必要的顯示組態。如果是這樣，您可以嘗試設定虛擬顯示器。最後，如果您的裝置或主機不支援以特定解析度或畫面更新率串流，只能說您運氣欠佳了。</string>
     <string name="title_native_res_dialog">原生解析度警告</string>
     <string name="applist_menu_hide_app">隱藏遊戲</string>
     <string name="applist_menu_vr_pcvr">以 VR 模式串流（PCVR）</string>
@@ -376,11 +368,9 @@
 \n
 \n以下網路通訊埠被封鎖：
 \n</string>
-    <string name="nettest_text_inconclusive">由於沒有 VipleStream 連線測試伺服器可供訪問，因此無法執行網路測試。請檢查您的網際網路連線或稍後再試。</string>
-    <string name="nettest_text_success">您的網路似乎沒有封鎖 VipleStream。如果仍然無法連線，請檢查您電腦的防火牆設定。
-\n
-\n如果您是嘗試透過網際網路串流，請在您的電腦上安裝 VipleStream-Server Internet Hosting Tool，然後執行裡面的 Internet Streaming Tester 來檢查電腦的網際網路連線。</string>
-    <string name="nettest_title_done">網路檢測完畢</string>
+    <string name="nettest_text_inconclusive">由於連不上任何 VipleStream 連線測試伺服器，因此無法執行網路測試。請檢查您的網際網路連線或稍後再試。</string>
+    <string name="nettest_text_success">您的網路似乎沒有封鎖 VipleStream。如果仍然無法連線，請檢查電腦的防火牆設定。\n\n如果您要透過網際網路串流，主機電腦也必須能從家裡以外的網路連到，例如使用 Tailscale 之類的 VPN，或在路由器上設定連接埠轉送。</string>
+    <string name="nettest_title_done">網路測試完成</string>
     <string name="nettest_text_waiting">VipleStream 正在測試您的網路連線以確認必要連接埠是否被封鎖。
 \n
 \n可能需要等待一些時間…</string>
@@ -389,7 +379,7 @@
     <string name="pcview_menu_header_unknown">正在重新整理</string>
     <string name="pcview_menu_header_offline">離線</string>
     <string name="pcview_menu_header_online">線上</string>
-    <string name="perf_overlay_netlatency">平均網路延時：%1$d ms (抖動：%2$d ms)</string>
+    <string name="perf_overlay_netlatency">平均網路延遲：%1$d ms（抖動：%2$d ms）</string>
     <string name="perf_overlay_streamdetails">視訊串流：%1$s %2$.2f FPS</string>
     <string name="resolution_prefix_native_fullscreen">原生全螢幕</string>
     <!-- Array strings -->
@@ -428,8 +418,8 @@
     <string name="summary_checkbox_enable_audiofx">允許音訊效果在串流中發揮作用，但可能會增加音訊延遲</string>
     <string name="resolution_prefix_native_landscape">(橫向)</string>
     <string name="resolution_prefix_native_portrait">(直向)</string>
-    <string name="title_checkbox_reduce_refresh_rate">允許減小重新整理率</string>
-    <string name="summary_checkbox_reduce_refresh_rate">更低的顯示器重新整理速率可在犧牲一些額外視訊延遲的狀況下節省電力</string>
+    <string name="title_checkbox_reduce_refresh_rate">允許降低畫面更新率</string>
+    <string name="summary_checkbox_reduce_refresh_rate">較低的螢幕畫面更新率可以節省電力，但會增加一些視訊延遲</string>
     <string name="frame_conversion_error">主機電腦回報了一個嚴重的視訊編碼錯誤。
 \n
 \n嘗試停用 HDR 模式，變更串流解析度，或變更您的主機電腦的顯示器解析度。</string>
@@ -440,24 +430,23 @@
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">原生 FPS 警告</string>
     <string name="category_gamepad_settings">§ 07 · 手把設定</string>
-    <string name="title_checkbox_gamepad_touchpad_as_mouse">一律使用觸摸板控制滑鼠</string>
-    <string name="summary_checkbox_gamepad_motion_sensors">在使用動態感測器模擬手把時啟用支援的主機以要求動態感測器資料，若動態感測器未在遊戲中使用，停用後可能會輕微降低電力和網路使用量。</string>
+    <string name="title_checkbox_gamepad_touchpad_as_mouse">一律使用觸控板控制滑鼠</string>
+    <string name="summary_checkbox_gamepad_motion_sensors">模擬具有動態感測器的手把時，讓支援的主機可以要求動態感測器資料。若遊戲中沒有用到動態感測器，停用後可能會稍微降低電力和網路使用量。</string>
     <string name="videoformat_h264always">偏好 H.264</string>
     <string name="perf_overlay_hostprocessinglatency">主機處理延遲最小值/最大值/平均值：%1$.1f/%2$.1f/%3$.1f ms</string>
-    <string name="summary_checkbox_gamepad_touchpad_as_mouse">強制手把觸摸板輸入以控制主機滑鼠，即使在使用觸摸板模擬手把時。</string>
-    <string name="title_checkbox_gamepad_motion_sensors">一律使用手把動態感測器</string>
+    <string name="summary_checkbox_gamepad_touchpad_as_mouse">強制以手把觸控板的輸入控制主機滑鼠，即使模擬的是具有觸控板的手把。</string>
+    <string name="title_checkbox_gamepad_motion_sensors">允許使用手把動態感測器</string>
     <string name="videoformat_av1always">偏好 AV1 (實驗性)</string>
     <string name="toast_controller_type_changed">手把類型可能會因動態感測器模擬而變更</string>
-    <string name="summary_checkbox_gamepad_motion_fallback">如果您連線的手把或 Android 版本不支援手把感測器，請使用裝置內建的動態感測器。
-\n注意：啟用此選項可能會導致您的手把在主機被辨識為 PlayStation 控制器。</string>
+    <string name="summary_checkbox_gamepad_motion_fallback">如果您連線的手把或 Android 版本不支援手把感測器，則改用裝置內建的動態感測器。\n注意：啟用此選項可能會導致您的手把在主機被辨識為 PlayStation 控制器。</string>
     <string name="title_checkbox_gamepad_motion_fallback">模擬手把動態感測器支援</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">補幀（FRUC 2×）</string>
-    <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把 host 的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
+    <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把主機的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
     <string name="title_fruc_quality">補幀品質</string>
-    <string name="summary_fruc_quality">在 motion 追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。</string>
+    <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>
-    <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能 thermal throttle。</string>
+    <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已在各種裝置上廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能因過熱而降頻。</string>
     <string name="title_fruc_server_assist">主機協力補幀</string>
     <string name="summary_fruc_server_assist">主機在編碼前用原始畫面算出動態向量，隨影像一起送來（約 1-5 Mbps）；這台裝置只做位移與混合。需要支援此功能的 VipleStream 主機，否則改用內建補幀。</string>
     <string-array name="fruc_quality_names">
@@ -591,7 +580,7 @@
     <string name="xfer_sending">正在傳送檔案：%1$s（%2$d%%）</string>
     <string name="xfer_sent">已傳送：%1$s</string>
     <string name="xfer_send_failed">傳送失敗：%1$s</string>
-    <string name="vr_err_another_headset">主機上有另一台頭盔正在使用 SteamVR。請先中斷連接，再試一次。</string>
+    <string name="vr_err_another_headset">主機上有另一台頭盔正在使用 SteamVR。請先中斷它的連線，再試一次。</string>
     <string name="vr_err_safe_mode">主機上的 SteamVR 以安全模式啟動，封鎖了 VipleStream 驅動程式。請重新啟動主機上的 SteamVR，再試一次。</string>
     <string name="vr_err_steamvr_not_installed">主機上尚未安裝 SteamVR。</string>
     <string name="vr_err_nobody_signed_in">主機上沒有使用者登入。</string>
@@ -608,4 +597,6 @@
     <string name="vr_no_decoder_surface_detail">沒有解碼器 Surface：%1$s</string>
     <string name="vr_openxr_session_failed">OpenXR 工作階段啟動失敗</string>
     <string name="vr_openxr_session_failed_detail">OpenXR 工作階段啟動失敗：%1$s</string>
+    <string name="title_checkbox_design_bold">放大標題</string>
+    <string name="summary_checkbox_design_bold">放大首頁標題與每個項目的編號。關閉時採用較樸素的外觀。下次開啟畫面時生效。</string>
 </resources>

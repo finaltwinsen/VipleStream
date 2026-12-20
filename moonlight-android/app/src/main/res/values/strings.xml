@@ -32,7 +32,7 @@
     <string name="nettest_title_waiting">Testing Network Connection</string>
     <string name="nettest_text_waiting">VipleStream is testing your network connection to determine if any required ports are blocked.\n\nThis may take a few seconds…</string>
     <string name="nettest_title_done">Network Test Complete</string>
-    <string name="nettest_text_success">Your network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC\'s firewall settings.\n\nIf you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your PC and run the included Internet Streaming Tester to check your PC\'s Internet connection.</string>
+    <string name="nettest_text_success">Your network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC\'s firewall settings.\n\nIf you are trying to stream over the Internet, your host PC must also be reachable from outside your home network, for example through a VPN such as Tailscale or through port forwarding on your router.</string>
     <string name="nettest_text_inconclusive">The network test could not be performed because none of VipleStream\'s connection testing servers were reachable. Check your Internet connection or try again later.</string>
     <string name="nettest_text_failure">Your device\'s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.\n\nThe following network ports were blocked:\n</string>
     <string name="nettest_text_blocked">Your device\'s current network connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</string>
@@ -67,9 +67,7 @@
     <string name="error_pc_offline">Computer is offline</string>
     <string name="error_manager_not_running">The ComputerManager service is not running. Please wait a few seconds or restart the app.</string>
     <string name="error_unknown_host">Failed to resolve host</string>
-    <string name="error_404">GFE returned an HTTP 404 error. Make sure your PC is running a supported GPU.
-	    Using remote desktop software can also cause this error. Try rebooting your machine or reinstalling GFE.
-    </string>
+    <string name="error_404">The host PC returned an HTTP 404 error. Make sure VipleStream-Server (or Sunshine) is running and up to date on your host PC, then try restarting the host PC.</string>
     <string name="title_decoding_error">Video Decoder Crashed</string>
     <string name="message_decoding_error">VipleStream has crashed due to an incompatibility with this device\'s video decoder. Try adjusting the streaming settings if the crashes continue.</string>
     <string name="title_decoding_reset">Video Settings Reset</string>
@@ -109,8 +107,7 @@
 
     <!-- General strings -->
     <string name="ip_hint">IP address of host PC</string>
-    <string name="searching_pc">Searching for host PCs on your local network…\n\n
-        Ensure VipleStream-Server (or Sunshine) is running on your host PC, or GameStream is enabled in the GeForce Experience SHIELD settings.</string>
+    <string name="searching_pc">Searching for host PCs on your local network…\n\nMake sure VipleStream-Server (or Sunshine) is running on your host PC.</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>
     <string name="lost_connection">Lost connection to PC</string>
@@ -425,7 +422,7 @@
 
     <string name="category_host_settings">§ 04 · Host Settings</string>
     <string name="title_checkbox_enable_sops">Optimize game settings</string>
-    <string name="summary_checkbox_enable_sops">Allow GFE to modify game settings for optimal streaming</string>
+    <string name="summary_checkbox_enable_sops">Let the host PC switch its display mode and adjust game settings to match the stream</string>
     <string name="title_checkbox_host_audio">Play audio on PC</string>
     <string name="summary_checkbox_host_audio">Play audio from the computer and this device</string>
 
@@ -622,4 +619,6 @@
     <string name="vr_no_decoder_surface_detail">No decoder Surface: %1$s</string>
     <string name="vr_openxr_session_failed">OpenXR session start failed</string>
     <string name="vr_openxr_session_failed_detail">OpenXR session start failed: %1$s</string>
+    <string name="title_checkbox_design_bold">Large headings</string>
+    <string name="summary_checkbox_design_bold">Use larger headings on the home screen and bigger item numbers on each tile. Off uses a simpler look. Takes effect the next time a screen is opened.</string>
 </resources>
