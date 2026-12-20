@@ -15,7 +15,7 @@
  * §VR-SINGLE-TILES：單卡（沒有一卡一眼）時同一個編碼器編整張 packed，四塊都直接從擷取環的並排影像轉（packed_blits）。
  * 以前這條路只會把整張並排影像縮放到編碼尺寸，所以協商時把注視點整個關掉；Windows 單卡由 driver 排的版面一模一樣，client 不用改。
  *
- * 平台：由我們自己的 CUDA 編碼器擷取與編碼的場次（display_linux_vr.cpp）：Linux 的單卡與一卡一眼、Windows runtime 路徑的一卡一眼。
+ * 平台：由我們自己的 CUDA 編碼器擷取與編碼的場次（display_linux_vr.cpp）：Linux 與 Windows 的 runtime 路徑，單卡與一卡一眼都是。
  * 這條路只會分塊、不做變形曲線：分塊不成立（client 不懂、算圖不夠大）就整個不做注視點，編整張。
  * Windows 走 SteamVR 的場次照舊由 driver 做，一卡一眼（開發用的 vr_dual_eye）不做注視點。
  */
@@ -53,10 +53,8 @@ namespace vr::dual_tiles {
 
   /**
    * @param cuda_host 這一場由我們自己的 CUDA 編碼器擷取與編碼：Linux 主機、Windows 的 runtime 路徑（nvhttp.cpp 的 cuda_capture_host）
-   * @param single_tiles 單卡（一個編碼器編整張）也分塊，§VR-SINGLE-TILES。Linux 傳 true。Windows 的 runtime 路徑跑的是同一份
-   *        程式，但單卡分塊還沒在 Windows 實機驗過，先傳 false＝照舊編整張
    */
-  inline plan_t plan(bool cuda_host, bool dual, uint32_t caps, bool single_tiles) {
+  inline plan_t plan(bool cuda_host, bool dual, uint32_t caps) {
     plan_t p;
     if (!cuda_host) {
       if (dual) {
@@ -67,11 +65,6 @@ namespace vr::dual_tiles {
       return p;
     }
     p.tiles_only = true;
-    if (!dual && !single_tiles) {
-      p.fovea_allowed = p.tiles_allowed = false;
-      p.why = "the single encoder of this path sends whole pictures";
-      return p;
-    }
     if (!client_shows(dual, caps)) {
       p.fovea_allowed = p.tiles_allowed = false;
       p.client_cannot_show = true;

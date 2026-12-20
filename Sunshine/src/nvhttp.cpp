@@ -2510,13 +2510,21 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #endif
-    // §VR-DUAL-TILES、§VR-SINGLE-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 由我們自己的編碼器
-    // 分塊（一卡一眼與單卡都是）；Windows 照舊（一般場次 driver 做、一卡一眼只有 runtime 路徑做）
+    // §VR-DUAL-TILES、§VR-SINGLE-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。走我們自己的 runtime 的場次沒有
+    // driver 做注視點，由 CUDA 編碼器自己分塊（單卡與一卡一眼都是，HEVC 與 AV1 同一份版面）：Linux 一律是，Windows 是 runtime 路徑。
+    // Windows 走 SteamVR 的場次照舊由 driver 做
+#ifdef _WIN32
+    const bool cuda_capture_host = neg->win_runtime;
+#elif defined(__linux__)
+    constexpr bool cuda_capture_host = true;
+#else
+    constexpr bool cuda_capture_host = false;
+#endif
     uint32_t fovea_caps = params.caps;
-#if defined(__linux__)
-    constexpr bool linux_host = true;
-    if (!::vr::dual_tiles::client_shows(neg->dual_eye, fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
-      // 開發機的模擬頭盔不宣告分塊、也不帶 vrFovea：一併補上（小檔位、200%），主機端才走得到分塊
+#if defined(__linux__) || defined(_WIN32)
+    if (cuda_capture_host && !::vr::dual_tiles::client_shows(neg->dual_eye, fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
+      // 開發機的模擬頭盔不宣告分塊、也不帶 vrFovea：一併補上（小檔位、200%），主機端才走得到分塊。
+      // dual-test.conf：Linux 在擷取 socket 同一個目錄，Windows 在 server 的 protected 設定目錄 <install>\config\vr
       fovea_caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES | VIPLE_VR_CLIENT_CAP_DUAL_TILES;
       neg->params.caps = fovea_caps;
       if (neg->params.fovea <= 100) {
@@ -2528,33 +2536,8 @@ namespace nvhttp {
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles"sv
                          << (neg->dual_eye ? " with two pictures"sv : ""sv) << " (it may draw them wrong)"sv;
     }
-#else
-    [[maybe_unused]] constexpr bool linux_host = false;  // §VR-WIN-DUAL：分塊的放大改看 cuda_capture_host
-  #ifdef _WIN32
-    // §VR-WIN-DUAL：runtime 路徑的一卡一眼跟 Linux 一樣分塊，開發用的 assume_dual_tiles 也照做
-    // （dual-test.conf 在 server 的 protected 設定目錄 <install>\config\vr）
-    if (neg->win_runtime && neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
-      fovea_caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES | VIPLE_VR_CLIENT_CAP_DUAL_TILES;
-      neg->params.caps = fovea_caps;
-      if (neg->params.fovea <= 100) {
-        neg->params.fovea = 200;
-      }
-      if (neg->params.fovea_tiles_req < 0) {
-        neg->params.fovea_tiles_req = 1;
-      }
-      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
-    }
-  #endif
 #endif
-#ifdef _WIN32
-    // §VR-WIN-RUNTIME：runtime 路徑沒有 driver 做注視點，由 CUDA 編碼器自己分塊（一卡一眼）
-    const bool cuda_capture_host = neg->win_runtime;
-#else
-    const bool cuda_capture_host = linux_host;
-#endif
-    // §VR-SINGLE-TILES：單卡分塊目前只有 Linux 打開（最後一個參數）。Windows 的 runtime 路徑是同一份編碼器與 display，改成 true 就會做，
-    // 等在 Windows 實機驗過再開
-    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps, linux_host);
+    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps);
     const int fovea_asked = neg->params.fovea;  // §VR-HUD：協商前要求的中央密度（下面會被改成實際做的）
     if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
       BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
@@ -2599,7 +2582,7 @@ namespace nvhttp {
     mv_in.cuda_runtime = cuda_capture_host;  // 向量的打包（vr_mv_codec）在 Linux 只跟著 Vulkan 建置編進來
 #endif
 #if defined(_WIN32)
-    mv_in.single_path = !neg->win_runtime;  // §VR-WIN-RUNTIME：單顯卡的向量在 D3D11 擷取那條路上算，CUDA 那份 display 在 Windows 不算
+    mv_in.single_path = true;  // SteamVR 那條路由 D3D11 擷取估；runtime 路徑由 CUDA 編碼器估（§VR-SINGLE-MV，線上格式相同，client 不用新的能力位元）
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
     mv_in.single_path = !neg->dual_eye && mv_in.wanted && mv_in.enabled && neg->pcvr && neg->multilink && !mv_in.pyrowave && platf::vr_mv_vk::available();
 #endif
@@ -2608,6 +2591,10 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] dual-GPU session: server-assisted vectors "sv << (neg->srv_fruc ? "on (each GPU estimates its own eye)"sv :
                                                                                            !mv_in.client_dual_mv ? "off (this client does not declare vrCaps 0x400; the headset estimates motion itself)"sv :
                                                                                                                    "off (needs the multilink data path and the CUDA capture path; the headset estimates motion itself)"sv);
+    }
+    if (neg->win_runtime && !neg->dual_eye && mv_in.wanted && mv_in.enabled) {
+      BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] single-GPU runtime session: server-assisted vectors "sv
+                      << (neg->srv_fruc ? "on (both eyes estimated on the encoder's GPU)"sv : "off (needs the multilink data path; the headset estimates motion itself)"sv);
     }
     neg->mv_half = ::vr::mv_half::half_only(params.srv_fruc, params.mv_half, neg->srv_fruc);
     // §VR-FOVEA-TILES：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多 → 每眼兩塊影像（不做幾何變形）。

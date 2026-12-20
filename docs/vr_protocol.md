@@ -79,7 +79,8 @@
    **§VR-SINGLE-TILES（2026-12-17）：Linux 單卡**。不是一卡一眼的場次由同一個編碼器把兩眼的四塊排成上面那張 packed；回應欄位、0x82 幀標頭與
    版面都和 Windows 單卡相同，只看 `0x80`，client 不用分辨主機。遊戲照 `foveaRender` 算圖。Linux 不做變形曲線：client 沒帶 `0x80`、
    或算圖不到 1.25 倍的 `vrEye`（`vr_render_scale_pct` 預設 100 時就是這樣）時，回應沒有任何注視點欄位、送整張。
-   Windows 走自己 runtime 的單卡（`vr_windows_runtime_path=enabled`）還不協商分塊。
+   Windows 走自己 runtime 的單卡（`vr_windows_runtime_path=enabled`）自 2026-12-20 起相同：HEVC 與 AV1 都分塊，不成立時也是送整張、
+   不做變形曲線；這種場次也回 `vrSrvFruc=1`（§VR-SINGLE-MV，T_MV 格式與其他單顯卡場次相同，不看 `0x400`）。
    **§VR-DUAL-OFFER（2026-12-09）：AV1 的場次另外提 HEVC 的一卡一眼**。一卡一眼（`dual=1`）只用 HEVC（GTX 16 系列沒有 AV1 編碼器）。
    舊 client 只在 `vrCodecs` 是 HEVC 時帶 `&vrDual=1`。新 client 選了 AV1 時 `vrCodecs` 照舊只帶 AV1、不帶 `vrDual`，另帶選填
    `&vrDualCodecs=<十進位遮罩>`（目前只會是 `2`＝HEVC）：「這些格式也解得了，而且解得了一幀兩張」。舊 server 不認得這個鍵、略過，

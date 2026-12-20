@@ -210,6 +210,14 @@ namespace platf::linux_vr {
     std::string error;
   };
 
+  // §VR-SINGLE-MV：motion_*() 估的是編碼影像的哪一部分。Whole＝這個編碼器只編一隻眼（雙顯卡）；
+  // LeftEye／RightEye＝一個編碼器編兩眼（並排，或 set_packed_tiles() 的上排），兩個各自 enable／launch／finish
+  enum class MotionView {
+    Whole,
+    LeftEye,
+    RightEye,
+  };
+
   // §VR-DUAL-MV：這一隻眼的位移格子（cells 指向釘住的 host 緩衝，下一次 motion_launch() 之前有效）
   struct MotionResult {
     bool ok = false;
@@ -328,21 +336,21 @@ namespace platf::linux_vr {
     EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames, const std::function<void()> &after_submit = {});
 
     // §VR-DUAL-MV（2026-12-20）：在這張卡上估這一隻眼的位移（vr_mv_est_core.h），讀前面那塊 NV12 的 Y。
-    // 自己一條 CUDA stream，不跟轉換與編碼排隊。分塊時只看上半的全視野。cx、cy、tan_w、tan_h 是這隻眼的視野
+    // 自己一條 CUDA stream，不跟轉換與編碼排隊（LeftEye 與 RightEye 共用一條：照順序做，兩段 gpu_ms 不重疊）。分塊時只看上半的全視野。cx、cy、tan_w、tan_h 是這隻眼的視野
     // （viple_mv_params_t）；max_grid_w／h＝兩眼合併後的格數上限。open()（分塊時還有 set_tiles()）之後呼叫；close() 會收掉。
     // PTX 沒有這些 entry、CUDA 少了需要的符號、配置失敗時回 false（原因在 last_error()），編碼不受影響。
-    bool enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h);
-    bool motion_enabled() const;
+    bool enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h, MotionView view = MotionView::Whole);
+    bool motion_enabled(MotionView view = MotionView::Whole) const;
 
     // 把這一張排進 GPU、立刻回來。compare＝false：只留下這張的亮度當下一張的參考，輸出全 0。wvec＝2·(q_prev⁻¹·q_cur).xyz。
     // 成功之後一定要呼叫 motion_finish()，而且在那之前不可以 swap_nv12()／fill_nv12()／close()。失敗回 false（這一張沒有排進去）。
     // motion_finish 最多等 max_wait_ms；到期就放棄這一張（timeout），GPU 把它做完之前 motion_launch 一律回 false（motion_stale()）。
     // 放棄的那一趟可能還在讀已經換走的 NV12：讀到一半新畫面也沒關係，那份結果不會被用到。
-    bool motion_launch(bool compare, const float wvec[3]);
-    MotionResult motion_finish(double max_wait_ms);
-    bool motion_stale() const;
+    bool motion_launch(bool compare, const float wvec[3], MotionView view = MotionView::Whole);
+    MotionResult motion_finish(double max_wait_ms, MotionView view = MotionView::Whole);
+    bool motion_stale(MotionView view = MotionView::Whole) const;
     // 上一張的亮度在不在。編碼器重開（換卡）之後要先留下一張才有；這時 motion_launch 不可以帶 compare＝true
-    bool motion_has_reference() const;
+    bool motion_has_reference(MotionView view = MotionView::Whole) const;
 
     // convert 加 encode，不送 ack。process_ms 是兩段加總。slot 在整段結束前都不能還。
     EncodedFrame encode_slot(int slot, uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);

@@ -3956,7 +3956,9 @@ client：
 [VIPLE-PLAYER] the connection to the PC was lost / the connection to the video was lost (<原因>)   ← 從最後讀到資料起重試 60 秒以上仍不通，播放器以 rc=3 結束，續播位置保留
 [VIPLE-PLAYER-DETECT] picture analysis starts after <秒> s   ← 判斷 VR 格式的第二條連線開始抓畫面（先讓播放存 4 秒、或連線快一倍以上、或等滿 20 秒）
 
-### §VR-SINGLE-TILES（Linux 單卡注視點分塊）
+### §VR-SINGLE-TILES（Linux 單卡、Windows runtime 路徑單卡的注視點分塊）
+
+下面寫「Linux 單卡」的各行，Windows 走 runtime 路徑的單顯卡場次也會印（HEVC 與 AV1 同一份）；走 SteamVR 的場次仍由 driver 分塊，看 `[VIPLE-VR-FOVEA] tiles: …`。
 
 - 加在「`[VIPLE-VR-FOVEA]` 每眼兩塊影像（§VR-FOVEA-TILES）」那一節：- server `[VIPLE-VR-FOVEA] single encoder tiles: <tw>x<th> per tile, encodes <W>x<H> (full views on top, gaze tiles below; render <rw>x<rh> per eye, gaze=<0|1>)`（§VR-SINGLE-TILES，Linux 單卡）：擷取端建立時印，出現＝這一場由單一編碼器分塊。換顯示卡重建時會再印一次。
 - 交給遊戲的建議算圖尺寸看 `[VIPLE-VR-RSCALE] render <w>x<h> per eye …`（§VR-RSCALE-RT；2.1.55 以前是 `[VIPLE-VR-FOVEA] single encoder tiles: render …`／`[VIPLE-VR-DUAL] render …`）。
@@ -4150,6 +4152,9 @@ client：
 - host `[VIPLE-VR-FRUC-SRV] dual: eye N motion estimator ready on device D`／`… unavailable on device D (原因); no vectors are sent, the headset estimates motion itself`（§VR-DUAL-MV）：每眼的估計器開好沒有；編碼器換卡重開時再印一次。
 - host `[VIPLE-VR-FRUC-SRV] server 10s: dual=1 frames= grid= auto_off= low_conf= rot_skip= eye_fail= timeout= late= avg/max ms: gpu L= R= wait= cpu= mv_kbps= level= … [half_idle=]`（§VR-DUAL-MV）：雙顯卡版的 10 秒行。`gpu L／R`＝兩張卡各自的估計時間（含被別的工作插隊）；`wait`＝影像送出後還要等 GPU 多久；`cpu`＝合併＋壓縮；`late`＝比影像晚 3 ms 以上才好的張數；`eye_fail`＝任一眼沒算出來、兩眼都不送的張數，其中 `timeout`＝GPU 沒在 4 ms 內做完而放棄的（影像不等它，另有一行 `dual: estimate gave up after N ms …`）；`half_idle`＝全速、沒估的張數。
 - host `[VIPLE-VR-FRUC-SRV] dual: auto_off triggered (over budget｜estimates keep failing, cost avg= interval= …, cooldown=Ns)`、`dual: retrying after cooldown (stopped N time(s))`、`dual: estimate failed f=N (left= right=)`（§VR-DUAL-MV）：自動停用、再試、單張失敗（第 1 次與連續第 30 次才印）。
+- host `[VIPLE-VR-FRUC-SRV] single-GPU runtime session: server-assisted vectors on (both eyes estimated on the encoder's GPU)｜off (needs the multilink data path; …)`（§VR-SINGLE-MV）：Windows 走 runtime 路徑的單顯卡場次協商時印一次（client 要了向量、`vr_fruc_srv` 沒關才印）。
+- host `[VIPLE-VR-FRUC-SRV] single: eye N motion estimator ready｜unavailable on device D …`、`single: estimate gave up after …`、`single: estimate failed …`、`single: auto_off triggered (…); the headset only reprojects head rotation meanwhile`、`single: retrying after cooldown …`（§VR-SINGLE-MV）：意思和上面的 `dual:` 各行相同，兩眼在同一張卡上。
+- host `[VIPLE-VR-FRUC-SRV] server 10s: dual=0 cuda=1 frames= …`（§VR-SINGLE-MV）：欄位同 `dual=1` 那一行；`gpu L／R` 是同一張卡先後做的兩段，這張卡的成本是兩者相加。沒有 `dual=` 欄位的 10 秒行是 SteamVR 路徑（D3D11）或 Linux 單卡（Vulkan）的估計器。
 - client `[VIPLE-VR-FRUC-SRV] dual: host paused its motion vectors - the headset estimates motion itself`、`dual: host motion vectors are back`、`dual: no host vectors for N ms - …`（§VR-DUAL-MV）：雙顯卡場次主機停用、恢復、或連續 30 張沒有向量時，補幀改由頭盔自己估。
 - host `[VIPLE-VR-FRUC-SRV] grid configured: WxH (1/8|1/16 fallback), readback=cached|uncached`（2.1.34 起多 `readback=`）：Linux VR 協力補幀的向量讀回緩衝是不是放在可快取的系統記憶體；`uncached` 時 CPU 逐格讀會慢。
 - host `[VIPLE-RES] dd refresh snap: … setting display to <Hz>Hz`（§FRUC-HZ-MULT，2.1.29 起）：要求的更新率不在模式表時先挑整數倍（72 → 144、36 → 144 以外的最小倍數），沒有整數倍才取 ≥ 要求值的最小者。以前 72 會挑到 90，擷取節拍不均、補幀跳格。

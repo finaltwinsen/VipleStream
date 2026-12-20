@@ -3295,7 +3295,8 @@ not matter). Any other value is reported in the log as an invalid value and the 
             the work takes more than 40% of the frame interval for 15 seconds the host stops for 60 seconds
             (then 180 and 300 seconds after repeated failures) and the headset falls back to its own
             reprojection. With dual-GPU VR acceleration each GPU computes the vectors for the eye it encodes,
-            and the headset estimates motion itself while the host is stopped.
+            and the headset estimates motion itself while the host is stopped. Single-GPU sessions on the
+            vr_windows_runtime_path get vectors too, computed on the GPU that encodes both eyes.
             @note{Applies to VR sessions only.}
         </td>
     </tr>
@@ -4590,7 +4591,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0 (Windows, and Linux hosts with an NVIDIA GPU): foveation as two images per eye instead of a
+            VipleStream 2.0 (Windows, and Linux hosts with an NVIDIA GPU; one GPU or one GPU per eye): foveation as two images per eye instead of a
             warped image. The stream carries, for each eye, the whole view scaled down to one tile plus a same-sized
             tile cut at native detail from where the user is looking (it follows the gaze when the client tracks the
             eyes, and stays straight ahead otherwise). Each tile is a fraction of the per-eye stream size the client
@@ -4599,8 +4600,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             Large) and the host follows that choice; the value set here is only used for a client that does not send
             one. `disabled` turns the feature off for every client and keeps the warped foveation (Windows hosts).
             @note{Applies to VR sessions only. Used when the client supports it, asked for foveation, and the render
-            size (vr_render_scale_pct) is at least 1.25 times the per-eye stream size; otherwise a Windows host falls
-            back to the warped foveation and a Linux host sends the whole picture without foveation.}
+            size (vr_render_scale_pct) is at least 1.25 times the per-eye stream size; otherwise a session that goes
+            through SteamVR falls back to the warped foveation, and one that does not (Linux hosts, and
+            vr_windows_runtime_path on Windows) sends the whole picture without foveation.}
         </td>
     </tr>
     <tr>

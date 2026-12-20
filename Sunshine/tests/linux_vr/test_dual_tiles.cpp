@@ -31,59 +31,47 @@ TEST(DualTiles, CapBitIsNew) {
   EXPECT_FALSE(client_ok(kDualTiles));  // 只帶新位元、沒帶分塊（dev 選項把分塊關掉時）
 }
 
-TEST(DualTiles, PlanLinux) {
-  // Linux 一卡一眼、client 懂：保留注視點，只能分塊
-  plan_t p = plan(true, true, kTiles | kDualTiles, true);
+TEST(DualTiles, PlanOwnRuntime) {
+  // 我們自己的 runtime（Linux、Windows 的 runtime 路徑）一卡一眼、client 懂：保留注視點，只能分塊
+  plan_t p = plan(true, true, kTiles | kDualTiles);
   EXPECT_TRUE(p.fovea_allowed);
   EXPECT_TRUE(p.tiles_allowed);
   EXPECT_TRUE(p.tiles_only);
   // 舊 client（12-06 的頭盔 2.0.443）：跟以前一樣整個關掉
-  p = plan(true, true, kTiles, true);
+  p = plan(true, true, kTiles);
   EXPECT_FALSE(p.fovea_allowed);
   EXPECT_FALSE(p.tiles_allowed);
 }
 
-TEST(SingleTiles, PlanLinux) {
+TEST(SingleTiles, PlanOwnRuntime) {
   // §VR-SINGLE-TILES：單卡也分塊，同樣不退回變形曲線
-  plan_t p = plan(true, false, kTiles | kDualTiles, true);
+  plan_t p = plan(true, false, kTiles | kDualTiles);
   EXPECT_TRUE(p.fovea_allowed);
   EXPECT_TRUE(p.tiles_allowed);
   EXPECT_TRUE(p.tiles_only);
   // 版面和 Windows 單卡相同：懂分塊就行，不必懂一卡一眼的排法（2.0.121 起、一卡一眼之前的 client）
-  p = plan(true, false, kTiles, true);
+  p = plan(true, false, kTiles);
   EXPECT_TRUE(p.tiles_allowed);
   // 不懂分塊的 client（舊版、Android、模擬頭盔）：維持整張編碼
   for (const uint32_t caps : {0u, static_cast<uint32_t>(VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA | VIPLE_VR_CLIENT_CAP_MULTILINK), static_cast<uint32_t>(VIPLE_VR_CLIENT_CAP_FOVEA_INSET), kDualTiles}) {
-    p = plan(true, false, caps, true);
+    p = plan(true, false, caps);
     EXPECT_FALSE(p.fovea_allowed) << caps;
     EXPECT_FALSE(p.tiles_allowed) << caps;
     EXPECT_STREQ(p.why, "the client cannot show foveation tiles") << caps;
   }
 }
 
-TEST(SingleTiles, PlanSwitchOff) {
-  // single_tiles＝false（Windows 的 runtime 路徑現在這樣傳）：單卡照舊整張，一卡一眼不受影響
-  plan_t p = plan(true, false, kTiles | kDualTiles, false);
-  EXPECT_FALSE(p.fovea_allowed);
-  EXPECT_FALSE(p.tiles_allowed);
-  EXPECT_TRUE(p.tiles_only);
-  p = plan(true, true, kTiles | kDualTiles, false);
+TEST(DualTiles, PlanWindowsUnchanged) {
+  // SteamVR 那條路（driver 做注視點）
+  plan_t p = plan(false, false, kTiles | kDualTiles);
   EXPECT_TRUE(p.fovea_allowed);
   EXPECT_TRUE(p.tiles_allowed);
-}
-
-TEST(DualTiles, PlanWindowsUnchanged) {
-  for (const bool single_tiles : {false, true}) {  // driver 那條路不看這個參數
-    plan_t p = plan(false, false, kTiles | kDualTiles, single_tiles);
-    EXPECT_TRUE(p.fovea_allowed);
-    EXPECT_TRUE(p.tiles_allowed);
-    EXPECT_FALSE(p.tiles_only);  // Windows 一般場次照舊可以退回變形曲線
-    p = plan(false, false, 0, single_tiles);
-    EXPECT_TRUE(p.fovea_allowed);  // 不懂分塊的 client 照舊用變形曲線（分塊由 vr_tiles_of 擋）
-    p = plan(false, true, kTiles | kDualTiles, single_tiles);
-    EXPECT_FALSE(p.fovea_allowed);  // Windows 的一卡一眼（開發用）照舊不做
-    EXPECT_FALSE(p.tiles_allowed);
-  }
+  EXPECT_FALSE(p.tiles_only);  // Windows 一般場次照舊可以退回變形曲線
+  p = plan(false, false, 0);
+  EXPECT_TRUE(p.fovea_allowed);  // 不懂分塊的 client 照舊用變形曲線（分塊由 vr_tiles_of 擋）
+  p = plan(false, true, kTiles | kDualTiles);
+  EXPECT_FALSE(p.fovea_allowed);  // Windows 的一卡一眼（開發用）照舊不做
+  EXPECT_FALSE(p.tiles_allowed);
 }
 
 TEST(DualTiles, LayoutAndPackedSplit) {

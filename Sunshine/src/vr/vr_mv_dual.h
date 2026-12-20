@@ -11,6 +11,9 @@
  * - 「上一張」永遠是上一張真的編出去的影像，不看 tick 差（半速時相鄰兩張串流影像差好幾個 tick）。
  * - 沒有上一張可比、頭轉太快、信心低：照單顯卡送歸零＋reset 標頭，頭盔那一格不補。
  *
+ * §VR-SINGLE-MV（HS14）：Windows 走我們自己的 runtime、單顯卡的場次也用這一套。一個編碼器編兩眼，所以在同一張 NV12 上分兩個範圍
+ * （view_rect）各估一次，其餘（配對、合併、預算、停用）完全相同。Linux 的單顯卡不走這裡：它由 vr_fruc_mv_vk.cpp（Vulkan）讀擷取環估。
+ *
  * 只有純函式與小狀態，不依賴 CUDA 與平台；單元測試 tests/unit/test_vr_mv_dual.cpp。
  */
 #pragma once
@@ -34,7 +37,7 @@ namespace vr::mv_dual {
     bool dual = false;  ///< 這一場一幀兩張影像
     bool client_dual_mv = false;  ///< client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV
     bool cuda_runtime = false;  ///< 兩眼走 CUDA 編碼器的那條路（Linux 主機，或 Windows 的 runtime 路徑）
-    bool single_path = false;  ///< 單顯卡的估計器能不能用（Windows D3D11 擷取、或 Linux 有 Vulkan compute）
+    bool single_path = false;  ///< 單顯卡的估計器能不能用（Windows：D3D11 擷取或 runtime 路徑的 CUDA；Linux：有 Vulkan compute）
   };
 
   /// 這一場主機送不送協力向量。dual＝false 時和原本的條件完全相同；雙顯卡多看 client 的能力位元，
@@ -79,6 +82,30 @@ namespace vr::mv_dual {
     }
     g.ok = true;
     return g;
+  }
+
+  /// 編碼影像（NV12 的 Y）裡拿來估一隻眼的範圍
+  struct view_rect_t {
+    bool ok = false;
+    int x = 0;  ///< 左緣（上緣永遠是 0）
+    int w = 0;
+    int h = 0;
+  };
+
+  /**
+   * @param side  -1＝這張編碼影像只有一隻眼（雙顯卡）；0／1＝兩眼左右並排（單顯卡），取左／右半
+   * @param tile_h 分塊時每塊的高（全視野在上排），0＝不分塊
+   */
+  constexpr view_rect_t view_rect(int enc_w, int enc_h, int tile_h, int side) {
+    view_rect_t r;
+    if (enc_w <= 0 || enc_h <= 0 || tile_h < 0 || tile_h > enc_h || side < -1 || side > 1 || (side >= 0 && enc_w % 2 != 0)) {
+      return r;
+    }
+    r.w = side >= 0 ? enc_w / 2 : enc_w;
+    r.x = side == 1 ? r.w : 0;
+    r.h = tile_h > 0 ? tile_h : enc_h;
+    r.ok = true;
+    return r;
   }
 
   // ── 合併 ───────────────────────────────────────────────
@@ -188,9 +215,16 @@ namespace vr::mv_dual {
   constexpr double k_wait_max_ms = 4.0;
   static_assert(k_wait_max_ms > k_late_ms);
 
-  /// 一張的成本（ms）。編碼執行緒在影像送出之後才等兩張卡做完、合併、壓縮；GPU 時間取較慢的那張卡（兩張同時做）
-  constexpr double picture_cost_ms(double gpu_left_ms, double gpu_right_ms, double wait_ms, double pack_ms) {
-    return std::max(pack_ms, 0.0) + std::max(std::max(wait_ms, 0.0), std::max(gpu_left_ms, gpu_right_ms));
+  /// 一張的成本（ms）。編碼執行緒在影像送出之後才等 GPU 做完、合併、壓縮；gpu_ms＝both_eyes_gpu_ms()
+  constexpr double picture_cost_ms(double gpu_ms, double wait_ms, double pack_ms) {
+    return std::max(pack_ms, 0.0) + std::max(std::max(wait_ms, 0.0), gpu_ms);
+  }
+
+  /// 兩眼合起來的 GPU 時間。兩張卡同時做：取較慢的；同一張卡照順序做（同一條 stream）：相加。負的＝量不到，當 0
+  constexpr double both_eyes_gpu_ms(double left_ms, double right_ms, bool one_gpu) {
+    const double l = std::max(left_ms, 0.0);
+    const double r = std::max(right_ms, 0.0);
+    return one_gpu ? l + r : std::max(l, r);
   }
 
   /**

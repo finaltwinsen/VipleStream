@@ -133,7 +133,8 @@ namespace {
 }  // namespace
 
 TEST(VrMvDual, NegotiateMatrix) {
-  // 單顯卡：和原本的條件相同，新的能力位元與 CUDA 那條路都不影響
+  // 單顯卡：和原本的條件相同，新的能力位元與 CUDA 那條路都不影響。Windows 的 runtime 路徑（§VR-SINGLE-MV）也是這一格：
+  // 線上格式沒變，沒有 DUAL_MV 的舊 client 照樣給
   auto in = all_on(false);
   in.client_dual_mv = in.cuda_runtime = false;
   EXPECT_TRUE(negotiate(in));
@@ -182,6 +183,76 @@ TEST(VrMvDual, EyeGrid) {
     ASSERT_TRUE(e.ok);
     ASSERT_LE(e.l3_w * 8, w);
     ASSERT_EQ(e.l4_w * 2, e.l3_w);
+  }
+}
+
+TEST(VrMvSingle, ViewRect) {
+  // 雙顯卡：一個編碼器一隻眼，整張（分塊時只有上半）
+  auto r = view_rect(2160, 2160, 0, -1);
+  EXPECT_TRUE(r.ok);
+  EXPECT_EQ(r.x, 0);
+  EXPECT_EQ(r.w, 2160);
+  EXPECT_EQ(r.h, 2160);
+  EXPECT_EQ(view_rect(1056, 2112, 1056, -1).h, 1056);
+  // 單顯卡並排：左右各半；分塊時是上排那兩塊
+  for (const auto &[w, h, tile_h, want_h] : {std::array {4320, 2160, 0, 2160}, std::array {2112, 2112, 1056, 1056}}) {
+    const auto left = view_rect(w, h, tile_h, 0);
+    const auto right = view_rect(w, h, tile_h, 1);
+    ASSERT_TRUE(left.ok && right.ok);
+    EXPECT_EQ(left.x, 0);
+    EXPECT_EQ(right.x, left.w);  // 兩眼不重疊、剛好鋪滿
+    EXPECT_EQ(right.x + right.w, w);
+    EXPECT_EQ(left.h, want_h);
+    EXPECT_EQ(right.h, want_h);
+    // 和同一隻眼自己一個編碼器（雙顯卡）的格子一樣
+    const auto g = eye_grid(left.w, left.h, kMaxW, kMaxH);
+    const auto d = eye_grid(view_rect(w / 2, h, tile_h, -1).w, want_h, kMaxW, kMaxH);
+    EXPECT_TRUE(g.ok);
+    EXPECT_EQ(g.out_w, d.out_w);
+    EXPECT_EQ(g.out_h, d.out_h);
+  }
+  EXPECT_FALSE(view_rect(0, 2160, 0, 0).ok);
+  EXPECT_FALSE(view_rect(2161, 2160, 0, 1).ok);  // 分不成兩半
+  EXPECT_FALSE(view_rect(2112, 1000, 1056, 0).ok);  // 塊比影像高
+  EXPECT_FALSE(view_rect(2160, 2160, 0, 2).ok);
+}
+
+TEST(VrMvSingle, RightEyeReadsOnlyItsHalf) {
+  // 單顯卡的做法：兩眼在同一張 NV12，右眼把 Y 的起點往右移、用整張的 pitch 讀。左右眼放不同的位移、下排放會動的假注視點塊，
+  // 兩眼各自要跟「這隻眼自己一張影像」逐格相同
+  const eye_t l0 = panned(0, 0), l1 = panned(16, -8), r0 = panned(5, 9), r1 = panned(-19, 33);
+  const auto pack = [](const eye_t &l, const eye_t &r, unsigned char gaze) {
+    eye_t e;
+    e.w = l.w * 2;
+    e.h = l.h * 2;
+    e.pitch = e.w + 64;
+    e.y.assign(static_cast<size_t>(e.pitch) * e.h, gaze);
+    for (int y = 0; y < l.h; ++y) {
+      std::copy_n(l.y.data() + static_cast<size_t>(y) * l.pitch, l.w, e.y.data() + static_cast<size_t>(y) * e.pitch);
+      std::copy_n(r.y.data() + static_cast<size_t>(y) * r.pitch, r.w, e.y.data() + static_cast<size_t>(y) * e.pitch + l.w);
+    }
+    return e;
+  };
+  const eye_t prev = pack(l0, r0, 30), cur = pack(l1, r1, 220);
+  const auto view = [&](const eye_t &e, int side) {
+    const auto rect = view_rect(e.w, e.h, kH, side);
+    eye_t v;
+    v.w = rect.w;
+    v.h = rect.h;
+    v.pitch = e.pitch;
+    v.y.assign(e.y.begin() + rect.x, e.y.end());
+    return v;
+  };
+  for (int side = 0; side < 2; ++side) {
+    const auto got = run(view(prev, side), view(cur, side), true, kNoTurn);
+    const auto want = run(side == 0 ? l0 : r0, side == 0 ? l1 : r1, true, kNoTurn);
+    ASSERT_EQ(got.cells.size(), want.cells.size());
+    int diff = 0;
+    for (size_t i = 0; i < got.cells.size(); ++i) {
+      diff += got.cells[i].qx != want.cells[i].qx || got.cells[i].qy != want.cells[i].qy || got.cells[i].resid_q8 != want.cells[i].resid_q8;
+    }
+    EXPECT_EQ(diff, 0) << "side=" << side;
+    EXPECT_GT(got.nonzero(), 0);
   }
 }
 
@@ -432,9 +503,12 @@ TEST(VrMvDual, BudgetGapIsNotASecond) {
 }
 
 TEST(VrMvDual, PictureCost) {
-  EXPECT_DOUBLE_EQ(picture_cost_ms(2.0, 3.0, 0.5, 0.4), 3.4);  // 兩張卡同時做：取慢的
-  EXPECT_DOUBLE_EQ(picture_cost_ms(2.0, 1.0, 5.0, 0.4), 5.4);
-  EXPECT_DOUBLE_EQ(picture_cost_ms(-1.0, -1.0, 1.0, 0.5), 1.5);  // 量不到 GPU 時間就看等待
+  EXPECT_DOUBLE_EQ(both_eyes_gpu_ms(2.0, 3.0, false), 3.0);  // 兩張卡同時做：取慢的
+  EXPECT_DOUBLE_EQ(both_eyes_gpu_ms(2.0, 3.0, true), 5.0);  // 同一張卡照順序做：相加
+  EXPECT_DOUBLE_EQ(both_eyes_gpu_ms(-1.0, 3.0, true), 3.0);  // 一眼量不到不會把另一眼扣掉
+  EXPECT_DOUBLE_EQ(picture_cost_ms(3.0, 0.5, 0.4), 3.4);
+  EXPECT_DOUBLE_EQ(picture_cost_ms(2.0, 5.0, 0.4), 5.4);
+  EXPECT_DOUBLE_EQ(picture_cost_ms(both_eyes_gpu_ms(-1.0, -1.0, true), 1.0, 0.5), 1.5);  // 量不到 GPU 時間就看等待
 }
 
 TEST(VrMvDual, MergedGridGoesThroughTheCodec) {

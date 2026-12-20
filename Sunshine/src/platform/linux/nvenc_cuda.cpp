@@ -742,8 +742,11 @@ namespace platf::linux_vr {
       bool inflight = false;
       bool stale = false;  ///< 上一次等到期限還沒做完、放棄了：GPU 還在用這裡的緩衝，做完之前不能再排
       bool timed = false;  ///< 這一張有記到開始的 event
+      MotionView view = MotionView::Whole;
+      int x = 0;  ///< 這一隻眼在 NV12 裡的左緣（§VR-SINGLE-MV；雙顯卡是 0）
       viple_mv_params_t p {};
       CUstream stream = nullptr;
+      bool own_stream = false;  ///< false＝用另一隻眼那一份的 stream
       CUfunction fn[5] {};  ///< luma、down、search、refine、pack
       CUdeviceptr mem = 0;  ///< 下面各塊都在這一整塊裡
       CUdeviceptr l3[2] {};
@@ -756,27 +759,35 @@ namespace platf::linux_vr {
       CUevent ev[2] {};
       int cur = 0;  ///< 這一張寫哪一塊亮度；另一塊是上一張
       bool have_ref = false;  ///< 「上一張」那一塊真的寫過（編碼器重開之後第一張還沒有，緩衝是沒初始化的記憶體）
-    } motion;
+    };
+
+    Motion motion[2];  ///< Whole 與 LeftEye 用 [0]，RightEye 用 [1]
+
+    static int motion_slot(MotionView view) {
+      return view == MotionView::RightEye ? 1 : 0;
+    }
 
     // 呼叫時 context 要在目前執行緒上
-    void destroy_motion() {
+    void destroy_motion(Motion &m) {
       CudaApi &cu = cuda_api();
-      if (motion.stream != nullptr && cu.cuStreamDestroy != nullptr) {
-        cu.cuStreamSynchronize(motion.stream);
-        cu.cuStreamDestroy(motion.stream);
+      if (m.stream != nullptr && cu.cuStreamSynchronize != nullptr) {
+        cu.cuStreamSynchronize(m.stream);
       }
-      for (CUevent &ev : motion.ev) {
+      if (m.stream != nullptr && m.own_stream && cu.cuStreamDestroy != nullptr) {
+        cu.cuStreamDestroy(m.stream);
+      }
+      for (CUevent &ev : m.ev) {
         if (ev != nullptr && cu.cuEventDestroy != nullptr) {
           cu.cuEventDestroy(ev);
         }
       }
-      if (motion.host != nullptr && cu.cuMemFreeHost != nullptr) {
-        cu.cuMemFreeHost(motion.host);
+      if (m.host != nullptr && cu.cuMemFreeHost != nullptr) {
+        cu.cuMemFreeHost(m.host);
       }
-      if (motion.mem != 0 && cu.cuMemFree != nullptr) {
-        cu.cuMemFree(motion.mem);
+      if (m.mem != 0 && cu.cuMemFree != nullptr) {
+        cu.cuMemFree(m.mem);
       }
-      motion = {};
+      m = {};
     }
 
     CUdeviceptr nv12_at(int index) const {
@@ -2254,16 +2265,17 @@ namespace platf::linux_vr {
     return result;
   }
 
-  bool NvencCuda::enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h) {
+  bool NvencCuda::enable_motion(float cx, float cy, float tan_w, float tan_h, int max_grid_w, int max_grid_h, MotionView view) {
     if (impl_->ctx == nullptr || impl_->module == nullptr || impl_->nv12 == 0) {
       impl_->store_error("enable_motion before open");
       return false;
     }
-    if (impl_->motion.live) {
-      return true;
+    Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
+    if (m.live) {
+      return m.view == view;
     }
-    if (impl_->tile_w > 0 && impl_->tile_packed) {
-      impl_->store_error("enable_motion: this encoder packs both eyes");
+    if (impl_->tile_w > 0 && impl_->tile_packed != (view != MotionView::Whole)) {
+      impl_->store_error(impl_->tile_packed ? "enable_motion: this encoder packs both eyes" : "enable_motion: this encoder has one eye only");
       return false;
     }
     CudaApi &cu = cuda_api();
@@ -2271,16 +2283,18 @@ namespace platf::linux_vr {
       impl_->store_error("enable_motion: this driver lacks cuMemAlloc_v2, cuMemcpyDtoHAsync_v2, cuMemHostAlloc or cuStreamQuery");
       return false;
     }
-    const int roi_h = static_cast<int>(impl_->tile_w > 0 ? impl_->tile_h : impl_->params.height);
-    const ::vr::mv_dual::eye_grid_t g = ::vr::mv_dual::eye_grid(static_cast<int>(impl_->params.width), roi_h, max_grid_w, max_grid_h);
-    if (!g.ok) {
-      impl_->store_error("enable_motion: no motion grid fits " + std::to_string(impl_->params.width) + "x" + std::to_string(roi_h));
+    const int side = view == MotionView::Whole ? -1 : Impl::motion_slot(view);
+    const ::vr::mv_dual::view_rect_t rect = ::vr::mv_dual::view_rect(static_cast<int>(impl_->params.width), static_cast<int>(impl_->params.height), impl_->tile_w > 0 ? static_cast<int>(impl_->tile_h) : 0, side);
+    const ::vr::mv_dual::eye_grid_t g = ::vr::mv_dual::eye_grid(rect.w, rect.h, max_grid_w, max_grid_h);
+    if (!rect.ok || !g.ok) {
+      impl_->store_error("enable_motion: no motion grid fits " + std::to_string(rect.w) + "x" + std::to_string(rect.h));
       return false;
     }
     if (!impl_->push()) {
       return false;
     }
-    Impl::Motion &m = impl_->motion;
+    m.view = view;
+    m.x = rect.x;
     m.p = viple_mv_params_t {g.l3_w, g.l3_h, g.l4_w, g.l4_h, g.out_w, g.out_h, impl_->params.full_range ? 1 : 0, 0, cx, cy, std::max(tan_w, 0.1f), std::max(tan_h, 0.1f), 0.0f, 0.0f, 0.0f};
     std::string failed;
     static const char *const names[5] = {"mv_luma_v1", "mv_down_v1", "mv_search_v1", "mv_refine_v1", "mv_pack_v1"};
@@ -2317,12 +2331,18 @@ namespace platf::linux_vr {
       m.host = nullptr;
       failed = "cuMemHostAlloc failed";
     }
-    if (failed.empty() && cu.cuStreamCreate(&m.stream, 0) != CUDA_SUCCESS) {
-      m.stream = nullptr;
-      failed = "cuStreamCreate failed";
+    if (failed.empty()) {
+      if (const Impl::Motion &other = impl_->motion[Impl::motion_slot(view) ^ 1]; other.live) {
+        m.stream = other.stream;  // 同一張卡上的另一隻眼：排在同一條，照順序做
+      } else if (cu.cuStreamCreate(&m.stream, 0) == CUDA_SUCCESS) {
+        m.own_stream = true;
+      } else {
+        m.stream = nullptr;
+        failed = "cuStreamCreate failed";
+      }
     }
     if (!failed.empty()) {
-      impl_->destroy_motion();
+      impl_->destroy_motion(m);
       impl_->pop();
       impl_->store_error("enable_motion: " + failed);
       return false;
@@ -2339,30 +2359,46 @@ namespace platf::linux_vr {
     return true;
   }
 
-  bool NvencCuda::motion_enabled() const {
-    return impl_ != nullptr && impl_->motion.live;
+  bool NvencCuda::motion_enabled(MotionView view) const {
+    if (impl_ == nullptr) {
+      return false;
+    }
+    const Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
+    return m.live && m.view == view;
   }
 
-  bool NvencCuda::motion_launch(bool compare, const float wvec[3]) {
-    Impl::Motion &m = impl_->motion;
+  bool NvencCuda::motion_launch(bool compare, const float wvec[3], MotionView view) {
+    Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
     if (!m.live || m.inflight || !impl_->push()) {
       return false;
     }
     CudaApi &cu = cuda_api();
-    if (m.stale) {
+    // 同一條 stream 上任一隻眼放棄過就先問：只看自己的話，另一隻眼單獨留著標記時，這裡一排新工作它就又「還沒做完」
+    bool stale = false;
+    for (const Impl::Motion &each : impl_->motion) {
+      stale = stale || (each.live && each.stream == m.stream && each.stale);
+    }
+    if (stale) {
       if (cu.cuStreamQuery(m.stream) != CUDA_SUCCESS) {
         impl_->pop();
         impl_->store_error("motion_launch: the previous estimate is still running");
         return false;
       }
-      m.stale = false;
+      // 整條 stream 都做完了：排在同一條上的另一隻眼（§VR-SINGLE-MV）也一起清掉。留著的話，這隻眼的新工作排進去之後
+      // 那隻眼一查又是「還沒做完」，逾時一次就每一張都排不進去
+      for (Impl::Motion &each : impl_->motion) {
+        if (each.live && each.stream == m.stream && !each.inflight) {
+          each.stale = false;
+        }
+      }
     }
     viple_mv_params_t p = m.p;
     p.have_prev = compare ? 1 : 0;
     p.wx = wvec[0];
     p.wy = wvec[1];
     p.wz = wvec[2];
-    CUdeviceptr y_plane = impl_->nv12_at(impl_->front);
+    // 右眼（§VR-SINGLE-MV）：Y 的起點往右移就好，kernel 只認 pitch 與自己的格數，不用改 PTX
+    CUdeviceptr y_plane = impl_->nv12_at(impl_->front) + static_cast<CUdeviceptr>(m.x);
     int pitch = static_cast<int>(impl_->pitch);
     CUdeviceptr cur3 = m.l3[m.cur], prev3 = m.l3[m.cur ^ 1];
     CUdeviceptr cur4 = m.l4[m.cur], prev4 = m.l4[m.cur ^ 1];
@@ -2400,17 +2436,18 @@ namespace platf::linux_vr {
     return true;
   }
 
-  bool NvencCuda::motion_stale() const {
-    return impl_->motion.stale;
+  bool NvencCuda::motion_stale(MotionView view) const {
+    return impl_->motion[Impl::motion_slot(view)].stale;
   }
 
-  bool NvencCuda::motion_has_reference() const {
-    return impl_->motion.live && impl_->motion.have_ref;
+  bool NvencCuda::motion_has_reference(MotionView view) const {
+    const Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
+    return m.live && m.have_ref;
   }
 
-  MotionResult NvencCuda::motion_finish(double max_wait_ms) {
+  MotionResult NvencCuda::motion_finish(double max_wait_ms, MotionView view) {
     MotionResult out;
-    Impl::Motion &m = impl_->motion;
+    Impl::Motion &m = impl_->motion[Impl::motion_slot(view)];
     if (!m.live || !m.inflight) {
       return out;
     }
@@ -2784,7 +2821,8 @@ namespace platf::linux_vr {
       pushed = cu.cuCtxPushCurrent(impl_->ctx) == CUDA_SUCCESS;
     }
     // §VR-DUAL-MV：最先收。逾時放棄的那一趟可能還在讀 NV12：先等它做完，才可以放掉 NV12（還有 module、context）
-    impl_->destroy_motion();
+    impl_->destroy_motion(impl_->motion[1]);  // 可能共用 [0] 的 stream：先收
+    impl_->destroy_motion(impl_->motion[0]);
     if (impl_->encoder != nullptr && nv.ready) {
       if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
         nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);
