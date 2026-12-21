@@ -31,6 +31,7 @@
 #include "globals.h"
 #include "logging.h"
 #include "platform/common.h"
+#include "src/utf_utils.h"
 #include "process.h"
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
@@ -417,7 +418,7 @@ namespace proc {
         BOOST_LOG(info) << "Executing: ["sv << cmd << ']';
         auto child = platf::run_command(elevated, true, cmd, working_dir, env, nullptr, ec, nullptr);
         if (ec) {
-          BOOST_LOG(warning) << "Couldn't run ["sv << cmd << "]: System: "sv << ec.message();
+          BOOST_LOG(warning) << "Couldn't run ["sv << cmd << "]: System: "sv << utf_utils::errmsg(ec);
         } else {
           child.detach();
         }
@@ -832,7 +833,7 @@ namespace proc {
       auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {
-        BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << utf_utils::errmsg(ec);
         // We don't want any prep commands failing launch of the desktop.
         // This is to prevent the issue where users reboot their PC and need to log in with Sunshine.
         // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
@@ -869,7 +870,7 @@ namespace proc {
       BOOST_LOG(info) << "Spawning ["sv << cmd << "] in ["sv << working_dir << ']';
       auto child = platf::run_command(_app.elevated, true, cmd, working_dir, _env, _pipe.get(), ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd << "]: System: "sv << utf_utils::errmsg(ec);
       } else {
         child.detach();
       }
@@ -904,7 +905,7 @@ namespace proc {
       BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << working_dir << ']';
       _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, &_process_group);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << utf_utils::errmsg(ec);
 #ifdef _WIN32
         if (ec == std::errc::permission_denied && platf::is_running_as_system() && !platf::console::query().user_on_console) {
           return proc::ERR_NEEDS_LOGIN;
@@ -1036,7 +1037,7 @@ namespace proc {
       auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {
-        BOOST_LOG(warning) << "System: "sv << ec.message();
+        BOOST_LOG(warning) << "System: "sv << utf_utils::errmsg(ec);
         // §REVIEW-1103：啟動失敗時 child 無效，wait() 會拋 process_error（POSIX 上還可能變成 waitpid(-1)）
         continue;
       }
@@ -1044,7 +1045,7 @@ namespace proc {
       std::error_code wait_ec;
       child.wait(wait_ec);
       if (wait_ec) {
-        BOOST_LOG(warning) << "Undo Cmd wait failed: "sv << wait_ec.message();
+        BOOST_LOG(warning) << "Undo Cmd wait failed: "sv << utf_utils::errmsg(wait_ec);
         continue;
       }
       auto ret = child.exit_code();
@@ -1327,13 +1328,13 @@ namespace proc {
         boost::filesystem::path wd = boost::filesystem::path(std::string("C:\\Windows\\System32"));
         auto child = platf::run_command(false, true, cmd, wd, env, nullptr, ec, nullptr);
         if (ec) {
-          BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill failed to start: "sv << ec.message();
+          BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill failed to start: "sv << utf_utils::errmsg(ec);
         } else {
           // §REVIEW-1111：不帶 error_code 的 wait() 失敗時丟例外；這是 detached 執行緒，沒人接就是整個服務結束
           std::error_code wait_ec;
           child.wait(wait_ec);
           if (wait_ec) {
-            BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill wait failed: "sv << wait_ec.message();
+            BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill wait failed: "sv << utf_utils::errmsg(wait_ec);
           }
         }
       }
@@ -2545,7 +2546,7 @@ namespace proc {
         std::move(apps)
       };
     } catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
+      BOOST_LOG(error) << utf_utils::acp_to_utf8(e.what());
     }
 
     return std::nullopt;
@@ -2581,7 +2582,7 @@ namespace proc {
     try {
       return refresh_steam_if_changed_impl();
     } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "[VIPLE-VR-LIST] Steam library check failed: "sv << e.what();
+      BOOST_LOG(warning) << "[VIPLE-VR-LIST] Steam library check failed: "sv << utf_utils::acp_to_utf8(e.what());
     } catch (...) {
       BOOST_LOG(warning) << "[VIPLE-VR-LIST] Steam library check failed"sv;
     }

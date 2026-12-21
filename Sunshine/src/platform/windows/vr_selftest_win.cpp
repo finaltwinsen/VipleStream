@@ -71,6 +71,7 @@
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"
 #include "src/video.h"
 #include "src/vr/vr_bridge.h"
@@ -952,7 +953,7 @@ namespace vr::selftest::platform {
         try {
           group_ = std::make_unique<bp::group>();
         } catch (const std::exception &e) {
-          error_ = std::format("job creation failed: {}", e.what());
+          error_ = std::format("job creation failed: {}", utf_utils::acp_to_utf8(e.what()));
           return;
         }
         // kill-on-close：server 行程被殺時 kernel 關掉 job handle，vr_probe 一起結束（不留孤兒）。
@@ -1004,7 +1005,7 @@ namespace vr::selftest::platform {
         });
 
         if (ec || !child_.valid()) {
-          error_ = std::format("launch failed: {} (is a console user logged in?)", ec ? ec.message() : "no process"s);
+          error_ = std::format("launch failed: {} (is a console user logged in?)", ec ? utf_utils::errmsg(ec) : "no process"s);
           return;
         }
 

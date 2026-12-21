@@ -13,6 +13,7 @@
 #endif
 
 #include "logging.h"
+#include "src/utf_utils.h"
 #include "thread_scratch.h"
 #include "relay.h"
 
@@ -133,7 +134,7 @@ namespace tunnel_session {
         return true;
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "[TUNNEL] UDP carrier failed, falling back "
-                              "to WS: " << e.what();
+                              "to WS: " << utf_utils::acp_to_utf8(e.what());
         // §REVIEW-1215 R023：關閉與重設都在 _udp_send_mtx 內，避免和 send() 併發存取同一個 asio socket；
         // 若執行緒已起來，先停旗標並 join（接收迴圈每 200 ms 看一次旗標）再關閉。
         _udp_running.store(false);
@@ -268,7 +269,7 @@ namespace tunnel_session {
                       << bound_port;
       return true;
     } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "[TUNNEL] ENet bridge setup failed: " << e.what();
+      BOOST_LOG(warning) << "[TUNNEL] ENet bridge setup failed: " << utf_utils::acp_to_utf8(e.what());
       _bridge_running.store(false);
       // §REVIEW-1215 R023：與 stop() 一致，先 join 再於 _bridge_send_mtx 內關閉／重設
       if (_bridge_thread.joinable()) _bridge_thread.join();
@@ -386,7 +387,7 @@ namespace tunnel_session {
         return true;
       }
 
-      BOOST_LOG(debug) << "[TUNNEL] UDP send failed (" << ec.message()
+      BOOST_LOG(debug) << "[TUNNEL] UDP send failed (" << utf_utils::errmsg(ec)
                        << "), failing over to WS";
       _carrier.store(udp_tunnel::Carrier::WS_RELAY);
     }

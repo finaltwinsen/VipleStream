@@ -48,6 +48,7 @@
   #include "file_transfer.h"
   #include "fs_picker.h"
   #include "logging.h"
+  #include "src/utf_utils.h"
   #include "platform/common.h"
   #include "process.h"
   #include "self_update.h"
@@ -599,7 +600,7 @@ namespace system_tray {
       BOOST_LOG(info) << "System tray thread initialized successfully"sv;
       return 0;
     } catch (const std::exception &e) {
-      BOOST_LOG(error) << "Failed to create tray thread: " << e.what();
+      BOOST_LOG(error) << "Failed to create tray thread: " << utf_utils::acp_to_utf8(e.what());
       return 1;
     }
   }

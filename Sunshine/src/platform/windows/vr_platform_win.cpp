@@ -40,6 +40,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/self_update.h"
+#include "src/utf_utils.h"
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_ipc_abi.h"
 #include "src/vr/vr_platform.h"
@@ -1349,7 +1350,7 @@ namespace vr {
       auto env = boost::this_process::environment();
       auto child = platf::run_command(false, false, cmd, wd, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] steam start failed (" << ec.message() << ')';
+        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] steam start failed (" << utf_utils::errmsg(ec) << ')';
         return false;
       }
       child.detach();
@@ -1376,7 +1377,7 @@ namespace vr {
       auto env = boost::this_process::environment();
       auto child = platf::run_command(false, false, cmd, wd, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] steam shutdown request failed (" << ec.message() << ')';
+        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] steam shutdown request failed (" << utf_utils::errmsg(ec) << ')';
         return false;
       }
       child.detach();
@@ -1468,7 +1469,7 @@ namespace vr {
             BOOST_LOG(info) << "[VIPLE-VR-ORCH] launch-steamvr via vrstartup.exe";
             return true;
           }
-          BOOST_LOG(warning) << "[VIPLE-VR-ORCH] vrstartup.exe start failed (" << ec.message()
+          BOOST_LOG(warning) << "[VIPLE-VR-ORCH] vrstartup.exe start failed (" << utf_utils::errmsg(ec)
                              << ") - falling back to steam://rungameid/250820";
         }
       }
@@ -1508,7 +1509,7 @@ namespace vr {
             auto env = boost::this_process::environment();
             auto child = platf::run_command(false, false, cmd, wd, env, nullptr, ec, nullptr);
             if (ec) {
-              BOOST_LOG(warning) << "[VIPLE-VR-SHORTCUT] launch app=" << app_id << " failed (" << ec.message() << "); falling back to vr_launch_url";
+              BOOST_LOG(warning) << "[VIPLE-VR-SHORTCUT] launch app=" << app_id << " failed (" << utf_utils::errmsg(ec) << "); falling back to vr_launch_url";
             } else {
               child.detach();
               launched = true;
@@ -1645,7 +1646,7 @@ namespace vr {
       auto env = boost::this_process::environment();
       auto child = platf::run_command(false, false, command, wd, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-LAUNCH-HOOK] failed to start (" << ec.message() << ')';
+        BOOST_LOG(warning) << "[VIPLE-VR-LAUNCH-HOOK] failed to start (" << utf_utils::errmsg(ec) << ')';
         return false;
       }
       child.detach();
@@ -1699,7 +1700,7 @@ namespace vr {
       auto env = boost::this_process::environment();
       auto child = platf::run_command(false, false, cmd, wd, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] vrpathreg start failed: " << ec.message();
+        BOOST_LOG(warning) << "[VIPLE-VR-ORCH] vrpathreg start failed: " << utf_utils::errmsg(ec);
         return r;
       }
       r.started = true;

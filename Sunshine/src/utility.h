@@ -21,6 +21,8 @@
 
 #include <boost/system/error_code.hpp>
 
+#include "src/utf_utils.h"
+
 #ifdef _WIN32
 #  include "src/platform/windows/utf_utils.h"
 #endif
@@ -138,19 +140,11 @@ namespace util {
    *          （例如 cp950），直接寫進 UTF-8 日誌會變亂碼。其他平台原樣回傳。
    */
   inline std::string error_message_utf8(const std::error_code &ec) {
-#ifdef _WIN32
-    return utf_utils::from_acp(ec.message());
-#else
-    return ec.message();
-#endif
+    return utf_utils::errmsg(ec);
   }
 
   inline std::string error_message_utf8(const boost::system::error_code &ec) {
-#ifdef _WIN32
-    return utf_utils::from_acp(ec.message());
-#else
-    return ec.message();
-#endif
+    return utf_utils::errmsg(ec);
   }
 
   template<template<typename...> class X, class... Y>

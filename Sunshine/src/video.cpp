@@ -42,6 +42,7 @@ extern "C" {
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "input.h"
 #include "logging.h"
+#include "src/utf_utils.h"
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
 #include "probe_resume_gate.h"
@@ -1884,7 +1885,7 @@ namespace video {
       }
       std::filesystem::rename(tmp, path, ec);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-LAUNCH-FAST] vr probe store: could not replace "sv << path.string() << ": "sv << ec.message();
+        BOOST_LOG(warning) << "[VIPLE-LAUNCH-FAST] vr probe store: could not replace "sv << path.string() << ": "sv << utf_utils::errmsg(ec);
         std::filesystem::remove(tmp, ec);
       }
     }

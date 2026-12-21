@@ -24,6 +24,7 @@
 #include "logging.h"
 #include "media_move_policy.h"
 #include "media_share_at.h"
+#include "src/utf_utils.h"
 
 #ifdef _WIN32
   #include <windows.h>
@@ -496,7 +497,7 @@ namespace media_share {
       return win_failed(static_cast<DWORD>(ec.value()));
     }
 #endif
-    return failed_text(ec ? ec.message() : "unknown error");
+    return failed_text(ec ? utf_utils::errmsg(ec) : "unknown error");
   }
 
   // 檔案不存在。MSVC 多半轉成 errc，有的版本仍留 Win32 的 system_category，兩邊都認。
@@ -1314,7 +1315,7 @@ namespace media_share {
     try {
       result = run_op(id, op, src_base, src, dst_base, dst, src_is_link, &need_cleanup, &cleanup);
     } catch (const std::exception &ex) {
-      result = failed_text(ex.what());
+      result = failed_text(utf_utils::acp_to_utf8(ex.what()));
     } catch (...) {
       result = "failed: unknown error";
     }
@@ -1625,7 +1626,7 @@ op_result_t start_background(const std::string &op, int root, const std::string 
     std::lock_guard<std::mutex> lk(run.mu);
     run.thr = std::move(th);
   } catch (const std::exception &ex) {
-    const auto msg = failed_text(ex.what());
+    const auto msg = failed_text(utf_utils::acp_to_utf8(ex.what()));
     finish_job(id, op, root, droot, has_dest, msg);
     return result_of(500, msg);
   } catch (...) {

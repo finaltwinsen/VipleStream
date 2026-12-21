@@ -26,6 +26,7 @@
 // local includes
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "vr_bridge.h"
 #include "vr_render_scale.h"
 
@@ -194,7 +195,7 @@ namespace vr::rscale {
         std::error_code ec;
         replace_file(tmp, p, ec);
         if (ec) {
-          BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << ec.message();
+          BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << utf_utils::errmsg(ec);
         } else {
           g.dirty = false;
         }

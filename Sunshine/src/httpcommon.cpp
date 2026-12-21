@@ -40,6 +40,7 @@
 #include "process.h"
 #include "published_value.h"
 #include "rtsp.h"
+#include "src/utf_utils.h"
 #include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
@@ -267,13 +268,13 @@ namespace http {
     std::error_code err_code {};
     fs::create_directories(pkey_dir, err_code);
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't create directory ["sv << pkey_dir << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Couldn't create directory ["sv << pkey_dir << "] :"sv << utf_utils::errmsg(err_code);
       return -1;
     }
 
     fs::create_directories(cert_dir, err_code);
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't create directory ["sv << cert_dir << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Couldn't create directory ["sv << cert_dir << "] :"sv << utf_utils::errmsg(err_code);
       return -1;
     }
 
@@ -290,14 +291,14 @@ namespace http {
     fs::permissions(pkey_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, err_code);
 
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.pkey << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.pkey << "] :"sv << utf_utils::errmsg(err_code);
       return -1;
     }
 
     fs::permissions(cert_path, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read | fs::perms::owner_write, fs::perm_options::replace, err_code);
 
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.cert << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.cert << "] :"sv << utf_utils::errmsg(err_code);
       return -1;
     }
 

@@ -41,6 +41,7 @@
 #include "utf_utils.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"
 #include "src/platform/windows/palvr_bridge_win.h"
 #include "src/platform/windows/vr_mv_bridge_win.h"
@@ -297,7 +298,7 @@ namespace vr::mv_late {
       }
       st.cv.notify_one();
     } catch (const std::exception &ex) {
-      BOOST_LOG(warning) << "[VIPLE-VR-MV] late resend enqueue failed: " << ex.what();
+      BOOST_LOG(warning) << "[VIPLE-VR-MV] late resend enqueue failed: " << utf_utils::acp_to_utf8(ex.what());
       state().dropped.fetch_add(1, std::memory_order_relaxed);
     }
   }

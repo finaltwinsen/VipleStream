@@ -16,6 +16,7 @@
 #include "cs_set.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/utility.h"
 #include "utf_utils.h"
 
@@ -113,7 +114,7 @@ namespace platf::dxgi {
         // 開不了執行緒：下一張畫面再試，場次照常。
         // §REVIEW-1213 U048#1：MSVC 的 std::thread 先配置 callable，失敗丟的是 bad_alloc 而不是 system_error，
         // 以前只接 system_error，bad_alloc 會從影像轉換執行緒穿出去。
-        BOOST_LOG(warning) << tag_ << " could not start compiling shaders: "sv << e.what();
+        BOOST_LOG(warning) << tag_ << " could not start compiling shaders: "sv << utf_utils::acp_to_utf8(e.what());
       }
     }
     return state == finished;
@@ -176,7 +177,7 @@ namespace platf::dxgi {
         }
       }).detach();
     } catch (const std::exception &e) {  // §REVIEW-1213 U048#1：含 bad_alloc
-      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] could not start compiling shaders: "sv << e.what();
+      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] could not start compiling shaders: "sv << utf_utils::acp_to_utf8(e.what());
     }
   }
 }  // namespace platf::dxgi

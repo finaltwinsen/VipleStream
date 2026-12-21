@@ -58,6 +58,7 @@
   #include "src/platform/linux/portable.h"
 #endif
 #include "rtsp.h"
+#include "src/utf_utils.h"
 #include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
@@ -1854,7 +1855,7 @@ namespace confighttp {
       }).detach();
     } catch (const std::system_error &e) {
       // 開不了執行緒就照舊同步做，不讓按鈕失效
-      BOOST_LOG(warning) << "UploadLogs: thread: "sv << e.what();
+      BOOST_LOG(warning) << "UploadLogs: thread: "sv << utf_utils::acp_to_utf8(e.what());
       const auto result = logdrop::upload(note, "manual");
       s_manual_upload_running.store(false);
       nlohmann::json output_tree;
@@ -2553,7 +2554,7 @@ namespace confighttp {
 
     if (ec) {
       output_tree["status"] = false;
-      output_tree["error"] = "Failed to start installer: " + ec.message();
+      output_tree["error"] = "Failed to start installer: " + utf_utils::errmsg(ec);
       send_response(response, output_tree);
       return;
     }
@@ -2563,7 +2564,7 @@ namespace confighttp {
 
     if (ec) {
       output_tree["status"] = false;
-      output_tree["error"] = "Installer failed: " + ec.message();
+      output_tree["error"] = "Installer failed: " + utf_utils::errmsg(ec);
     } else {
       int exit_code = child.exit_code();
       output_tree["status"] = (exit_code == 0);
@@ -2658,12 +2659,12 @@ namespace confighttp {
         file_entry["type"] = is_dir ? "directory" : "file";
         entries.push_back(file_entry);
       } catch (const fs::filesystem_error &e) {
-        BOOST_LOG(debug) << "BrowseDirectory: skipping entry due to error: "sv << e.what();
+        BOOST_LOG(debug) << "BrowseDirectory: skipping entry due to error: "sv << utf_utils::acp_to_utf8(e.what());
       }
     }
 
     if (iter_ec) {
-      BOOST_LOG(debug) << "BrowseDirectory: directory iteration error: "sv << iter_ec.message();
+      BOOST_LOG(debug) << "BrowseDirectory: directory iteration error: "sv << utf_utils::errmsg(iter_ec);
     }
 
     // Sort: directories first, then files; both case-insensitively alphabetical
@@ -2767,8 +2768,9 @@ namespace confighttp {
       output_tree["entries"] = build_browse_entries(dir_path, type_str);
       send_response(response, output_tree);
     } catch (const fs::filesystem_error &e) {
-      BOOST_LOG(warning) << "BrowseDirectory: "sv << e.what();
-      bad_request(response, request, e.what());
+      const auto msg = utf_utils::acp_to_utf8(e.what());
+      BOOST_LOG(warning) << "BrowseDirectory: "sv << msg;
+      bad_request(response, request, msg);
     }
   }
 
@@ -2897,7 +2899,7 @@ namespace confighttp {
           return;
         }
 
-        BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << err.what();
+        BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << utf_utils::acp_to_utf8(err.what());
         shutdown_event->raise(true);
         return;
       }

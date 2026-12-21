@@ -21,6 +21,7 @@
 
 // local includes
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"  // appdata()
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_gpu_probe.h"  // §VR-WIN-DUAL：probe_dual_gpu（Windows 實作在 vr_win_gpu_probe.cpp）
@@ -260,7 +261,7 @@ namespace platf::win_vr {
       std::error_code ec;
       fs::create_directories(dst.parent_path(), ec);
       if (ec) {
-        err = "create " + path_u8(dst.parent_path()) + ": " + ec.message();
+        err = "create " + path_u8(dst.parent_path()) + ": " + utf_utils::errmsg(ec);
         return;
       }
       if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {

@@ -32,6 +32,7 @@
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/windows/palvr_bridge_win.h"
 #include "src/platform/windows/vr_mv_bridge_win.h"
 #include "src/vr/vr_bridge.h"
@@ -973,7 +974,7 @@ namespace platf::vr_admin {
               current_.reset();
             }
           }
-          BOOST_LOG(error) << "[VIPLE-VR-ADMIN] selftest worker start failed run="sv << run->id << " err="sv << e.what();
+          BOOST_LOG(error) << "[VIPLE-VR-ADMIN] selftest worker start failed run="sv << run->id << " err="sv << utf_utils::acp_to_utf8(e.what());
           send_result(vr::selftest::rc_transport, "failed to start selftest worker thread"sv);
           wait_client_close(2000);
           return;

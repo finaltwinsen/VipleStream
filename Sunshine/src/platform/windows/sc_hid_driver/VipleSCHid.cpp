@@ -27,6 +27,7 @@
 #include <string>      // std::wstring（安裝執行緒帶走 installer 路徑）
 #include <thread>      // §SC-HID WP2.4：一次性 detached 安裝執行緒
 #include <vector>      // §SC-HID-GATE：CM_Get_Device_ID_ListW 的緩衝區
+#include "src/utf_utils.h"
 
 #pragma comment(lib, "hid.lib")
 #pragma comment(lib, "setupapi.lib")
@@ -421,7 +422,7 @@ static const char* tryInstallDriverAsync(void) {
         std::thread(installDriverWorker, std::wstring(scriptPath)).detach();
     }
     catch (const std::exception& ex) {
-        snprintf(status, sizeof(status), "installer=%ls thread launch failed: %s", scriptPath, ex.what());
+        snprintf(status, sizeof(status), "installer=%ls thread launch failed: %s", scriptPath, utf_utils::acp_to_utf8(ex.what()).c_str());
         setInstallDiag(status);
         g_installReported.store(true, std::memory_order_relaxed);  // 同步結果，呼叫端已 append
         g_installDone.store(true, std::memory_order_release);

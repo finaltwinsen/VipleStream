@@ -58,6 +58,7 @@
 #include "src/platform/common.h"
 #include "src/send_deadline.h"
 #include "src/thread_scratch.h"
+#include "src/utf_utils.h"
 #include "src/utility.h"
 #include "stream_menu.h"
 #include "utf_utils.h"
@@ -752,7 +753,7 @@ namespace platf {
     try {
       callback();
     } catch (const std::exception &e) {
-      BOOST_LOG(error) << "Exception while impersonating user: "sv << e.what();
+      BOOST_LOG(error) << "Exception while impersonating user: "sv << utf_utils::acp_to_utf8(e.what());
       ec = std::make_error_code(std::errc::interrupted);
     } catch (...) {
       BOOST_LOG(error) << "Unknown exception while impersonating user"sv;
@@ -1320,7 +1321,7 @@ namespace platf {
 
     auto child = run_command(false, false, url, working_dir, _env, nullptr, ec, nullptr);
     if (ec) {
-      BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
+      BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << utf_utils::errmsg(ec);
     } else {
       BOOST_LOG(info) << "Opened url ["sv << url << "]"sv;
       child.detach();

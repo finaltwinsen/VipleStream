@@ -7,6 +7,7 @@
 
   #include "steam_scanner.h"
   #include "vdf_parser.h"
+  #include "src/utf_utils.h"
   #include "src/vr/vr_list_fresh.h"
 
   #include <algorithm>
@@ -562,7 +563,7 @@ namespace viple::steam {
           r.profiles.emplace_back(std::move(p));
         }
       } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating userdata: " << e.what();
+        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating userdata: " << utf_utils::acp_to_utf8(e.what());
       }
     }
 
@@ -732,7 +733,7 @@ namespace viple::steam {
           r.apps.emplace_back(std::move(a));
         }
       } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating steamapps in " << path_to_utf8(lib) << ": " << e.what();
+        BOOST_LOG_TRIVIAL(warning) << "[steam-scan] error enumerating steamapps in " << path_to_utf8(lib) << ": " << utf_utils::acp_to_utf8(e.what());
       }
     }
 

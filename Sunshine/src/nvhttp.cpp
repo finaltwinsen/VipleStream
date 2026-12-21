@@ -61,6 +61,7 @@
 #include "app_release_policy.h"
 #include "process.h"
 #include "rtsp.h"
+#include "src/utf_utils.h"
 #include "state_file.h"
 #include "stun.h"
 #include "system_tray.h"
@@ -197,7 +198,7 @@ namespace nvhttp {
               }
             } else {
               // §TLS-RESUME：握手失敗以前完全沒有紀錄（沒有人設 on_error），這類問題只能從 client 端猜
-              BOOST_LOG(debug) << "[VIPLE-TLS] handshake failed: "sv << ec.message();
+              BOOST_LOG(debug) << "[VIPLE-TLS] handshake failed: "sv << utf_utils::errmsg(ec);
               if (this->on_error) {
                 this->on_error(session->request, ec);
               }
@@ -4138,7 +4139,7 @@ namespace nvhttp {
             st->failed = true;
             if (st->error.empty()) {
               // 計時器關掉連線（client 太久沒讀）也是這裡；分不出來時兩個都寫
-              st->error = "client closed or idle: " + ec.message();
+              st->error = "client closed or idle: " + utf_utils::errmsg(ec);
             }
           }
           st->cv.notify_all();
@@ -4583,7 +4584,7 @@ namespace nvhttp {
                                     cmdline, wd, env, nullptr, ec, nullptr);
     if (ec) {
       BOOST_LOG(warning) << "[steam-switch] run_command(" << cmdline
-                         << ") failed: " << ec.message();
+                         << ") failed: " << utf_utils::errmsg(ec);
       return false;
     }
     child.detach();
@@ -4994,14 +4995,15 @@ namespace nvhttp {
       try {
         run_steam_switch_worker(task);
       } catch (const std::exception &e) {
+        const auto what = utf_utils::acp_to_utf8(e.what());
         std::lock_guard<std::mutex> lk{task->mu};
         task->state       = "error";
-        task->error       = std::string{"worker exception: "} + e.what();
+        task->error       = std::string{"worker exception: "} + what;
         task->message     = "Internal error";
         task->http_status = 500;
         task->finished_at = std::chrono::steady_clock::now();
         BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                           << " worker threw: " << e.what();
+                           << " worker threw: " << what;
       } catch (...) {
         std::lock_guard<std::mutex> lk{task->mu};
         task->state       = "error";
@@ -6456,7 +6458,7 @@ namespace nvhttp {
         }
 
         // §REVIEW-1215 SV-R005：第二個原本也印 port_https，看不出 HTTP 埠；改印 port_http
-        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_http << "]: "sv << err.what();
+        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_http << "]: "sv << utf_utils::acp_to_utf8(err.what());
         shutdown_event->raise(true);
         return;
       }

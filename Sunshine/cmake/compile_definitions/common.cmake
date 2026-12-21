@@ -200,6 +200,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/tunnel_session.cpp"
         "${CMAKE_SOURCE_DIR}/src/tunnel_session.h"
         "${CMAKE_SOURCE_DIR}/src/cbs.cpp"
+        "${CMAKE_SOURCE_DIR}/src/utf_utils.h"
+        "${CMAKE_SOURCE_DIR}/src/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/utility.h"
         "${CMAKE_SOURCE_DIR}/src/uuid.h"
         "${CMAKE_SOURCE_DIR}/src/config.h"

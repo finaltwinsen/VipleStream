@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "logging.h"
+#include "src/utf_utils.h"
 
 #ifdef _WIN32
   #include "src/platform/windows/misc.h"
@@ -465,7 +466,7 @@ namespace media_share {
   #endif
           } catch (const std::exception &e) {
             r = thumb_result_t {};
-            r.error = std::string("thumbnail failed: ") + e.what();
+            r.error = std::string("thumbnail failed: ") + utf_utils::acp_to_utf8(e.what());
           } catch (...) {
             r = thumb_result_t {};
             r.error = "thumbnail failed";
@@ -479,7 +480,7 @@ namespace media_share {
       // §REVIEW-1215 R004：make_shared／thread 建立失敗（bad_alloc、system_error）原本會逃出 detach 的請求執行緒
       // 讓 server terminate，且 pending 名額沒有歸還。這裡收回名額並回錯誤。
       gen->pending.fetch_sub(1);
-      *error = std::string("thumbnail worker failed: ") + e.what();
+      *error = std::string("thumbnail worker failed: ") + utf_utils::acp_to_utf8(e.what());
       return false;
     } catch (...) {
       gen->pending.fetch_sub(1);

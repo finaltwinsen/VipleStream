@@ -189,7 +189,7 @@ namespace vr::compat {
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) {
       if (err) {
-        *err = "cannot check " + path.string() + ": " + ec.message();
+        *err = "cannot check " + path.string() + ": " + ::vr::dualgpu::fmt_ec(ec);
       }
       if (io_error) {
         *io_error = true;
@@ -258,7 +258,7 @@ namespace vr::compat {
     std::filesystem::rename(tmp, path, ec);
     if (ec) {
       if (err) {
-        *err = "cannot replace " + path.string() + ": " + ec.message();
+        *err = "cannot replace " + path.string() + ": " + ::vr::dualgpu::fmt_ec(ec);
       }
       return false;
     }
@@ -283,7 +283,7 @@ namespace vr::compat {
     std::filesystem::remove(backup, ec);
     std::filesystem::rename(legacy, backup, ec);
     if (ec) {
-      m.error = "cannot rename " + legacy.string() + ": " + ec.message();
+      m.error = "cannot rename " + legacy.string() + ": " + ::vr::dualgpu::fmt_ec(ec);
       return m;
     }
     m.done = true;

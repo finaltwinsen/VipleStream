@@ -31,7 +31,28 @@
 // lib includes
 #include <nlohmann/json.hpp>
 
+#ifndef VIPLE_VR_LINUX_STANDALONE
+  #include "src/utf_utils.h"
+#endif
+
 namespace vr::dualgpu {
+
+  inline std::string fmt_ec(const std::error_code &ec) {
+#ifdef VIPLE_VR_LINUX_STANDALONE
+    std::string msg = ec.message();
+    while (!msg.empty() && (msg.back() == '\r' || msg.back() == '\n' || msg.back() == ' ' || msg.back() == '\t')) {
+      msg.pop_back();
+    }
+    std::string out = std::string(ec.category().name()) + ":" + std::to_string(ec.value());
+    if (!msg.empty()) {
+      out.push_back(' ');
+      out += msg;
+    }
+    return out;
+#else
+    return utf_utils::errmsg(ec);
+#endif
+  }
 
   /// 檔名（放在 platf::appdata() 底下）
   inline constexpr const char *kStateFile = "vr_dualgpu_state.json";
@@ -120,7 +141,7 @@ namespace vr::dualgpu {
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) {
       if (err) {
-        *err = "cannot check " + path.string() + ": " + ec.message();
+        *err = "cannot check " + path.string() + ": " + fmt_ec(ec);
       }
       if (io_error) {
         *io_error = true;
@@ -189,7 +210,7 @@ namespace vr::dualgpu {
     std::filesystem::rename(tmp, path, ec);
     if (ec) {
       if (err) {
-        *err = "cannot replace " + path.string() + ": " + ec.message();
+        *err = "cannot replace " + path.string() + ": " + fmt_ec(ec);
       }
       return false;
     }

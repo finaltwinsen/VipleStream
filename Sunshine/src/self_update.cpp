@@ -31,6 +31,7 @@
 #include "config.h"
 #include "entry_handler.h"
 #include "logging.h"
+#include "src/utf_utils.h"
 #include "platform/common.h"
 #include "rtsp.h"
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
@@ -1733,7 +1734,7 @@ catch {
             body();
           }
           catch (const std::exception &e) {
-            BOOST_LOG(warning) << "[VIPLE-UPDATE] worker exception: " << e.what();
+            BOOST_LOG(warning) << "[VIPLE-UPDATE] worker exception: " << utf_utils::acp_to_utf8(e.what());
           }
           catch (...) {
             BOOST_LOG(warning) << "[VIPLE-UPDATE] worker unknown exception";
@@ -1741,7 +1742,7 @@ catch {
         });
       }
       catch (const std::exception &e) {
-        BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot start worker: " << e.what();
+        BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot start worker: " << utf_utils::acp_to_utf8(e.what());
         g_busy.store(false);
         return false;
       }
@@ -2261,7 +2262,7 @@ catch {
     try {
       g_auto = std::thread(auto_loop);
     } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot start auto update thread: " << e.what();
+      BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot start auto update thread: " << utf_utils::acp_to_utf8(e.what());
     }
   }
 

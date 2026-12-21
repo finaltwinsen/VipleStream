@@ -40,6 +40,7 @@
 #include <nlohmann/json.hpp>
 
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
@@ -151,7 +152,7 @@ namespace vr::storecats {
       std::error_code ec;
       replace_file(tmp, p, ec);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot replace " << p.string() << ": " << ec.message();
+        BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot replace " << p.string() << ": " << utf_utils::errmsg(ec);
       }
     }
 
@@ -393,7 +394,7 @@ namespace vr::storecats {
           queue.pop_back();
           g_inflight.erase(appid);
           g_retry_after[appid] = unix_now() + 600;
-          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] store lookup thread for " << appid << " was not started (" << e.what() << ")";
+          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] store lookup thread for " << appid << " was not started (" << utf_utils::acp_to_utf8(e.what()) << ")";
         }
       }
     }

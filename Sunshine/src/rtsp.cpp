@@ -38,6 +38,7 @@ extern "C" {
 #include "process.h"  // §M.1.f — proc::proc.clear_owner_uuid() on session count drop to 0
 #include "rtsp.h"
 #include "session_rules.h"
+#include "src/utf_utils.h"
 #include "stream.h"
 #include "sync.h"
 #include "utility.h"
@@ -1742,7 +1743,7 @@ namespace rtsp_stream {
       try {
         peer_addr = sock.remote_endpoint().address().to_string();
       } catch (const std::exception &e) {
-        BOOST_LOG(error) << "[VIPLE-RTSP] client went away before the session started: "sv << e.what();
+        BOOST_LOG(error) << "[VIPLE-RTSP] client went away before the session started: "sv << utf_utils::acp_to_utf8(e.what());
       }
       if (!peer_addr.empty()) {
         try {
@@ -1752,7 +1753,7 @@ namespace rtsp_stream {
           // 狀態卻停在 STARTING（stop() 會一直等它離開 STARTING）。這時從清單 remove 讓 session_t 解構，
           // 不是 joinable 的 std::thread 直接 terminate，就是控制迴圈拿著懸空指標。回滾要在 stream.cpp 的 start() 裡做
           // （另一批處理）；這一側先把場次留著不釋放（標記停止、移出清單），寧可洩漏一個場次物件也不要 UAF／terminate。
-          BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what() << " (session object kept alive)"sv;
+          BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << utf_utils::acp_to_utf8(e.what()) << " (session object kept alive)"sv;
           stream::session::request_stop(*stream_session);
           static std::mutex quarantine_mtx;
           static std::vector<std::shared_ptr<stream::session_t>> quarantine;
@@ -1823,7 +1824,7 @@ namespace rtsp_stream {
         try {
           server.iterate();
         } catch (const std::exception &e) {
-          BOOST_LOG(error) << "[VIPLE-RTSP] request handler threw: "sv << e.what();
+          BOOST_LOG(error) << "[VIPLE-RTSP] request handler threw: "sv << utf_utils::acp_to_utf8(e.what());
         }
 
         if (broadcast_shutdown_event->peek()) {

@@ -48,6 +48,7 @@
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/nvhttp.h"
 #include "src/platform/common.h"
 #include "src/process.h"
@@ -251,7 +252,7 @@ namespace platf::stream_menu {
           }).detach();
         } catch (const std::exception &e) {
           dead_ = true;
-          BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] uia: could not start the worker thread ("sv << e.what() << ") - the power button will not be intercepted"sv;
+          BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] uia: could not start the worker thread ("sv << utf_utils::acp_to_utf8(e.what()) << ") - the power button will not be intercepted"sv;
         }
       }
 
@@ -743,7 +744,7 @@ namespace platf::stream_menu {
       boost::process::v1::environment env = boost::this_process::environment();
       auto child = platf::run_command(false, false, cmd, working_dir, env, nullptr, ec, nullptr);
       if (ec) {
-        error = ec.message();
+        error = utf_utils::errmsg(ec);
         return false;
       }
       child.detach();
@@ -863,7 +864,7 @@ namespace platf::stream_menu {
               send_escape();
             }).detach();
           } catch (const std::exception &e) {
-            BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] hook: could not send Escape ("sv << e.what() << ')';
+            BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] hook: could not send Escape ("sv << utf_utils::acp_to_utf8(e.what()) << ')';
           }
         }
         return;
@@ -885,7 +886,7 @@ namespace platf::stream_menu {
         }).detach();
       } catch (const std::exception &e) {
         g_menu_open.store(false);
-        BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] menu: could not start the menu thread ("sv << e.what() << ')';
+        BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] menu: could not start the menu thread ("sv << utf_utils::acp_to_utf8(e.what()) << ')';
       }
     }
 
@@ -975,7 +976,7 @@ namespace platf::stream_menu {
         try {
           std::thread(watch_thread).detach();
         } catch (const std::exception &e) {
-          BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] shutdown-dialog: could not start the watch thread ("sv << e.what() << ')';
+          BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] shutdown-dialog: could not start the watch thread ("sv << utf_utils::acp_to_utf8(e.what()) << ')';
         }
       });
     }
@@ -1142,7 +1143,7 @@ namespace platf::stream_menu {
           hook_thread_main(ready);
         });
       } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] hook: could not start the hook thread ("sv << e.what() << ") - only injected clicks will be intercepted"sv;
+        BOOST_LOG(warning) << "[VIPLE-STREAM-MENU] hook: could not start the hook thread ("sv << utf_utils::acp_to_utf8(e.what()) << ") - only injected clicks will be intercepted"sv;
         return;
       }
 

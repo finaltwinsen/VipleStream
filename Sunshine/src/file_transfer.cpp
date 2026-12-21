@@ -6,6 +6,7 @@
 #include "file_transfer.h"
 
 #include "logging.h"
+#include "src/utf_utils.h"
 #include "utility.h"  // 必須先於 uuid.h — uuid_t::string() 用了 util::hex()
 
 #include <algorithm>
@@ -376,7 +377,7 @@ namespace file_transfer {
       BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: file_size failed for "
                          << local_path.string()
                          << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
-                         << ": " << (ec ? ec.message() : std::string("file does not exist"));
+                         << ": " << (ec ? utf_utils::errmsg(ec) : std::string("file does not exist"));
       return {};
     }
 
@@ -723,7 +724,7 @@ namespace file_transfer {
       ec = std::make_error_code(std::errc::permission_denied);
     }
     if (ec) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] could not delete the partial file " << t.local_path.string() << ": " << ec.message();
+      BOOST_LOG(warning) << "[VIPLE-XFER] could not delete the partial file " << t.local_path.string() << ": " << utf_utils::errmsg(ec);
     }
   }
 
@@ -925,7 +926,7 @@ namespace file_transfer {
       }
       if (ec) {
         BOOST_LOG(warning) << "[VIPLE-XFER] chunk cleanup token=" << short_token(c.token) << " reason=" << c.reason
-                           << " could not delete the temp file " << c.temp_path.string() << ": " << ec.message();
+                           << " could not delete the temp file " << c.temp_path.string() << ": " << utf_utils::errmsg(ec);
       } else {
         BOOST_LOG(info) << "[VIPLE-XFER] chunk cleanup token=" << short_token(c.token) << " reason=" << c.reason
                         << " bytes=" << c.bytes << " temp_removed=" << (removed ? 1 : 0);

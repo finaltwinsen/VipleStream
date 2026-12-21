@@ -8,6 +8,8 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 一份 log 可能含**多場串流**（使用者退出再重連）。跨場分析請先用
 `[VIPLE-SESSION]` 切段，否則場與場之間的閒置會被誤算成串流中斷。
 
+主機 log（`sunshine.log`）裡的系統錯誤訊息一律為 `<類別>:<數值> <UTF-8 訊息>`（Windows 字碼頁轉成 UTF-8，轉換失敗只留 `<類別>:<數值>`）。
+
 分析工具：`scripts\benchmark\analyze_client_log.ps1`（見本文件最後一節）。
 
 ---

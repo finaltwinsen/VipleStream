@@ -18,6 +18,7 @@
 
 #include "logging.h"
 #include "media_share.h"
+#include "src/utf_utils.h"
 
 #ifdef _WIN32
   #include "src/platform/windows/misc.h"
@@ -711,7 +712,7 @@ namespace media_xcode {
         s.thread = std::thread(probe_main);
       } catch (const std::exception &e) {
         s.running = false;
-        BOOST_LOG(warning) << "[VIPLE-MEDIA-XCODE] probe thread failed: "sv << e.what();
+        BOOST_LOG(warning) << "[VIPLE-MEDIA-XCODE] probe thread failed: "sv << utf_utils::acp_to_utf8(e.what());
       }
     }
 
@@ -999,7 +1000,7 @@ namespace media_xcode {
     try {
       s->thread = std::thread(session_main, s, previous, path, req, std::move(writer), bin, caps);
     } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "[VIPLE-MEDIA-XCODE] cannot start session thread: "sv << e.what();
+      BOOST_LOG(warning) << "[VIPLE-MEDIA-XCODE] cannot start session thread: "sv << utf_utils::acp_to_utf8(e.what());
       return 503;
     }
     r.sessions.push_back(std::move(s));

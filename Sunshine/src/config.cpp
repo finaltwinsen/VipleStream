@@ -34,6 +34,7 @@
   #include "src/platform/linux/portable.h"
 #endif
 #include "rtsp.h"
+#include "src/utf_utils.h"
 #include "utility.h"
 #include "vr/vr_capture_health.h"
 #include "vr/vr_shortcuts.h"
@@ -2182,9 +2183,9 @@ namespace config {
       apply_config(std::move(vars));
       config_loaded = true;
     } catch (const std::filesystem::filesystem_error &err) {
-      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
+      BOOST_LOG(fatal) << "Failed to apply config: "sv << utf_utils::acp_to_utf8(err.what());
     } catch (const boost::filesystem::filesystem_error &err) {
-      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
+      BOOST_LOG(fatal) << "Failed to apply config: "sv << utf_utils::acp_to_utf8(err.what());
     }
 
 #ifdef _WIN32

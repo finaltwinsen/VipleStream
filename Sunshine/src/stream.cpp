@@ -59,6 +59,7 @@ extern "C" {
 #include "send_deadline.h"
 #include "relay.h"
 #include "rtsp.h"
+#include "src/utf_utils.h"
 #include "stream.h"
 #include "sync.h"
 #include "system_tray.h"
@@ -1506,7 +1507,7 @@ namespace stream {
       try {
         session_p->localAddress = boost::asio::ip::make_address(local_address);
       } catch (const boost::system::system_error &e) {
-        BOOST_LOG(error) << "boost::system::system_error in address parsing: " << e.what() << " (code: " << e.code() << ")"sv;
+        BOOST_LOG(error) << "boost::system::system_error in address parsing: " << utf_utils::acp_to_utf8(e.what()) << " (code: " << e.code() << ")"sv;
         throw;
       }
 
@@ -9148,7 +9149,7 @@ namespace stream {
           vr_links->maybe_log_mv_tx();
         }
       } catch (const std::exception &e) {
-        BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
+        BOOST_LOG(error) << "Broadcast video failed "sv << utf_utils::acp_to_utf8(e.what());
         std::this_thread::sleep_for(100ms);
       }
     }
@@ -9477,7 +9478,7 @@ namespace stream {
           }
         }
       } catch (const std::exception &e) {
-        BOOST_LOG(error) << "Broadcast audio failed "sv << e.what();
+        BOOST_LOG(error) << "Broadcast audio failed "sv << utf_utils::acp_to_utf8(e.what());
         std::this_thread::sleep_for(100ms);
       }
     }

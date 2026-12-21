@@ -27,6 +27,7 @@
 #include "src/fs_picker.h"
 #include "src/file_transfer.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"  // platf::run_command
 #include "misc.h"  // platf::retrieve_users_token / impersonation_guard
 
@@ -276,7 +277,7 @@ namespace fs_picker {
       // 跟 console flag 無關。
       auto child = platf::run_command(false, false, cmd, work_dir, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: spawn failed: " << ec.message();
+        BOOST_LOG(warning) << "[VIPLE-XFER] fs_picker: spawn failed: " << utf_utils::errmsg(ec);
 
         return std::nullopt;
       }

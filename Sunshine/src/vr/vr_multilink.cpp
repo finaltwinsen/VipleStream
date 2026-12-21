@@ -26,6 +26,7 @@
 // local includes
 #include "src/audio_tx_guard.h"
 #include "src/logging.h"
+#include "src/utf_utils.h"
 #include "src/platform/common.h"
 #include "vr_link_bind.h"
 #include "vr_multilink.h"
@@ -831,7 +832,7 @@ namespace vr::multilink {
       }
       if (!ok) {
         BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio socket rebuild failed on " << local.address().to_string() << ":"
-                           << local.port() << ": " << ec.message() << " (audio on this link stays down until the next attempt)";
+                           << local.port() << ": " << utf_utils::errmsg(ec) << " (audio on this link stays down until the next attempt)";
         return;
       }
       const uint32_t agen = L.audio_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -887,7 +888,7 @@ namespace vr::multilink {
           L.qos_a = platf::enable_socket_qos((uintptr_t) L.audio_sock.native_handle(), a, L.client_audio.port(), platf::qos_data_type_e::audio, true);
         }
       } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "[VIPLE-VR-LINK] hot-add link " << (int) L.id << " socket rebuild failed: " << e.what();
+        BOOST_LOG(warning) << "[VIPLE-VR-LINK] hot-add link " << (int) L.id << " socket rebuild failed: " << utf_utils::acp_to_utf8(e.what());
         return false;
       }
 
@@ -1840,7 +1841,7 @@ namespace vr::multilink {
                         << h.client_video_port << " audio:" << h.client_audio_port << (p->primary ? " (session address)" : "")
                         << " epoch=" << (int) h.epoch;
       } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "[VIPLE-VR-LINK] link " << (int) h.id << " refused: " << e.what();
+        BOOST_LOG(warning) << "[VIPLE-VR-LINK] link " << (int) h.id << " refused: " << utf_utils::acp_to_utf8(e.what());
         r = ready_link_t {};
         r.id = h.id;
       }
@@ -2610,10 +2611,10 @@ namespace vr::multilink {
       const bool wb = ec == asio::error::would_block || ec == asio::error::try_again;
       const auto r = L.audio_fail.on_fail(wb, L.tx_pkts.load(std::memory_order_relaxed), now);
       if (r.log_first) {
-        BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send failing: ec=" << ec.value() << " (" << ec.message() << ")";
+        BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send failing: ec=" << ec.value() << " (" << utf_utils::errmsg(ec) << ")";
       } else if (r.log_still) {
         BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send still failing for " << r.fail_ms << " ms: " << r.fails
-                           << " packet(s) (wouldBlock=" << r.would_block << ") last ec=" << ec.value() << " (" << ec.message()
+                           << " packet(s) (wouldBlock=" << r.would_block << ") last ec=" << ec.value() << " (" << utf_utils::errmsg(ec)
                            << "), socket rebuilds=" << r.rebuilds;
       }
       if (r.want_rebuild) {

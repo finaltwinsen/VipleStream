@@ -14,6 +14,7 @@
 #include "tailscale_path.h"
 
 #include "logging.h"
+#include "src/utf_utils.h"
 #include "tailscale_retry.h"
 
 #include <algorithm>
@@ -445,7 +446,7 @@ namespace tailscale_path {
         std::ofstream(guard.out, std::ios::trunc | std::ios::binary).close();
         std::ofstream(guard.err, std::ios::trunc | std::ios::binary).close();
       } catch (const std::exception &e) {
-        r.error = e.what();
+        r.error = utf_utils::acp_to_utf8(e.what());
         return r;
       }
       const auto &out_path = guard.out;
@@ -493,7 +494,7 @@ namespace tailscale_path {
               r.exit_code = child->exit_code();
               saw_exit = true;
             } else {
-              r.error = ec.message();
+              r.error = utf_utils::errmsg(ec);
             }
             break;
           }
@@ -515,14 +516,14 @@ namespace tailscale_path {
           } else if (!ec) {
             r.exit_code = child->exit_code();
           } else if (r.error.empty()) {
-            r.error = ec.message();
+            r.error = utf_utils::errmsg(ec);
           }
         }
       } catch (const std::exception &e) {
         if (child) {
           kill_child(eng, *child);
         }
-        r.error = e.what();
+        r.error = utf_utils::acp_to_utf8(e.what());
         r.launched = false;
         return r;
       }
@@ -1302,7 +1303,7 @@ namespace tailscale_path {
               punch_once(eng, ip, quiet);
             } catch (const std::exception &e) {
               if (log_ok(*eng)) {
-                BOOST_LOG(error) << "[VIPLE-TS-PATH] punch failed: "sv << e.what();
+                BOOST_LOG(error) << "[VIPLE-TS-PATH] punch failed: "sv << utf_utils::acp_to_utf8(e.what());
               }
             } catch (...) {
             }
@@ -1404,7 +1405,7 @@ namespace tailscale_path {
                 watch_session(eng, next_gen, ip);
               } catch (const std::exception &e) {
                 if (log_ok(*eng)) {
-                  BOOST_LOG(error) << "[VIPLE-TS-PATH] watcher failed: "sv << e.what();
+                  BOOST_LOG(error) << "[VIPLE-TS-PATH] watcher failed: "sv << utf_utils::acp_to_utf8(e.what());
                 }
               } catch (...) {
                 if (log_ok(*eng)) {
@@ -1423,7 +1424,7 @@ namespace tailscale_path {
           started = true;
         } catch (const std::exception &e) {
           // 執行緒沒生出來：世代與 client_ip 都還沒動過，舊監看繼續。
-          start_error = e.what();
+          start_error = utf_utils::acp_to_utf8(e.what());
         }
       }
     }
