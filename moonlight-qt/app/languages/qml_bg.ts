@@ -1615,263 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1117"/>
+        <location filename="../streaming/session.cpp" line="1118"/>
         <source>No video received from host.</source>
         <translation>От отдалечения компютър не се получава видео.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1119"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Проверете защитната стена и правилата за препращане на портове за следния порт или портове: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1123"/>
+        <location filename="../streaming/session.cpp" line="1124"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Мрежовата връзка не работи добре. Намалете настройката за побитова скорост на видеото или опитайте с по-бърза връзка.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1129"/>
+        <location filename="../streaming/session.cpp" line="1130"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Нещо на отдалечения компютър се обърка при стартирането на потока.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1131"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Уверете се, че на отдалечения компютър няма отворено съдържание, защитено чрез DRM. Може да опитате и да рестартирате отдалечения компютър.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1135"/>
+        <location filename="../streaming/session.cpp" line="1136"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Отдалеченият компютър докладва критична грешка при кодиране на видеото.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1137"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Опитайте да изключите режима HDR, да промените резолюцията на потока или резолюцията на екрана на отдалечения компютър.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1143"/>
+        <location filename="../streaming/session.cpp" line="1144"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Управляващата връзка със сървъра прекъсна — възможно е кратко прекъсване на мрежата или сървърът да не е на линия. Опитайте по-късно да продължите излъчването (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1152"/>
+        <location filename="../streaming/session.cpp" line="1153"/>
         <source>Connection terminated</source>
         <translation>Връзката е прекратена</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1154"/>
         <source>Error code: %1</source>
         <translation>Код на грешката: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1574"/>
+        <location filename="../streaming/session.cpp" line="1575"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>Играта още не е влязла във VR. Ако вече не се зарежда, прекратете излъчването (това затваря и играта) и я отворете от Desktop, за да отговорите на запитването ѝ или да включите VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3715"/>
+        <location filename="../streaming/session.cpp" line="3716"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Версията на GeForce Experience на %1 не се поддържа от тази версия на Moonlight. Трябва да обновите Moonlight, ако искате да имате достъп до %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3721"/>
+        <location filename="../streaming/session.cpp" line="3722"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Изборът да включите режима на мишката за отдалечен работен плот може да предизвика проблеми в някои игри.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3725"/>
+        <location filename="../streaming/session.cpp" line="3726"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Избраната настройка за принудително софтуерно декодиране може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3872"/>
+        <location filename="../streaming/session.cpp" line="3873"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Отдалеченият компютър не поддържа кодиране чрез HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3897"/>
+        <location filename="../streaming/session.cpp" line="3898"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Поради избраното принудително декодиране чрез HEVC, което видео картата не поддържа, ще се използва софтуерно декодиране. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3773"/>
+        <location filename="../streaming/session.cpp" line="3774"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Софтуерът или видео картата на отдалечения компютър не поддържа кодиране чрез AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3796"/>
+        <location filename="../streaming/session.cpp" line="3797"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Поради избраното принудително декодиране чрез AV1, което видео картата не поддържа, ще се използва софтуерно декодиране. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3944"/>
+        <location filename="../streaming/session.cpp" line="3945"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Отдалеченият компютър не поддържа излъчването на HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3936"/>
+        <location filename="../streaming/session.cpp" line="3937"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR не се поддържа при използване на кодиране H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3971"/>
+        <location filename="../streaming/session.cpp" line="3972"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Видео картата на този компютър не поддържа декодиране чрез AV1 Main10 за потоци с HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3940"/>
+        <location filename="../streaming/session.cpp" line="3941"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Видео картата на този компютър не поддържа декодиране чрез 10-битов HEVC или AV1 за потоци с HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4004"/>
+        <location filename="../streaming/session.cpp" line="4005"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Отдалеченият компютър и клиентският такъв не поддържат едни и същи методи на кодиране на HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4112"/>
+        <location filename="../streaming/session.cpp" line="4113"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Резолюции на видеото над 4К не се поддържат при кодиране H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7347"/>
+        <location filename="../streaming/session.cpp" line="7348"/>
         <source>Host returned error: %1</source>
         <translation>Отдалеченият компютър върна грешка: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3916"/>
+        <location filename="../streaming/session.cpp" line="3917"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Поради избраното принудително декодиране на H.264, което видео картата не поддържа, ще се използва софтуерно декодиране. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1527"/>
+        <location filename="../streaming/session.cpp" line="1528"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Играта не ползва VR контролери - превключено на режим Xbox контролер</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1531"/>
+        <location filename="../streaming/session.cpp" line="1532"/>
         <source>Xbox controller mode: on</source>
         <translation>Режим Xbox контролер: включен</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1536"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Режим Xbox контролер: изключен (VR контролери)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1539"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Режимът Xbox контролер не е наличен: инсталирайте ViGEmBus на компютъра</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1543"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Микрофонът не е наличен на хоста: устройството на Steam „Steam Streaming Microphone“ не беше намерено</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1565"/>
+        <location filename="../streaming/session.cpp" line="1566"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>Видеоклиповете в тази игра не могат да се показват, докато VR ускорението с две графични карти е „Включено“. За да ги гледате, задайте VR ускорението с две графични карти на „Автоматично“ или „Изкл.“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1582"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>Steam на хоста актуализира тази игра. Играта ще се стартира сама, когато актуализацията приключи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1584"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>Steam на хоста подготвя тази игра. Играта ще се стартира сама, когато това приключи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1916"/>
+        <location filename="../streaming/session.cpp" line="1917"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Друг шлем използва SteamVR на %1 (например Steam Link). Изключете го и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1918"/>
+        <location filename="../streaming/session.cpp" line="1919"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>На %1 вече работи VR игра, стартирана без VipleStream. Затворете я и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1920"/>
+        <location filename="../streaming/session.cpp" line="1921"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR на %1 трябва да се рестартира, но там все още работи VR игра. Първо затворете играта („Изход от играта“ в списъка с приложения) и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1923"/>
+        <location filename="../streaming/session.cpp" line="1924"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR на %1 стартира в безопасен режим и блокира драйвера на VipleStream. Рестартирайте SteamVR на отдалечения компютър и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1925"/>
+        <location filename="../streaming/session.cpp" line="1926"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR не е инсталиран на %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1927"/>
+        <location filename="../streaming/session.cpp" line="1928"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>На %1 няма вписан потребител в Steam. Впишете се в Steam на отдалечения компютър (например в режим „работен плот“) и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1929"/>
+        <location filename="../streaming/session.cpp" line="1930"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>На %1 няма вписан потребител в Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1931"/>
+        <location filename="../streaming/session.cpp" line="1932"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 е на екрана за вписване или заключване на Windows. Впишете се на отдалечения компютър и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1934"/>
+        <location filename="../streaming/session.cpp" line="1935"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR на %1 не стартира навреме. Опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1942"/>
+        <location filename="../streaming/session.cpp" line="1943"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>VR ускорението с две графични карти се провали на втората видеокарта на %1, затова тази сесия приключи.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1957"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 не можа да стартира VR (грешка %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1998"/>
+        <location filename="../streaming/session.cpp" line="1999"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 не предлага VR излъчване. Необходим е VipleStream Server 2.0 или по-нова версия с включен PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2008"/>
-        <location filename="../streaming/session.cpp" line="6866"/>
+        <location filename="../streaming/session.cpp" line="2009"/>
+        <location filename="../streaming/session.cpp" line="6867"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 е достъпен само през релей. VR излъчването изисква директна връзка.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2775"/>
+        <location filename="../streaming/session.cpp" line="2776"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Неуспешно инициализиране на видео подсистемата: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="2897"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Неуспешно създаване на прозорец за теста на хардуерното декодиране: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3085"/>
+        <location filename="../streaming/session.cpp" line="3086"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Невалидна честота на кадрите на излъчването (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3664"/>
+        <location filename="../streaming/session.cpp" line="3665"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Неуспешно инициализиране на видео декодера.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3183"/>
+        <location filename="../streaming/session.cpp" line="3184"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Неуспешно генериране на ключа за криптиране на входа.</translation>
     </message>
@@ -1926,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>играта използва функция, която втората видеокарта не може да възпроизведе</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1550"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>VR ускорение с две GPU: изключено (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>хостът срещна проблем при използване на двете видеокарти</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1605"/>
-        <location filename="../streaming/session.cpp" line="8954"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="8955"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>VR ускорението с две графични карти е включено, но тази сесия използва една графична карта: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Играта на %1 не се затвори правилно, затова беше затворена вместо вас и излъчването беше прекратено.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1740"/>
+        <location filename="../streaming/session.cpp" line="1741"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: запазено от предишната сесия</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1742"/>
+        <location filename="../streaming/session.cpp" line="1743"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: хостът измери изпуснати кадри</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1744"/>
+        <location filename="../streaming/session.cpp" line="1745"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: хостът отново има резерв</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1746"/>
+        <location filename="../streaming/session.cpp" line="1747"/>
         <source>auto: already at the minimum</source>
         <translation>auto: вече е на минимума</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1748"/>
+        <location filename="../streaming/session.cpp" line="1749"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: ограничено от зададения максимум</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1750"/>
+        <location filename="../streaming/session.cpp" line="1751"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: по-високият мащаб не се задържа</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1752"/>
+        <location filename="../streaming/session.cpp" line="1753"/>
         <source>fixed by the host setting</source>
         <translation>определено от настройката на хоста</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1760"/>
+        <location filename="../streaming/session.cpp" line="1761"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Мащаб на изобразяване: %1%, сега; %2%, следващия път (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1762"/>
+        <location filename="../streaming/session.cpp" line="1763"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Мащаб на изобразяване: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1937"/>
+        <location filename="../streaming/session.cpp" line="1938"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam на %1 чака да отговорите на диалогов прозорец на хоста (например лицензионно споразумение). Отговорете на хоста и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1947"/>
+        <location filename="../streaming/session.cpp" line="1948"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Тази игра не стартира правилно с VR runtime-а на VipleStream на %1. Хостът го запомни и следващия път ще използва по-съвместим режим. Стартирайте играта отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1950"/>
+        <location filename="../streaming/session.cpp" line="1951"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>Ако играта се е отворила на хоста, но така и не е преминала във VR, тя може да чака действие на работния плот на хоста (например стартер или меню). Проверете в режим „работен плот“ и стартирайте играта отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1954"/>
+        <location filename="../streaming/session.cpp" line="1955"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Тази игра използва OpenVR функции, които VR runtime-ът на VipleStream на %1 още не поддържа. Подробности има в уеб интерфейса на хоста, раздел VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3482"/>
+        <location filename="../streaming/session.cpp" line="3483"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Това устройство няма 8-битов декодер за видео AV1, HEVC или H.264 за VR излъчване.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3731"/>
+        <location filename="../streaming/session.cpp" line="3732"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Софтуерът или видео картата на отдалечения компютър не поддържа кодиране чрез PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3746"/>
+        <location filename="../streaming/session.cpp" line="3747"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU на клиента не поддържа декодиране на PyroWave с Vulkan 1.3. Използва се HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3763"/>
+        <location filename="../streaming/session.cpp" line="3764"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave изисква много по-висок битрейт от другите кодеци и е предназначен за жична локална мрежа. При %1 Mbps картината ще бъде размазана: увеличете битрейта поне до %2 Mbps или задайте видеокодека на Автоматично.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3926"/>
+        <location filename="../streaming/session.cpp" line="3927"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Отдалеченият компютър и клиентският такъв не поддържат едни и същи методи на кодиране на видеото. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3929"/>
+        <location filename="../streaming/session.cpp" line="3930"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Видео картата на клиента не поддържа декодиране на H.264. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3959"/>
+        <location filename="../streaming/session.cpp" line="3960"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Видео картата на този компютър не поддържа декодиране чрез PyroWave Main10 за потоци с HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3977"/>
-        <location filename="../streaming/session.cpp" line="3995"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
+        <location filename="../streaming/session.cpp" line="3996"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Поради избраното принудително ползване на HDR, което видео картата не поддържа, ще се използва софтуерно декодиране. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3989"/>
+        <location filename="../streaming/session.cpp" line="3990"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Видео картата на този компютър не поддържа декодиране чрез HEVC Main10 за потоци с HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4011"/>
+        <location filename="../streaming/session.cpp" line="4012"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Отдалеченият компютър на поддържа излъчването на YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4019"/>
+        <location filename="../streaming/session.cpp" line="4020"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Отдалеченият компютър на поддържа излъчването на YUV 4:4:4 за избрания вид кодиране на видеото.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4034"/>
+        <location filename="../streaming/session.cpp" line="4035"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Поради избраното принудително ползване на YUV 4:4:4, което видео картата не поддържа, ще се използва софтуерно декодиране. Това може да доведе до влошена производителност на излъчването.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4040"/>
+        <location filename="../streaming/session.cpp" line="4041"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Този компютър на поддържа декодиране на YUV 4:4:4 за избрания вид кодиране на видеото.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4049"/>
+        <location filename="../streaming/session.cpp" line="4050"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>За излъчване в резолюция 4К е необходим GeForce Experience 3.0 или по-нова версия.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4067"/>
+        <location filename="../streaming/session.cpp" line="4068"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Избраната настройка за обемен звук не се поддържа от текущото звуково устройство.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4073"/>
+        <location filename="../streaming/session.cpp" line="4074"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Неуспешна връзка със звуковото устройство. По време на тази сесия няма да има звук.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4082"/>
+        <location filename="../streaming/session.cpp" line="4083"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID устройство не отговаря (%1). Входът от контролери и препращането на Steam Controller са изключени за тази сесия. Извадете и включете отново устройството, след което стартирайте излъчването наново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4086"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Включеният контролер няма настройка на бутоните и няма да може да се ползва. Прегледайте помощта на Moonlight, за да разрешите този проблем.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4108"/>
+        <location filename="../streaming/session.cpp" line="4109"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Видео картата на отдалечения компютър не позволява поточно предаване на видео с резолюция по-голяма от 4К.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4126"/>
+        <location filename="../streaming/session.cpp" line="4127"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Избраното принудително хардуерно декодиране не е възможно, тъй като видео картата на този компютър не го поддържа.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4129"/>
+        <location filename="../streaming/session.cpp" line="4130"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Избраният вид кодиране и настройката за принудително хардуерно декодиране не са съвместими, тъй като видео картата на този компютър не поддържа декодиране на избрания вид кодиране.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5801"/>
+        <location filename="../streaming/session.cpp" line="5802"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR средата %1 след стартирането на VR сесията, затова излъчването беше прекратено.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5803"/>
         <source>exited</source>
         <translation>спря</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5803"/>
         <source>stopped responding or was lost</source>
         <translation>престана да отговаря или беше изгубена</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6048"/>
+        <location filename="../streaming/session.cpp" line="6049"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Размер на екрана: %1% (най-голям)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6050"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Размер на екрана: %1% (най-малък)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6051"/>
         <source>Screen size: %1%</source>
         <translation>Размер на екрана: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6506"/>
+        <location filename="../streaming/session.cpp" line="6507"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>VR не може да бъде стартиран на този шлем (%1). Уверете се, че SteamVR работи, и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6515"/>
+        <location filename="../streaming/session.cpp" line="6516"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>VR средата на шлема не отговори навреме. Уверете се, че SteamVR работи, и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6871"/>
+        <location filename="../streaming/session.cpp" line="6872"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Неуспешно стартиране през релей прокси</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7291"/>
+        <location filename="../streaming/session.cpp" line="7292"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 не стартира VR сесия. Уверете се, че PCVR е включен на отдалечения компютър, и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7303"/>
-        <location filename="../streaming/session.cpp" line="7310"/>
+        <location filename="../streaming/session.cpp" line="7304"/>
+        <location filename="../streaming/session.cpp" line="7311"/>
         <source>Connection to host failed</source>
         <translation>Свързването с отдалечения компютър е неуспешно</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7340"/>
+        <location filename="../streaming/session.cpp" line="7341"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Стартирайте я във VR от слушалки (Steam Frame или Meta Quest) с VipleStream. Ако сте на слушалките, отворете отново списъка с приложения на отдалечения компютър (може да е остарял) и изберете „Възпроизвеждане във VR“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8773"/>
+        <location filename="../streaming/session.cpp" line="8774"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>Прозорецът за стрийминг не можа да бъде създаден: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9114"/>
+        <location filename="../streaming/session.cpp" line="9115"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>VR ускорението с две графични карти е включено, но хостът не посочи причина (възможно е хостът да е твърде стар)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9210"/>
+        <location filename="../streaming/session.cpp" line="9211"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>След като отговорите на диалоговия прозорец на Steam, VR се връща автоматично. За отказ прекратете този стрийм.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9424"/>
+        <location filename="../streaming/session.cpp" line="9425"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Волан: изключен (левият стик управлява)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9426"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Волан: включен - въртете двата контролера като волан</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9427"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Волан: включен (работи в: Режим Xbox контролер)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9446"/>
+        <location filename="../streaming/session.cpp" line="9447"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Режим Xbox контролер: включен (задръжте двата бутона за меню, за да се върнете)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9448"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Режим Xbox контролер: изключен (лазерен показалец)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9713"/>
+        <location filename="../streaming/session.cpp" line="9714"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Декодерът на видео не може да бъде инициализиран. Проверете настройките за поточно предаване и опитайте отново.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9610"/>
-        <location filename="../streaming/session.cpp" line="9708"/>
+        <location filename="../streaming/session.cpp" line="9611"/>
+        <location filename="../streaming/session.cpp" line="9709"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Хардуерният видео декодер не успя да задели памет. Рестартирайте това устройство и опитайте отново.</translation>
     </message>
@@ -2377,43 +2377,43 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>%1 кадъра/сек</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2129"/>
+        <location filename="../gui/SettingsView.qml" line="2204"/>
         <source>Video bitrate:</source>
         <translation>Побитова скорост на видеото:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2137"/>
+        <location filename="../gui/SettingsView.qml" line="2212"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Намалете побитовата скорост, ако мрежовата връзка е по-бавна. Увеличете я, за да подобрите качеството на картината.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2159"/>
+        <location filename="../gui/SettingsView.qml" line="2234"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Побитова скорост на видеото: %1 Мбит/сек</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2267"/>
+        <location filename="../gui/SettingsView.qml" line="2342"/>
         <source>Display mode</source>
         <translation>Екранен режим</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2297"/>
+        <location filename="../gui/SettingsView.qml" line="2372"/>
         <source>(Recommended)</source>
         <translation>(Препоръчително)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2278"/>
-        <location filename="../gui/SettingsView.qml" line="2847"/>
+        <location filename="../gui/SettingsView.qml" line="2353"/>
+        <location filename="../gui/SettingsView.qml" line="2922"/>
         <source>Fullscreen</source>
         <translation>Цял екран</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2347"/>
+        <location filename="../gui/SettingsView.qml" line="2422"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>Режимът на цял екран обикновено дава най-добра производителност, но безрамковият прозорец може да работи по-добре с функционалности като Пространствата на MacOS, използването на Alt+Tab, инструменти за екранни снимки, наслагване на допълнителни слоеве по време на игра и т.н.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2283"/>
+        <location filename="../gui/SettingsView.qml" line="2358"/>
         <source>Borderless windowed</source>
         <translation>Безрамков прозорец</translation>
     </message>
@@ -2651,6 +2651,11 @@ EGL: запазва досегашния ред и не предпочита Vul
         <translation>Това добавя малко закъснение, освен при двигателя с ниска латентност.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1827"/>
+        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
+        <translation>Рендерерът Vulkan използва вградения механизъм за интерполация (също като Generic). Интерполацията с помощта на хоста също работи на този рендерер. Превключете на Direct3D 11, за да изберете друг механизъм.</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1845"/>
         <source>Interpolation mode:</source>
         <translation>Режим на интерполация:</translation>
@@ -2686,12 +2691,12 @@ EGL: запазва досегашния ред и не предпочита Vul
         <translation>Server-assisted (препоръчително – хостът изчислява движението; леко на всяка видео карта)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1946"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
         <translation>Server-assisted (по подразбиране за нови инсталации): хостът изчислява векторите на движение от оригиналните кадри преди кодирането и ги изпраща заедно с видеото (около 1–5 Mbps); това устройство само измества и смесва, затова работи на всяка видео карта, включително интегрирани. Ако хостът установи, че изчисляването на векторите вече не се побира в бюджета му за кадър, той го изключва и клиентът плавно преминава към Generic; по-късно опитва отново. Сцените, в които движението не е надеждно (бързи движения, много ново съдържание), се повтарят вместо да се деформират. Вариантът с ниска латентност екстраполира от най-новия кадър, вместо да чака следващия.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1946"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
@@ -2700,47 +2705,70 @@ NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). 
 NVIDIA Optical Flow: специален хардуер NVOFA от Turing нататък (серии RTX 20/30/40). Около 5 ms на потребителски карти, около 13 ms на работни Ampere (клас A1000). Хардуерно ускореният оптичен поток дава малко различен профил на артефактите от Generic по ръбовете на прикритите области.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <source>Interpolation ratio:</source>
+        <translation>Коефициент на интерполация:</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1976"/>
+        <source>2x (default)</source>
+        <translation>2x (по подразбиране)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1996"/>
+        <location filename="../gui/SettingsView.qml" line="2020"/>
+        <source>2x: the host streams at half the target frame rate and the client inserts 1 interpolated frame per real frame.
+3x: the host streams at 1/3 of the target frame rate and the client inserts 2 interpolated frames per real frame. If the target frame rate is below 90 FPS, it automatically falls back to 2x.</source>
+        <translation>2x: хостът предава потока с половината от целевата честота на кадрите, а клиентът вмъква 1 интерполиран кадър за всеки реален кадър.
+3x: хостът предава потока с 1/3 от целевата честота на кадрите, а клиентът вмъква 2 интерполирани кадъра за всеки реален кадър. Ако целевата честота на кадрите е под 90 FPS, автоматично се превключва обратно на 2x.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2000"/>
+        <source>3x</source>
+        <translation>3x</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2071"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (вградени / по-стари GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2000"/>
+        <location filename="../gui/SettingsView.qml" line="2075"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (не е открито; рестартирайте клиента, за да се открие)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2002"/>
+        <location filename="../gui/SettingsView.qml" line="2077"/>
         <source>(not detected yet)</source>
         <translation>(още не е открито)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2005"/>
+        <location filename="../gui/SettingsView.qml" line="2080"/>
         <source>   GPU: </source>
         <translation>   Видео карта: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2006"/>
+        <location filename="../gui/SettingsView.qml" line="2081"/>
         <source>   Detected tier: </source>
         <translation>   Открито ниво: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2010"/>
+        <location filename="../gui/SettingsView.qml" line="2085"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (най-ниско ниво на FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2011"/>
+        <location filename="../gui/SettingsView.qml" line="2086"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC на пауза (видео картата не се справя, нов опит след 5 мин)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2022"/>
+        <location filename="../gui/SettingsView.qml" line="2097"/>
         <source>Edge MV threshold:</source>
         <translation>Праг на MV по ръбовете (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2038"/>
+        <location filename="../gui/SettingsView.qml" line="2113"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2753,154 +2781,154 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
 Започнете със стойността по подразбиране; ако ръбовете на интерполираните кадри изглеждат на блокчета, намалете до 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2120"/>
+        <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave изисква много по-висок битрейт от другите кодеци и е предназначен за жична локална мрежа. При текущите %1 Mbps картината ще бъде размазана: увеличете битрейта поне до %2 Mbps или използвайте Автоматично.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2175"/>
+        <location filename="../gui/SettingsView.qml" line="2250"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>По подразбиране (%1 Мбит/сек)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2207"/>
+        <location filename="../gui/SettingsView.qml" line="2282"/>
         <source>Upscaling quality</source>
         <translation>Качество на мащабиране</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2216"/>
+        <location filename="../gui/SettingsView.qml" line="2291"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>Качество – автоматично, най-добрият мащабатор, който се побира в бюджета на видео картата</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2220"/>
+        <location filename="../gui/SettingsView.qml" line="2295"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>Балансирано – автоматично, ограничено до Catmull-Rom</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2224"/>
+        <location filename="../gui/SettingsView.qml" line="2299"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>Изкл. – билинейно (старо поведение)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2261"/>
+        <location filename="../gui/SettingsView.qml" line="2336"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>Използва се само когато резолюцията на потока е по-ниска от прозореца или дисплея. Клиентът измерва реалната цена на всеки мащабатор върху видео картата при стартиране на потока и при всяка промяна на резолюцията, после задържа най-острия, който се побира в 6% от времето за кадър (около 1 ms при 60 fps, 0,5 ms при 120 fps). Качество допуска всички нива до EWA Lanczos + CAS; Балансирано ограничава търсенето до Catmull-Rom; Изкл. винаги използва билинейно. Ако видео картата не може да подава времеви печати, клиентът преминава към консервативно фиксирано ниво, вместо да гадае по модела на видео картата.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2533"/>
+        <location filename="../gui/SettingsView.qml" line="2608"/>
         <source>Relay URL (e.g. wss://relay.example.com)</source>
         <translation>URL на релея (напр. wss://relay.example.com)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3430"/>
+        <location filename="../gui/SettingsView.qml" line="3505"/>
         <source>Anonymous logs</source>
         <translation>Анонимни регистрационни файлове</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3440"/>
+        <location filename="../gui/SettingsView.qml" line="3515"/>
         <source>Automatically send anonymous logs</source>
         <translation>Автоматично изпращане на анонимни регистрационни файлове</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3451"/>
+        <location filename="../gui/SettingsView.qml" line="3526"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>Анонимен идентификатор: %1. Съобщете този идентификатор на разработчика, когато докладвате за проблем.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3459"/>
+        <location filename="../gui/SettingsView.qml" line="3534"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Последно качване: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3463"/>
+        <location filename="../gui/SettingsView.qml" line="3538"/>
         <source>Sending…</source>
         <translation>Изпращане…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3463"/>
+        <location filename="../gui/SettingsView.qml" line="3538"/>
         <source>Send logs now</source>
         <translation>Изпращане на файловете сега</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3500"/>
+        <location filename="../gui/SettingsView.qml" line="3575"/>
         <source>Upload code: %1</source>
         <translation>Код на качването: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3503"/>
+        <location filename="../gui/SettingsView.qml" line="3578"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Регистрационните файлове не можаха да бъдат изпратени (%1)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="612"/>
-        <location filename="../gui/SettingsView.qml" line="2190"/>
+        <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Автоматично регулиране на побитовата скорост по време на излъчване</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2200"/>
+        <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Намалява побитовата скорост, когато мрежата губи пакети, и я повишава отново, когато мрежата се възстанови. Зададената по-горе скорост е максималната.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2288"/>
-        <location filename="../gui/SettingsView.qml" line="2839"/>
+        <location filename="../gui/SettingsView.qml" line="2363"/>
+        <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>Windowed</source>
         <translation>Прозорец</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2354"/>
+        <location filename="../gui/SettingsView.qml" line="2429"/>
         <source>V-Sync</source>
         <translation>Вертикална синхронизация</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2364"/>
+        <location filename="../gui/SettingsView.qml" line="2439"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>Изключването на вертикалната синхронизация позволява изчертаване на кадрите дори при забавяне под продължителността на един кадър, но може да предизвика накъсване на картината</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2371"/>
+        <location filename="../gui/SettingsView.qml" line="2446"/>
         <source>Frame pacing</source>
         <translation>Темпо на кадрите</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2394"/>
+        <location filename="../gui/SettingsView.qml" line="2469"/>
         <source>Audio Settings</source>
         <translation>Звукови настройки</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2429"/>
+        <location filename="../gui/SettingsView.qml" line="2504"/>
         <source>Stereo</source>
         <translation>Стерео</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2433"/>
+        <location filename="../gui/SettingsView.qml" line="2508"/>
         <source>5.1 surround sound</source>
         <translation>5.1 обемен звук</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2437"/>
+        <location filename="../gui/SettingsView.qml" line="2512"/>
         <source>7.1 surround sound</source>
         <translation>7.1 обемен звук</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2451"/>
+        <location filename="../gui/SettingsView.qml" line="2526"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Заглушаване на говорителите на отдалечения компютър по време на излъчване</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2461"/>
+        <location filename="../gui/SettingsView.qml" line="2536"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Трябва да рестартирате пуснатата в момента игра (ако има такава), за да влезе в сила тази настройка</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2583"/>
+        <location filename="../gui/SettingsView.qml" line="2658"/>
         <source>UI Settings</source>
         <translation>Настройки на интерфейса</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2628"/>
+        <location filename="../gui/SettingsView.qml" line="2703"/>
         <source>Language</source>
         <translation>Език</translation>
     </message>
@@ -2908,7 +2936,7 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="560"/>
         <location filename="../gui/SettingsView.qml" line="590"/>
         <location filename="../gui/SettingsView.qml" line="872"/>
-        <location filename="../gui/SettingsView.qml" line="2654"/>
+        <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>Автоматично</translation>
     </message>
@@ -2932,182 +2960,182 @@ Direct3D 11: изрично фиксира D3D11VA; механизъм за ин
         <translation>Vulkan: декодира и изобразява с Vulkan и използва вградения механизъм за интерполация; интерполацията с помощта на хоста също работи тук. Ако потокът не стартира с този рендерер, върнете се към „Автоматично“.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2806"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>GUI display mode</source>
         <translation>Режим на показване на интерфейса</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2843"/>
+        <location filename="../gui/SettingsView.qml" line="2918"/>
         <source>Maximized</source>
         <translation>Увеличено</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2871"/>
+        <location filename="../gui/SettingsView.qml" line="2946"/>
         <source>Show configuration warnings</source>
         <translation>Показване на предупреждения относно настройките</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>App updates</source>
         <translation>Актуализации на приложението</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Don&apos;t check automatically</source>
         <translation>Без автоматична проверка</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Notify me</source>
         <translation>Извести ме</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Install automatically</source>
         <translation>Инсталиране автоматично</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2918"/>
+        <location filename="../gui/SettingsView.qml" line="2993"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Проверява за нова версия при стартиране на VipleStream. „Инсталиране автоматично“ изтегля и проверява актуализацията и рестартира VipleStream, но никога докато стриймвате.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2952"/>
+        <location filename="../gui/SettingsView.qml" line="3027"/>
         <source>Input Settings</source>
         <translation>Настройки за въвеждане</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2973"/>
+        <location filename="../gui/SettingsView.qml" line="3048"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>Това включва естественото управление на мишката без прихващане на клиентския курсор в рамките на програмата. Подходящо е за ползване на отдалечен работен плот, но може да не работи в много игри.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2975"/>
+        <location filename="../gui/SettingsView.qml" line="3050"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>ЗАБЕЛЕЖКА: Поради проблем в GeForce Experience, тази настройка може да не работи добре, ако отдалеченият компютър има повече от един монитор.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3299"/>
+        <location filename="../gui/SettingsView.qml" line="3374"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Включване на HDR (експериментално)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3317"/>
+        <location filename="../gui/SettingsView.qml" line="3392"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>Излъчването ще е съвместимо с HDR, но някои игри може да изискват мониторът на отдалечения компютър да поддържа HDR, за да се включи този режим.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3319"/>
+        <location filename="../gui/SettingsView.qml" line="3394"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>Излъчването с HDR не се поддържа на този компютър.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3371"/>
+        <location filename="../gui/SettingsView.qml" line="3446"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>Това позволява изключително високи побитови скорости на видеото при използване на отдалечени компютри с VipleStream-Server. Трябва да се използва само при излъчване през кабелна Ethernet LAN връзка.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3409"/>
+        <location filename="../gui/SettingsView.qml" line="3484"/>
         <source>Show performance stats while streaming</source>
         <translation>Показване на статистика за производителността</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3419"/>
+        <location filename="../gui/SettingsView.qml" line="3494"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Показване на информация относно производителността на поточното предаване в реално време.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3420"/>
+        <location filename="../gui/SettingsView.qml" line="3495"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Можете да превключите това по всяко време чрез Ctrl+Alt+Shift+S или Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3421"/>
+        <location filename="../gui/SettingsView.qml" line="3496"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Слоят за следене на производителността не се поддържа на Steam Link и Raspberry Pi.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3058"/>
+        <location filename="../gui/SettingsView.qml" line="3133"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Използване на сензорния екран като сензорен панел</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3075"/>
+        <location filename="../gui/SettingsView.qml" line="3150"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Размяна на левия и десния бутон на мишката</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3087"/>
+        <location filename="../gui/SettingsView.qml" line="3162"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Обръщане на посоката на превъртане с колелцето на мишката</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3101"/>
+        <location filename="../gui/SettingsView.qml" line="3176"/>
         <source>Gamepad Settings</source>
         <translation>Настройки на контролера</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3111"/>
+        <location filename="../gui/SettingsView.qml" line="3186"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Размяна на бутоните A/B и X/Y на контролера</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3121"/>
+        <location filename="../gui/SettingsView.qml" line="3196"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>Това разменя бутоните на контролера, така че да наподобяват разположението им при Нинтендо</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3127"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Контролер №1 винаги да изглежда включен</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3137"/>
+        <location filename="../gui/SettingsView.qml" line="3212"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Един контролер принудително ще изглежда, че е свързан към отдалечения компютър, дори ако на този компютър всъщност няма свързани контролери.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2974"/>
+        <location filename="../gui/SettingsView.qml" line="3049"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Можете да превключите това по всяко време чрез Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3145"/>
+        <location filename="../gui/SettingsView.qml" line="3220"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Управление на курсора на мишката с контролер, чрез задържане на бутона „Start“ в натиснато положение</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2487"/>
+        <location filename="../gui/SettingsView.qml" line="2562"/>
         <source>Host Settings</source>
         <translation>Настройки на отдалечения компютър</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3239"/>
+        <location filename="../gui/SettingsView.qml" line="3314"/>
         <source>Advanced Settings</source>
         <translation>Разширени настройки</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2404"/>
+        <location filename="../gui/SettingsView.qml" line="2479"/>
         <source>Audio configuration</source>
         <translation>Режим на звука</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2860"/>
+        <location filename="../gui/SettingsView.qml" line="2935"/>
         <source>Show connection quality warnings</source>
         <translation>Показване на предупредителни съобщения относно качеството на връзката</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2883"/>
+        <location filename="../gui/SettingsView.qml" line="2958"/>
         <source>Discord Rich Presence integration</source>
         <translation>Интеграция с Discord</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3138"/>
+        <location filename="../gui/SettingsView.qml" line="3213"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Това е необходимо, само ако конкретна игра не поддържа включването на контролери след стартирането си.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2963"/>
+        <location filename="../gui/SettingsView.qml" line="3038"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Оптимизиране на мишката за работен плот, вместо за игри</translation>
     </message>
@@ -3141,42 +3169,42 @@ Direct3D 11: изрично фиксира D3D11VA; механизъм за ин
         <translation>60 кадъра/сек</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2924"/>
+        <location filename="../gui/SettingsView.qml" line="2999"/>
         <source>Keep the display awake while streaming</source>
         <translation>Поддържане на екрана включен по време на излъчване</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2934"/>
+        <location filename="../gui/SettingsView.qml" line="3009"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Предотвратява стартирането на предпазителя на екрана, както и изключването на му, докато трае поточното предаване.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2985"/>
+        <location filename="../gui/SettingsView.qml" line="3060"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Прихващане на системните клавишни комбинации</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2993"/>
+        <location filename="../gui/SettingsView.qml" line="3068"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>Това позволява да се прихващат системните клавишни комбинации, като Alt+Tab, които иначе биха били хванати от клиентската операционна система.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3023"/>
+        <location filename="../gui/SettingsView.qml" line="3098"/>
         <source>in fullscreen</source>
         <translation>на цял екран</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3027"/>
+        <location filename="../gui/SettingsView.qml" line="3102"/>
         <source>always</source>
         <translation>винаги</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3068"/>
+        <location filename="../gui/SettingsView.qml" line="3143"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Ако е включено, сензорният екран ще работи като сензорен панел. Ако е изключено, сензорният екран ще управлява директно курсора на мишката.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2497"/>
+        <location filename="../gui/SettingsView.qml" line="2572"/>
         <source>Optimize game settings for streaming</source>
         <translation>Оптимизиране на игралните настройки за поточно предаване</translation>
     </message>
@@ -3206,59 +3234,59 @@ Direct3D 11: изрично фиксира D3D11VA; механизъм за ин
         <translation>NVIDIA Optical Flow (хардуерен оптичен поток + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2384"/>
+        <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Темпото на кадрите намалява микронакъсването, като забавя кадрите, които пристигат твърде рано. Работи и при изключена вертикална синхронизация, така че запазвате ниското забавяне, а неравномерното пристигане на кадрите се изглажда.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2467"/>
+        <location filename="../gui/SettingsView.qml" line="2542"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Заглушаване на звука, когато VipleStream не е активният прозорец</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2478"/>
+        <location filename="../gui/SettingsView.qml" line="2553"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Заглушава звука на VipleStream, когато излезете от излъчването с Alt+Tab или щракнете върху друг прозорец.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2508"/>
+        <location filename="../gui/SettingsView.qml" line="2583"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Затваряне на приложението на отдалечения компютър при приключване на излъчването</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2518"/>
+        <location filename="../gui/SettingsView.qml" line="2593"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>Това ще затвори приложението или играта, която работи, когато прекратите излъчването. Всички незапазени данни ще бъдат загубени!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2597"/>
+        <location filename="../gui/SettingsView.qml" line="2672"/>
         <source>Design</source>
         <translation>Дизайн</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2604"/>
+        <location filename="../gui/SettingsView.qml" line="2679"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Семпъл: редакционна мрежа, по-спокойно заглавие.
 Смел: стил на корица на списание, едри заглавия.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2620"/>
+        <location filename="../gui/SettingsView.qml" line="2695"/>
         <source>Safe</source>
         <translation>Семпъл</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2621"/>
+        <location filename="../gui/SettingsView.qml" line="2696"/>
         <source>Bold</source>
         <translation>Смел</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2789"/>
+        <location filename="../gui/SettingsView.qml" line="2864"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Трябва да рестартирате VipleStream, за да влезе в сила тази промяна</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2893"/>
+        <location filename="../gui/SettingsView.qml" line="2968"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Обновява статуса ви в Discord, като показва името на играта, която излъчвате. Статусът гласи „Играе &lt;game&gt; · via VipleStream“ с иконата на VipleStream.</translation>
     </message>
@@ -3388,203 +3416,198 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Direct3D 11 — фиксира D3D11VA, работи с механизмите за интерполация на кадри NV-OF</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
-        <translation>Изобразяването чрез Vulkan използва вградения механизъм за интерполация на кадри (същият като Generic). За да изберете друг механизъм, превключете на Direct3D 11. Режимите със сървърна помощ автоматично превключват потока на Direct3D 11.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1928"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>Със сървърна помощ, ниска латентност (екстраполация; без добавено закъснение)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2004"/>
+        <location filename="../gui/SettingsView.qml" line="2079"/>
         <source>FRUC auto tiering (Vulkan):</source>
         <translation>Автоматично ниво на FRUC (Vulkan):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2007"/>
+        <location filename="../gui/SettingsView.qml" line="2082"/>
         <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
         <translation>По време на работа автоматично превключване между 4 нива (T-1..T2):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2994"/>
+        <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>ЗАБЕЛЕЖКА: Някои клавишни комбинации, като Ctrl+Alt+Del в Windows, не могат да бъдат прихванати от нито едно приложение, включително VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3156"/>
+        <location filename="../gui/SettingsView.qml" line="3231"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Обработка на входа от контролера, когато VipleStream е във фонов режим</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3167"/>
+        <location filename="../gui/SettingsView.qml" line="3242"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Позволява на VipleStream да прихваща входа от контролера, дори когато не е активният прозорец</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3176"/>
+        <location filename="../gui/SettingsView.qml" line="3251"/>
         <source>Network (MP-QUIC)</source>
         <translation>Мрежа (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3186"/>
+        <location filename="../gui/SettingsView.qml" line="3261"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Включване на многопътния транспорт MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3196"/>
+        <location filename="../gui/SettingsView.qml" line="3271"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Използва многопътен QUIC (RFC 9443) за излъчване. Позволява резервно превключване между Wi-Fi и мобилна мрежа и обединяване на честотната лента на две мрежови карти. Изисква поддръжка от сървъра.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3201"/>
+        <location filename="../gui/SettingsView.qml" line="3276"/>
         <source>Path scheduler</source>
         <translation>Разпределение по пътища</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3217"/>
+        <location filename="../gui/SettingsView.qml" line="3292"/>
         <source>Auto (per stream type)</source>
         <translation>Автоматично (според типа поток)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3218"/>
+        <location filename="../gui/SettingsView.qml" line="3293"/>
         <source>Lowest latency</source>
         <translation>Най-малко забавяне</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3219"/>
+        <location filename="../gui/SettingsView.qml" line="3294"/>
         <source>Bandwidth aggregation</source>
         <translation>Обединяване на честотната лента</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3220"/>
+        <location filename="../gui/SettingsView.qml" line="3295"/>
         <source>Redundant (all paths)</source>
         <translation>Резервиране (всички пътища)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3221"/>
+        <location filename="../gui/SettingsView.qml" line="3296"/>
         <source>Earliest completion</source>
         <translation>Най-ранно завършване</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3230"/>
+        <location filename="../gui/SettingsView.qml" line="3305"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Автоматично: видео=ECF, аудио=резервиране, управление=min-RTT. Обединяване: round-robin през всички мрежови карти за максимална честотна лента.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3250"/>
+        <location filename="../gui/SettingsView.qml" line="3325"/>
         <source>Video decoder</source>
         <translation>Видео декодер</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <location filename="../gui/SettingsView.qml" line="3276"/>
+        <location filename="../gui/SettingsView.qml" line="2160"/>
+        <location filename="../gui/SettingsView.qml" line="3351"/>
         <source>Automatic (Recommended)</source>
         <translation>Автоматично (препоръчително)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3280"/>
+        <location filename="../gui/SettingsView.qml" line="3355"/>
         <source>Force software decoding</source>
         <translation>Принудително софтуерно декодиране</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3284"/>
+        <location filename="../gui/SettingsView.qml" line="3359"/>
         <source>Force hardware decoding</source>
         <translation>Принудително хардуерно декодиране</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
+        <location filename="../gui/SettingsView.qml" line="2130"/>
         <source>Video codec</source>
         <translation>Метод на кодиране на видеото</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2089"/>
+        <location filename="../gui/SettingsView.qml" line="2164"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2093"/>
+        <location filename="../gui/SettingsView.qml" line="2168"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
+        <location filename="../gui/SettingsView.qml" line="2172"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (експериментално)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2101"/>
+        <location filename="../gui/SettingsView.qml" line="2176"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (ултраниска латентност, LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3326"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Включване на YUV 4:4:4 (експериментално)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3349"/>
+        <location filename="../gui/SettingsView.qml" line="3424"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Подходящо за работен плот и игри богати на текст, но не се препоръчва за динамични игри.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3351"/>
+        <location filename="../gui/SettingsView.qml" line="3426"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>YUV 4:4:4 не се поддържа на този компютър.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3358"/>
+        <location filename="../gui/SettingsView.qml" line="3433"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Вдигане на ограниченията на побитовата скорост (експериментално)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3377"/>
+        <location filename="../gui/SettingsView.qml" line="3452"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Автоматично откриване на компютри в локалната мрежа (препоръчително)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3398"/>
+        <location filename="../gui/SettingsView.qml" line="3473"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Автоматично разпознаване на блокирани връзки (препоръчително)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1968"/>
+        <location filename="../gui/SettingsView.qml" line="2043"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Качество — Най-добро качество, по-голямо натоварване на GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1969"/>
+        <location filename="../gui/SettingsView.qml" line="2044"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Балансирано — Препоръчително (по подразбиране)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <location filename="../gui/SettingsView.qml" line="2045"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Производителност — Най-нисък лаг, подходящо за iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2523"/>
+        <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT пробиване (сигнален релей)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2544"/>
+        <location filename="../gui/SettingsView.qml" line="2619"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>Relay PSK (предварително споделен ключ, оставете празно, ако няма)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2554"/>
+        <location filename="../gui/SettingsView.qml" line="2629"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>По желание: помага за връзка, когато и двете страни са зад NAT. Пуснете viplestream-relay на сървър с публичен IP.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2564"/>
+        <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Принудително стриймване през релей (за тест на UDP тунел)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1980"/>
+        <location filename="../gui/SettingsView.qml" line="2055"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3593,7 +3616,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 Производителност: 4-съседно търсене + минимална обработка (~6 ms на iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2574"/>
+        <location filename="../gui/SettingsView.qml" line="2649"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Винаги стриймвайте през релея, дори когато хостът е директно достъпен. Полезно за проверка на UDP тунела при активен VPN (напр. Cloudflare WARP), който иначе би позволил директен /launch.</translation>
     </message>

@@ -8,12 +8,14 @@
 
 #include "streaming/streamutils.h"
 #include "streaming/session.h"
+#include "streaming/frucsrvtriple.h"  // §FRUC-SRV-3X
 
 #include <SDL_syswm.h>
 
 #include <dwmapi.h>
 #include <direct.h>  // §B-DUMP-D3D11: _mkdir for dump directory tree
 #include <chrono>
+#include <cstring>          // §FRUC-SRV-3X：resetSrvTripleState 的 memset
 #include <algorithm>         // §PERF-R3（2026-11-26）：std::nth_element
 #include <initializer_list>
 
@@ -1400,6 +1402,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
     // §REVIEW-1215 R059：每幀先清掉補幀旗標，只有補幀真的 Present 成功才設回 true；FRUC 暫停或走正常路徑時才不會把真實幀算成補幀。
     m_FRUCLastFrameInterpolated = false;
+    m_FRUCLastFrameInterpCount = 0;
 
     // §REVIEW-1119：ResizeBuffers 失敗時 RTV 已經放掉，呼叫端要等解鎖後才重建解碼器。
     // 這段空窗不能把空指標交給 ClearRenderTargetView。正常情況只多一次比較。
@@ -1514,12 +1517,15 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         if (!m_SrvFruc) {
             return;
         }
+        // §FRUC-SRV-3X：這一幀是否跑兩次 warp（降級成 2x 時只補一張 t=1/2）
+        const bool srvEffTriple = m_SrvTripleRequested && !m_SrvTripleDowngraded;
         // §FRUC-VIDEO-RECT：補幀貼圖跟視窗一樣含黑邊（影片等比置中畫進去），向量只涵蓋影片的部分。renderVideo() 剛用這個
         // 範圍畫完這一張，直接由它換算，縮放、網格原點與取樣範圍都以它為準。
         const SrvWarp::Rect videoRect = SrvWarp::videoRectFromNdc(m_VideoNdcRect.x, m_VideoNdcRect.y,
                                                                  m_VideoNdcRect.w, m_VideoNdcRect.h,
                                                                  m_FrucTextureWidth, m_FrucTextureHeight);
         if (use) {
+            m_SrvFruc->setEffectiveTriple(srvEffTriple);
             m_SrvFruc->setRepeat(false);  // 預設照向量位移；信心不足的那一張再改成重複
             m_SrvFruc->setVideoRect(videoRect);
             if (videoRect.left != m_SrvLoggedRect.left || videoRect.top != m_SrvLoggedRect.top ||
@@ -1593,6 +1599,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 st.fallbackBlend++;
             }
             st.gpuUsX100.store((uint32_t)(m_SrvFruc->getLastWarpTimeMs() * 100.0));
+            // §FRUC-SRV-3X：每幀更新有效倍率與實際補出的張數（3x +2、2x／降級 +1）
+            FlatMv::setEffectiveRatio(srvEffTriple ? 3 : 2);
+            st.interpFrames += srvEffTriple ? 2u : 1u;
         }
         m_SrvFramesSeen++;
         FlatMv::maybeLog();
@@ -1840,10 +1849,14 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
         // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
         const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
+        // §FRUC-SRV-3X：三倍這一幀實際補兩張（Interp1、Interp2）
+        const bool srvTripleFrame = m_SrvFruc && hasInterp && m_SrvFruc->lastInterpCount() >= 2;
         m_FrucSubmitCount++;
         // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
         FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
                               m_GenericFRUC->getLastWarpTimeMs());
+        // §FRUC-SRV-3X：兩次 srv_warp 的 GPU 時間超過預算時降成 2x，負載回落再升回 3x
+        updateSrvTripleDowngrade();
 
         // Periodic telemetry: FRUC engagement ratio (skip vs submit) + gap avg.
         // A rising skip_ratio means connection/GPU is struggling to keep up.
@@ -1891,6 +1904,80 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         //   ever does eat the interp on some hardware we can add a
         //   minimal spin-wait on the swap chain's frame-latency
         //   counter instead of the blocking wait.
+        if (srvTripleFrame) {
+            // §FRUC-SRV-3X：三倍依 buildPresentOrder 的順序呈現三張（內插：補1→補2→真幀；外推：真幀→補1→補2），
+            // 三次 Present(1,0) 各佔一個顯示更新，間隔是主機幀間隔的 1/3。
+            const FrucSrvTriple::PresentOrder pOrd = FrucSrvTriple::buildPresentOrder(
+                hasInterp, true, srvExtrapOrder);
+            LARGE_INTEGER tripleBlit0 = {}, triplePresLast = {};
+            for (int i = 0; i < pOrd.count; ++i) {
+                const FrucSrvTriple::PresentSlot slot = pOrd.order[i];
+                ID3D11ShaderResourceView* srv = nullptr;
+                const char* dumpLabel = "interp";
+                const char* slotName = "interp";
+                if (slot == FrucSrvTriple::PresentSlot::Real) {
+                    srv = m_GenericFRUC->getLastRenderSRV();
+                    dumpLabel = "real";
+                    slotName = "real";
+                }
+                else if (slot == FrucSrvTriple::PresentSlot::Interp1) {
+                    srv = m_GenericFRUC->getOutputSRV();
+                    dumpLabel = "interp";
+                    slotName = "interp1";
+                }
+                else {
+                    srv = m_SrvFruc->getOutputSRV2();
+                    dumpLabel = "interp2";
+                    slotName = "interp2";
+                }
+                m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
+                setViewport(m_DisplayWidth, m_DisplayHeight);
+                if (i == 0) {
+                    QueryPerformanceCounter(&tripleBlit0);
+                }
+                blitFRUCTexture(srv);
+                for (int o = 0; o < Overlay::OverlayMax; o++) {
+                    renderOverlay((Overlay::OverlayType)o);
+                }
+                dumpBackbufferIfActive(dumpLabel);  // §B-DUMP-D3D11
+                LARGE_INTEGER pBegin, pEnd;
+                QueryPerformanceCounter(&pBegin);
+                hr = m_SwapChain->Present(1, 0);
+                QueryPerformanceCounter(&pEnd);
+                triplePresLast = pEnd;
+                if (slot == FrucSrvTriple::PresentSlot::Real) {
+                    recordPresent(m_PresentReal, pBegin, pEnd);
+                    m_PresentRealTotal++;
+                }
+                else {
+                    recordPresent(m_PresentInterp, pBegin, pEnd);
+                    m_PresentInterpTotal++;
+                }
+                if (FAILED(hr)) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                 "[VIPLE-FRUC-Generic] Present(%s) failed: %x", slotName, hr);
+                    if (m_DecodeDevice == m_RenderDevice) unlockContext(this);
+                    SDL_Event event;
+                    event.type = SDL_RENDER_DEVICE_RESET;
+                    SDL_PushEvent(&event);
+                    return;
+                }
+                if (slot != FrucSrvTriple::PresentSlot::Real) {
+                    m_FRUCLastFrameInterpCount++;
+                    m_FRUCLastFrameInterpolated = true;  // 補幀確定 Present 成功才計數
+                }
+            }
+            if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0) {
+                LARGE_INTEGER freq;
+                QueryPerformanceFrequency(&freq);
+                const uint64_t totalUs = (uint64_t)((triplePresLast.QuadPart - tripleBlit0.QuadPart) *
+                                                    1000000 / freq.QuadPart);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-Pace] triple presents=%d total=%lluus",
+                            pOrd.count, (unsigned long long)totalUs);
+            }
+        }
+        else {
         // §REVIEW-1215 R059：全部先歸零，並用 interpTimed 追蹤補幀是否真的完成 blit 與 Present；
         // 外推模式若真幀 Present 失敗就不會跑到補幀區塊，避免診斷 log 讀未初始化值。
         LARGE_INTEGER interpBlit0 = {}, interpBlit1 = {}, interpPres1 = {},
@@ -1988,6 +2075,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                         us(realBlit0, realBlit1),
                         us(realBlit1, realPres1),
                         us(interpBlit0, realPres1));
+        }
         }
     }
     else {
@@ -3239,6 +3327,14 @@ bool D3D11VARenderer::initFRUC()
                     m_SrvFramesSeen = 0;
                     m_SrvInitTimeMs = SDL_GetTicks64();
                     m_SrvGotAnyVector = false;
+                    // §FRUC-SRV-3X：倍率與 Vulkan 版一致，用設定＋activeRatioForUiFps 決定 3x／2x
+                    const int srvRatio = srvDesiredRatio();
+                    m_SrvTripleRequested = (srvRatio == 3);
+                    m_SrvTripleDowngraded = false;
+                    resetSrvTripleState();
+                    m_EffectiveFrucRatio.store(srvRatio);
+                    FlatMv::setEffectiveRatio(srvRatio);
+                    srv->setEffectiveTriple(m_SrvTripleRequested);
                     SDL_AtomicLock(&m_FrucPubLock);
                     m_GenericFRUCPub.store(srv);
                     SDL_AtomicUnlock(&m_FrucPubLock);
@@ -3246,9 +3342,9 @@ bool D3D11VARenderer::initFRUC()
                     m_FrucTextureWidth = (int)fruW;
                     m_FrucTextureHeight = (int)fruH;
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s) %ux%u on adapter vendor 0x%04x",
+                                "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s, ratio=%dx) %ux%u on adapter vendor 0x%04x",
                                 mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
-                                fruW, fruH, adapterDesc.VendorId);
+                                srvRatio, fruW, fruH, adapterDesc.VendorId);
                     return true;
                 }
                 delete srv;
@@ -3304,6 +3400,14 @@ bool D3D11VARenderer::initFRUC()
         boostLatency();
         m_FrucTextureWidth  = (int)fruW;
         m_FrucTextureHeight = (int)fruH;
+        // §FRUC-SRV-3X：主機協力沒有成立／初始化失敗而用 D3D11 一般補幀時只補一張，
+        // 若這一場原本以 3x 向主機要了 1/3 幀率，請主機改送 1/2 幀率。
+        m_SrvTripleRequested = false;
+        m_SrvTripleDowngraded = false;
+        resetSrvTripleState();
+        m_EffectiveFrucRatio.store(2);
+        FlatMv::setEffectiveRatio(2);
+        requestSrvFpsForRatio(false);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC] Generic compute shader ready: %ux%u (display %dx%d)",
                     fruW, fruH, m_DisplayWidth, m_DisplayHeight);
@@ -3339,6 +3443,13 @@ bool D3D11VARenderer::fallbackSrvToGeneric()
     m_GenericFRUC = gen;
     m_SrvFruc = nullptr;
     delete oldSrv;
+    // §FRUC-SRV-3X：一般補幀只補一張，若原本主機送 1/3 幀率，改成請主機送 1/2
+    m_SrvTripleRequested = false;
+    m_SrvTripleDowngraded = false;
+    resetSrvTripleState();
+    m_EffectiveFrucRatio.store(2);
+    FlatMv::setEffectiveRatio(2);
+    requestSrvFpsForRatio(false);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] switched to GenericFRUC (%dx%d)",
                 m_FrucTextureWidth, m_FrucTextureHeight);
@@ -3373,10 +3484,128 @@ bool D3D11VARenderer::retrySrvAssist()
     m_SrvFramesSeen = 0;
     m_SrvInitTimeMs = SDL_GetTicks64();
     m_SrvGotAnyVector = false;
+    // §FRUC-SRV-3X：主機協力恢復後若這一場是三倍，請主機改回 1/3 幀率
+    if (m_SrvTripleRequested) {
+        requestSrvFpsForRatio(true);
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (%dx%d) after auto-disable",
-                m_FrucTextureWidth, m_FrucTextureHeight);
+                "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (%dx%d, ratio=%dx) after auto-disable",
+                m_FrucTextureWidth, m_FrucTextureHeight, m_SrvTripleRequested ? 3 : 2);
     return true;
+}
+
+// §FRUC-SRV-3X：這一場主機協力在三倍設定下原本應向主機要哪個倍率（3 或 2）。
+int D3D11VARenderer::srvDesiredRatio() const
+{
+    auto* prefs = StreamingPreferences::get(nullptr);
+    if (!prefs || !prefs->enableFrameInterpolation) {
+        return 2;
+    }
+    const bool prefSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+                          prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+    if (!prefSrv) {
+        return 2;  // D3D11 一般補幀不支援三倍
+    }
+    Session* sess = Session::get();
+    const int uiFps = (sess && sess->getOriginalFps() > 0) ? sess->getOriginalFps() : prefs->fps;
+    const bool triplePref = qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0 ||
+                            prefs->vkfrucEnableTriple;
+    return FrucSrvTriple::activeRatioForUiFps(uiFps, triplePref);
+}
+
+// §FRUC-SRV-3X：退回一般補幀（tripleActive=false → 1/2 幀率）或恢復主機協力（true → 1/3 幀率）時，
+// 用既有的 LiRequestFpsChange 請主機改幀率；只在這一場原本以三倍起算時動作。
+void D3D11VARenderer::requestSrvFpsForRatio(bool tripleActive)
+{
+    if (srvDesiredRatio() != 3) {
+        return;
+    }
+    Session* sess = Session::get();
+    auto* prefs = StreamingPreferences::get(nullptr);
+    const int uiFps = (sess && sess->getOriginalFps() > 0)
+        ? sess->getOriginalFps()
+        : (prefs ? prefs->fps : 0);
+    const int target = FrucSrvTriple::serverFpsForRatio(uiFps, tripleActive ? 3 : 2);
+    if (target <= 0 || target == m_SrvRequestedFpsTarget) {
+        return;
+    }
+    m_SrvRequestedFpsTarget = target;
+    LiRequestFpsChange(target);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] request host fps %d (ratio=%dx, %s)",
+                target, tripleActive ? 3 : 2,
+                tripleActive ? "server-assisted restored" : "Generic fallback needs one interp per frame");
+}
+
+void D3D11VARenderer::resetSrvTripleState()
+{
+    m_SrvWarpMsRingIdx = 0;
+    m_SrvWarpMsRingFilled = 0;
+    m_SrvAboveThreshold = 0;
+    m_SrvBelowThreshold = 0;
+    m_SrvFramesBelowIdle = 0;
+    m_SrvLastDowngradeMs = 0;
+    memset(m_SrvWarpMsRing, 0, sizeof(m_SrvWarpMsRing));
+}
+
+// §FRUC-SRV-3X：用兩次 srv_warp 的 GPU 時間（SrvAssistFRUC 的 timestamp query 包住兩次 dispatch）做遲滯降級／升級。
+void D3D11VARenderer::updateSrvTripleDowngrade()
+{
+    if (!m_SrvFruc || !m_SrvTripleRequested) {
+        return;
+    }
+    const double warpMs = m_SrvFruc->getLastWarpTimeMs();
+    if (!(warpMs > 0.0)) {
+        return;
+    }
+    m_SrvWarpMsRing[m_SrvWarpMsRingIdx] = warpMs;
+    m_SrvWarpMsRingIdx = (m_SrvWarpMsRingIdx + 1) % kSrvWarpRingSize;
+    if (m_SrvWarpMsRingFilled < kSrvWarpRingSize) {
+        m_SrvWarpMsRingFilled++;
+    }
+    if (m_SrvWarpMsRingFilled < kSrvWarpRingSize) {
+        return;
+    }
+    double sumWarp = 0.0;
+    for (int i = 0; i < kSrvWarpRingSize; ++i) {
+        sumWarp += m_SrvWarpMsRing[i];
+    }
+    const double meanWarpMs = sumWarp / kSrvWarpRingSize;
+    const bool currentlyDowngraded = m_SrvTripleDowngraded;
+    const uint64_t now = SDL_GetTicks64();
+    const uint64_t sinceDowngradeMs = m_SrvLastDowngradeMs > 0 && now >= m_SrvLastDowngradeMs
+        ? now - m_SrvLastDowngradeMs : UINT64_MAX;
+    if (meanWarpMs < 1.0) {
+        if (m_SrvFramesBelowIdle < 600) m_SrvFramesBelowIdle++;
+    }
+    else {
+        m_SrvFramesBelowIdle = 0;
+    }
+    const bool inCooldown = sinceDowngradeMs < 30000 && m_SrvFramesBelowIdle < 600;
+    constexpr int kUpgradeFrames = 300;
+    const FrucSrvTriple::DowngradeAction act = FrucSrvTriple::evaluateDowngrade(
+        meanWarpMs, m_StreamFps, currentlyDowngraded, inCooldown,
+        kUpgradeFrames, m_SrvAboveThreshold, m_SrvBelowThreshold);
+    if (act == FrucSrvTriple::DowngradeAction::DowngradeToDual) {
+        m_SrvTripleDowngraded = true;
+        resetSrvTripleState();
+        m_SrvLastDowngradeMs = now;
+        m_EffectiveFrucRatio.store(2);
+        FlatMv::setEffectiveRatio(2);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=%.2fms > %.2fms threshold, %d frames)",
+                    meanWarpMs, FrucSrvTriple::downgradeThresholdMs(m_StreamFps),
+                    FrucSrvTriple::kSrvDowngradeFrames);
+    }
+    else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple) {
+        m_SrvTripleDowngraded = false;
+        resetSrvTripleState();
+        m_EffectiveFrucRatio.store(3);
+        FlatMv::setEffectiveRatio(3);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] DUAL -> TRIPLE (ratio=3x, srv_warp mean=%.2fms < %.2fms threshold, %d frames)",
+                    meanWarpMs, FrucSrvTriple::upgradeThresholdMs(m_StreamFps), kUpgradeFrames);
+    }
 }
 
 // VipleStream: FRUC stats for overlay
@@ -3397,6 +3626,24 @@ bool D3D11VARenderer::isFRUCActive() const
 bool D3D11VARenderer::lastFrameHadFRUCInterp() const
 {
     return m_FRUCLastFrameInterpolated;
+}
+
+int D3D11VARenderer::lastFrameInterpolatedCount() const
+{
+    if (!m_FRUCLastFrameInterpolated) {
+        return 0;
+    }
+    return m_FRUCLastFrameInterpCount >= 2 ? 2 : 1;
+}
+
+int D3D11VARenderer::effectiveFrucRatio() const
+{
+    return m_EffectiveFrucRatio.load(std::memory_order_relaxed);
+}
+
+void D3D11VARenderer::setEffectiveFrucRatio(int ratio)
+{
+    m_EffectiveFrucRatio.store(ratio >= 3 ? 3 : 2, std::memory_order_relaxed);
 }
 
 const char* D3D11VARenderer::getFRUCBackendName() const

@@ -26,14 +26,15 @@
 namespace xrstatus {
 
 // ── 版面（XrContext 的 quad 與貼圖共用）──
-// 頭鎖、左上角：中心約左 16.7°、上 12.4°，寬約 17°，和右上角的低電量圖示（0.30, 0.22, -1.0）對稱，不碰中央
+// 頭鎖（view space）、水平正中、垂直中心偏下約 13.5°（12～15° 之間，不擋正中央視線也不低到看不到），
+// 兩眼皆可見，深度固定 1.8 m（1.5～2 m 之間）。所有位置與大小參數集中於此。
 constexpr int kImageW = 640;
 constexpr int kImageH = 256;
-constexpr float kPosX = -0.30f;
-constexpr float kPosY = 0.22f;
-constexpr float kPosZ = -1.0f;
-constexpr float kWidthM = 0.30f;
-constexpr float kHeightM = 0.12f;
+constexpr float kPosX = 0.0f;       // 水平正中
+constexpr float kPosY = -0.432f;    // 深度 1.8 m 下俯角約 13.5°（atan(0.432 / 1.8) ≈ 13.5°）
+constexpr float kPosZ = -1.8f;      // 固定深度 1.8 m
+constexpr float kWidthM = 0.58f;    // 水平視角約 18.3°（寬高比 640:256）
+constexpr float kHeightM = 0.232f;  // 垂直視角約 7.4°（上緣約 -9.8°、下緣約 -17.2°）
 
 // 五列（也是「哪一列改變了」的位元位置）
 enum Row : int { kRowVideo = 0, kRowResolution, kRowFovea, kRowGpu, kRowLink, kRowCount };
@@ -76,6 +77,7 @@ struct State {
     int hotspotBand = 0;     // 2、5、6（GHz）；0＝不知道
     int dropped10s = 0;      // 最近 10 秒網路掉的幀
     int decoderStalls = 0;   // 這一場解碼器卡住幾次
+    bool stale = false;      // 資料暫時沒有更新（保留最後一筆顯示，並以視覺標記提示）
 };
 
 // ── 主機的 STATS ──
@@ -331,9 +333,65 @@ inline Mode modeFromString(const std::string& v)
 {
     return v == "on" ? Mode::Always : v == "off" ? Mode::Off : Mode::Auto;
 }
+// 設定是開的（xrstatuspanel="on"，或預設 auto 時使用者開了「顯示效能資訊」）就一直顯示；明確選 off 才關
+inline Mode resolveMode(const std::string& panelPref, bool perfOverlayPref)
+{
+    const Mode m = modeFromString(panelPref);
+    if (m == Mode::Off) {
+        return Mode::Off;
+    }
+    if (m == Mode::Always || perfOverlayPref) {
+        return Mode::Always;
+    }
+    return Mode::Auto;
+}
 inline const char* modeName(Mode m)
 {
     return m == Mode::Always ? "on" : m == Mode::Off ? "off" : "auto";
+}
+
+// XrContext 端暫時不能把面板圖層疊進畫面的原因（診斷 log 用）
+enum class BlockReason : uint8_t {
+    None = 0,
+    NoSwapchain,
+    NotRendering,
+    NotVisible,
+    IntroRunning,
+    KeyboardOpen,
+};
+inline const char* blockReasonName(BlockReason b)
+{
+    switch (b) {
+    case BlockReason::None: return "none";
+    case BlockReason::NoSwapchain: return "no-swapchain";
+    case BlockReason::NotRendering: return "not-rendering";
+    case BlockReason::NotVisible: return "session-not-visible";
+    case BlockReason::IntroRunning: return "intro-running";
+    case BlockReason::KeyboardOpen: return "keyboard-open";
+    }
+    return "?";
+}
+
+// Visibility 端顯示或隱藏的原因（診斷 log 用）
+enum class HideReason : uint8_t {
+    Shown = 0,
+    ModeOff,
+    AutoWaitingGame,
+    AutoExpired,
+    ManualHidden,
+    Blocked,
+};
+inline const char* hideReasonName(HideReason r)
+{
+    switch (r) {
+    case HideReason::Shown: return "visible";
+    case HideReason::ModeOff: return "mode-off";
+    case HideReason::AutoWaitingGame: return "waiting-game";
+    case HideReason::AutoExpired: return "auto-expired";
+    case HideReason::ManualHidden: return "manual-hidden";
+    case HideReason::Blocked: return "blocked";
+    }
+    return "?";
 }
 
 // 規則：
@@ -371,9 +429,9 @@ public:
                 m_AutoLeftMs = (std::max)(m_AutoLeftMs, kChangeMs);
             }
         }
-        const bool want = m_Manual >= 0 ? m_Manual == 1
+        m_WantVisible = m_Manual >= 0 ? m_Manual == 1
                                         : (m_Mode == Mode::Always || (m_Mode == Mode::Auto && m_GameShown && m_AutoLeftMs > 0));
-        m_Visible = want && !blocked;
+        m_Visible = m_WantVisible && !blocked;
         return m_Visible;
     }
 
@@ -393,6 +451,31 @@ public:
         return m;
     }
     bool visible() const { return m_Visible; }
+    // 不含 blocked：呼叫端用來先畫好並上傳貼圖，避免暫時解除阻擋後還要等下一秒才出現
+    bool wantVisible() const { return m_WantVisible; }
+    HideReason hideReason() const
+    {
+        if (m_Visible) {
+            return HideReason::Shown;
+        }
+        if (m_Manual == 0) {
+            return HideReason::ManualHidden;
+        }
+        if (m_Manual != 1) {
+            if (m_Mode == Mode::Off) {
+                return HideReason::ModeOff;
+            }
+            if (m_Mode == Mode::Auto) {
+                if (!m_GameShown) {
+                    return HideReason::AutoWaitingGame;
+                }
+                if (m_AutoLeftMs <= 0) {
+                    return HideReason::AutoExpired;
+                }
+            }
+        }
+        return HideReason::Blocked;
+    }
     bool gameShown() const { return m_GameShown; }
     int manual() const { return m_Manual; }
     Mode mode() const { return m_Mode; }
@@ -403,6 +486,7 @@ private:
     bool m_GameShown = false;
     int m_AutoLeftMs = 0;
     int m_MarkLeftMs[kRowCount] = {};
+    bool m_WantVisible = false;
     bool m_Visible = false;
 };
 
@@ -588,6 +672,9 @@ inline std::string logFields(const State& s)
          " Mbps latency=" + num(s.latencyMs, s.latencyMs >= 0) + " ms link=" + linkName(s.link);
     o += s.link == Link::Hotspot && s.hotspotBand > 0 ? "-" + std::to_string(s.hotspotBand) + "GHz" : "";
     o += " dropped10s=" + std::to_string(s.dropped10s) + " decoderStalls=" + std::to_string(s.decoderStalls);
+    if (s.stale) {
+        o += " stale=1";
+    }
     return o;
 }
 

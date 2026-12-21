@@ -3975,35 +3975,61 @@ void XrContext::frameThreadMain()
                 }
             }
         }
-        // §VR-HUD：「串流狀態」面板——跟著頭（view space），左上角（和右上角的電量圖示對稱，見 xrstatuslogic.h 的版面）。
-        // 系統畫面蓋著（不是 FOCUSED）、過場還在播、虛擬鍵盤開著時不疊；主執行緒看 statusPanelAllowed()，那段時間不扣顯示秒數。
+        // §VR-HUD：「串流狀態」面板——跟著頭（view space），固定於視野水平正中、中心偏下約 13.5°、深度 1.8 m
+        // （常數集中在 xrstatuslogic.h）。只要畫面在渲染且 session 為 VISIBLE／FOCUSED 就顯示，避免短暫系統提示閃掉。
+        // 過場還在播、虛擬鍵盤開著時不疊；主執行緒看 statusPanelAllowed()／statusPanelBlockReason()。
         // 排在提示之前：萬一重疊，短暫的提示在上面
         if (m_Options.pcvr) {
-            const bool allowed = fs.shouldRender && m_State.load() == XR_SESSION_STATE_FOCUSED && !m_IntroRunning.load(std::memory_order_acquire) &&
-                                 (m_VrCtl == nullptr || !m_VrCtl->keyboardOpen());
+            const XrSessionState st = static_cast<XrSessionState>(m_State.load());
+            xrstatus::BlockReason blockReason = xrstatus::BlockReason::None;
+            if (m_HudSwapchain == XR_NULL_HANDLE || m_ViewSpace == XR_NULL_HANDLE) {
+                blockReason = xrstatus::BlockReason::NoSwapchain;
+            }
+            else if (!fs.shouldRender) {
+                blockReason = xrstatus::BlockReason::NotRendering;
+            }
+            else if (st != XR_SESSION_STATE_FOCUSED && st != XR_SESSION_STATE_VISIBLE) {
+                blockReason = xrstatus::BlockReason::NotVisible;
+            }
+            else if (m_IntroRunning.load(std::memory_order_acquire)) {
+                blockReason = xrstatus::BlockReason::IntroRunning;
+            }
+            else if (m_VrCtl != nullptr && m_VrCtl->keyboardOpen()) {
+                blockReason = xrstatus::BlockReason::KeyboardOpen;
+            }
+            const bool allowed = (blockReason == xrstatus::BlockReason::None);
+            m_HudBlockReason.store(static_cast<uint8_t>(blockReason), std::memory_order_relaxed);
             m_HudAllowed.store(allowed, std::memory_order_relaxed);
-            if (allowed && m_HudSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE &&
-                m_HudVisible.load(std::memory_order_acquire) && layerCount < 9) {
+            if (allowed && m_HudVisible.load(std::memory_order_acquire) && layerCount < 9) {
                 QImage img;
                 {
                     std::lock_guard<std::mutex> lk(m_HudMutex);
                     if (m_HudDirty) {
-                        img = m_HudImg;
-                        m_HudDirty = false;
+                        // 前 30 次每格重試；超過後每 60 格（約 0.5 秒）仍繼續重試，不永久放棄上傳
+                        if (m_HudUploadRetries < 30 || (m_HudUploadRetries % 60) == 0) {
+                            img = m_HudImg;
+                            m_HudDirty = false;
+                        }
+                        else {
+                            ++m_HudUploadRetries;
+                        }
                     }
                 }
                 if (!img.isNull() && img.width() == xrstatus::kImageW && img.height() == xrstatus::kImageH) {
-                    // 同低電量圖示：上傳失敗就下一格再試，最多 30 次
                     if (uploadImage(m_HudSwapchain, m_HudImages, m_HudImageCount, img)) {
+                        if (m_HudUploadRetries > 0) {
+                            m_AsyncLog.postf("[VIPLE-VR-HUD] panel texture upload recovered after %d failed attempt(s)", m_HudUploadRetries);
+                        }
                         m_HudUploaded = true;
                         m_HudUploadRetries = 0;
                     }
-                    else if (++m_HudUploadRetries <= 30) {
+                    else {
+                        const int prev = m_HudUploadRetries++;
+                        if (prev == 0) {
+                            m_AsyncLog.postf("[VIPLE-VR-HUD] panel texture upload failed; retrying");
+                        }
                         std::lock_guard<std::mutex> lk(m_HudMutex);
                         m_HudDirty = true;
-                    }
-                    else {
-                        m_HudUploadRetries = 0;
                     }
                 }
                 if (m_HudUploaded) {
@@ -5717,7 +5743,21 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     }
     const uint32_t reply = m_RateReply.exchange(0, std::memory_order_acquire);
     if (reply & 0x80000000u) {
-        m_RateAuto.onApplied(static_cast<int>((reply >> 16) & 0xffu), (reply & 0x01000000u) != 0, nowUs);
+        const uint16_t replySeq = static_cast<uint16_t>(reply & 0xffffu);
+        const int replyDiv = static_cast<int>((reply >> 16) & 0xffu);
+        const bool replyAccepted = (reply & 0x01000000u) != 0;
+        const bool wasPendingDown = m_RateAuto.pending() && m_RateAuto.div() == 1;
+        const bool wasHalf = m_RateAuto.div() == 2;
+        m_RateAuto.onApplied(replyDiv, replyAccepted, nowUs, replySeq);
+        if (m_ModesOn) {
+            if (replyAccepted && replyDiv == 1 && replySeq == 0 && !wasPendingDown && wasHalf) {
+                m_Modes.onActual(m_RateHz.hostHz(), 1, false, nowUs);
+                m_Modes.onHostRateReset(nowUs);
+            }
+            else if (replyAccepted && replyDiv == 1 && wasPendingDown) {
+                m_Modes.onDivIgnored(nowUs);
+            }
+        }
     }
     // §VR-SYNTH-AUTO：半速的那一段補出中間那一格，升回全速就停（規則與遲滯在 xrrate::SynthGate）。看的是 host 實際套用的
     // 分頻（m_RateDiv，onPcvrRateApplied 設），不是判斷器想要的。

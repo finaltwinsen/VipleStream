@@ -21,3 +21,6 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/hostdominant_test.cpp" -o "$OUT
 # §RATE-CAUSE-HOST-DRIFT／§RATE-UP-STALL-1214／§RATE-PROBE-HOST-1214：半速升不回全速（12-14 CachyOS 場次的時間線重播）
 g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/rateup_1214_test.cpp" -o "$OUTDIR/rateup_1214_test.exe"
 "$OUTDIR/rateup_1214_test.exe"
+# T42：重啟空檔不觸發自動半速、忽略降速回覆、主機重設回全速、ModeLadder calm() 零星斷流升回
+g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" -I"$COMMONC" -I"$SUNSHINE" "$HERE/rate_relaunch_test.cpp" -o "$OUTDIR/rate_relaunch_test.exe"
+"$OUTDIR/rate_relaunch_test.exe"

@@ -52,6 +52,7 @@
 #endif
 #include "src/vr/vr_host_phase.h"  // §VR-LATCH-ONTIME：影像從不從格線上開始
 #include "src/vr/vr_hud.h"  // §VR-HUD：遊戲實際交出來的每眼大小（狀態面板的渲染解析度）
+#include "src/vr/vr_rate_guard.h"  // §VR-RATE-AUTO：發布擷取狀態給降速防護
 #include "src/vr/vr_render_scale.h"  // §VR-RSCALE-RT：算圖比例的取樣
 #include "src/vr/vr_runtime_health.h"  // §VR-RUNTIME-HEALTH：擷取健康
 #include "tools/linux_vr/common/viple_vr_retry_policy.h"
@@ -805,12 +806,16 @@ namespace platf::linux_vr {
         std::lock_guard lock(ring.mu);
         if (!ring.pending) {
           ring.slots_live = imported && ring.generation == imported_generation;
+          ::video::vr_capture_state.store(
+            static_cast<uint8_t>(ring.slots_live ? ::vr::rate_guard::capture_state_e::live : ::vr::rate_guard::capture_state_e::pattern),
+            std::memory_order_relaxed);
           return ring.slots_live;
         }
         if (!ring.size_ok) {
           close_fds(ring.fds);
           ring.pending = false;
           ring.slots_live = false;
+          ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
           return false;
         }
         if (ring.generation != import_attempt_generation) {
@@ -879,6 +884,7 @@ namespace platf::linux_vr {
           ring.pending = false;
           imported = true;
           ring.slots_live = true;
+          ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::live), std::memory_order_relaxed);
           close_fds(ring.fds);
           import_retry_at = {};
           import_failures = 0;
@@ -893,6 +899,7 @@ namespace platf::linux_vr {
         } else {
           imported = false;
           ring.slots_live = false;
+          ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
           const int shift = std::min(import_failures, 4);
           import_retry_at = now + std::chrono::milliseconds(250 * (1 << shift));
           ++import_failures;
@@ -2378,10 +2385,12 @@ namespace platf::linux_vr {
           display_linux_vr_t *self;
 
           ~capture_end_notice_t() {
+            ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::unknown), std::memory_order_relaxed);
             self->health_reset("capture-exit");  // §VR-RUNTIME-HEALTH：不留著這一場的旗標
             self->note_capture_ended();
           }
         } capture_end_notice {this};
+        ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
         capture_started_.store(true);
         health_start();
         if (!server_) {
@@ -2486,6 +2495,7 @@ namespace platf::linux_vr {
             primary_conn_ = -1;
             BOOST_LOG(info) << "[VIPLE-VR-LINUX] capture disconnected";
             health_reset("no-frame-source");
+            ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
             std::lock_guard lock(shared_ring().mu);
             close_fds(shared_ring().fds);
             shared_ring().pending = false;
@@ -2880,6 +2890,7 @@ namespace platf::linux_vr {
           shared_ring().pending = false;
           shared_ring().size_ok = false;
           shared_ring().slots_live = false;
+          ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
           ++shared_ring().generation;
           BOOST_LOG(warning) << "[VIPLE-VR-WINRT] capture ring is on a GPU that CUDA cannot find (device UUID not matched); not importing, sending the waiting picture";
           return capture_e::ok;
@@ -2895,6 +2906,7 @@ namespace platf::linux_vr {
             shared_ring().pending = false;
             shared_ring().size_ok = false;
             shared_ring().slots_live = false;
+            ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
             ++shared_ring().generation;
             BOOST_LOG(error) << "[VIPLE-VR-WINRT] capture ring is on CUDA device " << uuid_device
                              << " whose NVENC has no AV1, but this session negotiated AV1; not importing, sending the waiting picture";
@@ -2933,6 +2945,7 @@ namespace platf::linux_vr {
             shared_ring().pending = false;
             shared_ring().size_ok = false;
             shared_ring().slots_live = false;
+            ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
             if (!logged_size_) {
               logged_size_ = true;
               BOOST_LOG(warning) << "[VIPLE-VR-LINUX] ring rejected; sending a moving test bar";
@@ -3438,6 +3451,13 @@ namespace platf::linux_vr {
         const DualMode mode = decision.mode;
         const int (&src)[2] = decision.src;
         dual_mode_ = mode;
+        {
+          // §VR-RATE-AUTO：雙顯卡／runtime 路徑目前是否真的有遊戲畫面可送，發布給 stream.cpp 的自動降速防護
+          const auto cap_state = mode == DualMode::Pattern ? ::vr::rate_guard::capture_state_e::pattern :
+                                 mode == DualMode::Hold    ? ::vr::rate_guard::capture_state_e::hold :
+                                                             ::vr::rate_guard::capture_state_e::live;
+          ::video::vr_capture_state.store(static_cast<uint8_t>(cap_state), std::memory_order_relaxed);
+        }
         char signature[160];
         std::snprintf(signature, sizeof(signature), "%s:%d/%u:%d/%u", dual_mode_name(mode), src[0], src[0] >= 0 ? dual_conn_[src[0]].ring.msg.epoch : 0u, src[1], src[1] >= 0 ? dual_conn_[src[1]].ring.msg.epoch : 0u);
         if (!force && dual_signature_ == signature) {

@@ -246,6 +246,10 @@ namespace vr::orchestrator {
     /// §VR-DXVK：「啟用」時影片顯示不出來的通知（只有 seq），stream.cpp 輪詢
     std::atomic<uint32_t> g_video_notice {0};
 
+    /// §VR-RATE-AUTO：相容性退回重啟（dual -> runtime）進行中，與完成後新擷取已有幀的序號
+    std::atomic<bool> g_relaunching {false};
+    std::atomic<uint32_t> g_relaunch_completed_seq {0};
+
     /// §VR-STEAM-BUSY：Steam 正在更新或準備遊戲的通知（seq<<8 | kind），stream.cpp 輪詢
     std::atomic<uint32_t> g_steam_busy_notice {0};
     std::mutex g_steam_busy_task_mtx;
@@ -1443,10 +1447,16 @@ namespace vr::orchestrator {
     /// （Windows：SteamVR，而且紀錄真的會讓下一場換路）時用 COMPAT_NEXT_MODE；轉換層不支援、沒有別的路（Linux）時用 COMPAT_UNSUPPORTED
     template<class Attempt>
     void run_with_ladder(const job_t &job, bool linux_host, outcome_tracker_t &outcome, Attempt &&attempt) {
+      struct relaunch_guard_t {
+        ~relaunch_guard_t() {
+          g_relaunching.store(false, std::memory_order_release);
+        }
+      } relaunch_guard;
       attempt_opts_t opts;
       attempt_result_t r = attempt(job, opts, outcome);
       if (r.failed && r.compat && r.dual_only && job.neg.dual_eye && !stop_requested()) {
         BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] fallback in the same launch: dual -> runtime (one GPU, no layer) after: " << r.why;
+        g_relaunching.store(true, std::memory_order_release);
         outcome.fell_back = true;
         push_dual_notice(r.notice);
         opts.no_layer = true;
@@ -2933,6 +2943,7 @@ namespace vr::orchestrator {
       bool thermal_log_on = false;            // §VR-THERMAL-POLL：這一場有沒有在讀（設定打開而且 NVML 可用）
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
+      bool relaunch_ready_signaled = (opts.index == 0);
       // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
       // 就照中途停分眼處理、場次照走；6 秒（layer 判斷卡住 3 秒＋重連與開編碼器）還沒有回報才結束這一次、改一張卡重開
       std::string xid_pending;
@@ -2957,6 +2968,12 @@ namespace vr::orchestrator {
         {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
+        }
+        if (!relaunch_ready_signaled && lvr::capture_any_frame_age_ms() >= 0) {
+          // §VR-RATE-AUTO：相容性退回重啟的新擷取已有第一張遊戲幀，解除重啟中狀態並通知 stream.cpp 回全速重評
+          relaunch_ready_signaled = true;
+          g_relaunching.store(false, std::memory_order_release);
+          g_relaunch_completed_seq.fetch_add(1, std::memory_order_release);
         }
 #ifdef _WIN32
         g_display_probe.sample("active", true);  // §LD-011：每 10 秒看一次，有變才印
@@ -3730,6 +3747,7 @@ namespace vr::orchestrator {
       bool thermal_log_on = false;            // §VR-THERMAL-POLL：這一場有沒有在讀（設定打開而且 NVML 可用）
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
+      bool relaunch_ready_signaled = (opts.index == 0);
       // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
       // 就照中途停分眼處理、場次照走；6 秒（layer 判斷卡住 3 秒＋重連與開編碼器）還沒有回報才結束這一次、改一張卡重開
       std::string xid_pending;
@@ -3754,6 +3772,12 @@ namespace vr::orchestrator {
         {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
+        }
+        if (!relaunch_ready_signaled && lvr::capture_any_frame_age_ms() >= 0) {
+          // §VR-RATE-AUTO：相容性退回重啟的新擷取已有第一張遊戲幀，解除重啟中狀態並通知 stream.cpp 回全速重評
+          relaunch_ready_signaled = true;
+          g_relaunching.store(false, std::memory_order_release);
+          g_relaunch_completed_seq.fetch_add(1, std::memory_order_release);
         }
         if (dual) {
           lvr::layer_degraded_t ld;
@@ -5762,6 +5786,14 @@ namespace vr::orchestrator {
 
   uint32_t video_notice_seq() {
     return g_video_notice.load();
+  }
+
+  bool relaunching() {
+    return g_relaunching.load(std::memory_order_acquire);
+  }
+
+  uint32_t relaunch_completed_seq() {
+    return g_relaunch_completed_seq.load(std::memory_order_acquire);
   }
 
   steam_busy_notice_t steam_busy_notice() {

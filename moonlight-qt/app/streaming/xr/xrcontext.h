@@ -441,10 +441,14 @@ public:
     static constexpr int kBattH = 112;
     void setBatteryIcon(int pct);
 
-    // §VR-HUD：左上角的「串流狀態」面板（只有 PCVR；任何執行緒）。img＝xrstatus::renderPanel 的貼圖（空的＝沿用上一張）
+    // §VR-HUD：視野正中偏下的「串流狀態」面板（只有 PCVR；任何執行緒）。img＝xrstatus::renderPanel 的貼圖（空的＝沿用上一張）
     void setStatusPanel(const QImage& img, bool visible);
-    // 這一刻面板畫得出來嗎：session 有焦點、過場沒在播、虛擬鍵盤沒開（frame thread 每格更新，任何執行緒讀）
+    // 這一刻面板畫得出來嗎：畫面渲染中、session 可見或有焦點、過場沒在播、虛擬鍵盤沒開（frame thread 每格更新，任何執行緒讀）
     bool statusPanelAllowed() const { return m_HudAllowed.load(std::memory_order_relaxed); }
+    xrstatus::BlockReason statusPanelBlockReason() const
+    {
+        return static_cast<xrstatus::BlockReason>(m_HudBlockReason.load(std::memory_order_relaxed));
+    }
 
     // ── §VR-SHELL（頭盔 VR 介面）──
     // 任何執行緒：介面畫面（Options.shellWidth×shellHeight；格式用 shellImageFormat() 才不會在 frame thread 轉換）。
@@ -688,6 +692,7 @@ private:
     bool m_HudDirty = false;                    // m_HudMutex
     std::atomic<bool> m_HudVisible{false};
     std::atomic<bool> m_HudAllowed{false};      // 見 statusPanelAllowed()
+    std::atomic<uint8_t> m_HudBlockReason{static_cast<uint8_t>(xrstatus::BlockReason::NotRendering)};
     XrSwapchain m_HudSwapchain = XR_NULL_HANDLE;
     uint32_t m_HudImageCount = 0;
     VkImage* m_HudImages = nullptr;

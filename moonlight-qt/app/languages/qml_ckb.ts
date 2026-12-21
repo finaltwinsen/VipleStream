@@ -1615,263 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1117"/>
+        <location filename="../streaming/session.cpp" line="1118"/>
         <source>No video received from host.</source>
         <translation>هیچ ڤیدیۆیەک لە هۆستەوە وەرنەگیرا.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1119"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>فایەروۆڵ و یاساکانی ئاڕاستەکردنی دەروازەکەت بپشکنە بۆ دەروازە(کان)ی: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1123"/>
+        <location filename="../streaming/session.cpp" line="1124"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>پەیوەندیی تۆڕەکەت باش کار ناکات. ڕێکخستنی بیت‌ڕەیتی ڤیدیۆ کەم بکەرەوە یان پەیوەندییەکی خێراتر تاقی بکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1129"/>
+        <location filename="../streaming/session.cpp" line="1130"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>لە کاتی دەستپێکردنی پەخشدا شتێک لەسەر کۆمپیوتەری هۆستەکەت هەڵە بوو.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1131"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>دڵنیابە کە هیچ ناوەڕۆکێکی پارێزراو بە DRM لەسەر کۆمپیوتەری هۆستەکەت کراوە نییە. هەروەها دەتوانیت کۆمپیوتەری هۆستەکەت دووبارە دەستپێبکەیتەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1135"/>
+        <location filename="../streaming/session.cpp" line="1136"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>کۆمپیوتەری هۆست هەڵەیەکی کوشندەی ئینکۆدکردنی ڤیدیۆی ڕاگەیاند.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1137"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>هەوڵبدە دۆخی HDR ناچالاک بکەیت، ڕەزۆلوشنی پەخش بگۆڕیت، یان ڕەزۆلوشنی شاشەی کۆمپیوتەری هۆستەکەت بگۆڕیت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1143"/>
+        <location filename="../streaming/session.cpp" line="1144"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>پەیوەندیی کۆنترۆڵ لەگەڵ سێرڤەر پچڕا — لەوانەیە بەهۆی پچڕانێکی کورتی تۆڕ بێت یان سێرڤەر ئۆفلاین بێت. دەتوانیت دواتر هەوڵی درێژەدانی پەخش (resume) بدەیت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1152"/>
+        <location filename="../streaming/session.cpp" line="1153"/>
         <source>Connection terminated</source>
         <translation>پەیوەندی کۆتایی پێهات</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1154"/>
         <source>Error code: %1</source>
         <translation>کۆدی هەڵە: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1574"/>
+        <location filename="../streaming/session.cpp" line="1575"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>ئەم یارییە هێشتا نەچووەتە VR. ئەگەر لە بارکردندا نییە، کۆتایی بە پەخش بهێنە (یارییەکەش دادەخرێت)، پاشان لە Desktop بیکەرەوە بۆ وەڵامدانەوەی پرسیارەکەی یان چالاککردنی VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3715"/>
+        <location filename="../streaming/session.cpp" line="3716"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>وەشانی GeForce Experience لەسەر %1 لەلایەن ئەم وەشانەی Moonlight پشتگیری ناکرێت. بۆ پەخشکردن لە %1 دەبێت Moonlight نوێ بکەیتەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3721"/>
+        <location filename="../streaming/session.cpp" line="3722"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>هەڵبژاردنت بۆ چالاککردنی دۆخی ماوسی دێسکتۆپی دوور لەوانەیە لە یارییەکاندا کێشە دروست بکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3725"/>
+        <location filename="../streaming/session.cpp" line="3726"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>هەڵبژاردنت بۆ ناچارکردنی دیکۆدکردنی نەرمەکاڵا لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3872"/>
+        <location filename="../streaming/session.cpp" line="3873"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری ئینکۆدکردنی HEVC ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3897"/>
+        <location filename="../streaming/session.cpp" line="3898"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی HEVC بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3773"/>
+        <location filename="../streaming/session.cpp" line="3774"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>نەرمەکاڵا یان GPU ی هۆستەکەت پشتگیری ئینکۆدکردنی AV1 ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3796"/>
+        <location filename="../streaming/session.cpp" line="3797"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی AV1 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3944"/>
+        <location filename="../streaming/session.cpp" line="3945"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3936"/>
+        <location filename="../streaming/session.cpp" line="3937"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR لەگەڵ کۆدێکی H.264 پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3971"/>
+        <location filename="../streaming/session.cpp" line="3972"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی AV1 Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3940"/>
+        <location filename="../streaming/session.cpp" line="3941"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی HEVC یان AV1 ی 10-بیت بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4004"/>
+        <location filename="../streaming/session.cpp" line="4005"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>کۆمپیوتەری هۆست و کۆمپیوتەری کڕیار پشتگیری هەمان کۆدێکەکانی ڤیدیۆی HDR ناکەن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4112"/>
+        <location filename="../streaming/session.cpp" line="4113"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>ڕەزۆلوشنی ڤیدیۆی سەرووی 4K لەلایەن کۆدێکی H.264 پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7347"/>
+        <location filename="../streaming/session.cpp" line="7348"/>
         <source>Host returned error: %1</source>
         <translation>هۆست ئەم هەڵەیەی گەڕاندەوە: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3916"/>
+        <location filename="../streaming/session.cpp" line="3917"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی H.264 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1527"/>
+        <location filename="../streaming/session.cpp" line="1528"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>ئەم یارییە کۆنترۆڵەری VR بەکارنایەنێت - گۆڕدرا بۆ دۆخی کۆنترۆڵەری Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1531"/>
+        <location filename="../streaming/session.cpp" line="1532"/>
         <source>Xbox controller mode: on</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: چالاک</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1536"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: ناچالاک (کۆنترۆڵەری VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1539"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>دۆخی کۆنترۆڵەری Xbox بەردەست نییە: ViGEmBus لەسەر هۆست دابمەزرێنە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1543"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>مایکرۆفۆن لەسەر هۆست بەردەست نییە: ئامێری &quot;Steam Streaming Microphone&quot;ی Steam نەدۆزرایەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1565"/>
+        <location filename="../streaming/session.cpp" line="1566"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>ڤیدیۆکانی ئەم یارییە ناتوانرێن پیشان بدرێن تا خێراکردنی VR بە دوو GPU لەسەر «چالاک» بێت. بۆ سەیرکردنیان، خێراکردنی VR بە دوو GPU بگۆڕە بۆ «خۆکار» یان «ناچالاک».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1582"/>
+        <location filename="../streaming/session.cpp" line="1583"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>Steam لەسەر هۆست ئەم یارییە نوێ دەکاتەوە. یارییەکە خۆی دەست پێ دەکات کاتێک نوێکردنەوەکە تەواو دەبێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1584"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>Steam لەسەر هۆست ئەم یارییە ئامادە دەکات. یارییەکە خۆی دەست پێ دەکات کاتێک ئەمە تەواو دەبێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1916"/>
+        <location filename="../streaming/session.cpp" line="1917"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>هێدسێتێکی تر SteamVR لەسەر %1 بەکاردەهێنێت (بۆ نموونە Steam Link). پەیوەندییەکەی بپچڕێنە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1918"/>
+        <location filename="../streaming/session.cpp" line="1919"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>یارییەکی VR پێشتر لەسەر %1 بەبێ VipleStream کاردەکات. دایبخە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1920"/>
+        <location filename="../streaming/session.cpp" line="1921"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR لەسەر %1 دەبێت دووبارە دەستپێبکاتەوە، بەڵام یارییەکی VR هێشتا لەوێ کاردەکات. سەرەتا یارییەکە دابخە (داخستنی یاری لە لیستی ئەپەکاندا)، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1923"/>
+        <location filename="../streaming/session.cpp" line="1924"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR لەسەر %1 لە دۆخی سەلامەتدا دەستیپێکرد و درایڤەری VipleStream ی بلۆک کرد. SteamVR لەسەر هۆست دووبارە دەستپێبکەرەوە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1925"/>
+        <location filename="../streaming/session.cpp" line="1926"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR لەسەر %1 دانەمەزراوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1927"/>
+        <location filename="../streaming/session.cpp" line="1928"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam لەسەر %1 نەچووەتە ژوورەوە. لەسەر هۆست بچۆ ژوورەوەی Steam (بۆ نموونە لە دۆخی دێسکتۆپدا)، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1929"/>
+        <location filename="../streaming/session.cpp" line="1930"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>کەس لەسەر %1 نەچووەتە ژوورەوەی Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1931"/>
+        <location filename="../streaming/session.cpp" line="1932"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 لەسەر شاشەی چوونەژوورەوە یان قوفڵی Windows ە. لەسەر هۆست بچۆ ژوورەوە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1934"/>
+        <location filename="../streaming/session.cpp" line="1935"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR لەسەر %1 لە کاتی خۆیدا دەستی پێنەکرد. دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1942"/>
+        <location filename="../streaming/session.cpp" line="1943"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>خێراکردنی VR بە دوو GPU لەسەر کارتی گرافیکی دووەمی %1 شکستی هێنا، بۆیە ئەم دانیشتنە کۆتایی هات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1957"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 نەیتوانی VR دەستپێبکات (هەڵەی %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1998"/>
+        <location filename="../streaming/session.cpp" line="1999"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 پەخشی VR پێشکەش ناکات. پێویستی بە VipleStream Server 2.0 یان نوێتر هەیە لەگەڵ چالاککردنی PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2008"/>
-        <location filename="../streaming/session.cpp" line="6866"/>
+        <location filename="../streaming/session.cpp" line="2009"/>
+        <location filename="../streaming/session.cpp" line="6867"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 تەنها لە ڕێی ڕیلییەوە دەگاتێ. پەخشی VR پێویستی بە پەیوەندیی ڕاستەوخۆ هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2775"/>
+        <location filename="../streaming/session.cpp" line="2776"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>دەستپێکردنی ژێرسیستەمی ڤیدیۆ سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="2897"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>دروستکردنی پەنجەرە بۆ تاقیکردنەوەی کۆدکردنەوەی ڤیدیۆی هاردوێر سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3085"/>
+        <location filename="../streaming/session.cpp" line="3086"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>ڕێژەی فرەیمی پەخش نادروستە (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3664"/>
+        <location filename="../streaming/session.cpp" line="3665"/>
         <source>Failed to initialize video decoder.</source>
         <translation>دەستپێکردنی کۆدکەرەوەی ڤیدیۆ سەرکەوتوو نەبوو.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3183"/>
+        <location filename="../streaming/session.cpp" line="3184"/>
         <source>Failed to generate input encryption key.</source>
         <translation>دروستکردنی کلیلی کۆدکردنی تێکردن سەرکەوتوو نەبوو.</translation>
     </message>
@@ -1926,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>یارییەکە تایبەتمەندییەکی بەکارهێنا کە کارتی گرافیکی دووەم ناتوانێت دووبارەی بکاتەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1550"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>خێراکردنی VR بە دوو GPU: ناچالاک کرا (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>هۆست لە کاتی بەکارهێنانی هەردوو کارتی گرافیکدا تووشی کێشە بوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1605"/>
-        <location filename="../streaming/session.cpp" line="8954"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="8955"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>خێراکردنی VR بە دوو GPU چالاکە، بەڵام ئەم دانیشتنە یەک GPU بەکاردەهێنێت: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>یارییەکە لەسەر %1 بە دروستی دانەخرا، بۆیە بۆت داخرا و پەخشەکە کۆتایی هات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1740"/>
+        <location filename="../streaming/session.cpp" line="1741"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: لە کۆبوونەوەی پێشوو هێڵدرایەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1742"/>
+        <location filename="../streaming/session.cpp" line="1743"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: هۆست چەند فریمێکی فڕێدراوی پێوا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1744"/>
+        <location filename="../streaming/session.cpp" line="1745"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: هۆست دیسانەوە بۆشایی هەیە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1746"/>
+        <location filename="../streaming/session.cpp" line="1747"/>
         <source>auto: already at the minimum</source>
         <translation>auto: پێشتر لە کەمترین ئاستدایە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1748"/>
+        <location filename="../streaming/session.cpp" line="1749"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: بە زۆرترین ئاستی ڕێکخراو سنووردارە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1750"/>
+        <location filename="../streaming/session.cpp" line="1751"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: ئاستی بەرزتر نەگیرا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1752"/>
+        <location filename="../streaming/session.cpp" line="1753"/>
         <source>fixed by the host setting</source>
         <translation>بە ڕێکخستنی هۆست جێگیرکراوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1760"/>
+        <location filename="../streaming/session.cpp" line="1761"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>پێوانەی ڕێندەر: ئێستا %1%، دواتر %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1762"/>
+        <location filename="../streaming/session.cpp" line="1763"/>
         <source>Render scale: %1% (%2)</source>
         <translation>پێوانەی ڕێندەر: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1937"/>
+        <location filename="../streaming/session.cpp" line="1938"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam لە %1 چاوەڕێیە وەڵامی دیالۆگێک لە هۆست بدەیتەوە (بۆ نموونە ڕێککەوتنی مۆڵەت). لە هۆست وەڵامی بدەرەوە، پاشان دووبارە هەوڵ بدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1947"/>
+        <location filename="../streaming/session.cpp" line="1948"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>ئەم یارییە بە دروستی لەگەڵ ڕەنتایمی VR ی VipleStream لەسەر %1 دەستپێنەکرد. هۆست ئەمەی لەبیرخستووە و جارێکی تر دۆخێکی گونجاوتر بەکاردەهێنێت. یارییەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1950"/>
+        <location filename="../streaming/session.cpp" line="1951"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>ئەگەر یارییەکە لەسەر هۆست کرایەوە بەڵام هەرگیز نەگۆڕا بۆ VR، لەوانەیە چاوەڕێی کردارێک بێت لەسەر دێسکتۆپی هۆست (بۆ نموونە لانچەرێک یان لیستێک). لە دۆخی دێسکتۆپدا بیپشکنە، پاشان یارییەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1954"/>
+        <location filename="../streaming/session.cpp" line="1955"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>ئەم یارییە تایبەتمەندییەکانی OpenVR بەکاردەهێنێت کە ڕەنتایمی VR ی VipleStream لەسەر %1 هێشتا پشتگیریان ناکات. وردەکارییەکان لە ڕووکاری وێبی هۆست، تابی VR دا هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3482"/>
+        <location filename="../streaming/session.cpp" line="3483"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>ئەم ئامێرە دیکۆدەرێکی ڤیدیۆی 8-بیتی AV1، HEVC یان H.264 نییە بۆ ستریمی VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3731"/>
+        <location filename="../streaming/session.cpp" line="3732"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>نەرمەکاڵا یان GPU ی هۆستەکەت پشتگیری ئینکۆدکردنی PyroWave ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3746"/>
+        <location filename="../streaming/session.cpp" line="3747"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU ی کڕیارەکەت پشتگیری لە کۆدکردنەوەی PyroWave بە Vulkan 1.3 ناکات. دەگەڕێتەوە بۆ HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3763"/>
+        <location filename="../streaming/session.cpp" line="3764"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave پێویستی بە بیتڕەیتێکی زۆر بەرزتر لە کۆدێکەکانی تر هەیە و بۆ تۆڕی ناوخۆیی وایەر دروست کراوە. لە %1 Mbps وێنەکە لێڵ دەبێت: بیتڕەیت بەرز بکەنەوە بۆ لانیکەم %2 Mbps، یان کۆدێکی ڤیدیۆکە لەسەر خۆکار دابنێن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3926"/>
+        <location filename="../streaming/session.cpp" line="3927"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>کۆمپیوتەری هۆست و کۆمپیوتەری کڕیار پشتگیری هەمان کۆدێکەکانی ڤیدیۆ ناکەن. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3929"/>
+        <location filename="../streaming/session.cpp" line="3930"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>GPU ی کڕیارەکەت پشتگیری دیکۆدکردنی H.264 ناکات. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3959"/>
+        <location filename="../streaming/session.cpp" line="3960"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی PyroWave Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3977"/>
-        <location filename="../streaming/session.cpp" line="3995"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
+        <location filename="../streaming/session.cpp" line="3996"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی HDR بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3989"/>
+        <location filename="../streaming/session.cpp" line="3990"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی HEVC Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4011"/>
+        <location filename="../streaming/session.cpp" line="4012"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی YUV 4:4:4 ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4019"/>
+        <location filename="../streaming/session.cpp" line="4020"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی YUV 4:4:4 بۆ کۆدێکی ڤیدیۆی هەڵبژێردراو ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4034"/>
+        <location filename="../streaming/session.cpp" line="4035"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی YUV 4:4:4 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4040"/>
+        <location filename="../streaming/session.cpp" line="4041"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی YUV 4:4:4 بۆ کۆدێکی ڤیدیۆی هەڵبژێردراو ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4049"/>
+        <location filename="../streaming/session.cpp" line="4050"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>بۆ پەخشی 4K پێویستت بە GeForce Experience 3.0 یان بەرزتر هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4067"/>
+        <location filename="../streaming/session.cpp" line="4068"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>ڕێکخستنی دەنگی دەوروبەری هەڵبژێردراوت لەلایەن ئامێری دەنگی ئێستاوە پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4073"/>
+        <location filename="../streaming/session.cpp" line="4074"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>کردنەوەی ئامێری دەنگ سەرکەوتوو نەبوو. لەم دانیشتنەدا دەنگ بەردەست نابێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4082"/>
+        <location filename="../streaming/session.cpp" line="4083"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>ئامێرێکی HID وەڵام ناداتەوە (%1). تێخستنی دەستەی یاری و گواستنەوەی Steam Controller بۆ ئەم دانیشتنە ناچالاکن. ئامێرەکە دەربهێنە و دووبارە بیبەستەوە، پاشان پەخشەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4086"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>دەستەیەکی یاریی بەستراو هیچ نەخشەیەکی دوگمەی نییە و بەکارنایەت. بۆ چارەسەرکردنی ئەمە سەردانی یارمەتیی Moonlight بکە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4108"/>
+        <location filename="../streaming/session.cpp" line="4109"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>GPU ی کۆمپیوتەری هۆستەکەت پشتگیری پەخشی ڕەزۆلوشنی ڤیدیۆی سەرووی 4K ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4126"/>
+        <location filename="../streaming/session.cpp" line="4127"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>هەڵبژاردنت بۆ ناچارکردنی دیکۆدکردنی ڕەقەکاڵا جێبەجێ ناکرێت چونکە GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی ڕەقەکاڵای نییە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4129"/>
+        <location filename="../streaming/session.cpp" line="4130"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>کۆدێکی هەڵبژێردراوت و ڕێکخستنی ناچارکردنی دیکۆدکردنی ڕەقەکاڵا لەگەڵ یەک ناگونجێن. GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی کۆدێکی هەڵبژێردراوت ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5801"/>
+        <location filename="../streaming/session.cpp" line="5802"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>ڕەنتایمی XR %1 دوای دەستپێکردنی دانیشتنی VR، بۆیە پەخشەکە کۆتایی پێهێنرا.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5803"/>
         <source>exited</source>
         <translation>داخرا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5803"/>
         <source>stopped responding or was lost</source>
         <translation>وەڵامی نەدایەوە یان ون بوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6048"/>
+        <location filename="../streaming/session.cpp" line="6049"/>
         <source>Screen size: %1% (largest)</source>
         <translation>قەبارەی شاشە: %1% (گەورەترین)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6050"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>قەبارەی شاشە: %1% (بچووکترین)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6051"/>
         <source>Screen size: %1%</source>
         <translation>قەبارەی شاشە: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6506"/>
+        <location filename="../streaming/session.cpp" line="6507"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>نەتوانرا VR لەسەر ئەم هێدسێتە دەستپێبکرێت (%1). دڵنیابە کە SteamVR کاردەکات، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6515"/>
+        <location filename="../streaming/session.cpp" line="6516"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>ڕەنتایمی VR ی هێدسێتەکە لە کاتی خۆیدا وەڵامی نەدایەوە. دڵنیابە کە SteamVR کاردەکات، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6871"/>
+        <location filename="../streaming/session.cpp" line="6872"/>
         <source>Failed to launch via relay proxy</source>
         <translation>دەستپێکردن لە ڕێی پرۆکسیی ڕیلییەوە سەرکەوتوو نەبوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7291"/>
+        <location filename="../streaming/session.cpp" line="7292"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 هیچ دانیشتنێکی VR ی دەستپێنەکرد. دڵنیابە کە PCVR لەسەر هۆست چالاکە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7303"/>
-        <location filename="../streaming/session.cpp" line="7310"/>
+        <location filename="../streaming/session.cpp" line="7304"/>
+        <location filename="../streaming/session.cpp" line="7311"/>
         <source>Connection to host failed</source>
         <translation>پەیوەندیکردن بە هۆستەوە سەرکەوتوو نەبوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7340"/>
+        <location filename="../streaming/session.cpp" line="7341"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 لە هێدسێتێکەوە (Steam Frame یان Meta Quest) بە VipleStream لە VR دا دەستی پێبکە. ئەگەر لەسەر هێدسێتیت، لیستی ئەپەکانی هۆست دووبارە بکەرەوە (لەوانەیە کۆن بێت) و «یاریکردن لە VR» هەڵبژێرە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8773"/>
+        <location filename="../streaming/session.cpp" line="8774"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>دروستکردنی پەنجەرەی پەخش سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9114"/>
+        <location filename="../streaming/session.cpp" line="9115"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>خێراکردنی VR بە دوو GPU چالاکە، بەڵام هۆست هۆکارێکی نەگوتووە (لەوانەیە هۆست زۆر کۆن بێت)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9210"/>
+        <location filename="../streaming/session.cpp" line="9211"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>دوای وەڵامدانەوەی دیالۆگی Steam، خۆکارانە دەگەڕێیتەوە بۆ VR. بۆ هەڵوەشاندنەوە، ئەم پەخشە کۆتایی پێبهێنە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9424"/>
+        <location filename="../streaming/session.cpp" line="9425"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>سوکان: ناچالاک (ستیکی چەپ ئاڕاستە دەکات)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9426"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>سوکان: چالاک - هەردوو کۆنترۆڵەرەکە وەک سوکان بسوڕێنە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9427"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>سوکان: چالاک (لە دۆخی کۆنترۆڵەری Xbox کار دەکات)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9446"/>
+        <location filename="../streaming/session.cpp" line="9447"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: چالاک (هەردوو دوگمەی لیستە ڕابگرە بۆ گەڕانەوە)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9448"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: ناچالاک (نیشاندەری لەیزەر)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9713"/>
+        <location filename="../streaming/session.cpp" line="9714"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>دەستپێکردنی دیکۆدەری ڤیدیۆ سەرکەوتوو نەبوو. تکایە ڕێکخستنەکانی پەخش بپشکنە و دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9610"/>
-        <location filename="../streaming/session.cpp" line="9708"/>
+        <location filename="../streaming/session.cpp" line="9611"/>
+        <location filename="../streaming/session.cpp" line="9709"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>دیکۆدەری ڤیدیۆی ڕەقەکاڵە نەیتوانی بیرگە تەرخان بکات. ئەم ئامێرە دووبارە پێبکەرەوە و دووبارە هەوڵبدەرەوە.</translation>
     </message>
@@ -2432,33 +2432,33 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>NVIDIA Optical Flow (HW flow + warp؛ NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2129"/>
+        <location filename="../gui/SettingsView.qml" line="2204"/>
         <source>Video bitrate:</source>
         <translation>بیت‌ڕەیتی ڤیدیۆ:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2137"/>
+        <location filename="../gui/SettingsView.qml" line="2212"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>لە پەیوەندیی هێواشتردا بیت‌ڕەیت کەم بکەرەوە. بۆ باشترکردنی کوالیتیی وێنە بیت‌ڕەیت زیاد بکە.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2159"/>
+        <location filename="../gui/SettingsView.qml" line="2234"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>بیت‌ڕەیتی ڤیدیۆ: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2267"/>
+        <location filename="../gui/SettingsView.qml" line="2342"/>
         <source>Display mode</source>
         <translation>دۆخی نیشاندان</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2297"/>
+        <location filename="../gui/SettingsView.qml" line="2372"/>
         <source>(Recommended)</source>
         <translation>(پێشنیازکراو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2278"/>
-        <location filename="../gui/SettingsView.qml" line="2847"/>
+        <location filename="../gui/SettingsView.qml" line="2353"/>
+        <location filename="../gui/SettingsView.qml" line="2922"/>
         <source>Fullscreen</source>
         <translation>پڕبەشاشە</translation>
     </message>
@@ -2546,13 +2546,13 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2175"/>
+        <location filename="../gui/SettingsView.qml" line="2250"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>بەکارهێنانی بنەڕەت (%1 Mbps)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="612"/>
-        <location filename="../gui/SettingsView.qml" line="2190"/>
+        <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>ڕێکخستنی خۆکاری بیت‌ڕەیت لە کاتی پەخشکردن</translation>
     </message>
@@ -2738,98 +2738,93 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>ئەمە کەمێک دواکەوتن زیاد دەکات، جگە لە بزوێنەری دواکەوتنی کەم.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
-        <translation>نیشاندەری Vulkan بزوێنەری ناوخۆیی دروستکردنی فرەیم بەکاردەهێنێت (هاوشێوەی Generic). بۆ هەڵبژاردنی بزوێنەرێکی تر بگۆڕە بۆ Direct3D 11. دۆخەکانی یارمەتی سێرڤەر خۆکارانە ستریم دەگوازنەوە بۆ Direct3D 11.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1928"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>یارمەتی سێرڤەر، دواکەوتنی کەم (دەرئەنجامکردن؛ هیچ دواکەوتنی زیادە نییە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2120"/>
+        <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave پێویستی بە بیتڕەیتێکی زۆر بەرزتر لە کۆدێکەکانی تر هەیە و بۆ تۆڕی ناوخۆیی وایەر دروست کراوە. لە %1 Mbpsی ئێستا وێنەکە لێڵ دەبێت: بیتڕەیت بەرز بکەنەوە بۆ لانیکەم %2 Mbps، یان خۆکار بەکاربهێنن.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2200"/>
+        <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>کاتێک تۆڕەکە پاکێت لەدەست دەدات بیت‌ڕەیت کەم دەکاتەوە و کاتێک تۆڕەکە چاک دەبێتەوە دووبارە بەرزی دەکاتەوە. بیت‌ڕەیتی سەرەوە زۆرترین ڕێژەیە.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2283"/>
+        <location filename="../gui/SettingsView.qml" line="2358"/>
         <source>Borderless windowed</source>
         <translation>پەنجەرەی بێ چوارچێوە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2288"/>
-        <location filename="../gui/SettingsView.qml" line="2839"/>
+        <location filename="../gui/SettingsView.qml" line="2363"/>
+        <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>Windowed</source>
         <translation>پەنجەرەیی</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2347"/>
+        <location filename="../gui/SettingsView.qml" line="2422"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>پڕبەشاشە بەگشتی باشترین کارایی دەدات، بەڵام پەنجەرەی بێ چوارچێوە لەوانەیە باشتر کار بکات لەگەڵ تایبەتمەندییەکانی وەک macOS Spaces، Alt+Tab، ئامرازەکانی وێنەگرتنی شاشە، چینەکانی سەر شاشە، هتد.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2354"/>
+        <location filename="../gui/SettingsView.qml" line="2429"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2364"/>
+        <location filename="../gui/SettingsView.qml" line="2439"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>ناچالاککردنی V-Sync دواکەوتنی نیشاندان کەمتر لە فرەیمێک ڕێگەپێدەدات، بەڵام لەوانەیە دڕانی وێنەی دیار دروست بکات</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2371"/>
+        <location filename="../gui/SettingsView.qml" line="2446"/>
         <source>Frame pacing</source>
         <translation>ڕێکخستنی ڕیتمی فرەیم</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2394"/>
+        <location filename="../gui/SettingsView.qml" line="2469"/>
         <source>Audio Settings</source>
         <translation>ڕێکخستنەکانی دەنگ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2404"/>
+        <location filename="../gui/SettingsView.qml" line="2479"/>
         <source>Audio configuration</source>
         <translation>ڕێکخستنی دەنگ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2429"/>
+        <location filename="../gui/SettingsView.qml" line="2504"/>
         <source>Stereo</source>
         <translation>ستێریۆ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2433"/>
+        <location filename="../gui/SettingsView.qml" line="2508"/>
         <source>5.1 surround sound</source>
         <translation>دەنگی دەوروبەری 5.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2437"/>
+        <location filename="../gui/SettingsView.qml" line="2512"/>
         <source>7.1 surround sound</source>
         <translation>دەنگی دەوروبەری 7.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2451"/>
+        <location filename="../gui/SettingsView.qml" line="2526"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>بێدەنگکردنی بڵندگۆکانی کۆمپیوتەری هۆست لە کاتی پەخشدا</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2461"/>
+        <location filename="../gui/SettingsView.qml" line="2536"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>بۆ ئەوەی ئەم ڕێکخستنە کاریگەر بێت، دەبێت هەر یارییەکی ئێستا کاراو دووبارە دەستپێبکەیتەوە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2583"/>
+        <location filename="../gui/SettingsView.qml" line="2658"/>
         <source>UI Settings</source>
         <translation>ڕێکخستنەکانی ڕووکار</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2628"/>
+        <location filename="../gui/SettingsView.qml" line="2703"/>
         <source>Language</source>
         <translation>زمان</translation>
     </message>
@@ -2837,7 +2832,7 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <location filename="../gui/SettingsView.qml" line="560"/>
         <location filename="../gui/SettingsView.qml" line="590"/>
         <location filename="../gui/SettingsView.qml" line="872"/>
-        <location filename="../gui/SettingsView.qml" line="2654"/>
+        <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>خۆکار</translation>
     </message>
@@ -2847,262 +2842,262 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>Direct3D 11 — D3D11VA جێگیر دەکات، دەتوانرێت لەگەڵ بزوێنەرەکانی دروستکردنی فرەیمی NV-OF بەکاربێت</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2004"/>
+        <location filename="../gui/SettingsView.qml" line="2079"/>
         <source>FRUC auto tiering (Vulkan):</source>
         <translation>پلەبەندیی خۆکاری FRUC (Vulkan):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2007"/>
+        <location filename="../gui/SettingsView.qml" line="2082"/>
         <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
         <translation>لە کاتی کارکردندا خۆکارانە بە درێژایی 4 پلە (T-1..T2) بەرز و نزم دەبێتەوە:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2806"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>GUI display mode</source>
         <translation>دۆخی نیشاندانی ڕووکار</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2843"/>
+        <location filename="../gui/SettingsView.qml" line="2918"/>
         <source>Maximized</source>
         <translation>گەورەکراو</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2860"/>
+        <location filename="../gui/SettingsView.qml" line="2935"/>
         <source>Show connection quality warnings</source>
         <translation>نیشاندانی ئاگادارکردنەوەکانی کوالیتیی پەیوەندی</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2871"/>
+        <location filename="../gui/SettingsView.qml" line="2946"/>
         <source>Show configuration warnings</source>
         <translation>نیشاندانی ئاگادارکردنەوەکانی ڕێکخستن</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2883"/>
+        <location filename="../gui/SettingsView.qml" line="2958"/>
         <source>Discord Rich Presence integration</source>
         <translation>یەکخستن لەگەڵ Discord Rich Presence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>App updates</source>
         <translation>نوێکردنەوەکانی ئەپ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Don&apos;t check automatically</source>
         <translation>خۆکارانە مەپشکنە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Notify me</source>
         <translation>ئاگادارم بکەرەوە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2906"/>
+        <location filename="../gui/SettingsView.qml" line="2981"/>
         <source>Install automatically</source>
         <translation>دامەزراندنی خۆکار</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2918"/>
+        <location filename="../gui/SettingsView.qml" line="2993"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>کاتێک VipleStream دەستپێدەکات، بۆ وەشانی نوێ دەپشکنێت. «دامەزراندنی خۆکار» نوێکردنەوەکە دادەگرێت و پشتڕاستی دەکاتەوە و VipleStream پێدەکاتەوە، بەڵام هەرگیز لە کاتی پەخشکردندا ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2924"/>
+        <location filename="../gui/SettingsView.qml" line="2999"/>
         <source>Keep the display awake while streaming</source>
         <translation>شاشە لە کاتی پەخشدا بە بێداری بهێڵەوە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2934"/>
+        <location filename="../gui/SettingsView.qml" line="3009"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>ڕێگری دەکات لە دەستپێکردنی پارێزەری شاشە یان چوونی شاشە بۆ دۆخی خەو لە کاتی پەخشدا.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2952"/>
+        <location filename="../gui/SettingsView.qml" line="3027"/>
         <source>Input Settings</source>
         <translation>ڕێکخستنەکانی تێخستن</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2963"/>
+        <location filename="../gui/SettingsView.qml" line="3038"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>ماوس بۆ دێسکتۆپی دوور باش بکە نەک بۆ یاری</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2973"/>
+        <location filename="../gui/SettingsView.qml" line="3048"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>ئەمە کۆنترۆڵی بێبڕانەوەی ماوس چالاک دەکات بەبێ گرتنی نیشاندەری ماوسی کڕیار. بۆ بەکارهێنانی دێسکتۆپی دوور گونجاوە بەڵام لە زۆربەی یارییەکاندا کار ناکات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2974"/>
+        <location filename="../gui/SettingsView.qml" line="3049"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>دەتوانیت لە کاتی پەخشدا بە Ctrl+Alt+Shift+M ئەمە بگۆڕیت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2975"/>
+        <location filename="../gui/SettingsView.qml" line="3050"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>تێبینی: بەهۆی هەڵەیەک لە GeForce Experience، ئەم هەڵبژاردەیە لەوانەیە بە دروستی کار نەکات ئەگەر کۆمپیوتەری هۆستەکەت چەند شاشەیەکی هەبێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2985"/>
+        <location filename="../gui/SettingsView.qml" line="3060"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>گرتنی کورتبڕەکانی تەختەکلیلی سیستەم</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2993"/>
+        <location filename="../gui/SettingsView.qml" line="3068"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>ئەمە گرتنی کورتبڕەکانی تەختەکلیلی سەرتاسەری سیستەم وەک Alt+Tab چالاک دەکات کە بە ئاسایی لە کاتی پەخشدا لەلایەن سیستەمی کارپێکەری کڕیارەوە بەڕێوەدەبرێن.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3430"/>
+        <location filename="../gui/SettingsView.qml" line="3505"/>
         <source>Anonymous logs</source>
         <translation>تۆمارە نەناسراوەکان</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3440"/>
+        <location filename="../gui/SettingsView.qml" line="3515"/>
         <source>Automatically send anonymous logs</source>
         <translation>ناردنی خۆکاری تۆمارە نەناسراوەکان</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3451"/>
+        <location filename="../gui/SettingsView.qml" line="3526"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>ناسنامەی نەناسراو: %1. کاتێک کێشەیەک ڕاپۆرت دەکەیت، ئەم ناسنامەیە بە گەشەپێدەر بڵێ.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3459"/>
+        <location filename="../gui/SettingsView.qml" line="3534"/>
         <source>Last upload: %1 (%2)</source>
         <translation>دوایین بارکردن: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3463"/>
+        <location filename="../gui/SettingsView.qml" line="3538"/>
         <source>Sending…</source>
         <translation>دەنێردرێت…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3463"/>
+        <location filename="../gui/SettingsView.qml" line="3538"/>
         <source>Send logs now</source>
         <translation>ئێستا تۆمارەکان بنێرە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3500"/>
+        <location filename="../gui/SettingsView.qml" line="3575"/>
         <source>Upload code: %1</source>
         <translation>کۆدی بارکردن: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3503"/>
+        <location filename="../gui/SettingsView.qml" line="3578"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>نەتوانرا تۆمارەکان بنێردرێن (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
+        <location filename="../gui/SettingsView.qml" line="2172"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (تاقیکاری)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3299"/>
+        <location filename="../gui/SettingsView.qml" line="3374"/>
         <source>Enable HDR (Experimental)</source>
         <translation>چالاککردنی HDR (تاقیکاری)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3317"/>
+        <location filename="../gui/SettingsView.qml" line="3392"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>پەخشەکە توانای HDR ی دەبێت، بەڵام هەندێک یاری لەوانەیە پێویستیان بە شاشەیەکی HDR لەسەر کۆمپیوتەری هۆستەکەت هەبێت بۆ چالاککردنی دۆخی HDR.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3319"/>
+        <location filename="../gui/SettingsView.qml" line="3394"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>پەخشی HDR لەسەر ئەم کۆمپیوتەرە پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3371"/>
+        <location filename="../gui/SettingsView.qml" line="3446"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>ئەمە بیت‌ڕەیتی ڤیدیۆی زۆر بەرز دەکاتەوە بۆ بەکارهێنان لەگەڵ هۆستەکانی VipleStream-Server. تەنها کاتێک بەکاری بهێنە کە لە ڕێی پەیوەندیی Ethernet LAN ەوە پەخش دەکەیت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3409"/>
+        <location filename="../gui/SettingsView.qml" line="3484"/>
         <source>Show performance stats while streaming</source>
         <translation>نیشاندانی ئاماری کارایی لە کاتی پەخشدا</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3419"/>
+        <location filename="../gui/SettingsView.qml" line="3494"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>زانیاریی کاتی ڕاستەقینەی کارایی پەخش لە کاتی پەخشدا نیشان بدە.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3420"/>
+        <location filename="../gui/SettingsView.qml" line="3495"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>دەتوانیت هەر کاتێک لە کاتی پەخشدا بە Ctrl+Alt+Shift+S یان Select+L1+R1+X بیگۆڕیت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3421"/>
+        <location filename="../gui/SettingsView.qml" line="3496"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>چینی کارایی لەسەر Steam Link یان Raspberry Pi پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3023"/>
+        <location filename="../gui/SettingsView.qml" line="3098"/>
         <source>in fullscreen</source>
         <translation>لە پڕبەشاشەدا</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3027"/>
+        <location filename="../gui/SettingsView.qml" line="3102"/>
         <source>always</source>
         <translation>هەمیشە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3058"/>
+        <location filename="../gui/SettingsView.qml" line="3133"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>شاشەی دەستلێدان وەک تەختەی دەستلێدانی مەجازی بەکاربهێنە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3068"/>
+        <location filename="../gui/SettingsView.qml" line="3143"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>کاتێک دیاریکرابێت، شاشەی دەستلێدان وەک تەختەی دەستلێدان کاردەکات. کاتێک دیارینەکرابێت، شاشەی دەستلێدان ڕاستەوخۆ نیشاندەری ماوس کۆنترۆڵ دەکات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3075"/>
+        <location filename="../gui/SettingsView.qml" line="3150"/>
         <source>Swap left and right mouse buttons</source>
         <translation>گۆڕینەوەی دوگمەی چەپ و ڕاستی ماوس</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3087"/>
+        <location filename="../gui/SettingsView.qml" line="3162"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>پێچەوانەکردنەوەی ئاراستەی سکرۆڵی ماوس</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3101"/>
+        <location filename="../gui/SettingsView.qml" line="3176"/>
         <source>Gamepad Settings</source>
         <translation>ڕێکخستنەکانی دەستەی یاری</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3111"/>
+        <location filename="../gui/SettingsView.qml" line="3186"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>گۆڕینەوەی دوگمەکانی A/B و X/Y ی دەستەی یاری</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3121"/>
+        <location filename="../gui/SettingsView.qml" line="3196"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>ئەمە دەستەکانی یاری دەگۆڕێت بۆ ڕیزبەندیی دوگمەی شێوازی Nintendo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3127"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Force gamepad #1 always connected</source>
         <translation>دەستەی یاریی ژمارە 1 هەمیشە بەستراو بێت</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3137"/>
+        <location filename="../gui/SettingsView.qml" line="3212"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>بە ناچاری یەک دەستەی یاری هەمیشە بە هۆستەوە بەستراو دەهێڵێتەوە، تەنانەت ئەگەر هیچ دەستەیەکی یاری بەڕاستی بەم کۆمپیوتەرەوە نەبەسترابێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3138"/>
+        <location filename="../gui/SettingsView.qml" line="3213"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>تەنها کاتێک ئەم هەڵبژاردەیە چالاک بکە کە یارییەک پەخش دەکەیت کە پشتگیری بەستنی دەستەی یاری دوای دەستپێکردن ناکات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3145"/>
+        <location filename="../gui/SettingsView.qml" line="3220"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>کۆنترۆڵی ماوس بە دەستەی یاری چالاک بکە بە ڕاگرتنی دوگمەی &apos;Start&apos;</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2487"/>
+        <location filename="../gui/SettingsView.qml" line="2562"/>
         <source>Host Settings</source>
         <translation>ڕێکخستنەکانی هۆست</translation>
     </message>
@@ -3169,6 +3164,11 @@ Vulkan: هەمیشە یەکەمجار Vulkan (libplacebo) بەکاردەهێنێ
 EGL: ڕیزبەندیی ئەسڵی دەهێڵێتەوە و Vulkan پێش ناخات.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1827"/>
+        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
+        <translation>ڕەندەرکەری Vulkan بزوێنەری ناوخۆیی هاوپێچکردن بەکاردەهێنێت (وەک Generic). هاوپێچکردنی یارمەتیدراو لەلایەن هاستەوە لەسەر ئەم ڕەندەرکەرەش کار دەکات. بڕۆ بۆ سەر Direct3D 11 بۆ هەڵبژاردنی بزوێنەرێکی جیاواز.</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1845"/>
         <source>Interpolation mode:</source>
         <translation>دۆخی دروستکردنی فرەیم:</translation>
@@ -3204,12 +3204,12 @@ EGL: ڕیزبەندیی ئەسڵی دەهێڵێتەوە و Vulkan پێش ناخ�
         <translation>Server-assisted (پێشنیارکراو: جوڵە لەلایەن هۆستەوە هەژمار دەکرێت، لەسەر هەموو GPUـیەک سوکە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1946"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
         <translation>Server-assisted (بنەڕەت بۆ دامەزراندنی نوێ): هۆست ڤێکتەری جوڵە لە فرێمە ڕەسەنەکان دەژمێرێت پێش ئەنکۆدکردن و لەگەڵ ڤیدیۆ دەینێرێت (نزیکەی 1–5 Mbps)؛ ئەم ئامێرە تەنها فرێمەکان دەگوێزێتەوە و تێکەڵ دەکات، بۆیە لەسەر هەموو GPUـیەک کار دەکات، تەنانەت GPUی ناوخۆیی. ئەگەر هۆست پێوانی کرد کە ژمێرینی ڤێکتەرەکان دیتر لە بودجەی فرێمەکەی ناگونجێت، ئەوە کوژاوە دەکات و کلاینت بە نەرمی دەگەڕێتەوە بۆ Generic؛ دواتر دووبارە هەوڵ دەدات. لە دیمەنەکانی جوڵەی نەپاڵێوراودا (وەک لێدانی خێرا، ناوەڕۆکی نوێی زۆر) فرێمەکان دووبارە پیشان دەدرێنەوە لە جیاتی گواستنەوە. وەشانی تاخیری نزم لە نوێترین فرێمەوە پێشبینی دەکات، نەک چاوەڕێی فرێمی داهاتوو بکات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1946"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
@@ -3218,47 +3218,70 @@ NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). 
 NVIDIA Optical Flow: هاردوێری NVOFA تایبەت لەسەر Turing و نوێتر (زنجیرەی RTX 20/30/40). نزیکەی 5 ms لەسەر کارتە باوەکان، نزیکەی 13 ms لەسەر Ampereی ستەیشنی کار (ئاستی A1000). optical flowـی خێراکراو بە هاردوێر شێوازێکی جیاوازی کەمێک لە Generic دەدات لە لێوارەکانی دەرکەوتنی پشت (disocclusion).</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <source>Interpolation ratio:</source>
+        <translation>ڕێژەی هاوپێچکردن:</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1976"/>
+        <source>2x (default)</source>
+        <translation>2x (بنەڕەت)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1996"/>
+        <location filename="../gui/SettingsView.qml" line="2020"/>
+        <source>2x: the host streams at half the target frame rate and the client inserts 1 interpolated frame per real frame.
+3x: the host streams at 1/3 of the target frame rate and the client inserts 2 interpolated frames per real frame. If the target frame rate is below 90 FPS, it automatically falls back to 2x.</source>
+        <translation>2x: هاست بە نیوەی ڕێژەی فرەیمی ئامانج ستریم دەکات و کڕیار بۆ هەر فرەیمێکی ڕاستەقینە 1 فرەیمی هاوپێچکراو زیاد دەکات.
+3x: هاست بە ڕێژەی 1/3ی فرەیمی ئامانج ستریم دەکات و کڕیار بۆ هەر فرەیمێکی ڕاستەقینە 2 فرەیمی هاوپێچکراو زیاد دەکات. ئەگەر ڕێژەی فرەیمی ئامانج لە 90 FPS کەمتر بێت، بە شێوەی خۆکار دەگەڕێتەوە بۆ 2x.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2000"/>
+        <source>3x</source>
+        <translation>3x</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2071"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (GPUی ناوخۆیی / کۆنتر)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2000"/>
+        <location filename="../gui/SettingsView.qml" line="2075"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (نەدۆزرایەوە؛ کلاینتەکە دووبارە دەستپێبکەرەوە بۆ دۆزینەوە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2002"/>
+        <location filename="../gui/SettingsView.qml" line="2077"/>
         <source>(not detected yet)</source>
         <translation>(هێشتا نەدۆزراوەتەوە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2005"/>
+        <location filename="../gui/SettingsView.qml" line="2080"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2006"/>
+        <location filename="../gui/SettingsView.qml" line="2081"/>
         <source>   Detected tier: </source>
         <translation>   پلەی دۆزراوە: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2010"/>
+        <location filename="../gui/SettingsView.qml" line="2085"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (نزمترین FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2011"/>
+        <location filename="../gui/SettingsView.qml" line="2086"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC ڕاگیراوە (GPU توانای نییە، 5 خولەک چاوەڕێ دەکات و دووبارە هەوڵ دەداتەوە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2022"/>
+        <location filename="../gui/SettingsView.qml" line="2097"/>
         <source>Edge MV threshold:</source>
         <translation>سنووری MV ی لێوار (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2038"/>
+        <location filename="../gui/SettingsView.qml" line="2113"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -3271,79 +3294,79 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
 سەرەتا بەهای بنەڕەتی بەکاربهێنە؛ ئەگەر لێوارەکانی فرەیمی دروستکراو چوارگۆشەیی دەرکەوتن، دایبەزێنە بۆ 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2207"/>
+        <location filename="../gui/SettingsView.qml" line="2282"/>
         <source>Upscaling quality</source>
         <translation>کوالیتی زۆرکردنی وێنە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2216"/>
+        <location filename="../gui/SettingsView.qml" line="2291"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>کوالیتی: خۆکار، باشترین زۆرکەر کە لەگەڵ بودجەی GPU دەگونجێت</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2220"/>
+        <location filename="../gui/SettingsView.qml" line="2295"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>هاوسەنگ: خۆکار، سنووردار بە Catmull-Rom</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2224"/>
+        <location filename="../gui/SettingsView.qml" line="2299"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>کوژاوە: bilinear (ڕەفتاری کۆن)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2261"/>
+        <location filename="../gui/SettingsView.qml" line="2336"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>تەنها کاتێک بەکاردێت کە ڕەزۆلووشنی ستریم لە پەنجەرە یان شاشە کەمترە. کلاینت تێچووی ڕاستەقینەی GPUی هەر زۆرکەرێک دەپێورێت کاتێک ستریم دەست پێدەکات و هەر جارێک ڕەزۆلووشن دەگۆڕێت، پاشان ئەو وێنەیەی کە تیژترینە و لە 6%ی کاتی فرێم جێدەبێتەوە (نزیکەی 1 ms لە 60 fps، 0.5 ms لە 120 fps) دەهێڵێتەوە. «کوالیتی» هەموو ئاستەکان تا EWA Lanczos + CAS ڕێگە پێدەدات؛ «هاوسەنگ» گەڕان بە Catmull-Rom سنووردار دەکات؛ «کوژاوە» هەمیشە bilinear بەکاردەهێنێت. ئەگەر GPU نەتوانێت کاتژمێری ڕاپۆرت بکات، کلاینت دەگەڕێتەوە بۆ ئاستێکی جێگیری پارێزکارانە لە جیاتی خەمڵاندن لەسەر بنەمای مۆدێلی GPU.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2497"/>
+        <location filename="../gui/SettingsView.qml" line="2572"/>
         <source>Optimize game settings for streaming</source>
         <translation>ڕێکخستنەکانی یاری بۆ پەخشکردن باش بکە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2508"/>
+        <location filename="../gui/SettingsView.qml" line="2583"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>دوای کۆتاییهێنان بە پەخش ئەپەکە لەسەر کۆمپیوتەری هۆست دابخە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2518"/>
+        <location filename="../gui/SettingsView.qml" line="2593"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>ئەمە ئەو ئەپ یان یارییەی پەخشی دەکەیت دادەخات کاتێک پەخشەکەت کۆتایی پێدەهێنیت. هەر پێشکەوتنێکی پاشەکەوتنەکراو لەدەست دەدەیت!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2533"/>
+        <location filename="../gui/SettingsView.qml" line="2608"/>
         <source>Relay URL (e.g. wss://relay.example.com)</source>
         <translation>URL ی ڕیلی (نموونە: wss://relay.example.com)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2597"/>
+        <location filename="../gui/SettingsView.qml" line="2672"/>
         <source>Design</source>
         <translation>دیزاین</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2604"/>
+        <location filename="../gui/SettingsView.qml" line="2679"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>سەلامەت: تۆڕی ڕێکخراوی ڕۆژنامەیی، سەرپەڕەی ئارامتر.
 بوێر: وزەی بەرگی گۆڤار، ناونیشانی گەورەی نیشاندان.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2620"/>
+        <location filename="../gui/SettingsView.qml" line="2695"/>
         <source>Safe</source>
         <translation>سەلامەت</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2621"/>
+        <location filename="../gui/SettingsView.qml" line="2696"/>
         <source>Bold</source>
         <translation>بوێر</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2789"/>
+        <location filename="../gui/SettingsView.qml" line="2864"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>بۆ ئەوەی ئەم گۆڕانکارییە کاریگەر بێت، دەبێت VipleStream دووبارە دەستپێبکەیتەوە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2893"/>
+        <location filename="../gui/SettingsView.qml" line="2968"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>دۆخی Discord ەکەت نوێ دەکاتەوە بۆ نیشاندانی ناوی ئەو یارییەی پەخشی دەکەیت. دۆخەکە دەڵێت &quot;Playing &lt;game&gt; · via VipleStream&quot; لەگەڵ ئایکۆنی VipleStream.</translation>
     </message>
@@ -3393,183 +3416,183 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>چەند میلی‌چرکەیەک چاوەڕێ دەکات پێش هەڵبژاردنی ئەو فرەیمەی نیشان دەدرێت، بۆ ئەوەی فرەیمەکە تازەتر بێت. ئەگەر زۆر درێژ بێت هێدسێتەکە فرەیم تێدەپەڕێنێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2994"/>
+        <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>تێبینی: هەندێک کورتبڕی تەختەکلیل وەک Ctrl+Alt+Del لە Windows ناتوانرێن لەلایەن هیچ ئەپێکەوە بگیرێن، لەوانە VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3156"/>
+        <location filename="../gui/SettingsView.qml" line="3231"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>تێخستنی دەستەی یاری پرۆسێس بکە کاتێک VipleStream لە پاشبنەمادایە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3167"/>
+        <location filename="../gui/SettingsView.qml" line="3242"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>ڕێگە بە VipleStream دەدات تێخستنی دەستەی یاری وەربگرێت تەنانەت ئەگەر پەنجەرەی چالاک نەبێت</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3176"/>
+        <location filename="../gui/SettingsView.qml" line="3251"/>
         <source>Network (MP-QUIC)</source>
         <translation>تۆڕ (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3186"/>
+        <location filename="../gui/SettingsView.qml" line="3261"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>چالاککردنی گواستنەوەی فرەڕێڕەوی MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3196"/>
+        <location filename="../gui/SettingsView.qml" line="3271"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>QUIC multipath (RFC 9443) بۆ پەخشکردن بەکاردەهێنێت. گۆڕینی خۆکاری نێوان Wi‑Fi و تۆڕی مۆبایل و کۆکردنەوەی پانیی باندی دوو کارتی تۆڕ چالاک دەکات. پشتگیریی سێرڤەر پێویستە.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3201"/>
+        <location filename="../gui/SettingsView.qml" line="3276"/>
         <source>Path scheduler</source>
         <translation>خشتەدانەری ڕێڕەو</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3217"/>
+        <location filename="../gui/SettingsView.qml" line="3292"/>
         <source>Auto (per stream type)</source>
         <translation>خۆکار (بەپێی جۆری پەخش)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3218"/>
+        <location filename="../gui/SettingsView.qml" line="3293"/>
         <source>Lowest latency</source>
         <translation>کەمترین دواکەوتن</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3219"/>
+        <location filename="../gui/SettingsView.qml" line="3294"/>
         <source>Bandwidth aggregation</source>
         <translation>کۆکردنەوەی پانیی باند</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3220"/>
+        <location filename="../gui/SettingsView.qml" line="3295"/>
         <source>Redundant (all paths)</source>
         <translation>دووبارە (هەموو ڕێڕەوەکان)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3221"/>
+        <location filename="../gui/SettingsView.qml" line="3296"/>
         <source>Earliest completion</source>
         <translation>زووترین تەواوبوون</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3230"/>
+        <location filename="../gui/SettingsView.qml" line="3305"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>خۆکار: ڤیدیۆ=ECF، دەنگ=دووبارە، کۆنترۆڵ=min-RTT. کۆکردنەوە: round-robin بە سەر هەموو کارتەکانی تۆڕدا بۆ زۆرترین پانیی باند.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3239"/>
+        <location filename="../gui/SettingsView.qml" line="3314"/>
         <source>Advanced Settings</source>
         <translation>ڕێکخستنە پێشکەوتووەکان</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3250"/>
+        <location filename="../gui/SettingsView.qml" line="3325"/>
         <source>Video decoder</source>
         <translation>دیکۆدەری ڤیدیۆ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <location filename="../gui/SettingsView.qml" line="3276"/>
+        <location filename="../gui/SettingsView.qml" line="2160"/>
+        <location filename="../gui/SettingsView.qml" line="3351"/>
         <source>Automatic (Recommended)</source>
         <translation>خۆکار (پێشنیازکراو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3280"/>
+        <location filename="../gui/SettingsView.qml" line="3355"/>
         <source>Force software decoding</source>
         <translation>ناچارکردنی دیکۆدکردنی نەرمەکاڵا</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3284"/>
+        <location filename="../gui/SettingsView.qml" line="3359"/>
         <source>Force hardware decoding</source>
         <translation>ناچارکردنی دیکۆدکردنی ڕەقەکاڵا</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
+        <location filename="../gui/SettingsView.qml" line="2130"/>
         <source>Video codec</source>
         <translation>کۆدێکی ڤیدیۆ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2089"/>
+        <location filename="../gui/SettingsView.qml" line="2164"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2093"/>
+        <location filename="../gui/SettingsView.qml" line="2168"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2101"/>
+        <location filename="../gui/SettingsView.qml" line="2176"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (دواکەوتنی زۆر کەم، LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3326"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>چالاککردنی YUV 4:4:4 (تاقیکاری)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3349"/>
+        <location filename="../gui/SettingsView.qml" line="3424"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>بۆ پەخشکردنی دێسکتۆپ و یارییە پڕ لە دەقەکان باشە، بەڵام بۆ یارییە خێراکان پێشنیاز ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3351"/>
+        <location filename="../gui/SettingsView.qml" line="3426"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>YUV 4:4:4 لەسەر ئەم کۆمپیوتەرە پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3358"/>
+        <location filename="../gui/SettingsView.qml" line="3433"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>کردنەوەی سنووری بیت‌ڕەیت (تاقیکاری)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3377"/>
+        <location filename="../gui/SettingsView.qml" line="3452"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>دۆزینەوەی خۆکاری کۆمپیوتەرەکان لە تۆڕی ناوخۆییدا (پێشنیازکراو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3398"/>
+        <location filename="../gui/SettingsView.qml" line="3473"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>دۆزینەوەی خۆکاری پەیوەندییە بلۆککراوەکان (پێشنیازکراو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1968"/>
+        <location filename="../gui/SettingsView.qml" line="2043"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>کوالیتی — باشترین کوالیتی بینراو، باری زۆرتر لەسەر GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1969"/>
+        <location filename="../gui/SettingsView.qml" line="2044"/>
         <source>Balanced — Recommended (default)</source>
         <translation>ڕێکخراو — پێشنیازکراو (بنەڕەتی)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <location filename="../gui/SettingsView.qml" line="2045"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>کارایی — کەمترین دواکەوتن، گونجاو بۆ iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2523"/>
+        <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>پەڕینەوەی NAT (ڕیلی ئامراز)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2544"/>
+        <location filename="../gui/SettingsView.qml" line="2619"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>Relay PSK (کلیلی پێشبەشکراو، بەتاڵی بهێڵەوە گەر نەبوو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2554"/>
+        <location filename="../gui/SettingsView.qml" line="2629"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>هەڵبژاردە: یارمەتی دەدات کاتێک هەردووک لا لە دواوەی NAT بن. viplestream-relay بەڕێوەبە لەسەر سێرڤەرێک بە IP گشتی.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2564"/>
+        <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>بە زۆرەملێ لە ڕێی ڕیلی (بۆ تاقیکردنەوەی تونێلی UDP)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1980"/>
+        <location filename="../gui/SettingsView.qml" line="2055"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3578,22 +3601,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 کارایی: گەڕانی 4-دراوسێ + پرۆسێسی کەمترین (~6 ms لەسەر iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2384"/>
+        <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>ڕێکخستنی ڕیتمی فرەیم پچڕپچڕبوونی ورد کەم دەکاتەوە بە دواخستنی ئەو فرەیمانەی زوو دەگەن. لەگەڵ V-Sync ی ناچالاکیش کاردەکات، بۆیە دواکەوتنی کەم دەهێڵیتەوە و هاتنی نایەکسانی فرەیمەکان ڕێک دەخەیت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2467"/>
+        <location filename="../gui/SettingsView.qml" line="2542"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>بێدەنگکردنی پەخشی دەنگ کاتێک VipleStream پەنجەرەی چالاک نییە</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2478"/>
+        <location filename="../gui/SettingsView.qml" line="2553"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>دەنگی VipleStream بێدەنگ دەکات کاتێک بە Alt+Tab لە پەخشەکە دەردەچیت یان کرتە لە پەنجەرەیەکی تر دەکەیت.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2574"/>
+        <location filename="../gui/SettingsView.qml" line="2649"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>هەمیشە لە ڕێی ڕیلی بیوەشێنە ئەگەر هۆستەکە ڕاستەوخۆ بەردەستیش بێت. سوودبەخشە بۆ پشکنینی تونێلی UDP کاتێک VPN (بۆ نموونە Cloudflare WARP) وا دەکات /launch ڕاستەوخۆ کاربکات.</translation>
     </message>

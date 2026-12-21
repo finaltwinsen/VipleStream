@@ -41,6 +41,9 @@ public:
     // VipleStream: FRUC stats & control
     virtual bool isFRUCActive() const override;
     virtual bool lastFrameHadFRUCInterp() const override;
+    virtual int lastFrameInterpolatedCount() const override;  // §FRUC-SRV-3X：三倍每真幀補 2 張
+    virtual int effectiveFrucRatio() const override;          // §FRUC-SRV-3X：2x／3x 給浮層與 log 用
+    virtual void setEffectiveFrucRatio(int ratio) override;
     virtual const char* getFRUCBackendName() const override;
     // §UPSCALE-2D／§UPSCALE-AUTO：效能浮層顯示目前放大方式與量到的成本。
     virtual const char* getUpscalerName() const override;
@@ -163,6 +166,19 @@ private:
     uint64_t m_SrvInitTimeMs = 0;
     bool m_SrvGotAnyVector = false;
     SrvWarp::Rect m_SrvLoggedRect;  // §FRUC-VIDEO-RECT：上次寫進 log 的影片範圍（變了才寫）
+    // §FRUC-SRV-3X：D3D11 主機協力三倍狀態
+    bool m_SrvTripleRequested = false;   // 這一場的畫面 fps 與設定原本決定用 3x
+    bool m_SrvTripleDowngraded = false;  // GPU 跟不上時暫時降成 2x（主機仍送 1/3 幀率）
+    int  m_SrvRequestedFpsTarget = 0;    // 上次請主機改送的幀率（避免重複送 LiRequestFpsChange）
+    int  m_SrvAboveThreshold = 0;
+    int  m_SrvBelowThreshold = 0;
+    int  m_SrvFramesBelowIdle = 0;
+    uint64_t m_SrvLastDowngradeMs = 0;
+    static constexpr int kSrvWarpRingSize = 60;
+    double m_SrvWarpMsRing[kSrvWarpRingSize] = {};
+    int    m_SrvWarpMsRingIdx = 0;
+    int    m_SrvWarpMsRingFilled = 0;
+    std::atomic<int> m_EffectiveFrucRatio{2};
     // §REVIEW-1215 R059：server 協力後端退回 Generic 失敗後，到這個時間（SDL_GetTicks64）前不再重試
     uint64_t m_SrvFallbackRetryAtMs = 0;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
@@ -172,6 +188,7 @@ private:
     std::atomic<class IFRUCBackend*> m_GenericFRUCPub{nullptr};
 
     bool m_FRUCLastFrameInterpolated = false;
+    int  m_FRUCLastFrameInterpCount = 0;  // §FRUC-SRV-3X：這一幀實際 Present 的補幀張數（三倍=2）
     bool m_FRUCInitFailed = false;
 
     // Deferred swap chain latency update (set by keyboard thread, applied by render thread)
@@ -195,6 +212,11 @@ private:
     bool fallbackSrvToGeneric();
     // §FLAT-FRUC-SRV-AUTO：停用後再試（主機恢復或 client 條件解除時重建 SrvAssistFRUC）
     bool retrySrvAssist();
+    // §FRUC-SRV-3X：主機協力三倍／退回一般補幀時的主機幀率與動態降級
+    int  srvDesiredRatio() const;
+    void requestSrvFpsForRatio(bool tripleActive);
+    void resetSrvTripleState();
+    void updateSrvTripleDowngrade();
 
     // VipleStream: in-process Present timing, independent of ETW/
     // PresentMon. Benchmark target displays may be indirect-display

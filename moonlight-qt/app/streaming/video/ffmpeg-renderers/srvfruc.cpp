@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "srvfruc.h"
+#include "streaming/frucsrvtriple.h"  // §FRUC-SRV-3X
 #include "path.h"
 #include <SDL_log.h>
 #include <cstring>
@@ -50,6 +51,10 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
     if (FAILED(m_Device->CreateTexture2D(&od, nullptr, &m_OutTex))) return false;
     if (FAILED(m_Device->CreateUnorderedAccessView(m_OutTex.Get(), nullptr, &m_OutUAV))) return false;
     if (FAILED(m_Device->CreateShaderResourceView(m_OutTex.Get(), nullptr, &m_OutSRV))) return false;
+    // §FRUC-SRV-3X：第二張補幀輸出（三倍時 t=2/3 的那張），與第一張用同一份描述成對建立
+    if (FAILED(m_Device->CreateTexture2D(&od, nullptr, &m_OutTex2))) return false;
+    if (FAILED(m_Device->CreateUnorderedAccessView(m_OutTex2.Get(), nullptr, &m_OutUAV2))) return false;
+    if (FAILED(m_Device->CreateShaderResourceView(m_OutTex2.Get(), nullptr, &m_OutSRV2))) return false;
 
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(CB);
@@ -93,6 +98,10 @@ void SrvAssistFRUC::destroy()
     m_OutTex.Reset();
     m_OutUAV.Reset();
     m_OutSRV.Reset();
+    m_OutTex2.Reset();
+    m_OutUAV2.Reset();
+    m_OutSRV2.Reset();
+    m_LastInterpCount = 0;
     m_FieldTex.Reset();
     m_FieldSRV.Reset();
     m_FieldW = m_FieldH = 0;
@@ -150,6 +159,7 @@ void SrvAssistFRUC::setField(const float* xy, int gridW, int gridH, float cellPx
 bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
 {
     m_FrameCount++;
+    m_LastInterpCount = 0;
     ID3D11RenderTargetView* nullRTV = nullptr;
     ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
 
@@ -157,8 +167,11 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
     const int prevIdx = 1 - curIdx;
     m_LastIdx = curIdx;
 
+    const bool isExtrap = (m_Mode == Mode::Extrap);
+    const bool firstInterpFrame = (m_Mode == Mode::Interp) && m_FrameCount <= 1;
     const bool needPrev = (m_Mode == Mode::Interp);
-    if (needPrev && m_FrameCount <= 1) {
+    // 2x 內插首幀維持原本的直接顯示真幀；3x 首幀交給 buildWarpPlan（t=0、mode=Extrap 直接拷貝兩張）
+    if (firstInterpFrame && !m_EffectiveTriple) {
         m_RenderIdx = prevIdx;
         m_PendingValid = false;
         return false;
@@ -179,33 +192,10 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
     m_PendingValid = false;
     m_LastHadVectors = haveVec;
 
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ctx->Map(m_CB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        m_RenderIdx = prevIdx;
-        return false;
-    }
-    CB* cb = (CB*)m.pData;
-    cb->size[0] = m_Width;
-    cb->size[1] = m_Height;
-    cb->gridSize[0] = (uint32_t)m_FieldW;
-    cb->gridSize[1] = (uint32_t)m_FieldH;
-    cb->gridCell[0] = m_CellPx;
-    cb->gridCell[1] = m_CellPxY;
-    cb->t = 0.5f;
-    cb->sigma = 0.05f;
-    // §FLAT-FRUC-SRV-AUTO：mode 2/3＝重複（2＝內插時重複上一張、3＝外推時重複這一張）；
-    // 信心不足時不照錯的向量拉畫面，體感比錯位移好（離線 flick 段 VMAF 見設計文件）。
-    cb->mode = m_RepeatMode ? (uint32_t)m_RepeatMode
-                            : (m_Mode == Mode::Extrap ? SrvWarp::kModeExtrap : SrvWarp::kModeInterp);
+    // §FRUC-SRV-3X：2x 一張（t=0.5）、3x 兩張（t=1/3、2/3）；信心不足時兩張都套同一個 repeat mode。
+    const FrucSrvTriple::WarpPlan plan = FrucSrvTriple::buildWarpPlan(
+        m_EffectiveTriple, isExtrap, firstInterpFrame, m_RepeatMode);
     const SrvWarp::Bounds bounds = SrvWarp::sampleBounds(m_VideoRect, (int)m_Width, (int)m_Height);
-    cb->gridOrigin[0] = m_VideoRect.left;
-    cb->gridOrigin[1] = m_VideoRect.top;
-    cb->hasBars = SrvWarp::hasBars(bounds, (int)m_Width, (int)m_Height) ? 1u : 0u;
-    cb->videoBounds[0] = bounds.minX;
-    cb->videoBounds[1] = bounds.minY;
-    cb->videoBounds[2] = bounds.maxX;
-    cb->videoBounds[3] = bounds.maxY;
-    ctx->Unmap(m_CB.Get(), 0);
 
     const int slot = m_TsSlot;
     const bool timed = m_TsDisjoint[slot] && !m_TsPending[slot];
@@ -213,20 +203,64 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         ctx->Begin(m_TsDisjoint[slot].Get());
         ctx->End(m_TsBegin[slot].Get());
     }
-    ctx->CSSetShader(m_CS.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* srvs[3] = {m_FrameSRV[needPrev ? prevIdx : curIdx].Get(), m_FrameSRV[curIdx].Get(), m_FieldSRV.Get()};
-    ctx->CSSetShaderResources(0, 3, srvs);
-    ID3D11UnorderedAccessView* uavs[1] = {m_OutUAV.Get()};
-    ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-    ctx->CSSetConstantBuffers(0, 1, m_CB.GetAddressOf());
-    ctx->CSSetSamplers(0, 1, m_Linear.GetAddressOf());
-    ctx->Dispatch((m_Width + 7) / 8, (m_Height + 7) / 8, 1);
-    ID3D11ShaderResourceView* nullSRV[3] = {};
-    ctx->CSSetShaderResources(0, 3, nullSRV);
-    ID3D11UnorderedAccessView* nullUAV[1] = {};
-    ctx->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+
+    for (int pass = 0; pass < plan.count; ++pass) {
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (FAILED(ctx->Map(m_CB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            if (timed) {
+                // 別留下沒關閉的 timestamp query；這一幀視為沒補幀
+                ctx->End(m_TsEnd[slot].Get());
+                ctx->End(m_TsDisjoint[slot].Get());
+                m_TsPending[slot] = false;
+            }
+            ctx->CSSetShader(nullptr, nullptr, 0);
+            m_LastInterpCount = 0;
+            m_RenderIdx = prevIdx;
+            return false;
+        }
+        CB* cb = (CB*)m.pData;
+        cb->size[0] = m_Width;
+        cb->size[1] = m_Height;
+        cb->gridSize[0] = (uint32_t)m_FieldW;
+        cb->gridSize[1] = (uint32_t)m_FieldH;
+        cb->gridCell[0] = m_CellPx;
+        cb->gridCell[1] = m_CellPxY;
+        cb->t = plan.pass[pass].t;
+        cb->sigma = 0.05f;
+        // §FLAT-FRUC-SRV-AUTO：mode 2/3＝重複（2＝內插時重複上一張、3＝外推時重複這一張）；
+        // 信心不足時不照錯的向量拉畫面，體感比錯位移好（離線 flick 段 VMAF 見設計文件）。
+        cb->mode = plan.pass[pass].mode;
+        cb->gridOrigin[0] = m_VideoRect.left;
+        cb->gridOrigin[1] = m_VideoRect.top;
+        cb->hasBars = SrvWarp::hasBars(bounds, (int)m_Width, (int)m_Height) ? 1u : 0u;
+        cb->videoBounds[0] = bounds.minX;
+        cb->videoBounds[1] = bounds.minY;
+        cb->videoBounds[2] = bounds.maxX;
+        cb->videoBounds[3] = bounds.maxY;
+        ctx->Unmap(m_CB.Get(), 0);
+
+        ctx->CSSetShader(m_CS.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* srvs[3] = {
+            m_FrameSRV[needPrev ? prevIdx : curIdx].Get(),
+            m_FrameSRV[curIdx].Get(),
+            m_FieldSRV.Get()
+        };
+        ctx->CSSetShaderResources(0, 3, srvs);
+        ID3D11UnorderedAccessView* uavs[1] = {
+            pass == 0 ? m_OutUAV.Get() : m_OutUAV2.Get()
+        };
+        ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+        ctx->CSSetConstantBuffers(0, 1, m_CB.GetAddressOf());
+        ctx->CSSetSamplers(0, 1, m_Linear.GetAddressOf());
+        ctx->Dispatch((m_Width + 7) / 8, (m_Height + 7) / 8, 1);
+        ID3D11ShaderResourceView* nullSRV[3] = {};
+        ctx->CSSetShaderResources(0, 3, nullSRV);
+        ID3D11UnorderedAccessView* nullUAV[1] = {};
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+    }
     ctx->CSSetShader(nullptr, nullptr, 0);
     if (timed) {
+        // 三倍時這次 Begin/End 包住兩次 warp，量到的是兩張合計的 GPU 時間
         ctx->End(m_TsEnd[slot].Get());
         ctx->End(m_TsDisjoint[slot].Get());
         m_TsPending[slot] = true;
@@ -253,6 +287,7 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         m_TsPending[i] = false;
     }
 
+    m_LastInterpCount = plan.count;
     m_RenderIdx = prevIdx;
     return true;
 }
@@ -260,6 +295,7 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
 void SrvAssistFRUC::skipFrame(ID3D11DeviceContext* ctx)
 {
     m_FrameCount++;
+    m_LastInterpCount = 0;
     ID3D11RenderTargetView* nullRTV = nullptr;
     ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
     m_LastIdx = m_RenderIdx;

@@ -389,17 +389,17 @@ static void testProjection()
     const float zero[3] = {0, 0, 0}, unit[4] = {0, 0, 0, 1};
     float c[4][2];
     CHECK(projectPanel(fov, zero, unit, 2000, 2000, c));
-    // 面板 x −0.45…−0.15、y 0.16…0.28、z −1 → 像素 550…850、720…840
-    CHECK(std::fabs(c[0][0] - 550.0f) < 0.1f && std::fabs(c[0][1] - 720.0f) < 0.1f);
-    CHECK(std::fabs(c[2][0] - 850.0f) < 0.1f && std::fabs(c[2][1] - 840.0f) < 0.1f);
+    // 面板中心 (0, -0.432, -1.8)、寬 0.58、高 0.232 → x 838.9…1161.1、y 1175.6…1304.4（水平正中、垂直偏下 13.5°）
+    CHECK(std::fabs(c[0][0] - 838.89f) < 0.2f && std::fabs(c[0][1] - 1175.56f) < 0.2f);
+    CHECK(std::fabs(c[2][0] - 1161.11f) < 0.2f && std::fabs(c[2][1] - 1304.44f) < 0.2f);
     // 左眼在頭的左邊：面板往右移
     const float left[3] = {-0.032f, 0, 0};
-    CHECK(projectPanel(fov, left, unit, 2000, 2000, c) && std::fabs(c[0][0] - 582.0f) < 0.1f);
+    CHECK(projectPanel(fov, left, unit, 2000, 2000, c) && std::fabs(c[0][0] - 856.67f) < 0.2f);
     // 眼睛往外（左）轉 5°：面板往右移；轉到背後就看不到
     const float half = 2.5f * 3.14159265f / 180.0f;
     const float out5[4] = {0, std::sin(half), 0, std::cos(half)};
     float c2[4][2];
-    CHECK(projectPanel(fov, zero, out5, 2000, 2000, c2) && c2[0][0] > 582.0f);
+    CHECK(projectPanel(fov, zero, out5, 2000, 2000, c2) && c2[0][0] > 856.67f);
     const float back[4] = {0, 1, 0, 0};
     CHECK(!projectPanel(fov, zero, back, 2000, 2000, c2));
     const float bad[4] = {1.0f, -1.0f, 1.0f, -1.0f};
@@ -410,8 +410,8 @@ static void testProjection()
     const QImage panel = renderPanel(baseState(), 0);
     const QImage img = composeOnEye(eye, panel, fov, zero, unit);
     CHECK(img.size() == eye.size() && img.pixel(500, 500) == eye.pixel(500, 500));
-    CHECK(img.pixel(350, 363) != eye.pixel(350, 363));  // 面板裡
-    CHECK(img.pixel(270, 363) == eye.pixel(270, 363) && img.pixel(430, 363) == eye.pixel(430, 363) && img.pixel(350, 425) == eye.pixel(350, 425));
+    CHECK(img.pixel(500, 620) != eye.pixel(500, 620));  // 面板裡（中下方）
+    CHECK(img.pixel(400, 620) == eye.pixel(400, 620) && img.pixel(600, 620) == eye.pixel(600, 620) && img.pixel(500, 670) == eye.pixel(500, 670));
 }
 
 static void testTexts()

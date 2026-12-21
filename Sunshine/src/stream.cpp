@@ -77,6 +77,7 @@ extern "C" {
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_padmode.h"
 #include "vr/vr_platform.h"
+#include "vr/vr_rate_guard.h"
 #include "vr/vr_shortcuts.h"
 #include "vr/vr_scene_focus.h"
 #include "vr/vr_abr_outage.h"
@@ -1119,6 +1120,7 @@ namespace stream {
       uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
       uint32_t videoNoticeSeq = UINT32_MAX;  // §VR-DXVK：看過的「影片顯示不出來」通知 seq（同上）
       uint32_t steamBusyNoticeSeq = UINT32_MAX;  // §VR-STEAM-BUSY：看過的「Steam 正在忙」通知 seq（同上）
+      uint32_t relaunchResetSeq = UINT32_MAX;  // §VR-RATE-AUTO：看過的「退回重啟完成並已出幀」序號
       uint32_t dualNoticeSeq = UINT32_MAX;  // §VR-DUALGPU B5：看過的一卡一眼通知 seq（UINT32_MAX＝還沒看過；第一次只記下、不送舊的）
       bool dualUnavailableSent = false;  // §VR-DUALGPU：client 選 on 卻改用單卡的 NOTICE 7 是否已送出
       // §VR-HUD：這一場中途改成一張卡了（看到編排器的 NOTICE 6）與當時的原因；STATS.gpuState 從此是 DUAL_STOPPED
@@ -4277,6 +4279,25 @@ namespace stream {
         vr_state.queue_notice(VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED, dn.reason);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] NOTICE dual-degraded reason=" << (int) dn.reason << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       }
+      // §VR-RATE-AUTO：相容性退回重啟（dual -> runtime）完成、新擷取已有幀後，若目前是自動降下的半速就回全速重新評估（不動手動半速）
+      const uint32_t rs = ::vr::orchestrator::relaunch_completed_seq();
+      if (ctl.relaunchResetSeq == UINT32_MAX) {
+        ctl.relaunchResetSeq = rs;
+      } else if (rs != ctl.relaunchResetSeq) {
+        ctl.relaunchResetSeq = rs;
+        if (::vr::rate_guard::should_reset_after_relaunch(vr_state.rate_div(), vr_state.rate_reason())) {
+          const int was_div = vr_state.rate_div();
+          const int fps = vr_state.live_hz();
+          if (session->vrLinks && fps > 0) {
+            const int64_t period_us = 1000000 / fps;
+            session->vrLinks->set_video_max_age(std::chrono::microseconds {std::clamp<int64_t>(2 * period_us, 8000, 40000)});
+          }
+          // seq=0 代表主機主動重設：client 收到後直接回全速重新評估，不進試升期
+          vr_state.request_rate(1, 0, VIPLE_VR_RATE_REASON_AUTO_UP);
+          BOOST_LOG(info) << "[VIPLE-VR-RATE] reset to full rate after relaunch (was div=" << was_div
+                          << ", session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
+        }
+      }
       // §VR-DXVK：「啟用」時這款遊戲的影片在雙顯卡加速下顯示不出來（編排器看到 DXVK 開不了共用貼圖）。第一次只記下 seq
       const uint32_t vn = ::vr::orchestrator::video_notice_seq();
       if (ctl.videoNoticeSeq == UINT32_MAX) {
@@ -6921,15 +6942,27 @@ namespace stream {
             BOOST_LOG(info) << "[VIPLE-VR-RATE] refused div=" << (int) req.div << " seq=" << req.seq << " (pcvr=" << pcvr << " fps=" << fps << ")";
             vr_state->refuse_rate(req.seq);
           } else {
-            const char *why = req.reason == VIPLE_VR_RATE_REASON_AUTO_DOWN ? "auto-down" :
-                              req.reason == VIPLE_VR_RATE_REASON_AUTO_UP   ? "auto-up" :
-                                                                             "manual";
-            BOOST_LOG(info) << "[VIPLE-VR-RATE] request div=" << div << " seq=" << req.seq << " reason=" << why << " (was " << vr_state->rate_div() << ")";
-            if (session->vrLinks) {
-              const int64_t period_us = 1000000 / fps * div;
-              session->vrLinks->set_video_max_age(std::chrono::microseconds {std::clamp<int64_t>(2 * period_us, 8000, 40000)});
+            ::vr::rate_guard::auto_down_ctx_t guard_ctx;
+            guard_ctx.pcvr = pcvr;
+            guard_ctx.bench = vr_state->negotiated().bench;
+            guard_ctx.orch_active = (::vr::orchestrator::state().state == ::vr::orchestrator::state_e::active);
+            guard_ctx.relaunching = ::vr::orchestrator::relaunching();
+            guard_ctx.capture = static_cast<::vr::rate_guard::capture_state_e>(::video::vr_capture_state.load(std::memory_order_relaxed));
+            if (const char *ignore_why = ::vr::rate_guard::ignore_auto_down_reason(req.reason, div, guard_ctx); ignore_why != nullptr) {
+              BOOST_LOG(info) << "[VIPLE-VR-RATE] ignored auto-down: " << ignore_why << " (seq=" << req.seq
+                              << ", staying at div=" << vr_state->rate_div() << ")";
+              vr_state->ack_rate_unchanged(req.seq);
+            } else {
+              const char *why = req.reason == VIPLE_VR_RATE_REASON_AUTO_DOWN ? "auto-down" :
+                                req.reason == VIPLE_VR_RATE_REASON_AUTO_UP   ? "auto-up" :
+                                                                               "manual";
+              BOOST_LOG(info) << "[VIPLE-VR-RATE] request div=" << div << " seq=" << req.seq << " reason=" << why << " (was " << vr_state->rate_div() << ")";
+              if (session->vrLinks) {
+                const int64_t period_us = 1000000 / fps * div;
+                session->vrLinks->set_video_max_age(std::chrono::microseconds {std::clamp<int64_t>(2 * period_us, 8000, 40000)});
+              }
+              vr_state->request_rate(div, req.seq, req.reason);
             }
-            vr_state->request_rate(div, req.seq);
           }
         } else if (type == VIPLE_VR_C2S_HZ && len >= sizeof(VIPLE_VR_TLV_HZ)) {
           // §VR-RATE-HZ（2026-12-05）：頭盔的面板更新率換了（144 → 90 Hz 之類），要 host 的 SteamVR 與串流跟上

@@ -428,9 +428,10 @@ namespace xrrate {
             return r;
         }
 
-        // host 回覆（S2C_RATE）。accepted＝false 時維持原本的分頻
-        void onApplied(int div, bool accepted, uint64_t nowUs)
+        // host 回覆（S2C_RATE）。accepted＝false 時維持原本的分頻；seq＝0 且沒有在等回覆時代表 host 主動重設回全速
+        void onApplied(int div, bool accepted, uint64_t nowUs, uint16_t seq = 0)
         {
+            const int pendingBefore = m_PendingDiv;
             m_PendingDiv = 0;
             if (!accepted) {
                 // 被拒（例如串流率太低）：這一場不再要求降速
@@ -440,7 +441,42 @@ namespace xrrate {
                 m_PendingCause = Reason::None;
                 return;
             }
-            setDiv(div, nowUs);
+            const int normDiv = div >= 2 ? 2 : 1;
+            // 情況 A：主機在重啟／等待畫面期間忽略了 auto-down，回覆 accepted=1 且維持 div=1。
+            // 不鎖死 m_DownRefused、不停用整場；清掉舊視窗與重設穩定期，避免立刻拿同一批舊視窗重送
+            if (pendingBefore == 2 && normDiv == 1 && m_Div == 1) {
+                m_PendingCause = Reason::None;
+                m_Decision = Request();
+                m_RunUnexpected = 0;
+                m_RunHeadset = 0;
+                m_HostCredit = 0;
+                m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
+                m_HistN = 0;
+                m_Cur = Window();
+                m_WinStartUs = nowUs;
+                return;
+            }
+            // 情況 B：主機在相容性退回重啟完成後主動重設回全速（seq=0、client 沒在等回覆）。
+            // 不進 30 秒試升期，也不算一次正常升回／失敗退避，讓單顯卡從乾淨狀態重新評估
+            if (pendingBefore == 0 && normDiv == 1 && seq == 0 && m_Div == 2) {
+                m_Div = 1;
+                m_SinceNew = 0;
+                m_RunUnexpected = 0;
+                m_RunHeadset = 0;
+                m_HostCredit = 0;
+                m_SwitchUs = nowUs;
+                m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
+                m_HistN = 0;
+                m_Cur = Window();
+                m_WinStartUs = nowUs;
+                m_ProbeUntilUs = 0;
+                m_UpDwellUs = kUpDwellStartUs;
+                m_Decision = Request();
+                m_PendingCause = Reason::None;
+                m_DownRefused = false;
+                return;
+            }
+            setDiv(normDiv, nowUs);
             // §REVIEW-1119：原因只給這一次 setDiv 用。留著的話，下一次不是試升失敗的降速也會把退避再加倍。
             m_PendingCause = Reason::None;
         }

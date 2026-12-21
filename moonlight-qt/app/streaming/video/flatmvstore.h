@@ -45,6 +45,7 @@ struct Stats {
     std::atomic<uint32_t> used{0};         // 用 server 向量補出來的幀
     std::atomic<uint32_t> fallbackBlend{0};// 這一張沒有可用向量（遺失、不連續、reset）→ 只做平均
     std::atomic<uint32_t> lowConfidence{0};// 向量信心不足 → 這一張重複上一張（不照向量位移）
+    std::atomic<uint32_t> interpFrames{0}; // §FRUC-SRV-3X：實際補出的幀數（2x 每真幀 +1、3x 每真幀 +2）
     std::atomic<uint32_t> gpuUsX100{0};    // 最近的每幀補幀 GPU 時間（0.01 ms）
 };
 
@@ -63,6 +64,9 @@ const char* unavailableReasonTextZh(UnavailableReason reason);
 // 所有 D3D11 補幀後端共用：最近的每幀補幀 GPU 時間（ms，繪製執行緒寫、浮層讀）。給浮層並排比較各方案的成本
 void noteFrucGpuMs(double ms);
 double frucGpuMs();
+// §FRUC-SRV-3X：目前有效補幀倍率（2 或 3，供 client 10s 統計與 warp GPU 預算使用）
+void setEffectiveRatio(int ratio);
+int effectiveRatio();
 int codec();
 // 解碼器初始化時（知道 codec 之後）設定：0＝H.264、1＝HEVC、2＝AV1、-1＝其他（如 PyroWave）
 void setCodec(int codec);

@@ -53,6 +53,9 @@
   #include <dxgi1_2.h>
 #else
   #define XR_USE_TIMESPEC
+  #include <cerrno>
+  #include <signal.h>
+  #include <sys/types.h>
 #endif
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <vulkan/vulkan.h>
@@ -415,10 +418,23 @@ namespace {
   // ── 一卡一眼：給雙卡鏡像（Vulkan layer、測試程式）讀的眼別狀態，$XDG_RUNTIME_DIR/viple-vr/eye_state ──
   VipleEyeState *g_eye = nullptr;
 
-  void eye_open() {
-    plat::ensure_dir(plat::runtime_dir());
-    void *p = plat::map_shared_file(plat::runtime_path("eye_state"), sizeof(VipleEyeState), true);
-    if (!p) return;
+  void *g_eye_map = nullptr;  // eye_state 的對映；g_eye 只有在這個行程擁有它時才指過去
+
+  // 這個 pid 的行程還在不在（只拿來判斷 eye_state 的擁有者）
+  bool eye_owner_alive(uint32_t pid) {
+    if (!pid) return false;
+#if defined(_WIN32)
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return GetLastError() == ERROR_ACCESS_DENIED;  // 開不了但存在（權限不同）也算還在
+    const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return alive;
+#else
+    return kill((pid_t) pid, 0) == 0 || errno == EPERM;
+#endif
+  }
+
+  void eye_claim(void *p) {
     g_eye = (VipleEyeState *) p;
     g_eye->magic = kVipleEyeMagic;
     g_eye->flags = 0;
@@ -431,6 +447,36 @@ namespace {
     __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->color_swapchains, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->frame_tick, 0ull, __ATOMIC_RELEASE);
+  }
+
+  // §EYE-STATE-OWNER（2026-12-21）：eye_state 是各行程共用的同一個檔。原本每次 xrCreateInstance 都無條件重設，
+  // 場次進行中 Steam 用戶端自己再建一次 instance（建了馬上銷毀，像是探測），就把遊戲正在用的影像清單清掉：
+  // 分眼 layer 從此認不出 swapchain、擷取停住，11 秒後主機判 frames_stalled 退回單顯卡（使用者實際遇到）。
+  // 別的行程還活著、而且已經登記了影像時，這裡不接手；真的要開圖形 session 時（eye_claim_deferred）才接手。
+  void eye_open() {
+    plat::ensure_dir(plat::runtime_dir());
+    void *p = plat::map_shared_file(plat::runtime_path("eye_state"), sizeof(VipleEyeState), true);
+    if (!p) return;
+    g_eye_map = p;
+    const auto *cur = (const VipleEyeState *) p;
+    const uint32_t self = plat::process_id();
+    const uint32_t owner = cur->pid;
+    if (cur->magic == kVipleEyeMagic && owner != 0 && owner != self &&
+        (__atomic_load_n(&cur->flags, __ATOMIC_ACQUIRE) & kVipleEyeFlagImages) && eye_owner_alive(owner)) {
+      g_eye = nullptr;
+      logf("[VIPLE-VR-DUAL] eye_state is in use by pid=%u - this instance (pid=%u) leaves it alone until it opens a session", owner, self);
+      return;
+    }
+    eye_claim(p);
+  }
+
+  // 這個行程真的要開圖形 session：先前因為別人在用而沒接手的，現在接手。回傳是否剛接手。
+  bool eye_claim_deferred() {
+    if (g_eye || !g_eye_map) return false;
+    const uint32_t prev = ((const VipleEyeState *) g_eye_map)->pid;
+    eye_claim(g_eye_map);
+    logf("[VIPLE-VR-DUAL] eye_state taken over from pid=%u by pid=%u (session created)", prev, g_eye->pid);
+    return true;
   }
 
   void eye_set(int e) {
@@ -1467,6 +1513,7 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance instance, const XrSessionCreateInfo *ci, XrSession *out) {
     CHECK_INSTANCE(instance);
     if (!ci || !out) return XR_ERROR_VALIDATION_FAILURE;
+    if (eye_claim_deferred()) publish_layer_info(((Instance *) instance)->cfg, g_eye);  // §EYE-STATE-OWNER
     const XrGraphicsBindingVulkanKHR *gb = nullptr;
 #if defined(_WIN32)
     const XrGraphicsBindingD3D11KHR *gd = nullptr;

@@ -2,6 +2,7 @@
 #include "startupsummary.h"
 #include "launcherrorpolicy.h"
 #include "frucfpspolicy.h"
+#include "frucsrvtriple.h"  // §FRUC-SRV-3X
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
@@ -1466,6 +1467,13 @@ struct VrStatusState {
     bool sentVisible = false;
     bool drawn = false;                            // 目前的內容（cur＋marks）已經畫過、交出去了
     uint32_t drawnMarks = 0;
+    uint32_t lastHostStatsMs = 0;                  // 最近收到主機 STATS 的時刻（SDL_GetTicks）
+    bool haveHostStats = false;
+    bool prefPerfOverlay = false;                  // 開場時的 showPerformanceOverlay 設定
+    bool visLogged = false;                        // 顯示／隱藏狀態是否印過
+    bool lastVisShown = false;
+    int lastVisReason = -1;
+    int lastBlockReason = -1;
 };
 VrStatusState s_VrStatus;
 
@@ -1780,6 +1788,8 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
             memcpy(&st, payload, (size_t)len < sizeof(st) ? (size_t)len : sizeof(st));
             m_VrServerStatsLatest = st;
             s_VrStatus.host = xrstatus::parseStats(payload, len);  // §VR-HUD：新欄位要看 len 與每一欄自己的「不知道」
+            s_VrStatus.lastHostStatsMs = SDL_GetTicks();
+            s_VrStatus.haveHostStats = true;
             m_VrServerStatsCount++;
             const uint32_t now = SDL_GetTicks();
             if (m_VrServerStatsLastLogMs == 0) {
@@ -3027,38 +3037,38 @@ bool Session::initialize(QQuickWindow* qtWindow)
                     m_StreamConfig.fps);
     }
     else if (m_Preferences->enableFrameInterpolation) {
-        // §FLAT-FRUC-SRV：選「server 協力」時固定走 2x 主動內插／外推，不吃 Vulkan 被動／3x 設定
+        // §FRUC-SRV-3X：Vulkan 渲染器或主機協力（含 D3D11／Auto）支援三倍；主機協力仍不吃被動模式。
         const bool isSrvAssist = m_Preferences &&
             (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
              m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-        // §REVIEW-1104：只有 rendererSelection == RS_VULKAN 才啟用被動補幀，其他 renderer 視為關閉以與預設位元率計算一致
-        const bool isVulkan = m_Preferences && m_Preferences->rendererSelection == StreamingPreferences::RS_VULKAN && !isSrvAssist;
-        const bool passive = isVulkan && m_Preferences->vkfrucPassiveMode;
+        // §REVIEW-1104／§FRUC-SRV-3X：被動模式只有 RS_VULKAN 啟用；三倍需 Vulkan 或主機協力（D3D11 一般補幀維持兩倍）
+        const bool isVulkanRenderer = m_Preferences && m_Preferences->rendererSelection == StreamingPreferences::RS_VULKAN;
+        const bool triplePref = (qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0)
+                                || (m_Preferences && m_Preferences->vkfrucEnableTriple);
+        // 抓 primary display refresh (best-effort, multi-monitor 可能不準).
+        SDL_DisplayMode dispMode;
+        int displayHz = 0;
+        if (SDL_GetCurrentDisplayMode(0, &dispMode) == 0 && dispMode.refresh_rate > 0) {
+            displayHz = dispMode.refresh_rate;
+        }
+        // XR 虛擬螢幕的顯示率是 runtime 的、之後 applyXrDesktopAutoFps 還會改 fps：那裡不套下限（刷新率當成不知道）
+        const bool xrDesktopTarget = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
+        const FrucSrvTriple::SessionFpsPlan frucPlan = FrucSrvTriple::planSessionFps(
+            m_OriginalFps, xrDesktopTarget ? 0 : displayHz,
+            isVulkanRenderer, isSrvAssist,
+            m_Preferences->vkfrucPassiveMode, triplePref);
         // §RES-BITRATE（C08）：主動與被動都交給 getDefaultBitrate 判斷（被動＝全幀、不加 headroom；主動＝÷2／÷3）
         m_BitrateFruc = true;
-        if (passive) {
-            m_StreamConfig.fps = m_OriginalFps;
+        if (frucPlan.passive) {
+            m_StreamConfig.fps = frucPlan.serverFps;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC] mode=PASSIVE — server fps = %d (UI 全推), "
                         "client 依 recv%% 動態升 ratio (≥70%% 1x, 40-70%% 2x, <40%% 3x)",
                         m_StreamConfig.fps);
         } else {
-            // §REVIEW-1104：只有 RS_VULKAN 且啟用 triple 時才會 Present 三張，移除未開 triple 的 240Hz 自動 /3 並限制 tripleEnv 於 Vulkan
-            const bool tripleEnv = isVulkan
-                                  && ((qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0)
-                                      || m_Preferences->vkfrucEnableTriple);
-            // 抓 primary display refresh (best-effort, multi-monitor 可能不準).
-            SDL_DisplayMode dispMode;
-            int displayHz = 0;
-            if (SDL_GetCurrentDisplayMode(0, &dispMode) == 0 && dispMode.refresh_rate > 0) {
-                displayHz = dispMode.refresh_rate;
-            }
             // §FRUC-FPS-FLOOR（2026-12-13）：3 倍與 2 倍的下限都在 frucfpspolicy.h。2 倍會讓 host 低於 30 fps、
             // 螢幕又跟得上時，改請 host 送完整畫面 fps（補幀照樣每張真實畫面配一張內插，顯示加倍），
             // 不再要 15 fps（12-12 匿名 log 推論：設定 30 fps 加補幀時向 host 要的是 15 fps；未經原始 log 證實）
-            // XR 虛擬螢幕的顯示率是 runtime 的、之後 applyXrDesktopAutoFps 還會改 fps：那裡不套下限（刷新率當成不知道）
-            const bool xrDesktopTarget = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
-            const FrucFpsPolicy::Plan frucPlan = FrucFpsPolicy::activePlan(m_OriginalFps, xrDesktopTarget ? 0 : displayHz, tripleEnv);
             const int frucRatio = frucPlan.ratio;
             const char* reason = FrucFpsPolicy::reasonText(frucPlan.reason);
             m_StreamConfig.fps = frucPlan.serverFps;
@@ -6220,8 +6230,10 @@ void Session::xrHelpTick()
 void Session::vrStatusReset()
 {
     const QString mode = QSettings().value(QLatin1String(xrstatus::kPrefKey)).toString();
+    const bool perfOverlay = m_Preferences != nullptr && m_Preferences->showPerformanceOverlay;
     s_VrStatus = VrStatusState();
-    s_VrStatus.vis = xrstatus::Visibility(xrstatus::modeFromString(mode.toStdString()));
+    s_VrStatus.prefPerfOverlay = perfOverlay;
+    s_VrStatus.vis = xrstatus::Visibility(xrstatus::resolveMode(mode.toStdString(), perfOverlay));
     xrstatus::live().reset();
 }
 
@@ -6270,6 +6282,8 @@ void Session::vrStatusTick()
         xrstatus::Live::Xr x;
         xrstatus::Live::Decoder d;
         xrstatus::live().read(xrstatus::Live::steadyMs(), &x, &d);
+        const bool xrStale = !x.valid && v.haveSample;
+        const bool hostStale = v.haveHostStats && (now - v.lastHostStatsMs > 5000);
         if (x.valid) {
             // 更新率會在場次中變（§VR-RATE-HZ 換面板、§VR-RATE-AUTO 半速），看這一刻量到的，不是 /launch 的值
             v.panelHz = xrstatus::snapHz(v.panelHz, x.panelHz, m_VrLaunch.displayHz > 0 ? m_VrLaunch.displayHz : m_VrLaunch.refreshHz);
@@ -6280,14 +6294,17 @@ void Session::vrStatusTick()
             s.latencyMs = x.latencyUs > 0 ? static_cast<int>((x.latencyUs + 500) / 1000) : -1;
         }
         else if (v.haveSample) {
+            // 資料暫時沒更新（例如主機重啟遊戲、短暫卡頓）：保留最後一筆顯示，並標記為舊資料
             s.streamHz = v.cur.streamHz;
             s.halfRate = v.cur.halfRate;
             s.synth = v.cur.synth;
             s.synthPaused = v.cur.synthPaused;
+            s.latencyMs = v.cur.latencyMs;
         }
         else if (!m_XrPcvr) {
             s.streamHz = m_VrSession.refreshHz;  // 模擬頭盔：沒有面板可量
         }
+        s.stale = v.haveSample && (xrStale || hostStale);
         if (m_XrPcvr) {
             // 頭盔真正換上新影像的張數。收到通知提早收集時間隔太短，沿用上一個值
             const uint32_t fpsMs = now - v.lastFpsMs;
@@ -6327,7 +6344,7 @@ void Session::vrStatusTick()
         s.gpuMode = static_cast<xrstatus::DualMode>(qBound(0, m_VrLaunch.dualGpuMode, 2));
         xrstatus::mergeGpu(s, v.host, m_VrSession.dualEye, m_VrLaunch.offeredDual(), v.stoppedReason, v.unavailReason);
         // 連線
-        s.recvMbps = d.valid ? static_cast<int>(d.recvMbps + 0.5) : -1;
+        s.recvMbps = d.valid ? static_cast<int>(d.recvMbps + 0.5) : (v.haveSample ? v.cur.recvMbps : -1);
         const int targetKbps = v.host.targetKbps > 0 ? v.host.targetKbps : v.hzTargetKbps;
         s.targetMbps = targetKbps > 0 ? (targetKbps + 500) / 1000 : -1;
         s.dropped10s = static_cast<int>((std::min<uint32_t>)(d.dropped10s, 99999u));
@@ -6364,6 +6381,33 @@ void Session::vrStatusTick()
     // 「真正的遊戲畫面」＝主機說遊戲接上了、之後又換上了新影像。很舊的主機不送那則狀態：有影像 60 秒之後就當作是
     const bool gameShown = v.hostActive ? frames > v.framesAtActive : (v.firstFrameMs != 0 && now - v.firstFrameMs > 60000);
     const bool visible = v.vis.tick(dtMs, gameShown, blocked, changed);
+    const bool wantVisible = v.vis.wantVisible();
+
+    // 顯示／隱藏狀態或原因改變時立刻印一行，方便從 log 查「為什麼沒出現」
+    {
+        xrstatus::BlockReason blockReason = xrstatus::BlockReason::NoSwapchain;
+#ifdef HAVE_OPENXR
+        if (m_XrContext != nullptr) {
+            blockReason = m_XrContext->statusPanelBlockReason();
+        }
+#endif
+        const xrstatus::HideReason hideReason = v.vis.hideReason();
+        if (!v.visLogged || visible != v.lastVisShown || static_cast<int>(hideReason) != v.lastVisReason ||
+            static_cast<int>(blockReason) != v.lastBlockReason) {
+            v.visLogged = true;
+            v.lastVisShown = visible;
+            v.lastVisReason = static_cast<int>(hideReason);
+            v.lastBlockReason = static_cast<int>(blockReason);
+            const char* reasonStr = visible ? "visible"
+                                            : (hideReason == xrstatus::HideReason::Blocked ? xrstatus::blockReasonName(blockReason)
+                                                                                           : xrstatus::hideReasonName(hideReason));
+            const char* manualStr = v.vis.manual() == 1 ? "pinned" : (v.vis.manual() == 0 ? "hidden" : "none");
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HUD] panel %s (reason=%s, mode=%s, manual=%s, perfOverlay=%d)",
+                        visible ? "shown" : "hidden", reasonStr, xrstatus::modeName(v.vis.mode()), manualStr,
+                        v.prefPerfOverlay ? 1 : 0);
+        }
+    }
 
     const auto log = [&v](const char* prefix) {
         const bool panel = xrstatus::g_PanelActive.load(std::memory_order_relaxed);
@@ -6395,18 +6439,19 @@ void Session::vrStatusTick()
         v.sentVisible = false;
         v.drawn = false;
     }
-    // 看不到的時候不畫；--xr-dump-frame（dev）的場次一直畫，.shot 的合成圖才有最新的內容。
+    // 想要顯示（含暫時 blocked 期間）就先畫好並交給 XrContext，解除阻擋的同一格即可出現。
+    // --xr-dump-frame（dev）的場次一直畫，.shot 的合成圖才有最新的內容。
     // 沒有 QGuiApplication 就不畫（畫字會讓 Qt 直接 abort，同 XrContext::showToast）
     QImage img;
-    if ((visible || !m_Preferences->xrDumpFramePath.isEmpty()) && (!v.drawn || v.drawnMarks != v.vis.marks()) &&
+    if ((wantVisible || visible || !m_Preferences->xrDumpFramePath.isEmpty()) && (!v.drawn || v.drawnMarks != v.vis.marks()) &&
         qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr) {
         v.drawn = true;
         v.drawnMarks = v.vis.marks();
         img = xrstatus::renderPanel(v.cur, v.drawnMarks);
     }
-    if (!img.isNull() || visible != v.sentVisible) {
-        m_XrContext->setStatusPanel(img, visible);
-        v.sentVisible = visible;
+    if (!img.isNull() || wantVisible != v.sentVisible) {
+        m_XrContext->setStatusPanel(img, wantVisible);
+        v.sentVisible = wantVisible;
     }
 #else
     Q_UNUSED(visible);

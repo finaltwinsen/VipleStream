@@ -1824,7 +1824,7 @@ Flickable {
                     visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                              && Qt.platform.os === "windows"
                              && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                    text: qsTr("The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.")
+                    text: qsTr("The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.")
                     font.pointSize: 10
                     font.italic: true
                     opacity: 0.75
@@ -1938,12 +1938,87 @@ Flickable {
                     }
                     onActivated: {
                         StreamingPreferences.frucBackend = frucBackendModel.get(currentIndex).val
+                        // §FRUC-SRV-3X：切到或離開主機協力可能影響被動／三倍與預設位元率，開著自動碼率時同步重算。
+                        if (StreamingPreferences.autoAdjustBitrate) {
+                            StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
+                                StreamingPreferences.width,
+                                StreamingPreferences.height,
+                                StreamingPreferences.fps,
+                                StreamingPreferences.enableYUV444,
+                                StreamingPreferences.enableFrameInterpolation)
+                            slider.value = StreamingPreferences.bitrateKbps
+                        }
                     }
 
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.")
+                }
+
+                // §FRUC-SRV-3X：Vulkan 渲染器（一般主動補幀或被動以外的模式）或主機協力（D3D11／Auto 也可以）時顯示；
+                // D3D11／Auto 的一般補幀維持兩倍，不顯示此選項。
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
+                             && ((StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
+                                  && !StreamingPreferences.vkfrucPassiveMode)
+                                 || StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST
+                                 || StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST_LL)
+                    Label {
+                        text: qsTr("Interpolation ratio:")
+                        font.pointSize: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    RadioButton {
+                        id: frucRatio2xRadio
+                        text: qsTr("2x (default)")
+                        font.pointSize: 12
+                        checked: !StreamingPreferences.vkfrucEnableTriple
+                        onCheckedChanged: {
+                            if (checked && StreamingPreferences.vkfrucEnableTriple) {
+                                StreamingPreferences.vkfrucEnableTriple = false
+                                if (StreamingPreferences.autoAdjustBitrate) {
+                                    StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
+                                        StreamingPreferences.width,
+                                        StreamingPreferences.height,
+                                        StreamingPreferences.fps,
+                                        StreamingPreferences.enableYUV444,
+                                        StreamingPreferences.enableFrameInterpolation)
+                                    slider.value = StreamingPreferences.bitrateKbps
+                                }
+                            }
+                        }
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 7000
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("2x: the host streams at half the target frame rate and the client inserts 1 interpolated frame per real frame.\n3x: the host streams at 1/3 of the target frame rate and the client inserts 2 interpolated frames per real frame. If the target frame rate is below 90 FPS, it automatically falls back to 2x.")
+                    }
+                    RadioButton {
+                        id: frucRatio3xRadio
+                        text: qsTr("3x")
+                        font.pointSize: 12
+                        checked: StreamingPreferences.vkfrucEnableTriple
+                        onCheckedChanged: {
+                            if (checked && !StreamingPreferences.vkfrucEnableTriple) {
+                                StreamingPreferences.vkfrucEnableTriple = true
+                                if (StreamingPreferences.autoAdjustBitrate) {
+                                    StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
+                                        StreamingPreferences.width,
+                                        StreamingPreferences.height,
+                                        StreamingPreferences.fps,
+                                        StreamingPreferences.enableYUV444,
+                                        StreamingPreferences.enableFrameInterpolation)
+                                    slider.value = StreamingPreferences.bitrateKbps
+                                }
+                            }
+                        }
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 7000
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("2x: the host streams at half the target frame rate and the client inserts 1 interpolated frame per real frame.\n3x: the host streams at 1/3 of the target frame rate and the client inserts 2 interpolated frames per real frame. If the target frame rate is below 90 FPS, it automatically falls back to 2x.")
+                    }
                 }
 
                 AutoResizingComboBox {

@@ -477,6 +477,9 @@ namespace video {
   // 只會少丟（照舊交給編碼執行緒判斷），不會多丟。inline 變數：不需要 video.cpp 提供定義（單獨編譯的測試也連得過）。
   inline std::atomic<int> vr_rate_pub_div {1};  ///< 1＝全速（擷取端不提早丟）
   inline std::atomic<int64_t> vr_rate_pub_last_sent_ns {0};  ///< steady_clock 的 ns；0＝還沒有
+  // §VR-RATE-AUTO：擷取端發布目前的畫面狀態（vr::rate_guard::capture_state_e；0＝unknown），
+  // 讓 stream.cpp 在等待畫面、hold、沒有遊戲擷取來源期間忽略 client 的自動降半速要求。
+  inline std::atomic<uint8_t> vr_capture_state {0};
 
   void capture(
     safe::mail_t mail,

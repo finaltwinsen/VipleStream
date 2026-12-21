@@ -1396,6 +1396,8 @@ private:
     // i.4.2 added interp display via m_InterpPipeline (above).
     bool createFrucComputeResources(int width, int height);
     void destroyFrucComputeResources();
+    // 這一幀呈現排程決定的倍率（1＝三張、0＝兩張、-1＝沒有指定，照降級旗標）；只在同步呼叫前後設
+    int m_ChainTripleHint = -1;
     bool runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                              bool useNativeSrc, uint32_t slotIdx = 0);
 
@@ -1757,7 +1759,8 @@ private:
     VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;
     VkPipelineLayout      m_SrvWarpPipeLay     = VK_NULL_HANDLE;
     VkPipeline            m_SrvWarpPipeline    = VK_NULL_HANDLE;
-    VkDescriptorSet       m_SrvWarpDescSet[kFrucFramesInFlight] = {};
+    VkDescriptorSet       m_SrvWarpDescSet[kFrucFramesInFlight]  = {};
+    VkDescriptorSet       m_SrvWarpDescSet2[kFrucFramesInFlight] = {};  // §FRUC-SRV-3X：第二張補幀輸出到 m_FrucInterpRgbBuf2
     VkBuffer              m_SrvFieldBuf[kFrucFramesInFlight]    = {};
     VkDeviceMemory        m_SrvFieldMem[kFrucFramesInFlight]    = {};
     float*                m_SrvFieldMapped[kFrucFramesInFlight] = {};
@@ -1775,6 +1778,10 @@ private:
     int                   m_SrvFramesSeen      = 0;
     double                m_SrvLastWarpMs      = 0.0;
     double                m_SrvLastChainMs     = 0.0;
+    // §FRUC-SRV-3X：主機協力 srv_warp GPU 時間 ring，與一般補幀的 m_ChainMeanMsRing 分開
+    double                m_SrvWarpMsRing[kChainRingSize] = {};
+    int                   m_SrvWarpMsRingIdx    = 0;
+    int                   m_SrvWarpMsRingFilled = 0;
     std::string           m_DeviceNameStr;
     uint32_t              m_DeviceVendorId     = 0;
 

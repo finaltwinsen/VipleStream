@@ -1,5 +1,6 @@
 #include "streamingpreferences.h"
 #include "frucbackendmigrate.h"  // §NO-DML
+#include "streaming/frucsrvtriple.h"  // §FRUC-SRV-3X
 #include "utils.h"
 #include "backend/sfenv.h"
 #include "clioverride.h"
@@ -847,25 +848,13 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
                                          static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()),
                                          false);
         }
-        // §REVIEW-1213（批次 E 實機驗證時發現）：session.cpp 選「server 協力」時固定走 2x 主動、不吃 Vulkan 被動／3x 設定
-        // （isVulkan 排除 isSrvAssist）；這裡原本沒排除，Vulkan＋3x＋協力時 host 送 fps/2、預設碼率卻照 fps/3 算（偏低），
-        // 被動偏好則照全幀算（偏高）。對齊 session.cpp。
-        if (backend == FB_SERVER_ASSIST || backend == FB_SERVER_ASSIST_LL) {
-            vulkan = false;
-        }
+        // §FRUC-SRV-3X：與 session.cpp 共用 effectiveBitrateFps（Vulkan 或主機協力＋3x 照 fps/3 算，
+        // 主機協力忽略被動模式；D3D11／Auto 的一般補幀照 fps/2）。
+        const bool isSrvAssist = (backend == FB_SERVER_ASSIST || backend == FB_SERVER_ASSIST_LL);
+        const bool wantTriple = triplePref || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0;
         // §REVIEW-1215 R054：不修——改公式會讓已存的舊預設碼率不再被認成預設值（升版後這一場碼率改變）；
         // 4:4:4 全幀與 fps 下限由 session 用 fruc=false 傳進來，這裡不自己再判一次
-        const bool triplePresent = vulkan && (triplePref || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0);
-        if (vulkan && passivePref) {
-            effectiveFps = fps;
-            passiveFullFps = true;
-        }
-        else if (triplePresent && fps / 3 >= 30) {
-            effectiveFps = fps / 3;
-        }
-        else {
-            effectiveFps = fps / 2;
-        }
+        effectiveFps = FrucSrvTriple::effectiveBitrateFps(fps, vulkan, isSrvAssist, passivePref, wantTriple, passiveFullFps);
     }
 
     // Don't scale bitrate linearly beyond 60 FPS. It's definitely not a linear

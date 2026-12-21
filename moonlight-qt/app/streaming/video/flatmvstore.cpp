@@ -17,6 +17,7 @@ std::atomic<bool> g_RequestedUnavailable{false};
 std::atomic<int> g_UnavailableReason{static_cast<int>(UnavailableReason::None)};
 std::atomic<int> g_Codec{-1};
 std::atomic<uint32_t> g_FrucGpuUsX100{0};
+std::atomic<int> g_EffectiveRatio{2};
 std::atomic<uint32_t> g_LastKbps{0};
 std::atomic<uint64_t> g_LastVectorMs{0};
 Stats g_Stats;
@@ -92,7 +93,7 @@ std::vector<uint8_t> t_Body;
 std::vector<int16_t> t_Qx, t_Qy;
 
 uint64_t g_LastLogMs = 0;
-uint32_t g_LogWith = 0, g_LogWithout = 0, g_LogUsed = 0, g_LogBlend = 0;
+uint32_t g_LogWith = 0, g_LogWithout = 0, g_LogUsed = 0, g_LogBlend = 0, g_LogInterp = 0;
 uint64_t g_LogBytes = 0;
 }
 
@@ -113,12 +114,14 @@ void setExpected(bool expected, int codec)
     g_Stats.used = 0;
     g_Stats.fallbackBlend = 0;
     g_Stats.lowConfidence = 0;
+    g_Stats.interpFrames = 0;
     g_Stats.gpuUsX100 = 0;
     g_LastLogMs = 0;
-    g_LogWith = g_LogWithout = g_LogUsed = g_LogBlend = 0;
+    g_LogWith = g_LogWithout = g_LogUsed = g_LogBlend = g_LogInterp = 0;
     g_LogBytes = 0;
     g_LastKbps = 0;
     g_FrucGpuUsX100 = 0;
+    g_EffectiveRatio = 2;
     g_LastVectorMs = 0;
     g_UnavailableReason.store(static_cast<int>(UnavailableReason::None));
     g_HostAutoOff = false;
@@ -206,6 +209,11 @@ void noteFrucGpuMs(double ms)
     }
 }
 double frucGpuMs() { return g_FrucGpuUsX100.load(std::memory_order_relaxed) / 100.0; }
+void setEffectiveRatio(int ratio)
+{
+    g_EffectiveRatio.store(ratio >= 3 ? 3 : 2, std::memory_order_relaxed);
+}
+int effectiveRatio() { return g_EffectiveRatio.load(std::memory_order_relaxed); }
 void setCodec(int codec)
 {
     if (g_Expected.load() && g_Codec.exchange(codec) != codec) {
@@ -528,18 +536,27 @@ void maybeLog()
     const uint32_t with = g_Stats.auWith.load(), without = g_Stats.auWithout.load();
     const uint32_t used = g_Stats.used.load(), blend = g_Stats.fallbackBlend.load();
     const uint32_t lowConf = g_Stats.lowConfidence.load();
+    const uint32_t interp = g_Stats.interpFrames.load();
     const uint64_t bytes = g_Stats.bytes.load();
     const double secs = (now - g_LastLogMs) / 1000.0;
     const uint32_t dWith = with - g_LogWith, dWithout = without - g_LogWithout;
     const uint32_t dUsed = used - g_LogUsed, dBlend = blend - g_LogBlend;
     const uint32_t dLow = lowConf - g_WinLowConf;
+    uint32_t dInterp = interp - g_LogInterp;
+    const uint32_t dFrames = dUsed + dLow + dBlend;
+    // D3D11 路徑未呼叫 interpFrames 遞增時，固定每真幀補 1 張
+    if (dInterp == 0 && dFrames > 0) {
+        dInterp = dFrames;
+    }
+    const double interpPerFrame = dFrames > 0 ? (double)dInterp / (double)dFrames : 0.0;
+    const int curRatio = std::max(2, g_EffectiveRatio.load(std::memory_order_relaxed));
     const double gapP95 = percentile(g_GapRing, g_GapN, 0.95);
     const double warpP95 = percentile(g_WarpRing, g_WarpN, 0.95);
     g_LastKbps = (uint32_t)((bytes - g_LogBytes) * 8.0 / 1000.0 / secs);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] client 10s: vectors=%u/%u kbps=%.0f interp_used=%u interp_lowconf=%u interp_blend_fallback=%u gpu_ms=%.2f gap_p95=%.2f expected_ms=%.2f decode_err=%u static=%u",
+                "[VIPLE-FRUC-SRV] client 10s: vectors=%u/%u kbps=%.0f interp_used=%u interp_lowconf=%u interp_blend_fallback=%u ratio=%dx interp_per_frame=%.2f gpu_ms=%.2f gap_p95=%.2f expected_ms=%.2f decode_err=%u static=%u",
                 dWith, dWith + dWithout, (bytes - g_LogBytes) * 8.0 / 1000.0 / secs,
-                dUsed, dLow, dBlend, g_Stats.gpuUsX100.load() / 100.0, gapP95, g_ExpectedGapMs,
+                dUsed, dLow, dBlend, curRatio, interpPerFrame, g_Stats.gpuUsX100.load() / 100.0, gapP95, g_ExpectedGapMs,
                 g_Stats.decodeErrors.load(), g_Stats.staticFrames.load());
 
     // §FLAT-FRUC-SRV-AUTO：client 端體驗判斷。只在 server 協力正在用、而且主機沒有自己停用時評估。
@@ -570,7 +587,7 @@ void maybeLog()
     if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
-        const double outBudgetMs = g_ExpectedGapMs / 2.0;  // 2x 輸出時的每幀預算
+        const double outBudgetMs = g_ExpectedGapMs / (double)curRatio;  // 依目前 2x/3x 倍率算輸出每幀預算
         const char* why = nullptr;
         int whyCode = kClientOffNone;
         if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5) {
@@ -624,6 +641,7 @@ void maybeLog()
     g_LogUsed = used;
     g_LogBlend = blend;
     g_WinLowConf = lowConf;
+    g_LogInterp = interp;
     g_LogBytes = bytes;
 }
 

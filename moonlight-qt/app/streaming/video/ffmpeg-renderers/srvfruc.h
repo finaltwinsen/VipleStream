@@ -1,9 +1,9 @@
 // VipleStream §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀的 D3D11 後端——client 只做「照向量位移＋混合」。
 //
 // 向量由 server 在編碼前用原始畫面算好、隨影像送來（FlatMv，見 streaming/video/flatmvstore.h）。這裡沒有任何比對搜尋，
-// 只有一個 compute pass（6 個候選 × 4 次取樣），Intel／AMD 內顯也跑得動；不依賴 NVIDIA 的任何 API。
-//   內插（Interp）：補 t=0.5 的中間幀，先顯示補幀再顯示真幀（跟其他後端一樣多半格延遲）。
-//   外推（Extrap）：只用這一張往前推半格，先顯示真幀再顯示外推幀（不多加延遲，遮蔽邊緣較差）。
+// 只有 compute warp（6 個候選 × 4 次取樣；2x 每張真幀一次、3x 兩次），Intel／AMD 內顯也跑得動；不依賴 NVIDIA 的任何 API。
+//   內插（Interp）：2x 補 t=0.5 的中間幀；3x 補 t=1/3、2/3 兩張（§FRUC-SRV-3X）。
+//   外推（Extrap）：2x 往前推半格；3x 往前推 1/3、2/3 兩張。2x 先顯示真幀再顯示外推幀（不多加延遲，遮蔽邊緣較差）。
 // 這一張沒有可用的向量時（遺失、不連續、server 沒送）用零向量＝兩張平均（內插）／重複這一張（外推）。
 #pragma once
 
@@ -40,6 +40,9 @@ public:
     // 離線工具用：直接指定 SrvWarp::kModeRepeat*（0＝正常）
     void setRepeatMode(int mode) { m_RepeatMode = mode; }
     int repeatMode() const { return m_RepeatMode; }
+    // §FRUC-SRV-3X：這一幀是否跑兩次 warp（t 由 FrucSrvTriple::buildWarpPlan 決定）；false 維持原本 2x 單次 t=0.5。
+    void setEffectiveTriple(bool triple) { m_EffectiveTriple = triple; }
+    bool effectiveTriple() const { return m_EffectiveTriple; }
 
     bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
     void skipFrame(ID3D11DeviceContext* ctx) override;
@@ -47,7 +50,10 @@ public:
     ID3D11RenderTargetView*   getRenderRTV()     const override { return m_FrameRTV[m_RenderIdx].Get(); }
     ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_FrameSRV[m_LastIdx].Get(); }
     ID3D11ShaderResourceView* getOutputSRV()     const override { return m_OutSRV.Get(); }
+    // §FRUC-SRV-3X：三倍第二張補幀輸出（Interp2）
+    ID3D11ShaderResourceView* getOutputSRV2()    const { return m_OutSRV2.Get(); }
     ID3D11Texture2D*          getOutputTexture() const override { return m_OutTex.Get(); }
+    int  lastInterpCount() const { return m_LastInterpCount; }
     // harness 用：直接拿到這一張要畫進去的貼圖
     ID3D11Texture2D*          getRenderTexture() const { return m_FrameTex[m_RenderIdx].Get(); }
 
@@ -83,6 +89,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_OutTex;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_OutUAV;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_OutSRV;
+    // §FRUC-SRV-3X：三倍的第二張輸出（與 m_Out* 成對建立／釋放）
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_OutTex2;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_OutUAV2;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_OutSRV2;
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FieldTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FieldSRV;
@@ -94,6 +104,8 @@ private:
     bool m_PendingValid = false;
     bool m_LastHadVectors = false;
     int m_RepeatMode = 0;
+    bool m_EffectiveTriple = false;
+    int m_LastInterpCount = 0;
     SrvWarp::Rect m_VideoRect;
 
     static const int TS_RING = 4;

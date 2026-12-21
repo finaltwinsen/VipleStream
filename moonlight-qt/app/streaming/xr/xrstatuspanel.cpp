@@ -457,9 +457,15 @@ QImage renderPanel(const State& s, uint32_t marks, Fit* fit)
     bg.addRoundedRect(QRectF(2, 2, kImageW - 4, kImageH - 4), 26, 26);
     p.fillPath(bg, QColor(16, 18, 22, 210));
 
-    const QColor white(255, 255, 255);
+    const QColor white = s.stale ? QColor(196, 204, 214) : QColor(255, 255, 255);
     const QColor amber(255, 184, 56);
     const QColor gray(168, 176, 188);
+    if (s.stale) {
+        // 資料暫時沒更新時在右上角畫琥珀色圓點（y=13..23，避開右側文字與留白檢查區），不新增翻譯文字
+        p.setPen(Qt::NoPen);
+        p.setBrush(amber);
+        p.drawEllipse(QPointF(kImageW - 20, 18), 5.0, 5.0);
+    }
 
     // 畫一串文字；放不下寬度時水平壓縮（最後手段，保證不被切掉）
     const auto drawPieces = [&](int x, int y, int maxW, const QFont& f, const QVector<Piece>& ps, const QColor& normal) {

@@ -124,6 +124,12 @@ namespace vr::orchestrator {
   /// 就送 NOTICE VIPLE_VR_NOTICE_GAME_VIDEO_BLANK 給頭盔（0＝這個 server 還沒發生過）
   uint32_t video_notice_seq();
 
+  /// §VR-RATE-AUTO：相容性退回重啟（dual -> runtime）進行中，直到新嘗試連上擷取並收到第一張遊戲幀為止
+  bool relaunching();
+
+  /// §VR-RATE-AUTO：每次退回重啟完成且新擷取已有幀時遞增（0＝尚未發生）；stream.cpp 用來把先前自動降下的半速重設回全速
+  uint32_t relaunch_completed_seq();
+
   /// §VR-STEAM-BUSY：主機的 Steam 正在更新遊戲或做啟動前準備。seq 每次加一（0＝這個 server 還沒發生過），
   /// kind：1＝正在更新、2＝其他準備工作。忙的期間每 30 秒再遞增一次 seq；stream.cpp 看到 seq 變了就送 NOTICE 給頭盔
   struct steam_busy_notice_t {

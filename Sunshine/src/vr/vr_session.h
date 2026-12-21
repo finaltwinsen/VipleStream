@@ -510,11 +510,22 @@ namespace vr {
 
     // ── §VR-RATE-AUTO（2026-11-08）：串流中途「每幾張送一張」────────────────────────────
     /// control 執行緒：client 要求的分頻（已驗證可接受）。下一張新影像由編碼執行緒套用並回 S2C_RATE
-    void request_rate(int div, uint16_t seq) {
+    void request_rate(int div, uint16_t seq, uint8_t reason = VIPLE_VR_RATE_REASON_MANUAL) {
       std::lock_guard lk {rate_mtx_};
       rate_pending_ = true;
       rate_pending_div_ = div;
       rate_pending_seq_ = seq;
+      rate_pending_reason_ = reason;
+    }
+    /// control 執行緒：忽略自動降速要求但維持目前分頻回覆 accepted=1。
+    /// 不能用 refuse_rate（client 會設 m_DownRefused 鎖死整場），也不能不回（client 會停用整場自動幀率）。
+    void ack_rate_unchanged(uint16_t seq) {
+      VIPLE_VR_TLV_RATE_APPLIED a {};
+      a.div = (uint8_t) rate_div_.load(std::memory_order_relaxed);
+      a.accepted = 1;
+      a.seq = seq;
+      a.firstFrame = next_frame();
+      queue_s2c(make_tlv(VIPLE_VR_S2C_RATE, &a, sizeof(a)), true);
     }
     /// control 執行緒：拒絕（直接回覆，分頻不變）
     void refuse_rate(uint16_t seq) {
@@ -538,6 +549,7 @@ namespace vr {
           rate_pending_ = false;
           const int div = rate_pending_div_;
           rate_div_.store(div, std::memory_order_relaxed);
+          rate_reason_.store(rate_pending_reason_, std::memory_order_relaxed);
           rate_phase_ = 0;
           rate_last_sent_ns_ = 0;
           applied_div = div;
@@ -578,6 +590,9 @@ namespace vr {
     }
     int rate_div() const {
       return rate_div_.load(std::memory_order_relaxed);
+    }
+    uint8_t rate_reason() const {
+      return rate_reason_.load(std::memory_order_relaxed);
     }
     uint64_t rate_skipped() const {
       return rate_skipped_.load(std::memory_order_relaxed);
@@ -892,7 +907,9 @@ namespace vr {
     bool rate_pending_ = false;
     int rate_pending_div_ = 1;
     uint16_t rate_pending_seq_ = 0;
+    uint8_t rate_pending_reason_ = 0;
     std::atomic<int> rate_div_ {1};
+    std::atomic<uint8_t> rate_reason_ {0};
     uint32_t rate_phase_ = 0;  ///< 編碼執行緒專用
     int64_t rate_last_sent_ns_ = 0;  ///< 編碼執行緒專用：上一張沒被跳過的影像時間（0＝還沒有）
     std::atomic<uint64_t> rate_skipped_ {0};

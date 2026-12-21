@@ -719,6 +719,27 @@ private:
             bool isOffline = (wakeState != NvComputer::CS_ONLINE);
             bool autoWake = (m_Prefs && m_Prefs->autoWakeOnLan);
 
+            // §AUTO-WAKE（2026-12-21 使用者回報）：開了自動喚醒，主機清單上的主機離線卻沒有被喚醒，要點一下才送
+            // 喚醒封包。原因是這個開關原本只在「關→開」的那一刻批次送一次；平常只靠輪詢的 TCP SYN 碰運氣
+            // （網卡要開 pattern match 才會被叫醒）。改成：每次開始輪詢（進主機清單、結束串流回來、程式啟動）後，
+            // 第一次確認這台離線就送一次喚醒封包。同一輪只送一次——主機自己閒置睡著時不會被停在清單頁的 client 反覆叫醒。
+            if (autoWake && !m_AutoWakeSent && wakeState == NvComputer::CS_OFFLINE) {
+                m_AutoWakeSent = true;
+                bool hasMac;
+                {
+                    QReadLocker lock(&m_Computer->lock);
+                    hasMac = !m_Computer->macAddress.isEmpty();
+                }
+                if (hasMac) {
+                    const bool sent = m_Computer->wake();
+                    qInfo() << "[VIPLE-AUTO-WAKE] host offline on first poll - wake packet" << (sent ? "sent" : "failed");
+                    QMutexLocker locker(&m_WakeMutex);
+                    m_ExplicitWakeUntil = QDateTime::currentMSecsSinceEpoch() + EXPLICIT_WAKE_TTL_MS;
+                } else {
+                    qInfo() << "[VIPLE-AUTO-WAKE] host offline on first poll - no MAC address known, cannot wake";
+                }
+            }
+
             // QWaitCondition replaces the previous 30×100 ms busy-poll
             // (FIXME-noted in the original code).  We wake on either
             // notifyExplicitWake() (explicit user "Wake PC") or — via
@@ -789,6 +810,7 @@ private:
         return m_Computer->state == NvComputer::CS_ONLINE && m_Computer->onlineViaRelay;
     }
     qint64 m_ExplicitWakeUntil;          // wallclock ms; protected by m_WakeMutex
+    bool m_AutoWakeSent = false;         // §AUTO-WAKE：這一輪輪詢已經自動送過喚醒封包（只在輪詢執行緒讀寫）
     QMutex m_WakeMutex;
     QWaitCondition m_WakeCondition;
 };

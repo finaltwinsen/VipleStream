@@ -50,6 +50,7 @@
 #include "src/vr/vr_mv_codec.h"
 #include "src/vr/vr_mv_late.h"
 #include "src/vr/vr_mv_pair.h"
+#include "src/vr/vr_rate_guard.h"  // §VR-RATE-AUTO：發布擷取狀態給降速防護
 
 namespace vr::mv_late {
   namespace {
@@ -1342,6 +1343,7 @@ float4 main_ps(VSOut i) : SV_Target {
   capture_e display_palvr_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *) {
     struct leave_t {
       ~leave_t() {
+        ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::unknown), std::memory_order_relaxed);
         vr::palvr::end_capture_consumer();
         vr::palvr::clear_session();
         if (vr::palvr::barcode_period() <= 0) {
@@ -1365,6 +1367,7 @@ float4 main_ps(VSOut i) : SV_Target {
     } evt {fence_evt};
 
     vr::palvr::begin_capture_consumer();
+    ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::no_source), std::memory_order_relaxed);
     BOOST_LOG(info) << "[VIPLE-PALVR] capture thread running"sv;
 
     device1_t dev1;
@@ -1587,6 +1590,7 @@ float4 main_ps(VSOut i) : SV_Target {
       const auto ph = vr::palvr::phase();
       const bool live = src.ready && ph == vr::palvr::phase_e::live;
       if (!live) {
+        ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::no_source), std::memory_order_relaxed);
         if (ring.open) {
           if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
             return owed_r;
@@ -1716,6 +1720,7 @@ float4 main_ps(VSOut i) : SV_Target {
         } else {
           BOOST_LOG(info) << "[VIPLE-PALVR] opened gen="sv << src.generation << " ring="sv << width << 'x' << height;
         }
+        ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::live), std::memory_order_relaxed);
       }
 
       if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {

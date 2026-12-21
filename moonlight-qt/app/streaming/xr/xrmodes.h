@@ -533,6 +533,41 @@ namespace xrrate {
             }
         }
 
+        // §VR-RATE-AUTO：主機在相容性退回重啟完成後主動將分頻重設回 1（seq=0）。
+        // 清掉各模式的失敗冷卻記憶（單顯卡與雙顯卡負載不同，舊的冷卻不能沿用）並對齊實際狀態重新評估
+        void onHostRateReset(uint64_t nowUs)
+        {
+            if (!m_Configured) {
+                return;
+            }
+            m_Fail.fill(Fail());
+            m_InFlight = false;
+            m_ProbeUntilUs = 0;
+            m_ProbeOriginRow = -1;
+            m_QCheckUntilUs = 0;
+            m_QCheckArmed = false;
+            clearWindows();
+            adopt(nowUs);
+        }
+
+        // §VR-RATE-AUTO：主機在重啟／等待畫面期間忽略了降半速要求（維持 div=1）。
+        // 取消目前這趟切換並對齊實際狀態，避免每 5 秒重試把降速要求再送出去
+        void onDivIgnored(uint64_t nowUs)
+        {
+            if (!m_Configured) {
+                return;
+            }
+            if (m_InFlight && m_Tgt.div == 2 && m_ActDiv == 1) {
+                m_InFlight = false;
+                m_ProbeUntilUs = 0;
+                m_ProbeOriginRow = -1;
+                m_QCheckUntilUs = 0;
+                m_QCheckArmed = false;
+                clearWindows();
+                adopt(nowUs);
+            }
+        }
+
         // 每格（或更疏）呼叫：下一步要執行端做什麼
         Step poll(uint64_t nowUs)
         {
@@ -877,16 +912,18 @@ namespace xrrate {
             return q;
         }
 
-        // 平靜（往上用）：目前的模式是 1:1 就看重複格，是補幀就看它自己的訊號
+        // 平靜（往上用）：目前的模式是 1:1 就看重複格，是補幀就看它自己的訊號。
+        // §RATE-UP-STALL-1214：與 AutoRate::upBlocker() 一致，不能是中斷視窗，每 15 秒容許 kUpStallsPer15 次零星斷流
         bool calm(const Mode& cur) const
         {
             if (m_HistN < kUpWindows) {
                 return false;
             }
             Sums a, b;
+            uint32_t stallsA = 0, stallsB = 0;
             for (int i = 0; i < kUpWindows; ++i) {
                 const Win& w = hist(i);
-                if (w.stalls > 0) {
+                if (outage(w)) {
                     return false;
                 }
                 if (cur.synth ? (w.holds > kSynthHoldUpMax || w.bare > kBareUpMax) : w.shortRep > AutoRate::kUpMax) {
@@ -896,6 +933,10 @@ namespace xrrate {
                 t.shortRep += w.shortRep;
                 t.holds += w.holds;
                 t.bare += w.bare;
+                (i < kUpWindows / 2 ? stallsA : stallsB) += w.stalls;
+            }
+            if (stallsA > AutoRate::kUpStallsPer15 || stallsB > AutoRate::kUpStallsPer15) {
+                return false;
             }
             if (cur.synth) {
                 return a.holds <= kSynthHoldUpSum15 && b.holds <= kSynthHoldUpSum15 && a.bare <= kBareUpSum15 && b.bare <= kBareUpSum15;
