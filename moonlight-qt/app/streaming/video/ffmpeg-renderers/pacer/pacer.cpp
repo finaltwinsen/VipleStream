@@ -194,6 +194,7 @@ int Pacer::vsyncThread(void *context)
         me->handleVsync(1000000 / me->m_DisplayFps);
     }
 
+    me->m_VsyncThreadExited.store(true, std::memory_order_release);
     return 0;
 }
 
@@ -239,8 +240,11 @@ int Pacer::renderThread(void* context)
 
     // Notify the renderer that it is being destroyed soon
     // NB: This must happen on the same thread that calls renderFrame().
-    me->m_VsyncRenderer->cleanupRenderContext();
+    if (!me->m_SkipCleanupOnExit.load(std::memory_order_acquire)) {
+        me->m_VsyncRenderer->cleanupRenderContext();
+    }
 
+    me->m_RenderThreadExited.store(true, std::memory_order_release);
     return 0;
 }
 
@@ -306,7 +310,12 @@ void Pacer::handleVsync(int timeUntilNextVsyncUs)
 
         // §REVIEW-1215 R061：pacerDroppedFrames 在 decoder.h 是 plain uint32_t，
         // 兩條執行緒的遞增都放在 m_FrameQueueLock 內序列化。
-        m_VideoStats->pacerDroppedFrames++;
+        {
+            QMutexLocker ownerLock(&m_OwnerLock);
+            if (m_VideoStats != nullptr) {
+                m_VideoStats->pacerDroppedFrames++;
+            }
+        }
         // Drop the lock while we call av_frame_free()
         m_FrameQueueLock.unlock();
         av_frame_free(&frame);
@@ -416,10 +425,12 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
     }
 
     if (m_VsyncSource != nullptr) {
+        m_VsyncThreadExited.store(false, std::memory_order_relaxed);
         m_VsyncThread = SDL_CreateThread(Pacer::vsyncThread, "PacerVsync", this);
     }
 
     if (m_VsyncRenderer->isRenderThreadSupported()) {
+        m_RenderThreadExited.store(false, std::memory_order_relaxed);
         m_RenderThread = SDL_CreateThread(Pacer::renderThread, "PacerRender", this);
     }
 
@@ -439,7 +450,12 @@ void Pacer::renderFrame(AVFrame* frame)
 {
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
-    m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
+    {
+        QMutexLocker ownerLock(&m_OwnerLock);
+        if (m_VideoStats != nullptr) {
+            m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
+        }
+    }
 
     // §PACER-DIAG（2026-11-11）：把「佇列」拆成兩段——等垂直同步交接（pace）、交接後等繪製執行緒（rend）——
     // 並記交接當下 pacing 佇列裡還剩幾張、這一張是不是「垂直同步到了才來」的（late＝佇列是空的、等到它才交）。
@@ -459,17 +475,31 @@ void Pacer::renderFrame(AVFrame* frame)
     m_VsyncRenderer->renderFrame(frame);
     uint64_t afterRender = LiGetMicroseconds();
 
-    m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
-    if (onRendered) {
-        onRendered(beforeRender, afterRender, frame);  // §VIPLE-2D-PERF
+    // §DEC-ABANDON-EXIT：放生後萬一從卡住處醒來，立刻撤離，不再碰統計、回呼、佇列或 AVFrame
+    if (m_SkipCleanupOnExit.load(std::memory_order_acquire)) {
+        return;
     }
-    m_VideoStats->renderedFrames++;
 
-    // VipleStream: Track FRUC interpolated frames.
-    // §B2 2026-05-06 — TRIPLE 模式 1 server frame 推 2 張 interp，必須 +2
-    // 才能讓 ffmpeg.cpp effectiveFps 算出正確「有效輸出幀率」.  接口
-    // lastFrameInterpolatedCount() 預設行為兼容 DUAL (回傳 1).
-    m_VideoStats->frucInterpolatedFrames += m_VsyncRenderer->lastFrameInterpolatedCount();
+    uint32_t droppedSnapshot = 0;
+    {
+        QMutexLocker ownerLock(&m_OwnerLock);
+        if (m_VideoStats != nullptr) {
+            m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
+        }
+        if (onRendered) {
+            onRendered(beforeRender, afterRender, frame);  // §VIPLE-2D-PERF
+        }
+        if (m_VideoStats != nullptr) {
+            m_VideoStats->renderedFrames++;
+
+            // VipleStream: Track FRUC interpolated frames.
+            // §B2 2026-05-06 — TRIPLE 模式 1 server frame 推 2 張 interp，必須 +2
+            // 才能讓 ffmpeg.cpp effectiveFps 算出正確「有效輸出幀率」.  接口
+            // lastFrameInterpolatedCount() 預設行為兼容 DUAL (回傳 1).
+            m_VideoStats->frucInterpolatedFrames += m_VsyncRenderer->lastFrameInterpolatedCount();
+            droppedSnapshot = m_VideoStats->pacerDroppedFrames;
+        }
+    }
 
     // §PERF-1113：每 10 秒一次的彙總（240 次 snprintf、兩次排序、兩行 log）原本排在 renderFrame 之前，
     // 那一幀因此晚交 0.1～0.3 ms；搬到這一幀交出去之後。上面只留每幀兩筆樣本的記錄
@@ -489,7 +519,7 @@ void Pacer::renderFrame(AVFrame* frame)
                     o += (size_t)n;
                 }
                 seq[o] = 0;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PACER-SEQ] drops=%u %s", (unsigned)m_VideoStats->pacerDroppedFrames, seq);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PACER-SEQ] drops=%u %s", (unsigned)droppedSnapshot, seq);
             }
             // §PERF-R3（2026-11-26）：只用到 p05／p50／p95 三個順序統計量，不必整段排序。
             // 由小到大依序 nth_element，每次只處理上一個位置之後的區段（之後的元素都 >= 上一個），
@@ -559,7 +589,12 @@ void Pacer::renderFrame(AVFrame* frame)
         AVFrame* frame = m_RenderQueue.dequeue();
 
         // §REVIEW-1215 R061：與 handleVsync 相同，遞增放在 m_FrameQueueLock 內避免兩條執行緒同時寫同一欄位。
-        m_VideoStats->pacerDroppedFrames++;
+        {
+            QMutexLocker ownerLock(&m_OwnerLock);
+            if (m_VideoStats != nullptr) {
+                m_VideoStats->pacerDroppedFrames++;
+            }
+        }
         // Drop the lock while we call av_frame_free()
         m_FrameQueueLock.unlock();
         av_frame_free(&frame);
@@ -598,4 +633,68 @@ void Pacer::submitFrame(AVFrame* frame)
     else {
         enqueueFrameForRenderingAndUnlock(frame);
     }
+}
+
+void Pacer::detachOwner()
+{
+    m_SkipCleanupOnExit.store(true, std::memory_order_release);
+    QMutexLocker ownerLock(&m_OwnerLock);
+    m_VideoStats = nullptr;
+    onRendered = nullptr;
+}
+
+Pacer::AbandonStopResult Pacer::stopForAbandonedDecoder(int timeoutMs, bool skipQueueLock)
+{
+    AbandonStopResult res;
+    detachOwner();
+    m_Stopping.store(true, std::memory_order_release);
+
+    // §DEC-ABANDON-EXIT：skipQueueLock 代表解碼執行緒卡在 submitFrame 裡可能握著佇列鎖，絕對不可鎖它
+    if (!skipQueueLock && m_FrameQueueLock.tryLock(200)) {
+        m_PacingQueueNotEmpty.wakeAll();
+        m_VsyncSignalled.wakeAll();
+        m_RenderQueueNotEmpty.wakeAll();
+        m_FrameQueueLock.unlock();
+    }
+
+    if (!skipQueueLock && timeoutMs > 0) {
+        int waited = 0;
+        while (waited < timeoutMs) {
+            const bool vsyncDone = (m_VsyncThread == nullptr) || m_VsyncThreadExited.load(std::memory_order_acquire);
+            const bool renderDone = (m_RenderThread == nullptr) || m_RenderThreadExited.load(std::memory_order_acquire);
+            if (vsyncDone && renderDone) {
+                break;
+            }
+            SDL_Delay(10);
+            waited += 10;
+        }
+    }
+
+    if (m_VsyncThread != nullptr) {
+        if (m_VsyncThreadExited.load(std::memory_order_acquire)) {
+            SDL_WaitThread(m_VsyncThread, nullptr);
+            m_VsyncThread = nullptr;
+            delete m_VsyncSource;
+            m_VsyncSource = nullptr;
+        }
+        else {
+            SDL_DetachThread(m_VsyncThread);
+            m_VsyncThread = nullptr;
+            res.vsyncStopped = false;
+        }
+    }
+
+    if (m_RenderThread != nullptr) {
+        if (m_RenderThreadExited.load(std::memory_order_acquire)) {
+            SDL_WaitThread(m_RenderThread, nullptr);
+            m_RenderThread = nullptr;
+        }
+        else {
+            SDL_DetachThread(m_RenderThread);
+            m_RenderThread = nullptr;
+            res.renderStopped = false;
+        }
+    }
+
+    return res;
 }

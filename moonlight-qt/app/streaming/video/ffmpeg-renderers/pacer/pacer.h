@@ -67,6 +67,16 @@ public:
 
     void renderOnMainThread();
 
+    // §DEC-ABANDON-EXIT：解碼執行緒被放生時，限時停掉 Pacer 執行緒的結果
+    struct AbandonStopResult {
+        bool vsyncStopped = true;
+        bool renderStopped = true;
+    };
+
+    void detachOwner();
+
+    AbandonStopResult stopForAbandonedDecoder(int timeoutMs, bool skipQueueLock);
+
 private:
     static int vsyncThread(void* context);
 
@@ -85,11 +95,16 @@ private:
     QQueue<int> m_PacingQueueHistory;
     QQueue<int> m_RenderQueueHistory;
     QMutex m_FrameQueueLock;
+    // §DEC-ABANDON-EXIT：保護 m_VideoStats 與 onRendered；與 m_FrameQueueLock 同時持有時一律先拿 m_FrameQueueLock
+    QMutex m_OwnerLock;
     QWaitCondition m_RenderQueueNotEmpty;
     QWaitCondition m_PacingQueueNotEmpty;
     QWaitCondition m_VsyncSignalled;
     SDL_Thread* m_RenderThread;
     SDL_Thread* m_VsyncThread;
+    std::atomic<bool> m_VsyncThreadExited{false};
+    std::atomic<bool> m_RenderThreadExited{false};
+    std::atomic<bool> m_SkipCleanupOnExit{false};
     AVFrame* m_DeferredFreeFrame;
     // §REVIEW-1215 R061：多執行緒讀寫的停止旗標改成 atomic，並在 m_FrameQueueLock 內寫入／喚醒
     std::atomic<bool> m_Stopping;

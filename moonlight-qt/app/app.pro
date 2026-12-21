@@ -523,6 +523,7 @@ ffmpeg {
     HEADERS += \
         streaming/video/ffmpeg.h \
         streaming/video/av1hwgate.h \
+        streaming/video/decabandonpolicy.h \
         streaming/video/pyrowave_decoder_bridge.h \
         streaming/video/ffmpeg-renderers/renderer.h \
         streaming/video/ffmpeg-renderers/genhwaccel.h \

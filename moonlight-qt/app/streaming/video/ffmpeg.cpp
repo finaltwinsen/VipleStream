@@ -16,6 +16,7 @@
 #include "bitstreamdump.h"
 #include "flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "av1hwgate.h"  // §AV1-HW-GATE
+#include "decabandonpolicy.h"  // §DEC-ABANDON-EXIT
 #include "utils.h"
 #include "streaming/session.h"
 #include "backend/nvcomputer.h"
@@ -552,6 +553,12 @@ bool FFmpegVideoDecoder::isHardwareAccelerated()
 }
 
 std::atomic<bool> FFmpegVideoDecoder::s_HwDecoderNomemSeen{false};
+std::atomic<uint32_t> FFmpegVideoDecoder::s_AbandonedDecoderCount{0};
+
+uint32_t FFmpegVideoDecoder::abandonedDecoderCount()
+{
+    return s_AbandonedDecoderCount.load(std::memory_order_acquire);
+}
 
 bool FFmpegVideoDecoder::hardwareDecoderNomemSeen()
 {
@@ -1186,6 +1193,7 @@ bool FFmpegVideoDecoder::reset()
                                 gateWaitMs, stuckInPacer ? " (it is inside Pacer::submitFrame)" : "");
                 }
                 SDL_DetachThread(m_DecoderThread);
+                s_AbandonedDecoderCount.fetch_add(1, std::memory_order_release);
             }
             m_AbandonFlag = std::make_shared<DecThreadGate>();
         }
@@ -1263,12 +1271,30 @@ bool FFmpegVideoDecoder::reset()
     // §REVIEW-1215 R069：不修——漏掉的 Pacer 仍拿著 &m_ActiveWndVideoStats 與捕捉 this 的 onRendered，解碼器隨後被釋放，
     // 它再畫出或丟掉一幀就寫到已釋放的記憶體。要讓 Pacer 自己持有統計並能原子地斷開回呼（pacer.h／pacer.cpp，
     // 繪製執行緒現在是不加鎖讀這兩個欄位）；這條路徑只在繪製執行緒卡在 GPU 超過 5 秒時才走到，沒有辦法重現來驗。
-    if (stuckInPacer) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-DEC] leaking the pacer: the abandoned decoder thread is still inside it");
-    }
-    else {
-        delete m_Pacer;
+    if (m_Pacer != nullptr) {
+        const DecAbandonPolicy::PacerTeardownAction pacerAction =
+            DecAbandonPolicy::decidePacerTeardown(abandoned, stuckInPacer);
+        if (pacerAction == DecAbandonPolicy::PacerTeardownAction::DetachAndLeak) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC] leaking the pacer: the abandoned decoder thread is still inside it");
+            m_Pacer->stopForAbandonedDecoder(0, true);
+        }
+        else if (pacerAction == DecAbandonPolicy::PacerTeardownAction::StopWithTimeoutAndLeak) {
+            // §DEC-ABANDON-EXIT：D3D11 繪製執行緒也會拿 m_ContextLock；解碼執行緒卡在硬體解碼器時
+            // delete m_Pacer 會永久死鎖在 SDL_WaitThread(m_RenderThread)。改為先斷開統計／回呼並限時停止，一律不 delete
+            const Pacer::AbandonStopResult pacerRes =
+                m_Pacer->stopForAbandonedDecoder(DecAbandonPolicy::kPacerAbandonStopTimeoutMs, false);
+            if (!pacerRes.vsyncStopped || !pacerRes.renderStopped) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-DEC] pacer thread(s) did not stop within %d ms (vsync=%s render=%s) - leaving the pacer behind",
+                            DecAbandonPolicy::kPacerAbandonStopTimeoutMs,
+                            pacerRes.vsyncStopped ? "stopped" : "stuck",
+                            pacerRes.renderStopped ? "stopped" : "stuck");
+            }
+        }
+        else {
+            delete m_Pacer;
+        }
     }
     m_Pacer = nullptr;
 

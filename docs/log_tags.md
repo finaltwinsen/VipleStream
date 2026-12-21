@@ -4589,3 +4589,13 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 
 - 節拍：`cadenceNs` 每張加一個來源幀間隔（`vsyncPeriodNs` × 實際倍率）；`presentBaseNs = max(now, cadenceNs + marginNs)`。晚到（slip）時 `cadenceNs = now - marginNs`，不累積延遲；明顯或連續提早時每張最多往前拉 0.2 ms。第一張、`frameLate`／`connectionPoor` 略過分支、解析度／幀率／倍率改變時重設節拍。
 - 緩衝：10 秒內 `late > 3` 加半格（上限一格輸出間隔 `vsyncPeriodNs`）；連續 30 秒（3 個視窗）`late = 0` 減半格（下限 0）。
+
+### `[VIPLE-DEC]` —— 放生解碼執行緒後的 Pacer 拆解與快速離開（client `ffmpeg.cpp`／`main.cpp`，§DEC-ABANDON-EXIT，2026-12-22 起）
+
+```
+[VIPLE-DEC] pacer thread(s) did not stop within <ms> ms (vsync=<stopped|stuck> render=<stopped|stuck>) - leaving the pacer behind   (warning)
+[VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=<n>)   (warning)
+```
+
+- `pacer thread(s) did not stop ...`: 解碼執行緒逾時被放生後，`FFmpegVideoDecoder::reset()` 改呼叫限時停止（500 ms）取代會永久死鎖在 D3D11 `m_ContextLock` 上的 `delete m_Pacer`。逾時時將仍卡住的執行緒 detach 並保留 `Pacer` 物件不釋放，讓串流視窗可以關閉並回到主畫面或結束行程。
+- `exiting with an abandoned decoder thread ...`: 本次行程至少有一次放生過卡在硬體解碼器的執行緒。印出此行之前已完成 `LogDrop::markCleanExit()`；之後完成 log flush 與單一實例 mutex 釋放，Windows 以 `TerminateProcess`（跳過 `atexit(SDL_Quit)`、靜態解構與驅動 `DllMain`）、其他平台以 `std::_Exit` 結束，避免行程離開時撞上殘留執行緒而卡死或被誤判為異常結束。

@@ -59,6 +59,10 @@ public:
     // §VR-DUAL-AV1：探測雙 AV1 硬解失敗時還原，避免汙染後續單路解碼器狀態
     static void clearHardwareDecoderNomemSeen();
 
+    // §DEC-ABANDON-EXIT：這個行程放生過幾條卡在硬體解碼器的執行緒（跨實例）。
+    // 行程離開時 main.cpp 讀它決定要不要跳過會碰到它們的解構路徑。
+    static uint32_t abandonedDecoderCount();
+
     // §SF-PROBE（M2a）：借出啟動測試用的單一 IDR 測試幀（全部 720p，見
     // ffmpeg_videosamples.cpp），給 v4l2-probe 的 header-test 用。videoFormat 是
     // Limelight.h 的 VIDEO_FORMAT_*；沒有對應測試幀時回 false、*data／*length 清零。
@@ -209,6 +213,8 @@ private:
     std::atomic<bool> m_NomemLogged{false};
     // §DEC-NOMEM：行程層級，不跟這個實例一起死。定義在 ffmpeg.cpp。
     static std::atomic<bool> s_HwDecoderNomemSeen;
+    // §DEC-ABANDON-EXIT：行程層級，不跟這個實例一起死。定義在 ffmpeg.cpp。
+    static std::atomic<uint32_t> s_AbandonedDecoderCount;
     Pacer* m_Pacer;
     BandwidthTracker m_BwTracker;
     VIDEO_STATS m_ActiveWndVideoStats;

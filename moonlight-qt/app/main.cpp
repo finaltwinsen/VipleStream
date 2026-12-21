@@ -46,6 +46,7 @@
 #define SDL_MAIN_HANDLED
 #include "SDL_compat.h"
 
+#include "streaming/video/decabandonpolicy.h"  // §DEC-ABANDON-EXIT
 #ifdef HAVE_FFMPEG
 #include "streaming/video/ffmpeg.h"
 #endif
@@ -2926,6 +2927,24 @@ int main(int argc, char *argv[])
     // 工作連自己的 5 秒逾時都等不到，~QThreadPool（app 的子物件）就永遠等下去，行程結束不了
     ComputerManager::waitForMdnsTasks(30000);
 
+#ifdef HAVE_FFMPEG
+    const uint32_t abandonedDecoders = FFmpegVideoDecoder::abandonedDecoderCount();
+#else
+    const uint32_t abandonedDecoders = 0;
+#endif
+#ifdef Q_OS_WIN32
+    constexpr bool kIsWindows = true;
+#else
+    constexpr bool kIsWindows = false;
+#endif
+    const DecAbandonPolicy::ProcessExitAction exitAction =
+        DecAbandonPolicy::decideProcessExit(abandonedDecoders, kIsWindows);
+    if (DecAbandonPolicy::shouldSkipTeardown(exitAction)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=%u)",
+                    abandonedDecoders);
+    }
+
     // Restore the default logger for all libraries before shutting down ours
 #if SDL_VERSION_ATLEAST(3, 0, 0)
     SDL_SetLogOutputFunction(SDL_GetDefaultLogOutputFunction(), nullptr);
@@ -2942,6 +2961,9 @@ int main(int argc, char *argv[])
 
     // Wait for pending log messages to be printed
     s_LoggerThread.waitForDone();
+    if (DecAbandonPolicy::shouldSkipTeardown(exitAction)) {
+        vipleFlushLogFile();
+    }
 
 #ifdef Q_OS_WIN32
     // §HID-PROBE：主動釋放單一實例 mutex（見 s_SingleInstanceMutex 註解）。若 HidProbe 遺棄的
@@ -2959,6 +2981,22 @@ int main(int argc, char *argv[])
     fflush(stderr);
     fflush(stdout);
 #endif
+
+    if (DecAbandonPolicy::shouldSkipTeardown(exitAction)) {
+        if (vrShell) {
+            vrShell->shutdownXrForExit();
+        }
+        fflush(stderr);
+        fflush(stdout);
+#ifdef Q_OS_WIN32
+        if (exitAction == DecAbandonPolicy::ProcessExitAction::TerminateSelf) {
+            // §DEC-ABANDON-EXIT：放生的解碼／繪製執行緒還卡在驅動裡，不走 atexit(SDL_Quit)、
+            // 靜態解構與 ExitProcess 的驅動 DllMain，避免離開時再死鎖。markCleanExit 與 log flush 已完成。
+            TerminateProcess(GetCurrentProcess(), static_cast<UINT>(err));
+        }
+#endif
+        std::_Exit(err);
+    }
 
     if (vrShell) {
         // §VR-SHELL-EXIT（2026-11-02）：關掉 XR 之後走正常收尾，跟平面模式一樣 return。以前這裡直接 _Exit，
