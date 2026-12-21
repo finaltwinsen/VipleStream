@@ -66,7 +66,9 @@ void RichPresenceManager::runCallbacks()
 #ifdef HAVE_DISCORD
 void RichPresenceManager::discordReady(const DiscordUser* request)
 {
-    qInfo() << "Discord integration ready for user:" << request->username;
+    // log 會被匿名上傳：不可記使用者的 Discord 帳號名稱
+    Q_UNUSED(request);
+    qInfo() << "Discord integration ready";
 }
 
 void RichPresenceManager::discordDisconnected(int errorCode, const char *message)

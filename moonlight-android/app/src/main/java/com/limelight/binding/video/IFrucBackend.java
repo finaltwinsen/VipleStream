@@ -61,6 +61,14 @@ public interface IFrucBackend {
     String backendName();
 
     /**
+     * §D3：現在是不是真的走主機協力補幀（效能視窗標示「主機協力」或「一般」用）。
+     * 一般後端沒有這個模式，預設 false。
+     */
+    default boolean isServerAssistedActive() {
+        return false;
+    }
+
+    /**
      * §DISP-RATE-WATCH：串流中主機幀率被改掉（螢幕實際更新率比開場預期低）。輸出節拍照新的幀率算；
      * 沒有自己節拍的後端不用處理。
      */

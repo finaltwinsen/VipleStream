@@ -28,6 +28,7 @@ public class FrucRenderer implements IFrucBackend {
     private static final int BLOCK_SIZE = 64; // Full-res block size
 
     @Override public String backendName() { return BACKEND; }
+    @Override public boolean isServerAssistedActive() { return serverAssistedActive; }
     private static final int DOWNSCALE = 8;
 
     // Quality presets: 0=Quality, 1=Balanced, 2=Performance
@@ -195,6 +196,13 @@ public class FrucRenderer implements IFrucBackend {
     private int renderFrameCount = 0;
     private volatile boolean connectionPoor = false;  // set by Game.java
 
+    // §D3：呈現節拍（平滑時鐘）＋來源到達間隔量測。每幀不配置物件。
+    private final FrucPresentPacer presentPacer = new FrucPresentPacer();
+    private boolean paceResetRequested = true;
+    private int paceWidth = -1, paceHeight = -1;
+    // §D3：overlay 標示用——這一刻主機協力補幀是否實際在用（退回一般補幀時為 false）。
+    private volatile boolean serverAssistedActive = false;
+
     public FrucRenderer(Context context) {
         this.context = context;
         // §REVIEW-1127 android #15：原本無條件寫到公開的 Downloads（別的 App 讀得到；同名檔被別的
@@ -238,10 +246,16 @@ public class FrucRenderer implements IFrucBackend {
 
     /** 依實際倍率更新輸出每幀間隔（eglPresentationTimeANDROID 用）。 */
     private void updateVsyncPeriodForRatio(int ratio) {
-        presentRatio = ratio >= 1 ? ratio : 2;
-        if (sourceFps > 0) {
-            this.vsyncPeriodNs = 1_000_000_000L / ((long) presentRatio * sourceFps);
+        final int newRatio = ratio >= 1 ? ratio : 2;
+        final long newPeriodNs = sourceFps > 0
+                ? 1_000_000_000L / ((long) newRatio * sourceFps)
+                : vsyncPeriodNs;
+        if (newRatio != presentRatio || newPeriodNs != vsyncPeriodNs) {
+            // §D3：解析度或幀率／倍率改變時重設節拍。
+            paceResetRequested = true;
         }
+        presentRatio = newRatio;
+        vsyncPeriodNs = newPeriodNs;
     }
 
     /** §DISP-RATE-WATCH：串流中主機幀率改了，補幀輸出的節拍跟著改（輸出＝主機幀率×實際倍率）。 */
@@ -341,6 +355,11 @@ public class FrucRenderer implements IFrucBackend {
     public Surface initialize(Surface displaySurface, int w, int h) {
         this.width = w;
         this.height = h;
+        if (paceWidth != w || paceHeight != h) {
+            paceWidth = w;
+            paceHeight = h;
+            paceResetRequested = true;
+        }
 
         try {
             initEGL(displaySurface);
@@ -664,6 +683,8 @@ public class FrucRenderer implements IFrucBackend {
             return false;
         }
         frameCount++;
+        // §D3：進入補幀流程的時刻，用來量到達間隔與驅動呈現節拍。
+        final long frameArrivalNs = System.nanoTime();
 
         // Convert OES → RGBA into currFrameTex
         convertOesToRgba(currFrameTex);
@@ -685,6 +706,8 @@ public class FrucRenderer implements IFrucBackend {
                 }
             }
         }
+        // §D3：srvPrepare 判定向量場壞掉退回一般補幀後，overlay 也要跟著顯示「一般」。
+        serverAssistedActive = srvMode;
 
         // §B-DUMP-ANDROID: latch dump-active state once per cycle so all
         // hooks below see a consistent answer. Caller must always pair
@@ -694,12 +717,15 @@ public class FrucRenderer implements IFrucBackend {
         if (shouldDump) frucDump.kickReadbackReal(currFrameTex);
 
         if (frameCount <= 1) {
+            consumePaceReset();
+            final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
             blitToScreen(currFrameTex);
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, System.nanoTime());
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentNs);
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
             swapFrameTextures();
             lastRenderTimeMs = android.os.SystemClock.elapsedRealtime();
             logToFile("frame=1: first frame stored, no interp");
+            logPaceReport();
             // §B-DUMP-ANDROID: commit cycle 0 (real_0 only, no warp ran)
             if (shouldDump) frucDump.commitFirstCycleReal();
             return false;
@@ -716,15 +742,19 @@ public class FrucRenderer implements IFrucBackend {
 
         // VipleStream v17: Skip FRUC on late frame or poor connection
         if (frameLate || connectionPoor) {
+            // §D3：略過分支重設節拍（呈現時間就是現在，不跟著舊時鐘）。
+            consumePaceReset();
+            final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
             // Skip ME/warp, just present real frame immediately and update state
             blitToScreen(currFrameTex);
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, System.nanoTime());
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentNs);
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
             if (frameLate && frameCount % 100 == 0) {
                 logToFile("frame=" + frameCount + " SKIPPED (late=" + gap + "ms, poor=" + connectionPoor + ")");
             }
+            logPaceReport();
             // §B-DUMP-ANDROID: drop the in-flight real readback — the
             // PBO will be overwritten on the next normal cycle. No commit
             // means counter doesn't advance, preserving 2N/2N+1 indexing.
@@ -815,7 +845,11 @@ public class FrucRenderer implements IFrucBackend {
         // eglSwapInterval=1 to enforce ordering, which forces a full V-sync
         // block on every swap. With per-buffer presentation hints the
         // compositor can stage both swaps and only block when actually needed.
-        long presentBaseNs = System.nanoTime();
+        // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
+        final boolean paceReset = consumePaceReset();
+        final long presentBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
+                srvTripleThisFrame ? 3 : 2, paceReset);
+        logPaceReport();
 
         // §FRUC-SRV-3X：呈現順序由 FrucSrvTriple.buildPresentOrder 決定（Android 只有內插模式：
         // 2x = Interp1 → Real；3x = Interp1 → Interp2 → Real）。每張間隔 vsyncPeriodNs（主機幀間隔 ÷ 倍率）。
@@ -879,6 +913,30 @@ public class FrucRenderer implements IFrucBackend {
         }
 
         return true;
+    }
+
+    /**
+     * §D3：取出並清除一次性的節拍重設需求（解析度／幀率倍率改變）；同時回報尺寸是否變了。
+     */
+    private boolean consumePaceReset() {
+        final boolean reset = paceResetRequested || width != paceWidth || height != paceHeight;
+        paceResetRequested = false;
+        paceWidth = width;
+        paceHeight = height;
+        return reset;
+    }
+
+    /** §D3：每 10 秒印一行到達間隔與 slip 統計（只有到視窗才格式化字串）。 */
+    private void logPaceReport() {
+        if (!presentPacer.hasReport()) {
+            return;
+        }
+        final FrucPresentPacer.Report r = presentPacer.report();
+        final String line = String.format(java.util.Locale.US,
+                "[VIPLE-FRUC-PACE] 10s: src=%d gap_p50=%.2f gap_p95=%.2f gap_max=%.2f late=%d slip=%d margin_ms=%.2f",
+                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs);
+        logToFile(line);
+        presentPacer.clearReport();
     }
 
     /**
@@ -1470,6 +1528,7 @@ public class FrucRenderer implements IFrucBackend {
             GLES31.glDeleteTextures(1, new int[] { interpFrameTex2 }, 0);
             interpFrameTex2 = 0;
         }
+        serverAssistedActive = false;
         if (logWriter != null) { logWriter.close(); logWriter = null; }
         if (inputSurface != null) { inputSurface.release(); inputSurface = null; }
         if (surfaceTexture != null) {

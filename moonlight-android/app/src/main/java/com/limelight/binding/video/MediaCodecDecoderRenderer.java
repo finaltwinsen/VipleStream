@@ -2747,6 +2747,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 final IFrucBackend overlayFruc = frucRenderer;
                 final boolean frucActive = frucEnabled && overlayFruc != null;
                 final String frucBackendName = frucActive ? overlayFruc.backendName() : null;
+                // §D3：標示現在是主機協力還是退回一般補幀，再接後端字樣（GLES／Vulkan）。
+                final boolean frucServerAssisted = frucActive && overlayFruc.isServerAssistedActive();
                 final int interp = frucActive ? overlayFruc.getInterpolatedCount() : 0;
                 final float frucOutputFps = frucActive ? overlayFruc.getOutputFps() : 0f;
                 final int sessionRendered = globalVideoStats.totalFramesRendered
@@ -2774,8 +2776,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                         sb.append(context.getString(R.string.perf_overlay_fruc_separator)).append('\n');
                         if (frucActive) {
+                            final String frucMode = context.getString(
+                                    frucServerAssisted ? R.string.perf_overlay_fruc_mode_server
+                                                       : R.string.perf_overlay_fruc_mode_generic,
+                                    frucBackendName);
                             sb.append(context.getString(R.string.perf_overlay_fruc_active,
-                                      frucBackendName)).append('\n');
+                                      frucMode)).append('\n');
                             float ratio = sessionRendered > 0
                                         ? (float) interp / sessionRendered * 100f
                                         : 0f;

@@ -3358,6 +3358,15 @@ bool D3D11VARenderer::initFRUC()
         }
     }
 
+    // 匿名 log（12-21）：AMD 顯示卡的使用者存著 NVIDIA Optical Flow 的偏好，每場都載入 DLL、註冊資源失敗、
+    // 印一行 Error 才退回。不是 NVIDIA 的卡直接跳過（VendorId 讀不到時是 0，照舊去試）。
+    if (preferNvidia && adapterDesc.VendorId != 0 && adapterDesc.VendorId != 0x10de) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC] NVIDIA Optical Flow skipped: adapter vendor 0x%04x is not NVIDIA - using Generic",
+                    adapterDesc.VendorId);
+        preferNvidia = false;
+    }
+
     if (preferNvidia) {
         // User explicitly requested NVIDIA Optical Flow — try it first
         // §REVIEW-1119：解碼執行緒的統計浮層不拿繪製鎖就讀 m_FRUC。初始化或頂點緩衝失敗時若成員已指向這顆物件，delete 會釋放後使用。成功後才發布。

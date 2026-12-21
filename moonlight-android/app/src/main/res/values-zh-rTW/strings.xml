@@ -91,6 +91,8 @@
     <string name="perf_overlay_dectime">平均解碼時間：%1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- 補幀 (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">狀態：已啟用 (%1$s)</string>
+    <string name="perf_overlay_fruc_mode_server">主機協力 %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">一般 %1$s</string>
     <string name="perf_overlay_fruc_paused">狀態：已暫停</string>
     <string name="perf_overlay_fruc_pending">狀態：等待中…</string>
     <string name="perf_overlay_fruc_off">狀態：未啟用</string>
@@ -444,7 +446,7 @@
     <string name="title_enable_fruc">補幀（FRUC 2×）</string>
     <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把主機的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
     <string name="title_fruc_quality">補幀品質</string>
-    <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。</string>
+    <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。主機協力補幀啟用時，只在退回一般補幀時才用到這個設定。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>
     <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已在各種裝置上廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能因過熱而降頻。</string>
     <string name="title_fruc_server_assist">主機協力補幀</string>

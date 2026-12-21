@@ -4570,3 +4570,22 @@ client：
 [VIPLE-XFER] open_for_send failed: <path> as=<signed-in user|self> <err=<n>|(could not act as that user)|(no signed-in user token)>   (warning)
 ```
 - Windows 以 LocalSystem 服務執行時，登記 `to_client` 送檔會取得登入使用者權杖並於該身分下檢查存在／大小與開檔；取不到權杖或模擬失敗時不退回服務身分。
+
+### `[VIPLE-FRUC-PACE]` —— Android 補幀呈現節拍與到達間隔（Android `FrucRenderer.java`／`FrucPresentPacer.java`，§D3，2026-12-22 起）
+
+logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現：
+
+```
+[VIPLE-FRUC-PACE] 10s: src=<張數> gap_p50=<ms> gap_p95=<ms> gap_max=<ms> late=<張數> slip=<張數> margin_ms=<目前緩衝>
+```
+
+| 欄位 | 意義 |
+|---|---|
+| `src` | 這個 10 秒視窗進入補幀流程的來源畫面張數 |
+| `gap_p50` / `gap_p95` / `gap_max` | 相鄰兩張來源畫面進入補幀流程的 `System.nanoTime()` 間隔（毫秒，nearest-rank 百分位） |
+| `late` | 到達比「預期呈現基準＋緩衝」晚超過半個輸出間隔的張數 |
+| `slip` | 到達時已經超過預期呈現基準，呈現時間被迫往後推、節拍重設到現在的張數 |
+| `margin_ms` | 列印當下（套用本 10 秒調整後）的自動緩衝，範圍 0～一格輸出間隔 |
+
+- 節拍：`cadenceNs` 每張加一個來源幀間隔（`vsyncPeriodNs` × 實際倍率）；`presentBaseNs = max(now, cadenceNs + marginNs)`。晚到（slip）時 `cadenceNs = now - marginNs`，不累積延遲；明顯或連續提早時每張最多往前拉 0.2 ms。第一張、`frameLate`／`connectionPoor` 略過分支、解析度／幀率／倍率改變時重設節拍。
+- 緩衝：10 秒內 `late > 3` 加半格（上限一格輸出間隔 `vsyncPeriodNs`）；連續 30 秒（3 個視窗）`late = 0` 減半格（下限 0）。

@@ -126,6 +126,8 @@
     <string name="perf_overlay_dectime">Average decoding time: %1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- Frame Interpolation (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Active (%1$s)</string>
+    <string name="perf_overlay_fruc_mode_server">Host-assisted %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="perf_overlay_fruc_paused">Status: Paused</string>
     <string name="perf_overlay_fruc_pending">Status: Waiting…</string>
     <string name="perf_overlay_fruc_off">Status: Off</string>
@@ -136,7 +138,7 @@
     <string name="title_enable_fruc">Frame interpolation (FRUC 2×)</string>
     <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth. Adds a little latency.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>
     <string name="title_fruc_quality">FRUC quality preset</string>
-    <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced.</string>
+    <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced. When host-assisted interpolation is enabled, this setting is only used when falling back to generic interpolation.</string>
     <string name="title_fruc_backend_vulkan">Use Vulkan FRUC backend (experimental)</string>
     <string name="summary_fruc_backend_vulkan">Off (default): use OpenGL ES — well-tested across devices. On: use Vulkan compute pipeline — experimental, may thermal-throttle on some devices.</string>
     <string name="title_fruc_server_assist">Server-assisted interpolation</string>
